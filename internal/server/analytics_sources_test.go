@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -131,6 +132,21 @@ func TestAnalyticsViewSelectsSource(t *testing.T) {
 	if v = view(); v.State != analyticsOK || v.SourceLabel != "analytics_test_source" || v.Notice != "" {
 		t.Fatalf("second candidate view = %+v", v)
 	}
+	// 数字を出さないと分かった出どころ（公開サーバーが古いなど。errAnalyticsUnsupported）は、つないでいないのと同じく
+	// 飛ばし、理由を出さない。後ろの出どころは使う。
+	unsupported := analyticsCandidate{Name: analytics.SourceRemote, SourceLabel: "analytics_test_unsupported",
+		Provider: fakeAnalytics{err: fmt.Errorf("remote analytics: %w", errAnalyticsUnsupported)}}
+	useAnalyticsCandidates(t, unsupported)
+	if v = view(); v.State != analyticsOK || v.SourceLabel != analyticsLabelBuiltin || v.Notice != "" || v.Report.Today.Views != 42 {
+		t.Fatalf("view with an unsupported source = %+v", v)
+	}
+	if views, av := articleViews(); views[keion] != 42 || av.State != analyticsOK || av.Notice != "" {
+		t.Errorf("article views with an unsupported source = %v (%+v)", views, av)
+	}
+	useAnalyticsCandidates(t, unsupported, ext)
+	if v = view(); v.State != analyticsOK || v.SourceLabel != "analytics_test_source" || v.Notice != "" {
+		t.Fatalf("view after an unsupported source = %+v", v)
+	}
 
 	// デスクトップ版は内蔵の集計で数えられない。外部も取得できなければ測れない（理由は出さず、案内だけ）。
 	env.server.cfg.Desktop = true
@@ -145,6 +161,10 @@ func TestAnalyticsViewSelectsSource(t *testing.T) {
 	useAnalyticsCandidates(t, failing)
 	if v = view(); v.State != analyticsUnmeasurable {
 		t.Fatalf("desktop view with a failing candidate = %+v", v)
+	}
+	useAnalyticsCandidates(t, unsupported)
+	if v = view(); v.State != analyticsUnmeasurable || v.Notice != "" {
+		t.Fatalf("desktop view with an unsupported candidate = %+v", v)
 	}
 	useAnalyticsCandidates(t, ext)
 	if v = view(); v.State != analyticsOK || v.Report.Source != analytics.SourceCloudflare {
@@ -462,6 +482,40 @@ func TestTopPagesEnglishFrontPage(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].ID != "" || rows[0].Path != "/en/" {
 		t.Errorf("rows without an English front page = %+v, want the path /en/", rows)
+	}
+}
+
+// 出どころが照合済みで記事が無いと分かっているページ（Unmatched。公開サーバーにだけある記事など）は、パスがこの sorus の
+// トップのページ（/・/en/）と同じでも照合せず、出どころのタイトルとパスのまま出す（この sorus のトップのページの数字に足さず、
+// 編集の対象にしない）。照合済みでないパスは今までどおりトップのページと照合する。
+func TestTopPagesUnmatchedPagesAreNotPathMatched(t *testing.T) {
+	env := newPublicEnv(t)
+	ja := seedArticle(t, env.db, article.Article{Title: "ようこそ", Slug: "welcome", Kind: article.KindPage, ContentMarkdown: "本文",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour), Lang: "ja", TranslationGroupID: "grp-front"})
+	seedArticle(t, env.db, article.Article{Title: "Welcome", Slug: "welcome-en", Kind: article.KindPage, ContentMarkdown: "Body",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour), Lang: "en", TranslationGroupID: "grp-front"})
+	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{FrontPage: "welcome"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := env.server.topPageRows(context.Background(), []analytics.PageViews{
+		{Path: "/", Title: "公開サーバーのトップ", Views: 9, Unmatched: true},
+		{Path: "/", Views: 5},
+		{Path: "/en/", Title: "Server home", Views: 3, Unmatched: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("rows = %+v, want 3", rows)
+	}
+	if r := rows[0]; r.ID != "" || r.Title != "公開サーバーのトップ" || r.Path != "/" || r.PublicURL != testBaseURL+"/" || r.Views != 9 {
+		t.Errorf("unmatched / row = %+v, want the source title and path", r)
+	}
+	if r := rows[1]; r.ID != ja || r.Views != 5 {
+		t.Errorf("/ row = %+v, want the front page with its own 5 views", r)
+	}
+	if r := rows[2]; r.ID != "" || r.Title != "Server home" || r.Path != "/en/" || r.PublicURL != testBaseURL+"/en/" {
+		t.Errorf("unmatched /en/ row = %+v, want the source title and path", r)
 	}
 }
 

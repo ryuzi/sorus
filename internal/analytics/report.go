@@ -30,6 +30,10 @@ type DailyPoint struct {
 type PageViews struct {
 	Path, Title, ArticleID string
 	Views                  int64
+	// Unmatched は、出どころがすでにこの SORUS の記事と照合し、当たる記事が無かったページ（公開サーバーにだけある記事
+	// など）。画面側はパスで照合し直さず（公開サーバーのトップ / を、この SORUS のトップのページとみなさない）、Title と
+	// Path のまま出す。
+	Unmatched bool
 }
 
 // ReferrerViews は流入元のドメイン（ホスト名）ごとの閲覧数。Host が空なら直接（ブックマーク・URL の入力など）。
