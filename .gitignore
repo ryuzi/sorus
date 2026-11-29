@@ -49,3 +49,4 @@ CLAUDE.local.md
 .navigator/reviews/
 .navigator/research/
 docs/specs/
+.env
