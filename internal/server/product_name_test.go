@@ -51,19 +51,19 @@ func TestPublishCloudflareTokenPathMatchesDashboard(t *testing.T) {
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	ja := c.get("/admin/publish").Body
-	const jaPath = "右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「トークンを作成する」"
+	const jaPath = "右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「＋トークンを作成」"
 	if n := strings.Count(ja, jaPath); n != 2 {
 		t.Errorf("Japanese Cloudflare token path appears %d times, want 2 (Pages and Workers)", n)
 	}
 	expectContains(t, ja, "「アカウント」「Cloudflare Pages」「編集」", "「アカウント」「Workers スクリプト」「編集」")
-	expectNotContains(t, ja, "「プロファイル」→「API トークン」", "右上の人のマーク")
+	expectNotContains(t, ja, "「プロファイル」→「API トークン」", "右上の人のマーク", "カスタム トークン")
 
 	c.useEnglish()
 	en := c.get("/admin/publish").Body
-	const enPath = `profile icon (top right) → &#34;Settings&#34; → &#34;API credentials&#34; → &#34;API Tokens&#34; → &#34;Create Token&#34;`
+	const enPath = `profile icon (top right) → &#34;Settings&#34; → &#34;API credentials&#34; → &#34;API Tokens&#34; → &#34;+ Create Token&#34;`
 	if n := strings.Count(en, enPath) + strings.Count(en, strings.ReplaceAll(enPath, "&#34;", `"`)); n != 2 {
 		t.Errorf("English Cloudflare token path appears %d times, want 2 (Pages and Workers)", n)
 	}
 	expectContains(t, en, `"Account" / "Cloudflare Pages" / "Edit"`, `"Account" / "Workers Scripts" / "Edit"`)
-	expectNotContains(t, en, `"Profile" → "API Tokens"`, "person icon")
+	expectNotContains(t, en, `"Profile" → "API Tokens"`, "person icon", "Custom token")
 }

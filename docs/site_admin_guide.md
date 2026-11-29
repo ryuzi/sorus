@@ -169,7 +169,7 @@ PC に入れた sorus（アプリ版）の、起動と終了の動きです。
 | 項目 | 内容 |
 | :--- | :--- |
 | 計測タグ（任意） | Cloudflare Web Analytics や Google Analytics 4（GA4）の計測タグ全体を貼ると、公開ページに入ります。測定 ID だけでなく、発行元が示すスクリプト全体を登録してください。 |
-| Cloudflare Web Analytics の数字を sorus に表示する（任意） | Cloudflare Web Analytics の計測タグを使っているとき、API トークンを1つ入れると、その数字をダッシュボード・記事一覧・編集画面に出せます（下の「[Cloudflare Web Analytics の数字を sorus に表示する](#cloudflare-web-analytics-の数字を-sorus-に表示する)」）。 |
+| Cloudflare Web Analytics の数字を sorus に表示する（任意） | Cloudflare Web Analytics で公開サイトを測っているとき、API トークンを1つ入れると、その数字をダッシュボード・記事一覧・編集画面に出せます（下の「[Cloudflare Web Analytics の数字を sorus に表示する](#cloudflare-web-analytics-の数字を-sorus-に表示する)」）。 |
 | 詳細なアクセス解析の URL（任意） | Cloudflare Web Analytics または GA4 の解析画面 URL を入れると、ダッシュボードに「詳細なアクセス解析を開く」ボタンが出ます。国・端末など、sorus に出さない数字はこの画面で確かめます。タグではなく、解析画面をブラウザーで開いたときの `https://` URL を入力します。 |
 
 #### 読まれた数が見られる構成
@@ -207,19 +207,20 @@ Cloudflare Web Analytics または Google Analytics 4（GA4）を使う場合、
 
 #### Cloudflare Web Analytics の数字を sorus に表示する
 
-Cloudflare Web Analytics の計測タグを「計測タグ」に貼っているときは、API トークンを1つ入れるだけで、その数字を sorus のダッシュボード・記事一覧・編集画面に出せます。どのサイトの数字かは、貼った計測タグから sorus が読み取ります。Cloudflare にサイトを作ったり、設定を変えたりはしません。
+Cloudflare Web Analytics で公開サイトを測っているときは、API トークンを1つ入れるだけで、その数字を sorus のダッシュボード・記事一覧・編集画面に出せます。計測タグを貼らなくても、Cloudflare が自動で測っていれば表示できます。どのサイトの数字かは、同じ画面の「公開サイトURL」のドメイン（例: `media.example.jp`）で決めます。Cloudflare にサイトを作ったり、設定を変えたりはしません。
 
-1. [Cloudflare ダッシュボード](https://dash.cloudflare.com/)の右上のアイコンから **My Profile** → **API Tokens** を開き、**Create Token** → **Create Custom Token** を選びます。
-2. **Permissions** で **Account** → **Account Analytics** → **Read** を選び、**Account Resources** で自分のアカウントを選んでトークンを作ります。ほかの権限は付けません。
+1. [Cloudflare ダッシュボード](https://dash.cloudflare.com/)で、右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「＋トークンを作成」と進みます。
+2. 権限で「アカウント分析」（**Account Analytics**）を検索して「読み取り」（**Read**）だけを許可し、トークンを作ります。ほかの権限は付けません。
 3. 表示されたトークンをコピーし、sorus の「設定」→「基本設定」の「アクセス解析」にある **API トークン** に貼ります。
 4. **アカウント ID** には、Cloudflare のダッシュボードの URL（`https://dash.cloudflare.com/` のすぐ後ろ）にある 32 文字の英数字を入れます。公開先に Cloudflare Pages・Workers を設定しているときは、空欄のままでそのアカウントを使います。
-5. **保存して接続テスト** を押します。この画面の設定を保存してから Cloudflare に問い合わせ、結果を出します。
+5. 「基本設定」の上の **公開サイトURL** に、公開サイトの URL（例: `https://media.example.jp`）が入っているかを確かめます。空欄なら、接続テストで入れるよう案内が出ます。
+6. **保存して接続テスト** を押します。この画面の設定を保存してから Cloudflare に問い合わせ、結果を出します。
 
 | 接続テストの結果 | 意味と対処 |
 | :--- | :--- |
 | 接続できました。直近30日の閲覧数は N です。 | 以後、ダッシュボードなどに Cloudflare Web Analytics の数字が出ます。 |
-| 接続できましたが、直近30日にこのサイトが読まれた記録がありません。 | 接続はできているので、ダッシュボードなどには 0 と出ます。まだ読まれていないか、計測タグが公開サイトに入っていないか（「サイトに反映」したか）、「計測タグ」に貼ったタグが別のサイトのものかもしれません。Cloudflare の Web Analytics の画面に数字が出ているかを確かめます。Cloudflare に数字が出ているのにこの結果になるときは、sorus がタグからサイトを読み取れていない可能性があります。 |
-| 接続できませんでした。API トークンかアカウント ID が正しくないか… | トークンを作り直す（権限が **Account Analytics: Read** か）か、アカウント ID を確かめます。 |
+| 接続できましたが、直近30日に（ドメイン）で読まれた記録がありません。 | 接続はできているので、ダッシュボードなどには 0 と出ます。Cloudflare の Web Analytics の画面に、そのドメインの数字が出ているかを確かめます。出ていなければ、まだ読まれていないか、Cloudflare がそのドメインを測っていません。別のドメイン（`www` の有無など）で数字が出ているときは、「公開サイトURL」をそのドメインに合わせます。 |
+| 接続できませんでした。API トークンかアカウント ID が正しくないか… | トークンを作り直す（権限が「アカウント分析」の「読み取り」か）か、アカウント ID を確かめます。 |
 | Cloudflare に接続できませんでした。 | インターネットにつながっているかを確かめ、しばらくしてからもう一度押します。 |
 
 * 数字は 10 分ごとに Cloudflare から読み直します。「設定を保存する」を押すと、すぐに読み直します。

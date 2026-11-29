@@ -268,7 +268,7 @@
         <summary class="cursor-pointer select-none font-medium text-neutral-800">{{if $ja}}はじめに Cloudflare で用意するもの{{else}}What to prepare in Cloudflare first{{end}}</summary>
         <ol class="mt-2 list-decimal space-y-1 pl-5">
           <li>{{if $ja}}Cloudflare にログインし、画面の右上のアカウントのメニューから「アカウントのホーム」を開きます。アドレス欄の dash.cloudflare.com/ のあとに続く32文字の英数字が「アカウント ID」です。{{else}}Log in to Cloudflare and open "Account home" from the account menu at the top right. The 32 letters and digits after dash.cloudflare.com/ in the address bar are your "Account ID".{{end}}</li>
-          <li>{{if $ja}}右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「トークンを作成する」の順に選び、「カスタム トークン」で、権限に「アカウント」「Cloudflare Pages」「編集」を付けて作ります。{{else}}Open the profile icon (top right) → "Settings" → "API credentials" → "API Tokens" → "Create Token", and create a "Custom token" with the permission "Account" / "Cloudflare Pages" / "Edit".{{end}}</li>
+          <li>{{if $ja}}右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「＋トークンを作成」の順に選び、権限に「アカウント」「Cloudflare Pages」「編集」を付けて作ります。{{else}}Open the profile icon (top right) → "Settings" → "API credentials" → "API Tokens" → "+ Create Token", and create a token with the permission "Account" / "Cloudflare Pages" / "Edit".{{end}}</li>
           <li>{{if $ja}}表示されたトークンをコピーして、下の欄に貼り付けます（トークンはそのとき1回しか表示されません）。{{else}}Copy the token shown and paste it below (the token is shown only once).{{end}}</li>
         </ol>
         <p class="mt-2">{{if $ja}}プロジェクトがまだ無ければ、最初に「サイトに反映」したときに作ります。{{else}}If the project does not exist yet, it is created the first time you press "Update site".{{end}}</p>
@@ -313,7 +313,7 @@
         <ol class="mt-2 list-decimal space-y-1 pl-5">
           <li>{{if $ja}}Cloudflare にログインし、画面の右上のアカウントのメニューから「アカウントのホーム」を開きます。アドレス欄の dash.cloudflare.com/ のあとに続く32文字の英数字が「アカウント ID」です。{{else}}Log in to Cloudflare and open "Account home" from the account menu at the top right. The 32 letters and digits after dash.cloudflare.com/ in the address bar are your "Account ID".{{end}}</li>
           <li>{{if $ja}}左のメニューの「Workers & Pages」を一度開きます。初めてのときは、公開 URL に使う「workers.dev のサブドメイン」を決める画面が出ます。{{else}}Open "Workers & Pages" in the left menu once. The first time, you are asked to choose the "workers.dev subdomain" used in your public URL.{{end}}</li>
-          <li>{{if $ja}}右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「トークンを作成する」の順に選び、「カスタム トークン」で、権限に「アカウント」「Workers スクリプト」「編集」を付けて作ります。{{else}}Open the profile icon (top right) → "Settings" → "API credentials" → "API Tokens" → "Create Token", and create a "Custom token" with the permission "Account" / "Workers Scripts" / "Edit".{{end}}</li>
+          <li>{{if $ja}}右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「＋トークンを作成」の順に選び、権限に「アカウント」「Workers スクリプト」「編集」を付けて作ります。{{else}}Open the profile icon (top right) → "Settings" → "API credentials" → "API Tokens" → "+ Create Token", and create a token with the permission "Account" / "Workers Scripts" / "Edit".{{end}}</li>
           <li>{{if $ja}}表示されたトークンをコピーして、下の欄に貼り付けます（トークンはそのとき1回しか表示されません）。{{else}}Copy the token shown and paste it below (the token is shown only once).{{end}}</li>
         </ol>
         <p class="mt-2">{{if $ja}}Worker がまだ無ければ、最初に「サイトに反映」したときに作ります。Node.js や wrangler などの道具は要りません。{{else}}If the Worker does not exist yet, it is created the first time you press "Update site". No tools such as Node.js or wrangler are needed.{{end}}</p>

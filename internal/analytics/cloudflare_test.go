@@ -17,7 +17,7 @@ import (
 const (
 	cfTestToken   = "cf-secret-token-0123456789abcdefghij"
 	cfTestAccount = "0123456789abcdef0123456789abcdef"
-	cfTestSite    = "fedcba9876543210fedcba9876543210"
+	cfTestHost    = "media.example.jp"
 )
 
 // cfRequest は模擬サーバーが受け取った問い合わせ。
@@ -109,12 +109,12 @@ const cfReportBody = `{"data":{"viewer":{"accounts":[{
 const cfEmptyReportBody = `{"data":{"viewer":{"accounts":[{"hourly":[],"previous":[],"pages":[],"referrers":[]}]}},"errors":null}`
 
 func newTestCloudflare(f *fakeCloudflare, cache *CloudflareCache) *Cloudflare {
-	return NewCloudflare(CloudflareConfig{APIToken: cfTestToken, AccountID: cfTestAccount, SiteTag: cfTestSite,
+	return NewCloudflare(CloudflareConfig{APIToken: cfTestToken, AccountID: cfTestAccount, Host: cfTestHost,
 		Endpoint: f.srv.URL, Location: jstForTest, SelfHosts: []string{"media.example.jp"}, Cache: cache,
 		Now: func() time.Time { return cfTestNow }})
 }
 
-// 問い合わせの形: Bearer のトークン・JSON・データセット・siteTag と時刻の範囲（今日を含む30日と、その前の30日。境目は
+// 問い合わせの形: Bearer のトークン・JSON・データセット・公開サイトのホスト名（requestHost。siteTag は使わない）と時刻の範囲（今日を含む30日と、その前の30日。境目は
 // サイトのタイムゾーンの午前0時を協定世界時で送る）・1時間ごと（30日 = 720 時間）。
 func TestCloudflareReportRequestShape(t *testing.T) {
 	f := newFakeCloudflare(t, func(cfRequest) (int, string) { return http.StatusOK, cfReportBody })
@@ -127,18 +127,21 @@ func TestCloudflareReportRequestShape(t *testing.T) {
 	}
 	for _, want := range []string{
 		"accounts(filter: {accountTag: $account})",
-		"hourly: rumPageloadEventsAdaptiveGroups(limit: 720, filter: {siteTag: $site, datetime_geq: $from, datetime_lt: $to}, orderBy: [datetimeHour_ASC])",
-		"previous: rumPageloadEventsAdaptiveGroups(limit: 1, filter: {siteTag: $site, datetime_geq: $prevFrom, datetime_lt: $from})",
-		"pages: rumPageloadEventsAdaptiveGroups(limit: 10, filter: {siteTag: $site, datetime_geq: $from, datetime_lt: $to}, orderBy: [count_DESC])",
+		"hourly: rumPageloadEventsAdaptiveGroups(limit: 720, filter: {requestHost: $host, datetime_geq: $from, datetime_lt: $to}, orderBy: [datetimeHour_ASC])",
+		"previous: rumPageloadEventsAdaptiveGroups(limit: 1, filter: {requestHost: $host, datetime_geq: $prevFrom, datetime_lt: $from})",
+		"pages: rumPageloadEventsAdaptiveGroups(limit: 10, filter: {requestHost: $host, datetime_geq: $from, datetime_lt: $to}, orderBy: [count_DESC])",
 		"dimensions { requestPath }",
-		"referrers: rumPageloadEventsAdaptiveGroups(limit: 20, filter: {siteTag: $site, datetime_geq: $from, datetime_lt: $to}, orderBy: [count_DESC])",
+		"referrers: rumPageloadEventsAdaptiveGroups(limit: 20, filter: {requestHost: $host, datetime_geq: $from, datetime_lt: $to}, orderBy: [count_DESC])",
 		"dimensions { refererHost }", "count", "sum { visits }", "dimensions { datetimeHour }",
 	} {
 		if !strings.Contains(req.Query, want) {
 			t.Errorf("query lacks %q:\n%s", want, req.Query)
 		}
 	}
-	want := map[string]string{"account": cfTestAccount, "site": cfTestSite,
+	if strings.Contains(req.Query, "siteTag") || strings.Contains(req.Query, "$site") {
+		t.Errorf("the query must not filter by siteTag:\n%s", req.Query)
+	}
+	want := map[string]string{"account": cfTestAccount, "host": cfTestHost,
 		"from": "2026-10-30T15:00:00Z", "to": "2026-11-29T15:00:00Z", "prevFrom": "2026-09-30T15:00:00Z"}
 	for k, v := range want {
 		if req.Variables[k] != v {
@@ -148,8 +151,8 @@ func TestCloudflareReportRequestShape(t *testing.T) {
 	if len(req.Variables) != len(want) {
 		t.Errorf("variables = %v, want exactly %v", req.Variables, want)
 	}
-	if strings.Contains(req.Query, cfTestSite) || strings.Contains(req.Query, cfTestAccount) {
-		t.Error("the site tag and account must be sent as variables, not in the query text")
+	if strings.Contains(req.Query, cfTestHost) || strings.Contains(req.Query, cfTestAccount) {
+		t.Error("the host and account must be sent as variables, not in the query text")
 	}
 }
 
@@ -213,7 +216,7 @@ func TestCloudflareReportSiteTimeZoneDays(t *testing.T) {
 	}
 
 	// 協定世界時のサイト: 今は 2026-11-29T06:00Z。14:00Z・15:00Z・23:00Z はすべて 11月28日（昨日）。
-	utc := NewCloudflare(CloudflareConfig{APIToken: cfTestToken, AccountID: cfTestAccount, SiteTag: cfTestSite,
+	utc := NewCloudflare(CloudflareConfig{APIToken: cfTestToken, AccountID: cfTestAccount, Host: cfTestHost,
 		Endpoint: f.srv.URL, Location: time.UTC, Now: func() time.Time { return cfTestNow }})
 	r, err = utc.Report(context.Background(), 7)
 	if err != nil {
@@ -237,7 +240,7 @@ func TestCloudflareReportHalfHourTimeZone(t *testing.T) {
 			{"count":3,"sum":{"visits":2},"dimensions":{"datetimeHour":"2026-11-29T18:00:00Z"}}
 		]}]}}}`
 	})
-	cf := NewCloudflare(CloudflareConfig{APIToken: cfTestToken, AccountID: cfTestAccount, SiteTag: cfTestSite,
+	cf := NewCloudflare(CloudflareConfig{APIToken: cfTestToken, AccountID: cfTestAccount, Host: cfTestHost,
 		Endpoint: f.srv.URL, Location: ist, Now: func() time.Time { return cfTestNow }})
 	r, err := cf.Report(context.Background(), 1)
 	if err != nil {
@@ -331,12 +334,12 @@ func TestCloudflarePageViews(t *testing.T) {
 		t.Errorf("pages = %+v, complete = %v", pages, complete)
 	}
 	req := f.last(t)
-	if !strings.Contains(req.Query, "pages: rumPageloadEventsAdaptiveGroups(limit: 1000, filter: {siteTag: $site, datetime_geq: $from, datetime_lt: $to}, orderBy: [requestPath_ASC])") ||
+	if !strings.Contains(req.Query, "pages: rumPageloadEventsAdaptiveGroups(limit: 1000, filter: {requestHost: $host, datetime_geq: $from, datetime_lt: $to}, orderBy: [requestPath_ASC])") ||
 		strings.Contains(req.Query, "requestPath_gt") || strings.Contains(req.Query, "$after") {
 		t.Errorf("first pages query:\n%s", req.Query)
 	}
 	if req.Variables["from"] != "2026-10-30T15:00:00Z" || req.Variables["to"] != "2026-11-29T15:00:00Z" ||
-		req.Variables["site"] != cfTestSite || req.Variables["account"] != cfTestAccount || req.Auth != "Bearer "+cfTestToken {
+		req.Variables["host"] != cfTestHost || req.Variables["account"] != cfTestAccount || req.Auth != "Bearer "+cfTestToken {
 		t.Errorf("pages request = %+v", req)
 	}
 	if _, ok := req.Variables["after"]; ok {
@@ -386,7 +389,7 @@ func TestCloudflarePageViewsMoreThanAPage(t *testing.T) {
 			t.Errorf("request %d: after = %q (sent %v), want %q", i, after, ok, wantAfter)
 		}
 		if i > 0 && (!strings.Contains(reqs[i].Query, "$after: string") ||
-			!strings.Contains(reqs[i].Query, "filter: {siteTag: $site, datetime_geq: $from, datetime_lt: $to, requestPath_gt: $after}, orderBy: [requestPath_ASC]")) {
+			!strings.Contains(reqs[i].Query, "filter: {requestHost: $host, datetime_geq: $from, datetime_lt: $to, requestPath_gt: $after}, orderBy: [requestPath_ASC]")) {
 			t.Errorf("request %d query:\n%s", i, reqs[i].Query)
 		}
 	}
@@ -457,7 +460,7 @@ func TestCloudflareCache(t *testing.T) {
 	if n := f.calls.Load(); n != 3 {
 		t.Fatalf("calls after another period = %d, want 3", n)
 	}
-	other := NewCloudflare(CloudflareConfig{APIToken: "another-token-0123456789", AccountID: cfTestAccount, SiteTag: cfTestSite,
+	other := NewCloudflare(CloudflareConfig{APIToken: "another-token-0123456789", AccountID: cfTestAccount, Host: cfTestHost,
 		Endpoint: f.srv.URL, Location: jstForTest, Cache: cache, Now: func() time.Time { return cfTestNow }})
 	report(other, 30)
 	if n := f.calls.Load(); n != 4 {
@@ -607,7 +610,9 @@ func TestCloudflareErrors(t *testing.T) {
 		{"graphql authentication error", http.StatusOK, `{"data":null,"errors":[{"message":"authentication error"}]}`, CloudflareAuth},
 		{"graphql not authorized", http.StatusOK, `{"data":null,"errors":[{"message":"not authorized for that account"}]}`, CloudflareAuth},
 		{"no account", http.StatusOK, `{"data":{"viewer":{"accounts":[]}},"errors":null}`, CloudflareAuth},
-		{"graphql other error", http.StatusOK, `{"data":null,"errors":[{"message":"unknown field rumPageloadEventsAdaptiveGroups"}]}`, CloudflareUnavailable},
+		{"graphql other error", http.StatusOK, `{"data":null,"errors":[{"message":"unknown field rumPageloadEventsAdaptiveGroups"}]}`, CloudflareRejected},
+		// ホスト名で絞る項目名（cfHostFilterField）が違っていたときの形。0 ではなく、取得できなかったとする。
+		{"graphql unknown filter field", http.StatusOK, `{"data":null,"errors":[{"message":"unknown field \"requestHost\" in RumPageloadEventsAdaptiveGroupsFilter_InputObject","path":["viewer","accounts",0,"hourly"]}]}`, CloudflareRejected},
 		{"unexpected datetimeHour", http.StatusOK, `{"data":{"viewer":{"accounts":[{"hourly":[{"count":1,"sum":{"visits":1},"dimensions":{"datetimeHour":"2026-11-29"}}]}]}}}`, CloudflareUnavailable},
 		{"500", http.StatusInternalServerError, `upstream error`, CloudflareUnavailable},
 		{"broken json", http.StatusOK, `{"data":`, CloudflareUnavailable},
@@ -631,7 +636,7 @@ func TestCloudflareErrors(t *testing.T) {
 	// 接続できない・時間切れは CloudflareUnavailable。
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
-	cf := NewCloudflare(CloudflareConfig{APIToken: cfTestToken, AccountID: cfTestAccount, SiteTag: cfTestSite, Endpoint: closed.URL})
+	cf := NewCloudflare(CloudflareConfig{APIToken: cfTestToken, AccountID: cfTestAccount, Host: cfTestHost, Endpoint: closed.URL})
 	if _, err := cf.Report(context.Background(), 30); CloudflareErrorKindOf(err) != CloudflareUnavailable || err == nil ||
 		strings.Contains(err.Error(), cfTestToken) {
 		t.Errorf("connection refused error = %v", err)
@@ -645,33 +650,61 @@ func TestCloudflareErrors(t *testing.T) {
 	}))
 	t.Cleanup(slow.Close)
 	t.Cleanup(func() { close(release) })
-	cf = NewCloudflare(CloudflareConfig{APIToken: cfTestToken, AccountID: cfTestAccount, SiteTag: cfTestSite, Endpoint: slow.URL,
+	cf = NewCloudflare(CloudflareConfig{APIToken: cfTestToken, AccountID: cfTestAccount, Host: cfTestHost, Endpoint: slow.URL,
 		Client: &http.Client{Timeout: 50 * time.Millisecond}})
 	if _, err := cf.Report(context.Background(), 30); CloudflareErrorKindOf(err) != CloudflareUnavailable || err == nil {
 		t.Errorf("timeout error = %v", err)
 	}
-	if CloudflareErrorKindOf(io.EOF) != CloudflareUnavailable {
+	if CloudflareErrorKindOf(io.EOF) != CloudflareUnavailable || CloudflareErrorReason(io.EOF) != "" {
 		t.Error("a plain error must be reported as unavailable")
 	}
 }
 
-// 計測タグから Cloudflare Web Analytics のサイトの識別子（data-cf-beacon の token）を読む。
-func TestCloudflareSiteTag(t *testing.T) {
-	for _, tc := range []struct{ tag, want string }{
-		{`<!-- Cloudflare Web Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "0123456789abcdef0123456789abcdef"}'></script><!-- End Cloudflare Web Analytics -->`,
-			"0123456789abcdef0123456789abcdef"},
-		{`<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon="{&quot;token&quot;:&quot;abcdef0123456789abcdef0123456789&quot;,&quot;spa&quot;:true}"></script>`,
-			"abcdef0123456789abcdef0123456789"},
-		{"<script DATA-CF-BEACON = '{\"spa\": false, \"token\": \"  aaaaaaaa11111111  \"}'></script>", "aaaaaaaa11111111"},
-		{`<script async src="https://www.googletagmanager.com/gtag/js?id=G-XXXX"></script>`, ""},
+// 公開サイトの URL から、数字を読むホスト名を得る（小文字・ポートなし・www は残す）。
+func TestCloudflareHost(t *testing.T) {
+	for _, tc := range []struct{ url, want string }{
+		{"https://media.example.jp", "media.example.jp"},
+		{"https://Media.Example.JP:8443/blog/", "media.example.jp"},
+		{"https://www.example.jp/", "www.example.jp"},
+		{"  http://example.jp.  ", "example.jp"},
+		{"example.jp/path", "example.jp"},
 		{"", ""},
-		{`<script data-cf-beacon='{"token": "short"}'></script>`, ""},
-		{`<script data-cf-beacon='{"token": "bad token with spaces 0123"}'></script>`, ""},
-		{`<script data-cf-beacon='{"token": "abc"`, ""},
-		{`<script data-cf-beacon='not json'></script>`, ""},
+		{"   ", ""},
+		{"https://", ""},
+		{"https://[::1]:8080", "::1"},
 	} {
-		if got := CloudflareSiteTag(tc.tag); got != tc.want {
-			t.Errorf("CloudflareSiteTag(%q) = %q, want %q", tc.tag, got, tc.want)
+		if got := CloudflareHost(tc.url); got != tc.want {
+			t.Errorf("CloudflareHost(%q) = %q, want %q", tc.url, got, tc.want)
 		}
+	}
+}
+
+// Cloudflare が問い合わせを受け付けなかった（未確認の項目名が違うなど）ときは、0 の数字ではなく CloudflareRejected の
+// 誤りにし、画面に出せる短い理由（トークンを伏せ、長すぎれば切る）を持たせる。覚えておく場合も同じ誤りを返す。
+func TestCloudflareRejectedQuery(t *testing.T) {
+	long := strings.Repeat("x", 300)
+	f := newFakeCloudflare(t, func(cfRequest) (int, string) {
+		return http.StatusOK, `{"data":null,"errors":[{"message":"unknown field \"requestHost\" (token ` + cfTestToken + `) ` + long + `"},{"message":"second"}]}`
+	})
+	cache := NewCloudflareCache(time.Minute, time.Minute, func() time.Time { return cfTestNow })
+	for range 2 {
+		r, err := newTestCloudflare(f, cache).Report(context.Background(), 30)
+		if err == nil {
+			t.Fatalf("want an error, got report %+v", r.Period)
+		}
+		if CloudflareErrorKindOf(err) != CloudflareRejected {
+			t.Fatalf("kind = %d, want CloudflareRejected (%v)", CloudflareErrorKindOf(err), err)
+		}
+		reason := CloudflareErrorReason(err)
+		if !strings.HasPrefix(reason, `unknown field "requestHost" (token [redacted]) xxx`) || !strings.HasSuffix(reason, "…") ||
+			len([]rune(reason)) != cfReasonMaxRunes+1 {
+			t.Errorf("reason = %q", reason)
+		}
+		if strings.Contains(reason, cfTestToken) || strings.Contains(err.Error(), cfTestToken) {
+			t.Errorf("the token leaked: %q / %v", reason, err)
+		}
+	}
+	if n := f.calls.Load(); n != 1 {
+		t.Errorf("calls = %d, want 1 (the failure is remembered briefly)", n)
 	}
 }

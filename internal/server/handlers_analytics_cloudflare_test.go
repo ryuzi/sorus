@@ -20,11 +20,13 @@ import (
 
 // 試験だけの Cloudflare の値（実際のトークン・アカウントではない）。
 const (
-	cfTestToken     = "cf-test-token-THIS-MUST-NEVER-BE-SHOWN-0123"
-	cfTestAccount   = "0123456789abcdef0123456789abcdef"
-	cfTestSiteTag   = "fedcba9876543210fedcba9876543210"
-	cfTestBeaconTag = `<!-- Cloudflare Web Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "` + cfTestSiteTag + `"}'></script>`
-	gaTestTag       = `<script async src="https://www.googletagmanager.com/gtag/js?id=G-TEST"></script>`
+	cfTestToken   = "cf-test-token-THIS-MUST-NEVER-BE-SHOWN-0123"
+	cfTestAccount = "0123456789abcdef0123456789abcdef"
+	// cfTestSiteURL は試験の公開サイトの URL（generalSettingsForm の base_url と同じ）。cfTestHost はそのホスト名。
+	cfTestSiteURL = "https://media.example.jp"
+	cfTestHost    = "media.example.jp"
+	// gaTestTag は Cloudflare のものでない計測タグ。Cloudflare の数字は計測タグに頼らないことを確かめるのに使う。
+	gaTestTag = `<script async src="https://www.googletagmanager.com/gtag/js?id=G-TEST"></script>`
 )
 
 // fakeCFAnalytics は Cloudflare の GraphQL Analytics API の模擬サーバー。status・report・pages で応答を決める。
@@ -39,9 +41,11 @@ type fakeCFAnalytics struct {
 	pages    string
 	pagesFn  func(after string) string
 	auths    []string
-	siteTags []string
+	hosts    []string
 	accounts []string
 	afters   []string
+	// siteTagged は siteTag で絞った（または $site を送った）問い合わせの数。0 でなければならない。
+	siteTagged int
 }
 
 // useFakeCloudflareAnalytics は Cloudflare への問い合わせ先を模擬サーバーにし、覚えた数字を捨てる。
@@ -58,7 +62,10 @@ func useFakeCloudflareAnalytics(t *testing.T) *fakeCFAnalytics {
 		_ = json.Unmarshal(raw, &body)
 		f.mu.Lock()
 		f.auths = append(f.auths, r.Header.Get("Authorization"))
-		f.siteTags = append(f.siteTags, body.Variables["site"])
+		f.hosts = append(f.hosts, body.Variables["host"])
+		if _, ok := body.Variables["site"]; ok || strings.Contains(body.Query, "siteTag") {
+			f.siteTagged++
+		}
 		f.accounts = append(f.accounts, body.Variables["account"])
 		status, out := f.status, f.report
 		if strings.Contains(body.Query, "SorusPages") {
@@ -104,7 +111,7 @@ func (f *fakeCFAnalytics) healthy() {
 	f.status, f.report, f.pages, f.pagesFn = http.StatusOK, cfReportResponse(), cfPagesResponse, nil
 }
 
-func (f *fakeCFAnalytics) lastRequest(t *testing.T) (auth, site, account string) {
+func (f *fakeCFAnalytics) lastRequest(t *testing.T) (auth, host, account string) {
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -112,7 +119,10 @@ func (f *fakeCFAnalytics) lastRequest(t *testing.T) (auth, site, account string)
 		t.Fatal("no request reached the fake Cloudflare")
 	}
 	n := len(f.auths) - 1
-	return f.auths[n], f.siteTags[n], f.accounts[n]
+	if f.siteTagged != 0 {
+		t.Errorf("%d requests filtered by siteTag; the site must be chosen by requestHost only", f.siteTagged)
+	}
+	return f.auths[n], f.hosts[n], f.accounts[n]
 }
 
 // cfReportResponse は Report の応答: 今日 11 PV（訪問 7）・昨日 3 PV・直近30日 300 PV・前の30日 200 PV。ページは記事・
@@ -162,10 +172,15 @@ func cfPathsPage(paths []string, views int) string {
 	return `{"data":{"viewer":{"accounts":[{"pages":[` + strings.Join(groups, ",") + `]}]}}}`
 }
 
-// configureCloudflareAnalytics は Cloudflare Web Analytics の計測タグ・API トークン・アカウント ID を保存する。
+// configureCloudflareAnalytics は API トークン・アカウント ID を保存する。計測タグは Cloudflare のものでなくてよい
+// （Cloudflare の数字は計測タグに頼らない）。公開サイトの URL が無ければ cfTestSiteURL を保存する。
 func configureCloudflareAnalytics(t *testing.T, env *testEnv) {
 	t.Helper()
-	for k, v := range map[string]string{"analytics_tag": cfTestBeaconTag, settingCFAnalyticsToken: cfTestToken, settingCFAnalyticsAccount: cfTestAccount} {
+	settings := map[string]string{"analytics_tag": gaTestTag, settingCFAnalyticsToken: cfTestToken, settingCFAnalyticsAccount: cfTestAccount}
+	if env.server.getSetting("base_url", env.server.getBaseURL()) == "" {
+		settings["base_url"] = cfTestSiteURL
+	}
+	for k, v := range settings {
 		if err := upsertSetting(env.db, k, v); err != nil {
 			t.Fatal(err)
 		}
@@ -187,10 +202,12 @@ func expectNoToken(t *testing.T, where, text string) {
 	}
 }
 
-// generalFormWithCloudflare は基本設定のフォームに Cloudflare Web Analytics の欄を足したもの。
+// generalFormWithCloudflare は基本設定のフォームに Cloudflare Web Analytics の欄を足したもの。計測タグは Cloudflare の
+// ものでない（要らないことを確かめる）。公開サイトの URL は cfTestSiteURL。
 func generalFormWithCloudflare(token, account string) url.Values {
 	form := generalSettingsForm()
-	form.Set("analytics_tag", cfTestBeaconTag)
+	form.Set("analytics_tag", gaTestTag)
+	form.Set("base_url", cfTestSiteURL+"/")
 	form.Set(formCFAnalyticsToken, token)
 	form.Set(formCFAnalyticsAccount, account)
 	return form
@@ -214,7 +231,7 @@ func TestCloudflareAnalyticsSettingsSave(t *testing.T) {
 	}
 	after := env.server.remoteGeneralSettings()
 	expectNoToken(t, "the settings pushed to the publish server", fmt.Sprintf("%+v", after))
-	if after.AnalyticsTag != cfTestBeaconTag || pushedBefore.AnalyticsTag == after.AnalyticsTag {
+	if after.AnalyticsTag != gaTestTag || pushedBefore.AnalyticsTag == after.AnalyticsTag {
 		t.Errorf("the tracking tag should still be pushed: %+v", after)
 	}
 
@@ -225,7 +242,9 @@ func TestCloudflareAnalyticsSettingsSave(t *testing.T) {
 	expectContains(t, sec, "Cloudflare Web Analytics の数字を SORUS に表示する（任意）", `name="cf_analytics_api_token" type="password"`,
 		`placeholder="保存済み（変えるときだけ入力）"`, `name="cf_analytics_account_id" type="text" value="`+cfTestAccount+`"`,
 		`id="cf-analytics-status"`, "接続済みです。", `name="cf_analytics_test" value="1" class="btn btn-secondary btn-sm">保存して接続テスト</button>`,
-		`name="cf_analytics_disconnect" value="1" class="btn btn-ghost btn-sm" data-confirm=`, "Account Analytics: Read")
+		`name="cf_analytics_disconnect" value="1" class="btn btn-ghost btn-sm" data-confirm=`, "「＋トークンを作成」",
+		"権限で「アカウント分析」を検索して「読み取り」だけを許可したトークン", "この画面の上の「公開サイトURL」のドメイン")
+	expectNotContains(t, sec, "計測タグから", "Account Analytics: Read")
 
 	// トークンの欄が空なら、保存済みのトークンを使い続ける（アカウント ID は入力どおりにする）。
 	expectRedirect(t, adm.postForm("/admin/settings/general", generalFormWithCloudflare("", "")), "/admin/settings/general?flash=settings_saved")
@@ -284,7 +303,8 @@ func TestCloudflareAnalyticsSettingsSave(t *testing.T) {
 	expectContains(t, en, "Show Cloudflare Web Analytics numbers in SORUS (optional)", "Save and test connection", "API token", "Account ID")
 }
 
-// 基本設定の「アクセス解析」の並び（計測タグ → Cloudflare → 詳細な URL）と、計測タグが Cloudflare のものでないときの案内。
+// 基本設定の「アクセス解析」の並び（計測タグ → Cloudflare → 詳細な URL）。計測タグが Cloudflare のものでなくても、
+// 計測タグを貼るようには求めない（未接続の案内）。
 // Enter キーで送ったときに「保存して接続テスト」が既定のボタンにならないよう、先頭に「設定を保存する」を置く。
 func TestCloudflareAnalyticsSettingsSection(t *testing.T) {
 	env := newTestEnv(t)
@@ -299,8 +319,8 @@ func TestCloudflareAnalyticsSettingsSection(t *testing.T) {
 	if iTag < 0 || iCF < 0 || iURL < 0 || !(iTag < iCF && iCF < iURL) {
 		t.Errorf("order: tag=%d cloudflare=%d url=%d", iTag, iCF, iURL)
 	}
-	expectContains(t, sec, "先に、上の「計測タグ」に Cloudflare Web Analytics のタグを貼ってください。")
-	expectNotContains(t, sec, `name="cf_analytics_disconnect"`, "placeholder=\"0")
+	expectContains(t, sec, "未接続です。API トークンを入れて「保存して接続テスト」を押してください。")
+	expectNotContains(t, sec, `name="cf_analytics_disconnect"`, "placeholder=\"0", "計測タグ」に Cloudflare")
 
 	form := body[indexOf(t, body, `<form method="post" action="/admin/settings/general"`):]
 	firstSubmit := form[indexOf(t, form, `type="submit"`)-len(`<button `):]
@@ -310,6 +330,38 @@ func TestCloudflareAnalyticsSettingsSection(t *testing.T) {
 	if strings.Contains(firstSubmit[:120], "cf_analytics") {
 		t.Error("the default button must not run the connection test")
 	}
+}
+
+// どのサイトの数字かは「公開サイトURL」のホスト名で決める。計測タグが Cloudflare のものでなくても（無くても）接続済みに
+// なり、公開サイトの URL が空・この PC なら、その欄に入れるよう案内する（Cloudflare の数字は出さない）。
+func TestCloudflareAnalyticsNeedsSiteURL(t *testing.T) {
+	env := newTestEnv(t)
+	adm := env.loggedIn(admin)
+	configureCloudflareAnalytics(t, env)
+	if err := upsertSetting(env.db, "analytics_tag", ""); err != nil {
+		t.Fatal(err)
+	}
+	status := func() string {
+		t.Helper()
+		body := adm.get("/admin/settings/general").Body
+		sec := body[indexOf(t, body, `<p id="cf-analytics-status"`):]
+		return sec[:indexOf(t, sec, "</p>")]
+	}
+	expectContains(t, status(), "接続済みです。")
+	if c, ok := env.server.cloudflareAnalyticsCandidate(); !ok || env.server.cloudflareAnalyticsConfig().Host != cfTestHost {
+		t.Fatalf("with a site URL and no tag, Cloudflare must be a candidate: %+v %v", c, ok)
+	}
+	for _, siteURL := range []string{"", "http://localhost:8080", "http://127.0.0.1:8080/"} {
+		if err := upsertSetting(env.db, "base_url", siteURL); err != nil {
+			t.Fatal(err)
+		}
+		expectContains(t, status(), "この画面の上の「公開サイトURL」に、公開サイトの URL（例: https://media.example.jp）を入れてください。")
+		if _, ok := env.server.cloudflareAnalyticsCandidate(); ok {
+			t.Errorf("site URL %q: Cloudflare must not be a candidate", siteURL)
+		}
+	}
+	adm.useEnglish()
+	expectContains(t, status(), "Enter your public site&#39;s URL (e.g. https://media.example.jp) in &#34;Public site URL&#34; at the top of this page.")
 }
 
 // アカウント ID が空なら、公開先（Cloudflare Pages・Workers）のアカウント ID を使う。詳しい画面はそのアカウントの
@@ -338,8 +390,8 @@ func TestCloudflareAnalyticsAccountFromPublish(t *testing.T) {
 		c.Name != analytics.SourceCloudflare {
 		t.Fatalf("candidate = %+v (%v)", c, ok)
 	}
-	if got := env.server.cloudflareAnalyticsConfig(); got.AccountID != pagesAccount || got.SiteTag != cfTestSiteTag {
-		t.Errorf("config = account %q site %q", got.AccountID, got.SiteTag)
+	if got := env.server.cloudflareAnalyticsConfig(); got.AccountID != pagesAccount || got.Host != cfTestHost {
+		t.Errorf("config = account %q host %q", got.AccountID, got.Host)
 	}
 	body := adm.get("/admin/settings/general").Body
 	expectContains(t, body, `name="cf_analytics_account_id" type="text" value="" placeholder="`+pagesAccount+`"`,
@@ -412,9 +464,16 @@ func TestCloudflareAnalyticsConnectionTest(t *testing.T) {
 	// トースト（layout.html の data-flash）でも知らせる。失敗はエラーの色にする。
 	expectContains(t, body, `data-flash="Cloudflare Web Analytics に接続できました。直近30日の閲覧数は 300 です。"`, `data-flash-error="false"`)
 	expectNotContains(t, body, `id="cf-analytics-status"`)
-	auth, site, account := f.lastRequest(t)
-	if auth != "Bearer "+cfTestToken || site != cfTestSiteTag || account != cfTestAccount {
-		t.Errorf("request: auth=%q site=%q account=%q", auth, site, account)
+	auth, host, account := f.lastRequest(t)
+	if auth != "Bearer "+cfTestToken || host != cfTestHost || account != cfTestAccount {
+		t.Errorf("request: auth=%q host=%q account=%q", auth, host, account)
+	}
+	// ホスト名は公開サイトの URL から、小文字・ポートなしで取る（www は除かない）。
+	upper := generalFormWithCloudflare("", cfTestAccount)
+	upper.Set("base_url", "https://WWW.Example.JP:8443/blog/")
+	expectContains(t, test(upper), "notice-success")
+	if _, host, _ := f.lastRequest(t); host != "www.example.jp" {
+		t.Errorf("host from an upper-case URL with a port = %q, want www.example.jp", host)
 	}
 	// 保存のたびに覚えた数字を捨てるため、続けて押しても毎回問い合わせる。
 	before := f.calls.Load()
@@ -423,24 +482,37 @@ func TestCloudflareAnalyticsConnectionTest(t *testing.T) {
 		t.Errorf("the second test did not reach Cloudflare (calls %d -> %d)", before, f.calls.Load())
 	}
 
-	// 接続できても1回も読まれていなければ、接続テストだけが理由の候補（まだ読まれていない・タグが無い・別のサイトのタグ）を伝える。
+	// 接続できても1回も読まれていなければ、接続テストだけが、読んだホスト名を示して Cloudflare の画面を確かめるよう伝える。
 	f.respond(http.StatusOK, cfNoDataResponse)
 	body = test(generalFormWithCloudflare("", cfTestAccount))
-	expectContains(t, body, `class="notice notice-warn mt-2">接続できましたが、直近30日にこのサイトが読まれた記録がありません（画面には 0 と表示します）。`,
-		"上の計測タグが別のサイトのものかもしれません", `data-flash-error="true"`)
+	expectContains(t, body, `class="notice notice-warn mt-2">接続できましたが、直近30日に media.example.jp で読まれた記録がありません（画面には 0 と表示します）。Cloudflare の Web Analytics の画面に、このドメインの数字が出ているかを確かめてください。</p>`,
+		`data-flash-error="true"`)
+	// 項目名が違う（未確認の requestHost が通らない）などで Cloudflare が受け付けなければ、0 ではなく失敗として理由を短く出す。
+	f.respond(http.StatusOK, `{"data":null,"errors":[{"message":"unknown field \"requestHost\""}]}`)
+	body = test(generalFormWithCloudflare("", cfTestAccount))
+	expectContains(t, body, "Cloudflare に接続できましたが、問い合わせを受け付けませんでした（理由: unknown field &#34;requestHost&#34;）。", `data-flash-error="true"`)
+	expectNotContains(t, body, "閲覧数は 0", "記録がありません")
 	f.respond(http.StatusUnauthorized, `{"errors":[{"message":"Unauthorized"}]}`)
 	expectContains(t, test(generalFormWithCloudflare("", cfTestAccount)), "接続できませんでした。API トークンかアカウント ID が正しくないか、トークンに「アカウント分析の読み取り」の許可がありません。",
 		`data-flash-error="true"`)
-	f.respond(http.StatusOK, `{"data":null,"errors":[{"message":"error for Bearer `+cfTestToken+`"}]}`)
+	f.respond(http.StatusBadGateway, `{"errors":[{"message":"error for Bearer `+cfTestToken+`"}]}`)
 	expectContains(t, test(generalFormWithCloudflare("", cfTestAccount)), "Cloudflare に接続できませんでした。インターネットにつながっているかを確かめて")
+	f.respond(http.StatusOK, `{"data":null,"errors":[{"message":"error for Bearer `+cfTestToken+`"}]}`)
+	expectContains(t, test(generalFormWithCloudflare("", cfTestAccount)), "（理由: error for Bearer [redacted]）")
 	f.srv.Close()
 	expectContains(t, test(generalFormWithCloudflare("", cfTestAccount)), "Cloudflare に接続できませんでした。")
 
 	// 足りない設定は問い合わせる前に伝える。
 	calls := f.calls.Load()
-	noTag := generalFormWithCloudflare("", cfTestAccount)
-	noTag.Set("analytics_tag", gaTestTag)
-	expectContains(t, test(noTag), "先に、上の「計測タグ」に Cloudflare Web Analytics のタグを貼ってください。")
+	noSiteURL := generalFormWithCloudflare("", cfTestAccount)
+	noSiteURL.Set("base_url", "")
+	expectContains(t, test(noSiteURL), "この画面の上の「公開サイトURL」に、公開サイトの URL（例: https://media.example.jp）を入れてください。")
+	if _, ok := env.server.cloudflareAnalyticsCandidate(); ok {
+		t.Error("without the public site URL, Cloudflare must not be a candidate")
+	}
+	localSite := generalFormWithCloudflare("", cfTestAccount)
+	localSite.Set("base_url", "http://localhost:8080")
+	expectContains(t, test(localSite), "この画面の上の「公開サイトURL」に")
 	noAccount := generalFormWithCloudflare("", "")
 	expectContains(t, test(noAccount), "アカウント ID を入れてください。")
 	disconnect := generalFormWithCloudflare("", cfTestAccount)
@@ -506,7 +578,7 @@ func TestDashboardShowsCloudflareNumbers(t *testing.T) {
 	}
 	// 基本設定を保存したら読み直す。
 	form := generalSettingsForm()
-	form.Set("analytics_tag", cfTestBeaconTag)
+	form.Set("analytics_tag", gaTestTag)
 	form.Set("base_url", testBaseURL)
 	expectRedirect(t, c.postForm("/admin/settings/general", form), "/admin/settings/general?flash=settings_saved")
 	c.get("/admin")
@@ -671,14 +743,14 @@ func TestDashboardCloudflareEmptyIsZero(t *testing.T) {
 	// 接続テストは理由の候補を伝えるが、画面の数字は Cloudflare の 0 のまま（内蔵の数字に戻さない）。
 	form := generalFormWithCloudflare("", cfTestAccount)
 	form.Set(formCFAnalyticsTest, "1")
-	expectContains(t, c.postForm("/admin/settings/general", form).Body, "接続できましたが、直近30日にこのサイトが読まれた記録がありません")
+	expectContains(t, c.postForm("/admin/settings/general", form).Body, "接続できましたが、直近30日に media.example.jp で読まれた記録がありません")
 	body = c.get("/admin").Body
 	expectContains(t, body, "Cloudflare Web Analytics の数字です")
 	expectNotContains(t, body, `id="analytics-notice"`)
 
 	c.useEnglish()
 	form.Set(formCFAnalyticsTest, "1")
-	expectContains(t, c.postForm("/admin/settings/general", form).Body, "Connected, but no views of this site were recorded in the last 30 days (the screens show 0).")
+	expectContains(t, c.postForm("/admin/settings/general", form).Body, "Connected, but no views on media.example.jp were recorded in the last 30 days (the screens show 0).")
 }
 
 // 記事ごとの閲覧数は、1000 件を超えるパスも続きを読んですべて数える（上位 1000 件より後の記事も 0 にならない）。

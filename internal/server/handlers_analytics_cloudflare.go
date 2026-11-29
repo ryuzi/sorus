@@ -2,7 +2,8 @@ package server
 
 // Cloudflare Web Analytics の数字を sorus に表示する（docs/specs/analytics-unify.md D5・D6・§3.3-2）。基本設定の
 // 「アクセス解析」で、アカウント分析の読み取りだけを許可した API トークン1つ（と、要ればアカウント ID）を保存すると、
-// ダッシュボード・記事一覧・編集画面がその数字を出す（出どころの選び方は analytics_sources.go）。Cloudflare 固有の
+// ダッシュボード・記事一覧・編集画面がその数字を出す（出どころの選び方は analytics_sources.go）。どのサイトの数字かは、
+// 基本設定の「公開サイトURL」のホスト名で決める（計測タグは要らない。Cloudflare が自動で測れるため）。Cloudflare 固有の
 // 問い合わせは internal/analytics/cloudflare.go に閉じ込め、ここでは設定の保存・接続テスト・記事との照合だけを行う。
 //
 // 秘密情報: API トークンは公開先の秘密情報と同じく settings に保存し、画面に出さない（空欄で保存すれば保存済みのものを
@@ -53,16 +54,17 @@ var cloudflareAnalyticsCache = analytics.NewCloudflareCache(analytics.Cloudflare
 
 // cloudflareAnalyticsConfig は保存済みの設定から決めた、Cloudflare Web Analytics を読むのに要るもの。
 type cloudflareAnalyticsConfig struct {
-	Token, AccountID, SiteTag string
+	// Host は数字を読む公開サイトのホスト名（cloudflareAnalyticsHost）。
+	Token, AccountID, Host string
 }
 
 // ready は数字を読めるだけの設定がそろっているか。
 func (c cloudflareAnalyticsConfig) ready() bool {
-	return c.Token != "" && c.AccountID != "" && c.SiteTag != ""
+	return c.Token != "" && c.AccountID != "" && c.Host != ""
 }
 
 // cloudflareAnalyticsConfig は保存済みの設定を読む。アカウント ID が空なら公開先（Cloudflare Pages・Workers）の
-// アカウント ID を使う。サイトの識別子は保存済みの計測タグから読む（analytics.CloudflareSiteTag）。
+// アカウント ID を使う。
 func (s *Server) cloudflareAnalyticsConfig() cloudflareAnalyticsConfig {
 	cfg := cloudflareAnalyticsConfig{Token: s.getSetting(settingCFAnalyticsToken, ""), AccountID: s.getSetting(settingCFAnalyticsAccount, "")}
 	if cfg.Token == "" {
@@ -71,8 +73,18 @@ func (s *Server) cloudflareAnalyticsConfig() cloudflareAnalyticsConfig {
 	if cfg.AccountID == "" {
 		cfg.AccountID = s.cloudflarePublishAccountID()
 	}
-	cfg.SiteTag = analytics.CloudflareSiteTag(s.getSetting("analytics_tag", ""))
+	cfg.Host = s.cloudflareAnalyticsHost()
 	return cfg
+}
+
+// cloudflareAnalyticsHost は Cloudflare Web Analytics の数字を読む公開サイトのホスト名（基本設定の「公開サイトURL」。
+// 小文字・ポートなし）。公開サイトの URL が無い・この PC（localhost など）なら ""（公開サイトの URL を入れるよう伝える）。
+func (s *Server) cloudflareAnalyticsHost() string {
+	host := analytics.CloudflareHost(s.getSetting("base_url", s.getBaseURL()))
+	if host == "" || isLoopbackHost(host) {
+		return ""
+	}
+	return host
 }
 
 // cloudflarePublishAccountID は公開先が Cloudflare Pages・Workers なら、そのアカウント ID を返す。無ければ ""。
@@ -108,7 +120,7 @@ func validCFAccountID(id string) bool {
 // 自分のサイトのホスト名からの移動を「直接」にする（内蔵の集計と同じ）。
 func (s *Server) newCloudflareAnalytics(cfg cloudflareAnalyticsConfig) *analytics.Cloudflare {
 	return analytics.NewCloudflare(analytics.CloudflareConfig{
-		APIToken: cfg.Token, AccountID: cfg.AccountID, SiteTag: cfg.SiteTag,
+		APIToken: cfg.Token, AccountID: cfg.AccountID, Host: cfg.Host,
 		Endpoint: cloudflareAnalyticsEndpoint, Location: s.timeLocation(), SelfHosts: s.analyticsSelfHosts(),
 		Cache: cloudflareAnalyticsCache, Now: clockNow,
 	})
@@ -200,8 +212,8 @@ type cloudflareAnalyticsSettings struct {
 	// AccountID は保存済み（入力の誤りで表示し直すときは入力中）のアカウント ID。PublishAccountID は公開先
 	// （Cloudflare Pages・Workers）のアカウント ID で、AccountID が空のときに使う。
 	AccountID, PublishAccountID string
-	// HasSiteTag は保存済みの計測タグが Cloudflare Web Analytics のもの（サイトの識別子を読み取れる）か。
-	HasSiteTag bool
+	// Host は数字を読む公開サイトのホスト名（「公開サイトURL」から。無ければ ""）。
+	Host string
 	// Test は「保存して接続テスト」の結果（押したときだけ）。
 	Test *cloudflareAnalyticsTest
 }
@@ -215,12 +227,12 @@ type cloudflareAnalyticsTest struct {
 // Status は今の状態を表す1行の i18n キー。
 func (v cloudflareAnalyticsSettings) Status() string {
 	switch {
-	case !v.HasSiteTag:
-		return "cf_analytics_status_need_tag"
 	case !v.TokenSet:
 		return "cf_analytics_status_off"
 	case v.AccountID == "" && v.PublishAccountID == "":
 		return "cf_analytics_status_need_account"
+	case v.Host == "":
+		return "cf_analytics_status_no_site_url"
 	}
 	return "cf_analytics_status_on"
 }
@@ -231,7 +243,7 @@ func (s *Server) cloudflareAnalyticsSettings() cloudflareAnalyticsSettings {
 		TokenSet:         s.getSetting(settingCFAnalyticsToken, "") != "",
 		AccountID:        s.getSetting(settingCFAnalyticsAccount, ""),
 		PublishAccountID: s.cloudflarePublishAccountID(),
-		HasSiteTag:       analytics.CloudflareSiteTag(s.getSetting("analytics_tag", "")) != "",
+		Host:             s.cloudflareAnalyticsHost(),
 	}
 }
 
@@ -278,8 +290,8 @@ func (s *Server) renderCloudflareAnalyticsTest(c echo.Context) error {
 }
 
 // testCloudflareAnalytics は保存済みの設定で直近 analyticsDays 日の数字を読んでみる。覚えておいた結果（取得できなかった
-// ことを含む）は捨ててから、必ず Cloudflare に問い合わせる。足りない設定・トークンの問題・データが無い（サイトの識別子の
-// 取り違えを含む）・接続できないを区別して伝える。
+// ことを含む）は捨ててから、必ず Cloudflare に問い合わせる。足りない設定・トークンの問題・データが無い（ホスト名の
+// 違いを含む）・接続できないを区別して伝える。
 func (s *Server) testCloudflareAnalytics(ctx context.Context, lang string) cloudflareAnalyticsTest {
 	cloudflareAnalyticsCache.Clear()
 	msg := func(key string, args ...any) string { return i18n.Translate(lang, key, args...) }
@@ -287,25 +299,29 @@ func (s *Server) testCloudflareAnalytics(ctx context.Context, lang string) cloud
 	switch {
 	case cfg.Token == "":
 		return cloudflareAnalyticsTest{Message: msg("cf_analytics_test_need_token")}
-	case cfg.SiteTag == "":
-		return cloudflareAnalyticsTest{Message: msg("cf_analytics_status_need_tag")}
 	case cfg.AccountID == "":
 		return cloudflareAnalyticsTest{Message: msg("cf_analytics_status_need_account")}
+	case cfg.Host == "":
+		return cloudflareAnalyticsTest{Message: msg("cf_analytics_status_no_site_url")}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	r, err := s.newCloudflareAnalytics(cfg).Report(ctx, analyticsDays)
 	if err != nil {
 		s.echo.Logger.Warnf("server: cloudflare analytics connection test: %v", err)
-		if analytics.CloudflareErrorKindOf(err) == analytics.CloudflareAuth {
+		switch analytics.CloudflareErrorKindOf(err) {
+		case analytics.CloudflareAuth:
 			return cloudflareAnalyticsTest{Message: msg("cf_analytics_test_auth")}
+		case analytics.CloudflareRejected:
+			// 未確認の項目名（ホスト名で絞る項目など）が違っていたときなど。0 とは出さず、Cloudflare の理由を短く出す。
+			return cloudflareAnalyticsTest{Message: msg("cf_analytics_test_rejected", analytics.CloudflareErrorReason(err))}
 		}
 		return cloudflareAnalyticsTest{Message: msg("cf_analytics_test_failed")}
 	}
-	// 接続できても1回も読まれていなければ、画面は 0 を出す（D1）。ここでだけ、タグの読み取り違い・計測タグが公開サイトに
-	// 無い・まだ読まれていない、のどれかを確かめるよう伝える。
+	// 接続できても1回も読まれていなければ、画面は 0 を出す（D1）。ここでだけ、読んだホスト名を示し、Cloudflare の画面に
+	// そのドメインの数字が出ているかを確かめるよう伝える。
 	if r.Period.Views == 0 {
-		return cloudflareAnalyticsTest{Message: msg("cf_analytics_test_no_data", analyticsDays)}
+		return cloudflareAnalyticsTest{Message: msg("cf_analytics_test_no_data", analyticsDays, cfg.Host)}
 	}
 	return cloudflareAnalyticsTest{OK: true, Message: msg("cf_analytics_test_ok", analyticsDays, formatCount(r.Period.Views))}
 }

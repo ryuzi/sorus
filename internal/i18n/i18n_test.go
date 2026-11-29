@@ -59,13 +59,15 @@ func TestCatalogWritesProductNameInCapitals(t *testing.T) {
 // Cloudflare の API トークンの作り方は、いまの Cloudflare の画面の辿り方で案内する。
 func TestCloudflareTokenHelpMatchesDashboard(t *testing.T) {
 	ja := Translate("ja", "cf_analytics_token_help")
-	if !strings.Contains(ja, "右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「トークンを作成する」") ||
-		!strings.Contains(ja, "Account Analytics: Read") || strings.Contains(ja, "My Profile") {
+	if !strings.Contains(ja, "右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「＋トークンを作成」") ||
+		!strings.Contains(ja, "権限で「アカウント分析」を検索して「読み取り」だけを許可") || strings.Contains(ja, "My Profile") ||
+		strings.Contains(ja, "カスタム") {
 		t.Errorf("ja cf_analytics_token_help = %q", ja)
 	}
 	en := Translate("en", "cf_analytics_token_help")
-	if !strings.Contains(en, `profile icon (top right) → "Settings" → "API credentials" → "API Tokens" → "Create Token"`) ||
-		!strings.Contains(en, "Account Analytics: Read") || strings.Contains(en, "My Profile") {
+	if !strings.Contains(en, `profile icon (top right) → "Settings" → "API credentials" → "API Tokens" → "+ Create Token"`) ||
+		!strings.Contains(en, `search the permissions for "Account Analytics"`) || !strings.Contains(en, `only allows "Read"`) ||
+		strings.Contains(en, "My Profile") || strings.Contains(en, "Custom") {
 		t.Errorf("en cf_analytics_token_help = %q", en)
 	}
 }

@@ -358,10 +358,10 @@ sorus の Basic 認証は、公開サイトを sorus の Go サーバーが直�
 
 #### Cloudflare Web Analytics の数字を sorus のホームに出す
 
-Cloudflare Web Analytics の計測タグを登録していれば、その数字を sorus のホーム・記事一覧・編集画面に出せます。
+Cloudflare Web Analytics で公開サイトを測っていれば（計測タグを貼らずに Cloudflare が自動で測っている場合も）、その数字を sorus のホーム・記事一覧・編集画面に出せます。どのサイトの数字かは、「基本設定」の **公開サイトURL** のドメインで決めます。
 
-1. Cloudflare の **My Profile** → **API Tokens** で、**Account Analytics: Read**（アカウント分析の読み取り）だけを許可したトークンを作ります。
-2. sorus の「設定」→「基本設定」の「アクセス解析」で、**API トークン** に貼ります。公開先に Cloudflare Pages・Workers を設定していれば、**アカウント ID** は空欄のままでかまいません。
+1. Cloudflare で、右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「＋トークンを作成」と進み、権限で「アカウント分析」を検索して「読み取り」だけを許可したトークンを作ります。
+2. sorus の「設定」→「基本設定」の **公開サイトURL** に公開サイトの URL が入っていることを確かめ、「アクセス解析」の **API トークン** に貼ります。公開先に Cloudflare Pages・Workers を設定していれば、**アカウント ID** は空欄のままでかまいません。
 3. **保存して接続テスト** を押し、「接続できました」と出ることを確かめます。
 
 以後、ホームの「アクセス解析」に「Cloudflare Web Analytics の数字です」と出て、閲覧数・推移・よく読まれているページ・流入元が並びます。取得できないときは、理由と「読まれた数を数えられません」の案内が出ます。詳しい手順と結果の意味は [サイト管理者ガイド](site_admin_guide.md#cloudflare-web-analytics-の数字を-sorus-に表示する) を見てください。

@@ -3,9 +3,14 @@ package analytics
 // Cloudflare Web Analytics から数字を読む出どころ（SourceCloudflare）。Cloudflare 固有のこと（GraphQL Analytics API の
 // データセット・項目・絞り込み・誤りの形）は、すべてこのファイルに閉じ込める。
 //
+// どのサイトの数字か: 公開サイトのホスト名（基本設定の「公開サイトURL」）で絞る。計測タグ（beacon）の "token" は、
+// Cloudflare の画面の siteTag とは別の値だった（2026-11-29、実アカウントで確認）ため使わない。計測タグを貼らなくても
+// Cloudflare が自動で測れるため、この機能は計測タグに頼らない。
+//
 // 未確認（docs/specs/analytics-unify.md §2）: Web Analytics のデータセット名 rumPageloadEventsAdaptiveGroups・項目名・
-// siteTag での絞り込み・1回の問い合わせで取れる期間は、公式文書では確かめきれていない。既知の形で実装し、模擬サーバーで
-// 試験している。利用者が自分のアカウントで「接続テスト」を押して確かめ、違っていたらここを直す。
+// ホスト名で絞る項目名（cfHostFilterField）・1回の問い合わせで取れる期間は、公式文書では確かめきれていない。既知の形で
+// 実装し、模擬サーバーで試験している。利用者が自分のアカウントで「接続テスト」を押して確かめ、違っていたらここを直す
+// （項目名が違えば GraphQL の誤り（CloudflareRejected）として理由を出し、0 とは出さない）。
 
 import (
 	"bytes"
@@ -15,10 +20,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
-	"regexp"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -55,6 +59,9 @@ const (
 	CloudflareUnavailable CloudflareErrorKind = iota
 	// CloudflareAuth は API トークンが無効・期限切れ・権限（アカウント分析の読み取り）が無い、またはアカウント ID が違う。
 	CloudflareAuth
+	// CloudflareRejected は接続・認証はできたが、Cloudflare が問い合わせを受け付けなかった（GraphQL の誤り。未確認の
+	// 項目名が違っていたときなど）。Reason にその短い理由がある。
+	CloudflareRejected
 )
 
 // CloudflareError は Cloudflare から数字を読めなかったときの誤り。Error() に API トークンは含めない。
@@ -62,6 +69,8 @@ type CloudflareError struct {
 	Kind CloudflareErrorKind
 	// Detail はログ向けの説明（HTTP の状態・Cloudflare の文言）。トークンは伏せてある。
 	Detail string
+	// Reason は CloudflareRejected のとき、画面に出せる短い理由（Cloudflare の最初の誤りの文言。トークンは伏せてある）。
+	Reason string
 }
 
 func (e *CloudflareError) Error() string {
@@ -69,12 +78,26 @@ func (e *CloudflareError) Error() string {
 	switch e.Kind {
 	case CloudflareAuth:
 		kind = "authentication failed"
+	case CloudflareRejected:
+		kind = "query rejected"
 	}
 	if e.Detail == "" {
 		return "cloudflare web analytics: " + kind
 	}
 	return "cloudflare web analytics: " + kind + ": " + e.Detail
 }
+
+// CloudflareErrorReason は err が CloudflareRejected なら、画面に出せる短い理由を返す。無ければ ""。
+func CloudflareErrorReason(err error) string {
+	var ce *CloudflareError
+	if errors.As(err, &ce) {
+		return ce.Reason
+	}
+	return ""
+}
+
+// cfReasonMaxRunes は画面に出す理由（CloudflareError.Reason）の長さの上限（文字数）。
+const cfReasonMaxRunes = 120
 
 // CloudflareErrorKindOf は err の理由の種類を返す。CloudflareError でなければ CloudflareUnavailable。
 func CloudflareErrorKindOf(err error) CloudflareErrorKind {
@@ -85,45 +108,32 @@ func CloudflareErrorKindOf(err error) CloudflareErrorKind {
 	return CloudflareUnavailable
 }
 
-// cfBeaconAttr は計測タグの data-cf-beacon 属性（JSON。シングル・ダブルどちらの引用符でもよい）。
-var cfBeaconAttr = regexp.MustCompile(`(?is)data-cf-beacon\s*=\s*(?:'([^']*)'|"([^"]*)")`)
+// cfHostFilterField は、公開サイトのホスト名で絞る rumPageloadEventsAdaptiveGroups の filter の項目名。未確認の名前
+// （§2）。違っていたら、この1行だけを直す。
+const cfHostFilterField = "requestHost"
 
-// cfSiteTagPattern は siteTag として受け付ける文字（Cloudflare のタグの token は 32 桁の16進数）。形が変わっても動くよう
-// 少し広めにし、問い合わせには GraphQL の変数で渡す。
-var cfSiteTagPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
-
-// CloudflareSiteTag は、基本設定に貼られた計測タグが Cloudflare Web Analytics のもの（data-cf-beacon 付きの
-// beacon.min.js）なら、その JSON の "token" を返す。違えば ""。
-//
-// 未確認の対応: Cloudflare の画面が出す計測タグの "token" を、GraphQL の siteTag としてそのまま使う
-// （docs/specs/analytics-unify.md §2）。違っていたら、この関数だけを直す。違っていると、接続テストで「データがありません」
-// と出る（画面の数字は 0 になる）。
-func CloudflareSiteTag(tag string) string {
-	m := cfBeaconAttr.FindStringSubmatch(tag)
-	if m == nil {
+// CloudflareHost は公開サイトの URL（基本設定の「公開サイトURL」）から、数字を読むホスト名を返す。小文字にし、ポートは
+// 除く（www は除かない。Cloudflare には読まれたホスト名のまま記録されるため）。URL が空・読めなければ ""。
+func CloudflareHost(siteURL string) string {
+	siteURL = strings.TrimSpace(siteURL)
+	if siteURL == "" {
 		return ""
 	}
-	raw := m[1]
-	if raw == "" {
-		raw = m[2]
+	if !strings.Contains(siteURL, "://") {
+		siteURL = "https://" + siteURL
 	}
-	var beacon struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal([]byte(html.UnescapeString(raw)), &beacon); err != nil {
+	u, err := url.Parse(siteURL)
+	if err != nil {
 		return ""
 	}
-	if token := strings.TrimSpace(beacon.Token); cfSiteTagPattern.MatchString(token) {
-		return token
-	}
-	return ""
+	return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 }
 
 // CloudflareConfig は Cloudflare Web Analytics の出どころの設定。
 type CloudflareConfig struct {
-	// APIToken は「アカウント分析の読み取り」を許可した API トークン。AccountID はアカウント ID、SiteTag はサイトの
-	// 識別子（CloudflareSiteTag）。
-	APIToken, AccountID, SiteTag string
+	// APIToken は「アカウント分析の読み取り」を許可した API トークン。AccountID はアカウント ID。Host は数字を読む
+	// 公開サイトのホスト名（小文字・ポートなし。CloudflareHost）。
+	APIToken, AccountID, Host string
 	// Endpoint は GraphQL の URL（空なら CloudflareGraphQLURL）。試験だけが模擬サーバーに差し替える。
 	Endpoint string
 	// Location は日付を区切るタイムゾーン（nil なら UTC）。1時間ごとの数字を、このタイムゾーンの午前0時で日に分ける
@@ -186,29 +196,29 @@ type cfAccount struct {
 // 前の期間の合計・よく読まれているページ・流入元。期間は datetime の範囲 [$from, $to)（協定世界時の時刻）で絞る。
 // 未確認（§2）: datetimeHour・datetime_geq・datetime_lt・Time 型。違っていたら、ここだけを直す。
 func cfReportQuery(hours int) string {
-	return fmt.Sprintf(`query SorusReport($account: string, $site: string, $from: Time, $to: Time, $prevFrom: Time) {
+	return fmt.Sprintf(`query SorusReport($account: string, $host: string, $from: Time, $to: Time, $prevFrom: Time) {
   viewer {
     accounts(filter: {accountTag: $account}) {
-      hourly: rumPageloadEventsAdaptiveGroups(limit: %d, filter: {siteTag: $site, datetime_geq: $from, datetime_lt: $to}, orderBy: [datetimeHour_ASC]) {
+      hourly: rumPageloadEventsAdaptiveGroups(limit: %[2]d, filter: {%[1]s: $host, datetime_geq: $from, datetime_lt: $to}, orderBy: [datetimeHour_ASC]) {
         count
         sum { visits }
         dimensions { datetimeHour }
       }
-      previous: rumPageloadEventsAdaptiveGroups(limit: 1, filter: {siteTag: $site, datetime_geq: $prevFrom, datetime_lt: $from}) {
+      previous: rumPageloadEventsAdaptiveGroups(limit: 1, filter: {%[1]s: $host, datetime_geq: $prevFrom, datetime_lt: $from}) {
         count
         sum { visits }
       }
-      pages: rumPageloadEventsAdaptiveGroups(limit: %d, filter: {siteTag: $site, datetime_geq: $from, datetime_lt: $to}, orderBy: [count_DESC]) {
+      pages: rumPageloadEventsAdaptiveGroups(limit: %[3]d, filter: {%[1]s: $host, datetime_geq: $from, datetime_lt: $to}, orderBy: [count_DESC]) {
         count
         dimensions { requestPath }
       }
-      referrers: rumPageloadEventsAdaptiveGroups(limit: %d, filter: {siteTag: $site, datetime_geq: $from, datetime_lt: $to}, orderBy: [count_DESC]) {
+      referrers: rumPageloadEventsAdaptiveGroups(limit: %[4]d, filter: {%[1]s: $host, datetime_geq: $from, datetime_lt: $to}, orderBy: [count_DESC]) {
         count
         dimensions { refererHost }
       }
     }
   }
-}`, hours, TopLimit, cloudflareReferrerLimit)
+}`, cfHostFilterField, hours, TopLimit, cloudflareReferrerLimit)
 }
 
 // cfPagesQuery は PageViews の問い合わせ。今の期間のパスごとの閲覧数を、パスの順に cloudflarePathPageSize 件ずつ読む。
@@ -219,16 +229,16 @@ func cfPagesQuery(after bool) string {
 	if after {
 		vars, filter = ", $after: string", ", requestPath_gt: $after"
 	}
-	return fmt.Sprintf(`query SorusPages($account: string, $site: string, $from: Time, $to: Time%s) {
+	return fmt.Sprintf(`query SorusPages($account: string, $host: string, $from: Time, $to: Time%[2]s) {
   viewer {
     accounts(filter: {accountTag: $account}) {
-      pages: rumPageloadEventsAdaptiveGroups(limit: %d, filter: {siteTag: $site, datetime_geq: $from, datetime_lt: $to%s}, orderBy: [requestPath_ASC]) {
+      pages: rumPageloadEventsAdaptiveGroups(limit: %[3]d, filter: {%[1]s: $host, datetime_geq: $from, datetime_lt: $to%[4]s}, orderBy: [requestPath_ASC]) {
         count
         dimensions { requestPath }
       }
     }
   }
-}`, vars, cloudflarePathPageSize, filter)
+}`, cfHostFilterField, vars, cloudflarePathPageSize, filter)
 }
 
 // cfPeriod は問い合わせる期間。境目はサイトのタイムゾーンの午前0時（問い合わせには協定世界時の時刻で送る）。
@@ -259,7 +269,7 @@ func (p cfPeriod) hours() int {
 
 // vars は問い合わせの変数（期間は協定世界時の RFC 3339）。
 func (c *Cloudflare) vars(p cfPeriod) map[string]any {
-	return map[string]any{"account": c.cfg.AccountID, "site": c.cfg.SiteTag,
+	return map[string]any{"account": c.cfg.AccountID, "host": c.cfg.Host,
 		"from": p.from.UTC().Format(time.RFC3339), "to": p.to.UTC().Format(time.RFC3339)}
 }
 
@@ -454,12 +464,14 @@ var cfAuthWords = []string{"auth", "permission", "forbidden", "not authorized", 
 
 // query は問い合わせを1回送り、アカウントの結果を返す。誤りは CloudflareError（Detail のトークンは伏せる）。
 func (c *Cloudflare) query(ctx context.Context, query string, vars map[string]any) (cfAccount, error) {
-	fail := func(kind CloudflareErrorKind, format string, args ...any) (cfAccount, error) {
-		detail := fmt.Sprintf(format, args...)
+	redact := func(s string) string {
 		if c.cfg.APIToken != "" {
-			detail = strings.ReplaceAll(detail, c.cfg.APIToken, "[redacted]")
+			s = strings.ReplaceAll(s, c.cfg.APIToken, "[redacted]")
 		}
-		return cfAccount{}, &CloudflareError{Kind: kind, Detail: detail}
+		return s
+	}
+	fail := func(kind CloudflareErrorKind, format string, args ...any) (cfAccount, error) {
+		return cfAccount{}, &CloudflareError{Kind: kind, Detail: redact(fmt.Sprintf(format, args...))}
 	}
 	body, err := json.Marshal(map[string]any{"query": query, "variables": vars})
 	if err != nil {
@@ -502,11 +514,12 @@ func (c *Cloudflare) query(ctx context.Context, query string, vars map[string]an
 		return fail(CloudflareUnavailable, "decode response: %v", decodeErr)
 	}
 	if len(out.Errors) > 0 {
-		kind := CloudflareUnavailable
 		if cfErrorsAreAuth(out.Errors) {
-			kind = CloudflareAuth
+			return fail(CloudflareAuth, "GraphQL%s", describeCFErrors(out.Errors))
 		}
-		return fail(kind, "GraphQL%s", describeCFErrors(out.Errors))
+		// 接続・認証はできたのに受け付けられなかった（未確認の項目名が違っていたときなど）。0 とは出さず、理由を短く伝える。
+		return cfAccount{}, &CloudflareError{Kind: CloudflareRejected, Detail: redact("GraphQL" + describeCFErrors(out.Errors)),
+			Reason: shortenRunes(redact(strings.TrimSpace(out.Errors[0].Message)), cfReasonMaxRunes)}
 	}
 	// accountTag で絞ったアカウントが返らなければ、アカウント ID が違うか、トークンにそのアカウントを読む権限が無い。
 	if len(out.Data.Viewer.Accounts) == 0 {
@@ -531,6 +544,15 @@ func cfErrorsAreAuth(errs []cfAPIError) bool {
 	return false
 }
 
+// shortenRunes は s を最大 n 文字にする（切ったら末尾に …）。
+func shortenRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
 // describeCFErrors はログ向けに誤りの文言をまとめる（長すぎるものは切る）。
 func describeCFErrors(errs []cfAPIError) string {
 	var b strings.Builder
@@ -552,11 +574,11 @@ func describeCFErrors(errs []cfAPIError) string {
 	return b.String()
 }
 
-// cacheKey は結果を覚えておく鍵。アカウント・サイト・問い合わせの種類・期間（タイムゾーンと今日を含む）に、問い合わせ先と
+// cacheKey は結果を覚えておく鍵。アカウント・ホスト名・問い合わせの種類・期間（タイムゾーンと今日を含む）に、問い合わせ先と
 // API トークンの指紋（トークンそのものは持たない）を加え、トークンを替えたら覚えた結果を使わない。
 func (c *Cloudflare) cacheKey(kind string, p cfPeriod) string {
 	sum := sha256.Sum256([]byte(c.cfg.APIToken))
-	return strings.Join([]string{c.cfg.Endpoint, hex.EncodeToString(sum[:8]), c.cfg.AccountID, c.cfg.SiteTag,
+	return strings.Join([]string{c.cfg.Endpoint, hex.EncodeToString(sum[:8]), c.cfg.AccountID, c.cfg.Host,
 		kind, p.from.UTC().Format(time.RFC3339), p.to.UTC().Format(time.RFC3339)}, "\x00")
 }
 
