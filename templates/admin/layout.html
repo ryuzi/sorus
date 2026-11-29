@@ -6,9 +6,9 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="sorus">
+  <meta name="apple-mobile-web-app-title" content="SORUS">
   <meta name="csrf-token" content="{{.CSRFToken}}">
-  <title>{{.Title}} | {{if .SiteName}}{{.SiteName}}{{else}}sorus{{end}}</title>
+  <title>{{.Title}} | {{if .SiteName}}{{.SiteName}}{{else}}SORUS{{end}}</title>
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#0f172a">
   <link rel="icon"{{with .FaviconType}} type="{{.}}"{{end}} href="{{.FaviconURL}}">
@@ -23,7 +23,7 @@
     <nav class="mx-auto flex max-w-7xl items-center gap-2 px-4 py-2 md:gap-4 md:py-3" aria-label="{{$.T "admin_menu"}}">
       {{if .Sites}}<details id="site-menu" class="admin-site-menu relative min-w-0 text-sm md:shrink-0">
         <summary class="flex max-w-full cursor-pointer list-none items-center gap-1 rounded-md px-2 py-1.5 font-bold text-neutral-900 hover:bg-neutral-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 md:max-w-[14rem] lg:max-w-xs [&::-webkit-details-marker]:hidden">
-          <span class="min-w-0 truncate">{{if .SiteName}}{{.SiteName}}{{else}}sorus{{end}}</span>
+          <span class="min-w-0 truncate">{{if .SiteName}}{{.SiteName}}{{else}}SORUS{{end}}</span>
           <span aria-hidden="true" class="shrink-0 text-xs text-neutral-500">▼</span>
         </summary>
         <div class="absolute left-0 z-40 mt-1 w-64 rounded-lg border border-neutral-200 bg-white py-1 shadow-lg">
@@ -33,7 +33,7 @@
           {{end}}<hr class="my-1 border-neutral-100">
           <a href="/admin/settings/sites" class="block px-3 py-2 text-neutral-700 hover:bg-neutral-100">{{$.T "site_menu_manage"}}</a>
         </div>
-      </details>{{else}}<a href="/admin" class="min-w-0 truncate font-bold text-neutral-900 md:max-w-[12rem] md:shrink-0 lg:max-w-xs">{{if .SiteName}}{{.SiteName}}{{else}}sorus{{end}}</a>{{end}}
+      </details>{{else}}<a href="/admin" class="min-w-0 truncate font-bold text-neutral-900 md:max-w-[12rem] md:shrink-0 lg:max-w-xs">{{if .SiteName}}{{.SiteName}}{{else}}SORUS{{end}}</a>{{end}}
       <div class="admin-nav flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5 text-sm">
         <a href="/admin" id="nav-home" class="rounded-md px-2 py-1.5 hover:bg-neutral-100"{{if eq $section "home"}} aria-current="page"{{end}}>{{$.T "dashboard"}}</a>
         <a href="/admin/articles" id="nav-articles" class="rounded-md px-2 py-1.5 hover:bg-neutral-100"{{if eq $section "articles"}} aria-current="page"{{end}}>{{$.T "nav_articles"}}</a>
@@ -57,7 +57,7 @@
             <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
             <button type="submit" id="nav-logout" class="block w-full px-3 py-2 text-left text-neutral-700 hover:bg-neutral-100">{{$.T "logout"}}</button>
           </form>
-          {{/* デスクトップモードでは、ここから sorus 自体を終了する。
+          {{/* デスクトップモードでは、ここから SORUS 自体を終了する。
                まだサイトに反映していない予約があれば、終わらせ方を選ぶ確認の画面を開く（desktop_app_window_spec.md D5）。 */}}
           {{if .Desktop}}{{if .QuitPending}}
           <a href="/admin/desktop/quit" id="nav-desktop-quit" class="block w-full px-3 py-2 text-left text-neutral-700 hover:bg-neutral-100">{{$.T "desktop_quit"}}</a>
@@ -94,7 +94,7 @@
   {{end}}
   {{end}}
   <main>{{template "content" .}}</main>
-  <footer class="text-xs text-neutral-400 text-center py-4">sorus {{.Version}}</footer>
+  <footer class="text-xs text-neutral-400 text-center py-4">SORUS {{.Version}}</footer>
 
   {{/* 管理画面共通の確認・入力モーダル（ブラウザ標準の確認・入力ダイアログは使わない）。共通スクリプト（admin.js）の
        window.sorusConfirm({title, message, okLabel, danger}) が開き Promise<boolean> を、window.sorusPrompt({...}) が入力欄付きで開き

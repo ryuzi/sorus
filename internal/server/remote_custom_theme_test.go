@@ -574,7 +574,7 @@ func TestRemotePushCustomThemeToOldServer(t *testing.T) {
 			configureFake(t, local, fake)
 			res := local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, nil)
 			expectStatus(t, res, http.StatusBadGateway)
-			expectContains(t, jsonMessage(t, res), "公開サーバーの sorus が古い", "ペーパー", "更新", settingsNotSentNote)
+			expectContains(t, jsonMessage(t, res), "公開サーバーの SORUS が古い", "ペーパー", "更新", settingsNotSentNote)
 			if seen := fake.requests(); strings.Contains(seen, SyncActionSyncSettings) {
 				t.Errorf("settings were sent to an old server: %.300s", seen)
 			}

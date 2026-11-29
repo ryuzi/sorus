@@ -149,7 +149,7 @@ func TestDesktopSetupCreatesUserAndLogsIn(t *testing.T) {
 
 	res := c.get("/admin")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "学生新聞", "山田 花子", `action="/admin/desktop/quit"`, "sorus を終了",
+	expectContains(t, res.Body, "学生新聞", "山田 花子", `action="/admin/desktop/quit"`, "SORUS を終了",
 		`href="/admin/settings"`)
 	expectNotContainsAny(t, "desktop admin header", res.Body, `id="nav-new-article"`)
 	// デスクトップモードでも、管理者はユーザー管理へ遷移できる。
@@ -416,7 +416,7 @@ func TestServerAdminCanWriteAndPublish(t *testing.T) {
 	list := c.get("/admin/articles?status=published")
 	expectContains(t, list.Body, `href="/admin/articles/`+id+`/edit"`)
 	// サーバーモードでは「sorus を終了」は出さない。
-	expectNotContainsAny(t, "server-mode admin header", c.get("/admin").Body, "sorus を終了")
+	expectNotContainsAny(t, "server-mode admin header", c.get("/admin").Body, "SORUS を終了")
 
 	// 編集者は公開できるが、管理者の画面は使えない。ライターは承認できず、管理者の画面も使えない。
 	expectStatus(t, env.loggedIn(chief).get("/admin/settings/general"), http.StatusForbidden)
@@ -453,7 +453,7 @@ func TestDesktopWriterHasOnlyWriterRole(t *testing.T) {
 	home := w.get("/admin").Body
 	expectNotContainsAny(t, "desktop writer header", home, `id="nav-manuscripts"`, `data-publish-panel=`)
 	// 「sorus を終了」と更新のお知らせは、役割ではなくデスクトップモードかで出す。
-	expectContains(t, home, "sorus を終了", `data-desktop-part="/admin/update/banner"`)
+	expectContains(t, home, "SORUS を終了", `data-desktop-part="/admin/update/banner"`)
 }
 
 func TestDesktopQuit(t *testing.T) {
@@ -462,7 +462,7 @@ func TestDesktopQuit(t *testing.T) {
 
 	expectStatus(t, c.postRaw(DesktopQuitPath, nil), http.StatusForbidden)
 	if quits.Load() != 0 {
-		t.Fatal("quit without a CSRF token stopped sorus")
+		t.Fatal("quit without a CSRF token stopped SORUS")
 	}
 	// ログインしていない人は終了できない。
 	expectRedirect(t, env.newClient().get("/admin"), "/admin/login")

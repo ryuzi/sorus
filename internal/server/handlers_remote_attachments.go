@@ -91,7 +91,7 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 			return nil, err
 		}
 		if out.Action != SyncActionSyncAttachments {
-			return nil, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの sorus を更新してください"}
+			return nil, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください"}
 		}
 		return &out, nil
 	}
@@ -140,7 +140,7 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 		if err != nil {
 			var re *remoteError
 			if errors.As(err, &re) && re.Status == http.StatusRequestEntityTooLarge {
-				re.Message = fmt.Sprintf("添付資料「%s」が大きすぎて、公開サーバーが受け取れませんでした（公開サーバーの sorus を更新するか、前段のプロキシの要求の上限を 50MB 以上にしてください）", item.Filename)
+				re.Message = fmt.Sprintf("添付資料「%s」が大きすぎて、公開サーバーが受け取れませんでした（公開サーバーの SORUS を更新するか、前段のプロキシの要求の上限を 50MB 以上にしてください）", item.Filename)
 			}
 			return result, err
 		}

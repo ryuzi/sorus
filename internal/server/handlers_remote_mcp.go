@@ -84,8 +84,8 @@ func remoteMCPText(lang i18n.Lang, ja, en string) string {
 
 // remoteMCPUnreadable は公開サーバーの応答が読めない（古い公開サーバーなど）ときの文。
 func remoteMCPUnreadable(lang i18n.Lang) string {
-	return remoteMCPText(lang, "公開サーバーの応答を読み取れませんでした。公開サーバーの sorus を更新してください",
-		"Could not read the public server's response. Please update sorus on the public server.")
+	return remoteMCPText(lang, "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください",
+		"Could not read the public server's response. Please update SORUS on the public server.")
 }
 
 // remoteMCPConfig は公開サーバーの MCP 連携に使う接続の設定を返す（requireRemote。どのロールの招待でもよい）。
@@ -99,7 +99,7 @@ func (s *Server) remoteMCPConfig(lang i18n.Lang) (remoteConfig, error) {
 	if !errors.As(err, &he) {
 		return cfg, err
 	}
-	const joinHint = "open Settings → Publishing → Connect to a publish server in sorus and paste the invite code."
+	const joinHint = "open Settings → Publishing → Connect to a publish server in SORUS and paste the invite code."
 	msg := ""
 	switch info, perr := parseRemoteToken(cfg.Token, time.Now()); {
 	case cfg.URL == "" || cfg.Token == "":
@@ -125,8 +125,8 @@ func remoteMCPFailureMessage(err error, lang i18n.Lang) string {
 			"Could not get the MCP integration information from the public server.")
 	}
 	if re.Status == http.StatusBadRequest && strings.Contains(re.Message, "未対応の action") {
-		return remoteMCPText(lang, "公開サーバーの sorus が古いため、公開サーバーの MCP 連携を使えません。公開サーバーの sorus を更新してください",
-			"The sorus on the public server is too old to use MCP integration. Please update sorus on the public server.")
+		return remoteMCPText(lang, "公開サーバーの SORUS が古いため、公開サーバーの MCP 連携を使えません。公開サーバーの SORUS を更新してください",
+			"The SORUS on the public server is too old to use MCP integration. Please update SORUS on the public server.")
 	}
 	if !en {
 		return re.Message
@@ -139,7 +139,7 @@ func remoteMCPFailureMessage(err error, lang i18n.Lang) string {
 	case re.Status >= 300 && re.Status < 400:
 		return "The public server URL redirected to a different URL. Set the destination URL (for example, one starting with https://)."
 	case re.Status == http.StatusOK:
-		return "Could not read the public server's response. Check that the URL points to a sorus public server."
+		return "Could not read the public server's response. Check that the URL points to a SORUS public server."
 	case re.Status == http.StatusUnauthorized:
 		return "The public server did not accept the token. Check that it has not expired and that it belongs to this server."
 	case re.Status == http.StatusForbidden:

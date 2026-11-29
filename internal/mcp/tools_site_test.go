@@ -204,7 +204,7 @@ func TestUpdateSiteStructureUnavailable(t *testing.T) {
 	f := &fakeSite{}
 	public := newSiteEnv(t, Config{PublicOnly: true}, f)
 	expectContains(t, public.toolErr(admin.ID, "cms_update_site_structure", map[string]any{"front_sections": []map[string]any{}}),
-		"公開サーバーではサイト構成を変更できません", "PC の sorus")
+		"公開サーバーではサイト構成を変更できません", "PC の SORUS")
 	if n := f.updateCount(); n != 0 {
 		t.Fatalf("public-only reached UpdateSiteStructure %d times", n)
 	}

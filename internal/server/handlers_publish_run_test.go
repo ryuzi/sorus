@@ -245,7 +245,7 @@ func TestDesktopFailedScheduledReflectIsAskedOnceAfterRestart(t *testing.T) {
 		return st.last != nil && !st.last.OK && st.last.Trigger == publishTriggerSchedule
 	})
 	if n := st.overdueCount(); n != 0 {
-		t.Fatalf("overdue = %d, want 0 (the article came due while sorus was running)", n)
+		t.Fatalf("overdue = %d, want 0 (the article came due while SORUS was running)", n)
 	}
 	expectPendingOn(t, first.server, "after the failed reflect", 1, at)
 	a := first.mustGetArticle(id)

@@ -242,7 +242,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.AI = ai.NewDummy("")
 	}
 	if cfg.SiteName == "" {
-		cfg.SiteName = "sorus"
+		cfg.SiteName = "SORUS"
 	}
 	if cfg.BasePath == "" {
 		cfg.BasePath = DefaultBasePath
@@ -326,12 +326,12 @@ func (s *Server) siteName() string {
 		if name := strings.TrimSpace(s.cfg.GetSiteName()); name != "" {
 			return name
 		}
-		return "sorus"
+		return "SORUS"
 	}
 	if name := strings.TrimSpace(s.cfg.SiteName); name != "" {
 		return name
 	}
-	return "sorus"
+	return "SORUS"
 }
 
 func (s *Server) siteDescription() string {
@@ -623,20 +623,20 @@ func (s *Server) dispatch(ctx context.Context, user *auth.User, req *request) (a
 }
 
 // instructions は initialize でクライアント（AI エージェント）に渡す、このサーバーの使い方。
-const instructions = "sorus は、あなたのPCの中で動くローカルファーストの執筆・発信ツールです。" +
+const instructions = "SORUS は、あなたのPCの中で動くローカルファーストの執筆・発信ツールです。" +
 	"記事の作成・推敲は cms_save_draft（下書き保存）と cms_proofread（AI 推敲）で行い、仕上がったら cms_submit_for_review で校閲を申請してください。" +
 	"公開・承認は編集者が管理画面で行うため、このサーバーからは公開できません。" +
 	"管理画面と同じく、執筆チーム（執筆者・編集者・管理者）は他の人の下書きも閲覧・編集できます。" +
 	"既存の記事のタイトル・本文・抜粋を置き換える操作（cms_save_draft での更新、既存の翻訳の置き換え、cms_sync_translation）は、" +
-	"記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。sorus の画面で人が差分を確かめて保存したときにだけ反映されるため、" +
+	"記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。SORUS の画面で人が差分を確かめて保存したときにだけ反映されるため、" +
 	"返された confirm_url を利用者に伝えてください。"
 
 // publicOnlyInstructions は PublicOnly のサーバーで instructions の代わりに渡す使い方。公開サーバーには
 // 管理画面が無いため、変更案は PC の sorus の「届いた原稿」で確かめてもらう。
-const publicOnlyInstructions = "sorus の公開サーバーです。" +
+const publicOnlyInstructions = "SORUS の公開サーバーです。" +
 	"記事の作成・推敲は cms_save_draft（下書き保存）と cms_proofread（AI 推敲）で行い、仕上がったら cms_submit_for_review で校閲を申請してください。" +
 	"このサーバーには管理画面がありません。既存の記事のタイトル・本文・抜粋を置き換える操作は、記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
-	"利用者に、PC の sorus の「届いた原稿」で差分を確かめるよう伝えてください。"
+	"利用者に、PC の SORUS の「届いた原稿」で差分を確かめるよう伝えてください。"
 
 func (s *Server) initialize(p initializeParams) initializeResult {
 	return initializeResult{
@@ -645,7 +645,7 @@ func (s *Server) initialize(p initializeParams) initializeResult {
 			Tools:     &toolsCapability{},
 			Resources: &resourcesCapability{},
 		},
-		ServerInfo:   implementation{Name: serverName, Title: "sorus — ローカルファーストの執筆・発信ツール", Version: s.cfg.Version},
+		ServerInfo:   implementation{Name: serverName, Title: "SORUS — ローカルファーストの執筆・発信ツール", Version: s.cfg.Version},
 		Instructions: s.instructions(),
 	}
 }

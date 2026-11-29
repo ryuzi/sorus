@@ -51,7 +51,7 @@ func checkSyncable(force bool) editCheck {
 			return toolErrorf("公開中の記事を変更する権限がありません（編集者または管理者の force: true が必要です）")
 		}
 		if !force {
-			return toolErrorf("公開中の記事を変更するには force: true を指定してください（sorus の画面で確認して保存するまで公開中の内容は変わりません）")
+			return toolErrorf("公開中の記事を変更するには force: true を指定してください（SORUS の画面で確認して保存するまで公開中の内容は変わりません）")
 		}
 		return nil
 	}

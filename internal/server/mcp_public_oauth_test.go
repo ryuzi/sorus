@@ -558,14 +558,14 @@ func TestRemoteMCPFromPC(t *testing.T) {
 
 func TestRemoteMCPFailureMessage(t *testing.T) {
 	old := &remoteError{Status: http.StatusBadRequest, Message: `未対応の action です: "mcp_info"`}
-	if got := remoteMCPFailureMessage(old, i18n.JA); !strings.Contains(got, "公開サーバーの sorus を更新") {
+	if got := remoteMCPFailureMessage(old, i18n.JA); !strings.Contains(got, "公開サーバーの SORUS を更新") {
 		t.Errorf("old server message = %q", got)
 	}
 	if got := remoteMCPFailureMessage(&remoteError{Status: 0, Message: "接続できませんでした"}, i18n.JA); got != "接続できませんでした" {
 		t.Errorf("connect failure message = %q", got)
 	}
 	// 英語の管理画面では、この PC で作る説明を英語にし、公開サーバーが書いた理由はそのまま添える。
-	if got := remoteMCPFailureMessage(old, i18n.EN); !strings.Contains(got, "update sorus on the public server") {
+	if got := remoteMCPFailureMessage(old, i18n.EN); !strings.Contains(got, "update SORUS on the public server") {
 		t.Errorf("old server message (en) = %q", got)
 	}
 	if got := remoteMCPFailureMessage(&remoteError{Status: 0, Message: "接続できませんでした"}, i18n.EN); !strings.HasPrefix(got, "Could not connect to the public server") {

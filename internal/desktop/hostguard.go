@@ -18,7 +18,7 @@ func HostGuard(port int, next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !allowed[strings.ToLower(r.Host)] {
-			http.Error(w, "Forbidden: this sorus only accepts requests addressed to "+ListenHost+":"+p, http.StatusForbidden)
+			http.Error(w, "Forbidden: this SORUS only accepts requests addressed to "+ListenHost+":"+p, http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)

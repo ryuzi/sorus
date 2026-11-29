@@ -475,7 +475,7 @@ func sendRemoteOnce(ctx context.Context, client *http.Client, cfg remoteConfig, 
 		return nil
 	}
 	if err := json.Unmarshal(data, out); err != nil {
-		return &remoteError{Status: res.StatusCode, Message: "公開サーバーの応答を読み取れませんでした。URL が sorus の公開サーバーか確認してください", cause: err}
+		return &remoteError{Status: res.StatusCode, Message: "公開サーバーの応答を読み取れませんでした。URL が SORUS の公開サーバーか確認してください", cause: err}
 	}
 	return nil
 }
@@ -1575,7 +1575,7 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 		}
 		return s.importRemoteArticle(c, cfg, p, true, true)
 	case errors.As(err, &re) && re.Status == http.StatusBadRequest:
-		return echo.NewHTTPError(http.StatusConflict, "公開サーバーの sorus が古いため、書き手の招待では記事を取り込めません。公開サーバーを更新するよう管理者に依頼してください")
+		return echo.NewHTTPError(http.StatusConflict, "公開サーバーの SORUS が古いため、書き手の招待では記事を取り込めません。公開サーバーを更新するよう管理者に依頼してください")
 	case errors.As(err, &re) && (re.Status == http.StatusNotFound || re.Status == http.StatusConflict):
 		return echo.NewHTTPError(re.Status, re.Message)
 	}
@@ -2277,7 +2277,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	if pkg != nil && (out.ThemePackage == nil || out.ThemePackage.ID != pkg.ID || !strings.EqualFold(out.ThemePackage.SHA256, pkg.SHA256)) {
 		// 設定は反映されたが、公開サーバーが送ったテーマのファイルを受け取ったことを確かめられない。
 		return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusBadGateway, Partial: true, RemoteStatus: http.StatusOK,
-			Message: fmt.Sprintf("サイト基本設定は公開サーバーへ反映しましたが、独自テーマ「%s」のファイルを公開サーバーが受け取ったことを確かめられませんでした。公開サーバーの sorus を更新してから、もう一度「公開サーバーへ反映する」を押してください", themeLabel)})
+			Message: fmt.Sprintf("サイト基本設定は公開サーバーへ反映しましたが、独自テーマ「%s」のファイルを公開サーバーが受け取ったことを確かめられませんでした。公開サーバーの SORUS を更新してから、もう一度「公開サーバーへ反映する」を押してください", themeLabel)})
 	}
 	msg := "サイト基本設定とサイト構成を公開サーバーへ反映しました"
 	if pkg != nil {
@@ -2285,18 +2285,18 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	}
 	reflected := remoteDirtyKinds
 	if out.Settings.SiteMenu == nil {
-		msg = "サイト基本設定を公開サーバーへ反映しました。公開サーバーの sorus が古いため、メニュー・トップページは反映されていません。公開サーバーの sorus を更新してください"
+		msg = "サイト基本設定を公開サーバーへ反映しました。公開サーバーの SORUS が古いため、メニュー・トップページは反映されていません。公開サーバーの SORUS を更新してください"
 		// サイト構成は反映されていないため、未反映のまま残す。
 		reflected = []string{remoteDirtyGeneral, remoteDirtyTheme}
 	} else if out.Settings.ShowAuthor == nil {
-		msg += "。公開サーバーの sorus が古いため、執筆者名の表示の設定は反映されていません。公開サーバーの sorus を更新してください"
+		msg += "。公開サーバーの SORUS が古いため、執筆者名の表示の設定は反映されていません。公開サーバーの SORUS を更新してください"
 	}
 	msg += s.remoteAIResultNote(c, out, aiOn, revokeMCP)
 	if out.Settings.SiteMenu != nil && out.Settings.SiteFooterMenu == nil && st.usesNestedMenus() {
-		msg += "。公開サーバーの sorus が古いため、メニューのドロップダウン（子項目）とフッターのサイトマップは反映されていません。公開サーバーの sorus を更新してください"
+		msg += "。公開サーバーの SORUS が古いため、メニューのドロップダウン（子項目）とフッターのサイトマップは反映されていません。公開サーバーの SORUS を更新してください"
 	}
 	if out.Settings.SiteMenu != nil && out.Settings.FrontSections == nil {
-		msg += "。公開サーバーの sorus が古いため、トップページのセクションは反映されていません。公開サーバーの sorus を更新してください"
+		msg += "。公開サーバーの SORUS が古いため、トップページのセクションは反映されていません。公開サーバーの SORUS を更新してください"
 	}
 	if out.Settings.SiteMenu != nil {
 		// フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）は公開サーバーの media をタグで引くため、
@@ -2315,7 +2315,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 		var re *remoteError
 		switch {
 		case errors.Is(err, errRemoteMediaUnsupported):
-			msg += "。公開サーバーの sorus が古いため、フォトギャラリーの画像は反映されていません。公開サーバーの sorus を更新してください"
+			msg += "。公開サーバーの SORUS が古いため、フォトギャラリーの画像は反映されていません。公開サーバーの SORUS を更新してください"
 			reflected = []string{remoteDirtyGeneral, remoteDirtyTheme, remoteDirtyStructure}
 		case err != nil:
 			reason := "このPCの画像を読み込めませんでした"
@@ -2331,7 +2331,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 			}
 			return sendSettingsPushResult(c, fail)
 		case res.UntagUnsupported:
-			msg += "。公開サーバーの sorus が古いため、フォトギャラリーから外した写真は公開サイトに残っています。公開サーバーの sorus を更新してください"
+			msg += "。公開サーバーの SORUS が古いため、フォトギャラリーから外した写真は公開サイトに残っています。公開サーバーの SORUS を更新してください"
 		}
 	}
 	s.clearRemoteDirty(c, dirtyRev, reflected...)

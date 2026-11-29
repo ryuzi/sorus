@@ -814,8 +814,8 @@ func TestRemoteMaintenanceFailuresAreNeverSuccess(t *testing.T) {
 			return http.StatusBadRequest, `{"message":"未対応の action です: \"` + req.Action + `\""}`
 		})
 		configureFake(t, local, f)
-		expectUnknown("GET", adm.getJSON("/admin/remote/maintenance", nil), "sorus を更新してください", false)
-		r := expectUnknown("POST", adm.postJSON("/admin/remote/maintenance", maintenanceForm("1"), nil), "sorus を更新してください", false)
+		expectUnknown("GET", adm.getJSON("/admin/remote/maintenance", nil), "SORUS を更新してください", false)
+		r := expectUnknown("POST", adm.postJSON("/admin/remote/maintenance", maintenanceForm("1"), nil), "SORUS を更新してください", false)
 		expectContains(t, r.Message, "切り替わっていません")
 		if calls != 2 {
 			t.Errorf("requests to the old server = %d, want 2 (no automatic retry)", calls)

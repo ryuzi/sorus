@@ -24,7 +24,7 @@ const ListenHost = "127.0.0.1"
 const healthPath = "/healthz"
 
 // ErrLocked は、同じデータディレクトリを別の sorus が使っている（ロックを取れなかった）ことを示す。
-var ErrLocked = errors.New("desktop: another sorus is using the data directory")
+var ErrLocked = errors.New("desktop: another SORUS is using the data directory")
 
 // Instance は instance.json の内容。起動中のインスタンスのプロセス ID と待ち受けポート。
 type Instance struct {

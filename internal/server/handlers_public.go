@@ -41,7 +41,7 @@ const (
 	descriptionRunes = 120
 
 	// DefaultSiteName は Config.SiteName を省略したときのサイト名。
-	DefaultSiteName = "sorus"
+	DefaultSiteName = "SORUS"
 )
 
 // publicPageNames は public/layout.html に埋め込んで描画するページテンプレート（templates/public/<name>.html）。

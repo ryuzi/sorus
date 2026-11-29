@@ -211,10 +211,10 @@ func (s *Server) restoreUploadedBackup(c echo.Context, zipPath string) error {
 				"このファイルには保存先の外へ書き込もうとする項目が含まれているため、復元できません。現在のデータは変更していません")
 		case errors.Is(err, backup.ErrIncompatible):
 			return echo.NewHTTPError(http.StatusUnprocessableEntity,
-				"このバックアップは新しいバージョンの sorus で作成されています。sorus を更新してから復元してください。現在のデータは変更していません")
+				"このバックアップは新しいバージョンの SORUS で作成されています。SORUS を更新してから復元してください。現在のデータは変更していません")
 		case errors.Is(err, backup.ErrInvalidArchive):
 			return echo.NewHTTPError(http.StatusUnprocessableEntity,
-				"sorus のバックアップファイルとして読み取れませんでした。ファイルが壊れていないか、正しいファイルを選んだか確認してください。現在のデータは変更していません")
+				"SORUS のバックアップファイルとして読み取れませんでした。ファイルが壊れていないか、正しいファイルを選んだか確認してください。現在のデータは変更していません")
 		}
 		c.Logger().Errorf("backup: restore: %v", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "復元に失敗しました。サーバーのログを確認してください")

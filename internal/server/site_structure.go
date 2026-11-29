@@ -493,7 +493,7 @@ func (s *Server) loadSiteStructure(ctx context.Context) SiteStructure {
 
 // remoteNestedMenuRejectedNote は、公開サーバーがサイト構成を断ったときに、メニューの子項目・見出しのみの項目・
 // フッターのサイトマップを使っていれば添える文（古い公開サーバーは見出しのみの項目を未知の種類として断る）。
-const remoteNestedMenuRejectedNote = "公開サーバーの sorus が古いと、メニューのドロップダウン（子項目）・見出しのみの項目・フッターのサイトマップを受け取れません。公開サーバーの sorus を更新してから、もう一度反映してください。"
+const remoteNestedMenuRejectedNote = "公開サーバーの SORUS が古いと、メニューのドロップダウン（子項目）・見出しのみの項目・フッターのサイトマップを受け取れません。公開サーバーの SORUS を更新してから、もう一度反映してください。"
 
 // usesNestedMenus はサイト構成が、子項目・見出しのみの項目・フッターのサイトマップ（古い公開サーバーが知らない
 // 機能）を使っているか返す。

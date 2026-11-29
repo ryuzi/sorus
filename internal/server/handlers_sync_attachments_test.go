@@ -222,5 +222,5 @@ func TestRemotePublishAttachmentsOldServer(t *testing.T) {
 	expectFlash(t, loc, "remote_published_attachments_old")
 	env.remote.mustGetArticle(id)
 	page := ed.get(loc)
-	expectContains(t, page.Body, "公開サーバーの sorus が古いため、添付ファイル（PDF など）は送れませんでした")
+	expectContains(t, page.Body, "公開サーバーの SORUS が古いため、添付ファイル（PDF など）は送れませんでした")
 }

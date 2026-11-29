@@ -203,7 +203,7 @@ func TestRemoteSettingsPushGalleryMediaOldServer(t *testing.T) {
 		Message string `json:"message"`
 	}
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if !strings.Contains(out.Message, "公開サーバーの sorus が古いため、フォトギャラリーの画像は反映されていません") {
+	if !strings.Contains(out.Message, "公開サーバーの SORUS が古いため、フォトギャラリーの画像は反映されていません") {
 		t.Errorf("message = %q", out.Message)
 	}
 	if proxy.mediaCalls.Load() == 0 {

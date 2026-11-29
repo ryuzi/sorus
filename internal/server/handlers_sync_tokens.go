@@ -93,7 +93,7 @@ func (s *Server) checkSyncTokenRecord(c echo.Context, claims *auth.Claims) error
 func (s *Server) syncIssueInvite(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	if s.cfg.SyncSigningKey == nil {
 		return echo.NewHTTPError(http.StatusNotImplemented,
-			"この公開サーバーでは招待を発行できません。公開サーバーの sorus を最新版にして再起動するか、サーバーで sorus token create を使ってください")
+			"この公開サーバーでは招待を発行できません。公開サーバーの SORUS を最新版にして再起動するか、サーバーで sorus token create を使ってください")
 	}
 	role := auth.Role(strings.TrimSpace(req.Role))
 	switch role {

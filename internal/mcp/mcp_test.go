@@ -737,8 +737,8 @@ func TestInitializeAndPing(t *testing.T) {
 		if res.Capabilities.Tools == nil || res.Capabilities.Resources == nil {
 			t.Errorf("capabilities = %s", raw)
 		}
-		if res.ServerInfo.Name != "sorus" || res.ServerInfo.Title != "sorus — ローカルファーストの執筆・発信ツール" ||
-			res.ServerInfo.Version != "9.9.9" || !strings.HasPrefix(res.Instructions, "sorus は、あなたのPCの中で動くローカルファーストの執筆・発信ツールです。") {
+		if res.ServerInfo.Name != "sorus" || res.ServerInfo.Title != "SORUS — ローカルファーストの執筆・発信ツール" ||
+			res.ServerInfo.Version != "9.9.9" || !strings.HasPrefix(res.Instructions, "SORUS は、あなたのPCの中で動くローカルファーストの執筆・発信ツールです。") {
 			t.Errorf("serverInfo = %+v instructions = %q", res.ServerInfo, res.Instructions)
 		}
 	}
@@ -1064,11 +1064,11 @@ func TestGetSiteContext_DynamicSiteInfo(t *testing.T) {
 		t.Errorf("EditURL with dynamic base = %q, want %q", res.EditURL, wantURL)
 	}
 
-	// サイト名が空の場合は "sorus" にフォールバックすること
+	// サイト名が空の場合は "SORUS" にフォールバックすること
 	currentName = "   "
 	env.toolOK(writerA.ID, "cms_get_site_context", map[string]any{}, &got)
-	if got.SiteName != "sorus" {
-		t.Errorf("siteName fallback = %q, want 'sorus'", got.SiteName)
+	if got.SiteName != "SORUS" {
+		t.Errorf("siteName fallback = %q, want 'SORUS'", got.SiteName)
 	}
 }
 

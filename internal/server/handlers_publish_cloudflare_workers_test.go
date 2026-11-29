@@ -268,7 +268,7 @@ func TestPublishCloudflareWorkersAsksBeforeReplacingExistingWorker(t *testing.T)
 	saveWorkersDestination(t, c, "my-site")
 
 	out := c.reflectAndWait()
-	const question = "Cloudflare Workers には、すでに同じ名前の Worker「my-site」があります。sorus のサイトで置き換えますか？"
+	const question = "Cloudflare Workers には、すでに同じ名前の Worker「my-site」があります。SORUS のサイトで置き換えますか？"
 	if out.OK || !out.ReplaceSite || out.Message != question {
 		t.Fatalf("first reflect to an existing Worker = %+v", out)
 	}

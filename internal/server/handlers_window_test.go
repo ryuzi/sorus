@@ -370,7 +370,7 @@ func TestWindowTimingQuitsWithinAMinute(t *testing.T) {
 	}
 	const appGrace = 5 * time.Second
 	if total := windowReadWait + appGrace; total > 35*time.Second {
-		t.Errorf("an unresponsive window keeps sorus running for %s, want at most 35s", total)
+		t.Errorf("an unresponsive window keeps SORUS running for %s, want at most 35s", total)
 	}
 	if retry := time.Duration(windowRetry) * time.Millisecond; retry >= appGrace {
 		t.Errorf("windowRetry %s is not shorter than the app grace %s", retry, appGrace)
@@ -828,24 +828,24 @@ func TestDesktopQuitMenuDependsOnPendingReflects(t *testing.T) {
 	env, quits, finishes := newDesktopEnvQuits(t)
 	c := env.completeSetup()
 	menu := userMenu(t, c.get("/admin").Body)
-	expectContains(t, menu, `action="/admin/desktop/quit" id="nav-desktop-quit" data-confirm="sorus を終了しますか？"`)
+	expectContains(t, menu, `action="/admin/desktop/quit" id="nav-desktop-quit" data-confirm="SORUS を終了しますか？"`)
 	expectNotContainsAny(t, "menu without pending", menu, `href="/admin/desktop/quit"`)
 
 	seedPendingDesktop(t, env)
 	menu = userMenu(t, c.get("/admin").Body)
-	expectContains(t, menu, `<a href="/admin/desktop/quit" id="nav-desktop-quit"`, "sorus を終了</a>")
-	expectNotContainsAny(t, "menu with pending", menu, `data-confirm="sorus を終了しますか？"`, `action="/admin/desktop/quit"`)
+	expectContains(t, menu, `<a href="/admin/desktop/quit" id="nav-desktop-quit"`, "SORUS を終了</a>")
+	expectNotContainsAny(t, "menu with pending", menu, `data-confirm="SORUS を終了しますか？"`, `action="/admin/desktop/quit"`)
 
 	page := c.get(DesktopQuitPath)
 	expectStatus(t, page, http.StatusOK)
-	expectContains(t, page.Body, "sorus を終了しますか？",
+	expectContains(t, page.Body, "SORUS を終了しますか？",
 		"まだサイトに反映していない予約の記事が 1 件あります（最後は 11月3日 09:00）",
 		`name="_csrf"`, `name="finish" value="1" id="quit-finish-first">予約をすべて反映してから終了する</button>`,
 		`name="finish" value="0" id="quit-now" class="secondary">今すぐ終了する</button>`, `id="quit-cancel"`, ">やめる</a>",
 		windowScriptMarker)
 	expectNotContainsAny(t, "confirm page", page.Body, "ポート", "インスタンス", "サーバー", "cdn.tailwindcss.com")
 	if quits.Load() != 0 {
-		t.Fatal("opening the confirm page quit sorus")
+		t.Fatal("opening the confirm page quit SORUS")
 	}
 
 	// CSRF のトークンが無ければ終了しない。
@@ -856,7 +856,7 @@ func TestDesktopQuitMenuDependsOnPendingReflects(t *testing.T) {
 
 	later := c.postForm(DesktopQuitPath, url.Values{"finish": {"1"}})
 	expectStatus(t, later, http.StatusOK)
-	expectContains(t, later.Body, "予約をすべて反映したら、sorus を終了します", "このウィンドウは閉じてかまいません。")
+	expectContains(t, later.Body, "予約をすべて反映したら、SORUS を終了します", "このウィンドウは閉じてかまいません。")
 	expectNotContainsAny(t, "finish-first page", later.Body, WindowPath, "ポート", "インスタンス", "サーバー")
 	if quits.Load() != 1 || finishes.Load() != 1 {
 		t.Fatalf("finish=1: OnQuit calls %d (finishFirst %d), want 1 (1)", quits.Load(), finishes.Load())
@@ -883,11 +883,11 @@ func TestDesktopQuitConfirmInEnglish(t *testing.T) {
 	c.get("/admin/set-lang?lang=en&return=/admin")
 	page := c.get(DesktopQuitPath)
 	expectStatus(t, page, http.StatusOK)
-	expectContains(t, page.Body, `<html lang="en">`, "Quit sorus?",
+	expectContains(t, page.Body, `<html lang="en">`, "Quit SORUS?",
 		"1 scheduled article(s) are not on your site yet (the last one at Nov 3 09:00)",
 		"Send all scheduled articles, then quit", "Quit now", "Cancel")
 	later := c.postForm(DesktopQuitPath, url.Values{"finish": {"1"}})
-	expectContains(t, later.Body, "sorus will quit after sending all scheduled articles", "You can close this window.")
+	expectContains(t, later.Body, "SORUS will quit after sending all scheduled articles", "You can close this window.")
 }
 
 // 確認の画面は、予約が無くなっていれば「今すぐ終了する」と「やめる」だけを出す。サーバーモードには無い。

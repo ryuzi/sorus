@@ -184,7 +184,7 @@ func checkRemoteThemeSupport(ctx context.Context, cfg remoteConfig, pkg *SyncThe
 	switch {
 	case old || (err == nil && (info.Action != SyncActionServerInfo || !info.CustomThemes)):
 		return &settingsPushResult{status: http.StatusBadGateway, NotSent: true, RemoteStatus: status,
-			Message: fmt.Sprintf("公開サーバーの sorus が古いため、独自テーマ「%s」を送れません。公開サーバーの sorus を更新してから、もう一度「公開サーバーへ反映する」を押してください。%s", label, settingsNotSentNote)}
+			Message: fmt.Sprintf("公開サーバーの SORUS が古いため、独自テーマ「%s」を送れません。公開サーバーの SORUS を更新してから、もう一度「公開サーバーへ反映する」を押してください。%s", label, settingsNotSentNote)}
 	case err != nil:
 		return settingsPushFailure(err, false)
 	case info.MaxThemePackageBytes > 0 && int64(len(pkg.Archive)) > info.MaxThemePackageBytes:

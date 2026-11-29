@@ -231,7 +231,7 @@ func TestWindowWatcherPendingQuitNow(t *testing.T) {
 	}
 	f.answer(false)
 	f.wantQuits(1)
-	want := "予約した記事が 3 件あります（最後は 11月3日 09:00）。sorus を終了すると、その時刻にサイトへ反映されません。"
+	want := "予約した記事が 3 件あります（最後は 11月3日 09:00）。SORUS を終了すると、その時刻にサイトへ反映されません。"
 	if len(f.asked) != 1 || f.asked[0] != want {
 		t.Errorf("asked %q, want %q", f.asked, want)
 	}
@@ -502,7 +502,7 @@ func (f *fakeWatch) untilQuit() {
 	deadline := time.Now().Add(20 * time.Second)
 	for f.quits == 0 {
 		if time.Now().After(deadline) {
-			f.t.Fatalf("sorus did not quit (log: %q)", f.logs)
+			f.t.Fatalf("SORUS did not quit (log: %q)", f.logs)
 		}
 		f.tick(time.Second)
 		time.Sleep(10 * time.Millisecond)
@@ -555,7 +555,7 @@ func TestQuitButtonFinishFirstReflectsOverdueArticleThenQuits(t *testing.T) {
 
 func TestPendingQuitMessage(t *testing.T) {
 	got := pendingQuitMessage(1, time.Time{})
-	if want := "予約した記事が 1 件あります。sorus を終了すると、その時刻にサイトへ反映されません。"; got != want {
+	if want := "予約した記事が 1 件あります。SORUS を終了すると、その時刻にサイトへ反映されません。"; got != want {
 		t.Errorf("pendingQuitMessage = %q, want %q", got, want)
 	}
 	for _, bad := range []string{"ポート", "インスタンス", "サーバー"} {
@@ -624,7 +624,7 @@ func TestRunDesktopQuitsWhenWindowsClosed(t *testing.T) {
 			t.Fatalf("runDesktop: %v", err)
 		}
 	case <-time.After(15 * time.Second):
-		t.Fatal("sorus did not stop after every window was closed")
+		t.Fatal("SORUS did not stop after every window was closed")
 	}
 	if _, err := os.Stat(p.Instance); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("instance.json after quit: %v, want removed", err)

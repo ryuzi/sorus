@@ -186,9 +186,9 @@ func TestDashboardUnmeasurableInDesktopMode(t *testing.T) {
 
 	res := c.get("/admin")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `id="analytics-unmeasurable"`, "この PC の sorus では、読まれた数を数えられません",
+	expectContains(t, res.Body, `id="analytics-unmeasurable"`, "この PC の SORUS では、読まれた数を数えられません",
 		"公開したサイトへの訪問は、この PC には届かないためです。", "外部の解析サービス（Cloudflare Web Analytics・Google Analytics など）をつなぐ",
-		`href="/admin/settings/general#analytics"`, "sorus の公開サーバーで公開する", `href="/admin/settings/remote"`)
+		`href="/admin/settings/general#analytics"`, "SORUS の公開サーバーで公開する", `href="/admin/settings/remote"`)
 	expectNotContains(t, res.Body, `id="stat-today-views"`, `class="pv-chart`, `id="popular-articles"`, `id="referrers"`,
 		`id="analytics-source"`, `id="analytics-external-setup"`, `id="analytics-notice"`, "1,234", `id="analytics-ask-admin"`)
 
@@ -209,7 +209,7 @@ func TestDashboardUnmeasurableInDesktopMode(t *testing.T) {
 	// 英語の画面。
 	c.useEnglish()
 	en := c.get("/admin").Body
-	expectContains(t, en, "This sorus on your PC cannot count readers", "Open Analytics in General settings", "Open publish server settings")
+	expectContains(t, en, "This SORUS on your PC cannot count readers", "Open Analytics in General settings", "Open publish server settings")
 
 	// 外部の出どころから取得できれば、デスクトップ版でも数字を出す。
 	useAnalyticsCandidates(t, analyticsCandidate{Name: analytics.SourceCloudflare, SourceLabel: "analytics_test_source",
@@ -280,8 +280,8 @@ func TestDashboardFallsBackToBuiltin(t *testing.T) {
 
 	c := env.loggedIn(admin)
 	body := c.get("/admin").Body
-	expectContains(t, body, `<p id="analytics-notice" role="status" class="notice notice-warn mb-4">外部の解析サービスから数字を取得できなかったため、この sorus が数えた数字を表示しています。</p>`,
-		`id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この sorus が数えた数字です</p>`, `id="stat-today-views"`)
+	expectContains(t, body, `<p id="analytics-notice" role="status" class="notice notice-warn mb-4">外部の解析サービスから数字を取得できなかったため、この SORUS が数えた数字を表示しています。</p>`,
+		`id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この SORUS が数えた数字です</p>`, `id="stat-today-views"`)
 	tile := body[indexOf(t, body, `id="stat-today-views"`):]
 	expectContains(t, tile[:strings.Index(tile, "</div>")], ">42<")
 	expectNotContains(t, body, "analytics_test_source", "401 Unauthorized")
@@ -301,13 +301,13 @@ func TestArticleEditShowsRecentViews(t *testing.T) {
 	seedViews(t, env, keion, 30, 9000, 10) // 直近30日の外
 	c := env.loggedIn(admin)
 	edit := c.get("/admin/articles/" + keion + "/edit").Body
-	expectContains(t, edit, `<span id="article-views-line" class="text-xs text-neutral-500">直近30日で 1,234 回読まれています<span class="text-neutral-400"> · この sorus が数えた数字です</span></span>`)
+	expectContains(t, edit, `<span id="article-views-line" class="text-xs text-neutral-500">直近30日で 1,234 回読まれています<span class="text-neutral-400"> · この SORUS が数えた数字です</span></span>`)
 	expectNotContains(t, c.get("/admin/articles/"+draft+"/edit").Body, `id="article-views-line"`)
 	expectNotContains(t, c.get("/admin/articles/"+env.articleIDBySlug("scheduled")+"/edit").Body, `id="article-views-line"`)
 	// 読まれていない公開中の記事は 0 回。
 	expectContains(t, c.get("/admin/articles/"+env.articleIDBySlug("library-room")+"/edit").Body, "直近30日で 0 回読まれています")
 	c.useEnglish()
-	expectContains(t, c.get("/admin/articles/"+keion+"/edit").Body, "Read 1,234 times in the last 30 days", "Counted by this sorus")
+	expectContains(t, c.get("/admin/articles/"+keion+"/edit").Body, "Read 1,234 times in the last 30 days", "Counted by this SORUS")
 }
 
 // 公開ページの閲覧の流入元は、Referer のホスト名だけを日ごとに数える。自分のサイト（要求のホスト名・公開サイトの URL）・
@@ -377,7 +377,7 @@ func TestGeneralSettingsAnalyticsSection(t *testing.T) {
 	sec := body[indexOf(t, body, `<fieldset id="analytics"`):]
 	sec = sec[:strings.Index(sec, "</fieldset>")]
 	expectContains(t, sec, `<legend class="sr-only">アクセス解析</legend>`, "計測タグ（任意）", "詳細なアクセス解析の URL（任意）",
-		"サーバー版の sorus が公開サイトを配信しているときは", "読者の訪問がこの PC に届かないため", "外部の解析サービスの計測タグを貼ると",
+		"サーバー版の SORUS が公開サイトを配信しているときは", "読者の訪問がこの PC に届かないため", "外部の解析サービスの計測タグを貼ると",
 		`name="analytics_tag"`, `name="analytics_dashboard_url"`)
 	if strings.Index(sec, `name="analytics_tag"`) > strings.Index(sec, `name="analytics_dashboard_url"`) {
 		t.Error("the tracking tag must come before the detailed analytics URL")

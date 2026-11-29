@@ -114,7 +114,7 @@ func TestBasicAuthProtectsPublicSite(t *testing.T) {
 	}
 	page := adm.get("/admin/settings/general")
 	expectStatus(t, page, http.StatusOK)
-	expectContains(t, page.Body, "サイト閲覧制限（Basic認証）", "sorus サーバーが直接配信する公開サイト", "Cloudflare Pages、S3",
+	expectContains(t, page.Body, "サイト閲覧制限（Basic認証）", "SORUS サーバーが直接配信する公開サイト", "Cloudflare Pages、S3",
 		`name="basic_auth_enabled" type="checkbox" value="1" checked`,
 		`value="`+testBasicAuthUser+`"`, "パスワードは設定済みです")
 	expectNotContains(t, page.Body, testBasicAuthPass, hash)
@@ -941,8 +941,8 @@ func TestRemoteSiteAccessNoteMatchesMode(t *testing.T) {
 		expectStatus(t, en, http.StatusOK)
 		expectContains(t, en.Body, "data-remote-site-access", "it changes only when you save it here")
 		if tc.name == "server" {
-			expectContains(t, ja.Body, "この sorus の「サイト設定」の閲覧制限とは別の、独立した設定です。どちらかを変えても、もう一方は変わりません。")
-			expectContains(t, en.Body, "independent of this sorus&#39;s access restriction under Site settings: changing one does not change the other.")
+			expectContains(t, ja.Body, "この SORUS の「サイト設定」の閲覧制限とは別の、独立した設定です。どちらかを変えても、もう一方は変わりません。")
+			expectContains(t, en.Body, "independent of this SORUS&#39;s access restriction under Site settings: changing one does not change the other.")
 			continue
 		}
 		expectContains(t, ja.Body, "公開サーバーに保存される設定で、この PC には保存しません。")

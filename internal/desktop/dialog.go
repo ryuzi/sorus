@@ -7,7 +7,7 @@ import (
 )
 
 // dialogTitle は起動失敗を知らせるダイアログの題名。
-const dialogTitle = "sorus"
+const dialogTitle = "SORUS"
 
 // 終了の確認（AskQuitWithPending）のボタンの文言。
 const (

@@ -138,7 +138,7 @@ func TestDashboard(t *testing.T) {
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, "本日のPV", "過去30日のPV推移", "よく読まれているページ", "まだ閲覧データがありません",
 		"この30日間に読まれたページはまだありません", "流入元", "この30日間の流入元はまだありません",
-		`<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この sorus が数えた数字です</p>`, "前の30日は 0",
+		`<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この SORUS が数えた数字です</p>`, "前の30日は 0",
 		`href="/admin/settings"`, "/static/js/dashboard.js")
 	expectNotContains(t, res.Body, `id="analytics-unmeasurable"`, `id="analytics-notice"`)
 
@@ -306,7 +306,7 @@ func TestArticleListShowsRecentViews(t *testing.T) {
 	res := c.get("/admin/articles?status=published")
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, `<th class="whitespace-nowrap px-4 py-3 text-right">閲覧数（30日）</th>`,
-		`<p id="article-views-source" class="mt-2 text-right text-xs text-neutral-500">閲覧数（30日）: この sorus が数えた数字です</p>`,
+		`<p id="article-views-source" class="mt-2 text-right text-xs text-neutral-500">閲覧数（30日）: この SORUS が数えた数字です</p>`,
 		`data-social-open data-article-id="`+keion+`"`, `id="social-modal"`, "/static/js/social.js")
 	expectNotContains(t, res.Body, "総PV")
 	row := res.Body[strings.Index(res.Body, `data-article-id="`+keion+`"`):]

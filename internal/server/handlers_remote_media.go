@@ -191,7 +191,7 @@ func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []s
 			return nil, err
 		}
 		if out.Action != SyncActionSyncMedia {
-			return nil, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの sorus を更新してください"}
+			return nil, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください"}
 		}
 		return &out, nil
 	}

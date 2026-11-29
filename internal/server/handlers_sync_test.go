@@ -1087,7 +1087,7 @@ func TestSyncAPISyncSettings(t *testing.T) {
 		for _, bad := range []string{"mono", "minimal", "editorial", "../news", "NEWS"} {
 			rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{Theme: strPtr(bad)}})
 			expectSyncStatus(t, rec, http.StatusUnprocessableEntity)
-			if body := rec.Body.String(); !strings.Contains(body, "公開サーバーの sorus を更新してください") {
+			if body := rec.Body.String(); !strings.Contains(body, "公開サーバーの SORUS を更新してください") {
 				t.Errorf("theme %q error body = %s", bad, body)
 			}
 		}

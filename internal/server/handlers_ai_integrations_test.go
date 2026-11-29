@@ -168,13 +168,13 @@ func TestRemoteSettingsPushWarnsOldServerAI(t *testing.T) {
 	adm := env.local.loggedIn(admin)
 	expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0"}}), aiIntegrationsPath)
 	msg := pushRemoteSettings(t, adm, http.StatusOK)
-	if !strings.Contains(msg, "公開サーバーの sorus が古いため、AI 機能の OFF は反映されていません（公開サーバーの外部 AI 連携は動いたままです）") {
+	if !strings.Contains(msg, "公開サーバーの SORUS が古いため、AI 機能の OFF は反映されていません（公開サーバーの外部 AI 連携は動いたままです）") {
 		t.Errorf("push message = %q", msg)
 	}
 	if st := env.local.server.remoteAIStateSaved(); st == nil || !st.Old {
 		t.Errorf("remote AI state = %+v, want old", st)
 	}
-	expectContains(t, adm.get(aiIntegrationsPath).Body, `data-remote-ai="old"`, "公開サーバーの sorus が古いため、AI 機能の ON/OFF を反映できません")
+	expectContains(t, adm.get(aiIntegrationsPath).Body, `data-remote-ai="old"`, "公開サーバーの SORUS が古いため、AI 機能の ON/OFF を反映できません")
 }
 
 // 応答から足す文: 古い公開サーバー・公開サーバーの環境変数での強制 OFF・取り消した件数。
@@ -266,7 +266,7 @@ func TestRemoteJoinSyncsAISwitch(t *testing.T) {
 			t.Errorf("remote AI state = %+v, want old", st)
 		}
 		page := env.local.loggedIn(admin).get("/admin/settings/remote?flash=remote_joined_ai_old")
-		expectContains(t, page.Body, "公開サーバーの sorus が古いため、AI 機能の ON/OFF は反映されていません")
+		expectContains(t, page.Body, "公開サーバーの SORUS が古いため、AI 機能の ON/OFF は反映されていません")
 	})
 }
 

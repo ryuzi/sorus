@@ -609,20 +609,20 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 		out.ReplaceSite = true
 		switch cfg.Kind {
 		case publishKindFolder:
-			out.Message = "このフォルダには、すでにトップページ（index.html）があります。sorus のサイトで置き換えますか？"
+			out.Message = "このフォルダには、すでにトップページ（index.html）があります。SORUS のサイトで置き換えますか？"
 			out.Details = append(out.Details,
-				"置き換えると、トップページなど sorus のサイトと同じ名前のファイルを上書きして、sorus で作ったサイトに変わります。ほかのファイルは消しません。まだ何も書き換えていません。",
+				"置き換えると、トップページなど SORUS のサイトと同じ名前のファイルを上書きして、SORUS で作ったサイトに変わります。ほかのファイルは消しません。まだ何も書き換えていません。",
 				"置き換えたくないときは、「公開先」の画面で、空のフォルダか新しいフォルダを指定して保存してください。")
 			return out
 		case publishKindNetlify:
-			out.Message = "この Netlify サイトには、すでに公開中のサイトがあります。sorus のサイトで置き換えますか？"
+			out.Message = "この Netlify サイトには、すでに公開中のサイトがあります。SORUS のサイトで置き換えますか？"
 		case publishKindCloudflareWorkers:
-			out.Message = "Cloudflare Workers には、すでに同じ名前の Worker「" + cfg.CloudflareWorkers.Script + "」があります。sorus のサイトで置き換えますか？"
+			out.Message = "Cloudflare Workers には、すでに同じ名前の Worker「" + cfg.CloudflareWorkers.Script + "」があります。SORUS のサイトで置き換えますか？"
 		default:
-			out.Message = "この Cloudflare Pages のプロジェクトには、すでに公開中のサイトがあります。sorus のサイトで置き換えますか？"
+			out.Message = "この Cloudflare Pages のプロジェクトには、すでに公開中のサイトがあります。SORUS のサイトで置き換えますか？"
 		}
 		out.Details = append(out.Details,
-			"置き換えると、今のサイトのページは見られなくなり、sorus で作ったサイトに変わります。まだ何も送っていません。",
+			"置き換えると、今のサイトのページは見られなくなり、SORUS で作ったサイトに変わります。まだ何も送っていません。",
 			"置き換えたくないときは、「公開先」の画面で別の設定を入れて保存してください。")
 		return out
 	}
@@ -668,10 +668,10 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 	if replacedTopPage {
 		// 「置き換える」で上書きしたトップページなどは、もとからあったファイルの数に入っているため、件数は出さない。
 		out.Details = append(out.Details,
-			"トップページ（index.html）など、sorus のサイトと同じ名前のファイルは上書きし、それ以外のファイルは消さずに残しました。以前のサイトの古いページや画像が残っていないか、フォルダを確かめてください。")
+			"トップページ（index.html）など、SORUS のサイトと同じ名前のファイルは上書きし、それ以外のファイルは消さずに残しました。以前のサイトの古いページや画像が残っていないか、フォルダを確かめてください。")
 	} else if res.FirstTime && res.KeptExisting > 0 {
 		out.Details = append(out.Details, fmt.Sprintf(
-			"公開先にもともとあった %d 件のファイル・フォルダは、sorus が送ったものではないため、消さずに残しました。以前に別の方法で送った古いページや画像があれば、公開しないものは公開先で削除してください。", res.KeptExisting))
+			"公開先にもともとあった %d 件のファイル・フォルダは、SORUS が送ったものではないため、消さずに残しました。以前に別の方法で送った古いページや画像があれば、公開しないものは公開先で削除してください。", res.KeptExisting))
 	}
 	purgeEnabled := s.getSetting("cdn_cf_zone_id", "") != "" && s.getSetting("cdn_cf_api_token", "") != ""
 	if purgeOverride != nil {
@@ -819,7 +819,7 @@ func describePublishError(err error) string {
 	case errors.Is(err, publish.ErrTopPageIsFolder):
 		return "書き出すフォルダの中に「index.html」という名前のフォルダがあるため、トップページを書き出せません。まだ何も書き換えていません。空のフォルダか新しいフォルダを指定してください。"
 	case errors.Is(err, ErrUnsafeExportDir), errors.Is(err, errPublishFolderInData):
-		return "このフォルダは書き出し先に使えません。ホームフォルダ全体や、sorus のデータ・Git の管理フォルダ・データベースを含むフォルダは選べません。新しい空のフォルダを指定してください。"
+		return "このフォルダは書き出し先に使えません。ホームフォルダ全体や、SORUS のデータ・Git の管理フォルダ・データベースを含むフォルダは選べません。新しい空のフォルダを指定してください。"
 	case errors.As(err, &cert), errors.As(err, &host), errors.As(err, &unknown):
 		return "暗号化のための証明書を確かめられませんでした。ホスト名を、サーバー会社の案内にあるサーバー名（例: sv1234.example.jp）にしてみてください。"
 	case errors.As(err, &dns):

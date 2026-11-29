@@ -402,7 +402,7 @@ func TestRestoreLiveWithReplacesAttachments(t *testing.T) {
 }
 
 func TestRestoreWithOldArchiveKeepsAttachments(t *testing.T) {
-	zipPath := newSource(t) // Create（添付資料なし・形式のバージョン1）。以前の sorus が作ったバックアップと同じ形。
+	zipPath := newSource(t) // Create（添付資料なし・形式のバージョン1）。以前の SORUS が作ったバックアップと同じ形。
 	tg := newTarget(t)
 	attach := filepath.Join(tg.dir, "attachments")
 	writeFiles(t, attach, map[string]string{"zz/keep.pdf": "keep"})

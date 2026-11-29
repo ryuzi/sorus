@@ -125,7 +125,7 @@ func (s *Server) newTools() []*tool {
 				Title: "記事の取得",
 				Description: "記事の本文（Markdown）とメタデータ（ID・タイトル・スラッグ・状態・種類・カテゴリ・公開日時、固定ページの親ページ parent_id・parent_slug と並び順 sort_order など）を取得します。" +
 					"article_id か slug のどちらかを指定します。校閲の差し戻し理由などの内部コメント（管理画面の編集画面と同じもの）と、" +
-					"sorus の画面での確認を待っている変更案（pending_proposal）があればその概要も返します。",
+					"SORUS の画面での確認を待っている変更案（pending_proposal）があればその概要も返します。",
 				InputSchema: objectSchema(map[string]any{
 					"article_id": stringProp("記事の ID"),
 					"slug":       stringProp("記事のスラッグ（記事は URL の /articles/ 以降、固定ページは / 以降）"),
@@ -146,7 +146,7 @@ func (s *Server) newTools() []*tool {
 					"親・並び順の変更は、タイトル・本文・抜粋の変更（変更案）と同時には指定できません。" +
 					"更新できるのは下書き（draft）の記事だけです（管理画面と同じく、他の執筆者の下書きも対象）。" +
 					"既存の記事のタイトル・本文・抜粋を変える場合は、記事をすぐには変えず「変更案」として預かり（needs_confirmation: true）、" +
-					"sorus の編集画面で人が差分を確かめて保存したときに反映されます。返された confirm_url を利用者に伝えてください。" +
+					"SORUS の編集画面で人が差分を確かめて保存したときに反映されます。返された confirm_url を利用者に伝えてください。" +
 					"同じ記事に新しい案を送ると前の案は置き換わります。スラッグ・カテゴリなどだけの変更と新規作成はそのまま保存します。" +
 					"他のユーザーが管理画面で編集中の記事は更新できません。保存のたびに版（リビジョン）が記録されます。公開はできません。",
 				InputSchema: objectSchema(map[string]any{
@@ -190,7 +190,7 @@ func (s *Server) newTools() []*tool {
 				Title: "AI 推敲",
 				Description: "CMS の AI 執筆アシスタントで文章を推敲します。mode: proofread=誤字脱字と推敲, style-check=表記ゆれ・用字用語の統一, " +
 					"simplify=専門用語の平易化, abstract=学術的な要旨, summary=リード文, translate=日英翻訳。" +
-					"text か article_id（その記事の本文）を対象にします。結果を記事に反映するには cms_save_draft で保存してください（既存の記事では sorus の画面での確認後に反映されます）。" +
+					"text か article_id（その記事の本文）を対象にします。結果を記事に反映するには cms_save_draft で保存してください（既存の記事では SORUS の画面での確認後に反映されます）。" +
 					"use_rag=true なら自サイトの過去記事を参考資料として AI に渡します。",
 				InputSchema: objectSchema(map[string]any{
 					"text":        stringProp(fmt.Sprintf("推敲する文章（%d文字まで）。article_id より優先", maxAITextRunes)),
@@ -982,7 +982,7 @@ func checkHierarchy(a *article.Article, args saveDraftArgs, replacesContent bool
 	}
 	if replacesContent && a != nil &&
 		((args.ParentID != nil && *args.ParentID != a.ParentID) || (args.SortOrder != nil && *args.SortOrder != a.SortOrder)) {
-		return toolErrorf("parent_id・parent_slug・sort_order は、タイトル・本文・抜粋の変更（sorus の画面で確かめる変更案）と同時には指定できません。" +
+		return toolErrorf("parent_id・parent_slug・sort_order は、タイトル・本文・抜粋の変更（SORUS の画面で確かめる変更案）と同時には指定できません。" +
 			"先に親ページ・並び順だけを cms_save_draft で保存してから、文章の変更を送ってください")
 	}
 	return nil
@@ -1194,7 +1194,7 @@ func (s *Server) toolSubmitForReview(ctx context.Context, user *auth.User, raw j
 	}
 	msg := "校閲を申請しました。編集者の承認・差し戻しを待ってください"
 	if p, err := LoadProposal(ctx, s.db, id); err == nil && p != nil {
-		msg += "（sorus の画面で確認を待っている変更案は、申請した内容には含まれていません）"
+		msg += "（SORUS の画面で確認を待っている変更案は、申請した内容には含まれていません）"
 	}
 	return submitResult{Article: row, Message: msg}, nil
 }

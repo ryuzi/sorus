@@ -1135,7 +1135,7 @@ func (s *Server) handlePublishTest(c echo.Context) error {
 	}
 	if n > 0 {
 		res.Details = append(res.Details, fmt.Sprintf(
-			"アップロード先のフォルダには、すでに %d 件のファイル・フォルダがあります。sorus が送ったもの以外は消しません。", n))
+			"アップロード先のフォルダには、すでに %d 件のファイル・フォルダがあります。SORUS が送ったもの以外は消しません。", n))
 	}
 	res.Details = append(res.Details, r.Notes()...)
 	return c.JSON(http.StatusOK, res)

@@ -167,7 +167,7 @@ func (s *Server) toolUpdateSiteStructure(ctx context.Context, user *auth.User, r
 	}
 	if s.cfg.PublicOnly {
 		// 公開サーバーのサイト構成は PC の sorus から反映する（同期 API の設定の反映で上書きされる）。
-		return nil, toolErrorf("公開サーバーではサイト構成を変更できません。PC の sorus の「サイト構成」で変更し、公開サーバーへ反映してください")
+		return nil, toolErrorf("公開サーバーではサイト構成を変更できません。PC の SORUS の「サイト構成」で変更し、公開サーバーへ反映してください")
 	}
 	if s.cfg.UpdateSiteStructure == nil {
 		return nil, toolErrorf("サイト構成の変更を利用できません")

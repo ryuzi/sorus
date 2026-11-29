@@ -306,7 +306,7 @@ func (s *Server) handleRemoteInvite(c echo.Context) error {
 	}
 	// 古い公開サーバーなど、招待コードとして読めない応答は渡さない。
 	if _, err := DecodeInviteCode(out.InviteCode); err != nil {
-		return c.JSON(http.StatusBadGateway, map[string]any{"message": "公開サーバーから正しい招待コードを受け取れませんでした。公開サーバーの sorus を更新してください"})
+		return c.JSON(http.StatusBadGateway, map[string]any{"message": "公開サーバーから正しい招待コードを受け取れませんでした。公開サーバーの SORUS を更新してください"})
 	}
 	lang := string(language(c))
 	msg := fmt.Sprintf("%sさん（%s）の招待コードを作りました", out.Subject, roleWords(out.Role).Label)

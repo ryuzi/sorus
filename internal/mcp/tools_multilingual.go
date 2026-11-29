@@ -35,7 +35,7 @@ func (s *Server) multilingualTools() []*tool {
 				Title: "翻訳下書きの作成",
 				Description: "原文記事から AI 翻訳を実行し、同一翻訳クラスタに属する翻訳ドラフト（下書き）を作成・保存します。" +
 					"タイトルや本文を省略した場合は AI が自動翻訳します。すでに同一言語の翻訳記事がある場合は、その記事を置き換えずに" +
-					"「変更案」として預かり（needs_confirmation: true）、sorus の編集画面で人が差分を確かめて保存したときに反映されます。" +
+					"「変更案」として預かり（needs_confirmation: true）、SORUS の編集画面で人が差分を確かめて保存したときに反映されます。" +
 					"返された confirm_url を利用者に伝えてください。同じ記事に新しい案を送ると前の案は置き換わります。",
 				InputSchema: objectSchema(map[string]any{
 					"source_article_id": stringProp("翻訳元の記事 ID"),
@@ -53,12 +53,12 @@ func (s *Server) multilingualTools() []*tool {
 				Name:  "cms_sync_translation",
 				Title: "翻訳記事の再同期",
 				Description: "原文が更新された翻訳記事（is_outdated=1）を最新の原文に合わせて再翻訳します。翻訳は既存の内容を丸ごと置き換えるため、" +
-					"記事はすぐには変えずに「変更案」として預かり（needs_confirmation: true）、sorus の編集画面で人が差分を確かめて保存したときに反映され、" +
+					"記事はすぐには変えずに「変更案」として預かり（needs_confirmation: true）、SORUS の編集画面で人が差分を確かめて保存したときに反映され、" +
 					"要更新の印も外れます。返された confirm_url を利用者に伝えてください。",
 				InputSchema: objectSchema(map[string]any{
 					"article_id": stringProp("同期対象の翻訳記事 ID"),
 					"provider":   stringProp("翻訳に使用する AI プロバイダー名（省略時は既定）"),
-					"force":      boolProp("公開中の記事の再翻訳案を作る場合は true（編集者・管理者のみ。反映は sorus の画面での確認後。下書きは force 不要）"),
+					"force":      boolProp("公開中の記事の再翻訳案を作る場合は true（編集者・管理者のみ。反映は SORUS の画面での確認後。下書きは force 不要）"),
 				}, "article_id"),
 				Annotations: &toolAnnotations{Title: "翻訳記事の再同期"},
 			},

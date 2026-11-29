@@ -222,7 +222,7 @@ func TestCloudflareAnalyticsSettingsSave(t *testing.T) {
 	expectNoToken(t, "the settings page", body)
 	sec := body[indexOf(t, body, `<div id="cf-analytics"`):]
 	sec = sec[:indexOf(t, sec, "</fieldset>")]
-	expectContains(t, sec, "Cloudflare Web Analytics の数字を sorus に表示する（任意）", `name="cf_analytics_api_token" type="password"`,
+	expectContains(t, sec, "Cloudflare Web Analytics の数字を SORUS に表示する（任意）", `name="cf_analytics_api_token" type="password"`,
 		`placeholder="保存済み（変えるときだけ入力）"`, `name="cf_analytics_account_id" type="text" value="`+cfTestAccount+`"`,
 		`id="cf-analytics-status"`, "接続済みです。", `name="cf_analytics_test" value="1" class="btn btn-secondary btn-sm">保存して接続テスト</button>`,
 		`name="cf_analytics_disconnect" value="1" class="btn btn-ghost btn-sm" data-confirm=`, "Account Analytics: Read")
@@ -281,7 +281,7 @@ func TestCloudflareAnalyticsSettingsSave(t *testing.T) {
 	// 英語の画面。
 	adm.useEnglish()
 	en := adm.get("/admin/settings/general").Body
-	expectContains(t, en, "Show Cloudflare Web Analytics numbers in sorus (optional)", "Save and test connection", "API token", "Account ID")
+	expectContains(t, en, "Show Cloudflare Web Analytics numbers in SORUS (optional)", "Save and test connection", "API token", "Account ID")
 }
 
 // 基本設定の「アクセス解析」の並び（計測タグ → Cloudflare → 詳細な URL）と、計測タグが Cloudflare のものでないときの案内。
@@ -628,7 +628,7 @@ func TestDashboardCloudflareFallback(t *testing.T) {
 		cloudflareAnalyticsCache.Clear()
 		body := c.get("/admin").Body
 		expectContains(t, body, `<p id="analytics-notice" role="status" class="notice notice-warn mb-4">`+tc.want,
-			`id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この sorus が数えた数字です</p>`)
+			`id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この SORUS が数えた数字です</p>`)
 		tile := body[indexOf(t, body, `id="stat-today-views"`):]
 		expectContains(t, tile[:strings.Index(tile, "</div>")], ">42<")
 		expectNotContains(t, body, "Cloudflare Web Analytics の数字です", "upstream failure", "Forbidden for")
@@ -661,7 +661,7 @@ func TestDashboardCloudflareEmptyIsZero(t *testing.T) {
 	tile := body[indexOf(t, body, `id="stat-today-views"`):]
 	expectContains(t, tile[:strings.Index(tile, "</div>")], ">0<")
 	expectNotContains(t, body, `id="analytics-notice"`, `id="analytics-unmeasurable"`, ">42<",
-		`id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この sorus が数えた数字です</p>`)
+		`id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この SORUS が数えた数字です</p>`)
 	list := c.get("/admin/articles?status=published").Body
 	expectContains(t, list, "閲覧数（30日）: Cloudflare Web Analytics の数字です")
 	row := list[indexOf(t, list, `data-article-id="`+keion+`"`):]
@@ -751,7 +751,7 @@ func TestCloudflareIncompleteArticleViews(t *testing.T) {
 		list := c.get("/admin/articles?status=published").Body
 		row := list[indexOf(t, list, `data-article-id="`+keion+`"`):]
 		expectContains(t, row[:strings.Index(row, "</tr>")], `tabular-nums text-neutral-600">42</td>`)
-		expectContains(t, list, "閲覧数（30日）: この sorus が数えた数字です")
+		expectContains(t, list, "閲覧数（30日）: この SORUS が数えた数字です")
 		expectNotContains(t, list, "閲覧数（30日）: Cloudflare Web Analytics の数字です")
 		expectContains(t, c.get("/admin/articles/"+keion+"/edit").Body, "直近30日で 42 回読まれています")
 		if n := f.calls.Load(); n != 10 {
@@ -817,8 +817,8 @@ func TestDesktopExternalFailureKeepsNotice(t *testing.T) {
 		configureCloudflareAnalytics(t, env)
 		body := c.get("/admin").Body
 		expectContains(t, body, `<p id="analytics-notice" role="status" class="notice notice-warn mb-4">Cloudflare Web Analytics に接続できず、数字を取得できませんでした。`,
-			`id="analytics-unmeasurable"`, "この PC の sorus では、読まれた数を数えられません")
-		expectNotContains(t, body, `id="stat-today-views"`, `id="analytics-source"`, "この sorus が数えた数字を表示しています")
+			`id="analytics-unmeasurable"`, "この PC の SORUS では、読まれた数を数えられません")
+		expectNotContains(t, body, `id="stat-today-views"`, `id="analytics-source"`, "この SORUS が数えた数字を表示しています")
 		expectNoToken(t, "the dashboard", body)
 
 		// Cloudflare から取得できれば、デスクトップ版でも数字を出す。
