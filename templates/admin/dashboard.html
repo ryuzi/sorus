@@ -156,11 +156,12 @@
           <li class="popular-row flex items-start gap-3 py-2.5">
             <span class="rank-badge rank-{{.Rank}}" aria-label="{{$.T "rank_unit" .Rank}}">{{.Rank}}</span>
             <div class="min-w-0 flex-1">
-              {{/* 公開中なら公開ページ（新しいタブ）、未公開なら編集画面（編集できなければ閲覧画面）へ。記事と照合できなかったパスはそのまま出す。 */}}
-              {{if .PublicURL}}<a href="{{.PublicURL}}" target="_blank" rel="noopener" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600 [overflow-wrap:anywhere]">{{if .ID}}{{.Title}}{{else if eq .Path "/"}}{{$.T "analytics_home_page"}}{{else}}{{.Path}}{{end}}<span aria-hidden="true" class="ml-1 text-xs text-neutral-400">↗</span><span class="sr-only">{{if $ja}}（公開ページを新しいタブで開きます）{{else}} (opens the public page in a new tab){{end}}</span></a>
+              {{/* 公開中なら公開ページ（新しいタブ）、未公開なら編集画面（編集できなければ閲覧画面）へ。記事と照合できなかったページは、
+                   出どころ（公開サーバーなど）が付けたタイトルがあればそれ、無ければパスを出す（タイトルのときはパスを下に添える）。 */}}
+              {{if .PublicURL}}<a href="{{.PublicURL}}" target="_blank" rel="noopener" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600 [overflow-wrap:anywhere]">{{if or .ID .Title}}{{.Title}}{{else if eq .Path "/"}}{{$.T "analytics_home_page"}}{{else}}{{.Path}}{{end}}<span aria-hidden="true" class="ml-1 text-xs text-neutral-400">↗</span><span class="sr-only">{{if $ja}}（公開ページを新しいタブで開きます）{{else}} (opens the public page in a new tab){{end}}</span></a>
               {{else}}<a href="{{if $canEdit}}/admin/articles/{{.ID}}/edit{{else}}/admin/articles/{{.ID}}{{end}}" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600">{{.Title}}</a>{{end}}
               <p class="mt-0.5 text-xs text-neutral-500 tabular-nums">
-                <span class="font-semibold text-neutral-700">{{formatCount .Views}}</span> PV{{if and .ID (not .PublicURL)}}・{{if $ja}}未公開{{else}}Not public{{end}}{{end}}
+                <span class="font-semibold text-neutral-700">{{formatCount .Views}}</span> PV{{if and .ID (not .PublicURL)}}・{{if $ja}}未公開{{else}}Not public{{end}}{{end}}{{if and (not .ID) .Title}}・<span class="popular-path [overflow-wrap:anywhere]">{{.Path}}</span>{{end}}
               </p>
             </div>
             {{if and $canEdit .ID}}<a href="/admin/articles/{{.ID}}/edit" class="popular-edit btn btn-secondary btn-sm shrink-0" aria-label="{{if $ja}}{{.Title}} を編集{{else}}Edit {{.Title}}{{end}}">{{if $ja}}編集{{else}}Edit{{end}}</a>{{end}}

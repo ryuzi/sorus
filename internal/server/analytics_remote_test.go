@@ -148,12 +148,13 @@ func TestRemoteAnalyticsOnDesktopDashboard(t *testing.T) {
 	}
 	pop := body[indexOf(t, body, `id="popular-articles"`):]
 	pop = pop[:strings.Index(pop, "</section>")]
-	iKeion, iAbout, iServer := strings.Index(pop, "軽音楽部の新歓ライブ（PC）"), strings.Index(pop, "研究室の紹介（PC）"), strings.Index(pop, "/articles/server-only")
+	iKeion, iAbout, iServer := strings.Index(pop, "軽音楽部の新歓ライブ（PC）"), strings.Index(pop, "研究室の紹介（PC）"), strings.Index(pop, "公開サーバーで書いた記事")
 	if iKeion < 0 || iAbout < 0 || iServer < 0 || !(iKeion < iAbout && iAbout < iServer) {
 		t.Errorf("top pages (keion=%d about=%d server-only=%d)\n%s", iKeion, iAbout, iServer, pop)
 	}
 	expectContains(t, pop, `href="/admin/articles/`+e.localIDs["keion-live"]+`/edit" class="popular-edit`,
-		`href="/admin/articles/`+e.localIDs["about"]+`/edit" class="popular-edit`, `href="/articles/server-only"`)
+		`href="/admin/articles/`+e.localIDs["about"]+`/edit" class="popular-edit`, `href="/articles/server-only"`,
+		`[overflow-wrap:anywhere]">公開サーバーで書いた記事<span`, `<span class="popular-path [overflow-wrap:anywhere]">/articles/server-only</span>`)
 	expectNotContains(t, pop, e.remoteIDs["keion-live"], "ゴミ箱の記事", "Spring Live")
 
 	list := e.pc.get("/admin/articles?status=published").Body

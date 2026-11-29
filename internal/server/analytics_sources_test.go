@@ -465,6 +465,43 @@ func TestTopPagesEnglishFrontPage(t *testing.T) {
 	}
 }
 
+// よく読まれているページのうち、この sorus の記事と照合できなかったページは、出どころ（公開サーバーなど）が付けたタイトルを
+// 出してパスを下に添え、公開ページを開く。タイトルが無ければパス（トップは「トップページ」）を出す。照合できた記事は、この
+// sorus の記事のタイトルを出す（出どころのタイトルは使わない）。照合できなかったページに編集ボタンは出さない。
+func TestDashboardTopPagesUseSourceTitle(t *testing.T) {
+	env := newPublicEnv(t)
+	r := externalReport()
+	r.TopPages = []analytics.PageViews{
+		{Path: "/articles/graduates-message", Title: "卒業生からのメッセージ", Views: 50},
+		{Path: "/articles/keion-live", Title: "出どころのタイトル", Views: 40},
+		{Path: "/tags/news", Views: 20},
+		{Path: "/", Views: 10},
+	}
+	useAnalyticsCandidates(t, analyticsCandidate{Name: "test", SourceLabel: analyticsLabelCloudflare, Provider: fakeAnalytics{report: r}})
+	c := env.loggedIn(admin)
+	const link = `" target="_blank" rel="noopener" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600 [overflow-wrap:anywhere]">`
+	popular := func() string {
+		t.Helper()
+		body := c.get("/admin").Body
+		pop := body[indexOf(t, body, `id="popular-articles"`):]
+		return pop[:strings.Index(pop, "</section>")]
+	}
+	pop := popular()
+	expectContains(t, pop,
+		`<a href="`+testBaseURL+`/articles/graduates-message`+link+`卒業生からのメッセージ<span`,
+		`<span class="popular-path [overflow-wrap:anywhere]">/articles/graduates-message</span>`,
+		link+`軽音楽部の新歓ライブ<span`,
+		`<a href="`+testBaseURL+`/tags/news`+link+`/tags/news<span`,
+		`<a href="`+testBaseURL+`/`+link+`トップページ<span`)
+	expectNotContains(t, pop, "出どころのタイトル", `popular-path [overflow-wrap:anywhere]">/tags/news`, `popular-path [overflow-wrap:anywhere]">/<`)
+	if n := strings.Count(pop, `class="popular-edit`); n != 1 {
+		t.Errorf("edit buttons = %d, want 1 (only the matched article)", n)
+	}
+
+	c.useEnglish()
+	expectContains(t, popular(), link+`卒業生からのメッセージ<span`, link+`/tags/news<span`)
+}
+
 func TestReferrerRows(t *testing.T) {
 	rows := referrerRows([]analytics.ReferrerViews{{Host: "a.example", Views: 30}, {Host: "", Views: 10}, {Host: "b.example", Views: 0}})
 	if len(rows) != 3 || rows[0].Bar != 100 || rows[1].Bar != 33.3 || rows[2].Bar != 0 || rows[1].Host != "" {
