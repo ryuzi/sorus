@@ -30,6 +30,9 @@ const (
 	CloudflareGraphQLURL = "https://api.cloudflare.com/client/v4/graphql"
 	// CloudflareCacheTTL は取得した数字を覚えておく時間。画面を開くたびに Cloudflare へ問い合わせない。
 	CloudflareCacheTTL = 10 * time.Minute
+	// CloudflareFailureTTL は取得できなかったこと（接続できない・トークンが無効・データが無い）を覚えておく時間。
+	// そのあいだ、画面を開くたびに Cloudflare を最大 cloudflareTimeout 待たない。設定の保存・接続テストで捨てる。
+	CloudflareFailureTTL = 2 * time.Minute
 	// cloudflareTimeout は1回の問い合わせの待ち時間の上限。過ぎたら内蔵の数字に戻す。
 	cloudflareTimeout = 10 * time.Second
 	// cloudflareMaxResponse は読む応答の大きさの上限。
@@ -131,7 +134,7 @@ type CloudflareConfig struct {
 	SelfHosts []string
 	// Client は問い合わせに使う HTTP クライアント（nil なら 10 秒で打ち切る既定のもの）。
 	Client *http.Client
-	// Cache は結果を覚えておく場所（nil なら覚えない）。
+	// Cache は結果（取得できなかったことを含む）を覚えておく場所（nil なら覚えない）。
 	Cache *CloudflareCache
 	// Now は今の時刻（nil なら time.Now）。
 	Now func() time.Time
@@ -231,15 +234,18 @@ func (c *Cloudflare) period(days int) (start time.Time, from, to, prevFrom, prev
 func (c *Cloudflare) Report(ctx context.Context, days int) (Report, error) {
 	days = max(days, 1)
 	start, from, to, prevFrom, prevTo := c.period(days)
-	key := c.cacheKey("report", days, to)
-	if r, ok := c.cfg.Cache.get(key); ok {
-		return r.(Report), nil
-	}
-	acct, err := c.query(ctx, cfReportQuery(days), map[string]any{"account": c.cfg.AccountID, "site": c.cfg.SiteTag,
-		"from": from, "to": to, "prevFrom": prevFrom, "prevTo": prevTo})
-	if err != nil {
-		return Report{}, err
-	}
+	return cachedFetch(ctx, c, c.cacheKey("report", days, to), func() (Report, error) {
+		acct, err := c.query(ctx, cfReportQuery(days), map[string]any{"account": c.cfg.AccountID, "site": c.cfg.SiteTag,
+			"from": from, "to": to, "prevFrom": prevFrom, "prevTo": prevTo})
+		if err != nil {
+			return Report{}, err
+		}
+		return c.report(acct, days, start, to)
+	})
+}
+
+// report は Report の問い合わせの結果を Report にする。start は今の期間の初日、to は今日。
+func (c *Cloudflare) report(acct cfAccount, days int, start time.Time, to string) (Report, error) {
 	byDate := make(map[string]Totals, len(acct.Daily))
 	for _, g := range acct.Daily {
 		t := byDate[g.Dimensions.Date]
@@ -268,7 +274,6 @@ func (c *Cloudflare) Report(ctx context.Context, days int) (Report, error) {
 		}
 	}
 	r.Referrers = c.referrers(acct.Referrers)
-	c.cfg.Cache.put(key, r)
 	return r, nil
 }
 
@@ -277,25 +282,43 @@ func (c *Cloudflare) Report(ctx context.Context, days int) (Report, error) {
 func (c *Cloudflare) PageViews(ctx context.Context, days int) ([]PageViews, error) {
 	days = max(days, 1)
 	_, from, to, _, _ := c.period(days)
-	key := c.cacheKey("pages", days, to)
-	if v, ok := c.cfg.Cache.get(key); ok {
-		return v.([]PageViews), nil
-	}
-	acct, err := c.query(ctx, cfPagesQuery, map[string]any{"account": c.cfg.AccountID, "site": c.cfg.SiteTag, "from": from, "to": to})
-	if err != nil {
-		return nil, err
-	}
-	pages := make([]PageViews, 0, len(acct.Pages))
-	for _, g := range acct.Pages {
-		if g.Dimensions.RequestPath != "" && g.Count > 0 {
-			pages = append(pages, PageViews{Path: g.Dimensions.RequestPath, Views: g.Count})
+	return cachedFetch(ctx, c, c.cacheKey("pages", days, to), func() ([]PageViews, error) {
+		acct, err := c.query(ctx, cfPagesQuery, map[string]any{"account": c.cfg.AccountID, "site": c.cfg.SiteTag, "from": from, "to": to})
+		if err != nil {
+			return nil, err
 		}
+		pages := make([]PageViews, 0, len(acct.Pages))
+		for _, g := range acct.Pages {
+			if g.Dimensions.RequestPath != "" && g.Count > 0 {
+				pages = append(pages, PageViews{Path: g.Dimensions.RequestPath, Views: g.Count})
+			}
+		}
+		if len(pages) == 0 {
+			return nil, &CloudflareError{Kind: CloudflareNoData}
+		}
+		return pages, nil
+	})
+}
+
+// cachedFetch は key で覚えた結果があればそれを返し（取得できなかったことも、覚えているあいだはそのまま返す）、無ければ
+// fetch で読んで覚える。読めた結果は CloudflareCacheTTL、取得できなかったことは CloudflareFailureTTL だけ覚える。
+// 呼び出し側が要求をやめた（ctx が終わった）ための失敗は、Cloudflare の状態ではないため覚えない。
+func cachedFetch[T any](ctx context.Context, c *Cloudflare, key string, fetch func() (T, error)) (T, error) {
+	if v, err, ok := c.cfg.Cache.get(key); ok {
+		if err != nil {
+			var zero T
+			return zero, err
+		}
+		return v.(T), nil
 	}
-	if len(pages) == 0 {
-		return nil, &CloudflareError{Kind: CloudflareNoData}
+	v, err := fetch()
+	switch {
+	case err == nil:
+		c.cfg.Cache.put(key, v, nil)
+	case ctx.Err() == nil:
+		c.cfg.Cache.put(key, nil, err)
 	}
-	c.cfg.Cache.put(key, pages)
-	return pages, nil
+	return v, err
 }
 
 // referrers は流入元のホスト名を内蔵の集計と同じ規則（ReferrerHost）で整え、空・自分のサイト・この PC は「直接」（""）に
@@ -458,29 +481,33 @@ func (c *Cloudflare) cacheKey(kind string, days int, today string) string {
 		fmt.Sprint(days), kind, today}, "\x00")
 }
 
-// CloudflareCache は Cloudflare から読んだ結果を、決まった時間（CloudflareCacheTTL）だけ覚えておく。複数の要求から
-// 同時に使える。零値は使えない（NewCloudflareCache で作る）。nil の CloudflareCache は何も覚えない。
+// CloudflareCache は Cloudflare から読んだ結果を決まった時間だけ覚えておく。読めた結果は ttl、取得できなかったこと
+// （誤り）は failureTTL。複数の要求から同時に使える。零値は使えない（NewCloudflareCache で作る）。nil の
+// CloudflareCache は何も覚えない。
 type CloudflareCache struct {
-	mu      sync.Mutex
-	ttl     time.Duration
-	now     func() time.Time
-	entries map[string]cfCacheEntry
+	mu              sync.Mutex
+	ttl, failureTTL time.Duration
+	now             func() time.Time
+	entries         map[string]cfCacheEntry
 }
 
+// cfCacheEntry は覚えた結果。err があれば取得できなかったことを覚えている。
 type cfCacheEntry struct {
 	value   any
+	err     error
 	expires time.Time
 }
 
-// NewCloudflareCache は ttl だけ覚えておく CloudflareCache を返す。now が nil なら time.Now。
-func NewCloudflareCache(ttl time.Duration, now func() time.Time) *CloudflareCache {
+// NewCloudflareCache は、読めた結果を ttl、取得できなかったことを failureTTL だけ覚えておく CloudflareCache を返す。
+// now が nil なら time.Now。
+func NewCloudflareCache(ttl, failureTTL time.Duration, now func() time.Time) *CloudflareCache {
 	if now == nil {
 		now = time.Now
 	}
-	return &CloudflareCache{ttl: ttl, now: now, entries: map[string]cfCacheEntry{}}
+	return &CloudflareCache{ttl: ttl, failureTTL: failureTTL, now: now, entries: map[string]cfCacheEntry{}}
 }
 
-// Clear は覚えた結果をすべて捨てる（設定を保存したとき）。
+// Clear は覚えた結果（取得できなかったことを含む）をすべて捨てる（設定を保存したとき・接続テストの前）。
 func (c *CloudflareCache) Clear() {
 	if c == nil {
 		return
@@ -490,21 +517,23 @@ func (c *CloudflareCache) Clear() {
 	clear(c.entries)
 }
 
-func (c *CloudflareCache) get(key string) (any, bool) {
+// get は key で覚えた結果を返す。取得できなかったことを覚えていれば err がその誤り。覚えていない・時間切れなら ok=false。
+func (c *CloudflareCache) get(key string) (value any, err error, ok bool) {
 	if c == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.entries[key]
-	if !ok || !c.now().Before(e.expires) {
+	e, found := c.entries[key]
+	if !found || !c.now().Before(e.expires) {
 		delete(c.entries, key)
-		return nil, false
+		return nil, nil, false
 	}
-	return e.value, true
+	return e.value, e.err, true
 }
 
-func (c *CloudflareCache) put(key string, value any) {
+// put は key の結果を覚える。err が nil なら value を ttl、そうでなければ err を failureTTL だけ覚える。
+func (c *CloudflareCache) put(key string, value any, err error) {
 	if c == nil {
 		return
 	}
@@ -516,5 +545,9 @@ func (c *CloudflareCache) put(key string, value any) {
 			delete(c.entries, k)
 		}
 	}
-	c.entries[key] = cfCacheEntry{value: value, expires: now.Add(c.ttl)}
+	ttl := c.ttl
+	if err != nil {
+		value, ttl = nil, c.failureTTL
+	}
+	c.entries[key] = cfCacheEntry{value: value, err: err, expires: now.Add(ttl)}
 }

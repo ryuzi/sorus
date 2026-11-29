@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"sorus/internal/analytics"
 )
@@ -80,6 +81,13 @@ func (f *fakeCFAnalytics) respond(status int, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.status, f.report, f.pages = status, body, body
+}
+
+// healthy は応答を、数字を返す既定の状態に戻す。
+func (f *fakeCFAnalytics) healthy() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status, f.report, f.pages = http.StatusOK, cfReportResponse(), cfPagesResponse
 }
 
 func (f *fakeCFAnalytics) lastRequest(t *testing.T) (auth, site, account string) {
@@ -478,6 +486,93 @@ func TestDashboardShowsCloudflareNumbers(t *testing.T) {
 
 	c.useEnglish()
 	expectContains(t, c.get("/admin").Body, "From Cloudflare Web Analytics")
+}
+
+// Cloudflare から取得できなかったことは 2 分覚え、そのあいだはダッシュボード・記事一覧・編集画面を開いても Cloudflare に
+// 問い合わせない（接続できない・トークンが無効なときに、画面を開くたびに待たせない）。2 分過ぎたら問い直す。基本設定の
+// 保存と接続テストは覚えた失敗を捨て、必ず問い合わせる。
+func TestCloudflareFailureIsRememberedBriefly(t *testing.T) {
+	var now atomic.Int64
+	now.Store(time.Date(2026, 11, 29, 12, 0, 0, 0, jst).UnixNano())
+	prev := clockNow
+	clockNow = func() time.Time { return time.Unix(0, now.Load()) }
+	t.Cleanup(func() { clockNow = prev })
+	advance := func(d time.Duration) { now.Add(int64(d)) }
+
+	env := newPublicEnv(t)
+	f := useFakeCloudflareAnalytics(t)
+	keion := env.articleIDBySlug("keion-live")
+	configureCloudflareAnalytics(t, env)
+	c := env.loggedIn(admin)
+	const notice = `id="analytics-notice" role="status" class="notice notice-warn mb-4">Cloudflare Web Analytics に接続できず`
+	const fromCF = "Cloudflare Web Analytics の数字です"
+	calls := func(want int32) {
+		t.Helper()
+		if n := f.calls.Load(); n != want {
+			t.Fatalf("Cloudflare calls = %d, want %d", n, want)
+		}
+	}
+	failing := func() { f.respond(http.StatusBadGateway, `upstream failure`) }
+
+	failing()
+	expectContains(t, c.get("/admin").Body, notice)
+	calls(1)
+	c.get("/admin/articles?status=published")
+	calls(2) // 記事ごとの閲覧数は別の問い合わせ
+	for _, path := range []string{"/admin", "/admin/articles?status=published", "/admin/articles/" + keion + "/edit"} {
+		c.get(path)
+	}
+	calls(2)
+
+	// 2 分のあいだは、Cloudflare が直っていても覚えた失敗を使う。
+	f.healthy()
+	advance(analytics.CloudflareFailureTTL - time.Second)
+	expectContains(t, c.get("/admin").Body, notice)
+	calls(2)
+	// 2 分過ぎたら問い直す。
+	advance(2 * time.Second)
+	body := c.get("/admin").Body
+	expectContains(t, body, fromCF)
+	expectNotContains(t, body, `id="analytics-notice"`)
+	calls(3)
+
+	// 基本設定を保存したら、覚えた失敗を捨てて問い直す。
+	failing()
+	advance(analytics.CloudflareCacheTTL)
+	expectContains(t, c.get("/admin").Body, notice)
+	calls(4)
+	f.healthy()
+	expectRedirect(t, c.postForm("/admin/settings/general", generalFormWithCloudflare("", cfTestAccount)), "/admin/settings/general?flash=settings_saved")
+	expectContains(t, c.get("/admin").Body, fromCF)
+	calls(5)
+
+	// 接続テストは、覚えた失敗があっても必ず Cloudflare に問い合わせ、覚えた失敗（記事ごとの閲覧数も）を捨てる。
+	failing()
+	advance(analytics.CloudflareCacheTTL)
+	c.get("/admin")
+	c.get("/admin/articles?status=published")
+	calls(7)
+	f.healthy()
+	if res := env.server.testCloudflareAnalytics(context.Background(), "ja"); !res.OK {
+		t.Fatalf("connection test after a remembered failure: %+v", res)
+	}
+	calls(8)
+	list := c.get("/admin/articles?status=published").Body
+	expectContains(t, list, "閲覧数（30日）: "+fromCF)
+	calls(9)
+	expectContains(t, c.get("/admin").Body, fromCF)
+	calls(9) // 接続テストで読んだ数字を使う
+
+	// 接続テストの失敗も 2 分覚える（直後に開いた画面を待たせない）。画面のボタンから押した接続テストも問い合わせ直す。
+	failing()
+	expectContains(t, func() string {
+		form := generalFormWithCloudflare("", cfTestAccount)
+		form.Set(formCFAnalyticsTest, "1")
+		return c.postForm("/admin/settings/general", form).Body
+	}(), "Cloudflare に接続できませんでした。")
+	calls(10)
+	expectContains(t, c.get("/admin").Body, notice)
+	calls(10)
 }
 
 // Cloudflare から取得できなければ、内蔵の数字に戻し、理由を平易な1行で出す（トークン・Cloudflare の文言は出さない）。

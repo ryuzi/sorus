@@ -43,9 +43,12 @@ const analyticsLabelCloudflare = "analytics_source_cloudflare"
 // （本番では変えない。実際のトークンを使わずに確かめるため）。
 var cloudflareAnalyticsEndpoint = analytics.CloudflareGraphQLURL
 
-// cloudflareAnalyticsCache は Cloudflare から読んだ数字を 10 分覚えておく。鍵に問い合わせ先・トークンの指紋・アカウント・
-// サイト・日数・種類・日付を含むため、同じプロセスの複数のサイトで共有してよい。基本設定を保存したら捨てる。
-var cloudflareAnalyticsCache = analytics.NewCloudflareCache(analytics.CloudflareCacheTTL, nil)
+// cloudflareAnalyticsCache は Cloudflare から読んだ数字を 10 分、取得できなかったこと（接続できない・トークンが無効など）を
+// 2 分覚えておく（そのあいだ、ダッシュボード・記事一覧・編集画面を開くたびに Cloudflare を待たない）。鍵に問い合わせ先・
+// トークンの指紋・アカウント・サイト・日数・種類・日付を含むため、同じプロセスの複数のサイトで共有してよい。基本設定の
+// 保存と接続テストで捨てる。時刻は clockNow（試験で進められる）。
+var cloudflareAnalyticsCache = analytics.NewCloudflareCache(analytics.CloudflareCacheTTL, analytics.CloudflareFailureTTL,
+	func() time.Time { return clockNow() })
 
 // cloudflareAnalyticsConfig は保存済みの設定から決めた、Cloudflare Web Analytics を読むのに要るもの。
 type cloudflareAnalyticsConfig struct {
@@ -270,9 +273,11 @@ func (s *Server) renderCloudflareAnalyticsTest(c echo.Context) error {
 	return s.renderPage(c, http.StatusOK, "settings_general", pageTitle(c, "general_settings_title"), data, res.Message, !res.OK)
 }
 
-// testCloudflareAnalytics は保存済みの設定で直近 analyticsDays 日の数字を読んでみる。足りない設定・トークンの問題・
-// データが無い（サイトの識別子の取り違えを含む）・接続できないを区別して伝える。
+// testCloudflareAnalytics は保存済みの設定で直近 analyticsDays 日の数字を読んでみる。覚えておいた結果（取得できなかった
+// ことを含む）は捨ててから、必ず Cloudflare に問い合わせる。足りない設定・トークンの問題・データが無い（サイトの識別子の
+// 取り違えを含む）・接続できないを区別して伝える。
 func (s *Server) testCloudflareAnalytics(ctx context.Context, lang string) cloudflareAnalyticsTest {
+	cloudflareAnalyticsCache.Clear()
 	msg := func(key string, args ...any) string { return i18n.Translate(lang, key, args...) }
 	cfg := s.cloudflareAnalyticsConfig()
 	switch {

@@ -200,7 +200,7 @@ func TestCloudflareCache(t *testing.T) {
 		return http.StatusOK, cfReportBody
 	})
 	now := cfTestNow
-	cache := NewCloudflareCache(CloudflareCacheTTL, func() time.Time { return now })
+	cache := NewCloudflareCache(CloudflareCacheTTL, CloudflareFailureTTL, func() time.Time { return now })
 	cf := newTestCloudflare(f, cache)
 	ctx := context.Background()
 	report := func(c *Cloudflare, days int) {
@@ -245,17 +245,119 @@ func TestCloudflareCache(t *testing.T) {
 	if n := f.calls.Load(); n != 6 {
 		t.Fatalf("calls after Clear = %d, want 6", n)
 	}
-	// 失敗は覚えない。
-	fail := newFakeCloudflare(t, func(cfRequest) (int, string) { return http.StatusInternalServerError, `{}` })
-	failing := newTestCloudflare(fail, cache)
-	for range 2 {
-		if _, err := failing.Report(ctx, 30); err == nil {
-			t.Fatal("want an error")
+}
+
+// 取得できなかったこと（接続できない・トークンが無効・データが無い）は同じ鍵で CloudflareFailureTTL だけ覚え、そのあいだは
+// Cloudflare に問い合わせずに同じ種類の誤りを返す。時間が過ぎたら問い直す。Clear で捨てる。呼び出し側が要求をやめた
+// （ctx が終わった）ための失敗は覚えない。
+func TestCloudflareCacheFailures(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		kind   CloudflareErrorKind
+	}{
+		{"unavailable", http.StatusBadGateway, `bad gateway`, CloudflareUnavailable},
+		{"auth", http.StatusForbidden, `{"errors":[{"message":"Forbidden"}]}`, CloudflareAuth},
+		{"no data", http.StatusOK, `{"data":{"viewer":{"accounts":[{"daily":[],"previous":[],"pages":[],"referrers":[]}]}}}`, CloudflareNoData},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var healthy atomic.Bool
+			f := newFakeCloudflare(t, func(cfRequest) (int, string) {
+				if healthy.Load() {
+					return http.StatusOK, cfReportBody
+				}
+				return tc.status, tc.body
+			})
+			now := cfTestNow
+			cache := NewCloudflareCache(CloudflareCacheTTL, CloudflareFailureTTL, func() time.Time { return now })
+			cf := newTestCloudflare(f, cache)
+			ctx := context.Background()
+			fails := func(want int32) {
+				t.Helper()
+				_, err := cf.Report(ctx, 30)
+				if got := CloudflareErrorKindOf(err); err == nil || got != tc.kind {
+					t.Fatalf("err = %v (kind %v), want kind %v", err, got, tc.kind)
+				}
+				if n := f.calls.Load(); n != want {
+					t.Fatalf("calls = %d, want %d", n, want)
+				}
+			}
+			fails(1)
+			fails(1)
+			// 同じ失敗を覚えているあいだは、Cloudflare が直っていても問い合わせない（覚える時間は短い）。
+			healthy.Store(true)
+			now = now.Add(CloudflareFailureTTL - time.Second)
+			fails(1)
+			// 鍵が違えば（別の日数）覚えた失敗を使わない。
+			if _, err := cf.Report(ctx, 7); err != nil {
+				t.Fatalf("another period: %v", err)
+			}
+			if n := f.calls.Load(); n != 2 {
+				t.Fatalf("calls for another period = %d, want 2", n)
+			}
+			// 時間が過ぎたら問い直し、読めた結果を覚える。
+			now = now.Add(2 * time.Second)
+			if _, err := cf.Report(ctx, 30); err != nil {
+				t.Fatalf("after the failure expired: %v", err)
+			}
+			if n := f.calls.Load(); n != 3 {
+				t.Fatalf("calls after the failure expired = %d, want 3", n)
+			}
+			// Clear は覚えた失敗も捨てる。
+			healthy.Store(false)
+			cache.Clear()
+			fails(4)
+			fails(4)
+			cache.Clear()
+			fails(5)
+		})
+	}
+
+	t.Run("pages", func(t *testing.T) {
+		f := newFakeCloudflare(t, func(cfRequest) (int, string) { return http.StatusBadGateway, `bad gateway` })
+		cf := newTestCloudflare(f, NewCloudflareCache(CloudflareCacheTTL, CloudflareFailureTTL, func() time.Time { return cfTestNow }))
+		for range 3 {
+			if _, err := cf.PageViews(context.Background(), 30); CloudflareErrorKindOf(err) != CloudflareUnavailable {
+				t.Fatalf("err = %v, want unavailable", err)
+			}
 		}
-	}
-	if n := fail.calls.Load(); n != 2 {
-		t.Errorf("failed calls = %d, want 2 (errors are not cached)", n)
-	}
+		if n := f.calls.Load(); n != 1 {
+			t.Fatalf("calls = %d, want 1", n)
+		}
+	})
+
+	t.Run("canceled request is not cached", func(t *testing.T) {
+		release := make(chan struct{})
+		var slow atomic.Bool
+		slow.Store(true)
+		f := newFakeCloudflare(t, func(cfRequest) (int, string) {
+			if slow.Load() {
+				<-release
+			}
+			return http.StatusOK, cfReportBody
+		})
+		t.Cleanup(func() { close(release) })
+		cf := newTestCloudflare(f, NewCloudflareCache(CloudflareCacheTTL, CloudflareFailureTTL, func() time.Time { return cfTestNow }))
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			for f.calls.Load() == 0 {
+				time.Sleep(time.Millisecond)
+			}
+			cancel()
+		}()
+		if _, err := cf.Report(ctx, 30); err == nil {
+			t.Fatal("want an error from the canceled request")
+		}
+		slow.Store(false)
+		if _, err := cf.Report(context.Background(), 30); err != nil {
+			t.Fatalf("after a canceled request: %v (the cancellation must not be cached)", err)
+		}
+		if n := f.calls.Load(); n != 2 {
+			t.Fatalf("calls = %d, want 2", n)
+		}
+	})
 }
 
 // 誤りの種類: トークン・権限・アカウントの問題（CloudflareAuth）、データが無い（CloudflareNoData）、それ以外
