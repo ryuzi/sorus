@@ -14,16 +14,15 @@ import (
 
 	"github.com/labstack/echo/v4"
 
-	"sorus/internal/auth"
 	"sorus/internal/i18n"
 )
 
 // 「公開サーバー」画面の「公開サーバーの閲覧制限」。公開サーバー自身の閲覧制限（Basic 認証）を、同期 API の
-// get_site_access・set_site_access で確認・変更する（公開サーバー側は handlers_sync_site_access.go）。
+// get_site_access・set_site_access で確認・変更する（公開サーバー側は handlers_sync_site_access.go。確認・変更・失敗の
+// 扱いはメンテナンス表示と共通で remote_setting.go）。
 //
-// - この PC（サーバーモードなら「サイト設定」の閲覧制限がある。デスクトップモードには無い）とは別の設定で、この PC には
-//   保存しない。画面を開くたびに公開サーバーに問い合わせる。
-// - 公開サーバーに問い合わせられない・応答を読めないときは「分からない」と表示し、保護されているとは表示しない。
+// - この PC（サーバーモードなら「サイト設定」の閲覧制限がある。デスクトップモードには無い）とは別の設定。
+// - 公開サーバーに問い合わせられないときは保護されているとは表示しない。
 // - 公開サーバーの設定とは別に、公開サイトをパスワードなしで外から開いてみて、実際にパスワードを求められるかを確かめる
 //   （probeSiteAccess）。開くのはトップページと、公開サーバーが挙げた代表のパス（フィード・最新の記事・画像）だけで、
 //   CDN に残るほかのキャッシュや http:// など別のアドレスは確かめない。そのため、すべてパスワードを求めても「確かめた
@@ -37,8 +36,6 @@ import (
 //   （remoteSiteAccessView.CanSave・SaveBlocked）。公開サーバーも、TLS で直接届いた接続でしか受け付けない。
 
 const (
-	// remoteSiteAccessTimeout は閲覧制限の確認・変更で、公開サーバーへの1回の要求の制限時間。
-	remoteSiteAccessTimeout = 20 * time.Second
 	// siteAccessProbeTimeout は公開サイトを外から開いて確かめる1回の要求の制限時間。
 	siteAccessProbeTimeout = 10 * time.Second
 	// maxSiteAccessProbeBody は確かめるときに読み捨てる応答の本文の上限。
@@ -127,13 +124,9 @@ type remoteSiteAccessView struct {
 	SaveBlocked string `json:"save_blocked,omitempty"`
 }
 
-// remoteSiteAccessFailure は閲覧制限の確認・変更の失敗の応答。Status は不明であることを表す "unknown"。
+// remoteSiteAccessFailure は閲覧制限の確認・変更の失敗の応答。
 type remoteSiteAccessFailure struct {
-	Message      string `json:"message"`
-	Status       string `json:"status"`
-	RemoteStatus int    `json:"remote_status"`
-	// OutcomeUnknown は変更を送った後に失敗し、反映されたかどうか分からないか。
-	OutcomeUnknown bool `json:"outcome_unknown,omitempty"`
+	remoteSettingFailure
 	// Conflict はほかの PC が先に変更していたか。State はそのときに読み直した最新の状態（読めなければ無い）。
 	Conflict bool                  `json:"conflict,omitempty"`
 	State    *remoteSiteAccessView `json:"state,omitempty"`
@@ -142,18 +135,22 @@ type remoteSiteAccessFailure struct {
 	Blocked bool `json:"blocked,omitempty"`
 }
 
+// siteAccessRejected は公開サーバーに送らずに断る 422 を返す。key は理由の i18n のキー。
+func siteAccessRejected(c echo.Context, lang i18n.Lang, key string, blocked bool) error {
+	return c.JSON(http.StatusUnprocessableEntity, remoteSiteAccessFailure{
+		remoteSettingFailure: remoteFailed(i18n.Translate(string(lang), key), 0), Blocked: blocked})
+}
+
 // handleRemoteSiteAccess は公開サーバーの閲覧制限の状態を、外から確かめた結果とともに返す。
 // 確かめられなければ 502 と理由を返し、保護されているとは返さない。
 func (s *Server) handleRemoteSiteAccess(c echo.Context) error {
-	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	cfg, err := s.requireRemote(auth.CanSyncSettings, "公開サーバーの閲覧制限の確認")
+	cfg, lang, err := s.remoteSettingRequest(c, "公開サーバーの閲覧制限の確認")
 	if err != nil {
 		return err
 	}
-	lang := language(c)
 	st, err := fetchRemoteSiteAccess(c.Request().Context(), cfg)
 	if err != nil {
-		return siteAccessFailure(c, lang, err, siteAccessPhaseRead)
+		return siteAccessFailure(c, lang, err, remotePhaseRead)
 	}
 	return c.JSON(http.StatusOK, s.siteAccessView(c.Request().Context(), lang, cfg, st))
 }
@@ -162,23 +159,19 @@ func (s *Server) handleRemoteSiteAccess(c echo.Context) error {
 // password（空なら保存済みのパスワードを使い続ける）・revision（画面に読み込んだときの版）。保存できたら、外から
 // 確かめた結果とともに新しい状態を返す。ほかの PC が先に変更していれば 409 と最新の状態を返し、何も変えない。
 func (s *Server) handleRemoteSiteAccessSave(c echo.Context) error {
-	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	cfg, err := s.requireRemote(auth.CanSyncSettings, "公開サーバーの閲覧制限の変更")
+	cfg, lang, err := s.remoteSettingRequest(c, "公開サーバーの閲覧制限の変更")
 	if err != nil {
 		return err
 	}
-	lang := language(c)
 	if !remoteEndpointSecure(cfg) {
-		return c.JSON(http.StatusUnprocessableEntity, remoteSiteAccessFailure{
-			Message: i18n.Translate(string(lang), "remote_access_insecure"), Status: siteAccessCheckUnknown, Blocked: true})
+		return siteAccessRejected(c, lang, "remote_access_insecure", true)
 	}
 	form, err := c.FormParams()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "フォームを読み取れませんでした")
 	}
 	if !form.Has("revision") {
-		return c.JSON(http.StatusUnprocessableEntity, remoteSiteAccessFailure{
-			Message: i18n.Translate(string(lang), "remote_access_revision_required"), Status: siteAccessCheckUnknown})
+		return siteAccessRejected(c, lang, "remote_access_revision_required", false)
 	}
 	revision := strings.TrimSpace(form.Get("revision"))
 	enabled := form.Get("enabled") == "1"
@@ -186,8 +179,7 @@ func (s *Server) handleRemoteSiteAccessSave(c echo.Context) error {
 	pass := form.Get("password")
 	// 形式の誤りは公開サーバーに送る前に断る（保存済みのパスワードの有無は公開サーバーが確かめる）。
 	if err := validateBasicAuthInput(enabled, user, pass, true); err != nil {
-		return c.JSON(http.StatusUnprocessableEntity, remoteSiteAccessFailure{
-			Message: i18n.Translate(string(lang), err.Error()), Status: siteAccessCheckUnknown})
+		return siteAccessRejected(c, lang, err.Error(), false)
 	}
 
 	ctx := c.Request().Context()
@@ -196,26 +188,20 @@ func (s *Server) handleRemoteSiteAccessSave(c echo.Context) error {
 	// 確かめられなければ送らない（何も変わっていないことは分かっている）。
 	cur, err := fetchRemoteSiteAccess(ctx, cfg)
 	if err != nil {
-		return siteAccessFailure(c, lang, err, siteAccessPhaseBeforeSend)
+		return siteAccessFailure(c, lang, err, remotePhaseBeforeSend)
 	}
 	if cur.InsecureTransport {
-		return c.JSON(http.StatusUnprocessableEntity, remoteSiteAccessFailure{
-			Message: i18n.Translate(string(lang), "remote_access_insecure_remote"), Status: siteAccessCheckUnknown, Blocked: true})
+		return siteAccessRejected(c, lang, "remote_access_insecure_remote", true)
 	}
-	sendCtx, cancel := context.WithTimeout(ctx, remoteSiteAccessTimeout)
-	defer cancel()
 	var out SyncSiteAccessResponse
-	err = callRemote(sendCtx, cfg, SyncRequest{Action: SyncActionSetSiteAccess, SiteAccess: &SyncSiteAccessUpdate{
+	err = callRemoteSetting(ctx, cfg, SyncRequest{Action: SyncActionSetSiteAccess, SiteAccess: &SyncSiteAccessUpdate{
 		Enabled: enabled, User: user, Password: pass, ExpectedRevision: &revision,
-	}}, &out)
-	if err == nil && out.Action != SyncActionSetSiteAccess {
-		err = &remoteError{Status: http.StatusOK, Message: i18n.Translate(string(lang), "remote_access_unreadable")}
-	}
+	}}, &out, func() bool { return out.Action == SyncActionSetSiteAccess })
 	var re *remoteError
 	if errors.As(err, &re) && re.Code == siteAccessCodeConflict {
 		// ほかの PC が先に変更していた。最新の状態を読み直して返し、内容を確かめてからもう一度保存してもらう。
-		fail := remoteSiteAccessFailure{Message: i18n.Translate(string(lang), "remote_access_conflict"),
-			Status: siteAccessCheckUnknown, RemoteStatus: re.Status, Conflict: true}
+		fail := remoteSiteAccessFailure{remoteSettingFailure: remoteFailed(i18n.Translate(string(lang), "remote_access_conflict"), re.Status),
+			Conflict: true}
 		if st, ferr := fetchRemoteSiteAccess(ctx, cfg); ferr == nil {
 			view := s.siteAccessView(ctx, lang, cfg, st)
 			fail.State = &view
@@ -223,7 +209,7 @@ func (s *Server) handleRemoteSiteAccessSave(c echo.Context) error {
 		return c.JSON(http.StatusConflict, fail)
 	}
 	if err != nil {
-		return siteAccessFailure(c, lang, err, siteAccessPhaseSent)
+		return siteAccessFailure(c, lang, err, remotePhaseSent)
 	}
 	view := s.siteAccessView(ctx, lang, cfg, out)
 	return c.JSON(http.StatusOK, map[string]any{
@@ -233,71 +219,32 @@ func (s *Server) handleRemoteSiteAccessSave(c echo.Context) error {
 	})
 }
 
-// fetchRemoteSiteAccess は公開サーバーの get_site_access を呼ぶ。応答が get_site_access のものでなければ
-// （別のサーバーの応答など）、読み取れない応答としてエラーにする。
+// fetchRemoteSiteAccess は公開サーバーの get_site_access を呼ぶ。
 func fetchRemoteSiteAccess(ctx context.Context, cfg remoteConfig) (SyncSiteAccessResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, remoteSiteAccessTimeout)
-	defer cancel()
 	var out SyncSiteAccessResponse
-	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionGetSiteAccess}, &out); err != nil {
-		return out, err
-	}
-	if out.Action != SyncActionGetSiteAccess {
-		return out, &remoteError{Status: http.StatusOK, Code: "unreadable"}
-	}
-	return out, nil
+	err := callRemoteSetting(ctx, cfg, SyncRequest{Action: SyncActionGetSiteAccess}, &out,
+		func() bool { return out.Action == SyncActionGetSiteAccess })
+	return out, err
 }
 
-// siteAccessPhase は、閲覧制限の確認・変更が失敗した段階。
-type siteAccessPhase int
-
-const (
-	// siteAccessPhaseRead は状態の確認（get_site_access）の失敗。
-	siteAccessPhaseRead siteAccessPhase = iota
-	// siteAccessPhaseBeforeSend は、変更を送る前の確認（get_site_access）の失敗。変更は送っていない。
-	siteAccessPhaseBeforeSend
-	// siteAccessPhaseSent は、変更（set_site_access）を送った後の失敗。応答が無い・読めないときは、反映されたかどうか
-	// 分からない。
-	siteAccessPhaseSent
-)
-
-// siteAccessFailure は閲覧制限の確認・変更の失敗を、状態が分からないことを表す応答にする。公開サーバーが入力の誤りを
-// 示したとき、この接続では変更を受け付けないと断ったときは 422、それ以外の公開サーバーとの通信の失敗は 502 で返す。
-// phase が変更を送った後なら、応答が無い・読めないときに反映されたかどうか分からないと伝え、送る前なら変更を送って
-// いないと伝える。
-func siteAccessFailure(c echo.Context, lang i18n.Lang, err error, phase siteAccessPhase) error {
-	saving := phase == siteAccessPhaseSent
-	var re *remoteError
-	if !errors.As(err, &re) {
+// siteAccessFailure は閲覧制限の確認・変更の失敗を、状態が分からないことを表す応答にする（remoteSetting.failure）。
+// 公開サーバーが入力の誤りを示したとき、この接続では変更を受け付けないと断ったときは 422、それ以外の公開サーバーとの
+// 通信の失敗は 502 で返す。
+func siteAccessFailure(c echo.Context, lang i18n.Lang, err error, phase remotePhase) error {
+	re, ok := asRemoteError(c, err)
+	if !ok {
 		return err
 	}
-	if re.cause != nil {
-		c.Logger().Warnf("%v", re)
-	}
-	l := string(lang)
-	fail := remoteSiteAccessFailure{Message: re.Message, Status: siteAccessCheckUnknown, RemoteStatus: re.Status}
+	fail := remoteSiteAccessFailure{remoteSettingFailure: siteAccessRemote.failure(lang, re, phase)}
 	switch {
 	case strings.HasPrefix(re.Code, "basic_auth_err_"):
-		fail.Message = i18n.Translate(l, re.Code)
+		fail.Message = i18n.Translate(string(lang), re.Code)
 		return c.JSON(http.StatusUnprocessableEntity, fail)
 	case re.Code == siteAccessCodeInsecure:
 		// 公開サーバーが、この接続を TLS で直接受けていないため断った。何も変わっておらず、入力を直しても保存できない。
-		fail.Message = i18n.Translate(l, "remote_access_insecure_remote")
+		fail.Message = i18n.Translate(string(lang), "remote_access_insecure_remote")
 		fail.Blocked = true
 		return c.JSON(http.StatusUnprocessableEntity, fail)
-	case re.Status == http.StatusBadRequest && strings.HasPrefix(re.Message, "未対応の action"):
-		fail.Message = i18n.Translate(l, "remote_access_unsupported")
-	case re.Code == "unreadable" || (re.Status == http.StatusOK && saving):
-		fail.Message = i18n.Translate(l, "remote_access_unreadable")
-		fail.OutcomeUnknown = saving
-	case saving && (re.Status == 0 || re.Status >= http.StatusInternalServerError):
-		fail.OutcomeUnknown = true
-	}
-	switch {
-	case fail.OutcomeUnknown:
-		fail.Message = strings.TrimSpace(fail.Message + " " + i18n.Translate(l, "remote_access_outcome_unknown"))
-	case phase == siteAccessPhaseBeforeSend:
-		fail.Message = strings.TrimSpace(fail.Message + " " + i18n.Translate(l, "remote_access_not_sent"))
 	}
 	return c.JSON(http.StatusBadGateway, fail)
 }
@@ -503,7 +450,7 @@ func buildSiteAccessView(lang i18n.Lang, st SyncSiteAccessResponse, checks []rem
 	v := remoteSiteAccessView{
 		Enabled: st.Enabled, Active: st.Active, User: st.User, PasswordSet: st.PasswordSet, Revision: st.Revision,
 		Checks:       checks,
-		CheckedLabel: i18n.Translate(l, "remote_access_checked_at", clockNow().In(jst).Format("2006/01/02 15:04:05")),
+		CheckedLabel: remoteCheckedLabel(lang),
 	}
 	if v.Checks == nil {
 		v.Checks = []remoteSiteAccessCheck{}

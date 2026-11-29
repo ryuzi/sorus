@@ -180,7 +180,7 @@ func checkRemoteThemeSupport(ctx context.Context, cfg remoteConfig, pkg *SyncThe
 	if errors.As(err, &re) {
 		status = re.Status
 	}
-	old := re != nil && re.Status == http.StatusBadRequest && strings.HasPrefix(re.Message, "未対応の action")
+	old := re != nil && remoteActionUnsupported(re)
 	switch {
 	case old || (err == nil && (info.Action != SyncActionServerInfo || !info.CustomThemes)):
 		return &settingsPushResult{status: http.StatusBadGateway, NotSent: true, RemoteStatus: status,
