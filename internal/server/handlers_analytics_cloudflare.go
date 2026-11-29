@@ -10,6 +10,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -155,9 +156,14 @@ func (p cloudflareProvider) Report(ctx context.Context, days int) (analytics.Rep
 }
 
 func (p cloudflareProvider) ArticleViews(ctx context.Context, days int) (map[string]int64, error) {
-	pages, err := p.cf.PageViews(ctx, days)
+	pages, complete, err := p.cf.PageViews(ctx, days)
 	if err != nil {
 		return nil, cloudflareNoticeError{err}
+	}
+	if !complete {
+		// パスが多すぎて読みきれなかった。読めなかった記事を 0 と誤って出さないよう、Cloudflare の記事ごとの数字は使わない
+		// （内蔵の数字に戻すか、測れなければ列を出さない）。
+		return nil, errors.New("cloudflare web analytics: too many pages to count every article")
 	}
 	rows, err := p.s.topPageRows(ctx, pages)
 	if err != nil {
@@ -182,8 +188,6 @@ func (e cloudflareNoticeError) NoticeKey() string {
 	switch analytics.CloudflareErrorKindOf(e.err) {
 	case analytics.CloudflareAuth:
 		return "analytics_notice_cf_auth"
-	case analytics.CloudflareNoData:
-		return "analytics_notice_cf_no_data"
 	}
 	return "analytics_notice_cf_failed"
 }
@@ -293,13 +297,15 @@ func (s *Server) testCloudflareAnalytics(ctx context.Context, lang string) cloud
 	r, err := s.newCloudflareAnalytics(cfg).Report(ctx, analyticsDays)
 	if err != nil {
 		s.echo.Logger.Warnf("server: cloudflare analytics connection test: %v", err)
-		switch analytics.CloudflareErrorKindOf(err) {
-		case analytics.CloudflareAuth:
+		if analytics.CloudflareErrorKindOf(err) == analytics.CloudflareAuth {
 			return cloudflareAnalyticsTest{Message: msg("cf_analytics_test_auth")}
-		case analytics.CloudflareNoData:
-			return cloudflareAnalyticsTest{Message: msg("cf_analytics_test_no_data", analyticsDays)}
 		}
 		return cloudflareAnalyticsTest{Message: msg("cf_analytics_test_failed")}
+	}
+	// 接続できても1回も読まれていなければ、画面は 0 を出す（D1）。ここでだけ、タグの読み取り違い・計測タグが公開サイトに
+	// 無い・まだ読まれていない、のどれかを確かめるよう伝える。
+	if r.Period.Views == 0 {
+		return cloudflareAnalyticsTest{Message: msg("cf_analytics_test_no_data", analyticsDays)}
 	}
 	return cloudflareAnalyticsTest{OK: true, Message: msg("cf_analytics_test_ok", analyticsDays, formatCount(r.Period.Views))}
 }
