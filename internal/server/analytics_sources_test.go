@@ -557,11 +557,17 @@ func TestDashboardTopPagesUseSourceTitle(t *testing.T) {
 }
 
 func TestReferrerRows(t *testing.T) {
-	rows := referrerRows([]analytics.ReferrerViews{{Host: "a.example", Views: 30}, {Host: "", Views: 10}, {Host: "b.example", Views: 0}})
+	rows := referrerRows([]analytics.ReferrerViews{{Host: "a.example", Views: 30}, {Host: "", Views: 10}, {Host: "b.example", Views: 0}}, "ja")
 	if len(rows) != 3 || rows[0].Bar != 100 || rows[1].Bar != 33.3 || rows[2].Bar != 0 || rows[1].Host != "" {
 		t.Errorf("rows = %+v", rows)
 	}
-	if rows := referrerRows(nil); rows == nil || len(rows) != 0 {
+	// 上位に入らなかった流入元をまとめた行（analytics.OtherHost）は「その他」と表示する。
+	for lang, want := range map[string]string{"ja": "その他", "en": "Other"} {
+		if rows := referrerRows([]analytics.ReferrerViews{{Host: analytics.OtherHost, Views: 5}}, lang); rows[0].Host != want {
+			t.Errorf("%s other row = %q, want %q", lang, rows[0].Host, want)
+		}
+	}
+	if rows := referrerRows(nil, "ja"); rows == nil || len(rows) != 0 {
 		t.Errorf("empty rows = %+v", rows)
 	}
 }

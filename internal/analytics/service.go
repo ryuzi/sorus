@@ -49,7 +49,8 @@ type event struct {
 type aggregate struct{ views, unique int64 }
 
 // Service batches page views in memory and persists only daily aggregates: views and unique visitors per
-// article and per site, and views per referrer host. Daily dates are calendar days in the service's location
+// article and per site, and views per referrer host. Days older than DailyRetentionDays are rolled up into monthly
+// totals by Compact, so the stored data stays bounded. Daily dates are calendar days in the service's location
 // (see WithLocation). Service is also the built-in Provider (SourceBuiltin).
 type Service struct {
 	db       *sqlx.DB
@@ -287,11 +288,14 @@ func (s *Service) Close() error {
 // Shutdown is an alias for Close.
 func (s *Service) Shutdown() error { return s.Close() }
 
-// GetArticleViews returns the sum of daily article statistics.
+// GetArticleViews returns an article's all-time totals: its daily statistics plus the monthly totals that older
+// days were rolled up into (see Compact).
 func (s *Service) GetArticleViews(id string) (Stats, error) {
 	var result Stats
 	result.Date = "all"
-	err := s.db.Get(&result, `SELECT COALESCE(SUM(views), 0) AS views, COALESCE(SUM(unique_visitors), 0) AS unique_visitors FROM article_views_daily WHERE article_id = ?`, id)
+	err := s.db.Get(&result, `SELECT COALESCE(SUM(views), 0) AS views, COALESCE(SUM(unique_visitors), 0) AS unique_visitors FROM (
+		SELECT views, unique_visitors FROM article_views_daily WHERE article_id = ?
+		UNION ALL SELECT views, unique_visitors_sum FROM article_views_monthly WHERE article_id = ?)`, id, id)
 	if err != nil {
 		return Stats{}, fmt.Errorf("analytics: get article views: %w", err)
 	}

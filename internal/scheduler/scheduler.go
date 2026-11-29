@@ -26,9 +26,12 @@ const DefaultInterval = time.Minute
 // キーが無ければ（初めての起動・古い版のバックアップの復元）、時刻の制限なく予約だった記事を探す。
 const CheckpointSetting = "scheduler_checked_until"
 
-// TrashPurgeInterval はゴミ箱の古い記事（article.TrashRetention を過ぎた記事）を完全削除する周期（1日）。
-// Run は起動直後に1回、その後はこの周期ごとに削除する。
-const TrashPurgeInterval = 24 * time.Hour
+// DailyInterval は1日に1回の後片付け（ゴミ箱の古い記事の完全削除と SetOnDaily の関数）の周期。
+// Run は起動直後に1回、その後はこの周期ごとに行う。
+const DailyInterval = 24 * time.Hour
+
+// TrashPurgeInterval はゴミ箱の古い記事（article.TrashRetention を過ぎた記事）を完全削除する周期（DailyInterval）。
+const TrashPurgeInterval = DailyInterval
 
 // ErrAlreadyRunning は同じ Scheduler の Run が既に実行中であることを示す。
 var ErrAlreadyRunning = errors.New("scheduler: already running")
@@ -79,6 +82,12 @@ type Scheduler struct {
 	lastTrashPurge time.Time
 	// onTrashPurged は完全削除した記事を知らせる関数（SetOnTrashPurged）。未設定なら nil。
 	onTrashPurged atomic.Pointer[func(article.PurgeResult)]
+
+	// dailyMu は lastDaily を守る。lastDaily は最後に SetOnDaily の関数が成功した時刻（ゼロなら未実行）。
+	dailyMu   sync.Mutex
+	lastDaily time.Time
+	// onDaily は1日に1回呼ぶ関数（SetOnDaily）。未設定なら nil。
+	onDaily atomic.Pointer[func(context.Context) error]
 }
 
 // New は db の予約投稿を interval ごとに確認する Scheduler を返す。db は database.Migrate 適用済みであること。
@@ -144,8 +153,19 @@ func (s *Scheduler) SetOnTrashPurged(fn func(article.PurgeResult)) {
 	s.onTrashPurged.Store(&fn)
 }
 
-// runOnce は NotifyDueArticles を1回実行し、前回から TrashPurgeInterval 以上たっていればゴミ箱の古い記事を
-// 完全削除して、結果をログに出力する。
+// SetOnDaily は、起動直後に1回、その後 DailyInterval ごとに呼ぶ関数 fn を設定する。nil なら解除する。
+// 閲覧数データを上限に収める（analytics.Service.Maintain）など、DB の定期的な後片付けに使う。fn が失敗したら
+// エラーをログに出し、次の周期（interval）で再試行する。fn は NotifyDueArticles と同じ goroutine から呼ぶ。
+func (s *Scheduler) SetOnDaily(fn func(ctx context.Context) error) {
+	if fn == nil {
+		s.onDaily.Store(nil)
+		return
+	}
+	s.onDaily.Store(&fn)
+}
+
+// runOnce は NotifyDueArticles を1回実行し、前回から DailyInterval 以上たっていればゴミ箱の古い記事を
+// 完全削除して SetOnDaily の関数を呼び、結果をログに出力する。
 func (s *Scheduler) runOnce(ctx context.Context) {
 	n, err := s.NotifyDueArticles(ctx)
 	if n > 0 {
@@ -155,6 +175,32 @@ func (s *Scheduler) runOnce(ctx context.Context) {
 		s.log.Printf("%v", err)
 	}
 	s.purgeTrashIfDue(ctx)
+	s.runDailyIfDue(ctx)
+}
+
+// runDailyIfDue は前回の成功から DailyInterval 以上たっていれば（起動後の初回は必ず）SetOnDaily の関数を呼ぶ。
+// 失敗したときは時刻を進めず、次の周期で再試行する。
+func (s *Scheduler) runDailyIfDue(ctx context.Context) {
+	fn := s.onDaily.Load()
+	if fn == nil || ctx.Err() != nil {
+		return
+	}
+	now := s.now()
+	s.dailyMu.Lock()
+	due := s.lastDaily.IsZero() || now.Sub(s.lastDaily) >= DailyInterval
+	s.dailyMu.Unlock()
+	if !due {
+		return
+	}
+	if err := (*fn)(ctx); err != nil {
+		if ctx.Err() == nil {
+			s.log.Printf("scheduler: daily maintenance: %v", err)
+		}
+		return
+	}
+	s.dailyMu.Lock()
+	s.lastDaily = now
+	s.dailyMu.Unlock()
 }
 
 // purgeTrashIfDue は前回の削除から TrashPurgeInterval 以上たっていれば（起動後の初回は必ず）PurgeExpiredTrash を行う。

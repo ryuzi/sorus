@@ -1308,3 +1308,79 @@ func TestMigrateV16ToleratesExistingTable(t *testing.T) {
 		t.Errorf("existing referrer row = %d (%v), want 5", n, err)
 	}
 }
+
+// v17 は閲覧数の月別の表（記事・サイト・流入元）を足す。既存の日別の集計は変えない。どれも WITHOUT ROWID で、
+// 記事の月別は記事を削除すると消える。何度実行しても、表が先にあっても失敗しない。
+func TestMigrateV17AddsMonthlyViewTables(t *testing.T) {
+	db, err := Connect(filepath.Join(t.TempDir(), "v16.db"))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := MigrateTo(db, 16); err != nil {
+		t.Fatalf("MigrateTo 16: %v", err)
+	}
+	mustExec(t, db, `INSERT INTO site_views_daily (date, views, unique_visitors) VALUES ('2026-11-28', 12, 7)`)
+	mustExec(t, db, `INSERT INTO referrer_views_daily (date, host, views) VALUES ('2026-11-28', 'example.org', 4)`)
+	// 表が先に作られていても失敗しない。
+	mustExec(t, db, `CREATE TABLE site_views_monthly (month TEXT PRIMARY KEY, views INTEGER NOT NULL DEFAULT 0, unique_visitors_sum INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID`)
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v16 -> v%d: %v", SchemaVersion(), err)
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate again: %v", err)
+	}
+	var version int
+	if err := db.Get(&version, "PRAGMA user_version"); err != nil || version != SchemaVersion() || SchemaVersion() < 17 {
+		t.Fatalf("user_version = %d (%v), SchemaVersion = %d, want >= 17", version, err, SchemaVersion())
+	}
+	var n int
+	if err := db.Get(&n, `SELECT views FROM site_views_daily WHERE date = '2026-11-28'`); err != nil || n != 12 {
+		t.Errorf("site_views_daily after migration = %d (%v), want 12", n, err)
+	}
+	if err := db.Get(&n, `SELECT views FROM referrer_views_daily WHERE host = 'example.org'`); err != nil || n != 4 {
+		t.Errorf("referrer_views_daily after migration = %d (%v), want 4", n, err)
+	}
+
+	for table, want := range map[string]string{
+		"article_views_monthly":  "article_id:1,month:2,views:0,unique_visitors_sum:0",
+		"site_views_monthly":     "month:1,views:0,unique_visitors_sum:0",
+		"referrer_views_monthly": "month:1,host:2,views:0",
+	} {
+		var cols []struct {
+			Name string `db:"name"`
+			PK   int    `db:"pk"`
+		}
+		if err := db.Select(&cols, `SELECT name, pk FROM pragma_table_info(?) ORDER BY cid`, table); err != nil {
+			t.Fatalf("table info %s: %v", table, err)
+		}
+		got := make([]string, 0, len(cols))
+		for _, c := range cols {
+			got = append(got, fmt.Sprintf("%s:%d", c.Name, c.PK))
+		}
+		if strings.Join(got, ",") != want {
+			t.Errorf("%s columns = %v, want %s", table, got, want)
+		}
+		var sql string
+		if err := db.Get(&sql, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, table); err != nil || !strings.Contains(sql, "WITHOUT ROWID") {
+			t.Errorf("%s is not WITHOUT ROWID: %q (%v)", table, sql, err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO referrer_views_monthly (month, host, views) VALUES ('2026-07', 'x.example', -1)`); err == nil {
+		t.Error("negative monthly views was accepted, want CHECK constraint error")
+	}
+
+	// 記事を削除すると月別の行も消える。記事の無い行は入れられない。
+	insertUser(t, db, "u1", "alice")
+	catID := insertCategory(t, db, "News", "news")
+	mustExec(t, db, `INSERT INTO articles (id, title, slug, author_id, category_id) VALUES ('a1', 'T', 't', 'u1', ?)`, catID)
+	mustExec(t, db, `INSERT INTO article_views_monthly (article_id, month, views, unique_visitors_sum) VALUES ('a1', '2026-07', 5, 3)`)
+	if _, err := db.Exec(`INSERT INTO article_views_monthly (article_id, month, views) VALUES ('missing', '2026-07', 1)`); err == nil {
+		t.Error("monthly row for a missing article was accepted, want foreign key error")
+	}
+	mustExec(t, db, `DELETE FROM articles WHERE id = 'a1'`)
+	if err := db.Get(&n, `SELECT COUNT(*) FROM article_views_monthly`); err != nil || n != 0 {
+		t.Errorf("article_views_monthly rows after article deletion = %d (%v), want 0", n, err)
+	}
+}

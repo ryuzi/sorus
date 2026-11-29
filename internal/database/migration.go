@@ -321,3 +321,33 @@ CREATE TABLE IF NOT EXISTS referrer_views_daily (
     PRIMARY KEY(date, host)
 );
 `
+
+// schemaV17 は閲覧数の月別の表を足す（閲覧数データの上限、docs/specs/docs-and-housekeeping.md の N3）。日別の表
+// （article_views_daily・site_views_daily・referrer_views_daily）は直近90日だけを残し、それより古い日は analytics.Service の
+// Compact が月ごとに足し合わせてここへ移す。month はサイトのタイムゾーンの暦月（"2006-01"。日別の date の先頭7文字）。
+// unique_visitors_sum は日ごとの訪問者数の合計（延べ人数。月の中で同じ人を1人にはまとめない）。host の "*" は、1日の上位に
+// 入らなかった流入元をまとめた「その他」（ホスト名に * は使えないため、実在のホストと重ならない）。
+//
+// どの表も主キーで引くだけで行が小さいため WITHOUT ROWID にする（主キーの索引が表そのものになり、別の索引を持たない）。
+// 記事の月別は日別と同じく、記事を削除すると消える。既存の表は変えず、表が先にあっても失敗しない。
+const schemaV17 = `
+CREATE TABLE IF NOT EXISTS article_views_monthly (
+    article_id          TEXT NOT NULL,
+    month               TEXT NOT NULL,
+    views               INTEGER NOT NULL DEFAULT 0 CHECK(views >= 0),
+    unique_visitors_sum INTEGER NOT NULL DEFAULT 0 CHECK(unique_visitors_sum >= 0),
+    PRIMARY KEY(article_id, month),
+    FOREIGN KEY(article_id) REFERENCES articles(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS site_views_monthly (
+    month               TEXT PRIMARY KEY,
+    views               INTEGER NOT NULL DEFAULT 0 CHECK(views >= 0),
+    unique_visitors_sum INTEGER NOT NULL DEFAULT 0 CHECK(unique_visitors_sum >= 0)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS referrer_views_monthly (
+    month TEXT NOT NULL,
+    host  TEXT NOT NULL DEFAULT '',
+    views INTEGER NOT NULL DEFAULT 0 CHECK(views >= 0),
+    PRIMARY KEY(month, host)
+) WITHOUT ROWID;
+`
