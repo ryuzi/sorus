@@ -220,6 +220,8 @@ var catalog = map[Lang]map[string]string{
 		"analytics_help_builtin":           "サーバー版の sorus が公開サイトを配信しているときは、sorus が読まれた数を自分で数え、ダッシュボードと記事一覧に表示します。Cookie は使わず、IP アドレスや流入元のページの URL は保存しません。",
 		"analytics_help_desktop":           "この PC から静的なサイトとして公開しているときは、読者の訪問がこの PC に届かないため、sorus では数えられません。sorus の公開サーバーと編集者か管理者の招待でつないでいるときは、公開サーバーが数えた数字を表示します。",
 		"analytics_help_external":          "外部の解析サービスの計測タグを貼ると、公開ページに埋め込まれ、読まれた数をそのサービスの画面で確認できます。",
+		// 閲覧数データの上限（analytics/retention.go）: 1日の上位に入らなかった流入元をまとめた行
+		"analytics_referrer_other": "その他",
 
 		// Cloudflare Web Analytics の数字（handlers_analytics_cloudflare.go）
 		"analytics_source_cloudflare":                   "Cloudflare Web Analytics の数字です",
@@ -1379,6 +1381,8 @@ var catalog = map[Lang]map[string]string{
 		"analytics_help_builtin":           "When the server edition of sorus serves your public site, sorus counts readers itself and shows the numbers on the dashboard and the article list. It uses no cookies and does not store IP addresses or the URLs of referring pages.",
 		"analytics_help_desktop":           "When you publish a static site from this PC, visits do not reach this PC, so sorus cannot count them. When this PC is connected to a sorus publish server with an editor or admin invite, the numbers counted by the publish server are shown.",
 		"analytics_help_external":          "When you paste a tracking tag from an external analytics service, it is embedded in your public pages and you can see your readers in that service.",
+		// Reader-statistics size limit (analytics/retention.go): referrers outside a day's top hosts, merged into one row
+		"analytics_referrer_other": "Other",
 
 		// Cloudflare Web Analytics numbers (handlers_analytics_cloudflare.go)
 		"analytics_source_cloudflare":                   "From Cloudflare Web Analytics",

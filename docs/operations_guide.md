@@ -393,6 +393,8 @@ Capability token created
 
 SQLite の `VACUUM INTO` を用いた無停止オンラインバックアップを標準搭載しています。完全バックアップ（形式のバージョン 2）は、データベース、アップロード画像（`UPLOAD_DIR`）、添付資料（`ATTACHMENT_DIR`）、`manifest.json` を1つの Zip にまとめます。添付資料を含まない以前の形式（バージョン 1）の Zip も復元できます。Zip に入れる DB からは、そのままログインに使えるセッション ID を消去します（復元後は全員がログインし直します）。
 
+閲覧数の集計（内蔵のアクセス解析）は DB の大きさを一定に保ちます。日別の表（`article_views_daily`・`site_views_daily`・`referrer_views_daily`）は直近90日だけを残し、それより古い日は起動時と1日1回、同じ DB の月別の表（`article_views_monthly`・`site_views_monthly`・`referrer_views_monthly`）に合計して移します。流入元は1日あたり上位50件で、残りは `*`（画面では「その他」）の1行にまとめます。移した行数はログに1行出ます。空いた領域は SQLite が次の書き込みで使い直すため、DB ファイルはすぐには小さくなりません（VACUUM は行いません。バックアップは `VACUUM INTO` で作るため空きを含みません）。
+
 独自テーマ（`THEMES_DIR`。既定は作業ディレクトリの `themes`）は完全バックアップに入りません。公開サーバーのテーマは、PC の「公開サーバーへ反映する」で送り直せます（元のデータは PC にあります）。PC の sorus で取り込んだ独自テーマは、取り込み元の URL・Zip からもう一度取り込みます。
 
 ### デスクトップ版の自動バックアップ

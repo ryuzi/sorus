@@ -16,6 +16,7 @@ import (
 	"sorus/internal/analytics"
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 const (
@@ -90,15 +91,16 @@ func comparePeriods(cur, prev int64) periodChange {
 	return c
 }
 
-// referrerRow は流入元の1行。Host が空なら直接。Bar は最も多い流入元を 100 とした横棒の長さ。
+// referrerRow は流入元の1行。Host は表示する名前で、空なら直接。上位に入らなかった流入元をまとめた行
+// （analytics.OtherHost）は「その他」の文言になる。Bar は最も多い流入元を 100 とした横棒の長さ。
 type referrerRow struct {
 	Host  string
 	Views int64
 	Bar   float64
 }
 
-// referrerRows は流入元の一覧を、横棒の長さを付けて返す。
-func referrerRows(refs []analytics.ReferrerViews) []referrerRow {
+// referrerRows は流入元の一覧を、横棒の長さを付けて返す。lang は「その他」の文言の言語。
+func referrerRows(refs []analytics.ReferrerViews, lang string) []referrerRow {
 	rows := make([]referrerRow, 0, len(refs))
 	var top int64
 	for _, r := range refs {
@@ -106,6 +108,9 @@ func referrerRows(refs []analytics.ReferrerViews) []referrerRow {
 	}
 	for _, r := range refs {
 		row := referrerRow{Host: r.Host, Views: r.Views}
+		if r.Host == analytics.OtherHost {
+			row.Host = i18n.Translate(lang, "analytics_referrer_other")
+		}
 		if top > 0 {
 			row.Bar = math.Round(float64(r.Views)*1000/float64(top)) / 10
 		}
@@ -185,7 +190,7 @@ func (s *Server) handleDashboard(c echo.Context) error {
 		data.ViewsChange = comparePeriods(r.Period.Views, r.PrevPeriod.Views)
 		data.VisitorsChange = comparePeriods(r.Period.Visitors, r.PrevPeriod.Visitors)
 		data.Trend = buildTrendChart(r.Daily)
-		data.Referrers = referrerRows(r.Referrers)
+		data.Referrers = referrerRows(r.Referrers, string(language(c)))
 		if data.TopPages, err = s.topPageRows(ctx, r.TopPages); err != nil {
 			return err
 		}

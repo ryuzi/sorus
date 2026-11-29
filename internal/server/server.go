@@ -599,6 +599,8 @@ func (s *Server) startScheduler() {
 	// ゴミ箱に入れてから30日たった記事は、スケジューラが1日ごとに完全削除する。添付資料のファイルと
 	// 検索インデックスの後片付けは、管理画面からの完全削除と同じく afterPurge で行う。
 	s.scheduler.SetOnTrashPurged(func(res article.PurgeResult) { s.afterPurge(s.echo.Logger, res) })
+	// 閲覧数の日別の詳細は90日だけ残し、古い日は月別にまとめる（起動直後と1日ごと。どのモードでも同じ）。
+	s.scheduler.SetOnDaily(s.analytics.Maintain)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.stopScheduler = cancel
 	s.schedulerDone = make(chan struct{})

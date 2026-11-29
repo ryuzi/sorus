@@ -657,3 +657,63 @@ func openExisting(t *testing.T, path string) *sqlx.DB {
 	}
 	return db
 }
+
+// SetOnDaily の関数は、起動直後に1回、その後は DailyInterval ごとに1回だけ呼ばれる。失敗したら次の周期で再試行する。
+func TestSetOnDaily_RunsOnStartThenOncePerDay(t *testing.T) {
+	db := openDB(t, ":memory:")
+	clock := time.Date(2026, 11, 28, 3, 0, 0, 0, time.UTC)
+	s := newTestScheduler(db, nil, time.Hour, time.Time{})
+	s.now = func() time.Time { return clock }
+	var calls int
+	var fail error
+	s.SetOnDaily(func(ctx context.Context) error {
+		calls++
+		return fail
+	})
+	ctx := context.Background()
+
+	s.runOnce(ctx)
+	s.runOnce(ctx)
+	if calls != 1 {
+		t.Fatalf("calls after start = %d, want 1", calls)
+	}
+	clock = clock.Add(DailyInterval - time.Minute)
+	s.runOnce(ctx)
+	if calls != 1 {
+		t.Fatalf("calls before a day passed = %d, want 1", calls)
+	}
+	clock = clock.Add(time.Minute)
+	fail = errors.New("database is locked")
+	s.runOnce(ctx)
+	if calls != 2 {
+		t.Fatalf("calls after a day = %d, want 2", calls)
+	}
+	// 失敗した日は次の周期で再試行し、成功したら翌日まで呼ばない。
+	fail = nil
+	s.runOnce(ctx)
+	s.runOnce(ctx)
+	if calls != 3 {
+		t.Fatalf("calls after retry = %d, want 3", calls)
+	}
+
+	// Run は起動直後に呼ぶ（周期が長くても待たない）。
+	started := make(chan struct{}, 1)
+	r := newTestScheduler(db, nil, time.Hour, time.Time{})
+	r.SetOnDaily(func(ctx context.Context) error {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		return nil
+	})
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- r.Run(runCtx) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("daily function was not called on start")
+	}
+	cancel()
+	<-done
+}
