@@ -85,7 +85,7 @@ func saveCloudflareDestination(t *testing.T, c *client, project string) {
 		"cf_account_id": {testCFAccount}, "cf_api_token": {testCFToken}, "cf_project": {project}}), "/admin/publish?flash=publish_saved")
 }
 
-const replaceLiveSiteQuestion = "この Cloudflare Pages のプロジェクトには、すでに公開中のサイトがあります。sorus のサイトで置き換えますか？"
+const replaceLiveSiteQuestion = "この Cloudflare Pages のプロジェクトには、すでに公開中のサイトがあります。SORUS のサイトで置き換えますか？"
 
 // 初めて反映する Cloudflare Pages のプロジェクトに公開中のサイトがあれば、「置き換える」を押すまで送らない。
 // 「置き換える」は、尋ねた公開先への次の1回の反映だけに使う。

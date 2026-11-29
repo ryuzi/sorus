@@ -114,8 +114,8 @@ func (s *Server) handleSetupPage(c echo.Context) error {
 	if auth.ValidUsername(s.cfg.SuggestedUsername) {
 		d.Username = strings.TrimSpace(s.cfg.SuggestedUsername)
 	}
-	// 環境変数などで決めたサイト名があれば初期値にする（既定の名前は入れず、自分のサイト名を考えてもらう）。
-	if siteName := s.getSiteName(); siteName != DefaultSiteName {
+	// 環境変数などで決めたサイト名があれば初期値にする（既定の名前は、以前の小文字の綴りも含めて入れず、自分のサイト名を考えてもらう）。
+	if siteName := s.getSiteName(); !strings.EqualFold(siteName, DefaultSiteName) {
 		d.SiteName = siteName
 	}
 	return s.render(c, http.StatusOK, "setup", pageTitle(c, "setup_title"), d)
@@ -286,7 +286,7 @@ func (s *Server) setupRestoreRefused(doneMessage string) error {
 		return echo.NewHTTPError(http.StatusForbidden, doneMessage)
 	}
 	return echo.NewHTTPError(http.StatusForbidden,
-		"この PC の sorus にはすでにデータがあるため、ここからは復元できません。先に「はじめに」を済ませてログインし、「バックアップと復元」の画面で復元してください")
+		"この PC の SORUS にはすでにデータがあるため、ここからは復元できません。先に「はじめに」を済ませてログインし、「バックアップと復元」の画面で復元してください")
 }
 
 // setRestoreOption は「バックアップから始める」を出すか（ユーザーが1人もいないときだけ）と、選べるファイルの上限を d に入れる。

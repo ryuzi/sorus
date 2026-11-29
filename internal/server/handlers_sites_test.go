@@ -365,7 +365,7 @@ func TestHeaderSiteMenuAndQuitConfirmText(t *testing.T) {
 	}
 	expectContains(t, singleBody,
 		`<a href="/admin" class="min-w-0 truncate font-bold text-neutral-900 md:max-w-[12rem] md:shrink-0 lg:max-w-xs">学生新聞</a>`,
-		`data-confirm="sorus を終了しますか？"`,
+		`data-confirm="SORUS を終了しますか？"`,
 	)
 
 	// 2サイト以上のとき: ヘッダーのサイト名が details/summary のメニュー（▼ つき）になり、開けた全サイトと
@@ -397,13 +397,13 @@ func TestHeaderSiteMenuAndQuitConfirmText(t *testing.T) {
 	if strings.Contains(siteMenu, "壊れたサイト") {
 		t.Error("header site menu lists a site that failed to open")
 	}
-	expectContains(t, multiBody, `data-confirm="すべてのサイトを閉じて、sorus を終了しますか？"`)
+	expectContains(t, multiBody, `data-confirm="すべてのサイトを閉じて、SORUS を終了しますか？"`)
 
 	// 英語での終了確認文とヘッダーメニュー。
 	multiClient.useEnglish()
 	enBody := multiClient.get("/admin").Body
 	expectContains(t, enBody,
-		`data-confirm="Close all sites and quit sorus?"`,
+		`data-confirm="Close all sites and quit SORUS?"`,
 		"Unnamed site (2026-10-29)",
 		"All sites and new site",
 	)

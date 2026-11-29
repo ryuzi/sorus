@@ -816,7 +816,7 @@ type SyncRevokeTokenResponse struct {
 
 // InviteJoinHint は招待コードを受け取った人への案内。画面・エラーの文言・sorus token create・
 // deploy/install-server.sh で同じ言い方にする（メニューの名前は i18n の remote_sync）。
-const InviteJoinHint = "sorus の「設定」→「公開先」で「公開サーバーに接続する」を開き、招待コードを貼り付けてください"
+const InviteJoinHint = "SORUS の「設定」→「公開先」で「公開サーバーに接続する」を開き、招待コードを貼り付けてください"
 
 // InviteCodePrefix は招待コードの先頭に付ける文字列。
 const InviteCodePrefix = "sorus-invite:"
@@ -872,7 +872,7 @@ func DecodeInviteCode(raw string) (*InviteCode, error) {
 		return nil, ErrInvalidInviteCode
 	}
 	if inv.V != inviteCodeVersion {
-		return nil, errors.New("この招待コードは、お使いの sorus より新しい版で作られています。sorus を更新してから貼り付けてください")
+		return nil, errors.New("この招待コードは、お使いの SORUS より新しい版で作られています。SORUS を更新してから貼り付けてください")
 	}
 	if err := inv.validate(); err != nil {
 		return nil, err

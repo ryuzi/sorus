@@ -20,7 +20,7 @@ func TestMobilePWAAndOfflineIntegration(t *testing.T) {
 	offline := public.get("/admin/offline")
 	expectStatus(t, offline, http.StatusOK)
 	expectContains(t, offline.Body,
-		"<title>オフライン | sorus</title>",
+		"<title>オフライン | SORUS</title>",
 		"通信が切断されています",
 	)
 

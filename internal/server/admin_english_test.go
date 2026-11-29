@@ -45,12 +45,12 @@ func TestUpdateBannerFollowsDisplayLanguage(t *testing.T) {
 	if err := env.server.putSetting(updateLatestSetting, "v1.1.0"); err != nil {
 		t.Fatal(err)
 	}
-	expectContains(t, c.get(updateBannerPath).Body, "新しいバージョン（v1.1.0）があります", "「sorus を終了」", "ターミナルを開き",
+	expectContains(t, c.get(updateBannerPath).Body, "新しいバージョン（v1.1.0）があります", "「SORUS を終了」", "ターミナルを開き",
 		`data-copied-label="コピーしました"`, ">コピー</button>", ">閉じる</button>")
 
 	c.useEnglish()
 	banner := c.get(updateBannerPath).Body
-	expectContains(t, banner, "A new version (v1.1.0) is available", "Quit sorus", "then open Terminal,",
+	expectContains(t, banner, "A new version (v1.1.0) is available", "Quit SORUS", "then open Terminal,",
 		`data-copied-label="Copied"`, ">Copy</button>", ">Close</button>")
 	expectNoJapanese(t, "English update banner", banner)
 }

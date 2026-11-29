@@ -36,7 +36,7 @@ func setSiteAccessOverTLS(t *testing.T, e *syncEnv, token string, upd SyncSiteAc
 // 上流の 127.0.0.1:PORT へ接続し、Host を上流のアドレスにして、転送ヘッダーを付けない。sorus から見ると、接続元・
 // 接続先・Host がすべてこの PC 内で、直接の要求と見分けられない（sorus を 127.0.0.1 だけで待ち受けても同じ）。
 func TestReproSiteAccessRefusesPlainRelayThroughLoopback(t *testing.T) {
-	remote := newPublicOnlyEnv(t, nil) // sorus は 127.0.0.1 の平文の http で待ち受ける
+	remote := newPublicOnlyEnv(t, nil) // SORUS は 127.0.0.1 の平文の http で待ち受ける
 	owner := remote.token("owner", auth.RoleAdmin)
 	body := mustJSON(t, SyncRequest{Action: SyncActionSetSiteAccess, SiteAccess: &SyncSiteAccessUpdate{
 		Enabled: true, User: remoteAccessUser, Password: remoteAccessPass, ExpectedRevision: revPtr("")}})

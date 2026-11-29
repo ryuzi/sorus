@@ -107,7 +107,7 @@ func TestPublicOnlyOmitsAdminLinks(t *testing.T) {
 	if !proposal.NeedsConfirmation || proposal.Proposal == nil {
 		t.Fatalf("proposal = %+v", proposal)
 	}
-	expectContains(t, proposal.Message, "PC の sorus の「届いた原稿」")
+	expectContains(t, proposal.Message, "PC の SORUS の「届いた原稿」")
 	if strings.Contains(proposal.Message, "confirm_url") {
 		t.Errorf("message mentions confirm_url: %q", proposal.Message)
 	}

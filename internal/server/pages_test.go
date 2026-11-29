@@ -299,7 +299,7 @@ func TestArticlesListPagination(t *testing.T) {
 	expectStatus(t, c.get("/articles?page=2"), http.StatusOK)
 	second := c.get("/articles/page/2")
 	expectStatus(t, second, http.StatusOK)
-	expectContains(t, second.Body, "<title>記事一覧（2ページ目） | sorus</title>", "記事13", `href="/articles" rel="prev"`)
+	expectContains(t, second.Body, "<title>記事一覧（2ページ目） | SORUS</title>", "記事13", `href="/articles" rel="prev"`)
 	if n := strings.Count(second.Body, `<article class="card">`); n != 1 {
 		t.Errorf("second page has %d cards, want 1", n)
 	}

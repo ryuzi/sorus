@@ -109,9 +109,9 @@ func (s *Server) remoteAIResultNote(c echo.Context, out SyncSettingsResponse, ai
 	if got == nil {
 		s.saveRemoteAIState(c, remoteAIState{Old: true})
 		if aiOn {
-			return "。公開サーバーの sorus が古いため、AI 機能の ON/OFF は反映されていません。公開サーバーの sorus を更新してください"
+			return "。公開サーバーの SORUS が古いため、AI 機能の ON/OFF は反映されていません。公開サーバーの SORUS を更新してください"
 		}
-		return "。公開サーバーの sorus が古いため、AI 機能の OFF は反映されていません（公開サーバーの外部 AI 連携は動いたままです）。公開サーバーの sorus を更新してください"
+		return "。公開サーバーの SORUS が古いため、AI 機能の OFF は反映されていません（公開サーバーの外部 AI 連携は動いたままです）。公開サーバーの SORUS を更新してください"
 	}
 	s.saveRemoteAIState(c, remoteAIState{Enabled: *got, ForcedOff: out.Settings.AIForcedOff})
 	note := ""

@@ -123,7 +123,7 @@
         {{if $ja}}サイトの管理者が <a href="/admin/settings/ai" class="font-medium text-zinc-800 underline">「設定」→「AI」</a> の画面で{{else}}Once a site administrator registers an API key on the <a href="/admin/settings/ai" class="font-medium text-zinc-800 underline">"Settings" → "AI Settings"</a> page,{{end}}
         {{if $ja}}APIキーを登録すると、再起動しなくてもすぐに使えるようになります。{{else}}it can be used right away without restarting.{{end}}
       </p>
-      <p class="mb-1 text-sm text-neutral-600">{{if $ja}}環境変数で設定する場合の例（設定してから sorus を起動し直します）:{{else}}Example of configuring with environment variables (restart sorus after setting them):{{end}}</p>
+      <p class="mb-1 text-sm text-neutral-600">{{if $ja}}環境変数で設定する場合の例（設定してから SORUS を起動し直します）:{{else}}Example of configuring with environment variables (restart SORUS after setting them):{{end}}</p>
       <pre class="mb-3 overflow-x-auto rounded-lg bg-neutral-900 p-3 text-xs text-neutral-100">{{if $ja}}# Google Gemini（無料枠あり・おすすめ）: https://aistudio.google.com/app/apikey で発行{{else}}# Google Gemini (free tier available, recommended): get a key at https://aistudio.google.com/app/apikey{{end}}
 GEMINI_API_KEY=xxxxxxxx
 

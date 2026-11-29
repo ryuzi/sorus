@@ -2,7 +2,7 @@
 <div class="flex min-h-screen items-center justify-center px-4">
   <div class="w-full max-w-sm">
     <div class="mb-6 text-center">
-      <h1 class="mt-2 text-2xl font-bold">{{if .SiteName}}{{.SiteName}}{{else}}sorus{{end}}</h1>
+      <h1 class="mt-2 text-2xl font-bold">{{if .SiteName}}{{.SiteName}}{{else}}SORUS{{end}}</h1>
       <p class="mt-1 text-sm text-neutral-500">{{if $d.Recovery}}{{if $ja}}パスワードを忘れたとき{{else}}Forgot your password{{end}}{{else}}{{.T "login_description"}}{{end}}</p>
     </div>
     {{with $d.Recovery}}

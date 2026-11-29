@@ -26,7 +26,7 @@ func (s *Server) lifecycleTools() []*tool {
 				Description: "公開中（published）・予約中（scheduled）・校閲待ち（review）の記事・固定ページを下書き（draft）に戻します。" +
 					"公開中の記事は公開を取り下げ（初回の公開日時は残ります）、予約中の記事は予約を取り消します。公開先（静的サイト・公開サーバー）も管理画面と同じく更新します。" +
 					"公開中・予約中の記事は編集者・管理者だけ、校閲待ちの記事は編集者・管理者と記事の作成者が戻せます。" +
-					"PC の sorus で編集中・他の人が管理画面で編集中の記事は戻せません。note は内部コメントとして残ります。",
+					"PC の SORUS で編集中・他の人が管理画面で編集中の記事は戻せません。note は内部コメントとして残ります。",
 				InputSchema: objectSchema(map[string]any{
 					"article_id": stringProp("下書きに戻す記事の ID"),
 					"note":       note,
@@ -42,7 +42,7 @@ func (s *Server) lifecycleTools() []*tool {
 				Description: "下書き（draft）・校閲待ち（review）の記事・固定ページをゴミ箱（deleted）へ移します。物理削除はしません（ゴミ箱の記事は30日後に自動で完全に削除されます）。" +
 					"公開中・予約中の記事は移せないため、先に cms_unpublish_article で下書きに戻してください。" +
 					"編集者・管理者はどの下書き・校閲待ちの記事も、執筆者は自分が作成した下書きだけを移せます。" +
-					"PC の sorus で編集中・他の人が管理画面で編集中の記事は移せません。note は内部コメントとして残ります。",
+					"PC の SORUS で編集中・他の人が管理画面で編集中の記事は移せません。note は内部コメントとして残ります。",
 				InputSchema: objectSchema(map[string]any{
 					"article_id": stringProp("ゴミ箱へ移す記事の ID"),
 					"note":       note,
@@ -208,7 +208,7 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 			var te *toolError
 			if !errors.As(err, &te) {
 				s.logger.Printf("mcp: unpublish article %s from destinations: %v", id, err)
-				err = toolErrorf("公開サーバーから記事を取り下げられませんでした。PC の sorus の管理画面で公開先の状態を確認してください")
+				err = toolErrorf("公開サーバーから記事を取り下げられませんでした。PC の SORUS の管理画面で公開先の状態を確認してください")
 			}
 			out.Warning = err.Error()
 		}
@@ -248,7 +248,7 @@ func (s *Server) toolDeleteArticle(ctx context.Context, user *auth.User, raw jso
 
 	msg := "記事をゴミ箱へ移しました。ゴミ箱の記事は30日後に自動で完全に削除されます"
 	if !s.cfg.PublicOnly {
-		msg += "（それまでは sorus の管理画面のゴミ箱から元に戻せます）"
+		msg += "（それまでは SORUS の管理画面のゴミ箱から元に戻せます）"
 	}
 	out := articleStateResult{PreviousStatus: prev, Message: msg}
 	if out.Article, err = s.articleRowByID(ctx, id); err != nil {

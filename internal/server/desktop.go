@@ -115,7 +115,7 @@ const desktopQuitPage = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>sorus を終了しました</title>
+<title>SORUS を終了しました</title>
 <style>
 body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
   background: #fafafa; color: #262626; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -127,7 +127,7 @@ p { margin: .5rem 0 0; line-height: 1.7; color: #525252; font-size: .9375rem; }
 <body>
 <main>
 <h1>終了しました。このタブは閉じてかまいません。</h1>
-<p>もう一度使うときは、sorus を起動してください。書いた記事はこのパソコンに保存されています。</p>
+<p>もう一度使うときは、SORUS を起動してください。書いた記事はこのパソコンに保存されています。</p>
 </main>
 </body>
 </html>

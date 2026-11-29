@@ -292,12 +292,12 @@ func (s *Server) stageProposal(ctx context.Context, user *auth.User, a *article.
 // 管理画面の無い公開サーバー（PublicOnly）では confirm_url を返さないため、PC の sorus の「届いた原稿」へ案内する。
 func (s *Server) proposalMessage(p *proposalSummary) string {
 	msg := "既存の記事の内容を置き換える変更のため、記事はまだ変えていません。変更案として預かりました。" +
-		"sorus の編集画面（confirm_url）で人が差分を確かめ、編集欄に反映して保存したときに記事に入ります。" +
+		"SORUS の編集画面（confirm_url）で人が差分を確かめ、編集欄に反映して保存したときに記事に入ります。" +
 		"AI アプリの側で承認しても反映されません。利用者に confirm_url を開いて確認するよう伝えてください。"
 	if s.cfg.PublicOnly {
 		msg = "既存の記事の内容を置き換える変更のため、記事はまだ変えていません。変更案として預かりました。" +
-			"PC の sorus の「届いた原稿」で人が差分を確かめて取り込んだときに記事に入ります。" +
-			"AI アプリの側で承認しても反映されません。利用者に、PC の sorus の「届いた原稿」で確認するよう伝えてください。"
+			"PC の SORUS の「届いた原稿」で人が差分を確かめて取り込んだときに記事に入ります。" +
+			"AI アプリの側で承認しても反映されません。利用者に、PC の SORUS の「届いた原稿」で確認するよう伝えてください。"
 	}
 	if p.ReplacedPrevious {
 		msg += "この記事にあった前の変更案は、この案に置き換えました。"

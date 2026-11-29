@@ -375,9 +375,9 @@ func (s *Server) checkOAuthAuthorizeRequest(c echo.Context, req oauthAuthorizeRe
 	client, err = s.oauth.GetClient(c.Request().Context(), req.ClientID)
 	if errors.Is(err, mcp.ErrOAuthInvalidClient) {
 		if ja {
-			return nil, "この AI アプリは sorus に登録されていません。AI アプリの画面から、もう一度接続をやり直してください。", "", "", nil
+			return nil, "この AI アプリは SORUS に登録されていません。AI アプリの画面から、もう一度接続をやり直してください。", "", "", nil
 		}
-		return nil, "This AI app is not registered with sorus. Start connecting again from the AI app.", "", "", nil
+		return nil, "This AI app is not registered with SORUS. Start connecting again from the AI app.", "", "", nil
 	}
 	if err != nil {
 		return nil, "", "", "", err

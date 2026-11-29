@@ -166,7 +166,7 @@ func TestAdminPageDisplaysVersion(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("GET /admin/settings status = %d, want %d", res.StatusCode, http.StatusOK)
 	}
-	versionText := "sorus " + version.Version
+	versionText := "SORUS " + version.Version
 	if got := strings.Count(res.Body, versionText); got != 1 {
 		t.Errorf("settings page contains %d instances of %q, want 1 in admin footer", got, versionText)
 	}
@@ -218,13 +218,13 @@ func TestSettingsHubCardsFollowRoles(t *testing.T) {
 				t.Errorf("%s: card %q shows a raw key or the removed mobile page", tc.name, card)
 			}
 		}
-		if got := strings.Count(res.Body, "sorus "+version.Version); got != 1 {
+		if got := strings.Count(res.Body, "SORUS "+version.Version); got != 1 {
 			t.Errorf("%s settings hub contains %d version labels, want 1 in the shared admin footer", tc.name, got)
 		}
 		if len(advanced) != 0 {
 			t.Errorf("%s advanced = %v, want none (MCP is a tab of the AI page)", tc.name, advanced)
 		}
-		expectContains(t, res.Body, "サイトと sorus の設定です。")
+		expectContains(t, res.Body, "サイトと SORUS の設定です。")
 		expectNotContains(t, res.Body, ">上級者向け</h2>", `id="hub-mcp"`)
 		expectNotContains(t, res.Body, `id="hub-mobile"`)
 		for _, card := range append(cards, advanced...) {
@@ -264,7 +264,7 @@ func TestDesktopQuitInUserMenu(t *testing.T) {
 	c := desktopEnv.completeSetup()
 	menu := userMenu(t, c.get("/admin").Body)
 	expectContains(t, menu, "<summary", "山田 花子 さん", `href="/admin/set-lang?lang=en`, `action="/admin/logout"`,
-		`action="/admin/desktop/quit" id="nav-desktop-quit" data-confirm="sorus を終了しますか？"`, "sorus を終了</button>")
+		`action="/admin/desktop/quit" id="nav-desktop-quit" data-confirm="SORUS を終了しますか？"`, "SORUS を終了</button>")
 	if res := c.postForm(DesktopQuitPath, nil); res.StatusCode != http.StatusOK || quits.Load() != 1 {
 		t.Errorf("quit from the user menu: status %d, OnQuit called %d times", res.StatusCode, quits.Load())
 	}
@@ -272,7 +272,7 @@ func TestDesktopQuitInUserMenu(t *testing.T) {
 	env := newPagesEnv(t, Config{})
 	menu = userMenu(t, env.loggedIn(admin).get("/admin").Body)
 	expectContains(t, menu, `action="/admin/logout"`)
-	expectNotContainsAny(t, "server user menu", menu, "/admin/desktop/quit", "sorus を終了")
+	expectNotContainsAny(t, "server user menu", menu, "/admin/desktop/quit", "SORUS を終了")
 }
 
 // 外観の2つの画面は共通の設定ナビを出し、外観の項目を現在地にする。

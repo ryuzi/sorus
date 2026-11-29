@@ -190,7 +190,7 @@ func TestRemotePageGuide(t *testing.T) {
 	c := env.loggedIn(admin)
 	res := c.get("/admin/settings/remote")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, ">公開先</h1>", "このPCで書いた記事を、インターネット上の公開サーバー（sorus 公開サーバー）へ送ります。",
+	expectContains(t, res.Body, ">公開先</h1>", "このPCで書いた記事を、インターネット上の公開サーバー（SORUS 公開サーバー）へ送ります。",
 		`id="publish-method-none" data-publish-method="none"`, "まだ公開方式が設定されていません。",
 		`href="/admin/settings/remote" id="publish-tab-remote" class="publish-tab is-current" aria-current="page">公開サーバー</a>`,
 		`href="/admin/publish?view=static" id="publish-tab-static" class="publish-tab">静的サイト</a>`)

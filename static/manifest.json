@@ -1,6 +1,6 @@
 {
-  "name": "sorus CMS",
-  "short_name": "sorus",
+  "name": "SORUS",
+  "short_name": "SORUS",
   "description": "ローカルファーストの執筆・発信ツール",
   "id": "/admin",
   "start_url": "/admin",

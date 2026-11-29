@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	folderReplaceQuestion = "このフォルダには、すでにトップページ（index.html）があります。sorus のサイトで置き換えますか？"
+	folderReplaceQuestion = "このフォルダには、すでにトップページ（index.html）があります。SORUS のサイトで置き換えますか？"
 	oldFolderTopPage      = "<html><body>前のサイトのトップページ</body></html>"
 )
 
@@ -147,7 +147,7 @@ func TestPublishFolderAsksBeforeReplacingExistingTopPage(t *testing.T) {
 	}
 }
 
-const folderReplacedNote = "トップページ（index.html）など、sorus のサイトと同じ名前のファイルは上書きし、それ以外のファイルは消さずに残しました。以前のサイトの古いページや画像が残っていないか、フォルダを確かめてください。"
+const folderReplacedNote = "トップページ（index.html）など、SORUS のサイトと同じ名前のファイルは上書きし、それ以外のファイルは消さずに残しました。以前のサイトの古いページや画像が残っていないか、フォルダを確かめてください。"
 
 // 「置き換える」で反映したあとは、上書きしたトップページを「消さずに残した」と数えないよう、もとからあったファイルの件数は
 // 出さずに、同じ名前のファイルは上書きし、それ以外は残したことを案内する。ほかのファイルはこれまでどおり残す。

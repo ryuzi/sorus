@@ -309,7 +309,7 @@ func TestRemoteSettingsPushStructure(t *testing.T) {
 			Message string `json:"message"`
 		}
 		expectStatus(t, env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-		if !strings.Contains(out.Message, "公開サーバーの sorus を更新してください") {
+		if !strings.Contains(out.Message, "公開サーバーの SORUS を更新してください") {
 			t.Errorf("message = %q", out.Message)
 		}
 		if got.Settings == nil || got.Settings.SiteMenu == nil || len(*got.Settings.SiteMenu) != 2 {

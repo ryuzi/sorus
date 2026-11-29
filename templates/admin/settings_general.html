@@ -95,7 +95,7 @@
                     class="mt-2 w-full rounded-lg border border-neutral-300 bg-neutral-50 p-3 font-mono text-xs text-neutral-800 focus:border-zinc-500 focus:outline-none">{{$d.AnalyticsTag}}</textarea>
         </div>
 
-        {{/* Cloudflare Web Analytics の数字を sorus に表示する（任意。handlers_analytics_cloudflare.go）。API トークンは画面に出さず、
+        {{/* Cloudflare Web Analytics の数字を SORUS に表示する（任意。handlers_analytics_cloudflare.go）。API トークンは画面に出さず、
              空欄で保存すれば保存済みのものを使い続ける。「保存して接続テスト」はこのフォーム全体を保存してから接続を確かめ、結果を
              トーストとこの欄の1行に出す（JavaScript が無くてもフォームの送信だけで動く）。 */}}
         {{$cf := $d.CloudflareAnalytics}}

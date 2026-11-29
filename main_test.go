@@ -1897,8 +1897,8 @@ func TestRunDesktop(t *testing.T) {
 		t.Fatalf("setup: %d", res.StatusCode)
 	}
 	res, body := do(http.MethodGet, "/admin", "", nil)
-	if res.StatusCode != http.StatusOK || !strings.Contains(body, "sorus を終了") {
-		t.Fatalf("dashboard after setup: %d, quit action shown: %v", res.StatusCode, strings.Contains(body, "sorus を終了"))
+	if res.StatusCode != http.StatusOK || !strings.Contains(body, "SORUS を終了") {
+		t.Fatalf("dashboard after setup: %d, quit action shown: %v", res.StatusCode, strings.Contains(body, "SORUS を終了"))
 	}
 	res, body = do(http.MethodPost, server.DesktopQuitPath, "", url.Values{"_csrf": {csrf()}})
 	if res.StatusCode != http.StatusOK || !strings.Contains(body, "終了しました") {
@@ -1911,7 +1911,7 @@ func TestRunDesktop(t *testing.T) {
 			t.Fatalf("runDesktop after quit: %v", err)
 		}
 	case <-time.After(15 * time.Second):
-		t.Fatal("sorus did not stop after quit")
+		t.Fatal("SORUS did not stop after quit")
 	}
 	if _, err := os.Stat(p.Instance); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("instance.json after quit: %v, want removed", err)
@@ -2127,12 +2127,12 @@ func TestRunImport_DesktopBeforeSetup(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: runImport succeeded", name)
 		}
-		for _, want := range []string{"sorus を一度起動して", "「はじめに」を済ませてから", "もう一度取り込んで"} {
+		for _, want := range []string{"SORUS を一度起動して", "「はじめに」を済ませてから", "もう一度取り込んで"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("%s: error %q does not contain %q", name, err, want)
 			}
 		}
-		if w := regexp.MustCompile(`[A-Za-z]+`).FindString(strings.ReplaceAll(err.Error(), "sorus", "")); w != "" {
+		if w := regexp.MustCompile(`[A-Za-z]+`).FindString(strings.ReplaceAll(err.Error(), "SORUS", "")); w != "" {
 			t.Errorf("%s: error %q has the English word %q", name, err, w)
 		}
 		got, users := articleAuthors(t)

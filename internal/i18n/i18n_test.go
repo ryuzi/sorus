@@ -1,6 +1,9 @@
 package i18n
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestTranslate(t *testing.T) {
 	if got := Translate("ja", "dashboard"); got != "ダッシュボード" {
@@ -39,5 +42,30 @@ func TestCatalogKeyParity(t *testing.T) {
 		if _, ok := jaMap[k]; !ok {
 			t.Errorf("key %q is in EN catalog but missing in JA catalog", k)
 		}
+	}
+}
+
+// 画面に出る製品名は「SORUS」。文言の中の小文字の sorus は、記録ファイルの名前（sorus.log）だけに使う。
+func TestCatalogWritesProductNameInCapitals(t *testing.T) {
+	for lang, m := range catalog {
+		for key, msg := range m {
+			if strings.Contains(strings.ReplaceAll(msg, "sorus.log", ""), "sorus") {
+				t.Errorf("%s %q writes the product name in lowercase: %q", lang, key, msg)
+			}
+		}
+	}
+}
+
+// Cloudflare の API トークンの作り方は、いまの Cloudflare の画面の辿り方で案内する。
+func TestCloudflareTokenHelpMatchesDashboard(t *testing.T) {
+	ja := Translate("ja", "cf_analytics_token_help")
+	if !strings.Contains(ja, "右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「トークンを作成する」") ||
+		!strings.Contains(ja, "Account Analytics: Read") || strings.Contains(ja, "My Profile") {
+		t.Errorf("ja cf_analytics_token_help = %q", ja)
+	}
+	en := Translate("en", "cf_analytics_token_help")
+	if !strings.Contains(en, `profile icon (top right) → "Settings" → "API credentials" → "API Tokens" → "Create Token"`) ||
+		!strings.Contains(en, "Account Analytics: Read") || strings.Contains(en, "My Profile") {
+		t.Errorf("en cf_analytics_token_help = %q", en)
 	}
 }

@@ -295,7 +295,7 @@ func pendingQuitMessage(n int, last time.Time) string {
 	if !last.IsZero() {
 		when = "（最後は " + last.In(desktopTimeZone).Format("1月2日 15:04") + "）"
 	}
-	return fmt.Sprintf("予約した記事が %d 件あります%s。sorus を終了すると、その時刻にサイトへ反映されません。", n, when)
+	return fmt.Sprintf("予約した記事が %d 件あります%s。SORUS を終了すると、その時刻にサイトへ反映されません。", n, when)
 }
 
 // servers は動いているサイトのサーバーを返す。withDeleting が false なら削除の途中のサイトを除く。

@@ -147,7 +147,7 @@ func (s *Server) syncSetSiteAccess(c echo.Context, req *SyncRequest) error {
 	// ループバックからの接続かどうかでは判断しない。secureSyncRequest を参照）。
 	if !secureSyncRequest(c.Request()) {
 		return syncCodedError(c, http.StatusForbidden, siteAccessCodeInsecure,
-			"閲覧制限は、公開サーバーの sorus が https（TLS）で直接受けた接続でだけ変更できます。AUTOCERT_DOMAIN を設定して sorus に https を直接受けさせ、https:// で接続してください（前段のプロキシから http で中継した接続では変更できません）")
+			"閲覧制限は、公開サーバーの SORUS が https（TLS）で直接受けた接続でだけ変更できます。AUTOCERT_DOMAIN を設定して SORUS に https を直接受けさせ、https:// で接続してください（前段のプロキシから http で中継した接続では変更できません）")
 	}
 	user := strings.TrimSpace(in.User)
 	// 形式の誤りは、パスワードのハッシュを作る前とロックを取る前に断る（保存済みのパスワードの有無はロックの中で確かめる）。

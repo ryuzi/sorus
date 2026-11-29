@@ -298,9 +298,9 @@ func (s *Server) handlePublicOAuthAuthorizePost(c echo.Context) error {
 		}
 		if !ok {
 			s.oauthLimits.loginFailed(c.Request())
-			msg := "確認コードが正しくないか、有効期限（10分）が切れています。PC の sorus の「設定」→「MCP連携」で、新しい確認コードを表示して入れ直してください。"
+			msg := "確認コードが正しくないか、有効期限（10分）が切れています。PC の SORUS の「設定」→「MCP連携」で、新しい確認コードを表示して入れ直してください。"
 			if !ja {
-				msg = "The confirmation code is wrong or has expired (10 minutes). Show a new code in sorus on your PC (Settings → MCP) and enter it again."
+				msg = "The confirmation code is wrong or has expired (10 minutes). Show a new code in SORUS on your PC (Settings → MCP) and enter it again."
 			}
 			return s.renderOAuthAuthorize(c, http.StatusUnprocessableEntity, s.publicOAuthLoginData(client, req, msg))
 		}
@@ -324,9 +324,9 @@ func (s *Server) handlePublicOAuthAuthorizePost(c echo.Context) error {
 		ok = false
 	}
 	if !ok {
-		msg := "確認の有効期限が切れたか、確認が済んでいません。もう一度、PC の sorus で表示した確認コードを入れてください。"
+		msg := "確認の有効期限が切れたか、確認が済んでいません。もう一度、PC の SORUS で表示した確認コードを入れてください。"
 		if !ja {
-			msg = "The confirmation has expired or was not completed. Enter the confirmation code shown in sorus on your PC again."
+			msg = "The confirmation has expired or was not completed. Enter the confirmation code shown in SORUS on your PC again."
 		}
 		return s.renderOAuthAuthorize(c, http.StatusUnprocessableEntity, s.publicOAuthLoginData(client, req, msg))
 	}

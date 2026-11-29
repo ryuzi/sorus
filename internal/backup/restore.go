@@ -447,7 +447,7 @@ func checkDatabase(dbPath string, schemaVersion int) error {
 		return fmt.Errorf("%w: read schema: %v", ErrInvalidArchive, err)
 	}
 	if tables != 3 {
-		return fmt.Errorf("%w: %s is not a sorus database", ErrInvalidArchive, DatabaseName)
+		return fmt.Errorf("%w: %s is not a SORUS database", ErrInvalidArchive, DatabaseName)
 	}
 	return nil
 }
@@ -548,7 +548,7 @@ func releaseDatabase(dbPath string) error {
 	var se *sqlite.Error
 	locked := errors.As(err, &se) && (se.Code()&0xff == sqlite3.SQLITE_BUSY || se.Code()&0xff == sqlite3.SQLITE_LOCKED)
 	if locked || (err == nil && !strings.EqualFold(mode, "delete")) {
-		return fmt.Errorf("%w: %s (stop the sorus server before restoring, or restore from the admin screen)", ErrDatabaseInUse, dbPath)
+		return fmt.Errorf("%w: %s (stop the SORUS server before restoring, or restore from the admin screen)", ErrDatabaseInUse, dbPath)
 	}
 	if err != nil && !(se != nil && (se.Code()&0xff == sqlite3.SQLITE_NOTADB || se.Code()&0xff == sqlite3.SQLITE_CORRUPT)) {
 		return fmt.Errorf("backup: restore: open current database %s: %w", dbPath, err)

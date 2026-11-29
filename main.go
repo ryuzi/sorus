@@ -77,7 +77,7 @@ func main() {
 		// サブコマンド（backup・restore・export・import）も同じ場所を使う。
 		p, err := useDesktopPaths()
 		if err != nil {
-			desktop.ShowError("sorus を起動できませんでした。データを保存する場所を用意できません。\n\n" + err.Error())
+			desktop.ShowError("SORUS を起動できませんでした。データを保存する場所を用意できません。\n\n" + err.Error())
 			os.Exit(1)
 		}
 		desktopMode, desktopPaths = true, p
@@ -143,7 +143,7 @@ func main() {
 	if desktopMode {
 		if err := runDesktop(desktopPaths, args, nil); err != nil {
 			log.Printf("Desktop mode: %v", err)
-			desktop.ShowError("sorus を起動できませんでした。\n\n" + err.Error() + "\n\n詳しい記録: " + desktopPaths.Log)
+			desktop.ShowError("SORUS を起動できませんでした。\n\n" + err.Error() + "\n\n詳しい記録: " + desktopPaths.Log)
 			os.Exit(1)
 		}
 		return
@@ -529,7 +529,7 @@ func parseSitesArgs(args []string) (ok bool, err error) {
 	fs := flag.NewFlagSet("sites", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "使い方: sorus sites")
-		fmt.Fprintln(fs.Output(), "  この PC の sorus のサイトを、1行に1つずつ表示する: id、サイト名、アドレス、フォルダ。")
+		fmt.Fprintln(fs.Output(), "  この PC の SORUS のサイトを、1行に1つずつ表示する: id、サイト名、アドレス、フォルダ。")
 		fmt.Fprintln(fs.Output(), "  id は sorus backup・restore・export・import の --site に使う。")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
@@ -540,7 +540,7 @@ func parseSitesArgs(args []string) (ok bool, err error) {
 		return true, fmt.Errorf("extra argument: %s", fs.Arg(0))
 	}
 	if !desktopMode {
-		return true, errors.New("sorus sites は、この PC で使う sorus（デスクトップモード）のサイトの一覧です。--desktop を付けて実行してください")
+		return true, errors.New("sorus sites は、この PC で使う SORUS（デスクトップモード）のサイトの一覧です。--desktop を付けて実行してください")
 	}
 	return true, nil
 }
@@ -594,7 +594,7 @@ func desktopSiteName(sp desktop.SitePaths, created time.Time) string {
 // errDesktopSetupNotDone は、デスクトップモードで「はじめに」を済ませる前（アカウントが無いとき）に取り込もうとしたときの
 // エラー。何をすればよいかを利用者に伝える。ユーザーがいないときも、古い版の取り込みで作られた著者のユーザーしか
 // いないときも、起動すれば「はじめに」が出る（auth.SetupDone）。
-var errDesktopSetupNotDone = errors.New("まだ「はじめに」が済んでいないため、取り込めません。sorus を一度起動して「はじめに」を済ませてから、もう一度取り込んでください。")
+var errDesktopSetupNotDone = errors.New("まだ「はじめに」が済んでいないため、取り込めません。SORUS を一度起動して「はじめに」を済ませてから、もう一度取り込んでください。")
 
 // checkDesktopSetupDone は、デスクトップモードでまだ「はじめに」を済ませていない（管理者のアカウントがいない）なら
 // errDesktopSetupNotDone を返す。記事を書いた人になるアカウントが無いため。判定は管理画面が「はじめに」を出すかと
@@ -716,7 +716,7 @@ func runDesktop(p desktop.AppPaths, args []string, stop <-chan struct{}) error {
 }
 
 // errDesktopStopping は、終了の途中にサイトの追加・削除を頼まれたときのエラー。
-var errDesktopStopping = errors.New("sorus を終了しているところのため、できませんでした")
+var errDesktopStopping = errors.New("SORUS を終了しているところのため、できませんでした")
 
 // desktopApp はデスクトップモードのアプリ（1つ）。データディレクトリのロック・instance.json・ログ・終了・新しい版の
 // 確認・サイトの一覧（sites.json）を持ち、一覧のすべてのサイト（desktopSite）を同時に動かす。sites.json を書くのは
@@ -1414,7 +1414,7 @@ func lockOrFindDesktop(ctx context.Context, p desktop.AppPaths, wait time.Durati
 			return nil, &inst, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, nil, errors.New("sorus はすでに起動していますが、応答がありません。しばらく待ってから、もう一度起動してください")
+			return nil, nil, errors.New("SORUS はすでに起動していますが、応答がありません。しばらく待ってから、もう一度起動してください")
 		}
 		select {
 		case <-ctx.Done():
@@ -1894,7 +1894,7 @@ func parseRestoreArgs(args []string) (cfg restoreConfig, ok bool, err error) {
 		fmt.Fprintln(fs.Output(), "使い方: sorus restore [--yes] <backup.zip>")
 		fmt.Fprintln(fs.Output(), "  sorus backup や管理画面で作成した完全バックアップを、$DB_PATH と $UPLOAD_DIR・$ATTACHMENT_DIR に復元する。")
 		fmt.Fprintln(fs.Output(), "  添付資料を含まない以前のバックアップでは、$ATTACHMENT_DIR はそのまま残す。")
-		fmt.Fprintln(fs.Output(), "  sorus のサーバーを停止してから実行する（稼働中のサーバーへは管理画面の「バックアップ」から復元する）。")
+		fmt.Fprintln(fs.Output(), "  SORUS のサーバーを停止してから実行する（稼働中のサーバーへは管理画面の「バックアップ」から復元する）。")
 		fmt.Fprintln(fs.Output(), "  置き換える前の DB と画像・添付資料は、元の場所に "+backup.PreRestoreInfix+"YYYYMMDD_HHMMSS を付けた名前で残す。")
 		fs.PrintDefaults()
 	}
@@ -1927,7 +1927,7 @@ func runRestore(cfg restoreConfig, in io.Reader, out io.Writer) error {
 	fmt.Fprintln(out, "Backup to restore")
 	fmt.Fprintf(out, "  File:        %s\n", cfg.src)
 	fmt.Fprintf(out, "  Created at:  %s\n", m.CreatedAt.Local().Format(time.RFC3339))
-	fmt.Fprintf(out, "  Created by:  sorus %s (schema v%d)\n", m.AppVersion, m.SchemaVersion)
+	fmt.Fprintf(out, "  Created by:  SORUS %s (schema v%d)\n", m.AppVersion, m.SchemaVersion)
 	fmt.Fprintf(out, "  Database:    %d bytes\n", m.Database.Size)
 	fmt.Fprintf(out, "  Uploads:     %d files, %d bytes\n", m.Uploads.FileCount, m.Uploads.TotalSize)
 	if m.Attachments != nil {
@@ -1941,7 +1941,7 @@ func runRestore(cfg restoreConfig, in io.Reader, out io.Writer) error {
 	}
 	if !cfg.yes {
 		fmt.Fprintln(out, "The current database and files will be replaced. They are kept next to the originals")
-		fmt.Fprintln(out, "with \""+backup.PreRestoreInfix+"<timestamp>\" added to their names. Stop the sorus server before continuing.")
+		fmt.Fprintln(out, "with \""+backup.PreRestoreInfix+"<timestamp>\" added to their names. Stop the SORUS server before continuing.")
 		fmt.Fprint(out, "Type yes to restore: ")
 		line, _ := bufio.NewReader(in).ReadString('\n')
 		if strings.TrimSpace(line) != "yes" {
@@ -1955,7 +1955,7 @@ func runRestore(cfg restoreConfig, in io.Reader, out io.Writer) error {
 	}
 	fmt.Fprintln(out, "Restore completed")
 	fmt.Fprintf(out, "  Elapsed:     %s\n", time.Since(start).Round(time.Millisecond))
-	fmt.Fprintln(out, "  The previous data was kept with \""+backup.PreRestoreInfix+"<timestamp>\" added to the names. Start sorus to use the restored data.")
+	fmt.Fprintln(out, "  The previous data was kept with \""+backup.PreRestoreInfix+"<timestamp>\" added to the names. Start SORUS to use the restored data.")
 	return nil
 }
 
@@ -2054,7 +2054,7 @@ func runExport(cfg exportConfig) error {
 		UploadDir:     envOr("UPLOAD_DIR", "uploads"),
 		AttachmentDir: envOr("ATTACHMENT_DIR", "attachments"),
 		ThemesDir:     envOr("THEMES_DIR", server.DefaultThemesDir),
-		SiteName:      envOr("SITE_NAME", "sorus"),
+		SiteName:      envOr("SITE_NAME", server.DefaultSiteName),
 		BaseURL:       envOr("BASE_URL", "http://localhost:8080"),
 	})
 	if err != nil {
@@ -2527,10 +2527,10 @@ func runTokenCreate(cfg tokenConfig, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stderr, "  Expires:   %s\n", time.Unix(claims.ExpiresAt, 0).Format(time.RFC3339))
 	if cfg.baseURL != "" {
 		fmt.Fprintf(stderr, "  Sync URL:  %s\n", cfg.baseURL+syncPath)
-		fmt.Fprintln(stderr, "  On the local sorus admin page /admin/settings/remote, enter the Sync URL above as the public server URL,")
+		fmt.Fprintln(stderr, "  On the local SORUS admin page /admin/settings/remote, enter the Sync URL above as the public server URL,")
 	} else {
 		fmt.Fprintf(stderr, "  Sync path: %s\n", syncPath)
-		fmt.Fprintln(stderr, "  On the local sorus admin page /admin/settings/remote, enter the public server URL followed by the Sync path")
+		fmt.Fprintln(stderr, "  On the local SORUS admin page /admin/settings/remote, enter the public server URL followed by the Sync path")
 		fmt.Fprintf(stderr, "  above (e.g. https://example.com%s; pass --base-url to print the full URL),\n", syncPath)
 	}
 	fmt.Fprintln(stderr, "  and paste the token below. Share the URL and the token only with the person who receives the token.")
@@ -2582,5 +2582,5 @@ func recordIssuedToken(claims *auth.Claims, stderr io.Writer) {
 		fmt.Fprintf(stderr, "  Note: could not record the token in the server database (%v). The server records it when it is first used.\n", err)
 		return
 	}
-	fmt.Fprintf(stderr, "  Recorded in: %s (the site admin can revoke it from the local sorus)\n", dbPath)
+	fmt.Fprintf(stderr, "  Recorded in: %s (the site admin can revoke it from the local SORUS)\n", dbPath)
 }

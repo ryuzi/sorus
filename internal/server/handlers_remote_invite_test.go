@@ -128,7 +128,7 @@ func TestInviteCodeRejects(t *testing.T) {
 		}
 	}
 	if _, err := DecodeInviteCode(rawInvite(map[string]any{"v": 2, "url": syncURL, "token": tok})); err == nil || !strings.Contains(err.Error(), "更新") {
-		t.Errorf("version 2 error = %v, want a message to update sorus", err)
+		t.Errorf("version 2 error = %v, want a message to update SORUS", err)
 	}
 	for name, u := range map[string]string{
 		"plain http": "http://media.example.jp/api/sync",
@@ -220,7 +220,7 @@ func TestRemoteJoinWithInviteCode(t *testing.T) {
 	host := strings.TrimPrefix(env.remote.srv.URL, "http://")
 	expectContains(t, page.Body, "公開サーバーに参加しました", `id="remote-connection"`, host, "編集長", "サイト管理者",
 		"招待の発行と取り消しができます", expiryText(time.Unix(claims.ExpiresAt, 0), time.Now()), "data-remote-invites", `id="remote-invite-form"`, "招待コードを作る", "取り消す」",
-		"別の招待コードで参加し直す", InviteJoinHint[:len("sorus の「設定」→「公開先」で「公開サーバーに接続する」を開き")])
+		"別の招待コードで参加し直す", InviteJoinHint[:len("SORUS の「設定」→「公開先」で「公開サーバーに接続する」を開き")])
 	expectNotContains(t, page.Body, cfg.Token, "古い形式", "remote-invite-legacy", "remote-connection-legacy", "公開サーバーに参加する")
 	// 参加したあとの最初の画面は、いまの接続・一括同期・招待に絞る。参加し直す・詳細設定・接続の解除は、最下部の閉じた
 	// 「接続・設定の管理」の中だけに置く。

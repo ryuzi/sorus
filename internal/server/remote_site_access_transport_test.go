@@ -89,7 +89,7 @@ func TestRemoteSiteAccessBlockedWhenServerIsProxied(t *testing.T) {
 	expectStatus(t, adm.get("/admin/set-lang?lang=ja&return=/admin"), http.StatusSeeOther)
 
 	refusing := newFakeRemote(t, fakeStateThen(http.StatusForbidden,
-		`{"code":"site_access_insecure","message":"閲覧制限は、公開サーバーの sorus が https（TLS）で直接受けた接続でだけ変更できます。"}`))
+		`{"code":"site_access_insecure","message":"閲覧制限は、公開サーバーの SORUS が https（TLS）で直接受けた接続でだけ変更できます。"}`))
 	configureFake(t, local, refusing)
 	res = adm.postJSON("/admin/remote/site-access", siteAccessForm(true, remoteAccessUser, remoteAccessPass, "r1"), nil)
 	expectStatus(t, res, http.StatusUnprocessableEntity)
@@ -103,7 +103,7 @@ func TestRemoteSiteAccessBlockedWhenServerIsProxied(t *testing.T) {
 // など）では、PC から閲覧制限を変更できない。PC は状態を表示し、保存のフォームを使えなくして理由を出す。閲覧用の
 // パスワードはプロキシにも送らず、公開サーバーの閲覧制限は変わらない。
 func TestRemoteSiteAccessBehindTLSTerminatingProxy(t *testing.T) {
-	remote := newPublicOnlyEnv(t, nil) // sorus は 127.0.0.1 の平文の http で待ち受ける
+	remote := newPublicOnlyEnv(t, nil) // SORUS は 127.0.0.1 の平文の http で待ち受ける
 	upstream, err := url.Parse(remote.srv.URL)
 	if err != nil {
 		t.Fatal(err)

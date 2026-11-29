@@ -48,7 +48,7 @@ const (
 	// aiTestTimeout は接続テストの待ち時間の上限。管理画面サーバーの WriteTimeout（60秒）より短くする。
 	aiTestTimeout = 30 * time.Second
 	// aiTestSample は接続テストでタイトル提案に送る短い本文。
-	aiTestSample = "sorus の接続テストです。地域の図書館で、子ども向けの読書会が毎月開かれるようになりました。" +
+	aiTestSample = "SORUS の接続テストです。地域の図書館で、子ども向けの読書会が毎月開かれるようになりました。" +
 		"参加者は本の感想を話し合い、司書がおすすめの本を紹介します。"
 )
 

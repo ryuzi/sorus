@@ -111,11 +111,11 @@ func (r *recoveryState) issue() error {
 		nl = "\r\n"
 	}
 	text := strings.Join([]string{
-		"sorus のパスワード再設定コード",
+		"SORUS のパスワード再設定コード",
 		"",
 		"    " + groupCode(code),
 		"",
-		"このコードを sorus の「パスワードを忘れたとき」の画面に入力してください。",
+		"このコードを SORUS の「パスワードを忘れたとき」の画面に入力してください。",
 		"使えるのは " + expires.Local().Format("15:04") + " まで（15分間）、1回だけです。",
 		"使い終わると、このファイルは自動で消えます。",
 		"",

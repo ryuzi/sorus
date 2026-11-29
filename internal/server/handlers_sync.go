@@ -1197,7 +1197,7 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 			t, ok := s.themeCatalog().Get(*in.Theme)
 			if !ok {
 				return echo.NewHTTPError(http.StatusUnprocessableEntity,
-					fmt.Sprintf("公開サーバーの sorus にテーマ「%s」がありません。公開サーバーの sorus を更新してください", strings.TrimSpace(*in.Theme)))
+					fmt.Sprintf("公開サーバーの SORUS にテーマ「%s」がありません。公開サーバーの SORUS を更新してください", strings.TrimSpace(*in.Theme)))
 			}
 			updates = append(updates, update{"theme", t.ID})
 		}

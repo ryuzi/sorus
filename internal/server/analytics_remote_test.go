@@ -387,7 +387,7 @@ func TestRemoteAnalyticsCandidateOrder(t *testing.T) {
 	if cands := server.server.externalAnalyticsCandidates(); len(cands) != 0 {
 		t.Errorf("server mode candidates = %+v, want none", cands)
 	}
-	expectContains(t, server.loggedIn(admin).get("/admin").Body, "この sorus が数えた数字です")
+	expectContains(t, server.loggedIn(admin).get("/admin").Body, "この SORUS が数えた数字です")
 	if n := e.counter.count(SyncActionServerInfo); n != before {
 		t.Errorf("server mode asked the public server %d times", n-before)
 	}
