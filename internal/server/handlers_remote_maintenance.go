@@ -11,43 +11,31 @@ import (
 
 	"github.com/labstack/echo/v4"
 
-	"sorus/internal/auth"
 	"sorus/internal/i18n"
 	"sorus/internal/theme"
 )
 
 // 「公開サーバー」画面の「公開サーバーのメンテナンス表示」。公開サーバーのメンテナンス表示を、同期 API の
-// get_maintenance・set_maintenance で確認し、手動で始める・終える（公開サーバー側は maintenance.go）。
+// get_maintenance・set_maintenance で確認し、手動で始める・終える（公開サーバー側は maintenance.go。確認・変更・失敗の
+// 扱いは閲覧制限と共通で remote_setting.go）。
 //
-//   - ON/OFF はこの PC には保存しない。画面を開くたび・操作のたびに公開サーバーに問い合わせ、公開サーバーが返した状態だけを
-//     表示する。独自 HTML の選択はこの PC のこのサイトに保存する（選択・保存だけでは公開サーバーは変わらない）。
+//   - 独自 HTML の選択はこの PC のこのサイトに保存する（選択・保存だけでは公開サーバーは変わらない）。
 //   - 始めるときは、この PC で選んでいる画面をいっしょに送り、公開サーバーの画面と ON を一体で反映する。表示中の画面の更新は
 //     「画面を反映」（Page だけを送る。ON/OFF は変えない）。
 //   - 切り替えは「始める」「終える」の状態を指定して送る（反転ではない）。同じ要求を何度送っても同じ状態になるため、版の
 //     照合は要らない。ほかの PC が先に同じ状態にしていれば「すでに…」と伝える。
-//   - 公開サーバーに問い合わせられない・古い（未対応の action）・応答を読めないときは「分からない」とし、成功とは見せない。
-//     切り替えを送った後に応答が無い・読めない・公開サーバーのエラーのときは、反映されたかどうか分からないと伝え、
-//     「状態を確かめる」（公開サーバーへの問い合わせ）で確かめてもらう。自動ではやり直さない。
 //   - get_maintenance・set_maintenance の応答には page が必要。無ければ読み取れない応答（結果不明）として扱う。
-//   - 権限は「公開サーバーの閲覧制限」と同じ（ローカルの管理者が、管理者のトークンで接続しているとき）。HTML の保存と反映も
-//     管理者専用で、CSRF で守る。
+//   - HTML の保存と反映も管理者専用で、CSRF で守る。
 //   - 画面の優先順位は公開サーバーと同じ（resolveMaintenanceHTML）: ① この PC で選んだ独自 HTML、② 適用中のテーマに同梱した
 //     maintenance.html、③ 標準画面。「現在のメンテナンス画面をダウンロード」（GET /admin/remote/maintenance/page/download）
 //     は、この順で決まる画面を maintenance.html として返す。手元で編集して「この PC に保存」で選び直せる（ダウンロード→
 //     編集→アップロード）。テーマ同梱の画面を使うときは、そのことを画面に出す（maintenancePageView の Source・ThemeName）。
 
-const (
-	// remoteMaintenanceTimeout はメンテナンス表示の確認・切り替えで、公開サーバーへの1回の要求の制限時間。
-	remoteMaintenanceTimeout = 20 * time.Second
-	// maintenanceTimeLayout は画面に出す日時の書式（日本時間）。
-	maintenanceTimeLayout = "2006/01/02 15:04:05"
-)
-
 // 画面に出す状態（remoteMaintenanceView.Status・remoteMaintenanceFailure.Status）。
 const (
 	maintenanceStatusOn      = "on"
 	maintenanceStatusOff     = "off"
-	maintenanceStatusUnknown = "unknown"
+	maintenanceStatusUnknown = remoteStatusUnknown
 )
 
 // remoteMaintenanceView は画面に出す公開サーバーのメンテナンス表示の状態。
@@ -85,31 +73,32 @@ type maintenancePageView struct {
 	SourceNote string `json:"source_note,omitempty"`
 }
 
-// remoteMaintenanceFailure はメンテナンス表示の確認・切り替えの失敗の応答。Status は分からないことを表す "unknown"。
+// remoteMaintenanceFailure はメンテナンス表示の確認・切り替えの失敗の応答。
 type remoteMaintenanceFailure struct {
-	Message      string `json:"message"`
-	Status       string `json:"status"`
-	RemoteStatus int    `json:"remote_status"`
-	// OutcomeUnknown は切り替えを送った後に失敗し、反映されたかどうか分からないか。
-	OutcomeUnknown bool `json:"outcome_unknown,omitempty"`
+	remoteSettingFailure
 	// State は公開サーバーが返した状態が、指定した状態と違ったときの、その状態（切り替わっていない）。
 	State *remoteMaintenanceView `json:"state,omitempty"`
 	// LocalPage は失敗しても、この PC の選択はそのまま見せる。
 	LocalPage *maintenancePageView `json:"local_page,omitempty"`
 }
 
+// maintenanceNotApplied は、公開サーバーは受け付けたが指定した状態・画面になっていないときの 502 を返す。返された状態
+// view を表示し、切り替えた・反映したとは言わない。key は理由の i18n のキー。
+func maintenanceNotApplied(c echo.Context, lang i18n.Lang, key string, view remoteMaintenanceView, local *maintenancePageView) error {
+	return c.JSON(http.StatusBadGateway, remoteMaintenanceFailure{
+		remoteSettingFailure: remoteFailed(i18n.Translate(string(lang), key), http.StatusOK), State: &view, LocalPage: local})
+}
+
 // handleRemoteMaintenance は公開サーバーのメンテナンス表示の状態を返す。問い合わせられなければ 502 と理由を返す。
 func (s *Server) handleRemoteMaintenance(c echo.Context) error {
-	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	cfg, err := s.requireRemote(auth.CanSyncSettings, "公開サーバーのメンテナンス表示の確認")
+	cfg, lang, err := s.remoteSettingRequest(c, "公開サーバーのメンテナンス表示の確認")
 	if err != nil {
 		return err
 	}
-	lang := language(c)
 	local := s.localMaintenancePageView(c.Request().Context(), lang)
 	st, err := callRemoteMaintenance(c.Request().Context(), cfg, SyncRequest{Action: SyncActionGetMaintenance})
 	if err != nil {
-		return remoteMaintenanceFail(c, lang, err, false, local)
+		return remoteMaintenanceFail(c, lang, err, maintenanceRemote, remotePhaseRead, local)
 	}
 	return c.JSON(http.StatusOK, buildMaintenanceView(lang, st, local))
 }
@@ -117,12 +106,10 @@ func (s *Server) handleRemoteMaintenance(c echo.Context) error {
 // handleRemoteMaintenanceSave は公開サーバーのメンテナンス表示を始める（フォームの enabled が "1"）・終える（"0"）。
 // 始めるときは、この PC で選んでいる画面をいっしょに送る。公開サーバーが返した状態とともに結果を返す。
 func (s *Server) handleRemoteMaintenanceSave(c echo.Context) error {
-	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	cfg, err := s.requireRemote(auth.CanSyncSettings, "公開サーバーのメンテナンス表示の切り替え")
+	cfg, lang, err := s.remoteSettingRequest(c, "公開サーバーのメンテナンス表示の切り替え")
 	if err != nil {
 		return err
 	}
-	lang := language(c)
 	l := string(lang)
 	localPage, localView, err := s.loadLocalMaintenancePageView(c.Request().Context(), lang)
 	if err != nil {
@@ -135,7 +122,7 @@ func (s *Server) handleRemoteMaintenanceSave(c echo.Context) error {
 	case "0":
 	default:
 		return c.JSON(http.StatusUnprocessableEntity, remoteMaintenanceFailure{
-			Message: i18n.Translate(l, "remote_maint_invalid"), Status: maintenanceStatusUnknown, LocalPage: localView})
+			remoteSettingFailure: remoteFailed(i18n.Translate(l, "remote_maint_invalid"), 0), LocalPage: localView})
 	}
 	upd := &SyncMaintenanceUpdate{Enabled: &want}
 	if want {
@@ -144,17 +131,14 @@ func (s *Server) handleRemoteMaintenanceSave(c echo.Context) error {
 	out, err := callRemoteMaintenance(c.Request().Context(), cfg,
 		SyncRequest{Action: SyncActionSetMaintenance, Maintenance: upd})
 	if err != nil {
-		return remoteMaintenanceFail(c, lang, err, true, localView)
+		return remoteMaintenanceFail(c, lang, err, maintenanceRemote, remotePhaseSent, localView)
 	}
 	view := buildMaintenanceView(lang, out, localView)
 	if out.Enabled != want {
-		// 公開サーバーは受け付けたが、指定した状態になっていない。返された状態を表示し、切り替えたとは言わない。
-		return c.JSON(http.StatusBadGateway, remoteMaintenanceFailure{Message: i18n.Translate(l, "remote_maint_mismatch"),
-			Status: maintenanceStatusUnknown, RemoteStatus: http.StatusOK, State: &view, LocalPage: localView})
+		return maintenanceNotApplied(c, lang, "remote_maint_mismatch", view, localView)
 	}
 	if want && out.Changed && localPage.isCustom() && !maintenancePageApplied(localPage, out) {
-		return c.JSON(http.StatusBadGateway, remoteMaintenanceFailure{Message: i18n.Translate(l, "remote_maint_page_not_applied"),
-			Status: maintenanceStatusUnknown, RemoteStatus: http.StatusOK, State: &view, LocalPage: localView})
+		return maintenanceNotApplied(c, lang, "remote_maint_page_not_applied", view, localView)
 	}
 	msg := maintenanceSaveMessage(l, want, localPage, out)
 	if want && out.Changed && !localPage.isCustom() && localView != nil && localView.Source == maintenanceSourceTheme {
@@ -167,14 +151,12 @@ func (s *Server) handleRemoteMaintenanceSave(c echo.Context) error {
 
 // handleRemoteMaintenancePage はこの PC のこのサイトに、独自 HTML を保存する（または標準に戻す）。公開サーバーには送らない。
 func (s *Server) handleRemoteMaintenancePage(c echo.Context) error {
-	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	if _, err := s.requireRemote(auth.CanSyncSettings, "メンテナンス画面の保存"); err != nil {
+	_, lang, err := s.remoteSettingRequest(c, "メンテナンス画面の保存")
+	if err != nil {
 		return err
 	}
-	lang := language(c)
 	l := string(lang)
 	var page maintenancePage
-	var err error
 	if c.FormValue("clear") == "1" {
 		page = defaultMaintenancePage()
 	} else {
@@ -188,13 +170,13 @@ func (s *Server) handleRemoteMaintenancePage(c echo.Context) error {
 					err = errors.New(msg)
 				}
 			}
-			return c.JSON(code, remoteMaintenanceFailure{Message: err.Error(), Status: maintenanceStatusUnknown})
+			return c.JSON(code, remoteMaintenanceFailure{remoteSettingFailure: remoteFailed(err.Error(), 0)})
 		}
 	}
 	ctx := c.Request().Context()
 	at := clockNow().UTC().Truncate(time.Second)
 	s.maintenanceMu.Lock()
-	saveErr := saveLocalMaintenancePage(ctx, s.db, page, at)
+	saveErr := saveMaintenancePage(ctx, s.db, maintenancePageLocalSetting, page, at)
 	if saveErr == nil {
 		page.UpdatedAt = &at
 	}
@@ -212,12 +194,10 @@ func (s *Server) handleRemoteMaintenancePage(c echo.Context) error {
 
 // handleRemoteMaintenanceApply は、この PC で選んでいる画面を、表示中の公開サーバーへ送る。ON/OFF は変えない。
 func (s *Server) handleRemoteMaintenanceApply(c echo.Context) error {
-	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	cfg, err := s.requireRemote(auth.CanSyncSettings, "メンテナンス画面の反映")
+	cfg, lang, err := s.remoteSettingRequest(c, "メンテナンス画面の反映")
 	if err != nil {
 		return err
 	}
-	lang := language(c)
 	l := string(lang)
 	localPage, localView, err := s.loadLocalMaintenancePageView(c.Request().Context(), lang)
 	if err != nil {
@@ -226,16 +206,14 @@ func (s *Server) handleRemoteMaintenanceApply(c echo.Context) error {
 	out, err := callRemoteMaintenance(c.Request().Context(), cfg,
 		SyncRequest{Action: SyncActionSetMaintenance, Maintenance: &SyncMaintenanceUpdate{Page: localPage.toSync()}})
 	if err != nil {
-		return remoteMaintenanceApplyFail(c, lang, err, localView)
+		return remoteMaintenanceFail(c, lang, err, maintenancePageRemote, remotePhaseSent, localView)
 	}
 	view := buildMaintenanceView(lang, out, localView)
 	if !out.Enabled {
-		return c.JSON(http.StatusBadGateway, remoteMaintenanceFailure{Message: i18n.Translate(l, "remote_maint_page_not_on"),
-			Status: maintenanceStatusUnknown, RemoteStatus: http.StatusOK, State: &view, LocalPage: localView})
+		return maintenanceNotApplied(c, lang, "remote_maint_page_not_on", view, localView)
 	}
 	if !maintenancePageApplied(localPage, out) {
-		return c.JSON(http.StatusBadGateway, remoteMaintenanceFailure{Message: i18n.Translate(l, "remote_maint_page_not_applied"),
-			Status: maintenanceStatusUnknown, RemoteStatus: http.StatusOK, State: &view, LocalPage: localView})
+		return maintenanceNotApplied(c, lang, "remote_maint_page_not_applied", view, localView)
 	}
 	msg := i18n.Translate(l, "remote_maint_page_applied_default")
 	switch {
@@ -283,80 +261,27 @@ func readUploadedMaintenancePage(c echo.Context) (maintenancePage, error) {
 	return page, nil
 }
 
-// callRemoteMaintenance は公開サーバーの get_maintenance・set_maintenance（req）を呼ぶ。応答が同じ action のものでない、
-// または必要な page が無いときは、読み取れない応答としてエラーにする。
+// callRemoteMaintenance は公開サーバーの get_maintenance・set_maintenance（req）を呼ぶ。応答に必要な page が無ければ
+// 読み取れない応答としてエラーにする。
 func callRemoteMaintenance(ctx context.Context, cfg remoteConfig, req SyncRequest) (SyncMaintenanceResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, remoteMaintenanceTimeout)
-	defer cancel()
 	var out SyncMaintenanceResponse
-	if err := callRemote(ctx, cfg, req, &out); err != nil {
-		return out, err
-	}
-	if out.Action != req.Action || out.Page == nil {
-		return out, &remoteError{Status: http.StatusOK, Code: "unreadable"}
-	}
-	return out, nil
+	err := callRemoteSetting(ctx, cfg, req, &out, func() bool { return out.Action == req.Action && out.Page != nil })
+	return out, err
 }
 
-// remoteMaintenanceFail はメンテナンス表示の確認・切り替えの失敗を、状態が分からないことを表す 502 の応答にする。
-// sent（切り替えを送った後の失敗）なら、応答が無い・読めない・公開サーバーのエラー（5xx）のときは反映されたかどうか
-// 分からないと伝え、公開サーバーが断ったとき（4xx。古い公開サーバーの未対応の action を含む）は切り替わっていないと伝える。
-func remoteMaintenanceFail(c echo.Context, lang i18n.Lang, err error, sent bool, local *maintenancePageView) error {
-	var re *remoteError
-	if !errors.As(err, &re) {
+// remoteMaintenanceFail はメンテナンス表示の確認・切り替え（rs が maintenanceRemote）と画面の反映（maintenancePageRemote。
+// ON/OFF は変えない）の失敗を、状態が分からないことを表す 502 の応答にする（remoteSetting.failure）。表示中でないときに
+// 画面だけを送って断られたときは、そのことを伝える（画面は反映していない）。
+func remoteMaintenanceFail(c echo.Context, lang i18n.Lang, err error, rs remoteSetting, phase remotePhase, local *maintenancePageView) error {
+	re, ok := asRemoteError(c, err)
+	if !ok {
 		return err
 	}
-	if re.cause != nil {
-		c.Logger().Warnf("%v", re)
-	}
-	l := string(lang)
-	fail := remoteMaintenanceFailure{Message: re.Message, Status: maintenanceStatusUnknown, RemoteStatus: re.Status, LocalPage: local}
-	switch {
-	case re.Status == http.StatusBadRequest && strings.HasPrefix(re.Message, "未対応の action"):
-		fail.Message = i18n.Translate(l, "remote_maint_unsupported")
-	case re.Code == "unreadable" || re.Status == http.StatusOK:
-		fail.Message = i18n.Translate(l, "remote_access_unreadable")
-		fail.OutcomeUnknown = sent
-	case re.Status == 0 || re.Status >= http.StatusInternalServerError:
-		fail.OutcomeUnknown = sent
-	}
-	switch {
-	case fail.OutcomeUnknown:
-		fail.Message = strings.TrimSpace(fail.Message + " " + i18n.Translate(l, "remote_maint_outcome_unknown"))
-	case sent:
-		fail.Message = strings.TrimSpace(fail.Message + " " + i18n.Translate(l, "remote_maint_not_changed"))
-	}
-	return c.JSON(http.StatusBadGateway, fail)
-}
-
-// remoteMaintenanceApplyFail は画面の反映の失敗。ON/OFF は変えない要求なので、4xx は「画面は反映していません」と伝える。
-// 未対応の action（v0.2.8）は切り替わっていない。切断・5xx・読めない応答は結果不明（自動ではやり直さない）。
-func remoteMaintenanceApplyFail(c echo.Context, lang i18n.Lang, err error, local *maintenancePageView) error {
-	var re *remoteError
-	if !errors.As(err, &re) {
-		return err
-	}
-	if re.cause != nil {
-		c.Logger().Warnf("%v", re)
-	}
-	l := string(lang)
-	fail := remoteMaintenanceFailure{Message: re.Message, Status: maintenanceStatusUnknown, RemoteStatus: re.Status, LocalPage: local}
-	switch {
-	case re.Code == maintenanceCodePageNotActive || strings.Contains(re.Message, "メンテナンス表示中ではない"):
-		fail.Message = i18n.Translate(l, "remote_maint_page_not_on")
-	case re.Status == http.StatusBadRequest && strings.HasPrefix(re.Message, "未対応の action"):
-		fail.Message = i18n.Translate(l, "remote_maint_unsupported")
-	case re.Code == "unreadable" || re.Status == http.StatusOK:
-		fail.Message = i18n.Translate(l, "remote_access_unreadable")
-		fail.OutcomeUnknown = true
-	case re.Status == 0 || re.Status >= http.StatusInternalServerError:
-		fail.OutcomeUnknown = true
-	}
-	switch {
-	case fail.OutcomeUnknown:
-		fail.Message = strings.TrimSpace(fail.Message + " " + i18n.Translate(l, "remote_maint_page_outcome_unknown"))
-	default:
-		fail.Message = strings.TrimSpace(fail.Message + " " + i18n.Translate(l, "remote_maint_page_not_changed"))
+	fail := remoteMaintenanceFailure{remoteSettingFailure: rs.failure(lang, re, phase), LocalPage: local}
+	if rs == maintenancePageRemote && (re.Code == maintenanceCodePageNotActive || strings.Contains(re.Message, "メンテナンス表示中ではない")) {
+		l := string(lang)
+		fail.Message = remoteJoin(l, i18n.Translate(l, "remote_maint_page_not_on"), rs.rejected)
+		fail.OutcomeUnknown = false
 	}
 	return c.JSON(http.StatusBadGateway, fail)
 }
@@ -372,7 +297,7 @@ func (s *Server) localMaintenancePageView(ctx context.Context, lang i18n.Lang) *
 
 func (s *Server) loadLocalMaintenancePageView(ctx context.Context, lang i18n.Lang) (maintenancePage, *maintenancePageView, error) {
 	s.maintenanceMu.Lock()
-	page, err := loadLocalMaintenancePage(ctx, s.db)
+	page, err := loadMaintenancePage(ctx, s.db, maintenancePageLocalSetting)
 	s.maintenanceMu.Unlock()
 	if err != nil {
 		return maintenancePage{}, nil, err
@@ -422,13 +347,11 @@ func maintText(l, ja, en string) string {
 // 手元で編集してから「この PC に保存」で選び直すための入口で、公開サーバーには問い合わせない。表示はさせない
 // （attachment・CSP の sandbox）。
 func (s *Server) handleRemoteMaintenancePageDownload(c echo.Context) error {
-	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	if _, err := s.requireRemote(auth.CanSyncSettings, "メンテナンス画面のダウンロード"); err != nil {
+	_, lang, err := s.remoteSettingRequest(c, "メンテナンス画面のダウンロード")
+	if err != nil {
 		return err
 	}
-	s.maintenanceMu.Lock()
-	page, err := loadLocalMaintenancePage(c.Request().Context(), s.db)
-	s.maintenanceMu.Unlock()
+	page, _, err := s.loadLocalMaintenancePageView(c.Request().Context(), lang)
 	if err != nil {
 		return err
 	}
@@ -455,7 +378,7 @@ func buildMaintenancePageView(lang i18n.Lang, page, local maintenancePage) *main
 	}
 	v.MatchesLocal = page.sameContent(local)
 	if page.UpdatedAt != nil {
-		v.UpdatedLabel = i18n.Translate(l, "remote_maint_page_updated_at", page.UpdatedAt.In(jst).Format(maintenanceTimeLayout))
+		v.UpdatedLabel = i18n.Translate(l, "remote_maint_page_updated_at", page.UpdatedAt.In(jst).Format(remoteTimeLayout))
 	}
 	return v
 }
@@ -467,7 +390,7 @@ func buildMaintenanceView(lang i18n.Lang, st SyncMaintenanceResponse, local *mai
 		Enabled:      st.Enabled,
 		Status:       maintenanceStatusOff,
 		Tone:         "neutral",
-		CheckedLabel: i18n.Translate(l, "remote_access_checked_at", clockNow().In(jst).Format(maintenanceTimeLayout)),
+		CheckedLabel: remoteCheckedLabel(lang),
 		LocalPage:    local,
 	}
 	if st.Enabled {
@@ -477,13 +400,10 @@ func buildMaintenanceView(lang i18n.Lang, st SyncMaintenanceResponse, local *mai
 	v.StateLabel = i18n.Translate(l, "remote_maint_state_"+v.Status)
 	v.Summary = i18n.Translate(l, "remote_maint_summary_"+v.Status)
 	if st.ChangedAt != nil {
-		v.ChangedLabel = i18n.Translate(l, "remote_maint_changed_at", st.ChangedAt.In(jst).Format(maintenanceTimeLayout))
+		v.ChangedLabel = i18n.Translate(l, "remote_maint_changed_at", st.ChangedAt.In(jst).Format(remoteTimeLayout))
 	}
 	if st.Page != nil {
-		remote := maintenancePage{Kind: st.Page.Kind, Name: st.Page.Name, SHA256: st.Page.SHA256, UpdatedAt: st.Page.UpdatedAt}
-		if st.Page.Kind == SyncMaintenancePageCustom && st.Page.SHA256 != "" {
-			remote.HTML = "x"
-		}
+		remote := maintenancePageFromInfo(st.Page)
 		localPage := defaultMaintenancePage()
 		if local != nil {
 			localPage = maintenancePage{Kind: local.Kind, Name: local.Name, SHA256: local.SHA256}
@@ -505,14 +425,16 @@ func buildMaintenanceView(lang i18n.Lang, st SyncMaintenanceResponse, local *mai
 }
 
 func maintenancePageApplied(local maintenancePage, out SyncMaintenanceResponse) bool {
-	if out.Page == nil {
-		return false
+	return out.Page != nil && maintenancePageFromInfo(out.Page).sameContent(local)
+}
+
+// maintenancePageFromInfo は公開サーバーが返した画面の情報を、比べる・表示するための画面にする（本文は持たない）。
+func maintenancePageFromInfo(info *SyncMaintenancePageInfo) maintenancePage {
+	p := maintenancePage{Kind: info.Kind, Name: info.Name, SHA256: info.SHA256, UpdatedAt: info.UpdatedAt}
+	if info.Kind == SyncMaintenancePageCustom && info.SHA256 != "" {
+		p.HTML = "x"
 	}
-	remote := maintenancePage{Kind: out.Page.Kind, Name: out.Page.Name, SHA256: out.Page.SHA256}
-	if out.Page.Kind == SyncMaintenancePageCustom && out.Page.SHA256 != "" {
-		remote.HTML = "x"
-	}
-	return remote.sameContent(local)
+	return p
 }
 
 func maintenanceSaveMessage(l string, want bool, local maintenancePage, out SyncMaintenanceResponse) string {

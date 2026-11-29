@@ -139,69 +139,53 @@ type storedMaintenancePage struct {
 
 // loadMaintenanceState は保存済みのメンテナンス表示の設定を q（DB またはトランザクション）から読む。
 func loadMaintenanceState(ctx context.Context, q sqlx.QueryerContext) (maintenanceState, error) {
-	st := maintenanceState{Page: defaultMaintenancePage()}
-	var row struct {
-		Value     string    `db:"value"`
-		UpdatedAt time.Time `db:"updated_at"`
-	}
-	err := sqlx.GetContext(ctx, q, &row, `SELECT value, updated_at FROM settings WHERE key = ?`, maintenanceSetting)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	value, at, err := loadSettingRow(ctx, q, maintenanceSetting)
+	if err != nil {
 		return maintenanceState{}, fmt.Errorf("server: load maintenance setting: %w", err)
 	}
-	if err == nil {
-		at := row.UpdatedAt.UTC()
-		st.Enabled = row.Value == "1"
-		st.ChangedAt = &at
-	}
-	page, err := loadMaintenancePage(ctx, q)
-	if err != nil {
+	st := maintenanceState{Enabled: value == "1", ChangedAt: at}
+	if st.Page, err = loadMaintenancePage(ctx, q, maintenancePageSetting); err != nil {
 		return maintenanceState{}, err
 	}
-	st.Page = page
 	return st, nil
 }
 
-func defaultMaintenancePage() maintenancePage {
-	return maintenancePage{Kind: SyncMaintenancePageDefault}
-}
-
-// loadMaintenancePage は訪問者に出す画面を読む。無ければ標準画面。JSON が壊れても標準画面（表示中なら 503 は続ける）。
-func loadMaintenancePage(ctx context.Context, q sqlx.QueryerContext) (maintenancePage, error) {
-	return loadStoredMaintenancePage(ctx, q, maintenancePageSetting)
-}
-
-// loadLocalMaintenancePage はこの PC で選んでいる画面を読む。訪問者向けの画面とは別キー。
-func loadLocalMaintenancePage(ctx context.Context, q sqlx.QueryerContext) (maintenancePage, error) {
-	return loadStoredMaintenancePage(ctx, q, maintenancePageLocalSetting)
-}
-
-func loadStoredMaintenancePage(ctx context.Context, q sqlx.QueryerContext, key string) (maintenancePage, error) {
+// loadSettingRow は settings のキー key の値と更新日時（UTC）を q から読む。無ければ空の値と nil。
+func loadSettingRow(ctx context.Context, q sqlx.QueryerContext, key string) (string, *time.Time, error) {
 	var row struct {
 		Value     string    `db:"value"`
 		UpdatedAt time.Time `db:"updated_at"`
 	}
 	err := sqlx.GetContext(ctx, q, &row, `SELECT value, updated_at FROM settings WHERE key = ?`, key)
 	if errors.Is(err, sql.ErrNoRows) {
-		return defaultMaintenancePage(), nil
+		return "", nil, nil
 	}
 	if err != nil {
-		return maintenancePage{}, fmt.Errorf("server: load maintenance page: %w", err)
+		return "", nil, err
 	}
 	at := row.UpdatedAt.UTC()
+	return row.Value, &at, nil
+}
+
+func defaultMaintenancePage() maintenancePage {
+	return maintenancePage{Kind: SyncMaintenancePageDefault}
+}
+
+// loadMaintenancePage は settings のキー key（訪問者に出す画面の maintenancePageSetting、またはこの PC で選んでいる画面の
+// maintenancePageLocalSetting）の画面を読む。無ければ標準画面。JSON が壊れても標準画面（表示中なら 503 は続ける）。
+func loadMaintenancePage(ctx context.Context, q sqlx.QueryerContext, key string) (maintenancePage, error) {
+	value, at, err := loadSettingRow(ctx, q, key)
+	switch {
+	case err != nil:
+		return maintenancePage{}, fmt.Errorf("server: load maintenance page: %w", err)
+	case at == nil:
+		return defaultMaintenancePage(), nil
+	}
 	var stored storedMaintenancePage
-	if err := json.Unmarshal([]byte(row.Value), &stored); err != nil {
-		return maintenancePage{Kind: SyncMaintenancePageDefault, UpdatedAt: &at}, nil
+	if err := json.Unmarshal([]byte(value), &stored); err != nil || stored.HTML == "" {
+		return maintenancePage{Kind: SyncMaintenancePageDefault, UpdatedAt: at}, nil
 	}
-	if stored.HTML == "" {
-		return maintenancePage{Kind: SyncMaintenancePageDefault, UpdatedAt: &at}, nil
-	}
-	return maintenancePage{
-		Kind:      SyncMaintenancePageCustom,
-		Name:      stored.Name,
-		HTML:      stored.HTML,
-		SHA256:    stored.SHA256,
-		UpdatedAt: &at,
-	}, nil
+	return maintenancePage{Kind: SyncMaintenancePageCustom, Name: stored.Name, HTML: stored.HTML, SHA256: stored.SHA256, UpdatedAt: at}, nil
 }
 
 // saveMaintenance はメンテナンス表示の設定 enabled を、切り替えた日時 at とともに保存する。呼び出し側は
@@ -211,25 +195,15 @@ func saveMaintenance(ctx context.Context, ext sqlx.ExtContext, enabled bool, at 
 	if enabled {
 		value = "1"
 	}
-	if _, err := ext.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-		maintenanceSetting, value, at.UTC().Format(settingsTimeLayout)); err != nil {
+	if err := saveSettingAt(ctx, ext, maintenanceSetting, value, at); err != nil {
 		return fmt.Errorf("server: save maintenance setting: %w", err)
 	}
 	return nil
 }
 
-// saveMaintenancePage は訪問者に出す画面 page を日時 at とともに保存する。呼び出し側は Server.maintenanceMu を持つ。
-func saveMaintenancePage(ctx context.Context, ext sqlx.ExtContext, page maintenancePage, at time.Time) error {
-	return saveStoredMaintenancePage(ctx, ext, maintenancePageSetting, page, at)
-}
-
-// saveLocalMaintenancePage はこの PC で選んでいる画面を保存する。訪問者向けの画面とメモリは変えない。
-func saveLocalMaintenancePage(ctx context.Context, ext sqlx.ExtContext, page maintenancePage, at time.Time) error {
-	return saveStoredMaintenancePage(ctx, ext, maintenancePageLocalSetting, page, at)
-}
-
-func saveStoredMaintenancePage(ctx context.Context, ext sqlx.ExtContext, key string, page maintenancePage, at time.Time) error {
+// saveMaintenancePage は settings のキー key（loadMaintenancePage と同じ）に画面 page を日時 at とともに保存する。
+// 呼び出し側は Server.maintenanceMu を持つ。この PC で選んでいる画面を保存しても、訪問者向けの画面とメモリは変えない。
+func saveMaintenancePage(ctx context.Context, ext sqlx.ExtContext, key string, page maintenancePage, at time.Time) error {
 	stored := storedMaintenancePage{}
 	if page.isCustom() {
 		stored = storedMaintenancePage{Name: page.Name, SHA256: page.SHA256, HTML: page.HTML}
@@ -238,9 +212,7 @@ func saveStoredMaintenancePage(ctx context.Context, ext sqlx.ExtContext, key str
 	if err != nil {
 		return fmt.Errorf("server: encode maintenance page: %w", err)
 	}
-	if _, err := ext.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-		key, string(raw), at.UTC().Format(settingsTimeLayout)); err != nil {
+	if err := saveSettingAt(ctx, ext, key, string(raw), at); err != nil {
 		return fmt.Errorf("server: save maintenance page: %w", err)
 	}
 	return nil
@@ -348,12 +320,21 @@ func (s *Server) maintenanceTheme() (theme.Theme, bool) {
 
 // defaultMaintenanceHTML は sorus の標準のメンテナンス画面（表示言語は c で決める）。
 func defaultMaintenanceHTML(c echo.Context) string {
+	return siteNoticeHTML(c, "", "maintenance_page_title", "maintenance_page_body")
+}
+
+// siteNoticeHTML は公開サイトの訪問者に出す、サイトの内容を含まない案内の画面（閲覧制限の 401・標準のメンテナンス画面）。
+// 見出しと本文は表示言語のメッセージのキー headingKey・bodyKey で、ページのタイトルは pageTitle（空なら見出し）。
+func siteNoticeHTML(c echo.Context, pageTitle, headingKey, bodyKey string) string {
 	lang := string(language(c))
-	title := html.EscapeString(localizedMessage(c, "maintenance_page_title"))
-	body := html.EscapeString(localizedMessage(c, "maintenance_page_body"))
+	title := html.EscapeString(localizedMessage(c, headingKey))
+	body := html.EscapeString(localizedMessage(c, bodyKey))
+	if pageTitle == "" {
+		pageTitle = title
+	}
 	return `<!doctype html>
 <html lang="` + lang + `"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex"><title>` + title + `</title></head>
+<meta name="robots" content="noindex"><title>` + pageTitle + `</title></head>
 <body style="font-family: system-ui, sans-serif; max-width: 36rem; margin: 4rem auto; padding: 0 1rem; color: #333; line-height: 1.7">
 <h1 style="font-size: 1.25rem">` + title + `</h1>
 <p>` + body + `</p>
@@ -443,7 +424,7 @@ func (s *Server) syncSetMaintenance(c echo.Context, req *SyncRequest) error {
 			cur.ChangedAt = &at
 		}
 		if writePage {
-			if err := saveMaintenancePage(ctx, tx, nextPage, at); err != nil {
+			if err := saveMaintenancePage(ctx, tx, maintenancePageSetting, nextPage, at); err != nil {
 				return err
 			}
 			nextPage.UpdatedAt = &at

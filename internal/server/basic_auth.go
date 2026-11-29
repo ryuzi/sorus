@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"html"
 	"net/http"
 	"path"
 	"strings"
@@ -290,17 +289,7 @@ func basicAuthChallenge(c echo.Context) error {
 	h.Set(echo.HeaderWWWAuthenticate, BasicAuthChallenge)
 	h.Set("Cache-Control", "no-store")
 	h.Set(echo.HeaderXContentTypeOptions, "nosniff")
-	lang := string(language(c))
-	title := html.EscapeString(localizedMessage(c, "basic_auth_required_title"))
-	body := html.EscapeString(localizedMessage(c, "basic_auth_required_body"))
-	return c.HTML(http.StatusUnauthorized, `<!doctype html>
-<html lang="`+lang+`"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex"><title>401 Unauthorized</title></head>
-<body style="font-family: system-ui, sans-serif; max-width: 36rem; margin: 4rem auto; padding: 0 1rem; color: #333; line-height: 1.7">
-<h1 style="font-size: 1.25rem">`+title+`</h1>
-<p>`+body+`</p>
-</body></html>
-`)
+	return c.HTML(http.StatusUnauthorized, siteNoticeHTML(c, "401 Unauthorized", "basic_auth_required_title", "basic_auth_required_body"))
 }
 
 // basicAuthPrivateCache は閲覧制限で守った応答（basicAuthMiddleware・maintenanceMiddleware が記録した要求）の Cache-Control を
