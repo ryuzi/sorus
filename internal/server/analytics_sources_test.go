@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"sorus/internal/analytics"
+	"sorus/internal/article"
 )
 
 // fakeAnalytics は外部の出どころ（Cloudflare Web Analytics など）の代わり。err があれば取得に失敗する。
@@ -413,6 +414,92 @@ func TestParsePublicPath(t *testing.T) {
 			t.Errorf("parsePublicPath(%q, %q) = %q, %q, %q, %v; want %q, %q, %q, %v", tc.path, tc.front, kind, slug, lang, ok, tc.kind, tc.slug, tc.lang, tc.ok)
 		}
 	}
+	// /en/ は英語のトップのページ（日本語のトップのページの英語版）。英語版が無ければ、トップのページとは照合しない。
+	fronts := frontSlugs{JA: "welcome", EN: "welcome-en"}
+	if kind, slug, lang, ok := parsePublicPath("/en/", fronts); !ok || kind != article.KindPage || slug != "welcome-en" || lang != "en" {
+		t.Errorf("parsePublicPath(/en/) = %q, %q, %q, %v; want page welcome-en en", kind, slug, lang, ok)
+	}
+	if _, slug, _, ok := parsePublicPath("/", fronts); !ok || slug != "welcome" {
+		t.Errorf("parsePublicPath(/) = %q, %v; want welcome", slug, ok)
+	}
+	if _, _, _, ok := parsePublicPath("/en/", frontSlugs{JA: "welcome"}); ok {
+		t.Error("parsePublicPath(/en/) matched the Japanese front page without an English translation")
+	}
+}
+
+// よく読まれているページの /en/ は、英語のトップのページ（同じ翻訳のまとまりの英語のページ）のタイトルと記事 ID を付け、
+// 開く先を /en/ にする（日本語のトップのページのスラッグで照合して、英語のトップが照合できなかった不具合の再現）。
+func TestTopPagesEnglishFrontPage(t *testing.T) {
+	env := newPublicEnv(t)
+	ja := seedArticle(t, env.db, article.Article{Title: "ようこそ", Slug: "welcome", Kind: article.KindPage, ContentMarkdown: "本文",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour), Lang: "ja", TranslationGroupID: "grp-front"})
+	en := seedArticle(t, env.db, article.Article{Title: "Welcome", Slug: "welcome-en", Kind: article.KindPage, ContentMarkdown: "Body",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour), Lang: "en", TranslationGroupID: "grp-front"})
+	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{FrontPage: "welcome"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := env.server.topPageRows(context.Background(), []analytics.PageViews{{Path: "/en/", Views: 9}, {Path: "/", Views: 5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v, want 2", rows)
+	}
+	if r := rows[0]; r.ID != en || r.Title != "Welcome" || r.PublicURL != testBaseURL+"/en/" || r.Path != "" {
+		t.Errorf("/en/ row = %+v, want the English front page at %s/en/", r, testBaseURL)
+	}
+	if r := rows[1]; r.ID != ja || r.Title != "ようこそ" || r.PublicURL != testBaseURL+"/" {
+		t.Errorf("/ row = %+v, want the Japanese front page at %s/", r, testBaseURL)
+	}
+
+	// 英語版を下書きに戻すと、/en/ はトップのページとして照合せず、パスのまま出す（公開サイトの /en/ もトップのページを出さない）。
+	if _, err := env.db.Exec(`UPDATE articles SET status = 'draft' WHERE id = ?`, en); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = env.server.topPageRows(context.Background(), []analytics.PageViews{{Path: "/en/", Views: 9}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "" || rows[0].Path != "/en/" {
+		t.Errorf("rows without an English front page = %+v, want the path /en/", rows)
+	}
+}
+
+// よく読まれているページのうち、この sorus の記事と照合できなかったページは、出どころ（公開サーバーなど）が付けたタイトルを
+// 出してパスを下に添え、公開ページを開く。タイトルが無ければパス（トップは「トップページ」）を出す。照合できた記事は、この
+// sorus の記事のタイトルを出す（出どころのタイトルは使わない）。照合できなかったページに編集ボタンは出さない。
+func TestDashboardTopPagesUseSourceTitle(t *testing.T) {
+	env := newPublicEnv(t)
+	r := externalReport()
+	r.TopPages = []analytics.PageViews{
+		{Path: "/articles/graduates-message", Title: "卒業生からのメッセージ", Views: 50},
+		{Path: "/articles/keion-live", Title: "出どころのタイトル", Views: 40},
+		{Path: "/tags/news", Views: 20},
+		{Path: "/", Views: 10},
+	}
+	useAnalyticsCandidates(t, analyticsCandidate{Name: "test", SourceLabel: analyticsLabelCloudflare, Provider: fakeAnalytics{report: r}})
+	c := env.loggedIn(admin)
+	const link = `" target="_blank" rel="noopener" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600 [overflow-wrap:anywhere]">`
+	popular := func() string {
+		t.Helper()
+		body := c.get("/admin").Body
+		pop := body[indexOf(t, body, `id="popular-articles"`):]
+		return pop[:strings.Index(pop, "</section>")]
+	}
+	pop := popular()
+	expectContains(t, pop,
+		`<a href="`+testBaseURL+`/articles/graduates-message`+link+`卒業生からのメッセージ<span`,
+		`<span class="popular-path [overflow-wrap:anywhere]">/articles/graduates-message</span>`,
+		link+`軽音楽部の新歓ライブ<span`,
+		`<a href="`+testBaseURL+`/tags/news`+link+`/tags/news<span`,
+		`<a href="`+testBaseURL+`/`+link+`トップページ<span`)
+	expectNotContains(t, pop, "出どころのタイトル", `popular-path [overflow-wrap:anywhere]">/tags/news`, `popular-path [overflow-wrap:anywhere]">/<`)
+	if n := strings.Count(pop, `class="popular-edit`); n != 1 {
+		t.Errorf("edit buttons = %d, want 1 (only the matched article)", n)
+	}
+
+	c.useEnglish()
+	expectContains(t, popular(), link+`卒業生からのメッセージ<span`, link+`/tags/news<span`)
 }
 
 func TestReferrerRows(t *testing.T) {
