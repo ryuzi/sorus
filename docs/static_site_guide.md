@@ -335,7 +335,7 @@ sorus の Basic 認証は、公開サイトを sorus の Go サーバーが直�
 
 静的なサイトの読者は、公開先から直接ページを読むため、その訪問はこの PC の sorus に届きません。そのため、sorus は静的なサイトの読まれた数を自分では数えられません。ホーム（ダッシュボード）の「アクセス解析」には、数字やグラフの代わりに「この PC の sorus では、読まれた数を数えられません」と、選べる方法が出ます。記事一覧の閲覧数の列と、編集画面の閲覧数の行も出ません（間違った「0」を出さないためです）。
 
-読まれた数を知るには、外部の解析サービスを使います。Cloudflare Web Analytics または Google Analytics 4（GA4）で計測できます。どちらのサービスでも、計測タグを sorus に登録すると、以後「サイトに反映」したページにタグが入ります。読まれた数は、そのサービスの画面で確かめます（外部の解析サービスの数字は、まだ sorus の画面には出ません）。sorus の公開サーバーで公開する方法もあります（[公開サーバーを使うガイド](decoupled_sync_guide.md)）。
+読まれた数を知るには、外部の解析サービスを使います。Cloudflare Web Analytics または Google Analytics 4（GA4）で計測できます。どちらのサービスでも、計測タグを sorus に登録すると、以後「サイトに反映」したページにタグが入ります。読まれた数は、そのサービスの画面で確かめます。Cloudflare Web Analytics なら、API トークンを1つ入れると、数字を sorus のホームにも出せます（下の「[Cloudflare Web Analytics の数字を sorus のホームに出す](#cloudflare-web-analytics-の数字を-sorus-のホームに出す)」）。sorus の公開サーバーで公開する方法もあります（[公開サーバーを使うガイド](decoupled_sync_guide.md)）。
 
 #### Cloudflare Web Analytics
 
@@ -355,6 +355,16 @@ sorus の Basic 認証は、公開サイトを sorus の Go サーバーが直�
 2. コピーしたタグ全体を **計測タグ（任意）** に貼り付け、「設定を保存する」を押します。Cloudflare Web Analytics のスニペットまたは GA4 の Google タグを貼り付けます。
 3. 同じ欄の **詳細なアクセス解析の URL（任意）** にはタグではなく解析サービスの画面 URL を貼り付けて保存します。Cloudflare は Web Analytics で対象サイトを開いたときの URL、GA4 は対象プロパティのレポート画面（例: レポートのリアルタイム画面）の URL を使います。`https://` から始まる URL を入力してください。
 4. sorus のホームを開き、「詳細なアクセス解析を開く」を押して目的の解析画面が開くことを確かめます。
+
+#### Cloudflare Web Analytics の数字を sorus のホームに出す
+
+Cloudflare Web Analytics の計測タグを登録していれば、その数字を sorus のホーム・記事一覧・編集画面に出せます。
+
+1. Cloudflare の **My Profile** → **API Tokens** で、**Account Analytics: Read**（アカウント分析の読み取り）だけを許可したトークンを作ります。
+2. sorus の「設定」→「基本設定」の「アクセス解析」で、**API トークン** に貼ります。公開先に Cloudflare Pages・Workers を設定していれば、**アカウント ID** は空欄のままでかまいません。
+3. **保存して接続テスト** を押し、「接続できました」と出ることを確かめます。
+
+以後、ホームの「アクセス解析」に「Cloudflare Web Analytics の数字です」と出て、閲覧数・推移・よく読まれているページ・流入元が並びます。取得できないときは、理由と「読まれた数を数えられません」の案内が出ます。詳しい手順と結果の意味は [サイト管理者ガイド](site_admin_guide.md#cloudflare-web-analytics-の数字を-sorus-に表示する) を見てください。
 
 Cloudflare と Google の画面名や配置は変更されることがあります。詳しくは [Cloudflare Web Analytics の設定](https://developers.cloudflare.com/web-analytics/get-started/) と [Google Analytics のウェブサイト設定](https://support.google.com/analytics/answer/14183469?hl=ja) を参照してください。
 
@@ -449,7 +459,7 @@ A. ブラウザや配信サービスが古い内容を一時保存している�
 A. sorus を終了していると、予約の時刻になってもサイトには出ません。sorus を起動すると、ホームに「予約時刻を過ぎた記事が N 件あります。サイトに反映しますか？」と出るので、「サイトに反映する」を押してください。
 
 **Q. ホームに閲覧数が出ず、「読まれた数を数えられません」と出ます。**
-A. 公開先のページは sorus を通らずに読者へ届くため、この PC の sorus では数えられません。読者の数を知りたいときは、「設定」→「基本設定」の「アクセス解析」で、Cloudflare Web Analytics などの計測タグを「計測タグ」に貼り、そのサービスの画面で確かめてください（[アクセス解析を設定する](#アクセス解析を設定する)）。
+A. 公開先のページは sorus を通らずに読者へ届くため、この PC の sorus では数えられません。読者の数を知りたいときは、「設定」→「基本設定」の「アクセス解析」で、Cloudflare Web Analytics などの計測タグを「計測タグ」に貼り、そのサービスの画面で確かめてください（[アクセス解析を設定する](#アクセス解析を設定する)）。Cloudflare Web Analytics なら、API トークンを入れると数字をホームにも出せます。理由の1行が出ているときは、Cloudflare から数字を取得できていません。「保存して接続テスト」で原因を確かめてください。
 
 **Q. PC を再起動したら画面が開けません。**
 A. sorus が止まっています。スタートメニュー（Windows）か「アプリケーション」フォルダ（Mac）の sorus から起動してください。データはそのまま残っています。
