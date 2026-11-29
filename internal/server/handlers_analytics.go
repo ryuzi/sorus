@@ -202,7 +202,7 @@ func (s *Server) handleDashboard(c echo.Context) error {
 
 // topPageRows はよく読まれているページに、記事・ページのタイトルと開く先を付ける。記事 ID があればその記事、無ければ
 // パスを公開中の記事・ページ（/articles/<slug>・/<slug>・トップに出しているページは /。英語は /en/ の下で、/en/ は
-// トップのページの英語版）と照合する。
+// トップのページの英語版）と照合する。出どころが照合済みで記事が無いと分かっているページ（Unmatched）は照合しない。
 // 同じ記事に当たったパスはまとめる。照合できないパスはパスのまま出す。集計後に削除（ゴミ箱を空に）された記事は外す。
 // 公開ページの URL は publicSiteOrigin があれば本番の URL、無ければこの PC の相対パス。
 func (s *Server) topPageRows(ctx context.Context, pages []analytics.PageViews) ([]popularRow, error) {
@@ -224,6 +224,9 @@ func (s *Server) topPageRows(ctx context.Context, pages []analytics.PageViews) (
 	for i, p := range pages {
 		if p.ArticleID != "" {
 			ids = append(ids, p.ArticleID)
+			continue
+		}
+		if p.Unmatched {
 			continue
 		}
 		if kind, slug, lang, ok := parsePublicPath(p.Path, fronts); ok {

@@ -4,6 +4,8 @@ package server
 // デスクトップ版は読者の訪問を受け取れない（builtinAnalyticsMeasurable）が、公開サーバー（--public-only）は公開サイトを
 // 配信して自分で数えている。公開サーバーが同期 API の server_info で analytics を示していれば、外部の出どころの1つとして
 // （Cloudflare Web Analytics の次に）同期 API の analytics_report で数字を読む（handlers_sync_analytics.go）。
+// server_info を確かめるのは、この出どころの数字を読むとき（前の出どころで取得できなかったとき）だけ。出どころの候補を
+// 並べるときは公開サーバーに問い合わせない（Cloudflare から取得できる画面を、応答しない公開サーバーで待たせない）。
 //
 // 通信は公開サーバー連携の部品（callRemote: HTTP クライアント・トークン・転送を追わない・429 の待ち・応答の大きさの上限）を
 // そのまま使う。記事はスラッグで照合する（PC と公開サーバーで記事 ID が違うため。原則「参照はスラッグ」）。
@@ -157,11 +159,11 @@ func remoteAnalyticsSupported(ctx context.Context, cfg remoteConfig) (bool, erro
 	return out.Analytics, nil
 }
 
-// remoteAnalyticsCandidate は、この sorus がデスクトップ版で公開サーバーとつないでいて、公開サーバーが数字の読み出しに
-// 対応していれば、公開サーバーの数字を外部の出どころとして返す。招待の期限切れ・ライターの招待・接続できないときは、
-// 理由を伝える出どころ（いつも取得に失敗する）を返し、画面に1行で出す。公開サーバーが古く対応していなければ返さない
-// （案内を増やさず、今までどおりの画面にする）。
-func (s *Server) remoteAnalyticsCandidate(ctx context.Context) (analyticsCandidate, bool) {
+// remoteAnalyticsCandidate は、この sorus がデスクトップ版で公開サーバーとつないでいれば、公開サーバーの数字を外部の
+// 出どころとして返す。決めるのはこの PC の設定と招待（期限・ロール）だけで、公開サーバーには問い合わせない。招待の
+// 期限切れは、理由を伝える出どころ（いつも取得に失敗する）にし、画面に1行で出す。公開サーバーが読み出しに対応して
+// いるか・ライターの招待かは、数字を読むときに確かめる（remoteAnalyticsProvider.ready）。
+func (s *Server) remoteAnalyticsCandidate() (analyticsCandidate, bool) {
 	if !s.cfg.Desktop {
 		return analyticsCandidate{}, false
 	}
@@ -178,17 +180,7 @@ func (s *Server) remoteAnalyticsCandidate(ctx context.Context) (analyticsCandida
 		c.Provider = unavailableAnalytics{remoteAnalyticsError{key: analyticsNoticeRemoteAuth}}
 		return c, true
 	}
-	supported, err := remoteAnalyticsSupported(ctx, cfg)
-	switch {
-	case err != nil:
-		c.Provider = unavailableAnalytics{err}
-	case !supported:
-		return analyticsCandidate{}, false
-	case !syncPermissions[SyncActionAnalyticsReport](info.Role):
-		c.Provider = unavailableAnalytics{remoteAnalyticsError{key: analyticsNoticeRemotePermission}}
-	default:
-		c.Provider = remoteAnalyticsProvider{s: s, cfg: cfg}
-	}
+	c.Provider = remoteAnalyticsProvider{s: s, cfg: cfg, permitted: syncPermissions[SyncActionAnalyticsReport](info.Role)}
 	return c, true
 }
 
@@ -206,10 +198,31 @@ func (u unavailableAnalytics) ArticleViews(context.Context, int) (map[string]int
 type remoteAnalyticsProvider struct {
 	s   *Server
 	cfg remoteConfig
+	// permitted は招待のロールで数字を読めるか（ライターの招待では読めない。syncPermissions）。
+	permitted bool
 }
 
-// fetch は直近 days 日の数字を公開サーバーから読む（覚えた結果があればそれを返す）。
+// ready は公開サーバーから数字を読めるかを確かめる（server_info。覚えた結果があればそれを使う）。公開サーバーが古く
+// 読み出しに対応していなければ errAnalyticsUnsupported（selectAnalytics はこの出どころを理由も出さずに飛ばし、今までどおりの
+// 画面にする）。対応していて招待のロールでは読めなければ、その理由を返す（analytics_report は送らない）。
+func (p remoteAnalyticsProvider) ready(ctx context.Context) error {
+	supported, err := remoteAnalyticsSupported(ctx, p.cfg)
+	switch {
+	case err != nil:
+		return err
+	case !supported:
+		return errAnalyticsUnsupported
+	case !p.permitted:
+		return remoteAnalyticsError{key: analyticsNoticeRemotePermission}
+	}
+	return nil
+}
+
+// fetch は直近 days 日の数字を公開サーバーから読む（覚えた結果があればそれを返す）。読めるか（ready）を先に確かめる。
 func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnalyticsReportResponse, error) {
+	if err := p.ready(ctx); err != nil {
+		return nil, err
+	}
 	key := "report\x00" + remoteProbeKey(p.cfg) + "\x00" + strconv.Itoa(days)
 	if v, err, ok := remoteAnalyticsCached(key); ok {
 		if err != nil {
@@ -246,6 +259,8 @@ func (p remoteAnalyticsProvider) localIDsBySlug(ctx context.Context, slugs []str
 
 // Report は公開サーバーの数字を analytics.Report にする。よく読まれているページは、同じスラッグの記事がこの PC にあれば
 // その記事（タイトルと開く先は topPageRows が PC の記事から付ける）、無ければ公開サーバーでのパスとタイトルにする。
+// PC に無い記事は照合済み（Unmatched）として渡し、topPageRows がパスで PC の記事と照合し直さないようにする（公開
+// サーバーにだけあるトップのページ / を、PC のトップのページとして出さない）。
 func (p remoteAnalyticsProvider) Report(ctx context.Context, days int) (analytics.Report, error) {
 	res, err := p.fetch(ctx, days)
 	if err != nil {
@@ -279,7 +294,7 @@ func (p remoteAnalyticsProvider) Report(ctx context.Context, days int) (analytic
 		// 公開サーバーのパスは、この PC の公開 URL の起点に続けて開く先にするため、サイト内のパス（/ で始まり // でない）
 		// だけを使う。
 		if path := pg.Path; strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") {
-			r.TopPages = append(r.TopPages, analytics.PageViews{Path: path, Title: pg.Title, Views: pg.Views})
+			r.TopPages = append(r.TopPages, analytics.PageViews{Path: path, Title: pg.Title, Views: pg.Views, Unmatched: true})
 		}
 	}
 	for _, ref := range res.Referrers[:min(len(res.Referrers), analytics.TopLimit)] {

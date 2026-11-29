@@ -277,6 +277,12 @@ func TestRemoteAnalyticsOldServer(t *testing.T) {
 			if n := old.count(SyncActionServerInfo); n != 2 {
 				t.Errorf("server_info after 6 minutes = %d, want 2 (rechecked)", n)
 			}
+
+			// ライターの招待でも、古い公開サーバーなら招待の理由は出さない（数字を読めるかを先に確かめる）。
+			_, writer := connectDesktopTo(t, old.srv.URL, auth.RoleWriter)
+			res := writer.get("/admin")
+			expectContains(t, res.Body, `id="analytics-unmeasurable"`)
+			expectNotContains(t, res.Body, `id="analytics-notice"`)
 		})
 	}
 }
@@ -354,7 +360,7 @@ func TestRemoteAnalyticsCandidateOrder(t *testing.T) {
 	f := useFakeCloudflareAnalytics(t)
 	configureCloudflareAnalytics(t, e.local)
 	var names []string
-	for _, c := range e.local.server.externalAnalyticsCandidates(t.Context()) {
+	for _, c := range e.local.server.externalAnalyticsCandidates() {
 		names = append(names, c.Name)
 	}
 	if strings.Join(names, ",") != analytics.SourceCloudflare+","+analytics.SourceRemote {
@@ -378,11 +384,96 @@ func TestRemoteAnalyticsCandidateOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := e.counter.count(SyncActionServerInfo)
-	if cands := server.server.externalAnalyticsCandidates(t.Context()); len(cands) != 0 {
+	if cands := server.server.externalAnalyticsCandidates(); len(cands) != 0 {
 		t.Errorf("server mode candidates = %+v, want none", cands)
 	}
 	expectContains(t, server.loggedIn(admin).get("/admin").Body, "この sorus が数えた数字です")
 	if n := e.counter.count(SyncActionServerInfo); n != before {
 		t.Errorf("server mode asked the public server %d times", n-before)
 	}
+}
+
+// total は中継が受けた要求の数（action を問わない）を返す。
+func (c *syncActionCounter) total() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, v := range c.n {
+		n += v
+	}
+	return n
+}
+
+// Cloudflare Web Analytics から取得できれば、公開サーバーには何も問い合わせない。公開サーバーが応答しなくても、
+// ダッシュボード・記事一覧・編集画面は公開サーバーを待たない（公開サーバーが読み出しに対応しているかの確認は、公開サーバーの
+// 数字を読むときに行う。出どころの候補を並べるときは、この PC の設定と招待だけで決める）。
+func TestRemoteAnalyticsNotAskedWhenCloudflareSucceeds(t *testing.T) {
+	useAdvancingClock(t)
+	release := make(chan struct{})
+	hung := newSyncActionCounter(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release) }) // 中継を閉じる前に、待たせている要求を終わらせる
+	local, pc := connectDesktopTo(t, hung.srv.URL, auth.RoleEditor)
+	useFakeCloudflareAnalytics(t)
+	configureCloudflareAnalytics(t, local)
+	id := pc.createArticle("公開中の記事", "本文")
+	if _, err := local.db.Exec(`UPDATE articles SET status = 'published', published_at = ?, slug = 'published-one' WHERE id = ?`,
+		time.Now().UTC().Add(-time.Hour), id); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	dash := pc.get("/admin")
+	expectStatus(t, dash, http.StatusOK)
+	expectContains(t, dash.Body, "Cloudflare Web Analytics の数字です", `id="stat-today-views"`)
+	expectNotContains(t, dash.Body, `id="analytics-notice"`)
+	list := pc.get("/admin/articles?status=published")
+	expectStatus(t, list, http.StatusOK)
+	expectContains(t, list.Body, "閲覧数（30日）: Cloudflare Web Analytics の数字です")
+	edit := pc.get("/admin/articles/" + id + "/edit")
+	expectStatus(t, edit, http.StatusOK)
+	expectContains(t, edit.Body, `id="article-views-line"`)
+	if n := hung.total(); n != 0 {
+		t.Errorf("the public server was asked %d times while Cloudflare Web Analytics answered (server_info = %d)", n, hung.count(SyncActionServerInfo))
+	}
+	if d := time.Since(start); d >= remoteAnalyticsTimeout {
+		t.Errorf("the screens took %v, waiting on the unresponsive public server", d)
+	}
+}
+
+// 公開サーバーにだけある記事・ページは、パスがこの PC のトップのページ（/ や /en/）と同じでも、この PC の記事として
+// 出さない（編集ボタンを出さず、PC の記事の数字に足さない）。公開サーバーでのタイトルとパスで出す。
+func TestRemoteAnalyticsServerOnlyFrontPage(t *testing.T) {
+	useAdvancingClock(t)
+	e := newAnalyticsRemoteEnv(t)
+	ctx := t.Context()
+	top := seedArticle(t, e.remote.db, article.Article{Title: "公開サーバーのトップ", Slug: "server-top", Kind: article.KindPage,
+		ContentMarkdown: "本文", Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+	if err := e.remote.server.saveSiteStructure(ctx, SiteStructure{FrontPage: "server-top"}); err != nil {
+		t.Fatal(err)
+	}
+	seedViews(t, e.remote.testEnv, top, 0, 25, 9)
+	// この PC のトップのページは、公開サーバーにもある「about」。
+	if err := e.local.server.saveSiteStructure(ctx, SiteStructure{FrontPage: "about"}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := e.pc.get("/admin").Body
+	pop := body[indexOf(t, body, `id="popular-articles"`):]
+	pop = pop[:strings.Index(pop, "</section>")]
+	expectContains(t, pop, `[overflow-wrap:anywhere]">公開サーバーのトップ<span`, `<span class="popular-path [overflow-wrap:anywhere]">/</span>`,
+		`href="/admin/articles/`+e.localIDs["about"]+`/edit" class="popular-edit`)
+	if n := strings.Count(pop, `href="/admin/articles/`+e.localIDs["about"]+`/edit" class="popular-edit`); n != 1 {
+		t.Errorf("edit buttons for the PC front page = %d, want 1 (only for its own numbers)", n)
+	}
+	about := pop[indexOf(t, pop, "研究室の紹介（PC）"):]
+	expectContains(t, about[:indexOf(t, about, "</li>")], `>40</span> PV`)
+	server := pop[indexOf(t, pop, "公開サーバーのトップ"):]
+	server = server[:indexOf(t, server, "</li>")]
+	expectContains(t, server, `>25</span> PV`)
+	expectNotContains(t, server, "popular-edit")
 }
