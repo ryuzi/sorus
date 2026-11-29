@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"sorus/internal/analytics"
+	"sorus/internal/article"
 )
 
 // fakeAnalytics は外部の出どころ（Cloudflare Web Analytics など）の代わり。err があれば取得に失敗する。
@@ -412,6 +413,55 @@ func TestParsePublicPath(t *testing.T) {
 		if ok != tc.ok || string(kind) != tc.kind || slug != tc.slug || lang != tc.lang {
 			t.Errorf("parsePublicPath(%q, %q) = %q, %q, %q, %v; want %q, %q, %q, %v", tc.path, tc.front, kind, slug, lang, ok, tc.kind, tc.slug, tc.lang, tc.ok)
 		}
+	}
+	// /en/ は英語のトップのページ（日本語のトップのページの英語版）。英語版が無ければ、トップのページとは照合しない。
+	fronts := frontSlugs{JA: "welcome", EN: "welcome-en"}
+	if kind, slug, lang, ok := parsePublicPath("/en/", fronts); !ok || kind != article.KindPage || slug != "welcome-en" || lang != "en" {
+		t.Errorf("parsePublicPath(/en/) = %q, %q, %q, %v; want page welcome-en en", kind, slug, lang, ok)
+	}
+	if _, slug, _, ok := parsePublicPath("/", fronts); !ok || slug != "welcome" {
+		t.Errorf("parsePublicPath(/) = %q, %v; want welcome", slug, ok)
+	}
+	if _, _, _, ok := parsePublicPath("/en/", frontSlugs{JA: "welcome"}); ok {
+		t.Error("parsePublicPath(/en/) matched the Japanese front page without an English translation")
+	}
+}
+
+// よく読まれているページの /en/ は、英語のトップのページ（同じ翻訳のまとまりの英語のページ）のタイトルと記事 ID を付け、
+// 開く先を /en/ にする（日本語のトップのページのスラッグで照合して、英語のトップが照合できなかった不具合の再現）。
+func TestTopPagesEnglishFrontPage(t *testing.T) {
+	env := newPublicEnv(t)
+	ja := seedArticle(t, env.db, article.Article{Title: "ようこそ", Slug: "welcome", Kind: article.KindPage, ContentMarkdown: "本文",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour), Lang: "ja", TranslationGroupID: "grp-front"})
+	en := seedArticle(t, env.db, article.Article{Title: "Welcome", Slug: "welcome-en", Kind: article.KindPage, ContentMarkdown: "Body",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour), Lang: "en", TranslationGroupID: "grp-front"})
+	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{FrontPage: "welcome"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := env.server.topPageRows(context.Background(), []analytics.PageViews{{Path: "/en/", Views: 9}, {Path: "/", Views: 5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v, want 2", rows)
+	}
+	if r := rows[0]; r.ID != en || r.Title != "Welcome" || r.PublicURL != testBaseURL+"/en/" || r.Path != "" {
+		t.Errorf("/en/ row = %+v, want the English front page at %s/en/", r, testBaseURL)
+	}
+	if r := rows[1]; r.ID != ja || r.Title != "ようこそ" || r.PublicURL != testBaseURL+"/" {
+		t.Errorf("/ row = %+v, want the Japanese front page at %s/", r, testBaseURL)
+	}
+
+	// 英語版を下書きに戻すと、/en/ はトップのページとして照合せず、パスのまま出す（公開サイトの /en/ もトップのページを出さない）。
+	if _, err := env.db.Exec(`UPDATE articles SET status = 'draft' WHERE id = ?`, en); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = env.server.topPageRows(context.Background(), []analytics.PageViews{{Path: "/en/", Views: 9}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "" || rows[0].Path != "/en/" {
+		t.Errorf("rows without an English front page = %+v, want the path /en/", rows)
 	}
 }
 

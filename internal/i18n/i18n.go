@@ -225,7 +225,6 @@ var catalog = map[Lang]map[string]string{
 		"analytics_source_cloudflare":                   "Cloudflare Web Analytics の数字です",
 		"analytics_notice_external_failed_unmeasurable": "外部の解析サービスから数字を取得できませんでした。",
 		"analytics_notice_cf_auth":                      "Cloudflare Web Analytics から数字を取得できませんでした。API トークンかアカウント ID が正しくないか、トークンに「アカウント分析の読み取り」の許可がありません。",
-		"analytics_notice_cf_no_data":                   "Cloudflare Web Analytics に、このサイトの最近のデータがありません。計測タグが公開サイトに入っているかを確かめてください。",
 		"analytics_notice_cf_failed":                    "Cloudflare Web Analytics に接続できず、数字を取得できませんでした。しばらくしてから開き直してください。",
 
 		// 公開サーバーが数えた数字（analytics_remote.go）
@@ -238,7 +237,7 @@ var catalog = map[Lang]map[string]string{
 		"cf_analytics_title":               "Cloudflare Web Analytics の数字を sorus に表示する（任意）",
 		"cf_analytics_help_what":           "Cloudflare Web Analytics の計測タグを使っているとき、その数字をダッシュボード・記事一覧・編集画面に表示します。取得できないときは理由を表示し、この sorus が数えた数字に戻します。",
 		"cf_analytics_help_site":           "どのサイトの数字かは、上の計測タグから sorus が読み取ります。Cloudflare にサイトを作ったり、設定を変えたりはしません。",
-		"cf_analytics_help_days":           "Cloudflare の1日の区切りは協定世界時（日本時間の午前9時）です。",
+		"cf_analytics_help_days":           "日ごとの数は、この sorus が数えた数字と同じく、日本時間の午前0時で区切ります。",
 		"cf_analytics_token_label":         "API トークン",
 		"cf_analytics_token_help":          "Cloudflare の「My Profile」→「API Tokens」で、「Account Analytics: Read」（アカウント分析の読み取り）だけを許可したトークンを作って貼ります。",
 		"cf_analytics_token_keep":          "保存したトークンは画面に表示しません。空欄のまま保存すると、保存済みのトークンを使い続けます。",
@@ -254,7 +253,7 @@ var catalog = map[Lang]map[string]string{
 		"cf_analytics_status_need_account": "アカウント ID を入れてください。",
 		"cf_analytics_status_on":           "接続済みです。ダッシュボードと記事一覧に Cloudflare Web Analytics の数字を表示します。",
 		"cf_analytics_test_ok":             "Cloudflare Web Analytics に接続できました。直近%d日の閲覧数は %s です。",
-		"cf_analytics_test_no_data":        "接続できましたが、このサイトの直近%d日のデータがありません。計測タグが公開サイトに入っているか、Cloudflare の画面に数字が出ているかを確かめてください。",
+		"cf_analytics_test_no_data":        "接続できましたが、直近%d日にこのサイトが読まれた記録がありません（画面には 0 と表示します）。まだ読まれていないか、計測タグが公開サイトに入っていないか、上の計測タグが別のサイトのものかもしれません。Cloudflare の画面に数字が出ているかを確かめてください。",
 		"cf_analytics_test_auth":           "接続できませんでした。API トークンかアカウント ID が正しくないか、トークンに「アカウント分析の読み取り」の許可がありません。",
 		"cf_analytics_test_failed":         "Cloudflare に接続できませんでした。インターネットにつながっているかを確かめて、もう一度お試しください。",
 		"cf_analytics_test_need_token":     "API トークンを入れてください。",
@@ -1385,7 +1384,6 @@ var catalog = map[Lang]map[string]string{
 		"analytics_source_cloudflare":                   "From Cloudflare Web Analytics",
 		"analytics_notice_external_failed_unmeasurable": "Could not get numbers from the external analytics service.",
 		"analytics_notice_cf_auth":                      "Could not get numbers from Cloudflare Web Analytics. The API token or account ID is wrong, or the token does not allow \"Account Analytics: Read\".",
-		"analytics_notice_cf_no_data":                   "Cloudflare Web Analytics has no recent data for this site. Check that the tracking tag is on your public site.",
 		"analytics_notice_cf_failed":                    "Could not connect to Cloudflare Web Analytics to get the numbers. Open this page again later.",
 
 		// Numbers counted by the publish server (analytics_remote.go)
@@ -1398,7 +1396,7 @@ var catalog = map[Lang]map[string]string{
 		"cf_analytics_title":               "Show Cloudflare Web Analytics numbers in sorus (optional)",
 		"cf_analytics_help_what":           "If you use the Cloudflare Web Analytics tracking tag, its numbers are shown on the dashboard, the article list and the editor. When they cannot be fetched, the reason is shown and the numbers counted by this sorus are used instead.",
 		"cf_analytics_help_site":           "sorus finds which site to read from the tracking tag above. It does not create sites or change settings in Cloudflare.",
-		"cf_analytics_help_days":           "Cloudflare starts each day at midnight UTC.",
+		"cf_analytics_help_days":           "Each day starts at midnight Japan time, the same as the numbers counted by this sorus.",
 		"cf_analytics_token_label":         "API token",
 		"cf_analytics_token_help":          "In Cloudflare, open \"My Profile\" > \"API Tokens\", create a token that only allows \"Account Analytics: Read\", and paste it here.",
 		"cf_analytics_token_keep":          "A saved token is never shown. If you save with this field empty, the saved token stays in use.",
@@ -1414,7 +1412,7 @@ var catalog = map[Lang]map[string]string{
 		"cf_analytics_status_need_account": "Enter your account ID.",
 		"cf_analytics_status_on":           "Connected. The dashboard and the article list show Cloudflare Web Analytics numbers.",
 		"cf_analytics_test_ok":             "Connected to Cloudflare Web Analytics. %[2]s views in the last %[1]d days.",
-		"cf_analytics_test_no_data":        "Connected, but there is no data for this site in the last %d days. Check that the tracking tag is on your public site and that Cloudflare shows numbers for it.",
+		"cf_analytics_test_no_data":        "Connected, but no views of this site were recorded in the last %d days (the screens show 0). The site may not have been visited yet, the tracking tag may be missing from your public site, or the tag above may belong to another site. Check whether Cloudflare shows numbers for it.",
 		"cf_analytics_test_auth":           "Could not connect. The API token or account ID is wrong, or the token does not allow \"Account Analytics: Read\".",
 		"cf_analytics_test_failed":         "Could not connect to Cloudflare. Check your internet connection and try again.",
 		"cf_analytics_test_need_token":     "Enter an API token.",

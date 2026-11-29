@@ -28,6 +28,7 @@ const (
 )
 
 // fakeCFAnalytics は Cloudflare の GraphQL Analytics API の模擬サーバー。status・report・pages で応答を決める。
+// pagesFn があれば、記事ごとの閲覧数の問い合わせには pagesFn（続きの $after を受け取る）の応答を返す。
 type fakeCFAnalytics struct {
 	srv   *httptest.Server
 	calls atomic.Int32
@@ -36,9 +37,11 @@ type fakeCFAnalytics struct {
 	status   int
 	report   string
 	pages    string
+	pagesFn  func(after string) string
 	auths    []string
 	siteTags []string
 	accounts []string
+	afters   []string
 }
 
 // useFakeCloudflareAnalytics は Cloudflare への問い合わせ先を模擬サーバーにし、覚えた数字を捨てる。
@@ -60,6 +63,10 @@ func useFakeCloudflareAnalytics(t *testing.T) *fakeCFAnalytics {
 		status, out := f.status, f.report
 		if strings.Contains(body.Query, "SorusPages") {
 			out = f.pages
+			if f.pagesFn != nil {
+				out = f.pagesFn(body.Variables["after"])
+			}
+			f.afters = append(f.afters, body.Variables["after"])
 		}
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -80,14 +87,21 @@ func useFakeCloudflareAnalytics(t *testing.T) *fakeCFAnalytics {
 func (f *fakeCFAnalytics) respond(status int, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.status, f.report, f.pages = status, body, body
+	f.status, f.report, f.pages, f.pagesFn = status, body, body, nil
+}
+
+// respondPages は記事ごとの閲覧数の問い合わせに、fn（続きの $after を受け取る）の応答を返させる。
+func (f *fakeCFAnalytics) respondPages(fn func(after string) string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pagesFn = fn
 }
 
 // healthy は応答を、数字を返す既定の状態に戻す。
 func (f *fakeCFAnalytics) healthy() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.status, f.report, f.pages = http.StatusOK, cfReportResponse(), cfPagesResponse
+	f.status, f.report, f.pages, f.pagesFn = http.StatusOK, cfReportResponse(), cfPagesResponse, nil
 }
 
 func (f *fakeCFAnalytics) lastRequest(t *testing.T) (auth, site, account string) {
@@ -102,15 +116,20 @@ func (f *fakeCFAnalytics) lastRequest(t *testing.T) (auth, site, account string)
 }
 
 // cfReportResponse は Report の応答: 今日 11 PV（訪問 7）・昨日 3 PV・直近30日 300 PV・前の30日 200 PV。ページは記事・
-// 末尾の / 違い・一覧・トップ、流入元は検索・直接・自分のサイト（直接にまとめる）。
+// 末尾の / 違い・一覧・トップ、流入元は検索・直接・自分のサイト（直接にまとめる）。1時間ごとの区切りは協定世界時で、
+// 今日の 11 PV は日本時間の午前0時台（4）と午前8時台（7）。どちらも協定世界時ではまだ前の日だが、サイトのタイムゾーン
+// （日本時間）で今日に入る。昨日の 3 PV は日本時間の午後11時台。
 func cfReportResponse() string {
-	today := clockNow().In(jst)
-	day := func(n int) string { return today.AddDate(0, 0, -n).Format(analyticsDate) }
+	y, m, d := clockNow().In(jst).Date()
+	hour := func(daysAgo, h int) string {
+		return time.Date(y, m, d-daysAgo, h, 0, 0, 0, jst).UTC().Format(time.RFC3339)
+	}
 	return `{"data":{"viewer":{"accounts":[{
-	  "daily":[
-	    {"count":286,"sum":{"visits":111},"dimensions":{"date":"` + day(10) + `"}},
-	    {"count":3,"sum":{"visits":2},"dimensions":{"date":"` + day(1) + `"}},
-	    {"count":11,"sum":{"visits":7},"dimensions":{"date":"` + day(0) + `"}}],
+	  "hourly":[
+	    {"count":286,"sum":{"visits":111},"dimensions":{"datetimeHour":"` + hour(10, 12) + `"}},
+	    {"count":3,"sum":{"visits":2},"dimensions":{"datetimeHour":"` + hour(1, 23) + `"}},
+	    {"count":4,"sum":{"visits":3},"dimensions":{"datetimeHour":"` + hour(0, 0) + `"}},
+	    {"count":7,"sum":{"visits":4},"dimensions":{"datetimeHour":"` + hour(0, 8) + `"}}],
 	  "previous":[{"count":200,"sum":{"visits":100}}],
 	  "pages":[
 	    {"count":90,"dimensions":{"requestPath":"/articles/keion-live"}},
@@ -131,8 +150,17 @@ const cfPagesResponse = `{"data":{"viewer":{"accounts":[{"pages":[
   {"count":5,"dimensions":{"requestPath":"/articles/secret-draft"}},
   {"count":3,"dimensions":{"requestPath":"/articles/library-room"}}]}]}}}`
 
-// cfNoDataResponse は問い合わせは通ったが、このサイトのデータが無い応答。
-const cfNoDataResponse = `{"data":{"viewer":{"accounts":[{"daily":[],"previous":[],"pages":[],"referrers":[]}]}}}`
+// cfNoDataResponse は問い合わせは通ったが、このサイトのデータが無い（1回も読まれていない）応答。
+const cfNoDataResponse = `{"data":{"viewer":{"accounts":[{"hourly":[],"previous":[],"pages":[],"referrers":[]}]}}}`
+
+// cfPathsPage は記事ごとの閲覧数の応答の1回分（paths をそれぞれ views 回）。
+func cfPathsPage(paths []string, views int) string {
+	groups := make([]string, len(paths))
+	for i, p := range paths {
+		groups[i] = fmt.Sprintf(`{"count":%d,"dimensions":{"requestPath":%q}}`, views, p)
+	}
+	return `{"data":{"viewer":{"accounts":[{"pages":[` + strings.Join(groups, ",") + `]}]}}}`
+}
 
 // configureCloudflareAnalytics は Cloudflare Web Analytics の計測タグ・API トークン・アカウント ID を保存する。
 func configureCloudflareAnalytics(t *testing.T, env *testEnv) {
@@ -395,8 +423,11 @@ func TestCloudflareAnalyticsConnectionTest(t *testing.T) {
 		t.Errorf("the second test did not reach Cloudflare (calls %d -> %d)", before, f.calls.Load())
 	}
 
+	// 接続できても1回も読まれていなければ、接続テストだけが理由の候補（まだ読まれていない・タグが無い・別のサイトのタグ）を伝える。
 	f.respond(http.StatusOK, cfNoDataResponse)
-	expectContains(t, test(generalFormWithCloudflare("", cfTestAccount)), `class="notice notice-warn mt-2">接続できましたが、このサイトの直近30日のデータがありません。`)
+	body = test(generalFormWithCloudflare("", cfTestAccount))
+	expectContains(t, body, `class="notice notice-warn mt-2">接続できましたが、直近30日にこのサイトが読まれた記録がありません（画面には 0 と表示します）。`,
+		"上の計測タグが別のサイトのものかもしれません", `data-flash-error="true"`)
 	f.respond(http.StatusUnauthorized, `{"errors":[{"message":"Unauthorized"}]}`)
 	expectContains(t, test(generalFormWithCloudflare("", cfTestAccount)), "接続できませんでした。API トークンかアカウント ID が正しくないか、トークンに「アカウント分析の読み取り」の許可がありません。",
 		`data-flash-error="true"`)
@@ -591,7 +622,6 @@ func TestDashboardCloudflareFallback(t *testing.T) {
 		want   string
 	}{
 		{http.StatusForbidden, `{"errors":[{"message":"Forbidden for Bearer ` + cfTestToken + `"}]}`, "Cloudflare Web Analytics から数字を取得できませんでした。API トークンかアカウント ID が正しくないか"},
-		{http.StatusOK, cfNoDataResponse, "Cloudflare Web Analytics に、このサイトの最近のデータがありません。"},
 		{http.StatusBadGateway, `upstream failure`, "Cloudflare Web Analytics に接続できず、数字を取得できませんでした。"},
 	} {
 		f.respond(tc.status, tc.body)
@@ -613,6 +643,136 @@ func TestDashboardCloudflareFallback(t *testing.T) {
 	}
 	c.useEnglish()
 	expectContains(t, c.get("/admin").Body, "Could not connect to Cloudflare Web Analytics to get the numbers.")
+}
+
+// 問い合わせが通って1回も読まれていない（データが無い）ときは、Cloudflare の 0 を出す（D1。内蔵の数字に戻さず、取得
+// できなかったとも言わない）。データが無いことの理由の候補は、接続テストだけが伝える。
+func TestDashboardCloudflareEmptyIsZero(t *testing.T) {
+	env := newPublicEnv(t)
+	f := useFakeCloudflareAnalytics(t)
+	keion := env.articleIDBySlug("keion-live")
+	seedViews(t, env, keion, 0, 42, 40) // 内蔵の集計は出さない
+	configureCloudflareAnalytics(t, env)
+	f.respond(http.StatusOK, cfNoDataResponse)
+	c := env.loggedIn(admin)
+
+	body := c.get("/admin").Body
+	expectContains(t, body, `<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">Cloudflare Web Analytics の数字です</p>`)
+	tile := body[indexOf(t, body, `id="stat-today-views"`):]
+	expectContains(t, tile[:strings.Index(tile, "</div>")], ">0<")
+	expectNotContains(t, body, `id="analytics-notice"`, `id="analytics-unmeasurable"`, ">42<",
+		`id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この sorus が数えた数字です</p>`)
+	list := c.get("/admin/articles?status=published").Body
+	expectContains(t, list, "閲覧数（30日）: Cloudflare Web Analytics の数字です")
+	row := list[indexOf(t, list, `data-article-id="`+keion+`"`):]
+	expectContains(t, row[:strings.Index(row, "</tr>")], `tabular-nums text-neutral-600">0</td>`)
+	expectContains(t, c.get("/admin/articles/"+keion+"/edit").Body, "直近30日で 0 回読まれています")
+
+	// 接続テストは理由の候補を伝えるが、画面の数字は Cloudflare の 0 のまま（内蔵の数字に戻さない）。
+	form := generalFormWithCloudflare("", cfTestAccount)
+	form.Set(formCFAnalyticsTest, "1")
+	expectContains(t, c.postForm("/admin/settings/general", form).Body, "接続できましたが、直近30日にこのサイトが読まれた記録がありません")
+	body = c.get("/admin").Body
+	expectContains(t, body, "Cloudflare Web Analytics の数字です")
+	expectNotContains(t, body, `id="analytics-notice"`)
+
+	c.useEnglish()
+	form.Set(formCFAnalyticsTest, "1")
+	expectContains(t, c.postForm("/admin/settings/general", form).Body, "Connected, but no views of this site were recorded in the last 30 days (the screens show 0).")
+}
+
+// 記事ごとの閲覧数は、1000 件を超えるパスも続きを読んですべて数える（上位 1000 件より後の記事も 0 にならない）。
+func TestCloudflareArticleViewsBeyondFirstPage(t *testing.T) {
+	env := newPublicEnv(t)
+	f := useFakeCloudflareAnalytics(t)
+	keion, library := env.articleIDBySlug("keion-live"), env.articleIDBySlug("library-room")
+	configureCloudflareAnalytics(t, env)
+	// パスの順で記事より前に 1500 件のパスがあり、記事のパスは2回目の問い合わせで返る。
+	paths := make([]string, 0, 1504)
+	for i := range 1500 {
+		paths = append(paths, fmt.Sprintf("/articles/filler-%04d", i))
+	}
+	f.respondPages(func(after string) string {
+		start := 0
+		for start < len(paths) && after != "" && paths[start] <= after {
+			start++
+		}
+		end := min(start+1000, len(paths))
+		page := cfPathsPage(paths[start:end], 1)
+		if end == len(paths) {
+			// 最後の回: 記事のパス（パスの順で filler より後）を足す。
+			page = strings.Replace(page, `]}]}}}`, `,{"count":700,"dimensions":{"requestPath":"/articles/keion-live"}},`+
+				`{"count":77,"dimensions":{"requestPath":"/articles/keion-live/"}},{"count":3,"dimensions":{"requestPath":"/articles/library-room"}}]}]}}}`, 1)
+		}
+		return page
+	})
+	c := env.loggedIn(admin)
+	list := c.get("/admin/articles?status=published").Body
+	expectContains(t, list, "閲覧数（30日）: Cloudflare Web Analytics の数字です")
+	row := list[indexOf(t, list, `data-article-id="`+keion+`"`):]
+	expectContains(t, row[:strings.Index(row, "</tr>")], `tabular-nums text-neutral-600">777</td>`)
+	row = list[indexOf(t, list, `data-article-id="`+library+`"`):]
+	expectContains(t, row[:strings.Index(row, "</tr>")], `tabular-nums text-neutral-600">3</td>`)
+	expectContains(t, c.get("/admin/articles/"+keion+"/edit").Body, "直近30日で 777 回読まれています")
+	f.mu.Lock()
+	afters := append([]string(nil), f.afters...)
+	f.mu.Unlock()
+	if len(afters) != 2 || afters[0] != "" || afters[1] != paths[999] {
+		t.Errorf("pages requests: afters = %q, want the first page and then after %q", afters, paths[999])
+	}
+}
+
+// パスが多すぎて読みきれなかった（続きを上限まで読んでもまだある）ときは、Cloudflare の記事ごとの数字を使わない。
+// 読めなかった記事を 0 と誤って出さず、サーバー版はこの sorus が数えた数字に戻し、PC に入れた sorus は列を出さない。
+func TestCloudflareIncompleteArticleViews(t *testing.T) {
+	endless := func(after string) string {
+		n := 0
+		if after != "" {
+			if _, err := fmt.Sscanf(after, "/a/%06d", &n); err != nil {
+				return `{"errors":[{"message":"bad after"}]}`
+			}
+			n++
+		}
+		paths := make([]string, 1000)
+		for i := range paths {
+			paths[i] = fmt.Sprintf("/a/%06d", n+i)
+		}
+		return cfPathsPage(paths, 1)
+	}
+
+	t.Run("server", func(t *testing.T) {
+		env := newPublicEnv(t)
+		f := useFakeCloudflareAnalytics(t)
+		keion := env.articleIDBySlug("keion-live")
+		seedViews(t, env, keion, 0, 42, 40)
+		configureCloudflareAnalytics(t, env)
+		f.respondPages(endless)
+		c := env.loggedIn(admin)
+		list := c.get("/admin/articles?status=published").Body
+		row := list[indexOf(t, list, `data-article-id="`+keion+`"`):]
+		expectContains(t, row[:strings.Index(row, "</tr>")], `tabular-nums text-neutral-600">42</td>`)
+		expectContains(t, list, "閲覧数（30日）: この sorus が数えた数字です")
+		expectNotContains(t, list, "閲覧数（30日）: Cloudflare Web Analytics の数字です")
+		expectContains(t, c.get("/admin/articles/"+keion+"/edit").Body, "直近30日で 42 回読まれています")
+		if n := f.calls.Load(); n != 10 {
+			t.Errorf("Cloudflare calls = %d, want 10 (the page limit, then remembered)", n)
+		}
+		// ダッシュボード（合計・よく読まれているページ）は Cloudflare の数字のまま出す。
+		expectContains(t, c.get("/admin").Body, "Cloudflare Web Analytics の数字です")
+	})
+
+	t.Run("desktop", func(t *testing.T) {
+		env := newDesktopEnvLogging(t, &lockedBuffer{})
+		f := useFakeCloudflareAnalytics(t)
+		c := env.completeSetup()
+		configureCloudflareAnalytics(t, env)
+		// 読みきれれば、PC に入れた sorus でも Cloudflare の記事ごとの数字の列を出す。
+		expectContains(t, c.get("/admin/articles").Body, "閲覧数（30日）: Cloudflare Web Analytics の数字です")
+		cloudflareAnalyticsCache.Clear()
+		f.respondPages(endless)
+		list := c.get("/admin/articles").Body
+		expectNotContains(t, list, `id="article-views-source"`, "article-views whitespace-nowrap")
+	})
 }
 
 // デスクトップ版（内蔵の集計で数えられない）で外部の出どころが失敗したら、測れない案内に、取得できなかった理由を添える
@@ -675,7 +835,6 @@ func TestDesktopExternalFailureKeepsNotice(t *testing.T) {
 func TestCloudflareNoticeKeys(t *testing.T) {
 	for kind, want := range map[analytics.CloudflareErrorKind]string{
 		analytics.CloudflareAuth:        "analytics_notice_cf_auth",
-		analytics.CloudflareNoData:      "analytics_notice_cf_no_data",
 		analytics.CloudflareUnavailable: "analytics_notice_cf_failed",
 	} {
 		err := error(cloudflareNoticeError{&analytics.CloudflareError{Kind: kind}})
