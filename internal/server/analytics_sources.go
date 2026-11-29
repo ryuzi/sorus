@@ -68,11 +68,15 @@ func (v analyticsView) Measurable() bool { return v.State != analyticsUnmeasurab
 // extraAnalyticsCandidates は試験で外部の出どころを差し込むためのもの（clockNow と同じく、本番では nil）。
 var extraAnalyticsCandidates func(*Server) []analyticsCandidate
 
-// externalAnalyticsCandidates は数字を取り込める外部の出どころを、優先する順に返す。接続していないものは含めない。
-// （公開サーバーの集計もここに足す。）
-func (s *Server) externalAnalyticsCandidates() []analyticsCandidate {
+// externalAnalyticsCandidates は数字を取り込める外部の出どころを、優先する順に返す。接続していないもの（公開サーバーが
+// 古く数字の読み出しに対応していないものを含む）は含めない。順は Cloudflare Web Analytics（handlers_analytics_cloudflare.go）
+// → つないでいる公開サーバーが数えた数字（analytics_remote.go。デスクトップ版だけ）。
+func (s *Server) externalAnalyticsCandidates(ctx context.Context) []analyticsCandidate {
 	var out []analyticsCandidate
 	if c, ok := s.cloudflareAnalyticsCandidate(); ok {
+		out = append(out, c)
+	}
+	if c, ok := s.remoteAnalyticsCandidate(ctx); ok {
 		out = append(out, c)
 	}
 	if extraAnalyticsCandidates != nil {
@@ -95,7 +99,7 @@ func (s *Server) builtinAnalyticsMeasurable() bool { return !s.cfg.Desktop }
 // 集計の読み出し（DB）の失敗だけをエラーとして返す。
 func (s *Server) selectAnalytics(ctx context.Context, days int, fetch func(analytics.Provider) error) (analyticsView, error) {
 	v := analyticsView{Days: days, DetailURL: s.analyticsDashboardURL()}
-	for _, c := range s.externalAnalyticsCandidates() {
+	for _, c := range s.externalAnalyticsCandidates(ctx) {
 		if err := fetch(c.Provider); err != nil {
 			s.echo.Logger.Warnf("server: analytics: %s: %v", c.Name, err)
 			if v.Notice == "" {

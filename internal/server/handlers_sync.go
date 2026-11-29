@@ -99,6 +99,9 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionResolveProposal: auth.CanFetchPending,
 	// 下書き・校閲待ちの記事1件の取り込みは、提出できる立場（writer, editor, admin）ならできる（公開中の記事は返さない）。
 	SyncActionPullArticle: auth.CanSubmitDraft,
+	// 公開サーバーが数えた読者の数字の読み出し（handlers_sync_analytics.go）は、公開を決める立場（editor, admin）に限る。
+	// PC の sorus も同じ判定で、数字を読めない招待かを送る前に確かめる（analytics_remote.go）。
+	SyncActionAnalyticsReport: auth.CanPublish,
 }
 
 // RegisterSyncAPI は pubKey で署名を検証する同期 API（POST Config.SyncAPIPath）を登録する。
@@ -186,7 +189,7 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 		case SyncActionServerInfo:
 			return c.JSON(http.StatusOK, SyncServerInfoResponse{Action: SyncActionServerInfo, Schedule: true,
 				CustomThemes: true, MaxThemePackageBytes: theme.MaxArchiveSize,
-				Attachments: true, MaxAttachmentBytes: s.cfg.MaxAttachmentSize, AISwitch: true})
+				Attachments: true, MaxAttachmentBytes: s.cfg.MaxAttachmentSize, AISwitch: true, Analytics: s.analytics != nil})
 		case SyncActionIssueInvite:
 			return s.syncIssueInvite(c, claims, req)
 		case SyncActionListTokens:
@@ -215,6 +218,8 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			return s.syncResolveProposal(c, claims, req)
 		case SyncActionPullArticle:
 			return s.syncPullArticle(c, req)
+		case SyncActionAnalyticsReport:
+			return s.syncAnalyticsReport(c, req)
 		default: // SyncActionSyncSettings（syncPermissions に無い action は上で拒否している）
 			return s.syncSettings(c, req)
 		}
