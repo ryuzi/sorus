@@ -230,7 +230,7 @@ func TestPageViewsAreCounted(t *testing.T) {
 	if n := env.countRows(`SELECT COALESCE(SUM(views), 0) FROM article_views_daily WHERE article_id = ?`, env.articleIDBySlug("research")); n != 1 {
 		t.Errorf("page views = %d, want 1", n)
 	}
-	rows, err := env.server.popularArticles(context.Background(), 5, 7)
+	rows, err := env.topPages()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestPopularArticlesPublicURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			set("base_url", tc.baseURL)
 			set(remoteSettingURL, tc.remoteURL)
-			rows, err := env.server.popularArticles(context.Background(), 5, 7)
+			rows, err := env.topPages()
 			if err != nil {
 				t.Fatal(err)
 			}

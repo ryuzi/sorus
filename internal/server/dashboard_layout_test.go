@@ -36,7 +36,7 @@ func TestDashboardNavMatchesHeading(t *testing.T) {
 	expectNotContains(t, body, `>Home</a>`)
 }
 
-// 週間人気記事: 公開中の記事は公開ページ（新しいタブ。公開サイトの URL があれば本番の URL）、未公開の記事は編集画面へ。各行の右に「編集」を置く
+// よく読まれているページ: 公開中の記事は公開ページ（新しいタブ。公開サイトの URL があれば本番の URL）、未公開の記事は編集画面へ。各行の右に「編集」を置く
 // （記事を編集できるライター・編集者・管理者だけ）。
 func TestDashboardPopularLinks(t *testing.T) {
 	env := newPublicEnv(t)
@@ -91,8 +91,9 @@ func TestDashboardPublishPanelPlacement(t *testing.T) {
 	body = c.get("/admin").Body
 	expectContains(t, body, bottom, `id="dashboard-status"`)
 	expectNotContains(t, body, top)
-	if indexOf(t, body, bottom) < indexOf(t, body, `id="popular-articles"`) {
-		t.Error("compact publish status is not below the popular articles")
+	// デスクトップ版は読者の訪問を数えられないため、数字の代わりに案内（analytics-unmeasurable）を出す。
+	if indexOf(t, body, bottom) < indexOf(t, body, `id="analytics-unmeasurable"`) {
+		t.Error("compact publish status is not below the analytics section")
 	}
 	compact := c.get("/admin/publish/panel?compact=1").Body
 	expectContains(t, compact, `data-publish-compact`, `id="publish-dashboard-reflect"`, `class="btn btn-primary btn-sm"`,
@@ -137,8 +138,8 @@ func TestDashboardBackupStatusPlacement(t *testing.T) {
 	body := c.get("/admin").Body
 	expectContains(t, body, top, `src="/static/js/desktop_care.js?v=`)
 	expectNotContains(t, body, bottom)
-	if indexOf(t, body, top) > indexOf(t, body, `id="stat-today-views"`) {
-		t.Error("backup guide is not above the page view summary")
+	if indexOf(t, body, top) > indexOf(t, body, `id="analytics"`) {
+		t.Error("backup guide is not above the analytics section")
 	}
 	expectContains(t, c.get(backupStatusPath+"?compact=1").Body, "バックアップ先がまだ決まっていません")
 
@@ -147,8 +148,8 @@ func TestDashboardBackupStatusPlacement(t *testing.T) {
 	body = c.get("/admin").Body
 	expectContains(t, body, bottom, `src="/static/js/desktop_care.js?v=`)
 	expectNotContains(t, body, top)
-	if indexOf(t, body, bottom) < indexOf(t, body, `id="popular-articles"`) {
-		t.Error("compact backup status is not below the popular articles")
+	if indexOf(t, body, bottom) < indexOf(t, body, `id="analytics-unmeasurable"`) {
+		t.Error("compact backup status is not below the analytics section")
 	}
 	compact := c.get(backupStatusPath + "?compact=1").Body
 	expectContains(t, compact, "data-backup-compact", `data-backup-result="ok"`, "最後のバックアップ: ", folder, `href="/admin/settings/backup#auto-backup"`)

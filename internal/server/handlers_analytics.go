@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -17,12 +19,6 @@ import (
 )
 
 const (
-	// dashboardTrendDays はダッシュボードの PV 推移グラフの日数。
-	dashboardTrendDays = 30
-	// dashboardPopularDays・dashboardPopularLimit は人気記事ランキングの集計日数と件数。
-	dashboardPopularDays  = 7
-	dashboardPopularLimit = 5
-
 	// 推移グラフ（SVG）の座標系。左の余白に目盛りの数値を置く。
 	chartWidth   = 720
 	chartHeight  = 220
@@ -47,20 +43,20 @@ func (s *Server) timeLocation() *time.Location {
 
 // dashboardData は dashboard.html に渡すデータ。
 type dashboardData struct {
-	Today, Yesterday analytics.Stats
-	// PeriodViews・PeriodUnique は直近 dashboardTrendDays 日の PV と、日ごとのユニーク訪問者の合計（延べ人数）。
-	PeriodViews, PeriodUnique int64
-	Trend                     trendChart
-	Popular                   []popularRow
-	PopularDays, TrendDays    int
+	// Analytics は読者の数字（出どころ・状態・期間。analyticsView が選ぶ）。測れないときは数字を出さない。
+	Analytics analyticsView
+	// ViewsChange・VisitorsChange は直近の期間の閲覧数・訪問者数の、前の期間との比較。
+	ViewsChange, VisitorsChange periodChange
+	Trend                       trendChart
+	// TopPages はよく読まれているページ、Referrers は流入元（どちらも閲覧数の多い順）。
+	TopPages  []popularRow
+	Referrers []referrerRow
 	// 記事の状態ごとの件数。
 	Drafts, Reviews, Scheduled, Published int
 	CanPublish                            bool
 	// TimeZone は日付の区切りに使うタイムゾーンの略称（例: JST）。表で見るの見出しに出す。
 	TimeZone string
-	// AnalyticsURL は外部の詳細なアクセス解析（Google Analytics・Cloudflare Web Analytics など）の画面の URL。
-	// CanEditSettings は未設定のときに「サイト基本設定」への入口を出すか（管理者だけが設定できる）。
-	AnalyticsURL    string
+	// CanEditSettings は設定への入口（詳細なアクセス解析の URL・測れないときの選べる道）を出すか（管理者だけが設定できる）。
 	CanEditSettings bool
 	// RemoteSync は公開サーバーの校閲待ち記事の一覧を表示するか（公開サーバーの設定とロールから決める）。
 	RemoteSync remoteSyncView
@@ -68,6 +64,54 @@ type dashboardData struct {
 	// true ならファーストビュー上部に、false なら下段に1行の状態として出す（管理者だけ。バックアップはデスクトップ
 	// モードだけ）。
 	PublishAttention, BackupAttention bool
+}
+
+// periodChange は直近の期間の数と、前の期間の数との比較。Percent は増減の割合（例: "+12%"）で、前の期間が 0 なら空。
+type periodChange struct {
+	Prev    int64
+	Percent string
+}
+
+// comparePeriods は直近の期間 cur と前の期間 prev を比べる。割合は四捨五入した整数。
+func comparePeriods(cur, prev int64) periodChange {
+	c := periodChange{Prev: prev}
+	if prev <= 0 {
+		return c
+	}
+	pct := int64(math.Round(float64(cur-prev) / float64(prev) * 100))
+	switch {
+	case pct > 0:
+		c.Percent = fmt.Sprintf("+%d%%", pct)
+	case pct < 0:
+		c.Percent = fmt.Sprintf("%d%%", pct)
+	default:
+		c.Percent = "±0%"
+	}
+	return c
+}
+
+// referrerRow は流入元の1行。Host が空なら直接。Bar は最も多い流入元を 100 とした横棒の長さ。
+type referrerRow struct {
+	Host  string
+	Views int64
+	Bar   float64
+}
+
+// referrerRows は流入元の一覧を、横棒の長さを付けて返す。
+func referrerRows(refs []analytics.ReferrerViews) []referrerRow {
+	rows := make([]referrerRow, 0, len(refs))
+	var top int64
+	for _, r := range refs {
+		top = max(top, r.Views)
+	}
+	for _, r := range refs {
+		row := referrerRow{Host: r.Host, Views: r.Views}
+		if top > 0 {
+			row.Bar = math.Round(float64(r.Views)*1000/float64(top)) / 10
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // trendChart は PV 推移の棒グラフ（サーバーで座標を計算した SVG）。
@@ -101,28 +145,31 @@ type gridLine struct {
 	Label string
 }
 
-// popularRow は人気記事ランキングの1行。
+// popularRow はよく読まれているページの1行。ID が空なら公開中の記事・ページと照合できなかったパス（Path）。
 type popularRow struct {
-	Rank          int
-	ID            string         `db:"id"`
-	Title         string         `db:"title"`
-	Slug          string         `db:"slug"`
-	Status        article.Status `db:"status"`
-	Kind          article.Kind   `db:"kind"`
-	PublishedAt   *time.Time     `db:"published_at"`
-	Views, Unique int64
-	// PublicURL は読者に見えている記事・ページの公開 URL のパス（トップに出しているページは /）。
+	Rank        int
+	ID          string         `db:"id"`
+	Title       string         `db:"title"`
+	Slug        string         `db:"slug"`
+	Status      article.Status `db:"status"`
+	Kind        article.Kind   `db:"kind"`
+	Lang        string         `db:"lang"`
+	PublishedAt *time.Time     `db:"published_at"`
+	Views       int64
+	// Path は照合できなかったページのパス（例: /tags/news）。ID があれば空。
+	Path string
+	// PublicURL は読者に見えている記事・ページの公開 URL（トップに出しているページは /）。
 	PublicURL string
 }
 
-// handleDashboard は管理画面トップ（/admin）に、本日の PV・過去30日の推移・週間人気記事を表示する。
-// 日付の区切りはサイトのタイムゾーン（timeLocation）の暦日。
+// handleDashboard は管理画面トップ（/admin）に、記事の状況と、直近30日の読者の数字（今日・前の期間との比較・推移・
+// よく読まれているページ・流入元）を表示する。数字の出どころは analyticsView が1つ選ぶ。
 func (s *Server) handleDashboard(c echo.Context) error {
+	ctx := c.Request().Context()
 	now := clockNow().In(s.timeLocation())
 	user := currentUser(c)
-	data := dashboardData{PopularDays: dashboardPopularDays, TrendDays: dashboardTrendDays, CanPublish: canPublish(user),
-		RemoteSync: s.remoteSyncViewFor(user), TimeZone: now.Format("MST"),
-		AnalyticsURL: s.analyticsDashboardURL(), CanEditSettings: user.HasRole(auth.RoleAdmin)}
+	data := dashboardData{CanPublish: canPublish(user), RemoteSync: s.remoteSyncViewFor(user), TimeZone: now.Format("MST"),
+		CanEditSettings: user.HasRole(auth.RoleAdmin)}
 	if user.HasRole(auth.RoleAdmin) {
 		data.PublishAttention = s.publishNeedsAttention()
 		if s.cfg.Desktop {
@@ -130,22 +177,18 @@ func (s *Server) handleDashboard(c echo.Context) error {
 		}
 	}
 
-	stats, err := s.analytics.GetSiteStats(dashboardTrendDays)
-	if err != nil {
+	var err error
+	if data.Analytics, err = s.analyticsView(ctx, analyticsDays); err != nil {
 		return err
 	}
-	byDate := make(map[string]analytics.Stats, len(stats))
-	for _, st := range stats {
-		byDate[st.Date] = st
-		data.PeriodViews += st.Views
-		data.PeriodUnique += st.UniqueVisitors
-	}
-	data.Today = byDate[now.Format(analyticsDate)]
-	data.Yesterday = byDate[now.AddDate(0, 0, -1).Format(analyticsDate)]
-	data.Trend = buildTrendChart(byDate, now, dashboardTrendDays)
-
-	if data.Popular, err = s.popularArticles(c.Request().Context(), dashboardPopularLimit, dashboardPopularDays); err != nil {
-		return err
+	if r := data.Analytics.Report; data.Analytics.Measurable() {
+		data.ViewsChange = comparePeriods(r.Period.Views, r.PrevPeriod.Views)
+		data.VisitorsChange = comparePeriods(r.Period.Visitors, r.PrevPeriod.Visitors)
+		data.Trend = buildTrendChart(r.Daily)
+		data.Referrers = referrerRows(r.Referrers)
+		if data.TopPages, err = s.topPageRows(ctx, r.TopPages); err != nil {
+			return err
+		}
 	}
 	// ダッシュボードの件数は記事・ページを合わせて数える（校閲待ちのページも見落とさない）。
 	counts, err := s.countByStatus("", clockNow().UTC(), "", "")
@@ -157,49 +200,144 @@ func (s *Server) handleDashboard(c echo.Context) error {
 	return s.render(c, http.StatusOK, "dashboard", pageTitle(c, "dashboard"), data)
 }
 
-// popularArticles は直近 days 日の PV 上位 limit 件の記事を、タイトルと状態を付けて返す。
-// 集計後に削除（ゴミ箱を空に）された記事は外す。トップに出しているページの公開ページは / にする。
+// topPageRows はよく読まれているページに、記事・ページのタイトルと開く先を付ける。記事 ID があればその記事、無ければ
+// パスを公開中の記事・ページ（/articles/<slug>・/<slug>・トップに出しているページは /。英語は /en/ の下）と照合する。
+// 同じ記事に当たったパスはまとめる。照合できないパスはパスのまま出す。集計後に削除（ゴミ箱を空に）された記事は外す。
 // 公開ページの URL は publicSiteOrigin があれば本番の URL、無ければこの PC の相対パス。
-func (s *Server) popularArticles(ctx context.Context, limit, days int) ([]popularRow, error) {
-	ranking, err := s.analytics.GetPopularArticles(limit, days)
-	if err != nil || len(ranking) == 0 {
-		return []popularRow{}, err
-	}
-	ids := make([]string, len(ranking))
-	for i, r := range ranking {
-		ids[i] = r.ArticleID
-	}
-	query, args, err := sqlx.In(`SELECT id, title, slug, status, kind, published_at FROM articles WHERE id IN (?)`, ids)
-	if err != nil {
-		return nil, err
-	}
-	var rows []popularRow
-	if err := s.db.Select(&rows, query, args...); err != nil {
-		return nil, err
+func (s *Server) topPageRows(ctx context.Context, pages []analytics.PageViews) ([]popularRow, error) {
+	out := []popularRow{}
+	if len(pages) == 0 {
+		return out, nil
 	}
 	front, err := s.frontPageSlug(ctx)
 	if err != nil {
 		return nil, err
 	}
-	byID := make(map[string]popularRow, len(rows))
-	for _, r := range rows {
-		byID[r.ID] = r
+	type pathRef struct {
+		kind       article.Kind
+		slug, lang string
 	}
-	out := make([]popularRow, 0, len(ranking))
-	now := clockNow()
-	origin := s.publicSiteOrigin()
-	for _, r := range ranking {
-		row, ok := byID[r.ArticleID]
-		if !ok {
+	refs := make([]pathRef, len(pages))
+	ids := []string{}
+	slugs := []string{}
+	for i, p := range pages {
+		if p.ArticleID != "" {
+			ids = append(ids, p.ArticleID)
 			continue
 		}
-		row.Rank, row.Views, row.Unique = len(out)+1, r.Views, r.UniqueVisitors
-		if article.IsVisible(&article.Article{Status: row.Status, PublishedAt: row.PublishedAt}, now) {
-			row.PublicURL = origin + publicURLPath(row.Kind, row.Slug, front)
+		if kind, slug, lang, ok := parsePublicPath(p.Path, front); ok {
+			refs[i] = pathRef{kind, slug, lang}
+			slugs = append(slugs, slug)
 		}
+	}
+	byID := map[string]popularRow{}
+	bySlug := map[string]popularRow{}
+	if len(ids)+len(slugs) > 0 {
+		query, args, err := sqlx.In(`SELECT id, title, slug, status, kind, COALESCE(NULLIF(lang, ''), 'ja') AS lang, published_at
+			FROM articles WHERE id IN (?) OR slug IN (?)`, append(ids, ""), append(slugs, ""))
+		if err != nil {
+			return nil, err
+		}
+		var rows []popularRow
+		if err := s.db.SelectContext(ctx, &rows, query, args...); err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			byID[r.ID] = r
+			bySlug[r.Slug] = r
+		}
+	}
+	now := clockNow()
+	origin := s.publicSiteOrigin()
+	index := map[string]int{} // 記事 ID または照合できなかったパス → out の位置
+	for i, p := range pages {
+		var row popularRow
+		var ok bool
+		if p.ArticleID != "" {
+			row, ok = byID[p.ArticleID]
+			if !ok {
+				continue
+			}
+		} else if ref := refs[i]; ref.slug != "" {
+			r, found := bySlug[ref.slug]
+			// パスで照合するのは、読者に見えている同じ種類・言語の記事だけ。
+			if found && r.Kind == ref.kind && r.Lang == ref.lang && r.Status != article.StatusDeleted &&
+				article.IsVisible(&article.Article{Status: r.Status, PublishedAt: r.PublishedAt}, now) {
+				row, ok = r, true
+			}
+		}
+		key := row.ID
+		if !ok {
+			if p.Path == "" {
+				continue
+			}
+			row = popularRow{Path: p.Path, Title: p.Title, PublicURL: origin + cleanPublicPath(p.Path)}
+			key = "path:" + cleanPublicPath(p.Path)
+		} else if article.IsVisible(&article.Article{Status: row.Status, PublishedAt: row.PublishedAt}, now) {
+			row.PublicURL = origin + publicURLPath(row.Kind, row.Slug, front, row.Lang)
+		}
+		if at, seen := index[key]; seen {
+			out[at].Views += p.Views
+			continue
+		}
+		row.Views = p.Views
+		index[key] = len(out)
 		out = append(out, row)
 	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Views > out[j].Views })
+	for i := range out {
+		out[i].Rank = i + 1
+	}
 	return out, nil
+}
+
+// cleanPublicPath は公開ページのパス（URL でもよい）から、クエリ・フラグメントを除いたパスを返す。
+func cleanPublicPath(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.EscapedPath() == "" {
+		return "/"
+	}
+	return u.EscapedPath()
+}
+
+// parsePublicPath は公開ページのパスから、記事（/articles/<slug>）・ページ（/<slug>）・トップに出しているページ（/）の
+// 種類・スラッグ・言語を読み取る。英語は /en/ の下。末尾の / と index.html（静的に書き出したサイト）は無視する。
+// 記事・ページでないパス（一覧・タグなど）なら ok=false。
+func parsePublicPath(raw, front string) (kind article.Kind, slug, lang string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", "", "", false
+	}
+	p := strings.TrimSuffix(u.Path, "index.html")
+	if p != "/" {
+		p = strings.TrimSuffix(p, "/")
+	}
+	lang = "ja"
+	if p == "/en" || strings.HasPrefix(p, "/en/") {
+		lang, p = "en", strings.TrimPrefix(p, "/en")
+		if p == "" {
+			p = "/"
+		}
+	}
+	switch {
+	case p == "/articles":
+		return "", "", "", false
+	case p == "/":
+		if front == "" {
+			return "", "", "", false
+		}
+		return article.KindPage, front, lang, true
+	case strings.HasPrefix(p, "/articles/"):
+		slug = strings.TrimPrefix(p, "/articles/")
+		kind = article.KindPost
+	case strings.HasPrefix(p, "/"):
+		slug = strings.TrimPrefix(p, "/")
+		kind = article.KindPage
+	}
+	if slug == "" || strings.Contains(slug, "/") {
+		return "", "", "", false
+	}
+	return kind, slug, lang, true
 }
 
 // publicSiteOrigin は公開ページの URL の起点（末尾の / なし）を返す。公開サイトの URL（base_url）がループバック
@@ -218,24 +356,21 @@ func (s *Server) publicSiteOrigin() string {
 	return ""
 }
 
-// buildTrendChart は直近 days 日（今日を含む・欠けた日は 0）の PV の棒グラフを組み立てる。
-// 日付は now のタイムゾーンの暦日で数える。
-func buildTrendChart(byDate map[string]analytics.Stats, now time.Time, days int) trendChart {
+// buildTrendChart は日ごとの閲覧数（古い順・最後が今日）の棒グラフを組み立てる。
+func buildTrendChart(points []analytics.DailyPoint) trendChart {
 	ch := trendChart{
 		Width: chartWidth, Height: chartHeight,
 		PlotLeft: chartLeft, PlotRight: chartWidth - chartRight, PlotTop: chartTop,
 		BaselineY: chartHeight - chartBottom, PlotHeight: chartHeight - chartBottom - chartTop,
 	}
 	var max int64
-	start := now.AddDate(0, 0, -(days - 1))
-	for i := 0; i < days; i++ {
-		d := start.AddDate(0, 0, i)
-		st := byDate[d.Format(analyticsDate)]
-		max = maxInt64(max, st.Views)
-		ch.Bars = append(ch.Bars, trendBar{
-			Date: d.Format(analyticsDate), Label: d.Format("1/2"),
-			Views: st.Views, Unique: st.UniqueVisitors, IsToday: i == days-1,
-		})
+	for i, p := range points {
+		max = maxInt64(max, p.Views)
+		label := p.Date
+		if d, err := time.Parse(analyticsDate, p.Date); err == nil {
+			label = d.Format("1/2")
+		}
+		ch.Bars = append(ch.Bars, trendBar{Date: p.Date, Label: label, Views: p.Views, Unique: p.Visitors, IsToday: i == len(points)-1})
 	}
 	ch.Empty = max == 0
 	top := niceCeil(max)
@@ -243,7 +378,10 @@ func buildTrendChart(byDate map[string]analytics.Stats, now time.Time, days int)
 	for _, v := range []int64{top / 2, top} {
 		ch.Grid = append(ch.Grid, gridLine{Y: ch.BaselineY - plotHeight*float64(v)/float64(top), Label: formatCount(v)})
 	}
-	slot := (ch.PlotRight - ch.PlotLeft) / float64(days)
+	if len(ch.Bars) == 0 {
+		return ch
+	}
+	slot := (ch.PlotRight - ch.PlotLeft) / float64(len(ch.Bars))
 	for i := range ch.Bars {
 		b := &ch.Bars[i]
 		x := ch.PlotLeft + slot*float64(i)
@@ -309,7 +447,8 @@ func maxInt64(a, b int64) int64 {
 	return b
 }
 
-// recordView は公開記事の閲覧を PV として記録する（非同期・Cookie 不使用）。
+// recordView は公開記事の閲覧を PV として記録する（非同期・Cookie 不使用）。流入元は Referer のホスト名だけを
+// 記録し、このサイト自身（要求のホスト名・公開サイトの URL）からの移動は直接として数える。
 // 先読み（prefetch）・HEAD・静的エクスポート（「サイトに反映」）の内部要求・ログイン中の編集部員の閲覧
 // （Config.CountStaffViews が false のとき）は数えない。
 // Bot の除外と、IP・User-Agent の日替わりソルト付きハッシュ化は analytics.Service が行う。
@@ -321,7 +460,14 @@ func (s *Server) recordView(c echo.Context, articleID string) {
 	if !s.cfg.CountStaffViews && s.isStaff(c) {
 		return
 	}
-	s.analytics.RecordView(articleID, c.RealIP(), r.UserAgent())
+	referrer := analytics.ReferrerHost(r.Referer(), r.Host)
+	if referrer != "" {
+		// リバースプロキシの後ろなどで要求のホスト名が公開サイトの URL と違っても、サイト内の移動は直接にする。
+		if u, err := url.Parse(s.getSetting("base_url", s.getBaseURL())); err == nil && analytics.ReferrerHost(r.Referer(), u.Host) == "" {
+			referrer = ""
+		}
+	}
+	s.analytics.RecordViewFrom(articleID, c.RealIP(), r.UserAgent(), referrer)
 }
 
 // isPrefetch はブラウザの先読み・事前レンダリングの要求かを返す。読者が実際に開いた閲覧ではない。

@@ -28,6 +28,7 @@ var migrations = []string{
 	schemaV13,
 	schemaV14,
 	schemaV15,
+	schemaV16,
 }
 
 // migrationHooks は SQL だけでは書けないデータの移行。キーのバージョンの SQL を適用した直後に、
@@ -271,7 +272,7 @@ func SchemaVersion() int { return len(migrations) }
 
 // Migrate は最新のスキーマ（users, sessions, categories, articles, media, redirects,
 // article_revisions, article_comments, attachments, article_embeddings, mcp_tokens, article_views_daily, site_views_daily, settings,
-// oauth_clients, oauth_codes, oauth_tokens）を自動適用する。
+// oauth_clients, oauth_codes, oauth_tokens, sync_tokens, referrer_views_daily）を自動適用する。
 // SQL の後に migrationHooks のデータ移行があるバージョンは、その移行も同じトランザクションで行う。
 //
 // 未適用のマイグレーションだけを BEGIN IMMEDIATE のトランザクション内で実行するため、

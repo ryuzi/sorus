@@ -119,7 +119,7 @@
           <th class="whitespace-nowrap px-4 py-3">{{$.T "col_author"}}</th>
           <th class="whitespace-nowrap px-4 py-3">{{$.T "col_status"}}</th>
           <th class="whitespace-nowrap px-4 py-3">{{$.T "col_date"}}</th>
-          <th class="whitespace-nowrap px-4 py-3 text-right">{{$.T "col_views"}}</th>
+          {{if .Data.ShowViews}}<th class="whitespace-nowrap px-4 py-3 text-right">{{$.T "analytics_col_views" .Data.ViewsDays}}</th>{{end}}
           <th class="whitespace-nowrap px-4 py-3"><span class="sr-only">{{$.T "col_actions"}}</span></th>
         </tr>
       </thead>
@@ -128,6 +128,8 @@
       </tbody>
     </table>
   </div>
+  {{/* 閲覧数の列の出どころ（analyticsView。ダッシュボードと同じ数字）。読者の数字を出せないときは列ごと出さない。 */}}
+  {{if .Data.ShowViews}}<p id="article-views-source" class="mt-2 text-right text-xs text-neutral-500">{{$.T "analytics_col_views" .Data.ViewsDays}}: {{$.T .Data.ViewsSource}}</p>{{end}}
   {{if or .Data.PrevPage .Data.NextPage}}
   <div class="mt-4 flex justify-between text-sm">
     {{if .Data.PrevPage}}<a class="text-neutral-700 font-medium hover:underline" href="/admin/articles?status={{.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}&page={{.Data.PrevPage}}">{{if $ja}}← 前へ{{else}}← Previous{{end}}</a>{{else}}<span></span>{{end}}

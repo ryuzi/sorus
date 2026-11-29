@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -1226,5 +1227,84 @@ func TestMigrateV15ToleratesExistingColumns(t *testing.T) {
 	}
 	if err := db.Get(&n, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_articles_parent_sort'`); err != nil || n != 1 {
 		t.Errorf("idx_articles_parent_sort = %d (%v), want 1", n, err)
+	}
+}
+
+// v16 は流入元の日次集計の表（referrer_views_daily）を足す。既存の PV 集計は変えず、(date, host) で1行にまとめる。
+func TestMigrateV16AddsReferrerViewsDaily(t *testing.T) {
+	db, err := Connect(filepath.Join(t.TempDir(), "v15.db"))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := MigrateTo(db, 15); err != nil {
+		t.Fatalf("MigrateTo 15: %v", err)
+	}
+	mustExec(t, db, `INSERT INTO site_views_daily (date, views, unique_visitors) VALUES ('2026-11-28', 12, 7)`)
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v15 -> v%d: %v", SchemaVersion(), err)
+	}
+	var version int
+	if err := db.Get(&version, "PRAGMA user_version"); err != nil || version != SchemaVersion() || SchemaVersion() < 16 {
+		t.Fatalf("user_version = %d (%v), SchemaVersion = %d, want >= 16", version, err, SchemaVersion())
+	}
+	// 何度実行しても変わらない。
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate again: %v", err)
+	}
+	var views int
+	if err := db.Get(&views, `SELECT views FROM site_views_daily WHERE date = '2026-11-28'`); err != nil || views != 12 {
+		t.Errorf("site_views_daily after migration = %d (%v), want 12", views, err)
+	}
+
+	// 列は日付・ホスト名・閲覧数だけ（IP アドレス・User-Agent・パスは持たない）。
+	var cols []struct {
+		Name string `db:"name"`
+		PK   int    `db:"pk"`
+	}
+	if err := db.Select(&cols, `SELECT name, pk FROM pragma_table_info('referrer_views_daily') ORDER BY cid`); err != nil {
+		t.Fatalf("table info: %v", err)
+	}
+	got := make([]string, 0, len(cols))
+	for _, c := range cols {
+		got = append(got, fmt.Sprintf("%s:%d", c.Name, c.PK))
+	}
+	if strings.Join(got, ",") != "date:1,host:2,views:0" {
+		t.Errorf("referrer_views_daily columns = %v, want date (pk 1), host (pk 2), views", got)
+	}
+
+	mustExec(t, db, `INSERT INTO referrer_views_daily (date, host) VALUES ('2026-11-28', '')`)
+	mustExec(t, db, `INSERT INTO referrer_views_daily (date, host, views) VALUES ('2026-11-28', 'www.google.com', 3)`)
+	if _, err := db.Exec(`INSERT INTO referrer_views_daily (date, host, views) VALUES ('2026-11-28', 'www.google.com', 1)`); err == nil {
+		t.Error("duplicate (date, host) was accepted, want primary key error")
+	}
+	if _, err := db.Exec(`INSERT INTO referrer_views_daily (date, host, views) VALUES ('2026-11-29', 'x.example', -1)`); err == nil {
+		t.Error("negative views was accepted, want CHECK constraint error")
+	}
+	var direct int
+	if err := db.Get(&direct, `SELECT views FROM referrer_views_daily WHERE date = '2026-11-28' AND host = ''`); err != nil || direct != 0 {
+		t.Errorf("direct row views = %d (%v), want default 0", direct, err)
+	}
+}
+
+// 表が先に作られている DB でも v16 の移行が失敗しないこと。
+func TestMigrateV16ToleratesExistingTable(t *testing.T) {
+	db, err := Connect(filepath.Join(t.TempDir(), "v15-table.db"))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := MigrateTo(db, 15); err != nil {
+		t.Fatalf("MigrateTo 15: %v", err)
+	}
+	mustExec(t, db, `CREATE TABLE referrer_views_daily (date TEXT NOT NULL, host TEXT NOT NULL DEFAULT '', views INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(date, host))`)
+	mustExec(t, db, `INSERT INTO referrer_views_daily (date, host, views) VALUES ('2026-11-28', 'example.org', 5)`)
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate with pre-existing table: %v", err)
+	}
+	var n int
+	if err := db.Get(&n, `SELECT views FROM referrer_views_daily WHERE host = 'example.org'`); err != nil || n != 5 {
+		t.Errorf("existing referrer row = %d (%v), want 5", n, err)
 	}
 }

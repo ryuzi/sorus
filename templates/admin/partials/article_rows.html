@@ -38,7 +38,7 @@
     <div class="article-date-primary">{{.DatePrimary}}</div>
     {{with .DateNote}}<div class="article-date-note mt-0.5 text-xs text-neutral-400">{{.}}</div>{{end}}
   </td>
-  <td class="article-views whitespace-nowrap px-4 py-3 text-right tabular-nums text-neutral-600">{{formatCount .TotalViews}}</td>
+  {{if $.Data.ShowViews}}<td class="article-views whitespace-nowrap px-4 py-3 text-right tabular-nums text-neutral-600">{{formatCount .Views}}</td>{{end}}
   <td class="whitespace-nowrap px-4 py-3 text-right">
     {{if eq .Status "published"}}
     <a href="{{contentPath .Kind .Slug .Lang}}" target="_blank" class="mr-2 text-xs text-neutral-500 hover:underline">{{if eq $.Lang "en"}}View{{else}}確認{{end}}</a>
@@ -73,6 +73,6 @@
   </td>
 </tr>
 {{else}}
-<tr><td colspan="6" class="px-4 py-10 text-center text-neutral-400">{{if eq .Data.Status "deleted"}}{{if $ja}}ゴミ箱は空です。{{else}}The trash is empty.{{end}}{{else if eq .Data.Status "review"}}{{if $ja}}校閲待ちの記事はありません。{{else}}No articles are awaiting review.{{end}}{{else if eq .Data.Status "scheduled"}}{{if $ja}}予約投稿の記事はありません。{{else}}No scheduled articles.{{end}}{{else if eq .Data.Kind "page"}}{{.T "no_pages"}}{{else}}{{if $ja}}まだ記事がありません。「＋ 新しい記事」から書き始めましょう！{{else}}No articles yet. Start writing with "+ New article"!{{end}}{{if $.User.HasRole "admin"}} <a href="/admin/import" id="import-wordpress-link" class="text-zinc-600 underline">{{$.T "import_wordpress_title"}}</a>{{end}}{{end}}</td></tr>
+<tr><td colspan="{{if .Data.ShowViews}}6{{else}}5{{end}}" class="px-4 py-10 text-center text-neutral-400">{{if eq .Data.Status "deleted"}}{{if $ja}}ゴミ箱は空です。{{else}}The trash is empty.{{end}}{{else if eq .Data.Status "review"}}{{if $ja}}校閲待ちの記事はありません。{{else}}No articles are awaiting review.{{end}}{{else if eq .Data.Status "scheduled"}}{{if $ja}}予約投稿の記事はありません。{{else}}No scheduled articles.{{end}}{{else if eq .Data.Kind "page"}}{{.T "no_pages"}}{{else}}{{if $ja}}まだ記事がありません。「＋ 新しい記事」から書き始めましょう！{{else}}No articles yet. Start writing with "+ New article"!{{end}}{{if $.User.HasRole "admin"}} <a href="/admin/import" id="import-wordpress-link" class="text-zinc-600 underline">{{$.T "import_wordpress_title"}}</a>{{end}}{{end}}</td></tr>
 {{end}}
 {{end}}

@@ -136,16 +136,19 @@ func TestDashboard(t *testing.T) {
 	// データが無くても表示できる。
 	res := c.get("/admin")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "本日のPV", "過去30日のPV推移", "週間人気記事 トップ5", "まだ閲覧データがありません",
-		"この7日間に読まれた記事はまだありません", `href="/admin/settings"`, "/static/js/dashboard.js")
+	expectContains(t, res.Body, "本日のPV", "過去30日のPV推移", "よく読まれているページ", "まだ閲覧データがありません",
+		"この30日間に読まれたページはまだありません", "流入元", "この30日間の流入元はまだありません",
+		`<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この sorus が数えた数字です</p>`, "前の30日は 0",
+		`href="/admin/settings"`, "/static/js/dashboard.js")
+	expectNotContains(t, res.Body, `id="analytics-unmeasurable"`, `id="analytics-notice"`)
 
 	keion, library, jp := env.articleIDBySlug("keion-live"), env.articleIDBySlug("library-room"), env.articleIDBySlug("学園祭レポート")
 	seedViews(t, env, keion, 0, 1200, 800)
 	seedViews(t, env, library, 0, 34, 30)
 	seedViews(t, env, keion, 1, 300, 250)
 	seedViews(t, env, jp, 3, 2500, 2000)
-	seedViews(t, env, library, 10, 90, 80) // 週間ランキングの集計外
-	seedViews(t, env, "", 40, 99999, 1)    // 推移グラフの期間外
+	seedViews(t, env, library, 10, 90, 80)
+	seedViews(t, env, "", 40, 99999, 1) // 推移グラフの期間外（前の30日に入る）
 
 	res = c.get("/admin/")
 	expectStatus(t, res, http.StatusOK)
@@ -160,15 +163,16 @@ func TestDashboard(t *testing.T) {
 	}
 	expectContains(t, tile("stat-today-views"), ">1,234<", "昨日 300")
 	expectContains(t, tile("stat-today-visitors"), ">830<", "昨日 250")
-	expectContains(t, tile("stat-period-views"), ">4,124<", "1日平均 137")
-	expectContains(t, tile("stat-period-visitors"), ">3,160<")
+	// 直近30日と、前の30日との増減（前の30日: 99,999 PV・1人）。
+	expectContains(t, tile("stat-period-views"), ">4,124<", "前の30日より -96%")
+	expectContains(t, tile("stat-period-visitors"), ">3,160<", "前の30日より &#43;315900%")
 	if strings.Contains(res.Body, "まだ閲覧データがありません") || strings.Contains(res.Body, "99,999") {
 		t.Error("dashboard shows the empty state or out-of-range data")
 	}
 
 	// 推移グラフ: 30日分の棒（PV のある日だけ棒を描く）と、表で見る代替。最大値だけを直接ラベルにする。
-	if n := strings.Count(res.Body, `class="chart-bar`); n != dashboardTrendDays {
-		t.Errorf("chart has %d bars, want %d", n, dashboardTrendDays)
+	if n := strings.Count(res.Body, `class="chart-bar`); n != analyticsDays {
+		t.Errorf("chart has %d bars, want %d", n, analyticsDays)
 	}
 	if n := strings.Count(res.Body, `class="chart-mark"`); n != 4 {
 		t.Errorf("chart has %d drawn bars, want 4", n)
@@ -178,13 +182,13 @@ func TestDashboard(t *testing.T) {
 	}
 	expectContains(t, res.Body, `class="chart-bar is-today"`, `data-views="1,234"`, "表で見る", `role="img"`)
 
-	// 週間人気記事: 過去7日の PV 順。公開ページ（公開サイトの URL を起点にした本番の URL）へのリンク付き。
+	// よく読まれているページ: 過去30日の PV 順。公開ページ（公開サイトの URL を起点にした本番の URL）へのリンク付き。
 	pop := res.Body[strings.Index(res.Body, `id="popular-articles"`):]
 	iJP, iKeion, iLib := strings.Index(pop, "日本語スラッグの記事"), strings.Index(pop, "軽音楽部の新歓ライブ"), strings.Index(pop, "図書館の新しい自習室")
 	if iJP < 0 || iKeion < 0 || iLib < 0 || !(iJP < iKeion && iKeion < iLib) {
 		t.Errorf("popular ranking order is wrong (jp=%d keion=%d library=%d)", iJP, iKeion, iLib)
 	}
-	expectContains(t, pop, "2,500</span> PV", "1,500</span> PV", `href="`+testBaseURL+`/articles/keion-live"`, `href="/admin/articles/`+keion+`/edit"`, `aria-label="1位"`)
+	expectContains(t, pop, "2,500</span> PV", "1,500</span> PV", "124</span> PV", `href="`+testBaseURL+`/articles/keion-live"`, `href="/admin/articles/`+keion+`/edit"`, `aria-label="1位"`)
 	adminRes := env.loggedIn(admin).get("/admin")
 	expectStatus(t, adminRes, http.StatusOK)
 	// 管理者も記事を編集できるため、編集画面へのリンクにする。
@@ -290,16 +294,21 @@ func TestGeneralSettingsRejectsInvalidAnalyticsDashboardURL(t *testing.T) {
 	}
 }
 
-func TestArticleListShowsTotalViews(t *testing.T) {
+// 記事一覧の閲覧数の列は、選んだ出どころの直近30日の数字。列名に期間、表の下に出どころを出す。
+func TestArticleListShowsRecentViews(t *testing.T) {
 	env := newPublicEnv(t)
 	keion := env.articleIDBySlug("keion-live")
 	seedViews(t, env, keion, 0, 1000, 10)
 	seedViews(t, env, keion, 20, 234, 5)
+	seedViews(t, env, keion, 30, 5000, 5) // 直近30日の外
 
 	c := env.loggedIn(admin)
 	res := c.get("/admin/articles?status=published")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "総PV", `data-social-open data-article-id="`+keion+`"`, `id="social-modal"`, "/static/js/social.js")
+	expectContains(t, res.Body, `<th class="whitespace-nowrap px-4 py-3 text-right">閲覧数（30日）</th>`,
+		`<p id="article-views-source" class="mt-2 text-right text-xs text-neutral-500">閲覧数（30日）: この sorus が数えた数字です</p>`,
+		`data-social-open data-article-id="`+keion+`"`, `id="social-modal"`, "/static/js/social.js")
+	expectNotContains(t, res.Body, "総PV")
 	row := res.Body[strings.Index(res.Body, `data-article-id="`+keion+`"`):]
 	row = row[:strings.Index(row, "</tr>")]
 	expectContains(t, row, `<td class="article-views whitespace-nowrap px-4 py-3 text-right tabular-nums text-neutral-600">1,234</td>`)
@@ -317,29 +326,25 @@ func TestArticleListShowsTotalViews(t *testing.T) {
 	}
 }
 
-// 推移グラフの日付は now のタイムゾーンの暦日で数える。
-func TestBuildTrendChartUsesLocation(t *testing.T) {
-	now := time.Date(2026, 10, 19, 16, 30, 0, 0, time.UTC).In(jst) // JST 10/20 01:30
-	ch := buildTrendChart(map[string]analytics.Stats{"2026-10-20": {Views: 5}}, now, 7)
-	if last := ch.Bars[len(ch.Bars)-1]; last.Date != "2026-10-20" || !last.IsToday || last.Views != 5 || ch.Bars[0].Date != "2026-10-14" {
-		t.Errorf("bars = first %s, last %+v", ch.Bars[0].Date, last)
-	}
-}
-
+// 推移グラフは日ごとの点を古い順に並べ、最後の点を今日にする。
 func TestBuildTrendChart(t *testing.T) {
-	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
-	byDate := map[string]analytics.Stats{
-		"2026-10-20": {Date: "2026-10-20", Views: 15, UniqueVisitors: 9},
-		"2026-10-18": {Date: "2026-10-18", Views: 30, UniqueVisitors: 20},
-		"2026-09-21": {Date: "2026-09-21", Views: 3, UniqueVisitors: 3},
-		"2026-09-20": {Date: "2026-09-20", Views: 999, UniqueVisitors: 1}, // 期間外
+	points := make([]analytics.DailyPoint, 30)
+	start := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
+	for i := range points {
+		points[i].Date = start.AddDate(0, 0, i).Format(analyticsDate)
 	}
-	ch := buildTrendChart(byDate, now, 30)
-	if len(ch.Bars) != 30 || ch.Bars[0].Date != "2026-09-21" || ch.Bars[29].Date != "2026-10-20" || !ch.Bars[29].IsToday {
+	points[29].Views, points[29].Visitors = 15, 9  // 10/20（今日）
+	points[27].Views, points[27].Visitors = 30, 20 // 10/18
+	points[0].Views, points[0].Visitors = 3, 3     // 9/21
+	ch := buildTrendChart(points)
+	if len(ch.Bars) != 30 || ch.Bars[0].Date != "2026-09-21" || ch.Bars[29].Date != "2026-10-20" || !ch.Bars[29].IsToday || ch.Bars[28].IsToday {
 		t.Fatalf("bars = %d, first %s, last %s", len(ch.Bars), ch.Bars[0].Date, ch.Bars[29].Date)
 	}
 	if ch.FirstLabel != "9/21" || ch.LastLabel != "10/20" || ch.Empty {
 		t.Errorf("labels %q-%q empty=%v", ch.FirstLabel, ch.LastLabel, ch.Empty)
+	}
+	if ch.Bars[29].Views != 15 || ch.Bars[29].Unique != 9 {
+		t.Errorf("today bar = %+v", ch.Bars[29])
 	}
 	if ch.Grid[len(ch.Grid)-1].Label != "30" || ch.Grid[0].Label != "15" {
 		t.Errorf("grid = %+v, want 15 / 30", ch.Grid)
@@ -355,8 +360,12 @@ func TestBuildTrendChart(t *testing.T) {
 	if !strings.HasPrefix(maxBar.Path, "M") || !strings.Contains(maxBar.Path, "Q") {
 		t.Errorf("bar path = %q", maxBar.Path)
 	}
-	if empty := buildTrendChart(nil, now, 30); !empty.Empty || empty.Grid[len(empty.Grid)-1].Label != "10" {
-		t.Errorf("empty chart = %+v", empty.Grid)
+	empty := make([]analytics.DailyPoint, 30)
+	if ch := buildTrendChart(empty); !ch.Empty || ch.Grid[len(ch.Grid)-1].Label != "10" || len(ch.Bars) != 30 {
+		t.Errorf("empty chart = %+v", ch.Grid)
+	}
+	if ch := buildTrendChart(nil); !ch.Empty || len(ch.Bars) != 0 {
+		t.Errorf("chart without points = %+v", ch)
 	}
 }
 
@@ -403,4 +412,14 @@ func TestStaticExportDoesNotRecordPageViews(t *testing.T) {
 	if n := env.countRows(`SELECT COALESCE(SUM(views), 0) FROM article_views_daily`); n != 0 {
 		t.Errorf("article views after an export = %d, want 0", n)
 	}
+}
+
+// topPages はダッシュボードと同じ出どころ・同じ照合で、よく読まれているページを返す。
+func (e *testEnv) topPages() ([]popularRow, error) {
+	e.t.Helper()
+	v, err := e.server.analyticsView(context.Background(), analyticsDays)
+	if err != nil {
+		return nil, err
+	}
+	return e.server.topPageRows(context.Background(), v.Report.TopPages)
 }

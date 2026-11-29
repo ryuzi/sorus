@@ -127,10 +127,12 @@
     </div>
 
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-      <div class="flex items-center gap-3">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         <a href="/admin/articles{{if $d.Form.IsPage}}?kind=page{{end}}" class="text-sm text-neutral-500 hover:text-neutral-800">{{if $ja}}← 一覧へ{{else}}← Back to list{{end}}</a>
         <span class="status-badge rounded-full px-2.5 py-0.5 text-xs font-medium {{statusBadge $st}}">{{$.T (statusKey $st)}}</span>
         {{if not $d.Form.UpdatedAt.IsZero}}<span class="text-xs text-neutral-400">{{if $ja}}最終更新 {{formatTime $d.Form.UpdatedAt}}{{else}}Last updated {{formatTime $d.Form.UpdatedAt}}{{end}}</span>{{end}}
+        {{/* 公開中の記事の直近の閲覧数と、その出どころ（analyticsView。ダッシュボード・記事一覧と同じ数字）。 */}}
+        {{with $d.Views}}<span id="article-views-line" class="text-xs text-neutral-500">{{$.T "analytics_article_views" .Days (formatCount .Count)}}<span class="text-neutral-400"> · {{$.T .SourceLabel}}</span></span>{{end}}
       </div>
       <div class="flex flex-wrap items-center gap-2">
         {{if and (not $d.CanPublish) (not $noSave) (or $d.IsNew (eq $st "draft") (eq $st "deleted"))}}

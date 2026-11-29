@@ -856,7 +856,7 @@ func TestFrontPageViewsAreCounted(t *testing.T) {
 	if n := env.countRows(`SELECT COALESCE(SUM(views), 0) FROM article_views_daily WHERE article_id = ?`, env.articleIDBySlug("research")); n != 1 {
 		t.Errorf("front page views = %d, want 1", n)
 	}
-	rows, err := env.server.popularArticles(context.Background(), 5, 7)
+	rows, err := env.topPages()
 	if err != nil {
 		t.Fatal(err)
 	}
