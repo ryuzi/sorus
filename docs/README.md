@@ -2,6 +2,8 @@
 
 sorus の導入ガイド、運用マニュアル、開発者向けリファレンス、設計仕様書を立場別にまとめた目次です。
 
+SORUS の製品の核、設計原則、採らない方針は [製品原則 (principles.md)](principles.md) を参照してください。
+
 ```mermaid
 flowchart TD
     Start["sorus ドキュメントハブ"] --> Role1["1. はじめて使う人"]
@@ -64,4 +66,5 @@ VPS やクラウド環境でのサーバー構築、常駐化、バックアッ�
 プロジェクトの開発経緯とロードマップです。現在の操作手順は上記の各ガイドを参照してください。
 
 * [開発ロードマップ (roadmap.md)](roadmap.md): 全体構想・設計原則および各フェーズの実績記録
+* [製品原則 (principles.md)](principles.md): 製品の核、設計原則、SORUS が採らない方針
 * [初期要件定義書 (development_spec.md)](development_spec.md): プロジェクト立ち上げ時の要件定義
