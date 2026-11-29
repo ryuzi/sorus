@@ -218,7 +218,7 @@ var catalog = map[Lang]map[string]string{
 		"analytics_dashboard_url_label":    "詳細なアクセス解析の URL（任意）",
 		"analytics_dashboard_url_help":     "ダッシュボードに「詳細なアクセス解析を開く」ボタンが表示されます。国・端末など、sorus に出さない数字はこちらで確認します。",
 		"analytics_help_builtin":           "サーバー版の sorus が公開サイトを配信しているときは、sorus が読まれた数を自分で数え、ダッシュボードと記事一覧に表示します。Cookie は使わず、IP アドレスや流入元のページの URL は保存しません。",
-		"analytics_help_desktop":           "この PC から静的なサイトとして公開しているときは、読者の訪問がこの PC に届かないため、sorus では数えられません。",
+		"analytics_help_desktop":           "この PC から静的なサイトとして公開しているときは、読者の訪問がこの PC に届かないため、sorus では数えられません。sorus の公開サーバーと編集者か管理者の招待でつないでいるときは、公開サーバーが数えた数字を表示します。",
 		"analytics_help_external":          "外部の解析サービスの計測タグを貼ると、公開ページに埋め込まれ、読まれた数をそのサービスの画面で確認できます。",
 
 		// Cloudflare Web Analytics の数字（handlers_analytics_cloudflare.go）
@@ -227,6 +227,12 @@ var catalog = map[Lang]map[string]string{
 		"analytics_notice_cf_auth":                      "Cloudflare Web Analytics から数字を取得できませんでした。API トークンかアカウント ID が正しくないか、トークンに「アカウント分析の読み取り」の許可がありません。",
 		"analytics_notice_cf_no_data":                   "Cloudflare Web Analytics に、このサイトの最近のデータがありません。計測タグが公開サイトに入っているかを確かめてください。",
 		"analytics_notice_cf_failed":                    "Cloudflare Web Analytics に接続できず、数字を取得できませんでした。しばらくしてから開き直してください。",
+
+		// 公開サーバーが数えた数字（analytics_remote.go）
+		"analytics_source_remote":            "公開サーバーが数えた数字です",
+		"analytics_notice_remote_failed":     "公開サーバーに接続できず、公開サーバーが数えた数字を取得できませんでした。しばらくしてから開き直してください。",
+		"analytics_notice_remote_auth":       "公開サーバーが招待を受け付けなかったため（期限切れ・取り消しなど）、公開サーバーが数えた数字を取得できませんでした。サイト管理者に新しい招待コードを発行してもらってください。",
+		"analytics_notice_remote_permission": "いまの招待では、公開サーバーが数えた数字を見られません。編集者か管理者の招待で参加すると表示されます。",
 
 		// 基本設定の「Cloudflare Web Analytics の数字を sorus に表示する」（handlers_analytics_cloudflare.go）
 		"cf_analytics_title":               "Cloudflare Web Analytics の数字を sorus に表示する（任意）",
@@ -1372,7 +1378,7 @@ var catalog = map[Lang]map[string]string{
 		"analytics_dashboard_url_label":    "Detailed analytics URL (optional)",
 		"analytics_dashboard_url_help":     "An \"Open detailed analytics\" button appears on the dashboard. Check numbers that sorus does not show, such as countries and devices, there.",
 		"analytics_help_builtin":           "When the server edition of sorus serves your public site, sorus counts readers itself and shows the numbers on the dashboard and the article list. It uses no cookies and does not store IP addresses or the URLs of referring pages.",
-		"analytics_help_desktop":           "When you publish a static site from this PC, visits do not reach this PC, so sorus cannot count them.",
+		"analytics_help_desktop":           "When you publish a static site from this PC, visits do not reach this PC, so sorus cannot count them. When this PC is connected to a sorus publish server with an editor or admin invite, the numbers counted by the publish server are shown.",
 		"analytics_help_external":          "When you paste a tracking tag from an external analytics service, it is embedded in your public pages and you can see your readers in that service.",
 
 		// Cloudflare Web Analytics numbers (handlers_analytics_cloudflare.go)
@@ -1381,6 +1387,12 @@ var catalog = map[Lang]map[string]string{
 		"analytics_notice_cf_auth":                      "Could not get numbers from Cloudflare Web Analytics. The API token or account ID is wrong, or the token does not allow \"Account Analytics: Read\".",
 		"analytics_notice_cf_no_data":                   "Cloudflare Web Analytics has no recent data for this site. Check that the tracking tag is on your public site.",
 		"analytics_notice_cf_failed":                    "Could not connect to Cloudflare Web Analytics to get the numbers. Open this page again later.",
+
+		// Numbers counted by the publish server (analytics_remote.go)
+		"analytics_source_remote":            "Counted by your publish server",
+		"analytics_notice_remote_failed":     "Could not connect to your publish server to get the numbers it counted. Open this page again later.",
+		"analytics_notice_remote_auth":       "Your publish server did not accept the invite (it may have expired or been revoked), so the numbers it counted could not be shown. Ask the site admin for a new invite code.",
+		"analytics_notice_remote_permission": "The current invite cannot see the numbers counted by your publish server. Join with an editor or admin invite to see them.",
 
 		// "Show Cloudflare Web Analytics numbers in sorus" in General settings (handlers_analytics_cloudflare.go)
 		"cf_analytics_title":               "Show Cloudflare Web Analytics numbers in sorus (optional)",

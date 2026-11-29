@@ -201,7 +201,8 @@ func (s *Server) handleDashboard(c echo.Context) error {
 }
 
 // topPageRows はよく読まれているページに、記事・ページのタイトルと開く先を付ける。記事 ID があればその記事、無ければ
-// パスを公開中の記事・ページ（/articles/<slug>・/<slug>・トップに出しているページは /。英語は /en/ の下）と照合する。
+// パスを公開中の記事・ページ（/articles/<slug>・/<slug>・トップに出しているページは /。英語は /en/ の下で、/en/ は
+// トップのページの英語版）と照合する。
 // 同じ記事に当たったパスはまとめる。照合できないパスはパスのまま出す。集計後に削除（ゴミ箱を空に）された記事は外す。
 // 公開ページの URL は publicSiteOrigin があれば本番の URL、無ければこの PC の相対パス。
 func (s *Server) topPageRows(ctx context.Context, pages []analytics.PageViews) ([]popularRow, error) {
@@ -209,7 +210,7 @@ func (s *Server) topPageRows(ctx context.Context, pages []analytics.PageViews) (
 	if len(pages) == 0 {
 		return out, nil
 	}
-	front, err := s.frontPageSlug(ctx)
+	fronts, err := s.frontPageSlugs(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +226,7 @@ func (s *Server) topPageRows(ctx context.Context, pages []analytics.PageViews) (
 			ids = append(ids, p.ArticleID)
 			continue
 		}
-		if kind, slug, lang, ok := parsePublicPath(p.Path, front); ok {
+		if kind, slug, lang, ok := parsePublicPath(p.Path, fronts); ok {
 			refs[i] = pathRef{kind, slug, lang}
 			slugs = append(slugs, slug)
 		}
@@ -274,7 +275,7 @@ func (s *Server) topPageRows(ctx context.Context, pages []analytics.PageViews) (
 			row = popularRow{Path: p.Path, Title: p.Title, PublicURL: origin + cleanPublicPath(p.Path)}
 			key = "path:" + cleanPublicPath(p.Path)
 		} else if article.IsVisible(&article.Article{Status: row.Status, PublishedAt: row.PublishedAt}, now) {
-			row.PublicURL = origin + publicURLPath(row.Kind, row.Slug, front, row.Lang)
+			row.PublicURL = origin + publicURLPath(row.Kind, row.Slug, fronts.forLang(row.Lang), row.Lang)
 		}
 		if at, seen := index[key]; seen {
 			out[at].Views += p.Views
@@ -300,10 +301,36 @@ func cleanPublicPath(raw string) string {
 	return u.EscapedPath()
 }
 
+// frontSlugs はトップに出しているページのスラッグを言語ごとに持つ。EN は日本語のトップのページの英語版（同じ翻訳の
+// まとまりの公開中の英語のページ）で、無ければ空（/en/ はトップのページを出さない。publicIndex と同じ）。
+type frontSlugs struct{ JA, EN string }
+
+// forLang は lang（"en" なら英語、それ以外は日本語）のトップのページのスラッグを返す。
+func (f frontSlugs) forLang(lang string) string {
+	if lang == "en" {
+		return f.EN
+	}
+	return f.JA
+}
+
+// frontPageSlugs はトップに出しているページのスラッグを、日本語（frontPageSlug）と英語版の両方について返す。
+func (s *Server) frontPageSlugs(ctx context.Context) (frontSlugs, error) {
+	st := s.loadSiteStructure(ctx)
+	refs, err := s.resolveStructureRefs(ctx, SiteStructure{FrontPage: st.FrontPage})
+	if err != nil {
+		return frontSlugs{}, err
+	}
+	f := frontSlugs{JA: resolvedFrontPage(st, refs)}
+	if en, ok := refs.EnPages[f.JA]; ok && f.JA != "" {
+		f.EN = en.Slug
+	}
+	return f, nil
+}
+
 // parsePublicPath は公開ページのパスから、記事（/articles/<slug>）・ページ（/<slug>）・トップに出しているページ（/）の
-// 種類・スラッグ・言語を読み取る。英語は /en/ の下。末尾の / と index.html（静的に書き出したサイト）は無視する。
-// 記事・ページでないパス（一覧・タグなど）なら ok=false。
-func parsePublicPath(raw, front string) (kind article.Kind, slug, lang string, ok bool) {
+// 種類・スラッグ・言語を読み取る。英語は /en/ の下で、/en/ は英語のトップのページ（fronts.EN）。末尾の / と
+// index.html（静的に書き出したサイト）は無視する。記事・ページでないパス（一覧・タグなど）なら ok=false。
+func parsePublicPath(raw string, fronts frontSlugs) (kind article.Kind, slug, lang string, ok bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return "", "", "", false
@@ -323,6 +350,7 @@ func parsePublicPath(raw, front string) (kind article.Kind, slug, lang string, o
 	case p == "/articles":
 		return "", "", "", false
 	case p == "/":
+		front := fronts.forLang(lang)
 		if front == "" {
 			return "", "", "", false
 		}

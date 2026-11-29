@@ -141,6 +141,10 @@ const (
 	// PC の sorus で続きを書くために取り込む下書き・校閲待ちの記事に限り、それ以外の状態（公開中・予約中など）は 409、
 	// 記事が無ければ 404 を返す。知らない古い公開サーバーは未対応の action として 400 で断る。
 	SyncActionPullArticle = "pull_article"
+	// SyncActionAnalyticsReport は公開サーバーが数えた読者の数字（直近 Days 日の analytics.Report と記事ごとの閲覧数）を
+	// 返す（editor, admin。handlers_sync_analytics.go）。読み取りだけで、何も変えない。訪問者ごとの記録は返さない。
+	// PC の sorus は server_info の Analytics で対応を確かめてから呼ぶ（知らない古い公開サーバーは未対応の action として 400 で断る）。
+	SyncActionAnalyticsReport = "analytics_report"
 )
 
 // resolve_proposal の ProposalAction。
@@ -221,6 +225,8 @@ type SyncRequest struct {
 	ProposalAction string `json:"proposal_action,omitempty"`
 	// ProposalID は resolve_proposal で確かめた変更案の ID。省略すると今ある案を対象にする。
 	ProposalID string `json:"proposal_id,omitempty"`
+	// Days は analytics_report で読む期間（今日を含む直近の日数）。1〜MaxSyncAnalyticsDays に収め、省略（0）なら30日。
+	Days int `json:"days,omitempty"`
 }
 
 // SyncAttachment は sync_attachments で送る添付資料1件の記録（attachments の行）。公開サーバーは同じ ID で保存し、
@@ -627,6 +633,65 @@ type SyncServerInfoResponse struct {
 	MaxAttachmentBytes int64 `json:"max_attachment_bytes,omitempty"`
 	// AISwitch は sync_settings の AIEnabled・RevokeAllMCP（AI 機能の ON/OFF の同期）に対応しているか。
 	AISwitch bool `json:"ai_switch,omitempty"`
+	// Analytics は analytics_report（公開サーバーが数えた読者の数字の読み出し）に対応しているか。
+	Analytics bool `json:"analytics,omitempty"`
+}
+
+// MaxSyncAnalyticsDays は analytics_report で読める期間（日）の上限。
+const MaxSyncAnalyticsDays = 90
+
+// SyncAnalyticsTotals は期間の閲覧数（PV）と訪問者数（analytics.Totals）。
+type SyncAnalyticsTotals struct {
+	Views    int64 `json:"views"`
+	Visitors int64 `json:"visitors"`
+}
+
+// SyncAnalyticsDay は1日分の閲覧数と訪問者数（analytics.DailyPoint）。Date は公開サーバーのタイムゾーンの暦日（"2006-01-02"）。
+type SyncAnalyticsDay struct {
+	Date     string `json:"date"`
+	Views    int64  `json:"views"`
+	Visitors int64  `json:"visitors"`
+}
+
+// SyncAnalyticsPage はよく読まれているページの1件（analytics.PageViews）。記事は公開サーバーの記事 ID とスラッグを持ち、
+// PC はスラッグで自分の記事と照合する（PC と公開サーバーで記事 ID は違う）。Path は公開サーバーでの公開 URL のパス
+// （PC に同じスラッグの記事が無いときに出す）。
+type SyncAnalyticsPage struct {
+	ArticleID string `json:"article_id"`
+	Slug      string `json:"slug"`
+	Path      string `json:"path"`
+	Title     string `json:"title"`
+	Views     int64  `json:"views"`
+}
+
+// SyncAnalyticsReferrer は流入元のドメインごとの閲覧数（analytics.ReferrerViews）。Host が空なら直接。
+type SyncAnalyticsReferrer struct {
+	Host  string `json:"host"`
+	Views int64  `json:"views"`
+}
+
+// SyncAnalyticsArticle は記事ごとの直近 Days 日の閲覧数。ID は公開サーバーの記事 ID。
+type SyncAnalyticsArticle struct {
+	ID    string `json:"id"`
+	Slug  string `json:"slug"`
+	Views int64  `json:"views"`
+}
+
+// SyncAnalyticsReportResponse は analytics_report の応答。公開サーバーが数えた数字を、管理画面に出す範囲
+// （analytics.Report と同じ項目）だけで返す。Period は今日を含む直近 Days 日、PrevPeriod はその前の Days 日。
+// Daily はちょうど Days 日分（古い順）。TopPages・Referrers は閲覧数の多い順に最大 analytics.TopLimit 件。
+// Articles は直近 Days 日に読まれた記事（ゴミ箱の記事を除く。閲覧数の多い順）。
+type SyncAnalyticsReportResponse struct {
+	Action     string                  `json:"action"`
+	Days       int                     `json:"days"`
+	Today      SyncAnalyticsTotals     `json:"today"`
+	Yesterday  SyncAnalyticsTotals     `json:"yesterday"`
+	Period     SyncAnalyticsTotals     `json:"period"`
+	PrevPeriod SyncAnalyticsTotals     `json:"prev_period"`
+	Daily      []SyncAnalyticsDay      `json:"daily"`
+	TopPages   []SyncAnalyticsPage     `json:"top_pages"`
+	Referrers  []SyncAnalyticsReferrer `json:"referrers"`
+	Articles   []SyncAnalyticsArticle  `json:"articles"`
 }
 
 // SyncSiteAccessResponse は get_site_access・set_site_access の応答。公開サーバー自身の閲覧制限の状態を表す。

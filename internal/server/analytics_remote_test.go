@@ -1,0 +1,387 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"sorus/internal/analytics"
+	"sorus/internal/article"
+	"sorus/internal/auth"
+)
+
+// useAdvancingClock は clockNow を、今から始まり advance で進む時計にする。日付の変わり目の30分前を過ぎていれば翌日の
+// 0:30 から始める（試験の中で進める時間が日付をまたいで、今日の数字が昨日に移らないように。時計は先へだけずらす）。
+func useAdvancingClock(t *testing.T) (advance func(time.Duration)) {
+	t.Helper()
+	base := time.Now()
+	if j := base.In(jst); j.Hour() == 23 && j.Minute() >= 30 {
+		base = time.Date(j.Year(), j.Month(), j.Day()+1, 0, 30, 0, 0, jst)
+	}
+	var now atomic.Int64
+	now.Store(base.UnixNano())
+	prev := clockNow
+	clockNow = func() time.Time { return time.Unix(0, now.Load()) }
+	t.Cleanup(func() { clockNow = prev })
+	return func(d time.Duration) { now.Add(int64(d)) }
+}
+
+// syncActionCounter は同期 API への要求を action ごとに数えてから handler に渡す中継（公開サーバーの前に置く）。
+type syncActionCounter struct {
+	srv *httptest.Server
+	mu  sync.Mutex
+	n   map[string]int
+}
+
+func newSyncActionCounter(t *testing.T, handler http.Handler) *syncActionCounter {
+	t.Helper()
+	c := &syncActionCounter{n: map[string]int{}}
+	c.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(body, &req)
+		c.mu.Lock()
+		c.n[req.Action]++
+		c.mu.Unlock()
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(c.srv.Close)
+	return c
+}
+
+func (c *syncActionCounter) count(action string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n[action]
+}
+
+// analyticsRemoteEnv は公開専用サーバー（remote。前に要求を数える中継 counter を置く）と、そこにつないだデスクトップ版の
+// PC（local。管理者 pc でログイン済み）の組。PC には公開サーバーと同じスラッグの記事が、別の記事 ID である。
+type analyticsRemoteEnv struct {
+	remote    *syncEnv
+	remoteIDs map[string]string
+	counter   *syncActionCounter
+	local     *testEnv
+	pc        *client
+	localIDs  map[string]string
+}
+
+func newAnalyticsRemoteEnv(t *testing.T) *analyticsRemoteEnv {
+	t.Helper()
+	remote, remoteIDs := newAnalyticsPublicServer(t)
+	seedViews(t, remote.testEnv, remoteIDs["keion-live"], 0, 50, 20)
+	seedViews(t, remote.testEnv, remoteIDs["keion-live"], 3, 30, 10)
+	seedViews(t, remote.testEnv, remoteIDs["about"], 1, 40, 15)
+	seedViews(t, remote.testEnv, remoteIDs["server-only"], 2, 8, 4)
+	seedReferrer(t, remote.testEnv, 0, "news.google.com", 60)
+
+	local, _ := newDesktopEnv(t)
+	pc := local.completeSetup()
+	var author string
+	if err := local.db.Get(&author, `SELECT id FROM users WHERE username = 'hanako'`); err != nil {
+		t.Fatal(err)
+	}
+	localIDs := map[string]string{}
+	for _, a := range []article.Article{
+		{Title: "軽音楽部の新歓ライブ（PC）", Slug: "keion-live", Status: article.StatusPublished, PublishedAt: ago(2 * time.Hour)},
+		{Title: "研究室の紹介（PC）", Slug: "about", Kind: article.KindPage, Status: article.StatusPublished, PublishedAt: ago(2 * time.Hour)},
+		{Title: "図書館の新しい自習室", Slug: "library-room", Status: article.StatusPublished, PublishedAt: ago(2 * time.Hour)},
+	} {
+		a.AuthorID, a.CategoryID, a.ContentMarkdown = author, 1, "本文"
+		localIDs[a.Slug] = seedArticle(t, local.db, a)
+	}
+	e := &analyticsRemoteEnv{remote: remote, remoteIDs: remoteIDs, counter: newSyncActionCounter(t, remote.server.Handler()),
+		local: local, pc: pc, localIDs: localIDs}
+	e.connect(remote.token("pc-editor", auth.RoleEditor))
+	return e
+}
+
+// connect は PC を、中継を通して公開サーバーに token でつなぐ（参加し直す・接続を変えるのと同じ保存）。
+func (e *analyticsRemoteEnv) connect(token string) {
+	e.local.t.Helper()
+	if err := e.local.server.saveRemoteConfig(remoteConfig{URL: e.counter.srv.URL, SyncPath: e.remote.server.cfg.SyncAPIPath, Token: token}); err != nil {
+		e.local.t.Fatal(err)
+	}
+}
+
+// todayViews はダッシュボードの「本日のPV」の数を返す。
+func todayViews(t *testing.T, body string) string {
+	t.Helper()
+	tile := body[indexOf(t, body, `id="stat-today-views"`):]
+	tile = tile[:strings.Index(tile, "</div>")]
+	i := strings.Index(tile, `text-neutral-900">`)
+	if i < 0 {
+		t.Fatalf("today tile: %s", tile)
+	}
+	v := tile[i+len(`text-neutral-900">`):]
+	return v[:strings.Index(v, "<")]
+}
+
+// デスクトップ版を編集者の招待で公開サーバーにつなぐと、ダッシュボード・記事一覧・編集画面に公開サーバーが数えた数字を
+// 出す（出どころの1行は「公開サーバーが数えた数字です」）。記事はスラッグで PC の記事と照合し（記事 ID は違う）、PC に
+// 無い記事は公開サーバーでのタイトルとパスで出す。
+func TestRemoteAnalyticsOnDesktopDashboard(t *testing.T) {
+	useAdvancingClock(t)
+	e := newAnalyticsRemoteEnv(t)
+	if e.remoteIDs["keion-live"] == e.localIDs["keion-live"] {
+		t.Fatal("the PC and the public server share an article ID; the test would not check slug mapping")
+	}
+
+	res := e.pc.get("/admin")
+	expectStatus(t, res, http.StatusOK)
+	body := res.Body
+	expectContains(t, body, `<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">公開サーバーが数えた数字です</p>`,
+		`class="pv-chart`, "news.google.com")
+	expectNotContains(t, body, `id="analytics-unmeasurable"`, `id="analytics-notice"`)
+	if got := todayViews(t, body); got != "50" {
+		t.Errorf("today views = %s, want 50", got)
+	}
+	pop := body[indexOf(t, body, `id="popular-articles"`):]
+	pop = pop[:strings.Index(pop, "</section>")]
+	iKeion, iAbout, iServer := strings.Index(pop, "軽音楽部の新歓ライブ（PC）"), strings.Index(pop, "研究室の紹介（PC）"), strings.Index(pop, "/articles/server-only")
+	if iKeion < 0 || iAbout < 0 || iServer < 0 || !(iKeion < iAbout && iAbout < iServer) {
+		t.Errorf("top pages (keion=%d about=%d server-only=%d)\n%s", iKeion, iAbout, iServer, pop)
+	}
+	expectContains(t, pop, `href="/admin/articles/`+e.localIDs["keion-live"]+`/edit" class="popular-edit`,
+		`href="/admin/articles/`+e.localIDs["about"]+`/edit" class="popular-edit`, `href="/articles/server-only"`)
+	expectNotContains(t, pop, e.remoteIDs["keion-live"], "ゴミ箱の記事", "Spring Live")
+
+	list := e.pc.get("/admin/articles?status=published").Body
+	expectContains(t, list, "閲覧数（30日）: 公開サーバーが数えた数字です")
+	row := list[indexOf(t, list, `data-article-id="`+e.localIDs["keion-live"]+`"`):]
+	expectContains(t, row[:strings.Index(row, "</tr>")], `tabular-nums text-neutral-600">80</td>`)
+	edit := e.pc.get("/admin/articles/" + e.localIDs["keion-live"] + "/edit").Body
+	expectContains(t, edit, `直近30日で 80 回読まれています<span class="text-neutral-400"> · 公開サーバーが数えた数字です</span>`)
+	expectContains(t, e.pc.get("/admin/articles/"+e.localIDs["library-room"]+"/edit").Body, "直近30日で 0 回読まれています")
+
+	// ダッシュボード・記事一覧・編集画面で、公開サーバーへの問い合わせは対応の確認と数字の読み出しの1回ずつ。
+	if n, m := e.counter.count(SyncActionServerInfo), e.counter.count(SyncActionAnalyticsReport); n != 1 || m != 1 {
+		t.Errorf("server_info = %d, analytics_report = %d; want 1 each", n, m)
+	}
+
+	e.pc.useEnglish()
+	expectContains(t, e.pc.get("/admin").Body, "Counted by your publish server")
+}
+
+// 読んだ数字は 10 分覚え、そのあいだは公開サーバーに問い合わせない。接続先を変える（参加し直す）と覚えた数字は使わない。
+func TestRemoteAnalyticsCache(t *testing.T) {
+	advance := useAdvancingClock(t)
+	e := newAnalyticsRemoteEnv(t)
+	if got := todayViews(t, e.pc.get("/admin").Body); got != "50" {
+		t.Fatalf("today views = %s, want 50", got)
+	}
+	seedViews(t, e.remote.testEnv, e.remoteIDs["keion-live"], 0, 100, 1)
+
+	advance(9 * time.Minute)
+	if got := todayViews(t, e.pc.get("/admin").Body); got != "50" {
+		t.Errorf("after 9 minutes: today views = %s, want the remembered 50", got)
+	}
+	if n := e.counter.count(SyncActionAnalyticsReport); n != 1 {
+		t.Errorf("analytics_report = %d within 10 minutes, want 1", n)
+	}
+
+	advance(2 * time.Minute)
+	if got := todayViews(t, e.pc.get("/admin").Body); got != "150" {
+		t.Errorf("after 11 minutes: today views = %s, want 150", got)
+	}
+	if n, m := e.counter.count(SyncActionServerInfo), e.counter.count(SyncActionAnalyticsReport); n != 1 || m != 2 {
+		t.Errorf("server_info = %d, analytics_report = %d; want 1 and 2", n, m)
+	}
+
+	// 接続を変えると（新しい招待で参加し直す）、覚えた結果を使わずに確かめ直す。
+	seedViews(t, e.remote.testEnv, e.remoteIDs["keion-live"], 0, 7, 1)
+	e.connect(e.remote.token("pc-admin", auth.RoleAdmin))
+	if got := todayViews(t, e.pc.get("/admin").Body); got != "157" {
+		t.Errorf("after reconnecting: today views = %s, want 157", got)
+	}
+	if n, m := e.counter.count(SyncActionServerInfo), e.counter.count(SyncActionAnalyticsReport); n != 2 || m != 3 {
+		t.Errorf("after reconnecting: server_info = %d, analytics_report = %d; want 2 and 3", n, m)
+	}
+}
+
+// fakeSyncServer は同期 API の模擬サーバー。respond が action ごとに状態と本文を決める。要求は action ごとに数える。
+func fakeSyncServer(t *testing.T, respond func(action string) (int, string)) *syncActionCounter {
+	t.Helper()
+	return newSyncActionCounter(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Action string `json:"action"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		status, body := respond(req.Action)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+}
+
+// connectDesktopTo は「はじめに」を済ませたデスクトップ版を、url の同期 API に role の招待（署名はどの鍵でもよい）でつなぐ。
+func connectDesktopTo(t *testing.T, url string, role auth.Role) (*testEnv, *client) {
+	t.Helper()
+	local, _ := newDesktopEnv(t)
+	pc := local.completeSetup()
+	_, priv, err := auth.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := auth.IssueToken(priv, "pc-"+string(role), string(role), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := local.server.saveRemoteConfig(remoteConfig{URL: url, Token: tok}); err != nil {
+		t.Fatal(err)
+	}
+	return local, pc
+}
+
+// 数字の読み出しを知らない古い公開サーバー（server_info に analytics が無い・server_info 自体を知らない）では、公開サーバーの
+// 出どころを使わず、今までどおり「この PC では数えられない」案内を出す。理由の1行は出さず、analytics_report も送らない。
+// 対応していない結果は 5 分覚え、過ぎたら確かめ直す（公開サーバーを更新したら出る）。
+func TestRemoteAnalyticsOldServer(t *testing.T) {
+	for name, infoStatus := range map[string]int{"without analytics flag": http.StatusOK, "without server_info": http.StatusBadRequest} {
+		t.Run(name, func(t *testing.T) {
+			advance := useAdvancingClock(t)
+			old := fakeSyncServer(t, func(action string) (int, string) {
+				if action == SyncActionServerInfo && infoStatus == http.StatusOK {
+					return http.StatusOK, `{"action":"server_info","schedule":true,"custom_themes":true}`
+				}
+				return http.StatusBadRequest, `{"message":"未対応の action です"}`
+			})
+			local, pc := connectDesktopTo(t, old.srv.URL, auth.RoleEditor)
+			logs := captureLogs(local)
+			for range 3 {
+				res := pc.get("/admin")
+				expectStatus(t, res, http.StatusOK)
+				expectContains(t, res.Body, `id="analytics-unmeasurable"`)
+				expectNotContains(t, res.Body, `id="analytics-notice"`, "公開サーバーが数えた数字です")
+				expectStatus(t, pc.get("/admin/articles"), http.StatusOK)
+			}
+			if n, m := old.count(SyncActionServerInfo), old.count(SyncActionAnalyticsReport); n != 1 || m != 0 {
+				t.Errorf("server_info = %d, analytics_report = %d; want 1 and 0", n, m)
+			}
+			if strings.Contains(logs.String(), "analytics") {
+				t.Errorf("an old public server produced analytics warnings:\n%s", logs.String())
+			}
+			advance(6 * time.Minute)
+			pc.get("/admin")
+			if n := old.count(SyncActionServerInfo); n != 2 {
+				t.Errorf("server_info after 6 minutes = %d, want 2 (rechecked)", n)
+			}
+		})
+	}
+}
+
+// 公開サーバーに接続できないときも、ダッシュボード・記事一覧は開け、理由を1行で出す。取得できなかったことは 2 分覚え、
+// そのあいだは画面を開くたびに公開サーバーを待たない。
+func TestRemoteAnalyticsUnreachable(t *testing.T) {
+	advance := useAdvancingClock(t)
+	down := fakeSyncServer(t, func(string) (int, string) { return http.StatusServiceUnavailable, `{"message":"maintenance"}` })
+	_, pc := connectDesktopTo(t, down.srv.URL, auth.RoleEditor)
+	for range 2 {
+		res := pc.get("/admin")
+		expectStatus(t, res, http.StatusOK)
+		expectContains(t, res.Body, `id="analytics-unmeasurable"`,
+			`<p id="analytics-notice" role="status" class="notice notice-warn mb-4">公開サーバーに接続できず、公開サーバーが数えた数字を取得できませんでした。しばらくしてから開き直してください。</p>`)
+		list := pc.get("/admin/articles")
+		expectStatus(t, list, http.StatusOK)
+		expectNotContains(t, list.Body, "閲覧数（30日）")
+	}
+	if n := down.count(SyncActionServerInfo); n != 1 {
+		t.Errorf("server_info = %d within 2 minutes, want 1", n)
+	}
+	advance(3 * time.Minute)
+	pc.get("/admin")
+	if n := down.count(SyncActionServerInfo); n != 2 {
+		t.Errorf("server_info after 3 minutes = %d, want 2", n)
+	}
+
+	// 接続そのものができない（公開サーバーが止まっている）ときも同じ。
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	_, pc2 := connectDesktopTo(t, closed.URL, auth.RoleEditor)
+	res := pc2.get("/admin")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, "公開サーバーに接続できず", `id="analytics-unmeasurable"`)
+	pc2.useEnglish()
+	expectContains(t, pc2.get("/admin").Body, "Could not connect to your publish server")
+}
+
+// ライターの招待では数字を読めないため、送らずに理由（編集者か管理者の招待が要る）を出す。公開サーバーが招待を認めない
+// （取り消し・別のサーバーの招待など）ときは、新しい招待コードを案内する。
+func TestRemoteAnalyticsInviteProblems(t *testing.T) {
+	useAdvancingClock(t)
+	e := newAnalyticsRemoteEnv(t)
+	e.connect(e.remote.token("pc-writer", auth.RoleWriter))
+	body := e.pc.get("/admin").Body
+	expectContains(t, body, `id="analytics-unmeasurable"`, "いまの招待では、公開サーバーが数えた数字を見られません。編集者か管理者の招待で参加すると表示されます。")
+	expectNotContains(t, body, `id="stat-today-views"`)
+	if n := e.counter.count(SyncActionAnalyticsReport); n != 0 {
+		t.Errorf("analytics_report = %d with a writer invite, want 0", n)
+	}
+
+	_, otherPriv, err := auth.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := auth.IssueToken(otherPriv, "pc-foreign", string(auth.RoleEditor), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.connect(foreign)
+	expectContains(t, e.pc.get("/admin").Body, "公開サーバーが招待を受け付けなかったため（期限切れ・取り消しなど）")
+
+	// 公開サーバーが 403 を返したとき（招待の権限が足りない）も、同じ理由の1行にする。
+	if got := remoteAnalyticsFailure(&remoteError{Status: http.StatusForbidden}).(analyticsNoticeError).NoticeKey(); got != analyticsNoticeRemotePermission {
+		t.Errorf("403 notice = %q", got)
+	}
+}
+
+// 外部の出どころの順: Cloudflare Web Analytics → 公開サーバー。Cloudflare から取得できれば Cloudflare、できなければ公開サーバーの
+// 数字を出す（理由の1行は出さない）。公開サーバーの出どころはデスクトップ版だけ（サーバー版は自分で数える）。
+func TestRemoteAnalyticsCandidateOrder(t *testing.T) {
+	useAdvancingClock(t)
+	e := newAnalyticsRemoteEnv(t)
+	f := useFakeCloudflareAnalytics(t)
+	configureCloudflareAnalytics(t, e.local)
+	var names []string
+	for _, c := range e.local.server.externalAnalyticsCandidates(t.Context()) {
+		names = append(names, c.Name)
+	}
+	if strings.Join(names, ",") != analytics.SourceCloudflare+","+analytics.SourceRemote {
+		t.Fatalf("candidates = %v, want [cloudflare remote]", names)
+	}
+	expectContains(t, e.pc.get("/admin").Body, "Cloudflare Web Analytics の数字です")
+
+	f.respond(http.StatusInternalServerError, `{"errors":[{"message":"boom"}]}`)
+	cloudflareAnalyticsCache.Clear()
+	body := e.pc.get("/admin").Body
+	expectContains(t, body, "公開サーバーが数えた数字です")
+	expectNotContains(t, body, `id="analytics-notice"`)
+	if got := todayViews(t, body); got != "50" {
+		t.Errorf("today views = %s, want 50 from the public server", got)
+	}
+
+	// サーバー版の sorus は、公開サーバーとつないでいても自分で数えた数字を出す（公開サーバーには問い合わせない）。
+	server := newTestEnv(t)
+	if err := server.server.saveRemoteConfig(remoteConfig{URL: e.counter.srv.URL, SyncPath: e.remote.server.cfg.SyncAPIPath,
+		Token: e.remote.token("server-editor", auth.RoleEditor)}); err != nil {
+		t.Fatal(err)
+	}
+	before := e.counter.count(SyncActionServerInfo)
+	if cands := server.server.externalAnalyticsCandidates(t.Context()); len(cands) != 0 {
+		t.Errorf("server mode candidates = %+v, want none", cands)
+	}
+	expectContains(t, server.loggedIn(admin).get("/admin").Body, "この sorus が数えた数字です")
+	if n := e.counter.count(SyncActionServerInfo); n != before {
+		t.Errorf("server mode asked the public server %d times", n-before)
+	}
+}

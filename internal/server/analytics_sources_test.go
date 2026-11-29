@@ -408,7 +408,7 @@ func TestParsePublicPath(t *testing.T) {
 		{"/tags/news", "", "", "", "", false},
 		{"%zz", "", "", "", "", false},
 	} {
-		kind, slug, lang, ok := parsePublicPath(tc.path, tc.front)
+		kind, slug, lang, ok := parsePublicPath(tc.path, frontSlugs{JA: tc.front, EN: tc.front})
 		if ok != tc.ok || string(kind) != tc.kind || slug != tc.slug || lang != tc.lang {
 			t.Errorf("parsePublicPath(%q, %q) = %q, %q, %q, %v; want %q, %q, %q, %v", tc.path, tc.front, kind, slug, lang, ok, tc.kind, tc.slug, tc.lang, tc.ok)
 		}
