@@ -11,6 +11,7 @@
   * `embed.FS` により HTML テンプレートや CSS/JS などの静的アセットをバイナリ内に完全内包。
 * **純Go SQLite による可搬性**:
   * CGO 不要の Pure Go SQLite ドライバー（`modernc.org/sqlite`）を採用し、クロスコンパイルや軽量コンテナ（Alpine / scratch）への配置を容易化。
+  * 接続（`database.Connect`）は WAL・`busy_timeout=5000`・`foreign_keys=ON` に加え、トランザクションを `BEGIN IMMEDIATE`（`_txlock=immediate`）で始める。`Beginx` / `BeginTxx` で始めた書き込みのトランザクションは始めた時点で書き込みのロックを取り、ほかの接続が書き込み中なら待つ（読み取りから始めても、裏で動く書き込みと重なって待たずに失敗しない）。読み取りだけのトランザクションは `sql.TxOptions{ReadOnly: true}` で始めると、ロックを取らず書き込みを止めない。
 * **ハイブリッド配信（SSR & SSG）**:
   * **SSR (Server-Side Rendering)**: Echo + `html/template` による動的配信・管理画面のリアルタイム編集。
   * **SSG (Static Site Generation)**: `sorus export` による完全静的 HTML/XML/アセット一括出力。

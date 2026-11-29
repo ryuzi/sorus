@@ -46,8 +46,8 @@ func (s *Service) Compact(ctx context.Context) (CompactResult, error) {
 	todayDate := s.date(today)
 	cutoff := s.date(today.AddDate(0, 0, -(DailyRetentionDays - 1)))
 
-	// 動かす行が無ければ（ほとんどの起動時と、使い始めて90日までの毎日）書き込みのロックを取らない。ほかの処理の
-	// 読み取りから始めたトランザクションが、このロックに当たって待たずに失敗することを避ける。
+	// 動かす行が無ければ（ほとんどの起動時と、使い始めて90日までの毎日）トランザクションを始めない。トランザクションは
+	// 始めた時点で書き込みのロックを取る（database.Connect）ため、ほかの保存を無駄に待たせない。
 	var pending bool
 	if err := s.db.GetContext(ctx, &pending, `SELECT EXISTS(SELECT 1 FROM site_views_daily WHERE date < ?1)
 		OR EXISTS(SELECT 1 FROM article_views_daily WHERE date < ?1)

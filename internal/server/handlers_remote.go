@@ -985,8 +985,7 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 		return err
 	}
 	defer tx.Rollback()
-	// 最初の文を書き込みにして、トランザクションの初めから書き込みのロックを取る（読んでから書き込みに上げると、
-	// ほかの接続の書き込みと競合して SQLITE_BUSY になる）。保存済みの URL が cfg.URL と違えば（無い場合を含む）消す。
+	// 保存済みの URL が cfg.URL と違えば（無い場合を含む）消す。
 	if _, err := tx.Exec(`DELETE FROM settings WHERE key = ? AND NOT EXISTS (
 			SELECT 1 FROM settings WHERE key = ? AND value = ?)`, remoteSettingDirty, remoteSettingURL, cfg.URL); err != nil {
 		return err

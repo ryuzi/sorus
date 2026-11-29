@@ -110,13 +110,26 @@ func isBusy(err error) bool {
 	return errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY
 }
 
-// buildDSN は dbPath に PRAGMA と時刻フォーマットのクエリパラメータを付与する。
+// txLock はトランザクションを始める BEGIN の種類（modernc.org/sqlite の _txlock）。
+//
+// immediate にして、書き込みのトランザクションは始めた時点で書き込みのロックを取る。既定の deferred では、
+// 読み取りから始めたトランザクションが後で書き込もうとしたとき、ほかの接続が書き込み中か、読み取りの後に書き込んで
+// 確定していると、busy_timeout を待たずに SQLITE_BUSY（WAL では SQLITE_BUSY_SNAPSHOT）で失敗する。裏で動く書き込み
+// （アクセス解析の集計・圧縮、予約投稿の確認など）と重なった保存が、利用者の操作のエラーになっていた。
+// BEGIN IMMEDIATE はロックが空くまで busy_timeout の範囲で待つため、この失敗は起きない。
+//
+// 読み取り専用のトランザクション（sql.TxOptions{ReadOnly: true}）は、ドライバが BEGIN（deferred）で始めるため
+// ロックを取らず、書き込みを止めない。トランザクションの外の文（VACUUM INTO によるバックアップなど）にも影響しない。
+const txLock = "immediate"
+
+// buildDSN は dbPath に PRAGMA・時刻フォーマット・BEGIN の種類のクエリパラメータを付与する。
 func buildDSN(dbPath string) string {
 	q := url.Values{}
 	for _, p := range connPragmas {
 		q.Add("_pragma", p)
 	}
 	q.Set("_time_format", "sqlite")
+	q.Set("_txlock", txLock)
 
 	sep := "?"
 	if strings.Contains(dbPath, "?") {
