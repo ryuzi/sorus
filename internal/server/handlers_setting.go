@@ -267,6 +267,8 @@ type generalSettingsData struct {
 	// AnalyticsDashboardURL は外部の詳細なアクセス解析の画面（Google Analytics・Cloudflare Web Analytics など）の URL。
 	// ダッシュボードに「詳細なアクセス解析を開く」として出す。
 	AnalyticsDashboardURL string
+	// CloudflareAnalytics は Cloudflare Web Analytics の数字を sorus に表示する設定（handlers_analytics_cloudflare.go）。
+	CloudflareAnalytics cloudflareAnalyticsSettings
 	// FaviconURL は現在の Favicon（未設定なら DefaultFaviconURL）。FaviconCustom はカスタム Favicon を設定済みか。
 	FaviconURL    string
 	FaviconCustom bool
@@ -368,6 +370,7 @@ func (s *Server) generalSettings() generalSettingsData {
 		Copyright:             s.getSetting("copyright", ""),
 		AnalyticsTag:          s.getSetting("analytics_tag", ""),
 		AnalyticsDashboardURL: s.analyticsDashboardURL(),
+		CloudflareAnalytics:   s.cloudflareAnalyticsSettings(),
 		FaviconURL:            favicon,
 		FaviconCustom:         favicon != DefaultFaviconURL,
 		ShowAuthor:            s.getShowAuthor(),
@@ -460,12 +463,15 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		basicAuthRevision = c.FormValue("basic_auth_revision")
 	}
 	showAuthor := c.FormValue("show_author") == "1"
+	// Cloudflare Web Analytics の API トークン（空欄なら保存済みのもの）とアカウント ID（handlers_analytics_cloudflare.go）。
+	cfAnalytics, cfAccountInput, cfAnalyticsErr := s.cloudflareAnalyticsForm(c)
 	// withInput は保存済みの設定 data に、閲覧制限以外の入力内容を重ねる。
 	withInput := func(data generalSettingsData) generalSettingsData {
 		data.SiteName, data.SiteNameEn, data.SiteDescription, data.BaseURL = siteName, siteNameEn, siteDescription, baseURL
 		data.Copyright, data.AnalyticsTag, data.AnalyticsDashboardURL = copyright, analyticsTag, rawDashboardURL
 		data.ShowAuthor = showAuthor
 		data.MultilingualEnabled = multilingual
+		data.CloudflareAnalytics.AccountID = cfAccountInput
 		return data
 	}
 	// rerender は入力内容を保ったまま、何も保存せずにフォームを表示し直す（パスワードは表示し直さない）。閲覧制限の
@@ -491,6 +497,9 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	dashboardURL, err := normalizeAnalyticsDashboardURL(rawDashboardURL)
 	if err != nil {
 		return rerender(generalSettingsErrorMessage(c, err))
+	}
+	if cfAnalyticsErr != "" {
+		return rerender(localizedMessage(c, cfAnalyticsErr))
 	}
 	var basicAuth basicAuthSettings
 	if manageBasicAuth {
@@ -521,6 +530,9 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		"analytics_dashboard_url":  dashboardURL,
 		settingShowAuthor:          showAuthorFlag,
 		settingMultilingualEnabled: multilingualFlag,
+	}
+	for k, v := range cfAnalytics {
+		settings[k] = v
 	}
 
 	oldFavicon := s.getSetting("favicon_url", "")
@@ -631,6 +643,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	s.setSiteNameEn(siteNameEn)
 	s.setShowAuthor(showAuthor)
 	s.setBaseURL(baseURL)
+	s.cloudflareAnalyticsSaved()
 	if s.remoteGeneralSettings() != pushedBefore {
 		s.markRemoteDirty(c, remoteDirtyGeneral)
 	}
@@ -641,6 +654,10 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		flash = "settings_saved_manual"
 	case flashPublishedReflecting:
 		flash = "settings_saved_reflecting"
+	}
+	// 「保存して接続テスト」なら、保存した設定で Cloudflare Web Analytics に接続できるかを確かめて結果を出す。
+	if wantsCloudflareAnalyticsTest(c) {
+		return s.renderCloudflareAnalyticsTest(c)
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/general?flash="+flash)
 }

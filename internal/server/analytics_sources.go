@@ -22,9 +22,11 @@ const (
 )
 
 // 出どころの1行（analyticsView.SourceLabel）と、外部から取得できなかったときの理由の既定（Notice）の i18n キー。
+// 測れない構成では、「この sorus が数えた数字を表示しています」と言わない文（…Unmeasurable）にする。
 const (
-	analyticsLabelBuiltin        = "analytics_source_builtin"
-	analyticsNoticeExternalError = "analytics_notice_external_failed"
+	analyticsLabelBuiltin                    = "analytics_source_builtin"
+	analyticsNoticeExternalError             = "analytics_notice_external_failed"
+	analyticsNoticeExternalErrorUnmeasurable = "analytics_notice_external_failed_unmeasurable"
 )
 
 // analyticsCandidate は数字を取り込める外部の出どころ（Cloudflare Web Analytics・公開サーバーなど）。
@@ -53,7 +55,8 @@ type analyticsView struct {
 	Report analytics.Report
 	// Days は期間（analyticsDays）。
 	Days int
-	// SourceLabel は出どころの1行の i18n キー。Notice は State が analyticsFallback のときの理由の i18n キー。
+	// SourceLabel は出どころの1行の i18n キー。Notice は外部の出どころから取得できなかった理由の i18n キー（State が
+	// analyticsFallback のとき、または analyticsUnmeasurable で外部の出どころが失敗したとき）。
 	SourceLabel, Notice string
 	// DetailURL は外部の詳しい画面の URL（無ければ空）。
 	DetailURL string
@@ -66,9 +69,12 @@ func (v analyticsView) Measurable() bool { return v.State != analyticsUnmeasurab
 var extraAnalyticsCandidates func(*Server) []analyticsCandidate
 
 // externalAnalyticsCandidates は数字を取り込める外部の出どころを、優先する順に返す。接続していないものは含めない。
-// （Cloudflare Web Analytics・公開サーバーの集計はここに足す。）
+// （公開サーバーの集計もここに足す。）
 func (s *Server) externalAnalyticsCandidates() []analyticsCandidate {
 	var out []analyticsCandidate
+	if c, ok := s.cloudflareAnalyticsCandidate(); ok {
+		out = append(out, c)
+	}
 	if extraAnalyticsCandidates != nil {
 		out = append(out, extraAnalyticsCandidates(s)...)
 	}
@@ -85,7 +91,8 @@ func (s *Server) builtinAnalyticsMeasurable() bool { return !s.cfg.Desktop }
 //
 // 選ぶ順: 外部の出どころ（externalAnalyticsCandidates の順）で取得できた最初のもの → 内蔵の集計（数えられる構成のとき）
 // → 測れない（analyticsUnmeasurable。fetch は呼ばない）。外部の出どころで取得に失敗したら飛ばし、内蔵の数字に理由
-// （Notice）を添える。内蔵の集計の読み出し（DB）の失敗だけをエラーとして返す。
+// （Notice）を添える。測れない構成でも理由は残す（デスクトップ版で外部の接続が切れたことに気づけるように）。内蔵の
+// 集計の読み出し（DB）の失敗だけをエラーとして返す。
 func (s *Server) selectAnalytics(ctx context.Context, days int, fetch func(analytics.Provider) error) (analyticsView, error) {
 	v := analyticsView{Days: days, DetailURL: s.analyticsDashboardURL()}
 	for _, c := range s.externalAnalyticsCandidates() {
@@ -107,7 +114,10 @@ func (s *Server) selectAnalytics(ctx context.Context, days int, fetch func(analy
 		return v, nil
 	}
 	if !s.builtinAnalyticsMeasurable() || s.analytics == nil {
-		v.State, v.Notice = analyticsUnmeasurable, ""
+		v.State = analyticsUnmeasurable
+		if v.Notice == analyticsNoticeExternalError {
+			v.Notice = analyticsNoticeExternalErrorUnmeasurable
+		}
 		return v, nil
 	}
 	if err := fetch(s.analytics); err != nil {

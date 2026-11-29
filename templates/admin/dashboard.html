@@ -49,7 +49,8 @@
       <a id="analytics-external-setup" href="/admin/settings/general#analytics_dashboard_url" class="text-xs text-neutral-500 underline hover:text-neutral-800">{{$.T "analytics_set_url"}}</a>
       {{end}}
     </div>
-    {{if eq $a.State "fallback"}}<p id="analytics-notice" role="status" class="notice notice-warn mb-4">{{$.T $a.Notice}}</p>{{end}}
+    {{/* 外部の解析サービスから取得できなかった理由。内蔵の数字に戻したとき（fallback）も、測れないときも出す。 */}}
+    {{if $a.Notice}}<p id="analytics-notice" role="status" class="notice notice-warn mb-4">{{$.T $a.Notice}}</p>{{end}}
 
     {{if $a.Measurable}}
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="{{$.T "analytics_summary"}}" role="group">
