@@ -139,7 +139,7 @@ flowchart TD
 1. [Cloudflare](https://dash.cloudflare.com/) に無料で登録し、ログインします。
 2. sorus の画面の「はじめに Cloudflare で用意するもの」に沿って、次の2つを用意します。
    * **アカウント ID**: Cloudflare の「アカウントのホーム」を開いたときの、アドレス欄の `dash.cloudflare.com/` のあとに続く32文字の英数字です。
-   * **API トークン**: Cloudflare の「プロファイル」→「API トークン」→「トークンを作成する」から「カスタム トークン」を選び、権限に「アカウント」「Cloudflare Pages」「編集」を付けて作ります。トークンはそのとき1回しか表示されないので、すぐにコピーします。
+   * **API トークン**: Cloudflare の右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「＋トークンを作成」と進み、権限で「Cloudflare Pages」を検索して「アカウント」の「編集」を付けて作ります。トークンはそのとき1回しか表示されないので、すぐにコピーします。
 3. sorus の画面に、アカウント ID と API トークンを貼り付けます。
 4. 「プロジェクト名」に、半角の英小文字・数字・ハイフンで名前を入れます（例: `my-media`）。公開サイトのアドレスは `https://my-media.pages.dev` になります。
 
@@ -300,7 +300,7 @@ Cloudflare 経由で配信している場合は、サイト反映後に CDN の�
 
 1. [Cloudflare ダッシュボード](https://dash.cloudflare.com/)にログインし、対象のドメイン（Zone）を選びます。
 2. ドメインの **Overview（概要）** を開きます。画面右側の **API** 欄にある **Zone ID** の **Click to copy** を押し、値を控えます。Cloudflare の画面配置が変わった場合は、対象ドメインの Overview で「Zone ID」を探してください。
-3. ダッシュボード右上のプロフィールアイコンから **My Profile（マイプロフィール）** → **API Tokens** を開き、**Create Token** → **Create Custom Token** を選びます。
+3. ダッシュボード右上のプロフィールアイコンから **設定** → **API認証情報** → **API トークン** を開き、**＋トークンを作成** を押します。
 4. トークン名を入力し、**Permissions** に次の権限を1つだけ追加します。対象は **Zone**、権限は **Cache Purge**、操作は **Purge** です。
 5. **Zone Resources** で **Include** → **Specific zone** を選び、対象ドメインを指定します。別のゾーンのキャッシュを消す必要がなければ、ほかのゾーンは選びません。
 6. 内容を確認して **Continue to summary** → **Create Token** を押します。表示された API Token はこのときだけ確認できるため、すぐコピーします。
