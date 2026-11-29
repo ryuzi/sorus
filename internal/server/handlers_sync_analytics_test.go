@@ -99,16 +99,16 @@ func TestSyncAnalyticsReportPermissions(t *testing.T) {
 	expectSyncStatus(t, env.callRaw("Bearer "+reader, "application/json", body), http.StatusUnauthorized)
 }
 
-// 期間は 1〜90 日に収める。省略（0）なら管理画面と同じ30日。Daily はちょうどその日数分。
+// 期間は 1〜45 日に収める。省略（0）なら管理画面と同じ30日。Daily はちょうどその日数分。
 func TestSyncAnalyticsReportDays(t *testing.T) {
-	for in, want := range map[int]int{-5: 1, 0: analyticsDays, 1: 1, 30: 30, 90: 90, 91: 90, 100000: 90} {
+	for in, want := range map[int]int{-5: 1, 0: analyticsDays, 1: 1, 30: 30, 45: 45, 46: 45, 100000: 45} {
 		if got := syncAnalyticsDays(in); got != want {
 			t.Errorf("syncAnalyticsDays(%d) = %d, want %d", in, got, want)
 		}
 	}
 	env, _ := newAnalyticsPublicServer(t)
 	tok := env.token("editor-1", auth.RoleEditor)
-	for in, want := range map[int]int{-3: 1, 0: 30, 7: 7, 500: 90} {
+	for in, want := range map[int]int{-3: 1, 0: 30, 7: 7, 500: 45} {
 		res := decodeSync[SyncAnalyticsReportResponse](t, env.call(tok, SyncRequest{Action: SyncActionAnalyticsReport, Days: in}))
 		if res.Days != want || len(res.Daily) != want {
 			t.Errorf("days %d: response days = %d, len(daily) = %d; want %d", in, res.Days, len(res.Daily), want)

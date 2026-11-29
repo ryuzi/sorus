@@ -22,6 +22,7 @@ import (
 	glog "github.com/labstack/gommon/log"
 
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 // 公開サーバー自身の閲覧制限（get_site_access・set_site_access）と、PC の「公開サーバー」画面からの確認・変更の結合テスト。
@@ -827,6 +828,24 @@ func fakeStateThen(status int, body string) func(SyncRequest) (int, string) {
 			return http.StatusOK, strings.Replace(fakeOnState, "%s", req.Action, 1)
 		}
 		return status, body
+	}
+}
+
+// 公開サーバーが 200 で壊れた JSON を返したときも、閲覧制限の確認は（メンテナンス表示と同じく）英語の画面では英語の
+// 「応答を読み取れませんでした」を出す。通信が返した生の文は出さない。
+func TestRemoteSiteAccessBrokenJSONMessageIsTranslated(t *testing.T) {
+	local := newTestEnv(t)
+	adm := local.loggedIn(admin)
+	expectStatus(t, adm.get("/admin/set-lang?lang=en"), http.StatusSeeOther)
+	configureFake(t, local, newFakeRemote(t, func(SyncRequest) (int, string) { return http.StatusOK, `{"action":"get_site_access",` }))
+	res := adm.getJSON("/admin/remote/site-access", nil)
+	if res.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status %d, want 502\nbody: %s", res.StatusCode, res.Body)
+	}
+	r := decodeSiteAccessReply(t, res)
+	want := i18n.Translate(string(i18n.EN), "remote_access_unreadable")
+	if r.Status != siteAccessCheckUnknown || r.Message != want {
+		t.Fatalf("reply = %+v, want unknown with %q", r, want)
 	}
 }
 

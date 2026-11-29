@@ -637,8 +637,9 @@ type SyncServerInfoResponse struct {
 	Analytics bool `json:"analytics,omitempty"`
 }
 
-// MaxSyncAnalyticsDays は analytics_report で読める期間（日）の上限。
-const MaxSyncAnalyticsDays = 90
+// MaxSyncAnalyticsDays は analytics_report で読める期間（日）の上限。日別の詳細は90日だけ残し、レポートは前の期間も
+// 含めて days*2 日さかのぼって読むため、その半分にする。
+const MaxSyncAnalyticsDays = 45
 
 // SyncAnalyticsTotals は期間の閲覧数（PV）と訪問者数（analytics.Totals）。
 type SyncAnalyticsTotals struct {

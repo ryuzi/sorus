@@ -45,19 +45,18 @@ const (
 
 // remoteSetting は、公開サーバーの設定1つの失敗の伝え方（i18n のキー）。unsupported は古い公開サーバーへの案内、
 // outcomeUnknown は送った後で結果が分からないとき、notSent は送る前の確認で失敗したとき、rejected は送ったが公開サーバーが
-// 断ったときに続ける文（notSent・rejected は空なら続けない）。unreadableOnRead が false なら、状態の確認で 200 の応答を
-// 読めなかったとき（JSON が壊れているなど）は通信が返した文のままにする（閲覧制限の従来の動作）。
+// 断ったときに続ける文（notSent・rejected は空なら続けない）。200 の応答を読めなかったとき（JSON が壊れているなど）は、
+// 段階によらず「応答を読み取れませんでした」と伝える。
 type remoteSetting struct {
 	unsupported, outcomeUnknown, notSent, rejected string
-	unreadableOnRead                               bool
 }
 
 var (
 	siteAccessRemote = remoteSetting{
 		unsupported: "remote_access_unsupported", outcomeUnknown: "remote_access_outcome_unknown", notSent: "remote_access_not_sent"}
-	maintenanceRemote = remoteSetting{unreadableOnRead: true,
+	maintenanceRemote = remoteSetting{
 		unsupported: "remote_maint_unsupported", outcomeUnknown: "remote_maint_outcome_unknown", rejected: "remote_maint_not_changed"}
-	maintenancePageRemote = remoteSetting{unreadableOnRead: true,
+	maintenancePageRemote = remoteSetting{
 		unsupported: "remote_maint_unsupported", outcomeUnknown: "remote_maint_page_outcome_unknown", rejected: "remote_maint_page_not_changed"}
 )
 
@@ -123,7 +122,7 @@ func (rs remoteSetting) failure(lang i18n.Lang, re *remoteError, phase remotePha
 	switch {
 	case remoteActionUnsupported(re):
 		f.Message = i18n.Translate(l, rs.unsupported)
-	case re.Code == remoteCodeUnreadable || (re.Status == http.StatusOK && (sent || rs.unreadableOnRead)):
+	case re.Code == remoteCodeUnreadable || re.Status == http.StatusOK:
 		f.Message = i18n.Translate(l, "remote_access_unreadable")
 		f.OutcomeUnknown = sent
 	case re.Status == 0 || re.Status >= http.StatusInternalServerError:
