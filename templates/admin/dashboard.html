@@ -33,108 +33,157 @@
 
   {{if $d.RemoteSync.CanReview}}<div class="mb-6">{{template "remote_pending_panel" .}}</div>{{end}}
 
-  <section class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="{{if $ja}}閲覧数の概要{{else}}Page view summary{{end}}">
-    <div id="stat-today-views" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4">
-      <p class="text-xs font-medium text-neutral-500">{{$.T "stat_today_views"}}</p>
-      <p class="mt-1 text-3xl font-bold tabular-nums text-neutral-900">{{formatCount $d.Today.Views}}</p>
-      <p class="mt-1 text-xs text-neutral-500">{{$.T "stat_yesterday" (formatCount $d.Yesterday.Views)}}</p>
-    </div>
-    <div id="stat-today-visitors" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4">
-      <p class="text-xs font-medium text-neutral-500">{{$.T "stat_today_visitors"}}</p>
-      <p class="mt-1 text-3xl font-bold tabular-nums text-neutral-900">{{formatCount $d.Today.UniqueVisitors}}</p>
-      <p class="mt-1 text-xs text-neutral-500">{{$.T "stat_yesterday" (formatCount $d.Yesterday.UniqueVisitors)}}</p>
-    </div>
-    <div id="stat-period-views" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4">
-      <p class="text-xs font-medium text-neutral-500">{{$.T "stat_period_views" $d.TrendDays}}</p>
-      <p class="mt-1 text-3xl font-bold tabular-nums text-neutral-900">{{formatCount $d.PeriodViews}}</p>
-      <p class="mt-1 text-xs text-neutral-500">{{$.T "stat_daily_avg" (formatCount (avgPerDay $d.PeriodViews $d.TrendDays))}}</p>
-    </div>
-    <div id="stat-period-visitors" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4">
-      <p class="text-xs font-medium text-neutral-500">{{$.T "stat_period_visitors" $d.TrendDays}}</p>
-      <p class="mt-1 text-3xl font-bold tabular-nums text-neutral-900">{{formatCount $d.PeriodUnique}}</p>
-      <p class="mt-1 text-xs text-neutral-500">{{$.T "stat_visitors_sum"}}</p>
-    </div>
-  </section>
-
-  <div class="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_24rem]">
-    <section id="pv-trend" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="pv-trend-title" class="text-sm font-semibold text-neutral-800">{{$.T "pv_trend" $d.TrendDays}}</h2>
-        {{if $d.AnalyticsURL}}
-        <a id="analytics-external-link" href="{{$d.AnalyticsURL}}" target="_blank" rel="noopener noreferrer"
-           class="btn btn-secondary btn-sm">{{$.T "analytics_open_external"}}</a>
-        {{else if $d.CanEditSettings}}
-        <a id="analytics-external-setup" href="/admin/settings/general#analytics_dashboard_url" class="text-xs text-neutral-500 underline hover:text-neutral-800">{{$.T "analytics_set_url"}}</a>
-        {{end}}
+  {{/* 読者の数字（handlers_analytics.go・analytics_sources.go）。出どころは analyticsView が1つ選び、いつも1行で示す。
+       この構成では読者の訪問を数えられず、外部の解析サービスもつないでいないときは、数字を出さずに理由と選べる道を出す。 */}}
+  {{$a := $d.Analytics}}{{$r := $a.Report}}{{$days := $a.Days}}
+  <section id="analytics" aria-labelledby="analytics-title">
+    <div class="mb-3 flex flex-wrap items-end justify-between gap-2">
+      <div class="min-w-0">
+        <h2 id="analytics-title" class="text-sm font-semibold text-neutral-800">{{$.T "analytics_title"}}</h2>
+        {{if $a.Measurable}}<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">{{$.T $a.SourceLabel}}</p>{{end}}
       </div>
-      <div class="pv-chart-wrap relative mt-3">
-        <svg class="pv-chart block h-auto w-full" viewBox="0 0 {{$t.Width}} {{$t.Height}}" role="img"
-             aria-labelledby="pv-trend-title pv-trend-desc">
-          <desc id="pv-trend-desc">{{if $ja}}{{$t.FirstLabel}}から{{$t.LastLabel}}までの日別PV。表で見るには下の「表で見る」を開いてください。{{else}}Daily page views from {{$t.FirstLabel}} to {{$t.LastLabel}}. To see them as a table, open "View as table" below.{{end}}</desc>
-          {{range $t.Grid}}
-          <line class="chart-grid" x1="{{$t.PlotLeft}}" x2="{{$t.PlotRight}}" y1="{{.Y}}" y2="{{.Y}}"></line>
-          <text class="chart-tick" x="{{$t.PlotLeft}}" y="{{.Y}}" dx="-6" dy="4" text-anchor="end">{{.Label}}</text>
-          {{end}}
-          <line class="chart-axis" x1="{{$t.PlotLeft}}" x2="{{$t.PlotRight}}" y1="{{$t.BaselineY}}" y2="{{$t.BaselineY}}"></line>
-          <text class="chart-tick" x="{{$t.PlotLeft}}" y="{{$t.BaselineY}}" dx="-6" dy="4" text-anchor="end">0</text>
-          {{range $t.Bars}}
-          <g class="chart-bar{{if .IsToday}} is-today{{end}}" tabindex="0" data-date="{{.Date}}" data-views="{{formatCount .Views}}"
-             data-visitors="{{formatCount .Unique}}" data-x="{{.TooltipX}}" data-y="{{.TooltipY}}"
-             aria-label="{{if $ja}}{{.Date}} PV {{.Views}}・訪問者 {{.Unique}}{{else}}{{.Date}} PV {{.Views}}, visitors {{.Unique}}{{end}}">
-            <rect class="chart-hit" x="{{.HitX}}" y="{{$t.PlotTop}}" width="{{.HitWidth}}" height="{{$t.PlotHeight}}"></rect>
-            {{with .Path}}<path class="chart-mark" d="{{.}}"></path>{{end}}
-            {{if .IsMaxValue}}<text class="chart-value" x="{{.TooltipX}}" y="{{.TooltipY}}" dy="-6" text-anchor="middle">{{formatCount .Views}}</text>{{end}}
-          </g>
-          {{end}}
-          <text class="chart-tick" x="{{$t.PlotLeft}}" y="{{$t.BaselineY}}" dy="18">{{$t.FirstLabel}}</text>
-          <text class="chart-tick" x="{{$t.PlotRight}}" y="{{$t.BaselineY}}" dy="18" text-anchor="end">{{if $ja}}今日（{{$t.LastLabel}}）{{else}}Today ({{$t.LastLabel}}){{end}}</text>
-        </svg>
-        <div id="pv-tooltip" class="chart-tooltip" role="status" hidden></div>
-        {{if $t.Empty}}
-        <p id="pv-trend-empty" class="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-neutral-500">
-          {{$.T "pv_empty"}}
-        </p>
-        {{end}}
-      </div>
-      <details class="mt-3 text-sm">
-        <summary class="cursor-pointer select-none text-xs text-neutral-500 hover:text-neutral-800">{{$.T "view_as_table"}}</summary>
-        <div class="mt-2 max-h-64 overflow-y-auto">
-          <table class="w-full text-left text-xs">
-            <thead class="sticky top-0 bg-white text-neutral-500"><tr><th class="py-1 pr-3 font-medium">{{$.T "date_in_zone" $d.TimeZone}}</th><th class="py-1 pr-3 text-right font-medium">{{$.T "pv"}}</th><th class="py-1 text-right font-medium">{{$.T "visitors"}}</th></tr></thead>
-            <tbody class="divide-y divide-neutral-100 tabular-nums">
-              {{range $t.Bars}}<tr><td class="py-1 pr-3">{{.Date}}</td><td class="py-1 pr-3 text-right">{{formatCount .Views}}</td><td class="py-1 text-right">{{formatCount .Unique}}</td></tr>{{end}}
-            </tbody>
-          </table>
-        </div>
-      </details>
-    </section>
-
-    <section id="popular-articles" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4">
-      <h2 class="text-sm font-semibold text-neutral-800">{{$.T "popular_articles"}}</h2>
-      <p class="mb-3 text-xs text-neutral-500">{{$.T "popular_desc" $d.PopularDays}}</p>
-      {{if $d.Popular}}
-      <ol class="flex flex-col divide-y divide-neutral-100">
-        {{range $d.Popular}}
-        <li class="popular-row flex items-start gap-3 py-2.5">
-          <span class="rank-badge rank-{{.Rank}}" aria-label="{{$.T "rank_unit" .Rank}}">{{.Rank}}</span>
-          <div class="min-w-0 flex-1">
-            {{/* 公開中なら公開ページ（新しいタブ）、未公開なら編集画面（編集できなければ閲覧画面）へ。 */}}
-            {{if .PublicURL}}<a href="{{.PublicURL}}" target="_blank" rel="noopener" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600">{{.Title}}<span aria-hidden="true" class="ml-1 text-xs text-neutral-400">↗</span><span class="sr-only">{{if $ja}}（公開ページを新しいタブで開きます）{{else}} (opens the public page in a new tab){{end}}</span></a>
-            {{else}}<a href="{{if $canEdit}}/admin/articles/{{.ID}}/edit{{else}}/admin/articles/{{.ID}}{{end}}" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600">{{.Title}}</a>{{end}}
-            <p class="mt-0.5 text-xs text-neutral-500 tabular-nums">
-              <span class="font-semibold text-neutral-700">{{formatCount .Views}}</span> PV・{{$.T "visitors"}} {{formatCount .Unique}}{{if not .PublicURL}}・{{if $ja}}未公開{{else}}Not public{{end}}{{end}}
-            </p>
-          </div>
-          {{if $canEdit}}<a href="/admin/articles/{{.ID}}/edit" class="popular-edit btn btn-secondary btn-sm shrink-0" aria-label="{{if $ja}}{{.Title}} を編集{{else}}Edit {{.Title}}{{end}}">{{if $ja}}編集{{else}}Edit{{end}}</a>{{end}}
-        </li>
-        {{end}}
-      </ol>
-      {{else}}
-      <p class="py-8 text-center text-sm text-neutral-400">{{$.T "no_popular" $d.PopularDays}}</p>
+      {{if $a.DetailURL}}
+      <a id="analytics-external-link" href="{{$a.DetailURL}}" target="_blank" rel="noopener noreferrer"
+         class="btn btn-secondary btn-sm">{{$.T "analytics_open_external"}}</a>
+      {{else if and $a.Measurable $d.CanEditSettings}}
+      <a id="analytics-external-setup" href="/admin/settings/general#analytics_dashboard_url" class="text-xs text-neutral-500 underline hover:text-neutral-800">{{$.T "analytics_set_url"}}</a>
       {{end}}
-    </section>
-  </div>
+    </div>
+    {{if eq $a.State "fallback"}}<p id="analytics-notice" role="status" class="notice notice-warn mb-4">{{$.T $a.Notice}}</p>{{end}}
 
+    {{if $a.Measurable}}
+    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="{{$.T "analytics_summary"}}" role="group">
+      <div id="stat-today-views" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4">
+        <p class="text-xs font-medium text-neutral-500">{{$.T "stat_today_views"}}</p>
+        <p class="mt-1 text-3xl font-bold tabular-nums text-neutral-900">{{formatCount $r.Today.Views}}</p>
+        <p class="mt-1 text-xs text-neutral-500">{{$.T "stat_yesterday" (formatCount $r.Yesterday.Views)}}</p>
+      </div>
+      <div id="stat-today-visitors" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4">
+        <p class="text-xs font-medium text-neutral-500">{{$.T "stat_today_visitors"}}</p>
+        <p class="mt-1 text-3xl font-bold tabular-nums text-neutral-900">{{formatCount $r.Today.Visitors}}</p>
+        <p class="mt-1 text-xs text-neutral-500">{{$.T "stat_yesterday" (formatCount $r.Yesterday.Visitors)}}</p>
+      </div>
+      <div id="stat-period-views" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4">
+        <p class="text-xs font-medium text-neutral-500">{{$.T "stat_period_views" $days}}</p>
+        <p class="mt-1 text-3xl font-bold tabular-nums text-neutral-900">{{formatCount $r.Period.Views}}</p>
+        {{with $d.ViewsChange}}<p class="mt-1 text-xs text-neutral-500">{{if .Percent}}{{$.T "analytics_vs_prev" $days .Percent}}{{else}}{{$.T "analytics_vs_prev_zero" $days}}{{end}}</p>{{end}}
+      </div>
+      <div id="stat-period-visitors" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4">
+        <p class="text-xs font-medium text-neutral-500">{{$.T "stat_period_visitors" $days}}</p>
+        <p class="mt-1 text-3xl font-bold tabular-nums text-neutral-900">{{formatCount $r.Period.Visitors}}</p>
+        {{with $d.VisitorsChange}}<p class="mt-1 text-xs text-neutral-500">{{if .Percent}}{{$.T "analytics_vs_prev" $days .Percent}}{{else}}{{$.T "analytics_vs_prev_zero" $days}}{{end}}</p>{{end}}
+      </div>
+    </div>
+
+    <div class="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_24rem]">
+      <div class="flex min-w-0 flex-col gap-6">
+      <section id="pv-trend" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4">
+        <h3 id="pv-trend-title" class="text-sm font-semibold text-neutral-800">{{$.T "pv_trend" $days}}</h3>
+        <div class="pv-chart-wrap relative mt-3">
+          <svg class="pv-chart block h-auto w-full" viewBox="0 0 {{$t.Width}} {{$t.Height}}" role="img"
+               aria-labelledby="pv-trend-title pv-trend-desc">
+            <desc id="pv-trend-desc">{{if $ja}}{{$t.FirstLabel}}から{{$t.LastLabel}}までの日別PV。表で見るには下の「表で見る」を開いてください。{{else}}Daily page views from {{$t.FirstLabel}} to {{$t.LastLabel}}. To see them as a table, open "View as table" below.{{end}}</desc>
+            {{range $t.Grid}}
+            <line class="chart-grid" x1="{{$t.PlotLeft}}" x2="{{$t.PlotRight}}" y1="{{.Y}}" y2="{{.Y}}"></line>
+            <text class="chart-tick" x="{{$t.PlotLeft}}" y="{{.Y}}" dx="-6" dy="4" text-anchor="end">{{.Label}}</text>
+            {{end}}
+            <line class="chart-axis" x1="{{$t.PlotLeft}}" x2="{{$t.PlotRight}}" y1="{{$t.BaselineY}}" y2="{{$t.BaselineY}}"></line>
+            <text class="chart-tick" x="{{$t.PlotLeft}}" y="{{$t.BaselineY}}" dx="-6" dy="4" text-anchor="end">0</text>
+            {{range $t.Bars}}
+            <g class="chart-bar{{if .IsToday}} is-today{{end}}" tabindex="0" data-date="{{.Date}}" data-views="{{formatCount .Views}}"
+               data-visitors="{{formatCount .Unique}}" data-x="{{.TooltipX}}" data-y="{{.TooltipY}}"
+               aria-label="{{if $ja}}{{.Date}} PV {{.Views}}・訪問者 {{.Unique}}{{else}}{{.Date}} PV {{.Views}}, visitors {{.Unique}}{{end}}">
+              <rect class="chart-hit" x="{{.HitX}}" y="{{$t.PlotTop}}" width="{{.HitWidth}}" height="{{$t.PlotHeight}}"></rect>
+              {{with .Path}}<path class="chart-mark" d="{{.}}"></path>{{end}}
+              {{if .IsMaxValue}}<text class="chart-value" x="{{.TooltipX}}" y="{{.TooltipY}}" dy="-6" text-anchor="middle">{{formatCount .Views}}</text>{{end}}
+            </g>
+            {{end}}
+            <text class="chart-tick" x="{{$t.PlotLeft}}" y="{{$t.BaselineY}}" dy="18">{{$t.FirstLabel}}</text>
+            <text class="chart-tick" x="{{$t.PlotRight}}" y="{{$t.BaselineY}}" dy="18" text-anchor="end">{{if $ja}}今日（{{$t.LastLabel}}）{{else}}Today ({{$t.LastLabel}}){{end}}</text>
+          </svg>
+          <div id="pv-tooltip" class="chart-tooltip" role="status" hidden></div>
+          {{if $t.Empty}}
+          <p id="pv-trend-empty" class="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-neutral-500">
+            {{$.T "pv_empty"}}
+          </p>
+          {{end}}
+        </div>
+        <details class="mt-3 text-sm">
+          <summary class="cursor-pointer select-none text-xs text-neutral-500 hover:text-neutral-800">{{$.T "view_as_table"}}</summary>
+          <div class="mt-2 max-h-64 overflow-y-auto">
+            <table class="w-full text-left text-xs">
+              <thead class="sticky top-0 bg-white text-neutral-500"><tr><th class="py-1 pr-3 font-medium">{{$.T "date_in_zone" $d.TimeZone}}</th><th class="py-1 pr-3 text-right font-medium">{{$.T "pv"}}</th><th class="py-1 text-right font-medium">{{$.T "visitors"}}</th></tr></thead>
+              <tbody class="divide-y divide-neutral-100 tabular-nums">
+                {{range $t.Bars}}<tr><td class="py-1 pr-3">{{.Date}}</td><td class="py-1 pr-3 text-right">{{formatCount .Views}}</td><td class="py-1 text-right">{{formatCount .Unique}}</td></tr>{{end}}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+
+      {{/* 流入元: 読者がどこから来たか（Referer のホスト名だけ。空は直接）。横棒は最も多い流入元に対する長さ。 */}}
+      <section id="referrers" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4" aria-labelledby="referrers-title">
+        <h3 id="referrers-title" class="text-sm font-semibold text-neutral-800">{{$.T "analytics_referrers"}}</h3>
+        <p class="mb-3 text-xs text-neutral-500">{{$.T "analytics_referrers_desc" $days}}</p>
+        {{if $d.Referrers}}
+        <ol class="flex flex-col gap-2.5">
+          {{range $d.Referrers}}
+          <li class="referrer-row">
+            <div class="flex items-baseline justify-between gap-3 text-sm">
+              <span class="referrer-host min-w-0 truncate {{if .Host}}text-neutral-800{{else}}text-neutral-600{{end}}">{{if .Host}}{{.Host}}{{else}}{{$.T "analytics_referrer_direct"}}{{end}}</span>
+              <span class="shrink-0 tabular-nums text-neutral-700">{{formatCount .Views}}</span>
+            </div>
+            <svg class="referrer-bar mt-1 block h-1.5 w-full overflow-hidden rounded-full" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              <rect class="fill-neutral-100" x="0" y="0" width="100" height="6"></rect>
+              <rect class="fill-zinc-500" x="0" y="0" width="{{.Bar}}" height="6"></rect>
+            </svg>
+          </li>
+          {{end}}
+        </ol>
+        {{else}}
+        <p class="py-6 text-center text-sm text-neutral-400">{{$.T "analytics_no_referrers" $days}}</p>
+        {{end}}
+      </section>
+      </div>
+
+      <section id="popular-articles" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4" aria-labelledby="popular-title">
+        <h3 id="popular-title" class="text-sm font-semibold text-neutral-800">{{$.T "analytics_top_pages"}}</h3>
+        <p class="mb-3 text-xs text-neutral-500">{{$.T "analytics_top_pages_desc" $days}}</p>
+        {{if $d.TopPages}}
+        <ol class="flex flex-col divide-y divide-neutral-100">
+          {{range $d.TopPages}}
+          <li class="popular-row flex items-start gap-3 py-2.5">
+            <span class="rank-badge rank-{{.Rank}}" aria-label="{{$.T "rank_unit" .Rank}}">{{.Rank}}</span>
+            <div class="min-w-0 flex-1">
+              {{/* 公開中なら公開ページ（新しいタブ）、未公開なら編集画面（編集できなければ閲覧画面）へ。記事と照合できなかったパスはそのまま出す。 */}}
+              {{if .PublicURL}}<a href="{{.PublicURL}}" target="_blank" rel="noopener" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600 [overflow-wrap:anywhere]">{{if .ID}}{{.Title}}{{else if eq .Path "/"}}{{$.T "analytics_home_page"}}{{else}}{{.Path}}{{end}}<span aria-hidden="true" class="ml-1 text-xs text-neutral-400">↗</span><span class="sr-only">{{if $ja}}（公開ページを新しいタブで開きます）{{else}} (opens the public page in a new tab){{end}}</span></a>
+              {{else}}<a href="{{if $canEdit}}/admin/articles/{{.ID}}/edit{{else}}/admin/articles/{{.ID}}{{end}}" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600">{{.Title}}</a>{{end}}
+              <p class="mt-0.5 text-xs text-neutral-500 tabular-nums">
+                <span class="font-semibold text-neutral-700">{{formatCount .Views}}</span> PV{{if and .ID (not .PublicURL)}}・{{if $ja}}未公開{{else}}Not public{{end}}{{end}}
+              </p>
+            </div>
+            {{if and $canEdit .ID}}<a href="/admin/articles/{{.ID}}/edit" class="popular-edit btn btn-secondary btn-sm shrink-0" aria-label="{{if $ja}}{{.Title}} を編集{{else}}Edit {{.Title}}{{end}}">{{if $ja}}編集{{else}}Edit{{end}}</a>{{end}}
+          </li>
+          {{end}}
+        </ol>
+        {{else}}
+        <p class="py-8 text-center text-sm text-neutral-400">{{$.T "analytics_no_top_pages" $days}}</p>
+        {{end}}
+      </section>
+    </div>
+    {{else}}
+    {{/* 測れないとき: 数字・グラフは出さず、理由と選べる道（外部の解析サービスをつなぐ・公開サーバーで公開する）を出す。 */}}
+    <div id="analytics-unmeasurable" class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
+      <p class="text-sm font-semibold text-neutral-800">{{$.T "analytics_unmeasurable_title"}}</p>
+      <p class="mt-1 text-sm text-neutral-600">{{$.T "analytics_unmeasurable_body"}}</p>
+      <ul class="mt-3 flex list-disc flex-col gap-2 pl-5 text-sm text-neutral-700">
+        <li id="analytics-option-external">{{$.T "analytics_option_external"}}{{if $d.CanEditSettings}} <a href="/admin/settings/general#analytics" class="whitespace-nowrap text-zinc-700 underline hover:text-neutral-900">{{$.T "analytics_option_external_link"}}</a>{{end}}</li>
+        <li id="analytics-option-server">{{$.T "analytics_option_server"}}{{if $d.CanEditSettings}} <a href="/admin/settings/remote" class="whitespace-nowrap text-zinc-700 underline hover:text-neutral-900">{{$.T "analytics_option_server_link"}}</a>{{end}}</li>
+      </ul>
+      {{if not $d.CanEditSettings}}<p id="analytics-ask-admin" class="mt-3 text-xs text-neutral-500">{{$.T "analytics_option_ask_admin"}}</p>{{end}}
+    </div>
+    {{end}}
+  </section>
 
   {{/* 下段: 正常に動いている「サイトに反映」と自動バックアップを、1行ずつの状態として出す。 */}}
   {{if and (.User.HasRole "admin") (or (not $d.PublishAttention) (and .Desktop (not $d.BackupAttention)))}}

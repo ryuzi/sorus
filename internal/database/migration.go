@@ -309,3 +309,15 @@ const schemaV14 = `SELECT 1;`
 // schemaV15 は固定ページの階層（親ページ parent_id と並び順 sort_order）を articles に足す。列の有無を確かめてから
 // 足すため、列の追加と索引 idx_articles_parent_sort は addPageHierarchy（migrationHooks）で行う。SQL の本体はない。
 const schemaV15 = `SELECT 1;`
+
+// schemaV16 は流入元（Referer のホスト名だけ）の日次集計の表を足す（アクセス解析の統一、docs/specs/analytics-unify.md）。
+// host は小文字のホスト名で、空文字は直接（ブックマーク・URL の入力・自サイト内の移動など）。パス・クエリ・IP アドレスは
+// 保存しない。日付は site_views_daily と同じくサイトのタイムゾーンの暦日。既存の表は変えず、表が先にあっても失敗しない。
+const schemaV16 = `
+CREATE TABLE IF NOT EXISTS referrer_views_daily (
+    date  TEXT NOT NULL,
+    host  TEXT NOT NULL DEFAULT '',
+    views INTEGER NOT NULL DEFAULT 0 CHECK(views >= 0),
+    PRIMARY KEY(date, host)
+);
+`

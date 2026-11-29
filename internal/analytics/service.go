@@ -1,7 +1,9 @@
-// Package analytics records privacy-preserving local page-view statistics.
+// Package analytics records privacy-preserving local page-view statistics and reads them, like any other
+// source of reader statistics, as a Report (see Provider).
 package analytics
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -41,11 +43,14 @@ type event struct {
 	articleID string
 	date      string
 	visitor   string
+	// referrer は流入元のホスト名（"" は直接）。
+	referrer string
 }
 type aggregate struct{ views, unique int64 }
 
-// Service batches page views in memory and persists only daily aggregates.
-// Daily dates are calendar days in the service's location (see WithLocation).
+// Service batches page views in memory and persists only daily aggregates: views and unique visitors per
+// article and per site, and views per referrer host. Daily dates are calendar days in the service's location
+// (see WithLocation). Service is also the built-in Provider (SourceBuiltin).
 type Service struct {
 	db       *sqlx.DB
 	loc      *time.Location
@@ -119,11 +124,23 @@ func (s *Service) rotateSalt(now time.Time) error {
 	return nil
 }
 
-// RecordView queues a page view. It returns false for bots, blank article IDs,
-// a closed service, or a full buffer; accepted views are persisted asynchronously.
+// RecordView queues a page view without a referrer (counted as direct). See RecordViewFrom.
 func (s *Service) RecordView(articleID, ip, userAgent string) bool {
+	return s.RecordViewFrom(articleID, ip, userAgent, "")
+}
+
+// RecordViewFrom queues a page view that came from referrerHost (see ReferrerHost; "" is direct). It returns
+// false for bots, blank article IDs, a closed service, or a full buffer; accepted views are persisted
+// asynchronously. Only the referrer's host name is kept: anything that is not a plain host name, or that points
+// to this computer, is counted as direct. The IP address and User-Agent are only hashed with a daily salt to
+// count unique visitors and are never stored.
+func (s *Service) RecordViewFrom(articleID, ip, userAgent, referrerHost string) bool {
 	if strings.TrimSpace(articleID) == "" || botUserAgent.MatchString(userAgent) {
 		return false
+	}
+	referrer := normalizeHost(referrerHost)
+	if referrer != "" && isLocalHost(referrer) {
+		referrer = ""
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -132,7 +149,7 @@ func (s *Service) RecordView(articleID, ip, userAgent string) bool {
 	}
 	mac := hmac.New(sha256.New, s.salt)
 	_, _ = mac.Write([]byte(ip + "\x00" + userAgent))
-	e := event{articleID: articleID, date: s.day, visitor: string(mac.Sum(nil))}
+	e := event{articleID: articleID, date: s.day, visitor: string(mac.Sum(nil)), referrer: referrer}
 	select {
 	case s.events <- e:
 		return true
@@ -154,8 +171,10 @@ func (s *Service) run() {
 	siteTotals := make(map[string]aggregate)
 	articleUnique := make(map[string]map[string]struct{})
 	siteUnique := make(map[string]map[string]struct{})
+	// referrerTotals は "日付\x00ホスト名" ごとの閲覧数。
+	referrerTotals := make(map[string]int64)
 	flush := func() error {
-		if len(articleTotals) == 0 && len(siteTotals) == 0 {
+		if len(articleTotals) == 0 && len(siteTotals) == 0 && len(referrerTotals) == 0 {
 			return nil
 		}
 		tx, err := s.db.Beginx()
@@ -180,11 +199,20 @@ func (s *Service) run() {
 				return fmt.Errorf("analytics: flush site views: %w", err)
 			}
 		}
+		for key, views := range referrerTotals {
+			date, host, _ := strings.Cut(key, "\x00")
+			if _, err = tx.Exec(`INSERT INTO referrer_views_daily (date, host, views) VALUES (?, ?, ?)
+				ON CONFLICT(date, host) DO UPDATE SET views = views + excluded.views`, date, host, views); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("analytics: flush referrer views: %w", err)
+			}
+		}
 		if err = tx.Commit(); err != nil {
 			return fmt.Errorf("analytics: commit flush: %w", err)
 		}
 		clear(articleTotals)
 		clear(siteTotals)
+		clear(referrerTotals)
 		return nil
 	}
 	consume := func(e event) {
@@ -209,6 +237,7 @@ func (s *Service) run() {
 			s.unique++
 		}
 		siteTotals[e.date] = s
+		referrerTotals[e.date+"\x00"+e.referrer]++
 	}
 	for {
 		select {
@@ -298,4 +327,82 @@ func (s *Service) GetSiteStats(days int) ([]Stats, error) {
 		return nil, fmt.Errorf("analytics: get site stats: %w", err)
 	}
 	return result, nil
+}
+
+// Service は内蔵の集計の Provider。
+var _ Provider = (*Service)(nil)
+
+// Report は直近 days 日（今日を含む）の内蔵の集計を返す（SourceBuiltin）。日付はサービスのタイムゾーンの暦日。
+// TopPages は記事 ID とタイトルだけを持つ（公開 URL は画面側が記事の種類・トップページの設定から決める）。
+// days が 1 未満なら 1 日とみなす。
+func (s *Service) Report(ctx context.Context, days int) (Report, error) {
+	days = max(days, 1)
+	today := s.now().In(s.loc)
+	start := today.AddDate(0, 0, -(days - 1))
+	prevStart := start.AddDate(0, 0, -days)
+	from, to := s.date(start), s.date(today)
+
+	var rows []Stats
+	if err := s.db.SelectContext(ctx, &rows, `SELECT date, views, unique_visitors FROM site_views_daily WHERE date BETWEEN ? AND ?`,
+		s.date(prevStart), to); err != nil {
+		return Report{}, fmt.Errorf("analytics: report site views: %w", err)
+	}
+	byDate := make(map[string]Totals, len(rows))
+	for _, r := range rows {
+		byDate[r.Date] = Totals{Views: r.Views, Visitors: r.UniqueVisitors}
+	}
+	r := Report{Source: SourceBuiltin, Daily: make([]DailyPoint, 0, days), TopPages: []PageViews{}, Referrers: []ReferrerViews{}}
+	for i := range days {
+		d := s.date(start.AddDate(0, 0, i))
+		t := byDate[d]
+		r.Daily = append(r.Daily, DailyPoint{Date: d, Views: t.Views, Visitors: t.Visitors})
+		r.Period.Views, r.Period.Visitors = r.Period.Views+t.Views, r.Period.Visitors+t.Visitors
+		p := byDate[s.date(prevStart.AddDate(0, 0, i))]
+		r.PrevPeriod.Views, r.PrevPeriod.Visitors = r.PrevPeriod.Views+p.Views, r.PrevPeriod.Visitors+p.Visitors
+	}
+	r.Today, r.Yesterday = byDate[to], byDate[s.date(today.AddDate(0, 0, -1))]
+
+	var pages []struct {
+		ArticleID string `db:"article_id"`
+		Title     string `db:"title"`
+		Views     int64  `db:"views"`
+	}
+	if err := s.db.SelectContext(ctx, &pages, `SELECT v.article_id, a.title, SUM(v.views) AS views
+		FROM article_views_daily v JOIN articles a ON a.id = v.article_id
+		WHERE v.date BETWEEN ? AND ? GROUP BY v.article_id ORDER BY views DESC, v.article_id LIMIT ?`, from, to, TopLimit); err != nil {
+		return Report{}, fmt.Errorf("analytics: report top pages: %w", err)
+	}
+	for _, p := range pages {
+		r.TopPages = append(r.TopPages, PageViews{ArticleID: p.ArticleID, Title: p.Title, Views: p.Views})
+	}
+	var refs []struct {
+		Host  string `db:"host"`
+		Views int64  `db:"views"`
+	}
+	if err := s.db.SelectContext(ctx, &refs, `SELECT host, SUM(views) AS views FROM referrer_views_daily
+		WHERE date BETWEEN ? AND ? GROUP BY host ORDER BY views DESC, host LIMIT ?`, from, to, TopLimit); err != nil {
+		return Report{}, fmt.Errorf("analytics: report referrers: %w", err)
+	}
+	for _, ref := range refs {
+		r.Referrers = append(r.Referrers, ReferrerViews{Host: ref.Host, Views: ref.Views})
+	}
+	return r, nil
+}
+
+// ArticleViews は記事 ID ごとの直近 days 日（今日を含む）の閲覧数を返す。days が 1 未満なら 1 日とみなす。
+func (s *Service) ArticleViews(ctx context.Context, days int) (map[string]int64, error) {
+	from, to := s.period(max(days, 1))
+	var rows []struct {
+		ArticleID string `db:"article_id"`
+		Views     int64  `db:"views"`
+	}
+	if err := s.db.SelectContext(ctx, &rows, `SELECT article_id, SUM(views) AS views FROM article_views_daily
+		WHERE date BETWEEN ? AND ? GROUP BY article_id`, from, to); err != nil {
+		return nil, fmt.Errorf("analytics: article views: %w", err)
+	}
+	views := make(map[string]int64, len(rows))
+	for _, r := range rows {
+		views[r.ArticleID] = r.Views
+	}
+	return views, nil
 }

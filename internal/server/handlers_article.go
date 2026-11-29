@@ -73,8 +73,8 @@ type articleRow struct {
 	PublishedAt *time.Time `db:"published_at"`
 	// LockedBy は有効なロックの保持者の表示名。ロックが無ければ空。
 	LockedBy string `db:"locked_by_name"`
-	// TotalViews は公開ページの累計 PV（日次集計の合計。直近10秒以内の閲覧はまだ含まない）。
-	TotalViews int64 `db:"total_views"`
+	// Views は直近 analyticsDays 日の閲覧数（選んだ出どころの数字。listData.ShowViews が false なら使わない）。
+	Views int64 `db:"-"`
 	// Kind は記事の種類。公開ページの確認リンク（/articles/<slug> か /<slug>）に使う。
 	Kind article.Kind `db:"kind"`
 	// 多言語ステータス
@@ -138,6 +138,11 @@ type listData struct {
 	DeletedTitle string
 	// TrashTotal はゴミ箱の記事とページの合計（「ゴミ箱を空にする」の対象）。ゴミ箱のタブでだけ数える。
 	TrashTotal int
+	// ShowViews は閲覧数の列を出すか（読者の数字を出せるとき）。ViewsDays はその期間、ViewsSource は出どころの1行の
+	// i18n キー（analyticsView）。
+	ShowViews   bool
+	ViewsDays   int
+	ViewsSource string
 	// TrashNotice はゴミ箱の操作の結果を伝える文（?trash=restored|purged|emptied）。無ければ空。
 	TrashNotice string
 	// Sort は並び順（listSorts のどれか）。空ならタブごとの既定の並び順。
@@ -348,6 +353,15 @@ type editData struct {
 	// ParentPages は固定ページの編集で「親ページ」の欄に出す候補（ゴミ箱にない固定ページを階層の順に。自分自身と
 	// 自分の子孫は除く）。固定ページの編集のときだけ renderEditPage が埋める。
 	ParentPages []parentPageOption
+	// Views は公開中の記事の、直近の閲覧数の1行。公開中でないとき・読者の数字を出せないときは nil。
+	Views *articleViewsLine
+}
+
+// articleViewsLine は編集画面に出す「直近 Days 日で Count 回読まれています」と、数字の出どころ（i18n キー）。
+type articleViewsLine struct {
+	Count       int64
+	Days        int
+	SourceLabel string
 }
 
 // parentPageOption は「親ページ」の欄の選択肢1つ。
@@ -433,16 +447,26 @@ func (s *Server) handleArticleList(c echo.Context) error {
 		return err
 	}
 	setRowDates(rows, uiLang)
+	views, av, err := s.articleViews(c.Request().Context(), analyticsDays)
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		rows[i].Views = views[rows[i].ID]
+	}
 
 	data := listData{
-		Kind:       kind,
-		Status:     status,
-		Rows:       rows,
-		Page:       pageNum,
-		CanPublish: canPublish(currentUser(c)),
-		Lang:       currentLang,
-		Query:      searchQuery,
-		Sort:       sort,
+		ShowViews:   av.Measurable(),
+		ViewsDays:   av.Days,
+		ViewsSource: av.SourceLabel,
+		Kind:        kind,
+		Status:      status,
+		Rows:        rows,
+		Page:        pageNum,
+		CanPublish:  canPublish(currentUser(c)),
+		Lang:        currentLang,
+		Query:       searchQuery,
+		Sort:        sort,
 
 		MultilingualEnabled: s.isMultilingualEnabled(),
 	}
@@ -1063,6 +1087,15 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 		}
 	}
 	if !data.IsNew {
+		if data.Form.Status == article.StatusPublished && data.Form.ID != "" {
+			views, av, err := s.articleViews(c.Request().Context(), analyticsDays)
+			if err != nil {
+				return err
+			}
+			if av.Measurable() {
+				data.Views = &articleViewsLine{Count: views[data.Form.ID], Days: av.Days, SourceLabel: av.SourceLabel}
+			}
+		}
 		if data.Attachments, err = s.attachmentList(c, data.Form.ID); err != nil {
 			return err
 		}
@@ -1543,7 +1576,6 @@ func (s *Server) listArticles(kind article.Kind, status article.Status, now time
 			COALESCE(NULLIF(au.display_name, ''), au.username, '') AS author_name,
 			CASE WHEN a.locked_at IS NOT NULL AND julianday(a.locked_at) > julianday(?)
 				THEN COALESCE(NULLIF(lu.display_name, ''), lu.username, '') ELSE '' END AS locked_by_name,
-			COALESCE((SELECT SUM(v.views) FROM article_views_daily v WHERE v.article_id = a.id), 0) AS total_views,
 			COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
 			COALESCE(NULLIF(a.translation_group_id, ''), a.id) AS translation_group_id,
 			COALESCE(a.source_article_id, '') AS source_article_id,
