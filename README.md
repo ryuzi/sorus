@@ -57,6 +57,8 @@ make dev
 
 詳細な仕様・CLI コマンド・環境変数については [ドキュメント一覧 (docs/README.md)](docs/README.md) を参照してください。
 
+SORUS の製品の核と設計方針は [製品原則](docs/principles.md) を参照してください。
+
 ## ドキュメント
 
 立場・目的に合わせて必要なガイドを参照できます。
