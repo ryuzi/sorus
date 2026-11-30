@@ -330,6 +330,8 @@ func TestSyncAnalyticsReportHandlerUsesOneSnapshot(t *testing.T) {
 
 // analytics_report は、集計に使った公開サーバーの日（サイトのタイムゾーン）の残り秒数を day_ends_in で返す（1秒未満は
 // 切り捨て。残りが1秒未満なら明示的な 0 = PC は覚えない）。日別の最後の日付はその日。
+// 時計（clockNow）はサーバーが裏でも読むため、ケースごとに t.Run で分け、前のケースのサーバーを止めてから
+// 次の時計にする（t.Cleanup は登録の逆順に動くので、サーバーの停止が時計を戻すより先に終わる）。
 func TestSyncAnalyticsReportDayEndsIn(t *testing.T) {
 	today := time.Now().In(jst)
 	for _, tc := range []struct {
@@ -340,16 +342,18 @@ func TestSyncAnalyticsReportDayEndsIn(t *testing.T) {
 		{700 * time.Millisecond, 59},
 		{59*time.Second + 100*time.Millisecond, 0},
 	} {
-		useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst).Add(tc.at))
-		env, _ := newAnalyticsPublicServer(t)
-		rec := env.call(env.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionAnalyticsReport, Days: 3})
-		if !strings.Contains(rec.Body.String(), fmt.Sprintf(`"day_ends_in":%d`, tc.want)) {
-			t.Errorf("at 23:59:00 + %v: body %s, want day_ends_in %d (sent even when 0)", tc.at, rec.Body.String(), tc.want)
-		}
-		res := decodeSync[SyncAnalyticsReportResponse](t, rec)
-		if len(res.Daily) != 3 || res.Daily[2].Date != today.Format(time.DateOnly) {
-			t.Errorf("daily = %+v, want 3 days ending %s", res.Daily, today.Format(time.DateOnly))
-		}
+		t.Run(fmt.Sprintf("23:59:00+%v", tc.at), func(t *testing.T) {
+			useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst).Add(tc.at))
+			env, _ := newAnalyticsPublicServer(t)
+			rec := env.call(env.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionAnalyticsReport, Days: 3})
+			if !strings.Contains(rec.Body.String(), fmt.Sprintf(`"day_ends_in":%d`, tc.want)) {
+				t.Errorf("body %s, want day_ends_in %d (sent even when 0)", rec.Body.String(), tc.want)
+			}
+			res := decodeSync[SyncAnalyticsReportResponse](t, rec)
+			if len(res.Daily) != 3 || res.Daily[2].Date != today.Format(time.DateOnly) {
+				t.Errorf("daily = %+v, want 3 days ending %s", res.Daily, today.Format(time.DateOnly))
+			}
+		})
 	}
 }
 

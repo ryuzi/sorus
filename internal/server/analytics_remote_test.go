@@ -585,6 +585,8 @@ func TestRemoteAnalyticsResponseValidation(t *testing.T) {
 		{"page with an empty path", strings.Replace(valid1, `"top_pages":[]`, `"top_pages":[{"article_id":"a","slug":"a","path":"","title":"A","views":3}]`, 1), 1, false},
 		{"referrer without a host", strings.Replace(valid1, `"referrers":[]`, `"referrers":[{"views":3}]`, 1), 1, false},
 		{"referrer with a null host", strings.Replace(valid1, `"referrers":[]`, `"referrers":[{"host":null,"views":3}]`, 1), 1, false},
+		{"old server without the end of the server's day", remoteReportJSON([]string{"2026-11-29"}, ""), 1, true},
+		{"null end of day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":null`), 1, false},
 		{"negative end of day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":-5`), 1, false},
 		{"end of day of a 26-hour day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":93600`), 1, true},
 		{"end of day beyond a day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":172800`), 1, true},

@@ -294,7 +294,8 @@ type remoteAnalyticsWire struct {
 	TopPages  []*remoteAnalyticsWireItem `json:"top_pages"`
 	Referrers []*remoteAnalyticsWireItem `json:"referrers"`
 	Articles  []*remoteAnalyticsWireItem `json:"articles"`
-	DayEndsIn *int64                     `json:"day_ends_in"`
+	// DayEndsIn は項目の有無を見るため生のまま読む（無ければ nil = 古い公開サーバー。明示的な null は "null"）。
+	DayEndsIn json.RawMessage `json:"day_ends_in"`
 }
 
 type remoteAnalyticsWireTotals struct {
@@ -315,15 +316,16 @@ func (t *remoteAnalyticsWireTotals) ok() bool { return t != nil && t.Views != ni
 // decodeRemoteAnalyticsReport は analytics_report の応答 raw を out に読み、画面に使える形かを返す。求めること: 求めた
 // action と日数、画面で使う合計（本日・昨日・期間・前の期間）の数字、日別がちょうど days 日で各日が実在する連続した暦日
 // （古い順）と数字を持つこと、一覧（ページ・流入元・記事）が配列で各要素が数字と数える先（ページのパス・流入元のホスト・
-// 記事のスラッグ。空でないこと。ただし空のホストは「直接」として受け付ける）を持つこと、DayEndsIn が負でないこと（長い日も
-// あるため上限は決めない。覚える時間は reportExpires で 10 分に収める）。
+// 記事のスラッグ。空でないこと。ただし空のホストは「直接」として受け付ける）を持つこと、DayEndsIn は項目が無い（古い
+// 公開サーバー）か負でない数であること（null は不正。長い日もあるため上限は決めない。覚える時間は reportExpires で 10 分に
+// 収める）。
 func decodeRemoteAnalyticsReport(raw []byte, days int, out *SyncAnalyticsReportResponse) bool {
 	var w remoteAnalyticsWire
 	if json.Unmarshal(raw, &w) != nil || json.Unmarshal(raw, out) != nil {
 		return false
 	}
 	if out.Action != SyncActionAnalyticsReport || out.Days != days || len(w.Daily) != days ||
-		w.DayEndsIn != nil && *w.DayEndsIn < 0 {
+		w.DayEndsIn != nil && (out.DayEndsIn == nil || *out.DayEndsIn < 0) {
 		return false
 	}
 	for _, t := range []*remoteAnalyticsWireTotals{w.Today, w.Yesterday, w.Period, w.PrevPeriod} {
