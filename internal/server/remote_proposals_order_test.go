@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"net/http"
 	"testing"
 	"time"
 
@@ -12,7 +11,7 @@ import (
 
 // 同じ記事の変更案は新しい案が前の案を置き換える。公開サーバーから写す案と、PC の AI アプリ（MCP）の案のあいだでも同じにする:
 // PC の案が新しければ、古い公開サーバーの案で上書きせず、公開サーバーの案を消す。PC の案が写した案を置き換えたときも、
-// 公開サーバーの案を消す（つながらなければ印を残し、次に一覧を読んだときに消し直す）。
+// 公開サーバーの案を消す（つながらなければ印を残し、次に一覧を読み直したときに消し直す）。
 
 func pcAgentProposal(t *testing.T, e *remoteEnv, id, title string) string {
 	t.Helper()
@@ -28,7 +27,7 @@ func pcAgentProposal(t *testing.T, e *remoteEnv, id, title string) string {
 	return p.ID
 }
 
-// 公開サーバーの古い案を PC が写す前に、PC で新しい案を作った: 一覧を読んでも PC の案を上書きせず、公開サーバーの古い案を消す。
+// 公開サーバーの古い案を PC が写す前に、PC で新しい案を作った: 一覧を読み直しても PC の案を上書きせず、公開サーバーの古い案を消す。
 func TestRemoteProposalSyncKeepsNewerLocalProposal(t *testing.T) {
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
@@ -38,7 +37,7 @@ func TestRemoteProposalSyncKeepsNewerLocalProposal(t *testing.T) {
 		CreatedAt: time.Now().UTC().Add(-time.Hour).Truncate(time.Second), Changes: mcp.ProposalChanges{Title: newTitle("公開サーバーの古い題")}})
 	local := pcAgentProposal(t, e, id, "PC の新しい題")
 
-	expectStatus(t, ed.get("/admin/manuscripts"), http.StatusOK)
+	refreshProposals(t, ed)
 	if p := loadProposal(t, e.local.db, id); p == nil || p.ID != local || p.Remote {
 		t.Fatalf("newer PC proposal overwritten by the older remote one: %+v", p)
 	}
@@ -65,7 +64,7 @@ func TestRemoteProposalSyncReplacesOlderLocalProposal(t *testing.T) {
 	seedProposalRow(t, e.remote.db, mcp.Proposal{ID: "rp-new", ArticleID: id, ProposedBy: studentA.ID,
 		CreatedAt: time.Now().UTC().Truncate(time.Second), Changes: mcp.ProposalChanges{Title: newTitle("公開サーバーの新しい題")}})
 
-	expectStatus(t, ed.get("/admin/manuscripts"), http.StatusOK)
+	refreshProposals(t, ed)
 	if p := loadProposal(t, e.local.db, id); p == nil || p.ID != "rp-new" || !p.Remote {
 		t.Fatalf("newer remote proposal not mirrored: %+v", p)
 	}
@@ -75,7 +74,7 @@ func TestRemoteProposalSyncReplacesOlderLocalProposal(t *testing.T) {
 }
 
 // PC の AI アプリの案が、写した公開サーバーの案を置き換えたら、公開サーバーの案を消す。つながらないときは印を残し、
-// 次に一覧を読んだときに PC の案を上書きせず、公開サーバーの案を消し直す。
+// 次に一覧を読み直したときに PC の案を上書きせず、公開サーバーの案を消し直す。
 func TestLocalProposalReplacingMirrorDismissesRemote(t *testing.T) {
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
@@ -83,7 +82,7 @@ func TestLocalProposalReplacingMirrorDismissesRemote(t *testing.T) {
 	newLivePair(t, e, id, "公開中の記事", "本文")
 	seedProposalRow(t, e.remote.db, mcp.Proposal{ID: "rp1", ArticleID: id, ProposedBy: studentA.ID,
 		CreatedAt: time.Now().UTC().Truncate(time.Second), Changes: mcp.ProposalChanges{Title: newTitle("公開サーバーの題")}})
-	expectStatus(t, ed.get("/admin/manuscripts"), http.StatusOK)
+	refreshProposals(t, ed)
 	if p := loadProposal(t, e.local.db, id); p == nil || p.ID != "rp1" || !p.Remote {
 		t.Fatalf("not mirrored: %+v", p)
 	}
@@ -99,7 +98,7 @@ func TestLocalProposalReplacingMirrorDismissesRemote(t *testing.T) {
 	// つながらない間に置き換えたら印を残し、つながったら写し直さずに消す。
 	seedProposalRow(t, e.remote.db, mcp.Proposal{ID: "rp2", ArticleID: id, ProposedBy: studentA.ID,
 		CreatedAt: time.Now().UTC().Add(time.Second).Truncate(time.Second), Changes: mcp.ProposalChanges{Title: newTitle("公開サーバーの次の題")}})
-	expectStatus(t, ed.get("/admin/manuscripts"), http.StatusOK)
+	refreshProposals(t, ed)
 	if p := loadProposal(t, e.local.db, id); p == nil || p.ID != "rp2" {
 		t.Fatalf("newer remote proposal not mirrored: %+v (local was %s)", p, local)
 	}
@@ -119,7 +118,7 @@ func TestLocalProposalReplacingMirrorDismissesRemote(t *testing.T) {
 	if err := e.local.server.saveRemoteConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	expectStatus(t, ed.get("/admin/manuscripts"), http.StatusOK)
+	refreshProposals(t, ed)
 	if p := loadProposal(t, e.local.db, id); p == nil || p.ID != local || p.Remote {
 		t.Errorf("PC proposal overwritten after reconnect: %+v", p)
 	}

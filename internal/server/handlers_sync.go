@@ -40,6 +40,9 @@ const (
 	maxSyncImages = 64
 	// maxPendingArticles は fetch_pending が1回に返す記事数の上限。
 	maxPendingArticles = 200
+	// maxPendingResponseBytes は fetch_pending の応答の大きさ（JSON）の上限。PC は maxRemoteResponseBytes までしか読まないため、
+	// それより小さくして余白を残す。超える分の記事は返さず、次の取得に回す（SyncPendingResponse.Truncated）。
+	maxPendingResponseBytes = 48 << 20
 	// maxSettingRunes はサイト基本設定（解析タグ以外）の各項目の最大文字数。
 	maxSettingRunes = 1000
 	// maxAnalyticsTagRunes は解析タグの最大文字数。
@@ -462,6 +465,8 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		}
 	}
 	a := &article.Article{ID: id, AuthorID: userID, CategoryID: catID}
+	// resolving は、PC がこの記事に反映して送ってきた変更案（publish_article の proposal_id。無ければ nil）。
+	var resolving *mcp.Proposal
 	if existing != nil {
 		if err := checkSyncEditable(existing, publish); err != nil {
 			return err
@@ -484,9 +489,17 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if req.BaseUpdatedAt != nil && syncUpdatedAtDiffers(a.UpdatedAt, *req.BaseUpdatedAt) {
 			return s.syncConflict(c, a)
 		}
+		if publish && strings.TrimSpace(req.ProposalID) != "" {
+			if resolving, err = s.syncProposalNamed(c, id, req.ProposalID); err != nil || resolving == nil {
+				return err
+			}
+		}
 		if catID != 0 {
 			a.CategoryID = catID
 		}
+	} else if publish && strings.TrimSpace(req.ProposalID) != "" {
+		// 記事が無ければ案も無い（ほかの PC で取り下げられた・削除された）。
+		return syncProposalChanged(c)
 	} else if a.CategoryID == 0 {
 		if a.CategoryID, err = s.syncDefaultCategoryID(ctx); err != nil {
 			return err
@@ -577,7 +590,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 	s.reindexArticle(c, a.ID)
 	s.clearSyncCheckout(c, a)
 	if publish {
-		s.syncSnapshot(c, a, userID, "同期で直接公開")
+		s.syncSnapshot(c, a, userID, proposalComment("同期で直接公開", resolving))
 		s.trackScheduled(c, a.ID)
 	} else {
 		s.syncSnapshot(c, a, userID, "同期で提出")
@@ -592,6 +605,13 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		Created: existing == nil,
 		Article: ref,
 		Images:  urls,
+	}
+	if resolving != nil {
+		// 記事を保存できたので、反映した案を消す（まだロックの中。確かめた後に置き換わった案は ID が違うため消さない）。
+		if _, err := mcp.DeleteProposal(ctx, s.db, a.ID, resolving.ID); err != nil {
+			return fmt.Errorf("server: sync publish: resolve proposal: %w", err)
+		}
+		out.ProposalResolved = true
 	}
 	if publish {
 		// PC が添付資料の無い記事の sync_attachments を省けるよう、公開サーバーにあるこの記事の添付資料の数を返す。
@@ -781,8 +801,36 @@ func (s *Server) syncFetchPending(c echo.Context) error {
 			live = append(live, p)
 		}
 	}
+	truncated, err := fitPendingBudget(maxPendingResponseBytes, &articles, &scheduled, &drafts, &live)
+	if err != nil {
+		return err
+	}
 	return c.JSON(http.StatusOK, SyncPendingResponse{Action: SyncActionFetchPending, Articles: articles, Scheduled: scheduled,
-		Drafts: drafts, Proposals: live})
+		Drafts: drafts, Proposals: live, Truncated: truncated})
+}
+
+// fitPendingBudget は lists の記事を JSON にしたときの大きさを、校閲待ち・予約中・下書き・変更案の順に足していき、
+// 合計が budget に収まる記事だけを残す（収まらない記事は外し、後ろの小さな記事は残す。どの一覧も古い順のまま）。
+// 外した記事があれば true を返す。
+func fitPendingBudget(budget int, lists ...*[]SyncPendingArticle) (bool, error) {
+	used, truncated := 0, false
+	for _, list := range lists {
+		kept := (*list)[:0]
+		for _, p := range *list {
+			b, err := json.Marshal(p)
+			if err != nil {
+				return false, fmt.Errorf("server: sync fetch pending: measure: %w", err)
+			}
+			if used+len(b)+1 > budget {
+				truncated = true
+				continue
+			}
+			used += len(b) + 1
+			kept = append(kept, p)
+		}
+		*list = kept
+	}
+	return truncated, nil
 }
 
 // syncPullArticle は記事 article_id 1件を、本文と、公開サーバーにある参照画像のファイル名とともに返す。
@@ -1569,6 +1617,7 @@ func (s *Server) syncProposalSummary(c echo.Context, cur *article.Article) (*Syn
 	out := &SyncProposalSummary{
 		ID: p.ID, Kind: p.Kind, ProposedBy: by, CreatedAt: p.CreatedAt, Connection: p.Connection,
 		HasTitle: p.Changes.Title != nil, HasExcerpt: p.Changes.Excerpt != nil, HasContent: p.Changes.ContentMarkdown != nil,
+		SourceArticleID: p.SourceArticleID, SourceLang: p.SourceLang, SourceBase: p.SourceBase,
 	}
 	if out.HasTitle {
 		out.Title = next.Title
@@ -1692,7 +1741,11 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 		return echo.NewHTTPError(http.StatusNotFound, "この記事に確認待ちの変更案はありません")
 	}
 	if want := strings.TrimSpace(req.ProposalID); want != "" && want != p.ID {
-		return echo.NewHTTPError(http.StatusConflict, "確かめた変更案は、その後に届いた新しい案に置き換わりました。今の案を確かめてください")
+		return syncProposalChanged(c)
+	}
+	// 差分を見せた後に記事が変わっていれば、表示していない変更を案で上書きしないよう、案を残して今の記事を返す。
+	if action == SyncProposalAccept && req.BaseUpdatedAt != nil && syncUpdatedAtDiffers(a.UpdatedAt, *req.BaseUpdatedAt) {
+		return s.syncConflict(c, a)
 	}
 
 	if action == SyncProposalAccept {
@@ -1722,7 +1775,7 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 		if a, err = s.articles.GetByID(id); err != nil {
 			return err
 		}
-		s.syncSnapshot(c, a, userID, proposalComment("同期で変更案を取り込み", p.ID))
+		s.syncSnapshot(c, a, userID, proposalComment("同期で変更案を取り込み", p))
 	}
 	if _, err := mcp.DeleteProposal(ctx, s.db, id, p.ID); err != nil {
 		return fmt.Errorf("server: sync resolve proposal: %w", err)
@@ -1739,4 +1792,25 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 		return err
 	}
 	return c.JSON(http.StatusOK, SyncResolveProposalResponse{Action: SyncActionResolveProposal, ProposalAction: action, Article: out[0]})
+}
+
+// syncProposalNamed は、ロックの中で記事 id の今の変更案が proposalID かを確かめ、その案を返す。違えば（置き換わった・
+// 破棄された）409（SyncProposalChangedCode）の応答を書いて nil を返す。
+func (s *Server) syncProposalNamed(c echo.Context, id, proposalID string) (*mcp.Proposal, error) {
+	p, err := mcp.LoadProposal(c.Request().Context(), s.db, id)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil || p.ID != strings.TrimSpace(proposalID) {
+		return nil, syncProposalChanged(c)
+	}
+	return p, nil
+}
+
+// syncProposalChanged は、PC が名指しした変更案が公開サーバーでほかの案に置き換わったか破棄されていたときの 409 の応答を書く。
+func syncProposalChanged(c echo.Context) error {
+	return c.JSON(http.StatusConflict, map[string]any{
+		"code":    SyncProposalChangedCode,
+		"message": "確かめた変更案は、公開サーバーでほかの案に置き換わったか破棄されています。今の案を確かめてください",
+	})
 }

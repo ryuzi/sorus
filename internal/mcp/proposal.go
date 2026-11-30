@@ -200,14 +200,15 @@ func DeleteProposal(ctx context.Context, db sqlx.ExecerContext, articleID, propo
 	return n > 0, nil
 }
 
-// saveProposal は p を記事の変更案として保存し、置き換えた前の案を返す（無ければ nil）。p.ID と p.CreatedAt はここで決める。
+// saveProposal は p を記事の変更案として保存し、置き換えた前の案を返す（無ければ nil）。p.ID と p.CreatedAt はここで決める
+// （CreatedAt は秒未満も残す。公開サーバーの案と同じ秒に出た案でも、どちらが新しいかを比べられるように）。
 func saveProposal(ctx context.Context, db *sqlx.DB, p *Proposal) (prev *Proposal, err error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return nil, fmt.Errorf("mcp: proposal id: %w", err)
 	}
 	p.ID = hex.EncodeToString(b)
-	p.CreatedAt = time.Now().UTC().Truncate(time.Second)
+	p.CreatedAt = time.Now().UTC()
 	value, err := json.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("mcp: encode proposal: %w", err)

@@ -155,7 +155,7 @@ func TestProposalIsConfirmedInEditorBeforeReplacingContent(t *testing.T) {
 		t.Errorf("proposal left after confirmed save: %+v", p)
 	}
 	comments := revisionCommentsOf(t, env.db, id)
-	if last := comments[len(comments)-1]; last != "下書き保存（AIアプリの変更案を反映）" {
+	if last := comments[len(comments)-1]; last != "下書き保存（AIアプリの変更案を反映: 山田のエージェント）" {
 		t.Errorf("revision comments = %v", comments)
 	}
 	res2 := suzuki.get("/admin/articles/" + id + "/edit")

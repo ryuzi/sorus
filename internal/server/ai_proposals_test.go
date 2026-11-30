@@ -169,9 +169,19 @@ func rowHTML(t *testing.T, body, id string) string {
 // newLivePair は PC と公開サーバーの両方に、同じ ID の公開中の記事を置く（PC から公開サーバーへ公開した記事）。
 func newLivePair(t *testing.T, e *remoteEnv, id, title, content string) {
 	t.Helper()
-	a := article.Article{ID: id, Title: title, Slug: id, ContentMarkdown: content, Status: article.StatusPublished, AuthorID: studentA.ID}
+	newLivePairWith(t, e, article.Article{ID: id, Title: title, Slug: id, ContentMarkdown: content, Status: article.StatusPublished,
+		AuthorID: studentA.ID})
+}
+
+// newLivePairWith は PC と公開サーバーの両方に同じ公開中の記事 a を置き、PC から公開したときと同じく、公開サーバーの
+// 更新日時を PC の記事に残す（PC の記事は公開サーバーと同じ版）。
+func newLivePairWith(t *testing.T, e *remoteEnv, a article.Article) {
+	t.Helper()
 	seedArticle(t, e.local.db, a)
 	seedArticle(t, e.remote.db, a)
+	if err := e.local.server.articles.SetRemoteUpdatedAt(context.Background(), a.ID, e.remote.getArticle(a.ID).UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // 公開サーバー: 公開中の記事への案は、fetch_pending の proposals で返す（予約中の記事・案の無い記事は入れない）。案の中身は
@@ -226,7 +236,7 @@ func TestSyncFetchPendingReturnsLiveProposals(t *testing.T) {
 	}
 }
 
-// PC: 公開サーバーの公開中の記事への案は、「届いた原稿」やダッシュボードの一覧を読んだときに PC の同じ記事に写り、
+// PC: 公開サーバーの公開中の記事への案は、ダッシュボードが一覧を読み直したとき（POST）に PC の同じ記事に写り、
 // ダッシュボード・「届いた原稿」・編集画面の差分に出る。編集画面で反映して保存すると、PC の記事が変わり、いつもどおり
 // 公開サーバーへ公開され、案は PC と公開サーバーの両方から消える。
 func TestRemoteLiveProposalAppliedOnPC(t *testing.T) {
@@ -238,11 +248,11 @@ func TestRemoteLiveProposalAppliedOnPC(t *testing.T) {
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
 		Changes:   mcp.ProposalChanges{Title: newTitle("AI の題"), ContentMarkdown: newTitle("一\nAI の二\n三")}})
 
-	// ダッシュボードの一覧を読むと写り、ダッシュボードに読み直しを知らせる。2回目は変わらない。
+	// ダッシュボードの一覧を読み直すと写り、ダッシュボードに読み直しを知らせる。2回目は変わらない。
 	var pending struct {
 		ProposalsChanged bool `json:"proposals_changed"`
 	}
-	expectStatus(t, ed.getJSON("/admin/remote/pending", &pending), http.StatusOK)
+	expectStatus(t, ed.postJSON("/admin/remote/pending", nil, &pending), http.StatusOK)
 	if !pending.ProposalsChanged {
 		t.Error("first load did not report proposals_changed")
 	}
@@ -251,7 +261,7 @@ func TestRemoteLiveProposalAppliedOnPC(t *testing.T) {
 		p.Changes.Title == nil || *p.Changes.Title != "AI の題" {
 		t.Fatalf("mirrored proposal = %+v", p)
 	}
-	expectStatus(t, ed.getJSON("/admin/remote/pending", &pending), http.StatusOK)
+	expectStatus(t, ed.postJSON("/admin/remote/pending", nil, &pending), http.StatusOK)
 	if pending.ProposalsChanged {
 		t.Error("second load reported proposals_changed")
 	}
@@ -263,7 +273,7 @@ func TestRemoteLiveProposalAppliedOnPC(t *testing.T) {
 	expectContains(t, sectionHTML(t, ed.get("/admin").Body, "ai-proposals"), "AI からの変更案が 1 件あります",
 		"山田さん・Claude（山田）・公開サーバー経由・", `href="/admin/articles/`+id+`/edit#article-proposal"`)
 	inbox := sectionHTML(t, ed.get("/admin/manuscripts").Body, "manuscript-proposals")
-	expectContains(t, inbox, "公開中の記事への変更案（1件）", `data-id="`+id+`" data-status="published"`, `data-pill="proposal"`,
+	expectContains(t, inbox, "公開中・予約中の記事への変更案（1件）", `data-id="`+id+`" data-status="published"`, `data-pill="proposal"`,
 		`href="/admin/articles/`+id+`/edit#article-proposal" data-proposal-edit`, "山田さん・Claude（山田）・")
 	expectNotContains(t, inbox, `data-proposal-template="`+id+`"`, "data-proposal-remote-only")
 
@@ -295,7 +305,7 @@ func TestRemoteLiveProposalAppliedOnPC(t *testing.T) {
 }
 
 // PC で写した案を破棄すると、公開サーバーの案も消え、記事はどちらも変わらない。公開サーバーにつながらないときは
-// 印を残し、次に一覧を読んだときに写し直さず、公開サーバーの案を消し直す。
+// 印を残し、次に一覧を読み直したときに写し直さず、公開サーバーの案を消し直す。
 func TestRemoteLiveProposalDiscardedOnBothSides(t *testing.T) {
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
@@ -303,7 +313,7 @@ func TestRemoteLiveProposalDiscardedOnBothSides(t *testing.T) {
 	newLivePair(t, e, id, "公開中の記事", "本文")
 	seedProposalRow(t, e.remote.db, mcp.Proposal{ID: "rp1", ArticleID: id, ProposedBy: studentA.ID, CreatedAt: time.Now().UTC(),
 		Changes: mcp.ProposalChanges{Title: newTitle("AI の題")}})
-	expectStatus(t, ed.get("/admin/manuscripts"), http.StatusOK)
+	refreshProposals(t, ed)
 	if p := loadProposal(t, e.local.db, id); p == nil || p.ID != "rp1" {
 		t.Fatalf("not mirrored: %+v", p)
 	}
@@ -324,10 +334,11 @@ func TestRemoteLiveProposalDiscardedOnBothSides(t *testing.T) {
 		t.Fatalf("done mark = %q", done)
 	}
 
-	// つながったら、一覧を読んだときに写し直さず、公開サーバーの案を消す。
+	// つながったら、一覧を読み直したときに写し直さず、公開サーバーの案を消す。
 	if err := e.local.server.saveRemoteConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
+	refreshProposals(t, ed)
 	page := ed.get("/admin/manuscripts")
 	expectStatus(t, page, http.StatusOK)
 	expectNotContains(t, page.Body, `id="manuscript-proposals"`)
@@ -344,14 +355,14 @@ func TestRemoteLiveProposalDiscardedOnBothSides(t *testing.T) {
 	// 公開サーバーで案が新しい案に置き換わったら、その案を写し直す。公開サーバーで消えた案の写しは消す。
 	seedProposalRow(t, e.remote.db, mcp.Proposal{ID: "rp2", ArticleID: id, ProposedBy: studentA.ID, CreatedAt: time.Now().UTC(),
 		Changes: mcp.ProposalChanges{Title: newTitle("AI の新しい題")}})
-	expectStatus(t, ed.get("/admin/manuscripts"), http.StatusOK)
+	refreshProposals(t, ed)
 	if p := loadProposal(t, e.local.db, id); p == nil || p.ID != "rp2" {
 		t.Fatalf("newer proposal not mirrored: %+v", p)
 	}
 	if _, err := mcp.DeleteProposal(context.Background(), e.remote.db, id, "rp2"); err != nil {
 		t.Fatal(err)
 	}
-	expectStatus(t, ed.get("/admin/manuscripts"), http.StatusOK)
+	refreshProposals(t, ed)
 	if p := loadProposal(t, e.local.db, id); p != nil {
 		t.Errorf("stale mirror left: %+v", p)
 	}
@@ -392,9 +403,12 @@ func TestRemoteProposalsOldServerCompatibility(t *testing.T) {
 		Changes: mcp.ProposalChanges{Title: newTitle("AI の題")}})
 	old := &SyncPendingResponse{Action: SyncActionFetchPending, Articles: []SyncPendingArticle{},
 		Drafts: []SyncPendingArticle{{ID: "live-1", Title: "公開中の記事", PendingProposal: &SyncProposalSummary{ID: "other"}}}}
-	st, err := e.local.server.syncRemoteProposals(context.Background(), e.local.server.loadRemoteConfig(), old)
-	if err != nil || st.Changed || len(st.Mirrored) != 0 {
-		t.Fatalf("old server sync = %+v, %v", st, err)
+	changed, err := e.local.server.refreshRemoteProposals(context.Background(), e.local.server.loadRemoteConfig(), old)
+	if err != nil || changed {
+		t.Fatalf("old server refresh = %v, %v", changed, err)
+	}
+	if entries, err := e.local.server.remoteProposalEntries(context.Background(), old); err != nil || len(entries) != 0 {
+		t.Fatalf("old server entries = %+v, %v", entries, err)
 	}
 	if p := loadProposal(t, e.local.db, "live-1"); p == nil || p.ID != "rp-old" {
 		t.Errorf("old server removed the local copy: %+v", p)

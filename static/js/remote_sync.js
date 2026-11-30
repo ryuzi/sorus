@@ -557,12 +557,13 @@
   function load() {
     refreshButton.disabled = true;
     setStatus(T('js_loading'));
-    request('GET', '/admin/remote/pending').then(function (data) {
+    // POST（CSRF 保護）で読み直すと、公開サーバーに届いた AI アプリの変更案もこの PC に合わせる（GET は読むだけ）。
+    request('POST', '/admin/remote/pending').then(function (data) {
       articles = data.articles || [];
       scheduled = data.scheduled || [];
       schedule = data.schedule || {};
       renderList();
-      // 公開サーバーから写した AI アプリの変更案が増えた・消えたら、ダッシュボードに知らせる（dashboard.js が読み直す）。
+      // 公開サーバーの AI アプリの変更案が増えた・消えたら、ダッシュボードに知らせる（dashboard.js が読み直す）。
       if (data.proposals_changed) document.dispatchEvent(new CustomEvent('sorus:ai-proposals-changed'));
     }).catch(function (err) {
       countEl.textContent = '-';

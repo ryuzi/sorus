@@ -123,7 +123,7 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 		return err
 	}
 	s.reindexArticle(c, id)
-	s.snapshot(c, a, proposalComment("校閲申請", proposal.ID))
+	s.snapshot(c, a, proposalComment("校閲申請", proposal.Proposal))
 	s.finishProposal(c, id, proposal.ID)
 	s.addSystemComment(c, id, reviewRequestComment(note))
 	// 校閲者がすぐに開けるよう、申請した人のロックは成功時に必ず解放する。

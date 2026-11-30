@@ -288,6 +288,8 @@ func (s *Server) categoryName(id int64) string {
 // proposalConfirmation は保存のフォームが編集欄に反映した変更案。ID が空ならふだんの保存。
 type proposalConfirmation struct {
 	ID string
+	// Proposal は確かめた変更案（ID が空なら nil）。版のメモ（proposalComment）と、公開サーバーから写した案の後始末に使う。
+	Proposal *mcp.Proposal
 	// KeepOutdated は、翻訳の案を作った後に原文が変わっていた（または確かめられなかった）ため、保存しても
 	// 要更新の印を外さない（立てる）か。
 	KeepOutdated bool
@@ -323,19 +325,28 @@ func (s *Server) confirmedProposal(c echo.Context, a *article.Article) (conf pro
 		conf.SourceCurrent = ps.Status == sourceCurrent
 		conf.KeepOutdated = !conf.SourceCurrent
 	}
-	conf.ID = id
+	conf.ID, conf.Proposal = id, p
 	return conf, "", nil
 }
 
 // finishProposal は変更案を反映した保存のあと、その案を消す。保存は終わっているため、失敗してもログに残すだけにする。
 // 確かめた後に新しい案が届いていれば消さない（confirmedProposal で弾くが、念のため案の ID で消す）。
-func (s *Server) finishProposal(c echo.Context, articleID, proposalID string) {
+// 公開サーバーから写した案なら、公開サーバーの案は消さずに true を返す（公開サーバーの案は、反映した記事を公開サーバーが
+// 受け取ったときに消す。呼び出し側が記事を送るときに markRemoteProposalApplied で名指しする）。
+func (s *Server) finishProposal(c echo.Context, articleID, proposalID string) (remote bool) {
 	if proposalID == "" {
-		return
+		return false
 	}
-	if _, err := s.deleteProposal(c, articleID, proposalID); err != nil {
-		c.Logger().Warnf("proposal: delete for article %s: %v", articleID, err)
+	ctx := c.Request().Context()
+	p, err := mcp.LoadProposal(ctx, s.db, articleID)
+	if err == nil {
+		var ok bool
+		if ok, err = mcp.DeleteProposal(ctx, s.db, articleID, proposalID); err == nil {
+			return ok && p != nil && p.ID == proposalID && p.Remote
+		}
 	}
+	c.Logger().Warnf("proposal: delete for article %s: %v", articleID, err)
+	return false
 }
 
 // deleteProposal は記事 articleID の変更案が proposalID のときだけ消し、消したかを返す。公開サーバーから写した案なら、
@@ -358,10 +369,15 @@ func (s *Server) deleteProposal(c echo.Context, articleID, proposalID string) (b
 	return true, nil
 }
 
-// proposalComment は変更案を反映して保存したときの版のメモ。
-func proposalComment(comment, proposalID string) string {
-	if proposalID == "" {
+// proposalComment は変更案 p を反映して保存したときの版のメモ（p が nil ならふだんの保存の comment のまま）。AI アプリの
+// 直接の保存（E5）と同じく、どの AI 接続の案かを残す（案を消した後も版の履歴から提案元が分かるように）。保存した人は
+// 版の記録者（反映した人）として別に残る。
+func proposalComment(comment string, p *mcp.Proposal) string {
+	if p == nil {
 		return comment
+	}
+	if p.Connection != "" {
+		return comment + "（AIアプリの変更案を反映: " + p.Connection + "）"
 	}
 	return comment + "（AIアプリの変更案を反映）"
 }

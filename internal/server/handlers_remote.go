@@ -104,6 +104,7 @@ func (s *Server) registerRemoteRoutes(authed *echo.Group) {
 	authed.POST("/remote/tokens/:jti/revoke", s.handleRemoteRevoke, adminOnly)
 	authed.POST("/remote/articles/:id/submit", s.handleRemoteSubmit, authorOnly)
 	authed.GET("/remote/pending", s.handleRemotePending, editorOnly)
+	authed.POST("/remote/pending", s.handleRemotePending, editorOnly)
 	// 校閲待ちの一覧・プレビューの画像。公開サーバーが閲覧制限を有効にしていても見られるよう、PC がトークンで取得して返す。
 	authed.GET("/remote/uploads/:name", s.handleRemoteUpload, editorOnly)
 	authed.POST("/remote/pending/:id/preview", s.handleRemotePreview, editorOnly)
@@ -609,12 +610,20 @@ type remotePublishOutcome struct {
 	AttachmentsErr         error
 	// GalleryUnsupported は公開サーバーの sorus が古く、本文のフォトギャラリーの画像を送れなかったか。
 	GalleryUnsupported bool
+	// ProposalResolved は、名指しした変更案（remoteSendOptions.ProposalID）を公開サーバーが記事とともに消したか。
+	// ProposalConflict は、その案か記事が公開サーバーでその後に変わったため、記事を送らなかったか（案は公開サーバーに残る）。
+	ProposalResolved bool
+	ProposalConflict bool
 }
 
 // remoteSendOptions は sendRemoteArticle の選択。
 type remoteSendOptions struct {
 	// SkipGallery は本文のフォトギャラリーの画像を送らないか（一括同期は、先にまとめて送る）。
 	SkipGallery bool
+	// ProposalID は、この PC で反映して保存した公開サーバーの変更案（remote_proposals.go）。BaseUpdatedAt はその案を写したときの
+	// 公開サーバーの記事の更新日時。公開サーバーは同じロックの中で両方を確かめ、変わっていなければ記事を受け取って案を消す。
+	ProposalID    string
+	BaseUpdatedAt *time.Time
 }
 
 // remoteSyncArticle は記事 a を同期 API で送る形にする。publishedAt を付けると、直接公開する記事の公開日時として送る。
@@ -686,12 +695,19 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 	var remoteAttachments *int
 	var remoteUpdatedAt time.Time
 	var remoteSlug string
-	for _, images := range batches {
+	for i, images := range batches {
 		var res SyncSubmitResponse
 		req := SyncRequest{Action: SyncActionPublishArticle, ArticleID: a.ID, Article: syncArticle, Images: images,
 			ClientID: s.remoteClientID(ctx)}
+		if i == 0 && opts.ProposalID != "" {
+			// 変更案は最初の要求で名指しする（受け取った公開サーバーが案を消し、記事の更新日時も進むため、残りの要求には付けない）。
+			req.ProposalID, req.BaseUpdatedAt = opts.ProposalID, opts.BaseUpdatedAt
+		}
 		if err := callRemote(ctx, cfg, req, &res); err != nil {
 			return out, err
+		}
+		if i == 0 {
+			out.ProposalResolved = res.ProposalResolved
 		}
 		out.Requests++
 		out.Images += len(images)
@@ -729,7 +745,8 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 }
 
 // publishRemoteArticle はローカルで保存・公開した記事を、編集者以上の招待権限で公開サーバーにも公開する
-// （添付資料・フォトギャラリーの画像も送る。sendRemoteArticle）。
+// （添付資料・フォトギャラリーの画像も送る。sendRemoteArticle）。この PC で反映して保存したがまだ送れていない公開サーバーの
+// 変更案があれば名指しし、公開サーバーが記事を受け取ったときだけ案を消す（remote_proposals.go の settleRemoteProposal）。
 func (s *Server) publishRemoteArticle(c echo.Context, a *article.Article) (remotePublishOutcome, error) {
 	cfg, err := s.requireRemote(auth.CanPublish, "記事の公開")
 	if err != nil {
@@ -738,8 +755,20 @@ func (s *Server) publishRemoteArticle(c echo.Context, a *article.Article) (remot
 	if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remotePublishDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		c.Logger().Warnf("remote publish: extend write deadline: %v", err)
 	}
+	ctx := c.Request().Context()
+	var opts remoteSendOptions
+	if opts.ProposalID, opts.BaseUpdatedAt, err = s.pendingRemoteProposal(ctx, a); err != nil {
+		return remotePublishOutcome{}, err
+	}
 	// 応答の期限を延ばしたため、公開サーバーの受付上限に当たっても期間が明けるまで待って送り直す。
-	return s.sendRemoteArticle(withRemotePatience(c.Request().Context(), nil), cfg, a, remoteSendOptions{}, c.Logger().Warnf)
+	out, err := s.sendRemoteArticle(withRemotePatience(ctx, nil), cfg, a, opts, c.Logger().Warnf)
+	if opts.ProposalID != "" {
+		out.ProposalConflict = remoteProposalConflict(err)
+		if serr := s.settleRemoteProposal(ctx, a.ID, opts.ProposalID, out.ProposalResolved, err); serr != nil {
+			c.Logger().Warnf("remote publish article %s: settle proposal: %v", a.ID, serr)
+		}
+	}
+	return out, err
 }
 
 // remotePublishFlash は記事を公開サーバーへ公開し、結果を知らせる通知のキーを返す（remote_published・
@@ -747,6 +776,10 @@ func (s *Server) publishRemoteArticle(c echo.Context, a *article.Article) (remot
 func (s *Server) remotePublishFlash(c echo.Context, a *article.Article) string {
 	out, err := s.publishRemoteArticle(c, a)
 	switch {
+	case out.ProposalConflict:
+		// 反映した変更案の後に、公開サーバーの記事か案が変わっていた。公開サーバーは上書きせず、案を「届いた原稿」に残す。
+		c.Logger().Warnf("remote publish article %s: %v", a.ID, err)
+		return "remote_proposal_conflict"
 	case err != nil:
 		c.Logger().Warnf("remote publish article %s: %v", a.ID, err)
 		return "remote_publish_failed"
@@ -1364,25 +1397,26 @@ func fetchRemoteQueue(ctx context.Context, cfg remoteConfig) (*SyncPendingRespon
 }
 
 // handleRemotePending は公開サーバーの校閲待ちの記事を一覧で返す。あわせて、公開サーバーで予約中の記事（scheduled）と、
-// 「日時を決めて予約」の選択肢を出すか（schedule、remoteScheduleViewFor）を返す。
+// 「日時を決めて予約」の選択肢を出すか（schedule、remoteScheduleViewFor）を返す。GET は読むだけで、POST（ダッシュボードが
+// 開いたときの読み直し。CSRF で守る）は、公開中・予約中の記事への AI アプリの変更案もこの PC に合わせる（remote_proposals.go）。
 func (s *Server) handleRemotePending(c echo.Context) error {
 	cfg, err := s.requireRemote(auth.CanFetchPending, "校閲待ちの記事の取得")
 	if err != nil {
 		return err
 	}
 	ctx := c.Request().Context()
-	queue, err := fetchRemoteQueue(ctx, cfg)
+	var queue *SyncPendingResponse
+	changed := false
+	if c.Request().Method == http.MethodPost {
+		queue, changed, err = s.refreshRemoteQueue(ctx, cfg)
+	} else {
+		queue, err = fetchRemoteQueue(ctx, cfg)
+	}
 	if err != nil {
 		return remoteFailure(c, err)
 	}
 	pending := queue.Articles
 	local, err := s.localStatuses(ctx, pending)
-	if err != nil {
-		return err
-	}
-	// 公開中の記事への AI アプリの変更案を、この PC の同じ記事に写す（remote_proposals.go）。写した案が変わったら、
-	// ダッシュボードは「AI からの変更案」を読み直す（proposals_changed）。
-	mirror, err := s.syncRemoteProposals(ctx, cfg, queue)
 	if err != nil {
 		return err
 	}
@@ -1416,8 +1450,8 @@ func (s *Server) handleRemotePending(c echo.Context) error {
 		"remote_url": cfg.URL,
 		"scheduled":  remoteScheduledItems(lang, queue.Scheduled),
 		"schedule":   remoteScheduleViewFor(ctx, lang, cfg),
-		// proposals_changed は、公開サーバーから写した変更案が増えた・置き換わった・消えたか。
-		"proposals_changed": mirror.Changed,
+		// proposals_changed は、ダッシュボードの「AI からの変更案」が変わったか（写した案・写していない案の一覧。POST のときだけ）。
+		"proposals_changed": changed,
 	})
 }
 
