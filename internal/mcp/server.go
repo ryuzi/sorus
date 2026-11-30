@@ -15,11 +15,11 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -262,8 +262,12 @@ type Server struct {
 	sessions  *sessionRegistry
 	themes    *theme.Catalog
 	themeMu   *sync.Mutex
-	// maxBody は1回の POST の本文の上限（MaxRequestBytes）。maxRequestBytes を超える分は、受け取りの枠（fileSlots）を取れたときだけ読む。
+	// maxBody は1回の POST の本文の上限（MaxRequestBytes。bodyLimits の最大）。maxRequestBytes を超える分は、受け取りの枠
+	// （fileSlots）を取れたときだけ読む。
 	maxBody int64
+	// bodyLimits は、本文が通常の上限（maxRequestBytes）を超えてよい道具（ファイルを Base64 で受け取る道具）と、その道具を呼ぶ
+	// 要求の本文の上限（記事の本文の分に、その道具が受け取るファイルの上限の Base64 の分を足した値）。
+	bodyLimits map[string]int64
 	// fileSlots は画像・資料の受け取りの枠（maxFileCalls 個。tryFileSlot）。
 	fileSlots chan struct{}
 }
@@ -320,25 +324,34 @@ func New(cfg Config) (*Server, error) {
 		themeMu:   cfg.ThemeMu,
 		fileSlots: make(chan struct{}, maxFileCalls),
 	}
-	s.maxBody = maxRequestBytes
-	// 画像・添付資料は Base64 で受け取るため、受け取れる道具があるときだけ、その上限の 4/3 倍を足す（認証を確かめてから本文を読む）。
-	var file int64
+	// 画像・添付資料・テーマの Zip は Base64 で受け取るため、受け取れる道具があるときだけ、その道具に上限の 4/3 倍を足した枠を認める
+	// （認証を確かめてから本文を読む）。
+	s.bodyLimits = map[string]int64{}
+	grant := func(name string, fileBytes int64) {
+		if fileBytes > 0 {
+			s.bodyLimits[name] = maxRequestBytes + int64(base64.StdEncoding.EncodedLen(int(fileBytes)))
+		}
+	}
 	if cfg.UploadMedia != nil {
-		file = max(file, cfg.MaxMediaBytes)
+		grant("cms_upload_media", cfg.MaxMediaBytes)
 	}
 	if cfg.AddAttachment != nil {
-		file = max(file, cfg.MaxAttachmentBytes)
+		grant("cms_add_attachment", cfg.MaxAttachmentBytes)
 	}
-	if file > 0 {
-		s.maxBody += int64(base64.StdEncoding.EncodedLen(int(file)))
+	if s.themesDir() != "" {
+		grant("cms_install_theme", theme.MaxArchiveSize)
+	}
+	s.maxBody = maxRequestBytes
+	for _, n := range s.bodyLimits {
+		s.maxBody = max(s.maxBody, n)
 	}
 	s.tools = s.newTools()
 	return s, nil
 }
 
-// MaxRequestBytes は1回の POST で受け付ける本文の上限（記事の本文の分に、画像・添付資料の Base64 の分を足した値）。
+// MaxRequestBytes は1回の POST で受け付ける本文の上限（記事の本文の分に、画像・添付資料・テーマの Zip の Base64 の分を足した値）。
 // 前に置くリバースプロキシやミドルウェアの本文の上限を、これに合わせる。通常の上限（記事の本文の分）を超える本文は、
-// ファイルを受け取る道具（fileTools）を呼ぶ1件の要求だけに認め、同時に maxFileCalls 件までしか読まない（readBody）。
+// ファイルを受け取る道具（bodyLimits）を呼ぶ1件の要求だけに認め、同時に maxFileCalls 件までしか読まない（readBody）。
 func (s *Server) MaxRequestBytes() int64 { return s.maxBody }
 
 func (s *Server) baseURL() string {
@@ -446,12 +459,12 @@ func (s *Server) serveStreamable(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusBadRequest, "unsupported MCP-Protocol-Version: "+v)
 		return
 	}
-	body, ctx, release, ok := s.readBody(w, r)
+	in, ctx, release, ok := s.readBody(w, r)
 	if !ok {
 		return
 	}
 	defer release()
-	status, out := s.handleBody(withConnection(ctx, conn), user, body)
+	status, out := s.handleBody(withConnection(ctx, conn), user, in)
 	if out == nil {
 		w.WriteHeader(status)
 		return
@@ -562,11 +575,12 @@ func accepts(r *http.Request, mediaType string) bool {
 	return false
 }
 
-// readBody は Content-Type が application/json の本文を読む。通常の上限（maxRequestBytes）までは誰でも読み、それを超える本文
-// （画像・資料の Base64）は受け取りの枠（tryFileSlot）を取れたときだけ、MaxRequestBytes まで読む。大きな本文は、ファイルを
-// 受け取る道具を呼ぶ1件の要求（isFileToolCall）でなければ 413 で断る（ほかの道具・変更案・バッチは通常の上限のまま）。
+// readBody は Content-Type が application/json の本文を読み、一度だけ解析して返す。通常の上限（maxRequestBytes）までは誰でも読み、
+// それを超える本文（画像・資料・テーマの Zip の Base64）は受け取りの枠（tryFileSlot）を取れたときだけ、MaxRequestBytes まで読む。
+// 大きな本文は、ファイルを受け取る道具（bodyLimits）を呼ぶ1件の要求で、その道具の上限以内でなければ 413 で断る（ほかの道具・
+// 変更案・バッチは通常の上限のまま）。上限の判定と実行（handleBody）は同じ解析の結果を使い、別の道具を見ることはない。
 // 枠を取ったら、それを持つ context と、処理の後に呼ぶ release を返す。不備があれば応答を書き込んで ok = false を返す。
-func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (body []byte, ctx context.Context, release func(), ok bool) {
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (in *rpcBody, ctx context.Context, release func(), ok bool) {
 	ctx, release = r.Context(), func() {}
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
@@ -583,7 +597,7 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (body []byte, 
 		return nil, nil, nil, false
 	}
 	if buf.Len() <= maxRequestBytes {
-		return buf.Bytes(), ctx, release, true
+		return parseBody(buf.Bytes()), ctx, release, true
 	}
 	ctx, release, ok = s.tryFileSlot(ctx)
 	if !ok {
@@ -600,28 +614,19 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (body []byte, 
 		s.writeBodyError(w, err)
 		return nil, nil, nil, false
 	}
-	if !isFileToolCall(buf.Bytes()) {
+	in = parseBody(buf.Bytes())
+	name := in.toolCall()
+	if limit := s.bodyLimits[name]; int64(buf.Len()) > limit {
 		release()
-		writeHTTPError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf(
-			"request body too large (max %d bytes; only a single tools/call of %s accepts up to %d bytes)",
-			maxRequestBytes, strings.Join(fileTools, " or "), s.maxBody))
+		msg := fmt.Sprintf("request body too large (max %d bytes; only a single tools/call of %s accepts more)",
+			maxRequestBytes, strings.Join(slices.Sorted(maps.Keys(s.bodyLimits)), " or "))
+		if limit > 0 {
+			msg = fmt.Sprintf("request body too large (max %d bytes for %s)", limit, name)
+		}
+		writeHTTPError(w, http.StatusRequestEntityTooLarge, msg)
 		return nil, nil, nil, false
 	}
-	return buf.Bytes(), ctx, release, true
-}
-
-// isFileToolCall は本文が、ファイルを受け取る道具（fileTools）を呼ぶ1件の tools/call かを返す（バッチは含めない）。
-func isFileToolCall(body []byte) bool {
-	var msg struct {
-		Method string `json:"method"`
-		Params struct {
-			Name string `json:"name"`
-		} `json:"params"`
-	}
-	if json.Unmarshal(body, &msg) != nil {
-		return false
-	}
-	return msg.Method == "tools/call" && slices.Contains(fileTools, msg.Params.Name)
+	return in, ctx, release, true
 }
 
 // writeBodyError は本文を読めなかったときの応答（上限を超えたら 413）を書く。
@@ -638,12 +643,12 @@ func (s *Server) writeBodyError(w http.ResponseWriter, err error) {
 //
 // 返すレスポンスが無い（通知とクライアントのレスポンスだけ）なら 202 と nil を返す。JSON として読めない本文、
 // 空のバッチ、不正な単一のメッセージは受け付けられない入力として 400 で返す。
-func (s *Server) handleBody(ctx context.Context, user *auth.User, body []byte) (int, any) {
-	msgs, batch, err := splitBatch(body)
-	if err != nil {
+func (s *Server) handleBody(ctx context.Context, user *auth.User, in *rpcBody) (int, any) {
+	if in.err != nil {
 		return http.StatusBadRequest, &response{Error: newError(CodeParseError, "parse error: invalid JSON")}
 	}
-	if !batch {
+	msgs := in.msgs
+	if !in.batch {
 		res := s.handleMessage(ctx, user, msgs[0])
 		if res == nil {
 			return http.StatusAccepted, nil
@@ -673,10 +678,10 @@ func (s *Server) handleBody(ctx context.Context, user *auth.User, body []byte) (
 }
 
 // handleMessage は1件のメッセージを処理し、返すレスポンスを返す。通知とクライアントのレスポンスには nil を返す。
-func (s *Server) handleMessage(ctx context.Context, user *auth.User, raw json.RawMessage) (res *response) {
-	req, errResp := parseMessage(raw)
-	if errResp != nil || req == nil {
-		return errResp
+func (s *Server) handleMessage(ctx context.Context, user *auth.User, m rpcMessage) (res *response) {
+	req := m.req
+	if m.errResp != nil || req == nil {
+		return m.errResp
 	}
 	defer func() {
 		if p := recover(); p != nil {
@@ -711,11 +716,10 @@ func (s *Server) dispatch(ctx context.Context, user *auth.User, req *request) (a
 	case "tools/list":
 		return s.listTools(ctx), nil
 	case "tools/call":
-		var p callToolParams
-		if err := decodeParams(req.Params, &p); err != nil {
-			return nil, err
+		if req.callErr != nil {
+			return nil, req.callErr
 		}
-		return s.callTool(ctx, user, p)
+		return s.callTool(ctx, user, req.call)
 	case "resources/list":
 		var p paginatedParams
 		if err := decodeParams(req.Params, &p); err != nil {
@@ -1088,11 +1092,11 @@ func (s *Server) serveSSEMessage(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	body, ctx, release, ok := s.readBody(w, r)
+	in, ctx, release, ok := s.readBody(w, r)
 	if !ok {
 		return
 	}
-	status, out := s.handleBody(withConnection(ctx, conn), user, body)
+	status, out := s.handleBody(withConnection(ctx, conn), user, in)
 	release()
 	if status >= http.StatusBadRequest {
 		writeJSON(w, status, out)

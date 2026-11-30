@@ -84,7 +84,7 @@ func (s *Server) themeTools() []*tool {
 					"公開サイトに適用中のテーマを置き換えると見た目がすぐ変わるため、その取り込みはテーマの適用（cms_activate_theme）もオンのときだけできます。管理者のみ実行できます。" + readerActionNote,
 				InputSchema: objectSchema(map[string]any{
 					"url":        stringProp("取り込み元の URL（GitHub・GitLab のリポジトリ、または https の .zip）"),
-					"zip_base64": stringProp("テーマの Zip を Base64 で符号化した文字列（theme.json と theme.css を含むこと）"),
+					"zip_base64": stringProp(fmt.Sprintf("テーマの Zip を Base64 で符号化した文字列（theme.json と theme.css を含むこと。Zip は %s まで）", formatMB(theme.MaxArchiveSize))),
 				}),
 				Annotations: &toolAnnotations{Title: "テーマの取り込み", OpenWorldHint: true},
 			},

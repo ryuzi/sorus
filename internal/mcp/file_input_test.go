@@ -1,8 +1,10 @@
 package mcp
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/theme"
 )
 
 // Base64 は空白・改行（LF・CRLF・タブ・空白）を挟んでも、data: URL の形でも、パディングが無くても読む。上限を超える長さ・
@@ -208,5 +211,87 @@ func TestLargeBodiesOnlyForFileTools(t *testing.T) {
 	r := env.post(writerA.ID, call("cms_upload_media", map[string]any{"filename": "a.png", "data_base64": strings.Repeat("A", 5<<20)}), nil)
 	if r.Status != http.StatusOK || strings.Contains(r.Body, `"isError":true`) || uploads.Load() != 1 {
 		t.Errorf("large upload = %d %s (uploads %d)", r.Status, r.Body, uploads.Load())
+	}
+}
+
+// 上限の判定と実行は同じ解析を使う: 大文字小文字だけ違うキーを重ねて、判定にはファイルの道具、実行には通常の道具を見せる要求は、
+// 通常の道具の上限で 413 になり、大きな下書きは保存されない。
+func TestLargeBodyLimitAndExecutionReadTheSameTool(t *testing.T) {
+	env := newTestEnv(t, Config{}, func(_ *testEnv, cfg *Config) {
+		cfg.MaxMediaBytes = 8 << 20
+		cfg.UploadMedia = func(context.Context, *auth.User, MediaUpload) (MediaItem, error) { return MediaItem{ID: "m1"}, nil }
+	})
+	huge := strings.Repeat("あ", (5<<20)/3)
+	draft, err := json.Marshal(map[string]any{"name": "cms_save_draft", "arguments": map[string]any{"title": "大きな下書き", "content_markdown": huge}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"Params after params": `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":` + string(draft) + `,"Params":{"name":"cms_upload_media"}}`,
+		"Method and Params":   `{"jsonrpc":"2.0","id":1,"method":"tools/call","Method":"tools/call","params":` + string(draft) + `,"PARAMS":{"name":"cms_upload_media"}}`,
+	} {
+		r := env.post(writerA.ID, body, nil)
+		if r.Status != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s: status %d %.200s, want 413", name, r.Status, r.Body)
+		}
+	}
+	var n int
+	if err := env.db.Get(&n, `SELECT COUNT(*) FROM articles WHERE title = '大きな下書き'`); err != nil || n != 0 {
+		t.Errorf("an oversized draft was saved through a case-variant key: %d, %v", n, err)
+	}
+}
+
+// テーマの Zip（上限 theme.MaxArchiveSize）は、圧縮後 4MB を超えても Base64 で HTTP の入口から取り込める。テーマの枠は画像・資料の
+// 道具が無くても認める。上限を超える Zip は、道具が断る。
+func TestInstallLargeThemeZipThroughHTTP(t *testing.T) {
+	env := newThemeTestEnv(t)
+	noise := make([]byte, 5<<20)
+	if _, err := rand.Read(noise); err != nil {
+		t.Fatal(err)
+	}
+	zipOf := func(noise []byte) string {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for name, body := range map[string][]byte{
+			"big/theme.json":      []byte(`{"name": {"ja": "大きなテーマ", "en": "Big"}, "description": {"ja": "大きな独自テーマ", "en": "Big theme"}, "color_scheme": "light"}`),
+			"big/theme.css":       []byte(":root { --bg: #fff; }\n"),
+			"big/assets/hero.jpg": noise,
+		} {
+			w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write(body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(buf.Bytes())
+	}
+	body := func(zipB64 string) string {
+		b, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": "cms_install_theme", "arguments": map[string]any{"zip_base64": zipB64}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	ok := body(zipOf(noise))
+	if len(ok) <= maxRequestBytes {
+		t.Fatalf("body is only %d bytes", len(ok))
+	}
+	r := env.post(admin.ID, ok, nil)
+	if r.Status != http.StatusOK || strings.Contains(r.Body, `"isError":true`) || !strings.Contains(r.Body, "installed") {
+		t.Fatalf("large theme zip = %d %.300s", r.Status, r.Body)
+	}
+	if _, ok := env.catalog.Get("big"); !ok {
+		t.Error("the large theme is not in the catalog")
+	}
+
+	tooBig := make([]byte, theme.MaxArchiveSize+1)
+	if r := env.post(admin.ID, body(zipOf(tooBig)), nil); r.Status != http.StatusOK || !strings.Contains(r.Body, "大きすぎます") {
+		t.Errorf("over the theme limit = %d %.200s, want the tool to refuse it", r.Status, r.Body)
 	}
 }

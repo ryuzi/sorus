@@ -31,10 +31,7 @@ var (
 	checkFetchHost = ai.CheckPublicHost
 )
 
-// fileTools は画像・資料（fileArgs）を受け取る道具。本文が通常の上限（maxRequestBytes）を超えてよいのは、これらを呼ぶ要求だけ。
-var fileTools = []string{"cms_upload_media", "cms_add_attachment"}
-
-// maxFileCalls は、画像・資料を受け取る道具（fileTools）と、本文が通常の上限（maxRequestBytes）を
+// maxFileCalls は、画像・資料を受け取る道具と、本文が通常の上限（maxRequestBytes）を
 // 超える要求を、同時にいくつまで処理するか。受け取った中身・Base64・変換の作業でメモリを使うため、小さく抑える。
 const maxFileCalls = 2
 
