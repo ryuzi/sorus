@@ -292,6 +292,8 @@
   });
   var clearFeatured = document.getElementById('featured-image-clear');
   if (clearFeatured) clearFeatured.addEventListener('click', function () { setFeatured(''); });
+  // AI アプリからの変更案の「編集欄に反映」（article_edit.html）も、同じ表示の更新でアイキャッチ画像を入れる。
+  document.addEventListener('cms:set-featured-image', function (e) { setFeatured((e.detail && e.detail.url) || ''); });
   if (useFirstButton) {
     useFirstButton.addEventListener('click', function () {
       var first = textarea ? collectBodyImages(textarea.value)[0] : null;

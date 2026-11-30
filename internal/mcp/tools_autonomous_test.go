@@ -275,6 +275,8 @@ func TestAutonomousArticleToolsLoadSavedArticleAndValidateInput(t *testing.T) {
 
 func TestDiagnosePerfectScoreAndJapaneseSlugSafety(t *testing.T) {
 	env := newReaderActionTestEnv(t, Config{})
+	// サイト内のリンクは行き先を確かめるため、リンク先の固定ページを公開しておく。
+	env.seed(article.Article{Title: "参考資料", Slug: "reference", Kind: article.KindPage, Status: article.StatusPublished, AuthorID: writerA.ID})
 	content := "## はじめに\n\n適切な長さの段落です。\n\n## 詳細\n\n![説明画像](image.png) [参考資料](/reference)"
 	var diagnosis diagnosisResult
 	env.toolOK(writerA.ID, "cms_diagnose_article", map[string]any{"title": "日本語の記事", "content_markdown": content, "excerpt": strings.Repeat("記事の概要です。", 8)}, &diagnosis)

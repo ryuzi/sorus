@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -133,6 +134,29 @@ type Config struct {
 	// ListMedia はメディアライブラリの画像を、管理画面のメディアライブラリと同じ検索・並び順で返す。nil なら
 	// cms_list_media は使えない。
 	ListMedia func(ctx context.Context, q MediaQuery) (MediaList, error)
+	// UploadMedia は画像を、管理画面のアップロードと同じ検査（形式・サイズ・画素数）と変換（EXIF の除去・WebP 化）を通して
+	// 保存し、メディアライブラリに登録する。検査で断るときは toolError（NewToolError）を返すこと。nil なら cms_upload_media は使えない。
+	UploadMedia func(ctx context.Context, user *auth.User, up MediaUpload) (MediaItem, error)
+	// UpdateMedia はメディアライブラリの画像の代替テキスト・キャプション・タグ（nil の項目は今の値のまま）を、管理画面と同じ検査を
+	// 通して保存する。画像が無ければ ErrMediaNotFound を返すこと。nil なら cms_update_media は使えない。
+	UpdateMedia func(ctx context.Context, id string, upd MediaUpdate) (MediaItem, error)
+	// MediaByURL は url（配信 URL か、サイトの公開 URL を付けた絶対 URL）のメディアライブラリの画像を返す。無ければ nil。
+	// cms_save_draft の featured_image_url の検査と、cms_get_article の本文の画像の照合に使う。
+	MediaByURL func(ctx context.Context, url string) (*MediaItem, error)
+	// MaxMediaBytes は画像1件の上限バイト数（管理画面のアップロードと同じ値）。URL からの取り込みと Base64 の大きさの上限に使う。
+	MaxMediaBytes int64
+	// ListAttachments は記事の添付資料を古い順に返す。nil なら添付資料のツールは使えない。
+	ListAttachments func(ctx context.Context, articleID string) ([]Attachment, error)
+	// AddAttachment は記事に資料を、管理画面のアップロードと同じ検査（形式・中身・件数・サイズ）を通して添付する。
+	// 検査で断るときは toolError（NewToolError）を返すこと。
+	AddAttachment func(ctx context.Context, user *auth.User, articleID string, file FileUpload) (Attachment, error)
+	// RemoveAttachment は記事の添付資料を消し、消したか（無ければ false）を返す。
+	RemoveAttachment func(ctx context.Context, articleID, attachmentID string) (bool, error)
+	// MaxAttachmentBytes は添付資料1件の上限バイト数（管理画面と同じ値）。
+	MaxAttachmentBytes int64
+	// CreateCategory はカテゴリを、管理画面のカテゴリ設定と同じ検査を通して追加する。検査で断るときは toolError を返すこと。
+	// nil なら cms_create_category は使えない。
+	CreateCategory func(ctx context.Context, c NewCategory) (Category, error)
 	// ThemesDir は独自テーマを保存・読み込むディレクトリ。空なら ThemeCatalog の保存先を使い、それも空なら
 	// cms_install_theme は使えない（一覧・適用はビルトインテーマで動く）。
 	ThemesDir string
@@ -231,6 +255,8 @@ type Server struct {
 	sessions  *sessionRegistry
 	themes    *theme.Catalog
 	themeMu   *sync.Mutex
+	// maxBody は1回の POST の本文の上限（MaxRequestBytes）。
+	maxBody int64
 }
 
 // New は cfg の MCP サーバーを返す。
@@ -284,9 +310,18 @@ func New(cfg Config) (*Server, error) {
 		themes:    cfg.ThemeCatalog,
 		themeMu:   cfg.ThemeMu,
 	}
+	s.maxBody = maxRequestBytes
+	if file := max(cfg.MaxMediaBytes, cfg.MaxAttachmentBytes); file > 0 {
+		// 画像・添付資料は Base64 で受け取るため、上限の 4/3 倍を足す（認証を確かめてから本文を読む）。
+		s.maxBody += int64(base64.StdEncoding.EncodedLen(int(file)))
+	}
 	s.tools = s.newTools()
 	return s, nil
 }
+
+// MaxRequestBytes は1回の POST で受け付ける本文の上限（記事の本文の分に、画像・添付資料の Base64 の分を足した値）。
+// 前に置くリバースプロキシやミドルウェアの本文の上限を、これに合わせる。
+func (s *Server) MaxRequestBytes() int64 { return s.maxBody }
 
 func (s *Server) baseURL() string {
 	if s.cfg.GetBaseURL != nil {
@@ -393,7 +428,7 @@ func (s *Server) serveStreamable(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusBadRequest, "unsupported MCP-Protocol-Version: "+v)
 		return
 	}
-	body, ok := readBody(w, r)
+	body, ok := readBody(w, r, s.maxBody)
 	if !ok {
 		return
 	}
@@ -508,18 +543,18 @@ func accepts(r *http.Request, mediaType string) bool {
 	return false
 }
 
-// readBody は Content-Type が application/json の本文を maxRequestBytes まで読む。
+// readBody は Content-Type が application/json の本文を limit（MaxRequestBytes）まで読む。
 // 不備があれば応答を書き込んで ok = false を返す。
-func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		writeHTTPError(w, http.StatusUnsupportedMediaType, "unsupported media type: Content-Type must be application/json")
 		return nil, false
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		writeHTTPError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body too large (max %d bytes)", maxRequestBytes))
+		writeHTTPError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body too large (max %d bytes)", limit))
 		return nil, false
 	}
 	if err != nil {
@@ -636,9 +671,11 @@ func (s *Server) dispatch(ctx context.Context, user *auth.User, req *request) (a
 const instructions = "SORUS は、あなたのPCの中で動くローカルファーストの執筆・発信ツールです。" +
 	"記事の作成・推敲は cms_save_draft で行います。下書きはそのまま保存され、保存のたびに版（リビジョン）が記録されるため、人が版の履歴から戻せます。" +
 	"仕上がったら cms_submit_for_review で校閲を申請してください。" +
-	"公開中・予約中・校閲待ちの記事のタイトル・本文・抜粋を cms_save_draft で変えると、記事はすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
+	"公開中・予約中・校閲待ちの記事のタイトル・本文・抜粋・アイキャッチ画像を cms_save_draft で変えると、記事はすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
 	"SORUS の編集画面で人が差分を確かめて保存するまで、読者の見え方は変わりません。返された confirm_url を利用者に伝えてください。" +
 	"既存の翻訳の置き換え（cms_create_translation）と cms_sync_translation も変更案になります。" +
+	"記事を仕上げるには、画像の登録（cms_upload_media）、アイキャッチ画像（cms_save_draft の featured_image_url）、下書きへの資料の添付（cms_add_attachment）、" +
+	"カテゴリの作成（cms_create_category。編集者・管理者）が使えます。公開を頼む前に cms_diagnose_article でサイト内のリンク切れを確かめてください。版の履歴は cms_list_revisions で見られます。" +
 	"読者に見える状態を変える操作（公開・予約・非公開・サイトへの反映・メニューやトップページの変更・テーマの取り込み/適用/削除）は既定でオフで、人が管理画面で行います。" +
 	"管理者が管理画面でオンにした操作だけがツールの一覧に出て、その操作に必要な役割（編集者・管理者）の接続で使えます。" +
 	"管理画面と同じく、執筆チーム（執筆者・編集者・管理者）は他の人の下書きも閲覧・編集できます。"
@@ -650,6 +687,7 @@ const publicOnlyInstructions = "SORUS の公開サーバーです。" +
 	"仕上がったら cms_submit_for_review で校閲を申請してください。" +
 	"このサーバーには管理画面がありません。予約中・校閲待ちの記事のタイトル・本文・抜粋の変更と、既存の翻訳の置き換えは、記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
 	"利用者に、PC の SORUS の「届いた原稿」で差分を確かめるよう伝えてください。公開中の記事は、PC の SORUS で直してください。" +
+	"画像の登録（cms_upload_media）と下書きへの資料の添付（cms_add_attachment）は使えます。" +
 	"読者に見える状態を変える操作（公開・予約・非公開・サイトへの反映・メニューやトップページの変更・テーマの取り込み/適用/削除）は、このサーバーではオフです。PC の SORUS の管理画面で人が行います。"
 
 func (s *Server) initialize(p initializeParams) initializeResult {
@@ -978,7 +1016,7 @@ func (s *Server) serveSSEMessage(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	body, ok := readBody(w, r)
+	body, ok := readBody(w, r, s.maxBody)
 	if !ok {
 		return
 	}

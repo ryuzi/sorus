@@ -770,10 +770,13 @@ func TestToolsList(t *testing.T) {
 		"cms_list_themes": true, "cms_install_theme": false, "cms_activate_theme": false, "cms_uninstall_theme": false,
 		"cms_get_translation_status": true, "cms_create_translation": false, "cms_sync_translation": false,
 		"cms_update_site_structure": false, "cms_list_media": true, "cms_unpublish_article": false, "cms_delete_article": false,
+		"cms_upload_media": false, "cms_update_media": false, "cms_list_attachments": true, "cms_add_attachment": false,
+		"cms_remove_attachment": false, "cms_create_category": false, "cms_list_revisions": true, "cms_get_revision": true,
 	}
-	// 公開を取り下げる・ゴミ箱へ移す道具は、クライアントが実行前に確認できるよう destructiveHint を付ける。
-	wantDestructive := map[string]bool{"cms_uninstall_theme": true, "cms_unpublish_article": true, "cms_delete_article": true}
-	wantIdempotent := map[string]bool{"cms_update_site_structure": true, "cms_list_media": true, "cms_unpublish_article": true, "cms_delete_article": true}
+	// 公開を取り下げる・ゴミ箱へ移す・ファイルを消す道具は、クライアントが実行前に確認できるよう destructiveHint を付ける。
+	wantDestructive := map[string]bool{"cms_uninstall_theme": true, "cms_unpublish_article": true, "cms_delete_article": true, "cms_remove_attachment": true}
+	wantIdempotent := map[string]bool{"cms_update_site_structure": true, "cms_list_media": true, "cms_unpublish_article": true, "cms_delete_article": true,
+		"cms_update_media": true, "cms_list_attachments": true, "cms_list_revisions": true, "cms_get_revision": true, "cms_create_category": false}
 	var names []string
 	for _, tl := range res.Tools {
 		names = append(names, tl.Name)
@@ -797,6 +800,8 @@ func TestToolsList(t *testing.T) {
 		"cms_list_themes", "cms_install_theme", "cms_activate_theme", "cms_uninstall_theme",
 		"cms_get_translation_status", "cms_create_translation", "cms_sync_translation",
 		"cms_update_site_structure", "cms_list_media", "cms_unpublish_article", "cms_delete_article",
+		"cms_upload_media", "cms_update_media", "cms_list_attachments", "cms_add_attachment", "cms_remove_attachment",
+		"cms_create_category", "cms_list_revisions", "cms_get_revision",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)

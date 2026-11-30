@@ -1199,6 +1199,11 @@ var catalog = map[Lang]map[string]string{
 		"js_bulk_finished_at":                     "終わった日時: %s",
 		"js_bulk_status_failed":                   "進み具合を読み込めませんでした。",
 		"js_bulk_start_failed":                    "一括同期を始められませんでした。",
+		// AI アプリ（MCP）からの変更案のアイキャッチ画像（article_edit.html の変更案の差分）
+		"proposal_featured_image":          "アイキャッチ画像",
+		"proposal_featured_image_current":  "今の画像",
+		"proposal_featured_image_proposed": "変更案の画像",
+		"proposal_featured_image_none":     "なし",
 	},
 	EN: {
 		// Navigation & Header
@@ -2379,6 +2384,11 @@ var catalog = map[Lang]map[string]string{
 		"js_bulk_finished_at":                     "Finished: %s",
 		"js_bulk_status_failed":                   "Could not load the progress.",
 		"js_bulk_start_failed":                    "Could not start bulk sync.",
+		// Featured image in a change proposal from an AI app (MCP), shown in the proposal diff on article_edit.html
+		"proposal_featured_image":          "Featured image",
+		"proposal_featured_image_current":  "Current image",
+		"proposal_featured_image_proposed": "Proposed image",
+		"proposal_featured_image_none":     "None",
 	},
 }
 

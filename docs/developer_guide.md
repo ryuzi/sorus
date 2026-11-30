@@ -283,7 +283,7 @@ sorus は HTTP ベースの Model Context Protocol (MCP) エンドポイント�
 * **提供ツール一覧**:
   * `cms_get_site_context`: サイト名、説明、カテゴリ一覧、直近公開記事一覧、`llms.txt` の場所に加え、現在のサイト構成（`site_structure`: ナビゲーションメニュー `site_menu`、フッターのサイトマップ `site_footer_menu`、トップのカード `front_cards`）を返し、AI にサイト全体の文脈を即座に把握させます。
   * `cms_list_articles`: 記事一覧の取得（ステータスやカテゴリで絞り込み可能）。
-  * `cms_get_article`: 指定記事（ID またはスラッグ）の本文 Markdown と詳細メタデータの取得。
+  * `cms_get_article`: 指定記事（ID またはスラッグ）の本文 Markdown と詳細メタデータの取得。添付資料（`attachments`）と本文で使っている画像（`images`。メディアライブラリの画像なら `media_id` 付き）も返す。
   * `cms_save_draft`: 記事下書きの新規作成・更新。保存完了時には編集画面の確認用 URL（`edit_url`）を返し、AI が対話上で人間に確認・公開を促すことができます。既存の文章を書き換える更新は変更案になります（下記）。
   * `cms_submit_for_review`: 編集長・デスクへの校閲申請。
   * `cms_proofread`: 記事の推敲。
@@ -293,7 +293,8 @@ sorus は HTTP ベースの Model Context Protocol (MCP) エンドポイント�
   * `cms_activate_theme`: 公開サイトに適用するテーマを切り替える（`theme_id`。管理者）。
   * `cms_uninstall_theme`: 独自テーマを削除する（`theme_id`。管理者のみ。ビルトインと適用中のテーマは削除できない）。
   * `cms_update_site_structure`: `site_menu`・`site_footer_menu`・`front_cards` を部分更新する。指定した項目だけを置き換え、省略した項目は今の値を保つ（空配列 `[]` で空にできる）。編集者・管理者のみ。公開サーバー（管理画面の無いサーバー）では使えない。
-  * `cms_list_media`: メディアライブラリの画像を一覧する読み取り専用のツール。`q`（検索語）・`tag`（タグの完全一致）・`limit`・`offset`（ページング）で絞り込む。画像の登録・変更はできない。
+  * `cms_list_media`: メディアライブラリの画像を一覧する読み取り専用のツール。`q`（検索語）・`tag`（タグの完全一致）・`limit`・`offset`（ページング）で絞り込む。
+  * 記事を仕上げるツール（`cms_upload_media`・`cms_update_media`・`cms_add_attachment`・`cms_list_attachments`・`cms_remove_attachment`・`cms_create_category`・`cms_list_revisions`・`cms_get_revision`）と `cms_save_draft` の `featured_image_url` は、下の「記事を仕上げるツール」を参照。
   * `cms_unpublish_article`: 公開中・予約中・校閲待ちの記事を下書きに戻す（`article_id`・`note`）。公開中・予約中は編集者・管理者だけ、校閲待ちは編集者・管理者と記事の作成者も可。
   * `cms_delete_article`: 下書き・校閲待ちの記事をゴミ箱へ移す（ソフトデリート。`article_id`・`note`）。編集者・管理者はどの下書き・校閲待ちも、執筆者は自分が作成した下書きだけ移せる。公開中・予約中は先に `cms_unpublish_article` で下書きに戻す。
   * テーマのツールの詳細は「8. 公開サイトのテーマと国際化（i18n）」の「独自テーマ（カスタムテーマ）」を参照。
@@ -514,6 +515,9 @@ flowchart LR
 | `internal/mcp/tools_theme.go` | MCP のテーマのツール（`cms_list_themes`・`cms_install_theme`・`cms_activate_theme`・`cms_uninstall_theme`） |
 | `internal/mcp/tools_site.go` | MCP のサイト構成・メディアのツール（`cms_update_site_structure`・`cms_list_media`）。`cms_get_site_context` の `site_structure` の組み立ても含む |
 | `internal/mcp/tools_lifecycle.go` | MCP の記事の状態を戻す・移すツール（`cms_unpublish_article`・`cms_delete_article`） |
+| `internal/mcp/tools_media.go`・`tools_attachments.go`・`tools_taxonomy.go`・`tools_revisions.go` | 記事を仕上げるツール（画像の登録・説明の変更、添付資料、カテゴリの作成、版の履歴） |
+| `internal/mcp/file_input.go` | 画像・添付資料を Base64 か https の URL で受け取る共通処理（URL は `internal/ai/ssrf.go` の防御で取りに行く。上限は管理画面と同じ） |
+| `internal/mcp/internal_links.go` | 本文のリンク・画像の読み取りと、サイト内のリンクの行き先の確認（`cms_diagnose_article` の `internal_link_issues`・`cms_get_article` の `images`） |
 | `internal/server/mcp_bridge.go` | MCP のサイト構成・メディア・記事の取り下げ／ゴミ箱のツールが、管理画面と同じ検査・保存・後処理を使うためのつなぎ（`mcp` パッケージは `server` を参照できないため、`mcp.Config` の関数として渡す） |
 
 * 独自テーマの置き場所は `Config.ThemesDir` です。サーバーモードは環境変数 `THEMES_DIR`（既定は作業ディレクトリの `themes`）、デスクトップモードはサイトのディレクトリの `themes/`（`desktop.SitePaths.Themes`）です。
@@ -626,6 +630,24 @@ MCP サーバーは管理画面と同じカタログ（`mcp.Config.ThemeCatalog`
 | `cms_delete_article` | 編集者・管理者は下書き・校閲待ちすべて。執筆者は自分が作成した下書きだけ | `article_id`・`note`（省略可） | 記事をゴミ箱へ移す（ソフトデリート。30日後に自動で完全に削除される） |
 
 `cms_unpublish_article` と `cms_delete_article` は、PC の sorus で編集中・他の人が管理画面で編集中の記事は扱えません（編集ロックを尊重します）。
+
+#### 記事を仕上げるツール
+
+AI アプリが画像・添付資料・カテゴリ・アイキャッチ画像まで含めて記事を仕上げられるツールです。保存は管理画面と同じ処理（`handlers_media.go` の `storeMedia`、`handlers_attachment.go` の `storeAttachment`・`removeAttachment`、`handlers_category.go` の `createCategory`）を `mcp_bridge.go` から呼び、上限・形式・中身の検査とエラーの文も管理画面と同じです。ファイルの中身とトークンはログに残しません。
+
+| ツール | 権限 | 引数 | 内容 |
+| --- | --- | --- | --- |
+| `cms_upload_media` | 執筆チーム | `filename`＋`data_base64`、または `url`（https。どちらか一方）、`alt`・`caption`・`tags` | 管理画面のアップロードと同じ検査・変換（EXIF の除去・WebP 化）で登録し、`id`・`url`・大きさ・Markdown を返す。`url` はインターネットに公開されたアドレスだけ（名前解決後の接続先も確かめる） |
+| `cms_update_media` | 執筆チーム | `id`、`alt`・`caption`・`tags`（指定した項目だけ） | 説明だけを変える。削除はできない |
+| `cms_save_draft` の `featured_image_url` | 記事の保存と同じ | メディアライブラリの画像の URL（空で外す） | 下書きはそのまま保存。公開中・予約中・校閲待ちは変更案になり、編集画面の差分に今の画像と案の画像が並ぶ。公開サーバーでは変えられない |
+| `cms_add_attachment`・`cms_remove_attachment` | 執筆チーム | `article_id`、ファイル（`cms_upload_media` と同じ）／`attachment_id` | 下書きだけ。公開中・予約中・校閲待ちは読者がダウンロードできるため断り、編集画面の添付資料へ案内する。編集ロックを尊重する |
+| `cms_list_attachments` | 執筆チーム | `article_id` | 添付資料の一覧（読み取り専用） |
+| `cms_create_category` | 編集者・管理者 | `name`・`slug`・`description` | 管理画面と同じ検査で作り、`id` を返す。編集・削除はできない。公開サーバーでは使えない |
+| `cms_list_revisions`・`cms_get_revision` | 執筆チーム | `article_id`／`revision_num` | 版の番号・日時・保存した人・メモ（どの AI 接続かを含む）と、版のタイトル・本文。復元は編集画面の版の履歴（`history_url`）で人が行う |
+
+`cms_diagnose_article` は、本文のサイト内のリンク（`/articles/<slug>`・`/<slug>`・`/en/...`、サイトの公開 URL を付けた絶対 URL）の行き先を DB だけで引き、無い・下書き・公開前・URL の形が違うものを `internal_link_issues` と `issues` に返します（外部の URL は取りに行きません）。
+
+MCP の本文の上限は、画像・添付資料の上限の Base64 の大きさを足した値です（`Server.MaxRequestBytes`。認証を確かめてから本文を読む）。管理画面の 20MB の上限は MCP の要求にはかけず、この値を使います（`server.go` の `isMCPRequest`）。
 
 #### テスト
 
