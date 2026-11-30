@@ -664,7 +664,7 @@ AI アプリが画像・添付資料・カテゴリ・アイキャッチ画像�
 
 `cms_diagnose_article` は、本文のサイト内のリンク（`/articles/<slug>`・`/<slug>`・`/en/...`、サイトの公開 URL を付けた絶対 URL）の行き先を DB だけで引き、無い・下書き・公開前・URL の形が違うものを `internal_link_issues` と `issues` に返します（外部の URL は取りに行きません）。
 
-MCP の本文の上限は 4 MiB です。画像・資料を受け取るツール（`cms_upload_media`・`cms_add_attachment`）を呼ぶ1件の要求だけは、画像・添付資料の上限の Base64 の大きさを足した値まで受け付けます（`Server.MaxRequestBytes`。認証を確かめてから本文を読み、ほかのツール・変更案・バッチが 4 MiB を超えたら 413 で断る）。管理画面の 20MB の上限は MCP の要求にはかけず、この値を使います（`server.go` の `isMCPRequest`）。
+MCP の本文の上限は 4 MiB です。ファイルを Base64 で受け取るツール（`cms_upload_media`・`cms_add_attachment`・`cms_install_theme`）を呼ぶ1件の要求だけは、そのツールが受け取るファイルの上限（画像・添付資料の上限、テーマの Zip の 10MB）の Base64 の大きさを足した値まで受け付けます（ツールごとの上限の最大が `Server.MaxRequestBytes`。認証を確かめてから本文を読み、ほかのツール・変更案・バッチが 4 MiB を超えたら 413 で断る）。上限の判定と実行は本文を一度だけ解析した結果を共有し、大文字小文字だけ違うキーなどで別のツールを見ることはありません。管理画面の 20MB の上限は MCP の要求にはかけず、この値を使います（`server.go` の `isMCPRequest`）。
 
 #### テスト
 

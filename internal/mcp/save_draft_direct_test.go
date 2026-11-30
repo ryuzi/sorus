@@ -98,3 +98,72 @@ func TestSaveDraftDoesNotOverwriteArticlePublishedMeanwhile(t *testing.T) {
 		t.Errorf("lock left by %q", by)
 	}
 }
+
+// 英語版の下書きを読んだ後に日本語の原文が保存されて英語版に要更新の印が立ったら、英語版の保存はその印を消さずに断る（原文の保存は
+// 英語版の更新日時を変えないため、印も版に含めて照合する）。抜粋だけの保存は原文に合わせた版ではないため、印を外さない。
+func TestSaveTranslationKeepsOutdatedMarkSetMeanwhile(t *testing.T) {
+	env := newTestEnv(t, Config{})
+	src := env.seed(article.Article{Title: "原文", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusDraft, Lang: "ja"})
+	en := env.seed(article.Article{Title: "Source", ContentMarkdown: "Body", AuthorID: writerA.ID, Status: article.StatusDraft,
+		Lang: "en", TranslationGroupID: src, SourceArticleID: sql.NullString{String: src, Valid: true}})
+
+	orig := beforeDraftWrite
+	t.Cleanup(func() { beforeDraftWrite = orig })
+	for _, args := range []map[string]any{
+		{"article_id": en, "content_markdown": "Translated body"},
+		{"article_id": en, "excerpt": "Summary"},
+	} {
+		mustExec(t, env.db, `UPDATE articles SET is_outdated = 0 WHERE id = ?`, en)
+		beforeDraftWrite = func(articleID string) {
+			if articleID != en {
+				return
+			}
+			// 英語版を読んだ後に、原文の保存が英語版を要更新にする（別の利用者の管理画面・別の AI 接続など）。
+			if err := article.NewService(env.db).MarkTranslationsOutdated(t.Context(), src, src); err != nil {
+				t.Error(err)
+			}
+		}
+		expectContains(t, env.toolErr(writerA.ID, "cms_save_draft", args), "記事が変わった", "保存しませんでした")
+		if a := env.article(en); !a.IsOutdated || a.ContentMarkdown != "Body" || a.Excerpt != "" {
+			t.Errorf("%v: after the refused save outdated=%v body=%q excerpt=%q, want the mark kept and nothing saved",
+				args, a.IsOutdated, a.ContentMarkdown, a.Excerpt)
+		}
+	}
+	beforeDraftWrite = orig
+
+	// 印の立った英語版を読み直して抜粋だけを保存しても、印は外さない。本文を直す保存で外す。
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": en, "excerpt": "Summary"}, nil)
+	if a := env.article(en); !a.IsOutdated || a.Excerpt != "Summary" {
+		t.Errorf("excerpt-only save: outdated=%v excerpt=%q, want the mark kept", a.IsOutdated, a.Excerpt)
+	}
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": en, "content_markdown": "Translated body"}, nil)
+	if a := env.article(en); a.IsOutdated || a.ContentMarkdown != "Translated body" {
+		t.Errorf("body save: outdated=%v body=%q, want the mark cleared", a.IsOutdated, a.ContentMarkdown)
+	}
+}
+
+// 版の無い下書き（取り込んだ記事など）を AI アプリが直接保存した直後に要求が中断されても（切断・停止）、書き換える前のタイトル・本文は
+// 記事の書き込みと同じトランザクションで版に残っており、元の原稿を失わない。
+func TestSaveDraftKeepsOriginalWhenInterruptedAfterTheWrite(t *testing.T) {
+	env := newTestEnv(t, Config{})
+	imported := env.seed(article.Article{Title: "取り込んだ記事", ContentMarkdown: "取り込んだ本文", AuthorID: writerA.ID, Status: article.StatusDraft})
+	orig := afterDraftWrite
+	t.Cleanup(func() { afterDraftWrite = orig })
+	afterDraftWrite = func(string) { panic("request interrupted") }
+
+	r := env.rpc(writerA.ID, "tools/call", map[string]any{"name": "cms_save_draft",
+		"arguments": map[string]any{"article_id": imported, "content_markdown": "AI が直した本文"}})
+	if r.Error == nil {
+		t.Fatalf("the interrupted call returned %s", r.Result)
+	}
+	if a := env.article(imported); a.ContentMarkdown != "AI が直した本文" {
+		t.Fatalf("article = %q, want the saved body (the interruption is after the write)", a.ContentMarkdown)
+	}
+	first, err := revision.NewService(env.db).GetRevision(t.Context(), imported, 1)
+	if err != nil {
+		t.Fatalf("the original was not kept as a revision: %v", err)
+	}
+	if first.Title != "取り込んだ記事" || first.ContentMarkdown != "取り込んだ本文" {
+		t.Errorf("revision 1 = %q / %q, want the imported title and body", first.Title, first.ContentMarkdown)
+	}
+}

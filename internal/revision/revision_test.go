@@ -275,3 +275,57 @@ func TestSaveSnapshot_CanceledContext(t *testing.T) {
 		t.Error("snapshot after canceled attempt was not created")
 	}
 }
+
+// SnapshotIn は記事の書き込み（article.Service.SaveIfUnchanged の inTx）と同じトランザクションで版を記録する。記事の書き込みが
+// 成功すれば書き換える前の版と記事が両方残り、失敗すれば版も残らない（どちらか一方だけにならない）。
+func TestSnapshotInCommitsWithTheArticleWrite(t *testing.T) {
+	s, articles, a := setup(t, filepath.Join(t.TempDir(), "rev.db"))
+	keep := func(original *article.Article) article.TxHook {
+		return func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+			_, _, err := SnapshotIn(ctx, conn, now, original, writerID, "保存前")
+			return err
+		}
+	}
+
+	// 記事の書き込みが失敗したら、同じトランザクションで記録した版も残らない。
+	mustExec(t, s.db, `CREATE TRIGGER fail_update BEFORE UPDATE ON articles BEGIN SELECT RAISE(ABORT, 'interrupted'); END`)
+	read := *a
+	next := *a
+	next.ContentMarkdown = "書き換えた本文"
+	if err := articles.SaveIfUnchanged(&next, &read, keep(&read)); err == nil {
+		t.Fatal("save succeeded although the update was aborted")
+	}
+	if revs := mustList(t, s, a.ID); len(revs) != 0 {
+		t.Errorf("revisions after the failed write = %d, want none", len(revs))
+	}
+
+	// 成功すれば、書き換える前の版と記事が一緒に残る。
+	mustExec(t, s.db, `DROP TRIGGER fail_update`)
+	next = *a
+	next.ContentMarkdown = "書き換えた本文"
+	if err := articles.SaveIfUnchanged(&next, &read, keep(&read)); err != nil {
+		t.Fatal(err)
+	}
+	revs := mustList(t, s, a.ID)
+	if len(revs) != 1 || revs[0].ContentMarkdown != "初稿" || revs[0].Comment != "保存前" {
+		t.Fatalf("revisions = %+v, want the original body", revs)
+	}
+	if got, err := articles.GetByID(a.ID); err != nil || got.ContentMarkdown != "書き換えた本文" {
+		t.Errorf("article = %+v, %v", got, err)
+	}
+
+	// 版の記録が失敗したら、記事も書き換えない。
+	mustExec(t, s.db, `CREATE TRIGGER fail_revision BEFORE INSERT ON article_revisions BEGIN SELECT RAISE(ABORT, 'no space'); END`)
+	read2, err := articles.GetByID(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next = *read2
+	next.ContentMarkdown = "もう一度"
+	if err := articles.SaveIfUnchanged(&next, read2, keep(read2)); err == nil {
+		t.Fatal("save succeeded although the revision could not be recorded")
+	}
+	if got, _ := articles.GetByID(a.ID); got.ContentMarkdown != "書き換えた本文" {
+		t.Errorf("article after the failed revision = %q, want it unchanged", got.ContentMarkdown)
+	}
+}

@@ -17,11 +17,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jmoiron/sqlx"
+
 	"sorus/internal/ai"
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/markdown"
 	"sorus/internal/rag"
+	"sorus/internal/revision"
 	"sorus/internal/search"
 )
 
@@ -904,24 +907,31 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 		before := *a
 		applyDraft(a, args)
 		textChanged := before.Title != a.Title || before.ContentMarkdown != a.ContentMarkdown
+		// タイトル・本文を書き換えた翻訳は原文に合わせた版として、要更新の印を保存と同じ書き込みで外す（抜粋だけの保存では外さない）。
+		// 読んだ後に原文の保存が立てた印は、版の照合（要更新の印を含む）で保存を断って守る。
+		if textChanged {
+			a.IsOutdated = false
+		}
+		// 取り込んだ記事など、今のタイトル・本文の版が無い下書きを書き換えたときも元に戻せるよう、書き換える前の状態を、記事の書き込みと
+		// 同じトランザクションで版に残す（最新の版と同じなら版を足さない）。保存の直後に要求が切れても、元の原稿を失わない。
+		var keepOriginal article.TxHook
+		if textChanged {
+			keepOriginal = func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+				_, _, err := revision.SnapshotIn(ctx, conn, now, &before, user.ID, "AIアプリの保存前の自動保存")
+				return err
+			}
+		}
 		beforeDraftWrite(a.ID)
 		// 同じ利用者が管理画面で公開・保存する要求は自分のロックで通るため、読んだときの版のままのときだけ保存する。
-		if err := s.saveArticleIfUnchanged(a, versionOf(&before), "保存"); err != nil {
+		if err := s.saveArticleIfUnchanged(a, &before, keepOriginal, "保存"); err != nil {
 			return nil, err
 		}
+		afterDraftWrite(a.ID)
 		// 原文が変わったら、管理画面の保存（handlers_article.go）と同じく他の言語の版を要更新にする。
 		if textChanged && a.Lang == "ja" && a.TranslationGroupID != "" {
 			if err := s.articles.MarkTranslationsOutdated(ctx, a.TranslationGroupID, a.ID); err != nil {
 				s.logger.Printf("mcp: mark translations of %s outdated: %v", a.ID, err)
 			}
-		}
-		if a.Lang == "en" || a.IsOutdated {
-			_ = s.articles.ClearOutdated(ctx, a.ID)
-		}
-		// 取り込んだ記事など、今のタイトル・本文の版が無い下書きを書き換えたときも元に戻せるよう、書き換える前の状態を先に版に残す
-		// （最新の版と同じなら SaveSnapshot は版を足さない）。
-		if textChanged {
-			s.snapshotAs(ctx, &before, user, "AIアプリの保存前の自動保存")
 		}
 		s.snapshot(ctx, a, user, "下書き保存")
 	}
@@ -940,7 +950,8 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 }
 
 // beforeDraftWrite は cms_save_draft が下書きを読んでから保存するまでの間に呼ぶ（テストで、その間に記事を公開する）。
-var beforeDraftWrite = func(id string) {}
+// afterDraftWrite は下書きを保存した直後に呼ぶ（テストで、そこで要求が中断されたことにする）。
+var beforeDraftWrite, afterDraftWrite = func(id string) {}, func(id string) {}
 
 // editLinks は記事 id の編集画面のパスと、BaseURL があれば絶対 URL（無ければパス）を返す。
 // 管理画面の無い公開サーバー（PublicOnly）では開けない（404 になる）ため、どちらも空を返す。
@@ -1230,10 +1241,11 @@ func (s *Server) saveArticle(a *article.Article) error {
 	return s.saveError(a, s.articles.Save(a))
 }
 
-// saveArticleIfUnchanged は記事 a を、保存済みの記事がまだ base の版（読んだときの状態・更新日時）のときだけ保存する。
-// 変わっていたら何も変えずに、action（「保存」など）をしなかったことと、読み直すよう伝える toolError を返す。
-func (s *Server) saveArticleIfUnchanged(a *article.Article, base ArticleVersion, action string) error {
-	err := s.articles.SaveIfUnchanged(a, base.Status, base.UpdatedAt)
+// saveArticleIfUnchanged は記事 a を、保存済みの記事がまだ read（読んだときの記事）の版（状態・更新日時・要更新の印）のときだけ
+// 保存する。変わっていたら何も変えずに、action（「保存」など）をしなかったことと、読み直すよう伝える toolError を返す。
+// inTx は article.Service.SaveIfUnchanged のとおり、同じトランザクションの中で書き込む前に呼ぶ（nil でもよい）。
+func (s *Server) saveArticleIfUnchanged(a, read *article.Article, inTx article.TxHook, action string) error {
+	err := s.articles.SaveIfUnchanged(a, read, inTx)
 	if errors.Is(err, article.ErrChanged) {
 		return errChangedMeanwhile(action)
 	}

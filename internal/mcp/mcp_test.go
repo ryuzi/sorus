@@ -699,14 +699,14 @@ func TestPanicInToolBecomesInternalError(t *testing.T) {
 		run:  func(context.Context, *auth.User, json.RawMessage) (any, error) { panic("boom") },
 	})
 	user := &auth.User{ID: writerA.ID, Role: auth.RoleWriter}
-	status, out := s.handleBody(context.Background(), user, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"boom"}}`))
+	status, out := s.handleBody(context.Background(), user, parseBody([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"boom"}}`)))
 	raw, _ := json.Marshal(out)
 	res := checkEnvelope(t, raw)
 	if status != http.StatusOK || res.Error == nil || res.Error.Code != CodeInternalError {
 		t.Fatalf("status %d response %s, want internal error", status, raw)
 	}
 	// パニックの後もサーバーは応答を続ける。通知のパニックには何も返さない。
-	if status, out := s.handleBody(context.Background(), user, []byte(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"boom"}}`)); status != http.StatusAccepted || out != nil {
+	if status, out := s.handleBody(context.Background(), user, parseBody([]byte(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"boom"}}`))); status != http.StatusAccepted || out != nil {
 		t.Errorf("panicking notification: status %d out %v", status, out)
 	}
 	env.call(writerA.ID, "ping", nil)
@@ -1036,9 +1036,9 @@ func TestGetSiteContext_DynamicSiteInfo(t *testing.T) {
 	currentDesc := "初期説明"
 
 	env := newTestEnv(t, Config{
-		SiteName:        "古い名前",
-		SiteDescription: "古い説明",
-		BaseURL:         "https://old.example.jp",
+		SiteName:           "古い名前",
+		SiteDescription:    "古い説明",
+		BaseURL:            "https://old.example.jp",
 		GetBaseURL:         func() string { return currentBase },
 		GetSiteName:        func() string { return currentName },
 		GetSiteDescription: func() string { return currentDesc },

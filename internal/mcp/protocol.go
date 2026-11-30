@@ -105,6 +105,49 @@ type request struct {
 	Method string
 	// Params は省略されていれば nil。存在すればオブジェクトか配列。
 	Params json.RawMessage
+	// call は tools/call の params を読んだもの（読めなければ callErr）。本文の上限の判定（readBody）と実行（dispatch）は、
+	// この一度だけの解析を共有し、必ず同じ道具・引数を見る。
+	call    callToolParams
+	callErr *rpcError
+}
+
+// rpcBody は POST の本文を一度だけ解析した結果。
+type rpcBody struct {
+	// err は JSON として読めないとき errParse。
+	err   error
+	batch bool
+	msgs  []rpcMessage
+}
+
+// rpcMessage は本文の1件のメッセージを parseMessage で読んだ結果。
+type rpcMessage struct {
+	req     *request
+	errResp *response
+}
+
+// parseBody は POST の本文を JSON-RPC のメッセージに分け、それぞれを検証する。
+func parseBody(body []byte) *rpcBody {
+	raws, batch, err := splitBatch(body)
+	if err != nil {
+		return &rpcBody{err: err}
+	}
+	in := &rpcBody{batch: batch, msgs: make([]rpcMessage, len(raws))}
+	for i, raw := range raws {
+		in.msgs[i].req, in.msgs[i].errResp = parseMessage(raw)
+	}
+	return in
+}
+
+// toolCall は本文が1件の tools/call なら、呼ぶ道具の名前を返す（バッチ・ほかのメソッド・読めない params なら空）。
+func (b *rpcBody) toolCall() string {
+	if b.err != nil || b.batch || len(b.msgs) != 1 {
+		return ""
+	}
+	req := b.msgs[0].req
+	if req == nil || req.Method != "tools/call" || req.callErr != nil {
+		return ""
+	}
+	return req.call.Name
 }
 
 func (r *request) isNotification() bool { return r.ID == nil }
@@ -172,7 +215,11 @@ func parseMessage(raw json.RawMessage) (req *request, errResp *response) {
 	if params != nil && params[0] != '{' && params[0] != '[' {
 		return invalid(`"params" must be an object or an array`)
 	}
-	return &request{ID: replyID, Method: method, Params: params}, nil
+	req = &request{ID: replyID, Method: method, Params: params}
+	if method == "tools/call" {
+		req.callErr = decodeParams(params, &req.call)
+	}
+	return req, nil
 }
 
 // validID は id が文字列・数値・null のいずれかかを返す。

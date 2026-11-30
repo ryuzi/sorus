@@ -149,7 +149,8 @@ var (
 	// ErrRestoreConflict はゴミ箱の記事を戻すと、同じ翻訳グループの同じ言語の記事が2つになることを示す
 	// （idx_articles_group_lang はゴミ箱の記事を除いて一意）。
 	ErrRestoreConflict = errors.New("article: another article already uses this translation")
-	// ErrChanged は SaveIfUnchanged で、保存済みの記事の状態か更新日時が読み込んだときと違っていた（または記事が無い）ことを示す。
+	// ErrChanged は SaveIfUnchanged で、保存済みの記事の版（状態・更新日時・要更新の印）が読み込んだときと違っていた
+	// （または記事が無い）ことを示す。
 	ErrChanged = errors.New("article: changed since it was read")
 )
 
@@ -293,32 +294,41 @@ func (s *Service) IsReservedPageSlug(slug string) bool {
 // 更新時の CreatedAt は保存済みの値を維持する。
 // 成功すると a に保存後の値（ID、Slug、ContentHTML、日時など）を反映する。失敗時は a を変更しない。
 func (s *Service) Save(a *Article) error {
-	return s.save(a, false, nil)
+	return s.save(a, false, nil, nil)
 }
 
-// SaveIfUnchanged は、保存済みの記事の状態が status、更新日時が updatedAt のとき（読み込んだときのまま）だけ、Save と同じく
-// 保存する。確かめと保存は同じ書き込みトランザクションで行い、違っていたら（記事が無いときも）何も変えずに ErrChanged を返す。
-// 読み込んだ後に別の要求が記事を公開・保存していたら、古い内容で上書きしないために使う。
-func (s *Service) SaveIfUnchanged(a *Article, status Status, updatedAt time.Time) error {
-	return s.save(a, false, &storedVersion{status: status, updatedAt: updatedAt})
+// SaveIfUnchanged は、保存済みの記事が read（読み込んだときの記事）の版のまま（状態・更新日時・翻訳の要更新の印が同じ）のときだけ、
+// Save と同じく a を保存する。確かめと保存は同じ書き込みトランザクションで行い、違っていたら（記事が無いときも）何も変えずに
+// ErrChanged を返す。読み込んだ後に別の要求が記事を公開・保存していたら、古い内容で上書きしないために使う。
+// 要更新の印は、原文の保存が翻訳の updated_at を変えずに立てる（MarkTranslationsOutdated）ため版に含め、印が立つ前に読んだ翻訳の
+// 保存が、その印を消さないようにする。
+// inTx が nil でなければ、同じトランザクションの中で、版を確かめた後・書き込む前に呼ぶ（書き換える前の版を記録するなど）。
+// inTx がエラーを返したら何も書き込まずにそのエラーを返し、書き込みに失敗したら inTx の書いたものも残さない。
+func (s *Service) SaveIfUnchanged(a, read *Article, inTx TxHook) error {
+	return s.save(a, false, &storedVersion{status: read.Status, updatedAt: read.UpdatedAt, outdated: read.IsOutdated}, inTx)
 }
 
-// storedVersion は SaveIfUnchanged が確かめる、保存済みの記事の状態と更新日時。
+// TxHook は記事の書き込みと同じ書き込みトランザクション conn（BEGIN IMMEDIATE 済み）の中で呼ぶ処理。now は保存する更新日時。
+// コミット・ロールバックは記事の書き込みが行う。
+type TxHook func(ctx context.Context, conn *sqlx.Conn, now time.Time) error
+
+// storedVersion は SaveIfUnchanged が確かめる、保存済みの記事の状態・更新日時・要更新の印。
 type storedVersion struct {
 	status    Status
 	updatedAt time.Time
+	outdated  bool
 }
 
 // Create は ID の記事が存在しない場合に限り、Save と同じく記事を作成する。ID の記事が既にあれば
 // 更新せずに ErrExists を返す。存在を確かめてから保存するまでの間に、同じ ID の記事が並行して
 // 作成された場合に上書きしないよう、存在の確認と作成を1つの書き込みトランザクションで行う。
 func (s *Service) Create(a *Article) error {
-	return s.save(a, true, nil)
+	return s.save(a, true, nil, nil)
 }
 
 // save は Save・Create・SaveIfUnchanged の本体。createOnly なら既存の記事を更新せずに ErrExists を返す。
-// expect が nil でなければ、保存済みの記事がその版でないときに ErrChanged を返す。
-func (s *Service) save(a *Article, createOnly bool, expect *storedVersion) error {
+// expect が nil でなければ、保存済みの記事がその版でないときに ErrChanged を返す。inTx は SaveIfUnchanged の説明のとおり。
+func (s *Service) save(a *Article, createOnly bool, expect *storedVersion, inTx TxHook) error {
 	if a == nil {
 		return fmt.Errorf("%w: nil article", ErrInvalid)
 	}
@@ -392,7 +402,7 @@ func (s *Service) save(a *Article, createOnly bool, expect *storedVersion) error
 	next.PublishedAt = utcPtr(next.PublishedAt)
 	next.LockedAt = utcPtr(next.LockedAt)
 
-	if err := s.write(&next, base, requestedSlug, now, createOnly, expect); err != nil {
+	if err := s.write(&next, base, requestedSlug, now, createOnly, expect, inTx); err != nil {
 		return fmt.Errorf("article: save: %w", err)
 	}
 	*a = next
@@ -401,9 +411,9 @@ func (s *Service) save(a *Article, createOnly bool, expect *storedVersion) error
 
 // write はスラッグの決定と INSERT/UPDATE を1つの書き込みトランザクションで行う。
 // BEGIN IMMEDIATE で書き込みロックを先に取り、並行保存でのスラッグ競合を防ぐ。
-// createOnly なら、記事が既にあれば書き込まずに ErrExists を返す。expect が nil でなければ、保存済みの記事の状態と更新日時が
-// expect と違う（記事が無いときも）なら書き込まずに ErrChanged を返す。
-func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Time, createOnly bool, expect *storedVersion) error {
+// createOnly なら、記事が既にあれば書き込まずに ErrExists を返す。expect が nil でなければ、保存済みの記事の状態・更新日時・
+// 要更新の印が expect と違う（記事が無いときも）なら書き込まずに ErrChanged を返す。inTx は確かめた後・書き込む前に呼ぶ。
+func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Time, createOnly bool, expect *storedVersion, inTx TxHook) error {
 	ctx := context.Background()
 	conn, err := s.db.Connx(ctx)
 	if err != nil {
@@ -429,9 +439,10 @@ func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Tim
 		ParentID    string     `db:"parent_id"`
 		Status      Status     `db:"status"`
 		UpdatedAt   time.Time  `db:"updated_at"`
+		IsOutdated  bool       `db:"is_outdated"`
 	}
-	err = conn.GetContext(ctx, &stored, `SELECT created_at, published_at, slug, kind, COALESCE(parent_id, '') AS parent_id, status, updated_at
-		FROM articles WHERE id = ?`, a.ID)
+	err = conn.GetContext(ctx, &stored, `SELECT created_at, published_at, slug, kind, COALESCE(parent_id, '') AS parent_id, status, updated_at,
+		is_outdated FROM articles WHERE id = ?`, a.ID)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("find article: %w", err)
@@ -439,7 +450,8 @@ func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Tim
 	if exists && createOnly {
 		return ErrExists
 	}
-	if expect != nil && (!exists || stored.Status != expect.status || !stored.UpdatedAt.Equal(expect.updatedAt)) {
+	if expect != nil && (!exists || stored.Status != expect.status || !stored.UpdatedAt.Equal(expect.updatedAt) ||
+		stored.IsOutdated != expect.outdated) {
 		return ErrChanged
 	}
 	if exists && stored.PublishedAt != nil && !stored.PublishedAt.After(now) && IsScheduled(a, now) {
@@ -496,6 +508,11 @@ func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Tim
 			source_article_id = :source_article_id, is_outdated = :is_outdated,
 			parent_id = NULLIF(:parent_id, ''), sort_order = :sort_order
 		WHERE id = :id`
+	}
+	if inTx != nil {
+		if err := inTx(ctx, conn, now); err != nil {
+			return err
+		}
 	}
 	q, args, err := sqlx.Named(query, a)
 	if err != nil {

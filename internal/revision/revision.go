@@ -66,66 +66,71 @@ func NewService(db *sqlx.DB) *Service {
 // 記録すると created=true を返し、記事のリビジョンが MaxRevisions を超えた分を古い順に削除する。
 // a.ID の記事が存在しなければ ErrArticleNotFound を返す。
 func (s *Service) SaveSnapshot(ctx context.Context, a *article.Article, authorID, comment string) (rev *Revision, created bool, err error) {
+	err = s.withWriteTx(ctx, func(conn *sqlx.Conn, now time.Time) error {
+		rev, created, err = SnapshotIn(ctx, conn, now, a, authorID, comment)
+		return err
+	})
+	if errors.Is(err, ErrArticleNotFound) || errors.Is(err, ErrInvalid) {
+		return nil, false, err
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("revision: save snapshot: %w", err)
+	}
+	return rev, created, nil
+}
+
+// SnapshotIn は SaveSnapshot と同じく記事 a のリビジョンを記録する（規則・戻り値も同じ）が、呼び出し側の書き込みトランザクション
+// conn（BEGIN IMMEDIATE 済み）の中で、作成日時を now として行う。記事の書き込みと同じトランザクションで版を残し、どちらか一方だけが
+// 残らないようにするときに使う（article.TxHook）。コミット・ロールバックは呼び出し側が行う。
+func SnapshotIn(ctx context.Context, conn *sqlx.Conn, now time.Time, a *article.Article, authorID, comment string) (rev *Revision, created bool, err error) {
 	if a == nil || a.ID == "" {
 		return nil, false, fmt.Errorf("%w: missing article id", ErrInvalid)
 	}
 	if authorID == "" {
 		return nil, false, fmt.Errorf("%w: missing author id", ErrInvalid)
 	}
-
-	err = s.withWriteTx(ctx, func(conn *sqlx.Conn, now time.Time) error {
-		var exists bool
-		if err := conn.GetContext(ctx, &exists, `SELECT EXISTS (SELECT 1 FROM articles WHERE id = ?)`, a.ID); err != nil {
-			return fmt.Errorf("find article: %w", err)
-		}
-		if !exists {
-			return ErrArticleNotFound
-		}
-
-		var latest Revision
-		err := conn.GetContext(ctx, &latest, `SELECT `+columns+` FROM article_revisions
-			WHERE article_id = ? ORDER BY revision_num DESC LIMIT 1`, a.ID)
-		hasLatest := err == nil
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("find latest revision: %w", err)
-		}
-		if hasLatest && latest.Title == a.Title && latest.ContentMarkdown == a.ContentMarkdown {
-			rev = &latest
-			return nil
-		}
-
-		id, err := newID()
-		if err != nil {
-			return err
-		}
-		next := &Revision{
-			ID:              id,
-			ArticleID:       a.ID,
-			RevisionNum:     latest.RevisionNum + 1,
-			Title:           a.Title,
-			ContentMarkdown: a.ContentMarkdown,
-			AuthorID:        authorID,
-			Comment:         comment,
-			CreatedAt:       now,
-		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO article_revisions (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			next.ID, next.ArticleID, next.RevisionNum, next.Title, next.ContentMarkdown, next.AuthorID, next.Comment, next.CreatedAt); err != nil {
-			return fmt.Errorf("insert revision: %w", err)
-		}
-		if _, err := conn.ExecContext(ctx, `DELETE FROM article_revisions WHERE article_id = ? AND revision_num <= ?`,
-			a.ID, next.RevisionNum-MaxRevisions); err != nil {
-			return fmt.Errorf("prune revisions: %w", err)
-		}
-		rev, created = next, true
-		return nil
-	})
-	if errors.Is(err, ErrArticleNotFound) {
+	var exists bool
+	if err := conn.GetContext(ctx, &exists, `SELECT EXISTS (SELECT 1 FROM articles WHERE id = ?)`, a.ID); err != nil {
+		return nil, false, fmt.Errorf("find article: %w", err)
+	}
+	if !exists {
 		return nil, false, ErrArticleNotFound
 	}
-	if err != nil {
-		return nil, false, fmt.Errorf("revision: save snapshot: %w", err)
+
+	var latest Revision
+	err = conn.GetContext(ctx, &latest, `SELECT `+columns+` FROM article_revisions
+		WHERE article_id = ? ORDER BY revision_num DESC LIMIT 1`, a.ID)
+	hasLatest := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, fmt.Errorf("find latest revision: %w", err)
 	}
-	return rev, created, nil
+	if hasLatest && latest.Title == a.Title && latest.ContentMarkdown == a.ContentMarkdown {
+		return &latest, false, nil
+	}
+
+	id, err := newID()
+	if err != nil {
+		return nil, false, err
+	}
+	next := &Revision{
+		ID:              id,
+		ArticleID:       a.ID,
+		RevisionNum:     latest.RevisionNum + 1,
+		Title:           a.Title,
+		ContentMarkdown: a.ContentMarkdown,
+		AuthorID:        authorID,
+		Comment:         comment,
+		CreatedAt:       now,
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO article_revisions (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		next.ID, next.ArticleID, next.RevisionNum, next.Title, next.ContentMarkdown, next.AuthorID, next.Comment, next.CreatedAt); err != nil {
+		return nil, false, fmt.Errorf("insert revision: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM article_revisions WHERE article_id = ? AND revision_num <= ?`,
+		a.ID, next.RevisionNum-MaxRevisions); err != nil {
+		return nil, false, fmt.Errorf("prune revisions: %w", err)
+	}
+	return next, true, nil
 }
 
 // ListRevisions は記事のリビジョンを新しい順に返す。該当がなければ空スライスを返す。

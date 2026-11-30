@@ -1,6 +1,7 @@
 package article
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ func TestSaveIfUnchanged(t *testing.T) {
 
 	stale := *read
 	stale.ContentMarkdown = "古い下書きからの保存"
-	if err := s.SaveIfUnchanged(&stale, read.Status, read.UpdatedAt); !errors.Is(err, ErrChanged) {
+	if err := s.SaveIfUnchanged(&stale, read, nil); !errors.Is(err, ErrChanged) {
 		t.Fatalf("save over a published article: err = %v, want ErrChanged", err)
 	}
 	if got := mustGet(t, s, draft.ID); got.Status != StatusPublished || got.ContentMarkdown != "公開した本文" {
@@ -31,12 +32,14 @@ func TestSaveIfUnchanged(t *testing.T) {
 
 	// 状態が同じでも、更新日時が違えば（別の保存が入った）断る。
 	current := mustGet(t, s, draft.ID)
-	if err := s.SaveIfUnchanged(current, current.Status, current.UpdatedAt.Add(-time.Second)); !errors.Is(err, ErrChanged) {
+	older := *current
+	older.UpdatedAt = current.UpdatedAt.Add(-time.Second)
+	if err := s.SaveIfUnchanged(current, &older, nil); !errors.Is(err, ErrChanged) {
 		t.Errorf("stale updated_at: err = %v, want ErrChanged", err)
 	}
 	// 読んだときのままなら Save と同じく保存する。
 	current.Title = "公開中の題"
-	if err := s.SaveIfUnchanged(current, current.Status, current.UpdatedAt); err != nil {
+	if err := s.SaveIfUnchanged(current, mustGet(t, s, draft.ID), nil); err != nil {
 		t.Fatalf("unchanged article: %v", err)
 	}
 	if got := mustGet(t, s, draft.ID); got.Title != "公開中の題" || got.Status != StatusPublished {
@@ -45,11 +48,44 @@ func TestSaveIfUnchanged(t *testing.T) {
 	// 無い記事は作らない。
 	missing := newArticle("無い記事", "missing", "")
 	missing.ID = "missing-id"
-	if err := s.SaveIfUnchanged(missing, StatusDraft, time.Now()); !errors.Is(err, ErrChanged) {
+	if err := s.SaveIfUnchanged(missing, missing, nil); !errors.Is(err, ErrChanged) {
 		t.Errorf("missing article: err = %v, want ErrChanged", err)
 	}
 	var n int
 	if err := db.Get(&n, `SELECT COUNT(*) FROM articles WHERE id = 'missing-id'`); err != nil || n != 0 {
 		t.Errorf("a missing article was created: %d, %v", n, err)
+	}
+}
+
+// 原文の保存は翻訳の更新日時を変えずに要更新の印を立てる。印が立つ前に読んだ翻訳の保存は、その印を上書きして消さずに ErrChanged を返す。
+func TestSaveIfUnchangedKeepsAnOutdatedMarkSetAfterTheRead(t *testing.T) {
+	s, _ := newTestService(t)
+	ctx := context.Background()
+	ja := mustSave(t, s, newArticle("原文", "source", "本文"))
+	enArt := newArticle("Translation", "translation", "Body")
+	enArt.Lang, enArt.TranslationGroupID = "en", ja.TranslationGroupID
+	en := mustSave(t, s, enArt)
+	read := mustGet(t, s, en.ID)
+
+	if err := s.MarkTranslationsOutdated(ctx, ja.TranslationGroupID, ja.ID); err != nil {
+		t.Fatal(err)
+	}
+	next := *read
+	next.Excerpt = "Summary"
+	if err := s.SaveIfUnchanged(&next, read, nil); !errors.Is(err, ErrChanged) {
+		t.Fatalf("save of a translation read before the outdated mark: err = %v, want ErrChanged", err)
+	}
+	if got := mustGet(t, s, en.ID); !got.IsOutdated || got.Excerpt != "" {
+		t.Errorf("after the refused save: outdated=%v excerpt=%q, want the mark kept and nothing saved", got.IsOutdated, got.Excerpt)
+	}
+	// 印の立った版を読み直せば保存できる。
+	reread := mustGet(t, s, en.ID)
+	next = *reread
+	next.Excerpt = "Summary"
+	if err := s.SaveIfUnchanged(&next, reread, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, en.ID); !got.IsOutdated || got.Excerpt != "Summary" {
+		t.Errorf("after the save: outdated=%v excerpt=%q", got.IsOutdated, got.Excerpt)
 	}
 }
