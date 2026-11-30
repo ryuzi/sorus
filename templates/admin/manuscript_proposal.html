@@ -1,0 +1,20 @@
+{{define "content"}}{{$ja := ne .Lang "en"}}{{$row := $.ManuscriptRow .Data.Item}}{{$it := $row.Item}}{{$sep := " · "}}{{if $ja}}{{$sep = "・"}}{{end}}
+{{/* 公開サーバーの記事に届いた AI アプリの変更案の差分の画面（handleManuscriptProposal）。JavaScript を使わなくても、
+     CSRF トークン付きのフォームで反映・破棄できる。差分とフォームは「届いた原稿」のカードと共通（partials/manuscript_proposal.html）。 */}}
+<div class="mx-auto max-w-5xl px-4 py-6" data-manuscript-proposal-page>
+  <a href="/admin/manuscripts" class="text-sm text-neutral-600 underline hover:text-neutral-900">{{$.T "manuscript_proposal_back"}}</a>
+  <article class="mt-3 rounded-xl border border-sky-200 bg-white p-4 shadow-sm" data-proposal-card="{{$it.ID}}">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h1 class="text-lg font-bold text-neutral-900">{{$it.Title}}</h1>
+      <p class="flex flex-wrap items-center gap-1.5">
+        {{if $it.Scheduled}}<span class="badge status-scheduled" data-pill="scheduled">{{$.T "manuscript_proposal_scheduled"}}</span>{{end}}
+        <span class="badge bg-sky-50 text-sky-800" data-pill="proposal">{{$.T "proposal_marker"}}</span>
+      </p>
+    </div>
+    {{with $it.Proposal}}<p class="mt-1 text-xs text-neutral-500">{{with .ProposedBy}}{{$.T "ai_proposals_by" .}}{{$sep}}{{end}}{{with .Connection}}{{.}}{{$sep}}{{end}}{{formatTime .CreatedAt}}</p>{{end}}
+    {{if $it.ReviewURL}}<p class="mt-2 text-xs text-neutral-600">{{$.T "manuscript_proposal_review_desc"}}</p>{{end}}
+    {{template "manuscript_proposal_diff" $row}}
+    <div class="mt-4">{{template "manuscript_proposal_form" $row}}</div>
+  </article>
+</div>
+{{end}}

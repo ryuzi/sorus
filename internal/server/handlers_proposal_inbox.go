@@ -38,7 +38,7 @@ type proposalNotice struct {
 }
 
 // proposalNotices はダッシュボードに出す変更案の一覧（新しい順に最大 maxDashboardProposals 件）と、全部の件数を返す。
-// ゴミ箱の記事の案と、読めない案は数えない。
+// ゴミ箱の記事の案と、読めない案は数えない。この PC に写していない公開サーバーの案も入れる。
 func (s *Server) proposalNotices(c echo.Context) ([]proposalNotice, int, error) {
 	var rows []struct {
 		ID    string `db:"id"`
@@ -73,6 +73,21 @@ func (s *Server) proposalNotices(c echo.Context) ([]proposalNotice, int, error) 
 		}
 		for i, id := range byUser {
 			out[i].ProposedBy = names[id]
+		}
+	}
+	// この PC に写していない公開サーバーの案（この PC に無い記事・予約中の記事など。remote_proposals.go）も数え、
+	// 「届いた原稿」の差分の画面へ案内する。最後に公開サーバーを読み直したときの一覧で、「届いた原稿」を見られる人にだけ出す。
+	if s.remoteSyncViewFor(currentUser(c)).CanReview {
+		remote, err := s.remoteProposalNotices(c.Request().Context())
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, r := range remote {
+			if slices.ContainsFunc(out, func(n proposalNotice) bool { return n.ArticleID == r.ArticleID }) {
+				continue
+			}
+			out = append(out, proposalNotice{ArticleID: r.ArticleID, Title: r.Title, ProposedBy: r.ProposedBy,
+				Connection: r.Connection, Remote: true, CreatedAt: r.CreatedAt, URL: manuscriptProposalURL(r.ArticleID)})
 		}
 	}
 	slices.SortStableFunc(out, func(a, b proposalNotice) int {

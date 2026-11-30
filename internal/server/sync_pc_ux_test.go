@@ -240,11 +240,11 @@ func TestRemoteResolveProposal(t *testing.T) {
 		t.Errorf("discard = %+v, proposal left %v", out, e.remote.hasProposal(id))
 	}
 
-	// 新しい案に置き換わっていれば、確かめた案の ID では反映しない。
+	// 新しい案に置き換わっていれば、確かめた案の ID では反映せず、今の案の差分の画面へ案内する。
 	e.remote.seedProposal(id, "p2", mcp.ProposalChanges{Title: strPtr("AI の題"), ContentMarkdown: strPtr("一\nAI の二\n三")})
 	res := ed.postJSON("/admin/remote/pending/"+id+"/proposal", url.Values{"proposal_action": {"accept"}, "proposal_id": {"old"}}, nil)
-	expectStatus(t, res, http.StatusBadGateway)
-	if !strings.Contains(res.Body, `"remote_status":409`) {
+	expectStatus(t, res, http.StatusConflict)
+	if !strings.Contains(res.Body, `"redirect":"/admin/manuscripts/proposals/`+id+`?flash=remote_proposal_stale"`) {
 		t.Errorf("stale proposal = %s", res.Body)
 	}
 

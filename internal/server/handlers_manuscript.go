@@ -12,23 +12,54 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 // manuscriptRemoteTimeout は「届いた原稿」の画面を開くときに、公開サーバーの校閲待ちを待つ時間の上限。
 const manuscriptRemoteTimeout = 15 * time.Second
 
 func init() {
-	if !slices.Contains(pageNames, "manuscripts") {
-		pageNames = append(pageNames, "manuscripts")
+	for _, name := range []string{"manuscripts", "manuscript_proposal"} {
+		if !slices.Contains(pageNames, name) {
+			pageNames = append(pageNames, name)
+		}
 	}
+	for _, key := range []string{flashRemoteProposalApplied, flashRemoteProposalDiscarded, flashRemoteProposalStale,
+		flashRemoteProposalGone, flashRemoteProposalConflict, flashRemoteProposalFailed} {
+		flashMessages[key] = i18n.Translate(string(i18n.JA), key)
+		flashKeys[key] = key
+	}
+	flashErrorKeys[flashRemoteProposalStale] = true
+	flashErrorKeys[flashRemoteProposalConflict] = true
+	flashErrorKeys[flashRemoteProposalFailed] = true
 }
+
+// 公開サーバーの変更案の操作の結果を知らせる通知のキー（?flash=）。
+const (
+	flashRemoteProposalApplied   = "remote_proposal_applied"
+	flashRemoteProposalDiscarded = "remote_proposal_discarded"
+	// flashRemoteProposalStale は差分を見せた後に公開サーバーの記事か案が変わったため反映しなかった（最新の差分を見せ直す）。
+	flashRemoteProposalStale = "remote_proposal_stale"
+	// flashRemoteProposalGone は案が公開サーバーにもう無い（ほかの PC で反映・破棄された）。
+	flashRemoteProposalGone = "remote_proposal_gone"
+	// flashRemoteProposalConflict は、写した案を反映して保存したが、その後に公開サーバーの記事か案が変わっていたため、
+	// 公開サーバーへは送らなかった（案は「届いた原稿」に残る）。
+	flashRemoteProposalConflict = "remote_proposal_conflict"
+	// flashRemoteProposalFailed は公開サーバーにつながらないなどで、反映・破棄できなかった。
+	flashRemoteProposalFailed = "remote_proposal_failed"
+)
 
 // registerManuscriptRoutes は「届いた原稿」（公開サーバーの校閲待ちの原稿を確かめて、この PC に受け取る画面）を、
 // ログイン済み・CSRF 保護済みの /admin グループに登録する。受け取りは編集者が行う。中身の確認と取り込みは
 // 公開サーバーの画面と同じ /admin/remote/pending/:id/preview・/import を使う（handlers_remote.go）。
+// AI アプリの変更案は /proposals/:id で差分を見せ（JavaScript を使わなくても反映・破棄できる）、この PC で編集画面から
+// 反映する案は /proposals/:id/review の POST で写して編集画面へ案内する。
 func (s *Server) registerManuscriptRoutes(authed *echo.Group) {
 	g := authed.Group("/manuscripts")
-	g.GET("", s.handleManuscriptInbox, auth.RequireRole(auth.RoleEditor))
+	editorOnly := auth.RequireRole(auth.RoleEditor)
+	g.GET("", s.handleManuscriptInbox, editorOnly)
+	g.GET("/proposals/:id", s.handleManuscriptProposal, editorOnly)
+	g.POST("/proposals/:id/review", s.handleManuscriptProposalReview, editorOnly)
 }
 
 // manuscriptPreview は「届いた原稿」で受け取る前に見せる、公開サーバーに届いた原稿の内容（handleRemotePreview が返す）。
@@ -111,10 +142,17 @@ type inboxItem struct {
 	// Proposal は AI アプリから届いている、確認待ちの変更案（無ければ nil）。
 	Proposal *inboxProposal
 	// ProposalURL は、公開中の記事への案をこの PC の同じ記事に写したときの、差分を確かめる編集画面（remote_proposals.go）。
-	// 空なら（この PC にその記事が無い）、「届いた原稿」で公開サーバーの記事に直接反映・破棄する。
+	// ReviewURL は、写せるがまだ写していない案を写して編集画面へ案内する POST の送り先。どちらも空なら、「届いた原稿」の
+	// 差分（DiffURL の画面、または JavaScript で開くカード）で公開サーバーの記事に直接反映・破棄する。
 	ProposalURL string
-	// Live は公開サーバーで公開中の記事か（「公開中の記事への変更案」の1件）。
-	Live bool
+	ReviewURL   string
+	DiffURL     string
+	// BaseUpdatedAt は差分を作った公開サーバーの記事の更新日時（RFC3339Nano）。反映するときに送り、その後に記事が変わって
+	// いれば公開サーバーは反映しない。
+	BaseUpdatedAt string
+	// Live は公開サーバーで公開中・予約中の記事か（「公開中・予約中の記事への変更案」の1件）。Scheduled は予約中の記事か。
+	Live      bool
+	Scheduled bool
 }
 
 // inboxProposal は「差分を見て反映」で見せる変更案。Lines は本文の差分（離れた同じ行はまとめる）。
@@ -260,11 +298,12 @@ func (s *Server) remoteInboxItems(ctx context.Context) (remoteInbox, error) {
 	if err != nil {
 		return remoteInbox{}, err
 	}
-	local, err := s.localStatuses(ctx, slices.Concat(queue.Articles, queue.Drafts, queue.Proposals))
+	local, err := s.localStatuses(ctx, slices.Concat(queue.Articles, queue.Drafts, queue.Proposals, queue.Scheduled))
 	if err != nil {
 		return remoteInbox{}, err
 	}
-	mirror, err := s.syncRemoteProposals(ctx, cfg, queue)
+	// 一覧を開くだけでは、案を写したり消したりしない（読むだけ）。
+	entries, err := s.remoteProposalEntries(ctx, queue)
 	if err != nil {
 		return remoteInbox{}, err
 	}
@@ -286,24 +325,36 @@ func (s *Server) remoteInboxItems(ctx context.Context) (remoteInbox, error) {
 			if it.LocalStatus != "" {
 				it.EditURL = "/admin/articles/" + url.PathEscape(p.ID) + "/edit"
 			}
+			if it.Proposal != nil {
+				it.DiffURL = manuscriptProposalURL(p.ID)
+				it.BaseUpdatedAt = p.UpdatedAt.UTC().Format(time.RFC3339Nano)
+			}
 			items = append(items, it)
 		}
 		return items
 	}
+	// 公開中・予約中の記事への案（AI 機能が OFF の PC では entries は空）。案が届いた日時で並べる。
 	var proposals []inboxItem
-	for _, it := range toItems(queue.Proposals) {
-		// AI 機能が OFF の PC では、公開中の記事への案を扱わない。
-		if !s.aiEnabled() || it.Proposal == nil || mirror.Done[it.ID] {
+	for _, e := range entries {
+		if e.Mode == remoteProposalHidden {
 			continue
 		}
-		// 公開中の記事への案は、案が届いた日時で並べる。
-		it.Live, it.ArrivedAt = true, it.Proposal.CreatedAt
-		if mirror.Mirrored[it.ID] {
+		it := toItems([]SyncPendingArticle{e.Article})[0]
+		it.Live, it.Scheduled, it.ArrivedAt = true, e.Scheduled, it.Proposal.CreatedAt
+		switch e.Mode {
+		case remoteProposalMirrored:
 			it.ProposalURL = it.EditURL + proposalEditAnchor
+		case remoteProposalMirrorable:
+			it.ReviewURL = manuscriptProposalURL(it.ID) + "/review"
 		}
 		proposals = append(proposals, it)
 	}
 	return remoteInbox{items: toItems(queue.Articles), drafts: toItems(queue.Drafts), scheduled: queue.Scheduled, proposals: proposals}, nil
+}
+
+// manuscriptProposalURL は公開サーバーの記事 id に届いている変更案の差分の画面。
+func manuscriptProposalURL(id string) string {
+	return "/admin/manuscripts/proposals/" + url.PathEscape(id)
 }
 
 // checkedOutHere は、公開サーバーの記事 p の編集中の印がこの PC（識別子 mine、招待の名前 me）のものかを返す。
@@ -329,4 +380,68 @@ type manuscriptRow struct {
 func (p page) ManuscriptRow(it inboxItem) manuscriptRow {
 	d, _ := p.Data.(inboxData)
 	return manuscriptRow{Lang: p.Lang, Item: it, Page: p, Data: d}
+}
+
+// manuscriptProposalData は manuscript_proposal.html（公開サーバーの記事に届いた AI アプリの変更案の差分の画面）に渡すデータ。
+type manuscriptProposalData struct {
+	Item inboxItem
+}
+
+// handleManuscriptProposal は公開サーバーの記事 id に届いている変更案の、今の記事との差分の画面。JavaScript を使わなくても、
+// CSRF トークン付きのフォームで公開サーバーの記事に反映・破棄できる（送り先は handleRemoteResolveProposal）。この PC に写した
+// 案は編集画面へ、この PC で編集画面から反映する案は写すボタンを出す。読むだけで、案を写したり消したりしない。
+func (s *Server) handleManuscriptProposal(c echo.Context) error {
+	if !s.remoteSyncViewFor(currentUser(c)).CanReview {
+		return c.Redirect(http.StatusSeeOther, "/admin/manuscripts")
+	}
+	id := c.Param("id")
+	inbox, err := s.remoteInboxItems(c.Request().Context())
+	if err != nil {
+		// 「届いた原稿」の画面が、公開サーバーにつながらない理由を出す。
+		c.Logger().Warnf("manuscript proposal: remote pending: %v", err)
+		return c.Redirect(http.StatusSeeOther, "/admin/manuscripts")
+	}
+	for _, list := range [][]inboxItem{inbox.proposals, inbox.items, inbox.drafts} {
+		for _, it := range list {
+			if it.ID != id || it.Proposal == nil {
+				continue
+			}
+			if it.ProposalURL != "" {
+				return c.Redirect(http.StatusSeeOther, it.ProposalURL)
+			}
+			c.Response().Header().Set("Cache-Control", "no-store")
+			return s.render(c, http.StatusOK, "manuscript_proposal", pageTitle(c, "manuscript_proposal_page_title"),
+				manuscriptProposalData{Item: it})
+		}
+	}
+	return c.Redirect(http.StatusSeeOther, "/admin/manuscripts?flash="+flashRemoteProposalGone)
+}
+
+// handleManuscriptProposalReview は、この PC で編集画面から反映する公開サーバーの案（写せるがまだ写していない案）を写し、
+// 編集画面の差分へ案内する（POST・CSRF 保護済み）。写せなくなっていれば（記事が変わったなど）差分の画面へ戻す。
+func (s *Server) handleManuscriptProposalReview(c echo.Context) error {
+	id, err := remotePendingID(c)
+	if err != nil {
+		return err
+	}
+	cfg, err := s.requireRemote(auth.CanFetchPending, "変更案の確認")
+	if err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	queue, _, err := s.refreshRemoteQueue(ctx, cfg)
+	if err != nil {
+		c.Logger().Warnf("manuscript proposal review %s: %v", id, err)
+		return c.Redirect(http.StatusSeeOther, "/admin/manuscripts?flash="+flashRemoteProposalFailed)
+	}
+	entries, err := s.remoteProposalEntries(ctx, queue)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Article.ID == id && e.Mode == remoteProposalMirrored {
+			return c.Redirect(http.StatusSeeOther, "/admin/articles/"+url.PathEscape(id)+"/edit"+proposalEditAnchor)
+		}
+	}
+	return c.Redirect(http.StatusSeeOther, manuscriptProposalURL(id))
 }

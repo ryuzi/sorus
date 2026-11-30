@@ -219,7 +219,8 @@ func (s *Server) releaseRemoteCheckout(c echo.Context, cfg remoteConfig, id stri
 // handleRemoteResolveProposal は公開サーバーの記事に届いている AI アプリからの変更案を、proposal_action（accept・discard）に
 // 従って取り込むか破棄する（resolve_proposal）。proposal_id を付けると、確かめた案が新しい案に置き換わっていたときに断る。
 // 取り込んだときは、この PC に同じ記事があり（下書き・校閲待ちで、ほかの人が編集中でなければ）その記事にも写す
-// （写す前の内容は履歴に残る）。
+// （写す前の内容は履歴に残る）。base_updated_at（差分を見せたときの公開サーバーの記事の版）を付けると、その後に記事が
+// 変わっていれば反映しない。JavaScript の画面（Accept: JSON）には JSON で、差分の画面のフォームには通知付きの移動で返す。
 func (s *Server) handleRemoteResolveProposal(c echo.Context) error {
 	id, err := remotePendingID(c)
 	if err != nil {
@@ -229,22 +230,43 @@ func (s *Server) handleRemoteResolveProposal(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	action := strings.TrimSpace(remoteParams(c)["proposal_action"])
+	params := remoteParams(c)
+	action := strings.TrimSpace(params["proposal_action"])
 	if action != SyncProposalAccept && action != SyncProposalDiscard {
 		return echo.NewHTTPError(http.StatusBadRequest, "proposal_action には accept か discard を指定してください")
 	}
 	ctx := c.Request().Context()
-	var out SyncResolveProposalResponse
 	req := SyncRequest{Action: SyncActionResolveProposal, ArticleID: id, ProposalAction: action,
-		ProposalID: strings.TrimSpace(remoteParams(c)["proposal_id"]), Force: remoteFlag(c, "force"), ClientID: s.remoteClientID(ctx)}
+		ProposalID: strings.TrimSpace(params["proposal_id"]), Force: remoteFlag(c, "force"), ClientID: s.remoteClientID(ctx)}
+	// 差分を見せたときの公開サーバーの記事の版。その後に記事が変わっていれば、公開サーバーは反映せずに案を残す。
+	if v := strings.TrimSpace(params["base_updated_at"]); v != "" {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, "base_updated_at の形式が正しくありません")
+		}
+		t = t.UTC()
+		req.BaseUpdatedAt = &t
+	}
+	async := isAsync(c)
+	var out SyncResolveProposalResponse
 	if err := callRemote(ctx, cfg, req, &out); err != nil {
-		return remoteSyncFailure(c, err, nil)
+		return s.remoteProposalFailure(c, id, err, async)
+	}
+	if err := s.dropRemoteProposalNotice(ctx, id); err != nil {
+		c.Logger().Warnf("remote resolve proposal %s: drop notice: %v", id, err)
 	}
 	localUpdated := false
 	if action == SyncProposalAccept {
 		if localUpdated, err = s.applyRemoteToLocal(c, out.Article); err != nil {
 			return err
 		}
+	}
+	if !async {
+		flash := flashRemoteProposalDiscarded
+		if action == SyncProposalAccept {
+			flash = flashRemoteProposalApplied
+		}
+		return c.Redirect(http.StatusSeeOther, "/admin/manuscripts?flash="+flash)
 	}
 	msg := "変更案を破棄しました"
 	if action == SyncProposalAccept {
@@ -259,6 +281,34 @@ func (s *Server) handleRemoteResolveProposal(c echo.Context) error {
 		"local_updated": localUpdated,
 		"article":       out.Article,
 	})
+}
+
+// remoteProposalFailure は公開サーバーの案の反映・破棄の失敗 err を返す。差分を見せた後に記事か案が変わっていた（409）なら、
+// 最新の差分の画面（redirect）へ案内する。案がもう無い（404）なら「届いた原稿」へ戻す。フォーム（async でない）は通知付きで
+// 画面を移し、JavaScript の画面には JSON で返す（ほかの PC で編集中などは従来どおり remoteSyncFailure）。
+func (s *Server) remoteProposalFailure(c echo.Context, id string, err error, async bool) error {
+	var re *remoteError
+	isRemote := errors.As(err, &re)
+	stale := isRemote && re.Status == http.StatusConflict && re.Code != SyncCheckedOutCode
+	gone := isRemote && re.Status == http.StatusNotFound
+	redirect := ""
+	switch {
+	case stale:
+		redirect = manuscriptProposalURL(id) + "?flash=" + flashRemoteProposalStale
+	case gone:
+		redirect = "/admin/manuscripts?flash=" + flashRemoteProposalGone
+	}
+	if !async {
+		if redirect == "" {
+			c.Logger().Warnf("remote resolve proposal %s: %v", id, err)
+			redirect = manuscriptProposalURL(id) + "?flash=" + flashRemoteProposalFailed
+		}
+		return c.Redirect(http.StatusSeeOther, redirect)
+	}
+	if redirect != "" {
+		return c.JSON(re.Status, map[string]any{"code": re.Code, "message": re.Message, "redirect": redirect})
+	}
+	return remoteSyncFailure(c, err, nil)
 }
 
 // applyRemoteToLocal は公開サーバーの記事 p のタイトル・抜粋・本文を、この PC の同じ記事に写し、公開サーバーの更新日時を

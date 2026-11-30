@@ -29,11 +29,12 @@
   </section>
 
   {{if $d.Proposals}}
-  {{/* 公開サーバーの AI アプリが公開中の記事に出した変更案（remote_proposals.go）。この PC に同じ記事があれば案を写してあり、
-       編集画面で差分を確かめて反映・保存（公開）する。無ければ、ここで公開サーバーの記事に直接反映・破棄する。 */}}
+  {{/* 公開サーバーの AI アプリが公開中・予約中の記事に出した変更案（remote_proposals.go）。この PC から公開サーバーへ送って
+       いる記事の案は、この PC の同じ記事に写して編集画面で差分を確かめ、反映・保存（公開）する。それ以外（この PC に無い・
+       予約中など）は、差分の画面かカードで公開サーバーの記事に直接反映・破棄する。 */}}
   <section id="manuscript-proposals" class="mt-6 rounded-xl border border-sky-200 bg-white shadow-sm p-4" aria-labelledby="manuscript-proposals-title">
-    <h2 id="manuscript-proposals-title" class="text-sm font-semibold text-neutral-800">{{$.T "manuscript_proposals_title" (len $d.Proposals)}}</h2>
-    <p class="mt-0.5 text-xs text-neutral-500">{{$.T "manuscript_proposals_desc"}}</p>
+    <h2 id="manuscript-proposals-title" class="text-sm font-semibold text-neutral-800">{{$.T "manuscript_proposals_heading" (len $d.Proposals)}}</h2>
+    <p class="mt-0.5 text-xs text-neutral-500">{{$.T "manuscript_proposals_heading_desc"}}</p>
     <ul class="mt-3 flex flex-col divide-y divide-neutral-100">
       {{range $d.Proposals}}{{template "manuscript_proposal_item" ($.ManuscriptRow .)}}{{end}}
     </ul>
@@ -95,7 +96,7 @@
       <p class="mt-1 text-xs text-neutral-500">{{if $ja}}{{with $it.AuthorName}}{{.}} さん・{{end}}{{if $it.IsDraft}}更新{{else}}提出{{end}} {{formatTime $it.ArrivedAt}}{{if $it.LocalStatus}}・この PC に取り込み済み（{{statusLabel $it.LocalStatus}}）{{end}}{{else}}{{with $it.AuthorName}}{{.}} · {{end}}{{if $it.IsDraft}}Updated{{else}}Submitted{{end}} {{formatTime $it.ArrivedAt}}{{if $it.LocalStatus}} · Already on this PC ({{statusLabelFor $it.LocalStatus "en"}}){{end}}{{end}}</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
-      {{if $it.Proposal}}<button type="button" data-proposal-open="{{$it.ID}}" class="btn btn-secondary btn-sm">{{if $ja}}差分を見て反映{{else}}Review changes{{end}}</button>{{end}}
+      {{if $it.Proposal}}<a href="{{$it.DiffURL}}" data-proposal-open="{{$it.ID}}" class="btn btn-secondary btn-sm">{{if $ja}}差分を見て反映{{else}}Review changes{{end}}</a>{{end}}
       {{if $it.EditURL}}<a href="{{$it.EditURL}}" data-inbox-edit class="btn btn-primary btn-sm">{{if $it.IsDraft}}{{if $ja}}この PC で続きを書く{{else}}Continue on this PC{{end}}{{else}}{{if $ja}}開いて校閲する{{else}}Open and review{{end}}{{end}}</a>{{end}}
       {{if or (not $it.LocalStatus) (eq $it.LocalStatus "draft") (eq $it.LocalStatus "review")}}
       {{if $it.CheckedOutElsewhere}}
@@ -119,9 +120,10 @@
 </li>
 {{end}}
 
-{{/* manuscript_proposal_card は「差分を見て反映」で開く、変更案の差分と反映・破棄のボタン（校閲待ち・下書き・公開中の記事で共通）。
-     引数は manuscriptRow。変更案が無ければ何も出さない。反映・破棄は manuscript.js が公開サーバーに送る。 */}}
-{{define "manuscript_proposal_card"}}{{$ja := ne .Lang "en"}}{{$it := .Item}}{{$p := .Page}}
+{{/* manuscript_proposal_card は「差分を見て反映」で開く、変更案の差分と反映・破棄のボタン（校閲待ち・下書き・公開中・予約中の
+     記事で共通）。引数は manuscriptRow。変更案が無ければ何も出さない。差分とフォームは partials/manuscript_proposal.html。
+     JavaScript を使えないときは、「差分を見て反映」のリンクが同じ内容の差分の画面（manuscript_proposal.html）を開く。 */}}
+{{define "manuscript_proposal_card"}}{{$ja := ne .Lang "en"}}{{$it := .Item}}
 {{with $it.Proposal}}
   {{/* 「差分を見て反映」で #manuscript-previews に複製する、変更案の差分と反映・破棄のボタン。 */}}
   <template data-proposal-template="{{$it.ID}}">
@@ -130,18 +132,9 @@
         <h3 class="font-semibold text-neutral-900">{{$it.Title}}</h3>
         <span class="badge bg-sky-50 text-sky-800">{{if $ja}}{{with .ProposedBy}}{{.}}さんの{{end}}変更案{{else}}Suggested edits{{with .ProposedBy}} by {{.}}{{end}}{{end}}</span>
       </div>
-      {{if $it.Live}}<p class="notice notice-warn mt-2 text-xs" data-proposal-remote-only>{{$p.T "manuscript_proposal_remote_only"}}</p>{{end}}
-      <table class="mt-3 w-full table-fixed border-collapse text-xs" data-proposal-diff>
-        <thead><tr><th class="px-2 py-1 text-left font-semibold text-neutral-500">{{if $ja}}今{{else}}Current{{end}}</th><th class="px-2 py-1 text-left font-semibold text-neutral-500">{{if $ja}}変更案{{else}}Suggested{{end}}</th></tr></thead>
-        <tbody class="divide-y divide-neutral-100 font-mono">
-          {{with .TitleRow}}<tr data-diff-op="change" data-diff-field="title"><td class="whitespace-pre-wrap break-words bg-rose-50 px-2 py-0.5 font-semibold text-rose-900">{{.Left}}</td><td class="whitespace-pre-wrap break-words bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-900">{{.Right}}</td></tr>{{end}}
-          {{with .ExcerptRow}}<tr data-diff-op="change" data-diff-field="excerpt"><td class="whitespace-pre-wrap break-words bg-rose-50 px-2 py-0.5 text-rose-900">{{.Left}}</td><td class="whitespace-pre-wrap break-words bg-emerald-50 px-2 py-0.5 text-emerald-900">{{.Right}}</td></tr>{{end}}
-          {{range .Lines}}{{if .Skipped}}<tr><td colspan="2" class="px-2 py-1 text-center text-neutral-400">{{if $ja}}（同じ行 {{.Skipped}} 行）{{else}}({{.Skipped}} unchanged lines){{end}}</td></tr>{{else}}<tr data-diff-op="{{.Op}}"><td class="whitespace-pre-wrap break-words px-2 py-0.5 align-top {{if or (eq .Op "del") (eq .Op "change")}}bg-rose-50 text-rose-900{{else if eq .Op "add"}}bg-neutral-50{{else}}text-neutral-600{{end}}">{{.Left}}</td><td class="whitespace-pre-wrap break-words px-2 py-0.5 align-top {{if or (eq .Op "add") (eq .Op "change")}}bg-emerald-50 text-emerald-900{{else if eq .Op "del"}}bg-neutral-50{{else}}text-neutral-600{{end}}">{{.Right}}</td></tr>{{end}}{{end}}
-        </tbody>
-      </table>
-      <div class="mt-3 flex flex-wrap gap-2">
-        <button type="button" data-proposal-resolve="accept" data-id="{{$it.ID}}" data-proposal-id="{{.ID}}" class="btn btn-primary btn-sm">{{if $ja}}反映する{{else}}Apply{{end}}</button>
-        <button type="button" data-proposal-resolve="discard" data-id="{{$it.ID}}" data-proposal-id="{{.ID}}" class="btn btn-secondary btn-sm">{{if $ja}}破棄する{{else}}Discard{{end}}</button>
+      {{template "manuscript_proposal_diff" $}}
+      <div class="mt-3 flex flex-wrap items-center gap-2">
+        {{template "manuscript_proposal_form" $}}
         <button type="button" data-proposal-close class="btn btn-secondary btn-sm">{{if $ja}}閉じる{{else}}Close{{end}}</button>
       </div>
     </article>
@@ -149,23 +142,26 @@
 {{end}}
 {{end}}
 
-{{/* manuscript_proposal_item は「公開中の記事への変更案」の1件。引数は manuscriptRow。この PC に写した案（ProposalURL）は
-     編集画面で差分を確かめ、写していない案（この PC に記事が無い）はここで差分を見て公開サーバーの記事に反映・破棄する。 */}}
+{{/* manuscript_proposal_item は「公開中・予約中の記事への変更案」の1件。引数は manuscriptRow。この PC に写した案（ProposalURL）は
+     編集画面で差分を確かめ、写せる案（ReviewURL）は POST で写して編集画面へ案内する。それ以外はここで差分を見て、公開サーバーの
+     記事に直接反映・破棄する（JavaScript を使えないときは差分の画面 DiffURL）。 */}}
 {{define "manuscript_proposal_item"}}{{$ja := ne .Lang "en"}}{{$it := .Item}}{{$p := .Page}}{{$sep := " · "}}{{if $ja}}{{$sep = "・"}}{{end}}
-<li class="flex flex-col gap-2 py-3" data-inbox-item data-id="{{$it.ID}}" data-status="published">
+<li class="flex flex-col gap-2 py-3" data-inbox-item data-id="{{$it.ID}}" data-status="{{if $it.Scheduled}}scheduled{{else}}published{{end}}">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="min-w-0">
       <p class="flex flex-wrap items-center gap-1.5">
         <span class="font-medium text-neutral-900">{{$it.Title}}</span>
+        {{if $it.Scheduled}}<span class="badge status-scheduled" data-pill="scheduled">{{$p.T "manuscript_proposal_scheduled"}}</span>{{end}}
         <span class="badge bg-sky-50 text-sky-800" data-pill="proposal">{{$p.T "proposal_marker"}}</span>
       </p>
       {{with $it.Proposal}}<p class="mt-1 text-xs text-neutral-500">{{with .ProposedBy}}{{$p.T "ai_proposals_by" .}}{{$sep}}{{end}}{{with .Connection}}{{.}}{{$sep}}{{end}}{{formatTime .CreatedAt}}</p>{{end}}
     </div>
     <div class="flex flex-wrap items-center gap-2">
       {{if $it.ProposalURL}}<a href="{{$it.ProposalURL}}" data-proposal-edit class="btn btn-primary btn-sm">{{$p.T "manuscript_proposal_review"}}</a>
-      {{else}}<button type="button" data-proposal-open="{{$it.ID}}" class="btn btn-secondary btn-sm">{{$p.T "manuscript_proposal_review"}}</button>{{end}}
+      {{else if $it.ReviewURL}}{{template "manuscript_proposal_form" .}}
+      {{else}}<a href="{{$it.DiffURL}}" data-proposal-open="{{$it.ID}}" class="btn btn-secondary btn-sm">{{$p.T "manuscript_proposal_review"}}</a>{{end}}
     </div>
   </div>
-  {{if not $it.ProposalURL}}{{template "manuscript_proposal_card" .}}{{end}}
+  {{if not (or $it.ProposalURL $it.ReviewURL)}}{{template "manuscript_proposal_card" .}}{{end}}
 </li>
 {{end}}
