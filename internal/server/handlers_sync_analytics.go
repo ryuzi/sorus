@@ -14,6 +14,7 @@ import (
 	"database/sql"
 	"net/http"
 	"sort"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
@@ -35,6 +36,10 @@ func syncAnalyticsDays(days int) int {
 	return days
 }
 
+// syncAnalyticsBetweenReads は試験だけが差し込む（本番では nil）。記事の順位を読んだ後、記事ごとの閲覧数を読む前に呼ぶ
+// （そのあいだに別の接続の書き込みが確定しても、同じスナップショットを読むことを確かめる）。
+var syncAnalyticsBetweenReads func()
+
 // syncAnalyticsReport は直近 req.Days 日の読者の数字を返す（SyncAnalyticsReportResponse）。
 func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 	if s.analytics == nil {
@@ -51,6 +56,9 @@ func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 	r, err := snapshot.Report(ctx, days)
 	if err != nil {
 		return err
+	}
+	if syncAnalyticsBetweenReads != nil {
+		syncAnalyticsBetweenReads()
 	}
 	views, err := snapshot.ArticleViews(ctx, days)
 	if err != nil {
@@ -87,6 +95,7 @@ func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 		TopPages:  make([]SyncAnalyticsPage, 0, len(r.TopPages)),
 		Referrers: make([]SyncAnalyticsReferrer, 0, len(r.Referrers)),
 		Articles:  make([]SyncAnalyticsArticle, 0, len(views)),
+		DayEndsIn: s.analyticsDayEndsIn(r),
 	}
 	for _, d := range r.Daily {
 		res.Daily = append(res.Daily, SyncAnalyticsDay{Date: d.Date, Views: d.Views, Visitors: d.Visitors})
@@ -113,6 +122,21 @@ func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 		return a.Views > b.Views || a.Views == b.Views && a.Slug < b.Slug
 	})
 	return c.JSON(http.StatusOK, res)
+}
+
+// analyticsDayEndsIn は r を集計した日（Daily の最後の日付。サイトのタイムゾーンの今日）が終わるまでの秒数を返す（1 以上。
+// 切り上げ）。読み終えた直後に日付が変わっていれば 1（PC はすぐに読み直す）。
+func (s *Server) analyticsDayEndsIn(r analytics.Report) int64 {
+	if len(r.Daily) == 0 {
+		return 0
+	}
+	loc := s.analytics.Location()
+	day, err := time.ParseInLocation(time.DateOnly, r.Daily[len(r.Daily)-1].Date, loc)
+	if err != nil {
+		return 0
+	}
+	left := time.Date(day.Year(), day.Month(), day.Day()+1, 0, 0, 0, 0, loc).Sub(clockNow())
+	return max(int64((left+time.Second-1)/time.Second), 1)
 }
 
 func syncAnalyticsTotals(t analytics.Totals) SyncAnalyticsTotals {

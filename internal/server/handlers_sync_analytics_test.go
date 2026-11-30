@@ -141,7 +141,7 @@ func TestSyncAnalyticsReportShape(t *testing.T) {
 		t.Errorf("Cache-Control = %q, want no-store", rec.Header().Get("Cache-Control"))
 	}
 
-	// 項目は決めた形のものだけ（訪問者ごとの記録・ハッシュは含めない）。
+	// 項目は決めた形のものだけ（訪問者ごとの記録・ハッシュは含めない）。day_ends_in は集計した日の残り秒数。
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
@@ -151,7 +151,7 @@ func TestSyncAnalyticsReportShape(t *testing.T) {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	if want := []string{"action", "articles", "daily", "days", "period", "prev_period", "referrers", "today", "top_pages", "yesterday"}; !slices.Equal(keys, want) {
+	if want := []string{"action", "articles", "daily", "day_ends_in", "days", "period", "prev_period", "referrers", "today", "top_pages", "yesterday"}; !slices.Equal(keys, want) {
 		t.Errorf("response keys = %v, want %v", keys, want)
 	}
 
@@ -269,5 +269,69 @@ func TestSyncAnalyticsSnapshotDuringFlush(t *testing.T) {
 	views, err = reader.ArticleViews(t.Context(), 1)
 	if err != nil || views[id] != 10 {
 		t.Errorf("after midnight: views = %v (%v), want 10", views, err)
+	}
+}
+
+// 実際の analytics_report のハンドラは、記事の順位（top_pages）と記事ごとの閲覧数（articles）を同じ読み取りの
+// スナップショットから返す。2つの読み取りのあいだに別の接続の書き込みが確定しても、同じ記事の2つの数はそろう。
+func TestSyncAnalyticsReportHandlerUsesOneSnapshot(t *testing.T) {
+	useAdvancingClock(t)
+	env, ids := newAnalyticsPublicServer(t)
+	id := ids["about"]
+	seedViews(t, env.testEnv, id, 0, 10, 1)
+	wrote := false
+	prev := syncAnalyticsBetweenReads
+	syncAnalyticsBetweenReads = func() {
+		writer := analytics.NewService(env.db, analytics.WithClock(clockNow), analytics.WithLocation(jst))
+		if !writer.RecordView(id, "192.0.2.1", "Mozilla/5.0") {
+			t.Error("flush fixture rejected")
+		}
+		if err := writer.Close(); err != nil {
+			t.Error(err)
+		}
+		wrote = true
+	}
+	t.Cleanup(func() { syncAnalyticsBetweenReads = prev })
+
+	res := decodeSync[SyncAnalyticsReportResponse](t, env.call(env.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionAnalyticsReport}))
+	if !wrote {
+		t.Fatal("the handler did not run the hook between its reads")
+	}
+	var ranked, counted int64 = -1, -1
+	for _, p := range res.TopPages {
+		if p.ArticleID == id {
+			ranked = p.Views
+		}
+	}
+	for _, a := range res.Articles {
+		if a.ID == id {
+			counted = a.Views
+		}
+	}
+	if ranked != 10 || counted != 10 {
+		t.Errorf("top_pages views = %d, articles views = %d; want both 10 from the same snapshot", ranked, counted)
+	}
+	// 書き込みは確定している（次の応答には入る）。
+	syncAnalyticsBetweenReads = prev
+	res = decodeSync[SyncAnalyticsReportResponse](t, env.call(env.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionAnalyticsReport}))
+	for _, a := range res.Articles {
+		if a.ID == id && a.Views != 11 {
+			t.Errorf("next response: views = %d, want 11", a.Views)
+		}
+	}
+}
+
+// analytics_report は、集計に使った公開サーバーの日（サイトのタイムゾーン）の残り秒数を day_ends_in で返す。日別の
+// 最後の日付はその日。
+func TestSyncAnalyticsReportDayEndsIn(t *testing.T) {
+	today := time.Now().In(jst)
+	useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst))
+	env, _ := newAnalyticsPublicServer(t)
+	res := decodeSync[SyncAnalyticsReportResponse](t, env.call(env.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionAnalyticsReport, Days: 3}))
+	if res.DayEndsIn != 60 {
+		t.Errorf("day_ends_in = %d, want 60", res.DayEndsIn)
+	}
+	if len(res.Daily) != 3 || res.Daily[2].Date != today.Format(time.DateOnly) {
+		t.Errorf("daily = %+v, want 3 days ending %s", res.Daily, today.Format(time.DateOnly))
 	}
 }

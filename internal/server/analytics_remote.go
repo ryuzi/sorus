@@ -10,13 +10,14 @@ package server
 // 通信は公開サーバー連携の部品（callRemote: HTTP クライアント・トークン・転送を追わない・429 の待ち・応答の大きさの上限）を
 // そのまま使う。記事はスラッグで照合する（PC と公開サーバーで記事 ID が違うため。原則「参照はスラッグ」）。
 //
-// 覚えておく時間（メモリ）: 読んだ数字は 10 分、取得できなかったこと（接続できない・招待が認められないなど）は 2 分。
+// 覚えておく時間（メモリ）: 読んだ数字は 10 分（公開サーバーの日付が変わるまでに限る。reportTTL）、取得できなかったこと（接続できない・招待が認められないなど）は 2 分。
 // 公開サーバーが読み出しに対応しているかは、対応していれば 1 日、対応していなければ 5 分（公開サーバーを更新したら、その
 // うちに出る）。鍵は接続先（同期 API の URL とトークン。remoteProbeKey）ごとのため、公開サーバーの接続を変える・参加し
 // 直すと前の結果は使わない。照合する PC の記事は覚えず、毎回読む（取り込んだばかりの記事にもすぐ数字が付く）。
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -219,13 +220,13 @@ func (p remoteAnalyticsProvider) ready(ctx context.Context) error {
 }
 
 // fetch は直近 days 日の数字を公開サーバーから読む（覚えた結果があればそれを返す）。読めるか（ready）を先に確かめる。
+// 応答は覚える前に形を確かめ（decodeRemoteAnalyticsReport）、違えば取得できなかったとする（0 と出さない）。
 func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnalyticsReportResponse, error) {
 	if err := p.ready(ctx); err != nil {
 		return nil, err
 	}
 	days = syncAnalyticsDays(days)
-	day := clockNow().In(p.s.timeLocation()).Format(time.DateOnly)
-	key := "report\x00" + remoteProbeKey(p.cfg) + "\x00" + day + "\x00" + strconv.Itoa(days)
+	key := "report\x00" + remoteProbeKey(p.cfg) + "\x00" + strconv.Itoa(days)
 	if v, err, ok := remoteAnalyticsCached(key); ok {
 		if err != nil {
 			return nil, err
@@ -234,9 +235,10 @@ func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnal
 	}
 	cctx, cancel := context.WithTimeout(ctx, remoteAnalyticsTimeout)
 	defer cancel()
+	var raw json.RawMessage
+	err := callRemote(cctx, p.cfg, SyncRequest{Action: SyncActionAnalyticsReport, Days: days}, &raw)
 	var out SyncAnalyticsReportResponse
-	err := callRemote(cctx, p.cfg, SyncRequest{Action: SyncActionAnalyticsReport, Days: days}, &out)
-	if err == nil && (out.Action != SyncActionAnalyticsReport || out.Days != days || len(out.Daily) != days) {
+	if err == nil && !decodeRemoteAnalyticsReport(raw, days, &out) {
 		err = &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable}
 	}
 	if err != nil {
@@ -246,8 +248,92 @@ func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnal
 		}
 		return nil, err
 	}
-	rememberRemoteAnalytics(key, &out, nil, remoteAnalyticsTTL)
+	rememberRemoteAnalytics(key, &out, nil, p.reportTTL(&out))
 	return &out, nil
+}
+
+// reportTTL は読んだ数字を覚える時間。remoteAnalyticsTTL を上限に、数字の「今日」が終わるまでに収める。公開サーバーが
+// 自分の日の残り（DayEndsIn）を返せばそれまで（PC と公開サーバーのタイムゾーン・時計が違っても、公開サーバーの日付が
+// 変わったら読み直す）。返さない古い公開サーバーでは、この PC の日付が変わるまで（今までどおり）。
+func (p remoteAnalyticsProvider) reportTTL(res *SyncAnalyticsReportResponse) time.Duration {
+	ttl := remoteAnalyticsTTL
+	if res.DayEndsIn > 0 {
+		return min(ttl, time.Duration(res.DayEndsIn)*time.Second)
+	}
+	now := clockNow().In(p.s.timeLocation())
+	midnight := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location())
+	return min(ttl, midnight.Sub(now))
+}
+
+// remoteMaxDayEndsIn は DayEndsIn として受け付ける上限（夏時間で長くなる日の 25 時間）。
+const remoteMaxDayEndsIn = 25 * 60 * 60
+
+// remoteAnalyticsWire は analytics_report の応答の形を確かめるための読み方。数字・日付が無い（null を含む）ことを 0・空と
+// 区別するため、ポインタで読む。
+type remoteAnalyticsWire struct {
+	Today      *remoteAnalyticsWireTotals `json:"today"`
+	Yesterday  *remoteAnalyticsWireTotals `json:"yesterday"`
+	Period     *remoteAnalyticsWireTotals `json:"period"`
+	PrevPeriod *remoteAnalyticsWireTotals `json:"prev_period"`
+	Daily      []*struct {
+		Date *string `json:"date"`
+		remoteAnalyticsWireTotals
+	} `json:"daily"`
+	TopPages  []*remoteAnalyticsWireViews `json:"top_pages"`
+	Referrers []*remoteAnalyticsWireViews `json:"referrers"`
+	Articles  []*remoteAnalyticsWireViews `json:"articles"`
+}
+
+type remoteAnalyticsWireTotals struct {
+	Views    *int64 `json:"views"`
+	Visitors *int64 `json:"visitors"`
+}
+
+type remoteAnalyticsWireViews struct {
+	Views *int64 `json:"views"`
+}
+
+func (t *remoteAnalyticsWireTotals) ok() bool { return t != nil && t.Views != nil && t.Visitors != nil }
+
+// decodeRemoteAnalyticsReport は analytics_report の応答 raw を out に読み、画面に使える形かを返す。求めること: 求めた
+// action と日数、画面で使う合計（本日・昨日・期間・前の期間）の数字、日別がちょうど days 日で各日が実在する連続した暦日
+// （古い順）と数字を持つこと、一覧（ページ・流入元・記事）が配列で各要素が数字を持つこと、DayEndsIn が範囲内であること。
+func decodeRemoteAnalyticsReport(raw []byte, days int, out *SyncAnalyticsReportResponse) bool {
+	var w remoteAnalyticsWire
+	if json.Unmarshal(raw, &w) != nil || json.Unmarshal(raw, out) != nil {
+		return false
+	}
+	if out.Action != SyncActionAnalyticsReport || out.Days != days || len(w.Daily) != days ||
+		out.DayEndsIn < 0 || out.DayEndsIn > remoteMaxDayEndsIn {
+		return false
+	}
+	for _, t := range []*remoteAnalyticsWireTotals{w.Today, w.Yesterday, w.Period, w.PrevPeriod} {
+		if !t.ok() {
+			return false
+		}
+	}
+	var prev time.Time
+	for i, d := range w.Daily {
+		if d == nil || d.Date == nil || !d.remoteAnalyticsWireTotals.ok() {
+			return false
+		}
+		date, err := time.Parse(time.DateOnly, *d.Date)
+		if err != nil || i > 0 && !date.Equal(prev.AddDate(0, 0, 1)) {
+			return false
+		}
+		prev = date
+	}
+	for _, list := range [][]*remoteAnalyticsWireViews{w.TopPages, w.Referrers, w.Articles} {
+		if list == nil {
+			return false
+		}
+		for _, v := range list {
+			if v == nil || v.Views == nil {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // localIDsBySlug は slugs のスラッグを持つ、この PC の記事（ゴミ箱を除く）の ID をスラッグごとに返す。

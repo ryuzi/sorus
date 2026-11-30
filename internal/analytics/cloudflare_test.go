@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -282,14 +283,11 @@ func TestCloudflareReportHalfHourMultiDay(t *testing.T) {
 		if dropDay.Load() {
 			return http.StatusOK, `{"data":{"viewer":{"accounts":[{"d0":[],"previous":[],"pages":[],"referrers":[]}]}}}`
 		}
+		// 各別名の始まり・終わりの変数は、送られたクエリから読む（実装が選んだ変数の値で数える）。
 		var days []string
-		for i := 0; ; i++ {
-			alias := fmt.Sprintf("d%d", i)
-			if !strings.Contains(req.Query, alias+": rumPageloadEventsAdaptiveGroups(limit: 1, filter: {requestHost: $host, datetime_geq: $"+alias+", datetime_lt: $d") {
-				break
-			}
-			views, visitors := sum(req.Variables[alias], req.Variables[fmt.Sprintf("d%d", i+1)])
-			days = append(days, fmt.Sprintf(`"%s":[{"count":%d,"sum":{"visits":%d}}]`, alias, views, visitors))
+		for _, m := range cfDayAlias.FindAllStringSubmatch(req.Query, -1) {
+			views, visitors := sum(req.Variables[m[2]], req.Variables[m[3]])
+			days = append(days, fmt.Sprintf(`"%s":[{"count":%d,"sum":{"visits":%d}}]`, m[1], views, visitors))
 		}
 		return http.StatusOK, `{"data":{"viewer":{"accounts":[{` + strings.Join(days, ",") +
 			`,"previous":[{"count":9,"sum":{"visits":6}}],"pages":[{"count":12,"dimensions":{"requestPath":"/"}}],"referrers":[]}]}}}`
@@ -815,5 +813,236 @@ func TestCloudflareRejectedQuery(t *testing.T) {
 	}
 	if n := f.calls.Load(); n != 1 {
 		t.Errorf("calls = %d, want 1 (the failure is remembered briefly)", n)
+	}
+}
+
+// 記事別のパスの問い合わせだけが受ける失敗（認証以外の HTTP 400 などの明示的な拒否・続きを含むページ取得全体の期限切れ）は、
+// 記事別の問い合わせだけに覚える。正常なレポートの問い合わせは送り、ダッシュボードを使えるままにする。認証・通信の失敗は
+// 今までどおり接続ごとに共有する。
+func TestCloudflarePagesOnlyFailuresStayWithPages(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		pages  func(req cfRequest) (int, string)
+		shared bool
+	}{
+		{"HTTP 400 on the next page", func(req cfRequest) (int, string) {
+			if _, ok := req.Variables["after"]; ok {
+				return http.StatusBadRequest, `{"errors":[{"message":"unknown filter requestPath_gt"}]}`
+			}
+			return pagedPaths(numberedPaths(cloudflarePathPageSize * 2))(req)
+		}, false},
+		{"HTTP 400 on the first page", func(cfRequest) (int, string) {
+			return http.StatusBadRequest, `{"errors":[{"message":"unknown field requestPath"}]}`
+		}, false},
+		{"HTTP 400 with an auth error", func(cfRequest) (int, string) {
+			return http.StatusBadRequest, `{"errors":[{"code":10000,"message":"Authentication error"}]}`
+		}, true},
+		{"HTTP 502", func(cfRequest) (int, string) { return http.StatusBadGateway, `bad gateway` }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeCloudflare(t, func(req cfRequest) (int, string) {
+				if strings.Contains(req.Query, "SorusPages") {
+					return tc.pages(req)
+				}
+				return http.StatusOK, cfReportBody
+			})
+			cf := newTestCloudflare(f, NewCloudflareCache(CloudflareCacheTTL, CloudflareFailureTTL, func() time.Time { return cfTestNow }))
+			if _, _, err := cf.PageViews(context.Background(), 30); err == nil {
+				t.Fatal("want an error from pages")
+			}
+			before := f.calls.Load()
+			_, err := cf.Report(context.Background(), 30)
+			asked := f.calls.Load() > before
+			if tc.shared {
+				if err == nil || asked {
+					t.Errorf("report: err = %v, asked Cloudflare = %v; want the shared connection failure without asking", err, asked)
+				}
+				return
+			}
+			if err != nil || !asked {
+				t.Errorf("report after a pages-only failure: err = %v, asked Cloudflare = %v; want a fresh successful report", err, asked)
+			}
+			// 記事別の失敗は記事別の問い合わせには覚えている（2 分のあいだは送り直さない）。
+			before = f.calls.Load()
+			if _, _, err := cf.PageViews(context.Background(), 30); err == nil || f.calls.Load() != before {
+				t.Errorf("pages again: err = %v, calls %d -> %d; want the remembered failure", err, before, f.calls.Load())
+			}
+		})
+	}
+
+	t.Run("total deadline of all pages", func(t *testing.T) {
+		prev := cloudflarePagesTimeout
+		cloudflarePagesTimeout = 150 * time.Millisecond
+		t.Cleanup(func() { cloudflarePagesTimeout = prev })
+		paged := pagedPaths(numberedPaths(cloudflarePathPageSize * 5))
+		f := newFakeCloudflare(t, func(req cfRequest) (int, string) {
+			if strings.Contains(req.Query, "SorusPages") {
+				time.Sleep(60 * time.Millisecond) // 1ページずつは間に合うが、合わせると期限を超える
+				return paged(req)
+			}
+			return http.StatusOK, cfReportBody
+		})
+		cf := newTestCloudflare(f, NewCloudflareCache(CloudflareCacheTTL, CloudflareFailureTTL, func() time.Time { return cfTestNow }))
+		if _, _, err := cf.PageViews(context.Background(), 30); err == nil {
+			t.Fatal("want the total deadline to fail pages")
+		}
+		before := f.calls.Load()
+		if _, err := cf.Report(context.Background(), 30); err != nil || f.calls.Load() == before {
+			t.Errorf("report after the pages deadline: err = %v, asked Cloudflare = %v", err, f.calls.Load() > before)
+		}
+	})
+}
+
+// 接続テストが覚えた結果を捨てた（Clear）あとで、捨てる前に始まった問い合わせが失敗しても、その失敗は覚えない
+// （成功した接続テストの直後に、古い失敗で記事一覧を失敗扱いにしない）。
+func TestCloudflareClearDiscardsEarlierRequests(t *testing.T) {
+	release := make(chan struct{})
+	var first atomic.Bool
+	first.Store(true)
+	f := newFakeCloudflare(t, func(req cfRequest) (int, string) {
+		if first.CompareAndSwap(true, false) {
+			<-release
+			return http.StatusBadGateway, `bad gateway`
+		}
+		if strings.Contains(req.Query, "SorusPages") {
+			return http.StatusOK, `{"data":{"viewer":{"accounts":[{"pages":[{"count":3,"dimensions":{"requestPath":"/a"}}]}]}}}`
+		}
+		return http.StatusOK, cfReportBody
+	})
+	cache := NewCloudflareCache(CloudflareCacheTTL, CloudflareFailureTTL, func() time.Time { return cfTestNow })
+	cf := newTestCloudflare(f, cache)
+	done := make(chan error, 1)
+	go func() {
+		_, err := cf.Report(context.Background(), 30)
+		done <- err
+	}()
+	for f.calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	cache.Clear() // 接続テスト
+	if _, err := cf.Report(context.Background(), 7); err != nil {
+		t.Fatalf("connection test: %v", err)
+	}
+	close(release)
+	if err := <-done; err == nil {
+		t.Fatal("the earlier request should have failed")
+	}
+	pages, _, err := cf.PageViews(context.Background(), 30)
+	if err != nil || len(pages) != 1 {
+		t.Errorf("pages after a successful connection test: %+v, %v; the earlier failure must not be remembered", pages, err)
+	}
+	if _, err := cf.Report(context.Background(), 30); err != nil {
+		t.Errorf("report after a successful connection test: %v", err)
+	}
+}
+
+// 日ごとの範囲で読むとき、ある日の値が null なら、その問い合わせは取得できなかったとする（0 と出さない）。空の配列 [] は
+// 1回も読まれなかった日（0）。null は接続の失敗ではないため、記事別の問い合わせには使わない。
+func TestCloudflareReportNullDay(t *testing.T) {
+	var d1 atomic.Value
+	d1.Store("null")
+	f := newFakeCloudflare(t, func(req cfRequest) (int, string) {
+		if strings.Contains(req.Query, "SorusPages") {
+			return http.StatusOK, `{"data":{"viewer":{"accounts":[{"pages":[]}]}}}`
+		}
+		return http.StatusOK, `{"data":{"viewer":{"accounts":[{"d0":[{"count":4,"sum":{"visits":2}}],"d1":` + d1.Load().(string) +
+			`,"previous":[],"pages":[],"referrers":[]}]}},"errors":[]}`
+	})
+	cf := newTestCloudflare(f, NewCloudflareCache(CloudflareCacheTTL, CloudflareFailureTTL, func() time.Time { return cfTestNow }))
+	cf.cfg.Location = time.FixedZone("IST", 5*60*60+30*60)
+	if r, err := cf.Report(context.Background(), 2); err == nil || CloudflareErrorKindOf(err) != CloudflareUnavailable {
+		t.Errorf("null day: report = %+v, err = %v; want unavailable", r, err)
+	}
+	before := f.calls.Load()
+	if _, _, err := cf.PageViews(context.Background(), 2); err != nil || f.calls.Load() == before {
+		t.Errorf("pages after a null day: err = %v; want a fresh query", err)
+	}
+
+	d1.Store("[]")
+	cf.cfg.Cache = nil
+	r, err := cf.Report(context.Background(), 2)
+	if err != nil || r.Today != (Totals{}) || r.Yesterday != (Totals{4, 2}) {
+		t.Errorf("empty day: report = %+v, err = %v; want 0 today and 4/2 yesterday", r, err)
+	}
+}
+
+// cfDayAlias は日ごとの範囲の別名1つ（クエリから読んだ別名・始まりと終わりの変数名）。
+var cfDayAlias = regexp.MustCompile(`(d\d+): rumPageloadEventsAdaptiveGroups\(limit: 1, filter: \{requestHost: \$host, datetime_geq: \$(\w+), datetime_lt: \$(\w+)\}\)`)
+
+// 時差が1時間単位でないタイムゾーン（+5:30・+5:45）で、現地の午前0時の前後の閲覧を日ごとに分ける。模擬サーバーは各別名の
+// 始まり・終わりの変数をクエリから読み、その値（協定世界時）の範囲で数える。各別名の範囲が現地の各日とちょうど一致することも確かめる。
+func TestCloudflareReportFractionalZoneMidnight(t *testing.T) {
+	for _, zone := range []struct {
+		name   string
+		offset time.Duration
+	}{
+		{"UTC+05:30", 5*time.Hour + 30*time.Minute},
+		{"UTC+05:45", 5*time.Hour + 45*time.Minute},
+	} {
+		t.Run(zone.name, func(t *testing.T) {
+			loc := time.FixedZone(zone.name, int(zone.offset/time.Second))
+			local := func(day, hour, minute, second int) time.Time {
+				return time.Date(2026, 11, day, hour, minute, second, 0, loc)
+			}
+			visits := []struct {
+				at      time.Time
+				views   int
+				visitor int
+			}{
+				{local(27, 23, 59, 59), 100, 50}, // 期間の前（数えない）
+				{local(28, 0, 0, 0), 1, 1},       // 初日の始まり
+				{local(28, 23, 59, 59), 2, 1},    // 初日の終わり
+				{local(29, 0, 0, 0), 5, 3},       // 今日の始まり（協定世界時では前日）
+				{local(29, 0, 1, 0), 7, 4},
+				{local(29, 23, 59, 59), 4, 2},
+				{local(30, 0, 0, 0), 100, 50}, // 期間の後（数えない）
+			}
+			type span struct{ from, to string }
+			var mu sync.Mutex
+			var spans []span
+			f := newFakeCloudflare(t, func(req cfRequest) (int, string) {
+				var days []string
+				mu.Lock()
+				spans = spans[:0]
+				for _, m := range cfDayAlias.FindAllStringSubmatch(req.Query, -1) {
+					from, to := req.Variables[m[2]], req.Variables[m[3]]
+					spans = append(spans, span{from, to})
+					start, err1 := time.Parse(time.RFC3339, from)
+					end, err2 := time.Parse(time.RFC3339, to)
+					if err1 != nil || err2 != nil {
+						mu.Unlock()
+						return http.StatusBadRequest, `{"errors":[{"message":"bad time"}]}`
+					}
+					views, visitors := 0, 0
+					for _, v := range visits {
+						if !v.at.Before(start) && v.at.Before(end) {
+							views, visitors = views+v.views, visitors+v.visitor
+						}
+					}
+					days = append(days, fmt.Sprintf(`"%s":[{"count":%d,"sum":{"visits":%d}}]`, m[1], views, visitors))
+				}
+				mu.Unlock()
+				return http.StatusOK, `{"data":{"viewer":{"accounts":[{` + strings.Join(days, ",") + `,"previous":[],"pages":[],"referrers":[]}]}}}`
+			})
+			cf := newTestCloudflare(f, nil)
+			cf.cfg.Location = loc
+			cf.cfg.Now = func() time.Time { return local(29, 0, 2, 0) } // 現地の午前0時の直後
+			r, err := cf.Report(context.Background(), 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []DailyPoint{{"2026-11-28", 3, 2}, {"2026-11-29", 16, 9}}
+			if len(r.Daily) != 2 || r.Daily[0] != want[0] || r.Daily[1] != want[1] || r.Today != (Totals{16, 9}) || r.Yesterday != (Totals{3, 2}) {
+				t.Errorf("report = %+v, want daily %+v", r, want)
+			}
+			utc := func(day int) string { return local(day, 0, 0, 0).UTC().Format(time.RFC3339) }
+			mu.Lock()
+			got := append([]span(nil), spans...)
+			mu.Unlock()
+			wantSpans := []span{{utc(28), utc(29)}, {utc(29), utc(30)}}
+			if len(got) != len(wantSpans) || got[0] != wantSpans[0] || got[1] != wantSpans[1] {
+				t.Errorf("day spans sent = %+v, want %+v", got, wantSpans)
+			}
+		})
 	}
 }

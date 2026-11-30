@@ -139,10 +139,11 @@ type listData struct {
 	// TrashTotal はゴミ箱の記事とページの合計（「ゴミ箱を空にする」の対象）。ゴミ箱のタブでだけ数える。
 	TrashTotal int
 	// ShowViews は閲覧数の列を出すか（読者の数字を出せるとき）。ViewsDays はその期間、ViewsSource は出どころの1行の
-	// i18n キー（analyticsView）。
+	// i18n キー、ViewsNotice は外部の出どころから取得できなかった理由の i18n キー（無ければ空。analyticsView）。
 	ShowViews   bool
 	ViewsDays   int
 	ViewsSource string
+	ViewsNotice string
 	// TrashNotice はゴミ箱の操作の結果を伝える文（?trash=restored|purged|emptied）。無ければ空。
 	TrashNotice string
 	// Sort は並び順（listSorts のどれか）。空ならタブごとの既定の並び順。
@@ -357,11 +358,13 @@ type editData struct {
 	Views *articleViewsLine
 }
 
-// articleViewsLine は編集画面に出す「直近 Days 日で Count 回読まれています」と、数字の出どころ（i18n キー）。
+// articleViewsLine は編集画面に出す「直近 Days 日で Count 回読まれています」と、数字の出どころ（i18n キー）。Notice は
+// 外部の出どころから取得できなかった理由の i18n キー（無ければ空。ダッシュボード・記事一覧と同じ）。
 type articleViewsLine struct {
 	Count       int64
 	Days        int
 	SourceLabel string
+	Notice      string
 }
 
 // parentPageOption は「親ページ」の欄の選択肢1つ。
@@ -459,6 +462,7 @@ func (s *Server) handleArticleList(c echo.Context) error {
 		ShowViews:   av.Measurable(),
 		ViewsDays:   av.Days,
 		ViewsSource: av.SourceLabel,
+		ViewsNotice: av.Notice,
 		Kind:        kind,
 		Status:      status,
 		Rows:        rows,
@@ -1093,7 +1097,7 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 				return err
 			}
 			if av.Measurable() {
-				data.Views = &articleViewsLine{Count: views[data.Form.ID], Days: av.Days, SourceLabel: av.SourceLabel}
+				data.Views = &articleViewsLine{Count: views[data.Form.ID], Days: av.Days, SourceLabel: av.SourceLabel, Notice: av.Notice}
 			}
 		}
 		if data.Attachments, err = s.attachmentList(c, data.Form.ID); err != nil {

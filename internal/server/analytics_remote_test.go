@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -499,18 +500,57 @@ func TestRemoteAnalyticsCacheAtMidnight(t *testing.T) {
 	}
 }
 
+// remoteReportJSON は公開サーバーが返す analytics_report の応答（実際の形。数字はすべて明示的な 0）。dates は日別の日付
+// （古い順）。extra は最後に加える項目（"day_ends_in":60 など。空なら加えない）。
+func remoteReportJSON(dates []string, extra string) string {
+	days := make([]string, len(dates))
+	for i, d := range dates {
+		days[i] = `{"date":"` + d + `","views":0,"visitors":0}`
+	}
+	zero := `{"views":0,"visitors":0}`
+	body := `{"action":"analytics_report","days":` + strconv.Itoa(len(dates)) + `,"today":` + zero + `,"yesterday":` + zero +
+		`,"period":` + zero + `,"prev_period":` + zero + `,"daily":[` + strings.Join(days, ",") + `],"top_pages":[],"referrers":[],"articles":[]`
+	if extra != "" {
+		body += "," + extra
+	}
+	return body + "}"
+}
+
+// 公開サーバーの応答は、画面に使う前（覚える前）に形を確かめる。日別は実在する連続した暦日で数字があること、画面で使う
+// 合計（本日・昨日・期間・前の期間）と一覧があることを求める。違えば 0 と出さず、取得できなかったとする（10 分覚えない）。
 func TestRemoteAnalyticsResponseValidation(t *testing.T) {
+	valid1 := remoteReportJSON([]string{"2026-11-29"}, "")
 	for _, tc := range []struct {
 		name, body string
+		days       int
 		valid      bool
 	}{
-		{"empty report", `{"action":"analytics_report","days":1,"daily":[{"date":"2026-11-29","views":0,"visitors":0}],"top_pages":[],"referrers":[],"articles":[]}`, true},
-		{"empty object", `{}`, false},
-		{"wrong action", `{"action":"server_info","days":1,"daily":[{}]}`, false},
-		{"wrong period", `{"action":"analytics_report","days":2,"daily":[{}]}`, false},
-		{"missing day", `{"action":"analytics_report","days":1,"daily":[]}`, false},
+		{"empty report", valid1, 1, true},
+		{"two consecutive days", remoteReportJSON([]string{"2026-11-28", "2026-11-29"}, ""), 2, true},
+		{"across a month", remoteReportJSON([]string{"2026-11-30", "2026-12-01"}, ""), 2, true},
+		{"with the end of the server's day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":3600`), 1, true},
+		{"empty object", `{}`, 1, false},
+		{"wrong action", strings.Replace(valid1, `"action":"analytics_report"`, `"action":"server_info"`, 1), 1, false},
+		{"wrong period", strings.Replace(valid1, `"days":1`, `"days":2`, 1), 1, false},
+		{"missing day", strings.Replace(valid1, `{"date":"2026-11-29","views":0,"visitors":0}`, ``, 1), 1, false},
+		{"null day", strings.Replace(valid1, `{"date":"2026-11-29","views":0,"visitors":0}`, `null`, 1), 1, false},
+		{"day without a date", strings.Replace(valid1, `"date":"2026-11-29",`, ``, 1), 1, false},
+		{"day with an impossible date", strings.Replace(valid1, `2026-11-29`, `2026-02-30`, 1), 1, false},
+		{"day with null views", strings.Replace(valid1, `"date":"2026-11-29","views":0`, `"date":"2026-11-29","views":null`, 1), 1, false},
+		{"day with text views", strings.Replace(valid1, `"date":"2026-11-29","views":0`, `"date":"2026-11-29","views":"3"`, 1), 1, false},
+		{"days not consecutive", remoteReportJSON([]string{"2026-11-27", "2026-11-29"}, ""), 2, false},
+		{"days out of order", remoteReportJSON([]string{"2026-11-29", "2026-11-28"}, ""), 2, false},
+		{"daily views without totals", `{"action":"analytics_report","days":1,"daily":[{"date":"2026-11-29","views":5,"visitors":2}],"top_pages":[],"referrers":[],"articles":[]}`, 1, false},
+		{"today without visitors", strings.Replace(valid1, `"today":{"views":0,"visitors":0}`, `"today":{"views":0}`, 1), 1, false},
+		{"null period", strings.Replace(valid1, `"period":{"views":0,"visitors":0}`, `"period":null`, 1), 1, false},
+		{"missing prev_period", strings.Replace(valid1, `,"prev_period":{"views":0,"visitors":0}`, ``, 1), 1, false},
+		{"null articles", strings.Replace(valid1, `"articles":[]`, `"articles":null`, 1), 1, false},
+		{"article without views", strings.Replace(valid1, `"articles":[]`, `"articles":[{"id":"a","slug":"a"}]`, 1), 1, false},
+		{"negative end of day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":-5`), 1, false},
+		{"end of day beyond a day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":172800`), 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			useAdvancingClock(t)
 			remote := fakeSyncServer(t, func(action string) (int, string) {
 				if action == SyncActionServerInfo {
 					return http.StatusOK, `{"action":"server_info","analytics":true}`
@@ -518,17 +558,124 @@ func TestRemoteAnalyticsResponseValidation(t *testing.T) {
 				return http.StatusOK, tc.body
 			})
 			local, _ := connectDesktopTo(t, remote.srv.URL, auth.RoleEditor)
-			view, err := local.server.analyticsView(t.Context(), 1)
+			view, err := local.server.analyticsView(t.Context(), tc.days)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if tc.valid {
-				if !view.Measurable() || view.SourceLabel != analyticsLabelRemote || view.Report.Today.Views != 0 || len(view.Report.Daily) != 1 {
-					t.Errorf("empty report = %+v", view)
+				if !view.Measurable() || view.SourceLabel != analyticsLabelRemote || view.Report.Today.Views != 0 || len(view.Report.Daily) != tc.days {
+					t.Errorf("valid report rejected: %+v", view)
 				}
-			} else if view.Measurable() || view.Notice != analyticsNoticeRemoteFailed {
+				return
+			}
+			if view.Measurable() || view.Notice != analyticsNoticeRemoteFailed {
 				t.Errorf("invalid report accepted: %+v", view)
 			}
 		})
 	}
+}
+
+// 公開サーバーの日付が変わったら、PC の日付が同じでも覚えた数字を使わない（PC が協定世界時、公開サーバーが日本時間の
+// とき、公開サーバーの 23:59 と翌 0:01 は PC では同じ日）。公開サーバーは自分の日の残り（day_ends_in）を返し、PC は
+// 読んだ数字をそれより長く覚えない。
+func TestRemoteAnalyticsCacheAtServerMidnight(t *testing.T) {
+	today := time.Now().In(jst)
+	advance := useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst))
+	e := newAnalyticsRemoteEnv(t)
+	e.local.server.cfg.Location = time.UTC
+	if got := todayViews(t, e.pc.get("/admin").Body); got != "50" {
+		t.Fatalf("before the server's midnight: got %s views", got)
+	}
+	advance(30 * time.Second)
+	if got := todayViews(t, e.pc.get("/admin").Body); got != "50" {
+		t.Errorf("still before the server's midnight: got %s views, want the remembered 50", got)
+	}
+	if n := e.counter.count(SyncActionAnalyticsReport); n != 1 {
+		t.Errorf("analytics_report calls before the server's midnight = %d, want 1", n)
+	}
+	advance(90 * time.Second) // 公開サーバーでは翌日の 0:01、PC（協定世界時）では同じ日の 15:01
+	if got := todayViews(t, e.pc.get("/admin").Body); got != "0" {
+		t.Errorf("after the server's midnight: got %s views, want 0 (the new day)", got)
+	}
+	if n := e.counter.count(SyncActionAnalyticsReport); n != 2 {
+		t.Errorf("analytics_report calls = %d, want 2", n)
+	}
+}
+
+// 公開サーバーの日の残り（day_ends_in）は、PC の時計・タイムゾーンにかかわらず読んだ数字を覚える時間の上限になる（PC の
+// 時計が進んでいて PC ではもう翌日でも、公開サーバーがまだ前日の数字を返したら、公開サーバーの日が終わるまでしか使わない）。
+// day_ends_in を返さない古い公開サーバーでは、今までどおり PC の日付が変わるまで（最長 10 分）覚える。
+func TestRemoteAnalyticsCacheUsesServerDayEnd(t *testing.T) {
+	today := time.Now().In(jst)
+	advance := useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 12, 0, 0, 0, jst))
+	date := today.Format(time.DateOnly)
+	for _, tc := range []struct {
+		name     string
+		extra    string
+		reasked  time.Duration // この時間が過ぎたら問い直す
+		remember time.Duration // この時間までは覚えた数字を使う
+	}{
+		{"server day ends in 10 seconds", `"day_ends_in":10`, 11 * time.Second, 9 * time.Second},
+		{"old server", "", remoteAnalyticsTTL + time.Second, remoteAnalyticsTTL - time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := fakeSyncServer(t, func(action string) (int, string) {
+				if action == SyncActionServerInfo {
+					return http.StatusOK, `{"action":"server_info","analytics":true}`
+				}
+				return http.StatusOK, remoteReportJSON([]string{date}, tc.extra)
+			})
+			local, _ := connectDesktopTo(t, remote.srv.URL, auth.RoleEditor)
+			fetch := func() {
+				t.Helper()
+				if v, err := local.server.analyticsView(t.Context(), 1); err != nil || v.SourceLabel != analyticsLabelRemote {
+					t.Fatalf("view = %+v, err = %v", v, err)
+				}
+			}
+			fetch()
+			advance(tc.remember)
+			fetch()
+			if n := remote.count(SyncActionAnalyticsReport); n != 1 {
+				t.Errorf("after %v: analytics_report = %d, want 1 (remembered)", tc.remember, n)
+			}
+			advance(tc.reasked - tc.remember)
+			fetch()
+			if n := remote.count(SyncActionAnalyticsReport); n != 2 {
+				t.Errorf("after %v: analytics_report = %d, want 2 (asked again)", tc.reasked, n)
+			}
+		})
+	}
+}
+
+// Cloudflare Web Analytics から取得できず公開サーバーの数字を出すとき、記事一覧・編集画面にもダッシュボードと同じ理由を
+// 出す（ダッシュボードを開かずに直接開いても、出どころの1行と並べて気づける）。
+func TestRemoteAnalyticsCloudflareNoticeOnArticleScreens(t *testing.T) {
+	useAdvancingClock(t)
+	e := newAnalyticsRemoteEnv(t)
+	f := useFakeCloudflareAnalytics(t)
+	configureCloudflareAnalytics(t, e.local)
+	f.respond(http.StatusForbidden, `{"errors":[{"message":"Forbidden"}]}`)
+	const notice = "Cloudflare Web Analytics から数字を取得できませんでした。API トークンかアカウント ID が正しくないか、トークンに「アカウント分析の読み取り」の許可がありません。"
+
+	list := e.pc.get("/admin/articles?status=published").Body
+	expectContains(t, list, "閲覧数（30日）: 公開サーバーが数えた数字です",
+		`<p id="article-views-notice" role="status" class="notice notice-warn mt-2">`+notice+`</p>`)
+	edit := e.pc.get("/admin/articles/" + e.localIDs["keion-live"] + "/edit").Body
+	expectContains(t, edit, `直近30日で 80 回読まれています<span class="text-neutral-400"> · 公開サーバーが数えた数字です</span>`,
+		`<span id="article-views-notice" role="status" class="basis-full text-xs text-amber-700">`+notice+`</span>`)
+
+	// 取得できれば理由は出さない。
+	f.mu.Lock()
+	f.status, f.report, f.pages = http.StatusOK, cfReportResponse(), cfPagesResponse
+	f.mu.Unlock()
+	cloudflareAnalyticsCache.Clear()
+	list = e.pc.get("/admin/articles?status=published").Body
+	expectContains(t, list, "閲覧数（30日）: Cloudflare Web Analytics の数字です")
+	expectNotContains(t, list, `id="article-views-notice"`)
+	expectNotContains(t, e.pc.get("/admin/articles/"+e.localIDs["keion-live"]+"/edit").Body, `id="article-views-notice"`)
+
+	e.pc.useEnglish()
+	f.respond(http.StatusForbidden, `{"errors":[{"message":"Forbidden"}]}`)
+	cloudflareAnalyticsCache.Clear()
+	expectContains(t, e.pc.get("/admin/articles?status=published").Body, "Could not get numbers from Cloudflare Web Analytics.")
 }

@@ -693,6 +693,9 @@ type SyncAnalyticsReportResponse struct {
 	TopPages   []SyncAnalyticsPage     `json:"top_pages"`
 	Referrers  []SyncAnalyticsReferrer `json:"referrers"`
 	Articles   []SyncAnalyticsArticle  `json:"articles"`
+	// DayEndsIn は集計に使った公開サーバーの日（サイトのタイムゾーンの今日。Daily の最後の日付）が終わるまでの秒数（1 以上）。
+	// PC は読んだ数字をこれより長く覚えない（公開サーバーの日付が変わったら読み直す）。古い公開サーバーは返さない（0）。
+	DayEndsIn int64 `json:"day_ends_in,omitempty"`
 }
 
 // SyncSiteAccessResponse は get_site_access・set_site_access の応答。公開サーバー自身の閲覧制限の状態を表す。

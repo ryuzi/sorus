@@ -45,11 +45,12 @@ const (
 	cloudflarePathPageSize = 1000
 	// cloudflarePathPages は PageViews で続きを読む回数の上限。読みきれなければ complete=false（0 と誤って出さない）。
 	cloudflarePathPages = 10
-	// cloudflarePagesTimeout は PageViews の問い合わせ全体（続きを含む）の待ち時間の上限。
-	cloudflarePagesTimeout = 20 * time.Second
 	// cloudflareReferrerLimit は流入元で読む件数。自分のサイト・空を「直接」にまとめても TopLimit 件残るよう多めに読む。
 	cloudflareReferrerLimit = TopLimit * 2
 )
+
+// cloudflarePagesTimeout は PageViews の問い合わせ全体（続きを含む）の待ち時間の上限（試験だけが短くする）。
+var cloudflarePagesTimeout = 20 * time.Second
 
 // CloudflareErrorKind は Cloudflare から数字を読めなかった理由の種類。画面の1行（i18n のキー）は呼び出し側が決める。
 type CloudflareErrorKind int
@@ -206,7 +207,8 @@ type cfAccount struct {
 	Referrers []cfGroup   `json:"referrers"`
 }
 
-// UnmarshalJSON は決まった別名に加え、日ごとの別名 d0, d1, … を Days に古い順に読む。
+// UnmarshalJSON は決まった別名に加え、日ごとの別名 d0, d1, … を Days に古い順に読む。値が null の日は nil（[] は空の
+// スライス）のまま入れ、dailyTotals が取得できなかったとする。
 func (a *cfAccount) UnmarshalJSON(b []byte) error {
 	type fields cfAccount // UnmarshalJSON を持たない同じ形
 	if err := json.Unmarshal(b, (*fields)(a)); err != nil {
@@ -381,6 +383,10 @@ func (c *Cloudflare) dailyTotals(acct cfAccount, p cfPeriod, hourly bool) (map[s
 			return nil, &CloudflareError{Kind: CloudflareUnavailable, Detail: "missing daily totals", queryOnly: true}
 		}
 		for i, groups := range acct.Days {
+			// null はその日の合計を読めなかった（[] は1回も読まれなかった日）。0 と出さない。
+			if groups == nil {
+				return nil, &CloudflareError{Kind: CloudflareUnavailable, Detail: "a daily total is null", queryOnly: true}
+			}
 			for _, g := range groups {
 				add(p.days[i], g)
 			}
@@ -444,8 +450,10 @@ func (c *Cloudflare) PageViews(ctx context.Context, days int) (pages []PageViews
 }
 
 // fetchPages はパスの順に cloudflarePathPageSize 件ずつ、続き（最後に読んだパスより後）を読む。
-func (c *Cloudflare) fetchPages(ctx context.Context, p cfPeriod) (cfPages, error) {
-	ctx, cancel := context.WithTimeout(ctx, cloudflarePagesTimeout)
+// 続きを含む全体が cloudflarePagesTimeout を過ぎたら取得できなかったとする。この期限切れは記事別の問い合わせだけのもの
+// （1回ずつの問い合わせは通っている）のため、ほかの問い合わせには使わない。
+func (c *Cloudflare) fetchPages(parent context.Context, p cfPeriod) (cfPages, error) {
+	ctx, cancel := context.WithTimeout(parent, cloudflarePagesTimeout)
 	defer cancel()
 	vars := c.vars(p.from, p.to)
 	seen := map[string]bool{}
@@ -456,6 +464,10 @@ func (c *Cloudflare) fetchPages(ctx context.Context, p cfPeriod) (cfPages, error
 		}
 		acct, err := c.query(ctx, cfPagesQuery(page > 0), vars)
 		if err != nil {
+			var ce *CloudflareError
+			if parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.As(err, &ce) {
+				ce.queryOnly = true
+			}
 			return cfPages{}, err
 		}
 		for _, g := range acct.Pages {
@@ -493,7 +505,8 @@ func sortPageViews(pages []PageViews) {
 // CloudflareFailureTTL だけ覚える。接続できない・時間切れ・認証の失敗は接続設定ごとに覚え、種類・期間が違う問い合わせ
 // でも待たずに同じ誤りを返す（ダッシュボードの直後に記事一覧を開いても待たせない）。この問い合わせだけの失敗
 // （cfConnectionFailure でないもの）は種類・期間ごとに覚える。呼び出し側が要求をやめた（ctx が終わった）ための失敗は、
-// Cloudflare の状態ではないため覚えない。
+// Cloudflare の状態ではないため覚えない。読んでいるあいだに Clear（設定の保存・接続テスト）があれば、その結果は覚えない
+// （消す前の設定・状態で始まった問い合わせの失敗を、成功した接続テストの後に戻さない）。
 func cachedFetch[T any](ctx context.Context, c *Cloudflare, kind string, p cfPeriod, fetch func() (T, error)) (T, error) {
 	connection := c.connectionKey()
 	key := strings.Join([]string{connection, kind, p.from.UTC().Format(time.RFC3339), p.to.UTC().Format(time.RFC3339)}, "\x00")
@@ -508,15 +521,16 @@ func cachedFetch[T any](ctx context.Context, c *Cloudflare, kind string, p cfPer
 		var zero T
 		return zero, err
 	}
+	gen := c.cfg.Cache.generation()
 	v, err := fetch()
 	switch {
 	case err == nil:
-		c.cfg.Cache.put(key, v, nil)
+		c.cfg.Cache.put(gen, key, v, nil)
 	case ctx.Err() == nil:
 		if cfConnectionFailure(err) {
 			key = connection
 		}
-		c.cfg.Cache.put(key, nil, err)
+		c.cfg.Cache.put(gen, key, nil, err)
 	}
 	return v, err
 }
@@ -619,7 +633,13 @@ func (c *Cloudflare) query(ctx context.Context, query string, vars map[string]an
 		if cfErrorsAreAuth(out.Errors) {
 			kind = CloudflareAuth
 		}
-		return fail(kind, "HTTP %d%s", res.StatusCode, describeCFErrors(out.Errors, redact))
+		_, err := fail(kind, "HTTP %d%s", res.StatusCode, describeCFErrors(out.Errors, redact))
+		// 認証以外の 400 は、この問い合わせの形を断られた（未確認の絞り込みの項目名が違っていたときなど）。接続設定の
+		// 失敗ではないため、ほかの問い合わせ（ダッシュボードのレポート）には使わない。
+		if res.StatusCode == http.StatusBadRequest && kind != CloudflareAuth {
+			err.(*CloudflareError).queryOnly = true
+		}
+		return cfAccount{}, err
 	}
 	if decodeErr != nil {
 		return fail(CloudflareUnavailable, "decode response: %v", decodeErr)
@@ -699,8 +719,10 @@ func (c *Cloudflare) connectionKey() string {
 type CloudflareCache struct {
 	mu              sync.Mutex
 	ttl, failureTTL time.Duration
-	now             func() time.Time
-	entries         map[string]cfCacheEntry
+	// gen は Clear のたびに増える世代。put は、読み始めたときの世代が今と同じときだけ覚える。
+	gen     uint64
+	now     func() time.Time
+	entries map[string]cfCacheEntry
 }
 
 // cfCacheEntry は覚えた結果。err があれば取得できなかったことを覚えている。
@@ -727,6 +749,17 @@ func (c *CloudflareCache) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	clear(c.entries)
+	c.gen++
+}
+
+// generation は今の世代（Clear のたびに変わる）。読み始める前に取り、put に渡す。
+func (c *CloudflareCache) generation() uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
 }
 
 // get は key で覚えた結果を返す。取得できなかったことを覚えていれば err がその誤り。覚えていない・時間切れなら ok=false。
@@ -744,13 +777,17 @@ func (c *CloudflareCache) get(key string) (value any, err error, ok bool) {
 	return e.value, e.err, true
 }
 
-// put は key の結果を覚える。err が nil なら value を ttl、そうでなければ err を failureTTL だけ覚える。
-func (c *CloudflareCache) put(key string, value any, err error) {
+// put は key の結果を覚える。err が nil なら value を ttl、そうでなければ err を failureTTL だけ覚える。読み始めたときの
+// 世代 gen のあとに Clear があれば覚えない。
+func (c *CloudflareCache) put(gen uint64, key string, value any, err error) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if gen != c.gen {
+		return
+	}
 	now := c.now()
 	for k, e := range c.entries {
 		if !now.Before(e.expires) {

@@ -128,8 +128,9 @@
       </tbody>
     </table>
   </div>
-  {{/* 閲覧数の列の出どころ（analyticsView。ダッシュボードと同じ数字）。読者の数字を出せないときは列ごと出さない。 */}}
-  {{if .Data.ShowViews}}<p id="article-views-source" class="mt-2 text-right text-xs text-neutral-500">{{$.T "analytics_col_views" .Data.ViewsDays}}: {{$.T .Data.ViewsSource}}</p>{{end}}
+  {{/* 閲覧数の列の出どころ（analyticsView。ダッシュボードと同じ数字）と、外部の出どころから取得できなかった理由。読者の数字を出せないときは列ごと出さない。 */}}
+  {{if .Data.ShowViews}}<p id="article-views-source" class="mt-2 text-right text-xs text-neutral-500">{{$.T "analytics_col_views" .Data.ViewsDays}}: {{$.T .Data.ViewsSource}}</p>
+  {{with .Data.ViewsNotice}}<p id="article-views-notice" role="status" class="notice notice-warn mt-2">{{$.T .}}</p>{{end}}{{end}}
   {{if or .Data.PrevPage .Data.NextPage}}
   <div class="mt-4 flex justify-between text-sm">
     {{if .Data.PrevPage}}<a class="text-neutral-700 font-medium hover:underline" href="/admin/articles?status={{.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}&page={{.Data.PrevPage}}">{{if $ja}}← 前へ{{else}}← Previous{{end}}</a>{{else}}<span></span>{{end}}
