@@ -205,7 +205,7 @@ func (s *Server) proposalViewFor(c echo.Context, id string) (*proposalView, erro
 		return nil, err
 	}
 	v := &proposalView{
-		ID: p.ID, KindLabel: proposalKindLabel(p.Kind), ProposedBy: names[p.ProposedBy], CreatedAt: p.CreatedAt,
+		ID: p.ID, KindLabel: proposalKindLabel(p.Kind), ProposedBy: proposerName(p, names), CreatedAt: p.CreatedAt,
 		Base: articleFingerprint(cur), SavedAt: cur.UpdatedAt,
 		HasTitle: p.Changes.Title != nil, HasExcerpt: p.Changes.Excerpt != nil, HasBody: p.Changes.ContentMarkdown != nil,
 		TitleDiff:   template.HTML(ai.RenderDiffHTML(ai.Diff(cur.Title, next.Title))),
@@ -251,6 +251,15 @@ func (s *Server) proposalViewFor(c echo.Context, id string) (*proposalView, erro
 		v.Others = append(v.Others, proposalFieldChange{"翻訳元の記事", cur.SourceArticleID.String, next.SourceArticleID.String})
 	}
 	return v, nil
+}
+
+// proposerName は変更案 p を出した人の名前を返す。この SORUS のユーザーの名前（names）か、公開サーバーから写した案に
+// 残した名前。どちらも無ければ空。
+func proposerName(p *mcp.Proposal, names map[string]string) string {
+	if name := names[p.ProposedBy]; name != "" {
+		return name
+	}
+	return p.ProposedByName
 }
 
 func orEmpty(v, empty string) string {
@@ -324,9 +333,29 @@ func (s *Server) finishProposal(c echo.Context, articleID, proposalID string) {
 	if proposalID == "" {
 		return
 	}
-	if _, err := mcp.DeleteProposal(c.Request().Context(), s.db, articleID, proposalID); err != nil {
+	if _, err := s.deleteProposal(c, articleID, proposalID); err != nil {
 		c.Logger().Warnf("proposal: delete for article %s: %v", articleID, err)
 	}
+}
+
+// deleteProposal は記事 articleID の変更案が proposalID のときだけ消し、消したかを返す。公開サーバーから写した案なら、
+// 公開サーバーの案も消す（remote_proposals.go。消せなくても印を残して後で消し直すため、ログに残すだけにする）。
+func (s *Server) deleteProposal(c echo.Context, articleID, proposalID string) (bool, error) {
+	ctx := c.Request().Context()
+	p, err := mcp.LoadProposal(ctx, s.db, articleID)
+	if err != nil {
+		return false, err
+	}
+	ok, err := mcp.DeleteProposal(ctx, s.db, articleID, proposalID)
+	if err != nil || !ok {
+		return ok, err
+	}
+	if p != nil && p.ID == proposalID && p.Remote {
+		if err := s.dismissRemoteProposal(ctx, articleID, proposalID); err != nil {
+			c.Logger().Warnf("proposal: discard on the publish server for article %s: %v", articleID, err)
+		}
+	}
+	return true, nil
 }
 
 // proposalComment は変更案を反映して保存したときの版のメモ。
@@ -360,7 +389,7 @@ func (s *Server) handleProposalDiscard(c echo.Context) (err error) {
 	if requiresPublisher(a.Status) && !canPublish(user) {
 		return echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事を変更できるのは編集長・管理者だけです")
 	}
-	ok, err := mcp.DeleteProposal(c.Request().Context(), s.db, id, strings.TrimSpace(c.FormValue(proposalIDField)))
+	ok, err := s.deleteProposal(c, id, strings.TrimSpace(c.FormValue(proposalIDField)))
 	if err != nil {
 		return fmt.Errorf("server: discard proposal: %w", err)
 	}

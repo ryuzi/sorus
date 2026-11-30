@@ -28,6 +28,18 @@
     {{with $d.Schedule.Note}}<p id="manuscript-schedule-note" class="mt-3 text-xs text-neutral-500" data-remote-schedule-note>{{.}}</p>{{end}}
   </section>
 
+  {{if $d.Proposals}}
+  {{/* 公開サーバーの AI アプリが公開中の記事に出した変更案（remote_proposals.go）。この PC に同じ記事があれば案を写してあり、
+       編集画面で差分を確かめて反映・保存（公開）する。無ければ、ここで公開サーバーの記事に直接反映・破棄する。 */}}
+  <section id="manuscript-proposals" class="mt-6 rounded-xl border border-sky-200 bg-white shadow-sm p-4" aria-labelledby="manuscript-proposals-title">
+    <h2 id="manuscript-proposals-title" class="text-sm font-semibold text-neutral-800">{{$.T "manuscript_proposals_title" (len $d.Proposals)}}</h2>
+    <p class="mt-0.5 text-xs text-neutral-500">{{$.T "manuscript_proposals_desc"}}</p>
+    <ul class="mt-3 flex flex-col divide-y divide-neutral-100">
+      {{range $d.Proposals}}{{template "manuscript_proposal_item" ($.ManuscriptRow .)}}{{end}}
+    </ul>
+  </section>
+  {{end}}
+
   {{if $d.Drafts}}
   {{/* 公開サーバーで作成中の下書き。この PC に取り込んで続きを書ける（取り込むと公開サーバーに「編集中」の印が付く）。 */}}
   <section id="manuscript-drafts" class="mt-6 rounded-xl border border-neutral-200 bg-white shadow-sm p-4" aria-labelledby="manuscript-drafts-title">
@@ -103,7 +115,14 @@
       {{end}}
     </div>
   </div>
-  {{with $it.Proposal}}
+  {{template "manuscript_proposal_card" .}}
+</li>
+{{end}}
+
+{{/* manuscript_proposal_card は「差分を見て反映」で開く、変更案の差分と反映・破棄のボタン（校閲待ち・下書き・公開中の記事で共通）。
+     引数は manuscriptRow。変更案が無ければ何も出さない。反映・破棄は manuscript.js が公開サーバーに送る。 */}}
+{{define "manuscript_proposal_card"}}{{$ja := ne .Lang "en"}}{{$it := .Item}}{{$p := .Page}}
+{{with $it.Proposal}}
   {{/* 「差分を見て反映」で #manuscript-previews に複製する、変更案の差分と反映・破棄のボタン。 */}}
   <template data-proposal-template="{{$it.ID}}">
     <article class="rounded-xl border border-sky-200 bg-white p-4 shadow-sm" data-proposal-card="{{$it.ID}}">
@@ -111,6 +130,7 @@
         <h3 class="font-semibold text-neutral-900">{{$it.Title}}</h3>
         <span class="badge bg-sky-50 text-sky-800">{{if $ja}}{{with .ProposedBy}}{{.}}さんの{{end}}変更案{{else}}Suggested edits{{with .ProposedBy}} by {{.}}{{end}}{{end}}</span>
       </div>
+      {{if $it.Live}}<p class="notice notice-warn mt-2 text-xs" data-proposal-remote-only>{{$p.T "manuscript_proposal_remote_only"}}</p>{{end}}
       <table class="mt-3 w-full table-fixed border-collapse text-xs" data-proposal-diff>
         <thead><tr><th class="px-2 py-1 text-left font-semibold text-neutral-500">{{if $ja}}今{{else}}Current{{end}}</th><th class="px-2 py-1 text-left font-semibold text-neutral-500">{{if $ja}}変更案{{else}}Suggested{{end}}</th></tr></thead>
         <tbody class="divide-y divide-neutral-100 font-mono">
@@ -126,6 +146,26 @@
       </div>
     </article>
   </template>
-  {{end}}
+{{end}}
+{{end}}
+
+{{/* manuscript_proposal_item は「公開中の記事への変更案」の1件。引数は manuscriptRow。この PC に写した案（ProposalURL）は
+     編集画面で差分を確かめ、写していない案（この PC に記事が無い）はここで差分を見て公開サーバーの記事に反映・破棄する。 */}}
+{{define "manuscript_proposal_item"}}{{$ja := ne .Lang "en"}}{{$it := .Item}}{{$p := .Page}}{{$sep := " · "}}{{if $ja}}{{$sep = "・"}}{{end}}
+<li class="flex flex-col gap-2 py-3" data-inbox-item data-id="{{$it.ID}}" data-status="published">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="min-w-0">
+      <p class="flex flex-wrap items-center gap-1.5">
+        <span class="font-medium text-neutral-900">{{$it.Title}}</span>
+        <span class="badge bg-sky-50 text-sky-800" data-pill="proposal">{{$p.T "proposal_marker"}}</span>
+      </p>
+      {{with $it.Proposal}}<p class="mt-1 text-xs text-neutral-500">{{with .ProposedBy}}{{$p.T "ai_proposals_by" .}}{{$sep}}{{end}}{{with .Connection}}{{.}}{{$sep}}{{end}}{{formatTime .CreatedAt}}</p>{{end}}
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      {{if $it.ProposalURL}}<a href="{{$it.ProposalURL}}" data-proposal-edit class="btn btn-primary btn-sm">{{$p.T "manuscript_proposal_review"}}</a>
+      {{else}}<button type="button" data-proposal-open="{{$it.ID}}" class="btn btn-secondary btn-sm">{{$p.T "manuscript_proposal_review"}}</button>{{end}}
+    </div>
+  </div>
+  {{if not $it.ProposalURL}}{{template "manuscript_proposal_card" .}}{{end}}
 </li>
 {{end}}

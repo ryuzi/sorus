@@ -1380,6 +1380,12 @@ func (s *Server) handleRemotePending(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	// 公開中の記事への AI アプリの変更案を、この PC の同じ記事に写す（remote_proposals.go）。写した案が変わったら、
+	// ダッシュボードは「AI からの変更案」を読み直す（proposals_changed）。
+	mirror, err := s.syncRemoteProposals(ctx, cfg, queue)
+	if err != nil {
+		return err
+	}
 	items := make([]remotePendingItem, 0, len(pending))
 	for _, p := range pending {
 		rendered, err := markdown.Render(p.ContentMarkdown)
@@ -1410,6 +1416,8 @@ func (s *Server) handleRemotePending(c echo.Context) error {
 		"remote_url": cfg.URL,
 		"scheduled":  remoteScheduledItems(lang, queue.Scheduled),
 		"schedule":   remoteScheduleViewFor(ctx, lang, cfg),
+		// proposals_changed は、公開サーバーから写した変更案が増えた・置き換わった・消えたか。
+		"proposals_changed": mirror.Changed,
 	})
 }
 

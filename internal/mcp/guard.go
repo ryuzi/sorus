@@ -39,20 +39,16 @@ func checkEditable(user *auth.User, a *article.Article) error {
 
 // checkProposable は user が記事 a に cms_save_draft の変更案（タイトル・本文・抜粋）を預けられるかを確かめる editCheck を返す。
 // 公開中・予約中・校閲待ちの記事には、執筆チームの誰でも案を預けられる（反映は SORUS の編集画面で、その記事を保存できる人が
-// 確かめて行う。公開中・予約中は編集者・管理者）。管理画面の無い公開サーバー（publicOnly）では、案を PC の「届いた原稿」で
-// 確かめられる予約中・校閲待ちの記事だけに預かる（公開中の記事は「届いた原稿」に届かず、案が確かめられないまま残るため）。
-func checkProposable(publicOnly bool) editCheck {
+// 確かめて行う。公開中・予約中は編集者・管理者）。管理画面の無い公開サーバーでも同じで、公開中の記事の案は同期 API の
+// fetch_pending（proposals）で PC の SORUS に届き、PC の「届いた原稿」と編集画面で確かめる（internal/server）。
+// 引数は呼び出し側（tools.go）との互換のために残しており、使わない。
+func checkProposable(_ bool) editCheck {
 	return func(user *auth.User, a *article.Article) error {
 		if !inTeam(user) {
 			return errNoEditPermission()
 		}
 		switch article.ViewStatus(a, time.Now()) {
-		case article.StatusPublished:
-			if publicOnly {
-				return toolErrorf("公開サーバーでは、公開中の記事は変更できません。PC の SORUS で直してください")
-			}
-			return nil
-		case article.StatusScheduled, article.StatusReview, article.StatusDraft:
+		case article.StatusPublished, article.StatusScheduled, article.StatusReview, article.StatusDraft:
 			return nil
 		}
 		return toolErrorf("ゴミ箱の記事は変更できません（現在: %s）", a.Status)

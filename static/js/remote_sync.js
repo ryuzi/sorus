@@ -562,6 +562,8 @@
       scheduled = data.scheduled || [];
       schedule = data.schedule || {};
       renderList();
+      // 公開サーバーから写した AI アプリの変更案が増えた・消えたら、ダッシュボードに知らせる（dashboard.js が読み直す）。
+      if (data.proposals_changed) document.dispatchEvent(new CustomEvent('sorus:ai-proposals-changed'));
     }).catch(function (err) {
       countEl.textContent = '-';
       list.textContent = '';

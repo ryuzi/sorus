@@ -110,12 +110,20 @@ type inboxItem struct {
 	CheckedOutBySelf    bool
 	// Proposal は AI アプリから届いている、確認待ちの変更案（無ければ nil）。
 	Proposal *inboxProposal
+	// ProposalURL は、公開中の記事への案をこの PC の同じ記事に写したときの、差分を確かめる編集画面（remote_proposals.go）。
+	// 空なら（この PC にその記事が無い）、「届いた原稿」で公開サーバーの記事に直接反映・破棄する。
+	ProposalURL string
+	// Live は公開サーバーで公開中の記事か（「公開中の記事への変更案」の1件）。
+	Live bool
 }
 
 // inboxProposal は「差分を見て反映」で見せる変更案。Lines は本文の差分（離れた同じ行はまとめる）。
 type inboxProposal struct {
 	ID         string
 	ProposedBy string
+	// Connection は案を出した AI 接続の名前（分からなければ空）、CreatedAt は案が届いた日時。
+	Connection string
+	CreatedAt  time.Time
 	TitleRow   *diffRow
 	ExcerptRow *diffRow
 	Lines      []inboxDiffLine
@@ -136,7 +144,7 @@ func inboxProposalFor(p SyncPendingArticle) *inboxProposal {
 	if pp == nil {
 		return nil
 	}
-	out := &inboxProposal{ID: pp.ID, ProposedBy: pp.ProposedBy}
+	out := &inboxProposal{ID: pp.ID, ProposedBy: pp.ProposedBy, Connection: pp.Connection, CreatedAt: pp.CreatedAt}
 	if pp.HasTitle && pp.Title != p.Title {
 		out.TitleRow = &diffRow{Op: "change", Left: p.Title, Right: pp.Title}
 	}
@@ -190,6 +198,8 @@ type inboxData struct {
 	Items []inboxItem
 	// Drafts は公開サーバーで作成中の下書き（下書きを返さない古い公開サーバーでは空）。
 	Drafts []inboxItem
+	// Proposals は AI アプリからの変更案が届いている、公開サーバーの公開中の記事（新しい順。古い公開サーバーでは空）。
+	Proposals []inboxItem
 	// RemoteConnected は公開サーバーに（校閲待ちを読める招待で）参加しているか。参加していなければ、画面は参加の
 	// 案内だけを出す。RemoteError は校閲待ちを取得できなかった理由。
 	RemoteConnected bool
@@ -219,12 +229,14 @@ func (s *Server) handleManuscriptInbox(c echo.Context) error {
 			lang := language(c)
 			data.Items = queue.items
 			data.Drafts = queue.drafts
+			data.Proposals = queue.proposals
 			data.Scheduled = remoteScheduledItems(lang, queue.scheduled)
 			data.Schedule = remoteScheduleViewFor(ctx, lang, s.loadRemoteConfig())
 		}
 		newestFirst := func(a, b inboxItem) int { return b.ArrivedAt.Compare(a.ArrivedAt) }
 		slices.SortStableFunc(data.Items, newestFirst)
 		slices.SortStableFunc(data.Drafts, newestFirst)
+		slices.SortStableFunc(data.Proposals, newestFirst)
 	}
 	c.Response().Header().Set("Cache-Control", "no-store")
 	return s.render(c, http.StatusOK, "manuscripts", pageTitle(c, "nav_manuscripts"), data)
@@ -235,6 +247,8 @@ type remoteInbox struct {
 	items     []inboxItem
 	drafts    []inboxItem
 	scheduled []SyncPendingArticle
+	// proposals は AI アプリからの変更案が届いている公開中の記事（この PC で反映・破棄済みで、公開サーバーから消すのを待つ案は除く）。
+	proposals []inboxItem
 }
 
 // remoteInboxItems は公開サーバーの校閲待ちの記事・作成中の下書きと、予約中の記事（予約を知らない古い公開サーバーでは nil）を返す。
@@ -246,7 +260,11 @@ func (s *Server) remoteInboxItems(ctx context.Context) (remoteInbox, error) {
 	if err != nil {
 		return remoteInbox{}, err
 	}
-	local, err := s.localStatuses(ctx, append(slices.Clip(queue.Articles), queue.Drafts...))
+	local, err := s.localStatuses(ctx, slices.Concat(queue.Articles, queue.Drafts, queue.Proposals))
+	if err != nil {
+		return remoteInbox{}, err
+	}
+	mirror, err := s.syncRemoteProposals(ctx, cfg, queue)
 	if err != nil {
 		return remoteInbox{}, err
 	}
@@ -272,7 +290,20 @@ func (s *Server) remoteInboxItems(ctx context.Context) (remoteInbox, error) {
 		}
 		return items
 	}
-	return remoteInbox{items: toItems(queue.Articles), drafts: toItems(queue.Drafts), scheduled: queue.Scheduled}, nil
+	var proposals []inboxItem
+	for _, it := range toItems(queue.Proposals) {
+		// AI 機能が OFF の PC では、公開中の記事への案を扱わない。
+		if !s.aiEnabled() || it.Proposal == nil || mirror.Done[it.ID] {
+			continue
+		}
+		// 公開中の記事への案は、案が届いた日時で並べる。
+		it.Live, it.ArrivedAt = true, it.Proposal.CreatedAt
+		if mirror.Mirrored[it.ID] {
+			it.ProposalURL = it.EditURL + proposalEditAnchor
+		}
+		proposals = append(proposals, it)
+	}
+	return remoteInbox{items: toItems(queue.Articles), drafts: toItems(queue.Drafts), scheduled: queue.Scheduled, proposals: proposals}, nil
 }
 
 // checkedOutHere は、公開サーバーの記事 p の編集中の印がこの PC（識別子 mine、招待の名前 me）のものかを返す。

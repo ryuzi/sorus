@@ -9,6 +9,11 @@
       {{else}}
       <a href="/admin/articles/{{.ID}}/edit" class="font-medium text-neutral-900 hover:text-zinc-600">{{.Title}}</a>
       {{end}}
+      {{- /* AI アプリからの確認待ちの変更案（handlers_proposal_inbox.go）。書ける人には差分を確かめる編集画面への入口にする。 */}}
+      {{if and $.AIEnabled .HasProposal}}
+      {{if $.User.HasRole "editor" "writer"}}<a href="/admin/articles/{{.ID}}/edit#article-proposal" data-proposal-marker title="{{$.T "proposal_marker_title"}}" class="badge bg-sky-50 text-sky-800 hover:bg-sky-100">{{$.T "proposal_marker"}}</a>
+      {{else}}<span data-proposal-marker title="{{$.T "proposal_marker_title"}}" class="badge bg-sky-50 text-sky-800">{{$.T "proposal_marker"}}</span>{{end}}
+      {{end}}
       {{- /* 言語のバッジと「+ EN」は、多言語対応を有効にしているときだけ出す（基本設定の「多言語対応」）。 */}}
       {{if $.MultilingualEnabled}}
       {{if eq .Lang "en"}}

@@ -189,7 +189,8 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 		case SyncActionServerInfo:
 			return c.JSON(http.StatusOK, SyncServerInfoResponse{Action: SyncActionServerInfo, Schedule: true,
 				CustomThemes: true, MaxThemePackageBytes: theme.MaxArchiveSize,
-				Attachments: true, MaxAttachmentBytes: s.cfg.MaxAttachmentSize, AISwitch: true, Analytics: s.analytics != nil})
+				Attachments: true, MaxAttachmentBytes: s.cfg.MaxAttachmentSize, AISwitch: true, Analytics: s.analytics != nil,
+				Proposals: true})
 		case SyncActionIssueInvite:
 			return s.syncIssueInvite(c, claims, req)
 		case SyncActionListTokens:
@@ -731,8 +732,8 @@ const syncPendingSelect = `SELECT a.id, a.title, a.slug, a.content_markdown,
 // syncFetchPending は校閲待ちの記事を本文とともに、更新日時の古い順（校閲を待っている順）に返す。
 // あわせて予約中の記事（公開で、公開日時が未来）を公開日時の早い順に Scheduled で返す。予約中の記事は
 // Articles には入れない（予約を知らない古いローカル CMS が、校閲待ちとして公開の操作を出さないように）。
-// 下書きの記事は更新日時の古い順に Drafts で返す。どの記事にも、有効な編集中の印（チェックアウト）と
-// AI アプリからの確認待ちの変更案を添える。
+// 下書きの記事は更新日時の古い順に Drafts で返す。AI アプリからの確認待ちの変更案がある公開中の記事（予約中を除く）は
+// 更新日時の古い順に Proposals で返す。どの記事にも、有効な編集中の印（チェックアウト）と確認待ちの変更案を添える。
 func (s *Server) syncFetchPending(c echo.Context) error {
 	ctx := c.Request().Context()
 	articles := []SyncPendingArticle{}
@@ -756,15 +757,32 @@ func (s *Server) syncFetchPending(c echo.Context) error {
 	if err != nil {
 		return fmt.Errorf("server: sync fetch pending: drafts: %w", err)
 	}
+	proposals := []SyncPendingArticle{}
+	liveCond, liveArgs := article.StatusCondition(article.StatusPublished, clockNow().UTC())
+	err = s.db.SelectContext(ctx, &proposals, syncPendingSelect+`WHERE `+liveCond+`
+		AND EXISTS (SELECT 1 FROM settings st WHERE st.key = ? || a.id)
+		ORDER BY julianday(a.updated_at), a.id
+		LIMIT ?`, append(liveArgs, mcp.ProposalKeyPrefix, maxPendingArticles)...)
+	if err != nil {
+		return fmt.Errorf("server: sync fetch pending: proposals: %w", err)
+	}
 	now := clockNow()
-	for _, list := range [][]SyncPendingArticle{articles, scheduled, drafts} {
+	for _, list := range [][]SyncPendingArticle{articles, scheduled, drafts, proposals} {
 		for i := range list {
 			if err := s.decorateSyncPending(c, &list[i], now); err != nil {
 				return err
 			}
 		}
 	}
-	return c.JSON(http.StatusOK, SyncPendingResponse{Action: SyncActionFetchPending, Articles: articles, Scheduled: scheduled, Drafts: drafts})
+	// 読めない案（LoadProposal が無いものとして扱う）しか無い記事は、Proposals から外す。
+	live := proposals[:0]
+	for _, p := range proposals {
+		if p.PendingProposal != nil {
+			live = append(live, p)
+		}
+	}
+	return c.JSON(http.StatusOK, SyncPendingResponse{Action: SyncActionFetchPending, Articles: articles, Scheduled: scheduled,
+		Drafts: drafts, Proposals: live})
 }
 
 // syncPullArticle は記事 article_id 1件を、本文と、公開サーバーにある参照画像のファイル名とともに返す。
@@ -1543,13 +1561,13 @@ func (s *Server) syncProposalSummary(c echo.Context, cur *article.Article) (*Syn
 	if err != nil {
 		return nil, err
 	}
-	by := names[p.ProposedBy]
+	by := proposerName(p, names)
 	if by == "" {
 		by = unknownSaver
 	}
 	next := p.Changes.Apply(*cur)
 	out := &SyncProposalSummary{
-		ID: p.ID, Kind: p.Kind, ProposedBy: by, CreatedAt: p.CreatedAt,
+		ID: p.ID, Kind: p.Kind, ProposedBy: by, CreatedAt: p.CreatedAt, Connection: p.Connection,
 		HasTitle: p.Changes.Title != nil, HasExcerpt: p.Changes.Excerpt != nil, HasContent: p.Changes.ContentMarkdown != nil,
 	}
 	if out.HasTitle {
