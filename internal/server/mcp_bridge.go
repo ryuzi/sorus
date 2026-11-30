@@ -12,6 +12,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 
+	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/i18n"
 	"sorus/internal/mcp"
@@ -165,6 +166,25 @@ func (s *Server) mcpArticleUnpublished(ctx context.Context, user *auth.User, art
 	return s.unpublishRemoteArticleCtx(ctx, a)
 }
 
+// mediaReaderVisible は画像 m が読者に見えうるか（タグがあり :::gallery のフォトギャラリーに出る、または公開中・予約中の記事の
+// 本文・アイキャッチに使われている）を返す。使っている記事は管理画面の「使用中の記事」（handleMediaArticlesAPI）と同じ照合で求める。
+func (s *Server) mediaReaderVisible(m mediaRecord) (bool, error) {
+	if strings.TrimSpace(m.AITags) != "" {
+		return true, nil
+	}
+	articles, err := s.mediaUsageArticles(m)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range articles {
+		// 予約中の記事は status = published で公開日時が未来（article.StatusScheduled は保存しない仮想の値）。
+		if a.Status == article.StatusPublished || a.Status == article.StatusScheduled {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // toMCPMediaItem は画像の記録を MCP の形にする。URL と貼り付け用の Markdown は管理画面のメディアピッカーと同じもの（newMediaItem）。
 func toMCPMediaItem(r mediaRecord) mcp.MediaItem {
 	it := newMediaItem(r)
@@ -189,9 +209,11 @@ func httpErrorText(err error) (string, bool) {
 }
 
 // mcpUploadMedia は MCP の cms_upload_media の画像を、管理画面のアップロード（handleMediaUpload）と同じ検査・変換・登録
-// （storeMedia）で保存する。代替テキスト・キャプション・タグも管理画面と同じ規則（newMediaMeta）で整えて検査する。
+// （storeMedia）で保存する。代替テキスト・キャプションも管理画面と同じ規則（newMediaMeta）で整えて検査する。
+// タグは付けない（タグの画像は公開中の :::gallery にすぐ出るため、管理画面で人が付ける。E1）。タグの無い新しい画像は、
+// 使う下書きを公開するまで読者に見えず、公開サーバーへの未反映の記録も要らない。
 func (s *Server) mcpUploadMedia(_ context.Context, user *auth.User, up mcp.MediaUpload) (mcp.MediaItem, error) {
-	meta, msg := newMediaMeta(up.Alt, up.Caption, strings.Join(up.Tags, ","))
+	meta, msg := newMediaMeta(up.Alt, up.Caption, "")
 	if msg != "" {
 		return mcp.MediaItem{}, mcp.NewToolError(msg)
 	}
@@ -202,8 +224,6 @@ func (s *Server) mcpUploadMedia(_ context.Context, user *auth.User, up mcp.Media
 		}
 		return mcp.MediaItem{}, err
 	}
-	// タグを付けて登録した画像は、そのタグのフォトギャラリーに出るため、公開サーバーへ未反映として記録する。
-	s.recordMediaDirty(s.echo.Logger, meta.AITags)
 	m, err := s.getMedia(id)
 	if err != nil {
 		return mcp.MediaItem{}, err
@@ -212,37 +232,43 @@ func (s *Server) mcpUploadMedia(_ context.Context, user *auth.User, up mcp.Media
 }
 
 // mcpUpdateMedia は MCP の cms_update_media の変更（nil の項目は今の値のまま）を、管理画面のメタデータ編集（handleMediaUpdate）と
-// 同じ規則（newMediaMeta）で整えて保存する。フォトギャラリーに関わる変更なら、管理画面と同じく公開サーバーへ未反映として記録する。
+// 同じ規則（newMediaMeta）で整えて保存する。読者に見えうる画像（mediaReaderVisible）は変えずに mcp.ErrMediaReaderVisible を返す（E1）。
+// 変えられる画像はフォトギャラリーにも公開中・予約中の記事にも出ないため、公開サーバーへの未反映の記録も要らない。
 func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpdate) (mcp.MediaItem, error) {
-	var before mediaMeta
-	err := s.db.QueryRowContext(ctx, `SELECT alt, caption, ai_tags FROM media WHERE id = ?`, id).Scan(&before.Alt, &before.Caption, &before.AITags)
+	m, err := s.getMedia(id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return mcp.MediaItem{}, mcp.ErrMediaNotFound
 	}
 	if err != nil {
 		return mcp.MediaItem{}, fmt.Errorf("server: read media: %w", err)
 	}
-	alt, caption, tags := before.Alt, before.Caption, before.AITags
+	visible, err := s.mediaReaderVisible(m)
+	if err != nil {
+		return mcp.MediaItem{}, err
+	}
+	if visible {
+		return mcp.MediaItem{}, mcp.ErrMediaReaderVisible
+	}
+	alt, caption := m.Alt, m.Caption
 	if upd.Alt != nil {
 		alt = *upd.Alt
 	}
 	if upd.Caption != nil {
 		caption = *upd.Caption
 	}
-	if upd.Tags != nil {
-		tags = strings.Join(*upd.Tags, ",")
-	}
-	meta, msg := newMediaMeta(alt, caption, tags)
+	meta, msg := newMediaMeta(alt, caption, "")
 	if msg != "" {
 		return mcp.MediaItem{}, mcp.NewToolError(msg)
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE media SET alt = ?, caption = ?, ai_tags = ? WHERE id = ?`, meta.Alt, meta.Caption, meta.AITags, id); err != nil {
+	// 確かめてから保存するまでにタグが付いていたら変えない（タグの無い画像だけを更新する）。
+	res, err := s.db.ExecContext(ctx, `UPDATE media SET alt = ?, caption = ? WHERE id = ? AND TRIM(ai_tags) = ''`, meta.Alt, meta.Caption, id)
+	if err != nil {
 		return mcp.MediaItem{}, fmt.Errorf("server: update media: %w", err)
 	}
-	if before != meta {
-		s.recordMediaDirty(s.echo.Logger, before.AITags, meta.AITags)
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return mcp.MediaItem{}, mcp.ErrMediaReaderVisible
 	}
-	m, err := s.getMedia(id)
+	m, err = s.getMedia(id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return mcp.MediaItem{}, mcp.ErrMediaNotFound
 	}

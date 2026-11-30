@@ -8,6 +8,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -137,8 +138,12 @@ type Config struct {
 	// UploadMedia は画像を、管理画面のアップロードと同じ検査（形式・サイズ・画素数）と変換（EXIF の除去・WebP 化）を通して
 	// 保存し、メディアライブラリに登録する。検査で断るときは toolError（NewToolError）を返すこと。nil なら cms_upload_media は使えない。
 	UploadMedia func(ctx context.Context, user *auth.User, up MediaUpload) (MediaItem, error)
-	// UpdateMedia はメディアライブラリの画像の代替テキスト・キャプション・タグ（nil の項目は今の値のまま）を、管理画面と同じ検査を
-	// 通して保存する。画像が無ければ ErrMediaNotFound を返すこと。nil なら cms_update_media は使えない。
+	// OnProposalReplaced は、AI アプリの変更案が同じ記事の前の案 prev を置き換えた後に呼ばれる（nil なら何もしない）。
+	// PC の SORUS は、prev が公開サーバーから写した案（prev.Remote）なら公開サーバーの案も消す。
+	OnProposalReplaced func(ctx context.Context, prev Proposal)
+	// UpdateMedia はメディアライブラリの画像の代替テキスト・キャプション（nil の項目は今の値のまま）を、管理画面と同じ検査を
+	// 通して保存する。画像が無ければ ErrMediaNotFound を、読者に見えうる画像（タグがある・公開中/予約中の記事に使われている）なら
+	// 変えずに ErrMediaReaderVisible を返すこと（E1）。nil なら cms_update_media は使えない。
 	UpdateMedia func(ctx context.Context, id string, upd MediaUpdate) (MediaItem, error)
 	// MediaByURL は url（配信 URL か、サイトの公開 URL を付けた絶対 URL）のメディアライブラリの画像を返す。無ければ nil。
 	// cms_save_draft の featured_image_url の検査と、cms_get_article の本文の画像の照合に使う。
@@ -255,8 +260,10 @@ type Server struct {
 	sessions  *sessionRegistry
 	themes    *theme.Catalog
 	themeMu   *sync.Mutex
-	// maxBody は1回の POST の本文の上限（MaxRequestBytes）。
+	// maxBody は1回の POST の本文の上限（MaxRequestBytes）。maxRequestBytes を超える分は、受け取りの枠（fileSlots）を取れたときだけ読む。
 	maxBody int64
+	// fileSlots は画像・資料の受け取りの枠（maxFileCalls 個。tryFileSlot）。
+	fileSlots chan struct{}
 }
 
 // New は cfg の MCP サーバーを返す。
@@ -309,10 +316,18 @@ func New(cfg Config) (*Server, error) {
 		sessions:  &sessionRegistry{sessions: map[string]*sseSession{}, closing: make(chan struct{})},
 		themes:    cfg.ThemeCatalog,
 		themeMu:   cfg.ThemeMu,
+		fileSlots: make(chan struct{}, maxFileCalls),
 	}
 	s.maxBody = maxRequestBytes
-	if file := max(cfg.MaxMediaBytes, cfg.MaxAttachmentBytes); file > 0 {
-		// 画像・添付資料は Base64 で受け取るため、上限の 4/3 倍を足す（認証を確かめてから本文を読む）。
+	// 画像・添付資料は Base64 で受け取るため、受け取れる道具があるときだけ、その上限の 4/3 倍を足す（認証を確かめてから本文を読む）。
+	var file int64
+	if cfg.UploadMedia != nil {
+		file = max(file, cfg.MaxMediaBytes)
+	}
+	if cfg.AddAttachment != nil {
+		file = max(file, cfg.MaxAttachmentBytes)
+	}
+	if file > 0 {
 		s.maxBody += int64(base64.StdEncoding.EncodedLen(int(file)))
 	}
 	s.tools = s.newTools()
@@ -320,7 +335,8 @@ func New(cfg Config) (*Server, error) {
 }
 
 // MaxRequestBytes は1回の POST で受け付ける本文の上限（記事の本文の分に、画像・添付資料の Base64 の分を足した値）。
-// 前に置くリバースプロキシやミドルウェアの本文の上限を、これに合わせる。
+// 前に置くリバースプロキシやミドルウェアの本文の上限を、これに合わせる。通常の上限（記事の本文の分）を超える本文は、
+// 同時に maxFileCalls 件までしか読まない（readBody）。
 func (s *Server) MaxRequestBytes() int64 { return s.maxBody }
 
 func (s *Server) baseURL() string {
@@ -428,11 +444,12 @@ func (s *Server) serveStreamable(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusBadRequest, "unsupported MCP-Protocol-Version: "+v)
 		return
 	}
-	body, ok := readBody(w, r, s.maxBody)
+	body, ctx, release, ok := s.readBody(w, r)
 	if !ok {
 		return
 	}
-	status, out := s.handleBody(withConnection(r.Context(), conn), user, body)
+	defer release()
+	status, out := s.handleBody(withConnection(ctx, conn), user, body)
 	if out == nil {
 		w.WriteHeader(status)
 		return
@@ -543,25 +560,54 @@ func accepts(r *http.Request, mediaType string) bool {
 	return false
 }
 
-// readBody は Content-Type が application/json の本文を limit（MaxRequestBytes）まで読む。
-// 不備があれば応答を書き込んで ok = false を返す。
-func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+// readBody は Content-Type が application/json の本文を読む。通常の上限（maxRequestBytes）までは誰でも読み、それを超える本文
+// （画像・資料の Base64）は受け取りの枠（tryFileSlot）を取れたときだけ、MaxRequestBytes まで読む。枠を取ったら、それを持つ
+// context と、処理の後に呼ぶ release を返す。不備があれば応答を書き込んで ok = false を返す。
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (body []byte, ctx context.Context, release func(), ok bool) {
+	ctx, release = r.Context(), func() {}
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		writeHTTPError(w, http.StatusUnsupportedMediaType, "unsupported media type: Content-Type must be application/json")
-		return nil, false
+		return nil, nil, nil, false
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	rd := http.MaxBytesReader(w, r.Body, s.maxBody)
+	var buf bytes.Buffer
+	if n := r.ContentLength; n > 0 && n <= s.maxBody {
+		buf.Grow(int(min(n, maxRequestBytes+1)) + bytes.MinRead)
+	}
+	if _, err := buf.ReadFrom(io.LimitReader(rd, maxRequestBytes+1)); err != nil {
+		s.writeBodyError(w, err)
+		return nil, nil, nil, false
+	}
+	if buf.Len() <= maxRequestBytes {
+		return buf.Bytes(), ctx, release, true
+	}
+	ctx, release, ok = s.tryFileSlot(ctx)
+	if !ok {
+		w.Header().Set("Retry-After", "5")
+		writeHTTPError(w, http.StatusServiceUnavailable, fmt.Sprintf(
+			"busy: another image or attachment is being received (up to %d at a time); retry in a few seconds", maxFileCalls))
+		return nil, nil, nil, false
+	}
+	if n := r.ContentLength; n > int64(buf.Len()) && n <= s.maxBody {
+		buf.Grow(int(n) - buf.Len() + bytes.MinRead)
+	}
+	if _, err := buf.ReadFrom(rd); err != nil {
+		release()
+		s.writeBodyError(w, err)
+		return nil, nil, nil, false
+	}
+	return buf.Bytes(), ctx, release, true
+}
+
+// writeBodyError は本文を読めなかったときの応答（上限を超えたら 413）を書く。
+func (s *Server) writeBodyError(w http.ResponseWriter, err error) {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		writeHTTPError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body too large (max %d bytes)", limit))
-		return nil, false
+		writeHTTPError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body too large (max %d bytes)", s.maxBody))
+		return
 	}
-	if err != nil {
-		writeHTTPError(w, http.StatusBadRequest, "failed to read request body")
-		return nil, false
-	}
-	return body, true
+	writeHTTPError(w, http.StatusBadRequest, "failed to read request body")
 }
 
 // handleBody は POST の本文（単一のメッセージまたはバッチ）を処理し、HTTP ステータスと応答の本文を返す。
@@ -681,12 +727,14 @@ const instructions = "SORUS は、あなたのPCの中で動くローカルフ�
 	"管理画面と同じく、執筆チーム（執筆者・編集者・管理者）は他の人の下書きも閲覧・編集できます。"
 
 // publicOnlyInstructions は PublicOnly のサーバーで instructions の代わりに渡す使い方。公開サーバーには
-// 管理画面が無いため、変更案は PC の sorus の「届いた原稿」で確かめてもらう。
+// 管理画面が無いため、変更案は PC の sorus の「届いた原稿」・ダッシュボードで確かめてもらう。公開中の記事の案も
+// 受け付ける（checkProposable）。案を受け取れない古い PC の SORUS には出ないため、更新を案内する。
 const publicOnlyInstructions = "SORUS の公開サーバーです。" +
 	"記事の作成・推敲は cms_save_draft で行います。下書きはそのまま保存され、保存のたびに版（リビジョン）が記録されます。" +
 	"仕上がったら cms_submit_for_review で校閲を申請してください。" +
-	"このサーバーには管理画面がありません。予約中・校閲待ちの記事のタイトル・本文・抜粋の変更と、既存の翻訳の置き換えは、記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
-	"利用者に、PC の SORUS の「届いた原稿」で差分を確かめるよう伝えてください。公開中の記事は、PC の SORUS で直してください。" +
+	"このサーバーには管理画面がありません。公開中・予約中・校閲待ちの記事のタイトル・本文・抜粋の変更と、既存の翻訳の置き換えは、記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
+	"利用者に、PC の SORUS の「届いた原稿」かダッシュボードで差分を確かめるよう伝えてください（人が確かめて取り込むまで、読者に見えている記事は変わりません）。" +
+	"古い PC の SORUS には公開中の記事への変更案が出ないため、出ないときは PC の SORUS を最新版に更新するよう伝えてください。" +
 	"画像の登録（cms_upload_media）と下書きへの資料の添付（cms_add_attachment）は使えます。" +
 	"読者に見える状態を変える操作（公開・予約・非公開・サイトへの反映・メニューやトップページの変更・テーマの取り込み/適用/削除）は、このサーバーではオフです。PC の SORUS の管理画面で人が行います。"
 
@@ -1016,11 +1064,12 @@ func (s *Server) serveSSEMessage(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	body, ok := readBody(w, r, s.maxBody)
+	body, ctx, release, ok := s.readBody(w, r)
 	if !ok {
 		return
 	}
-	status, out := s.handleBody(withConnection(r.Context(), conn), user, body)
+	status, out := s.handleBody(withConnection(ctx, conn), user, body)
+	release()
 	if status >= http.StatusBadRequest {
 		writeJSON(w, status, out)
 		return

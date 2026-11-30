@@ -44,6 +44,9 @@ func (f *fakeMedia) configure(_ *testEnv, cfg *Config) {
 	cfg.UpdateMedia = func(_ context.Context, id string, upd MediaUpdate) (MediaItem, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if id == "visible" {
+			return MediaItem{}, ErrMediaReaderVisible
+		}
 		if id != "media-1" {
 			return MediaItem{}, ErrMediaNotFound
 		}
@@ -74,11 +77,11 @@ func TestUploadMediaBase64AndLimits(t *testing.T) {
 	media := newFakeMedia()
 	env := newTestEnv(t, Config{}, media.configure)
 
-	// 執筆者も編集者・管理者も登録できる（管理画面のアップロードと同じ）。中身とファイル名・alt・タグをそのまま渡す。
+	// 執筆者も編集者・管理者も登録できる（管理画面のアップロードと同じ）。中身とファイル名・alt をそのまま渡す。
 	for _, u := range []testUser{writerA, editor, admin} {
 		var res uploadMediaResult
 		env.toolOK(u.ID, "cms_upload_media", map[string]any{
-			"filename": "photo.png", "data_base64": b64("PNGDATA"), "alt": "研究室の外観", "tags": []string{"研究室"},
+			"filename": "photo.png", "data_base64": b64("PNGDATA"), "alt": "研究室の外観",
 		}, &res)
 		if res.ID != "new-media" || res.Bytes != len("PNGDATA") || res.Markdown == "" || res.URL == "" {
 			t.Fatalf("%s: upload result = %+v", u.ID, res)
@@ -87,7 +90,7 @@ func TestUploadMediaBase64AndLimits(t *testing.T) {
 	media.mu.Lock()
 	got := media.uploads[0]
 	media.mu.Unlock()
-	if got.Filename != "photo.png" || string(got.Data) != "PNGDATA" || got.Alt != "研究室の外観" || len(got.Tags) != 1 {
+	if got.Filename != "photo.png" || string(got.Data) != "PNGDATA" || got.Alt != "研究室の外観" {
 		t.Errorf("upload passed = %+v", got)
 	}
 	// data: URL の形・改行入りの Base64 も読む。alt が空なら付けるよう案内する。
@@ -194,7 +197,7 @@ func TestUpdateMedia(t *testing.T) {
 	media := newFakeMedia()
 	env := newTestEnv(t, Config{}, media.configure)
 	var res updateMediaResult
-	env.toolOK(writerA.ID, "cms_update_media", map[string]any{"id": "media-1", "alt": "新しい説明", "tags": []string{}}, &res)
+	env.toolOK(writerA.ID, "cms_update_media", map[string]any{"id": "media-1", "alt": "新しい説明"}, &res)
 	if res.Alt != "新しい説明" || res.Tags == nil {
 		t.Errorf("update result = %+v", res)
 	}
@@ -202,12 +205,40 @@ func TestUpdateMedia(t *testing.T) {
 	upd := media.updates["media-1"]
 	media.mu.Unlock()
 	// 指定した項目だけを渡し、省略した項目（caption）は今の値のまま（nil）。
-	if upd.Alt == nil || *upd.Alt != "新しい説明" || upd.Caption != nil || upd.Tags == nil || len(*upd.Tags) != 0 {
+	if upd.Alt == nil || *upd.Alt != "新しい説明" || upd.Caption != nil {
 		t.Errorf("update passed = %+v", upd)
 	}
 	expectContains(t, env.toolErr(writerA.ID, "cms_update_media", map[string]any{"id": "media-1"}), "変える項目")
 	expectContains(t, env.toolErr(writerA.ID, "cms_update_media", map[string]any{"id": "nope", "alt": "x"}), "見つかりません")
 	expectContains(t, env.toolErr(writerA.ID, "cms_update_media", map[string]any{"alt": "x"}), "id")
+	// 読者に見えうる画像は Config.UpdateMedia が断り、管理画面で変えるよう案内する。
+	expectContains(t, env.toolErr(writerA.ID, "cms_update_media", map[string]any{"id": "visible", "alt": "x"}), "管理画面のメディアライブラリで変えて")
+}
+
+// E1: タグは MCP では付けられない（登録・変更とも）。タグの画像は公開中の :::gallery にすぐ出るため、管理画面で付けるよう案内する。
+func TestMediaTagsAreAdminOnly(t *testing.T) {
+	media := newFakeMedia()
+	env := newTestEnv(t, Config{}, media.configure)
+	for _, args := range []map[string]any{
+		{"filename": "a.png", "data_base64": b64("PNG"), "tags": []string{"風景"}},
+		{"filename": "a.png", "data_base64": b64("PNG"), "tags": []string{}},
+	} {
+		expectContains(t, env.toolErr(writerA.ID, "cms_upload_media", args), "タグは AI アプリからは付けられません", "管理画面")
+	}
+	expectContains(t, env.toolErr(writerA.ID, "cms_update_media", map[string]any{"id": "media-1", "tags": []string{"風景"}}), "タグは AI アプリからは付けられません")
+	expectContains(t, env.toolErr(writerA.ID, "cms_update_media", map[string]any{"id": "media-1", "alt": "x", "tags": []string{}}), "タグは AI アプリからは付けられません")
+	if media.uploadCount() != 0 || len(media.updates) != 0 {
+		t.Errorf("tags reached storage: uploads %d updates %v", media.uploadCount(), media.updates)
+	}
+	for _, tl := range env.server.tools {
+		if name := tl.info.Name; name == "cms_upload_media" || name == "cms_update_media" {
+			props, _ := tl.info.InputSchema["properties"].(map[string]any)
+			if _, ok := props["tags"]; ok {
+				t.Errorf("%s still offers tags", name)
+			}
+			expectContains(t, tl.info.Description, "タグ", "管理画面")
+		}
+	}
 }
 
 // cms_save_draft の featured_image_url: 下書きはそのまま保存し、公開中などの記事は変更案に入る。メディアライブラリの画像だけを受け付ける。

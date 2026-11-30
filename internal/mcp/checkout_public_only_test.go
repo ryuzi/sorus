@@ -135,6 +135,26 @@ func TestPublicOnlyOmitsAdminLinks(t *testing.T) {
 	}
 }
 
+// 公開サーバーの使い方（instructions）は、実際の受け付け（checkProposable）と同じく、公開中の記事の変更案も預かり、PC の
+// 「届いた原稿」・ダッシュボードで確かめると伝える（公開中の記事は PC で直すようにとは言わない）。古い PC には出ないことも添える。
+func TestPublicOnlyInstructionsMatchLiveProposals(t *testing.T) {
+	env := newTestEnv(t, Config{PublicOnly: true, BaseURL: "https://example.jp"})
+	id := env.seed(article.Article{Title: "公開中", Slug: "live", ContentMarkdown: "本文", Status: article.StatusPublished, AuthorID: writerB.ID})
+	var res saveDraftResult
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": id, "title": "AI の題"}, &res)
+	if !res.NeedsConfirmation || res.Proposal == nil {
+		t.Fatalf("live proposal on the publish server = %+v", res)
+	}
+	var init initializeResult
+	if err := json.Unmarshal(env.call(writerA.ID, "initialize", map[string]any{"protocolVersion": LatestProtocolVersion}), &init); err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, init.Instructions, "公開中・予約中・校閲待ちの記事", "「届いた原稿」", "ダッシュボード", "古い")
+	if strings.Contains(init.Instructions, "公開中の記事は、PC の SORUS で直して") {
+		t.Errorf("instructions still say published articles must be fixed on the PC: %q", init.Instructions)
+	}
+}
+
 func TestDefaultModeKeepsAdminLinks(t *testing.T) {
 	env := newTestEnv(t, Config{BaseURL: "https://example.jp"})
 	// 変更案になるのは公開中・予約中・校閲待ちの記事（下書きはそのまま保存する）。

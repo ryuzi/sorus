@@ -200,35 +200,41 @@ func DeleteProposal(ctx context.Context, db sqlx.ExecerContext, articleID, propo
 	return n > 0, nil
 }
 
-// saveProposal は p を記事の変更案として保存し、前の案を置き換えたかを返す。p.ID と p.CreatedAt はここで決める。
-func saveProposal(ctx context.Context, db *sqlx.DB, p *Proposal) (replaced bool, err error) {
+// saveProposal は p を記事の変更案として保存し、置き換えた前の案を返す（無ければ nil）。p.ID と p.CreatedAt はここで決める。
+func saveProposal(ctx context.Context, db *sqlx.DB, p *Proposal) (prev *Proposal, err error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
-		return false, fmt.Errorf("mcp: proposal id: %w", err)
+		return nil, fmt.Errorf("mcp: proposal id: %w", err)
 	}
 	p.ID = hex.EncodeToString(b)
 	p.CreatedAt = time.Now().UTC().Truncate(time.Second)
 	value, err := json.Marshal(p)
 	if err != nil {
-		return false, fmt.Errorf("mcp: encode proposal: %w", err)
+		return nil, fmt.Errorf("mcp: encode proposal: %w", err)
 	}
 	tx, err := db.BeginTxx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("mcp: save proposal: %w", err)
+		return nil, fmt.Errorf("mcp: save proposal: %w", err)
 	}
 	defer tx.Rollback()
-	var n int
-	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM settings WHERE key = ?`, ProposalKeyPrefix+p.ArticleID); err != nil {
-		return false, fmt.Errorf("mcp: save proposal: %w", err)
+	var old []string
+	if err := tx.SelectContext(ctx, &old, `SELECT value FROM settings WHERE key = ?`, ProposalKeyPrefix+p.ArticleID); err != nil {
+		return nil, fmt.Errorf("mcp: save proposal: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, ProposalKeyPrefix+p.ArticleID, string(value)); err != nil {
-		return false, fmt.Errorf("mcp: save proposal: %w", err)
+		return nil, fmt.Errorf("mcp: save proposal: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("mcp: save proposal: %w", err)
+		return nil, fmt.Errorf("mcp: save proposal: %w", err)
 	}
-	return n > 0, nil
+	if len(old) == 0 {
+		return nil, nil
+	}
+	// 読めない前の案も「置き換えた」ことは伝える（中身は分からないため空の案）。
+	prev = &Proposal{ArticleID: p.ArticleID}
+	_ = json.Unmarshal([]byte(old[0]), prev)
+	return prev, nil
 }
 
 // proposalSummary は MCP の結果に返す変更案の概要。本文などの中身は返さない。
@@ -290,16 +296,20 @@ func (s *Server) stageProposal(ctx context.Context, user *auth.User, a *article.
 	if src != nil {
 		p.SourceArticleID, p.SourceBase, p.SourceLang = src.ID, SourceFingerprint(src), src.Lang
 	}
-	replaced, err := saveProposal(ctx, s.db, p)
+	prev, err := saveProposal(ctx, s.db, p)
 	if err != nil {
 		return nil, err
 	}
 	noteArticle(ctx, a.ID)
+	if prev != nil && s.cfg.OnProposalReplaced != nil {
+		// 公開サーバーから写した案を置き換えたら、PC は公開サーバーの案も消す（internal/server の remote_proposals.go）。
+		s.cfg.OnProposalReplaced(ctx, *prev)
+	}
 	summary, err := s.summarize(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	summary.ReplacedPrevious = replaced
+	summary.ReplacedPrevious = prev != nil
 	return summary, nil
 }
 

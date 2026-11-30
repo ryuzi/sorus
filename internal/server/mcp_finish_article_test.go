@@ -51,7 +51,7 @@ func TestMCPUploadMediaUsesAdminPipeline(t *testing.T) {
 	token := issueMCPToken(env.loggedIn(studentA), "山田のエージェント", "30")
 
 	res := mcpOK(t, env, token, "cms_upload_media", map[string]any{
-		"filename": "外観.png", "data_base64": b64(pngBytes(t, 40, 30)), "alt": "研究室の外観", "caption": "正面から", "tags": []string{"研究室", "風景"},
+		"filename": "外観.png", "data_base64": b64(pngBytes(t, 40, 30)), "alt": "研究室の外観", "caption": "正面から",
 	})
 	url, _ := res["url"].(string)
 	if !strings.HasPrefix(url, UploadURLPrefix) || !strings.HasSuffix(url, ".webp") || res["mime_type"] != "image/png" {
@@ -69,7 +69,7 @@ func TestMCPUploadMediaUsesAdminPipeline(t *testing.T) {
 	if err := env.db.QueryRow(`SELECT alt, caption, ai_tags, uploaded_by FROM media WHERE id = ?`, res["id"]).Scan(&row.Alt, &row.Caption, &row.Tags, &row.Uploader); err != nil {
 		t.Fatal(err)
 	}
-	if row.Alt != "研究室の外観" || row.Caption != "正面から" || row.Tags != "研究室, 風景" || row.Uploader != studentA.ID {
+	if row.Alt != "研究室の外観" || row.Caption != "正面から" || row.Tags != "" || row.Uploader != studentA.ID {
 		t.Errorf("media row = %+v", row)
 	}
 
@@ -85,7 +85,7 @@ func TestMCPUploadMediaUsesAdminPipeline(t *testing.T) {
 	}
 
 	// 説明の変更も管理画面と同じ規則で整えて検査する。
-	upd := mcpOK(t, env, token, "cms_update_media", map[string]any{"id": res["id"], "alt": "新しい [説明]", "tags": []string{"風景"}})
+	upd := mcpOK(t, env, token, "cms_update_media", map[string]any{"id": res["id"], "alt": "新しい [説明]"})
 	if upd["alt"] != "新しい 説明" || upd["caption"] != "正面から" {
 		t.Errorf("update result = %v", upd)
 	}

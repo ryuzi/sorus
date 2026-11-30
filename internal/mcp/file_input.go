@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"sorus/internal/ai"
@@ -29,6 +30,33 @@ var (
 	// checkFetchHost は接続の前に URL のホスト名を確かめる（localhost・公開されていない IP アドレスを断る。テストで差し替える）。
 	checkFetchHost = ai.CheckPublicHost
 )
+
+// maxFileCalls は、画像・資料を受け取る道具（cms_upload_media・cms_add_attachment）と、本文が通常の上限（maxRequestBytes）を
+// 超える要求を、同時にいくつまで処理するか。受け取った中身・Base64・変換の作業でメモリを使うため、小さく抑える。
+const maxFileCalls = 2
+
+// fileSlotKey は、要求がすでに受け取りの枠を持っていることを示す context のキー（大きな本文を読んだ要求の中の道具は、枠を取り直さない）。
+type fileSlotKey struct{}
+
+// tryFileSlot は受け取りの枠を1つ待たずに取る。取れたら枠を持つ context と、枠を返す関数（何度呼んでも1回だけ返す）を返す。
+// ctx がすでに枠を持っていれば、何もせずに ok を返す。空きが無ければ ok = false。
+func (s *Server) tryFileSlot(ctx context.Context) (context.Context, func(), bool) {
+	if ctx.Value(fileSlotKey{}) != nil {
+		return ctx, func() {}, true
+	}
+	select {
+	case s.fileSlots <- struct{}{}:
+		var once sync.Once
+		return context.WithValue(ctx, fileSlotKey{}, true), func() { once.Do(func() { <-s.fileSlots }) }, true
+	default:
+		return ctx, func() {}, false
+	}
+}
+
+// errFileBusy は受け取りの枠が空いていないときの案内。
+func errFileBusy() error {
+	return toolErrorf("いま別の画像・資料を受け取っています（同時に %d 件まで）。少し待ってからもう一度送ってください", maxFileCalls)
+}
 
 // FileUpload は AI アプリから受け取ったファイル。Filename は利用者に見せる元のファイル名。
 type FileUpload struct {
@@ -102,35 +130,73 @@ func errTooLarge(what string, maxBytes int64) error {
 	return toolErrorf("%sのサイズが大きすぎます（%s まで。管理画面のアップロードと同じ上限です）", what, formatMB(maxBytes))
 }
 
-// decodeBase64 は Base64（data: URL の形や改行を含んでもよい）を読む。上限を超える長さは読む前に断る。
+// decodeBase64 は Base64（data: URL の形や、空白・タブ・改行を含んでもよい）を読む。上限を超える長さは読む前に断る。
+// 数十 MB の資料でも本文の何倍もメモリを使わないよう、空白を除いた写しは作らず、base64.NewDecoder で読み進めて、
+// 受け取った中身の分（上限まで）だけを確保する。
 func decodeBase64(s string, maxBytes int64, what string) ([]byte, error) {
 	if i := strings.Index(s, ";base64,"); strings.HasPrefix(s, "data:") && i >= 0 {
 		s = s[i+len(";base64,"):]
 	}
-	s = strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' || r == ' ' || r == '\t' {
-			return -1
+	// 空白を除いた文字数と最後の文字（パディングの有無）を、写しを作らずに数える。
+	n, last := 0, byte(0)
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !isBase64Space(c) {
+			n, last = n+1, c
 		}
-		return r
-	}, s)
-	if int64(len(s)) > int64(base64.StdEncoding.EncodedLen(int(maxBytes))) {
+	}
+	if int64(n) > int64(base64.StdEncoding.EncodedLen(int(maxBytes))) {
 		return nil, errTooLarge(what, maxBytes)
 	}
-	enc := base64.StdEncoding
-	if !strings.HasSuffix(s, "=") && len(s)%4 != 0 {
-		enc = base64.RawStdEncoding
-	}
-	data, err := enc.DecodeString(s)
-	if err != nil {
-		return nil, toolErrorf("data_base64 を Base64 として読めませんでした")
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, errTooLarge(what, maxBytes)
-	}
-	if len(data) == 0 {
+	if n == 0 {
 		return nil, toolErrorf("%sの中身が空です", what)
 	}
-	return data, nil
+	enc := base64.StdEncoding
+	if last != '=' && n%4 != 0 {
+		enc = base64.RawStdEncoding
+	}
+	// 中身の長さは enc.DecodedLen(n) 以下。上限より1バイト多く読めたら上限を超えている。
+	// （途中で切れた・余分なパディングの Base64 は、デコーダーが io.EOF 以外のエラーを返す。）
+	buf := make([]byte, min(int64(enc.DecodedLen(n)), maxBytes)+1)
+	dec := io.LimitReader(base64.NewDecoder(enc, &base64SpaceSkipper{s: s}), maxBytes+1)
+	got := 0
+	for got < len(buf) {
+		k, err := dec.Read(buf[got:])
+		got += k
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, toolErrorf("data_base64 を Base64 として読めませんでした")
+		}
+	}
+	if int64(got) > maxBytes {
+		return nil, errTooLarge(what, maxBytes)
+	}
+	if got == 0 {
+		return nil, toolErrorf("%sの中身が空です", what)
+	}
+	return buf[:got:got], nil
+}
+
+func isBase64Space(c byte) bool { return c == '\n' || c == '\r' || c == ' ' || c == '\t' }
+
+// base64SpaceSkipper は文字列 s を、空白・タブ・改行を飛ばして読む io.Reader。
+type base64SpaceSkipper struct{ s string }
+
+func (r *base64SpaceSkipper) Read(p []byte) (int, error) {
+	n := 0
+	for n < len(p) && len(r.s) > 0 {
+		c := r.s[0]
+		r.s = r.s[1:]
+		if !isBase64Space(c) {
+			p[n] = c
+			n++
+		}
+	}
+	if n == 0 && len(r.s) == 0 {
+		return 0, io.EOF
+	}
+	return n, nil
 }
 
 // fetchFile は https の rawURL から最大 maxBytes バイトを取り込み、中身と URL のパスから決めたファイル名を返す。

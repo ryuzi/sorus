@@ -43,7 +43,8 @@ type remoteProposalState struct {
 }
 
 // syncRemoteProposals は公開サーバーの fetch_pending の応答 queue のうち、公開中の記事への案（Proposals）を、この PC の同じ記事に
-// 写す。同じ記事にこの PC の案があっても、新しく届いた案で置き換える（同じ記事に新しい案が来たら置き換えるのと同じ）。
+// 写す。同じ記事に新しい案が来たら前の案を置き換えるのと同じく、どちらの案でも新しいほうを残す: この PC の案（AI アプリが PC で
+// 作った案）より届いた案が新しければ置き換え、この PC の案のほうが新しければ上書きせず、公開サーバーの古い案を消す。
 // 公開サーバーで消えた・置き換わった案の写しは消す。PC で反映・破棄済みの案は写さず、公開サーバーから消し直す。
 func (s *Server) syncRemoteProposals(ctx context.Context, cfg remoteConfig, queue *SyncPendingResponse) (remoteProposalState, error) {
 	st := remoteProposalState{Mirrored: map[string]bool{}, Done: map[string]bool{}}
@@ -90,6 +91,15 @@ func (s *Server) syncRemoteProposals(ctx context.Context, cfg remoteConfig, queu
 		cur, err := mcp.LoadProposal(ctx, s.db, p.ID)
 		if err != nil {
 			return st, err
+		}
+		if cur != nil && !cur.Remote && cur.CreatedAt.After(pp.CreatedAt) {
+			// 公開サーバーの案は、この PC の新しい案に置き換わった。印を残してから消す（消せなければ次に取得したときにもう一度試す）。
+			if err := s.markRemoteProposalDone(ctx, p.ID, pp.ID); err != nil {
+				return st, err
+			}
+			st.Done[p.ID] = true
+			_ = s.discardRemoteProposal(ctx, cfg, p.ID, pp.ID)
+			continue
 		}
 		st.Mirrored[p.ID] = true
 		if cur != nil && cur.ID == pp.ID {
@@ -217,16 +227,35 @@ func (s *Server) clearRemoteProposalDone(ctx context.Context, articleID, proposa
 // （次に受け取りの権限で一覧を読んだときに消し直す）。この PC の操作は終わっているため、失敗してもエラーにはしない。
 func (s *Server) dismissRemoteProposal(ctx context.Context, articleID, proposalID string) error {
 	ctx = context.WithoutCancel(ctx)
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
-		remoteProposalDoneKeyPrefix+articleID, proposalID); err != nil {
-		return fmt.Errorf("server: mark remote proposal: %w", err)
+	if err := s.markRemoteProposalDone(ctx, articleID, proposalID); err != nil {
+		return err
 	}
 	cfg, err := s.requireRemote(auth.CanFetchPending, "変更案の確認")
 	if err != nil {
 		return err
 	}
 	return s.discardRemoteProposal(ctx, cfg, articleID, proposalID)
+}
+
+// markRemoteProposalDone は記事 articleID の公開サーバーの案 proposalID を、この PC では済んだ（公開サーバーから消すのを待つ）と記録する。
+func (s *Server) markRemoteProposalDone(ctx context.Context, articleID, proposalID string) error {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
+		remoteProposalDoneKeyPrefix+articleID, proposalID); err != nil {
+		return fmt.Errorf("server: mark remote proposal: %w", err)
+	}
+	return nil
+}
+
+// mcpProposalReplaced は、この PC の AI アプリ（MCP）の変更案が同じ記事の前の案 prev を置き換えた後に呼ばれる。prev が公開サーバーから
+// 写した案なら、PC で破棄したときと同じく公開サーバーの案も消す（消せなければ印を残し、次に一覧を読んだときに消し直す）。
+func (s *Server) mcpProposalReplaced(ctx context.Context, prev mcp.Proposal) {
+	if !prev.Remote || prev.ID == "" || prev.ArticleID == "" {
+		return
+	}
+	if err := s.dismissRemoteProposal(ctx, prev.ArticleID, prev.ID); err != nil {
+		s.echo.Logger.Warnf("mcp: dismiss replaced remote proposal for %s: %v", prev.ArticleID, err)
+	}
 }
 
 // discardRemoteProposal は公開サーバーの記事 articleID の案 proposalID を resolve_proposal の discard で消し、消せた（もう無い）ら

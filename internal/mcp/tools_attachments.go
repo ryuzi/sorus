@@ -165,6 +165,11 @@ func (s *Server) toolAddAttachment(ctx context.Context, user *auth.User, raw jso
 	if s.cfg.AddAttachment == nil || s.cfg.MaxAttachmentBytes <= 0 {
 		return nil, toolErrorf("資料の添付を利用できません")
 	}
+	ctx, release, ok := s.tryFileSlot(ctx)
+	if !ok {
+		return nil, errFileBusy()
+	}
+	defer release()
 	var args addAttachmentArgs
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
