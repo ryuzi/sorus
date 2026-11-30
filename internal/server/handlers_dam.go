@@ -160,10 +160,15 @@ func (s *Server) handleMediaBulkTags(c echo.Context) error {
 // 公開サーバーに接続していなければ記録しない。新しくアップロードした画像はまだタグが無く、どのギャラリーにも出ないため
 // 記録しない（記事の編集画面で画像を貼るたびにバナーが出ないようにする）。
 func (s *Server) markMediaDirty(c echo.Context, tags ...string) bool {
+	return s.recordMediaDirty(c.Logger(), tags...)
+}
+
+// recordMediaDirty は markMediaDirty の本体。要求の無い呼び出し（MCP の cms_update_media）から使う。
+func (s *Server) recordMediaDirty(logger echo.Logger, tags ...string) bool {
 	if !slices.ContainsFunc(tags, func(t string) bool { return strings.TrimSpace(t) != "" }) || !s.loadRemoteConfig().connected() {
 		return false
 	}
-	s.markRemoteDirty(c, remoteDirtyMedia)
+	s.recordRemoteDirty(logger, remoteDirtyMedia)
 	return true
 }
 
@@ -314,10 +319,16 @@ type mediaMeta struct {
 // readMediaMeta はフォームの alt・caption・ai_tags を整えて返す。長すぎる値は利用者向けのメッセージを返す。
 // 代替テキストは Markdown の画像構文に入れるため、構文を壊す文字と改行を除く。
 func readMediaMeta(c echo.Context) (mediaMeta, string) {
+	return newMediaMeta(c.FormValue("alt"), c.FormValue("caption"), c.FormValue("ai_tags"))
+}
+
+// newMediaMeta は代替テキスト・キャプション・タグ（カンマ区切り）を整えて検査する。管理画面のフォーム（readMediaMeta）と
+// MCP の cms_upload_media・cms_update_media（mcp_bridge.go）が同じ規則を使う。
+func newMediaMeta(alt, caption, tags string) (mediaMeta, string) {
 	m := mediaMeta{
-		Alt:     strings.TrimSpace(markdownAltReplacer.Replace(c.FormValue("alt"))),
-		Caption: strings.TrimSpace(normalizeNewlines(c.FormValue("caption"))),
-		AITags:  normalizeMediaTags(c.FormValue("ai_tags")),
+		Alt:     strings.TrimSpace(markdownAltReplacer.Replace(alt)),
+		Caption: strings.TrimSpace(normalizeNewlines(caption)),
+		AITags:  normalizeMediaTags(tags),
 	}
 	switch {
 	case utf8.RuneCountInString(m.Alt) > maxMediaAltRunes:

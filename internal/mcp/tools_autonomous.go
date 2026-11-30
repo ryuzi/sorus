@@ -257,6 +257,8 @@ type diagnosisResult struct {
 	EstimatedReadMins int               `json:"estimated_read_minutes"`
 	Issues            []diagnosticIssue `json:"issues"`
 	Suggestions       []string          `json:"suggestions"`
+	// InternalLinks はサイト内のリンクのうち、行き先が無い・下書き・公開前・URL の形が違うもの（DB で引いて確かめる）。
+	InternalLinks []internalLinkIssue `json:"internal_link_issues"`
 }
 
 func (s *Server) toolDiagnoseArticle(_ context.Context, user *auth.User, raw json.RawMessage) (any, error) {
@@ -335,6 +337,17 @@ func (s *Server) toolDiagnoseArticle(_ context.Context, user *auth.User, raw jso
 			add("empty_image_alt", "HTML 画像の代替テキストがありません。", "画像の内容を説明する Alt テキストを追加してください。", 8)
 		}
 	}
+	links, err := s.checkInternalLinks(user, md)
+	if err != nil {
+		return nil, err
+	}
+	if links == nil {
+		links = []internalLinkIssue{}
+	}
+	for _, l := range links {
+		code, message, suggestion := linkIssueMessage(l)
+		add(code, message, suggestion, 5)
+	}
 	linksText := mdImageRE.ReplaceAllString(md, "$1")
 	for _, m := range mdLinkRE.FindAllStringSubmatch(linksText, -1) {
 		if strings.TrimSpace(m[1]) == "" {
@@ -361,7 +374,7 @@ func (s *Server) toolDiagnoseArticle(_ context.Context, user *auth.User, raw jso
 	if mins < 1 && chars > 0 {
 		mins = 1
 	}
-	return diagnosisResult{Score: max(score, 0), CharacterCount: chars, EstimatedReadMins: mins, Issues: issues, Suggestions: suggestions}, nil
+	return diagnosisResult{Score: max(score, 0), CharacterCount: chars, EstimatedReadMins: mins, Issues: issues, Suggestions: suggestions, InternalLinks: links}, nil
 }
 
 type seoResult struct {

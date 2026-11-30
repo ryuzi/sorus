@@ -86,6 +86,8 @@ type ProposalChanges struct {
 	Lang               *string       `json:"lang,omitempty"`
 	TranslationGroupID *string       `json:"translation_group_id,omitempty"`
 	SourceArticleID    *string       `json:"source_article_id,omitempty"`
+	// FeaturedImage はアイキャッチ画像の URL（空文字なら外す）。cms_save_draft の featured_image_url。
+	FeaturedImage *string `json:"featured_image_url,omitempty"`
 }
 
 // ReplacesContent は案が記事の文章（タイトル・本文・抜粋）を変えるかを返す。
@@ -96,7 +98,7 @@ func (c ProposalChanges) ReplacesContent() bool {
 // Empty は変える項目が1つも無いかを返す。
 func (c ProposalChanges) Empty() bool {
 	return !c.ReplacesContent() && c.Slug == nil && c.CategoryID == nil && c.Kind == nil &&
-		c.Lang == nil && c.TranslationGroupID == nil && c.SourceArticleID == nil
+		c.Lang == nil && c.TranslationGroupID == nil && c.SourceArticleID == nil && c.FeaturedImage == nil
 }
 
 // Fields は変える項目の名前（MCP の引数名）を返す。
@@ -116,6 +118,7 @@ func (c ProposalChanges) Fields() []string {
 	add(c.Lang != nil, "lang")
 	add(c.TranslationGroupID != nil, "translation_group_id")
 	add(c.SourceArticleID != nil, "source_article_id")
+	add(c.FeaturedImage != nil, "featured_image_url")
 	return out
 }
 
@@ -147,6 +150,9 @@ func (c ProposalChanges) Apply(a article.Article) article.Article {
 	}
 	if c.SourceArticleID != nil {
 		a.SourceArticleID = sql.NullString{String: *c.SourceArticleID, Valid: true}
+	}
+	if c.FeaturedImage != nil {
+		a.FeaturedImage = *c.FeaturedImage
 	}
 	return a
 }

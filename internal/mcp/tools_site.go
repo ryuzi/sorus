@@ -119,7 +119,7 @@ func (s *Server) siteTools() []*tool {
 				Description: "メディアライブラリに登録済みの画像（ID・ファイル名・URL・代替テキスト・キャプション・タグ・幅/高さ・登録日時）を、撮影日の新しい順に一覧します。" +
 					"q で検索（空白区切りの AND。ファイル名・代替テキスト・キャプション・タグを探す）、tag でタグの完全一致に絞り込めます。" +
 					"既存の画像を本文に使うときは、返された markdown（![alt](url)）か url をそのまま書いてください。" +
-					"タグの付いた画像は :::gallery tag=\"タグ\" と ::: で囲んで、フォトギャラリーとして並べられます。画像の登録・変更はできません。",
+					"タグの付いた画像は :::gallery tag=\"タグ\" と ::: で囲んで、フォトギャラリーとして並べられます。新しい画像の登録は cms_upload_media、代替テキスト・キャプション・タグの変更は cms_update_media で行います（削除はできません）。",
 				InputSchema: objectSchema(map[string]any{
 					"q":      stringProp(fmt.Sprintf("検索語（%d文字以内）", maxQueryRunes)),
 					"tag":    stringProp(fmt.Sprintf("タグ（完全一致、%d文字以内）", maxMediaTagRunes)),

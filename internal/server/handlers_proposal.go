@@ -124,6 +124,9 @@ type proposalView struct {
 	HasTitle, HasExcerpt, HasBody    bool
 	TitleDiff, ExcerptDiff, BodyDiff template.HTML
 	Others                           []proposalFieldChange
+	// HasFeaturedImage はアイキャッチ画像を変える案か。FeaturedImageFrom は今の画像、FeaturedImage は案の画像（空なら外す）。
+	HasFeaturedImage                 bool
+	FeaturedImageFrom, FeaturedImage string
 
 	// 以下は「編集欄に反映」で編集欄に入れる値。Has* が false の欄は変えない。
 	Title, Excerpt, Content string
@@ -157,7 +160,7 @@ func articleFingerprint(a *article.Article) string {
 	}
 	for _, v := range []string{
 		a.Title, a.ContentMarkdown, a.Excerpt, a.Slug, strconv.FormatInt(a.CategoryID, 10), string(a.Kind),
-		string(a.Status), published, a.Lang, a.TranslationGroupID, a.SourceArticleID.String,
+		string(a.Status), published, a.Lang, a.TranslationGroupID, a.SourceArticleID.String, a.FeaturedImage,
 	} {
 		h.Write([]byte(v))
 		h.Write([]byte{0})
@@ -220,6 +223,9 @@ func (s *Server) proposalViewFor(c echo.Context, id string) (*proposalView, erro
 		v.SourceStatus, v.SourceNote, v.SourceTitle, v.SourceUpdatedAt, v.SourceSeen = ps.Status, ps.Note, ps.Title, ps.UpdatedAt, ps.Seen
 	}
 	ch := p.Changes
+	if ch.FeaturedImage != nil {
+		v.HasFeaturedImage, v.FeaturedImageFrom, v.FeaturedImage = true, cur.FeaturedImage, next.FeaturedImage
+	}
 	if ch.Slug != nil {
 		v.HasSlug, v.Slug = true, next.Slug
 		v.Others = append(v.Others, proposalFieldChange{"スラッグ", cur.Slug, orEmpty(next.Slug, "（タイトルから作り直す）")})

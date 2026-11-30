@@ -125,7 +125,8 @@ func (s *Server) newTools() []*tool {
 				Title: "記事の取得",
 				Description: "記事の本文（Markdown）とメタデータ（ID・タイトル・スラッグ・状態・種類・カテゴリ・公開日時、固定ページの親ページ parent_id・parent_slug と並び順 sort_order など）を取得します。" +
 					"article_id か slug のどちらかを指定します。校閲の差し戻し理由などの内部コメント（管理画面の編集画面と同じもの）と、" +
-					"SORUS の画面での確認を待っている変更案（pending_proposal）があればその概要も返します。",
+					"SORUS の画面での確認を待っている変更案（pending_proposal）があればその概要も返します。" +
+					"添付資料（attachments）と、本文で使っている画像（images。メディアライブラリの画像なら media_id 付き）も返します。",
 				InputSchema: objectSchema(map[string]any{
 					"article_id": stringProp("記事の ID"),
 					"slug":       stringProp("記事のスラッグ（記事は URL の /articles/ 以降、固定ページは / 以降）"),
@@ -144,7 +145,7 @@ func (s *Server) newTools() []*tool {
 					"固定ページは parent_slug（または parent_id）で親の固定ページの下に置け、sort_order で同じ親の中での並び順（小さいほど先）を決められます。" +
 					"親を持てるのは固定ページだけで、自分自身や自分の子孫は親にできません。parent_id に空文字を指定すると親から外して最上位に戻します。" +
 					"下書き（draft）はタイトル・本文・抜粋も含めてそのまま保存します（管理画面と同じく、他の執筆者の下書きも対象）。保存のたびに版（リビジョン）が記録され、人が版の履歴から戻せます。" +
-					"公開中・予約中・校閲待ちの記事では、タイトル・本文・抜粋の変更を記事をすぐには変えずに「変更案」として預かり（needs_confirmation: true）、" +
+					"公開中・予約中・校閲待ちの記事では、タイトル・本文・抜粋・アイキャッチ画像の変更を記事をすぐには変えずに「変更案」として預かり（needs_confirmation: true）、" +
 					"SORUS の編集画面で人が差分を確かめて保存するまで、読者の見え方は変わりません。返された confirm_url を利用者に伝えてください。" +
 					"同じ記事に新しい案を送ると前の案は置き換わります（変えたい項目はまとめて1回で送ってください）。" +
 					"公開中・予約中・校閲待ちの記事のスラッグ・カテゴリ・親・種類・並び順・言語は変えられません（URL や置き場所が変わるため）。" +
@@ -164,6 +165,7 @@ func (s *Server) newTools() []*tool {
 					"parent_id":            stringProp("親の固定ページの ID（固定ページだけ）。空文字なら親から外して最上位にする。省略すると新規作成では親なし、更新では今の親のまま"),
 					"parent_slug":          stringProp("親の固定ページのスラッグ（parent_id の代わり。どちらか一方を指定）。空文字なら親から外す"),
 					"sort_order":           integerProp("同じ親の中での並び順（小さいほど先。同じ値はタイトル順）。省略すると新規作成では 0、更新では今の値のまま", 0, 0),
+					"featured_image_url":   stringProp("アイキャッチ画像（一覧・トップのカード・SNS で表示する画像）。メディアライブラリの画像の url（cms_list_media・cms_upload_media の結果）だけを指定できる。空文字なら外す。省略すると今のまま"),
 				}),
 				Annotations: &toolAnnotations{Title: "下書き保存"},
 			},
@@ -221,8 +223,9 @@ func (s *Server) newTools() []*tool {
 			run: s.toolSearch,
 		},
 		{
-			info: toolInfo{Name: "cms_diagnose_article", Title: "記事品質診断", Description: "記事の見出し構造・画像 Alt・段落・リンク・抜粋を診断し、品質スコアと改善提案を返します。article_id または title/content_markdown を指定できます。", InputSchema: objectSchema(map[string]any{"article_id": stringProp("診断する記事の ID"), "title": stringProp("未保存記事のタイトル"), "content_markdown": stringProp("未保存記事の Markdown 本文"), "excerpt": stringProp("未保存記事の抜粋")}), Annotations: &toolAnnotations{Title: "記事品質診断", ReadOnlyHint: true, IdempotentHint: true}},
-			run:  s.toolDiagnoseArticle,
+			info: toolInfo{Name: "cms_diagnose_article", Title: "記事品質診断", Description: "記事の見出し構造・画像 Alt・段落・リンク・抜粋を診断し、品質スコアと改善提案を返します。article_id または title/content_markdown を指定できます。" +
+				"サイト内のリンク（/articles/スラッグ・/スラッグ・/en/...）は行き先の記事を調べ、無い（リンク切れ）・下書き・まだ公開されていない・URL の形が違うものを internal_link_issues で返します（外部の URL は調べません）。", InputSchema: objectSchema(map[string]any{"article_id": stringProp("診断する記事の ID"), "title": stringProp("未保存記事のタイトル"), "content_markdown": stringProp("未保存記事の Markdown 本文"), "excerpt": stringProp("未保存記事の抜粋")}), Annotations: &toolAnnotations{Title: "記事品質診断", ReadOnlyHint: true, IdempotentHint: true}},
+			run: s.toolDiagnoseArticle,
 		},
 		{
 			info: toolInfo{Name: "cms_optimize_seo", Title: "SEO最適化支援", Description: "記事から SEO タイトル、メタディスクリプション、URL スラッグ候補、重要キーワードを提案します。", InputSchema: objectSchema(map[string]any{"article_id": stringProp("対象記事の ID"), "title": stringProp("記事タイトル"), "content_markdown": stringProp("記事本文（Markdown）")}), Annotations: &toolAnnotations{Title: "SEO最適化支援", ReadOnlyHint: true, IdempotentHint: true}},
@@ -258,6 +261,10 @@ func (s *Server) newTools() []*tool {
 	tools = append(tools, s.multilingualTools()...)
 	tools = append(tools, s.siteTools()...)
 	tools = append(tools, s.lifecycleTools()...)
+	tools = append(tools, s.mediaTools()...)
+	tools = append(tools, s.attachmentTools()...)
+	tools = append(tools, s.taxonomyTools()...)
+	tools = append(tools, s.revisionTools()...)
 	return tools
 }
 
@@ -661,6 +668,9 @@ type articleDetail struct {
 	Comments        []commentRow     `json:"comments,omitempty"`
 	// PendingProposal は sorus の画面での確認を待っている変更案の概要。本文は返さない。
 	PendingProposal *proposalSummary `json:"pending_proposal,omitempty"`
+	// Attachments は記事の添付資料（古い順）。Images は本文で使っている画像（書いた順）。
+	Attachments []Attachment `json:"attachments"`
+	Images      []bodyImage  `json:"images"`
 }
 
 // commentRow は記事の内部コメント（校閲の申し送り）。
@@ -726,6 +736,15 @@ func (s *Server) toolGetArticle(ctx context.Context, user *auth.User, raw json.R
 			}
 		}
 	}
+	if d.Attachments, err = s.attachments(ctx, a.ID); err != nil {
+		return nil, err
+	}
+	if d.Attachments == nil {
+		d.Attachments = []Attachment{}
+	}
+	if d.Images, err = s.bodyImages(ctx, a.ContentMarkdown); err != nil {
+		return nil, err
+	}
 	// 内部コメントは校閲のやり取り。管理画面の編集画面と同じく、執筆チームの人には誰の記事でも返す。
 	if inTeam(user) {
 		if d.Comments, err = s.recentComments(ctx, a.ID); err != nil {
@@ -773,6 +792,8 @@ type saveDraftArgs struct {
 	ParentID   *string `json:"parent_id"`
 	ParentSlug *string `json:"parent_slug"`
 	SortOrder  *int    `json:"sort_order"`
+	// FeaturedImageURL はアイキャッチ画像（メディアライブラリの画像の URL。空文字なら外す。nil なら今のまま）。
+	FeaturedImageURL *string `json:"featured_image_url"`
 }
 
 type saveDraftResult struct {
@@ -812,6 +833,9 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 		return nil, err
 	}
 	args.ParentSlug = nil
+	if args.FeaturedImageURL != nil {
+		*args.FeaturedImageURL = strings.TrimSpace(*args.FeaturedImageURL)
+	}
 
 	id := strings.TrimSpace(args.ArticleID)
 	created := id == ""
@@ -829,6 +853,9 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 			}
 		}
 		a = &article.Article{AuthorID: user.ID, Status: article.StatusDraft, CategoryID: catID}
+		if err := s.checkFeaturedImageChange(ctx, a, args); err != nil {
+			return nil, err
+		}
 		applyDraft(a, args)
 		if err := s.saveArticle(a); err != nil {
 			return nil, err
@@ -866,6 +893,9 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 			return nil, err
 		}
 		if err := checkHierarchy(a, args); err != nil {
+			return nil, err
+		}
+		if err := s.checkFeaturedImageChange(ctx, a, args); err != nil {
 			return nil, err
 		}
 		if catID != 0 {
@@ -947,6 +977,10 @@ func draftChanges(a *article.Article, args saveDraftArgs, catID int64) ProposalC
 	if v := strings.TrimSpace(args.SourceArticleID); v != "" && (!a.SourceArticleID.Valid || v != a.SourceArticleID.String) {
 		c.SourceArticleID = &v
 	}
+	if args.FeaturedImageURL != nil && *args.FeaturedImageURL != a.FeaturedImage {
+		v := *args.FeaturedImageURL
+		c.FeaturedImage = &v
+	}
 	return c
 }
 
@@ -1019,14 +1053,23 @@ func (s *Server) proposeEdit(ctx context.Context, user *auth.User, a *article.Ar
 	changes := draftChanges(a, args, catID)
 	if fields := fixedFields(a, args, changes); len(fields) > 0 {
 		return nil, toolErrorf("%sの記事では %s を変えられません（URL や置き場所が変わり、読者に影響するため）。"+
-			"変えられるのはタイトル・本文・抜粋だけで、変更案として預かります", stateLabel(state), strings.Join(fields, "・"))
+			"変えられるのはタイトル・本文・抜粋・アイキャッチ画像だけで、変更案として預かります", stateLabel(state), strings.Join(fields, "・"))
+	}
+	if changes.FeaturedImage != nil {
+		if s.cfg.PublicOnly {
+			// 公開サーバーの変更案は PC の「届いた原稿」で文章の差分だけを確かめるため、画像の変更は預からない。
+			return nil, toolErrorf("公開サーバーでは、%sの記事のアイキャッチ画像は変えられません。PC の SORUS で人が変更してください", stateLabel(state))
+		}
+		if err := s.checkFeaturedImage(ctx, *changes.FeaturedImage); err != nil {
+			return nil, err
+		}
 	}
 	row, err := s.articleRowByID(ctx, a.ID)
 	if err != nil {
 		return nil, err
 	}
 	editPath, editURL := s.editLinks(a.ID)
-	if !changes.ReplacesContent() {
+	if !changes.ReplacesContent() && changes.FeaturedImage == nil {
 		return saveDraftResult{Article: row, EditPath: editPath, EditURL: editURL,
 			Message: "今の内容と同じため、変更案は作りませんでした（記事はそのままです）"}, nil
 	}
@@ -1034,7 +1077,7 @@ func (s *Server) proposeEdit(ctx context.Context, user *auth.User, a *article.Ar
 	if err != nil {
 		return nil, err
 	}
-	lead := stateLabel(state) + "の記事のため、記事も読者の見え方もまだ変えていません。タイトル・本文・抜粋の変更を変更案として預かりました。"
+	lead := stateLabel(state) + "の記事のため、記事も読者の見え方もまだ変えていません。タイトル・本文・抜粋・アイキャッチ画像の変更を変更案として預かりました。"
 	msg := s.proposalMessage(lead, summary)
 	if (state == article.StatusPublished || state == article.StatusScheduled) && !canSeeAll(user) {
 		msg += "公開中・予約中の記事の変更案を反映できるのは、編集者・管理者です。"
@@ -1151,6 +1194,18 @@ func applyDraft(a *article.Article, args saveDraftArgs) {
 	if args.SortOrder != nil {
 		a.SortOrder = *args.SortOrder
 	}
+	if args.FeaturedImageURL != nil {
+		a.FeaturedImage = *args.FeaturedImageURL
+	}
+}
+
+// checkFeaturedImageChange は cms_save_draft の featured_image_url が記事 a の今の値と違うときだけ、メディアライブラリの画像かを
+// 確かめる（管理画面と同じく、取り込んだ記事などの変えていない既存の値は検査しない）。
+func (s *Server) checkFeaturedImageChange(ctx context.Context, a *article.Article, args saveDraftArgs) error {
+	if args.FeaturedImageURL == nil || *args.FeaturedImageURL == a.FeaturedImage {
+		return nil
+	}
+	return s.checkFeaturedImage(ctx, *args.FeaturedImageURL)
 }
 
 func (s *Server) saveArticle(a *article.Article) error {
