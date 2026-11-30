@@ -798,9 +798,8 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	s.reindexArticle(c, a.ID)
 	s.trackScheduled(c, a.ID)
 	s.snapshot(c, a, proposalComment(revisionComment(a, action, "保存"), proposal.Proposal))
-	remoteProposal := ""
-	if s.aiEnabled() && s.finishProposal(c, a.ID, proposal.ID) {
-		remoteProposal = proposal.ID
+	if s.aiEnabled() {
+		s.finishProposal(c, a.ID, proposal.ID)
 	}
 	remoteUnpublishFlash := ""
 	if wasPublished && article.ViewStatus(a, clockNow()) != article.StatusPublished {
@@ -826,12 +825,6 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		}
 		// いまの公開方式が公開サーバーのときだけ送る（静的サイトへの自動反映と両方へ送らない。publish_method.go）。
 		if s.canRemotePublish(user) {
-			// 公開サーバーから写した変更案を反映したときは、送る記事でその案を名指しする（送れなくても次に送るときに名指しする）。
-			if remoteProposal != "" {
-				if err := s.markRemoteProposalApplied(c.Request().Context(), a.ID, remoteProposal); err != nil {
-					c.Logger().Warnf("proposal: remember applied remote proposal for %s: %v", a.ID, err)
-				}
-			}
 			flash = s.remotePublishFlash(c, a)
 		}
 	case article.StatusScheduled:

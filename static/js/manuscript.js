@@ -5,10 +5,7 @@
 // 付ける）。#remote-<記事 ID> で開くと、その原稿の中身を最初から見せる（ダッシュボードの一覧から来たとき）。
 // 公開サーバーで作成中の下書き（data-draft）は「この PC で続きを書く」でそのまま取り込んで編集画面を開き、この PC に同じ記事が
 // あるときだけ差分を見せる。ほかの人が編集中の記事は「引き継ぐ」（data-force）で、確かめてから force=1 を付けて取り込む。
-// 変更案は「差分を見て反映」で、行の <template data-proposal-template> を #manuscript-previews に複製し、
-// そのフォーム（差分を作ったときの記事の版 base_updated_at を含む）で /admin/remote/pending/:id/proposal に accept・discard を
-// 送る。「差分を見て反映」はリンクで、JavaScript を使えないときは同じ差分の画面（/admin/manuscripts/proposals/:id）を開く。
-// 差分を見せた後に公開サーバーの記事か案が変わっていれば、応答の redirect（最新の差分の画面）へ移る。
+// AI アプリの変更案の「差分を見て反映」はただのリンクで、差分の画面（/admin/manuscripts/proposals/:id）のフォームで反映・破棄する。
 // サーバーから受け取った文は textContent で入れ、HTML として解釈しない（本文のプレビューだけは、サーバーが
 // markdown.Render でサニタイズした HTML を入れる）。共通の部品（CSRF・通知・要求・差分の表）は sorus_common.js の window.sorus を使う。
 (function () {
@@ -245,47 +242,6 @@
     });
   }
 
-  // openProposal は記事 id の変更案の差分（行の <template>）を list の先頭に出し、反映・破棄のボタンを動かす。
-  function openProposal(list, id) {
-    var tpl = document.querySelector('template[data-proposal-template="' + id + '"]');
-    if (!tpl) return;
-    list.querySelectorAll('[data-proposal-card]').forEach(function (c) {
-      if (c.getAttribute('data-proposal-card') === id) c.remove();
-    });
-    var frag = tpl.content.cloneNode(true);
-    var card = frag.querySelector('[data-proposal-card]');
-    list.prepend(frag);
-    card.scrollIntoView({ block: 'nearest' });
-    card.querySelector('[data-proposal-close]').addEventListener('click', function () { card.remove(); });
-    var form = card.querySelector('[data-proposal-form]');
-    card.querySelectorAll('[data-proposal-resolve]').forEach(function (b) {
-      b.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        if (b.disabled) return;
-        card.querySelectorAll('[data-proposal-resolve]').forEach(function (x) { x.disabled = true; });
-        var body = new URLSearchParams(form ? new FormData(form) : undefined);
-        body.set('proposal_action', b.getAttribute('data-proposal-resolve'));
-        body.set('proposal_id', b.getAttribute('data-proposal-id'));
-        post('/admin/remote/pending/' + encodeURIComponent(id) + '/proposal', body).then(function (res) {
-          if (res.data && res.data.redirect) {
-            location.href = res.data.redirect;
-            return;
-          }
-          if (!res.ok) {
-            card.querySelectorAll('[data-proposal-resolve]').forEach(function (x) { x.disabled = false; });
-            toast(failMessage(res), 'error');
-            return;
-          }
-          toast(res.data.message, 'success');
-          location.reload();
-        }).catch(function () {
-          card.querySelectorAll('[data-proposal-resolve]').forEach(function (x) { x.disabled = false; });
-          toast(T('js_ms_load_failed'), 'error');
-        });
-      });
-    });
-  }
-
   function initInbox() {
     var list = document.querySelector('[data-manuscript-previews]');
     if (!list) return;
@@ -303,15 +259,6 @@
         };
         if (!force) { go(); return; }
         window.sorusConfirm({ message: btn.getAttribute('data-confirm-message') }).then(function (ok) { if (ok) go(); });
-      });
-    });
-    document.querySelectorAll('[data-proposal-open]').forEach(function (btn) {
-      btn.addEventListener('click', function (ev) {
-        var id = btn.getAttribute('data-proposal-open');
-        // 差分のカードが無ければ、リンクのまま差分の画面を開く。
-        if (!document.querySelector('template[data-proposal-template="' + id + '"]')) return;
-        ev.preventDefault();
-        openProposal(list, id);
       });
     });
     var m = /^#remote-([A-Za-z0-9_-]+)$/.exec(location.hash);

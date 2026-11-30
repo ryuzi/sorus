@@ -138,9 +138,6 @@ type Config struct {
 	// UploadMedia は画像を、管理画面のアップロードと同じ検査（形式・サイズ・画素数）と変換（EXIF の除去・WebP 化）を通して
 	// 保存し、メディアライブラリに登録する。検査で断るときは toolError（NewToolError）を返すこと。nil なら cms_upload_media は使えない。
 	UploadMedia func(ctx context.Context, user *auth.User, up MediaUpload) (MediaItem, error)
-	// OnProposalReplaced は、AI アプリの変更案が同じ記事の前の案 prev を置き換えた後に呼ばれる（nil なら何もしない）。
-	// PC の SORUS は、prev が公開サーバーから写した案（prev.Remote）なら公開サーバーの案も消す。
-	OnProposalReplaced func(ctx context.Context, prev Proposal)
 	// UpdateMedia はメディアライブラリの画像の代替テキスト・キャプション（nil の項目は今の値のまま）を、管理画面と同じ検査を
 	// 通して保存する。画像が無ければ ErrMediaNotFound を、読者に見えうる画像（タグがある・公開中/予約中の記事に使われている）なら
 	// 変えずに ErrMediaReaderVisible を返すこと（E1）。nil なら cms_update_media は使えない。

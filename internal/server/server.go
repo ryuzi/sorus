@@ -552,8 +552,6 @@ func New(cfg Config) (*Server, error) {
 		RemoveAttachment:   s.mcpRemoveAttachment,
 		MaxAttachmentBytes: cfg.MaxAttachmentSize,
 		CreateCategory:     s.mcpCreateCategory,
-		// PC の AI アプリの案が公開サーバーから写した案を置き換えたら、公開サーバーの案も消す（remote_proposals.go）。
-		OnProposalReplaced: s.mcpProposalReplaced,
 		// MCP のテーマ操作も管理画面と同じカタログ・排他を使い、変更後は記事の公開と同じく静的サイトへ反映する。
 		ThemesDir:      cfg.ThemesDir,
 		ThemeCatalog:   s.themes,

@@ -78,7 +78,8 @@ const (
 	// SyncActionSubmitDraft は記事と添付画像を提出し、校閲待ちとして保存する（writer, editor, admin）。
 	SyncActionSubmitDraft = "submit_draft"
 	// SyncActionFetchPending は校閲待ちの記事の一覧を本文とともに返す（editor, admin）。AI アプリからの確認待ちの
-	// 変更案がある公開中の記事も、SyncPendingResponse.Proposals で返す。
+	// 変更案がある公開中の記事も、SyncPendingResponse.Proposals で返す。変更案はどの一覧でも概要だけを添える（中身は
+	// SyncActionFetchProposal で1件ずつ返す）。
 	SyncActionFetchPending = "fetch_pending"
 	// SyncActionPublishArticle は校閲待ちの記事を公開する（editor, admin）。Article・Images を付けると記事更新と公開を一度に行う。
 	SyncActionPublishArticle = "publish_article"
@@ -135,9 +136,14 @@ const (
 	// SyncActionReleaseCheckout は記事 ArticleID の編集中の印を外す（editor, admin）。
 	SyncActionReleaseCheckout = "release_checkout"
 	// SyncActionResolveProposal は記事 ArticleID に届いている AI アプリからの変更案（mcp.Proposal）を、ProposalAction
-	// （SyncProposalAccept・SyncProposalDiscard）に従って記事に取り込むか破棄する（editor, admin）。ProposalID を付けると、
-	// 確かめた案が新しい案に置き換わっていたときに 409 で断る。
+	// （SyncProposalAccept・SyncProposalDiscard）に従って記事に取り込むか破棄する（editor, admin）。ProposalID（確かめた案）は
+	// 必須で、案が新しい案に置き換わっていれば 409 で断る。取り込みは BaseVersion（差分を見せたときの記事の版）も必須で、
+	// その後に記事が変わっていれば何も変えずに 409（SyncConflictCode）で断る。どちらかが無ければ 400（PC の更新を案内する）。
 	SyncActionResolveProposal = "resolve_proposal"
+	// SyncActionFetchProposal は記事 ArticleID 1件を、届いている変更案の中身（PendingProposal）と記事の版（Version）とともに
+	// 返す（editor, admin）。読むだけで、何も変えない。PC はこれで差分を作り、反映するときに Version を BaseVersion に付ける。
+	// 記事か案が無ければ 404 を返す。
+	SyncActionFetchProposal = "fetch_proposal"
 	// SyncActionPullArticle は記事 ArticleID 1件を本文と添付画像のファイル名とともに返す（writer, editor, admin）。
 	// PC の sorus で続きを書くために取り込む下書き・校閲待ちの記事に限り、それ以外の状態（公開中・予約中など）は 409、
 	// 記事が無ければ 404 を返す。知らない古い公開サーバーは未対応の action として 400 で断る。
@@ -158,10 +164,6 @@ const (
 
 // SyncConflictCode は、記事が PC で最後に取得したときから公開サーバーで変わっていたため保存しなかった 409 の応答の Code。
 const SyncConflictCode = "conflict"
-
-// SyncProposalChangedCode は、publish_article の ProposalID の変更案が、公開サーバーでほかの案に置き換わったか破棄されていた
-// ため保存しなかった 409 の応答の code。PC は案を消さず、今の案を「届いた原稿」で確かめてもらう。
-const SyncProposalChangedCode = "proposal_changed"
 
 // SyncCheckedOutCode は、ほかの人の編集中の印（チェックアウト）があるため断った 409 の応答の code。応答の checked_out_by に
 // 編集中の人を入れる。PC は Force を付けて送り直せば引き継げる。
@@ -214,10 +216,9 @@ type SyncRequest struct {
 	// PruneAttachments は sync_attachments で、Attachments をその記事の添付資料のすべてとして扱い、一覧に無い添付資料を
 	// 公開サーバーから消すか。ファイルの中身だけを送り直す要求では付けない。
 	PruneAttachments bool `json:"prune_attachments,omitempty"`
-	// BaseUpdatedAt は submit_draft・publish_article（Article 付きと承認）・schedule_article・resolve_proposal の accept で、PC が
-	// 最後に取得したとき（変更案では差分を見せたとき）の公開サーバーの記事の更新日時。公開サーバーの今の更新日時と1秒より
-	// 大きくずれていれば、その後にほかの人が変えたものとして保存せず、SyncConflictResponse（409）を返す。省略すると確かめない
-	// （古いローカル CMS）。
+	// BaseUpdatedAt は submit_draft・publish_article（Article 付きと承認）・schedule_article で、PC が最後に取得したときの公開サーバーの記事の
+	// 更新日時。公開サーバーの今の更新日時と1秒より大きくずれていれば、その後にほかの人が変えたものとして保存せず、
+	// SyncConflictResponse（409）を返す。省略すると確かめない（古いローカル CMS）。
 	BaseUpdatedAt *time.Time `json:"base_updated_at,omitempty"`
 	// Force は、ほかの人の編集中の印（チェックアウト）があっても提出・公開・予約・チェックアウトを行うか。
 	// BaseUpdatedAt の食い違いは Force では無視しない（上書きするときは BaseUpdatedAt を送らない）。
@@ -229,11 +230,11 @@ type SyncRequest struct {
 	ClientID string `json:"client_id,omitempty"`
 	// ProposalAction は resolve_proposal で行う操作（SyncProposalAccept・SyncProposalDiscard）。
 	ProposalAction string `json:"proposal_action,omitempty"`
-	// ProposalID は resolve_proposal で確かめた変更案の ID。省略すると今ある案を対象にする。publish_article（Article 付き）では、
-	// PC でその案を反映して保存した記事を送るときに付ける。公開サーバーは今の案がこの ID のときだけ記事を保存し、保存と同じ
-	// ロックの中で案を消す（SyncSubmitResponse.ProposalResolved）。違えば保存せずに 409（SyncProposalChangedCode）を返す。
-	// 知らない古い公開サーバーは無視する。
+	// ProposalID は resolve_proposal で確かめた変更案の ID（必須）。
 	ProposalID string `json:"proposal_id,omitempty"`
+	// BaseVersion は resolve_proposal の accept で、差分を見せたときの記事の版（fetch_proposal の Article.Version。必須）。
+	// 公開サーバーは案の ID とこの版を、記事の書き込みと同じトランザクションで確かめ、違えば何も変えずに 409 を返す。
+	BaseVersion string `json:"base_version,omitempty"`
 	// Days は analytics_report で読む期間（今日を含む直近の日数）。1〜MaxSyncAnalyticsDays に収め、省略（0）なら30日。
 	Days int `json:"days,omitempty"`
 }
@@ -516,9 +517,6 @@ type SyncSubmitResponse struct {
 	// 添付資料が無ければ、PC は sync_attachments を送らない（数百件の一括同期で要求の数を半分にする）。無い（古い公開サーバー）
 	// ときは数が分からないため、今までどおり送る。
 	Attachments *int `json:"attachments,omitempty"`
-	// ProposalResolved は、要求の ProposalID の変更案を、記事を保存したのと同じロックの中で消したか（publish_article の応答だけ）。
-	// 無い（古い公開サーバー）ときは、PC は記事を送れた後に resolve_proposal の discard で消す。
-	ProposalResolved bool `json:"proposal_resolved,omitempty"`
 }
 
 // SyncPendingArticle は fetch_pending が返す校閲待ちの記事、または予約中の記事1件。
@@ -555,10 +553,13 @@ type SyncPendingArticle struct {
 	CheckedOutClient string `db:"checked_out_client" json:"checked_out_client,omitempty"`
 	// PendingProposal はこの記事に届いている、AI アプリからの確認待ちの変更案（無ければ無い）。
 	PendingProposal *SyncProposalSummary `db:"-" json:"pending_proposal,omitempty"`
+	// Version は記事の版（保存のたびに変わる値。syncArticleVersion）。fetch_proposal・resolve_proposal の応答だけに入れる。
+	Version string `db:"-" json:"version,omitempty"`
 }
 
-// SyncProposalSummary は fetch_pending で記事に添える、AI アプリからの確認待ちの変更案。Has* が false の項目は案で変えない。
-// Title・Excerpt・ContentMarkdown は案を今の記事に重ねた後の値。
+// SyncProposalSummary は fetch_pending・fetch_proposal で記事に添える、AI アプリからの確認待ちの変更案。Has* が false の項目は
+// 案で変えない。Title・Excerpt・ContentMarkdown は案を今の記事に重ねた後の値（fetch_pending では空にし、中身は fetch_proposal で
+// 1件ずつ返す）。
 type SyncProposalSummary struct {
 	ID              string    `json:"id"`
 	Kind            string    `json:"kind"`
@@ -571,13 +572,7 @@ type SyncProposalSummary struct {
 	HasExcerpt      bool      `json:"has_excerpt"`
 	HasContent      bool      `json:"has_content"`
 	// Connection は案を出した AI 接続の名前（トークンの名前か OAuth で許可したアプリの名前）。分からなければ無い。
-	// 記録しない古い公開サーバーの応答にも無い。
 	Connection string `json:"connection,omitempty"`
-	// SourceArticleID・SourceLang・SourceBase は翻訳の案で訳した原文の記事 ID・言語・印（mcp.SourceFingerprint）。翻訳の案で
-	// なければ無い。PC は写した案に残し、反映する前に自分の原文と比べる（送らない古い公開サーバーの案は「確かめられない」）。
-	SourceArticleID string `json:"source_article_id,omitempty"`
-	SourceLang      string `json:"source_lang,omitempty"`
-	SourceBase      string `json:"source_base,omitempty"`
 }
 
 // SyncConflictResponse は、PC が最後に取得したとき（SyncRequest.BaseUpdatedAt）から公開サーバーの記事が変わっていたため
@@ -610,6 +605,12 @@ type SyncResolveProposalResponse struct {
 	Article        SyncPendingArticle `json:"article"`
 }
 
+// SyncProposalResponse は fetch_proposal の応答。Article は記事（本文・版と、変更案の中身を添えた PendingProposal）。
+type SyncProposalResponse struct {
+	Action  string             `json:"action"`
+	Article SyncPendingArticle `json:"article"`
+}
+
 // SyncPullArticleResponse は pull_article の応答。Article は記事（有効な編集中の印と確認待ちの変更案を添える）、
 // Images は記事の本文・アイキャッチが参照する画像のうち、公開サーバーの uploads/ にあるファイル名（サイズ違いを含む。
 // 無ければ空配列）。PC は /uploads/<名前> から取得する。
@@ -630,14 +631,9 @@ type SyncPendingResponse struct {
 	// Drafts は下書きの記事（更新日時の古い順）。公開サーバーで書かれた下書きを PC で続きから書けるようにする。
 	// 知らない古い公開サーバーの応答には無い。
 	Drafts []SyncPendingArticle `json:"drafts,omitempty"`
-	// Proposals は AI アプリからの確認待ちの変更案（PendingProposal）がある公開中の記事（更新日時の古い順）。PC の SORUS は
-	// 案を自分の同じ記事に写し、編集画面で差分を確かめて反映・保存・公開する（反映・破棄したら resolve_proposal の discard で
-	// ここから消す）。該当が無ければ空配列。公開中の記事への案を受け付けない古い公開サーバーの応答には無く、読んだ側では
-	// nil になる（server_info の Proposals と同じ）。
+	// Proposals は AI アプリからの確認待ちの変更案（PendingProposal）がある公開中の記事（更新日時の古い順）。一覧に載せるのは
+	// 概要だけで、記事の本文と案の中身は空にする（PC は「差分を見て反映」で fetch_proposal を呼んで1件ずつ読む）。
 	Proposals []SyncPendingArticle `json:"proposals"`
-	// Truncated は、応答の大きさの上限（maxPendingResponseBytes）に届いたため、どれかの一覧の後ろを返さなかったか。PC は
-	// 載らなかった記事を「公開サーバーに無い」と扱わない（写した案を消さない）。知らない古い公開サーバーの応答には無い。
-	Truncated bool `json:"truncated,omitempty"`
 }
 
 // SyncPublishResponse は publish_article・schedule_article・unschedule_article の応答。Article は操作した後の記事。
@@ -663,8 +659,6 @@ type SyncServerInfoResponse struct {
 	AISwitch bool `json:"ai_switch,omitempty"`
 	// Analytics は analytics_report（公開サーバーが数えた読者の数字の読み出し）に対応しているか。
 	Analytics bool `json:"analytics,omitempty"`
-	// Proposals は、AI アプリ（MCP）から公開中の記事への変更案を受け付け、fetch_pending の Proposals で返すか。
-	Proposals bool `json:"proposals,omitempty"`
 }
 
 // MaxSyncAnalyticsDays は analytics_report で読める期間（日）の上限。日別の詳細は90日だけ残し、レポートは前の期間も

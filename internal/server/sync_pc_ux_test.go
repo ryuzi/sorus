@@ -218,53 +218,57 @@ func TestRemoteScheduleConflict(t *testing.T) {
 	}
 }
 
-// 変更案は「届いた原稿」で差分を見せ、破棄すると記事を変えずに案だけを消し、反映すると公開サーバーとこの PC の
-// 記事の両方に写す（その後の提出は食い違いにならない）。
+// 校閲待ちの記事への変更案も、「届いた原稿」の差分の画面で反映・破棄する。破棄すると記事を変えずに案だけを消し、確かめた案が
+// 新しい案に置き換わっていれば今の案の差分の画面へ戻す。反映すると公開サーバーとこの PC の記事の両方に写し、この PC には
+// 反映した後の版を残す（その後の提出は食い違いにならない）。
 func TestRemoteResolveProposal(t *testing.T) {
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	id := seedArticle(t, e.remote.db, article.Article{Title: "元の題", Slug: "orig", ContentMarkdown: "一\n二\n三",
 		Status: article.StatusReview, AuthorID: studentA.ID})
 	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/import", nil, nil), http.StatusOK)
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/proposal", url.Values{"proposal_action": {"merge"}}, nil), http.StatusBadRequest)
+	expectStatus(t, ed.postForm("/admin/remote/pending/"+id+"/proposal", url.Values{"proposal_action": {"merge"}}), http.StatusBadRequest)
 
 	// 破棄: 記事は変わらず、案だけが消える。
 	e.remote.seedProposal(id, "p1", mcp.ProposalChanges{Title: strPtr("AI の題")})
-	var out struct {
-		Action       string `json:"action"`
-		LocalUpdated bool   `json:"local_updated"`
-	}
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/proposal",
-		url.Values{"proposal_action": {"discard"}, "proposal_id": {"p1"}}, &out), http.StatusOK)
-	if out.Action != SyncProposalDiscard || out.LocalUpdated || e.remote.hasProposal(id) || e.remote.getArticle(id).Title != "元の題" {
-		t.Errorf("discard = %+v, proposal left %v", out, e.remote.hasProposal(id))
+	_, action, form := openRemoteProposal(t, ed, id)
+	expectRedirect(t, submitProposal(ed, action, form, SyncProposalDiscard), "/admin/manuscripts?flash=remote_proposal_discarded")
+	if e.remote.hasProposal(id) || e.remote.getArticle(id).Title != "元の題" || e.local.mustGetArticle(id).Title != "元の題" {
+		t.Errorf("discard changed an article or left the proposal (%v)", e.remote.hasProposal(id))
 	}
 
 	// 新しい案に置き換わっていれば、確かめた案の ID では反映せず、今の案の差分の画面へ案内する。
 	e.remote.seedProposal(id, "p2", mcp.ProposalChanges{Title: strPtr("AI の題"), ContentMarkdown: strPtr("一\nAI の二\n三")})
-	res := ed.postJSON("/admin/remote/pending/"+id+"/proposal", url.Values{"proposal_action": {"accept"}, "proposal_id": {"old"}}, nil)
-	expectStatus(t, res, http.StatusConflict)
-	if !strings.Contains(res.Body, `"redirect":"/admin/manuscripts/proposals/`+id+`?flash=remote_proposal_stale"`) {
-		t.Errorf("stale proposal = %s", res.Body)
+	body, action, form := openRemoteProposal(t, ed, id)
+	stale := cloneValues(form)
+	stale.Set("proposal_id", "p1")
+	expectRedirect(t, submitProposal(ed, action, stale, SyncProposalAccept), manuscriptProposalURL(id)+"?flash=remote_proposal_stale")
+	if !e.remote.hasProposal(id) || e.remote.getArticle(id).Title != "元の題" {
+		t.Error("stale proposal id changed the publish server")
 	}
 
-	// 「届いた原稿」は変更案ありのピルと、差分・反映・破棄のボタンを出す。
+	// 「届いた原稿」は変更案ありのピルと「差分を見て反映」を出し、差分は差分の画面だけに出す。
 	page := ed.get("/admin/manuscripts")
 	expectStatus(t, page, http.StatusOK)
 	expectContains(t, page.Body, `data-pill="proposal"`, "変更案あり", `data-proposal-open="`+id+`"`, "差分を見て反映",
-		`data-proposal-template="`+id+`"`, `data-diff-field="title"`, "AI の二", `data-proposal-resolve="accept"`,
-		`data-proposal-resolve="discard"`, `data-proposal-id="p2"`)
+		`href="/admin/manuscripts/proposals/`+id+`"`)
+	expectNotContains(t, page.Body, "AI の二")
+	expectContains(t, body, `data-diff-field="title"`, "AI の二", `data-proposal-resolve="accept"`, `data-proposal-resolve="discard"`)
+	expectNotContains(t, body, "data-proposal-direct")
 
 	// 反映: 公開サーバーとこの PC の記事の両方に写す。
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/proposal",
-		url.Values{"proposal_action": {"accept"}, "proposal_id": {"p2"}}, &out), http.StatusOK)
+	expectRedirect(t, submitProposal(ed, action, form, SyncProposalAccept), "/admin/manuscripts?flash=remote_proposal_applied_local")
 	ra := e.remote.getArticle(id)
-	if !out.LocalUpdated || ra.Title != "AI の題" || ra.ContentMarkdown != "一\nAI の二\n三" || e.remote.hasProposal(id) {
-		t.Errorf("accept = %+v, remote %q %q", out, ra.Title, ra.ContentMarkdown)
+	if ra.Title != "AI の題" || ra.ContentMarkdown != "一\nAI の二\n三" || ra.Status != article.StatusReview || e.remote.hasProposal(id) {
+		t.Errorf("remote after accept = %q %q %s (proposal left %v)", ra.Title, ra.ContentMarkdown, ra.Status, e.remote.hasProposal(id))
 	}
 	la := e.local.mustGetArticle(id)
 	if la.Title != "AI の題" || la.ContentMarkdown != "一\nAI の二\n三" || !sameInstant(la.RemoteUpdatedAt, ra.UpdatedAt) {
 		t.Errorf("local after accept = %q %q %v (remote %v)", la.Title, la.ContentMarkdown, la.RemoteUpdatedAt, ra.UpdatedAt)
+	}
+	if n := e.local.countRows(`SELECT COUNT(*) FROM article_revisions WHERE article_id = ? AND comment LIKE ? AND title = ?`,
+		id, "公開サーバーで反映%", "AI の題"); n != 1 {
+		t.Errorf("post-apply revisions = %d, want 1", n)
 	}
 	expectNotContains(t, ed.get("/admin/manuscripts").Body, `data-pill="proposal"`)
 	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil), http.StatusOK)
@@ -302,9 +306,10 @@ func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 	expectContains(t, d, "この PC で編集中", `data-checkout="here"`, `href="/admin/articles/`+draft+`/edit"`, "この PC で続きを書く")
 	expectNotContainsAny(t, "checked out here", d, `data-force="1"`, "別PCで編集中")
 
-	// スクリプトは下書きの取り込み・引き継ぎ・変更案の操作を持つ。
+	// スクリプトは下書きの取り込み・引き継ぎを持つ（変更案は差分の画面のフォームで送る）。
 	js := ed.get("/static/js/manuscript.js").Body
-	expectContains(t, js, "continueDraft", "data-force", "/proposal", "data-proposal-template")
+	expectContains(t, js, "continueDraft", "data-force")
+	expectNotContains(t, js, "data-proposal-template")
 }
 
 // 記事の編集画面は、提出の食い違い（409）で開く差分の画面を持ち、スクリプトがそれを動かす。
@@ -382,21 +387,6 @@ func TestRemotePullLatestByWriter(t *testing.T) {
 	expectStatus(t, c.postJSON("/admin/remote/pending/"+pub+"/pull-latest", nil, nil), http.StatusConflict)
 	if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, pub); n != 0 {
 		t.Error("pull-latest imported a published article")
-	}
-}
-
-// 変更案をこの PC の記事に写したときは、写した後の版を履歴に残す。
-func TestRemoteResolveProposalSnapshots(t *testing.T) {
-	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
-	ed := e.local.loggedIn(chief)
-	id := e.remote.seedReview("元の題", "orig-snap")
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/import", nil, nil), http.StatusOK)
-	e.remote.seedProposal(id, "p1", mcp.ProposalChanges{Title: strPtr("AI の題")})
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/proposal",
-		url.Values{"proposal_action": {"accept"}, "proposal_id": {"p1"}}, nil), http.StatusOK)
-	// 写す前の版は取り込んだときの版と同じため重ねて残らない。写した後の版が履歴の最新になる。
-	if n := e.local.countRows(`SELECT COUNT(*) FROM article_revisions WHERE article_id = ? AND comment = ? AND title = ?`, id, "変更案を反映", "AI の題"); n != 1 {
-		t.Errorf("post-apply revisions = %d, want 1", n)
 	}
 }
 

@@ -316,10 +316,15 @@ sorus は HTTP ベースの Model Context Protocol (MCP) エンドポイント�
   * 翻訳の案は、訳した原文の記事 ID・言語・印（`mcp.SourceFingerprint`: 記事 ID・言語・タイトル・本文の SHA-256）を `source_article_id`・`source_lang`・`source_base` に残す（`source_lang` の無い古い案は確かめられない＝unknown）。編集画面では今の原文と比べ、案を作った後に原文が変わった・別の原文から作られた（changed）、記録が無い・原文が見つからない・読めない（unknown）ときは反映する前に警告し、反映するかは利用者に任せる。changed・unknown の案を反映して保存（校閲申請も）すると要更新（`is_outdated`）の印を外さずに立て、今の原文から作られた案（current）なら外す。差分を出したときの原文の印を `proposal_source` で送り、保存までに原文が変わったら 409 で保存しない。
   * 変更案には公開前の本文が入るため、公開サイト・静的書き出し・ログには出さない（バックアップには settings ごと入る）。
 * **変更案の一覧**（`internal/server/handlers_proposal_inbox.go`）: 確認待ちの案に気づけるよう、AI 機能が ON のときだけ、次の3か所に出す。
-  * ダッシュボード（`templates/admin/dashboard.html` の `ai-proposals`）: ライター以上に、案の数と新しい順の最大10件（`maxDashboardProposals`。記事のタイトル・提案した人・AI 接続の名前・日時・公開サーバー経由か）。超えた分は件数だけ出し、記事一覧の絞り込みへ案内する。ゴミ箱の記事の案と読めない案は数えない。
+  * ダッシュボード（`templates/admin/partials/ai_proposals.html` の `ai_proposals_section`）: ライター以上に、案の数と新しい順の最大10件（`maxDashboardProposals`。記事のタイトル・提案した人・AI 接続の名前・日時・公開サーバー経由か）。超えた分は件数だけ出し、記事一覧の絞り込みへ案内する。ゴミ箱の記事の案と読めない案は数えない。最初の表示はこの PC の案だけで、`remote_sync.js` が公開サーバーの一覧（GET `/admin/remote/pending`）を読んだら、いまつないでいる公開サーバーの案を加えた `ai_proposals_html` で枠を描き直す（同じ記事・同じ案 ID は1件。この PC に写しや通知は残さない）。
   * 記事一覧: 案のある記事に「変更案あり」の印（`proposal_marker`）。`?proposals=1` で案のある記事だけに絞る（「変更案あり」のボタン。件数付き）。
-  * 届いた原稿（`handlers_manuscript.go`）: 公開サーバーに届いた公開中の記事への案を「公開中の記事への変更案」に並べる。
-* **公開サーバーの変更案**（`internal/server/remote_proposals.go`）: 公開サーバーの MCP が公開中の記事に預けた案は、同期 API の `fetch_pending` の `proposals` で PC に届く。PC は同じ記事（同じ ID）に案を写し（`Proposal.Remote`・`ProposedByName`）、PC で作られた案と同じく編集画面で確かめて反映する。反映・破棄したら `resolve_proposal`（discard）で公開サーバーの案も消す（消せなければ `remote_proposal_done:<記事ID>` の印を残して次回消し直す）。PC に同じ記事が無い案は、「届いた原稿」から公開サーバーの記事に直接反映・破棄する。
+  * 届いた原稿（`handlers_manuscript.go`）: 公開サーバーに届いた公開中・予約中の記事への案を「公開中・予約中の記事への変更案」に、校閲待ち・下書きへの案はその記事の行に、概要だけで並べる。
+* **公開サーバーの変更案**（`internal/server/remote_proposals.go`・`handlers_sync_proposal.go`）: 公開サーバーの MCP が預けた案は、PC の「届いた原稿」で公開サーバーの記事に直接反映・破棄する（PC に案を写さない）。
+  * `fetch_pending` はどの一覧でも案の概要だけを返し（案の中身と `proposals` の記事の本文は空）、`fetch_proposal` が記事1件・案の中身・記事の版（`version`。更新日時（秒未満を含む）・タイトル・抜粋・本文の SHA-256 の先頭16バイト。保存のたびに変わる）を返す。どちらも読むだけ。
+  * 差分の画面（`/admin/manuscripts/proposals/:id`）は CSRF トークン付きのフォームで、`proposal_id` と `base_version` を `/admin/remote/pending/:id/proposal` に送る（JavaScript 不要）。
+  * `resolve_proposal` は `proposal_id` が必須、accept は `base_version` も必須（無ければ 400 で PC の更新を案内）。accept は `article.SaveIfUnchanged` の1つの書き込みトランザクションで、記事が読んだ版のままか・案がその ID のままかを確かめ（`mcp.DeleteProposal`）、案で変える項目だけを書き換え、反映する前と後の版（後の版のメモに AI 接続の名前、記録者は反映した人）を残す。違えば何も変えずに 409（記事が変わった: `code: conflict`、案が置き換わった）か 404（案がもう無い）を返す。PC は案を残し、最新の差分を見せる。予約中の記事は公開日時を変えない。
+  * 反映できたら、PC に同じ記事があり、タイトル・スラッグ・抜粋・本文が反映する前の公開サーバーの記事と同じなら、取り込みと同じ項目（`copyRemoteFields`）を反映した後の値にし、`remote_updated_at` もそろえる。違えば（送っていない書き換えがある）PC の記事は変えず、反映した後の内容を PC の版の履歴に残して編集画面の `#revisions` へ案内する。
+  * PC と公開サーバーは同じ版で動かす。公開サーバーが `fetch_proposal` を知らなければ（400）、別の方法には切り替えず、公開サーバーの更新を案内する。
 * **記録**: AI 接続の名前（`ConnectionAuthenticator.AuthenticateConnection`）を ctx に載せ、版の履歴のコメントに「（MCP: 名前）」を付ける（`via`）。名前が分からなければ「（MCP）」。成功した書き込みの呼び出しは、ツール名・記事 ID・ユーザー・接続の名前を1行でログに残す。
 * **MCP クライアント設定例（HTTP / SSE トランスポート）**:
   ```json
