@@ -124,19 +124,40 @@ func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 	return c.JSON(http.StatusOK, res)
 }
 
-// analyticsDayEndsIn は r を集計した日（Daily の最後の日付。サイトのタイムゾーンの今日）が終わるまでの秒数を返す（1 以上。
-// 切り上げ）。読み終えた直後に日付が変わっていれば 1（PC はすぐに読み直す）。
-func (s *Server) analyticsDayEndsIn(r analytics.Report) int64 {
-	if len(r.Daily) == 0 {
-		return 0
+// analyticsDayEndsIn は r を集計した日（Daily の最後の日付。サイトのタイムゾーンの今日）が終わるまでの秒数を返す（1秒未満は
+// 切り捨て）。残りが1秒未満・読み終えた時点で日付が変わっていた・日付が分からないときは 0（PC は覚えない）。
+func (s *Server) analyticsDayEndsIn(r analytics.Report) *int64 {
+	var secs int64
+	if len(r.Daily) > 0 {
+		if day, err := time.Parse(time.DateOnly, r.Daily[len(r.Daily)-1].Date); err == nil {
+			left := nextDayStart(day.Year(), day.Month(), day.Day(), s.analytics.Location()).Sub(clockNow())
+			secs = max(int64(left/time.Second), 0)
+		}
 	}
-	loc := s.analytics.Location()
-	day, err := time.ParseInLocation(time.DateOnly, r.Daily[len(r.Daily)-1].Date, loc)
-	if err != nil {
-		return 0
+	return &secs
+}
+
+// nextDayStart は、loc の暦日 y-m-d の翌日が始まる時刻（loc でその日付になる最初の時刻）を返す。日付は中立の暦で数え、
+// 夏時間で翌日の午前0時が無い日（America/Santiago の夏時間の始まり。0:00 が 1:00 に飛ぶ）は、時計が飛ぶ切り替えの時刻に
+// する（time.Date は無い時刻を前後どちらにも正規化しうるため、正規化された結果から切り替えの時刻を求める）。
+func nextDayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
+	next := time.Date(y, m, d+1, 0, 0, 0, 0, time.UTC)
+	t := time.Date(next.Year(), next.Month(), next.Day(), 0, 0, 0, 0, loc)
+	calendarDay := func(t time.Time) time.Time {
+		y, m, d := t.Date()
+		return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 	}
-	left := time.Date(day.Year(), day.Month(), day.Day()+1, 0, 0, 0, 0, loc).Sub(clockNow())
-	return max(int64((left+time.Second-1)/time.Second), 1)
+	if calendarDay(t).Before(next) { // 前日の時刻（23:00 など）に正規化された。翌日はこの時間帯が終わる切り替えで始まる
+		if _, end := t.ZoneBounds(); !end.IsZero() {
+			return end
+		}
+		return t
+	}
+	// 切り替えの後（1:00 など）に正規化されていれば、翌日は切り替えの時刻で始まる。
+	if start, _ := t.ZoneBounds(); start.Before(t) && !calendarDay(start).Before(next) {
+		return start
+	}
+	return t
 }
 
 func syncAnalyticsTotals(t analytics.Totals) SyncAnalyticsTotals {

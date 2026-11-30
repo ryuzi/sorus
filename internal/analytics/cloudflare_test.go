@@ -896,11 +896,16 @@ func TestCloudflarePagesOnlyFailuresStayWithPages(t *testing.T) {
 // 接続テストが覚えた結果を捨てた（Clear）あとで、捨てる前に始まった問い合わせが失敗しても、その失敗は覚えない
 // （成功した接続テストの直後に、古い失敗で記事一覧を失敗扱いにしない）。
 func TestCloudflareClearDiscardsEarlierRequests(t *testing.T) {
-	release := make(chan struct{})
+	waiting, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	// 失敗の経路（t.Fatal を含む）でも、待たせている要求を必ず終わらせる（模擬サーバーの Close が待ち続けない）。
+	// t.Cleanup は登録の逆順に走るため、newFakeCloudflare の Close より後に登録して先に解放する。
 	var first atomic.Bool
 	first.Store(true)
 	f := newFakeCloudflare(t, func(req cfRequest) (int, string) {
 		if first.CompareAndSwap(true, false) {
+			close(waiting) // 最初の要求が待ち始めた
 			<-release
 			return http.StatusBadGateway, `bad gateway`
 		}
@@ -909,6 +914,7 @@ func TestCloudflareClearDiscardsEarlierRequests(t *testing.T) {
 		}
 		return http.StatusOK, cfReportBody
 	})
+	t.Cleanup(unblock)
 	cache := NewCloudflareCache(CloudflareCacheTTL, CloudflareFailureTTL, func() time.Time { return cfTestNow })
 	cf := newTestCloudflare(f, cache)
 	done := make(chan error, 1)
@@ -916,14 +922,16 @@ func TestCloudflareClearDiscardsEarlierRequests(t *testing.T) {
 		_, err := cf.Report(context.Background(), 30)
 		done <- err
 	}()
-	for f.calls.Load() == 0 {
-		time.Sleep(time.Millisecond)
+	select {
+	case <-waiting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first request never reached Cloudflare")
 	}
 	cache.Clear() // 接続テスト
 	if _, err := cf.Report(context.Background(), 7); err != nil {
 		t.Fatalf("connection test: %v", err)
 	}
-	close(release)
+	unblock()
 	if err := <-done; err == nil {
 		t.Fatal("the earlier request should have failed")
 	}
@@ -933,6 +941,50 @@ func TestCloudflareClearDiscardsEarlierRequests(t *testing.T) {
 	}
 	if _, err := cf.Report(context.Background(), 30); err != nil {
 		t.Errorf("report after a successful connection test: %v", err)
+	}
+}
+
+// 覚えた結果を確かめて（どちらの鍵にも無い）から問い合わせを始めるまでのあいだに接続テストが Clear して成功しても、
+// その前に確かめた要求の失敗は新しい世代に覚えない（確かめたときの世代で照合する）。
+func TestCloudflareClearBetweenLookupAndFetch(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	f := newFakeCloudflare(t, func(req cfRequest) (int, string) {
+		if fail.Load() {
+			return http.StatusBadGateway, `bad gateway`
+		}
+		if strings.Contains(req.Query, "SorusPages") {
+			return http.StatusOK, `{"data":{"viewer":{"accounts":[{"pages":[{"count":3,"dimensions":{"requestPath":"/a"}}]}]}}}`
+		}
+		return http.StatusOK, cfReportBody
+	})
+	cache := NewCloudflareCache(CloudflareCacheTTL, CloudflareFailureTTL, func() time.Time { return cfTestNow })
+	cf := newTestCloudflare(f, cache)
+	var ran atomic.Bool
+	prev := cfAfterLookup
+	cfAfterLookup = func() {
+		if !ran.CompareAndSwap(false, true) {
+			return // 接続テスト自身の問い合わせ
+		}
+		cache.Clear() // 接続テスト（Cloudflare は回復している）
+		fail.Store(false)
+		if _, err := cf.Report(context.Background(), 7); err != nil {
+			t.Errorf("connection test: %v", err)
+		}
+		fail.Store(true) // 確かめ終えた要求は、この後で失敗を受け取る
+	}
+	t.Cleanup(func() { cfAfterLookup = prev })
+
+	if _, err := cf.Report(context.Background(), 30); err == nil {
+		t.Fatal("the request that looked up before the clear should have failed")
+	}
+	if !ran.Load() {
+		t.Fatal("the hook between the lookup and the fetch did not run")
+	}
+	fail.Store(false)
+	pages, _, err := cf.PageViews(context.Background(), 30)
+	if err != nil || len(pages) != 1 {
+		t.Errorf("pages after a successful connection test: %+v, %v; the failure of a request that looked up before the clear must not be remembered", pages, err)
 	}
 }
 

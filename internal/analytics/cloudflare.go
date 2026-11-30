@@ -500,28 +500,31 @@ func sortPageViews(pages []PageViews) {
 	})
 }
 
+// cfAfterLookup は試験だけが差し込む（本番では nil）。覚えた結果を確かめた後、Cloudflare に問い合わせる前に呼ぶ。
+var cfAfterLookup func()
+
 // cachedFetch は問い合わせの種類 kind と期間 p で覚えた結果があればそれを返し（取得できなかったことも、覚えているあいだは
 // そのまま返す）、無ければ fetch で読んで覚える。読めた結果は CloudflareCacheTTL、取得できなかったことは
 // CloudflareFailureTTL だけ覚える。接続できない・時間切れ・認証の失敗は接続設定ごとに覚え、種類・期間が違う問い合わせ
 // でも待たずに同じ誤りを返す（ダッシュボードの直後に記事一覧を開いても待たせない）。この問い合わせだけの失敗
 // （cfConnectionFailure でないもの）は種類・期間ごとに覚える。呼び出し側が要求をやめた（ctx が終わった）ための失敗は、
 // Cloudflare の状態ではないため覚えない。読んでいるあいだに Clear（設定の保存・接続テスト）があれば、その結果は覚えない
-// （消す前の設定・状態で始まった問い合わせの失敗を、成功した接続テストの後に戻さない）。
+// （消す前の設定・状態で始まった問い合わせの失敗を、成功した接続テストの後に戻さない）。覚えた結果の確認と世代の読み取りは
+// 同じロックの中（lookup）で行い、確認の後の Clear も照合できるようにする。
 func cachedFetch[T any](ctx context.Context, c *Cloudflare, kind string, p cfPeriod, fetch func() (T, error)) (T, error) {
 	connection := c.connectionKey()
 	key := strings.Join([]string{connection, kind, p.from.UTC().Format(time.RFC3339), p.to.UTC().Format(time.RFC3339)}, "\x00")
-	if v, err, ok := c.cfg.Cache.get(key); ok {
+	cached, err, ok, gen := c.cfg.Cache.lookup(key, connection)
+	if ok {
 		if err != nil {
 			var zero T
 			return zero, err
 		}
-		return v.(T), nil
+		return cached.(T), nil
 	}
-	if _, err, ok := c.cfg.Cache.get(connection); ok {
-		var zero T
-		return zero, err
+	if cfAfterLookup != nil {
+		cfAfterLookup()
 	}
-	gen := c.cfg.Cache.generation()
 	v, err := fetch()
 	switch {
 	case err == nil:
@@ -752,29 +755,29 @@ func (c *CloudflareCache) Clear() {
 	c.gen++
 }
 
-// generation は今の世代（Clear のたびに変わる）。読み始める前に取り、put に渡す。
-func (c *CloudflareCache) generation() uint64 {
+// lookup は、問い合わせの鍵 key か接続設定の鍵 connection で覚えた結果を返す（key を先に見る。connection で覚えている
+// のは接続の失敗だけ）。取得できなかったことを覚えていれば err がその誤り。どちらにも無ければ ok=false と、今の世代 gen を
+// 返す（問い合わせた結果を put するときに渡す）。2つの鍵の確認と世代の読み取りを同じロックの中で行うため、確かめた後の
+// Clear（接続テスト）をまたいだ問い合わせの結果は、新しい世代に覚えない。
+func (c *CloudflareCache) lookup(key, connection string) (value any, err error, ok bool, gen uint64) {
 	if c == nil {
-		return 0
+		return nil, nil, false, 0
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.gen
-}
-
-// get は key で覚えた結果を返す。取得できなかったことを覚えていれば err がその誤り。覚えていない・時間切れなら ok=false。
-func (c *CloudflareCache) get(key string) (value any, err error, ok bool) {
-	if c == nil {
-		return nil, nil, false
+	now := c.now()
+	for _, k := range []string{key, connection} {
+		e, found := c.entries[k]
+		if !found {
+			continue
+		}
+		if !now.Before(e.expires) {
+			delete(c.entries, k)
+			continue
+		}
+		return e.value, e.err, true, c.gen
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, found := c.entries[key]
-	if !found || !c.now().Before(e.expires) {
-		delete(c.entries, key)
-		return nil, nil, false
-	}
-	return e.value, e.err, true
+	return nil, nil, false, c.gen
 }
 
 // put は key の結果を覚える。err が nil なら value を ttl、そうでなければ err を failureTTL だけ覚える。読み始めたときの

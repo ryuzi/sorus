@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -44,6 +45,16 @@ type syncActionCounter struct {
 	srv *httptest.Server
 	mu  sync.Mutex
 	n   map[string]int
+	// beforeReply は試験が差し込む（holdReplies。nil なら何もしない）。handler が応答を作り終えた後、返す前に action を
+	// 渡して呼ぶ（応答を保留したあいだに時計を進め、公開サーバーの日付をまたいで届く応答を作る）。
+	beforeReply func(action string)
+}
+
+// holdReplies は、handler が応答を作り終えてから返すまでのあいだに f を呼ぶようにする（nil で戻す）。
+func (c *syncActionCounter) holdReplies(f func(action string)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.beforeReply = f
 }
 
 func newSyncActionCounter(t *testing.T, handler http.Handler) *syncActionCounter {
@@ -57,9 +68,19 @@ func newSyncActionCounter(t *testing.T, handler http.Handler) *syncActionCounter
 		_ = json.Unmarshal(body, &req)
 		c.mu.Lock()
 		c.n[req.Action]++
+		hold := c.beforeReply
 		c.mu.Unlock()
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		handler.ServeHTTP(w, r)
+		if hold == nil {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, r)
+		hold(req.Action)
+		maps.Copy(w.Header(), rec.Header())
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
 	}))
 	t.Cleanup(c.srv.Close)
 	return c
@@ -84,7 +105,14 @@ type analyticsRemoteEnv struct {
 
 func newAnalyticsRemoteEnv(t *testing.T) *analyticsRemoteEnv {
 	t.Helper()
-	remote, remoteIDs := newAnalyticsPublicServer(t)
+	return newAnalyticsRemoteEnvIn(t, nil)
+}
+
+// newAnalyticsRemoteEnvIn は newAnalyticsRemoteEnv と同じ組を、公開サーバーのサイトのタイムゾーンを loc（nil なら既定の
+// 日本時間）にして作る。PC は日本時間のまま。
+func newAnalyticsRemoteEnvIn(t *testing.T, loc *time.Location) *analyticsRemoteEnv {
+	t.Helper()
+	remote, remoteIDs := newAnalyticsPublicServerIn(t, loc)
 	seedViews(t, remote.testEnv, remoteIDs["keion-live"], 0, 50, 20)
 	seedViews(t, remote.testEnv, remoteIDs["keion-live"], 3, 30, 10)
 	seedViews(t, remote.testEnv, remoteIDs["about"], 1, 40, 15)
@@ -546,8 +574,21 @@ func TestRemoteAnalyticsResponseValidation(t *testing.T) {
 		{"missing prev_period", strings.Replace(valid1, `,"prev_period":{"views":0,"visitors":0}`, ``, 1), 1, false},
 		{"null articles", strings.Replace(valid1, `"articles":[]`, `"articles":null`, 1), 1, false},
 		{"article without views", strings.Replace(valid1, `"articles":[]`, `"articles":[{"id":"a","slug":"a"}]`, 1), 1, false},
+		{"lists with their keys", strings.NewReplacer(`"top_pages":[]`, `"top_pages":[{"article_id":"a","slug":"a","path":"/articles/a","title":"A","views":3}]`,
+			`"referrers":[]`, `"referrers":[{"host":"news.google.com","views":2},{"host":"","views":1}]`,
+			`"articles":[]`, `"articles":[{"id":"a","slug":"a","views":3}]`).Replace(valid1), 1, true},
+		{"direct referrer with an explicit empty host", strings.Replace(valid1, `"referrers":[]`, `"referrers":[{"host":"","views":4}]`, 1), 1, true},
+		{"article without a slug", strings.Replace(valid1, `"articles":[]`, `"articles":[{"id":"a","views":3}]`, 1), 1, false},
+		{"article with a null slug", strings.Replace(valid1, `"articles":[]`, `"articles":[{"id":"a","slug":null,"views":3}]`, 1), 1, false},
+		{"article with an empty slug", strings.Replace(valid1, `"articles":[]`, `"articles":[{"id":"a","slug":"","views":3}]`, 1), 1, false},
+		{"page without a path", strings.Replace(valid1, `"top_pages":[]`, `"top_pages":[{"article_id":"a","slug":"a","title":"A","views":3}]`, 1), 1, false},
+		{"page with an empty path", strings.Replace(valid1, `"top_pages":[]`, `"top_pages":[{"article_id":"a","slug":"a","path":"","title":"A","views":3}]`, 1), 1, false},
+		{"referrer without a host", strings.Replace(valid1, `"referrers":[]`, `"referrers":[{"views":3}]`, 1), 1, false},
+		{"referrer with a null host", strings.Replace(valid1, `"referrers":[]`, `"referrers":[{"host":null,"views":3}]`, 1), 1, false},
 		{"negative end of day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":-5`), 1, false},
-		{"end of day beyond a day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":172800`), 1, false},
+		{"end of day of a 26-hour day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":93600`), 1, true},
+		{"end of day beyond a day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":172800`), 1, true},
+		{"day already over", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":0`), 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			useAdvancingClock(t)
@@ -678,4 +719,129 @@ func TestRemoteAnalyticsCloudflareNoticeOnArticleScreens(t *testing.T) {
 	f.respond(http.StatusForbidden, `{"errors":[{"message":"Forbidden"}]}`)
 	cloudflareAnalyticsCache.Clear()
 	expectContains(t, e.pc.get("/admin/articles?status=published").Body, "Could not get numbers from Cloudflare Web Analytics.")
+}
+
+// 要求の途中で日付が変わり、前日の集計が午前0時を過ぎてから届いても、その返信を覚えない（有効期限は要求を送った時刻から
+// 決め、受け取った時点で過ぎていれば覚えない）。受け取った直後に開き直すと、新しい日の数字を取り直す。新しい公開サーバーは
+// 残り秒数（切り捨て。1秒未満なら 0）を返し、古い公開サーバー（day_ends_in なし）は PC の日付で区切る。
+func TestRemoteAnalyticsReplyHeldPastMidnight(t *testing.T) {
+	today := time.Now().In(jst)
+	at := func(sec, nsec int) time.Time {
+		return time.Date(today.Year(), today.Month(), today.Day(), 23, 59, sec, nsec, jst)
+	}
+	for _, tc := range []struct {
+		name  string
+		start time.Time
+		hold  time.Duration
+	}{
+		{"new server, 1.5 seconds left", at(58, 500_000_000), 2 * time.Second},
+		{"new server, under a second left", at(59, 500_000_000), time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			advance := useAdvancingClockFrom(t, tc.start)
+			e := newAnalyticsRemoteEnv(t)
+			e.counter.holdReplies(func(action string) {
+				if action == SyncActionAnalyticsReport {
+					advance(tc.hold) // 公開サーバーが前日の数字を返し、PC には翌日の 0:00 過ぎに届く
+				}
+			})
+			if got := todayViews(t, e.pc.get("/admin").Body); got != "50" {
+				t.Fatalf("held reply: today views = %s, want 50", got)
+			}
+			e.counter.holdReplies(nil)
+			if got := todayViews(t, e.pc.get("/admin").Body); got != "0" {
+				t.Errorf("right after the held reply: today views = %s, want 0 (the new day)", got)
+			}
+			if n := e.counter.count(SyncActionAnalyticsReport); n != 2 {
+				t.Errorf("analytics_report = %d, want 2 (the held reply must not be remembered)", n)
+			}
+		})
+	}
+
+	t.Run("old server", func(t *testing.T) {
+		advance := useAdvancingClockFrom(t, at(59, 0))
+		date := today.Format(time.DateOnly)
+		old := fakeSyncServer(t, func(action string) (int, string) {
+			if action == SyncActionServerInfo {
+				return http.StatusOK, `{"action":"server_info","analytics":true}`
+			}
+			return http.StatusOK, remoteReportJSON([]string{date}, "")
+		})
+		old.holdReplies(func(action string) {
+			if action == SyncActionAnalyticsReport {
+				advance(2 * time.Second) // PC には翌日の 0:00:01 に届く
+			}
+		})
+		local, _ := connectDesktopTo(t, old.srv.URL, auth.RoleEditor)
+		if v, err := local.server.analyticsView(t.Context(), 1); err != nil || v.SourceLabel != analyticsLabelRemote {
+			t.Fatalf("held reply: view = %+v, err = %v", v, err)
+		}
+		old.holdReplies(nil)
+		if _, err := local.server.analyticsView(t.Context(), 1); err != nil {
+			t.Fatal(err)
+		}
+		if n := old.count(SyncActionAnalyticsReport); n != 2 {
+			t.Errorf("analytics_report = %d, want 2 (a reply for the previous PC day must not be remembered into the next day)", n)
+		}
+	})
+}
+
+// 公開サーバーのサイトのタイムゾーンで、26時間の日（Antarctica/Troll）や午前0時が無い日（America/Santiago）でも、
+// 実際の公開サーバーの応答を PC が正しく読んで出し、同じ日のうちは 10 分覚える（長い日を拒まない・期限を過去にしない）。
+func TestRemoteAnalyticsUnusualServerDays(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+	}{
+		{"26-hour day", longDayStart(t)},
+		{"day without midnight", noMidnightNoon(t)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			advance := useAdvancingClockFrom(t, tc.at)
+			e := newAnalyticsRemoteEnvIn(t, tc.at.Location())
+			body := e.pc.get("/admin").Body
+			expectContains(t, body, "公開サーバーが数えた数字です")
+			expectNotContains(t, body, `id="analytics-notice"`)
+			if got := todayViews(t, body); got != "50" {
+				t.Fatalf("today views = %s, want 50", got)
+			}
+			advance(remoteAnalyticsTTL - time.Second)
+			e.pc.get("/admin")
+			if n := e.counter.count(SyncActionAnalyticsReport); n != 1 {
+				t.Errorf("within 10 minutes: analytics_report = %d, want 1 (remembered)", n)
+			}
+			advance(2 * time.Second)
+			e.pc.get("/admin")
+			if n := e.counter.count(SyncActionAnalyticsReport); n != 2 {
+				t.Errorf("after 10 minutes: analytics_report = %d, want 2", n)
+			}
+		})
+	}
+}
+
+// 覚えるのは、受け取った時点でまだ期限が来ていない結果だけ。同じ鍵に、後から始まった要求の結果がすでにあれば、先に始まった
+// 要求の結果で上書きしない（遅れて届いた古い返信が新しい日の数字を消さない）。
+func TestRememberRemoteAnalyticsKeepsNewerEntry(t *testing.T) {
+	useAdvancingClock(t)
+	now := clockNow()
+	key, expired := "test\x00newer", "test\x00expired"
+	t.Cleanup(func() {
+		remoteAnalyticsCache.Lock()
+		delete(remoteAnalyticsCache.m, key)
+		delete(remoteAnalyticsCache.m, expired)
+		remoteAnalyticsCache.Unlock()
+	})
+	rememberRemoteAnalytics(key, "newer", nil, now.Add(-time.Second), now.Add(10*time.Minute))
+	rememberRemoteAnalytics(key, "older", nil, now.Add(-2*time.Second), now.Add(5*time.Minute))
+	if v, _, ok := remoteAnalyticsCached(key); !ok || v != "newer" {
+		t.Errorf("cached = %v (%v), want the newer entry", v, ok)
+	}
+	rememberRemoteAnalytics(key, "latest", nil, now, now.Add(time.Minute))
+	if v, _, ok := remoteAnalyticsCached(key); !ok || v != "latest" {
+		t.Errorf("cached = %v (%v), want the latest entry", v, ok)
+	}
+	rememberRemoteAnalytics(expired, "late", nil, now.Add(-time.Minute), now)
+	if _, _, ok := remoteAnalyticsCached(expired); ok {
+		t.Error("a result already expired on receipt was remembered")
+	}
 }

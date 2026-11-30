@@ -10,7 +10,8 @@ package server
 // 通信は公開サーバー連携の部品（callRemote: HTTP クライアント・トークン・転送を追わない・429 の待ち・応答の大きさの上限）を
 // そのまま使う。記事はスラッグで照合する（PC と公開サーバーで記事 ID が違うため。原則「参照はスラッグ」）。
 //
-// 覚えておく時間（メモリ）: 読んだ数字は 10 分（公開サーバーの日付が変わるまでに限る。reportTTL）、取得できなかったこと（接続できない・招待が認められないなど）は 2 分。
+// 覚えておく時間（メモリ）: 読んだ数字は 10 分（公開サーバーの日付が変わるまでに限る。reportExpires）、取得できなかったこと（接続できない・招待が認められないなど）は 2 分。
+// どれも要求を送り始めた時刻から数え、受け取った時点で過ぎていれば覚えない（日付をまたいで届いた前日の数字を使わない）。
 // 公開サーバーが読み出しに対応しているかは、対応していれば 1 日、対応していなければ 5 分（公開サーバーを更新したら、その
 // うちに出る）。鍵は接続先（同期 API の URL とトークン。remoteProbeKey）ごとのため、公開サーバーの接続を変える・参加し
 // 直すと前の結果は使わない。照合する PC の記事は覚えず、毎回読む（取り込んだばかりの記事にもすぐ数字が付く）。
@@ -62,10 +63,12 @@ var remoteAnalyticsCache = struct {
 	m map[string]remoteAnalyticsEntry
 }{m: map[string]remoteAnalyticsEntry{}}
 
-// remoteAnalyticsEntry は覚えた結果。err があれば取得できなかったことを覚えている。
+// remoteAnalyticsEntry は覚えた結果。err があれば取得できなかったことを覚えている。started はその結果を得た要求を送り
+// 始めた時刻（先に始まった要求の結果で、後から始まった要求の結果を上書きしない）。
 type remoteAnalyticsEntry struct {
 	value   any
 	err     error
+	started time.Time
 	expires time.Time
 }
 
@@ -81,8 +84,9 @@ func remoteAnalyticsCached(key string) (value any, err error, ok bool) {
 	return e.value, e.err, true
 }
 
-// rememberRemoteAnalytics は key の結果を ttl だけ覚える。時間切れの結果はこのときに捨てる。
-func rememberRemoteAnalytics(key string, value any, err error, ttl time.Duration) {
+// rememberRemoteAnalytics は、started に送り始めた要求の結果を key で expires まで覚える。受け取った今すでに expires を
+// 過ぎていれば覚えない。同じ key に、後から始まった要求の結果があれば上書きしない。時間切れの結果はこのときに捨てる。
+func rememberRemoteAnalytics(key string, value any, err error, started, expires time.Time) {
 	remoteAnalyticsCache.Lock()
 	defer remoteAnalyticsCache.Unlock()
 	now := clockNow()
@@ -91,7 +95,13 @@ func rememberRemoteAnalytics(key string, value any, err error, ttl time.Duration
 			delete(remoteAnalyticsCache.m, k)
 		}
 	}
-	remoteAnalyticsCache.m[key] = remoteAnalyticsEntry{value: value, err: err, expires: now.Add(ttl)}
+	if !now.Before(expires) {
+		return
+	}
+	if e, found := remoteAnalyticsCache.m[key]; found && e.started.After(started) {
+		return
+	}
+	remoteAnalyticsCache.m[key] = remoteAnalyticsEntry{value: value, err: err, started: started, expires: expires}
 }
 
 // remoteAnalyticsError は公開サーバーから数字を読めなかった理由を、画面に出す1行の i18n キーで伝える（analyticsNoticeError）。
@@ -135,6 +145,7 @@ func remoteAnalyticsSupported(ctx context.Context, cfg remoteConfig) (bool, erro
 		}
 		return v.(bool), nil
 	}
+	start := clockNow()
 	cctx, cancel := context.WithTimeout(ctx, remoteAnalyticsTimeout)
 	defer cancel()
 	var out SyncServerInfoResponse
@@ -148,7 +159,7 @@ func remoteAnalyticsSupported(ctx context.Context, cfg remoteConfig) (bool, erro
 		err = remoteAnalyticsFailure(err)
 		// 呼び出し側が要求をやめた（ctx が終わった）ための失敗は、公開サーバーの状態ではないため覚えない。
 		if ctx.Err() == nil {
-			rememberRemoteAnalytics(key, nil, err, remoteAnalyticsFailureTTL)
+			rememberRemoteAnalytics(key, nil, err, start, start.Add(remoteAnalyticsFailureTTL))
 		}
 		return false, err
 	}
@@ -156,7 +167,7 @@ func remoteAnalyticsSupported(ctx context.Context, cfg remoteConfig) (bool, erro
 	if out.Analytics {
 		ttl = remoteAnalyticsSupportedTTL
 	}
-	rememberRemoteAnalytics(key, out.Analytics, nil, ttl)
+	rememberRemoteAnalytics(key, out.Analytics, nil, start, start.Add(ttl))
 	return out.Analytics, nil
 }
 
@@ -233,6 +244,7 @@ func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnal
 		}
 		return v.(*SyncAnalyticsReportResponse), nil
 	}
+	start := clockNow()
 	cctx, cancel := context.WithTimeout(ctx, remoteAnalyticsTimeout)
 	defer cancel()
 	var raw json.RawMessage
@@ -244,29 +256,29 @@ func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnal
 	if err != nil {
 		err = remoteAnalyticsFailure(err)
 		if ctx.Err() == nil {
-			rememberRemoteAnalytics(key, nil, err, remoteAnalyticsFailureTTL)
+			rememberRemoteAnalytics(key, nil, err, start, start.Add(remoteAnalyticsFailureTTL))
 		}
 		return nil, err
 	}
-	rememberRemoteAnalytics(key, &out, nil, p.reportTTL(&out))
+	rememberRemoteAnalytics(key, &out, nil, start, p.reportExpires(&out, start))
 	return &out, nil
 }
 
-// reportTTL は読んだ数字を覚える時間。remoteAnalyticsTTL を上限に、数字の「今日」が終わるまでに収める。公開サーバーが
-// 自分の日の残り（DayEndsIn）を返せばそれまで（PC と公開サーバーのタイムゾーン・時計が違っても、公開サーバーの日付が
-// 変わったら読み直す）。返さない古い公開サーバーでは、この PC の日付が変わるまで（今までどおり）。
-func (p remoteAnalyticsProvider) reportTTL(res *SyncAnalyticsReportResponse) time.Duration {
-	ttl := remoteAnalyticsTTL
-	if res.DayEndsIn > 0 {
-		return min(ttl, time.Duration(res.DayEndsIn)*time.Second)
+// reportExpires は、start に送り始めた要求で読んだ数字を覚えておく期限。start から remoteAnalyticsTTL を上限に、数字の
+// 「今日」が終わるまでに収める。公開サーバーが自分の日の残り（DayEndsIn。秒）を返せば start からその秒数まで（PC と公開
+// サーバーのタイムゾーン・時計が違っても、公開サーバーの日付が変わったら読み直す。0 なら覚えない）。返さない古い公開サーバー
+// では、start の後でこの PC の日付が変わるまで。
+func (p remoteAnalyticsProvider) reportExpires(res *SyncAnalyticsReportResponse, start time.Time) time.Time {
+	limit := start.Add(remoteAnalyticsTTL)
+	if res.DayEndsIn != nil {
+		return start.Add(time.Duration(min(*res.DayEndsIn, int64(remoteAnalyticsTTL/time.Second))) * time.Second)
 	}
-	now := clockNow().In(p.s.timeLocation())
-	midnight := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location())
-	return min(ttl, midnight.Sub(now))
+	local := start.In(p.s.timeLocation())
+	if next := nextDayStart(local.Year(), local.Month(), local.Day(), local.Location()); next.Before(limit) {
+		return next
+	}
+	return limit
 }
-
-// remoteMaxDayEndsIn は DayEndsIn として受け付ける上限（夏時間で長くなる日の 25 時間）。
-const remoteMaxDayEndsIn = 25 * 60 * 60
 
 // remoteAnalyticsWire は analytics_report の応答の形を確かめるための読み方。数字・日付が無い（null を含む）ことを 0・空と
 // 区別するため、ポインタで読む。
@@ -279,9 +291,10 @@ type remoteAnalyticsWire struct {
 		Date *string `json:"date"`
 		remoteAnalyticsWireTotals
 	} `json:"daily"`
-	TopPages  []*remoteAnalyticsWireViews `json:"top_pages"`
-	Referrers []*remoteAnalyticsWireViews `json:"referrers"`
-	Articles  []*remoteAnalyticsWireViews `json:"articles"`
+	TopPages  []*remoteAnalyticsWireItem `json:"top_pages"`
+	Referrers []*remoteAnalyticsWireItem `json:"referrers"`
+	Articles  []*remoteAnalyticsWireItem `json:"articles"`
+	DayEndsIn *int64                     `json:"day_ends_in"`
 }
 
 type remoteAnalyticsWireTotals struct {
@@ -289,22 +302,28 @@ type remoteAnalyticsWireTotals struct {
 	Visitors *int64 `json:"visitors"`
 }
 
-type remoteAnalyticsWireViews struct {
-	Views *int64 `json:"views"`
+// remoteAnalyticsWireItem は一覧の1件。閲覧数と、数える先を示す項目（ページはパス、流入元はホスト、記事はスラッグ）を持つ。
+type remoteAnalyticsWireItem struct {
+	Views *int64  `json:"views"`
+	Path  *string `json:"path"`
+	Host  *string `json:"host"`
+	Slug  *string `json:"slug"`
 }
 
 func (t *remoteAnalyticsWireTotals) ok() bool { return t != nil && t.Views != nil && t.Visitors != nil }
 
 // decodeRemoteAnalyticsReport は analytics_report の応答 raw を out に読み、画面に使える形かを返す。求めること: 求めた
 // action と日数、画面で使う合計（本日・昨日・期間・前の期間）の数字、日別がちょうど days 日で各日が実在する連続した暦日
-// （古い順）と数字を持つこと、一覧（ページ・流入元・記事）が配列で各要素が数字を持つこと、DayEndsIn が範囲内であること。
+// （古い順）と数字を持つこと、一覧（ページ・流入元・記事）が配列で各要素が数字と数える先（ページのパス・流入元のホスト・
+// 記事のスラッグ。空でないこと。ただし空のホストは「直接」として受け付ける）を持つこと、DayEndsIn が負でないこと（長い日も
+// あるため上限は決めない。覚える時間は reportExpires で 10 分に収める）。
 func decodeRemoteAnalyticsReport(raw []byte, days int, out *SyncAnalyticsReportResponse) bool {
 	var w remoteAnalyticsWire
 	if json.Unmarshal(raw, &w) != nil || json.Unmarshal(raw, out) != nil {
 		return false
 	}
 	if out.Action != SyncActionAnalyticsReport || out.Days != days || len(w.Daily) != days ||
-		out.DayEndsIn < 0 || out.DayEndsIn > remoteMaxDayEndsIn {
+		w.DayEndsIn != nil && *w.DayEndsIn < 0 {
 		return false
 	}
 	for _, t := range []*remoteAnalyticsWireTotals{w.Today, w.Yesterday, w.Period, w.PrevPeriod} {
@@ -323,12 +342,23 @@ func decodeRemoteAnalyticsReport(raw []byte, days int, out *SyncAnalyticsReportR
 		}
 		prev = date
 	}
-	for _, list := range [][]*remoteAnalyticsWireViews{w.TopPages, w.Referrers, w.Articles} {
-		if list == nil {
+	for _, list := range []struct {
+		items      []*remoteAnalyticsWireItem
+		key        func(*remoteAnalyticsWireItem) *string
+		emptyValid bool
+	}{
+		{w.TopPages, func(v *remoteAnalyticsWireItem) *string { return v.Path }, false},
+		{w.Referrers, func(v *remoteAnalyticsWireItem) *string { return v.Host }, true},
+		{w.Articles, func(v *remoteAnalyticsWireItem) *string { return v.Slug }, false},
+	} {
+		if list.items == nil {
 			return false
 		}
-		for _, v := range list {
+		for _, v := range list.items {
 			if v == nil || v.Views == nil {
+				return false
+			}
+			if k := list.key(v); k == nil || *k == "" && !list.emptyValid {
 				return false
 			}
 		}

@@ -21,8 +21,15 @@ import (
 // スラッグごとの記事 ID を返す。
 func newAnalyticsPublicServer(t *testing.T) (*syncEnv, map[string]string) {
 	t.Helper()
+	return newAnalyticsPublicServerIn(t, nil)
+}
+
+// newAnalyticsPublicServerIn は newAnalyticsPublicServer と同じ公開専用サーバーを、サイトのタイムゾーンを loc（nil なら
+// 既定の日本時間）にして起動する。
+func newAnalyticsPublicServerIn(t *testing.T, loc *time.Location) (*syncEnv, map[string]string) {
+	t.Helper()
 	ids := map[string]string{}
-	env := newPublicOnlyEnv(t, func(db *sqlx.DB) {
+	env := newSyncEnvWith(t, Config{PublicOnly: true, SyncAPIPath: newSecretSyncAPIPath(t), Location: loc}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		for _, a := range []article.Article{
 			{Title: "軽音楽部の新歓ライブ", Slug: "keion-live", Status: article.StatusPublished, PublishedAt: ago(2 * time.Hour)},
@@ -321,17 +328,119 @@ func TestSyncAnalyticsReportHandlerUsesOneSnapshot(t *testing.T) {
 	}
 }
 
-// analytics_report は、集計に使った公開サーバーの日（サイトのタイムゾーン）の残り秒数を day_ends_in で返す。日別の
-// 最後の日付はその日。
+// analytics_report は、集計に使った公開サーバーの日（サイトのタイムゾーン）の残り秒数を day_ends_in で返す（1秒未満は
+// 切り捨て。残りが1秒未満なら明示的な 0 = PC は覚えない）。日別の最後の日付はその日。
 func TestSyncAnalyticsReportDayEndsIn(t *testing.T) {
 	today := time.Now().In(jst)
-	useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst))
-	env, _ := newAnalyticsPublicServer(t)
-	res := decodeSync[SyncAnalyticsReportResponse](t, env.call(env.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionAnalyticsReport, Days: 3}))
-	if res.DayEndsIn != 60 {
-		t.Errorf("day_ends_in = %d, want 60", res.DayEndsIn)
+	for _, tc := range []struct {
+		at   time.Duration // 当日の 23:59:00 からの経過
+		want int64
+	}{
+		{0, 60},
+		{700 * time.Millisecond, 59},
+		{59*time.Second + 100*time.Millisecond, 0},
+	} {
+		useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst).Add(tc.at))
+		env, _ := newAnalyticsPublicServer(t)
+		rec := env.call(env.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionAnalyticsReport, Days: 3})
+		if !strings.Contains(rec.Body.String(), fmt.Sprintf(`"day_ends_in":%d`, tc.want)) {
+			t.Errorf("at 23:59:00 + %v: body %s, want day_ends_in %d (sent even when 0)", tc.at, rec.Body.String(), tc.want)
+		}
+		res := decodeSync[SyncAnalyticsReportResponse](t, rec)
+		if len(res.Daily) != 3 || res.Daily[2].Date != today.Format(time.DateOnly) {
+			t.Errorf("daily = %+v, want 3 days ending %s", res.Daily, today.Format(time.DateOnly))
+		}
 	}
-	if len(res.Daily) != 3 || res.Daily[2].Date != today.Format(time.DateOnly) {
-		t.Errorf("daily = %+v, want 3 days ending %s", res.Daily, today.Format(time.DateOnly))
+}
+
+// loadZone はタイムゾーン name を読む（読めなければ試験を失敗させる）。
+func loadZone(t *testing.T, name string) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		t.Fatalf("time zone %s: %v", name, err)
+	}
+	return loc
+}
+
+// unusualDay は、今日以降で loc の暦日が match に当たる最初の日（y, m, d）を返す（1年半以内）。
+func unusualDay(t *testing.T, loc *time.Location, match func(y int, m time.Month, d int) bool) (int, time.Month, int) {
+	t.Helper()
+	now := time.Now().UTC()
+	for i := range 550 {
+		day := time.Date(now.Year(), now.Month(), now.Day()+i, 0, 0, 0, 0, time.UTC)
+		if match(day.Year(), day.Month(), day.Day()) {
+			return day.Year(), day.Month(), day.Day()
+		}
+	}
+	t.Fatalf("no such day in %s", loc)
+	return 0, 0, 0
+}
+
+// longDayStart は、夏時間の終わりで26時間ある日（Antarctica/Troll の10月。時計が2時間戻る）の午前0時を返す。
+func longDayStart(t *testing.T) time.Time {
+	t.Helper()
+	loc := loadZone(t, "Antarctica/Troll")
+	y, m, d := unusualDay(t, loc, func(y int, m time.Month, d int) bool {
+		return time.Date(y, m, d+1, 0, 0, 0, 0, loc).Sub(time.Date(y, m, d, 0, 0, 0, 0, loc)) == 26*time.Hour
+	})
+	return time.Date(y, m, d, 0, 0, 0, 0, loc)
+}
+
+// noMidnightNoon は、夏時間の始まりで午前0時が無い日（America/Santiago の9月。0:00 が 1:00 に飛ぶ）の正午を返す。
+func noMidnightNoon(t *testing.T) time.Time {
+	t.Helper()
+	loc := loadZone(t, "America/Santiago")
+	y, m, d := unusualDay(t, loc, func(y int, m time.Month, d int) bool {
+		midnight := time.Date(y, m, d, 0, 0, 0, 0, loc)
+		return midnight.Day() != d || midnight.Hour() != 0
+	})
+	return time.Date(y, m, d, 12, 0, 0, 0, loc)
+}
+
+// 26時間の日の始まりには、残り 26 時間（93,600 秒）を返す。午前0時が無い日の正午には、翌日の午前0時までの残り
+// （12 時間）を返す（日付の始まりが前日の 23 時に正規化されても、期限を過去にしない）。
+func TestSyncAnalyticsReportDayEndsInUnusualDays(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		want int64
+	}{
+		{"26-hour day", longDayStart(t), 26 * 60 * 60},
+		{"day without midnight", noMidnightNoon(t), 12 * 60 * 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useAdvancingClockFrom(t, tc.at)
+			env, _ := newAnalyticsPublicServerIn(t, tc.at.Location())
+			res := decodeSync[SyncAnalyticsReportResponse](t, env.call(env.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionAnalyticsReport, Days: 3}))
+			if res.DayEndsIn == nil || *res.DayEndsIn != tc.want {
+				t.Errorf("day_ends_in = %v, want %d", res.DayEndsIn, tc.want)
+			}
+			if last := res.Daily[len(res.Daily)-1].Date; last != tc.at.Format(time.DateOnly) {
+				t.Errorf("last day = %s, want %s", last, tc.at.Format(time.DateOnly))
+			}
+		})
+	}
+}
+
+// nextDayStart は、翌日の日付になる最初の時刻を返す。午前0時が無い日の翌日の始まりは、時計が飛ぶ切り替えの時刻。
+func TestNextDayStart(t *testing.T) {
+	troll := longDayStart(t)
+	if got := nextDayStart(troll.Year(), troll.Month(), troll.Day(), troll.Location()); got.Sub(troll) != 26*time.Hour {
+		t.Errorf("Troll: next day starts %v after the day start, want 26h", got.Sub(troll))
+	}
+	noon := noMidnightNoon(t)
+	loc := noon.Location()
+	// 午前0時が無い日そのもの（その前日の翌日）は、1:00（切り替えの時刻）に始まる。
+	prev := noon.AddDate(0, 0, -1)
+	got := nextDayStart(prev.Year(), prev.Month(), prev.Day(), loc)
+	if got.In(loc).Format("2006-01-02 15:04") != noon.Format("2006-01-02")+" 01:00" || got.Add(-time.Nanosecond).In(loc).Day() != prev.Day() {
+		t.Errorf("Santiago: day without midnight starts at %v", got.In(loc))
+	}
+	if got := nextDayStart(noon.Year(), noon.Month(), noon.Day(), loc); got.Sub(noon) != 12*time.Hour {
+		t.Errorf("Santiago: next day starts %v after noon, want 12h", got.Sub(noon))
+	}
+	if got := nextDayStart(2026, time.December, 31, jst); !got.Equal(time.Date(2027, time.January, 1, 0, 0, 0, 0, jst)) {
+		t.Errorf("JST new year = %v", got)
 	}
 }
