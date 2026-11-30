@@ -59,11 +59,6 @@ type Proposal struct {
 	Changes    ProposalChanges `json:"changes"`
 	// Connection は案を出した AI 接続の名前（API トークンの名前か OAuth で許可したアプリの名前。分からなければ空）。
 	Connection string `json:"connection,omitempty"`
-	// Remote は、公開サーバーに届いた案を PC の SORUS が写したものか（ID は公開サーバーの案の ID）。写した案を
-	// 反映・破棄したら、PC は公開サーバーの案も消す（internal/server の remote_proposals.go）。
-	Remote bool `json:"remote,omitempty"`
-	// ProposedByName は、提案者がこの SORUS のユーザーでないとき（公開サーバーから写した案）の提案者の名前。
-	ProposedByName string `json:"proposed_by_name,omitempty"`
 }
 
 // IsTranslation は案が原文を訳した翻訳の案（cms_create_translation・cms_sync_translation）かを返す。
@@ -200,42 +195,35 @@ func DeleteProposal(ctx context.Context, db sqlx.ExecerContext, articleID, propo
 	return n > 0, nil
 }
 
-// saveProposal は p を記事の変更案として保存し、置き換えた前の案を返す（無ければ nil）。p.ID と p.CreatedAt はここで決める
-// （CreatedAt は秒未満も残す。公開サーバーの案と同じ秒に出た案でも、どちらが新しいかを比べられるように）。
-func saveProposal(ctx context.Context, db *sqlx.DB, p *Proposal) (prev *Proposal, err error) {
+// saveProposal は p を記事の変更案として保存し、前の案を置き換えたかを返す。p.ID と p.CreatedAt はここで決める。
+func saveProposal(ctx context.Context, db *sqlx.DB, p *Proposal) (replaced bool, err error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
-		return nil, fmt.Errorf("mcp: proposal id: %w", err)
+		return false, fmt.Errorf("mcp: proposal id: %w", err)
 	}
 	p.ID = hex.EncodeToString(b)
-	p.CreatedAt = time.Now().UTC()
+	p.CreatedAt = time.Now().UTC().Truncate(time.Second)
 	value, err := json.Marshal(p)
 	if err != nil {
-		return nil, fmt.Errorf("mcp: encode proposal: %w", err)
+		return false, fmt.Errorf("mcp: encode proposal: %w", err)
 	}
 	tx, err := db.BeginTxx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("mcp: save proposal: %w", err)
+		return false, fmt.Errorf("mcp: save proposal: %w", err)
 	}
 	defer tx.Rollback()
-	var old []string
-	if err := tx.SelectContext(ctx, &old, `SELECT value FROM settings WHERE key = ?`, ProposalKeyPrefix+p.ArticleID); err != nil {
-		return nil, fmt.Errorf("mcp: save proposal: %w", err)
+	var n int
+	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM settings WHERE key = ?`, ProposalKeyPrefix+p.ArticleID); err != nil {
+		return false, fmt.Errorf("mcp: save proposal: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, ProposalKeyPrefix+p.ArticleID, string(value)); err != nil {
-		return nil, fmt.Errorf("mcp: save proposal: %w", err)
+		return false, fmt.Errorf("mcp: save proposal: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("mcp: save proposal: %w", err)
+		return false, fmt.Errorf("mcp: save proposal: %w", err)
 	}
-	if len(old) == 0 {
-		return nil, nil
-	}
-	// 読めない前の案も「置き換えた」ことは伝える（中身は分からないため空の案）。
-	prev = &Proposal{ArticleID: p.ArticleID}
-	_ = json.Unmarshal([]byte(old[0]), prev)
-	return prev, nil
+	return n > 0, nil
 }
 
 // proposalSummary は MCP の結果に返す変更案の概要。本文などの中身は返さない。
@@ -297,20 +285,16 @@ func (s *Server) stageProposal(ctx context.Context, user *auth.User, a *article.
 	if src != nil {
 		p.SourceArticleID, p.SourceBase, p.SourceLang = src.ID, SourceFingerprint(src), src.Lang
 	}
-	prev, err := saveProposal(ctx, s.db, p)
+	replaced, err := saveProposal(ctx, s.db, p)
 	if err != nil {
 		return nil, err
 	}
 	noteArticle(ctx, a.ID)
-	if prev != nil && s.cfg.OnProposalReplaced != nil {
-		// 公開サーバーから写した案を置き換えたら、PC は公開サーバーの案も消す（internal/server の remote_proposals.go）。
-		s.cfg.OnProposalReplaced(ctx, *prev)
-	}
 	summary, err := s.summarize(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	summary.ReplacedPrevious = prev != nil
+	summary.ReplacedPrevious = replaced
 	return summary, nil
 }
 

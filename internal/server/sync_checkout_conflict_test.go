@@ -100,7 +100,7 @@ func TestSyncFetchPendingDraftsCheckoutAndProposal(t *testing.T) {
 	}
 	pp := d.PendingProposal
 	if pp == nil || pp.ID != "prop1" || pp.Kind != mcp.ProposalEdit || pp.ProposedBy != studentA.DisplayName ||
-		!pp.HasContent || pp.HasTitle || pp.HasExcerpt || pp.ContentMarkdown != "AI の本文" {
+		!pp.HasContent || pp.HasTitle || pp.HasExcerpt || pp.ContentMarkdown != "" {
 		t.Errorf("pending proposal = %+v", pp)
 	}
 	if res.Drafts[1].PendingProposal != nil {
@@ -258,12 +258,19 @@ func TestSyncResolveProposal(t *testing.T) {
 	writer := env.token("田中", auth.RoleWriter)
 	id := seedArticle(t, env.db, article.Article{Title: "元の題", ContentMarkdown: "元の本文", Excerpt: "元の抜粋", Status: article.StatusDraft})
 
+	// 取り込みには、今の記事の版（差分を見せたときの版）を添える。
 	resolve := func(action, proposalID string) SyncRequest {
-		return SyncRequest{Action: SyncActionResolveProposal, ArticleID: id, ProposalAction: action, ProposalID: proposalID}
+		req := SyncRequest{Action: SyncActionResolveProposal, ArticleID: id, ProposalAction: action, ProposalID: proposalID}
+		if action == SyncProposalAccept {
+			a := env.getArticle(id)
+			req.BaseVersion = syncArticleVersion(a.UpdatedAt, a.Title, a.Excerpt, a.ContentMarkdown)
+		}
+		return req
 	}
-	expectSyncStatus(t, env.call(writer, resolve(SyncProposalAccept, "")), http.StatusForbidden)
-	expectSyncStatus(t, env.call(editor, resolve("merge", "")), http.StatusBadRequest)
-	expectSyncStatus(t, env.call(editor, resolve(SyncProposalAccept, "")), http.StatusNotFound)
+	expectSyncStatus(t, env.call(writer, resolve(SyncProposalAccept, "p0")), http.StatusForbidden)
+	expectSyncStatus(t, env.call(editor, resolve("merge", "p0")), http.StatusBadRequest)
+	expectSyncStatus(t, env.call(editor, resolve(SyncProposalAccept, "")), http.StatusBadRequest)
+	expectSyncStatus(t, env.call(editor, resolve(SyncProposalAccept, "p0")), http.StatusNotFound)
 
 	// 破棄: 記事は変わらず、案だけが消える。
 	env.seedProposal(id, "p1", mcp.ProposalChanges{Title: strPtr("AI の題")})
@@ -469,7 +476,7 @@ func TestSyncCheckoutSameTokenTwoClients(t *testing.T) {
 		"submit_draft":     submit,
 		"publish_article":  publish,
 		"schedule_article": {Action: SyncActionScheduleArticle, ArticleID: id, ClientID: pcB, PublishAt: timePtr(time.Now().Add(time.Hour))},
-		"resolve_proposal": {Action: SyncActionResolveProposal, ArticleID: id, ClientID: pcB, ProposalAction: SyncProposalDiscard},
+		"resolve_proposal": {Action: SyncActionResolveProposal, ArticleID: id, ClientID: pcB, ProposalAction: SyncProposalDiscard, ProposalID: "p1"},
 		"legacy checkout":  {Action: SyncActionCheckout, ArticleID: id},
 	} {
 		rec := env.call(tok, req)
@@ -493,7 +500,7 @@ func TestSyncCheckoutSameTokenTwoClients(t *testing.T) {
 	// PC A 自身は付け直せ、変更案も扱える。
 	expectSyncStatus(t, env.call(tok, SyncRequest{Action: SyncActionCheckout, ArticleID: id, ClientID: pcA}), http.StatusOK)
 	expectSyncStatus(t, env.call(tok, SyncRequest{Action: SyncActionResolveProposal, ArticleID: id, ClientID: pcA,
-		ProposalAction: SyncProposalDiscard}), http.StatusOK)
+		ProposalAction: SyncProposalDiscard, ProposalID: "p1"}), http.StatusOK)
 
 	// PC B が引き継ぐ（force）と、印は PC B のものになり、今度は PC A が断られる。
 	expectSyncStatus(t, env.call(tok, SyncRequest{Action: SyncActionCheckout, ArticleID: id, ClientID: pcB, Force: true}), http.StatusOK)

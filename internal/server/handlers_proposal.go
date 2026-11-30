@@ -205,7 +205,7 @@ func (s *Server) proposalViewFor(c echo.Context, id string) (*proposalView, erro
 		return nil, err
 	}
 	v := &proposalView{
-		ID: p.ID, KindLabel: proposalKindLabel(p.Kind), ProposedBy: proposerName(p, names), CreatedAt: p.CreatedAt,
+		ID: p.ID, KindLabel: proposalKindLabel(p.Kind), ProposedBy: names[p.ProposedBy], CreatedAt: p.CreatedAt,
 		Base: articleFingerprint(cur), SavedAt: cur.UpdatedAt,
 		HasTitle: p.Changes.Title != nil, HasExcerpt: p.Changes.Excerpt != nil, HasBody: p.Changes.ContentMarkdown != nil,
 		TitleDiff:   template.HTML(ai.RenderDiffHTML(ai.Diff(cur.Title, next.Title))),
@@ -253,15 +253,6 @@ func (s *Server) proposalViewFor(c echo.Context, id string) (*proposalView, erro
 	return v, nil
 }
 
-// proposerName は変更案 p を出した人の名前を返す。この SORUS のユーザーの名前（names）か、公開サーバーから写した案に
-// 残した名前。どちらも無ければ空。
-func proposerName(p *mcp.Proposal, names map[string]string) string {
-	if name := names[p.ProposedBy]; name != "" {
-		return name
-	}
-	return p.ProposedByName
-}
-
 func orEmpty(v, empty string) string {
 	if strings.TrimSpace(v) == "" {
 		return empty
@@ -288,7 +279,7 @@ func (s *Server) categoryName(id int64) string {
 // proposalConfirmation は保存のフォームが編集欄に反映した変更案。ID が空ならふだんの保存。
 type proposalConfirmation struct {
 	ID string
-	// Proposal は確かめた変更案（ID が空なら nil）。版のメモ（proposalComment）と、公開サーバーから写した案の後始末に使う。
+	// Proposal は確かめた変更案（ID が空なら nil）。版のメモ（proposalComment）に AI 接続の名前を残すのに使う。
 	Proposal *mcp.Proposal
 	// KeepOutdated は、翻訳の案を作った後に原文が変わっていた（または確かめられなかった）ため、保存しても
 	// 要更新の印を外さない（立てる）か。
@@ -331,42 +322,13 @@ func (s *Server) confirmedProposal(c echo.Context, a *article.Article) (conf pro
 
 // finishProposal は変更案を反映した保存のあと、その案を消す。保存は終わっているため、失敗してもログに残すだけにする。
 // 確かめた後に新しい案が届いていれば消さない（confirmedProposal で弾くが、念のため案の ID で消す）。
-// 公開サーバーから写した案なら、公開サーバーの案は消さずに true を返す（公開サーバーの案は、反映した記事を公開サーバーが
-// 受け取ったときに消す。呼び出し側が記事を送るときに markRemoteProposalApplied で名指しする）。
-func (s *Server) finishProposal(c echo.Context, articleID, proposalID string) (remote bool) {
+func (s *Server) finishProposal(c echo.Context, articleID, proposalID string) {
 	if proposalID == "" {
-		return false
+		return
 	}
-	ctx := c.Request().Context()
-	p, err := mcp.LoadProposal(ctx, s.db, articleID)
-	if err == nil {
-		var ok bool
-		if ok, err = mcp.DeleteProposal(ctx, s.db, articleID, proposalID); err == nil {
-			return ok && p != nil && p.ID == proposalID && p.Remote
-		}
+	if _, err := mcp.DeleteProposal(c.Request().Context(), s.db, articleID, proposalID); err != nil {
+		c.Logger().Warnf("proposal: delete for article %s: %v", articleID, err)
 	}
-	c.Logger().Warnf("proposal: delete for article %s: %v", articleID, err)
-	return false
-}
-
-// deleteProposal は記事 articleID の変更案が proposalID のときだけ消し、消したかを返す。公開サーバーから写した案なら、
-// 公開サーバーの案も消す（remote_proposals.go。消せなくても印を残して後で消し直すため、ログに残すだけにする）。
-func (s *Server) deleteProposal(c echo.Context, articleID, proposalID string) (bool, error) {
-	ctx := c.Request().Context()
-	p, err := mcp.LoadProposal(ctx, s.db, articleID)
-	if err != nil {
-		return false, err
-	}
-	ok, err := mcp.DeleteProposal(ctx, s.db, articleID, proposalID)
-	if err != nil || !ok {
-		return ok, err
-	}
-	if p != nil && p.ID == proposalID && p.Remote {
-		if err := s.dismissRemoteProposal(ctx, articleID, proposalID); err != nil {
-			c.Logger().Warnf("proposal: discard on the publish server for article %s: %v", articleID, err)
-		}
-	}
-	return true, nil
 }
 
 // proposalComment は変更案 p を反映して保存したときの版のメモ（p が nil ならふだんの保存の comment のまま）。AI アプリの
@@ -405,7 +367,7 @@ func (s *Server) handleProposalDiscard(c echo.Context) (err error) {
 	if requiresPublisher(a.Status) && !canPublish(user) {
 		return echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事を変更できるのは編集長・管理者だけです")
 	}
-	ok, err := s.deleteProposal(c, id, strings.TrimSpace(c.FormValue(proposalIDField)))
+	ok, err := mcp.DeleteProposal(c.Request().Context(), s.db, id, strings.TrimSpace(c.FormValue(proposalIDField)))
 	if err != nil {
 		return fmt.Errorf("server: discard proposal: %w", err)
 	}

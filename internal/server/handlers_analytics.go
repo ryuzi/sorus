@@ -205,11 +205,10 @@ func (s *Server) handleDashboard(c echo.Context) error {
 	data.Drafts, data.Reviews = counts[article.StatusDraft], counts[article.StatusReview]
 	data.Scheduled, data.Published = counts[article.StatusScheduled], counts[article.StatusPublished]
 	if s.aiEnabled() && user.HasRole(auth.RoleEditor, auth.RoleWriter) {
-		items, total, err := s.proposalNotices(c)
-		if err != nil {
+		// 公開サーバーの案は、公開サーバーの一覧を読んだ後に remote_sync.js がこの枠を描き直して加える（handleRemotePending）。
+		if data.Proposals, err = s.proposalDashboardFor(c, nil); err != nil {
 			return err
 		}
-		data.Proposals = proposalDashboard{Items: items, Total: total, More: total - len(items)}
 	}
 	return s.render(c, http.StatusOK, "dashboard", pageTitle(c, "dashboard"), data)
 }

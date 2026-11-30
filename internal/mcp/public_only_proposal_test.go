@@ -42,7 +42,7 @@ func TestPublicOnlyAcceptsProposalForPublishedArticle(t *testing.T) {
 	if err != nil || p == nil {
 		t.Fatalf("proposal = %+v, %v", p, err)
 	}
-	if p.Kind != ProposalEdit || p.Changes.Title == nil || *p.Changes.Title != "AI が直した題" || p.Remote || p.ProposedByName != "" {
+	if p.Kind != ProposalEdit || p.Changes.Title == nil || *p.Changes.Title != "AI が直した題" {
 		t.Errorf("stored proposal = %+v", p)
 	}
 

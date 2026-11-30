@@ -1,22 +1,4 @@
 // ダッシュボードのスクリプト: PV 推移グラフの棒にホバー・フォーカスすると、日付・PV・訪問者数のツールチップを出す。
-// あわせて、公開サーバーから写した AI アプリの変更案が増えた・消えたとき（remote_sync.js が sorus:ai-proposals-changed を
-// 知らせる）、「AI からの変更案」の枠（data-ai-proposals）だけを読み直す。枠の中身はサーバーが描いた同じ画面から取り出す。
-(function () {
-  'use strict';
-  document.addEventListener('sorus:ai-proposals-changed', function () {
-    var slot = document.querySelector('[data-ai-proposals]');
-    if (!slot || !window.DOMParser) return;
-    fetch(location.pathname + location.search, { credentials: 'same-origin' })
-      .then(function (r) { return r.ok ? r.text() : ''; })
-      .then(function (html) {
-        if (!html) return;
-        var next = new DOMParser().parseFromString(html, 'text/html').querySelector('[data-ai-proposals]');
-        if (next) slot.innerHTML = next.innerHTML;
-      })
-      .catch(function () {});
-  });
-})();
-
 (function () {
   'use strict';
   var T = window.sorusT || function (key) { return key; };
