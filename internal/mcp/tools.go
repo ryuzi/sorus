@@ -901,12 +901,27 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 		if catID != 0 {
 			a.CategoryID = catID
 		}
+		before := *a
 		applyDraft(a, args)
-		if err := s.saveArticle(a); err != nil {
+		textChanged := before.Title != a.Title || before.ContentMarkdown != a.ContentMarkdown
+		beforeDraftWrite(a.ID)
+		// 同じ利用者が管理画面で公開・保存する要求は自分のロックで通るため、読んだときの版のままのときだけ保存する。
+		if err := s.saveArticleIfUnchanged(a, versionOf(&before), "保存"); err != nil {
 			return nil, err
+		}
+		// 原文が変わったら、管理画面の保存（handlers_article.go）と同じく他の言語の版を要更新にする。
+		if textChanged && a.Lang == "ja" && a.TranslationGroupID != "" {
+			if err := s.articles.MarkTranslationsOutdated(ctx, a.TranslationGroupID, a.ID); err != nil {
+				s.logger.Printf("mcp: mark translations of %s outdated: %v", a.ID, err)
+			}
 		}
 		if a.Lang == "en" || a.IsOutdated {
 			_ = s.articles.ClearOutdated(ctx, a.ID)
+		}
+		// 取り込んだ記事など、今のタイトル・本文の版が無い下書きを書き換えたときも元に戻せるよう、書き換える前の状態を先に版に残す
+		// （最新の版と同じなら SaveSnapshot は版を足さない）。
+		if textChanged {
+			s.snapshotAs(ctx, &before, user, "AIアプリの保存前の自動保存")
 		}
 		s.snapshot(ctx, a, user, "下書き保存")
 	}
@@ -923,6 +938,9 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 	editPath, editURL := s.editLinks(a.ID)
 	return saveDraftResult{Created: created, Article: row, EditPath: editPath, EditURL: editURL, Message: msg}, nil
 }
+
+// beforeDraftWrite は cms_save_draft が下書きを読んでから保存するまでの間に呼ぶ（テストで、その間に記事を公開する）。
+var beforeDraftWrite = func(id string) {}
 
 // editLinks は記事 id の編集画面のパスと、BaseURL があれば絶対 URL（無ければパス）を返す。
 // 管理画面の無い公開サーバー（PublicOnly）では開けない（404 になる）ため、どちらも空を返す。
@@ -1209,7 +1227,42 @@ func (s *Server) checkFeaturedImageChange(ctx context.Context, a *article.Articl
 }
 
 func (s *Server) saveArticle(a *article.Article) error {
-	err := s.articles.Save(a)
+	return s.saveError(a, s.articles.Save(a))
+}
+
+// saveArticleIfUnchanged は記事 a を、保存済みの記事がまだ base の版（読んだときの状態・更新日時）のときだけ保存する。
+// 変わっていたら何も変えずに、action（「保存」など）をしなかったことと、読み直すよう伝える toolError を返す。
+func (s *Server) saveArticleIfUnchanged(a *article.Article, base ArticleVersion, action string) error {
+	err := s.articles.SaveIfUnchanged(a, base.Status, base.UpdatedAt)
+	if errors.Is(err, article.ErrChanged) {
+		return errChangedMeanwhile(action)
+	}
+	return s.saveError(a, err)
+}
+
+// ArticleVersion は MCP が書き込む前に読んだ記事の版（状態と更新日時）。編集ロックは利用者ごとのため、同じ利用者が管理画面で
+// 公開・保存する要求は MCP の操作の間にも通る。古い内容で上書きしないよう、書き込みと同じトランザクションの中で、記事がまだ
+// この版かを確かめる（Config.AddAttachment・RemoveAttachment も同じ。違えば ErrArticleChanged を返す）。
+type ArticleVersion struct {
+	Status    article.Status
+	UpdatedAt time.Time
+}
+
+func versionOf(a *article.Article) ArticleVersion {
+	return ArticleVersion{Status: a.Status, UpdatedAt: a.UpdatedAt}
+}
+
+// ErrArticleChanged は、読んだ後に記事が変わった（ArticleVersion と違う）ため書き込まなかったことを表す。
+var ErrArticleChanged = errors.New("mcp: the article changed since it was read")
+
+// errChangedMeanwhile は、確かめた後に記事が変わったため action（「保存」など）をしなかったときの案内。
+func errChangedMeanwhile(action string) error {
+	return toolErrorf("確かめた後に管理画面などで記事が変わった（公開された・別の内容が保存されたなど）ため、%sしませんでした。"+
+		"cms_get_article で今の状態を確かめてから、もう一度送ってください", action)
+}
+
+// saveError は記事 a の保存のエラー err を、AI アプリに返す文にする（err が nil なら nil）。
+func (s *Server) saveError(a *article.Article, err error) error {
 	if errors.Is(err, article.ErrReservedSlug) {
 		// Save と同じく、スラッグが空ならタイトルから作ったスラッグを示す。
 		slug := a.Slug
@@ -1248,7 +1301,13 @@ func (s *Server) defaultCategory(ctx context.Context) (int64, error) {
 // snapshot は保存した記事のリビジョンを記録する。コメントは操作の名前 action に、どの AI 接続が変えたか
 // （「（MCP: 接続の名前）」）を添える。保存自体は成功しているため、失敗してもログに残すだけにする。
 func (s *Server) snapshot(ctx context.Context, a *article.Article, user *auth.User, action string) {
-	if _, _, err := s.revisions.SaveSnapshot(ctx, a, user.ID, action+via(ctx)); err != nil {
+	s.snapshotAs(ctx, a, user, action+via(ctx))
+}
+
+// snapshotAs は記事 a のリビジョンを、コメント comment のまま（AI 接続の名前を添えずに）記録する。AI が変える前の状態のように、
+// AI 接続が書いたのではない版に使う。失敗してもログに残すだけにする。
+func (s *Server) snapshotAs(ctx context.Context, a *article.Article, user *auth.User, comment string) {
+	if _, _, err := s.revisions.SaveSnapshot(ctx, a, user.ID, comment); err != nil {
 		s.logger.Printf("mcp: revision: snapshot article %s: %v", a.ID, err)
 	}
 }

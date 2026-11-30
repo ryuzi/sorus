@@ -300,3 +300,64 @@ func TestSaveDraftFeaturedImagePublicOnlyRefused(t *testing.T) {
 		t.Errorf("proposal stored on public-only server: %+v", p)
 	}
 }
+
+// URL からの取り込みでは、リダイレクトの転送先も最初の URL と同じく、https で、ユーザー名・パスワードを含まず、公開されたアドレス
+// であることを確かめる（https から http への転送で、暗号化されていない中身を取り込まない）。
+func TestUploadMediaURLFetchRedirectsStayHTTPS(t *testing.T) {
+	media := newFakeMedia()
+	env := newTestEnv(t, Config{}, media.configure)
+	var plainHits, secretHits atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		plainHits.Add(1)
+		w.Write([]byte("PNG"))
+	}))
+	t.Cleanup(plain.Close)
+	var srv *httptest.Server
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := strings.TrimPrefix(srv.URL, "https://")
+		switch r.URL.Path {
+		case "/to-http.png":
+			http.Redirect(w, r, plain.URL+"/a.png", http.StatusFound)
+		case "/to-userinfo.png":
+			http.Redirect(w, r, "https://user:secret@"+host+"/secret.png", http.StatusFound)
+		case "/to-localhost.png":
+			_, port, _ := strings.Cut(host, ":")
+			http.Redirect(w, r, "https://localhost:"+port+"/secret.png", http.StatusFound)
+		case "/to-https.png":
+			http.Redirect(w, r, srv.URL+"/ok.png", http.StatusFound)
+		case "/secret.png":
+			secretHits.Add(1)
+			w.Write([]byte("SECRET"))
+		case "/ok.png":
+			w.Write([]byte("PNGBYTES"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	origHost, origClient := checkFetchHost, fetchClient
+	// 試験のサーバー（127.0.0.1）だけを公開されたアドレスとみなし、ほかは本物の判定のまま。
+	checkFetchHost = func(h string) error {
+		if h == "127.0.0.1" {
+			return nil
+		}
+		return origHost(h)
+	}
+	fetchClient = func() *http.Client { c := srv.Client(); c.Timeout = 5 * time.Second; return c }
+	t.Cleanup(func() { checkFetchHost, fetchClient = origHost, origClient })
+
+	expectContains(t, env.toolErr(writerA.ID, "cms_upload_media", map[string]any{"url": srv.URL + "/to-http.png"}), "転送先", "https")
+	expectContains(t, env.toolErr(writerA.ID, "cms_upload_media", map[string]any{"url": srv.URL + "/to-userinfo.png"}), "ユーザー名・パスワード")
+	expectContains(t, env.toolErr(writerA.ID, "cms_upload_media", map[string]any{"url": srv.URL + "/to-localhost.png"}), "インターネットに公開されていないアドレス")
+	if plainHits.Load() != 0 || secretHits.Load() != 0 || media.uploadCount() != 0 {
+		t.Fatalf("a refused redirect was followed: http %d, secret %d, uploads %d", plainHits.Load(), secretHits.Load(), media.uploadCount())
+	}
+	// https のままの転送はたどる。ファイル名は利用者が指定した URL から決める。
+	env.toolOK(writerA.ID, "cms_upload_media", map[string]any{"url": srv.URL + "/to-https.png"}, nil)
+	media.mu.Lock()
+	got := media.uploads[len(media.uploads)-1]
+	media.mu.Unlock()
+	if got.Filename != "to-https.png" || string(got.Data) != "PNGBYTES" {
+		t.Errorf("redirected upload = %q %q", got.Filename, got.Data)
+	}
+}

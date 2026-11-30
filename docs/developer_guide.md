@@ -628,7 +628,7 @@ PC で適用中のテーマが独自テーマなら、`handleRemoteSettingsPush`
 | ツール | 権限 | 引数 | 内容 |
 | --- | --- | --- | --- |
 | `cms_list_themes` | すべて | なし | `active_theme_id` と、各テーマの `id`・`name`・`name_en`・`description`・`description_en`・`is_custom`・`source_url`・`color_scheme` |
-| `cms_install_theme` | 管理者（既定でオフ） | `url` または `zip_base64`（どちらか一方） | 取り込んだテーマの情報を返す。適用はしない |
+| `cms_install_theme` | 管理者（既定でオフ） | `url` または `zip_base64`（どちらか一方） | 取り込んだテーマの情報を返す。適用はしない。公開サイトに適用中のテーマと同じ ID の取り込み（置き換え）は、`cms_activate_theme` もオンのときだけ（`theme.ArchiveID` で取り込む前に ID を確かめる） |
 | `cms_activate_theme` | 管理者（既定でオフ） | `theme_id` | 設定の `theme` を保存する。公開先への反映は別途行う |
 | `cms_uninstall_theme` | 管理者（既定でオフ） | `theme_id` | ビルトイン・適用中のテーマは削除できない |
 
@@ -654,7 +654,7 @@ AI アプリが画像・添付資料・カテゴリ・アイキャッチ画像�
 
 | ツール | 権限 | 引数 | 内容 |
 | --- | --- | --- | --- |
-| `cms_upload_media` | 執筆チーム | `filename`＋`data_base64`、または `url`（https。どちらか一方）、`alt`・`caption` | 管理画面のアップロードと同じ検査・変換（EXIF の除去・WebP 化）で登録し、`id`・`url`・大きさ・Markdown を返す。タグは付けられない（`tags` は受け付けない）。`url` はインターネットに公開されたアドレスだけ（名前解決後の接続先も確かめる） |
+| `cms_upload_media` | 執筆チーム | `filename`＋`data_base64`、または `url`（https。どちらか一方）、`alt`・`caption` | 管理画面のアップロードと同じ検査・変換（EXIF の除去・WebP 化）で登録し、`id`・`url`・大きさ・Markdown を返す。タグは付けられない（`tags` は受け付けない）。登録した画像は管理画面でアップロードした画像と同じく `/uploads/` で配信される（記事に使うまで一覧・フォトギャラリーには出ないが、URL を知っていれば誰でも開ける）。`url` はインターネットに公開されたアドレスだけ（名前解決後の接続先も確かめる。リダイレクトの転送先も https・ユーザー情報なし・公開されたアドレスだけ） |
 | `cms_update_media` | 執筆チーム | `id`、`alt`・`caption`（指定した項目だけ） | 説明だけを変える。タグは変えられず、変えられるのはタグが無く公開中・予約中の記事に使われていない画像だけ（それ以外は管理画面の「メディア」で人が変える）。削除はできない |
 | `cms_save_draft` の `featured_image_url` | 記事の保存と同じ | メディアライブラリの画像の URL（空で外す） | 下書きはそのまま保存。公開中・予約中・校閲待ちは変更案になり、編集画面の差分に今の画像と案の画像が並ぶ。公開サーバーの公開中・予約中・校閲待ちの記事では変えられない |
 | `cms_add_attachment`・`cms_remove_attachment` | 執筆チーム | `article_id`、ファイル（`cms_upload_media` と同じ）／`attachment_id` | 下書きだけ。ファイルを受け取るツールは同時に2件まで（超えると「いま別の画像・資料を受け取っています」と返す）。公開中・予約中・校閲待ちは読者がダウンロードできるため断り、編集画面の添付資料へ案内する。編集ロックを尊重する |
@@ -664,7 +664,7 @@ AI アプリが画像・添付資料・カテゴリ・アイキャッチ画像�
 
 `cms_diagnose_article` は、本文のサイト内のリンク（`/articles/<slug>`・`/<slug>`・`/en/...`、サイトの公開 URL を付けた絶対 URL）の行き先を DB だけで引き、無い・下書き・公開前・URL の形が違うものを `internal_link_issues` と `issues` に返します（外部の URL は取りに行きません）。
 
-MCP の本文の上限は、画像・添付資料の上限の Base64 の大きさを足した値です（`Server.MaxRequestBytes`。認証を確かめてから本文を読む）。管理画面の 20MB の上限は MCP の要求にはかけず、この値を使います（`server.go` の `isMCPRequest`）。
+MCP の本文の上限は 4 MiB です。画像・資料を受け取るツール（`cms_upload_media`・`cms_add_attachment`）を呼ぶ1件の要求だけは、画像・添付資料の上限の Base64 の大きさを足した値まで受け付けます（`Server.MaxRequestBytes`。認証を確かめてから本文を読み、ほかのツール・変更案・バッチが 4 MiB を超えたら 413 で断る）。管理画面の 20MB の上限は MCP の要求にはかけず、この値を使います（`server.go` の `isMCPRequest`）。
 
 #### テスト
 

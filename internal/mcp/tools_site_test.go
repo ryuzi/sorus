@@ -202,11 +202,12 @@ func TestUpdateSiteStructure(t *testing.T) {
 }
 
 func TestUpdateSiteStructureUnavailable(t *testing.T) {
-	// 公開サーバー（管理画面の無いサーバー）では、PC からの反映で上書きされるため変更させない。
+	// 公開サーバー（管理画面の無いサーバー）では、PC からの反映で上書きされるため変更させない。DB で「AI アプリに任せる操作」を
+	// オンにしていても、公開サーバーでは読者に見える状態を変える操作はすべてオフ（TestPublicOnlyIgnoresStoredReaderActions）。
 	f := &fakeSite{}
 	public := newSiteEnv(t, Config{PublicOnly: true}, f)
 	expectContains(t, public.toolErr(admin.ID, "cms_update_site_structure", map[string]any{"front_sections": []map[string]any{}}),
-		"公開サーバーではサイト構成を変更できません", "PC の SORUS")
+		"公開サーバーでは AI アプリから使えません", "PC の SORUS")
 	if n := f.updateCount(); n != 0 {
 		t.Fatalf("public-only reached UpdateSiteStructure %d times", n)
 	}

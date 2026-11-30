@@ -184,10 +184,10 @@ func TestMCPSiteStructureReadOnlyOnPublicServer(t *testing.T) {
 	if !isErr || !strings.Contains(text, "公開サーバーでは AI アプリから使えません") {
 		t.Fatalf("public-only update = %v %q", isErr, text)
 	}
-	// オンになっていても、公開サーバーではサイト構成を変えない（PC から反映するため）。
+	// DB でオンになっていても、公開サーバーでは読者に見える状態を変える操作はすべてオフのまま（サイト構成は PC から反映する）。
 	env.allowMCPReaderActions("cms_update_site_structure")
 	_, isErr, text = env.mcpToolAt(env.server.cfg.MCPAPIPath, tok, "cms_update_site_structure", map[string]any{"front_sections": []any{}})
-	if !isErr || !strings.Contains(text, "公開サーバーではサイト構成を変更できません") {
+	if !isErr || !strings.Contains(text, "公開サーバーでは AI アプリから使えません") {
 		t.Fatalf("public-only update = %v %q", isErr, text)
 	}
 	_, isErr, text = env.mcpToolAt(env.server.cfg.MCPAPIPath, tok, "cms_get_site_context", map[string]any{})

@@ -20,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 	"golang.org/x/text/unicode/norm"
 
@@ -178,7 +179,7 @@ func (s *Server) handleAttachmentDelete(c echo.Context) error {
 	if err := s.checkAttachmentEdit(c, id); err != nil {
 		return err
 	}
-	removed, err := s.removeAttachment(c.Request().Context(), c.Logger(), id, c.Param("aid"))
+	removed, err := s.removeAttachment(c.Request().Context(), c.Logger(), id, c.Param("aid"), nil)
 	if err != nil {
 		return err
 	}
@@ -196,16 +197,58 @@ func (s *Server) handleAttachmentDelete(c echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
+// articleVersion は記事の状態と更新日時。MCP が添付資料を変えるとき、記事がまだ読んだときの版かを書き込みと同じ
+// トランザクションの中で確かめる（編集ロックは利用者ごとのため、同じ利用者の管理画面での公開は MCP の操作の間にも通る）。
+type articleVersion struct {
+	Status    article.Status
+	UpdatedAt time.Time
+}
+
+// errArticleChanged は、記事が確かめた版でなくなっていたため添付資料を変えなかったことを示す。
+var errArticleChanged = errors.New("server: article changed since it was read")
+
+// checkArticleVersion は tx の中で記事 id がまだ expect の版かを確かめ、違えば（記事が無いときも）errArticleChanged を返す。
+// expect が nil なら確かめない（管理画面）。
+func checkArticleVersion(ctx context.Context, tx *sqlx.Tx, id string, expect *articleVersion) error {
+	if expect == nil {
+		return nil
+	}
+	var cur articleVersion
+	err := tx.QueryRowxContext(ctx, `SELECT status, updated_at FROM articles WHERE id = ?`, id).Scan(&cur.Status, &cur.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errArticleChanged
+	}
+	if err != nil {
+		return err
+	}
+	if cur.Status != expect.Status || !cur.UpdatedAt.Equal(expect.UpdatedAt) {
+		return errArticleChanged
+	}
+	return nil
+}
+
 // removeAttachment は記事 articleID の添付資料 attachmentID の記録とファイルを消し、消したかを返す（無ければ false）。
-// 管理画面の削除と MCP の cms_remove_attachment（mcp_bridge.go）が使う。ファイルを消せなくても記録は消えているため、
+// 管理画面の削除と MCP の cms_remove_attachment（mcp_bridge.go）が使う。expect が nil でなければ、記事がその版でないときは
+// 消さずに errArticleChanged を返す（同じトランザクションで確かめる）。ファイルを消せなくても記録は消えているため、
 // 記録して成功として扱う。
-func (s *Server) removeAttachment(ctx context.Context, logger echo.Logger, articleID, attachmentID string) (bool, error) {
+func (s *Server) removeAttachment(ctx context.Context, logger echo.Logger, articleID, attachmentID string, expect *articleVersion) (bool, error) {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := checkArticleVersion(ctx, tx, articleID, expect); err != nil {
+		return false, err
+	}
 	var file string
-	err := s.db.GetContext(ctx, &file, `DELETE FROM attachments WHERE id = ? AND article_id = ? RETURNING file_path`, attachmentID, articleID)
+	err = tx.GetContext(ctx, &file, `DELETE FROM attachments WHERE id = ? AND article_id = ? RETURNING file_path`, attachmentID, articleID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
 		return false, err
 	}
 	if p, ok := s.attachmentPath(file); ok {
@@ -340,7 +383,7 @@ func (s *Server) saveAttachment(fh *multipart.FileHeader, articleID, userID stri
 		return nil, err
 	}
 	defer f.Close()
-	return s.storeAttachment(fh.Filename, f, fh.Size, articleID, userID)
+	return s.storeAttachment(fh.Filename, f, fh.Size, articleID, userID, nil)
 }
 
 // attachmentSource は添付資料の中身。検査（先頭のバイト・ZIP の構造）と保存のために読み直せること。
@@ -352,8 +395,9 @@ type attachmentSource interface {
 
 // storeAttachment は name（利用者が付けたファイル名）・中身 f（size バイト）の資料を検査して AttachmentDir に保存し、
 // attachments に登録する。管理画面のアップロード（saveAttachment）と MCP の cms_add_attachment（mcp_bridge.go）が
-// 同じ形式・中身の検査、件数・サイズの上限を使う。
-func (s *Server) storeAttachment(name string, f attachmentSource, size int64, articleID, userID string) (*attachmentView, error) {
+// 同じ形式・中身の検査、件数・サイズの上限を使う。expect が nil でなければ、記事がその版でないときは登録せずに
+// errArticleChanged を返す（登録と同じトランザクションで確かめる）。
+func (s *Server) storeAttachment(name string, f attachmentSource, size int64, articleID, userID string, expect *articleVersion) (*attachmentView, error) {
 	if size > s.cfg.MaxAttachmentSize {
 		return nil, errAttachmentTooLarge
 	}
@@ -389,6 +433,10 @@ func (s *Server) storeAttachment(name string, f attachmentSource, size int64, ar
 	}
 	defer tx.Rollback()
 
+	if err := checkArticleVersion(context.Background(), tx, articleID, expect); err != nil {
+		os.Remove(dst)
+		return nil, err
+	}
 	var count int
 	if err := tx.Get(&count, `SELECT COUNT(*) FROM attachments WHERE article_id = ?`, articleID); err != nil {
 		os.Remove(dst)

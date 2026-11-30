@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -194,7 +195,8 @@ func TestSaveDraftSavesDraftsDirectly(t *testing.T) {
 		t.Errorf("proposal for a draft = %+v, %v", p, err)
 	}
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": "もう一度直した本文"}, nil)
-	if got := revisionComments(t, env, id); !slices.Equal(got, []string{"下書き保存（MCP: Claude Desktop）", "下書き保存（MCP: Claude Desktop）"}) {
+	// seed した下書きには版が無いため、最初の保存の前の状態も版に残す（AI 接続が書いたのではないため名前は添えない）。
+	if got := revisionComments(t, env, id); !slices.Equal(got, []string{"AIアプリの保存前の自動保存", "下書き保存（MCP: Claude Desktop）", "下書き保存（MCP: Claude Desktop）"}) {
 		t.Errorf("revisions = %v, want one per save with the connection name", got)
 	}
 	if a := env.article(id); a.ContentMarkdown != "もう一度直した本文" || a.AuthorID != writerB.ID {
@@ -335,4 +337,60 @@ func newReaderActionTestEnv(t *testing.T, cfg Config, opts ...func(*testEnv, *Co
 	t.Helper()
 	all := func(env *testEnv, _ *Config) { env.allowReaderActions(ReaderActions()...) }
 	return newTestEnv(t, cfg, append(opts, all)...)
+}
+
+// 公開サーバー（PublicOnly）では、通常モードで「AI アプリに任せる操作」をオンにした DB を使っても、読者に見える状態を変える道具は
+// すべてオフのまま: API トークンでも OAuth でも、tools/list に出さず、呼ばれても実行しない（publicOnlyInstructions の約束）。
+func TestPublicOnlyIgnoresStoredReaderActions(t *testing.T) {
+	f := newOAuthFixture(t, Config{PublicOnly: true, BaseURL: "https://example.jp"})
+	f.store.SetClock(time.Now)
+	env := f.env
+	env.allowReaderActions(ReaderActions()...)
+	id := env.seed(article.Article{Title: "校閲待ち", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusReview})
+
+	set, err := f.store.ExchangeCode(context.Background(), f.issueCode(t, admin.ID), f.client.ClientID, testRedirect, testVerifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oauth := map[string]string{"Authorization": "Bearer " + set.AccessToken}
+	rpc := func(headers map[string]string, method string, params any) rpcResponse {
+		t.Helper()
+		msg := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+		body, _ := json.Marshal(msg)
+		r := env.post(admin.ID, string(body), headers)
+		if r.Status != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", method, r.Status, r.Body)
+		}
+		return checkEnvelope(t, []byte(r.Body))
+	}
+	for _, conn := range []struct {
+		name    string
+		headers map[string]string
+	}{{"API token", nil}, {"OAuth", oauth}} {
+		var listed struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(rpc(conn.headers, "tools/list", map[string]any{}).Result, &listed); err != nil {
+			t.Fatal(err)
+		}
+		for _, tl := range listed.Tools {
+			if IsReaderAction(tl.Name) {
+				t.Errorf("%s: tools/list offers %s on the public server", conn.name, tl.Name)
+			}
+		}
+		var res toolResult
+		if err := json.Unmarshal(rpc(conn.headers, "tools/call", map[string]any{"name": "cms_approve_and_publish",
+			"arguments": map[string]any{"article_id": id}}).Result, &res); err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError || len(res.Content) != 1 {
+			t.Fatalf("%s: cms_approve_and_publish ran on the public server: %+v", conn.name, res)
+		}
+		expectContains(t, res.Content[0].Text, "公開サーバーでは AI アプリから使えません")
+		if a := env.article(id); a.Status != article.StatusReview {
+			t.Fatalf("%s: article was published on the public server: %s", conn.name, a.Status)
+		}
+	}
 }

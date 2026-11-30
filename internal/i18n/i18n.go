@@ -16,7 +16,7 @@ const (
 var catalog = map[Lang]map[string]string{
 	JA: {
 		// Navigation & Header
-		"dashboard": "ダッシュボード", "articles": "記事一覧", "mcp": "MCP連携", "remote_sync": "公開サーバー", "general_settings": "サイト設定", "backup": "バックアップ", "media": "メディア", "users": "ユーザー管理", "new_article": "新しい記事",
+		"dashboard": "ダッシュボード", "articles": "記事一覧", "remote_sync": "公開サーバー", "general_settings": "サイト設定", "backup": "バックアップ", "media": "メディア", "users": "ユーザー管理", "new_article": "新しい記事",
 		"logout": "ログアウト", "login": "ログイン", "login_description": "ログインして記事を執筆・管理します",
 		// 管理画面の上部メニュー（ふだん使う項目だけ）と、アカウントのメニュー
 		"admin_menu": "管理画面のメニュー", "nav_home": "ダッシュボード", "nav_articles": "記事", "nav_manuscripts": "届いた原稿", "settings": "設定",
@@ -1242,7 +1242,7 @@ var catalog = map[Lang]map[string]string{
 	},
 	EN: {
 		// Navigation & Header
-		"dashboard": "Dashboard", "articles": "Articles", "mcp": "MCP integration", "remote_sync": "Publish Server", "general_settings": "Site Settings", "backup": "Backup", "media": "Media", "users": "Users", "new_article": "New article",
+		"dashboard": "Dashboard", "articles": "Articles", "remote_sync": "Publish Server", "general_settings": "Site Settings", "backup": "Backup", "media": "Media", "users": "Users", "new_article": "New article",
 		"logout": "Log out", "login": "Log in", "login_description": "Log in to write and manage articles",
 		// Admin top menu (everyday items only) and the account menu
 		"admin_menu": "Admin menu", "nav_home": "Dashboard", "nav_articles": "Articles", "nav_manuscripts": "Manuscripts", "settings": "Settings",

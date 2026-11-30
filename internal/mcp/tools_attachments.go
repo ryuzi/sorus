@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -189,8 +190,8 @@ func (s *Server) toolAddAttachment(ctx context.Context, user *auth.User, raw jso
 	if err != nil {
 		return nil, err
 	}
-	att, err := withDraftLock(ctx, s, user, a.ID, func() (Attachment, error) {
-		return s.cfg.AddAttachment(ctx, user, a.ID, file)
+	att, err := withDraftLock(ctx, s, user, a.ID, "資料を添付", func(base ArticleVersion) (Attachment, error) {
+		return s.cfg.AddAttachment(ctx, user, a.ID, base, file)
 	})
 	if err != nil {
 		return nil, err
@@ -217,8 +218,8 @@ func (s *Server) toolRemoveAttachment(ctx context.Context, user *auth.User, raw 
 	if err := s.checkAttachmentEditable(user, a); err != nil {
 		return nil, err
 	}
-	removed, err := withDraftLock(ctx, s, user, a.ID, func() (bool, error) {
-		return s.cfg.RemoveAttachment(ctx, a.ID, attID)
+	removed, err := withDraftLock(ctx, s, user, a.ID, "添付資料を削除", func(base ArticleVersion) (bool, error) {
+		return s.cfg.RemoveAttachment(ctx, a.ID, base, attID)
 	})
 	if err != nil {
 		return nil, err
@@ -229,9 +230,11 @@ func (s *Server) toolRemoveAttachment(ctx context.Context, user *auth.User, raw 
 	return removeAttachmentResult{Removed: attID, Message: "添付資料を削除しました。本文にリンクを貼っていたら、cms_save_draft で外してください"}, nil
 }
 
-// withDraftLock は下書き id の編集ロックを獲得し、ロックの獲得までに下書きでなくなっていないかを読み直して確かめてから fn を行う。
-// 権限・PC での編集中・他の人の編集中は guardWrite と同じ順で確かめる。
-func withDraftLock[T any](ctx context.Context, s *Server, user *auth.User, id string, fn func() (T, error)) (T, error) {
+// withDraftLock は下書き id の編集ロックを獲得し、ロックの獲得までに下書きでなくなっていないかを読み直して確かめてから、
+// 読み直した版（base）を渡して fn を行う。権限・PC での編集中・他の人の編集中は guardWrite と同じ順で確かめる。
+// 編集ロックは利用者ごとで、同じ利用者の管理画面での公開は間にも通るため、fn は書き込みと同じトランザクションの中で記事が
+// まだ base の版かを確かめる。違っていたら（ErrArticleChanged）、action をしなかったことと読み直すよう伝える。
+func withDraftLock[T any](ctx context.Context, s *Server, user *auth.User, id, action string, fn func(base ArticleVersion) (T, error)) (T, error) {
 	var zero T
 	a, err := s.loadArticle(user, id, "")
 	if err != nil {
@@ -251,7 +254,10 @@ func withDraftLock[T any](ctx context.Context, s *Server, user *auth.User, id st
 	if err := checkWritable(user, a, checkEditable); err != nil {
 		return zero, err
 	}
-	v, err := fn()
+	v, err := fn(versionOf(a))
+	if errors.Is(err, ErrArticleChanged) {
+		return zero, errChangedMeanwhile(action)
+	}
 	if err != nil {
 		return zero, err
 	}

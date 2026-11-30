@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"sorus/internal/article"
@@ -124,8 +126,10 @@ func TestLargeBodiesNeedFileSlot(t *testing.T) {
 		cfg.MaxMediaBytes = 8 << 20
 		cfg.UploadMedia = func(context.Context, *auth.User, MediaUpload) (MediaItem, error) { return MediaItem{}, nil }
 	})
-	big := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"` + strings.Repeat("a", maxRequestBytes+1024) + `"}}`
-	if r := env.post(writerA.ID, big, nil); r.Status != http.StatusOK {
+	// 大きな本文は画像・資料を受け取る道具だけが使える（TestLargeBodiesOnlyForFileTools）。
+	big := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cms_upload_media","arguments":{"filename":"a.png","data_base64":"` +
+		strings.Repeat("A", maxRequestBytes+1024) + `"}}}`
+	if r := env.post(writerA.ID, big, nil); r.Status != http.StatusOK || strings.Contains(r.Body, `"isError":true`) {
 		t.Fatalf("large body with a free slot = %d %s", r.Status, r.Body)
 	}
 	ctx := context.Background()
@@ -152,5 +156,57 @@ func TestLargeBodiesNeedFileSlot(t *testing.T) {
 	}
 	if plain.MaxRequestBytes() != maxRequestBytes {
 		t.Errorf("max request bytes without file tools = %d", plain.MaxRequestBytes())
+	}
+}
+
+// 本文の大きな上限は、画像・資料を受け取る道具（cms_upload_media・cms_add_attachment）を呼ぶ1件の要求だけに使う。ほかの道具
+// （変更案になる cms_save_draft を含む）・メソッド・バッチは、従来の上限（maxRequestBytes）を超えたら 413 で断る。
+func TestLargeBodiesOnlyForFileTools(t *testing.T) {
+	var uploads atomic.Int32
+	env := newTestEnv(t, Config{}, func(_ *testEnv, cfg *Config) {
+		cfg.MaxMediaBytes = 8 << 20
+		cfg.UploadMedia = func(context.Context, *auth.User, MediaUpload) (MediaItem, error) {
+			uploads.Add(1)
+			return MediaItem{ID: "m1"}, nil
+		}
+	})
+	published := env.seed(article.Article{Title: "公開中", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusPublished})
+	huge := strings.Repeat("あ", (5<<20)/3)
+	call := func(name string, args map[string]any) string {
+		b, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, tc := range []struct{ name, body string }{
+		{"new draft", call("cms_save_draft", map[string]any{"title": "大きな下書き", "content_markdown": huge})},
+		{"proposal", call("cms_save_draft", map[string]any{"article_id": published, "content_markdown": huge})},
+		{"ping", `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"` + huge + `"}}`},
+		{"batch with an upload", "[" + call("cms_upload_media", map[string]any{"filename": "a.png", "data_base64": strings.Repeat("A", 5<<20)}) + "]"},
+	} {
+		if len(tc.body) <= maxRequestBytes {
+			t.Fatalf("%s: body is only %d bytes", tc.name, len(tc.body))
+		}
+		r := env.post(writerA.ID, tc.body, nil)
+		if r.Status != http.StatusRequestEntityTooLarge || !strings.Contains(r.Body, "cms_upload_media") {
+			t.Errorf("%s: status %d %s, want 413 naming the file tools", tc.name, r.Status, r.Body)
+		}
+	}
+	var n int
+	if err := env.db.Get(&n, `SELECT COUNT(*) FROM articles WHERE title = '大きな下書き'`); err != nil || n != 0 {
+		t.Errorf("an oversized draft was saved: %d, %v", n, err)
+	}
+	if p, err := LoadProposal(context.Background(), env.db, published); err != nil || p != nil {
+		t.Errorf("an oversized proposal was stored: %+v, %v", p, err)
+	}
+	if uploads.Load() != 0 {
+		t.Fatal("an oversized batch reached the upload")
+	}
+
+	// 画像を受け取る道具は、従来の上限を超える本文も受け付ける。
+	r := env.post(writerA.ID, call("cms_upload_media", map[string]any{"filename": "a.png", "data_base64": strings.Repeat("A", 5<<20)}), nil)
+	if r.Status != http.StatusOK || strings.Contains(r.Body, `"isError":true`) || uploads.Load() != 1 {
+		t.Errorf("large upload = %d %s (uploads %d)", r.Status, r.Body, uploads.Load())
 	}
 }

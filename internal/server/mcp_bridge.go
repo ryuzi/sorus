@@ -166,25 +166,6 @@ func (s *Server) mcpArticleUnpublished(ctx context.Context, user *auth.User, art
 	return s.unpublishRemoteArticleCtx(ctx, a)
 }
 
-// mediaReaderVisible は画像 m が読者に見えうるか（タグがあり :::gallery のフォトギャラリーに出る、または公開中・予約中の記事の
-// 本文・アイキャッチに使われている）を返す。使っている記事は管理画面の「使用中の記事」（handleMediaArticlesAPI）と同じ照合で求める。
-func (s *Server) mediaReaderVisible(m mediaRecord) (bool, error) {
-	if strings.TrimSpace(m.AITags) != "" {
-		return true, nil
-	}
-	articles, err := s.mediaUsageArticles(m)
-	if err != nil {
-		return false, err
-	}
-	for _, a := range articles {
-		// 予約中の記事は status = published で公開日時が未来（article.StatusScheduled は保存しない仮想の値）。
-		if a.Status == article.StatusPublished || a.Status == article.StatusScheduled {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 // toMCPMediaItem は画像の記録を MCP の形にする。URL と貼り付け用の Markdown は管理画面のメディアピッカーと同じもの（newMediaItem）。
 func toMCPMediaItem(r mediaRecord) mcp.MediaItem {
 	it := newMediaItem(r)
@@ -211,7 +192,8 @@ func httpErrorText(err error) (string, bool) {
 // mcpUploadMedia は MCP の cms_upload_media の画像を、管理画面のアップロード（handleMediaUpload）と同じ検査・変換・登録
 // （storeMedia）で保存する。代替テキスト・キャプションも管理画面と同じ規則（newMediaMeta）で整えて検査する。
 // タグは付けない（タグの画像は公開中の :::gallery にすぐ出るため、管理画面で人が付ける。E1）。タグの無い新しい画像は、
-// 使う下書きを公開するまで読者に見えず、公開サーバーへの未反映の記録も要らない。
+// 管理画面でアップロードした画像と同じく URL で配信される（URL を知っていれば開ける）が、使う記事を公開するまで記事・一覧・
+// フォトギャラリーには出ず、公開サーバーへの未反映の記録も要らない。
 func (s *Server) mcpUploadMedia(_ context.Context, user *auth.User, up mcp.MediaUpload) (mcp.MediaItem, error) {
 	meta, msg := newMediaMeta(up.Alt, up.Caption, "")
 	if msg != "" {
@@ -231,9 +213,15 @@ func (s *Server) mcpUploadMedia(_ context.Context, user *auth.User, up mcp.Media
 	return toMCPMediaItem(m), nil
 }
 
+// beforeMCPMediaUpdate は mcpUpdateMedia が画像を読んでから更新するまでの間に呼ぶ（テストで、その間に記事を公開する）。
+var beforeMCPMediaUpdate = func() {}
+
 // mcpUpdateMedia は MCP の cms_update_media の変更（nil の項目は今の値のまま）を、管理画面のメタデータ編集（handleMediaUpdate）と
-// 同じ規則（newMediaMeta）で整えて保存する。読者に見えうる画像（mediaReaderVisible）は変えずに mcp.ErrMediaReaderVisible を返す（E1）。
-// 変えられる画像はフォトギャラリーにも公開中・予約中の記事にも出ないため、公開サーバーへの未反映の記録も要らない。
+// 同じ規則（newMediaMeta）で整えて保存する。読者に見えうる画像（タグがあり :::gallery のフォトギャラリーに出る、または公開中・予約中の
+// 記事の本文・アイキャッチに使われている）は変えずに mcp.ErrMediaReaderVisible を返す（E1）。使っている記事は管理画面の
+// 「使用中の記事」と同じ照合（mediaUsageCond）で求め、管理画面での公開と入れ違わないよう、タグとともに UPDATE 文の条件として
+// 更新と同じ書き込みの中で確かめる。変えられる画像はフォトギャラリーにも公開中・予約中の記事にも出ないため、公開サーバーへの
+// 未反映の記録も要らない。
 func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpdate) (mcp.MediaItem, error) {
 	m, err := s.getMedia(id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -241,13 +229,6 @@ func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpd
 	}
 	if err != nil {
 		return mcp.MediaItem{}, fmt.Errorf("server: read media: %w", err)
-	}
-	visible, err := s.mediaReaderVisible(m)
-	if err != nil {
-		return mcp.MediaItem{}, err
-	}
-	if visible {
-		return mcp.MediaItem{}, mcp.ErrMediaReaderVisible
 	}
 	alt, caption := m.Alt, m.Caption
 	if upd.Alt != nil {
@@ -260,12 +241,25 @@ func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpd
 	if msg != "" {
 		return mcp.MediaItem{}, mcp.NewToolError(msg)
 	}
-	// 確かめてから保存するまでにタグが付いていたら変えない（タグの無い画像だけを更新する）。
-	res, err := s.db.ExecContext(ctx, `UPDATE media SET alt = ?, caption = ? WHERE id = ? AND TRIM(ai_tags) = ''`, meta.Alt, meta.Caption, id)
+	beforeMCPMediaUpdate()
+	query := `UPDATE media SET alt = ?, caption = ? WHERE id = ? AND TRIM(ai_tags) = ''`
+	args := []any{meta.Alt, meta.Caption, id}
+	if names := m.fileNames(); len(names) > 0 {
+		featured, body, condArgs := mediaUsageCond(names)
+		// 予約中の記事も status = 'published'（公開日時が未来）で保存している。
+		query += ` AND NOT EXISTS (SELECT 1 FROM articles WHERE status = ? AND (` + featured + ` OR ` + body + `))`
+		args = append(append(append(args, article.StatusPublished), condArgs...), condArgs...)
+	}
+	res, err := s.db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return mcp.MediaItem{}, fmt.Errorf("server: update media: %w", err)
 	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
+	if n, err := res.RowsAffected(); err != nil {
+		return mcp.MediaItem{}, fmt.Errorf("server: update media: %w", err)
+	} else if n == 0 {
+		if _, err := s.getMedia(id); errors.Is(err, sql.ErrNoRows) {
+			return mcp.MediaItem{}, mcp.ErrMediaNotFound
+		}
 		return mcp.MediaItem{}, mcp.ErrMediaReaderVisible
 	}
 	m, err = s.getMedia(id)
@@ -317,6 +311,9 @@ func (s *Server) mcpMediaByURL(ctx context.Context, rawURL string) (*mcp.MediaIt
 	return nil, nil
 }
 
+// beforeMCPAttachmentWrite は MCP の添付資料の追加・削除が記事を確かめてから書き込むまでの間に呼ぶ（テストで、その間に記事を公開する）。
+var beforeMCPAttachmentWrite = func(articleID string) {}
+
 // toMCPAttachment は添付資料を MCP の形にする。貼り付け用の Markdown は管理画面の添付（handleAttachmentUpload）と同じもの。
 func toMCPAttachment(a attachmentView) mcp.Attachment {
 	return mcp.Attachment{
@@ -340,9 +337,14 @@ func (s *Server) mcpListAttachments(ctx context.Context, articleID string) ([]mc
 }
 
 // mcpAddAttachment は MCP の cms_add_attachment の資料を、管理画面のアップロード（storeAttachment）と同じ検査で添付する。
-// 記事の状態・権限・ロックは mcp パッケージが確かめてから呼ぶ。
-func (s *Server) mcpAddAttachment(_ context.Context, user *auth.User, articleID string, file mcp.FileUpload) (mcp.Attachment, error) {
-	att, err := s.storeAttachment(file.Filename, bytes.NewReader(file.Data), int64(len(file.Data)), articleID, user.ID)
+// 記事の状態・権限・ロックは mcp パッケージが確かめてから呼ぶ。記事が確かめた版 base でなくなっていたら（同じ利用者が管理画面で
+// 公開したなど）、登録と同じトランザクションで気づいて添付せずに mcp.ErrArticleChanged を返す。
+func (s *Server) mcpAddAttachment(_ context.Context, user *auth.User, articleID string, base mcp.ArticleVersion, file mcp.FileUpload) (mcp.Attachment, error) {
+	beforeMCPAttachmentWrite(articleID)
+	att, err := s.storeAttachment(file.Filename, bytes.NewReader(file.Data), int64(len(file.Data)), articleID, user.ID, fromMCPVersion(base))
+	if errors.Is(err, errArticleChanged) {
+		return mcp.Attachment{}, mcp.ErrArticleChanged
+	}
 	if err != nil {
 		if text, ok := httpErrorText(attachmentError(err, s.cfg.MaxAttachmentSize)); ok {
 			return mcp.Attachment{}, mcp.NewToolError(text)
@@ -352,9 +354,19 @@ func (s *Server) mcpAddAttachment(_ context.Context, user *auth.User, articleID 
 	return toMCPAttachment(*att), nil
 }
 
-// mcpRemoveAttachment は記事の添付資料を、管理画面の削除（removeAttachment）と同じく記録とファイルを消す。
-func (s *Server) mcpRemoveAttachment(ctx context.Context, articleID, attachmentID string) (bool, error) {
-	return s.removeAttachment(ctx, s.echo.Logger, articleID, attachmentID)
+// mcpRemoveAttachment は記事の添付資料を、管理画面の削除（removeAttachment）と同じく記録とファイルを消す。記事が確かめた版 base で
+// なくなっていたら、削除と同じトランザクションで気づいて消さずに mcp.ErrArticleChanged を返す。
+func (s *Server) mcpRemoveAttachment(ctx context.Context, articleID string, base mcp.ArticleVersion, attachmentID string) (bool, error) {
+	beforeMCPAttachmentWrite(articleID)
+	removed, err := s.removeAttachment(ctx, s.echo.Logger, articleID, attachmentID, fromMCPVersion(base))
+	if errors.Is(err, errArticleChanged) {
+		return false, mcp.ErrArticleChanged
+	}
+	return removed, err
+}
+
+func fromMCPVersion(v mcp.ArticleVersion) *articleVersion {
+	return &articleVersion{Status: v.Status, UpdatedAt: v.UpdatedAt}
 }
 
 // mcpCreateCategory は MCP の cms_create_category のカテゴリを、管理画面のカテゴリ設定（createCategory）と同じ検査で追加する。
