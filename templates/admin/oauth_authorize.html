@@ -37,7 +37,7 @@
     <form id="oauth-consent" method="post" action="/oauth/authorize" class="space-y-4 rounded-2xl border border-neutral-200 bg-white p-6 shadow-sm">
       {{template "oauth_request_fields" .}}
       {{if $d.Ticket}}<input type="hidden" name="ticket" value="{{$d.Ticket}}">{{end}}
-      <h2 class="text-lg font-semibold"><span id="oauth-client-name" class="break-all">{{$d.ClientName}}</span>{{if $ja}} に SORUS の利用を許可しますか？{{else}} wants to use sorus{{end}}</h2>
+      <h2 class="text-lg font-semibold"><span id="oauth-client-name" class="break-all">{{$d.ClientName}}</span>{{if $ja}} に SORUS の利用を許可しますか？{{else}} wants to use SORUS{{end}}</h2>
       <p class="text-sm text-neutral-700">{{if $ja}}許可すると、この AI アプリは「<span id="oauth-user-name">{{$d.UserName}}</span>」さんの権限（<span id="oauth-user-role">{{.T (roleKey $d.Role)}}</span>）で、記事の検索・下書きの作成・推敲・校閲の申請などを行えるようになります。{{else}}If you allow it, this AI app can search articles, write drafts, proofread, and submit for review with the permissions of <span id="oauth-user-name">{{$d.UserName}}</span> (<span id="oauth-user-role">{{.T (roleKey $d.Role)}}</span>).{{end}}</p>
       <dl class="rounded-lg bg-neutral-50 px-4 py-3 text-xs text-neutral-600">
         <div class="flex gap-2"><dt class="shrink-0 font-medium">{{if $ja}}戻り先:{{else}}Returns to:{{end}}</dt><dd id="oauth-redirect-host" class="break-all font-mono">{{$d.RedirectHost}}</dd></div>

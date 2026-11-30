@@ -256,6 +256,75 @@ func TestCloudflareReportHalfHourTimeZone(t *testing.T) {
 	}
 }
 
+// 時差が1時間単位でないタイムゾーン（+5:30）で複数日を読むとき、期間内の各日の境目（現地の午前0時 = 協定世界時の 18:30）は
+// 1時間の区切りの途中にある。区切り（datetimeHour）では日に分けられないため、各日の範囲の合計を1回の問い合わせで読み、
+// 現地の日付に入れる。現地 11月29日 0:15 の閲覧（協定世界時 11月28日 18:45）は 11月29日に入る。
+func TestCloudflareReportHalfHourMultiDay(t *testing.T) {
+	visits := []struct {
+		at             string
+		views, visitor int
+	}{
+		{"2026-11-27T18:30:00Z", 1, 1}, // 現地 11月28日 0:00（初日の始まり）
+		{"2026-11-28T18:29:59Z", 2, 1}, // 現地 11月28日 23:59
+		{"2026-11-28T18:45:00Z", 5, 3}, // 現地 11月29日 0:15（同じ 18 時の区切り）
+		{"2026-11-29T18:29:59Z", 4, 2}, // 現地 11月29日 23:59
+	}
+	sum := func(from, to string) (views, visitors int) {
+		for _, v := range visits {
+			if from <= v.at && v.at < to {
+				views, visitors = views+v.views, visitors+v.visitor
+			}
+		}
+		return views, visitors
+	}
+	var dropDay atomic.Bool
+	f := newFakeCloudflare(t, func(req cfRequest) (int, string) {
+		if dropDay.Load() {
+			return http.StatusOK, `{"data":{"viewer":{"accounts":[{"d0":[],"previous":[],"pages":[],"referrers":[]}]}}}`
+		}
+		var days []string
+		for i := 0; ; i++ {
+			alias := fmt.Sprintf("d%d", i)
+			if !strings.Contains(req.Query, alias+": rumPageloadEventsAdaptiveGroups(limit: 1, filter: {requestHost: $host, datetime_geq: $"+alias+", datetime_lt: $d") {
+				break
+			}
+			views, visitors := sum(req.Variables[alias], req.Variables[fmt.Sprintf("d%d", i+1)])
+			days = append(days, fmt.Sprintf(`"%s":[{"count":%d,"sum":{"visits":%d}}]`, alias, views, visitors))
+		}
+		return http.StatusOK, `{"data":{"viewer":{"accounts":[{` + strings.Join(days, ",") +
+			`,"previous":[{"count":9,"sum":{"visits":6}}],"pages":[{"count":12,"dimensions":{"requestPath":"/"}}],"referrers":[]}]}}}`
+	})
+	cf := newTestCloudflare(f, nil)
+	cf.cfg.Location = time.FixedZone("IST", 5*60*60+30*60)
+	r, err := cf.Report(context.Background(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []DailyPoint{{"2026-11-28", 3, 2}, {"2026-11-29", 9, 5}}
+	if len(r.Daily) != 2 || r.Daily[0] != want[0] || r.Daily[1] != want[1] || r.Yesterday != (Totals{3, 2}) ||
+		r.Today != (Totals{9, 5}) || r.Period != (Totals{12, 7}) || r.PrevPeriod != (Totals{9, 6}) {
+		t.Errorf("report = %+v, want daily %+v", r, want)
+	}
+	if len(r.TopPages) != 1 || r.TopPages[0].Views != 12 {
+		t.Errorf("top pages = %+v", r.TopPages)
+	}
+	if n := f.calls.Load(); n != 1 {
+		t.Errorf("calls = %d, want 1 (one query for all days)", n)
+	}
+	req := f.last(t)
+	if req.Variables["d0"] != "2026-11-27T18:30:00Z" || req.Variables["d1"] != "2026-11-28T18:30:00Z" || req.Variables["d2"] != "2026-11-29T18:30:00Z" ||
+		req.Variables["from"] != "2026-11-27T18:30:00Z" || req.Variables["to"] != "2026-11-29T18:30:00Z" || req.Variables["prevFrom"] != "2026-11-25T18:30:00Z" ||
+		strings.Contains(req.Query, "hourly:") || !strings.Contains(req.Query, "$d0: Time, $d1: Time, $d2: Time)") {
+		t.Errorf("request: variables %v, query:\n%s", req.Variables, req.Query)
+	}
+
+	// 日ごとの別名が欠けた応答は 0 と出さず、取得できなかったとする。
+	dropDay.Store(true)
+	if _, err := cf.Report(context.Background(), 2); err == nil || CloudflareErrorKindOf(err) != CloudflareUnavailable {
+		t.Errorf("missing day: err = %v, want unavailable", err)
+	}
+}
+
 // 問い合わせが通れば、1回も読まれていなくても誤りにしない（D1: 接続して取得できたら外部の数字を出す）。30日分の 0 の
 // Report を返し、ほかの出どころに戻さない。前の期間だけ数字があるときも同じ。0 の結果も 10 分覚える。
 func TestCloudflareReportEmptyIsZero(t *testing.T) {
@@ -525,12 +594,16 @@ func TestCloudflareCacheFailures(t *testing.T) {
 			healthy.Store(true)
 			now = now.Add(CloudflareFailureTTL - time.Second)
 			fails(1)
-			// 鍵が違えば（別の日数）覚えた失敗を使わない。
-			if _, err := cf.Report(ctx, 7); err != nil {
-				t.Fatalf("another period: %v", err)
+			if _, _, err := cf.PageViews(ctx, 7); err == nil || CloudflareErrorKindOf(err) != tc.kind {
+				t.Fatal("expected pages to reuse the connection failure across periods")
 			}
-			if n := f.calls.Load(); n != 2 {
-				t.Fatalf("calls for another period = %d, want 2", n)
+			if n := f.calls.Load(); n != 1 {
+				t.Fatalf("calls after fetching pages = %d, want 1", n)
+			}
+			other := newTestCloudflare(f, cache)
+			other.cfg.APIToken = "different-test-token"
+			if _, err := other.Report(ctx, 7); err != nil {
+				t.Fatalf("after changing the token: %v", err)
 			}
 			// 時間が過ぎたら問い直し、読めた結果を覚える。
 			now = now.Add(2 * time.Second)
@@ -558,10 +631,40 @@ func TestCloudflareCacheFailures(t *testing.T) {
 				t.Fatalf("err = %v, want unavailable", err)
 			}
 		}
+		if _, err := cf.Report(context.Background(), 30); err == nil {
+			t.Fatal("expected report to reuse the pages failure")
+		}
 		if n := f.calls.Load(); n != 1 {
 			t.Fatalf("calls = %d, want 1", n)
 		}
 	})
+
+	// この問い合わせだけの失敗（GraphQL の拒否・続きの絞り込みが効かない）は、ほかの問い合わせには使わない。
+	for name, body := range map[string]string{
+		"rejected":      `{"data":null,"errors":[{"message":"unknown field requestPath_gt"}]}`,
+		"repeated path": `{"data":{"viewer":{"accounts":[{"pages":[{"count":1,"dimensions":{"requestPath":"/a"}},{"count":1,"dimensions":{"requestPath":"/a"}}]}]}}}`,
+	} {
+		t.Run("query-only failure: "+name, func(t *testing.T) {
+			f := newFakeCloudflare(t, func(req cfRequest) (int, string) {
+				if strings.Contains(req.Query, "SorusPages") {
+					return http.StatusOK, body
+				}
+				return http.StatusOK, cfReportBody
+			})
+			cf := newTestCloudflare(f, NewCloudflareCache(CloudflareCacheTTL, CloudflareFailureTTL, func() time.Time { return cfTestNow }))
+			for range 2 {
+				if _, _, err := cf.PageViews(context.Background(), 30); err == nil {
+					t.Fatal("want an error from pages")
+				}
+			}
+			if _, err := cf.Report(context.Background(), 30); err != nil {
+				t.Fatalf("report after a pages-only failure: %v", err)
+			}
+			if n := f.calls.Load(); n != 2 {
+				t.Fatalf("calls = %d, want 2 (pages once, report once)", n)
+			}
+		})
+	}
 
 	t.Run("canceled request is not cached", func(t *testing.T) {
 		release := make(chan struct{})
@@ -617,6 +720,9 @@ func TestCloudflareErrors(t *testing.T) {
 		{"500", http.StatusInternalServerError, `upstream error`, CloudflareUnavailable},
 		{"broken json", http.StatusOK, `{"data":`, CloudflareUnavailable},
 		{"echoes the token", http.StatusBadGateway, `{"errors":[{"message":"bad gateway for Bearer ` + cfTestToken + `"}]}`, CloudflareUnavailable},
+		// トークンが文言を切る 200 バイト目をまたぐ。切ってから伏せると、トークンの前半がログに残る。
+		{"token across the cut", http.StatusBadGateway, `{"errors":[{"message":"` + strings.Repeat("x", 190) + cfTestToken + `"}]}`, CloudflareUnavailable},
+		{"graphql token across the cut", http.StatusOK, `{"data":null,"errors":[{"message":"` + strings.Repeat("x", 190) + cfTestToken + `"}]}`, CloudflareRejected},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeCloudflare(t, func(cfRequest) (int, string) { return tc.status, tc.body })
@@ -627,8 +733,11 @@ func TestCloudflareErrors(t *testing.T) {
 			if got := CloudflareErrorKindOf(err); got != tc.want {
 				t.Errorf("kind = %d, want %d (%v)", got, tc.want, err)
 			}
-			if strings.Contains(err.Error(), cfTestToken) {
-				t.Errorf("error contains the token: %v", err)
+			if strings.Contains(err.Error(), cfTestToken[:8]) {
+				t.Error("error contains (part of) the token")
+			}
+			if tc.name == "unexpected datetimeHour" && (!strings.Contains(err.Error(), "datetimeHour") || strings.Contains(err.Error(), "2026-11-29")) {
+				t.Error("invalid datetimeHour must identify only the field")
 			}
 		})
 	}
