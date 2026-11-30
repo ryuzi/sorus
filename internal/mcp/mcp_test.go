@@ -749,6 +749,8 @@ func TestInitializeAndPing(t *testing.T) {
 
 func TestToolsList(t *testing.T) {
 	env := newTestEnv(t, Config{})
+	// 読者に見える状態を変える道具は既定でオフ（TestReaderActionsAreOffByDefault）。ここではすべてオンにして全体を確かめる。
+	env.allowReaderActions(ReaderActions()...)
 	var res struct {
 		Tools []struct {
 			Name        string          `json:"name"`
@@ -967,7 +969,7 @@ func TestSaveDraftCreate(t *testing.T) {
 	if res.EditPath != "/admin/articles/"+a.ID+"/edit" || res.EditURL != res.EditPath || res.Article.Author != "山田" {
 		t.Errorf("result = %+v", res)
 	}
-	if got := revisionComments(t, env, a.ID); !slices.Equal(got, []string{"作成（MCP）"}) {
+	if got := revisionComments(t, env, a.ID); !slices.Equal(got, []string{"作成（MCP: test）"}) {
 		t.Errorf("revisions = %v", got)
 	}
 	if got := env.changedIDs(); !slices.Equal(got, []string{a.ID}) {
@@ -1099,15 +1101,15 @@ func TestSaveDraftUpdate(t *testing.T) {
 	locker := lock.NewLocker(env.db, 0)
 	ctx := context.Background()
 
-	// 既存の記事の本文を変える保存は、記事を変えずに変更案として預ける（sorus の画面で確かめてから反映）。ロックは残さない。
+	// 下書きの本文を変える保存は、変更案にせずそのまま保存し、版を記録する（ai-editing.md E2）。ロックは残さない。
 	var res saveDraftResult
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftA, "content_markdown": "書き直した本文"}, &res)
 	a := env.article(lib.draftA)
-	if res.Created || !res.NeedsConfirmation || res.Proposal == nil || a.Title != "山田の下書き" || a.ContentMarkdown != "# 見出し\n\n山田の本文" ||
+	if res.Created || res.NeedsConfirmation || res.Proposal != nil || a.Title != "山田の下書き" || a.ContentMarkdown != "書き直した本文" ||
 		a.Status != article.StatusDraft {
 		t.Errorf("content update = %+v (result %+v)", a, res)
 	}
-	if got := revisionComments(t, env, lib.draftA); len(got) != 0 {
+	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"下書き保存（MCP: test）"}) {
 		t.Errorf("revisions = %v", got)
 	}
 	if by := lockedBy(t, env, lib.draftA); by != "" {
@@ -1118,10 +1120,11 @@ func TestSaveDraftUpdate(t *testing.T) {
 	res = saveDraftResult{}
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftA, "slug": "yamada-custom"}, &res)
 	a = env.article(lib.draftA)
-	if res.NeedsConfirmation || a.Slug != "yamada-custom" || a.Title != "山田の下書き" || a.ContentMarkdown != "# 見出し\n\n山田の本文" {
+	if res.NeedsConfirmation || a.Slug != "yamada-custom" || a.Title != "山田の下書き" || a.ContentMarkdown != "書き直した本文" {
 		t.Errorf("metadata update = %+v (result %+v)", a, res)
 	}
-	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"下書き保存（MCP）"}) {
+	// 版はタイトル・本文の履歴のため、スラッグだけの変更では増えない。
+	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"下書き保存（MCP: test）"}) {
 		t.Errorf("revisions = %v", got)
 	}
 	if by := lockedBy(t, env, lib.draftA); by != "" {
@@ -1134,39 +1137,44 @@ func TestSaveDraftUpdate(t *testing.T) {
 		t.Errorf("slug regenerated = %+v", res.Article)
 	}
 
-	// 管理画面と同じく、執筆者も他の人の下書きを変更できる（文章の変更は案になる）。公開中の記事は変更できない。
+	// 管理画面と同じく、執筆者も他の人の下書きを変更できる（文章もそのまま保存し、書き手は変わらない）。
+	// 公開中の記事の文章は変更案になり、記事は変わらない。
 	res = saveDraftResult{}
-	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftB, "title": "山田の提案"}, &res)
-	if !res.NeedsConfirmation || env.article(lib.draftB).Title != "鈴木の下書き" {
-		t.Errorf("teammate title change = %+v", res)
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftB, "title": "山田の直し"}, &res)
+	if b := env.article(lib.draftB); res.NeedsConfirmation || b.Title != "山田の直し" || b.AuthorID != writerB.ID {
+		t.Errorf("teammate title change = %+v, article %+v", res, b)
 	}
-	expectContains(t, env.toolErr(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.publishedB, "title": "乗っ取り"}), "下書き（draft）の記事だけ")
+	res = saveDraftResult{}
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.publishedB, "title": "山田の提案"}, &res)
+	if !res.NeedsConfirmation || env.article(lib.publishedB).Title != "鈴木の研究紹介" {
+		t.Errorf("published title change = %+v", res)
+	}
 	env.toolOK(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.draftB, "slug": "desk-slug"}, nil)
 	if b := env.article(lib.draftB); b.Slug != "desk-slug" || b.AuthorID != writerB.ID {
 		t.Errorf("editor update = %+v", b)
 	}
 
-	// 下書き以外（公開中・校閲待ち）は編集者でも変更できない（案も作らない）。
-	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.publishedB, "title": "x"}), "下書き（draft）の記事だけ", "published")
-	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.reviewEditor, "title": "x"}), "review")
-	if b := env.article(lib.publishedB); b.Title != "鈴木の研究紹介" || b.Status != article.StatusPublished {
+	// 公開中・校閲待ちの記事は編集者でも直接は変えない（スラッグは断り、文章は案にする）。
+	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.publishedB, "slug": "x"}), "公開中の記事では slug を変えられません")
+	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.reviewEditor, "slug": "x"}), "校閲待ちの記事では slug を変えられません")
+	if b := env.article(lib.publishedB); b.Title != "鈴木の研究紹介" || b.Slug != "suzuki-research" || b.Status != article.StatusPublished {
 		t.Errorf("published article changed: %+v", b)
 	}
-	if p, err := LoadProposal(ctx, env.db, lib.publishedB); err != nil || p != nil {
-		t.Errorf("proposal for a published article = %+v, %v", p, err)
-	}
 
-	// 他のユーザーが管理画面で編集中なら保存せず、案も預からない。
-	if _, err := locker.Acquire(ctx, lib.draftB, writerB.ID); err != nil {
-		t.Fatal(err)
+	// 他のユーザーが管理画面で編集中なら保存せず、案も預からない（下書きも公開中の記事も）。
+	for _, id := range []string{lib.draftB, lib.publishedB} {
+		if _, err := locker.Acquire(ctx, id, writerB.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
-	before, _ := LoadProposal(ctx, env.db, lib.draftB)
+	before, _ := LoadProposal(ctx, env.db, lib.publishedB)
 	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.draftB, "slug": "overwrite"}), "鈴木さんが管理画面で編集中")
 	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.draftB, "excerpt": "上書き"}), "鈴木さんが管理画面で編集中")
+	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.publishedB, "excerpt": "上書き"}), "鈴木さんが管理画面で編集中")
 	if b := env.article(lib.draftB); b.Slug != "desk-slug" || b.Excerpt != "" {
 		t.Errorf("locked article was overwritten: %+v", b)
 	}
-	if after, _ := LoadProposal(ctx, env.db, lib.draftB); after == nil || after.ID != before.ID {
+	if after, _ := LoadProposal(ctx, env.db, lib.publishedB); after == nil || after.ID != before.ID {
 		t.Errorf("proposal changed while locked: before %+v after %+v", before, after)
 	}
 	if by := lockedBy(t, env, lib.draftB); by != writerB.ID {
@@ -1179,7 +1187,7 @@ func TestSaveDraftUpdate(t *testing.T) {
 	}
 	res = saveDraftResult{}
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftA, "excerpt": "自分で追記"}, &res)
-	if by := lockedBy(t, env, lib.draftA); by != writerA.ID || !res.NeedsConfirmation {
+	if by := lockedBy(t, env, lib.draftA); by != writerA.ID || res.NeedsConfirmation || env.article(lib.draftA).Excerpt != "自分で追記" {
 		t.Errorf("own lock holder = %q, want kept (result %+v)", by, res)
 	}
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftA, "slug": "own-locked"}, &res)
@@ -1209,7 +1217,7 @@ func TestSubmitForReview(t *testing.T) {
 	if len(comments) != 1 || comments[0].UserID != writerA.ID || comments[0].Content != "【校閲申請】写真の掲載許可は取得済みです" {
 		t.Errorf("comments = %+v", comments)
 	}
-	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"校閲申請（MCP）"}) {
+	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"校閲申請（MCP: test）"}) {
 		t.Errorf("revisions = %v", got)
 	}
 	if by := lockedBy(t, env, lib.draftA); by != "" {

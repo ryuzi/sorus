@@ -88,6 +88,8 @@
   </section>
   {{end}}
 
+  {{if $d.ReaderActions}}{{template "mcp_actions" $}}{{end}}
+
   {{/* OAuth 2.1 で連携を許可したアプリ（Task 1 の mcpTokensData.OAuthApps）。取り消すと、そのアプリのアクセストークンは使えなくなる。 */}}
   <section id="oauth-apps" class="mb-6 rounded-xl border border-neutral-200 bg-white shadow-sm" aria-labelledby="oauth-apps-title">
     <h2 id="oauth-apps-title" class="flex items-center border-b border-neutral-200 px-4 py-3 text-sm font-semibold text-neutral-800">{{if $ja}}{{if $d.ShowOwner}}連携中のアプリ（全員分）{{else}}連携中のアプリ{{end}}{{else}}{{if $d.ShowOwner}}Connected apps (everyone){{else}}Connected apps{{end}}{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}Web・スマホの AI アプリで「許可」したものです。心当たりのないアプリや使わなくなったアプリは「取り消す」を押すと、すぐに接続できなくなります。{{else}}Apps you allowed from web and mobile AI apps. Press "Revoke" on an app you do not recognize or no longer use to disconnect it immediately.{{end}}</span></span></h2>

@@ -378,12 +378,28 @@ type syncAwareTokenStore struct {
 
 // Authenticate は mcp.TokenStore を満たす。
 func (t *syncAwareTokenStore) Authenticate(ctx context.Context, rawToken string) (*auth.User, error) {
-	u, err := t.inner.Authenticate(ctx, rawToken)
+	u, _, err := t.AuthenticateConnection(ctx, rawToken)
+	return u, err
+}
+
+// AuthenticateConnection は mcp.ConnectionAuthenticator を満たす。inner が AI 接続の名前（API トークンの名前・
+// OAuth で許可した AI アプリの名前）を返せるなら、それも返す（版の履歴のコメントと書き込みの記録に使う）。
+func (t *syncAwareTokenStore) AuthenticateConnection(ctx context.Context, rawToken string) (*auth.User, string, error) {
+	var (
+		u    *auth.User
+		conn string
+		err  error
+	)
+	if ca, ok := t.inner.(mcp.ConnectionAuthenticator); ok {
+		u, conn, err = ca.AuthenticateConnection(ctx, rawToken)
+	} else {
+		u, err = t.inner.Authenticate(ctx, rawToken)
+	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !syncUserUsableQ(ctx, t.db, u.ID, clockNow()) {
-		return nil, mcp.ErrInvalidToken
+		return nil, "", mcp.ErrInvalidToken
 	}
-	return u, nil
+	return u, conn, nil
 }

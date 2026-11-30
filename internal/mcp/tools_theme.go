@@ -80,7 +80,7 @@ func (s *Server) themeTools() []*tool {
 				Name:  "cms_install_theme",
 				Title: "テーマの取り込み",
 				Description: "GitHub・GitLab のリポジトリ URL、https の .zip の URL、または Base64 で符号化した Zip から独自テーマを取り込みます。" +
-					"url と zip_base64 のどちらか一方を指定してください。同じ ID の独自テーマは置き換えます（適用はしません。適用は cms_activate_theme）。管理者のみ実行できます。",
+					"url と zip_base64 のどちらか一方を指定してください。同じ ID の独自テーマは置き換えます（適用はしません。適用は cms_activate_theme）。管理者のみ実行できます。" + readerActionNote,
 				InputSchema: objectSchema(map[string]any{
 					"url":        stringProp("取り込み元の URL（GitHub・GitLab のリポジトリ、または https の .zip）"),
 					"zip_base64": stringProp("テーマの Zip を Base64 で符号化した文字列（theme.json と theme.css を含むこと）"),
@@ -93,7 +93,7 @@ func (s *Server) themeTools() []*tool {
 			info: toolInfo{
 				Name:        "cms_activate_theme",
 				Title:       "テーマの適用",
-				Description: "公開サイトに適用するテーマを切り替えます。theme_id は cms_list_themes で確認してください。管理者のみ実行できます。",
+				Description: "公開サイトに適用するテーマを切り替えます。theme_id は cms_list_themes で確認してください。管理者のみ実行できます。" + readerActionNote,
 				InputSchema: objectSchema(map[string]any{
 					"theme_id": stringProp("適用するテーマの ID"),
 				}, "theme_id"),
@@ -105,7 +105,7 @@ func (s *Server) themeTools() []*tool {
 			info: toolInfo{
 				Name:        "cms_uninstall_theme",
 				Title:       "テーマの削除",
-				Description: "取り込んだ独自テーマを削除します。ビルトインテーマと適用中のテーマは削除できません。管理者のみ実行できます。",
+				Description: "取り込んだ独自テーマを削除します。ビルトインテーマと適用中のテーマは削除できません。管理者のみ実行できます。" + readerActionNote,
 				InputSchema: objectSchema(map[string]any{
 					"theme_id": stringProp("削除する独自テーマの ID"),
 				}, "theme_id"),

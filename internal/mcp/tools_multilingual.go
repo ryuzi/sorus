@@ -272,8 +272,8 @@ func (s *Server) toolCreateTranslation(ctx context.Context, user *auth.User, raw
 		}
 		return nil, err
 	}
-	s.snapshot(ctx, target, user, "翻訳作成（MCP）")
-	s.changed(target.ID)
+	s.snapshot(ctx, target, user, "翻訳作成")
+	s.changed(ctx, target.ID)
 
 	row, err := s.articleRowByID(ctx, target.ID)
 	if err != nil {
@@ -325,7 +325,7 @@ func (s *Server) proposeTranslation(ctx context.Context, user *auth.User, target
 	if err != nil {
 		return nil, err
 	}
-	msg := s.proposalMessage(summary)
+	msg := s.proposalMessage(replacingLead, summary)
 	if kind == ProposalTranslationSync {
 		return syncTranslationResult{Article: row, EditPath: editPath, EditURL: editURL, Message: msg, NeedsConfirmation: true, Proposal: summary}, nil
 	}

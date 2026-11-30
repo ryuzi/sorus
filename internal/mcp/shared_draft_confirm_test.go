@@ -42,7 +42,7 @@ func seedTranslationPair(env *testEnv) (jaID, enID string) {
 }
 
 // 執筆者は、管理画面と同じく、MCP でも他の執筆者の非公開の記事を一覧・取得でき、下書きを更新・申請できる。
-// 公開中・予約中・校閲待ちの記事を変えられないこと（既存の保護）は保つ。
+// 公開中・予約中・校閲待ちの記事を直接は変えられないこと（既存の保護。文章の変更は変更案になる）は保つ。
 func TestWriterSharesTeamArticlesLikeAdmin(t *testing.T) {
 	env := newTestEnv(t, Config{AI: &fakeAI{}})
 	lib := seedLibrary(env)
@@ -78,18 +78,21 @@ func TestWriterSharesTeamArticlesLikeAdmin(t *testing.T) {
 	if b := env.article(lib.draftB); b.Slug != "suzuki-draft" || b.AuthorID != writerB.ID {
 		t.Errorf("teammate draft after save = %+v", b)
 	}
-	// 文章（抜粋・本文など）の変更は、自分の記事と同じく変更案として預かる。
-	var proposed saveDraftResult
-	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftB, "excerpt": "山田が追記"}, &proposed)
-	if b := env.article(lib.draftB); b.Excerpt != "" || !proposed.NeedsConfirmation {
-		t.Errorf("teammate excerpt change = %+v (result %+v)", b, proposed)
+	// 文章（抜粋・本文など）の変更も、自分の下書きと同じくそのまま保存する（書き手は変わらない）。
+	var saved saveDraftResult
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftB, "excerpt": "山田が追記"}, &saved)
+	if b := env.article(lib.draftB); b.Excerpt != "山田が追記" || saved.NeedsConfirmation || b.AuthorID != writerB.ID {
+		t.Errorf("teammate excerpt change = %+v (result %+v)", b, saved)
 	}
 
-	// 既存の保護: 公開中・校閲待ちの記事は執筆者には変更できない。
-	expectContains(t, env.toolErr(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.publishedB, "title": "x"}), "下書き（draft）の記事だけ")
-	expectContains(t, env.toolErr(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.reviewEditor, "title": "x"}), "下書き（draft）の記事だけ")
-	if b := env.article(lib.publishedB); b.Title != "鈴木の研究紹介" {
-		t.Errorf("published article changed: %+v", b)
+	// 既存の保護: 公開中・校閲待ちの記事は執筆者には直接は変えられない（変更案になり、記事は変わらない）。
+	for _, id := range []string{lib.publishedB, lib.reviewEditor} {
+		before := env.article(id)
+		var res saveDraftResult
+		env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": id, "title": "x"}, &res)
+		if b := env.article(id); !res.NeedsConfirmation || b.Title != before.Title || !b.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Errorf("%s changed by a writer: %+v (result %+v)", id, b, res)
+		}
 	}
 
 	// 翻訳の状態にも他の執筆者の下書きが出る。翻訳の作成もできる。
@@ -176,8 +179,10 @@ func TestCreateTranslationDoesNotRollBackConcurrentChange(t *testing.T) {
 // 案が置き換わるだけで記事は変わらない。校閲申請は今の記事の内容で行い、案は反映しない。
 func TestProposalCannotBeAppliedThroughMCP(t *testing.T) {
 	env := newTestEnv(t, Config{AI: &fakeAI{}})
+	// 読者に見える状態を変える道具もオンにして、どの道具も案の反映の代わりにならないことを確かめる。
+	env.allowReaderActions(ReaderActions()...)
 	lib := seedLibrary(env)
-	before := env.article(lib.draftB)
+	before := env.article(lib.publishedB)
 
 	var tools struct {
 		Tools []struct {
@@ -196,36 +201,46 @@ func TestProposalCannotBeAppliedThroughMCP(t *testing.T) {
 	}
 
 	var first, second saveDraftResult
-	args := map[string]any{"article_id": lib.draftB, "content_markdown": "AIの書き直し"}
+	args := map[string]any{"article_id": lib.publishedB, "content_markdown": "AIの書き直し"}
 	env.toolOK(writerB.ID, "cms_save_draft", args, &first)
 	env.toolOK(writerB.ID, "cms_save_draft", args, &second)
-	if !first.NeedsConfirmation || !second.NeedsConfirmation || second.Proposal.ID == first.Proposal.ID || !second.Proposal.ReplacedPrevious {
-		t.Errorf("resending the same change = %+v then %+v", first.Proposal, second.Proposal)
+	if !first.NeedsConfirmation || !second.NeedsConfirmation || first.Proposal == nil || second.Proposal == nil ||
+		second.Proposal.ID == first.Proposal.ID || !second.Proposal.ReplacedPrevious {
+		t.Fatalf("resending the same change = %+v then %+v", first.Proposal, second.Proposal)
 	}
-	if !strings.HasSuffix(second.Proposal.ConfirmPath, "/admin/articles/"+lib.draftB+"/edit#article-proposal") ||
+	if !strings.HasSuffix(second.Proposal.ConfirmPath, "/admin/articles/"+lib.publishedB+"/edit#article-proposal") ||
 		!slices.Equal(second.Proposal.ChangedFields, []string{"content_markdown"}) || second.Proposal.ProposedBy != "鈴木" {
 		t.Errorf("proposal summary = %+v", second.Proposal)
 	}
 	for _, extra := range []map[string]any{
-		{"article_id": lib.draftB, "proposal_id": second.Proposal.ID},
-		{"article_id": lib.draftB, "confirmed": true, "content_markdown": "AIの書き直し"},
+		{"article_id": lib.publishedB, "proposal_id": second.Proposal.ID},
+		{"article_id": lib.publishedB, "confirmed": true, "content_markdown": "AIの書き直し"},
 	} {
 		expectContains(t, env.toolErr(writerB.ID, "cms_save_draft", extra), "引数が正しくありません")
 	}
-	if a := env.article(lib.draftB); a.ContentMarkdown != before.ContentMarkdown || !a.UpdatedAt.Equal(before.UpdatedAt) {
+	if a := env.article(lib.publishedB); a.ContentMarkdown != before.ContentMarkdown || !a.UpdatedAt.Equal(before.UpdatedAt) {
 		t.Errorf("article changed through MCP: %q", a.ContentMarkdown)
 	}
 
-	env.toolOK(writerB.ID, "cms_submit_for_review", map[string]any{"article_id": lib.draftB}, nil)
-	if a := env.article(lib.draftB); a.Status != article.StatusReview || a.ContentMarkdown != before.ContentMarkdown {
+	// 下書きに預かった案（翻訳の再同期）も、校閲申請は今の記事の内容で行い、案は反映しない。
+	_, enID := seedTranslationPair(env)
+	mustExec(t, env.db, `UPDATE articles SET is_outdated = 1 WHERE id = ?`, enID)
+	var synced syncTranslationResult
+	env.toolOK(writerB.ID, "cms_sync_translation", map[string]any{"article_id": enID}, &synced)
+	draftBefore := env.article(enID)
+	if !synced.NeedsConfirmation || synced.Proposal == nil {
+		t.Fatalf("sync proposal = %+v", synced)
+	}
+	env.toolOK(writerB.ID, "cms_submit_for_review", map[string]any{"article_id": enID}, nil)
+	if a := env.article(enID); a.Status != article.StatusReview || a.ContentMarkdown != draftBefore.ContentMarkdown {
 		t.Errorf("review submit applied the proposal: %+v", a)
 	}
 	// 編集長の承認・公開（cms_approve_and_publish）も、案ではなく校閲した内容を公開する。
-	env.toolOK(editor.ID, "cms_approve_and_publish", map[string]any{"article_id": lib.draftB}, nil)
-	if a := env.article(lib.draftB); a.Status != article.StatusPublished || a.ContentMarkdown != before.ContentMarkdown {
+	env.toolOK(editor.ID, "cms_approve_and_publish", map[string]any{"article_id": enID}, nil)
+	if a := env.article(enID); a.Status != article.StatusPublished || a.ContentMarkdown != draftBefore.ContentMarkdown {
 		t.Errorf("approve and publish applied the proposal: %+v", a)
 	}
-	if p, err := LoadProposal(context.Background(), env.db, lib.draftB); err != nil || p == nil || p.ID != second.Proposal.ID {
+	if p, err := LoadProposal(context.Background(), env.db, enID); err != nil || p == nil || p.ID != synced.Proposal.ID {
 		t.Errorf("proposal after review submit and approval = %+v, %v", p, err)
 	}
 }
@@ -239,15 +254,19 @@ func TestProposalFailuresLeaveArticleUnchanged(t *testing.T) {
 	env := newTestEnv(t, Config{AI: f, Logger: log.New(&logs, "", 0)})
 	jaID, enID := seedTranslationPair(env)
 	mustExec(t, env.db, `UPDATE articles SET is_outdated = 1, content_markdown = ? WHERE id = ?`, secret, jaID)
-	before := env.article(enID)
+	// cms_save_draft の変更案は、公開中の記事で確かめる（下書きはそのまま保存するため）。
+	liveID := env.seed(article.Article{Title: "公開中", ContentMarkdown: "公開中の本文", AuthorID: writerB.ID, Status: article.StatusPublished})
+	befores := map[string]*article.Article{enID: env.article(enID), liveID: env.article(liveID)}
 	unchanged := func(label string) {
 		t.Helper()
-		a := env.article(enID)
-		if a.Title != before.Title || a.ContentMarkdown != before.ContentMarkdown || !a.UpdatedAt.Equal(before.UpdatedAt) {
-			t.Errorf("%s: article changed: %+v", label, a)
-		}
-		if p, err := LoadProposal(context.Background(), env.db, enID); err != nil || p != nil {
-			t.Errorf("%s: proposal stored: %+v, %v", label, p, err)
+		for id, before := range befores {
+			a := env.article(id)
+			if a.Title != before.Title || a.ContentMarkdown != before.ContentMarkdown || !a.UpdatedAt.Equal(before.UpdatedAt) {
+				t.Errorf("%s: article changed: %+v", label, a)
+			}
+			if p, err := LoadProposal(context.Background(), env.db, id); err != nil || p != nil {
+				t.Errorf("%s: proposal stored: %+v, %v", label, p, err)
+			}
 		}
 	}
 
@@ -260,24 +279,29 @@ func TestProposalFailuresLeaveArticleUnchanged(t *testing.T) {
 
 	// 他の人が管理画面で編集中なら、AI を呼ぶ前に断る。
 	locker := lock.NewLocker(env.db, 0)
-	if _, err := locker.Acquire(context.Background(), enID, writerA.ID); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{enID, liveID} {
+		if _, err := locker.Acquire(context.Background(), id, writerA.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.last.op = ""
 	expectContains(t, env.toolErr(writerB.ID, "cms_sync_translation", map[string]any{"article_id": enID}), "山田さんが管理画面で編集中")
 	expectContains(t, env.toolErr(writerB.ID, "cms_create_translation", map[string]any{"source_article_id": jaID, "target_lang": "en"}), "山田さんが管理画面で編集中")
 	expectContains(t, env.toolErr(writerB.ID, "cms_save_draft", map[string]any{"article_id": enID, "content_markdown": secret}), "山田さんが管理画面で編集中")
+	expectContains(t, env.toolErr(writerB.ID, "cms_save_draft", map[string]any{"article_id": liveID, "content_markdown": secret}), "山田さんが管理画面で編集中")
 	if f.last.op != "" {
 		t.Errorf("AI was called while another user holds the lock: %s", f.last.op)
 	}
 	unchanged("locked")
-	if err := locker.Release(context.Background(), enID, writerA.ID); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{enID, liveID} {
+		if err := locker.Release(context.Background(), id, writerA.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// 案の保存に失敗したら、エラーを返して記事は変えない。
 	mustExec(t, env.db, `ALTER TABLE settings RENAME TO settings_unavailable`)
-	msg := env.toolErr(writerB.ID, "cms_save_draft", map[string]any{"article_id": enID, "content_markdown": secret})
+	msg := env.toolErr(writerB.ID, "cms_save_draft", map[string]any{"article_id": liveID, "content_markdown": secret})
 	mustExec(t, env.db, `ALTER TABLE settings_unavailable RENAME TO settings`)
 	if strings.Contains(msg, secret) {
 		t.Errorf("error message contains the proposal: %s", msg)

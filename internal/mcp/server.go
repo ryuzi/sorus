@@ -381,7 +381,7 @@ func (s *Server) serveStreamable(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusMethodNotAllowed, "method not allowed: use POST")
 		return
 	}
-	user, ok := s.authorize(w, r)
+	user, conn, ok := s.authorize(w, r)
 	if !ok {
 		return
 	}
@@ -397,7 +397,7 @@ func (s *Server) serveStreamable(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	status, out := s.handleBody(r.Context(), user, body)
+	status, out := s.handleBody(withConnection(r.Context(), conn), user, body)
 	if out == nil {
 		w.WriteHeader(status)
 		return
@@ -405,9 +405,9 @@ func (s *Server) serveStreamable(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, out)
 }
 
-// authorize は Origin・Bearer トークン・ユーザーの権限を検査し、通れば発行したユーザーを返す。
+// authorize は Origin・Bearer トークン・ユーザーの権限を検査し、通れば発行したユーザーと AI 接続の名前（分からなければ空）を返す。
 // 通らなければ応答を書き込んで ok = false を返す。
-func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (*auth.User, bool) {
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (user *auth.User, conn string, ok bool) {
 	// 401 には、OAuth 2.1 に対応した AI アプリが認可サーバーを見つけられるよう、保護されたリソースのメタデータ
 	// （RFC 9728）の URL を付ける。秘匿したパス（BasePath が DefaultBasePath でない）で動かすときは、公開の
 	// /.well-known/oauth-protected-resource に秘匿したパスを載せないよう、このエンドポイント専用のメタデータ
@@ -420,24 +420,34 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (*auth.User, 
 	if !ok {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cms-mcp", `+metadata)
 		writeHTTPError(w, http.StatusUnauthorized, "unauthorized: Authorization: Bearer <token> is required")
-		return nil, false
+		return nil, "", false
 	}
-	user, err := s.tokens.Authenticate(r.Context(), token)
+	user, conn, err := s.authenticate(r.Context(), token)
 	if errors.Is(err, ErrInvalidToken) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cms-mcp", error="invalid_token", `+metadata)
 		writeHTTPError(w, http.StatusUnauthorized, "unauthorized: invalid or expired token")
-		return nil, false
+		return nil, "", false
 	}
 	if err != nil {
 		s.logger.Printf("mcp: authenticate: %v", err)
 		writeHTTPError(w, http.StatusInternalServerError, "internal error")
-		return nil, false
+		return nil, "", false
 	}
 	if roleRank(user.Role) == 0 {
 		writeHTTPError(w, http.StatusForbidden, "forbidden: the token owner has no CMS role")
-		return nil, false
+		return nil, "", false
 	}
-	return user, true
+	return user, conn, true
+}
+
+// authenticate はトークンを照合し、発行したユーザーと AI 接続の名前を返す。TokenStore が名前を返せない
+// （ConnectionAuthenticator を満たさない）なら、名前は空にする。
+func (s *Server) authenticate(ctx context.Context, token string) (*auth.User, string, error) {
+	if ca, ok := s.tokens.(ConnectionAuthenticator); ok {
+		return ca.AuthenticateConnection(ctx, token)
+	}
+	user, err := s.tokens.Authenticate(ctx, token)
+	return user, "", err
 }
 
 // hostAllowed は要求の Host ヘッダーを受け付けるかを返す。書式の正しくない Host は常に断る。LoopbackOnly
@@ -594,7 +604,7 @@ func (s *Server) dispatch(ctx context.Context, user *auth.User, req *request) (a
 	case "ping":
 		return struct{}{}, nil
 	case "tools/list":
-		return s.listTools(), nil
+		return s.listTools(ctx), nil
 	case "tools/call":
 		var p callToolParams
 		if err := decodeParams(req.Params, &p); err != nil {
@@ -624,19 +634,23 @@ func (s *Server) dispatch(ctx context.Context, user *auth.User, req *request) (a
 
 // instructions は initialize でクライアント（AI エージェント）に渡す、このサーバーの使い方。
 const instructions = "SORUS は、あなたのPCの中で動くローカルファーストの執筆・発信ツールです。" +
-	"記事の作成・推敲は cms_save_draft（下書き保存）と cms_proofread（AI 推敲）で行い、仕上がったら cms_submit_for_review で校閲を申請してください。" +
-	"公開・承認は編集者が管理画面で行うため、このサーバーからは公開できません。" +
-	"管理画面と同じく、執筆チーム（執筆者・編集者・管理者）は他の人の下書きも閲覧・編集できます。" +
-	"既存の記事のタイトル・本文・抜粋を置き換える操作（cms_save_draft での更新、既存の翻訳の置き換え、cms_sync_translation）は、" +
-	"記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。SORUS の画面で人が差分を確かめて保存したときにだけ反映されるため、" +
-	"返された confirm_url を利用者に伝えてください。"
+	"記事の作成・推敲は cms_save_draft で行います。下書きはそのまま保存され、保存のたびに版（リビジョン）が記録されるため、人が版の履歴から戻せます。" +
+	"仕上がったら cms_submit_for_review で校閲を申請してください。" +
+	"公開中・予約中・校閲待ちの記事のタイトル・本文・抜粋を cms_save_draft で変えると、記事はすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
+	"SORUS の編集画面で人が差分を確かめて保存するまで、読者の見え方は変わりません。返された confirm_url を利用者に伝えてください。" +
+	"既存の翻訳の置き換え（cms_create_translation）と cms_sync_translation も変更案になります。" +
+	"読者に見える状態を変える操作（公開・予約・非公開・サイトへの反映・メニューやトップページの変更・テーマの取り込み/適用/削除）は既定でオフで、人が管理画面で行います。" +
+	"管理者が管理画面でオンにした操作だけがツールの一覧に出て、その操作に必要な役割（編集者・管理者）の接続で使えます。" +
+	"管理画面と同じく、執筆チーム（執筆者・編集者・管理者）は他の人の下書きも閲覧・編集できます。"
 
 // publicOnlyInstructions は PublicOnly のサーバーで instructions の代わりに渡す使い方。公開サーバーには
 // 管理画面が無いため、変更案は PC の sorus の「届いた原稿」で確かめてもらう。
 const publicOnlyInstructions = "SORUS の公開サーバーです。" +
-	"記事の作成・推敲は cms_save_draft（下書き保存）と cms_proofread（AI 推敲）で行い、仕上がったら cms_submit_for_review で校閲を申請してください。" +
-	"このサーバーには管理画面がありません。既存の記事のタイトル・本文・抜粋を置き換える操作は、記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
-	"利用者に、PC の SORUS の「届いた原稿」で差分を確かめるよう伝えてください。"
+	"記事の作成・推敲は cms_save_draft で行います。下書きはそのまま保存され、保存のたびに版（リビジョン）が記録されます。" +
+	"仕上がったら cms_submit_for_review で校閲を申請してください。" +
+	"このサーバーには管理画面がありません。予約中・校閲待ちの記事のタイトル・本文・抜粋の変更と、既存の翻訳の置き換えは、記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
+	"利用者に、PC の SORUS の「届いた原稿」で差分を確かめるよう伝えてください。公開中の記事は、PC の SORUS で直してください。" +
+	"読者に見える状態を変える操作（公開・予約・非公開・サイトへの反映・メニューやトップページの変更・テーマの取り込み/適用/削除）は、このサーバーではオフです。PC の SORUS の管理画面で人が行います。"
 
 func (s *Server) initialize(p initializeParams) initializeResult {
 	return initializeResult{
@@ -745,19 +759,28 @@ func NewDBTokenStore(db *sqlx.DB) *DBTokenStore {
 // 発行したユーザーが削除されたトークンは外部キーの CASCADE で消えるため、無効になる。
 // 照合できたトークンの last_used_at を lastUsedInterval ごとに更新する（失敗しても認証は成功させる）。
 func (s *DBTokenStore) Authenticate(ctx context.Context, rawToken string) (*auth.User, error) {
+	user, _, err := s.AuthenticateConnection(ctx, rawToken)
+	return user, err
+}
+
+// AuthenticateConnection は Authenticate と同じく照合し、AI 接続の名前（API トークンの名前か、OAuth で許可した
+// AI アプリの名前。名前の無いアプリはクライアント ID）もあわせて返す（ConnectionAuthenticator）。
+func (s *DBTokenStore) AuthenticateConnection(ctx context.Context, rawToken string) (*auth.User, string, error) {
 	if rawToken == "" || len(rawToken) > maxTokenBytes {
-		return nil, ErrInvalidToken
+		return nil, "", ErrInvalidToken
 	}
 	now := s.now().UTC()
 	var row struct {
 		TokenID string `db:"token_id"`
 		// Stale は last_used_at が未記録か lastUsedInterval より古いか。
 		Stale bool `db:"stale"`
+		// Conn は AI 接続の名前（API トークンの名前）。
+		Conn string `db:"conn_name"`
 		auth.User
 	}
 	// 日時の比較は SQLite の julianday で行い、保存形式の違い（タイムゾーン表記など）に左右されないようにする。
 	err := s.db.GetContext(ctx, &row, `SELECT t.id AS token_id,
-			(t.last_used_at IS NULL OR julianday(t.last_used_at) <= julianday(?)) AS stale,
+			(t.last_used_at IS NULL OR julianday(t.last_used_at) <= julianday(?)) AS stale, t.name AS conn_name,
 			u.id, u.username, u.display_name, u.password_hash, u.role, u.created_at
 		FROM mcp_tokens t JOIN users u ON u.id = t.user_id
 		WHERE t.token_hash = ? AND (t.expires_at IS NULL OR julianday(t.expires_at) > julianday(?))`,
@@ -766,41 +789,43 @@ func (s *DBTokenStore) Authenticate(ctx context.Context, rawToken string) (*auth
 		return s.authenticateOAuth(ctx, rawToken, now)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("mcp: authenticate: %w", err)
+		return nil, "", fmt.Errorf("mcp: authenticate: %w", err)
 	}
 	if row.Stale {
 		_, _ = s.db.ExecContext(ctx, `UPDATE mcp_tokens SET last_used_at = ? WHERE id = ?`, now, row.TokenID)
 	}
 	// パスワードハッシュはツールの処理に不要なため持ち回らない。
 	row.User.PasswordHash = ""
-	return &row.User, nil
+	return &row.User, row.Conn, nil
 }
 
 // authenticateOAuth は OAuth 2.1 で発行したアクセストークンを oauth_tokens と照合し、取り消されておらず期限内なら
-// 連携を許可したユーザーを返す。照合できたトークンの last_used_at を lastUsedInterval ごとに更新する。
-func (s *DBTokenStore) authenticateOAuth(ctx context.Context, rawToken string, now time.Time) (*auth.User, error) {
+// 連携を許可したユーザーと AI アプリの名前を返す。照合できたトークンの last_used_at を lastUsedInterval ごとに更新する。
+func (s *DBTokenStore) authenticateOAuth(ctx context.Context, rawToken string, now time.Time) (*auth.User, string, error) {
 	var row struct {
 		TokenID string `db:"token_id"`
 		Stale   bool   `db:"stale"`
+		Conn    string `db:"conn_name"`
 		auth.User
 	}
 	err := s.db.GetContext(ctx, &row, `SELECT t.id AS token_id,
 			(t.last_used_at IS NULL OR julianday(t.last_used_at) <= julianday(?)) AS stale,
+			COALESCE(NULLIF(c.client_name, ''), t.client_id) AS conn_name,
 			u.id, u.username, u.display_name, u.password_hash, u.role, u.created_at
-		FROM oauth_tokens t JOIN users u ON u.id = t.user_id
+		FROM oauth_tokens t JOIN users u ON u.id = t.user_id LEFT JOIN oauth_clients c ON c.client_id = t.client_id
 		WHERE t.token_hash = ? AND t.revoked_at IS NULL AND julianday(t.expires_at) > julianday(?)`,
 		now.Add(-lastUsedInterval), HashToken(rawToken), now)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrInvalidToken
+		return nil, "", ErrInvalidToken
 	}
 	if err != nil {
-		return nil, fmt.Errorf("mcp: authenticate oauth: %w", err)
+		return nil, "", fmt.Errorf("mcp: authenticate oauth: %w", err)
 	}
 	if row.Stale {
 		_, _ = s.db.ExecContext(ctx, `UPDATE oauth_tokens SET last_used_at = ? WHERE id = ?`, now, row.TokenID)
 	}
 	row.User.PasswordHash = ""
-	return &row.User, nil
+	return &row.User, row.Conn, nil
 }
 
 // sessionRegistry は旧仕様の HTTP+SSE のセッション。
@@ -878,7 +903,7 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusMethodNotAllowed, "method not allowed: use GET")
 		return
 	}
-	user, ok := s.authorize(w, r)
+	user, _, ok := s.authorize(w, r)
 	if !ok {
 		return
 	}
@@ -944,7 +969,7 @@ func (s *Server) serveSSEMessage(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusMethodNotAllowed, "method not allowed: use POST")
 		return
 	}
-	user, ok := s.authorize(w, r)
+	user, conn, ok := s.authorize(w, r)
 	if !ok {
 		return
 	}
@@ -957,7 +982,7 @@ func (s *Server) serveSSEMessage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	status, out := s.handleBody(r.Context(), user, body)
+	status, out := s.handleBody(withConnection(r.Context(), conn), user, body)
 	if status >= http.StatusBadRequest {
 		writeJSON(w, status, out)
 		return

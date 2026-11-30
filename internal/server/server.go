@@ -947,6 +947,8 @@ func (s *Server) routes() {
 	authed.POST("/settings/mcp", s.handleMCPTokenCreate, aiOnly)
 	authed.POST("/settings/mcp/:id/revoke", s.handleMCPTokenRevoke, aiOnly)
 	authed.POST("/settings/mcp/oauth/:id/revoke", s.handleOAuthAppRevoke, aiOnly)
+	// 読者に見える状態を変える MCP の道具（公開・非公開・サイトへの反映など）のオン/オフ。既定はすべてオフで、管理者だけが変える。
+	authed.POST("/settings/mcp/actions", s.handleMCPReaderActions, aiOnly, adminOnly)
 	// 公開サーバー（同期 API で接続中）の MCP 連携。接続先とトークンはサイトで1つのため、ローカルの管理者だけが扱う
 	// （ライターがローカルの admin のトークンで公開サーバーの admin の権限を得ないようにする。handlers_remote_mcp.go）。
 	remoteMCPAdmin := auth.RequireRole(auth.RoleAdmin)

@@ -82,14 +82,14 @@ func TestSaveDraftKind(t *testing.T) {
 		t.Errorf("page kind = %q, want page", page.Article.Kind)
 	}
 
-	// 更新で kind を省略すると現在の種類を保ち、指定すると変える。本文の変更は案として預かり、種類はそのまま。
+	// 更新で kind を省略すると現在の種類を保ち、指定すると変える。下書きの本文の変更はそのまま保存し、種類はそのまま。
 	var updated saveDraftResult
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": page.Article.ID, "content_markdown": "量子計算"}, &updated)
-	if a := env.article(page.Article.ID); a.Kind != article.KindPage || a.ContentMarkdown != "" || !updated.NeedsConfirmation {
+	if a := env.article(page.Article.ID); a.Kind != article.KindPage || a.ContentMarkdown != "量子計算" || updated.NeedsConfirmation {
 		t.Errorf("after update without kind: kind %q body %q (result %+v)", a.Kind, a.ContentMarkdown, updated)
 	}
-	if p, err := LoadProposal(context.Background(), env.db, page.Article.ID); err != nil || p == nil || p.Changes.Kind != nil {
-		t.Errorf("proposal without kind = %+v, %v", p, err)
+	if p, err := LoadProposal(context.Background(), env.db, page.Article.ID); err != nil || p != nil {
+		t.Errorf("proposal for a draft = %+v, %v", p, err)
 	}
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": post.Article.ID, "kind": "page"}, &updated)
 	if updated.Article.Kind != article.KindPage {

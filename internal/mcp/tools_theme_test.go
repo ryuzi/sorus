@@ -34,7 +34,7 @@ func newThemeTestEnv(t *testing.T) *themeTestEnv {
 		t.Fatal(err)
 	}
 	var changed atomic.Int32
-	env := newTestEnv(t, Config{
+	env := newReaderActionTestEnv(t, Config{
 		ThemesDir:      dir,
 		ThemeCatalog:   catalog,
 		ThemeMu:        new(sync.Mutex),
@@ -213,7 +213,7 @@ func TestInstallThemeFromURL(t *testing.T) {
 }
 
 func TestInstallThemeWithoutThemesDir(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	expectContains(t, env.toolErr(admin.ID, "cms_install_theme", map[string]any{"zip_base64": themeZipBase64(t, "corporate")}), "保存先が設定されていない")
 	// 一覧と適用はビルトインテーマで動く。
 	var list listThemesResult
