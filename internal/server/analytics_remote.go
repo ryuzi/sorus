@@ -223,7 +223,9 @@ func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnal
 	if err := p.ready(ctx); err != nil {
 		return nil, err
 	}
-	key := "report\x00" + remoteProbeKey(p.cfg) + "\x00" + strconv.Itoa(days)
+	days = syncAnalyticsDays(days)
+	day := clockNow().In(p.s.timeLocation()).Format(time.DateOnly)
+	key := "report\x00" + remoteProbeKey(p.cfg) + "\x00" + day + "\x00" + strconv.Itoa(days)
 	if v, err, ok := remoteAnalyticsCached(key); ok {
 		if err != nil {
 			return nil, err
@@ -233,7 +235,11 @@ func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnal
 	cctx, cancel := context.WithTimeout(ctx, remoteAnalyticsTimeout)
 	defer cancel()
 	var out SyncAnalyticsReportResponse
-	if err := callRemote(cctx, p.cfg, SyncRequest{Action: SyncActionAnalyticsReport, Days: days}, &out); err != nil {
+	err := callRemote(cctx, p.cfg, SyncRequest{Action: SyncActionAnalyticsReport, Days: days}, &out)
+	if err == nil && (out.Action != SyncActionAnalyticsReport || out.Days != days || len(out.Daily) != days) {
+		err = &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable}
+	}
+	if err != nil {
 		err = remoteAnalyticsFailure(err)
 		if ctx.Err() == nil {
 			rememberRemoteAnalytics(key, nil, err, remoteAnalyticsFailureTTL)
@@ -246,7 +252,7 @@ func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnal
 
 // localIDsBySlug は slugs のスラッグを持つ、この PC の記事（ゴミ箱を除く）の ID をスラッグごとに返す。
 func (p remoteAnalyticsProvider) localIDsBySlug(ctx context.Context, slugs []string) (map[string]string, error) {
-	refs, err := p.s.analyticsArticleRefs(ctx, "slug", slugs)
+	refs, err := analyticsArticleRefs(ctx, p.s.db, "slug", slugs)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +264,7 @@ func (p remoteAnalyticsProvider) localIDsBySlug(ctx context.Context, slugs []str
 }
 
 // Report は公開サーバーの数字を analytics.Report にする。よく読まれているページは、同じスラッグの記事がこの PC にあれば
-// その記事（タイトルと開く先は topPageRows が PC の記事から付ける）、無ければ公開サーバーでのパスとタイトルにする。
+// 編集リンクをその記事に付ける。公開リンクは PC の設定にかかわらず公開サーバーでのパスを使う。
 // PC に無い記事は照合済み（Unmatched）として渡し、topPageRows がパスで PC の記事と照合し直さないようにする（公開
 // サーバーにだけあるトップのページ / を、PC のトップのページとして出さない）。
 func (p remoteAnalyticsProvider) Report(ctx context.Context, days int) (analytics.Report, error) {
@@ -283,19 +289,15 @@ func (p remoteAnalyticsProvider) Report(ctx context.Context, days int) (analytic
 		TopPages:  make([]analytics.PageViews, 0, len(pages)),
 		Referrers: make([]analytics.ReferrerViews, 0, len(res.Referrers)),
 	}
-	for _, d := range res.Daily[:min(len(res.Daily), MaxSyncAnalyticsDays)] {
+	for _, d := range res.Daily {
 		r.Daily = append(r.Daily, analytics.DailyPoint{Date: d.Date, Views: d.Views, Visitors: d.Visitors})
 	}
 	for _, pg := range pages {
-		if id, ok := local[pg.Slug]; ok {
-			r.TopPages = append(r.TopPages, analytics.PageViews{ArticleID: id, Title: pg.Title, Views: pg.Views})
+		if !strings.HasPrefix(pg.Path, "/") || strings.HasPrefix(pg.Path, "//") {
 			continue
 		}
-		// 公開サーバーのパスは、この PC の公開 URL の起点に続けて開く先にするため、サイト内のパス（/ で始まり // でない）
-		// だけを使う。
-		if path := pg.Path; strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") {
-			r.TopPages = append(r.TopPages, analytics.PageViews{Path: path, Title: pg.Title, Views: pg.Views, Unmatched: true})
-		}
+		id := local[pg.Slug]
+		r.TopPages = append(r.TopPages, analytics.PageViews{Path: pg.Path, Title: pg.Title, ArticleID: id, Views: pg.Views, Unmatched: id == ""})
 	}
 	for _, ref := range res.Referrers[:min(len(res.Referrers), analytics.TopLimit)] {
 		r.Referrers = append(r.Referrers, analytics.ReferrerViews{Host: ref.Host, Views: ref.Views})

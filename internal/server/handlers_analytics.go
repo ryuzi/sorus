@@ -282,6 +282,10 @@ func (s *Server) topPageRows(ctx context.Context, pages []analytics.PageViews) (
 			}
 			row = popularRow{Path: p.Path, Title: p.Title, PublicURL: origin + cleanPublicPath(p.Path)}
 			key = "path:" + cleanPublicPath(p.Path)
+		} else if p.ArticleID != "" && p.Path != "" {
+			// 公開サーバーの数字: 公開リンクは公開サーバーでのパス（PC とトップのページの設定が違っても同じページを開く）、
+			// 編集リンクはスラッグで照合した PC の記事。
+			row.PublicURL = origin + cleanPublicPath(p.Path)
 		} else if article.IsVisible(&article.Article{Status: row.Status, PublishedAt: row.PublishedAt}, now) {
 			row.PublicURL = origin + publicURLPath(row.Kind, row.Slug, fronts.forLang(row.Lang), row.Lang)
 		}

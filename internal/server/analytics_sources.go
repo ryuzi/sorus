@@ -14,7 +14,7 @@ const analyticsDays = 30
 const (
 	// analyticsOK は選んだ出どころの数字を出す。
 	analyticsOK = "ok"
-	// analyticsFallback は外部の解析サービスから取得できず、この SORUS が数えた数字を出す（Notice に理由）。
+	// analyticsFallback は外部の解析サービスから取得できず、次の出どころの数字を出す（Notice に理由）。
 	analyticsFallback = "fallback"
 	// analyticsUnmeasurable はこの構成では読者の訪問を数えられず、外部の解析サービスもつないでいない。
 	// 数字・グラフは出さず、理由と選べる道を出す。
@@ -101,7 +101,7 @@ func (s *Server) builtinAnalyticsMeasurable() bool { return !s.cfg.Desktop }
 // 数字だけを読む（記事一覧のたびにダッシュボード全体の数字を読まないため）。
 //
 // 選ぶ順: 外部の出どころ（externalAnalyticsCandidates の順）で取得できた最初のもの → 内蔵の集計（数えられる構成のとき）
-// → 測れない（analyticsUnmeasurable。fetch は呼ばない）。外部の出どころで取得に失敗したら飛ばし、内蔵の数字に理由
+// → 測れない（analyticsUnmeasurable。fetch は呼ばない）。外部の出どころで取得に失敗したら飛ばし、次の出どころの数字に理由
 // （Notice）を添える。測れない構成でも理由は残す（デスクトップ版で外部の接続が切れたことに気づけるように）。数字を出さない
 // と分かった出どころ（errAnalyticsUnsupported）は、理由を添えずに飛ばす。内蔵の集計の読み出し（DB）の失敗だけをエラーと
 // して返す。
@@ -122,7 +122,15 @@ func (s *Server) selectAnalytics(ctx context.Context, days int, fetch func(analy
 			}
 			continue
 		}
-		v.State, v.SourceLabel, v.Notice = analyticsOK, c.SourceLabel, ""
+		v.State, v.SourceLabel = analyticsOK, c.SourceLabel
+		if v.Notice != "" {
+			v.State = analyticsFallback
+			// 汎用の理由は「この SORUS が数えた数字を表示」と書くため、後ろの外部の出どころの数字を出すときは
+			// 出どころに触れない文にする（出どころは SourceLabel が示す）。
+			if v.Notice == analyticsNoticeExternalError {
+				v.Notice = analyticsNoticeExternalErrorUnmeasurable
+			}
+		}
 		if c.DetailURL != "" {
 			v.DetailURL = c.DetailURL
 		}

@@ -42,7 +42,15 @@ type CompactResult struct {
 // 足した行は同じトランザクションで消すため、何度実行しても二重に数えない（2回目以降は何もしない）。
 // 今日より後の日付の行（タイムゾーンを変える前に記録したものなど）には触れない。
 func (s *Service) Compact(ctx context.Context) (CompactResult, error) {
+	// RecordViewFrom は mu を持ったまま日付を決めてイベントを積む。mu の下で今日を決めれば、前日までの日付の
+	// イベントはすべて積み終わっている。それらを保存してから圧縮する（流入元の上位50件を一部の数で選ばないため）。
+	// 保存に失敗したら圧縮を延期する（積んだ数はメモリに残り、次の保存で書く）。
+	s.mu.Lock()
 	today := s.now().In(s.loc)
+	s.mu.Unlock()
+	if err := s.flushBeforeCompact(ctx); err != nil {
+		return CompactResult{}, err
+	}
 	todayDate := s.date(today)
 	cutoff := s.date(today.AddDate(0, 0, -(DailyRetentionDays - 1)))
 
@@ -128,6 +136,25 @@ func (s *Service) Compact(ctx context.Context) (CompactResult, error) {
 		return CompactResult{}, fmt.Errorf("analytics: compact: commit: %w", err)
 	}
 	return res, nil
+}
+
+// flushBeforeCompact は集計ワーカーに、積まれたイベントを取り込んで保存させ、その結果を待つ。保存に失敗した数は
+// メモリに残り、次の保存で書く。
+func (s *Service) flushBeforeCompact(ctx context.Context) error {
+	reply := make(chan error, 1)
+	select {
+	case s.flushRequests <- reply:
+		select {
+		case err := <-reply:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	case <-s.done:
+		return s.closeErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Maintain は Compact を行い、行を動かしたときだけ件数をログに1行出す。1日に1回（起動直後にも）定期処理から呼ぶ

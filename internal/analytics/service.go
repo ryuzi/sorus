@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+
+	"sorus/internal/article"
 )
 
 const (
@@ -53,17 +55,18 @@ type aggregate struct{ views, unique int64 }
 // totals by Compact, so the stored data stays bounded. Daily dates are calendar days in the service's location
 // (see WithLocation). Service is also the built-in Provider (SourceBuiltin).
 type Service struct {
-	db       *sqlx.DB
-	loc      *time.Location
-	now      func() time.Time
-	mu       sync.Mutex // protects closed, salt rotation, and channel sends
-	closed   bool
-	day      string
-	salt     []byte
-	events   chan event
-	stop     chan struct{}
-	done     chan struct{}
-	closeErr error
+	db            *sqlx.DB
+	loc           *time.Location
+	now           func() time.Time
+	mu            sync.Mutex // protects closed, salt rotation, and channel sends
+	closed        bool
+	day           string
+	salt          []byte
+	events        chan event
+	flushRequests chan chan error
+	stop          chan struct{}
+	done          chan struct{}
+	closeErr      error
 }
 
 // Option configures a Service.
@@ -82,7 +85,7 @@ func WithClock(now func() time.Time) Option {
 
 // NewService starts a service that flushes pending aggregates every ten seconds.
 func NewService(db *sqlx.DB, opts ...Option) *Service {
-	s := &Service{db: db, events: make(chan event, bufferSize), stop: make(chan struct{}), done: make(chan struct{})}
+	s := &Service{db: db, events: make(chan event, bufferSize), flushRequests: make(chan chan error), stop: make(chan struct{}), done: make(chan struct{})}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -240,6 +243,12 @@ func (s *Service) run() {
 		siteTotals[e.date] = s
 		referrerTotals[e.date+"\x00"+e.referrer]++
 	}
+	// Capture the queue length so incoming views cannot starve a requested flush.
+	drain := func() {
+		for range len(s.events) {
+			consume(<-s.events)
+		}
+	}
 	for {
 		select {
 		case e := <-s.events:
@@ -248,16 +257,11 @@ func (s *Service) run() {
 			if err := flush(); err != nil {
 				s.rememberError(err)
 			}
+		case reply := <-s.flushRequests:
+			drain()
+			reply <- flush()
 		case <-s.stop:
-			for {
-				select {
-				case e := <-s.events:
-					consume(e)
-				default:
-					goto drained
-				}
-			}
-		drained:
+			drain()
 			if err := flush(); err != nil {
 				s.rememberError(err)
 			}
@@ -336,19 +340,36 @@ func (s *Service) GetSiteStats(days int) ([]Stats, error) {
 // Service は内蔵の集計の Provider。
 var _ Provider = (*Service)(nil)
 
+// reportReader binds all the queries in a report to one reference time in the site's location.
+type reportReader struct {
+	db         sqlx.QueryerContext
+	today      time.Time
+	publicOnly bool
+}
+
+// PublicSnapshot reads sync analytics from the caller's read-only transaction. Only pages
+// visible to readers at the reference time can appear in the publish server's ranking.
+func (s *Service) PublicSnapshot(tx *sqlx.Tx) Provider {
+	return reportReader{db: tx, today: s.now().In(s.loc), publicOnly: true}
+}
+
 // Report は直近 days 日（今日を含む）の内蔵の集計を返す（SourceBuiltin）。日付はサービスのタイムゾーンの暦日。
 // TopPages は記事 ID とタイトルだけを持つ（公開 URL は画面側が記事の種類・トップページの設定から決める）。
 // days が 1 未満なら 1 日とみなす。
 func (s *Service) Report(ctx context.Context, days int) (Report, error) {
+	return reportReader{db: s.db, today: s.now().In(s.loc)}.Report(ctx, days)
+}
+
+func (reader reportReader) Report(ctx context.Context, days int) (Report, error) {
 	days = max(days, 1)
-	today := s.now().In(s.loc)
+	today := reader.today
 	start := today.AddDate(0, 0, -(days - 1))
 	prevStart := start.AddDate(0, 0, -days)
-	from, to := s.date(start), s.date(today)
+	from, to := start.Format(time.DateOnly), today.Format(time.DateOnly)
 
 	var rows []Stats
-	if err := s.db.SelectContext(ctx, &rows, `SELECT date, views, unique_visitors FROM site_views_daily WHERE date BETWEEN ? AND ?`,
-		s.date(prevStart), to); err != nil {
+	if err := sqlx.SelectContext(ctx, reader.db, &rows, `SELECT date, views, unique_visitors FROM site_views_daily WHERE date BETWEEN ? AND ?`,
+		prevStart.Format(time.DateOnly), to); err != nil {
 		return Report{}, fmt.Errorf("analytics: report site views: %w", err)
 	}
 	byDate := make(map[string]Totals, len(rows))
@@ -357,23 +378,29 @@ func (s *Service) Report(ctx context.Context, days int) (Report, error) {
 	}
 	r := Report{Source: SourceBuiltin, Daily: make([]DailyPoint, 0, days), TopPages: []PageViews{}, Referrers: []ReferrerViews{}}
 	for i := range days {
-		d := s.date(start.AddDate(0, 0, i))
+		d := start.AddDate(0, 0, i).Format(time.DateOnly)
 		t := byDate[d]
 		r.Daily = append(r.Daily, DailyPoint{Date: d, Views: t.Views, Visitors: t.Visitors})
 		r.Period.Views, r.Period.Visitors = r.Period.Views+t.Views, r.Period.Visitors+t.Visitors
-		p := byDate[s.date(prevStart.AddDate(0, 0, i))]
+		p := byDate[prevStart.AddDate(0, 0, i).Format(time.DateOnly)]
 		r.PrevPeriod.Views, r.PrevPeriod.Visitors = r.PrevPeriod.Views+p.Views, r.PrevPeriod.Visitors+p.Visitors
 	}
-	r.Today, r.Yesterday = byDate[to], byDate[s.date(today.AddDate(0, 0, -1))]
+	r.Today, r.Yesterday = byDate[to], byDate[today.AddDate(0, 0, -1).Format(time.DateOnly)]
 
 	var pages []struct {
 		ArticleID string `db:"article_id"`
 		Title     string `db:"title"`
 		Views     int64  `db:"views"`
 	}
-	if err := s.db.SelectContext(ctx, &pages, `SELECT v.article_id, a.title, SUM(v.views) AS views
+	filter := ""
+	args := []any{from, to}
+	if reader.publicOnly {
+		filter = " AND a.slug <> '' AND " + article.VisibleCondition
+		args = append(args, article.StatusPublished, today.UTC())
+	}
+	if err := sqlx.SelectContext(ctx, reader.db, &pages, `SELECT v.article_id, a.title, SUM(v.views) AS views
 		FROM article_views_daily v JOIN articles a ON a.id = v.article_id
-		WHERE v.date BETWEEN ? AND ? GROUP BY v.article_id ORDER BY views DESC, v.article_id LIMIT ?`, from, to, TopLimit); err != nil {
+		WHERE v.date BETWEEN ? AND ?`+filter+` GROUP BY v.article_id ORDER BY views DESC, v.article_id LIMIT ?`, append(args, TopLimit)...); err != nil {
 		return Report{}, fmt.Errorf("analytics: report top pages: %w", err)
 	}
 	for _, p := range pages {
@@ -383,7 +410,7 @@ func (s *Service) Report(ctx context.Context, days int) (Report, error) {
 		Host  string `db:"host"`
 		Views int64  `db:"views"`
 	}
-	if err := s.db.SelectContext(ctx, &refs, `SELECT host, SUM(views) AS views FROM referrer_views_daily
+	if err := sqlx.SelectContext(ctx, reader.db, &refs, `SELECT host, SUM(views) AS views FROM referrer_views_daily
 		WHERE date BETWEEN ? AND ? GROUP BY host ORDER BY views DESC, host LIMIT ?`, from, to, TopLimit); err != nil {
 		return Report{}, fmt.Errorf("analytics: report referrers: %w", err)
 	}
@@ -395,12 +422,16 @@ func (s *Service) Report(ctx context.Context, days int) (Report, error) {
 
 // ArticleViews は記事 ID ごとの直近 days 日（今日を含む）の閲覧数を返す。days が 1 未満なら 1 日とみなす。
 func (s *Service) ArticleViews(ctx context.Context, days int) (map[string]int64, error) {
-	from, to := s.period(max(days, 1))
+	return reportReader{db: s.db, today: s.now().In(s.loc)}.ArticleViews(ctx, days)
+}
+
+func (reader reportReader) ArticleViews(ctx context.Context, days int) (map[string]int64, error) {
+	from, to := reader.today.AddDate(0, 0, 1-max(days, 1)).Format(time.DateOnly), reader.today.Format(time.DateOnly)
 	var rows []struct {
 		ArticleID string `db:"article_id"`
 		Views     int64  `db:"views"`
 	}
-	if err := s.db.SelectContext(ctx, &rows, `SELECT article_id, SUM(views) AS views FROM article_views_daily
+	if err := sqlx.SelectContext(ctx, reader.db, &rows, `SELECT article_id, SUM(views) AS views FROM article_views_daily
 		WHERE date BETWEEN ? AND ? GROUP BY article_id`, from, to); err != nil {
 		return nil, fmt.Errorf("analytics: article views: %w", err)
 	}
