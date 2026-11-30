@@ -77,7 +77,8 @@ func NormalizeSyncAPIPath(raw string) (string, error) {
 const (
 	// SyncActionSubmitDraft は記事と添付画像を提出し、校閲待ちとして保存する（writer, editor, admin）。
 	SyncActionSubmitDraft = "submit_draft"
-	// SyncActionFetchPending は校閲待ちの記事の一覧を本文とともに返す（editor, admin）。
+	// SyncActionFetchPending は校閲待ちの記事の一覧を本文とともに返す（editor, admin）。AI アプリからの確認待ちの
+	// 変更案がある公開中の記事も、SyncPendingResponse.Proposals で返す。
 	SyncActionFetchPending = "fetch_pending"
 	// SyncActionPublishArticle は校閲待ちの記事を公開する（editor, admin）。Article・Images を付けると記事更新と公開を一度に行う。
 	SyncActionPublishArticle = "publish_article"
@@ -558,6 +559,9 @@ type SyncProposalSummary struct {
 	HasTitle        bool      `json:"has_title"`
 	HasExcerpt      bool      `json:"has_excerpt"`
 	HasContent      bool      `json:"has_content"`
+	// Connection は案を出した AI 接続の名前（トークンの名前か OAuth で許可したアプリの名前）。分からなければ無い。
+	// 記録しない古い公開サーバーの応答にも無い。
+	Connection string `json:"connection,omitempty"`
 }
 
 // SyncConflictResponse は、PC が最後に取得したとき（SyncRequest.BaseUpdatedAt）から公開サーバーの記事が変わっていたため
@@ -610,6 +614,11 @@ type SyncPendingResponse struct {
 	// Drafts は下書きの記事（更新日時の古い順）。公開サーバーで書かれた下書きを PC で続きから書けるようにする。
 	// 知らない古い公開サーバーの応答には無い。
 	Drafts []SyncPendingArticle `json:"drafts,omitempty"`
+	// Proposals は AI アプリからの確認待ちの変更案（PendingProposal）がある公開中の記事（更新日時の古い順）。PC の SORUS は
+	// 案を自分の同じ記事に写し、編集画面で差分を確かめて反映・保存・公開する（反映・破棄したら resolve_proposal の discard で
+	// ここから消す）。該当が無ければ空配列。公開中の記事への案を受け付けない古い公開サーバーの応答には無く、読んだ側では
+	// nil になる（server_info の Proposals と同じ）。
+	Proposals []SyncPendingArticle `json:"proposals"`
 }
 
 // SyncPublishResponse は publish_article・schedule_article・unschedule_article の応答。Article は操作した後の記事。
@@ -635,6 +644,8 @@ type SyncServerInfoResponse struct {
 	AISwitch bool `json:"ai_switch,omitempty"`
 	// Analytics は analytics_report（公開サーバーが数えた読者の数字の読み出し）に対応しているか。
 	Analytics bool `json:"analytics,omitempty"`
+	// Proposals は、AI アプリ（MCP）から公開中の記事への変更案を受け付け、fetch_pending の Proposals で返すか。
+	Proposals bool `json:"proposals,omitempty"`
 }
 
 // MaxSyncAnalyticsDays は analytics_report で読める期間（日）の上限。日別の詳細は90日だけ残し、レポートは前の期間も

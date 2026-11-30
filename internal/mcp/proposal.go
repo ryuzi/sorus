@@ -57,6 +57,13 @@ type Proposal struct {
 	// （原文の言語が変わったかを確かめられない）。
 	SourceLang string          `json:"source_lang,omitempty"`
 	Changes    ProposalChanges `json:"changes"`
+	// Connection は案を出した AI 接続の名前（API トークンの名前か OAuth で許可したアプリの名前。分からなければ空）。
+	Connection string `json:"connection,omitempty"`
+	// Remote は、公開サーバーに届いた案を PC の SORUS が写したものか（ID は公開サーバーの案の ID）。写した案を
+	// 反映・破棄したら、PC は公開サーバーの案も消す（internal/server の remote_proposals.go）。
+	Remote bool `json:"remote,omitempty"`
+	// ProposedByName は、提案者がこの SORUS のユーザーでないとき（公開サーバーから写した案）の提案者の名前。
+	ProposedByName string `json:"proposed_by_name,omitempty"`
 }
 
 // IsTranslation は案が原文を訳した翻訳の案（cms_create_translation・cms_sync_translation）かを返す。
@@ -273,7 +280,7 @@ func (s *Server) stageProposal(ctx context.Context, user *auth.User, a *article.
 	if err := s.recheckNotCheckedOut(ctx, a.ID); err != nil {
 		return nil, err
 	}
-	p := &Proposal{ArticleID: a.ID, Kind: kind, ProposedBy: user.ID, Changes: changes}
+	p := &Proposal{ArticleID: a.ID, Kind: kind, ProposedBy: user.ID, Changes: changes, Connection: connectionName(ctx)}
 	if src != nil {
 		p.SourceArticleID, p.SourceBase, p.SourceLang = src.ID, SourceFingerprint(src), src.Lang
 	}
