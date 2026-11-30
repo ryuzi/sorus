@@ -197,7 +197,7 @@ func captureLogs(env *testEnv) *lockedBuffer {
 // expectNoToken は API トークンが画面・ログのどこにも出ていないことを確かめる。
 func expectNoToken(t *testing.T, where, text string) {
 	t.Helper()
-	if strings.Contains(text, cfTestToken) || strings.Contains(text, "THIS-MUST-NEVER-BE-SHOWN") {
+	if strings.Contains(text, cfTestToken[:10]) || strings.Contains(text, "THIS-MUST-NEVER-BE-SHOWN") {
 		t.Errorf("%s contains the Cloudflare API token", where)
 	}
 }
@@ -495,7 +495,7 @@ func TestCloudflareAnalyticsConnectionTest(t *testing.T) {
 	f.respond(http.StatusUnauthorized, `{"errors":[{"message":"Unauthorized"}]}`)
 	expectContains(t, test(generalFormWithCloudflare("", cfTestAccount)), "接続できませんでした。API トークンかアカウント ID が正しくないか、トークンに「アカウント分析の読み取り」の許可がありません。",
 		`data-flash-error="true"`)
-	f.respond(http.StatusBadGateway, `{"errors":[{"message":"error for Bearer `+cfTestToken+`"}]}`)
+	f.respond(http.StatusBadGateway, `{"errors":[{"message":"upstream failure"},{"message":"`+strings.Repeat("x", 190)+cfTestToken+`"}]}`)
 	expectContains(t, test(generalFormWithCloudflare("", cfTestAccount)), "Cloudflare に接続できませんでした。インターネットにつながっているかを確かめて")
 	f.respond(http.StatusOK, `{"data":null,"errors":[{"message":"error for Bearer `+cfTestToken+`"}]}`)
 	expectContains(t, test(generalFormWithCloudflare("", cfTestAccount)), "（理由: error for Bearer [redacted]）")
@@ -621,50 +621,50 @@ func TestCloudflareFailureIsRememberedBriefly(t *testing.T) {
 	expectContains(t, c.get("/admin").Body, notice)
 	calls(1)
 	c.get("/admin/articles?status=published")
-	calls(2) // 記事ごとの閲覧数は別の問い合わせ
+	calls(1)
 	for _, path := range []string{"/admin", "/admin/articles?status=published", "/admin/articles/" + keion + "/edit"} {
 		c.get(path)
 	}
-	calls(2)
+	calls(1)
 
 	// 2 分のあいだは、Cloudflare が直っていても覚えた失敗を使う。
 	f.healthy()
 	advance(analytics.CloudflareFailureTTL - time.Second)
 	expectContains(t, c.get("/admin").Body, notice)
-	calls(2)
+	calls(1)
 	// 2 分過ぎたら問い直す。
 	advance(2 * time.Second)
 	body := c.get("/admin").Body
 	expectContains(t, body, fromCF)
 	expectNotContains(t, body, `id="analytics-notice"`)
-	calls(3)
+	calls(2)
 
 	// 基本設定を保存したら、覚えた失敗を捨てて問い直す。
 	failing()
 	advance(analytics.CloudflareCacheTTL)
 	expectContains(t, c.get("/admin").Body, notice)
-	calls(4)
+	calls(3)
 	f.healthy()
 	expectRedirect(t, c.postForm("/admin/settings/general", generalFormWithCloudflare("", cfTestAccount)), "/admin/settings/general?flash=settings_saved")
 	expectContains(t, c.get("/admin").Body, fromCF)
-	calls(5)
+	calls(4)
 
 	// 接続テストは、覚えた失敗があっても必ず Cloudflare に問い合わせ、覚えた失敗（記事ごとの閲覧数も）を捨てる。
 	failing()
 	advance(analytics.CloudflareCacheTTL)
 	c.get("/admin")
 	c.get("/admin/articles?status=published")
-	calls(7)
+	calls(5)
 	f.healthy()
 	if res := env.server.testCloudflareAnalytics(context.Background(), "ja"); !res.OK {
 		t.Fatalf("connection test after a remembered failure: %+v", res)
 	}
-	calls(8)
+	calls(6)
 	list := c.get("/admin/articles?status=published").Body
 	expectContains(t, list, "閲覧数（30日）: "+fromCF)
-	calls(9)
+	calls(7)
 	expectContains(t, c.get("/admin").Body, fromCF)
-	calls(9) // 接続テストで読んだ数字を使う
+	calls(7) // 接続テストで読んだ数字を使う
 
 	// 接続テストの失敗も 2 分覚える（直後に開いた画面を待たせない）。画面のボタンから押した接続テストも問い合わせ直す。
 	failing()
@@ -673,9 +673,9 @@ func TestCloudflareFailureIsRememberedBriefly(t *testing.T) {
 		form.Set(formCFAnalyticsTest, "1")
 		return c.postForm("/admin/settings/general", form).Body
 	}(), "Cloudflare に接続できませんでした。")
-	calls(10)
+	calls(8)
 	expectContains(t, c.get("/admin").Body, notice)
-	calls(10)
+	calls(8)
 }
 
 // Cloudflare から取得できなければ、内蔵の数字に戻し、理由を平易な1行で出す（トークン・Cloudflare の文言は出さない）。
