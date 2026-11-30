@@ -278,3 +278,45 @@ func mustExec(t *testing.T, db *sqlx.DB, query string, args ...any) {
 		t.Fatalf("%s: %v", query, err)
 	}
 }
+
+func TestCompactFlushesPastDayBeforeRanking(t *testing.T) {
+	for _, failFlush := range []bool{false, true} {
+		t.Run(fmt.Sprintf("flush_error_%t", failFlush), func(t *testing.T) {
+			db := analyticsDB(t)
+			now := time.Date(2026, 11, 29, 23, 59, 0, 0, jst)
+			s := compactService(t, db, &now)
+			day := s.date(now)
+			for i := range ReferrerDailyCap {
+				mustExec(t, db, `INSERT INTO referrer_views_daily VALUES (?,?,10)`, day, fmt.Sprintf("h%02d.example", i))
+			}
+			mustExec(t, db, `INSERT INTO referrer_views_daily VALUES (?,'late.example',9)`, day)
+			for range 2 {
+				if !s.RecordViewFrom("a1", "192.0.2.1", "Mozilla/5.0", "late.example") {
+					t.Fatal("view rejected")
+				}
+			}
+			now = now.Add(2 * time.Minute)
+			if failFlush {
+				mustExec(t, db, `CREATE TRIGGER block_flush BEFORE INSERT ON site_views_daily BEGIN SELECT RAISE(ABORT, 'flush failed'); END`)
+				if _, err := s.Compact(t.Context()); err == nil {
+					t.Error("compaction succeeded during failed flush")
+				}
+				var other int
+				if err := db.Get(&other, `SELECT COUNT(*) FROM referrer_views_daily WHERE host=?`, OtherHost); err != nil || other != 0 {
+					t.Fatalf("partial day compacted: other rows=%d, err=%v", other, err)
+				}
+				mustExec(t, db, `DROP TRIGGER block_flush`)
+			}
+			if _, err := s.Compact(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var top, other, total int
+			if err := db.QueryRow(`SELECT COALESCE(SUM(CASE WHEN host='late.example' THEN views END),0), SUM(CASE WHEN host=? THEN views END), SUM(views) FROM referrer_views_daily WHERE date=?`, OtherHost, day).Scan(&top, &other, &total); err != nil {
+				t.Fatal(err)
+			}
+			if top != 11 || other != 10 || total != 511 {
+				t.Errorf("late=%d other=%d total=%d, want 11/10/511", top, other, total)
+			}
+		})
+	}
+}

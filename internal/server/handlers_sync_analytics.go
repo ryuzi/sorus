@@ -11,6 +11,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"sort"
 
@@ -41,11 +42,17 @@ func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 	}
 	ctx := c.Request().Context()
 	days := syncAnalyticsDays(req.Days)
-	r, err := s.analytics.Report(ctx, days)
+	tx, err := s.db.BeginTxx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
-	views, err := s.analytics.ArticleViews(ctx, days)
+	defer tx.Rollback()
+	snapshot := s.analytics.PublicSnapshot(tx)
+	r, err := snapshot.Report(ctx, days)
+	if err != nil {
+		return err
+	}
+	views, err := snapshot.ArticleViews(ctx, days)
 	if err != nil {
 		return err
 	}
@@ -56,8 +63,11 @@ func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 	for _, p := range r.TopPages {
 		ids = append(ids, p.ArticleID)
 	}
-	refs, err := s.analyticsArticleRefs(ctx, "id", ids)
+	refs, err := analyticsArticleRefs(ctx, tx, "id", ids)
 	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	byID := make(map[string]analyticsArticleRef, len(refs))
@@ -123,7 +133,7 @@ const analyticsArticleRefsChunk = 500
 
 // analyticsArticleRefs は記事 ID（by が "id"）またはスラッグ（by が "slug"）が values のどれかに当たる、ゴミ箱に無い記事を
 // 返す。空の値は無視する。公開サーバーは記事 ID で、PC はスラッグで照合する（PC と公開サーバーで記事 ID が違うため）。
-func (s *Server) analyticsArticleRefs(ctx context.Context, by string, values []string) ([]analyticsArticleRef, error) {
+func analyticsArticleRefs(ctx context.Context, db sqlx.QueryerContext, by string, values []string) ([]analyticsArticleRef, error) {
 	column := "id"
 	if by == "slug" {
 		column = "slug"
@@ -144,7 +154,7 @@ func (s *Server) analyticsArticleRefs(ctx context.Context, by string, values []s
 			return nil, err
 		}
 		var rows []analyticsArticleRef
-		if err := s.db.SelectContext(ctx, &rows, q, args...); err != nil {
+		if err := sqlx.SelectContext(ctx, db, &rows, q, args...); err != nil {
 			return nil, err
 		}
 		out = append(out, rows...)

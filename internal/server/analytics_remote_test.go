@@ -25,6 +25,11 @@ func useAdvancingClock(t *testing.T) (advance func(time.Duration)) {
 	if j := base.In(jst); j.Hour() == 23 && j.Minute() >= 30 {
 		base = time.Date(j.Year(), j.Month(), j.Day()+1, 0, 30, 0, 0, jst)
 	}
+	return useAdvancingClockFrom(t, base)
+}
+
+func useAdvancingClockFrom(t *testing.T, base time.Time) func(time.Duration) {
+	t.Helper()
 	var now atomic.Int64
 	now.Store(base.UnixNano())
 	prev := clockNow
@@ -353,7 +358,7 @@ func TestRemoteAnalyticsInviteProblems(t *testing.T) {
 }
 
 // 外部の出どころの順: Cloudflare Web Analytics → 公開サーバー。Cloudflare から取得できれば Cloudflare、できなければ公開サーバーの
-// 数字を出す（理由の1行は出さない）。公開サーバーの出どころはデスクトップ版だけ（サーバー版は自分で数える）。
+// 数字と Cloudflare の失敗理由を出す。公開サーバーの出どころはデスクトップ版だけ（サーバー版は自分で数える）。
 func TestRemoteAnalyticsCandidateOrder(t *testing.T) {
 	useAdvancingClock(t)
 	e := newAnalyticsRemoteEnv(t)
@@ -371,8 +376,7 @@ func TestRemoteAnalyticsCandidateOrder(t *testing.T) {
 	f.respond(http.StatusInternalServerError, `{"errors":[{"message":"boom"}]}`)
 	cloudflareAnalyticsCache.Clear()
 	body := e.pc.get("/admin").Body
-	expectContains(t, body, "公開サーバーが数えた数字です")
-	expectNotContains(t, body, `id="analytics-notice"`)
+	expectContains(t, body, "公開サーバーが数えた数字です", `id="analytics-notice"`, "Cloudflare Web Analytics に接続できず")
 	if got := todayViews(t, body); got != "50" {
 		t.Errorf("today views = %s, want 50 from the public server", got)
 	}
@@ -470,10 +474,61 @@ func TestRemoteAnalyticsServerOnlyFrontPage(t *testing.T) {
 	if n := strings.Count(pop, `href="/admin/articles/`+e.localIDs["about"]+`/edit" class="popular-edit`); n != 1 {
 		t.Errorf("edit buttons for the PC front page = %d, want 1 (only for its own numbers)", n)
 	}
-	about := pop[indexOf(t, pop, "研究室の紹介（PC）"):]
-	expectContains(t, about[:indexOf(t, about, "</li>")], `>40</span> PV`)
+	title := indexOf(t, pop, "研究室の紹介（PC）")
+	about := pop[strings.LastIndex(pop[:title], "<li"):]
+	expectContains(t, about[:indexOf(t, about, "</li>")], `href="/about"`, `>40</span> PV`, `href="/admin/articles/`+e.localIDs["about"]+`/edit"`)
 	server := pop[indexOf(t, pop, "公開サーバーのトップ"):]
 	server = server[:indexOf(t, server, "</li>")]
 	expectContains(t, server, `>25</span> PV`)
 	expectNotContains(t, server, "popular-edit")
+}
+
+func TestRemoteAnalyticsCacheAtMidnight(t *testing.T) {
+	today := time.Now().In(jst)
+	advance := useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst))
+	e := newAnalyticsRemoteEnv(t)
+	if got := todayViews(t, e.pc.get("/admin").Body); got != "50" {
+		t.Fatalf("before midnight: got %s views", got)
+	}
+	advance(2 * time.Minute)
+	if got := todayViews(t, e.pc.get("/admin").Body); got != "0" {
+		t.Errorf("after midnight: got %s views, want 0", got)
+	}
+	if n := e.counter.count(SyncActionAnalyticsReport); n != 2 {
+		t.Errorf("analytics_report calls = %d, want 2", n)
+	}
+}
+
+func TestRemoteAnalyticsResponseValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		valid      bool
+	}{
+		{"empty report", `{"action":"analytics_report","days":1,"daily":[{"date":"2026-11-29","views":0,"visitors":0}],"top_pages":[],"referrers":[],"articles":[]}`, true},
+		{"empty object", `{}`, false},
+		{"wrong action", `{"action":"server_info","days":1,"daily":[{}]}`, false},
+		{"wrong period", `{"action":"analytics_report","days":2,"daily":[{}]}`, false},
+		{"missing day", `{"action":"analytics_report","days":1,"daily":[]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := fakeSyncServer(t, func(action string) (int, string) {
+				if action == SyncActionServerInfo {
+					return http.StatusOK, `{"action":"server_info","analytics":true}`
+				}
+				return http.StatusOK, tc.body
+			})
+			local, _ := connectDesktopTo(t, remote.srv.URL, auth.RoleEditor)
+			view, err := local.server.analyticsView(t.Context(), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.valid {
+				if !view.Measurable() || view.SourceLabel != analyticsLabelRemote || view.Report.Today.Views != 0 || len(view.Report.Daily) != 1 {
+					t.Errorf("empty report = %+v", view)
+				}
+			} else if view.Measurable() || view.Notice != analyticsNoticeRemoteFailed {
+				t.Errorf("invalid report accepted: %+v", view)
+			}
+		})
+	}
 }

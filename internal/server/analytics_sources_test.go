@@ -127,10 +127,19 @@ func TestAnalyticsViewSelectsSource(t *testing.T) {
 	if v = view(); v.State != analyticsFallback || v.Notice != "analytics_test_notice" {
 		t.Fatalf("fallback with a notice key = %+v", v)
 	}
-	// 前の候補が失敗しても、後ろの候補で取得できればその数字（理由は出さない）。
+	// 前の候補が失敗しても、後ろの候補で取得できればその数字と、前の候補で取得できなかった理由（直す理由に気づけるように）。
+	// 汎用の理由は「この SORUS が数えた数字」と書かない文にする。
 	useAnalyticsCandidates(t, failing, ext)
-	if v = view(); v.State != analyticsOK || v.SourceLabel != "analytics_test_source" || v.Notice != "" {
+	if v = view(); v.State != analyticsFallback || v.SourceLabel != "analytics_test_source" || v.Notice != analyticsNoticeExternalErrorUnmeasurable ||
+		v.Report.Source != analytics.SourceCloudflare {
 		t.Fatalf("second candidate view = %+v", v)
+	}
+	if views, av := articleViews(); views[keion] != 777 || av.SourceLabel != "analytics_test_source" || av.Notice != analyticsNoticeExternalErrorUnmeasurable {
+		t.Errorf("second candidate article views = %v (%+v)", views, av)
+	}
+	useAnalyticsCandidates(t, analyticsCandidate{Name: analytics.SourceCloudflare, Provider: fakeAnalytics{err: noticeError{"analytics_test_notice"}}}, ext)
+	if v = view(); v.State != analyticsFallback || v.SourceLabel != "analytics_test_source" || v.Notice != "analytics_test_notice" {
+		t.Fatalf("second candidate view with a notice key = %+v", v)
 	}
 	// 数字を出さないと分かった出どころ（公開サーバーが古いなど。errAnalyticsUnsupported）は、つないでいないのと同じく
 	// 飛ばし、理由を出さない。後ろの出どころは使う。

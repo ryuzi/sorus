@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -212,5 +213,61 @@ func TestSyncServerInfoAdvertisesAnalytics(t *testing.T) {
 	}
 	if analytics.SourceRemote != "remote" {
 		t.Errorf("SourceRemote = %q", analytics.SourceRemote)
+	}
+}
+
+func TestSyncAnalyticsTopPagesExcludeNonPublicBeforeRanking(t *testing.T) {
+	env, ids := newAnalyticsPublicServer(t)
+	for i := range analytics.TopLimit {
+		slug := fmt.Sprintf("deleted-%d", i)
+		id := seedArticle(t, env.db, article.Article{Title: slug, Slug: slug, ContentMarkdown: "body", Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+		seedViews(t, env.testEnv, id, 0, 100, 1)
+		if err := article.NewService(env.db).SoftDelete(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedViews(t, env.testEnv, ids["draft-one"], 0, 12, 1)
+	scheduled := seedArticle(t, env.db, article.Article{Title: "Scheduled", Slug: "scheduled-one", ContentMarkdown: "body", Status: article.StatusPublished, PublishedAt: ago(-time.Hour)})
+	seedViews(t, env.testEnv, scheduled, 0, 11, 1)
+	seedViews(t, env.testEnv, ids["about"], 0, 10, 1)
+	res := decodeSync[SyncAnalyticsReportResponse](t, env.call(env.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionAnalyticsReport}))
+	if len(res.TopPages) != 1 || res.TopPages[0].ArticleID != ids["about"] || res.TopPages[0].Views != 10 {
+		t.Errorf("top pages = %+v, want the public page with 10 views", res.TopPages)
+	}
+}
+
+func TestSyncAnalyticsSnapshotDuringFlush(t *testing.T) {
+	advance := useAdvancingClock(t)
+	env, ids := newAnalyticsPublicServer(t)
+	id := ids["about"]
+	seedViews(t, env.testEnv, id, 0, 10, 1)
+	tx, err := env.db.BeginTxx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	reader := env.server.analytics.PublicSnapshot(tx)
+	r, err := reader.Report(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.TopPages) != 1 || r.TopPages[0].Views != 10 {
+		t.Fatalf("top pages = %+v", r.TopPages)
+	}
+	writer := analytics.NewService(env.db, analytics.WithClock(clockNow), analytics.WithLocation(jst))
+	if !writer.RecordView(id, "192.0.2.1", "Mozilla/5.0") {
+		t.Fatal("flush fixture rejected")
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	views, err := reader.ArticleViews(t.Context(), 1)
+	if err != nil || views[id] != 10 {
+		t.Errorf("after flush: views = %v (%v), want 10", views, err)
+	}
+	advance(24 * time.Hour)
+	views, err = reader.ArticleViews(t.Context(), 1)
+	if err != nil || views[id] != 10 {
+		t.Errorf("after midnight: views = %v (%v), want 10", views, err)
 	}
 }
