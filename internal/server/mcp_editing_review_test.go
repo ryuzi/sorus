@@ -2,6 +2,8 @@ package server
 
 import (
 	"net/http"
+	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -103,4 +105,61 @@ func TestMCPPagesUseAISettingsName(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 編集ロックは利用者ごとのため、MCP が下書きの添付資料を変える間にも、同じ利用者が管理画面で記事を公開できる。公開された記事の
+// 添付資料は読者がダウンロードできるため、添付の追加・削除は、記事がまだ読んだときの版の下書きのときだけ、書き込みと同じ
+// トランザクションの中で確かめて行う。入れ違ったら何も変えずに断る（ファイルも残さない）。
+func TestMCPAttachmentsDoNotChangeArticlePublishedMeanwhile(t *testing.T) {
+	env := newTestEnv(t)
+	desk := env.loggedIn(chief)
+	token := issueMCPToken(desk, "agent", "30")
+	publish := func(id string) {
+		t.Helper()
+		form := url.Values{"title": {"公開する記事"}, "category_id": {"1"}, "content_markdown": {"本文"}, "action": {"publish"}}
+		expectRedirect(t, desk.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit?flash=published")
+	}
+	files := func() int {
+		t.Helper()
+		entries, err := os.ReadDir(env.attachmentDir)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+	orig := beforeMCPAttachmentWrite
+	t.Cleanup(func() { beforeMCPAttachmentWrite = orig })
+
+	// 追加: 下書きを確かめた後、ファイルを登録する前に公開された。
+	addID := desk.createArticle("添付を足す下書き", "本文")
+	beforeMCPAttachmentWrite = func(articleID string) { publish(articleID) }
+	mcpErr(t, env, token, "cms_add_attachment", map[string]any{"article_id": addID, "filename": "a.pdf", "data_base64": b64(pdfData)},
+		"記事が変わった", "資料を添付しませんでした")
+	if a, err := env.server.articles.GetByID(addID); err != nil || a.Status != article.StatusPublished {
+		t.Fatalf("article = %+v, %v", a, err)
+	}
+	if n := env.countAttachments(addID); n != 0 || files() != 0 {
+		t.Errorf("attachments of the published article = %d (files %d), want none", n, files())
+	}
+
+	// 削除: 下書きの添付資料を確かめた後、消す前に公開された。
+	beforeMCPAttachmentWrite = func(string) {}
+	removeID := desk.createArticle("添付を消す下書き", "本文")
+	att := mcpOK(t, env, token, "cms_add_attachment", map[string]any{"article_id": removeID, "filename": "b.pdf", "data_base64": b64(pdfData)})
+	attID := att["attachment"].(map[string]any)["id"].(string)
+	beforeMCPAttachmentWrite = func(articleID string) { publish(articleID) }
+	mcpErr(t, env, token, "cms_remove_attachment", map[string]any{"article_id": removeID, "attachment_id": attID},
+		"記事が変わった", "添付資料を削除しませんでした")
+	if n := env.countAttachments(removeID); n != 1 || files() != 1 {
+		t.Errorf("attachments of the published article = %d (files %d), want the one kept", n, files())
+	}
+}
+
+func (e *testEnv) countAttachments(articleID string) int {
+	e.t.Helper()
+	var n int
+	if err := e.db.Get(&n, `SELECT COUNT(*) FROM attachments WHERE article_id = ?`, articleID); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
 }

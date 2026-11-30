@@ -154,9 +154,11 @@ type Config struct {
 	ListAttachments func(ctx context.Context, articleID string) ([]Attachment, error)
 	// AddAttachment は記事に資料を、管理画面のアップロードと同じ検査（形式・中身・件数・サイズ）を通して添付する。
 	// 検査で断るときは toolError（NewToolError）を返すこと。
-	AddAttachment func(ctx context.Context, user *auth.User, articleID string, file FileUpload) (Attachment, error)
-	// RemoveAttachment は記事の添付資料を消し、消したか（無ければ false）を返す。
-	RemoveAttachment func(ctx context.Context, articleID, attachmentID string) (bool, error)
+	// 添付と同じトランザクションの中で記事がまだ base の版（ArticleVersion）かを確かめ、違えば添付せずに ErrArticleChanged を返すこと。
+	AddAttachment func(ctx context.Context, user *auth.User, articleID string, base ArticleVersion, file FileUpload) (Attachment, error)
+	// RemoveAttachment は記事の添付資料を消し、消したか（無ければ false）を返す。削除と同じトランザクションの中で記事がまだ
+	// base の版かを確かめ、違えば消さずに ErrArticleChanged を返すこと。
+	RemoveAttachment func(ctx context.Context, articleID string, base ArticleVersion, attachmentID string) (bool, error)
 	// MaxAttachmentBytes は添付資料1件の上限バイト数（管理画面と同じ値）。
 	MaxAttachmentBytes int64
 	// CreateCategory はカテゴリを、管理画面のカテゴリ設定と同じ検査を通して追加する。検査で断るときは toolError を返すこと。

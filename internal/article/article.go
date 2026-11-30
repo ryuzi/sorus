@@ -149,6 +149,8 @@ var (
 	// ErrRestoreConflict はゴミ箱の記事を戻すと、同じ翻訳グループの同じ言語の記事が2つになることを示す
 	// （idx_articles_group_lang はゴミ箱の記事を除いて一意）。
 	ErrRestoreConflict = errors.New("article: another article already uses this translation")
+	// ErrChanged は SaveIfUnchanged で、保存済みの記事の状態か更新日時が読み込んだときと違っていた（または記事が無い）ことを示す。
+	ErrChanged = errors.New("article: changed since it was read")
 )
 
 // TrashRetention はゴミ箱に入れた記事を自動で完全削除するまでの期間（30日）。
@@ -291,18 +293,32 @@ func (s *Service) IsReservedPageSlug(slug string) bool {
 // 更新時の CreatedAt は保存済みの値を維持する。
 // 成功すると a に保存後の値（ID、Slug、ContentHTML、日時など）を反映する。失敗時は a を変更しない。
 func (s *Service) Save(a *Article) error {
-	return s.save(a, false)
+	return s.save(a, false, nil)
+}
+
+// SaveIfUnchanged は、保存済みの記事の状態が status、更新日時が updatedAt のとき（読み込んだときのまま）だけ、Save と同じく
+// 保存する。確かめと保存は同じ書き込みトランザクションで行い、違っていたら（記事が無いときも）何も変えずに ErrChanged を返す。
+// 読み込んだ後に別の要求が記事を公開・保存していたら、古い内容で上書きしないために使う。
+func (s *Service) SaveIfUnchanged(a *Article, status Status, updatedAt time.Time) error {
+	return s.save(a, false, &storedVersion{status: status, updatedAt: updatedAt})
+}
+
+// storedVersion は SaveIfUnchanged が確かめる、保存済みの記事の状態と更新日時。
+type storedVersion struct {
+	status    Status
+	updatedAt time.Time
 }
 
 // Create は ID の記事が存在しない場合に限り、Save と同じく記事を作成する。ID の記事が既にあれば
 // 更新せずに ErrExists を返す。存在を確かめてから保存するまでの間に、同じ ID の記事が並行して
 // 作成された場合に上書きしないよう、存在の確認と作成を1つの書き込みトランザクションで行う。
 func (s *Service) Create(a *Article) error {
-	return s.save(a, true)
+	return s.save(a, true, nil)
 }
 
-// save は Save・Create の本体。createOnly なら既存の記事を更新せずに ErrExists を返す。
-func (s *Service) save(a *Article, createOnly bool) error {
+// save は Save・Create・SaveIfUnchanged の本体。createOnly なら既存の記事を更新せずに ErrExists を返す。
+// expect が nil でなければ、保存済みの記事がその版でないときに ErrChanged を返す。
+func (s *Service) save(a *Article, createOnly bool, expect *storedVersion) error {
 	if a == nil {
 		return fmt.Errorf("%w: nil article", ErrInvalid)
 	}
@@ -376,7 +392,7 @@ func (s *Service) save(a *Article, createOnly bool) error {
 	next.PublishedAt = utcPtr(next.PublishedAt)
 	next.LockedAt = utcPtr(next.LockedAt)
 
-	if err := s.write(&next, base, requestedSlug, now, createOnly); err != nil {
+	if err := s.write(&next, base, requestedSlug, now, createOnly, expect); err != nil {
 		return fmt.Errorf("article: save: %w", err)
 	}
 	*a = next
@@ -385,8 +401,9 @@ func (s *Service) save(a *Article, createOnly bool) error {
 
 // write はスラッグの決定と INSERT/UPDATE を1つの書き込みトランザクションで行う。
 // BEGIN IMMEDIATE で書き込みロックを先に取り、並行保存でのスラッグ競合を防ぐ。
-// createOnly なら、記事が既にあれば書き込まずに ErrExists を返す。
-func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Time, createOnly bool) error {
+// createOnly なら、記事が既にあれば書き込まずに ErrExists を返す。expect が nil でなければ、保存済みの記事の状態と更新日時が
+// expect と違う（記事が無いときも）なら書き込まずに ErrChanged を返す。
+func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Time, createOnly bool, expect *storedVersion) error {
 	ctx := context.Background()
 	conn, err := s.db.Connx(ctx)
 	if err != nil {
@@ -410,8 +427,10 @@ func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Tim
 		Slug        string     `db:"slug"`
 		Kind        Kind       `db:"kind"`
 		ParentID    string     `db:"parent_id"`
+		Status      Status     `db:"status"`
+		UpdatedAt   time.Time  `db:"updated_at"`
 	}
-	err = conn.GetContext(ctx, &stored, `SELECT created_at, published_at, slug, kind, COALESCE(parent_id, '') AS parent_id
+	err = conn.GetContext(ctx, &stored, `SELECT created_at, published_at, slug, kind, COALESCE(parent_id, '') AS parent_id, status, updated_at
 		FROM articles WHERE id = ?`, a.ID)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -419,6 +438,9 @@ func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Tim
 	}
 	if exists && createOnly {
 		return ErrExists
+	}
+	if expect != nil && (!exists || stored.Status != expect.status || !stored.UpdatedAt.Equal(expect.updatedAt)) {
+		return ErrChanged
 	}
 	if exists && stored.PublishedAt != nil && !stored.PublishedAt.After(now) && IsScheduled(a, now) {
 		return fmt.Errorf("%w: %w", ErrInvalid, ErrPublished)

@@ -628,7 +628,7 @@ PC で適用中のテーマが独自テーマなら、`handleRemoteSettingsPush`
 | ツール | 権限 | 引数 | 内容 |
 | --- | --- | --- | --- |
 | `cms_list_themes` | すべて | なし | `active_theme_id` と、各テーマの `id`・`name`・`name_en`・`description`・`description_en`・`is_custom`・`source_url`・`color_scheme` |
-| `cms_install_theme` | 管理者（既定でオフ） | `url` または `zip_base64`（どちらか一方） | 取り込んだテーマの情報を返す。適用はしない |
+| `cms_install_theme` | 管理者（既定でオフ） | `url` または `zip_base64`（どちらか一方） | 取り込んだテーマの情報を返す。適用はしない。公開サイトに適用中のテーマと同じ ID の取り込み（置き換え）は、`cms_activate_theme` もオンのときだけ（`theme.ArchiveID` で取り込む前に ID を確かめる） |
 | `cms_activate_theme` | 管理者（既定でオフ） | `theme_id` | 設定の `theme` を保存する。公開先への反映は別途行う |
 | `cms_uninstall_theme` | 管理者（既定でオフ） | `theme_id` | ビルトイン・適用中のテーマは削除できない |
 

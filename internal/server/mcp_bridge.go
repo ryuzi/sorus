@@ -311,6 +311,9 @@ func (s *Server) mcpMediaByURL(ctx context.Context, rawURL string) (*mcp.MediaIt
 	return nil, nil
 }
 
+// beforeMCPAttachmentWrite は MCP の添付資料の追加・削除が記事を確かめてから書き込むまでの間に呼ぶ（テストで、その間に記事を公開する）。
+var beforeMCPAttachmentWrite = func(articleID string) {}
+
 // toMCPAttachment は添付資料を MCP の形にする。貼り付け用の Markdown は管理画面の添付（handleAttachmentUpload）と同じもの。
 func toMCPAttachment(a attachmentView) mcp.Attachment {
 	return mcp.Attachment{
@@ -334,9 +337,14 @@ func (s *Server) mcpListAttachments(ctx context.Context, articleID string) ([]mc
 }
 
 // mcpAddAttachment は MCP の cms_add_attachment の資料を、管理画面のアップロード（storeAttachment）と同じ検査で添付する。
-// 記事の状態・権限・ロックは mcp パッケージが確かめてから呼ぶ。
-func (s *Server) mcpAddAttachment(_ context.Context, user *auth.User, articleID string, file mcp.FileUpload) (mcp.Attachment, error) {
-	att, err := s.storeAttachment(file.Filename, bytes.NewReader(file.Data), int64(len(file.Data)), articleID, user.ID)
+// 記事の状態・権限・ロックは mcp パッケージが確かめてから呼ぶ。記事が確かめた版 base でなくなっていたら（同じ利用者が管理画面で
+// 公開したなど）、登録と同じトランザクションで気づいて添付せずに mcp.ErrArticleChanged を返す。
+func (s *Server) mcpAddAttachment(_ context.Context, user *auth.User, articleID string, base mcp.ArticleVersion, file mcp.FileUpload) (mcp.Attachment, error) {
+	beforeMCPAttachmentWrite(articleID)
+	att, err := s.storeAttachment(file.Filename, bytes.NewReader(file.Data), int64(len(file.Data)), articleID, user.ID, fromMCPVersion(base))
+	if errors.Is(err, errArticleChanged) {
+		return mcp.Attachment{}, mcp.ErrArticleChanged
+	}
 	if err != nil {
 		if text, ok := httpErrorText(attachmentError(err, s.cfg.MaxAttachmentSize)); ok {
 			return mcp.Attachment{}, mcp.NewToolError(text)
@@ -346,9 +354,19 @@ func (s *Server) mcpAddAttachment(_ context.Context, user *auth.User, articleID 
 	return toMCPAttachment(*att), nil
 }
 
-// mcpRemoveAttachment は記事の添付資料を、管理画面の削除（removeAttachment）と同じく記録とファイルを消す。
-func (s *Server) mcpRemoveAttachment(ctx context.Context, articleID, attachmentID string) (bool, error) {
-	return s.removeAttachment(ctx, s.echo.Logger, articleID, attachmentID)
+// mcpRemoveAttachment は記事の添付資料を、管理画面の削除（removeAttachment）と同じく記録とファイルを消す。記事が確かめた版 base で
+// なくなっていたら、削除と同じトランザクションで気づいて消さずに mcp.ErrArticleChanged を返す。
+func (s *Server) mcpRemoveAttachment(ctx context.Context, articleID string, base mcp.ArticleVersion, attachmentID string) (bool, error) {
+	beforeMCPAttachmentWrite(articleID)
+	removed, err := s.removeAttachment(ctx, s.echo.Logger, articleID, attachmentID, fromMCPVersion(base))
+	if errors.Is(err, errArticleChanged) {
+		return false, mcp.ErrArticleChanged
+	}
+	return removed, err
+}
+
+func fromMCPVersion(v mcp.ArticleVersion) *articleVersion {
+	return &articleVersion{Status: v.Status, UpdatedAt: v.UpdatedAt}
 }
 
 // mcpCreateCategory は MCP の cms_create_category のカテゴリを、管理画面のカテゴリ設定（createCategory）と同じ検査で追加する。

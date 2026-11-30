@@ -29,7 +29,10 @@ func (f *fakeAttachments) configure(_ *testEnv, cfg *Config) {
 		defer f.mu.Unlock()
 		return slices.Clone(f.items[id]), nil
 	}
-	cfg.AddAttachment = func(_ context.Context, _ *auth.User, id string, file FileUpload) (Attachment, error) {
+	cfg.AddAttachment = func(_ context.Context, _ *auth.User, id string, base ArticleVersion, file FileUpload) (Attachment, error) {
+		if base.Status != article.StatusDraft || base.UpdatedAt.IsZero() {
+			return Attachment{}, fmt.Errorf("add attachment: base = %+v, want the draft read under the lock", base)
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if strings.HasSuffix(file.Filename, ".exe") {
@@ -42,7 +45,10 @@ func (f *fakeAttachments) configure(_ *testEnv, cfg *Config) {
 		f.items[id] = append(f.items[id], att)
 		return att, nil
 	}
-	cfg.RemoveAttachment = func(_ context.Context, id, attID string) (bool, error) {
+	cfg.RemoveAttachment = func(_ context.Context, id string, base ArticleVersion, attID string) (bool, error) {
+		if base.Status != article.StatusDraft || base.UpdatedAt.IsZero() {
+			return false, fmt.Errorf("remove attachment: base = %+v, want the draft read under the lock", base)
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		for i, a := range f.items[id] {

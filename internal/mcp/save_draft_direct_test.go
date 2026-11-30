@@ -68,3 +68,33 @@ func TestSaveDraftKeepsUnsnapshottedOriginal(t *testing.T) {
 		t.Errorf("revisions after a slug-only save = %v", got)
 	}
 }
+
+// 編集ロックは利用者ごとのため、同じ利用者が管理画面で記事を公開する保存は、MCP が下書きを読んでロックを持っている間にも通る。
+// その後に MCP の保存が古い下書き（status = draft）を書き戻して公開を取り下げないよう、保存は読んだときの版（状態・更新日時）の
+// ままのときだけ行い、変わっていたら何も変えずに読み直すよう伝える。
+func TestSaveDraftDoesNotOverwriteArticlePublishedMeanwhile(t *testing.T) {
+	env := newTestEnv(t, Config{})
+	id := env.seed(article.Article{Title: "下書き", ContentMarkdown: "前の本文", AuthorID: editor.ID, Status: article.StatusDraft})
+	orig := beforeDraftWrite
+	t.Cleanup(func() { beforeDraftWrite = orig })
+	beforeDraftWrite = func(articleID string) {
+		a := env.article(articleID)
+		a.Status, a.ContentMarkdown = article.StatusPublished, "人が公開した本文"
+		if err := article.NewService(env.db).Save(a); err != nil {
+			t.Errorf("publish in the admin UI: %v", err)
+		}
+	}
+
+	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": "AI の本文"}),
+		"記事が変わった", "保存しませんでした", "cms_get_article")
+	a := env.article(id)
+	if a.Status != article.StatusPublished || a.ContentMarkdown != "人が公開した本文" {
+		t.Errorf("after the refused MCP save = %s %q, want the article published by the person", a.Status, a.ContentMarkdown)
+	}
+	if got := revisionComments(t, env, id); len(got) != 0 {
+		t.Errorf("revisions recorded for a refused save: %v", got)
+	}
+	if by := lockedBy(t, env, id); by != "" {
+		t.Errorf("lock left by %q", by)
+	}
+}
