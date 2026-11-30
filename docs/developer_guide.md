@@ -260,7 +260,7 @@ sorus は AI ネイティブな CMS として、内部アシスタント機能�
   * 使うプロバイダーは `Server.aiCur`（`atomic.Pointer`）に持ち、`aiProvider()` で読む。要求ごとに1度だけ読み、保存で差し替えても処理中の要求と競合しない。MCP の `cms_proofread` も `mcp.Config.AISource` 経由で同じプロバイダーを使う。
 * **エラーの扱い**: Google の API は無効・未認可のキー（`AQ.` で始まる Auth キーの紐付け待ちを含む）に HTTP 400（`API_KEY_INVALID`・`FAILED_PRECONDITION` など）を返すため、`ai.IsAuthError` が 401・403 に加えてこれらもキーの問題と判定し、画面には「AIのAPIキーが無効または未認可です」とだけ表示する。API の生のエラー（`APIError` の status・reason・message）は Echo のログ（レベル INFO。デスクトップモードでは `sorus.log`）にだけ残す。
 * **Gemini の既定モデル**: `gemini-3.8-flash`。404 のときだけ `gemini-3.5-flash-lite` で再試行する。キーは形式で弾かず `X-Goog-Api-Key` ヘッダーで送る（URL のクエリには載せない）。
-* **MCP の接続先の表示**: 「MCP連携」の画面の URL は、公開サイトの URL（`BASE_URL`）ではなく、要求が届いたオリジン（`mcpEndpointURL`）から組み立てる。公開先（静的配信・公開専用モード）には `/api/mcp` が無く、デスクトップモードの複数サイトはサイトごとにポートが違うため。
+* **MCP の接続先の表示**: 「外部の AI アプリとつなぐ」画面の URL は、公開サイトの URL（`BASE_URL`）ではなく、要求が届いたオリジン（`mcpEndpointURL`）から組み立てる。公開先（静的配信・公開専用モード）には `/api/mcp` が無く、デスクトップモードの複数サイトはサイトごとにポートが違うため。
 
 ### 2. llms.txt / llms-full.txt サポート
 
@@ -277,7 +277,7 @@ AI クローラーや外部 LLM がサイト全体のコンテンツ構造を効
 sorus は HTTP ベースの Model Context Protocol (MCP) エンドポイント（`/api/mcp` および `/api/mcp/sse`）を内蔵しています。Claude Desktop や Cursor などの MCP クライアントから、API トークン（Bearer 認証）を用いて対話しながら安全に CMS 操作を行えます。
 
 * **パス（`internal/server/mcp_path.go`, `main_mcp_path.go`）**: デスクトップモード・サーバーモードは既定 `/api/mcp`（`mcp.DefaultBasePath`）。`MCP_API_PATH` を指定するとそのパスにし、既定の `/api/mcp` は 404。公開専用モード（`--public-only`）は固定の `/api/mcp` を使えず（`ErrInvalidMCPAPIPath` で起動を拒否）、`MCP_API_PATH` が無ければ署名鍵と同じディレクトリの `mcp_path.txt`（`0600`）から読み、無ければ `NewMCPAPIPath()` で `/api/mcp-<32桁の16進数>`（128 bit の乱数）を作って保存する。同期 API のパスとの重複・包含はエラー。秘匿パスのときは共通の `/.well-known/oauth-protected-resource`（と `/api/mcp` 付き）を 404 にし、`/.well-known/oauth-protected-resource/api/mcp-<hex>` だけを登録して、未認証の要求への 401 の `WWW-Authenticate` からだけ案内する。
-* **認証**: 静的 API トークン（`cmsmcp_...`）と OAuth 2.1 のアクセストークン（`soruso_...`）を、どちらも `Authorization: Bearer` で受け付ける。OAuth 2.1（`internal/server/handlers_oauth*.go`）は RFC 9728・RFC 8414 のメタデータ、Dynamic Client Registration（`POST /oauth/register`、公開クライアント。戻り先は https かループバックの http だけ）、PKCE（`S256` 必須）の認可コード（5分・1回限り）、リフレッシュトークンのローテーションと再利用の検知。トークンは SHA-256 だけを `oauth_tokens` に保存する。公開専用モードにはログイン画面が無いため、同意画面は接続した PC の「MCP連携」（同期 API の `mcp_issue_login_code`）で発行した8文字の確認コード（10分・1回限り）で本人を確かめる（`handlers_oauth_public.go`）。PC の管理画面からは同期 API の `mcp_info`・`mcp_issue_token`・`mcp_revoke_token`・`mcp_revoke_oauth_app` で公開サーバーのトークン・連携アプリを扱う（`handlers_sync_mcp.go`・`handlers_remote_mcp.go`）。
+* **認証**: 静的 API トークン（`cmsmcp_...`）と OAuth 2.1 のアクセストークン（`soruso_...`）を、どちらも `Authorization: Bearer` で受け付ける。OAuth 2.1（`internal/server/handlers_oauth*.go`）は RFC 9728・RFC 8414 のメタデータ、Dynamic Client Registration（`POST /oauth/register`、公開クライアント。戻り先は https かループバックの http だけ）、PKCE（`S256` 必須）の認可コード（5分・1回限り）、リフレッシュトークンのローテーションと再利用の検知。トークンは SHA-256 だけを `oauth_tokens` に保存する。公開専用モードにはログイン画面が無いため、同意画面は接続した PC の「外部の AI アプリとつなぐ」画面（同期 API の `mcp_issue_login_code`）で発行した8文字の確認コード（10分・1回限り）で本人を確かめる（`handlers_oauth_public.go`）。PC の管理画面からは同期 API の `mcp_info`・`mcp_issue_token`・`mcp_revoke_token`・`mcp_revoke_oauth_app` で公開サーバーのトークン・連携アプリを扱う（`handlers_sync_mcp.go`・`handlers_remote_mcp.go`）。
 * **DNS リバインディング・Host**: デスクトップモードは `Host` をループバックと `MCPAllowedOrigins` のホストに限る。サーバーモードは `ALLOWED_HOSTS` が無ければ書式だけを確かめ、あれば一覧外を 403。`Origin` 付きの要求は許可したオリジンからだけ受け付ける。
 
 * **提供ツール一覧**:
@@ -654,10 +654,10 @@ AI アプリが画像・添付資料・カテゴリ・アイキャッチ画像�
 
 | ツール | 権限 | 引数 | 内容 |
 | --- | --- | --- | --- |
-| `cms_upload_media` | 執筆チーム | `filename`＋`data_base64`、または `url`（https。どちらか一方）、`alt`・`caption`・`tags` | 管理画面のアップロードと同じ検査・変換（EXIF の除去・WebP 化）で登録し、`id`・`url`・大きさ・Markdown を返す。`url` はインターネットに公開されたアドレスだけ（名前解決後の接続先も確かめる） |
-| `cms_update_media` | 執筆チーム | `id`、`alt`・`caption`・`tags`（指定した項目だけ） | 説明だけを変える。削除はできない |
+| `cms_upload_media` | 執筆チーム | `filename`＋`data_base64`、または `url`（https。どちらか一方）、`alt`・`caption` | 管理画面のアップロードと同じ検査・変換（EXIF の除去・WebP 化）で登録し、`id`・`url`・大きさ・Markdown を返す。タグは付けられない（`tags` は受け付けない）。`url` はインターネットに公開されたアドレスだけ（名前解決後の接続先も確かめる） |
+| `cms_update_media` | 執筆チーム | `id`、`alt`・`caption`（指定した項目だけ） | 説明だけを変える。タグは変えられず、変えられるのはタグが無く公開中・予約中の記事に使われていない画像だけ（それ以外は管理画面の「メディア」で人が変える）。削除はできない |
 | `cms_save_draft` の `featured_image_url` | 記事の保存と同じ | メディアライブラリの画像の URL（空で外す） | 下書きはそのまま保存。公開中・予約中・校閲待ちは変更案になり、編集画面の差分に今の画像と案の画像が並ぶ。公開サーバーの公開中・予約中・校閲待ちの記事では変えられない |
-| `cms_add_attachment`・`cms_remove_attachment` | 執筆チーム | `article_id`、ファイル（`cms_upload_media` と同じ）／`attachment_id` | 下書きだけ。公開中・予約中・校閲待ちは読者がダウンロードできるため断り、編集画面の添付資料へ案内する。編集ロックを尊重する |
+| `cms_add_attachment`・`cms_remove_attachment` | 執筆チーム | `article_id`、ファイル（`cms_upload_media` と同じ）／`attachment_id` | 下書きだけ。ファイルを受け取るツールは同時に2件まで（超えると「いま別の画像・資料を受け取っています」と返す）。公開中・予約中・校閲待ちは読者がダウンロードできるため断り、編集画面の添付資料へ案内する。編集ロックを尊重する |
 | `cms_list_attachments` | 執筆チーム | `article_id` | 添付資料の一覧（読み取り専用） |
 | `cms_create_category` | 編集者・管理者 | `name`・`slug`・`description` | 管理画面と同じ検査で作り、`id` を返す。編集・削除はできない。公開サーバーでは使えない |
 | `cms_list_revisions`・`cms_get_revision` | 執筆チーム | `article_id`／`revision_num` | 版の番号・日時・保存した人・メモ（どの AI 接続かを含む）と、版のタイトル・本文。復元は編集画面の版の履歴（`history_url`）で人が行う |
@@ -1169,7 +1169,7 @@ PC 上で使う配布版の動作モードです。管理画面は `127.0.0.1` �
 ## 22. 管理画面のナビゲーションと設定の入口 (`templates/admin/layout.html`, `internal/server/handlers_settings_hub.go`)
 
 * ヘッダーは1行で、左端のサイト名（デスクトップモードでサイトが2つ以上あるときだけ `layoutSites` により `<details id="site-menu">` の切り替えメニューになる）、続いて「ホーム」「記事」「届いた原稿」（編集者のみ）「メディア」「設定」と「＋ 新しい記事」、アカウントのメニュー（表示言語・ログアウト・デスクトップモードの「sorus を終了」）を並べる。
-* 「設定」（`/admin/settings`）は設定画面の入口で、公開先・公開サーバー・サイト設定・外観・サイト（デスクトップモードで `Config.Sites != nil` のときのみ）・バックアップ・ユーザー管理（サーバーモードのみ）をカードで並べ、「上級者向け」に MCP連携を置く。カードは各画面のルートと同じ役割の条件で出し分ける。
+* 「設定」（`/admin/settings`）は設定画面の入口で、公開先・公開サーバー・サイト設定・外観・サイト（デスクトップモードで `Config.Sites != nil` のときのみ）・バックアップ・ユーザー管理（サーバーモードのみ）をカードで並べ、「AI」のカードの中に「外部の AI アプリとつなぐ」タブを置く。カードは各画面のルートと同じ役割の条件で出し分ける。
 * 現在の画面に対応するナビの項目は `adminNavSection` が決める（`/admin/publish`・`/admin/users` は「設定」に含める）。新しい設定画面を足すときは、ルートの役割と `settingsHubFor` の条件を揃えること。
 
 ---
