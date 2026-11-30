@@ -87,7 +87,12 @@ func SaveReaderActions(ctx context.Context, db sqlx.ExecerContext, names []strin
 }
 
 // enabledReaderActions はオンにした道具の集合を返す。読めなければ記録して、すべてオフとして扱う（安全側）。
+// 公開サーバー（PublicOnly）には管理画面が無く、オン/オフを人が確かめる場所が無いため、保存された設定（通常モードで
+// オンにした DB を使う場合も）にかかわらず、すべてオフにする（publicOnlyInstructions の約束）。
 func (s *Server) enabledReaderActions(ctx context.Context) map[string]bool {
+	if s.cfg.PublicOnly {
+		return map[string]bool{}
+	}
 	on, err := LoadReaderActions(ctx, s.db)
 	if err != nil {
 		s.logger.Printf("%v", err)

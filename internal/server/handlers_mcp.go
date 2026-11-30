@@ -113,7 +113,7 @@ func (s *Server) handleMCPTokens(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.render(c, http.StatusOK, "mcp_tokens", pageTitle(c, "mcp"), data)
+	return s.render(c, http.StatusOK, "mcp_tokens", pageTitle(c, "ai_tab_connect"), data)
 }
 
 // mcpTokenMessage は API トークンの発行の誤りの案内を、表示言語（日本語・英語）で返す。
@@ -137,7 +137,7 @@ func (s *Server) handleMCPTokenCreate(c echo.Context) error {
 			return err
 		}
 		data.FormName, data.FormExpiry = name, expiry
-		return s.renderError(c, code, "mcp_tokens", pageTitle(c, "mcp"), msg, data)
+		return s.renderError(c, code, "mcp_tokens", pageTitle(c, "ai_tab_connect"), msg, data)
 	}
 	if name == "" {
 		return fail(http.StatusUnprocessableEntity, mcpTokenMessage(c, "トークンの名前（使うツールや端末など）を入力してください",
@@ -183,7 +183,7 @@ func (s *Server) handleMCPTokenCreate(c echo.Context) error {
 	}
 	data.NewToken, data.NewTokenName = raw, name
 	c.Response().Header().Set("Cache-Control", "no-store")
-	return s.renderPage(c, http.StatusCreated, "mcp_tokens", pageTitle(c, "mcp"), data, "token_created", false)
+	return s.renderPage(c, http.StatusCreated, "mcp_tokens", pageTitle(c, "ai_tab_connect"), data, "token_created", false)
 }
 
 // handleMCPTokenRevoke は API トークンを失効（削除）させる。自分のトークンのほか、管理者は全員のトークンを失効できる。

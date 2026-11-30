@@ -11,7 +11,7 @@ import (
 
 // E1: AI アプリ（MCP）から画像のタグ・説明を変えても、読者に見えているページ（公開中の記事の :::gallery・公開中/予約中の
 // 記事に貼った画像）は変わらない。タグは管理画面で付ける。説明（alt・キャプション）は、タグが無く、公開中・予約中の記事に
-// 使われていない画像だけ MCP で変えられる。登録したばかりの画像は、使う下書きを公開するまで読者に見えないため、登録時の説明は付けられる。
+// 使われていない画像だけ MCP で変えられる。登録したばかりの画像は、記事に使うまで一覧やフォトギャラリーに出ないため、登録時の説明は付けられる。
 func TestMCPMediaChangesDoNotReachReaders(t *testing.T) {
 	future := time.Now().Add(48 * time.Hour)
 	env := galleryEnv(t, map[string]string{"album": "# アルバム\n\n:::gallery tag=\"album\"\n:::\n"}, "")

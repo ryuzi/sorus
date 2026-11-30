@@ -336,7 +336,7 @@ func New(cfg Config) (*Server, error) {
 
 // MaxRequestBytes は1回の POST で受け付ける本文の上限（記事の本文の分に、画像・添付資料の Base64 の分を足した値）。
 // 前に置くリバースプロキシやミドルウェアの本文の上限を、これに合わせる。通常の上限（記事の本文の分）を超える本文は、
-// 同時に maxFileCalls 件までしか読まない（readBody）。
+// ファイルを受け取る道具（fileTools）を呼ぶ1件の要求だけに認め、同時に maxFileCalls 件までしか読まない（readBody）。
 func (s *Server) MaxRequestBytes() int64 { return s.maxBody }
 
 func (s *Server) baseURL() string {
@@ -561,8 +561,9 @@ func accepts(r *http.Request, mediaType string) bool {
 }
 
 // readBody は Content-Type が application/json の本文を読む。通常の上限（maxRequestBytes）までは誰でも読み、それを超える本文
-// （画像・資料の Base64）は受け取りの枠（tryFileSlot）を取れたときだけ、MaxRequestBytes まで読む。枠を取ったら、それを持つ
-// context と、処理の後に呼ぶ release を返す。不備があれば応答を書き込んで ok = false を返す。
+// （画像・資料の Base64）は受け取りの枠（tryFileSlot）を取れたときだけ、MaxRequestBytes まで読む。大きな本文は、ファイルを
+// 受け取る道具を呼ぶ1件の要求（isFileToolCall）でなければ 413 で断る（ほかの道具・変更案・バッチは通常の上限のまま）。
+// 枠を取ったら、それを持つ context と、処理の後に呼ぶ release を返す。不備があれば応答を書き込んで ok = false を返す。
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (body []byte, ctx context.Context, release func(), ok bool) {
 	ctx, release = r.Context(), func() {}
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -597,7 +598,28 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (body []byte, 
 		s.writeBodyError(w, err)
 		return nil, nil, nil, false
 	}
+	if !isFileToolCall(buf.Bytes()) {
+		release()
+		writeHTTPError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf(
+			"request body too large (max %d bytes; only a single tools/call of %s accepts up to %d bytes)",
+			maxRequestBytes, strings.Join(fileTools, " or "), s.maxBody))
+		return nil, nil, nil, false
+	}
 	return buf.Bytes(), ctx, release, true
+}
+
+// isFileToolCall は本文が、ファイルを受け取る道具（fileTools）を呼ぶ1件の tools/call かを返す（バッチは含めない）。
+func isFileToolCall(body []byte) bool {
+	var msg struct {
+		Method string `json:"method"`
+		Params struct {
+			Name string `json:"name"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(body, &msg) != nil {
+		return false
+	}
+	return msg.Method == "tools/call" && slices.Contains(fileTools, msg.Params.Name)
 }
 
 // writeBodyError は本文を読めなかったときの応答（上限を超えたら 413）を書く。

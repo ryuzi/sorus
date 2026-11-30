@@ -440,7 +440,7 @@ func (s *Server) renderOAuthAuthorize(c echo.Context, code int, data oauthAuthor
 	if data.HideSiteName {
 		c.Set(hideSiteNameContextKey, true)
 	}
-	return s.render(c, code, "oauth_authorize", localizedMessage(c, "mcp"), data)
+	return s.render(c, code, "oauth_authorize", localizedMessage(c, "ai_tab_connect"), data)
 }
 
 // handleOAuthAuthorize は認可要求（GET /oauth/authorize）を受ける。要求を確かめ、ログインしていなければログイン画面へ

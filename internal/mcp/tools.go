@@ -901,12 +901,25 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 		if catID != 0 {
 			a.CategoryID = catID
 		}
+		before := *a
 		applyDraft(a, args)
+		textChanged := before.Title != a.Title || before.ContentMarkdown != a.ContentMarkdown
 		if err := s.saveArticle(a); err != nil {
 			return nil, err
 		}
+		// 原文が変わったら、管理画面の保存（handlers_article.go）と同じく他の言語の版を要更新にする。
+		if textChanged && a.Lang == "ja" && a.TranslationGroupID != "" {
+			if err := s.articles.MarkTranslationsOutdated(ctx, a.TranslationGroupID, a.ID); err != nil {
+				s.logger.Printf("mcp: mark translations of %s outdated: %v", a.ID, err)
+			}
+		}
 		if a.Lang == "en" || a.IsOutdated {
 			_ = s.articles.ClearOutdated(ctx, a.ID)
+		}
+		// 取り込んだ記事など、今のタイトル・本文の版が無い下書きを書き換えたときも元に戻せるよう、書き換える前の状態を先に版に残す
+		// （最新の版と同じなら SaveSnapshot は版を足さない）。
+		if textChanged {
+			s.snapshotAs(ctx, &before, user, "AIアプリの保存前の自動保存")
 		}
 		s.snapshot(ctx, a, user, "下書き保存")
 	}
@@ -1248,7 +1261,13 @@ func (s *Server) defaultCategory(ctx context.Context) (int64, error) {
 // snapshot は保存した記事のリビジョンを記録する。コメントは操作の名前 action に、どの AI 接続が変えたか
 // （「（MCP: 接続の名前）」）を添える。保存自体は成功しているため、失敗してもログに残すだけにする。
 func (s *Server) snapshot(ctx context.Context, a *article.Article, user *auth.User, action string) {
-	if _, _, err := s.revisions.SaveSnapshot(ctx, a, user.ID, action+via(ctx)); err != nil {
+	s.snapshotAs(ctx, a, user, action+via(ctx))
+}
+
+// snapshotAs は記事 a のリビジョンを、コメント comment のまま（AI 接続の名前を添えずに）記録する。AI が変える前の状態のように、
+// AI 接続が書いたのではない版に使う。失敗してもログに残すだけにする。
+func (s *Server) snapshotAs(ctx context.Context, a *article.Article, user *auth.User, comment string) {
+	if _, _, err := s.revisions.SaveSnapshot(ctx, a, user.ID, comment); err != nil {
 		s.logger.Printf("mcp: revision: snapshot article %s: %v", a.ID, err)
 	}
 }

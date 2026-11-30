@@ -31,7 +31,10 @@ var (
 	checkFetchHost = ai.CheckPublicHost
 )
 
-// maxFileCalls は、画像・資料を受け取る道具（cms_upload_media・cms_add_attachment）と、本文が通常の上限（maxRequestBytes）を
+// fileTools は画像・資料（fileArgs）を受け取る道具。本文が通常の上限（maxRequestBytes）を超えてよいのは、これらを呼ぶ要求だけ。
+var fileTools = []string{"cms_upload_media", "cms_add_attachment"}
+
+// maxFileCalls は、画像・資料を受け取る道具（fileTools）と、本文が通常の上限（maxRequestBytes）を
 // 超える要求を、同時にいくつまで処理するか。受け取った中身・Base64・変換の作業でメモリを使うため、小さく抑える。
 const maxFileCalls = 2
 
@@ -199,17 +202,40 @@ func (r *base64SpaceSkipper) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// maxFetchRedirects は URL から取り込むときにたどるリダイレクトの上限（http.Client の既定と同じ）。
+const maxFetchRedirects = 10
+
+// checkFetchURL は取り込む URL が https で、ユーザー名・パスワードを含まず、localhost・公開されていない IP アドレスでないかを
+// 確かめる。最初の URL（redirect = false）にもリダイレクトの転送先（redirect = true）にも同じ規則を使う。名前で指定された
+// ホストの接続先のアドレスは、接続のたびに fetchClient が確かめる。
+func checkFetchURL(u *url.URL, redirect bool) error {
+	where := "url"
+	if redirect {
+		where = "url の転送先（リダイレクト先）"
+	}
+	switch {
+	case !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "":
+		if redirect {
+			return toolErrorf("%sが https ではないため取り込めません。https のまま届く URL を指定するか、data_base64 で送ってください", where)
+		}
+		return toolErrorf("url には https:// で始まる URL を指定してください")
+	case u.User != nil:
+		return toolErrorf("%sにユーザー名・パスワードを含めないでください", where)
+	case checkFetchHost(u.Hostname()) != nil:
+		return errBlockedAddress()
+	}
+	return nil
+}
+
 // fetchFile は https の rawURL から最大 maxBytes バイトを取り込み、中身と URL のパスから決めたファイル名を返す。
+// リダイレクトの転送先も、たどる前に checkFetchURL で確かめる。
 func fetchFile(ctx context.Context, rawURL string, maxBytes int64, what string) ([]byte, string, error) {
 	u, err := url.Parse(rawURL)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" {
+	if err != nil {
 		return nil, "", toolErrorf("url には https:// で始まる URL を指定してください")
 	}
-	if u.User != nil {
-		return nil, "", toolErrorf("url にユーザー名・パスワードを含めないでください")
-	}
-	if err := checkFetchHost(u.Hostname()); err != nil {
-		return nil, "", errBlockedAddress()
+	if err := checkFetchURL(u, false); err != nil {
+		return nil, "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
@@ -218,8 +244,26 @@ func fetchFile(ctx context.Context, rawURL string, maxBytes int64, what string) 
 		return nil, "", toolErrorf("url には https:// で始まる URL を指定してください")
 	}
 	req.Header.Set("User-Agent", "sorus-mcp/1.0")
-	resp, err := fetchClient().Do(req)
+	client := *fetchClient()
+	next := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := checkFetchURL(req.URL, true); err != nil {
+			return err
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= maxFetchRedirects {
+			return fmt.Errorf("mcp: stopped after %d redirects", maxFetchRedirects)
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
 	if err != nil {
+		var te *toolError
+		if errors.As(err, &te) {
+			return nil, "", te
+		}
 		if errors.Is(err, ai.ErrPrivateAddress) {
 			return nil, "", errBlockedAddress()
 		}

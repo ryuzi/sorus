@@ -1107,6 +1107,7 @@ func TestSaveDraftUpdate(t *testing.T) {
 	ctx := context.Background()
 
 	// 下書きの本文を変える保存は、変更案にせずそのまま保存し、版を記録する（ai-editing.md E2）。ロックは残さない。
+	// seed した下書きには版が無いため、書き換える前の状態も版に残す（TestSaveDraftKeepsUnsnapshottedOriginal）。
 	var res saveDraftResult
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftA, "content_markdown": "書き直した本文"}, &res)
 	a := env.article(lib.draftA)
@@ -1114,7 +1115,7 @@ func TestSaveDraftUpdate(t *testing.T) {
 		a.Status != article.StatusDraft {
 		t.Errorf("content update = %+v (result %+v)", a, res)
 	}
-	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"下書き保存（MCP: test）"}) {
+	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"AIアプリの保存前の自動保存", "下書き保存（MCP: test）"}) {
 		t.Errorf("revisions = %v", got)
 	}
 	if by := lockedBy(t, env, lib.draftA); by != "" {
@@ -1129,7 +1130,7 @@ func TestSaveDraftUpdate(t *testing.T) {
 		t.Errorf("metadata update = %+v (result %+v)", a, res)
 	}
 	// 版はタイトル・本文の履歴のため、スラッグだけの変更では増えない。
-	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"下書き保存（MCP: test）"}) {
+	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"AIアプリの保存前の自動保存", "下書き保存（MCP: test）"}) {
 		t.Errorf("revisions = %v", got)
 	}
 	if by := lockedBy(t, env, lib.draftA); by != "" {
