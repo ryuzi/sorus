@@ -529,8 +529,8 @@ func TestRemoteAnalyticsCacheAtMidnight(t *testing.T) {
 }
 
 // remoteReportJSON は公開サーバーが返す analytics_report の応答（実際の形。数字はすべて明示的な 0）。dates は日別の日付
-// （古い順）。extra は最後に加える項目（"day_ends_in":60 など。空なら加えない）。
-func remoteReportJSON(dates []string, extra string) string {
+// （古い順）。公開サーバーの日の残り（day_ends_in）は最後の項目で 3600 秒（別の値・無い応答は置き換えて作る）。
+func remoteReportJSON(dates []string) string {
 	days := make([]string, len(dates))
 	for i, d := range dates {
 		days[i] = `{"date":"` + d + `","views":0,"visitors":0}`
@@ -538,25 +538,30 @@ func remoteReportJSON(dates []string, extra string) string {
 	zero := `{"views":0,"visitors":0}`
 	body := `{"action":"analytics_report","days":` + strconv.Itoa(len(dates)) + `,"today":` + zero + `,"yesterday":` + zero +
 		`,"period":` + zero + `,"prev_period":` + zero + `,"daily":[` + strings.Join(days, ",") + `],"top_pages":[],"referrers":[],"articles":[]`
-	if extra != "" {
-		body += "," + extra
+	return body + `,"day_ends_in":3600}`
+}
+
+// withDayEndsIn は remoteReportJSON の応答の day_ends_in を value（JSON の値。空なら項目ごと消す）にする。
+func withDayEndsIn(body, value string) string {
+	if value == "" {
+		return strings.Replace(body, `,"day_ends_in":3600`, "", 1)
 	}
-	return body + "}"
+	return strings.Replace(body, `"day_ends_in":3600`, `"day_ends_in":`+value, 1)
 }
 
 // 公開サーバーの応答は、画面に使う前（覚える前）に形を確かめる。日別は実在する連続した暦日で数字があること、画面で使う
-// 合計（本日・昨日・期間・前の期間）と一覧があることを求める。違えば 0 と出さず、取得できなかったとする（10 分覚えない）。
+// 合計（本日・昨日・期間・前の期間）と一覧、公開サーバーの日の残り（day_ends_in）があることを求める。違えば 0 と出さず、
+// 取得できなかったとして公開サーバーの SORUS の更新を勧める（数字として 10 分覚えない）。
 func TestRemoteAnalyticsResponseValidation(t *testing.T) {
-	valid1 := remoteReportJSON([]string{"2026-11-29"}, "")
+	valid1 := remoteReportJSON([]string{"2026-11-29"})
 	for _, tc := range []struct {
 		name, body string
 		days       int
 		valid      bool
 	}{
 		{"empty report", valid1, 1, true},
-		{"two consecutive days", remoteReportJSON([]string{"2026-11-28", "2026-11-29"}, ""), 2, true},
-		{"across a month", remoteReportJSON([]string{"2026-11-30", "2026-12-01"}, ""), 2, true},
-		{"with the end of the server's day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":3600`), 1, true},
+		{"two consecutive days", remoteReportJSON([]string{"2026-11-28", "2026-11-29"}), 2, true},
+		{"across a month", remoteReportJSON([]string{"2026-11-30", "2026-12-01"}), 2, true},
 		{"empty object", `{}`, 1, false},
 		{"wrong action", strings.Replace(valid1, `"action":"analytics_report"`, `"action":"server_info"`, 1), 1, false},
 		{"wrong period", strings.Replace(valid1, `"days":1`, `"days":2`, 1), 1, false},
@@ -566,8 +571,8 @@ func TestRemoteAnalyticsResponseValidation(t *testing.T) {
 		{"day with an impossible date", strings.Replace(valid1, `2026-11-29`, `2026-02-30`, 1), 1, false},
 		{"day with null views", strings.Replace(valid1, `"date":"2026-11-29","views":0`, `"date":"2026-11-29","views":null`, 1), 1, false},
 		{"day with text views", strings.Replace(valid1, `"date":"2026-11-29","views":0`, `"date":"2026-11-29","views":"3"`, 1), 1, false},
-		{"days not consecutive", remoteReportJSON([]string{"2026-11-27", "2026-11-29"}, ""), 2, false},
-		{"days out of order", remoteReportJSON([]string{"2026-11-29", "2026-11-28"}, ""), 2, false},
+		{"days not consecutive", remoteReportJSON([]string{"2026-11-27", "2026-11-29"}), 2, false},
+		{"days out of order", remoteReportJSON([]string{"2026-11-29", "2026-11-28"}), 2, false},
 		{"daily views without totals", `{"action":"analytics_report","days":1,"daily":[{"date":"2026-11-29","views":5,"visitors":2}],"top_pages":[],"referrers":[],"articles":[]}`, 1, false},
 		{"today without visitors", strings.Replace(valid1, `"today":{"views":0,"visitors":0}`, `"today":{"views":0}`, 1), 1, false},
 		{"null period", strings.Replace(valid1, `"period":{"views":0,"visitors":0}`, `"period":null`, 1), 1, false},
@@ -585,12 +590,13 @@ func TestRemoteAnalyticsResponseValidation(t *testing.T) {
 		{"page with an empty path", strings.Replace(valid1, `"top_pages":[]`, `"top_pages":[{"article_id":"a","slug":"a","path":"","title":"A","views":3}]`, 1), 1, false},
 		{"referrer without a host", strings.Replace(valid1, `"referrers":[]`, `"referrers":[{"views":3}]`, 1), 1, false},
 		{"referrer with a null host", strings.Replace(valid1, `"referrers":[]`, `"referrers":[{"host":null,"views":3}]`, 1), 1, false},
-		{"old server without the end of the server's day", remoteReportJSON([]string{"2026-11-29"}, ""), 1, true},
-		{"null end of day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":null`), 1, false},
-		{"negative end of day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":-5`), 1, false},
-		{"end of day of a 26-hour day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":93600`), 1, true},
-		{"end of day beyond a day", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":172800`), 1, true},
-		{"day already over", remoteReportJSON([]string{"2026-11-29"}, `"day_ends_in":0`), 1, true},
+		{"missing end of day", withDayEndsIn(valid1, ""), 1, false},
+		{"null end of day", withDayEndsIn(valid1, "null"), 1, false},
+		{"text end of day", withDayEndsIn(valid1, `"60"`), 1, false},
+		{"negative end of day", withDayEndsIn(valid1, "-5"), 1, false},
+		{"end of day of a 26-hour day", withDayEndsIn(valid1, "93600"), 1, true},
+		{"end of day beyond a day", withDayEndsIn(valid1, "172800"), 1, true},
+		{"day already over", withDayEndsIn(valid1, "0"), 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			useAdvancingClock(t)
@@ -611,11 +617,52 @@ func TestRemoteAnalyticsResponseValidation(t *testing.T) {
 				}
 				return
 			}
-			if view.Measurable() || view.Notice != analyticsNoticeRemoteFailed {
+			if view.Measurable() || view.Notice != analyticsNoticeRemoteUnreadable {
 				t.Errorf("invalid report accepted: %+v", view)
 			}
 		})
 	}
+}
+
+// 公開サーバーの日の残り（day_ends_in）が無い応答は読めない応答とし、数字を出さずに公開サーバーの SORUS の更新を勧める
+// （PC の日付で区切って使うことはしない）。数字としては覚えず、公開サーバーを更新すれば、失敗を覚える時間が過ぎてから出る。
+func TestRemoteAnalyticsReplyWithoutDayEndsIn(t *testing.T) {
+	advance := useAdvancingClock(t)
+	date := clockNow().In(time.UTC).Format(time.DateOnly)
+	var mu sync.Mutex
+	body := withDayEndsIn(remoteReportJSON([]string{date}), "")
+	remote := fakeSyncServer(t, func(action string) (int, string) {
+		if action == SyncActionServerInfo {
+			return http.StatusOK, `{"action":"server_info","analytics":true}`
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return http.StatusOK, body
+	})
+	local, pc := connectDesktopTo(t, remote.srv.URL, auth.RoleEditor)
+	local.server.cfg.Location = time.UTC
+
+	expectContains(t, pc.get("/admin").Body,
+		`<p id="analytics-notice" role="status" class="notice notice-warn mb-4">公開サーバーから届いた数字を読み取れませんでした。公開サーバーの SORUS を、この PC と同じ版に更新してください。</p>`)
+	if v, err := local.server.analyticsView(t.Context(), 1); err != nil || v.Measurable() {
+		t.Fatalf("reply without day_ends_in: view = %+v, err = %v (want not measurable)", v, err)
+	}
+
+	mu.Lock()
+	body = remoteReportJSON([]string{date})
+	mu.Unlock()
+	advance(remoteAnalyticsFailureTTL + time.Second)
+	v, err := local.server.analyticsView(t.Context(), 1)
+	if err != nil || !v.Measurable() || v.SourceLabel != analyticsLabelRemote || v.Notice != "" {
+		t.Errorf("after updating the publish server: view = %+v, err = %v", v, err)
+	}
+
+	pc.useEnglish()
+	mu.Lock()
+	body = withDayEndsIn(remoteReportJSON([]string{date}), "null")
+	mu.Unlock()
+	advance(remoteAnalyticsTTL + time.Second)
+	expectContains(t, pc.get("/admin").Body, "Update SORUS on your publish server to the same version as this PC.")
 }
 
 // 公開サーバーの日付が変わったら、PC の日付が同じでも覚えた数字を使わない（PC が協定世界時、公開サーバーが日本時間の
@@ -647,26 +694,26 @@ func TestRemoteAnalyticsCacheAtServerMidnight(t *testing.T) {
 
 // 公開サーバーの日の残り（day_ends_in）は、PC の時計・タイムゾーンにかかわらず読んだ数字を覚える時間の上限になる（PC の
 // 時計が進んでいて PC ではもう翌日でも、公開サーバーがまだ前日の数字を返したら、公開サーバーの日が終わるまでしか使わない）。
-// day_ends_in を返さない古い公開サーバーでは、今までどおり PC の日付が変わるまで（最長 10 分）覚える。
+// 残りが長くても、覚えるのは最長 10 分。
 func TestRemoteAnalyticsCacheUsesServerDayEnd(t *testing.T) {
 	today := time.Now().In(jst)
 	advance := useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 12, 0, 0, 0, jst))
 	date := today.Format(time.DateOnly)
 	for _, tc := range []struct {
-		name     string
-		extra    string
-		reasked  time.Duration // この時間が過ぎたら問い直す
-		remember time.Duration // この時間までは覚えた数字を使う
+		name      string
+		dayEndsIn string
+		reasked   time.Duration // この時間が過ぎたら問い直す
+		remember  time.Duration // この時間までは覚えた数字を使う
 	}{
-		{"server day ends in 10 seconds", `"day_ends_in":10`, 11 * time.Second, 9 * time.Second},
-		{"old server", "", remoteAnalyticsTTL + time.Second, remoteAnalyticsTTL - time.Second},
+		{"server day ends in 10 seconds", "10", 11 * time.Second, 9 * time.Second},
+		{"server day ends in an hour", "3600", remoteAnalyticsTTL + time.Second, remoteAnalyticsTTL - time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remote := fakeSyncServer(t, func(action string) (int, string) {
 				if action == SyncActionServerInfo {
 					return http.StatusOK, `{"action":"server_info","analytics":true}`
 				}
-				return http.StatusOK, remoteReportJSON([]string{date}, tc.extra)
+				return http.StatusOK, withDayEndsIn(remoteReportJSON([]string{date}), tc.dayEndsIn)
 			})
 			local, _ := connectDesktopTo(t, remote.srv.URL, auth.RoleEditor)
 			fetch := func() {
@@ -724,8 +771,8 @@ func TestRemoteAnalyticsCloudflareNoticeOnArticleScreens(t *testing.T) {
 }
 
 // 要求の途中で日付が変わり、前日の集計が午前0時を過ぎてから届いても、その返信を覚えない（有効期限は要求を送った時刻から
-// 決め、受け取った時点で過ぎていれば覚えない）。受け取った直後に開き直すと、新しい日の数字を取り直す。新しい公開サーバーは
-// 残り秒数（切り捨て。1秒未満なら 0）を返し、古い公開サーバー（day_ends_in なし）は PC の日付で区切る。
+// 決め、受け取った時点で過ぎていれば覚えない）。受け取った直後に開き直すと、新しい日の数字を取り直す。公開サーバーは
+// 残り秒数（切り捨て。1秒未満なら 0）を返す。
 func TestRemoteAnalyticsReplyHeldPastMidnight(t *testing.T) {
 	today := time.Now().In(jst)
 	at := func(sec, nsec int) time.Time {
@@ -736,8 +783,8 @@ func TestRemoteAnalyticsReplyHeldPastMidnight(t *testing.T) {
 		start time.Time
 		hold  time.Duration
 	}{
-		{"new server, 1.5 seconds left", at(58, 500_000_000), 2 * time.Second},
-		{"new server, under a second left", at(59, 500_000_000), time.Second},
+		{"1.5 seconds left", at(58, 500_000_000), 2 * time.Second},
+		{"under a second left", at(59, 500_000_000), time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			advance := useAdvancingClockFrom(t, tc.start)
@@ -759,33 +806,6 @@ func TestRemoteAnalyticsReplyHeldPastMidnight(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("old server", func(t *testing.T) {
-		advance := useAdvancingClockFrom(t, at(59, 0))
-		date := today.Format(time.DateOnly)
-		old := fakeSyncServer(t, func(action string) (int, string) {
-			if action == SyncActionServerInfo {
-				return http.StatusOK, `{"action":"server_info","analytics":true}`
-			}
-			return http.StatusOK, remoteReportJSON([]string{date}, "")
-		})
-		old.holdReplies(func(action string) {
-			if action == SyncActionAnalyticsReport {
-				advance(2 * time.Second) // PC には翌日の 0:00:01 に届く
-			}
-		})
-		local, _ := connectDesktopTo(t, old.srv.URL, auth.RoleEditor)
-		if v, err := local.server.analyticsView(t.Context(), 1); err != nil || v.SourceLabel != analyticsLabelRemote {
-			t.Fatalf("held reply: view = %+v, err = %v", v, err)
-		}
-		old.holdReplies(nil)
-		if _, err := local.server.analyticsView(t.Context(), 1); err != nil {
-			t.Fatal(err)
-		}
-		if n := old.count(SyncActionAnalyticsReport); n != 2 {
-			t.Errorf("analytics_report = %d, want 2 (a reply for the previous PC day must not be remembered into the next day)", n)
-		}
-	})
 }
 
 // 公開サーバーのサイトのタイムゾーンで、26時間の日（Antarctica/Troll）や午前0時が無い日（America/Santiago）でも、
