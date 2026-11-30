@@ -26,7 +26,7 @@ func (s *Server) lifecycleTools() []*tool {
 				Description: "公開中（published）・予約中（scheduled）・校閲待ち（review）の記事・固定ページを下書き（draft）に戻します。" +
 					"公開中の記事は公開を取り下げ（初回の公開日時は残ります）、予約中の記事は予約を取り消します。公開先（静的サイト・公開サーバー）も管理画面と同じく更新します。" +
 					"公開中・予約中の記事は編集者・管理者だけ、校閲待ちの記事は編集者・管理者と記事の作成者が戻せます。" +
-					"PC の SORUS で編集中・他の人が管理画面で編集中の記事は戻せません。note は内部コメントとして残ります。",
+					"PC の SORUS で編集中・他の人が管理画面で編集中の記事は戻せません。note は内部コメントとして残ります。" + readerActionNote,
 				InputSchema: objectSchema(map[string]any{
 					"article_id": stringProp("下書きに戻す記事の ID"),
 					"note":       note,
@@ -40,7 +40,7 @@ func (s *Server) lifecycleTools() []*tool {
 				Name:  "cms_delete_article",
 				Title: "記事をゴミ箱へ移す",
 				Description: "下書き（draft）・校閲待ち（review）の記事・固定ページをゴミ箱（deleted）へ移します。物理削除はしません（ゴミ箱の記事は30日後に自動で完全に削除されます）。" +
-					"公開中・予約中の記事は移せないため、先に cms_unpublish_article で下書きに戻してください。" +
+					"公開中・予約中の記事は移せないため、先に下書きに戻してください（編集者・管理者が管理画面で。管理者がオンにしていれば cms_unpublish_article でも戻せます）。" +
 					"編集者・管理者はどの下書き・校閲待ちの記事も、執筆者は自分が作成した下書きだけを移せます。" +
 					"PC の SORUS で編集中・他の人が管理画面で編集中の記事は移せません。note は内部コメントとして残ります。",
 				InputSchema: objectSchema(map[string]any{
@@ -78,14 +78,14 @@ func checkUnpublishable(user *auth.User, a *article.Article) error {
 }
 
 // checkTrashable は user が記事 a をゴミ箱へ移せるかを確かめる。公開中・予約中の記事は誤って取り下げないよう、
-// 先に cms_unpublish_article で下書きに戻してもらう。校閲待ちは編集者・管理者、下書きは編集者・管理者と作成者。
+// 先に下書きに戻してもらう。校閲待ちは編集者・管理者、下書きは編集者・管理者と作成者。
 func checkTrashable(user *auth.User, a *article.Article) error {
 	if !inTeam(user) {
 		return errNoEditPermission()
 	}
 	switch article.ViewStatus(a, time.Now()) {
 	case article.StatusPublished, article.StatusScheduled:
-		return toolErrorf("公開中・予約中の記事はゴミ箱へ移せません。先に cms_unpublish_article で下書きに戻してください（編集者・管理者のみ）")
+		return toolErrorf("公開中・予約中の記事はゴミ箱へ移せません。先に下書きに戻してください（編集者・管理者が管理画面で。管理者がオンにしていれば cms_unpublish_article でも戻せます）")
 	case article.StatusReview:
 		if !canSeeAll(user) {
 			return toolErrorf("校閲待ちの記事をゴミ箱へ移せるのは編集者・管理者だけです")
@@ -180,7 +180,7 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 		return nil, toolErrorf("記事の状態が変わったため下書きに戻せませんでした。cms_get_article で現在の状態を確認してください")
 	}
 	if updated, err := s.articles.GetByID(id); err == nil {
-		s.snapshot(ctx, updated, user, "下書きに戻す（MCP）")
+		s.snapshot(ctx, updated, user, "下書きに戻す")
 	}
 	if note == "" {
 		note = "下書きに戻しました（MCP）"
@@ -188,7 +188,7 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 	if err := s.insertComment(ctx, id, user.ID, "【下書きに戻す】"+note); err != nil {
 		s.logger.Printf("mcp: comment: article %s: %v", id, err)
 	}
-	s.changed(id)
+	s.changed(ctx, id)
 	if err := scheduler.Track(ctx, s.db, now, id); err != nil {
 		s.logger.Printf("mcp: track scheduled article %s: %v", id, err)
 	}
@@ -244,7 +244,7 @@ func (s *Server) toolDeleteArticle(ctx context.Context, user *auth.User, raw jso
 	if err := s.insertComment(ctx, id, user.ID, "【ゴミ箱へ移動】"+note); err != nil {
 		s.logger.Printf("mcp: comment: article %s: %v", id, err)
 	}
-	s.changed(id)
+	s.changed(ctx, id)
 
 	msg := "記事をゴミ箱へ移しました。ゴミ箱の記事は30日後に自動で完全に削除されます"
 	if !s.cfg.PublicOnly {

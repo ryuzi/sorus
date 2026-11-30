@@ -69,13 +69,13 @@ func TestSaveDraftPageHierarchy(t *testing.T) {
 		t.Errorf("after reattaching: ParentID %q", a.ParentID)
 	}
 
-	// 本文の変更は案として預かる。親・並び順を変えないなら同時に指定してもよい。
-	var proposed saveDraftResult
+	// 下書きの本文の変更はそのまま保存する。親・並び順と同時に指定してもよい。
+	var saved saveDraftResult
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{
-		"article_id": child.Article.ID, "content_markdown": "研究室のメンバー", "parent_id": parentID, "sort_order": 5,
-	}, &proposed)
-	if !proposed.NeedsConfirmation {
-		t.Errorf("content change with unchanged hierarchy = %+v, want a proposal", proposed)
+		"article_id": child.Article.ID, "content_markdown": "研究室のメンバー", "parent_id": parentID, "sort_order": 6,
+	}, &saved)
+	if a := env.article(child.Article.ID); saved.NeedsConfirmation || a.ContentMarkdown != "研究室のメンバー" || a.SortOrder != 6 || a.ParentID != parentID {
+		t.Errorf("content change with hierarchy = %+v, article %+v", saved, a)
 	}
 }
 
@@ -84,6 +84,8 @@ func TestSaveDraftPageHierarchyErrors(t *testing.T) {
 	parentID := env.seed(article.Article{Title: "研究紹介", Slug: "research", AuthorID: writerA.ID, Kind: article.KindPage})
 	childID := env.seed(article.Article{Title: "メンバー", Slug: "members", AuthorID: writerA.ID, Kind: article.KindPage, ParentID: parentID})
 	postID := env.seed(article.Article{Title: "お知らせ", Slug: "news-1", AuthorID: writerA.ID})
+	// 公開中の子ページ。文章の変更は変更案になるため、親・並び順は一緒に変えられない。
+	liveChildID := env.seed(article.Article{Title: "アクセス", Slug: "access", AuthorID: writerA.ID, Kind: article.KindPage, ParentID: parentID, Status: article.StatusPublished})
 
 	cases := []struct {
 		name string
@@ -102,8 +104,8 @@ func TestSaveDraftPageHierarchyErrors(t *testing.T) {
 		{"cycle", map[string]any{"article_id": parentID, "parent_slug": "members"}, `親ページ "` + childID + `" には指定できません`},
 		{"page with parent to post", map[string]any{"article_id": childID, "kind": "post"}, `固定ページ（kind=page）だけです`},
 		{"page with children to post", map[string]any{"article_id": parentID, "kind": "post"}, `子ページのある固定ページは記事（post）に変えられません`},
-		{"hierarchy with content change", map[string]any{"article_id": childID, "content_markdown": "新しい本文", "sort_order": 3}, `同時には指定できません`},
-		{"parent change with title change", map[string]any{"article_id": childID, "title": "新しい題", "parent_id": ""}, `同時には指定できません`},
+		{"published page: sort_order with content change", map[string]any{"article_id": liveChildID, "content_markdown": "新しい本文", "sort_order": 3}, `公開中の記事では sort_order を変えられません`},
+		{"published page: parent change with title change", map[string]any{"article_id": liveChildID, "title": "新しい題", "parent_id": ""}, `公開中の記事では parent_id を変えられません`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -118,8 +120,13 @@ func TestSaveDraftPageHierarchyErrors(t *testing.T) {
 	if a := env.article(childID); a.ParentID != parentID || a.SortOrder != 0 || a.ContentMarkdown != "" || a.Kind != article.KindPage {
 		t.Errorf("child after rejected saves: %+v", a)
 	}
-	if p, err := LoadProposal(context.Background(), env.db, childID); err != nil || p != nil {
-		t.Errorf("proposal after rejected saves = %+v, %v, want none", p, err)
+	for _, id := range []string{childID, liveChildID} {
+		if p, err := LoadProposal(context.Background(), env.db, id); err != nil || p != nil {
+			t.Errorf("proposal after rejected saves = %+v, %v, want none", p, err)
+		}
+	}
+	if a := env.article(liveChildID); a.ParentID != parentID || a.SortOrder != 0 || a.ContentMarkdown != "" || a.Title != "アクセス" {
+		t.Errorf("published child after rejected saves: %+v", a)
 	}
 
 	// 親から外せば記事（post）に変えられる。

@@ -594,7 +594,7 @@ func TestAIDisabledIgnoresArticleProposal(t *testing.T) {
 	suzuki := env.loggedIn(studentB)
 	id := suzuki.createArticle("鈴木の調査メモ", "一行目\n春の調査結果")
 	token := issueMCPToken(env.loggedIn(studentA), "山田のエージェント", "30")
-	if isErr, res, text := env.mcpTool(token, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": "一行目\n秋に見直した案"}); isErr || res["needs_confirmation"] != true {
+	if isErr, res, text := env.proposeInReview(token, id, map[string]any{"content_markdown": "一行目\n秋に見直した案"}); isErr || res["needs_confirmation"] != true {
 		t.Fatalf("cms_save_draft = %v %s", isErr, text)
 	}
 	_, pid, base := openProposal(t, suzuki, id)

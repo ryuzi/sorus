@@ -102,7 +102,7 @@ func (s *Server) siteTools() []*tool {
 					"件数（メニュー最大8項目・フッター最大6列・子項目は1項目に最大10・カード最大6）・階層（子項目は1階層まで）・種類・URL・表示名は管理画面の「サイト構成」と同じ規則で検査し、" +
 					"不正なら何も保存せずに理由を返します。参照先のページが無い・未公開の項目は保存したうえで warnings で知らせます（公開サイトには表示されません）。" +
 					"固定ページのスラッグは cms_list_articles（kind: page, status: published）、カテゴリのスラッグは cms_get_site_context で確認できます。" +
-					"編集者・管理者のみ実行できます。公開サーバー（管理画面の無いサーバー）では使えません。",
+					"管理画面の「サイト構成」と同じく管理者のみ実行できます。公開サーバー（管理画面の無いサーバー）では使えません。" + readerActionNote,
 				InputSchema: objectSchema(map[string]any{
 					"site_menu":        menuArraySchema("ナビゲーションメニュー（最上位の項目の配列）。"+menuDesc, true),
 					"site_footer_menu": menuArraySchema("フッターのサイトマップ。最上位の項目が列（見出し）で、その children が列のリンク。"+menuDesc, true),
@@ -162,7 +162,8 @@ type updateSiteStructureResult struct {
 }
 
 func (s *Server) toolUpdateSiteStructure(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := publisherOnly(user, "サイト構成を変更する権限がありません（編集者・管理者のみ）"); err != nil {
+	// 管理画面の「サイト構成」と同じく管理者だけ（サイト全体の見た目と案内を変えるため）。
+	if err := adminOnly(user, "サイト構成を変更する権限がありません（管理者のみ）"); err != nil {
 		return nil, err
 	}
 	if s.cfg.PublicOnly {

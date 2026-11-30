@@ -62,7 +62,7 @@ func articleComments(t *testing.T, env *testEnv, id string) []string {
 
 func TestUnpublishPublishedArticle(t *testing.T) {
 	h := &unpublishHook{}
-	env := newTestEnv(t, Config{}, h.config)
+	env := newReaderActionTestEnv(t, Config{}, h.config)
 	id := env.seed(article.Article{Title: "公開中", Slug: "live", ContentMarkdown: "本文", AuthorID: writerB.ID, Status: article.StatusPublished})
 	publishedAt := env.article(id).PublishedAt
 
@@ -86,7 +86,7 @@ func TestUnpublishPublishedArticle(t *testing.T) {
 	if got := articleComments(t, env, id); !slices.Equal(got, []string{"【下書きに戻す】誤りがあるため取り下げ"}) {
 		t.Errorf("comments = %v", got)
 	}
-	if got := revisionComments(t, env, id); len(got) == 0 || got[len(got)-1] != "下書きに戻す（MCP）" {
+	if got := revisionComments(t, env, id); len(got) == 0 || got[len(got)-1] != "下書きに戻す（MCP: test）" {
 		t.Errorf("revisions = %v", got)
 	}
 	if !slices.Contains(env.changedIDs(), id) {
@@ -107,7 +107,7 @@ func TestUnpublishPublishedArticle(t *testing.T) {
 
 func TestUnpublishScheduledArticle(t *testing.T) {
 	h := &unpublishHook{}
-	env := newTestEnv(t, Config{}, h.config)
+	env := newReaderActionTestEnv(t, Config{}, h.config)
 	at := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
 	id := env.seed(article.Article{Title: "予約", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusPublished, PublishedAt: &at})
 	if err := scheduler.Track(context.Background(), env.db, time.Now(), id); err != nil {
@@ -142,7 +142,7 @@ func TestUnpublishScheduledArticle(t *testing.T) {
 
 func TestUnpublishReviewArticle(t *testing.T) {
 	h := &unpublishHook{}
-	env := newTestEnv(t, Config{}, h.config)
+	env := newReaderActionTestEnv(t, Config{}, h.config)
 	own := env.seed(article.Article{Title: "山田の校閲待ち", AuthorID: writerA.ID, Status: article.StatusReview})
 	other := env.seed(article.Article{Title: "鈴木の校閲待ち", AuthorID: writerB.ID, Status: article.StatusReview})
 
@@ -165,7 +165,7 @@ func TestUnpublishReviewArticle(t *testing.T) {
 }
 
 func TestUnpublishRejections(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	lib := seedLibrary(env)
 	expectContains(t, env.toolErr(editor.ID, "cms_unpublish_article", map[string]any{"article_id": lib.draftA}), "すでに下書き")
 	expectContains(t, env.toolErr(editor.ID, "cms_unpublish_article", map[string]any{"article_id": lib.deletedA}), "ゴミ箱の記事")
@@ -186,7 +186,7 @@ func TestUnpublishRejections(t *testing.T) {
 
 func TestUnpublishHookFailureBecomesWarning(t *testing.T) {
 	h := &unpublishHook{err: errors.New("dial tcp: connection refused")}
-	env := newTestEnv(t, Config{}, h.config)
+	env := newReaderActionTestEnv(t, Config{}, h.config)
 	id := env.seed(article.Article{Title: "公開中", AuthorID: writerA.ID, Status: article.StatusPublished})
 
 	// 取り下げ自体は済ませ、公開先の失敗は内部の詳細を出さない warning で伝える。
@@ -209,7 +209,7 @@ func TestUnpublishHookFailureBecomesWarning(t *testing.T) {
 }
 
 func TestDeleteArticle(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	ownDraft := env.seed(article.Article{Title: "山田の下書き", AuthorID: writerA.ID, Status: article.StatusDraft})
 	otherDraft := env.seed(article.Article{Title: "鈴木の下書き", AuthorID: writerB.ID, Status: article.StatusDraft})
 	ownReview := env.seed(article.Article{Title: "山田の校閲待ち", AuthorID: writerA.ID, Status: article.StatusReview})
@@ -257,7 +257,7 @@ func TestDeleteArticle(t *testing.T) {
 }
 
 func TestDeleteArticleRejectsPublicArticles(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	published := env.seed(article.Article{Title: "公開中", AuthorID: editor.ID, Status: article.StatusPublished})
 	at := time.Now().Add(time.Hour).UTC()
 	scheduled := env.seed(article.Article{Title: "予約", AuthorID: editor.ID, Status: article.StatusPublished, PublishedAt: &at})
@@ -282,7 +282,7 @@ func TestDeleteArticleRejectsPublicArticles(t *testing.T) {
 }
 
 func TestDeleteArticleRespectsAdminLockAndPublicOnly(t *testing.T) {
-	env := newTestEnv(t, Config{PublicOnly: true})
+	env := newReaderActionTestEnv(t, Config{PublicOnly: true})
 	id := env.seed(article.Article{Title: "下書き", AuthorID: writerA.ID, Status: article.StatusDraft})
 	locker := lock.NewLocker(env.db, 0)
 	if _, err := locker.Acquire(context.Background(), id, editor.ID); err != nil {

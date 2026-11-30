@@ -17,9 +17,10 @@ import (
 	"sorus/internal/auth"
 )
 
-// 変更案（Proposal）は、AI アプリ（MCP）から既存の記事の内容を置き換えようとしたときに、記事を変えずに
-// 預かっておく案。AI アプリの自動承認では人が確かめたことを保証できないため、案は sorus の編集画面で
-// 人が差分を確かめ、編集欄に反映してから普段どおり保存したときにだけ記事に入る（internal/server）。
+// 変更案（Proposal）は、AI アプリ（MCP）から読者に見えている（見える予定の・校閲中の）記事の文章や、既存の翻訳を
+// 置き換えようとしたときに、記事を変えずに預かっておく案。AI アプリの自動承認では人が確かめたことを保証できないため、
+// 案は sorus の編集画面で人が差分を確かめ、編集欄に反映してから普段どおり保存したときにだけ記事に入る（internal/server）。
+// 下書きは読者に見えず版の履歴で戻せるため、cms_save_draft はそのまま保存する（案にしない）。
 //
 // 案は settings テーブルに記事ごとに1件だけ置く（キー ProposalKeyPrefix + 記事 ID、値は Proposal の JSON）。
 // 同じ記事に新しい案が来たら前の案を置き換える。案には公開前の本文が含まれるため、公開サイト・静的出力・
@@ -30,7 +31,7 @@ const ProposalKeyPrefix = "article_proposal:"
 
 // 変更案の種類。
 const (
-	// ProposalEdit は cms_save_draft による既存の記事のタイトル・本文・抜粋などの変更。
+	// ProposalEdit は cms_save_draft による公開中・予約中・校閲待ちの記事のタイトル・本文・抜粋の変更。
 	ProposalEdit = "edit"
 	// ProposalTranslation は cms_create_translation による既存の翻訳の置き換え。
 	ProposalTranslation = "translation"
@@ -280,6 +281,7 @@ func (s *Server) stageProposal(ctx context.Context, user *auth.User, a *article.
 	if err != nil {
 		return nil, err
 	}
+	noteArticle(ctx, a.ID)
 	summary, err := s.summarize(ctx, p)
 	if err != nil {
 		return nil, err
@@ -288,15 +290,16 @@ func (s *Server) stageProposal(ctx context.Context, user *auth.User, a *article.
 	return summary, nil
 }
 
-// proposalMessage は変更案を預かったときに AI エージェントへ返す説明。
+// replacingLead は既存の翻訳を置き換える変更案（cms_create_translation・cms_sync_translation）の説明の書き出し。
+const replacingLead = "既存の記事の内容を置き換える変更のため、記事はまだ変えていません。変更案として預かりました。"
+
+// proposalMessage は変更案を預かったときに AI エージェントへ返す説明。lead はなぜ案にしたかの書き出し。
 // 管理画面の無い公開サーバー（PublicOnly）では confirm_url を返さないため、PC の sorus の「届いた原稿」へ案内する。
-func (s *Server) proposalMessage(p *proposalSummary) string {
-	msg := "既存の記事の内容を置き換える変更のため、記事はまだ変えていません。変更案として預かりました。" +
-		"SORUS の編集画面（confirm_url）で人が差分を確かめ、編集欄に反映して保存したときに記事に入ります。" +
+func (s *Server) proposalMessage(lead string, p *proposalSummary) string {
+	msg := lead + "SORUS の編集画面（confirm_url）で人が差分を確かめ、編集欄に反映して保存したときに記事に入ります。" +
 		"AI アプリの側で承認しても反映されません。利用者に confirm_url を開いて確認するよう伝えてください。"
 	if s.cfg.PublicOnly {
-		msg = "既存の記事の内容を置き換える変更のため、記事はまだ変えていません。変更案として預かりました。" +
-			"PC の SORUS の「届いた原稿」で人が差分を確かめて取り込んだときに記事に入ります。" +
+		msg = lead + "PC の SORUS の「届いた原稿」で人が差分を確かめて取り込んだときに記事に入ります。" +
 			"AI アプリの側で承認しても反映されません。利用者に、PC の SORUS の「届いた原稿」で確認するよう伝えてください。"
 	}
 	if p.ReplacedPrevious {

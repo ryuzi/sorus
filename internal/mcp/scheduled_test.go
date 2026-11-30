@@ -69,9 +69,14 @@ func TestScheduledArticlesInMCP(t *testing.T) {
 		t.Errorf("frontmatter of scheduled article has published_at:\n%s", text)
 	}
 
-	// 予約投稿は下書きではないため MCP からは変更できない。
-	expectContains(t, env.toolErr(writerB.ID, "cms_save_draft", map[string]any{"article_id": scheduled, "content_markdown": "書き換え"}),
-		"現在: scheduled")
+	// 予約投稿は読者に見える予定の記事のため、MCP からは直接変えず、文章の変更は変更案として預かる。スラッグは変えられない。
+	var proposed saveDraftResult
+	env.toolOK(writerB.ID, "cms_save_draft", map[string]any{"article_id": scheduled, "content_markdown": "書き換え"}, &proposed)
+	if a := env.article(scheduled); !proposed.NeedsConfirmation || a.ContentMarkdown == "書き換え" {
+		t.Errorf("scheduled article save = %+v, body %q", proposed, a.ContentMarkdown)
+	}
+	expectContains(t, env.toolErr(writerB.ID, "cms_save_draft", map[string]any{"article_id": scheduled, "slug": "renamed"}),
+		"予約中の記事では slug を変えられません")
 
 	// カテゴリの公開記事数・サイトの最近の記事には、公開日時を迎えるまで数えない。
 	if err := json.Unmarshal(env.call(writerA.ID, "resources/read", map[string]any{"uri": categoriesURI}), &read); err != nil {

@@ -78,7 +78,7 @@ func (f *fakeSite) with(fn func()) {
 func newSiteEnv(t *testing.T, cfg Config, f *fakeSite) *testEnv {
 	t.Helper()
 	f.config(&cfg)
-	return newTestEnv(t, cfg)
+	return newReaderActionTestEnv(t, cfg)
 }
 
 func TestGetSiteContextIncludesSiteStructure(t *testing.T) {
@@ -108,7 +108,7 @@ func TestGetSiteContextIncludesSiteStructure(t *testing.T) {
 	expectContains(t, string(res.StructuredContent), `"site_menu":[]`, `"site_footer_menu":[]`, `"front_sections":[]`)
 
 	// 取得の仕組みが無ければ site_structure を返さない。
-	plain := newTestEnv(t, Config{})
+	plain := newReaderActionTestEnv(t, Config{})
 	res = plain.callTool(writerA.ID, "cms_get_site_context", map[string]any{})
 	if strings.Contains(string(res.StructuredContent), "site_structure") {
 		t.Errorf("site_structure returned without GetSiteStructure: %s", res.StructuredContent)
@@ -122,16 +122,18 @@ func TestUpdateSiteStructure(t *testing.T) {
 	}
 	env := newSiteEnv(t, Config{}, f)
 
-	// 執筆者は変更できない（呼び出し先まで届かない）。
-	expectContains(t, env.toolErr(writerA.ID, "cms_update_site_structure", map[string]any{"front_sections": []map[string]any{{"type": "cards", "pages": []string{"x"}}}}),
-		"サイト構成を変更する権限がありません")
+	// 管理画面の「サイト構成」と同じく管理者だけ。執筆者・編集者は変更できない（呼び出し先まで届かない）。
+	for _, u := range []string{writerA.ID, editor.ID} {
+		expectContains(t, env.toolErr(u, "cms_update_site_structure", map[string]any{"front_sections": []map[string]any{{"type": "cards", "pages": []string{"x"}}}}),
+			"サイト構成を変更する権限がありません（管理者のみ）")
+	}
 	if n := f.updateCount(); n != 0 {
-		t.Fatalf("writer reached UpdateSiteStructure %d times", n)
+		t.Fatalf("non-admin reached UpdateSiteStructure %d times", n)
 	}
 	// 変更する項目が無い・型の違う値・未知の項目は、保存の前に断る。
-	expectContains(t, env.toolErr(editor.ID, "cms_update_site_structure", map[string]any{}), "変更する項目を指定")
-	expectContains(t, env.toolErr(editor.ID, "cms_update_site_structure", map[string]any{"site_menu": "about"}), "引数が正しくありません")
-	expectContains(t, env.toolErr(editor.ID, "cms_update_site_structure",
+	expectContains(t, env.toolErr(admin.ID, "cms_update_site_structure", map[string]any{}), "変更する項目を指定")
+	expectContains(t, env.toolErr(admin.ID, "cms_update_site_structure", map[string]any{"site_menu": "about"}), "引数が正しくありません")
+	expectContains(t, env.toolErr(admin.ID, "cms_update_site_structure",
 		map[string]any{"site_menu": []map[string]any{{"type": "page", "target": "about", "url": "x"}}}), "引数が正しくありません")
 	expectContains(t, env.toolErr(admin.ID, "cms_update_site_structure", map[string]any{"front_page": "about"}), "引数が正しくありません")
 	if n := f.updateCount(); n != 0 {
@@ -140,7 +142,7 @@ func TestUpdateSiteStructure(t *testing.T) {
 
 	// 指定した項目だけを渡し、省略した項目は nil（今の値を保つ）。
 	var res updateSiteStructureResult
-	env.toolOK(editor.ID, "cms_update_site_structure", map[string]any{"front_sections": []map[string]any{
+	env.toolOK(admin.ID, "cms_update_site_structure", map[string]any{"front_sections": []map[string]any{
 		{"type": "hero", "link_url": "/access", "link_label": "詳しくはこちら", "secondary_url": "https://example.jp/docs", "secondary_label": "ドキュメント"},
 		{"type": "cards", "pages": []string{"about", "missing"}},
 	}}, &res)
@@ -191,9 +193,9 @@ func TestUpdateSiteStructure(t *testing.T) {
 	f.with(func() {
 		f.updateErr = NewToolError("メニューの1行目: 子項目の下にはさらに項目を入れられません（1階層まで）")
 	})
-	expectContains(t, env.toolErr(editor.ID, "cms_update_site_structure", map[string]any{"site_menu": menu}), "1階層まで")
+	expectContains(t, env.toolErr(admin.ID, "cms_update_site_structure", map[string]any{"site_menu": menu}), "1階層まで")
 	f.with(func() { f.updateErr = errors.New("database is locked") })
-	msg := env.toolErr(editor.ID, "cms_update_site_structure", map[string]any{"site_menu": menu})
+	msg := env.toolErr(admin.ID, "cms_update_site_structure", map[string]any{"site_menu": menu})
 	if strings.Contains(msg, "database") {
 		t.Errorf("internal error leaked: %q", msg)
 	}
@@ -216,7 +218,7 @@ func TestUpdateSiteStructureUnavailable(t *testing.T) {
 	}
 
 	// 保存の仕組みが無ければ使えない。
-	plain := newTestEnv(t, Config{})
+	plain := newReaderActionTestEnv(t, Config{})
 	expectContains(t, plain.toolErr(admin.ID, "cms_update_site_structure", map[string]any{"front_sections": []map[string]any{}}), "利用できません")
 }
 
@@ -274,6 +276,6 @@ func TestListMedia(t *testing.T) {
 		t.Errorf("next_offset on last page = %d", *res.NextOffset)
 	}
 
-	plain := newTestEnv(t, Config{})
+	plain := newReaderActionTestEnv(t, Config{})
 	expectContains(t, plain.toolErr(writerA.ID, "cms_list_media", map[string]any{}), "利用できません")
 }

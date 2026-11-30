@@ -115,7 +115,7 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 		return nil, toolErrorf("記事の状態が変わったため承認できませんでした。現在の状態を確認してください")
 	}
 	if updated, err := s.articles.GetByID(a.ID); err == nil {
-		s.snapshot(ctx, updated, user, "承認して公開（MCP）")
+		s.snapshot(ctx, updated, user, "承認して公開")
 	}
 	if reserved {
 		defaultComment := fmt.Sprintf("予約公開を設定しました（MCP: %s JST）", at.In(jst).Format("2006/01/02 15:04"))
@@ -132,7 +132,7 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 			s.logger.Printf("mcp: comment: article %s: %v", a.ID, err)
 		}
 	}
-	s.changed(a.ID)
+	s.changed(ctx, a.ID)
 	if reserved {
 		if err := scheduler.Track(ctx, s.db, now, a.ID); err != nil {
 			s.logger.Printf("mcp: track scheduled article %s: %v", a.ID, err)
