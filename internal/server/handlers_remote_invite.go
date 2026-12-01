@@ -163,10 +163,11 @@ func (s *Server) handleRemoteJoin(c echo.Context) error {
 		if !errors.As(err, &re) {
 			return err
 		}
-		if re.cause != nil {
-			c.Logger().Warnf("%v", re)
-		}
-		return fail("公開サーバーに接続できなかったため、まだ参加していません。" + re.Message)
+		// 公開サーバーの応答の文言（re.Message）はログにだけ残す。利用者には、結果コードをこの PC の
+		// 言葉に訳した文と、まだ参加していないことの PC 側の文を見せる。
+		c.Logger().Warnf("%v", re)
+		lang := string(language(c))
+		return fail(i18n.Translate(lang, "remote_join_not_joined") + remoteErrorText(lang, re.Status, syncResultCode(re.Status, re.Code)))
 	}
 	if err := s.saveRemoteConfig(cfg); err != nil {
 		return err

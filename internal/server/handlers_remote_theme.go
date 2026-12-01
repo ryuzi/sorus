@@ -172,7 +172,8 @@ func addThemeFile(zw *zip.Writer, dir, rel string, budget int64) (int64, error) 
 
 // checkRemoteThemeSupport は公開サーバーが独自テーマのファイル（ThemePackage）を受け取れるかを server_info で確かめる。
 // 受け取れない・確かめられないときは、利用者に見せる失敗（settingsPushResult）を返す。どちらも何も送っていない。
-func checkRemoteThemeSupport(ctx context.Context, cfg remoteConfig, pkg *SyncThemePackage, label string) *settingsPushResult {
+// 文言は lang の言葉で結果コードから引き、公開サーバーの応答の文言は利用者には見せない。
+func checkRemoteThemeSupport(ctx context.Context, cfg remoteConfig, pkg *SyncThemePackage, label, lang string) *settingsPushResult {
 	var info SyncServerInfoResponse
 	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionServerInfo}, &info)
 	status := http.StatusOK
@@ -184,25 +185,17 @@ func checkRemoteThemeSupport(ctx context.Context, cfg remoteConfig, pkg *SyncThe
 	switch {
 	case old || (err == nil && (info.Action != SyncActionServerInfo || !info.CustomThemes)):
 		return &settingsPushResult{status: http.StatusBadGateway, NotSent: true, RemoteStatus: status,
-			Message: fmt.Sprintf("公開サーバーの SORUS が古いため、独自テーマ「%s」を送れません。公開サーバーの SORUS を更新してから、もう一度「公開サーバーへ反映する」を押してください。%s", label, settingsNotSentNote)}
+			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_old_server_theme", label), i18n.Translate(lang, "remote_push_not_sent"))}
 	case err != nil:
-		return settingsPushFailure(err, false)
+		return settingsPushFailure(lang, err, false)
 	case info.MaxThemePackageBytes > 0 && int64(len(pkg.Archive)) > info.MaxThemePackageBytes:
 		return &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true, RemoteStatus: http.StatusOK,
-			Message: fmt.Sprintf("独自テーマ「%s」のファイルが、公開サーバーが受け取れる大きさ（%dMB）を超えています。画像やフォントを減らしてから取り込み直してください。%s",
-				label, info.MaxThemePackageBytes>>20, settingsNotSentNote)}
+			Message: joinPushNote(lang,
+				i18n.Translate(lang, "remote_push_theme_package_too_large", label, info.MaxThemePackageBytes>>20),
+				i18n.Translate(lang, "remote_push_not_sent"))}
 	}
 	return nil
 }
-
-const (
-	// settingsNotSentNote は、公開サーバーに何も送っていない（何も変わっていない）ことを伝える文。
-	settingsNotSentNote = "公開サーバーの設定とテーマは変更していません。"
-	// settingsRejectedNote は、公開サーバーが要求を断った（何も変えていない）ことを伝える文。
-	settingsRejectedNote = "公開サーバーの設定とテーマは変更されていません。"
-	// settingsUnknownNote は、送った後に応答を確かめられず、反映されたかどうか分からないことを伝える文。
-	settingsUnknownNote = "公開サーバーに反映されたかどうか分かりません。インターネット接続を確かめてから、もう一度「公開サーバーへ反映する」を押してください（何度押しても、このPCの設定とテーマで上書きするだけです）。"
-)
 
 // settingsPushResult は「公開サーバーへ反映する」の失敗の応答。Message は利用者に見せる文で、何が変わったか
 // （何も変わっていない・分からない）を含める。
@@ -219,38 +212,52 @@ type settingsPushResult struct {
 }
 
 // settingsPushFailure は公開サーバーとの通信の失敗 err を利用者に見せる失敗にする。sent は sync_settings を送った後か。
-// 公開サーバーに届かなかった・公開サーバーが断った（4xx）・公開サーバーの sorus が理由を返した 5xx のときは何が
-// 変わったかを伝え、応答が無い・読めない・理由の無い 5xx のときは、送った後なら反映されたかどうか分からないと伝える。
+// 文言は lang の言葉で結果コードから引く。公開サーバーの応答の文言はログにだけ残し、利用者には見せない。
+// 公開サーバーに届かなかった・公開サーバーが断った（4xx）ときは何も変わっていないことを伝え、送った後に応答が
+// 無い・読めない・公開サーバーの失敗（5xx など）のときは、反映されたかどうか分からないと伝える。
 // remoteError でなければ nil を返す（呼び出し側はそのままエラーとして返す）。
-func settingsPushFailure(err error, sent bool) *settingsPushResult {
+func settingsPushFailure(lang string, err error, sent bool) *settingsPushResult {
 	var re *remoteError
 	if !errors.As(err, &re) {
 		return nil
 	}
-	r := &settingsPushResult{status: http.StatusBadGateway, Message: re.Message, RemoteStatus: re.Status}
+	code := syncResultCode(re.Status, re.Code)
+	r := &settingsPushResult{status: http.StatusBadGateway, RemoteStatus: re.Status,
+		Message: remoteErrorText(lang, re.Status, code)}
 	switch {
 	case !sent || (re.Status == 0 && remoteNotDelivered(re.cause)):
 		r.NotSent = true
-		r.Message = joinSentences(r.Message, settingsNotSentNote)
+		r.Message = joinPushNote(lang, r.Message, i18n.Translate(lang, "remote_push_not_sent"))
 	case re.Status >= 400 && re.Status < 500:
 		r.NotSent = true
-		r.Message = joinSentences(r.Message, settingsRejectedNote)
-	case re.Status >= 500 && re.ServerMessage:
-		// 公開サーバーの sorus が、何が変わったかを含めた理由を返した（handlers_sync_theme.go）。
+		r.Message = joinPushNote(lang, r.Message, i18n.Translate(lang, "remote_push_rejected"))
 	default:
 		r.OutcomeUnknown = true
-		r.Message = joinSentences(r.Message, settingsUnknownNote)
+		r.Message = joinPushNote(lang, r.Message, i18n.Translate(lang, "remote_push_outcome_unknown"))
 	}
 	return r
 }
 
-// joinSentences は文 a の後に文 b を続ける。a が句点で終わっていなければ句点を補う。
-func joinSentences(a, b string) string {
-	a = strings.TrimSpace(a)
-	if a != "" && !strings.HasSuffix(a, "。") {
-		a += "。"
+// joinPushNote は「公開サーバーへ反映する」の失敗の文 base の後に補足 note を続ける。言語に合わせた句点で区切る。
+func joinPushNote(lang, base, note string) string {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return note
 	}
-	return a + b
+	if i18n.Normalize(lang) == i18n.EN {
+		base = strings.TrimSuffix(base, "。")
+		if !strings.HasSuffix(base, ".") {
+			base += "."
+		}
+		if note = strings.TrimSpace(note); note != "" {
+			return base + " " + note
+		}
+		return base
+	}
+	if !strings.HasSuffix(base, "。") {
+		base += "。"
+	}
+	return base + note
 }
 
 // remoteNotDelivered は公開サーバーへの要求の失敗 cause が、要求を送る前の失敗（接続・名前解決・証明書の確認）かを返す。

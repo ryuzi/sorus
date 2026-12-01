@@ -1192,18 +1192,18 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 
 // remoteTestResult は接続テストの結果。トークンの内容は署名を検証していない記載どおりの値。
 type remoteTestResult struct {
-	OK           bool              `json:"ok"`
-	Message      string            `json:"message"`
-	RemoteStatus int               `json:"remote_status"`
+	OK           bool   `json:"ok"`
+	Message      string `json:"message"`
+	RemoteStatus int    `json:"remote_status"`
 	// RemoteCode は公開サーバーとの通信の失敗の種類（remoteError.Code）。Message は
 	// この PC の表示言語で引いた文言。
-	RemoteCode   string            `json:"remote_code,omitempty"`
-	Subject      string            `json:"subject,omitempty"`
-	Role         auth.Role         `json:"role,omitempty"`
-	ExpiresAt    string            `json:"expires_at,omitempty"`
-	Expired      bool              `json:"expired"`
-	Permissions  remotePermissions `json:"permissions"`
-	LatencyMS    int64             `json:"latency_ms"`
+	RemoteCode  string            `json:"remote_code,omitempty"`
+	Subject     string            `json:"subject,omitempty"`
+	Role        auth.Role         `json:"role,omitempty"`
+	ExpiresAt   string            `json:"expires_at,omitempty"`
+	Expired     bool              `json:"expired"`
+	Permissions remotePermissions `json:"permissions"`
+	LatencyMS   int64             `json:"latency_ms"`
 }
 
 // handleRemoteTest は公開サーバーに接続し、トークンが受け入れられるかを確かめる。フォームに URL・トークンが
@@ -2321,7 +2321,8 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 // 受け取れない（古い）ときは何も送らずに伝え、送った後に失敗したときは、何も変わっていないか、反映されたかどうか
 // 分からないかを伝える（もう一度押せば、このPCの設定とテーマで上書きし直す）。
 func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
-	cfg, err := s.requireRemote(string(language(c)), auth.CanSyncSettings, "remote_action_settings")
+	lang := string(language(c))
+	cfg, err := s.requireRemote(lang, auth.CanSyncSettings, "remote_action_settings")
 	if err != nil {
 		return err
 	}
@@ -2379,11 +2380,11 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	if settings.Theme != nil {
 		var t theme.Theme
 		pkg, t, err = s.remoteThemePackage(*settings.Theme)
-		themeLabel = t.Label("ja")
+		themeLabel = t.Label(lang)
 		var local *remoteThemeError
 		if errors.As(err, &local) {
 			return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true,
-				Message: joinSentences(local.message, settingsNotSentNote)})
+				Message: joinPushNote(lang, local.message, i18n.Translate(lang, "remote_push_not_sent"))})
 		} else if err != nil {
 			return err
 		}
@@ -2393,7 +2394,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 		if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteThemePushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
 		}
-		if fail := checkRemoteThemeSupport(ctx, cfg, pkg, themeLabel); fail != nil {
+		if fail := checkRemoteThemeSupport(ctx, cfg, pkg, themeLabel, lang); fail != nil {
 			logRemoteFailure(c, fail)
 			return sendSettingsPushResult(c, fail)
 		}
@@ -2402,32 +2403,33 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	}
 	var out SyncSettingsResponse
 	if err := callRemoteWith(ctx, client, cfg, SyncRequest{Action: SyncActionSyncSettings, Settings: settings}, &out); err != nil {
-		fail := settingsPushFailure(err, true)
+		fail := settingsPushFailure(lang, err, true)
 		if fail == nil {
 			return err
 		}
 		var re *remoteError
-		if errors.As(err, &re) && re.cause != nil {
+		if errors.As(err, &re) {
+			// 公開サーバーの応答の文言（re.Message）はログにだけ残し、利用者には結果コードの訳を見せる。
 			c.Logger().Warnf("%v", re)
 		}
 		if fail.RemoteStatus == http.StatusUnprocessableEntity && st.usesNestedMenus() {
 			// 子項目・見出しのみの項目を知らない古い公開サーバーは、見出しのみ（group）を未知の種類として断る。
-			fail.Message = joinSentences(fail.Message, remoteNestedMenuRejectedNote)
+			fail.Message = joinPushNote(lang, fail.Message, i18n.Translate(lang, "remote_push_nested_menu_unsupported"))
 		}
 		if pkg != nil && fail.RemoteStatus == http.StatusRequestEntityTooLarge {
-			fail.Message = fmt.Sprintf("独自テーマ「%s」のファイルが大きすぎて、公開サーバーが受け取れませんでした。画像やフォントを減らしてから取り込み直してください（公開サーバーの前にプロキシを置いている場合は、プロキシの要求の上限を 20MB 以上にしてください）。%s",
-				themeLabel, settingsRejectedNote)
+			fail.Message = joinPushNote(lang, i18n.Translate(lang, "remote_push_theme_too_large", themeLabel),
+				i18n.Translate(lang, "remote_push_rejected"))
 		}
 		return sendSettingsPushResult(c, fail)
 	}
 	if out.Action != SyncActionSyncSettings {
 		return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
-			Message: joinSentences("公開サーバーの応答を読み取れませんでした", settingsUnknownNote)})
+			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))})
 	}
 	if pkg != nil && (out.ThemePackage == nil || out.ThemePackage.ID != pkg.ID || !strings.EqualFold(out.ThemePackage.SHA256, pkg.SHA256)) {
 		// 設定は反映されたが、公開サーバーが送ったテーマのファイルを受け取ったことを確かめられない。
 		return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusBadGateway, Partial: true, RemoteStatus: http.StatusOK,
-			Message: fmt.Sprintf("サイト基本設定は公開サーバーへ反映しましたが、独自テーマ「%s」のファイルを公開サーバーが受け取ったことを確かめられませんでした。公開サーバーの SORUS を更新してから、もう一度「公開サーバーへ反映する」を押してください", themeLabel)})
+			Message: i18n.Translate(lang, "remote_push_theme_unconfirmed", themeLabel)})
 	}
 	msg := "サイト基本設定とサイト構成を公開サーバーへ反映しました"
 	if pkg != nil {
@@ -2468,14 +2470,16 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 			msg += "。公開サーバーの SORUS が古いため、フォトギャラリーの画像は反映されていません。公開サーバーの SORUS を更新してください"
 			reflected = []string{remoteDirtyGeneral, remoteDirtyTheme, remoteDirtyStructure}
 		case err != nil:
-			reason := "このPCの画像を読み込めませんでした"
+			// 理由は結果コードから lang の言葉で引く（公開サーバーの応答の文言はログにだけ残す）。
+			// このPCの読み込みの失敗など remoteError でないときは、このPCのデータの問題として伝える。
+			reason := i18n.Translate(lang, "remote_error_local")
 			if errors.As(err, &re) {
-				reason = re.Message
+				reason = remoteErrorText(lang, re.Status, syncResultCode(re.Status, re.Code))
 			}
 			c.Logger().Warnf("remote settings push: gallery media: %v", err)
 			s.clearRemoteDirty(c, dirtyRev, remoteDirtyGeneral, remoteDirtyTheme, remoteDirtyStructure)
 			fail := &settingsPushResult{status: http.StatusBadGateway, Partial: true,
-				Message: fmt.Sprintf("サイト基本設定とサイト構成は公開サーバーへ反映しましたが、フォトギャラリーの画像を反映できませんでした（%s）。もう一度「公開サーバーへ反映する」を押してください", reason)}
+				Message: i18n.Translate(lang, "remote_push_gallery_failed", reason)}
 			if re != nil {
 				fail.RemoteStatus = re.Status
 			}

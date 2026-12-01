@@ -606,8 +606,12 @@ func TestRemoteSettingsPushNestedMenu(t *testing.T) {
 			Message string `json:"message"`
 		}
 		env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out)
-		if !strings.Contains(out.Message, "種類「group」は使えません") || !strings.Contains(out.Message, remoteNestedMenuRejectedNote) {
+		// 公開サーバーの文言（種類「group」は使えません）は出さず、結果コードの訳と PC 側の補足（ネストメニュー）で伝える。
+		if !strings.Contains(out.Message, "要求が正しくありません") || !strings.Contains(out.Message, "メニューのドロップダウン（子項目）") {
 			t.Errorf("message = %q", out.Message)
+		}
+		if strings.Contains(out.Message, "種類「group」は使えません") {
+			t.Errorf("message shows the public server's wording: %q", out.Message)
 		}
 	})
 }
