@@ -84,28 +84,34 @@ type manuscriptPreview struct {
 	CreatedAt string `json:"created_at"`
 	Images    int    `json:"images"`
 	// HTML は本文のプレビュー（markdown.Render でサニタイズ済み）。
-	HTML     string                  `json:"html"`
-	Existing *manuscriptExistingView `json:"existing,omitempty"`
+	HTML string `json:"html"`
+	// ServerUpdatedAt・ServerFingerprint は表示した版。上書きの取り込みはこの版を送り、変わっていれば最新の差分に戻す。
+	ServerUpdatedAt   time.Time               `json:"server_updated_at"`
+	ServerFingerprint string                  `json:"server_fingerprint"`
+	Existing          *manuscriptExistingView `json:"existing,omitempty"`
 }
 
-// manuscriptExistingView は同じ ID のローカルの記事と、届いた原稿との差分。
+// manuscriptExistingView は同じ ID のローカルの記事と、届いた原稿との差分。Fields はタイトル・本文のほかに
+// 違う wire 項目（conflictView と同じ走査で、選ぶと置き換わるもの）。
 type manuscriptExistingView struct {
-	Title       string    `json:"title"`
-	StatusLabel string    `json:"status_label"`
-	UpdatedAt   string    `json:"updated_at"`
-	EditURL     string    `json:"edit_url"`
-	NeedConfirm bool      `json:"need_confirm"`
-	Reason      string    `json:"reason"`
-	TitleRow    diffRow   `json:"title_row"`
-	Rows        []diffRow `json:"rows"`
-	Changed     bool      `json:"changed"`
+	Title       string          `json:"title"`
+	StatusLabel string          `json:"status_label"`
+	UpdatedAt   string          `json:"updated_at"`
+	EditURL     string          `json:"edit_url"`
+	NeedConfirm bool            `json:"need_confirm"`
+	Reason      string          `json:"reason"`
+	TitleRow    diffRow         `json:"title_row"`
+	Rows        []diffRow       `json:"rows"`
+	Fields      []conflictField `json:"fields,omitempty"`
+	Changed     bool            `json:"changed"`
 }
 
 // existingView は同じ ID のローカルの記事 a と、届いた原稿（タイトル title・本文 content）との差分を返す。
-// needConfirm・reason は、上書きの前に「この内容で上書きする」の確認が要るかとその理由。
-func existingView(a *article.Article, title, content string, needConfirm bool, reason string) *manuscriptExistingView {
+// fields はタイトル・本文以外の wire 項目の差分（conflictView と同じ）。needConfirm・reason は、上書きの前に
+// 「この内容で上書きする」の確認が要るかとその理由。
+func existingView(a *article.Article, title, content string, fields []conflictField, needConfirm bool, reason string) *manuscriptExistingView {
 	rows := lineDiff(a.ContentMarkdown, content)
-	changed := a.Title != title
+	changed := a.Title != title || len(fields) > 0
 	for _, r := range rows {
 		changed = changed || r.Op != "same"
 	}
@@ -122,6 +128,7 @@ func existingView(a *article.Article, title, content string, needConfirm bool, r
 		Reason:      reason,
 		TitleRow:    diffRow{Op: titleOp, Left: a.Title, Right: title},
 		Rows:        rows,
+		Fields:      fields,
 		Changed:     changed,
 	}
 }

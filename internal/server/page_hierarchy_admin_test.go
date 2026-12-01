@@ -293,10 +293,12 @@ func TestRemotePageHierarchyRoundTrip(t *testing.T) {
 		}
 	}
 
-	// 子ページを先に送ると、公開サーバーには親が無いので最上位に置く（公開は止めない）。
-	send(child)
-	if ra := env.remote.mustGetArticle(child.ID); ra.Status != article.StatusPublished || ra.ParentID != "" || ra.SortOrder != 3 {
-		t.Fatalf("remote child before parent: status %q parent %q order %d", ra.Status, ra.ParentID, ra.SortOrder)
+	// The public server cannot receive the complete hierarchy until the parent arrives.
+	if _, err := env.local.server.sendRemoteArticle(t.Context(), env.local.server.loadRemoteConfig(), child, remoteSendOptions{}, t.Logf); err == nil {
+		t.Fatal("child accepted without its parent")
+	}
+	if env.local.mustGetArticle(child.ID).RemoteUpdatedAt != nil || env.remote.countRows("SELECT COUNT(*) FROM articles WHERE id=?", child.ID) != 0 {
+		t.Fatal("partial hierarchy saved")
 	}
 	send(parent)
 	send(child)
@@ -334,7 +336,11 @@ func TestRemotePageHierarchyRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.configure(chief.Username, chief.Role)
-	expectStatus(t, c.postJSON("/admin/remote/pending/"+draft.ID+"/import", url.Values{"overwrite": {"1"}}, nil), http.StatusOK)
+	var reb manuscriptPreview
+	expectStatus(t, c.postJSON("/admin/remote/pending/"+draft.ID+"/preview", nil, &reb), http.StatusOK)
+	expectStatus(t, c.postJSON("/admin/remote/pending/"+draft.ID+"/import", url.Values{"overwrite": {"1"},
+		"base_updated_at":  {reb.ServerUpdatedAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {reb.ServerFingerprint}}, nil), http.StatusOK)
 	if la := env.local.mustGetArticle(draft.ID); la.ParentID != "" || la.SortOrder != 11 {
 		t.Errorf("imported draft: parent %q order %d, want top-level 11", la.ParentID, la.SortOrder)
 	}
@@ -342,7 +348,7 @@ func TestRemotePageHierarchyRoundTrip(t *testing.T) {
 
 // TestParentsFirst は、一括同期の送る順で、同じ一覧にある親ページを子ページより先にし、ほかの順を保つことを確かめる。
 func TestParentsFirst(t *testing.T) {
-	rows := []idParent{
+	rows := []syncDependency{
 		{ID: "post-1"},
 		{ID: "grandchild", ParentID: "child"},
 		{ID: "child", ParentID: "root"},
@@ -352,9 +358,9 @@ func TestParentsFirst(t *testing.T) {
 		{ID: "cyc-a", ParentID: "cyc-b"},
 		{ID: "cyc-b", ParentID: "cyc-a"},
 	}
-	got := parentsFirst(rows)
+	got := dependenciesFirst(rows)
 	want := []string{"post-1", "root", "child", "grandchild", "post-2", "orphan", "cyc-b", "cyc-a"}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("parentsFirst = %v, want %v", got, want)
+		t.Errorf("dependenciesFirst = %v, want %v", got, want)
 	}
 }

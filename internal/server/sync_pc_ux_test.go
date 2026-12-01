@@ -78,7 +78,7 @@ func TestRemoteImportDraftChecksOut(t *testing.T) {
 		t.Errorf("import = %+v", imported)
 	}
 	la := e.local.mustGetArticle(id)
-	if la.Status != article.StatusDraft || la.Title != "書きかけ" || !sameInstant(la.RemoteUpdatedAt, remoteUpdated) || la.UnsentToRemote() {
+	if la.Status != article.StatusDraft || la.Title != "書きかけ" || !sameInstant(la.RemoteUpdatedAt, remoteUpdated) || e.local.server.checkSynced(t.Context(), la) != nil {
 		t.Errorf("local draft = status %s title %q remote_updated_at %v (want %v)", la.Status, la.Title, la.RemoteUpdatedAt, remoteUpdated)
 	}
 	if ra := e.remote.getArticle(id); ra.CheckedOutBy != "佐藤" || !ra.IsCheckedOut(time.Now()) || ra.Status != article.StatusDraft {
@@ -86,9 +86,9 @@ func TestRemoteImportDraftChecksOut(t *testing.T) {
 	}
 }
 
-// 提出は取り込んだ版の更新日時を base_updated_at に付ける。公開サーバーがスラッグを付け直したらこの PC も合わせ、
+// 提出は成功すると PC に基準を作る。公開サーバーがスラッグを付け直したらこの PC も合わせ、
 // その後に公開サーバーで変わっていれば差分付きの 409 を返す。差分を見て上書きを選ぶ（base_updated_at に公開サーバーの
-// 今の更新日時を付ける）と提出できる。
+// 今の更新日時を付ける）と提出できる。続けて提出しても食い違いにならない。
 func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	seedArticle(t, e.remote.db, article.Article{Title: "先にある記事", Slug: "exhibit", ContentMarkdown: "x", Status: article.StatusPublished})
@@ -101,22 +101,43 @@ func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 	}
 
 	var out struct {
+		Message     string         `json:"message"`
 		Article     SyncArticleRef `json:"article"`
 		SlugAdopted bool           `json:"slug_adopted"`
 	}
-	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out), http.StatusOK)
+	res := c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out)
+	expectStatus(t, res, http.StatusOK)
 	if out.Article.Slug == "exhibit" || !out.SlugAdopted {
-		t.Fatalf("submit = %+v (server should have renamed the slug)", out)
+		t.Fatalf("submit did not adopt the assigned slug: %+v", out)
+	}
+	if strings.Contains(out.Message, "両方") {
+		t.Fatalf("submit message mentions both contents despite nothing differing: %q", out.Message)
 	}
 	la = e.local.mustGetArticle(id)
-	// 送った版（付け直したスラッグを含む）を、送っていない変更の無い版として残す。
-	if la.Slug != out.Article.Slug || !sameInstant(la.RemoteUpdatedAt, out.Article.UpdatedAt) || la.UnsentToRemote() {
-		t.Errorf("local after submit: slug %q remote_updated_at %v, want %q %v", la.Slug, la.RemoteUpdatedAt, out.Article.Slug, out.Article.UpdatedAt)
+	if la.Slug != out.Article.Slug || !sameInstant(la.RemoteUpdatedAt, out.Article.UpdatedAt) || e.local.server.checkSynced(t.Context(), la) != nil {
+		t.Fatalf("submit did not leave a baseline: %+v", la)
 	}
-
-	// 続けて提出しても（公開サーバーは変わっていない）食い違いにならない。
-	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil), http.StatusOK)
-
+	// 続けて提出しても食い違いにならない（画面と同じ手順で編集して再提出する）。
+	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out), http.StatusOK)
+	if !sameInstant(e.local.mustGetArticle(id).RemoteUpdatedAt, out.Article.UpdatedAt) || e.local.server.checkSynced(t.Context(), e.local.mustGetArticle(id)) != nil {
+		t.Fatalf("consecutive submit did not keep a baseline: %+v", out)
+	}
+	if strings.Contains(out.Message, "両方") {
+		t.Fatalf("consecutive submit message mentions both contents: %q", out.Message)
+	}
+	la = e.local.mustGetArticle(id)
+	la.ContentMarkdown = "一行目\n二行目\n三行目\n追記"
+	if err := e.local.server.articles.Save(la); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out), http.StatusOK)
+	if strings.Contains(out.Message, "両方") {
+		t.Fatalf("re-submit message mentions both contents: %q", out.Message)
+	}
+	la = e.local.mustGetArticle(id)
+	if !sameInstant(la.RemoteUpdatedAt, out.Article.UpdatedAt) || e.local.server.checkSynced(t.Context(), la) != nil {
+		t.Fatalf("re-submit did not advance the baseline: %+v", la)
+	}
 	// ほかの人が公開サーバーで書き換えた後の提出は、保存せずに差分付きの 409 を返す。
 	serverAt := bumpRemote(t, e, id, "サーバーで直した題", "一行目\nサーバーで直した二行目\n三行目")
 	la = e.local.mustGetArticle(id)
@@ -124,7 +145,7 @@ func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 	if err := e.local.server.articles.Save(la); err != nil {
 		t.Fatal(err)
 	}
-	res := c.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil)
+	res = c.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil)
 	expectStatus(t, res, http.StatusConflict)
 	var cv remoteConflictView
 	if err := json.Unmarshal([]byte(res.Body), &cv); err != nil {
@@ -181,7 +202,9 @@ func TestRemotePublishConflictAndPullLatest(t *testing.T) {
 	}
 
 	// サーバー版を取り込む: 確認なしで上書きし、取り込んだ版の更新日時を残す。
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/pull-latest", nil, nil), http.StatusOK)
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{
+		"base_updated_at":  {e.remote.getArticle(id).UpdatedAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {cv.ServerFingerprint}}, nil), http.StatusOK)
 	la := e.local.mustGetArticle(id)
 	if la.Title != "書き手が直した題" || la.ContentMarkdown != "書き手が直した本文" || !sameInstant(la.RemoteUpdatedAt, serverAt) {
 		t.Errorf("after pull-latest: %q %q %v", la.Title, la.ContentMarkdown, la.RemoteUpdatedAt)
@@ -359,7 +382,7 @@ func TestRemoteConflictListsOtherFields(t *testing.T) {
 		t.Fatalf("conflict = text_changed %v changed %v fields %+v", cv.TextChanged, cv.Changed, cv.Fields)
 	}
 	if cv.Fields[0] != (conflictField{Label: "抜粋", Local: "（なし）", Server: "AI の抜粋"}) ||
-		cv.Fields[1].Label != "カテゴリー" || cv.Fields[1].Local != "お知らせ" || cv.Fields[1].Server == "お知らせ" {
+		cv.Fields[1].Label != "カテゴリー" || cv.Fields[1].Local != "お知らせ (news)" || cv.Fields[1].Server == "お知らせ" {
 		t.Errorf("fields = %+v", cv.Fields)
 	}
 }
@@ -396,13 +419,19 @@ func TestRemotePullLatestByWriter(t *testing.T) {
 	if err := e.local.server.articles.Save(la); err != nil {
 		t.Fatal(err)
 	}
-	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil), http.StatusConflict)
+	var cv remoteConflictView
+	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &cv), http.StatusConflict)
+	if cv.ServerFingerprint == "" {
+		t.Fatalf("conflict has no server fingerprint: %+v", cv)
+	}
 
 	var out struct {
 		Status  article.Status `json:"status"`
 		EditURL string         `json:"edit_url"`
 	}
-	expectStatus(t, c.postJSON("/admin/remote/pending/"+id+"/pull-latest", nil, &out), http.StatusOK)
+	expectStatus(t, c.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{
+		"base_updated_at":  {serverAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {cv.ServerFingerprint}}, &out), http.StatusOK)
 	if out.Status != article.StatusReview || out.EditURL != "/admin/articles/"+id+"/edit" {
 		t.Errorf("pull-latest = %+v", out)
 	}
@@ -440,7 +469,7 @@ func TestRemotePullLatestPublishedNeedsLocalEditor(t *testing.T) {
 	if a := e.local.mustGetArticle(id); a.ContentMarkdown != "PC の本文" {
 		t.Errorf("writer replaced the PC's published article: %q", a.ContentMarkdown)
 	}
-	expectStatus(t, e.local.loggedIn(chief).postJSON("/admin/remote/pending/"+id+"/pull-latest", nil, nil), http.StatusOK)
+	expectStatus(t, e.local.loggedIn(chief).postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{"base_updated_at": {e.remote.getArticle(id).UpdatedAt.Format(time.RFC3339Nano)}}, nil), http.StatusOK)
 	if a := e.local.mustGetArticle(id); a.ContentMarkdown != "公開サーバーの本文" {
 		t.Errorf("editor pull-latest = %q", a.ContentMarkdown)
 	}
@@ -454,6 +483,7 @@ func TestRemoteSendArticleAdoptsSlug(t *testing.T) {
 	id := ed.createArticle("直接公開する記事", "")
 	a := e.local.mustGetArticle(id)
 	a.Slug = "taken"
+	a.Status = article.StatusPublished
 	if err := e.local.server.articles.Save(a); err != nil {
 		t.Fatal(err)
 	}
@@ -464,8 +494,8 @@ func TestRemoteSendArticleAdoptsSlug(t *testing.T) {
 	if remoteSlug == "taken" {
 		t.Fatal("public server kept the duplicate slug")
 	}
-	if got := e.local.mustGetArticle(id); got.Slug != remoteSlug || a.Slug != remoteSlug || got.UnsentToRemote() {
-		t.Errorf("local slug = %q (arg %q), want %q; unsent %v", got.Slug, a.Slug, remoteSlug, got.UnsentToRemote())
+	if got := e.local.mustGetArticle(id); got.Slug != remoteSlug || a.Slug != remoteSlug || (e.local.server.checkSynced(t.Context(), got) != nil) {
+		t.Errorf("local slug = %q (arg %q), want %q; unsent %v", got.Slug, a.Slug, remoteSlug, (e.local.server.checkSynced(t.Context(), got) != nil))
 	}
 }
 

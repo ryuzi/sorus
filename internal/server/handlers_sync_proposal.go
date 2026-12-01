@@ -218,15 +218,13 @@ func (s *Server) acceptSyncProposal(c echo.Context, a *article.Article, p *mcp.P
 	case p.IsTranslation():
 		next.IsOutdated = false
 	}
-	var names syncWrittenNames
-	var stored *article.Article
+	var written *SyncPendingArticle
 	beforeProposalWrite(a.ID)
-	err := s.articles.SaveIfUnchanged(&next, a, func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+	before := func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
 		cur, err := article.GetByIDIn(ctx, conn, a.ID)
 		if err != nil {
 			return err
 		}
-		stored = cur
 		curSeen, err := sourceFingerprintIn(ctx, conn, p)
 		if err != nil {
 			return err
@@ -255,16 +253,24 @@ func (s *Server) acceptSyncProposal(c echo.Context, a *article.Article, p *mcp.P
 				return err
 			}
 		}
-		names, err = syncNamesIn(ctx, conn, next.CategoryID, next.AuthorID)
+		return nil
+	}
+	after := func(ctx context.Context, conn *sqlx.Conn, saved *article.Article) error {
+		var err error
+		written, err = storedSyncArticle(ctx, conn, saved.ID)
 		return err
-	})
-	if err != nil {
+	}
+	if err := s.articles.SaveTransfer(c.Request().Context(), &next, a, false, before, after); err != nil {
 		return nil, err
 	}
 	afterProposalWrite(a.ID)
 	s.reindexArticle(c, a.ID)
 	s.trackScheduled(c, a.ID)
-	return syncWrittenArticle(&next, stored, names), nil
+	if !(&article.Article{CheckedOutBy: written.CheckedOutBy, CheckedOutAt: written.CheckedOutAt}).IsCheckedOut(clockNow()) {
+		written.CheckedOutBy, written.CheckedOutAt, written.CheckedOutClient = "", nil, ""
+	}
+	written.Version = syncArticleVersion(written.UpdatedAt, written.Title, written.Excerpt, written.ContentMarkdown, "")
+	return written, nil
 }
 
 // beforeProposalWrite は変更案の取り込みで、記事を読んで版を確かめてから書き込みのトランザクションを始めるまでの間に呼ぶ。
@@ -285,46 +291,6 @@ func sourceFingerprintIn(ctx context.Context, q sqlx.QueryerContext, p *mcp.Prop
 		return "", err
 	}
 	return mcp.SourceFingerprint(src), nil
-}
-
-// syncWrittenNames は書いた記事の応答に添える、カテゴリーのスラッグ・名前と執筆者の名前。
-type syncWrittenNames struct {
-	CategorySlug string `db:"category_slug"`
-	CategoryName string `db:"category_name"`
-	AuthorName   string `db:"author_name"`
-}
-
-// syncNamesIn はカテゴリー categoryID と執筆者 authorID の名前を、トランザクション q の中で読む（無ければ空）。
-func syncNamesIn(ctx context.Context, q sqlx.QueryerContext, categoryID int64, authorID string) (syncWrittenNames, error) {
-	var n syncWrittenNames
-	err := sqlx.GetContext(ctx, q, &n, `SELECT
-		COALESCE((SELECT slug FROM categories WHERE id = ?), '') AS category_slug,
-		COALESCE((SELECT name FROM categories WHERE id = ?), '') AS category_name,
-		COALESCE((SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?), '') AS author_name`,
-		categoryID, categoryID, authorID)
-	if err != nil {
-		return n, fmt.Errorf("server: sync written names: %w", err)
-	}
-	return n, nil
-}
-
-// syncWrittenArticle は書き込みのトランザクションで保存した記事 a（article.Service の保存が反映した後の値）を、応答の形にする。
-// 案は消した後のため添えない。編集中の印は、同じトランザクションで書き込む直前に読んだ行 stored のもの（記事の書き込みは印を変えない）。
-func syncWrittenArticle(a, stored *article.Article, names syncWrittenNames) *SyncPendingArticle {
-	parent, order := a.ParentID, a.SortOrder
-	out := &SyncPendingArticle{
-		ID: a.ID, Title: a.Title, Slug: a.Slug, ContentMarkdown: a.ContentMarkdown, Excerpt: a.Excerpt,
-		FeaturedImage: a.FeaturedImage, IsOutdated: a.IsOutdated, Status: a.Status, Kind: a.Kind,
-		Category: names.CategorySlug, CategoryName: names.CategoryName, AuthorID: a.AuthorID, AuthorName: names.AuthorName,
-		CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt, PublishedAt: a.PublishedAt,
-		Lang: a.Lang, TranslationGroupID: a.TranslationGroupID, SourceArticleID: a.SourceArticleID.String,
-		ParentID: &parent, SortOrder: &order,
-	}
-	if stored.IsCheckedOut(clockNow()) {
-		out.CheckedOutBy, out.CheckedOutAt, out.CheckedOutClient = stored.CheckedOutBy, stored.CheckedOutAt, stored.CheckedOutClient
-	}
-	out.Version = syncArticleVersion(a.UpdatedAt, a.Title, a.Excerpt, a.ContentMarkdown, "")
-	return out
 }
 
 // syncProposalRaced は、変更案を取り込む・破棄する前に案か記事が変わっていたときの応答を返す。案が先に反映・破棄されていれば

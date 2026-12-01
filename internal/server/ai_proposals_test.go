@@ -177,15 +177,24 @@ func newLivePair(t *testing.T, e *remoteEnv, id, title, content string) {
 // 更新日時と送った版の印を PC の記事に残す（PC の記事は公開サーバーと同じ版）。送ったのは1時間前とする。
 func newLivePairWith(t *testing.T, e *remoteEnv, a article.Article) {
 	t.Helper()
+	if a.Status == article.StatusPublished && a.PublishedAt == nil {
+		past := time.Date(2020, 1, 1, 10, 0, 0, 0, time.UTC)
+		a.PublishedAt = &past
+	}
 	seedArticle(t, e.local.db, a)
 	seedArticle(t, e.remote.db, a)
 	sent := time.Now().UTC().Add(-time.Hour)
 	if _, err := e.remote.db.Exec(`UPDATE articles SET updated_at = ? WHERE id = ?`, sent, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.local.server.articles.MarkSynced(context.Background(), e.local.mustGetArticle(a.ID), e.remote.getArticle(a.ID).UpdatedAt); err != nil {
+	w, err := e.local.server.remoteSyncArticle(t.Context(), e.local.mustGetArticle(a.ID))
+	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := e.local.db.Exec("UPDATE articles SET remote_fingerprint=?, remote_updated_at=? WHERE id=?", w.fingerprint(), sent, a.ID); err != nil {
+		t.Fatal(err)
+	}
+
 }
 
 // 公開サーバー: 公開中の記事への案は、fetch_pending の proposals で返す（予約中の記事・案の無い記事は入れない）。どの一覧も

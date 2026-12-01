@@ -230,7 +230,7 @@ func TestRemoteProposalKeepsEditedPCCopy(t *testing.T) {
 	}
 
 	// 「サーバー版を取り込む」: この PC の記事を公開サーバーの記事全体で置き換える（公開中のまま）。その後の送信は通る。
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/pull-latest", nil, nil), http.StatusOK)
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{"base_updated_at": {conflict.ServerUpdatedAt.Format(time.RFC3339Nano)}}, nil), http.StatusOK)
 	ra := e.remote.getArticle(id)
 	got := e.local.mustGetArticle(id)
 	if got.ContentMarkdown != "一\nAI の二\n三" || got.CategoryID != remoteCategory || got.Status != article.StatusPublished ||
@@ -620,8 +620,8 @@ func TestRemoteProposalUsesLastSyncedFingerprint(t *testing.T) {
 			t.Fatalf("redirect = %q, want %q", loc, replaced)
 		}
 		got := e.local.mustGetArticle(id)
-		if got.Title != "AI の題" || got.ContentMarkdown != "ほかの PC が送った B" || got.UnsentToRemote() {
-			t.Errorf("PC copy = %q %q (unsent %v)", got.Title, got.ContentMarkdown, got.UnsentToRemote())
+		if got.Title != "AI の題" || got.ContentMarkdown != "ほかの PC が送った B" || (e.local.server.checkSynced(t.Context(), got) != nil) {
+			t.Errorf("PC copy = %q %q (unsent %v)", got.Title, got.ContentMarkdown, (e.local.server.checkSynced(t.Context(), got) != nil))
 		}
 	})
 	t.Run("no sync record", func(t *testing.T) {

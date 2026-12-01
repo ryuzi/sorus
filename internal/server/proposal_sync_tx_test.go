@@ -65,7 +65,7 @@ func TestSyncResolveProposalRechecksVersionInTransaction(t *testing.T) {
 		t.Fatalf("accept after an interleaved save = %d %s", code, body)
 	}
 	var sc SyncConflictResponse
-	if err := json.Unmarshal([]byte(body), &sc); err != nil || sc.Code != SyncConflictCode || sc.ServerContentMarkdown != "割り込んだ本文" {
+	if err := json.Unmarshal([]byte(body), &sc); err != nil || sc.Code != SyncConflictCode || sc.Article.ContentMarkdown != "割り込んだ本文" {
 		t.Errorf("conflict body = %+v, %v", sc, err)
 	}
 	if a := r.getArticle(id); a.Title != "公開中" || a.ContentMarkdown != "割り込んだ本文" || !r.hasProposal(id) || len(r.revisionsOf(id)) != 0 {

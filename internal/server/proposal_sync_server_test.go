@@ -92,7 +92,7 @@ func TestSyncResolveProposalChecksExactVersion(t *testing.T) {
 		t.Fatalf("stale accept = %d %s", code, body)
 	}
 	var sc SyncConflictResponse
-	if err := json.Unmarshal([]byte(body), &sc); err != nil || sc.Code != SyncConflictCode || sc.ServerContentMarkdown != "ほかの PC が直した本文" {
+	if err := json.Unmarshal([]byte(body), &sc); err != nil || sc.Code != SyncConflictCode || sc.Article.ContentMarkdown != "ほかの PC が直した本文" {
 		t.Errorf("conflict body = %+v, %v", sc, err)
 	}
 	if a := r.getArticle(id); a.Title != "公開中" || a.ContentMarkdown != "ほかの PC が直した本文" || !r.hasProposal(id) {

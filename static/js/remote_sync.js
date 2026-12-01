@@ -15,6 +15,17 @@
   var toast = sorus.toast;
   var fmtDate = sorus.fmtDate;
 
+  // 提出の成功の通知は、編集画面を開き直す（location.reload）前に sessionStorage に残し、
+  // 読み直した後に取り出して出す（media.js の一括タグ操作と同じ形）。保存できない環境では通知を出さないだけ。
+  var submitFlashKey = 'sorus-remote-submit-flash';
+  try {
+    var submitFlash = window.sessionStorage.getItem(submitFlashKey);
+    if (submitFlash) {
+      window.sessionStorage.removeItem(submitFlashKey);
+      toast(submitFlash, 'success');
+    }
+  } catch (e) { /* 保存できない環境では通知を出さないだけ */ }
+
   // confirmFirst は、確認の文があれば管理画面共通の確認モーダル（window.sorusConfirm）で確かめ、Promise<boolean> を返す。
   function confirmFirst(message) {
     return message ? window.sorusConfirm({ message: message }) : Promise.resolve(true);
@@ -171,6 +182,14 @@
     var body = new URLSearchParams();
     Object.keys(extra || {}).forEach(function (k) { body.set(k, extra[k]); });
     return request('POST', '/admin/remote/articles/' + encodeURIComponent(id) + '/' + action, body).then(function (data) {
+      if (data.replaced) {
+        // 提出でこの PC の記事が公開サーバーの版で置き換わった（更新日時も状態も変わる）ため、
+        // 古い版のまま保存すると 409 になる。編集画面を開き直して新しい版で続ける。
+        // 成功の通知は開き直しの後に消えないよう、読み直す前に残しておく。
+        try { window.sessionStorage.setItem(submitFlashKey, data.message || T('js_submitted_draft')); } catch (e) { /* 通知なしで読み直す */ }
+        window.location.reload();
+        return;
+      }
       toast(data.message || T('js_submitted_draft'), 'success');
       // 公開サーバーがスラッグを付け直したら、この画面の入力欄も合わせる（次の保存で元に戻さない）。
       var slug = document.querySelector('input[name="slug"]');
@@ -247,19 +266,24 @@
     modal.querySelector('[data-remote-conflict-close]').addEventListener('click', close);
     modal.querySelector('[data-remote-conflict-overwrite]').addEventListener('click', function () {
       close();
-      sendArticle(button, id, action, { base_updated_at: d.server_updated_at });
+      sendArticle(button, id, action, { base_updated_at: d.server_updated_at, base_fingerprint: d.server_fingerprint });
     });
     var pull = modal.querySelector('[data-remote-conflict-pull]');
     pull.addEventListener('click', function () {
       window.sorusConfirm({ message: pullMessage }).then(function (ok) {
         if (!ok) return;
         pull.disabled = true;
-        request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/pull-latest').then(function (data) {
+        request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/pull-latest', new URLSearchParams({ base_updated_at: d.server_updated_at, base_fingerprint: d.server_fingerprint })).then(function (data) {
           toast(data.message || T('js_imported'), 'success');
           close();
           // 編集画面を開き直す（URL の通知は付けない。置き換えた内容を表示する）。
           window.location.assign(data.edit_url || window.location.pathname);
         }).catch(function (err) {
+          if (err.data && err.data.code === 'conflict') {
+            close();
+            showConflict(button, id, action, err.data);
+            return;
+          }
           toast(err.message, 'error');
         }).then(function () { pull.disabled = false; });
       });

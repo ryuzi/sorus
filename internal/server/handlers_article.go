@@ -640,7 +640,7 @@ func (s *Server) handleArticleCreate(c echo.Context) error {
 	}
 
 	if a.Lang == "en" {
-		// 公開サーバーへ送るときに残す、送った版の印（MarkSynced）が保存済みの値と合うよう、a にも写す。
+		// 保存で要更新の印を消したら、呼び出し側の a にも写す（同期の基準は remote_fingerprint のまま変えない）。
 		if s.articles.ClearOutdated(c.Request().Context(), a.ID) == nil {
 			a.IsOutdated = false
 		}
@@ -800,7 +800,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		_ = s.articles.MarkTranslationsOutdated(c.Request().Context(), a.TranslationGroupID, a.ID)
 	}
 	if (a.Lang == "en" || a.IsOutdated) && !proposal.KeepOutdated {
-		// 公開サーバーへ送るときに残す、送った版の印（MarkSynced）が保存済みの値と合うよう、a にも写す。
+		// 保存で要更新の印を消したら、呼び出し側の a にも写す（同期の基準は remote_fingerprint のまま変えない）。
 		if s.articles.ClearOutdated(c.Request().Context(), a.ID) == nil {
 			a.IsOutdated = false
 		}

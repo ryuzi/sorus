@@ -421,6 +421,29 @@ func TestAdminTemplateKeysExist(t *testing.T) {
 	}
 }
 
+// TestManuscriptFieldHeaders は、「届いた原稿」の項目表の列見出しと上書き確認の文言を日英で固定する。
+func TestManuscriptFieldHeaders(t *testing.T) {
+	want := map[string][2]string{
+		"js_ms_field":         {"項目", "Field"},
+		"js_ms_local_article": {"この PC の記事", "Article on this PC"},
+		"js_ms_received":      {"届いた原稿", "Received manuscript"},
+		"remote_overwrite_confirm": {"上書きすると、この PC の記事は公開サーバーに届いた内容に変わります。",
+			"Overwrite this PC's article with the received manuscript."},
+		"remote_overwrite_history": {"今のタイトル・本文は履歴に残ります。",
+			"The current title and body stay in the history."},
+		"remote_overwrite_lost": {"%sは履歴から戻せません。",
+			"%s cannot be restored from the history."},
+	}
+	for key, w := range want {
+		if got := Translate("ja", key); got != w[0] {
+			t.Errorf("JA %q = %q, want %q", key, got, w[0])
+		}
+		if got := Translate("en", key); got != w[1] {
+			t.Errorf("EN %q = %q, want %q", key, got, w[1])
+		}
+	}
+}
+
 // TestEnglishCatalogHasNoJapanese は、辞書の EN 側に日本語が混ざっていないことを確かめる。
 func TestEnglishCatalogHasNoJapanese(t *testing.T) {
 	keys := make([]string, 0, len(catalog[EN]))

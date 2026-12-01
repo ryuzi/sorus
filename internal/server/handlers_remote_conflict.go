@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -56,6 +57,7 @@ type remoteConflictView struct {
 	ServerTitle           string    `json:"server_title"`
 	ServerContentMarkdown string    `json:"server_content_markdown"`
 	ServerUpdatedAt       time.Time `json:"server_updated_at"`
+	ServerFingerprint     string    `json:"server_fingerprint"`
 	ServerAuthorName      string    `json:"server_author_name"`
 	LocalTitle            string    `json:"local_title"`
 	TitleRow              diffRow   `json:"title_row"`
@@ -97,7 +99,7 @@ func remoteParams(c echo.Context) map[string]string {
 			}
 		}
 	} else {
-		for _, k := range []string{"overwrite", "force", "base_updated_at", "base_version", "proposal_action", "proposal_id", "publish_at"} {
+		for _, k := range []string{"overwrite", "force", "base_fingerprint", "base_updated_at", "base_version", "proposal_action", "proposal_id", "publish_at"} {
 			if v := c.FormValue(k); v != "" {
 				out[k] = v
 			}
@@ -128,11 +130,24 @@ func remoteBaseUpdatedAt(c echo.Context, local *article.Article) (*time.Time, er
 		t = t.UTC()
 		return &t, nil
 	}
-	if local != nil && local.RemoteUpdatedAt != nil && !local.RemoteUpdatedAt.IsZero() {
+	if local != nil && local.RemoteFingerprint != "" && local.RemoteUpdatedAt != nil && !local.RemoteUpdatedAt.IsZero() {
 		t := local.RemoteUpdatedAt.UTC()
 		return &t, nil
 	}
 	return nil, nil
+}
+
+// A confirmed retry uses the fingerprint shown with the diff. A routine
+// transfer uses the pair recorded at the last successful full transfer.
+func remoteBaseFingerprint(c echo.Context, local *article.Article) string {
+	params := remoteParams(c)
+	if params["base_updated_at"] != "" {
+		return params["base_fingerprint"]
+	}
+	if local == nil {
+		return ""
+	}
+	return local.RemoteFingerprint
 }
 
 // localArticle は id のこの PC の記事を返す。無ければ nil。
@@ -180,75 +195,60 @@ func (s *Server) remoteSyncFailure(c echo.Context, err error, local *article.Art
 
 // conflictView は公開サーバーの食い違いの応答 sc を、この PC の記事 local（nil なら空として比べる）との差分付きにする。
 // タイトル・本文の差分に加え、どちらかを選ぶと置き換わるほかの項目（抜粋・カテゴリー・スラッグ・アイキャッチ・公開日時）の
-// うち違うものを、表示する形（カテゴリーはこの PC での名前、日時は日本時間の分まで）で並べる。
+// うち違うものを、値を比較してから表示用の形にして並べる。
 func (s *Server) conflictView(c echo.Context, sc SyncConflictResponse, local *article.Article) (remoteConflictView, error) {
 	lang := string(language(c))
-	none := i18n.Translate(lang, "remote_conflict_none")
-	var l article.Article
+	var l SyncArticle
 	if local != nil {
-		l = *local
+		var err error
+		l, err = s.remoteSyncArticle(c.Request().Context(), local)
+		if err != nil {
+			return remoteConflictView{}, err
+		}
 	}
-	rows := lineDiff(l.ContentMarkdown, sc.ServerContentMarkdown)
-	textChanged := l.Title != sc.ServerTitle
-	for _, r := range rows {
-		textChanged = textChanged || r.Op != "same"
-	}
+	r := sc.Article
+	rows := lineDiff(l.ContentMarkdown, r.ContentMarkdown)
+	textChanged := l.Title != r.Title || l.ContentMarkdown != r.ContentMarkdown
 	titleOp := "same"
-	if l.Title != sc.ServerTitle {
+	if l.Title != r.Title {
 		titleOp = "change"
 	}
-
-	ctx := c.Request().Context()
-	var localCategory struct {
-		Slug string `db:"slug"`
-		Name string `db:"name"`
-	}
-	if local != nil {
-		if err := s.db.GetContext(ctx, &localCategory, `SELECT slug, name FROM categories WHERE id = ?`, l.CategoryID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return remoteConflictView{}, fmt.Errorf("server: conflict view: category: %w", err)
-		}
-	}
-	serverCategoryName := sc.ServerCategory
-	if err := s.db.GetContext(ctx, &serverCategoryName, `SELECT name FROM categories WHERE slug = ?`, sc.ServerCategory); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return remoteConflictView{}, fmt.Errorf("server: conflict view: category: %w", err)
-	}
-	text := func(v string) string { return strings.TrimSpace(normalizeNewlines(v)) }
-	when := func(t *time.Time) string {
-		if t == nil || t.IsZero() {
-			return ""
-		}
-		return t.In(jst).Format("2006/01/02 15:04")
-	}
 	var fields []conflictField
-	add := func(key, localValue, serverValue, localShown, serverShown string) {
-		if localValue == serverValue {
-			return
+	left, right := reflect.ValueOf(l), reflect.ValueOf(r)
+	for i := 0; i < left.NumField(); i++ {
+		key := left.Type().Field(i).Tag.Get("label")
+		if key == "" {
+			continue
+		} // ID identifies the pair; title and body have their own diff.
+		lv, rv := left.Field(i).Interface(), right.Field(i).Interface()
+		if key == "published" {
+			if equalSyncDate(l.PublishedAt, r.PublishedAt) {
+				continue
+			}
+		} else if reflect.DeepEqual(lv, rv) {
+			continue
 		}
-		if localShown == "" {
-			localShown = none
+		x, err := s.conflictFieldText(c, lang, key, lv)
+		if err != nil {
+			return remoteConflictView{}, err
 		}
-		if serverShown == "" {
-			serverShown = none
+		y, err := s.conflictFieldText(c, lang, key, rv)
+		if err != nil {
+			return remoteConflictView{}, err
 		}
-		fields = append(fields, conflictField{Label: i18n.Translate(lang, key), Local: localShown, Server: serverShown})
+		fields = append(fields, conflictField{Label: i18n.Translate(lang, "remote_conflict_field_"+key), Local: x, Server: y})
 	}
-	add("remote_conflict_field_excerpt", text(l.Excerpt), text(sc.ServerExcerpt), text(l.Excerpt), text(sc.ServerExcerpt))
-	add("remote_conflict_field_category", localCategory.Slug, sc.ServerCategory, localCategory.Name, serverCategoryName)
-	add("remote_conflict_field_slug", l.Slug, sc.ServerSlug, l.Slug, sc.ServerSlug)
-	add("remote_conflict_field_featured", strings.TrimSpace(l.FeaturedImage), strings.TrimSpace(sc.ServerFeaturedImage),
-		strings.TrimSpace(l.FeaturedImage), strings.TrimSpace(sc.ServerFeaturedImage))
-	add("remote_conflict_field_published", when(l.PublishedAt), when(sc.ServerPublishedAt), when(l.PublishedAt), when(sc.ServerPublishedAt))
-
 	return remoteConflictView{
 		Code:                  SyncConflictCode,
 		Message:               "公開サーバー側が新しく更新されています",
-		ArticleID:             sc.ArticleID,
-		ServerTitle:           sc.ServerTitle,
-		ServerContentMarkdown: sc.ServerContentMarkdown,
+		ArticleID:             r.ID,
+		ServerTitle:           r.Title,
+		ServerContentMarkdown: r.ContentMarkdown,
 		ServerUpdatedAt:       sc.ServerUpdatedAt,
 		ServerAuthorName:      sc.ServerAuthorName,
+		ServerFingerprint:     r.fingerprint(),
 		LocalTitle:            l.Title,
-		TitleRow:              diffRow{Op: titleOp, Left: l.Title, Right: sc.ServerTitle},
+		TitleRow:              diffRow{Op: titleOp, Left: l.Title, Right: r.Title},
 		Rows:                  rows,
 		TextChanged:           textChanged,
 		Fields:                fields,
@@ -256,45 +256,107 @@ func (s *Server) conflictView(c echo.Context, sc SyncConflictResponse, local *ar
 	}, nil
 }
 
-// adoptRemoteRef は公開サーバーで保存できた記事 ref を、この PC の同じ記事に写す。公開サーバーがスラッグを付け直して
-// いれば（同じスラッグの記事があったなど）それに合わせ、公開サーバーの更新日時を次の base_updated_at として残す。
-// sent はこの PC から送った記事（提出）で、送った版の印も残す（MarkSynced）。記事を送らない承認・予約では nil で、
-// この PC の記事の印は前回送った・受け取ったときのまま（その後のこの PC の変更は、送っていない変更のまま）にする。
-// この PC に記事が無ければ何もしない。操作は終わっているため、失敗してもログに残すだけにする。スラッグを写したかを返す。
-func (s *Server) adoptRemoteRef(c echo.Context, ref SyncArticleRef, sent *article.Article) bool {
+func (s *Server) conflictFieldText(c echo.Context, lang, key string, value any) (string, error) {
+	switch v := value.(type) {
+	case *time.Time:
+		if v != nil {
+			return v.In(jst).Format("2006/01/02 15:04:05.999999999"), nil
+		}
+	case *int:
+		if v != nil {
+			return fmt.Sprint(*v), nil
+		}
+	case *string:
+		if v != nil && *v != "" {
+			return *v, nil
+		}
+	case string:
+		if key == "category" && v != "" {
+			var name string
+			err := s.db.GetContext(c.Request().Context(), &name, "SELECT name FROM categories WHERE slug=?", v)
+			if err == nil {
+				return name + " (" + v + ")", nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return "", err
+			}
+		}
+		if v != "" {
+			return v, nil
+		}
+	case article.Status:
+		if v != "" {
+			return i18n.Translate(lang, "status_"+string(v)), nil
+		}
+	case article.Kind:
+		if v != "" {
+			return i18n.Translate(lang, "kind_"+string(v)), nil
+		}
+	case bool:
+		if v {
+			return i18n.Translate(lang, "remote_conflict_yes"), nil
+		}
+		return i18n.Translate(lang, "remote_conflict_no"), nil
+	default:
+		if v := fmt.Sprint(value); v != "" {
+			return v, nil
+		}
+	}
+	return i18n.Translate(lang, "remote_conflict_none"), nil
+}
+
+// A partial operation only authorizes a subsequent full receive on a clean PC.
+// When sent is not nil (a submit that just transferred the full wire form),
+// the PC also counts as clean when its stored wire fingerprint still equals
+// the sent form, even though the baseline has not advanced yet. The expected
+// fingerprint (the baseline, or the sent form) is checked against the stored
+// row inside the save transaction, so a save during the transfer refuses the
+// pull instead of overwriting it. The pull then advances the baseline, so a
+// re-submit after editing succeeds without a 409.
+func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *article.Article, ref SyncArticleRef, sent *SyncArticle) string {
+	if local == nil || local.Status == article.StatusDeleted {
+		return ""
+	}
+	const unsent = "。この PC の原稿はそのままです。次に送るときに両方の内容を確認できます"
 	ctx := c.Request().Context()
-	a := sent
-	if a == nil {
-		var err error
-		if a, err = s.localArticle(ref.ID); err != nil {
-			return false
+	// 受け取りを許す指紋（基準か、送ったばかりの形）。保存と同じトランザクションの中で保存済みの行と比べる。
+	expect := local.RemoteFingerprint
+	if err := s.checkSynced(ctx, local); err != nil {
+		if !errors.Is(err, errLocalUnsent) {
+			c.Logger().Warnf("check PC copy before pull: %v", err)
+			return "。この PC の記事を確認できませんでした。もう一度取り込んでください"
+		}
+		if sent == nil {
+			return unsent
+		}
+		expect = sent.fingerprint()
+		if expect == "" {
+			return unsent
 		}
 	}
-	if a == nil || ref.ID == "" || a.ID != ref.ID {
-		return false
+	var out SyncPullArticleResponse
+	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionPullArticle, ArticleID: local.ID}, &out)
+	if err == nil && (out.Article.ID != local.ID || !out.Article.UpdatedAt.Equal(ref.UpdatedAt)) {
+		return unsent
 	}
-	adopted := false
-	if ref.Slug != "" && ref.Slug != a.Slug {
-		if err := s.articles.AdoptSlug(ctx, a.ID, ref.Slug); err != nil {
-			c.Logger().Warnf("remote sync: adopt slug %q for article %s: %v", ref.Slug, a.ID, err)
-		} else {
-			adopted = true
-			a.Slug = ref.Slug
-			s.reindexArticle(c, a.ID)
-		}
+	if err == nil && (out.Article.Status == article.StatusPublished || local.Status == article.StatusPublished) && !currentUser(c).HasRole(auth.RoleEditor) {
+		return unsent
 	}
-	if !ref.UpdatedAt.IsZero() {
-		var err error
-		if sent != nil {
-			err = s.articles.MarkSynced(ctx, sent, ref.UpdatedAt)
-		} else {
-			err = s.articles.SetRemoteUpdatedAt(ctx, a.ID, ref.UpdatedAt)
-		}
-		if err != nil {
-			c.Logger().Warnf("remote sync: remember remote updated_at of article %s: %v", a.ID, err)
-		}
+	if err == nil {
+		err = s.replaceLocalWithRemote(c, cfg, &out.Article, local, &expect, "公開サーバーから取り込み")
 	}
-	return adopted
+	if err != nil {
+		if errors.Is(err, errLocalUnsent) || errors.Is(err, article.ErrChanged) {
+			return unsent
+		}
+		var he *echo.HTTPError
+		if errors.As(err, &he) {
+			return "。" + fmt.Sprint(he.Message)
+		}
+		c.Logger().Warnf("pull after remote change: %v", err)
+		return "。この PC に記事を取り込めませんでした。もう一度公開サーバーの内容を確認してください"
+	}
+	return ""
 }
 
 // checkoutRemote は公開サーバーの記事 id に、この PC で編集中の印を付ける（force ならほかの人の印を引き継ぐ）。
@@ -345,7 +407,7 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 		c.Logger().Warnf("remote publish: extend write deadline: %v", err)
 	}
 	ctx := withRemotePatience(c.Request().Context(), nil)
-	out, err := s.sendRemoteArticle(ctx, cfg, a, remoteSendOptions{Base: base, Force: remoteFlag(c, "force")}, c.Logger().Warnf)
+	out, err := s.sendRemoteArticle(ctx, cfg, a, remoteSendOptions{Base: base, BaseFingerprint: remoteBaseFingerprint(c, a), Force: remoteFlag(c, "force")}, c.Logger().Warnf)
 	if err != nil {
 		return s.remoteSyncFailure(c, err, a)
 	}

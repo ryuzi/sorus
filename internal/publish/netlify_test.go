@@ -175,7 +175,9 @@ func TestNetlifyValidateRejectsControlCharactersInToken(t *testing.T) {
 
 func TestNetlifySiteNotFoundAndNameMismatchAreReported(t *testing.T) {
 	for name, resp := range map[string]func() *http.Response{
-		"404":           func() *http.Response { return netlifyResponse(http.StatusNotFound, `{"code":404,"message":"Not Found"}`) },
+		"404": func() *http.Response {
+			return netlifyResponse(http.StatusNotFound, `{"code":404,"message":"Not Found"}`)
+		},
 		"name resolved": func() *http.Response { return netlifyResponse(http.StatusOK, `{"id":"0c9f6d1e-uuid"}`) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -465,9 +467,9 @@ func TestNetlifyRejectsInvalidBaseURL(t *testing.T) {
 func TestNetlifyMasksUrlError(t *testing.T) {
 	// 接続不能なトランスポートで *url.Error を発生させる
 	c := NewNetlify(NetlifyConfig{
-		SiteID:     "super-secret-site-id-999",
-		Token:      "super-secret-token-888",
-		API:        "http://invalid.domain.that.does.not.exist.test:9999",
+		SiteID: "super-secret-site-id-999",
+		Token:  "super-secret-token-888",
+		API:    "http://invalid.domain.that.does.not.exist.test:9999",
 		HTTPClient: &http.Client{Transport: netlifyRoundTrip(func(r *http.Request) (*http.Response, error) {
 			return nil, &url.Error{Op: "Get", URL: r.URL.String(), Err: errors.New("dial tcp failed")}
 		})},
@@ -549,4 +551,3 @@ func TestNetlifyDeployPostDoesNotRetry5xx(t *testing.T) {
 		t.Fatalf("deploy POST calls = %d, want exactly 1 (no 5xx retry on non-idempotent deploy POST)", postCalls)
 	}
 }
-

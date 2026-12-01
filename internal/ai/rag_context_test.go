@@ -236,8 +236,11 @@ func TestEveryOperationInjectsRAGContext(t *testing.T) {
 		"FactCheck":        func(p fullProvider) error { _, err := p.FactCheck(ctx, text); return err },
 		"Simplify":         func(p fullProvider) error { _, err := p.Simplify(ctx, text, ""); return err },
 		"GenerateAbstract": func(p fullProvider) error { _, err := p.GenerateAbstract(ctx, text); return err },
-		"Translate":        func(p fullProvider) error { _, err := p.Translate(ctx, text, "", LangEnglish, TranslateOptions{}); return err },
-		"StyleCheck":       func(p fullProvider) error { _, err := p.StyleCheck(ctx, text, ""); return err },
+		"Translate": func(p fullProvider) error {
+			_, err := p.Translate(ctx, text, "", LangEnglish, TranslateOptions{})
+			return err
+		},
+		"StyleCheck": func(p fullProvider) error { _, err := p.StyleCheck(ctx, text, ""); return err },
 	}
 	providers := []struct {
 		name   string
