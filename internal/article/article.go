@@ -192,8 +192,8 @@ type Article struct {
 	// 公開サーバーとの同期状態。Save では書き換えず、全文の同期・SetCheckout・ClearCheckout で更新する。
 	// RemoteUpdatedAt は公開サーバー側で最後に更新された日時。
 	RemoteUpdatedAt *time.Time `db:"remote_updated_at" json:"remote_updated_at,omitempty"`
-	// RemoteFingerprint は、この PC の記事を最後に公開サーバーへ送った・公開サーバーから受け取ったときの同期する項目の印
-	// 。空なら同期の記録が無い。
+	// RemoteFingerprint は、この PC の記事を最後に公開サーバーへ送った・公開サーバーから受け取ったときの同期する項目の印。
+	// 空なら同期の記録が無い。
 	RemoteFingerprint string `db:"remote_fingerprint" json:"-"`
 	// CheckedOutBy・CheckedOutAt は PC の sorus でこの記事を編集中の人（表示名）と、その開始日時。
 	CheckedOutBy string     `db:"checked_out_by" json:"checked_out_by,omitempty"`

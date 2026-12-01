@@ -488,8 +488,17 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		}
 		// 公開サーバーにある記事は、PC が最後に送った・取り込んだときの版（base_updated_at）を必ず確かめる。版が無い（PC が
 		// 公開サーバーのこの記事を知らない）か、その後に変わっていれば、上書きせずに今の内容を返して PC で選んでもらう。
+		// ただし全文送信で版が無く、送られた記事の指紋が保存済みと一致すれば（失うものが無い）、競合にせず受理する。
 		if req.BaseUpdatedAt == nil || !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
-			return s.syncConflict(c, a)
+			if publish && in.Status != "" && req.BaseUpdatedAt == nil {
+				if stored, serr := storedSyncArticle(ctx, s.db, a.ID); serr == nil && in.fingerprint() != "" && in.fingerprint() == stored.fingerprint() {
+					// Accept the identical full send so the PC can create its baseline.
+				} else {
+					return s.syncConflict(c, a)
+				}
+			} else {
+				return s.syncConflict(c, a)
+			}
 		}
 		original := *a
 		read = &original
@@ -509,6 +518,13 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		}
 		if in.PublishedAt == nil {
 			return echo.NewHTTPError(http.StatusUnprocessableEntity, "公開日時を指定してください")
+		}
+		// 公開済みの記事を未来日時で予約に戻さない（PC の受信側 exact はそのまま）。
+		if existing != nil {
+			now := clockNow().UTC()
+			if article.IsVisible(a, now) && in.PublishedAt.After(now) {
+				return echo.NewHTTPError(http.StatusUnprocessableEntity, "この記事はすでに公開中のため、予約にできません")
+			}
 		}
 		if err := s.applyWire(ctx, a, *in); err != nil {
 			return err
@@ -576,7 +592,12 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 	if syncBeforeArticleWrite != nil {
 		syncBeforeArticleWrite(a.ID)
 	}
-	var urls []string
+	// 画像は DB の書き込みロックを取る前に保存する（最大 64MiB の書き込み中にほかの保存を待たせない）。
+	// 共有されうるため失敗しても消さない。版の照合はトランザクションの中で行う。
+	urls, err := s.saveSyncImages(req.Images)
+	if err != nil {
+		return err
+	}
 	var fingerprint string
 	before := func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
 		if read == nil {
@@ -611,9 +632,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 				return echo.NewHTTPError(http.StatusUnprocessableEntity, "記事を同じ内容で保存できませんでした。カテゴリーや公開日時を確認してください")
 			}
 		}
-		var err error
-		urls, err = s.saveSyncImages(req.Images)
-		return err
+		return nil
 	}
 	if err := s.articles.SaveTransfer(ctx, a, read, full, before, after); err != nil {
 		var he *echo.HTTPError
@@ -626,7 +645,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 			}
 			return s.syncConflict(c, cur)
 		case errors.As(err, &he):
-			// 書き込みの直前に、ほかの PC が編集中の印を付けた（saveSyncIfUnchanged）。
+			// 書き込みの直前に、ほかの PC が編集中の印を付けた（SaveTransfer の before での確認）。
 			return he
 		}
 		if errors.Is(err, article.ErrExists) {

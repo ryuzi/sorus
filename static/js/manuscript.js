@@ -69,8 +69,8 @@
   }
 
   // renderPreview は届いた原稿の中身 p を card に描く。send(overwrite) は受け取りを送る関数（post の結果を返す）、
-  // done(data) は受け取れたときに呼ぶ関数（無くてもよい）。
-  function renderPreview(card, p, send, done, draft) {
+  // done(data) は受け取れたときに呼ぶ関数（無くてもよい）。onStale(preview) は表示後に変わった上書きで最新の差分に戻す。
+  function renderPreview(card, p, send, done, draft, onStale) {
     card.textContent = '';
     card.setAttribute('data-manuscript-state', 'preview');
     card.className = 'rounded-xl border border-zinc-300 bg-white p-4 shadow-sm';
@@ -97,6 +97,23 @@
       }
       if (!ex.changed) box.appendChild(el('p', 'mt-1 text-sm text-neutral-600', T('js_ms_same_content')));
       else box.appendChild(renderDiff(ex));
+      var fields = ex.fields || [];
+      if (fields.length) {
+        var ftable = el('table', 'mt-2 w-full table-fixed border-collapse');
+        var fbody = el('tbody', 'divide-y divide-neutral-100');
+        ftable.appendChild(fbody);
+        fields.forEach(function (f) {
+          var tr = el('tr', '');
+          tr.setAttribute('data-manuscript-field', f.label);
+          [f.label, f.local, f.server].forEach(function (v, i) {
+            var td = el('td', 'px-2 py-1 align-top break-words' + (i === 0 ? ' font-semibold text-neutral-600' : ''));
+            td.textContent = v;
+            tr.appendChild(td);
+          });
+          fbody.appendChild(tr);
+        });
+        box.appendChild(ftable);
+      }
       var open = el('a', 'mt-2 inline-block text-xs text-neutral-600 underline', T('js_ms_open_local'));
       open.href = ex.edit_url;
       open.target = '_blank';
@@ -118,7 +135,7 @@
     var accept = primaryButton(overwrite ? T('js_ms_overwrite') : (draft ? T('js_ms_continue') : (ex ? T('js_ms_accept_update') : T('js_ms_accept'))));
     accept.type = 'button';
     accept.setAttribute('data-manuscript-accept', overwrite ? 'overwrite' : 'new');
-    accept.addEventListener('click', function () { acceptManuscript(card, send, done, overwrite, accept, draft, false); });
+    accept.addEventListener('click', function () { acceptManuscript(card, send, done, overwrite, accept, draft, false, onStale); });
     var cancel = secondaryButton(T('js_ms_cancel'));
     cancel.type = 'button';
     cancel.addEventListener('click', function () { card.remove(); });
@@ -128,8 +145,8 @@
   }
 
   // acceptManuscript は届いた原稿を受け取る。下書き（draft）は受け取れたらそのまま編集画面を開く。ほかの人が編集中なら、
-  // 確かめてから force=1 で送り直す（引き継ぐ）。
-  function acceptManuscript(card, send, done, overwrite, btn, draft, force) {
+  // 確かめてから force=1 で送り直す（引き継ぐ）。表示後に公開サーバーで変わった上書きは最新の差分に戻す。
+  function acceptManuscript(card, send, done, overwrite, btn, draft, force, onStale) {
     btn.disabled = true;
     send(overwrite, force).then(function (res) {
       if (res.ok) {
@@ -152,8 +169,13 @@
       btn.disabled = false;
       if (needForce(res) && !force) {
         confirmTakeover(res).then(function (ok) {
-          if (ok) acceptManuscript(card, send, done, overwrite, btn, draft, true);
+          if (ok) acceptManuscript(card, send, done, overwrite, btn, draft, true, onStale);
         });
+        return;
+      }
+      if (res.status === 409 && res.data.preview && onStale) {
+        toast(failMessage(res), 'error');
+        onStale(res.data.preview);
         return;
       }
       if (res.status === 409 && res.data.need_confirm && !overwrite) {
@@ -162,7 +184,7 @@
         btn.setAttribute('data-manuscript-accept', 'overwrite');
         var again = btn.cloneNode(true);
         btn.replaceWith(again);
-        again.addEventListener('click', function () { acceptManuscript(card, send, done, true, again, draft, force); });
+        again.addEventListener('click', function () { acceptManuscript(card, send, done, true, again, draft, force, onStale); });
       }
       toast(failMessage(res), 'error');
     }).catch(function () {
@@ -180,6 +202,7 @@
 
   // previewRemote は公開サーバーに届いた原稿 id の中身と差分を見せる。受け取れたら、一覧のボタン btn を
   // 「開いて校閲する」（下書きは「この PC で続きを書く」）に変える。行に編集画面へのリンクが既にあれば、btn を外すだけにする。
+  // 上書きは表示した版を送り、変わっていれば最新の差分に戻す。
   function previewRemote(list, id, btn, opts) {
     opts = opts || {};
     var base = '/admin/remote/pending/' + encodeURIComponent(id);
@@ -189,9 +212,14 @@
     var card = newCard(list, T('js_ms_loading'));
     card.setAttribute('data-remote-card', id);
     card.scrollIntoView({ block: 'nearest' });
+    var current = null;
     function send(overwrite, force) {
       var body = new URLSearchParams();
-      if (overwrite) body.append('overwrite', '1');
+      if (overwrite) {
+        body.append('overwrite', '1');
+        if (current && current.server_updated_at) body.append('base_updated_at', current.server_updated_at);
+        if (current && current.server_fingerprint) body.append('base_fingerprint', current.server_fingerprint);
+      }
       if (opts.force || force) body.append('force', '1');
       return post(base + '/import', body);
     }
@@ -206,9 +234,15 @@
       link.href = data.edit_url;
       btn.replaceWith(link);
     }
+    function onStale(preview) {
+      current = preview;
+      renderPreview(card, preview, send, done, opts.draft, onStale);
+    }
     post(base + '/preview', new URLSearchParams()).then(function (res) {
-      if (res.ok) renderPreview(card, res.data, send, done, opts.draft);
-      else showError(card, T('js_ms_server_manuscript'), failMessage(res));
+      if (res.ok) {
+        current = res.data;
+        renderPreview(card, res.data, send, done, opts.draft, onStale);
+      } else showError(card, T('js_ms_server_manuscript'), failMessage(res));
     }).catch(function () {
       showError(card, T('js_ms_server_manuscript'), T('js_ms_load_failed'));
     });

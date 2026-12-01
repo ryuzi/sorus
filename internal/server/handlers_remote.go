@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1217,17 +1218,22 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 	if err := s.remoteArticleCall(c, cfg, a, req, &out); err != nil {
 		return s.remoteSyncFailure(c, err, a)
 	}
-	note := s.refreshAfterPartial(c, cfg, a, out.Article)
+	note := s.refreshAfterPartial(c, cfg, a, out.Article, &w)
 	msg := "公開サーバーへ提出しました。編集者の承認を待っています"
 	if !out.Created {
 		msg = "公開サーバーの記事を更新しました。編集者の承認を待っています"
+	}
+	fresh, ferr := s.articles.GetByID(a.ID)
+	adopted := false
+	if ferr == nil {
+		adopted = note == "" && a.Slug != out.Article.Slug && fresh.Slug == out.Article.Slug && fresh.RemoteFingerprint != ""
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"message":      msg + note,
 		"created":      out.Created,
 		"article":      out.Article,
 		"images":       len(out.Images),
-		"slug_adopted": note == "" && a.Slug != out.Article.Slug && a.RemoteFingerprint != "",
+		"slug_adopted": adopted,
 	})
 }
 
@@ -1462,29 +1468,82 @@ func (s *Server) handleRemotePreview(c echo.Context) error {
 	} else if err := checkLocalImportable(existing); err != nil {
 		return err
 	}
+	pv, err := s.buildManuscriptPreview(c, cfg, p, existing)
+	if err != nil {
+		return err
+	}
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return c.JSON(http.StatusOK, pv)
+}
+
+// manuscriptDiffFields は「届いた原稿」のプレビューで、タイトル・本文のほかに違う wire 項目を conflictView と
+// 同じ走査で並べる。日時は値で比べてから表示用にする。
+func (s *Server) manuscriptDiffFields(c echo.Context, local *article.Article, remote *SyncArticle) ([]conflictField, error) {
+	lang := string(language(c))
+	l, err := s.remoteSyncArticle(c.Request().Context(), local)
+	if err != nil {
+		return nil, err
+	}
+	r := *remote
+	var fields []conflictField
+	left, right := reflect.ValueOf(l), reflect.ValueOf(r)
+	for i := 0; i < left.NumField(); i++ {
+		key := left.Type().Field(i).Tag.Get("label")
+		if key == "" {
+			continue
+		}
+		lv, rv := left.Field(i).Interface(), right.Field(i).Interface()
+		if key == "published" {
+			if equalSyncDate(l.PublishedAt, r.PublishedAt) {
+				continue
+			}
+		} else if reflect.DeepEqual(lv, rv) {
+			continue
+		}
+		x, err := s.conflictFieldText(c, lang, key, lv)
+		if err != nil {
+			return nil, err
+		}
+		y, err := s.conflictFieldText(c, lang, key, rv)
+		if err != nil {
+			return nil, err
+		}
+		fields = append(fields, conflictField{Label: i18n.Translate(lang, "remote_conflict_field_"+key), Local: x, Server: y})
+	}
+	return fields, nil
+}
+
+// buildManuscriptPreview は公開サーバーの記事 p を「届いた原稿」のプレビューにする。existing があれば
+// 差分（タイトル・本文と wire 項目の Fields）と表示した版を付ける。
+func (s *Server) buildManuscriptPreview(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, existing *article.Article) (manuscriptPreview, error) {
 	rendered, err := markdown.Render(p.ContentMarkdown)
 	if err != nil {
-		return fmt.Errorf("server: remote preview: %w", err)
+		return manuscriptPreview{}, fmt.Errorf("server: remote preview: %w", err)
 	}
 	pv := manuscriptPreview{
-		Title:      p.Title,
-		Kind:       p.Kind,
-		Category:   p.CategoryName,
-		AuthorName: p.AuthorName,
-		AuthorNote: "あなたが受け取った記事として、この PC に入れます。",
-		CreatedAt:  p.UpdatedAt.In(jst).Format("2006/01/02 15:04"),
-		Images:     len(referencedImageHashes(p.ContentMarkdown)),
-		HTML:       remotePreviewHTML(rendered.HTML, cfg),
+		Title:             p.Title,
+		Kind:              p.Kind,
+		Category:          p.CategoryName,
+		AuthorName:        p.AuthorName,
+		AuthorNote:        "あなたが受け取った記事として、この PC に入れます。",
+		CreatedAt:         p.UpdatedAt.In(jst).Format("2006/01/02 15:04"),
+		Images:            len(referencedImageHashes(p.ContentMarkdown)),
+		HTML:              remotePreviewHTML(rendered.HTML, cfg),
+		ServerUpdatedAt:   p.UpdatedAt,
+		ServerFingerprint: p.fingerprint(),
 	}
 	if pv.Kind == "" {
 		pv.Kind = article.KindPost
 	}
 	if existing != nil {
 		pv.AuthorNote = "今ある記事の書き手のまま受け取ります。"
-		pv.Existing = existingView(existing, p.Title, p.ContentMarkdown, true, remoteOverwriteReason)
+		fields, ferr := s.manuscriptDiffFields(c, existing, &p.SyncArticle)
+		if ferr != nil {
+			return manuscriptPreview{}, ferr
+		}
+		pv.Existing = existingView(existing, p.Title, p.ContentMarkdown, fields, true, remoteOverwriteReason)
 	}
-	c.Response().Header().Set("Cache-Control", "no-store")
-	return c.JSON(http.StatusOK, pv)
+	return pv, nil
 }
 
 // handleRemoteImport は公開サーバーの校閲待ちの記事・作成中の下書きを、同じ ID・同じ状態（校閲待ちは校閲待ち、
@@ -1635,6 +1694,8 @@ func (s *Server) verifyRemoteImport(c echo.Context, p *SyncPendingArticle) (a *a
 
 // importRemoteArticle は公開サーバーの記事 p をこの PC に取り込む（handleRemoteImport の本体）。checkout なら取り込む前に
 // 公開サーバーに「この PC で編集中」の印を付ける（編集者以上のトークンだけができる）。
+// 上書き（overwrite）は表示した版（base_updated_at・base_fingerprint）を送り、公開サーバーで変わっていれば
+// 何も変えずに最新の差分を返す。
 func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, overwrite, checkout bool) error {
 	// 取り込めない記事なら、画像をダウンロードする前に断る。
 	a, created, err := s.verifyRemoteImport(c, p)
@@ -1646,6 +1707,27 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 			"message":      "この PC に同じ記事があります。" + remoteOverwriteReason + "内容を確かめてから「この内容で上書きする」を押してください。",
 			"need_confirm": true,
 		})
+	}
+	if !created && overwrite {
+		if baseStr := strings.TrimSpace(remoteParams(c)["base_updated_at"]); baseStr != "" {
+			base, perr := time.Parse(time.RFC3339Nano, baseStr)
+			if perr != nil {
+				return echo.NewHTTPError(http.StatusBadRequest, "base_updated_at の形式が正しくありません")
+			}
+			base = base.UTC()
+			fp := strings.TrimSpace(remoteParams(c)["base_fingerprint"])
+			if !base.Equal(p.UpdatedAt) || (fp != "" && fp != p.fingerprint()) {
+				pv, verr := s.buildManuscriptPreview(c, cfg, p, a)
+				if verr != nil {
+					return verr
+				}
+				return c.JSON(http.StatusConflict, map[string]any{
+					"message":      "公開サーバーの記事が変わりました。最新の内容を確認してください",
+					"need_confirm": true,
+					"preview":      pv,
+				})
+			}
+		}
 	}
 	id := p.ID
 	ctx := c.Request().Context()
@@ -1671,6 +1753,12 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 			return err
 		}
 		defer release()
+		// 取得したロックを保つため読み直し、ロック列だけ写す（古い値で巻き戻さない）。
+		locked, lerr := s.articles.GetByID(id)
+		if lerr != nil {
+			return lerr
+		}
+		a.LockedBy, a.LockedAt = locked.LockedBy, locked.LockedAt
 	}
 	if err := s.receiveArticle(ctx, p, a, user.ID, "公開サーバーから取り込み", false); err != nil {
 		if errors.Is(err, article.ErrExists) || errors.Is(err, article.ErrChanged) {
@@ -1775,7 +1863,7 @@ func (s *Server) handleRemotePublish(c echo.Context) error {
 	if err := s.remoteArticleCall(c, cfg, local, req, &out); err != nil {
 		return s.remoteSyncFailure(c, err, local)
 	}
-	note := s.refreshAfterPartial(c, cfg, local, out.Article)
+	note := s.refreshAfterPartial(c, cfg, local, out.Article, nil)
 	// 公開サーバーに BaseURL が無いと URL はサイトルートからのパスになるため、設定中の URL を補う。
 	publicURL := out.Article.URL
 	if strings.HasPrefix(publicURL, "/") {
@@ -2040,7 +2128,7 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 	if err != nil {
 		return s.remoteSyncFailure(c, err, local)
 	}
-	note := s.refreshAfterPartial(c, cfg, local, out.Article)
+	note := s.refreshAfterPartial(c, cfg, local, out.Article, nil)
 	when := publishAt
 	if out.Article.PublishedAt != nil {
 		when = *out.Article.PublishedAt
@@ -2080,7 +2168,7 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 		return remoteFailure(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]any{
-		"message": i18n.Translate(string(language(c)), "remote_unscheduled_done") + s.refreshAfterPartial(c, cfg, local, out.Article),
+		"message": i18n.Translate(string(language(c)), "remote_unscheduled_done") + s.refreshAfterPartial(c, cfg, local, out.Article, nil),
 		"article": out.Article,
 	})
 }

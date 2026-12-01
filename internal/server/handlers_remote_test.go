@@ -415,8 +415,7 @@ func TestRemoteSubmit(t *testing.T) {
 	// 公開ページには出ない。
 	expectSyncStatus(t, env.remote.get(articlePath(ra.Slug)), http.StatusNotFound)
 
-	// 再提出は同じ記事の更新になる。
-	expectStatus(t, c.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{"base_updated_at": {out.Article.UpdatedAt.Format(time.RFC3339Nano)}}, nil), http.StatusOK)
+	// 再提出は同じ記事の更新になる（提出が基準を作るため手動の取り込みは要らない）。
 	a = env.local.mustGetArticle(id)
 	a.Title = "写真部の展示会（追記）"
 	if err := env.local.server.articles.Save(a); err != nil {

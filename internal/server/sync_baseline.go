@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
+	"sorus/internal/i18n"
 	"sorus/internal/revision"
 )
 
@@ -104,7 +106,10 @@ func equalSyncDate(a, b *time.Time) bool {
 
 // A full send can assign a different slug. Adopt it and the server's receipt
 // together, provided no local edit or newer receipt arrived during the send.
+// The server already accepted, so a concurrent local save is a 409 that asks
+// for the next send to show the difference (same wording family as receive).
 func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncArticle, res SyncSubmitResponse) error {
+	const sentMeanwhile = "公開サーバーへは送れました。送っている間にこの PC でも保存されたため、次に送るときに内容を確認してください"
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
@@ -115,13 +120,19 @@ func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncAr
 		return err
 	}
 	if cur.fingerprint() != sent.fingerprint() || res.Article.ID != a.ID {
-		return article.ErrChanged
+		return echo.NewHTTPError(http.StatusConflict, sentMeanwhile)
 	}
 	if err := checkReceipt(ctx, tx, a); err != nil {
+		if errors.Is(err, article.ErrChanged) {
+			return echo.NewHTTPError(http.StatusConflict, sentMeanwhile)
+		}
 		return err
 	}
 	if a.Slug != res.Article.Slug {
 		if _, err := tx.ExecContext(ctx, "UPDATE articles SET slug=? WHERE id=?", res.Article.Slug, a.ID); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+				return echo.NewHTTPError(http.StatusConflict, sentMeanwhile)
+			}
 			return err
 		}
 	}
@@ -145,7 +156,7 @@ func (s *Server) applyWire(ctx context.Context, a *article.Article, w SyncArticl
 	}
 	if err := s.db.GetContext(ctx, &a.CategoryID, "SELECT id FROM categories WHERE slug=?", w.Category); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return echo.NewHTTPError(http.StatusUnprocessableEntity, "同じカテゴリーが見つかりません。カテゴリーをそろえてから同期してください（"+w.Category+"）")
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "同じカテゴリーが見つかりません。カテゴリーをそろえて設定を公開サーバーへ反映してください（"+w.Category+"）")
 		}
 		return err
 	}
@@ -207,6 +218,8 @@ func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, loca
 	}
 	err := s.articles.SaveTransfer(ctx, &next, local, true, before, after)
 	switch {
+	case errors.Is(err, article.ErrReservedSlug):
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(string(i18n.JA), "reserved_page_slug", next.Slug))
 	case errors.Is(err, article.ErrInvalidParent), errors.Is(err, article.ErrHasChildPages):
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "親ページを設定できません。先に親ページを取り込み、階層を確認してください")
 	case errors.Is(err, article.ErrInvalid):

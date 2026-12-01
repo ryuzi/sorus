@@ -217,7 +217,7 @@ type SyncRequest struct {
 	// 公開サーバーから消すか。ファイルの中身だけを送り直す要求では付けない。
 	PruneAttachments bool `json:"prune_attachments,omitempty"`
 	// BaseUpdatedAt は submit_draft・publish_article（Article 付きと承認）・schedule_article で、PC が最後に送った・取得したときの
-	// 公開サーバーの記事の更新日時。公開サーバーの今の更新日時と1秒より大きくずれていれば、その後にほかの人が変えたものとして保存せず、
+	// 公開サーバーの記事の更新日時。公開サーバーの今の更新日時と等しくなければ、その後にほかの人が変えたものとして保存せず、
 	// SyncConflictResponse（409）を返す。記事の内容を送る submit_draft・publish_article（Article 付き）では、公開サーバーに記事が
 	// あるのに省略しても 409（PC が公開サーバーのこの記事を知らない）。省略は「公開サーバーにまだ無い記事」を送るときだけ。
 	BaseFingerprint string     `json:"base_fingerprint,omitempty"`

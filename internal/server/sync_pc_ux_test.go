@@ -86,9 +86,9 @@ func TestRemoteImportDraftChecksOut(t *testing.T) {
 	}
 }
 
-// 提出は取り込んだ版の更新日時を base_updated_at に付ける。公開サーバーがスラッグを付け直したらこの PC も合わせ、
+// 提出は成功すると PC に基準を作る。公開サーバーがスラッグを付け直したらこの PC も合わせ、
 // その後に公開サーバーで変わっていれば差分付きの 409 を返す。差分を見て上書きを選ぶ（base_updated_at に公開サーバーの
-// 今の更新日時を付ける）と提出できる。
+// 今の更新日時を付ける）と提出できる。続けて提出しても食い違いにならない。
 func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	seedArticle(t, e.remote.db, article.Article{Title: "先にある記事", Slug: "exhibit", ContentMarkdown: "x", Status: article.StatusPublished})
@@ -101,22 +101,42 @@ func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 	}
 
 	var out struct {
+		Message     string         `json:"message"`
 		Article     SyncArticleRef `json:"article"`
 		SlugAdopted bool           `json:"slug_adopted"`
 	}
-	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out), http.StatusOK)
-	if out.Article.Slug == "exhibit" || out.SlugAdopted {
-		t.Fatalf("partial submit: %+v", out)
+	res := c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out)
+	expectStatus(t, res, http.StatusOK)
+	if out.Article.Slug == "exhibit" || !out.SlugAdopted {
+		t.Fatalf("submit did not adopt the assigned slug: %+v", out)
 	}
-	la = e.local.mustGetArticle(id)
-	if la.Slug != "exhibit" || la.RemoteUpdatedAt != nil || la.RemoteFingerprint != "" {
-		t.Fatalf("submit advanced the baseline: %+v", la)
+	if strings.Contains(out.Message, "両方") {
+		t.Fatalf("submit message mentions both contents despite nothing differing: %q", out.Message)
 	}
-	// Only receiving the complete reviewed article adopts the assigned slug.
-	expectStatus(t, c.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{"base_updated_at": {out.Article.UpdatedAt.Format(time.RFC3339Nano)}}, nil), http.StatusOK)
 	la = e.local.mustGetArticle(id)
 	if la.Slug != out.Article.Slug || !sameInstant(la.RemoteUpdatedAt, out.Article.UpdatedAt) || e.local.server.checkSynced(t.Context(), la) != nil {
-		t.Fatalf("receive: %+v", la)
+		t.Fatalf("submit did not leave a baseline: %+v", la)
+	}
+	// 続けて提出しても食い違いにならない（画面と同じ手順で編集して再提出する）。
+	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out), http.StatusOK)
+	if !sameInstant(e.local.mustGetArticle(id).RemoteUpdatedAt, out.Article.UpdatedAt) || e.local.server.checkSynced(t.Context(), e.local.mustGetArticle(id)) != nil {
+		t.Fatalf("consecutive submit did not keep a baseline: %+v", out)
+	}
+	if strings.Contains(out.Message, "両方") {
+		t.Fatalf("consecutive submit message mentions both contents: %q", out.Message)
+	}
+	la = e.local.mustGetArticle(id)
+	la.ContentMarkdown = "一行目\n二行目\n三行目\n追記"
+	if err := e.local.server.articles.Save(la); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out), http.StatusOK)
+	if strings.Contains(out.Message, "両方") {
+		t.Fatalf("re-submit message mentions both contents: %q", out.Message)
+	}
+	la = e.local.mustGetArticle(id)
+	if !sameInstant(la.RemoteUpdatedAt, out.Article.UpdatedAt) || e.local.server.checkSynced(t.Context(), la) != nil {
+		t.Fatalf("re-submit did not advance the baseline: %+v", la)
 	}
 	// ほかの人が公開サーバーで書き換えた後の提出は、保存せずに差分付きの 409 を返す。
 	serverAt := bumpRemote(t, e, id, "サーバーで直した題", "一行目\nサーバーで直した二行目\n三行目")
@@ -125,7 +145,7 @@ func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 	if err := e.local.server.articles.Save(la); err != nil {
 		t.Fatal(err)
 	}
-	res := c.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil)
+	res = c.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil)
 	expectStatus(t, res, http.StatusConflict)
 	var cv remoteConflictView
 	if err := json.Unmarshal([]byte(res.Body), &cv); err != nil {
@@ -153,7 +173,7 @@ func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 	if got := e.remote.getArticle(id).ContentMarkdown; !strings.Contains(got, "PC で直した二行目") {
 		t.Errorf("overwrite submit did not save: %q", got)
 	}
-	if la := e.local.mustGetArticle(id); sameInstant(la.RemoteUpdatedAt, out.Article.UpdatedAt) {
+	if la := e.local.mustGetArticle(id); !sameInstant(la.RemoteUpdatedAt, out.Article.UpdatedAt) {
 		t.Errorf("remote_updated_at after overwrite = %v, want %v", la.RemoteUpdatedAt, out.Article.UpdatedAt)
 	}
 }

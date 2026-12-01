@@ -306,18 +306,35 @@ func (s *Server) conflictFieldText(c echo.Context, lang, key string, value any) 
 }
 
 // A partial operation only authorizes a subsequent full receive on a clean PC.
-func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *article.Article, ref SyncArticleRef) string {
+// When sent is not nil (a submit that just transferred the full wire form),
+// the PC also counts as clean when its current wire fingerprint still equals
+// the sent form, even though the baseline has not advanced yet. The pull then
+// advances the baseline, so a re-submit after editing succeeds without a 409.
+func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *article.Article, ref SyncArticleRef, sent *SyncArticle) string {
 	if local == nil || local.Status == article.StatusDeleted {
 		return ""
 	}
 	const unsent = "。この PC の原稿はそのままです。次に送るときに両方の内容を確認できます"
 	ctx := c.Request().Context()
+	viaSent := false
 	if err := s.checkSynced(ctx, local); err != nil {
-		if errors.Is(err, errLocalUnsent) {
+		if !errors.Is(err, errLocalUnsent) {
+			c.Logger().Warnf("check PC copy before pull: %v", err)
+			return "。この PC の記事を確認できませんでした。もう一度取り込んでください"
+		}
+		if sent == nil {
 			return unsent
 		}
-		c.Logger().Warnf("check PC copy before pull: %v", err)
-		return "。この PC の記事を確認できませんでした。もう一度取り込んでください"
+		curWire, werr := s.remoteSyncArticle(ctx, local)
+		if werr != nil {
+			c.Logger().Warnf("check PC copy before pull: %v", werr)
+			return "。この PC の記事を確認できませんでした。もう一度取り込んでください"
+		}
+		sentFP, curFP := sent.fingerprint(), curWire.fingerprint()
+		if sentFP == "" || curFP == "" || curFP != sentFP {
+			return unsent
+		}
+		viaSent = true
 	}
 	var out SyncPullArticleResponse
 	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionPullArticle, ArticleID: local.ID}, &out)
@@ -328,7 +345,7 @@ func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *ar
 		return unsent
 	}
 	if err == nil {
-		err = s.replaceLocalWithRemote(c, cfg, &out.Article, local, true, "公開サーバーから取り込み")
+		err = s.replaceLocalWithRemote(c, cfg, &out.Article, local, !viaSent, "公開サーバーから取り込み")
 	}
 	if err != nil {
 		if errors.Is(err, errLocalUnsent) || errors.Is(err, article.ErrChanged) {
