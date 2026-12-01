@@ -100,6 +100,13 @@
       var fields = ex.fields || [];
       if (fields.length) {
         var ftable = el('table', 'mt-2 w-full table-fixed border-collapse');
+        var fhead = el('thead', '');
+        var fhrow = el('tr', '');
+        [T('js_ms_field'), T('js_ms_local_article'), T('js_ms_received')].forEach(function (h) {
+          fhrow.appendChild(el('th', 'px-2 py-1 text-left font-semibold text-neutral-500', h));
+        });
+        fhead.appendChild(fhrow);
+        ftable.appendChild(fhead);
         var fbody = el('tbody', 'divide-y divide-neutral-100');
         ftable.appendChild(fbody);
         fields.forEach(function (f) {

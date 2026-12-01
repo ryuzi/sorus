@@ -1225,6 +1225,9 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 	}
 	fresh, ferr := s.articles.GetByID(a.ID)
 	adopted := false
+	// 提出の成功でこの PC の記事は公開サーバーの版で置き換わる（更新日時も状態も変わる）。置き換わったら
+	// 編集画面を開き直してもらうため、置き換わったことを応答で伝える。
+	replaced := ferr == nil && !fresh.UpdatedAt.Equal(a.UpdatedAt)
 	if ferr == nil {
 		adopted = note == "" && a.Slug != out.Article.Slug && fresh.Slug == out.Article.Slug && fresh.RemoteFingerprint != ""
 	}
@@ -1234,6 +1237,7 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 		"article":      out.Article,
 		"images":       len(out.Images),
 		"slug_adopted": adopted,
+		"replaced":     replaced,
 	})
 }
 
@@ -1435,8 +1439,30 @@ func (s *Server) findRemotePending(c echo.Context, cfg remoteConfig, id string) 
 // remotePendingIsDraft は公開サーバーの記事 p が作成中の下書きか（校閲待ちでないか）を返す。
 func remotePendingIsDraft(p *SyncPendingArticle) bool { return p.Status == article.StatusDraft }
 
-// remoteOverwriteReason は、公開サーバーの記事でローカルの記事を上書きする前に見せる理由。
-const remoteOverwriteReason = "上書きすると、この PC の記事は公開サーバーに届いた内容に変わります（変更前の内容は履歴に残ります）。"
+// overwriteConfirmReason は「届いた原稿」の上書き確認の理由。履歴に残るのはタイトル・本文だけで、
+// ほかに違う項目は戻せないことを、食い違いの画面（data-pull-history・data-pull-lost）と同じ文言で伝える。
+func overwriteConfirmReason(lang string, textChanged bool, fields []conflictField) string {
+	reason := i18n.Translate(lang, "remote_overwrite_confirm")
+	if textChanged {
+		reason += i18n.Translate(lang, "remote_overwrite_history")
+	}
+	if len(fields) > 0 {
+		names := make([]string, 0, len(fields))
+		for _, f := range fields {
+			names = append(names, f.Label)
+		}
+		reason += fmt.Sprintf(i18n.Translate(lang, "remote_overwrite_lost"), strings.Join(names, overwriteFieldSep(lang)))
+	}
+	return reason
+}
+
+// overwriteFieldSep は確認文で違う項目を並べるときの区切り。食い違いの画面（data-list-sep）と同じ。
+func overwriteFieldSep(lang string) string {
+	if lang == string(i18n.EN) {
+		return ", "
+	}
+	return "、"
+}
 
 // handleRemotePreview は公開サーバーの校閲待ちの記事を取り込まずに、「届いた原稿」で見せる形（manuscriptPreview）で
 // 返す。ローカルに同じ記事があれば、その差分と上書きの確認を付ける。
@@ -1536,12 +1562,15 @@ func (s *Server) buildManuscriptPreview(c echo.Context, cfg remoteConfig, p *Syn
 		pv.Kind = article.KindPost
 	}
 	if existing != nil {
+		lang := string(language(c))
 		pv.AuthorNote = "今ある記事の書き手のまま受け取ります。"
 		fields, ferr := s.manuscriptDiffFields(c, existing, &p.SyncArticle)
 		if ferr != nil {
 			return manuscriptPreview{}, ferr
 		}
-		pv.Existing = existingView(existing, p.Title, p.ContentMarkdown, fields, true, remoteOverwriteReason)
+		textChanged := existing.Title != p.Title || existing.ContentMarkdown != p.ContentMarkdown
+		pv.Existing = existingView(existing, p.Title, p.ContentMarkdown, fields, true,
+			overwriteConfirmReason(lang, textChanged, fields))
 	}
 	return pv, nil
 }
@@ -1625,7 +1654,7 @@ func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPe
 	if local == nil || local.Status == article.StatusDeleted {
 		return echo.NewHTTPError(http.StatusNotFound, "この PC に同じ記事がありません")
 	}
-	err := s.replaceLocalWithRemote(c, cfg, p, local, false, "公開サーバーから取り込み")
+	err := s.replaceLocalWithRemote(c, cfg, p, local, nil, "公開サーバーから取り込み")
 	if errors.Is(err, article.ErrChanged) {
 		return echo.NewHTTPError(http.StatusConflict, "取り込む間にこの PC で記事が保存されました。内容を確かめてから、もう一度取り込んでください")
 	}
@@ -1702,31 +1731,39 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 	if err != nil {
 		return err
 	}
+	lang := string(language(c))
 	if !created && !overwrite {
+		fields, ferr := s.manuscriptDiffFields(c, a, &p.SyncArticle)
+		if ferr != nil {
+			return ferr
+		}
+		textChanged := a.Title != p.Title || a.ContentMarkdown != p.ContentMarkdown
 		return c.JSON(http.StatusConflict, map[string]any{
-			"message":      "この PC に同じ記事があります。" + remoteOverwriteReason + "内容を確かめてから「この内容で上書きする」を押してください。",
+			"message":      "この PC に同じ記事があります。" + overwriteConfirmReason(lang, textChanged, fields) + "内容を確かめてから「この内容で上書きする」を押してください。",
 			"need_confirm": true,
 		})
 	}
 	if !created && overwrite {
-		if baseStr := strings.TrimSpace(remoteParams(c)["base_updated_at"]); baseStr != "" {
-			base, perr := time.Parse(time.RFC3339Nano, baseStr)
-			if perr != nil {
-				return echo.NewHTTPError(http.StatusBadRequest, "base_updated_at の形式が正しくありません")
+		// 上書きは、表示で確かめた版（更新日時と指紋の両方）を必ず送る。版が無ければ画面を開き直してもらう。
+		baseStr := strings.TrimSpace(remoteParams(c)["base_updated_at"])
+		fp := strings.TrimSpace(remoteParams(c)["base_fingerprint"])
+		if baseStr == "" || fp == "" {
+			return echo.NewHTTPError(http.StatusBadRequest, "表示した版が必要です。画面を開き直して、内容を確かめてから取り込んでください")
+		}
+		base, perr := time.Parse(time.RFC3339Nano, baseStr)
+		if perr != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, "base_updated_at の形式が正しくありません")
+		}
+		if !base.UTC().Equal(p.UpdatedAt) || fp != p.fingerprint() {
+			pv, verr := s.buildManuscriptPreview(c, cfg, p, a)
+			if verr != nil {
+				return verr
 			}
-			base = base.UTC()
-			fp := strings.TrimSpace(remoteParams(c)["base_fingerprint"])
-			if !base.Equal(p.UpdatedAt) || (fp != "" && fp != p.fingerprint()) {
-				pv, verr := s.buildManuscriptPreview(c, cfg, p, a)
-				if verr != nil {
-					return verr
-				}
-				return c.JSON(http.StatusConflict, map[string]any{
-					"message":      "公開サーバーの記事が変わりました。最新の内容を確認してください",
-					"need_confirm": true,
-					"preview":      pv,
-				})
-			}
+			return c.JSON(http.StatusConflict, map[string]any{
+				"message":      "公開サーバーの記事が変わりました。最新の内容を確認してください",
+				"need_confirm": true,
+				"preview":      pv,
+			})
 		}
 	}
 	id := p.ID
@@ -1760,7 +1797,7 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		}
 		a.LockedBy, a.LockedAt = locked.LockedBy, locked.LockedAt
 	}
-	if err := s.receiveArticle(ctx, p, a, user.ID, "公開サーバーから取り込み", false); err != nil {
+	if err := s.receiveArticle(ctx, p, a, user.ID, "公開サーバーから取り込み", nil); err != nil {
 		if errors.Is(err, article.ErrExists) || errors.Is(err, article.ErrChanged) {
 			return echo.NewHTTPError(http.StatusConflict, "取り込む間にこの PC の記事が変わりました。もう一度内容を確認してください")
 		}

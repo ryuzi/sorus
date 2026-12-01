@@ -599,7 +599,10 @@ func TestRemotePendingImportPublish(t *testing.T) {
 		}
 
 		imported.Created = true
-		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"}}, &imported), http.StatusOK)
+		base := url.Values{"overwrite": {"1"},
+			"base_updated_at": {preview.ServerUpdatedAt.Format(time.RFC3339Nano)},
+			"base_fingerprint": {preview.ServerFingerprint}}
+		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", base, &imported), http.StatusOK)
 		if imported.Created || imported.ImagesSaved != 0 {
 			t.Errorf("reimport = %+v", imported)
 		}
@@ -687,7 +690,11 @@ func TestRemoteImportRaceDuringImageDownload(t *testing.T) {
 		})
 		seedArticle(t, env.local.db, article.Article{ID: id, Title: "ローカルの版", ContentMarkdown: "ローカルの本文", Status: article.StatusReview})
 
-		res := editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"}}, nil)
+		var shown manuscriptPreview
+		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/preview", nil, &shown), http.StatusOK)
+		res := editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"},
+			"base_updated_at": {shown.ServerUpdatedAt.Format(time.RFC3339Nano)},
+			"base_fingerprint": {shown.ServerFingerprint}}, nil)
 		expectStatus(t, res, http.StatusConflict)
 		if msg := jsonMessage(t, res); !strings.Contains(msg, studentB.DisplayName) || !strings.Contains(msg, "編集中") {
 			t.Errorf("message = %s", msg)
@@ -720,7 +727,14 @@ func TestRemoteImportRaceDuringImageDownload(t *testing.T) {
 		var imported struct {
 			Created bool `json:"created"`
 		}
-		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"}}, &imported), http.StatusOK)
+		var shown manuscriptPreview
+		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/preview", nil, &shown), http.StatusOK)
+		if shown.Existing == nil || !shown.Existing.NeedConfirm {
+			t.Fatalf("preview after concurrent create = %+v", shown.Existing)
+		}
+		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"},
+			"base_updated_at": {shown.ServerUpdatedAt.Format(time.RFC3339Nano)},
+			"base_fingerprint": {shown.ServerFingerprint}}, &imported), http.StatusOK)
 		if a := env.local.mustGetArticle(id); imported.Created || a.Title != "公開サーバーの版" || a.Status != article.StatusReview {
 			t.Errorf("reimport: created=%v article=%+v", imported.Created, a)
 		}
@@ -1043,7 +1057,11 @@ func TestRemoteImport_MultilingualMetadata(t *testing.T) {
 	if _, err := env.remote.db.Exec("UPDATE articles SET source_article_id=NULL,translation_group_id='',updated_at=? WHERE id=?", time.Now().UTC(), id); err != nil {
 		t.Fatal(err)
 	}
-	expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"}}, nil), http.StatusOK)
+	var rebase manuscriptPreview
+	expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/preview", nil, &rebase), http.StatusOK)
+	expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"},
+		"base_updated_at": {rebase.ServerUpdatedAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {rebase.ServerFingerprint}}, nil), http.StatusOK)
 	la = env.local.mustGetArticle(id)
 	if la.SourceArticleID.Valid || la.TranslationGroupID != "" || env.local.server.checkSynced(t.Context(), la) != nil {
 		t.Fatalf("cleared translation links: %+v", la)
@@ -1161,7 +1179,14 @@ func TestRemoteSyncsFeaturedImageURL(t *testing.T) {
 	// 直接公開（publish_article）で外すと、公開サーバーでも外れる。
 	env.configure("editor", auth.RoleEditor)
 	a = env.local.mustGetArticle(id)
-	expectStatus(t, c.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{"base_updated_at": {env.remote.getArticle(id).UpdatedAt.Format(time.RFC3339Nano)}}, nil), http.StatusOK)
+	remoteArt := env.remote.getArticle(id)
+	wire, werr := env.remote.server.remoteSyncArticle(t.Context(), remoteArt)
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	expectStatus(t, c.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{
+		"base_updated_at": {remoteArt.UpdatedAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {wire.fingerprint()}}, nil), http.StatusOK)
 	a = env.local.mustGetArticle(id)
 	a.Status = article.StatusPublished
 	a.FeaturedImage = ""

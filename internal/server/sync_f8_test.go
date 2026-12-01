@@ -260,7 +260,7 @@ func TestF8ReservedSlugAndMissingCategoryMessages(t *testing.T) {
 	p.ParentID = strPtr("")
 	zero := 0
 	p.SortOrder = &zero
-	if err := e.local.server.receiveArticle(t.Context(), &p, nil, chief.ID, "test", false); err == nil {
+	if err := e.local.server.receiveArticle(t.Context(), &p, nil, chief.ID, "test", nil); err == nil {
 		t.Fatal("reserved slug receive succeeded, want 422")
 	} else if he := httpErrorOf(err); he == nil || he.Code != http.StatusUnprocessableEntity || !strings.Contains(he.Message.(string), "スラッグ") {
 		t.Fatalf("reserved err = %v, want slug guidance", err)
@@ -270,7 +270,7 @@ func TestF8ReservedSlugAndMissingCategoryMessages(t *testing.T) {
 	bad.FeaturedImageURL = strPtr("")
 	bad.ParentID = strPtr("")
 	bad.SortOrder = &zero
-	if err := e.local.server.receiveArticle(t.Context(), &bad, nil, chief.ID, "test", false); err == nil {
+	if err := e.local.server.receiveArticle(t.Context(), &bad, nil, chief.ID, "test", nil); err == nil {
 		t.Fatal("missing category receive succeeded, want 422")
 	} else if he := httpErrorOf(err); he == nil || !strings.Contains(he.Message.(string), "設定を公開サーバーへ反映") {
 		t.Fatalf("category err = %v, want settings guidance", err)

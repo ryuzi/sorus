@@ -336,7 +336,11 @@ func TestRemotePageHierarchyRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.configure(chief.Username, chief.Role)
-	expectStatus(t, c.postJSON("/admin/remote/pending/"+draft.ID+"/import", url.Values{"overwrite": {"1"}}, nil), http.StatusOK)
+	var reb manuscriptPreview
+	expectStatus(t, c.postJSON("/admin/remote/pending/"+draft.ID+"/preview", nil, &reb), http.StatusOK)
+	expectStatus(t, c.postJSON("/admin/remote/pending/"+draft.ID+"/import", url.Values{"overwrite": {"1"},
+		"base_updated_at":   {reb.ServerUpdatedAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {reb.ServerFingerprint}}, nil), http.StatusOK)
 	if la := env.local.mustGetArticle(draft.ID); la.ParentID != "" || la.SortOrder != 11 {
 		t.Errorf("imported draft: parent %q order %d, want top-level 11", la.ParentID, la.SortOrder)
 	}

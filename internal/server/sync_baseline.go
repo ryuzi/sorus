@@ -177,7 +177,11 @@ func (s *Server) applyWire(ctx context.Context, a *article.Article, w SyncArticl
 	return nil
 }
 
-func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, local *article.Article, userID, comment string, onlyClean bool) error {
+// expectedFP は受け取りを許す、保存済みの記事の指紋。nil なら呼び出し側が既に確かめた（取り込みの経路）。
+// そうでなければ、保存と同じトランザクションの中で保存済みの行と比べ、違えば（送った・受け取った後に
+// この PC で保存された）置き換えずに errLocalUnsent を返す。空の指紋は、同期の記録が無い記事のため、
+// 保存済みの行と合わず、同じく置き換えない。
+func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, local *article.Article, userID, comment string, expectedFP *string) error {
 	next := article.Article{ID: p.ID, AuthorID: userID}
 	if local != nil {
 		next = *local
@@ -192,12 +196,12 @@ func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, loca
 		if err := checkReceipt(ctx, conn, local); err != nil {
 			return err
 		}
-		if onlyClean {
+		if expectedFP != nil {
 			cur, err := storedSyncArticle(ctx, conn, p.ID)
 			if err != nil {
 				return err
 			}
-			if local.RemoteFingerprint == "" || cur.fingerprint() != local.RemoteFingerprint {
+			if cur.fingerprint() != *expectedFP {
 				return errLocalUnsent
 			}
 		}

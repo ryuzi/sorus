@@ -307,16 +307,20 @@ func (s *Server) conflictFieldText(c echo.Context, lang, key string, value any) 
 
 // A partial operation only authorizes a subsequent full receive on a clean PC.
 // When sent is not nil (a submit that just transferred the full wire form),
-// the PC also counts as clean when its current wire fingerprint still equals
-// the sent form, even though the baseline has not advanced yet. The pull then
-// advances the baseline, so a re-submit after editing succeeds without a 409.
+// the PC also counts as clean when its stored wire fingerprint still equals
+// the sent form, even though the baseline has not advanced yet. The expected
+// fingerprint (the baseline, or the sent form) is checked against the stored
+// row inside the save transaction, so a save during the transfer refuses the
+// pull instead of overwriting it. The pull then advances the baseline, so a
+// re-submit after editing succeeds without a 409.
 func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *article.Article, ref SyncArticleRef, sent *SyncArticle) string {
 	if local == nil || local.Status == article.StatusDeleted {
 		return ""
 	}
 	const unsent = "。この PC の原稿はそのままです。次に送るときに両方の内容を確認できます"
 	ctx := c.Request().Context()
-	viaSent := false
+	// 受け取りを許す指紋（基準か、送ったばかりの形）。保存と同じトランザクションの中で保存済みの行と比べる。
+	expect := local.RemoteFingerprint
 	if err := s.checkSynced(ctx, local); err != nil {
 		if !errors.Is(err, errLocalUnsent) {
 			c.Logger().Warnf("check PC copy before pull: %v", err)
@@ -325,16 +329,10 @@ func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *ar
 		if sent == nil {
 			return unsent
 		}
-		curWire, werr := s.remoteSyncArticle(ctx, local)
-		if werr != nil {
-			c.Logger().Warnf("check PC copy before pull: %v", werr)
-			return "。この PC の記事を確認できませんでした。もう一度取り込んでください"
-		}
-		sentFP, curFP := sent.fingerprint(), curWire.fingerprint()
-		if sentFP == "" || curFP == "" || curFP != sentFP {
+		expect = sent.fingerprint()
+		if expect == "" {
 			return unsent
 		}
-		viaSent = true
 	}
 	var out SyncPullArticleResponse
 	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionPullArticle, ArticleID: local.ID}, &out)
@@ -345,7 +343,7 @@ func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *ar
 		return unsent
 	}
 	if err == nil {
-		err = s.replaceLocalWithRemote(c, cfg, &out.Article, local, !viaSent, "公開サーバーから取り込み")
+		err = s.replaceLocalWithRemote(c, cfg, &out.Article, local, &expect, "公開サーバーから取り込み")
 	}
 	if err != nil {
 		if errors.Is(err, errLocalUnsent) || errors.Is(err, article.ErrChanged) {

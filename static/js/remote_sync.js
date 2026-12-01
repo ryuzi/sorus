@@ -171,6 +171,12 @@
     var body = new URLSearchParams();
     Object.keys(extra || {}).forEach(function (k) { body.set(k, extra[k]); });
     return request('POST', '/admin/remote/articles/' + encodeURIComponent(id) + '/' + action, body).then(function (data) {
+      if (data.replaced) {
+        // 提出でこの PC の記事が公開サーバーの版で置き換わった（更新日時も状態も変わる）ため、
+        // 古い版のまま保存すると 409 になる。編集画面を開き直して新しい版で続ける。
+        window.location.reload();
+        return;
+      }
       toast(data.message || T('js_submitted_draft'), 'success');
       // 公開サーバーがスラッグを付け直したら、この画面の入力欄も合わせる（次の保存で元に戻さない）。
       var slug = document.querySelector('input[name="slug"]');

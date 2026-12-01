@@ -531,6 +531,8 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		}
 	} else {
 		a.Title = title
+		// 翻訳の要更新の印は、送られた値をそのまま残す（提出で消さない。取り込みで PC にも戻る）。
+		a.IsOutdated = in.IsOutdated
 		// 更新でスラッグを省略した場合は、タイトルから作り直さず現在のスラッグを保つ。
 		if slug := strings.TrimSpace(in.Slug); slug != "" || existing == nil {
 			a.Slug = slug

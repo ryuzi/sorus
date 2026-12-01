@@ -151,10 +151,10 @@ func TestRemoteMigratedArticleFirstTransfer(t *testing.T) {
 	}
 	p := SyncPendingArticle{SyncArticle: wire, UpdatedAt: version.Add(time.Hour)}
 	p.ContentMarkdown = "Server text"
-	if err := s.receiveArticle(t.Context(), &p, a, "editor", "proposal", true); !errors.Is(err, errLocalUnsent) {
+	if err := s.receiveArticle(t.Context(), &p, a, "editor", "proposal", &a.RemoteFingerprint); !errors.Is(err, errLocalUnsent) {
 		t.Fatalf("unconfirmed migrated copy: %v", err)
 	}
-	if err := s.receiveArticle(t.Context(), &p, a, "editor", "pull", false); err != nil {
+	if err := s.receiveArticle(t.Context(), &p, a, "editor", "pull", nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.articles.GetByID("old")

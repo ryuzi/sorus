@@ -30,8 +30,8 @@
         data-label-local="{{if $ja}}この PC{{else}}This PC{{end}}" data-label-server="{{if $ja}}公開サーバー{{else}}Publish server{{end}}"
         data-label-same="{{if $ja}}（同じ行 %s 行）{{else}}(%s unchanged lines){{end}}"
         data-pull-confirm="{{if $ja}}この PC の内容を公開サーバーの版に置き換えます。{{else}}This PC's content will be replaced with the publish server's version.{{end}}"
-        data-pull-history="{{if $ja}}今のタイトル・本文は履歴に残ります。{{else}}The current title and body stay in the history.{{end}}"
-        data-pull-lost="{{if $ja}}%sは履歴から戻せません。{{else}}%s cannot be restored from the history.{{end}}"
+        data-pull-history="{{.T "remote_overwrite_history"}}"
+        data-pull-lost="{{.T "remote_overwrite_lost"}}"
         data-pull-question="{{if $ja}}取り込みますか？{{else}}Use the server version?{{end}}" data-list-sep="{{if $ja}}、{{else}}, {{end}}">
   <div class="border-b border-neutral-200 px-5 py-3">
     <h2 id="remote-conflict-title" class="font-semibold text-neutral-900">{{if $ja}}公開サーバー側が新しく更新されています{{else}}The publish server has a newer version{{end}}</h2>

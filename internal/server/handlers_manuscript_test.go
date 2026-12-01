@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
@@ -161,7 +162,14 @@ func TestManuscriptInboxListsServerPending(t *testing.T) {
 		t.Fatalf("preview existing = %+v", preview.Existing)
 	}
 	expectStatus(t, ed.postJSON("/admin/remote/pending/"+serverID+"/import", nil, nil), http.StatusConflict)
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+serverID+"/import", url.Values{"overwrite": {"1"}}, nil), http.StatusOK)
+	// 版を付けない上書きは、画面を開き直してもらうため 400。
+	if res := ed.postJSON("/admin/remote/pending/"+serverID+"/import", url.Values{"overwrite": {"1"}}, nil); res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("versionless overwrite = %d, want 400", res.StatusCode)
+	}
+	base := url.Values{"overwrite": {"1"},
+		"base_updated_at": {preview.ServerUpdatedAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {preview.ServerFingerprint}}
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+serverID+"/import", base, nil), http.StatusOK)
 	if a := e.local.mustGetArticle(serverID); a.ContentMarkdown != "サーバーに届いた原稿の本文" || a.Status != article.StatusReview {
 		t.Errorf("after overwrite = %+v", a)
 	}

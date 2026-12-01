@@ -176,7 +176,9 @@ func (s *Server) applyAcceptedToLocal(c echo.Context, cfg remoteConfig, before, 
 		return localFailed
 	}
 	comment := proposalComment("公開サーバーで反映", &mcp.Proposal{Connection: before.PendingProposal.Connection})
-	return localResult(c, after.ID, s.replaceLocalWithRemote(c, cfg, after, local, true, comment))
+	// 最後に送った・受け取ったときと同じときだけ置き換える（記録が無い記事の空の指紋は、保存済みの行と合わない）。
+	expect := local.RemoteFingerprint
+	return localResult(c, after.ID, s.replaceLocalWithRemote(c, cfg, after, local, &expect, comment))
 }
 
 // localResult は、この PC の記事を置き換えた結果 err を applyAcceptedToLocal の結果にする。
@@ -194,15 +196,15 @@ func localResult(c echo.Context, id string, err error) int {
 	return localFailed
 }
 
-// replaceLocalWithRemote mirrors the complete server version. The caller's
-// local version remains the precondition throughout image download and save.
-func (s *Server) replaceLocalWithRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article, onlyClean bool, comment string) error {
+// replaceLocalWithRemote mirrors the complete server version. expectedFP is
+// the stored fingerprint that authorizes the receive (the baseline for partial
+// operations, the sent form after a submit); nil skips the gate for callers
+// that already checked the displayed version. The gate runs against the stored
+// row inside the save transaction, so a save during the transfer refuses the
+// replace instead of overwriting it. The caller's local version remains the
+// receipt throughout image download and save.
+func (s *Server) replaceLocalWithRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article, expectedFP *string, comment string) error {
 	ctx := c.Request().Context()
-	if onlyClean {
-		if err := s.checkSynced(ctx, local); err != nil {
-			return err
-		}
-	}
 	s.downloadRemoteImages(ctx, cfg, p.ContentMarkdown+"\n"+p.imageURL())
 	release, err := s.lockForSync(ctx, p.ID, currentUser(c).ID)
 	if err != nil {
@@ -216,7 +218,7 @@ func (s *Server) replaceLocalWithRemote(c echo.Context, cfg remoteConfig, p *Syn
 	}
 	next := *local
 	next.LockedBy, next.LockedAt = locked.LockedBy, locked.LockedAt
-	if err := s.receiveArticle(ctx, p, &next, currentUser(c).ID, comment, onlyClean); err != nil {
+	if err := s.receiveArticle(ctx, p, &next, currentUser(c).ID, comment, expectedFP); err != nil {
 		return err
 	}
 	s.reindexArticle(c, p.ID)
