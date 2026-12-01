@@ -624,45 +624,64 @@ func TestRemoteAnalyticsResponseValidation(t *testing.T) {
 	}
 }
 
-// 公開サーバーの日の残り（day_ends_in）が無い応答は読めない応答とし、数字を出さずに公開サーバーの SORUS の更新を勧める
-// （PC の日付で区切って使うことはしない）。数字としては覚えず、公開サーバーを更新すれば、失敗を覚える時間が過ぎてから出る。
+// remoteDashboardReportJSON はダッシュボードが求める30日分（今日で終わる連続した暦日）の正常な応答。本日の閲覧数は 7
+// （画面に数字が出たことを 0 の表示と区別するため）。
+func remoteDashboardReportJSON() string {
+	end := clockNow().In(time.UTC)
+	dates := make([]string, analyticsDays)
+	for i := range dates {
+		dates[i] = end.AddDate(0, 0, i-analyticsDays+1).Format(time.DateOnly)
+	}
+	body := remoteReportJSON(dates)
+	return strings.Replace(body, `"today":{"views":0,"visitors":0}`, `"today":{"views":7,"visitors":3}`, 1)
+}
+
+// 公開サーバーの日の残り（day_ends_in）が無い・null の応答は読めない応答とし、数字を出さずに公開サーバーの SORUS の更新を
+// 勧める（PC の日付で区切って使うことはしない）。応答は正常な30日分と day_ends_in だけが違い、日数などで弾かれて通る
+// ことがない。数字としては覚えず、公開サーバーを更新すれば、失敗を覚える時間が過ぎてから同じ画面に数字が出る。
 func TestRemoteAnalyticsReplyWithoutDayEndsIn(t *testing.T) {
-	advance := useAdvancingClock(t)
-	date := clockNow().In(time.UTC).Format(time.DateOnly)
-	var mu sync.Mutex
-	body := withDayEndsIn(remoteReportJSON([]string{date}), "")
-	remote := fakeSyncServer(t, func(action string) (int, string) {
-		if action == SyncActionServerInfo {
-			return http.StatusOK, `{"action":"server_info","analytics":true}`
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		return http.StatusOK, body
-	})
-	local, pc := connectDesktopTo(t, remote.srv.URL, auth.RoleEditor)
-	local.server.cfg.Location = time.UTC
+	for _, tc := range []struct{ name, value string }{{"absent", ""}, {"null", "null"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			advance := useAdvancingClock(t)
+			valid := remoteDashboardReportJSON()
+			var mu sync.Mutex
+			body := withDayEndsIn(valid, tc.value)
+			if body == valid {
+				t.Fatal("the unreadable reply is the same as the valid one")
+			}
+			remote := fakeSyncServer(t, func(action string) (int, string) {
+				if action == SyncActionServerInfo {
+					return http.StatusOK, `{"action":"server_info","analytics":true}`
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				return http.StatusOK, body
+			})
+			local, pc := connectDesktopTo(t, remote.srv.URL, auth.RoleEditor)
+			local.server.cfg.Location = time.UTC
 
-	expectContains(t, pc.get("/admin").Body,
-		`<p id="analytics-notice" role="status" class="notice notice-warn mb-4">公開サーバーから届いた数字を読み取れませんでした。公開サーバーの SORUS を、この PC と同じ版に更新してください。</p>`)
-	if v, err := local.server.analyticsView(t.Context(), 1); err != nil || v.Measurable() {
-		t.Fatalf("reply without day_ends_in: view = %+v, err = %v (want not measurable)", v, err)
+			page := pc.get("/admin").Body
+			expectContains(t, page,
+				`<p id="analytics-notice" role="status" class="notice notice-warn mb-4">公開サーバーから届いた数字を読み取れませんでした。公開サーバーの SORUS を、この PC と同じ版に更新してください。</p>`,
+				`id="analytics-unmeasurable"`)
+			expectNotContains(t, page, `id="stat-today-views"`)
+			pc.useEnglish()
+			expectContains(t, pc.get("/admin").Body, "Update SORUS on your publish server to the same version as this PC.")
+			if n := remote.count(SyncActionAnalyticsReport); n != 1 {
+				t.Errorf("analytics_report calls = %d, want 1 (the failure is remembered)", n)
+			}
+
+			mu.Lock()
+			body = valid
+			mu.Unlock()
+			advance(remoteAnalyticsFailureTTL + time.Second)
+			page = pc.get("/admin").Body
+			expectNotContains(t, page, `id="analytics-notice"`, `id="analytics-unmeasurable"`)
+			if got := todayViews(t, page); got != "7" {
+				t.Errorf("after updating the publish server: today views = %s, want 7", got)
+			}
+		})
 	}
-
-	mu.Lock()
-	body = remoteReportJSON([]string{date})
-	mu.Unlock()
-	advance(remoteAnalyticsFailureTTL + time.Second)
-	v, err := local.server.analyticsView(t.Context(), 1)
-	if err != nil || !v.Measurable() || v.SourceLabel != analyticsLabelRemote || v.Notice != "" {
-		t.Errorf("after updating the publish server: view = %+v, err = %v", v, err)
-	}
-
-	pc.useEnglish()
-	mu.Lock()
-	body = withDayEndsIn(remoteReportJSON([]string{date}), "null")
-	mu.Unlock()
-	advance(remoteAnalyticsTTL + time.Second)
-	expectContains(t, pc.get("/admin").Body, "Update SORUS on your publish server to the same version as this PC.")
 }
 
 // 公開サーバーの日付が変わったら、PC の日付が同じでも覚えた数字を使わない（PC が協定世界時、公開サーバーが日本時間の
