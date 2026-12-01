@@ -147,7 +147,7 @@ func TestRemoteProposalUpdatesUnchangedPCCopy(t *testing.T) {
 		a.CategoryID != ra.CategoryID || a.Slug != ra.Slug || a.Kind != ra.Kind || a.Lang != ra.Lang {
 		t.Errorf("PC copy = %+v, publish server %+v", a, ra)
 	}
-	if a.RemoteUpdatedAt == nil || syncUpdatedAtDiffers(ra.UpdatedAt, *a.RemoteUpdatedAt) {
+	if a.RemoteUpdatedAt == nil || !ra.UpdatedAt.Equal(*a.RemoteUpdatedAt) {
 		t.Errorf("PC copy remote_updated_at = %v, publish server %v", a.RemoteUpdatedAt, ra.UpdatedAt)
 	}
 	revs := localRevisions(t, e, id)
@@ -234,7 +234,7 @@ func TestRemoteProposalKeepsEditedPCCopy(t *testing.T) {
 	ra := e.remote.getArticle(id)
 	got := e.local.mustGetArticle(id)
 	if got.ContentMarkdown != "一\nAI の二\n三" || got.CategoryID != remoteCategory || got.Status != article.StatusPublished ||
-		got.RemoteUpdatedAt == nil || syncUpdatedAtDiffers(ra.UpdatedAt, *got.RemoteUpdatedAt) {
+		got.RemoteUpdatedAt == nil || !ra.UpdatedAt.Equal(*got.RemoteUpdatedAt) {
 		t.Errorf("PC copy after pull-latest = %+v (publish server %v)", got, ra.UpdatedAt)
 	}
 	if n := e.local.countRows(`SELECT COUNT(*) FROM article_revisions WHERE article_id = ? AND content_markdown = ?`, id, "一\n二\n三"); n == 0 {
@@ -554,4 +554,89 @@ func newOldProposalServer(t *testing.T, remote *syncEnv) *httptest.Server {
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// 反映後にこの PC の記事を置き換えるかは、最後に公開サーバーへ送った・受け取ったときのこの PC の値（同期する項目の印）と比べて
+// 決める。反映前の公開サーバーの記事とは比べない。
+//   - この PC だけで付けた公開予約・この PC で立った翻訳の要更新の印は、送っていない変更なので置き換えない。
+//   - この PC が何も変えていなければ、ほかの PC が公開サーバーだけを書き換えていても置き換える。
+//   - 送った・受け取った記録が無い記事は、送っていない変更があるとみなす。
+func TestRemoteProposalUsesLastSyncedFingerprint(t *testing.T) {
+	accept := func(t *testing.T, e *remoteEnv, ed *client, id string) string {
+		t.Helper()
+		seedRemoteLiveProposal(t, e, id, proposalA, mcp.ProposalChanges{Title: newTitle("AI の題")})
+		_, action, form := openRemoteProposal(t, ed, id)
+		res := submitProposal(ed, action, form, SyncProposalAccept)
+		expectStatus(t, res, http.StatusSeeOther)
+		return res.Header.Get("Location")
+	}
+	const unsent = "/admin/manuscripts?flash=remote_proposal_local_unsent"
+	const replaced = "/admin/manuscripts?flash=remote_proposal_applied_local"
+
+	t.Run("schedule set only on this PC", func(t *testing.T) {
+		e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+		ed := e.local.loggedIn(chief)
+		const id = "review-1"
+		newLivePairWith(t, e, article.Article{ID: id, Title: "校閲待ち", Slug: id, ContentMarkdown: "本文", Status: article.StatusReview,
+			AuthorID: studentA.ID})
+		future := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
+		a := e.local.mustGetArticle(id)
+		a.Status, a.PublishedAt = article.StatusPublished, &future
+		if err := e.local.server.articles.Save(a); err != nil {
+			t.Fatal(err)
+		}
+		if loc := accept(t, e, ed, id); loc != unsent {
+			t.Fatalf("redirect = %q, want %q", loc, unsent)
+		}
+		if got := e.local.mustGetArticle(id); got.PublishedAt == nil || !got.PublishedAt.Equal(future) || got.Title != "校閲待ち" {
+			t.Errorf("PC schedule replaced: published_at %v title %q", got.PublishedAt, got.Title)
+		}
+	})
+	t.Run("outdated mark set only on this PC", func(t *testing.T) {
+		e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+		ed := e.local.loggedIn(chief)
+		newLivePairWith(t, e, article.Article{ID: "ja-1", Title: "原文", Slug: "ja-1", ContentMarkdown: "一", Status: article.StatusPublished,
+			AuthorID: studentA.ID, Lang: "ja", TranslationGroupID: "g1"})
+		newLivePairWith(t, e, article.Article{ID: "en-1", Title: "Original", Slug: "en-1", ContentMarkdown: "One", Status: article.StatusPublished,
+			AuthorID: studentA.ID, Lang: "en", TranslationGroupID: "g1", SourceArticleID: sql.NullString{String: "ja-1", Valid: true}})
+		// この PC で原文を直すと、この PC の訳に要更新の印が立つ（updated_at は変えない）。
+		if err := e.local.server.articles.MarkTranslationsOutdated(context.Background(), "g1", "ja-1"); err != nil {
+			t.Fatal(err)
+		}
+		if loc := accept(t, e, ed, "en-1"); loc != unsent {
+			t.Fatalf("redirect = %q, want %q", loc, unsent)
+		}
+		if got := e.local.mustGetArticle("en-1"); !got.IsOutdated || got.Title != "Original" {
+			t.Errorf("PC translation replaced: outdated %v title %q", got.IsOutdated, got.Title)
+		}
+	})
+	t.Run("untouched copy follows a server-only edit", func(t *testing.T) {
+		e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+		ed := e.local.loggedIn(chief)
+		const id = "live-1"
+		newLivePair(t, e, id, "公開中の記事", "A")
+		bumpRemote(t, e, id, "公開中の記事", "ほかの PC が送った B")
+		if loc := accept(t, e, ed, id); loc != replaced {
+			t.Fatalf("redirect = %q, want %q", loc, replaced)
+		}
+		got := e.local.mustGetArticle(id)
+		if got.Title != "AI の題" || got.ContentMarkdown != "ほかの PC が送った B" || got.UnsentToRemote() {
+			t.Errorf("PC copy = %q %q (unsent %v)", got.Title, got.ContentMarkdown, got.UnsentToRemote())
+		}
+	})
+	t.Run("no sync record", func(t *testing.T) {
+		e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+		ed := e.local.loggedIn(chief)
+		const id = "live-1"
+		newLivePair(t, e, id, "公開中の記事", "A")
+		if _, err := e.local.db.Exec(`UPDATE articles SET remote_fingerprint = '' WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+		if loc := accept(t, e, ed, id); loc != unsent {
+			t.Fatalf("redirect = %q, want %q", loc, unsent)
+		}
+		if got := e.local.mustGetArticle(id); got.Title != "公開中の記事" {
+			t.Errorf("PC copy without a sync record replaced: %q", got.Title)
+		}
+	})
 }

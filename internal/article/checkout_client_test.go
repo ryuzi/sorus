@@ -111,3 +111,49 @@ func TestSaveKeepsSyncState(t *testing.T) {
 		t.Errorf("remote_updated_at = %v, want %v", got.RemoteUpdatedAt, remote)
 	}
 }
+
+// MarkSynced は送った・受け取った版の同期する項目の印を残し、UnsentToRemote はこの PC の記事がその版から変わったかを返す。
+// 記録が無い記事は変わっているとみなす。状態・公開日時（予約）・要更新の印・カテゴリー・アイキャッチなど、同期するどの項目の
+// 変更でも変わったとみなし、Save は印を書き換えない。
+func TestMarkSyncedFingerprint(t *testing.T) {
+	s, _ := newTestService(t)
+	a := mustSave(t, s, newArticle("同期", "mark-synced", "本文"))
+	if !mustGet(t, s, a.ID).UnsentToRemote() {
+		t.Fatal("an article without a synced fingerprint must count as unsent")
+	}
+	remote := time.Now().UTC()
+	if err := s.MarkSynced(t.Context(), a, remote); err != nil {
+		t.Fatal(err)
+	}
+	got := mustGet(t, s, a.ID)
+	if got.UnsentToRemote() || got.RemoteUpdatedAt == nil || !got.RemoteUpdatedAt.Equal(remote) {
+		t.Fatalf("after MarkSynced: unsent %v remote %v", got.UnsentToRemote(), got.RemoteUpdatedAt)
+	}
+	future := time.Now().Add(48 * time.Hour)
+	for name, edit := range map[string]func(*Article){
+		"status":    func(a *Article) { a.Status = StatusReview },
+		"schedule":  func(a *Article) { a.Status, a.PublishedAt = StatusPublished, &future },
+		"outdated":  func(a *Article) { a.IsOutdated = true },
+		"category":  func(a *Article) { a.CategoryID++ },
+		"featured":  func(a *Article) { a.FeaturedImage = "/uploads/x.webp" },
+		"excerpt":   func(a *Article) { a.Excerpt = "抜粋" },
+		"slug":      func(a *Article) { a.Slug = "other" },
+		"language":  func(a *Article) { a.Lang = "en" },
+		"body":      func(a *Article) { a.ContentMarkdown = "別の本文" },
+		"published": func(a *Article) { a.PublishedAt = &remote },
+	} {
+		cp := *got
+		edit(&cp)
+		if !cp.UnsentToRemote() {
+			t.Errorf("%s change not detected", name)
+		}
+	}
+	// Save は印を変えない（保存した内容が送った版と違えば、送っていない変更になる）。
+	got.Title = "PC で直した題"
+	if err := s.Save(got); err != nil {
+		t.Fatal(err)
+	}
+	if after := mustGet(t, s, a.ID); after.RemoteFingerprint == "" || !after.UnsentToRemote() {
+		t.Errorf("after a local save: fingerprint %q unsent %v", after.RemoteFingerprint, after.UnsentToRemote())
+	}
+}

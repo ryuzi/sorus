@@ -214,6 +214,28 @@
       titleRow: d.title_row,
       sameText: function (n) { return (modal.getAttribute('data-label-same') || '%s').replace('%s', n); }
     });
+    // タイトル・本文のほかに違う項目（抜粋・カテゴリー・スラッグ・アイキャッチ・公開日時）。どちらを選んでも置き換わる。
+    var fields = d.fields || [];
+    var fieldsEl = modal.querySelector('[data-remote-conflict-fields]');
+    fieldsEl.textContent = '';
+    fields.forEach(function (f) {
+      var tr = document.createElement('tr');
+      [f.label, f.local, f.server].forEach(function (v, i) {
+        var td = document.createElement('td');
+        td.className = 'px-2 py-1 align-top break-words' + (i === 0 ? ' font-semibold text-neutral-600' : '');
+        td.textContent = v;
+        tr.appendChild(td);
+      });
+      fieldsEl.appendChild(tr);
+    });
+    modal.querySelector('[data-remote-conflict-fields-box]').hidden = fields.length === 0;
+    // 取り込みの確認: 履歴に残る（版の履歴から戻せる）のはタイトル・本文だけ。ほかの項目は戻せないと伝える。
+    var pullMessage = modal.getAttribute('data-pull-confirm') || '';
+    if (d.text_changed) pullMessage += modal.getAttribute('data-pull-history') || '';
+    if (fields.length) {
+      pullMessage += (modal.getAttribute('data-pull-lost') || '%s').replace('%s', fields.map(function (f) { return f.label; }).join(modal.getAttribute('data-list-sep') || ', '));
+    }
+    pullMessage += modal.getAttribute('data-pull-question') || '';
 
     var close = function () { if (typeof modal.close === 'function') modal.close(); else modal.removeAttribute('open'); };
     // ボタンは開くたびに付け直す（前の衝突の server_updated_at を使わない）。
@@ -229,7 +251,7 @@
     });
     var pull = modal.querySelector('[data-remote-conflict-pull]');
     pull.addEventListener('click', function () {
-      window.sorusConfirm({ message: modal.getAttribute('data-pull-confirm') }).then(function (ok) {
+      window.sorusConfirm({ message: pullMessage }).then(function (ok) {
         if (!ok) return;
         pull.disabled = true;
         request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/pull-latest').then(function (data) {

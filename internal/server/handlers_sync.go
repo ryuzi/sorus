@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gen2brain/webp"
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
@@ -464,6 +465,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		}
 	}
 	a := &article.Article{ID: id, AuthorID: userID, CategoryID: catID}
+	save := s.articles.Create
 	if existing != nil {
 		if err := checkSyncEditable(existing, publish); err != nil {
 			return err
@@ -485,8 +487,12 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		}
 		// 公開サーバーにある記事は、PC が最後に送った・取り込んだときの版（base_updated_at）を必ず確かめる。版が無い（PC が
 		// 公開サーバーのこの記事を知らない）か、その後に変わっていれば、上書きせずに今の内容を返して PC で選んでもらう。
-		if req.BaseUpdatedAt == nil || syncUpdatedAtDiffers(a.UpdatedAt, *req.BaseUpdatedAt) {
+		if req.BaseUpdatedAt == nil || !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
 			return s.syncConflict(c, a)
+		}
+		read := *a
+		save = func(next *article.Article) error {
+			return s.saveSyncIfUnchanged(next, &read, syncActorName(claims), req.ClientID, req.Force)
 		}
 		if catID != 0 {
 			a.CategoryID = catID
@@ -556,15 +562,29 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		a.Status = article.StatusReview
 	}
 
-	save := s.articles.Save
-	if existing == nil {
-		save = s.articles.Create
-	}
 	created, urls, err := s.saveSyncImages(req.Images)
 	if err != nil {
 		return err
 	}
+	if syncBeforeArticleWrite != nil {
+		syncBeforeArticleWrite(a.ID)
+	}
 	if err := save(a); err != nil {
+		var he *echo.HTTPError
+		switch {
+		case errors.Is(err, article.ErrChanged):
+			// 版を確かめてから書き込むまで（画像の保存中など）に、別の保存（変更案の採用など）が入った。今の版を返して PC で選んでもらう。
+			removeFiles(created)
+			cur, gerr := s.articles.GetByID(a.ID)
+			if gerr != nil {
+				return gerr
+			}
+			return s.syncConflict(c, cur)
+		case errors.As(err, &he):
+			// 書き込みの直前に、ほかの PC が編集中の印を付けた（saveSyncIfUnchanged）。
+			removeFiles(created)
+			return he
+		}
 		if errors.Is(err, article.ErrExists) {
 			// 同時に作成した提出が、この要求で保存した画像を同じ内容の保存済みの画像として参照しているため削除しない。
 			return echo.NewHTTPError(http.StatusConflict, "同じ記事 ID の記事が同時に作成されました。もう一度提出してください")
@@ -863,7 +883,7 @@ func (s *Server) syncPublishArticle(c echo.Context, claims *auth.Claims, req *Sy
 		if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
 			return err
 		}
-		if req.BaseUpdatedAt != nil && syncUpdatedAtDiffers(a.UpdatedAt, *req.BaseUpdatedAt) {
+		if req.BaseUpdatedAt != nil && !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
 			return s.syncConflict(c, a)
 		}
 	}
@@ -965,7 +985,7 @@ func (s *Server) syncScheduleArticle(c echo.Context, claims *auth.Claims, req *S
 	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, now); err != nil {
 		return err
 	}
-	if req.BaseUpdatedAt != nil && syncUpdatedAtDiffers(a.UpdatedAt, *req.BaseUpdatedAt) {
+	if req.BaseUpdatedAt != nil && !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
 		return s.syncConflict(c, a)
 	}
 
@@ -1508,20 +1528,32 @@ func checkSyncCheckout(a *article.Article, actor, clientID string, force bool, n
 	})
 }
 
-// syncUpdatedAtDiffers は公開サーバーの記事の更新日時 server が、PC が最後に取得したときの base と1秒より大きくずれているかを返す。
-// DB と JSON を通ると秒未満が丸められることがあるため、1秒までのずれは同じ版とみなす。
-func syncUpdatedAtDiffers(server, base time.Time) bool {
-	d := server.Sub(base)
-	if d < 0 {
-		d = -d
-	}
-	return d > time.Second
+// syncBeforeArticleWrite はテストだけが設定する。同期の全文保存が版を確かめた後・記事を書き込む直前に呼ぶ。
+var syncBeforeArticleWrite func(id string)
+
+// saveSyncIfUnchanged は、同期で送られた既存の記事の全文 next を、保存済みの記事が read（送られた版 base_updated_at と
+// 一致した版）のままのときだけ保存する。版とチェックアウト（checkSyncCheckout）は記事の書き込みと同じトランザクションで
+// 確かめ、版が変わっていれば article.ErrChanged、ほかの PC が編集中なら 409 の echo.HTTPError を返して何も書かない。
+// 同じ利用者の編集ロックを通る別の要求（一括同期と変更案の採用など）が、照合から書き込みまでの間に保存しても上書きしない。
+func (s *Server) saveSyncIfUnchanged(next, read *article.Article, actor, clientID string, force bool) error {
+	return s.articles.SaveIfUnchanged(next, read, func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+		var cur article.Article
+		if err := conn.GetContext(ctx, &cur, `SELECT checked_out_by, checked_out_at, checked_out_client FROM articles WHERE id = ?`, next.ID); err != nil {
+			return fmt.Errorf("server: sync save: read checkout: %w", err)
+		}
+		return checkSyncCheckout(&cur, actor, clientID, force, now)
+	})
 }
 
 // syncConflict は、PC が最後に取得したときから記事 a が公開サーバーで変わっていたときの 409 の応答を書く。
-// PC が差分を見せられるよう、公開サーバーの今のタイトル・本文・更新日時・執筆者を返す。
+// PC が差分を見せられるよう、公開サーバーの今のタイトル・本文・更新日時・執筆者と、選ぶと置き換わるほかの項目（スラッグ・
+// 抜粋・カテゴリー・アイキャッチ・公開日時）を返す。
 func (s *Server) syncConflict(c echo.Context, a *article.Article) error {
 	names, err := s.userNames(c, []string{a.AuthorID})
+	if err != nil {
+		return err
+	}
+	ref, err := s.syncArticleRef(c.Request().Context(), a)
 	if err != nil {
 		return err
 	}
@@ -1533,6 +1565,11 @@ func (s *Server) syncConflict(c echo.Context, a *article.Article) error {
 		ServerTitle:           a.Title,
 		ServerContentMarkdown: a.ContentMarkdown,
 		ServerAuthorName:      names[a.AuthorID],
+		ServerSlug:            a.Slug,
+		ServerExcerpt:         a.Excerpt,
+		ServerCategory:        ref.Category,
+		ServerFeaturedImage:   a.FeaturedImage,
+		ServerPublishedAt:     a.PublishedAt,
 	})
 }
 

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -220,9 +221,13 @@ func TestSyncSubmitConflictOnStaleBase(t *testing.T) {
 		Status: article.StatusReview, AuthorID: studentA.ID})
 	base := env.getArticle(id).UpdatedAt
 
-	// 1秒以内のずれは同じ版とみなす。
+	// 版は保存・返却するのと同じ精度で厳密に比べる。1秒未満のずれ（初回送信の直後に別の編集者が案を採用したなど）も別の版。
 	req := submitRequest(SyncArticle{ID: id, Title: "PC の題", ContentMarkdown: "PC の本文"})
 	req.BaseUpdatedAt = timePtr(base.Add(500 * time.Millisecond))
+	expectSyncStatus(t, env.call(editor, req), http.StatusConflict)
+	req.BaseUpdatedAt = timePtr(base.Add(time.Nanosecond))
+	expectSyncStatus(t, env.call(editor, req), http.StatusConflict)
+	req.BaseUpdatedAt = timePtr(base)
 	expectSyncStatus(t, env.call(editor, req), http.StatusOK)
 
 	// PC が古い版から編集していたら 409 で、公開サーバーの今の内容を返す。
@@ -523,4 +528,63 @@ func TestSyncCheckoutSameTokenTwoClients(t *testing.T) {
 	if a := env.getArticle(id); a.Title != "PC B の版" || a.CheckedOutBy != "" || a.CheckedOutClient != "" || a.CheckedOutAt != nil {
 		t.Errorf("after PC B submit: title %q checkout %q %q %v", a.Title, a.CheckedOutBy, a.CheckedOutClient, a.CheckedOutAt)
 	}
+}
+
+// 既存の記事の全文保存（提出・記事付きの公開。一括同期と上書きの再送も同じ）は、送られた版とチェックアウトを記事の書き込み
+// トランザクションの中で確かめ直す。版を確かめてから書き込むまで（画像の保存中など）に別の保存（変更案の採用）やほかの PC の
+// チェックアウトが入れば、何も書かずに 409 を返す（版の食い違いには今の版を添える）。
+func TestSyncFullSaveRechecksInWriteTransaction(t *testing.T) {
+	env := newSyncEnv(t)
+	editor := env.token("desk", auth.RoleEditor)
+	for _, action := range []string{SyncActionSubmitDraft, SyncActionPublishArticle} {
+		t.Run(action+" version", func(t *testing.T) {
+			id := seedArticle(t, env.db, article.Article{Title: "サーバーの題", ContentMarkdown: "サーバーの本文",
+				Status: article.StatusReview, AuthorID: studentA.ID})
+			setSyncWriteHook(t, func(id string) {
+				a := env.getArticle(id)
+				a.Title = "採用した案の題"
+				if err := env.server.articles.Save(a); err != nil {
+					t.Fatal(err)
+				}
+			})
+			req := env.latest(SyncRequest{Action: action, Article: &SyncArticle{ID: id, Title: "PC の題", ContentMarkdown: "PC の本文"}})
+			rec := env.call(editor, req)
+			expectSyncStatus(t, rec, http.StatusConflict)
+			cur := env.getArticle(id)
+			res := decodeSync[SyncConflictResponse](t, rec)
+			if res.Code != SyncConflictCode || res.ServerTitle != "採用した案の題" || !res.ServerUpdatedAt.Equal(cur.UpdatedAt) {
+				t.Errorf("conflict = %+v (current %v)", res, cur.UpdatedAt)
+			}
+			if cur.Title != "採用した案の題" || cur.Status != article.StatusReview {
+				t.Errorf("article overwritten: %q %s", cur.Title, cur.Status)
+			}
+		})
+	}
+	t.Run("checkout", func(t *testing.T) {
+		id := seedArticle(t, env.db, article.Article{Title: "サーバーの題", ContentMarkdown: "本文",
+			Status: article.StatusReview, AuthorID: studentA.ID})
+		setSyncWriteHook(t, func(id string) {
+			if err := env.server.articles.SetCheckout(context.Background(), id, "鈴木", "other-pc", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		})
+		rec := env.call(editor, env.latest(submitRequest(SyncArticle{ID: id, Title: "PC の題", ContentMarkdown: "PC の本文"})))
+		expectSyncStatus(t, rec, http.StatusConflict)
+		if !strings.Contains(rec.Body.String(), SyncCheckedOutCode) {
+			t.Errorf("want checked_out, got %s", rec.Body.String())
+		}
+		if a := env.getArticle(id); a.Title != "サーバーの題" {
+			t.Errorf("article overwritten despite another PC's checkout: %q", a.Title)
+		}
+	})
+}
+
+// setSyncWriteHook は、同期の全文保存が版を確かめた後・記事を書き込む直前に f を1回呼ぶようにする。
+func setSyncWriteHook(t *testing.T, f func(id string)) {
+	t.Helper()
+	syncBeforeArticleWrite = func(id string) {
+		syncBeforeArticleWrite = nil
+		f(id)
+	}
+	t.Cleanup(func() { syncBeforeArticleWrite = nil })
 }

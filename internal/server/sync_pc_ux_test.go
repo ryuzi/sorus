@@ -34,7 +34,7 @@ func bumpRemote(t *testing.T, e *remoteEnv, id, title, content string) time.Time
 }
 
 func sameInstant(a *time.Time, b time.Time) bool {
-	return a != nil && !syncUpdatedAtDiffers(*a, b)
+	return a != nil && a.Equal(b)
 }
 
 // 公開サーバーの作成中の下書きは、この PC に下書きのまま取り込み、公開サーバーに「編集中」の印を付け、
@@ -78,7 +78,7 @@ func TestRemoteImportDraftChecksOut(t *testing.T) {
 		t.Errorf("import = %+v", imported)
 	}
 	la := e.local.mustGetArticle(id)
-	if la.Status != article.StatusDraft || la.Title != "書きかけ" || !sameInstant(la.RemoteUpdatedAt, remoteUpdated) {
+	if la.Status != article.StatusDraft || la.Title != "書きかけ" || !sameInstant(la.RemoteUpdatedAt, remoteUpdated) || la.UnsentToRemote() {
 		t.Errorf("local draft = status %s title %q remote_updated_at %v (want %v)", la.Status, la.Title, la.RemoteUpdatedAt, remoteUpdated)
 	}
 	if ra := e.remote.getArticle(id); ra.CheckedOutBy != "佐藤" || !ra.IsCheckedOut(time.Now()) || ra.Status != article.StatusDraft {
@@ -109,7 +109,8 @@ func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 		t.Fatalf("submit = %+v (server should have renamed the slug)", out)
 	}
 	la = e.local.mustGetArticle(id)
-	if la.Slug != out.Article.Slug || !sameInstant(la.RemoteUpdatedAt, out.Article.UpdatedAt) {
+	// 送った版（付け直したスラッグを含む）を、送っていない変更の無い版として残す。
+	if la.Slug != out.Article.Slug || !sameInstant(la.RemoteUpdatedAt, out.Article.UpdatedAt) || la.UnsentToRemote() {
 		t.Errorf("local after submit: slug %q remote_updated_at %v, want %q %v", la.Slug, la.RemoteUpdatedAt, out.Article.Slug, out.Article.UpdatedAt)
 	}
 
@@ -130,7 +131,7 @@ func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cv.Code != SyncConflictCode || cv.ServerTitle != "サーバーで直した題" || !strings.Contains(cv.ServerContentMarkdown, "サーバーで直した二行目") ||
-		syncUpdatedAtDiffers(cv.ServerUpdatedAt, serverAt) || cv.ServerAuthorName == "" || !cv.Changed ||
+		!cv.ServerUpdatedAt.Equal(serverAt) || cv.ServerAuthorName == "" || !cv.Changed ||
 		cv.TitleRow != (diffRow{Op: "change", Left: "展示会", Right: "サーバーで直した題"}) {
 		t.Errorf("conflict = %+v", cv)
 	}
@@ -323,7 +324,44 @@ func TestRemoteSubmitConflictDialogMarkup(t *testing.T) {
 		"サーバー版を取り込む", "この PC の内容で上書き", "data-remote-conflict-overwrite", "data-remote-conflict-pull")
 	js := c.get("/static/js/remote_sync.js")
 	expectStatus(t, js, http.StatusOK)
-	expectContains(t, js.Body, "showConflict", "base_updated_at", "/pull-latest", "server_updated_at", "data-remote-resend", "js_bulk_conflict_open")
+	expectContains(t, js.Body, "showConflict", "base_updated_at", "/pull-latest", "server_updated_at", "data-remote-resend", "js_bulk_conflict_open",
+		"d.fields", "d.text_changed", "data-pull-history", "data-pull-lost")
+	// 「履歴に残ります」は、版の履歴から戻せるタイトル・本文についてだけ言う（ほかの項目は戻せないと伝える）。
+	expectContains(t, edit.Body, "data-remote-conflict-fields", "今のタイトル・本文は履歴に残ります。", "%sは履歴から戻せません。")
+	expectNotContains(t, edit.Body, "今の内容は履歴に残ります")
+}
+
+// 違いの画面には、タイトル・本文のほかに違う項目（抜粋・カテゴリー・スラッグ・アイキャッチ・公開日時）も、選ぶと置き換わる
+// 項目として並べる。この PC がカテゴリーだけを変え、公開サーバーで抜粋だけの案を反映したときは、タイトル・本文は同じ
+// （text_changed が false）で、抜粋とカテゴリーが違う項目として出る。
+func TestRemoteConflictListsOtherFields(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	const id = "live-1"
+	newLivePair(t, e, id, "公開中の記事", "一\n二")
+	if _, err := e.local.db.Exec(`INSERT INTO categories (name, slug) VALUES ('お知らせ', 'news')`); err != nil {
+		t.Fatal(err)
+	}
+	a := e.local.mustGetArticle(id)
+	if err := e.local.db.Get(&a.CategoryID, `SELECT id FROM categories WHERE slug = 'news'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.local.server.articles.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	at := e.remote.getArticle(id).UpdatedAt.Add(time.Hour)
+	if _, err := e.remote.db.Exec(`UPDATE articles SET excerpt = ?, updated_at = ? WHERE id = ?`, "AI の抜粋", at, id); err != nil {
+		t.Fatal(err)
+	}
+	var cv remoteConflictView
+	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/publish", nil, &cv), http.StatusConflict)
+	if cv.TextChanged || !cv.Changed || len(cv.Fields) != 2 {
+		t.Fatalf("conflict = text_changed %v changed %v fields %+v", cv.TextChanged, cv.Changed, cv.Fields)
+	}
+	if cv.Fields[0] != (conflictField{Label: "抜粋", Local: "（なし）", Server: "AI の抜粋"}) ||
+		cv.Fields[1].Label != "カテゴリー" || cv.Fields[1].Local != "お知らせ" || cv.Fields[1].Server == "お知らせ" {
+		t.Errorf("fields = %+v", cv.Fields)
+	}
 }
 
 // itemHTML は「届いた原稿」の HTML から記事 id の1件（<li data-inbox-item ...>…</li>）を切り出す。
@@ -390,6 +428,24 @@ func TestRemotePullLatestByWriter(t *testing.T) {
 	}
 }
 
+// サイト共通の接続が編集者の招待でも、この PC に書き手としてログインした人は、公開中・予約中の記事をこの PC に取り込めない
+// （公開・予約の内容でこの PC の公開中の記事を置き換えない）。編集者なら取り込める。
+func TestRemotePullLatestPublishedNeedsLocalEditor(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	writer := e.local.loggedIn(studentA)
+	const id = "live-1"
+	newLivePair(t, e, id, "公開中の記事", "PC の本文")
+	bumpRemote(t, e, id, "公開中の記事", "公開サーバーの本文")
+	expectStatus(t, writer.postJSON("/admin/remote/pending/"+id+"/pull-latest", nil, nil), http.StatusForbidden)
+	if a := e.local.mustGetArticle(id); a.ContentMarkdown != "PC の本文" {
+		t.Errorf("writer replaced the PC's published article: %q", a.ContentMarkdown)
+	}
+	expectStatus(t, e.local.loggedIn(chief).postJSON("/admin/remote/pending/"+id+"/pull-latest", nil, nil), http.StatusOK)
+	if a := e.local.mustGetArticle(id); a.ContentMarkdown != "公開サーバーの本文" {
+		t.Errorf("editor pull-latest = %q", a.ContentMarkdown)
+	}
+}
+
 // 直接公開（publish_article）で公開サーバーがスラッグを付け直したら、この PC の記事もそれに合わせる。
 func TestRemoteSendArticleAdoptsSlug(t *testing.T) {
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
@@ -408,8 +464,8 @@ func TestRemoteSendArticleAdoptsSlug(t *testing.T) {
 	if remoteSlug == "taken" {
 		t.Fatal("public server kept the duplicate slug")
 	}
-	if got := e.local.mustGetArticle(id).Slug; got != remoteSlug || a.Slug != remoteSlug {
-		t.Errorf("local slug = %q (arg %q), want %q", got, a.Slug, remoteSlug)
+	if got := e.local.mustGetArticle(id); got.Slug != remoteSlug || a.Slug != remoteSlug || got.UnsentToRemote() {
+		t.Errorf("local slug = %q (arg %q), want %q; unsent %v", got.Slug, a.Slug, remoteSlug, got.UnsentToRemote())
 	}
 }
 
