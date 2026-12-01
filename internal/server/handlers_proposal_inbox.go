@@ -21,7 +21,8 @@ import (
 // 反映は、今までどおり編集画面（#article-proposal）で行う。公開サーバーに届いた案は、ダッシュボードの公開サーバーの一覧を
 // 読んだとき（GET /admin/remote/pending）に件数に加え、「届いた原稿」の差分の画面へ案内する（remote_proposals.go）。
 
-// maxDashboardProposals はダッシュボードに並べる変更案の数。超えた分は件数だけを出し、記事一覧の絞り込みへ案内する。
+// maxDashboardProposals はダッシュボードに並べる変更案の数。超えた分は件数だけを出し、この PC の案は記事一覧の絞り込みへ、
+// 公開サーバーの案は「届いた原稿」へ案内する。
 const maxDashboardProposals = 10
 
 // proposalExistsCond は記事（articles a）に確認待ちの変更案があるかの SQL の式。引数は mcp.ProposalKeyPrefix。
@@ -42,10 +43,10 @@ type proposalNotice struct {
 	URL string
 }
 
-// proposalNotices はダッシュボードに出す変更案の一覧（新しい順に最大 maxDashboardProposals 件）と、全部の件数を返す。
-// この PC の案（ゴミ箱の記事の案と、読めない案は数えない）に、いまつないでいる公開サーバーから読んだ案 remote を加える。
-// 同じ記事の同じ案は1件に数える（同じ記事でも、この PC の案と公開サーバーの案は別に数える）。
-func (s *Server) proposalNotices(c echo.Context, remote []proposalNotice) ([]proposalNotice, int, error) {
+// proposalNotices はダッシュボードに出す変更案のすべてを新しい順に返す。この PC の案（ゴミ箱の記事の案と、読めない案は
+// 数えない）に、いまつないでいる公開サーバーから読んだ案 remote を加える。同じ記事の同じ案は1件に数える（同じ記事でも、
+// この PC の案と公開サーバーの案は別に数える）。
+func (s *Server) proposalNotices(c echo.Context, remote []proposalNotice) ([]proposalNotice, error) {
 	var rows []struct {
 		ID    string `db:"id"`
 		Title string `db:"title"`
@@ -54,7 +55,7 @@ func (s *Server) proposalNotices(c echo.Context, remote []proposalNotice) ([]pro
 	if err := s.db.SelectContext(c.Request().Context(), &rows, `SELECT a.id, a.title, st.value
 		FROM articles a JOIN settings st ON st.key = ? || a.id
 		WHERE a.status != ?`, mcp.ProposalKeyPrefix, article.StatusDeleted); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	out := make([]proposalNotice, 0, len(rows)+len(remote))
 	var ids []string
@@ -70,7 +71,7 @@ func (s *Server) proposalNotices(c echo.Context, remote []proposalNotice) ([]pro
 	if len(ids) > 0 {
 		names, err := s.userNames(c, ids)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		for i := range out {
 			out[i].ProposedBy = names[out[i].ProposedBy]
@@ -87,11 +88,7 @@ func (s *Server) proposalNotices(c echo.Context, remote []proposalNotice) ([]pro
 		}
 		return cmp.Compare(a.ArticleID, b.ArticleID)
 	})
-	total := len(out)
-	if len(out) > maxDashboardProposals {
-		out = out[:maxDashboardProposals]
-	}
-	return out, total, nil
+	return out, nil
 }
 
 // proposalEditAnchor は編集画面で変更案の確認を開く位置（templates/admin/article_edit.html）。
@@ -103,8 +100,9 @@ type proposalDashboard struct {
 	Lang  string
 	Items []proposalNotice
 	Total int
-	// More は Items に入らなかった件数。
-	More int
+	// More は Items に入らなかった件数。MoreRemote はそのうち公開サーバーの案の数（「届いた原稿」へ案内する）。
+	More       int
+	MoreRemote int
 }
 
 // T は表示言語の辞書から文を引く（部品の中で {{.T "..."}} として使う）。
@@ -114,11 +112,18 @@ func (d proposalDashboard) T(key string, args ...any) string {
 
 // proposalDashboardFor はダッシュボードの「AI からの変更案」を、この PC の案と公開サーバーの案 remote から作る。
 func (s *Server) proposalDashboardFor(c echo.Context, remote []proposalNotice) (proposalDashboard, error) {
-	items, total, err := s.proposalNotices(c, remote)
+	all, err := s.proposalNotices(c, remote)
 	if err != nil {
 		return proposalDashboard{}, err
 	}
-	return proposalDashboard{Lang: string(language(c)), Items: items, Total: total, More: total - len(items)}, nil
+	d := proposalDashboard{Lang: string(language(c)), Items: all[:min(len(all), maxDashboardProposals)], Total: len(all)}
+	for _, n := range all[len(d.Items):] {
+		d.More++
+		if n.Remote {
+			d.MoreRemote++
+		}
+	}
+	return d, nil
 }
 
 // renderProposalDashboard は「AI からの変更案」の枠の中身（ai_proposals_section）を HTML にする。案が無ければ空。

@@ -312,7 +312,7 @@ func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 	expectNotContains(t, js, "data-proposal-template")
 }
 
-// 記事の編集画面は、提出の食い違い（409）で開く差分の画面を持ち、スクリプトがそれを動かす。
+// 記事の編集画面は、提出の食い違い（409）で開く違いの画面（編集者の送り直しと同じ部品）を持ち、スクリプトがそれを動かす。
 func TestRemoteSubmitConflictDialogMarkup(t *testing.T) {
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	c := e.local.loggedIn(studentA)
@@ -320,10 +320,10 @@ func TestRemoteSubmitConflictDialogMarkup(t *testing.T) {
 	edit := c.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, edit, http.StatusOK)
 	expectContains(t, edit.Body, `id="remote-conflict-modal"`, `data-remote-conflict="`+id+`"`, "公開サーバー側が新しく更新されています",
-		"サーバー版を取り込む", "この PC の内容で上書き提出", "data-remote-conflict-overwrite", "data-remote-conflict-pull")
+		"サーバー版を取り込む", "この PC の内容で上書き", "data-remote-conflict-overwrite", "data-remote-conflict-pull")
 	js := c.get("/static/js/remote_sync.js")
 	expectStatus(t, js, http.StatusOK)
-	expectContains(t, js.Body, "showConflict", "base_updated_at", "/pull-latest", "server_updated_at")
+	expectContains(t, js.Body, "showConflict", "base_updated_at", "/pull-latest", "server_updated_at", "data-remote-resend", "js_bulk_conflict_open")
 }
 
 // itemHTML は「届いた原稿」の HTML から記事 id の1件（<li data-inbox-item ...>…</li>）を切り出す。

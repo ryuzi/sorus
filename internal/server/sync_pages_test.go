@@ -42,7 +42,7 @@ func TestSyncAPISubmitKind(t *testing.T) {
 		if res.Article.Kind != article.KindPage || !strings.HasSuffix(res.Article.URL, "/about") || strings.Contains(res.Article.URL, "/articles/") {
 			t.Errorf("ref = %+v, want a page at /about", res.Article)
 		}
-		rec = env.call(writer, submitRequest(SyncArticle{ID: "about-page", Title: "研究室について（改）", ContentMarkdown: "直した紹介"}))
+		rec = env.call(writer, env.latest(submitRequest(SyncArticle{ID: "about-page", Title: "研究室について（改）", ContentMarkdown: "直した紹介"})))
 		expectSyncStatus(t, rec, http.StatusOK)
 		if a := env.mustGetArticle("about-page"); a.Kind != article.KindPage || a.Slug != "about" || a.Status != article.StatusReview {
 			t.Errorf("after resubmission: kind %q slug %q status %q", a.Kind, a.Slug, a.Status)

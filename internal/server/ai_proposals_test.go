@@ -174,11 +174,16 @@ func newLivePair(t *testing.T, e *remoteEnv, id, title, content string) {
 }
 
 // newLivePairWith は PC と公開サーバーの両方に同じ公開中の記事 a を置き、PC から公開したときと同じく、公開サーバーの
-// 更新日時を PC の記事に残す（PC の記事は公開サーバーと同じ版）。
+// 更新日時を PC の記事に残す（PC の記事は公開サーバーと同じ版）。送ったのは1時間前とする（その後の公開サーバーでの保存を、
+// 更新日時の丸めの許容（1秒）と区別できるように）。
 func newLivePairWith(t *testing.T, e *remoteEnv, a article.Article) {
 	t.Helper()
 	seedArticle(t, e.local.db, a)
 	seedArticle(t, e.remote.db, a)
+	sent := time.Now().UTC().Add(-time.Hour)
+	if _, err := e.remote.db.Exec(`UPDATE articles SET updated_at = ? WHERE id = ?`, sent, a.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.local.server.articles.SetRemoteUpdatedAt(context.Background(), a.ID, e.remote.getArticle(a.ID).UpdatedAt); err != nil {
 		t.Fatal(err)
 	}

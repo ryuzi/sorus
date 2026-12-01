@@ -220,7 +220,7 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 		case SyncActionFetchProposal:
 			return s.syncFetchProposal(c, req)
 		case SyncActionPullArticle:
-			return s.syncPullArticle(c, req)
+			return s.syncPullArticle(c, claims, req)
 		case SyncActionAnalyticsReport:
 			return s.syncAnalyticsReport(c, req)
 		default: // SyncActionSyncSettings（syncPermissions に無い action は上で拒否している）
@@ -483,7 +483,9 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
 			return err
 		}
-		if req.BaseUpdatedAt != nil && syncUpdatedAtDiffers(a.UpdatedAt, *req.BaseUpdatedAt) {
+		// 公開サーバーにある記事は、PC が最後に送った・取り込んだときの版（base_updated_at）を必ず確かめる。版が無い（PC が
+		// 公開サーバーのこの記事を知らない）か、その後に変わっていれば、上書きせずに今の内容を返して PC で選んでもらう。
+		if req.BaseUpdatedAt == nil || syncUpdatedAtDiffers(a.UpdatedAt, *req.BaseUpdatedAt) {
 			return s.syncConflict(c, a)
 		}
 		if catID != 0 {
@@ -717,7 +719,7 @@ func removeFiles(paths []string) {
 
 // syncPendingSelect は fetch_pending で返す記事の列と結合。WHERE 以降は呼び出し側が付ける。
 const syncPendingSelect = `SELECT a.id, a.title, a.slug, a.content_markdown,
-		a.excerpt, a.status, a.kind, a.author_id, a.created_at, a.updated_at, a.published_at,
+		a.excerpt, a.featured_image_url, a.is_outdated, a.status, a.kind, a.author_id, a.created_at, a.updated_at, a.published_at,
 		COALESCE(c.slug, '') AS category_slug, COALESCE(c.name, '') AS category_name,
 		COALESCE(NULLIF(u.display_name, ''), u.username, '') AS author_name,
 		COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
@@ -796,9 +798,11 @@ func (s *Server) syncFetchPending(c echo.Context) error {
 		Drafts: drafts, Proposals: live})
 }
 
-// syncPullArticle は記事 article_id 1件を、本文と、公開サーバーにある参照画像のファイル名とともに返す。
-// 下書き・校閲待ちの記事に限る。記事が無ければ（削除済みを含む）404、それ以外の状態なら 409 を返す。
-func (s *Server) syncPullArticle(c echo.Context, req *SyncRequest) error {
+// syncPullArticle は記事 article_id 1件を、本文と、公開サーバーにある参照画像のファイル名とともに返す（PC の食い違いの画面の
+// 「サーバー版を取り込む」）。下書き・校閲待ちはどの招待でも、公開中・予約中は公開できる招待（編集者以上）だけが読める。
+// 書き手の招待でも使うため、確認待ちの変更案は添えない（案は編集者以上が fetch_proposal で読む）。記事が無ければ（削除済みを
+// 含む）404、読めない状態なら 409 を返す。
+func (s *Server) syncPullArticle(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	id, err := syncArticleIDFrom(req)
 	if err != nil {
 		return err
@@ -811,18 +815,14 @@ func (s *Server) syncPullArticle(c echo.Context, req *SyncRequest) error {
 	} else if err != nil {
 		return fmt.Errorf("server: sync pull article: %w", err)
 	}
-	if p.Status != article.StatusDraft && p.Status != article.StatusReview {
+	if p.Status != article.StatusDraft && p.Status != article.StatusReview && !auth.CanPublish(claims.Role) {
 		return echo.NewHTTPError(http.StatusConflict, "下書きか校閲待ちの記事だけを取り込めます")
 	}
-	if err := s.decorateSyncPending(c, &p, clockNow()); err != nil {
-		return err
-	}
-	var featured string
-	if err := s.db.GetContext(ctx, &featured, `SELECT featured_image_url FROM articles WHERE id = ?`, id); err != nil {
-		return fmt.Errorf("server: sync pull article: featured image: %w", err)
+	if !(&article.Article{CheckedOutBy: p.CheckedOutBy, CheckedOutAt: p.CheckedOutAt}).IsCheckedOut(clockNow()) {
+		p.CheckedOutBy, p.CheckedOutClient, p.CheckedOutAt = "", "", nil
 	}
 	images := []string{}
-	for _, hash := range referencedImageHashes(p.ContentMarkdown + "\n" + featured) {
+	for _, hash := range referencedImageHashes(p.ContentMarkdown + "\n" + p.FeaturedImage) {
 		for _, variant := range remoteImageVariants {
 			name := hash + "-" + variant + ".webp"
 			if _, err := os.Stat(filepath.Join(s.cfg.UploadDir, name)); err == nil {
@@ -1553,7 +1553,8 @@ func (s *Server) decorateSyncPending(c echo.Context, p *SyncPendingArticle, now 
 	if !(&article.Article{CheckedOutBy: p.CheckedOutBy, CheckedOutAt: p.CheckedOutAt}).IsCheckedOut(now) {
 		p.CheckedOutBy, p.CheckedOutClient, p.CheckedOutAt = "", "", nil
 	}
-	cur := article.Article{ID: p.ID, Title: p.Title, Excerpt: p.Excerpt, ContentMarkdown: p.ContentMarkdown}
+	cur := article.Article{ID: p.ID, Title: p.Title, Excerpt: p.Excerpt, ContentMarkdown: p.ContentMarkdown,
+		SourceArticleID: sql.NullString{String: p.SourceArticleID, Valid: p.SourceArticleID != ""}}
 	summary, err := s.syncProposalSummary(c, &cur)
 	if err != nil {
 		return err
@@ -1589,6 +1590,10 @@ func (s *Server) syncProposalSummary(c echo.Context, cur *article.Article) (*Syn
 	}
 	if out.HasContent {
 		out.ContentMarkdown = next.ContentMarkdown
+	}
+	// 翻訳の案は、差分の画面で原文の状態（変わった・確かめられない）を見せ、その印を記事の版に含める。
+	if ps := s.checkProposalSource(c, p, cur); ps != nil {
+		out.SourceStatus, out.SourceNote, out.SourceTitle, out.sourceSeen = ps.Status, ps.Note, ps.Title, ps.Seen
 	}
 	return out, nil
 }

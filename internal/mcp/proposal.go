@@ -195,6 +195,25 @@ func DeleteProposal(ctx context.Context, db sqlx.ExecerContext, articleID, propo
 	return n > 0, nil
 }
 
+// DeleteLiveProposal は DeleteProposal と同じく案を消すが、記事がゴミ箱に無いときだけ消す（ゴミ箱の記事の案は、記事を戻したときに
+// 確かめられるよう残す）。消したかを返す。
+func DeleteLiveProposal(ctx context.Context, db sqlx.ExecerContext, articleID, proposalID string) (bool, error) {
+	if proposalID == "" {
+		return false, nil
+	}
+	res, err := db.ExecContext(ctx, `DELETE FROM settings WHERE key = ? AND json_extract(value, '$.id') = ?
+		AND EXISTS (SELECT 1 FROM articles WHERE id = ? AND status <> ?)`,
+		ProposalKeyPrefix+articleID, proposalID, articleID, article.StatusDeleted)
+	if err != nil {
+		return false, fmt.Errorf("mcp: delete proposal: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("mcp: delete proposal: %w", err)
+	}
+	return n > 0, nil
+}
+
 // saveProposal は p を記事の変更案として保存し、前の案を置き換えたかを返す。p.ID と p.CreatedAt はここで決める。
 func saveProposal(ctx context.Context, db *sqlx.DB, p *Proposal) (replaced bool, err error) {
 	b := make([]byte, 16)

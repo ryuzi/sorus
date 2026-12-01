@@ -149,7 +149,7 @@ func (s *Server) newTools() []*tool {
 					"親を持てるのは固定ページだけで、自分自身や自分の子孫は親にできません。parent_id に空文字を指定すると親から外して最上位に戻します。" +
 					"下書き（draft）はタイトル・本文・抜粋も含めてそのまま保存します（管理画面と同じく、他の執筆者の下書きも対象）。保存のたびに版（リビジョン）が記録され、人が版の履歴から戻せます。" +
 					"公開中・予約中・校閲待ちの記事では、タイトル・本文・抜粋・アイキャッチ画像の変更を記事をすぐには変えずに「変更案」として預かり（needs_confirmation: true）、" +
-					"SORUS の編集画面で人が差分を確かめて保存するまで、読者の見え方は変わりません。返された confirm_url を利用者に伝えてください。" +
+					s.proposalReviewNote() +
 					"同じ記事に新しい案を送ると前の案は置き換わります（変えたい項目はまとめて1回で送ってください）。" +
 					"公開中・予約中・校閲待ちの記事のスラッグ・カテゴリ・親・種類・並び順・言語は変えられません（URL や置き場所が変わるため）。" +
 					"他のユーザーが管理画面で編集中・PC の SORUS で編集中の記事は更新できません。この道具では公開しません。",
@@ -299,6 +299,15 @@ func integerProp(desc string, lo, hi int) map[string]any {
 		p["maximum"] = hi
 	}
 	return p
+}
+
+// proposalReviewNote は変更案を人がどこで確かめるかの、道具の説明の1文。PC の SORUS では編集画面（confirm_url）、管理画面の無い
+// 公開サーバー（PublicOnly。confirm_url を返さない）では PC の SORUS の「届いた原稿」へ案内する。
+func (s *Server) proposalReviewNote() string {
+	if s.cfg.PublicOnly {
+		return "人が PC の SORUS の「届いた原稿」で差分を確かめて取り込むまで、記事は変わりません。利用者に、PC の SORUS の「届いた原稿」で確認するよう伝えてください。"
+	}
+	return "SORUS の編集画面で人が差分を確かめて保存するまで、記事は変わりません。返された confirm_url を利用者に伝えてください。"
 }
 
 // listTools は AI アプリに見せるツールを返す。読者に見える状態を変えるツールは、管理者がオンにしたものだけを出す
@@ -913,26 +922,28 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 			a.IsOutdated = false
 		}
 		// 取り込んだ記事など、今のタイトル・本文の版が無い下書きを書き換えたときも元に戻せるよう、書き換える前の状態を、記事の書き込みと
-		// 同じトランザクションで版に残す（最新の版と同じなら版を足さない）。保存の直後に要求が切れても、元の原稿を失わない。
-		var keepOriginal article.TxHook
+		// 同じトランザクションで版に残す（最新の版と同じなら版を足さない）。原文が変わったら、管理画面の保存（handlers_article.go）と
+		// 同じく他の言語の版を要更新にする印も、同じトランザクションで付ける。保存の直後に要求が切れても、元の原稿を失わず、
+		// 古い原文の翻訳が最新のまま残ることも無い。
+		var inTx article.TxHook
 		if textChanged {
-			keepOriginal = func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
-				_, _, err := revision.SnapshotIn(ctx, conn, now, &before, user.ID, "AIアプリの保存前の自動保存")
-				return err
+			next := a
+			inTx = func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+				if _, _, err := revision.SnapshotIn(ctx, conn, now, &before, user.ID, "AIアプリの保存前の自動保存"); err != nil {
+					return err
+				}
+				if article.SourceChanged(&before, next) {
+					return article.MarkTranslationsOutdatedIn(ctx, conn, next.TranslationGroupID, next.ID)
+				}
+				return nil
 			}
 		}
 		beforeDraftWrite(a.ID)
 		// 同じ利用者が管理画面で公開・保存する要求は自分のロックで通るため、読んだときの版のままのときだけ保存する。
-		if err := s.saveArticleIfUnchanged(a, &before, keepOriginal, "保存"); err != nil {
+		if err := s.saveArticleIfUnchanged(a, &before, inTx, "保存"); err != nil {
 			return nil, err
 		}
 		afterDraftWrite(a.ID)
-		// 原文が変わったら、管理画面の保存（handlers_article.go）と同じく他の言語の版を要更新にする。
-		if textChanged && a.Lang == "ja" && a.TranslationGroupID != "" {
-			if err := s.articles.MarkTranslationsOutdated(ctx, a.TranslationGroupID, a.ID); err != nil {
-				s.logger.Printf("mcp: mark translations of %s outdated: %v", a.ID, err)
-			}
-		}
 		s.snapshot(ctx, a, user, "下書き保存")
 	}
 	s.changed(ctx, a.ID)

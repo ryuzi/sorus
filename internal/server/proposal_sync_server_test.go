@@ -54,15 +54,16 @@ type storedRevision struct {
 // 記事の版は保存のたびに変わる。同じ時刻（秒未満まで同じ）に2回保存されても、中身が違えば違う版になる。
 func TestSyncArticleVersionChangesOnEverySave(t *testing.T) {
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-	v1 := syncArticleVersion(at, "題", "", "本文")
-	if v1 != syncArticleVersion(at, "題", "", "本文") {
+	v1 := syncArticleVersion(at, "題", "", "本文", "")
+	if v1 != syncArticleVersion(at, "題", "", "本文", "") {
 		t.Error("same article gave different versions")
 	}
 	for _, v := range []string{
-		syncArticleVersion(at, "題", "", "本文を直した"),
-		syncArticleVersion(at, "題を直した", "", "本文"),
-		syncArticleVersion(at, "題", "抜粋", "本文"),
-		syncArticleVersion(at.Add(time.Millisecond), "題", "", "本文"),
+		syncArticleVersion(at, "題", "", "本文を直した", ""),
+		syncArticleVersion(at, "題を直した", "", "本文", ""),
+		syncArticleVersion(at, "題", "抜粋", "本文", ""),
+		syncArticleVersion(at.Add(time.Millisecond), "題", "", "本文", ""),
+		syncArticleVersion(at, "題", "", "本文", "原文の印"),
 	} {
 		if v == v1 {
 			t.Errorf("version did not change: %s", v)

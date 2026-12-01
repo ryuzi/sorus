@@ -216,12 +216,13 @@ type SyncRequest struct {
 	// PruneAttachments は sync_attachments で、Attachments をその記事の添付資料のすべてとして扱い、一覧に無い添付資料を
 	// 公開サーバーから消すか。ファイルの中身だけを送り直す要求では付けない。
 	PruneAttachments bool `json:"prune_attachments,omitempty"`
-	// BaseUpdatedAt は submit_draft・publish_article（Article 付きと承認）・schedule_article で、PC が最後に取得したときの公開サーバーの記事の
-	// 更新日時。公開サーバーの今の更新日時と1秒より大きくずれていれば、その後にほかの人が変えたものとして保存せず、
-	// SyncConflictResponse（409）を返す。省略すると確かめない（古いローカル CMS）。
+	// BaseUpdatedAt は submit_draft・publish_article（Article 付きと承認）・schedule_article で、PC が最後に送った・取得したときの
+	// 公開サーバーの記事の更新日時。公開サーバーの今の更新日時と1秒より大きくずれていれば、その後にほかの人が変えたものとして保存せず、
+	// SyncConflictResponse（409）を返す。記事の内容を送る submit_draft・publish_article（Article 付き）では、公開サーバーに記事が
+	// あるのに省略しても 409（PC が公開サーバーのこの記事を知らない）。省略は「公開サーバーにまだ無い記事」を送るときだけ。
 	BaseUpdatedAt *time.Time `json:"base_updated_at,omitempty"`
 	// Force は、ほかの人の編集中の印（チェックアウト）があっても提出・公開・予約・チェックアウトを行うか。
-	// BaseUpdatedAt の食い違いは Force では無視しない（上書きするときは BaseUpdatedAt を送らない）。
+	// BaseUpdatedAt の食い違いは Force では無視しない（上書きするときは、食い違いの応答の今の更新日時を BaseUpdatedAt に送る）。
 	Force bool `json:"force,omitempty"`
 	// ClientID は要求を出した PC の sorus の識別子（PC ごとに一度だけ作って保存する remote_client_id）。同じ人・同じ
 	// トークンを複数の PC で使っていても、checkout で付けた編集中の印がどの PC のものかを見分ける。checkout・
@@ -521,19 +522,23 @@ type SyncSubmitResponse struct {
 
 // SyncPendingArticle は fetch_pending が返す校閲待ちの記事、または予約中の記事1件。
 type SyncPendingArticle struct {
-	ID              string         `db:"id" json:"id"`
-	Title           string         `db:"title" json:"title"`
-	Slug            string         `db:"slug" json:"slug"`
-	ContentMarkdown string         `db:"content_markdown" json:"content_markdown"`
-	Excerpt         string         `db:"excerpt" json:"excerpt"`
-	Status          article.Status `db:"status" json:"status"`
-	Kind            article.Kind   `db:"kind" json:"kind,omitempty"`
-	Category        string         `db:"category_slug" json:"category"`
-	CategoryName    string         `db:"category_name" json:"category_name"`
-	AuthorID        string         `db:"author_id" json:"author_id"`
-	AuthorName      string         `db:"author_name" json:"author_name"`
-	CreatedAt       time.Time      `db:"created_at" json:"created_at"`
-	UpdatedAt       time.Time      `db:"updated_at" json:"updated_at"`
+	ID              string `db:"id" json:"id"`
+	Title           string `db:"title" json:"title"`
+	Slug            string `db:"slug" json:"slug"`
+	ContentMarkdown string `db:"content_markdown" json:"content_markdown"`
+	Excerpt         string `db:"excerpt" json:"excerpt"`
+	// FeaturedImage はアイキャッチ画像の URL（無ければ空）。IsOutdated は翻訳の要更新の印。PC は公開サーバーの記事で
+	// この PC の記事を置き換えるとき（replaceLocalWithRemote）に写す。
+	FeaturedImage string         `db:"featured_image_url" json:"featured_image_url"`
+	IsOutdated    bool           `db:"is_outdated" json:"is_outdated,omitempty"`
+	Status        article.Status `db:"status" json:"status"`
+	Kind          article.Kind   `db:"kind" json:"kind,omitempty"`
+	Category      string         `db:"category_slug" json:"category"`
+	CategoryName  string         `db:"category_name" json:"category_name"`
+	AuthorID      string         `db:"author_id" json:"author_id"`
+	AuthorName    string         `db:"author_name" json:"author_name"`
+	CreatedAt     time.Time      `db:"created_at" json:"created_at"`
+	UpdatedAt     time.Time      `db:"updated_at" json:"updated_at"`
 	// PublishedAt は公開日時。予約中の記事では予約した日時。校閲待ちの記事では、一度公開した記事の
 	// 最初の公開日時（公開したことが無ければ無い）。
 	PublishedAt *time.Time `db:"published_at" json:"published_at,omitempty"`
@@ -573,6 +578,14 @@ type SyncProposalSummary struct {
 	HasContent      bool      `json:"has_content"`
 	// Connection は案を出した AI 接続の名前（トークンの名前か OAuth で許可したアプリの名前）。分からなければ無い。
 	Connection string `json:"connection,omitempty"`
+	// SourceStatus・SourceNote・SourceTitle は翻訳の案が訳した原文と今の原文との関係（checkProposalSource。current・
+	// changed・unknown と、変わった・確かめられない理由、原文のタイトル）。翻訳の案でなければ無い。
+	SourceStatus string `json:"source_status,omitempty"`
+	SourceNote   string `json:"source_note,omitempty"`
+	SourceTitle  string `json:"source_title,omitempty"`
+	// sourceSeen は今の原文の印（mcp.SourceFingerprint。原文を読めなければ空）。記事の版に含め、差分を見せた後に原文が
+	// 変わったら反映しない。応答には出さない。
+	sourceSeen string
 }
 
 // SyncConflictResponse は、PC が最後に取得したとき（SyncRequest.BaseUpdatedAt）から公開サーバーの記事が変わっていたため

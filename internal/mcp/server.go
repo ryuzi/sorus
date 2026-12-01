@@ -611,8 +611,12 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (in *rpcBody, 
 		s.writeBodyError(w, err)
 		return nil, nil, nil, false
 	}
-	in = parseBody(buf.Bytes())
-	name := in.toolCall()
+	// バッチは通常の上限のままのため、要素を読む前に断る。1件の要求だけを読み、呼ぶ道具の上限と比べる。
+	name := ""
+	if !isBatch(buf.Bytes()) {
+		in = parseBody(buf.Bytes())
+		name = in.toolCall()
+	}
 	if limit := s.bodyLimits[name]; int64(buf.Len()) > limit {
 		release()
 		msg := fmt.Sprintf("request body too large (max %d bytes; only a single tools/call of %s accepts more)",
@@ -641,7 +645,13 @@ func (s *Server) writeBodyError(w http.ResponseWriter, err error) {
 // 返すレスポンスが無い（通知とクライアントのレスポンスだけ）なら 202 と nil を返す。JSON として読めない本文、
 // 空のバッチ、不正な単一のメッセージは受け付けられない入力として 400 で返す。
 func (s *Server) handleBody(ctx context.Context, user *auth.User, in *rpcBody) (int, any) {
-	if in.err != nil {
+	switch {
+	case errors.Is(in.err, errEmptyBatch):
+		return http.StatusBadRequest, &response{Error: newError(CodeInvalidRequest, "invalid request: empty batch")}
+	case errors.Is(in.err, errBatchTooLarge):
+		return http.StatusBadRequest, &response{Error: newError(CodeInvalidRequest,
+			fmt.Sprintf("invalid request: batch too large (max %d messages)", maxBatchSize))}
+	case in.err != nil:
 		return http.StatusBadRequest, &response{Error: newError(CodeParseError, "parse error: invalid JSON")}
 	}
 	msgs := in.msgs
@@ -654,13 +664,6 @@ func (s *Server) handleBody(ctx context.Context, user *auth.User, in *rpcBody) (
 			return http.StatusBadRequest, res
 		}
 		return http.StatusOK, res
-	}
-	if len(msgs) == 0 {
-		return http.StatusBadRequest, &response{Error: newError(CodeInvalidRequest, "invalid request: empty batch")}
-	}
-	if len(msgs) > maxBatchSize {
-		return http.StatusBadRequest, &response{Error: newError(CodeInvalidRequest,
-			fmt.Sprintf("invalid request: batch too large (max %d messages)", maxBatchSize))}
 	}
 	out := []*response{}
 	for _, m := range msgs {

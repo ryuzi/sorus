@@ -25,32 +25,37 @@ func init() {
 			pageNames = append(pageNames, name)
 		}
 	}
-	for _, key := range []string{flashRemoteProposalApplied, flashRemoteProposalAppliedLocal, flashRemoteProposalLocalKept,
-		flashRemoteProposalDiscarded, flashRemoteProposalStale, flashRemoteProposalGone, flashRemoteProposalFailed,
-		flashRemoteProposalServerOld} {
+	for _, key := range []string{flashRemoteProposalApplied, flashRemoteProposalAppliedLocal, flashRemoteProposalLocalUnsent,
+		flashRemoteProposalLocalFailed, flashRemoteProposalDiscarded, flashRemoteProposalStale, flashRemoteProposalGone,
+		flashRemoteProposalFailed, flashRemoteProposalCheckedOut, flashRemoteProposalServerOld} {
 		flashMessages[key] = i18n.Translate(string(i18n.JA), key)
 		flashKeys[key] = key
 	}
 	flashErrorKeys[flashRemoteProposalStale] = true
 	flashErrorKeys[flashRemoteProposalFailed] = true
+	flashErrorKeys[flashRemoteProposalCheckedOut] = true
 	flashErrorKeys[flashRemoteProposalServerOld] = true
 }
 
 // 公開サーバーの変更案の操作の結果を知らせる通知のキー（?flash=。remote_proposals.go）。
 const (
 	flashRemoteProposalApplied = "remote_proposal_applied"
-	// flashRemoteProposalAppliedLocal は、公開サーバーの記事に反映し、この PC の同じ記事も同じ内容にした。
+	// flashRemoteProposalAppliedLocal は、公開サーバーの記事に反映し、この PC の同じ記事も公開サーバーの記事で置き換えた。
 	flashRemoteProposalAppliedLocal = "remote_proposal_applied_local"
-	// flashRemoteProposalLocalKept は、公開サーバーの記事に反映したが、この PC の同じ記事には公開サーバーへ送っていない変更が
-	// あるため書き換えず、公開サーバーの内容を版の履歴に残した（編集画面の「版の履歴」へ案内する）。
-	flashRemoteProposalLocalKept = "remote_proposal_local_kept"
-	flashRemoteProposalDiscarded = "remote_proposal_discarded"
+	// flashRemoteProposalLocalUnsent は、公開サーバーの記事に反映したが、この PC の同じ記事には公開サーバーへ送っていない変更が
+	// ある（か編集中の）ため何も変えていない。次にこの記事を送るときに違いを確かめて選べる。
+	flashRemoteProposalLocalUnsent = "remote_proposal_local_unsent"
+	// flashRemoteProposalLocalFailed は、公開サーバーの記事に反映したが、この PC の同じ記事を置き換えられなかった。
+	flashRemoteProposalLocalFailed = "remote_proposal_local_failed"
+	flashRemoteProposalDiscarded   = "remote_proposal_discarded"
 	// flashRemoteProposalStale は差分を見せた後に公開サーバーの記事か案が変わったため反映しなかった（最新の差分を見せ直す）。
 	flashRemoteProposalStale = "remote_proposal_stale"
 	// flashRemoteProposalGone は案が公開サーバーにもう無い（ほかの PC で反映・破棄された）。
 	flashRemoteProposalGone = "remote_proposal_gone"
 	// flashRemoteProposalFailed は公開サーバーにつながらないなどで、反映・破棄できなかった。
 	flashRemoteProposalFailed = "remote_proposal_failed"
+	// flashRemoteProposalCheckedOut は、公開サーバーの記事をほかの PC で編集中のため反映しなかった。
+	flashRemoteProposalCheckedOut = "remote_proposal_checked_out"
 	// flashRemoteProposalServerOld は公開サーバーの SORUS が古く、変更案を確かめられない（公開サーバーの更新を案内する）。
 	flashRemoteProposalServerOld = "remote_proposal_server_old"
 )
@@ -63,7 +68,8 @@ func (s *Server) registerManuscriptRoutes(authed *echo.Group) {
 	g := authed.Group("/manuscripts")
 	editorOnly := auth.RequireRole(auth.RoleEditor)
 	g.GET("", s.handleManuscriptInbox, editorOnly)
-	g.GET("/proposals/:id", s.handleManuscriptProposal, editorOnly)
+	// AI 機能が OFF の PC では、公開サーバーの AI アプリの変更案を見せず、反映・破棄もしない（requireAIEnabled）。
+	g.GET("/proposals/:id", s.handleManuscriptProposal, editorOnly, s.requireAIEnabled)
 }
 
 // manuscriptPreview は「届いた原稿」で受け取る前に見せる、公開サーバーに届いた原稿の内容（handleRemotePreview が返す）。
@@ -165,6 +171,11 @@ type inboxProposal struct {
 	TitleRow   *diffRow
 	ExcerptRow *diffRow
 	Lines      []inboxDiffLine
+	// SourceStatus・SourceNote・SourceTitle は翻訳の案が訳した原文と今の原文との関係（current・changed・unknown と、その理由、
+	// 原文のタイトル。翻訳の案でなければ空）。差分の画面で、反映する前に見せる。
+	SourceStatus string
+	SourceNote   string
+	SourceTitle  string
 }
 
 // inboxDiffLine は変更案の差分の1行。Skipped が 0 より大きい行は、同じ行がその数だけ続くことを表す（diffRow は空）。
@@ -192,6 +203,7 @@ func inboxProposalFor(p SyncPendingArticle) *inboxProposal {
 		return nil
 	}
 	pp := p.PendingProposal
+	out.SourceStatus, out.SourceNote, out.SourceTitle = pp.SourceStatus, pp.SourceNote, pp.SourceTitle
 	if pp.HasTitle && pp.Title != p.Title {
 		out.TitleRow = &diffRow{Op: "change", Left: p.Title, Right: pp.Title}
 	}
@@ -277,6 +289,15 @@ func (s *Server) handleManuscriptInbox(c echo.Context) error {
 			data.Items = queue.items
 			data.Drafts = queue.drafts
 			data.Proposals = queue.proposals
+			// AI 機能が OFF の PC では、公開サーバーの AI アプリの変更案を出さない（差分の画面と反映・破棄も断る）。
+			if !s.aiEnabled() {
+				data.Proposals = nil
+				for _, list := range [][]inboxItem{data.Items, data.Drafts} {
+					for i := range list {
+						list[i].Proposal, list[i].DiffURL = nil, ""
+					}
+				}
+			}
 			data.Scheduled = remoteScheduledItems(lang, queue.scheduled)
 			data.Schedule = remoteScheduleViewFor(ctx, lang, s.loadRemoteConfig())
 		}

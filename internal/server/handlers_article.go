@@ -389,11 +389,16 @@ func (d editData) ReadOnly() bool { return d.Lock != nil }
 // T は表示言語 Lang の文言を返す（page.T と同じ）。
 func (d editData) T(key string, args ...any) string { return i18n.Translate(d.Lang, key, args...) }
 
-// remoteSubmitButton は partials/remote_sync_modal.html の "remote_sync_submit_button" に渡すデータ。
-// ArticleID が空（保存前の新しい記事）のときはボタンを出さない。
+// remoteSubmitButton は partials/remote_sync_modal.html の "remote_sync_submit_button"・"remote_resend_box"・
+// "remote_conflict_dialog" に渡すデータ。ArticleID が空（保存前の新しい記事）のときはボタンを出さない。
 type remoteSubmitButton struct {
 	ArticleID string
 	Lang      string
+}
+
+// T は表示言語 Lang の文言を返す。
+func (b remoteSubmitButton) T(key string, args ...any) string {
+	return i18n.Translate(b.Lang, key, args...)
 }
 
 // RemoteSubmitButton は公開サーバーへの提出ボタンに渡すデータを返す。

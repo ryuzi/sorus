@@ -690,6 +690,26 @@ func TestJSONRPCBatch(t *testing.T) {
 	}
 }
 
+// バッチの件数は、要素を1件ずつ検証する前に確かめる。上限を超えたバッチと空のバッチは、どの要素も読まずに断る。
+func TestParseBodyChecksBatchSizeBeforeElements(t *testing.T) {
+	batch := func(n int) []byte {
+		msgs := make([]string, n)
+		for i := range msgs {
+			msgs[i] = fmt.Sprintf(`{"jsonrpc": "2.0", "method": "ping", "id": %d}`, i)
+		}
+		return []byte(" [" + strings.Join(msgs, ",") + "] ")
+	}
+	if in := parseBody(batch(maxBatchSize + 1)); !errors.Is(in.err, errBatchTooLarge) || in.msgs != nil {
+		t.Errorf("oversized batch: err %v, %d messages parsed", in.err, len(in.msgs))
+	}
+	if in := parseBody([]byte(`[]`)); !errors.Is(in.err, errEmptyBatch) || in.msgs != nil {
+		t.Errorf("empty batch: err %v, %d messages", in.err, len(in.msgs))
+	}
+	if in := parseBody(batch(maxBatchSize)); in.err != nil || !in.batch || len(in.msgs) != maxBatchSize || in.msgs[0].req == nil {
+		t.Errorf("batch at the limit: err %v, %d messages", in.err, len(in.msgs))
+	}
+}
+
 func TestPanicInToolBecomesInternalError(t *testing.T) {
 	env := newTestEnv(t, Config{})
 	// HTTP サーバーのゴルーチンと競合しないよう、ツールの追加と呼び出しはこのゴルーチンで行う。

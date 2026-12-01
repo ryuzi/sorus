@@ -370,3 +370,36 @@ func timePtrEqual(a, b *time.Time) bool {
 	}
 	return a.Equal(*b)
 }
+
+// 管理画面の無い公開サーバーでは、変更案を作る道具の説明も、開けない編集画面（confirm_url）ではなく PC の SORUS の
+// 「届いた原稿」へ案内する。PC の SORUS では今までどおり confirm_url を伝えるよう案内する。
+func TestProposalToolDescriptionsPointToManuscriptsOnPublicServer(t *testing.T) {
+	descriptions := func(env *testEnv) map[string]string {
+		t.Helper()
+		var res struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(env.call(writerA.ID, "tools/list", nil), &res); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, tl := range res.Tools {
+			out[tl.Name] = tl.Description
+		}
+		return out
+	}
+	proposing := []string{"cms_save_draft", "cms_create_translation", "cms_sync_translation"}
+	public := descriptions(newTestEnv(t, Config{PublicOnly: true}))
+	pc := descriptions(newTestEnv(t, Config{}))
+	for _, name := range proposing {
+		if d := public[name]; !strings.Contains(d, "「届いた原稿」") || strings.Contains(d, "confirm_url") || strings.Contains(d, "編集画面") {
+			t.Errorf("public server %s: %s", name, d)
+		}
+		if d := pc[name]; !strings.Contains(d, "confirm_url") || strings.Contains(d, "届いた原稿") {
+			t.Errorf("PC %s: %s", name, d)
+		}
+	}
+}

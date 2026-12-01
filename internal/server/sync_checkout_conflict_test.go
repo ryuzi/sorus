@@ -180,7 +180,7 @@ func TestSyncCheckoutReleaseAndForce(t *testing.T) {
 	if err := env.server.articles.SetCheckout(t.Context(), id, "佐藤", "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	req := submitRequest(SyncArticle{ID: id, Title: "強制で提出"})
+	req := env.latest(submitRequest(SyncArticle{ID: id, Title: "強制で提出"}))
 	req.Force = true
 	expectSyncStatus(t, env.call(suzuki, req), http.StatusOK)
 	if a := env.getArticle(id); a.Title != "強制で提出" || a.CheckedOutBy != "" {
@@ -198,7 +198,7 @@ func TestSyncSubmitClearsCheckout(t *testing.T) {
 	for _, aid := range []string{id, other, sched} {
 		expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionCheckout, ArticleID: aid}), http.StatusOK)
 	}
-	expectSyncStatus(t, env.call(sato, submitRequest(SyncArticle{ID: id, Title: "提出した", ContentMarkdown: "本文"})), http.StatusOK)
+	expectSyncStatus(t, env.call(sato, env.latest(submitRequest(SyncArticle{ID: id, Title: "提出した", ContentMarkdown: "本文"}))), http.StatusOK)
 	if a := env.getArticle(id); a.Title != "提出した" || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
 		t.Errorf("after submit: title %q checkout %q %v", a.Title, a.CheckedOutBy, a.CheckedOutAt)
 	}
@@ -263,7 +263,7 @@ func TestSyncResolveProposal(t *testing.T) {
 		req := SyncRequest{Action: SyncActionResolveProposal, ArticleID: id, ProposalAction: action, ProposalID: proposalID}
 		if action == SyncProposalAccept {
 			a := env.getArticle(id)
-			req.BaseVersion = syncArticleVersion(a.UpdatedAt, a.Title, a.Excerpt, a.ContentMarkdown)
+			req.BaseVersion = syncArticleVersion(a.UpdatedAt, a.Title, a.Excerpt, a.ContentMarkdown, "")
 		}
 		return req
 	}
@@ -378,8 +378,15 @@ func TestSyncPullArticle(t *testing.T) {
 
 	published := seedArticle(t, env.db, article.Article{Title: "公開中", Status: article.StatusPublished})
 	scheduled := seedArticle(t, env.db, article.Article{Title: "予約中", Status: article.StatusPublished, PublishedAt: timePtr(time.Now().Add(time.Hour))})
+	// 公開中・予約中の記事は、公開できる招待（編集者以上。食い違いの画面で「サーバー版を取り込む」を選んだ編集者）だけが読める。
+	editor := env.token("佐藤", auth.RoleEditor)
 	for _, id := range []string{published, scheduled} {
 		expectSyncStatus(t, env.call(writer, SyncRequest{Action: SyncActionPullArticle, ArticleID: id}), http.StatusConflict)
+		rec := env.call(editor, SyncRequest{Action: SyncActionPullArticle, ArticleID: id})
+		expectSyncStatus(t, rec, http.StatusOK)
+		if res := decodeSync[SyncPullArticleResponse](t, rec); res.Article.ID != id || res.Article.Status != article.StatusPublished {
+			t.Errorf("editor pull_article %s = %+v", id, res)
+		}
 	}
 	if _, err := env.db.Exec(`UPDATE articles SET status = ? WHERE id = ?`, article.StatusDeleted, review); err != nil {
 		t.Fatal(err)
@@ -466,7 +473,7 @@ func TestSyncCheckoutSameTokenTwoClients(t *testing.T) {
 
 	// 同じトークンでも PC B からの操作はすべて断る（識別子を送らない古い PC も同じ）。
 	env.seedProposal(id, "p1", mcp.ProposalChanges{Title: strPtr("AI の題")})
-	submit := submitRequest(SyncArticle{ID: id, Title: "PC B の版"})
+	submit := env.latest(submitRequest(SyncArticle{ID: id, Title: "PC B の版"}))
 	submit.ClientID = pcB
 	publish := publishRequest(id)
 	publish.ClientID = pcB
@@ -507,7 +514,7 @@ func TestSyncCheckoutSameTokenTwoClients(t *testing.T) {
 	if a := env.getArticle(id); a.CheckedOutBy != "佐藤" || a.CheckedOutClient != pcB {
 		t.Fatalf("after takeover: by %q client %q, want 佐藤 on %s", a.CheckedOutBy, a.CheckedOutClient, pcB)
 	}
-	submitA := submitRequest(SyncArticle{ID: id, Title: "PC A の版"})
+	submitA := env.latest(submitRequest(SyncArticle{ID: id, Title: "PC A の版"}))
 	submitA.ClientID = pcA
 	expectSyncStatus(t, env.call(tok, submitA), http.StatusConflict)
 

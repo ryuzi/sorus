@@ -204,7 +204,7 @@ func TestSyncPageHierarchyReceive(t *testing.T) {
 	submit := func(a SyncArticle) {
 		t.Helper()
 		a.Kind = article.KindPage
-		expectSyncStatus(t, env.call(writer, submitRequest(a)), http.StatusOK)
+		expectSyncStatus(t, env.call(writer, env.latest(submitRequest(a))), http.StatusOK)
 	}
 
 	submit(SyncArticle{ID: "parent-page", Title: "ガイド", Slug: "guide", ContentMarkdown: "x"})
@@ -248,7 +248,7 @@ func TestSyncPageHierarchyReceive(t *testing.T) {
 
 	// 循環になる親は 422（自分の子を親にする）。
 	submit(SyncArticle{ID: "child-page", Title: "子", ContentMarkdown: "y", ParentID: str("parent-page")})
-	rec = env.call(writer, submitRequest(SyncArticle{ID: "parent-page", Title: "ガイド", ContentMarkdown: "x", Kind: article.KindPage, ParentID: str("child-page")}))
+	rec = env.call(writer, env.latest(submitRequest(SyncArticle{ID: "parent-page", Title: "ガイド", ContentMarkdown: "x", Kind: article.KindPage, ParentID: str("child-page")})))
 	expectSyncStatus(t, rec, http.StatusUnprocessableEntity)
 
 	// fetch_pending は親・並び順を返す。
@@ -284,8 +284,10 @@ func TestRemotePageHierarchyRoundTrip(t *testing.T) {
 	if err := svc.Save(child); err != nil {
 		t.Fatal(err)
 	}
+	// 送るたびに、PC の画面と同じく保存済みの記事を読み直す（前に送ったときの公開サーバーの更新日時を base_updated_at に使う）。
 	send := func(a *article.Article) {
 		t.Helper()
+		a = env.local.mustGetArticle(a.ID)
 		if _, err := env.local.server.sendRemoteArticle(context.Background(), env.local.server.loadRemoteConfig(), a, remoteSendOptions{}, t.Logf); err != nil {
 			t.Fatalf("sendRemoteArticle(%s): %v", a.Title, err)
 		}
