@@ -140,6 +140,27 @@ func (s *Server) syncPublicKey() ed25519.PublicKey {
 //
 // 大量の試行を抑えるため、接続元の IP アドレスごとに要求の数（syncRequestLimit）と認証の失敗の数
 // （syncAuthFailureLimit）を数え、超えたら期間が明けるまで 429 と Retry-After を返す（トークンの検証より前に判定する）。
+// syncErrorHandler は同期 API の失敗を、理由の種類（code）を付けた JSON で返す。
+// PC と公開サーバーは同じ版のため、PC は応答の文言（このサーバーの表示言語）を見せず、
+// code から自らの表示言語で文を作る。code の無い応答にはステータスから決めた値を付ける。
+func (s *Server) syncErrorHandler(he *echo.HTTPError, c echo.Context) error {
+	if m, ok := he.Message.(map[string]any); ok {
+		out := make(map[string]any, len(m)+1)
+		for k, v := range m {
+			out[k] = v
+		}
+		if _, ok := out["code"]; !ok {
+			out["code"] = syncResultCode(he.Code, "")
+		}
+		return c.JSON(he.Code, out)
+	}
+	msg, _ := he.Message.(string)
+	if msg == "" {
+		msg = http.StatusText(he.Code)
+	}
+	return c.JSON(he.Code, map[string]any{"message": msg, "code": syncResultCode(he.Code, "")})
+}
+
 func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 	requests := newSyncRateLimiter(syncRequestLimit, syncRequestWindow)
 	failures := newSyncRateLimiter(syncAuthFailureLimit, syncAuthFailureWindow)
@@ -342,24 +363,24 @@ func extendSyncDeadlines(c echo.Context) {
 func (s *Server) verifySyncToken(c echo.Context, pubKey ed25519.PublicKey) (*auth.Claims, error) {
 	header := c.Request().Header.Get(echo.HeaderAuthorization)
 	if header == "" {
-		return nil, syncUnauthorized(c, "", "Authorization ヘッダーに Bearer トークンを指定してください")
+		return nil, syncUnauthorized(c, "", remoteCodeUnauthorized, "Authorization ヘッダーに Bearer トークンを指定してください")
 	}
 	scheme, token, ok := strings.Cut(header, " ")
 	token = strings.TrimSpace(token)
 	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
-		return nil, syncUnauthorized(c, "invalid_request", "Authorization ヘッダーに Bearer トークンを指定してください")
+		return nil, syncUnauthorized(c, "invalid_request", remoteCodeInvalidRequest, "Authorization ヘッダーに Bearer トークンを指定してください")
 	}
 	claims, err := auth.VerifyToken(pubKey, token)
 	switch {
 	case errors.Is(err, auth.ErrTokenExpired):
-		return nil, syncUnauthorized(c, "invalid_token", "トークンの有効期限が切れています")
+		return nil, syncUnauthorized(c, "invalid_token", "token_expired", "トークンの有効期限が切れています")
 	case errors.Is(err, auth.ErrMalformedToken), errors.Is(err, auth.ErrInvalidSignature):
-		return nil, syncUnauthorized(c, "invalid_token", "トークンが無効です")
+		return nil, syncUnauthorized(c, "invalid_token", remoteCodeUnauthorized, "トークンが無効です")
 	case err != nil:
 		return nil, fmt.Errorf("server: sync api: verify token: %w", err)
 	}
 	if claims.ID == "" {
-		return nil, syncUnauthorized(c, "invalid_token",
+		return nil, syncUnauthorized(c, "invalid_token", "token_unusable",
 			"この招待コードは現在使えません。サイト管理者に新しい招待コードを発行してもらい、もう一度参加してください")
 	}
 	if err := s.checkSyncTokenRecord(c, claims); err != nil {
@@ -368,14 +389,15 @@ func (s *Server) verifySyncToken(c echo.Context, pubKey ed25519.PublicKey) (*aut
 	return claims, nil
 }
 
-// syncUnauthorized は 401 を返す。code が空でなければ WWW-Authenticate に error 属性として載せる。
-func syncUnauthorized(c echo.Context, code, msg string) error {
-	challenge := "Bearer"
-	if code != "" {
-		challenge += ` error="` + code + `"`
+// syncUnauthorized は 401 を返す。challenge が空でなければ WWW-Authenticate に error 属性として載せる。
+// 応答には理由の種類（resultCode）も付け、PC が自らの表示言語で文を作れるようにする。
+func syncUnauthorized(c echo.Context, challenge, resultCode, msg string) error {
+	challengeHeader := "Bearer"
+	if challenge != "" {
+		challengeHeader += ` error="` + challenge + `"`
 	}
-	c.Response().Header().Set(echo.HeaderWWWAuthenticate, challenge)
-	return echo.NewHTTPError(http.StatusUnauthorized, msg)
+	c.Response().Header().Set(echo.HeaderWWWAuthenticate, challengeHeader)
+	return echo.NewHTTPError(http.StatusUnauthorized, map[string]any{"message": msg, "code": resultCode})
 }
 
 // decodeSyncRequest は application/json のリクエストボディを SyncRequest として読む。

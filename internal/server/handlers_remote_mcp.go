@@ -91,7 +91,7 @@ func remoteMCPUnreadable(lang i18n.Lang) string {
 // remoteMCPConfig は公開サーバーの MCP 連携に使う接続の設定を返す（requireRemote。どのロールの招待でもよい）。
 // 使えない理由（未設定・期限切れなど）は lang の言葉で返す（ステータスは requireRemote と同じ）。
 func (s *Server) remoteMCPConfig(lang i18n.Lang) (remoteConfig, error) {
-	cfg, err := s.requireRemote(canUseSyncMCP, "MCP 連携")
+	cfg, err := s.requireRemote(string(lang), canUseSyncMCP, "remote_action_mcp")
 	if err == nil || i18n.Normalize(string(lang)) != i18n.EN {
 		return cfg, err
 	}
@@ -114,40 +114,19 @@ func (s *Server) remoteMCPConfig(lang i18n.Lang) (remoteConfig, error) {
 	return cfg, echo.NewHTTPError(he.Code, msg)
 }
 
-// remoteMCPFailureMessage は公開サーバーとの通信の失敗を、利用者に見せる文（lang の言葉）にする。MCP 連携を知らない
-// 古い公開サーバー（未対応の action）には、更新を案内する。英語では、公開サーバーが書いた理由（ServerMessage）は
-// 訳せないためそのまま添え、この PC で作った説明（接続できない・ステータスからの説明）は英語の文にする。
+// remoteMCPFailureMessage は公開サーバーとの通信の失敗を、利用者に見せる文（lang の言葉）にする。文言は結果コード
+// からこの PC の辞書で引く。公開サーバーが書いた理由（re.Message・ServerMessage）はログにだけ残し、画面には出さない。
+// MCP 連携を知らない古い公開サーバー（未対応の action）だけは、更新を案内する専用の文にする。
 func remoteMCPFailureMessage(err error, lang i18n.Lang) string {
-	en := i18n.Normalize(string(lang)) == i18n.EN
 	var re *remoteError
 	if !errors.As(err, &re) {
 		return remoteMCPText(lang, "公開サーバーの MCP 連携の情報を取得できませんでした",
 			"Could not get the MCP integration information from the public server.")
 	}
-	if re.Status == http.StatusBadRequest && strings.Contains(re.Message, "未対応の action") {
-		return remoteMCPText(lang, "公開サーバーの SORUS が古いため、公開サーバーの MCP 連携を使えません。公開サーバーの SORUS を更新してください",
-			"The SORUS on the public server is too old to use MCP integration. Please update SORUS on the public server.")
+	if remoteActionUnsupported(re) {
+		return i18n.Translate(string(lang), "remote_mcp_unsupported")
 	}
-	if !en {
-		return re.Message
-	}
-	switch {
-	case re.ServerMessage:
-		return "The public server returned an error: " + re.Message
-	case re.Status == 0:
-		return "Could not connect to the public server. Check the URL and your internet connection."
-	case re.Status >= 300 && re.Status < 400:
-		return "The public server URL redirected to a different URL. Set the destination URL (for example, one starting with https://)."
-	case re.Status == http.StatusOK:
-		return "Could not read the public server's response. Check that the URL points to a SORUS public server."
-	case re.Status == http.StatusUnauthorized:
-		return "The public server did not accept the token. Check that it has not expired and that it belongs to this server."
-	case re.Status == http.StatusForbidden:
-		return "This token does not have permission for this operation."
-	case re.Status == http.StatusNotFound || re.Status == http.StatusMethodNotAllowed:
-		return "The sync API was not found on the public server. Check that the URL includes the sync API path (/api/sync-...)."
-	}
-	return fmt.Sprintf("An error occurred on the public server (%d).", re.Status)
+	return remoteErrorText(string(lang), re.Status, syncResultCode(re.Status, re.Code))
 }
 
 // remoteMCPFailure は err をブラウザへの JSON 応答にする（remoteFailure と同じく、公開サーバーとの通信の失敗は 502）。
@@ -157,9 +136,8 @@ func remoteMCPFailure(c echo.Context, err error) error {
 	if !errors.As(err, &re) {
 		return err
 	}
-	if re.cause != nil {
-		c.Logger().Warnf("%v", re)
-	}
+	// 公開サーバーの応答の文言（re.Message）はログにだけ残し、利用者には結果コードの訳を見せる。
+	c.Logger().Warnf("%v", re)
 	return c.JSON(http.StatusBadGateway, map[string]any{"message": remoteMCPFailureMessage(err, language(c)), "remote_status": re.Status})
 }
 

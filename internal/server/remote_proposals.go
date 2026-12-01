@@ -78,7 +78,7 @@ func (s *Server) handleRemoteResolveProposal(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := s.requireRemote(auth.CanFetchPending, "変更案の確認")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanFetchPending, "remote_action_proposal")
 	if err != nil {
 		return err
 	}

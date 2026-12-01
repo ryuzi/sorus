@@ -557,25 +557,39 @@ func TestRemoteMCPFromPC(t *testing.T) {
 }
 
 func TestRemoteMCPFailureMessage(t *testing.T) {
-	old := &remoteError{Status: http.StatusBadRequest, Message: `未対応の action です: "mcp_info"`}
+	// 公開サーバーの日本語の文言は、どちらの言語でも画面に出さない。結果コードから PC の言葉に訳す。
+	old := &remoteError{Status: http.StatusBadRequest, Code: remoteCodeInvalidRequest, Message: `未対応の action です: "mcp_info"`}
 	if got := remoteMCPFailureMessage(old, i18n.JA); !strings.Contains(got, "公開サーバーの SORUS を更新") {
 		t.Errorf("old server message = %q", got)
 	}
-	if got := remoteMCPFailureMessage(&remoteError{Status: 0, Message: "接続できませんでした"}, i18n.JA); got != "接続できませんでした" {
-		t.Errorf("connect failure message = %q", got)
-	}
-	// 英語の管理画面では、この PC で作る説明を英語にし、公開サーバーが書いた理由はそのまま添える。
 	if got := remoteMCPFailureMessage(old, i18n.EN); !strings.Contains(got, "update SORUS on the public server") {
 		t.Errorf("old server message (en) = %q", got)
 	}
-	if got := remoteMCPFailureMessage(&remoteError{Status: 0, Message: "接続できませんでした"}, i18n.EN); !strings.HasPrefix(got, "Could not connect to the public server") {
+	for _, lang := range []i18n.Lang{i18n.JA, i18n.EN} {
+		if got := remoteMCPFailureMessage(&remoteError{Status: 0, Code: remoteCodeUnreachable, Message: "サーバー側の接続文面XYZ"}, lang); strings.Contains(got, "サーバー側の接続文面XYZ") {
+			t.Errorf("connect failure (%s) shows the server wording: %q", lang, got)
+		}
+		if got := remoteMCPFailureMessage(&remoteError{Status: http.StatusUnauthorized, Code: remoteCodeUnauthorized, Message: "サーバー側の401文面XYZ"}, lang); strings.Contains(got, "サーバー側の401文面XYZ") {
+			t.Errorf("401 (%s) shows the server wording: %q", lang, got)
+		}
+		if got := remoteMCPFailureMessage(&remoteError{Status: http.StatusInternalServerError, Message: "サーバー側の500文面XYZ", ServerMessage: true}, lang); strings.Contains(got, "サーバー側の500文面XYZ") {
+			t.Errorf("500 (%s) shows the server wording: %q", lang, got)
+		}
+	}
+	// 既知のコードは PC の言葉に訳す（英語の画面に日本語が混ざらない）。
+	if got := remoteMCPFailureMessage(&remoteError{Status: 0, Code: remoteCodeUnreachable, Message: "x"}, i18n.JA); !strings.Contains(got, "接続できませんでした") {
+		t.Errorf("connect failure message = %q", got)
+	}
+	if got := remoteMCPFailureMessage(&remoteError{Status: 0, Code: remoteCodeUnreachable, Message: "x"}, i18n.EN); !strings.Contains(got, "Could not connect to the publish server") {
 		t.Errorf("connect failure message (en) = %q", got)
 	}
-	if got := remoteMCPFailureMessage(&remoteError{Status: http.StatusUnauthorized, Message: "トークンが…"}, i18n.EN); !strings.Contains(got, "did not accept the token") {
+	if got := remoteMCPFailureMessage(&remoteError{Status: http.StatusUnauthorized, Code: remoteCodeUnauthorized, Message: "x"}, i18n.EN); !strings.Contains(got, "did not accept the token") {
 		t.Errorf("401 message (en) = %q", got)
 	}
-	if got := remoteMCPFailureMessage(&remoteError{Status: http.StatusNotFound, Message: "見つかりません", ServerMessage: true}, i18n.EN); got != "The public server returned an error: 見つかりません" {
-		t.Errorf("server message (en) = %q", got)
+	if got := remoteMCPFailureMessage(&remoteError{Status: http.StatusNotFound, Code: remoteCodeNotFound, Message: "見つかりません", ServerMessage: true}, i18n.EN); strings.Contains(got, "見つかりません") {
+		t.Errorf("404 (en) shows the server wording: %q", got)
+	} else {
+		expectNoJapanese(t, "English MCP 404 message", got)
 	}
 	if got := remoteMCPFailureMessage(errors.New("x"), i18n.EN); !strings.Contains(got, "MCP integration information") {
 		t.Errorf("non-remote error (en) = %q", got)
@@ -891,16 +905,25 @@ func TestRemoteMCPErrorsFollowDisplayLanguage(t *testing.T) {
 		}
 	}
 
-	// 公開サーバーが断った理由（公開サーバーが書いた日本語）は、英語の説明に添えて返す。
+	// 公開サーバーが断った理由（公開サーバーが書いた日本語）は画面に出さず、結果コードの訳で返す。
 	res = en.postJSON(MCPRemoteSettingsPath+"/tokens/no-such-token/revoke", nil, nil)
 	expectStatus(t, res, http.StatusBadGateway)
-	if got := message(res); !strings.HasPrefix(got, "The public server returned an error: ") {
+	if got := message(res); japaneseIn(got) != "" {
+		t.Errorf("revoke unknown (en) has Japanese: %q", got)
+	} else if !strings.Contains(got, "not found") {
 		t.Errorf("revoke unknown (en) = %q", got)
+	}
+	res = ja.postJSON(MCPRemoteSettingsPath+"/tokens/no-such-token/revoke", nil, nil)
+	expectStatus(t, res, http.StatusBadGateway)
+	if got := message(res); !strings.Contains(got, "見つかりません") {
+		t.Errorf("revoke unknown (ja) = %q", got)
+	} else if strings.Contains(got, "失効・取り消し済み") {
+		t.Errorf("revoke unknown (ja) shows the public server's wording: %q", got)
 	}
 
 	// 公開サーバーに接続できないときの画面の欄（Remote.Error）も表示言語に従う。
 	remote.srv.Close()
-	if d := env.local.server.remoteMCPData(context.Background(), i18n.EN); d == nil || !strings.HasPrefix(d.Error, "Could not connect to the public server") {
+	if d := env.local.server.remoteMCPData(context.Background(), i18n.EN); d == nil || !strings.HasPrefix(d.Error, "Could not connect to the publish server") {
 		t.Errorf("unreachable remote data (en) = %+v", d)
 	}
 	if d := env.local.server.remoteMCPData(context.Background(), i18n.JA); d == nil || !strings.Contains(d.Error, "公開サーバーに接続できませんでした") {
