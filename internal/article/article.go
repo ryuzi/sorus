@@ -5,8 +5,10 @@ package article
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -189,9 +191,12 @@ type Article struct {
 	SourceArticleID    sql.NullString `db:"source_article_id" json:"source_article_id,omitempty"`
 	IsOutdated         bool           `db:"is_outdated" json:"is_outdated"`
 
-	// 公開サーバーとの同期状態。Save では書き換えず、SetRemoteUpdatedAt・SetCheckout・ClearCheckout で更新する。
+	// 公開サーバーとの同期状態。Save では書き換えず、MarkSynced・SetRemoteUpdatedAt・SetCheckout・ClearCheckout で更新する。
 	// RemoteUpdatedAt は公開サーバー側で最後に更新された日時。
 	RemoteUpdatedAt *time.Time `db:"remote_updated_at" json:"remote_updated_at,omitempty"`
+	// RemoteFingerprint は、この PC の記事を最後に公開サーバーへ送った・公開サーバーから受け取ったときの同期する項目の印
+	// （SyncFingerprint）。MarkSynced で更新する。空なら記録が無い（送っていない変更があるとみなす。UnsentToRemote）。
+	RemoteFingerprint string `db:"remote_fingerprint" json:"-"`
 	// CheckedOutBy・CheckedOutAt は PC の sorus でこの記事を編集中の人（表示名）と、その開始日時。
 	CheckedOutBy string     `db:"checked_out_by" json:"checked_out_by,omitempty"`
 	CheckedOutAt *time.Time `db:"checked_out_at" json:"checked_out_at,omitempty"`
@@ -235,7 +240,7 @@ const columns = `id, title, slug, content_markdown, content_html, excerpt, featu
 	author_id, category_id, status, locked_by, locked_at, published_at, created_at, updated_at,
 	doi, journal_name, conference_name, co_authors, kind,
 	lang, translation_group_id, source_article_id, is_outdated,
-	remote_updated_at, checked_out_by, checked_out_at, checked_out_client,
+	remote_updated_at, remote_fingerprint, checked_out_by, checked_out_at, checked_out_client,
 	COALESCE(parent_id, '') AS parent_id, sort_order`
 
 // Service は記事の CRUD を行う。並行に使用してよい。
@@ -943,6 +948,40 @@ func (s *Service) ClearOutdated(ctx context.Context, id string) error {
 func (s *Service) SetRemoteUpdatedAt(ctx context.Context, id string, t time.Time) error {
 	return s.updateSyncState(ctx, "set remote updated at",
 		`UPDATE articles SET remote_updated_at = ? WHERE id = ?`, t.UTC(), id)
+}
+
+// MarkSynced は、この PC の記事 a（保存済みの値）を公開サーバーへ送った・公開サーバーから受け取った（そのときの公開サーバーの
+// 更新日時が remoteUpdatedAt）ことを記録する。remote_updated_at と、a の同期する項目の印（SyncFingerprint）を残し、a にも写す。
+// 印は送った・受け取ったその版を表すため、記録までの間にこの PC で保存されていれば、その変更は送っていない変更として残る。
+// 記事が存在しない場合は ErrNotFound を返す。
+func (s *Service) MarkSynced(ctx context.Context, a *Article, remoteUpdatedAt time.Time) error {
+	t, fp := remoteUpdatedAt.UTC(), SyncFingerprint(a)
+	if err := s.updateSyncState(ctx, "mark synced",
+		`UPDATE articles SET remote_updated_at = ?, remote_fingerprint = ? WHERE id = ?`, t, fp, a.ID); err != nil {
+		return err
+	}
+	a.RemoteUpdatedAt, a.RemoteFingerprint = &t, fp
+	return nil
+}
+
+// SyncFingerprint は記事 a の、公開サーバーと同期する項目（状態・公開日時（予約）・タイトル・スラッグ・抜粋・本文・カテゴリー・
+// 種類・言語・アイキャッチ・翻訳のグループと原文・要更新の印・親ページと並び順）の印を返す。この PC の値どうしを比べるためのもの。
+func SyncFingerprint(a *Article) string {
+	published := ""
+	if a.PublishedAt != nil {
+		published = a.PublishedAt.UTC().Format(time.RFC3339Nano)
+	}
+	b, _ := json.Marshal([]any{string(a.Status), published, a.Title, a.Slug, a.Excerpt, a.ContentMarkdown, a.CategoryID,
+		string(a.Kind), a.Lang, a.FeaturedImage, a.TranslationGroupID, a.SourceArticleID.String, a.IsOutdated,
+		a.ParentID, a.SortOrder})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// UnsentToRemote は、この PC の記事 a が、最後に公開サーバーへ送った・公開サーバーから受け取ったときから変わっているかを返す
+// （同期する項目の印が MarkSynced で残した印と違う）。印の記録が無い記事も、変わっているとみなす。
+func (a *Article) UnsentToRemote() bool {
+	return a.RemoteFingerprint == "" || SyncFingerprint(a) != a.RemoteFingerprint
 }
 
 // AdoptSlug は公開サーバーが付け直したスラッグ slug を記事に写す。updated_at は変えない（ローカルの編集ではないため）。

@@ -249,7 +249,7 @@ func TestMigrateCreatesColumns(t *testing.T) {
 			"scheduled_at", "doi", "journal_name", "conference_name", "co_authors", "kind",
 			"lang", "translation_group_id", "source_article_id", "is_outdated",
 			"remote_updated_at", "checked_out_by", "checked_out_at", "checked_out_client",
-			"parent_id", "sort_order"},
+			"parent_id", "sort_order", "remote_fingerprint"},
 		"media": {"id", "filename", "path_original", "path_large", "path_medium", "path_small",
 			"width", "height", "mime_type", "uploaded_by", "created_at",
 			"alt", "caption", "ai_tags", "taken_at"},

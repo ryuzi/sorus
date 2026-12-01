@@ -640,7 +640,10 @@ func (s *Server) handleArticleCreate(c echo.Context) error {
 	}
 
 	if a.Lang == "en" {
-		_ = s.articles.ClearOutdated(c.Request().Context(), a.ID)
+		// 公開サーバーへ送るときに残す、送った版の印（MarkSynced）が保存済みの値と合うよう、a にも写す。
+		if s.articles.ClearOutdated(c.Request().Context(), a.ID) == nil {
+			a.IsOutdated = false
+		}
 	} else if a.Lang == "ja" && a.TranslationGroupID != "" && a.TranslationGroupID != a.ID {
 		_ = s.articles.MarkTranslationsOutdated(c.Request().Context(), a.TranslationGroupID, a.ID)
 	}
@@ -797,7 +800,10 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		_ = s.articles.MarkTranslationsOutdated(c.Request().Context(), a.TranslationGroupID, a.ID)
 	}
 	if (a.Lang == "en" || a.IsOutdated) && !proposal.KeepOutdated {
-		_ = s.articles.ClearOutdated(c.Request().Context(), a.ID)
+		// 公開サーバーへ送るときに残す、送った版の印（MarkSynced）が保存済みの値と合うよう、a にも写す。
+		if s.articles.ClearOutdated(c.Request().Context(), a.ID) == nil {
+			a.IsOutdated = false
+		}
 	}
 
 	s.reindexArticle(c, a.ID)

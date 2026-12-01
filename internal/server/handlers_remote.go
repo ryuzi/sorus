@@ -726,9 +726,9 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 			s.reindex(s.echo.Logger, a.ID)
 		}
 	}
-	// 直接公開で公開サーバーの更新日時が進んだため、次の提出で食い違いと見なさないよう残す。
+	// 直接公開で公開サーバーの更新日時が進んだため、次の提出で食い違いと見なさないよう、送った版とともに残す。
 	if !remoteUpdatedAt.IsZero() {
-		if err := s.articles.SetRemoteUpdatedAt(ctx, a.ID, remoteUpdatedAt); err != nil && !errors.Is(err, article.ErrNotFound) {
+		if err := s.articles.MarkSynced(ctx, a, remoteUpdatedAt); err != nil && !errors.Is(err, article.ErrNotFound) {
 			warnf("remote publish article %s: remember remote updated_at: %v", a.ID, err)
 		}
 	}
@@ -1287,9 +1287,9 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 	}
 	var out SyncSubmitResponse
 	if err := s.remoteArticleCall(c, cfg, a, req, &out); err != nil {
-		return remoteSyncFailure(c, err, a)
+		return s.remoteSyncFailure(c, err, a)
 	}
-	slugAdopted := s.adoptRemoteRef(c, out.Article)
+	slugAdopted := s.adoptRemoteRef(c, out.Article, a)
 	msg := "公開サーバーへ提出しました。編集者の承認を待っています"
 	if !out.Created {
 		msg = "公開サーバーの記事を更新しました。編集者の承認を待っています"
@@ -1611,8 +1611,13 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 }
 
 // pullPublishedRemote は、公開サーバーで公開中・予約中の記事 p で、この PC の同じ記事を置き換える（食い違いの画面の
-// 「サーバー版を取り込む」）。この PC に記事が無ければ 404、ほかの人がこの PC で編集中・取り込む間に保存されたら 409 を返す。
+// 「サーバー版を取り込む」）。公開中・予約中の記事をこの PC で書き換えるのは公開の操作のため、招待の役割（公開サーバーが
+// 確かめる）に加えて、この PC の利用者にも編集者以上を求め、書き手なら 403 を返す。この PC に記事が無ければ 404、ほかの人が
+// この PC で編集中・取り込む間に保存されたら 409 を返す。
 func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle) error {
+	if !currentUser(c).HasRole(auth.RoleEditor) {
+		return echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事の取り込みは、編集者か管理者だけができます")
+	}
 	local, err := s.localArticle(p.ID)
 	if err != nil {
 		return err
@@ -1688,14 +1693,15 @@ func (s *Server) verifyRemoteImport(c echo.Context, p *SyncPendingArticle) (a *a
 }
 
 // saveImportedArticle は公開サーバーの記事の内容を写した a を save（Create か Save）で保存する（取り込み・変更案の反映で共通）。
-// 保存できたら検索の索引を更新し、公開サーバーの更新日時 remoteUpdatedAt を次の base_updated_at として残し、label の版を残す。
+// 保存できたら検索の索引を更新し、公開サーバーの更新日時 remoteUpdatedAt を次の base_updated_at として、受け取った版の印と
+// ともに残し（MarkSynced）、label の版を残す。
 // save のエラーはそのまま返す（応答の作り方は呼び出し側が決める）。
 func (s *Server) saveImportedArticle(c echo.Context, a *article.Article, save func(*article.Article) error, remoteUpdatedAt time.Time, label string) error {
 	if err := save(a); err != nil {
 		return err
 	}
 	s.reindexArticle(c, a.ID)
-	if err := s.articles.SetRemoteUpdatedAt(c.Request().Context(), a.ID, remoteUpdatedAt); err != nil {
+	if err := s.articles.MarkSynced(c.Request().Context(), a, remoteUpdatedAt); err != nil {
 		c.Logger().Warnf("remote sync: remember remote updated_at of article %s: %v", a.ID, err)
 	}
 	s.syncSnapshot(c, a, currentUser(c).ID, label)
@@ -1724,7 +1730,7 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 	imported := false
 	if checkout {
 		if err := s.checkoutRemote(ctx, cfg, id, remoteFlag(c, "force")); err != nil {
-			return remoteSyncFailure(c, err, a)
+			return s.remoteSyncFailure(c, err, a)
 		}
 		defer func() {
 			if !imported {
@@ -1915,9 +1921,9 @@ func (s *Server) handleRemotePublish(c echo.Context) error {
 	var out SyncPublishResponse
 	req := SyncRequest{Action: SyncActionPublishArticle, ArticleID: id}
 	if err := s.remoteArticleCall(c, cfg, local, req, &out); err != nil {
-		return remoteSyncFailure(c, err, local)
+		return s.remoteSyncFailure(c, err, local)
 	}
-	s.adoptRemoteRef(c, out.Article)
+	s.adoptRemoteRef(c, out.Article, nil)
 	// 公開サーバーに BaseURL が無いと URL はサイトルートからのパスになるため、設定中の URL を補う。
 	publicURL := out.Article.URL
 	if strings.HasPrefix(publicURL, "/") {
@@ -2180,9 +2186,9 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 		return remoteScheduleUnsupported(c)
 	}
 	if err != nil {
-		return remoteSyncFailure(c, err, local)
+		return s.remoteSyncFailure(c, err, local)
 	}
-	s.adoptRemoteRef(c, out.Article)
+	s.adoptRemoteRef(c, out.Article, nil)
 	when := publishAt
 	if out.Article.PublishedAt != nil {
 		when = *out.Article.PublishedAt

@@ -598,6 +598,13 @@ type SyncConflictResponse struct {
 	ServerTitle           string    `json:"server_title"`
 	ServerContentMarkdown string    `json:"server_content_markdown"`
 	ServerAuthorName      string    `json:"server_author_name"`
+	// 以下は、PC がタイトル・本文のほかに違う項目（どちらかを選ぶと置き換わる項目）を見せるための、公開サーバーの今の値。
+	// ServerCategory はカテゴリーのスラッグ、ServerPublishedAt は公開日時（予約中なら未来。未公開なら無い）。
+	ServerSlug          string     `json:"server_slug"`
+	ServerExcerpt       string     `json:"server_excerpt"`
+	ServerCategory      string     `json:"server_category"`
+	ServerFeaturedImage string     `json:"server_featured_image_url"`
+	ServerPublishedAt   *time.Time `json:"server_published_at,omitempty"`
 }
 
 // SyncCheckoutResponse は checkout・release_checkout の応答。CheckedOutBy・CheckedOutAt は操作した後の印（外したら無い）。

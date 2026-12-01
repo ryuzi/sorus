@@ -27,9 +27,10 @@ import (
 //     見せる。フォームには案の ID と記事の版を添える（JavaScript を使わなくても CSRF トークン付きのフォームで反映・破棄できる）。
 //   - 反映（resolve_proposal の accept）は、公開サーバーが案の ID と記事の版を記事の書き込みと同じトランザクションで確かめる。
 //     その後に記事か案（翻訳の案なら原文）が変わっていれば何も変えずに断るため、この PC は案を残したまま最新の差分を見せ直す。
-//   - 反映できたら、この PC の同じ記事は項目ごとに混ぜない。公開サーバーへ送っていない変更が無ければ、公開サーバーの記事全体で
-//     置き換える（replaceLocalWithRemote）。送っていない変更があれば何も変えず、次にこの記事を送るときの食い違いの画面
-//     （base_updated_at の 409）で、どちらを残すかを選んでもらう。
+//   - 反映できたら、この PC の同じ記事は項目ごとに混ぜない。最後に公開サーバーへ送った・受け取ったときから変わっていなければ
+//     （同期する項目の印。article.Article.UnsentToRemote）、公開サーバーの記事全体で置き換える（replaceLocalWithRemote）。
+//     変わっていれば（記録が無いときも）何も変えず、次にこの記事を送るときの食い違いの画面（base_updated_at の 409）で、
+//     どちらを残すかを選んでもらう。
 
 // errRemoteServerOld は、公開サーバーの SORUS が古く、変更案を1件ずつ読めない（fetch_proposal を知らない）ことを示す。
 var errRemoteServerOld = errors.New("server: the publish server does not support fetch_proposal")
@@ -158,16 +159,17 @@ const (
 	localFailed
 )
 
-// errLocalUnsent は、この PC の記事に公開サーバーへ送っていない変更があるため、置き換えなかったことを示す。
+// errLocalUnsent は、この PC の記事が最後に公開サーバーへ送った・受け取ったときから変わっている（記録が無いときも）ため、
+// 置き換えなかったことを示す。
 var errLocalUnsent = errors.New("server: the PC copy has edits not sent to the publish server")
 
 // applyAcceptedToLocal は、公開サーバーで変更案を反映した結果 after（公開サーバーがその書き込みで保存した記事）を、この PC の
-// 同じ記事に写す。before は反映する前の公開サーバーの記事（差分を見せた版）。この PC の記事に公開サーバーへ送っていない変更が
-// 無い（送る項目がすべて before と同じ。unsentToRemote）ときだけ、公開サーバーの記事全体で置き換える（replaceLocalWithRemote。
-// 版のメモに AI 接続の名前、記録者に反映した人）。送っていない変更がある・この PC でほかの人が編集中なら何も変えない
-// （localUnsent）。公開サーバーの反映は済んでいるため、この PC 側の失敗はログに残して localFailed とする。
+// 同じ記事に写す。before は反映する前の公開サーバーの記事（差分を見せた版。版のメモに AI 接続の名前を残すのに使う）。この PC の
+// 記事が、最後に公開サーバーへ送った・受け取ったときから変わっていない（article.Article.UnsentToRemote が false）ときだけ、
+// 公開サーバーの記事全体で置き換える（replaceLocalWithRemote。記録者は反映した人）。変わっている（送った・受け取った記録が
+// 無い記事も含む）・この PC でほかの人が編集中なら何も変えない（localUnsent）。公開サーバーの反映は済んでいるため、この PC 側の
+// 失敗はログに残して localFailed とする。
 func (s *Server) applyAcceptedToLocal(c echo.Context, cfg remoteConfig, before, after *SyncPendingArticle) int {
-	ctx := c.Request().Context()
 	local, err := s.articles.GetByID(after.ID)
 	switch {
 	case errors.Is(err, article.ErrNotFound) || (err == nil && local.Status == article.StatusDeleted):
@@ -177,11 +179,10 @@ func (s *Server) applyAcceptedToLocal(c echo.Context, cfg remoteConfig, before, 
 		return localFailed
 	}
 	unchanged := func(cur *article.Article) error {
-		unsent, err := s.unsentToRemote(ctx, cur, before)
-		if err == nil && unsent {
-			err = errLocalUnsent
+		if cur.UnsentToRemote() {
+			return errLocalUnsent
 		}
-		return err
+		return nil
 	}
 	if err := unchanged(local); err != nil {
 		return localResult(c, after.ID, err)
@@ -205,35 +206,12 @@ func localResult(c echo.Context, id string, err error) int {
 	return localFailed
 }
 
-// unsentToRemote は、この PC の記事 local に、公開サーバーの記事 p と違う（公開サーバーへ送っていない）内容があるかを返す。
-// 比べるのは送る項目（remoteSyncArticle と同じ: タイトル・スラッグ・抜粋・本文・アイキャッチ・カテゴリー・種類・言語・翻訳の
-// グループと原文・親ページと並び順）。改行と前後の空白は、公開サーバーが保存するときと同じくそろえてから比べる。
-func (s *Server) unsentToRemote(ctx context.Context, local *article.Article, p *SyncPendingArticle) (bool, error) {
-	sa, err := s.remoteSyncArticle(ctx, local, false)
-	if err != nil {
-		return false, err
-	}
-	text := func(v string) string { return strings.TrimSpace(normalizeNewlines(v)) }
-	parent, order := "", 0
-	if p.ParentID != nil {
-		parent = *p.ParentID
-	}
-	if p.SortOrder != nil {
-		order = *p.SortOrder
-	}
-	same := text(sa.Title) == text(p.Title) && sa.Slug == p.Slug && text(sa.Excerpt) == text(p.Excerpt) &&
-		normalizeNewlines(sa.ContentMarkdown) == normalizeNewlines(p.ContentMarkdown) && *sa.FeaturedImageURL == p.FeaturedImage &&
-		sa.Category == p.Category && sa.Kind == p.Kind && sa.Lang == p.Lang && sa.TranslationGroupID == p.TranslationGroupID &&
-		sa.SourceArticleID == p.SourceArticleID && *sa.ParentID == parent && *sa.SortOrder == order
-	return !same, nil
-}
-
 // replaceLocalWithRemote は、この PC の記事 p.ID を公開サーバーの記事 p 全体（タイトル・スラッグ・抜粋・本文・カテゴリー・
 // 種類・言語・翻訳のグループと原文・アイキャッチ・親ページと並び順・公開日時（予約）・要更新の印）で置き換え、p の更新日時を
-// 次の base_updated_at として残す（公開サーバーの変更案の反映と、食い違いの画面の「サーバー版を取り込む」で共通）。この PC での
-// 状態（公開中・校閲待ちなど）は変えない。本文・アイキャッチの画像を先にダウンロードし、ロックを取ってから読み直した記事に
-// check（nil 可）が通ったときだけ、1つの書き込みトランザクションで、置き換える前の版と後の版（メモ comment、記録者は操作した人）を
-// 残し、日本語の原文のタイトルか本文が変われば同じグループの翻訳に要更新の印を付ける。ほかの人がこの PC で編集中なら 409、
+// 受け取った版の印とともに次の base_updated_at として残す（MarkSynced。公開サーバーの変更案の反映と、食い違いの画面の
+// 「サーバー版を取り込む」で共通）。この PC での状態（公開中・校閲待ちなど）は変えない。本文・アイキャッチの画像を先に
+// ダウンロードし、ロックを取ってから読み直した記事に check（nil 可）が通ったときだけ、1つの書き込みトランザクションで、置き換える
+// 前の版と後の版（メモ comment、記録者は操作した人）を残し、日本語の原文のタイトルか本文が変われば同じグループの翻訳に要更新の印を付ける。ほかの人がこの PC で編集中なら 409、
 // 読んだ後に保存されていれば article.ErrChanged を返し、何も変えない。
 func (s *Server) replaceLocalWithRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, check func(*article.Article) error, comment string) error {
 	ctx := c.Request().Context()
@@ -270,15 +248,17 @@ func (s *Server) replaceLocalWithRemote(c echo.Context, cfg remoteConfig, p *Syn
 			return err
 		}
 		if article.SourceChanged(local, &next) {
-			if err := article.MarkTranslationsOutdatedIn(ctx, conn, next.TranslationGroupID, next.ID); err != nil {
-				return err
-			}
+			return article.MarkTranslationsOutdatedIn(ctx, conn, next.TranslationGroupID, next.ID)
 		}
-		_, err := conn.ExecContext(ctx, `UPDATE articles SET remote_updated_at = ? WHERE id = ?`, remoteUpdatedAt, next.ID)
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
+	}
+	// 受け取った版（保存後の値）の印を、公開サーバーの更新日時とともに次の base_updated_at として残す。記録の前にこの PC で
+	// 保存されても、印は受け取った版を表すため、その変更は送っていない変更として残る。
+	if err := s.articles.MarkSynced(ctx, &next, remoteUpdatedAt); err != nil {
+		c.Logger().Warnf("remote sync: remember the received version of article %s: %v", next.ID, err)
 	}
 	s.reindexArticle(c, next.ID)
 	s.trackScheduled(c, next.ID)

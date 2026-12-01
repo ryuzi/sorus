@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,7 +60,18 @@ type remoteConflictView struct {
 	LocalTitle            string    `json:"local_title"`
 	TitleRow              diffRow   `json:"title_row"`
 	Rows                  []diffRow `json:"rows"`
-	Changed               bool      `json:"changed"`
+	// TextChanged はタイトルか本文が違うか（この PC の版の履歴から戻せるのはタイトル・本文だけ）。Fields はほかに違う項目で、
+	// どちらかを選ぶと置き換わる（履歴からは戻せない）。Changed はどれかが違うか。
+	TextChanged bool            `json:"text_changed"`
+	Fields      []conflictField `json:"fields"`
+	Changed     bool            `json:"changed"`
+}
+
+// conflictField は違いの画面に並べる、タイトル・本文のほかに違う項目（表示用の名前と、この PC・公開サーバーの値）。
+type conflictField struct {
+	Label  string `json:"label"`
+	Local  string `json:"local"`
+	Server string `json:"server"`
 }
 
 // remoteParams はブラウザから届いた操作の値（フォームか JSON）を返す。JSON の真偽値・数値は文字列にする。
@@ -135,7 +147,7 @@ func (s *Server) localArticle(id string) (*article.Article, error) {
 // remoteSyncFailure は公開サーバーとの通信の失敗 err をブラウザへの応答にする。食い違い（SyncConflictCode）は
 // この PC の記事 local（nil 可）との差分を付けた 409、ほかの人の編集中（SyncCheckedOutCode）は need_force 付きの 409、
 // それ以外は remoteFailure（502）にする。
-func remoteSyncFailure(c echo.Context, err error, local *article.Article) error {
+func (s *Server) remoteSyncFailure(c echo.Context, err error, local *article.Article) error {
 	var re *remoteError
 	if !errors.As(err, &re) || re.Status != http.StatusConflict {
 		return remoteFailure(c, err)
@@ -146,7 +158,11 @@ func remoteSyncFailure(c echo.Context, err error, local *article.Article) error 
 		if jerr := json.Unmarshal(re.body, &sc); jerr != nil {
 			return remoteFailure(c, err)
 		}
-		return c.JSON(http.StatusConflict, conflictView(sc, local))
+		view, verr := s.conflictView(c, sc, local)
+		if verr != nil {
+			return verr
+		}
+		return c.JSON(http.StatusConflict, view)
 	case SyncCheckedOutCode:
 		var co struct {
 			CheckedOutBy string `json:"checked_out_by"`
@@ -163,20 +179,66 @@ func remoteSyncFailure(c echo.Context, err error, local *article.Article) error 
 }
 
 // conflictView は公開サーバーの食い違いの応答 sc を、この PC の記事 local（nil なら空として比べる）との差分付きにする。
-func conflictView(sc SyncConflictResponse, local *article.Article) remoteConflictView {
-	var localTitle, localContent string
+// タイトル・本文の差分に加え、どちらかを選ぶと置き換わるほかの項目（抜粋・カテゴリー・スラッグ・アイキャッチ・公開日時）の
+// うち違うものを、表示する形（カテゴリーはこの PC での名前、日時は日本時間の分まで）で並べる。
+func (s *Server) conflictView(c echo.Context, sc SyncConflictResponse, local *article.Article) (remoteConflictView, error) {
+	lang := string(language(c))
+	none := i18n.Translate(lang, "remote_conflict_none")
+	var l article.Article
 	if local != nil {
-		localTitle, localContent = local.Title, local.ContentMarkdown
+		l = *local
 	}
-	rows := lineDiff(localContent, sc.ServerContentMarkdown)
-	changed := localTitle != sc.ServerTitle
+	rows := lineDiff(l.ContentMarkdown, sc.ServerContentMarkdown)
+	textChanged := l.Title != sc.ServerTitle
 	for _, r := range rows {
-		changed = changed || r.Op != "same"
+		textChanged = textChanged || r.Op != "same"
 	}
 	titleOp := "same"
-	if localTitle != sc.ServerTitle {
+	if l.Title != sc.ServerTitle {
 		titleOp = "change"
 	}
+
+	ctx := c.Request().Context()
+	var localCategory struct {
+		Slug string `db:"slug"`
+		Name string `db:"name"`
+	}
+	if local != nil {
+		if err := s.db.GetContext(ctx, &localCategory, `SELECT slug, name FROM categories WHERE id = ?`, l.CategoryID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return remoteConflictView{}, fmt.Errorf("server: conflict view: category: %w", err)
+		}
+	}
+	serverCategoryName := sc.ServerCategory
+	if err := s.db.GetContext(ctx, &serverCategoryName, `SELECT name FROM categories WHERE slug = ?`, sc.ServerCategory); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return remoteConflictView{}, fmt.Errorf("server: conflict view: category: %w", err)
+	}
+	text := func(v string) string { return strings.TrimSpace(normalizeNewlines(v)) }
+	when := func(t *time.Time) string {
+		if t == nil || t.IsZero() {
+			return ""
+		}
+		return t.In(jst).Format("2006/01/02 15:04")
+	}
+	var fields []conflictField
+	add := func(key, localValue, serverValue, localShown, serverShown string) {
+		if localValue == serverValue {
+			return
+		}
+		if localShown == "" {
+			localShown = none
+		}
+		if serverShown == "" {
+			serverShown = none
+		}
+		fields = append(fields, conflictField{Label: i18n.Translate(lang, key), Local: localShown, Server: serverShown})
+	}
+	add("remote_conflict_field_excerpt", text(l.Excerpt), text(sc.ServerExcerpt), text(l.Excerpt), text(sc.ServerExcerpt))
+	add("remote_conflict_field_category", localCategory.Slug, sc.ServerCategory, localCategory.Name, serverCategoryName)
+	add("remote_conflict_field_slug", l.Slug, sc.ServerSlug, l.Slug, sc.ServerSlug)
+	add("remote_conflict_field_featured", strings.TrimSpace(l.FeaturedImage), strings.TrimSpace(sc.ServerFeaturedImage),
+		strings.TrimSpace(l.FeaturedImage), strings.TrimSpace(sc.ServerFeaturedImage))
+	add("remote_conflict_field_published", when(l.PublishedAt), when(sc.ServerPublishedAt), when(l.PublishedAt), when(sc.ServerPublishedAt))
+
 	return remoteConflictView{
 		Code:                  SyncConflictCode,
 		Message:               "公開サーバー側が新しく更新されています",
@@ -185,20 +247,30 @@ func conflictView(sc SyncConflictResponse, local *article.Article) remoteConflic
 		ServerContentMarkdown: sc.ServerContentMarkdown,
 		ServerUpdatedAt:       sc.ServerUpdatedAt,
 		ServerAuthorName:      sc.ServerAuthorName,
-		LocalTitle:            localTitle,
-		TitleRow:              diffRow{Op: titleOp, Left: localTitle, Right: sc.ServerTitle},
+		LocalTitle:            l.Title,
+		TitleRow:              diffRow{Op: titleOp, Left: l.Title, Right: sc.ServerTitle},
 		Rows:                  rows,
-		Changed:               changed,
-	}
+		TextChanged:           textChanged,
+		Fields:                fields,
+		Changed:               textChanged || len(fields) > 0,
+	}, nil
 }
 
 // adoptRemoteRef は公開サーバーで保存できた記事 ref を、この PC の同じ記事に写す。公開サーバーがスラッグを付け直して
 // いれば（同じスラッグの記事があったなど）それに合わせ、公開サーバーの更新日時を次の base_updated_at として残す。
+// sent はこの PC から送った記事（提出）で、送った版の印も残す（MarkSynced）。記事を送らない承認・予約では nil で、
+// この PC の記事の印は前回送った・受け取ったときのまま（その後のこの PC の変更は、送っていない変更のまま）にする。
 // この PC に記事が無ければ何もしない。操作は終わっているため、失敗してもログに残すだけにする。スラッグを写したかを返す。
-func (s *Server) adoptRemoteRef(c echo.Context, ref SyncArticleRef) bool {
+func (s *Server) adoptRemoteRef(c echo.Context, ref SyncArticleRef, sent *article.Article) bool {
 	ctx := c.Request().Context()
-	a, err := s.localArticle(ref.ID)
-	if err != nil || a == nil || ref.ID == "" {
+	a := sent
+	if a == nil {
+		var err error
+		if a, err = s.localArticle(ref.ID); err != nil {
+			return false
+		}
+	}
+	if a == nil || ref.ID == "" || a.ID != ref.ID {
 		return false
 	}
 	adopted := false
@@ -207,11 +279,18 @@ func (s *Server) adoptRemoteRef(c echo.Context, ref SyncArticleRef) bool {
 			c.Logger().Warnf("remote sync: adopt slug %q for article %s: %v", ref.Slug, a.ID, err)
 		} else {
 			adopted = true
+			a.Slug = ref.Slug
 			s.reindexArticle(c, a.ID)
 		}
 	}
 	if !ref.UpdatedAt.IsZero() {
-		if err := s.articles.SetRemoteUpdatedAt(ctx, a.ID, ref.UpdatedAt); err != nil {
+		var err error
+		if sent != nil {
+			err = s.articles.MarkSynced(ctx, sent, ref.UpdatedAt)
+		} else {
+			err = s.articles.SetRemoteUpdatedAt(ctx, a.ID, ref.UpdatedAt)
+		}
+		if err != nil {
 			c.Logger().Warnf("remote sync: remember remote updated_at of article %s: %v", a.ID, err)
 		}
 	}
@@ -268,7 +347,7 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 	ctx := withRemotePatience(c.Request().Context(), nil)
 	out, err := s.sendRemoteArticle(ctx, cfg, a, remoteSendOptions{Base: base, Force: remoteFlag(c, "force")}, c.Logger().Warnf)
 	if err != nil {
-		return remoteSyncFailure(c, err, a)
+		return s.remoteSyncFailure(c, err, a)
 	}
 	key := "remote_resent"
 	switch {
