@@ -109,15 +109,15 @@ type remoteBulkPlan struct {
 }
 
 // remoteBulkArticleIDs はこの PC で公開中（読者に見えている）の記事・固定ページの ID を、公開日時の古い順に返す。
-// ただし親ページも送る子ページは親の後にする（parentsFirst。公開サーバーで子ページを親の下に置けるように）。
+// ただし親ページも送る子ページは親の後にする、翻訳は原文の後に送る。
 func (s *Server) remoteBulkArticleIDs(ctx context.Context) ([]string, error) {
-	var rows []idParent
-	err := s.db.SelectContext(ctx, &rows, `SELECT a.id, COALESCE(a.parent_id, '') AS parent_id FROM articles a WHERE `+publishedCondition+`
+	var rows []syncDependency
+	err := s.db.SelectContext(ctx, &rows, `SELECT a.id, COALESCE(a.parent_id, '') AS parent_id, COALESCE(a.source_article_id, '') AS source_article_id FROM articles a WHERE `+publishedCondition+`
 		ORDER BY julianday(a.published_at), a.id`, article.StatusPublished, clockNow().UTC())
 	if err != nil {
 		return nil, fmt.Errorf("server: remote bulk sync: list articles: %w", err)
 	}
-	return parentsFirst(rows), nil
+	return dependenciesFirst(rows), nil
 }
 
 // remoteBulkPlanFor は一括同期で送る記事と添付資料の数を数える。

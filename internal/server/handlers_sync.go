@@ -33,6 +33,7 @@ import (
 	"sorus/internal/image"
 	"sorus/internal/lock"
 	"sorus/internal/mcp"
+	"sorus/internal/revision"
 	"sorus/internal/theme"
 )
 
@@ -465,7 +466,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		}
 	}
 	a := &article.Article{ID: id, AuthorID: userID, CategoryID: catID}
-	save := s.articles.Create
+	var read *article.Article
 	if existing != nil {
 		if err := checkSyncEditable(existing, publish); err != nil {
 			return err
@@ -490,10 +491,8 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if req.BaseUpdatedAt == nil || !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
 			return s.syncConflict(c, a)
 		}
-		read := *a
-		save = func(next *article.Article) error {
-			return s.saveSyncIfUnchanged(next, &read, syncActorName(claims), req.ClientID, req.Force)
-		}
+		original := *a
+		read = &original
 		if catID != 0 {
 			a.CategoryID = catID
 		}
@@ -503,78 +502,124 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		}
 	}
 
-	a.Title = title
-	// 更新でスラッグを省略した場合は、タイトルから作り直さず現在のスラッグを保つ。
-	if slug := strings.TrimSpace(in.Slug); slug != "" || existing == nil {
-		a.Slug = slug
-	}
-	// 種類を省略した場合は、新しい記事は post（article.Service.Save の既定）、更新では現在の種類を保つ。
-	if kind != "" {
-		a.Kind = kind
-	}
-	if a.Kind == article.KindPage {
-		slug := a.Slug
-		if slug == "" {
-			slug = a.Title
+	full := publish && in.Status != ""
+	if full {
+		if in.Status != article.StatusPublished {
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "公開する記事の状態を確認してください")
 		}
-		// 管理画面と同じく、予約語と同期 API のパスの先頭部分を拒否する（画像を保存する前に断る）。
-		if slug = article.NormalizeSlug(slug); s.articles.IsReservedPageSlug(slug) {
-			return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(string(i18n.JA), "reserved_page_slug", slug))
+		if in.PublishedAt == nil {
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "公開日時を指定してください")
 		}
-	}
-	a.ContentMarkdown = normalizeNewlines(in.ContentMarkdown)
-	a.Excerpt = strings.TrimSpace(normalizeNewlines(in.Excerpt))
-	// アイキャッチを送らない古いローカル CMS からの更新では今の値を保ち、空文字なら外す。
-	if featuredImage != nil {
-		a.FeaturedImage = *featuredImage
-	}
-	if lang := strings.TrimSpace(in.Lang); lang != "" {
-		a.Lang = lang
-	}
-	if groupID := strings.TrimSpace(in.TranslationGroupID); groupID != "" {
-		if !syncArticleIDPattern.MatchString(groupID) {
-			return echo.NewHTTPError(http.StatusBadRequest, "translation_group_id の形式が正しくありません")
-		}
-		a.TranslationGroupID = groupID
-	}
-	if sourceID := strings.TrimSpace(in.SourceArticleID); sourceID != "" {
-		if !syncArticleIDPattern.MatchString(sourceID) {
-			return echo.NewHTTPError(http.StatusBadRequest, "source_article_id の形式が正しくありません")
-		}
-		a.SourceArticleID = sql.NullString{String: sourceID, Valid: true}
-	}
-	if err := s.applySyncHierarchy(ctx, a, in.ParentID, in.SortOrder); err != nil {
-		return err
-	}
-	if publish {
-		a.Status = article.StatusPublished
-		now := time.Now().UTC()
-		if a.PublishedAt == nil || a.PublishedAt.After(now) {
-			a.PublishedAt = &now
-		}
-		// PC での公開日時が過去なら、その日時にそろえる（一括同期で送った古い記事が新着として並ばないように）。
-		// 未来の日時は即時公開の要求として扱わず（予約は schedule_article を使う）、今までどおりにする。
-		if in.PublishedAt != nil && !in.PublishedAt.IsZero() && !in.PublishedAt.After(now) {
-			t := in.PublishedAt.UTC()
-			a.PublishedAt = &t
+		if err := s.applyWire(ctx, a, *in); err != nil {
+			return err
 		}
 	} else {
-		a.Status = article.StatusReview
-	}
-
-	created, urls, err := s.saveSyncImages(req.Images)
-	if err != nil {
-		return err
+		a.Title = title
+		// 更新でスラッグを省略した場合は、タイトルから作り直さず現在のスラッグを保つ。
+		if slug := strings.TrimSpace(in.Slug); slug != "" || existing == nil {
+			a.Slug = slug
+		}
+		// 種類を省略した場合は、新しい記事は post（article.Service.Save の既定）、更新では現在の種類を保つ。
+		if kind != "" {
+			a.Kind = kind
+		}
+		if a.Kind == article.KindPage {
+			slug := a.Slug
+			if slug == "" {
+				slug = a.Title
+			}
+			// 管理画面と同じく、予約語と同期 API のパスの先頭部分を拒否する（画像を保存する前に断る）。
+			if slug = article.NormalizeSlug(slug); s.articles.IsReservedPageSlug(slug) {
+				return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(string(i18n.JA), "reserved_page_slug", slug))
+			}
+		}
+		a.ContentMarkdown = normalizeNewlines(in.ContentMarkdown)
+		a.Excerpt = strings.TrimSpace(normalizeNewlines(in.Excerpt))
+		// アイキャッチを送らない古いローカル CMS からの更新では今の値を保ち、空文字なら外す。
+		if featuredImage != nil {
+			a.FeaturedImage = *featuredImage
+		}
+		if lang := strings.TrimSpace(in.Lang); lang != "" {
+			a.Lang = lang
+		}
+		if groupID := strings.TrimSpace(in.TranslationGroupID); groupID != "" {
+			if !syncArticleIDPattern.MatchString(groupID) {
+				return echo.NewHTTPError(http.StatusBadRequest, "translation_group_id の形式が正しくありません")
+			}
+			a.TranslationGroupID = groupID
+		}
+		if sourceID := strings.TrimSpace(in.SourceArticleID); sourceID != "" {
+			if !syncArticleIDPattern.MatchString(sourceID) {
+				return echo.NewHTTPError(http.StatusBadRequest, "source_article_id の形式が正しくありません")
+			}
+			a.SourceArticleID = sql.NullString{String: sourceID, Valid: true}
+		}
+		if err := s.applySyncHierarchy(ctx, a, in.ParentID, in.SortOrder); err != nil {
+			return err
+		}
+		if publish {
+			a.Status = article.StatusPublished
+			now := time.Now().UTC()
+			if a.PublishedAt == nil || a.PublishedAt.After(now) {
+				a.PublishedAt = &now
+			}
+			// PC での公開日時が過去なら、その日時にそろえる（一括同期で送った古い記事が新着として並ばないように）。
+			// 未来の日時は即時公開の要求として扱わず（予約は schedule_article を使う）、今までどおりにする。
+			if in.PublishedAt != nil && !in.PublishedAt.IsZero() && !in.PublishedAt.After(now) {
+				t := in.PublishedAt.UTC()
+				a.PublishedAt = &t
+			}
+		} else {
+			a.Status = article.StatusReview
+		}
 	}
 	if syncBeforeArticleWrite != nil {
 		syncBeforeArticleWrite(a.ID)
 	}
-	if err := save(a); err != nil {
+	var urls []string
+	var fingerprint string
+	before := func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+		if read == nil {
+			return nil
+		}
+		cur, err := storedSyncArticle(ctx, conn, a.ID)
+		if err != nil {
+			return err
+		}
+		if req.BaseFingerprint != "" && req.BaseFingerprint != cur.fingerprint() {
+			return article.ErrChanged
+		}
+		return checkSyncCheckout(&article.Article{CheckedOutBy: cur.CheckedOutBy, CheckedOutClient: cur.CheckedOutClient, CheckedOutAt: cur.CheckedOutAt}, syncActorName(claims), req.ClientID, req.Force, now)
+	}
+	after := func(ctx context.Context, conn *sqlx.Conn, stored *article.Article) error {
+		comment := "同期で提出"
+		if publish {
+			comment = "同期で直接公開"
+		}
+		if _, _, err := revision.SnapshotIn(ctx, conn, stored.UpdatedAt, stored, userID, comment); err != nil {
+			return err
+		}
+		if full {
+			p, err := storedSyncArticle(ctx, conn, stored.ID)
+			if err != nil {
+				return err
+			}
+			expected := *in
+			expected.Slug = p.Slug
+			fingerprint = p.fingerprint()
+			if fingerprint == "" || fingerprint != expected.fingerprint() {
+				return echo.NewHTTPError(http.StatusUnprocessableEntity, "記事を同じ内容で保存できませんでした。カテゴリーや公開日時を確認してください")
+			}
+		}
+		var err error
+		urls, err = s.saveSyncImages(req.Images)
+		return err
+	}
+	if err := s.articles.SaveTransfer(ctx, a, read, full, before, after); err != nil {
 		var he *echo.HTTPError
 		switch {
 		case errors.Is(err, article.ErrChanged):
 			// 版を確かめてから書き込むまで（画像の保存中など）に、別の保存（変更案の採用など）が入った。今の版を返して PC で選んでもらう。
-			removeFiles(created)
 			cur, gerr := s.articles.GetByID(a.ID)
 			if gerr != nil {
 				return gerr
@@ -582,14 +627,12 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 			return s.syncConflict(c, cur)
 		case errors.As(err, &he):
 			// 書き込みの直前に、ほかの PC が編集中の印を付けた（saveSyncIfUnchanged）。
-			removeFiles(created)
 			return he
 		}
 		if errors.Is(err, article.ErrExists) {
 			// 同時に作成した提出が、この要求で保存した画像を同じ内容の保存済みの画像として参照しているため削除しない。
 			return echo.NewHTTPError(http.StatusConflict, "同じ記事 ID の記事が同時に作成されました。もう一度提出してください")
 		}
-		removeFiles(created)
 		if errors.Is(err, article.ErrInvalidParent) || errors.Is(err, article.ErrHasChildPages) {
 			return echo.NewHTTPError(http.StatusUnprocessableEntity, "固定ページの親子関係が正しくないため保存できませんでした（自分の子ページを親にした・子ページのある固定ページを記事にした など）")
 		}
@@ -601,10 +644,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 	s.reindexArticle(c, a.ID)
 	s.clearSyncCheckout(c, a)
 	if publish {
-		s.syncSnapshot(c, a, userID, "同期で直接公開")
 		s.trackScheduled(c, a.ID)
-	} else {
-		s.syncSnapshot(c, a, userID, "同期で提出")
 	}
 
 	ref, err := s.syncArticleRef(ctx, a)
@@ -612,10 +652,11 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		return err
 	}
 	out := SyncSubmitResponse{
-		Action:  responseAction,
-		Created: existing == nil,
-		Article: ref,
-		Images:  urls,
+		Fingerprint: fingerprint,
+		Action:      responseAction,
+		Created:     existing == nil,
+		Article:     ref,
+		Images:      urls,
 	}
 	if publish {
 		// PC が添付資料の無い記事の sync_attachments を省けるよう、公開サーバーにあるこの記事の添付資料の数を返す。
@@ -670,37 +711,27 @@ func (s *Server) validateSyncImages(images []SyncImage) error {
 	return nil
 }
 
-// saveSyncImages は検査済みの images を UploadDir に同じファイル名で保存し、この要求で新しく作成したファイルの
-// パスと、全画像の配信 URL を返す。同じ名前のファイルが既にあれば、内容が同じなら保存済みとして扱い、
-// 異なれば上書きせずに 409 を返す。失敗した場合は、この要求で作成したファイルを削除する。
-func (s *Server) saveSyncImages(images []SyncImage) (created, urls []string, err error) {
-	urls = make([]string, 0, len(images))
-	defer func() {
-		if err != nil {
-			removeFiles(created)
-			created = nil
-		}
-	}()
+// Published files are shared by articles and the media library. Once linked,
+// a file can be referenced by a different transaction and must stay in place.
+func (s *Server) saveSyncImages(images []SyncImage) ([]string, error) {
+	urls := make([]string, 0, len(images))
 	for _, img := range images {
 		dst := filepath.Join(s.cfg.UploadDir, img.Name)
-		werr := writeFileExclusive(dst, img.Data)
-		switch {
-		case errors.Is(werr, fs.ErrExist):
-			current, rerr := os.ReadFile(dst)
-			if rerr != nil {
-				return created, nil, fmt.Errorf("server: sync image: %w", rerr)
+		err := writeFileExclusive(dst, img.Data)
+		if errors.Is(err, fs.ErrExist) {
+			current, err := os.ReadFile(dst)
+			if err != nil {
+				return nil, err
 			}
 			if !bytes.Equal(current, img.Data) {
-				return created, nil, echo.NewHTTPError(http.StatusConflict, "同じ名前の別の画像が既に保存されています: "+img.Name)
+				return nil, echo.NewHTTPError(http.StatusConflict, "同じ名前の別の画像が既に保存されています: "+img.Name)
 			}
-		case werr != nil:
-			return created, nil, werr
-		default:
-			created = append(created, dst)
+		} else if err != nil {
+			return nil, err
 		}
 		urls = append(urls, UploadURLPrefix+img.Name)
 	}
-	return created, urls, nil
+	return urls, nil
 }
 
 // writeFileExclusive は data を一時ファイルに書き切ってから dst にハードリンクする。dst が既にあれば
@@ -729,12 +760,6 @@ func writeFileExclusive(dst string, data []byte) error {
 		return fmt.Errorf("server: sync image: link: %w", err)
 	}
 	return nil
-}
-
-func removeFiles(paths []string) {
-	for _, p := range paths {
-		os.Remove(p)
-	}
 }
 
 // syncPendingSelect は fetch_pending で返す記事の列と結合。WHERE 以降は呼び出し側が付ける。
@@ -842,7 +867,7 @@ func (s *Server) syncPullArticle(c echo.Context, claims *auth.Claims, req *SyncR
 		p.CheckedOutBy, p.CheckedOutClient, p.CheckedOutAt = "", "", nil
 	}
 	images := []string{}
-	for _, hash := range referencedImageHashes(p.ContentMarkdown + "\n" + p.FeaturedImage) {
+	for _, hash := range referencedImageHashes(p.ContentMarkdown + "\n" + p.imageURL()) {
 		for _, variant := range remoteImageVariants {
 			name := hash + "-" + variant + ".webp"
 			if _, err := os.Stat(filepath.Join(s.cfg.UploadDir, name)); err == nil {
@@ -1531,45 +1556,15 @@ func checkSyncCheckout(a *article.Article, actor, clientID string, force bool, n
 // syncBeforeArticleWrite はテストだけが設定する。同期の全文保存が版を確かめた後・記事を書き込む直前に呼ぶ。
 var syncBeforeArticleWrite func(id string)
 
-// saveSyncIfUnchanged は、同期で送られた既存の記事の全文 next を、保存済みの記事が read（送られた版 base_updated_at と
-// 一致した版）のままのときだけ保存する。版とチェックアウト（checkSyncCheckout）は記事の書き込みと同じトランザクションで
-// 確かめ、版が変わっていれば article.ErrChanged、ほかの PC が編集中なら 409 の echo.HTTPError を返して何も書かない。
-// 同じ利用者の編集ロックを通る別の要求（一括同期と変更案の採用など）が、照合から書き込みまでの間に保存しても上書きしない。
-func (s *Server) saveSyncIfUnchanged(next, read *article.Article, actor, clientID string, force bool) error {
-	return s.articles.SaveIfUnchanged(next, read, func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
-		var cur article.Article
-		if err := conn.GetContext(ctx, &cur, `SELECT checked_out_by, checked_out_at, checked_out_client FROM articles WHERE id = ?`, next.ID); err != nil {
-			return fmt.Errorf("server: sync save: read checkout: %w", err)
-		}
-		return checkSyncCheckout(&cur, actor, clientID, force, now)
-	})
-}
-
-// syncConflict は、PC が最後に取得したときから記事 a が公開サーバーで変わっていたときの 409 の応答を書く。
-// PC が差分を見せられるよう、公開サーバーの今のタイトル・本文・更新日時・執筆者と、選ぶと置き換わるほかの項目（スラッグ・
-// 抜粋・カテゴリー・アイキャッチ・公開日時）を返す。
+// syncConflict returns the complete snapshot and its version in one read.
 func (s *Server) syncConflict(c echo.Context, a *article.Article) error {
-	names, err := s.userNames(c, []string{a.AuthorID})
-	if err != nil {
-		return err
-	}
-	ref, err := s.syncArticleRef(c.Request().Context(), a)
+	p, err := storedSyncArticle(c.Request().Context(), s.db, a.ID)
 	if err != nil {
 		return err
 	}
 	return c.JSON(http.StatusConflict, SyncConflictResponse{
-		Code:                  SyncConflictCode,
-		Message:               "PC で取得した後に、公開サーバーでこの記事が変更されました。保存していません。公開サーバーの内容を確かめてください",
-		ArticleID:             a.ID,
-		ServerUpdatedAt:       a.UpdatedAt,
-		ServerTitle:           a.Title,
-		ServerContentMarkdown: a.ContentMarkdown,
-		ServerAuthorName:      names[a.AuthorID],
-		ServerSlug:            a.Slug,
-		ServerExcerpt:         a.Excerpt,
-		ServerCategory:        ref.Category,
-		ServerFeaturedImage:   a.FeaturedImage,
-		ServerPublishedAt:     a.PublishedAt,
+		Code: SyncConflictCode, Message: "公開サーバーの記事が変わりました。内容を確認してください",
+		Article: p.SyncArticle, ServerUpdatedAt: p.UpdatedAt, ServerAuthorName: p.AuthorName,
 	})
 }
 

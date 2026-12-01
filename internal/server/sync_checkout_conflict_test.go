@@ -237,8 +237,8 @@ func TestSyncSubmitConflictOnStaleBase(t *testing.T) {
 	rec := env.call(editor, stale)
 	expectSyncStatus(t, rec, http.StatusConflict)
 	res := decodeSync[SyncConflictResponse](t, rec)
-	if res.Code != SyncConflictCode || res.ArticleID != id || res.ServerTitle != "PC の題" ||
-		res.ServerContentMarkdown != "PC の本文" || !res.ServerUpdatedAt.Equal(cur.UpdatedAt) || res.ServerAuthorName == "" {
+	if res.Code != SyncConflictCode || res.Article.ID != id || res.Article.Title != "PC の題" ||
+		res.Article.ContentMarkdown != "PC の本文" || !res.ServerUpdatedAt.Equal(cur.UpdatedAt) || res.ServerAuthorName == "" {
 		t.Errorf("conflict response = %+v (server updated %v)", res, cur.UpdatedAt)
 	}
 	if a := env.getArticle(id); a.Title != "PC の題" {
@@ -552,7 +552,7 @@ func TestSyncFullSaveRechecksInWriteTransaction(t *testing.T) {
 			expectSyncStatus(t, rec, http.StatusConflict)
 			cur := env.getArticle(id)
 			res := decodeSync[SyncConflictResponse](t, rec)
-			if res.Code != SyncConflictCode || res.ServerTitle != "採用した案の題" || !res.ServerUpdatedAt.Equal(cur.UpdatedAt) {
+			if res.Code != SyncConflictCode || res.Article.Title != "採用した案の題" || !res.ServerUpdatedAt.Equal(cur.UpdatedAt) {
 				t.Errorf("conflict = %+v (current %v)", res, cur.UpdatedAt)
 			}
 			if cur.Title != "採用した案の題" || cur.Status != article.StatusReview {

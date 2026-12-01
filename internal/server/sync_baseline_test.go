@@ -1,0 +1,360 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+	"sorus/internal/article"
+	"sorus/internal/auth"
+	"sorus/internal/database"
+	"sorus/internal/mcp"
+)
+
+func TestRemotePartialOperationAndNextFullSend(t *testing.T) {
+	for _, action := range []string{"publish", "schedule"} {
+		for _, state := range []string{"clean", "edited", "unrecorded"} {
+			t.Run(action+"/"+state, func(t *testing.T) {
+				e := newPCUXEnv(t, "desk", auth.RoleEditor)
+				ed := e.local.loggedIn(chief)
+				id := e.remote.seedReview("A", "partial")
+				expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/import", nil, nil), http.StatusOK)
+				local := e.local.mustGetArticle(id)
+				switch state {
+				case "edited":
+					local.ContentMarkdown = "PC only"
+					if err := e.local.server.articles.Save(local); err != nil {
+						t.Fatal(err)
+					}
+				case "unrecorded":
+					if _, err := e.local.db.Exec("UPDATE articles SET remote_fingerprint='' WHERE id=?", id); err != nil {
+						t.Fatal(err)
+					}
+				}
+				old := e.local.mustGetArticle(id)
+				at := bumpRemote(t, e, id, "B", "server only")
+				form := url.Values{"base_updated_at": {at.Format(time.RFC3339Nano)}, "publish_at": {time.Now().In(jst).Add(48 * time.Hour).Format("2006-01-02T15:04")}}
+				expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/"+action, form, nil), http.StatusOK)
+				got := e.local.mustGetArticle(id)
+				if state == "clean" {
+					remote := e.remote.getArticle(id)
+					if got.Status != remote.Status || !sameInstant(got.PublishedAt, *remote.PublishedAt) || got.ContentMarkdown != "server only" || !sameInstant(got.RemoteUpdatedAt, remote.UpdatedAt) {
+						t.Fatalf("partial operation did not pull the full version: %+v", got)
+					}
+				} else if got.RemoteFingerprint != old.RemoteFingerprint || !sameInstant(got.RemoteUpdatedAt, *old.RemoteUpdatedAt) || got.ContentMarkdown != old.ContentMarkdown {
+					t.Fatalf("partial operation changed the PC copy or baseline: %+v", got)
+				}
+				e.remote.seedProposal(id, "proposal", mcp.ProposalChanges{Title: strPtr("approved")})
+				_, path, values := openRemoteProposal(t, ed, id)
+				expectStatus(t, submitProposal(ed, path, values, SyncProposalAccept), http.StatusSeeOther)
+				got = e.local.mustGetArticle(id)
+				if (got.Title == "approved") != (state == "clean") {
+					t.Fatalf("PC title after proposal = %q", got.Title)
+				}
+				_, err := e.local.server.sendRemoteArticle(t.Context(), e.local.server.loadRemoteConfig(), got, remoteSendOptions{}, t.Logf)
+				if state == "clean" && err != nil || state != "clean" && !isRemoteConflict(err) {
+					t.Fatalf("next full send: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestSyncConflictKeepsImageSharedBySuccessfulSave(t *testing.T) {
+	e := newSyncEnv(t)
+	token := e.token("desk", auth.RoleEditor)
+	id := e.seedReview("original", "shared")
+	img := localImages(t, 32, 24)[0]
+	body := "![](" + UploadURLPrefix + img.Name + ")"
+	setSyncWriteHook(t, func(id string) {
+		expectSyncStatus(t, e.call(token, submitRequest(SyncArticle{ID: "other", Title: "shared", ContentMarkdown: body}, img)), http.StatusOK)
+		a := e.getArticle(id)
+		a.Title = "later"
+		if err := e.server.articles.Save(a); err != nil {
+			t.Fatal(err)
+		}
+	})
+	expectSyncStatus(t, e.call(token, e.latest(submitRequest(SyncArticle{ID: id, Title: "stale", ContentMarkdown: body}, img))), http.StatusConflict)
+	if !strings.Contains(e.getArticle("other").ContentMarkdown, img.Name) {
+		t.Fatal("missing image reference")
+	}
+	expectSyncStatus(t, e.get(UploadURLPrefix+img.Name), http.StatusOK)
+}
+
+func TestRemotePullChecksDisplayedVersion(t *testing.T) {
+	e := newPCUXEnv(t, "desk", auth.RoleEditor)
+	id := "live"
+	newLivePair(t, e, id, "A", "original")
+	shown := bumpRemote(t, e, id, "B", "second")
+	bumpRemote(t, e, id, "C", "third")
+	var diff remoteConflictView
+	expectStatus(t, e.local.loggedIn(chief).postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{"base_updated_at": {shown.Format(time.RFC3339Nano)}}, &diff), http.StatusConflict)
+	if diff.ServerTitle != "C" || e.local.mustGetArticle(id).Title != "A" {
+		t.Fatalf("pull replaced an unseen version: %+v", diff)
+	}
+}
+
+func TestRemoteMigratedArticleFirstTransfer(t *testing.T) {
+	db, err := database.Connect(filepath.Join(t.TempDir(), "pc.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := database.MigrateTo(db, 17); err != nil {
+		t.Fatal(err)
+	}
+	when := time.Date(2038, 1, 1, 12, 0, 0, 0, time.UTC)
+	version := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := db.Exec("INSERT INTO users(id,username,password_hash,role) VALUES('editor','editor','x','editor')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO categories(id,name,slug) VALUES(1,'General','general')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO articles(id,title,slug,content_markdown,category_id,author_id,status,published_at,remote_updated_at) VALUES('old','A','old','PC text',1,'editor','published',?,?)", when, version); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.MigrateTo(db, 18); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{db: db, articles: article.NewService(db)}
+	a, err := s.articles.GetByID("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.RemoteFingerprint != "" || a.ContentMarkdown != "PC text" || !sameInstant(a.PublishedAt, when) || !sameInstant(a.RemoteUpdatedAt, version) {
+		t.Fatalf("v18 row: %+v", a)
+	}
+	// A V18 receipt derived from local IDs or a partial operation cannot
+	// authorize the first send with the wire-format protocol.
+	if _, err := db.Exec("UPDATE articles SET remote_fingerprint='legacy' WHERE id='old'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	a, err = s.articles.GetByID("old")
+	if err != nil || a.RemoteFingerprint != "" || !sameInstant(a.RemoteUpdatedAt, version) {
+		t.Fatalf("migration did not invalidate legacy receipt: %+v, %v", a, err)
+	}
+	wire, err := s.remoteSyncArticle(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := SyncPendingArticle{SyncArticle: wire, UpdatedAt: version.Add(time.Hour)}
+	p.ContentMarkdown = "Server text"
+	if err := s.receiveArticle(t.Context(), &p, a, "editor", "proposal", true); !errors.Is(err, errLocalUnsent) {
+		t.Fatalf("unconfirmed migrated copy: %v", err)
+	}
+	if err := s.receiveArticle(t.Context(), &p, a, "editor", "pull", false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.articles.GetByID("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RemoteFingerprint != p.fingerprint() || !sameInstant(got.RemoteUpdatedAt, p.UpdatedAt) || got.ContentMarkdown != p.ContentMarkdown || !sameInstant(got.PublishedAt, when) {
+		t.Fatalf("first receive: %+v", got)
+	}
+}
+
+func TestRemoteBulkTransfersOutdatedMark(t *testing.T) {
+	e := newPCUXEnv(t, "desk", auth.RoleEditor)
+	newLivePairWith(t, e, article.Article{ID: "source", Title: "原文", Slug: "source", Status: article.StatusPublished, AuthorID: studentA.ID})
+	newLivePairWith(t, e, article.Article{ID: "translation", Title: "Translation", Slug: "translation", Lang: "en", TranslationGroupID: "source", Status: article.StatusPublished, AuthorID: studentA.ID})
+	if _, err := e.local.db.Exec("UPDATE articles SET is_outdated=1 WHERE id='translation'"); err != nil {
+		t.Fatal(err)
+	}
+	adm := e.local.loggedIn(admin)
+	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
+	if st := waitRemoteBulk(t, adm); len(st.Failures) != 0 || st.Articles != 2 {
+		t.Fatalf("bulk: %+v", st)
+	}
+	got := e.local.mustGetArticle("translation")
+	remote := e.remote.getArticle(got.ID)
+	if !remote.IsOutdated || e.local.server.checkSynced(t.Context(), got) != nil || !sameInstant(got.RemoteUpdatedAt, remote.UpdatedAt) {
+		t.Fatalf("baseline: %+v, server outdated: %v", got, remote.IsOutdated)
+	}
+}
+
+func TestRemoteReceiveRollback(t *testing.T) {
+	e := newPCUXEnv(t, "desk", auth.RoleEditor)
+	newLivePair(t, e, "receive", "original", "PC")
+	old := e.local.mustGetArticle("receive")
+	at := bumpRemote(t, e, old.ID, "changed", "server")
+	path := "/admin/remote/pending/" + old.ID + "/pull-latest"
+	form := url.Values{"base_updated_at": {at.Format(time.RFC3339Nano)}}
+	ed := e.local.loggedIn(chief)
+	if _, err := e.local.db.Exec("CREATE TRIGGER interrupt_receipt BEFORE UPDATE OF remote_fingerprint ON articles BEGIN SELECT RAISE(ABORT,'interrupted'); END"); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, ed.postJSON(path, form, nil), http.StatusInternalServerError)
+	got := e.local.mustGetArticle(old.ID)
+	if got.Title != old.Title || got.ContentMarkdown != old.ContentMarkdown || got.RemoteFingerprint != old.RemoteFingerprint || !sameInstant(got.RemoteUpdatedAt, *old.RemoteUpdatedAt) || e.local.countRows("SELECT COUNT(*) FROM article_revisions WHERE article_id=?", old.ID) != 0 {
+		t.Fatalf("partial receive: %+v", got)
+	}
+	if _, err := e.local.db.Exec("DROP TRIGGER interrupt_receipt"); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, ed.postJSON(path, form, nil), http.StatusOK)
+	got = e.local.mustGetArticle(old.ID)
+	if got.ContentMarkdown != "server" || !sameInstant(got.RemoteUpdatedAt, at) || e.local.server.checkSynced(t.Context(), got) != nil {
+		t.Fatalf("retry: %+v", got)
+	}
+	// A request can also be cancelled after the article UPDATE has executed.
+	next := *got
+	next.Title = "interrupted"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := e.local.server.articles.SaveTransfer(ctx, &next, got, true, nil, func(context.Context, *sqlx.Conn, *article.Article) error { cancel(); return nil })
+	if !errors.Is(err, context.Canceled) || e.local.mustGetArticle(old.ID).Title != got.Title {
+		t.Fatalf("cancelled write committed: %v", err)
+	}
+}
+
+func TestRemoteScheduledPullNeedsLocalEditor(t *testing.T) {
+	e := newPCUXEnv(t, "desk", auth.RoleEditor)
+	at := time.Now().UTC().Add(48 * time.Hour)
+	newLivePairWith(t, e, article.Article{ID: "scheduled", Title: "予約", Slug: "scheduled", ContentMarkdown: "PC", AuthorID: chief.ID, Status: article.StatusPublished, PublishedAt: &at})
+	shown := bumpRemote(t, e, "scheduled", "予約", "server")
+	expectStatus(t, e.local.loggedIn(studentA).postJSON("/admin/remote/pending/scheduled/pull-latest", url.Values{"base_updated_at": {shown.Format(time.RFC3339Nano)}}, nil), http.StatusForbidden)
+	got := e.local.mustGetArticle("scheduled")
+	if got.ContentMarkdown != "PC" || !sameInstant(got.PublishedAt, at) {
+		t.Fatalf("scheduled PC article changed: %+v", got)
+	}
+}
+
+func TestRemotePullDraftOverPublishedCopy(t *testing.T) {
+	e := newPCUXEnv(t, "desk", auth.RoleEditor)
+	newLivePair(t, e, "withdrawn", "Published", "PC")
+	r := e.remote.getArticle("withdrawn")
+	r.Status, r.PublishedAt, r.ContentMarkdown = article.StatusDraft, nil, "withdrawn on server"
+	if err := e.remote.server.articles.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	path := "/admin/remote/pending/withdrawn/pull-latest"
+	form := url.Values{"base_updated_at": {r.UpdatedAt.Format(time.RFC3339Nano)}}
+	expectStatus(t, e.local.loggedIn(studentA).postJSON(path, form, nil), http.StatusForbidden)
+	expectStatus(t, e.local.loggedIn(chief).postJSON(path, form, nil), http.StatusOK)
+	got := e.local.mustGetArticle(r.ID)
+	if got.Status != article.StatusDraft || got.PublishedAt != nil || got.ContentMarkdown != r.ContentMarkdown || e.local.server.checkSynced(t.Context(), got) != nil {
+		t.Fatalf("received %+v", got)
+	}
+}
+
+func TestRemoteBulkFirstTransferOfTranslation(t *testing.T) {
+	e := newPCUXEnv(t, "desk", auth.RoleEditor)
+	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	source := article.Article{ID: "z-source", Slug: "original", Title: "原文", AuthorID: chief.ID, Status: article.StatusPublished, PublishedAt: &past}
+	seedArticle(t, e.local.db, source)
+	tr := source
+	tr.ID, tr.Title, tr.Slug, tr.Lang = "a-translation", "Translation", "translated", "en"
+	tr.SourceArticleID.String, tr.SourceArticleID.Valid = source.ID, true
+	tr.TranslationGroupID, tr.IsOutdated = source.ID, true
+	seedArticle(t, e.local.db, tr)
+	adm := e.local.loggedIn(admin)
+	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
+	if st := waitRemoteBulk(t, adm); len(st.Failures) != 0 || st.Articles != 2 {
+		t.Fatalf("bulk: %+v", st)
+	}
+	got := e.remote.getArticle(tr.ID)
+	if got.SourceArticleID != tr.SourceArticleID || !got.IsOutdated {
+		t.Fatalf("translated article lost metadata: %+v", got)
+	}
+}
+
+func TestRemoteCategoryRenameKeepsPCProposalEdits(t *testing.T) {
+	e := newPCUXEnv(t, "desk", auth.RoleEditor)
+	newLivePair(t, e, "renamed", "Original", "text")
+	old := e.local.mustGetArticle("renamed")
+	if _, err := e.local.db.Exec("UPDATE categories SET slug='renamed-category' WHERE id=?", old.CategoryID); err != nil {
+		t.Fatal(err)
+	}
+	e.remote.seedProposal(old.ID, "proposal", mcp.ProposalChanges{Title: strPtr("Changed")})
+	ed := e.local.loggedIn(chief)
+	_, path, values := openRemoteProposal(t, ed, old.ID)
+	expectStatus(t, submitProposal(ed, path, values, SyncProposalAccept), http.StatusSeeOther)
+	got := e.local.mustGetArticle(old.ID)
+	if got.Title != old.Title || got.RemoteFingerprint != old.RemoteFingerprint || !equalSyncDate(got.RemoteUpdatedAt, old.RemoteUpdatedAt) {
+		t.Fatalf("server proposal replaced PC-only category edit: %+v", got)
+	}
+	var conflict remoteConflictView
+	expectStatus(t, ed.postJSON("/admin/remote/articles/renamed/publish", nil, &conflict), http.StatusConflict)
+	if len(conflict.Fields) != 1 || !strings.Contains(conflict.Fields[0].Local, "renamed-category") || conflict.ServerTitle != "Changed" {
+		t.Fatalf("conflict: %+v", conflict)
+	}
+}
+
+func TestRemoteDiffAndFingerprintCoverWireFields(t *testing.T) {
+	e := newPCUXEnv(t, "desk", auth.RoleEditor)
+	newLivePair(t, e, "fields", "Title", "text")
+	local := e.local.mustGetArticle("fields")
+	s := e.local.server
+	wire, err := s.remoteSyncArticle(t.Context(), local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := s.echo.NewContext(httptest.NewRequest("GET", "/", nil), httptest.NewRecorder())
+	diff := func(w SyncArticle) remoteConflictView {
+		t.Helper()
+		view, err := s.conflictView(c, SyncConflictResponse{Article: w}, local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	same := *wire.PublishedAt
+	same = same.In(jst)
+	peer := wire
+	peer.PublishedAt = &same
+	if view := diff(peer); peer.fingerprint() != wire.fingerprint() || view.Changed {
+		t.Fatalf("same instant in another zone: %+v", view)
+	}
+	// Every field except the article identity must affect the diff and hash.
+	for i := 0; i < reflect.TypeOf(wire).NumField(); i++ {
+		field := reflect.TypeOf(wire).Field(i)
+		if field.Name == "ID" {
+			continue
+		}
+		t.Run(field.Name, func(t *testing.T) {
+			peer := wire
+			v := reflect.ValueOf(&peer).Elem().Field(i)
+			switch v.Interface().(type) {
+			case string, article.Kind, article.Status:
+				v.SetString("different")
+			case *time.Time:
+				later := wire.PublishedAt.Add(time.Nanosecond)
+				v.Set(reflect.ValueOf(&later))
+			case *string:
+				changed := "different"
+				v.Set(reflect.ValueOf(&changed))
+			case *int:
+				order := 17
+				v.Set(reflect.ValueOf(&order))
+			case bool:
+				v.SetBool(!v.Bool())
+			default:
+				t.Fatalf("missing test value for %s", field.Name)
+			}
+			view := diff(peer)
+			if peer.fingerprint() == wire.fingerprint() || !view.Changed {
+				t.Fatalf("%s missing from fingerprint or diff", field.Name)
+			}
+			if field.Name == "Title" || field.Name == "ContentMarkdown" {
+				if !view.TextChanged {
+					t.Fatal("history notice missing")
+				}
+			} else if len(view.Fields) != 1 || view.Fields[0].Local == view.Fields[0].Server || view.TextChanged {
+				t.Fatalf("%s not displayed distinctly: %+v", field.Name, view)
+			}
+		})
+	}
+}

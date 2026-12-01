@@ -76,7 +76,7 @@ func (s *Server) syncMedia(c echo.Context, claims *auth.Claims, req *SyncRequest
 	if err != nil {
 		return err
 	}
-	created, _, err := s.saveSyncImages(req.Images)
+	_, err = s.saveSyncImages(req.Images)
 	if err != nil {
 		return err
 	}
@@ -91,7 +91,6 @@ func (s *Server) syncMedia(c echo.Context, claims *auth.Claims, req *SyncRequest
 				continue
 			}
 			if err != nil && !os.IsNotExist(err) {
-				removeFiles(created)
 				return fmt.Errorf("server: sync media: stat %s: %w", name, err)
 			}
 			complete = false
@@ -106,7 +105,6 @@ func (s *Server) syncMedia(c echo.Context, claims *auth.Claims, req *SyncRequest
 
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
-		removeFiles(created)
 		return err
 	}
 	defer tx.Rollback()
@@ -128,17 +126,14 @@ func (s *Server) syncMedia(c echo.Context, claims *auth.Claims, req *SyncRequest
 			m.ID, m.Filename, path(m.PathOriginal), path(m.PathLarge), path(m.PathMedium), path(m.PathSmall),
 			m.Width, m.Height, m.MimeType, userID, m.Alt, m.Caption, m.AITags,
 			m.CreatedAt.UTC().Format(syncMediaTimeLayout)); err != nil {
-			removeFiles(created)
 			return fmt.Errorf("server: sync media: save %s: %w", m.ID, err)
 		}
 		res.Saved = append(res.Saved, m.ID)
 	}
 	if res.Untagged, err = removeUnlistedSyncTags(ctx, tx, userID, tagIDs); err != nil {
-		removeFiles(created)
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		removeFiles(created)
 		return fmt.Errorf("server: sync media: %w", err)
 	}
 	return c.JSON(http.StatusOK, res)

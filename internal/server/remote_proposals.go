@@ -6,15 +6,12 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
-	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/mcp"
-	"sorus/internal/revision"
 )
 
 // 公開サーバーの AI アプリ（MCP）が公開サーバーの記事に出した変更案は、PC の「届いた原稿」で差分を確かめ、公開サーバーの記事に
@@ -28,7 +25,7 @@ import (
 //   - 反映（resolve_proposal の accept）は、公開サーバーが案の ID と記事の版を記事の書き込みと同じトランザクションで確かめる。
 //     その後に記事か案（翻訳の案なら原文）が変わっていれば何も変えずに断るため、この PC は案を残したまま最新の差分を見せ直す。
 //   - 反映できたら、この PC の同じ記事は項目ごとに混ぜない。最後に公開サーバーへ送った・受け取ったときから変わっていなければ
-//     （同期する項目の印。article.Article.UnsentToRemote）、公開サーバーの記事全体で置き換える（replaceLocalWithRemote）。
+//     （同期する項目の印）、公開サーバーの記事全体で置き換える（replaceLocalWithRemote）。
 //     変わっていれば（記録が無いときも）何も変えず、次にこの記事を送るときの食い違いの画面（base_updated_at の 409）で、
 //     どちらを残すかを選んでもらう。
 
@@ -165,7 +162,7 @@ var errLocalUnsent = errors.New("server: the PC copy has edits not sent to the p
 
 // applyAcceptedToLocal は、公開サーバーで変更案を反映した結果 after（公開サーバーがその書き込みで保存した記事）を、この PC の
 // 同じ記事に写す。before は反映する前の公開サーバーの記事（差分を見せた版。版のメモに AI 接続の名前を残すのに使う）。この PC の
-// 記事が、最後に公開サーバーへ送った・受け取ったときから変わっていない（article.Article.UnsentToRemote が false）ときだけ、
+// 記事が、最後に公開サーバーへ送った・受け取ったときから変わっていないときだけ、
 // 公開サーバーの記事全体で置き換える（replaceLocalWithRemote。記録者は反映した人）。変わっている（送った・受け取った記録が
 // 無い記事も含む）・この PC でほかの人が編集中なら何も変えない（localUnsent）。公開サーバーの反映は済んでいるため、この PC 側の
 // 失敗はログに残して localFailed とする。
@@ -178,17 +175,8 @@ func (s *Server) applyAcceptedToLocal(c echo.Context, cfg remoteConfig, before, 
 		c.Logger().Warnf("remote resolve proposal %s: load local article: %v", after.ID, err)
 		return localFailed
 	}
-	unchanged := func(cur *article.Article) error {
-		if cur.UnsentToRemote() {
-			return errLocalUnsent
-		}
-		return nil
-	}
-	if err := unchanged(local); err != nil {
-		return localResult(c, after.ID, err)
-	}
 	comment := proposalComment("公開サーバーで反映", &mcp.Proposal{Connection: before.PendingProposal.Connection})
-	return localResult(c, after.ID, s.replaceLocalWithRemote(c, cfg, after, unchanged, comment))
+	return localResult(c, after.ID, s.replaceLocalWithRemote(c, cfg, after, local, true, comment))
 }
 
 // localResult は、この PC の記事を置き換えた結果 err を applyAcceptedToLocal の結果にする。
@@ -206,61 +194,43 @@ func localResult(c echo.Context, id string, err error) int {
 	return localFailed
 }
 
-// replaceLocalWithRemote は、この PC の記事 p.ID を公開サーバーの記事 p 全体（タイトル・スラッグ・抜粋・本文・カテゴリー・
-// 種類・言語・翻訳のグループと原文・アイキャッチ・親ページと並び順・公開日時（予約）・要更新の印）で置き換え、p の更新日時を
-// 受け取った版の印とともに次の base_updated_at として残す（MarkSynced。公開サーバーの変更案の反映と、食い違いの画面の
-// 「サーバー版を取り込む」で共通）。この PC での状態（公開中・校閲待ちなど）は変えない。本文・アイキャッチの画像を先に
-// ダウンロードし、ロックを取ってから読み直した記事に check（nil 可）が通ったときだけ、1つの書き込みトランザクションで、置き換える
-// 前の版と後の版（メモ comment、記録者は操作した人）を残し、日本語の原文のタイトルか本文が変われば同じグループの翻訳に要更新の印を付ける。ほかの人がこの PC で編集中なら 409、
-// 読んだ後に保存されていれば article.ErrChanged を返し、何も変えない。
-func (s *Server) replaceLocalWithRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, check func(*article.Article) error, comment string) error {
+// replaceLocalWithRemote mirrors the complete server version. The caller's
+// local version remains the precondition throughout image download and save.
+func (s *Server) replaceLocalWithRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article, onlyClean bool, comment string) error {
 	ctx := c.Request().Context()
-	user := currentUser(c)
-	s.downloadRemoteImages(ctx, cfg, p.ContentMarkdown+"\n"+p.FeaturedImage)
-	release, err := s.lockForSync(ctx, p.ID, user.ID)
+	if onlyClean {
+		if err := s.checkSynced(ctx, local); err != nil {
+			return err
+		}
+	}
+	s.downloadRemoteImages(ctx, cfg, p.ContentMarkdown+"\n"+p.imageURL())
+	release, err := s.lockForSync(ctx, p.ID, currentUser(c).ID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	local, err := s.articles.GetByID(p.ID)
+	// Preserve the edit lock acquired above when updating the row.
+	locked, err := s.articles.GetByID(p.ID)
 	if err != nil {
 		return err
-	}
-	if check != nil {
-		if err := check(local); err != nil {
-			return err
-		}
 	}
 	next := *local
-	if err := s.copyRemoteFields(ctx, &next, p); err != nil {
+	next.LockedBy, next.LockedAt = locked.LockedBy, locked.LockedAt
+	if err := s.receiveArticle(ctx, p, &next, currentUser(c).ID, comment, onlyClean); err != nil {
 		return err
 	}
-	if err := s.applySyncHierarchy(ctx, &next, p.ParentID, p.SortOrder); err != nil {
-		return err
-	}
-	next.FeaturedImage, next.PublishedAt, next.IsOutdated = p.FeaturedImage, p.PublishedAt, p.IsOutdated
-	remoteUpdatedAt := p.UpdatedAt.UTC()
-	err = s.articles.SaveIfUnchanged(&next, local, func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
-		if _, _, err := revision.SnapshotIn(ctx, conn, now, local, user.ID, "公開サーバーの版に置き換える前の版"); err != nil {
-			return err
-		}
-		if _, err := revision.RecordIn(ctx, conn, now, &next, user.ID, comment); err != nil {
-			return err
-		}
-		if article.SourceChanged(local, &next) {
-			return article.MarkTranslationsOutdatedIn(ctx, conn, next.TranslationGroupID, next.ID)
-		}
-		return nil
-	})
+	s.reindexArticle(c, p.ID)
+	s.trackScheduled(c, p.ID)
+	return nil
+}
+
+func (s *Server) checkSynced(ctx context.Context, a *article.Article) error {
+	wire, err := s.remoteSyncArticle(ctx, a)
 	if err != nil {
 		return err
 	}
-	// 受け取った版（保存後の値）の印を、公開サーバーの更新日時とともに次の base_updated_at として残す。記録の前にこの PC で
-	// 保存されても、印は受け取った版を表すため、その変更は送っていない変更として残る。
-	if err := s.articles.MarkSynced(ctx, &next, remoteUpdatedAt); err != nil {
-		c.Logger().Warnf("remote sync: remember the received version of article %s: %v", next.ID, err)
+	if a.RemoteFingerprint == "" || wire.fingerprint() != a.RemoteFingerprint {
+		return errLocalUnsent
 	}
-	s.reindexArticle(c, next.ID)
-	s.trackScheduled(c, next.ID)
 	return nil
 }

@@ -220,7 +220,8 @@ type SyncRequest struct {
 	// 公開サーバーの記事の更新日時。公開サーバーの今の更新日時と1秒より大きくずれていれば、その後にほかの人が変えたものとして保存せず、
 	// SyncConflictResponse（409）を返す。記事の内容を送る submit_draft・publish_article（Article 付き）では、公開サーバーに記事が
 	// あるのに省略しても 409（PC が公開サーバーのこの記事を知らない）。省略は「公開サーバーにまだ無い記事」を送るときだけ。
-	BaseUpdatedAt *time.Time `json:"base_updated_at,omitempty"`
+	BaseFingerprint string     `json:"base_fingerprint,omitempty"`
+	BaseUpdatedAt   *time.Time `json:"base_updated_at,omitempty"`
 	// Force は、ほかの人の編集中の印（チェックアウト）があっても提出・公開・予約・チェックアウトを行うか。
 	// BaseUpdatedAt の食い違いは Force では無視しない（上書きするときは、食い違いの応答の今の更新日時を BaseUpdatedAt に送る）。
 	Force bool `json:"force,omitempty"`
@@ -388,39 +389,25 @@ type SyncSiteAccessUpdate struct {
 	ExpectedRevision *string `json:"expected_revision"`
 }
 
-// SyncArticle は submit_draft で提出する記事。
+// SyncArticle contains the article fields transferred between installations.
+// Category is a slug. A scheduled article has status published and a future date.
 type SyncArticle struct {
-	// ID はローカル CMS の記事 ID。指定すると公開サーバーでも同じ ID で保存し、同じ ID の再提出は更新になる。
-	// 省略すると公開サーバーが新しい ID を発行する。
-	ID              string `json:"id,omitempty"`
-	Title           string `json:"title"`
-	Slug            string `json:"slug,omitempty"`
-	ContentMarkdown string `json:"content_markdown"`
-	Excerpt         string `json:"excerpt,omitempty"`
-	// FeaturedImageURL はアイキャッチ画像の URL（/uploads/… の相対パスか http(s) の絶対 URL）。nil（項目なし）は
-	// 公開サーバーの今の値を保ち（アイキャッチを知らない古いローカル CMS からの提出で消さない）、空文字は外す。
-	// 画像ファイル自体は Images で送る。
-	FeaturedImageURL *string `json:"featured_image_url,omitempty"`
-	// Category はカテゴリのスラッグまたは名前。公開サーバーに無ければ既定のカテゴリ（更新では現在のカテゴリ）にする。
-	Category string `json:"category,omitempty"`
-	// Kind は記事の種類（post・page）。省略すると新しい記事は post、更新では現在の種類を保つ
-	// （種類を知らない古いローカル CMS からの提出を記事として扱う）。
-	Kind article.Kind `json:"kind,omitempty"`
-	// 多言語メタデータ（言語コード、翻訳グループID、翻訳元の記事ID）
-	Lang               string `json:"lang,omitempty"`
-	TranslationGroupID string `json:"translation_group_id,omitempty"`
-	SourceArticleID    string `json:"source_article_id,omitempty"`
-	// ParentID は固定ページの親ページの記事 ID（PC と公開サーバーで同じ ID）。nil（項目なし）は公開サーバーの今の親を保ち
-	// （階層を知らない古い PC からの提出で外さない）、空文字は最上位にする。親を持てるのは固定ページだけで、記事（post）の
-	// 提出では無視する。親のページが公開サーバーにまだ無い（ゴミ箱にある）ときは、今の親のまま（新しいページは最上位）に
-	// して保存を続ける（一括同期で子ページが親より先に届いても止めない）。知らない古い公開サーバーは無視する。
-	ParentID *string `json:"parent_id,omitempty"`
-	// SortOrder は固定ページの同じ親の中での並び順。nil（項目なし）は公開サーバーの今の値を保つ。
-	SortOrder *int `json:"sort_order,omitempty"`
-	// PublishedAt は PC での公開日時（publish_article で直接公開するときだけ使う）。今より前なら公開サーバーでも同じ
-	// 公開日時にし、一括同期で送った古い記事が「今日の記事」として並ばないようにする。未来の日時・省略したときは、
-	// 公開サーバーの今までどおり（初めて公開する記事なら今の時刻）にする。知らない古い公開サーバーは無視する。
-	PublishedAt *time.Time `json:"published_at,omitempty"`
+	ID                 string         `db:"id" json:"id,omitempty"`
+	Title              string         `db:"title" json:"title"`
+	ContentMarkdown    string         `db:"content_markdown" json:"content_markdown"`
+	Excerpt            string         `db:"excerpt" json:"excerpt" label:"excerpt"`
+	Category           string         `db:"category_slug" json:"category,omitempty" label:"category"`
+	Slug               string         `db:"slug" json:"slug,omitempty" label:"slug"`
+	FeaturedImageURL   *string        `db:"featured_image_url" json:"featured_image_url,omitempty" label:"featured"`
+	Status             article.Status `db:"status" json:"status,omitempty" label:"status"`
+	PublishedAt        *time.Time     `db:"published_at" json:"published_at,omitempty" label:"published"`
+	Kind               article.Kind   `db:"kind" json:"kind,omitempty" label:"kind"`
+	Lang               string         `db:"lang" json:"lang,omitempty" label:"lang"`
+	ParentID           *string        `db:"parent_id" json:"parent_id,omitempty" label:"parent"`
+	SortOrder          *int           `db:"sort_order" json:"sort_order,omitempty" label:"order"`
+	TranslationGroupID string         `db:"translation_group_id" json:"translation_group_id,omitempty" label:"group"`
+	SourceArticleID    string         `db:"source_article_id" json:"source_article_id,omitempty" label:"source"`
+	IsOutdated         bool           `db:"is_outdated" json:"is_outdated" label:"outdated"`
 }
 
 // SyncImage は submit_draft で転送する添付画像1件。
@@ -509,9 +496,10 @@ type SyncArticleRef struct {
 
 // SyncSubmitResponse は submit_draft の応答。
 type SyncSubmitResponse struct {
-	Action  string         `json:"action"`
-	Created bool           `json:"created"`
-	Article SyncArticleRef `json:"article"`
+	Fingerprint string         `json:"fingerprint,omitempty"`
+	Action      string         `json:"action"`
+	Created     bool           `json:"created"`
+	Article     SyncArticleRef `json:"article"`
 	// Images は保存した（または同じ内容で保存済みだった）画像の配信 URL。
 	Images []string `json:"images"`
 	// Attachments は公開サーバーにあるその記事の添付資料の数（publish_article の応答だけ）。PC の記事にも公開サーバーにも
@@ -522,34 +510,12 @@ type SyncSubmitResponse struct {
 
 // SyncPendingArticle は fetch_pending が返す校閲待ちの記事、または予約中の記事1件。
 type SyncPendingArticle struct {
-	ID              string `db:"id" json:"id"`
-	Title           string `db:"title" json:"title"`
-	Slug            string `db:"slug" json:"slug"`
-	ContentMarkdown string `db:"content_markdown" json:"content_markdown"`
-	Excerpt         string `db:"excerpt" json:"excerpt"`
-	// FeaturedImage はアイキャッチ画像の URL（無ければ空）。IsOutdated は翻訳の要更新の印。PC は公開サーバーの記事で
-	// この PC の記事を置き換えるとき（replaceLocalWithRemote）に写す。
-	FeaturedImage string         `db:"featured_image_url" json:"featured_image_url"`
-	IsOutdated    bool           `db:"is_outdated" json:"is_outdated,omitempty"`
-	Status        article.Status `db:"status" json:"status"`
-	Kind          article.Kind   `db:"kind" json:"kind,omitempty"`
-	Category      string         `db:"category_slug" json:"category"`
-	CategoryName  string         `db:"category_name" json:"category_name"`
-	AuthorID      string         `db:"author_id" json:"author_id"`
-	AuthorName    string         `db:"author_name" json:"author_name"`
-	CreatedAt     time.Time      `db:"created_at" json:"created_at"`
-	UpdatedAt     time.Time      `db:"updated_at" json:"updated_at"`
-	// PublishedAt は公開日時。予約中の記事では予約した日時。校閲待ちの記事では、一度公開した記事の
-	// 最初の公開日時（公開したことが無ければ無い）。
-	PublishedAt *time.Time `db:"published_at" json:"published_at,omitempty"`
-	// 多言語メタデータ
-	Lang               string `db:"lang" json:"lang,omitempty"`
-	TranslationGroupID string `db:"translation_group_id" json:"translation_group_id,omitempty"`
-	SourceArticleID    string `db:"source_article_id" json:"source_article_id,omitempty"`
-	// ParentID・SortOrder は固定ページの階層（親ページの記事 ID。空文字は最上位）と並び順。階層を知らない古い公開
-	// サーバーは返さず（nil）、PC は今の親・並び順を保って取り込む。
-	ParentID  *string `db:"parent_id" json:"parent_id,omitempty"`
-	SortOrder *int    `db:"sort_order" json:"sort_order,omitempty"`
+	SyncArticle
+	CategoryName string    `db:"category_name" json:"category_name"`
+	AuthorID     string    `db:"author_id" json:"author_id"`
+	AuthorName   string    `db:"author_name" json:"author_name"`
+	CreatedAt    time.Time `db:"created_at" json:"created_at"`
+	UpdatedAt    time.Time `db:"updated_at" json:"updated_at"`
 	// CheckedOutBy・CheckedOutAt は PC の sorus でこの記事を編集中の人と、その開始日時（有効な印があるときだけ）。
 	CheckedOutBy string     `db:"checked_out_by" json:"checked_out_by,omitempty"`
 	CheckedOutAt *time.Time `db:"checked_out_at" json:"checked_out_at,omitempty"`
@@ -591,20 +557,11 @@ type SyncProposalSummary struct {
 // SyncConflictResponse は、PC が最後に取得したとき（SyncRequest.BaseUpdatedAt）から公開サーバーの記事が変わっていたため
 // 保存しなかったときの 409 の応答。Code は SyncConflictCode。Server* は公開サーバーの今の記事。
 type SyncConflictResponse struct {
-	Code                  string    `json:"code"`
-	Message               string    `json:"message"`
-	ArticleID             string    `json:"article_id"`
-	ServerUpdatedAt       time.Time `json:"server_updated_at"`
-	ServerTitle           string    `json:"server_title"`
-	ServerContentMarkdown string    `json:"server_content_markdown"`
-	ServerAuthorName      string    `json:"server_author_name"`
-	// 以下は、PC がタイトル・本文のほかに違う項目（どちらかを選ぶと置き換わる項目）を見せるための、公開サーバーの今の値。
-	// ServerCategory はカテゴリーのスラッグ、ServerPublishedAt は公開日時（予約中なら未来。未公開なら無い）。
-	ServerSlug          string     `json:"server_slug"`
-	ServerExcerpt       string     `json:"server_excerpt"`
-	ServerCategory      string     `json:"server_category"`
-	ServerFeaturedImage string     `json:"server_featured_image_url"`
-	ServerPublishedAt   *time.Time `json:"server_published_at,omitempty"`
+	Code             string      `json:"code"`
+	Message          string      `json:"message"`
+	Article          SyncArticle `json:"article"`
+	ServerUpdatedAt  time.Time   `json:"server_updated_at"`
+	ServerAuthorName string      `json:"server_author_name"`
 }
 
 // SyncCheckoutResponse は checkout・release_checkout の応答。CheckedOutBy・CheckedOutAt は操作した後の印（外したら無い）。

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -619,47 +618,10 @@ type remoteSendOptions struct {
 	SkipGallery bool
 	// Base は公開サーバーへ送る base_updated_at。nil ならこの PC の記事が覚えている公開サーバーの更新日時（RemoteUpdatedAt）を
 	// 送る。食い違いの画面で「この PC の内容で上書き」を選んだときだけ、公開サーバーの今の更新日時を渡す。
-	Base *time.Time
+	Base            *time.Time
+	BaseFingerprint string
 	// Force はほかの人の編集中の印を引き継ぐか（食い違いの画面・引き継ぎの確認で選んだとき）。
 	Force bool
-}
-
-// remoteSyncArticle は記事 a を同期 API で送る形にする。publishedAt を付けると、直接公開する記事の公開日時として送る。
-func (s *Server) remoteSyncArticle(ctx context.Context, a *article.Article, withPublishedAt bool) (*SyncArticle, error) {
-	var category string
-	if err := s.db.GetContext(ctx, &category, `SELECT slug FROM categories WHERE id = ?`, a.CategoryID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("server: remote publish: category: %w", err)
-	}
-	sourceID := ""
-	if a.SourceArticleID.Valid {
-		sourceID = a.SourceArticleID.String
-	}
-	out := &SyncArticle{
-		ID:                 a.ID,
-		Title:              a.Title,
-		Slug:               a.Slug,
-		ContentMarkdown:    a.ContentMarkdown,
-		Excerpt:            a.Excerpt,
-		FeaturedImageURL:   remoteFeaturedImageURL(a),
-		Category:           category,
-		Kind:               a.Kind,
-		Lang:               a.Lang,
-		TranslationGroupID: a.TranslationGroupID,
-		SourceArticleID:    sourceID,
-	}
-	out.ParentID, out.SortOrder = syncHierarchyOf(a)
-	if withPublishedAt && a.PublishedAt != nil && !a.PublishedAt.IsZero() {
-		t := a.PublishedAt.UTC()
-		out.PublishedAt = &t
-	}
-	return out, nil
-}
-
-// remoteFeaturedImageURL は記事 a のアイキャッチ画像の URL を同期 API で送る形にする。未設定でも空文字を送り、
-// PC で外したアイキャッチを公開サーバーでも外す（nil は「変えない」の意味になるため使わない）。
-func remoteFeaturedImageURL(a *article.Article) *string {
-	u := strings.TrimSpace(a.FeaturedImage)
-	return &u
 }
 
 // sendRemoteArticle は記事 a を公開サーバーへ直接公開する（publish_article）。本文のフォトギャラリー（:::gallery）の
@@ -671,7 +633,7 @@ func remoteFeaturedImageURL(a *article.Article) *string {
 // 記事の公開に失敗したらエラーを返し、添付資料・ギャラリーの画像の失敗は結果（remotePublishOutcome）に入れる。
 func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *article.Article, opts remoteSendOptions, warnf func(string, ...any)) (remotePublishOutcome, error) {
 	var out remotePublishOutcome
-	syncArticle, err := s.remoteSyncArticle(ctx, a, true)
+	syncArticle, err := s.remoteSyncArticle(ctx, a)
 	if err != nil {
 		return out, err
 	}
@@ -694,43 +656,32 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 	}
 	// remoteAttachments は公開サーバーにあるこの記事の添付資料の数（最後の publish_article の応答。古い公開サーバーは返さない）。
 	var remoteAttachments *int
-	var remoteUpdatedAt time.Time
-	var remoteSlug string
+	var res SyncSubmitResponse
 	base := opts.Base
-	if base == nil && a.RemoteUpdatedAt != nil && !a.RemoteUpdatedAt.IsZero() {
+	fingerprint := opts.BaseFingerprint
+	if base == nil {
+		fingerprint = a.RemoteFingerprint
+	}
+	if base == nil && a.RemoteFingerprint != "" && a.RemoteUpdatedAt != nil && !a.RemoteUpdatedAt.IsZero() {
 		t := a.RemoteUpdatedAt.UTC()
 		base = &t
 	}
 	for _, images := range batches {
-		var res SyncSubmitResponse
-		req := SyncRequest{Action: SyncActionPublishArticle, ArticleID: a.ID, Article: syncArticle, Images: images,
-			BaseUpdatedAt: base, Force: opts.Force, ClientID: s.remoteClientID(ctx)}
+		req := SyncRequest{Action: SyncActionPublishArticle, ArticleID: a.ID, Article: &syncArticle, Images: images,
+			BaseUpdatedAt: base, BaseFingerprint: fingerprint, Force: opts.Force, ClientID: s.remoteClientID(ctx)}
 		if err := callRemote(ctx, cfg, req, &res); err != nil {
 			return out, err
 		}
 		next := res.Article.UpdatedAt.UTC()
 		base = &next
+		fingerprint = res.Fingerprint
 		out.Requests++
 		out.Images += len(images)
 		remoteAttachments = res.Attachments
-		remoteUpdatedAt = res.Article.UpdatedAt
-		remoteSlug = res.Article.Slug
-	}
-	// 公開サーバーがスラッグを付け直した（同じスラッグの記事があったなど）ときは、この PC の記事もそれに合わせ、
-	// 公開ページの URL と食い違わないようにする。
-	if remoteSlug != "" && remoteSlug != a.Slug {
-		if err := s.articles.AdoptSlug(ctx, a.ID, remoteSlug); err != nil && !errors.Is(err, article.ErrNotFound) {
-			warnf("remote publish article %s: adopt slug %q: %v", a.ID, remoteSlug, err)
-		} else if err == nil {
-			a.Slug = remoteSlug
-			s.reindex(s.echo.Logger, a.ID)
+		if err := s.acceptSend(ctx, a, syncArticle, res); err != nil {
+			return out, err
 		}
-	}
-	// 直接公開で公開サーバーの更新日時が進んだため、次の提出で食い違いと見なさないよう、送った版とともに残す。
-	if !remoteUpdatedAt.IsZero() {
-		if err := s.articles.MarkSynced(ctx, a, remoteUpdatedAt); err != nil && !errors.Is(err, article.ErrNotFound) {
-			warnf("remote publish article %s: remember remote updated_at: %v", a.ID, err)
-		}
+		syncArticle.Slug = a.Slug
 	}
 	att, err := s.pushRemoteAttachments(ctx, cfg, a, remoteAttachments)
 	out.Attachments = att
@@ -1252,54 +1203,31 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusConflict, "ゴミ箱の記事は提出できません")
 	}
 	ctx := c.Request().Context()
-	var category string
-	if err := s.db.GetContext(ctx, &category, `SELECT slug FROM categories WHERE id = ?`, a.CategoryID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("server: remote submit: category: %w", err)
+	w, err := s.remoteSyncArticle(ctx, a)
+	if err != nil {
+		return err
 	}
 	images, err := s.collectRemoteImages(a)
 	if err != nil {
 		return err
 	}
 
-	sourceID := ""
-	if a.SourceArticleID.Valid {
-		sourceID = a.SourceArticleID.String
-	}
-	parentID, sortOrder := syncHierarchyOf(a)
-	req := SyncRequest{
-		Action: SyncActionSubmitDraft,
-		Article: &SyncArticle{
-			ID:                 a.ID,
-			Title:              a.Title,
-			Slug:               a.Slug,
-			ContentMarkdown:    a.ContentMarkdown,
-			Excerpt:            a.Excerpt,
-			FeaturedImageURL:   remoteFeaturedImageURL(a),
-			Category:           category,
-			Kind:               a.Kind,
-			Lang:               a.Lang,
-			TranslationGroupID: a.TranslationGroupID,
-			SourceArticleID:    sourceID,
-			ParentID:           parentID,
-			SortOrder:          sortOrder,
-		},
-		Images: images,
-	}
+	req := SyncRequest{Action: SyncActionSubmitDraft, Article: &w, Images: images}
 	var out SyncSubmitResponse
 	if err := s.remoteArticleCall(c, cfg, a, req, &out); err != nil {
 		return s.remoteSyncFailure(c, err, a)
 	}
-	slugAdopted := s.adoptRemoteRef(c, out.Article, a)
+	note := s.refreshAfterPartial(c, cfg, a, out.Article)
 	msg := "公開サーバーへ提出しました。編集者の承認を待っています"
 	if !out.Created {
 		msg = "公開サーバーの記事を更新しました。編集者の承認を待っています"
 	}
 	return c.JSON(http.StatusOK, map[string]any{
-		"message":      msg,
+		"message":      msg + note,
 		"created":      out.Created,
 		"article":      out.Article,
 		"images":       len(out.Images),
-		"slug_adopted": slugAdopted,
+		"slug_adopted": note == "" && a.Slug != out.Article.Slug && a.RemoteFingerprint != "",
 	})
 }
 
@@ -1313,6 +1241,7 @@ func (s *Server) remoteArticleCall(c echo.Context, cfg remoteConfig, local *arti
 		return err
 	}
 	ctx := c.Request().Context()
+	req.BaseFingerprint = remoteBaseFingerprint(c, local)
 	req.BaseUpdatedAt, req.Force, req.ClientID = base, remoteFlag(c, "force"), s.remoteClientID(ctx)
 	return callRemote(ctx, cfg, req, out)
 }
@@ -1574,10 +1503,9 @@ func (s *Server) handleRemoteImport(c echo.Context) error {
 }
 
 // handleRemotePullLatest は、提出・公開したときの食い違いの画面で「サーバー版を取り込む」を選んだときに、公開サーバーの今の記事で
-// この PC の記事を置き換える（差分は見せた後のため、確認は取らない）。書き手（writer のトークン）も使えるよう、記事1件の取得
+// この PC の記事を置き換える（表示した版が変わっていれば最新の差分を返す）。書き手（writer のトークン）も使えるよう、記事1件の取得
 // （pull_article）で読む。下書き・校閲待ちは取り込みと同じ（overwrite=1 の importRemoteArticle）、公開中・予約中の記事は
-// （編集者以上の招待だけが読める）、この PC の記事を公開サーバーの記事全体で置き換える（replaceLocalWithRemote。この PC での
-// 公開状態は変えない）。公開サーバーの「編集中」の印は編集者以上の操作のため、書き手のトークンでは付けない。
+// （編集者以上の招待だけが読める）、この PC の記事を公開サーバーの記事全体で置き換える（replaceLocalWithRemote）。公開サーバーの「編集中」の印は編集者以上の操作のため、書き手のトークンでは付けない。
 func (s *Server) handleRemotePullLatest(c echo.Context) error {
 	id, err := remotePendingID(c)
 	if err != nil {
@@ -1600,8 +1528,28 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 	case out.Article.ID != id:
 		return echo.NewHTTPError(http.StatusBadGateway, "公開サーバーから別の記事が返りました")
 	}
-	if out.Article.Status == article.StatusPublished {
-		return s.pullPublishedRemote(c, cfg, &out.Article)
+	local, err := s.localArticle(id)
+	if err != nil {
+		return err
+	}
+	published := out.Article.Status == article.StatusPublished || local != nil && local.Status == article.StatusPublished
+	if published && !currentUser(c).HasRole(auth.RoleEditor) {
+		return echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事の取り込みは、編集者か管理者だけができます")
+	}
+	base, err := remoteBaseUpdatedAt(c, nil)
+	if err != nil {
+		return err
+	}
+	fingerprint := remoteParams(c)["base_fingerprint"]
+	if base == nil || !base.Equal(out.Article.UpdatedAt) || fingerprint != "" && fingerprint != out.Article.fingerprint() {
+		diff, err := s.conflictView(c, SyncConflictResponse{Article: out.Article.SyncArticle, ServerUpdatedAt: out.Article.UpdatedAt, ServerAuthorName: out.Article.AuthorName}, local)
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusConflict, diff)
+	}
+	if published {
+		return s.pullPublishedRemote(c, cfg, &out.Article, local)
 	}
 	canFetch := false
 	if info, err := parseRemoteToken(cfg.Token, time.Now()); err == nil {
@@ -1614,18 +1562,11 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 // 「サーバー版を取り込む」）。公開中・予約中の記事をこの PC で書き換えるのは公開の操作のため、招待の役割（公開サーバーが
 // 確かめる）に加えて、この PC の利用者にも編集者以上を求め、書き手なら 403 を返す。この PC に記事が無ければ 404、ほかの人が
 // この PC で編集中・取り込む間に保存されたら 409 を返す。
-func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle) error {
-	if !currentUser(c).HasRole(auth.RoleEditor) {
-		return echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事の取り込みは、編集者か管理者だけができます")
-	}
-	local, err := s.localArticle(p.ID)
-	if err != nil {
-		return err
-	}
+func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article) error {
 	if local == nil || local.Status == article.StatusDeleted {
 		return echo.NewHTTPError(http.StatusNotFound, "この PC に同じ記事がありません")
 	}
-	err = s.replaceLocalWithRemote(c, cfg, p, nil, "公開サーバーから取り込み")
+	err := s.replaceLocalWithRemote(c, cfg, p, local, false, "公開サーバーから取り込み")
 	if errors.Is(err, article.ErrChanged) {
 		return echo.NewHTTPError(http.StatusConflict, "取り込む間にこの PC で記事が保存されました。内容を確かめてから、もう一度取り込んでください")
 	}
@@ -1635,7 +1576,7 @@ func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPe
 	return c.JSON(http.StatusOK, map[string]any{
 		"message":  "公開サーバーの記事をこの PC に取り込みました",
 		"id":       p.ID,
-		"status":   local.Status,
+		"status":   p.Status,
 		"edit_url": "/admin/articles/" + url.PathEscape(p.ID) + "/edit",
 	})
 }
@@ -1692,22 +1633,6 @@ func (s *Server) verifyRemoteImport(c echo.Context, p *SyncPendingArticle) (a *a
 	return a, false, nil
 }
 
-// saveImportedArticle は公開サーバーの記事の内容を写した a を save（Create か Save）で保存する（取り込み・変更案の反映で共通）。
-// 保存できたら検索の索引を更新し、公開サーバーの更新日時 remoteUpdatedAt を次の base_updated_at として、受け取った版の印と
-// ともに残し（MarkSynced）、label の版を残す。
-// save のエラーはそのまま返す（応答の作り方は呼び出し側が決める）。
-func (s *Server) saveImportedArticle(c echo.Context, a *article.Article, save func(*article.Article) error, remoteUpdatedAt time.Time, label string) error {
-	if err := save(a); err != nil {
-		return err
-	}
-	s.reindexArticle(c, a.ID)
-	if err := s.articles.MarkSynced(c.Request().Context(), a, remoteUpdatedAt); err != nil {
-		c.Logger().Warnf("remote sync: remember remote updated_at of article %s: %v", a.ID, err)
-	}
-	s.syncSnapshot(c, a, currentUser(c).ID, label)
-	return nil
-}
-
 // importRemoteArticle は公開サーバーの記事 p をこの PC に取り込む（handleRemoteImport の本体）。checkout なら取り込む前に
 // 公開サーバーに「この PC で編集中」の印を付ける（編集者以上のトークンだけができる）。
 func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, overwrite, checkout bool) error {
@@ -1739,66 +1664,26 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		}()
 	}
 
-	saved, failed := s.downloadRemoteImages(ctx, cfg, p.ContentMarkdown)
-
-	save := s.articles.Save
-	if created {
-		a = &article.Article{ID: id, AuthorID: user.ID}
-		if p.Lang != "" {
-			a.Lang = p.Lang
-		} else {
-			a.Lang = "ja"
-		}
-		if p.TranslationGroupID != "" {
-			a.TranslationGroupID = p.TranslationGroupID
-		}
-		if p.SourceArticleID != "" {
-			a.SourceArticleID = sql.NullString{String: p.SourceArticleID, Valid: true}
-		}
-		save = s.articles.Create
-	} else {
-		// ダウンロードの間に他の人が編集を始めていないか、ロックを獲得してから読み直して確かめる。
+	saved, failed := s.downloadRemoteImages(ctx, cfg, p.ContentMarkdown+"\n"+p.imageURL())
+	if !created {
 		release, err := s.lockForSync(ctx, id, user.ID)
 		if err != nil {
 			return err
 		}
 		defer release()
-		if a, err = s.articles.GetByID(id); err != nil {
-			return err
-		}
-		if err := checkLocalImportable(a); err != nil {
-			return err
-		}
-		s.syncSnapshot(c, a, user.ID, "公開サーバーから取り込む前の版")
 	}
-
-	if err := s.copyRemoteFields(ctx, a, p); err != nil {
+	if err := s.receiveArticle(ctx, p, a, user.ID, "公開サーバーから取り込み", false); err != nil {
+		if errors.Is(err, article.ErrExists) || errors.Is(err, article.ErrChanged) {
+			return echo.NewHTTPError(http.StatusConflict, "取り込む間にこの PC の記事が変わりました。もう一度内容を確認してください")
+		}
 		return err
 	}
-	// 固定ページの階層。階層を返さない古い公開サーバーからは今の親・並び順のまま、親がこの PC に無ければ今の親のまま取り込む。
-	if err := s.applySyncHierarchy(ctx, a, p.ParentID, p.SortOrder); err != nil {
-		return err
-	}
-	// 公開サーバーで作成中の下書きは、この PC でも下書きのまま続きを書く。
-	a.Status = article.StatusReview
-	if remotePendingIsDraft(p) {
-		a.Status = article.StatusDraft
-	}
-	if a.Kind == article.KindPage && s.articles.IsReservedPageSlug(article.NormalizeSlug(a.Slug)) {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(string(i18n.JA), "reserved_page_slug", a.Slug))
-	}
-
-	// 取り込んだ版の公開サーバーの更新日時を残し、次の提出で、その後に公開サーバーで変わっていないかを確かめる。
-	if err := s.saveImportedArticle(c, a, save, p.UpdatedAt, "公開サーバーから取り込み"); err != nil {
-		if errors.Is(err, article.ErrExists) {
-			return echo.NewHTTPError(http.StatusConflict, "取り込みの間にローカルで同じ記事が作成されました。内容を確認してから、もう一度取り込んでください")
-		}
-		return fmt.Errorf("server: remote import: %w", err)
-	}
+	s.reindexArticle(c, id)
+	s.trackScheduled(c, id)
 	imported = true
 
 	msg := "公開サーバーの記事をローカルに取り込みました"
-	if a.Status == article.StatusDraft {
+	if p.Status == article.StatusDraft {
 		msg = "公開サーバーの下書きをこの PC に取り込みました。続きを書けます"
 	}
 	if failed > 0 {
@@ -1807,47 +1692,14 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 	return c.JSON(http.StatusOK, map[string]any{
 		"message":           msg,
 		"created":           created,
-		"id":                a.ID,
-		"status":            a.Status,
-		"edit_url":          "/admin/articles/" + url.PathEscape(a.ID) + "/edit",
+		"id":                p.ID,
+		"status":            p.Status,
+		"edit_url":          "/admin/articles/" + url.PathEscape(p.ID) + "/edit",
 		"images_saved":      saved,
 		"images_failed":     failed,
 		"remote_author":     p.AuthorName,
 		"remote_updated_at": p.UpdatedAt,
 	})
-}
-
-// copyRemoteFields は公開サーバーの記事 p の内容（カテゴリー・タイトル・スラッグ・本文・抜粋・種類・多言語メタデータ）を、
-// この PC の記事 a に写す（取り込みと、公開サーバーで反映した変更案の写し applyAcceptedToLocal で共通）。
-func (s *Server) copyRemoteFields(ctx context.Context, a *article.Article, p *SyncPendingArticle) error {
-	categoryID, err := s.syncCategoryID(ctx, p.Category)
-	if err != nil {
-		return err
-	}
-	if categoryID == 0 && a.CategoryID == 0 {
-		if categoryID, err = s.syncDefaultCategoryID(ctx); err != nil {
-			return err
-		}
-	}
-	if categoryID != 0 {
-		a.CategoryID = categoryID
-	}
-	a.Title, a.Slug, a.ContentMarkdown, a.Excerpt = p.Title, p.Slug, p.ContentMarkdown, p.Excerpt
-	// 種類を返さない古い公開サーバーからは、新しい記事は post（Save の既定）、既存の記事は現在の種類のまま取り込む。
-	if p.Kind != "" {
-		a.Kind = p.Kind
-	}
-	// 多言語メタデータの反映（公開サーバー側の設定を尊重）
-	if p.Lang != "" {
-		a.Lang = p.Lang
-	}
-	if p.TranslationGroupID != "" {
-		a.TranslationGroupID = p.TranslationGroupID
-	}
-	if p.SourceArticleID != "" {
-		a.SourceArticleID = sql.NullString{String: p.SourceArticleID, Valid: true}
-	}
-	return nil
 }
 
 // checkLocalImportable は公開サーバーの記事でローカルの記事 a を上書きできるか（下書き・校閲待ちか）を確かめる。
@@ -1923,14 +1775,14 @@ func (s *Server) handleRemotePublish(c echo.Context) error {
 	if err := s.remoteArticleCall(c, cfg, local, req, &out); err != nil {
 		return s.remoteSyncFailure(c, err, local)
 	}
-	s.adoptRemoteRef(c, out.Article, nil)
+	note := s.refreshAfterPartial(c, cfg, local, out.Article)
 	// 公開サーバーに BaseURL が無いと URL はサイトルートからのパスになるため、設定中の URL を補う。
 	publicURL := out.Article.URL
 	if strings.HasPrefix(publicURL, "/") {
 		publicURL = cfg.URL + publicURL
 	}
 	return c.JSON(http.StatusOK, map[string]any{
-		"message": "承認して公開サーバーで公開しました",
+		"message": "承認して公開サーバーで公開しました" + note,
 		"article": out.Article,
 		"url":     publicURL,
 	})
@@ -2188,14 +2040,14 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 	if err != nil {
 		return s.remoteSyncFailure(c, err, local)
 	}
-	s.adoptRemoteRef(c, out.Article, nil)
+	note := s.refreshAfterPartial(c, cfg, local, out.Article)
 	when := publishAt
 	if out.Article.PublishedAt != nil {
 		when = *out.Article.PublishedAt
 	}
 	now := clockNow()
 	return c.JSON(http.StatusOK, map[string]any{
-		"message":    i18n.Translate(lang, "remote_scheduled_done", scheduleTimeText(language(c), when, now)),
+		"message":    i18n.Translate(lang, "remote_scheduled_done", scheduleTimeText(language(c), when, now)) + note,
 		"article":    out.Article,
 		"publish_at": when.UTC(),
 		"label":      i18n.Translate(lang, "remote_scheduled_label", scheduleTimeText(language(c), when, now)),
@@ -2213,6 +2065,10 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	local, err := s.localArticle(id)
+	if err != nil {
+		return err
+	}
 	var out SyncPublishResponse
 	err = callRemote(c.Request().Context(), cfg, SyncRequest{Action: SyncActionUnscheduleArticle, ArticleID: id}, &out)
 	var re *remoteError
@@ -2224,7 +2080,7 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 		return remoteFailure(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]any{
-		"message": i18n.Translate(string(language(c)), "remote_unscheduled_done"),
+		"message": i18n.Translate(string(language(c)), "remote_unscheduled_done") + s.refreshAfterPartial(c, cfg, local, out.Article),
 		"article": out.Article,
 	})
 }

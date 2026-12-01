@@ -5,10 +5,8 @@ package article
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -191,11 +189,11 @@ type Article struct {
 	SourceArticleID    sql.NullString `db:"source_article_id" json:"source_article_id,omitempty"`
 	IsOutdated         bool           `db:"is_outdated" json:"is_outdated"`
 
-	// 公開サーバーとの同期状態。Save では書き換えず、MarkSynced・SetRemoteUpdatedAt・SetCheckout・ClearCheckout で更新する。
+	// 公開サーバーとの同期状態。Save では書き換えず、全文の同期・SetCheckout・ClearCheckout で更新する。
 	// RemoteUpdatedAt は公開サーバー側で最後に更新された日時。
 	RemoteUpdatedAt *time.Time `db:"remote_updated_at" json:"remote_updated_at,omitempty"`
 	// RemoteFingerprint は、この PC の記事を最後に公開サーバーへ送った・公開サーバーから受け取ったときの同期する項目の印
-	// （SyncFingerprint）。MarkSynced で更新する。空なら記録が無い（送っていない変更があるとみなす。UnsentToRemote）。
+	// 。空なら同期の記録が無い。
 	RemoteFingerprint string `db:"remote_fingerprint" json:"-"`
 	// CheckedOutBy・CheckedOutAt は PC の sorus でこの記事を編集中の人（表示名）と、その開始日時。
 	CheckedOutBy string     `db:"checked_out_by" json:"checked_out_by,omitempty"`
@@ -299,7 +297,7 @@ func (s *Service) IsReservedPageSlug(slug string) bool {
 // 更新時の CreatedAt は保存済みの値を維持する。
 // 成功すると a に保存後の値（ID、Slug、ContentHTML、日時など）を反映する。失敗時は a を変更しない。
 func (s *Service) Save(a *Article) error {
-	return s.save(a, false, nil, nil)
+	return s.save(context.Background(), a, false, false, nil, nil, nil)
 }
 
 // SaveIfUnchanged は、保存済みの記事が read（読み込んだときの記事）の版のまま（状態・更新日時・翻訳の要更新の印が同じ）のときだけ、
@@ -310,7 +308,7 @@ func (s *Service) Save(a *Article) error {
 // inTx が nil でなければ、同じトランザクションの中で、版を確かめた後・書き込む前に呼ぶ（書き換える前の版を記録するなど）。
 // inTx がエラーを返したら何も書き込まずにそのエラーを返し、書き込みに失敗したら inTx の書いたものも残さない。
 func (s *Service) SaveIfUnchanged(a, read *Article, inTx TxHook) error {
-	return s.save(a, false, &storedVersion{status: read.Status, updatedAt: read.UpdatedAt, outdated: read.IsOutdated}, inTx)
+	return s.save(context.Background(), a, false, false, &storedVersion{status: read.Status, updatedAt: read.UpdatedAt, outdated: read.IsOutdated}, inTx, nil)
 }
 
 // TxHook は記事の書き込みと同じ書き込みトランザクション conn（BEGIN IMMEDIATE 済み）の中で呼ぶ処理。now は保存する更新日時。
@@ -328,12 +326,26 @@ type storedVersion struct {
 // 更新せずに ErrExists を返す。存在を確かめてから保存するまでの間に、同じ ID の記事が並行して
 // 作成された場合に上書きしないよう、存在の確認と作成を1つの書き込みトランザクションで行う。
 func (s *Service) Create(a *Article) error {
-	return s.save(a, true, nil, nil)
+	return s.save(context.Background(), a, true, false, nil, nil, nil)
+}
+
+// AfterWrite runs on the normalized, saved article before the transaction commits.
+type AfterWrite func(context.Context, *sqlx.Conn, *Article) error
+
+// SaveTransfer creates an absent article or replaces read. All hooks share its
+// transaction. With exact set, the peer supplies the group and publication date,
+// including an empty value or a schedule replacing a previously published copy.
+func (s *Service) SaveTransfer(ctx context.Context, a, read *Article, exact bool, before TxHook, after AfterWrite) error {
+	var expect *storedVersion
+	if read != nil {
+		expect = &storedVersion{status: read.Status, updatedAt: read.UpdatedAt, outdated: read.IsOutdated}
+	}
+	return s.save(ctx, a, read == nil, exact, expect, before, after)
 }
 
 // save は Save・Create・SaveIfUnchanged の本体。createOnly なら既存の記事を更新せずに ErrExists を返す。
 // expect が nil でなければ、保存済みの記事がその版でないときに ErrChanged を返す。inTx は SaveIfUnchanged の説明のとおり。
-func (s *Service) save(a *Article, createOnly bool, expect *storedVersion, inTx TxHook) error {
+func (s *Service) save(ctx context.Context, a *Article, createOnly, exact bool, expect *storedVersion, inTx TxHook, after AfterWrite) error {
 	if a == nil {
 		return fmt.Errorf("%w: nil article", ErrInvalid)
 	}
@@ -380,7 +392,7 @@ func (s *Service) save(a *Article, createOnly bool, expect *storedVersion, inTx 
 			return fmt.Errorf("article: save: %w", err)
 		}
 	}
-	if strings.TrimSpace(next.TranslationGroupID) == "" {
+	if !exact && strings.TrimSpace(next.TranslationGroupID) == "" {
 		next.TranslationGroupID = next.ID
 	}
 	if next.ParentID == next.ID {
@@ -398,16 +410,16 @@ func (s *Service) save(a *Article, createOnly bool, expect *storedVersion, inTx 
 
 	now := time.Now().UTC()
 	next.UpdatedAt = now
-	if next.Status == StatusPublished && next.PublishedAt == nil {
+	if !exact && next.Status == StatusPublished && next.PublishedAt == nil {
 		next.PublishedAt = &now
 	}
-	if next.Status != StatusPublished && next.PublishedAt != nil && next.PublishedAt.After(now) {
+	if !exact && next.Status != StatusPublished && next.PublishedAt != nil && next.PublishedAt.After(now) {
 		next.PublishedAt = nil
 	}
 	next.PublishedAt = utcPtr(next.PublishedAt)
 	next.LockedAt = utcPtr(next.LockedAt)
 
-	if err := s.write(&next, base, requestedSlug, now, createOnly, expect, inTx); err != nil {
+	if err := s.write(ctx, &next, base, requestedSlug, now, createOnly, exact, expect, inTx, after); err != nil {
 		return fmt.Errorf("article: save: %w", err)
 	}
 	*a = next
@@ -418,8 +430,7 @@ func (s *Service) save(a *Article, createOnly bool, expect *storedVersion, inTx 
 // BEGIN IMMEDIATE で書き込みロックを先に取り、並行保存でのスラッグ競合を防ぐ。
 // createOnly なら、記事が既にあれば書き込まずに ErrExists を返す。expect が nil でなければ、保存済みの記事の状態・更新日時・
 // 要更新の印が expect と違う（記事が無いときも）なら書き込まずに ErrChanged を返す。inTx は確かめた後・書き込む前に呼ぶ。
-func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Time, createOnly bool, expect *storedVersion, inTx TxHook) error {
-	ctx := context.Background()
+func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug string, now time.Time, createOnly, exact bool, expect *storedVersion, inTx TxHook, after AfterWrite) error {
 	conn, err := s.db.Connx(ctx)
 	if err != nil {
 		return fmt.Errorf("acquire conn: %w", err)
@@ -432,7 +443,7 @@ func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Tim
 	committed := false
 	defer func() {
 		if !committed {
-			_, _ = conn.ExecContext(ctx, "ROLLBACK")
+			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
 	}()
 
@@ -459,7 +470,7 @@ func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Tim
 		stored.IsOutdated != expect.outdated) {
 		return ErrChanged
 	}
-	if exists && stored.PublishedAt != nil && !stored.PublishedAt.After(now) && IsScheduled(a, now) {
+	if !exact && exists && stored.PublishedAt != nil && !stored.PublishedAt.After(now) && IsScheduled(a, now) {
 		return fmt.Errorf("%w: %w", ErrInvalid, ErrPublished)
 	}
 	if exists {
@@ -525,6 +536,12 @@ func (s *Service) write(a *Article, baseSlug, requestedSlug string, now time.Tim
 	}
 	if _, err := conn.ExecContext(ctx, conn.Rebind(q), args...); err != nil {
 		return fmt.Errorf("write: %w", err)
+	}
+
+	if after != nil {
+		if err := after(ctx, conn, a); err != nil {
+			return err
+		}
 	}
 
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
@@ -941,57 +958,6 @@ func (s *Service) ClearOutdated(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	return nil
-}
-
-// SetRemoteUpdatedAt は記事の公開サーバー側の更新日時 remote_updated_at を t にする。
-// 記事が存在しない場合は ErrNotFound を返す。
-func (s *Service) SetRemoteUpdatedAt(ctx context.Context, id string, t time.Time) error {
-	return s.updateSyncState(ctx, "set remote updated at",
-		`UPDATE articles SET remote_updated_at = ? WHERE id = ?`, t.UTC(), id)
-}
-
-// MarkSynced は、この PC の記事 a（保存済みの値）を公開サーバーへ送った・公開サーバーから受け取った（そのときの公開サーバーの
-// 更新日時が remoteUpdatedAt）ことを記録する。remote_updated_at と、a の同期する項目の印（SyncFingerprint）を残し、a にも写す。
-// 印は送った・受け取ったその版を表すため、記録までの間にこの PC で保存されていれば、その変更は送っていない変更として残る。
-// 記事が存在しない場合は ErrNotFound を返す。
-func (s *Service) MarkSynced(ctx context.Context, a *Article, remoteUpdatedAt time.Time) error {
-	t, fp := remoteUpdatedAt.UTC(), SyncFingerprint(a)
-	if err := s.updateSyncState(ctx, "mark synced",
-		`UPDATE articles SET remote_updated_at = ?, remote_fingerprint = ? WHERE id = ?`, t, fp, a.ID); err != nil {
-		return err
-	}
-	a.RemoteUpdatedAt, a.RemoteFingerprint = &t, fp
-	return nil
-}
-
-// SyncFingerprint は記事 a の、公開サーバーと同期する項目（状態・公開日時（予約）・タイトル・スラッグ・抜粋・本文・カテゴリー・
-// 種類・言語・アイキャッチ・翻訳のグループと原文・要更新の印・親ページと並び順）の印を返す。この PC の値どうしを比べるためのもの。
-func SyncFingerprint(a *Article) string {
-	published := ""
-	if a.PublishedAt != nil {
-		published = a.PublishedAt.UTC().Format(time.RFC3339Nano)
-	}
-	b, _ := json.Marshal([]any{string(a.Status), published, a.Title, a.Slug, a.Excerpt, a.ContentMarkdown, a.CategoryID,
-		string(a.Kind), a.Lang, a.FeaturedImage, a.TranslationGroupID, a.SourceArticleID.String, a.IsOutdated,
-		a.ParentID, a.SortOrder})
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
-// UnsentToRemote は、この PC の記事 a が、最後に公開サーバーへ送った・公開サーバーから受け取ったときから変わっているかを返す
-// （同期する項目の印が MarkSynced で残した印と違う）。印の記録が無い記事も、変わっているとみなす。
-func (a *Article) UnsentToRemote() bool {
-	return a.RemoteFingerprint == "" || SyncFingerprint(a) != a.RemoteFingerprint
-}
-
-// AdoptSlug は公開サーバーが付け直したスラッグ slug を記事に写す。updated_at は変えない（ローカルの編集ではないため）。
-// 空のスラッグは ErrInvalid、記事が存在しない場合は ErrNotFound、ほかの記事と重なれば DB のエラーを返す。
-func (s *Service) AdoptSlug(ctx context.Context, id, slug string) error {
-	slug = strings.TrimSpace(slug)
-	if slug == "" {
-		return fmt.Errorf("article: adopt slug: %w: empty slug", ErrInvalid)
-	}
-	return s.updateSyncState(ctx, "adopt slug", `UPDATE articles SET slug = ? WHERE id = ?`, slug, id)
 }
 
 // SetCheckout は記事に PC の sorus で編集中の印（by が PC clientID の sorus で at から編集中）を付ける。

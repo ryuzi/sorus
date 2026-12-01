@@ -247,19 +247,24 @@
     modal.querySelector('[data-remote-conflict-close]').addEventListener('click', close);
     modal.querySelector('[data-remote-conflict-overwrite]').addEventListener('click', function () {
       close();
-      sendArticle(button, id, action, { base_updated_at: d.server_updated_at });
+      sendArticle(button, id, action, { base_updated_at: d.server_updated_at, base_fingerprint: d.server_fingerprint });
     });
     var pull = modal.querySelector('[data-remote-conflict-pull]');
     pull.addEventListener('click', function () {
       window.sorusConfirm({ message: pullMessage }).then(function (ok) {
         if (!ok) return;
         pull.disabled = true;
-        request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/pull-latest').then(function (data) {
+        request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/pull-latest', new URLSearchParams({ base_updated_at: d.server_updated_at, base_fingerprint: d.server_fingerprint })).then(function (data) {
           toast(data.message || T('js_imported'), 'success');
           close();
           // 編集画面を開き直す（URL の通知は付けない。置き換えた内容を表示する）。
           window.location.assign(data.edit_url || window.location.pathname);
         }).catch(function (err) {
+          if (err.data && err.data.code === 'conflict') {
+            close();
+            showConflict(button, id, action, err.data);
+            return;
+          }
           toast(err.message, 'error');
         }).then(function () { pull.disabled = false; });
       });
