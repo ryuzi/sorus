@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -11,9 +12,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jmoiron/sqlx"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
@@ -121,23 +125,27 @@ func TestRemoteProposalNoJSFormRoundTrip(t *testing.T) {
 	expectNotContains(t, ed.get("/admin/manuscripts").Body, `id="manuscript-proposals"`)
 }
 
-// この PC にも同じ記事があり、公開サーバーへ送っていない変更が無ければ、反映した後の公開サーバーの内容をこの PC の記事にも写し、
-// 公開サーバーとそろった版として残す（版のメモに AI 接続の名前、記録者は反映した人）。
+// この PC にも同じ記事があり、公開サーバーへ送っていない変更が無ければ、反映した後の公開サーバーの記事全体（抜粋・カテゴリーも）で
+// この PC の記事を置き換え、公開サーバーとそろった版として残す（版のメモに AI 接続の名前、記録者は反映した人）。
 func TestRemoteProposalUpdatesUnchangedPCCopy(t *testing.T) {
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	const id = "live-1"
 	newLivePair(t, e, id, "公開中の記事", "一\n二\n三")
-	seedRemoteLiveProposal(t, e, id, proposalA, mcp.ProposalChanges{Title: newTitle("AI の題"), ContentMarkdown: newTitle("一\nAI の二\n三")})
+	seedRemoteLiveProposal(t, e, id, proposalA, mcp.ProposalChanges{Title: newTitle("AI の題"), Excerpt: newTitle("AI の抜粋"),
+		ContentMarkdown: newTitle("一\nAI の二\n三")})
 
 	body, action, form := openRemoteProposal(t, ed, id)
-	expectContains(t, body, "data-proposal-local-note", "この PC の同じ記事も、送っていない書き換えが無ければ同じ内容にします", "「版の履歴」に残す")
+	expectContains(t, body, "data-proposal-local-note", "この PC の同じ記事も、送っていない書き換えが無ければ同じ内容にします",
+		"次にこの記事を公開サーバーへ送るときに違いが表示され")
+	expectNotContains(t, body, "版の履歴")
 	expectRedirect(t, submitProposal(ed, action, form, SyncProposalAccept), "/admin/manuscripts?flash=remote_proposal_applied_local")
 
 	ra := e.remote.getArticle(id)
 	a := e.local.mustGetArticle(id)
-	if a.Title != "AI の題" || a.ContentMarkdown != "一\nAI の二\n三" || a.Status != article.StatusPublished {
-		t.Errorf("PC copy = %+v", a)
+	if a.Title != "AI の題" || a.Excerpt != "AI の抜粋" || a.ContentMarkdown != "一\nAI の二\n三" || a.Status != article.StatusPublished ||
+		a.CategoryID != ra.CategoryID || a.Slug != ra.Slug || a.Kind != ra.Kind || a.Lang != ra.Lang {
+		t.Errorf("PC copy = %+v, publish server %+v", a, ra)
 	}
 	if a.RemoteUpdatedAt == nil || syncUpdatedAtDiffers(ra.UpdatedAt, *a.RemoteUpdatedAt) {
 		t.Errorf("PC copy remote_updated_at = %v, publish server %v", a.RemoteUpdatedAt, ra.UpdatedAt)
@@ -147,41 +155,147 @@ func TestRemoteProposalUpdatesUnchangedPCCopy(t *testing.T) {
 	if last.Title != "AI の題" || !strings.Contains(last.Comment, "公開サーバーで反映"+remoteProposalComment) || last.AuthorID != chief.ID {
 		t.Errorf("PC revisions = %+v", revs)
 	}
+	// そろったので、次の送信は食い違いにならない。
+	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/publish", nil, nil), http.StatusOK)
 }
 
-// この PC の記事に公開サーバーへ送っていない変更があれば、書き換えずに公開サーバーの内容を版の履歴に残し、編集画面の
-// 「版の履歴」へ案内して、そのわけをふつうの言葉で伝える。
+// この PC の記事に公開サーバーへ送っていない変更があれば（カテゴリーだけの変更でも）、この PC の記事は変えず、そのわけをふつうの
+// 言葉で伝える。次にこの記事を送るとき（1件の保存でも一括同期でも）は食い違いの 409 になり、公開サーバーで反映した変更を
+// 黙って上書きしない。違いの画面の「この PC の内容で上書き」「サーバー版を取り込む」で、どちらを残すかを選べる。
 func TestRemoteProposalKeepsEditedPCCopy(t *testing.T) {
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
+	adm := e.local.loggedIn(admin)
 	const id = "live-1"
 	newLivePair(t, e, id, "公開中の記事", "一\n二\n三")
+	for _, db := range []*sqlx.DB{e.local.db, e.remote.db} {
+		if _, err := db.Exec(`INSERT INTO categories (name, slug) VALUES ('お知らせ', 'news')`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var newsID int64
+	if err := e.local.db.Get(&newsID, `SELECT id FROM categories WHERE slug = 'news'`); err != nil {
+		t.Fatal(err)
+	}
 	a := e.local.mustGetArticle(id)
-	a.ContentMarkdown = "この PC で直した本文"
+	a.CategoryID = newsID
 	if err := e.local.server.articles.Save(a); err != nil {
 		t.Fatal(err)
 	}
+	remoteCategory := e.remote.getArticle(id).CategoryID
 	seedRemoteLiveProposal(t, e, id, proposalA, mcp.ProposalChanges{ContentMarkdown: newTitle("一\nAI の二\n三")})
 
 	_, action, form := openRemoteProposal(t, ed, id)
-	loc := expectRedirect(t, submitProposal(ed, action, form, SyncProposalAccept), "/admin/articles/"+id+"/edit?flash=remote_proposal_local_kept")
-	if !strings.HasSuffix(loc, "#revisions") {
-		t.Errorf("redirect = %q, want the version history", loc)
-	}
-	if ra := e.remote.getArticle(id); ra.ContentMarkdown != "一\nAI の二\n三" || e.remote.hasProposal(id) {
+	loc := expectRedirect(t, submitProposal(ed, action, form, SyncProposalAccept), "/admin/manuscripts?flash=remote_proposal_local_unsent")
+	expectContains(t, ed.get(loc).Body, "この PC の記事は変えていません", "次にこの記事を公開サーバーへ送るときに違いが表示され")
+	if ra := e.remote.getArticle(id); ra.ContentMarkdown != "一\nAI の二\n三" || ra.CategoryID != remoteCategory || e.remote.hasProposal(id) {
 		t.Errorf("publish server = %+v", ra)
 	}
-	if got := e.local.mustGetArticle(id); got.ContentMarkdown != "この PC で直した本文" || got.Title != "公開中の記事" {
-		t.Errorf("PC copy overwritten: %+v", got)
+	before := e.local.mustGetArticle(id)
+	if before.ContentMarkdown != "一\n二\n三" || before.CategoryID != newsID || before.Title != "公開中の記事" {
+		t.Errorf("PC copy changed: %+v", before)
 	}
-	revs := localRevisions(t, e, id)
-	last := revs[len(revs)-1]
-	if last.Content != "一\nAI の二\n三" || !strings.Contains(last.Comment, "この PC の記事には未反映"+remoteProposalComment) || last.AuthorID != chief.ID {
-		t.Errorf("kept version not in the PC history: %+v", revs)
+	if revs := localRevisions(t, e, id); len(revs) > 0 && strings.Contains(revs[len(revs)-1].Comment, remoteProposalComment) {
+		t.Errorf("PC history got the publish server's version: %+v", revs)
 	}
-	edit := ed.get(strings.TrimSuffix(loc, "#revisions"))
-	expectStatus(t, edit, http.StatusOK)
-	expectContains(t, edit.Body, "公開サーバーへ送っていない変更があるため、書き換えていません", `id="revisions"`)
+
+	// 1件の保存: この PC には保存するが、公開サーバーへは送らず、編集画面に「公開サーバーへ送り直す」を出す。
+	save := articleFormFor("公開中の記事", id, "publish")
+	save.Set("content_markdown", "一\n二\n三")
+	save.Set("category_id", strconv.FormatInt(newsID, 10))
+	edit := expectRedirect(t, ed.postForm("/admin/articles/"+id, save), "/admin/articles/"+id+"/edit?flash="+flashRemotePublishConflict)
+	page := ed.get(edit)
+	expectContains(t, page.Body, "公開サーバーへは送っていません", `data-remote-resend="`+id+`"`, "公開サーバーへ送り直す",
+		`id="remote-conflict-modal"`, "この PC の内容で上書き", "サーバー版を取り込む", "js/remote_sync.js")
+	if ra := e.remote.getArticle(id); ra.ContentMarkdown != "一\nAI の二\n三" || ra.CategoryID != remoteCategory {
+		t.Errorf("save overwrote the publish server: %+v", ra)
+	}
+
+	// 送り直すと、差分付きの 409（違いの画面）になる。
+	var conflict remoteConflictView
+	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/publish", nil, &conflict), http.StatusConflict)
+	if conflict.Code != SyncConflictCode || conflict.ServerContentMarkdown != "一\nAI の二\n三" || conflict.ServerUpdatedAt.IsZero() {
+		t.Errorf("conflict = %+v", conflict)
+	}
+
+	// 一括同期: この記事は送らずに残し、違いを確かめる編集画面へ案内する。
+	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
+	st := waitRemoteBulk(t, adm)
+	if len(st.Failures) != 1 || st.Failures[0].Kind != "conflict" || st.Failures[0].ID != id ||
+		st.Failures[0].URL != "/admin/articles/"+id+"/edit?flash="+flashRemotePublishConflict {
+		t.Fatalf("bulk failures = %+v", st.Failures)
+	}
+	if ra := e.remote.getArticle(id); ra.ContentMarkdown != "一\nAI の二\n三" || ra.CategoryID != remoteCategory {
+		t.Errorf("bulk sync overwrote the publish server: %+v", ra)
+	}
+
+	// 「サーバー版を取り込む」: この PC の記事を公開サーバーの記事全体で置き換える（公開中のまま）。その後の送信は通る。
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/pull-latest", nil, nil), http.StatusOK)
+	ra := e.remote.getArticle(id)
+	got := e.local.mustGetArticle(id)
+	if got.ContentMarkdown != "一\nAI の二\n三" || got.CategoryID != remoteCategory || got.Status != article.StatusPublished ||
+		got.RemoteUpdatedAt == nil || syncUpdatedAtDiffers(ra.UpdatedAt, *got.RemoteUpdatedAt) {
+		t.Errorf("PC copy after pull-latest = %+v (publish server %v)", got, ra.UpdatedAt)
+	}
+	if n := e.local.countRows(`SELECT COUNT(*) FROM article_revisions WHERE article_id = ? AND content_markdown = ?`, id, "一\n二\n三"); n == 0 {
+		t.Error("the PC version before pull-latest is not in the history")
+	}
+	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/publish", nil, nil), http.StatusOK)
+}
+
+// 違いの画面の「この PC の内容で上書き」は、見せた公開サーバーの更新日時を base_updated_at に付けて送り直し、公開サーバーを
+// この PC の内容にする。見せた後に公開サーバーがまた変わっていれば、もう一度 409 にする。
+func TestRemoteResendOverwritesAfterConflict(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	const id = "live-1"
+	newLivePair(t, e, id, "公開中の記事", "一\n二")
+	shown := bumpRemote(t, e, id, "公開サーバーで直した題", "公開サーバーで直した本文")
+	var conflict remoteConflictView
+	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/publish", nil, &conflict), http.StatusConflict)
+	if !sameInstant(&conflict.ServerUpdatedAt, shown) {
+		t.Fatalf("server_updated_at = %v, want %v", conflict.ServerUpdatedAt, shown)
+	}
+
+	bumpRemote(t, e, id, "さらに直した題", "さらに直した本文")
+	base := url.Values{"base_updated_at": {conflict.ServerUpdatedAt.Format(time.RFC3339Nano)}}
+	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/publish", base, &conflict), http.StatusConflict)
+	if ra := e.remote.getArticle(id); ra.Title != "さらに直した題" {
+		t.Fatalf("stale overwrite changed the publish server: %+v", ra)
+	}
+
+	base.Set("base_updated_at", conflict.ServerUpdatedAt.Format(time.RFC3339Nano))
+	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/publish", base, nil), http.StatusOK)
+	if ra := e.remote.getArticle(id); ra.Title != "公開中の記事" || ra.ContentMarkdown != "一\n二" {
+		t.Errorf("publish server after overwrite = %+v", ra)
+	}
+	// この PC で公開していない記事は送らない。
+	draft := ed.createArticle("下書き", "")
+	expectStatus(t, ed.postJSON("/admin/remote/articles/"+draft+"/publish", nil, nil), http.StatusConflict)
+}
+
+// 日本語の原文への案を公開サーバーで反映し、この PC の記事を置き換えたら、この PC の同じグループの訳にも、この PC で原文を
+// 直したときと同じく要更新の印を付ける。
+func TestRemoteProposalMarksPCTranslations(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	newLivePairWith(t, e, article.Article{ID: "ja-1", Title: "原文", Slug: "ja-1", ContentMarkdown: "一", Status: article.StatusPublished,
+		AuthorID: studentA.ID, Lang: "ja", TranslationGroupID: "g1"})
+	newLivePairWith(t, e, article.Article{ID: "en-1", Title: "Original", Slug: "en-1", ContentMarkdown: "One", Status: article.StatusPublished,
+		AuthorID: studentA.ID, Lang: "en", TranslationGroupID: "g1", SourceArticleID: sql.NullString{String: "ja-1", Valid: true}})
+	seedRemoteLiveProposal(t, e, "ja-1", proposalA, mcp.ProposalChanges{ContentMarkdown: newTitle("AI の一")})
+
+	_, action, form := openRemoteProposal(t, ed, "ja-1")
+	expectRedirect(t, submitProposal(ed, action, form, SyncProposalAccept), "/admin/manuscripts?flash=remote_proposal_applied_local")
+	if a := e.local.mustGetArticle("ja-1"); a.ContentMarkdown != "AI の一" {
+		t.Fatalf("PC source = %+v", a)
+	}
+	if !e.local.mustGetArticle("en-1").IsOutdated {
+		t.Error("PC translation is not marked outdated")
+	}
+	if !e.remote.getArticle("en-1").IsOutdated {
+		t.Error("publish server translation is not marked outdated")
+	}
 }
 
 // 差分を見せた後に公開サーバーの記事が変わっていれば（同じ時刻のままの2回目の保存でも）、どちらも変えずに差分の画面へ戻し、
@@ -313,6 +427,83 @@ func TestDashboardProposalCountPerConnection(t *testing.T) {
 	if _, ok := off["ai_proposals_html"]; ok {
 		t.Error("ai_proposals_html returned while AI is off")
 	}
+}
+
+// ダッシュボードに並べきれなかった公開サーバーの案は、記事一覧の絞り込み（この PC の案だけ）には出ないため、「届いた原稿」へ
+// 件数つきで案内する。並べきれなかったのがこの PC の案だけなら出さない。
+func TestDashboardRemoteProposalsBeyondLimitLinkToManuscripts(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	for i := range maxDashboardProposals + 2 {
+		id := fmt.Sprintf("remote-%02d", i)
+		seedArticle(t, e.remote.db, article.Article{ID: id, Title: "公開サーバーの記事 " + id, Slug: id, ContentMarkdown: "本文",
+			Status: article.StatusPublished})
+		seedRemoteLiveProposal(t, e, id, proposalA, mcp.ProposalChanges{Title: newTitle("AI の題")})
+	}
+	var pending struct {
+		HTML string `json:"ai_proposals_html"`
+	}
+	expectStatus(t, ed.getJSON("/admin/remote/pending", &pending), http.StatusOK)
+	expectContains(t, pending.HTML, "ほか 2 件", `id="ai-proposals-remote-link"`, `href="/admin/manuscripts"`,
+		"公開サーバーの残りの変更案（2件）は「届いた原稿」で見る")
+
+	// この PC の案だけなら、記事一覧の絞り込みへの入口だけを出す。
+	local := newTestEnv(t)
+	for i := range maxDashboardProposals + 2 {
+		id := seedArticle(t, local.db, article.Article{Title: fmt.Sprintf("この PC の記事 %d", i), Slug: fmt.Sprintf("local-%d", i),
+			ContentMarkdown: "本文", Status: article.StatusPublished})
+		seedProposalRow(t, local.db, mcp.Proposal{ID: proposalA, ArticleID: id, Kind: mcp.ProposalEdit, CreatedAt: time.Now().UTC(),
+			Changes: mcp.ProposalChanges{Title: newTitle("AI の題")}})
+	}
+	d := sectionHTML(t, local.loggedIn(chief).get("/admin").Body, "ai-proposals")
+	expectContains(t, d, "ほか 2 件", `href="/admin/articles?proposals=1"`)
+	expectNotContains(t, d, "ai-proposals-remote-link")
+}
+
+// AI 機能が OFF の PC では、公開サーバーの AI アプリの変更案を「届いた原稿」に出さず、差分の画面も反映・破棄も 404 にする
+// （公開サーバーの記事と案は変えない）。
+func TestRemoteProposalsHiddenWhenAIOff(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	const id = "live-1"
+	newLivePair(t, e, id, "公開中の記事", "一\n二")
+	seedRemoteLiveProposal(t, e, id, proposalA, mcp.ProposalChanges{ContentMarkdown: newTitle("一\nAI の二")})
+	review := seedArticle(t, e.remote.db, article.Article{ID: "review-1", Title: "校閲待ちの原稿", Slug: "review-1", ContentMarkdown: "原稿",
+		Status: article.StatusReview})
+	e.remote.seedProposal(review, proposalB, mcp.ProposalChanges{Title: newTitle("AI の題")})
+	_, action, form := openRemoteProposal(t, ed, id)
+
+	if err := e.local.server.putSetting(settingAIEnabled, formatAIEnabled(false)); err != nil {
+		t.Fatal(err)
+	}
+	inbox := ed.get("/admin/manuscripts")
+	expectStatus(t, inbox, http.StatusOK)
+	expectContains(t, inbox.Body, "校閲待ちの原稿")
+	expectNotContains(t, inbox.Body, `id="manuscript-proposals"`, "data-proposal-open=", `data-pill="proposal"`, "/admin/manuscripts/proposals/")
+	expectStatus(t, ed.get(manuscriptProposalURL(id)), http.StatusNotFound)
+	expectStatus(t, submitProposal(ed, action, form, SyncProposalAccept), http.StatusNotFound)
+	if ra := e.remote.getArticle(id); ra.ContentMarkdown != "一\n二" || !e.remote.hasProposal(id) {
+		t.Errorf("publish server changed while AI is off: %+v (proposal %v)", ra, e.remote.hasProposal(id))
+	}
+}
+
+// 翻訳の案の差分の画面は、どの原文から作られたかと、案を作った後に原文が変わったかを、反映する前に見せる。
+func TestRemoteTranslationProposalShowsSource(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	ja, en := seedTranslationPair(t, e.remote, true)
+	e.remote.seedFullProposal(mcp.Proposal{ID: proposalA, ArticleID: en, Kind: mcp.ProposalTranslationSync, ProposedBy: studentA.ID,
+		CreatedAt: time.Now().UTC().Truncate(time.Second), SourceArticleID: ja, SourceBase: mcp.SourceFingerprint(e.remote.getArticle(ja)),
+		SourceLang: "ja", Changes: mcp.ProposalChanges{ContentMarkdown: newTitle("New source body")}})
+	body, _, _ := openRemoteProposal(t, ed, en)
+	expectContains(t, body, `data-proposal-source="current"`, "原文「原文」の今の内容から作られた翻訳の案です")
+
+	if _, err := e.remote.db.Exec(`UPDATE articles SET content_markdown = ? WHERE id = ?`, "原文を直した", ja); err != nil {
+		t.Fatal(err)
+	}
+	body, _, _ = openRemoteProposal(t, ed, en)
+	expectContains(t, body, `data-proposal-source="changed"`, `role="alert"`, "この翻訳の案を作った後に、原文が変わっています",
+		"反映しても、この翻訳は「要更新」のままです")
 }
 
 // 公開サーバーの SORUS が古く、変更案を1件ずつ読めない（fetch_proposal を知らない）ときは、別の方法に切り替えず、公開サーバーの

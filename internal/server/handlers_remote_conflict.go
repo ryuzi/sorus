@@ -12,15 +12,38 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
+	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
+
+func init() {
+	flashMessages[flashRemotePublishConflict] = i18n.Translate(string(i18n.JA), flashRemotePublishConflict)
+	flashKeys[flashRemotePublishConflict] = flashRemotePublishConflict
+	flashErrorKeys[flashRemotePublishConflict] = true
+}
+
+// flashRemotePublishConflict は、この PC で公開した記事を公開サーバーへ送ろうとしたが、この PC が最後に送った・取り込んだ後に
+// 公開サーバーで記事が変わっていたため送らなかったことを知らせる通知のキー。編集画面は「公開サーバーへ送り直す」を出し、押すと
+// 違いの画面（remote_conflict_dialog）でどちらを残すかを選べる。
+const flashRemotePublishConflict = "remote_publish_conflict"
+
+// isRemoteConflict は err が、公開サーバーの記事がこの PC で最後に送った・取り込んだ後に変わっていたための 409
+// （SyncConflictCode）かを返す。
+func isRemoteConflict(err error) bool {
+	var re *remoteError
+	return errors.As(err, &re) && re.Status == http.StatusConflict && re.Code == SyncConflictCode
+}
 
 // PC の sorus と公開サーバーの記事の食い違い（docs: 同期の衝突）を扱う部品。
 //
 //   - 提出・承認・予約では、PC が最後に取得したときの公開サーバーの更新日時（article.Article.RemoteUpdatedAt）を
 //     base_updated_at として送り、その後に公開サーバーで変わっていれば公開サーバーが 409（SyncConflictCode）を返す。
 //     この PC はそれを、差分（lineDiff）付きの 409 にしてブラウザへ返す（remoteSyncFailure）。
-//   - 利用者が差分を見て「この PC の内容で上書き提出」を選ぶと、ブラウザは応答の server_updated_at を base_updated_at に
-//     付けて送り直す（remoteBaseUpdatedAt）。
+//   - 記事の内容を送るとき（書き手の提出・編集者の公開・一括同期）は、この PC が最後に送った・取り込んだときの更新日時を
+//     必ず送る。この PC が公開サーバーのこの記事を知らなければ（更新日時が無ければ）、公開サーバーは同じく 409 を返す。
+//   - 利用者が差分を見て「この PC の内容で上書き」を選ぶと、ブラウザは応答の server_updated_at を base_updated_at に
+//     付けて送り直す（remoteBaseUpdatedAt）。「サーバー版を取り込む」は、公開サーバーの記事でこの PC の記事を置き換える
+//     （handleRemotePullLatest）。書き手の提出と編集者の公開で同じ画面（remote_conflict_dialog）を使う。
 //   - ほかの人が PC で編集中（SyncCheckedOutCode）の 409 も、「引き継ぐ」（force=1）を出せるよう 409 のまま返す。
 
 // remoteConflictView は公開サーバーの記事が PC で取得した後に変わっていたときに、ブラウザへ返す 409 の応答。
@@ -213,4 +236,46 @@ func (s *Server) releaseRemoteCheckout(c echo.Context, cfg remoteConfig, id stri
 	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionReleaseCheckout, ArticleID: id, ClientID: s.remoteClientID(ctx)}, nil); err != nil {
 		c.Logger().Warnf("remote sync: release checkout of article %s: %v", id, err)
 	}
+}
+
+// handleRemotePublishArticle は、この PC で公開中の記事を公開サーバーへ送り直す（編集画面の「公開サーバーへ送り直す」と、
+// 違いの画面の「この PC の内容で上書き」）。添付資料・フォトギャラリーの画像も送る（sendRemoteArticle）。公開サーバーで記事が
+// 変わっていれば差分付きの 409（違いの画面で選ぶ）、ほかの人が編集中なら need_force 付きの 409 を返す。上書きを選んだときは、
+// ブラウザが違いの画面で見た公開サーバーの更新日時（base_updated_at）を送る。
+func (s *Server) handleRemotePublishArticle(c echo.Context) error {
+	cfg, err := s.requireRemote(auth.CanPublish, "記事の公開")
+	if err != nil {
+		return err
+	}
+	a, err := s.localArticle(c.Param("id"))
+	if err != nil {
+		return err
+	}
+	if a == nil {
+		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+	}
+	lang := string(language(c))
+	if article.ViewStatus(a, clockNow()) != article.StatusPublished {
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_resend_not_published"))
+	}
+	base, err := remoteBaseUpdatedAt(c, a)
+	if err != nil {
+		return err
+	}
+	if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remotePublishDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		c.Logger().Warnf("remote publish: extend write deadline: %v", err)
+	}
+	ctx := withRemotePatience(c.Request().Context(), nil)
+	out, err := s.sendRemoteArticle(ctx, cfg, a, remoteSendOptions{Base: base, Force: remoteFlag(c, "force")}, c.Logger().Warnf)
+	if err != nil {
+		return remoteSyncFailure(c, err, a)
+	}
+	key := "remote_resent"
+	switch {
+	case out.AttachmentsUnsupported:
+		key = "remote_published_attachments_old"
+	case out.AttachmentsErr != nil:
+		key = "remote_published_attachments_failed"
+	}
+	return c.JSON(http.StatusOK, map[string]any{"message": i18n.Translate(lang, key)})
 }

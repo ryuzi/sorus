@@ -25,12 +25,15 @@ import (
 const remoteBulkDeadline = 3 * time.Hour
 
 // remoteBulkFailure は一括同期で送れなかったもの1件。Kind は gallery（フォトギャラリーの写真）・article（記事）・
-// attachments（記事は送れたが添付資料を送れなかった）。Message は公開サーバー（またはこの PC）が返した理由。
+// attachments（記事は送れたが添付資料を送れなかった）・conflict（この PC が最後に送った後に公開サーバーで記事が変わって
+// いたため、上書きせずに残した）。Message は公開サーバー（またはこの PC）が返した理由。URL は conflict の記事の編集画面
+// （「公開サーバーへ送り直す」から違いを確かめて選ぶ）。
 type remoteBulkFailure struct {
 	Kind    string `json:"kind"`
 	ID      string `json:"id,omitempty"`
 	Title   string `json:"title,omitempty"`
 	Message string `json:"message"`
+	URL     string `json:"url,omitempty"`
 }
 
 // 一括同期の結果（remoteBulkStatus.Outcome）。画面の文は表示言語の辞書から組み立てる（js_bulk_result_*）。
@@ -251,6 +254,12 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 		}
 		s.remoteBulk.update(func(st *remoteBulkStatus) {
 			st.Done++
+			if isRemoteConflict(err) {
+				// 公開サーバーで変わっていた記事は上書きせずに残し、編集画面で違いを確かめて選んでもらう（ほかの記事は続けて送る）。
+				st.Failures = append(st.Failures, remoteBulkFailure{Kind: "conflict", ID: a.ID, Title: a.Title, Message: remoteFailureText(err),
+					URL: articleEditRedirect(a.ID, flashRemotePublishConflict, "")})
+				return
+			}
 			if err != nil {
 				st.Failures = append(st.Failures, remoteBulkFailure{Kind: "article", ID: a.ID, Title: a.Title, Message: remoteFailureText(err)})
 				return

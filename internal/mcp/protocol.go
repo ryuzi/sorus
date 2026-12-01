@@ -40,6 +40,12 @@ func negotiateVersion(requested string) string {
 // errParse は本文が JSON として解釈できないことを表す。
 var errParse = errors.New("mcp: parse error")
 
+// errEmptyBatch は空のバッチ、errBatchTooLarge は maxBatchSize を超えるバッチを表す（どちらも要素は読まない）。
+var (
+	errEmptyBatch    = errors.New("mcp: empty batch")
+	errBatchTooLarge = errors.New("mcp: batch too large")
+)
+
 // rpcError は JSON-RPC 2.0 の Error オブジェクト。
 type rpcError struct {
 	Code    int    `json:"code"`
@@ -113,7 +119,7 @@ type request struct {
 
 // rpcBody は POST の本文を一度だけ解析した結果。
 type rpcBody struct {
-	// err は JSON として読めないとき errParse。
+	// err は JSON として読めないとき errParse、空のバッチなら errEmptyBatch、件数が多すぎるバッチなら errBatchTooLarge。
 	err   error
 	batch bool
 	msgs  []rpcMessage
@@ -153,19 +159,40 @@ func (b *rpcBody) toolCall() string {
 func (r *request) isNotification() bool { return r.ID == nil }
 
 // splitBatch は POST の本文を JSON-RPC のメッセージに分ける。本文が配列ならバッチとして要素ごとに返す。
-// JSON として解釈できなければ errParse を返す。
+// JSON として解釈できなければ errParse を返す。バッチの件数は要素を取り出しながら数え、空なら errEmptyBatch、
+// maxBatchSize を超えたらそこで止めて errBatchTooLarge を返す（超えた分の要素は取り出さず、どの要素も検証しない）。
 func splitBatch(body []byte) (msgs []json.RawMessage, batch bool, err error) {
 	body = bytes.TrimSpace(body)
 	if !json.Valid(body) {
 		return nil, false, errParse
 	}
-	if body[0] != '[' {
+	if !isBatch(body) {
 		return []json.RawMessage{body}, false, nil
 	}
-	if err := json.Unmarshal(body, &msgs); err != nil {
-		return nil, false, errParse
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if _, err := dec.Token(); err != nil {
+		return nil, true, errParse
+	}
+	for dec.More() {
+		if len(msgs) == maxBatchSize {
+			return nil, true, errBatchTooLarge
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil, true, errParse
+		}
+		msgs = append(msgs, raw)
+	}
+	if len(msgs) == 0 {
+		return nil, true, errEmptyBatch
 	}
 	return msgs, true, nil
+}
+
+// isBatch は本文（前後の空白を除く）が JSON の配列（バッチ）で始まるかを返す。
+func isBatch(body []byte) bool {
+	body = bytes.TrimSpace(body)
+	return len(body) > 0 && body[0] == '['
 }
 
 // parseMessage は1件のメッセージを検証する。

@@ -199,6 +199,7 @@
     </p>
     {{else if $alsoRemote}}
     <p id="publish-scope-note" class="-mt-2 mb-4 text-right text-xs text-neutral-500">{{if $ja}}「公開する」を押すと、この PC で公開したうえで公開サーバーのサイトにも反映します。{{else}}"Publish" publishes on this PC and also updates the publish server's site.{{end}}</p>
+    {{if eq $.FlashKey "remote_publish_conflict"}}{{template "remote_resend_box" $d.RemoteSubmitButton}}{{end}}
     {{end}}
 
     <div id="offline-draft-banner" class="notice notice-warn hidden mb-4 p-4" role="alert"
@@ -698,7 +699,7 @@
 </div>
 {{end}}
 
-{{define "scripts"}}{{$ja := ne .Lang "en"}}{{template "katex_assets"}}{{template "mermaid_assets"}}<script src="{{asset "js/offline_draft.js"}}" defer></script><script src="{{asset "js/editor.js"}}"></script><script src="{{asset "js/social.js"}}"></script>{{if not .Data.ReadOnly}}<script src="{{asset "js/media_picker.js"}}"></script><script src="{{asset "js/gallery_modal.js"}}"></script>{{end}}{{if .Data.RemoteSync.CanSubmit}}{{template "remote_sync_assets"}}{{end}}
+{{define "scripts"}}{{$ja := ne .Lang "en"}}{{template "katex_assets"}}{{template "mermaid_assets"}}<script src="{{asset "js/offline_draft.js"}}" defer></script><script src="{{asset "js/editor.js"}}"></script><script src="{{asset "js/social.js"}}"></script>{{if not .Data.ReadOnly}}<script src="{{asset "js/media_picker.js"}}"></script><script src="{{asset "js/gallery_modal.js"}}"></script>{{end}}{{if or .Data.RemoteSync.CanSubmit (and .Data.RemoteSync.CanPublish (eq .FlashKey "remote_publish_conflict"))}}{{template "remote_sync_assets"}}{{end}}
 <script>
 // 「日時を決めて予約」の入力欄は、開いているときだけ送る。「この日時に予約する」以外のボタン（「公開する」など）で
 // 送るときは外し、日時を入れたまま「公開する」を押しても今すぐ公開する。

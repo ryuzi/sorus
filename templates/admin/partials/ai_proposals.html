@@ -15,4 +15,6 @@
     {{end}}
   </ul>
   {{with .More}}<p class="mt-1 text-xs text-neutral-500">{{$.T "ai_proposals_more" .}}</p>{{end}}
+  {{/* 並べきれなかった公開サーバーの案は、記事一覧の絞り込み（この PC の案だけ）には出ないため、「届いた原稿」へ案内する。 */}}
+  {{if .MoreRemote}}<p class="mt-1 text-xs"><a href="/admin/manuscripts" id="ai-proposals-remote-link" class="text-neutral-700 underline hover:text-neutral-900">{{$.T "ai_proposals_remote_more" .MoreRemote}}</a></p>{{end}}
 </section>{{end}}{{end}}

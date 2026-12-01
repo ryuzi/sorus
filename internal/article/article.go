@@ -610,6 +610,20 @@ func (s *Service) GetByID(id string) (*Article, error) {
 	return s.getOne(`SELECT `+columns+` FROM articles WHERE id = ?`, id)
 }
 
+// GetByIDIn は GetByID と同じく記事を読むが、呼び出し側のトランザクション q（TxHook の conn など）の中で読む。
+// 書き込む直前の保存済みの行を、同じトランザクションの中で確かめるときに使う。
+func GetByIDIn(ctx context.Context, q sqlx.QueryerContext, id string) (*Article, error) {
+	var a Article
+	err := sqlx.GetContext(ctx, q, &a, `SELECT `+columns+` FROM articles WHERE id = ?`, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("article: get: %w", err)
+	}
+	return &a, nil
+}
+
 // GetBySlug はスラッグで記事を取得する。状態を問わず返すため、公開ページでは Status を確認すること。
 // 存在しなければ ErrNotFound を返す。
 func (s *Service) GetBySlug(slug string) (*Article, error) {
@@ -884,14 +898,27 @@ func (s *Service) Translation(ctx context.Context, groupID string, lang string) 
 // MarkTranslationsOutdated は原文記事が更新された際に、同一グループ内の他の翻訳記事の is_outdated を 1 に更新する。
 // exceptID で指定された記事（更新された原文記事自身）は対象外とする。
 func (s *Service) MarkTranslationsOutdated(ctx context.Context, groupID string, exceptID string) error {
+	return MarkTranslationsOutdatedIn(ctx, s.db, groupID, exceptID)
+}
+
+// MarkTranslationsOutdatedIn は MarkTranslationsOutdated と同じく印を付けるが、呼び出し側のトランザクション db（原文の保存に
+// 渡す TxHook の conn）の中で行う。原文の保存と印が一体になり、保存の直後に要求が切れても印が立たないことは無い。
+func MarkTranslationsOutdatedIn(ctx context.Context, db sqlx.ExecerContext, groupID string, exceptID string) error {
 	if strings.TrimSpace(groupID) == "" {
 		return nil
 	}
 	query := `UPDATE articles SET is_outdated = 1 WHERE translation_group_id = ? AND id <> ?`
-	if _, err := s.db.ExecContext(ctx, query, groupID, exceptID); err != nil {
+	if _, err := db.ExecContext(ctx, query, groupID, exceptID); err != nil {
 		return fmt.Errorf("article: mark translations outdated: %w", err)
 	}
 	return nil
+}
+
+// SourceChanged は、原文 next を保存すると同じグループの翻訳に要更新の印を付けるか（日本語の原文のタイトルか本文が prev から
+// 変わったか）を返す。管理画面・AI アプリ・公開サーバーの変更案・公開サーバーからの写しで、同じ規則を使う。
+func SourceChanged(prev, next *Article) bool {
+	return next.Lang == "ja" && next.TranslationGroupID != "" &&
+		(prev.Title != next.Title || prev.ContentMarkdown != next.ContentMarkdown)
 }
 
 // ClearOutdated は翻訳が再確認・更新された際に is_outdated を 0 にリセットする。

@@ -83,6 +83,18 @@ func (s *Service) SaveSnapshot(ctx context.Context, a *article.Article, authorID
 // conn（BEGIN IMMEDIATE 済み）の中で、作成日時を now として行う。記事の書き込みと同じトランザクションで版を残し、どちらか一方だけが
 // 残らないようにするときに使う（article.TxHook）。コミット・ロールバックは呼び出し側が行う。
 func SnapshotIn(ctx context.Context, conn *sqlx.Conn, now time.Time, a *article.Article, authorID, comment string) (rev *Revision, created bool, err error) {
+	return snapshotIn(ctx, conn, now, a, authorID, comment, false)
+}
+
+// RecordIn は SnapshotIn と同じく版を記録するが、最新の版とタイトル・本文が同じでも記録する（created は常に true）。
+// AI アプリの変更案の反映のように、抜粋だけが変わった保存でも、誰の案をいつ反映したかを版のメモに残すときに使う。
+func RecordIn(ctx context.Context, conn *sqlx.Conn, now time.Time, a *article.Article, authorID, comment string) (*Revision, error) {
+	rev, _, err := snapshotIn(ctx, conn, now, a, authorID, comment, true)
+	return rev, err
+}
+
+// snapshotIn は SnapshotIn・RecordIn の本体。always なら最新の版と同じ内容でも記録する。
+func snapshotIn(ctx context.Context, conn *sqlx.Conn, now time.Time, a *article.Article, authorID, comment string, always bool) (rev *Revision, created bool, err error) {
 	if a == nil || a.ID == "" {
 		return nil, false, fmt.Errorf("%w: missing article id", ErrInvalid)
 	}
@@ -104,7 +116,7 @@ func SnapshotIn(ctx context.Context, conn *sqlx.Conn, now time.Time, a *article.
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, fmt.Errorf("find latest revision: %w", err)
 	}
-	if hasLatest && latest.Title == a.Title && latest.ContentMarkdown == a.ContentMarkdown {
+	if !always && hasLatest && latest.Title == a.Title && latest.ContentMarkdown == a.ContentMarkdown {
 		return &latest, false, nil
 	}
 

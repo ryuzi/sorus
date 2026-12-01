@@ -96,7 +96,7 @@ func TestAudit_H2_SyncTokenIdentityAndInviteValidation(t *testing.T) {
 		expectSyncStatus(t, recA, http.StatusOK)
 		resA := decodeSync[SyncSubmitResponse](t, recA)
 
-		recB := env.call(tokB, submitRequest(SyncArticle{ID: resA.Article.ID, Title: "Reporter B Update", ContentMarkdown: "Body B"}))
+		recB := env.call(tokB, env.latest(submitRequest(SyncArticle{ID: resA.Article.ID, Title: "Reporter B Update", ContentMarkdown: "Body B"})))
 		expectSyncStatus(t, recB, http.StatusOK)
 		if a := env.mustGetArticle(resA.Article.ID); a.AuthorID != userA || a.Title != "Reporter B Update" {
 			t.Errorf("article after B's update: author %q, title %q; want author %q (A) and B's title", a.AuthorID, a.Title, userA)

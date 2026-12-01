@@ -103,6 +103,8 @@ func (s *Server) registerRemoteRoutes(authed *echo.Group) {
 	authed.POST("/remote/invites", s.handleRemoteInvite, adminOnly)
 	authed.POST("/remote/tokens/:jti/revoke", s.handleRemoteRevoke, adminOnly)
 	authed.POST("/remote/articles/:id/submit", s.handleRemoteSubmit, authorOnly)
+	// 編集者がこの PC で公開中の記事を公開サーバーへ送り直す（公開サーバーで変わっていたときの違いの画面からも）。
+	authed.POST("/remote/articles/:id/publish", s.handleRemotePublishArticle, editorOnly)
 	authed.GET("/remote/pending", s.handleRemotePending, editorOnly)
 	// 校閲待ちの一覧・プレビューの画像。公開サーバーが閲覧制限を有効にしていても見られるよう、PC がトークンで取得して返す。
 	authed.GET("/remote/uploads/:name", s.handleRemoteUpload, editorOnly)
@@ -110,7 +112,7 @@ func (s *Server) registerRemoteRoutes(authed *echo.Group) {
 	authed.POST("/remote/pending/:id/import", s.handleRemoteImport, editorOnly)
 	// 提出の食い違いで「サーバー版を取り込む」は書き手も使うため、提出と同じ立場（writer, editor）に許す。
 	authed.POST("/remote/pending/:id/pull-latest", s.handleRemotePullLatest, authorOnly)
-	authed.POST("/remote/pending/:id/proposal", s.handleRemoteResolveProposal, editorOnly)
+	authed.POST("/remote/pending/:id/proposal", s.handleRemoteResolveProposal, editorOnly, s.requireAIEnabled)
 	authed.POST("/remote/pending/:id/publish", s.handleRemotePublish, editorOnly)
 	authed.POST("/remote/pending/:id/schedule", s.handleRemoteSchedule, editorOnly)
 	authed.POST("/remote/scheduled/:id/unschedule", s.handleRemoteUnschedule, editorOnly)
@@ -615,6 +617,11 @@ type remotePublishOutcome struct {
 type remoteSendOptions struct {
 	// SkipGallery は本文のフォトギャラリーの画像を送らないか（一括同期は、先にまとめて送る）。
 	SkipGallery bool
+	// Base は公開サーバーへ送る base_updated_at。nil ならこの PC の記事が覚えている公開サーバーの更新日時（RemoteUpdatedAt）を
+	// 送る。食い違いの画面で「この PC の内容で上書き」を選んだときだけ、公開サーバーの今の更新日時を渡す。
+	Base *time.Time
+	// Force はほかの人の編集中の印を引き継ぐか（食い違いの画面・引き継ぎの確認で選んだとき）。
+	Force bool
 }
 
 // remoteSyncArticle は記事 a を同期 API で送る形にする。publishedAt を付けると、直接公開する記事の公開日時として送る。
@@ -658,6 +665,9 @@ func remoteFeaturedImageURL(a *article.Article) *string {
 // sendRemoteArticle は記事 a を公開サーバーへ直接公開する（publish_article）。本文のフォトギャラリー（:::gallery）の
 // 画像の記録とファイルを先に送り、記事の画像が1回の要求に収まらなければ、同じ記事を画像を分けて何回か送る（同じ内容の
 // 公開の繰り返しになるだけで、記事の状態は変わらない）。記事を公開できたら、その記事の添付資料（PDF など）を送る。
+// どの要求にも base_updated_at（opts.Base か、この PC が最後に送った・取り込んだときの公開サーバーの更新日時）を付け、
+// 公開サーバーでその後に記事が変わっていれば、上書きせずに食い違い（409・SyncConflictCode）として返る。分けて送る2回目からは、
+// 1回目の応答の更新日時を付ける。
 // 記事の公開に失敗したらエラーを返し、添付資料・ギャラリーの画像の失敗は結果（remotePublishOutcome）に入れる。
 func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *article.Article, opts remoteSendOptions, warnf func(string, ...any)) (remotePublishOutcome, error) {
 	var out remotePublishOutcome
@@ -686,13 +696,20 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 	var remoteAttachments *int
 	var remoteUpdatedAt time.Time
 	var remoteSlug string
+	base := opts.Base
+	if base == nil && a.RemoteUpdatedAt != nil && !a.RemoteUpdatedAt.IsZero() {
+		t := a.RemoteUpdatedAt.UTC()
+		base = &t
+	}
 	for _, images := range batches {
 		var res SyncSubmitResponse
 		req := SyncRequest{Action: SyncActionPublishArticle, ArticleID: a.ID, Article: syncArticle, Images: images,
-			ClientID: s.remoteClientID(ctx)}
+			BaseUpdatedAt: base, Force: opts.Force, ClientID: s.remoteClientID(ctx)}
 		if err := callRemote(ctx, cfg, req, &res); err != nil {
 			return out, err
 		}
+		next := res.Article.UpdatedAt.UTC()
+		base = &next
 		out.Requests++
 		out.Images += len(images)
 		remoteAttachments = res.Attachments
@@ -743,10 +760,14 @@ func (s *Server) publishRemoteArticle(c echo.Context, a *article.Article) (remot
 }
 
 // remotePublishFlash は記事を公開サーバーへ公開し、結果を知らせる通知のキーを返す（remote_published・
-// remote_publish_failed、添付資料だけを送れなかったときは remote_published_attachments_old・_failed）。
+// remote_publish_failed、添付資料だけを送れなかったときは remote_published_attachments_old・_failed）。この PC が最後に送った
+// 後に公開サーバーで記事が変わっていたら、上書きせずに remote_publish_conflict（編集画面の「公開サーバーへ送り直す」から
+// 違いを確かめて選ぶ）を返す。
 func (s *Server) remotePublishFlash(c echo.Context, a *article.Article) string {
 	out, err := s.publishRemoteArticle(c, a)
 	switch {
+	case isRemoteConflict(err):
+		return flashRemotePublishConflict
 	case err != nil:
 		c.Logger().Warnf("remote publish article %s: %v", a.ID, err)
 		return "remote_publish_failed"
@@ -1552,10 +1573,11 @@ func (s *Server) handleRemoteImport(c echo.Context) error {
 	return s.importRemote(c, remoteFlag(c, "overwrite"))
 }
 
-// handleRemotePullLatest は、提出したときの食い違いの画面で「サーバー版を取り込む」を選んだときに、公開サーバーの今の記事で
-// この PC の記事を上書きする（差分は見せた後のため、overwrite=1 の取り込みと同じ）。書き手（writer のトークン）も使えるよう、
-// 記事1件の取得（pull_article）で読む。pull_article を知らない古い公開サーバーでは、編集者以上のトークンなら校閲待ち・下書きの
-// 一覧（fetch_pending）から探す。公開サーバーの「編集中」の印は編集者以上の操作のため、書き手のトークンでは付けない。
+// handleRemotePullLatest は、提出・公開したときの食い違いの画面で「サーバー版を取り込む」を選んだときに、公開サーバーの今の記事で
+// この PC の記事を置き換える（差分は見せた後のため、確認は取らない）。書き手（writer のトークン）も使えるよう、記事1件の取得
+// （pull_article）で読む。下書き・校閲待ちは取り込みと同じ（overwrite=1 の importRemoteArticle）、公開中・予約中の記事は
+// （編集者以上の招待だけが読める）、この PC の記事を公開サーバーの記事全体で置き換える（replaceLocalWithRemote。この PC での
+// 公開状態は変えない）。公開サーバーの「編集中」の印は編集者以上の操作のため、書き手のトークンでは付けない。
 func (s *Server) handleRemotePullLatest(c echo.Context) error {
 	id, err := remotePendingID(c)
 	if err != nil {
@@ -1565,32 +1587,52 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	canFetch := false
-	if info, err := parseRemoteToken(cfg.Token, time.Now()); err == nil {
-		canFetch = auth.CanFetchPending(info.Role)
-	}
 	var out SyncPullArticleResponse
 	err = callRemote(c.Request().Context(), cfg, SyncRequest{Action: SyncActionPullArticle, ArticleID: id}, &out)
 	var re *remoteError
 	switch {
-	case err == nil:
-		if out.Article.ID != id {
-			return echo.NewHTTPError(http.StatusBadGateway, "公開サーバーから別の記事が返りました")
-		}
-		return s.importRemoteArticle(c, cfg, &out.Article, true, canFetch)
-	case errors.As(err, &re) && re.Status == http.StatusBadRequest && canFetch:
-		// pull_article を知らない古い公開サーバー。
-		p, err := s.findRemotePending(c, cfg, id)
-		if err != nil {
-			return err
-		}
-		return s.importRemoteArticle(c, cfg, p, true, true)
 	case errors.As(err, &re) && re.Status == http.StatusBadRequest:
-		return echo.NewHTTPError(http.StatusConflict, "公開サーバーの SORUS が古いため、書き手の招待では記事を取り込めません。公開サーバーを更新するよう管理者に依頼してください")
+		return echo.NewHTTPError(http.StatusConflict, "公開サーバーの SORUS が古いため、記事を取り込めません。公開サーバーの SORUS を更新してください")
 	case errors.As(err, &re) && (re.Status == http.StatusNotFound || re.Status == http.StatusConflict):
 		return echo.NewHTTPError(re.Status, re.Message)
+	case err != nil:
+		return remoteFailure(c, err)
+	case out.Article.ID != id:
+		return echo.NewHTTPError(http.StatusBadGateway, "公開サーバーから別の記事が返りました")
 	}
-	return remoteFailure(c, err)
+	if out.Article.Status == article.StatusPublished {
+		return s.pullPublishedRemote(c, cfg, &out.Article)
+	}
+	canFetch := false
+	if info, err := parseRemoteToken(cfg.Token, time.Now()); err == nil {
+		canFetch = auth.CanFetchPending(info.Role)
+	}
+	return s.importRemoteArticle(c, cfg, &out.Article, true, canFetch)
+}
+
+// pullPublishedRemote は、公開サーバーで公開中・予約中の記事 p で、この PC の同じ記事を置き換える（食い違いの画面の
+// 「サーバー版を取り込む」）。この PC に記事が無ければ 404、ほかの人がこの PC で編集中・取り込む間に保存されたら 409 を返す。
+func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle) error {
+	local, err := s.localArticle(p.ID)
+	if err != nil {
+		return err
+	}
+	if local == nil || local.Status == article.StatusDeleted {
+		return echo.NewHTTPError(http.StatusNotFound, "この PC に同じ記事がありません")
+	}
+	err = s.replaceLocalWithRemote(c, cfg, p, nil, "公開サーバーから取り込み")
+	if errors.Is(err, article.ErrChanged) {
+		return echo.NewHTTPError(http.StatusConflict, "取り込む間にこの PC で記事が保存されました。内容を確かめてから、もう一度取り込んでください")
+	}
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, map[string]any{
+		"message":  "公開サーバーの記事をこの PC に取り込みました",
+		"id":       p.ID,
+		"status":   local.Status,
+		"edit_url": "/admin/articles/" + url.PathEscape(p.ID) + "/edit",
+	})
 }
 
 func (s *Server) importRemote(c echo.Context, overwrite bool) error {
