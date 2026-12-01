@@ -176,6 +176,10 @@ func (s *Server) applyAcceptedToLocal(c echo.Context, cfg remoteConfig, before, 
 		return localFailed
 	}
 	comment := proposalComment("公開サーバーで反映", &mcp.Proposal{Connection: before.PendingProposal.Connection})
+	// 先に今の版を確かめ、未送信の編集があれば画像の取得・ロックの前に断る（トランザクション内の照合は残す）。
+	if err := s.checkSynced(c.Request().Context(), local); err != nil {
+		return localResult(c, after.ID, err)
+	}
 	// 最後に送った・受け取ったときと同じときだけ置き換える（記録が無い記事の空の指紋は、保存済みの行と合わない）。
 	expect := local.RemoteFingerprint
 	return localResult(c, after.ID, s.replaceLocalWithRemote(c, cfg, after, local, &expect, comment))

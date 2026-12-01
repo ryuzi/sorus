@@ -15,6 +15,17 @@
   var toast = sorus.toast;
   var fmtDate = sorus.fmtDate;
 
+  // 提出の成功の通知は、編集画面を開き直す（location.reload）前に sessionStorage に残し、
+  // 読み直した後に取り出して出す（media.js の一括タグ操作と同じ形）。保存できない環境では通知を出さないだけ。
+  var submitFlashKey = 'sorus-remote-submit-flash';
+  try {
+    var submitFlash = window.sessionStorage.getItem(submitFlashKey);
+    if (submitFlash) {
+      window.sessionStorage.removeItem(submitFlashKey);
+      toast(submitFlash, 'success');
+    }
+  } catch (e) { /* 保存できない環境では通知を出さないだけ */ }
+
   // confirmFirst は、確認の文があれば管理画面共通の確認モーダル（window.sorusConfirm）で確かめ、Promise<boolean> を返す。
   function confirmFirst(message) {
     return message ? window.sorusConfirm({ message: message }) : Promise.resolve(true);
@@ -174,6 +185,8 @@
       if (data.replaced) {
         // 提出でこの PC の記事が公開サーバーの版で置き換わった（更新日時も状態も変わる）ため、
         // 古い版のまま保存すると 409 になる。編集画面を開き直して新しい版で続ける。
+        // 成功の通知は開き直しの後に消えないよう、読み直す前に残しておく。
+        try { window.sessionStorage.setItem(submitFlashKey, data.message || T('js_submitted_draft')); } catch (e) { /* 通知なしで読み直す */ }
         window.location.reload();
         return;
       }

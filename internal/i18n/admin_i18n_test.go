@@ -421,7 +421,6 @@ func TestAdminTemplateKeysExist(t *testing.T) {
 	}
 }
 
-// TestEnglishCatalogHasNoJapanese は、辞書の EN 側に日本語が混ざっていないことを確かめる。
 // TestManuscriptFieldHeaders は、「届いた原稿」の項目表の列見出しと上書き確認の文言を日英で固定する。
 func TestManuscriptFieldHeaders(t *testing.T) {
 	want := map[string][2]string{
@@ -445,6 +444,7 @@ func TestManuscriptFieldHeaders(t *testing.T) {
 	}
 }
 
+// TestEnglishCatalogHasNoJapanese は、辞書の EN 側に日本語が混ざっていないことを確かめる。
 func TestEnglishCatalogHasNoJapanese(t *testing.T) {
 	keys := make([]string, 0, len(catalog[EN]))
 	for k := range catalog[EN] {

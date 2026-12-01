@@ -123,8 +123,8 @@ func TestImportMarkdownZipImagesAndRelativePaths(t *testing.T) {
 	pngA := testPNG(t, 48, 32)
 	gifB := testGIF(t, 24, 24)
 	zipBytes := buildTestZip(t, map[string][]byte{
-		"index.md": []byte("---\ntitle: Root Post\nslug: root-post\nstatus: publish\n---\n![A1](./images/a.png)\n![A2](images/a.png)"),
-		"docs/guide.md": []byte("---\ntitle: Sub Guide\nslug: sub-guide\nkind: page\nstatus: publish\n---\n![Sub](./images/sub.png)\n![Shared](../img/b.gif)"),
+		"index.md":            []byte("---\ntitle: Root Post\nslug: root-post\nstatus: publish\n---\n![A1](./images/a.png)\n![A2](images/a.png)"),
+		"docs/guide.md":       []byte("---\ntitle: Sub Guide\nslug: sub-guide\nkind: page\nstatus: publish\n---\n![Sub](./images/sub.png)\n![Shared](../img/b.gif)"),
 		"images/a.png":        pngA,
 		"docs/images/sub.png": pngA,
 		"img/b.gif":           gifB,

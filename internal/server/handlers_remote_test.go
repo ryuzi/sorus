@@ -600,7 +600,7 @@ func TestRemotePendingImportPublish(t *testing.T) {
 
 		imported.Created = true
 		base := url.Values{"overwrite": {"1"},
-			"base_updated_at": {preview.ServerUpdatedAt.Format(time.RFC3339Nano)},
+			"base_updated_at":  {preview.ServerUpdatedAt.Format(time.RFC3339Nano)},
 			"base_fingerprint": {preview.ServerFingerprint}}
 		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", base, &imported), http.StatusOK)
 		if imported.Created || imported.ImagesSaved != 0 {
@@ -693,7 +693,7 @@ func TestRemoteImportRaceDuringImageDownload(t *testing.T) {
 		var shown manuscriptPreview
 		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/preview", nil, &shown), http.StatusOK)
 		res := editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"},
-			"base_updated_at": {shown.ServerUpdatedAt.Format(time.RFC3339Nano)},
+			"base_updated_at":  {shown.ServerUpdatedAt.Format(time.RFC3339Nano)},
 			"base_fingerprint": {shown.ServerFingerprint}}, nil)
 		expectStatus(t, res, http.StatusConflict)
 		if msg := jsonMessage(t, res); !strings.Contains(msg, studentB.DisplayName) || !strings.Contains(msg, "編集中") {
@@ -733,7 +733,7 @@ func TestRemoteImportRaceDuringImageDownload(t *testing.T) {
 			t.Fatalf("preview after concurrent create = %+v", shown.Existing)
 		}
 		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"},
-			"base_updated_at": {shown.ServerUpdatedAt.Format(time.RFC3339Nano)},
+			"base_updated_at":  {shown.ServerUpdatedAt.Format(time.RFC3339Nano)},
 			"base_fingerprint": {shown.ServerFingerprint}}, &imported), http.StatusOK)
 		if a := env.local.mustGetArticle(id); imported.Created || a.Title != "公開サーバーの版" || a.Status != article.StatusReview {
 			t.Errorf("reimport: created=%v article=%+v", imported.Created, a)
@@ -1060,7 +1060,7 @@ func TestRemoteImport_MultilingualMetadata(t *testing.T) {
 	var rebase manuscriptPreview
 	expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/preview", nil, &rebase), http.StatusOK)
 	expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"},
-		"base_updated_at": {rebase.ServerUpdatedAt.Format(time.RFC3339Nano)},
+		"base_updated_at":  {rebase.ServerUpdatedAt.Format(time.RFC3339Nano)},
 		"base_fingerprint": {rebase.ServerFingerprint}}, nil), http.StatusOK)
 	la = env.local.mustGetArticle(id)
 	if la.SourceArticleID.Valid || la.TranslationGroupID != "" || env.local.server.checkSynced(t.Context(), la) != nil {
@@ -1185,7 +1185,7 @@ func TestRemoteSyncsFeaturedImageURL(t *testing.T) {
 		t.Fatal(werr)
 	}
 	expectStatus(t, c.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{
-		"base_updated_at": {remoteArt.UpdatedAt.Format(time.RFC3339Nano)},
+		"base_updated_at":  {remoteArt.UpdatedAt.Format(time.RFC3339Nano)},
 		"base_fingerprint": {wire.fingerprint()}}, nil), http.StatusOK)
 	a = env.local.mustGetArticle(id)
 	a.Status = article.StatusPublished

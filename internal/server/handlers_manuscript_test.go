@@ -167,7 +167,7 @@ func TestManuscriptInboxListsServerPending(t *testing.T) {
 		t.Fatalf("versionless overwrite = %d, want 400", res.StatusCode)
 	}
 	base := url.Values{"overwrite": {"1"},
-		"base_updated_at": {preview.ServerUpdatedAt.Format(time.RFC3339Nano)},
+		"base_updated_at":  {preview.ServerUpdatedAt.Format(time.RFC3339Nano)},
 		"base_fingerprint": {preview.ServerFingerprint}}
 	expectStatus(t, ed.postJSON("/admin/remote/pending/"+serverID+"/import", base, nil), http.StatusOK)
 	if a := e.local.mustGetArticle(serverID); a.ContentMarkdown != "サーバーに届いた原稿の本文" || a.Status != article.StatusReview {

@@ -203,7 +203,7 @@ func TestRemotePublishConflictAndPullLatest(t *testing.T) {
 
 	// サーバー版を取り込む: 確認なしで上書きし、取り込んだ版の更新日時を残す。
 	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{
-		"base_updated_at": {e.remote.getArticle(id).UpdatedAt.Format(time.RFC3339Nano)},
+		"base_updated_at":  {e.remote.getArticle(id).UpdatedAt.Format(time.RFC3339Nano)},
 		"base_fingerprint": {cv.ServerFingerprint}}, nil), http.StatusOK)
 	la := e.local.mustGetArticle(id)
 	if la.Title != "書き手が直した題" || la.ContentMarkdown != "書き手が直した本文" || !sameInstant(la.RemoteUpdatedAt, serverAt) {
@@ -430,7 +430,7 @@ func TestRemotePullLatestByWriter(t *testing.T) {
 		EditURL string         `json:"edit_url"`
 	}
 	expectStatus(t, c.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{
-		"base_updated_at": {serverAt.Format(time.RFC3339Nano)},
+		"base_updated_at":  {serverAt.Format(time.RFC3339Nano)},
 		"base_fingerprint": {cv.ServerFingerprint}}, &out), http.StatusOK)
 	if out.Status != article.StatusReview || out.EditURL != "/admin/articles/"+id+"/edit" {
 		t.Errorf("pull-latest = %+v", out)

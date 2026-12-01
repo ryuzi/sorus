@@ -68,8 +68,9 @@ func TestRemoteSubmitReplacesEditorPage(t *testing.T) {
 	}
 
 	// 提出のスクリプトは、置き換わったら編集画面を開き直す（古い版の保存の 409 を防ぐ）。
+	// 成功の通知は開き直しの前に残し、読み直した後に出す。
 	js := c.get("/static/js/remote_sync.js").Body
-	expectContains(t, js, "data.replaced", "location.reload")
+	expectContains(t, js, "data.replaced", "location.reload", "sessionStorage", "sorus-remote-submit-flash")
 }
 
 // staleFormFor は提出前の版（base_updated_at が古い）の保存フォームを作る。
