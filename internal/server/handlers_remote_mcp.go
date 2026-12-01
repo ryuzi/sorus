@@ -91,7 +91,7 @@ func remoteMCPUnreadable(lang i18n.Lang) string {
 // remoteMCPConfig は公開サーバーの MCP 連携に使う接続の設定を返す（requireRemote。どのロールの招待でもよい）。
 // 使えない理由（未設定・期限切れなど）は lang の言葉で返す（ステータスは requireRemote と同じ）。
 func (s *Server) remoteMCPConfig(lang i18n.Lang) (remoteConfig, error) {
-	cfg, err := s.requireRemote(canUseSyncMCP, "MCP 連携")
+	cfg, err := s.requireRemote(string(lang), canUseSyncMCP, "remote_action_mcp")
 	if err == nil || i18n.Normalize(string(lang)) != i18n.EN {
 		return cfg, err
 	}

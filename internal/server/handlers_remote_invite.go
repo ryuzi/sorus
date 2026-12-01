@@ -177,8 +177,8 @@ func (s *Server) handleRemoteJoin(c echo.Context) error {
 }
 
 // requireRemoteAdmin は招待の管理に使う保存済みの設定を返す（トークンが admin で期限内であること）。
-func (s *Server) requireRemoteAdmin() (remoteConfig, *remoteTokenInfo, error) {
-	cfg, err := s.requireRemote(auth.CanManageInvites, "招待の管理")
+func (s *Server) requireRemoteAdmin(lang string) (remoteConfig, *remoteTokenInfo, error) {
+	cfg, err := s.requireRemote(lang, auth.CanManageInvites, "remote_action_invite")
 	if err != nil {
 		return cfg, nil, err
 	}
@@ -262,7 +262,7 @@ func newRemoteTokenItemFor(r SyncTokenRecord, now time.Time, lang string) remote
 
 // handleRemoteTokens は公開サーバーが記録している発行済みの招待を一覧で返す。
 func (s *Server) handleRemoteTokens(c echo.Context) error {
-	cfg, _, err := s.requireRemoteAdmin()
+	cfg, _, err := s.requireRemoteAdmin(string(language(c)))
 	if err != nil {
 		return err
 	}
@@ -283,7 +283,7 @@ func (s *Server) handleRemoteTokens(c echo.Context) error {
 // handleRemoteInvite は名前・立場・有効日数を受け取り、公開サーバーで招待を発行して招待コードを返す。
 // 招待コードはこの応答でしか受け取れない。
 func (s *Server) handleRemoteInvite(c echo.Context) error {
-	cfg, _, err := s.requireRemoteAdmin()
+	cfg, _, err := s.requireRemoteAdmin(string(language(c)))
 	if err != nil {
 		return err
 	}
@@ -330,7 +330,7 @@ func (s *Server) handleRemoteRevoke(c echo.Context) error {
 	if !auth.ValidTokenID(jti) {
 		return echo.NewHTTPError(http.StatusBadRequest, "取り消す招待の指定が正しくありません")
 	}
-	cfg, info, err := s.requireRemoteAdmin()
+	cfg, info, err := s.requireRemoteAdmin(string(language(c)))
 	if err != nil {
 		return err
 	}

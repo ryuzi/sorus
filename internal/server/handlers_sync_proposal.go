@@ -96,12 +96,19 @@ func (p *SyncProposalSummary) dropContents() {
 
 // syncNoProposal は、記事に確認待ちの変更案が無い（ほかの PC で反映・破棄された）ときの 404。
 func syncNoProposal() error {
-	return echo.NewHTTPError(http.StatusNotFound, "この記事に確認待ちの変更案はありません")
+	return echo.NewHTTPError(http.StatusNotFound, map[string]any{
+		"message": "この記事に確認待ちの変更案はありません",
+		"code":    "proposal_gone",
+	})
 }
 
 // syncProposalReplaced は、確かめた変更案が新しい案に置き換わっていたときの 409。
+// code は記事の食い違い（SyncConflictCode）とは別の値にし、PC が最新の差分を見せ直せるようにする。
 func syncProposalReplaced() error {
-	return echo.NewHTTPError(http.StatusConflict, "確かめた変更案は、その後に届いた新しい案に置き換わりました。今の案を確かめてください")
+	return echo.NewHTTPError(http.StatusConflict, map[string]any{
+		"message": "確かめた変更案は、その後に届いた新しい案に置き換わりました。今の案を確かめてください",
+		"code":    "proposal_replaced",
+	})
 }
 
 // syncResolveProposal は記事 article_id に届いている AI アプリからの変更案を、proposal_action に従って記事に取り込む

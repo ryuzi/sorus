@@ -76,10 +76,10 @@ func remoteFailed(message string, remoteStatus int) remoteSettingFailure {
 }
 
 // remoteSettingRequest は公開サーバーの設定の画面からの要求の前処理。応答を保存させず（no-store）、ローカルの管理者が
-// 管理者のトークンで接続しているかを確かめる（action は断るときの説明に使う操作の名前）。
-func (s *Server) remoteSettingRequest(c echo.Context, action string) (remoteConfig, i18n.Lang, error) {
+// 管理者のトークンで接続しているかを確かめる（actionKey は断るときの操作の名前の辞書キー）。
+func (s *Server) remoteSettingRequest(c echo.Context, actionKey string) (remoteConfig, i18n.Lang, error) {
 	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	cfg, err := s.requireRemote(auth.CanSyncSettings, action)
+	cfg, err := s.requireRemote(string(language(c)), auth.CanSyncSettings, actionKey)
 	return cfg, language(c), err
 }
 
@@ -115,10 +115,11 @@ func asRemoteError(c echo.Context, err error) (*remoteError, bool) {
 }
 
 // failure は公開サーバーとの通信の失敗 re を、段階 phase に合わせて利用者に見せる失敗にする。
+// 文言は lang の言葉で結果コードから引き、公開サーバーの応答の文言は見せない。
 func (rs remoteSetting) failure(lang i18n.Lang, re *remoteError, phase remotePhase) remoteSettingFailure {
 	l := string(lang)
 	sent := phase == remotePhaseSent
-	f := remoteFailed(re.Message, re.Status)
+	f := remoteFailed(remoteErrorText(l, re.Status, syncResultCode(re.Status, re.Code)), re.Status)
 	switch {
 	case remoteActionUnsupported(re):
 		f.Message = i18n.Translate(l, rs.unsupported)

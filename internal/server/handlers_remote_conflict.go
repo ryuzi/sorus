@@ -125,7 +125,7 @@ func remoteBaseUpdatedAt(c echo.Context, local *article.Article) (*time.Time, er
 	if v := strings.TrimSpace(remoteParams(c)["base_updated_at"]); v != "" {
 		t, err := time.Parse(time.RFC3339Nano, v)
 		if err != nil {
-			return nil, echo.NewHTTPError(http.StatusBadRequest, "base_updated_at の形式が正しくありません")
+			return nil, echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(string(language(c)), "remote_base_invalid"))
 		}
 		t = t.UTC()
 		return &t, nil
@@ -183,9 +183,20 @@ func (s *Server) remoteSyncFailure(c echo.Context, err error, local *article.Art
 			CheckedOutBy string `json:"checked_out_by"`
 		}
 		_ = json.Unmarshal(re.body, &co)
+		// 文言はこの PC の表示言語で作り、公開サーバーの応答の文言は見せない。
+		// 同じ人が別の PC で編集中のときは、そのことが分かる文にする。
+		lang := string(language(c))
+		key := "remote_checked_out"
+		me := ""
+		if info, err := parseRemoteToken(s.loadRemoteConfig().Token, time.Now()); err == nil {
+			me = info.Subject
+		}
+		if co.CheckedOutBy != "" && co.CheckedOutBy == me {
+			key = "remote_checked_out_other"
+		}
 		return c.JSON(http.StatusConflict, map[string]any{
 			"code":           SyncCheckedOutCode,
-			"message":        re.Message,
+			"message":        i18n.Translate(lang, key, co.CheckedOutBy),
 			"checked_out_by": co.CheckedOutBy,
 			"need_force":     true,
 		})
@@ -240,7 +251,7 @@ func (s *Server) conflictView(c echo.Context, sc SyncConflictResponse, local *ar
 	}
 	return remoteConflictView{
 		Code:                  SyncConflictCode,
-		Message:               "公開サーバー側が新しく更新されています",
+		Message:               i18n.Translate(lang, "remote_conflict_message"),
 		ArticleID:             r.ID,
 		ServerTitle:           r.Title,
 		ServerContentMarkdown: r.ContentMarkdown,
@@ -317,14 +328,15 @@ func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *ar
 	if local == nil || local.Status == article.StatusDeleted {
 		return ""
 	}
-	const unsent = "。この PC の原稿はそのままです。次に送るときに両方の内容を確認できます"
+	lang := string(language(c))
+	unsent := i18n.Translate(lang, "remote_note_kept")
 	ctx := c.Request().Context()
 	// 受け取りを許す指紋（基準か、送ったばかりの形）。保存と同じトランザクションの中で保存済みの行と比べる。
 	expect := local.RemoteFingerprint
 	if err := s.checkSynced(ctx, local); err != nil {
 		if !errors.Is(err, errLocalUnsent) {
 			c.Logger().Warnf("check PC copy before pull: %v", err)
-			return "。この PC の記事を確認できませんでした。もう一度取り込んでください"
+			return i18n.Translate(lang, "remote_note_unreadable")
 		}
 		if sent == nil {
 			return unsent
@@ -351,10 +363,13 @@ func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *ar
 		}
 		var he *echo.HTTPError
 		if errors.As(err, &he) {
-			return "。" + fmt.Sprint(he.Message)
+			// he.Message はこの PC で作った文言か、公開サーバーの応答の文言のどちらか。
+			// 公開サーバーの応答の文言（サーバーの表示言語）は見せないため、汎用の文にする。
+			c.Logger().Warnf("pull after remote change: %v", he.Message)
+			return i18n.Translate(lang, "remote_note_pull_failed")
 		}
 		c.Logger().Warnf("pull after remote change: %v", err)
-		return "。この PC に記事を取り込めませんでした。もう一度公開サーバーの内容を確認してください"
+		return i18n.Translate(lang, "remote_note_pull_failed")
 	}
 	return ""
 }
@@ -384,7 +399,7 @@ func (s *Server) releaseRemoteCheckout(c echo.Context, cfg remoteConfig, id stri
 // 変わっていれば差分付きの 409（違いの画面で選ぶ）、ほかの人が編集中なら need_force 付きの 409 を返す。上書きを選んだときは、
 // ブラウザが違いの画面で見た公開サーバーの更新日時（base_updated_at）を送る。
 func (s *Server) handleRemotePublishArticle(c echo.Context) error {
-	cfg, err := s.requireRemote(auth.CanPublish, "記事の公開")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanPublish, "remote_action_publish")
 	if err != nil {
 		return err
 	}
@@ -392,10 +407,10 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if a == nil {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
-	}
 	lang := string(language(c))
+	if a == nil {
+		return echo.NewHTTPError(http.StatusNotFound, i18n.Translate(lang, "remote_article_missing"))
+	}
 	if article.ViewStatus(a, clockNow()) != article.StatusPublished {
 		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_resend_not_published"))
 	}
@@ -418,5 +433,5 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 	case out.AttachmentsErr != nil:
 		key = "remote_published_attachments_failed"
 	}
-	return c.JSON(http.StatusOK, map[string]any{"message": i18n.Translate(lang, key)})
+	return c.JSON(http.StatusOK, map[string]any{"code": key, "message": i18n.Translate(lang, key)})
 }

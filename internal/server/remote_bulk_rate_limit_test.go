@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -319,8 +318,8 @@ func TestCallRemoteRetryLimits(t *testing.T) {
 	if !errors.As(err, &re) || re.Status != http.StatusTooManyRequests || calls != 1 || len(waits()) != 0 {
 		t.Fatalf("long Retry-After: err=%v calls=%d waits=%v, want one call and no wait", err, calls, waits())
 	}
-	if !strings.Contains(re.Message, "混み合って") {
-		t.Errorf("message = %q", re.Message)
+	if re.Code != "rate_limited" {
+		t.Errorf("code = %q, want rate_limited (message = %q)", re.Code, re.Message)
 	}
 
 	// 画面の操作（既定）: 30秒の待ちは長すぎるため送り直さない。5秒なら2回まで送り直す。

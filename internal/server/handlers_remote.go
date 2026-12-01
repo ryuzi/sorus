@@ -307,7 +307,11 @@ func isLoopbackHost(host string) bool {
 }
 
 // remoteError は公開サーバーとの通信の失敗。Status は公開サーバーの HTTP ステータス（接続できなければ 0）。
-// Code は公開サーバーがエラーの種類を示した場合の値（応答の code。閲覧制限の API などが付ける）。
+// Code は失敗の種類を表す安定した結果コード。公開サーバーが応答の code で種類を示したときはその値
+// （SyncConflictCode・SyncCheckedOutCode など）、それ以外は PC がステータスから決めた値
+// （syncResultCode）。Message は公開サーバーの応答に書かれた理由か、接続の失敗の説明で、
+// ログにだけ使い、利用者には見せない。利用者に見せる文言は、この PC の表示言語の辞書から
+// Code（remote_error_*）で引く（remoteErrorText・remoteFailure）。
 type remoteError struct {
 	Status  int
 	Message string
@@ -319,6 +323,80 @@ type remoteError struct {
 	header http.Header
 	// body は公開サーバーのエラー応答の本文（409 の食い違いの内容を読む。remoteSyncFailure）。
 	body []byte
+}
+
+// 公開サーバーとの通信の失敗の種類（remoteError.Code）。HTTP 応答が無い接続の失敗は
+// 応答の code が無いため、PC がここから付ける。HTTP 応答がある失敗は、公開サーバーが
+// 付けた code があればそれを使い、無ければ syncResultCode がステータスから決める。
+const (
+	// remoteCodeBadURL は公開サーバーの URL が正しくない。
+	remoteCodeBadURL = "bad_url"
+	// remoteCodeUnreachable は公開サーバーに接続できなかった。
+	remoteCodeUnreachable = "unreachable"
+	// remoteCodeBadResponse は公開サーバーの応答を受信できなかった。
+	remoteCodeBadResponse = "bad_response"
+	// remoteCodeTooLargeResp は公開サーバーの応答が大きすぎる。
+	remoteCodeTooLargeResp = "too_large_resp"
+	// remoteCodeRedirect は公開サーバーの URL が別の URL に転送された。
+	remoteCodeRedirect = "redirect"
+	// remoteCodeInvalidRequest は要求が正しくない（400）。
+	remoteCodeInvalidRequest = "invalid_request"
+	// remoteCodeUnauthorized はトークンが認められなかった（401）。
+	remoteCodeUnauthorized = "unauthorized"
+	// remoteCodeForbidden はトークンに権限が無い（403）。
+	remoteCodeForbidden = "forbidden"
+	// remoteCodeNotFound は同期 API が見つからない（404・405）。
+	remoteCodeNotFound = "not_found"
+	// remoteCodeConflictState は公開サーバーで競合が起きた（code の無い 409）。
+	remoteCodeConflictState = "conflict_state"
+	// remoteCodeTooLarge は送るデータが大きすぎる（413）。
+	remoteCodeTooLarge = "too_large"
+	// remoteCodeRateLimited は公開サーバーが混み合っている（429）。
+	remoteCodeRateLimited = "rate_limited"
+	// remoteCodeServerError は公開サーバーでエラーが発生した（そのほかの 500 番台など）。
+	remoteCodeServerError = "server_error"
+)
+
+// syncResultCode は公開サーバーの HTTP 応答の失敗を、安定した結果コードにする。
+// 公開サーバーが応答の code で種類を示したときはそれを使い、無ければステータスから決める。
+func syncResultCode(status int, code string) string {
+	if code = strings.TrimSpace(code); code != "" {
+		return code
+	}
+	switch {
+	case status >= 300 && status < 400:
+		return remoteCodeRedirect
+	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		return remoteCodeInvalidRequest
+	case status == http.StatusUnauthorized:
+		return remoteCodeUnauthorized
+	case status == http.StatusForbidden:
+		return remoteCodeForbidden
+	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
+		return remoteCodeNotFound
+	case status == http.StatusConflict:
+		return remoteCodeConflictState
+	case status == http.StatusRequestEntityTooLarge:
+		return remoteCodeTooLarge
+	case status == http.StatusTooManyRequests:
+		return remoteCodeRateLimited
+	}
+	return remoteCodeServerError
+}
+
+// remoteErrorText は公開サーバーとの通信の失敗を、lang の言葉で文にする。
+// 公開サーバーの応答の文言（サーバーの表示言語）は使わない。
+func remoteErrorText(lang string, status int, code string) string {
+	if code == "" {
+		code = syncResultCode(status, "")
+	}
+	if code == remoteCodeServerError {
+		return i18n.Translate(lang, "remote_error_server", status)
+	}
+	if key := "remote_error_" + code; i18n.Has(key) {
+		return i18n.Translate(lang, key)
+	}
+	return i18n.Translate(lang, "remote_error_server", status)
 }
 
 func (e *remoteError) Error() string {
@@ -445,7 +523,7 @@ func callRemoteWith(ctx context.Context, client *http.Client, cfg remoteConfig, 
 func sendRemoteOnce(ctx context.Context, client *http.Client, cfg remoteConfig, body []byte, out any) error {
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.endpoint(), bytes.NewReader(body))
 	if err != nil {
-		return &remoteError{Message: "公開サーバーの URL が正しくありません", cause: err}
+		return &remoteError{Code: remoteCodeBadURL, Message: "公開サーバーの URL が正しくありません", cause: err}
 	}
 	hreq.Header.Set(echo.HeaderAuthorization, "Bearer "+cfg.Token)
 	hreq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -453,62 +531,37 @@ func sendRemoteOnce(ctx context.Context, client *http.Client, cfg remoteConfig, 
 	hreq.Header.Set("User-Agent", "sorus-remote-sync")
 	res, err := client.Do(hreq)
 	if err != nil {
-		return &remoteError{Message: "公開サーバーに接続できませんでした。URL とインターネット接続を確認してください", cause: err}
+		return &remoteError{Code: remoteCodeUnreachable, Message: "公開サーバーに接続できませんでした。URL とインターネット接続を確認してください", cause: err}
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxRemoteResponseBytes+1))
 	if err != nil {
-		return &remoteError{Status: res.StatusCode, Message: "公開サーバーの応答を受信できませんでした", cause: err}
+		return &remoteError{Status: res.StatusCode, Code: remoteCodeBadResponse, Message: "公開サーバーの応答を受信できませんでした", cause: err}
 	}
 	if len(data) > maxRemoteResponseBytes {
-		return &remoteError{Status: res.StatusCode, Message: "公開サーバーの応答が大きすぎます"}
+		return &remoteError{Status: res.StatusCode, Code: remoteCodeTooLargeResp, Message: "公開サーバーの応答が大きすぎます"}
 	}
 	if res.StatusCode != http.StatusOK {
-		msg := remoteErrorMessage(res.StatusCode, data)
+		msg := remoteServerMessage(data, res.StatusCode)
+		if msg == "" {
+			msg = http.StatusText(res.StatusCode)
+		}
+		code := syncResultCode(res.StatusCode, remoteErrorCode(data))
 		if res.StatusCode == http.StatusUnauthorized && isBasicChallenge(res.Header) {
 			// 公開サーバーの閲覧制限（Basic 認証）は同期 API（そのパスへの POST）にかからない。Basic 認証を求められたのは、
 			// 同期 API に届いていない（URL に同期 API のパスが無い・違う）ため。トークンの誤りとは案内しない。
-			msg = remoteErrorMessage(http.StatusNotFound, nil)
+			code = remoteCodeNotFound
 		}
-		return &remoteError{Status: res.StatusCode, Message: msg, Code: remoteErrorCode(data),
+		return &remoteError{Status: res.StatusCode, Message: msg, Code: code,
 			ServerMessage: res.StatusCode >= 400 && remoteServerMessage(data, res.StatusCode) != "", header: res.Header, body: data}
 	}
 	if out == nil {
 		return nil
 	}
 	if err := json.Unmarshal(data, out); err != nil {
-		return &remoteError{Status: res.StatusCode, Message: "公開サーバーの応答を読み取れませんでした。URL が SORUS の公開サーバーか確認してください", cause: err}
+		return &remoteError{Status: res.StatusCode, Code: remoteCodeUnreadable, Message: "公開サーバーの応答を読み取れませんでした。URL が SORUS の公開サーバーか確認してください", cause: err}
 	}
 	return nil
-}
-
-// remoteErrorMessage は公開サーバーのエラー応答（{"message": ...}）から利用者に見せる文言を作る。
-// 本文が無い・Echo 既定の英語の文言しか無いときは、ステータスに応じた説明に置き換える。
-func remoteErrorMessage(status int, body []byte) string {
-	var e struct {
-		Message string `json:"message"`
-	}
-	_ = json.Unmarshal(body, &e)
-	msg := strings.TrimSpace(e.Message)
-	if status >= 300 && status < 400 {
-		return "公開サーバーの URL が別の URL に転送されました。転送先の URL（https:// で始まる URL など）を設定してください"
-	}
-	if msg != "" && msg != http.StatusText(status) {
-		return msg
-	}
-	switch status {
-	case http.StatusUnauthorized:
-		return "トークンが公開サーバーで認められませんでした。有効期限が切れていないか、正しいサーバーのトークンか確認してください"
-	case http.StatusForbidden:
-		return "このトークンにはこの操作の権限がありません"
-	case http.StatusNotFound, http.StatusMethodNotAllowed:
-		return "公開サーバーで同期 API が見つかりません。URL に同期 API のパス（/api/sync-...）まで正しく含めたか、公開サーバーの管理者に確認してください"
-	case http.StatusRequestEntityTooLarge:
-		return "送信するデータが大きすぎます。画像を減らしてから再度お試しください"
-	case http.StatusTooManyRequests:
-		return "公開サーバーが混み合っていて受け付けてもらえませんでした。しばらく待ってから、もう一度お試しください"
-	}
-	return fmt.Sprintf("公開サーバーでエラーが発生しました（%d）", status)
 }
 
 // remoteServerMessage は公開サーバーのエラー応答に書かれた理由を返す。無い・Echo 既定の英語の文言だけなら空。
@@ -534,6 +587,8 @@ func remoteErrorCode(body []byte) string {
 
 // remoteFailure は err をブラウザへの JSON 応答にする。公開サーバーとの通信の失敗は 502 で返す
 // （管理画面自体のセッション切れなどと区別できるよう、公開サーバーの 401・403 をそのまま返さない）。
+// 文言はこの PC の表示言語の辞書から結果コード（Code）で引き、公開サーバーの応答の文言
+// （サーバーの表示言語）は見せない。
 func remoteFailure(c echo.Context, err error) error {
 	var re *remoteError
 	if !errors.As(err, &re) {
@@ -541,26 +596,42 @@ func remoteFailure(c echo.Context, err error) error {
 	}
 	if re.cause != nil {
 		c.Logger().Warnf("%v", re)
+	} else {
+		c.Logger().Warnf("remote sync: status %d code %s: %s", re.Status, re.Code, re.Message)
 	}
-	return c.JSON(http.StatusBadGateway, map[string]any{"message": re.Message, "remote_status": re.Status})
+	lang := string(language(c))
+	code := syncResultCode(re.Status, re.Code)
+	return c.JSON(http.StatusBadGateway, map[string]any{
+		"code": code, "message": remoteErrorText(lang, re.Status, code), "remote_status": re.Status})
+}
+
+// remoteStatusFailure は公開サーバーの応答の失敗 re を、そのままのステータスでブラウザへの
+// JSON 応答にする（404・409 など、操作ごとの意味を保つ必要があるとき）。文言はこの PC の
+// 表示言語の辞書から結果コードで引く。
+func remoteStatusFailure(c echo.Context, re *remoteError) error {
+	lang := string(language(c))
+	code := syncResultCode(re.Status, re.Code)
+	return c.JSON(re.Status, map[string]any{
+		"code": code, "message": remoteErrorText(lang, re.Status, code), "remote_status": re.Status})
 }
 
 // requireRemote は保存済みの設定を返す。未設定・トークンの期限切れ、またはトークンのロールで allowed が
-// 許されなければ、公開サーバーに送る前にエラーを返す。
-func (s *Server) requireRemote(allowed func(auth.Role) bool, action string) (remoteConfig, error) {
+// 許されなければ、公開サーバーに送る前にエラーを返す。文言は lang の言葉にする。
+// actionKey は断るときの操作の名前の辞書キー（remote_action_*）。
+func (s *Server) requireRemote(lang string, allowed func(auth.Role) bool, actionKey string) (remoteConfig, error) {
 	cfg := s.loadRemoteConfig()
 	if cfg.URL == "" || cfg.Token == "" {
-		return cfg, echo.NewHTTPError(http.StatusConflict, "公開サーバーが未設定です。"+InviteJoinHint)
+		return cfg, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_unconfigured"))
 	}
 	info, err := parseRemoteToken(cfg.Token, time.Now())
 	if err != nil {
-		return cfg, echo.NewHTTPError(http.StatusConflict, "保存されているトークンを読み取れません。サイト管理者に新しい招待コードを発行してもらい、"+InviteJoinHint)
+		return cfg, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_token_unreadable"))
 	}
 	if info.Expired {
-		return cfg, echo.NewHTTPError(http.StatusConflict, "招待の有効期限が切れています。サイト管理者に新しい招待コードを発行してもらい、"+InviteJoinHint)
+		return cfg, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_token_expired"))
 	}
 	if !allowed(info.Role) {
-		return cfg, echo.NewHTTPError(http.StatusForbidden, fmt.Sprintf("設定中のトークン（%s）では%sはできません", info.Role, action))
+		return cfg, echo.NewHTTPError(http.StatusForbidden, i18n.Translate(lang, "remote_token_role", info.Role, i18n.Translate(lang, actionKey)))
 	}
 	return cfg, nil
 }
@@ -700,7 +771,7 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 // publishRemoteArticle はローカルで保存・公開した記事を、編集者以上の招待権限で公開サーバーにも公開する
 // （添付資料・フォトギャラリーの画像も送る。sendRemoteArticle）。
 func (s *Server) publishRemoteArticle(c echo.Context, a *article.Article) (remotePublishOutcome, error) {
-	cfg, err := s.requireRemote(auth.CanPublish, "記事の公開")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanPublish, "remote_action_publish")
 	if err != nil {
 		return remotePublishOutcome{}, err
 	}
@@ -776,12 +847,18 @@ func (s *Server) collectRemoteImageBatches(a *article.Article) ([][]SyncImage, e
 // unpublishRemoteArticle はローカルで非公開にした記事を公開サーバーでも下書きに戻す。
 // 公開サーバーに記事が無い場合は、すでに非公開と同等として成功扱いにする。
 func (s *Server) unpublishRemoteArticle(c echo.Context, a *article.Article) error {
-	return s.unpublishRemoteArticleCtx(c.Request().Context(), a)
+	return s.unpublishRemoteArticleCtxWithLang(c.Request().Context(), string(language(c)), a)
 }
 
-// unpublishRemoteArticleCtx は unpublishRemoteArticle の本体。要求の無い呼び出し（MCP の cms_unpublish_article）から使う。
+// unpublishRemoteArticleCtx は unpublishRemoteArticleCtxWithLang の本体。要求の無い呼び出し
+// （MCP の cms_unpublish_article）から使う。利用者に見せる文言は日本語にする。
 func (s *Server) unpublishRemoteArticleCtx(ctx context.Context, a *article.Article) error {
-	cfg, err := s.requireRemote(auth.CanPublish, "記事の非公開化")
+	return s.unpublishRemoteArticleCtxWithLang(ctx, string(i18n.JA), a)
+}
+
+// unpublishRemoteArticleCtxWithLang は unpublishRemoteArticle の本体。文言は lang の言葉にする。
+func (s *Server) unpublishRemoteArticleCtxWithLang(ctx context.Context, lang string, a *article.Article) error {
+	cfg, err := s.requireRemote(lang, auth.CanPublish, "remote_action_unpublish")
 	if err != nil {
 		return err
 	}
@@ -878,7 +955,7 @@ func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSett
 		d.CanBulkSync = true
 		d.BulkActive = s.remotePublishActive()
 		d.BulkPlan = s.remoteBulkPlanFor(c.Request().Context())
-		d.BulkStatus = s.remoteBulk.snapshot()
+		d.BulkStatus = translateBulkStatus(string(language(c)), s.remoteBulk.snapshot())
 	}
 	if d.CanManageMaintenance {
 		d.MaintenancePage = s.localMaintenancePageView(c.Request().Context(), language(c))
@@ -1118,6 +1195,9 @@ type remoteTestResult struct {
 	OK           bool              `json:"ok"`
 	Message      string            `json:"message"`
 	RemoteStatus int               `json:"remote_status"`
+	// RemoteCode は公開サーバーとの通信の失敗の種類（remoteError.Code）。Message は
+	// この PC の表示言語で引いた文言。
+	RemoteCode   string            `json:"remote_code,omitempty"`
 	Subject      string            `json:"subject,omitempty"`
 	Role         auth.Role         `json:"role,omitempty"`
 	ExpiresAt    string            `json:"expires_at,omitempty"`
@@ -1174,7 +1254,11 @@ func (s *Server) handleRemoteTest(c echo.Context) error {
 	case err == nil:
 		res.OK, res.RemoteStatus = true, status
 	case errors.As(err, &re):
-		res.RemoteStatus, res.Message = re.Status, re.Message
+		// 文言はこの PC の表示言語の辞書から結果コードで引き、公開サーバーの応答の文言は見せない。
+		lang := string(language(c))
+		code := syncResultCode(re.Status, re.Code)
+		res.RemoteStatus, res.Message = re.Status, remoteErrorText(lang, re.Status, code)
+		res.RemoteCode = code
 		return c.JSON(http.StatusOK, res)
 	default:
 		return err
@@ -1189,19 +1273,20 @@ func (s *Server) handleRemoteTest(c echo.Context) error {
 // 公開サーバーでは校閲待ちとして保存され、編集者が承認するまで公開ページには出ない。
 // 執筆チーム内では非公開の記事を共有するため、誰の記事でも提出できる。
 func (s *Server) handleRemoteSubmit(c echo.Context) error {
-	cfg, err := s.requireRemote(auth.CanSubmitDraft, "記事の提出")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanSubmitDraft, "remote_action_submit")
 	if err != nil {
 		return err
 	}
+	lang := string(language(c))
 	a, err := s.articles.GetByID(c.Param("id"))
 	if errors.Is(err, article.ErrNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return echo.NewHTTPError(http.StatusNotFound, i18n.Translate(lang, "remote_article_missing"))
 	}
 	if err != nil {
 		return err
 	}
 	if a.Status == article.StatusDeleted {
-		return echo.NewHTTPError(http.StatusConflict, "ゴミ箱の記事は提出できません")
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_local_unimportable", i18n.Translate(lang, "status_"+string(a.Status))))
 	}
 	ctx := c.Request().Context()
 	w, err := s.remoteSyncArticle(ctx, a)
@@ -1219,9 +1304,9 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 		return s.remoteSyncFailure(c, err, a)
 	}
 	note := s.refreshAfterPartial(c, cfg, a, out.Article, &w)
-	msg := "公開サーバーへ提出しました。編集者の承認を待っています"
+	code := "remote_submitted"
 	if !out.Created {
-		msg = "公開サーバーの記事を更新しました。編集者の承認を待っています"
+		code = "remote_submitted_updated"
 	}
 	fresh, ferr := s.articles.GetByID(a.ID)
 	adopted := false
@@ -1232,7 +1317,8 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 		adopted = note == "" && a.Slug != out.Article.Slug && fresh.Slug == out.Article.Slug && fresh.RemoteFingerprint != ""
 	}
 	return c.JSON(http.StatusOK, map[string]any{
-		"message":      msg + note,
+		"code":         code,
+		"message":      i18n.Translate(lang, code) + note,
 		"created":      out.Created,
 		"article":      out.Article,
 		"images":       len(out.Images),
@@ -1328,7 +1414,7 @@ func fetchRemoteQueue(ctx context.Context, cfg remoteConfig) (*SyncPendingRespon
 // 「AI からの変更案」の枠の中身を、この PC の案と、いま読んだ公開サーバーの案を合わせて描き直した HTML（ai_proposals_html）も
 // 返す（remote_sync.js が枠を差し替える）。読むだけで、どちらの記事も案も変えない。
 func (s *Server) handleRemotePending(c echo.Context) error {
-	cfg, err := s.requireRemote(auth.CanFetchPending, "校閲待ちの記事の取得")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanFetchPending, "remote_action_fetch")
 	if err != nil {
 		return err
 	}
@@ -1416,7 +1502,7 @@ func (s *Server) localStatuses(ctx context.Context, pending []SyncPendingArticle
 func remotePendingID(c echo.Context) (string, error) {
 	id := c.Param("id")
 	if !syncArticleIDPattern.MatchString(id) {
-		return "", echo.NewHTTPError(http.StatusBadRequest, "記事 ID の形式が正しくありません")
+		return "", echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(string(language(c)), "remote_sync_article_invalid"))
 	}
 	return id, nil
 }
@@ -1433,7 +1519,7 @@ func (s *Server) findRemotePending(c echo.Context, cfg remoteConfig, id string) 
 			return &list[i], nil
 		}
 	}
-	return nil, echo.NewHTTPError(http.StatusNotFound, "公開サーバーの校閲待ち・下書きにこの記事がありません。既に公開されたか、取り下げられた可能性があります")
+	return nil, echo.NewHTTPError(http.StatusNotFound, i18n.Translate(string(language(c)), "remote_pending_missing"))
 }
 
 // remotePendingIsDraft は公開サーバーの記事 p が作成中の下書きか（校閲待ちでないか）を返す。
@@ -1472,7 +1558,7 @@ func (s *Server) handleRemotePreview(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := s.requireRemote(auth.CanFetchPending, "校閲待ちの記事の取得")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanFetchPending, "remote_action_fetch")
 	if err != nil {
 		return err
 	}
@@ -1480,18 +1566,19 @@ func (s *Server) handleRemotePreview(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	previewLang := string(language(c))
 	if p.TranslationGroupID != "" && !syncArticleIDPattern.MatchString(p.TranslationGroupID) {
-		return echo.NewHTTPError(http.StatusBadRequest, "公開サーバーの記事の translation_group_id の形式が正しくありません")
+		return echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(previewLang, "remote_sync_article_invalid"))
 	}
 	if p.SourceArticleID != "" && !syncArticleIDPattern.MatchString(p.SourceArticleID) {
-		return echo.NewHTTPError(http.StatusBadRequest, "公開サーバーの記事の source_article_id の形式が正しくありません")
+		return echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(previewLang, "remote_sync_article_invalid"))
 	}
 	existing, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
 		existing = nil
 	} else if err != nil {
 		return err
-	} else if err := checkLocalImportable(existing); err != nil {
+	} else if err := checkLocalImportable(previewLang, existing); err != nil {
 		return err
 	}
 	pv, err := s.buildManuscriptPreview(c, cfg, p, existing)
@@ -1599,22 +1686,23 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := s.requireRemote(auth.CanSubmitDraft, "公開サーバーの記事の取り込み")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanSubmitDraft, "remote_action_pull")
 	if err != nil {
 		return err
 	}
 	var out SyncPullArticleResponse
 	err = callRemote(c.Request().Context(), cfg, SyncRequest{Action: SyncActionPullArticle, ArticleID: id}, &out)
 	var re *remoteError
+	lang := string(language(c))
 	switch {
 	case errors.As(err, &re) && re.Status == http.StatusBadRequest:
-		return echo.NewHTTPError(http.StatusConflict, "公開サーバーの SORUS が古いため、記事を取り込めません。公開サーバーの SORUS を更新してください")
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_old_server_pull"))
 	case errors.As(err, &re) && (re.Status == http.StatusNotFound || re.Status == http.StatusConflict):
-		return echo.NewHTTPError(re.Status, re.Message)
+		return remoteStatusFailure(c, re)
 	case err != nil:
 		return remoteFailure(c, err)
 	case out.Article.ID != id:
-		return echo.NewHTTPError(http.StatusBadGateway, "公開サーバーから別の記事が返りました")
+		return echo.NewHTTPError(http.StatusBadGateway, i18n.Translate(lang, "remote_error_unreadable"))
 	}
 	local, err := s.localArticle(id)
 	if err != nil {
@@ -1622,7 +1710,7 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 	}
 	published := out.Article.Status == article.StatusPublished || local != nil && local.Status == article.StatusPublished
 	if published && !currentUser(c).HasRole(auth.RoleEditor) {
-		return echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事の取り込みは、編集者か管理者だけができます")
+		return echo.NewHTTPError(http.StatusForbidden, i18n.Translate(lang, "remote_pull_needs_editor"))
 	}
 	base, err := remoteBaseUpdatedAt(c, nil)
 	if err != nil {
@@ -1651,18 +1739,20 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 // 確かめる）に加えて、この PC の利用者にも編集者以上を求め、書き手なら 403 を返す。この PC に記事が無ければ 404、ほかの人が
 // この PC で編集中・取り込む間に保存されたら 409 を返す。
 func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article) error {
+	lang := string(language(c))
 	if local == nil || local.Status == article.StatusDeleted {
-		return echo.NewHTTPError(http.StatusNotFound, "この PC に同じ記事がありません")
+		return echo.NewHTTPError(http.StatusNotFound, i18n.Translate(lang, "remote_pulled_missing"))
 	}
 	err := s.replaceLocalWithRemote(c, cfg, p, local, nil, "公開サーバーから取り込み")
 	if errors.Is(err, article.ErrChanged) {
-		return echo.NewHTTPError(http.StatusConflict, "取り込む間にこの PC で記事が保存されました。内容を確かめてから、もう一度取り込んでください")
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_pulled_raced"))
 	}
 	if err != nil {
 		return err
 	}
 	return c.JSON(http.StatusOK, map[string]any{
-		"message":  "公開サーバーの記事をこの PC に取り込みました",
+		"code":     "remote_pulled",
+		"message":  i18n.Translate(lang, "remote_pulled"),
 		"id":       p.ID,
 		"status":   p.Status,
 		"edit_url": "/admin/articles/" + url.PathEscape(p.ID) + "/edit",
@@ -1674,7 +1764,7 @@ func (s *Server) importRemote(c echo.Context, overwrite bool) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := s.requireRemote(auth.CanFetchPending, "校閲待ちの記事の取得")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanFetchPending, "remote_action_fetch")
 	if err != nil {
 		return err
 	}
@@ -1689,17 +1779,18 @@ func (s *Server) importRemote(c echo.Context, overwrite bool) error {
 // （importRemoteArticle の確認）。取り込めればこの PC の同じ記事 a を返し、無ければ created（a は nil）を返す。
 // p の ID などの形式が正しくない、p やこの PC の記事が下書き・校閲待ちでない、ほかの人がローカルで編集中なら断る。
 func (s *Server) verifyRemoteImport(c echo.Context, p *SyncPendingArticle) (a *article.Article, created bool, err error) {
+	lang := string(language(c))
 	if !syncArticleIDPattern.MatchString(p.ID) {
-		return nil, false, echo.NewHTTPError(http.StatusBadGateway, "公開サーバーの記事 ID の形式が正しくありません")
+		return nil, false, echo.NewHTTPError(http.StatusBadGateway, i18n.Translate(lang, "remote_sync_article_invalid"))
 	}
 	if p.Status != "" && p.Status != article.StatusDraft && p.Status != article.StatusReview {
-		return nil, false, echo.NewHTTPError(http.StatusConflict, "公開サーバーの記事が"+statusLabel(p.Status)+"のため取り込めません")
+		return nil, false, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_unimportable", i18n.Translate(lang, "status_"+string(p.Status))))
 	}
 	if p.TranslationGroupID != "" && !syncArticleIDPattern.MatchString(p.TranslationGroupID) {
-		return nil, false, echo.NewHTTPError(http.StatusBadRequest, "公開サーバーの記事の translation_group_id の形式が正しくありません")
+		return nil, false, echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(lang, "remote_sync_article_invalid"))
 	}
 	if p.SourceArticleID != "" && !syncArticleIDPattern.MatchString(p.SourceArticleID) {
-		return nil, false, echo.NewHTTPError(http.StatusBadRequest, "公開サーバーの記事の source_article_id の形式が正しくありません")
+		return nil, false, echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(lang, "remote_sync_article_invalid"))
 	}
 	a, err = s.articles.GetByID(p.ID)
 	if errors.Is(err, article.ErrNotFound) {
@@ -1708,7 +1799,7 @@ func (s *Server) verifyRemoteImport(c echo.Context, p *SyncPendingArticle) (a *a
 	if err != nil {
 		return nil, false, err
 	}
-	if err := checkLocalImportable(a); err != nil {
+	if err := checkLocalImportable(lang, a); err != nil {
 		return nil, false, err
 	}
 	info, err := s.locker.Check(c.Request().Context(), p.ID, currentUser(c).ID)
@@ -1716,7 +1807,7 @@ func (s *Server) verifyRemoteImport(c echo.Context, p *SyncPendingArticle) (a *a
 		return nil, false, err
 	}
 	if info.IsLocked && !info.IsOwnLock {
-		return nil, false, echo.NewHTTPError(http.StatusConflict, info.UserName+"さんがローカルで編集中のため取り込めません")
+		return nil, false, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_local_locked", info.UserName))
 	}
 	return a, false, nil
 }
@@ -1739,7 +1830,8 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		}
 		textChanged := a.Title != p.Title || a.ContentMarkdown != p.ContentMarkdown
 		return c.JSON(http.StatusConflict, map[string]any{
-			"message":      "この PC に同じ記事があります。" + overwriteConfirmReason(lang, textChanged, fields) + "内容を確かめてから「この内容で上書きする」を押してください。",
+			"code":         "remote_import_confirm",
+			"message":      i18n.Translate(lang, "remote_import_confirm", overwriteConfirmReason(lang, textChanged, fields)),
 			"need_confirm": true,
 		})
 	}
@@ -1748,11 +1840,11 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		baseStr := strings.TrimSpace(remoteParams(c)["base_updated_at"])
 		fp := strings.TrimSpace(remoteParams(c)["base_fingerprint"])
 		if baseStr == "" || fp == "" {
-			return echo.NewHTTPError(http.StatusBadRequest, "表示した版が必要です。画面を開き直して、内容を確かめてから取り込んでください")
+			return echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(lang, "remote_base_required"))
 		}
 		base, perr := time.Parse(time.RFC3339Nano, baseStr)
 		if perr != nil {
-			return echo.NewHTTPError(http.StatusBadRequest, "base_updated_at の形式が正しくありません")
+			return echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(lang, "remote_base_invalid"))
 		}
 		if !base.UTC().Equal(p.UpdatedAt) || fp != p.fingerprint() {
 			pv, verr := s.buildManuscriptPreview(c, cfg, p, a)
@@ -1760,7 +1852,8 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 				return verr
 			}
 			return c.JSON(http.StatusConflict, map[string]any{
-				"message":      "公開サーバーの記事が変わりました。最新の内容を確認してください",
+				"code":         "remote_import_stale",
+				"message":      i18n.Translate(lang, "remote_import_stale"),
 				"need_confirm": true,
 				"preview":      pv,
 			})
@@ -1799,7 +1892,7 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 	}
 	if err := s.receiveArticle(ctx, p, a, user.ID, "公開サーバーから取り込み", nil); err != nil {
 		if errors.Is(err, article.ErrExists) || errors.Is(err, article.ErrChanged) {
-			return echo.NewHTTPError(http.StatusConflict, "取り込む間にこの PC の記事が変わりました。もう一度内容を確認してください")
+			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_changed"))
 		}
 		return err
 	}
@@ -1807,14 +1900,16 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 	s.trackScheduled(c, id)
 	imported = true
 
-	msg := "公開サーバーの記事をローカルに取り込みました"
+	code := "remote_imported"
 	if p.Status == article.StatusDraft {
-		msg = "公開サーバーの下書きをこの PC に取り込みました。続きを書けます"
+		code = "remote_imported_draft"
 	}
+	msg := i18n.Translate(lang, code)
 	if failed > 0 {
-		msg += fmt.Sprintf("（画像%d件をダウンロードできませんでした）", failed)
+		msg += i18n.Translate(lang, "remote_import_images_failed", failed)
 	}
 	return c.JSON(http.StatusOK, map[string]any{
+		"code":              code,
 		"message":           msg,
 		"created":           created,
 		"id":                p.ID,
@@ -1828,9 +1923,10 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 }
 
 // checkLocalImportable は公開サーバーの記事でローカルの記事 a を上書きできるか（下書き・校閲待ちか）を確かめる。
-func checkLocalImportable(a *article.Article) error {
+// 文言は lang の言葉にする。
+func checkLocalImportable(lang string, a *article.Article) error {
 	if a.Status != article.StatusDraft && a.Status != article.StatusReview {
-		return echo.NewHTTPError(http.StatusConflict, "ローカルの同じ記事が"+statusLabel(a.Status)+"のため取り込めません")
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_local_unimportable", i18n.Translate(lang, "status_"+string(a.Status))))
 	}
 	return nil
 }
@@ -1887,7 +1983,7 @@ func (s *Server) handleRemotePublish(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := s.requireRemote(auth.CanPublish, "記事の公開")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanPublish, "remote_action_publish")
 	if err != nil {
 		return err
 	}
@@ -1900,6 +1996,7 @@ func (s *Server) handleRemotePublish(c echo.Context) error {
 	if err := s.remoteArticleCall(c, cfg, local, req, &out); err != nil {
 		return s.remoteSyncFailure(c, err, local)
 	}
+	lang := string(language(c))
 	note := s.refreshAfterPartial(c, cfg, local, out.Article, nil)
 	// 公開サーバーに BaseURL が無いと URL はサイトルートからのパスになるため、設定中の URL を補う。
 	publicURL := out.Article.URL
@@ -1907,7 +2004,8 @@ func (s *Server) handleRemotePublish(c echo.Context) error {
 		publicURL = cfg.URL + publicURL
 	}
 	return c.JSON(http.StatusOK, map[string]any{
-		"message": "承認して公開サーバーで公開しました" + note,
+		"code":    "remote_approved",
+		"message": i18n.Translate(lang, "remote_approved") + note,
 		"article": out.Article,
 		"url":     publicURL,
 	})
@@ -2112,6 +2210,7 @@ func remoteScheduledItems(lang i18n.Lang, scheduled []SyncPendingArticle) []remo
 // remoteScheduleUnsupported は公開サーバーが予約に対応していないときの応答。即時公開には切り替えない。
 func remoteScheduleUnsupported(c echo.Context) error {
 	return c.JSON(http.StatusConflict, map[string]any{
+		"code":                 "remote_schedule_unsupported",
 		"message":              i18n.Translate(string(language(c)), "remote_schedule_unsupported"),
 		"schedule_unsupported": true,
 	})
@@ -2125,7 +2224,7 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := s.requireRemote(auth.CanPublish, "記事の予約")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanPublish, "remote_action_schedule")
 	if err != nil {
 		return err
 	}
@@ -2172,6 +2271,7 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 	}
 	now := clockNow()
 	return c.JSON(http.StatusOK, map[string]any{
+		"code":       "remote_scheduled_done",
 		"message":    i18n.Translate(lang, "remote_scheduled_done", scheduleTimeText(language(c), when, now)) + note,
 		"article":    out.Article,
 		"publish_at": when.UTC(),
@@ -2186,7 +2286,7 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := s.requireRemote(auth.CanPublish, "予約の取り消し")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanPublish, "remote_action_unschedule")
 	if err != nil {
 		return err
 	}
@@ -2205,6 +2305,7 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 		return remoteFailure(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]any{
+		"code":    "remote_unscheduled_done",
 		"message": i18n.Translate(string(language(c)), "remote_unscheduled_done") + s.refreshAfterPartial(c, cfg, local, out.Article, nil),
 		"article": out.Article,
 	})
@@ -2220,7 +2321,7 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 // 受け取れない（古い）ときは何も送らずに伝え、送った後に失敗したときは、何も変わっていないか、反映されたかどうか
 // 分からないかを伝える（もう一度押せば、このPCの設定とテーマで上書きし直す）。
 func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
-	cfg, err := s.requireRemote(auth.CanSyncSettings, "サイト基本設定の反映")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanSyncSettings, "remote_action_settings")
 	if err != nil {
 		return err
 	}

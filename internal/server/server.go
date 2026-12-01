@@ -1159,6 +1159,12 @@ func (s *Server) httpErrorHandler(err error, c echo.Context) {
 		s.adminDenied(he, c)
 		return
 	}
+	// 同期 API の失敗には理由の種類（code）を付ける。PC は文言（サーバーの表示言語）では
+	// なく code から自らの表示言語で文を作るため、本文の有無にかかわらず code を添える。
+	if !c.Response().Committed && errors.As(err, &he) && r.URL.Path == s.cfg.SyncAPIPath {
+		s.syncErrorHandler(he, c)
+		return
+	}
 	hidden := s.cfg.PublicOnly && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
 		(isAdminPath(r.URL.Path) || isAdminPath(r.URL.RawPath))
 	if c.Response().Committed || !errors.As(err, &he) || he.Code != http.StatusNotFound || !(s.isPublicPath(r) || hidden) {
