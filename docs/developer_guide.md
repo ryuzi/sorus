@@ -165,7 +165,7 @@ make test
    ```
 2. リポジトリのフォルダでビルドします。1回目は部品のダウンロードとコンパイルで数分かかり、メモリを 8GB 近く使います。ほかの大きなアプリは閉じておきます。
    ```powershell
-   cd D:\Projects\cms-go   # 自分のリポジトリの場所
+   cd path/to/sorus   # 自分のリポジトリの場所
    $env:CGO_ENABLED = "0"
    go build -trimpath -tags nodynamic -ldflags "-s -w -X main.buildMode=desktop -X sorus/internal/version.Version=v0.0.0-local -H windowsgui" -o dist\sorus.exe .
    ```
