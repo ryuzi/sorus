@@ -7,6 +7,8 @@ import (
 	"image/png"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -185,7 +187,7 @@ func TestSocialPostTemplateWithoutAI(t *testing.T) {
 		t.Errorf("source=%q configured=%v guide=%q", out.Source, out.Configured, out.Guide)
 	}
 	articleURL := testBaseURL + "/articles/keion-live"
-	if out.URL != articleURL || out.OGImage != testBaseURL+"/og-image/keion-live.png" {
+	if out.URL != articleURL || out.OGImage != "/og-image/keion-live.png" {
 		t.Errorf("url=%q og_image=%q", out.URL, out.OGImage)
 	}
 	if len(out.XThread) != 2 || !strings.Contains(out.XThread[0], "【サークル】軽音楽部の新歓ライブ") ||
@@ -245,6 +247,41 @@ func TestSocialPostTemplateWithoutAI(t *testing.T) {
 	expectStatus(t, res, http.StatusNotFound)
 	// CSRF トークンの無い要求は拒否する。
 	expectStatus(t, c.postRaw("/admin/ai/social-post", url.Values{"title": {"x"}}), http.StatusForbidden)
+}
+
+func TestSocialPostPreviewImageIsServedLocally(t *testing.T) {
+	env := newPublicEnv(t)
+	c := env.loggedIn(studentA)
+	id := env.articleIDBySlug("keion-live")
+	const generated = "/og-image/keion-live.png"
+	const uploaded = "/uploads/social-cover.png"
+	image := c.get(generated)
+	expectStatus(t, image, http.StatusOK)
+	if err := os.WriteFile(filepath.Join(env.uploadDir, "social-cover.png"), []byte(image.Body), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ name, featuredImage, want string }{
+		{"generated", "", generated},
+		{"upload", uploaded, uploaded},
+		{"external", "https://images.example.com/social-cover.png", generated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := env.db.Exec(`UPDATE articles SET featured_image_url = ? WHERE id = ?`, tc.featuredImage, id); err != nil {
+				t.Fatal(err)
+			}
+			res, out := postSocial(c, url.Values{"article_id": {id}})
+			expectStatus(t, res, http.StatusOK)
+			if out.OGImage != tc.want {
+				t.Fatalf("og_image = %q, want %q", out.OGImage, tc.want)
+			}
+			preview := c.get(out.OGImage)
+			expectStatus(t, preview, http.StatusOK)
+			if ct := preview.Header.Get("Content-Type"); ct != "image/png" || preview.Body != image.Body {
+				t.Errorf("preview at %q did not return the expected PNG (Content-Type %q)", out.OGImage, ct)
+			}
+		})
+	}
 }
 
 func TestSocialPostWithAI(t *testing.T) {

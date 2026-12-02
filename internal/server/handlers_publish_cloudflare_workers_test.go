@@ -147,7 +147,8 @@ func TestPublishCloudflareWorkersSettings(t *testing.T) {
 	c := env.loggedIn(admin)
 	page := c.get("/admin/publish").Body
 	expectContains(t, page, `value="cloudflare_workers"`, `data-kind-panel="cloudflare_workers"`, `name="cfw_account_id"`,
-		`name="cfw_api_token"`, `name="cfw_script"`, "「Workers スクリプト」「編集」", "おすすめ")
+		`name="cfw_api_token"`, `name="cfw_script"`, "「Workers スクリプト」「編集」")
+	expectNotContainsAny(t, "unconfigured publish page (ja)", page, "おすすめ", "Cloudflare がいま勧めている")
 
 	// 入力の誤りは画面に出し、保存しない。貼り付けたトークンは画面に戻さない。
 	res := c.postForm("/admin/publish", url.Values{"kind": {"cloudflare_workers"}, "cfw_account_id": {testCFAccount},
@@ -182,6 +183,7 @@ func TestPublishCloudflareWorkersSettings(t *testing.T) {
 		t.Error("publish page renders the API token")
 	}
 	expectContains(t, page, "保存済み: ", "Worker 名: my-site")
+	expectNotContainsAny(t, "configured publish page (ja)", page, "おすすめ", "Cloudflare がいま勧めている")
 
 	// トークンの欄を空のまま保存し直しても、保存済みのトークンを残す。アカウントを変えたら残さない。
 	expectRedirect(t, c.postForm("/admin/publish", url.Values{"kind": {"cloudflare_workers"},
@@ -208,7 +210,9 @@ func TestPublishCloudflareWorkersSettings(t *testing.T) {
 	}
 
 	c.useEnglish()
-	expectContains(t, c.get("/admin/publish").Body, "Cloudflare Workers", "Recommended", `"Account" / "Workers Scripts" / "Edit"`)
+	page = c.get("/admin/publish").Body
+	expectContains(t, page, "Cloudflare Workers", `"Account" / "Workers Scripts" / "Edit"`)
+	expectNotContainsAny(t, "publish page (en)", page, "Recommended", "currently recommended")
 }
 
 // Cloudflare Pages の設定があれば、Workers の欄にも同じアカウント ID を入れておく（トークンは引き継がない）。
