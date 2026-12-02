@@ -116,7 +116,6 @@ func TestAIDisabledRoutesReturnNotFound(t *testing.T) {
 		{http.MethodPost, "/admin/articles/translate", url.Values{"article_id": {articleID}, "target_lang": {"en"}}, true},
 		{http.MethodPost, "/admin/api/media/m-ai-switch/analyze", nil, true},
 		{http.MethodGet, "/admin/api/rag/search?q=test", nil, true},
-		{http.MethodGet, "/admin/settings/ai", nil, true},
 		{http.MethodPost, "/admin/settings/ai", url.Values{"writing_style": {"standard"}}, true},
 		{http.MethodPost, "/admin/settings/ai/test", nil, false},
 		{http.MethodPost, "/admin/settings/ai/reset", nil, true},
@@ -170,9 +169,14 @@ func TestAIDisabledRoutesReturnNotFound(t *testing.T) {
 		t.Fatal("AI on: the editor AI routes should have called the AI provider")
 	}
 
-	// OFF: すべて 404 で、AI のプロバイダーを呼ばない。
+	// OFF: 管理者のスイッチ以外では AI 機能を利用できず、プロバイダーを呼ばない。
 	env.setAIEnabled(false)
 	calls := len(fake.calls())
+	page := adm.get(aiSettingsPath)
+	expectStatus(t, page, http.StatusOK)
+	expectAIToggle(t, page.Body, false)
+	expectNotContains(t, page.Body, `id="ai-settings-form"`)
+	expectStatus(t, env.loggedIn(chief).get(aiSettingsPath), http.StatusNotFound)
 	for _, r := range adminRoutes {
 		if got := adminStatus(r.method, r.path, r.form); got != http.StatusNotFound {
 			t.Errorf("AI off: %s %s = %d, want 404", r.method, r.path, got)
@@ -233,14 +237,14 @@ func TestAIDisabledHidesAIFromAdminHTML(t *testing.T) {
 	expectContains(t, edit, aiEditorMarkers...)
 	expectContains(t, list, `data-social-open`)
 	expectContains(t, media, `id="media-ai-panel"`, `id="media-ai-analyze"`)
-	// AI の3画面は左メニュー・設定の入口とも「AI」1つにまとめる（画面の中のタブで切り替える）。
-	expectContains(t, general, `href="/admin/settings/ai-integrations"`)
+	// AI 設定は左メニュー・設定ハブどちらも「AI」から開く。
+	expectContains(t, general, `href="/admin/settings/ai"`)
 	expectNotContains(t, general, `href="/admin/settings/mcp"`)
 	expectContains(t, hub, `id="hub-ai"`)
 	expectContains(t, writerHub, `id="hub-ai-member"`, `href="/admin/settings/ai"`)
 	expectNotContains(t, hub, `id="hub-mcp"`)
 	expectNoGeneralAIToggle(t, general)
-	expectAIToggle(t, adm.get(aiIntegrationsPath).Body, true)
+	expectAIToggle(t, adm.get(aiSettingsPath).Body, true)
 
 	// OFF: AI の要素を DOM ごと出さない。
 	env.setAIEnabled(false)
@@ -255,15 +259,15 @@ func TestAIDisabledHidesAIFromAdminHTML(t *testing.T) {
 		`AIで作成`, `AI自動生成`, `data-analyzing=`, `href="/admin/settings/ai"`)
 	// タグは手動でも使う機能のため、AI と書かずに「タグ」として残す。
 	expectContains(t, media, `id="media-tags"`, `タグ（カンマ区切り）`, `日常, 学会`)
-	expectNotContains(t, general, `href="/admin/settings/ai"`, `href="/admin/settings/mcp"`)
+	expectNotContains(t, general, `href="/admin/settings/mcp"`)
 	// 管理者の「AI」は ON に戻す入口として残し、管理者以外の「AI」は出さない。
 	expectContains(t, hub, `id="hub-ai"`)
 	expectNotContains(t, hub, `id="hub-ai-member"`, `id="hub-mcp"`)
 	expectNotContains(t, writerHub, `id="hub-ai-member"`, `id="hub-mcp"`, `href="/admin/settings/ai"`, `href="/admin/settings/mcp"`)
-	// OFF に戻す入口は「AI・外部連携」だけ（左メニューに残す）。基本設定には重ねて出さない。
+	// AI 機能を ON に戻せるよう、管理者の左メニューには「AI」を残す。
 	expectNoGeneralAIToggle(t, general)
-	expectContains(t, general, `href="/admin/settings/ai-integrations"`)
-	expectAIToggle(t, adm.get(aiIntegrationsPath).Body, false)
+	expectContains(t, general, `href="/admin/settings/ai"`)
+	expectAIToggle(t, adm.get(aiSettingsPath).Body, false)
 }
 
 // aiToggleInput は「AI・外部連携」の「AI機能を使う」のチェックボックス。
@@ -406,7 +410,6 @@ func TestAIEnvForcedOffOverridesSetting(t *testing.T) {
 	if env.server.aiEnabled() {
 		t.Fatal("SORUS_AI=off should turn AI off even when ai_enabled=1")
 	}
-	expectStatus(t, adm.get("/admin/settings/ai"), http.StatusNotFound)
 	expectStatus(t, adm.postForm("/admin/ai/proofread", url.Values{"text": {"本文。"}}), http.StatusNotFound)
 	expectStatus(t, adm.get("/admin/settings/mcp"), http.StatusNotFound)
 	if got := env.rawRequest(http.MethodGet, oauthAuthServerMetadataPath, "", "", nil); got != http.StatusNotFound {
@@ -419,14 +422,14 @@ func TestAIEnvForcedOffOverridesSetting(t *testing.T) {
 	expectStatus(t, edit, http.StatusOK)
 	expectNotContains(t, edit.Body, aiEditorMarkers...)
 
-	integrations := adm.get(aiIntegrationsPath)
+	integrations := adm.get(aiSettingsPath)
 	expectStatus(t, integrations, http.StatusOK)
 	expectContains(t, integrations.Body, `id="ai-int-forced"`, `SORUS_AI=off`)
 	input := aiToggleInput.FindString(integrations.Body)
 	if !strings.Contains(input, "disabled") || strings.Contains(input, `name=`) || strings.Contains(input, "checked") {
 		t.Errorf("while SORUS_AI=off the AI toggle should be an unchecked, disabled box without a name: %s", input)
 	}
-	expectNotContains(t, integrations.Body, `<input type="hidden" name="ai_enabled"`, `href="/admin/settings/ai"`, `href="/admin/settings/mcp"`)
+	expectNotContains(t, integrations.Body, `<input type="hidden" name="ai_enabled"`, `id="ai-tabs"`, `id="ai-settings-form"`)
 	general := adm.get("/admin/settings/general")
 	expectStatus(t, general, http.StatusOK)
 	expectNoGeneralAIToggle(t, general.Body)
@@ -434,7 +437,7 @@ func TestAIEnvForcedOffOverridesSetting(t *testing.T) {
 	// 画面から送られても（無効にしたトグルを書き換えた要求・古い基本設定の画面からの要求でも）、保存済みの ai_enabled は変えない。
 	expectRedirect(t, adm.postForm("/admin/settings/general", url.Values{"site_name": {"強制OFFのサイト"}, "ai_enabled": {"0"}}),
 		"/admin/settings/general")
-	expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0"}}), aiIntegrationsPath)
+	expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0"}}), aiSettingsPath+"?")
 	if got := env.setting(settingAIEnabled); got != "1" {
 		t.Errorf("ai_enabled = %q after saving under SORUS_AI=off, want the saved %q kept", got, "1")
 	}
@@ -451,7 +454,7 @@ func TestAIEnvForcedOffOverridesSetting(t *testing.T) {
 		t.Fatal("without SORUS_AI the saved ai_enabled=1 should turn AI on")
 	}
 	expectStatus(t, adm.get("/admin/settings/ai"), http.StatusOK)
-	expectAIToggle(t, adm.get(aiIntegrationsPath).Body, true)
+	expectAIToggle(t, adm.get(aiSettingsPath).Body, true)
 }
 
 // 「AI・外部連携」の「AI機能を使う」で OFF にして ON に戻しても、保存済みの AI の設定（ai_config）・画像のタグは残る。
@@ -475,7 +478,7 @@ func TestAIToggleKeepsSavedAIConfig(t *testing.T) {
 	}
 	saveIntegrations := func(form url.Values) {
 		t.Helper()
-		expectRedirect(t, adm.postForm(aiIntegrationsPath, form), aiIntegrationsPath)
+		expectRedirect(t, adm.postForm(aiIntegrationsPath, form), aiSettingsPath+"?")
 	}
 	saveGeneral := func(form url.Values) {
 		t.Helper()
@@ -497,8 +500,7 @@ func TestAIToggleKeepsSavedAIConfig(t *testing.T) {
 	if got := mediaTags(); got != "日常, 学会" {
 		t.Errorf("media tags = %q after turning AI off", got)
 	}
-	expectStatus(t, adm.get("/admin/settings/ai"), http.StatusNotFound)
-	expectAIToggle(t, adm.get(aiIntegrationsPath).Body, false)
+	expectAIToggle(t, adm.get(aiSettingsPath).Body, false)
 
 	// 基本設定から保存しても（AI の欄があった古い画面が ON を送っても）、OFF のまま。
 	saveGeneral(url.Values{})

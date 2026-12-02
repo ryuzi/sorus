@@ -124,7 +124,7 @@
         {{if $ja}}APIキーを登録すると、再起動しなくてもすぐに使えるようになります。{{else}}it can be used right away without restarting.{{end}}
       </p>
       <p class="mb-1 text-sm text-neutral-600">{{if $ja}}環境変数で設定する場合の例（設定してから SORUS を起動し直します）:{{else}}Example of configuring with environment variables (restart SORUS after setting them):{{end}}</p>
-      <pre class="mb-3 overflow-x-auto rounded-lg bg-neutral-900 p-3 text-xs text-neutral-100">{{if $ja}}# Google Gemini（無料枠あり・おすすめ）: https://aistudio.google.com/app/apikey で発行{{else}}# Google Gemini (free tier available, recommended): get a key at https://aistudio.google.com/app/apikey{{end}}
+      <pre class="mb-3 overflow-x-auto rounded-lg bg-neutral-900 p-3 text-xs text-neutral-100">{{if $ja}}# Gemini (Google AI Studio): https://aistudio.google.com/app/apikey で発行{{else}}# Gemini (Google AI Studio): get a key at https://aistudio.google.com/app/apikey{{end}}
 GEMINI_API_KEY=xxxxxxxx
 
 {{if $ja}}# OpenAI / Anthropic Claude を使う場合{{else}}# To use OpenAI / Anthropic Claude{{end}}

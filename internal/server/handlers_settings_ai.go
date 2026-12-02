@@ -49,7 +49,7 @@ const (
 	aiTestTimeout = 30 * time.Second
 	// aiTestSample は接続テストでタイトル提案に送る短い本文。
 	aiTestSample = "SORUS の接続テストです。地域の図書館で、子ども向けの読書会が毎月開かれるようになりました。" +
-		"参加者は本の感想を話し合い、司書がおすすめの本を紹介します。"
+		"参加者は本の感想を話し合い、司書が新着の本を紹介します。"
 )
 
 func init() {
@@ -62,10 +62,10 @@ func init() {
 
 // registerAISettingsRoutes は「設定」→「AI」の画面・保存・接続テストを登録する。
 // 一般設定（文章スタイル・用語集）は全ログインユーザー、インフラ設定（APIキー等）や接続テスト・リセットは管理者のみ。
-// AI 機能を OFF にしたサイト（aiEnabled）では、どれも存在しないページと同じ 404 にする（保存済みの設定は消さない）。
+// AI 機能が OFF のときは、管理者が画面を開いてスイッチを操作できる。
 func (s *Server) registerAISettingsRoutes(authed *echo.Group, adminOnly echo.MiddlewareFunc) {
 	aiOnly := s.requireAIEnabled
-	authed.GET("/settings/ai", s.handleAISettings, aiOnly)
+	authed.GET("/settings/ai", s.handleAISettings)
 	authed.POST("/settings/ai", s.handleAISettingsSave, aiOnly)
 	authed.POST("/settings/ai/test", s.handleAISettingsTest, aiOnly, adminOnly)
 	authed.POST("/settings/ai/reset", s.handleAISettingsReset, aiOnly, adminOnly)
@@ -104,7 +104,7 @@ type aiProviderOption struct {
 }
 
 var aiProviderOptions = []aiProviderOption{
-	{Value: ai.KindGemini, Label: "Gemini（Google AI Studio・無料枠あり）", ShortName: "Gemini", DefaultModel: ai.DefaultGeminiModel,
+	{Value: ai.KindGemini, Label: "Gemini (Google AI Studio)", ShortName: "Gemini", DefaultModel: ai.DefaultGeminiModel,
 		KeyEnv: "GEMINI_API_KEY", KeyURL: "https://aistudio.google.com/app/apikey",
 		KeyHint: "Google AI Studio で発行したキー（AQ. または AIza で始まる文字列）を貼り付けます。",
 		Models:  []string{ai.DefaultGeminiModel, ai.DefaultGeminiFallbackModel, "gemini-4-argon"}},
@@ -128,7 +128,7 @@ var aiProviderOptions = []aiProviderOption{
 
 // aiProviderTextEN は、管理画面を英語で表示するときのプロバイダーの名前とキーの見分け方（aiProviderOptions の英語版）。
 var aiProviderTextEN = map[string][2]string{
-	ai.KindGemini: {"Gemini (Google AI Studio, free tier available)", "Paste a key issued in Google AI Studio (a string starting with AQ. or AIza)."},
+	ai.KindGemini: {"Gemini (Google AI Studio)", "Paste a key issued in Google AI Studio (a string starting with AQ. or AIza)."},
 	ai.KindOpenAI: {"OpenAI-compatible (OpenAI API)", "Paste a key issued by OpenAI (a string starting with sk-)."},
 	ai.KindClaude: {"Claude (Anthropic)", "Paste a key issued by Anthropic (a string starting with sk-ant-)."},
 	ai.KindCustom: {"Local LLM / other compatible APIs (Ollama, LM Studio, etc.)", "No key is needed for Ollama or LM Studio running on this PC. Enter one only for services that require it."},
@@ -793,11 +793,19 @@ func (d *aiSettingsData) redactForNonAdmin() {
 
 // handleAISettings は「設定」→「AI」の画面を返す。
 func (s *Server) handleAISettings(c echo.Context) error {
+	u, _ := auth.UserFromContext(c)
+	isAdmin := u != nil && u.HasRole(auth.RoleAdmin)
+	if !s.aiEnabled() {
+		if !isAdmin {
+			return echo.ErrNotFound
+		}
+		return s.render(c, http.StatusOK, "settings_ai", pageTitle(c, "settings_nav_ai_section"), nil)
+	}
+
 	saved, _ := s.loadAIConfig()
 	data := s.aiSettingsData(saved, nil)
 	data.localize(string(language(c)))
-	u, _ := auth.UserFromContext(c)
-	data.IsAdmin = u != nil && u.HasRole(auth.RoleAdmin)
+	data.IsAdmin = isAdmin
 	if !data.IsAdmin {
 		data.redactForNonAdmin()
 	}

@@ -1,6 +1,6 @@
 package server
 
-// 「AI・外部連携」の画面（/admin/settings/ai-integrations）と、AI 機能の ON/OFF を公開サーバーへ反映する処理。
+// AI 機能の ON/OFF を保存し、公開サーバーへ反映する処理。
 //
 // AI 機能のマスタースイッチ（handlers_ai_switch.go）は、この PC だけでなく接続している公開サーバーにも効かせる。公開サーバー
 // には管理画面が無いため、PC の ai_enabled を「公開サーバーへ反映する」（sync_settings の AIEnabled）で送り、公開サーバーの
@@ -8,7 +8,7 @@ package server
 // この PC と公開サーバーの両方で取り消すこともできる（AI 機能を OFF にすると MCP 連携の画面が無くなり、後から取り消す
 // 入口が無くなるため、OFF にする時点で選べるようにする）。
 //
-// この画面は AI 機能が OFF でも開ける（ON に戻す・公開サーバーの状態を確かめる入口のため。requireAIEnabled を付けない）。
+// 管理者は AI 機能が OFF でも AI 設定を開ける。
 
 import (
 	"context"
@@ -23,7 +23,7 @@ import (
 	"sorus/internal/auth"
 )
 
-// aiIntegrationsPath は「AI・外部連携」の画面。
+// aiIntegrationsPath は AI 機能のスイッチの保存先と、旧管理画面の転送元。
 const aiIntegrationsPath = "/admin/settings/ai-integrations"
 
 const (
@@ -35,9 +35,6 @@ const (
 )
 
 func init() {
-	if !slices.Contains(pageNames, "settings_ai_integrations") {
-		pageNames = append(pageNames, "settings_ai_integrations")
-	}
 	for key, msg := range map[string]string{
 		"ai_integrations_saved_on":  "AI機能を使う設定にしました",
 		"ai_integrations_saved_off": "AI機能を止めました",
@@ -159,7 +156,7 @@ func (s *Server) syncRemoteAIOnJoin(c echo.Context, cfg remoteConfig, role auth.
 	return "remote_joined"
 }
 
-// aiIntegrationsData は settings_ai_integrations.html に渡すデータ。
+// aiIntegrationsData は AI 設定の共通スイッチに渡すデータ。
 type aiIntegrationsData struct {
 	// AIEnabledSetting は基本設定で保存した AI 機能の ON/OFF（環境変数の強制 OFF を含めない）。
 	AIEnabledSetting bool
@@ -203,22 +200,22 @@ func (s *Server) aiIntegrationsData(c echo.Context) aiIntegrationsData {
 	return d
 }
 
-// aiSectionPaths は左メニューの「AI」1項目にまとめた画面。どれでも先頭に「AI機能を使う」のスイッチとタブ（使う AI・
-// 外部の AI アプリとつなぐ）を出す（partials/ai_tabs.html）。URL は以前のまま3本を使う。
-var aiSectionPaths = []string{aiIntegrationsPath, aiSettingsPath, "/admin/settings/mcp"}
-
-// layoutAISwitch は管理者が AI の画面（aiSectionPaths）を開いたとき、先頭のスイッチのデータを p.AISwitch に入れる。
+// layoutAISwitch は管理者が AI 設定の各タブを開いたとき、共通スイッチのデータを p.AISwitch に入れる。
 func (s *Server) layoutAISwitch(c echo.Context, p *page) {
-	if p.User == nil || !p.User.HasRole(auth.RoleAdmin) || s.cfg.PublicOnly || !p.AtPath(aiSectionPaths...) {
+	if p.User == nil || !p.User.HasRole(auth.RoleAdmin) || s.cfg.PublicOnly || !p.AtPath(aiSettingsPath, "/admin/settings/mcp") {
 		return
 	}
 	d := s.aiIntegrationsData(c)
 	p.AISwitch = &d
 }
 
-// handleAIIntegrations は「AI・外部連携」の画面を返す。
+// handleAIIntegrations は旧管理画面の URL を AI 設定へ転送する。
 func (s *Server) handleAIIntegrations(c echo.Context) error {
-	return s.render(c, http.StatusOK, "settings_ai_integrations", pageTitle(c, "settings_nav_ai_integrations"), s.aiIntegrationsData(c))
+	target := aiSettingsPath
+	if query := c.QueryString(); query != "" {
+		target += "?" + query
+	}
+	return c.Redirect(http.StatusSeeOther, target)
 }
 
 // handleAIIntegrationsSave は AI 機能の ON/OFF を保存する。OFF にするときに revoke_integrations が付いていれば、この PC の
@@ -226,7 +223,7 @@ func (s *Server) handleAIIntegrations(c echo.Context) error {
 // 公開サーバーの連携も取り消してもらう。ON/OFF が変わったら、公開サーバーへ未反映として記録する（共通バナーから反映できる）。
 func (s *Server) handleAIIntegrationsSave(c echo.Context) error {
 	if s.aiEnvForcedOff() {
-		return c.Redirect(http.StatusSeeOther, aiIntegrationsPath+"?flash=ai_integrations_forced")
+		return c.Redirect(http.StatusSeeOther, aiSettingsPath+"?flash=ai_integrations_forced")
 	}
 	before := s.aiEnabledSetting()
 	on := formChecked(c, settingAIEnabled)
@@ -254,5 +251,5 @@ func (s *Server) handleAIIntegrationsSave(c echo.Context) error {
 	if before != on || revoke {
 		s.markRemoteDirty(c, remoteDirtyGeneral)
 	}
-	return c.Redirect(http.StatusSeeOther, aiIntegrationsPath+"?flash="+flash)
+	return c.Redirect(http.StatusSeeOther, aiSettingsPath+"?flash="+flash)
 }
