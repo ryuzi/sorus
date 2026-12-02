@@ -345,22 +345,23 @@ func TestAISettingsPerProvider(t *testing.T) {
 	expectAll(t, "editor.js", editor, `getElementById('ai-provider-select')`, `body.set('provider'`)
 }
 
-// MCP連携は、上段に一般向けの案内（接続URL・公式サイトへのリンク・2つの接続方法）、中段に連携中のアプリと
-// APIトークン、下段の折りたたみに「高度な設定」を置く（admin_ux_polish_and_mcp_spec.md §2-6）。
+// MCP 連携は環境ごとの接続案内を先頭に置き、CLI の例を「高度な設定」にまとめる（ux-redesign-v07 §2.B）。
 func TestMCPPageLayers(t *testing.T) {
 	mcp := readTemplate(t, "admin", "mcp_tokens.html")
 	expectAll(t, "mcp_tokens.html", mcp,
 		`id="mcp-intro"`, `id="mcp-connect-oauth"`, `id="mcp-connect-local"`, `<details id="mcp-developer"`,
-		"高度な設定（接続URL・クライアント設定例）", "OAuth 2.1", "127.0.0.1", "Bearer",
+		"高度な設定（CLI・開発者向け）", "OAuth 2.1", "127.0.0.1", "Bearer",
 		"ChatGPT / Claude / Gemini / Perplexity",
 		`href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer"`,
 		`href="https://claude.ai/" target="_blank" rel="noopener noreferrer"`,
 		`id="oauth-apps"`, `{{range $d.OAuthApps}}`, `{{.ClientName}}`, `action="/admin/settings/mcp/oauth/{{.ID}}/revoke"`,
 		`class="help-tip"`, `data-copy-target="#mcp-endpoint"`,
+		`<details id="mcp-local-settings"`, `<section id="new-token"`, `<dialog id="new-token-dialog"`, `<dialog id="remote-new-token"`,
+		`{{define "scripts"}}<script src="{{asset "js/mcp_tokens.js"}}"></script>`,
 	)
 	expectNone(t, "mcp_tokens.html", mcp, "開発者・エンジニア向け設定", "Settings for developers and engineers", "Skywork")
-	// 2つの接続URL（ローカル・公開サーバー）を用途で対比し、高度な設定の例はどちらの URL にするかを切り替えられる。
-	// 公開サーバーが無いときは独自ドメインへの読み替えを添える（admin_ux_and_desktop_polish_spec.md §1-4）。
+	// 公開サーバーと接続していれば、設定例の接続先を切り替えられる。
+	// サーバー版は独自ドメインへの読み替えを案内する。
 	expectAll(t, "mcp_tokens.html", mcp,
 		"この PC 専用の接続URL（ローカル）", "URL for this PC only (local)",
 		"どこからでも使える接続URL（公開サーバー）", "URL that works from anywhere (public server)",
@@ -368,19 +369,23 @@ func TestMCPPageLayers(t *testing.T) {
 		`data-mcp-url-switch data-local-url="{{$d.Endpoint}}" data-remote-url="{{$remoteURL}}"`,
 		`name="mcp-snippet-target" value="local" checked`, `name="mcp-snippet-target" value="remote"`,
 		`<span data-mcp-url>{{$d.Endpoint}}</span>`, `<span data-mcp-auth>`,
+		`id="snippet-codex"`, `bearer_token_env_var = "SORUS_MCP_TOKEN"`,
 		`id="mcp-snippet-domain-note"`, "https://あなたのドメイン{{$d.EndpointPath}}", "https://your-domain{{$d.EndpointPath}}",
 	)
-	if n := strings.Count(mcp, `<span data-mcp-url>`); n != 4 {
-		t.Errorf("mcp_tokens.html: every settings example (4) must use the switchable URL, got %d", n)
+	if n := strings.Count(mcp, `<span data-mcp-url>`); n != 5 {
+		t.Errorf("mcp_tokens.html: every settings example (5) must use the switchable URL, got %d", n)
 	}
 	if n := strings.Count(mcp, `<span data-mcp-auth>`); n != 4 {
-		t.Errorf("mcp_tokens.html: every settings example (4) must use the switchable token, got %d", n)
+		t.Errorf("mcp_tokens.html: every settings example with an inline token (4) must use the switchable token, got %d", n)
 	}
-	intro, oauth := strings.Index(mcp, `id="mcp-intro"`), strings.Index(mcp, `id="oauth-apps"`)
+	intro, local := strings.Index(mcp, `id="mcp-intro"`), strings.Index(mcp, `<details id="mcp-local-settings"`)
 	dev, setup := strings.Index(mcp, `<details id="mcp-developer"`), strings.Index(mcp, `id="mcp-setup"`)
-	if !(intro < oauth && oauth < dev && dev < setup) {
-		t.Errorf("mcp_tokens.html: want intro (%d) < connected apps (%d) < advanced details (%d) wrapping the setup (%d)", intro, oauth, dev, setup)
+	if !(intro < local && local < dev && dev < setup) {
+		t.Errorf("mcp_tokens.html: want intro (%d) < local settings (%d) < advanced details (%d) wrapping the setup (%d)", intro, local, dev, setup)
 	}
+	expectNone(t, "mcp_tokens.html", mcp, "<script>", "onclick=")
+	js := readTemplate(t, "..", "static", "js", "mcp_tokens.js")
+	expectAll(t, "mcp_tokens.js", js, "localDialog.showModal()", "dialog.showModal()")
 }
 
 // 統一ヘルプポップオーバー（.help-tip）の見た目と動き（クリックで開閉・1つだけ開く・Esc と外側クリックで閉じる・

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"sorus/internal/auth"
 	"sorus/internal/version"
 )
 
@@ -56,7 +57,7 @@ func userMenu(t *testing.T, body string) string {
 	return menu
 }
 
-// 上部メニューには、ふだん使う項目と「設定」だけを並べる。役割ごとの項目は従来と同じ条件で出し分け、
+// 上部メニューには、ふだん使う項目と「設定」だけを並べる。公開サーバー未接続時は「届いた原稿」を表示せず、
 // 設定の画面は「設定」の入口にまとめる。名前・言語・ログアウト（デスクトップモードでは終了も）はアカウントのメニューに入れる。
 func TestAdminNavAppearance(t *testing.T) {
 	env := newPagesEnv(t, Config{})
@@ -68,20 +69,20 @@ func TestAdminNavAppearance(t *testing.T) {
 		targets []string
 	}{
 		{"server admin", env.loggedIn(admin),
-			[]string{"/admin ダッシュボード *", "/admin/articles 記事", "/admin/manuscripts 届いた原稿", "/admin/media メディア", "/admin/settings 設定"},
-			[]string{"/admin", "/admin", "/admin/articles", "/admin/manuscripts", "/admin/media", "/admin/settings",
+			[]string{"/admin ダッシュボード *", "/admin/articles 記事", "/admin/media メディア", "/admin/settings 設定"},
+			[]string{"/admin", "/admin", "/admin/articles", "/admin/media", "/admin/settings",
 				"/admin/set-lang", "/admin/set-lang", "/admin/logout"}},
 		{"server editor", env.loggedIn(chief),
-			[]string{"/admin ダッシュボード *", "/admin/articles 記事", "/admin/manuscripts 届いた原稿", "/admin/media メディア", "/admin/settings 設定"},
-			[]string{"/admin", "/admin", "/admin/articles", "/admin/manuscripts", "/admin/media", "/admin/settings",
+			[]string{"/admin ダッシュボード *", "/admin/articles 記事", "/admin/media メディア", "/admin/settings 設定"},
+			[]string{"/admin", "/admin", "/admin/articles", "/admin/media", "/admin/settings",
 				"/admin/set-lang", "/admin/set-lang", "/admin/logout"}},
 		{"server writer", env.loggedIn(studentA),
 			[]string{"/admin ダッシュボード *", "/admin/articles 記事", "/admin/media メディア", "/admin/settings 設定"},
 			[]string{"/admin", "/admin", "/admin/articles", "/admin/media", "/admin/settings",
 				"/admin/set-lang", "/admin/set-lang", "/admin/logout"}},
 		{"desktop user", desktopEnv.completeSetup(),
-			[]string{"/admin ダッシュボード *", "/admin/articles 記事", "/admin/manuscripts 届いた原稿", "/admin/media メディア", "/admin/settings 設定"},
-			[]string{"/admin", "/admin", "/admin/articles", "/admin/manuscripts", "/admin/media", "/admin/settings",
+			[]string{"/admin ダッシュボード *", "/admin/articles 記事", "/admin/media メディア", "/admin/settings 設定"},
+			[]string{"/admin", "/admin", "/admin/articles", "/admin/media", "/admin/settings",
 				"/admin/set-lang", "/admin/set-lang", "/admin/logout", "/admin/desktop/quit"}},
 	} {
 		body := tc.c.get("/admin").Body
@@ -128,6 +129,11 @@ func TestAdminNavCurrentItem(t *testing.T) {
 		}
 	}
 	editor := env.loggedIn(chief)
+	if got := current(editor, "/admin/manuscripts"); len(got) != 0 {
+		t.Errorf("/admin/manuscripts without a public server: current nav items = %v, want none", got)
+	}
+	remote := &remoteEnv{local: env, remote: newSyncEnv(t)}
+	remote.configure("Remote editor", auth.RoleEditor)
 	if got := current(editor, "/admin/manuscripts"); len(got) != 1 || got[0] != "/admin/manuscripts 届いた原稿 *" {
 		t.Errorf("/admin/manuscripts: current nav items = %v", got)
 	}
@@ -253,7 +259,7 @@ func TestSettingsHubCardsFollowRoles(t *testing.T) {
 	}
 	expectContains(t, res.Body, "connect AI apps such as ChatGPT or Claude")
 	expectNotContains(t, res.Body, ">Advanced</h2>")
-	if nav := strings.Join(adminNavLinks(t, res.Body), ", "); nav != "/admin Dashboard, /admin/articles Articles, /admin/manuscripts Manuscripts, /admin/media Media, /admin/settings Settings *" {
+	if nav := strings.Join(adminNavLinks(t, res.Body), ", "); nav != "/admin Dashboard, /admin/articles Articles, /admin/media Media, /admin/settings Settings *" {
 		t.Errorf("english nav = %s", nav)
 	}
 }
