@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -49,6 +50,7 @@ type dashboardData struct {
 	// ViewsChange・VisitorsChange は直近の期間の閲覧数・訪問者数の、前の期間との比較。
 	ViewsChange, VisitorsChange periodChange
 	Trend                       trendChart
+	DailyViews                  []dailyViewRow
 	// TopPages はよく読まれているページ、Referrers は流入元（どちらも閲覧数の多い順）。
 	TopPages  []popularRow
 	Referrers []referrerRow
@@ -150,6 +152,24 @@ type trendBar struct {
 	IsToday, IsMaxValue bool
 }
 
+type dailyViewRow struct {
+	analytics.DailyPoint
+	ViewsPerVisitor string
+}
+
+// dailyViewRows は日別の集計を新しい日付から順に並べ、1人あたりの閲覧数を表示用に整える。
+func dailyViewRows(points []analytics.DailyPoint) []dailyViewRow {
+	rows := make([]dailyViewRow, 0, len(points))
+	for _, point := range slices.Backward(points) {
+		row := dailyViewRow{DailyPoint: point, ViewsPerVisitor: "—"}
+		if point.Visitors > 0 {
+			row.ViewsPerVisitor = fmt.Sprintf("%.1f", float64(point.Views)/float64(point.Visitors))
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
 // gridLine は横の目盛り線。
 type gridLine struct {
 	Y     float64
@@ -196,6 +216,7 @@ func (s *Server) handleDashboard(c echo.Context) error {
 		data.ViewsChange = comparePeriods(r.Period.Views, r.PrevPeriod.Views)
 		data.VisitorsChange = comparePeriods(r.Period.Visitors, r.PrevPeriod.Visitors)
 		data.Trend = buildTrendChart(r.Daily)
+		data.DailyViews = dailyViewRows(r.Daily)
 		data.Referrers = referrerRows(r.Referrers, string(language(c)))
 		if data.TopPages, err = s.topPageRows(ctx, r.TopPages); err != nil {
 			return err

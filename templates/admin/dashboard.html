@@ -1,12 +1,12 @@
 {{define "content"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}{{$t := $d.Trend}}{{$canEdit := .User.HasRole "editor" "writer"}}
 <div class="mx-auto max-w-7xl px-4 py-6">
   <header class="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-neutral-200 pb-5">
-    <div>
-      <h1 class="text-xl font-bold text-neutral-900">{{$.T "dashboard"}}</h1>
-      <p class="mt-1 text-sm text-neutral-600">{{if $ja}}やるべきことと、サイトの読まれ方をまとめて確認できます。{{else}}See what needs your attention and how people read your site.{{end}}</p>
-    </div>
+    <h1 class="text-xl font-bold text-neutral-900">{{$.T "dashboard"}}</h1>
     {{if $canEdit}}
-    <a href="/admin/articles/new" id="dashboard-new-article" class="btn btn-primary btn-md shrink-0">{{if $ja}}新しい記事を書く{{else}}Write a new article{{end}}</a>
+    <a href="/admin/articles/new" id="dashboard-new-article" class="btn btn-primary btn-md gap-1.5">
+      <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+      <span>{{$.T "new_article"}}</span>
+    </a>
     {{end}}
   </header>
 
@@ -23,7 +23,7 @@
     }
   </style>
   <section id="dashboard-actions" class="mb-6" aria-labelledby="dashboard-actions-title">
-    <h2 id="dashboard-actions-title" class="mb-2 text-base font-semibold text-neutral-900">{{if $ja}}やるべきこと{{else}}Action Needed{{end}}</h2>
+    <h2 id="dashboard-actions-title" class="mb-2 text-base font-semibold text-neutral-900">{{if $ja}}確認・対応が必要な項目{{else}}Action needed{{end}}</h2>
     <div class="flex flex-col gap-2">
       {{if .Desktop}}<div id="update-banner" class="empty:hidden" data-desktop-part="/admin/update/banner"></div>{{end}}
       {{if $d.BackupAttention}}<div id="backup-status-panel" class="empty:hidden" data-desktop-part="/admin/backup/status"></div>{{end}}
@@ -72,21 +72,18 @@
   <section id="analytics" aria-labelledby="analytics-title">
     <div class="mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
       <div class="min-w-0">
-        <h2 id="analytics-title" class="text-xl font-semibold text-neutral-900">{{if $ja}}サイトの読まれ方{{else}}How people read your site{{end}}</h2>
+        <h2 id="analytics-title" class="text-xl font-semibold text-neutral-900">{{if $ja}}アクセス解析{{else}}Analytics{{end}}</h2>
         <div class="mt-1 flex flex-wrap items-baseline gap-x-3">
           <p id="analytics-period" class="text-xs font-medium text-neutral-700">{{if $ja}}直近 {{$days}} 日{{else}}Last {{$days}} days{{end}}</p>
           {{if $a.Measurable}}<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">{{$.T $a.SourceLabel}}</p>{{end}}
         </div>
       </div>
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <a id="analytics-articles-link" href="/admin/articles?status=published" class="text-sm text-neutral-700 underline hover:text-neutral-900">{{if $ja}}公開中の記事を見る{{else}}View published articles{{end}}</a>
-        {{if $a.DetailURL}}
-        <a id="analytics-external-link" href="{{$a.DetailURL}}" target="_blank" rel="noopener noreferrer"
-           class="btn btn-secondary btn-sm">{{$.T "analytics_open_external"}}</a>
-        {{else if and $a.Measurable $d.CanEditSettings}}
-        <a id="analytics-external-setup" href="/admin/settings/general#analytics_dashboard_url" class="text-xs text-neutral-500 underline hover:text-neutral-800">{{$.T "analytics_set_url"}}</a>
-        {{end}}
-      </div>
+      {{if $a.DetailURL}}
+      <a id="analytics-external-link" href="{{$a.DetailURL}}" target="_blank" rel="noopener noreferrer"
+         class="btn btn-secondary btn-sm">{{$.T "analytics_open_external"}}</a>
+      {{else if and $a.Measurable $d.CanEditSettings}}
+      <a id="analytics-external-setup" href="/admin/settings/general#analytics_dashboard_url" class="text-xs text-neutral-500 underline hover:text-neutral-800">{{$.T "analytics_set_url"}}</a>
+      {{end}}
     </div>
     {{/* 外部の解析サービスから取得できなかった理由。内蔵の数字に戻したとき（fallback）も、測れないときも出す。 */}}
     {{if $a.Notice}}<p id="analytics-notice" role="status" class="notice notice-warn mb-4">{{$.T $a.Notice}}</p>{{end}}
@@ -120,7 +117,7 @@
       <div class="pv-chart-wrap relative mx-auto mt-3 max-w-4xl">
         <svg class="pv-chart block h-auto w-full" viewBox="0 0 {{$t.Width}} {{$t.Height}}" role="img"
              aria-labelledby="pv-trend-title pv-trend-desc">
-          <desc id="pv-trend-desc">{{if $ja}}{{$t.FirstLabel}}から{{$t.LastLabel}}までの日別PV。表で見るには下の「表で見る」を開いてください。{{else}}Daily page views from {{$t.FirstLabel}} to {{$t.LastLabel}}. To see them as a table, open "View as table" below.{{end}}</desc>
+          <desc id="pv-trend-desc">{{if $ja}}{{$t.FirstLabel}}から{{$t.LastLabel}}までの日別PV。下の表でも確認できます。{{else}}Daily page views from {{$t.FirstLabel}} to {{$t.LastLabel}}. The data is also available in the table below.{{end}}</desc>
           {{range $t.Grid}}
           <line class="chart-grid" x1="{{$t.PlotLeft}}" x2="{{$t.PlotRight}}" y1="{{.Y}}" y2="{{.Y}}"></line>
           <text class="chart-tick" x="{{$t.PlotLeft}}" y="{{.Y}}" dx="-6" dy="4" text-anchor="end">{{.Label}}</text>
@@ -146,13 +143,27 @@
         </p>
         {{end}}
       </div>
-      <details class="mt-3 text-sm">
+      <details open class="mt-3 text-sm">
         <summary class="cursor-pointer select-none text-xs text-neutral-500 hover:text-neutral-800">{{$.T "view_as_table"}}</summary>
         <div class="mt-2 max-h-64 overflow-y-auto">
           <table class="w-full text-left text-xs">
-            <thead class="sticky top-0 bg-white text-neutral-500"><tr><th class="py-1 pr-3 font-medium">{{$.T "date_in_zone" $d.TimeZone}}</th><th class="py-1 pr-3 text-right font-medium">{{$.T "pv"}}</th><th class="py-1 text-right font-medium">{{$.T "visitors"}}</th></tr></thead>
+            <thead class="sticky top-0 bg-white text-neutral-500">
+              <tr>
+                <th scope="col" class="py-1 pr-3 font-medium">{{$.T "date_in_zone" $d.TimeZone}}</th>
+                <th scope="col" class="py-1 pr-3 text-right font-medium">{{$.T "pv"}}</th>
+                <th scope="col" class="py-1 pr-3 text-right font-medium">{{$.T "visitors"}}</th>
+                <th scope="col" class="py-1 text-right font-medium">{{if $ja}}1人あたりの閲覧数{{else}}Views / visitor{{end}}</th>
+              </tr>
+            </thead>
             <tbody class="divide-y divide-neutral-100 tabular-nums">
-              {{range $t.Bars}}<tr><td class="py-1 pr-3">{{.Date}}</td><td class="py-1 pr-3 text-right">{{formatCount .Views}}</td><td class="py-1 text-right">{{formatCount .Unique}}</td></tr>{{end}}
+              {{range $d.DailyViews}}
+              <tr>
+                <td class="py-1 pr-3">{{.Date}}</td>
+                <td class="py-1 pr-3 text-right">{{formatCount .Views}}</td>
+                <td class="py-1 pr-3 text-right">{{formatCount .Visitors}}</td>
+                <td class="py-1 text-right">{{.ViewsPerVisitor}}</td>
+              </tr>
+              {{end}}
             </tbody>
           </table>
         </div>
