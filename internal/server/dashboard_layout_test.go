@@ -74,9 +74,9 @@ func TestDashboardShowsOnlyArticleStatusesWithWork(t *testing.T) {
 	c.useEnglish()
 	body := c.get("/admin").Body
 	expectContains(t, body, `href="/admin/articles/new" id="dashboard-new-article"`, "Write a new article",
-		"How people read your site", "Last 30 days", "View all articles")
+		"How people read your site", "Last 30 days", "View published articles")
 	expectNotContains(t, body, `id="dashboard-actions"`, `id="article-status"`, `id="dashboard-status"`,
-		`id="remote-pending"`, `id="ai-proposals"`, `?status=published`)
+		`id="remote-pending"`, `id="ai-proposals"`)
 
 	for _, status := range []article.Status{article.StatusReview, article.StatusDraft, article.StatusScheduled} {
 		a := article.Article{Title: string(status), Slug: string(status), Status: status}
@@ -90,10 +90,13 @@ func TestDashboardShowsOnlyArticleStatusesWithWork(t *testing.T) {
 	}
 	expectContains(t, body, "Action Needed", "Articles awaiting review", "Unfinished drafts", "Scheduled to publish",
 		`href="/admin/articles?status=review"`, `href="/admin/articles?status=draft"`, `href="/admin/articles?status=scheduled"`)
-	expectNotContains(t, body, `href="/admin/articles?status=published"`, "校閲待ち", "下書き", "公開予約")
-	if indexOf(t, body, `id="article-status"`) > indexOf(t, body, `id="analytics"`) {
-		t.Error("article actions should appear above analytics")
+	actions := indexOf(t, body, `id="article-status"`)
+	analytics := indexOf(t, body, `id="analytics"`)
+	if actions > analytics {
+		t.Fatal("article actions should appear above analytics")
 	}
+	expectNotContains(t, body[actions:analytics], `href="/admin/articles?status=published"`, "校閲待ち", "下書き", "公開予約")
+	expectContains(t, body[analytics:], `id="analytics-articles-link" href="/admin/articles?status=published"`)
 }
 
 func TestDashboardPublishPanelPlacement(t *testing.T) {
@@ -183,12 +186,16 @@ func TestDashboardDesktopUpdateAppearsOnlyWhenAvailable(t *testing.T) {
 	withRunningVersion(t, "v1.0.0")
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
-	const panel = `id="update-banner"`
-	expectNotContains(t, c.get("/admin").Body, panel)
+	expectContains(t, c.get("/admin").Body, `id="update-banner" class="empty:hidden" data-desktop-part="/admin/update/banner"`)
+	if body := c.get(updateBannerPath).Body; body != "" {
+		t.Fatalf("banner without a newer release = %q, want empty", body)
+	}
 	if err := upsertSetting(env.db, updateLatestSetting, "v1.1.0"); err != nil {
 		t.Fatal(err)
 	}
-	expectContains(t, c.get("/admin").Body, panel)
+	expectContains(t, c.get(updateBannerPath).Body, "v1.1.0")
 	expectStatus(t, c.postAPI(updateDismissPath, "", nil), http.StatusNoContent)
-	expectNotContains(t, c.get("/admin").Body, panel)
+	if body := c.get(updateBannerPath).Body; body != "" {
+		t.Fatalf("dismissed banner = %q, want empty", body)
+	}
 }

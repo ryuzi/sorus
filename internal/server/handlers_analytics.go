@@ -63,7 +63,6 @@ type dashboardData struct {
 	// 上段に出す管理者向けの項目。正常時は表示しない。
 	PublishAttention, BackupAttention bool
 	PublishPending                    bool
-	UpdateAvailable                   bool
 	// Proposals は AI アプリから届いた確認待ちの変更案（AI 機能が ON で、記事を書ける人だけ。handlers_proposal_inbox.go）。
 	Proposals proposalDashboard
 }
@@ -71,7 +70,7 @@ type dashboardData struct {
 // HasActions は対応項目があるか、公開サーバーから後で取得できるときに true を返す。
 func (d dashboardData) HasActions() bool {
 	return d.Drafts > 0 || d.Reviews > 0 || d.Scheduled > 0 || d.Proposals.Total > 0 ||
-		d.PublishAttention || d.BackupAttention || d.UpdateAvailable || d.RemoteSync.CanReview
+		d.PublishAttention || d.BackupAttention || d.RemoteSync.CanReview
 }
 
 // periodChange は直近の期間の数と、前の期間の数との比較。Percent は増減の割合（例: "+12%"）で、前の期間が 0 なら空。
@@ -182,9 +181,6 @@ func (s *Server) handleDashboard(c echo.Context) error {
 	user := currentUser(c)
 	data := dashboardData{RemoteSync: s.remoteSyncViewFor(user), TimeZone: now.Format("MST"),
 		CanEditSettings: user.HasRole(auth.RoleAdmin)}
-	if s.cfg.Desktop {
-		_, data.UpdateAvailable = s.updateNotice(runningVersion())
-	}
 	if data.CanEditSettings {
 		data.PublishAttention, data.PublishPending = s.dashboardPublishAttention(c, now)
 		if s.cfg.Desktop {

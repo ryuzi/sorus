@@ -10,7 +10,7 @@
     {{end}}
   </header>
 
-  {{if $d.HasActions}}
+  {{if or .Desktop $d.HasActions}}
   {{/* 非同期の部品は内容が届いたときだけ、見出しと一緒に表示する。閉じた更新のお知らせも数えない。 */}}
   <style>
     :is(#dashboard-publish-action, #dashboard-actions:not(:has(
@@ -25,7 +25,7 @@
   <section id="dashboard-actions" class="mb-6" aria-labelledby="dashboard-actions-title">
     <h2 id="dashboard-actions-title" class="mb-2 text-base font-semibold text-neutral-900">{{if $ja}}やるべきこと{{else}}Action Needed{{end}}</h2>
     <div class="flex flex-col gap-2">
-      {{if $d.UpdateAvailable}}<div id="update-banner" class="empty:hidden" data-desktop-part="/admin/update/banner"></div>{{end}}
+      {{if .Desktop}}<div id="update-banner" class="empty:hidden" data-desktop-part="/admin/update/banner"></div>{{end}}
       {{if $d.BackupAttention}}<div id="backup-status-panel" class="empty:hidden" data-desktop-part="/admin/backup/status"></div>{{end}}
       {{if $d.PublishAttention}}
       <div id="dashboard-publish-action">
@@ -79,7 +79,7 @@
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <a id="analytics-articles-link" href="/admin/articles" class="text-sm text-neutral-700 underline hover:text-neutral-900">{{if $ja}}すべての記事を見る{{else}}View all articles{{end}}</a>
+        <a id="analytics-articles-link" href="/admin/articles?status=published" class="text-sm text-neutral-700 underline hover:text-neutral-900">{{if $ja}}公開中の記事を見る{{else}}View published articles{{end}}</a>
         {{if $a.DetailURL}}
         <a id="analytics-external-link" href="{{$a.DetailURL}}" target="_blank" rel="noopener noreferrer"
            class="btn btn-secondary btn-sm">{{$.T "analytics_open_external"}}</a>
@@ -229,7 +229,7 @@
 
 {{define "scripts"}}
 <script src="{{asset "js/dashboard.js"}}"></script>
-{{if or .Data.UpdateAvailable .Data.BackupAttention}}<script src="{{asset "js/desktop_care.js"}}" defer></script>{{end}}
+{{if .Desktop}}<script src="{{asset "js/desktop_care.js"}}" defer></script>{{end}}
 {{if .Data.PublishAttention}}<script src="{{asset "js/reflect.js"}}"></script>{{end}}
 {{if .Data.RemoteSync.CanReview}}{{template "remote_sync_assets"}}{{end}}
 {{end}}
