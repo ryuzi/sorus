@@ -1195,8 +1195,7 @@ func (s *Server) handlePublishHealthCheck(c echo.Context) error {
 
 // publishPanelData は publish_panel.html（ダッシュボードの「サイトに反映」）に渡すデータ。
 type publishPanelData struct {
-	CSRFToken string
-	// Configured は公開先が決まっているか。handlePublishPanel は決まっているときだけ描くため、常に true。
+	CSRFToken  string
 	Configured bool
 	Label      string
 	// Overdue はデスクトップモードで起動する前に予約時刻を過ぎていた記事の数。1回だけ尋ねる。
@@ -1206,31 +1205,32 @@ type publishPanelData struct {
 	Lang string
 }
 
-// handlePublishPanel はダッシュボードに読み込む「サイトに反映」の部分を返す。公開先が未設定なら何も出さない
-// （204。ダッシュボードの枠は空のまま隠れる）。公開先は「設定 ＞ 公開先」から決める
-// （desktop_quit_and_editor_ux_spec.md 1.2）。
+// handlePublishPanel はダッシュボードに読み込む「サイトに反映」の部分を返す。
 func (s *Server) handlePublishPanel(c echo.Context) error {
 	c.Response().Header().Set("Cache-Control", "no-store")
-	cfg := s.loadPublishConfig()
-	// 公開先が未設定のときと、静的サイトが待機中（公開サーバーを使っている）のときは出さない。
-	if !cfg.configured() || !s.staticPublishActive() {
+	method := s.activePublishMethod()
+	if s.cfg.PublicOnly || method == publishMethodRemote {
 		return c.NoContent(http.StatusNoContent)
 	}
 	d := publishPanelData{
-		CSRFToken: csrfToken(c), Configured: true, Label: cfg.label(),
-		Status: s.currentPublishStatus(), Lang: string(language(c)),
+		CSRFToken: csrfToken(c), Configured: method == publishMethodStatic, Lang: string(language(c)),
 	}
-	st := s.publishState()
-	st.mu.Lock()
-	if st.overdue > 0 && !st.overdueAsked && !st.running {
-		d.Overdue, st.overdueAsked = st.overdue, true
-	}
-	st.mu.Unlock()
-	// ?compact=1 はダッシュボード下段の1行の状態（正常に動いているとき）。確認が要るときは compact でも
-	// 普通の大きさで出す（予約時刻を過ぎた記事の確認は1回だけ尋ねるため、取りこぼさない）。
 	name := "publish_panel"
-	if c.QueryParam("compact") != "" && d.Overdue == 0 && !publishFailed(d.Status) {
-		name = "publish_panel_compact"
+	if d.Configured {
+		d.Label = s.loadPublishConfig().labelIn(d.Lang)
+		d.Status = s.currentPublishStatus()
+		if d.Status.Running && d.Lang == "en" {
+			d.Status.Message = i18n.Translate(d.Lang, "js_pub_running")
+		}
+		st := s.publishState()
+		st.mu.Lock()
+		if st.overdue > 0 && !st.overdueAsked && !st.running {
+			d.Overdue, st.overdueAsked = st.overdue, true
+		}
+		st.mu.Unlock()
+		if c.QueryParam("compact") != "" && d.Overdue == 0 && !publishFailed(d.Status) {
+			name = "publish_panel_compact"
+		}
 	}
 	var buf bytes.Buffer
 	if err := publishPanelTemplate.ExecuteTemplate(&buf, name, d); err != nil {
@@ -1244,18 +1244,56 @@ func publishFailed(st publishStatus) bool {
 	return !st.Running && st.Last != nil && !st.Last.OK
 }
 
-// publishNeedsAttention はダッシュボードのファーストビュー上部に「サイトに反映」の警告を出すか。最後の反映が
-// 失敗、または予約時刻を過ぎた記事をまだ尋ねていないときだけ true（ふだんは下段に出す）。公開先が未設定なだけでは
-// 上部に出さない（設定は公開の設定画面に委ね、ダッシュボードには何も出さない。handlePublishPanel）。
-// 予約時刻を過ぎた記事は覗くだけで、尋ねた印（overdueAsked）は handlePublishPanel が付ける。
-func (s *Server) publishNeedsAttention() bool {
-	if publishFailed(s.currentPublishStatus()) {
-		return true
+// dashboardPublishAttention は公開先の設定・失敗や、未反映の変更があるときに「サイトに反映」を出す。
+func (s *Server) dashboardPublishAttention(c echo.Context, now time.Time) (attention, pending bool) {
+	if s.cfg.PublicOnly {
+		return false, false
+	}
+	switch s.activePublishMethod() {
+	case publishMethodRemote:
+		// 公開サーバーへの設定反映は共通バナーが受け持つ。
+		return false, false
+	case "":
+		return true, false
+	}
+	status := s.currentPublishStatus()
+	if status.Running {
+		return false, false
 	}
 	st := s.publishState()
 	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.overdue > 0 && !st.overdueAsked && !st.running
+	overdue := st.overdue > 0 && !st.overdueAsked
+	st.mu.Unlock()
+	if overdue || publishFailed(status) {
+		return true, false
+	}
+	pending, err := s.staticChangesPending(c.Request().Context(), now)
+	if err != nil {
+		c.Logger().Warnf("publish: check for unreflected changes: %v", err)
+	}
+	return pending, pending
+}
+
+// staticChangesPending は、送信先が変わったか、前回の反映で取り込めなかった公開内容があるかを調べる。
+func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool, error) {
+	var pending bool
+	destination := s.loadPublishConfig().destinationID()
+	since := s.lastReflectStarted().UTC()
+	err := s.db.GetContext(ctx, &pending, `SELECT
+		NOT EXISTS (SELECT 1 FROM settings WHERE key = ?)
+		OR EXISTS (
+			SELECT 1 FROM articles WHERE published_at IS NOT NULL
+			AND julianday(published_at) <= julianday(?)
+			AND (julianday(updated_at) > julianday(?) OR julianday(published_at) > julianday(?))
+		)
+		OR EXISTS (
+			SELECT 1 FROM settings WHERE key IN (
+				'site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag',
+				'theme', 'favicon_url', 'show_author', 'show_front_card_images', 'show_article_card_images',
+				'show_related_card_images', 'site_menu', 'site_footer_menu', 'front_page', 'front_sections'
+			) AND julianday(updated_at) > julianday(?)
+		)`, publishSettingManifestPrefix+destination, now.UTC(), since, since, since)
+	return pending, err
 }
 
 // handlePublishZip は今のサイトを書き出して Zip でダウンロードさせる（公開先の設定は使わない）。

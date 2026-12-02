@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -164,18 +163,8 @@ func TestRelatedArticlesWaitForPublishTime(t *testing.T) {
 	}
 }
 
-// dashboardCount はダッシュボードの「記事の状況」で label の欄に出ている件数を返す。
-func dashboardCount(t *testing.T, body, label string) string {
-	t.Helper()
-	m := regexp.MustCompile(regexp.QuoteMeta(label) + `</p><p class="mt-1 text-xl font-bold tabular-nums">(\d+)</p>`).FindStringSubmatch(body)
-	if m == nil {
-		t.Fatalf("dashboard has no %s count\nbody: %.3000s", label, body)
-	}
-	return m[1]
-}
-
-// 管理画面の「予約投稿」タブとダッシュボードの件数は、公開日時が未来の公開記事を予約投稿として扱い、公開日時を迎えたら
-// 公開中として扱う。予約中の記事を変更・ゴミ箱へ移せるのは編集者だけ。
+// 公開日時が未来の記事は予約投稿タブとダッシュボードの対応項目に出る。公開日時を迎えると公開中タブへ移る。
+// 予約中の記事を変更・ゴミ箱へ移せるのは編集者だけ。
 func TestAdminListsAndCountsScheduledArticles(t *testing.T) {
 	env := newTestEnv(t)
 	at := time.Now().UTC().Add(2 * time.Hour)
@@ -198,9 +187,10 @@ func TestAdminListsAndCountsScheduledArticles(t *testing.T) {
 	}
 	dash := ed.get("/admin")
 	expectStatus(t, dash, http.StatusOK)
-	if s, p := dashboardCount(t, dash.Body, "予約投稿"), dashboardCount(t, dash.Body, "公開中"); s != "1" || p != "1" {
-		t.Errorf("dashboard scheduled=%s published=%s, want 1 and 1", s, p)
-	}
+	actions := between(t, dash.Body, `<ul id="article-status"`, "</ul>")
+	expectContains(t, actions, `href="/admin/articles?status=scheduled"`, ">公開予約中</span>", ">1件</span>")
+	expectNotContains(t, actions, `href="/admin/articles?status=published"`, ">公開中</")
+	expectContains(t, dash.Body, `id="analytics-articles-link" href="/admin/articles?status=published"`)
 
 	// 執筆者は、自分の記事でも予約中なら変更・ゴミ箱への移動ができない。
 	writer := env.loggedIn(studentA)
@@ -219,9 +209,9 @@ func TestAdminListsAndCountsScheduledArticles(t *testing.T) {
 		t.Errorf("published tab after publish time:\n%.3000s", body)
 	}
 	dash = ed.get("/admin")
-	if s, p := dashboardCount(t, dash.Body, "予約投稿"), dashboardCount(t, dash.Body, "公開中"); s != "0" || p != "2" {
-		t.Errorf("dashboard after publish time scheduled=%s published=%s, want 0 and 2", s, p)
-	}
+	expectStatus(t, dash, http.StatusOK)
+	expectNotContains(t, dash.Body, `id="article-status"`, `href="/admin/articles?status=scheduled"`)
+	expectContains(t, dash.Body, `id="analytics-articles-link" href="/admin/articles?status=published"`)
 }
 
 // 予約・予約を保ったままの保存・ゴミ箱・戻す・今すぐ公開・下書きに戻す・承認し直す、のどの操作でも状態 scheduled を
