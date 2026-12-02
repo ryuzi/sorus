@@ -282,7 +282,7 @@
                class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 font-mono text-sm">
       </div>
       <div>
-        <label for="publish-cf-token" class="block text-sm font-medium">{{if $ja}}API トークン{{else}}API token{{end}}</label>
+        <label for="publish-cf-token" class="block text-sm font-medium">{{if $ja}}Pages 用 API トークン{{else}}Pages API token{{end}}</label>
         <input id="publish-cf-token" name="cf_api_token" type="password" autocomplete="new-password"
                placeholder="{{if $cf.HasToken}}{{if $ja}}保存済み: {{$cf.TokenPreview}}（変えるときだけ貼り付け）{{else}}Saved: {{$cf.TokenPreview}} (paste only to change){{end}}{{end}}"
                class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 font-mono text-sm">
@@ -292,18 +292,24 @@
         <input id="publish-cf-project" name="cf_project" type="text" value="{{$cf.Project}}" placeholder="{{if $ja}}例: my-media{{else}}e.g. my-media{{end}}" autocapitalize="off" spellcheck="false"
                class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 font-mono text-sm">
       </div>
-      <section class="mt-6 border-t border-neutral-100 pt-5" aria-labelledby="cdn-purge-title">
-      <h2 id="cdn-purge-title" class="flex items-center text-base font-semibold text-neutral-900">{{$.T "cdn_purge_title"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "cdn_purge_desc"}}</span><span>{{$.T "cdn_purge_token_help"}}</span></span></span></h2>
-      <input type="hidden" name="cdn_purge_enabled" value="auto">
-      <div class="mt-3 grid gap-3 sm:grid-cols-2">
-        <div><label for="cdn-zone-id" class="block text-sm font-medium">{{$.T "cdn_purge_zone_id"}}</label>
-          <input id="cdn-zone-id" name="cdn_cf_zone_id" type="text" value="{{$d.CDNZoneID}}" maxlength="256" autocapitalize="off" spellcheck="false" class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 font-mono text-sm"></div>
-        <div><label for="cdn-api-token" class="block text-sm font-medium">{{$.T "cdn_purge_api_token"}}</label>
-          <input id="cdn-api-token" name="cdn_cf_api_token" type="password" autocomplete="new-password" placeholder="{{if $d.CDNHasToken}}{{$.T "cdn_purge_token_saved"}}{{end}}" class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 font-mono text-sm"></div>
-      </div>
-      <button type="button" data-cdn-purge-test class="btn btn-secondary btn-md mt-3">{{$.T "cdn_purge_test"}}</button>
-      <div data-cdn-purge-result class="mt-2 text-sm" aria-live="polite"></div>
-    </section>
+      <details class="rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-700">
+        <summary id="cdn-purge-title" class="cursor-pointer select-none font-medium text-neutral-800">{{if $ja}}上級者向け: 独自ドメインで古いページが残るとき（CDN キャッシュ自動クリア・任意）{{else}}Advanced: When stale pages remain on a custom domain (optional automatic CDN cache purge){{end}}</summary>
+        <p class="mt-2">{{if $ja}}CDNキャッシュ自動クリアを使うには、対象ドメインの Zone ID とキャッシュ削除用の API トークンを入力します。サイトに反映できたときにキャッシュを自動で削除します。{{else}}To enable automatic CDN cache purging, enter the domain's Zone ID and an API token for purging its cache. The cache is cleared after a successful site update.{{end}}</p>
+        <input type="hidden" name="cdn_purge_enabled" value="auto">
+        <div class="mt-3 grid gap-3 sm:grid-cols-2">
+          <div>
+            <label for="cdn-zone-id" class="block text-sm font-medium">{{$.T "cdn_purge_zone_id"}}</label>
+            <input id="cdn-zone-id" name="cdn_cf_zone_id" type="text" value="{{$d.CDNZoneID}}" maxlength="256" autocapitalize="off" spellcheck="false" class="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-sm">
+          </div>
+          <div>
+            <label for="cdn-api-token" class="block text-sm font-medium">{{if $ja}}CDN キャッシュ削除用 API トークン（任意）{{else}}API token for purging the CDN cache (optional){{end}}</label>
+            <input id="cdn-api-token" name="cdn_cf_api_token" type="password" autocomplete="new-password" aria-describedby="cdn-purge-token-help" placeholder="{{if $d.CDNHasToken}}{{$.T "cdn_purge_token_saved"}}{{end}}" class="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-sm">
+          </div>
+        </div>
+        <p id="cdn-purge-token-help" class="mt-2">{{$.T "cdn_purge_token_help"}}</p>
+        <button type="button" data-cdn-purge-test class="btn btn-secondary btn-md mt-3">{{$.T "cdn_purge_test"}}</button>
+        <div data-cdn-purge-result class="mt-2 text-sm" aria-live="polite"></div>
+      </details>
     </div>
 
     {{$cfw := $d.CloudflareWorkers}}
