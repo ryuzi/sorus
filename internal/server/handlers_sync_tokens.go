@@ -82,7 +82,7 @@ func (s *Server) checkSyncTokenRecord(c echo.Context, claims *auth.Claims) error
 		return fmt.Errorf("server: sync api: %w", err)
 	}
 	if revoked {
-		return syncUnauthorized(c, "invalid_token",
+		return syncUnauthorized(c, "invalid_token", "token_revoked",
 			"この招待は取り消されています。サイト管理者に新しい招待コードを発行してもらい、"+InviteJoinHint)
 	}
 	return nil
@@ -239,8 +239,10 @@ func (s *Server) syncRevokeToken(c echo.Context, claims *auth.Claims, req *SyncR
 		return err
 	}
 	if n == 0 && rec.RevokedAt == nil {
-		return echo.NewHTTPError(http.StatusConflict,
-			"最後のサイト管理者の招待は取り消せません。先に別のサイト管理者の招待を発行し、その招待で参加してから取り消してください")
+		return echo.NewHTTPError(http.StatusConflict, map[string]any{
+			"message": "最後のサイト管理者の招待は取り消せません。先に別のサイト管理者の招待を発行し、その招待で参加してから取り消してください",
+			"code":    "last_admin",
+		})
 	}
 	rec.Current = jti == claims.ID
 	return c.JSON(http.StatusOK, SyncRevokeTokenResponse{Action: SyncActionRevokeToken, Token: *rec})

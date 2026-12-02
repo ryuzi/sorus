@@ -351,3 +351,14 @@ CREATE TABLE IF NOT EXISTS referrer_views_monthly (
     PRIMARY KEY(month, host)
 ) WITHOUT ROWID;
 `
+
+// schemaV18 は、この PC の記事を最後に公開サーバーへ送った・公開サーバーから受け取ったときの同期する項目の印
+// を残す列を足す。既存の行は空（記録が無い）で、次に送る・受け取るまでは送っていない変更が
+// あるとみなす（変更案の反映でこの PC の記事を置き換えず、次に送るときに違いを見せて選んでもらう）。
+const schemaV18 = `
+ALTER TABLE articles ADD COLUMN remote_fingerprint TEXT NOT NULL DEFAULT '';
+`
+
+// V18 receipts used a local category ID and could follow a partial operation.
+// A new full transfer must establish the first wire-format baseline.
+const schemaV19 = `UPDATE articles SET remote_fingerprint = '' WHERE remote_fingerprint <> '';`

@@ -17,6 +17,8 @@ import (
 const (
 	// MCPSettingsPath は MCP 連携（API トークン）の管理画面のパス。
 	MCPSettingsPath = "/admin/settings/mcp"
+	// MCPReaderActionsPath は「AI アプリに任せる操作」（読者に見える状態を変える MCP の道具のオン/オフ）を保存するパス。
+	MCPReaderActionsPath = MCPSettingsPath + "/actions"
 	// maxMCPTokensPerUser は1人が同時に持てる API トークンの上限。
 	maxMCPTokensPerUser = 20
 	// maxMCPTokenNameRunes はトークン名の最大文字数。
@@ -24,6 +26,18 @@ const (
 	// defaultMCPTokenExpiry は発行フォームで既定に選ぶ有効期限。
 	defaultMCPTokenExpiry = "90"
 )
+
+func init() {
+	flashMessages["mcp_actions_saved"] = "AI アプリに任せる操作を保存しました"
+	flashKeys["mcp_actions_saved"] = "mcp_actions_saved"
+}
+
+// mcpReaderActionRow は「AI アプリに任せる操作」の1行（読者に見える状態を変える MCP の道具1つ）。
+type mcpReaderActionRow struct {
+	// Tool は道具の名前（フォームの値）。LabelKey・RiskKey は表示名と危険の説明の翻訳キー。
+	Tool, LabelKey, RiskKey string
+	Enabled                 bool
+}
 
 // mcpTokenExpiry は発行フォームで選べる有効期限。
 type mcpTokenExpiry struct {
@@ -80,6 +94,9 @@ type mcpTokensData struct {
 	// 確認コードの発行。handlers_remote_mcp.go の mcpRemoteData）。公開サーバーが未設定か、ローカルの管理者でなければ nil
 	// （欄を出さない）。操作は MCPRemoteSettingsPath 以下の JSON の API で行う。
 	Remote *mcpRemoteData
+	// ReaderActions は「AI アプリに任せる操作」（読者に見える状態を変える MCP の道具。既定ですべてオフ）。管理者だけが
+	// 変えられるため、管理者にだけ出す（それ以外は nil）。POST MCPReaderActionsPath で保存する。
+	ReaderActions []mcpReaderActionRow
 }
 
 // TokenOrPlaceholder は設定例に埋め込むトークン。発行直後なら実際の値、そうでなければプレースホルダー。
@@ -96,7 +113,7 @@ func (s *Server) handleMCPTokens(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.render(c, http.StatusOK, "mcp_tokens", pageTitle(c, "mcp"), data)
+	return s.render(c, http.StatusOK, "mcp_tokens", pageTitle(c, "ai_tab_connect"), data)
 }
 
 // mcpTokenMessage は API トークンの発行の誤りの案内を、表示言語（日本語・英語）で返す。
@@ -120,7 +137,7 @@ func (s *Server) handleMCPTokenCreate(c echo.Context) error {
 			return err
 		}
 		data.FormName, data.FormExpiry = name, expiry
-		return s.renderError(c, code, "mcp_tokens", pageTitle(c, "mcp"), msg, data)
+		return s.renderError(c, code, "mcp_tokens", pageTitle(c, "ai_tab_connect"), msg, data)
 	}
 	if name == "" {
 		return fail(http.StatusUnprocessableEntity, mcpTokenMessage(c, "トークンの名前（使うツールや端末など）を入力してください",
@@ -166,7 +183,7 @@ func (s *Server) handleMCPTokenCreate(c echo.Context) error {
 	}
 	data.NewToken, data.NewTokenName = raw, name
 	c.Response().Header().Set("Cache-Control", "no-store")
-	return s.renderPage(c, http.StatusCreated, "mcp_tokens", pageTitle(c, "mcp"), data, "token_created", false)
+	return s.renderPage(c, http.StatusCreated, "mcp_tokens", pageTitle(c, "ai_tab_connect"), data, "token_created", false)
 }
 
 // handleMCPTokenRevoke は API トークンを失効（削除）させる。自分のトークンのほか、管理者は全員のトークンを失効できる。
@@ -219,9 +236,40 @@ func (s *Server) mcpTokensData(c echo.Context) (mcpTokensData, error) {
 	if data.OAuthApps, err = s.oauthApps(user.ID, data.ShowOwner); err != nil {
 		return data, err
 	}
-	// 公開サーバーの MCP 連携は、接続先とトークンがサイトで1つのため、ローカルの管理者にだけ出す。
+	// 公開サーバーの MCP 連携と「AI アプリに任せる操作」は、サイトで1つの設定のため、ローカルの管理者にだけ出す。
 	if user.HasRole(auth.RoleAdmin) {
 		data.Remote = s.remoteMCPData(c.Request().Context(), language(c))
+		if data.ReaderActions, err = s.mcpReaderActionRows(c); err != nil {
+			return data, err
+		}
 	}
 	return data, nil
+}
+
+// mcpReaderActionRows は「AI アプリに任せる操作」の行を、MCP の道具の順に返す。
+func (s *Server) mcpReaderActionRows(c echo.Context) ([]mcpReaderActionRow, error) {
+	on, err := mcp.LoadReaderActions(c.Request().Context(), s.db)
+	if err != nil {
+		return nil, err
+	}
+	rows := []mcpReaderActionRow{}
+	for _, name := range mcp.ReaderActions() {
+		rows = append(rows, mcpReaderActionRow{
+			Tool: name, LabelKey: "mcp_action_" + name, RiskKey: "mcp_action_" + name + "_risk", Enabled: on[name],
+		})
+	}
+	return rows, nil
+}
+
+// handleMCPReaderActions は「AI アプリに任せる操作」を保存する（管理者だけ）。チェックした道具（action）をオンに、
+// それ以外をオフにする。MCP サーバーは呼び出しのたびに設定を読むため、再起動しなくてもすぐ効く。
+func (s *Server) handleMCPReaderActions(c echo.Context) error {
+	form, err := c.FormParams()
+	if err != nil {
+		return echo.ErrBadRequest
+	}
+	if err := mcp.SaveReaderActions(c.Request().Context(), s.db, form["action"]); err != nil {
+		return err
+	}
+	return c.Redirect(http.StatusSeeOther, MCPSettingsPath+"?flash=mcp_actions_saved#mcp-actions")
 }

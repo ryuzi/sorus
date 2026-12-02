@@ -25,12 +25,19 @@ import (
 const remoteBulkDeadline = 3 * time.Hour
 
 // remoteBulkFailure は一括同期で送れなかったもの1件。Kind は gallery（フォトギャラリーの写真）・article（記事）・
-// attachments（記事は送れたが添付資料を送れなかった）。Message は公開サーバー（またはこの PC）が返した理由。
+// attachments（記事は送れたが添付資料を送れなかった）・conflict（この PC が最後に送った後に公開サーバーで記事が変わって
+// いたため、上書きせずに残した）。Code は失敗の種類を表す安定した結果コード（remoteError.Code と同じ値）。
+// Message は Code からこの PC の表示言語で引いた文言（translateBulkStatus が読むときに付ける）。
+// URL は conflict の記事の編集画面（「公開サーバーへ送り直す」から違いを確かめて選ぶ）。
 type remoteBulkFailure struct {
 	Kind    string `json:"kind"`
 	ID      string `json:"id,omitempty"`
 	Title   string `json:"title,omitempty"`
+	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
+	// RemoteStatus は公開サーバーの HTTP ステータス（Code が server_error のときの文言に使う）。
+	RemoteStatus int    `json:"remote_status,omitempty"`
+	URL          string `json:"url,omitempty"`
 }
 
 // 一括同期の結果（remoteBulkStatus.Outcome）。画面の文は表示言語の辞書から組み立てる（js_bulk_result_*）。
@@ -39,12 +46,6 @@ const (
 	remoteBulkPartial = "partial"
 	remoteBulkStopped = "stopped"
 	remoteBulkTimeout = "timeout"
-)
-
-// 一括同期で知らせておくこと（remoteBulkStatus.Notes。表示言語の辞書のキー）。
-const (
-	remoteBulkNoteMediaOld       = "js_bulk_note_media_old"
-	remoteBulkNoteAttachmentsOld = "js_bulk_note_attachments_old"
 )
 
 // remoteBulkStatus は一括同期の状態（/admin/remote/bulk-sync の応答）。
@@ -65,12 +66,14 @@ type remoteBulkStatus struct {
 	Images      int `json:"images"`
 	Attachments int `json:"attachments"`
 	Media       int `json:"media"`
-	// Failures は送れなかったもの、Notes は知らせておくこと（公開サーバーが古い など。辞書のキー）。
+	// Failures は送れなかったもの、Notes は知らせておくこと（辞書のキー。今は使わないが空のまま置く）。
 	Failures []remoteBulkFailure `json:"failures"`
 	Notes    []string            `json:"notes"`
-	// Outcome は終わったときの結果（ok・partial・stopped・timeout。送っている間は空）。StopReason は途中でやめた理由
-	// （公開サーバーが招待を受け付けなかった など）、FinishedText は終わった日時。
+	// Outcome は終わったときの結果（ok・partial・stopped・timeout。送っている間は空）。StopCode は途中でやめた
+	// 理由の種類（remoteError.Code と同じ値）、StopReason は StopCode からこの PC の表示言語で引いた文言
+	// （translateBulkStatus が読むときに付ける）。FinishedText は終わった日時。
 	Outcome      string `json:"outcome,omitempty"`
+	StopCode     string `json:"stop_code,omitempty"`
 	StopReason   string `json:"stop_reason,omitempty"`
 	FinishedText string `json:"finished_text,omitempty"`
 }
@@ -106,15 +109,15 @@ type remoteBulkPlan struct {
 }
 
 // remoteBulkArticleIDs はこの PC で公開中（読者に見えている）の記事・固定ページの ID を、公開日時の古い順に返す。
-// ただし親ページも送る子ページは親の後にする（parentsFirst。公開サーバーで子ページを親の下に置けるように）。
+// ただし親ページも送る子ページは親の後にする、翻訳は原文の後に送る。
 func (s *Server) remoteBulkArticleIDs(ctx context.Context) ([]string, error) {
-	var rows []idParent
-	err := s.db.SelectContext(ctx, &rows, `SELECT a.id, COALESCE(a.parent_id, '') AS parent_id FROM articles a WHERE `+publishedCondition+`
+	var rows []syncDependency
+	err := s.db.SelectContext(ctx, &rows, `SELECT a.id, COALESCE(a.parent_id, '') AS parent_id, COALESCE(a.source_article_id, '') AS source_article_id FROM articles a WHERE `+publishedCondition+`
 		ORDER BY julianday(a.published_at), a.id`, article.StatusPublished, clockNow().UTC())
 	if err != nil {
 		return nil, fmt.Errorf("server: remote bulk sync: list articles: %w", err)
 	}
-	return parentsFirst(rows), nil
+	return dependenciesFirst(rows), nil
 }
 
 // remoteBulkPlanFor は一括同期で送る記事と添付資料の数を数える。
@@ -127,21 +130,23 @@ func (s *Server) remoteBulkPlanFor(ctx context.Context) remoteBulkPlan {
 }
 
 // handleRemoteBulkStatus は一括同期の状態を返す（GET /admin/remote/bulk-sync）。
+// 送れなかった理由の文言は、この PC の表示言語で結果コードから引く。
 func (s *Server) handleRemoteBulkStatus(c echo.Context) error {
 	c.Response().Header().Set("Cache-Control", "no-store")
-	return c.JSON(http.StatusOK, s.remoteBulk.snapshot())
+	return c.JSON(http.StatusOK, translateBulkStatus(string(language(c)), s.remoteBulk.snapshot()))
 }
 
 // handleRemoteBulkStart は一括同期を始める（POST /admin/remote/bulk-sync）。いまの公開方式が公開サーバーで、招待が
 // 直接公開できる（editor・admin）ときだけ始める。すでに送っている最中なら 409。
 func (s *Server) handleRemoteBulkStart(c echo.Context) error {
-	cfg, err := s.requireRemote(auth.CanPublish, "記事の一括同期")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanPublish, "remote_action_bulk")
 	if err != nil {
 		return err
 	}
 	lang := string(language(c))
 	if !s.remotePublishActive() {
-		return c.JSON(http.StatusConflict, map[string]string{"message": translateOr(lang, "remote_bulk_standby")})
+		return c.JSON(http.StatusConflict, map[string]any{
+			"code": "remote_bulk_standby", "message": translateOr(lang, "remote_bulk_standby")})
 	}
 	ids, err := s.remoteBulkArticleIDs(c.Request().Context())
 	if err != nil {
@@ -156,25 +161,40 @@ func (s *Server) handleRemoteBulkStart(c echo.Context) error {
 		started = true
 	})
 	if !started {
-		return c.JSON(http.StatusConflict, map[string]string{"message": translateOr(lang, "remote_bulk_running")})
+		return c.JSON(http.StatusConflict, map[string]any{
+			"code": "remote_bulk_running", "message": translateOr(lang, "remote_bulk_running")})
 	}
 	go s.runRemoteBulkSync(cfg, ids)
-	return c.JSON(http.StatusAccepted, s.remoteBulk.snapshot())
+	return c.JSON(http.StatusAccepted, translateBulkStatus(lang, s.remoteBulk.snapshot()))
 }
 
-// remoteFailureText は公開サーバーとの通信・この PC の読み込みの失敗を、利用者に見せる文にする。
-func remoteFailureText(err error) string {
+// bulkFailureCode は一括同期で送れなかった失敗 err を、安定した結果コードにする。
+// 公開サーバーが応答の code で種類を示したときはそれを使い、無ければステータスから決める。
+// 公開サーバーとの通信でない失敗（この PC の読み込みなど）は local_error にする。
+// 公開サーバーの応答の文言（サーバーの表示言語）は使わない。
+func bulkFailureCode(err error) (code string, status int) {
 	var re *remoteError
-	var he *echo.HTTPError
-	switch {
-	case errors.As(err, &re):
-		return re.Message
-	case errors.As(err, &he):
-		if msg, ok := he.Message.(string); ok {
-			return msg
-		}
+	if errors.As(err, &re) {
+		return syncResultCode(re.Status, re.Code), re.Status
 	}
-	return "この PC のデータを読み込めませんでした"
+	return "local", 0
+}
+
+// translateBulkStatus は一括同期の状態 st の送れなかった理由・途中でやめた理由の文言を、
+// lang の言葉で結果コードから付ける。公開サーバーの応答の文言は使わない。
+func translateBulkStatus(lang string, st remoteBulkStatus) remoteBulkStatus {
+	for i, f := range st.Failures {
+		if f.Code == "" {
+			continue
+		}
+		st.Failures[i].Message = remoteErrorText(lang, f.RemoteStatus, f.Code)
+	}
+	if st.StopCode != "" {
+		st.StopReason = remoteErrorText(lang, 0, st.StopCode)
+		// stop_code が server_error のときはステータスが要るが、途中でやめた理由は
+		// 招待の拒否（unauthorized・forbidden）のため、ここには来ない。
+	}
+	return st
 }
 
 // remoteAuthFailure は、公開サーバーが招待（トークン）を受け付けなかった（取り消し・期限切れ・権限不足）ための失敗か。
@@ -198,14 +218,6 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 	})
 	logger := s.echo.Logger
 	var notes []string
-	addNote := func(note string) {
-		for _, n := range notes {
-			if n == note {
-				return
-			}
-		}
-		notes = append(notes, note)
-	}
 
 	// 1. フォトギャラリーの写真（トップページのギャラリーと、公開中の記事の :::gallery のタグ）。
 	tags, err := s.remoteGalleryTags(ctx, frontSectionGalleryTag(s.loadSiteStructure(ctx).FrontSections))
@@ -213,21 +225,18 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 		s.remoteBulk.update(func(st *remoteBulkStatus) { st.Current = "" })
 		var res remoteMediaResult
 		res, err = s.pushRemoteMedia(ctx, cfg, tags)
-		switch {
-		case errors.Is(err, errRemoteMediaUnsupported):
-			addNote(remoteBulkNoteMediaOld)
-			err = nil
-		case err == nil:
+		if err == nil {
 			s.remoteBulk.update(func(st *remoteBulkStatus) { st.Media = res.Records })
 		}
 	}
 	if err != nil {
 		logger.Warnf("remote bulk sync: gallery media: %v", err)
+		code, status := bulkFailureCode(err)
 		s.remoteBulk.update(func(st *remoteBulkStatus) {
-			st.Failures = append(st.Failures, remoteBulkFailure{Kind: "gallery", Message: remoteFailureText(err)})
+			st.Failures = append(st.Failures, remoteBulkFailure{Kind: "gallery", Code: code, RemoteStatus: status})
 		})
 		if remoteAuthFailure(err) {
-			s.finishRemoteBulkSync(notes, remoteBulkStopped, remoteFailureText(err))
+			s.finishRemoteBulkSync(notes, remoteBulkStopped, code)
 			return
 		}
 	}
@@ -249,34 +258,42 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 		if err != nil {
 			logger.Warnf("remote bulk sync: article %s: %v", a.ID, err)
 		}
+		code, status := bulkFailureCode(err)
+		var attCode string
+		if out.AttachmentsErr != nil {
+			attCode, _ = bulkFailureCode(out.AttachmentsErr)
+		}
 		s.remoteBulk.update(func(st *remoteBulkStatus) {
 			st.Done++
+			if isRemoteConflict(err) {
+				// 公開サーバーで変わっていた記事は上書きせずに残し、編集画面で違いを確かめて選んでもらう（ほかの記事は続けて送る）。
+				st.Failures = append(st.Failures, remoteBulkFailure{Kind: "conflict", ID: a.ID, Title: a.Title, Code: SyncConflictCode,
+					RemoteStatus: status, URL: articleEditRedirect(a.ID, flashRemotePublishConflict, "")})
+				return
+			}
 			if err != nil {
-				st.Failures = append(st.Failures, remoteBulkFailure{Kind: "article", ID: a.ID, Title: a.Title, Message: remoteFailureText(err)})
+				st.Failures = append(st.Failures, remoteBulkFailure{Kind: "article", ID: a.ID, Title: a.Title, Code: code, RemoteStatus: status})
 				return
 			}
 			st.Articles++
 			st.Images += out.Images
 			st.Attachments += out.Attachments.Saved
 			if out.AttachmentsErr != nil {
-				st.Failures = append(st.Failures, remoteBulkFailure{Kind: "attachments", ID: a.ID, Title: a.Title,
-					Message: remoteFailureText(out.AttachmentsErr)})
+				st.Failures = append(st.Failures, remoteBulkFailure{Kind: "attachments", ID: a.ID, Title: a.Title, Code: attCode})
 			}
 		})
-		if out.AttachmentsUnsupported {
-			addNote(remoteBulkNoteAttachmentsOld)
-		}
 		if err != nil && remoteAuthFailure(err) {
-			s.finishRemoteBulkSync(notes, remoteBulkStopped, remoteFailureText(err))
+			s.finishRemoteBulkSync(notes, remoteBulkStopped, code)
 			return
 		}
 	}
 	s.finishRemoteBulkSync(notes, "", "")
 }
 
+
 // finishRemoteBulkSync は一括同期を終え、結果を決める。stopped は途中でやめたときの結果（remoteBulkStopped・
-// remoteBulkTimeout。最後まで送ったなら空）、reason はその理由。
-func (s *Server) finishRemoteBulkSync(notes []string, stopped, reason string) {
+// remoteBulkTimeout。最後まで送ったなら空）、stopCode はその理由の種類（bulkFailureCode と同じ値）。
+func (s *Server) finishRemoteBulkSync(notes []string, stopped, stopCode string) {
 	s.remoteBulk.update(func(st *remoteBulkStatus) {
 		st.Running = false
 		st.Current = ""
@@ -285,7 +302,7 @@ func (s *Server) finishRemoteBulkSync(notes []string, stopped, reason string) {
 		st.FinishedText = clockNow().In(jst).Format(displayTimeLayout)
 		switch {
 		case stopped != "":
-			st.Outcome, st.StopReason = stopped, reason
+			st.Outcome, st.StopCode = stopped, stopCode
 		case len(st.Failures) > 0:
 			st.Outcome = remoteBulkPartial
 		default:

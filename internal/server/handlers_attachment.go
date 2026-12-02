@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 	"golang.org/x/text/unicode/norm"
 
@@ -177,18 +179,12 @@ func (s *Server) handleAttachmentDelete(c echo.Context) error {
 	if err := s.checkAttachmentEdit(c, id); err != nil {
 		return err
 	}
-	var file string
-	err := s.db.Get(&file, `DELETE FROM attachments WHERE id = ? AND article_id = ? RETURNING file_path`, c.Param("aid"), id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return echo.ErrNotFound
-	}
+	removed, err := s.removeAttachment(c.Request().Context(), c.Logger(), id, c.Param("aid"), nil)
 	if err != nil {
 		return err
 	}
-	if p, ok := s.attachmentPath(file); ok {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			c.Logger().Warnf("attachment: remove %s: %v", p, err)
-		}
+	if !removed {
+		return echo.ErrNotFound
 	}
 	if c.Request().Header.Get("HX-Request") == "true" {
 		data, err := s.attachmentList(c, id)
@@ -199,6 +195,68 @@ func (s *Server) handleAttachmentDelete(c echo.Context) error {
 		return c.Render(http.StatusOK, "attachment_list", data)
 	}
 	return c.NoContent(http.StatusNoContent)
+}
+
+// articleVersion は記事の状態と更新日時。MCP が添付資料を変えるとき、記事がまだ読んだときの版かを書き込みと同じ
+// トランザクションの中で確かめる（編集ロックは利用者ごとのため、同じ利用者の管理画面での公開は MCP の操作の間にも通る）。
+type articleVersion struct {
+	Status    article.Status
+	UpdatedAt time.Time
+}
+
+// errArticleChanged は、記事が確かめた版でなくなっていたため添付資料を変えなかったことを示す。
+var errArticleChanged = errors.New("server: article changed since it was read")
+
+// checkArticleVersion は tx の中で記事 id がまだ expect の版かを確かめ、違えば（記事が無いときも）errArticleChanged を返す。
+// expect が nil なら確かめない（管理画面）。
+func checkArticleVersion(ctx context.Context, tx *sqlx.Tx, id string, expect *articleVersion) error {
+	if expect == nil {
+		return nil
+	}
+	var cur articleVersion
+	err := tx.QueryRowxContext(ctx, `SELECT status, updated_at FROM articles WHERE id = ?`, id).Scan(&cur.Status, &cur.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errArticleChanged
+	}
+	if err != nil {
+		return err
+	}
+	if cur.Status != expect.Status || !cur.UpdatedAt.Equal(expect.UpdatedAt) {
+		return errArticleChanged
+	}
+	return nil
+}
+
+// removeAttachment は記事 articleID の添付資料 attachmentID の記録とファイルを消し、消したかを返す（無ければ false）。
+// 管理画面の削除と MCP の cms_remove_attachment（mcp_bridge.go）が使う。expect が nil でなければ、記事がその版でないときは
+// 消さずに errArticleChanged を返す（同じトランザクションで確かめる）。ファイルを消せなくても記録は消えているため、
+// 記録して成功として扱う。
+func (s *Server) removeAttachment(ctx context.Context, logger echo.Logger, articleID, attachmentID string, expect *articleVersion) (bool, error) {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := checkArticleVersion(ctx, tx, articleID, expect); err != nil {
+		return false, err
+	}
+	var file string
+	err = tx.GetContext(ctx, &file, `DELETE FROM attachments WHERE id = ? AND article_id = ? RETURNING file_path`, attachmentID, articleID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if p, ok := s.attachmentPath(file); ok {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			logger.Warnf("attachment: remove %s: %v", p, err)
+		}
+	}
+	return true, nil
 }
 
 // checkAttachmentEdit は記事 id の添付資料を現在のユーザーが変更できるかを確かめる。
@@ -320,18 +378,36 @@ func (s *Server) saveAttachment(fh *multipart.FileHeader, articleID, userID stri
 	if fh.Size > s.cfg.MaxAttachmentSize {
 		return nil, errAttachmentTooLarge
 	}
-	filename := sanitizeFilename(fh.Filename)
-	ext := strings.ToLower(path.Ext(filename))
-	typ, ok := attachmentTypes[ext]
-	if !ok {
-		return nil, errAttachmentType
-	}
 	f, err := fh.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	if err := inspectAttachment(f, fh.Size, typ); err != nil {
+	return s.storeAttachment(fh.Filename, f, fh.Size, articleID, userID, nil)
+}
+
+// attachmentSource は添付資料の中身。検査（先頭のバイト・ZIP の構造）と保存のために読み直せること。
+type attachmentSource interface {
+	io.Reader
+	io.ReaderAt
+	io.Seeker
+}
+
+// storeAttachment は name（利用者が付けたファイル名）・中身 f（size バイト）の資料を検査して AttachmentDir に保存し、
+// attachments に登録する。管理画面のアップロード（saveAttachment）と MCP の cms_add_attachment（mcp_bridge.go）が
+// 同じ形式・中身の検査、件数・サイズの上限を使う。expect が nil でなければ、記事がその版でないときは登録せずに
+// errArticleChanged を返す（登録と同じトランザクションで確かめる）。
+func (s *Server) storeAttachment(name string, f attachmentSource, size int64, articleID, userID string, expect *articleVersion) (*attachmentView, error) {
+	if size > s.cfg.MaxAttachmentSize {
+		return nil, errAttachmentTooLarge
+	}
+	filename := sanitizeFilename(name)
+	ext := strings.ToLower(path.Ext(filename))
+	typ, ok := attachmentTypes[ext]
+	if !ok {
+		return nil, errAttachmentType
+	}
+	if err := inspectAttachment(f, size, typ); err != nil {
 		return nil, err
 	}
 
@@ -341,13 +417,13 @@ func (s *Server) saveAttachment(fh *multipart.FileHeader, articleID, userID stri
 	}
 	stored := id + ext
 	dst := filepath.Join(s.cfg.AttachmentDir, stored)
-	size, err := writeAttachmentFile(dst, f, s.cfg.MaxAttachmentSize)
+	written, err := writeAttachmentFile(dst, f, s.cfg.MaxAttachmentSize)
 	if err != nil {
 		return nil, err
 	}
 	att := &attachmentView{
 		ID: id, ArticleID: articleID, Filename: filename, FilePath: stored,
-		FileSize: size, MimeType: typ.MIME, CreatedAt: time.Now().UTC(),
+		FileSize: written, MimeType: typ.MIME, CreatedAt: time.Now().UTC(),
 	}
 
 	tx, err := s.db.Beginx()
@@ -357,6 +433,10 @@ func (s *Server) saveAttachment(fh *multipart.FileHeader, articleID, userID stri
 	}
 	defer tx.Rollback()
 
+	if err := checkArticleVersion(context.Background(), tx, articleID, expect); err != nil {
+		os.Remove(dst)
+		return nil, err
+	}
 	var count int
 	if err := tx.Get(&count, `SELECT COUNT(*) FROM attachments WHERE article_id = ?`, articleID); err != nil {
 		os.Remove(dst)
@@ -414,7 +494,7 @@ func writeAttachmentFile(dst string, r io.ReadSeeker, max int64) (int64, error) 
 }
 
 // inspectAttachment はファイルの中身が実行ファイル・スクリプトでなく、拡張子の形式と一致するかを確かめる。
-func inspectAttachment(f multipart.File, size int64, typ attachmentType) error {
+func inspectAttachment(f attachmentSource, size int64, typ attachmentType) error {
 	head := make([]byte, sniffBytes)
 	n, err := io.ReadFull(f, head)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
@@ -520,12 +600,23 @@ func (s *Server) attachmentList(c echo.Context, articleID string) (attachmentLis
 		Accept:    attachmentAccept,
 		Lang:      string(language(c)),
 	}
-	err := s.db.SelectContext(c.Request().Context(), &data.Items, `SELECT `+attachmentColumns+` FROM attachments
+	items, err := s.articleAttachments(c.Request().Context(), articleID)
+	if err != nil {
+		return data, err
+	}
+	data.Items = items
+	return data, nil
+}
+
+// articleAttachments は記事の添付資料を古い順に返す（無ければ空の配列）。
+func (s *Server) articleAttachments(ctx context.Context, articleID string) ([]attachmentView, error) {
+	items := []attachmentView{}
+	err := s.db.SelectContext(ctx, &items, `SELECT `+attachmentColumns+` FROM attachments
 		WHERE article_id = ? ORDER BY julianday(created_at), id`, articleID)
 	if err != nil {
-		return data, fmt.Errorf("server: list attachments: %w", err)
+		return nil, fmt.Errorf("server: list attachments: %w", err)
 	}
-	return data, nil
+	return items, nil
 }
 
 // sanitizeFilename は利用者に見せる元のファイル名を整える。パスの部分・制御文字・書式文字

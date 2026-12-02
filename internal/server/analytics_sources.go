@@ -47,11 +47,6 @@ type analyticsNoticeError interface {
 	NoticeKey() string
 }
 
-// errAnalyticsUnsupported は、外部の出どころがこの接続先では数字を出さないと分かったときに返すエラー（つないでいる公開
-// サーバーが古く、数字の読み出しに対応していないなど）。selectAnalytics はその出どころを、つないでいないのと同じく飛ばす
-// （理由の1行も警告のログも出さない）。
-var errAnalyticsUnsupported = errors.New("analytics: the source does not offer numbers")
-
 // analyticsView は画面に出す読者の数字。出どころは selectAnalytics だけが決める。
 type analyticsView struct {
 	// State は analyticsOK・analyticsFallback・analyticsUnmeasurable のどれか。
@@ -75,8 +70,8 @@ var extraAnalyticsCandidates func(*Server) []analyticsCandidate
 
 // externalAnalyticsCandidates は数字を取り込める外部の出どころを、優先する順に返す。接続していないものは含めない。
 // 決めるのはこの sorus の設定だけで、外部には問い合わせない（前の出どころで取得できたら、後ろの出どころは待たない）。
-// 外部に問い合わせて分かること（公開サーバーが古く数字の読み出しに対応していないなど）は、数字を読むときに
-// errAnalyticsUnsupported で伝える。順は Cloudflare Web Analytics（handlers_analytics_cloudflare.go）
+// 外部に問い合わせて分かること（公開サーバーが数字の読み出しに対応していないなど）は、数字を読むときに
+// 理由付きのエラーで伝える（測れない構成でも理由は残す）。順は Cloudflare Web Analytics（handlers_analytics_cloudflare.go）
 // → つないでいる公開サーバーが数えた数字（analytics_remote.go。デスクトップ版だけ）。
 func (s *Server) externalAnalyticsCandidates() []analyticsCandidate {
 	var out []analyticsCandidate
@@ -102,16 +97,12 @@ func (s *Server) builtinAnalyticsMeasurable() bool { return !s.cfg.Desktop }
 //
 // 選ぶ順: 外部の出どころ（externalAnalyticsCandidates の順）で取得できた最初のもの → 内蔵の集計（数えられる構成のとき）
 // → 測れない（analyticsUnmeasurable。fetch は呼ばない）。外部の出どころで取得に失敗したら飛ばし、次の出どころの数字に理由
-// （Notice）を添える。測れない構成でも理由は残す（デスクトップ版で外部の接続が切れたことに気づけるように）。数字を出さない
-// と分かった出どころ（errAnalyticsUnsupported）は、理由を添えずに飛ばす。内蔵の集計の読み出し（DB）の失敗だけをエラーと
-// して返す。
+// （Notice）を添える。測れない構成でも理由は残す（デスクトップ版で外部の接続が切れたことに気づけるように）。
+// 内蔵の集計の読み出し（DB）の失敗だけをエラーとして返す。
 func (s *Server) selectAnalytics(ctx context.Context, days int, fetch func(analytics.Provider) error) (analyticsView, error) {
 	v := analyticsView{Days: days, DetailURL: s.analyticsDashboardURL()}
 	for _, c := range s.externalAnalyticsCandidates() {
 		if err := fetch(c.Provider); err != nil {
-			if errors.Is(err, errAnalyticsUnsupported) {
-				continue
-			}
 			s.echo.Logger.Warnf("server: analytics: %s: %v", c.Name, err)
 			if v.Notice == "" {
 				v.Notice = analyticsNoticeExternalError

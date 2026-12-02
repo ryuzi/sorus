@@ -357,7 +357,7 @@ SECURE_COOKIE=true
 公開専用モードの MCP サーバーも、推測できる固定のパス（`/api/mcp`）には置きません。初回起動時、署名鍵と同じディレクトリに `mcp_path.txt`（`0600`）を作成し、`/api/mcp-<32桁の16進数>`（128 bit の乱数）を保存します。以後の起動は同じファイルを読みます。環境変数 `MCP_API_PATH` を指定すればそのパスを使い、`mcp_path.txt` は使いません（公開専用モードで `/api/mcp` を指定すると起動を中止します）。ファイルを削除すると次回の起動で新しいパスになり、AI アプリの接続はやり直しになるため、署名鍵・`sync_path.txt` と一緒にバックアップしてください。
 
 * **秘匿パスを漏らさない**: 共通の `/.well-known/oauth-protected-resource` と `/.well-known/oauth-protected-resource/api/mcp` は 404 にし、パスを含む `/.well-known/oauth-protected-resource/api/mcp-<hex>` だけを返します。秘匿パスは未認証の MCP 要求への 401 の `WWW-Authenticate` からだけ案内し、`/.well-known/oauth-authorization-server`（RFC 8414）には載せません。
-* **OAuth 2.1**: ChatGPT・Claude などの AI アプリは、MCP の URL を貼るとメタデータから自動で構成し、動的クライアント登録（`POST /oauth/register`、RFC 7591）と PKCE（`S256` 必須）で接続します。公開専用モードにはログイン画面が無いため、同意画面では、接続した PC の sorus の「設定」→「MCP連携」で発行する8文字の確認コード（`XXXX-XXXX`、10分・1回限り）で本人を確かめます。権限は招待のロールをそのまま引き継ぎ、招待を取り消すとその招待で作った API トークン・OAuth のトークンも使えなくなります。
+* **OAuth 2.1**: ChatGPT・Claude などの AI アプリは、MCP の URL を貼るとメタデータから自動で構成し、動的クライアント登録（`POST /oauth/register`、RFC 7591）と PKCE（`S256` 必須）で接続します。公開専用モードにはログイン画面が無いため、同意画面では、接続した PC の sorus の「設定」→「AI」→「外部の AI アプリとつなぐ」で発行する8文字の確認コード（`XXXX-XXXX`、10分・1回限り）で本人を確かめます。権限は招待のロールをそのまま引き継ぎ、招待を取り消すとその招待で作った API トークン・OAuth のトークンも使えなくなります。
 * **回数の制限**: OAuth のエンドポイントと確認コードの誤りは送り元ごと・全体で回数を制限し、超えたら 429（`Retry-After` 付き）で断ります（送り元の判定は `TRUSTED_PROXIES` に従います）。
 * サイト閲覧制限（Basic 認証）やメンテナンス表示が有効でも、MCP の秘匿パスと OAuth のエンドポイントは AI アプリが使えるようパスワードなしで通します。
 

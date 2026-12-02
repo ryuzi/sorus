@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -141,20 +140,24 @@ func TestAnalyticsViewSelectsSource(t *testing.T) {
 	if v = view(); v.State != analyticsFallback || v.SourceLabel != "analytics_test_source" || v.Notice != "analytics_test_notice" {
 		t.Fatalf("second candidate view with a notice key = %+v", v)
 	}
-	// 数字を出さないと分かった出どころ（公開サーバーが古いなど。errAnalyticsUnsupported）は、つないでいないのと同じく
-	// 飛ばし、理由を出さない。後ろの出どころは使う。
-	unsupported := analyticsCandidate{Name: analytics.SourceRemote, SourceLabel: "analytics_test_unsupported",
-		Provider: fakeAnalytics{err: fmt.Errorf("remote analytics: %w", errAnalyticsUnsupported)}}
-	useAnalyticsCandidates(t, unsupported)
-	if v = view(); v.State != analyticsOK || v.SourceLabel != analyticsLabelBuiltin || v.Notice != "" || v.Report.Today.Views != 42 {
-		t.Fatalf("view with an unsupported source = %+v", v)
+	// 数字を読めない出どころ（公開サーバーの応答の問題など）は、無通知で飛ばさず、理由を添えて内蔵の数字に
+	// 切り替える。後ろの出どころが取得できればそちらを使う（理由は残す）。
+	remoteFailed := analyticsCandidate{Name: analytics.SourceRemote, SourceLabel: "analytics_test_remote",
+		Provider: fakeAnalytics{err: noticeError{analyticsNoticeRemoteFailed}}}
+	useAnalyticsCandidates(t, remoteFailed)
+	if v = view(); v.State != analyticsFallback || v.SourceLabel != analyticsLabelBuiltin || v.Notice != analyticsNoticeRemoteFailed {
+		t.Fatalf("view with a failing remote source = %+v", v)
 	}
-	if views, av := articleViews(); views[keion] != 42 || av.State != analyticsOK || av.Notice != "" {
-		t.Errorf("article views with an unsupported source = %v (%+v)", views, av)
+	if views, av := articleViews(); views[keion] != 42 || av.State != analyticsFallback || av.Notice != analyticsNoticeRemoteFailed {
+		t.Errorf("article views with a failing remote source = %v (%+v)", views, av)
 	}
-	useAnalyticsCandidates(t, unsupported, ext)
-	if v = view(); v.State != analyticsOK || v.SourceLabel != "analytics_test_source" || v.Notice != "" {
-		t.Fatalf("view after an unsupported source = %+v", v)
+	useAnalyticsCandidates(t, remoteFailed, ext)
+	if v = view(); v.State != analyticsFallback || v.SourceLabel != "analytics_test_source" || v.Notice != analyticsNoticeRemoteFailed ||
+		v.Report.Source != analytics.SourceCloudflare {
+		t.Fatalf("view after a failing remote source = %+v", v)
+	}
+	if views, av := articleViews(); views[keion] != 777 || av.State != analyticsFallback || av.SourceLabel != "analytics_test_source" || av.Notice != analyticsNoticeRemoteFailed {
+		t.Errorf("article views after a failing remote source = %v (%+v)", views, av)
 	}
 
 	// デスクトップ版は内蔵の集計で数えられない。外部も取得できなければ測れない（理由は出さず、案内だけ）。
@@ -171,9 +174,10 @@ func TestAnalyticsViewSelectsSource(t *testing.T) {
 	if v = view(); v.State != analyticsUnmeasurable {
 		t.Fatalf("desktop view with a failing candidate = %+v", v)
 	}
-	useAnalyticsCandidates(t, unsupported)
-	if v = view(); v.State != analyticsUnmeasurable || v.Notice != "" {
-		t.Fatalf("desktop view with an unsupported candidate = %+v", v)
+	// 測れない構成でも、外部の失敗の理由は残す（公開サーバーの応答の問題に気づけるように）。
+	useAnalyticsCandidates(t, remoteFailed)
+	if v = view(); v.State != analyticsUnmeasurable || v.Notice != analyticsNoticeRemoteFailed {
+		t.Fatalf("desktop view with a failing remote source = %+v", v)
 	}
 	useAnalyticsCandidates(t, ext)
 	if v = view(); v.State != analyticsOK || v.Report.Source != analytics.SourceCloudflare {

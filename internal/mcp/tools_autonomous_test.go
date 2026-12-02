@@ -13,7 +13,7 @@ import (
 )
 
 func TestAutonomousArticleTools(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	content := "# 本文タイトル\n### 飛んだ見出し\n\n![ ](image.png) [](/path)\n\n" + strings.Repeat("長い段落です。", 50) + "\n\n研究について説明します。研究の方法を紹介します。"
 	var diagnosis diagnosisResult
 	env.toolOK(writerA.ID, "cms_diagnose_article", map[string]any{"title": "研究の紹介", "content_markdown": content}, &diagnosis)
@@ -62,7 +62,7 @@ func TestExtractKeywordsSeparatesJapaneseScriptsAndDropsStopwords(t *testing.T) 
 }
 
 func TestDiagnoseIgnoresHeadingsInsideIndentedAndFencedCode(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	content := "\t# tab-indented code\n\n````go\n# long-fence code\n```\n````\n\n## 正しい見出し"
 	var diagnosis diagnosisResult
 	env.toolOK(writerA.ID, "cms_diagnose_article", map[string]any{"title": "見出し", "content_markdown": content, "excerpt": strings.Repeat("概要です。", 8)}, &diagnosis)
@@ -74,7 +74,7 @@ func TestDiagnoseIgnoresHeadingsInsideIndentedAndFencedCode(t *testing.T) {
 }
 
 func TestDiagnoseDoesNotFlagImageLinkAltAsEmptyLinkText(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	var diagnosis diagnosisResult
 	env.toolOK(writerA.ID, "cms_diagnose_article", map[string]any{"title": "リンク", "content_markdown": "[![ロゴ](logo.png)](https://example.com)", "excerpt": strings.Repeat("概要です。", 8)}, &diagnosis)
 	for _, issue := range diagnosis.Issues {
@@ -85,7 +85,7 @@ func TestDiagnoseDoesNotFlagImageLinkAltAsEmptyLinkText(t *testing.T) {
 }
 
 func TestSEODescriptionDoesNotStopAtDecimalPointAndKeywordsDropCommonWords(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	var seo seoResult
 	content := "Version 1.5 is out. This guide has many useful techniques for modern databases and systems."
 	env.toolOK(writerA.ID, "cms_optimize_seo", map[string]any{"title": "Database Guide", "content_markdown": content}, &seo)
@@ -100,7 +100,7 @@ func TestSEODescriptionDoesNotStopAtDecimalPointAndKeywordsDropCommonWords(t *te
 }
 
 func TestSuggestTaxonomyReturnsNullRecommendationWhenNoCategoryMatches(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	var result taxonomyResult
 	env.toolOK(writerA.ID, "cms_suggest_taxonomy", map[string]any{"title": "Unrelated", "content_markdown": "quasar nebula"}, &result)
 	if result.RecommendedCategoryID != nil {
@@ -112,7 +112,7 @@ func TestSuggestTaxonomyReturnsNullRecommendationWhenNoCategoryMatches(t *testin
 }
 
 func TestApproveAndPublishTool(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	id := env.seed(article.Article{Title: "校閲待ち", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusReview})
 	expectContains(t, env.toolErr(writerA.ID, "cms_approve_and_publish", map[string]any{"article_id": id}), "記事を承認・公開する権限がありません")
 	var result approvePublishResult
@@ -141,7 +141,7 @@ func TestApproveAndPublishTool(t *testing.T) {
 }
 
 func TestApproveAndPublishScheduleValidationCommentsAndTracking(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	pastID := env.seed(article.Article{Title: "過去予約", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusReview})
 	expectContains(t, env.toolErr(editor.ID, "cms_approve_and_publish", map[string]any{"article_id": pastID, "publish_at": time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)}), "1分以上先")
 	nearID := env.seed(article.Article{Title: "近すぎる予約", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusReview})
@@ -196,7 +196,7 @@ func TestApproveAndPublishScheduleValidationCommentsAndTracking(t *testing.T) {
 func TestPublishSiteAndHealthTools(t *testing.T) {
 	var gotPurge bool
 	var gotWait time.Duration
-	env := newTestEnv(t, Config{
+	env := newReaderActionTestEnv(t, Config{
 		PublishSite: func(_ context.Context, purge bool, wait time.Duration) (PublishResult, error) {
 			gotPurge = purge
 			gotWait = wait
@@ -239,7 +239,7 @@ func TestPublishSiteAndHealthTools(t *testing.T) {
 // 記事を読むツールは cms_get_article と同じ範囲の記事を対象にする。管理画面と同じく、執筆者も他の執筆者の
 // 下書きを対象にでき、無い記事は「見つからない」と返す。
 func TestAutonomousArticleToolsRespectArticleVisibility(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	id := env.seed(article.Article{Title: "鈴木の下書き", ContentMarkdown: "本文", AuthorID: writerB.ID, Status: article.StatusDraft})
 	var diagnosis diagnosisResult
 	env.toolOK(writerA.ID, "cms_diagnose_article", map[string]any{"article_id": id}, &diagnosis)
@@ -251,7 +251,7 @@ func TestAutonomousArticleToolsRespectArticleVisibility(t *testing.T) {
 }
 
 func TestAutonomousArticleToolsLoadSavedArticleAndValidateInput(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	id := env.seed(article.Article{Title: "Research Guide", ContentMarkdown: "Research methods explained.", Excerpt: "A short research summary.", AuthorID: writerA.ID, Status: article.StatusDraft})
 	var diagnosis diagnosisResult
 	env.toolOK(writerA.ID, "cms_diagnose_article", map[string]any{"article_id": id}, &diagnosis)
@@ -274,7 +274,9 @@ func TestAutonomousArticleToolsLoadSavedArticleAndValidateInput(t *testing.T) {
 }
 
 func TestDiagnosePerfectScoreAndJapaneseSlugSafety(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
+	// サイト内のリンクは行き先を確かめるため、リンク先の固定ページを公開しておく。
+	env.seed(article.Article{Title: "参考資料", Slug: "reference", Kind: article.KindPage, Status: article.StatusPublished, AuthorID: writerA.ID})
 	content := "## はじめに\n\n適切な長さの段落です。\n\n## 詳細\n\n![説明画像](image.png) [参考資料](/reference)"
 	var diagnosis diagnosisResult
 	env.toolOK(writerA.ID, "cms_diagnose_article", map[string]any{"title": "日本語の記事", "content_markdown": content, "excerpt": strings.Repeat("記事の概要です。", 8)}, &diagnosis)
@@ -289,7 +291,7 @@ func TestDiagnosePerfectScoreAndJapaneseSlugSafety(t *testing.T) {
 }
 
 func TestApproveAndPublishRejectsInvalidStateLockAndParameters(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	for _, status := range []article.Status{article.StatusDraft, article.StatusPublished} {
 		id := env.seed(article.Article{Title: "状態検証", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: status})
 		expectContains(t, env.toolErr(editor.ID, "cms_approve_and_publish", map[string]any{"article_id": id}), "校閲待ち（review）の記事だけを承認できます")
@@ -307,7 +309,7 @@ func TestApproveAndPublishRejectsInvalidStateLockAndParameters(t *testing.T) {
 
 func TestApproveAndPublishNotifiesOnlyForImmediatePublication(t *testing.T) {
 	called := 0
-	env := newTestEnv(t, Config{OnArticlePublished: func() { called++ }})
+	env := newReaderActionTestEnv(t, Config{OnArticlePublished: func() { called++ }})
 	immediateID := env.seed(article.Article{Title: "即時", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusReview})
 	var result approvePublishResult
 	env.toolOK(editor.ID, "cms_approve_and_publish", map[string]any{"article_id": immediateID}, &result)
@@ -322,7 +324,7 @@ func TestApproveAndPublishNotifiesOnlyForImmediatePublication(t *testing.T) {
 }
 
 func TestPublishToolsMissingConfigurationAndWriterAuthorization(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	expectContains(t, env.toolErr(admin.ID, "cms_publish_site", map[string]any{}), "反映機能を利用できません")
 	expectContains(t, env.toolErr(editor.ID, "cms_publish_site", map[string]any{}), "管理者のみ")
 	expectContains(t, env.toolErr(writerA.ID, "cms_publish_site", map[string]any{}), "管理者のみ")
@@ -330,7 +332,7 @@ func TestPublishToolsMissingConfigurationAndWriterAuthorization(t *testing.T) {
 }
 
 func TestSEODescriptionJapaneseSentenceBoundaries(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	cases := []struct{ content, want string }{
 		{"当研究室は機械学習を研究しています。学生を募集中です。", "当研究室は機械学習を研究しています。"},
 		{"これは一文だけです。", "これは一文だけです。"},
@@ -353,7 +355,7 @@ func TestSEODescriptionJapaneseSentenceBoundaries(t *testing.T) {
 }
 
 func TestDiagnoseInlineCodeAndStrikethroughDoNotOpenFence(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	excerpt := strings.Repeat("概要です。", 8)
 	has := func(content, code string) bool {
 		var d diagnosisResult
@@ -377,7 +379,7 @@ func TestDiagnoseInlineCodeAndStrikethroughDoNotOpenFence(t *testing.T) {
 }
 
 func TestApproveScheduledKeepsUserComment(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	id := env.seed(article.Article{Title: "予約", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusReview})
 	at := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
 	var result approvePublishResult
@@ -393,7 +395,7 @@ func TestApproveScheduledKeepsUserComment(t *testing.T) {
 }
 
 func TestPublishSiteWaitSecondsBounds(t *testing.T) {
-	env := newTestEnv(t, Config{PublishSite: func(context.Context, bool, time.Duration) (PublishResult, error) {
+	env := newReaderActionTestEnv(t, Config{PublishSite: func(context.Context, bool, time.Duration) (PublishResult, error) {
 		return PublishResult{Status: "success"}, nil
 	}})
 	for _, w := range []int{-1, 31} {
@@ -402,7 +404,7 @@ func TestPublishSiteWaitSecondsBounds(t *testing.T) {
 }
 
 func TestApproveSucceedsWithoutPublishConfiguration(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	id := env.seed(article.Article{Title: "未設定", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusReview})
 	var result approvePublishResult
 	env.toolOK(editor.ID, "cms_approve_and_publish", map[string]any{"article_id": id}, &result)
@@ -412,7 +414,7 @@ func TestApproveSucceedsWithoutPublishConfiguration(t *testing.T) {
 }
 
 func TestDiagnoseTabIndentedHeadingIsCode(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	has := func(md, code string) bool {
 		var d diagnosisResult
 		env.toolOK(writerA.ID, "cms_diagnose_article", map[string]any{"title": "題名", "content_markdown": md}, &d)

@@ -12,23 +12,60 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 // manuscriptRemoteTimeout は「届いた原稿」の画面を開くときに、公開サーバーの校閲待ちを待つ時間の上限。
 const manuscriptRemoteTimeout = 15 * time.Second
 
 func init() {
-	if !slices.Contains(pageNames, "manuscripts") {
-		pageNames = append(pageNames, "manuscripts")
+	for _, name := range []string{"manuscripts", "manuscript_proposal"} {
+		if !slices.Contains(pageNames, name) {
+			pageNames = append(pageNames, name)
+		}
 	}
+	for _, key := range []string{flashRemoteProposalApplied, flashRemoteProposalAppliedLocal, flashRemoteProposalLocalUnsent,
+		flashRemoteProposalLocalFailed, flashRemoteProposalDiscarded, flashRemoteProposalStale, flashRemoteProposalGone,
+		flashRemoteProposalFailed, flashRemoteProposalCheckedOut} {
+		flashMessages[key] = i18n.Translate(string(i18n.JA), key)
+		flashKeys[key] = key
+	}
+	flashErrorKeys[flashRemoteProposalStale] = true
+	flashErrorKeys[flashRemoteProposalFailed] = true
+	flashErrorKeys[flashRemoteProposalCheckedOut] = true
 }
+
+// 公開サーバーの変更案の操作の結果を知らせる通知のキー（?flash=。remote_proposals.go）。
+const (
+	flashRemoteProposalApplied = "remote_proposal_applied"
+	// flashRemoteProposalAppliedLocal は、公開サーバーの記事に反映し、この PC の同じ記事も公開サーバーの記事で置き換えた。
+	flashRemoteProposalAppliedLocal = "remote_proposal_applied_local"
+	// flashRemoteProposalLocalUnsent は、公開サーバーの記事に反映したが、この PC の同じ記事には公開サーバーへ送っていない変更が
+	// ある（か編集中の）ため何も変えていない。次にこの記事を送るときに違いを確かめて選べる。
+	flashRemoteProposalLocalUnsent = "remote_proposal_local_unsent"
+	// flashRemoteProposalLocalFailed は、公開サーバーの記事に反映したが、この PC の同じ記事を置き換えられなかった。
+	flashRemoteProposalLocalFailed = "remote_proposal_local_failed"
+	flashRemoteProposalDiscarded   = "remote_proposal_discarded"
+	// flashRemoteProposalStale は差分を見せた後に公開サーバーの記事か案が変わったため反映しなかった（最新の差分を見せ直す）。
+	flashRemoteProposalStale = "remote_proposal_stale"
+	// flashRemoteProposalGone は案が公開サーバーにもう無い（ほかの PC で反映・破棄された）。
+	flashRemoteProposalGone = "remote_proposal_gone"
+	// flashRemoteProposalFailed は公開サーバーにつながらないなどで、反映・破棄できなかった。
+	flashRemoteProposalFailed = "remote_proposal_failed"
+	// flashRemoteProposalCheckedOut は、公開サーバーの記事をほかの PC で編集中のため反映しなかった。
+	flashRemoteProposalCheckedOut = "remote_proposal_checked_out"
+)
 
 // registerManuscriptRoutes は「届いた原稿」（公開サーバーの校閲待ちの原稿を確かめて、この PC に受け取る画面）を、
 // ログイン済み・CSRF 保護済みの /admin グループに登録する。受け取りは編集者が行う。中身の確認と取り込みは
 // 公開サーバーの画面と同じ /admin/remote/pending/:id/preview・/import を使う（handlers_remote.go）。
+// AI アプリの変更案は /proposals/:id で差分を見せる（JavaScript を使わなくても反映・破棄できる。remote_proposals.go）。
 func (s *Server) registerManuscriptRoutes(authed *echo.Group) {
 	g := authed.Group("/manuscripts")
-	g.GET("", s.handleManuscriptInbox, auth.RequireRole(auth.RoleEditor))
+	editorOnly := auth.RequireRole(auth.RoleEditor)
+	g.GET("", s.handleManuscriptInbox, editorOnly)
+	// AI 機能が OFF の PC では、公開サーバーの AI アプリの変更案を見せず、反映・破棄もしない（requireAIEnabled）。
+	g.GET("/proposals/:id", s.handleManuscriptProposal, editorOnly, s.requireAIEnabled)
 }
 
 // manuscriptPreview は「届いた原稿」で受け取る前に見せる、公開サーバーに届いた原稿の内容（handleRemotePreview が返す）。
@@ -43,28 +80,34 @@ type manuscriptPreview struct {
 	CreatedAt string `json:"created_at"`
 	Images    int    `json:"images"`
 	// HTML は本文のプレビュー（markdown.Render でサニタイズ済み）。
-	HTML     string                  `json:"html"`
-	Existing *manuscriptExistingView `json:"existing,omitempty"`
+	HTML string `json:"html"`
+	// ServerUpdatedAt・ServerFingerprint は表示した版。上書きの取り込みはこの版を送り、変わっていれば最新の差分に戻す。
+	ServerUpdatedAt   time.Time               `json:"server_updated_at"`
+	ServerFingerprint string                  `json:"server_fingerprint"`
+	Existing          *manuscriptExistingView `json:"existing,omitempty"`
 }
 
-// manuscriptExistingView は同じ ID のローカルの記事と、届いた原稿との差分。
+// manuscriptExistingView は同じ ID のローカルの記事と、届いた原稿との差分。Fields はタイトル・本文のほかに
+// 違う wire 項目（conflictView と同じ走査で、選ぶと置き換わるもの）。
 type manuscriptExistingView struct {
-	Title       string    `json:"title"`
-	StatusLabel string    `json:"status_label"`
-	UpdatedAt   string    `json:"updated_at"`
-	EditURL     string    `json:"edit_url"`
-	NeedConfirm bool      `json:"need_confirm"`
-	Reason      string    `json:"reason"`
-	TitleRow    diffRow   `json:"title_row"`
-	Rows        []diffRow `json:"rows"`
-	Changed     bool      `json:"changed"`
+	Title       string          `json:"title"`
+	StatusLabel string          `json:"status_label"`
+	UpdatedAt   string          `json:"updated_at"`
+	EditURL     string          `json:"edit_url"`
+	NeedConfirm bool            `json:"need_confirm"`
+	Reason      string          `json:"reason"`
+	TitleRow    diffRow         `json:"title_row"`
+	Rows        []diffRow       `json:"rows"`
+	Fields      []conflictField `json:"fields,omitempty"`
+	Changed     bool            `json:"changed"`
 }
 
 // existingView は同じ ID のローカルの記事 a と、届いた原稿（タイトル title・本文 content）との差分を返す。
-// needConfirm・reason は、上書きの前に「この内容で上書きする」の確認が要るかとその理由。
-func existingView(a *article.Article, title, content string, needConfirm bool, reason string) *manuscriptExistingView {
+// fields はタイトル・本文以外の wire 項目の差分（conflictView と同じ）。needConfirm・reason は、上書きの前に
+// 「この内容で上書きする」の確認が要るかとその理由。
+func existingView(a *article.Article, title, content string, fields []conflictField, needConfirm bool, reason string) *manuscriptExistingView {
 	rows := lineDiff(a.ContentMarkdown, content)
-	changed := a.Title != title
+	changed := a.Title != title || len(fields) > 0
 	for _, r := range rows {
 		changed = changed || r.Op != "same"
 	}
@@ -81,6 +124,7 @@ func existingView(a *article.Article, title, content string, needConfirm bool, r
 		Reason:      reason,
 		TitleRow:    diffRow{Op: titleOp, Left: a.Title, Right: title},
 		Rows:        rows,
+		Fields:      fields,
 		Changed:     changed,
 	}
 }
@@ -108,17 +152,33 @@ type inboxItem struct {
 	CheckedOutHere      bool
 	CheckedOutElsewhere bool
 	CheckedOutBySelf    bool
-	// Proposal は AI アプリから届いている、確認待ちの変更案（無ければ nil）。
+	// Proposal は AI アプリから届いている、確認待ちの変更案（無ければ nil）。一覧では概要だけで、差分（TitleRow など）は
+	// 差分の画面（DiffURL）でだけ作る。
 	Proposal *inboxProposal
+	DiffURL  string
+	// BaseVersion は差分を作った公開サーバーの記事の版（差分の画面だけ。古い公開サーバーでは空）。反映するときに送り、その後に
+	// 記事が変わっていれば公開サーバーは反映しない。
+	BaseVersion string
+	// Live は公開サーバーで公開中・予約中の記事か（「公開中・予約中の記事への変更案」の1件）。Scheduled は予約中の記事か。
+	Live      bool
+	Scheduled bool
 }
 
 // inboxProposal は「差分を見て反映」で見せる変更案。Lines は本文の差分（離れた同じ行はまとめる）。
 type inboxProposal struct {
 	ID         string
 	ProposedBy string
+	// Connection は案を出した AI 接続の名前（分からなければ空）、CreatedAt は案が届いた日時。
+	Connection string
+	CreatedAt  time.Time
 	TitleRow   *diffRow
 	ExcerptRow *diffRow
 	Lines      []inboxDiffLine
+	// SourceStatus・SourceNote・SourceTitle は翻訳の案が訳した原文と今の原文との関係（current・changed・unknown と、その理由、
+	// 原文のタイトル。翻訳の案でなければ空）。差分の画面で、反映する前に見せる。
+	SourceStatus string
+	SourceNote   string
+	SourceTitle  string
 }
 
 // inboxDiffLine は変更案の差分の1行。Skipped が 0 より大きい行は、同じ行がその数だけ続くことを表す（diffRow は空）。
@@ -130,13 +190,23 @@ type inboxDiffLine struct {
 // proposalDiffContext は変更案の差分で、変わった行の前後に残す同じ行の数。
 const proposalDiffContext = 2
 
-// inboxProposalFor は公開サーバーの記事 p に届いている変更案を、今の記事との差分にする。案が無ければ nil。
-func inboxProposalFor(p SyncPendingArticle) *inboxProposal {
+// inboxProposalSummary は公開サーバーの記事 p に届いている変更案の、一覧に出す概要（誰の・どの接続の・いつの案か）。案が無ければ nil。
+func inboxProposalSummary(p SyncPendingArticle) *inboxProposal {
 	pp := p.PendingProposal
 	if pp == nil {
 		return nil
 	}
-	out := &inboxProposal{ID: pp.ID, ProposedBy: pp.ProposedBy}
+	return &inboxProposal{ID: pp.ID, ProposedBy: pp.ProposedBy, Connection: pp.Connection, CreatedAt: pp.CreatedAt}
+}
+
+// inboxProposalFor は公開サーバーの記事 p（本文と案の中身を含む）に届いている変更案を、今の記事との差分にする。案が無ければ nil。
+func inboxProposalFor(p SyncPendingArticle) *inboxProposal {
+	out := inboxProposalSummary(p)
+	if out == nil {
+		return nil
+	}
+	pp := p.PendingProposal
+	out.SourceStatus, out.SourceNote, out.SourceTitle = pp.SourceStatus, pp.SourceNote, pp.SourceTitle
 	if pp.HasTitle && pp.Title != p.Title {
 		out.TitleRow = &diffRow{Op: "change", Left: p.Title, Right: pp.Title}
 	}
@@ -188,8 +258,10 @@ func compactDiff(rows []diffRow, context int) []inboxDiffLine {
 // inboxData は manuscripts.html に渡すデータ。
 type inboxData struct {
 	Items []inboxItem
-	// Drafts は公開サーバーで作成中の下書き（下書きを返さない古い公開サーバーでは空）。
+	// Drafts は公開サーバーで作成中の下書き。
 	Drafts []inboxItem
+	// Proposals は AI アプリからの変更案が届いている、公開サーバーの公開中・予約中の記事（新しい順）。
+	Proposals []inboxItem
 	// RemoteConnected は公開サーバーに（校閲待ちを読める招待で）参加しているか。参加していなければ、画面は参加の
 	// 案内だけを出す。RemoteError は校閲待ちを取得できなかった理由。
 	RemoteConnected bool
@@ -219,12 +291,23 @@ func (s *Server) handleManuscriptInbox(c echo.Context) error {
 			lang := language(c)
 			data.Items = queue.items
 			data.Drafts = queue.drafts
+			data.Proposals = queue.proposals
+			// AI 機能が OFF の PC では、公開サーバーの AI アプリの変更案を出さない（差分の画面と反映・破棄も断る）。
+			if !s.aiEnabled() {
+				data.Proposals = nil
+				for _, list := range [][]inboxItem{data.Items, data.Drafts} {
+					for i := range list {
+						list[i].Proposal, list[i].DiffURL = nil, ""
+					}
+				}
+			}
 			data.Scheduled = remoteScheduledItems(lang, queue.scheduled)
 			data.Schedule = remoteScheduleViewFor(ctx, lang, s.loadRemoteConfig())
 		}
 		newestFirst := func(a, b inboxItem) int { return b.ArrivedAt.Compare(a.ArrivedAt) }
 		slices.SortStableFunc(data.Items, newestFirst)
 		slices.SortStableFunc(data.Drafts, newestFirst)
+		slices.SortStableFunc(data.Proposals, newestFirst)
 	}
 	c.Response().Header().Set("Cache-Control", "no-store")
 	return s.render(c, http.StatusOK, "manuscripts", pageTitle(c, "nav_manuscripts"), data)
@@ -235,9 +318,12 @@ type remoteInbox struct {
 	items     []inboxItem
 	drafts    []inboxItem
 	scheduled []SyncPendingArticle
+	// proposals は AI アプリからの変更案が届いている公開中・予約中の記事。
+	proposals []inboxItem
 }
 
-// remoteInboxItems は公開サーバーの校閲待ちの記事・作成中の下書きと、予約中の記事（予約を知らない古い公開サーバーでは nil）を返す。
+// remoteInboxItems は公開サーバーの校閲待ちの記事・作成中の下書きと、予約中の記事、
+// 変更案が届いている公開中・予約中の記事を返す。読むだけで、どちらの記事も案も変えない。
 func (s *Server) remoteInboxItems(ctx context.Context) (remoteInbox, error) {
 	ctx, cancel := context.WithTimeout(ctx, manuscriptRemoteTimeout)
 	defer cancel()
@@ -246,33 +332,67 @@ func (s *Server) remoteInboxItems(ctx context.Context) (remoteInbox, error) {
 	if err != nil {
 		return remoteInbox{}, err
 	}
-	local, err := s.localStatuses(ctx, append(slices.Clip(queue.Articles), queue.Drafts...))
+	toItem, err := s.inboxItemBuilder(ctx, cfg, slices.Concat(queue.Articles, queue.Drafts, queue.Proposals, queue.Scheduled))
 	if err != nil {
 		return remoteInbox{}, err
+	}
+	toItems := func(list []SyncPendingArticle) []inboxItem {
+		items := make([]inboxItem, 0, len(list))
+		for _, p := range list {
+			items = append(items, toItem(p))
+		}
+		return items
+	}
+	// 公開中・予約中の記事への案。案が届いた日時で並べる。
+	var proposals []inboxItem
+	for _, p := range slices.Concat(queue.Proposals, queue.Scheduled) {
+		if p.PendingProposal != nil {
+			it := toItem(p)
+			it.ArrivedAt = it.Proposal.CreatedAt
+			proposals = append(proposals, it)
+		}
+	}
+	return remoteInbox{items: toItems(queue.Articles), drafts: toItems(queue.Drafts), scheduled: queue.Scheduled, proposals: proposals}, nil
+}
+
+// inboxItemBuilder は公開サーバーの記事を「届いた原稿」の1件にする関数を返す。list はこの PC にある同じ記事の状態を
+// まとめて読むための、並べる記事のすべて。変更案は概要だけを添える（差分は差分の画面で作る）。
+func (s *Server) inboxItemBuilder(ctx context.Context, cfg remoteConfig, list []SyncPendingArticle) (func(SyncPendingArticle) inboxItem, error) {
+	local, err := s.localStatuses(ctx, list)
+	if err != nil {
+		return nil, err
 	}
 	me := ""
 	if info, err := parseRemoteToken(cfg.Token, time.Now()); err == nil {
 		me = strings.TrimSpace(info.Subject)
 	}
 	mine := s.remoteClientID(ctx)
-	toItems := func(list []SyncPendingArticle) []inboxItem {
-		items := make([]inboxItem, 0, len(list))
-		for _, p := range list {
-			it := inboxItem{ID: p.ID, Title: p.Title, AuthorName: p.AuthorName, ArrivedAt: p.UpdatedAt, LocalStatus: local[p.ID],
-				IsDraft: remotePendingIsDraft(&p), CheckedOutBy: p.CheckedOutBy, Proposal: inboxProposalFor(p)}
-			if it.CheckedOutBy != "" {
-				it.CheckedOutHere = checkedOutHere(p, me, mine)
-				it.CheckedOutElsewhere = !it.CheckedOutHere
-				it.CheckedOutBySelf = it.CheckedOutBy == me
-			}
-			if it.LocalStatus != "" {
-				it.EditURL = "/admin/articles/" + url.PathEscape(p.ID) + "/edit"
-			}
-			items = append(items, it)
+	now := clockNow()
+	return func(p SyncPendingArticle) inboxItem {
+		it := inboxItem{ID: p.ID, Title: p.Title, AuthorName: p.AuthorName, ArrivedAt: p.UpdatedAt, LocalStatus: local[p.ID],
+			IsDraft: remotePendingIsDraft(&p), CheckedOutBy: p.CheckedOutBy, Proposal: inboxProposalSummary(p)}
+		if it.CheckedOutBy != "" {
+			it.CheckedOutHere = checkedOutHere(p, me, mine)
+			it.CheckedOutElsewhere = !it.CheckedOutHere
+			it.CheckedOutBySelf = it.CheckedOutBy == me
 		}
-		return items
-	}
-	return remoteInbox{items: toItems(queue.Articles), drafts: toItems(queue.Drafts), scheduled: queue.Scheduled}, nil
+		if it.LocalStatus != "" {
+			it.EditURL = "/admin/articles/" + url.PathEscape(p.ID) + "/edit"
+		}
+		if it.Proposal != nil {
+			it.DiffURL = manuscriptProposalURL(p.ID)
+		}
+		if p.Status == article.StatusPublished {
+			it.Live = true
+			it.Scheduled = p.PublishedAt != nil && p.PublishedAt.After(now)
+		}
+		return it
+	}, nil
+}
+
+// manuscriptProposalURL は公開サーバーの記事 id に届いている変更案の差分の画面。
+func manuscriptProposalURL(id string) string {
+	return "/admin/manuscripts/proposals/" + url.PathEscape(id)
 }
 
 // checkedOutHere は、公開サーバーの記事 p の編集中の印がこの PC（識別子 mine、招待の名前 me）のものかを返す。
@@ -298,4 +418,43 @@ type manuscriptRow struct {
 func (p page) ManuscriptRow(it inboxItem) manuscriptRow {
 	d, _ := p.Data.(inboxData)
 	return manuscriptRow{Lang: p.Lang, Item: it, Page: p, Data: d}
+}
+
+// manuscriptProposalData は manuscript_proposal.html（公開サーバーの記事に届いた AI アプリの変更案の差分の画面）に渡すデータ。
+type manuscriptProposalData struct {
+	Item inboxItem
+}
+
+// handleManuscriptProposal は公開サーバーの記事 id に届いている変更案の、今の記事との差分の画面。案は fetch_proposal で1件だけ
+// 読む。JavaScript を使わなくても、CSRF トークン付きのフォームで公開サーバーの記事に反映・
+// 破棄できる（送り先は handleRemoteResolveProposal）。読むだけで、どちらの記事も案も変えない。
+func (s *Server) handleManuscriptProposal(c echo.Context) error {
+	if !s.remoteSyncViewFor(currentUser(c)).CanReview {
+		return c.Redirect(http.StatusSeeOther, "/admin/manuscripts")
+	}
+	id, err := remotePendingID(c)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(c.Request().Context(), manuscriptRemoteTimeout)
+	defer cancel()
+	cfg := s.loadRemoteConfig()
+	p, err := s.remoteProposalFor(ctx, cfg, id)
+	if err != nil {
+		// 「届いた原稿」の画面が、公開サーバーにつながらない理由を出す。
+		c.Logger().Warnf("manuscript proposal: fetch %s: %v", id, err)
+		return c.Redirect(http.StatusSeeOther, "/admin/manuscripts")
+	}
+	if p == nil {
+		return c.Redirect(http.StatusSeeOther, "/admin/manuscripts?flash="+flashRemoteProposalGone)
+	}
+	toItem, err := s.inboxItemBuilder(ctx, cfg, []SyncPendingArticle{*p})
+	if err != nil {
+		return err
+	}
+	it := toItem(*p)
+	it.Proposal, it.BaseVersion = inboxProposalFor(*p), p.Version
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return s.render(c, http.StatusOK, "manuscript_proposal", pageTitle(c, "manuscript_proposal_page_title"),
+		manuscriptProposalData{Item: it})
 }

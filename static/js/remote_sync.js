@@ -15,6 +15,17 @@
   var toast = sorus.toast;
   var fmtDate = sorus.fmtDate;
 
+  // 提出の成功の通知は、編集画面を開き直す（location.reload）前に sessionStorage に残し、
+  // 読み直した後に取り出して出す（media.js の一括タグ操作と同じ形）。保存できない環境では通知を出さないだけ。
+  var submitFlashKey = 'sorus-remote-submit-flash';
+  try {
+    var submitFlash = window.sessionStorage.getItem(submitFlashKey);
+    if (submitFlash) {
+      window.sessionStorage.removeItem(submitFlashKey);
+      toast(submitFlash, 'success');
+    }
+  } catch (e) { /* 保存できない環境では通知を出さないだけ */ }
+
   // confirmFirst は、確認の文があれば管理画面共通の確認モーダル（window.sorusConfirm）で確かめ、Promise<boolean> を返す。
   function confirmFirst(message) {
     return message ? window.sorusConfirm({ message: message }) : Promise.resolve(true);
@@ -159,31 +170,43 @@
     });
   }
 
-  // --- 記事エディタ: 公開サーバーへ提出 ---
-  // 公開サーバーの記事が、この PC で取得した後に変わっていたら（409・code: conflict）、差分の画面（#remote-conflict-modal）で
-  // 「サーバー版を取り込む」か「この PC の内容で上書き提出」（server_updated_at を base_updated_at に付けて送り直す）を選ぶ。
-  // ほかの人が PC で編集中（code: checked_out）なら、確かめてから force=1 で引き継いで提出する。
-  function submitArticle(button, id, extra) {
+  // --- 記事エディタ: 公開サーバーへ提出（書き手）・送り直す（編集者） ---
+  // action は 'submit'（書き手の下書きの提出）か 'publish'（この PC で公開中の記事を公開サーバーへ送り直す）。
+  // 公開サーバーの記事が、この PC で最後に送った・取り込んだ後に変わっていたら（409・code: conflict）、違いの画面
+  // （#remote-conflict-modal）で「サーバー版を取り込む」か「この PC の内容で上書き」（server_updated_at を base_updated_at に
+  // 付けて同じ操作を送り直す）を選ぶ。ほかの人が PC で編集中（code: checked_out）なら、確かめてから force=1 で引き継ぐ。
+  function sendArticle(button, id, action, extra) {
     var label = button.textContent;
     button.disabled = true;
-    button.textContent = T('js_submitting');
+    button.textContent = T(action === 'publish' ? 'js_sending' : 'js_submitting');
     var body = new URLSearchParams();
     Object.keys(extra || {}).forEach(function (k) { body.set(k, extra[k]); });
-    return request('POST', '/admin/remote/articles/' + encodeURIComponent(id) + '/submit', body).then(function (data) {
+    return request('POST', '/admin/remote/articles/' + encodeURIComponent(id) + '/' + action, body).then(function (data) {
+      if (data.replaced) {
+        // 提出でこの PC の記事が公開サーバーの版で置き換わった（更新日時も状態も変わる）ため、
+        // 古い版のまま保存すると 409 になる。編集画面を開き直して新しい版で続ける。
+        // 成功の通知は開き直しの後に消えないよう、読み直す前に残しておく。
+        try { window.sessionStorage.setItem(submitFlashKey, data.message || T('js_submitted_draft')); } catch (e) { /* 通知なしで読み直す */ }
+        window.location.reload();
+        return;
+      }
       toast(data.message || T('js_submitted_draft'), 'success');
       // 公開サーバーがスラッグを付け直したら、この画面の入力欄も合わせる（次の保存で元に戻さない）。
       var slug = document.querySelector('input[name="slug"]');
       if (data.slug_adopted && slug && data.article && data.article.slug) slug.value = data.article.slug;
+      // 送り直せたら「公開サーバーへ送り直す」の案内は役目を終える。
+      var box = button.closest && button.closest('[data-remote-resend-box]');
+      if (box) box.remove();
     }).catch(function (err) {
       var d = err.data || {};
-      if (d.code === 'conflict') { showConflict(button, id, d); return; }
+      if (d.code === 'conflict') { showConflict(button, id, action, d); return; }
       if (d.code === 'checked_out' && d.need_force) {
         return sorus.confirmTakeover(err.message).then(function (ok) {
           if (ok) {
             button.disabled = false;
             button.textContent = label;
             var next = Object.assign({}, extra || {}, { force: '1' });
-            return submitArticle(button, id, next);
+            return sendArticle(button, id, action, next);
           }
         });
       }
@@ -194,8 +217,8 @@
     });
   }
 
-  // showConflict は 409 の応答 d（左がこの PC、右が公開サーバー）を差分の画面に描いて開く。
-  function showConflict(button, id, d) {
+  // showConflict は 409 の応答 d（左がこの PC、右が公開サーバー）を違いの画面に描いて開く。
+  function showConflict(button, id, action, d) {
     var modal = document.getElementById('remote-conflict-modal');
     if (!modal) { toast(d.message, 'error'); return; }
     var rowsEl = modal.querySelector('[data-remote-conflict-rows]');
@@ -210,6 +233,28 @@
       titleRow: d.title_row,
       sameText: function (n) { return (modal.getAttribute('data-label-same') || '%s').replace('%s', n); }
     });
+    // タイトル・本文のほかに違う項目（抜粋・カテゴリー・スラッグ・アイキャッチ・公開日時）。どちらを選んでも置き換わる。
+    var fields = d.fields || [];
+    var fieldsEl = modal.querySelector('[data-remote-conflict-fields]');
+    fieldsEl.textContent = '';
+    fields.forEach(function (f) {
+      var tr = document.createElement('tr');
+      [f.label, f.local, f.server].forEach(function (v, i) {
+        var td = document.createElement('td');
+        td.className = 'px-2 py-1 align-top break-words' + (i === 0 ? ' font-semibold text-neutral-600' : '');
+        td.textContent = v;
+        tr.appendChild(td);
+      });
+      fieldsEl.appendChild(tr);
+    });
+    modal.querySelector('[data-remote-conflict-fields-box]').hidden = fields.length === 0;
+    // 取り込みの確認: 履歴に残る（版の履歴から戻せる）のはタイトル・本文だけ。ほかの項目は戻せないと伝える。
+    var pullMessage = modal.getAttribute('data-pull-confirm') || '';
+    if (d.text_changed) pullMessage += modal.getAttribute('data-pull-history') || '';
+    if (fields.length) {
+      pullMessage += (modal.getAttribute('data-pull-lost') || '%s').replace('%s', fields.map(function (f) { return f.label; }).join(modal.getAttribute('data-list-sep') || ', '));
+    }
+    pullMessage += modal.getAttribute('data-pull-question') || '';
 
     var close = function () { if (typeof modal.close === 'function') modal.close(); else modal.removeAttribute('open'); };
     // ボタンは開くたびに付け直す（前の衝突の server_updated_at を使わない）。
@@ -221,18 +266,24 @@
     modal.querySelector('[data-remote-conflict-close]').addEventListener('click', close);
     modal.querySelector('[data-remote-conflict-overwrite]').addEventListener('click', function () {
       close();
-      submitArticle(button, id, { base_updated_at: d.server_updated_at });
+      sendArticle(button, id, action, { base_updated_at: d.server_updated_at, base_fingerprint: d.server_fingerprint });
     });
     var pull = modal.querySelector('[data-remote-conflict-pull]');
     pull.addEventListener('click', function () {
-      window.sorusConfirm({ message: modal.getAttribute('data-pull-confirm') }).then(function (ok) {
+      window.sorusConfirm({ message: pullMessage }).then(function (ok) {
         if (!ok) return;
         pull.disabled = true;
-        request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/pull-latest').then(function (data) {
+        request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/pull-latest', new URLSearchParams({ base_updated_at: d.server_updated_at, base_fingerprint: d.server_fingerprint })).then(function (data) {
           toast(data.message || T('js_imported'), 'success');
           close();
-          window.location.reload();
+          // 編集画面を開き直す（URL の通知は付けない。置き換えた内容を表示する）。
+          window.location.assign(data.edit_url || window.location.pathname);
         }).catch(function (err) {
+          if (err.data && err.data.code === 'conflict') {
+            close();
+            showConflict(button, id, action, err.data);
+            return;
+          }
           toast(err.message, 'error');
         }).then(function () { pull.disabled = false; });
       });
@@ -242,14 +293,19 @@
   }
 
   document.addEventListener('click', function (e) {
-    var button = e.target.closest && e.target.closest('[data-remote-submit]');
-    if (!button || button.disabled) return;
-    var id = button.getAttribute('data-remote-submit');
-    if (!id) return;
-    confirmFirst(button.getAttribute('data-confirm-message')).then(function (ok) {
-      if (!ok || button.disabled) return;
-      submitArticle(button, id, {});
-    });
+    if (!e.target.closest) return;
+    var submit = e.target.closest('[data-remote-submit]');
+    if (submit && !submit.disabled && submit.getAttribute('data-remote-submit')) {
+      confirmFirst(submit.getAttribute('data-confirm-message')).then(function (ok) {
+        if (!ok || submit.disabled) return;
+        sendArticle(submit, submit.getAttribute('data-remote-submit'), 'submit', {});
+      });
+      return;
+    }
+    var resend = e.target.closest('[data-remote-resend]');
+    if (resend && !resend.disabled && resend.getAttribute('data-remote-resend')) {
+      sendArticle(resend, resend.getAttribute('data-remote-resend'), 'publish', {});
+    }
   });
 
   // --- 編集者: 日時を決めて予約・予約を取り消す（「届いた原稿」と、下の校閲待ち記事の一覧で共通） ---
@@ -348,7 +404,15 @@
         st.failures.forEach(function (f) {
           var li = el('li');
           li.appendChild(el('span', 'font-medium', f.kind === 'gallery' ? T('js_bulk_gallery') : (f.title || T('js_untitled'))));
-          li.appendChild(document.createTextNode(': ' + (f.kind === 'attachments' ? T('js_bulk_attachments_failed') + ' ' : '') + f.message));
+          if (f.kind === 'conflict') {
+            // 公開サーバーで変わっていた記事は送らずに残す。編集画面の「公開サーバーへ送り直す」から違いを確かめて選ぶ。
+            li.appendChild(document.createTextNode(': ' + T('js_bulk_conflict') + ' '));
+            var open = el('a', 'underline', T('js_bulk_conflict_open'));
+            open.href = f.url;
+            li.appendChild(open);
+          } else {
+            li.appendChild(document.createTextNode(': ' + (f.kind === 'attachments' ? T('js_bulk_attachments_failed') + ' ' : '') + f.message));
+          }
           list.appendChild(li);
         });
         box.appendChild(list);
@@ -562,6 +626,9 @@
       scheduled = data.scheduled || [];
       schedule = data.schedule || {};
       renderList();
+      // ダッシュボードの「AI からの変更案」に、いま読んだ公開サーバーの案を加えて描き直す（サーバーが描いた HTML。読むだけ）。
+      var slot = document.querySelector('[data-ai-proposals]');
+      if (slot && typeof data.ai_proposals_html === 'string') slot.innerHTML = data.ai_proposals_html;
     }).catch(function (err) {
       countEl.textContent = '-';
       list.textContent = '';

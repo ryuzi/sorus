@@ -124,6 +124,9 @@ type proposalView struct {
 	HasTitle, HasExcerpt, HasBody    bool
 	TitleDiff, ExcerptDiff, BodyDiff template.HTML
 	Others                           []proposalFieldChange
+	// HasFeaturedImage はアイキャッチ画像を変える案か。FeaturedImageFrom は今の画像、FeaturedImage は案の画像（空なら外す）。
+	HasFeaturedImage                 bool
+	FeaturedImageFrom, FeaturedImage string
 
 	// 以下は「編集欄に反映」で編集欄に入れる値。Has* が false の欄は変えない。
 	Title, Excerpt, Content string
@@ -157,7 +160,7 @@ func articleFingerprint(a *article.Article) string {
 	}
 	for _, v := range []string{
 		a.Title, a.ContentMarkdown, a.Excerpt, a.Slug, strconv.FormatInt(a.CategoryID, 10), string(a.Kind),
-		string(a.Status), published, a.Lang, a.TranslationGroupID, a.SourceArticleID.String,
+		string(a.Status), published, a.Lang, a.TranslationGroupID, a.SourceArticleID.String, a.FeaturedImage,
 	} {
 		h.Write([]byte(v))
 		h.Write([]byte{0})
@@ -220,6 +223,9 @@ func (s *Server) proposalViewFor(c echo.Context, id string) (*proposalView, erro
 		v.SourceStatus, v.SourceNote, v.SourceTitle, v.SourceUpdatedAt, v.SourceSeen = ps.Status, ps.Note, ps.Title, ps.UpdatedAt, ps.Seen
 	}
 	ch := p.Changes
+	if ch.FeaturedImage != nil {
+		v.HasFeaturedImage, v.FeaturedImageFrom, v.FeaturedImage = true, cur.FeaturedImage, next.FeaturedImage
+	}
 	if ch.Slug != nil {
 		v.HasSlug, v.Slug = true, next.Slug
 		v.Others = append(v.Others, proposalFieldChange{"スラッグ", cur.Slug, orEmpty(next.Slug, "（タイトルから作り直す）")})
@@ -273,6 +279,8 @@ func (s *Server) categoryName(id int64) string {
 // proposalConfirmation は保存のフォームが編集欄に反映した変更案。ID が空ならふだんの保存。
 type proposalConfirmation struct {
 	ID string
+	// Proposal は確かめた変更案（ID が空なら nil）。版のメモ（proposalComment）に AI 接続の名前を残すのに使う。
+	Proposal *mcp.Proposal
 	// KeepOutdated は、翻訳の案を作った後に原文が変わっていた（または確かめられなかった）ため、保存しても
 	// 要更新の印を外さない（立てる）か。
 	KeepOutdated bool
@@ -308,7 +316,7 @@ func (s *Server) confirmedProposal(c echo.Context, a *article.Article) (conf pro
 		conf.SourceCurrent = ps.Status == sourceCurrent
 		conf.KeepOutdated = !conf.SourceCurrent
 	}
-	conf.ID = id
+	conf.ID, conf.Proposal = id, p
 	return conf, "", nil
 }
 
@@ -323,10 +331,15 @@ func (s *Server) finishProposal(c echo.Context, articleID, proposalID string) {
 	}
 }
 
-// proposalComment は変更案を反映して保存したときの版のメモ。
-func proposalComment(comment, proposalID string) string {
-	if proposalID == "" {
+// proposalComment は変更案 p を反映して保存したときの版のメモ（p が nil ならふだんの保存の comment のまま）。AI アプリの
+// 直接の保存（E5）と同じく、どの AI 接続の案かを残す（案を消した後も版の履歴から提案元が分かるように）。保存した人は
+// 版の記録者（反映した人）として別に残る。
+func proposalComment(comment string, p *mcp.Proposal) string {
+	if p == nil {
 		return comment
+	}
+	if p.Connection != "" {
+		return comment + "（AIアプリの変更案を反映: " + p.Connection + "）"
 	}
 	return comment + "（AIアプリの変更案を反映）"
 }

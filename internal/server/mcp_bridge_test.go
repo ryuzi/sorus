@@ -45,6 +45,7 @@ func (e *testEnv) mcpToolJSON(token, name string, args map[string]any, out any) 
 // MCP の cms_get_site_context・cms_update_site_structure は、管理画面の「サイト構成」と同じ設定を読み書きし、同じ検査を通す。
 func TestMCPSiteStructureUsesAdminValidationAndStorage(t *testing.T) {
 	env := newTestEnv(t)
+	env.allowMCPReaderActions("cms_update_site_structure")
 	seedArticle(t, env.db, article.Article{Title: "研究室について", Slug: "about", Kind: article.KindPage, Status: article.StatusPublished})
 	ctx := context.Background()
 	if err := env.server.saveSiteStructure(ctx, SiteStructure{
@@ -55,6 +56,7 @@ func TestMCPSiteStructureUsesAdminValidationAndStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	editorToken := issueMCPToken(env.loggedIn(chief), "editor", "30")
+	adminToken := issueMCPToken(env.loggedIn(admin), "admin", "30")
 	writerToken := issueMCPToken(env.loggedIn(studentA), "writer", "30")
 
 	var ctxRes struct {
@@ -69,10 +71,12 @@ func TestMCPSiteStructureUsesAdminValidationAndStorage(t *testing.T) {
 		t.Fatalf("site_structure = %+v", ctxRes.SiteStructure)
 	}
 
-	// 執筆者は変更できない。
-	if isErr, text := env.mcpToolJSON(writerToken, "cms_update_site_structure", map[string]any{"front_sections": []any{}}, nil); !isErr ||
-		!strings.Contains(text, "権限がありません") {
-		t.Fatalf("writer update = %v %q", isErr, text)
+	// 管理画面の「サイト構成」と同じく管理者だけ。執筆者・編集者は変更できない。
+	for _, tok := range []string{writerToken, editorToken} {
+		if isErr, text := env.mcpToolJSON(tok, "cms_update_site_structure", map[string]any{"front_sections": []any{}}, nil); !isErr ||
+			!strings.Contains(text, "権限がありません（管理者のみ）") {
+			t.Fatalf("non-admin update = %v %q", isErr, text)
+		}
 	}
 
 	// フッターと全フロントセクションを更新する。カードの空白と重なりは管理画面と同じく整える。
@@ -83,7 +87,7 @@ func TestMCPSiteStructureUsesAdminValidationAndStorage(t *testing.T) {
 	footer := []map[string]any{{"type": "group", "label": "研究室", "children": []map[string]any{
 		{"type": "page", "target": "about"}, {"type": "category", "target": "no-such-category"},
 	}}}
-	if isErr, text := env.mcpToolJSON(editorToken, "cms_update_site_structure", map[string]any{
+	if isErr, text := env.mcpToolJSON(adminToken, "cms_update_site_structure", map[string]any{
 		"site_footer_menu": footer,
 		"front_sections": []map[string]any{
 			{"type": "hero", "link_url": " /about ", "link_label": " 詳しくはこちら ", "secondary_url": " https://example.jp/docs ", "secondary_label": " ドキュメント "},
@@ -148,7 +152,7 @@ func TestMCPSiteStructureUsesAdminValidationAndStorage(t *testing.T) {
 		{"empty card", map[string]any{"front_sections": []map[string]any{{"type": "cards", "pages": []string{""}}}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			isErr, text := env.mcpToolJSON(editorToken, "cms_update_site_structure", c.args, nil)
+			isErr, text := env.mcpToolJSON(adminToken, "cms_update_site_structure", c.args, nil)
 			if !isErr || text == "" || strings.Contains(text, "内部エラー") {
 				t.Fatalf("update = %v %q, want a validation message", isErr, text)
 			}
@@ -161,7 +165,7 @@ func TestMCPSiteStructureUsesAdminValidationAndStorage(t *testing.T) {
 	deep := SiteStructure{Menu: []MenuItem{{Type: MenuItemGroup, Label: "親", Children: []MenuItem{
 		{Type: MenuItemPage, Target: "about", Children: []MenuItem{{Type: MenuItemArticles}}},
 	}}}}
-	_, text := env.mcpToolJSON(editorToken, "cms_update_site_structure", map[string]any{"site_menu": []map[string]any{{"type": "group", "label": "親",
+	_, text := env.mcpToolJSON(adminToken, "cms_update_site_structure", map[string]any{"site_menu": []map[string]any{{"type": "group", "label": "親",
 		"children": []map[string]any{{"type": "page", "target": "about", "children": []map[string]any{{"type": "articles"}}}}}}}, nil)
 	if want := validateSiteStructure(deep).Error(); text != want {
 		t.Errorf("depth error = %q, want %q", text, want)
@@ -175,8 +179,15 @@ func TestMCPSiteStructureReadOnlyOnPublicServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 読者に見える状態を変える操作は、公開サーバーでは既定でオフ（PC の管理画面で人が行う）。
 	_, isErr, text := env.mcpToolAt(env.server.cfg.MCPAPIPath, tok, "cms_update_site_structure", map[string]any{"front_sections": []any{}})
-	if !isErr || !strings.Contains(text, "公開サーバーではサイト構成を変更できません") {
+	if !isErr || !strings.Contains(text, "公開サーバーでは AI アプリから使えません") {
+		t.Fatalf("public-only update = %v %q", isErr, text)
+	}
+	// DB でオンになっていても、公開サーバーでは読者に見える状態を変える操作はすべてオフのまま（サイト構成は PC から反映する）。
+	env.allowMCPReaderActions("cms_update_site_structure")
+	_, isErr, text = env.mcpToolAt(env.server.cfg.MCPAPIPath, tok, "cms_update_site_structure", map[string]any{"front_sections": []any{}})
+	if !isErr || !strings.Contains(text, "公開サーバーでは AI アプリから使えません") {
 		t.Fatalf("public-only update = %v %q", isErr, text)
 	}
 	_, isErr, text = env.mcpToolAt(env.server.cfg.MCPAPIPath, tok, "cms_get_site_context", map[string]any{})
@@ -190,6 +201,7 @@ func TestMCPSiteStructureMarksRemoteDirty(t *testing.T) {
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
 	resetRemoteDirty(t, env.local)
+	env.local.allowMCPReaderActions("cms_update_site_structure")
 	token := issueMCPToken(env.local.loggedIn(admin), "admin", "30")
 	if isErr, text := env.local.mcpToolJSON(token, "cms_update_site_structure", map[string]any{"site_menu": []map[string]any{{"type": "articles"}}}, nil); isErr {
 		t.Fatalf("update: %s", text)
@@ -260,6 +272,7 @@ func TestMCPListMediaUsesLibrary(t *testing.T) {
 // 下書きに戻した記事はゴミ箱へ移せる。
 func TestMCPUnpublishReflectsAndDeleteMovesToTrash(t *testing.T) {
 	env := newTestEnv(t)
+	env.allowMCPReaderActions("cms_approve_and_publish", "cms_unpublish_article")
 	out := configureFolderReflect(t, env, 10*time.Millisecond)
 	id := seedArticle(t, env.db, article.Article{Title: "MCP取り下げ", Slug: "mcp-unpublish", ContentMarkdown: "取り下げる本文",
 		AuthorID: studentA.ID, Status: article.StatusReview})
@@ -315,6 +328,7 @@ func TestMCPUnpublishWithdrawsFromPublicServer(t *testing.T) {
 	if a := env.remote.mustGetArticle(id); a.Status != article.StatusPublished {
 		t.Fatalf("remote initial status = %q", a.Status)
 	}
+	env.local.allowMCPReaderActions("cms_unpublish_article")
 	token := issueMCPToken(ed, "editor", "30")
 	var res struct {
 		Warning string `json:"warning"`

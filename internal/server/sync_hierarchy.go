@@ -82,25 +82,27 @@ func syncHierarchyOf(a *article.Article) (*string, *int) {
 	return &parent, &order
 }
 
-// parentsFirst は記事の ID と親の ID の組 rows（送る順）を、親が同じ一覧にある子ページを親より後に送る順に並べ替える。
+// dependenciesFirst は記事の 一覧 rows を、同じ一覧にある親ページと翻訳元が先に届く順番にする。
 // それ以外の順は保つ。一括同期で子ページを親より先に送ると、公開サーバーで親が見つからず最上位に置かれるため。
 // 循環した階層（DB の直接編集）でも止まる。
-func parentsFirst(rows []idParent) []string {
-	byID := make(map[string]idParent, len(rows))
+func dependenciesFirst(rows []syncDependency) []string {
+	byID := make(map[string]syncDependency, len(rows))
 	for _, r := range rows {
 		byID[r.ID] = r
 	}
 	out := make([]string, 0, len(rows))
 	done := make(map[string]bool, len(rows))
 	visiting := make(map[string]bool)
-	var visit func(r idParent)
-	visit = func(r idParent) {
+	var visit func(r syncDependency)
+	visit = func(r syncDependency) {
 		if done[r.ID] || visiting[r.ID] {
 			return
 		}
 		visiting[r.ID] = true
-		if p, ok := byID[r.ParentID]; ok && r.ParentID != r.ID {
-			visit(p)
+		for _, id := range []string{r.ParentID, r.SourceArticleID} {
+			if dependency, ok := byID[id]; ok {
+				visit(dependency)
+			}
 		}
 		visiting[r.ID] = false
 		done[r.ID] = true
@@ -112,8 +114,9 @@ func parentsFirst(rows []idParent) []string {
 	return out
 }
 
-// idParent は記事の ID と親の ID（無ければ空）。
-type idParent struct {
-	ID       string `db:"id"`
-	ParentID string `db:"parent_id"`
+// syncDependency は記事の ID と親の ID（無ければ空）。
+type syncDependency struct {
+	ID              string `db:"id"`
+	ParentID        string `db:"parent_id"`
+	SourceArticleID string `db:"source_article_id"`
 }

@@ -200,6 +200,7 @@
     </p>
     {{else if $alsoRemote}}
     <p id="publish-scope-note" class="-mt-2 mb-4 text-right text-xs text-neutral-500">{{if $ja}}「公開する」を押すと、この PC で公開したうえで公開サーバーのサイトにも反映します。{{else}}"Publish" publishes on this PC and also updates the publish server's site.{{end}}</p>
+    {{if eq $.FlashKey "remote_publish_conflict"}}{{template "remote_resend_box" $d.RemoteSubmitButton}}{{end}}
     {{end}}
 
     <div id="offline-draft-banner" class="notice notice-warn hidden mb-4 p-4" role="alert"
@@ -575,7 +576,8 @@
           data-proposal-id="{{.ID}}" data-proposal-base="{{.Base}}" data-proposal-source="{{.SourceSeen}}" data-source-status="{{.SourceStatus}}"
           data-has-title="{{.HasTitle}}" data-has-excerpt="{{.HasExcerpt}}" data-has-body="{{.HasBody}}"
           data-has-slug="{{.HasSlug}}" data-slug="{{.Slug}}" data-category-id="{{if .CategoryID}}{{.CategoryID}}{{end}}" data-kind="{{.Kind}}"
-          data-lang="{{.Lang}}" data-translation-group-id="{{.TranslationGroupID}}" data-source-article-id="{{.SourceArticleID}}">
+          data-lang="{{.Lang}}" data-translation-group-id="{{.TranslationGroupID}}" data-source-article-id="{{.SourceArticleID}}"
+          data-has-featured-image="{{.HasFeaturedImage}}" data-featured-image="{{.FeaturedImage}}">
     <div class="flex items-center justify-between border-b border-neutral-200 px-5 py-3">
       <h2 id="proposal-modal-title" class="font-semibold text-neutral-800">{{.KindLabel}}</h2>
       <button type="button" data-proposal-close class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">{{if $ja}}閉じる{{else}}Close{{end}}</button>
@@ -603,7 +605,8 @@
         {{end}}
       </div>
       {{end}}
-      <p class="mb-3 text-xs text-neutral-500">{{if $ja}}<del class="diff-del">赤の取り消し線</del> は今の保存内容から消える部分、<ins class="diff-add">緑の下線</ins> は案で入る部分です。AIアプリの側で承認しても記事は変わりません。ここで確かめて保存したときだけ記事に入ります。{{else}}<del class="diff-del">Red strikethrough</del> marks text removed from the current saved content, and <ins class="diff-add">green underline</ins> marks text added by the proposal. Approving in the AI app does not change the article; it changes only when you check and save it here.{{end}}</p>
+      {{/* 文字の差分がある案だけ、取り消し線・下線の見方を添える（アイキャッチ画像だけの案には差分の表示が無い）。 */}}
+      <p class="mb-3 text-xs text-neutral-500">{{if or .HasTitle .HasExcerpt .HasBody}}{{if $ja}}<del class="diff-del">赤の取り消し線</del> は今の保存内容から消える部分、<ins class="diff-add">緑の下線</ins> は案で入る部分です。{{else}}<del class="diff-del">Red strikethrough</del> marks text removed from the current saved content, and <ins class="diff-add">green underline</ins> marks text added by the proposal. {{end}}{{end}}{{if $ja}}AIアプリの側で承認しても記事は変わりません。ここで確かめて保存したときだけ記事に入ります。{{else}}Approving in the AI app does not change the article; it changes only when you check and save it here.{{end}}</p>
       {{if .HasTitle}}
       <div class="mb-1 text-xs font-semibold text-neutral-500">{{if $ja}}タイトル{{else}}Title{{end}}</div>
       <div id="proposal-title-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm">{{.TitleDiff}}</div>
@@ -615,6 +618,20 @@
       {{if .HasBody}}
       <div class="mb-1 text-xs font-semibold text-neutral-500">{{if $ja}}本文{{else}}Body{{end}}</div>
       <div id="proposal-body-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 font-mono text-sm leading-relaxed">{{.BodyDiff}}</div>
+      {{end}}
+      {{if .HasFeaturedImage}}
+      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "proposal_featured_image"}}</div>
+      <div id="proposal-featured-image" class="mb-4 flex flex-wrap items-center gap-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-xs text-neutral-700">
+        <figure class="flex flex-col items-start gap-1">
+          {{with .FeaturedImageFrom}}<img src="{{.}}" alt="" class="h-16 w-28 rounded object-cover">{{else}}<span class="flex h-16 w-28 items-center justify-center rounded border border-dashed border-neutral-300 bg-white">{{$.T "proposal_featured_image_none"}}</span>{{end}}
+          <figcaption>{{$.T "proposal_featured_image_current"}}</figcaption>
+        </figure>
+        <span aria-hidden="true" class="text-neutral-400">&rarr;</span>
+        <figure class="flex flex-col items-start gap-1">
+          {{with .FeaturedImage}}<img src="{{.}}" alt="" class="h-16 w-28 rounded object-cover">{{else}}<span class="flex h-16 w-28 items-center justify-center rounded border border-dashed border-neutral-300 bg-white">{{$.T "proposal_featured_image_none"}}</span>{{end}}
+          <figcaption>{{$.T "proposal_featured_image_proposed"}}</figcaption>
+        </figure>
+      </div>
       {{end}}
       {{if .Others}}
       <div class="mb-1 text-xs font-semibold text-neutral-500">{{if $ja}}そのほかの変更{{else}}Other changes{{end}}</div>
@@ -683,7 +700,7 @@
 </div>
 {{end}}
 
-{{define "scripts"}}{{$ja := ne .Lang "en"}}{{template "katex_assets"}}{{template "mermaid_assets"}}<script src="{{asset "js/offline_draft.js"}}" defer></script><script src="{{asset "js/editor.js"}}"></script><script src="{{asset "js/social.js"}}"></script>{{if not .Data.ReadOnly}}<script src="{{asset "js/media_picker.js"}}"></script><script src="{{asset "js/gallery_modal.js"}}"></script>{{end}}{{if .Data.RemoteSync.CanSubmit}}{{template "remote_sync_assets"}}{{end}}
+{{define "scripts"}}{{$ja := ne .Lang "en"}}{{template "katex_assets"}}{{template "mermaid_assets"}}<script src="{{asset "js/offline_draft.js"}}" defer></script><script src="{{asset "js/editor.js"}}"></script><script src="{{asset "js/social.js"}}"></script>{{if not .Data.ReadOnly}}<script src="{{asset "js/media_picker.js"}}"></script><script src="{{asset "js/gallery_modal.js"}}"></script>{{end}}{{if or .Data.RemoteSync.CanSubmit (and .Data.RemoteSync.CanPublish (eq .FlashKey "remote_publish_conflict"))}}{{template "remote_sync_assets"}}{{end}}
 <script>
 // 「日時を決めて予約」の入力欄は、開いているときだけ送る。「この日時に予約する」以外のボタン（「公開する」など）で
 // 送るときは外し、日時を入れたまま「公開する」を押しても今すぐ公開する。
@@ -846,17 +863,19 @@
       });
     })
     .then(function (data) {
+      if (!data.diff || typeof data.diff.changed !== 'boolean') {
+        // 差分が無い応答は成功扱いせず、置き換えを中止して通常のエラーとして通知する。
+        // 空の編集欄でもここで止める（hasContent 分岐より前）。
+        showTranslationNotification('{{$.T "translate_diff_unreadable"}}', true);
+        return;
+      }
       if (!hasContent) {
         applyTranslation(data);
         return;
       }
-      if (data.diff && !data.diff.changed) {
+      if (!data.diff.changed) {
         showTranslationNotification('{{if $ja}}AI翻訳の結果は、編集欄の内容と同じでした。{{else}}The AI translation is the same as the editor content.{{end}}', false);
         return;
-      }
-      if (!data.diff) {
-        // 差分が返らない古いサーバーでも、確かめずに置き換えない。
-        data.diff = { title_html: '', excerpt_html: '', body_html: '' };
       }
       confirmTranslation(data);
     })
@@ -905,6 +924,7 @@
         if (group) group.value = d.translationGroupId;
       }
       if (d.sourceArticleId) setField('source-article-id', d.sourceArticleId);
+      if (d.hasFeaturedImage === 'true') document.dispatchEvent(new CustomEvent('cms:set-featured-image', { detail: { url: d.featuredImage || '' } }));
       document.getElementById('proposal-id').value = d.proposalId;
       document.getElementById('proposal-base').value = d.proposalBase;
       document.getElementById('proposal-source').value = d.proposalSource || '';

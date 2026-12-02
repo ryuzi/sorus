@@ -278,15 +278,22 @@ func connectDesktopTo(t *testing.T, url string, role auth.Role) (*testEnv, *clie
 	return local, pc
 }
 
-// 数字の読み出しを知らない古い公開サーバー（server_info に analytics が無い・server_info 自体を知らない）では、公開サーバーの
-// 出どころを使わず、今までどおり「この PC では数えられない」案内を出す。理由の1行は出さず、analytics_report も送らない。
-// 対応していない結果は 5 分覚え、過ぎたら確かめ直す（公開サーバーを更新したら出る）。
+// 公開サーバーの server_info が無い・読めない・対応していない（古い公開サーバーなど）ときは、無通知で切り替えず、
+// 通常の接続/応答エラーとして理由の1行を出す。analytics_report は送らない。取得できなかったことは 2 分、
+// 対応していないと分かった結果は 5 分覚え、過ぎたら確かめ直す（公開サーバーを更新したら出る）。
 func TestRemoteAnalyticsOldServer(t *testing.T) {
-	for name, infoStatus := range map[string]int{"without analytics flag": http.StatusOK, "without server_info": http.StatusBadRequest} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		infoStatus int
+		recheck    time.Duration
+	}{
+		{"without analytics flag", http.StatusOK, 6 * time.Minute},
+		{"without server_info", http.StatusBadRequest, 3 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			advance := useAdvancingClock(t)
 			old := fakeSyncServer(t, func(action string) (int, string) {
-				if action == SyncActionServerInfo && infoStatus == http.StatusOK {
+				if action == SyncActionServerInfo && tc.infoStatus == http.StatusOK {
 					return http.StatusOK, `{"action":"server_info","schedule":true,"custom_themes":true}`
 				}
 				return http.StatusBadRequest, `{"message":"未対応の action です"}`
@@ -296,27 +303,31 @@ func TestRemoteAnalyticsOldServer(t *testing.T) {
 			for range 3 {
 				res := pc.get("/admin")
 				expectStatus(t, res, http.StatusOK)
-				expectContains(t, res.Body, `id="analytics-unmeasurable"`)
-				expectNotContains(t, res.Body, `id="analytics-notice"`, "公開サーバーが数えた数字です")
+				expectContains(t, res.Body, `id="analytics-unmeasurable"`, `id="analytics-notice"`,
+					"公開サーバーに接続できず、公開サーバーが数えた数字を取得できませんでした")
+				expectNotContains(t, res.Body, "公開サーバーが数えた数字です")
 				expectStatus(t, pc.get("/admin/articles"), http.StatusOK)
 			}
 			if n, m := old.count(SyncActionServerInfo), old.count(SyncActionAnalyticsReport); n != 1 || m != 0 {
 				t.Errorf("server_info = %d, analytics_report = %d; want 1 and 0", n, m)
 			}
-			if strings.Contains(logs.String(), "analytics") {
-				t.Errorf("an old public server produced analytics warnings:\n%s", logs.String())
+			// 無通知の切り替えはしないため、失敗は警告のログに残る。
+			if !strings.Contains(logs.String(), "analytics") {
+				t.Errorf("an old public server produced no analytics warnings:\n%s", logs.String())
 			}
-			advance(6 * time.Minute)
+			advance(tc.recheck)
 			pc.get("/admin")
 			if n := old.count(SyncActionServerInfo); n != 2 {
-				t.Errorf("server_info after 6 minutes = %d, want 2 (rechecked)", n)
+				t.Errorf("server_info after %v = %d, want 2 (rechecked)", tc.recheck, n)
 			}
 
-			// ライターの招待でも、古い公開サーバーなら招待の理由は出さない（数字を読めるかを先に確かめる）。
+			// ライターの招待でも、読み出せない理由（公開サーバーの応答の問題）を出し、英語でも同じ。
 			_, writer := connectDesktopTo(t, old.srv.URL, auth.RoleWriter)
 			res := writer.get("/admin")
-			expectContains(t, res.Body, `id="analytics-unmeasurable"`)
-			expectNotContains(t, res.Body, `id="analytics-notice"`)
+			expectContains(t, res.Body, `id="analytics-unmeasurable"`, `id="analytics-notice"`,
+				"公開サーバーに接続できず、公開サーバーが数えた数字を取得できませんでした")
+			writer.useEnglish()
+			expectContains(t, writer.get("/admin").Body, "Could not connect to your publish server")
 		})
 	}
 }

@@ -204,7 +204,7 @@ func TestRemotePushBuiltinThemeSendsNoFiles(t *testing.T) {
 	local, _ := newCustomThemeEnv(t, nil)
 	local.setTheme("news")
 	fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
-		return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"news","site_menu":[],"front_cards":[]}}`
+		return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"news","site_menu":[],"site_footer_menu":[],"front_sections":[],"show_author":true,"ai_enabled":true}}`
 	})
 	configureFake(t, local, fake)
 	pushRemoteSettings(t, local.loggedIn(admin), http.StatusOK)
@@ -384,7 +384,10 @@ func TestSyncSettingsThemeInstallFailureKeepsSettings(t *testing.T) {
 	beforeTheme, beforeName := env.remote.setting("theme"), optionalSetting(t, env.remote, "site_name")
 	res := env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, nil)
 	expectStatus(t, res, http.StatusBadGateway)
-	expectContains(t, jsonMessage(t, res), "配置できませんでした", "変更していません")
+	// 公開サーバーの文言は出さず、結果コードの訳（5xx）と反映不明の案内で伝える。
+	msg := jsonMessage(t, res)
+	expectContains(t, msg, "公開サーバーでエラーが発生しました（500）", "分かりません")
+	expectNotContains(t, msg, "配置できませんでした")
 	if got := env.remote.setting("theme"); got != beforeTheme {
 		t.Errorf("remote theme = %q after a failed install, want %q", got, beforeTheme)
 	}
@@ -545,7 +548,7 @@ func TestRemotePushRejectsUnsendableThemeLocally(t *testing.T) {
 			configureFake(t, local, fake)
 			res := local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, nil)
 			expectStatus(t, res, http.StatusUnprocessableEntity)
-			expectContains(t, jsonMessage(t, res), tc.want, settingsNotSentNote)
+			expectContains(t, jsonMessage(t, res), tc.want, "公開サーバーの設定とテーマは変更していません。")
 			if seen := fake.requests(); seen != "" {
 				t.Errorf("requests were sent: %.300s", seen)
 			}
@@ -555,31 +558,70 @@ func TestRemotePushRejectsUnsendableThemeLocally(t *testing.T) {
 
 // 公開サーバーの sorus が古く、独自テーマのファイルを受け取れないときは、設定も送らずに更新を案内する
 // （古い公開サーバーはテーマのファイルを無視して設定だけを変えてしまうため）。
-func TestRemotePushCustomThemeToOldServer(t *testing.T) {
-	for name, info := range map[string]func() (int, string){
-		"server_info unknown": func() (int, string) {
-			return http.StatusBadRequest, `{"message":"未対応の action です: \"server_info\""}`
-		},
-		"no custom_themes": func() (int, string) { return http.StatusOK, `{"action":"server_info","schedule":true}` },
+// 独自テーマの受け取りに対応していない公開サーバーには、テーマのファイルを送らず、何も変えずに止める。
+func TestRemotePushCustomThemeWithoutSupport(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		info func() (int, string)
+		want []string
+	}{
+		{"server_info unknown",
+			func() (int, string) {
+				return http.StatusBadRequest, `{"message":"未対応の action です: \"server_info\""}`
+			},
+			[]string{"要求が正しくありません", "公開サーバーの設定とテーマは変更していません。"}},
+		{"no custom_themes",
+			func() (int, string) { return http.StatusOK, `{"action":"server_info","schedule":true}` },
+			[]string{"受け取れるか確認できなかった", "ペーパー", "公開サーバーの設定とテーマは変更していません", "公開サーバーの SORUS を更新"}},
+		{"action mismatch",
+			func() (int, string) {
+				return http.StatusOK, `{"action":"server_info_old","schedule":true,"custom_themes":true}`
+			},
+			[]string{"受け取れるか確認できなかった", "ペーパー", "公開サーバーの設定とテーマは変更していません"}},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			local, _ := newCustomThemeEnv(t, func(dir string) { writeTestTheme(t, dir, "paper", "ペーパー") })
 			local.setTheme("paper")
 			fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
 				if req.Action == SyncActionServerInfo {
-					return info()
+					return tc.info()
 				}
 				return http.StatusOK, `{"action":"sync_settings","settings":{"site_menu":[],"front_cards":[]}}`
 			})
 			configureFake(t, local, fake)
 			res := local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, nil)
 			expectStatus(t, res, http.StatusBadGateway)
-			expectContains(t, jsonMessage(t, res), "公開サーバーの SORUS が古い", "ペーパー", "更新", settingsNotSentNote)
+			msg := jsonMessage(t, res)
+			expectContains(t, msg, tc.want...)
+			// 事前確認で止めたときは「反映しました」とは言わず、sync_settings も送らない。
+			expectNotContains(t, msg, "反映しました")
 			if seen := fake.requests(); strings.Contains(seen, SyncActionSyncSettings) {
-				t.Errorf("settings were sent to an old server: %.300s", seen)
+				t.Errorf("settings were sent to an unsupported server: %.300s", seen)
 			}
 		})
 	}
+	t.Run("english precheck failure is not sent", func(t *testing.T) {
+		local, _ := newCustomThemeEnv(t, func(dir string) { writeTestTheme(t, dir, "paper", "ペーパー") })
+		local.setTheme("paper")
+		fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
+			if req.Action == SyncActionServerInfo {
+				return http.StatusOK, `{"action":"server_info","schedule":true}`
+			}
+			return http.StatusOK, `{"action":"sync_settings","settings":{"site_menu":[],"front_cards":[]}}`
+		})
+		configureFake(t, local, fake)
+		en := local.loggedIn(admin)
+		en.useEnglish()
+		res := en.postJSON("/admin/remote/settings/push", nil, nil)
+		expectStatus(t, res, http.StatusBadGateway)
+		msg := jsonMessage(t, res)
+		expectContains(t, msg, "could not confirm that the public server can receive",
+			"were not changed", "Update SORUS on the public server")
+		expectNotContains(t, msg, "were pushed")
+		if seen := fake.requests(); strings.Contains(seen, SyncActionSyncSettings) {
+			t.Errorf("settings were sent to an unsupported server: %.300s", seen)
+		}
+	})
 }
 
 // 通信に失敗したときは、何も変わっていないのか、反映されたかどうか分からないのかを伝える。分からないときは
@@ -593,32 +635,37 @@ func TestRemotePushCustomThemeFailures(t *testing.T) {
 		closed     bool
 		wantStatus int
 		want       []string
+		notWant    []string
 		flag       string
 	}{
 		{name: "server unreachable", closed: true, wantStatus: http.StatusBadGateway,
-			want: []string{"接続できませんでした", settingsNotSentNote}, flag: "not_sent"},
+			want: []string{"接続できませんでした", "公開サーバーの設定とテーマは変更していません。"}, flag: "not_sent"},
 		{name: "server_info fails", info: func() (int, string) { return http.StatusInternalServerError, `` }, wantStatus: http.StatusBadGateway,
-			want: []string{settingsNotSentNote}, flag: "not_sent"},
+			want: []string{"公開サーバーの設定とテーマは変更していません。"}, flag: "not_sent"},
 		{name: "connection dropped after sending", settings: func(SyncRequest) (int, string) { return fakeDropConnection, "" },
 			wantStatus: http.StatusBadGateway, want: []string{"分かりません", "もう一度"}, flag: "outcome_unknown"},
 		{name: "generic server error", settings: func(SyncRequest) (int, string) {
 			return http.StatusInternalServerError, `{"message":"Internal Server Error"}`
 		},
-			wantStatus: http.StatusBadGateway, want: []string{"分かりません"}, flag: "outcome_unknown"},
+			wantStatus: http.StatusBadGateway, want: []string{"公開サーバーでエラーが発生しました（500）", "分かりません"},
+			notWant: []string{"Internal Server Error"}, flag: "outcome_unknown"},
 		{name: "proxy timeout", settings: func(SyncRequest) (int, string) { return http.StatusGatewayTimeout, `` },
 			wantStatus: http.StatusBadGateway, want: []string{"分かりません"}, flag: "outcome_unknown"},
 		{name: "server explains a failure", settings: func(SyncRequest) (int, string) {
 			return http.StatusInternalServerError, `{"message":"公開サーバーで独自テーマ「ペーパー」を配置できませんでした。設定とテーマは変更していません。もう一度お試しください"}`
-		}, wantStatus: http.StatusBadGateway, want: []string{"配置できませんでした", "変更していません"}},
+		}, wantStatus: http.StatusBadGateway, want: []string{"公開サーバーでエラーが発生しました（500）", "分かりません"},
+			notWant: []string{"配置できませんでした"}, flag: "outcome_unknown"},
 		{name: "server could not undo the replacement", settings: func(SyncRequest) (int, string) {
 			b, _ := json.Marshal(map[string]string{"message": syncThemeNotRestoredMessage("ペーパー", "独自テーマ「%s」を配置できず、前の版も元の場所に戻せませんでした。")})
 			return http.StatusInternalServerError, string(b)
-		}, wantStatus: http.StatusBadGateway, want: []string{"前の版も元の場所に戻せませんでした", "設定は変更していません", "もう一度「公開サーバーへ反映する」を押す"}},
+		}, wantStatus: http.StatusBadGateway, want: []string{"公開サーバーでエラーが発生しました（500）", "分かりません"},
+			notWant: []string{"前の版も元の場所に戻せませんでした", "公開サイトの見た目が崩れる"}, flag: "outcome_unknown"},
 		{name: "rejected", settings: func(SyncRequest) (int, string) {
 			return http.StatusUnprocessableEntity, `{"message":"独自テーマ「paper」の形式（theme.json・theme.css）が正しくないため、公開サーバーで受け付けませんでした"}`
-		}, wantStatus: http.StatusBadGateway, want: []string{"受け付けませんでした", settingsRejectedNote}, flag: "not_sent"},
+		}, wantStatus: http.StatusBadGateway, want: []string{"要求が正しくありません", "公開サーバーの設定とテーマは変更されていません"},
+			notWant: []string{"受け付けませんでした"}, flag: "not_sent"},
 		{name: "too large for the server", settings: func(SyncRequest) (int, string) { return http.StatusRequestEntityTooLarge, `` },
-			wantStatus: http.StatusBadGateway, want: []string{"大きすぎて", "プロキシ", settingsRejectedNote}, flag: "not_sent"},
+			wantStatus: http.StatusBadGateway, want: []string{"大きすぎて", "プロキシ", "公開サーバーの設定とテーマは変更されていません"}, flag: "not_sent"},
 		{name: "theme not confirmed", settings: func(SyncRequest) (int, string) {
 			return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"paper","site_menu":[],"front_cards":[]}}`
 		}, wantStatus: http.StatusBadGateway, want: []string{"サイト基本設定は公開サーバーへ反映しました", "確かめられませんでした"}, flag: "partial"},
@@ -646,7 +693,13 @@ func TestRemotePushCustomThemeFailures(t *testing.T) {
 			}
 			res := local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, nil)
 			expectStatus(t, res, tc.wantStatus)
-			expectContains(t, jsonMessage(t, res), tc.want...)
+			msg := jsonMessage(t, res)
+			expectContains(t, msg, tc.want...)
+			for _, ng := range tc.notWant {
+				if strings.Contains(msg, ng) {
+					t.Errorf("message shows the public server's wording %q: %q", ng, msg)
+				}
+			}
 			var flags map[string]any
 			if err := json.Unmarshal([]byte(res.Body), &flags); err != nil {
 				t.Fatal(err)

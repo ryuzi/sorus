@@ -7,13 +7,32 @@
         class="btn btn-secondary btn-md">
   {{if $ja}}原稿を下書きとして提出{{else}}Submit manuscript as draft{{end}}
 </button>
-{{/* 提出したときに、公開サーバーの記事が PC で取得した後に変わっていた（409・code: conflict）ときの差分の画面。
-     中身（差分の行）は remote_sync.js が応答から入れる。「サーバー版を取り込む」は /admin/remote/pending/:id/pull-latest、
-     「この PC の内容で上書き提出」は応答の server_updated_at を base_updated_at に付けて提出し直す。 */}}
+{{template "remote_conflict_dialog" .}}
+{{end}}{{end}}
+
+{{/* remote_resend_box は編集者向けの「公開サーバーへ送り直す」。この PC で公開した記事を公開サーバーへ送ろうとしたが、公開サーバーで
+     記事が変わっていたため送らなかったとき（通知 remote_publish_conflict。保存のあとと、一括同期の結果から開いたとき）に出す。
+     押すと POST /admin/remote/articles/:id/publish で送り直し、食い違いがあれば違いの画面（remote_conflict_dialog）を開く。 */}}
+{{define "remote_resend_box"}}{{if .ArticleID}}
+<div id="remote-resend-box" class="notice notice-warn mb-4 flex flex-wrap items-center justify-between gap-2 text-sm" data-remote-resend-box>
+  <p class="min-w-0">{{.T "remote_resend_help"}}</p>
+  <button type="button" id="remote-resend-button" data-remote-resend="{{.ArticleID}}" class="btn btn-primary btn-sm">{{.T "remote_resend_button"}}</button>
+</div>
+{{template "remote_conflict_dialog" .}}
+{{end}}{{end}}
+
+{{/* remote_conflict_dialog は、記事を公開サーバーへ送ったときに、公開サーバーの記事がこの PC で最後に送った・取り込んだ後に変わって
+     いた（409・code: conflict）ときの違いの画面。書き手の提出と編集者の送り直しで同じものを使う。中身（差分の行）は remote_sync.js が
+     応答から入れる。「サーバー版を取り込む」は /admin/remote/pending/:id/pull-latest でこの PC の記事を公開サーバーの記事で置き換え、
+     「この PC の内容で上書き」は応答の server_updated_at を base_updated_at に付けて、同じ操作（提出・送り直し）をもう一度送る。 */}}
+{{define "remote_conflict_dialog"}}{{$ja := ne .Lang "en"}}
 <dialog id="remote-conflict-modal" data-remote-conflict="{{.ArticleID}}" class="ai-modal w-[min(56rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="remote-conflict-title"
         data-label-local="{{if $ja}}この PC{{else}}This PC{{end}}" data-label-server="{{if $ja}}公開サーバー{{else}}Publish server{{end}}"
         data-label-same="{{if $ja}}（同じ行 %s 行）{{else}}(%s unchanged lines){{end}}"
-        data-pull-confirm="{{if $ja}}この PC の内容は公開サーバーの版に置き換わります（今の内容は履歴に残ります）。取り込みますか？{{else}}Replace this PC's content with the publish server's version? The current content stays in the history.{{end}}">
+        data-pull-confirm="{{if $ja}}この PC の内容を公開サーバーの版に置き換えます。{{else}}This PC's content will be replaced with the publish server's version.{{end}}"
+        data-pull-history="{{.T "remote_overwrite_history"}}"
+        data-pull-lost="{{.T "remote_overwrite_lost"}}"
+        data-pull-question="{{if $ja}}取り込みますか？{{else}}Use the server version?{{end}}" data-list-sep="{{if $ja}}、{{else}}, {{end}}">
   <div class="border-b border-neutral-200 px-5 py-3">
     <h2 id="remote-conflict-title" class="font-semibold text-neutral-900">{{if $ja}}公開サーバー側が新しく更新されています{{else}}The publish server has a newer version{{end}}</h2>
     <p class="mt-0.5 text-xs text-neutral-500" data-remote-conflict-meta></p>
@@ -23,14 +42,26 @@
       <thead><tr><th class="px-2 py-1 text-left font-semibold text-neutral-500" data-remote-conflict-left></th><th class="px-2 py-1 text-left font-semibold text-neutral-500" data-remote-conflict-right></th></tr></thead>
       <tbody class="divide-y divide-neutral-100 font-mono" data-remote-conflict-rows></tbody>
     </table>
+    {{/* タイトル・本文のほかに違う項目。どちらを選んでも、選ばなかった側の値は置き換わる。 */}}
+    <div class="mt-4" data-remote-conflict-fields-box hidden>
+      <h3 class="text-xs font-semibold text-neutral-700">{{if $ja}}ほかに違う項目（選ばなかった側の値は置き換わります）{{else}}Other fields that differ (the side you do not choose is replaced){{end}}</h3>
+      <table class="mt-1 w-full table-fixed border-collapse text-xs">
+        <thead><tr>
+          <th class="w-1/5 px-2 py-1 text-left font-semibold text-neutral-500">{{if $ja}}項目{{else}}Field{{end}}</th>
+          <th class="px-2 py-1 text-left font-semibold text-neutral-500">{{if $ja}}この PC{{else}}This PC{{end}}</th>
+          <th class="px-2 py-1 text-left font-semibold text-neutral-500">{{if $ja}}公開サーバー{{else}}Publish server{{end}}</th>
+        </tr></thead>
+        <tbody class="divide-y divide-neutral-100" data-remote-conflict-fields></tbody>
+      </table>
+    </div>
   </div>
   <div class="flex flex-wrap justify-end gap-2 border-t border-neutral-200 px-5 py-3">
     <button type="button" class="btn btn-secondary btn-md" data-remote-conflict-close>{{if $ja}}やめる{{else}}Cancel{{end}}</button>
     <button type="button" class="btn btn-secondary btn-md" data-remote-conflict-pull>{{if $ja}}サーバー版を取り込む{{else}}Use the server version{{end}}</button>
-    <button type="button" class="btn btn-primary btn-md" data-remote-conflict-overwrite>{{if $ja}}この PC の内容で上書き提出{{else}}Overwrite with this PC's version{{end}}</button>
+    <button type="button" class="btn btn-primary btn-md" data-remote-conflict-overwrite>{{if $ja}}この PC の内容で上書き{{else}}Overwrite with this PC's version{{end}}</button>
   </div>
 </dialog>
-{{end}}{{end}}
+{{end}}
 
 {{/* remote_pending_panel は編集者向けの「校閲待ち・公開待ち（公開サーバー）」。ダッシュボードに置く唯一の公開サーバーの
      一覧で、ここで中身を確かめて承認・公開・予約でき、差分を見てこの PC に受け取る「届いた原稿」の画面への入口も持つ。

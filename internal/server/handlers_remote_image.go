@@ -87,7 +87,7 @@ func (s *Server) handleRemoteUpload(c echo.Context) error {
 	if !syncImageNamePattern.MatchString(name) {
 		return echo.NewHTTPError(http.StatusNotFound, "画像が見つかりません")
 	}
-	cfg, err := s.requireRemote(auth.CanFetchPending, "校閲待ちの記事の取得")
+	cfg, err := s.requireRemote(string(language(c)), auth.CanFetchPending, "remote_action_fetch")
 	if err != nil {
 		return err
 	}

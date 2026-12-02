@@ -17,11 +17,11 @@ import (
 // PC から、接続した公開サーバーの設定（閲覧制限・メンテナンス表示）を確認・変更する仕組みの共通部分。設定ごとの違いは
 // remoteSetting（失敗の伝え方）と各ファイル（PC 側 handlers_remote_site_access.go・handlers_remote_maintenance.go、
 // 公開サーバー側 handlers_sync_site_access.go・maintenance.go）。独自テーマは「公開サーバーへ反映する」（sync_settings）
-// で送り、古い公開サーバーの見分け方（remoteActionUnsupported）だけを共有する。
+// で送る。PC と公開サーバーは同じ版で動かすため、古い版向けの見分け方は持たない。
 //
-// 設定の状態はこの PC に保存せず、公開サーバーが返した状態だけを表示する。応答が送った action のものでない・読めないとき、
-// 古い公開サーバー（未対応の action）のときは「分からない」とし、成功とは見せない。変更を送った後に応答が無い・読めない・
-// 公開サーバーのエラー（5xx）なら反映されたかどうか分からないと伝え、自動ではやり直さない。
+// 設定の状態はこの PC に保存せず、公開サーバーが返した状態だけを表示する。応答が送った action のものでない・読めないときは
+// 「分からない」とし、成功とは見せない。変更を送った後に応答が無い・読めない・公開サーバーのエラー（5xx）なら
+// 反映されたかどうか分からないと伝え、自動ではやり直さない。
 
 const (
 	// remoteSettingTimeout は公開サーバーへの1回の要求の制限時間。
@@ -43,21 +43,21 @@ const (
 	remotePhaseSent
 )
 
-// remoteSetting は、公開サーバーの設定1つの失敗の伝え方（i18n のキー）。unsupported は古い公開サーバーへの案内、
-// outcomeUnknown は送った後で結果が分からないとき、notSent は送る前の確認で失敗したとき、rejected は送ったが公開サーバーが
-// 断ったときに続ける文（notSent・rejected は空なら続けない）。200 の応答を読めなかったとき（JSON が壊れているなど）は、
+// remoteSetting は、公開サーバーの設定1つの失敗の伝え方（i18n のキー）。outcomeUnknown は送った後で結果が
+// 分からないとき、notSent は送る前の確認で失敗したとき、rejected は送ったが公開サーバーが断ったときに続ける文
+// （notSent・rejected は空なら続けない）。200 の応答を読めなかったとき（JSON が壊れているなど）は、
 // 段階によらず「応答を読み取れませんでした」と伝える。
 type remoteSetting struct {
-	unsupported, outcomeUnknown, notSent, rejected string
+	outcomeUnknown, notSent, rejected string
 }
 
 var (
 	siteAccessRemote = remoteSetting{
-		unsupported: "remote_access_unsupported", outcomeUnknown: "remote_access_outcome_unknown", notSent: "remote_access_not_sent"}
+		outcomeUnknown: "remote_access_outcome_unknown", notSent: "remote_access_not_sent"}
 	maintenanceRemote = remoteSetting{
-		unsupported: "remote_maint_unsupported", outcomeUnknown: "remote_maint_outcome_unknown", rejected: "remote_maint_not_changed"}
+		outcomeUnknown: "remote_maint_outcome_unknown", rejected: "remote_maint_not_changed"}
 	maintenancePageRemote = remoteSetting{
-		unsupported: "remote_maint_unsupported", outcomeUnknown: "remote_maint_page_outcome_unknown", rejected: "remote_maint_page_not_changed"}
+		outcomeUnknown: "remote_maint_page_outcome_unknown", rejected: "remote_maint_page_not_changed"}
 )
 
 // remoteSettingFailure は公開サーバーの設定の確認・変更の失敗の応答に共通の項目。設定ごとの応答に埋め込む。
@@ -76,10 +76,10 @@ func remoteFailed(message string, remoteStatus int) remoteSettingFailure {
 }
 
 // remoteSettingRequest は公開サーバーの設定の画面からの要求の前処理。応答を保存させず（no-store）、ローカルの管理者が
-// 管理者のトークンで接続しているかを確かめる（action は断るときの説明に使う操作の名前）。
-func (s *Server) remoteSettingRequest(c echo.Context, action string) (remoteConfig, i18n.Lang, error) {
+// 管理者のトークンで接続しているかを確かめる（actionKey は断るときの操作の名前の辞書キー）。
+func (s *Server) remoteSettingRequest(c echo.Context, actionKey string) (remoteConfig, i18n.Lang, error) {
 	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	cfg, err := s.requireRemote(auth.CanSyncSettings, action)
+	cfg, err := s.requireRemote(string(language(c)), auth.CanSyncSettings, actionKey)
 	return cfg, language(c), err
 }
 
@@ -97,11 +97,6 @@ func callRemoteSetting(ctx context.Context, cfg remoteConfig, req SyncRequest, o
 	return nil
 }
 
-// remoteActionUnsupported は公開サーバーが、送った action を知らない（古い公開サーバー）と断ったかを返す。
-func remoteActionUnsupported(re *remoteError) bool {
-	return re.Status == http.StatusBadRequest && strings.HasPrefix(re.Message, "未対応の action")
-}
-
 // asRemoteError は err が公開サーバーとの通信の失敗（remoteError）ならそれを返し、原因があればログに残す。
 func asRemoteError(c echo.Context, err error) (*remoteError, bool) {
 	var re *remoteError
@@ -115,13 +110,12 @@ func asRemoteError(c echo.Context, err error) (*remoteError, bool) {
 }
 
 // failure は公開サーバーとの通信の失敗 re を、段階 phase に合わせて利用者に見せる失敗にする。
+// 文言は lang の言葉で結果コードから引き、公開サーバーの応答の文言は見せない。
 func (rs remoteSetting) failure(lang i18n.Lang, re *remoteError, phase remotePhase) remoteSettingFailure {
 	l := string(lang)
 	sent := phase == remotePhaseSent
-	f := remoteFailed(re.Message, re.Status)
+	f := remoteFailed(remoteErrorText(l, re.Status, syncResultCode(re.Status, re.Code)), re.Status)
 	switch {
-	case remoteActionUnsupported(re):
-		f.Message = i18n.Translate(l, rs.unsupported)
 	case re.Code == remoteCodeUnreadable || re.Status == http.StatusOK:
 		f.Message = i18n.Translate(l, "remote_access_unreadable")
 		f.OutcomeUnknown = sent

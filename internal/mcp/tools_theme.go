@@ -80,10 +80,11 @@ func (s *Server) themeTools() []*tool {
 				Name:  "cms_install_theme",
 				Title: "テーマの取り込み",
 				Description: "GitHub・GitLab のリポジトリ URL、https の .zip の URL、または Base64 で符号化した Zip から独自テーマを取り込みます。" +
-					"url と zip_base64 のどちらか一方を指定してください。同じ ID の独自テーマは置き換えます（適用はしません。適用は cms_activate_theme）。管理者のみ実行できます。",
+					"url と zip_base64 のどちらか一方を指定してください。同じ ID の独自テーマは置き換えます（適用はしません。適用は cms_activate_theme）。" +
+					"公開サイトに適用中のテーマを置き換えると見た目がすぐ変わるため、その取り込みはテーマの適用（cms_activate_theme）もオンのときだけできます。管理者のみ実行できます。" + readerActionNote,
 				InputSchema: objectSchema(map[string]any{
 					"url":        stringProp("取り込み元の URL（GitHub・GitLab のリポジトリ、または https の .zip）"),
-					"zip_base64": stringProp("テーマの Zip を Base64 で符号化した文字列（theme.json と theme.css を含むこと）"),
+					"zip_base64": stringProp(fmt.Sprintf("テーマの Zip を Base64 で符号化した文字列（theme.json と theme.css を含むこと。Zip は %s まで）", formatMB(theme.MaxArchiveSize))),
 				}),
 				Annotations: &toolAnnotations{Title: "テーマの取り込み", OpenWorldHint: true},
 			},
@@ -93,7 +94,7 @@ func (s *Server) themeTools() []*tool {
 			info: toolInfo{
 				Name:        "cms_activate_theme",
 				Title:       "テーマの適用",
-				Description: "公開サイトに適用するテーマを切り替えます。theme_id は cms_list_themes で確認してください。管理者のみ実行できます。",
+				Description: "公開サイトに適用するテーマを切り替えます。theme_id は cms_list_themes で確認してください。管理者のみ実行できます。" + readerActionNote,
 				InputSchema: objectSchema(map[string]any{
 					"theme_id": stringProp("適用するテーマの ID"),
 				}, "theme_id"),
@@ -105,7 +106,7 @@ func (s *Server) themeTools() []*tool {
 			info: toolInfo{
 				Name:        "cms_uninstall_theme",
 				Title:       "テーマの削除",
-				Description: "取り込んだ独自テーマを削除します。ビルトインテーマと適用中のテーマは削除できません。管理者のみ実行できます。",
+				Description: "取り込んだ独自テーマを削除します。ビルトインテーマと適用中のテーマは削除できません。管理者のみ実行できます。" + readerActionNote,
 				InputSchema: objectSchema(map[string]any{
 					"theme_id": stringProp("削除する独自テーマの ID"),
 				}, "theme_id"),
@@ -201,6 +202,9 @@ func (s *Server) toolInstallTheme(ctx context.Context, user *auth.User, raw json
 		return nil, toolErrorf("独自テーマの保存先が設定されていないため、テーマを取り込めません")
 	}
 	var install func() (*theme.Theme, error)
+	// data・hint は取り込む Zip とテーマ ID の候補（適用中のテーマを置き換えるかの確認に使う）。
+	var data []byte
+	var hint string
 	if rawURL != "" {
 		dlCtx, cancel := context.WithTimeout(ctx, themeInstallTimeout)
 		defer cancel()
@@ -208,6 +212,7 @@ func (s *Server) toolInstallTheme(ctx context.Context, user *auth.User, raw json
 		if err != nil {
 			return nil, s.themeInstallError(err, true)
 		}
+		data, hint = arc.Data, arc.Hint
 		install = func() (*theme.Theme, error) {
 			return arc.Install(dir)
 		}
@@ -225,12 +230,17 @@ func (s *Server) toolInstallTheme(ctx context.Context, user *auth.User, raw json
 		if len(b) > theme.MaxArchiveSize {
 			return nil, toolErrorf("Zip が大きすぎます（上限 %dMB）", theme.MaxArchiveSize>>20)
 		}
+		data = b
 		install = func() (*theme.Theme, error) {
 			return theme.InstallFromZip(bytes.NewReader(b), int64(len(b)), dir)
 		}
 	}
 
 	s.themeMu.Lock()
+	if err := s.checkThemeReplacement(ctx, data, hint); err != nil {
+		s.themeMu.Unlock()
+		return nil, err
+	}
 	t, err := install()
 	if err == nil {
 		if rerr := s.themes.Reload(static.FS); rerr != nil {
@@ -261,6 +271,29 @@ func (s *Server) toolInstallTheme(ctx context.Context, user *auth.User, raw json
 		Theme:   info,
 		Message: fmt.Sprintf("テーマ「%s」（%s）を取り込みました。公開サイトに適用するには cms_activate_theme を使ってください。", info.Name, info.ID),
 	}, nil
+}
+
+// checkThemeReplacement は、取り込む Zip（data・テーマ ID の候補 hint）が公開サイトに適用中のテーマと同じ ID なら、テーマの適用
+// （cms_activate_theme）もオンのときだけ通す。置き換えるとファイルが変わり、適用と同じく公開サイトの見た目がすぐ変わるため（E1）。
+// テーマの排他（themeMu）の中で呼ぶ。ID を決められない・ビルトインと同じ ID の Zip は、取り込みに同じ理由で断らせる。
+func (s *Server) checkThemeReplacement(ctx context.Context, data []byte, hint string) error {
+	id, err := theme.ArchiveID(bytes.NewReader(data), int64(len(data)), hint)
+	if err != nil {
+		return nil
+	}
+	if _, builtin := theme.Builtin.Get(id); builtin {
+		return nil
+	}
+	active, err := s.storedThemeID(ctx)
+	if err != nil {
+		return err
+	}
+	if id != active || s.enabledReaderActions(ctx)["cms_activate_theme"] {
+		return nil
+	}
+	return toolErrorf("テーマ %q は公開サイトに適用中です。取り込むとファイルが置き換わり、公開サイトの見た目がすぐ変わるため、"+
+		"テーマの適用（cms_activate_theme）もオンのときだけ取り込めます。SORUS の管理画面で人が取り込むか、管理者が管理画面の"+
+		"「設定 → AI → 外部の AI アプリとつなぐ」の「AI アプリに任せる操作」で、テーマの適用もオンにしてください", id)
 }
 
 // themeInstallError は取り込みの失敗を、AI エージェントに返せるメッセージにする（内部のパスは含めない）。

@@ -144,7 +144,7 @@ func siteAccessRejected(c echo.Context, lang i18n.Lang, key string, blocked bool
 // handleRemoteSiteAccess は公開サーバーの閲覧制限の状態を、外から確かめた結果とともに返す。
 // 確かめられなければ 502 と理由を返し、保護されているとは返さない。
 func (s *Server) handleRemoteSiteAccess(c echo.Context) error {
-	cfg, lang, err := s.remoteSettingRequest(c, "公開サーバーの閲覧制限の確認")
+	cfg, lang, err := s.remoteSettingRequest(c, "remote_action_site_access")
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func (s *Server) handleRemoteSiteAccess(c echo.Context) error {
 // password（空なら保存済みのパスワードを使い続ける）・revision（画面に読み込んだときの版）。保存できたら、外から
 // 確かめた結果とともに新しい状態を返す。ほかの PC が先に変更していれば 409 と最新の状態を返し、何も変えない。
 func (s *Server) handleRemoteSiteAccessSave(c echo.Context) error {
-	cfg, lang, err := s.remoteSettingRequest(c, "公開サーバーの閲覧制限の変更")
+	cfg, lang, err := s.remoteSettingRequest(c, "remote_action_site_access")
 	if err != nil {
 		return err
 	}

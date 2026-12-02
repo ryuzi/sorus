@@ -8,16 +8,18 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -133,6 +135,32 @@ type Config struct {
 	// ListMedia はメディアライブラリの画像を、管理画面のメディアライブラリと同じ検索・並び順で返す。nil なら
 	// cms_list_media は使えない。
 	ListMedia func(ctx context.Context, q MediaQuery) (MediaList, error)
+	// UploadMedia は画像を、管理画面のアップロードと同じ検査（形式・サイズ・画素数）と変換（EXIF の除去・WebP 化）を通して
+	// 保存し、メディアライブラリに登録する。検査で断るときは toolError（NewToolError）を返すこと。nil なら cms_upload_media は使えない。
+	UploadMedia func(ctx context.Context, user *auth.User, up MediaUpload) (MediaItem, error)
+	// UpdateMedia はメディアライブラリの画像の代替テキスト・キャプション（nil の項目は今の値のまま）を、管理画面と同じ検査を
+	// 通して保存する。画像が無ければ ErrMediaNotFound を、読者に見えうる画像（タグがある・公開中/予約中の記事に使われている）なら
+	// 変えずに ErrMediaReaderVisible を返すこと（E1）。nil なら cms_update_media は使えない。
+	UpdateMedia func(ctx context.Context, id string, upd MediaUpdate) (MediaItem, error)
+	// MediaByURL は url（配信 URL か、サイトの公開 URL を付けた絶対 URL）のメディアライブラリの画像を返す。無ければ nil。
+	// cms_save_draft の featured_image_url の検査と、cms_get_article の本文の画像の照合に使う。
+	MediaByURL func(ctx context.Context, url string) (*MediaItem, error)
+	// MaxMediaBytes は画像1件の上限バイト数（管理画面のアップロードと同じ値）。URL からの取り込みと Base64 の大きさの上限に使う。
+	MaxMediaBytes int64
+	// ListAttachments は記事の添付資料を古い順に返す。nil なら添付資料のツールは使えない。
+	ListAttachments func(ctx context.Context, articleID string) ([]Attachment, error)
+	// AddAttachment は記事に資料を、管理画面のアップロードと同じ検査（形式・中身・件数・サイズ）を通して添付する。
+	// 検査で断るときは toolError（NewToolError）を返すこと。
+	// 添付と同じトランザクションの中で記事がまだ base の版（ArticleVersion）かを確かめ、違えば添付せずに ErrArticleChanged を返すこと。
+	AddAttachment func(ctx context.Context, user *auth.User, articleID string, base ArticleVersion, file FileUpload) (Attachment, error)
+	// RemoveAttachment は記事の添付資料を消し、消したか（無ければ false）を返す。削除と同じトランザクションの中で記事がまだ
+	// base の版かを確かめ、違えば消さずに ErrArticleChanged を返すこと。
+	RemoveAttachment func(ctx context.Context, articleID string, base ArticleVersion, attachmentID string) (bool, error)
+	// MaxAttachmentBytes は添付資料1件の上限バイト数（管理画面と同じ値）。
+	MaxAttachmentBytes int64
+	// CreateCategory はカテゴリを、管理画面のカテゴリ設定と同じ検査を通して追加する。検査で断るときは toolError を返すこと。
+	// nil なら cms_create_category は使えない。
+	CreateCategory func(ctx context.Context, c NewCategory) (Category, error)
 	// ThemesDir は独自テーマを保存・読み込むディレクトリ。空なら ThemeCatalog の保存先を使い、それも空なら
 	// cms_install_theme は使えない（一覧・適用はビルトインテーマで動く）。
 	ThemesDir string
@@ -231,6 +259,14 @@ type Server struct {
 	sessions  *sessionRegistry
 	themes    *theme.Catalog
 	themeMu   *sync.Mutex
+	// maxBody は1回の POST の本文の上限（MaxRequestBytes。bodyLimits の最大）。maxRequestBytes を超える分は、受け取りの枠
+	// （fileSlots）を取れたときだけ読む。
+	maxBody int64
+	// bodyLimits は、本文が通常の上限（maxRequestBytes）を超えてよい道具（ファイルを Base64 で受け取る道具）と、その道具を呼ぶ
+	// 要求の本文の上限（記事の本文の分に、その道具が受け取るファイルの上限の Base64 の分を足した値）。
+	bodyLimits map[string]int64
+	// fileSlots は画像・資料の受け取りの枠（maxFileCalls 個。tryFileSlot）。
+	fileSlots chan struct{}
 }
 
 // New は cfg の MCP サーバーを返す。
@@ -283,10 +319,37 @@ func New(cfg Config) (*Server, error) {
 		sessions:  &sessionRegistry{sessions: map[string]*sseSession{}, closing: make(chan struct{})},
 		themes:    cfg.ThemeCatalog,
 		themeMu:   cfg.ThemeMu,
+		fileSlots: make(chan struct{}, maxFileCalls),
+	}
+	// 画像・添付資料・テーマの Zip は Base64 で受け取るため、受け取れる道具があるときだけ、その道具に上限の 4/3 倍を足した枠を認める
+	// （認証を確かめてから本文を読む）。
+	s.bodyLimits = map[string]int64{}
+	grant := func(name string, fileBytes int64) {
+		if fileBytes > 0 {
+			s.bodyLimits[name] = maxRequestBytes + int64(base64.StdEncoding.EncodedLen(int(fileBytes)))
+		}
+	}
+	if cfg.UploadMedia != nil {
+		grant("cms_upload_media", cfg.MaxMediaBytes)
+	}
+	if cfg.AddAttachment != nil {
+		grant("cms_add_attachment", cfg.MaxAttachmentBytes)
+	}
+	if s.themesDir() != "" {
+		grant("cms_install_theme", theme.MaxArchiveSize)
+	}
+	s.maxBody = maxRequestBytes
+	for _, n := range s.bodyLimits {
+		s.maxBody = max(s.maxBody, n)
 	}
 	s.tools = s.newTools()
 	return s, nil
 }
+
+// MaxRequestBytes は1回の POST で受け付ける本文の上限（記事の本文の分に、画像・添付資料・テーマの Zip の Base64 の分を足した値）。
+// 前に置くリバースプロキシやミドルウェアの本文の上限を、これに合わせる。通常の上限（記事の本文の分）を超える本文は、
+// ファイルを受け取る道具（bodyLimits）を呼ぶ1件の要求だけに認め、同時に maxFileCalls 件までしか読まない（readBody）。
+func (s *Server) MaxRequestBytes() int64 { return s.maxBody }
 
 func (s *Server) baseURL() string {
 	if s.cfg.GetBaseURL != nil {
@@ -381,7 +444,7 @@ func (s *Server) serveStreamable(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusMethodNotAllowed, "method not allowed: use POST")
 		return
 	}
-	user, ok := s.authorize(w, r)
+	user, conn, ok := s.authorize(w, r)
 	if !ok {
 		return
 	}
@@ -393,11 +456,12 @@ func (s *Server) serveStreamable(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusBadRequest, "unsupported MCP-Protocol-Version: "+v)
 		return
 	}
-	body, ok := readBody(w, r)
+	in, ctx, release, ok := s.readBody(w, r)
 	if !ok {
 		return
 	}
-	status, out := s.handleBody(r.Context(), user, body)
+	defer release()
+	status, out := s.handleBody(withConnection(ctx, conn), user, in)
 	if out == nil {
 		w.WriteHeader(status)
 		return
@@ -405,9 +469,9 @@ func (s *Server) serveStreamable(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, out)
 }
 
-// authorize は Origin・Bearer トークン・ユーザーの権限を検査し、通れば発行したユーザーを返す。
+// authorize は Origin・Bearer トークン・ユーザーの権限を検査し、通れば発行したユーザーと AI 接続の名前（分からなければ空）を返す。
 // 通らなければ応答を書き込んで ok = false を返す。
-func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (*auth.User, bool) {
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (user *auth.User, conn string, ok bool) {
 	// 401 には、OAuth 2.1 に対応した AI アプリが認可サーバーを見つけられるよう、保護されたリソースのメタデータ
 	// （RFC 9728）の URL を付ける。秘匿したパス（BasePath が DefaultBasePath でない）で動かすときは、公開の
 	// /.well-known/oauth-protected-resource に秘匿したパスを載せないよう、このエンドポイント専用のメタデータ
@@ -420,24 +484,34 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (*auth.User, 
 	if !ok {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cms-mcp", `+metadata)
 		writeHTTPError(w, http.StatusUnauthorized, "unauthorized: Authorization: Bearer <token> is required")
-		return nil, false
+		return nil, "", false
 	}
-	user, err := s.tokens.Authenticate(r.Context(), token)
+	user, conn, err := s.authenticate(r.Context(), token)
 	if errors.Is(err, ErrInvalidToken) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cms-mcp", error="invalid_token", `+metadata)
 		writeHTTPError(w, http.StatusUnauthorized, "unauthorized: invalid or expired token")
-		return nil, false
+		return nil, "", false
 	}
 	if err != nil {
 		s.logger.Printf("mcp: authenticate: %v", err)
 		writeHTTPError(w, http.StatusInternalServerError, "internal error")
-		return nil, false
+		return nil, "", false
 	}
 	if roleRank(user.Role) == 0 {
 		writeHTTPError(w, http.StatusForbidden, "forbidden: the token owner has no CMS role")
-		return nil, false
+		return nil, "", false
 	}
-	return user, true
+	return user, conn, true
+}
+
+// authenticate はトークンを照合し、発行したユーザーと AI 接続の名前を返す。TokenStore が名前を返せない
+// （ConnectionAuthenticator を満たさない）なら、名前は空にする。
+func (s *Server) authenticate(ctx context.Context, token string) (*auth.User, string, error) {
+	if ca, ok := s.tokens.(ConnectionAuthenticator); ok {
+		return ca.AuthenticateConnection(ctx, token)
+	}
+	user, err := s.tokens.Authenticate(ctx, token)
+	return user, "", err
 }
 
 // hostAllowed は要求の Host ヘッダーを受け付けるかを返す。書式の正しくない Host は常に断る。LoopbackOnly
@@ -498,37 +572,90 @@ func accepts(r *http.Request, mediaType string) bool {
 	return false
 }
 
-// readBody は Content-Type が application/json の本文を maxRequestBytes まで読む。
-// 不備があれば応答を書き込んで ok = false を返す。
-func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+// readBody は Content-Type が application/json の本文を読み、一度だけ解析して返す。通常の上限（maxRequestBytes）までは誰でも読み、
+// それを超える本文（画像・資料・テーマの Zip の Base64）は受け取りの枠（tryFileSlot）を取れたときだけ、MaxRequestBytes まで読む。
+// 大きな本文は、ファイルを受け取る道具（bodyLimits）を呼ぶ1件の要求で、その道具の上限以内でなければ 413 で断る（ほかの道具・
+// 変更案・バッチは通常の上限のまま）。上限の判定と実行（handleBody）は同じ解析の結果を使い、別の道具を見ることはない。
+// 枠を取ったら、それを持つ context と、処理の後に呼ぶ release を返す。不備があれば応答を書き込んで ok = false を返す。
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (in *rpcBody, ctx context.Context, release func(), ok bool) {
+	ctx, release = r.Context(), func() {}
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		writeHTTPError(w, http.StatusUnsupportedMediaType, "unsupported media type: Content-Type must be application/json")
-		return nil, false
+		return nil, nil, nil, false
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+	rd := http.MaxBytesReader(w, r.Body, s.maxBody)
+	var buf bytes.Buffer
+	if n := r.ContentLength; n > 0 && n <= s.maxBody {
+		buf.Grow(int(min(n, maxRequestBytes+1)) + bytes.MinRead)
+	}
+	if _, err := buf.ReadFrom(io.LimitReader(rd, maxRequestBytes+1)); err != nil {
+		s.writeBodyError(w, err)
+		return nil, nil, nil, false
+	}
+	if buf.Len() <= maxRequestBytes {
+		return parseBody(buf.Bytes()), ctx, release, true
+	}
+	ctx, release, ok = s.tryFileSlot(ctx)
+	if !ok {
+		w.Header().Set("Retry-After", "5")
+		writeHTTPError(w, http.StatusServiceUnavailable, fmt.Sprintf(
+			"busy: another image or attachment is being received (up to %d at a time); retry in a few seconds", maxFileCalls))
+		return nil, nil, nil, false
+	}
+	if n := r.ContentLength; n > int64(buf.Len()) && n <= s.maxBody {
+		buf.Grow(int(n) - buf.Len() + bytes.MinRead)
+	}
+	if _, err := buf.ReadFrom(rd); err != nil {
+		release()
+		s.writeBodyError(w, err)
+		return nil, nil, nil, false
+	}
+	// バッチは通常の上限のままのため、要素を読む前に断る。1件の要求だけを読み、呼ぶ道具の上限と比べる。
+	name := ""
+	if !isBatch(buf.Bytes()) {
+		in = parseBody(buf.Bytes())
+		name = in.toolCall()
+	}
+	if limit := s.bodyLimits[name]; int64(buf.Len()) > limit {
+		release()
+		msg := fmt.Sprintf("request body too large (max %d bytes; only a single tools/call of %s accepts more)",
+			maxRequestBytes, strings.Join(slices.Sorted(maps.Keys(s.bodyLimits)), " or "))
+		if limit > 0 {
+			msg = fmt.Sprintf("request body too large (max %d bytes for %s)", limit, name)
+		}
+		writeHTTPError(w, http.StatusRequestEntityTooLarge, msg)
+		return nil, nil, nil, false
+	}
+	return in, ctx, release, true
+}
+
+// writeBodyError は本文を読めなかったときの応答（上限を超えたら 413）を書く。
+func (s *Server) writeBodyError(w http.ResponseWriter, err error) {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		writeHTTPError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body too large (max %d bytes)", maxRequestBytes))
-		return nil, false
+		writeHTTPError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body too large (max %d bytes)", s.maxBody))
+		return
 	}
-	if err != nil {
-		writeHTTPError(w, http.StatusBadRequest, "failed to read request body")
-		return nil, false
-	}
-	return body, true
+	writeHTTPError(w, http.StatusBadRequest, "failed to read request body")
 }
 
 // handleBody は POST の本文（単一のメッセージまたはバッチ）を処理し、HTTP ステータスと応答の本文を返す。
 //
 // 返すレスポンスが無い（通知とクライアントのレスポンスだけ）なら 202 と nil を返す。JSON として読めない本文、
 // 空のバッチ、不正な単一のメッセージは受け付けられない入力として 400 で返す。
-func (s *Server) handleBody(ctx context.Context, user *auth.User, body []byte) (int, any) {
-	msgs, batch, err := splitBatch(body)
-	if err != nil {
+func (s *Server) handleBody(ctx context.Context, user *auth.User, in *rpcBody) (int, any) {
+	switch {
+	case errors.Is(in.err, errEmptyBatch):
+		return http.StatusBadRequest, &response{Error: newError(CodeInvalidRequest, "invalid request: empty batch")}
+	case errors.Is(in.err, errBatchTooLarge):
+		return http.StatusBadRequest, &response{Error: newError(CodeInvalidRequest,
+			fmt.Sprintf("invalid request: batch too large (max %d messages)", maxBatchSize))}
+	case in.err != nil:
 		return http.StatusBadRequest, &response{Error: newError(CodeParseError, "parse error: invalid JSON")}
 	}
-	if !batch {
+	msgs := in.msgs
+	if !in.batch {
 		res := s.handleMessage(ctx, user, msgs[0])
 		if res == nil {
 			return http.StatusAccepted, nil
@@ -537,13 +664,6 @@ func (s *Server) handleBody(ctx context.Context, user *auth.User, body []byte) (
 			return http.StatusBadRequest, res
 		}
 		return http.StatusOK, res
-	}
-	if len(msgs) == 0 {
-		return http.StatusBadRequest, &response{Error: newError(CodeInvalidRequest, "invalid request: empty batch")}
-	}
-	if len(msgs) > maxBatchSize {
-		return http.StatusBadRequest, &response{Error: newError(CodeInvalidRequest,
-			fmt.Sprintf("invalid request: batch too large (max %d messages)", maxBatchSize))}
 	}
 	out := []*response{}
 	for _, m := range msgs {
@@ -558,10 +678,10 @@ func (s *Server) handleBody(ctx context.Context, user *auth.User, body []byte) (
 }
 
 // handleMessage は1件のメッセージを処理し、返すレスポンスを返す。通知とクライアントのレスポンスには nil を返す。
-func (s *Server) handleMessage(ctx context.Context, user *auth.User, raw json.RawMessage) (res *response) {
-	req, errResp := parseMessage(raw)
-	if errResp != nil || req == nil {
-		return errResp
+func (s *Server) handleMessage(ctx context.Context, user *auth.User, m rpcMessage) (res *response) {
+	req := m.req
+	if m.errResp != nil || req == nil {
+		return m.errResp
 	}
 	defer func() {
 		if p := recover(); p != nil {
@@ -594,13 +714,12 @@ func (s *Server) dispatch(ctx context.Context, user *auth.User, req *request) (a
 	case "ping":
 		return struct{}{}, nil
 	case "tools/list":
-		return s.listTools(), nil
+		return s.listTools(ctx), nil
 	case "tools/call":
-		var p callToolParams
-		if err := decodeParams(req.Params, &p); err != nil {
-			return nil, err
+		if req.callErr != nil {
+			return nil, req.callErr
 		}
-		return s.callTool(ctx, user, p)
+		return s.callTool(ctx, user, req.call)
 	case "resources/list":
 		var p paginatedParams
 		if err := decodeParams(req.Params, &p); err != nil {
@@ -624,19 +743,28 @@ func (s *Server) dispatch(ctx context.Context, user *auth.User, req *request) (a
 
 // instructions は initialize でクライアント（AI エージェント）に渡す、このサーバーの使い方。
 const instructions = "SORUS は、あなたのPCの中で動くローカルファーストの執筆・発信ツールです。" +
-	"記事の作成・推敲は cms_save_draft（下書き保存）と cms_proofread（AI 推敲）で行い、仕上がったら cms_submit_for_review で校閲を申請してください。" +
-	"公開・承認は編集者が管理画面で行うため、このサーバーからは公開できません。" +
-	"管理画面と同じく、執筆チーム（執筆者・編集者・管理者）は他の人の下書きも閲覧・編集できます。" +
-	"既存の記事のタイトル・本文・抜粋を置き換える操作（cms_save_draft での更新、既存の翻訳の置き換え、cms_sync_translation）は、" +
-	"記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。SORUS の画面で人が差分を確かめて保存したときにだけ反映されるため、" +
-	"返された confirm_url を利用者に伝えてください。"
+	"記事の作成・推敲は cms_save_draft で行います。下書きはそのまま保存され、保存のたびに版（リビジョン）が記録されるため、人が版の履歴から戻せます。" +
+	"仕上がったら cms_submit_for_review で校閲を申請してください。" +
+	"公開中・予約中・校閲待ちの記事のタイトル・本文・抜粋・アイキャッチ画像を cms_save_draft で変えると、記事はすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
+	"SORUS の編集画面で人が差分を確かめて保存するまで、読者の見え方は変わりません。返された confirm_url を利用者に伝えてください。" +
+	"既存の翻訳の置き換え（cms_create_translation）と cms_sync_translation も変更案になります。" +
+	"記事を仕上げるには、画像の登録（cms_upload_media）、アイキャッチ画像（cms_save_draft の featured_image_url）、下書きへの資料の添付（cms_add_attachment）、" +
+	"カテゴリの作成（cms_create_category。編集者・管理者）が使えます。公開を頼む前に cms_diagnose_article でサイト内のリンク切れを確かめてください。版の履歴は cms_list_revisions で見られます。" +
+	"読者に見える状態を変える操作（公開・予約・非公開・サイトへの反映・メニューやトップページの変更・テーマの取り込み/適用/削除）は既定でオフで、人が管理画面で行います。" +
+	"管理者が管理画面でオンにした操作だけがツールの一覧に出て、その操作に必要な役割（編集者・管理者）の接続で使えます。" +
+	"管理画面と同じく、執筆チーム（執筆者・編集者・管理者）は他の人の下書きも閲覧・編集できます。"
 
 // publicOnlyInstructions は PublicOnly のサーバーで instructions の代わりに渡す使い方。公開サーバーには
-// 管理画面が無いため、変更案は PC の sorus の「届いた原稿」で確かめてもらう。
+// 管理画面が無いため、変更案は PC の sorus の「届いた原稿」・ダッシュボードで確かめてもらう。公開中の記事の案も
+// 受け付ける（checkProposable）。案を受け取れない古い PC の SORUS には出ないため、更新を案内する。
 const publicOnlyInstructions = "SORUS の公開サーバーです。" +
-	"記事の作成・推敲は cms_save_draft（下書き保存）と cms_proofread（AI 推敲）で行い、仕上がったら cms_submit_for_review で校閲を申請してください。" +
-	"このサーバーには管理画面がありません。既存の記事のタイトル・本文・抜粋を置き換える操作は、記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
-	"利用者に、PC の SORUS の「届いた原稿」で差分を確かめるよう伝えてください。"
+	"記事の作成・推敲は cms_save_draft で行います。下書きはそのまま保存され、保存のたびに版（リビジョン）が記録されます。" +
+	"仕上がったら cms_submit_for_review で校閲を申請してください。" +
+	"このサーバーには管理画面がありません。公開中・予約中・校閲待ちの記事のタイトル・本文・抜粋の変更と、既存の翻訳の置き換えは、記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
+	"利用者に、PC の SORUS の「届いた原稿」かダッシュボードで差分を確かめるよう伝えてください（人が確かめて取り込むまで、読者に見えている記事は変わりません）。" +
+	"古い PC の SORUS には公開中の記事への変更案が出ないため、出ないときは PC の SORUS を最新版に更新するよう伝えてください。" +
+	"画像の登録（cms_upload_media）と下書きへの資料の添付（cms_add_attachment）は使えます。" +
+	"読者に見える状態を変える操作（公開・予約・非公開・サイトへの反映・メニューやトップページの変更・テーマの取り込み/適用/削除）は、このサーバーではオフです。PC の SORUS の管理画面で人が行います。"
 
 func (s *Server) initialize(p initializeParams) initializeResult {
 	return initializeResult{
@@ -745,19 +873,28 @@ func NewDBTokenStore(db *sqlx.DB) *DBTokenStore {
 // 発行したユーザーが削除されたトークンは外部キーの CASCADE で消えるため、無効になる。
 // 照合できたトークンの last_used_at を lastUsedInterval ごとに更新する（失敗しても認証は成功させる）。
 func (s *DBTokenStore) Authenticate(ctx context.Context, rawToken string) (*auth.User, error) {
+	user, _, err := s.AuthenticateConnection(ctx, rawToken)
+	return user, err
+}
+
+// AuthenticateConnection は Authenticate と同じく照合し、AI 接続の名前（API トークンの名前か、OAuth で許可した
+// AI アプリの名前。名前の無いアプリはクライアント ID）もあわせて返す（ConnectionAuthenticator）。
+func (s *DBTokenStore) AuthenticateConnection(ctx context.Context, rawToken string) (*auth.User, string, error) {
 	if rawToken == "" || len(rawToken) > maxTokenBytes {
-		return nil, ErrInvalidToken
+		return nil, "", ErrInvalidToken
 	}
 	now := s.now().UTC()
 	var row struct {
 		TokenID string `db:"token_id"`
 		// Stale は last_used_at が未記録か lastUsedInterval より古いか。
 		Stale bool `db:"stale"`
+		// Conn は AI 接続の名前（API トークンの名前）。
+		Conn string `db:"conn_name"`
 		auth.User
 	}
 	// 日時の比較は SQLite の julianday で行い、保存形式の違い（タイムゾーン表記など）に左右されないようにする。
 	err := s.db.GetContext(ctx, &row, `SELECT t.id AS token_id,
-			(t.last_used_at IS NULL OR julianday(t.last_used_at) <= julianday(?)) AS stale,
+			(t.last_used_at IS NULL OR julianday(t.last_used_at) <= julianday(?)) AS stale, t.name AS conn_name,
 			u.id, u.username, u.display_name, u.password_hash, u.role, u.created_at
 		FROM mcp_tokens t JOIN users u ON u.id = t.user_id
 		WHERE t.token_hash = ? AND (t.expires_at IS NULL OR julianday(t.expires_at) > julianday(?))`,
@@ -766,41 +903,43 @@ func (s *DBTokenStore) Authenticate(ctx context.Context, rawToken string) (*auth
 		return s.authenticateOAuth(ctx, rawToken, now)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("mcp: authenticate: %w", err)
+		return nil, "", fmt.Errorf("mcp: authenticate: %w", err)
 	}
 	if row.Stale {
 		_, _ = s.db.ExecContext(ctx, `UPDATE mcp_tokens SET last_used_at = ? WHERE id = ?`, now, row.TokenID)
 	}
 	// パスワードハッシュはツールの処理に不要なため持ち回らない。
 	row.User.PasswordHash = ""
-	return &row.User, nil
+	return &row.User, row.Conn, nil
 }
 
 // authenticateOAuth は OAuth 2.1 で発行したアクセストークンを oauth_tokens と照合し、取り消されておらず期限内なら
-// 連携を許可したユーザーを返す。照合できたトークンの last_used_at を lastUsedInterval ごとに更新する。
-func (s *DBTokenStore) authenticateOAuth(ctx context.Context, rawToken string, now time.Time) (*auth.User, error) {
+// 連携を許可したユーザーと AI アプリの名前を返す。照合できたトークンの last_used_at を lastUsedInterval ごとに更新する。
+func (s *DBTokenStore) authenticateOAuth(ctx context.Context, rawToken string, now time.Time) (*auth.User, string, error) {
 	var row struct {
 		TokenID string `db:"token_id"`
 		Stale   bool   `db:"stale"`
+		Conn    string `db:"conn_name"`
 		auth.User
 	}
 	err := s.db.GetContext(ctx, &row, `SELECT t.id AS token_id,
 			(t.last_used_at IS NULL OR julianday(t.last_used_at) <= julianday(?)) AS stale,
+			COALESCE(NULLIF(c.client_name, ''), t.client_id) AS conn_name,
 			u.id, u.username, u.display_name, u.password_hash, u.role, u.created_at
-		FROM oauth_tokens t JOIN users u ON u.id = t.user_id
+		FROM oauth_tokens t JOIN users u ON u.id = t.user_id LEFT JOIN oauth_clients c ON c.client_id = t.client_id
 		WHERE t.token_hash = ? AND t.revoked_at IS NULL AND julianday(t.expires_at) > julianday(?)`,
 		now.Add(-lastUsedInterval), HashToken(rawToken), now)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrInvalidToken
+		return nil, "", ErrInvalidToken
 	}
 	if err != nil {
-		return nil, fmt.Errorf("mcp: authenticate oauth: %w", err)
+		return nil, "", fmt.Errorf("mcp: authenticate oauth: %w", err)
 	}
 	if row.Stale {
 		_, _ = s.db.ExecContext(ctx, `UPDATE oauth_tokens SET last_used_at = ? WHERE id = ?`, now, row.TokenID)
 	}
 	row.User.PasswordHash = ""
-	return &row.User, nil
+	return &row.User, row.Conn, nil
 }
 
 // sessionRegistry は旧仕様の HTTP+SSE のセッション。
@@ -878,7 +1017,7 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusMethodNotAllowed, "method not allowed: use GET")
 		return
 	}
-	user, ok := s.authorize(w, r)
+	user, _, ok := s.authorize(w, r)
 	if !ok {
 		return
 	}
@@ -944,7 +1083,7 @@ func (s *Server) serveSSEMessage(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusMethodNotAllowed, "method not allowed: use POST")
 		return
 	}
-	user, ok := s.authorize(w, r)
+	user, conn, ok := s.authorize(w, r)
 	if !ok {
 		return
 	}
@@ -953,11 +1092,12 @@ func (s *Server) serveSSEMessage(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	body, ok := readBody(w, r)
+	in, ctx, release, ok := s.readBody(w, r)
 	if !ok {
 		return
 	}
-	status, out := s.handleBody(r.Context(), user, body)
+	status, out := s.handleBody(withConnection(ctx, conn), user, in)
+	release()
 	if status >= http.StatusBadRequest {
 		writeJSON(w, status, out)
 		return

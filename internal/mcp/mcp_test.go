@@ -690,6 +690,26 @@ func TestJSONRPCBatch(t *testing.T) {
 	}
 }
 
+// バッチの件数は、要素を1件ずつ検証する前に確かめる。上限を超えたバッチと空のバッチは、どの要素も読まずに断る。
+func TestParseBodyChecksBatchSizeBeforeElements(t *testing.T) {
+	batch := func(n int) []byte {
+		msgs := make([]string, n)
+		for i := range msgs {
+			msgs[i] = fmt.Sprintf(`{"jsonrpc": "2.0", "method": "ping", "id": %d}`, i)
+		}
+		return []byte(" [" + strings.Join(msgs, ",") + "] ")
+	}
+	if in := parseBody(batch(maxBatchSize + 1)); !errors.Is(in.err, errBatchTooLarge) || in.msgs != nil {
+		t.Errorf("oversized batch: err %v, %d messages parsed", in.err, len(in.msgs))
+	}
+	if in := parseBody([]byte(`[]`)); !errors.Is(in.err, errEmptyBatch) || in.msgs != nil {
+		t.Errorf("empty batch: err %v, %d messages", in.err, len(in.msgs))
+	}
+	if in := parseBody(batch(maxBatchSize)); in.err != nil || !in.batch || len(in.msgs) != maxBatchSize || in.msgs[0].req == nil {
+		t.Errorf("batch at the limit: err %v, %d messages", in.err, len(in.msgs))
+	}
+}
+
 func TestPanicInToolBecomesInternalError(t *testing.T) {
 	env := newTestEnv(t, Config{})
 	// HTTP サーバーのゴルーチンと競合しないよう、ツールの追加と呼び出しはこのゴルーチンで行う。
@@ -699,14 +719,14 @@ func TestPanicInToolBecomesInternalError(t *testing.T) {
 		run:  func(context.Context, *auth.User, json.RawMessage) (any, error) { panic("boom") },
 	})
 	user := &auth.User{ID: writerA.ID, Role: auth.RoleWriter}
-	status, out := s.handleBody(context.Background(), user, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"boom"}}`))
+	status, out := s.handleBody(context.Background(), user, parseBody([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"boom"}}`)))
 	raw, _ := json.Marshal(out)
 	res := checkEnvelope(t, raw)
 	if status != http.StatusOK || res.Error == nil || res.Error.Code != CodeInternalError {
 		t.Fatalf("status %d response %s, want internal error", status, raw)
 	}
 	// パニックの後もサーバーは応答を続ける。通知のパニックには何も返さない。
-	if status, out := s.handleBody(context.Background(), user, []byte(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"boom"}}`)); status != http.StatusAccepted || out != nil {
+	if status, out := s.handleBody(context.Background(), user, parseBody([]byte(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"boom"}}`))); status != http.StatusAccepted || out != nil {
 		t.Errorf("panicking notification: status %d out %v", status, out)
 	}
 	env.call(writerA.ID, "ping", nil)
@@ -749,6 +769,8 @@ func TestInitializeAndPing(t *testing.T) {
 
 func TestToolsList(t *testing.T) {
 	env := newTestEnv(t, Config{})
+	// 読者に見える状態を変える道具は既定でオフ（TestReaderActionsAreOffByDefault）。ここではすべてオンにして全体を確かめる。
+	env.allowReaderActions(ReaderActions()...)
 	var res struct {
 		Tools []struct {
 			Name        string          `json:"name"`
@@ -768,10 +790,13 @@ func TestToolsList(t *testing.T) {
 		"cms_list_themes": true, "cms_install_theme": false, "cms_activate_theme": false, "cms_uninstall_theme": false,
 		"cms_get_translation_status": true, "cms_create_translation": false, "cms_sync_translation": false,
 		"cms_update_site_structure": false, "cms_list_media": true, "cms_unpublish_article": false, "cms_delete_article": false,
+		"cms_upload_media": false, "cms_update_media": false, "cms_list_attachments": true, "cms_add_attachment": false,
+		"cms_remove_attachment": false, "cms_create_category": false, "cms_list_revisions": true, "cms_get_revision": true,
 	}
-	// 公開を取り下げる・ゴミ箱へ移す道具は、クライアントが実行前に確認できるよう destructiveHint を付ける。
-	wantDestructive := map[string]bool{"cms_uninstall_theme": true, "cms_unpublish_article": true, "cms_delete_article": true}
-	wantIdempotent := map[string]bool{"cms_update_site_structure": true, "cms_list_media": true, "cms_unpublish_article": true, "cms_delete_article": true}
+	// 公開を取り下げる・ゴミ箱へ移す・ファイルを消す道具は、クライアントが実行前に確認できるよう destructiveHint を付ける。
+	wantDestructive := map[string]bool{"cms_uninstall_theme": true, "cms_unpublish_article": true, "cms_delete_article": true, "cms_remove_attachment": true}
+	wantIdempotent := map[string]bool{"cms_update_site_structure": true, "cms_list_media": true, "cms_unpublish_article": true, "cms_delete_article": true,
+		"cms_update_media": true, "cms_list_attachments": true, "cms_list_revisions": true, "cms_get_revision": true, "cms_create_category": false}
 	var names []string
 	for _, tl := range res.Tools {
 		names = append(names, tl.Name)
@@ -795,6 +820,8 @@ func TestToolsList(t *testing.T) {
 		"cms_list_themes", "cms_install_theme", "cms_activate_theme", "cms_uninstall_theme",
 		"cms_get_translation_status", "cms_create_translation", "cms_sync_translation",
 		"cms_update_site_structure", "cms_list_media", "cms_unpublish_article", "cms_delete_article",
+		"cms_upload_media", "cms_update_media", "cms_list_attachments", "cms_add_attachment", "cms_remove_attachment",
+		"cms_create_category", "cms_list_revisions", "cms_get_revision",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)
@@ -967,7 +994,7 @@ func TestSaveDraftCreate(t *testing.T) {
 	if res.EditPath != "/admin/articles/"+a.ID+"/edit" || res.EditURL != res.EditPath || res.Article.Author != "山田" {
 		t.Errorf("result = %+v", res)
 	}
-	if got := revisionComments(t, env, a.ID); !slices.Equal(got, []string{"作成（MCP）"}) {
+	if got := revisionComments(t, env, a.ID); !slices.Equal(got, []string{"作成（MCP: test）"}) {
 		t.Errorf("revisions = %v", got)
 	}
 	if got := env.changedIDs(); !slices.Equal(got, []string{a.ID}) {
@@ -1029,9 +1056,9 @@ func TestGetSiteContext_DynamicSiteInfo(t *testing.T) {
 	currentDesc := "初期説明"
 
 	env := newTestEnv(t, Config{
-		SiteName:        "古い名前",
-		SiteDescription: "古い説明",
-		BaseURL:         "https://old.example.jp",
+		SiteName:           "古い名前",
+		SiteDescription:    "古い説明",
+		BaseURL:            "https://old.example.jp",
 		GetBaseURL:         func() string { return currentBase },
 		GetSiteName:        func() string { return currentName },
 		GetSiteDescription: func() string { return currentDesc },
@@ -1099,15 +1126,16 @@ func TestSaveDraftUpdate(t *testing.T) {
 	locker := lock.NewLocker(env.db, 0)
 	ctx := context.Background()
 
-	// 既存の記事の本文を変える保存は、記事を変えずに変更案として預ける（sorus の画面で確かめてから反映）。ロックは残さない。
+	// 下書きの本文を変える保存は、変更案にせずそのまま保存し、版を記録する（ai-editing.md E2）。ロックは残さない。
+	// seed した下書きには版が無いため、書き換える前の状態も版に残す（TestSaveDraftKeepsUnsnapshottedOriginal）。
 	var res saveDraftResult
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftA, "content_markdown": "書き直した本文"}, &res)
 	a := env.article(lib.draftA)
-	if res.Created || !res.NeedsConfirmation || res.Proposal == nil || a.Title != "山田の下書き" || a.ContentMarkdown != "# 見出し\n\n山田の本文" ||
+	if res.Created || res.NeedsConfirmation || res.Proposal != nil || a.Title != "山田の下書き" || a.ContentMarkdown != "書き直した本文" ||
 		a.Status != article.StatusDraft {
 		t.Errorf("content update = %+v (result %+v)", a, res)
 	}
-	if got := revisionComments(t, env, lib.draftA); len(got) != 0 {
+	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"AIアプリの保存前の自動保存", "下書き保存（MCP: test）"}) {
 		t.Errorf("revisions = %v", got)
 	}
 	if by := lockedBy(t, env, lib.draftA); by != "" {
@@ -1118,10 +1146,11 @@ func TestSaveDraftUpdate(t *testing.T) {
 	res = saveDraftResult{}
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftA, "slug": "yamada-custom"}, &res)
 	a = env.article(lib.draftA)
-	if res.NeedsConfirmation || a.Slug != "yamada-custom" || a.Title != "山田の下書き" || a.ContentMarkdown != "# 見出し\n\n山田の本文" {
+	if res.NeedsConfirmation || a.Slug != "yamada-custom" || a.Title != "山田の下書き" || a.ContentMarkdown != "書き直した本文" {
 		t.Errorf("metadata update = %+v (result %+v)", a, res)
 	}
-	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"下書き保存（MCP）"}) {
+	// 版はタイトル・本文の履歴のため、スラッグだけの変更では増えない。
+	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"AIアプリの保存前の自動保存", "下書き保存（MCP: test）"}) {
 		t.Errorf("revisions = %v", got)
 	}
 	if by := lockedBy(t, env, lib.draftA); by != "" {
@@ -1134,39 +1163,44 @@ func TestSaveDraftUpdate(t *testing.T) {
 		t.Errorf("slug regenerated = %+v", res.Article)
 	}
 
-	// 管理画面と同じく、執筆者も他の人の下書きを変更できる（文章の変更は案になる）。公開中の記事は変更できない。
+	// 管理画面と同じく、執筆者も他の人の下書きを変更できる（文章もそのまま保存し、書き手は変わらない）。
+	// 公開中の記事の文章は変更案になり、記事は変わらない。
 	res = saveDraftResult{}
-	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftB, "title": "山田の提案"}, &res)
-	if !res.NeedsConfirmation || env.article(lib.draftB).Title != "鈴木の下書き" {
-		t.Errorf("teammate title change = %+v", res)
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftB, "title": "山田の直し"}, &res)
+	if b := env.article(lib.draftB); res.NeedsConfirmation || b.Title != "山田の直し" || b.AuthorID != writerB.ID {
+		t.Errorf("teammate title change = %+v, article %+v", res, b)
 	}
-	expectContains(t, env.toolErr(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.publishedB, "title": "乗っ取り"}), "下書き（draft）の記事だけ")
+	res = saveDraftResult{}
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.publishedB, "title": "山田の提案"}, &res)
+	if !res.NeedsConfirmation || env.article(lib.publishedB).Title != "鈴木の研究紹介" {
+		t.Errorf("published title change = %+v", res)
+	}
 	env.toolOK(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.draftB, "slug": "desk-slug"}, nil)
 	if b := env.article(lib.draftB); b.Slug != "desk-slug" || b.AuthorID != writerB.ID {
 		t.Errorf("editor update = %+v", b)
 	}
 
-	// 下書き以外（公開中・校閲待ち）は編集者でも変更できない（案も作らない）。
-	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.publishedB, "title": "x"}), "下書き（draft）の記事だけ", "published")
-	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.reviewEditor, "title": "x"}), "review")
-	if b := env.article(lib.publishedB); b.Title != "鈴木の研究紹介" || b.Status != article.StatusPublished {
+	// 公開中・校閲待ちの記事は編集者でも直接は変えない（スラッグは断り、文章は案にする）。
+	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.publishedB, "slug": "x"}), "公開中の記事では slug を変えられません")
+	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.reviewEditor, "slug": "x"}), "校閲待ちの記事では slug を変えられません")
+	if b := env.article(lib.publishedB); b.Title != "鈴木の研究紹介" || b.Slug != "suzuki-research" || b.Status != article.StatusPublished {
 		t.Errorf("published article changed: %+v", b)
 	}
-	if p, err := LoadProposal(ctx, env.db, lib.publishedB); err != nil || p != nil {
-		t.Errorf("proposal for a published article = %+v, %v", p, err)
-	}
 
-	// 他のユーザーが管理画面で編集中なら保存せず、案も預からない。
-	if _, err := locker.Acquire(ctx, lib.draftB, writerB.ID); err != nil {
-		t.Fatal(err)
+	// 他のユーザーが管理画面で編集中なら保存せず、案も預からない（下書きも公開中の記事も）。
+	for _, id := range []string{lib.draftB, lib.publishedB} {
+		if _, err := locker.Acquire(ctx, id, writerB.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
-	before, _ := LoadProposal(ctx, env.db, lib.draftB)
+	before, _ := LoadProposal(ctx, env.db, lib.publishedB)
 	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.draftB, "slug": "overwrite"}), "鈴木さんが管理画面で編集中")
 	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.draftB, "excerpt": "上書き"}), "鈴木さんが管理画面で編集中")
+	expectContains(t, env.toolErr(editor.ID, "cms_save_draft", map[string]any{"article_id": lib.publishedB, "excerpt": "上書き"}), "鈴木さんが管理画面で編集中")
 	if b := env.article(lib.draftB); b.Slug != "desk-slug" || b.Excerpt != "" {
 		t.Errorf("locked article was overwritten: %+v", b)
 	}
-	if after, _ := LoadProposal(ctx, env.db, lib.draftB); after == nil || after.ID != before.ID {
+	if after, _ := LoadProposal(ctx, env.db, lib.publishedB); after == nil || after.ID != before.ID {
 		t.Errorf("proposal changed while locked: before %+v after %+v", before, after)
 	}
 	if by := lockedBy(t, env, lib.draftB); by != writerB.ID {
@@ -1179,7 +1213,7 @@ func TestSaveDraftUpdate(t *testing.T) {
 	}
 	res = saveDraftResult{}
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftA, "excerpt": "自分で追記"}, &res)
-	if by := lockedBy(t, env, lib.draftA); by != writerA.ID || !res.NeedsConfirmation {
+	if by := lockedBy(t, env, lib.draftA); by != writerA.ID || res.NeedsConfirmation || env.article(lib.draftA).Excerpt != "自分で追記" {
 		t.Errorf("own lock holder = %q, want kept (result %+v)", by, res)
 	}
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": lib.draftA, "slug": "own-locked"}, &res)
@@ -1209,7 +1243,7 @@ func TestSubmitForReview(t *testing.T) {
 	if len(comments) != 1 || comments[0].UserID != writerA.ID || comments[0].Content != "【校閲申請】写真の掲載許可は取得済みです" {
 		t.Errorf("comments = %+v", comments)
 	}
-	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"校閲申請（MCP）"}) {
+	if got := revisionComments(t, env, lib.draftA); !slices.Equal(got, []string{"校閲申請（MCP: test）"}) {
 		t.Errorf("revisions = %v", got)
 	}
 	if by := lockedBy(t, env, lib.draftA); by != "" {

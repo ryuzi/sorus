@@ -940,18 +940,27 @@ func (s *Server) reflectAfterPublish() string {
 }
 
 // scheduleReflect は debounce の後に start を呼ぶ。待っている間にもう一度呼ばれたら、そこから待ち直す。
+// timer は start を呼び終えるまで残す。start（beginReflect）は反映を始めるときに running を立てるため、
+// 先に timer を消すと「終わった」（running でも待ちでもなく、last は古い結果）という瞬間が生まれ、
+// 待ち（waitReflectDone）や状態の API がまだ始まってもいない反映の前の結果を返してしまう。高負荷時に
+// timer の goroutine が止められるとこの隙が広がり、自動反映の完了確認が古い結果で通ってしまう。
 func (st *publishState) scheduleReflect(start func()) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.timer != nil {
 		st.timer.Stop()
 	}
-	st.timer = time.AfterFunc(st.debounce, func() {
-		st.mu.Lock()
-		st.timer = nil
-		st.mu.Unlock()
+	var t *time.Timer
+	t = time.AfterFunc(st.debounce, func() {
 		start()
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		// 待ち直し（再スケジュール）されていたら、新しい timer を消さない。
+		if st.timer == t {
+			st.timer = nil
+		}
 	})
+	st.timer = t
 }
 
 // publishedBefore は ids のうち、公開日時（予約投稿では予約した日時）が t より前の記事の ID を返す。

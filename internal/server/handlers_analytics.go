@@ -65,6 +65,8 @@ type dashboardData struct {
 	// true ならファーストビュー上部に、false なら下段に1行の状態として出す（管理者だけ。バックアップはデスクトップ
 	// モードだけ）。
 	PublishAttention, BackupAttention bool
+	// Proposals は AI アプリから届いた確認待ちの変更案（AI 機能が ON で、記事を書ける人だけ。handlers_proposal_inbox.go）。
+	Proposals proposalDashboard
 }
 
 // periodChange は直近の期間の数と、前の期間の数との比較。Percent は増減の割合（例: "+12%"）で、前の期間が 0 なら空。
@@ -196,12 +198,18 @@ func (s *Server) handleDashboard(c echo.Context) error {
 		}
 	}
 	// ダッシュボードの件数は記事・ページを合わせて数える（校閲待ちのページも見落とさない）。
-	counts, err := s.countByStatus("", clockNow().UTC(), "", "")
+	counts, err := s.countByStatus("", clockNow().UTC(), "", "", false)
 	if err != nil {
 		return err
 	}
 	data.Drafts, data.Reviews = counts[article.StatusDraft], counts[article.StatusReview]
 	data.Scheduled, data.Published = counts[article.StatusScheduled], counts[article.StatusPublished]
+	if s.aiEnabled() && user.HasRole(auth.RoleEditor, auth.RoleWriter) {
+		// 公開サーバーの案は、公開サーバーの一覧を読んだ後に remote_sync.js がこの枠を描き直して加える（handleRemotePending）。
+		if data.Proposals, err = s.proposalDashboardFor(c, nil); err != nil {
+			return err
+		}
+	}
 	return s.render(c, http.StatusOK, "dashboard", pageTitle(c, "dashboard"), data)
 }
 

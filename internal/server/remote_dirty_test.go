@@ -209,25 +209,25 @@ func TestRemoteDirtyThemeInstallAndUninstall(t *testing.T) {
 	}
 }
 
-// サイト構成を知らない古い公開サーバーへの反映は、基本設定・外観だけを消し、サイト構成は未反映のまま残す。
-func TestRemoteDirtyOldServerKeepsStructure(t *testing.T) {
+// 必須項目の足りない応答で反映が止まったときは、未反映の記録を消さずに残す（一般・サイト構成の両方）。
+func TestRemoteDirtyFailureKeepsUnreflected(t *testing.T) {
 	env := newRemoteEnv(t)
 	adm := env.local.loggedIn(admin)
-	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"action":"sync_settings","settings":{"site_name":"古い公開サーバー"}}`))
+		_, _ = w.Write([]byte(`{"action":"sync_settings","settings":{"site_name":"項目の足りない公開サーバー"}}`))
 	}))
-	defer old.Close()
-	if err := env.local.server.saveRemoteConfig(remoteConfig{URL: old.URL, SyncPath: "/api/sync", Token: env.remote.token("root", auth.RoleAdmin)}); err != nil {
+	defer broken.Close()
+	if err := env.local.server.saveRemoteConfig(remoteConfig{URL: broken.URL, SyncPath: "/api/sync", Token: env.remote.token("root", auth.RoleAdmin)}); err != nil {
 		t.Fatal(err)
 	}
 	form := generalSettingsForm()
-	form.Set("site_name", "古いサーバー向け")
+	form.Set("site_name", "失敗する反映")
 	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general?flash=settings_saved")
 	saveStructure(t, adm, "研究室")
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
-	if got := env.local.remoteDirtyList(); got != "structure" {
-		t.Errorf("dirty after pushing to an old server = %q", got)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusBadGateway)
+	if got := env.local.remoteDirtyList(); got != "general,structure" {
+		t.Errorf("dirty after a failed push = %q", got)
 	}
 }
 

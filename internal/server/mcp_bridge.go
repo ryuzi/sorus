@@ -1,17 +1,25 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
+	"github.com/labstack/echo/v4"
+
+	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/i18n"
 	"sorus/internal/mcp"
 )
 
-// MCP のサイト構成・メディアライブラリ・記事の取り下げのツール（internal/mcp の tools_site.go・tools_lifecycle.go）が、
+// MCP のサイト構成・メディアライブラリ・記事の取り下げ・画像の登録・添付資料・カテゴリの作成のツール（internal/mcp の
+// tools_site.go・tools_lifecycle.go・tools_media.go・tools_attachments.go・tools_taxonomy.go）が、
 // 管理画面と同じ検査・保存・後処理を使うためのつなぎ。mcp パッケージは server を参照できないため、mcp.Config の関数として渡す。
 
 // mcpSiteStructure は今のサイト構成を MCP の形で返す（cms_get_site_context の site_structure）。
@@ -139,16 +147,7 @@ func (s *Server) mcpListMedia(ctx context.Context, q mcp.MediaQuery) (mcp.MediaL
 	}
 	items := make([]mcp.MediaItem, 0, len(rows))
 	for _, r := range rows {
-		it := newMediaItem(r)
-		tags := splitMediaTags(normalizeMediaTags(r.AITags))
-		if tags == nil {
-			tags = []string{}
-		}
-		items = append(items, mcp.MediaItem{
-			ID: it.ID, Filename: it.Filename, URL: it.URL, ThumbnailURL: it.ThumbnailURL,
-			Alt: it.Alt, Caption: it.Caption, Tags: tags, Width: it.Width, Height: it.Height,
-			MimeType: it.MimeType, CreatedAt: it.CreatedAt, Markdown: it.Markdown,
-		})
+		items = append(items, toMCPMediaItem(r))
 	}
 	return mcp.MediaList{Items: items, Total: total}, nil
 }
@@ -165,4 +164,225 @@ func (s *Server) mcpArticleUnpublished(ctx context.Context, user *auth.User, art
 		return err
 	}
 	return s.unpublishRemoteArticleCtx(ctx, a)
+}
+
+// toMCPMediaItem は画像の記録を MCP の形にする。URL と貼り付け用の Markdown は管理画面のメディアピッカーと同じもの（newMediaItem）。
+func toMCPMediaItem(r mediaRecord) mcp.MediaItem {
+	it := newMediaItem(r)
+	tags := splitMediaTags(normalizeMediaTags(r.AITags))
+	if tags == nil {
+		tags = []string{}
+	}
+	return mcp.MediaItem{
+		ID: it.ID, Filename: it.Filename, URL: it.URL, ThumbnailURL: it.ThumbnailURL,
+		Alt: it.Alt, Caption: it.Caption, Tags: tags, Width: it.Width, Height: it.Height,
+		MimeType: it.MimeType, CreatedAt: it.CreatedAt, Markdown: it.Markdown,
+	}
+}
+
+// httpErrorText は管理画面のハンドラ向けの echo.HTTPError（uploadError・attachmentError）の利用者向けの文を返す。
+func httpErrorText(err error) (string, bool) {
+	var he *echo.HTTPError
+	if !errors.As(err, &he) {
+		return "", false
+	}
+	return fmt.Sprint(he.Message), true
+}
+
+// mcpUploadMedia は MCP の cms_upload_media の画像を、管理画面のアップロード（handleMediaUpload）と同じ検査・変換・登録
+// （storeMedia）で保存する。代替テキスト・キャプションも管理画面と同じ規則（newMediaMeta）で整えて検査する。
+// タグは付けない（タグの画像は公開中の :::gallery にすぐ出るため、管理画面で人が付ける。E1）。タグの無い新しい画像は、
+// 管理画面でアップロードした画像と同じく URL で配信される（URL を知っていれば開ける）が、使う記事を公開するまで記事・一覧・
+// フォトギャラリーには出ず、公開サーバーへの未反映の記録も要らない。
+func (s *Server) mcpUploadMedia(_ context.Context, user *auth.User, up mcp.MediaUpload) (mcp.MediaItem, error) {
+	meta, msg := newMediaMeta(up.Alt, up.Caption, "")
+	if msg != "" {
+		return mcp.MediaItem{}, mcp.NewToolError(msg)
+	}
+	id, _, err := s.storeMedia(bytes.NewReader(up.Data), up.Filename, user.ID, meta)
+	if err != nil {
+		if text, ok := httpErrorText(uploadError(err)); ok {
+			return mcp.MediaItem{}, mcp.NewToolError(text)
+		}
+		return mcp.MediaItem{}, err
+	}
+	m, err := s.getMedia(id)
+	if err != nil {
+		return mcp.MediaItem{}, err
+	}
+	return toMCPMediaItem(m), nil
+}
+
+// beforeMCPMediaUpdate は mcpUpdateMedia が画像を読んでから更新するまでの間に呼ぶ（テストで、その間に記事を公開する）。
+var beforeMCPMediaUpdate = func() {}
+
+// mcpUpdateMedia は MCP の cms_update_media の変更（nil の項目は今の値のまま）を、管理画面のメタデータ編集（handleMediaUpdate）と
+// 同じ規則（newMediaMeta）で整えて保存する。読者に見えうる画像（タグがあり :::gallery のフォトギャラリーに出る、または公開中・予約中の
+// 記事の本文・アイキャッチに使われている）は変えずに mcp.ErrMediaReaderVisible を返す（E1）。使っている記事は管理画面の
+// 「使用中の記事」と同じ照合（mediaUsageCond）で求め、管理画面での公開と入れ違わないよう、タグとともに UPDATE 文の条件として
+// 更新と同じ書き込みの中で確かめる。変えられる画像はフォトギャラリーにも公開中・予約中の記事にも出ないため、公開サーバーへの
+// 未反映の記録も要らない。
+func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpdate) (mcp.MediaItem, error) {
+	m, err := s.getMedia(id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return mcp.MediaItem{}, mcp.ErrMediaNotFound
+	}
+	if err != nil {
+		return mcp.MediaItem{}, fmt.Errorf("server: read media: %w", err)
+	}
+	alt, caption := m.Alt, m.Caption
+	if upd.Alt != nil {
+		alt = *upd.Alt
+	}
+	if upd.Caption != nil {
+		caption = *upd.Caption
+	}
+	meta, msg := newMediaMeta(alt, caption, "")
+	if msg != "" {
+		return mcp.MediaItem{}, mcp.NewToolError(msg)
+	}
+	beforeMCPMediaUpdate()
+	query := `UPDATE media SET alt = ?, caption = ? WHERE id = ? AND TRIM(ai_tags) = ''`
+	args := []any{meta.Alt, meta.Caption, id}
+	if names := m.fileNames(); len(names) > 0 {
+		featured, body, condArgs := mediaUsageCond(names)
+		// 予約中の記事も status = 'published'（公開日時が未来）で保存している。
+		query += ` AND NOT EXISTS (SELECT 1 FROM articles WHERE status = ? AND (` + featured + ` OR ` + body + `))`
+		args = append(append(append(args, article.StatusPublished), condArgs...), condArgs...)
+	}
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return mcp.MediaItem{}, fmt.Errorf("server: update media: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return mcp.MediaItem{}, fmt.Errorf("server: update media: %w", err)
+	} else if n == 0 {
+		if _, err := s.getMedia(id); errors.Is(err, sql.ErrNoRows) {
+			return mcp.MediaItem{}, mcp.ErrMediaNotFound
+		}
+		return mcp.MediaItem{}, mcp.ErrMediaReaderVisible
+	}
+	m, err = s.getMedia(id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return mcp.MediaItem{}, mcp.ErrMediaNotFound
+	}
+	if err != nil {
+		return mcp.MediaItem{}, err
+	}
+	return toMCPMediaItem(m), nil
+}
+
+// mcpMediaByURL は url のメディアライブラリの画像を返す（無ければ nil）。url は管理画面のアイキャッチ画像と同じ形
+// （validFeaturedImageURL）で、配信 URL（/uploads/<ファイル名>。原寸・各サイズのどれでもよい）か、サイトの公開 URL を付けた
+// 絶対 URL であること。
+func (s *Server) mcpMediaByURL(ctx context.Context, rawURL string) (*mcp.MediaItem, error) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" || !validFeaturedImageURL(rawURL) {
+		return nil, nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, nil
+	}
+	if u.Host != "" {
+		base, err := url.Parse(s.getBaseURL())
+		if err != nil || base.Host == "" || !strings.EqualFold(base.Host, u.Host) {
+			return nil, nil
+		}
+	}
+	name, found := strings.CutPrefix(u.Path, UploadURLPrefix)
+	if !found || name == "" || strings.ContainsAny(name, `/\`) || u.RawQuery != "" || u.Fragment != "" {
+		return nil, nil
+	}
+	like := "%" + escapeLike(name)
+	var rows []mediaRecord
+	err = s.db.SelectContext(ctx, &rows, `SELECT `+mediaSelectColumns+` FROM media m LEFT JOIN users u ON u.id = m.uploaded_by
+		WHERE m.path_original LIKE ? ESCAPE '\' OR m.path_large LIKE ? ESCAPE '\' OR m.path_medium LIKE ? ESCAPE '\' OR m.path_small LIKE ? ESCAPE '\'`,
+		like, like, like, like)
+	if err != nil {
+		return nil, fmt.Errorf("server: find media by url: %w", err)
+	}
+	for _, r := range rows {
+		if slices.Contains(r.fileNames(), name) {
+			it := toMCPMediaItem(r)
+			return &it, nil
+		}
+	}
+	return nil, nil
+}
+
+// beforeMCPAttachmentWrite は MCP の添付資料の追加・削除が記事を確かめてから書き込むまでの間に呼ぶ（テストで、その間に記事を公開する）。
+var beforeMCPAttachmentWrite = func(articleID string) {}
+
+// toMCPAttachment は添付資料を MCP の形にする。貼り付け用の Markdown は管理画面の添付（handleAttachmentUpload）と同じもの。
+func toMCPAttachment(a attachmentView) mcp.Attachment {
+	return mcp.Attachment{
+		ID: a.ID, Filename: a.Filename, URL: a.URL(), SizeBytes: a.FileSize, MimeType: a.MimeType,
+		DownloadCount: a.DownloadCount, CreatedAt: a.CreatedAt,
+		Markdown: fmt.Sprintf("[%s](%s)", markdownLinkText(a.Filename), a.URL()),
+	}
+}
+
+// mcpListAttachments は記事の添付資料を、管理画面の一覧（attachmentList）と同じ順で返す。
+func (s *Server) mcpListAttachments(ctx context.Context, articleID string) ([]mcp.Attachment, error) {
+	items, err := s.articleAttachments(ctx, articleID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mcp.Attachment, 0, len(items))
+	for _, it := range items {
+		out = append(out, toMCPAttachment(it))
+	}
+	return out, nil
+}
+
+// mcpAddAttachment は MCP の cms_add_attachment の資料を、管理画面のアップロード（storeAttachment）と同じ検査で添付する。
+// 記事の状態・権限・ロックは mcp パッケージが確かめてから呼ぶ。記事が確かめた版 base でなくなっていたら（同じ利用者が管理画面で
+// 公開したなど）、登録と同じトランザクションで気づいて添付せずに mcp.ErrArticleChanged を返す。
+func (s *Server) mcpAddAttachment(_ context.Context, user *auth.User, articleID string, base mcp.ArticleVersion, file mcp.FileUpload) (mcp.Attachment, error) {
+	beforeMCPAttachmentWrite(articleID)
+	att, err := s.storeAttachment(file.Filename, bytes.NewReader(file.Data), int64(len(file.Data)), articleID, user.ID, fromMCPVersion(base))
+	if errors.Is(err, errArticleChanged) {
+		return mcp.Attachment{}, mcp.ErrArticleChanged
+	}
+	if err != nil {
+		if text, ok := httpErrorText(attachmentError(err, s.cfg.MaxAttachmentSize)); ok {
+			return mcp.Attachment{}, mcp.NewToolError(text)
+		}
+		return mcp.Attachment{}, err
+	}
+	return toMCPAttachment(*att), nil
+}
+
+// mcpRemoveAttachment は記事の添付資料を、管理画面の削除（removeAttachment）と同じく記録とファイルを消す。記事が確かめた版 base で
+// なくなっていたら、削除と同じトランザクションで気づいて消さずに mcp.ErrArticleChanged を返す。
+func (s *Server) mcpRemoveAttachment(ctx context.Context, articleID string, base mcp.ArticleVersion, attachmentID string) (bool, error) {
+	beforeMCPAttachmentWrite(articleID)
+	removed, err := s.removeAttachment(ctx, s.echo.Logger, articleID, attachmentID, fromMCPVersion(base))
+	if errors.Is(err, errArticleChanged) {
+		return false, mcp.ErrArticleChanged
+	}
+	return removed, err
+}
+
+func fromMCPVersion(v mcp.ArticleVersion) *articleVersion {
+	return &articleVersion{Status: v.Status, UpdatedAt: v.UpdatedAt}
+}
+
+// mcpCreateCategory は MCP の cms_create_category のカテゴリを、管理画面のカテゴリ設定（createCategory）と同じ検査で追加する。
+// 入力の誤りは管理画面と同じ文（日本語）で返す。
+func (s *Server) mcpCreateCategory(ctx context.Context, c mcp.NewCategory) (mcp.Category, error) {
+	form := categoryForm{Name: c.Name, Slug: c.Slug, Description: c.Description}
+	id, errs, _, err := s.createCategory(ctx, form)
+	if err != nil {
+		return mcp.Category{}, err
+	}
+	if len(errs) > 0 {
+		msgs := make([]string, 0, len(errs))
+		for _, key := range errs {
+			msgs = append(msgs, i18n.Translate(string(i18n.JA), key))
+		}
+		return mcp.Category{}, mcp.NewToolError(strings.Join(msgs, ""))
+	}
+	return mcp.Category{ID: id, Name: form.Name, Slug: form.Slug, Description: form.Description}, nil
 }

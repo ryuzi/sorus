@@ -34,7 +34,7 @@ func bumpRemote(t *testing.T, e *remoteEnv, id, title, content string) time.Time
 }
 
 func sameInstant(a *time.Time, b time.Time) bool {
-	return a != nil && !syncUpdatedAtDiffers(*a, b)
+	return a != nil && a.Equal(b)
 }
 
 // 公開サーバーの作成中の下書きは、この PC に下書きのまま取り込み、公開サーバーに「編集中」の印を付け、
@@ -78,7 +78,7 @@ func TestRemoteImportDraftChecksOut(t *testing.T) {
 		t.Errorf("import = %+v", imported)
 	}
 	la := e.local.mustGetArticle(id)
-	if la.Status != article.StatusDraft || la.Title != "書きかけ" || !sameInstant(la.RemoteUpdatedAt, remoteUpdated) {
+	if la.Status != article.StatusDraft || la.Title != "書きかけ" || !sameInstant(la.RemoteUpdatedAt, remoteUpdated) || e.local.server.checkSynced(t.Context(), la) != nil {
 		t.Errorf("local draft = status %s title %q remote_updated_at %v (want %v)", la.Status, la.Title, la.RemoteUpdatedAt, remoteUpdated)
 	}
 	if ra := e.remote.getArticle(id); ra.CheckedOutBy != "佐藤" || !ra.IsCheckedOut(time.Now()) || ra.Status != article.StatusDraft {
@@ -86,9 +86,9 @@ func TestRemoteImportDraftChecksOut(t *testing.T) {
 	}
 }
 
-// 提出は取り込んだ版の更新日時を base_updated_at に付ける。公開サーバーがスラッグを付け直したらこの PC も合わせ、
+// 提出は成功すると PC に基準を作る。公開サーバーがスラッグを付け直したらこの PC も合わせ、
 // その後に公開サーバーで変わっていれば差分付きの 409 を返す。差分を見て上書きを選ぶ（base_updated_at に公開サーバーの
-// 今の更新日時を付ける）と提出できる。
+// 今の更新日時を付ける）と提出できる。続けて提出しても食い違いにならない。
 func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	seedArticle(t, e.remote.db, article.Article{Title: "先にある記事", Slug: "exhibit", ContentMarkdown: "x", Status: article.StatusPublished})
@@ -101,21 +101,43 @@ func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 	}
 
 	var out struct {
+		Message     string         `json:"message"`
 		Article     SyncArticleRef `json:"article"`
 		SlugAdopted bool           `json:"slug_adopted"`
 	}
-	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out), http.StatusOK)
+	res := c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out)
+	expectStatus(t, res, http.StatusOK)
 	if out.Article.Slug == "exhibit" || !out.SlugAdopted {
-		t.Fatalf("submit = %+v (server should have renamed the slug)", out)
+		t.Fatalf("submit did not adopt the assigned slug: %+v", out)
+	}
+	if strings.Contains(out.Message, "両方") {
+		t.Fatalf("submit message mentions both contents despite nothing differing: %q", out.Message)
 	}
 	la = e.local.mustGetArticle(id)
-	if la.Slug != out.Article.Slug || !sameInstant(la.RemoteUpdatedAt, out.Article.UpdatedAt) {
-		t.Errorf("local after submit: slug %q remote_updated_at %v, want %q %v", la.Slug, la.RemoteUpdatedAt, out.Article.Slug, out.Article.UpdatedAt)
+	if la.Slug != out.Article.Slug || !sameInstant(la.RemoteUpdatedAt, out.Article.UpdatedAt) || e.local.server.checkSynced(t.Context(), la) != nil {
+		t.Fatalf("submit did not leave a baseline: %+v", la)
 	}
-
-	// 続けて提出しても（公開サーバーは変わっていない）食い違いにならない。
-	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil), http.StatusOK)
-
+	// 続けて提出しても食い違いにならない（画面と同じ手順で編集して再提出する）。
+	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out), http.StatusOK)
+	if !sameInstant(e.local.mustGetArticle(id).RemoteUpdatedAt, out.Article.UpdatedAt) || e.local.server.checkSynced(t.Context(), e.local.mustGetArticle(id)) != nil {
+		t.Fatalf("consecutive submit did not keep a baseline: %+v", out)
+	}
+	if strings.Contains(out.Message, "両方") {
+		t.Fatalf("consecutive submit message mentions both contents: %q", out.Message)
+	}
+	la = e.local.mustGetArticle(id)
+	la.ContentMarkdown = "一行目\n二行目\n三行目\n追記"
+	if err := e.local.server.articles.Save(la); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out), http.StatusOK)
+	if strings.Contains(out.Message, "両方") {
+		t.Fatalf("re-submit message mentions both contents: %q", out.Message)
+	}
+	la = e.local.mustGetArticle(id)
+	if !sameInstant(la.RemoteUpdatedAt, out.Article.UpdatedAt) || e.local.server.checkSynced(t.Context(), la) != nil {
+		t.Fatalf("re-submit did not advance the baseline: %+v", la)
+	}
 	// ほかの人が公開サーバーで書き換えた後の提出は、保存せずに差分付きの 409 を返す。
 	serverAt := bumpRemote(t, e, id, "サーバーで直した題", "一行目\nサーバーで直した二行目\n三行目")
 	la = e.local.mustGetArticle(id)
@@ -123,14 +145,14 @@ func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 	if err := e.local.server.articles.Save(la); err != nil {
 		t.Fatal(err)
 	}
-	res := c.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil)
+	res = c.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil)
 	expectStatus(t, res, http.StatusConflict)
 	var cv remoteConflictView
 	if err := json.Unmarshal([]byte(res.Body), &cv); err != nil {
 		t.Fatal(err)
 	}
 	if cv.Code != SyncConflictCode || cv.ServerTitle != "サーバーで直した題" || !strings.Contains(cv.ServerContentMarkdown, "サーバーで直した二行目") ||
-		syncUpdatedAtDiffers(cv.ServerUpdatedAt, serverAt) || cv.ServerAuthorName == "" || !cv.Changed ||
+		!cv.ServerUpdatedAt.Equal(serverAt) || cv.ServerAuthorName == "" || !cv.Changed ||
 		cv.TitleRow != (diffRow{Op: "change", Left: "展示会", Right: "サーバーで直した題"}) {
 		t.Errorf("conflict = %+v", cv)
 	}
@@ -180,7 +202,9 @@ func TestRemotePublishConflictAndPullLatest(t *testing.T) {
 	}
 
 	// サーバー版を取り込む: 確認なしで上書きし、取り込んだ版の更新日時を残す。
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/pull-latest", nil, nil), http.StatusOK)
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{
+		"base_updated_at":  {e.remote.getArticle(id).UpdatedAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {cv.ServerFingerprint}}, nil), http.StatusOK)
 	la := e.local.mustGetArticle(id)
 	if la.Title != "書き手が直した題" || la.ContentMarkdown != "書き手が直した本文" || !sameInstant(la.RemoteUpdatedAt, serverAt) {
 		t.Errorf("after pull-latest: %q %q %v", la.Title, la.ContentMarkdown, la.RemoteUpdatedAt)
@@ -218,53 +242,57 @@ func TestRemoteScheduleConflict(t *testing.T) {
 	}
 }
 
-// 変更案は「届いた原稿」で差分を見せ、破棄すると記事を変えずに案だけを消し、反映すると公開サーバーとこの PC の
-// 記事の両方に写す（その後の提出は食い違いにならない）。
+// 校閲待ちの記事への変更案も、「届いた原稿」の差分の画面で反映・破棄する。破棄すると記事を変えずに案だけを消し、確かめた案が
+// 新しい案に置き換わっていれば今の案の差分の画面へ戻す。反映すると公開サーバーとこの PC の記事の両方に写し、この PC には
+// 反映した後の版を残す（その後の提出は食い違いにならない）。
 func TestRemoteResolveProposal(t *testing.T) {
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	id := seedArticle(t, e.remote.db, article.Article{Title: "元の題", Slug: "orig", ContentMarkdown: "一\n二\n三",
 		Status: article.StatusReview, AuthorID: studentA.ID})
 	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/import", nil, nil), http.StatusOK)
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/proposal", url.Values{"proposal_action": {"merge"}}, nil), http.StatusBadRequest)
+	expectStatus(t, ed.postForm("/admin/remote/pending/"+id+"/proposal", url.Values{"proposal_action": {"merge"}}), http.StatusBadRequest)
 
 	// 破棄: 記事は変わらず、案だけが消える。
 	e.remote.seedProposal(id, "p1", mcp.ProposalChanges{Title: strPtr("AI の題")})
-	var out struct {
-		Action       string `json:"action"`
-		LocalUpdated bool   `json:"local_updated"`
-	}
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/proposal",
-		url.Values{"proposal_action": {"discard"}, "proposal_id": {"p1"}}, &out), http.StatusOK)
-	if out.Action != SyncProposalDiscard || out.LocalUpdated || e.remote.hasProposal(id) || e.remote.getArticle(id).Title != "元の題" {
-		t.Errorf("discard = %+v, proposal left %v", out, e.remote.hasProposal(id))
+	_, action, form := openRemoteProposal(t, ed, id)
+	expectRedirect(t, submitProposal(ed, action, form, SyncProposalDiscard), "/admin/manuscripts?flash=remote_proposal_discarded")
+	if e.remote.hasProposal(id) || e.remote.getArticle(id).Title != "元の題" || e.local.mustGetArticle(id).Title != "元の題" {
+		t.Errorf("discard changed an article or left the proposal (%v)", e.remote.hasProposal(id))
 	}
 
-	// 新しい案に置き換わっていれば、確かめた案の ID では反映しない。
+	// 新しい案に置き換わっていれば、確かめた案の ID では反映せず、今の案の差分の画面へ案内する。
 	e.remote.seedProposal(id, "p2", mcp.ProposalChanges{Title: strPtr("AI の題"), ContentMarkdown: strPtr("一\nAI の二\n三")})
-	res := ed.postJSON("/admin/remote/pending/"+id+"/proposal", url.Values{"proposal_action": {"accept"}, "proposal_id": {"old"}}, nil)
-	expectStatus(t, res, http.StatusBadGateway)
-	if !strings.Contains(res.Body, `"remote_status":409`) {
-		t.Errorf("stale proposal = %s", res.Body)
+	body, action, form := openRemoteProposal(t, ed, id)
+	stale := cloneValues(form)
+	stale.Set("proposal_id", "p1")
+	expectRedirect(t, submitProposal(ed, action, stale, SyncProposalAccept), manuscriptProposalURL(id)+"?flash=remote_proposal_stale")
+	if !e.remote.hasProposal(id) || e.remote.getArticle(id).Title != "元の題" {
+		t.Error("stale proposal id changed the publish server")
 	}
 
-	// 「届いた原稿」は変更案ありのピルと、差分・反映・破棄のボタンを出す。
+	// 「届いた原稿」は変更案ありのピルと「差分を見て反映」を出し、差分は差分の画面だけに出す。
 	page := ed.get("/admin/manuscripts")
 	expectStatus(t, page, http.StatusOK)
 	expectContains(t, page.Body, `data-pill="proposal"`, "変更案あり", `data-proposal-open="`+id+`"`, "差分を見て反映",
-		`data-proposal-template="`+id+`"`, `data-diff-field="title"`, "AI の二", `data-proposal-resolve="accept"`,
-		`data-proposal-resolve="discard"`, `data-proposal-id="p2"`)
+		`href="/admin/manuscripts/proposals/`+id+`"`)
+	expectNotContains(t, page.Body, "AI の二")
+	expectContains(t, body, `data-diff-field="title"`, "AI の二", `data-proposal-resolve="accept"`, `data-proposal-resolve="discard"`)
+	expectNotContains(t, body, "data-proposal-direct")
 
 	// 反映: 公開サーバーとこの PC の記事の両方に写す。
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/proposal",
-		url.Values{"proposal_action": {"accept"}, "proposal_id": {"p2"}}, &out), http.StatusOK)
+	expectRedirect(t, submitProposal(ed, action, form, SyncProposalAccept), "/admin/manuscripts?flash=remote_proposal_applied_local")
 	ra := e.remote.getArticle(id)
-	if !out.LocalUpdated || ra.Title != "AI の題" || ra.ContentMarkdown != "一\nAI の二\n三" || e.remote.hasProposal(id) {
-		t.Errorf("accept = %+v, remote %q %q", out, ra.Title, ra.ContentMarkdown)
+	if ra.Title != "AI の題" || ra.ContentMarkdown != "一\nAI の二\n三" || ra.Status != article.StatusReview || e.remote.hasProposal(id) {
+		t.Errorf("remote after accept = %q %q %s (proposal left %v)", ra.Title, ra.ContentMarkdown, ra.Status, e.remote.hasProposal(id))
 	}
 	la := e.local.mustGetArticle(id)
 	if la.Title != "AI の題" || la.ContentMarkdown != "一\nAI の二\n三" || !sameInstant(la.RemoteUpdatedAt, ra.UpdatedAt) {
 		t.Errorf("local after accept = %q %q %v (remote %v)", la.Title, la.ContentMarkdown, la.RemoteUpdatedAt, ra.UpdatedAt)
+	}
+	if n := e.local.countRows(`SELECT COUNT(*) FROM article_revisions WHERE article_id = ? AND comment LIKE ? AND title = ?`,
+		id, "公開サーバーで反映%", "AI の題"); n != 1 {
+		t.Errorf("post-apply revisions = %d, want 1", n)
 	}
 	expectNotContains(t, ed.get("/admin/manuscripts").Body, `data-pill="proposal"`)
 	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil), http.StatusOK)
@@ -302,12 +330,13 @@ func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 	expectContains(t, d, "この PC で編集中", `data-checkout="here"`, `href="/admin/articles/`+draft+`/edit"`, "この PC で続きを書く")
 	expectNotContainsAny(t, "checked out here", d, `data-force="1"`, "別PCで編集中")
 
-	// スクリプトは下書きの取り込み・引き継ぎ・変更案の操作を持つ。
+	// スクリプトは下書きの取り込み・引き継ぎを持つ（変更案は差分の画面のフォームで送る）。
 	js := ed.get("/static/js/manuscript.js").Body
-	expectContains(t, js, "continueDraft", "data-force", "/proposal", "data-proposal-template")
+	expectContains(t, js, "continueDraft", "data-force")
+	expectNotContains(t, js, "data-proposal-template")
 }
 
-// 記事の編集画面は、提出の食い違い（409）で開く差分の画面を持ち、スクリプトがそれを動かす。
+// 記事の編集画面は、提出の食い違い（409）で開く違いの画面（編集者の送り直しと同じ部品）を持ち、スクリプトがそれを動かす。
 func TestRemoteSubmitConflictDialogMarkup(t *testing.T) {
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	c := e.local.loggedIn(studentA)
@@ -315,10 +344,47 @@ func TestRemoteSubmitConflictDialogMarkup(t *testing.T) {
 	edit := c.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, edit, http.StatusOK)
 	expectContains(t, edit.Body, `id="remote-conflict-modal"`, `data-remote-conflict="`+id+`"`, "公開サーバー側が新しく更新されています",
-		"サーバー版を取り込む", "この PC の内容で上書き提出", "data-remote-conflict-overwrite", "data-remote-conflict-pull")
+		"サーバー版を取り込む", "この PC の内容で上書き", "data-remote-conflict-overwrite", "data-remote-conflict-pull")
 	js := c.get("/static/js/remote_sync.js")
 	expectStatus(t, js, http.StatusOK)
-	expectContains(t, js.Body, "showConflict", "base_updated_at", "/pull-latest", "server_updated_at")
+	expectContains(t, js.Body, "showConflict", "base_updated_at", "/pull-latest", "server_updated_at", "data-remote-resend", "js_bulk_conflict_open",
+		"d.fields", "d.text_changed", "data-pull-history", "data-pull-lost")
+	// 「履歴に残ります」は、版の履歴から戻せるタイトル・本文についてだけ言う（ほかの項目は戻せないと伝える）。
+	expectContains(t, edit.Body, "data-remote-conflict-fields", "今のタイトル・本文は履歴に残ります。", "%sは履歴から戻せません。")
+	expectNotContains(t, edit.Body, "今の内容は履歴に残ります")
+}
+
+// 違いの画面には、タイトル・本文のほかに違う項目（抜粋・カテゴリー・スラッグ・アイキャッチ・公開日時）も、選ぶと置き換わる
+// 項目として並べる。この PC がカテゴリーだけを変え、公開サーバーで抜粋だけの案を反映したときは、タイトル・本文は同じ
+// （text_changed が false）で、抜粋とカテゴリーが違う項目として出る。
+func TestRemoteConflictListsOtherFields(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	const id = "live-1"
+	newLivePair(t, e, id, "公開中の記事", "一\n二")
+	if _, err := e.local.db.Exec(`INSERT INTO categories (name, slug) VALUES ('お知らせ', 'news')`); err != nil {
+		t.Fatal(err)
+	}
+	a := e.local.mustGetArticle(id)
+	if err := e.local.db.Get(&a.CategoryID, `SELECT id FROM categories WHERE slug = 'news'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.local.server.articles.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	at := e.remote.getArticle(id).UpdatedAt.Add(time.Hour)
+	if _, err := e.remote.db.Exec(`UPDATE articles SET excerpt = ?, updated_at = ? WHERE id = ?`, "AI の抜粋", at, id); err != nil {
+		t.Fatal(err)
+	}
+	var cv remoteConflictView
+	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/publish", nil, &cv), http.StatusConflict)
+	if cv.TextChanged || !cv.Changed || len(cv.Fields) != 2 {
+		t.Fatalf("conflict = text_changed %v changed %v fields %+v", cv.TextChanged, cv.Changed, cv.Fields)
+	}
+	if cv.Fields[0] != (conflictField{Label: "抜粋", Local: "（なし）", Server: "AI の抜粋"}) ||
+		cv.Fields[1].Label != "カテゴリー" || cv.Fields[1].Local != "お知らせ (news)" || cv.Fields[1].Server == "お知らせ" {
+		t.Errorf("fields = %+v", cv.Fields)
+	}
 }
 
 // itemHTML は「届いた原稿」の HTML から記事 id の1件（<li data-inbox-item ...>…</li>）を切り出す。
@@ -353,13 +419,19 @@ func TestRemotePullLatestByWriter(t *testing.T) {
 	if err := e.local.server.articles.Save(la); err != nil {
 		t.Fatal(err)
 	}
-	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil), http.StatusConflict)
+	var cv remoteConflictView
+	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, &cv), http.StatusConflict)
+	if cv.ServerFingerprint == "" {
+		t.Fatalf("conflict has no server fingerprint: %+v", cv)
+	}
 
 	var out struct {
 		Status  article.Status `json:"status"`
 		EditURL string         `json:"edit_url"`
 	}
-	expectStatus(t, c.postJSON("/admin/remote/pending/"+id+"/pull-latest", nil, &out), http.StatusOK)
+	expectStatus(t, c.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{
+		"base_updated_at":  {serverAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {cv.ServerFingerprint}}, &out), http.StatusOK)
 	if out.Status != article.StatusReview || out.EditURL != "/admin/articles/"+id+"/edit" {
 		t.Errorf("pull-latest = %+v", out)
 	}
@@ -385,18 +457,21 @@ func TestRemotePullLatestByWriter(t *testing.T) {
 	}
 }
 
-// 変更案をこの PC の記事に写したときは、写した後の版を履歴に残す。
-func TestRemoteResolveProposalSnapshots(t *testing.T) {
+// サイト共通の接続が編集者の招待でも、この PC に書き手としてログインした人は、公開中・予約中の記事をこの PC に取り込めない
+// （公開・予約の内容でこの PC の公開中の記事を置き換えない）。編集者なら取り込める。
+func TestRemotePullLatestPublishedNeedsLocalEditor(t *testing.T) {
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
-	ed := e.local.loggedIn(chief)
-	id := e.remote.seedReview("元の題", "orig-snap")
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/import", nil, nil), http.StatusOK)
-	e.remote.seedProposal(id, "p1", mcp.ProposalChanges{Title: strPtr("AI の題")})
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/proposal",
-		url.Values{"proposal_action": {"accept"}, "proposal_id": {"p1"}}, nil), http.StatusOK)
-	// 写す前の版は取り込んだときの版と同じため重ねて残らない。写した後の版が履歴の最新になる。
-	if n := e.local.countRows(`SELECT COUNT(*) FROM article_revisions WHERE article_id = ? AND comment = ? AND title = ?`, id, "変更案を反映", "AI の題"); n != 1 {
-		t.Errorf("post-apply revisions = %d, want 1", n)
+	writer := e.local.loggedIn(studentA)
+	const id = "live-1"
+	newLivePair(t, e, id, "公開中の記事", "PC の本文")
+	bumpRemote(t, e, id, "公開中の記事", "公開サーバーの本文")
+	expectStatus(t, writer.postJSON("/admin/remote/pending/"+id+"/pull-latest", nil, nil), http.StatusForbidden)
+	if a := e.local.mustGetArticle(id); a.ContentMarkdown != "PC の本文" {
+		t.Errorf("writer replaced the PC's published article: %q", a.ContentMarkdown)
+	}
+	expectStatus(t, e.local.loggedIn(chief).postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{"base_updated_at": {e.remote.getArticle(id).UpdatedAt.Format(time.RFC3339Nano)}}, nil), http.StatusOK)
+	if a := e.local.mustGetArticle(id); a.ContentMarkdown != "公開サーバーの本文" {
+		t.Errorf("editor pull-latest = %q", a.ContentMarkdown)
 	}
 }
 
@@ -408,6 +483,7 @@ func TestRemoteSendArticleAdoptsSlug(t *testing.T) {
 	id := ed.createArticle("直接公開する記事", "")
 	a := e.local.mustGetArticle(id)
 	a.Slug = "taken"
+	a.Status = article.StatusPublished
 	if err := e.local.server.articles.Save(a); err != nil {
 		t.Fatal(err)
 	}
@@ -418,8 +494,8 @@ func TestRemoteSendArticleAdoptsSlug(t *testing.T) {
 	if remoteSlug == "taken" {
 		t.Fatal("public server kept the duplicate slug")
 	}
-	if got := e.local.mustGetArticle(id).Slug; got != remoteSlug || a.Slug != remoteSlug {
-		t.Errorf("local slug = %q (arg %q), want %q", got, a.Slug, remoteSlug)
+	if got := e.local.mustGetArticle(id); got.Slug != remoteSlug || a.Slug != remoteSlug || (e.local.server.checkSynced(t.Context(), got) != nil) {
+		t.Errorf("local slug = %q (arg %q), want %q; unsent %v", got.Slug, a.Slug, remoteSlug, (e.local.server.checkSynced(t.Context(), got) != nil))
 	}
 }
 

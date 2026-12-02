@@ -102,7 +102,7 @@ func (s *Server) siteTools() []*tool {
 					"件数（メニュー最大8項目・フッター最大6列・子項目は1項目に最大10・カード最大6）・階層（子項目は1階層まで）・種類・URL・表示名は管理画面の「サイト構成」と同じ規則で検査し、" +
 					"不正なら何も保存せずに理由を返します。参照先のページが無い・未公開の項目は保存したうえで warnings で知らせます（公開サイトには表示されません）。" +
 					"固定ページのスラッグは cms_list_articles（kind: page, status: published）、カテゴリのスラッグは cms_get_site_context で確認できます。" +
-					"編集者・管理者のみ実行できます。公開サーバー（管理画面の無いサーバー）では使えません。",
+					"管理画面の「サイト構成」と同じく管理者のみ実行できます。公開サーバー（管理画面の無いサーバー）では使えません。" + readerActionNote,
 				InputSchema: objectSchema(map[string]any{
 					"site_menu":        menuArraySchema("ナビゲーションメニュー（最上位の項目の配列）。"+menuDesc, true),
 					"site_footer_menu": menuArraySchema("フッターのサイトマップ。最上位の項目が列（見出し）で、その children が列のリンク。"+menuDesc, true),
@@ -119,7 +119,7 @@ func (s *Server) siteTools() []*tool {
 				Description: "メディアライブラリに登録済みの画像（ID・ファイル名・URL・代替テキスト・キャプション・タグ・幅/高さ・登録日時）を、撮影日の新しい順に一覧します。" +
 					"q で検索（空白区切りの AND。ファイル名・代替テキスト・キャプション・タグを探す）、tag でタグの完全一致に絞り込めます。" +
 					"既存の画像を本文に使うときは、返された markdown（![alt](url)）か url をそのまま書いてください。" +
-					"タグの付いた画像は :::gallery tag=\"タグ\" と ::: で囲んで、フォトギャラリーとして並べられます。画像の登録・変更はできません。",
+					"タグの付いた画像は :::gallery tag=\"タグ\" と ::: で囲んで、フォトギャラリーとして並べられます。新しい画像の登録は cms_upload_media、代替テキスト・キャプション・タグの変更は cms_update_media で行います（削除はできません）。",
 				InputSchema: objectSchema(map[string]any{
 					"q":      stringProp(fmt.Sprintf("検索語（%d文字以内）", maxQueryRunes)),
 					"tag":    stringProp(fmt.Sprintf("タグ（完全一致、%d文字以内）", maxMediaTagRunes)),
@@ -162,7 +162,8 @@ type updateSiteStructureResult struct {
 }
 
 func (s *Server) toolUpdateSiteStructure(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := publisherOnly(user, "サイト構成を変更する権限がありません（編集者・管理者のみ）"); err != nil {
+	// 管理画面の「サイト構成」と同じく管理者だけ（サイト全体の見た目と案内を変えるため）。
+	if err := adminOnly(user, "サイト構成を変更する権限がありません（管理者のみ）"); err != nil {
 		return nil, err
 	}
 	if s.cfg.PublicOnly {

@@ -115,7 +115,7 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 		return nil, toolErrorf("記事の状態が変わったため承認できませんでした。現在の状態を確認してください")
 	}
 	if updated, err := s.articles.GetByID(a.ID); err == nil {
-		s.snapshot(ctx, updated, user, "承認して公開（MCP）")
+		s.snapshot(ctx, updated, user, "承認して公開")
 	}
 	if reserved {
 		defaultComment := fmt.Sprintf("予約公開を設定しました（MCP: %s JST）", at.In(jst).Format("2006/01/02 15:04"))
@@ -132,7 +132,7 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 			s.logger.Printf("mcp: comment: article %s: %v", a.ID, err)
 		}
 	}
-	s.changed(a.ID)
+	s.changed(ctx, a.ID)
 	if reserved {
 		if err := scheduler.Track(ctx, s.db, now, a.ID); err != nil {
 			s.logger.Printf("mcp: track scheduled article %s: %v", a.ID, err)
@@ -257,6 +257,8 @@ type diagnosisResult struct {
 	EstimatedReadMins int               `json:"estimated_read_minutes"`
 	Issues            []diagnosticIssue `json:"issues"`
 	Suggestions       []string          `json:"suggestions"`
+	// InternalLinks はサイト内のリンクのうち、行き先が無い・下書き・公開前・URL の形が違うもの（DB で引いて確かめる）。
+	InternalLinks []internalLinkIssue `json:"internal_link_issues"`
 }
 
 func (s *Server) toolDiagnoseArticle(_ context.Context, user *auth.User, raw json.RawMessage) (any, error) {
@@ -335,6 +337,17 @@ func (s *Server) toolDiagnoseArticle(_ context.Context, user *auth.User, raw jso
 			add("empty_image_alt", "HTML 画像の代替テキストがありません。", "画像の内容を説明する Alt テキストを追加してください。", 8)
 		}
 	}
+	links, err := s.checkInternalLinks(user, md)
+	if err != nil {
+		return nil, err
+	}
+	if links == nil {
+		links = []internalLinkIssue{}
+	}
+	for _, l := range links {
+		code, message, suggestion := linkIssueMessage(l)
+		add(code, message, suggestion, 5)
+	}
 	linksText := mdImageRE.ReplaceAllString(md, "$1")
 	for _, m := range mdLinkRE.FindAllStringSubmatch(linksText, -1) {
 		if strings.TrimSpace(m[1]) == "" {
@@ -361,7 +374,7 @@ func (s *Server) toolDiagnoseArticle(_ context.Context, user *auth.User, raw jso
 	if mins < 1 && chars > 0 {
 		mins = 1
 	}
-	return diagnosisResult{Score: max(score, 0), CharacterCount: chars, EstimatedReadMins: mins, Issues: issues, Suggestions: suggestions}, nil
+	return diagnosisResult{Score: max(score, 0), CharacterCount: chars, EstimatedReadMins: mins, Issues: issues, Suggestions: suggestions, InternalLinks: links}, nil
 }
 
 type seoResult struct {

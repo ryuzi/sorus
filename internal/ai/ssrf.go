@@ -67,6 +67,12 @@ func defaultHTTPClient(cfg Config) *http.Client {
 	return &http.Client{Timeout: timeout}
 }
 
+// NewPublicOnlyClient は、インターネットに公開されたアドレスにだけ接続する HTTP クライアント（newPublicOnlyClient）を返す。
+// 外部から指定された URL を取りに行く処理（MCP の画像・添付資料の取り込み）が、AI プロバイダーと同じ SSRF の防御を使う。
+func NewPublicOnlyClient(timeout time.Duration) *http.Client {
+	return newPublicOnlyClient(timeout, checkPublicAddr)
+}
+
 // newPublicOnlyClient は、check を通ったアドレスにだけ接続する HTTP クライアントを返す（SSRF を防ぐ）。
 //
 //   - 接続は net.Dialer の ControlContext で、名前を解決した後、実際に接続するアドレスごとに check を通す。

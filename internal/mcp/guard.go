@@ -37,6 +37,24 @@ func checkEditable(user *auth.User, a *article.Article) error {
 	return nil
 }
 
+// checkProposable は user が記事 a に cms_save_draft の変更案（タイトル・本文・抜粋）を預けられるかを確かめる editCheck を返す。
+// 公開中・予約中・校閲待ちの記事には、執筆チームの誰でも案を預けられる（反映は SORUS の編集画面で、その記事を保存できる人が
+// 確かめて行う。公開中・予約中は編集者・管理者）。管理画面の無い公開サーバーでも同じで、公開中の記事の案は同期 API の
+// fetch_pending（proposals）で PC の SORUS に届き、PC の「届いた原稿」と編集画面で確かめる（internal/server）。
+// 引数は呼び出し側（tools.go）との互換のために残しており、使わない。
+func checkProposable(_ bool) editCheck {
+	return func(user *auth.User, a *article.Article) error {
+		if !inTeam(user) {
+			return errNoEditPermission()
+		}
+		switch article.ViewStatus(a, time.Now()) {
+		case article.StatusPublished, article.StatusScheduled, article.StatusReview, article.StatusDraft:
+			return nil
+		}
+		return toolErrorf("ゴミ箱の記事は変更できません（現在: %s）", a.Status)
+	}
+}
+
 // checkSyncable は user が翻訳の記事 a の再翻訳を依頼できるかを確かめる editCheck を返す。下書きは checkEditable と同じく
 // 執筆チームの誰でも、公開中の記事は編集者・管理者が force を付けたときだけ（反映は sorus の画面で公開の権限を持つ人が確かめる）。
 func checkSyncable(force bool) editCheck {

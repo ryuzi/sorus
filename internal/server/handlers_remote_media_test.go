@@ -18,8 +18,8 @@ import (
 	"sorus/internal/auth"
 )
 
-// mediaProxy は公開サーバーの同期 API の前に置くプロキシ。sync_media の要求を数え、old なら sync_media を知らない
-// 古い公開サーバーとして 400（未対応の action）で断る。ほかの要求はそのまま公開サーバーに渡す。
+// mediaProxy は公開サーバーの同期 API の前に置くプロキシ。sync_media の要求を数え、old なら sync_media を
+// 400 で断る。ほかの要求はそのまま公開サーバーに渡す。
 type mediaProxy struct {
 	srv        *httptest.Server
 	mediaCalls atomic.Int32
@@ -184,10 +184,10 @@ func TestRemotePushMediaInBatches(t *testing.T) {
 	}
 }
 
-// sync_media を知らない古い公開サーバーには、サイト基本設定とサイト構成だけを反映し、ギャラリーの画像を送れなかったことを
-// 伝える。「フォトギャラリー／メディア」だけを未反映のまま残し、公開サーバーを更新した後にもう一度押せるようにする
-// （サイト構成は反映できているため未反映にしない）。
-func TestRemoteSettingsPushGalleryMediaOldServer(t *testing.T) {
+// sync_media を断る公開サーバーには、サイト基本設定とサイト構成は反映するが、フォトギャラリーの画像を
+// 送れなかったことを失敗としてはっきり知らせる。「フォトギャラリー／メディア」だけを未反映のまま残し、
+// もう一度押せるようにする（サイト構成は反映できているため未反映にしない）。
+func TestRemoteSettingsPushGalleryMediaRefused(t *testing.T) {
 	env := newRemoteEnv(t)
 	proxy := env.useMediaProxy("root", auth.RoleAdmin, true)
 	adm := env.local.loggedIn(admin)
@@ -202,8 +202,8 @@ func TestRemoteSettingsPushGalleryMediaOldServer(t *testing.T) {
 	var out struct {
 		Message string `json:"message"`
 	}
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if !strings.Contains(out.Message, "公開サーバーの SORUS が古いため、フォトギャラリーの画像は反映されていません") {
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusBadGateway)
+	if !strings.Contains(out.Message, "フォトギャラリーの画像を反映できませんでした") {
 		t.Errorf("message = %q", out.Message)
 	}
 	if proxy.mediaCalls.Load() == 0 {
@@ -217,13 +217,13 @@ func TestRemoteSettingsPushGalleryMediaOldServer(t *testing.T) {
 	}
 }
 
-// 記事の直接公開では、本文の :::gallery のタグの画像を、記事より先に公開サーバーへ送る。古い公開サーバーには送らずに
-// 記事だけを公開する。
+// 記事の直接公開では、本文の :::gallery のタグの画像を、記事より先に公開サーバーへ送る。送れなかったときは
+// 記事の公開ごと失敗として止める（記事だけを公開して済ませない）。
 func TestRemoteDirectPublishSyncsArticleGalleryMedia(t *testing.T) {
-	for _, old := range []bool{false, true} {
-		t.Run(fmt.Sprintf("old=%v", old), func(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused=%v", refused), func(t *testing.T) {
 			env := newRemoteEnv(t)
-			env.useMediaProxy("editor", auth.RoleEditor, old)
+			env.useMediaProxy("editor", auth.RoleEditor, refused)
 			ed := env.local.loggedIn(chief)
 			m := ed.mustUpload("festival.png", "文化祭", "模擬店の様子")
 			env.local.tagMedia(m.ID, "文化祭")
@@ -231,8 +231,12 @@ func TestRemoteDirectPublishSyncsArticleGalleryMedia(t *testing.T) {
 			form := articleFormFor("文化祭の記録", "festival-gallery", "publish")
 			form.Set("content_markdown", "当日の写真です。\n\n:::gallery tag=\"文化祭\"\n:::\n")
 			loc := expectRedirect(t, ed.postForm("/admin/articles/new", form), "/admin/articles/")
-			expectFlash(t, loc, "remote_published")
 			id := editPathPattern.FindStringSubmatch(loc)[1]
+			if refused {
+				expectFlash(t, loc, "remote_publish_failed")
+				return
+			}
+			expectFlash(t, loc, "remote_published")
 			if a := env.remote.mustGetArticle(id); a.Status != article.StatusPublished {
 				t.Fatalf("remote article = %+v", a)
 			}
@@ -240,12 +244,6 @@ func TestRemoteDirectPublishSyncsArticleGalleryMedia(t *testing.T) {
 			page := env.remote.get("/articles/festival-gallery")
 			expectSyncStatus(t, page, http.StatusOK)
 			rows := env.remote.countRows(`SELECT COUNT(*) FROM media WHERE id = ?`, m.ID)
-			if old {
-				if rows != 0 {
-					t.Errorf("old server: remote media rows = %d, want 0", rows)
-				}
-				return
-			}
 			if rows != 1 {
 				t.Fatalf("remote media rows = %d, want 1", rows)
 			}

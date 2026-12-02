@@ -17,11 +17,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jmoiron/sqlx"
+
 	"sorus/internal/ai"
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/markdown"
 	"sorus/internal/rag"
+	"sorus/internal/revision"
 	"sorus/internal/search"
 )
 
@@ -89,7 +92,7 @@ func (s *Server) newTools() []*tool {
 				Name:  "cms_get_site_context",
 				Title: "サイト情報",
 				Description: "サイト名・説明・カテゴリと最近の公開記事、サイト構成（site_structure: ナビゲーションメニュー site_menu・フッターのサイトマップ site_footer_menu・トップのセクション front_sections）を返します。" +
-					"記事作成前にサイトの文脈を把握するために使ってください。サイト構成の変更は cms_update_site_structure で行えます。公開記事の一覧は /llms.txt も参照できます。",
+					"記事作成前にサイトの文脈を把握するために使ってください。サイト構成の変更は、ふだんは管理者が管理画面で行います（管理者がオンにしていれば cms_update_site_structure でも変えられます）。公開記事の一覧は /llms.txt も参照できます。",
 				InputSchema: objectSchema(map[string]any{}),
 				Annotations: &toolAnnotations{Title: "サイト情報", ReadOnlyHint: true, IdempotentHint: true},
 			},
@@ -125,7 +128,8 @@ func (s *Server) newTools() []*tool {
 				Title: "記事の取得",
 				Description: "記事の本文（Markdown）とメタデータ（ID・タイトル・スラッグ・状態・種類・カテゴリ・公開日時、固定ページの親ページ parent_id・parent_slug と並び順 sort_order など）を取得します。" +
 					"article_id か slug のどちらかを指定します。校閲の差し戻し理由などの内部コメント（管理画面の編集画面と同じもの）と、" +
-					"SORUS の画面での確認を待っている変更案（pending_proposal）があればその概要も返します。",
+					"SORUS の画面での確認を待っている変更案（pending_proposal）があればその概要も返します。" +
+					"添付資料（attachments）と、本文で使っている画像（images。メディアライブラリの画像なら media_id 付き）も返します。",
 				InputSchema: objectSchema(map[string]any{
 					"article_id": stringProp("記事の ID"),
 					"slug":       stringProp("記事のスラッグ（記事は URL の /articles/ 以降、固定ページは / 以降）"),
@@ -138,17 +142,17 @@ func (s *Server) newTools() []*tool {
 			info: toolInfo{
 				Name:  "cms_save_draft",
 				Title: "下書き保存",
-				Description: "下書き記事を新規作成、または既存の下書きを更新します。article_id を省略すると新規作成（title 必須）、" +
-					"指定するとその下書きを更新し、省略した項目は現在の値を保ちます。スラッグは省略するとタイトルから自動生成し、重複すると連番を付けます。" +
+				Description: "記事を新規作成、または既存の記事を更新します。article_id を省略すると新規作成（title 必須）、" +
+					"指定するとその記事を更新し、省略した項目は現在の値を保ちます。スラッグは省略するとタイトルから自動生成し、重複すると連番を付けます。" +
 					"カテゴリを省略した新規作成は最初のカテゴリになります。kind に page を指定すると固定ページ（/スラッグ で公開し、新着一覧・RSS には出ない）になります。" +
 					"固定ページは parent_slug（または parent_id）で親の固定ページの下に置け、sort_order で同じ親の中での並び順（小さいほど先）を決められます。" +
 					"親を持てるのは固定ページだけで、自分自身や自分の子孫は親にできません。parent_id に空文字を指定すると親から外して最上位に戻します。" +
-					"親・並び順の変更は、タイトル・本文・抜粋の変更（変更案）と同時には指定できません。" +
-					"更新できるのは下書き（draft）の記事だけです（管理画面と同じく、他の執筆者の下書きも対象）。" +
-					"既存の記事のタイトル・本文・抜粋を変える場合は、記事をすぐには変えず「変更案」として預かり（needs_confirmation: true）、" +
-					"SORUS の編集画面で人が差分を確かめて保存したときに反映されます。返された confirm_url を利用者に伝えてください。" +
-					"同じ記事に新しい案を送ると前の案は置き換わります。スラッグ・カテゴリなどだけの変更と新規作成はそのまま保存します。" +
-					"他のユーザーが管理画面で編集中の記事は更新できません。保存のたびに版（リビジョン）が記録されます。公開はできません。",
+					"下書き（draft）はタイトル・本文・抜粋も含めてそのまま保存します（管理画面と同じく、他の執筆者の下書きも対象）。保存のたびに版（リビジョン）が記録され、人が版の履歴から戻せます。" +
+					"公開中・予約中・校閲待ちの記事では、タイトル・本文・抜粋・アイキャッチ画像の変更を記事をすぐには変えずに「変更案」として預かり（needs_confirmation: true）、" +
+					s.proposalReviewNote() +
+					"同じ記事に新しい案を送ると前の案は置き換わります（変えたい項目はまとめて1回で送ってください）。" +
+					"公開中・予約中・校閲待ちの記事のスラッグ・カテゴリ・親・種類・並び順・言語は変えられません（URL や置き場所が変わるため）。" +
+					"他のユーザーが管理画面で編集中・PC の SORUS で編集中の記事は更新できません。この道具では公開しません。",
 				InputSchema: objectSchema(map[string]any{
 					"article_id":           stringProp("更新する下書きの ID。省略すると新規作成"),
 					"title":                stringProp("タイトル（新規作成では必須）"),
@@ -164,6 +168,7 @@ func (s *Server) newTools() []*tool {
 					"parent_id":            stringProp("親の固定ページの ID（固定ページだけ）。空文字なら親から外して最上位にする。省略すると新規作成では親なし、更新では今の親のまま"),
 					"parent_slug":          stringProp("親の固定ページのスラッグ（parent_id の代わり。どちらか一方を指定）。空文字なら親から外す"),
 					"sort_order":           integerProp("同じ親の中での並び順（小さいほど先。同じ値はタイトル順）。省略すると新規作成では 0、更新では今の値のまま", 0, 0),
+					"featured_image_url":   stringProp("アイキャッチ画像（一覧・トップのカード・SNS で表示する画像）。メディアライブラリの画像の url（cms_list_media・cms_upload_media の結果）だけを指定できる。空文字なら外す。省略すると今のまま"),
 				}),
 				Annotations: &toolAnnotations{Title: "下書き保存"},
 			},
@@ -190,7 +195,7 @@ func (s *Server) newTools() []*tool {
 				Title: "AI 推敲",
 				Description: "CMS の AI 執筆アシスタントで文章を推敲します。mode: proofread=誤字脱字と推敲, style-check=表記ゆれ・用字用語の統一, " +
 					"simplify=専門用語の平易化, abstract=学術的な要旨, summary=リード文, translate=日英翻訳。" +
-					"text か article_id（その記事の本文）を対象にします。結果を記事に反映するには cms_save_draft で保存してください（既存の記事では SORUS の画面での確認後に反映されます）。" +
+					"text か article_id（その記事の本文）を対象にします。結果を記事に反映するには cms_save_draft で保存してください（下書きはそのまま保存、公開中・予約中・校閲待ちの記事は変更案になり、SORUS の画面で人が確かめて反映します）。" +
 					"use_rag=true なら自サイトの過去記事を参考資料として AI に渡します。",
 				InputSchema: objectSchema(map[string]any{
 					"text":        stringProp(fmt.Sprintf("推敲する文章（%d文字まで）。article_id より優先", maxAITextRunes)),
@@ -221,8 +226,9 @@ func (s *Server) newTools() []*tool {
 			run: s.toolSearch,
 		},
 		{
-			info: toolInfo{Name: "cms_diagnose_article", Title: "記事品質診断", Description: "記事の見出し構造・画像 Alt・段落・リンク・抜粋を診断し、品質スコアと改善提案を返します。article_id または title/content_markdown を指定できます。", InputSchema: objectSchema(map[string]any{"article_id": stringProp("診断する記事の ID"), "title": stringProp("未保存記事のタイトル"), "content_markdown": stringProp("未保存記事の Markdown 本文"), "excerpt": stringProp("未保存記事の抜粋")}), Annotations: &toolAnnotations{Title: "記事品質診断", ReadOnlyHint: true, IdempotentHint: true}},
-			run:  s.toolDiagnoseArticle,
+			info: toolInfo{Name: "cms_diagnose_article", Title: "記事品質診断", Description: "記事の見出し構造・画像 Alt・段落・リンク・抜粋を診断し、品質スコアと改善提案を返します。article_id または title/content_markdown を指定できます。" +
+				"サイト内のリンク（/articles/スラッグ・/スラッグ・/en/...）は行き先の記事を調べ、無い（リンク切れ）・下書き・まだ公開されていない・URL の形が違うものを internal_link_issues で返します（外部の URL は調べません）。", InputSchema: objectSchema(map[string]any{"article_id": stringProp("診断する記事の ID"), "title": stringProp("未保存記事のタイトル"), "content_markdown": stringProp("未保存記事の Markdown 本文"), "excerpt": stringProp("未保存記事の抜粋")}), Annotations: &toolAnnotations{Title: "記事品質診断", ReadOnlyHint: true, IdempotentHint: true}},
+			run: s.toolDiagnoseArticle,
 		},
 		{
 			info: toolInfo{Name: "cms_optimize_seo", Title: "SEO最適化支援", Description: "記事から SEO タイトル、メタディスクリプション、URL スラッグ候補、重要キーワードを提案します。", InputSchema: objectSchema(map[string]any{"article_id": stringProp("対象記事の ID"), "title": stringProp("記事タイトル"), "content_markdown": stringProp("記事本文（Markdown）")}), Annotations: &toolAnnotations{Title: "SEO最適化支援", ReadOnlyHint: true, IdempotentHint: true}},
@@ -233,13 +239,13 @@ func (s *Server) newTools() []*tool {
 			run:  s.toolSuggestTaxonomy,
 		},
 		{
-			info: toolInfo{Name: "cms_approve_and_publish", Title: "記事の承認と公開", Description: "記事を承認し、即時公開または予約公開します。編集者・管理者のみ実行できます。", InputSchema: objectSchema(map[string]any{
+			info: toolInfo{Name: "cms_approve_and_publish", Title: "記事の承認と公開", Description: "校閲待ち（review）の記事を承認し、即時公開または予約公開します。編集者・管理者のみ実行できます。" + readerActionNote, InputSchema: objectSchema(map[string]any{
 				"article_id": stringProp("記事 ID"), "publish_at": stringProp("予約公開日時（RFC3339形式。省略すると即時公開）"), "comment": stringProp("承認時のコメント"),
 			}, "article_id"), Annotations: &toolAnnotations{Title: "記事の承認と公開"}},
 			run: s.toolApproveAndPublish,
 		},
 		{
-			info: toolInfo{Name: "cms_publish_site", Title: "静的サイトの反映", Description: "設定済みの公開先へ最新の静的サイトを反映し、必要に応じて CDN キャッシュを消去します。反映中の場合は cms_get_publish_status で進捗と結果を確認できます。編集者・管理者のみ実行できます。", InputSchema: objectSchema(map[string]any{
+			info: toolInfo{Name: "cms_publish_site", Title: "静的サイトの反映", Description: "設定済みの公開先へ最新の静的サイトを反映し、必要に応じて CDN キャッシュを消去します。反映中の場合は cms_get_publish_status で進捗と結果を確認できます。管理者のみ実行できます。" + readerActionNote, InputSchema: objectSchema(map[string]any{
 				"purge_cdn":    boolProp("CDN キャッシュを消去するか（既定 true）"),
 				"wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 30, "default": 20, "description": "結果を待つ秒数（既定20。待ち時間を超えると in_progress を返す）"},
 			}), Annotations: &toolAnnotations{Title: "静的サイトの反映"}},
@@ -258,6 +264,10 @@ func (s *Server) newTools() []*tool {
 	tools = append(tools, s.multilingualTools()...)
 	tools = append(tools, s.siteTools()...)
 	tools = append(tools, s.lifecycleTools()...)
+	tools = append(tools, s.mediaTools()...)
+	tools = append(tools, s.attachmentTools()...)
+	tools = append(tools, s.taxonomyTools()...)
+	tools = append(tools, s.revisionTools()...)
 	return tools
 }
 
@@ -291,15 +301,32 @@ func integerProp(desc string, lo, hi int) map[string]any {
 	return p
 }
 
-func (s *Server) listTools() listToolsResult {
-	out := make([]toolInfo, len(s.tools))
-	for i, t := range s.tools {
-		out[i] = t.info
+// proposalReviewNote は変更案を人がどこで確かめるかの、道具の説明の1文。PC の SORUS では編集画面（confirm_url）、管理画面の無い
+// 公開サーバー（PublicOnly。confirm_url を返さない）では PC の SORUS の「届いた原稿」へ案内する。
+func (s *Server) proposalReviewNote() string {
+	if s.cfg.PublicOnly {
+		return "人が PC の SORUS の「届いた原稿」で差分を確かめて取り込むまで、記事は変わりません。利用者に、PC の SORUS の「届いた原稿」で確認するよう伝えてください。"
+	}
+	return "SORUS の編集画面で人が差分を確かめて保存するまで、記事は変わりません。返された confirm_url を利用者に伝えてください。"
+}
+
+// listTools は AI アプリに見せるツールを返す。読者に見える状態を変えるツールは、管理者がオンにしたものだけを出す
+// （reader_actions.go）。
+func (s *Server) listTools(ctx context.Context) listToolsResult {
+	on := s.enabledReaderActions(ctx)
+	out := make([]toolInfo, 0, len(s.tools))
+	for _, t := range s.tools {
+		if offered(t.info.Name, on) {
+			out = append(out, t.info)
+		}
 	}
 	return listToolsResult{Tools: out}
 }
 
 // callTool はツールを実行する。存在しないツールは JSON-RPC のエラー、ツールの実行時エラーは isError の結果で返す。
+// 読者に見える状態を変えるツールは、オフなら一覧に出していなくても呼ばれうるため、実行せずに案内を返す。
+// 書き込みのツール（readOnlyHint の無いもの）が成功したら、ツール名・記事 ID・ユーザー・AI 接続の名前だけを
+// 1行記録する（本文や秘密は残さない）。
 func (s *Server) callTool(ctx context.Context, user *auth.User, p callToolParams) (any, *rpcError) {
 	var t *tool
 	for _, c := range s.tools {
@@ -311,10 +338,14 @@ func (s *Server) callTool(ctx context.Context, user *auth.User, p callToolParams
 	if t == nil {
 		return nil, newError(CodeInvalidParams, "unknown tool: "+p.Name)
 	}
+	if !offered(t.info.Name, s.enabledReaderActions(ctx)) {
+		return toolErrorResult(s.errReaderActionOff(t.info.Name)), nil
+	}
 	args := bytes.TrimSpace(p.Arguments)
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage("{}")
 	}
+	ctx, rec := withCallRecord(ctx)
 	result, err := t.run(ctx, user, args)
 	if err != nil {
 		var te *toolError
@@ -322,14 +353,30 @@ func (s *Server) callTool(ctx context.Context, user *auth.User, p callToolParams
 			s.logger.Printf("mcp: tool %s (user %s): %v", p.Name, user.ID, err)
 			te = &toolError{"内部エラーが発生しました。時間をおいて再試行してください"}
 		}
-		return callToolResult{Content: []content{{Type: "text", Text: te.msg}}, IsError: true}, nil
+		return toolErrorResult(te), nil
 	}
 	text, err := marshalJSON(result, true)
 	if err != nil {
 		s.logger.Printf("mcp: tool %s: marshal result: %v", p.Name, err)
 		return nil, newError(CodeInternalError, "internal error")
 	}
+	if t.info.Annotations == nil || !t.info.Annotations.ReadOnlyHint {
+		s.logWrite(ctx, t.info.Name, user, rec.articleID)
+	}
 	return callToolResult{Content: []content{{Type: "text", Text: string(text)}}, StructuredContent: result}, nil
+}
+
+// toolErrorResult はツールの実行時エラー err（toolError）を isError の結果にする。
+func toolErrorResult(err error) callToolResult {
+	return callToolResult{Content: []content{{Type: "text", Text: err.Error()}}, IsError: true}
+}
+
+// logWrite は成功した書き込みのツールの呼び出しを1行記録する。記事の本文・トークン・変更案の中身は残さない。
+func (s *Server) logWrite(ctx context.Context, name string, user *auth.User, articleID string) {
+	if articleID == "" {
+		articleID = "-"
+	}
+	s.logger.Printf("mcp: write tool=%s article=%s user=%q connection=%q", name, articleID, user.Username, connectionName(ctx))
 }
 
 // decodeArgs はツールの引数を v に読み込む。未知の引数や型の違いはツールの実行時エラーにする。
@@ -633,6 +680,9 @@ type articleDetail struct {
 	Comments        []commentRow     `json:"comments,omitempty"`
 	// PendingProposal は sorus の画面での確認を待っている変更案の概要。本文は返さない。
 	PendingProposal *proposalSummary `json:"pending_proposal,omitempty"`
+	// Attachments は記事の添付資料（古い順）。Images は本文で使っている画像（書いた順）。
+	Attachments []Attachment `json:"attachments"`
+	Images      []bodyImage  `json:"images"`
 }
 
 // commentRow は記事の内部コメント（校閲の申し送り）。
@@ -698,6 +748,15 @@ func (s *Server) toolGetArticle(ctx context.Context, user *auth.User, raw json.R
 			}
 		}
 	}
+	if d.Attachments, err = s.attachments(ctx, a.ID); err != nil {
+		return nil, err
+	}
+	if d.Attachments == nil {
+		d.Attachments = []Attachment{}
+	}
+	if d.Images, err = s.bodyImages(ctx, a.ContentMarkdown); err != nil {
+		return nil, err
+	}
 	// 内部コメントは校閲のやり取り。管理画面の編集画面と同じく、執筆チームの人には誰の記事でも返す。
 	if inTeam(user) {
 		if d.Comments, err = s.recentComments(ctx, a.ID); err != nil {
@@ -745,6 +804,8 @@ type saveDraftArgs struct {
 	ParentID   *string `json:"parent_id"`
 	ParentSlug *string `json:"parent_slug"`
 	SortOrder  *int    `json:"sort_order"`
+	// FeaturedImageURL はアイキャッチ画像（メディアライブラリの画像の URL。空文字なら外す。nil なら今のまま）。
+	FeaturedImageURL *string `json:"featured_image_url"`
 }
 
 type saveDraftResult struct {
@@ -784,6 +845,9 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 		return nil, err
 	}
 	args.ParentSlug = nil
+	if args.FeaturedImageURL != nil {
+		*args.FeaturedImageURL = strings.TrimSpace(*args.FeaturedImageURL)
+	}
 
 	id := strings.TrimSpace(args.ArticleID)
 	created := id == ""
@@ -792,7 +856,7 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 		if args.Title == nil {
 			return nil, toolErrorf("新規作成では title が必須です")
 		}
-		if err := checkHierarchy(nil, args, false); err != nil {
+		if err := checkHierarchy(nil, args); err != nil {
 			return nil, err
 		}
 		if catID == 0 {
@@ -801,26 +865,28 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 			}
 		}
 		a = &article.Article{AuthorID: user.ID, Status: article.StatusDraft, CategoryID: catID}
+		if err := s.checkFeaturedImageChange(ctx, a, args); err != nil {
+			return nil, err
+		}
 		applyDraft(a, args)
 		if err := s.saveArticle(a); err != nil {
 			return nil, err
 		}
-		s.snapshot(ctx, a, user, "作成（MCP）")
+		s.snapshot(ctx, a, user, "作成")
 	} else {
 		if a, err = s.loadArticle(user, id, ""); err != nil {
 			return nil, err
 		}
+		// 読者に見えている・見える予定・校閲中の記事は、記事を変えずに変更案として預かる（読者の見え方を変えない）。
+		if a.Status != article.StatusDraft {
+			return s.proposeEdit(ctx, user, a, args, catID)
+		}
+		// 下書きは読者に見えず、版の履歴で戻せるため、文章の変更もそのまま保存する。
 		if err := checkWritable(user, a, checkEditable); err != nil {
 			return nil, err
 		}
-		// 既存の記事の文章を変える保存は、AI アプリの承認では人が確かめたことを保証できないため、記事を変えずに
-		// 変更案として預かり、sorus の画面で確かめてもらう。
-		changes := draftChanges(a, args, catID)
-		if err := checkHierarchy(a, args, changes.ReplacesContent()); err != nil {
+		if err := checkHierarchy(a, args); err != nil {
 			return nil, err
-		}
-		if changes.ReplacesContent() {
-			return s.proposeDraft(ctx, user, a, changes)
 		}
 		release, err := s.lockForWrite(ctx, user, id)
 		if err != nil {
@@ -831,30 +897,56 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 		if a, err = s.loadArticle(user, id, ""); err != nil {
 			return nil, err
 		}
+		if a.Status != article.StatusDraft {
+			return nil, toolErrorf("記事の状態が変わったため保存できませんでした（現在: %s）。cms_get_article で今の状態を確かめてから、もう一度送ってください",
+				article.ViewStatus(a, time.Now()))
+		}
 		if err := checkWritable(user, a, checkEditable); err != nil {
 			return nil, err
 		}
-		// 読み直すまでに他の人が文章を変えていれば、指定した文章はもう今の記事と違う。その場合も案にする。
-		changes = draftChanges(a, args, catID)
-		if err := checkHierarchy(a, args, changes.ReplacesContent()); err != nil {
+		if err := checkHierarchy(a, args); err != nil {
 			return nil, err
 		}
-		if changes.ReplacesContent() {
-			return s.proposeDraft(ctx, user, a, changes)
+		if err := s.checkFeaturedImageChange(ctx, a, args); err != nil {
+			return nil, err
 		}
 		if catID != 0 {
 			a.CategoryID = catID
 		}
+		before := *a
 		applyDraft(a, args)
-		if err := s.saveArticle(a); err != nil {
+		textChanged := before.Title != a.Title || before.ContentMarkdown != a.ContentMarkdown
+		// タイトル・本文を書き換えた翻訳は原文に合わせた版として、要更新の印を保存と同じ書き込みで外す（抜粋だけの保存では外さない）。
+		// 読んだ後に原文の保存が立てた印は、版の照合（要更新の印を含む）で保存を断って守る。
+		if textChanged {
+			a.IsOutdated = false
+		}
+		// 取り込んだ記事など、今のタイトル・本文の版が無い下書きを書き換えたときも元に戻せるよう、書き換える前の状態を、記事の書き込みと
+		// 同じトランザクションで版に残す（最新の版と同じなら版を足さない）。原文が変わったら、管理画面の保存（handlers_article.go）と
+		// 同じく他の言語の版を要更新にする印も、同じトランザクションで付ける。保存の直後に要求が切れても、元の原稿を失わず、
+		// 古い原文の翻訳が最新のまま残ることも無い。
+		var inTx article.TxHook
+		if textChanged {
+			next := a
+			inTx = func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+				if _, _, err := revision.SnapshotIn(ctx, conn, now, &before, user.ID, "AIアプリの保存前の自動保存"); err != nil {
+					return err
+				}
+				if article.SourceChanged(&before, next) {
+					return article.MarkTranslationsOutdatedIn(ctx, conn, next.TranslationGroupID, next.ID)
+				}
+				return nil
+			}
+		}
+		beforeDraftWrite(a.ID)
+		// 同じ利用者が管理画面で公開・保存する要求は自分のロックで通るため、読んだときの版のままのときだけ保存する。
+		if err := s.saveArticleIfUnchanged(a, &before, inTx, "保存"); err != nil {
 			return nil, err
 		}
-		if a.Lang == "en" || a.IsOutdated {
-			_ = s.articles.ClearOutdated(ctx, a.ID)
-		}
-		s.snapshot(ctx, a, user, "下書き保存（MCP）")
+		afterDraftWrite(a.ID)
+		s.snapshot(ctx, a, user, "下書き保存")
 	}
-	s.changed(a.ID)
+	s.changed(ctx, a.ID)
 
 	row, err := s.articleRowByID(ctx, a.ID)
 	if err != nil {
@@ -867,6 +959,10 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 	editPath, editURL := s.editLinks(a.ID)
 	return saveDraftResult{Created: created, Article: row, EditPath: editPath, EditURL: editURL, Message: msg}, nil
 }
+
+// beforeDraftWrite は cms_save_draft が下書きを読んでから保存するまでの間に呼ぶ（テストで、その間に記事を公開する）。
+// afterDraftWrite は下書きを保存した直後に呼ぶ（テストで、そこで要求が中断されたことにする）。
+var beforeDraftWrite, afterDraftWrite = func(id string) {}, func(id string) {}
 
 // editLinks は記事 id の編集画面のパスと、BaseURL があれば絶対 URL（無ければパス）を返す。
 // 管理画面の無い公開サーバー（PublicOnly）では開けない（404 になる）ため、どちらも空を返す。
@@ -921,6 +1017,10 @@ func draftChanges(a *article.Article, args saveDraftArgs, catID int64) ProposalC
 	if v := strings.TrimSpace(args.SourceArticleID); v != "" && (!a.SourceArticleID.Valid || v != a.SourceArticleID.String) {
 		c.SourceArticleID = &v
 	}
+	if args.FeaturedImageURL != nil && *args.FeaturedImageURL != a.FeaturedImage {
+		v := *args.FeaturedImageURL
+		c.FeaturedImage = &v
+	}
 	return c
 }
 
@@ -963,9 +1063,8 @@ func (s *Server) resolveParent(user *auth.User, id, slug *string) (*string, erro
 }
 
 // checkHierarchy は cms_save_draft の親ページ・並び順の指定を、記事 a（新規作成では nil）に重ねたときに確かめる。
-// args.ParentID は resolveParent で解決済みであること。親を持てるのは固定ページだけで、保存が文章の変更案になる
-// （replacesContent）ときは親・並び順を変えられない（案には入らず、sorus の画面で確かめた保存で失われるため）。
-func checkHierarchy(a *article.Article, args saveDraftArgs, replacesContent bool) error {
+// args.ParentID は resolveParent で解決済みであること。親を持てるのは固定ページだけ。
+func checkHierarchy(a *article.Article, args saveDraftArgs) error {
 	kind, parent := article.KindPost, ""
 	if a != nil {
 		kind, parent = a.Kind, a.ParentID
@@ -980,29 +1079,87 @@ func checkHierarchy(a *article.Article, args saveDraftArgs, replacesContent bool
 		return toolErrorf("親ページ（parent_id・parent_slug）を持てるのは固定ページ（kind=page）だけです。" +
 			"固定ページにするなら kind に page を、記事（post）にするなら parent_id に空文字を指定して親から外してください")
 	}
-	if replacesContent && a != nil &&
-		((args.ParentID != nil && *args.ParentID != a.ParentID) || (args.SortOrder != nil && *args.SortOrder != a.SortOrder)) {
-		return toolErrorf("parent_id・parent_slug・sort_order は、タイトル・本文・抜粋の変更（SORUS の画面で確かめる変更案）と同時には指定できません。" +
-			"先に親ページ・並び順だけを cms_save_draft で保存してから、文章の変更を送ってください")
-	}
 	return nil
 }
 
-// proposeDraft は cms_save_draft の変更を記事 a の変更案として預かり、確認の画面を返す。
-func (s *Server) proposeDraft(ctx context.Context, user *auth.User, a *article.Article, changes ProposalChanges) (any, error) {
-	summary, err := s.stageProposal(ctx, user, a, ProposalEdit, nil, changes)
-	if err != nil {
+// proposeEdit は公開中・予約中・校閲待ちの記事 a への cms_save_draft を、記事を変えずに変更案として預かり、確認の画面を返す。
+// 案にできるのはタイトル・本文・抜粋だけで、URL や置き場所が変わる項目（スラッグ・カテゴリ・親・種類・並び順など）の変更は断る。
+// 読者の見え方は、人が SORUS の編集画面で差分を確かめて保存するまで変わらない（反映できるのはその記事を保存できる人）。
+func (s *Server) proposeEdit(ctx context.Context, user *auth.User, a *article.Article, args saveDraftArgs, catID int64) (any, error) {
+	if err := checkWritable(user, a, checkProposable(s.cfg.PublicOnly)); err != nil {
 		return nil, err
+	}
+	state := article.ViewStatus(a, time.Now())
+	changes := draftChanges(a, args, catID)
+	if fields := fixedFields(a, args, changes); len(fields) > 0 {
+		return nil, toolErrorf("%sの記事では %s を変えられません（URL や置き場所が変わり、読者に影響するため）。"+
+			"変えられるのはタイトル・本文・抜粋・アイキャッチ画像だけで、変更案として預かります", stateLabel(state), strings.Join(fields, "・"))
+	}
+	if changes.FeaturedImage != nil {
+		if s.cfg.PublicOnly {
+			// 公開サーバーの変更案は PC の「届いた原稿」で文章の差分だけを確かめるため、画像の変更は預からない。
+			return nil, toolErrorf("公開サーバーでは、%sの記事のアイキャッチ画像は変えられません。PC の SORUS で人が変更してください", stateLabel(state))
+		}
+		if err := s.checkFeaturedImage(ctx, *changes.FeaturedImage); err != nil {
+			return nil, err
+		}
 	}
 	row, err := s.articleRowByID(ctx, a.ID)
 	if err != nil {
 		return nil, err
 	}
 	editPath, editURL := s.editLinks(a.ID)
+	if !changes.ReplacesContent() && changes.FeaturedImage == nil {
+		return saveDraftResult{Article: row, EditPath: editPath, EditURL: editURL,
+			Message: "今の内容と同じため、変更案は作りませんでした（記事はそのままです）"}, nil
+	}
+	summary, err := s.stageProposal(ctx, user, a, ProposalEdit, nil, changes)
+	if err != nil {
+		return nil, err
+	}
+	lead := stateLabel(state) + "の記事のため、記事も読者の見え方もまだ変えていません。タイトル・本文・抜粋・アイキャッチ画像の変更を変更案として預かりました。"
+	msg := s.proposalMessage(lead, summary)
+	if (state == article.StatusPublished || state == article.StatusScheduled) && !canSeeAll(user) {
+		msg += "公開中・予約中の記事の変更案を反映できるのは、編集者・管理者です。"
+	}
 	return saveDraftResult{
 		Article: row, EditPath: editPath, EditURL: editURL,
-		NeedsConfirmation: true, Proposal: summary, Message: s.proposalMessage(summary),
+		NeedsConfirmation: true, Proposal: summary, Message: msg,
 	}, nil
+}
+
+// fixedFields は公開中・予約中・校閲待ちの記事への cms_save_draft で、変えられない項目のうち今と違う値を指定したものの名前を返す。
+func fixedFields(a *article.Article, args saveDraftArgs, c ProposalChanges) []string {
+	var out []string
+	add := func(changed bool, name string) {
+		if changed {
+			out = append(out, name)
+		}
+	}
+	add(c.Slug != nil, "slug")
+	add(c.CategoryID != nil, "category")
+	add(c.Kind != nil, "kind")
+	add(args.ParentID != nil && *args.ParentID != a.ParentID, "parent_id")
+	add(args.SortOrder != nil && *args.SortOrder != a.SortOrder, "sort_order")
+	add(c.Lang != nil, "lang")
+	add(c.TranslationGroupID != nil, "translation_group_id")
+	add(c.SourceArticleID != nil, "source_article_id")
+	return out
+}
+
+// stateLabel は記事の状態（article.ViewStatus）を、AI アプリへの案内に使う短い言葉にする。
+func stateLabel(st article.Status) string {
+	switch st {
+	case article.StatusPublished:
+		return "公開中"
+	case article.StatusScheduled:
+		return "予約中"
+	case article.StatusReview:
+		return "校閲待ち"
+	case article.StatusDraft:
+		return "下書き"
+	}
+	return string(st)
 }
 
 func (s *Server) toolGetSiteContext(ctx context.Context, _ *auth.User, _ json.RawMessage) (any, error) {
@@ -1077,10 +1234,58 @@ func applyDraft(a *article.Article, args saveDraftArgs) {
 	if args.SortOrder != nil {
 		a.SortOrder = *args.SortOrder
 	}
+	if args.FeaturedImageURL != nil {
+		a.FeaturedImage = *args.FeaturedImageURL
+	}
+}
+
+// checkFeaturedImageChange は cms_save_draft の featured_image_url が記事 a の今の値と違うときだけ、メディアライブラリの画像かを
+// 確かめる（管理画面と同じく、取り込んだ記事などの変えていない既存の値は検査しない）。
+func (s *Server) checkFeaturedImageChange(ctx context.Context, a *article.Article, args saveDraftArgs) error {
+	if args.FeaturedImageURL == nil || *args.FeaturedImageURL == a.FeaturedImage {
+		return nil
+	}
+	return s.checkFeaturedImage(ctx, *args.FeaturedImageURL)
 }
 
 func (s *Server) saveArticle(a *article.Article) error {
-	err := s.articles.Save(a)
+	return s.saveError(a, s.articles.Save(a))
+}
+
+// saveArticleIfUnchanged は記事 a を、保存済みの記事がまだ read（読んだときの記事）の版（状態・更新日時・要更新の印）のときだけ
+// 保存する。変わっていたら何も変えずに、action（「保存」など）をしなかったことと、読み直すよう伝える toolError を返す。
+// inTx は article.Service.SaveIfUnchanged のとおり、同じトランザクションの中で書き込む前に呼ぶ（nil でもよい）。
+func (s *Server) saveArticleIfUnchanged(a, read *article.Article, inTx article.TxHook, action string) error {
+	err := s.articles.SaveIfUnchanged(a, read, inTx)
+	if errors.Is(err, article.ErrChanged) {
+		return errChangedMeanwhile(action)
+	}
+	return s.saveError(a, err)
+}
+
+// ArticleVersion は MCP が書き込む前に読んだ記事の版（状態と更新日時）。編集ロックは利用者ごとのため、同じ利用者が管理画面で
+// 公開・保存する要求は MCP の操作の間にも通る。古い内容で上書きしないよう、書き込みと同じトランザクションの中で、記事がまだ
+// この版かを確かめる（Config.AddAttachment・RemoveAttachment も同じ。違えば ErrArticleChanged を返す）。
+type ArticleVersion struct {
+	Status    article.Status
+	UpdatedAt time.Time
+}
+
+func versionOf(a *article.Article) ArticleVersion {
+	return ArticleVersion{Status: a.Status, UpdatedAt: a.UpdatedAt}
+}
+
+// ErrArticleChanged は、読んだ後に記事が変わった（ArticleVersion と違う）ため書き込まなかったことを表す。
+var ErrArticleChanged = errors.New("mcp: the article changed since it was read")
+
+// errChangedMeanwhile は、確かめた後に記事が変わったため action（「保存」など）をしなかったときの案内。
+func errChangedMeanwhile(action string) error {
+	return toolErrorf("確かめた後に管理画面などで記事が変わった（公開された・別の内容が保存されたなど）ため、%sしませんでした。"+
+		"cms_get_article で今の状態を確かめてから、もう一度送ってください", action)
+}
+
+// saveError は記事 a の保存のエラー err を、AI アプリに返す文にする（err が nil なら nil）。
+func (s *Server) saveError(a *article.Article, err error) error {
 	if errors.Is(err, article.ErrReservedSlug) {
 		// Save と同じく、スラッグが空ならタイトルから作ったスラッグを示す。
 		slug := a.Slug
@@ -1116,15 +1321,23 @@ func (s *Server) defaultCategory(ctx context.Context) (int64, error) {
 	return id, nil
 }
 
-// snapshot は保存した記事のリビジョンを記録する。保存自体は成功しているため、失敗してもログに残すだけにする。
-func (s *Server) snapshot(ctx context.Context, a *article.Article, user *auth.User, comment string) {
+// snapshot は保存した記事のリビジョンを記録する。コメントは操作の名前 action に、どの AI 接続が変えたか
+// （「（MCP: 接続の名前）」）を添える。保存自体は成功しているため、失敗してもログに残すだけにする。
+func (s *Server) snapshot(ctx context.Context, a *article.Article, user *auth.User, action string) {
+	s.snapshotAs(ctx, a, user, action+via(ctx))
+}
+
+// snapshotAs は記事 a のリビジョンを、コメント comment のまま（AI 接続の名前を添えずに）記録する。AI が変える前の状態のように、
+// AI 接続が書いたのではない版に使う。失敗してもログに残すだけにする。
+func (s *Server) snapshotAs(ctx context.Context, a *article.Article, user *auth.User, comment string) {
 	if _, _, err := s.revisions.SaveSnapshot(ctx, a, user.ID, comment); err != nil {
 		s.logger.Printf("mcp: revision: snapshot article %s: %v", a.ID, err)
 	}
 }
 
-// changed は Config.OnArticleChanged に記事の変更を知らせる。
-func (s *Server) changed(id string) {
+// changed は記事 id を変えたことを書き込みの記録に残し、Config.OnArticleChanged に知らせる。
+func (s *Server) changed(ctx context.Context, id string) {
+	noteArticle(ctx, id)
 	if s.cfg.OnArticleChanged != nil {
 		s.cfg.OnArticleChanged(id)
 	}
@@ -1178,7 +1391,7 @@ func (s *Server) toolSubmitForReview(ctx context.Context, user *auth.User, raw j
 	submitted = true
 
 	if a, err = s.articles.GetByID(id); err == nil {
-		s.snapshot(ctx, a, user, "校閲申請（MCP）")
+		s.snapshot(ctx, a, user, "校閲申請")
 	}
 	if note == "" {
 		note = "校閲をお願いします。"
@@ -1186,7 +1399,7 @@ func (s *Server) toolSubmitForReview(ctx context.Context, user *auth.User, raw j
 	if err := s.insertComment(ctx, id, user.ID, "【校閲申請】"+note); err != nil {
 		s.logger.Printf("mcp: comment: article %s: %v", id, err)
 	}
-	s.changed(id)
+	s.changed(ctx, id)
 
 	row, err := s.articleRowByID(ctx, id)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,9 +135,9 @@ func TestGeneralSettingsAIToggleMarksRemoteDirty(t *testing.T) {
 	}
 }
 
-// 公開サーバーの sorus が古く AI 機能の ON/OFF を知らない（応答に ai_enabled が無い）ときは、反映できていないことと、
-// 公開サーバーの外部 AI 連携が動いたままであることをはっきり知らせる。
-func TestRemoteSettingsPushWarnsOldServerAI(t *testing.T) {
+// 公開サーバーの応答に ai_enabled が無い（必須項目の欠落）ときは、部分成功にせず、結果不明のエラーとして止める。
+// 未反映のまま残し、AI の状態も記録しない。
+func TestRemoteSettingsPushFailsWithoutAIState(t *testing.T) {
 	t.Setenv(AIEnvVar, "")
 	env := newRemoteEnv(t)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -167,34 +168,37 @@ func TestRemoteSettingsPushWarnsOldServerAI(t *testing.T) {
 	}
 	adm := env.local.loggedIn(admin)
 	expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0"}}), aiIntegrationsPath)
-	msg := pushRemoteSettings(t, adm, http.StatusOK)
-	if !strings.Contains(msg, "公開サーバーの SORUS が古いため、AI 機能の OFF は反映されていません（公開サーバーの外部 AI 連携は動いたままです）") {
-		t.Errorf("push message = %q", msg)
+	msg := pushRemoteSettings(t, adm, http.StatusBadGateway)
+	for _, want := range []string{"公開サーバーの応答を読み取れませんでした", "反映されたかどうか分かりません"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("push message = %q, want it to contain %q", msg, want)
+		}
 	}
-	if st := env.local.server.remoteAIStateSaved(); st == nil || !st.Old {
-		t.Errorf("remote AI state = %+v, want old", st)
+	if st := env.local.server.remoteAIStateSaved(); st != nil {
+		t.Errorf("remote AI state = %+v, want none (nothing was confirmed)", st)
 	}
-	expectContains(t, adm.get(aiIntegrationsPath).Body, `data-remote-ai="old"`, "公開サーバーの SORUS が古いため、AI 機能の ON/OFF を反映できません")
+	expectContains(t, adm.get(aiIntegrationsPath).Body, `data-remote-ai="pending"`, "まだ公開サーバーに反映されていません")
 }
 
-// 応答から足す文: 古い公開サーバー・公開サーバーの環境変数での強制 OFF・取り消した件数。
+// 応答から足す文: 公開サーバーの環境変数での強制 OFF・取り消した件数。応答に AIEnabled が無いときは
+// 何も足さず、何も記録しない（呼び出し側がエラーとして止める）。
 func TestRemoteAIResultNote(t *testing.T) {
 	env := newTestEnv(t)
 	s := env.server
 	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
 	on, off := true, false
 
-	if note := s.remoteAIResultNote(c, SyncSettingsResponse{}, true, false); !strings.Contains(note, "AI 機能の ON/OFF は反映されていません") {
-		t.Errorf("old server (AI on) note = %q", note)
+	if note := s.remoteAIResultNote(c, SyncSettingsResponse{}, true, false); note != "" {
+		t.Errorf("missing AI state note = %q, want empty", note)
 	}
-	if note := s.remoteAIResultNote(c, SyncSettingsResponse{}, false, false); !strings.Contains(note, "外部 AI 連携は動いたままです") {
-		t.Errorf("old server (AI off) note = %q", note)
+	if st := s.remoteAIStateSaved(); st != nil {
+		t.Errorf("saved state after missing AI state = %+v, want none", st)
 	}
 	forced := SyncSettingsResponse{Settings: SyncSettingsValues{AIEnabled: &off, AIForcedOff: true}}
 	if note := s.remoteAIResultNote(c, forced, true, false); !strings.Contains(note, "SORUS_AI=off") {
 		t.Errorf("forced off note = %q", note)
 	}
-	if st := s.remoteAIStateSaved(); st == nil || st.Old || st.Enabled || !st.ForcedOff {
+	if st := s.remoteAIStateSaved(); st == nil || st.Enabled || !st.ForcedOff {
 		t.Errorf("saved state = %+v, want forced off", st)
 	}
 	if note := s.remoteAIResultNote(c, SyncSettingsResponse{Settings: SyncSettingsValues{AIEnabled: &on}}, true, false); note != "" {
@@ -213,7 +217,8 @@ func TestRemoteAIResultNote(t *testing.T) {
 }
 
 // 公開サーバーに参加した直後に、この PC の AI 機能の ON/OFF を公開サーバーへ送る（AI を OFF にした PC が参加しても、
-// 公開サーバーの外部 AI 連携が動いたままにならない）。設定を変えられない招待では送らない。古い公開サーバーなら知らせる。
+// 公開サーバーの外部 AI 連携が動いたままにならない）。設定を変えられない招待では送らない。送れなかったときは
+// 未反映として残す。
 func TestRemoteJoinSyncsAISwitch(t *testing.T) {
 	t.Setenv(AIEnvVar, "")
 	t.Run("admin invite", func(t *testing.T) {
@@ -225,7 +230,7 @@ func TestRemoteJoinSyncsAISwitch(t *testing.T) {
 		if got := env.remote.setting(settingAIEnabled); got != "0" {
 			t.Errorf("remote ai_enabled = %q, want 0", got)
 		}
-		if st := env.local.server.remoteAIStateSaved(); st == nil || st.Enabled || st.Old {
+		if st := env.local.server.remoteAIStateSaved(); st == nil || st.Enabled {
 			t.Errorf("remote AI state = %+v, want off", st)
 		}
 	})
@@ -239,13 +244,13 @@ func TestRemoteJoinSyncsAISwitch(t *testing.T) {
 			t.Errorf("remote ai_enabled rows = %d, want unchanged (writer invites cannot sync settings)", got)
 		}
 	})
-	t.Run("old server", func(t *testing.T) {
+	t.Run("refused sync settings", func(t *testing.T) {
 		env := newRemoteEnv(t)
 		env.local.setAIEnabled(false)
 		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)
 			if strings.Contains(string(body), `"action":"`+SyncActionSyncSettings+`"`) {
-				// AI 機能の同期を知らない公開サーバーは ai_enabled を無視し、更新する設定が無いと断る。
+				// AI 機能の同期を断る公開サーバー。送れなかったものとして扱う。
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"message":"更新する設定を指定してください"}`))
@@ -261,12 +266,15 @@ func TestRemoteJoinSyncsAISwitch(t *testing.T) {
 			t.Fatal(err)
 		}
 		res := env.local.loggedIn(admin).postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}})
-		expectRedirect(t, res, "/admin/settings/remote?flash=remote_joined_ai_old")
-		if st := env.local.server.remoteAIStateSaved(); st == nil || !st.Old {
-			t.Errorf("remote AI state = %+v, want old", st)
+		expectRedirect(t, res, "/admin/settings/remote?flash=remote_joined_ai_failed")
+		if st := env.local.server.remoteAIStateSaved(); st != nil {
+			t.Errorf("remote AI state = %+v, want none (nothing was reflected)", st)
 		}
-		page := env.local.loggedIn(admin).get("/admin/settings/remote?flash=remote_joined_ai_old")
-		expectContains(t, page.Body, "公開サーバーの SORUS が古いため、AI 機能の ON/OFF は反映されていません")
+		if dirty := env.local.server.remoteDirty(); !slices.Contains(dirty, remoteDirtyGeneral) {
+			t.Errorf("remote dirty = %v, want general kept unreflected", dirty)
+		}
+		page := env.local.loggedIn(admin).get("/admin/settings/remote?flash=remote_joined_ai_failed")
+		expectContains(t, page.Body, `data-flash="公開サーバーに参加しました。AI 機能の ON/OFF は送れなかったため`)
 	})
 }
 

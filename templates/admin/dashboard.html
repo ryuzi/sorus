@@ -31,6 +31,10 @@
     </a>
   </section>
 
+  {{/* AI からの変更案（handlers_proposal_inbox.go・partials/ai_proposals.html）。案が無ければ何も出さない。公開サーバーの案は、
+       公開サーバーの一覧を読んだ後に remote_sync.js がこの枠（data-ai-proposals）を描き直して加える。 */}}
+  {{if and .AIEnabled $canEdit}}<div id="ai-proposals-slot" data-ai-proposals class="mb-6 empty:hidden">{{template "ai_proposals_section" $d.Proposals}}</div>{{end}}
+
   {{if $d.RemoteSync.CanReview}}<div class="mb-6">{{template "remote_pending_panel" .}}</div>{{end}}
 
   {{/* 読者の数字（handlers_analytics.go・analytics_sources.go）。出どころは analyticsView が1つ選び、いつも1行で示す。

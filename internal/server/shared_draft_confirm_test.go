@@ -24,8 +24,8 @@ import (
 	"sorus/internal/mcp"
 )
 
-// AI アプリ（MCP）から既存の記事の内容を置き換える操作は、記事を変えずに変更案として預かり、編集画面で人が
-// 差分を確かめて保存したときにだけ反映する（handlers_proposal.go）。ここでは合成データで、確認の表示・反映・
+// AI アプリ（MCP）から公開中・予約中・校閲待ちの記事の内容や翻訳を置き換える操作は、記事を変えずに変更案として預かり、
+// 編集画面で人が差分を確かめて保存したときにだけ反映する（handlers_proposal.go）。ここでは合成データで、確認の表示・反映・
 // 確認後の変更・ロック・破棄・権限・公開出力への漏れを確かめる。
 
 var proposalAttrPattern = regexp.MustCompile(`data-proposal-id="([0-9a-f]+)" data-proposal-base="([0-9a-f]+)"`)
@@ -44,6 +44,27 @@ func (e *testEnv) mcpTool(token, name string, args map[string]any) (isError bool
 	}
 	result, _ = res["structuredContent"].(map[string]any)
 	return isError, result, text
+}
+
+// proposeInReview は token の AI アプリから id の記事に cms_save_draft で変更案を送る。下書きの変更は案にせず
+// そのまま保存するため（ai-editing.md E2）、校閲待ちの間に案が届き、その後に申請を取り下げて下書きに戻った状態を作る。
+// 編集画面で人が案を確かめて反映する流れ（handlers_proposal.go）は、記事の状態によらず同じ。
+func (e *testEnv) proposeInReview(token, id string, args map[string]any) (isError bool, result map[string]any, text string) {
+	e.t.Helper()
+	var status string
+	if err := e.db.Get(&status, `SELECT status FROM articles WHERE id = ?`, id); err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.db.Exec(`UPDATE articles SET status = ? WHERE id = ?`, article.StatusReview, id); err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() {
+		if _, err := e.db.Exec(`UPDATE articles SET status = ? WHERE id = ?`, status, id); err != nil {
+			e.t.Fatal(err)
+		}
+	}()
+	args["article_id"] = id
+	return e.mcpTool(token, "cms_save_draft", args)
 }
 
 // openProposal は c で編集画面を開き、変更案の ID と差分を作ったときの記事の印を返す。
@@ -86,7 +107,7 @@ func revisionCommentsOf(t *testing.T, db *sqlx.DB, id string) []string {
 	return out
 }
 
-// 他の執筆者の下書きへの AI アプリからの本文の変更は案として預かり、編集画面で「誰が保存した何を、誰の案でどう変えるか」を
+// 他の執筆者の記事への AI アプリからの本文の変更は案として預かり、編集画面で「誰が保存した何を、誰の案でどう変えるか」を
 // 差分で見せる。ふだんの保存は確認なしで保存でき、案は残る。案を反映した保存で記事に入り、案は消える。
 func TestProposalIsConfirmedInEditorBeforeReplacingContent(t *testing.T) {
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
@@ -94,7 +115,7 @@ func TestProposalIsConfirmedInEditorBeforeReplacingContent(t *testing.T) {
 	id := suzuki.createArticle("鈴木の調査メモ", "一行目\n春の調査結果")
 	token := issueMCPToken(env.loggedIn(studentA), "山田のエージェント", "30")
 
-	isErr, res, text := env.mcpTool(token, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": "一行目\n秋に見直した案"})
+	isErr, res, text := env.proposeInReview(token, id, map[string]any{"content_markdown": "一行目\n秋に見直した案"})
 	if isErr || res["needs_confirmation"] != true || !strings.Contains(text, "confirm_url") {
 		t.Fatalf("cms_save_draft = %v %s", isErr, text)
 	}
@@ -134,7 +155,7 @@ func TestProposalIsConfirmedInEditorBeforeReplacingContent(t *testing.T) {
 		t.Errorf("proposal left after confirmed save: %+v", p)
 	}
 	comments := revisionCommentsOf(t, env.db, id)
-	if last := comments[len(comments)-1]; last != "下書き保存（AIアプリの変更案を反映）" {
+	if last := comments[len(comments)-1]; last != "下書き保存（AIアプリの変更案を反映: 山田のエージェント）" {
 		t.Errorf("revision comments = %v", comments)
 	}
 	res2 := suzuki.get("/admin/articles/" + id + "/edit")
@@ -148,7 +169,7 @@ func TestProposalConfirmationIsNotReusedAfterChanges(t *testing.T) {
 	suzuki := env.loggedIn(studentB)
 	id := suzuki.createArticle("確認後の変更", "元の本文")
 	suzukiToken := issueMCPToken(suzuki, "鈴木のエージェント", "30")
-	if isErr, _, text := env.mcpTool(suzukiToken, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": "案1の本文"}); isErr {
+	if isErr, _, text := env.proposeInReview(suzukiToken, id, map[string]any{"content_markdown": "案1の本文"}); isErr {
 		t.Fatal(text)
 	}
 
@@ -172,7 +193,7 @@ func TestProposalConfirmationIsNotReusedAfterChanges(t *testing.T) {
 
 	// 2. 差分を確かめた後に、新しい案が届いた場合（自分の AI アプリなら編集中でも案を送れる）。
 	_, pid, base = openProposal(t, suzuki, id)
-	if isErr, res, text := env.mcpTool(suzukiToken, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": "案2の本文"}); isErr ||
+	if isErr, res, text := env.proposeInReview(suzukiToken, id, map[string]any{"content_markdown": "案2の本文"}); isErr ||
 		res["proposal"].(map[string]any)["replaced_previous"] != true {
 		t.Fatalf("second proposal = %v %s", isErr, text)
 	}
@@ -217,14 +238,14 @@ func TestProposalKeepsExistingLocks(t *testing.T) {
 
 	// 鈴木さんが編集画面を開いている間は、山田さんの AI アプリからは案を送れない。
 	suzuki.get("/admin/articles/" + id + "/edit")
-	isErr, _, text := env.mcpTool(yamadaToken, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": "山田の案"})
+	isErr, _, text := env.proposeInReview(yamadaToken, id, map[string]any{"content_markdown": "山田の案"})
 	if !isErr || !strings.Contains(text, "鈴木さんが管理画面で編集中") || loadProposal(t, env.db, id) != nil {
 		t.Fatalf("proposal while locked = %v %s", isErr, text)
 	}
 	if err := lock.NewLocker(env.db, 0).Release(context.Background(), id, studentB.ID); err != nil {
 		t.Fatal(err)
 	}
-	if isErr, _, text := env.mcpTool(yamadaToken, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": "山田の案"}); isErr {
+	if isErr, _, text := env.proposeInReview(yamadaToken, id, map[string]any{"content_markdown": "山田の案"}); isErr {
 		t.Fatal(text)
 	}
 
@@ -250,11 +271,11 @@ func TestProposalDiscard(t *testing.T) {
 	suzuki := env.loggedIn(studentB)
 	id := suzuki.createArticle("破棄の確認", "元の本文")
 	token := issueMCPToken(suzuki, "鈴木のエージェント", "30")
-	if isErr, _, text := env.mcpTool(token, "cms_save_draft", map[string]any{"article_id": id, "title": "AIの題"}); isErr {
+	if isErr, _, text := env.proposeInReview(token, id, map[string]any{"title": "AIの題"}); isErr {
 		t.Fatal(text)
 	}
 	_, pid, _ := openProposal(t, suzuki, id)
-	if isErr, _, text := env.mcpTool(token, "cms_save_draft", map[string]any{"article_id": id, "title": "AIの新しい題"}); isErr {
+	if isErr, _, text := env.proposeInReview(token, id, map[string]any{"title": "AIの新しい題"}); isErr {
 		t.Fatal(text)
 	}
 	newer := loadProposal(t, env.db, id)
@@ -377,15 +398,10 @@ func TestProposalContentDoesNotLeakToPublicOutput(t *testing.T) {
 	out := configureFolderReflect(t, env, 10*time.Millisecond)
 	id := seedArticle(t, env.db, article.Article{Title: "公開中の記事", Slug: "public-article", ContentMarkdown: "公開中の本文",
 		Status: article.StatusPublished})
-	if _, err := env.db.Exec(`UPDATE articles SET status = 'draft' WHERE id = ?`, id); err != nil {
-		t.Fatal(err)
-	}
 	token := issueMCPToken(env.loggedIn(studentA), "エージェント", "30")
-	if isErr, _, text := env.mcpTool(token, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": secret, "title": secret}); isErr {
+	if isErr, res, text := env.mcpTool(token, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": secret, "title": secret}); isErr ||
+		res["needs_confirmation"] != true {
 		t.Fatal(text)
-	}
-	if _, err := env.db.Exec(`UPDATE articles SET status = 'published' WHERE id = ?`, id); err != nil {
-		t.Fatal(err)
 	}
 	if loadProposal(t, env.db, id) == nil {
 		t.Fatal("proposal was not stored")
@@ -428,7 +444,7 @@ func TestMCPTokenCannotConfirmProposal(t *testing.T) {
 	suzuki := env.loggedIn(studentB)
 	id := suzuki.createArticle("トークンの確認", "元の本文")
 	token := issueMCPToken(suzuki, "鈴木のエージェント", "30")
-	if isErr, _, text := env.mcpTool(token, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": "AIの本文"}); isErr {
+	if isErr, _, text := env.proposeInReview(token, id, map[string]any{"content_markdown": "AIの本文"}); isErr {
 		t.Fatal(text)
 	}
 	p := loadProposal(t, env.db, id)

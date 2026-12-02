@@ -166,6 +166,21 @@ func submitRequest(a SyncArticle, images ...SyncImage) SyncRequest {
 	return SyncRequest{Action: SyncActionSubmitDraft, Article: &a, Images: images}
 }
 
+// latest は記事の内容を送る要求 req に、公開サーバーの今の記事の更新日時を base_updated_at として付ける（PC が最後に
+// 送った・取り込んだ版が今の版であるときと同じ）。公開サーバーに記事が無ければ付けない。
+func (e *syncEnv) latest(req SyncRequest) SyncRequest {
+	e.t.Helper()
+	id := req.ArticleID
+	if req.Article != nil && req.Article.ID != "" {
+		id = req.Article.ID
+	}
+	if a, err := e.server.articles.GetByID(id); err == nil {
+		t := a.UpdatedAt
+		req.BaseUpdatedAt = &t
+	}
+	return req
+}
+
 func publishRequest(id string) SyncRequest {
 	return SyncRequest{Action: SyncActionPublishArticle, ArticleID: id}
 }
@@ -656,7 +671,7 @@ func TestSyncAPISubmitDraft(t *testing.T) {
 	expectSyncStatus(t, env.get("/articles/photo-exhibition"), http.StatusNotFound)
 
 	t.Run("resubmit updates own article and keeps slug", func(t *testing.T) {
-		rec := env.call(writer, submitRequest(SyncArticle{ID: id, Title: "写真部の秋季展示会（改訂）", ContentMarkdown: "改訂した本文"}))
+		rec := env.call(writer, env.latest(submitRequest(SyncArticle{ID: id, Title: "写真部の秋季展示会（改訂）", ContentMarkdown: "改訂した本文"})))
 		expectSyncStatus(t, rec, http.StatusOK)
 		res := decodeSync[SyncSubmitResponse](t, rec)
 		if res.Created || res.Article.Slug != "photo-exhibition" || res.Article.Category != "research" {
@@ -680,7 +695,7 @@ func TestSyncAPISubmitDraft(t *testing.T) {
 
 	// 執筆チーム内では非公開の記事を共有するため、他の執筆者も下書き・校閲待ちの記事を更新できる。執筆者は変えない。
 	t.Run("another writer can update", func(t *testing.T) {
-		rec := env.call(env.token("someone-else", auth.RoleWriter), submitRequest(SyncArticle{ID: id, Title: "共同で直した見出し", ContentMarkdown: "本文"}))
+		rec := env.call(env.token("someone-else", auth.RoleWriter), env.latest(submitRequest(SyncArticle{ID: id, Title: "共同で直した見出し", ContentMarkdown: "本文"})))
 		expectSyncStatus(t, rec, http.StatusOK)
 		if a := env.mustGetArticle(id); a.Title != "共同で直した見出し" || a.AuthorID != author.ID {
 			t.Errorf("article after another writer's update = %+v, want title changed and author kept", a)
@@ -688,7 +703,7 @@ func TestSyncAPISubmitDraft(t *testing.T) {
 	})
 
 	t.Run("editor can update", func(t *testing.T) {
-		rec := env.call(env.token("desk", auth.RoleEditor), submitRequest(SyncArticle{ID: id, Title: "編集者が整えた見出し", ContentMarkdown: "本文"}))
+		rec := env.call(env.token("desk", auth.RoleEditor), env.latest(submitRequest(SyncArticle{ID: id, Title: "編集者が整えた見出し", ContentMarkdown: "本文"})))
 		expectSyncStatus(t, rec, http.StatusOK)
 		if a := env.mustGetArticle(id); a.Title != "編集者が整えた見出し" || a.AuthorID != author.ID {
 			t.Errorf("article after editor update = %+v, want title changed and author kept", a)
@@ -843,7 +858,7 @@ func TestSyncAPISubmitDraftImages(t *testing.T) {
 	}
 
 	t.Run("identical resubmission is accepted", func(t *testing.T) {
-		expectSyncStatus(t, env.call(writer, req), http.StatusOK)
+		expectSyncStatus(t, env.call(writer, env.latest(req)), http.StatusOK)
 		if files := env.uploadedFiles(); len(files) != len(images) {
 			t.Errorf("upload dir = %v after resubmission", files)
 		}
@@ -1245,7 +1260,7 @@ func TestSyncAPIFeaturedImageURL(t *testing.T) {
 	}
 	publishWith := func(a SyncArticle) *httptest.ResponseRecorder {
 		t.Helper()
-		return env.call(editor, SyncRequest{Action: SyncActionPublishArticle, Article: &a})
+		return env.call(editor, env.latest(SyncRequest{Action: SyncActionPublishArticle, Article: &a}))
 	}
 
 	for _, tc := range []struct {

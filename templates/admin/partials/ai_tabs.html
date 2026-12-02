@@ -59,8 +59,6 @@
   <p id="ai-int-remote-state" data-remote-ai="synced" class="notice notice-success mt-2">{{if .RemoteState.Enabled}}{{$.T "ai_int_remote_synced_on"}}{{else if .RemoteState.ForcedOff}}{{$.T "ai_int_remote_forced"}}{{else}}{{$.T "ai_int_remote_synced_off"}}{{end}}</p>
   {{else if and (not .RemoteState) (not .RemoteDirty) (not .RevokePending)}}
   <p id="ai-int-remote-state" data-remote-ai="unknown" class="notice notice-info mt-2">{{$.T "ai_int_remote_unknown"}}</p>
-  {{else if and .RemoteState .RemoteState.Old (not .RemoteDirty)}}
-  <p id="ai-int-remote-state" data-remote-ai="old" class="notice notice-warn mt-2">{{$.T "ai_int_remote_old"}}</p>
   {{else}}
   <p id="ai-int-remote-state" data-remote-ai="pending" class="notice notice-warn mt-2">{{if .RemoteCanPush}}{{$.T "ai_int_remote_pending"}}{{else}}{{$.T "ai_int_remote_no_push"}}{{end}}</p>
   {{end}}

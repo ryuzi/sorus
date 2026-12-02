@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gen2brain/webp"
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
@@ -32,6 +33,7 @@ import (
 	"sorus/internal/image"
 	"sorus/internal/lock"
 	"sorus/internal/mcp"
+	"sorus/internal/revision"
 	"sorus/internal/theme"
 )
 
@@ -97,6 +99,7 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionCheckout:        auth.CanFetchPending,
 	SyncActionReleaseCheckout: auth.CanFetchPending,
 	SyncActionResolveProposal: auth.CanFetchPending,
+	SyncActionFetchProposal:   auth.CanFetchPending,
 	// 下書き・校閲待ちの記事1件の取り込みは、提出できる立場（writer, editor, admin）ならできる（公開中の記事は返さない）。
 	SyncActionPullArticle: auth.CanSubmitDraft,
 	// 公開サーバーが数えた読者の数字の読み出し（handlers_sync_analytics.go）は、公開を決める立場（editor, admin）に限る。
@@ -137,6 +140,27 @@ func (s *Server) syncPublicKey() ed25519.PublicKey {
 //
 // 大量の試行を抑えるため、接続元の IP アドレスごとに要求の数（syncRequestLimit）と認証の失敗の数
 // （syncAuthFailureLimit）を数え、超えたら期間が明けるまで 429 と Retry-After を返す（トークンの検証より前に判定する）。
+// syncErrorHandler は同期 API の失敗を、理由の種類（code）を付けた JSON で返す。
+// PC と公開サーバーは同じ版のため、PC は応答の文言（このサーバーの表示言語）を見せず、
+// code から自らの表示言語で文を作る。code の無い応答にはステータスから決めた値を付ける。
+func (s *Server) syncErrorHandler(he *echo.HTTPError, c echo.Context) error {
+	if m, ok := he.Message.(map[string]any); ok {
+		out := make(map[string]any, len(m)+1)
+		for k, v := range m {
+			out[k] = v
+		}
+		if _, ok := out["code"]; !ok {
+			out["code"] = syncResultCode(he.Code, "")
+		}
+		return c.JSON(he.Code, out)
+	}
+	msg, _ := he.Message.(string)
+	if msg == "" {
+		msg = http.StatusText(he.Code)
+	}
+	return c.JSON(he.Code, map[string]any{"message": msg, "code": syncResultCode(he.Code, "")})
+}
+
 func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 	requests := newSyncRateLimiter(syncRequestLimit, syncRequestWindow)
 	failures := newSyncRateLimiter(syncAuthFailureLimit, syncAuthFailureWindow)
@@ -216,8 +240,10 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			return s.syncReleaseCheckout(c, claims, req)
 		case SyncActionResolveProposal:
 			return s.syncResolveProposal(c, claims, req)
+		case SyncActionFetchProposal:
+			return s.syncFetchProposal(c, req)
 		case SyncActionPullArticle:
-			return s.syncPullArticle(c, req)
+			return s.syncPullArticle(c, claims, req)
 		case SyncActionAnalyticsReport:
 			return s.syncAnalyticsReport(c, req)
 		default: // SyncActionSyncSettings（syncPermissions に無い action は上で拒否している）
@@ -337,24 +363,24 @@ func extendSyncDeadlines(c echo.Context) {
 func (s *Server) verifySyncToken(c echo.Context, pubKey ed25519.PublicKey) (*auth.Claims, error) {
 	header := c.Request().Header.Get(echo.HeaderAuthorization)
 	if header == "" {
-		return nil, syncUnauthorized(c, "", "Authorization ヘッダーに Bearer トークンを指定してください")
+		return nil, syncUnauthorized(c, "", remoteCodeUnauthorized, "Authorization ヘッダーに Bearer トークンを指定してください")
 	}
 	scheme, token, ok := strings.Cut(header, " ")
 	token = strings.TrimSpace(token)
 	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
-		return nil, syncUnauthorized(c, "invalid_request", "Authorization ヘッダーに Bearer トークンを指定してください")
+		return nil, syncUnauthorized(c, "invalid_request", remoteCodeInvalidRequest, "Authorization ヘッダーに Bearer トークンを指定してください")
 	}
 	claims, err := auth.VerifyToken(pubKey, token)
 	switch {
 	case errors.Is(err, auth.ErrTokenExpired):
-		return nil, syncUnauthorized(c, "invalid_token", "トークンの有効期限が切れています")
+		return nil, syncUnauthorized(c, "invalid_token", "token_expired", "トークンの有効期限が切れています")
 	case errors.Is(err, auth.ErrMalformedToken), errors.Is(err, auth.ErrInvalidSignature):
-		return nil, syncUnauthorized(c, "invalid_token", "トークンが無効です")
+		return nil, syncUnauthorized(c, "invalid_token", remoteCodeUnauthorized, "トークンが無効です")
 	case err != nil:
 		return nil, fmt.Errorf("server: sync api: verify token: %w", err)
 	}
 	if claims.ID == "" {
-		return nil, syncUnauthorized(c, "invalid_token",
+		return nil, syncUnauthorized(c, "invalid_token", "token_unusable",
 			"この招待コードは現在使えません。サイト管理者に新しい招待コードを発行してもらい、もう一度参加してください")
 	}
 	if err := s.checkSyncTokenRecord(c, claims); err != nil {
@@ -363,14 +389,15 @@ func (s *Server) verifySyncToken(c echo.Context, pubKey ed25519.PublicKey) (*aut
 	return claims, nil
 }
 
-// syncUnauthorized は 401 を返す。code が空でなければ WWW-Authenticate に error 属性として載せる。
-func syncUnauthorized(c echo.Context, code, msg string) error {
-	challenge := "Bearer"
-	if code != "" {
-		challenge += ` error="` + code + `"`
+// syncUnauthorized は 401 を返す。challenge が空でなければ WWW-Authenticate に error 属性として載せる。
+// 応答には理由の種類（resultCode）も付け、PC が自らの表示言語で文を作れるようにする。
+func syncUnauthorized(c echo.Context, challenge, resultCode, msg string) error {
+	challengeHeader := "Bearer"
+	if challenge != "" {
+		challengeHeader += ` error="` + challenge + `"`
 	}
-	c.Response().Header().Set(echo.HeaderWWWAuthenticate, challenge)
-	return echo.NewHTTPError(http.StatusUnauthorized, msg)
+	c.Response().Header().Set(echo.HeaderWWWAuthenticate, challengeHeader)
+	return echo.NewHTTPError(http.StatusUnauthorized, map[string]any{"message": msg, "code": resultCode})
 }
 
 // decodeSyncRequest は application/json のリクエストボディを SyncRequest として読む。
@@ -461,6 +488,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		}
 	}
 	a := &article.Article{ID: id, AuthorID: userID, CategoryID: catID}
+	var read *article.Article
 	if existing != nil {
 		if err := checkSyncEditable(existing, publish); err != nil {
 			return err
@@ -480,9 +508,22 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
 			return err
 		}
-		if req.BaseUpdatedAt != nil && syncUpdatedAtDiffers(a.UpdatedAt, *req.BaseUpdatedAt) {
-			return s.syncConflict(c, a)
+		// 公開サーバーにある記事は、PC が最後に送った・取り込んだときの版（base_updated_at）を必ず確かめる。版が無い（PC が
+		// 公開サーバーのこの記事を知らない）か、その後に変わっていれば、上書きせずに今の内容を返して PC で選んでもらう。
+		// ただし全文送信で版が無く、送られた記事の指紋が保存済みと一致すれば（失うものが無い）、競合にせず受理する。
+		if req.BaseUpdatedAt == nil || !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
+			if publish && in.Status != "" && req.BaseUpdatedAt == nil {
+				if stored, serr := storedSyncArticle(ctx, s.db, a.ID); serr == nil && in.fingerprint() != "" && in.fingerprint() == stored.fingerprint() {
+					// Accept the identical full send so the PC can create its baseline.
+				} else {
+					return s.syncConflict(c, a)
+				}
+			} else {
+				return s.syncConflict(c, a)
+			}
 		}
+		original := *a
+		read = &original
 		if catID != 0 {
 			a.CategoryID = catID
 		}
@@ -492,79 +533,149 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		}
 	}
 
-	a.Title = title
-	// 更新でスラッグを省略した場合は、タイトルから作り直さず現在のスラッグを保つ。
-	if slug := strings.TrimSpace(in.Slug); slug != "" || existing == nil {
-		a.Slug = slug
-	}
-	// 種類を省略した場合は、新しい記事は post（article.Service.Save の既定）、更新では現在の種類を保つ。
-	if kind != "" {
-		a.Kind = kind
-	}
-	if a.Kind == article.KindPage {
-		slug := a.Slug
-		if slug == "" {
-			slug = a.Title
+	full := publish && in.Status != ""
+	if full {
+		if in.Status != article.StatusPublished {
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "公開する記事の状態を確認してください")
 		}
-		// 管理画面と同じく、予約語と同期 API のパスの先頭部分を拒否する（画像を保存する前に断る）。
-		if slug = article.NormalizeSlug(slug); s.articles.IsReservedPageSlug(slug) {
-			return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(string(i18n.JA), "reserved_page_slug", slug))
+		if in.PublishedAt == nil {
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "公開日時を指定してください")
 		}
-	}
-	a.ContentMarkdown = normalizeNewlines(in.ContentMarkdown)
-	a.Excerpt = strings.TrimSpace(normalizeNewlines(in.Excerpt))
-	// アイキャッチを送らない古いローカル CMS からの更新では今の値を保ち、空文字なら外す。
-	if featuredImage != nil {
-		a.FeaturedImage = *featuredImage
-	}
-	if lang := strings.TrimSpace(in.Lang); lang != "" {
-		a.Lang = lang
-	}
-	if groupID := strings.TrimSpace(in.TranslationGroupID); groupID != "" {
-		if !syncArticleIDPattern.MatchString(groupID) {
-			return echo.NewHTTPError(http.StatusBadRequest, "translation_group_id の形式が正しくありません")
+		// 公開済みの記事を未来日時で予約に戻さない（PC の受信側 exact はそのまま）。
+		if existing != nil {
+			now := clockNow().UTC()
+			if article.IsVisible(a, now) && in.PublishedAt.After(now) {
+				return echo.NewHTTPError(http.StatusUnprocessableEntity, "この記事はすでに公開中のため、予約にできません")
+			}
 		}
-		a.TranslationGroupID = groupID
-	}
-	if sourceID := strings.TrimSpace(in.SourceArticleID); sourceID != "" {
-		if !syncArticleIDPattern.MatchString(sourceID) {
-			return echo.NewHTTPError(http.StatusBadRequest, "source_article_id の形式が正しくありません")
-		}
-		a.SourceArticleID = sql.NullString{String: sourceID, Valid: true}
-	}
-	if err := s.applySyncHierarchy(ctx, a, in.ParentID, in.SortOrder); err != nil {
-		return err
-	}
-	if publish {
-		a.Status = article.StatusPublished
-		now := time.Now().UTC()
-		if a.PublishedAt == nil || a.PublishedAt.After(now) {
-			a.PublishedAt = &now
-		}
-		// PC での公開日時が過去なら、その日時にそろえる（一括同期で送った古い記事が新着として並ばないように）。
-		// 未来の日時は即時公開の要求として扱わず（予約は schedule_article を使う）、今までどおりにする。
-		if in.PublishedAt != nil && !in.PublishedAt.IsZero() && !in.PublishedAt.After(now) {
-			t := in.PublishedAt.UTC()
-			a.PublishedAt = &t
+		if err := s.applyWire(ctx, a, *in); err != nil {
+			return err
 		}
 	} else {
-		a.Status = article.StatusReview
+		a.Title = title
+		// 翻訳の要更新の印は、送られた値をそのまま残す（提出で消さない。取り込みで PC にも戻る）。
+		a.IsOutdated = in.IsOutdated
+		// 更新でスラッグを省略した場合は、タイトルから作り直さず現在のスラッグを保つ。
+		if slug := strings.TrimSpace(in.Slug); slug != "" || existing == nil {
+			a.Slug = slug
+		}
+		// 種類を省略した場合は、新しい記事は post（article.Service.Save の既定）、更新では現在の種類を保つ。
+		if kind != "" {
+			a.Kind = kind
+		}
+		if a.Kind == article.KindPage {
+			slug := a.Slug
+			if slug == "" {
+				slug = a.Title
+			}
+			// 管理画面と同じく、予約語と同期 API のパスの先頭部分を拒否する（画像を保存する前に断る）。
+			if slug = article.NormalizeSlug(slug); s.articles.IsReservedPageSlug(slug) {
+				return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(string(i18n.JA), "reserved_page_slug", slug))
+			}
+		}
+		a.ContentMarkdown = normalizeNewlines(in.ContentMarkdown)
+		a.Excerpt = strings.TrimSpace(normalizeNewlines(in.Excerpt))
+		// アイキャッチを送らない古いローカル CMS からの更新では今の値を保ち、空文字なら外す。
+		if featuredImage != nil {
+			a.FeaturedImage = *featuredImage
+		}
+		if lang := strings.TrimSpace(in.Lang); lang != "" {
+			a.Lang = lang
+		}
+		if groupID := strings.TrimSpace(in.TranslationGroupID); groupID != "" {
+			if !syncArticleIDPattern.MatchString(groupID) {
+				return echo.NewHTTPError(http.StatusBadRequest, "translation_group_id の形式が正しくありません")
+			}
+			a.TranslationGroupID = groupID
+		}
+		if sourceID := strings.TrimSpace(in.SourceArticleID); sourceID != "" {
+			if !syncArticleIDPattern.MatchString(sourceID) {
+				return echo.NewHTTPError(http.StatusBadRequest, "source_article_id の形式が正しくありません")
+			}
+			a.SourceArticleID = sql.NullString{String: sourceID, Valid: true}
+		}
+		if err := s.applySyncHierarchy(ctx, a, in.ParentID, in.SortOrder); err != nil {
+			return err
+		}
+		if publish {
+			a.Status = article.StatusPublished
+			now := time.Now().UTC()
+			if a.PublishedAt == nil || a.PublishedAt.After(now) {
+				a.PublishedAt = &now
+			}
+			// PC での公開日時が過去なら、その日時にそろえる（一括同期で送った古い記事が新着として並ばないように）。
+			// 未来の日時は即時公開の要求として扱わず（予約は schedule_article を使う）、今までどおりにする。
+			if in.PublishedAt != nil && !in.PublishedAt.IsZero() && !in.PublishedAt.After(now) {
+				t := in.PublishedAt.UTC()
+				a.PublishedAt = &t
+			}
+		} else {
+			a.Status = article.StatusReview
+		}
 	}
-
-	save := s.articles.Save
-	if existing == nil {
-		save = s.articles.Create
+	if syncBeforeArticleWrite != nil {
+		syncBeforeArticleWrite(a.ID)
 	}
-	created, urls, err := s.saveSyncImages(req.Images)
+	// 画像は DB の書き込みロックを取る前に保存する（最大 64MiB の書き込み中にほかの保存を待たせない）。
+	// 共有されうるため失敗しても消さない。版の照合はトランザクションの中で行う。
+	urls, err := s.saveSyncImages(req.Images)
 	if err != nil {
 		return err
 	}
-	if err := save(a); err != nil {
+	var fingerprint string
+	before := func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+		if read == nil {
+			return nil
+		}
+		cur, err := storedSyncArticle(ctx, conn, a.ID)
+		if err != nil {
+			return err
+		}
+		if req.BaseFingerprint != "" && req.BaseFingerprint != cur.fingerprint() {
+			return article.ErrChanged
+		}
+		return checkSyncCheckout(&article.Article{CheckedOutBy: cur.CheckedOutBy, CheckedOutClient: cur.CheckedOutClient, CheckedOutAt: cur.CheckedOutAt}, syncActorName(claims), req.ClientID, req.Force, now)
+	}
+	after := func(ctx context.Context, conn *sqlx.Conn, stored *article.Article) error {
+		comment := "同期で提出"
+		if publish {
+			comment = "同期で直接公開"
+		}
+		if _, _, err := revision.SnapshotIn(ctx, conn, stored.UpdatedAt, stored, userID, comment); err != nil {
+			return err
+		}
+		if full {
+			p, err := storedSyncArticle(ctx, conn, stored.ID)
+			if err != nil {
+				return err
+			}
+			expected := *in
+			expected.Slug = p.Slug
+			fingerprint = p.fingerprint()
+			if fingerprint == "" || fingerprint != expected.fingerprint() {
+				return echo.NewHTTPError(http.StatusUnprocessableEntity, "記事を同じ内容で保存できませんでした。カテゴリーや公開日時を確認してください")
+			}
+		}
+		return nil
+	}
+	if err := s.articles.SaveTransfer(ctx, a, read, full, before, after); err != nil {
+		var he *echo.HTTPError
+		switch {
+		case errors.Is(err, article.ErrChanged):
+			// 版を確かめてから書き込むまで（画像の保存中など）に、別の保存（変更案の採用など）が入った。今の版を返して PC で選んでもらう。
+			cur, gerr := s.articles.GetByID(a.ID)
+			if gerr != nil {
+				return gerr
+			}
+			return s.syncConflict(c, cur)
+		case errors.As(err, &he):
+			// 書き込みの直前に、ほかの PC が編集中の印を付けた（SaveTransfer の before での確認）。
+			return he
+		}
 		if errors.Is(err, article.ErrExists) {
 			// 同時に作成した提出が、この要求で保存した画像を同じ内容の保存済みの画像として参照しているため削除しない。
 			return echo.NewHTTPError(http.StatusConflict, "同じ記事 ID の記事が同時に作成されました。もう一度提出してください")
 		}
-		removeFiles(created)
 		if errors.Is(err, article.ErrInvalidParent) || errors.Is(err, article.ErrHasChildPages) {
 			return echo.NewHTTPError(http.StatusUnprocessableEntity, "固定ページの親子関係が正しくないため保存できませんでした（自分の子ページを親にした・子ページのある固定ページを記事にした など）")
 		}
@@ -576,10 +687,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 	s.reindexArticle(c, a.ID)
 	s.clearSyncCheckout(c, a)
 	if publish {
-		s.syncSnapshot(c, a, userID, "同期で直接公開")
 		s.trackScheduled(c, a.ID)
-	} else {
-		s.syncSnapshot(c, a, userID, "同期で提出")
 	}
 
 	ref, err := s.syncArticleRef(ctx, a)
@@ -587,10 +695,11 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		return err
 	}
 	out := SyncSubmitResponse{
-		Action:  responseAction,
-		Created: existing == nil,
-		Article: ref,
-		Images:  urls,
+		Fingerprint: fingerprint,
+		Action:      responseAction,
+		Created:     existing == nil,
+		Article:     ref,
+		Images:      urls,
 	}
 	if publish {
 		// PC が添付資料の無い記事の sync_attachments を省けるよう、公開サーバーにあるこの記事の添付資料の数を返す。
@@ -645,37 +754,27 @@ func (s *Server) validateSyncImages(images []SyncImage) error {
 	return nil
 }
 
-// saveSyncImages は検査済みの images を UploadDir に同じファイル名で保存し、この要求で新しく作成したファイルの
-// パスと、全画像の配信 URL を返す。同じ名前のファイルが既にあれば、内容が同じなら保存済みとして扱い、
-// 異なれば上書きせずに 409 を返す。失敗した場合は、この要求で作成したファイルを削除する。
-func (s *Server) saveSyncImages(images []SyncImage) (created, urls []string, err error) {
-	urls = make([]string, 0, len(images))
-	defer func() {
-		if err != nil {
-			removeFiles(created)
-			created = nil
-		}
-	}()
+// Published files are shared by articles and the media library. Once linked,
+// a file can be referenced by a different transaction and must stay in place.
+func (s *Server) saveSyncImages(images []SyncImage) ([]string, error) {
+	urls := make([]string, 0, len(images))
 	for _, img := range images {
 		dst := filepath.Join(s.cfg.UploadDir, img.Name)
-		werr := writeFileExclusive(dst, img.Data)
-		switch {
-		case errors.Is(werr, fs.ErrExist):
-			current, rerr := os.ReadFile(dst)
-			if rerr != nil {
-				return created, nil, fmt.Errorf("server: sync image: %w", rerr)
+		err := writeFileExclusive(dst, img.Data)
+		if errors.Is(err, fs.ErrExist) {
+			current, err := os.ReadFile(dst)
+			if err != nil {
+				return nil, err
 			}
 			if !bytes.Equal(current, img.Data) {
-				return created, nil, echo.NewHTTPError(http.StatusConflict, "同じ名前の別の画像が既に保存されています: "+img.Name)
+				return nil, echo.NewHTTPError(http.StatusConflict, "同じ名前の別の画像が既に保存されています: "+img.Name)
 			}
-		case werr != nil:
-			return created, nil, werr
-		default:
-			created = append(created, dst)
+		} else if err != nil {
+			return nil, err
 		}
 		urls = append(urls, UploadURLPrefix+img.Name)
 	}
-	return created, urls, nil
+	return urls, nil
 }
 
 // writeFileExclusive は data を一時ファイルに書き切ってから dst にハードリンクする。dst が既にあれば
@@ -706,15 +805,9 @@ func writeFileExclusive(dst string, data []byte) error {
 	return nil
 }
 
-func removeFiles(paths []string) {
-	for _, p := range paths {
-		os.Remove(p)
-	}
-}
-
 // syncPendingSelect は fetch_pending で返す記事の列と結合。WHERE 以降は呼び出し側が付ける。
 const syncPendingSelect = `SELECT a.id, a.title, a.slug, a.content_markdown,
-		a.excerpt, a.status, a.kind, a.author_id, a.created_at, a.updated_at, a.published_at,
+		a.excerpt, a.featured_image_url, a.is_outdated, a.status, a.kind, a.author_id, a.created_at, a.updated_at, a.published_at,
 		COALESCE(c.slug, '') AS category_slug, COALESCE(c.name, '') AS category_name,
 		COALESCE(NULLIF(u.display_name, ''), u.username, '') AS author_name,
 		COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
@@ -731,8 +824,9 @@ const syncPendingSelect = `SELECT a.id, a.title, a.slug, a.content_markdown,
 // syncFetchPending は校閲待ちの記事を本文とともに、更新日時の古い順（校閲を待っている順）に返す。
 // あわせて予約中の記事（公開で、公開日時が未来）を公開日時の早い順に Scheduled で返す。予約中の記事は
 // Articles には入れない（予約を知らない古いローカル CMS が、校閲待ちとして公開の操作を出さないように）。
-// 下書きの記事は更新日時の古い順に Drafts で返す。どの記事にも、有効な編集中の印（チェックアウト）と
-// AI アプリからの確認待ちの変更案を添える。
+// 下書きの記事は更新日時の古い順に Drafts で返す。どの記事にも、有効な編集中の印（チェックアウト）と AI アプリからの
+// 確認待ちの変更案の概要を添える（案の中身は fetch_proposal で1件ずつ）。変更案がある公開中の記事（予約中を除く）は
+// 更新日時の古い順に Proposals で返す（記事の本文も空にする）。
 func (s *Server) syncFetchPending(c echo.Context) error {
 	ctx := c.Request().Context()
 	articles := []SyncPendingArticle{}
@@ -756,20 +850,47 @@ func (s *Server) syncFetchPending(c echo.Context) error {
 	if err != nil {
 		return fmt.Errorf("server: sync fetch pending: drafts: %w", err)
 	}
+	proposals := []SyncPendingArticle{}
+	liveCond, liveArgs := article.StatusCondition(article.StatusPublished, clockNow().UTC())
+	err = s.db.SelectContext(ctx, &proposals, syncPendingSelect+`WHERE `+liveCond+`
+		AND EXISTS (SELECT 1 FROM settings st WHERE st.key = ? || a.id)
+		ORDER BY julianday(a.updated_at), a.id
+		LIMIT ?`, append(liveArgs, mcp.ProposalKeyPrefix, maxPendingArticles)...)
+	if err != nil {
+		return fmt.Errorf("server: sync fetch pending: proposals: %w", err)
+	}
 	now := clockNow()
-	for _, list := range [][]SyncPendingArticle{articles, scheduled, drafts} {
+	for _, list := range [][]SyncPendingArticle{articles, scheduled, drafts, proposals} {
 		for i := range list {
 			if err := s.decorateSyncPending(c, &list[i], now); err != nil {
 				return err
 			}
 		}
 	}
-	return c.JSON(http.StatusOK, SyncPendingResponse{Action: SyncActionFetchPending, Articles: articles, Scheduled: scheduled, Drafts: drafts})
+	// 変更案はどの一覧でも概要だけを添える（中身は fetch_proposal で1件ずつ返す）。読めない案（LoadProposal が無いものとして
+	// 扱う）しか無い記事は Proposals から外し、Proposals の記事の本文も空にする。
+	for _, list := range [][]SyncPendingArticle{articles, scheduled, drafts} {
+		for i := range list {
+			list[i].PendingProposal.dropContents()
+		}
+	}
+	live := proposals[:0]
+	for _, p := range proposals {
+		if p.PendingProposal != nil {
+			p.ContentMarkdown = ""
+			p.PendingProposal.dropContents()
+			live = append(live, p)
+		}
+	}
+	return c.JSON(http.StatusOK, SyncPendingResponse{Action: SyncActionFetchPending, Articles: articles, Scheduled: scheduled,
+		Drafts: drafts, Proposals: live})
 }
 
-// syncPullArticle は記事 article_id 1件を、本文と、公開サーバーにある参照画像のファイル名とともに返す。
-// 下書き・校閲待ちの記事に限る。記事が無ければ（削除済みを含む）404、それ以外の状態なら 409 を返す。
-func (s *Server) syncPullArticle(c echo.Context, req *SyncRequest) error {
+// syncPullArticle は記事 article_id 1件を、本文と、公開サーバーにある参照画像のファイル名とともに返す（PC の食い違いの画面の
+// 「サーバー版を取り込む」）。下書き・校閲待ちはどの招待でも、公開中・予約中は公開できる招待（編集者以上）だけが読める。
+// 書き手の招待でも使うため、確認待ちの変更案は添えない（案は編集者以上が fetch_proposal で読む）。記事が無ければ（削除済みを
+// 含む）404、読めない状態なら 409 を返す。
+func (s *Server) syncPullArticle(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	id, err := syncArticleIDFrom(req)
 	if err != nil {
 		return err
@@ -782,18 +903,14 @@ func (s *Server) syncPullArticle(c echo.Context, req *SyncRequest) error {
 	} else if err != nil {
 		return fmt.Errorf("server: sync pull article: %w", err)
 	}
-	if p.Status != article.StatusDraft && p.Status != article.StatusReview {
+	if p.Status != article.StatusDraft && p.Status != article.StatusReview && !auth.CanPublish(claims.Role) {
 		return echo.NewHTTPError(http.StatusConflict, "下書きか校閲待ちの記事だけを取り込めます")
 	}
-	if err := s.decorateSyncPending(c, &p, clockNow()); err != nil {
-		return err
-	}
-	var featured string
-	if err := s.db.GetContext(ctx, &featured, `SELECT featured_image_url FROM articles WHERE id = ?`, id); err != nil {
-		return fmt.Errorf("server: sync pull article: featured image: %w", err)
+	if !(&article.Article{CheckedOutBy: p.CheckedOutBy, CheckedOutAt: p.CheckedOutAt}).IsCheckedOut(clockNow()) {
+		p.CheckedOutBy, p.CheckedOutClient, p.CheckedOutAt = "", "", nil
 	}
 	images := []string{}
-	for _, hash := range referencedImageHashes(p.ContentMarkdown + "\n" + featured) {
+	for _, hash := range referencedImageHashes(p.ContentMarkdown + "\n" + p.imageURL()) {
 		for _, variant := range remoteImageVariants {
 			name := hash + "-" + variant + ".webp"
 			if _, err := os.Stat(filepath.Join(s.cfg.UploadDir, name)); err == nil {
@@ -834,7 +951,7 @@ func (s *Server) syncPublishArticle(c echo.Context, claims *auth.Claims, req *Sy
 		if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
 			return err
 		}
-		if req.BaseUpdatedAt != nil && syncUpdatedAtDiffers(a.UpdatedAt, *req.BaseUpdatedAt) {
+		if req.BaseUpdatedAt != nil && !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
 			return s.syncConflict(c, a)
 		}
 	}
@@ -936,7 +1053,7 @@ func (s *Server) syncScheduleArticle(c echo.Context, claims *auth.Claims, req *S
 	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, now); err != nil {
 		return err
 	}
-	if req.BaseUpdatedAt != nil && syncUpdatedAtDiffers(a.UpdatedAt, *req.BaseUpdatedAt) {
+	if req.BaseUpdatedAt != nil && !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
 		return s.syncConflict(c, a)
 	}
 
@@ -1479,31 +1596,18 @@ func checkSyncCheckout(a *article.Article, actor, clientID string, force bool, n
 	})
 }
 
-// syncUpdatedAtDiffers は公開サーバーの記事の更新日時 server が、PC が最後に取得したときの base と1秒より大きくずれているかを返す。
-// DB と JSON を通ると秒未満が丸められることがあるため、1秒までのずれは同じ版とみなす。
-func syncUpdatedAtDiffers(server, base time.Time) bool {
-	d := server.Sub(base)
-	if d < 0 {
-		d = -d
-	}
-	return d > time.Second
-}
+// syncBeforeArticleWrite はテストだけが設定する。同期の全文保存が版を確かめた後・記事を書き込む直前に呼ぶ。
+var syncBeforeArticleWrite func(id string)
 
-// syncConflict は、PC が最後に取得したときから記事 a が公開サーバーで変わっていたときの 409 の応答を書く。
-// PC が差分を見せられるよう、公開サーバーの今のタイトル・本文・更新日時・執筆者を返す。
+// syncConflict returns the complete snapshot and its version in one read.
 func (s *Server) syncConflict(c echo.Context, a *article.Article) error {
-	names, err := s.userNames(c, []string{a.AuthorID})
+	p, err := storedSyncArticle(c.Request().Context(), s.db, a.ID)
 	if err != nil {
 		return err
 	}
 	return c.JSON(http.StatusConflict, SyncConflictResponse{
-		Code:                  SyncConflictCode,
-		Message:               "PC で取得した後に、公開サーバーでこの記事が変更されました。保存していません。公開サーバーの内容を確かめてください",
-		ArticleID:             a.ID,
-		ServerUpdatedAt:       a.UpdatedAt,
-		ServerTitle:           a.Title,
-		ServerContentMarkdown: a.ContentMarkdown,
-		ServerAuthorName:      names[a.AuthorID],
+		Code: SyncConflictCode, Message: "公開サーバーの記事が変わりました。内容を確認してください",
+		Article: p.SyncArticle, ServerUpdatedAt: p.UpdatedAt, ServerAuthorName: p.AuthorName,
 	})
 }
 
@@ -1524,7 +1628,8 @@ func (s *Server) decorateSyncPending(c echo.Context, p *SyncPendingArticle, now 
 	if !(&article.Article{CheckedOutBy: p.CheckedOutBy, CheckedOutAt: p.CheckedOutAt}).IsCheckedOut(now) {
 		p.CheckedOutBy, p.CheckedOutClient, p.CheckedOutAt = "", "", nil
 	}
-	cur := article.Article{ID: p.ID, Title: p.Title, Excerpt: p.Excerpt, ContentMarkdown: p.ContentMarkdown}
+	cur := article.Article{ID: p.ID, Title: p.Title, Excerpt: p.Excerpt, ContentMarkdown: p.ContentMarkdown,
+		SourceArticleID: sql.NullString{String: p.SourceArticleID, Valid: p.SourceArticleID != ""}}
 	summary, err := s.syncProposalSummary(c, &cur)
 	if err != nil {
 		return err
@@ -1549,7 +1654,7 @@ func (s *Server) syncProposalSummary(c echo.Context, cur *article.Article) (*Syn
 	}
 	next := p.Changes.Apply(*cur)
 	out := &SyncProposalSummary{
-		ID: p.ID, Kind: p.Kind, ProposedBy: by, CreatedAt: p.CreatedAt,
+		ID: p.ID, Kind: p.Kind, ProposedBy: by, CreatedAt: p.CreatedAt, Connection: p.Connection,
 		HasTitle: p.Changes.Title != nil, HasExcerpt: p.Changes.Excerpt != nil, HasContent: p.Changes.ContentMarkdown != nil,
 	}
 	if out.HasTitle {
@@ -1560,6 +1665,10 @@ func (s *Server) syncProposalSummary(c echo.Context, cur *article.Article) (*Syn
 	}
 	if out.HasContent {
 		out.ContentMarkdown = next.ContentMarkdown
+	}
+	// 翻訳の案は、差分の画面で原文の状態（変わった・確かめられない）を見せ、その印を記事の版に含める。
+	if ps := s.checkProposalSource(c, p, cur); ps != nil {
+		out.SourceStatus, out.SourceNote, out.SourceTitle, out.sourceSeen = ps.Status, ps.Note, ps.Title, ps.Seen
 	}
 	return out, nil
 }
@@ -1629,96 +1738,4 @@ func (s *Server) syncReleaseCheckout(c echo.Context, claims *auth.Claims, req *S
 		return fmt.Errorf("server: sync release checkout: %w", err)
 	}
 	return c.JSON(http.StatusOK, SyncCheckoutResponse{Action: SyncActionReleaseCheckout, ArticleID: id, UpdatedAt: a.UpdatedAt})
-}
-
-// syncResolveProposal は記事 article_id に届いている AI アプリからの変更案を、proposal_action に従って記事に取り込む
-// （accept）か、記事を変えずに破棄する（discard）。取り込みは管理画面で案を反映して保存したときと同じく、今の記事に
-// 案を重ねて保存し、版を残してから案を消す。翻訳の案で原文が変わっていた（確かめられない）ときは要更新の印を残す。
-//
-// proposal_action が不正なら 400、記事や案が無ければ 404、proposal_id の案が新しい案に置き換わっていれば 409、
-// ほかの人の編集中の印・編集ロックがあれば 409 を返す。応答の Article は操作した後の記事。
-func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
-	id, err := syncArticleIDFrom(req)
-	if err != nil {
-		return err
-	}
-	action := strings.TrimSpace(req.ProposalAction)
-	if action != SyncProposalAccept && action != SyncProposalDiscard {
-		return echo.NewHTTPError(http.StatusBadRequest,
-			fmt.Sprintf("proposal_action には %s か %s を指定してください（指定: %q）", SyncProposalAccept, SyncProposalDiscard, req.ProposalAction))
-	}
-	ctx := c.Request().Context()
-	userID, err := s.syncUser(ctx, claims)
-	if err != nil {
-		return err
-	}
-	release, err := s.lockForSync(ctx, id, userID)
-	if err != nil {
-		return err
-	}
-	defer release()
-	a, err := s.articles.GetByID(id)
-	if errors.Is(err, article.ErrNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
-	} else if err != nil {
-		return err
-	}
-	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
-		return err
-	}
-	p, err := mcp.LoadProposal(ctx, s.db, id)
-	if err != nil {
-		return err
-	}
-	if p == nil {
-		return echo.NewHTTPError(http.StatusNotFound, "この記事に確認待ちの変更案はありません")
-	}
-	if want := strings.TrimSpace(req.ProposalID); want != "" && want != p.ID {
-		return echo.NewHTTPError(http.StatusConflict, "確かめた変更案は、その後に届いた新しい案に置き換わりました。今の案を確かめてください")
-	}
-
-	if action == SyncProposalAccept {
-		keepOutdated := false
-		if ps := s.checkProposalSource(c, p, a); ps != nil {
-			keepOutdated = ps.Status != sourceCurrent
-		}
-		oldTitle, oldContent := a.Title, a.ContentMarkdown
-		next := p.Changes.Apply(*a)
-		if keepOutdated {
-			next.IsOutdated = true
-		}
-		if err := s.articles.Save(&next); err != nil {
-			if errors.Is(err, article.ErrInvalid) {
-				return echo.NewHTTPError(http.StatusUnprocessableEntity, "変更案を取り込めませんでした。案の内容を確認してください")
-			}
-			return err
-		}
-		if next.Lang == "ja" && next.TranslationGroupID != "" && (oldTitle != next.Title || oldContent != next.ContentMarkdown) {
-			_ = s.articles.MarkTranslationsOutdated(ctx, next.TranslationGroupID, next.ID)
-		}
-		if p.IsTranslation() && next.IsOutdated && !keepOutdated {
-			_ = s.articles.ClearOutdated(ctx, next.ID)
-		}
-		s.reindexArticle(c, id)
-		s.trackScheduled(c, id)
-		if a, err = s.articles.GetByID(id); err != nil {
-			return err
-		}
-		s.syncSnapshot(c, a, userID, proposalComment("同期で変更案を取り込み", p.ID))
-	}
-	if _, err := mcp.DeleteProposal(ctx, s.db, id, p.ID); err != nil {
-		return fmt.Errorf("server: sync resolve proposal: %w", err)
-	}
-
-	out := []SyncPendingArticle{}
-	if err := s.db.SelectContext(ctx, &out, syncPendingSelect+`WHERE a.id = ?`, id); err != nil {
-		return fmt.Errorf("server: sync resolve proposal: %w", err)
-	}
-	if len(out) == 0 {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
-	}
-	if err := s.decorateSyncPending(c, &out[0], clockNow()); err != nil {
-		return err
-	}
-	return c.JSON(http.StatusOK, SyncResolveProposalResponse{Action: SyncActionResolveProposal, ProposalAction: action, Article: out[0]})
 }

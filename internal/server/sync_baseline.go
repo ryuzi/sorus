@@ -1,0 +1,233 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+	"github.com/labstack/echo/v4"
+
+	"sorus/internal/article"
+	"sorus/internal/i18n"
+	"sorus/internal/revision"
+)
+
+func wireArticle(a *article.Article, category string) SyncArticle {
+	parent, order := syncHierarchyOf(a)
+	return SyncArticle{
+		ID: a.ID, Title: a.Title, Slug: a.Slug, Excerpt: a.Excerpt, ContentMarkdown: a.ContentMarkdown,
+		Category: category, Kind: a.Kind, Status: a.Status, PublishedAt: a.PublishedAt,
+		FeaturedImageURL: &a.FeaturedImage, Lang: a.Lang, TranslationGroupID: a.TranslationGroupID,
+		SourceArticleID: a.SourceArticleID.String, IsOutdated: a.IsOutdated, ParentID: parent, SortOrder: order,
+	}
+}
+
+func (a SyncArticle) fingerprint() string {
+	if a.PublishedAt != nil {
+		at := a.PublishedAt.UTC()
+		a.PublishedAt = &at
+	}
+	b, err := json.Marshal(a)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func (a SyncArticle) imageURL() string {
+	if a.FeaturedImageURL == nil {
+		return ""
+	}
+	return *a.FeaturedImageURL
+}
+
+func (s *Server) remoteSyncArticle(ctx context.Context, a *article.Article) (SyncArticle, error) {
+	var category string
+	if err := s.db.GetContext(ctx, &category, "SELECT slug FROM categories WHERE id=?", a.CategoryID); err != nil {
+		return SyncArticle{}, err
+	}
+	return wireArticle(a, category), nil
+}
+
+func storedSyncArticle(ctx context.Context, q sqlx.QueryerContext, id string) (*SyncPendingArticle, error) {
+	var p SyncPendingArticle
+	err := sqlx.GetContext(ctx, q, &p, syncPendingSelect+" WHERE a.id=?", id)
+	return &p, err
+}
+
+// Check the saved article, including its category slug, in the same transaction
+// that records the baseline. A normalized or partially representable receive
+// must roll back its revisions and its article row as well.
+func recordTransfer(ctx context.Context, q interface {
+	sqlx.QueryerContext
+	sqlx.ExecerContext
+}, id, expected string, at time.Time) error {
+	p, err := storedSyncArticle(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	if expected == "" || at.IsZero() || p.fingerprint() != expected {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "記事の内容が一致しないため同期できませんでした。カテゴリーやスラッグ、公開日時を確認してください")
+	}
+	_, err = q.ExecContext(ctx, "UPDATE articles SET remote_updated_at=?, remote_fingerprint=? WHERE id=?", at.UTC(), expected, id)
+	return err
+}
+
+// Receipt timestamps can come from an older database with a different time
+// zone or SQLite date representation. Compare instants after decoding them.
+func checkReceipt(ctx context.Context, q sqlx.QueryerContext, a *article.Article) error {
+	var saved struct {
+		Fingerprint string     `db:"remote_fingerprint"`
+		UpdatedAt   *time.Time `db:"remote_updated_at"`
+	}
+	if err := sqlx.GetContext(ctx, q, &saved, "SELECT remote_fingerprint, remote_updated_at FROM articles WHERE id=?", a.ID); err != nil {
+		return err
+	}
+	if saved.Fingerprint != a.RemoteFingerprint || !equalSyncDate(saved.UpdatedAt, a.RemoteUpdatedAt) {
+		return article.ErrChanged
+	}
+	return nil
+}
+
+func equalSyncDate(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
+}
+
+// A full send can assign a different slug. Adopt it and the server's receipt
+// together, provided no local edit or newer receipt arrived during the send.
+// The server already accepted, so a concurrent local save is a 409 that asks
+// for the next send to show the difference (same wording family as receive).
+func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncArticle, res SyncSubmitResponse) error {
+	const sentMeanwhile = "公開サーバーへは送れました。送っている間にこの PC でも保存されたため、次に送るときに内容を確認してください"
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	cur, err := storedSyncArticle(ctx, tx, a.ID)
+	if err != nil {
+		return err
+	}
+	if cur.fingerprint() != sent.fingerprint() || res.Article.ID != a.ID {
+		return echo.NewHTTPError(http.StatusConflict, sentMeanwhile)
+	}
+	if err := checkReceipt(ctx, tx, a); err != nil {
+		if errors.Is(err, article.ErrChanged) {
+			return echo.NewHTTPError(http.StatusConflict, sentMeanwhile)
+		}
+		return err
+	}
+	if a.Slug != res.Article.Slug {
+		if _, err := tx.ExecContext(ctx, "UPDATE articles SET slug=? WHERE id=?", res.Article.Slug, a.ID); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+				return echo.NewHTTPError(http.StatusConflict, sentMeanwhile)
+			}
+			return err
+		}
+	}
+	if err := recordTransfer(ctx, tx, a.ID, res.Fingerprint, res.Article.UpdatedAt); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if a.Slug != res.Article.Slug {
+		s.reindex(s.echo.Logger, a.ID)
+	}
+	a.Slug = res.Article.Slug
+	a.RemoteUpdatedAt, a.RemoteFingerprint = &res.Article.UpdatedAt, res.Fingerprint
+	return nil
+}
+
+func (s *Server) applyWire(ctx context.Context, a *article.Article, w SyncArticle) error {
+	if w.FeaturedImageURL == nil || w.ParentID == nil || w.SortOrder == nil {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "記事の一部が届いていません。もう一度同期してください")
+	}
+	if err := s.db.GetContext(ctx, &a.CategoryID, "SELECT id FROM categories WHERE slug=?", w.Category); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "同じカテゴリーが見つかりません。カテゴリーをそろえて設定を公開サーバーへ反映してください（"+w.Category+"）")
+		}
+		return err
+	}
+	if w.SourceArticleID != "" {
+		var exists bool
+		if err := s.db.GetContext(ctx, &exists, "SELECT EXISTS (SELECT 1 FROM articles WHERE id=?)", w.SourceArticleID); err != nil {
+			return err
+		}
+		if !exists {
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "翻訳元の記事が見つかりません。先に原文を同期してください")
+		}
+	}
+	a.Title, a.Slug, a.ContentMarkdown, a.Excerpt = w.Title, w.Slug, w.ContentMarkdown, w.Excerpt
+	a.Status, a.PublishedAt, a.Kind, a.Lang = w.Status, w.PublishedAt, w.Kind, w.Lang
+	a.TranslationGroupID = w.TranslationGroupID
+	a.SourceArticleID = sql.NullString{String: w.SourceArticleID, Valid: w.SourceArticleID != ""}
+	a.IsOutdated, a.FeaturedImage, a.ParentID, a.SortOrder = w.IsOutdated, w.imageURL(), *w.ParentID, *w.SortOrder
+	return nil
+}
+
+// expectedFP は受け取りを許す、保存済みの記事の指紋。nil なら呼び出し側が既に確かめた（取り込みの経路）。
+// そうでなければ、保存と同じトランザクションの中で保存済みの行と比べ、違えば（送った・受け取った後に
+// この PC で保存された）置き換えずに errLocalUnsent を返す。空の指紋は、同期の記録が無い記事のため、
+// 保存済みの行と合わず、同じく置き換えない。
+func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, local *article.Article, userID, comment string, expectedFP *string) error {
+	next := article.Article{ID: p.ID, AuthorID: userID}
+	if local != nil {
+		next = *local
+	}
+	if err := s.applyWire(ctx, &next, p.SyncArticle); err != nil {
+		return err
+	}
+	before := func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+		if local == nil {
+			return nil
+		}
+		if err := checkReceipt(ctx, conn, local); err != nil {
+			return err
+		}
+		if expectedFP != nil {
+			cur, err := storedSyncArticle(ctx, conn, p.ID)
+			if err != nil {
+				return err
+			}
+			if cur.fingerprint() != *expectedFP {
+				return errLocalUnsent
+			}
+		}
+		_, _, err := revision.SnapshotIn(ctx, conn, now, local, userID, "公開サーバーから取り込む前の版")
+		return err
+	}
+	after := func(ctx context.Context, conn *sqlx.Conn, saved *article.Article) error {
+		if err := recordTransfer(ctx, conn, p.ID, p.fingerprint(), p.UpdatedAt); err != nil {
+			return err
+		}
+		if _, err := revision.RecordIn(ctx, conn, saved.UpdatedAt, saved, userID, comment); err != nil {
+			return err
+		}
+		if local != nil && article.SourceChanged(local, &next) {
+			return article.MarkTranslationsOutdatedIn(ctx, conn, next.TranslationGroupID, next.ID)
+		}
+		return nil
+	}
+	err := s.articles.SaveTransfer(ctx, &next, local, true, before, after)
+	switch {
+	case errors.Is(err, article.ErrReservedSlug):
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(string(i18n.JA), "reserved_page_slug", next.Slug))
+	case errors.Is(err, article.ErrInvalidParent), errors.Is(err, article.ErrHasChildPages):
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "親ページを設定できません。先に親ページを取り込み、階層を確認してください")
+	case errors.Is(err, article.ErrInvalid):
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "この PC に同じ状態で記事を保存できません。公開日時や固定ページの設定を確認してください")
+	}
+	return err
+}

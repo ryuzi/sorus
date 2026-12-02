@@ -27,7 +27,7 @@ func TestSaveDraftRejectsCheckedOutArticle(t *testing.T) {
 	id := env.seed(article.Article{Title: "下書き", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusDraft})
 	env.checkout(id, time.Now().Add(-time.Hour))
 
-	// 文章の変更（変更案）も、設定だけの変更も断る。
+	// 文章の変更も、設定だけの変更も断る。
 	for _, args := range []map[string]any{
 		{"article_id": id, "content_markdown": "書き直した本文"},
 		{"article_id": id, "slug": "changed"},
@@ -77,6 +77,7 @@ func TestSubmitForReviewRejectsCheckedOutArticle(t *testing.T) {
 
 func TestApproveAndPublishRejectsCheckedOutArticle(t *testing.T) {
 	env := newTestEnv(t, Config{})
+	env.allowReaderActions("cms_approve_and_publish")
 	id := env.seed(article.Article{Title: "校閲待ち", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusReview})
 	env.checkout(id, time.Now().Add(-time.Minute))
 	expectContains(t, env.toolErr(editor.ID, "cms_approve_and_publish", map[string]any{"article_id": id}), checkedOutMessage)
@@ -87,7 +88,8 @@ func TestApproveAndPublishRejectsCheckedOutArticle(t *testing.T) {
 
 func TestPublicOnlyOmitsAdminLinks(t *testing.T) {
 	env := newTestEnv(t, Config{PublicOnly: true, BaseURL: "https://example.jp"})
-	id := env.seed(article.Article{Title: "下書き", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusDraft})
+	// 変更案になるのは校閲待ち・予約中の記事（下書きはそのまま保存する）。
+	id := env.seed(article.Article{Title: "校閲待ち", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusReview})
 
 	// 変更案: confirm_url・edit_url を返さず、PC の sorus の「届いた原稿」へ案内する。
 	res := env.callTool(writerA.ID, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": "書き直した本文"})
@@ -133,9 +135,30 @@ func TestPublicOnlyOmitsAdminLinks(t *testing.T) {
 	}
 }
 
+// 公開サーバーの使い方（instructions）は、実際の受け付け（checkProposable）と同じく、公開中の記事の変更案も預かり、PC の
+// 「届いた原稿」・ダッシュボードで確かめると伝える（公開中の記事は PC で直すようにとは言わない）。古い PC には出ないことも添える。
+func TestPublicOnlyInstructionsMatchLiveProposals(t *testing.T) {
+	env := newTestEnv(t, Config{PublicOnly: true, BaseURL: "https://example.jp"})
+	id := env.seed(article.Article{Title: "公開中", Slug: "live", ContentMarkdown: "本文", Status: article.StatusPublished, AuthorID: writerB.ID})
+	var res saveDraftResult
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": id, "title": "AI の題"}, &res)
+	if !res.NeedsConfirmation || res.Proposal == nil {
+		t.Fatalf("live proposal on the publish server = %+v", res)
+	}
+	var init initializeResult
+	if err := json.Unmarshal(env.call(writerA.ID, "initialize", map[string]any{"protocolVersion": LatestProtocolVersion}), &init); err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, init.Instructions, "公開中・予約中・校閲待ちの記事", "「届いた原稿」", "ダッシュボード", "古い")
+	if strings.Contains(init.Instructions, "公開中の記事は、PC の SORUS で直して") {
+		t.Errorf("instructions still say published articles must be fixed on the PC: %q", init.Instructions)
+	}
+}
+
 func TestDefaultModeKeepsAdminLinks(t *testing.T) {
 	env := newTestEnv(t, Config{BaseURL: "https://example.jp"})
-	id := env.seed(article.Article{Title: "下書き", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusDraft})
+	// 変更案になるのは公開中・予約中・校閲待ちの記事（下書きはそのまま保存する）。
+	id := env.seed(article.Article{Title: "公開中", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusPublished})
 	var res saveDraftResult
 	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": id, "content_markdown": "書き直した本文"}, &res)
 	wantPath := "/admin/articles/" + id + "/edit"
@@ -215,8 +238,12 @@ func TestEveryMutatingToolRejectsCheckedOutArticle(t *testing.T) {
 		// setup は対象の記事を用意し、その ID と道具の引数を返す。
 		setup func(env *testEnv) (id string, args map[string]any)
 	}{
-		{"save_draft content (proposal)", writerB.ID, "cms_save_draft", func(env *testEnv) (string, map[string]any) {
+		{"save_draft draft content", writerB.ID, "cms_save_draft", func(env *testEnv) (string, map[string]any) {
 			id := env.seed(article.Article{Title: "下書き", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusDraft})
+			return id, map[string]any{"article_id": id, "content_markdown": "書き直した本文"}
+		}},
+		{"save_draft published content (proposal)", writerB.ID, "cms_save_draft", func(env *testEnv) (string, map[string]any) {
+			id := env.seed(article.Article{Title: "公開中", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusPublished})
 			return id, map[string]any{"article_id": id, "content_markdown": "書き直した本文"}
 		}},
 		{"save_draft settings only", writerB.ID, "cms_save_draft", func(env *testEnv) (string, map[string]any) {
@@ -270,6 +297,8 @@ func TestEveryMutatingToolRejectsCheckedOutArticle(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := &fakeAI{}
 			env := newTestEnv(t, Config{AI: f})
+			// 読者に見える状態を変える道具も、オンにしたうえで編集中の印を確かめる。
+			env.allowReaderActions(ReaderActions()...)
 			id, args := c.setup(env)
 			env.checkout(id, time.Now().Add(-time.Minute))
 			before := env.article(id)
@@ -340,4 +369,37 @@ func timePtrEqual(a, b *time.Time) bool {
 		return a == b
 	}
 	return a.Equal(*b)
+}
+
+// 管理画面の無い公開サーバーでは、変更案を作る道具の説明も、開けない編集画面（confirm_url）ではなく PC の SORUS の
+// 「届いた原稿」へ案内する。PC の SORUS では今までどおり confirm_url を伝えるよう案内する。
+func TestProposalToolDescriptionsPointToManuscriptsOnPublicServer(t *testing.T) {
+	descriptions := func(env *testEnv) map[string]string {
+		t.Helper()
+		var res struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(env.call(writerA.ID, "tools/list", nil), &res); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, tl := range res.Tools {
+			out[tl.Name] = tl.Description
+		}
+		return out
+	}
+	proposing := []string{"cms_save_draft", "cms_create_translation", "cms_sync_translation"}
+	public := descriptions(newTestEnv(t, Config{PublicOnly: true}))
+	pc := descriptions(newTestEnv(t, Config{}))
+	for _, name := range proposing {
+		if d := public[name]; !strings.Contains(d, "「届いた原稿」") || strings.Contains(d, "confirm_url") || strings.Contains(d, "編集画面") {
+			t.Errorf("public server %s: %s", name, d)
+		}
+		if d := pc[name]; !strings.Contains(d, "confirm_url") || strings.Contains(d, "届いた原稿") {
+			t.Errorf("PC %s: %s", name, d)
+		}
+	}
 }

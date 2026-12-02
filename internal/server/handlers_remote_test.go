@@ -415,7 +415,8 @@ func TestRemoteSubmit(t *testing.T) {
 	// 公開ページには出ない。
 	expectSyncStatus(t, env.remote.get(articlePath(ra.Slug)), http.StatusNotFound)
 
-	// 再提出は同じ記事の更新になる。
+	// 再提出は同じ記事の更新になる（提出が基準を作るため手動の取り込みは要らない）。
+	a = env.local.mustGetArticle(id)
 	a.Title = "写真部の展示会（追記）"
 	if err := env.local.server.articles.Save(a); err != nil {
 		t.Fatal(err)
@@ -431,13 +432,13 @@ func TestRemoteSubmit(t *testing.T) {
 
 	// 執筆チーム内では非公開の記事を共有するため、他のライターの記事も提出できる。
 	t.Run("writer can submit another writer's article", func(t *testing.T) {
-		res := env.local.loggedIn(studentB).postJSON("/admin/remote/articles/"+id+"/submit", nil, nil)
+		res := env.local.loggedIn(studentB).postJSON("/admin/remote/articles/"+id+"/submit", url.Values{"base_updated_at": {env.remote.getArticle(id).UpdatedAt.Format(time.RFC3339Nano)}}, nil)
 		expectStatus(t, res, http.StatusOK)
 	})
 
 	// 管理者はライターの役割も持つため提出できる。
 	t.Run("admin can submit", func(t *testing.T) {
-		res := env.local.loggedIn(admin).postJSON("/admin/remote/articles/"+id+"/submit", nil, nil)
+		res := env.local.loggedIn(admin).postJSON("/admin/remote/articles/"+id+"/submit", url.Values{"base_updated_at": {env.remote.getArticle(id).UpdatedAt.Format(time.RFC3339Nano)}}, nil)
 		expectStatus(t, res, http.StatusOK)
 	})
 
@@ -598,7 +599,10 @@ func TestRemotePendingImportPublish(t *testing.T) {
 		}
 
 		imported.Created = true
-		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"}}, &imported), http.StatusOK)
+		base := url.Values{"overwrite": {"1"},
+			"base_updated_at":  {preview.ServerUpdatedAt.Format(time.RFC3339Nano)},
+			"base_fingerprint": {preview.ServerFingerprint}}
+		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", base, &imported), http.StatusOK)
 		if imported.Created || imported.ImagesSaved != 0 {
 			t.Errorf("reimport = %+v", imported)
 		}
@@ -686,7 +690,11 @@ func TestRemoteImportRaceDuringImageDownload(t *testing.T) {
 		})
 		seedArticle(t, env.local.db, article.Article{ID: id, Title: "ローカルの版", ContentMarkdown: "ローカルの本文", Status: article.StatusReview})
 
-		res := editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"}}, nil)
+		var shown manuscriptPreview
+		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/preview", nil, &shown), http.StatusOK)
+		res := editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"},
+			"base_updated_at":  {shown.ServerUpdatedAt.Format(time.RFC3339Nano)},
+			"base_fingerprint": {shown.ServerFingerprint}}, nil)
 		expectStatus(t, res, http.StatusConflict)
 		if msg := jsonMessage(t, res); !strings.Contains(msg, studentB.DisplayName) || !strings.Contains(msg, "編集中") {
 			t.Errorf("message = %s", msg)
@@ -719,7 +727,14 @@ func TestRemoteImportRaceDuringImageDownload(t *testing.T) {
 		var imported struct {
 			Created bool `json:"created"`
 		}
-		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"}}, &imported), http.StatusOK)
+		var shown manuscriptPreview
+		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/preview", nil, &shown), http.StatusOK)
+		if shown.Existing == nil || !shown.Existing.NeedConfirm {
+			t.Fatalf("preview after concurrent create = %+v", shown.Existing)
+		}
+		expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"},
+			"base_updated_at":  {shown.ServerUpdatedAt.Format(time.RFC3339Nano)},
+			"base_fingerprint": {shown.ServerFingerprint}}, &imported), http.StatusOK)
 		if a := env.local.mustGetArticle(id); imported.Created || a.Title != "公開サーバーの版" || a.Status != article.StatusReview {
 			t.Errorf("reimport: created=%v article=%+v", imported.Created, a)
 		}
@@ -727,6 +742,68 @@ func TestRemoteImportRaceDuringImageDownload(t *testing.T) {
 			t.Errorf("lock after import = %+v, %v, want released", info, err)
 		}
 	})
+}
+
+// fetch_pending の応答が必須項目を欠く・action が違うときは、欠落を空として扱わず通常の応答エラーで止める
+// （kind を post に補わない）。4つの一覧（articles・scheduled・drafts・proposals）は空でも [] で送られ、
+// フィールドの欠落（・null）は応答エラーになる。
+func TestRemotePendingRejectsMalformedResponses(t *testing.T) {
+	pendingBody := ""
+	fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
+		if req.Action == SyncActionFetchPending {
+			return http.StatusOK, pendingBody
+		}
+		return http.StatusOK, `{"action":"server_info","schedule":true,"custom_themes":true}`
+	})
+	local := newTestEnv(t)
+	configureFake(t, local, fake)
+	editor := local.loggedIn(chief)
+
+	for _, tc := range []struct{ name, body string }{
+		{"action mismatch", `{"action":"other","articles":[]}`},
+		{"missing kind", `{"action":"fetch_pending","articles":[{"id":"a1","title":"題","slug":"s","content_markdown":"本文"}],"scheduled":[],"drafts":[],"proposals":[]}`},
+		{"unknown kind", `{"action":"fetch_pending","articles":[{"id":"a2","title":"題","slug":"s","content_markdown":"本文","kind":"diary"}],"scheduled":[],"drafts":[],"proposals":[]}`},
+		{"missing articles", `{"action":"fetch_pending","scheduled":[],"drafts":[],"proposals":[]}`},
+		{"missing scheduled", `{"action":"fetch_pending","articles":[],"drafts":[],"proposals":[]}`},
+		{"missing drafts", `{"action":"fetch_pending","articles":[],"scheduled":[],"proposals":[]}`},
+		{"missing proposals", `{"action":"fetch_pending","articles":[],"scheduled":[],"drafts":[]}`},
+		{"null drafts", `{"action":"fetch_pending","articles":[],"scheduled":[],"drafts":null,"proposals":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pendingBody = tc.body
+			res := editor.getJSON("/admin/remote/pending", nil)
+			expectStatus(t, res, http.StatusBadGateway)
+			expectContains(t, res.Body, `"code":"unreadable"`, "公開サーバーの応答を読み取れませんでした")
+		})
+	}
+
+	// 4つの一覧がすべて空配列なら正常（200・空）。kind 付きの記事はそのまま通り、page を post に変えない。
+	pendingBody = `{"action":"fetch_pending","articles":[],"scheduled":[],"drafts":[],"proposals":[]}`
+	var empty struct {
+		Count    int                 `json:"count"`
+		Articles []remotePendingItem `json:"articles"`
+	}
+	expectStatus(t, editor.getJSON("/admin/remote/pending", &empty), http.StatusOK)
+	if empty.Count != 0 || len(empty.Articles) != 0 {
+		t.Errorf("empty pending = %+v, want no articles", empty)
+	}
+	pendingBody = `{"action":"fetch_pending","articles":[` +
+		`{"id":"a3","title":"固定","slug":"fixed","content_markdown":"本文","status":"review","kind":"page"}],"scheduled":[],"drafts":[],"proposals":[]}`
+	var list struct {
+		Count    int                 `json:"count"`
+		Articles []remotePendingItem `json:"articles"`
+	}
+	expectStatus(t, editor.getJSON("/admin/remote/pending", &list), http.StatusOK)
+	if list.Count != 1 || len(list.Articles) != 1 || list.Articles[0].Kind != article.KindPage {
+		t.Errorf("pending with a page = %+v, want one page article", list)
+	}
+
+	// 英語でも必須一覧の欠落は応答エラーになる。
+	pendingBody = `{"action":"fetch_pending","articles":[],"scheduled":[],"drafts":[]}`
+	editor.useEnglish()
+	res := editor.getJSON("/admin/remote/pending", nil)
+	expectStatus(t, res, http.StatusBadGateway)
+	expectContains(t, res.Body, `"code":"unreadable"`, "Could not read the publish server's response")
 }
 
 func TestRemoteSettingsPush(t *testing.T) {
@@ -1018,6 +1095,12 @@ func TestRemoteImport_MultilingualMetadata(t *testing.T) {
 		Created bool   `json:"created"`
 		EditURL string `json:"edit_url"`
 	}
+	res := editor.postJSON("/admin/remote/pending/"+id+"/import", nil, nil)
+	expectStatus(t, res, http.StatusUnprocessableEntity)
+	if !strings.Contains(res.Body, "原文") || env.local.countRows("SELECT COUNT(*) FROM articles WHERE id=?", id) != 0 {
+		t.Fatalf("missing source: %s", res.Body)
+	}
+	seedArticle(t, env.local.db, article.Article{ID: "ja-source-1", Title: "原文", Status: article.StatusReview})
 	expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", nil, &imported), http.StatusOK)
 	if !imported.Created {
 		t.Errorf("imported.Created = false, want true")
@@ -1033,6 +1116,19 @@ func TestRemoteImport_MultilingualMetadata(t *testing.T) {
 	if !la.SourceArticleID.Valid || la.SourceArticleID.String != "ja-source-1" {
 		t.Errorf("local article source_article_id = %+v, want valid 'ja-source-1'", la.SourceArticleID)
 	}
+	if _, err := env.remote.db.Exec("UPDATE articles SET source_article_id=NULL,translation_group_id='',updated_at=? WHERE id=?", time.Now().UTC(), id); err != nil {
+		t.Fatal(err)
+	}
+	var rebase manuscriptPreview
+	expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/preview", nil, &rebase), http.StatusOK)
+	expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"},
+		"base_updated_at":  {rebase.ServerUpdatedAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {rebase.ServerFingerprint}}, nil), http.StatusOK)
+	la = env.local.mustGetArticle(id)
+	if la.SourceArticleID.Valid || la.TranslationGroupID != "" || env.local.server.checkSynced(t.Context(), la) != nil {
+		t.Fatalf("cleared translation links: %+v", la)
+	}
+
 }
 
 // 公開サーバーに接続中でも、静的サイトの設定（/admin/publish?view=static）で保存・鍵の信頼をしたら、静的サイトの
@@ -1145,6 +1241,16 @@ func TestRemoteSyncsFeaturedImageURL(t *testing.T) {
 	// 直接公開（publish_article）で外すと、公開サーバーでも外れる。
 	env.configure("editor", auth.RoleEditor)
 	a = env.local.mustGetArticle(id)
+	remoteArt := env.remote.getArticle(id)
+	wire, werr := env.remote.server.remoteSyncArticle(t.Context(), remoteArt)
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	expectStatus(t, c.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{
+		"base_updated_at":  {remoteArt.UpdatedAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {wire.fingerprint()}}, nil), http.StatusOK)
+	a = env.local.mustGetArticle(id)
+	a.Status = article.StatusPublished
 	a.FeaturedImage = ""
 	if err := env.local.server.articles.Save(a); err != nil {
 		t.Fatal(err)

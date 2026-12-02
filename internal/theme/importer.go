@@ -204,6 +204,17 @@ type archiveEntry struct {
 	rel  string
 }
 
+// ArchiveID は Zip のテーマを取り込んだら配置されるテーマ ID を、展開せずに返す。規則は InstallFromZip・
+// DownloadedArchive.Install と同じで、hint は ID の候補（DownloadedArchive.Hint。Zip だけなら空）。上限・危険なエントリは
+// 取り込みと同じく拒む。取り込む前に、置き換えるテーマ（適用中のテーマなど）を確かめるために使う。
+func ArchiveID(r io.ReaderAt, size int64, hint string) (string, error) {
+	entries, root, err := openArchive(r, size)
+	if err != nil {
+		return "", err
+	}
+	return chooseID(root, hint, entries)
+}
+
 // installZip は InstallFromZip の本体。hint はテーマ ID の候補、sourceURL は theme.json に記録する取り込み元。
 func installZip(r io.ReaderAt, size int64, destParentDir, hint, sourceURL string) (*Theme, error) {
 	entries, root, err := openArchive(r, size)

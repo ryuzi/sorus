@@ -34,7 +34,7 @@ func newThemeTestEnv(t *testing.T) *themeTestEnv {
 		t.Fatal(err)
 	}
 	var changed atomic.Int32
-	env := newTestEnv(t, Config{
+	env := newReaderActionTestEnv(t, Config{
 		ThemesDir:      dir,
 		ThemeCatalog:   catalog,
 		ThemeMu:        new(sync.Mutex),
@@ -213,7 +213,7 @@ func TestInstallThemeFromURL(t *testing.T) {
 }
 
 func TestInstallThemeWithoutThemesDir(t *testing.T) {
-	env := newTestEnv(t, Config{})
+	env := newReaderActionTestEnv(t, Config{})
 	expectContains(t, env.toolErr(admin.ID, "cms_install_theme", map[string]any{"zip_base64": themeZipBase64(t, "corporate")}), "保存先が設定されていない")
 	// 一覧と適用はビルトインテーマで動く。
 	var list listThemesResult
@@ -336,5 +336,41 @@ func TestThemeInstallErrorWhenThePreviousVersionIsNotRestored(t *testing.T) {
 		if strings.Contains(te.msg, wrong) {
 			t.Errorf("message %q contains %q", te.msg, wrong)
 		}
+	}
+}
+
+// 適用中の独自テーマと同じ ID のテーマを取り込むと、ファイルが置き換わって公開サイトの見た目がすぐ変わる。そのため、取り込みだけを
+// オンにした（テーマの適用はオフ）ときは、適用中のテーマを置き換える取り込みを断り、ファイルも変えない。適用中でないテーマの
+// 取り込み・更新はできる。適用もオンにすれば、適用中のテーマも更新できる。
+func TestInstallThemeReplacingActiveThemeNeedsActivate(t *testing.T) {
+	env := newThemeTestEnv(t)
+	env.installCorporate()
+	env.toolOK(admin.ID, "cms_activate_theme", map[string]any{"theme_id": "corporate"}, nil)
+	env.allowReaderActions("cms_install_theme")
+	before := env.changed.Load()
+	css := filepath.Join(env.dir, "corporate", "theme.css")
+	orig, err := os.ReadFile(css)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	update := themeZipBase64WithCSS(t, "corporate", ":root { --bg: #000; }\n")
+	expectContains(t, env.toolErr(admin.ID, "cms_install_theme", map[string]any{"zip_base64": update}),
+		"適用中", "cms_activate_theme", "外部の AI アプリとつなぐ")
+	if got, err := os.ReadFile(css); err != nil || !bytes.Equal(got, orig) {
+		t.Errorf("active theme files changed: %q, %v", got, err)
+	}
+	if n := env.changed.Load(); n != before {
+		t.Errorf("OnThemeChanged called %d times after a refused install", n-before)
+	}
+
+	// 適用中でないテーマは、取り込みだけで取り込める。
+	env.toolOK(admin.ID, "cms_install_theme", map[string]any{"zip_base64": themeZipBase64(t, "another")}, nil)
+
+	// 適用もオンにすれば、適用中のテーマも更新できる。
+	env.allowReaderActions("cms_install_theme", "cms_activate_theme")
+	env.toolOK(admin.ID, "cms_install_theme", map[string]any{"zip_base64": update}, nil)
+	if got, _ := os.ReadFile(css); !bytes.Contains(got, []byte("#000")) {
+		t.Errorf("active theme was not updated with activation on: %q", got)
 	}
 }

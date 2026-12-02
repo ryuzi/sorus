@@ -114,6 +114,7 @@ func TestMCPPublishSite(t *testing.T) {
 
 func TestMCPPublishSiteFailureReturnsReason(t *testing.T) {
 	env := newTestEnv(t)
+	env.allowMCPReaderActions("cms_publish_site")
 	// Editor は拒絶される（[M-2] Admin 認可徹底）
 	editorToken := issueMCPToken(env.loggedIn(chief), "editor publish", "30")
 	_, editorResponse := env.mcpCall(editorToken, "tools/call", map[string]any{"name": "cms_publish_site", "arguments": map[string]any{"wait_seconds": 20}})
@@ -132,6 +133,7 @@ func TestMCPPublishSiteFailureReturnsReason(t *testing.T) {
 
 func TestMCPPublishStatusHTTPReportsBackgroundCompletion(t *testing.T) {
 	env := newTestEnv(t)
+	env.allowMCPReaderActions("cms_publish_site")
 	configureFolderReflect(t, env, 10*time.Millisecond)
 	token := issueMCPToken(env.loggedIn(admin), "publish status", "30")
 	_, publishResponse := env.mcpCall(token, "tools/call", map[string]any{"name": "cms_publish_site", "arguments": map[string]any{"wait_seconds": 0}})
@@ -210,6 +212,7 @@ func TestMapPublishHealthResult(t *testing.T) {
 
 func TestMCPApproveAndPublishReflectsArticle(t *testing.T) {
 	env := newTestEnv(t)
+	env.allowMCPReaderActions("cms_approve_and_publish")
 	out := configureFolderReflect(t, env, 10*time.Millisecond)
 
 	articleID := seedArticle(t, env.db, article.Article{Title: "MCP承認公開", Slug: "mcp-approval-publish",
@@ -236,6 +239,7 @@ func TestMCPApproveAndPublishReflectsArticle(t *testing.T) {
 
 func TestMCPApproveAndPublishWithoutDestinationLeavesNoReflectRecord(t *testing.T) {
 	env := newTestEnv(t)
+	env.allowMCPReaderActions("cms_approve_and_publish")
 	articleID := seedArticle(t, env.db, article.Article{Title: "公開先なし", Slug: "no-destination",
 		ContentMarkdown: "本文", AuthorID: studentA.ID, Status: article.StatusReview})
 	token := issueMCPToken(env.loggedIn(chief), "no destination", "30")

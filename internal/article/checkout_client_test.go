@@ -82,14 +82,14 @@ func TestCheckoutState(t *testing.T) {
 
 // Save は編集中の印と remote_updated_at を書き換えない。
 func TestSaveKeepsSyncState(t *testing.T) {
-	s, _ := newTestService(t)
+	s, db := newTestService(t)
 	a := mustSave(t, s, newArticle("保存", "save-keeps-sync", "本文"))
 	when := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
 	remote := when.Add(-time.Hour)
 	if err := s.SetCheckout(t.Context(), a.ID, "佐藤", "pc-a", when); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRemoteUpdatedAt(t.Context(), a.ID, remote); err != nil {
+	if _, err := db.Exec("UPDATE articles SET remote_updated_at=?,remote_fingerprint=? WHERE id=?", remote, "baseline", a.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -107,7 +107,7 @@ func TestSaveKeepsSyncState(t *testing.T) {
 	if got.CheckedOutBy != "佐藤" || got.CheckedOutClient != "pc-a" || got.CheckedOutAt == nil || !got.CheckedOutAt.Equal(when) {
 		t.Errorf("checkout clobbered: %q %q %v", got.CheckedOutBy, got.CheckedOutClient, got.CheckedOutAt)
 	}
-	if got.RemoteUpdatedAt == nil || !got.RemoteUpdatedAt.Equal(remote) {
+	if got.RemoteFingerprint != "baseline" || got.RemoteUpdatedAt == nil || !got.RemoteUpdatedAt.Equal(remote) {
 		t.Errorf("remote_updated_at = %v, want %v", got.RemoteUpdatedAt, remote)
 	}
 }

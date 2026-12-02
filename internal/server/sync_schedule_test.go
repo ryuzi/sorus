@@ -532,9 +532,8 @@ func TestRemoteSchedulePartials(t *testing.T) {
 	expectContains(t, env.newClient().get("/static/js/sorus_common.js").Body, "X-CSRF-Token")
 }
 
-// oldSyncServer は予約を知らない古い公開サーバーを模す。同期 API への要求を本物の公開サーバー（remote）に中継するが、
-// server_info・schedule_article・unschedule_article は古い公開サーバーと同じく未対応の action として 400 で断り、
-// fetch_pending の応答から scheduled・published_at を除く。届いた action を記録する。
+// oldSyncServer は server_info・schedule_article・unschedule_article の要求を 400 で断る公開サーバーを模す。
+// 同期 API へのそのほかの要求は本物の公開サーバー（remote）に中継する。届いた action を記録する。
 type oldSyncServer struct {
 	srv     *httptest.Server
 	mu      sync.Mutex
@@ -563,23 +562,6 @@ func newOldSyncServer(t *testing.T, remote *syncEnv) *oldSyncServer {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			fmt.Fprintf(w, `{"message":%q}`, fmt.Sprintf("未対応の action です: %q", req.Action))
-		case SyncActionFetchPending:
-			// 応答を書き換えるため、圧縮していない応答を受け取る。
-			r.Header.Del("Accept-Encoding")
-			rec := httptest.NewRecorder()
-			remote.server.Handler().ServeHTTP(rec, r)
-			var res map[string]any
-			if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			delete(res, "scheduled")
-			for _, a := range res["articles"].([]any) {
-				delete(a.(map[string]any), "published_at")
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(rec.Code)
-			_ = json.NewEncoder(w).Encode(res)
 		default:
 			remote.server.Handler().ServeHTTP(w, r)
 		}
@@ -594,9 +576,8 @@ func (o *oldSyncServer) called(action string) bool {
 	return slices.Contains(o.actions, action)
 }
 
-// 予約を知らない古い公開サーバーでは、予約の選択肢を出さずに公開サーバーの更新を案内する。直接予約しようとしても
-// 409 と同じ案内で断り、即時公開（publish_article）には切り替えない。予約に対応していると覚えていた後に公開サーバーが
-// 古い版に戻されても同じ。
+// 予約の確認（server_info）を断る公開サーバーでは、予約の選択肢を出さない。直接予約しようとしても
+// 通常のエラーとして止め、即時公開（publish_article）には切り替えない。
 func TestRemoteScheduleAgainstOldServer(t *testing.T) {
 	env := newRemoteEnv(t)
 	setClock(t, time.Date(2026, 11, 1, 10, 0, 0, 0, jst))
@@ -606,16 +587,15 @@ func TestRemoteScheduleAgainstOldServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	submitted := decodeSync[SyncSubmitResponse](t, env.remote.call(env.remote.token("tanaka", auth.RoleWriter), submitRequest(SyncArticle{
-		Title: "古いサーバーの記事", Slug: "old-server", ContentMarkdown: "古い公開サーバーに届いた原稿。",
+		Title: "予約を断るサーバーの記事", Slug: "refusing-server", ContentMarkdown: "予約を断る公開サーバーに届いた原稿。",
 	})))
 	id := submitted.Article.ID
 	editor := env.local.loggedIn(chief)
-	const note = "公開サーバーを更新すると、予約して公開できます"
 
 	var list remotePendingList
 	expectStatus(t, editor.getJSON("/admin/remote/pending", &list), http.StatusOK)
-	if list.Schedule != (remoteScheduleView{Note: note}) || list.Scheduled == nil || len(list.Scheduled) != 0 || list.Count != 1 {
-		t.Errorf("pending from an old server = %+v", list)
+	if list.Schedule != (remoteScheduleView{}) || len(list.Scheduled) != 0 || list.Count != 1 {
+		t.Errorf("pending from a refusing server = %+v", list)
 	}
 	if !old.called(SyncActionServerInfo) {
 		t.Error("the desktop did not ask the server whether it supports scheduling")
@@ -623,19 +603,19 @@ func TestRemoteScheduleAgainstOldServer(t *testing.T) {
 
 	inbox := editor.get("/admin/manuscripts")
 	expectStatus(t, inbox, http.StatusOK)
-	expectContains(t, inbox.Body, note, "公開サーバーで公開する")
+	expectContains(t, inbox.Body, "公開サーバーで公開する")
 	for _, hidden := range []string{"日時を決めて予約", `type="datetime-local"`, "data-remote-schedule-form"} {
 		if strings.Contains(inbox.Body, hidden) {
-			t.Errorf("inbox for an old server shows %q", hidden)
+			t.Errorf("inbox for a refusing server shows %q", hidden)
 		}
 	}
 
 	expectRefused := func(t *testing.T) {
 		t.Helper()
 		res := editor.postJSON("/admin/remote/pending/"+id+"/schedule", url.Values{"publish_at": {"2026-11-03T09:00"}}, nil)
-		expectStatus(t, res, http.StatusConflict)
-		if msg := jsonMessage(t, res); msg != note || !strings.Contains(res.Body, `"schedule_unsupported":true`) {
-			t.Errorf("schedule on an old server = %s", res.Body)
+		expectStatus(t, res, http.StatusBadGateway)
+		if msg := jsonMessage(t, res); msg == "" || strings.Contains(msg, "更新") {
+			t.Errorf("schedule against a refusing server = %s", res.Body)
 		}
 		if old.called(SyncActionPublishArticle) {
 			t.Fatal("the desktop fell back to publish_article")
@@ -647,43 +627,41 @@ func TestRemoteScheduleAgainstOldServer(t *testing.T) {
 	t.Run("direct schedule attempt", func(t *testing.T) {
 		expectRefused(t)
 		if old.called(SyncActionScheduleArticle) {
-			t.Error("schedule_article was sent although the server does not support it")
+			t.Error("schedule_article was sent although the server refused server_info")
 		}
 	})
-	t.Run("server downgraded after the check", func(t *testing.T) {
-		rememberRemoteSchedule(cfg, true)
+	t.Run("second attempt also fails", func(t *testing.T) {
 		expectRefused(t)
-		if !old.called(SyncActionScheduleArticle) {
-			t.Error("schedule_article was not tried")
+		if old.called(SyncActionScheduleArticle) {
+			t.Error("schedule_article was sent although the server refused server_info")
 		}
-		// 断られたことを覚え、次からは選択肢を出さない。
 		list = remotePendingList{}
 		expectStatus(t, editor.getJSON("/admin/remote/pending", &list), http.StatusOK)
-		if list.Schedule.Available || list.Schedule.Note != note {
+		if list.Schedule.Available || list.Schedule.Note != "" {
 			t.Errorf("schedule view after refusal = %+v", list.Schedule)
 		}
 	})
-	t.Run("unschedule on an old server", func(t *testing.T) {
+	t.Run("unschedule against a refusing server", func(t *testing.T) {
 		res := editor.postJSON("/admin/remote/scheduled/"+id+"/unschedule", nil, nil)
-		expectStatus(t, res, http.StatusConflict)
-		if jsonMessage(t, res) != note {
-			t.Errorf("unschedule on an old server = %s", res.Body)
+		expectStatus(t, res, http.StatusBadGateway)
+		if msg := jsonMessage(t, res); msg == "" {
+			t.Errorf("unschedule against a refusing server = %s", res.Body)
 		}
 	})
 }
 
-// 予約できるかは、接続先（URL・トークン）ごとに一度だけ確かめて覚える。対応していない結果は、公開サーバーを更新した
-// 後に開き直せば予約できるよう、remoteScheduleRecheck を過ぎたら確かめ直す。接続できないときは覚えない。
+// 予約できるかは、接続先（URL・トークン）ごとに一度だけ確かめて覚える。確かめられなかったときはエラーを返して
+// 覚えず、開き直すたびに確かめ直す。接続できないときも覚えない。
 func TestRemoteCanScheduleCachesPerConfig(t *testing.T) {
 	var mu sync.Mutex
 	calls := 0
-	supported := false
+	refused := true
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		calls++
 		w.Header().Set("Content-Type", "application/json")
-		if !supported {
+		if refused {
 			w.WriteHeader(http.StatusBadRequest)
 			fmt.Fprint(w, `{"message":"未対応の action です: \"server_info\""}`)
 			return
@@ -695,38 +673,39 @@ func TestRemoteCanScheduleCachesPerConfig(t *testing.T) {
 	ctx := context.Background()
 	cfg := remoteConfig{URL: srv.URL, Token: "token-a"}
 
+	// 断られたときはエラーを返し、覚えない（確かめ直すたびに問い合わせる）。
 	for range 3 {
-		if ok, err := remoteCanSchedule(ctx, cfg); ok || err != nil {
-			t.Fatalf("old server: %v, %v", ok, err)
+		if ok, err := remoteCanSchedule(ctx, cfg); ok || err == nil {
+			t.Fatalf("refusing server: %v, %v", ok, err)
 		}
 	}
-	if n := count(); n != 1 {
-		t.Errorf("probes = %d, want 1 (cached)", n)
+	if n := count(); n != 3 {
+		t.Errorf("probes = %d, want 3 (not cached)", n)
 	}
-	// 公開サーバーを更新した。覚えている「対応していない」の期限が切れると確かめ直す。
-	mu.Lock()
-	supported = true
-	mu.Unlock()
 	remoteScheduleProbes.Lock()
-	key := remoteProbeKey(cfg)
-	p := remoteScheduleProbes.m[key]
-	p.checkedAt = p.checkedAt.Add(-remoteScheduleRecheck)
-	remoteScheduleProbes.m[key] = p
+	_, cached := remoteScheduleProbes.m[remoteProbeKey(cfg)]
 	remoteScheduleProbes.Unlock()
+	if cached {
+		t.Error("a refusing server was cached")
+	}
+	// 公開サーバーが応えるようになったら、対応していると覚え、次からは問い合わせない。
+	mu.Lock()
+	refused = false
+	mu.Unlock()
 	for range 3 {
 		if ok, err := remoteCanSchedule(ctx, cfg); !ok || err != nil {
 			t.Fatalf("updated server: %v, %v", ok, err)
 		}
 	}
-	if n := count(); n != 2 {
-		t.Errorf("probes = %d, want 2", n)
+	if n := count(); n != 4 {
+		t.Errorf("probes = %d, want 4", n)
 	}
 	// トークンを変えると、別の接続先として確かめ直す。
 	if ok, err := remoteCanSchedule(ctx, remoteConfig{URL: srv.URL, Token: "token-b"}); !ok || err != nil {
 		t.Fatalf("other token: %v, %v", ok, err)
 	}
-	if n := count(); n != 3 {
-		t.Errorf("probes = %d, want 3", n)
+	if n := count(); n != 5 {
+		t.Errorf("probes = %d, want 5", n)
 	}
 	// 接続できなければエラーを返し、覚えない。
 	down := remoteConfig{URL: "http://127.0.0.1:1", Token: "token-a"}
@@ -734,7 +713,7 @@ func TestRemoteCanScheduleCachesPerConfig(t *testing.T) {
 		t.Error("unreachable server: want an error")
 	}
 	remoteScheduleProbes.Lock()
-	_, cached := remoteScheduleProbes.m[remoteProbeKey(down)]
+	_, cached = remoteScheduleProbes.m[remoteProbeKey(down)]
 	remoteScheduleProbes.Unlock()
 	if cached {
 		t.Error("an unreachable server was cached")

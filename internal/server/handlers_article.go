@@ -23,6 +23,7 @@ import (
 	"sorus/internal/i18n"
 	"sorus/internal/lock"
 	"sorus/internal/markdown"
+	"sorus/internal/mcp"
 	"sorus/internal/scheduler"
 )
 
@@ -89,6 +90,8 @@ type articleRow struct {
 	// 更新日（DateNote）、予約中は公開予定日時、下書き・校閲待ち・ゴミ箱は更新日時。
 	DatePrimary string `db:"-"`
 	DateNote    string `db:"-"`
+	// HasProposal は AI アプリからの確認待ちの変更案があるか（handlers_proposal_inbox.go）。
+	HasProposal bool `db:"has_proposal"`
 }
 
 type articleViewData struct {
@@ -150,6 +153,10 @@ type listData struct {
 	Sort string
 	// Sorts は並び順の選択肢。
 	Sorts []sortOption
+	// ProposalsOnly は AI アプリからの確認待ちの変更案がある記事だけに絞っているか（?proposals=1。AI 機能が ON のときだけ）。
+	// ProposalTotal は変更案がある記事・ページの数（0 で絞っていなければ「変更案あり」を出さない）。
+	ProposalsOnly bool
+	ProposalTotal int
 }
 
 // sortOption は記事一覧の並び順の選択肢の1つ。
@@ -385,11 +392,16 @@ func (d editData) ReadOnly() bool { return d.Lock != nil }
 // T は表示言語 Lang の文言を返す（page.T と同じ）。
 func (d editData) T(key string, args ...any) string { return i18n.Translate(d.Lang, key, args...) }
 
-// remoteSubmitButton は partials/remote_sync_modal.html の "remote_sync_submit_button" に渡すデータ。
-// ArticleID が空（保存前の新しい記事）のときはボタンを出さない。
+// remoteSubmitButton は partials/remote_sync_modal.html の "remote_sync_submit_button"・"remote_resend_box"・
+// "remote_conflict_dialog" に渡すデータ。ArticleID が空（保存前の新しい記事）のときはボタンを出さない。
 type remoteSubmitButton struct {
 	ArticleID string
 	Lang      string
+}
+
+// T は表示言語 Lang の文言を返す。
+func (b remoteSubmitButton) T(key string, args ...any) string {
+	return i18n.Translate(b.Lang, key, args...)
 }
 
 // RemoteSubmitButton は公開サーバーへの提出ボタンに渡すデータを返す。
@@ -435,17 +447,40 @@ func (s *Server) handleArticleList(c echo.Context) error {
 	searchQuery := strings.TrimSpace(c.QueryParam("q"))
 	sort := validSort(c.QueryParam("sort"))
 	uiLang := string(language(c))
+	proposalsOnly := s.aiEnabled() && c.QueryParam("proposals") == "1"
 
 	now := clockNow().UTC()
-	counts, err := s.countByStatus(kind, now, currentLang, searchQuery)
+	counts, err := s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly)
 	if err != nil {
 		return err
 	}
-	kindCounts, err := s.countByKind(now, currentLang, searchQuery)
+	kindCounts, err := s.countByKind(now, currentLang, searchQuery, proposalsOnly)
 	if err != nil {
 		return err
 	}
-	rows, err := s.listArticles(kind, status, now, articlesPerPage+1, (pageNum-1)*articlesPerPage, currentLang, searchQuery, sort)
+	if proposalsOnly {
+		// 「変更案あり」で開いたときは、種類・状態を指定していなければ、案がある最初の種類・タブを開く。
+		if c.QueryParam("kind") == "" && kindCounts[kind] == 0 {
+			for _, k := range listKinds {
+				if kindCounts[k] > 0 {
+					kind = k
+					if counts, err = s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly); err != nil {
+						return err
+					}
+					break
+				}
+			}
+		}
+		if rawStatus == "" && counts[status] == 0 {
+			for _, st := range listTabs {
+				if counts[st] > 0 {
+					status = st
+					break
+				}
+			}
+		}
+	}
+	rows, err := s.listArticles(kind, status, now, articlesPerPage+1, (pageNum-1)*articlesPerPage, currentLang, searchQuery, sort, proposalsOnly)
 	if err != nil {
 		return err
 	}
@@ -473,6 +508,12 @@ func (s *Server) handleArticleList(c echo.Context) error {
 		Sort:        sort,
 
 		MultilingualEnabled: s.isMultilingualEnabled(),
+		ProposalsOnly:       proposalsOnly,
+	}
+	if s.aiEnabled() {
+		if data.ProposalTotal, err = s.countProposals(c); err != nil {
+			return err
+		}
 	}
 	for _, v := range listSorts {
 		key := "sort_default"
@@ -603,7 +644,10 @@ func (s *Server) handleArticleCreate(c echo.Context) error {
 	}
 
 	if a.Lang == "en" {
-		_ = s.articles.ClearOutdated(c.Request().Context(), a.ID)
+		// 保存で要更新の印を消したら、呼び出し側の a にも写す（同期の基準は remote_fingerprint のまま変えない）。
+		if s.articles.ClearOutdated(c.Request().Context(), a.ID) == nil {
+			a.IsOutdated = false
+		}
 	} else if a.Lang == "ja" && a.TranslationGroupID != "" && a.TranslationGroupID != a.ID {
 		_ = s.articles.MarkTranslationsOutdated(c.Request().Context(), a.TranslationGroupID, a.ID)
 	}
@@ -760,12 +804,15 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		_ = s.articles.MarkTranslationsOutdated(c.Request().Context(), a.TranslationGroupID, a.ID)
 	}
 	if (a.Lang == "en" || a.IsOutdated) && !proposal.KeepOutdated {
-		_ = s.articles.ClearOutdated(c.Request().Context(), a.ID)
+		// 保存で要更新の印を消したら、呼び出し側の a にも写す（同期の基準は remote_fingerprint のまま変えない）。
+		if s.articles.ClearOutdated(c.Request().Context(), a.ID) == nil {
+			a.IsOutdated = false
+		}
 	}
 
 	s.reindexArticle(c, a.ID)
 	s.trackScheduled(c, a.ID)
-	s.snapshot(c, a, proposalComment(revisionComment(a, action, "保存"), proposal.ID))
+	s.snapshot(c, a, proposalComment(revisionComment(a, action, "保存"), proposal.Proposal))
 	if s.aiEnabled() {
 		s.finishProposal(c, a.ID, proposal.ID)
 	}
@@ -1484,7 +1531,8 @@ func (s *Server) categoryExists(id int64) (bool, error) {
 
 // countByStatus は種類 kind の記事の、画面に出す状態（article.ViewStatus）ごとの件数を返す。kind が空なら記事・ページを
 // 合わせて数える。予約中の記事は公開中ではなく予約投稿（article.StatusScheduled）に数える。
-func (s *Server) countByStatus(kind article.Kind, now time.Time, lang string, query string) (map[article.Status]int, error) {
+// proposalsOnly なら AI アプリからの確認待ちの変更案がある記事だけを数える。
+func (s *Server) countByStatus(kind article.Kind, now time.Time, lang string, query string, proposalsOnly bool) (map[article.Status]int, error) {
 	var rows []struct {
 		Status article.Status `db:"status"`
 		Count  int            `db:"n"`
@@ -1501,10 +1549,12 @@ func (s *Server) countByStatus(kind article.Kind, now time.Time, lang string, qu
 		langCond = " AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL)"
 	}
 	qCond, qArgs := articleSearchCond(query)
+	pCond, pArgs := articleProposalCond(proposalsOnly)
 	args := []any{article.StatusPublished, now, article.StatusScheduled, kind, kind}
 	args = append(args, qArgs...)
+	args = append(args, pArgs...)
 	if err := s.db.Select(&rows, `SELECT CASE WHEN `+article.ScheduledCondition+` THEN ? ELSE a.status END AS status, COUNT(*) AS n
-		FROM articles a WHERE (? = '' OR a.kind = ?)`+langCond+qCond+` GROUP BY 1`,
+		FROM articles a WHERE (? = '' OR a.kind = ?)`+langCond+qCond+pCond+` GROUP BY 1`,
 		args...); err != nil {
 		return nil, err
 	}
@@ -1525,8 +1575,17 @@ func articleSearchCond(query string) (string, []any) {
 	return " AND (a.title LIKE ? OR a.slug LIKE ?)", []any{like, like}
 }
 
+// articleProposalCond は記事一覧の「変更案あり」で、AI アプリからの確認待ちの変更案がある記事（articles a）に絞る
+// 「 AND ...」の条件と引数を返す。絞らなければ条件は空。
+func articleProposalCond(proposalsOnly bool) (string, []any) {
+	if !proposalsOnly {
+		return "", nil
+	}
+	return " AND " + proposalExistsCond, []any{mcp.ProposalKeyPrefix}
+}
+
 // countByKind は記事の種類ごとの総件数を返す（ゴミ箱以外の総件数）。
-func (s *Server) countByKind(now time.Time, lang string, query string) (map[article.Kind]int, error) {
+func (s *Server) countByKind(now time.Time, lang string, query string, proposalsOnly bool) (map[article.Kind]int, error) {
 	var rows []struct {
 		Kind  article.Kind `db:"kind"`
 		Count int          `db:"n"`
@@ -1543,8 +1602,10 @@ func (s *Server) countByKind(now time.Time, lang string, query string) (map[arti
 		langCond = " AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL)"
 	}
 	qCond, qArgs := articleSearchCond(query)
+	pCond, pArgs := articleProposalCond(proposalsOnly)
 	args := append([]any{article.StatusDeleted}, qArgs...)
-	if err := s.db.Select(&rows, `SELECT a.kind, COUNT(*) AS n FROM articles a WHERE a.status != ?`+langCond+qCond+` GROUP BY a.kind`, args...); err != nil {
+	args = append(args, pArgs...)
+	if err := s.db.Select(&rows, `SELECT a.kind, COUNT(*) AS n FROM articles a WHERE a.status != ?`+langCond+qCond+pCond+` GROUP BY a.kind`, args...); err != nil {
 		return nil, err
 	}
 	counts := make(map[article.Kind]int, len(rows))
@@ -1554,8 +1615,9 @@ func (s *Server) countByKind(now time.Time, lang string, query string) (map[arti
 	return counts, nil
 }
 
-// listArticles は種類 kind・画面に出す状態 status の記事を並び順 sort（listOrder）で返す。作成者名と、有効なロックの保持者名を含む。
-func (s *Server) listArticles(kind article.Kind, status article.Status, now time.Time, limit, offset int, lang string, query string, sort string) ([]articleRow, error) {
+// listArticles は種類 kind・画面に出す状態 status の記事を並び順 sort（listOrder）で返す。作成者名と、有効なロックの保持者名、
+// 確認待ちの変更案があるかを含む。proposalsOnly なら変更案がある記事だけを返す。
+func (s *Server) listArticles(kind article.Kind, status article.Status, now time.Time, limit, offset int, lang string, query string, sort string, proposalsOnly bool) ([]articleRow, error) {
 	lockedSince := time.Now().UTC().Add(-s.cfg.LockTTL)
 	rows := []articleRow{}
 	order := listOrder(status, sort)
@@ -1572,9 +1634,11 @@ func (s *Server) listArticles(kind article.Kind, status article.Status, now time
 		langCond = " AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL)"
 	}
 	qCond, qArgs := articleSearchCond(query)
-	args := append([]any{lockedSince}, condArgs...)
+	pCond, pArgs := articleProposalCond(proposalsOnly)
+	args := append([]any{lockedSince, mcp.ProposalKeyPrefix}, condArgs...)
 	args = append(args, kind)
 	args = append(args, qArgs...)
+	args = append(args, pArgs...)
 	args = append(args, limit, offset)
 	err := s.db.Select(&rows, `SELECT a.id, a.title, a.slug, a.status, a.kind, a.updated_at, a.published_at,
 			COALESCE(NULLIF(au.display_name, ''), au.username, '') AS author_name,
@@ -1583,11 +1647,11 @@ func (s *Server) listArticles(kind article.Kind, status article.Status, now time
 			COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
 			COALESCE(NULLIF(a.translation_group_id, ''), a.id) AS translation_group_id,
 			COALESCE(a.source_article_id, '') AS source_article_id,
-			a.is_outdated
+			a.is_outdated, `+proposalExistsCond+` AS has_proposal
 		FROM articles a
 		LEFT JOIN users au ON au.id = a.author_id
 		LEFT JOIN users lu ON lu.id = a.locked_by
-		WHERE `+cond+` AND a.kind = ?`+langCond+qCond+`
+		WHERE `+cond+` AND a.kind = ?`+langCond+qCond+pCond+`
 		ORDER BY `+order+`
 		LIMIT ? OFFSET ?`, args...)
 	if err != nil {

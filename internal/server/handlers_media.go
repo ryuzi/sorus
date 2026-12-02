@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path"
@@ -63,30 +64,11 @@ func (s *Server) handleMediaUpload(c echo.Context) error {
 	}
 	defer f.Close()
 
-	img, err := image.Process(f, fh.Filename, image.ProcessOptions{
-		MaxUploadSize: s.cfg.MaxUploadSize,
-		OutputDir:     s.cfg.UploadDir,
-	})
+	id, img, err := s.storeMedia(f, fh.Filename, currentUser(c).ID, meta)
 	if err != nil {
 		return uploadError(err)
 	}
-
-	id, err := newMediaID()
-	if err != nil {
-		removeProcessed(img)
-		return err
-	}
-	_, err = s.db.Exec(`INSERT INTO media (id, filename, path_original, path_large, path_medium, path_small,
-			width, height, mime_type, uploaded_by, alt, caption, taken_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, fh.Filename, img.OriginalPath, img.LargePath, img.MediumPath, img.SmallPath,
-		img.Width, img.Height, img.MimeType, currentUser(c).ID, meta.Alt, meta.Caption, image.TakenAtValue(img.TakenAt, time.Now()))
-	if err != nil {
-		removeProcessed(img)
-		return fmt.Errorf("server: save media: %w", err)
-	}
-	// アップロードした画像にはまだタグが無く、どのフォトギャラリーにも出ないため、公開サーバーへの未反映としては
-	// 記録しない（タグを付けたときに記録する。handlers_dam.go の markMediaDirty）。
+	s.markMediaDirty(c, meta.AITags)
 
 	alt := meta.Alt
 	if alt == "" {
@@ -117,6 +99,36 @@ func (s *Server) handleMediaUpload(c echo.Context) error {
 		Markdown:    mediaMarkdown(alt, fh.Filename, meta.Caption, public.LargePath),
 		HTML:        image.RenderResponsiveImg(public, alt, ""),
 	})
+}
+
+// storeMedia は r の画像を検査・WebP 変換してアップロード先に保存し、メディアライブラリに登録する。管理画面のアップロードと
+// MCP の cms_upload_media（mcp_bridge.go）が同じ検査・変換・登録を使う。上限は Config.MaxUploadSize。
+// 検査で断るときは image のエラー（uploadError で利用者向けの文にする）を返す。
+func (s *Server) storeMedia(r io.Reader, filename, userID string, meta mediaMeta) (string, *image.ProcessedImage, error) {
+	img, err := image.Process(r, filename, image.ProcessOptions{
+		MaxUploadSize: s.cfg.MaxUploadSize,
+		OutputDir:     s.cfg.UploadDir,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	id, err := newMediaID()
+	if err != nil {
+		removeProcessed(img)
+		return "", nil, err
+	}
+	_, err = s.db.Exec(`INSERT INTO media (id, filename, path_original, path_large, path_medium, path_small,
+			width, height, mime_type, uploaded_by, alt, caption, ai_tags, taken_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, filename, img.OriginalPath, img.LargePath, img.MediumPath, img.SmallPath,
+		img.Width, img.Height, img.MimeType, userID, meta.Alt, meta.Caption, meta.AITags, image.TakenAtValue(img.TakenAt, time.Now()))
+	if err != nil {
+		removeProcessed(img)
+		return "", nil, fmt.Errorf("server: save media: %w", err)
+	}
+	// タグの無い画像はどのフォトギャラリーにも出ないため、公開サーバーへの未反映としては記録しない（タグを付けたときに
+	// 記録する。handlers_dam.go の markMediaDirty）。タグ付きで登録した画像は呼び出し側が記録する。
+	return id, img, nil
 }
 
 // uploadError は image.Process のエラーを利用者向けの HTTP エラーに変換する。

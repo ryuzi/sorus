@@ -542,6 +542,16 @@ func New(cfg Config) (*Server, error) {
 		GetSiteStructure:     s.mcpSiteStructure,
 		UpdateSiteStructure:  s.mcpUpdateSiteStructure,
 		ListMedia:            s.mcpListMedia,
+		// 画像の登録・添付資料・カテゴリの作成も、管理画面と同じ検査・上限・保存を使う（mcp_bridge.go）。
+		UploadMedia:        s.mcpUploadMedia,
+		UpdateMedia:        s.mcpUpdateMedia,
+		MediaByURL:         s.mcpMediaByURL,
+		MaxMediaBytes:      cfg.MaxUploadSize,
+		ListAttachments:    s.mcpListAttachments,
+		AddAttachment:      s.mcpAddAttachment,
+		RemoveAttachment:   s.mcpRemoveAttachment,
+		MaxAttachmentBytes: cfg.MaxAttachmentSize,
+		CreateCategory:     s.mcpCreateCategory,
 		// MCP のテーマ操作も管理画面と同じカタログ・排他を使い、変更後は記事の公開と同じく静的サイトへ反映する。
 		ThemesDir:      cfg.ThemesDir,
 		ThemeCatalog:   s.themes,
@@ -711,10 +721,15 @@ func (s *Server) routes() {
 	// 同期 API は記事の添付資料（sync_attachments）を Base64 で1件ずつ受け取るため、添付資料1件の上限の 4/3 倍に JSON の分を
 	// 足した値まで受け付ける（トークンを確かめてから本文を読む。syncHandler）。
 	syncLimit := fmt.Sprintf("%dB", max(int64(20<<20), s.cfg.MaxAttachmentSize/3*4+4*multipartOverhead))
+	// MCP は画像・添付資料を Base64 で受け取るため、MCP サーバーの上限（MaxRequestBytes）まで受け付ける
+	// （Bearer トークンを確かめてから本文を読む）。
+	mcpLimit := fmt.Sprintf("%dB", max(int64(20<<20), s.mcp.MaxRequestBytes()))
 	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{Limit: bodyLimit,
 		Skipper: func(c echo.Context) bool {
-			return isAttachmentUpload(c) || isBackupRestore(c) || isImportUpload(c) || s.isSyncAPIRequest(c)
+			return isAttachmentUpload(c) || isBackupRestore(c) || isImportUpload(c) || s.isSyncAPIRequest(c) || s.isMCPRequest(c)
 		}}))
+	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{Limit: mcpLimit,
+		Skipper: func(c echo.Context) bool { return !s.isMCPRequest(c) }}))
 	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{Limit: syncLimit,
 		Skipper: func(c echo.Context) bool { return !s.isSyncAPIRequest(c) }}))
 	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{Limit: attachmentLimit,
@@ -947,6 +962,8 @@ func (s *Server) routes() {
 	authed.POST("/settings/mcp", s.handleMCPTokenCreate, aiOnly)
 	authed.POST("/settings/mcp/:id/revoke", s.handleMCPTokenRevoke, aiOnly)
 	authed.POST("/settings/mcp/oauth/:id/revoke", s.handleOAuthAppRevoke, aiOnly)
+	// 読者に見える状態を変える MCP の道具（公開・非公開・サイトへの反映など）のオン/オフ。既定はすべてオフで、管理者だけが変える。
+	authed.POST("/settings/mcp/actions", s.handleMCPReaderActions, aiOnly, adminOnly)
 	// 公開サーバー（同期 API で接続中）の MCP 連携。接続先とトークンはサイトで1つのため、ローカルの管理者だけが扱う
 	// （ライターがローカルの admin のトークンで公開サーバーの admin の権限を得ないようにする。handlers_remote_mcp.go）。
 	remoteMCPAdmin := auth.RequireRole(auth.RoleAdmin)
@@ -1092,6 +1109,16 @@ func originHosts(origins []string) []string {
 }
 
 // isSyncAPIRequest は同期 API（POST Config.SyncAPIPath）への要求かを返す。同期 API を登録していないサーバーでは常に false。
+// isMCPRequest は MCP サーバー（Config.MCPAPIPath とその下）への POST かを返す。
+func (s *Server) isMCPRequest(c echo.Context) bool {
+	r := c.Request()
+	base := strings.TrimRight(s.cfg.MCPAPIPath, "/")
+	if r.Method != http.MethodPost || base == "" {
+		return false
+	}
+	return r.URL.Path == base || strings.HasPrefix(r.URL.Path, base+"/")
+}
+
 func (s *Server) isSyncAPIRequest(c echo.Context) bool {
 	r := c.Request()
 	return r.Method == http.MethodPost && s.syncPublicKey() != nil && r.URL.Path == s.cfg.SyncAPIPath
@@ -1130,6 +1157,12 @@ func (s *Server) httpErrorHandler(err error, c echo.Context) {
 	if !c.Response().Committed && errors.As(err, &he) && (he.Code == http.StatusForbidden || he.Code == http.StatusUnauthorized) &&
 		isAdminPath(r.URL.Path) {
 		s.adminDenied(he, c)
+		return
+	}
+	// 同期 API の失敗には理由の種類（code）を付ける。PC は文言（サーバーの表示言語）では
+	// なく code から自らの表示言語で文を作るため、本文の有無にかかわらず code を添える。
+	if !c.Response().Committed && errors.As(err, &he) && r.URL.Path == s.cfg.SyncAPIPath {
+		s.syncErrorHandler(he, c)
 		return
 	}
 	hidden := s.cfg.PublicOnly && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&

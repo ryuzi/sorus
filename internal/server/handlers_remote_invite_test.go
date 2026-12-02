@@ -186,7 +186,9 @@ func TestRemoteJoinWithInviteCode(t *testing.T) {
 		}
 		res := c.postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}})
 		expectStatus(t, res, http.StatusUnprocessableEntity)
-		expectContains(t, res.Body, "まだ参加していません", "トークンが無効です")
+		// 公開サーバーの文言（トークンが無効です）は出さず、結果コードの訳と参加未完了の文で伝える。
+		expectContains(t, res.Body, "まだ参加していません", "認められませんでした")
+		expectNotContains(t, res.Body, "トークンが無効です")
 		if cfg := env.local.server.loadRemoteConfig(); cfg.Token != "" {
 			t.Errorf("rejected invite was saved: %+v", cfg)
 		}

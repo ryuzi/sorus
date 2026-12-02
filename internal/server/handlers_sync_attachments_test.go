@@ -194,15 +194,15 @@ func TestRemotePublishSendsAttachments(t *testing.T) {
 	}
 }
 
-// 添付資料の同期を知らない古い公開サーバーには、記事だけを公開し、添付資料を送れなかったことを知らせる。
-func TestRemotePublishAttachmentsOldServer(t *testing.T) {
+// 添付資料の同期を断る公開サーバーには、記事だけを公開し、添付資料を送れなかったことを失敗としてはっきり知らせる。
+func TestRemotePublishAttachmentsRefused(t *testing.T) {
 	env := newRemoteEnv(t)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if bytes.Contains(body, []byte(`"action":"`+SyncActionSyncAttachments+`"`)) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"message":"未対応の action です: \"sync_attachments\""}`))
+			_, _ = w.Write([]byte(`{"message":"更新する設定を指定してください"}`))
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
@@ -214,13 +214,13 @@ func TestRemotePublishAttachmentsOldServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	ed := env.local.loggedIn(chief)
-	id := ed.createArticle("古い公開サーバー", "本文")
+	id := ed.createArticle("添付の同期を断る公開サーバー", "本文")
 	ed.mustAttach(id, "資料.pdf", pdfData)
 	a := env.local.mustGetArticle(id)
-	form := url.Values{"title": {a.Title}, "slug": {"old-server"}, "category_id": {"1"}, "content_markdown": {a.ContentMarkdown}, "action": {"publish"}}
+	form := url.Values{"title": {a.Title}, "slug": {"attachments-refused"}, "category_id": {"1"}, "content_markdown": {a.ContentMarkdown}, "action": {"publish"}}
 	loc := expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
-	expectFlash(t, loc, "remote_published_attachments_old")
+	expectFlash(t, loc, "remote_published_attachments_failed")
 	env.remote.mustGetArticle(id)
 	page := ed.get(loc)
-	expectContains(t, page.Body, "公開サーバーの SORUS が古いため、添付ファイル（PDF など）は送れませんでした")
+	expectContains(t, page.Body, `data-flash="記事を公開し、公開サーバーへ反映しましたが、添付ファイル（PDF など）を送れませんでした`)
 }
