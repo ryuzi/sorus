@@ -68,105 +68,127 @@ func TestDashboardPopularLinks(t *testing.T) {
 	expectContains(t, popular(c), "Not public", ">Edit</a>", "opens the public page in a new tab")
 }
 
-// 「サイトに反映」: 最後の反映が失敗・予約時刻を過ぎた記事の確認が要るときだけファーストビュー上部に出す。
-// 公開先が未設定なら何も出さない（「サイトを公開するには」の案内も出さない）。正常に動いているときは下段に1行（compact）で出す。
-func TestDashboardPublishPanelPlacement(t *testing.T) {
-	env, _ := newDesktopEnv(t)
-	c := env.completeSetup()
-	const top, bottom = `data-publish-panel="/admin/publish/panel"`, `data-publish-panel="/admin/publish/panel?compact=1"`
-
-	// 未設定: ファーストビュー上部には枠を置かない。下段の枠の中身は空（204）で、枠は隠れたまま。
+func TestDashboardShowsOnlyArticleStatusesWithWork(t *testing.T) {
+	env := newTestEnv(t)
+	c := env.loggedIn(chief)
+	c.useEnglish()
 	body := c.get("/admin").Body
-	expectNotContains(t, body, top, "サイトを公開するには", `id="publish-dashboard-setup"`)
-	for _, path := range []string{"/admin/publish/panel?compact=1", "/admin/publish/panel"} {
-		res := c.get(path)
-		expectStatus(t, res, http.StatusNoContent)
-		if res.Body != "" {
-			t.Errorf("%s without a destination: body %q, want empty", path, res.Body)
+	expectContains(t, body, `href="/admin/articles/new" id="dashboard-new-article"`, "Write a new article",
+		"How people read your site", "Last 30 days", "View all articles")
+	expectNotContains(t, body, `id="dashboard-actions"`, `id="article-status"`, `id="dashboard-status"`,
+		`id="remote-pending"`, `id="ai-proposals"`, `?status=published`)
+
+	for _, status := range []article.Status{article.StatusReview, article.StatusDraft, article.StatusScheduled} {
+		a := article.Article{Title: string(status), Slug: string(status), Status: status}
+		if status == article.StatusScheduled {
+			a.Status = article.StatusPublished
+			at := time.Now().Add(time.Hour)
+			a.PublishedAt = &at
 		}
+		seedArticle(t, env.db, a)
+		body = c.get("/admin").Body
+	}
+	expectContains(t, body, "Action Needed", "Articles awaiting review", "Unfinished drafts", "Scheduled to publish",
+		`href="/admin/articles?status=review"`, `href="/admin/articles?status=draft"`, `href="/admin/articles?status=scheduled"`)
+	expectNotContains(t, body, `href="/admin/articles?status=published"`, "校閲待ち", "下書き", "公開予約")
+	if indexOf(t, body, `id="article-status"`) > indexOf(t, body, `id="analytics"`) {
+		t.Error("article actions should appear above analytics")
+	}
+}
+
+func TestDashboardPublishPanelPlacement(t *testing.T) {
+	env := newTestEnvWith(t, Config{Desktop: true}, nil)
+	c := env.loggedIn(admin)
+	const panel = `data-publish-panel="/admin/publish/panel"`
+
+	body := c.get("/admin").Body
+	expectContains(t, body, panel)
+	expectContains(t, c.get("/admin/publish/panel").Body, `id="publish-dashboard-setup"`)
+	if indexOf(t, body, panel) > indexOf(t, body, `id="analytics"`) {
+		t.Error("publish setup should appear above analytics")
 	}
 
-	// 設定済み・正常: 上部には出さず、下段に1行で出す。
 	saveFolderDestination(t, c, filepath.Join(t.TempDir(), "out"))
-	body = c.get("/admin").Body
-	expectContains(t, body, bottom, `id="dashboard-status"`)
-	expectNotContains(t, body, top)
-	// デスクトップ版は読者の訪問を数えられないため、数字の代わりに案内（analytics-unmeasurable）を出す。
-	if indexOf(t, body, bottom) < indexOf(t, body, `id="analytics-unmeasurable"`) {
-		t.Error("compact publish status is not below the analytics section")
+	if out := c.reflectAndWait(); !out.OK {
+		t.Fatalf("initial reflect failed: %s", out.Error)
 	}
-	compact := c.get("/admin/publish/panel?compact=1").Body
-	expectContains(t, compact, `data-publish-compact`, `id="publish-dashboard-reflect"`, `class="btn btn-primary btn-sm"`,
-		"data-publish-status", `href="/admin/publish"`)
-	expectNotContains(t, compact, "サイトを公開するには")
+	body = c.get("/admin").Body
+	expectNotContains(t, body, "data-publish-panel", `id="dashboard-status"`)
+	expectContains(t, body, `id="analytics-unmeasurable"`)
 
-	// 最後の反映が失敗: 上部に戻し、compact でも普通の大きさで失敗を知らせる。
+	id := publishedArticle(t, env, "未反映の記事", "pending")
+	expectContains(t, c.get("/admin").Body, panel, "まだサイトに反映していない変更があります")
+	if out := c.reflectAndWait(); !out.OK {
+		t.Fatalf("article reflect failed: %s", out.Error)
+	}
+	expectNotContains(t, c.get("/admin").Body, "data-publish-panel")
+
+	a, err := env.server.articles.GetByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Title = "公開済みの記事を編集"
+	if err := env.server.articles.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, c.get("/admin").Body, panel)
+
 	st := env.server.publishState()
 	st.mu.Lock()
-	st.last = &publishOutcome{OK: false, FinishedText: "11/18 10:00", Message: "送れませんでした"}
+	st.last = &publishOutcome{OK: false, FinishedText: "11/18 10:00"}
 	st.mu.Unlock()
-	body = c.get("/admin").Body
-	expectContains(t, body, top)
-	expectNotContains(t, body, bottom)
-	failed := c.get("/admin/publish/panel?compact=1").Body
-	expectContains(t, failed, "できませんでした")
-	expectNotContains(t, failed, "data-publish-compact")
+	expectContains(t, c.get("/admin").Body, panel)
+	expectContains(t, c.get("/admin/publish/panel").Body, "できませんでした")
 
-	// 予約時刻を過ぎた記事の確認がまだなら上部。尋ねたあとは下段に戻る。
+	// 予約時刻を過ぎた記事の確認は一度だけ尋ねる。
 	st.mu.Lock()
-	st.last = &publishOutcome{OK: true, FinishedText: "11/18 10:05", Message: "反映しました"}
+	st.last = &publishOutcome{OK: true, FinishedText: "11/18 10:05"}
 	st.addOverdue("overdue-1")
 	st.overdueAsked = false
 	st.mu.Unlock()
-	expectContains(t, c.get("/admin").Body, top)
+	expectContains(t, c.get("/admin").Body, panel)
 	expectContains(t, c.get("/admin/publish/panel").Body, "予約時刻を過ぎた記事が 1 件あります。")
-	body = c.get("/admin").Body
-	expectContains(t, body, bottom)
-	expectNotContains(t, body, top)
-
-	// 編集者には出さない。
-	expectNotContains(t, newPagesEnv(t, Config{}).loggedIn(chief).get("/admin").Body, "data-publish-panel", `id="dashboard-status"`)
+	expectNotContains(t, c.get("/admin/publish/panel").Body, "予約時刻を過ぎた記事")
+	expectNotContains(t, newPagesEnv(t, Config{}).loggedIn(chief).get("/admin").Body, "data-publish-panel")
 }
 
-// 自動バックアップ（デスクトップモード）: 保存先が未設定・最後のバックアップが失敗したときだけファーストビュー上部に
-// 出し、正常に動いているときは下段に1行（compact）で出す。
 func TestDashboardBackupStatusPlacement(t *testing.T) {
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
-	const top, bottom = `data-desktop-part="/admin/backup/status"`, `data-desktop-part="/admin/backup/status?compact=1"`
+	const panel = `data-desktop-part="/admin/backup/status"`
 
 	body := c.get("/admin").Body
-	expectContains(t, body, top, `src="/static/js/desktop_care.js?v=`)
-	expectNotContains(t, body, bottom)
-	if indexOf(t, body, top) > indexOf(t, body, `id="analytics"`) {
-		t.Error("backup guide is not above the analytics section")
+	expectContains(t, body, panel, `src="/static/js/desktop_care.js?v=`)
+	if indexOf(t, body, panel) > indexOf(t, body, `id="analytics"`) {
+		t.Error("backup setup should appear above analytics")
 	}
-	expectContains(t, c.get(backupStatusPath+"?compact=1").Body, "バックアップ先がまだ決まっていません")
+	expectContains(t, c.get(backupStatusPath).Body, "バックアップ先がまだ決まっていません")
 
 	folder := filepath.Join(t.TempDir(), "OneDrive", backup.FolderName)
 	expectRedirect(t, c.postForm(autoBackupPath, url.Values{"folder": {folder}}), backupPagePath+"?flash=backup_auto_saved")
-	body = c.get("/admin").Body
-	expectContains(t, body, bottom, `src="/static/js/desktop_care.js?v=`)
-	expectNotContains(t, body, top)
-	if indexOf(t, body, bottom) < indexOf(t, body, `id="analytics-unmeasurable"`) {
-		t.Error("compact backup status is not below the analytics section")
-	}
-	compact := c.get(backupStatusPath + "?compact=1").Body
-	expectContains(t, compact, "data-backup-compact", `data-backup-result="ok"`, "最後のバックアップ: ", folder, `href="/admin/settings/backup#auto-backup"`)
-	expectNotContains(t, compact, "うまくいきました")
-	c.useEnglish()
-	en := c.get(backupStatusPath + "?compact=1").Body
-	expectContains(t, en, "Automatic backup", "Last backup:", "Backup settings")
-	expectNotContains(t, en, "(succeeded)")
+	expectNotContains(t, c.get("/admin").Body, `id="backup-status-panel"`, `id="dashboard-status"`)
 
-	raw, _ := json.Marshal(autoBackupStatus{At: time.Now().UTC(), OK: false, Message: "保存先に書き込めませんでした"})
+	raw, err := json.Marshal(autoBackupStatus{At: time.Now().UTC(), OK: false, Message: "保存先に書き込めませんでした"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := upsertSetting(env.db, autoBackupLastSetting, string(raw)); err != nil {
 		t.Fatal(err)
 	}
-	body = c.get("/admin").Body
-	expectContains(t, body, top)
-	expectNotContains(t, body, bottom)
-	failed := c.get(backupStatusPath + "?compact=1").Body
-	expectContains(t, failed, `data-backup-result="failed"`, "保存先に書き込めませんでした")
-	expectNotContains(t, failed, "data-backup-compact")
+	expectContains(t, c.get("/admin").Body, panel)
+	expectContains(t, c.get(backupStatusPath).Body, `data-backup-result="failed"`, "保存先に書き込めませんでした")
+}
+
+func TestDashboardDesktopUpdateAppearsOnlyWhenAvailable(t *testing.T) {
+	withRunningVersion(t, "v1.0.0")
+	env, _ := newDesktopEnv(t)
+	c := env.completeSetup()
+	const panel = `id="update-banner"`
+	expectNotContains(t, c.get("/admin").Body, panel)
+	if err := upsertSetting(env.db, updateLatestSetting, "v1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, c.get("/admin").Body, panel)
+	expectStatus(t, c.postAPI(updateDismissPath, "", nil), http.StatusNoContent)
+	expectNotContains(t, c.get("/admin").Body, panel)
 }

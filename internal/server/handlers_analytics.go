@@ -53,20 +53,25 @@ type dashboardData struct {
 	TopPages  []popularRow
 	Referrers []referrerRow
 	// 記事の状態ごとの件数。
-	Drafts, Reviews, Scheduled, Published int
-	CanPublish                            bool
+	Drafts, Reviews, Scheduled int
 	// TimeZone は日付の区切りに使うタイムゾーンの略称（例: JST）。表で見るの見出しに出す。
 	TimeZone string
 	// CanEditSettings は設定への入口（詳細なアクセス解析の URL・測れないときの選べる道）を出すか（管理者だけが設定できる）。
 	CanEditSettings bool
 	// RemoteSync は公開サーバーの校閲待ち記事の一覧を表示するか（公開サーバーの設定とロールから決める）。
 	RemoteSync remoteSyncView
-	// PublishAttention・BackupAttention は「サイトに反映」・自動バックアップに案内や警告が要るか（未設定・失敗）。
-	// true ならファーストビュー上部に、false なら下段に1行の状態として出す（管理者だけ。バックアップはデスクトップ
-	// モードだけ）。
+	// 上段に出す管理者向けの項目。正常時は表示しない。
 	PublishAttention, BackupAttention bool
+	PublishPending                    bool
+	UpdateAvailable                   bool
 	// Proposals は AI アプリから届いた確認待ちの変更案（AI 機能が ON で、記事を書ける人だけ。handlers_proposal_inbox.go）。
 	Proposals proposalDashboard
+}
+
+// HasActions は対応項目があるか、公開サーバーから後で取得できるときに true を返す。
+func (d dashboardData) HasActions() bool {
+	return d.Drafts > 0 || d.Reviews > 0 || d.Scheduled > 0 || d.Proposals.Total > 0 ||
+		d.PublishAttention || d.BackupAttention || d.UpdateAvailable || d.RemoteSync.CanReview
 }
 
 // periodChange は直近の期間の数と、前の期間の数との比較。Percent は増減の割合（例: "+12%"）で、前の期間が 0 なら空。
@@ -175,10 +180,13 @@ func (s *Server) handleDashboard(c echo.Context) error {
 	ctx := c.Request().Context()
 	now := clockNow().In(s.timeLocation())
 	user := currentUser(c)
-	data := dashboardData{CanPublish: canPublish(user), RemoteSync: s.remoteSyncViewFor(user), TimeZone: now.Format("MST"),
+	data := dashboardData{RemoteSync: s.remoteSyncViewFor(user), TimeZone: now.Format("MST"),
 		CanEditSettings: user.HasRole(auth.RoleAdmin)}
-	if user.HasRole(auth.RoleAdmin) {
-		data.PublishAttention = s.publishNeedsAttention()
+	if s.cfg.Desktop {
+		_, data.UpdateAvailable = s.updateNotice(runningVersion())
+	}
+	if data.CanEditSettings {
+		data.PublishAttention, data.PublishPending = s.dashboardPublishAttention(c, now)
 		if s.cfg.Desktop {
 			data.BackupAttention = s.autoBackupView(false).needsAttention()
 		}
@@ -203,7 +211,7 @@ func (s *Server) handleDashboard(c echo.Context) error {
 		return err
 	}
 	data.Drafts, data.Reviews = counts[article.StatusDraft], counts[article.StatusReview]
-	data.Scheduled, data.Published = counts[article.StatusScheduled], counts[article.StatusPublished]
+	data.Scheduled = counts[article.StatusScheduled]
 	if s.aiEnabled() && user.HasRole(auth.RoleEditor, auth.RoleWriter) {
 		// 公開サーバーの案は、公開サーバーの一覧を読んだ後に remote_sync.js がこの枠を描き直して加える（handleRemotePending）。
 		if data.Proposals, err = s.proposalDashboardFor(c, nil); err != nil {
