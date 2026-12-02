@@ -315,6 +315,8 @@ func TestAIIntegrationsPageAccess(t *testing.T) {
 	page := adm.get(aiSettingsPath)
 	expectStatus(t, page, http.StatusOK)
 	expectContains(t, page.Body, `id="ai-int-enabled" type="checkbox" name="ai_enabled" value="1" aria-describedby`, `data-remote-ai="none"`)
+	expectContains(t, page.Body, "許可済みの AI アプリの連携と API トークンも解除する")
+	expectNotContains(t, page.Body, "連携と API トークンも解除する（おすすめ）", "Also revoke connected AI apps and API tokens (recommended)")
 	expectNotContains(t, page.Body, `id="ai-int-links"`, " checked aria-describedby")
 	// AI 機能が OFF の間はスイッチだけを操作できる。
 	expectNotContains(t, page.Body, `id="ai-tabs"`, `id="ai-settings-form"`)
@@ -339,7 +341,8 @@ func TestAIIntegrationsPageAccess(t *testing.T) {
 
 	adm.useEnglish()
 	page = adm.get(aiSettingsPath)
-	expectContains(t, page.Body, `id="ai-section-title" class="text-xl font-bold text-neutral-900">AI</h1>`, "Also revoke connected AI apps and API tokens (recommended)", "Not connected to a publish server.")
+	expectContains(t, page.Body, `id="ai-section-title" class="text-xl font-bold text-neutral-900">AI</h1>`, "Also revoke connected AI apps and API tokens", "Not connected to a publish server.")
+	expectNotContains(t, page.Body, "Also revoke connected AI apps and API tokens (recommended)", "連携と API トークンも解除する（おすすめ）")
 	expectNotContains(t, page.Body, "AI・外部連携", "公開サーバー")
 
 	t.Setenv(AIEnvVar, "off")
