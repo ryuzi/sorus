@@ -257,7 +257,7 @@ func TestSettingsHubCardsFollowRoles(t *testing.T) {
 	if len(advanced) != 0 {
 		t.Errorf("english advanced = %v", advanced)
 	}
-	expectContains(t, res.Body, "connect AI apps such as ChatGPT or Claude")
+	expectContains(t, res.Body, "connect external tools such as ChatGPT or Claude via MCP")
 	expectNotContains(t, res.Body, ">Advanced</h2>")
 	if nav := strings.Join(adminNavLinks(t, res.Body), ", "); nav != "/admin Dashboard, /admin/articles Articles, /admin/media Media, /admin/settings Settings *" {
 		t.Errorf("english nav = %s", nav)
