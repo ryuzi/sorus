@@ -99,7 +99,6 @@ func TestSettingsSubnavStructure(t *testing.T) {
 		"/admin/settings/backup",
 		"/admin/settings/migration",
 		"/admin/users",
-		"/admin/settings/ai-integrations",
 		"/admin/settings/categories",
 		"/admin/settings/operations",
 	}
@@ -116,12 +115,12 @@ func TestSettingsSubnavStructure(t *testing.T) {
 		t.Errorf("publishing item must be current on both /admin/publish and /admin/settings/remote (found %d conditions, want 2)", got)
 	}
 
-	// AI の3画面（AI・外部連携・使う AI・外部の AI アプリとつなぐ）は「AI」1項目にまとめ、どの画面でも選択中にする。
+	// AI のタブは左メニューの「AI」1項目にまとめ、どちらの画面でも選択中にする。
 	// 個別の「AI設定」「MCP連携」の項目は出さない（画面の中のタブで切り替える）。
-	if got := strings.Count(content, `.AtPath "/admin/settings/ai-integrations" "/admin/settings/ai" "/admin/settings/mcp"`); got != 2 {
-		t.Errorf("AI item must be current on all three AI pages (found %d conditions, want 2)", got)
+	if got := strings.Count(content, `.AtPath "/admin/settings/ai" "/admin/settings/mcp"`); got != 2 {
+		t.Errorf("AI item must be current on both AI settings tabs (found %d conditions, want 2)", got)
 	}
-	if strings.Contains(content, `href="/admin/settings/mcp"`) || strings.Contains(content, `.T "mcp"`) || strings.Contains(content, `.T "settings_nav_ai"`) {
+	if strings.Contains(content, `href="/admin/settings/ai-integrations"`) || strings.Contains(content, `href="/admin/settings/mcp"`) || strings.Contains(content, `.T "mcp"`) || strings.Contains(content, `.T "settings_nav_ai"`) {
 		t.Errorf("subnav must not have separate AI settings / MCP items")
 	}
 
@@ -345,12 +344,13 @@ func TestAISettingsPerProvider(t *testing.T) {
 	expectAll(t, "editor.js", editor, `getElementById('ai-provider-select')`, `body.set('provider'`)
 }
 
-// MCP 連携は環境ごとの接続案内を先頭に置き、CLI の例を「高度な設定」にまとめる（ux-redesign-v07 §2.B）。
+// MCP 連携では環境ごとの接続案内、トークン操作、外部のアプリ別手順へのリンクを表示する。
 func TestMCPPageLayers(t *testing.T) {
 	mcp := readTemplate(t, "admin", "mcp_tokens.html")
 	expectAll(t, "mcp_tokens.html", mcp,
-		`id="mcp-intro"`, `id="mcp-connect-oauth"`, `id="mcp-connect-local"`, `<details id="mcp-developer"`,
-		"高度な設定（CLI・開発者向け）", "OAuth 2.1", "127.0.0.1", "Bearer",
+		`id="mcp-intro"`, `id="mcp-connect-oauth"`, `id="mcp-connect-local"`,
+		"アプリ版（ローカル）での接続", "Web・公開サーバーでの接続", "OAuth 2.1",
+		`href="https://sorus.app/ops-mcp"`, "SORUS Docs",
 		"ChatGPT / Claude / Gemini / Perplexity",
 		`href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer"`,
 		`href="https://claude.ai/" target="_blank" rel="noopener noreferrer"`,
@@ -360,30 +360,12 @@ func TestMCPPageLayers(t *testing.T) {
 		`{{define "scripts"}}<script src="{{asset "js/mcp_tokens.js"}}"></script>`,
 	)
 	expectNone(t, "mcp_tokens.html", mcp, "開発者・エンジニア向け設定", "Settings for developers and engineers", "Skywork")
-	// 公開サーバーと接続していれば、設定例の接続先を切り替えられる。
-	// サーバー版は独自ドメインへの読み替えを案内する。
 	expectAll(t, "mcp_tokens.html", mcp,
 		"この PC 専用の接続URL（ローカル）", "URL for this PC only (local)",
 		"どこからでも使える接続URL（公開サーバー）", "URL that works from anywhere (public server)",
-		`{{if $d.EndpointLocal}}`, `{{with $d.Remote}}{{$remoteURL = .Endpoint}}{{end}}`, `id="mcp-endpoint-remote"`,
-		`data-mcp-url-switch data-local-url="{{$d.Endpoint}}" data-remote-url="{{$remoteURL}}"`,
-		`name="mcp-snippet-target" value="local" checked`, `name="mcp-snippet-target" value="remote"`,
-		`<span data-mcp-url>{{$d.Endpoint}}</span>`, `<span data-mcp-auth>`,
-		`id="snippet-codex"`, `bearer_token_env_var = "SORUS_MCP_TOKEN"`,
-		`id="mcp-snippet-domain-note"`, "https://あなたのドメイン{{$d.EndpointPath}}", "https://your-domain{{$d.EndpointPath}}",
+		`id="mcp-endpoint-remote"`,
 	)
-	if n := strings.Count(mcp, `<span data-mcp-url>`); n != 5 {
-		t.Errorf("mcp_tokens.html: every settings example (5) must use the switchable URL, got %d", n)
-	}
-	if n := strings.Count(mcp, `<span data-mcp-auth>`); n != 4 {
-		t.Errorf("mcp_tokens.html: every settings example with an inline token (4) must use the switchable token, got %d", n)
-	}
-	intro, local := strings.Index(mcp, `id="mcp-intro"`), strings.Index(mcp, `<details id="mcp-local-settings"`)
-	dev, setup := strings.Index(mcp, `<details id="mcp-developer"`), strings.Index(mcp, `id="mcp-setup"`)
-	if !(intro < local && local < dev && dev < setup) {
-		t.Errorf("mcp_tokens.html: want intro (%d) < local settings (%d) < advanced details (%d) wrapping the setup (%d)", intro, local, dev, setup)
-	}
-	expectNone(t, "mcp_tokens.html", mcp, "<script>", "onclick=")
+	expectNone(t, "mcp_tokens.html", mcp, `href="#mcp-developer"`, `id="mcp-setup"`, `id="snippet-codex"`, `data-mcp-url-switch`, "<script>", "onclick=")
 	js := readTemplate(t, "..", "static", "js", "mcp_tokens.js")
 	expectAll(t, "mcp_tokens.js", js, "localDialog.showModal()", "dialog.showModal()")
 }

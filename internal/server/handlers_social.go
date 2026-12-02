@@ -103,7 +103,7 @@ type socialPostResponse struct {
 	XLimit   int   `json:"x_limit"`
 	// URL は記事の公開 URL。未公開の記事なら空。
 	URL string `json:"url,omitempty"`
-	// OGImage は SNS で表示される OGP 画像の URL。未公開の記事なら空。
+	// OGImage は管理画面で表示する OGP プレビューの同一オリジンのパス。未公開の記事なら空。
 	OGImage string `json:"og_image,omitempty"`
 }
 
@@ -159,11 +159,10 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 		}
 		// 告知文の URL は、読者が開ける公開中の記事のときだけ付ける。
 		if visible {
-			base := s.baseURL(c)
-			in.URL = base + articlePublicPath(a.Kind, a.Slug, a.Lang)
-			res.OGImage = absoluteURL(base, a.FeaturedImage)
-			if a.FeaturedImage == "" {
-				res.OGImage = base + ogImagePath(a.Slug)
+			in.URL = s.baseURL(c) + articlePublicPath(a.Kind, a.Slug, a.Lang)
+			res.OGImage = ogImagePath(a.Slug)
+			if strings.HasPrefix(a.FeaturedImage, UploadURLPrefix) {
+				res.OGImage = a.FeaturedImage
 			}
 		}
 	}

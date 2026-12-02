@@ -14,7 +14,16 @@
       <option value="markdown"{{if $markdown}} selected{{end}}>Markdown / Zip</option>
     </select>
   </div>
-  <h2 id="import-source-title" class="mt-4 mb-5 flex items-center text-base font-semibold text-neutral-900"><span id="import-source-title-text">{{if $markdown}}{{if $ja}}Markdown / Zip から取り込む{{else}}Import from Markdown / Zip{{end}}{{else}}{{.T "import_wordpress_title"}}{{end}}</span><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $markdown}}{{if $ja}}Markdown の記事ファイルまたは複数の記事をまとめた Zip ファイルを取り込みます。{{else}}Import a Markdown article or a Zip file containing multiple articles.{{end}}{{else}}{{.T "import_desc"}}<strong class="block font-semibold">{{.T "import_how_title"}}</strong>1. {{.T "import_how_1"}}<br>2. {{.T "import_how_2"}}<br>3. {{.T "import_how_3"}}{{end}}</span></span></span></h2>
+  <h2 id="import-source-title" class="mt-4 mb-5 flex items-center text-base font-semibold text-neutral-900">
+    <span id="import-source-title-text">{{if $markdown}}{{if $ja}}Markdown / Zip から取り込む{{else}}Import from Markdown / Zip{{end}}{{else}}{{.T "import_wordpress_title"}}{{end}}</span>
+    <span class="help-tip">
+      <button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button>
+      <span class="help-tip-pop" hidden><span>
+        <span id="import-wordpress-help"{{if $markdown}} hidden{{end}}>{{.T "import_desc"}}<strong class="block font-semibold">{{.T "import_how_title"}}</strong>1. {{.T "import_how_1"}}<br>2. {{.T "import_how_2"}}<br>3. {{.T "import_how_3"}}</span>
+        <span id="import-markdown-help"{{if not $markdown}} hidden{{end}}>{{if $ja}}Markdown の記事ファイルまたは複数の記事をまとめた Zip ファイルを取り込みます。{{else}}Import a Markdown article or a Zip file containing multiple articles.{{end}}</span>
+      </span></span>
+    </span>
+  </h2>
   {{with $d.Error}}<p id="import-error" role="alert" class="notice notice-error mb-5 p-3">{{.}}</p>{{end}}
 
   <section id="import-backup-note" class="notice notice-warn mb-6 p-4" role="note" aria-labelledby="import-backup-title">
@@ -113,6 +122,8 @@
     document.getElementById('import-source-title-text').textContent = markdown
       ? form.dataset.titleMarkdown
       : form.dataset.titleWordpress;
+    document.getElementById('import-wordpress-help').hidden = markdown;
+    document.getElementById('import-markdown-help').hidden = !markdown;
     document.getElementById('import-drop-label').textContent = markdown
       ? form.dataset.dropMarkdown
       : form.dataset.dropWordpress;

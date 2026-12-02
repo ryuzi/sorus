@@ -180,8 +180,8 @@ func TestAdminPageDisplaysVersion(t *testing.T) {
 	expectNotContains(t, menu, versionText)
 }
 
-// 設定の入口には、その人が使える画面だけを決まった順（管理画面の情報設計。SPEC §2-5）で並べる。AI の3画面（ON/OFF・使う AI・
-// 外部の AI アプリとつなぐ）は「AI」1枚にまとめ、「上級者向け」は出さない。表示名は左のメニューと同じキーで出す。並べた画面は
+// 設定の入口には、その人が使える画面だけを決まった順（管理画面の情報設計。SPEC §2-5）で並べる。
+// AI 設定は「AI」1枚にまとめる。表示名は左のメニューと同じキーで出す。並べた画面は
 // どれもその人が開ける。「スマートフォンで書く」は出さない。
 func TestSettingsHubCardsFollowRoles(t *testing.T) {
 	env := newPagesEnv(t, Config{})
@@ -195,8 +195,8 @@ func TestSettingsHubCardsFollowRoles(t *testing.T) {
 			// 公開サーバーと静的サイトは「公開先」1枚にまとめる（公開サーバーの画面へは公開先から進む）。
 			hubCard(lang, "/admin/publish", "settings_nav_publish"),
 			hubCard(lang, "/admin/settings/operations", "settings_nav_operations"),
-			// AI 機能の ON/OFF・使う AI・外部の AI アプリとの連携は「AI」1枚（画面の中はタブ）。
-			hubCard(lang, "/admin/settings/ai-integrations", "settings_nav_ai_section"),
+			// AI 設定の初期タブを開く。
+			hubCard(lang, "/admin/settings/ai", "settings_nav_ai_section"),
 			hubCard(lang, "/admin/settings/categories", "categories"),
 			hubCard(lang, "/admin/settings/backup", "settings_nav_backup"),
 			hubCard(lang, "/admin/settings/migration", "settings_nav_migration"),
@@ -257,7 +257,7 @@ func TestSettingsHubCardsFollowRoles(t *testing.T) {
 	if len(advanced) != 0 {
 		t.Errorf("english advanced = %v", advanced)
 	}
-	expectContains(t, res.Body, "connect AI apps such as ChatGPT or Claude")
+	expectContains(t, res.Body, "connect external tools such as ChatGPT or Claude via MCP")
 	expectNotContains(t, res.Body, ">Advanced</h2>")
 	if nav := strings.Join(adminNavLinks(t, res.Body), ", "); nav != "/admin Dashboard, /admin/articles Articles, /admin/media Media, /admin/settings Settings *" {
 		t.Errorf("english nav = %s", nav)
@@ -290,7 +290,7 @@ func TestAppearanceSettingsNavigation(t *testing.T) {
 	} {
 		body := adm.get(path).Body
 		expectContains(t, body, `aria-label="設定"`, `href="/admin/settings/theme" aria-current="page">外観</a>`,
-			`href="/admin/publish">公開先</a>`, `href="/admin/settings/ai-integrations">AI</a>`)
+			`href="/admin/publish">公開先</a>`, `href="/admin/settings/ai">AI</a>`)
 	}
 	adm.useEnglish()
 	expectContains(t, adm.get("/admin/settings/structure").Body,

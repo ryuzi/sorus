@@ -4,7 +4,7 @@
   {{template "settings_subnav" $}}
     <div class="min-w-0">
   {{template "ai_tabs" $}}
-  {{/* 見出しは共通の「AI」（partials/ai_tabs.html）。この画面は「使う AI」（管理者）・「文章スタイル」（編集者・ライター）のタブ。 */}}
+  {{if .AIEnabled}}
   <p id="ai-settings-intro" class="mb-5 text-sm text-neutral-600">{{if $d.IsAdmin}}{{if $ja}}執筆と翻訳に使う AI を選び、APIキーを登録します。保存するとすぐに使えます。{{else}}Choose the AI for writing and translation and register its API key. Saved settings take effect immediately.{{end}}{{else}}{{if $ja}}記事エディタの AI が使う文章スタイルと専門用語集を設定します。{{else}}Set the writing style and glossary the editor's AI uses.{{end}}{{end}}</p>
 
   <section id="ai-current" class="mb-6 rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
@@ -146,7 +146,7 @@
         </select>
       </div>
 
-      <p class="mb-2 flex items-center text-xs text-neutral-600">{{if $ja}}画像の解析・代替テキストについて{{else}}About image analysis and alt text{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}メディアライブラリの画像自動解析や代替テキスト生成には Gemini（Google AI Studio）が使用されます。Gemini をメインAIまたはAPIキーで有効にしておくと自動的に利用可能になります。{{else}}Gemini (Google AI Studio) is used for automatic image analysis and alt text generation in the media library. It becomes available automatically when Gemini is enabled as the main AI or with an API key.{{end}}</span></span></p>
+      <p class="mb-2 flex items-center text-xs text-neutral-600">{{if $ja}}画像の解析・代替テキストについて{{else}}About image analysis and alt text{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}メディアライブラリの画像自動解析や代替テキスト生成には Gemini (Google AI Studio) が使用されます。Gemini をメインAIまたはAPIキーで有効にしておくと自動的に利用可能になります。{{else}}Gemini (Google AI Studio) is used for automatic image analysis and alt text generation in the media library. It becomes available automatically when Gemini is enabled as the main AI or with an API key.{{end}}</span></span></p>
     </div>
 
     <div class="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-4">
@@ -172,6 +172,7 @@
     <input type="hidden" name="_csrf" value="{{$csrf}}">
     <button type="submit" class="text-sm text-neutral-500 underline hover:text-neutral-800">{{if $ja}}この画面の設定を消して、環境変数の設定に戻す{{else}}Delete these settings and go back to environment variables{{end}}</button>
   </form>
+  {{end}}
   {{end}}
     </div>
   </div>

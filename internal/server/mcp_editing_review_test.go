@@ -74,14 +74,13 @@ func TestMCPMediaUpdateRechecksPublishedUseAtWrite(t *testing.T) {
 	}
 }
 
-// AI アプリとつなぐ画面（API トークン）と OAuth の同意画面のページタイトルは、AI 設定のタブと同じ名前（設定 → AI →
-// 外部の AI アプリとつなぐ）にする。古い名前（MCP連携）は出さない。
+// MCP 設定画面と OAuth の同意画面のページタイトルは、AI 設定の「外部ツール連携（MCP）」タブと同じ名前にする。
 func TestMCPPagesUseAISettingsName(t *testing.T) {
 	env := newTestEnv(t)
 	clientID := env.registerOAuthClient("Claude", oauthTestRedirect)
 	for _, tc := range []struct{ lang, want, old string }{
-		{"ja", "外部の AI アプリとつなぐ", "MCP連携"},
-		{"en", "Connect AI apps", "MCP integration"},
+		{"ja", "外部ツール連携（MCP）", "MCP連携"},
+		{"en", "External tools (MCP)", "MCP integration"},
 	} {
 		t.Run(tc.lang, func(t *testing.T) {
 			browser := env.loggedIn(chief)

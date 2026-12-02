@@ -1,7 +1,5 @@
-{{define "ai_tabs"}}{{$ja := ne .Lang "en"}}{{$sw := .AISwitch}}
-{{/* AI の3画面（/admin/settings/ai-integrations・/admin/settings/ai・/admin/settings/mcp）の共通の先頭。左メニューの「AI」1項目から開く。
-     見出し「AI」の下に「AI機能を使う」のスイッチ（管理者だけ。.AISwitch は handlers_ai_integrations.go の layoutAISwitch が入れる）、
-     その下に「使う AI」「外部の AI アプリとつなぐ」のタブを置く。URL は以前のまま3本で、タブは通常のリンク。 */}}
+{{define "ai_tabs"}}{{$sw := .AISwitch}}
+{{/* AI 設定の共通スイッチとタブ。管理者には公開サーバーへの反映状況も表示する。 */}}
 <div class="mb-5">
   <h1 id="ai-section-title" class="text-xl font-bold text-neutral-900">{{.T "settings_nav_ai_section"}}</h1>
 </div>
@@ -50,7 +48,7 @@
   </div>
   {{end}}
 </form>
-{{if $.AtPath "/admin/settings/ai-integrations"}}
+{{if $.AtPath "/admin/settings/ai"}}
 <section id="ai-int-remote" class="mt-4 rounded-xl border border-neutral-200 bg-white px-6 py-4 shadow-sm" aria-labelledby="ai-int-remote-title">
   <h2 id="ai-int-remote-title" class="text-sm font-semibold text-neutral-900">{{$.T "ai_int_remote_title"}}{{if .RemoteConnected}} <span class="ml-1 break-all text-xs font-normal text-neutral-500">{{.RemoteHost}}</span>{{end}}</h2>
   {{if not .RemoteConnected}}

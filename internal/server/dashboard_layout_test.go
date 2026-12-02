@@ -29,7 +29,9 @@ func TestDashboardNavMatchesHeading(t *testing.T) {
 	c := env.loggedIn(admin)
 	body := c.get("/admin").Body
 	expectContains(t, body, `aria-current="page">ダッシュボード</a>`, `<h1 class="text-xl font-bold text-neutral-900">ダッシュボード</h1>`)
-	expectNotContains(t, body, `>ホーム</a>`)
+	button := between(t, body, `id="dashboard-new-article"`, "</a>")
+	expectContains(t, button, `<svg`, `<span>新しい記事</span>`)
+	expectNotContains(t, body, `>ホーム</a>`, "やるべきことと、サイトの読まれ方をまとめて確認できます。")
 	c.useEnglish()
 	body = c.get("/admin").Body
 	expectContains(t, body, `aria-current="page">Dashboard</a>`, `<h1 class="text-xl font-bold text-neutral-900">Dashboard</h1>`)
@@ -73,10 +75,10 @@ func TestDashboardShowsOnlyArticleStatusesWithWork(t *testing.T) {
 	c := env.loggedIn(chief)
 	c.useEnglish()
 	body := c.get("/admin").Body
-	expectContains(t, body, `href="/admin/articles/new" id="dashboard-new-article"`, "Write a new article",
-		"How people read your site", "Last 30 days", "View published articles")
+	expectContains(t, body, `href="/admin/articles/new" id="dashboard-new-article"`, `<span>New article</span>`,
+		">Analytics</h2>", "Last 30 days")
 	expectNotContains(t, body, `id="dashboard-actions"`, `id="article-status"`, `id="dashboard-status"`,
-		`id="remote-pending"`, `id="ai-proposals"`)
+		`id="remote-pending"`, `id="ai-proposals"`, "See what needs your attention", "View published articles")
 
 	for _, status := range []article.Status{article.StatusReview, article.StatusDraft, article.StatusScheduled} {
 		a := article.Article{Title: string(status), Slug: string(status), Status: status}
@@ -88,7 +90,7 @@ func TestDashboardShowsOnlyArticleStatusesWithWork(t *testing.T) {
 		seedArticle(t, env.db, a)
 		body = c.get("/admin").Body
 	}
-	expectContains(t, body, "Action Needed", "Articles awaiting review", "Unfinished drafts", "Scheduled to publish",
+	expectContains(t, body, ">Action needed</h2>", "Articles awaiting review", "Unfinished drafts", "Scheduled to publish",
 		`href="/admin/articles?status=review"`, `href="/admin/articles?status=draft"`, `href="/admin/articles?status=scheduled"`)
 	actions := indexOf(t, body, `id="article-status"`)
 	analytics := indexOf(t, body, `id="analytics"`)
@@ -96,7 +98,45 @@ func TestDashboardShowsOnlyArticleStatusesWithWork(t *testing.T) {
 		t.Fatal("article actions should appear above analytics")
 	}
 	expectNotContains(t, body[actions:analytics], `href="/admin/articles?status=published"`, "校閲待ち", "下書き", "公開予約")
-	expectContains(t, body[analytics:], `id="analytics-articles-link" href="/admin/articles?status=published"`)
+	expectNotContains(t, body[analytics:], `id="analytics-articles-link"`, `href="/admin/articles?status=published"`)
+}
+
+func TestDashboardDailyTable(t *testing.T) {
+	env := newPublicEnv(t)
+	setClock(t, time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC))
+	seedViews(t, env, "", 0, 8, 3)
+	seedViews(t, env, "", 1, 5, 0)
+	seedViews(t, env, "", 2, 4, 2)
+	c := env.loggedIn(chief)
+
+	res := c.get("/admin")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, ">確認・対応が必要な項目</h2>", ">アクセス解析</h2>")
+	expectNotContains(t, res.Body, "公開中の記事を見る")
+	trend := between(t, res.Body, `id="pv-trend"`, "</section>")
+	expectContains(t, trend, `<details open `, ">1人あたりの閲覧数</th>")
+	chart := between(t, trend, `<svg class="pv-chart`, "</svg>")
+	if oldest, today := indexOf(t, chart, `data-date="2026-09-21"`), indexOf(t, chart, `data-date="2026-10-20"`); oldest >= today {
+		t.Error("chart should show the oldest date before today")
+	}
+
+	table := between(t, trend, "<tbody", "</tbody>")
+	rows := strings.Split(table, "<tr>")
+	if got := len(rows) - 1; got != analyticsDays {
+		t.Fatalf("daily table has %d rows, want %d", got, analyticsDays)
+	}
+	for i, row := range rows[1:] {
+		date := clockNow().In(env.server.timeLocation()).AddDate(0, 0, -i).Format(analyticsDate)
+		expectContains(t, row, ">"+date+"</td>")
+	}
+	expectContains(t, rows[1], ">8</td>", ">3</td>", ">2.7</td>")
+	expectContains(t, rows[2], ">5</td>", ">0</td>", ">—</td>")
+	expectContains(t, rows[3], ">4</td>", ">2</td>", ">2.0</td>")
+
+	c.useEnglish()
+	trend = between(t, c.get("/admin").Body, `id="pv-trend"`, "</section>")
+	expectContains(t, trend, `<details open `, ">Views / visitor</th>")
+	expectNotContains(t, trend, "1人あたりの閲覧数")
 }
 
 func TestDashboardPublishPanelPlacement(t *testing.T) {

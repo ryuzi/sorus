@@ -13,7 +13,7 @@ func TestSettingsHubShowsBalancedCategoryCards(t *testing.T) {
 	expectStatus(t, res, http.StatusOK)
 	for _, href := range []string{
 		`href="/admin/settings/general"`, `href="/admin/settings/theme"`, `href="/admin/publish"`,
-		`href="/admin/settings/ai-integrations"`, `href="/admin/settings/backup"`, `href="/admin/settings/migration"`,
+		`href="/admin/settings/ai"`, `href="/admin/settings/backup"`, `href="/admin/settings/migration"`,
 	} {
 		expectContains(t, res.Body, href)
 	}
@@ -55,10 +55,9 @@ func TestUnifiedSettingsSubnavigation(t *testing.T) {
 		// 公開サーバーの画面も「公開先」の一部なので、左メニューでは「公開先」を選択中にする。
 		{"/admin/settings/remote", "/admin/publish"},
 		{"/admin/settings/operations", "/admin/settings/operations"},
-		// AI の3画面は「AI」1項目（/admin/settings/ai-integrations）にまとめ、どの画面でも選択中にする。
-		{"/admin/settings/ai", "/admin/settings/ai-integrations"},
-		{"/admin/settings/mcp", "/admin/settings/ai-integrations"},
-		{"/admin/settings/ai-integrations", "/admin/settings/ai-integrations"},
+		// AI 設定のどちらのタブでも、左メニューは「AI」を選択中にする。
+		{"/admin/settings/ai", "/admin/settings/ai"},
+		{"/admin/settings/mcp", "/admin/settings/ai"},
 		{"/admin/settings/backup", "/admin/settings/backup"},
 		{"/admin/settings/migration", "/admin/settings/migration"},
 		{"/admin/import", "/admin/settings/migration"},
@@ -80,7 +79,7 @@ func TestUnifiedSettingsSubnavigation(t *testing.T) {
 		nav := res.Body[start : start+end]
 		// 公開サーバーと静的サイトは「公開先」1項目にまとめ、サイト運用は別の項目にする。「スマートフォンで書く」は削除した。
 		for _, href := range []string{`/admin/settings/general`, `/admin/settings/theme`, `/admin/publish`,
-			`/admin/settings/operations`, `/admin/settings/ai-integrations`, `/admin/settings/backup`, `/admin/settings/migration`} {
+			`/admin/settings/operations`, `/admin/settings/ai`, `/admin/settings/backup`, `/admin/settings/migration`} {
 			if !strings.Contains(nav, `href="`+href+`"`) {
 				t.Errorf("%s: settings navigation is missing %s", tc.path, href)
 			}
@@ -91,7 +90,7 @@ func TestUnifiedSettingsSubnavigation(t *testing.T) {
 		if got := strings.Count(nav, `aria-current="page"`); got != 1 {
 			t.Errorf("%s: settings navigation marks %d items as current, want 1", tc.path, got)
 		}
-		expectNotContains(t, nav, `href="/admin/settings/mobile"`, `href="/admin/settings/remote"`, `href="/admin/settings/mcp"`, `href="/admin/settings/ai"`, ">公開サーバー<", "公開サーバー連携", "Public server connection")
+		expectNotContains(t, nav, `href="/admin/settings/mobile"`, `href="/admin/settings/remote"`, `href="/admin/settings/mcp"`, `href="/admin/settings/ai-integrations"`, ">公開サーバー<", "公開サーバー連携", "Public server connection")
 		if !strings.Contains(nav, `href="`+tc.current+`" aria-current="page"`) {
 			t.Errorf("%s: current settings page %s is not marked", tc.path, tc.current)
 		}

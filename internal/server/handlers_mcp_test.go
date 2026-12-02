@@ -57,9 +57,9 @@ func TestMCPTokenLifecycle(t *testing.T) {
 	res := writer.get("/admin/settings/mcp")
 	expectStatus(t, res, http.StatusOK)
 	// 接続先は公開サイトの URL（BaseURL）ではなく、管理画面を開いているこの sorus（mcpEndpointURL）。
-	expectContains(t, res.Body, "まだAPIトークンがありません", env.srv.URL+"/api/mcp", "claude mcp add --transport http sorus",
-		"~/.copilot/mcp-config.json", "&lt;APIトークン&gt;", "ライター")
-	expectNotContains(t, res.Body, testBaseURL+"/api/mcp")
+	expectContains(t, res.Body, "まだAPIトークンがありません", env.srv.URL+"/api/mcp", "ライター",
+		`href="https://sorus.app/ops-mcp"`, "SORUS Docs")
+	expectNotContains(t, res.Body, testBaseURL+"/api/mcp", "claude mcp add", "~/.copilot/mcp-config.json")
 
 	res = writer.postForm("/admin/settings/mcp", url.Values{"name": {"研究室PCの Claude Code"}, "expires": {"30"}})
 	expectStatus(t, res, http.StatusCreated)
@@ -71,8 +71,11 @@ func TestMCPTokenLifecycle(t *testing.T) {
 		t.Fatalf("token not shown:\n%.3000s", res.Body)
 	}
 	raw := m[1]
-	// 接続設定例には発行したトークンがそのまま入る。
-	expectContains(t, res.Body, `Authorization: Bearer `+raw, "研究室PCの Claude Code")
+	// 発行したトークンはコピー用の入力欄にだけ表示する。
+	expectContains(t, res.Body, `data-copy-target="#new-token-value"`, "研究室PCの Claude Code")
+	if count := strings.Count(res.Body, raw); count != 1 {
+		t.Errorf("issued token appears %d times in the response, want 1", count)
+	}
 
 	// DB には SHA-256 ハッシュだけを保存し、生のトークンは保存しない。
 	var row struct {
