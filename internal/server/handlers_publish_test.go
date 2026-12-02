@@ -591,12 +591,11 @@ func TestPublishAdminOnly(t *testing.T) {
 			t.Errorf("%s POST reflect = %d, want 403", u.Username, res.StatusCode)
 		}
 	}
-	// 公開先が無いうちは「サイトに反映」を始めない。ダッシュボードの部分も出さない（204）。
+	// 公開先が無いうちは反映を始めず、管理者に設定を案内する。
 	c := env.loggedIn(admin)
 	expectStatus(t, c.postJSONAccept("/admin/publish/reflect"), http.StatusConflict)
-	expectStatus(t, c.get("/admin/publish/panel"), http.StatusNoContent)
-	// 公開先が決まれば下段に出せるよう、ダッシュボードには下段の枠（中身は空で隠れる）とスクリプトを置く。
-	expectContains(t, c.get("/admin").Body, `data-publish-panel="/admin/publish/panel?compact=1"`, `src="/static/js/reflect.js?v=`)
+	expectContains(t, c.get("/admin/publish/panel").Body, `id="publish-dashboard-setup"`)
+	expectContains(t, c.get("/admin").Body, `data-publish-panel="/admin/publish/panel"`, `src="/static/js/reflect.js?v=`)
 	expectContains(t, c.get("/admin/settings").Body, `href="/admin/publish"`)
 	if js := c.get("/static/js/reflect.js"); js.StatusCode != http.StatusOK || !strings.Contains(js.Body, "/admin/publish/status") {
 		t.Errorf("reflect.js = %d", js.StatusCode)
@@ -880,50 +879,45 @@ func TestDesktopOverdueBlocksLaterScheduledReflect(t *testing.T) {
 	}
 }
 
-// ダッシュボードの「サイトに反映」は1通り。公開先が未設定なら何も出さず（204）、設定済みなら目立つ「サイトに反映」を
-// 出す。以前の版の「はじめに」で保存した立場（desktop_intent）は読まない。
+// 以前の版の「はじめに」で保存した立場（desktop_intent）にかかわらず、公開先の設定状況に応じた案内を出す。
 func TestDesktopPublishPanelIgnoresStoredIntent(t *testing.T) {
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	if err := upsertSetting(env.db, "desktop_intent", "writer"); err != nil {
 		t.Fatal(err)
 	}
-	expectStatus(t, c.get("/admin/publish/panel"), http.StatusNoContent)
+	expectContains(t, c.get("/admin/publish/panel").Body, `id="publish-dashboard-setup"`)
 	saveFolderDestination(t, c, filepath.Join(t.TempDir(), "out"))
 	expectContains(t, c.get("/admin/publish/panel").Body, `id="publish-dashboard-reflect"`, "サイトに反映", `class="btn btn-primary btn-md"`)
 }
 
-// 公開先が未設定なら、ダッシュボードの「サイトに反映」の部分は、上部・下段（compact）・英語の表示・最後の反映が
-// 失敗していたときのどれでも、何も返さない（204・本文なし）。「サイトを公開するには」の案内は出さない。公開先を
-// 決めたら、今までどおり部分を返す。
-func TestPublishPanelEmptyWithoutDestination(t *testing.T) {
+func TestPublishPanelGuidesAdminWithoutDestination(t *testing.T) {
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
-	expectEmpty := func(step string) {
+	expectSetup := func(title string) {
 		t.Helper()
 		for _, path := range []string{"/admin/publish/panel", "/admin/publish/panel?compact=1"} {
 			res := c.get(path)
-			expectStatus(t, res, http.StatusNoContent)
-			if res.Body != "" {
-				t.Errorf("%s: %s body = %q, want empty", step, path, res.Body)
-			}
+			expectStatus(t, res, http.StatusOK)
+			expectContains(t, res.Body, title, `href="/admin/publish" id="publish-dashboard-setup"`)
+			expectNotContains(t, res.Body, `id="publish-dashboard-reflect"`, "できませんでした")
 			if cc := res.Header.Get("Cache-Control"); cc != "no-store" {
-				t.Errorf("%s: %s Cache-Control = %q, want no-store", step, path, cc)
+				t.Errorf("%s Cache-Control = %q, want no-store", path, cc)
 			}
 		}
 	}
-	expectEmpty("no destination")
-	expectNotContains(t, c.get("/admin").Body, "サイトを公開するには", "To publish your site", `id="publish-dashboard-setup"`)
+	expectSetup("サイトを公開するには")
 
-	// 最後の反映が失敗していても、公開先が無ければ出さない。
+	// 公開先が無ければ、前回の反映結果より設定の案内を優先する。
 	st := env.server.publishState()
 	st.mu.Lock()
 	st.last = &publishOutcome{OK: false, FinishedText: "11/18 10:00", Message: "送れませんでした"}
 	st.mu.Unlock()
-	expectEmpty("failed reflect, no destination")
+	expectSetup("サイトを公開するには")
 
 	c.useEnglish()
-	expectEmpty("english")
+	expectSetup("To publish your site")
+	expectNotContains(t, c.get("/admin/publish/panel").Body, "公開先", "サイトを公開するには")
 	c.useJapanese()
 
 	saveFolderDestination(t, c, filepath.Join(t.TempDir(), "out"))

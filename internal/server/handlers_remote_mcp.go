@@ -63,6 +63,11 @@ type mcpRemoteData struct {
 	// OAuth は公開サーバーが OAuth 2.1（PC で表示する確認コードの同意画面）に対応しているか。確認コードは
 	// POST MCPRemoteSettingsPath/login-code で発行する。
 	OAuth bool `json:"oauth"`
+	// NewToken・NewTokenName・NewTokenEndpoint は JS 無効の通常フォーム POST で発行した直後だけ入る、
+	// 一度だけ表示するトークン（HTML 応答用。JSON の一覧・GET には出さない）。
+	NewToken         string `json:"-"`
+	NewTokenName     string `json:"-"`
+	NewTokenEndpoint string `json:"-"`
 }
 
 // registerRemoteMCPRoutes は公開サーバーの MCP 連携の API を登録する。guard はローカルの管理者だけを通す。
@@ -206,17 +211,44 @@ func (s *Server) handleRemoteMCPInfo(c echo.Context) error {
 	return c.JSON(http.StatusOK, d)
 }
 
+// remoteMCPWantsJSON は公開サーバーの MCP 連携の操作を JSON で応えるか（JS の fetch からか）を返す。
+// JS（static/js/mcp_tokens.js）は Accept: application/json を送る。通常のブラウザフォーム POST
+//（Accept: text/html）は HTML の画面を返す（JS 無効でも発行したトークンを一度だけ受け取れる）。
+func remoteMCPWantsJSON(c echo.Context) bool {
+	h := c.Request().Header
+	if strings.Contains(h.Get(echo.HeaderAccept), echo.MIMEApplicationJSON) {
+		return true
+	}
+	return strings.TrimSpace(h.Get("X-Requested-With")) != ""
+}
+
 // handleRemoteMCPTokenCreate は公開サーバーで API トークンを発行し、トークンと公開サーバーの MCP の URL を返す。
 // トークンはこの応答でしか受け取れない（公開サーバーはハッシュだけを保存する）。
+// JS の fetch（Accept: application/json）には従来どおり 201 の JSON で応え、JS 無効の通常フォーム POST
+//（HTML を期待する場合）には発行したトークンを一度だけ表示する HTML（mcp_tokens 画面を no-store で描画）で
+// 応える。どちらも同じトークンを一度だけ発行し、再発行はしない。
 func (s *Server) handleRemoteMCPTokenCreate(c echo.Context) error {
 	lang := language(c)
 	cfg, err := s.remoteMCPConfig(lang)
 	if err != nil {
 		return err
 	}
+	wantJSON := remoteMCPWantsJSON(c)
+	fail := func(code int, msg string) error {
+		if wantJSON {
+			return echo.NewHTTPError(code, msg)
+		}
+		data, derr := s.mcpTokensData(c)
+		if derr != nil {
+			return derr
+		}
+		data.FormName = strings.Join(strings.Fields(c.FormValue("name")), " ")
+		data.FormExpiry = c.FormValue("expires")
+		return s.renderError(c, code, "mcp_tokens", pageTitle(c, "ai_tab_connect"), msg, data)
+	}
 	name, msg := validMCPTokenName(c.FormValue("name"))
 	if msg != "" {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, remoteMCPTokenNameMessage(lang, c.FormValue("name"), msg))
+		return fail(http.StatusUnprocessableEntity, remoteMCPTokenNameMessage(lang, c.FormValue("name"), msg))
 	}
 	days, ok := -1, false
 	for _, e := range mcpTokenExpiries {
@@ -225,16 +257,35 @@ func (s *Server) handleRemoteMCPTokenCreate(c echo.Context) error {
 		}
 	}
 	if !ok {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, remoteMCPText(lang, "有効期限を選択してください", "Choose when the token expires."))
+		return fail(http.StatusUnprocessableEntity, remoteMCPText(lang, "有効期限を選択してください", "Choose when the token expires."))
 	}
 	ctx := c.Request().Context()
 	var out SyncMCPIssueTokenResponse
 	req := SyncRequest{Action: SyncActionMCPIssueToken, MCP: &SyncMCPRequest{Name: name, ExpiresDays: days}}
 	if err := callRemote(ctx, cfg, req, &out); err != nil {
-		return remoteMCPFailure(c, err)
+		if wantJSON {
+			return remoteMCPFailure(c, err)
+		}
+		data, derr := s.mcpTokensData(c)
+		if derr != nil {
+			return derr
+		}
+		data.FormName = name
+		data.FormExpiry = c.FormValue("expires")
+		return s.renderError(c, http.StatusBadGateway, "mcp_tokens", pageTitle(c, "ai_tab_connect"), remoteMCPFailureMessage(err, lang), data)
 	}
 	if out.Action != SyncActionMCPIssueToken || out.Token == "" {
-		return c.JSON(http.StatusBadGateway, map[string]any{"message": remoteMCPUnreadable(lang)})
+		msg := remoteMCPUnreadable(lang)
+		if wantJSON {
+			return c.JSON(http.StatusBadGateway, map[string]any{"message": msg})
+		}
+		data, derr := s.mcpTokensData(c)
+		if derr != nil {
+			return derr
+		}
+		data.FormName = name
+		data.FormExpiry = c.FormValue("expires")
+		return s.renderError(c, http.StatusBadGateway, "mcp_tokens", pageTitle(c, "ai_tab_connect"), msg, data)
 	}
 	endpoint := ""
 	var info SyncMCPInfoResponse
@@ -242,9 +293,23 @@ func (s *Server) handleRemoteMCPTokenCreate(c echo.Context) error {
 		endpoint = remoteMCPEndpoint(cfg, &info)
 	}
 	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	return c.JSON(http.StatusCreated, map[string]any{
-		"id": out.ID, "name": out.Name, "token": out.Token, "expires_at": out.ExpiresAt, "endpoint": endpoint,
-	})
+	if wantJSON {
+		return c.JSON(http.StatusCreated, map[string]any{
+			"id": out.ID, "name": out.Name, "token": out.Token, "expires_at": out.ExpiresAt, "endpoint": endpoint,
+		})
+	}
+	data, err := s.mcpTokensData(c)
+	if err != nil {
+		return err
+	}
+	if data.Remote == nil {
+		return c.JSON(http.StatusCreated, map[string]any{
+			"id": out.ID, "name": out.Name, "token": out.Token, "expires_at": out.ExpiresAt, "endpoint": endpoint,
+		})
+	}
+	data.Remote.NewToken, data.Remote.NewTokenName, data.Remote.NewTokenEndpoint = out.Token, out.Name, endpoint
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+	return s.renderPage(c, http.StatusCreated, "mcp_tokens", pageTitle(c, "ai_tab_connect"), data, "token_created", false)
 }
 
 // handleRemoteMCPTokenRevoke は公開サーバーの API トークンを失効させる。

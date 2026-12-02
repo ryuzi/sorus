@@ -55,9 +55,12 @@ func TestMCPReaderActionsSettings(t *testing.T) {
 	expectContains(t, res.Body, `id="mcp-actions"`, `action="/admin/settings/mcp/actions"`, "AI アプリに任せる操作",
 		"校閲待ちの記事を公開・予約する", "メニューとトップページを変える",
 		`aria-describedby="mcp-action-cms_publish_site-risk"`)
-	// API トークンの発行の後、OAuth の AI アプリ一覧の前に置く。
-	if i, j := strings.Index(res.Body, `id="mcp-actions"`), strings.Index(res.Body, `id="oauth-apps"`); i < 0 || j < 0 || i > j {
-		t.Errorf("mcp-actions at %d, oauth-apps at %d", i, j)
+	// 公開サーバー未接続の PC では、同じ PC への接続案内とトークン発行を先に置く。
+	intro := strings.Index(res.Body, `id="mcp-connect-local"`)
+	issue := strings.Index(res.Body, `id="token-form"`)
+	actions := strings.Index(res.Body, `id="mcp-actions"`)
+	if intro < 0 || issue <= intro || actions <= issue {
+		t.Errorf("want local connection before issue form before reader actions, got %d, %d, %d", intro, issue, actions)
 	}
 	listed := env.mcpToolNames(token)
 	for _, name := range mcp.ReaderActions() {
