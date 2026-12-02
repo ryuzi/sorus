@@ -1,4 +1,4 @@
-{{define "ai_tabs"}}{{$ja := ne .Lang "en"}}{{$sw := .AISwitch}}
+{{define "ai_tabs"}}{{$sw := .AISwitch}}
 {{/* AI 設定の共通スイッチとタブ。管理者には公開サーバーへの反映状況も表示する。 */}}
 <div class="mb-5">
   <h1 id="ai-section-title" class="text-xl font-bold text-neutral-900">{{.T "settings_nav_ai_section"}}</h1>
@@ -84,8 +84,8 @@
 {{end}}
 {{if .AIEnabled}}
 <nav id="ai-tabs" class="publish-tabs {{if $sw}}mt-6{{end}} mb-6" aria-label="{{.T "ai_tabs_label"}}">
-  <a href="/admin/settings/ai" id="ai-tab-ai" class="publish-tab{{if .AtPath "/admin/settings/ai"}} is-current{{end}}"{{if .AtPath "/admin/settings/ai"}} aria-current="page"{{end}}>{{if .User.HasRole "admin"}}{{if $ja}}使用する AI{{else}}AI models{{end}}{{else}}{{.T "ai_tab_style"}}{{end}}</a>
-  <a href="/admin/settings/mcp" id="ai-tab-mcp" class="publish-tab{{if .AtPath "/admin/settings/mcp"}} is-current{{end}}"{{if .AtPath "/admin/settings/mcp"}} aria-current="page"{{end}}>{{if $ja}}外部ツール連携（MCP）{{else}}External tools (MCP){{end}}</a>
+  <a href="/admin/settings/ai" id="ai-tab-ai" class="publish-tab{{if .AtPath "/admin/settings/ai"}} is-current{{end}}"{{if .AtPath "/admin/settings/ai"}} aria-current="page"{{end}}>{{if .User.HasRole "admin"}}{{.T "ai_tab_use"}}{{else}}{{.T "ai_tab_style"}}{{end}}</a>
+  <a href="/admin/settings/mcp" id="ai-tab-mcp" class="publish-tab{{if .AtPath "/admin/settings/mcp"}} is-current{{end}}"{{if .AtPath "/admin/settings/mcp"}} aria-current="page"{{end}}>{{.T "ai_tab_connect"}}</a>
 </nav>
 {{end}}
 {{end}}

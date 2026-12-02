@@ -41,6 +41,11 @@ func TestAISettingsEntrySelectsModels(t *testing.T) {
 		expectContains(t, page.Body, `id="ai-tab-ai" class="publish-tab is-current" aria-current="page">`+tc.models+`</a>`, tc.mcp, "Gemini (Google AI Studio)")
 		expectNotContains(t, page.Body, "無料枠あり", "free tier available")
 		expectContains(t, tagWithID(t, page.Body, "subnav-ai"), `href="/admin/settings/ai" aria-current="page"`)
+
+		mcp := adm.get("/admin/settings/mcp")
+		expectStatus(t, mcp, http.StatusOK)
+		expectContains(t, mcp.Body, `<title>`+tc.mcp+` | `,
+			`id="ai-tab-mcp" class="publish-tab is-current" aria-current="page">`+tc.mcp+`</a>`)
 	}
 }
 
