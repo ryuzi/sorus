@@ -1031,9 +1031,9 @@ func TestMCPServerPagePrioritizesOAuth(t *testing.T) {
 	req.Host = "sorus.example.org"
 	res := adm.do(req)
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `id="mcp-connect-oauth"`, "OAuth 2.1", `value="http://sorus.example.org/api/mcp"`,
-		`<details id="mcp-local-settings"`, "Connect PC tools or the CLI (advanced)", `id="token-form"`)
-	expectNotContainsAny(t, "server MCP", res.Body, `id="remote-mcp"`, "Connect an AI app on this PC")
+	expectContains(t, res.Body, `id="mcp-connect-oauth"`, "Connect via the web or a public server", "OAuth 2.1",
+		`value="http://sorus.example.org/api/mcp"`, `<details id="mcp-local-settings"`, "Connect from PC tools or the CLI", `id="token-form"`)
+	expectNotContainsAny(t, "server MCP", res.Body, `id="remote-mcp"`, "Connect to the desktop app (local)")
 }
 
 func TestMCPIssuedTokenDialogAndFallback(t *testing.T) {

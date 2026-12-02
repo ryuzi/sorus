@@ -4,7 +4,7 @@
     {{template "settings_subnav" $}}
     <div class="min-w-0">
   {{template "ai_tabs" $}}
-  <p id="mcp-description" class="mb-2 text-sm text-neutral-600">
+  <p id="mcp-description" class="mb-5 text-sm text-neutral-600">
     {{$.T "mcp_description"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}AI アプリは、連携を許可した（APIトークンを発行した）あなたの権限（<strong>{{$.T (roleKey $d.Role)}}</strong>）で動作します。{{else}}AI apps act with the permissions of you, the person who allowed the connection or issued the API token (<strong>{{$.T (roleKey $d.Role)}}</strong>).{{end}}</span><span>{{if $ja}}MCP（Model Context Protocol）は、AI アプリが外部のサービスを使うための共通の仕組みです。{{else}}MCP (Model Context Protocol) is a common way for AI apps to use external services.{{end}}</span></span></span>
   </p>
   <p class="mb-5 text-sm text-neutral-600">{{if $ja}}アプリごとの接続手順は <a href="https://sorus.app/ops-mcp" class="font-medium underline">SORUS Docs</a> をご覧ください。{{else}}See <a href="https://sorus.app/ops-mcp" class="font-medium underline">SORUS Docs</a> for setup instructions for each app.{{end}}</p>
