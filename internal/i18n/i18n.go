@@ -180,7 +180,7 @@ var catalog = map[Lang]map[string]string{
 		"sort_updated_desc": "更新日時が新しい順", "sort_updated_asc": "更新日時が古い順", "sort_title_asc": "タイトル順",
 
 		// Dashboard
-		"dashboard_description": "公開記事の閲覧状況です。",
+		"dashboard_description": "やるべきことと、サイトの読まれ方をまとめて確認できます。",
 		"stat_today_views":      "本日のPV", "stat_today_visitors": "本日の訪問者",
 		"stat_yesterday": "昨日 %s", "stat_period_views": "過去%d日のPV",
 		"stat_period_visitors": "過去%d日の訪問者（延べ）",
@@ -1513,7 +1513,7 @@ var catalog = map[Lang]map[string]string{
 		"sort_updated_desc": "Recently updated", "sort_updated_asc": "Least recently updated", "sort_title_asc": "Title (A–Z)",
 
 		// Dashboard
-		"dashboard_description": "Traffic overview for published articles.",
+		"dashboard_description": "See what needs your attention and how people read your site.",
 		"stat_today_views":      "Today's page views", "stat_today_visitors": "Today's unique visitors",
 		"stat_yesterday": "Yesterday %s", "stat_period_views": "Past %d days views",
 		"stat_period_visitors": "Past %d days visitors",
