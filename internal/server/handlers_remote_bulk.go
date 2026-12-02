@@ -48,12 +48,6 @@ const (
 	remoteBulkTimeout = "timeout"
 )
 
-// 一括同期で知らせておくこと（remoteBulkStatus.Notes。表示言語の辞書のキー）。
-const (
-	remoteBulkNoteMediaOld       = "js_bulk_note_media_old"
-	remoteBulkNoteAttachmentsOld = "js_bulk_note_attachments_old"
-)
-
 // remoteBulkStatus は一括同期の状態（/admin/remote/bulk-sync の応答）。
 type remoteBulkStatus struct {
 	Running bool `json:"running"`
@@ -72,7 +66,7 @@ type remoteBulkStatus struct {
 	Images      int `json:"images"`
 	Attachments int `json:"attachments"`
 	Media       int `json:"media"`
-	// Failures は送れなかったもの、Notes は知らせておくこと（公開サーバーが古い など。辞書のキー）。
+	// Failures は送れなかったもの、Notes は知らせておくこと（辞書のキー。今は使わないが空のまま置く）。
 	Failures []remoteBulkFailure `json:"failures"`
 	Notes    []string            `json:"notes"`
 	// Outcome は終わったときの結果（ok・partial・stopped・timeout。送っている間は空）。StopCode は途中でやめた
@@ -224,14 +218,6 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 	})
 	logger := s.echo.Logger
 	var notes []string
-	addNote := func(note string) {
-		for _, n := range notes {
-			if n == note {
-				return
-			}
-		}
-		notes = append(notes, note)
-	}
 
 	// 1. フォトギャラリーの写真（トップページのギャラリーと、公開中の記事の :::gallery のタグ）。
 	tags, err := s.remoteGalleryTags(ctx, frontSectionGalleryTag(s.loadSiteStructure(ctx).FrontSections))
@@ -239,11 +225,7 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 		s.remoteBulk.update(func(st *remoteBulkStatus) { st.Current = "" })
 		var res remoteMediaResult
 		res, err = s.pushRemoteMedia(ctx, cfg, tags)
-		switch {
-		case errors.Is(err, errRemoteMediaUnsupported):
-			addNote(remoteBulkNoteMediaOld)
-			err = nil
-		case err == nil:
+		if err == nil {
 			s.remoteBulk.update(func(st *remoteBulkStatus) { st.Media = res.Records })
 		}
 	}
@@ -300,9 +282,6 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 				st.Failures = append(st.Failures, remoteBulkFailure{Kind: "attachments", ID: a.ID, Title: a.Title, Code: attCode})
 			}
 		})
-		if out.AttachmentsUnsupported {
-			addNote(remoteBulkNoteAttachmentsOld)
-		}
 		if err != nil && remoteAuthFailure(err) {
 			s.finishRemoteBulkSync(notes, remoteBulkStopped, code)
 			return
@@ -310,6 +289,7 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 	}
 	s.finishRemoteBulkSync(notes, "", "")
 }
+
 
 // finishRemoteBulkSync は一括同期を終え、結果を決める。stopped は途中でやめたときの結果（remoteBulkStopped・
 // remoteBulkTimeout。最後まで送ったなら空）、stopCode はその理由の種類（bulkFailureCode と同じ値）。

@@ -22,6 +22,10 @@ func init() {
 	flashMessages[flashRemotePublishConflict] = i18n.Translate(string(i18n.JA), flashRemotePublishConflict)
 	flashKeys[flashRemotePublishConflict] = flashRemotePublishConflict
 	flashErrorKeys[flashRemotePublishConflict] = true
+	// 添付資料だけを送れなかったときの通知。表示言語の辞書から引くため flashKeys にも入れる
+	// （無いと ?flash= が編集画面で捨てられ、失敗が利用者に伝わらない）。
+	flashMessages["remote_published_attachments_failed"] = i18n.Translate(string(i18n.JA), "remote_published_attachments_failed")
+	flashKeys["remote_published_attachments_failed"] = "remote_published_attachments_failed"
 }
 
 // flashRemotePublishConflict は、この PC で公開した記事を公開サーバーへ送ろうとしたが、この PC が最後に送った・取り込んだ後に
@@ -375,15 +379,10 @@ func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *ar
 }
 
 // checkoutRemote は公開サーバーの記事 id に、この PC で編集中の印を付ける（force ならほかの人の印を引き継ぐ）。
-// 印を知らない古い公開サーバー（未対応の action として 400）では印を付けずに成功とする。
+// PC と公開サーバーは同じ版で動かすため、断られたときは成功とせず、エラーを返す。
 func (s *Server) checkoutRemote(ctx context.Context, cfg remoteConfig, id string, force bool) error {
 	var out SyncCheckoutResponse
-	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionCheckout, ArticleID: id, Force: force, ClientID: s.remoteClientID(ctx)}, &out)
-	var re *remoteError
-	if errors.As(err, &re) && re.Status == http.StatusBadRequest {
-		return nil
-	}
-	return err
+	return callRemote(ctx, cfg, SyncRequest{Action: SyncActionCheckout, ArticleID: id, Force: force, ClientID: s.remoteClientID(ctx)}, &out)
 }
 
 // releaseRemoteCheckout は checkoutRemote で付けた印を外す（取り込みに失敗したとき）。失敗してもログに残すだけにする。
@@ -427,10 +426,7 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 		return s.remoteSyncFailure(c, err, a)
 	}
 	key := "remote_resent"
-	switch {
-	case out.AttachmentsUnsupported:
-		key = "remote_published_attachments_old"
-	case out.AttachmentsErr != nil:
+	if out.AttachmentsErr != nil {
 		key = "remote_published_attachments_failed"
 	}
 	return c.JSON(http.StatusOK, map[string]any{"code": key, "message": i18n.Translate(lang, key)})

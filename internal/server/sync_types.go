@@ -598,16 +598,17 @@ type SyncPullArticleResponse struct {
 }
 
 // SyncPendingResponse は fetch_pending の応答。Articles は更新日時の古い順で、該当が無ければ空配列。
+// 4つの一覧（articles・scheduled・drafts・proposals）は必ず送り、空でも [] として出力する（省略しない）。
+// PC 側は欠落（JSON フィールド無し・null）を応答エラーとして拒否する。
 type SyncPendingResponse struct {
 	Action   string               `json:"action"`
 	Articles []SyncPendingArticle `json:"articles"`
 	// Scheduled は予約中の記事（状態が公開で、公開日時が未来）。公開日時の早い順で、該当が無ければ空配列。
-	// 校閲待ちとは別の項目にし、予約を知らない古いローカル CMS には校閲待ちとして出さない。予約を知らない
-	// 古い公開サーバーの応答には無く、読んだ側では nil になる。
+	// 校閲待ちとは別の項目にする。同じ版の公開サーバーは必ず送る（空でも [] を送り、省略しない）。
 	Scheduled []SyncPendingArticle `json:"scheduled"`
 	// Drafts は下書きの記事（更新日時の古い順）。公開サーバーで書かれた下書きを PC で続きから書けるようにする。
-	// 知らない古い公開サーバーの応答には無い。
-	Drafts []SyncPendingArticle `json:"drafts,omitempty"`
+	// 同じ版の公開サーバーは必ず送り、該当が無ければ空配列（[] を送り、省略しない。欠落は PC 側で応答エラーにする）。
+	Drafts []SyncPendingArticle `json:"drafts"`
 	// Proposals は AI アプリからの確認待ちの変更案（PendingProposal）がある公開中の記事（更新日時の古い順）。一覧に載せるのは
 	// 概要だけで、記事の本文と案の中身は空にする（PC は「差分を見て反映」で fetch_proposal を呼んで1件ずつ読む）。
 	Proposals []SyncPendingArticle `json:"proposals"`

@@ -558,12 +558,13 @@ func TestRemoteMCPFromPC(t *testing.T) {
 
 func TestRemoteMCPFailureMessage(t *testing.T) {
 	// 公開サーバーの日本語の文言は、どちらの言語でも画面に出さない。結果コードから PC の言葉に訳す。
-	old := &remoteError{Status: http.StatusBadRequest, Code: remoteCodeInvalidRequest, Message: `未対応の action です: "mcp_info"`}
-	if got := remoteMCPFailureMessage(old, i18n.JA); !strings.Contains(got, "公開サーバーの SORUS を更新") {
-		t.Errorf("old server message = %q", got)
+	// 未対応の action の 400 も、通常のエラーとして止める。
+	denied := &remoteError{Status: http.StatusBadRequest, Code: remoteCodeInvalidRequest, Message: `未対応の action です: "mcp_info"`}
+	if got := remoteMCPFailureMessage(denied, i18n.JA); got != i18n.Translate(string(i18n.JA), "remote_error_invalid_request") {
+		t.Errorf("denied message = %q", got)
 	}
-	if got := remoteMCPFailureMessage(old, i18n.EN); !strings.Contains(got, "update SORUS on the public server") {
-		t.Errorf("old server message (en) = %q", got)
+	if got := remoteMCPFailureMessage(denied, i18n.EN); got != i18n.Translate(string(i18n.EN), "remote_error_invalid_request") {
+		t.Errorf("denied message (en) = %q", got)
 	}
 	for _, lang := range []i18n.Lang{i18n.JA, i18n.EN} {
 		if got := remoteMCPFailureMessage(&remoteError{Status: 0, Code: remoteCodeUnreachable, Message: "サーバー側の接続文面XYZ"}, lang); strings.Contains(got, "サーバー側の接続文面XYZ") {

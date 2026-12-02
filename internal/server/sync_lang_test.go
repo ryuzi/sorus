@@ -306,7 +306,7 @@ func TestSyncResultsFollowPCLanguage(t *testing.T) {
 		for _, key := range []string{"remote_proposal_applied", "remote_proposal_applied_local",
 			"remote_proposal_local_unsent", "remote_proposal_local_failed", "remote_proposal_discarded",
 			"remote_proposal_stale", "remote_proposal_gone", "remote_proposal_failed",
-			"remote_proposal_checked_out", "remote_proposal_server_old"} {
+			"remote_proposal_checked_out"} {
 			jaMsg := i18nTranslate("ja", key)
 			enMsg := i18nTranslate("en", key)
 			if jaMsg == "" || jaMsg == key {

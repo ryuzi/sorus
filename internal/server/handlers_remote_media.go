@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -28,9 +27,6 @@ const (
 	remoteMediaPushDeadline = 5 * time.Minute
 )
 
-// errRemoteMediaUnsupported は公開サーバーの sorus が sync_media を知らない（古い）ことを示す。
-var errRemoteMediaUnsupported = errors.New("remote sync: sync_media is not supported by the public server")
-
 // remoteMediaResult はギャラリーの画像の反映の結果。
 type remoteMediaResult struct {
 	// Records は公開サーバーに保存した（または同じ内容で保存済みだった）記録の数。
@@ -39,8 +35,6 @@ type remoteMediaResult struct {
 	Files int
 	// Untagged は公開サーバーで、このPCでタグを外した（または削除した）ためにタグを外した画像の数。
 	Untagged int
-	// UntagUnsupported は公開サーバーの sorus が古く、タグを外したことを反映できなかったか（応答に untagged が無い）。
-	UntagUnsupported bool
 }
 
 // remoteGalleryTags は「公開サーバーへ反映する」で画像を送るギャラリーのタグを返す。トップページのフォトギャラリーの
@@ -168,7 +162,7 @@ func (s *Server) remoteMediaFor(ctx context.Context, tags []string) (records []S
 // 公開サーバーに無いと言われた画像ファイルを、その記録とともに何回かに分けて送り直す（2回目からの反映では、変わった
 // 記録だけを送る程度の通信で済む）。最初の要求には、タグごとのいまの画像の一覧（TagMediaIDs）も付け、このPCでタグを
 // 外した画像・削除した画像から、公開サーバーでもそのタグを外してもらう（タグの付いた画像が1枚も無くなったタグも送る）。
-// 公開サーバーの sorus が sync_media を知らないときは errRemoteMediaUnsupported を返す。
+// PC と公開サーバーは同じ版で動かすため、応答が読めない・断られたときはエラーを返す。
 func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []string) (remoteMediaResult, error) {
 	var result remoteMediaResult
 	records, files, err := s.remoteMediaFor(ctx, tags)
@@ -182,11 +176,6 @@ func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []s
 	send := func(media []SyncMedia, images []SyncImage, tagIDs map[string][]string) (*SyncMediaResponse, error) {
 		var out SyncMediaResponse
 		err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionSyncMedia, Media: media, Images: images, TagMediaIDs: tagIDs}, &out)
-		var re *remoteError
-		if errors.As(err, &re) && re.Status == http.StatusBadRequest {
-			// sync_media を知らない古い公開サーバーは「未対応の action」として 400 で断る（受け取る側は検査の誤りを 422 で返す）。
-			return nil, errRemoteMediaUnsupported
-		}
 		if err != nil {
 			return nil, err
 		}
@@ -213,8 +202,10 @@ func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []s
 			missing[name] = true
 		}
 		if ids != nil {
+			if out.Untagged == nil {
+				return result, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください"}
+			}
 			result.Untagged = len(out.Untagged)
-			result.UntagUnsupported = out.Untagged == nil
 		}
 	}
 	if len(missing) == 0 {

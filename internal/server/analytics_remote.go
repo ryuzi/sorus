@@ -124,8 +124,8 @@ func remoteAnalyticsFailure(err error) error {
 }
 
 // remoteAnalyticsSupported は公開サーバーが analytics_report に対応しているか（server_info の analytics）を返す。
-// server_info を知らない古い公開サーバーは未対応の action として 400 で断るため、対応していないと分かる（何も変わらない）。
-// 接続できないなど、どちらとも判断できなければ理由付きのエラーを返す。
+// PC と公開サーバーは同じ版で動かすため、server_info の応答が無い・読めない・action が違う・対応していないときは、
+// 無通知の切り替えをせず、通常の接続/応答エラーとして返す。対応の有無が分かる応答は覚えておく。
 func remoteAnalyticsSupported(ctx context.Context, cfg remoteConfig) (bool, error) {
 	key := "probe\x00" + remoteProbeKey(cfg)
 	if v, err, ok := remoteAnalyticsCached(key); ok {
@@ -137,15 +137,17 @@ func remoteAnalyticsSupported(ctx context.Context, cfg remoteConfig) (bool, erro
 	cctx, cancel := context.WithTimeout(ctx, remoteAnalyticsTimeout)
 	defer cancel()
 	var out SyncServerInfoResponse
-	err := callRemote(cctx, cfg, SyncRequest{Action: SyncActionServerInfo}, &out)
-	var re *remoteError
-	switch {
-	case err == nil:
-	case errors.As(err, &re) && re.Status == http.StatusBadRequest:
-		out.Analytics = false
-	default:
+	if err := callRemote(cctx, cfg, SyncRequest{Action: SyncActionServerInfo}, &out); err != nil {
 		err = remoteAnalyticsFailure(err)
 		// 呼び出し側が要求をやめた（ctx が終わった）ための失敗は、公開サーバーの状態ではないため覚えない。
+		if ctx.Err() == nil {
+			rememberRemoteAnalytics(key, nil, err, remoteAnalyticsFailureTTL)
+		}
+		return false, err
+	}
+	if out.Action != SyncActionServerInfo {
+		err := remoteAnalyticsError{key: analyticsNoticeRemoteFailed,
+			err: errors.New("remote analytics: unexpected server_info action")}
 		if ctx.Err() == nil {
 			rememberRemoteAnalytics(key, nil, err, remoteAnalyticsFailureTTL)
 		}
@@ -202,16 +204,18 @@ type remoteAnalyticsProvider struct {
 	permitted bool
 }
 
-// ready は公開サーバーから数字を読めるかを確かめる（server_info。覚えた結果があればそれを使う）。公開サーバーが古く
-// 読み出しに対応していなければ errAnalyticsUnsupported（selectAnalytics はこの出どころを理由も出さずに飛ばし、今までどおりの
-// 画面にする）。対応していて招待のロールでは読めなければ、その理由を返す（analytics_report は送らない）。
+// ready は公開サーバーから数字を読めるかを確かめる（server_info。覚えた結果があればそれを使う）。公開サーバーが
+// 読み出しに対応していない（server_info が無い・読めない・対応していない）ときも、無通知で飛ばさず理由付きの
+// エラーとして返す（selectAnalytics が理由の1行を添えて内蔵の数字に切り替える）。対応していて招待のロールでは
+// 読めなければ、その理由を返す（analytics_report は送らない）。
 func (p remoteAnalyticsProvider) ready(ctx context.Context) error {
 	supported, err := remoteAnalyticsSupported(ctx, p.cfg)
 	switch {
 	case err != nil:
 		return err
 	case !supported:
-		return errAnalyticsUnsupported
+		return remoteAnalyticsError{key: analyticsNoticeRemoteFailed,
+			err: errors.New("remote analytics: the public server does not offer numbers")}
 	case !p.permitted:
 		return remoteAnalyticsError{key: analyticsNoticeRemotePermission}
 	}

@@ -886,13 +886,13 @@ func TestRemoteSiteAccessUnknownIsNeverProtected(t *testing.T) {
 		t.Errorf("connection lost after sending: %+v (requests %s)", r, dropped.requests())
 	}
 
-	// この機能を知らない公開サーバー（未対応の action）。
+	// 未対応の action を返す公開サーバー。版差の案内はせず、通常のエラーとして止める。
 	old := newFakeRemote(t, func(req SyncRequest) (int, string) {
 		return http.StatusBadRequest, `{"message":"未対応の action です: \"` + req.Action + `\""}`
 	})
 	configureFake(t, local, old)
-	expectUnknown("unsupported get", adm.getJSON("/admin/remote/site-access", nil), "対応していない")
-	r = expectUnknown("unsupported save", adm.postJSON("/admin/remote/site-access", siteAccessForm(true, "preview", remoteAccessPass, ""), nil), "対応していない")
+	expectUnknown("unsupported get", adm.getJSON("/admin/remote/site-access", nil), "要求が正しくありません")
+	r = expectUnknown("unsupported save", adm.postJSON("/admin/remote/site-access", siteAccessForm(true, "preview", remoteAccessPass, ""), nil), "要求が正しくありません")
 	if r.OutcomeUnknown {
 		t.Errorf("unsupported save: the request was refused, so the outcome is known")
 	}

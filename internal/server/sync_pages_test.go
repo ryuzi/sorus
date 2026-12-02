@@ -291,26 +291,28 @@ func TestRemoteSettingsPushStructure(t *testing.T) {
 	expectContains(t, home.Body, `<nav class="category-nav" aria-label="メニュー">`, `<a href="/" aria-current="page">研究紹介</a>`, `href="https://www.example.ac.jp/"`,
 		`<h1 id="front-hero-title" class="article-title">研究紹介</h1>`)
 
-	t.Run("old remote is reported", func(t *testing.T) {
-		// サイト構成を知らない公開サーバーは、応答の settings に site_menu を含めない。
+	t.Run("response missing required fields is an error", func(t *testing.T) {
+		// 応答の settings に必須の項目が無いときは、部分成功にせず、結果不明のエラーとして止める。
 		var got SyncRequest
-		old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewDecoder(r.Body).Decode(&got)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"action":"sync_settings","settings":{"site_name":"古い公開サーバー"}}`))
+			_, _ = w.Write([]byte(`{"action":"sync_settings","settings":{"site_name":"項目の足りない公開サーバー"}}`))
 		}))
-		defer old.Close()
+		defer broken.Close()
 		cfg := env.local.server.loadRemoteConfig()
-		cfg.URL = old.URL
+		cfg.URL = broken.URL
 		if err := env.local.server.saveRemoteConfig(cfg); err != nil {
 			t.Fatal(err)
 		}
 		var out struct {
 			Message string `json:"message"`
 		}
-		expectStatus(t, env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-		if !strings.Contains(out.Message, "公開サーバーの SORUS を更新してください") {
-			t.Errorf("message = %q", out.Message)
+		expectStatus(t, env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out), http.StatusBadGateway)
+		for _, want := range []string{"公開サーバーの応答を読み取れませんでした", "反映されたかどうか分かりません"} {
+			if !strings.Contains(out.Message, want) {
+				t.Errorf("message = %q, want it to contain %q", out.Message, want)
+			}
 		}
 		if got.Settings == nil || got.Settings.SiteMenu == nil || len(*got.Settings.SiteMenu) != 2 {
 			t.Errorf("pushed settings = %+v", got.Settings)

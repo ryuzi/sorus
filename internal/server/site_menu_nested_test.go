@@ -575,7 +575,7 @@ func TestRemoteSettingsPushNestedMenu(t *testing.T) {
 			_ = env.local.server.saveRemoteConfig(cfg)
 		}
 	}
-	t.Run("old remote without the footer sitemap", func(t *testing.T) {
+	t.Run("response missing the footer sitemap is an error", func(t *testing.T) {
 		var sent SyncRequest
 		done := point(func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewDecoder(r.Body).Decode(&sent)
@@ -586,16 +586,19 @@ func TestRemoteSettingsPushNestedMenu(t *testing.T) {
 		var out struct {
 			Message string `json:"message"`
 		}
-		env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out)
-		if !strings.Contains(out.Message, "メニューのドロップダウン（子項目）とフッターのサイトマップは反映されていません") {
-			t.Errorf("message = %q", out.Message)
+		res := env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out)
+		expectStatus(t, res, http.StatusBadGateway)
+		for _, want := range []string{"公開サーバーの応答を読み取れませんでした", "反映されたかどうか分かりません"} {
+			if !strings.Contains(out.Message, want) {
+				t.Errorf("message = %q, want it to contain %q", out.Message, want)
+			}
 		}
 		if sent.Settings == nil || sent.Settings.SiteFooterMenu == nil || !reflect.DeepEqual(*sent.Settings.SiteFooterMenu, local.FooterMenu) ||
 			sent.Settings.SiteMenu == nil || !reflect.DeepEqual(*sent.Settings.SiteMenu, local.Menu) {
 			t.Errorf("sent = %+v", sent.Settings)
 		}
 	})
-	t.Run("old remote rejecting heading-only items", func(t *testing.T) {
+	t.Run("remote rejecting heading-only items", func(t *testing.T) {
 		done := point(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnprocessableEntity)
@@ -606,8 +609,8 @@ func TestRemoteSettingsPushNestedMenu(t *testing.T) {
 			Message string `json:"message"`
 		}
 		env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out)
-		// 公開サーバーの文言（種類「group」は使えません）は出さず、結果コードの訳と PC 側の補足（ネストメニュー）で伝える。
-		if !strings.Contains(out.Message, "要求が正しくありません") || !strings.Contains(out.Message, "メニューのドロップダウン（子項目）") {
+		// 公開サーバーの文言（種類「group」は使えません）は出さず、結果コードの訳と何も変わっていないことで伝える。
+		if !strings.Contains(out.Message, "要求が正しくありません") || !strings.Contains(out.Message, "公開サーバーの設定とテーマは変更されていません") {
 			t.Errorf("message = %q", out.Message)
 		}
 		if strings.Contains(out.Message, "種類「group」は使えません") {

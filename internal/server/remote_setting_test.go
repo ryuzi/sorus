@@ -21,7 +21,6 @@ import (
 func TestRemoteSettingFailure(t *testing.T) {
 	tr := func(key string) string { return i18n.Translate(string(i18n.EN), key) }
 	join := func(a, b string) string { return a + " " + tr(b) }
-	unsupported := &remoteError{Status: http.StatusBadRequest, Message: `未対応の action です: "get_x"`}
 	unreadable := &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable}
 	badJSON := &remoteError{Status: http.StatusOK, Message: "raw unreadable"}
 	// 公開サーバーとの通信の失敗は、公開サーバーの応答の文言ではなく結果コードで運ぶ
@@ -29,6 +28,7 @@ func TestRemoteSettingFailure(t *testing.T) {
 	gone := &remoteError{Status: 0, Code: remoteCodeUnreachable, Message: "offline"}
 	broken := &remoteError{Status: http.StatusBadGateway, Code: remoteCodeServerError, Message: "bad gateway"}
 	refused := &remoteError{Status: http.StatusUnprocessableEntity, Code: remoteCodeInvalidRequest, Message: "refused"}
+	unknownAction := &remoteError{Status: http.StatusBadRequest, Message: `未対応の action です: "get_x"`}
 	cases := []struct {
 		name    string
 		rs      remoteSetting
@@ -37,9 +37,9 @@ func TestRemoteSettingFailure(t *testing.T) {
 		message string
 		unknown bool
 	}{
-		{"old server on read", siteAccessRemote, unsupported, remotePhaseRead, tr("remote_access_unsupported"), false},
-		{"old server after send", maintenanceRemote, unsupported, remotePhaseSent,
-			join(tr("remote_maint_unsupported"), "remote_maint_not_changed"), false},
+		{"unknown action on read", siteAccessRemote, unknownAction, remotePhaseRead, tr("remote_error_invalid_request"), false},
+		{"unknown action after send", maintenanceRemote, unknownAction, remotePhaseSent,
+			join(tr("remote_error_invalid_request"), "remote_maint_not_changed"), false},
 		{"other server on read", maintenanceRemote, unreadable, remotePhaseRead, tr("remote_access_unreadable"), false},
 		{"unreadable after send", siteAccessRemote, unreadable, remotePhaseSent,
 			join(tr("remote_access_unreadable"), "remote_access_outcome_unknown"), true},
@@ -64,8 +64,8 @@ func TestRemoteSettingFailure(t *testing.T) {
 	}
 }
 
-// 公開サーバーへの1回の要求: 送った action の応答でなければ（別のサーバーなど）読み取れない応答とし、未対応の action は
-// 古い公開サーバーとして見分ける。
+// 公開サーバーへの1回の要求: 送った action の応答でなければ（別のサーバーなど）読み取れない応答とする。
+// 未対応の action の 400 も、通常のエラーとしてそのまま返す。
 func TestCallRemoteSetting(t *testing.T) {
 	f := newFakeRemote(t, func(req SyncRequest) (int, string) {
 		switch req.Action {
@@ -94,11 +94,8 @@ func TestCallRemoteSetting(t *testing.T) {
 	}
 
 	err = callRemoteSetting(ctx, cfg, SyncRequest{Action: "get_new_thing"}, &other, func() bool { return true })
-	if !errors.As(err, &re) || !remoteActionUnsupported(re) {
-		t.Fatalf("unknown action: err = %v, want an unsupported action", err)
-	}
-	if remoteActionUnsupported(&remoteError{Status: http.StatusBadRequest, Message: "入力が正しくありません"}) {
-		t.Fatal("a plain 400 must not be taken as an old public server")
+	if !errors.As(err, &re) || re.Status != http.StatusBadRequest {
+		t.Fatalf("unknown action: err = %v, want the 400 remoteError", err)
 	}
 }
 

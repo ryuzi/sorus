@@ -15,9 +15,6 @@ import (
 	"sorus/internal/article"
 )
 
-// errRemoteAttachmentsUnsupported は公開サーバーの sorus が sync_attachments を知らない（古い）ことを示す。
-var errRemoteAttachmentsUnsupported = errors.New("remote sync: sync_attachments is not supported by the public server")
-
 // remoteAttachmentTimeout は添付資料1件を送る要求の制限時間。30MB の PDF を遅い回線で送っても間に合う長さにする。
 const remoteAttachmentTimeout = 5 * time.Minute
 
@@ -66,8 +63,7 @@ func (s *Server) localAttachmentsFor(ctx context.Context, articleID string) ([]r
 // pushRemoteAttachments は記事 a の添付資料を公開サーバーへ送る。記事は公開サーバーにすでにある（publish_article の後）こと。
 // remoteCount は公開サーバーにあるその記事の添付資料の数（publish_article の応答。分からなければ nil）。この PC にも
 // 公開サーバーにも添付資料が無ければ、消すものも送るものも無いため要求を送らない（一括同期の要求の数を減らす）。
-// 公開サーバーの sorus が sync_attachments を知らないときは errRemoteAttachmentsUnsupported を返す（記事に添付資料が
-// 無ければ、古い公開サーバーでも何もせずに成功とする）。
+// PC と公開サーバーは同じ版で動かすため、断られたときは成功とせず、エラーを返す。
 func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a *article.Article, remoteCount *int) (remoteAttachmentResult, error) {
 	var result remoteAttachmentResult
 	local, err := s.localAttachmentsFor(ctx, a.ID)
@@ -83,10 +79,6 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 		var out SyncAttachmentsResponse
 		err := callRemoteWith(ctx, client, cfg, SyncRequest{Action: SyncActionSyncAttachments, ArticleID: a.ID,
 			Attachments: items, PruneAttachments: prune}, &out)
-		var re *remoteError
-		if errors.As(err, &re) && re.Status == http.StatusBadRequest && remoteUnknownAction(re) {
-			return nil, errRemoteAttachmentsUnsupported
-		}
 		if err != nil {
 			return nil, err
 		}
@@ -102,9 +94,6 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 		records[i] = l.SyncAttachment
 	}
 	out, err := send(records, true)
-	if errors.Is(err, errRemoteAttachmentsUnsupported) && len(local) == 0 {
-		return result, nil
-	}
 	if err != nil {
 		return result, err
 	}
@@ -151,12 +140,6 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 		result.Files++
 	}
 	return result, nil
-}
-
-// remoteUnknownAction は公開サーバーの 400 の応答が「未対応の action」（古い公開サーバー）か。受け取る側の検査の誤りは
-// 422 で返すため、400 はほぼ未対応の action だが、メッセージでも確かめる。
-func remoteUnknownAction(re *remoteError) bool {
-	return re.Status == http.StatusBadRequest
 }
 
 // remoteAttachmentHTTPClient は添付資料のファイルを送る HTTP クライアント（制限時間を延ばす）。

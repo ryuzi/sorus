@@ -513,14 +513,14 @@ func TestRemoteMaintenanceApplyFailuresAreNeverSuccess(t *testing.T) {
 		})
 	}
 
-	t.Run("unsupported action", func(t *testing.T) {
+	t.Run("refused action", func(t *testing.T) {
 		calls := 0
 		f := newFakeRemote(t, func(req SyncRequest) (int, string) {
 			calls++
 			return http.StatusBadRequest, `{"message":"未対応の action です: \"` + req.Action + `\""}`
 		})
 		configureFake(t, local, f)
-		r := expectApplyUnknown(t, "POST apply", adm.postJSON("/admin/remote/maintenance/apply", url.Values{}, nil), "SORUS を更新してください", false)
+		r := expectApplyUnknown(t, "POST apply", adm.postJSON("/admin/remote/maintenance/apply", url.Values{}, nil), "要求が正しくありません", false)
 		expectContains(t, r.Message, "画面は反映していません")
 		if calls != 1 {
 			t.Errorf("requests = %d, want 1 (no automatic retry)", calls)

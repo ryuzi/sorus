@@ -13,7 +13,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -45,7 +44,6 @@ func init() {
 		"ai_integrations_revoked":   "AI機能を止め、許可済みのAIアプリの連携とAPIトークンを解除しました",
 		"ai_integrations_forced":    "AI機能はサーバーの環境変数で止められているため、変えられません",
 		"remote_joined_ai_off":      "公開サーバーに参加しました。AI機能がOFFのため、公開サーバーの外部AI連携も止めました",
-		"remote_joined_ai_old":      "公開サーバーに参加しました",
 		"remote_joined_ai_failed":   "公開サーバーに参加しました",
 	} {
 		flashMessages[key] = msg
@@ -53,10 +51,9 @@ func init() {
 	}
 }
 
-// remoteAIState は最後に公開サーバーへ反映したときの、公開サーバーの AI 機能の状態。
+// remoteAIState は最後に公開サーバーへ反映したときの、公開サーバーの AI 機能の状態。PC と公開サーバーは
+// 同じ版で動かすため、古い版向けの区分は持たない。
 type remoteAIState struct {
-	// Old は公開サーバーの sorus が古く、AI 機能の ON/OFF を受け取れなかったか。
-	Old bool `json:"old,omitempty"`
 	// Enabled は公開サーバーで AI 機能（外部 AI 連携を含む）が使えるか。ForcedOff は公開サーバーの環境変数で OFF に固定されているか。
 	Enabled   bool      `json:"enabled"`
 	ForcedOff bool      `json:"forced_off,omitempty"`
@@ -104,14 +101,11 @@ func (s *Server) setRemoteRevokeMCPPending(on bool) error {
 
 // remoteAIResultNote は「公開サーバーへ反映する」の応答 out から、AI 機能の ON/OFF の反映の結果を記録し、結果の文に足す文を
 // 返す（足すことが無ければ空）。aiOn はこの PC が送った値、revoke は外部 AI 連携の取り消しを頼んだか。
+// PC と公開サーバーは同じ版で動かすため、応答には AIEnabled が必ず入る（無いときは呼び出し側でエラーにする）。
 func (s *Server) remoteAIResultNote(c echo.Context, out SyncSettingsResponse, aiOn, revoke bool) string {
 	got := out.Settings.AIEnabled
 	if got == nil {
-		s.saveRemoteAIState(c, remoteAIState{Old: true})
-		if aiOn {
-			return "。公開サーバーの SORUS が古いため、AI 機能の ON/OFF は反映されていません。公開サーバーの SORUS を更新してください"
-		}
-		return "。公開サーバーの SORUS が古いため、AI 機能の OFF は反映されていません（公開サーバーの外部 AI 連携は動いたままです）。公開サーバーの SORUS を更新してください"
+		return ""
 	}
 	s.saveRemoteAIState(c, remoteAIState{Enabled: *got, ForcedOff: out.Settings.AIForcedOff})
 	note := ""
@@ -146,12 +140,12 @@ func (s *Server) syncRemoteAIOnJoin(c echo.Context, cfg remoteConfig, role auth.
 	defer cancel()
 	var out SyncSettingsResponse
 	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{AIEnabled: &aiOn}}, &out)
-	var re *remoteError
 	switch {
-	case errors.As(err, &re) && re.Status == http.StatusBadRequest, err == nil && out.Settings.AIEnabled == nil:
-		// AI 機能の同期を知らない古い公開サーバーは、ai_enabled を無視して「更新する設定が無い」と断る。
-		s.saveRemoteAIState(c, remoteAIState{Old: true})
-		return "remote_joined_ai_old"
+	case err == nil && out.Settings.AIEnabled == nil:
+		// PC と公開サーバーは同じ版で動かすため、応答に AIEnabled が無いときは送れなかったものとして扱う。
+		c.Logger().Warnf("remote join: the public server did not return the AI state")
+		s.markRemoteDirty(c, remoteDirtyGeneral)
+		return "remote_joined_ai_failed"
 	case err != nil:
 		c.Logger().Warnf("remote join: sync the AI switch: %v", err)
 		// 送れなかった AI 機能の ON/OFF は、共通バナーの「公開サーバーへ反映する」で送れるよう未反映として残す。
@@ -186,7 +180,7 @@ type aiIntegrationsData struct {
 
 // RemoteMatches は公開サーバーの AI 機能の状態が、この PC の設定と同じか（反映済みか）。
 func (d aiIntegrationsData) RemoteMatches() bool {
-	return d.RemoteState != nil && !d.RemoteState.Old && !d.RemoteDirty && !d.RevokePending &&
+	return d.RemoteState != nil && !d.RemoteDirty && !d.RevokePending &&
 		(d.RemoteState.Enabled == d.AIEnabledSetting || (d.AIEnabledSetting && d.RemoteState.ForcedOff))
 }
 

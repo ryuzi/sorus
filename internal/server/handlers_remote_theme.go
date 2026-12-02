@@ -27,8 +27,8 @@ import (
 // テーマが独自テーマなら、公開サーバーが使うファイルを Zip にして sync_settings の ThemePackage として送る。
 // 公開サーバーは受け取ったテーマを検証・配置し、設定とともに再起動なしで適用する（handlers_sync_theme.go）。
 //
-// 送る前に server_info で公開サーバーが ThemePackage を受け取れるかを確かめ、受け取れない古い公開サーバーには
-// 何も送らない（古い公開サーバーは ThemePackage を無視して設定だけを変えてしまうため）。
+// 送る前に server_info で公開サーバーが ThemePackage を受け取れるかを確かめ、受け取れないときは
+// 何も送らずにエラーを返す。
 
 const (
 	// remoteThemePushTimeout は独自テーマのファイルを含む sync_settings の1回の要求の制限時間。Zip は最大 10MB
@@ -172,7 +172,8 @@ func addThemeFile(zw *zip.Writer, dir, rel string, budget int64) (int64, error) 
 
 // checkRemoteThemeSupport は公開サーバーが独自テーマのファイル（ThemePackage）を受け取れるかを server_info で確かめる。
 // 受け取れない・確かめられないときは、利用者に見せる失敗（settingsPushResult）を返す。どちらも何も送っていない。
-// 文言は lang の言葉で結果コードから引き、公開サーバーの応答の文言は利用者には見せない。
+// 文言は lang の言葉で結果コードから引き、公開サーバーの応答の文言は利用者には見せない。PC と公開サーバーは
+// 同じ版で動かすため、古い版向けの専用の文は持たず、通常のエラーとして止める。
 func checkRemoteThemeSupport(ctx context.Context, cfg remoteConfig, pkg *SyncThemePackage, label, lang string) *settingsPushResult {
 	var info SyncServerInfoResponse
 	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionServerInfo}, &info)
@@ -181,11 +182,12 @@ func checkRemoteThemeSupport(ctx context.Context, cfg remoteConfig, pkg *SyncThe
 	if errors.As(err, &re) {
 		status = re.Status
 	}
-	old := re != nil && remoteActionUnsupported(re)
 	switch {
-	case old || (err == nil && (info.Action != SyncActionServerInfo || !info.CustomThemes)):
+	case err == nil && (info.Action != SyncActionServerInfo || !info.CustomThemes):
+		// 事前確認で受け取れないと分かった・確かめられないときは、sync_settings をまだ送っていないため、
+		// 反映済みを示す文言は使わず、未送信の旨をそのまま伝える。
 		return &settingsPushResult{status: http.StatusBadGateway, NotSent: true, RemoteStatus: status,
-			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_old_server_theme", label), i18n.Translate(lang, "remote_push_not_sent"))}
+			Message: i18n.Translate(lang, "remote_push_theme_not_supported", label)}
 	case err != nil:
 		return settingsPushFailure(lang, err, false)
 	case info.MaxThemePackageBytes > 0 && int64(len(pkg.Archive)) > info.MaxThemePackageBytes:

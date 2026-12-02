@@ -29,11 +29,8 @@ import (
 //     変わっていれば（記録が無いときも）何も変えず、次にこの記事を送るときの食い違いの画面（base_updated_at の 409）で、
 //     どちらを残すかを選んでもらう。
 
-// errRemoteServerOld は、公開サーバーの SORUS が古く、変更案を1件ずつ読めない（fetch_proposal を知らない）ことを示す。
-var errRemoteServerOld = errors.New("server: the publish server does not support fetch_proposal")
-
 // remoteProposalFor は公開サーバーの記事 id を、届いている変更案の中身（PendingProposal）と版とともに返す。案が無ければ
-// （記事が無いときも）nil。公開サーバーが fetch_proposal を知らなければ errRemoteServerOld。
+// （記事が無いときも）nil。PC と公開サーバーは同じ版で動かすため、断られたときはエラーを返す。
 func (s *Server) remoteProposalFor(ctx context.Context, cfg remoteConfig, id string) (*SyncPendingArticle, error) {
 	var out SyncProposalResponse
 	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchProposal, ArticleID: id}, &out)
@@ -46,8 +43,6 @@ func (s *Server) remoteProposalFor(ctx context.Context, cfg remoteConfig, id str
 		return &out.Article, nil
 	case errors.As(err, &re) && re.Status == http.StatusNotFound:
 		return nil, nil
-	case errors.As(err, &re) && re.Status == http.StatusBadRequest:
-		return nil, errRemoteServerOld
 	}
 	return nil, err
 }
@@ -124,14 +119,12 @@ func (s *Server) handleRemoteResolveProposal(c echo.Context) error {
 }
 
 // remoteProposalFailure は公開サーバーの案の反映・破棄の失敗 err を、通知付きの移動にする。差分を見せた後に記事か案が
-// 変わっていた（409）なら最新の差分の画面へ、案がもう無い（404）なら「届いた原稿」へ、公開サーバーが古ければ更新の案内を
-// 添えて「届いた原稿」へ、ほかの PC で編集中なら差分の画面へ（そのわけを添えて）、それ以外（つながらないなど）は差分の画面へ戻す。
+// 変わっていた（409）なら最新の差分の画面へ、案がもう無い（404）なら「届いた原稿」へ、ほかの PC で編集中なら
+// 差分の画面へ（そのわけを添えて）、それ以外（つながらないなど）は差分の画面へ戻す。
 func (s *Server) remoteProposalFailure(c echo.Context, id string, err error) error {
 	var re *remoteError
 	isRemote := errors.As(err, &re)
 	switch {
-	case errors.Is(err, errRemoteServerOld):
-		return c.Redirect(http.StatusSeeOther, "/admin/manuscripts?flash="+flashRemoteProposalServerOld)
 	case isRemote && re.Status == http.StatusConflict && re.Code == SyncCheckedOutCode:
 		return c.Redirect(http.StatusSeeOther, manuscriptProposalURL(id)+"?flash="+flashRemoteProposalCheckedOut)
 	case isRemote && re.Status == http.StatusConflict:

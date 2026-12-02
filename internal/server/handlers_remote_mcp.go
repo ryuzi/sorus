@@ -82,7 +82,7 @@ func remoteMCPText(lang i18n.Lang, ja, en string) string {
 	return ja
 }
 
-// remoteMCPUnreadable は公開サーバーの応答が読めない（古い公開サーバーなど）ときの文。
+// remoteMCPUnreadable は公開サーバーの応答が読めないときの文。
 func remoteMCPUnreadable(lang i18n.Lang) string {
 	return remoteMCPText(lang, "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください",
 		"Could not read the public server's response. Please update SORUS on the public server.")
@@ -116,15 +116,12 @@ func (s *Server) remoteMCPConfig(lang i18n.Lang) (remoteConfig, error) {
 
 // remoteMCPFailureMessage は公開サーバーとの通信の失敗を、利用者に見せる文（lang の言葉）にする。文言は結果コード
 // からこの PC の辞書で引く。公開サーバーが書いた理由（re.Message・ServerMessage）はログにだけ残し、画面には出さない。
-// MCP 連携を知らない古い公開サーバー（未対応の action）だけは、更新を案内する専用の文にする。
+// PC と公開サーバーは同じ版で動かすため、古い版向けの専用の文は持たず、通常のエラーとして止める。
 func remoteMCPFailureMessage(err error, lang i18n.Lang) string {
 	var re *remoteError
 	if !errors.As(err, &re) {
 		return remoteMCPText(lang, "公開サーバーの MCP 連携の情報を取得できませんでした",
 			"Could not get the MCP integration information from the public server.")
-	}
-	if remoteActionUnsupported(re) {
-		return i18n.Translate(string(lang), "remote_mcp_unsupported")
 	}
 	return remoteErrorText(string(lang), re.Status, syncResultCode(re.Status, re.Code))
 }

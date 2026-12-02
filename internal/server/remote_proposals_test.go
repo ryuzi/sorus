@@ -506,9 +506,9 @@ func TestRemoteTranslationProposalShowsSource(t *testing.T) {
 		"反映しても、この翻訳は「要更新」のままです")
 }
 
-// 公開サーバーの SORUS が古く、変更案を1件ずつ読めない（fetch_proposal を知らない）ときは、別の方法に切り替えず、公開サーバーの
-// 更新をふつうの言葉で案内する。何も変えない。
-func TestRemoteProposalAsksToUpdateOldServer(t *testing.T) {
+// 公開サーバーが fetch_proposal を断る（必須の応答が無い）ときは、別の方法に切り替えず、通常のエラーとして止める。
+// 何も変えない。
+func TestRemoteProposalFailsWhenFetchRefused(t *testing.T) {
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	const id = "live-1"
@@ -516,22 +516,22 @@ func TestRemoteProposalAsksToUpdateOldServer(t *testing.T) {
 	seedRemoteLiveProposal(t, e, id, proposalA, mcp.ProposalChanges{Title: newTitle("AI の題")})
 	_, action, form := openRemoteProposal(t, ed, id)
 
-	old := newOldProposalServer(t, e.remote)
+	old := newRefusingProposalServer(t, e.remote)
 	cfg := e.local.server.loadRemoteConfig()
 	cfg.URL = old.URL
 	if err := e.local.server.saveRemoteConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	loc := expectRedirect(t, ed.get(manuscriptProposalURL(id)), "/admin/manuscripts?flash=remote_proposal_server_old")
-	expectContains(t, ed.get(loc).Body, "公開サーバーの SORUS を更新してください")
-	expectRedirect(t, submitProposal(ed, action, form, SyncProposalAccept), "/admin/manuscripts?flash=remote_proposal_server_old")
+	loc := expectRedirect(t, ed.get(manuscriptProposalURL(id)), "/admin/manuscripts")
+	expectStatus(t, ed.get(loc), http.StatusOK)
+	expectRedirect(t, submitProposal(ed, action, form, SyncProposalAccept), manuscriptProposalURL(id)+"?flash="+flashRemoteProposalFailed)
 	if ra := e.remote.getArticle(id); ra.Title != "公開中の記事" || !e.remote.hasProposal(id) {
-		t.Errorf("old server request changed something: %+v", ra)
+		t.Errorf("refused request changed something: %+v", ra)
 	}
 }
 
-// newOldProposalServer は fetch_proposal を知らない古い公開サーバーを模す（未対応の action として 400 で断り、ほかは中継する）。
-func newOldProposalServer(t *testing.T, remote *syncEnv) *httptest.Server {
+// newRefusingProposalServer は fetch_proposal を断る公開サーバーを模す（400 で断り、ほかは中継する）。
+func newRefusingProposalServer(t *testing.T, remote *syncEnv) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)

@@ -204,7 +204,7 @@ func TestRemotePushBuiltinThemeSendsNoFiles(t *testing.T) {
 	local, _ := newCustomThemeEnv(t, nil)
 	local.setTheme("news")
 	fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
-		return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"news","site_menu":[],"front_cards":[]}}`
+		return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"news","site_menu":[],"site_footer_menu":[],"front_sections":[],"show_author":true,"ai_enabled":true}}`
 	})
 	configureFake(t, local, fake)
 	pushRemoteSettings(t, local.loggedIn(admin), http.StatusOK)
@@ -558,31 +558,70 @@ func TestRemotePushRejectsUnsendableThemeLocally(t *testing.T) {
 
 // 公開サーバーの sorus が古く、独自テーマのファイルを受け取れないときは、設定も送らずに更新を案内する
 // （古い公開サーバーはテーマのファイルを無視して設定だけを変えてしまうため）。
-func TestRemotePushCustomThemeToOldServer(t *testing.T) {
-	for name, info := range map[string]func() (int, string){
-		"server_info unknown": func() (int, string) {
-			return http.StatusBadRequest, `{"message":"未対応の action です: \"server_info\""}`
-		},
-		"no custom_themes": func() (int, string) { return http.StatusOK, `{"action":"server_info","schedule":true}` },
+// 独自テーマの受け取りに対応していない公開サーバーには、テーマのファイルを送らず、何も変えずに止める。
+func TestRemotePushCustomThemeWithoutSupport(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		info func() (int, string)
+		want []string
+	}{
+		{"server_info unknown",
+			func() (int, string) {
+				return http.StatusBadRequest, `{"message":"未対応の action です: \"server_info\""}`
+			},
+			[]string{"要求が正しくありません", "公開サーバーの設定とテーマは変更していません。"}},
+		{"no custom_themes",
+			func() (int, string) { return http.StatusOK, `{"action":"server_info","schedule":true}` },
+			[]string{"受け取れるか確認できなかった", "ペーパー", "公開サーバーの設定とテーマは変更していません", "公開サーバーの SORUS を更新"}},
+		{"action mismatch",
+			func() (int, string) {
+				return http.StatusOK, `{"action":"server_info_old","schedule":true,"custom_themes":true}`
+			},
+			[]string{"受け取れるか確認できなかった", "ペーパー", "公開サーバーの設定とテーマは変更していません"}},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			local, _ := newCustomThemeEnv(t, func(dir string) { writeTestTheme(t, dir, "paper", "ペーパー") })
 			local.setTheme("paper")
 			fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
 				if req.Action == SyncActionServerInfo {
-					return info()
+					return tc.info()
 				}
 				return http.StatusOK, `{"action":"sync_settings","settings":{"site_menu":[],"front_cards":[]}}`
 			})
 			configureFake(t, local, fake)
 			res := local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, nil)
 			expectStatus(t, res, http.StatusBadGateway)
-			expectContains(t, jsonMessage(t, res), "公開サーバーの SORUS が古い", "ペーパー", "更新", "公開サーバーの設定とテーマは変更していません。")
+			msg := jsonMessage(t, res)
+			expectContains(t, msg, tc.want...)
+			// 事前確認で止めたときは「反映しました」とは言わず、sync_settings も送らない。
+			expectNotContains(t, msg, "反映しました")
 			if seen := fake.requests(); strings.Contains(seen, SyncActionSyncSettings) {
-				t.Errorf("settings were sent to an old server: %.300s", seen)
+				t.Errorf("settings were sent to an unsupported server: %.300s", seen)
 			}
 		})
 	}
+	t.Run("english precheck failure is not sent", func(t *testing.T) {
+		local, _ := newCustomThemeEnv(t, func(dir string) { writeTestTheme(t, dir, "paper", "ペーパー") })
+		local.setTheme("paper")
+		fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
+			if req.Action == SyncActionServerInfo {
+				return http.StatusOK, `{"action":"server_info","schedule":true}`
+			}
+			return http.StatusOK, `{"action":"sync_settings","settings":{"site_menu":[],"front_cards":[]}}`
+		})
+		configureFake(t, local, fake)
+		en := local.loggedIn(admin)
+		en.useEnglish()
+		res := en.postJSON("/admin/remote/settings/push", nil, nil)
+		expectStatus(t, res, http.StatusBadGateway)
+		msg := jsonMessage(t, res)
+		expectContains(t, msg, "could not confirm that the public server can receive",
+			"were not changed", "Update SORUS on the public server")
+		expectNotContains(t, msg, "were pushed")
+		if seen := fake.requests(); strings.Contains(seen, SyncActionSyncSettings) {
+			t.Errorf("settings were sent to an unsupported server: %.300s", seen)
+		}
+	})
 }
 
 // 通信に失敗したときは、何も変わっていないのか、反映されたかどうか分からないのかを伝える。分からないときは

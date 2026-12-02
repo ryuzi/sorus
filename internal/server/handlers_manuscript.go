@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -27,14 +26,13 @@ func init() {
 	}
 	for _, key := range []string{flashRemoteProposalApplied, flashRemoteProposalAppliedLocal, flashRemoteProposalLocalUnsent,
 		flashRemoteProposalLocalFailed, flashRemoteProposalDiscarded, flashRemoteProposalStale, flashRemoteProposalGone,
-		flashRemoteProposalFailed, flashRemoteProposalCheckedOut, flashRemoteProposalServerOld} {
+		flashRemoteProposalFailed, flashRemoteProposalCheckedOut} {
 		flashMessages[key] = i18n.Translate(string(i18n.JA), key)
 		flashKeys[key] = key
 	}
 	flashErrorKeys[flashRemoteProposalStale] = true
 	flashErrorKeys[flashRemoteProposalFailed] = true
 	flashErrorKeys[flashRemoteProposalCheckedOut] = true
-	flashErrorKeys[flashRemoteProposalServerOld] = true
 }
 
 // 公開サーバーの変更案の操作の結果を知らせる通知のキー（?flash=。remote_proposals.go）。
@@ -56,8 +54,6 @@ const (
 	flashRemoteProposalFailed = "remote_proposal_failed"
 	// flashRemoteProposalCheckedOut は、公開サーバーの記事をほかの PC で編集中のため反映しなかった。
 	flashRemoteProposalCheckedOut = "remote_proposal_checked_out"
-	// flashRemoteProposalServerOld は公開サーバーの SORUS が古く、変更案を確かめられない（公開サーバーの更新を案内する）。
-	flashRemoteProposalServerOld = "remote_proposal_server_old"
 )
 
 // registerManuscriptRoutes は「届いた原稿」（公開サーバーの校閲待ちの原稿を確かめて、この PC に受け取る画面）を、
@@ -262,9 +258,9 @@ func compactDiff(rows []diffRow, context int) []inboxDiffLine {
 // inboxData は manuscripts.html に渡すデータ。
 type inboxData struct {
 	Items []inboxItem
-	// Drafts は公開サーバーで作成中の下書き（下書きを返さない古い公開サーバーでは空）。
+	// Drafts は公開サーバーで作成中の下書き。
 	Drafts []inboxItem
-	// Proposals は AI アプリからの変更案が届いている、公開サーバーの公開中・予約中の記事（新しい順。古い公開サーバーでは空）。
+	// Proposals は AI アプリからの変更案が届いている、公開サーバーの公開中・予約中の記事（新しい順）。
 	Proposals []inboxItem
 	// RemoteConnected は公開サーバーに（校閲待ちを読める招待で）参加しているか。参加していなければ、画面は参加の
 	// 案内だけを出す。RemoteError は校閲待ちを取得できなかった理由。
@@ -326,7 +322,7 @@ type remoteInbox struct {
 	proposals []inboxItem
 }
 
-// remoteInboxItems は公開サーバーの校閲待ちの記事・作成中の下書きと、予約中の記事（予約を知らない古い公開サーバーでは nil）、
+// remoteInboxItems は公開サーバーの校閲待ちの記事・作成中の下書きと、予約中の記事、
 // 変更案が届いている公開中・予約中の記事を返す。読むだけで、どちらの記事も案も変えない。
 func (s *Server) remoteInboxItems(ctx context.Context) (remoteInbox, error) {
 	ctx, cancel := context.WithTimeout(ctx, manuscriptRemoteTimeout)
@@ -444,9 +440,6 @@ func (s *Server) handleManuscriptProposal(c echo.Context) error {
 	defer cancel()
 	cfg := s.loadRemoteConfig()
 	p, err := s.remoteProposalFor(ctx, cfg, id)
-	if errors.Is(err, errRemoteServerOld) {
-		return c.Redirect(http.StatusSeeOther, "/admin/manuscripts?flash="+flashRemoteProposalServerOld)
-	}
 	if err != nil {
 		// 「届いた原稿」の画面が、公開サーバーにつながらない理由を出す。
 		c.Logger().Warnf("manuscript proposal: fetch %s: %v", id, err)

@@ -862,17 +862,19 @@
       });
     })
     .then(function (data) {
+      if (!data.diff || typeof data.diff.changed !== 'boolean') {
+        // 差分が無い応答は成功扱いせず、置き換えを中止して通常のエラーとして通知する。
+        // 空の編集欄でもここで止める（hasContent 分岐より前）。
+        showTranslationNotification('{{$.T "translate_diff_unreadable"}}', true);
+        return;
+      }
       if (!hasContent) {
         applyTranslation(data);
         return;
       }
-      if (data.diff && !data.diff.changed) {
+      if (!data.diff.changed) {
         showTranslationNotification('{{if $ja}}AI翻訳の結果は、編集欄の内容と同じでした。{{else}}The AI translation is the same as the editor content.{{end}}', false);
         return;
-      }
-      if (!data.diff) {
-        // 差分が返らない古いサーバーでも、確かめずに置き換えない。
-        data.diff = { title_html: '', excerpt_html: '', body_html: '' };
       }
       confirmTranslation(data);
     })

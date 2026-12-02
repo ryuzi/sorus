@@ -612,6 +612,94 @@ func TestArticleTranslateDoesNotReturnRawAIError(t *testing.T) {
 	}
 }
 
+// AI翻訳の応答に必須の差分が無いときは、確認ダイアログ・置き換えに進まず通常のエラーとして通知する。
+// サーバーは編集欄の内容が送られたら必ず差分（changed 付き）を付けること、編集画面の script は差分欠落を
+// 空差分で補わないこと（辞書キー経由の JA/EN エラーで置き換えを中止する）を確かめる。
+func TestArticleTranslateDiffMissingAbortsReplacement(t *testing.T) {
+	fake := &fakeAI{}
+	env := newTestEnvWith(t, Config{AI: fake}, nil)
+	c := env.loggedIn(studentA)
+	srcID := c.createArticle("日本語タイトル", "# 日本語本文")
+
+	// 1. 編集欄の内容を送ると、応答に必須の差分（changed 付き）が入る。
+	reqBody := `{"source_article_id":"` + srcID + `","target_lang":"en",` +
+		`"current_title":"書きかけの題","current_excerpt":"","current_markdown":"書きかけの本文"}`
+	res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(reqBody))
+	expectStatus(t, res, http.StatusOK)
+	var out struct {
+		OK    bool   `json:"ok"`
+		Title string `json:"title"`
+		Diff  *struct {
+			Changed   bool   `json:"changed"`
+			TitleHTML string `json:"title_html"`
+			BodyHTML  string `json:"body_html"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal([]byte(res.Body), &out); err != nil {
+		t.Fatalf("unmarshal json: %v\n%s", err, res.Body)
+	}
+	if !out.OK || out.Diff == nil {
+		t.Fatalf("translation response has no diff: %s", res.Body)
+	}
+	if !out.Diff.Changed || out.Diff.TitleHTML == "" || out.Diff.BodyHTML == "" {
+		t.Errorf("translation diff = %+v, want changed with title/body HTML", out.Diff)
+	}
+
+	// 2. 編集画面の script は差分欠落を空差分で補わず、辞書キー経由のエラーで置き換えを中止する。
+	edit := c.get("/admin/articles/" + srcID + "/edit")
+	expectStatus(t, edit, http.StatusOK)
+	expectContains(t, edit.Body,
+		"AI翻訳の応答を読み取れませんでした",
+		`typeof data.diff.changed !== 'boolean'`,
+	)
+	expectNotContains(t, edit.Body, `data.diff = { title_html`)
+	c.useEnglish()
+	en := c.get("/admin/articles/" + srcID + "/edit")
+	expectStatus(t, en, http.StatusOK)
+	expectContains(t, en.Body, "Could not read the AI translation response")
+	expectNotContains(t, en.Body, `data.diff = { title_html`)
+}
+
+// 空の編集欄でも、AI翻訳の応答に必須の差分が無ければ置き換えに進まない。編集画面の script は
+// hasContent 分岐より前で差分欠落を検出し、辞書の JA/EN エラーで applyTranslation を呼ばずに止める。
+func TestArticleTranslateEmptyEditorDiffMissingAbortsApply(t *testing.T) {
+	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
+	c := env.loggedIn(studentA)
+	srcID := c.createArticle("日本語タイトル", "# 日本語本文")
+
+	assertOrder := func(body, unreadable string) {
+		t.Helper()
+		start := strings.Index(body, "fetch('/admin/articles/translate',")
+		if start < 0 {
+			t.Fatal("translate fetch not found in edit page")
+		}
+		script := body[start:]
+		// doTranslate の応答処理だけを見る（部分翻訳の fetch は data.translated_text を読む別の処理）。
+		if end := strings.Index(script, "data.translated_text"); end >= 0 {
+			script = script[:end]
+		}
+		diffCheck := strings.Index(script, "typeof data.diff.changed !== 'boolean'")
+		emptyBranch := strings.Index(script, "if (!hasContent)")
+		if diffCheck < 0 || emptyBranch < 0 {
+			t.Fatalf("translate handler shape changed: diffCheck=%d hasContent=%d", diffCheck, emptyBranch)
+		}
+		if diffCheck > emptyBranch {
+			t.Error("diff validation must run before the empty-editor apply branch")
+		}
+		if msg := strings.Index(script, unreadable); msg < 0 || msg > emptyBranch {
+			t.Errorf("unreadable notice %q must precede the empty-editor apply branch", unreadable)
+		}
+	}
+
+	ja := c.get("/admin/articles/" + srcID + "/edit")
+	expectStatus(t, ja, http.StatusOK)
+	assertOrder(ja.Body, "AI翻訳の応答を読み取れませんでした")
+	c.useEnglish()
+	en := c.get("/admin/articles/" + srcID + "/edit")
+	expectStatus(t, en, http.StatusOK)
+	assertOrder(en.Body, "Could not read the AI translation response")
+}
+
 // 記事編集画面の UX（desktop_quit_and_editor_ux_spec.md §1.3）: 装飾ツールバーと「? 書き方ガイド」、
 // シンタックスハイライトのミラー層、メディアバー、カテゴリ管理リンクの見た目を表示言語ごとに確かめる。
 func TestArticleEditorFormattingToolbarAndGuide(t *testing.T) {

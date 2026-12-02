@@ -744,6 +744,68 @@ func TestRemoteImportRaceDuringImageDownload(t *testing.T) {
 	})
 }
 
+// fetch_pending の応答が必須項目を欠く・action が違うときは、欠落を空として扱わず通常の応答エラーで止める
+// （kind を post に補わない）。4つの一覧（articles・scheduled・drafts・proposals）は空でも [] で送られ、
+// フィールドの欠落（・null）は応答エラーになる。
+func TestRemotePendingRejectsMalformedResponses(t *testing.T) {
+	pendingBody := ""
+	fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
+		if req.Action == SyncActionFetchPending {
+			return http.StatusOK, pendingBody
+		}
+		return http.StatusOK, `{"action":"server_info","schedule":true,"custom_themes":true}`
+	})
+	local := newTestEnv(t)
+	configureFake(t, local, fake)
+	editor := local.loggedIn(chief)
+
+	for _, tc := range []struct{ name, body string }{
+		{"action mismatch", `{"action":"other","articles":[]}`},
+		{"missing kind", `{"action":"fetch_pending","articles":[{"id":"a1","title":"題","slug":"s","content_markdown":"本文"}],"scheduled":[],"drafts":[],"proposals":[]}`},
+		{"unknown kind", `{"action":"fetch_pending","articles":[{"id":"a2","title":"題","slug":"s","content_markdown":"本文","kind":"diary"}],"scheduled":[],"drafts":[],"proposals":[]}`},
+		{"missing articles", `{"action":"fetch_pending","scheduled":[],"drafts":[],"proposals":[]}`},
+		{"missing scheduled", `{"action":"fetch_pending","articles":[],"drafts":[],"proposals":[]}`},
+		{"missing drafts", `{"action":"fetch_pending","articles":[],"scheduled":[],"proposals":[]}`},
+		{"missing proposals", `{"action":"fetch_pending","articles":[],"scheduled":[],"drafts":[]}`},
+		{"null drafts", `{"action":"fetch_pending","articles":[],"scheduled":[],"drafts":null,"proposals":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pendingBody = tc.body
+			res := editor.getJSON("/admin/remote/pending", nil)
+			expectStatus(t, res, http.StatusBadGateway)
+			expectContains(t, res.Body, `"code":"unreadable"`, "公開サーバーの応答を読み取れませんでした")
+		})
+	}
+
+	// 4つの一覧がすべて空配列なら正常（200・空）。kind 付きの記事はそのまま通り、page を post に変えない。
+	pendingBody = `{"action":"fetch_pending","articles":[],"scheduled":[],"drafts":[],"proposals":[]}`
+	var empty struct {
+		Count    int                 `json:"count"`
+		Articles []remotePendingItem `json:"articles"`
+	}
+	expectStatus(t, editor.getJSON("/admin/remote/pending", &empty), http.StatusOK)
+	if empty.Count != 0 || len(empty.Articles) != 0 {
+		t.Errorf("empty pending = %+v, want no articles", empty)
+	}
+	pendingBody = `{"action":"fetch_pending","articles":[` +
+		`{"id":"a3","title":"固定","slug":"fixed","content_markdown":"本文","status":"review","kind":"page"}],"scheduled":[],"drafts":[],"proposals":[]}`
+	var list struct {
+		Count    int                 `json:"count"`
+		Articles []remotePendingItem `json:"articles"`
+	}
+	expectStatus(t, editor.getJSON("/admin/remote/pending", &list), http.StatusOK)
+	if list.Count != 1 || len(list.Articles) != 1 || list.Articles[0].Kind != article.KindPage {
+		t.Errorf("pending with a page = %+v, want one page article", list)
+	}
+
+	// 英語でも必須一覧の欠落は応答エラーになる。
+	pendingBody = `{"action":"fetch_pending","articles":[],"scheduled":[],"drafts":[]}`
+	editor.useEnglish()
+	res := editor.getJSON("/admin/remote/pending", nil)
+	expectStatus(t, res, http.StatusBadGateway)
+	expectContains(t, res.Body, `"code":"unreadable"`, "Could not read the publish server's response")
+}
+
 func TestRemoteSettingsPush(t *testing.T) {
 	env := newRemoteEnv(t)
 	adm := env.local.loggedIn(admin)

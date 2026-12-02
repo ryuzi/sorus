@@ -283,30 +283,33 @@ func TestRemoteSettingsPushGalleryLayoutAndLink(t *testing.T) {
 	expectContains(t, env.remote.newClient().get("/").Body, `data-gallery-layout="cards"`,
 		`<p class="front-gallery-more"><a href="/articles">記事を見る</a></p>`)
 
-	t.Run("old remote is reported", func(t *testing.T) {
-		// 並べ方を知らない公開サーバーは、応答の settings に top_gallery_layout を含めない。
+	t.Run("response missing sections is an error", func(t *testing.T) {
+		// 応答の settings に必須の項目が無いときは、部分成功にせず、結果不明のエラーとして止める。
 		var got SyncRequest
-		old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewDecoder(r.Body).Decode(&got)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"action":"sync_settings","settings":{"site_name":"古い公開サーバー","site_menu":[],"front_cards":[],"show_author":false}}`))
+			_, _ = w.Write([]byte(`{"action":"sync_settings","settings":{"site_name":"項目の足りない公開サーバー","site_menu":[],"front_cards":[],"show_author":false}}`))
 		}))
-		defer old.Close()
+		defer broken.Close()
 		// タグが無ければフォトギャラリーの画像（sync_media）は送らず、sync_settings の応答だけで判断する。
 		if err := env.local.server.saveSiteStructure(t.Context(), SiteStructure{FrontSections: []FrontSection{{Type: FrontSectionGallery, Limit: 6, Layout: "cards", LinkURL: "/articles", LinkLabel: "記事を見る"}}}); err != nil {
 			t.Fatal(err)
 		}
 		cfg := env.local.server.loadRemoteConfig()
-		cfg.URL = old.URL
+		cfg.URL = broken.URL
 		if err := env.local.server.saveRemoteConfig(cfg); err != nil {
 			t.Fatal(err)
 		}
 		var out struct {
 			Message string `json:"message"`
 		}
-		env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out)
-		if !strings.Contains(out.Message, "トップページのセクションは反映されていません") {
-			t.Errorf("message = %q", out.Message)
+		res := env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out)
+		expectStatus(t, res, http.StatusBadGateway)
+		for _, want := range []string{"公開サーバーの応答を読み取れませんでした", "反映されたかどうか分かりません"} {
+			if !strings.Contains(out.Message, want) {
+				t.Errorf("message = %q, want it to contain %q", out.Message, want)
+			}
 		}
 		if s := got.Settings; s == nil || s.FrontSections == nil || len(*s.FrontSections) != 1 || (*s.FrontSections)[0].Layout != "cards" ||
 			(*s.FrontSections)[0].LinkURL != "/articles" || (*s.FrontSections)[0].LinkLabel != "記事を見る" {
