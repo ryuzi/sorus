@@ -173,6 +173,48 @@ func TestReflectDueNowWhileReflectRunning(t *testing.T) {
 	}
 }
 
+// scheduleReflect は、debounce が過ぎて start を呼び出しているあいだも待ちの状態を保つ。start が
+// running を立てるより先に timer を消すと、待ち（waitReflectDone）や状態の API が古い結果を見て
+// 「終わった」と誤認し、まだ始まってもいない反映の前の結果を返してしまう（高負荷時に timer の
+// goroutine が止められて隙が広がると、TestArticlePublishAutoReflects の書き出し確認が落ちる）。
+func TestScheduleReflectKeepsPendingUntilStartReturns(t *testing.T) {
+	env := newTestEnv(t)
+	st := env.server.publishState()
+	shortenReflectDebounce(env.server, 5*time.Millisecond)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	st.scheduleReflect(func() {
+		close(entered)
+		<-release
+	})
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the scheduled start to run")
+	}
+	// start の実行中は、まだ待ちであり、状態の API も反映中として返す。
+	if _, pending := reflectState(env.server); !pending {
+		t.Fatal("scheduleReflect cleared the timer before start returned (waiters see a stale result as done)")
+	}
+	if status := env.server.currentPublishStatus(); !status.Running {
+		t.Fatalf("status while start is running = %+v, want running", status)
+	}
+	// 待ち直していたら、古い start が戻っても新しい待ちを消さない。
+	rescheduled := make(chan struct{})
+	st.scheduleReflect(func() { close(rescheduled) })
+	close(release)
+	select {
+	case <-rescheduled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the rescheduled start to run")
+	}
+	waitForCond(t, "the timer to clear after start", func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.timer == nil
+	})
+}
+
 // 公開日時を迎えた予約の反映が失敗したあと、編集画面で記事を保存しても（更新日時が公開日時を超えても）、まだ反映して
 // いない予約として、同じ件数・同じ最後の日時で数えたままにする。
 func TestPendingScheduledReflectKeptWhenSavedAfterFailedReflect(t *testing.T) {
