@@ -560,6 +560,68 @@ func TestRemoteMCPFromPC(t *testing.T) {
 	expectNotContains(t, writerPage.Body, `id="remote-mcp"`, wantEndpoint)
 }
 
+// JS を無効にしたブラウザの通常フォーム POST でも、公開サーバーの API トークンを一度だけ表示する HTML
+//（mcp_tokens 画面を no-store で描画）で応え、JSON をそのまま見せない。JSON を期待する fetch は従来どおり
+// 201 の JSON を返す。
+func TestRemoteMCPTokenCreateHTMLFallback(t *testing.T) {
+	remote := newPublicMCPEnv(t)
+	env := &remoteEnv{local: newTestEnv(t), remote: remote}
+	adm := env.local.loggedIn(admin)
+	env.configure("山田のPC", auth.RoleWriter)
+
+	// JS の fetch（Accept: application/json）は従来どおり 201 の JSON。
+	var created struct {
+		ID, Name, Token string
+	}
+	expectStatus(t, adm.postJSON(MCPRemoteSettingsPath+"/tokens", url.Values{"name": {"JSONトークン"}, "expires": {"90"}}, &created), http.StatusCreated)
+	if created.Token == "" || !strings.HasPrefix(created.Token, mcp.TokenPrefix) {
+		t.Fatalf("JSON token = %+v", created)
+	}
+
+	// JS 無効の通常フォーム POST（Accept: text/html）は HTML でトークンを一度だけ表示する。
+	res := adm.postForm(MCPRemoteSettingsPath+"/tokens", url.Values{"name": {"HTMLトークン"}, "expires": {"90"}})
+	expectStatus(t, res, http.StatusCreated)
+	if ct := res.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Errorf("Content-Type = %q, want text/html", ct)
+	}
+	if cc := res.Header.Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
+	}
+	expectContains(t, res.Body, `id="remote-new-token-issued"`, `id="remote-new-token-issued-value"`, "HTMLトークン")
+	if strings.Contains(res.Body, `"token"`) {
+		t.Error("HTML fallback shows JSON instead of the token screen")
+	}
+	m := regexp.MustCompile(`id="remote-new-token-issued-value"[^>]*value="([^"]+)"`).FindStringSubmatch(res.Body)
+	if len(m) != 2 || m[1] == "" {
+		t.Fatalf("issued token input not found in:\n%.3000s", res.Body)
+	}
+	htmlToken := m[1]
+	if !strings.HasPrefix(htmlToken, mcp.TokenPrefix) {
+		t.Errorf("HTML token = %q, want prefix %q", htmlToken, mcp.TokenPrefix)
+	}
+	if n := strings.Count(res.Body, htmlToken); n != 1 {
+		t.Errorf("token appears %d times, want exactly once (reload must not re-issue)", n)
+	}
+	// 発行したトークンで公開サーバーの MCP サーバーを使える（同じトークンの再発行ではない）。
+	if r, _ := remote.mcpCallAt(remote.server.cfg.MCPAPIPath, htmlToken, "ping", map[string]any{}); r.StatusCode != http.StatusOK {
+		t.Errorf("ping with the HTML-issued token: status %d", r.StatusCode)
+	}
+	expectNotContains(t, res.Body, created.Token)
+
+	// 英語表示では新しい欄の文言が英語になる（利用者が付けた日本語のトークン名・接続名はそのまま出る）。
+	adm.useEnglish()
+	en := adm.postForm(MCPRemoteSettingsPath+"/tokens", url.Values{"name": {"English Token"}, "expires": {"90"}})
+	expectStatus(t, en, http.StatusCreated)
+	expectContains(t, en.Body, `id="remote-new-token-issued"`, "Public server API token", "Copy token")
+	expectNotContains(t, en.Body, "公開サーバーのAPIトークン", "トークンをコピー")
+	if i := strings.Index(en.Body, `id="remote-new-token-issued"`); i >= 0 {
+		section := en.Body[i:]
+		if j := strings.Index(section, `</section>`); j >= 0 {
+			expectNoJapanese(t, "English remote token section", section[:j])
+		}
+	}
+}
+
 func TestRemoteMCPFailureMessage(t *testing.T) {
 	// 公開サーバーの日本語の文言は、どちらの言語でも画面に出さない。結果コードから PC の言葉に訳す。
 	// 未対応の action の 400 も、通常のエラーとして止める。
