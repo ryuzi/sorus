@@ -623,6 +623,6 @@ func TestAdminSettingsPagesIncludeSubnav(t *testing.T) {
 	for _, path := range []string{"/admin/settings/mcp", "/admin/users"} {
 		res := adminClient.get(path)
 		expectStatus(t, res, http.StatusOK)
-		expectContains(t, res.Body, `md:grid-cols-[15rem_minmax(0,1fr)]`, `href="/admin/settings/ai-integrations"`, `href="/admin/users"`)
+		expectContains(t, res.Body, `md:grid-cols-[15rem_minmax(0,1fr)]`, `href="/admin/settings/ai"`, `href="/admin/users"`)
 	}
 }

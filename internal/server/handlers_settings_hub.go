@@ -25,7 +25,7 @@ func init() {
 // なので、入口そのものはログイン中の全員が開ける。
 func (s *Server) registerSettingsHubRoutes(authed *echo.Group) {
 	authed.GET("/settings", s.handleSettingsHub)
-	// 「AI・外部連携」（handlers_ai_integrations.go）は AI 機能が OFF でも開ける（ON に戻す入口）。管理者だけ。
+	// 旧 AI 設定 URL の転送と、共通の AI スイッチの保存先。管理者だけ。
 	adminOnly := auth.RequireRole(auth.RoleAdmin)
 	authed.GET(aiIntegrationsPath[len("/admin"):], s.handleAIIntegrations, adminOnly)
 	authed.POST(aiIntegrationsPath[len("/admin"):], s.handleAIIntegrationsSave, adminOnly)
@@ -58,8 +58,8 @@ func settingsHubFor(u *auth.User, hasSites bool, lang string) settingsHubData {
 			// 公開サーバーの画面（/admin/settings/remote）へは「公開先」から進む（handlePublishPage）。
 			card("/admin/publish", "hub-publish", "settings_nav_publish", "hub_publish_section_desc"),
 			card(operationsPagePath, "hub-operations", "settings_nav_operations", "hub_operations_desc"),
-			// AI 機能の ON/OFF・使う AI・外部の AI アプリとの連携は「AI」1枚にまとめる（画面の中はタブ。AI 機能が OFF でも出す）。
-			card(aiIntegrationsPath, "hub-ai", "settings_nav_ai_section", "hub_ai_section_desc"))
+			// 管理者の「AI」カードは、AI 機能が OFF の間も表示する。
+			card(aiSettingsPath, "hub-ai", "settings_nav_ai_section", "hub_ai_section_desc"))
 	} else {
 		// 管理者以外は文章スタイルと外部の AI アプリとの連携（AI 機能が OFF なら出さない）。
 		d.Cards = append(d.Cards, card(aiSettingsPath, "hub-ai-member", "settings_nav_ai_section", "hub_ai_section_member_desc"))

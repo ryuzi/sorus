@@ -66,7 +66,7 @@ func TestV4FeaturedImageFromBody(t *testing.T) {
 		"function usableImageURL", "'featured'", "featured-image-use-first")
 }
 
-// AI の3画面は左メニューの「AI」1項目から開き、画面の中はタブで切り替える。スイッチは管理者だけ。
+// AI 設定は左メニューの「AI」から開き、タブで切り替える。スイッチは管理者だけ。
 func TestV4AISectionTabs(t *testing.T) {
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
@@ -76,13 +76,12 @@ func TestV4AISectionTabs(t *testing.T) {
 	for _, tc := range []struct {
 		path, current string
 	}{
-		{aiIntegrationsPath, ""},
 		{aiSettingsPath, "ai-tab-ai"},
 		{"/admin/settings/mcp", "ai-tab-mcp"},
 	} {
 		res := adm.get(tc.path)
 		expectStatus(t, res, http.StatusOK)
-		expectContains(t, res.Body, `id="ai-section-title"`, `id="ai-integrations-form"`, `id="ai-tabs"`, "使う AI", "外部の AI アプリとつなぐ")
+		expectContains(t, res.Body, `id="ai-section-title"`, `id="ai-integrations-form"`, `id="ai-tabs"`, "使用する AI", "外部ツール連携（MCP）")
 		expectNotContains(t, res.Body, `id="ai-int-links"`)
 		for _, id := range []string{"ai-tab-ai", "ai-tab-mcp"} {
 			if got := current(res.Body, id); got != (id == tc.current) {
@@ -98,8 +97,8 @@ func TestV4AISectionTabs(t *testing.T) {
 	// 編集者は文章スタイルと外部の AI アプリとの連携のタブだけで、AI 機能のスイッチは出さない。
 	editor := env.loggedIn(chief).get(aiSettingsPath)
 	expectStatus(t, editor, http.StatusOK)
-	expectContains(t, editor.Body, `id="ai-tabs"`, "文章スタイル", "外部の AI アプリとつなぐ")
-	expectNotContains(t, editor.Body, `id="ai-integrations-form"`, "使う AI")
+	expectContains(t, editor.Body, `id="ai-tabs"`, "文章スタイル", "外部ツール連携（MCP）")
+	expectNotContains(t, editor.Body, `id="ai-integrations-form"`, "使用する AI")
 	expectStatus(t, env.loggedIn(chief).get(aiIntegrationsPath), http.StatusForbidden)
 }
 

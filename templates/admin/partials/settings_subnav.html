@@ -12,11 +12,9 @@
         {{/* 公開方法は「公開サーバー」か「静的サイト」のどちらか1つなので、左メニューは「公開先」1項目にまとめ、両方の画面で選択中にする。 */}}
         <li><a class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/publish" "/admin/settings/remote"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/publish"{{if .AtPath "/admin/publish" "/admin/settings/remote"}} aria-current="page"{{end}}>{{.T "settings_nav_publish"}}</a></li>
         <li><a class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/settings/operations"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/settings/operations"{{if .AtPath "/admin/settings/operations"}} aria-current="page"{{end}}>{{.T "settings_nav_operations"}}</a></li>
-        {{/* AI の3画面（AI 機能の ON/OFF・使う AI・外部の AI アプリとつなぐ）は「AI」1項目にまとめ、どの画面でも選択中にする。
-             画面の中はタブで切り替える（partials/ai_tabs.html）。管理者には AI 機能が OFF でも出す（ON に戻す入口）。 */}}
-        <li><a id="subnav-ai" class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/settings/ai-integrations" "/admin/settings/ai" "/admin/settings/mcp"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/settings/ai-integrations"{{if .AtPath "/admin/settings/ai-integrations" "/admin/settings/ai" "/admin/settings/mcp"}} aria-current="page"{{end}}>{{.T "settings_nav_ai_section"}}</a></li>
-        {{else if .AIEnabled}}
-        {{/* 管理者以外は、AI 機能が ON のときだけ「AI」（文章スタイル・外部の AI アプリとつなぐ）を出す。 */}}
+        {{end}}
+        {{/* 管理者には AI 機能が OFF でも、ON に戻す入口を表示する。 */}}
+        {{if or .AIEnabled (.User.HasRole "admin")}}
         <li><a id="subnav-ai" class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/settings/ai" "/admin/settings/mcp"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/settings/ai"{{if .AtPath "/admin/settings/ai" "/admin/settings/mcp"}} aria-current="page"{{end}}>{{.T "settings_nav_ai_section"}}</a></li>
         {{end}}
       </ul>

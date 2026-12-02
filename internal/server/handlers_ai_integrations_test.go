@@ -21,6 +21,29 @@ func newPublicMCPRemoteEnv(t *testing.T) *remoteEnv {
 	return &remoteEnv{local: newTestEnv(t), remote: newPublicMCPEnv(t)}
 }
 
+func TestAISettingsEntrySelectsModels(t *testing.T) {
+	t.Setenv(AIEnvVar, "")
+	env := newTestEnv(t)
+	env.setAIEnabled(true)
+	adm := env.loggedIn(admin)
+	loc := expectRedirect(t, adm.get(aiIntegrationsPath+"?flash=ai_integrations_saved_on"), aiSettingsPath+"?")
+	expectFlash(t, loc, "ai_integrations_saved_on")
+
+	for _, tc := range []struct{ lang, models, mcp string }{
+		{"ja", "使用する AI", "外部ツール連携（MCP）"},
+		{"en", "AI models", "External tools (MCP)"},
+	} {
+		if tc.lang == "en" {
+			adm.useEnglish()
+		}
+		page := adm.get(aiSettingsPath)
+		expectStatus(t, page, http.StatusOK)
+		expectContains(t, page.Body, `id="ai-tab-ai" class="publish-tab is-current" aria-current="page">`+tc.models+`</a>`, tc.mcp, "Gemini (Google AI Studio)")
+		expectNotContains(t, page.Body, "無料枠あり", "free tier available")
+		expectContains(t, tagWithID(t, page.Body, "subnav-ai"), `href="/admin/settings/ai" aria-current="page"`)
+	}
+}
+
 // 「AI・外部連携」で AI 機能を OFF にし「許可済みの連携も解除する」を選ぶと、この PC の MCP のトークンを取り消し、
 // 「公開サーバーへ反映する」で公開サーバーの ai_enabled も OFF にして、公開サーバーの MCP・OAuth・同期 API の mcp_* を
 // 404 にし、公開サーバーのトークンも取り消す。ON に戻せば公開サーバーでもまた使える。
@@ -43,15 +66,15 @@ func TestAIIntegrationsOffStopsPublicServerMCP(t *testing.T) {
 		t.Fatalf("AI on: public OAuth metadata = %d, want 200", got)
 	}
 
-	page := adm.get(aiIntegrationsPath)
+	page := adm.get(aiSettingsPath)
 	expectStatus(t, page, http.StatusOK)
 	expectContains(t, page.Body, `id="ai-section-title" class="text-xl font-bold text-neutral-900">AI</h1>`, `name="ai_enabled" value="1" checked`, `id="ai-int-revoke-input"`,
 		"この PC: 連携中の AI アプリ 0 件・API トークン 1 件", `data-remote-ai="unknown"`, `href="/admin/settings/mcp" id="ai-tab-mcp"`)
 	expectNotContains(t, page.Body, `id="ai-int-links"`)
 	nav := between(t, page.Body, `<nav class="admin-settings-sidebar`, `</nav>`)
-	expectContains(t, nav, `href="/admin/settings/ai-integrations" aria-current="page"`)
+	expectContains(t, nav, `href="/admin/settings/ai" aria-current="page"`)
 
-	loc := expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0"}, "revoke_integrations": {"1"}}), aiIntegrationsPath)
+	loc := expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0"}, "revoke_integrations": {"1"}}), aiSettingsPath+"?")
 	expectFlash(t, loc, "ai_integrations_revoked")
 	if env.local.server.aiEnabled() {
 		t.Fatal("AI is still on after turning it off")
@@ -62,7 +85,7 @@ func TestAIIntegrationsOffStopsPublicServerMCP(t *testing.T) {
 	if !env.local.server.remoteRevokeMCPPending() {
 		t.Error("the revoke request for the publish server was not recorded")
 	}
-	expectContains(t, adm.get(aiIntegrationsPath).Body, `data-remote-ai="pending"`, "まだ公開サーバーに反映されていません")
+	expectContains(t, adm.get(aiSettingsPath).Body, `data-remote-ai="pending"`, "まだ公開サーバーに反映されていません")
 	// 公開サーバーはまだ ON のまま（反映するまでは変えない）。
 	if res, _ := env.remote.mcpCallAt(mcpPath, issued.Token, "tools/list", map[string]any{}); res.StatusCode != http.StatusOK {
 		t.Fatalf("before push: public MCP = %d, want 200", res.StatusCode)
@@ -92,10 +115,10 @@ func TestAIIntegrationsOffStopsPublicServerMCP(t *testing.T) {
 	if env.local.server.remoteRevokeMCPPending() {
 		t.Error("the revoke request is still pending after the publish server accepted it")
 	}
-	expectContains(t, adm.get(aiIntegrationsPath).Body, `data-remote-ai="synced"`, "公開サーバーでも AI 機能と外部の AI アプリとの連携（MCP）は止まっています")
+	expectContains(t, adm.get(aiSettingsPath).Body, `data-remote-ai="synced"`, "公開サーバーでも AI 機能と外部の AI アプリとの連携（MCP）は止まっています")
 
 	// ON に戻すと、公開サーバーでもまた使える（取り消したトークンは戻らない）。
-	loc = expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0", "1"}}), aiIntegrationsPath)
+	loc = expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0", "1"}}), aiSettingsPath+"?")
 	expectFlash(t, loc, "ai_integrations_saved_on")
 	if msg := pushRemoteSettings(t, adm, http.StatusOK); strings.Contains(msg, "AI") {
 		t.Errorf("push message after turning AI on = %q, want no AI note", msg)
@@ -112,7 +135,7 @@ func TestAIIntegrationsOffStopsPublicServerMCP(t *testing.T) {
 	if res, _ := env.remote.mcpCallAt(mcpPath, issued.Token, "tools/list", map[string]any{}); res.StatusCode == http.StatusOK {
 		t.Error("a revoked token works again after turning AI back on")
 	}
-	expectContains(t, adm.get(aiIntegrationsPath).Body, `data-remote-ai="synced"`, "公開サーバーでも AI 機能と外部の AI アプリとの連携が使えます")
+	expectContains(t, adm.get(aiSettingsPath).Body, `data-remote-ai="synced"`, "公開サーバーでも AI 機能と外部の AI アプリとの連携が使えます")
 }
 
 // 基本設定の AI 機能のスイッチを変えても、サイト基本設定が未反映になり、共通バナーの「公開サーバーへ反映」で公開サーバーへ届く。
@@ -167,7 +190,7 @@ func TestRemoteSettingsPushFailsWithoutAIState(t *testing.T) {
 		t.Fatal(err)
 	}
 	adm := env.local.loggedIn(admin)
-	expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0"}}), aiIntegrationsPath)
+	expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0"}}), aiSettingsPath+"?")
 	msg := pushRemoteSettings(t, adm, http.StatusBadGateway)
 	for _, want := range []string{"公開サーバーの応答を読み取れませんでした", "反映されたかどうか分かりません"} {
 		if !strings.Contains(msg, want) {
@@ -177,7 +200,7 @@ func TestRemoteSettingsPushFailsWithoutAIState(t *testing.T) {
 	if st := env.local.server.remoteAIStateSaved(); st != nil {
 		t.Errorf("remote AI state = %+v, want none (nothing was confirmed)", st)
 	}
-	expectContains(t, adm.get(aiIntegrationsPath).Body, `data-remote-ai="pending"`, "まだ公開サーバーに反映されていません")
+	expectContains(t, adm.get(aiSettingsPath).Body, `data-remote-ai="pending"`, "まだ公開サーバーに反映されていません")
 }
 
 // 応答から足す文: 公開サーバーの環境変数での強制 OFF・取り消した件数。応答に AIEnabled が無いときは
@@ -278,26 +301,28 @@ func TestRemoteJoinSyncsAISwitch(t *testing.T) {
 	})
 }
 
-// 「AI・外部連携」は AI 機能が OFF でも開け（ON に戻す入口）、設定の入口・サブメニューにも残る。環境変数で止めているときは
-// 変えられない。管理者だけが開ける。英語でも訳して出す。
+// AI 機能が OFF でも管理者は AI 設定を開いてスイッチを操作できる。
 func TestAIIntegrationsPageAccess(t *testing.T) {
 	t.Setenv(AIEnvVar, "")
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	env.setAIEnabled(false)
-	page := adm.get(aiIntegrationsPath)
+	page := adm.get(aiSettingsPath)
 	expectStatus(t, page, http.StatusOK)
 	expectContains(t, page.Body, `id="ai-int-enabled" type="checkbox" name="ai_enabled" value="1" aria-describedby`, `data-remote-ai="none"`)
 	expectNotContains(t, page.Body, `id="ai-int-links"`, " checked aria-describedby")
-	// AI 機能が OFF でもタブ（使う AI・外部の AI アプリとつなぐ）は出さず、スイッチだけを出す。
-	expectNotContains(t, page.Body, `id="ai-tabs"`)
+	// AI 機能が OFF の間はスイッチだけを操作できる。
+	expectNotContains(t, page.Body, `id="ai-tabs"`, `id="ai-settings-form"`)
+	expectRedirect(t, adm.get(aiIntegrationsPath), aiSettingsPath)
+	expectStatus(t, env.loggedIn(chief).get(aiSettingsPath), http.StatusNotFound)
+	expectStatus(t, adm.postForm(aiSettingsPath, url.Values{"provider": {"gemini"}}), http.StatusNotFound)
 	hub := adm.get("/admin/settings")
-	expectContains(t, hub.Body, `href="/admin/settings/ai-integrations" id="hub-ai"`)
+	expectContains(t, hub.Body, `href="/admin/settings/ai" id="hub-ai"`)
 	expectNotContains(t, hub.Body, `id="hub-ai-member"`, `id="hub-mcp"`)
 	// 基本設定には AI の ON/OFF を重ねて出さず、左メニューの「AI」から開く。
 	general := adm.get("/admin/settings/general")
 	expectNoGeneralAIToggle(t, general.Body)
-	expectContains(t, general.Body, `href="/admin/settings/ai-integrations"`)
+	expectContains(t, general.Body, `href="/admin/settings/ai"`)
 
 	ed := env.loggedIn(chief)
 	if res := ed.get(aiIntegrationsPath); res.StatusCode != http.StatusForbidden {
@@ -308,15 +333,15 @@ func TestAIIntegrationsPageAccess(t *testing.T) {
 	}
 
 	adm.useEnglish()
-	page = adm.get(aiIntegrationsPath)
+	page = adm.get(aiSettingsPath)
 	expectContains(t, page.Body, `id="ai-section-title" class="text-xl font-bold text-neutral-900">AI</h1>`, "Also revoke connected AI apps and API tokens (recommended)", "Not connected to a publish server.")
 	expectNotContains(t, page.Body, "AI・外部連携", "公開サーバー")
 
 	t.Setenv(AIEnvVar, "off")
-	page = adm.get(aiIntegrationsPath)
+	page = adm.get(aiSettingsPath)
 	expectContains(t, page.Body, `id="ai-int-forced"`)
 	expectNotContains(t, page.Body, `id="ai-int-save"`)
-	loc := expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"1"}}), aiIntegrationsPath)
+	loc := expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"1"}}), aiSettingsPath+"?")
 	expectFlash(t, loc, "ai_integrations_forced")
 	if env.server.aiEnabledSetting() {
 		t.Error("the saved AI switch changed while SORUS_AI=off")

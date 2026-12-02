@@ -4,11 +4,10 @@
     {{template "settings_subnav" $}}
     <div class="min-w-0">
   {{template "ai_tabs" $}}
-  {{/* 見出しは共通の「AI」（partials/ai_tabs.html）。この画面は「外部の AI アプリとつなぐ」のタブ。紹介は下の1文だけにし、
-       権限の説明は ? に入れる（同じ趣旨の紹介を何度も出さない）。 */}}
   <p id="mcp-description" class="mb-5 text-sm text-neutral-600">
     {{$.T "mcp_description"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}AI アプリは、連携を許可した（APIトークンを発行した）あなたの権限（<strong>{{$.T (roleKey $d.Role)}}</strong>）で動作します。{{else}}AI apps act with the permissions of you, the person who allowed the connection or issued the API token (<strong>{{$.T (roleKey $d.Role)}}</strong>).{{end}}</span><span>{{if $ja}}MCP（Model Context Protocol）は、AI アプリが外部のサービスを使うための共通の仕組みです。{{else}}MCP (Model Context Protocol) is a common way for AI apps to use external services.{{end}}</span></span></span>
   </p>
+  <p class="mb-5 text-sm text-neutral-600">{{if $ja}}アプリごとの接続手順は <a href="https://sorus.app/ops-mcp" class="font-medium underline">SORUS Docs</a> をご覧ください。{{else}}See <a href="https://sorus.app/ops-mcp" class="font-medium underline">SORUS Docs</a> for setup instructions for each app.{{end}}</p>
 
   {{$remoteURL := ""}}{{with $d.Remote}}{{$remoteURL = .Endpoint}}{{end}}
   {{$remoteFirst := and $d.EndpointLocal (ne $remoteURL "")}}
@@ -34,13 +33,13 @@
       {{template "mcp_remote" $}}
     {{else if $d.EndpointLocal}}
       <section id="mcp-connect-local" class="mb-6 rounded-xl border border-neutral-200 bg-white p-5 shadow-sm" aria-labelledby="mcp-local-title">
-        <h2 id="mcp-local-title" class="text-lg font-semibold text-neutral-900">{{if $ja}}この PC の AI アプリとつなぐ（Claude Desktop 等）{{else}}Connect an AI app on this PC (such as Claude Desktop){{end}}</h2>
+        <h2 id="mcp-local-title" class="text-lg font-semibold text-neutral-900">{{if $ja}}アプリ版（ローカル）での接続{{else}}Connect to the desktop app (local){{end}}</h2>
         {{template "mcp_local_connection" $}}
         <p class="mt-4 text-sm text-neutral-600">{{if $ja}}Web・スマホから使うには、{{if $d.ShowOwner}}<a href="/admin/settings/remote" class="font-medium underline">公開サーバーをつないでください</a>{{else}}管理者に公開サーバーへの接続を依頼してください{{end}}。{{else}}For web and mobile access, {{if $d.ShowOwner}}<a href="/admin/settings/remote" class="font-medium underline">connect a public server</a>{{else}}ask your administrator to connect a public server{{end}}.{{end}}</p>
       </section>
     {{else}}
       <section id="mcp-connect-oauth" class="mb-6 rounded-xl border border-neutral-200 bg-white p-5 shadow-sm" aria-labelledby="mcp-oauth-title">
-        <h2 id="mcp-oauth-title" class="text-lg font-semibold text-neutral-900">{{if $ja}}Web・スマホの AI アプリでつなぐ（おすすめ）{{else}}Connect from web and mobile AI apps (recommended){{end}}</h2>
+        <h2 id="mcp-oauth-title" class="text-lg font-semibold text-neutral-900">{{if $ja}}Web・公開サーバーでの接続{{else}}Connect via the web or a public server{{end}}</h2>
         <p class="mt-2 text-sm text-neutral-600">{{if $ja}}Web・スマホから ChatGPT / Claude / Gemini / Perplexity などをつなぐには、公開 HTTPS アドレスが必要です。{{else}}Connecting ChatGPT / Claude / Gemini / Perplexity or other web and mobile apps requires a public HTTPS address.{{end}}</p>
         {{template "mcp_endpoint" $}}
         <ol class="mt-4 list-decimal space-y-1 pl-5 text-sm text-neutral-700">
@@ -58,8 +57,8 @@
   {{if or $remoteFirst (not $d.EndpointLocal)}}
     <details id="mcp-local-settings" class="mb-6 rounded-xl border border-neutral-200 bg-white shadow-sm"{{if or $d.NewToken .FlashError}} open{{end}}>
       <summary class="cursor-pointer px-5 py-4 text-sm font-semibold text-neutral-800">
-        {{if $d.EndpointLocal}}{{if $ja}}この PC 専用の接続（Claude Desktop 等）{{else}}Connect on this PC (such as Claude Desktop){{end}}
-        {{else}}{{if $ja}}PC のツール・CLI からつなぐ（高度な設定）{{else}}Connect PC tools or the CLI (advanced){{end}}{{end}}
+        {{if $d.EndpointLocal}}{{if $ja}}アプリ版（ローカル）での接続{{else}}Connect to the desktop app (local){{end}}
+        {{else}}{{if $ja}}PC のツール・CLI での接続{{else}}Connect from PC tools or the CLI{{end}}{{end}}
       </summary>
       <section id="mcp-connect-local" class="border-t border-neutral-200 px-5 pb-5">
         {{template "mcp_local_connection" $}}
@@ -70,104 +69,6 @@
 
   {{if $d.ReaderActions}}{{template "mcp_actions" $}}{{end}}
 
-  {{/* 高度な設定（通信方式・クライアントごとの設定例）。トークンを発行した直後は開いておく。 */}}
-  <details id="mcp-developer" class="mt-6 rounded-xl border border-neutral-200 bg-white shadow-sm"{{if $d.NewToken}} open{{end}}>
-  <summary class="cursor-pointer px-4 py-3 text-sm font-semibold text-neutral-700">{{if $ja}}高度な設定（CLI・開発者向け）{{else}}Advanced settings (CLI and developers){{end}}</summary>
-  <section id="mcp-setup" data-token-placeholder="{{if $ja}}<APIトークン>{{else}}<API token>{{end}}" class="border-t border-neutral-200 p-4" aria-labelledby="mcp-setup-title">
-    <h2 id="mcp-setup-title" class="flex items-center text-sm font-semibold text-neutral-800">{{if $ja}}AI ツールごとの設定例{{else}}Settings examples for each AI tool{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}接続URLは Streamable HTTP 方式です。旧仕様の SSE にしか対応しないツールは、末尾に <code>/sse</code> を付けた URL を使います。{{else}}The connection URL uses Streamable HTTP. For tools that support only the older SSE transport, add <code>/sse</code> to the end of the URL.{{end}}</span><span>{{if $ja}}VS Code / Cursor / Claude Code などで使える例です。{{else}}Examples for VS Code / Cursor / Claude Code and more.{{end}}</span></span></span></h2>
-    <p class="mt-1 text-xs text-neutral-500">Claude Code / Codex / Cursor / VS Code / GitHub Copilot CLI</p>
-    <p class="mt-2 text-xs text-neutral-500">{{if $ja}}設定例の <code>&lt;APIトークン&gt;</code> は、発行したトークンに置き換えてください。{{else}}Replace <code>&lt;API token&gt;</code> in the examples with the token you issued.{{end}}</p>
-
-    {{/* 設定例の接続先（admin_ux_and_desktop_polish_spec.md §1-4）。公開サーバーの接続URLがあれば、ローカル・公開サーバーの
-         どちらの URL の例にするかを選べる（data-local-url・data-remote-url を設定例の data-mcp-url に、トークンを data-mcp-auth の中で入れ替える）。
-         公開サーバーでは、この PC の APIトークンは使えないため、トークンも公開サーバー用に入れ替える。 */}}
-    {{if $remoteURL}}
-    <fieldset id="mcp-snippet-target" class="mt-3 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2"
-              data-mcp-url-switch data-local-url="{{$d.Endpoint}}" data-remote-url="{{$remoteURL}}"
-              data-local-token="{{if or $ja $d.NewToken}}{{$d.TokenOrPlaceholder}}{{else}}<API token>{{end}}"
-              data-remote-token="{{if $ja}}<公開サーバーのAPIトークン>{{else}}<public server API token>{{end}}">
-      <legend class="sr-only">{{if $ja}}設定例の接続先{{else}}Connection target for the examples{{end}}</legend>
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-neutral-700">
-        <span class="text-xs font-semibold text-neutral-700" aria-hidden="true">{{if $ja}}設定例の接続先:{{else}}Examples connect to:{{end}}</span>
-        <label class="inline-flex cursor-pointer items-center gap-1.5"><input type="radio" name="mcp-snippet-target" value="local" checked class="h-4 w-4 border-neutral-300 text-zinc-800 focus:ring-zinc-500">{{if $d.EndpointLocal}}{{if $ja}}この PC（ローカル）{{else}}This PC (local){{end}}{{else}}{{if $ja}}このサーバー{{else}}This server{{end}}{{end}}</label>
-        <label class="inline-flex cursor-pointer items-center gap-1.5"><input type="radio" name="mcp-snippet-target" value="remote" class="h-4 w-4 border-neutral-300 text-zinc-800 focus:ring-zinc-500">{{if $ja}}どこからでも（公開サーバー）{{else}}Anywhere (public server){{end}}</label>
-      </div>
-      <p class="mt-1 text-xs text-neutral-500" data-mcp-target-note="remote" hidden>{{if $ja}}公開サーバーにつなぐときは、上で発行した公開サーバーの API トークンを使ってください。{{else}}To connect to the public server, use a public server API token issued above.{{end}}</p>
-    </fieldset>
-    {{else if not $d.EndpointLocal}}
-    <p id="mcp-snippet-domain-note" class="mt-2 text-xs text-neutral-500">{{if $ja}}設定例の URL は、いま管理画面を開いているアドレスです。独自ドメインで動かしている SORUS につなぐときは <code>https://あなたのドメイン{{$d.EndpointPath}}</code> に読み替えてください。{{else}}The URL in the examples is the address you opened this admin screen with. For a SORUS running on your own domain, replace it with <code>https://your-domain{{$d.EndpointPath}}</code>.{{end}}</p>
-    {{end}}
-
-    <div class="mt-4 grid gap-4 lg:grid-cols-2">
-      <div class="setup-snippet">
-        <div class="mb-1 flex items-center justify-between gap-2">
-          <h3 class="text-xs font-semibold text-neutral-700">Claude Code{{if $ja}}（ターミナルで実行）{{else}} (run in a terminal){{end}}</h3>
-          <button type="button" data-copy-target="#snippet-claude" class="btn btn-ghost btn-sm">{{if $ja}}コピー{{else}}Copy{{end}}</button>
-        </div>
-        <pre id="snippet-claude" class="snippet">claude mcp add --transport http sorus <span data-mcp-url>{{$d.Endpoint}}</span> --header "<span data-mcp-auth>Authorization: Bearer {{if or $ja $d.NewToken}}{{$d.TokenOrPlaceholder}}{{else}}<API token>{{end}}</span>"</pre>
-      </div>
-      <div class="setup-snippet">
-        <div class="mb-1 flex items-center justify-between gap-2">
-          <h3 class="text-xs font-semibold text-neutral-700">Codex (~/.codex/config.toml)</h3>
-          <button type="button" data-copy-target="#snippet-codex" class="btn btn-ghost btn-sm">{{if $ja}}コピー{{else}}Copy{{end}}</button>
-        </div>
-        <pre id="snippet-codex" class="snippet">[mcp_servers.sorus]
-url = "<span data-mcp-url>{{$d.Endpoint}}</span>"
-bearer_token_env_var = "SORUS_MCP_TOKEN"</pre>
-        <p class="mt-1 text-xs text-neutral-600">{{if $ja}}発行したトークンを環境変数 <code>SORUS_MCP_TOKEN</code> に設定してから Codex を起動します。{{else}}Set the issued token in the <code>SORUS_MCP_TOKEN</code> environment variable before starting Codex.{{end}}</p>
-      </div>
-      <div class="setup-snippet">
-        <div class="mb-1 flex items-center justify-between gap-2">
-          <h3 class="text-xs font-semibold text-neutral-700">GitHub Copilot CLI{{if $ja}}（~/.copilot/mcp-config.json）{{else}} (~/.copilot/mcp-config.json){{end}}</h3>
-          <button type="button" data-copy-target="#snippet-copilot" class="btn btn-ghost btn-sm">{{if $ja}}コピー{{else}}Copy{{end}}</button>
-        </div>
-        <pre id="snippet-copilot" class="snippet">{
-  "mcpServers": {
-    "sorus": {
-      "type": "http",
-      "url": "<span data-mcp-url>{{$d.Endpoint}}</span>",
-      "headers": { <span data-mcp-auth>"Authorization": "Bearer {{if or $ja $d.NewToken}}{{$d.TokenOrPlaceholder}}{{else}}<API token>{{end}}"</span> },
-      "tools": ["*"]
-    }
-  }
-}</pre>
-      </div>
-      <div class="setup-snippet">
-        <div class="mb-1 flex items-center justify-between gap-2">
-          <h3 class="text-xs font-semibold text-neutral-700">VS Code{{if $ja}}（.vscode/mcp.json）{{else}} (.vscode/mcp.json){{end}}</h3>
-          <button type="button" data-copy-target="#snippet-vscode" class="btn btn-ghost btn-sm">{{if $ja}}コピー{{else}}Copy{{end}}</button>
-        </div>
-        <pre id="snippet-vscode" class="snippet">{
-  "servers": {
-    "sorus": {
-      "type": "http",
-      "url": "<span data-mcp-url>{{$d.Endpoint}}</span>",
-      "headers": { <span data-mcp-auth>"Authorization": "Bearer {{if or $ja $d.NewToken}}{{$d.TokenOrPlaceholder}}{{else}}<API token>{{end}}"</span> }
-    }
-  }
-}</pre>
-      </div>
-      <div class="setup-snippet">
-        <div class="mb-1 flex items-center justify-between gap-2">
-          <h3 class="text-xs font-semibold text-neutral-700">Cursor{{if $ja}}（~/.cursor/mcp.json）{{else}} (~/.cursor/mcp.json){{end}}</h3>
-          <button type="button" data-copy-target="#snippet-cursor" class="btn btn-ghost btn-sm">{{if $ja}}コピー{{else}}Copy{{end}}</button>
-        </div>
-        <pre id="snippet-cursor" class="snippet">{
-  "mcpServers": {
-    "sorus": {
-      "url": "<span data-mcp-url>{{$d.Endpoint}}</span>",
-      "headers": { <span data-mcp-auth>"Authorization": "Bearer {{if or $ja $d.NewToken}}{{$d.TokenOrPlaceholder}}{{else}}<API token>{{end}}"</span> }
-    }
-  }
-}</pre>
-      </div>
-    </div>
-    <details id="mcp-tools" class="mt-3 text-xs text-neutral-500">
-      <summary class="cursor-pointer select-none font-medium text-neutral-600">{{if $ja}}使えるツール{{else}}Available tools{{end}}</summary>
-      <p class="mt-1">{{if $ja}}<code>cms_list_articles</code>・<code>cms_get_article</code>・<code>cms_save_draft</code>・<code>cms_submit_for_review</code>・<code>cms_proofread</code>・<code>cms_search</code>（リソース: <code>cms://categories</code>・<code>cms://articles/{id}</code>）{{else}}<code>cms_list_articles</code>, <code>cms_get_article</code>, <code>cms_save_draft</code>, <code>cms_submit_for_review</code>, <code>cms_proofread</code>, <code>cms_search</code> (resources: <code>cms://categories</code>, <code>cms://articles/{id}</code>){{end}}</p>
-    </details>
-  </section>
-  </details>
     </div>
   </div>
 </div>
@@ -198,7 +99,7 @@ bearer_token_env_var = "SORUS_MCP_TOKEN"</pre>
     <p class="mt-4 text-sm text-neutral-600">{{if $ja}}この接続URL（<code>127.0.0.1</code>）は、同じ PC 上の AI アプリで使えます。{{else}}This connection URL (<code>127.0.0.1</code>) works for AI apps running on the same PC.{{end}}</p>
     {{template "mcp_endpoint" $}}
   {{end}}
-  <p class="mt-4 text-sm text-neutral-700">{{if $ja}}使うアプリの名前で API トークンを発行し、接続URLと一緒にアプリの MCP 設定に入力します。ツール別の設定例は <a href="#mcp-developer" class="font-medium underline">高度な設定</a> にあります。{{else}}Issue an API token named after your app, then enter it and the connection URL in the app's MCP settings. See <a href="#mcp-developer" class="font-medium underline">Advanced settings</a> for examples.{{end}}</p>
+  <p class="mt-4 text-sm text-neutral-700">{{if $ja}}使うアプリの名前で API トークンを発行し、接続URLと一緒にアプリの MCP 設定に入力します。{{else}}Issue an API token named after your app, then enter it and the connection URL in the app's MCP settings.{{end}}</p>
   <div class="mt-4 grid gap-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
     <section id="token-form-section" class="min-w-0 rounded-xl border border-neutral-200 bg-white p-4" aria-labelledby="token-form-title">
       <h2 id="token-form-title" class="mb-3 flex items-center text-sm font-semibold text-neutral-800">{{if $ja}}新しいAPIトークンを発行{{else}}Issue a new API token{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}PC の AI ツール用です。トークンはパスワードと同じように扱ってください。CMS にはハッシュ値だけを保存し、発行したときに1回だけ表示します。{{else}}For AI tools on a PC. Treat tokens like passwords. The CMS stores only their hash and shows the token only once, when it is issued.{{end}}</span></span></h2>
@@ -307,7 +208,7 @@ bearer_token_env_var = "SORUS_MCP_TOKEN"</pre>
            data-remote-mcp
            data-err-generic="{{if $ja}}公開サーバーとの通信に失敗しました{{else}}Failed to communicate with the public server{{end}}">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 id="remote-mcp-title" class="flex items-center text-lg font-semibold text-neutral-900">{{if $r.Endpoint}}{{if $ja}}どこからでも使える接続{{else}}Connect from anywhere{{end}}{{else}}{{if $ja}}公開サーバーの MCP 連携{{else}}Public server MCP integration{{end}}{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}接続中の公開サーバー（<code>{{$r.ServerURL}}</code>）には管理画面が無いため、公開サーバーの秘匿 MCP URL・本人確認コード・連携中のアプリ・APIトークンをこの画面から管理します。{{else}}Because the connected public server (<code>{{$r.ServerURL}}</code>) has no admin screen, manage its secret MCP URL, confirmation code, connected apps, and API tokens from here.{{end}}</span><span>{{if $ja}}AI アプリは、公開サーバーへの接続に使っている招待の権限（<strong>{{$.T (roleKey $r.Role)}}</strong>）で動作します。{{else}}AI apps act with the permissions of the invite used to connect to the public server (<strong>{{$.T (roleKey $r.Role)}}</strong>).{{end}}</span></span></span></h2>
+      <h2 id="remote-mcp-title" class="flex items-center text-lg font-semibold text-neutral-900">{{if $r.Endpoint}}{{if $ja}}Web・公開サーバーでの接続{{else}}Connect via the web or a public server{{end}}{{else}}{{if $ja}}公開サーバーの MCP 連携{{else}}Public server MCP integration{{end}}{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}接続中の公開サーバー（<code>{{$r.ServerURL}}</code>）には管理画面が無いため、公開サーバーの秘匿 MCP URL・本人確認コード・連携中のアプリ・APIトークンをこの画面から管理します。{{else}}Because the connected public server (<code>{{$r.ServerURL}}</code>) has no admin screen, manage its secret MCP URL, confirmation code, connected apps, and API tokens from here.{{end}}</span><span>{{if $ja}}AI アプリは、公開サーバーへの接続に使っている招待の権限（<strong>{{$.T (roleKey $r.Role)}}</strong>）で動作します。{{else}}AI apps act with the permissions of the invite used to connect to the public server (<strong>{{$.T (roleKey $r.Role)}}</strong>).{{end}}</span></span></span></h2>
       <p class="text-xs text-neutral-500">
         <span class="font-mono">{{$r.ServerURL}}</span>{{if $r.Subject}} · {{$r.Subject}}{{if $ja}}（{{$.T (roleKey $r.Role)}}）{{else}} ({{$.T (roleKey $r.Role)}}){{end}}{{end}}
       </p>
