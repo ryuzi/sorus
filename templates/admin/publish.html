@@ -130,8 +130,8 @@
         <span class="text-xs text-neutral-600">{{$.T "publish_s3_kind_desc"}}</span>
       </label>
       <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex flex-wrap items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="cloudflare_workers"{{if eq $d.Kind "cloudflare_workers"}} checked{{end}}>Cloudflare Workers<span class="badge bg-sky-50 text-sky-800">{{if $ja}}おすすめ{{else}}Recommended{{end}}</span></span>
-        <span class="text-xs text-neutral-600">{{if $ja}}Cloudflare がいま勧めている、無料で使える公開のしかたです。Pages と同じく、Cloudflare のアカウントで「API トークン」を1つ作って貼り付けます。{{else}}Cloudflare's currently recommended way to publish, free to use. As with Pages, create one "API token" in your Cloudflare account and paste it in.{{end}}</span>
+        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="cloudflare_workers"{{if eq $d.Kind "cloudflare_workers"}} checked{{end}}>Cloudflare Workers</span>
+        <span class="text-xs text-neutral-600">{{if $ja}}Cloudflare のアカウントで「API トークン」を1つ作って貼り付けます。{{else}}Create one "API token" in your Cloudflare account and paste it in.{{end}}</span>
       </label>
       <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
         <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="cloudflare"{{if eq $d.Kind "cloudflare"}} checked{{end}}>Cloudflare Pages</span>
@@ -420,8 +420,8 @@
         <span class="text-xs text-neutral-600">{{$.T "publish_s3_kind_desc"}}</span>
       </label>
       <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex flex-wrap items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="cloudflare_workers"{{if eq $d.Kind "cloudflare_workers"}} checked{{end}}>Cloudflare Workers<span class="badge bg-sky-50 text-sky-800">{{if $ja}}おすすめ{{else}}Recommended{{end}}</span></span>
-        <span class="text-xs text-neutral-600">{{if $ja}}Cloudflare がいま勧めている、無料で使える公開のしかたです。Pages と同じく、Cloudflare のアカウントで「API トークン」を1つ作って貼り付けます。{{else}}Cloudflare's currently recommended way to publish, free to use. As with Pages, create one "API token" in your Cloudflare account and paste it in.{{end}}</span>
+        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="cloudflare_workers"{{if eq $d.Kind "cloudflare_workers"}} checked{{end}}>Cloudflare Workers</span>
+        <span class="text-xs text-neutral-600">{{if $ja}}Cloudflare のアカウントで「API トークン」を1つ作って貼り付けます。{{else}}Create one "API token" in your Cloudflare account and paste it in.{{end}}</span>
       </label>
       <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
         <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="cloudflare"{{if eq $d.Kind "cloudflare"}} checked{{end}}>Cloudflare Pages</span>

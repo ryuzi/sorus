@@ -201,6 +201,37 @@ func TestImportMarkdownSourceAndFileExtension(t *testing.T) {
 	expectContains(t, res.Body, "選んだ取り込み元に合うファイル")
 }
 
+func TestImportSourceTooltipSwitchesWithSource(t *testing.T) {
+	env := newTestEnv(t)
+	c := env.loggedIn(admin)
+	for _, tc := range []struct{ lang, markdownHelp string }{
+		{"ja", "Markdown の記事ファイルまたは複数の記事をまとめた Zip ファイルを取り込みます。"},
+		{"en", "Import a Markdown article or a Zip file containing multiple articles."},
+	} {
+		t.Run(tc.lang, func(t *testing.T) {
+			if tc.lang == "en" {
+				c.useEnglish()
+			}
+			wordpressHelp := translateOr(tc.lang, "import_desc")
+			wordpress := c.get(importPagePath)
+			expectStatus(t, wordpress, http.StatusOK)
+			expectContains(t, wordpress.Body,
+				`id="import-wordpress-help">`+wordpressHelp,
+				`id="import-markdown-help" hidden>`+tc.markdownHelp,
+				`source.addEventListener('change', syncSource)`,
+				`document.getElementById('import-wordpress-help').hidden = markdown`,
+				`document.getElementById('import-markdown-help').hidden = !markdown`)
+
+			markdown := c.postImport(importPreviewPath, map[string]string{"source": "markdown"}, "wordpress.xml", importTestWXR)
+			expectStatus(t, markdown, http.StatusBadRequest)
+			expectContains(t, markdown.Body,
+				`<option value="markdown" selected>Markdown / Zip</option>`,
+				`id="import-wordpress-help" hidden>`+wordpressHelp,
+				`id="import-markdown-help">`+tc.markdownHelp)
+		})
+	}
+}
+
 func TestImportBackupNoticeWarnsAboutSecretsAndSharingAlternatives(t *testing.T) {
 	t.Setenv("THEMES_DIR", t.TempDir())
 	env := newTestEnv(t)
