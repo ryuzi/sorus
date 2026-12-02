@@ -11,8 +11,10 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"sort"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
@@ -34,6 +36,10 @@ func syncAnalyticsDays(days int) int {
 	return days
 }
 
+// syncAnalyticsBetweenReads は試験だけが差し込む（本番では nil）。記事の順位を読んだ後、記事ごとの閲覧数を読む前に呼ぶ
+// （そのあいだに別の接続の書き込みが確定しても、同じスナップショットを読むことを確かめる）。
+var syncAnalyticsBetweenReads func()
+
 // syncAnalyticsReport は直近 req.Days 日の読者の数字を返す（SyncAnalyticsReportResponse）。
 func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 	if s.analytics == nil {
@@ -41,11 +47,20 @@ func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 	}
 	ctx := c.Request().Context()
 	days := syncAnalyticsDays(req.Days)
-	r, err := s.analytics.Report(ctx, days)
+	tx, err := s.db.BeginTxx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
-	views, err := s.analytics.ArticleViews(ctx, days)
+	defer tx.Rollback()
+	snapshot := s.analytics.PublicSnapshot(tx)
+	r, err := snapshot.Report(ctx, days)
+	if err != nil {
+		return err
+	}
+	if syncAnalyticsBetweenReads != nil {
+		syncAnalyticsBetweenReads()
+	}
+	views, err := snapshot.ArticleViews(ctx, days)
 	if err != nil {
 		return err
 	}
@@ -56,8 +71,11 @@ func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 	for _, p := range r.TopPages {
 		ids = append(ids, p.ArticleID)
 	}
-	refs, err := s.analyticsArticleRefs(ctx, "id", ids)
+	refs, err := analyticsArticleRefs(ctx, tx, "id", ids)
 	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	byID := make(map[string]analyticsArticleRef, len(refs))
@@ -77,6 +95,7 @@ func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 		TopPages:  make([]SyncAnalyticsPage, 0, len(r.TopPages)),
 		Referrers: make([]SyncAnalyticsReferrer, 0, len(r.Referrers)),
 		Articles:  make([]SyncAnalyticsArticle, 0, len(views)),
+		DayEndsIn: s.analyticsDayEndsIn(r),
 	}
 	for _, d := range r.Daily {
 		res.Daily = append(res.Daily, SyncAnalyticsDay{Date: d.Date, Views: d.Views, Visitors: d.Visitors})
@@ -105,6 +124,42 @@ func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 	return c.JSON(http.StatusOK, res)
 }
 
+// analyticsDayEndsIn は r を集計した日（Daily の最後の日付。サイトのタイムゾーンの今日）が終わるまでの秒数を返す（1秒未満は
+// 切り捨て）。残りが1秒未満・読み終えた時点で日付が変わっていた・日付が分からないときは 0（PC は覚えない）。
+func (s *Server) analyticsDayEndsIn(r analytics.Report) *int64 {
+	var secs int64
+	if len(r.Daily) > 0 {
+		if day, err := time.Parse(time.DateOnly, r.Daily[len(r.Daily)-1].Date); err == nil {
+			left := nextDayStart(day.Year(), day.Month(), day.Day(), s.analytics.Location()).Sub(clockNow())
+			secs = max(int64(left/time.Second), 0)
+		}
+	}
+	return &secs
+}
+
+// nextDayStart は、loc の暦日 y-m-d の翌日が始まる時刻（loc でその日付になる最初の時刻）を返す。日付は中立の暦で数え、
+// 夏時間で翌日の午前0時が無い日（America/Santiago の夏時間の始まり。0:00 が 1:00 に飛ぶ）は、時計が飛ぶ切り替えの時刻に
+// する（time.Date は無い時刻を前後どちらにも正規化しうるため、正規化された結果から切り替えの時刻を求める）。
+func nextDayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
+	next := time.Date(y, m, d+1, 0, 0, 0, 0, time.UTC)
+	t := time.Date(next.Year(), next.Month(), next.Day(), 0, 0, 0, 0, loc)
+	calendarDay := func(t time.Time) time.Time {
+		y, m, d := t.Date()
+		return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	}
+	if calendarDay(t).Before(next) { // 前日の時刻（23:00 など）に正規化された。翌日はこの時間帯が終わる切り替えで始まる
+		if _, end := t.ZoneBounds(); !end.IsZero() {
+			return end
+		}
+		return t
+	}
+	// 切り替えの後（1:00 など）に正規化されていれば、翌日は切り替えの時刻で始まる。
+	if start, _ := t.ZoneBounds(); start.Before(t) && !calendarDay(start).Before(next) {
+		return start
+	}
+	return t
+}
+
 func syncAnalyticsTotals(t analytics.Totals) SyncAnalyticsTotals {
 	return SyncAnalyticsTotals{Views: t.Views, Visitors: t.Visitors}
 }
@@ -123,7 +178,7 @@ const analyticsArticleRefsChunk = 500
 
 // analyticsArticleRefs は記事 ID（by が "id"）またはスラッグ（by が "slug"）が values のどれかに当たる、ゴミ箱に無い記事を
 // 返す。空の値は無視する。公開サーバーは記事 ID で、PC はスラッグで照合する（PC と公開サーバーで記事 ID が違うため）。
-func (s *Server) analyticsArticleRefs(ctx context.Context, by string, values []string) ([]analyticsArticleRef, error) {
+func analyticsArticleRefs(ctx context.Context, db sqlx.QueryerContext, by string, values []string) ([]analyticsArticleRef, error) {
 	column := "id"
 	if by == "slug" {
 		column = "slug"
@@ -144,7 +199,7 @@ func (s *Server) analyticsArticleRefs(ctx context.Context, by string, values []s
 			return nil, err
 		}
 		var rows []analyticsArticleRef
-		if err := s.db.SelectContext(ctx, &rows, q, args...); err != nil {
+		if err := sqlx.SelectContext(ctx, db, &rows, q, args...); err != nil {
 			return nil, err
 		}
 		out = append(out, rows...)

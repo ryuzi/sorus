@@ -30,6 +30,15 @@ func TestAdminHeaderAndFooterShowProductName(t *testing.T) {
 	expectNotContains(t, home, ">sorus</a>", ">sorus dev</footer>", "| sorus</title>")
 }
 
+func TestEnglishOAuthConsentHeadingShowsProductName(t *testing.T) {
+	env := newTestEnv(t)
+	clientID := env.registerOAuthClient("Example App", oauthTestRedirect)
+	c := env.loggedIn(chief)
+	res := c.get(authorizeQuery(clientID, map[string]string{"lang": "en"}))
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `<html lang="en"`, `Example App</span> wants to use SORUS</h2>`)
+}
+
 // 「はじめに」は既定のサイト名を初期値に入れない。以前の既定値（小文字の sorus）が残っていても同じ。
 func TestSetupDoesNotPrefillDefaultSiteName(t *testing.T) {
 	for _, name := range []string{"SORUS", "sorus"} {

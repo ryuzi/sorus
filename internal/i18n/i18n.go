@@ -232,6 +232,7 @@ var catalog = map[Lang]map[string]string{
 		// 公開サーバーが数えた数字（analytics_remote.go）
 		"analytics_source_remote":            "公開サーバーが数えた数字です",
 		"analytics_notice_remote_failed":     "公開サーバーに接続できず、公開サーバーが数えた数字を取得できませんでした。しばらくしてから開き直してください。",
+		"analytics_notice_remote_unreadable": "公開サーバーから届いた数字を読み取れませんでした。公開サーバーの SORUS を、この PC と同じ版に更新してください。",
 		"analytics_notice_remote_auth":       "公開サーバーが招待を受け付けなかったため（期限切れ・取り消しなど）、公開サーバーが数えた数字を取得できませんでした。サイト管理者に新しい招待コードを発行してもらってください。",
 		"analytics_notice_remote_permission": "いまの招待では、公開サーバーが数えた数字を見られません。編集者か管理者の招待で参加すると表示されます。",
 
@@ -1564,6 +1565,7 @@ var catalog = map[Lang]map[string]string{
 		// Numbers counted by the publish server (analytics_remote.go)
 		"analytics_source_remote":            "Counted by your publish server",
 		"analytics_notice_remote_failed":     "Could not connect to your publish server to get the numbers it counted. Open this page again later.",
+		"analytics_notice_remote_unreadable": "Could not read the numbers sent by your publish server. Update SORUS on your publish server to the same version as this PC.",
 		"analytics_notice_remote_auth":       "Your publish server did not accept the invite (it may have expired or been revoked), so the numbers it counted could not be shown. Ask the site admin for a new invite code.",
 		"analytics_notice_remote_permission": "The current invite cannot see the numbers counted by your publish server. Join with an editor or admin invite to see them.",
 

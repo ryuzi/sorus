@@ -126,13 +126,22 @@ func TestAnalyticsViewSelectsSource(t *testing.T) {
 	if v = view(); v.State != analyticsFallback || v.Notice != "analytics_test_notice" {
 		t.Fatalf("fallback with a notice key = %+v", v)
 	}
-	// 前の候補が失敗しても、後ろの候補で取得できればその数字（理由は出さない）。
+	// 前の候補が失敗しても、後ろの候補で取得できればその数字と、前の候補で取得できなかった理由（直す理由に気づけるように）。
+	// 汎用の理由は「この SORUS が数えた数字」と書かない文にする。
 	useAnalyticsCandidates(t, failing, ext)
-	if v = view(); v.State != analyticsOK || v.SourceLabel != "analytics_test_source" || v.Notice != "" {
+	if v = view(); v.State != analyticsFallback || v.SourceLabel != "analytics_test_source" || v.Notice != analyticsNoticeExternalErrorUnmeasurable ||
+		v.Report.Source != analytics.SourceCloudflare {
 		t.Fatalf("second candidate view = %+v", v)
 	}
+	if views, av := articleViews(); views[keion] != 777 || av.SourceLabel != "analytics_test_source" || av.Notice != analyticsNoticeExternalErrorUnmeasurable {
+		t.Errorf("second candidate article views = %v (%+v)", views, av)
+	}
+	useAnalyticsCandidates(t, analyticsCandidate{Name: analytics.SourceCloudflare, Provider: fakeAnalytics{err: noticeError{"analytics_test_notice"}}}, ext)
+	if v = view(); v.State != analyticsFallback || v.SourceLabel != "analytics_test_source" || v.Notice != "analytics_test_notice" {
+		t.Fatalf("second candidate view with a notice key = %+v", v)
+	}
 	// 数字を読めない出どころ（公開サーバーの応答の問題など）は、無通知で飛ばさず、理由を添えて内蔵の数字に
-	// 切り替える。後ろの出どころが取得できればそちらを使う。
+	// 切り替える。後ろの出どころが取得できればそちらを使う（理由は残す）。
 	remoteFailed := analyticsCandidate{Name: analytics.SourceRemote, SourceLabel: "analytics_test_remote",
 		Provider: fakeAnalytics{err: noticeError{analyticsNoticeRemoteFailed}}}
 	useAnalyticsCandidates(t, remoteFailed)
@@ -143,8 +152,12 @@ func TestAnalyticsViewSelectsSource(t *testing.T) {
 		t.Errorf("article views with a failing remote source = %v (%+v)", views, av)
 	}
 	useAnalyticsCandidates(t, remoteFailed, ext)
-	if v = view(); v.State != analyticsOK || v.SourceLabel != "analytics_test_source" || v.Notice != "" {
+	if v = view(); v.State != analyticsFallback || v.SourceLabel != "analytics_test_source" || v.Notice != analyticsNoticeRemoteFailed ||
+		v.Report.Source != analytics.SourceCloudflare {
 		t.Fatalf("view after a failing remote source = %+v", v)
+	}
+	if views, av := articleViews(); views[keion] != 777 || av.State != analyticsFallback || av.SourceLabel != "analytics_test_source" || av.Notice != analyticsNoticeRemoteFailed {
+		t.Errorf("article views after a failing remote source = %v (%+v)", views, av)
 	}
 
 	// デスクトップ版は内蔵の集計で数えられない。外部も取得できなければ測れない（理由は出さず、案内だけ）。

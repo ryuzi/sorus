@@ -45,11 +45,12 @@ const (
 	cloudflarePathPageSize = 1000
 	// cloudflarePathPages は PageViews で続きを読む回数の上限。読みきれなければ complete=false（0 と誤って出さない）。
 	cloudflarePathPages = 10
-	// cloudflarePagesTimeout は PageViews の問い合わせ全体（続きを含む）の待ち時間の上限。
-	cloudflarePagesTimeout = 20 * time.Second
 	// cloudflareReferrerLimit は流入元で読む件数。自分のサイト・空を「直接」にまとめても TopLimit 件残るよう多めに読む。
 	cloudflareReferrerLimit = TopLimit * 2
 )
+
+// cloudflarePagesTimeout は PageViews の問い合わせ全体（続きを含む）の待ち時間の上限（試験だけが短くする）。
+var cloudflarePagesTimeout = 20 * time.Second
 
 // CloudflareErrorKind は Cloudflare から数字を読めなかった理由の種類。画面の1行（i18n のキー）は呼び出し側が決める。
 type CloudflareErrorKind int
@@ -71,6 +72,18 @@ type CloudflareError struct {
 	Detail string
 	// Reason は CloudflareRejected のとき、画面に出せる短い理由（Cloudflare の最初の誤りの文言。トークンは伏せてある）。
 	Reason string
+	// queryOnly は、接続・認証はできたが、この問い合わせの応答だけが使えなかったこと（CloudflareRejected も同じ）。
+	// それ以外の失敗（接続できない・時間切れ・認証）は、同じ接続設定のほかの問い合わせでも覚えて使う（cachedFetch）。
+	queryOnly bool
+}
+
+// cfConnectionFailure は err が接続設定そのものの失敗（ほかの問い合わせも同じく失敗する）か。
+func cfConnectionFailure(err error) bool {
+	var ce *CloudflareError
+	if errors.As(err, &ce) {
+		return ce.Kind != CloudflareRejected && !ce.queryOnly
+	}
+	return true
 }
 
 func (e *CloudflareError) Error() string {
@@ -184,26 +197,71 @@ type cfGroup struct {
 	} `json:"dimensions"`
 }
 
-// cfAccount はアカウントの下で読んだ結果（別名ごと）。
+// cfAccount はアカウントの下で読んだ結果（別名ごと）。Days は日ごとの合計（別名 d0, d1, … を古い順に）で、cfReportQuery が
+// 日ごとの範囲で読んだときだけ入る。
 type cfAccount struct {
-	Hourly    []cfGroup `json:"hourly"`
-	Previous  []cfGroup `json:"previous"`
-	Pages     []cfGroup `json:"pages"`
-	Referrers []cfGroup `json:"referrers"`
+	Hourly    []cfGroup   `json:"hourly"`
+	Days      [][]cfGroup `json:"-"`
+	Previous  []cfGroup   `json:"previous"`
+	Pages     []cfGroup   `json:"pages"`
+	Referrers []cfGroup   `json:"referrers"`
 }
 
-// cfReportQuery は Report の問い合わせ（1回）。今の期間の1時間ごと（hours 件。サイトのタイムゾーンの日付にまとめる）・
-// 前の期間の合計・よく読まれているページ・流入元。期間は datetime の範囲 [$from, $to)（協定世界時の時刻）で絞る。
+// UnmarshalJSON は決まった別名に加え、日ごとの別名 d0, d1, … を Days に古い順に読む。値が null の日は nil（[] は空の
+// スライス）のまま入れ、dailyTotals が取得できなかったとする。
+func (a *cfAccount) UnmarshalJSON(b []byte) error {
+	type fields cfAccount // UnmarshalJSON を持たない同じ形
+	if err := json.Unmarshal(b, (*fields)(a)); err != nil {
+		return err
+	}
+	var aliases map[string]json.RawMessage
+	if err := json.Unmarshal(b, &aliases); err != nil {
+		return err
+	}
+	for i := 0; ; i++ {
+		raw, ok := aliases[cfDay(i)]
+		if !ok {
+			return nil
+		}
+		var groups []cfGroup
+		if err := json.Unmarshal(raw, &groups); err != nil {
+			return err
+		}
+		a.Days = append(a.Days, groups)
+	}
+}
+
+// cfDay は i 日目（0 から）の別名と、その日の始まりの変数名。i 日目は [$d<i>, $d<i+1>)。
+func cfDay(i int) string { return fmt.Sprintf("d%d", i) }
+
+// cfReportQuery は Report の問い合わせ（1回）。今の期間の日ごとの数字・前の期間の合計・よく読まれているページ・流入元。
+// 期間は datetime の範囲 [$from, $to)（協定世界時の時刻）で絞る。日ごとの数字は、hourly なら1時間ごと（サイトの
+// タイムゾーンの日付にまとめる）に、そうでなければ各日の範囲 [$d0, $d1)、[$d1, $d2)… の合計（別名 d0, d1, …）を読む。
 // 未確認（§2）: datetimeHour・datetime_geq・datetime_lt・Time 型。違っていたら、ここだけを直す。
-func cfReportQuery(hours int) string {
-	return fmt.Sprintf(`query SorusReport($account: string, $host: string, $from: Time, $to: Time, $prevFrom: Time) {
-  viewer {
-    accounts(filter: {accountTag: $account}) {
-      hourly: rumPageloadEventsAdaptiveGroups(limit: %[2]d, filter: {%[1]s: $host, datetime_geq: $from, datetime_lt: $to}, orderBy: [datetimeHour_ASC]) {
+func cfReportQuery(p cfPeriod, hourly bool) string {
+	var vars, daily strings.Builder
+	if hourly {
+		fmt.Fprintf(&daily, `hourly: rumPageloadEventsAdaptiveGroups(limit: %d, filter: {%s: $host, datetime_geq: $from, datetime_lt: $to}, orderBy: [datetimeHour_ASC]) {
         count
         sum { visits }
         dimensions { datetimeHour }
+      }`, p.hours(), cfHostFilterField)
+	} else {
+		for i := range len(p.days) + 1 {
+			fmt.Fprintf(&vars, ", $%s: Time", cfDay(i))
+		}
+		for i := range p.days {
+			fmt.Fprintf(&daily, `%s: rumPageloadEventsAdaptiveGroups(limit: 1, filter: {%s: $host, datetime_geq: $%s, datetime_lt: $%s}) {
+        count
+        sum { visits }
       }
+      `, cfDay(i), cfHostFilterField, cfDay(i), cfDay(i+1))
+		}
+	}
+	return fmt.Sprintf(`query SorusReport($account: string, $host: string, $from: Time, $to: Time, $prevFrom: Time%[5]s) {
+  viewer {
+    accounts(filter: {accountTag: $account}) {
+      %[2]s
       previous: rumPageloadEventsAdaptiveGroups(limit: 1, filter: {%[1]s: $host, datetime_geq: $prevFrom, datetime_lt: $from}) {
         count
         sum { visits }
@@ -218,7 +276,7 @@ func cfReportQuery(hours int) string {
       }
     }
   }
-}`, cfHostFilterField, hours, TopLimit, cloudflareReferrerLimit)
+}`, cfHostFilterField, daily.String(), TopLimit, cloudflareReferrerLimit, vars.String())
 }
 
 // cfPagesQuery は PageViews の問い合わせ。今の期間のパスごとの閲覧数を、パスの順に cloudflarePathPageSize 件ずつ読む。
@@ -243,8 +301,8 @@ func cfPagesQuery(after bool) string {
 
 // cfPeriod は問い合わせる期間。境目はサイトのタイムゾーンの午前0時（問い合わせには協定世界時の時刻で送る）。
 type cfPeriod struct {
-	// days は今の期間の日付（"2006-01-02"・古い順）。
-	days []string
+	// days は今の期間の各日の始まり（古い順）。
+	days []time.Time
 	// 今の期間は [from, to)、前の期間は [prevFrom, from)。
 	from, to, prevFrom time.Time
 }
@@ -256,7 +314,7 @@ func (c *Cloudflare) period(days int) cfPeriod {
 	midnight := func(offset int) time.Time { return time.Date(y, m, d+offset, 0, 0, 0, 0, loc) }
 	p := cfPeriod{from: midnight(-(days - 1)), to: midnight(1), prevFrom: midnight(-(2*days - 1))}
 	for i := range days {
-		p.days = append(p.days, midnight(i-(days-1)).Format(time.DateOnly))
+		p.days = append(p.days, midnight(i-(days-1)))
 	}
 	return p
 }
@@ -267,10 +325,22 @@ func (p cfPeriod) hours() int {
 	return int((p.to.Sub(first) + time.Hour - 1) / time.Hour)
 }
 
+// hourAligned は、2日目以降の始まり（サイトの午前0時）がすべて協定世界時の正時か。そうなら1時間ごとの区切りは
+// 1つの日に収まる（初日の始まりの前から始まる区切りも、問い合わせは初日の始まりからのため中身は初日のもの）。時差が
+// 1時間単位でない（+5:30 など）と、区切りが前日と翌日にまたがるため、日ごとの範囲で読む必要がある。
+func (p cfPeriod) hourAligned() bool {
+	for _, start := range p.days[1:] {
+		if !start.Equal(start.Truncate(time.Hour)) {
+			return false
+		}
+	}
+	return true
+}
+
 // vars は問い合わせの変数（期間は協定世界時の RFC 3339）。
-func (c *Cloudflare) vars(p cfPeriod) map[string]any {
+func (c *Cloudflare) vars(from, to time.Time) map[string]any {
 	return map[string]any{"account": c.cfg.AccountID, "host": c.cfg.Host,
-		"from": p.from.UTC().Format(time.RFC3339), "to": p.to.UTC().Format(time.RFC3339)}
+		"from": from.UTC().Format(time.RFC3339), "to": to.UTC().Format(time.RFC3339)}
 }
 
 // Report は直近 days 日（今日を含む）の数字を返す（SourceCloudflare）。TopPages はパスだけを持つ（記事との照合は画面側）。
@@ -278,36 +348,71 @@ func (c *Cloudflare) vars(p cfPeriod) map[string]any {
 func (c *Cloudflare) Report(ctx context.Context, days int) (Report, error) {
 	days = max(days, 1)
 	p := c.period(days)
-	return cachedFetch(ctx, c, c.cacheKey("report", p), func() (Report, error) {
-		vars := c.vars(p)
+	return cachedFetch(ctx, c, "report", p, func() (Report, error) {
+		hourly := p.hourAligned()
+		vars := c.vars(p.from, p.to)
 		vars["prevFrom"] = p.prevFrom.UTC().Format(time.RFC3339)
-		acct, err := c.query(ctx, cfReportQuery(p.hours()), vars)
+		if !hourly {
+			for i, start := range p.days {
+				vars[cfDay(i)] = start.UTC().Format(time.RFC3339)
+			}
+			vars[cfDay(len(p.days))] = p.to.UTC().Format(time.RFC3339)
+		}
+		acct, err := c.query(ctx, cfReportQuery(p, hourly), vars)
 		if err != nil {
 			return Report{}, err
 		}
-		return c.report(acct, p)
+		byDate, err := c.dailyTotals(acct, p, hourly)
+		if err != nil {
+			return Report{}, err
+		}
+		return c.report(acct, p, byDate), nil
 	})
 }
 
-// report は Report の問い合わせの結果を Report にする。1時間ごとの数字を、サイトのタイムゾーンの日付にまとめる。
-func (c *Cloudflare) report(acct cfAccount, p cfPeriod) (Report, error) {
+// dailyTotals は今の期間の数字を、サイトのタイムゾーンの日付ごとにまとめる。誤りの文には応答の値を入れない。
+func (c *Cloudflare) dailyTotals(acct cfAccount, p cfPeriod, hourly bool) (map[string]Totals, error) {
 	byDate := make(map[string]Totals, len(p.days))
+	add := func(at time.Time, g cfGroup) {
+		d := at.In(c.cfg.Location).Format(time.DateOnly)
+		t := byDate[d]
+		byDate[d] = Totals{Views: t.Views + g.Count, Visitors: t.Visitors + g.Sum.Visits}
+	}
+	if !hourly {
+		if len(acct.Days) != len(p.days) {
+			return nil, &CloudflareError{Kind: CloudflareUnavailable, Detail: "missing daily totals", queryOnly: true}
+		}
+		for i, groups := range acct.Days {
+			// null はその日の合計を読めなかった（[] は1回も読まれなかった日）。0 と出さない。
+			if groups == nil {
+				return nil, &CloudflareError{Kind: CloudflareUnavailable, Detail: "a daily total is null", queryOnly: true}
+			}
+			for _, g := range groups {
+				add(p.days[i], g)
+			}
+		}
+		return byDate, nil
+	}
 	for _, g := range acct.Hourly {
 		at, err := time.Parse(time.RFC3339, g.Dimensions.DatetimeHour)
 		if err != nil {
-			return Report{}, &CloudflareError{Kind: CloudflareUnavailable, Detail: fmt.Sprintf("unexpected datetimeHour %q", g.Dimensions.DatetimeHour)}
+			return nil, &CloudflareError{Kind: CloudflareUnavailable, Detail: "unexpected datetimeHour", queryOnly: true}
 		}
 		// 時差が1時間単位でないタイムゾーンでは、最初の区切りが期間の始まりより前になる（中身は始まり以降）。
 		if at.Before(p.from) {
 			at = p.from
 		}
-		d := at.In(c.cfg.Location).Format(time.DateOnly)
-		t := byDate[d]
-		byDate[d] = Totals{Views: t.Views + g.Count, Visitors: t.Visitors + g.Sum.Visits}
+		add(at, g)
 	}
+	return byDate, nil
+}
+
+// report は Report の問い合わせの結果と日付ごとの数字を Report にする。
+func (c *Cloudflare) report(acct cfAccount, p cfPeriod, byDate map[string]Totals) Report {
 	days := len(p.days)
 	r := Report{Source: SourceCloudflare, Daily: make([]DailyPoint, 0, days), TopPages: []PageViews{}, Referrers: []ReferrerViews{}}
-	for _, d := range p.days {
+	for _, midnight := range p.days {
+		d := midnight.Format(time.DateOnly)
 		t := byDate[d]
 		r.Daily = append(r.Daily, DailyPoint{Date: d, Views: t.Views, Visitors: t.Visitors})
 		r.Period.Views, r.Period.Visitors = r.Period.Views+t.Views, r.Period.Visitors+t.Visitors
@@ -315,9 +420,9 @@ func (c *Cloudflare) report(acct cfAccount, p cfPeriod) (Report, error) {
 	for _, g := range acct.Previous {
 		r.PrevPeriod.Views, r.PrevPeriod.Visitors = r.PrevPeriod.Views+g.Count, r.PrevPeriod.Visitors+g.Sum.Visits
 	}
-	r.Today = byDate[p.days[days-1]]
+	r.Today = byDate[p.days[days-1].Format(time.DateOnly)]
 	if days > 1 {
-		r.Yesterday = byDate[p.days[days-2]]
+		r.Yesterday = byDate[p.days[days-2].Format(time.DateOnly)]
 	}
 	for _, g := range acct.Pages {
 		if g.Dimensions.RequestPath != "" && len(r.TopPages) < TopLimit {
@@ -325,7 +430,7 @@ func (c *Cloudflare) report(acct cfAccount, p cfPeriod) (Report, error) {
 		}
 	}
 	r.Referrers = c.referrers(acct.Referrers)
-	return r, nil
+	return r
 }
 
 // cfPages は PageViews の結果（覚えておく形）。
@@ -340,15 +445,17 @@ type cfPages struct {
 func (c *Cloudflare) PageViews(ctx context.Context, days int) (pages []PageViews, complete bool, err error) {
 	days = max(days, 1)
 	p := c.period(days)
-	res, err := cachedFetch(ctx, c, c.cacheKey("pages", p), func() (cfPages, error) { return c.fetchPages(ctx, p) })
+	res, err := cachedFetch(ctx, c, "pages", p, func() (cfPages, error) { return c.fetchPages(ctx, p) })
 	return res.pages, res.complete, err
 }
 
 // fetchPages はパスの順に cloudflarePathPageSize 件ずつ、続き（最後に読んだパスより後）を読む。
-func (c *Cloudflare) fetchPages(ctx context.Context, p cfPeriod) (cfPages, error) {
-	ctx, cancel := context.WithTimeout(ctx, cloudflarePagesTimeout)
+// 続きを含む全体が cloudflarePagesTimeout を過ぎたら取得できなかったとする。この期限切れは記事別の問い合わせだけのもの
+// （1回ずつの問い合わせは通っている）のため、ほかの問い合わせには使わない。
+func (c *Cloudflare) fetchPages(parent context.Context, p cfPeriod) (cfPages, error) {
+	ctx, cancel := context.WithTimeout(parent, cloudflarePagesTimeout)
 	defer cancel()
-	vars := c.vars(p)
+	vars := c.vars(p.from, p.to)
 	seen := map[string]bool{}
 	out := []PageViews{}
 	for page := range cloudflarePathPages {
@@ -357,13 +464,17 @@ func (c *Cloudflare) fetchPages(ctx context.Context, p cfPeriod) (cfPages, error
 		}
 		acct, err := c.query(ctx, cfPagesQuery(page > 0), vars)
 		if err != nil {
+			var ce *CloudflareError
+			if parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.As(err, &ce) {
+				ce.queryOnly = true
+			}
 			return cfPages{}, err
 		}
 		for _, g := range acct.Pages {
 			path := g.Dimensions.RequestPath
 			if seen[path] {
 				// 続きの絞り込みが効いていない（同じパスがまた返った）。数え直しで多く出さないよう、取得できなかったとする。
-				return cfPages{}, &CloudflareError{Kind: CloudflareUnavailable, Detail: "the next page repeated a path"}
+				return cfPages{}, &CloudflareError{Kind: CloudflareUnavailable, Detail: "the next page repeated a path", queryOnly: true}
 			}
 			seen[path] = true
 			if path != "" && g.Count > 0 {
@@ -389,23 +500,40 @@ func sortPageViews(pages []PageViews) {
 	})
 }
 
-// cachedFetch は key で覚えた結果があればそれを返し（取得できなかったことも、覚えているあいだはそのまま返す）、無ければ
-// fetch で読んで覚える。読めた結果は CloudflareCacheTTL、取得できなかったことは CloudflareFailureTTL だけ覚える。
-// 呼び出し側が要求をやめた（ctx が終わった）ための失敗は、Cloudflare の状態ではないため覚えない。
-func cachedFetch[T any](ctx context.Context, c *Cloudflare, key string, fetch func() (T, error)) (T, error) {
-	if v, err, ok := c.cfg.Cache.get(key); ok {
+// cfAfterLookup は試験だけが差し込む（本番では nil）。覚えた結果を確かめた後、Cloudflare に問い合わせる前に呼ぶ。
+var cfAfterLookup func()
+
+// cachedFetch は問い合わせの種類 kind と期間 p で覚えた結果があればそれを返し（取得できなかったことも、覚えているあいだは
+// そのまま返す）、無ければ fetch で読んで覚える。読めた結果は CloudflareCacheTTL、取得できなかったことは
+// CloudflareFailureTTL だけ覚える。接続できない・時間切れ・認証の失敗は接続設定ごとに覚え、種類・期間が違う問い合わせ
+// でも待たずに同じ誤りを返す（ダッシュボードの直後に記事一覧を開いても待たせない）。この問い合わせだけの失敗
+// （cfConnectionFailure でないもの）は種類・期間ごとに覚える。呼び出し側が要求をやめた（ctx が終わった）ための失敗は、
+// Cloudflare の状態ではないため覚えない。読んでいるあいだに Clear（設定の保存・接続テスト）があれば、その結果は覚えない
+// （消す前の設定・状態で始まった問い合わせの失敗を、成功した接続テストの後に戻さない）。覚えた結果の確認と世代の読み取りは
+// 同じロックの中（lookup）で行い、確認の後の Clear も照合できるようにする。
+func cachedFetch[T any](ctx context.Context, c *Cloudflare, kind string, p cfPeriod, fetch func() (T, error)) (T, error) {
+	connection := c.connectionKey()
+	key := strings.Join([]string{connection, kind, p.from.UTC().Format(time.RFC3339), p.to.UTC().Format(time.RFC3339)}, "\x00")
+	cached, err, ok, gen := c.cfg.Cache.lookup(key, connection)
+	if ok {
 		if err != nil {
 			var zero T
 			return zero, err
 		}
-		return v.(T), nil
+		return cached.(T), nil
+	}
+	if cfAfterLookup != nil {
+		cfAfterLookup()
 	}
 	v, err := fetch()
 	switch {
 	case err == nil:
-		c.cfg.Cache.put(key, v, nil)
+		c.cfg.Cache.put(gen, key, v, nil)
 	case ctx.Err() == nil:
-		c.cfg.Cache.put(key, nil, err)
+		if cfConnectionFailure(err) {
+			key = connection
+		}
+		c.cfg.Cache.put(gen, key, nil, err)
 	}
 	return v, err
 }
@@ -501,24 +629,30 @@ func (c *Cloudflare) query(ctx context.Context, query string, vars map[string]an
 	var out cfResponse
 	decodeErr := json.Unmarshal(raw, &out)
 	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-		return fail(CloudflareAuth, "HTTP %d%s", res.StatusCode, describeCFErrors(out.Errors))
+		return fail(CloudflareAuth, "HTTP %d%s", res.StatusCode, describeCFErrors(out.Errors, redact))
 	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		kind := CloudflareUnavailable
 		if cfErrorsAreAuth(out.Errors) {
 			kind = CloudflareAuth
 		}
-		return fail(kind, "HTTP %d%s", res.StatusCode, describeCFErrors(out.Errors))
+		_, err := fail(kind, "HTTP %d%s", res.StatusCode, describeCFErrors(out.Errors, redact))
+		// 認証以外の 400 は、この問い合わせの形を断られた（未確認の絞り込みの項目名が違っていたときなど）。接続設定の
+		// 失敗ではないため、ほかの問い合わせ（ダッシュボードのレポート）には使わない。
+		if res.StatusCode == http.StatusBadRequest && kind != CloudflareAuth {
+			err.(*CloudflareError).queryOnly = true
+		}
+		return cfAccount{}, err
 	}
 	if decodeErr != nil {
 		return fail(CloudflareUnavailable, "decode response: %v", decodeErr)
 	}
 	if len(out.Errors) > 0 {
 		if cfErrorsAreAuth(out.Errors) {
-			return fail(CloudflareAuth, "GraphQL%s", describeCFErrors(out.Errors))
+			return fail(CloudflareAuth, "GraphQL%s", describeCFErrors(out.Errors, redact))
 		}
 		// 接続・認証はできたのに受け付けられなかった（未確認の項目名が違っていたときなど）。0 とは出さず、理由を短く伝える。
-		return cfAccount{}, &CloudflareError{Kind: CloudflareRejected, Detail: redact("GraphQL" + describeCFErrors(out.Errors)),
+		return cfAccount{}, &CloudflareError{Kind: CloudflareRejected, Detail: "GraphQL" + describeCFErrors(out.Errors, redact),
 			Reason: shortenRunes(redact(strings.TrimSpace(out.Errors[0].Message)), cfReasonMaxRunes)}
 	}
 	// accountTag で絞ったアカウントが返らなければ、アカウント ID が違うか、トークンにそのアカウントを読む権限が無い。
@@ -553,15 +687,16 @@ func shortenRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-// describeCFErrors はログ向けに誤りの文言をまとめる（長すぎるものは切る）。
-func describeCFErrors(errs []cfAPIError) string {
+// describeCFErrors はログ向けに誤りの文言をまとめる。トークンは、切る前に各文言で伏せる（切った後では、境目にかかった
+// トークンの前半が完全一致の置換をすり抜ける）。長すぎるものは切る。
+func describeCFErrors(errs []cfAPIError, redact func(string) string) string {
 	var b strings.Builder
 	for i, e := range errs {
 		if i == 3 {
 			b.WriteString("; ...")
 			break
 		}
-		msg := e.Message
+		msg := redact(e.Message)
 		if len(msg) > 200 {
 			msg = msg[:200] + "..."
 		}
@@ -574,12 +709,11 @@ func describeCFErrors(errs []cfAPIError) string {
 	return b.String()
 }
 
-// cacheKey は結果を覚えておく鍵。アカウント・ホスト名・問い合わせの種類・期間（タイムゾーンと今日を含む）に、問い合わせ先と
-// API トークンの指紋（トークンそのものは持たない）を加え、トークンを替えたら覚えた結果を使わない。
-func (c *Cloudflare) cacheKey(kind string, p cfPeriod) string {
+// connectionKey は接続設定（問い合わせ先・API トークン・アカウント・ホスト名）の鍵。トークンそのものは持たず指紋だけを
+// 使い、トークンを替えたら覚えた結果を使わない。結果の鍵は、これに問い合わせの種類と期間（タイムゾーンと今日を含む）を加える。
+func (c *Cloudflare) connectionKey() string {
 	sum := sha256.Sum256([]byte(c.cfg.APIToken))
-	return strings.Join([]string{c.cfg.Endpoint, hex.EncodeToString(sum[:8]), c.cfg.AccountID, c.cfg.Host,
-		kind, p.from.UTC().Format(time.RFC3339), p.to.UTC().Format(time.RFC3339)}, "\x00")
+	return strings.Join([]string{c.cfg.Endpoint, hex.EncodeToString(sum[:8]), c.cfg.AccountID, c.cfg.Host}, "\x00")
 }
 
 // CloudflareCache は Cloudflare から読んだ結果を決まった時間だけ覚えておく。読めた結果は ttl、取得できなかったこと
@@ -588,8 +722,10 @@ func (c *Cloudflare) cacheKey(kind string, p cfPeriod) string {
 type CloudflareCache struct {
 	mu              sync.Mutex
 	ttl, failureTTL time.Duration
-	now             func() time.Time
-	entries         map[string]cfCacheEntry
+	// gen は Clear のたびに増える世代。put は、読み始めたときの世代が今と同じときだけ覚える。
+	gen     uint64
+	now     func() time.Time
+	entries map[string]cfCacheEntry
 }
 
 // cfCacheEntry は覚えた結果。err があれば取得できなかったことを覚えている。
@@ -616,30 +752,45 @@ func (c *CloudflareCache) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	clear(c.entries)
+	c.gen++
 }
 
-// get は key で覚えた結果を返す。取得できなかったことを覚えていれば err がその誤り。覚えていない・時間切れなら ok=false。
-func (c *CloudflareCache) get(key string) (value any, err error, ok bool) {
+// lookup は、問い合わせの鍵 key か接続設定の鍵 connection で覚えた結果を返す（key を先に見る。connection で覚えている
+// のは接続の失敗だけ）。取得できなかったことを覚えていれば err がその誤り。どちらにも無ければ ok=false と、今の世代 gen を
+// 返す（問い合わせた結果を put するときに渡す）。2つの鍵の確認と世代の読み取りを同じロックの中で行うため、確かめた後の
+// Clear（接続テスト）をまたいだ問い合わせの結果は、新しい世代に覚えない。
+func (c *CloudflareCache) lookup(key, connection string) (value any, err error, ok bool, gen uint64) {
 	if c == nil {
-		return nil, nil, false
+		return nil, nil, false, 0
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, found := c.entries[key]
-	if !found || !c.now().Before(e.expires) {
-		delete(c.entries, key)
-		return nil, nil, false
+	now := c.now()
+	for _, k := range []string{key, connection} {
+		e, found := c.entries[k]
+		if !found {
+			continue
+		}
+		if !now.Before(e.expires) {
+			delete(c.entries, k)
+			continue
+		}
+		return e.value, e.err, true, c.gen
 	}
-	return e.value, e.err, true
+	return nil, nil, false, c.gen
 }
 
-// put は key の結果を覚える。err が nil なら value を ttl、そうでなければ err を failureTTL だけ覚える。
-func (c *CloudflareCache) put(key string, value any, err error) {
+// put は key の結果を覚える。err が nil なら value を ttl、そうでなければ err を failureTTL だけ覚える。読み始めたときの
+// 世代 gen のあとに Clear があれば覚えない。
+func (c *CloudflareCache) put(gen uint64, key string, value any, err error) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if gen != c.gen {
+		return
+	}
 	now := c.now()
 	for k, e := range c.entries {
 		if !now.Before(e.expires) {
