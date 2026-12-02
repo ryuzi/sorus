@@ -204,8 +204,8 @@ func TestDashboard(t *testing.T) {
 		t.Error("deleted article is still ranked")
 	}
 
-	// 記事の状況（状態ごとの件数）から一覧へ移動できる。
-	expectContains(t, res.Body, `href="/admin/articles?status=draft"`, `href="/admin/articles?status=published"`)
+	// 下書き件数から下書き一覧へ移動できる。
+	expectContains(t, res.Body, `href="/admin/articles?status=draft"`)
 }
 
 // ダッシュボードの「本日」・推移の日付は UTC ではなくサイトのタイムゾーン（JST）の暦日で区切る。

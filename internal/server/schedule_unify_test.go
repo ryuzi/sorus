@@ -188,9 +188,9 @@ func TestAdminListsAndCountsScheduledArticles(t *testing.T) {
 	dash := ed.get("/admin")
 	expectStatus(t, dash, http.StatusOK)
 	actions := between(t, dash.Body, `<ul id="article-status"`, "</ul>")
+	expectContains(t, dash.Body, ">確認・対応が必要な項目</h2>")
 	expectContains(t, actions, `href="/admin/articles?status=scheduled"`, ">公開予約中</span>", ">1件</span>")
 	expectNotContains(t, actions, `href="/admin/articles?status=published"`, ">公開中</")
-	expectContains(t, dash.Body, `id="analytics-articles-link" href="/admin/articles?status=published"`)
 
 	// 執筆者は、自分の記事でも予約中なら変更・ゴミ箱への移動ができない。
 	writer := env.loggedIn(studentA)
@@ -211,7 +211,6 @@ func TestAdminListsAndCountsScheduledArticles(t *testing.T) {
 	dash = ed.get("/admin")
 	expectStatus(t, dash, http.StatusOK)
 	expectNotContains(t, dash.Body, `id="article-status"`, `href="/admin/articles?status=scheduled"`)
-	expectContains(t, dash.Body, `id="analytics-articles-link" href="/admin/articles?status=published"`)
 }
 
 // 予約・予約を保ったままの保存・ゴミ箱・戻す・今すぐ公開・下書きに戻す・承認し直す、のどの操作でも状態 scheduled を
