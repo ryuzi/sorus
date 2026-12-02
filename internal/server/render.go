@@ -278,6 +278,8 @@ type page struct {
 	// QuitPending はデスクトップモードで、まだサイトに反映していない予約の数（PendingScheduledReflects）。
 	// 0 でなければ、「sorus を終了」は終わらせ方を選ぶ確認の画面（GET DesktopQuitPath）を開く。
 	QuitPending int
+	// RemoteConnected は公開サーバーへの接続が設定されているか。「届いた原稿」のメニューに使う。
+	RemoteConnected bool
 	// RemoteDirty は公開サーバーへ未反映の設定の種類（"general"・"theme"・"structure"・"media" の順）。公開サーバーに
 	// 接続していないとき・未反映が無いときは空。RemoteCanPushSettings は「公開サーバーへ反映する」を押せるか
 	// （ローカルの管理者で、トークンが設定を反映できる）。RemotePushConfirm はそのボタンの確認文。
@@ -372,6 +374,9 @@ func (s *Server) renderPage(c echo.Context, code int, name, title string, data a
 	}
 	p.FaviconURL, p.FaviconType = s.layoutFavicon()
 	p.User, _ = auth.UserFromContext(c)
+	if p.User != nil && p.User.HasRole(auth.RoleEditor) {
+		p.RemoteConnected = s.loadRemoteConfig().connected()
+	}
 	if s.cfg.Sites != nil && p.User != nil {
 		p.Sites = s.layoutSites(string(lang))
 	}

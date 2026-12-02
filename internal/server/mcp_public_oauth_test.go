@@ -508,11 +508,15 @@ func TestRemoteMCPFromPC(t *testing.T) {
 	mcpPage := adm.get(MCPSettingsPath)
 	expectStatus(t, mcpPage, http.StatusOK)
 	expectContains(t, mcpPage.Body, `id="remote-mcp"`, wantEndpoint, `id="remote-mcp-login-code-btn"`, "Claude Code", `data-remote-token-revoke="`+created.ID+`"`)
-	// 2つの接続URLを対比して出し、高度な設定の例はローカル・公開サーバーの URL を切り替えられる（§1-4）。
+	// 公開サーバーを先頭に案内し、この PC 専用の接続は折りたたむ。
 	expectContains(t, mcpPage.Body, "この PC 専用の接続URL（ローカル）", `id="mcp-endpoint-anywhere"`, "どこからでも使える接続URL（公開サーバー）",
 		`id="mcp-endpoint-remote" type="text" readonly value="`+wantEndpoint+`"`,
-		`data-local-url="`+env.local.srv.URL+`/api/mcp"`, `data-remote-url="`+wantEndpoint+`"`, `name="mcp-snippet-target" value="remote"`)
-	expectNotContains(t, mcpPage.Body, `id="mcp-snippet-domain-note"`, "Skywork")
+		`data-local-url="`+env.local.srv.URL+`/api/mcp"`, `data-remote-url="`+wantEndpoint+`"`, `name="mcp-snippet-target" value="remote"`,
+		`<dialog id="remote-new-token"`, `/js/mcp_tokens.js`, `<details id="mcp-local-settings"`)
+	if strings.Index(mcpPage.Body, `id="remote-mcp"`) > strings.Index(mcpPage.Body, `id="mcp-connect-local"`) {
+		t.Error("public server connection should appear before the local connection")
+	}
+	expectNotContains(t, mcpPage.Body, `id="mcp-snippet-domain-note"`, "Skywork", created.Token)
 
 	var revoked map[string]any
 	expectStatus(t, adm.postJSON(MCPRemoteSettingsPath+"/tokens/"+created.ID+"/revoke", nil, &revoked), http.StatusOK)
@@ -933,20 +937,53 @@ func TestRemoteMCPErrorsFollowDisplayLanguage(t *testing.T) {
 }
 
 // 公開サーバーが無い（静的な公開先・未接続）ときは、公開サーバーの接続URLと設定例の切り替えを出さず、PC 版の
-// 127.0.0.1 の URL に「この PC 専用」の説明と、独自ドメインへの読み替えを添える（§1-4）。英語の表示も同じ構成。
+// 公開サーバー未接続の PC では、同じ PC で使う接続だけを案内する。
 func TestMCPPageWithoutPublicServer(t *testing.T) {
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	res := adm.get(MCPSettingsPath)
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "この PC 専用の接続URL（ローカル）", `id="mcp-snippet-domain-note"`, "https://あなたのドメイン/api/mcp",
-		`<span data-mcp-url>`+env.srv.URL+`/api/mcp</span>`, "ChatGPT / Claude / Gemini / Perplexity")
-	expectNotContains(t, res.Body, `id="remote-mcp"`, `id="mcp-endpoint-anywhere"`, "data-mcp-url-switch", "Skywork")
+	expectContains(t, res.Body, "この PC の AI アプリとつなぐ", "この PC 専用の接続URL（ローカル）",
+		`<span data-mcp-url>`+env.srv.URL+`/api/mcp</span>`, "高度な設定（CLI・開発者向け）")
+	expectNotContainsAny(t, "desktop standalone MCP", res.Body, `id="remote-mcp"`, `id="mcp-endpoint-anywhere"`,
+		`id="mcp-connect-oauth"`, `id="mcp-local-settings"`, "data-mcp-url-switch", "Skywork")
 
 	en := env.loggedIn(admin)
 	en.useEnglish()
 	res = en.get(MCPSettingsPath)
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "URL for this PC only (local)", "https://your-domain/api/mcp")
-	expectNotContains(t, res.Body, "この PC 専用の接続URL（ローカル）", "data-mcp-url-switch")
+	expectContains(t, res.Body, "Connect an AI app on this PC", "URL for this PC only (local)")
+	expectNotContainsAny(t, "English desktop standalone MCP", res.Body, `id="mcp-connect-oauth"`, "data-mcp-url-switch")
+	_, main, _ := strings.Cut(res.Body, "<main>")
+	main, _, _ = strings.Cut(main, "</main>")
+	expectNoJapanese(t, "English desktop standalone MCP", main)
+}
+
+func TestMCPServerPagePrioritizesOAuth(t *testing.T) {
+	env := newTestEnv(t)
+	adm := env.loggedIn(admin)
+	adm.useEnglish()
+	req, err := http.NewRequest(http.MethodGet, env.srv.URL+MCPSettingsPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "sorus.example.org"
+	res := adm.do(req)
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `id="mcp-connect-oauth"`, "OAuth 2.1", `value="http://sorus.example.org/api/mcp"`,
+		`<details id="mcp-local-settings"`, "Connect PC tools or the CLI (advanced)", `id="token-form"`)
+	expectNotContainsAny(t, "server MCP", res.Body, `id="remote-mcp"`, "Connect an AI app on this PC")
+}
+
+func TestMCPIssuedTokenDialogAndFallback(t *testing.T) {
+	env := newTestEnv(t)
+	adm := env.loggedIn(admin)
+	res := adm.postForm(MCPSettingsPath, url.Values{"name": {"CLI"}, "expires": {"90"}})
+	expectStatus(t, res, http.StatusCreated)
+	expectContains(t, res.Body, `<section id="new-token"`, `<dialog id="new-token-dialog"`, `data-copy-target="#new-token-value"`,
+		"この画面を閉じると二度と表示されません", `/js/mcp_tokens.js`)
+	if !newTokenPattern.MatchString(res.Body) {
+		t.Error("issued token must be present in server-rendered HTML for the fallback")
+	}
+	expectNotContains(t, adm.get(MCPSettingsPath).Body, `id="new-token-value"`)
 }

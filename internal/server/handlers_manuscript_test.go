@@ -83,21 +83,35 @@ func TestManuscriptFileExchangeRemoved(t *testing.T) {
 		"/admin/manuscripts/preview", "/admin/manuscripts/accept", "data-manuscript-file")...)
 }
 
-// 「届いた原稿」の画面は編集者（と管理者）だけが開け、ナビの入口も編集者・管理者にだけ出す。ダッシュボードの
-// 「届いた原稿」の部分は校閲待ち・公開待ちのパネルに統合したため、部分を返す URL は無い。
+// 「届いた原稿」の画面は編集者（と管理者）だけが開ける。ナビの入口は公開サーバーに接続しているときだけ出す。
 func TestManuscriptPermissions(t *testing.T) {
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
-	expectStatus(t, env.loggedIn(studentA).get("/admin/manuscripts"), http.StatusForbidden)
-	for _, u := range []testUser{chief, admin} {
-		home := env.loggedIn(u).get("/admin").Body
-		expectContains(t, home, `href="/admin/manuscripts"`)
-		expectNotContains(t, home, `data-manuscript-panel=`, "js/manuscript.js")
-		expectStatus(t, env.loggedIn(u).get("/admin/manuscripts/panel"), http.StatusNotFound)
-		// スクリプトは static/js/manuscript.js から配信し、Go の手作りの配信口は無い。
-		expectStatus(t, env.loggedIn(u).get("/admin/manuscripts/manuscript.js"), http.StatusNotFound)
-	}
 	writer := env.loggedIn(studentA)
-	expectNotContainsAny(t, "writer home", writer.get("/admin").Body, `href="/admin/manuscripts"`, `data-manuscript-panel=`)
+	expectStatus(t, writer.get("/admin/manuscripts"), http.StatusForbidden)
+	const nav = `id="nav-manuscripts"`
+	editors := []*client{env.loggedIn(chief), env.loggedIn(admin)}
+	for _, c := range editors {
+		home := c.get("/admin")
+		expectStatus(t, home, http.StatusOK)
+		expectNotContainsAny(t, "editor home without a public server", home.Body, nav, `data-manuscript-panel=`, "js/manuscript.js")
+		inbox := c.get("/admin/manuscripts")
+		expectStatus(t, inbox, http.StatusOK)
+		expectContains(t, inbox.Body, `id="manuscript-join-guide"`)
+		expectNotContains(t, inbox.Body, nav)
+		expectStatus(t, c.get("/admin/manuscripts/panel"), http.StatusNotFound)
+		// スクリプトは static/js/manuscript.js から配信し、Go の手作りの配信口は無い。
+		expectStatus(t, c.get("/admin/manuscripts/manuscript.js"), http.StatusNotFound)
+	}
+	expectNotContainsAny(t, "writer home without a public server", writer.get("/admin").Body, nav, `data-manuscript-panel=`)
+
+	remote := &remoteEnv{local: env, remote: newSyncEnv(t)}
+	remote.configure("Remote editor", auth.RoleEditor)
+	for _, c := range editors {
+		home := c.get("/admin/articles")
+		expectStatus(t, home, http.StatusOK)
+		expectContains(t, home.Body, nav)
+	}
+	expectNotContains(t, writer.get("/admin/articles").Body, nav)
 }
 
 // 公開サーバーに参加していれば、「届いた原稿」は公開サーバーの校閲待ちを並べ、「この PC に受け取る」で中身と差分を
