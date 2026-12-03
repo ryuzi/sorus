@@ -162,10 +162,11 @@ func seedHierarchy(t *testing.T, env *testEnv) hierarchySite {
 	return h
 }
 
-// TestPageHierarchyPublicNav は、親ページを持つ・子ページを持つ固定ページに、サイト構成のメニューに並べなくても
-// 階層から左のサイドバー・前後のページ送り・パンくずリスト（祖先つき）を出すことを確かめる。
+// TestPageHierarchyPublicNav は、ドキュメント表示を出すテーマ（layout.doc_nav）で、親ページを持つ・子ページを持つ
+// 固定ページに、サイト構成のメニューに並べなくても階層から左のサイドバー・前後のページ送り・パンくずリスト（祖先つき）を
+// 出すことを確かめる。以下の階層の試験も同じテーマで動かす（一般のテーマでは出さない: TestDocNavFollowsThemeLayout）。
 func TestPageHierarchyPublicNav(t *testing.T) {
-	env := newPagesEnv(t, Config{})
+	env := newDocNavPagesEnv(t)
 	seedHierarchy(t, env)
 	// ヘッダーには親ページだけを並べる（子ページはメニューに無い）。
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{Menu: []MenuItem{
@@ -234,7 +235,7 @@ func TestPageHierarchyPublicNav(t *testing.T) {
 // TestPageHierarchyAndMenuSections は、メニューのセクションのサイドバー（site_menu）が今までどおり動き、階層に入っている
 // ページでは階層のサイドバーがメニューより優先されることを確かめる。
 func TestPageHierarchyAndMenuSections(t *testing.T) {
-	env := newPagesEnv(t, Config{})
+	env := newDocNavPagesEnv(t)
 	seedHierarchy(t, env)
 	menu := docsMenu()
 	// メニューのセクションに、階層に入っているページ（クイックスタート）も並べる。
@@ -260,7 +261,7 @@ func TestPageHierarchyAndMenuSections(t *testing.T) {
 // TestPageHierarchyFrontPageRoot は、トップに出しているページがルートのとき、見出し・ページ送りのリンクを / にし、
 // パンくずリストでホームと重ねないことを確かめる。
 func TestPageHierarchyFrontPageRoot(t *testing.T) {
-	env := newPagesEnv(t, Config{})
+	env := newDocNavPagesEnv(t)
 	seedHierarchy(t, env)
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{FrontPage: "guide"}); err != nil {
 		t.Fatal(err)
@@ -279,7 +280,7 @@ func TestPageHierarchyFrontPageRoot(t *testing.T) {
 
 // TestPageHierarchyEnglishTree は、英語の固定ページの階層は英語のページだけで作り、日本語の親は使わないことを確かめる。
 func TestPageHierarchyEnglishTree(t *testing.T) {
-	env := newPagesEnv(t, Config{})
+	env := newDocNavPagesEnv(t)
 	h := seedHierarchy(t, env)
 	enRoot := seedPage(t, env.db, article.Article{Title: "Guide", Slug: "guide-en", ContentMarkdown: "x", Lang: "en",
 		Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
@@ -302,7 +303,7 @@ func TestPageHierarchyEnglishTree(t *testing.T) {
 // TestPageHierarchyDraftPreview は、管理画面の下書きのプレビューでは、まだ読者に見えない子ページ自身もサイドバーに入れて
 // 公開後の見た目を確かめられることを確かめる。
 func TestPageHierarchyDraftPreview(t *testing.T) {
-	env := newPagesEnv(t, Config{})
+	env := newDocNavPagesEnv(t)
 	h := seedHierarchy(t, env)
 	res := env.loggedIn(chief).get("/admin/articles/" + h.draft + "/preview")
 	expectStatus(t, res, http.StatusOK)
@@ -316,7 +317,7 @@ func TestPageHierarchyDraftPreview(t *testing.T) {
 // TestPageHierarchyStaticExport は、静的な書き出しでも固定ページの階層のサイドバー・ページ送り・パンくずリストを出す
 // ことを確かめる。
 func TestPageHierarchyStaticExport(t *testing.T) {
-	env := newPagesEnv(t, Config{})
+	env := newDocNavPagesEnv(t)
 	seedHierarchy(t, env)
 	outDir := filepath.Join(t.TempDir(), "dist")
 	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir}); err != nil {

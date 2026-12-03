@@ -92,8 +92,9 @@ func TestAdminPageHierarchySave(t *testing.T) {
 		if got.ParentID != h.guide || got.SortOrder != 7 {
 			t.Fatalf("saved parent %q order %d, want %q 7", got.ParentID, got.SortOrder, h.guide)
 		}
-		// 公開サイトでもガイドの下に入る。
-		expectContains(t, docSidebar(env.newClient().get("/research").Body), `<a href="/research" aria-current="page">研究紹介</a>`)
+		// 公開サイトでもガイドの下に入る（パンくずリストに親が出る）。
+		expectContains(t, env.newClient().get("/research").Body,
+			"<li><a href=\"/guide\">ガイド</a></li>\n    <li aria-current=\"page\">研究紹介</li>")
 	})
 
 	t.Run("a descendant cannot become the parent", func(t *testing.T) {
@@ -305,8 +306,9 @@ func TestRemotePageHierarchyRoundTrip(t *testing.T) {
 	if ra := env.remote.mustGetArticle(child.ID); ra.ParentID != parent.ID || ra.SortOrder != 3 {
 		t.Fatalf("remote child after parent: parent %q order %d", ra.ParentID, ra.SortOrder)
 	}
-	// 公開サーバーの公開サイトでも階層のサイドバーが出る。
-	expectContains(t, docSidebar(env.remote.newClient().get("/guide-child").Body), `<p class="doc-sidebar-title"><a href="/guide">ガイド</a></p>`)
+	// 公開サーバーの公開サイトでも階層に入る（パンくずリストに親が出る）。
+	expectContains(t, env.remote.newClient().get("/guide-child").Body,
+		"<li><a href=\"/guide\">ガイド</a></li>\n    <li aria-current=\"page\">子</li>")
 
 	// PC で最上位に戻して送ると、公開サーバーでも最上位に戻る。
 	child.ParentID = ""
