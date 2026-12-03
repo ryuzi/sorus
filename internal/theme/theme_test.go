@@ -546,17 +546,24 @@ func TestValidateThemeDirLayout(t *testing.T) {
 			HeroLayout:  HeroLayoutStacked,
 			ArticleList: ArticleListGrid,
 		}},
-		{"all defaults explicit", `, "layout": {"header_style": "inline", "hero_layout": "stacked", "article_list": "grid", "front_sidebar": false}`, defaultLayout},
+		{"all defaults explicit", `, "layout": {"header_style": "inline", "hero_layout": "stacked", "article_list": "grid", "doc_nav": false, "front_sidebar": false}`, defaultLayout},
+		{"doc_nav enabled", `, "layout": {"doc_nav": true}`, ThemeLayout{
+			HeaderStyle: HeaderStyleInline,
+			HeroLayout:  HeroLayoutStacked,
+			ArticleList: ArticleListGrid,
+			DocNav:      true,
+		}},
 		{"front_sidebar enabled", `, "layout": {"front_sidebar": true}`, ThemeLayout{
 			HeaderStyle:  HeaderStyleInline,
 			HeroLayout:   HeroLayoutStacked,
 			ArticleList:  ArticleListGrid,
 			FrontSidebar: true,
 		}},
-		{"all non-default values", `, "layout": {"header_style": "minimal", "hero_layout": "split", "article_list": "magazine", "front_sidebar": true}`, ThemeLayout{
+		{"all non-default values", `, "layout": {"header_style": "minimal", "hero_layout": "split", "article_list": "magazine", "doc_nav": true, "front_sidebar": true}`, ThemeLayout{
 			HeaderStyle:  HeaderStyleMinimal,
 			HeroLayout:   HeroLayoutSplit,
 			ArticleList:  ArticleListMagazine,
+			DocNav:       true,
 			FrontSidebar: true,
 		}},
 		{"centered and list", `, "layout": {"header_style": "centered", "hero_layout": "centered", "article_list": "list"}`, ThemeLayout{
@@ -589,6 +596,7 @@ func TestValidateThemeDirLayout(t *testing.T) {
 		{"invalid header_style", `, "layout": {"header_style": "floating"}`, "layout.header_style"},
 		{"invalid hero_layout", `, "layout": {"hero_layout": "fullbleed"}`, "layout.hero_layout"},
 		{"invalid article_list", `, "layout": {"article_list": "masonry"}`, "layout.article_list"},
+		{"invalid doc_nav", `, "layout": {"doc_nav": "yes"}`, "doc_nav"},
 		{"invalid front_sidebar", `, "layout": {"front_sidebar": "left"}`, "front_sidebar"},
 		{"unknown layout field", `, "layout": {"sidebar": "left"}`, "sidebar"},
 		{"layout not an object", `, "layout": "centered"`, "theme.json"},
@@ -610,5 +618,32 @@ func TestValidateThemeDirLayout(t *testing.T) {
 	}
 	if (ThemeLayout{FrontSidebar: true}).isDefault() {
 		t.Errorf("ThemeLayout{FrontSidebar: true}.isDefault() = true, want false")
+	}
+	if (ThemeLayout{DocNav: true}).isDefault() {
+		t.Errorf("ThemeLayout{DocNav: true}.isDefault() = true, want false")
+	}
+}
+
+// TestThemeLayoutDocNavEnabled は、ドキュメント表示（.doc-sidebar・.doc-pager）を doc_nav か、それを含む front_sidebar を
+// 宣言したテーマだけが出し、既定（layout 未指定）の標準テーマは出さないことを確かめる。
+func TestThemeLayoutDocNavEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		layout ThemeLayout
+		want   bool
+	}{
+		{"default", ThemeLayout{}, false},
+		{"doc_nav", ThemeLayout{DocNav: true}, true},
+		{"front_sidebar", ThemeLayout{FrontSidebar: true}, true},
+		{"both", ThemeLayout{DocNav: true, FrontSidebar: true}, true},
+	} {
+		if got := tc.layout.DocNavEnabled(); got != tc.want {
+			t.Errorf("%s: DocNavEnabled() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	for _, th := range Builtin.All() {
+		if th.Layout.DocNavEnabled() {
+			t.Errorf("built-in theme %s shows the doc nav; general themes must leave layout.doc_nav unset", th.ID)
+		}
 	}
 }

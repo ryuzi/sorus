@@ -11,7 +11,9 @@ import (
 )
 
 // docNav は公開サイトのドキュメント表示の部品（固定ページ・記事の左のサイドバー .doc-sidebar と、本文の後の
-// 前後のページ送り .doc-pager）。作り方は2つある。
+// 前後のページ送り .doc-pager）。ドキュメント向けのテーマ（theme.json の layout.doc_nav か front_sidebar が true。
+// theme.ThemeLayout.DocNavEnabled）だけが出し、一般のテーマではメニューや固定ページの階層があっても作らない。
+// 作り方は2つある。
 //
 //   - 固定ページの親子階層（articles.parent_id）: 表示中の固定ページが親ページを持つか、公開中の子ページを持つときは、
 //     最上位の祖先（ルートのページ）とその子孫から作る（buildPageHierarchyNav）。サイト構成のメニューに子ページを

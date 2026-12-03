@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"sorus/internal/article"
+	"sorus/internal/theme"
 	"sorus/static"
 )
 
@@ -151,10 +152,91 @@ func docSidebar(body string) string {
 	return body[start : start+end]
 }
 
-// TestDocLayoutForPagesInMenuSection は、メニューのセクションに入っている固定ページ・記事に左のサイドバーと前後の
-// ページ送りを出し、メニューに無いページ・記事は今までどおりの見た目のままにすることを確かめる。
+// writeLayoutTheme は themesDir/<id>/ に、theme.json の layout だけを変えた最小のカスタムテーマを置く。
+// layoutJSON は layout の値（空なら layout を書かない）。
+func writeLayoutTheme(t *testing.T, themesDir, id, layoutJSON string) {
+	t.Helper()
+	dir := filepath.Join(themesDir, id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	layout := ""
+	if layoutJSON != "" {
+		layout = `, "layout": ` + layoutJSON
+	}
+	manifest := `{"name": {"ja": "` + id + `"}, "description": {"ja": "テスト用のテーマ"}, "color_scheme": "light"` + layout + `}`
+	if err := os.WriteFile(filepath.Join(dir, "theme.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "theme.css"), []byte(`:root { --bg: #ffffff; }`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newDocNavPagesEnv は newPagesEnv のサイトを、ドキュメント表示を出すテーマ（layout.doc_nav: true）にして起動する。
+func newDocNavPagesEnv(t *testing.T) *testEnv {
+	t.Helper()
+	themesDir := t.TempDir()
+	writeLayoutTheme(t, themesDir, "docs-nav", `{"doc_nav": true}`)
+	env := newPagesEnv(t, Config{ThemesDir: themesDir})
+	env.setTheme("docs-nav")
+	return env
+}
+
+// TestDocNavFollowsThemeLayout は、固定ページ・記事のドキュメント表示（.doc-layout・.doc-sidebar・.doc-pager）を
+// テーマの宣言（theme.json の layout.doc_nav か front_sidebar）だけで出すことを確かめる。一般のテーマ（標準テーマ・
+// layout を書かないテーマ・doc_nav: false）では、ヘッダーのメニューに子項目（ドロップダウン）があっても、固定ページに
+// 親子関係があっても出さず、パンくずリスト（祖先つき）と右の目次は今までどおり出す。
+func TestDocNavFollowsThemeLayout(t *testing.T) {
+	themesDir := t.TempDir()
+	writeLayoutTheme(t, themesDir, "plain", "")
+	writeLayoutTheme(t, themesDir, "plain-explicit", `{"doc_nav": false, "front_sidebar": false}`)
+	writeLayoutTheme(t, themesDir, "docs-nav", `{"doc_nav": true}`)
+	writeLayoutTheme(t, themesDir, "docs-front", `{"front_sidebar": true}`)
+	env := newPagesEnv(t, Config{ThemesDir: themesDir})
+	seedHierarchy(t, env)
+	// ヘッダーのメニュー: 子項目（ドロップダウン）のあるセクションに固定ページ・記事を並べ、階層のルートのページも並べる。
+	menu := append(docsMenu(), MenuItem{Type: MenuItemPage, Target: "guide"})
+	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{Menu: menu}); err != nil {
+		t.Fatal(err)
+	}
+	c := env.newClient()
+
+	// メニューのセクションの固定ページ（/access・/research）と記事（/articles/keion-live）、階層のルート（/guide）と子ページ。
+	paths := []string{"/access", "/research", "/articles/keion-live", "/guide", "/guide-quickstart"}
+	for _, id := range []string{theme.Default, "plain", "plain-explicit"} {
+		env.setTheme(id)
+		for _, path := range paths {
+			res := c.get(path)
+			expectStatus(t, res, http.StatusOK)
+			expectNotContainsAny(t, id+" "+path, res.Body,
+				`class="doc-layout"`, `class="doc-main"`, `class="doc-sidebar"`, `class="doc-pager"`, "doc-sidebar", "doc-pager")
+			expectContains(t, res.Body, `<nav class="breadcrumb"`)
+		}
+		expectContains(t, c.get("/guide-quickstart").Body,
+			"<li><a href=\"/\">ホーム</a></li>\n    <li><a href=\"/guide\">ガイド</a></li>\n    <li aria-current=\"page\">クイックスタート</li>")
+		expectContains(t, c.get("/research").Body, `<div class="article-layout">`, `class="toc toc-sidebar"`)
+	}
+
+	// doc_nav（と、それを含む front_sidebar）を宣言したテーマでは、階層の子ページとメニューのセクションの記事に出す。
+	for _, id := range []string{"docs-nav", "docs-front"} {
+		env.setTheme(id)
+		quick := c.get("/guide-quickstart")
+		expectStatus(t, quick, http.StatusOK)
+		expectContains(t, quick.Body, `<div class="doc-layout">`, `<aside class="doc-sidebar">`, `<nav class="doc-pager"`,
+			`<a href="/guide-quickstart" aria-current="page">クイックスタート</a>`,
+			`class="doc-pager-link doc-pager-prev" href="/guide-install-linux"`, `class="doc-pager-link doc-pager-next" href="/guide-faq"`)
+		live := c.get("/articles/keion-live")
+		expectStatus(t, live, http.StatusOK)
+		expectContains(t, live.Body, `<div class="doc-layout">`, `<aside class="doc-sidebar">`, `<nav class="doc-pager"`,
+			`<a href="/articles/keion-live" aria-current="page">新歓ライブの記録</a>`, `class="doc-pager-link doc-pager-prev" href="/access"`)
+	}
+}
+
+// TestDocLayoutForPagesInMenuSection は、ドキュメント表示を出すテーマで、メニューのセクションに入っている固定ページ・
+// 記事に左のサイドバーと前後のページ送りを出し、メニューに無いページ・記事は1列の見た目のままにすることを確かめる。
 func TestDocLayoutForPagesInMenuSection(t *testing.T) {
-	env := newPagesEnv(t, Config{})
+	env := newDocNavPagesEnv(t)
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{Menu: docsMenu()}); err != nil {
 		t.Fatal(err)
 	}
@@ -209,9 +291,9 @@ func TestDocLayoutForPagesInMenuSection(t *testing.T) {
 }
 
 // TestDocLayoutLinkedParent は、リンクのある親の項目のページではセクションの見出しを現在地にし、次のページを最初の
-// 子項目にすることを確かめる。
+// 子項目にすることを確かめる（ドキュメント表示を出すテーマ）。
 func TestDocLayoutLinkedParent(t *testing.T) {
-	env := newPagesEnv(t, Config{})
+	env := newDocNavPagesEnv(t)
 	st := SiteStructure{Menu: []MenuItem{{Type: MenuItemPage, Target: "access", Children: []MenuItem{
 		{Type: MenuItemPage, Target: "research"},
 	}}}}
@@ -234,7 +316,7 @@ func TestDocLayoutLinkedParent(t *testing.T) {
 // TestQuickSearchModalMarkup は、どの公開ページにも Cmd+K の検索の <dialog> を出し、公開サーバーでは /search を、
 // 静的エクスポートでは検索用インデックスと static-search.js を使う目印を付けることを確かめる。
 func TestQuickSearchModalMarkup(t *testing.T) {
-	env := newPagesEnv(t, Config{})
+	env := newDocNavPagesEnv(t)
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{Menu: docsMenu()}); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +352,7 @@ func TestQuickSearchModalMarkup(t *testing.T) {
 		}
 		expectContains(t, string(b), `<dialog id="search-modal" class="search-modal" aria-label="すばやく検索" data-search-index="/search-index.json" data-search-script="/static/js/static-search.js?v=`)
 	}
-	// 静的エクスポートでもドキュメント表示を書き出す。
+	// 静的エクスポートでもドキュメント表示を書き出す（ドキュメント表示を出すテーマ）。
 	b, err := os.ReadFile(filepath.Join(out, "access", "index.html"))
 	if err != nil {
 		t.Fatal(err)
@@ -521,7 +603,7 @@ func TestBuildFrontPageHierarchyNav(t *testing.T) {
 // TestFrontPageDocSidebarLayout は、theme.json の layout.front_sidebar が true のときに GET /・GET /<slug>・GET /en/・GET /en/<slug> で
 // 該当言語の同じ全体公開固定ページ階層が .doc-layout / .doc-sidebar に描画され、表示中ページの Current と親グループ <details> の open が
 // 正しく切り替わること（別章グループには open が付かないこと）、非公開ページや別言語ページが混入しないこと、
-// また front_sidebar が false（既定）のときは従来の動作を維持することを確かめる。
+// また front_sidebar が false（既定）の一般テーマではドキュメント表示を出さないことを確かめる。
 func TestFrontPageDocSidebarLayout(t *testing.T) {
 	themesDir := t.TempDir()
 	docThemeDir := filepath.Join(themesDir, "docs-theme")
@@ -596,22 +678,14 @@ func TestFrontPageDocSidebarLayout(t *testing.T) {
 	}
 	c := env.newClient()
 
-	// 1. 既定テーマ（front_sidebar: false）では / と /en/ に doc-sidebar / doc-layout を出さずシングルカラムを維持し、
-	//    配下の固定ページでは現在の章のみの従来サイドバー（doc-sidebar-group なし）を維持する。
-	for _, p := range []string{"/", "/en/"} {
+	// 1. 既定テーマ（layout 未指定）では / と /en/ も配下の固定ページも doc-sidebar / doc-layout / doc-pager を出さず
+	//    1列のままにする（配下の固定ページのパンくずリストは祖先つきで出す）。
+	for _, p := range []string{"/", "/en/", "/guide-quickstart"} {
 		res := c.get(p)
 		expectStatus(t, res, http.StatusOK)
-		expectNotContainsAny(t, "default theme "+p, res.Body, `class="doc-layout"`, `class="doc-sidebar"`, `class="doc-main"`)
+		expectNotContainsAny(t, "default theme "+p, res.Body, `class="doc-layout"`, `class="doc-sidebar"`, `class="doc-main"`, `class="doc-pager"`)
 	}
-	defaultSub := c.get("/guide-quickstart")
-	expectStatus(t, defaultSub, http.StatusOK)
-	defaultSubSidebar := docSidebar(defaultSub.Body)
-	expectContains(t, defaultSubSidebar,
-		`<nav class="doc-sidebar-nav" aria-label="ガイド">`,
-		`<p class="doc-sidebar-title"><a href="/guide">ガイド</a></p>`,
-		`<li><a href="/guide-quickstart" aria-current="page">クイックスタート</a></li>`)
-	expectNotContainsAny(t, "default theme /guide-quickstart sidebar", defaultSubSidebar,
-		"doc-sidebar-group", "SORUS ドキュメント", "API リファレンス", "アクセス")
+	expectContains(t, c.get("/guide-quickstart").Body, "<li><a href=\"/guide\">ガイド</a></li>\n    <li aria-current=\"page\">クイックスタート</li>")
 
 	// 2. front_sidebar: true のテーマを適用すると、/・/<slug>・/en/・/en/<slug> に該当言語の公開固定ページ全体目次サイドバーが出る。
 	if _, err := env.db.Exec(`INSERT INTO settings (key, value, updated_at) VALUES ('theme', 'docs-theme', CURRENT_TIMESTAMP)

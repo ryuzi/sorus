@@ -137,9 +137,10 @@ type publicPage struct {
 	Menu []publicMenuItem
 	// FooterMenu はフッターのサイトマップの列（参照先を解決済み。見出しと、その子項目のリンク）。空なら出さない。
 	FooterMenu []publicMenuItem
-	// DocNav は固定ページ・記事のドキュメント表示（左のサイドバーと前後のページ送り）。固定ページの親子階層に入っている
+	// DocNav は固定ページ・記事のドキュメント表示（左のサイドバーと前後のページ送り）。テーマが layout.doc_nav
+	// （か front_sidebar）を宣言したときだけ埋める（theme.ThemeLayout.DocNavEnabled）。固定ページの親子階層に入っている
 	// ページは renderPageDetail が先に埋め（pageHierarchyFor）、それ以外は表示中のページがメニューの子項目のある項目
-	// （セクション）に入っているときだけ renderPublic が埋める（buildDocNav）。nil なら今までどおりの見た目。
+	// （セクション）に入っているときだけ renderPublic が埋める（buildDocNav）。nil なら1列（と目次）の見た目。
 	DocNav *docNav
 	// PageAncestors は固定ページのパンくずリストに出す祖先のページ（ルートが先頭、親が末尾。表示中のページは含まない）。
 	// 親ページを持つ固定ページだけ renderPageDetail が埋める。トップに出しているページ（ホームと同じ URL）は含めない。
@@ -1271,13 +1272,17 @@ func (s *Server) renderPageDetail(c echo.Context, a publicArticle, lang string, 
 	if p.OGImage != "" {
 		ld["primaryImageOfPage"] = map[string]any{"@type": "ImageObject", "url": p.OGImage}
 	}
-	// 親子階層に入っている固定ページは、サイドバー・ページ送りを階層から作り（メニューより優先）、パンくずリストに祖先を出す。
+	// 親子階層に入っている固定ページは、パンくずリストに祖先を出し、ドキュメント表示を出すテーマ（layout.doc_nav）では
+	// サイドバー・ページ送りも階層から作る（メニューより優先）。
 	h, err := s.pageHierarchyFor(c.Request().Context(), a, st)
 	if err != nil {
 		return err
 	}
-	p.DocNav = h.Nav
-	if s.publicTheme(c).Layout.FrontSidebar {
+	layout := s.publicTheme(c).Layout
+	if layout.DocNavEnabled() {
+		p.DocNav = h.Nav
+	}
+	if layout.FrontSidebar {
 		docNav, err := s.fullDocsHierarchyNav(c.Request().Context(), a.ID, lang, st)
 		if err != nil {
 			return err
@@ -1922,7 +1927,8 @@ func (s *Server) renderPublic(c echo.Context, code int, name string, p publicPag
 		return err
 	}
 	p.Menu, p.FooterMenu = menu, footer
-	if p.DocNav == nil && (name == "page" || name == "article") {
+	t := s.publicTheme(c)
+	if p.DocNav == nil && (name == "page" || name == "article") && t.Layout.DocNavEnabled() {
 		p.DocNav = buildDocNav(menu)
 	}
 	if isStaticExport(c) {
@@ -1946,7 +1952,6 @@ func (s *Server) renderPublic(c echo.Context, code int, name string, p publicPag
 		p.Categories = cats
 	}
 
-	t := s.publicTheme(c)
 	p.Theme = t.ID
 	p.ThemeStylesheet = themeStylesheetURL(t)
 	p.ColorScheme = t.ColorScheme

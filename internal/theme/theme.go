@@ -58,12 +58,23 @@ var (
 )
 
 // ThemeLayout は theme.json の任意項目 layout で宣言する公開ページのレイアウト選択。
-// 未指定の項目は既定値（HeaderStyle: "inline", HeroLayout: "stacked", ArticleList: "grid", FrontSidebar: false）として扱う。
+// 未指定の項目は既定値（HeaderStyle: "inline", HeroLayout: "stacked", ArticleList: "grid", DocNav: false,
+// FrontSidebar: false）として扱う。
 type ThemeLayout struct {
-	HeaderStyle  string `json:"header_style,omitempty"`
-	HeroLayout   string `json:"hero_layout,omitempty"`
-	ArticleList  string `json:"article_list,omitempty"`
-	FrontSidebar bool   `json:"front_sidebar,omitempty"`
+	HeaderStyle string `json:"header_style,omitempty"`
+	HeroLayout  string `json:"hero_layout,omitempty"`
+	ArticleList string `json:"article_list,omitempty"`
+	// DocNav は固定ページ・記事にドキュメント表示（左のサイドバー .doc-sidebar と前後のページ送り .doc-pager）を
+	// 出すか。ドキュメント向けのテーマだけが true にする。使うときは DocNavEnabled で読む。
+	DocNav bool `json:"doc_nav,omitempty"`
+	// FrontSidebar はトップページと固定ページに全体の階層目次サイドバーを出すか。ドキュメント表示を含む（DocNavEnabled）。
+	FrontSidebar bool `json:"front_sidebar,omitempty"`
+}
+
+// DocNavEnabled は固定ページ・記事にドキュメント表示（.doc-sidebar・.doc-pager）を出すかを返す。doc_nav か、
+// それを含む front_sidebar を true にしたテーマだけが出す。
+func (l ThemeLayout) DocNavEnabled() bool {
+	return l.DocNav || l.FrontSidebar
 }
 
 // isDefault はすべての項目が空または既定値であるかを返す。
@@ -71,7 +82,7 @@ func (l ThemeLayout) isDefault() bool {
 	return (l.HeaderStyle == "" || l.HeaderStyle == HeaderStyleInline) &&
 		(l.HeroLayout == "" || l.HeroLayout == HeroLayoutStacked) &&
 		(l.ArticleList == "" || l.ArticleList == ArticleListGrid) &&
-		!l.FrontSidebar
+		!l.DocNav && !l.FrontSidebar
 }
 
 // ErrInvalidTheme はテーマのディレクトリが検証を通らないときのエラー。errors.Is で判定できる。
@@ -370,6 +381,7 @@ func ValidateThemeDir(fsys fs.FS, dir string) (Theme, error) {
 		if m.Layout.ArticleList != "" {
 			layout.ArticleList = m.Layout.ArticleList
 		}
+		layout.DocNav = m.Layout.DocNav
 		layout.FrontSidebar = m.Layout.FrontSidebar
 	}
 	switch {
