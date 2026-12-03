@@ -854,6 +854,7 @@ func (s *Server) galleryPageResolver() markdown.GalleryPageResolver {
 
 // resolveGalleryPage はタグ query.Tag の写真を、並び順 query.Sort で Offset 枚目から Limit 枚（0 ならすべて。MaxGalleryLimit
 // を超える数は上限）返す。MinWidth が正なら元画像の幅がそれ以上の写真だけ、Year が空でなければその年の写真だけにする。withTotal なら条件に合う写真の総数も数える。
+// 並び順 latest・oldest は撮影日時を使い、撮影日時が無い写真は登録日時を使う。
 // 並び順 random は Seed が正ならそれで決まる並べ替え（続きを読んでも重ならない）、0 なら毎回ばらばら。
 func (s *Server) resolveGalleryPage(query markdown.GalleryQuery, withTotal bool) (markdown.GalleryPage, error) {
 	query.Limit = min(query.Limit, markdown.MaxGalleryLimit)
@@ -864,10 +865,10 @@ func (s *Server) resolveGalleryPage(query markdown.GalleryQuery, withTotal bool)
 			return page, fmt.Errorf("server: count gallery tag: %w", err)
 		}
 	}
-	order := "created_at DESC, rowid DESC"
+	order := mediaSortOrders[mediaSortTakenDesc]
 	switch query.Sort {
 	case "oldest":
-		order = "created_at ASC, rowid ASC"
+		order = mediaSortOrders[mediaSortTakenAsc]
 	case "random":
 		order = "RANDOM()"
 		if markdown.ValidGallerySeed(query.Seed) {
@@ -875,7 +876,7 @@ func (s *Server) resolveGalleryPage(query markdown.GalleryQuery, withTotal bool)
 		}
 	}
 	stmt := `SELECT id, filename, path_original, path_large, path_medium, path_small,
-			width, height, mime_type, alt, caption, ai_tags, created_at FROM media
+			width, height, mime_type, alt, caption, ai_tags, created_at FROM media m
 			WHERE ` + where + ` ORDER BY ` + order
 	if query.Limit > 0 {
 		stmt += " LIMIT ?"

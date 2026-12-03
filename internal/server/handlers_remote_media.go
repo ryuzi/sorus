@@ -79,9 +79,9 @@ func (s *Server) remoteTagMediaIDs(ctx context.Context, tags []string) (map[stri
 			continue
 		}
 		var ids []string
-		if err := s.db.SelectContext(ctx, &ids, `SELECT id FROM media
+		if err := s.db.SelectContext(ctx, &ids, `SELECT id FROM media m
 			WHERE `+mediaTagMatchSQL+`
-			ORDER BY created_at DESC, rowid DESC LIMIT ?`, mediaTagMatchArg(tag), maxSyncMediaTagIDs+1); err != nil {
+			ORDER BY `+mediaSortOrders[mediaSortTakenDesc]+` LIMIT ?`, mediaTagMatchArg(tag), maxSyncMediaTagIDs+1); err != nil {
 			return nil, fmt.Errorf("server: remote media: ids of %q: %w", tag, err)
 		}
 		if len(ids) > maxSyncMediaTagIDs {
@@ -118,9 +118,9 @@ func (s *Server) remoteMediaFor(ctx context.Context, tags []string) (records []S
 		}
 		var rows []mediaRecord
 		if err := s.db.SelectContext(ctx, &rows, `SELECT id, filename, path_original, path_large, path_medium, path_small,
-				width, height, mime_type, alt, caption, ai_tags, created_at FROM media
+				width, height, mime_type, alt, caption, ai_tags, created_at FROM media m
 			WHERE `+mediaTagMatchSQL+`
-			ORDER BY created_at DESC, rowid DESC LIMIT ?`, mediaTagMatchArg(tag), maxRemoteMediaItems); err != nil {
+			ORDER BY `+mediaSortOrders[mediaSortTakenDesc]+` LIMIT ?`, mediaTagMatchArg(tag), maxRemoteMediaItems); err != nil {
 			return nil, nil, fmt.Errorf("server: remote media: list %q: %w", tag, err)
 		}
 		for _, row := range rows {
