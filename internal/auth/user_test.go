@@ -6,8 +6,6 @@ import (
 
 	"github.com/jmoiron/sqlx"
 	_ "modernc.org/sqlite"
-
-	"sorus/internal/database"
 )
 
 func setupTestDB(t *testing.T) *sqlx.DB {
@@ -16,10 +14,8 @@ func setupTestDB(t *testing.T) *sqlx.DB {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := database.Migrate(db); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	t.Cleanup(func() { db.Close() })
+	migrateAuthTestDB(t, db)
 	return db
 }
 
@@ -119,5 +115,48 @@ func TestUserManagementCRUD(t *testing.T) {
 	_, err = GetUserByID(db, writer.ID)
 	if !errors.Is(err, ErrUserNotFound) {
 		t.Errorf("expected ErrUserNotFound after deletion, got %v", err)
+	}
+}
+
+func TestAuthenticateInactiveUser(t *testing.T) {
+	db := openDB(t)
+	const password = "writerpass123"
+	created, err := CreateUser(db, "writer1", "ライター", password, RoleWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created.IsActive {
+		t.Fatal("new user is inactive")
+	}
+	if u, err := Authenticate(db, created.Username, password); err != nil || u == nil || u.ID != created.ID || !u.IsActive {
+		t.Fatalf("Authenticate active user = (%v, %v), want active user", u, err)
+	}
+	s := mustCreateSession(t, db, created.ID)
+	if err := SetUserActive(t.Context(), db.DB, created.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := Authenticate(db, created.Username, password); u != nil || !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("Authenticate inactive user = (%v, %v), want ErrInvalidCredentials", u, err)
+	}
+	if u, err := GetUserByID(db, created.ID); err != nil || u == nil || u.IsActive {
+		t.Errorf("GetUserByID = (%v, %v), want inactive user", u, err)
+	}
+	if u, err := GetUserByUsername(db, created.Username); err != nil || u == nil || u.IsActive {
+		t.Errorf("GetUserByUsername = (%v, %v), want inactive user", u, err)
+	}
+	if users, err := ListUsers(db); err != nil || len(users) != 1 || users[0].IsActive {
+		t.Errorf("ListUsers = (%v, %v), want one inactive user", users, err)
+	}
+	if err := SetUserActive(t.Context(), db.DB, created.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := Authenticate(db, created.Username, password); err != nil || u == nil || !u.IsActive {
+		t.Errorf("Authenticate reactivated user = (%v, %v), want active user", u, err)
+	}
+	if _, err := ValidateSession(db, s.ID); !errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("session before deactivation = %v, want ErrSessionNotFound", err)
+	}
+	if err := SetUserActive(t.Context(), db.DB, "missing", false); !errors.Is(err, ErrUserNotFound) {
+		t.Errorf("SetUserActive missing user = %v, want ErrUserNotFound", err)
 	}
 }

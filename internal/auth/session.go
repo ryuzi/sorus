@@ -15,7 +15,7 @@ import (
 const sessionIDBytes = 32
 
 var (
-	// ErrSessionNotFound はセッションが存在しない（失効済み・不正なIDを含む）ことを示す。
+	// ErrSessionNotFound はセッションが存在しないか、ユーザーが無効であることを示す。
 	ErrSessionNotFound = errors.New("auth: session not found")
 	// ErrSessionExpired はセッションの有効期限切れを示す。期限切れの行は検出時に削除される。
 	ErrSessionExpired = errors.New("auth: session expired")
@@ -29,7 +29,7 @@ type Session struct {
 	CreatedAt time.Time `db:"created_at"`
 }
 
-// CreateSession は userID のセッションを発行し、duration 後に失効するよう保存する。
+// CreateSession は有効なユーザーのセッションを発行し、duration 後に失効するよう保存する。
 func CreateSession(db *sqlx.DB, userID string, duration time.Duration) (*Session, error) {
 	if duration <= 0 {
 		return nil, fmt.Errorf("auth: create session: non-positive duration %v", duration)
@@ -45,16 +45,21 @@ func CreateSession(db *sqlx.DB, userID string, duration time.Duration) (*Session
 		ExpiresAt: now.Add(duration),
 		CreatedAt: now,
 	}
-	_, err = db.NamedExec(`INSERT INTO sessions (id, user_id, expires_at, created_at)
-		VALUES (:id, :user_id, :expires_at, :created_at)`, s)
+	res, err := db.NamedExec(`INSERT INTO sessions (id, user_id, expires_at, created_at)
+		SELECT :id, id, :expires_at, :created_at FROM users WHERE id = :user_id AND is_active = 1`, s)
 	if err != nil {
 		return nil, fmt.Errorf("auth: create session: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, fmt.Errorf("auth: create session: %w", err)
+	} else if n == 0 {
+		return nil, ErrUserNotFound
 	}
 	return s, nil
 }
 
 // ValidateSession は sessionID が有効であればそのユーザーを返す。
-// 存在しなければ ErrSessionNotFound、期限切れなら行を削除して ErrSessionExpired を返す。
+// セッションが存在しないかユーザーが無効なら ErrSessionNotFound、期限切れなら行を削除して ErrSessionExpired を返す。
 func ValidateSession(db *sqlx.DB, sessionID string) (*User, error) {
 	if !validSessionID(sessionID) {
 		return nil, ErrSessionNotFound
@@ -63,7 +68,7 @@ func ValidateSession(db *sqlx.DB, sessionID string) (*User, error) {
 		User
 		SessionExpiresAt time.Time `db:"session_expires_at"`
 	}
-	err := db.Get(&row, `SELECT u.id, u.username, u.display_name, u.password_hash, u.role, u.created_at,
+	err := db.Get(&row, `SELECT u.id, u.username, u.display_name, u.password_hash, u.role, u.is_active, u.created_at,
 			s.expires_at AS session_expires_at
 		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.id = ?`, sessionID)
@@ -72,6 +77,9 @@ func ValidateSession(db *sqlx.DB, sessionID string) (*User, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("auth: validate session: %w", err)
+	}
+	if !row.IsActive {
+		return nil, ErrSessionNotFound
 	}
 	if !time.Now().Before(row.SessionExpiresAt) {
 		if err := DeleteSession(db, sessionID); err != nil {
