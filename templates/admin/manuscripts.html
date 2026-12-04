@@ -74,7 +74,7 @@
           {{with .AuthorName}}{{if $ja}}<p class="mt-1 text-xs text-neutral-500">{{.}} さん</p>{{else}}<p class="mt-1 text-xs text-neutral-500">{{.}}</p>{{end}}{{end}}
         </div>
         {{if $d.CanRemotePublish}}
-        <button type="button" data-remote-unschedule="{{.ID}}" data-reload data-confirm-message="{{.UnscheduleConfirm}}"
+        <button type="button" data-remote-unschedule="{{.ID}}"{{if .ServerUpdatedAt}} data-server-updated-at="{{.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-reload data-confirm-message="{{.UnscheduleConfirm}}"
                 class="btn btn-secondary btn-sm">{{$.T "remote_unschedule"}}</button>
         {{end}}
       </li>
@@ -143,9 +143,9 @@
               class="btn btn-secondary btn-sm">{{$p.T "manuscript_release_checkout"}}</button>
       {{end}}
       {{if and $d.CanRemotePublish (not $it.IsDraft)}}
-      <button type="button" data-remote-inbox-publish="{{$it.ID}}" data-server-updated-at="{{$it.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}" data-confirm-message="{{if $ja}}「{{$it.Title}}」を公開サーバーで公開します。よろしいですか？{{else}}Publish “{{$it.Title}}” on the publish server?{{end}}"
+      <button type="button" data-remote-inbox-publish="{{$it.ID}}"{{if not $it.ServerUpdatedAt.IsZero}} data-server-updated-at="{{$it.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-confirm-message="{{if $ja}}「{{$it.Title}}」を公開サーバーで公開します。よろしいですか？{{else}}Publish “{{$it.Title}}” on the publish server?{{end}}"
               class="btn btn-secondary btn-sm">{{if $ja}}公開サーバーで公開する{{else}}Publish on the publish server{{end}}</button>
-      {{if $d.Schedule.Available}}{{template "remote_schedule_picker" ($p.SchedulePicker $it.ID $it.Title $d.Schedule.Default $d.Schedule.Min true)}}{{end}}
+      {{if $d.Schedule.Available}}{{template "remote_schedule_picker" ($p.SchedulePicker $it.ID $it.Title $d.Schedule.Default $d.Schedule.Min true $it.ServerUpdatedAt)}}{{end}}
       {{end}}
     </div>
   </div>

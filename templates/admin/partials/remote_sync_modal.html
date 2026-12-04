@@ -99,7 +99,7 @@
 {{define "remote_schedule_picker"}}
 <details class="relative" data-remote-schedule-box>
   <summary class="btn btn-secondary btn-sm">{{.Page.T "remote_schedule"}}</summary>
-  <form class="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-neutral-200 bg-white p-3 shadow-sm" data-remote-schedule-form="{{.ID}}"{{if .Reload}} data-reload{{end}}
+  <form class="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-neutral-200 bg-white p-3 shadow-sm" data-remote-schedule-form="{{.ID}}"{{if .Reload}} data-reload{{end}}{{if .ServerUpdatedAt}} data-server-updated-at="{{.ServerUpdatedAt}}"{{end}}
         data-confirm-message="{{if .Title}}{{.Page.T "remote_schedule_confirm" .Title}}{{end}}">
     <label class="flex flex-col gap-1 text-xs font-medium text-neutral-600">{{.Page.T "remote_schedule_at"}}
       <input type="datetime-local" name="publish_at" value="{{.Default}}" min="{{.Min}}" required

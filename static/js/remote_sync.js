@@ -347,10 +347,12 @@
       if (!ok || (button && button.disabled)) return;
       // 入力欄の日時は日本時間のまま送り、この PC の sorus が UTC にして公開サーバーへ送る。
       var publishAt = input.value;
+      var base = form.getAttribute('data-server-updated-at');
       if (button) button.disabled = true;
       takeover(function (force) {
         var body = new URLSearchParams();
         body.set('publish_at', publishAt);
+        if (base) body.set('base_updated_at', base);
         if (force) body.set('force', '1');
         return request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/schedule', body);
       }).then(function (data) {
@@ -373,11 +375,18 @@
     if (!id) return;
     confirmFirst(button.getAttribute('data-confirm-message')).then(function (ok) {
       if (!ok || button.disabled) return;
+      var base = button.getAttribute('data-server-updated-at');
       button.disabled = true;
-      request('POST', '/admin/remote/scheduled/' + encodeURIComponent(id) + '/unschedule').then(function (data) {
+      takeover(function (force) {
+        var body = new URLSearchParams();
+        if (base) body.set('base_updated_at', base);
+        if (force) body.set('force', '1');
+        return request('POST', '/admin/remote/scheduled/' + encodeURIComponent(id) + '/unschedule', body);
+      }).then(function (data) {
         toast(data.message || T('js_unscheduled'), 'success');
         changed(button);
       }).catch(function (err) {
+        if (err.cancelled) return;
         toast(err.message, 'error');
       }).then(function () { button.disabled = false; });
     });
@@ -544,6 +553,8 @@
     var form = root.querySelector('form[data-remote-schedule-form]');
     if (!form) return;
     form.setAttribute('data-remote-schedule-form', a.id);
+    if (a.server_updated_at) form.setAttribute('data-server-updated-at', a.server_updated_at);
+    else form.removeAttribute('data-server-updated-at');
     var confirmText = panel.getAttribute('data-schedule-confirm') || '';
     form.setAttribute('data-confirm-message', confirmText.replace('%s', a.title || T('js_untitled')));
     var input = form.querySelector('input[name="publish_at"]');
@@ -583,6 +594,7 @@
         panel.getAttribute('data-unschedule-label') || T('js_unschedule'));
       cancel.type = 'button';
       cancel.setAttribute('data-remote-unschedule', a.id);
+      if (a.server_updated_at) cancel.setAttribute('data-server-updated-at', a.server_updated_at);
       cancel.setAttribute('data-confirm-message', a.unschedule_confirm || '');
       li.appendChild(info);
       li.appendChild(cancel);
@@ -730,6 +742,7 @@
       button.disabled = true;
       takeover(function (force) {
         var body = new URLSearchParams();
+        if (a.server_updated_at) body.set('base_updated_at', a.server_updated_at);
         if (force) body.set('force', '1');
         return request('POST', '/admin/remote/pending/' + encodeURIComponent(a.id) + '/publish', body);
       }).then(function (data) {

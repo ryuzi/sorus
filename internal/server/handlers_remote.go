@@ -1472,7 +1472,7 @@ func (s *Server) handleRemotePending(c echo.Context) error {
 	if err != nil {
 		return remoteFailure(c, err)
 	}
-	items, err := s.buildRemotePendingItems(ctx, cfg, queue.Articles, false)
+	items, err := s.buildRemotePendingItems(ctx, cfg, queue.Articles, true)
 	if err != nil {
 		return err
 	}
@@ -2370,11 +2370,17 @@ type remoteSchedulePicker struct {
 	Min     string
 	// Reload は予約できたら画面を読み込み直すか（サーバーで描いた一覧の画面）。
 	Reload bool
+	// ServerUpdatedAt は一覧取得時の公開サーバーの更新日時（RFC3339Nano）。空ならブラウザが後から入れる。
+	ServerUpdatedAt string
 }
 
 // SchedulePicker はテンプレートから remote_schedule_picker に渡すデータを作る。
-func (p page) SchedulePicker(id, title, def, min string, reload bool) remoteSchedulePicker {
-	return remoteSchedulePicker{Page: p, ID: id, Title: title, Default: def, Min: min, Reload: reload}
+func (p page) SchedulePicker(id, title, def, min string, reload bool, serverUpdatedAt ...time.Time) remoteSchedulePicker {
+	var base string
+	if len(serverUpdatedAt) > 0 && !serverUpdatedAt[0].IsZero() {
+		base = serverUpdatedAt[0].UTC().Format(time.RFC3339Nano)
+	}
+	return remoteSchedulePicker{Page: p, ID: id, Title: title, Default: def, Min: min, Reload: reload, ServerUpdatedAt: base}
 }
 
 // defaultScheduleAt は日時の入力欄の初期値。now から remoteScheduleDefaultMargin 以上先の、最も近い正時。
@@ -2413,6 +2419,8 @@ type remoteScheduledItem struct {
 	Label     string    `json:"label"`
 	// UnscheduleConfirm は「予約を取り消す」を押したときの確認の文。
 	UnscheduleConfirm string `json:"unschedule_confirm"`
+	// ServerUpdatedAt は一覧取得時の公開サーバーの更新日時（unschedule の base_updated_at 用）。
+	ServerUpdatedAt *time.Time `json:"server_updated_at,omitempty"`
 }
 
 // remoteScheduledItems は fetch_pending の予約中の記事を表示用にする。公開日時の無い記事は除き、
@@ -2424,6 +2432,11 @@ func remoteScheduledItems(lang i18n.Lang, scheduled []SyncPendingArticle) []remo
 		if p.PublishedAt == nil {
 			continue
 		}
+		var serverUpdatedAt *time.Time
+		if !p.UpdatedAt.IsZero() {
+			at := p.UpdatedAt.UTC()
+			serverUpdatedAt = &at
+		}
 		items = append(items, remoteScheduledItem{
 			ID:                p.ID,
 			Title:             p.Title,
@@ -2433,6 +2446,7 @@ func remoteScheduledItems(lang i18n.Lang, scheduled []SyncPendingArticle) []remo
 			PublishAt:         p.PublishedAt.UTC(),
 			Label:             i18n.Translate(string(lang), "remote_scheduled_label", scheduleTimeText(lang, *p.PublishedAt, now)),
 			UnscheduleConfirm: i18n.Translate(string(lang), "remote_unschedule_confirm", p.Title),
+			ServerUpdatedAt:   serverUpdatedAt,
 		})
 	}
 	return items

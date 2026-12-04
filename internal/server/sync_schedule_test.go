@@ -419,7 +419,7 @@ func TestRemoteScheduleFromDesktop(t *testing.T) {
 	inbox := editor.get("/admin/manuscripts")
 	expectStatus(t, inbox, http.StatusOK)
 	expectContains(t, inbox.Body, "日時を決めて予約", `type="datetime-local"`, `name="publish_at"`, `value="2026-11-01T11:00"`,
-		`min="2026-11-01T10:01"`, `data-remote-schedule-form="`+id+`"`, "公開サーバーで公開する", "/static/js/remote_sync.js")
+		`min="2026-11-01T10:01"`, `data-remote-schedule-form="`+id+`"`, "data-server-updated-at=", "公開サーバーで公開する", "/static/js/remote_sync.js")
 	if strings.Contains(inbox.Body, "公開サーバーを更新すると") {
 		t.Error("inbox shows the update note for a server that supports scheduling")
 	}
@@ -537,7 +537,7 @@ func TestRemoteSchedulePartials(t *testing.T) {
 
 	res := env.newClient().get("/static/js/remote_sync.js")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "/schedule'", "/admin/remote/scheduled/", "/unschedule'", "data-remote-unschedule", "sorus.postJSON(")
+	expectContains(t, res.Body, "/schedule'", "/admin/remote/scheduled/", "/unschedule'", "data-remote-unschedule", "data-server-updated-at", "base_updated_at", "sorus.postJSON(")
 	// CSRF トークンは共通部品（sorus_common.js）の要求が付ける。
 	expectContains(t, env.newClient().get("/static/js/sorus_common.js").Body, "X-CSRF-Token")
 }
@@ -727,5 +727,51 @@ func TestRemoteCanScheduleCachesPerConfig(t *testing.T) {
 	remoteScheduleProbes.Unlock()
 	if cached {
 		t.Error("an unreachable server was cached")
+	}
+}
+
+// TestRemoteScheduleManuscriptsHTMLRoundTrip は、「届いた原稿」HTML に描画された
+// data-server-updated-at（ナノ秒保持）をそのまま使って未取得原稿の予約・予約取り消しを往復できることを確かめる。
+func TestRemoteScheduleManuscriptsHTMLRoundTrip(t *testing.T) {
+	env := newRemoteEnv(t)
+	now := time.Date(2026, 11, 1, 10, 0, 0, 345678912, jst)
+	setClock(t, now)
+	env.configure("sato", auth.RoleEditor)
+	editor := env.local.loggedIn(chief)
+
+	id := seedArticle(t, env.remote.db, article.Article{
+		Title: "HTML往復予約テスト", Slug: "html-roundtrip-sched", ContentMarkdown: "本文",
+		Status: article.StatusReview, AuthorID: studentA.ID,
+	})
+	initialAt := time.Date(2026, 11, 1, 0, 15, 0, 654321987, time.UTC)
+	if _, err := env.remote.db.Exec(`UPDATE articles SET updated_at = ? WHERE id = ?`, initialAt, id); err != nil {
+		t.Fatal(err)
+	}
+
+	inbox := editor.get("/admin/manuscripts")
+	expectStatus(t, inbox, http.StatusOK)
+	schedBase := extractHTMLTagAttr(t, inbox.Body, `data-remote-schedule-form="`+id+`"`, "data-server-updated-at")
+	if !strings.Contains(schedBase, ".654321987Z") {
+		t.Fatalf("schedule form data-server-updated-at = %q, want RFC3339Nano", schedBase)
+	}
+
+	future := now.In(jst).Add(48 * time.Hour).Format("2006-01-02T15:04")
+	expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/schedule", url.Values{
+		"publish_at":      {future},
+		"base_updated_at": {schedBase},
+	}, nil), http.StatusOK)
+
+	inbox = editor.get("/admin/manuscripts")
+	expectStatus(t, inbox, http.StatusOK)
+	unschedBase := extractHTMLTagAttr(t, inbox.Body, `data-remote-unschedule="`+id+`"`, "data-server-updated-at")
+	if !strings.Contains(unschedBase, ".345678912Z") {
+		t.Fatalf("unschedule button data-server-updated-at = %q, want RFC3339Nano", unschedBase)
+	}
+
+	expectStatus(t, editor.postJSON("/admin/remote/scheduled/"+id+"/unschedule", url.Values{
+		"base_updated_at": {unschedBase},
+	}, nil), http.StatusOK)
+	if a := env.remote.mustGetArticle(id); a.Status != article.StatusReview || a.PublishedAt != nil {
+		t.Fatalf("after unschedule = status:%s pub:%v", a.Status, a.PublishedAt)
 	}
 }

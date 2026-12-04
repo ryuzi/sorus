@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -479,4 +480,130 @@ func TestManuscriptInboxHasMoreNoticeAndLockBannerTakeoverCopy(t *testing.T) {
 	edEditEN := ed.get("/admin/articles/" + coID + "/edit")
 	expectStatus(t, edEditEN, http.StatusOK)
 	expectContains(t, edEditEN.Body, "Take over to edit it.")
+}
+
+func extractHTMLTagAttr(t *testing.T, body, marker, attr string) string {
+	t.Helper()
+	tagRe := regexp.MustCompile(`<[a-z]+\b[^>]*` + regexp.QuoteMeta(marker) + `[^>]*>`)
+	tag := tagRe.FindString(body)
+	if tag == "" {
+		t.Fatalf("element containing %q not found in HTML", marker)
+	}
+	attrRe := regexp.MustCompile(`\s` + regexp.QuoteMeta(attr) + `="([^"]*)"`)
+	m := attrRe.FindStringSubmatch(tag)
+	if m == nil {
+		t.Fatalf("attribute %q not found in tag %s", attr, tag)
+	}
+	return m[1]
+}
+
+// TestManuscriptsHTMLRoundTripWithNanosecondTimestamps は、未取得の公開サーバー原稿に対して
+// 「届いた原稿」HTML から抽出した data-server-updated-at（RFC3339Nano）をそのまま POST して
+// 公開・予約・予約取り消しがすべて 200 で成功し、秒精度へ切り捨てると 409 になることを確かめる。
+func TestManuscriptsHTMLRoundTripWithNanosecondTimestamps(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	now := time.Now().UTC().Add(time.Minute).Truncate(time.Second).Add(987654321 * time.Nanosecond)
+	setClock(t, now)
+	ed := e.local.loggedIn(chief)
+
+	pubID := seedArticle(t, e.remote.db, article.Article{
+		Title: "ナノ秒公開原稿", Slug: "nano-publish", ContentMarkdown: "本文A",
+		Status: article.StatusReview, AuthorID: studentA.ID,
+	})
+	schedID := seedArticle(t, e.remote.db, article.Article{
+		Title: "ナノ秒予約原稿", Slug: "nano-schedule", ContentMarkdown: "本文B",
+		Status: article.StatusReview, AuthorID: studentA.ID,
+	})
+	pubAt := now.Add(-30 * time.Minute).Truncate(time.Second).Add(123456789 * time.Nanosecond)
+	schedAt := now.Add(-15 * time.Minute).Truncate(time.Second).Add(234567891 * time.Nanosecond)
+	if _, err := e.remote.db.Exec(`UPDATE articles SET updated_at = ? WHERE id = ?`, pubAt, pubID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.remote.db.Exec(`UPDATE articles SET updated_at = ? WHERE id = ?`, schedAt, schedID); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.remote.mustGetArticle(pubID).UpdatedAt; got.Nanosecond() != 123456789 {
+		t.Fatalf("remote pub UpdatedAt = %v, want 123456789ns", got)
+	}
+	if got := e.remote.mustGetArticle(schedID).UpdatedAt; got.Nanosecond() != 234567891 {
+		t.Fatalf("remote sched UpdatedAt = %v, want 234567891ns", got)
+	}
+	if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id IN (?, ?)`, pubID, schedID); n != 0 {
+		t.Fatalf("expected unimported articles locally, got count=%d", n)
+	}
+
+	// 秒精度に切り捨てた base_updated_at では 409 になる（RFC3339Nano が必須であることの前提確認）。
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+pubID+"/publish", url.Values{
+		"base_updated_at": {pubAt.UTC().Format(time.RFC3339)},
+	}, nil), http.StatusConflict)
+
+	// 「届いた原稿」HTML から各ボタン・フォームの data-server-updated-at をそのまま抽出して POST する。
+	inbox := ed.get("/admin/manuscripts")
+	expectStatus(t, inbox, http.StatusOK)
+
+	pubBase := extractHTMLTagAttr(t, inbox.Body, `data-remote-inbox-publish="`+pubID+`"`, "data-server-updated-at")
+	if !strings.Contains(pubBase, ".123456789Z") {
+		t.Fatalf("publish data-server-updated-at = %q, want RFC3339Nano", pubBase)
+	}
+	schedBase := extractHTMLTagAttr(t, inbox.Body, `data-remote-schedule-form="`+schedID+`"`, "data-server-updated-at")
+	if !strings.Contains(schedBase, ".234567891Z") {
+		t.Fatalf("schedule data-server-updated-at = %q, want RFC3339Nano", schedBase)
+	}
+
+	// 1) 公開サーバーで公開する
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+pubID+"/publish", url.Values{
+		"base_updated_at": {pubBase},
+	}, nil), http.StatusOK)
+	if got := e.remote.mustGetArticle(pubID); got.Status != article.StatusPublished {
+		t.Fatalf("remote pub status = %s, want published", got.Status)
+	}
+
+	// 2) 日時を決めて予約
+	future := now.In(jst).Add(48 * time.Hour).Format("2006-01-02T15:04")
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+schedID+"/schedule", url.Values{
+		"publish_at":      {future},
+		"base_updated_at": {schedBase},
+	}, nil), http.StatusOK)
+	afterSched := e.remote.mustGetArticle(schedID)
+	if !article.IsScheduled(afterSched, now) || afterSched.UpdatedAt.Nanosecond() != 987654321 {
+		t.Fatalf("remote scheduled = status:%s pub:%v updated:%v", afterSched.Status, afterSched.PublishedAt, afterSched.UpdatedAt)
+	}
+
+	// 3) 再描画された「届いた原稿」HTML の「予約を取り消す」ボタンから抽出した data-server-updated-at で取り消す
+	inboxAfter := ed.get("/admin/manuscripts")
+	expectStatus(t, inboxAfter, http.StatusOK)
+	unschedBase := extractHTMLTagAttr(t, inboxAfter.Body, `data-remote-unschedule="`+schedID+`"`, "data-server-updated-at")
+	if !strings.Contains(unschedBase, ".987654321Z") {
+		t.Fatalf("unschedule data-server-updated-at = %q, want RFC3339Nano", unschedBase)
+	}
+	expectStatus(t, ed.postJSON("/admin/remote/scheduled/"+schedID+"/unschedule", url.Values{
+		"base_updated_at": {unschedBase},
+	}, nil), http.StatusOK)
+	if got := e.remote.mustGetArticle(schedID); got.Status != article.StatusReview || got.PublishedAt != nil {
+		t.Fatalf("remote after unschedule = status:%s pub:%v", got.Status, got.PublishedAt)
+	}
+
+	// 4) ダッシュボード API（/admin/remote/pending）からも server_updated_at（RFC3339Nano）が返り、予約・取り消しできる。
+	var pend remotePendingList
+	expectStatus(t, ed.getJSON("/admin/remote/pending", &pend), http.StatusOK)
+	if len(pend.Articles) != 1 || pend.Articles[0].ID != schedID || pend.Articles[0].ServerUpdatedAt == nil {
+		t.Fatalf("pending articles = %+v", pend.Articles)
+	}
+	setClock(t, now.Add(time.Minute))
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+schedID+"/schedule", url.Values{
+		"publish_at":      {future},
+		"base_updated_at": {pend.Articles[0].ServerUpdatedAt.UTC().Format(time.RFC3339Nano)},
+	}, nil), http.StatusOK)
+	pend = remotePendingList{}
+	expectStatus(t, ed.getJSON("/admin/remote/pending", &pend), http.StatusOK)
+	if len(pend.Scheduled) != 1 || pend.Scheduled[0].ID != schedID || pend.Scheduled[0].ServerUpdatedAt == nil {
+		t.Fatalf("pending scheduled = %+v", pend.Scheduled)
+	}
+	expectStatus(t, ed.postJSON("/admin/remote/scheduled/"+schedID+"/unschedule", url.Values{
+		"base_updated_at": {pend.Scheduled[0].ServerUpdatedAt.UTC().Format(time.RFC3339Nano)},
+	}, nil), http.StatusOK)
+
+	// JS 側も data-server-updated-at / server_updated_at から base_updated_at を送る配線になっている。
+	remoteJS := ed.get("/static/js/remote_sync.js").Body
+	expectContains(t, remoteJS, "data-server-updated-at", "a.server_updated_at", "base_updated_at")
 }
