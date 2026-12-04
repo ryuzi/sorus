@@ -116,9 +116,12 @@ func (s *Server) remoteMediaFor(ctx context.Context, tags []string) (records []S
 		if len(records) >= maxRemoteMediaItems {
 			break
 		}
-		var rows []mediaRecord
+		var rows []struct {
+			mediaRecord
+			TakenAt *time.Time `db:"taken_at"`
+		}
 		if err := s.db.SelectContext(ctx, &rows, `SELECT id, filename, path_original, path_large, path_medium, path_small,
-				width, height, mime_type, alt, caption, ai_tags, created_at FROM media m
+				width, height, mime_type, alt, caption, ai_tags, created_at, taken_at FROM media m
 			WHERE `+mediaTagMatchSQL+`
 			ORDER BY `+mediaSortOrders[mediaSortTakenDesc]+` LIMIT ?`, mediaTagMatchArg(tag), maxRemoteMediaItems); err != nil {
 			return nil, nil, fmt.Errorf("server: remote media: list %q: %w", tag, err)
@@ -129,7 +132,7 @@ func (s *Server) remoteMediaFor(ctx context.Context, tags []string) (records []S
 			}
 			seen[row.ID] = true
 			m := SyncMedia{ID: row.ID, Filename: row.Filename, Width: row.Width, Height: row.Height, MimeType: row.MimeType,
-				Alt: row.Alt, Caption: row.Caption, AITags: row.AITags, CreatedAt: row.CreatedAt}
+				Alt: row.Alt, Caption: row.Caption, AITags: row.AITags, CreatedAt: row.CreatedAt, TakenAt: row.TakenAt}
 			paths := map[string]string{}
 			for _, f := range []struct {
 				dst  *string

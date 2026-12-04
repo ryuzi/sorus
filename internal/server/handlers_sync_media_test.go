@@ -1,14 +1,17 @@
 package server
 
 import (
+	"database/sql"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"sorus/internal/auth"
+	"sorus/internal/markdown"
 )
 
 // syncMediaFor は localImages の4ファイル（原寸・大・中・小）を参照する sync_media の記録を作る。
@@ -20,22 +23,24 @@ func syncMediaFor(id string, images []SyncImage, alt, caption, tags string, crea
 
 // syncMediaRow は公開サーバーの media の1行（検査用）。
 type syncMediaRow struct {
-	Filename   string  `db:"filename"`
-	PathLarge  string  `db:"path_large"`
-	PathSmall  string  `db:"path_small"`
-	Alt        string  `db:"alt"`
-	Caption    string  `db:"caption"`
-	AITags     string  `db:"ai_tags"`
-	MimeType   string  `db:"mime_type"`
-	CreatedAt  string  `db:"created_at"`
-	UploadedBy *string `db:"uploaded_by"`
+	Filename   string         `db:"filename"`
+	PathLarge  string         `db:"path_large"`
+	PathSmall  string         `db:"path_small"`
+	Alt        string         `db:"alt"`
+	Caption    string         `db:"caption"`
+	AITags     string         `db:"ai_tags"`
+	MimeType   string         `db:"mime_type"`
+	CreatedAt  string         `db:"created_at"`
+	TakenAt    sql.NullString `db:"taken_at"`
+	UploadedBy *string        `db:"uploaded_by"`
 }
 
 func (e *syncEnv) mediaRow(id string) (syncMediaRow, bool) {
 	e.t.Helper()
 	var row syncMediaRow
 	err := e.db.Get(&row, `SELECT filename, path_large, path_small, alt, caption, ai_tags, mime_type,
-		strftime('%Y-%m-%d %H:%M:%S', created_at) AS created_at, uploaded_by FROM media WHERE id = ?`, id)
+		strftime('%Y-%m-%d %H:%M:%S', created_at) AS created_at,
+		CAST(taken_at AS TEXT) AS taken_at, uploaded_by FROM media WHERE id = ?`, id)
 	if err != nil {
 		return syncMediaRow{}, false
 	}
@@ -79,6 +84,9 @@ func TestSyncAPISyncMedia(t *testing.T) {
 		row.MimeType != "image/jpeg" || row.CreatedAt != "2024-04-01 09:30:00" {
 		t.Errorf("saved row = %+v, want path_large %q", row, wantLarge)
 	}
+	if row.TakenAt.Valid {
+		t.Errorf("insert: taken_at = %v, want NULL", row.TakenAt)
+	}
 	if row.UploadedBy == nil || !strings.HasPrefix(*row.UploadedBy, syncUserIDPrefix) {
 		t.Errorf("uploaded_by = %v, want the sync user", row.UploadedBy)
 	}
@@ -88,7 +96,11 @@ func TestSyncAPISyncMedia(t *testing.T) {
 		}
 	}
 
-	// 3. ファイルがそろっていれば、記録だけで更新できる（同じ ID は UPSERT）。
+	// 3. ファイルがそろっていれば、記録だけで更新できる。撮影日時を省略すると既存の撮影日時が消える。
+	const taken = "2020-09-08 07:06:05"
+	if _, err := env.db.Exec(`UPDATE media SET taken_at = ? WHERE id = ?`, taken, m.ID); err != nil {
+		t.Fatal(err)
+	}
 	m.Alt, m.Caption, m.AITags = "新校舎", "夏の校舎", "学校"
 	rec = env.call(tok, SyncRequest{Action: SyncActionSyncMedia, Media: []SyncMedia{m}})
 	expectSyncStatus(t, rec, http.StatusOK)
@@ -98,6 +110,9 @@ func TestSyncAPISyncMedia(t *testing.T) {
 	}
 	if row, _ = env.mediaRow(m.ID); row.Alt != "新校舎" || row.Caption != "夏の校舎" || row.AITags != "学校" {
 		t.Errorf("updated row = %+v", row)
+	}
+	if row.TakenAt.Valid {
+		t.Errorf("update: taken_at = %v, want NULL", row.TakenAt)
 	}
 	if n := env.countRows(`SELECT COUNT(*) FROM media`); n != 1 {
 		t.Errorf("media rows = %d, want 1", n)
@@ -112,6 +127,140 @@ func TestSyncAPISyncMedia(t *testing.T) {
 	expectContains(t, front.Body.String(), `<h2 id="front-gallery-title" class="page-title">学校の写真</h2>`,
 		`data-gallery-tag="学校"`, `alt="新校舎"`, `夏の校舎`, UploadURLPrefix+images[1].Name)
 	expectSyncStatus(t, env.get(UploadURLPrefix+images[1].Name), http.StatusOK)
+}
+
+func TestSyncAPISyncMediaTakenAt(t *testing.T) {
+	env := newSyncEnv(t)
+	tok := env.token("chief", auth.RoleEditor)
+	images := localImages(t, 64, 48)
+	created := time.Date(2024, 4, 1, 9, 30, 0, 0, time.UTC)
+	m := syncMediaFor("0123456789abcdef0123456789abcdef", images, "", "", "", created)
+
+	zone := time.FixedZone("UTC+9", 9*60*60)
+	first := time.Date(2020, 9, 8, 7, 6, 5, 0, zone)
+	second := time.Date(2021, 9, 8, 7, 6, 5, 0, zone)
+	zero := time.Time{}
+	for _, step := range []struct {
+		name    string
+		takenAt *time.Time
+		images  []SyncImage
+		want    sql.NullString
+	}{
+		{"insert in UTC", &first, images, sql.NullString{String: "2020-09-07 22:06:05", Valid: true}},
+		{"overwrite in UTC", &second, nil, sql.NullString{String: "2021-09-07 22:06:05", Valid: true}},
+		{"zero clears taken_at", &zero, nil, sql.NullString{}},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			m.TakenAt = step.takenAt
+			rec := env.call(tok, SyncRequest{Action: SyncActionSyncMedia, Media: []SyncMedia{m}, Images: step.images})
+			expectSyncStatus(t, rec, http.StatusOK)
+			row, ok := env.mediaRow(m.ID)
+			if !ok {
+				t.Fatal("media row was not saved")
+			}
+			if row.TakenAt != step.want {
+				t.Errorf("taken_at = %v, want %v", row.TakenAt, step.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeSyncMediaTakenAt(t *testing.T) {
+	zeroTime := time.Time{}
+	zero := SyncMedia{
+		ID:           "0123456789abcdef0123456789abcdef",
+		PathOriginal: "0123456789abcdef0123456789abcdef-original.webp",
+		MimeType:     "image/webp",
+		CreatedAt:    time.Date(2024, 4, 1, 9, 30, 0, 0, time.UTC),
+		TakenAt:      &zeroTime,
+	}
+	withOffset := zero
+	withOffset.ID = "abcdefabcdefabcdefabcdefabcdef01"
+	offsetTime := time.Date(2020, 9, 8, 7, 6, 5, 0, time.FixedZone("UTC+9", 9*60*60))
+	withOffset.TakenAt = &offsetTime
+
+	got, err := normalizeSyncMedia([]SyncMedia{zero, withOffset}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("normalized %d records, want 2", len(got))
+	}
+	if got[0].TakenAt != nil {
+		t.Errorf("zero taken_at = %v, want nil", got[0].TakenAt)
+	}
+	if actual, want := got[1].TakenAt, offsetTime.UTC(); actual == nil || *actual != want {
+		t.Errorf("taken_at = %v, want %v", actual, want)
+	}
+}
+
+func TestSyncMediaGallerySortByTakenAt(t *testing.T) {
+	env := newRemoteEnv(t)
+	env.configure("chief", auth.RoleEditor)
+	adm := env.local.loggedIn(admin)
+	const tag = "album"
+	old := adm.mustUpload("old.png", "古い写真", "")
+	newer := adm.mustUpload("newer.png", "新しい写真", "")
+	undated := adm.mustUpload("undated.png", "撮影日不明の写真", "")
+	for _, photo := range []struct {
+		id      string
+		created string
+		taken   any
+	}{
+		{old.ID, "2025-04-01 09:30:00", "2018-04-01 09:30:00"},
+		{newer.ID, "2020-04-01 09:30:00", "2023-04-01 09:30:00"},
+		{undated.ID, "2021-04-01 09:30:00", nil},
+	} {
+		if _, err := env.local.db.Exec(`UPDATE media SET ai_tags = ?, created_at = ?, taken_at = ? WHERE id = ?`,
+			tag, photo.created, photo.taken, photo.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	records, _, err := env.local.server.remoteMediaFor(t.Context(), []string{tag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range records {
+		if record.ID == undated.ID && record.TakenAt != nil {
+			t.Errorf("remoteMediaFor sent a shooting date for NULL: %v", record.TakenAt)
+		}
+	}
+	push := func() remoteMediaResult {
+		t.Helper()
+		res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{tag})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	assertOrder := func(s *Server, want []string) {
+		t.Helper()
+		page, err := s.resolveGalleryPage(markdown.GalleryQuery{Tag: tag, Sort: "latest"}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, img := range page.Images {
+			got = append(got, img.Alt)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("gallery order = %v, want %v", got, want)
+		}
+	}
+	want := []string{"新しい写真", "撮影日不明の写真", "古い写真"}
+	assertOrder(env.local.server, want)
+	if res := push(); res.Records != 3 || res.Files == 0 {
+		t.Fatalf("first push = %+v, want 3 records with files", res)
+	}
+	assertOrder(env.remote.server, want)
+
+	if _, err := env.local.db.Exec(`UPDATE media SET taken_at = ? WHERE id = ?`, "2024-04-01 09:30:00", old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if res := push(); res.Records != 3 || res.Files != 0 {
+		t.Fatalf("second push = %+v, want 3 records and no files", res)
+	}
+	assertOrder(env.remote.server, []string{"古い写真", "新しい写真", "撮影日不明の写真"})
 }
 
 func TestSyncAPISyncMediaValidation(t *testing.T) {

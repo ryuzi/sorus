@@ -291,8 +291,10 @@ type SyncMedia struct {
 	Caption      string `json:"caption"`
 	// AITags は画像のタグ（「, 」区切り）。公開サーバーのギャラリーはこのタグで画像を選ぶ。
 	AITags string `json:"ai_tags"`
-	// CreatedAt は PC で画像を登録した日時。ギャラリーの並び順（新しい順・古い順）に使う。
+	// CreatedAt は PC で画像を登録した日時。撮影日時が無い画像の並び順に使う。
 	CreatedAt time.Time `json:"created_at"`
+	// TakenAt はギャラリーの並び順に優先して使う撮影日時。未設定なら省略し、同期先では NULL を保存する。
+	TakenAt *time.Time `json:"taken_at,omitempty"`
 }
 
 // files は記録が参照する画像のファイル名（空・重複を除く）を返す。

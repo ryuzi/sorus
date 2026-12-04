@@ -15,6 +15,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/auth"
+	"sorus/internal/image"
 )
 
 // 公開サーバーが受け取るメディアライブラリの記録（sync_media）。公開サイトのフォトギャラリーは media の行を
@@ -34,9 +35,6 @@ const (
 	// maxSyncMediaTagIDs は TagMediaIDs の1つのタグに並べられる画像 ID の数。これより多いタグは、PC がタグを外す
 	// 対象にしない（送らない）。
 	maxSyncMediaTagIDs = 5000
-	// syncMediaTimeLayout は created_at を保存する形。CURRENT_TIMESTAMP と同じ形にし、公開サーバーで登録した行と
-	// 文字列のまま正しく並べられるようにする（ギャラリーは created_at で並べる）。
-	syncMediaTimeLayout = "2006-01-02 15:04:05"
 )
 
 // syncMedia は sync_media を処理する。記録と画像ファイルをすべて検査してから、画像ファイルを保存し、参照する画像ファイルが
@@ -115,17 +113,22 @@ func (s *Server) syncMedia(c echo.Context, claims *auth.Claims, req *SyncRequest
 			}
 			return filepath.ToSlash(filepath.Join(s.cfg.UploadDir, name))
 		}
+		createdAt := m.CreatedAt.UTC().Format(image.TakenAtLayout)
+		var takenAt any
+		if m.TakenAt != nil {
+			takenAt = m.TakenAt.Format(image.TakenAtLayout)
+		}
 		// uploaded_by は追加したときだけ同期のユーザーにする（更新では元の値を保つ）。
 		if _, err := tx.ExecContext(ctx, `INSERT INTO media (id, filename, path_original, path_large, path_medium,
-				path_small, width, height, mime_type, uploaded_by, alt, caption, ai_tags, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				path_small, width, height, mime_type, uploaded_by, alt, caption, ai_tags, created_at, taken_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET filename = excluded.filename, path_original = excluded.path_original,
 				path_large = excluded.path_large, path_medium = excluded.path_medium, path_small = excluded.path_small,
 				width = excluded.width, height = excluded.height, mime_type = excluded.mime_type, alt = excluded.alt,
-				caption = excluded.caption, ai_tags = excluded.ai_tags, created_at = excluded.created_at`,
+				caption = excluded.caption, ai_tags = excluded.ai_tags, created_at = excluded.created_at,
+				taken_at = excluded.taken_at`,
 			m.ID, m.Filename, path(m.PathOriginal), path(m.PathLarge), path(m.PathMedium), path(m.PathSmall),
-			m.Width, m.Height, m.MimeType, userID, m.Alt, m.Caption, m.AITags,
-			m.CreatedAt.UTC().Format(syncMediaTimeLayout)); err != nil {
+			m.Width, m.Height, m.MimeType, userID, m.Alt, m.Caption, m.AITags, createdAt, takenAt); err != nil {
 			return fmt.Errorf("server: sync media: save %s: %w", m.ID, err)
 		}
 		res.Saved = append(res.Saved, m.ID)
@@ -218,7 +221,7 @@ func normalizeSyncTagMediaIDs(in map[string][]string) (map[string][]string, erro
 	return out, nil
 }
 
-// normalizeSyncMedia は sync_media の記録を検査し、前後の空白を除いた・タグを整えた記録を返す。
+// normalizeSyncMedia は sync_media の記録を検査し、前後の空白を除き、タグと撮影日時を整える。
 // 不正な記録が1件でもあれば、何も保存せずに 422 を返す（400 は古い公開サーバーの「未対応の action」と区別するため使わない）。
 // allowEmpty なら記録が無くてもよい（タグを外すだけの要求）。
 func normalizeSyncMedia(in []SyncMedia, allowEmpty bool) ([]SyncMedia, error) {
@@ -275,6 +278,14 @@ func normalizeSyncMedia(in []SyncMedia, allowEmpty bool) ([]SyncMedia, error) {
 		}
 		if m.CreatedAt.IsZero() {
 			m.CreatedAt = time.Now()
+		}
+		if m.TakenAt != nil {
+			if m.TakenAt.IsZero() {
+				m.TakenAt = nil
+			} else {
+				takenAt := m.TakenAt.UTC()
+				m.TakenAt = &takenAt
+			}
 		}
 		out = append(out, m)
 	}
