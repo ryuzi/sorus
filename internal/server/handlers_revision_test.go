@@ -57,7 +57,7 @@ func TestRevisionHistoryDiffAndRestore(t *testing.T) {
 	expectStatus(t, writer.getHX("/admin/articles/nonexistent/revisions"), http.StatusNotFound)
 
 	// 他のユーザーが編集中なら復元できず、差分画面にも復元ボタンを出さない。
-	other := env.loggedIn(studentB)
+	other := env.loggedIn(chief)
 	expectStatus(t, writer.get("/admin/articles/"+id+"/edit"), http.StatusOK)
 	expectStatus(t, other.postForm("/admin/articles/"+id+"/revisions/1/restore", nil), http.StatusConflict)
 	if strings.Contains(other.getHX("/admin/articles/"+id+"/revisions/1/diff").Body, "このバージョンに復元") {

@@ -477,8 +477,11 @@ func TestArticleCRUD(t *testing.T) {
 		t.Fatal("published article is listed in drafts tab")
 	}
 
-	// 公開中の記事は執筆者がゴミ箱に移せない。編集者が論理削除するとゴミ箱タブに移り、ロックも解放される。
-	expectStatus(t, c.postForm("/admin/articles/"+id+"/delete", nil), http.StatusConflict)
+	// 公開中の記事は執筆者がゴミ箱に移せない（ロック中でも 403）。権限のある管理者でも他者が編集中なら 409。
+	// 編集者が論理削除するとゴミ箱タブに移り、ロックも解放される。
+	expectStatus(t, c.postForm("/admin/articles/"+id+"/delete", nil), http.StatusForbidden)
+	adm := env.loggedIn(admin)
+	expectStatus(t, adm.postForm("/admin/articles/"+id+"/delete", nil), http.StatusConflict)
 	expectStatus(t, ed.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
 	expectStatus(t, c.postForm("/admin/articles/"+id+"/delete", nil), http.StatusForbidden)
 	res = ed.postForm("/admin/articles/"+id+"/delete", nil)
@@ -514,24 +517,26 @@ func buttonDisabled(t *testing.T, body string, pattern *regexp.Regexp) bool {
 
 func TestEditLockWarningForOtherUser(t *testing.T) {
 	env := newTestEnv(t)
-	a := env.loggedIn(studentA)
+	a := env.loggedIn(chief)
 	b := env.loggedIn(studentB)
-	id := a.createArticle("共同執筆", "Aの本文")
+	id := b.createArticle("共同執筆", "Aの本文")
+	expectStatus(t, b.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
+	editorLockWarning := chief.DisplayName + "さんが編集中です（閲覧専用モード）"
 
-	// 学生Aが編集画面を開くとロックを獲得し、編集可能。
+	// 編集者が編集画面を開くとロックを獲得し、編集可能。
 	res := a.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, res, http.StatusOK)
 	if strings.Contains(res.Body, "閲覧専用モード") || buttonDisabled(t, res.Body, saveButtonPattern) {
 		t.Fatal("lock holder sees read-only mode")
 	}
-	if got := env.mustGetArticle(id).LockedBy; got == nil || *got != studentA.ID {
-		t.Fatalf("locked_by = %v, want %s", got, studentA.ID)
+	if got := env.mustGetArticle(id).LockedBy; got == nil || *got != chief.ID {
+		t.Fatalf("locked_by = %v, want %s", got, chief.ID)
 	}
 
-	// 学生Bが同じ記事を開くと警告バナーが出て、保存ボタンが無効になる。
+	// 作成者（執筆者）が同じ記事を開くと警告バナーが出て、保存ボタンが無効になる。
 	res = b.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, lockWarningMessage, `id="lock-banner"`)
+	expectContains(t, res.Body, editorLockWarning, `id="lock-banner"`)
 	for _, p := range []*regexp.Regexp{saveButtonPattern, publishBtnPattern} {
 		if !buttonDisabled(t, res.Body, p) {
 			t.Errorf("button %s is not disabled", p)
@@ -544,17 +549,17 @@ func TestEditLockWarningForOtherUser(t *testing.T) {
 		t.Error("non-admin sees force unlock button")
 	}
 	// 一覧にもロック中の表示が出る。
-	expectContains(t, b.get("/admin/articles").Body, "山田さんが編集中")
+	expectContains(t, b.get("/admin/articles").Body, chief.DisplayName+"さんが編集中")
 
-	// 学生Bの保存・削除・ハートビート・アンロックは拒否され、内容は変わらない。
+	// 保持者でないユーザーの保存・削除・ハートビート・アンロックは拒否され、内容は変わらない。
 	res = b.postForm("/admin/articles/"+id, url.Values{"title": {"Bの上書き"}, "category_id": {"1"}, "content_markdown": {"Bの本文"}})
 	expectStatus(t, res, http.StatusConflict)
-	expectContains(t, res.Body, lockWarningMessage, "Bの本文")
+	expectContains(t, res.Body, editorLockWarning, "Bの本文")
 	expectStatus(t, b.postForm("/admin/articles/"+id+"/delete", nil), http.StatusConflict)
 	res = b.postAPI("/admin/articles/"+id+"/lock", "", nil)
 	expectStatus(t, res, http.StatusConflict)
 	var lr lockResponse
-	if err := json.Unmarshal([]byte(res.Body), &lr); err != nil || lr.LockedBy != "山田" || lr.OwnLock {
+	if err := json.Unmarshal([]byte(res.Body), &lr); err != nil || lr.LockedBy != chief.DisplayName || lr.OwnLock {
 		t.Fatalf("heartbeat conflict body = %s (%v)", res.Body, err)
 	}
 	expectStatus(t, b.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusConflict)
@@ -564,7 +569,7 @@ func TestEditLockWarningForOtherUser(t *testing.T) {
 		t.Fatalf("article modified by non-holder: %+v", got)
 	}
 
-	// 学生Aのハートビートは成功し、ロックが延長される。
+	// ロック保持者のハートビートは成功し、ロックが延長される。
 	before := *env.mustGetArticle(id).LockedAt
 	time.Sleep(10 * time.Millisecond)
 	res = a.postAPI("/admin/articles/"+id+"/lock", "", nil)
@@ -576,15 +581,15 @@ func TestEditLockWarningForOtherUser(t *testing.T) {
 		t.Fatalf("locked_at not refreshed: before %v after %v", before, after)
 	}
 
-	// 学生Aの保存はロックを保ったまま成功する。
+	// ロック保持者の保存はロックを保ったまま成功する。
 	res = a.postForm("/admin/articles/"+id, url.Values{"title": {"共同執筆"}, "category_id": {"1"}, "content_markdown": {"Aの更新"}})
 	expectRedirect(t, res, "/admin/articles/"+id+"/edit")
 	got = env.mustGetArticle(id)
-	if got.ContentMarkdown != "Aの更新" || got.LockedBy == nil || *got.LockedBy != studentA.ID {
+	if got.ContentMarkdown != "Aの更新" || got.LockedBy == nil || *got.LockedBy != chief.ID {
 		t.Fatalf("after save by holder: content=%q locked_by=%v", got.ContentMarkdown, got.LockedBy)
 	}
 
-	// 学生Aが離脱（sendBeacon と同じく FormData の _csrf 付き）するとロックが外れ、学生Bが編集できる。
+	// ロック保持者が離脱（sendBeacon と同じく FormData の _csrf 付き）するとロックが外れ、執筆者が編集できる。
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	mw.WriteField(CSRFFormField, a.csrfToken())

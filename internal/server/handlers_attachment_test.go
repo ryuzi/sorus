@@ -232,7 +232,7 @@ func TestAttachmentRejectsDangerousFiles(t *testing.T) {
 func TestAttachmentPermissionsAndDelete(t *testing.T) {
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
-	other := env.loggedIn(studentB)
+	other := env.loggedIn(admin)
 	id := writer.createArticle("共同の記事", "本文")
 	att := writer.mustAttach(id, "slides.pdf", pdfData)
 	var stored string

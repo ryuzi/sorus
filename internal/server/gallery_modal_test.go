@@ -81,7 +81,7 @@ func TestArticleEditorGalleryModalEnglish(t *testing.T) {
 func TestArticleEditorGalleryModalHiddenInReadOnlyMode(t *testing.T) {
 	env := newTestEnv(t)
 	a := env.loggedIn(studentA)
-	b := env.loggedIn(studentB)
+	b := env.loggedIn(chief)
 	id := a.createArticle("共同執筆", "本文")
 	a.get("/admin/articles/" + id + "/edit") // A がロックを取る。
 

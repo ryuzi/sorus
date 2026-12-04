@@ -612,7 +612,7 @@ func TestRemotePendingImportPublish(t *testing.T) {
 	})
 
 	t.Run("import is refused while another user edits", func(t *testing.T) {
-		other := env.local.loggedIn(studentB)
+		other := env.local.loggedIn(admin)
 		expectStatus(t, other.get("/admin/articles/"+id+"/edit"), http.StatusOK)
 		res := editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"}}, nil)
 		expectStatus(t, res, http.StatusConflict)

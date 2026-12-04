@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/labstack/echo/v4"
 
@@ -121,4 +122,67 @@ func (s *Server) handleUserDelete(c echo.Context) error {
 	}
 
 	return c.Redirect(http.StatusSeeOther, "/admin/users?flash=user_deleted")
+}
+
+// handleUserReassign は対象ユーザー（:id）の記事の作成者（author_id）を別ユーザーへ引き継ぐ。
+func (s *Server) handleUserReassign(c echo.Context) error {
+	fromID := c.Param("id")
+	toID := strings.TrimSpace(c.FormValue("to_user_id"))
+	if fromID == "" || toID == "" {
+		return c.Redirect(http.StatusSeeOther, "/admin/users?error="+url.QueryEscape("引き継ぎ先のユーザーを指定してください"))
+	}
+	if fromID == toID {
+		return c.Redirect(http.StatusSeeOther, "/admin/users?error="+url.QueryEscape("同じユーザーには引き継げません"))
+	}
+	if _, err := auth.GetUserByID(s.db, fromID); errors.Is(err, auth.ErrUserNotFound) {
+		return c.Redirect(http.StatusSeeOther, "/admin/users?error="+url.QueryEscape("引き継ぎ元のユーザーが見つかりません"))
+	} else if err != nil {
+		return err
+	}
+	if _, err := auth.GetUserByID(s.db, toID); errors.Is(err, auth.ErrUserNotFound) {
+		return c.Redirect(http.StatusSeeOther, "/admin/users?error="+url.QueryEscape("引き継ぎ先のユーザーが見つかりません"))
+	} else if err != nil {
+		return err
+	}
+	if err := s.articles.ReassignAuthor(c.Request().Context(), fromID, toID); err != nil {
+		return c.Redirect(http.StatusSeeOther, "/admin/users?error="+url.QueryEscape("記事の引き継ぎに失敗しました"))
+	}
+	return c.Redirect(http.StatusSeeOther, "/admin/users?flash=user_reassigned")
+}
+
+func parseActiveFormValue(v string) (active bool, ok bool) {
+	switch strings.TrimSpace(strings.ToLower(v)) {
+	case "1", "true":
+		return true, true
+	case "0", "false":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// handleUserToggleActive は対象ユーザーの有効・無効（is_active）を切り替える。
+func (s *Server) handleUserToggleActive(c echo.Context) error {
+	currentUser, _ := auth.UserFromContext(c)
+	targetID := c.Param("id")
+	active, ok := parseActiveFormValue(c.FormValue("active"))
+	if !ok {
+		return c.Redirect(http.StatusSeeOther, "/admin/users?error="+url.QueryEscape("有効・無効の指定が無効です"))
+	}
+	if !active && currentUser != nil && targetID == currentUser.ID {
+		return c.Redirect(http.StatusSeeOther, "/admin/users?error="+url.QueryEscape("自分自身のアカウントは無効化できません"))
+	}
+	if err := auth.SetUserActive(c.Request().Context(), s.db.DB, targetID, active); err != nil {
+		var msg string
+		switch {
+		case errors.Is(err, auth.ErrUserNotFound):
+			msg = "ユーザーが見つかりません"
+		case errors.Is(err, auth.ErrCannotDeleteLastAdmin):
+			msg = "最後の有効な管理者を無効化することはできません"
+		default:
+			msg = "ユーザー状態の更新に失敗しました"
+		}
+		return c.Redirect(http.StatusSeeOther, "/admin/users?error="+url.QueryEscape(msg))
+	}
+	return c.Redirect(http.StatusSeeOther, "/admin/users?flash=user_updated")
 }

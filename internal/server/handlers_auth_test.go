@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"sorus/internal/auth"
 	"sorus/internal/mcp"
 )
 
@@ -130,4 +132,31 @@ func TestAdminLoginBehindTrustedProxy(t *testing.T) {
 	expectLoginLocked(t, c.loginFrom("198.51.100.1", studentA.Username, testPassword))
 	// 別の送り元（プロキシが付けた値）からは止めない。
 	expectRedirect(t, env.newClient().loginFrom("198.51.100.2", studentA.Username, testPassword), "/admin/articles")
+}
+
+// 無効化されたユーザー（is_active = 0）は正しいパスワードでも通常の認証失敗（401）として拒否され、
+// 有効化（is_active = 1）すると再びログインできる。
+func TestAdminLoginRejectsInactiveUser(t *testing.T) {
+	env := newTestEnv(t)
+	c := env.loggedIn(studentA)
+	expectStatus(t, c.get("/admin/articles"), http.StatusOK)
+
+	if err := auth.SetUserActive(context.Background(), env.db.DB, studentA.ID, false); err != nil {
+		t.Fatalf("SetUserActive(false): %v", err)
+	}
+	// 既存セッションも失効し、管理画面にアクセスできない。
+	expectRedirect(t, c.get("/admin/articles"), "/admin/login")
+
+	// 正しいパスワードでも 401（通常の認証失敗）になる。
+	fresh := env.newClient()
+	res := fresh.login(studentA.Username, testPassword)
+	expectStatus(t, res, http.StatusUnauthorized)
+	expectContains(t, res.Body, "ユーザー名またはパスワードが違います")
+	expectRedirect(t, fresh.get("/admin/articles"), "/admin/login")
+
+	// 再び有効化するとログインできる。
+	if err := auth.SetUserActive(context.Background(), env.db.DB, studentA.ID, true); err != nil {
+		t.Fatalf("SetUserActive(true): %v", err)
+	}
+	expectRedirect(t, env.newClient().login(studentA.Username, testPassword), "/admin/articles")
 }
