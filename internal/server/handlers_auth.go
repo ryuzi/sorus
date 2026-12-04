@@ -162,7 +162,7 @@ func (s *Server) handleLogin(c echo.Context) error {
 	if user != nil {
 		hash = user.PasswordHash
 	}
-	if !auth.CheckPassword(password, hash) || user == nil {
+	if !auth.CheckPassword(password, hash) || user == nil || !user.IsActive {
 		limits.adminLoginFailed(c.Request(), username, user != nil)
 		return s.renderError(c, http.StatusUnauthorized, "login", pageTitle(c, "login"),
 			i18n.Translate(string(language(c)), "login_error"), loginData{Username: username, Desktop: s.cfg.Desktop})
@@ -217,7 +217,7 @@ func (s *Server) findUserByUsername(username string) (*auth.User, error) {
 		return nil, nil
 	}
 	var u auth.User
-	err := s.db.Get(&u, `SELECT id, username, display_name, password_hash, role, created_at
+	err := s.db.Get(&u, `SELECT id, username, display_name, password_hash, role, is_active, created_at
 		FROM users WHERE username = ?`, username)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

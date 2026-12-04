@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
@@ -62,6 +64,21 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 	token := c.FormValue("draft_token")
 	user := currentUser(c)
 	ctx := c.Request().Context()
+	force := c.FormValue("force") == "1"
+
+	a, err := s.articles.GetByID(id)
+	if errors.Is(err, article.ErrNotFound) {
+		return echo.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if err := requireArticleAccess(user, a, false); err != nil {
+		return err
+	}
+	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
+		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "校閲申請"))
+	}
 
 	info, release, err := s.lockForAction(c, id)
 	if errors.Is(err, lock.ErrAlreadyLocked) {
@@ -71,21 +88,41 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 		return err
 	}
 	defer func() { release(err) }()
-	a, err := s.articles.GetByID(id)
+	a, err = s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
 		return echo.ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
+	if err := requireArticleAccess(user, a, false); err != nil {
+		return err
+	}
+	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
+		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "校閲申請"))
+	}
 	if a.Status != article.StatusDraft {
 		return s.workflowError(c, id, http.StatusConflict, "校閲を申請できるのは下書きの記事だけです（現在: "+statusLabel(a.Status)+"）")
 	}
 
-	var proposal proposalConfirmation
-	if c.FormValue("title") != "" || c.FormValue("content_markdown") != "" {
-		form := readArticleForm(c)
+	read := *a
+	hasForm := c.FormValue("title") != "" || c.FormValue("content_markdown") != ""
+	var form articleForm
+	if hasForm {
+		form = readArticleForm(c)
 		form.ID = id
+	}
+	if !checkBaseVersion(c, &read) {
+		if !isAsync(c) && hasForm {
+			errData := editData{Form: withStoredState(form, &read)}
+			errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(&read)
+			return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
+		}
+		return s.workflowError(c, id, http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため校閲を申請できません")
+	}
+
+	var proposal proposalConfirmation
+	if hasForm {
 		// AI アプリの変更案を編集欄に反映して申請するときは、確かめた案と記事の内容が変わっていないかを確かめる。
 		// AI 機能が OFF なら変更案は扱わない（handleArticleSave と同じ）。
 		if s.aiEnabled() {
@@ -93,13 +130,13 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 			if proposal, msg, err = s.confirmedProposal(c, a); err != nil {
 				return err
 			} else if msg != "" {
-				return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, a)}, msg)
+				return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, &read)}, msg)
 			}
 		}
 		if msg, err := s.applyForm(c, a, form, actionReview, user); err != nil {
 			return err
 		} else if msg != "" {
-			return s.renderFormError(c, http.StatusUnprocessableEntity, editData{Form: form}, msg)
+			return s.renderFormError(c, http.StatusUnprocessableEntity, editData{Form: withStoredState(form, &read)}, msg)
 		}
 	} else {
 		a.Status = article.StatusReview
@@ -108,6 +145,7 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 	if utf8.RuneCountInString(note) > maxCommentRunes {
 		return s.workflowError(c, id, http.StatusUnprocessableEntity, fmt.Sprintf("申請メモは%d文字以内で入力してください", maxCommentRunes))
 	}
+	a.LastEditedBy = user.ID
 	// 翻訳の案を反映したときは、通常の保存と同じく、今の原文から作られた案なら要更新の印を外し、原文が変わる前に
 	// 作られた（または原文を確かめられない）案なら要更新のままにする。
 	if proposal.SourceCurrent {
@@ -116,11 +154,36 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 	if proposal.KeepOutdated {
 		a.IsOutdated = true
 	}
-	if err := s.articles.Save(a); err != nil {
+	clearCheckout := force && read.IsCheckedOut(clockNow())
+	var inTx article.TxHook
+	if clearCheckout {
+		inTx = func(txCtx context.Context, conn *sqlx.Conn, now time.Time) error {
+			return clearCheckoutInTx(txCtx, conn, a.ID)
+		}
+	}
+	if err := s.articles.SaveIfUnchanged(a, &read, inTx); err != nil {
+		if errors.Is(err, article.ErrChanged) {
+			if !isAsync(c) && hasForm {
+				latest, getErr := s.articles.GetByID(id)
+				if errors.Is(getErr, article.ErrNotFound) {
+					return echo.ErrNotFound
+				}
+				if getErr != nil {
+					return getErr
+				}
+				errData := editData{Form: withStoredState(form, latest)}
+				errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(latest)
+				return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
+			}
+			return s.workflowError(c, id, http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため校閲を申請できません")
+		}
 		if errors.Is(err, article.ErrInvalid) {
 			return s.workflowError(c, id, http.StatusUnprocessableEntity, "入力内容を確認してください")
 		}
 		return err
+	}
+	if clearCheckout {
+		a.CheckedOutBy, a.CheckedOutClient, a.CheckedOutAt = "", "", nil
 	}
 	s.reindexArticle(c, id)
 	s.snapshot(c, a, proposalComment("校閲申請", proposal.Proposal))
@@ -345,6 +408,7 @@ func (s *Server) workflowError(c echo.Context, id string, code int, msg string) 
 		return err
 	}
 	data := editData{Form: formFromArticle(a)}
+	data.CheckedOut, data.CheckedOutBy, data.CheckedOutAt = s.checkoutView(a)
 	if info, err := s.locker.Check(c.Request().Context(), id, currentUser(c).ID); err == nil && info.IsLocked && !info.IsOwnLock {
 		data.Lock = info
 	}

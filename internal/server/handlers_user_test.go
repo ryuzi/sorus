@@ -3,10 +3,14 @@ package server
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/labstack/echo/v4"
+
+	"sorus/internal/article"
 	"sorus/internal/auth"
 )
 
@@ -276,4 +280,125 @@ func TestUserManagementForbiddenForNonAdmins(t *testing.T) {
 
 	// 未ログインはログイン画面へ誘導される。
 	expectRedirect(t, env.newClient().get("/admin/users"), "/admin/login")
+}
+
+func (e *testEnv) callUserHandler(fn func(echo.Context) error, actor *auth.User, targetID string, form url.Values) *response {
+	e.t.Helper()
+	body := ""
+	if form != nil {
+		body = form.Encode()
+	}
+	req := httptest.NewRequest(http.MethodPost, "/admin/users/"+targetID, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	c := e.server.echo.NewContext(req, rec)
+	c.SetParamNames("id")
+	c.SetParamValues(targetID)
+	auth.SetUser(c, actor)
+	if err := fn(c); err != nil {
+		e.t.Fatalf("handler returned unexpected error: %v", err)
+	}
+	return &response{Response: rec.Result(), Body: rec.Body.String()}
+}
+
+func TestUserReassignHandler(t *testing.T) {
+	env := newTestEnv(t)
+	admUser, err := auth.GetUserByID(env.db, admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draftID := seedArticle(t, env.db, article.Article{
+		Title: "Aの下書き", Slug: "a-draft", ContentMarkdown: "本文A", Status: article.StatusDraft, AuthorID: studentA.ID,
+	})
+	deletedID := seedArticle(t, env.db, article.Article{
+		Title: "Aのゴミ箱", Slug: "a-trash", ContentMarkdown: "本文ゴミ", Status: article.StatusDeleted, AuthorID: studentA.ID,
+	})
+	otherID := seedArticle(t, env.db, article.Article{
+		Title: "Bの下書き", Slug: "b-draft", ContentMarkdown: "本文B", Status: article.StatusDraft, AuthorID: studentB.ID,
+	})
+
+	// 不正な引き継ぎ先（空・同一ユーザー・存在しないユーザー）はエラーでリダイレクトする。
+	for name, tc := range map[string]struct{ from, to string }{
+		"empty to":     {studentA.ID, ""},
+		"same user":    {studentA.ID, studentA.ID},
+		"missing from": {"no-such-user", studentB.ID},
+		"missing to":   {studentA.ID, "no-such-user"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := env.callUserHandler(env.server.handleUserReassign, admUser, tc.from, url.Values{"to_user_id": {tc.to}})
+			if msg := userErrorRedirect(t, res); msg == "" {
+				t.Error("expected non-empty error query parameter")
+			}
+			var author string
+			if err := env.db.Get(&author, `SELECT author_id FROM articles WHERE id = ?`, draftID); err != nil {
+				t.Fatal(err)
+			}
+			if author != studentA.ID {
+				t.Errorf("author changed unexpectedly to %q", author)
+			}
+		})
+	}
+
+	// 正常系: ゴミ箱を含む全記事が studentB に引き継がれ、その後 studentA を削除できる。
+	res := env.callUserHandler(env.server.handleUserReassign, admUser, studentA.ID, url.Values{"to_user_id": {studentB.ID}})
+	expectRedirect(t, res, "/admin/users?flash=user_reassigned")
+	for _, id := range []string{draftID, deletedID, otherID} {
+		var author string
+		if err := env.db.Get(&author, `SELECT author_id FROM articles WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+		if author != studentB.ID {
+			t.Errorf("article %s author_id = %q, want %q", id, author, studentB.ID)
+		}
+	}
+	expectRedirect(t, env.loggedIn(admin).postForm("/admin/users/"+studentA.ID+"/delete", nil), "/admin/users?flash=user_deleted")
+}
+
+func TestUserToggleActiveHandler(t *testing.T) {
+	env := newTestEnv(t)
+	admUser, err := auth.GetUserByID(env.db, admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin2, err := auth.CreateUser(env.db, "admin2", "副管理者", "admin2pass123", auth.RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 不正な active 値・自己無効化・存在しないユーザーは拒否される。
+	if msg := userErrorRedirect(t, env.callUserHandler(env.server.handleUserToggleActive, admUser, studentA.ID, url.Values{"active": {"invalid"}})); msg == "" {
+		t.Error("expected error for invalid active value")
+	}
+	if msg := userErrorRedirect(t, env.callUserHandler(env.server.handleUserToggleActive, admUser, admin.ID, url.Values{"active": {"0"}})); !strings.Contains(msg, "自分自身") {
+		t.Errorf("self-deactivate message = %q", msg)
+	}
+	if msg := userErrorRedirect(t, env.callUserHandler(env.server.handleUserToggleActive, admUser, "no-such-user", url.Values{"active": {"0"}})); msg == "" {
+		t.Error("expected error for unknown user")
+	}
+
+	// 2人目の管理者を無効化したあと、最後の有効な管理者（admin）は別ユーザーからも無効化できない。
+	expectRedirect(t, env.callUserHandler(env.server.handleUserToggleActive, admUser, admin2.ID, url.Values{"active": {"false"}}), "/admin/users?flash=user_updated")
+	if u, err := auth.GetUserByID(env.db, admin2.ID); err != nil || u.IsActive {
+		t.Fatalf("admin2 after deactivate = %+v (%v)", u, err)
+	}
+	if msg := userErrorRedirect(t, env.callUserHandler(env.server.handleUserToggleActive, admin2, admin.ID, url.Values{"active": {"0"}})); !strings.Contains(msg, "最後の有効な管理者") {
+		t.Errorf("last-admin deactivate message = %q", msg)
+	}
+
+	// 一般ユーザーの無効化と再有効化。
+	writerClient := env.loggedIn(studentA)
+	expectStatus(t, writerClient.get("/admin/articles"), http.StatusOK)
+
+	expectRedirect(t, env.callUserHandler(env.server.handleUserToggleActive, admUser, studentA.ID, url.Values{"active": {"0"}}), "/admin/users?flash=user_updated")
+	if u, err := auth.GetUserByID(env.db, studentA.ID); err != nil || u.IsActive {
+		t.Fatalf("studentA after deactivate = %+v (%v)", u, err)
+	}
+	expectRedirect(t, writerClient.get("/admin/articles"), "/admin/login")
+	expectStatus(t, env.newClient().login(studentA.Username, testPassword), http.StatusUnauthorized)
+
+	expectRedirect(t, env.callUserHandler(env.server.handleUserToggleActive, admUser, studentA.ID, url.Values{"active": {"1"}}), "/admin/users?flash=user_updated")
+	if u, err := auth.GetUserByID(env.db, studentA.ID); err != nil || !u.IsActive {
+		t.Fatalf("studentA after reactivate = %+v (%v)", u, err)
+	}
+	expectRedirect(t, env.newClient().login(studentA.Username, testPassword), "/admin/articles")
 }
