@@ -64,7 +64,7 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 	token := c.FormValue("draft_token")
 	user := currentUser(c)
 	ctx := c.Request().Context()
-	force := c.FormValue("force") == "1"
+	force := canTakeoverCheckout(c, user)
 
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {

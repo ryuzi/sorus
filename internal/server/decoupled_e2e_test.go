@@ -302,7 +302,10 @@ func TestE2EPublicOnlySyncFlow(t *testing.T) {
 		t.Errorf("sync API Cache-Control = %q, want no-store", cc)
 	}
 
-	res = c.syncHTTP("Bearer "+editor, publishRequest(id))
+	pubReq := publishRequest(id)
+	pubAt := pending.Articles[0].UpdatedAt
+	pubReq.BaseUpdatedAt = &pubAt
+	res = c.syncHTTP("Bearer "+editor, pubReq)
 	expectStatus(t, res, http.StatusOK)
 	if got := decodeResponse[SyncPublishResponse](t, res).Article.Status; got != article.StatusPublished {
 		t.Errorf("published status = %q", got)

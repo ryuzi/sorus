@@ -204,12 +204,12 @@ func TestSyncSubmitClearsCheckout(t *testing.T) {
 	if a := env.getArticle(id); a.Title != "提出した" || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
 		t.Errorf("after submit: title %q checkout %q %v", a.Title, a.CheckedOutBy, a.CheckedOutAt)
 	}
-	expectSyncStatus(t, env.call(sato, publishRequest(other)), http.StatusOK)
+	expectSyncStatus(t, env.call(sato, env.latest(publishRequest(other))), http.StatusOK)
 	if a := env.getArticle(other); a.Status != article.StatusPublished || a.CheckedOutBy != "" {
 		t.Errorf("after publish: status %s checkout %q", a.Status, a.CheckedOutBy)
 	}
-	expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionScheduleArticle, ArticleID: sched,
-		PublishAt: timePtr(time.Now().Add(time.Hour))}), http.StatusOK)
+	expectSyncStatus(t, env.call(sato, env.latest(SyncRequest{Action: SyncActionScheduleArticle, ArticleID: sched,
+		PublishAt: timePtr(time.Now().Add(time.Hour))})), http.StatusOK)
 	if a := env.getArticle(sched); a.CheckedOutBy != "" {
 		t.Errorf("after schedule: checkout %q", a.CheckedOutBy)
 	}
@@ -943,5 +943,43 @@ func TestSyncBaseFingerprintAndLastEditedByStrictness(t *testing.T) {
 	}
 	if afterSuzuki.AuthorID != studentA.ID || afterSuzuki.LastEditedBy != suzukiUserID {
 		t.Fatalf("afterSuzuki author=%q last_edited_by=%q (want %q %q)", afterSuzuki.AuthorID, afterSuzuki.LastEditedBy, studentA.ID, suzukiUserID)
+	}
+}
+
+func TestSyncPartialPreconditionsRequireBaseUpdatedAt(t *testing.T) {
+	env := newSyncEnv(t)
+	sato := env.token("佐藤", auth.RoleEditor)
+
+	pubID := seedArticle(t, env.db, article.Article{
+		Title: "公開中記事", Slug: "req-base-pub", ContentMarkdown: "本文",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour), AuthorID: chief.ID,
+	})
+	future := time.Now().UTC().Add(24 * time.Hour)
+	schedID := seedArticle(t, env.db, article.Article{
+		Title: "予約記事", Slug: "req-base-sched", ContentMarkdown: "本文",
+		Status: article.StatusPublished, PublishedAt: &future, AuthorID: chief.ID,
+	})
+	reviewID := seedArticle(t, env.db, article.Article{
+		Title: "校閲待ち記事", Slug: "req-base-review", ContentMarkdown: "本文",
+		Status: article.StatusReview, AuthorID: chief.ID,
+	})
+
+	for _, req := range []SyncRequest{
+		{Action: SyncActionUnpublishArticle, ArticleID: pubID},
+		{Action: SyncActionUnscheduleArticle, ArticleID: schedID},
+		{Action: SyncActionScheduleArticle, ArticleID: reviewID, PublishAt: &future},
+		{Action: SyncActionPublishArticle, ArticleID: reviewID},
+	} {
+		rec := env.call(sato, req)
+		expectSyncStatus(t, rec, http.StatusConflict)
+		var out struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s: %v", req.Action, err)
+		}
+		if out.Code != SyncConflictCode {
+			t.Fatalf("%s code = %q, want %q", req.Action, out.Code, SyncConflictCode)
+		}
 	}
 }

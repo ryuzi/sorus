@@ -708,6 +708,28 @@ func requireArticleAccess(user *auth.User, a *article.Article, allowPublishedRea
 	return nil
 }
 
+func (s *Server) canWriterRevisePublished(user *auth.User, a *article.Article) bool {
+	if user == nil || a == nil || canPublish(user) {
+		return false
+	}
+	if article.ViewStatus(a, clockNow()) != article.StatusPublished {
+		return false
+	}
+	rs := s.remoteSyncViewFor(user)
+	return rs.CanSubmit && !rs.CanPublish
+}
+
+func (s *Server) requireSaveAccess(user *auth.User, a *article.Article) error {
+	if s.canWriterRevisePublished(user, a) {
+		return nil
+	}
+	return requireArticleAccess(user, a, false)
+}
+
+func canTakeoverCheckout(c echo.Context, user *auth.User) bool {
+	return canPublish(user) && c.FormValue("force") == "1"
+}
+
 func (s *Server) checkoutView(a *article.Article) (checkedOut bool, by, at string) {
 	if a == nil || !a.IsCheckedOut(clockNow()) {
 		return false, "", ""
@@ -806,7 +828,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	ctx := c.Request().Context()
 	form := readArticleForm(c)
 	form.ID = id
-	force := c.FormValue("force") == "1"
+	force := canTakeoverCheckout(c, user)
 
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
@@ -815,7 +837,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := requireArticleAccess(user, a, false); err != nil {
+	if err := s.requireSaveAccess(user, a); err != nil {
 		return err
 	}
 	if checkedOut, by, at := s.checkoutView(a); checkedOut && !force {
@@ -848,7 +870,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := requireArticleAccess(user, a, false); err != nil {
+	if err := s.requireSaveAccess(user, a); err != nil {
 		return err
 	}
 	if checkedOut, by, at := s.checkoutView(a); checkedOut && !force {
@@ -883,6 +905,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		}
 	}
 	wasPublished := article.ViewStatus(a, clockNow()) == article.StatusPublished
+	writerPublished := s.canWriterRevisePublished(user, &read)
 	action := c.FormValue("action")
 	oldTitle := a.Title
 	oldContent := a.ContentMarkdown
@@ -967,26 +990,28 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	}
 
 	flash := "saved"
-	switch article.ViewStatus(a, clockNow()) {
-	case article.StatusPublished:
-		// 下書き・校閲待ちから公開した記事も、公開中のまま直した記事も、記事公開時の自動反映の設定に従ってサイトに反映する。
-		flash = "published"
-		if key := s.reflectAfterPublish(); key != "" {
-			flash = key
-		}
-		// いまの公開方式が公開サーバーのときだけ送る（静的サイトへの自動反映と両方へ送らない。publish_method.go）。
-		if s.canRemotePublish(user) {
-			flash = s.remotePublishFlash(c, a)
-		}
-	case article.StatusScheduled:
-		// 「日時を決めて予約」は予約した日時を知らせる。予約を保ったままの保存は「保存しました」のまま。
-		if action == actionPublish {
-			flash = "scheduled"
-		}
-	case article.StatusReview:
-		if action == actionReview {
-			s.addSystemComment(c, a.ID, reviewRequestComment(strings.TrimSpace(normalizeNewlines(c.FormValue("note")))))
-			flash = "submitted"
+	if !writerPublished {
+		switch article.ViewStatus(a, clockNow()) {
+		case article.StatusPublished:
+			// 下書き・校閲待ちから公開した記事も、公開中のまま直した記事も、記事公開時の自動反映の設定に従ってサイトに反映する。
+			flash = "published"
+			if key := s.reflectAfterPublish(); key != "" {
+				flash = key
+			}
+			// いまの公開方式が公開サーバーのときだけ送る（静的サイトへの自動反映と両方へ送らない。publish_method.go）。
+			if s.canRemotePublish(user) {
+				flash = s.remotePublishFlash(c, a)
+			}
+		case article.StatusScheduled:
+			// 「日時を決めて予約」は予約した日時を知らせる。予約を保ったままの保存は「保存しました」のまま。
+			if action == actionPublish {
+				flash = "scheduled"
+			}
+		case article.StatusReview:
+			if action == actionReview {
+				s.addSystemComment(c, a.ID, reviewRequestComment(strings.TrimSpace(normalizeNewlines(c.FormValue("note")))))
+				flash = "submitted"
+			}
 		}
 	}
 	if remoteUnpublishFlash != "" {
@@ -1049,7 +1074,7 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 	id := c.Param("id")
 	user := currentUser(c)
 	ctx := c.Request().Context()
-	force := c.FormValue("force") == "1"
+	force := canTakeoverCheckout(c, user)
 
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
@@ -1294,9 +1319,10 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	data.CanForceUnlock = data.Lock != nil && user.HasRole(auth.RoleEditor, auth.RoleAdmin)
 	data.CanPublish = canPublish(user)
 	data.MultilingualEnabled = s.isMultilingualEnabled()
-	data.Locked = !data.CanPublish && requiresPublisher(data.Form.Status)
-	data.MinScheduleAt = minScheduleAt(clockNow())
 	data.RemoteSync = s.remoteSyncViewFor(user)
+	writerPublished := !data.CanPublish && data.RemoteSync.CanSubmit && !data.RemoteSync.CanPublish && data.Form.Status == article.StatusPublished
+	data.Locked = !data.CanPublish && requiresPublisher(data.Form.Status) && !writerPublished
+	data.MinScheduleAt = minScheduleAt(clockNow())
 	if data.Form.IsPage() {
 		if data.ParentPages, err = s.parentPageOptions(c.Request().Context(), data.Form); err != nil {
 			return err
@@ -1315,7 +1341,7 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 		if data.Attachments, err = s.attachmentList(c, data.Form.ID); err != nil {
 			return err
 		}
-		data.Attachments.CanEdit = !data.ReadOnly() && !data.Locked
+		data.Attachments.CanEdit = !data.ReadOnly() && !data.Locked && (data.CanPublish || !requiresPublisher(data.Form.Status))
 		if data.Comments, err = s.commentList(c, data.Form.ID); err != nil {
 			return err
 		}
@@ -1382,7 +1408,7 @@ func (s *Server) saveError(c echo.Context, data editData, err error) error {
 // 403 の HTTP エラーを返す。種類（記事 / ページ）の変更も他の変更と同じ権限の検査に従う
 // （公開中・予約中の記事の種類を変えられるのは公開の権限を持つ人だけ）。
 func (s *Server) applyForm(c echo.Context, a *article.Article, form articleForm, action string, user *auth.User) (string, error) {
-	next, err := nextStatus(a.Status, action, user)
+	next, err := s.nextStatusFor(a, action, user)
 	if err != nil {
 		return "", err
 	}
@@ -1512,6 +1538,20 @@ func (s *Server) reservedPage(a *article.Article) bool {
 // reservedSlugMessage はページに使えないスラッグを保存しようとしたときの、利用者向けのエラー文。
 func reservedSlugMessage(c echo.Context, form articleForm) string {
 	return i18n.Translate(string(language(c)), "reserved_page_slug", pageSlugOf(form))
+}
+
+func (s *Server) nextStatusFor(a *article.Article, action string, user *auth.User) (article.Status, error) {
+	if s.canWriterRevisePublished(user, a) {
+		switch action {
+		case actionSave, "":
+			return article.StatusPublished, nil
+		case actionPublish:
+			return "", echo.NewHTTPError(http.StatusForbidden, "公開できるのは編集長・管理者だけです。「校閲を申請」から依頼してください")
+		default:
+			return "", echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事を変更できるのは編集長・管理者だけです")
+		}
+	}
+	return nextStatus(a.Status, action, user)
 }
 
 // nextStatus は現在の状態 cur の記事を action で保存したときの状態を返す。

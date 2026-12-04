@@ -26,6 +26,7 @@
   <section id="manuscript-inbox-list" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4" aria-labelledby="manuscript-inbox-title">
     <h2 id="manuscript-inbox-title" class="text-sm font-semibold text-neutral-800">{{if $ja}}校閲を待っている記事（{{len $d.Items}}件）{{else}}Awaiting review ({{len $d.Items}}){{end}}</h2>
     {{with $d.RemoteError}}<p id="manuscript-remote-error" class="notice notice-warn mt-2" role="alert">{{.}}</p>{{end}}
+    {{if $d.HasMore}}<p id="manuscript-inbox-more" class="notice notice-warn mt-2" role="status">{{$.T "manuscript_inbox_more"}}</p>{{end}}
     {{if $d.Items}}
     <ul class="mt-3 flex flex-col divide-y divide-neutral-100">
       {{range $d.Items}}{{template "manuscript_inbox_item" ($.ManuscriptRow .)}}{{end}}

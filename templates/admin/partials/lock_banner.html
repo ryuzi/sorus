@@ -4,7 +4,7 @@
 <div id="checkout-banner" class="notice notice-warn mb-4 flex flex-wrap items-center justify-between gap-3" role="alert">
   <div>
     <p class="font-semibold">{{$.T "checkout_banner" .Data.CheckedOutBy .Data.CheckedOutAt}}</p>
-    <p class="mt-0.5 text-xs text-neutral-600">{{if $ja}}このままでは閲覧専用です。引き継ぐと編集できるようになります。{{else}}This page is read-only. Take over to edit it.{{end}}</p>
+    <p class="mt-0.5 text-xs text-neutral-600">{{if $ja}}このままでは閲覧専用です。{{if $.Data.CanPublish}}引き継ぐと編集できるようになります。{{else}}編集者以上が引き継ぐか、相手が編集を終えるまでお待ちください。{{end}}{{else}}This page is read-only.{{if $.Data.CanPublish}} Take over to edit it.{{else}} Wait until the other editor finishes or an editor takes over.{{end}}{{end}}</p>
   </div>
   {{if $.Data.CanPublish}}
   <button type="button" id="checkout-takeover-button" data-confirm-message="{{$.T "checkout_takeover_confirm"}}" class="btn btn-primary btn-sm">{{$.T "checkout_takeover"}}</button>

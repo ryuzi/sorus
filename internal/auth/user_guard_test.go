@@ -266,3 +266,33 @@ func TestLastAdminSurvivesConcurrentChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateUserDisplayNameOnlyKeepsCredentials(t *testing.T) {
+	db := setupTestDB(t)
+	insertUser(t, db, "admin", "admin", RoleAdmin)
+	insertUser(t, db, "writer", "writer", RoleWriter)
+	seedUserCredentials(t, db, "writer")
+	assertLiveCredentials(t, db, "writer", 1)
+
+	if err := UpdateUser(db, "admin", "writer", "Renamed Writer", RoleWriter); err != nil {
+		t.Fatalf("UpdateUser display name only: %v", err)
+	}
+	assertLiveCredentials(t, db, "writer", 1)
+
+	var displayName string
+	if err := db.Get(&displayName, `SELECT display_name FROM users WHERE id = ?`, "writer"); err != nil {
+		t.Fatalf("select display_name: %v", err)
+	}
+	if displayName != "Renamed Writer" {
+		t.Fatalf("display_name = %q, want %q", displayName, "Renamed Writer")
+	}
+
+	if err := UpdateUser(db, "admin", "writer", "Promoted Editor", RoleEditor); err != nil {
+		t.Fatalf("UpdateUser role change: %v", err)
+	}
+	assertLiveCredentials(t, db, "writer", 0)
+
+	if err := UpdateUser(db, "admin", "missing", "Missing", RoleWriter); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("UpdateUser missing user err = %v, want ErrUserNotFound", err)
+	}
+}

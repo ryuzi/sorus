@@ -169,7 +169,7 @@ var catalog = map[Lang]map[string]string{
 		"media_bulk_error_request":   "リクエストを読み取れませんでした。ページを再読み込みして、もう一度お試しください。",
 		"media_bulk_error_selection": "画像を1〜100枚選び、追加または削除するタグを入力してください。",
 		"media_bulk_error_tag":       "タグは空欄や100文字超にできません。また、引用符・カンマ・改行は使えません。",
-		"user_created":               "ユーザーを作成しました", "user_updated": "ユーザー情報を更新しました", "user_password_updated": "パスワードを変えました。その人はログアウトされ、AIアプリはトークンの発行し直しが必要です", "user_deleted": "ユーザーを削除しました",
+		"user_created":               "ユーザーを作成しました", "user_updated": "ユーザー情報を更新しました", "user_password_updated": "パスワードを変えました。その人はログアウトされ、AIアプリはトークンの発行し直しが必要です", "user_deleted": "ユーザーを削除しました", "user_reassigned": "記事の作成者を引き継ぎました",
 
 		// Status & Role Labels
 		"articles_page": "記事一覧", "status_draft": "下書き", "status_published": "公開中", "status_deleted": "ゴミ箱",
@@ -269,6 +269,9 @@ var catalog = map[Lang]map[string]string{
 		"label_title":  "タイトル", "label_slug": "スラッグ（URLの一部）", "label_category": "カテゴリ",
 		"label_content": "本文（Markdown）", "label_lead": "リード文（概要）", "label_tags": "タグ",
 		"btn_save_draft": "下書き保存", "btn_submit_review": "校閲を申請する", "btn_publish": "公開する",
+		"writer_published_save_local": "この PC に保存",
+		"writer_published_scope_note": "ここでの保存はこの PC の中だけ（改訂案の下準備）です。公開サーバーへ送るには「公開サーバーへ提出」を押してください。",
+		"writer_published_scope_help": "「公開サーバーへ提出」を押すと、公開サーバーの公開中の記事はすぐには変えず、改訂案として編集者に届きます。",
 		"btn_update": "更新する", "btn_delete": "削除する", "btn_preview": "プレビュー", "btn_ai": "AI支援",
 		"btn_social": "SNS告知文", "btn_history": "変更履歴", "btn_attachments": "添付ファイル（PDF・配布資料）",
 		"action_reject": "差し戻す", "action_approve": "承認して公開", "action_schedule": "予約投稿にする",
@@ -290,6 +293,7 @@ var catalog = map[Lang]map[string]string{
 		"manuscript_tab_published": "公開済みの記事", "manuscript_published_search": "公開済み記事を検索",
 		"manuscript_published_receive": "この PC に受け取る",
 		"manuscript_published_more":    "公開サーバーにはさらに記事があります（上限 %s 件まで表示）。検索で絞り込んでください。",
+		"manuscript_inbox_more":        "公開サーバーの原稿が上限（200件）を超えているため、先頭200件までを表示しています。不要な下書きや校閲待ちを整理すると残りが表示されます。",
 		"manuscript_published_empty":   "公開済みの記事はありません。",
 		"manuscript_published_prev":    "前へ", "manuscript_published_next": "次へ",
 		"manuscript_published_at":     "公開日時: %s",
@@ -1529,7 +1533,7 @@ var catalog = map[Lang]map[string]string{
 		"media_bulk_error_request":   "The request could not be read. Reload the page and try again.",
 		"media_bulk_error_selection": "Select 1 to 100 images and enter tags to add or remove.",
 		"media_bulk_error_tag":       "Tags cannot be empty or longer than 100 characters. Quotes, commas and line breaks are not allowed.",
-		"user_created":               "User created", "user_updated": "User updated", "user_password_updated": "Password changed. The user was signed out, and AI apps need a new token.", "user_deleted": "User deleted",
+		"user_created":               "User created", "user_updated": "User updated", "user_password_updated": "Password changed. The user was signed out, and AI apps need a new token.", "user_deleted": "User deleted", "user_reassigned": "Reassigned articles to the selected user",
 
 		// Status & Role Labels
 		"articles_page": "Articles", "status_draft": "Draft", "status_published": "Published", "status_deleted": "Trash",
@@ -1629,6 +1633,9 @@ var catalog = map[Lang]map[string]string{
 		"label_title":  "Title", "label_slug": "Slug", "label_category": "Category",
 		"label_content": "Content (Markdown)", "label_lead": "Lead summary", "label_tags": "Tags",
 		"btn_save_draft": "Save draft", "btn_submit_review": "Submit for review", "btn_publish": "Publish",
+		"writer_published_save_local": "Save on this PC",
+		"writer_published_scope_note": "Saving here stays on this PC only (preparing a revision). To send it to the publish server, click \"Submit to the publish server\".",
+		"writer_published_scope_help": "Clicking \"Submit to the publish server\" sends a change proposal for an editor to review without changing the live article right away.",
 		"btn_update": "Update", "btn_delete": "Delete", "btn_preview": "Preview", "btn_ai": "AI Assistant",
 		"btn_social": "Social draft", "btn_history": "History", "btn_attachments": "Attachments (PDF, documents)",
 		"action_reject": "Request changes", "action_approve": "Approve and publish", "action_schedule": "Schedule publication",
@@ -1646,6 +1653,7 @@ var catalog = map[Lang]map[string]string{
 		"manuscript_tab_published":  "Published articles", "manuscript_published_search": "Search published articles",
 		"manuscript_published_receive": "Receive on this PC",
 		"manuscript_published_more":    "The publish server has more articles (showing up to %s). Narrow it down with search.",
+		"manuscript_inbox_more":        "There are more than 200 items on the publish server; only the first 200 are shown. Process or clean up pending items to view the rest.",
 		"manuscript_published_empty":   "No published articles.",
 		"manuscript_published_prev":    "Previous", "manuscript_published_next": "Next",
 		"manuscript_published_at":     "Published at: %s",

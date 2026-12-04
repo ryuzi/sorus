@@ -963,6 +963,13 @@ func TestRemoteUnpublishOnDeleteScheduled(t *testing.T) {
 	if _, err := env.remote.db.Exec(`UPDATE articles SET published_at = ? WHERE id = ?`, future, id); err != nil {
 		t.Fatal(err)
 	}
+	remStored, err := storedSyncArticle(t.Context(), env.remote.db, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.local.db.Exec(`UPDATE articles SET remote_fingerprint = ? WHERE id = ?`, remStored.fingerprint(), id); err != nil {
+		t.Fatal(err)
+	}
 	loc = expectRedirect(t, ed.postForm("/admin/articles/"+id+"/delete", nil), "/admin/articles?status=deleted")
 	expectFlash(t, loc, "remote_unpublished")
 	if a := env.remote.mustGetArticle(id); a.Status != article.StatusDraft || a.PublishedAt != nil {

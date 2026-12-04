@@ -241,7 +241,8 @@ func lastAdminOrNotFound(ctx context.Context, tx *sql.Tx, targetID string) error
 	return ErrCannotDeleteLastAdmin
 }
 
-// UpdateUser はユーザーの表示名とロールを更新し、認証情報を失効させる。最後の有効な管理者は降格できない。
+// UpdateUser はユーザーの表示名とロールを更新し、ロールが実際に変更されたときだけ認証情報を失効させる。
+// 最後の有効な管理者は降格できない。
 func UpdateUser(db *sqlx.DB, currentUserID, targetID, displayName string, newRole Role) error {
 	displayName = strings.TrimSpace(displayName)
 	if newRole != RoleAdmin && newRole != RoleEditor && newRole != RoleWriter {
@@ -255,6 +256,15 @@ func UpdateUser(db *sqlx.DB, currentUserID, targetID, displayName string, newRol
 	}
 	defer tx.Rollback()
 
+	var prevRole Role
+	err = tx.QueryRowContext(ctx, `SELECT role FROM users WHERE id = ?`, targetID).Scan(&prevRole)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrUserNotFound
+	}
+	if err != nil {
+		return err
+	}
+
 	res, err := tx.ExecContext(ctx, `UPDATE users SET display_name = ?, role = ? WHERE id = ? AND (? = 'admin' OR `+keepsAdminCondition+`)`,
 		displayName, newRole, targetID, newRole)
 	if err != nil {
@@ -265,8 +275,10 @@ func UpdateUser(db *sqlx.DB, currentUserID, targetID, displayName string, newRol
 	} else if n == 0 {
 		return lastAdminOrNotFound(ctx, tx, targetID)
 	}
-	if err := revokeUserCredentialsTx(ctx, tx, targetID); err != nil {
-		return err
+	if prevRole != newRole {
+		if err := revokeUserCredentialsTx(ctx, tx, targetID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

@@ -854,8 +854,23 @@ func (s *Server) unpublishRemoteArticleCtxWithLang(ctx context.Context, lang str
 	if err != nil {
 		return err
 	}
+	var base *time.Time
+	var fp string
+	if a != nil {
+		if a.RemoteUpdatedAt != nil && !a.RemoteUpdatedAt.IsZero() {
+			t := a.RemoteUpdatedAt.UTC()
+			base = &t
+		}
+		fp = a.RemoteFingerprint
+	}
 	var out SyncPublishResponse
-	err = callRemote(ctx, cfg, SyncRequest{Action: SyncActionUnpublishArticle, ArticleID: a.ID}, &out)
+	err = callRemote(ctx, cfg, SyncRequest{
+		Action:          SyncActionUnpublishArticle,
+		ArticleID:       a.ID,
+		BaseUpdatedAt:   base,
+		BaseFingerprint: fp,
+		ClientID:        s.remoteClientID(ctx),
+	}, &out)
 	var re *remoteError
 	if errors.As(err, &re) && re.Status == http.StatusNotFound {
 		return nil
@@ -2495,9 +2510,9 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 		return err
 	}
 	var out SyncPublishResponse
-	err = callRemote(c.Request().Context(), cfg, SyncRequest{Action: SyncActionUnscheduleArticle, ArticleID: id}, &out)
+	err = s.remoteArticleCall(c, cfg, local, SyncRequest{Action: SyncActionUnscheduleArticle, ArticleID: id}, &out)
 	if err != nil {
-		return remoteFailure(c, err)
+		return s.remoteSyncFailure(c, err, local)
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":    "remote_unscheduled_done",

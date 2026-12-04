@@ -1262,13 +1262,13 @@ func (s *Server) syncPublishArticle(c echo.Context, claims *auth.Claims, req *Sy
 	return c.JSON(http.StatusOK, SyncPublishResponse{Action: SyncActionPublishArticle, Article: ref})
 }
 
-// verifySyncPartialPreconditions checks active checkout, optional BaseUpdatedAt, and optional BaseFingerprint.
+// verifySyncPartialPreconditions checks active checkout, required BaseUpdatedAt, and optional BaseFingerprint.
 // It returns stop=true when the caller must stop (either an error is returned or a conflict response was already written).
 func (s *Server) verifySyncPartialPreconditions(c echo.Context, claims *auth.Claims, a *article.Article, req *SyncRequest, now time.Time) (bool, error) {
 	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, now); err != nil {
 		return true, err
 	}
-	if req.BaseUpdatedAt != nil && !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
+	if req.BaseUpdatedAt == nil || !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
 		return true, s.syncConflict(c, a)
 	}
 	if req.BaseFingerprint != "" {

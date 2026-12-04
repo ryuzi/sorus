@@ -193,7 +193,7 @@ func TestSyncUnpublishArticle(t *testing.T) {
 	request := SyncRequest{Action: SyncActionUnpublishArticle, ArticleID: id}
 	expectSyncStatus(t, e.call(e.token("writer", auth.RoleWriter), request), http.StatusForbidden)
 	for _, role := range []auth.Role{auth.RoleEditor, auth.RoleAdmin} {
-		rec := e.call(e.token(string(role), role), request)
+		rec := e.call(e.token(string(role), role), e.latest(request))
 		expectSyncStatus(t, rec, http.StatusOK)
 		out := decodeSync[SyncPublishResponse](t, rec)
 		if out.Action != SyncActionUnpublishArticle || out.Article.Status != article.StatusDraft {
@@ -205,7 +205,7 @@ func TestSyncUnpublishArticle(t *testing.T) {
 		}
 	}
 	// Draft repeat is idempotent.
-	expectSyncStatus(t, e.call(e.token("editor2", auth.RoleEditor), request), http.StatusOK)
+	expectSyncStatus(t, e.call(e.token("editor2", auth.RoleEditor), e.latest(request)), http.StatusOK)
 	for _, id := range []string{"", "bad/id"} {
 		req := request
 		req.ArticleID = id
@@ -220,7 +220,7 @@ func TestSyncUnpublishArticle(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = e.server.locker.Release(context.Background(), lockedID, studentB.ID) })
-		rec := e.call(e.token("editor5", auth.RoleEditor), SyncRequest{Action: SyncActionUnpublishArticle, ArticleID: lockedID})
+		rec := e.call(e.token("editor5", auth.RoleEditor), e.latest(SyncRequest{Action: SyncActionUnpublishArticle, ArticleID: lockedID}))
 		expectSyncStatus(t, rec, http.StatusConflict)
 		if st := e.mustGetArticle(lockedID).Status; st != article.StatusPublished {
 			t.Errorf("locked article status = %s, want published", st)
@@ -233,7 +233,7 @@ func TestSyncUnpublishClearsScheduledPublishedAt(t *testing.T) {
 	e := newSyncEnv(t)
 	future := time.Now().UTC().Add(time.Hour)
 	id := seedArticle(t, e.db, article.Article{Title: "予約取り下げ", Slug: "unpublish-scheduled", Status: article.StatusPublished, PublishedAt: &future})
-	expectSyncStatus(t, e.call(e.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionUnpublishArticle, ArticleID: id}), http.StatusOK)
+	expectSyncStatus(t, e.call(e.token("editor", auth.RoleEditor), e.latest(SyncRequest{Action: SyncActionUnpublishArticle, ArticleID: id})), http.StatusOK)
 	if a := e.mustGetArticle(id); a.Status != article.StatusDraft || a.PublishedAt != nil {
 		t.Fatalf("scheduled article after unpublish = %+v", a)
 	}
@@ -530,7 +530,7 @@ func TestSyncAPIPermissions(t *testing.T) {
 				case SyncActionFetchPending:
 					req = SyncRequest{Action: action}
 				case SyncActionPublishArticle:
-					req = publishRequest(reviewID)
+					req = env.latest(publishRequest(reviewID))
 				case SyncActionSyncSettings:
 					req = SyncRequest{Action: action, Settings: &SyncSettings{SiteName: strPtr("変更後 " + string(role))}}
 				}
@@ -1000,7 +1000,7 @@ func TestSyncAPIPublishArticle(t *testing.T) {
 	expectSyncStatus(t, rec, http.StatusForbidden)
 
 	before := time.Now().UTC().Add(-time.Second)
-	rec = env.call(env.token("desk", auth.RoleEditor), publishRequest(id))
+	rec = env.call(env.token("desk", auth.RoleEditor), env.latest(publishRequest(id)))
 	expectSyncStatus(t, rec, http.StatusOK)
 	res := decodeSync[SyncPublishResponse](t, rec)
 	if res.Action != SyncActionPublishArticle || res.Article.ID != id || res.Article.Status != article.StatusPublished ||
@@ -1021,7 +1021,7 @@ func TestSyncAPIPublishArticle(t *testing.T) {
 	}
 
 	t.Run("already published", func(t *testing.T) {
-		rec := env.call(env.token("desk", auth.RoleEditor), publishRequest(id))
+		rec := env.call(env.token("desk", auth.RoleEditor), env.latest(publishRequest(id)))
 		expectSyncStatus(t, rec, http.StatusConflict)
 		if !strings.Contains(syncErrorMessage(t, rec), "公開中") {
 			t.Errorf("message does not show the current status: %s", rec.Body.String())
@@ -1033,7 +1033,7 @@ func TestSyncAPIPublishArticle(t *testing.T) {
 		if _, err := env.server.locker.Acquire(context.Background(), reviewID, studentB.ID); err != nil {
 			t.Fatal(err)
 		}
-		rec := env.call(env.token("chief-admin", auth.RoleAdmin), publishRequest(reviewID))
+		rec := env.call(env.token("chief-admin", auth.RoleAdmin), env.latest(publishRequest(reviewID)))
 		expectSyncStatus(t, rec, http.StatusConflict)
 		if st := env.mustGetArticle(reviewID).Status; st != article.StatusReview {
 			t.Errorf("locked article status = %s", st)

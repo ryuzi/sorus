@@ -1426,43 +1426,54 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	expectRedirect(t, writer.postForm("/admin/articles/"+id, url.Values{
 		"title": {"期限切れ後"}, "category_id": {"1"}, "content_markdown": {"期限切れ後本文"}, "action": {"draft"},
 	}), "/admin/articles/"+id+"/edit")
+	expectStatus(t, writer.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
 
-	// 改めて有効なチェックアウトを設定し、force=1 で引き継ぐとチェックアウトが解除される。
+	// 改めて有効なチェックアウトを設定する。ライターの force=1 は無視されて 409 のまま、編集者の force=1 で引き継げる。
 	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", clockNow().UTC()); err != nil {
 		t.Fatal(err)
 	}
+	expectStatus(t, writer.postForm("/admin/articles/"+id, url.Values{
+		"title": {"ライター引き継ぎ"}, "category_id": {"1"}, "content_markdown": {"ライター本文"}, "action": {"draft"}, "force": {"1"},
+	}), http.StatusConflict)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"force": {"1"}}), http.StatusConflict)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"/submit-review", url.Values{"force": {"1"}}), http.StatusConflict)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"/delete", url.Values{"force": {"1"}}), http.StatusConflict)
+	if a := env.mustGetArticle(id); !a.IsCheckedOut(clockNow()) || a.ContentMarkdown == "ライター本文" {
+		t.Fatalf("writer force=1 modified checked-out article: %+v", a)
+	}
 
-	// force=1 を付けた保存はチェックアウトを解除して保存する。
-	expectRedirect(t, writer.postForm("/admin/articles/"+id, url.Values{
+	ed := env.loggedIn(chief)
+	// 編集者の force=1 を付けた保存はチェックアウトを解除して保存する。
+	expectRedirect(t, ed.postForm("/admin/articles/"+id, url.Values{
 		"title": {"引き継ぎ保存"}, "category_id": {"1"}, "content_markdown": {"引き継ぎ本文"}, "action": {"draft"}, "force": {"1"},
 	}), "/admin/articles/"+id+"/edit")
 	if a := env.mustGetArticle(id); a.ContentMarkdown != "引き継ぎ本文" || a.CheckedOutBy != "" || a.CheckedOutAt != nil || a.CheckedOutClient != "" {
 		t.Fatalf("save with force=1 did not clear checkout: %+v", a)
 	}
 
-	// 復元でも force=1 でチェックアウトが解除される。
+	// 復元でも編集者の force=1 でチェックアウトが解除される。
 	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", clockNow().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	expectRedirect(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"force": {"1"}}), "/admin/articles/"+id+"/edit?flash=restored")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"force": {"1"}}), "/admin/articles/"+id+"/edit?flash=restored")
 	if a := env.mustGetArticle(id); a.ContentMarkdown != "第1版" || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
 		t.Fatalf("restore with force=1 did not clear checkout: %+v", a)
 	}
 
-	// 校閲申請でも force=1 でチェックアウトが解除される。
+	// 校閲申請でも編集者の force=1 でチェックアウトが解除される。
 	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", clockNow().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	expectRedirect(t, writer.postForm("/admin/articles/"+id+"/submit-review", url.Values{"force": {"1"}}), "/admin/articles?status=review")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/submit-review", url.Values{"force": {"1"}}), "/admin/articles?status=review")
 	if a := env.mustGetArticle(id); a.Status != article.StatusReview || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
 		t.Fatalf("submit-review with force=1 did not clear checkout: %+v", a)
 	}
 
-	// 削除でも force=1 でチェックアウトが解除される。
+	// 削除でも編集者の force=1 でチェックアウトが解除される。
 	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", clockNow().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	expectRedirect(t, writer.postForm("/admin/articles/"+id+"/delete", url.Values{"force": {"1"}}), "/admin/articles?status=deleted")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/delete", url.Values{"force": {"1"}}), "/admin/articles?status=deleted")
 	if a := env.mustGetArticle(id); a.Status != article.StatusDeleted || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
 		t.Fatalf("delete with force=1 did not clear checkout: %+v", a)
 	}

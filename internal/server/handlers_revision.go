@@ -136,7 +136,7 @@ func (s *Server) handleRevisionDiff(c echo.Context) error {
 func (s *Server) handleRevisionRestore(c echo.Context) (err error) {
 	id := c.Param("id")
 	user := currentUser(c)
-	force := c.FormValue("force") == "1"
+	force := canTakeoverCheckout(c, user)
 
 	a, _, err := s.articleRevision(c)
 	if err != nil {

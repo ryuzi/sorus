@@ -461,46 +461,64 @@
     });
   }
 
-  // importPublished は公開済みの記事をこの PC に受け取る。同じ記事があるときは上書きの確認に切り替える。
+  // importPublished は公開済みの記事をこの PC に受け取る。同じ記事があるときは確認のモーダルを出し、
+  // overwrite=1 と一覧の server_updated_at・server_fingerprint を付けて再送信する。
   function importPublished(a, btn) {
-    btn.disabled = true;
-    var body = new URLSearchParams();
-    post('/admin/remote/published/' + encodeURIComponent(a.id) + '/import', body).then(function (res) {
-      if (res.ok) {
-        toast(res.data.message, 'success');
-        if (res.data.edit_url) {
-          window.location.href = res.data.edit_url;
+    var baseAt = a.server_updated_at || '';
+    var baseFP = a.server_fingerprint || '';
+    function send(overwrite, force) {
+      btn.disabled = true;
+      var body = new URLSearchParams();
+      if (overwrite) {
+        body.append('overwrite', '1');
+        if (baseAt) body.append('base_updated_at', baseAt);
+        if (baseFP) body.append('base_fingerprint', baseFP);
+      }
+      if (force) body.append('force', '1');
+      post('/admin/remote/published/' + encodeURIComponent(a.id) + '/import', body).then(function (res) {
+        if (res.ok) {
+          toast(res.data.message, 'success');
+          if (res.data.edit_url) {
+            window.location.href = res.data.edit_url;
+            return;
+          }
+          btn.disabled = false;
           return;
         }
         btn.disabled = false;
-        return;
-      }
-      btn.disabled = false;
-      if (needForce(res)) {
-        confirmTakeover(res).then(function (ok) {
-          if (!ok) return;
-          btn.disabled = true;
-          post('/admin/remote/published/' + encodeURIComponent(a.id) + '/import',
-            new URLSearchParams({ force: '1' })).then(function (retry) {
-            if (retry.ok) {
-              toast(retry.data.message, 'success');
-              if (retry.data.edit_url) window.location.href = retry.data.edit_url;
-              return;
-            }
-            btn.disabled = false;
-            toast(failMessage(retry), 'error');
-          }).catch(function () {
-            btn.disabled = false;
-            toast(T('js_ms_receive_failed'), 'error');
+        if (needForce(res) && !force) {
+          confirmTakeover(res).then(function (ok) {
+            if (ok) send(overwrite, true);
           });
-        });
-        return;
-      }
-      toast(failMessage(res), 'error');
-    }).catch(function () {
-      btn.disabled = false;
-      toast(T('js_ms_receive_failed'), 'error');
-    });
+          return;
+        }
+        if (res.status === 409 && res.data && res.data.need_confirm) {
+          if (res.data.preview) {
+            if (res.data.preview.server_updated_at) {
+              baseAt = res.data.preview.server_updated_at;
+              a.server_updated_at = baseAt;
+            }
+            if (res.data.preview.server_fingerprint) {
+              baseFP = res.data.preview.server_fingerprint;
+              a.server_fingerprint = baseFP;
+            }
+          }
+          var confirmMsg = failMessage(res);
+          if (res.data.preview && res.data.preview.existing && res.data.preview.existing.reason) {
+            confirmMsg = res.data.preview.existing.reason;
+          }
+          window.sorusConfirm({ message: confirmMsg, okLabel: T('js_ms_overwrite') }).then(function (ok) {
+            if (ok) send(true, force);
+          });
+          return;
+        }
+        toast(failMessage(res), 'error');
+      }).catch(function () {
+        btn.disabled = false;
+        toast(T('js_ms_receive_failed'), 'error');
+      });
+    }
+    send(false, false);
   }
 
   function initTabs() {
