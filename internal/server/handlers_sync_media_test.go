@@ -216,7 +216,7 @@ func TestSyncMediaGallerySortByTakenAt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	records, _, err := env.local.server.remoteMediaFor(t.Context(), []string{tag})
+	records, _, err := env.local.server.remoteMediaFor(t.Context(), []string{tag}, maxRemoteMediaItems)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestSyncMediaGallerySortByTakenAt(t *testing.T) {
 	}
 	push := func() remoteMediaResult {
 		t.Helper()
-		res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{tag})
+		res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{tag}, maxRemoteMediaItems)
 		if err != nil {
 			t.Fatal(err)
 		}

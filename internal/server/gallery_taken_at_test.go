@@ -67,7 +67,7 @@ func TestGallerySortByTakenAt(t *testing.T) {
 		if got := tagIDs["album"]; !slices.Equal(got, want) {
 			t.Errorf("remoteTagMediaIDs order = %v, want %v", got, want)
 		}
-		records, _, err := env.server.remoteMediaFor(t.Context(), tags)
+		records, _, err := env.server.remoteMediaFor(t.Context(), tags, maxRemoteMediaItems)
 		if err != nil {
 			t.Fatal(err)
 		}

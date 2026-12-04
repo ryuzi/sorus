@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/net/html"
 
 	"sorus/internal/article"
 	"sorus/static"
@@ -14,30 +17,76 @@ import (
 
 // 管理画面 UX v4: 記事一覧の検索、アイキャッチの「この記事で使っている画像」、AI の3画面のタブ、メディアの使用中の記事。
 
-// 検索は2段目（状態のタブの行）に置き、明示の「検索」ボタンと入力欄の中の × を付ける。「＋ 新しい記事」とは離す。
+// 検索と絞り込み操作を新規作成ボタンの下、状態のタブの上にまとめる。
 func TestV4ArticleListSearchBar(t *testing.T) {
+	t.Setenv(AIEnvVar, "")
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
+	if err := env.server.putSetting(settingMultilingualEnabled, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.server.putSetting(settingAIEnabled, formatAIEnabled(true)); err != nil {
+		t.Fatal(err)
+	}
 
-	body := adm.get("/admin/articles").Body
-	newBtn := strings.Index(body, `id="new-article-button"`)
-	bar := strings.Index(body, `id="article-filter-bar"`)
-	form := strings.Index(body, `id="article-search"`)
-	tabs := strings.Index(body[max(bar, 0):], `role="tablist"`)
-	if newBtn < 0 || bar < 0 || form < 0 || tabs < 0 || !(newBtn < bar && bar < form) {
-		t.Fatalf("search must sit in the filter bar below the header: new=%d bar=%d form=%d tabs=%d", newBtn, bar, form, tabs)
+	res := adm.get("/admin/articles?proposals=1")
+	expectStatus(t, res, http.StatusOK)
+	body := res.Body
+	previous := -1
+	for _, marker := range []string{`id="new-article-button"`, `id="article-filter-bar"`, `id="article-search"`,
+		`id="proposal-filter"`, `id="lang-filter"`, `id="article-sort"`, `role="tablist"`} {
+		position := strings.Index(body, marker)
+		if position <= previous {
+			t.Fatalf("unexpected filter bar order: %s at %d, previous element at %d", marker, position, previous)
+		}
+		previous = position
+	}
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func(root *html.Node, key, value string) *html.Node {
+		t.Helper()
+		for node := range root.Descendants() {
+			for _, attr := range node.Attr {
+				if attr.Key == key && attr.Val == value {
+					return node
+				}
+			}
+		}
+		t.Fatalf("element with %s=%q not found", key, value)
+		return nil
+	}
+	filterBar := find(doc, "id", "article-filter-bar")
+	toolbar := find(filterBar, "id", "article-search").Parent
+	tabRow := find(filterBar, "role", "tablist").Parent
+	if toolbar == tabRow || toolbar.Parent != filterBar || tabRow.Parent != filterBar {
+		t.Error("the search toolbar and status tabs must occupy separate rows of the filter bar")
+	}
+	langFilter := find(toolbar, "id", "lang-filter")
+	var langClasses []string
+	for _, attr := range langFilter.Attr {
+		if attr.Key == "class" {
+			langClasses = strings.Fields(attr.Val)
+		}
+	}
+	if !slices.Contains(langClasses, "max-w-full") || !slices.Contains(langClasses, "flex-wrap") || slices.Contains(langClasses, "whitespace-nowrap") {
+		t.Errorf("the language filter must wrap within the toolbar: classes = %v", langClasses)
 	}
 	expectContains(t, body, `role="search"`, `id="article-search-input"`, `name="q"`,
 		`id="article-search-submit" class="btn btn-secondary btn-md"`)
 	// 検索していないときは × を出さない。
 	expectNotContains(t, body, `id="article-search-clear"`)
 
-	searched := adm.get("/admin/articles?q=" + "桜").Body
-	expectContains(t, searched, `id="article-search-clear"`, `aria-label="検索をクリア"`, `value="桜"`)
-	// × は検索語だけを外し、種類・状態の絞り込みは残す。
-	if !strings.Contains(searched, `href="/admin/articles?kind=`) {
-		t.Error("the clear link must keep the kind/status filters")
-	}
+	page := adm.get("/admin/articles?kind=page&status=published&lang=ja&sort=title_asc&proposals=1&q=桜")
+	expectStatus(t, page, http.StatusOK)
+	expectContains(t, page.Body, `href="/admin/articles/new?kind=page" id="new-page-button"`, `name="kind" value="page"`,
+		`value="桜"`,
+		`href="/admin/articles?status=draft&kind=page&lang=ja&q=%e6%a1%9c&sort=title_asc&proposals=1" role="tab"`,
+		`href="/admin/articles?status=published&kind=page&lang=en&q=%e6%a1%9c&sort=title_asc&proposals=1"`)
+	// × は検索語だけを外し、種類・状態などの絞り込みは残す。
+	expectContains(t, tagWithID(t, page.Body, "article-search-clear"), `aria-label="検索をクリア"`,
+		`href="/admin/articles?kind=page&status=published&lang=ja&sort=title_asc&proposals=1"`)
 }
 
 // アイキャッチは、本文で使っている画像をピッカーの先頭に出し、未設定なら「本文の最初の画像を使う」で1回で設定できる。

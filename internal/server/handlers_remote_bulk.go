@@ -61,7 +61,7 @@ type remoteBulkStatus struct {
 	// Waiting は公開サーバーの受付上限（429）のため、送り直すまで待っている秒数（待っていなければ 0）。
 	Waiting int `json:"waiting,omitempty"`
 	// Articles は公開サーバーへ公開できた記事、Images は送った画像ファイル、Attachments は公開サーバーに保存した添付資料、
-	// Media は送ったフォトギャラリーの写真の記録の数。
+	// Media は公開サーバーに保存したフォトギャラリーの写真の記録の数。
 	Articles    int `json:"articles"`
 	Images      int `json:"images"`
 	Attachments int `json:"attachments"`
@@ -204,8 +204,8 @@ func remoteAuthFailure(err error) bool {
 	return errors.As(err, &re) && (re.Status == http.StatusUnauthorized || re.Status == http.StatusForbidden)
 }
 
-// runRemoteBulkSync は一括同期を行う（handleRemoteBulkStart が別の goroutine で呼ぶ）。先にフォトギャラリーの写真を送り
-// （公開した記事のギャラリーが最初からそろうように）、公開中の記事を古い順に、画像・添付資料とともに1件ずつ送る。
+// runRemoteBulkSync は一括同期を行う（handleRemoteBulkStart が別の goroutine で呼ぶ）。公開中の記事を古い順に
+// 画像・添付資料とともに1件ずつ送り、その後フォトギャラリーの写真を送る。
 // 1件の失敗では止めずに次の記事へ進み、送れなかったものを最後に並べる。
 func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), remoteBulkDeadline)
@@ -219,29 +219,7 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 	logger := s.echo.Logger
 	var notes []string
 
-	// 1. フォトギャラリーの写真（トップページのギャラリーと、公開中の記事の :::gallery のタグ）。
-	tags, err := s.remoteGalleryTags(ctx, frontSectionGalleryTag(s.loadSiteStructure(ctx).FrontSections))
-	if err == nil && len(tags) > 0 {
-		s.remoteBulk.update(func(st *remoteBulkStatus) { st.Current = "" })
-		var res remoteMediaResult
-		res, err = s.pushRemoteMedia(ctx, cfg, tags)
-		if err == nil {
-			s.remoteBulk.update(func(st *remoteBulkStatus) { st.Media = res.Records })
-		}
-	}
-	if err != nil {
-		logger.Warnf("remote bulk sync: gallery media: %v", err)
-		code, status := bulkFailureCode(err)
-		s.remoteBulk.update(func(st *remoteBulkStatus) {
-			st.Failures = append(st.Failures, remoteBulkFailure{Kind: "gallery", Code: code, RemoteStatus: status})
-		})
-		if remoteAuthFailure(err) {
-			s.finishRemoteBulkSync(notes, remoteBulkStopped, code)
-			return
-		}
-	}
-
-	// 2. 公開中の記事（画像・添付資料とともに）。
+	// 1. 公開中の記事（画像・添付資料とともに）。
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			s.finishRemoteBulkSync(notes, remoteBulkTimeout, "")
@@ -287,9 +265,32 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 			return
 		}
 	}
+
+	// 2. フォトギャラリーの写真（トップページのギャラリーと、公開中の記事の :::gallery のタグ）。
+	s.remoteBulk.update(func(st *remoteBulkStatus) { st.Current = "" })
+	tags, err := s.remoteGalleryTags(ctx, frontSectionGalleryTags(s.loadSiteStructure(ctx).FrontSections))
+	if err == nil && len(tags) > 0 {
+		_, err = s.pushRemoteMediaWithProgress(ctx, cfg, tags, 0, func(saved int) {
+			s.remoteBulk.update(func(st *remoteBulkStatus) { st.Media = saved })
+		})
+	}
+	if err != nil {
+		logger.Warnf("remote bulk sync: gallery media: %v", err)
+		code, status := bulkFailureCode(err)
+		s.remoteBulk.update(func(st *remoteBulkStatus) {
+			st.Failures = append(st.Failures, remoteBulkFailure{Kind: "gallery", Code: code, RemoteStatus: status})
+		})
+		if remoteAuthFailure(err) {
+			s.finishRemoteBulkSync(notes, remoteBulkStopped, code)
+			return
+		}
+	}
+	if ctx.Err() != nil {
+		s.finishRemoteBulkSync(notes, remoteBulkTimeout, "")
+		return
+	}
 	s.finishRemoteBulkSync(notes, "", "")
 }
-
 
 // finishRemoteBulkSync は一括同期を終え、結果を決める。stopped は途中でやめたときの結果（remoteBulkStopped・
 // remoteBulkTimeout。最後まで送ったなら空）、stopCode はその理由の種類（bulkFailureCode と同じ値）。

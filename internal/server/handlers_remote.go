@@ -714,7 +714,7 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 	// ファイルを送る（handlers_remote_media.go）。PC と公開サーバーは同じ版で動かすため、送れなかったときは
 	// 記事の公開ごと失敗とする。
 	if tags := galleryTagsIn(a.ContentMarkdown); len(tags) > 0 && !opts.SkipGallery {
-		if _, err := s.pushRemoteMedia(ctx, cfg, tags); err != nil {
+		if _, err := s.pushRemoteMedia(ctx, cfg, tags, maxRemoteMediaItems); err != nil {
 			return out, err
 		}
 	}
@@ -2406,7 +2406,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 		// フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）は公開サーバーの media をタグで引くため、
 		// そのタグの画像の記録とファイルも送り、このPCで外したタグは公開サーバーでも外す（handlers_remote_media.go）。
 		// 送れなかったときは「フォトギャラリー／メディア」だけを未反映のまま残し、もう一度押せるようにする。
-		tags, err := s.remoteGalleryTags(ctx, frontSectionGalleryTag(st.FrontSections))
+		tags, err := s.remoteGalleryTags(ctx, frontSectionGalleryTags(st.FrontSections))
 		if err != nil {
 			return err
 		}
@@ -2415,7 +2415,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 				c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
 			}
 		}
-		_, err = s.pushRemoteMedia(ctx, cfg, tags)
+		_, err = s.pushRemoteMedia(ctx, cfg, tags, maxRemoteMediaItems)
 		if err != nil {
 			// 理由は結果コードから lang の言葉で引く（公開サーバーの応答の文言はログにだけ残す）。
 			// このPCの読み込みの失敗など remoteError でないときは、このPCのデータの問題として伝える。

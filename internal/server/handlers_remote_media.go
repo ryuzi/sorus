@@ -19,7 +19,7 @@ import (
 // そのタグの付いたメディアライブラリの画像の記録と画像ファイルを公開サーバーへ送る。
 
 const (
-	// maxRemoteMediaItems は1回の反映で送る画像の記録の数。タグごとに新しい順に数え、超えた古い画像は送らない
+	// maxRemoteMediaItems は設定反映・記事公開で送る画像の記録の上限。タグごとに新しい順に数え、超えた古い画像は送らない
 	// （ギャラリーは1つで最大100枚、トップページは最大 maxTopGalleryLimit 枚を新しい順に出す）。
 	maxRemoteMediaItems = 300
 	// remoteMediaPushDeadline はギャラリーの画像を送る反映の、ブラウザへの応答の書き込みの期限。画像を何回かに分けて
@@ -37,15 +37,12 @@ type remoteMediaResult struct {
 	Untagged int
 }
 
-// remoteGalleryTags は「公開サーバーへ反映する」で画像を送るギャラリーのタグを返す。トップページのフォトギャラリーの
-// タグ top を先頭に、公開中の記事の本文の :::gallery のタグを続ける（重複なし・maxSyncMediaTags 個まで）。
+// remoteGalleryTags は設定反映・一括同期で画像を送るギャラリーのタグを返す。トップページのフォトギャラリーの
+// タグ frontTags を先頭に、公開中の記事の本文の :::gallery のタグを続ける（重複なし・maxSyncMediaTags 個まで）。
 // 記事の :::gallery も公開サーバーの media をタグで引くため、メディアライブラリでタグを変えたことを、記事を公開し直さずに
 // 反映できるようにする。
-func (s *Server) remoteGalleryTags(ctx context.Context, top string) ([]string, error) {
-	var tags []string
-	if top = strings.TrimSpace(top); top != "" {
-		tags = append(tags, top)
-	}
+func (s *Server) remoteGalleryTags(ctx context.Context, frontTags []string) ([]string, error) {
+	tags := slices.Clone(frontTags)
 	var bodies []string
 	if err := s.db.SelectContext(ctx, &bodies, `SELECT a.content_markdown FROM articles a WHERE `+publishedCondition+`
 			AND instr(a.content_markdown, ':::gallery') > 0 ORDER BY a.published_at DESC, a.id`,
@@ -106,16 +103,17 @@ func galleryTagsIn(text string) []string {
 	return tags
 }
 
-// remoteMediaFor は tags のどれかが付いたメディアライブラリの画像を、公開サーバーへ送る記録にして返す。タグごとに新しい順で、
-// 合わせて maxRemoteMediaItems 件まで。files は記録ごとの画像ファイルのローカルのパス（送るファイル名をキーにする）。
+// remoteMediaFor は tags のどれかが付いたメディアライブラリの画像を、公開サーバーへ送る記録にして返す。
+// タグごとに最新 limit 件まで取得する（0 は上限なし）。files は画像ファイルのローカルのパス（送るファイル名をキーにする）。
 // 公開サーバーが受け取れない名前のファイルと、ローカルに無いファイルは記録から外し、画像ファイルが1つも残らない記録は送らない。
-func (s *Server) remoteMediaFor(ctx context.Context, tags []string) (records []SyncMedia, files map[string]string, err error) {
+func (s *Server) remoteMediaFor(ctx context.Context, tags []string, limit int) (records []SyncMedia, files map[string]string, err error) {
 	files = map[string]string{}
 	seen := map[string]bool{}
+	queryLimit := limit
+	if limit == 0 {
+		queryLimit = -1 // SQLite は負の LIMIT で全件を返す。
+	}
 	for _, tag := range tags {
-		if len(records) >= maxRemoteMediaItems {
-			break
-		}
 		var rows []struct {
 			mediaRecord
 			TakenAt *time.Time `db:"taken_at"`
@@ -123,11 +121,11 @@ func (s *Server) remoteMediaFor(ctx context.Context, tags []string) (records []S
 		if err := s.db.SelectContext(ctx, &rows, `SELECT id, filename, path_original, path_large, path_medium, path_small,
 				width, height, mime_type, alt, caption, ai_tags, created_at, taken_at FROM media m
 			WHERE `+mediaTagMatchSQL+`
-			ORDER BY `+mediaSortOrders[mediaSortTakenDesc]+` LIMIT ?`, mediaTagMatchArg(tag), maxRemoteMediaItems); err != nil {
+			ORDER BY `+mediaSortOrders[mediaSortTakenDesc]+` LIMIT ?`, mediaTagMatchArg(tag), queryLimit); err != nil {
 			return nil, nil, fmt.Errorf("server: remote media: list %q: %w", tag, err)
 		}
 		for _, row := range rows {
-			if seen[row.ID] || len(records) >= maxRemoteMediaItems {
+			if seen[row.ID] {
 				continue
 			}
 			seen[row.ID] = true
@@ -166,9 +164,14 @@ func (s *Server) remoteMediaFor(ctx context.Context, tags []string) (records []S
 // 記録だけを送る程度の通信で済む）。最初の要求には、タグごとのいまの画像の一覧（TagMediaIDs）も付け、このPCでタグを
 // 外した画像・削除した画像から、公開サーバーでもそのタグを外してもらう（タグの付いた画像が1枚も無くなったタグも送る）。
 // PC と公開サーバーは同じ版で動かすため、応答が読めない・断られたときはエラーを返す。
-func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []string) (remoteMediaResult, error) {
+func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []string, limit int) (remoteMediaResult, error) {
+	return s.pushRemoteMediaWithProgress(ctx, cfg, tags, limit, nil)
+}
+
+// pushRemoteMediaWithProgress は、各バッチの応答を受け取るたびに onProgress に保存済みの記録の累計を渡す。
+func (s *Server) pushRemoteMediaWithProgress(ctx context.Context, cfg remoteConfig, tags []string, limit int, onProgress func(saved int)) (remoteMediaResult, error) {
 	var result remoteMediaResult
-	records, files, err := s.remoteMediaFor(ctx, tags)
+	records, files, err := s.remoteMediaFor(ctx, tags, limit)
 	if err != nil {
 		return result, err
 	}
@@ -185,6 +188,10 @@ func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []s
 		if out.Action != SyncActionSyncMedia {
 			return nil, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください"}
 		}
+		result.Records += len(out.Saved)
+		if onProgress != nil {
+			onProgress(result.Records)
+		}
 		return &out, nil
 	}
 
@@ -200,7 +207,6 @@ func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []s
 		if err != nil {
 			return result, err
 		}
-		result.Records += len(out.Saved)
 		for _, name := range out.Missing {
 			missing[name] = true
 		}
@@ -233,7 +239,6 @@ func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []s
 		if len(out.Missing) > 0 {
 			return &remoteError{Status: http.StatusOK, Message: "公開サーバーにフォトギャラリーの画像を保存できませんでした: " + strings.Join(out.Missing, ", ")}
 		}
-		result.Records += len(out.Saved)
 		result.Files += len(images)
 		batch, images, size = nil, nil, 0
 		return nil

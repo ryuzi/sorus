@@ -186,13 +186,16 @@ const (
 // サーバーの上限 maxTopGalleryLimit と同じにし、画面で選べる枚数と保存できる枚数をそろえる。
 var topGalleryLimitOptions = []int{4, 6, 8, 12, 16, maxTopGalleryLimit}
 
-func frontSectionGalleryTag(sections []FrontSection) string {
+func frontSectionGalleryTags(sections []FrontSection) []string {
+	var tags []string
 	for _, section := range sections {
 		if section.Type == FrontSectionGallery {
-			return section.Tag
+			if tag := strings.TrimSpace(section.Tag); tag != "" && !slices.Contains(tags, tag) {
+				tags = append(tags, tag)
+			}
 		}
 	}
-	return ""
+	return tags
 }
 
 // siteStructureError はサイト構成の検証エラー。管理画面は Key を表示言語で翻訳して出し、Error は日本語の文言を返す。
