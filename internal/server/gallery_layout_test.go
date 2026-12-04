@@ -263,7 +263,9 @@ func TestSyncAPISyncSettingsGalleryLayoutAndLink(t *testing.T) {
 // 項目を知らない古い公開サーバーには、反映されていないことを伝える。
 func TestRemoteSettingsPushGalleryLayoutAndLink(t *testing.T) {
 	env := newRemoteEnv(t)
-	env.remote.insertMedia("remote-photo", "remote.webp", "校舎", "", "学校")
+	adm := env.local.loggedIn(admin)
+	photo := adm.mustUpload("school.png", "校舎", "")
+	env.local.tagMedia(photo.ID, "学校")
 	if err := env.local.server.saveSiteStructure(t.Context(), SiteStructure{FrontSections: []FrontSection{{Type: FrontSectionGallery, Tag: "学校", Limit: 6, Layout: "cards", LinkURL: "/articles", LinkLabel: "記事を見る"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +274,7 @@ func TestRemoteSettingsPushGalleryLayoutAndLink(t *testing.T) {
 		Message  string             `json:"message"`
 		Settings SyncSettingsValues `json:"settings"`
 	}
-	expectStatus(t, env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
 	if strings.Contains(out.Message, "並べ方") {
 		t.Errorf("message = %q, want no old-server note", out.Message)
 	}
@@ -304,7 +306,7 @@ func TestRemoteSettingsPushGalleryLayoutAndLink(t *testing.T) {
 		var out struct {
 			Message string `json:"message"`
 		}
-		res := env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out)
+		res := adm.postJSON("/admin/remote/settings/push", nil, &out)
 		expectStatus(t, res, http.StatusBadGateway)
 		for _, want := range []string{"公開サーバーの応答を読み取れませんでした", "反映されたかどうか分かりません"} {
 			if !strings.Contains(out.Message, want) {

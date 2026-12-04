@@ -208,11 +208,11 @@ func TestRemotePushMediaInBatches(t *testing.T) {
 	}
 }
 
-func TestRemoteBulkSyncSendsAllGalleryMedia(t *testing.T) {
+func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
 	adm := env.local.loggedIn(admin)
-	const schoolCount = 305
+	const schoolCount = 306
 	const schoolTag, eventTag = "学校", "行事"
 	sections := []FrontSection{{Type: FrontSectionGallery, Tag: schoolTag}, {Type: FrontSectionGallery, Tag: eventTag}}
 	if err := env.local.server.saveSiteStructure(t.Context(), SiteStructure{FrontSections: sections}); err != nil {
@@ -225,7 +225,10 @@ func TestRemoteBulkSyncSendsAllGalleryMedia(t *testing.T) {
 	for i := range schoolCount + 1 {
 		id := photoID(i)
 		tag := schoolTag
-		if i == schoolCount {
+		switch i {
+		case 0:
+			tag = ""
+		case schoolCount:
 			tag = eventTag
 		}
 		env.local.insertMedia(id, "photo.webp", "写真", "", tag)
@@ -239,14 +242,24 @@ func TestRemoteBulkSyncSendsAllGalleryMedia(t *testing.T) {
 	}
 
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
-	if got := env.remote.countRows(`SELECT COUNT(*) FROM media`); got != maxRemoteMediaItems+1 {
-		t.Errorf("settings push saved %d records, want %d", got, maxRemoteMediaItems+1)
+	if got := env.remote.countRows(`SELECT COUNT(*) FROM media`); got != schoolCount {
+		t.Errorf("settings push saved %d records, want %d", got, schoolCount)
 	}
 	if row, ok := env.remote.mediaRow(photoID(schoolCount)); !ok || row.AITags != eventTag {
 		t.Errorf("settings push did not save the photo for the second gallery tag %q", eventTag)
 	}
 	if _, ok := env.remote.mediaRow(photoID(0)); ok {
-		t.Fatal("settings push sent the oldest photo past the cap")
+		t.Fatal("settings push sent the untagged photo")
+	}
+
+	// 既に300枚以上あるギャラリーに、撮影日時が最も古い写真を追加する。
+	expectStatus(t, bulkTags(t, adm, fmt.Sprintf(`{"media_ids":[%q],"add_tags":[%q]}`, photoID(0), schoolTag)), http.StatusOK)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if row, ok := env.remote.mediaRow(photoID(0)); !ok || row.AITags != schoolTag {
+		t.Errorf("settings push after tagging the oldest photo: media exists = %t, tags = %q, want %q", ok, row.AITags, schoolTag)
+	}
+	if _, err := os.Stat(filepath.Join(env.remote.uploadDir, photoID(0)+"-original.webp")); err != nil {
+		t.Error(err)
 	}
 	const updatedTakenAt = "2024-09-07 22:06:05"
 	if _, err := env.local.db.Exec(`UPDATE media SET alt = '更新した写真', taken_at = ? WHERE id = ?`,

@@ -42,8 +42,8 @@ const (
 // （記録だけを先に送り、公開サーバーに無いファイルだけを送り直してもらうため。ファイル名は画像ごとの乱数で決まり、
 // 同じ名前のファイルの中身は変わらない）。
 //
-// TagMediaIDs があれば、同じトランザクションで、このトークンの同期ユーザーが保存した画像のうち、そのタグが付いているのに
-// 一覧に無い画像からタグを外し、その ID を Untagged で返す（removeUnlistedSyncTags）。
+// TagMediaIDs があれば、同じトランザクションで、そのタグが付いているのに一覧に無い画像からタグを外し、その ID を
+// Untagged で返す。管理者はすべての画像が対象で、編集者はこのトークンの同期ユーザーが保存した画像が対象。
 func (s *Server) syncMedia(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	tagIDs, err := normalizeSyncTagMediaIDs(req.TagMediaIDs)
 	if err != nil {
@@ -133,7 +133,7 @@ func (s *Server) syncMedia(c echo.Context, claims *auth.Claims, req *SyncRequest
 		}
 		res.Saved = append(res.Saved, m.ID)
 	}
-	if res.Untagged, err = removeUnlistedSyncTags(ctx, tx, userID, tagIDs); err != nil {
+	if res.Untagged, err = removeUnlistedSyncTags(ctx, tx, userID, claims.Role, tagIDs); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -142,12 +142,20 @@ func (s *Server) syncMedia(c echo.Context, claims *auth.Claims, req *SyncRequest
 	return c.JSON(http.StatusOK, res)
 }
 
-// removeUnlistedSyncTags は tagIDs のタグごとに、userID（この要求のトークンの同期ユーザー）が保存した画像のうち、
-// そのタグが付いているのに一覧に無い画像からそのタグを外し、外した画像の ID を返す（同じ画像は1回だけ）。
+// removeUnlistedSyncTags は tagIDs のタグごとに、一覧に無い画像からそのタグを外し、外した画像の ID を返す（同じ画像は1回だけ）。
+// 管理者はバックアップから復元した画像や別の招待で送った画像も対象とする。編集者は userID が保存した画像に限る。
 // 画像の記録とファイルは消さない（ほかのタグのギャラリーや、記事の本文の画像として使われていることがあるため）。
-// 公開サーバーで直接登録した画像と、ほかの招待（ほかの PC）が送った画像は uploaded_by が違うため触れない。
-func removeUnlistedSyncTags(ctx context.Context, tx *sqlx.Tx, userID string, tagIDs map[string][]string) ([]string, error) {
+func removeUnlistedSyncTags(ctx context.Context, tx *sqlx.Tx, userID string, role auth.Role, tagIDs map[string][]string) ([]string, error) {
+	query := `SELECT id, ai_tags FROM media WHERE ` + mediaTagMatchSQL
+	args := make([]any, 1, 2) // 最初の引数にはタグごとの検索条件を入れる。
+	if role != auth.RoleAdmin {
+		query += ` AND uploaded_by = ?`
+		args = append(args, userID)
+	}
+	query += ` ORDER BY rowid`
+
 	untagged := []string{}
+	seen := map[string]bool{}
 	tags := make([]string, 0, len(tagIDs))
 	for tag := range tagIDs {
 		tags = append(tags, tag)
@@ -162,9 +170,8 @@ func removeUnlistedSyncTags(ctx context.Context, tx *sqlx.Tx, userID string, tag
 			ID     string `db:"id"`
 			AITags string `db:"ai_tags"`
 		}
-		if err := tx.SelectContext(ctx, &rows, `SELECT id, ai_tags FROM media
-			WHERE uploaded_by = ? AND `+mediaTagMatchSQL+`
-			ORDER BY rowid`, userID, mediaTagMatchArg(tag)); err != nil {
+		args[0] = mediaTagMatchArg(tag)
+		if err := tx.SelectContext(ctx, &rows, query, args...); err != nil {
 			return nil, fmt.Errorf("server: sync media: list tag %q: %w", tag, err)
 		}
 		for _, row := range rows {
@@ -175,8 +182,9 @@ func removeUnlistedSyncTags(ctx context.Context, tx *sqlx.Tx, userID string, tag
 			if _, err := tx.ExecContext(ctx, `UPDATE media SET ai_tags = ? WHERE id = ?`, strings.Join(rest, ", "), row.ID); err != nil {
 				return nil, fmt.Errorf("server: sync media: untag %s: %w", row.ID, err)
 			}
-			if !slices.Contains(untagged, row.ID) {
+			if !seen[row.ID] {
 				untagged = append(untagged, row.ID)
+				seen[row.ID] = true
 			}
 		}
 	}

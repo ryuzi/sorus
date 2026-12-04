@@ -129,6 +129,44 @@ func TestSyncAPISyncMedia(t *testing.T) {
 	expectSyncStatus(t, env.get(UploadURLPrefix+images[1].Name), http.StatusOK)
 }
 
+func TestSyncAPISyncMediaAdminRemovesUnlistedTagsAcrossUploaders(t *testing.T) {
+	env := newSyncEnv(t)
+	const tag = "実験風景"
+	const restoredID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
+	const keptID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2"
+	if _, err := env.db.Exec(`INSERT INTO users (id, username, password_hash, role)
+		VALUES ('admin-default', 'restored-admin', ?, 'admin')`, unusablePasswordHash); err != nil {
+		t.Fatal(err)
+	}
+	env.insertMedia(restoredID, "restored.webp", "", "", tag)
+	env.insertMedia(keptID, "kept.webp", "", "", tag)
+	if _, err := env.db.Exec(`UPDATE media SET uploaded_by = 'admin-default' WHERE id IN (?, ?)`, restoredID, keptID); err != nil {
+		t.Fatal(err)
+	}
+
+	images := localImages(t, 40, 30)
+	other := syncMediaFor("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1", images, "", "", tag+", 学校", time.Now())
+	rec := env.call(env.token("別の招待", auth.RoleEditor), SyncRequest{
+		Action: SyncActionSyncMedia, Media: []SyncMedia{other}, Images: images,
+	})
+	expectSyncStatus(t, rec, http.StatusOK)
+
+	rec = env.call(env.token("サイト管理者", auth.RoleAdmin), SyncRequest{
+		Action: SyncActionSyncMedia, TagMediaIDs: map[string][]string{tag: {keptID}},
+	})
+	expectSyncStatus(t, rec, http.StatusOK)
+	out := decodeSync[SyncMediaResponse](t, rec)
+	if want := []string{restoredID, other.ID}; !slices.Equal(out.Untagged, want) {
+		t.Errorf("untagged = %v, want %v", out.Untagged, want)
+	}
+	for id, want := range map[string]string{restoredID: "", keptID: tag, other.ID: "学校"} {
+		row, ok := env.mediaRow(id)
+		if !ok || row.AITags != want {
+			t.Errorf("media %s exists = %t, tags = %q, want existing row with tags %q", id, ok, row.AITags, want)
+		}
+	}
+}
+
 func TestSyncAPISyncMediaTakenAt(t *testing.T) {
 	env := newSyncEnv(t)
 	tok := env.token("chief", auth.RoleEditor)

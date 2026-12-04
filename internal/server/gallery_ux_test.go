@@ -221,7 +221,7 @@ func TestRemoteSettingsPushClearsMediaDirty(t *testing.T) {
 	}
 }
 
-// P2: sync_media の tag_media_ids は、このトークンの同期ユーザーが保存した画像のうち、そのタグが付いているのに一覧に無い画像
+// P2: 編集者の sync_media の tag_media_ids は、このトークンの同期ユーザーが保存した画像のうち、そのタグが付いているのに一覧に無い画像
 // からタグだけを外す。画像の記録とファイルは消さず、ほかの招待（ほかの PC）が送った画像と公開サーバーで直接登録した画像には
 // 触れない。記録の無い（タグを外すだけの）要求も受け付ける。
 func TestSyncAPISyncMediaRemovesUnlistedTags(t *testing.T) {
@@ -243,6 +243,14 @@ func TestSyncAPISyncMediaRemovesUnlistedTags(t *testing.T) {
 	}
 	// 公開サーバーで直接登録した画像。
 	env.insertMedia("cccccccccccccccccccccccccccccc01", "direct.webp", "直接", "", "学校")
+
+	// ライターは別の招待が付けたタグを外せない。
+	expectSyncStatus(t, env.call(env.token("writer", auth.RoleWriter), SyncRequest{
+		Action: SyncActionSyncMedia, TagMediaIDs: map[string][]string{"学校": {}},
+	}), http.StatusForbidden)
+	if row, ok := env.mediaRow(other.ID); !ok || row.AITags != "学校" {
+		t.Fatalf("after writer request: media exists = %t, tags = %q, want 学校", ok, row.AITags)
+	}
 
 	// 1. このPCでは keep だけに「学校」が付いている。
 	rec := env.call(tokA, SyncRequest{Action: SyncActionSyncMedia, TagMediaIDs: map[string][]string{"学校": {keep.ID}}})

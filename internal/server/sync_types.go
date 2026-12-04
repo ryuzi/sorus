@@ -206,10 +206,10 @@ type SyncRequest struct {
 	// Media は sync_media で保存するメディアライブラリの画像の記録（maxSyncMediaItems 件まで）。画像ファイルは Images に付ける。
 	Media []SyncMedia `json:"media,omitempty"`
 	// TagMediaIDs は sync_media で「いまこのタグが付いている PC の画像」をタグごとに示す（タグ → PC の画像 ID の
-	// すべて）。公開サーバーは、このトークンが送って保存した画像のうち、そのタグが付いているのに一覧に無い画像から
-	// タグだけを外す（PC でタグを外した・画像を削除したことを公開サイトのギャラリーに反映する。画像の記録とファイルは
-	// 消さず、公開サーバーで直接登録した画像やほかの招待で送られた画像には触れない）。Media と同じ要求で送るか、
-	// 外すだけなら Media を空にして送る。知らない古い公開サーバーは無視する（応答の Untagged が無い）。
+	// すべて）。公開サーバーは、そのタグが付いているのに一覧に無い画像からタグを外す。管理者のトークンではすべての
+	// 画像を対象とし、編集者のトークンではそのトークンで登録した画像を対象とする。画像の記録とファイルは保持する。
+	// Media と同じ要求で送るか、タグを外すだけなら Media を空にして送る。知らない古い公開サーバーは無視する
+	// （応答の Untagged が無い）。
 	TagMediaIDs map[string][]string `json:"tag_media_ids,omitempty"`
 	// Attachments は sync_attachments で保存する、ArticleID の記事の添付資料（maxAttachmentsPerArticle 件まで）。
 	Attachments []SyncAttachment `json:"attachments,omitempty"`

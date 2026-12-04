@@ -2415,7 +2415,8 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 				c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
 			}
 		}
-		_, err = s.pushRemoteMedia(ctx, cfg, tags, maxRemoteMediaItems)
+		// 設定反映では、撮影日時の古い写真へのタグ付けも反映するため、タグが付いた画像の記録を全件送る。
+		_, err = s.pushRemoteMedia(ctx, cfg, tags, 0)
 		if err != nil {
 			// 理由は結果コードから lang の言葉で引く（公開サーバーの応答の文言はログにだけ残す）。
 			// このPCの読み込みの失敗など remoteError でないときは、このPCのデータの問題として伝える。

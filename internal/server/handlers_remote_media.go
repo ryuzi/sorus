@@ -19,7 +19,7 @@ import (
 // そのタグの付いたメディアライブラリの画像の記録と画像ファイルを公開サーバーへ送る。
 
 const (
-	// maxRemoteMediaItems は設定反映・記事公開で送る画像の記録の上限。タグごとに新しい順に数え、超えた古い画像は送らない
+	// maxRemoteMediaItems は記事の直接公開で送る画像の記録の上限。タグごとに新しい順に数える
 	// （ギャラリーは1つで最大100枚、トップページは最大 maxTopGalleryLimit 枚を新しい順に出す）。
 	maxRemoteMediaItems = 300
 	// remoteMediaPushDeadline はギャラリーの画像を送る反映の、ブラウザへの応答の書き込みの期限。画像を何回かに分けて
@@ -160,8 +160,8 @@ func (s *Server) remoteMediaFor(ctx context.Context, tags []string, limit int) (
 }
 
 // pushRemoteMedia は tags のどれかが付いた画像の記録と画像ファイルを公開サーバーへ sync_media で送る。まず記録だけを送り、
-// 公開サーバーに無いと言われた画像ファイルを、その記録とともに何回かに分けて送り直す（2回目からの反映では、変わった
-// 記録だけを送る程度の通信で済む）。最初の要求には、タグごとのいまの画像の一覧（TagMediaIDs）も付け、このPCでタグを
+// 公開サーバーに無いと言われた画像ファイルを、その記録とともに何回かに分けて送り直す（画像ファイルがそろっていれば、
+// 記録の送信で済む）。最初の要求には、タグごとのいまの画像の一覧（TagMediaIDs）も付け、このPCでタグを
 // 外した画像・削除した画像から、公開サーバーでもそのタグを外してもらう（タグの付いた画像が1枚も無くなったタグも送る）。
 // PC と公開サーバーは同じ版で動かすため、応答が読めない・断られたときはエラーを返す。
 func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []string, limit int) (remoteMediaResult, error) {
