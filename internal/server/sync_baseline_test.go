@@ -125,13 +125,13 @@ func TestRemoteMigratedArticleFirstTransfer(t *testing.T) {
 	if err := database.MigrateTo(db, 18); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{db: db, articles: article.NewService(db)}
-	a, err := s.articles.GetByID("old")
-	if err != nil {
+	var old article.Article
+	if err := db.Get(&old, `SELECT remote_fingerprint, content_markdown, published_at, remote_updated_at
+		FROM articles WHERE id = 'old'`); err != nil {
 		t.Fatal(err)
 	}
-	if a.RemoteFingerprint != "" || a.ContentMarkdown != "PC text" || !sameInstant(a.PublishedAt, when) || !sameInstant(a.RemoteUpdatedAt, version) {
-		t.Fatalf("v18 row: %+v", a)
+	if old.RemoteFingerprint != "" || old.ContentMarkdown != "PC text" || !sameInstant(old.PublishedAt, when) || !sameInstant(old.RemoteUpdatedAt, version) {
+		t.Fatalf("v18 row: %+v", old)
 	}
 	// A V18 receipt derived from local IDs or a partial operation cannot
 	// authorize the first send with the wire-format protocol.
@@ -141,7 +141,8 @@ func TestRemoteMigratedArticleFirstTransfer(t *testing.T) {
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	a, err = s.articles.GetByID("old")
+	s := &Server{db: db, articles: article.NewService(db)}
+	a, err := s.articles.GetByID("old")
 	if err != nil || a.RemoteFingerprint != "" || !sameInstant(a.RemoteUpdatedAt, version) {
 		t.Fatalf("migration did not invalidate legacy receipt: %+v, %v", a, err)
 	}

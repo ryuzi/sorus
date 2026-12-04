@@ -149,8 +149,7 @@ var (
 	// ErrRestoreConflict はゴミ箱の記事を戻すと、同じ翻訳グループの同じ言語の記事が2つになることを示す
 	// （idx_articles_group_lang はゴミ箱の記事を除いて一意）。
 	ErrRestoreConflict = errors.New("article: another article already uses this translation")
-	// ErrChanged は SaveIfUnchanged で、保存済みの記事の版（状態・更新日時・要更新の印）が読み込んだときと違っていた
-	// （または記事が無い）ことを示す。
+	// ErrChanged は条件付き保存で、記事が読み込み時から変わったか、既に存在しないことを示す。
 	ErrChanged = errors.New("article: changed since it was read")
 )
 
@@ -167,6 +166,8 @@ type Article struct {
 	Excerpt         string     `db:"excerpt" json:"excerpt"`
 	FeaturedImage   string     `db:"featured_image_url" json:"featured_image_url"`
 	AuthorID        string     `db:"author_id" json:"author_id"`
+	LastEditedBy    string     `db:"last_edited_by" json:"last_edited_by"`
+	Version         int64      `db:"version" json:"version"`
 	CategoryID      int64      `db:"category_id" json:"category_id"`
 	Status          Status     `db:"status" json:"status"`
 	LockedBy        *string    `db:"locked_by" json:"locked_by"`
@@ -235,7 +236,7 @@ func (a *Article) URL() string {
 // columns は SELECT で取得する articles の列。Article のフィールドと対応する。
 // articles.scheduled_at は使っていない（予約は公開日時が未来の公開記事で表す）。
 const columns = `id, title, slug, content_markdown, content_html, excerpt, featured_image_url,
-	author_id, category_id, status, locked_by, locked_at, published_at, created_at, updated_at,
+	author_id, last_edited_by, version, category_id, status, locked_by, locked_at, published_at, created_at, updated_at,
 	doi, journal_name, conference_name, co_authors, kind,
 	lang, translation_group_id, source_article_id, is_outdated,
 	remote_updated_at, remote_fingerprint, checked_out_by, checked_out_at, checked_out_client,
@@ -294,13 +295,14 @@ func (s *Service) IsReservedPageSlug(slug string) bool {
 // 読者に見えたことのある記事（保存済みの公開日時が現在以前）を予約にしようとすると ErrPublished（ErrInvalid を兼ねる）を返す。
 // ParentID（前後の空白は除く）を持てるのはページだけで、親を変えるときは validateParent の規則で確かめ、不正なら
 // ErrInvalidParent（ErrInvalid を兼ねる）を返す。子ページのあるページを記事に変えると ErrHasChildPages を返す。
-// 更新時の CreatedAt は保存済みの値を維持する。
+// 作成時の Version は 1。以後の保存で 1 増やし、AuthorID と CreatedAt は維持する。
+// LastEditedBy には呼び出し側が編集者の ID を渡す。作成時に省略した場合は作成者とする。
 // 成功すると a に保存後の値（ID、Slug、ContentHTML、日時など）を反映する。失敗時は a を変更しない。
 func (s *Service) Save(a *Article) error {
 	return s.save(context.Background(), a, false, false, nil, nil, nil)
 }
 
-// SaveIfUnchanged は、保存済みの記事が read（読み込んだときの記事）の版のまま（状態・更新日時・翻訳の要更新の印が同じ）のときだけ、
+// SaveIfUnchanged は、保存済みの記事が read（読み込んだときの記事）の版のまま（版番号・状態・更新日時・翻訳の要更新の印が同じ）のときだけ、
 // Save と同じく a を保存する。確かめと保存は同じ書き込みトランザクションで行い、違っていたら（記事が無いときも）何も変えずに
 // ErrChanged を返す。読み込んだ後に別の要求が記事を公開・保存していたら、古い内容で上書きしないために使う。
 // 要更新の印は、原文の保存が翻訳の updated_at を変えずに立てる（MarkTranslationsOutdated）ため版に含め、印が立つ前に読んだ翻訳の
@@ -308,18 +310,23 @@ func (s *Service) Save(a *Article) error {
 // inTx が nil でなければ、同じトランザクションの中で、版を確かめた後・書き込む前に呼ぶ（書き換える前の版を記録するなど）。
 // inTx がエラーを返したら何も書き込まずにそのエラーを返し、書き込みに失敗したら inTx の書いたものも残さない。
 func (s *Service) SaveIfUnchanged(a, read *Article, inTx TxHook) error {
-	return s.save(context.Background(), a, false, false, &storedVersion{status: read.Status, updatedAt: read.UpdatedAt, outdated: read.IsOutdated}, inTx, nil)
+	return s.save(context.Background(), a, false, false, read.storedVersion(), inTx, nil)
 }
 
 // TxHook は記事の書き込みと同じ書き込みトランザクション conn（BEGIN IMMEDIATE 済み）の中で呼ぶ処理。now は保存する更新日時。
 // コミット・ロールバックは記事の書き込みが行う。
 type TxHook func(ctx context.Context, conn *sqlx.Conn, now time.Time) error
 
-// storedVersion は SaveIfUnchanged が確かめる、保存済みの記事の状態・更新日時・要更新の印。
+// storedVersion は SaveIfUnchanged と SaveTransfer が確かめる読み込み時の値。
 type storedVersion struct {
+	version   int64
 	status    Status
 	updatedAt time.Time
 	outdated  bool
+}
+
+func (a *Article) storedVersion() *storedVersion {
+	return &storedVersion{version: a.Version, status: a.Status, updatedAt: a.UpdatedAt, outdated: a.IsOutdated}
 }
 
 // Create は ID の記事が存在しない場合に限り、Save と同じく記事を作成する。ID の記事が既にあれば
@@ -338,7 +345,7 @@ type AfterWrite func(context.Context, *sqlx.Conn, *Article) error
 func (s *Service) SaveTransfer(ctx context.Context, a, read *Article, exact bool, before TxHook, after AfterWrite) error {
 	var expect *storedVersion
 	if read != nil {
-		expect = &storedVersion{status: read.Status, updatedAt: read.UpdatedAt, outdated: read.IsOutdated}
+		expect = read.storedVersion()
 	}
 	return s.save(ctx, a, read == nil, exact, expect, before, after)
 }
@@ -428,8 +435,8 @@ func (s *Service) save(ctx context.Context, a *Article, createOnly, exact bool, 
 
 // write はスラッグの決定と INSERT/UPDATE を1つの書き込みトランザクションで行う。
 // BEGIN IMMEDIATE で書き込みロックを先に取り、並行保存でのスラッグ競合を防ぐ。
-// createOnly なら、記事が既にあれば書き込まずに ErrExists を返す。expect が nil でなければ、保存済みの記事の状態・更新日時・
-// 要更新の印が expect と違う（記事が無いときも）なら書き込まずに ErrChanged を返す。inTx は確かめた後・書き込む前に呼ぶ。
+// createOnly なら、記事が既にあれば書き込まずに ErrExists を返す。expect が nil でなければ、保存済みの版が
+// expect と違う（記事が無いときも）なら書き込まずに ErrChanged を返す。inTx は確かめた後・書き込む前に呼ぶ。
 func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug string, now time.Time, createOnly, exact bool, expect *storedVersion, inTx TxHook, after AfterWrite) error {
 	conn, err := s.db.Connx(ctx)
 	if err != nil {
@@ -448,6 +455,7 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 	}()
 
 	var stored struct {
+		Version     int64      `db:"version"`
 		CreatedAt   time.Time  `db:"created_at"`
 		PublishedAt *time.Time `db:"published_at"`
 		Slug        string     `db:"slug"`
@@ -457,7 +465,7 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 		UpdatedAt   time.Time  `db:"updated_at"`
 		IsOutdated  bool       `db:"is_outdated"`
 	}
-	err = conn.GetContext(ctx, &stored, `SELECT created_at, published_at, slug, kind, COALESCE(parent_id, '') AS parent_id, status, updated_at,
+	err = conn.GetContext(ctx, &stored, `SELECT version, created_at, published_at, slug, kind, COALESCE(parent_id, '') AS parent_id, status, updated_at,
 		is_outdated FROM articles WHERE id = ?`, a.ID)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -466,7 +474,7 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 	if exists && createOnly {
 		return ErrExists
 	}
-	if expect != nil && (!exists || stored.Status != expect.status || !stored.UpdatedAt.Equal(expect.updatedAt) ||
+	if expect != nil && (!exists || stored.Version != expect.version || stored.Status != expect.status || !stored.UpdatedAt.Equal(expect.updatedAt) ||
 		stored.IsOutdated != expect.outdated) {
 		return ErrChanged
 	}
@@ -503,20 +511,23 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 		return err
 	}
 
+	if !exists && a.LastEditedBy == "" {
+		a.LastEditedBy = a.AuthorID
+	}
 	query := `INSERT INTO articles (id, title, slug, content_markdown, content_html, excerpt, featured_image_url,
-			author_id, category_id, status, locked_by, locked_at, published_at, created_at, updated_at,
+			author_id, last_edited_by, version, category_id, status, locked_by, locked_at, published_at, created_at, updated_at,
 			doi, journal_name, conference_name, co_authors, kind,
 			lang, translation_group_id, source_article_id, is_outdated,
 			parent_id, sort_order)
 		VALUES (:id, :title, :slug, :content_markdown, :content_html, :excerpt, :featured_image_url,
-			:author_id, :category_id, :status, :locked_by, :locked_at, :published_at, :created_at, :updated_at,
+			:author_id, :last_edited_by, 1, :category_id, :status, :locked_by, :locked_at, :published_at, :created_at, :updated_at,
 			:doi, :journal_name, :conference_name, :co_authors, :kind,
 			:lang, :translation_group_id, :source_article_id, :is_outdated,
 			NULLIF(:parent_id, ''), :sort_order)`
 	if exists {
 		query = `UPDATE articles SET title = :title, slug = :slug, content_markdown = :content_markdown,
 			content_html = :content_html, excerpt = :excerpt, featured_image_url = :featured_image_url,
-			author_id = :author_id, category_id = :category_id, status = :status, locked_by = :locked_by,
+			last_edited_by = :last_edited_by, version = version + 1, category_id = :category_id, status = :status, locked_by = :locked_by,
 			locked_at = :locked_at, published_at = :published_at, updated_at = :updated_at,
 			doi = :doi, journal_name = :journal_name,
 			conference_name = :conference_name, co_authors = :co_authors, kind = :kind,
@@ -530,11 +541,11 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 			return err
 		}
 	}
-	q, args, err := sqlx.Named(query, a)
+	q, args, err := sqlx.Named(query+" RETURNING author_id, version", a)
 	if err != nil {
 		return fmt.Errorf("bind: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, conn.Rebind(q), args...); err != nil {
+	if err := conn.QueryRowxContext(ctx, conn.Rebind(q), args...).Scan(&a.AuthorID, &a.Version); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
 
@@ -601,7 +612,7 @@ func detachChildrenForKindChange(ctx context.Context, conn *sqlx.Conn, id string
 	if n > 0 {
 		return fmt.Errorf("%w: %w: %d child page(s)", ErrInvalid, ErrHasChildPages, n)
 	}
-	if _, err := conn.ExecContext(ctx, `UPDATE articles SET parent_id = NULL WHERE parent_id = ?`, id); err != nil {
+	if _, err := conn.ExecContext(ctx, `UPDATE articles SET parent_id = NULL, version = version + 1 WHERE parent_id = ?`, id); err != nil {
 		return fmt.Errorf("detach trashed child pages: %w", err)
 	}
 	return nil
@@ -664,11 +675,26 @@ func (s *Service) getOne(query string, arg string) (*Article, error) {
 	return &a, nil
 }
 
+// ReassignAuthor はゴミ箱を含む fromUserID の全記事の作成者を一括で変更する。
+// 最終編集者と更新日時（ゴミ箱の保存期限の起点）は維持する。
+func (s *Service) ReassignAuthor(ctx context.Context, fromUserID, toUserID string) error {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("article: reassign author: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE articles SET author_id = ?, version = version + 1
+		WHERE author_id = ? AND author_id <> ?`, toUserID, fromUserID, toUserID); err != nil {
+		return fmt.Errorf("article: reassign author: %w", err)
+	}
+	return tx.Commit()
+}
+
 // SoftDelete は記事を論理削除 (status = 'deleted') する。予約中の記事の未来の公開日時は、Save と同じく消す。
 // 削除済みの記事に対しても成功する。存在しなければ ErrNotFound を返す。
 func (s *Service) SoftDelete(id string) error {
 	now := time.Now().UTC()
-	res, err := s.db.Exec(`UPDATE articles SET status = ?, updated_at = ?,
+	res, err := s.db.Exec(`UPDATE articles SET status = ?, updated_at = ?, version = version + 1,
 			published_at = CASE WHEN julianday(published_at) > julianday(?) THEN NULL ELSE published_at END
 		WHERE id = ?`, StatusDeleted, now, now, id)
 	if err != nil {
@@ -697,7 +723,7 @@ type PurgeResult struct {
 // 存在しなければ ErrNotFound、ゴミ箱になければ ErrNotInTrash、同じ翻訳グループの同じ言語の記事が既にあれば
 // ErrRestoreConflict を返す。
 func (s *Service) RestoreFromTrash(id string) error {
-	res, err := s.db.Exec(`UPDATE articles SET status = ?, updated_at = ? WHERE id = ? AND status = ?`,
+	res, err := s.db.Exec(`UPDATE articles SET status = ?, updated_at = ?, version = version + 1 WHERE id = ? AND status = ?`,
 		StatusDraft, time.Now().UTC(), id, StatusDeleted)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
@@ -808,11 +834,11 @@ func (s *Service) purge(cond string, args ...any) (PurgeResult, error) {
 		`SELECT file_path FROM attachments WHERE article_id IN (`+sub+`) ORDER BY file_path`, params...); err != nil {
 		return PurgeResult{}, fmt.Errorf("find attachments: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, `UPDATE articles SET source_article_id = NULL
+	if _, err := conn.ExecContext(ctx, `UPDATE articles SET source_article_id = NULL, version = version + 1
 		WHERE source_article_id IN (`+sub+`)`, params...); err != nil {
 		return PurgeResult{}, fmt.Errorf("detach translations: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, `UPDATE articles SET parent_id = NULL
+	if _, err := conn.ExecContext(ctx, `UPDATE articles SET parent_id = NULL, version = version + 1
 		WHERE parent_id IN (`+sub+`)`, params...); err != nil {
 		return PurgeResult{}, fmt.Errorf("detach child pages: %w", err)
 	}
@@ -929,7 +955,7 @@ func MarkTranslationsOutdatedIn(ctx context.Context, db sqlx.ExecerContext, grou
 	if strings.TrimSpace(groupID) == "" {
 		return nil
 	}
-	query := `UPDATE articles SET is_outdated = 1 WHERE translation_group_id = ? AND id <> ?`
+	query := `UPDATE articles SET is_outdated = 1, version = version + 1 WHERE translation_group_id = ? AND id <> ? AND is_outdated = 0`
 	if _, err := db.ExecContext(ctx, query, groupID, exceptID); err != nil {
 		return fmt.Errorf("article: mark translations outdated: %w", err)
 	}
@@ -946,7 +972,7 @@ func SourceChanged(prev, next *Article) bool {
 // ClearOutdated は翻訳が再確認・更新された際に is_outdated を 0 にリセットする。
 // 記事が存在しない場合は ErrNotFound を返す。
 func (s *Service) ClearOutdated(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE articles SET is_outdated = 0 WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `UPDATE articles SET is_outdated = 0, version = version + 1 WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("article: clear outdated: %w", err)
 	}
