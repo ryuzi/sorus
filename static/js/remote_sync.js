@@ -48,18 +48,27 @@
   }
 
   // takeover は send(force) で操作を送り、ほかの人が PC で編集中（409・code: checked_out・need_force）なら、確かめてから
-  // force=1 で送り直す（引き継ぐ）。引き継がなかったときは cancelled の付いた Error で断る（呼び出し側は知らせない）。
+  // force=1 で送り直す（引き継ぐ）。相手が保存していない編集内容は上書きされる可能性があることを添える。
+  // 引き継がなかったときは cancelled の付いた Error で断る（呼び出し側は知らせない）。
   function takeover(send) {
     return send(false).catch(function (err) {
       var d = err.data || {};
       if (d.code !== 'checked_out' || !d.need_force) throw err;
-      return sorus.confirmTakeover(err.message).then(function (ok) {
+      var message = (err.message || '') + '\n' + T('js_takeover_overwrite_warn');
+      return sorus.confirmTakeover(message).then(function (ok) {
         if (ok) return send(true);
         var stop = new Error('');
         stop.cancelled = true;
         throw stop;
       });
     });
+  }
+
+  // ensureSaved は、編集画面で「公開サーバーへ提出」「公開サーバーへ送り直す」を押したとき、未保存の変更があれば
+  // 裏で自動的にローカル保存（editor.js の sorusEnsureSaved）してから送る。「保存し忘れで古い原稿を送る」事故を防ぐ。
+  function ensureSaved() {
+    if (typeof window.sorusEnsureSaved === 'function') return window.sorusEnsureSaved();
+    return Promise.resolve(true);
   }
 
   // inboxPreviewURL は、届いた原稿 id の中身と差分を見せる「届いた原稿」の画面の URL。
@@ -201,7 +210,8 @@
       var d = err.data || {};
       if (d.code === 'conflict') { showConflict(button, id, action, d); return; }
       if (d.code === 'checked_out' && d.need_force) {
-        return sorus.confirmTakeover(err.message).then(function (ok) {
+        var message = (err.message || '') + '\n' + T('js_takeover_overwrite_warn');
+        return sorus.confirmTakeover(message).then(function (ok) {
           if (ok) {
             button.disabled = false;
             button.textContent = label;
@@ -298,13 +308,19 @@
     if (submit && !submit.disabled && submit.getAttribute('data-remote-submit')) {
       confirmFirst(submit.getAttribute('data-confirm-message')).then(function (ok) {
         if (!ok || submit.disabled) return;
-        sendArticle(submit, submit.getAttribute('data-remote-submit'), 'submit', {});
+        ensureSaved().then(function (saved) {
+          if (!saved || submit.disabled) return;
+          sendArticle(submit, submit.getAttribute('data-remote-submit'), 'submit', {});
+        });
       });
       return;
     }
     var resend = e.target.closest('[data-remote-resend]');
     if (resend && !resend.disabled && resend.getAttribute('data-remote-resend')) {
-      sendArticle(resend, resend.getAttribute('data-remote-resend'), 'publish', {});
+      ensureSaved().then(function (saved) {
+        if (!saved || resend.disabled) return;
+        sendArticle(resend, resend.getAttribute('data-remote-resend'), 'publish', {});
+      });
     }
   });
 
@@ -331,10 +347,12 @@
       if (!ok || (button && button.disabled)) return;
       // 入力欄の日時は日本時間のまま送り、この PC の sorus が UTC にして公開サーバーへ送る。
       var publishAt = input.value;
+      var base = form.getAttribute('data-server-updated-at');
       if (button) button.disabled = true;
       takeover(function (force) {
         var body = new URLSearchParams();
         body.set('publish_at', publishAt);
+        if (base) body.set('base_updated_at', base);
         if (force) body.set('force', '1');
         return request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/schedule', body);
       }).then(function (data) {
@@ -357,11 +375,18 @@
     if (!id) return;
     confirmFirst(button.getAttribute('data-confirm-message')).then(function (ok) {
       if (!ok || button.disabled) return;
+      var base = button.getAttribute('data-server-updated-at');
       button.disabled = true;
-      request('POST', '/admin/remote/scheduled/' + encodeURIComponent(id) + '/unschedule').then(function (data) {
+      takeover(function (force) {
+        var body = new URLSearchParams();
+        if (base) body.set('base_updated_at', base);
+        if (force) body.set('force', '1');
+        return request('POST', '/admin/remote/scheduled/' + encodeURIComponent(id) + '/unschedule', body);
+      }).then(function (data) {
         toast(data.message || T('js_unscheduled'), 'success');
         changed(button);
       }).catch(function (err) {
+        if (err.cancelled) return;
         toast(err.message, 'error');
       }).then(function () { button.disabled = false; });
     });
@@ -528,6 +553,8 @@
     var form = root.querySelector('form[data-remote-schedule-form]');
     if (!form) return;
     form.setAttribute('data-remote-schedule-form', a.id);
+    if (a.server_updated_at) form.setAttribute('data-server-updated-at', a.server_updated_at);
+    else form.removeAttribute('data-server-updated-at');
     var confirmText = panel.getAttribute('data-schedule-confirm') || '';
     form.setAttribute('data-confirm-message', confirmText.replace('%s', a.title || T('js_untitled')));
     var input = form.querySelector('input[name="publish_at"]');
@@ -567,6 +594,7 @@
         panel.getAttribute('data-unschedule-label') || T('js_unschedule'));
       cancel.type = 'button';
       cancel.setAttribute('data-remote-unschedule', a.id);
+      if (a.server_updated_at) cancel.setAttribute('data-server-updated-at', a.server_updated_at);
       cancel.setAttribute('data-confirm-message', a.unschedule_confirm || '');
       li.appendChild(info);
       li.appendChild(cancel);
@@ -714,6 +742,7 @@
       button.disabled = true;
       takeover(function (force) {
         var body = new URLSearchParams();
+        if (a.server_updated_at) body.set('base_updated_at', a.server_updated_at);
         if (force) body.set('force', '1');
         return request('POST', '/admin/remote/pending/' + encodeURIComponent(a.id) + '/publish', body);
       }).then(function (data) {

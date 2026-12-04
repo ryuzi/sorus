@@ -94,7 +94,7 @@ func TestSyncPathPrefixDefaultConfigAllowsHooks(t *testing.T) {
 		"/admin/articles/"+approved+"/edit")
 	synced := seedArticle(t, env.db, article.Article{Title: "連携（同期）", Slug: "hooks", Kind: article.KindPage,
 		Status: article.StatusReview})
-	expectSyncStatus(t, env.call(env.token("sato", auth.RoleEditor), publishRequest(synced)), http.StatusOK)
+	expectSyncStatus(t, env.call(env.token("sato", auth.RoleEditor), env.latest(publishRequest(synced))), http.StatusOK)
 	for _, id := range []string{approved, synced} {
 		if a := env.mustGetArticle(id); a.Status != article.StatusPublished {
 			t.Errorf("%s: status %s, want published", a.Slug, a.Status)

@@ -362,3 +362,6 @@ ALTER TABLE articles ADD COLUMN remote_fingerprint TEXT NOT NULL DEFAULT '';
 // V18 receipts used a local category ID and could follow a partial operation.
 // A new full transfer must establish the first wire-format baseline.
 const schemaV19 = `UPDATE articles SET remote_fingerprint = '' WHERE remote_fingerprint <> '';`
+
+// schemaV20 の列は addArticleVersionAndUserActivity が存在を確認してから追加する。
+const schemaV20 = `SELECT 1;`

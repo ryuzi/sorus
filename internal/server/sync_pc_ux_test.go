@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -449,9 +451,9 @@ func TestRemotePullLatestByWriter(t *testing.T) {
 	}
 	expectStatus(t, c.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil), http.StatusOK)
 
-	// 公開中の記事は取り込まない（この PC の記事も変えない）。
+	// 公開中の記事はローカルライターは pull-latest で取り込めない（403。この PC の記事も変えない）。
 	pub := seedArticle(t, e.remote.db, article.Article{Title: "公開中", Slug: "live", ContentMarkdown: "x", Status: article.StatusPublished})
-	expectStatus(t, c.postJSON("/admin/remote/pending/"+pub+"/pull-latest", nil, nil), http.StatusConflict)
+	expectStatus(t, c.postJSON("/admin/remote/pending/"+pub+"/pull-latest", nil, nil), http.StatusForbidden)
 	if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, pub); n != 0 {
 		t.Error("pull-latest imported a published article")
 	}
@@ -603,4 +605,184 @@ func TestManuscriptInboxSameTokenTwoPCs(t *testing.T) {
 
 	// PC B の提出は通る。
 	expectStatus(t, edB.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil), http.StatusOK)
+}
+
+func TestRemotePublishedListImportAndWriterProposalE2E(t *testing.T) {
+	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
+	writerClient := e.local.loggedIn(studentA)
+
+	// 公開サーバーに画像付きの公開済み記事を2件用意する。
+	imgs := localImages(t, 16, 12)
+	imgName := imgs[1].Name
+	if err := os.MkdirAll(e.remote.server.cfg.UploadDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, img := range imgs {
+		if err := os.WriteFile(filepath.Join(e.remote.server.cfg.UploadDir, img.Name), img.Data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t1 := time.Now().UTC().Add(-2 * time.Hour)
+	t2 := time.Now().UTC().Add(-time.Hour)
+	idOld := seedArticle(t, e.remote.db, article.Article{
+		Title: "過去号レポート", Slug: "archive-report", ContentMarkdown: "古い本文",
+		Status: article.StatusPublished, PublishedAt: &t1, AuthorID: chief.ID,
+	})
+	idLive := seedArticle(t, e.remote.db, article.Article{
+		Title: "文化祭ガイド", Slug: "fest-guide", ContentMarkdown: "元の公開本文 ![写真](" + UploadURLPrefix + imgName + ")",
+		Status: article.StatusPublished, PublishedAt: &t2, AuthorID: chief.ID,
+	})
+
+	// GET /admin/remote/published で一覧・ページング・検索できる。
+	var listRes struct {
+		Count    int                 `json:"count"`
+		HasMore  bool                `json:"has_more"`
+		Articles []remotePendingItem `json:"articles"`
+	}
+	expectStatus(t, writerClient.getJSON("/admin/remote/published?limit=1&offset=0", &listRes), http.StatusOK)
+	if listRes.Count != 1 || !listRes.HasMore || listRes.Articles[0].ID != idLive {
+		t.Fatalf("GET /admin/remote/published page1 = %+v", listRes)
+	}
+	expectStatus(t, writerClient.getJSON("/admin/remote/published?q=文化祭", &listRes), http.StatusOK)
+	if listRes.Count != 1 || listRes.HasMore || listRes.Articles[0].ID != idLive || listRes.Articles[0].ServerUpdatedAt == nil || listRes.Articles[0].ServerFingerprint == "" {
+		t.Fatalf("GET /admin/remote/published search = %+v", listRes)
+	}
+	expectStatus(t, writerClient.get("/admin/remote/published?limit=0"), http.StatusBadRequest)
+	expectStatus(t, writerClient.get("/admin/remote/published?offset=-1"), http.StatusBadRequest)
+
+	// POST /admin/remote/published/:id/import でローカルに無くても新規作成＋画像取得できる。
+	var pullRes struct {
+		Code    string         `json:"code"`
+		Created bool           `json:"created"`
+		Status  article.Status `json:"status"`
+	}
+	expectStatus(t, writerClient.postJSON("/admin/remote/published/"+idLive+"/import", nil, &pullRes), http.StatusOK)
+	if !pullRes.Created || pullRes.Status != article.StatusPublished {
+		t.Fatalf("published import = %+v", pullRes)
+	}
+	if _, err := os.Stat(filepath.Join(e.local.server.cfg.UploadDir, imgName)); err != nil {
+		t.Fatalf("remote image not downloaded to local UploadDir: %v", err)
+	}
+	localArt := e.local.mustGetArticle(idLive)
+	if localArt.LastEditedBy != studentA.ID || localArt.RemoteFingerprint == "" || localArt.RemoteUpdatedAt == nil {
+		t.Fatalf("local imported article state = %+v", localArt)
+	}
+
+	// ローカルに公開中のまま再取り込みしようとすると、ローカル書き手は 403、ローカル編集者は上書き確認 409 → overwrite で更新。
+	expectStatus(t, writerClient.postJSON("/admin/remote/published/"+idLive+"/import", nil, nil), http.StatusForbidden)
+	edClient := e.local.loggedIn(chief)
+	expectStatus(t, edClient.postJSON("/admin/remote/published/"+idLive+"/import", nil, nil), http.StatusConflict)
+	expectStatus(t, edClient.postJSON("/admin/remote/published/"+idLive+"/import", url.Values{"overwrite": {"1"}}, nil), http.StatusBadRequest)
+	expectStatus(t, edClient.postJSON("/admin/remote/published/"+idLive+"/import", url.Values{
+		"overwrite":        {"1"},
+		"base_updated_at":  {t1.Format(time.RFC3339Nano)},
+		"base_fingerprint": {"stale-fp"},
+	}, nil), http.StatusConflict)
+	remoteLive := e.remote.getArticle(idLive)
+	remoteLiveStored, _ := storedSyncArticle(t.Context(), e.remote.db, idLive)
+	expectStatus(t, edClient.postJSON("/admin/remote/published/"+idLive+"/import", url.Values{
+		"overwrite":        {"1"},
+		"base_updated_at":  {remoteLive.UpdatedAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {remoteLiveStored.fingerprint()},
+	}, nil), http.StatusOK)
+
+	// ライターがローカルで公開済み記事を編集して /submit すると、公開サーバー上は上書きされず Proposal になる。
+	localArt.Title = "文化祭ガイド（改訂版）"
+	localArt.ContentMarkdown = "ライターが改訂した本文 ![写真](" + UploadURLPrefix + imgName + ")"
+	if err := e.local.server.articles.Save(localArt); err != nil {
+		t.Fatal(err)
+	}
+	var submitOut struct {
+		Code       string `json:"code"`
+		Proposed   bool   `json:"proposed"`
+		ProposalID string `json:"proposal_id"`
+		Replaced   bool   `json:"replaced"`
+	}
+	expectStatus(t, writerClient.postJSON("/admin/remote/articles/"+idLive+"/submit", nil, &submitOut), http.StatusOK)
+	if !submitOut.Proposed || submitOut.ProposalID == "" || submitOut.Replaced {
+		t.Fatalf("writer remote submit = %+v", submitOut)
+	}
+	// ローカル側の改訂内容は消えず、公開サーバーの本番記事も元のまま。
+	if curLocal := e.local.mustGetArticle(idLive); curLocal.Title != "文化祭ガイド（改訂版）" {
+		t.Fatalf("local edits reverted after proposal submit: %q", curLocal.Title)
+	}
+	if curRemote := e.remote.getArticle(idLive); curRemote.Title != "文化祭ガイド" {
+		t.Fatalf("remote live article overwritten by writer proposal: %q", curRemote.Title)
+	}
+	_ = idOld
+
+	// 編集者側のトークンに切り替えると、「届いた原稿」の変更案から差分を確認し採用・公開反映できる。
+	if err := e.local.server.saveRemoteConfig(remoteConfig{URL: e.remote.srv.URL, Token: e.remote.token("佐藤", auth.RoleEditor)}); err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, edClient.get("/admin/manuscripts").Body, idLive, "文化祭ガイド")
+	_, propPath, propForm := openRemoteProposal(t, edClient, idLive)
+	expectStatus(t, submitProposal(edClient, propPath, propForm, SyncProposalAccept), http.StatusSeeOther)
+	if merged := e.remote.getArticle(idLive); merged.Title != "文化祭ガイド（改訂版）" || !strings.Contains(merged.ContentMarkdown, "ライターが改訂した本文") {
+		t.Fatalf("remote live article after editor accept = %+v", merged)
+	}
+}
+
+func TestRemoteReleaseCheckoutEndpoint(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	wr := e.local.loggedIn(studentA)
+
+	id := e.remote.seedReview("ロック解除テスト", "release-checkout")
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/import", nil, nil), http.StatusOK)
+
+	// ローカル・リモート双方に別の人のチェックアウト印を載せておいた状態で、force なしは 409。
+	if err := e.remote.server.articles.SetCheckout(t.Context(), id, "鈴木", "other-pc", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.local.server.articles.SetCheckout(t.Context(), id, "鈴木", "other-pc", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, wr.postJSON("/admin/remote/articles/"+id+"/release-checkout", nil, nil), http.StatusForbidden)
+	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/release-checkout", nil, nil), http.StatusConflict)
+
+	// force=1 で公開サーバーのチェックアウトとローカルのチェックアウトの両方を解除する。
+	var relOut struct {
+		Code      string `json:"code"`
+		ArticleID string `json:"article_id"`
+	}
+	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/release-checkout", url.Values{"force": {"1"}}, &relOut), http.StatusOK)
+	if relOut.Code != "remote_checkout_released" || relOut.ArticleID != id {
+		t.Fatalf("release-checkout = %+v", relOut)
+	}
+	if ra := e.remote.getArticle(id); ra.CheckedOutBy != "" || ra.CheckedOutClient != "" {
+		t.Fatalf("remote still checked out: %+v", ra)
+	}
+	if la := e.local.mustGetArticle(id); la.CheckedOutBy != "" || la.CheckedOutClient != "" {
+		t.Fatalf("local checkout not cleared: %+v", la)
+	}
+	expectStatus(t, ed.postJSON("/admin/remote/articles/missing-article/release-checkout", nil, nil), http.StatusNotFound)
+}
+
+func TestRemotePublishAcceptsBaseUpdatedAt(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	id := e.remote.seedReview("承認競合テスト", "approve-base")
+	initialAt := e.remote.getArticle(id).UpdatedAt
+
+	// 無効な書式は 400。
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/publish", url.Values{"base_updated_at": {"not-a-time"}}, nil), http.StatusBadRequest)
+
+	// 公開サーバーが更新された後に古い base_updated_at で承認すると、ローカル未保持でも 409 conflict で止まる。
+	freshAt := bumpRemote(t, e, id, "承認直前に改訂", "新しい本文")
+	var conflict remoteConflictView
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/publish", url.Values{
+		"base_updated_at": {initialAt.Format(time.RFC3339Nano)},
+	}, &conflict), http.StatusConflict)
+	if conflict.Code != SyncConflictCode || e.remote.getArticle(id).Status != article.StatusReview {
+		t.Fatalf("stale base_updated_at publish should fail cleanly: %+v status=%s", conflict, e.remote.getArticle(id).Status)
+	}
+
+	// 新しい base_updated_at を渡せば承認・公開できる。
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/publish", url.Values{
+		"base_updated_at": {freshAt.Format(time.RFC3339Nano)},
+	}, nil), http.StatusOK)
+	if got := e.remote.getArticle(id); got.Status != article.StatusPublished {
+		t.Fatalf("expected published after matching base_updated_at, got %s", got.Status)
+	}
 }

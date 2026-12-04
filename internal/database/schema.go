@@ -32,6 +32,7 @@ var migrations = []string{
 	schemaV17,
 	schemaV18,
 	schemaV19,
+	schemaV20,
 }
 
 // migrationHooks は SQL だけでは書けないデータの移行。キーのバージョンの SQL を適用した直後に、
@@ -42,6 +43,7 @@ var migrationHooks = map[int]func(ctx context.Context, conn *sqlx.Conn) error{
 	13: addMediaTakenAt,
 	14: addArticleSyncState,
 	15: addPageHierarchy,
+	20: addArticleVersionAndUserActivity,
 }
 
 // addMediaTakenAt は media に撮影日時 taken_at が無ければ足し、未設定の行を登録日時（created_at）で埋める。
@@ -84,22 +86,21 @@ var articleSyncColumns = []columnDef{
 //
 // 列が先に足されている DB でも失敗しないよう、pragma_table_info で有無を確かめてから足す。
 func addArticleSyncState(ctx context.Context, conn *sqlx.Conn) error {
-	return addMissingArticleColumns(ctx, conn, articleSyncColumns)
+	return addMissingColumns(ctx, conn, "articles", articleSyncColumns)
 }
 
-// addMissingArticleColumns は cols のうち articles に無い列を ALTER TABLE ... ADD COLUMN で足す。
-// 既にある列は定義が違っても変えない。
-func addMissingArticleColumns(ctx context.Context, conn *sqlx.Conn, cols []columnDef) error {
+// addMissingColumns はマイグレーションの固定の表名・列定義を使い、既にある列は変更しない。
+func addMissingColumns(ctx context.Context, conn *sqlx.Conn, table string, cols []columnDef) error {
 	for _, col := range cols {
 		var n int
-		if err := conn.GetContext(ctx, &n, `SELECT COUNT(*) FROM pragma_table_info('articles') WHERE name = ?`, col.name); err != nil {
-			return fmt.Errorf("check articles.%s: %w", col.name, err)
+		if err := conn.GetContext(ctx, &n, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, col.name); err != nil {
+			return fmt.Errorf("check %s.%s: %w", table, col.name, err)
 		}
 		if n > 0 {
 			continue
 		}
-		if _, err := conn.ExecContext(ctx, "ALTER TABLE articles ADD COLUMN "+col.name+" "+col.def); err != nil {
-			return fmt.Errorf("add articles.%s: %w", col.name, err)
+		if _, err := conn.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+col.name+" "+col.def); err != nil {
+			return fmt.Errorf("add %s.%s: %w", table, col.name, err)
 		}
 	}
 	return nil
@@ -120,13 +121,23 @@ var pageHierarchyColumns = []columnDef{
 // ADD COLUMN は既存の行を書き換えずに済む（NULL・定数の既定値）ため、表の作り直しは要らない。
 // 列が先に足されている DB でも失敗しないよう、pragma_table_info で有無を確かめてから足す。
 func addPageHierarchy(ctx context.Context, conn *sqlx.Conn) error {
-	if err := addMissingArticleColumns(ctx, conn, pageHierarchyColumns); err != nil {
+	if err := addMissingColumns(ctx, conn, "articles", pageHierarchyColumns); err != nil {
 		return err
 	}
 	if _, err := conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_articles_parent_sort ON articles(parent_id, sort_order)`); err != nil {
 		return fmt.Errorf("index articles.parent_id: %w", err)
 	}
 	return nil
+}
+
+func addArticleVersionAndUserActivity(ctx context.Context, conn *sqlx.Conn) error {
+	if err := addMissingColumns(ctx, conn, "articles", []columnDef{
+		{"version", "INTEGER NOT NULL DEFAULT 1"},
+		{"last_edited_by", "TEXT NOT NULL DEFAULT ''"},
+	}); err != nil {
+		return err
+	}
+	return addMissingColumns(ctx, conn, "users", []columnDef{{"is_active", "INTEGER NOT NULL DEFAULT 1"}})
 }
 
 // importedPagePrefix は WordPress の固定ページの旧 URL（/?page_id=<ID>）。

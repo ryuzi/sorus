@@ -59,7 +59,7 @@ func TestSyncAPIScheduleArticleIsShownFromPublishTime(t *testing.T) {
 	})))
 	id := submitted.Article.ID
 
-	rec := env.call(env.token("desk", auth.RoleEditor), scheduleRequest(id, publishAt))
+	rec := env.call(env.token("desk", auth.RoleEditor), env.latest(scheduleRequest(id, publishAt)))
 	expectSyncStatus(t, rec, http.StatusOK)
 	res := decodeSync[SyncPublishResponse](t, rec)
 	if res.Action != SyncActionScheduleArticle || res.Article.ID != id || res.Article.Status != article.StatusPublished ||
@@ -169,7 +169,7 @@ func TestSyncAPIScheduleArticlePreconditions(t *testing.T) {
 		}
 		expectRefused(t, env.call(editor, SyncRequest{Action: SyncActionScheduleArticle, ArticleID: id}), http.StatusBadRequest, "publish_at", id)
 		// ちょうど1分後は受け付ける。
-		expectSyncStatus(t, env.call(editor, scheduleRequest(id, now.Add(MinScheduleLead))), http.StatusOK)
+		expectSyncStatus(t, env.call(editor, env.latest(scheduleRequest(id, now.Add(MinScheduleLead)))), http.StatusOK)
 	})
 	t.Run("not in review is a conflict", func(t *testing.T) {
 		draft := seedArticle(t, env.db, article.Article{Title: "下書きの記事", Slug: "draft", Status: article.StatusDraft})
@@ -198,7 +198,7 @@ func TestSyncAPIScheduleArticlePreconditions(t *testing.T) {
 	})
 	t.Run("admin can schedule", func(t *testing.T) {
 		id := env.seedReview("管理者の予約", "admin-schedule")
-		expectSyncStatus(t, env.call(env.token("chief-admin", auth.RoleAdmin), scheduleRequest(id, future)), http.StatusOK)
+		expectSyncStatus(t, env.call(env.token("chief-admin", auth.RoleAdmin), env.latest(scheduleRequest(id, future))), http.StatusOK)
 		if a := env.mustGetArticle(id); !article.IsScheduled(a, now) {
 			t.Errorf("article is not scheduled: %s %v", a.Status, a.PublishedAt)
 		}
@@ -223,9 +223,9 @@ func TestSyncAPIUnscheduleArticle(t *testing.T) {
 	editor := env.token("desk", auth.RoleEditor)
 	id := env.seedReview("取り消す記事", "to-unschedule")
 	at := now.Add(2 * time.Hour)
-	expectSyncStatus(t, env.call(editor, scheduleRequest(id, at)), http.StatusOK)
+	expectSyncStatus(t, env.call(editor, env.latest(scheduleRequest(id, at))), http.StatusOK)
 
-	rec := env.call(env.token("chief-admin", auth.RoleAdmin), unscheduleRequest(id))
+	rec := env.call(env.token("chief-admin", auth.RoleAdmin), env.latest(unscheduleRequest(id)))
 	expectSyncStatus(t, rec, http.StatusOK)
 	res := decodeSync[SyncPublishResponse](t, rec)
 	if res.Action != SyncActionUnscheduleArticle || res.Article.Status != article.StatusReview || res.Article.PublishedAt != nil {
@@ -240,7 +240,7 @@ func TestSyncAPIUnscheduleArticle(t *testing.T) {
 	}
 
 	t.Run("not scheduled", func(t *testing.T) {
-		rec := env.call(editor, unscheduleRequest(id))
+		rec := env.call(editor, env.latest(unscheduleRequest(id)))
 		expectSyncStatus(t, rec, http.StatusConflict)
 		if !strings.Contains(syncErrorMessage(t, rec), "校閲待ち") {
 			t.Errorf("message = %s", rec.Body.String())
@@ -249,16 +249,16 @@ func TestSyncAPIUnscheduleArticle(t *testing.T) {
 	t.Run("visible article stays visible", func(t *testing.T) {
 		visible := seedArticle(t, env.db, article.Article{Title: "公開中の記事", Slug: "visible-stays", Status: article.StatusPublished,
 			PublishedAt: ptrTime(now.Add(-time.Hour))})
-		expectSyncStatus(t, env.call(editor, unscheduleRequest(visible)), http.StatusConflict)
+		expectSyncStatus(t, env.call(editor, env.latest(unscheduleRequest(visible))), http.StatusConflict)
 		if a := env.mustGetArticle(visible); !article.IsVisible(a, now) {
 			t.Errorf("visible article changed: %s %v", a.Status, a.PublishedAt)
 		}
 	})
 	t.Run("publish time passed", func(t *testing.T) {
 		again := env.seedReview("時刻を過ぎた予約", "passed")
-		expectSyncStatus(t, env.call(editor, scheduleRequest(again, at)), http.StatusOK)
+		expectSyncStatus(t, env.call(editor, env.latest(scheduleRequest(again, at))), http.StatusOK)
 		setClock(t, at.Add(time.Minute))
-		rec := env.call(editor, unscheduleRequest(again))
+		rec := env.call(editor, env.latest(unscheduleRequest(again)))
 		expectSyncStatus(t, rec, http.StatusConflict)
 		if !strings.Contains(syncErrorMessage(t, rec), "すでに公開") {
 			t.Errorf("message = %s", rec.Body.String())
@@ -279,8 +279,8 @@ func TestSyncAPIFetchPendingScheduled(t *testing.T) {
 	review := env.seedReview("校閲待ちの記事", "waiting")
 	later := env.seedReview("あとの予約", "later")
 	sooner := env.seedReview("さきの予約", "sooner")
-	expectSyncStatus(t, env.call(editor, scheduleRequest(later, now.Add(48*time.Hour))), http.StatusOK)
-	expectSyncStatus(t, env.call(editor, scheduleRequest(sooner, now.Add(3*time.Hour))), http.StatusOK)
+	expectSyncStatus(t, env.call(editor, env.latest(scheduleRequest(later, now.Add(48*time.Hour)))), http.StatusOK)
+	expectSyncStatus(t, env.call(editor, env.latest(scheduleRequest(sooner, now.Add(3*time.Hour)))), http.StatusOK)
 	seedArticle(t, env.db, article.Article{Title: "公開中の記事", Status: article.StatusPublished, PublishedAt: ptrTime(now.Add(-time.Hour))})
 
 	rec := env.call(editor, SyncRequest{Action: SyncActionFetchPending})
@@ -419,7 +419,7 @@ func TestRemoteScheduleFromDesktop(t *testing.T) {
 	inbox := editor.get("/admin/manuscripts")
 	expectStatus(t, inbox, http.StatusOK)
 	expectContains(t, inbox.Body, "日時を決めて予約", `type="datetime-local"`, `name="publish_at"`, `value="2026-11-01T11:00"`,
-		`min="2026-11-01T10:01"`, `data-remote-schedule-form="`+id+`"`, "公開サーバーで公開する", "/static/js/remote_sync.js")
+		`min="2026-11-01T10:01"`, `data-remote-schedule-form="`+id+`"`, "data-server-updated-at=", "公開サーバーで公開する", "/static/js/remote_sync.js")
 	if strings.Contains(inbox.Body, "公開サーバーを更新すると") {
 		t.Error("inbox shows the update note for a server that supports scheduling")
 	}
@@ -447,7 +447,10 @@ func TestRemoteScheduleFromDesktop(t *testing.T) {
 		PublishAt time.Time      `json:"publish_at"`
 		Label     string         `json:"label"`
 	}
-	expectStatus(t, editor.postJSON(path, url.Values{"publish_at": {"2026-11-03T09:00"}}, &scheduled), http.StatusOK)
+	expectStatus(t, editor.postJSON(path, url.Values{
+		"publish_at":      {"2026-11-03T09:00"},
+		"base_updated_at": {env.remote.mustGetArticle(id).UpdatedAt.Format(time.RFC3339Nano)},
+	}, &scheduled), http.StatusOK)
 	wantAt := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC) // 日本時間の 11月3日 9:00
 	if scheduled.Label != "予約: 11月3日 9:00" || !scheduled.PublishAt.Equal(wantAt) || !strings.Contains(scheduled.Message, "11月3日 9:00") {
 		t.Errorf("schedule = %+v", scheduled)
@@ -484,7 +487,9 @@ func TestRemoteScheduleFromDesktop(t *testing.T) {
 		Message string         `json:"message"`
 		Article SyncArticleRef `json:"article"`
 	}
-	expectStatus(t, editor.postJSON(unschedule, nil, &cancelled), http.StatusOK)
+	expectStatus(t, editor.postJSON(unschedule, url.Values{
+		"base_updated_at": {env.remote.mustGetArticle(id).UpdatedAt.Format(time.RFC3339Nano)},
+	}, &cancelled), http.StatusOK)
 	if cancelled.Article.Status != article.StatusReview || cancelled.Message != "予約を取り消し、校閲待ちに戻しました" {
 		t.Errorf("unschedule = %+v", cancelled)
 	}
@@ -498,8 +503,13 @@ func TestRemoteScheduleFromDesktop(t *testing.T) {
 	}
 
 	t.Run("publishing a scheduled article now is a conflict", func(t *testing.T) {
-		expectStatus(t, editor.postJSON(path, url.Values{"publish_at": {"2026-11-03T09:00"}}, nil), http.StatusOK)
-		res := editor.postJSON("/admin/remote/pending/"+id+"/publish", nil, nil)
+		expectStatus(t, editor.postJSON(path, url.Values{
+			"publish_at":      {"2026-11-03T09:00"},
+			"base_updated_at": {env.remote.mustGetArticle(id).UpdatedAt.Format(time.RFC3339Nano)},
+		}, nil), http.StatusOK)
+		res := editor.postJSON("/admin/remote/pending/"+id+"/publish", url.Values{
+			"base_updated_at": {env.remote.mustGetArticle(id).UpdatedAt.Format(time.RFC3339Nano)},
+		}, nil)
 		expectStatus(t, res, http.StatusBadGateway)
 		if a := env.remote.mustGetArticle(id); !article.IsScheduled(a, clockNow()) {
 			t.Errorf("scheduled article was published now: %s %v", a.Status, a.PublishedAt)
@@ -515,7 +525,7 @@ func TestRemoteSchedulePartials(t *testing.T) {
 	if err := env.server.echo.Renderer.Render(&buf, "remote_pending_panel", page{Lang: "ja"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	expectContains(t, buf.String(), "承認して本番公開", "日時を決めて予約", `type="datetime-local"`, `name="publish_at"`,
+	expectContains(t, buf.String(), "公開サーバーで公開する", "日時を決めて予約", `type="datetime-local"`, `name="publish_at"`,
 		"data-remote-schedule-template", `id="remote-sync-modal-schedule"`, "data-remote-scheduled-list", "公開サーバーで予約中の記事",
 		`data-unschedule-label="予約を取り消す"`, "data-remote-schedule-note")
 
@@ -527,7 +537,7 @@ func TestRemoteSchedulePartials(t *testing.T) {
 
 	res := env.newClient().get("/static/js/remote_sync.js")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "/schedule'", "/admin/remote/scheduled/", "/unschedule'", "data-remote-unschedule", "sorus.postJSON(")
+	expectContains(t, res.Body, "/schedule'", "/admin/remote/scheduled/", "/unschedule'", "data-remote-unschedule", "data-server-updated-at", "base_updated_at", "sorus.postJSON(")
 	// CSRF トークンは共通部品（sorus_common.js）の要求が付ける。
 	expectContains(t, env.newClient().get("/static/js/sorus_common.js").Body, "X-CSRF-Token")
 }
@@ -717,5 +727,51 @@ func TestRemoteCanScheduleCachesPerConfig(t *testing.T) {
 	remoteScheduleProbes.Unlock()
 	if cached {
 		t.Error("an unreachable server was cached")
+	}
+}
+
+// TestRemoteScheduleManuscriptsHTMLRoundTrip は、「届いた原稿」HTML に描画された
+// data-server-updated-at（ナノ秒保持）をそのまま使って未取得原稿の予約・予約取り消しを往復できることを確かめる。
+func TestRemoteScheduleManuscriptsHTMLRoundTrip(t *testing.T) {
+	env := newRemoteEnv(t)
+	now := time.Date(2026, 11, 1, 10, 0, 0, 345678912, jst)
+	setClock(t, now)
+	env.configure("sato", auth.RoleEditor)
+	editor := env.local.loggedIn(chief)
+
+	id := seedArticle(t, env.remote.db, article.Article{
+		Title: "HTML往復予約テスト", Slug: "html-roundtrip-sched", ContentMarkdown: "本文",
+		Status: article.StatusReview, AuthorID: studentA.ID,
+	})
+	initialAt := time.Date(2026, 11, 1, 0, 15, 0, 654321987, time.UTC)
+	if _, err := env.remote.db.Exec(`UPDATE articles SET updated_at = ? WHERE id = ?`, initialAt, id); err != nil {
+		t.Fatal(err)
+	}
+
+	inbox := editor.get("/admin/manuscripts")
+	expectStatus(t, inbox, http.StatusOK)
+	schedBase := extractHTMLTagAttr(t, inbox.Body, `data-remote-schedule-form="`+id+`"`, "data-server-updated-at")
+	if !strings.Contains(schedBase, ".654321987Z") {
+		t.Fatalf("schedule form data-server-updated-at = %q, want RFC3339Nano", schedBase)
+	}
+
+	future := now.In(jst).Add(48 * time.Hour).Format("2006-01-02T15:04")
+	expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/schedule", url.Values{
+		"publish_at":      {future},
+		"base_updated_at": {schedBase},
+	}, nil), http.StatusOK)
+
+	inbox = editor.get("/admin/manuscripts")
+	expectStatus(t, inbox, http.StatusOK)
+	unschedBase := extractHTMLTagAttr(t, inbox.Body, `data-remote-unschedule="`+id+`"`, "data-server-updated-at")
+	if !strings.Contains(unschedBase, ".345678912Z") {
+		t.Fatalf("unschedule button data-server-updated-at = %q, want RFC3339Nano", unschedBase)
+	}
+
+	expectStatus(t, editor.postJSON("/admin/remote/scheduled/"+id+"/unschedule", url.Values{
+		"base_updated_at": {unschedBase},
+	}, nil), http.StatusOK)
+	if a := env.remote.mustGetArticle(id); a.Status != article.StatusReview || a.PublishedAt != nil {
+		t.Fatalf("after unschedule = status:%s pub:%v", a.Status, a.PublishedAt)
 	}
 }

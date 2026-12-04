@@ -1,4 +1,4 @@
-// 記事フォームの入力を端末内へ退避し、通信断や誤離脱のあとに復元できるようにする。
+// 記事フォームの入力をこのブラウザ内へ退避し、通信断や誤離脱のあとに復元できるようにする。
 (function () {
   'use strict';
   var T = window.sorusT || function (key) { return key; };
@@ -35,6 +35,14 @@
     if (mobileStatus) mobileStatus.textContent = message;
   }
 
+  // updateDraftIndicator は統合ステータスバー（#edit-status-draft-value）の書きかけ下書きの有無を更新する。
+  var draftValue = document.getElementById('edit-status-draft-value');
+  function updateDraftIndicator(has) {
+    if (!draftValue) return;
+    var label = has ? draftValue.getAttribute('data-exists') : draftValue.getAttribute('data-none');
+    if (label !== null) draftValue.textContent = label;
+  }
+
   function readFields() {
     var values = {};
     fields.forEach(function (name) {
@@ -48,7 +56,7 @@
     var values = readFields();
     if (pendingChoice || submitting) return;
     var dirty = fields.some(function(name) { return values[name] !== current[name]; });
-    if (!dirty) { try { localStorage.removeItem(key); } catch (_) {} setStatus(''); return; }
+    if (!dirty) { try { localStorage.removeItem(key); } catch (_) {} setStatus(''); updateDraftIndicator(false); return; }
     var old = readDraft();
     values.token = token;
     values.savedAt = Date.now();
@@ -56,6 +64,7 @@
     try {
       window.localStorage.setItem(key, JSON.stringify(values));
       setStatus(message('Saved', T('offline_status_saved')));
+      updateDraftIndicator(true);
     } catch (_) {
       setStatus(message('Unavailable', T('offline_status_unavailable')));
     }
@@ -87,7 +96,7 @@
     if (banner) banner.classList.remove('hidden');
   }
 
-  // ---- 差分の表示: 現在のフォーム値（サーバーから読んだ内容）と端末の下書きを比べる ----
+  // ---- 差分の表示: 現在のフォーム値（サーバーから読んだ内容）とこのブラウザの下書きを比べる ----
   // 文言はバナーの data-msg-* / data-label-* 属性（テンプレートが辞書から埋め込む）から読む。
   // 下書きは利用者の入力なので、DOM へは必ず textContent で入れる（HTML 文字列として解釈させない）。
   var diffToggle = document.getElementById('offline-draft-diff-toggle');
@@ -129,7 +138,7 @@
   }
 
   // lineDiff は行単位の差分を [{op: ' ' | '-' | '+', text}] で返す。前後の共通行を除いた残りを LCS で比べ、
-  // 大きすぎる場合は「消える行のあとに加わる行」をまとめて示す（端末の負荷を抑える）。
+  // 大きすぎる場合は「消える行のあとに加わる行」をまとめて示す（このブラウザの負荷を抑える）。
   function lineDiff(before, after) {
     var a = normalizeNewlines(before).split('\n');
     var b = normalizeNewlines(after).split('\n');
@@ -292,6 +301,7 @@
         var title = document.getElementById('offline-draft-banner-title');
         if (title && draftBase < serverUpdatedAt) title.textContent = title.dataset.conflictTitle || message('Conflict', T('offline_conflict'));
         showRestoreBanner(existingDraft);
+        updateDraftIndicator(true);
       }
     }
   }
@@ -328,6 +338,7 @@
       setDiffOpen(false);
       if (banner) banner.classList.add('hidden');
       setStatus('');
+      updateDraftIndicator(false);
     });
   });
 

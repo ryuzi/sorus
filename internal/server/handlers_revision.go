@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html/template"
@@ -121,7 +122,7 @@ func (s *Server) handleRevisionDiff(c echo.Context) error {
 		Changed:   ai.HasChanges(body) || ai.HasChanges(title),
 		CSRFToken: csrfToken(c),
 	}
-	if data.Changed && (canPublish(currentUser(c)) || !requiresPublisher(a.Status)) {
+	if data.Changed && (canPublish(currentUser(c)) || (!requiresPublisher(a.Status) && a.AuthorID == currentUser(c).ID)) && !a.IsCheckedOut(clockNow()) {
 		info, err := s.locker.Check(c.Request().Context(), id, currentUser(c).ID)
 		data.CanRestore = err == nil && (!info.IsLocked || info.IsOwnLock)
 	}
@@ -131,10 +132,22 @@ func (s *Server) handleRevisionDiff(c echo.Context) error {
 // handleRevisionRestore は記事のタイトルと本文を第 :num 版の内容に戻す。状態（公開中など）は変えない。
 //
 // 復元の前に現在の内容をリビジョンとして残すため、復元自体もいつでも元に戻せる。
-// 他のユーザーが編集中なら 409、公開中・予約中の記事を執筆者が復元しようとした場合は 403 を返す。
+// 他のユーザーが編集中なら 409、権限が無い執筆者が復元しようとした場合は 403 を返す。
 func (s *Server) handleRevisionRestore(c echo.Context) (err error) {
 	id := c.Param("id")
 	user := currentUser(c)
+	force := canTakeoverCheckout(c, user)
+
+	a, _, err := s.articleRevision(c)
+	if err != nil {
+		return err
+	}
+	if err := requireArticleAccess(user, a, false); err != nil {
+		return err
+	}
+	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
+		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "復元"))
+	}
 
 	info, release, err := s.lockForAction(c, id)
 	if errors.Is(err, lock.ErrAlreadyLocked) {
@@ -148,20 +161,45 @@ func (s *Server) handleRevisionRestore(c echo.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if requiresPublisher(a.Status) && !canPublish(user) {
-		return echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事を変更できるのは編集長・管理者だけです")
+	if err := requireArticleAccess(user, a, false); err != nil {
+		return err
+	}
+	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
+		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "復元"))
+	}
+	read := *a
+	if !checkBaseVersion(c, &read) {
+		return s.workflowError(c, id, http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため復元できません")
 	}
 
 	contentChanged := a.Title != rev.Title || a.ContentMarkdown != rev.ContentMarkdown
 	wasPublished := article.ViewStatus(a, clockNow()) == article.StatusPublished
-	s.snapshot(c, a, "復元前の自動保存")
 	a.Title = rev.Title
 	a.ContentMarkdown = rev.ContentMarkdown
-	if err := s.articles.Save(a); err != nil {
+	a.LastEditedBy = user.ID
+	clearCheckout := force && read.IsCheckedOut(clockNow())
+	inTx := func(txCtx context.Context, conn *sqlx.Conn, now time.Time) error {
+		if clearCheckout {
+			if err := clearCheckoutInTx(txCtx, conn, a.ID); err != nil {
+				return err
+			}
+		}
+		if _, _, err := revision.SnapshotIn(txCtx, conn, now, &read, user.ID, "復元前の自動保存"); err != nil {
+			return err
+		}
+		return nil
+	}
+	if err := s.articles.SaveIfUnchanged(a, &read, inTx); err != nil {
+		if errors.Is(err, article.ErrChanged) {
+			return s.workflowError(c, id, http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため復元できません")
+		}
 		if errors.Is(err, article.ErrInvalid) {
 			return s.workflowError(c, id, http.StatusUnprocessableEntity, "この版は復元できません")
 		}
 		return err
+	}
+	if clearCheckout {
+		a.CheckedOutBy, a.CheckedOutClient, a.CheckedOutAt = "", "", nil
 	}
 	s.reindexArticle(c, id)
 	s.snapshot(c, a, fmt.Sprintf("第%d版から復元", rev.RevisionNum))

@@ -291,13 +291,13 @@ func TestProposalDiscard(t *testing.T) {
 	if err := lock.NewLocker(env.db, 0).Release(context.Background(), id, studentB.ID); err != nil {
 		t.Fatal(err)
 	}
-	yamada := env.loggedIn(studentA)
-	yamada.get("/admin/articles/" + id + "/edit")
+	desk := env.loggedIn(chief)
+	desk.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, suzuki.postForm("/admin/articles/"+id+"/proposal/discard", url.Values{"proposal_id": {newer.ID}}), http.StatusConflict)
 	if loadProposal(t, env.db, id) == nil {
 		t.Fatal("proposal discarded while another user is editing")
 	}
-	if err := lock.NewLocker(env.db, 0).Release(context.Background(), id, studentA.ID); err != nil {
+	if err := lock.NewLocker(env.db, 0).Release(context.Background(), id, chief.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -526,10 +526,10 @@ func TestTranslationProposalWarnsWhenSourceChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 山田さんが原文を直す（翻訳は要更新になる）。
-	yamada := env.loggedIn(studentA)
+	// 編集長が原文を直す（翻訳は要更新になる）。
+	desk := env.loggedIn(chief)
 	ja := env.mustGetArticle(jaID)
-	expectRedirect(t, yamada.postForm("/admin/articles/"+jaID, proposalForm(ja, ja.Title, "直した原文", "", "", "draft")), "/admin/articles/"+jaID+"/edit")
+	expectRedirect(t, desk.postForm("/admin/articles/"+jaID, proposalForm(ja, ja.Title, "直した原文", "", "", "draft")), "/admin/articles/"+jaID+"/edit")
 	if en := env.mustGetArticle(enID); !en.IsOutdated {
 		t.Fatal("translation is not outdated after the source changed")
 	}

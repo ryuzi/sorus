@@ -410,11 +410,11 @@ func TestScheduledSetForgetsDeletedAndUnscheduledArticles(t *testing.T) {
 	sync := newSyncEnv(t)
 	editor := sync.token("desk", auth.RoleEditor)
 	id := sync.seedReview("同期で予約して取り消す", "sync-unschedule")
-	expectSyncStatus(t, sync.call(editor, scheduleRequest(id, time.Now().UTC().Add(2*time.Hour))), http.StatusOK)
+	expectSyncStatus(t, sync.call(editor, sync.latest(scheduleRequest(id, time.Now().UTC().Add(2*time.Hour)))), http.StatusOK)
 	if _, ok := scheduledSetIn(t, sync.testEnv)[id]; !ok {
 		t.Fatal("schedule_article did not add the article to the scheduled set")
 	}
-	expectSyncStatus(t, sync.call(editor, unscheduleRequest(id)), http.StatusOK)
+	expectSyncStatus(t, sync.call(editor, sync.latest(unscheduleRequest(id))), http.StatusOK)
 	if _, ok := scheduledSetIn(t, sync.testEnv)[id]; ok {
 		t.Error("unschedule_article left the article in the scheduled set")
 	}
@@ -429,7 +429,7 @@ func TestPublicServerForgetsScheduledArticleOnceVisible(t *testing.T) {
 	publishAt := time.Now().UTC().Add(1500 * time.Millisecond)
 	setClock(t, publishAt.Add(-time.Hour))
 	id := env.seedReview("公開サーバーで予約", "public-scheduled")
-	expectSyncStatus(t, env.call(env.token("desk", auth.RoleEditor), scheduleRequest(id, publishAt)), http.StatusOK)
+	expectSyncStatus(t, env.call(env.token("desk", auth.RoleEditor), env.latest(scheduleRequest(id, publishAt))), http.StatusOK)
 	if got, ok := scheduledSetIn(t, env.testEnv)[id]; !ok || !got.Equal(publishAt) {
 		t.Fatalf("scheduled set[%s] = %v (%v), want %v", id, got, ok, publishAt)
 	}

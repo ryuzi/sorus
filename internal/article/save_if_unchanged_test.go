@@ -7,6 +7,39 @@ import (
 	"time"
 )
 
+// 2 回の保存が同じ updated_at で記録された場合でも、古い読み取りからは保存できない。
+func TestConditionalSaveWithIdenticalTimestamps(t *testing.T) {
+	for _, transfer := range []bool{false, true} {
+		name := "SaveIfUnchanged"
+		if transfer {
+			name = "SaveTransfer"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, db := newTestService(t)
+			a := mustSave(t, s, newArticle("Original", "article", "first"))
+			stale := *a
+			a.ContentMarkdown = "second"
+			mustSave(t, s, a)
+			if _, err := db.Exec("UPDATE articles SET updated_at = ? WHERE id = ?", stale.UpdatedAt, a.ID); err != nil {
+				t.Fatal(err)
+			}
+			next := stale
+			var err error
+			if transfer {
+				err = s.SaveTransfer(t.Context(), &next, &stale, true, nil, nil)
+			} else {
+				err = s.SaveIfUnchanged(&next, &stale, nil)
+			}
+			if !errors.Is(err, ErrChanged) {
+				t.Fatalf("save from older version with identical timestamp: got %v, want ErrChanged", err)
+			}
+			if got := mustGet(t, s, a.ID); got.ContentMarkdown != "second" {
+				t.Fatalf("stored content = %q, want second", got.ContentMarkdown)
+			}
+		})
+	}
+}
+
 // SaveIfUnchanged は、保存済みの記事の状態と更新日時が読み込んだときと同じときだけ保存する。確かめと保存は同じ書き込みの中で
 // 行い、違えば（記事が無いときも）何も変えずに ErrChanged を返す。
 func TestSaveIfUnchanged(t *testing.T) {

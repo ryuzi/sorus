@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,8 +42,10 @@ import (
 const (
 	// maxSyncImages は submit_draft の1回の要求で受け付ける画像の数。1枚の画像は原寸と3サイズの4ファイルになる。
 	maxSyncImages = 64
-	// maxPendingArticles は fetch_pending が1回に返す記事数の上限。
+	// maxPendingArticles は fetch_pending / fetch_published が1回に返す記事数の上限。
 	maxPendingArticles = 200
+	// defaultPublishedLimit は fetch_published で limit を省略したときの既定件数。
+	defaultPublishedLimit = 50
 	// maxSettingRunes はサイト基本設定（解析タグ以外）の各項目の最大文字数。
 	maxSettingRunes = 1000
 	// maxAnalyticsTagRunes は解析タグの最大文字数。
@@ -100,8 +104,11 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionReleaseCheckout: auth.CanFetchPending,
 	SyncActionResolveProposal: auth.CanFetchPending,
 	SyncActionFetchProposal:   auth.CanFetchPending,
-	// 下書き・校閲待ちの記事1件の取り込みは、提出できる立場（writer, editor, admin）ならできる（公開中の記事は返さない）。
-	SyncActionPullArticle: auth.CanSubmitDraft,
+	// 記事1件の取り込み・公開済み一覧・改訂案の提出は、提出できる立場（writer, editor, admin）ならできる。
+	// （予約中の記事の pull_article は編集者以上だけ。公開済み・予約中記事への writer の変更案は Proposal として保存する。）
+	SyncActionPullArticle:    auth.CanSubmitDraft,
+	SyncActionFetchPublished: auth.CanSubmitDraft,
+	SyncActionSubmitProposal: auth.CanSubmitDraft,
 	// 公開サーバーが数えた読者の数字の読み出し（handlers_sync_analytics.go）は、公開を決める立場（editor, admin）に限る。
 	// PC の sorus も同じ判定で、数字を読めない招待かを送る前に確かめる（analytics_remote.go）。
 	SyncActionAnalyticsReport: auth.CanPublish,
@@ -244,6 +251,10 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			return s.syncFetchProposal(c, req)
 		case SyncActionPullArticle:
 			return s.syncPullArticle(c, claims, req)
+		case SyncActionFetchPublished:
+			return s.syncFetchPublished(c, req)
+		case SyncActionSubmitProposal:
+			return s.syncStageProposal(c, claims, req, SyncActionSubmitProposal)
 		case SyncActionAnalyticsReport:
 			return s.syncAnalyticsReport(c, req)
 		default: // SyncActionSyncSettings（syncPermissions に無い action は上で拒否している）
@@ -439,34 +450,52 @@ func (s *Server) syncSubmitDraft(c echo.Context, claims *auth.Claims, req *SyncR
 	return s.syncSaveRemoteArticle(c, claims, req, false, SyncActionSubmitDraft)
 }
 
-func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req *SyncRequest, publish bool, responseAction string) error {
+type parsedSyncPayload struct {
+	in            *SyncArticle
+	id            string
+	title         string
+	kind          article.Kind
+	featuredImage *string
+}
+
+// parseSyncArticlePayload validates common SyncRequest.Article fields and attached images.
+func (s *Server) parseSyncArticlePayload(req *SyncRequest) (parsedSyncPayload, error) {
 	in := req.Article
 	if in == nil {
-		return echo.NewHTTPError(http.StatusBadRequest, "article を指定してください")
+		return parsedSyncPayload{}, echo.NewHTTPError(http.StatusBadRequest, "article を指定してください")
 	}
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "タイトルを入力してください")
+		return parsedSyncPayload{}, echo.NewHTTPError(http.StatusUnprocessableEntity, "タイトルを入力してください")
 	}
 	id := strings.TrimSpace(in.ID)
 	if id != "" && !syncArticleIDPattern.MatchString(id) {
-		return echo.NewHTTPError(http.StatusBadRequest, "記事 ID の形式が正しくありません")
+		return parsedSyncPayload{}, echo.NewHTTPError(http.StatusBadRequest, "記事 ID の形式が正しくありません")
 	}
 	kind := article.Kind(strings.TrimSpace(string(in.Kind)))
 	if kind != "" && !kind.Valid() {
-		return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("未対応の kind です: %q（post か page を指定してください）", in.Kind))
+		return parsedSyncPayload{}, echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("未対応の kind です: %q（post か page を指定してください）", in.Kind))
 	}
 	var featuredImage *string
 	if in.FeaturedImageURL != nil {
 		u := strings.TrimSpace(*in.FeaturedImageURL)
 		if !validFeaturedImageURL(u) {
-			return echo.NewHTTPError(http.StatusUnprocessableEntity, "featured_image_url の形式が正しくありません（/ で始まるパスか http(s) の URL を指定してください）")
+			return parsedSyncPayload{}, echo.NewHTTPError(http.StatusUnprocessableEntity, "featured_image_url の形式が正しくありません（/ で始まるパスか http(s) の URL を指定してください）")
 		}
 		featuredImage = &u
 	}
 	if err := s.validateSyncImages(req.Images); err != nil {
+		return parsedSyncPayload{}, err
+	}
+	return parsedSyncPayload{in: in, id: id, title: title, kind: kind, featuredImage: featuredImage}, nil
+}
+
+func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req *SyncRequest, publish bool, responseAction string) error {
+	p, err := s.parseSyncArticlePayload(req)
+	if err != nil {
 		return err
 	}
+	in, title, id, kind, featuredImage := p.in, p.title, p.id, p.kind, p.featuredImage
 
 	ctx := c.Request().Context()
 	userID, err := s.syncUser(ctx, claims)
@@ -487,9 +516,13 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 			return err
 		}
 	}
-	a := &article.Article{ID: id, AuthorID: userID, CategoryID: catID}
+	a := &article.Article{ID: id, AuthorID: userID, LastEditedBy: userID, CategoryID: catID}
 	var read *article.Article
+	expectedFP := req.BaseFingerprint
 	if existing != nil {
+		if !publish && existing.Status == article.StatusPublished && !auth.CanPublish(claims.Role) {
+			return s.syncStageProposal(c, claims, req, responseAction)
+		}
 		if err := checkSyncEditable(existing, publish); err != nil {
 			return err
 		}
@@ -508,12 +541,18 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
 			return err
 		}
-		// 公開サーバーにある記事は、PC が最後に送った・取り込んだときの版（base_updated_at）を必ず確かめる。版が無い（PC が
-		// 公開サーバーのこの記事を知らない）か、その後に変わっていれば、上書きせずに今の内容を返して PC で選んでもらう。
+		stored, serr := storedSyncArticle(ctx, s.db, a.ID)
+		if serr != nil {
+			return serr
+		}
+		readFP := stored.fingerprint()
+		// 公開サーバーにある記事は、PC が最後に送った・取り込んだときの版（base_updated_at と base_fingerprint）を確かめる。版が無い
+		// （PC が公開サーバーのこの記事を知らない）か、その後に変わっていれば、上書きせずに今の内容を返して PC で選んでもらう。
 		// ただし全文送信で版が無く、送られた記事の指紋が保存済みと一致すれば（失うものが無い）、競合にせず受理する。
 		if req.BaseUpdatedAt == nil || !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
 			if publish && in.Status != "" && req.BaseUpdatedAt == nil {
-				if stored, serr := storedSyncArticle(ctx, s.db, a.ID); serr == nil && in.fingerprint() != "" && in.fingerprint() == stored.fingerprint() {
+				if in.fingerprint() != "" && readFP != "" && in.fingerprint() == readFP &&
+					(req.BaseFingerprint == "" || req.BaseFingerprint == readFP) {
 					// Accept the identical full send so the PC can create its baseline.
 				} else {
 					return s.syncConflict(c, a)
@@ -521,9 +560,15 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 			} else {
 				return s.syncConflict(c, a)
 			}
+		} else if req.BaseFingerprint != "" && req.BaseFingerprint != readFP {
+			return s.syncConflict(c, a)
+		}
+		if expectedFP == "" {
+			expectedFP = readFP
 		}
 		original := *a
 		read = &original
+		a.LastEditedBy = userID
 		if catID != 0 {
 			a.CategoryID = catID
 		}
@@ -631,7 +676,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if err != nil {
 			return err
 		}
-		if req.BaseFingerprint != "" && req.BaseFingerprint != cur.fingerprint() {
+		if expectedFP == "" || expectedFP != cur.fingerprint() {
 			return article.ErrChanged
 		}
 		return checkSyncCheckout(&article.Article{CheckedOutBy: cur.CheckedOutBy, CheckedOutClient: cur.CheckedOutClient, CheckedOutAt: cur.CheckedOutAt}, syncActorName(claims), req.ClientID, req.Force, now)
@@ -832,21 +877,21 @@ func (s *Server) syncFetchPending(c echo.Context) error {
 	articles := []SyncPendingArticle{}
 	err := s.db.SelectContext(ctx, &articles, syncPendingSelect+`WHERE a.status = ?
 		ORDER BY julianday(a.updated_at), a.id
-		LIMIT ?`, article.StatusReview, maxPendingArticles)
+		LIMIT ?`, article.StatusReview, maxPendingArticles+1)
 	if err != nil {
 		return fmt.Errorf("server: sync fetch pending: %w", err)
 	}
 	scheduled := []SyncPendingArticle{}
 	err = s.db.SelectContext(ctx, &scheduled, syncPendingSelect+`WHERE `+article.ScheduledCondition+`
 		ORDER BY julianday(a.published_at), a.id
-		LIMIT ?`, article.StatusPublished, clockNow().UTC(), maxPendingArticles)
+		LIMIT ?`, article.StatusPublished, clockNow().UTC(), maxPendingArticles+1)
 	if err != nil {
 		return fmt.Errorf("server: sync fetch pending: scheduled: %w", err)
 	}
 	drafts := []SyncPendingArticle{}
 	err = s.db.SelectContext(ctx, &drafts, syncPendingSelect+`WHERE a.status = ?
 		ORDER BY julianday(a.updated_at), a.id
-		LIMIT ?`, article.StatusDraft, maxPendingArticles)
+		LIMIT ?`, article.StatusDraft, maxPendingArticles+1)
 	if err != nil {
 		return fmt.Errorf("server: sync fetch pending: drafts: %w", err)
 	}
@@ -855,9 +900,16 @@ func (s *Server) syncFetchPending(c echo.Context) error {
 	err = s.db.SelectContext(ctx, &proposals, syncPendingSelect+`WHERE `+liveCond+`
 		AND EXISTS (SELECT 1 FROM settings st WHERE st.key = ? || a.id)
 		ORDER BY julianday(a.updated_at), a.id
-		LIMIT ?`, append(liveArgs, mcp.ProposalKeyPrefix, maxPendingArticles)...)
+		LIMIT ?`, append(liveArgs, mcp.ProposalKeyPrefix, maxPendingArticles+1)...)
 	if err != nil {
 		return fmt.Errorf("server: sync fetch pending: proposals: %w", err)
+	}
+	hasMore := false
+	for _, list := range []*[]SyncPendingArticle{&articles, &scheduled, &drafts, &proposals} {
+		if len(*list) > maxPendingArticles {
+			*list = (*list)[:maxPendingArticles]
+			hasMore = true
+		}
 	}
 	now := clockNow()
 	for _, list := range [][]SyncPendingArticle{articles, scheduled, drafts, proposals} {
@@ -883,7 +935,231 @@ func (s *Server) syncFetchPending(c echo.Context) error {
 		}
 	}
 	return c.JSON(http.StatusOK, SyncPendingResponse{Action: SyncActionFetchPending, Articles: articles, Scheduled: scheduled,
-		Drafts: drafts, Proposals: live})
+		Drafts: drafts, Proposals: live, HasMore: hasMore})
+}
+
+// syncFetchPublished は公開中（予約中を除く）の記事を limit・offset・q で絞り込んで返す。
+func (s *Server) syncFetchPublished(c echo.Context, req *SyncRequest) error {
+	limit := req.Limit
+	if limit <= 0 {
+		limit = defaultPublishedLimit
+	} else if limit > maxPendingArticles {
+		limit = maxPendingArticles
+	}
+	offset := max(req.Offset, 0)
+	now := clockNow().UTC()
+	where, args := article.StatusCondition(article.StatusPublished, now)
+	if q := strings.TrimSpace(req.Query); q != "" {
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
+		like := "%" + escaped + "%"
+		where += ` AND (a.title LIKE ? ESCAPE '\' OR a.slug LIKE ? ESCAPE '\')`
+		args = append(args, like, like)
+	}
+	args = append(args, limit+1, offset)
+	articles := []SyncPendingArticle{}
+	err := s.db.SelectContext(c.Request().Context(), &articles, syncPendingSelect+`WHERE `+where+`
+		ORDER BY julianday(COALESCE(a.published_at, a.updated_at)) DESC, julianday(a.updated_at) DESC, a.id
+		LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return fmt.Errorf("server: sync fetch published: %w", err)
+	}
+	hasMore := len(articles) > limit
+	if hasMore {
+		articles = articles[:limit]
+	}
+	for i := range articles {
+		if err := s.decorateSyncPending(c, &articles[i], now); err != nil {
+			return err
+		}
+		articles[i].PendingProposal.dropContents()
+	}
+	return c.JSON(http.StatusOK, SyncPublishedResponse{
+		Action:   SyncActionFetchPublished,
+		Articles: articles,
+		HasMore:  hasMore,
+	})
+}
+
+// syncStageProposal は公開中・予約中（または校閲待ち）の記事に対する改訂案を mcp.Proposal として保存する。
+// 公開サーバーの本番記事は書き換えず、編集者が「変更案」一覧で差分を確認して採用・公開できるようにする。
+func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *SyncRequest, responseAction string) error {
+	p, err := s.parseSyncArticlePayload(req)
+	if err != nil {
+		return err
+	}
+	in, title, id, kind, featuredImage := p.in, p.title, p.id, p.kind, p.featuredImage
+	if id == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "article_id を指定してください")
+	}
+	groupID := strings.TrimSpace(in.TranslationGroupID)
+	if groupID != "" && !syncArticleIDPattern.MatchString(groupID) {
+		return echo.NewHTTPError(http.StatusBadRequest, "translation_group_id の形式が正しくありません")
+	}
+	sourceID := strings.TrimSpace(in.SourceArticleID)
+	if sourceID != "" && !syncArticleIDPattern.MatchString(sourceID) {
+		return echo.NewHTTPError(http.StatusBadRequest, "source_article_id の形式が正しくありません")
+	}
+
+	ctx := c.Request().Context()
+	userID, err := s.syncUser(ctx, claims)
+	if err != nil {
+		return err
+	}
+	catID, err := s.syncCategoryID(ctx, in.Category)
+	if err != nil {
+		return err
+	}
+
+	release, err := s.lockForSync(ctx, id, userID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	a, err := s.articles.GetByID(id)
+	if errors.Is(err, article.ErrNotFound) || (err == nil && a.Status == article.StatusDeleted) {
+		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+	} else if err != nil {
+		return err
+	}
+	if a.Status != article.StatusPublished && a.Status != article.StatusReview {
+		return echo.NewHTTPError(http.StatusConflict, "変更案を提出できるのは公開中・予約中・校閲待ちの記事だけです（現在: "+statusLabel(article.ViewStatus(a, clockNow()))+"）")
+	}
+	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
+		return err
+	}
+	stored, err := storedSyncArticle(ctx, s.db, a.ID)
+	if err != nil {
+		return err
+	}
+	readFP := stored.fingerprint()
+	if req.BaseUpdatedAt == nil || !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
+		return s.syncConflict(c, a)
+	}
+	if req.BaseFingerprint != "" && req.BaseFingerprint != readFP {
+		return s.syncConflict(c, a)
+	}
+	expectedFP := req.BaseFingerprint
+	if expectedFP == "" {
+		expectedFP = readFP
+	}
+
+	slug := strings.TrimSpace(in.Slug)
+	effectiveKind := a.Kind
+	if kind != "" {
+		effectiveKind = kind
+	}
+	if effectiveKind == article.KindPage && slug != "" {
+		if norm := article.NormalizeSlug(slug); s.articles.IsReservedPageSlug(norm) {
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(string(i18n.JA), "reserved_page_slug", norm))
+		}
+	}
+
+	if syncBeforeArticleWrite != nil {
+		syncBeforeArticleWrite(a.ID)
+	}
+	urls, err := s.saveSyncImages(req.Images)
+	if err != nil {
+		return err
+	}
+
+	md := normalizeNewlines(in.ContentMarkdown)
+	excerpt := strings.TrimSpace(normalizeNewlines(in.Excerpt))
+	changes := mcp.ProposalChanges{}
+	if title != a.Title {
+		changes.Title = &title
+	}
+	if md != a.ContentMarkdown {
+		changes.ContentMarkdown = &md
+	}
+	if excerpt != a.Excerpt {
+		changes.Excerpt = &excerpt
+	}
+	if slug != "" && slug != a.Slug {
+		changes.Slug = &slug
+	}
+	if catID != 0 && catID != a.CategoryID {
+		changes.CategoryID = &catID
+	}
+	if kind != "" && kind != a.Kind {
+		changes.Kind = &kind
+	}
+	if l := strings.TrimSpace(in.Lang); l != "" && l != a.Lang {
+		changes.Lang = &l
+	}
+	if groupID != "" && groupID != a.TranslationGroupID {
+		changes.TranslationGroupID = &groupID
+	}
+	if sourceID != "" && sourceID != a.SourceArticleID.String {
+		changes.SourceArticleID = &sourceID
+	}
+	if featuredImage != nil && *featuredImage != a.FeaturedImage {
+		changes.FeaturedImage = featuredImage
+	}
+	if changes.Empty() {
+		changes.Title = &title
+	}
+
+	var propIDBytes [16]byte
+	if _, err := rand.Read(propIDBytes[:]); err != nil {
+		return fmt.Errorf("server: sync proposal id: %w", err)
+	}
+	prop := mcp.Proposal{
+		ID:         hex.EncodeToString(propIDBytes[:]),
+		ArticleID:  a.ID,
+		Kind:       mcp.ProposalEdit,
+		ProposedBy: userID,
+		CreatedAt:  clockNow().UTC().Truncate(time.Second),
+		Changes:    changes,
+	}
+	value, err := json.Marshal(&prop)
+	if err != nil {
+		return fmt.Errorf("server: encode sync proposal: %w", err)
+	}
+
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("server: sync stage proposal: %w", err)
+	}
+	defer tx.Rollback()
+	cur, err := storedSyncArticle(ctx, tx, a.ID)
+	if err != nil {
+		return err
+	}
+	if expectedFP == "" || expectedFP != cur.fingerprint() {
+		_ = tx.Rollback()
+		curArt, gerr := s.articles.GetByID(a.ID)
+		if gerr != nil {
+			return gerr
+		}
+		return s.syncConflict(c, curArt)
+	}
+	if err := checkSyncCheckout(&article.Article{CheckedOutBy: cur.CheckedOutBy, CheckedOutClient: cur.CheckedOutClient, CheckedOutAt: cur.CheckedOutAt},
+		syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
+		mcp.ProposalKeyPrefix+a.ID, string(value)); err != nil {
+		return fmt.Errorf("server: sync save proposal: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("server: sync commit proposal: %w", err)
+	}
+
+	s.clearSyncCheckout(c, a)
+	ref, err := s.syncArticleRef(ctx, a)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, SyncSubmitResponse{
+		Action:     responseAction,
+		Created:    false,
+		Proposed:   true,
+		ProposalID: prop.ID,
+		Article:    ref,
+		Images:     urls,
+	})
 }
 
 // syncPullArticle は記事 article_id 1件を、本文と、公開サーバーにある参照画像のファイル名とともに返す（PC の食い違いの画面の
@@ -903,10 +1179,12 @@ func (s *Server) syncPullArticle(c echo.Context, claims *auth.Claims, req *SyncR
 	} else if err != nil {
 		return fmt.Errorf("server: sync pull article: %w", err)
 	}
-	if p.Status != article.StatusDraft && p.Status != article.StatusReview && !auth.CanPublish(claims.Role) {
-		return echo.NewHTTPError(http.StatusConflict, "下書きか校閲待ちの記事だけを取り込めます")
+	now := clockNow()
+	publishedVisible := p.Status == article.StatusPublished && !article.IsScheduled(&article.Article{Status: p.Status, PublishedAt: p.PublishedAt}, now)
+	if p.Status != article.StatusDraft && p.Status != article.StatusReview && !publishedVisible && !auth.CanPublish(claims.Role) {
+		return echo.NewHTTPError(http.StatusConflict, "下書き・校閲待ち・公開済みの記事だけを取り込めます")
 	}
-	if !(&article.Article{CheckedOutBy: p.CheckedOutBy, CheckedOutAt: p.CheckedOutAt}).IsCheckedOut(clockNow()) {
+	if !(&article.Article{CheckedOutBy: p.CheckedOutBy, CheckedOutAt: p.CheckedOutAt}).IsCheckedOut(now) {
 		p.CheckedOutBy, p.CheckedOutClient, p.CheckedOutAt = "", "", nil
 	}
 	images := []string{}
@@ -948,19 +1226,16 @@ func (s *Server) syncPublishArticle(c echo.Context, claims *auth.Claims, req *Sy
 	} else if err != nil && !errors.Is(err, article.ErrNotFound) {
 		return err
 	} else if err == nil {
-		if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
+		if stop, err := s.verifySyncPartialPreconditions(c, claims, a, req, clockNow()); stop {
 			return err
-		}
-		if req.BaseUpdatedAt != nil && !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
-			return s.syncConflict(c, a)
 		}
 	}
 
 	now := time.Now().UTC()
 	// 一度公開した記事を再承認した場合は、最初の公開日時を保つ（handleApprovePublish と同じ扱い）。
 	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?, published_at = COALESCE(published_at, ?),
-			scheduled_at = NULL, updated_at = ? WHERE id = ? AND status = ?`,
-		article.StatusPublished, now, now, id, article.StatusReview)
+			scheduled_at = NULL, updated_at = ?, last_edited_by = ?, version = version + 1 WHERE id = ? AND status = ?`,
+		article.StatusPublished, now, now, userID, id, article.StatusReview)
 	if err != nil {
 		return fmt.Errorf("server: sync publish: %w", err)
 	}
@@ -985,6 +1260,27 @@ func (s *Server) syncPublishArticle(c echo.Context, claims *auth.Claims, req *Sy
 		return err
 	}
 	return c.JSON(http.StatusOK, SyncPublishResponse{Action: SyncActionPublishArticle, Article: ref})
+}
+
+// verifySyncPartialPreconditions checks active checkout, required BaseUpdatedAt, and optional BaseFingerprint.
+// It returns stop=true when the caller must stop (either an error is returned or a conflict response was already written).
+func (s *Server) verifySyncPartialPreconditions(c echo.Context, claims *auth.Claims, a *article.Article, req *SyncRequest, now time.Time) (bool, error) {
+	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, now); err != nil {
+		return true, err
+	}
+	if req.BaseUpdatedAt == nil || !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
+		return true, s.syncConflict(c, a)
+	}
+	if req.BaseFingerprint != "" {
+		stored, serr := storedSyncArticle(c.Request().Context(), s.db, a.ID)
+		if serr != nil {
+			return true, serr
+		}
+		if req.BaseFingerprint != stored.fingerprint() {
+			return true, s.syncConflict(c, a)
+		}
+	}
+	return false, nil
 }
 
 // syncArticleIDFrom は article_id を検査して返す。空なら 400、形式が正しくなければ 400 を返す。
@@ -1050,17 +1346,14 @@ func (s *Server) syncScheduleArticle(c echo.Context, claims *auth.Claims, req *S
 		// publish_article と同じく、使えないスラッグのページは状態を変える前に断る。
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(string(i18n.JA), "reserved_page_slug", a.Slug))
 	}
-	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, now); err != nil {
+	if stop, err := s.verifySyncPartialPreconditions(c, claims, a, req, now); stop {
 		return err
-	}
-	if req.BaseUpdatedAt != nil && !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
-		return s.syncConflict(c, a)
 	}
 
 	// 条件を UPDATE にも書き、確かめてから書き込むまでの間に状態や公開日時が変わっていれば書き込まない。
-	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?, published_at = ?, scheduled_at = NULL, updated_at = ?
+	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?, published_at = ?, scheduled_at = NULL, updated_at = ?, last_edited_by = ?, version = version + 1
 			WHERE id = ? AND status = ? AND (published_at IS NULL OR julianday(published_at) > julianday(?))`,
-		article.StatusPublished, publishAt, now, id, article.StatusReview, now)
+		article.StatusPublished, publishAt, now, userID, id, article.StatusReview, now)
 	if err != nil {
 		return fmt.Errorf("server: sync schedule: %w", err)
 	}
@@ -1106,11 +1399,21 @@ func (s *Server) syncUnscheduleArticle(c echo.Context, claims *auth.Claims, req 
 	}
 	defer release()
 
+	a, err := s.articles.GetByID(id)
+	if errors.Is(err, article.ErrNotFound) {
+		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+	} else if err != nil {
+		return err
+	}
 	now := clockNow().UTC()
+	if stop, err := s.verifySyncPartialPreconditions(c, claims, a, req, now); stop {
+		return err
+	}
+
 	// 公開日時を過ぎて読者に見え始めた記事は、取り消すと見えなくなるため戻さない（条件は article.ScheduledCondition）。
-	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?, published_at = NULL, scheduled_at = NULL, updated_at = ?
+	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?, published_at = NULL, scheduled_at = NULL, updated_at = ?, last_edited_by = ?, version = version + 1
 			WHERE id IN (SELECT a.id FROM articles a WHERE a.id = ? AND `+article.ScheduledCondition+`)`,
-		article.StatusReview, now, id, article.StatusPublished, now)
+		article.StatusReview, now, userID, id, article.StatusPublished, now)
 	if err != nil {
 		return fmt.Errorf("server: sync unschedule: %w", err)
 	}
@@ -1118,7 +1421,7 @@ func (s *Server) syncUnscheduleArticle(c echo.Context, claims *auth.Claims, req 
 	if err != nil {
 		return fmt.Errorf("server: sync unschedule: %w", err)
 	}
-	a, err := s.articles.GetByID(id)
+	a, err = s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
 		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
 	} else if err != nil {
@@ -1142,7 +1445,7 @@ func (s *Server) syncUnscheduleArticle(c echo.Context, claims *auth.Claims, req 
 }
 
 // syncUnpublishArticle は公開先の記事を下書きに戻す。公開日時が過去なら初回公開日時として保持し、
-// 未来なら予約を取り消すため消す。記事が無く、または編集中なら 404/409 を返す。
+// 未来なら予約を取り消すため消す。記事が無く、他のユーザーが編集中または更新競合なら 404/409 を返す。
 func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	id, err := syncArticleIDFrom(req)
 	if err != nil {
@@ -1159,13 +1462,23 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 	}
 	defer release()
 
+	a, err := s.articles.GetByID(id)
+	if errors.Is(err, article.ErrNotFound) {
+		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+	} else if err != nil {
+		return err
+	}
 	now := clockNow().UTC()
+	if stop, err := s.verifySyncPartialPreconditions(c, claims, a, req, now); stop {
+		return err
+	}
+
 	if _, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?,
 		published_at = CASE WHEN published_at IS NOT NULL AND julianday(published_at) > julianday(?) THEN NULL ELSE published_at END,
-		scheduled_at = NULL, updated_at = ? WHERE id = ?`, article.StatusDraft, now, now, id); err != nil {
+		scheduled_at = NULL, updated_at = ?, last_edited_by = ?, version = version + 1 WHERE id = ?`, article.StatusDraft, now, now, userID, id); err != nil {
 		return fmt.Errorf("server: sync unpublish: %w", err)
 	}
-	a, err := s.articles.GetByID(id)
+	a, err = s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
 		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
 	} else if err != nil {

@@ -1,4 +1,17 @@
-{{define "lock_banner"}}{{$ja := ne .Lang "en"}}{{$csrf := .CSRFToken}}{{with .Data.Lock}}
+{{define "lock_banner"}}{{$ja := ne .Lang "en"}}{{$csrf := .CSRFToken}}
+{{/* ほかの PC で編集中の印（チェックアウト）があるときは、編集画面のいちばん上で知らせ、編集者以上には引き継ぎの導線を出す。 */}}
+{{if .Data.CheckedOut}}
+<div id="checkout-banner" class="notice notice-warn mb-4 flex flex-wrap items-center justify-between gap-3" role="alert">
+  <div>
+    <p class="font-semibold">{{$.T "checkout_banner" .Data.CheckedOutBy .Data.CheckedOutAt}}</p>
+    <p class="mt-0.5 text-xs text-neutral-600">{{if $ja}}このままでは閲覧専用です。{{if $.Data.CanPublish}}引き継ぐと編集できるようになります。{{else}}編集者以上が引き継ぐか、相手が編集を終えるまでお待ちください。{{end}}{{else}}This page is read-only.{{if $.Data.CanPublish}} Take over to edit it.{{else}} Wait until the other editor finishes or an editor takes over.{{end}}{{end}}</p>
+  </div>
+  {{if $.Data.CanPublish}}
+  <button type="button" id="checkout-takeover-button" data-confirm-message="{{$.T "checkout_takeover_confirm"}}" class="btn btn-primary btn-sm">{{$.T "checkout_takeover"}}</button>
+  {{end}}
+</div>
+{{end}}
+{{with .Data.Lock}}
 <div id="lock-banner" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-300 bg-neutral-50 px-4 py-3 text-neutral-900" role="alert">
   <div>
     <p class="font-semibold">{{$.T "lock_warning" .UserName}}</p>

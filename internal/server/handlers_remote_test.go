@@ -612,7 +612,7 @@ func TestRemotePendingImportPublish(t *testing.T) {
 	})
 
 	t.Run("import is refused while another user edits", func(t *testing.T) {
-		other := env.local.loggedIn(studentB)
+		other := env.local.loggedIn(admin)
 		expectStatus(t, other.get("/admin/articles/"+id+"/edit"), http.StatusOK)
 		res := editor.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"overwrite": {"1"}}, nil)
 		expectStatus(t, res, http.StatusConflict)
@@ -904,7 +904,8 @@ func TestRemoteDirectPublishFromArticleEditor(t *testing.T) {
 		t.Fatalf("updated remote article = %+v", a)
 	}
 	page := ed.get("/admin/articles/" + id + "/edit")
-	expectNotContains(t, page.Body, "公開サーバーへ提出")
+	// 編集者には提出ボタンを出さない（ボタン要素の有無で確かめる。文言は JS の辞書にも入るため）。
+	expectNotContains(t, page.Body, "data-remote-submit=")
 
 	// Writer トークンでは従来どおり提出ボタンだけを表示し、直接公開アクションは拒否される。
 	env.configure("writer", auth.RoleWriter)
@@ -912,7 +913,7 @@ func TestRemoteDirectPublishFromArticleEditor(t *testing.T) {
 	writerLoc := expectRedirect(t, writer.postForm("/admin/articles/new", articleFormFor("提出する原稿", "remote-writer-draft", "draft")), "/admin/articles/")
 	writerID := editPathPattern.FindStringSubmatch(writerLoc)[1]
 	writerPage := writer.get("/admin/articles/" + writerID + "/edit")
-	expectContains(t, writerPage.Body, "原稿を下書きとして提出")
+	expectContains(t, writerPage.Body, "公開サーバーへ提出")
 	expectNotContains(t, writerPage.Body, "data-remote-publish")
 }
 
@@ -960,6 +961,13 @@ func TestRemoteUnpublishOnDeleteScheduled(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := env.remote.db.Exec(`UPDATE articles SET published_at = ? WHERE id = ?`, future, id); err != nil {
+		t.Fatal(err)
+	}
+	remStored, err := storedSyncArticle(t.Context(), env.remote.db, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.local.db.Exec(`UPDATE articles SET remote_fingerprint = ? WHERE id = ?`, remStored.fingerprint(), id); err != nil {
 		t.Fatal(err)
 	}
 	loc = expectRedirect(t, ed.postForm("/admin/articles/"+id+"/delete", nil), "/admin/articles?status=deleted")
@@ -1016,7 +1024,7 @@ func TestRemoteSyncPartials(t *testing.T) {
 	if err := r.Render(&buf, "remote_sync_submit_button", remoteSubmitButton{ArticleID: "abc123", Lang: "ja"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	expectContains(t, buf.String(), `data-remote-submit="abc123"`, "原稿を下書きとして提出")
+	expectContains(t, buf.String(), `data-remote-submit="abc123"`, "公開サーバーへ提出")
 
 	buf.Reset()
 	if err := r.Render(&buf, "remote_sync_submit_button", remoteSubmitButton{Lang: "ja"}, nil); err != nil {
@@ -1031,7 +1039,7 @@ func TestRemoteSyncPartials(t *testing.T) {
 	if err := r.Render(&buf, "remote_pending_panel", page{Lang: "ja"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	expectContains(t, buf.String(), "data-remote-pending", "data-remote-pending-list", `id="remote-sync-modal"`, "承認して本番公開")
+	expectContains(t, buf.String(), "data-remote-pending", "data-remote-pending-list", `id="remote-sync-modal"`, "公開サーバーで公開する")
 	buf.Reset()
 	if err := r.Render(&buf, "remote_pending_panel", page{Lang: "en"}, nil); err != nil {
 		t.Fatal(err)

@@ -13,11 +13,20 @@
     {{if $.User.HasRole "admin"}}<a href="/admin/settings/remote" id="manuscript-join-link" class="btn btn-primary btn-md mt-4">{{if $ja}}公開サーバーの設定を開く{{else}}Open publish server settings{{end}}</a>{{end}}
   </section>
   {{else}}
+  {{/* 校閲待ち・下書きの「届いた原稿」と、公開済みの記事のタブ。公開済みタブの中身は manuscript.js が描く。 */}}
+  <div id="manuscript-tabs" class="mb-4 flex gap-1 rounded-lg border border-neutral-200 bg-white p-1" role="tablist" aria-label="{{$.T "nav_manuscripts"}}">
+    <button type="button" id="manuscript-tab-inbox" role="tab" aria-selected="true" aria-controls="manuscript-inbox-panels"
+            class="flex-1 rounded-md px-3 py-2 text-sm font-medium text-neutral-600 aria-selected:bg-neutral-900 aria-selected:text-white">{{if $ja}}届いた原稿{{else}}Received manuscripts{{end}}</button>
+    <button type="button" id="manuscript-tab-published" role="tab" aria-selected="false" aria-controls="manuscript-published"
+            class="flex-1 rounded-md px-3 py-2 text-sm font-medium text-neutral-600 aria-selected:bg-neutral-900 aria-selected:text-white">{{$.T "manuscript_tab_published"}}</button>
+  </div>
   <div id="manuscript-previews" data-manuscript-previews class="mb-6 flex flex-col gap-4 empty:hidden" aria-live="polite"></div>
 
+  <div id="manuscript-inbox-panels" role="tabpanel" aria-labelledby="manuscript-tab-inbox">
   <section id="manuscript-inbox-list" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4" aria-labelledby="manuscript-inbox-title">
     <h2 id="manuscript-inbox-title" class="text-sm font-semibold text-neutral-800">{{if $ja}}校閲を待っている記事（{{len $d.Items}}件）{{else}}Awaiting review ({{len $d.Items}}){{end}}</h2>
     {{with $d.RemoteError}}<p id="manuscript-remote-error" class="notice notice-warn mt-2" role="alert">{{.}}</p>{{end}}
+    {{if $d.HasMore}}<p id="manuscript-inbox-more" class="notice notice-warn mt-2" role="status">{{$.T "manuscript_inbox_more"}}</p>{{end}}
     {{if $d.Items}}
     <ul class="mt-3 flex flex-col divide-y divide-neutral-100">
       {{range $d.Items}}{{template "manuscript_inbox_item" ($.ManuscriptRow .)}}{{end}}
@@ -65,7 +74,7 @@
           {{with .AuthorName}}{{if $ja}}<p class="mt-1 text-xs text-neutral-500">{{.}} さん</p>{{else}}<p class="mt-1 text-xs text-neutral-500">{{.}}</p>{{end}}{{end}}
         </div>
         {{if $d.CanRemotePublish}}
-        <button type="button" data-remote-unschedule="{{.ID}}" data-reload data-confirm-message="{{.UnscheduleConfirm}}"
+        <button type="button" data-remote-unschedule="{{.ID}}"{{if .ServerUpdatedAt}} data-server-updated-at="{{.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-reload data-confirm-message="{{.UnscheduleConfirm}}"
                 class="btn btn-secondary btn-sm">{{$.T "remote_unschedule"}}</button>
         {{end}}
       </li>
@@ -73,6 +82,27 @@
     </ul>
   </section>
   {{end}}
+  </div>
+
+  {{/* 公開サーバーの公開済み記事。検索・ページ送り・この PC への受け取り・編集中の印の返却は manuscript.js が受け持つ。 */}}
+  <section id="manuscript-published" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4 hidden" role="tabpanel" aria-labelledby="manuscript-tab-published" data-manuscript-published hidden>
+    <h2 id="manuscript-published-title" class="text-sm font-semibold text-neutral-800">{{$.T "manuscript_tab_published"}}</h2>
+    <p class="mt-0.5 text-xs text-neutral-500">{{if $ja}}公開済みの記事をこの PC に受け取って、改訂版の土台にできます。{{else}}Receive published articles on this PC as a starting point for a revision.{{end}}</p>
+    <form id="manuscript-published-search-form" class="mt-3 flex gap-2" role="search">
+      <label for="manuscript-published-q" class="sr-only">{{$.T "manuscript_published_search"}}</label>
+      <input id="manuscript-published-q" name="q" type="search" autocomplete="off" placeholder="{{$.T "manuscript_published_search"}}"
+             class="min-w-0 flex-1 rounded-lg border border-neutral-300 px-3 py-1.5 text-sm focus:border-zinc-500 focus:outline-none">
+      <button type="submit" class="btn btn-secondary btn-sm">{{$.T "search"}}</button>
+    </form>
+    <p id="manuscript-published-status" class="mt-2 text-xs text-neutral-500 empty:hidden" role="status"></p>
+    <p id="manuscript-published-more" class="notice notice-warn mt-2 hidden" role="status"></p>
+    <ul id="manuscript-published-list" class="mt-1 flex flex-col divide-y divide-neutral-100"></ul>
+    <div class="mt-3 flex items-center justify-between gap-2">
+      <button type="button" id="manuscript-published-prev" class="btn btn-secondary btn-sm">{{$.T "manuscript_published_prev"}}</button>
+      <p id="manuscript-published-page" class="text-xs text-neutral-500" role="status"></p>
+      <button type="button" id="manuscript-published-next" class="btn btn-secondary btn-sm">{{$.T "manuscript_published_next"}}</button>
+    </div>
+  </section>
   {{end}}
 </div>
 {{end}}
@@ -100,7 +130,7 @@
       {{if or (not $it.LocalStatus) (eq $it.LocalStatus "draft") (eq $it.LocalStatus "review")}}
       {{if $it.CheckedOutElsewhere}}
       <button type="button" data-remote-inbox-import="{{$it.ID}}" data-force="1"{{if $it.IsDraft}} data-draft{{end}}
-              data-confirm-message="{{if $it.CheckedOutBySelf}}{{if $ja}}別の PC での編集を引き継ぎます。よろしいですか？{{else}}Take over the editing on your other PC?{{end}}{{else}}{{if $ja}}{{$it.CheckedOutBy}}さんの編集を引き継ぎます。よろしいですか？{{else}}Take over from {{$it.CheckedOutBy}}?{{end}}{{end}}"
+              data-confirm-message="{{if $it.CheckedOutBySelf}}{{if $ja}}別の PC での編集を引き継ぎますか？{{else}}Take over the editing on your other PC?{{end}}{{else}}{{if $ja}}{{$it.CheckedOutBy}}さんの編集を引き継ぎますか？{{else}}Take over from {{$it.CheckedOutBy}}?{{end}}{{end}} {{$p.T "js_takeover_overwrite_warn"}}"
               class="btn btn-secondary btn-sm">{{if $ja}}引き継ぐ{{else}}Take over{{end}}</button>
       {{else if not $it.EditURL}}
       <button type="button" data-remote-inbox-import="{{$it.ID}}"{{if $it.IsDraft}} data-draft{{end}} class="btn btn-primary btn-sm">{{if $it.IsDraft}}{{if $ja}}この PC で続きを書く{{else}}Continue on this PC{{end}}{{else}}{{if $ja}}受け取る{{else}}Receive{{end}}{{end}}</button>
@@ -108,10 +138,14 @@
       <button type="button" data-remote-inbox-import="{{$it.ID}}"{{if $it.IsDraft}} data-draft{{end}} class="btn btn-secondary btn-sm">{{if $ja}}受け取る{{else}}Receive{{end}}</button>
       {{end}}
       {{end}}
+      {{if $it.CheckedOutElsewhere}}
+      <button type="button" data-remote-release-checkout="{{$it.ID}}" data-confirm-message="{{$p.T "manuscript_release_confirm"}}"
+              class="btn btn-secondary btn-sm">{{$p.T "manuscript_release_checkout"}}</button>
+      {{end}}
       {{if and $d.CanRemotePublish (not $it.IsDraft)}}
-      <button type="button" data-remote-inbox-publish="{{$it.ID}}" data-confirm-message="{{if $ja}}「{{$it.Title}}」を公開サーバーで公開します。よろしいですか？{{else}}Publish “{{$it.Title}}” on the publish server?{{end}}"
+      <button type="button" data-remote-inbox-publish="{{$it.ID}}"{{if not $it.ServerUpdatedAt.IsZero}} data-server-updated-at="{{$it.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-confirm-message="{{if $ja}}「{{$it.Title}}」を公開サーバーで公開します。よろしいですか？{{else}}Publish “{{$it.Title}}” on the publish server?{{end}}"
               class="btn btn-secondary btn-sm">{{if $ja}}公開サーバーで公開する{{else}}Publish on the publish server{{end}}</button>
-      {{if $d.Schedule.Available}}{{template "remote_schedule_picker" ($p.SchedulePicker $it.ID $it.Title $d.Schedule.Default $d.Schedule.Min true)}}{{end}}
+      {{if $d.Schedule.Available}}{{template "remote_schedule_picker" ($p.SchedulePicker $it.ID $it.Title $d.Schedule.Default $d.Schedule.Min true $it.ServerUpdatedAt)}}{{end}}
       {{end}}
     </div>
   </div>

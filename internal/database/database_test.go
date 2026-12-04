@@ -240,7 +240,7 @@ func TestMigrateCreatesTables(t *testing.T) {
 
 func TestMigrateCreatesColumns(t *testing.T) {
 	want := map[string][]string{
-		"users":      {"id", "username", "display_name", "password_hash", "role", "created_at"},
+		"users":      {"id", "username", "display_name", "password_hash", "role", "created_at", "is_active"},
 		"sessions":   {"id", "user_id", "expires_at", "created_at"},
 		"categories": {"id", "name", "slug", "description"},
 		"articles": {"id", "title", "slug", "content_markdown", "content_html", "excerpt",
@@ -249,7 +249,7 @@ func TestMigrateCreatesColumns(t *testing.T) {
 			"scheduled_at", "doi", "journal_name", "conference_name", "co_authors", "kind",
 			"lang", "translation_group_id", "source_article_id", "is_outdated",
 			"remote_updated_at", "checked_out_by", "checked_out_at", "checked_out_client",
-			"parent_id", "sort_order", "remote_fingerprint"},
+			"parent_id", "sort_order", "remote_fingerprint", "version", "last_edited_by"},
 		"media": {"id", "filename", "path_original", "path_large", "path_medium", "path_small",
 			"width", "height", "mime_type", "uploaded_by", "created_at",
 			"alt", "caption", "ai_tags", "taken_at"},

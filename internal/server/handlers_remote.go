@@ -103,13 +103,16 @@ func (s *Server) registerRemoteRoutes(authed *echo.Group) {
 	authed.POST("/remote/invites", s.handleRemoteInvite, adminOnly)
 	authed.POST("/remote/tokens/:jti/revoke", s.handleRemoteRevoke, adminOnly)
 	authed.POST("/remote/articles/:id/submit", s.handleRemoteSubmit, authorOnly)
+	authed.POST("/remote/articles/:id/release-checkout", s.handleRemoteReleaseCheckout, editorOnly)
 	// 編集者がこの PC で公開中の記事を公開サーバーへ送り直す（公開サーバーで変わっていたときの違いの画面からも）。
 	authed.POST("/remote/articles/:id/publish", s.handleRemotePublishArticle, editorOnly)
 	authed.GET("/remote/pending", s.handleRemotePending, editorOnly)
+	authed.GET("/remote/published", s.handleRemotePublished, authorOnly)
 	// 校閲待ちの一覧・プレビューの画像。公開サーバーが閲覧制限を有効にしていても見られるよう、PC がトークンで取得して返す。
 	authed.GET("/remote/uploads/:name", s.handleRemoteUpload, editorOnly)
 	authed.POST("/remote/pending/:id/preview", s.handleRemotePreview, editorOnly)
 	authed.POST("/remote/pending/:id/import", s.handleRemoteImport, editorOnly)
+	authed.POST("/remote/published/:id/import", s.handleRemotePublishedImport, authorOnly)
 	// 提出の食い違いで「サーバー版を取り込む」は書き手も使うため、提出と同じ立場（writer, editor）に許す。
 	authed.POST("/remote/pending/:id/pull-latest", s.handleRemotePullLatest, authorOnly)
 	authed.POST("/remote/pending/:id/proposal", s.handleRemoteResolveProposal, editorOnly, s.requireAIEnabled)
@@ -851,8 +854,23 @@ func (s *Server) unpublishRemoteArticleCtxWithLang(ctx context.Context, lang str
 	if err != nil {
 		return err
 	}
+	var base *time.Time
+	var fp string
+	if a != nil {
+		if a.RemoteUpdatedAt != nil && !a.RemoteUpdatedAt.IsZero() {
+			t := a.RemoteUpdatedAt.UTC()
+			base = &t
+		}
+		fp = a.RemoteFingerprint
+	}
 	var out SyncPublishResponse
-	err = callRemote(ctx, cfg, SyncRequest{Action: SyncActionUnpublishArticle, ArticleID: a.ID}, &out)
+	err = callRemote(ctx, cfg, SyncRequest{
+		Action:          SyncActionUnpublishArticle,
+		ArticleID:       a.ID,
+		BaseUpdatedAt:   base,
+		BaseFingerprint: fp,
+		ClientID:        s.remoteClientID(ctx),
+	}, &out)
 	var re *remoteError
 	if errors.As(err, &re) && re.Status == http.StatusNotFound {
 		return nil
@@ -1287,10 +1305,33 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 		return err
 	}
 
-	req := SyncRequest{Action: SyncActionSubmitDraft, Article: &w, Images: images}
+	action := SyncActionSubmitDraft
+	if wantProposal := remoteParams(c)["proposal"] != "" || strings.TrimSpace(c.FormValue("proposal")) != ""; wantProposal {
+		if remoteFlag(c, "proposal") || strings.EqualFold(strings.TrimSpace(c.FormValue("proposal")), "true") || strings.TrimSpace(c.FormValue("proposal")) == "1" {
+			action = SyncActionSubmitProposal
+		}
+	}
+	req := SyncRequest{Action: action, Article: &w, Images: images}
 	var out SyncSubmitResponse
 	if err := s.remoteArticleCall(c, cfg, a, req, &out); err != nil {
 		return s.remoteSyncFailure(c, err, a)
+	}
+	if out.Proposed {
+		msg := "公開サーバーへ変更案を提出しました。編集者の採用を待っています"
+		if lang == string(i18n.EN) {
+			msg = "Submitted a change proposal to the publish server. Waiting for an editor to review it."
+		}
+		return c.JSON(http.StatusOK, map[string]any{
+			"code":         "remote_proposal_submitted",
+			"message":      msg,
+			"created":      false,
+			"proposed":     true,
+			"proposal_id":  out.ProposalID,
+			"article":      out.Article,
+			"images":       len(out.Images),
+			"slug_adopted": false,
+			"replaced":     false,
+		})
 	}
 	note := s.refreshAfterPartial(c, cfg, a, out.Article, &w)
 	code := "remote_submitted"
@@ -1326,7 +1367,11 @@ func (s *Server) remoteArticleCall(c echo.Context, cfg remoteConfig, local *arti
 		return err
 	}
 	ctx := c.Request().Context()
-	req.BaseFingerprint = remoteBaseFingerprint(c, local)
+	fp := remoteBaseFingerprint(c, local)
+	if fp == "" && local != nil && base != nil && local.RemoteFingerprint != "" && local.RemoteUpdatedAt != nil && local.RemoteUpdatedAt.Equal(*base) {
+		fp = local.RemoteFingerprint
+	}
+	req.BaseFingerprint = fp
 	req.BaseUpdatedAt, req.Force, req.ClientID = base, remoteFlag(c, "force"), s.remoteClientID(ctx)
 	return callRemote(ctx, cfg, req, out)
 }
@@ -1385,7 +1430,9 @@ type remotePendingItem struct {
 	UpdatedAt    string       `json:"updated_at"`
 	HTML         string       `json:"html"`
 	// LocalStatus はローカル CMS に同じ ID の記事があればその状態（取り込み済みか）。無ければ空。
-	LocalStatus article.Status `json:"local_status,omitempty"`
+	LocalStatus       article.Status `json:"local_status,omitempty"`
+	ServerUpdatedAt   *time.Time     `json:"server_updated_at,omitempty"`
+	ServerFingerprint string         `json:"server_fingerprint,omitempty"`
 }
 
 // fetchRemoteQueue は公開サーバーの fetch_pending を呼び、校閲待ちと予約中の記事を返す。PC と公開サーバーは
@@ -1425,34 +1472,15 @@ func (s *Server) handleRemotePending(c echo.Context) error {
 	if err != nil {
 		return remoteFailure(c, err)
 	}
-	pending := queue.Articles
-	local, err := s.localStatuses(ctx, pending)
+	items, err := s.buildRemotePendingItems(ctx, cfg, queue.Articles, true)
 	if err != nil {
 		return err
-	}
-	items := make([]remotePendingItem, 0, len(pending))
-	for _, p := range pending {
-		rendered, err := markdown.Render(p.ContentMarkdown)
-		if err != nil {
-			return fmt.Errorf("server: remote pending: render %s: %w", p.ID, err)
-		}
-		items = append(items, remotePendingItem{
-			ID:           p.ID,
-			Title:        p.Title,
-			Slug:         p.Slug,
-			Kind:         p.Kind,
-			Excerpt:      p.Excerpt,
-			CategoryName: p.CategoryName,
-			AuthorName:   p.AuthorName,
-			UpdatedAt:    p.UpdatedAt.In(jst).Format("2006/01/02 15:04"),
-			HTML:         remotePreviewHTML(rendered.HTML, cfg),
-			LocalStatus:  local[p.ID],
-		})
 	}
 	lang := language(c)
 	out := map[string]any{
 		"count":      len(items),
 		"articles":   items,
+		"has_more":   queue.HasMore,
 		"remote_url": cfg.URL,
 		"scheduled":  remoteScheduledItems(lang, queue.Scheduled),
 		"schedule":   remoteScheduleViewFor(ctx, lang, cfg),
@@ -1467,6 +1495,198 @@ func (s *Server) handleRemotePending(c echo.Context) error {
 		}
 	}
 	return c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) buildRemotePendingItems(ctx context.Context, cfg remoteConfig, pending []SyncPendingArticle, includeServerBase bool) ([]remotePendingItem, error) {
+	local, err := s.localStatuses(ctx, pending)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]remotePendingItem, 0, len(pending))
+	for _, p := range pending {
+		rendered, err := markdown.Render(p.ContentMarkdown)
+		if err != nil {
+			return nil, fmt.Errorf("server: remote pending: render %s: %w", p.ID, err)
+		}
+		item := remotePendingItem{
+			ID:           p.ID,
+			Title:        p.Title,
+			Slug:         p.Slug,
+			Kind:         p.Kind,
+			Excerpt:      p.Excerpt,
+			CategoryName: p.CategoryName,
+			AuthorName:   p.AuthorName,
+			UpdatedAt:    p.UpdatedAt.In(jst).Format("2006/01/02 15:04"),
+			HTML:         remotePreviewHTML(rendered.HTML, cfg),
+			LocalStatus:  local[p.ID],
+		}
+		if includeServerBase {
+			at := p.UpdatedAt.UTC()
+			item.ServerUpdatedAt = &at
+			item.ServerFingerprint = p.fingerprint()
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func fetchRemotePublished(ctx context.Context, cfg remoteConfig, limit, offset int, query string) (*SyncPublishedResponse, error) {
+	var out SyncPublishedResponse
+	if err := callRemote(ctx, cfg, SyncRequest{
+		Action: SyncActionFetchPublished,
+		Limit:  limit,
+		Offset: offset,
+		Query:  query,
+	}, &out); err != nil {
+		return nil, err
+	}
+	if out.Action != SyncActionFetchPublished || out.Articles == nil {
+		return nil, &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
+			Message: "公開サーバーの応答を読み取れませんでした。URL が SORUS の公開サーバーか確認してください"}
+	}
+	for _, p := range out.Articles {
+		if !p.Kind.Valid() {
+			return nil, &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
+				Message: fmt.Sprintf("公開サーバーの応答を読み取れませんでした（記事 %s の種類がありません）。URL が SORUS の公開サーバーか確認してください", p.ID)}
+		}
+	}
+	return &out, nil
+}
+
+// handleRemotePublished は公開サーバーの公開済み記事一覧を limit・offset・q で取得して返す。
+func (s *Server) handleRemotePublished(c echo.Context) error {
+	lang := string(language(c))
+	cfg, err := s.requireRemote(lang, auth.CanSubmitDraft, "remote_action_fetch")
+	if err != nil {
+		return err
+	}
+	limit := defaultPublishedLimit
+	if raw := strings.TrimSpace(c.QueryParam("limit")); raw != "" {
+		n, perr := strconv.Atoi(raw)
+		if perr != nil || n <= 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, "limit は1以上の整数で指定してください")
+		}
+		limit = min(n, maxPendingArticles)
+	}
+	offset := 0
+	if raw := strings.TrimSpace(c.QueryParam("offset")); raw != "" {
+		n, perr := strconv.Atoi(raw)
+		if perr != nil || n < 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, "offset は0以上の整数で指定してください")
+		}
+		offset = n
+	}
+	q := strings.TrimSpace(c.QueryParam("q"))
+	ctx := c.Request().Context()
+	res, err := fetchRemotePublished(ctx, cfg, limit, offset, q)
+	if err != nil {
+		return remoteFailure(c, err)
+	}
+	items, err := s.buildRemotePendingItems(ctx, cfg, res.Articles, true)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, map[string]any{
+		"count":      len(items),
+		"articles":   items,
+		"has_more":   res.HasMore,
+		"limit":      limit,
+		"offset":     offset,
+		"q":          q,
+		"remote_url": cfg.URL,
+	})
+}
+
+// handleRemotePublishedImport は公開サーバーの公開済み記事をこの PC に受け取る（無ければ新規作成、あれば上書き確認後に更新）。
+func (s *Server) handleRemotePublishedImport(c echo.Context) error {
+	id, err := remotePendingID(c)
+	if err != nil {
+		return err
+	}
+	lang := string(language(c))
+	cfg, err := s.requireRemote(lang, auth.CanSubmitDraft, "remote_action_pull")
+	if err != nil {
+		return err
+	}
+	var out SyncPullArticleResponse
+	err = callRemote(c.Request().Context(), cfg, SyncRequest{Action: SyncActionPullArticle, ArticleID: id}, &out)
+	var re *remoteError
+	switch {
+	case errors.As(err, &re) && (re.Status == http.StatusNotFound || re.Status == http.StatusConflict):
+		return remoteStatusFailure(c, re)
+	case err != nil:
+		return remoteFailure(c, err)
+	case out.Article.ID != id:
+		return echo.NewHTTPError(http.StatusBadGateway, i18n.Translate(lang, "remote_error_unreadable"))
+	case out.Article.Status != article.StatusPublished:
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_local_unimportable", i18n.Translate(lang, "status_"+string(out.Article.Status))))
+	}
+	local, err := s.localArticle(id)
+	if err != nil {
+		return err
+	}
+	if local != nil {
+		if local.Status == article.StatusDeleted {
+			return checkLocalImportable(lang, local)
+		}
+		if local.Status == article.StatusPublished && !currentUser(c).HasRole(auth.RoleEditor) {
+			return echo.NewHTTPError(http.StatusForbidden, i18n.Translate(lang, "remote_pull_needs_editor"))
+		}
+		if !remoteFlag(c, "overwrite") {
+			return s.remoteImportConfirmResponse(c, local, &out.Article)
+		}
+		if handled, oerr := s.checkRemoteOverwriteBase(c, cfg, &out.Article, local); oerr != nil || handled {
+			return oerr
+		}
+	}
+	return s.pullPublishedRemote(c, cfg, &out.Article, local)
+}
+
+// handleRemoteReleaseCheckout は公開サーバー上の記事の編集中チェックアウトを解除し、ローカル記事の印も外す。
+func (s *Server) handleRemoteReleaseCheckout(c echo.Context) error {
+	id, err := remotePendingID(c)
+	if err != nil {
+		return err
+	}
+	lang := string(language(c))
+	cfg, err := s.requireRemote(lang, auth.CanFetchPending, "remote_action_fetch")
+	if err != nil {
+		return err
+	}
+	local, err := s.localArticle(id)
+	if err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	var out SyncCheckoutResponse
+	err = callRemote(ctx, cfg, SyncRequest{
+		Action:    SyncActionReleaseCheckout,
+		ArticleID: id,
+		Force:     remoteFlag(c, "force"),
+		ClientID:  s.remoteClientID(ctx),
+	}, &out)
+	if err != nil {
+		var re *remoteError
+		if errors.As(err, &re) && re.Status == http.StatusNotFound {
+			return remoteStatusFailure(c, re)
+		}
+		return s.remoteSyncFailure(c, err, local)
+	}
+	if local != nil {
+		if cerr := s.articles.ClearCheckout(ctx, id); cerr != nil && !errors.Is(cerr, article.ErrNotFound) {
+			return cerr
+		}
+	}
+	msg := "公開サーバーの編集中ロックを解除しました"
+	if lang == string(i18n.EN) {
+		msg = "Released the edit lock on the publish server."
+	}
+	return c.JSON(http.StatusOK, map[string]any{
+		"code":       "remote_checkout_released",
+		"message":    msg,
+		"article_id": out.ArticleID,
+		"updated_at": out.UpdatedAt,
+	})
 }
 
 // localStatuses は pending と同じ ID のローカルの記事の状態を返す。
@@ -1736,19 +1956,35 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 // この PC で編集中・取り込む間に保存されたら 409 を返す。
 func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article) error {
 	lang := string(language(c))
-	if local == nil || local.Status == article.StatusDeleted {
+	if local != nil && local.Status == article.StatusDeleted {
 		return echo.NewHTTPError(http.StatusNotFound, i18n.Translate(lang, "remote_pulled_missing"))
 	}
-	err := s.replaceLocalWithRemote(c, cfg, p, local, nil, "公開サーバーから取り込み")
-	if errors.Is(err, article.ErrChanged) {
-		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_pulled_raced"))
-	}
-	if err != nil {
-		return err
+	created := local == nil
+	if created {
+		ctx := c.Request().Context()
+		s.downloadRemoteImages(ctx, cfg, p.ContentMarkdown+"\n"+p.imageURL())
+		err := s.receiveArticle(ctx, p, nil, currentUser(c).ID, "公開サーバーから取り込み", nil)
+		if errors.Is(err, article.ErrExists) || errors.Is(err, article.ErrChanged) {
+			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_pulled_raced"))
+		}
+		if err != nil {
+			return err
+		}
+		s.reindexArticle(c, p.ID)
+		s.trackScheduled(c, p.ID)
+	} else {
+		err := s.replaceLocalWithRemote(c, cfg, p, local, nil, "公開サーバーから取り込み")
+		if errors.Is(err, article.ErrChanged) {
+			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_pulled_raced"))
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":     "remote_pulled",
 		"message":  i18n.Translate(lang, "remote_pulled"),
+		"created":  created,
 		"id":       p.ID,
 		"status":   p.Status,
 		"edit_url": "/admin/articles/" + url.PathEscape(p.ID) + "/edit",
@@ -1812,6 +2048,47 @@ func (s *Server) verifyRemoteImport(c echo.Context, p *SyncPendingArticle) (a *a
 // 公開サーバーに「この PC で編集中」の印を付ける（編集者以上のトークンだけができる）。
 // 上書き（overwrite）は表示した版（base_updated_at・base_fingerprint）を送り、公開サーバーで変わっていれば
 // 何も変えずに最新の差分を返す。
+func (s *Server) remoteImportConfirmResponse(c echo.Context, a *article.Article, p *SyncPendingArticle) error {
+	fields, ferr := s.manuscriptDiffFields(c, a, &p.SyncArticle)
+	if ferr != nil {
+		return ferr
+	}
+	lang := string(language(c))
+	textChanged := a.Title != p.Title || a.ContentMarkdown != p.ContentMarkdown
+	return c.JSON(http.StatusConflict, map[string]any{
+		"code":         "remote_import_confirm",
+		"message":      i18n.Translate(lang, "remote_import_confirm", overwriteConfirmReason(lang, textChanged, fields)),
+		"need_confirm": true,
+	})
+}
+
+func (s *Server) checkRemoteOverwriteBase(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, a *article.Article) (bool, error) {
+	lang := string(language(c))
+	// 上書きは、表示で確かめた版（更新日時と指紋の両方）を必ず送る。版が無ければ画面を開き直してもらう。
+	baseStr := strings.TrimSpace(remoteParams(c)["base_updated_at"])
+	fp := strings.TrimSpace(remoteParams(c)["base_fingerprint"])
+	if baseStr == "" || fp == "" {
+		return false, echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(lang, "remote_base_required"))
+	}
+	base, perr := time.Parse(time.RFC3339Nano, baseStr)
+	if perr != nil {
+		return false, echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(lang, "remote_base_invalid"))
+	}
+	if !base.UTC().Equal(p.UpdatedAt) || fp != p.fingerprint() {
+		pv, verr := s.buildManuscriptPreview(c, cfg, p, a)
+		if verr != nil {
+			return false, verr
+		}
+		return true, c.JSON(http.StatusConflict, map[string]any{
+			"code":         "remote_import_stale",
+			"message":      i18n.Translate(lang, "remote_import_stale"),
+			"need_confirm": true,
+			"preview":      pv,
+		})
+	}
+	return false, nil
+}
+
 func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, overwrite, checkout bool) error {
 	// 取り込めない記事なら、画像をダウンロードする前に断る。
 	a, created, err := s.verifyRemoteImport(c, p)
@@ -1820,39 +2097,11 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 	}
 	lang := string(language(c))
 	if !created && !overwrite {
-		fields, ferr := s.manuscriptDiffFields(c, a, &p.SyncArticle)
-		if ferr != nil {
-			return ferr
-		}
-		textChanged := a.Title != p.Title || a.ContentMarkdown != p.ContentMarkdown
-		return c.JSON(http.StatusConflict, map[string]any{
-			"code":         "remote_import_confirm",
-			"message":      i18n.Translate(lang, "remote_import_confirm", overwriteConfirmReason(lang, textChanged, fields)),
-			"need_confirm": true,
-		})
+		return s.remoteImportConfirmResponse(c, a, p)
 	}
 	if !created && overwrite {
-		// 上書きは、表示で確かめた版（更新日時と指紋の両方）を必ず送る。版が無ければ画面を開き直してもらう。
-		baseStr := strings.TrimSpace(remoteParams(c)["base_updated_at"])
-		fp := strings.TrimSpace(remoteParams(c)["base_fingerprint"])
-		if baseStr == "" || fp == "" {
-			return echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(lang, "remote_base_required"))
-		}
-		base, perr := time.Parse(time.RFC3339Nano, baseStr)
-		if perr != nil {
-			return echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(lang, "remote_base_invalid"))
-		}
-		if !base.UTC().Equal(p.UpdatedAt) || fp != p.fingerprint() {
-			pv, verr := s.buildManuscriptPreview(c, cfg, p, a)
-			if verr != nil {
-				return verr
-			}
-			return c.JSON(http.StatusConflict, map[string]any{
-				"code":         "remote_import_stale",
-				"message":      i18n.Translate(lang, "remote_import_stale"),
-				"need_confirm": true,
-				"preview":      pv,
-			})
+		if handled, oerr := s.checkRemoteOverwriteBase(c, cfg, p, a); oerr != nil || handled {
+			return oerr
 		}
 	}
 	id := p.ID
@@ -2121,11 +2370,17 @@ type remoteSchedulePicker struct {
 	Min     string
 	// Reload は予約できたら画面を読み込み直すか（サーバーで描いた一覧の画面）。
 	Reload bool
+	// ServerUpdatedAt は一覧取得時の公開サーバーの更新日時（RFC3339Nano）。空ならブラウザが後から入れる。
+	ServerUpdatedAt string
 }
 
 // SchedulePicker はテンプレートから remote_schedule_picker に渡すデータを作る。
-func (p page) SchedulePicker(id, title, def, min string, reload bool) remoteSchedulePicker {
-	return remoteSchedulePicker{Page: p, ID: id, Title: title, Default: def, Min: min, Reload: reload}
+func (p page) SchedulePicker(id, title, def, min string, reload bool, serverUpdatedAt ...time.Time) remoteSchedulePicker {
+	var base string
+	if len(serverUpdatedAt) > 0 && !serverUpdatedAt[0].IsZero() {
+		base = serverUpdatedAt[0].UTC().Format(time.RFC3339Nano)
+	}
+	return remoteSchedulePicker{Page: p, ID: id, Title: title, Default: def, Min: min, Reload: reload, ServerUpdatedAt: base}
 }
 
 // defaultScheduleAt は日時の入力欄の初期値。now から remoteScheduleDefaultMargin 以上先の、最も近い正時。
@@ -2164,6 +2419,8 @@ type remoteScheduledItem struct {
 	Label     string    `json:"label"`
 	// UnscheduleConfirm は「予約を取り消す」を押したときの確認の文。
 	UnscheduleConfirm string `json:"unschedule_confirm"`
+	// ServerUpdatedAt は一覧取得時の公開サーバーの更新日時（unschedule の base_updated_at 用）。
+	ServerUpdatedAt *time.Time `json:"server_updated_at,omitempty"`
 }
 
 // remoteScheduledItems は fetch_pending の予約中の記事を表示用にする。公開日時の無い記事は除き、
@@ -2175,6 +2432,11 @@ func remoteScheduledItems(lang i18n.Lang, scheduled []SyncPendingArticle) []remo
 		if p.PublishedAt == nil {
 			continue
 		}
+		var serverUpdatedAt *time.Time
+		if !p.UpdatedAt.IsZero() {
+			at := p.UpdatedAt.UTC()
+			serverUpdatedAt = &at
+		}
 		items = append(items, remoteScheduledItem{
 			ID:                p.ID,
 			Title:             p.Title,
@@ -2184,6 +2446,7 @@ func remoteScheduledItems(lang i18n.Lang, scheduled []SyncPendingArticle) []remo
 			PublishAt:         p.PublishedAt.UTC(),
 			Label:             i18n.Translate(string(lang), "remote_scheduled_label", scheduleTimeText(lang, *p.PublishedAt, now)),
 			UnscheduleConfirm: i18n.Translate(string(lang), "remote_unschedule_confirm", p.Title),
+			ServerUpdatedAt:   serverUpdatedAt,
 		})
 	}
 	return items
@@ -2261,9 +2524,9 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 		return err
 	}
 	var out SyncPublishResponse
-	err = callRemote(c.Request().Context(), cfg, SyncRequest{Action: SyncActionUnscheduleArticle, ArticleID: id}, &out)
+	err = s.remoteArticleCall(c, cfg, local, SyncRequest{Action: SyncActionUnscheduleArticle, ArticleID: id}, &out)
 	if err != nil {
-		return remoteFailure(c, err)
+		return s.remoteSyncFailure(c, err, local)
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":    "remote_unscheduled_done",

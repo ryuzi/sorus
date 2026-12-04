@@ -28,8 +28,10 @@
   }
 
   // confirmTakeover は編集中の人の編集を引き継ぐか（force=1 で送り直すか）を確かめる。
+  // 相手が保存していない編集内容は上書きされる可能性があることを添える。
   function confirmTakeover(res) {
-    return sorus.confirmTakeover(failMessage(res));
+    var message = failMessage(res) + '\n' + T('js_takeover_overwrite_warn');
+    return sorus.confirmTakeover(message);
   }
 
   // --- 差分 ---
@@ -316,12 +318,16 @@
     });
   }
 
-  // publishRemote は公開サーバーの原稿 id を承認して公開する。ほかの人が編集中なら確かめてから force=1 で送り直し、
-  // この PC で取り込んだ後に公開サーバーで変わっていた（409・code: conflict）ときは、今の内容と差分を見せる。
+  // publishRemote は公開サーバーの原稿 id を承認して公開する。一覧に載っていた公開サーバーの更新日時を
+  // base_updated_at として送り、その後に公開サーバーで変わっていれば差分付きの 409 になる。ほかの人が編集中なら
+  // 確かめてから force=1 で送り直し、この PC で取り込んだ後に公開サーバーで変わっていた（409・code: conflict）
+  // ときは、今の内容と差分を見せる。
   function publishRemote(list, btn, id, force) {
     btn.disabled = true;
     var body = new URLSearchParams();
     if (force) body.append('force', '1');
+    var base = btn.getAttribute('data-server-updated-at');
+    if (base) body.append('base_updated_at', base);
     post('/admin/remote/pending/' + encodeURIComponent(id) + '/publish', body).then(function (res) {
       if (res.ok) {
         toast(res.data.message, 'success');
@@ -340,8 +346,221 @@
     }).catch(function () { btn.disabled = false; toast(T('js_ms_publish_failed'), 'error'); });
   }
 
+  // --- 編集中の印の返却 ------------------------------------------------------------
+  // チェックアウト中の記事の「編集を返す（ロック解除）」は、公開サーバーとこの PC の両方の印を外す。
+  // ほかの人の印も外せるよう force=1 を付ける（確認の画面で確かめてから送る）。
+  function initReleaseCheckout() {
+    document.querySelectorAll('[data-remote-release-checkout]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.disabled) return;
+        window.sorusConfirm({ message: btn.getAttribute('data-confirm-message') }).then(function (ok) {
+          if (!ok || btn.disabled) return;
+          btn.disabled = true;
+          post('/admin/remote/articles/' + encodeURIComponent(btn.getAttribute('data-remote-release-checkout')) + '/release-checkout',
+            new URLSearchParams({ force: '1' })).then(function (res) {
+            if (res.ok) {
+              toast(res.data.message, 'success');
+              window.location.reload();
+              return;
+            }
+            btn.disabled = false;
+            toast(failMessage(res), 'error');
+          }).catch(function () {
+            btn.disabled = false;
+            toast(T('js_ms_receive_failed'), 'error');
+          });
+        });
+      });
+    });
+  }
+
+  // --- 公開済みの記事タブ ----------------------------------------------------------
+  // GET /admin/remote/published?limit=&offset=&q= を読み、検索とページ送り付きで並べる。
+  // 「この PC に受け取る」は POST /admin/remote/published/:id/import で取り込む。
+  var publishedLimit = 200;
+  var publishedPageSize = 50;
+  var publishedItems = [];
+  var publishedPage = 0;
+  var publishedHasMore = false;
+  var publishedQuery = '';
+
+  function publishedEls() {
+    return {
+      section: document.querySelector('[data-manuscript-published]'),
+      list: document.getElementById('manuscript-published-list'),
+      status: document.getElementById('manuscript-published-status'),
+      more: document.getElementById('manuscript-published-more'),
+      page: document.getElementById('manuscript-published-page'),
+      prev: document.getElementById('manuscript-published-prev'),
+      next: document.getElementById('manuscript-published-next'),
+      input: document.getElementById('manuscript-published-q'),
+      form: document.getElementById('manuscript-published-search-form')
+    };
+  }
+
+  function renderPublished() {
+    var r = publishedEls();
+    if (!r.list) return;
+    r.list.textContent = '';
+    if (!publishedItems.length) {
+      r.list.appendChild(el('li', 'py-8 text-center text-sm text-neutral-400', T('manuscript_published_empty')));
+    }
+    var pages = Math.max(1, Math.ceil(publishedItems.length / publishedPageSize));
+    if (publishedPage >= pages) publishedPage = pages - 1;
+    var start = publishedPage * publishedPageSize;
+    publishedItems.slice(start, start + publishedPageSize).forEach(function (a) {
+      var li = el('li', 'flex flex-col gap-2 py-3');
+      li.setAttribute('data-published-item', a.id);
+      var top = el('div', 'flex flex-wrap items-center justify-between gap-3');
+      var info = el('div', 'min-w-0');
+      info.appendChild(el('p', 'font-medium text-neutral-900', a.title || T('js_untitled')));
+      var meta = [];
+      if (a.author_name) meta.push(T('js_ms_author', a.author_name));
+      if (a.updated_at) meta.push(T('manuscript_published_at', a.updated_at));
+      if (meta.length) info.appendChild(el('p', 'mt-1 text-xs text-neutral-500', meta.join(T('js_ms_meta_separator'))));
+      top.appendChild(info);
+      var actions = el('div', 'flex flex-wrap items-center gap-2');
+      var receive = primaryButton(T('manuscript_published_receive'));
+      receive.type = 'button';
+      receive.addEventListener((function (item) {
+        return function () { importPublished(item, receive); };
+      })(a));
+      actions.appendChild(receive);
+      top.appendChild(actions);
+      li.appendChild(top);
+      r.list.appendChild(li);
+    });
+    if (r.page) r.page.textContent = (publishedItems.length ? (start + 1) + '-' + Math.min(start + publishedPageSize, publishedItems.length) : '0') + ' / ' + publishedItems.length;
+    if (r.prev) r.prev.disabled = publishedPage <= 0;
+    if (r.next) r.next.disabled = (publishedPage + 1) * publishedPageSize >= publishedItems.length;
+    if (r.more) {
+      // 取得上限（200件）を超えてまだ記事があるときだけ、検索で絞り込むよう知らせる。
+      var capped = publishedHasMore && publishedItems.length >= publishedLimit;
+      r.more.textContent = capped ? T('manuscript_published_more', publishedLimit) : '';
+      r.more.classList.toggle('hidden', !capped);
+    }
+  }
+
+  function loadPublished() {
+    var r = publishedEls();
+    if (!r.list) return;
+    if (r.status) r.status.textContent = T('js_loading');
+    var url = '/admin/remote/published?limit=' + publishedLimit + '&offset=0&q=' + encodeURIComponent(publishedQuery);
+    sorus.requestJSON('GET', url).then(function (res) {
+      if (!res.ok) throw new Error((res.data && res.data.message) || T('js_ms_load_failed'));
+      publishedItems = res.data.articles || [];
+      publishedHasMore = !!res.data.has_more;
+      publishedPage = 0;
+      if (r.status) r.status.textContent = '';
+      renderPublished();
+    }).catch(function (err) {
+      publishedItems = [];
+      publishedHasMore = false;
+      if (r.status) r.status.textContent = err.message || T('js_ms_load_failed');
+      renderPublished();
+    });
+  }
+
+  // importPublished は公開済みの記事をこの PC に受け取る。同じ記事があるときは確認のモーダルを出し、
+  // overwrite=1 と一覧の server_updated_at・server_fingerprint を付けて再送信する。
+  function importPublished(a, btn) {
+    var baseAt = a.server_updated_at || '';
+    var baseFP = a.server_fingerprint || '';
+    function send(overwrite, force) {
+      btn.disabled = true;
+      var body = new URLSearchParams();
+      if (overwrite) {
+        body.append('overwrite', '1');
+        if (baseAt) body.append('base_updated_at', baseAt);
+        if (baseFP) body.append('base_fingerprint', baseFP);
+      }
+      if (force) body.append('force', '1');
+      post('/admin/remote/published/' + encodeURIComponent(a.id) + '/import', body).then(function (res) {
+        if (res.ok) {
+          toast(res.data.message, 'success');
+          if (res.data.edit_url) {
+            window.location.href = res.data.edit_url;
+            return;
+          }
+          btn.disabled = false;
+          return;
+        }
+        btn.disabled = false;
+        if (needForce(res) && !force) {
+          confirmTakeover(res).then(function (ok) {
+            if (ok) send(overwrite, true);
+          });
+          return;
+        }
+        if (res.status === 409 && res.data && res.data.need_confirm) {
+          if (res.data.preview) {
+            if (res.data.preview.server_updated_at) {
+              baseAt = res.data.preview.server_updated_at;
+              a.server_updated_at = baseAt;
+            }
+            if (res.data.preview.server_fingerprint) {
+              baseFP = res.data.preview.server_fingerprint;
+              a.server_fingerprint = baseFP;
+            }
+          }
+          var confirmMsg = failMessage(res);
+          if (res.data.preview && res.data.preview.existing && res.data.preview.existing.reason) {
+            confirmMsg = res.data.preview.existing.reason;
+          }
+          window.sorusConfirm({ message: confirmMsg, okLabel: T('js_ms_overwrite') }).then(function (ok) {
+            if (ok) send(true, force);
+          });
+          return;
+        }
+        toast(failMessage(res), 'error');
+      }).catch(function () {
+        btn.disabled = false;
+        toast(T('js_ms_receive_failed'), 'error');
+      });
+    }
+    send(false, false);
+  }
+
+  function initTabs() {
+    var inboxTab = document.getElementById('manuscript-tab-inbox');
+    var publishedTab = document.getElementById('manuscript-tab-published');
+    var panels = document.getElementById('manuscript-inbox-panels');
+    var published = document.querySelector('[data-manuscript-published]');
+    if (!inboxTab || !publishedTab || !panels || !published) return;
+    var loaded = false;
+    function select(name) {
+      var showPublished = name === 'published';
+      var previews = document.getElementById('manuscript-previews');
+      inboxTab.setAttribute('aria-selected', showPublished ? 'false' : 'true');
+      publishedTab.setAttribute('aria-selected', showPublished ? 'true' : 'false');
+      panels.classList.toggle('hidden', showPublished);
+      published.classList.toggle('hidden', !showPublished);
+      if (showPublished) published.removeAttribute('hidden');
+      else published.setAttribute('hidden', '');
+      if (previews) previews.classList.toggle('hidden', showPublished);
+      if (showPublished && !loaded) { loaded = true; loadPublished(); }
+    }
+    inboxTab.addEventListener('click', function () { select('inbox'); });
+    publishedTab.addEventListener('click', function () { select('published'); });
+    var r = publishedEls();
+    if (r.prev) r.prev.addEventListener('click', function () {
+      if (publishedPage > 0) { publishedPage--; renderPublished(); }
+    });
+    if (r.next) r.next.addEventListener('click', function () {
+      publishedPage++;
+      renderPublished();
+    });
+    if (r.form) r.form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      publishedQuery = r.input ? r.input.value.trim() : '';
+      loadPublished();
+    });
+  }
+
   function init() {
     initInbox();
+    initReleaseCheckout();
+    initTabs();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

@@ -49,6 +49,7 @@ var flashMessages = map[string]string{
 	"user_updated":            "ユーザー情報を更新しました",
 	"user_password_updated":   "パスワードを変えました。その人はログアウトされ、AIアプリはトークンの発行し直しが必要です",
 	"user_deleted":            "ユーザーを削除しました",
+	"user_reassigned":         "記事の作成者を引き継ぎました",
 	"settings_saved":          "設定を保存しました",
 	"backup_restored":         "バックアップから復元しました",
 	"backup_relogin":          "バックアップから復元しました。復元したデータのアカウントでもう一度ログインしてください",
@@ -415,6 +416,7 @@ var flashKeys = map[string]string{
 	"login_error": "login_error", "backup_restored": "backup_restored", "backup_relogin": "backup_relogin",
 	"media_saved": "media_saved", "media_deleted": "media_deleted", "media_uploaded": "media_uploaded",
 	"theme_saved": "theme_saved", "structure_saved": "structure_saved", "card_images_saved": "card_images_saved",
+	"user_reassigned": "user_reassigned",
 }
 
 // langCookieContextKey は、要求を受けたサイトの表示言語の Cookie の名前（auth.CookieNames の Lang）を

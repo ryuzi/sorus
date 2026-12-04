@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,7 +20,18 @@ import (
 	"sorus/internal/auth"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/labstack/echo/v4"
 )
+
+type captureRenderer struct {
+	inner echo.Renderer
+	last  any
+}
+
+func (r *captureRenderer) Render(w io.Writer, name string, data any, c echo.Context) error {
+	r.last = data
+	return r.inner.Render(w, name, data, c)
+}
 
 // 記事公開時の自動反映（reflectAfterPublish）: 記事を今すぐ公開したときに、公開先へ自動で反映するか・利用者に何を知らせるか。
 
@@ -130,7 +143,7 @@ func TestArticleEditorOfflineDraftDiffUI(t *testing.T) {
 		`id="offline-draft-diff-toggle"`, `aria-controls="offline-draft-diff"`, `aria-expanded="false"`,
 		`id="offline-draft-diff" class="hidden`,
 		`data-msg-view-diff="差分を確認"`, `data-msg-hide-diff="差分を閉じる"`,
-		`data-msg-current="現在（サーバー）"`, `data-msg-local="未保存の下書き"`,
+		`data-msg-current="現在（サーバー）"`, `data-msg-local="このブラウザの書きかけ下書き"`,
 		`data-msg-no-body-diff="本文に違いはありません。"`,
 		`data-label-title="タイトル"`, `data-label-content-markdown="本文"`, `data-label-category-id="カテゴリ"`)
 	// ギャラリーのタグ入力の例は、特定の業界・行事に寄らない汎用の言葉にする。
@@ -145,7 +158,7 @@ func TestArticleEditorOfflineDraftDiffUI(t *testing.T) {
 	expectContains(t, en.Body,
 		`id="offline-draft-diff-toggle"`, `>View changes</button>`,
 		`data-msg-view-diff="View changes"`, `data-msg-hide-diff="Hide changes"`,
-		`data-msg-current="Current (server)"`, `data-msg-local="Unsaved draft"`,
+		`data-msg-current="Current (server)"`, `data-msg-local="Draft in this browser"`,
 		`data-label-title="Title"`, `data-label-content-markdown="Body"`, `placeholder="e.g. event"`)
 }
 
@@ -1008,7 +1021,7 @@ func TestAIToolbarSamePlaceInNormalAndTranslationMode(t *testing.T) {
 	form.Set("translation_group_id", "grp-pos")
 	id := editPathPattern.FindStringSubmatch(expectRedirect(t, ed.postForm("/admin/articles/new", form), "/admin/articles/"))[1]
 	ed.get("/admin/articles/" + id + "/edit") // 編集長がロックを取る。
-	other := env.loggedIn(studentB)
+	other := env.loggedIn(admin)
 	ro := other.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, ro, http.StatusOK)
 	expectContains(t, ro.Body, "閲覧専用モード")
@@ -1068,8 +1081,8 @@ func TestArticleEditorDesktopPreviewLink(t *testing.T) {
 	}
 }
 
-// 公開サーバーに執筆者として参加しているとき、記事画面の「公開する」はこの PC の中だけの公開なので、「この PC で公開」と
-// 名前を変え、公開サーバーへは「原稿を下書きとして提出」で送ると案内する。編集者として参加しているときは、
+// 公開サーバーに執筆者として参加しているとき、記事画面の「公開する」はこの PC の中だけの公開なので、「この PC で確認公開（プレビュー用）」と
+// 名前を変え、公開サーバーへは「公開サーバーへ提出」で送ると案内する。編集者として参加しているときは、
 // 「公開する」で公開サーバーにも反映すると添える。action="publish" と id はそのまま（ux_security_docs_final_polish_spec.md §1.3）。
 func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 	env, _ := newDesktopEnv(t)
@@ -1087,7 +1100,7 @@ func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 	plain := c.get("/admin/articles/" + draftID + "/edit").Body
 	expectContains(t, tagWithID(t, plain, "publish-button"), `name="action" value="publish"`)
 	expectContains(t, plain, ">公開する")
-	expectNotContains(t, plain, `id="publish-scope-note"`, "この PC で公開")
+	expectNotContains(t, plain, `id="publish-scope-note"`, "この PC で確認公開")
 
 	remote := newSyncEnv(t)
 	save := func(role auth.Role) {
@@ -1101,11 +1114,11 @@ func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 	body := c.get("/admin/articles/" + draftID + "/edit").Body
 	btn := tagWithID(t, body, "publish-button")
 	expectContains(t, btn, `name="action" value="publish"`, `aria-describedby="publish-scope-note"`, "公開サーバーのサイトには出ません")
-	expectContains(t, body, "この PC で公開", `id="publish-scope-note"`, "この PC の中での公開状態（確認用）",
-		"公開サーバーのサイトには出ません。", "「原稿を下書きとして提出」で送り", `data-remote-submit="`+draftID+`"`)
-	expectContains(t, c.get("/admin/articles/"+pubID+"/edit").Body, "この PC で更新して公開")
+	expectContains(t, body, "この PC で確認公開", `id="publish-scope-note"`, "この PC で確認公開」は、この PC の中での公開状態",
+		"公開サーバーのサイトには出ません。", "「公開サーバーへ提出」で送り", `data-remote-submit="`+draftID+`"`)
+	expectContains(t, c.get("/admin/articles/"+pubID+"/edit").Body, "この PC で更新して確認公開")
 	newPage := c.get("/admin/articles/new").Body
-	expectContains(t, newPage, "この PC で公開", "（提出は下書き保存のあとにできます）")
+	expectContains(t, newPage, "この PC で確認公開", "（提出は下書き保存のあとにできます）")
 
 	// 公開ボタンの値は変わらないので、押せば今まで通りこの PC で公開される。
 	form := articleFormFor("私の記事", "my-article", "publish")
@@ -1121,13 +1134,13 @@ func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 	save(auth.RoleEditor)
 	body = c.get("/admin/articles/" + pubID + "/edit").Body
 	expectContains(t, body, `id="publish-scope-note"`, "この PC で公開したうえで公開サーバーのサイトにも反映します", "更新して公開")
-	expectNotContains(t, body, "この PC で更新して公開", `data-remote-submit=`)
+	expectNotContains(t, body, "この PC で更新して確認公開", `data-remote-submit=`)
 
 	// 英語の画面。
 	save(auth.RoleWriter)
 	expectStatus(t, c.get("/admin/set-lang?lang=en&return=/admin"), http.StatusSeeOther)
 	en := c.get("/admin/articles/" + pubID + "/edit").Body
-	expectContains(t, en, "Update and publish on this PC", "It does not appear on the publish server's site.", "Submit manuscript as draft")
+	expectContains(t, en, "Update the preview on this PC", "It does not appear on the publish server's site.", "Submit to the publish server")
 }
 
 // trashedArticle は writer で記事を作って添付資料を1つ付け、ゴミ箱に移す。記事 ID と添付資料の保存先を返す。
@@ -1277,4 +1290,253 @@ func TestTrashAutoPurgeAfter30Days(t *testing.T) {
 	if _, err := os.Stat(freshFile); err != nil {
 		t.Errorf("attachment of the kept article: %v", err)
 	}
+}
+
+func TestArticleSaveAndWorkflowVersionConflictAndLastEditedBy(t *testing.T) {
+	env := newTestEnv(t)
+	writer := env.loggedIn(studentA)
+	ed := env.loggedIn(chief)
+	id := writer.createArticle("版管理の記事", "第1稿")
+
+	initial := env.mustGetArticle(id)
+	if initial.Version != 1 || initial.AuthorID != studentA.ID || initial.LastEditedBy != studentA.ID {
+		t.Fatalf("initial = version:%d author:%q last_edited_by:%q", initial.Version, initial.AuthorID, initial.LastEditedBy)
+	}
+
+	// editData に Form.Version が設定されること。
+	{
+		req := httptest.NewRequest(http.MethodGet, "/admin/articles/"+id+"/edit", nil)
+		rec := httptest.NewRecorder()
+		c := env.server.echo.NewContext(req, rec)
+		c.SetParamNames("id")
+		c.SetParamValues(id)
+		writerUser, _ := auth.GetUserByID(env.db, studentA.ID)
+		auth.SetUser(c, writerUser)
+		if err := env.server.handleArticleEdit(c); err != nil {
+			t.Fatalf("handleArticleEdit: %v", err)
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("handleArticleEdit status = %d", rec.Code)
+		}
+	}
+	expectStatus(t, writer.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
+
+	// 編集者が base_version=1 で保存すると Version が 2 になり、AuthorID は維持され LastEditedBy が編集者に変わる。
+	res := ed.postForm("/admin/articles/"+id, url.Values{
+		"title": {"版管理の記事（改）"}, "category_id": {"1"}, "content_markdown": {"第2稿"},
+		"action": {"draft"}, "base_version": {"1"},
+	})
+	expectRedirect(t, res, "/admin/articles/"+id+"/edit")
+	afterSave := env.mustGetArticle(id)
+	if afterSave.Version != 2 || afterSave.AuthorID != studentA.ID || afterSave.LastEditedBy != chief.ID {
+		t.Fatalf("afterSave = version:%d author:%q last_edited_by:%q", afterSave.Version, afterSave.AuthorID, afterSave.LastEditedBy)
+	}
+
+	// 古い base_version や不正な base_version での保存は 409 Conflict になり、保存されない。
+	for _, badVer := range []string{"1", "0", "abc"} {
+		res = ed.postForm("/admin/articles/"+id, url.Values{
+			"title": {"競合タイトル"}, "category_id": {"1"}, "content_markdown": {"競合本文"},
+			"action": {"draft"}, "base_version": {badVer},
+		})
+		expectStatus(t, res, http.StatusConflict)
+		if cur := env.mustGetArticle(id); cur.Title != "版管理の記事（改）" || cur.Version != 2 {
+			t.Fatalf("stale base_version=%q modified article: %+v", badVer, cur)
+		}
+	}
+
+	// 古い base_version でのリビジョン復元・校閲申請も 409 Conflict。
+	expectStatus(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"base_version": {"1"}}), http.StatusConflict)
+	expectStatus(t, ed.postForm("/admin/articles/"+id+"/submit-review", url.Values{"base_version": {"1"}}), http.StatusConflict)
+	if cur := env.mustGetArticle(id); cur.Title != "版管理の記事（改）" || cur.Status != article.StatusDraft {
+		t.Fatalf("article changed by stale restore/submit: %+v", cur)
+	}
+
+	// 正しい base_version=2 でのリビジョン復元は成功し、元の内容が復元されて Version が上がる。
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"base_version": {"2"}}), "/admin/articles/"+id+"/edit?flash=restored")
+	afterRestore := env.mustGetArticle(id)
+	if afterRestore.Version != 3 || afterRestore.Title != "版管理の記事" || afterRestore.AuthorID != studentA.ID || afterRestore.LastEditedBy != chief.ID {
+		t.Fatalf("afterRestore = %+v", afterRestore)
+	}
+	if comments := env.revisionComments(id); len(comments) < 3 || comments[len(comments)-1] != "第1版から復元" {
+		t.Fatalf("revision comments = %q", comments)
+	}
+	expectStatus(t, ed.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
+
+	// 正しい base_version=3 での校閲申請も成功し、LastEditedBy が申請者に更新され AuthorID は保たれる。
+	expectRedirect(t, writer.postForm("/admin/articles/"+id+"/submit-review", url.Values{"base_version": {"3"}}), "/admin/articles?status=review")
+	afterSubmit := env.mustGetArticle(id)
+	if afterSubmit.Version != 4 || afterSubmit.Status != article.StatusReview || afterSubmit.AuthorID != studentA.ID || afterSubmit.LastEditedBy != studentA.ID {
+		t.Fatalf("afterSubmit = %+v", afterSubmit)
+	}
+}
+
+func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
+	env := newTestEnv(t)
+	writer := env.loggedIn(studentA)
+	id := writer.createArticle("チェックアウト記事", "第1版")
+	expectRedirect(t, writer.postForm("/admin/articles/"+id, url.Values{
+		"title": {"チェックアウト記事"}, "category_id": {"1"}, "content_markdown": {"第2版"}, "action": {"draft"},
+	}), "/admin/articles/"+id+"/edit")
+	expectStatus(t, writer.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
+
+	ctx := context.Background()
+	now := clockNow().UTC()
+	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", now); err != nil {
+		t.Fatal(err)
+	}
+
+	// GET /edit は 200 OK の閲覧専用表示になり、editData にチェックアウト情報と Version が渡り、Web ロックを獲得しない。
+	origRenderer := env.server.echo.Renderer
+	capRend := &captureRenderer{inner: origRenderer}
+	env.server.echo.Renderer = capRend
+	res := writer.get("/admin/articles/" + id + "/edit")
+	env.server.echo.Renderer = origRenderer
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `data-read-only="true"`)
+	if got := env.mustGetArticle(id).LockedBy; got != nil {
+		t.Fatalf("checked out GET /edit acquired web lock: %v", *got)
+	}
+	p, ok := capRend.last.(page)
+	if !ok {
+		t.Fatalf("rendered data = %T, want page", capRend.last)
+	}
+	edData, ok := p.Data.(editData)
+	if !ok {
+		t.Fatalf("page.Data = %T, want editData", p.Data)
+	}
+	if !edData.CheckedOut || edData.CheckedOutBy != "佐藤PC" || edData.CheckedOutAt == "" || !edData.ReadOnly() || edData.Form.Version != env.mustGetArticle(id).Version {
+		t.Fatalf("editData = checkedOut:%v by:%q at:%q readOnly:%v version:%d", edData.CheckedOut, edData.CheckedOutBy, edData.CheckedOutAt, edData.ReadOnly(), edData.Form.Version)
+	}
+
+	// force=1 が無ければ保存・削除・復元・校閲申請のすべてが 409 Conflict。
+	expectStatus(t, writer.postForm("/admin/articles/"+id, url.Values{
+		"title": {"上書き"}, "category_id": {"1"}, "content_markdown": {"上書き本文"}, "action": {"draft"},
+	}), http.StatusConflict)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"/delete", nil), http.StatusConflict)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", nil), http.StatusConflict)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"/submit-review", nil), http.StatusConflict)
+	if a := env.mustGetArticle(id); a.ContentMarkdown != "第2版" || a.Status != article.StatusDraft || !a.IsCheckedOut(clockNow()) {
+		t.Fatalf("article modified without force=1: %+v", a)
+	}
+
+	// 期限切れのチェックアウトはブロックせず通常通り編集・保存できる。
+	if err := env.server.articles.SetCheckout(ctx, id, "期限切れPC", "pc-old", clockNow().UTC().Add(-2*article.CheckoutTTL)); err != nil {
+		t.Fatal(err)
+	}
+	expectRedirect(t, writer.postForm("/admin/articles/"+id, url.Values{
+		"title": {"期限切れ後"}, "category_id": {"1"}, "content_markdown": {"期限切れ後本文"}, "action": {"draft"},
+	}), "/admin/articles/"+id+"/edit")
+	expectStatus(t, writer.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
+
+	// 改めて有効なチェックアウトを設定する。ライターの force=1 は無視されて 409 のまま、編集者の force=1 で引き継げる。
+	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", clockNow().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, writer.postForm("/admin/articles/"+id, url.Values{
+		"title": {"ライター引き継ぎ"}, "category_id": {"1"}, "content_markdown": {"ライター本文"}, "action": {"draft"}, "force": {"1"},
+	}), http.StatusConflict)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"force": {"1"}}), http.StatusConflict)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"/submit-review", url.Values{"force": {"1"}}), http.StatusConflict)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"/delete", url.Values{"force": {"1"}}), http.StatusConflict)
+	if a := env.mustGetArticle(id); !a.IsCheckedOut(clockNow()) || a.ContentMarkdown == "ライター本文" {
+		t.Fatalf("writer force=1 modified checked-out article: %+v", a)
+	}
+
+	ed := env.loggedIn(chief)
+	// 編集者の force=1 を付けた保存はチェックアウトを解除して保存する。
+	expectRedirect(t, ed.postForm("/admin/articles/"+id, url.Values{
+		"title": {"引き継ぎ保存"}, "category_id": {"1"}, "content_markdown": {"引き継ぎ本文"}, "action": {"draft"}, "force": {"1"},
+	}), "/admin/articles/"+id+"/edit")
+	if a := env.mustGetArticle(id); a.ContentMarkdown != "引き継ぎ本文" || a.CheckedOutBy != "" || a.CheckedOutAt != nil || a.CheckedOutClient != "" {
+		t.Fatalf("save with force=1 did not clear checkout: %+v", a)
+	}
+
+	// 復元でも編集者の force=1 でチェックアウトが解除される。
+	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", clockNow().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"force": {"1"}}), "/admin/articles/"+id+"/edit?flash=restored")
+	if a := env.mustGetArticle(id); a.ContentMarkdown != "第1版" || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
+		t.Fatalf("restore with force=1 did not clear checkout: %+v", a)
+	}
+
+	// 校閲申請でも編集者の force=1 でチェックアウトが解除される。
+	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", clockNow().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/submit-review", url.Values{"force": {"1"}}), "/admin/articles?status=review")
+	if a := env.mustGetArticle(id); a.Status != article.StatusReview || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
+		t.Fatalf("submit-review with force=1 did not clear checkout: %+v", a)
+	}
+
+	// 削除でも編集者の force=1 でチェックアウトが解除される。
+	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", clockNow().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/delete", url.Values{"force": {"1"}}), "/admin/articles?status=deleted")
+	if a := env.mustGetArticle(id); a.Status != article.StatusDeleted || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
+		t.Fatalf("delete with force=1 did not clear checkout: %+v", a)
+	}
+}
+
+func TestWriterOwnershipEnforcedAcrossWebHandlers(t *testing.T) {
+	env := newTestEnv(t)
+	a := env.loggedIn(studentA)
+	b := env.loggedIn(studentB)
+	ed := env.loggedIn(chief)
+	adm := env.loggedIn(admin)
+
+	draftID := a.createArticle("Aの下書き", "本文1")
+	expectRedirect(t, a.postForm("/admin/articles/"+draftID, url.Values{
+		"title": {"Aの下書き"}, "category_id": {"1"}, "content_markdown": {"本文2"}, "action": {"draft"},
+	}), "/admin/articles/"+draftID+"/edit")
+	// studentA がロックを保持中でも、他人の下書きに対する studentB の操作は 409 ではなく 403 になる。
+	expectStatus(t, a.get("/admin/articles/"+draftID+"/edit"), http.StatusOK)
+
+	reviewID := a.createArticle("Aの校閲待ち", "校閲本文1")
+	expectRedirect(t, a.postForm("/admin/articles/"+reviewID, url.Values{
+		"title": {"Aの校閲待ち"}, "category_id": {"1"}, "content_markdown": {"校閲本文2"}, "action": {"draft"},
+	}), "/admin/articles/"+reviewID+"/edit")
+	expectRedirect(t, a.postForm("/admin/articles/"+reviewID+"/submit-review", nil), "/admin/articles?status=review")
+
+	pubID := ed.createArticle("公開記事", "公開本文")
+	expectRedirect(t, ed.postForm("/admin/articles/"+pubID, url.Values{
+		"title": {"公開記事"}, "category_id": {"1"}, "content_markdown": {"公開本文2"}, "action": {"publish"},
+	}), "/admin/articles/"+pubID+"/edit?flash=published")
+	expectStatus(t, ed.postAPI("/admin/articles/"+pubID+"/unlock", "", nil), http.StatusNoContent)
+
+	// ライター B は他人の下書き・校閲待ちに対して閲覧編集画面も含めてすべて 403。
+	for _, targetID := range []string{draftID, reviewID} {
+		expectStatus(t, b.get("/admin/articles/"+targetID+"/edit"), http.StatusForbidden)
+		expectStatus(t, b.postForm("/admin/articles/"+targetID, url.Values{
+			"title": {"乗っ取り"}, "category_id": {"1"}, "content_markdown": {"不正本文"}, "action": {"draft"},
+		}), http.StatusForbidden)
+		expectStatus(t, b.postForm("/admin/articles/"+targetID+"/delete", nil), http.StatusForbidden)
+		expectStatus(t, b.postForm("/admin/articles/"+targetID+"/revisions/1/restore", nil), http.StatusForbidden)
+		expectStatus(t, b.postForm("/admin/articles/"+targetID+"/submit-review", nil), http.StatusForbidden)
+	}
+	if cur := env.mustGetArticle(reviewID); cur.LockedBy != nil {
+		t.Fatalf("forbidden GET /edit on reviewID acquired lock: %v", *cur.LockedBy)
+	}
+
+	// 公開記事の GET /edit はライターでも閲覧専用（200 OK）で開き、POST は 403。
+	pubEdit := b.get("/admin/articles/" + pubID + "/edit")
+	expectStatus(t, pubEdit, http.StatusOK)
+	expectContains(t, pubEdit.Body, `id="publisher-only-banner"`)
+	expectStatus(t, b.postForm("/admin/articles/"+pubID, url.Values{
+		"title": {"改変"}, "category_id": {"1"}, "content_markdown": {"改変本文"}, "action": {"draft"},
+	}), http.StatusForbidden)
+	expectStatus(t, b.postForm("/admin/articles/"+pubID+"/delete", nil), http.StatusForbidden)
+	expectStatus(t, b.postForm("/admin/articles/"+pubID+"/revisions/1/restore", nil), http.StatusForbidden)
+	expectStatus(t, b.postForm("/admin/articles/"+pubID+"/submit-review", nil), http.StatusForbidden)
+
+	// 編集者・管理者は他人の下書き・校閲待ちも操作できる。
+	expectStatus(t, a.postAPI("/admin/articles/"+draftID+"/unlock", "", nil), http.StatusNoContent)
+	expectStatus(t, ed.get("/admin/articles/"+draftID+"/edit"), http.StatusOK)
+	expectRedirect(t, ed.postForm("/admin/articles/"+draftID, url.Values{
+		"title": {"編集長更新"}, "category_id": {"1"}, "content_markdown": {"編集長本文"}, "action": {"draft"},
+	}), "/admin/articles/"+draftID+"/edit")
+	expectStatus(t, ed.postAPI("/admin/articles/"+draftID+"/unlock", "", nil), http.StatusNoContent)
+	expectStatus(t, adm.get("/admin/articles/"+reviewID+"/edit"), http.StatusOK)
+	expectRedirect(t, adm.postForm("/admin/articles/"+reviewID+"/delete", nil), "/admin/articles?status=deleted")
 }

@@ -25,6 +25,7 @@ type User struct {
 	DisplayName  string    `db:"display_name"`
 	PasswordHash string    `db:"password_hash"`
 	Role         Role      `db:"role"`
+	IsActive     bool      `db:"is_active"`
 	CreatedAt    time.Time `db:"created_at"`
 }
 

@@ -22,10 +22,21 @@ func openDB(t *testing.T) *sqlx.DB {
 		t.Fatalf("Connect: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
+	migrateAuthTestDB(t, db)
+	return db
+}
+
+func migrateAuthTestDB(t *testing.T, db *sqlx.DB) {
+	t.Helper()
 	if err := database.Migrate(db); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	return db
+	// v20 が合流するまでは認証のテスト DB に有効状態の列を用意する。
+	if database.SchemaVersion() < 20 {
+		if _, err := db.Exec(`ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1`); err != nil {
+			t.Fatalf("add users.is_active: %v", err)
+		}
+	}
 }
 
 func insertUser(t *testing.T, db *sqlx.DB, id, username string, role Role) {
@@ -182,7 +193,7 @@ func TestValidateSession(t *testing.T) {
 			t.Fatalf("ValidateSession: %v", err)
 		}
 		if user.ID != "u1" || user.Username != "alice" || user.DisplayName != "ALICE" ||
-			user.Role != RoleEditor || user.PasswordHash != "hash-u1" || user.CreatedAt.IsZero() {
+			user.Role != RoleEditor || !user.IsActive || user.PasswordHash != "hash-u1" || user.CreatedAt.IsZero() {
 			t.Errorf("user = %+v, want alice/editor", user)
 		}
 	})
@@ -215,6 +226,19 @@ func TestValidateSession(t *testing.T) {
 		}
 		if _, err := ValidateSession(db, s.ID); !errors.Is(err, ErrSessionNotFound) {
 			t.Errorf("err = %v, want ErrSessionNotFound", err)
+		}
+	})
+	t.Run("inactive user with a stored session", func(t *testing.T) {
+		insertUser(t, db, "u3", "charlie", RoleWriter)
+		s := mustCreateSession(t, db, "u3")
+		if _, err := db.Exec(`UPDATE users SET is_active = 0 WHERE id = 'u3'`); err != nil {
+			t.Fatal(err)
+		}
+		if u, err := ValidateSession(db, s.ID); u != nil || !errors.Is(err, ErrSessionNotFound) {
+			t.Errorf("ValidateSession for inactive user = (%v, %v), want ErrSessionNotFound", u, err)
+		}
+		if s, err := CreateSession(db, "u3", time.Hour); s != nil || !errors.Is(err, ErrUserNotFound) {
+			t.Errorf("CreateSession for inactive user = (%v, %v), want ErrUserNotFound", s, err)
 		}
 	})
 }

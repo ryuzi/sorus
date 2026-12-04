@@ -213,7 +213,7 @@ func TestWriterEditsDuringReview(t *testing.T) {
 
 	// 校閲待ちの画面では「保存（校閲待ちのまま）」と「申請を取り下げる」を出す。
 	res := writer.get("/admin/articles/" + id + "/edit")
-	expectContains(t, res.Body, "保存（校閲待ちのまま）", "申請を取り下げる", "編集長・管理者の確認をお待ちください")
+	expectContains(t, res.Body, "保存（校閲待ちのまま）", "申請を取り下げる", "編集者・管理者の確認をお待ちください")
 	if strings.Contains(res.Body, `id="approve-form"`) {
 		t.Error("writer sees approve form")
 	}

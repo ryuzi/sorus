@@ -392,7 +392,7 @@ func TestAIGeminiEndToEnd(t *testing.T) {
 func TestAIToolbarHiddenInReadOnlyMode(t *testing.T) {
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	a := env.loggedIn(studentA)
-	b := env.loggedIn(studentB)
+	b := env.loggedIn(chief)
 	id := a.createArticle("共同執筆", "本文")
 	a.get("/admin/articles/" + id + "/edit") // A がロックを取る。
 

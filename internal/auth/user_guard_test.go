@@ -31,57 +31,121 @@ func countWhere(t *testing.T, db *sqlx.DB, table, userID string) int {
 	return n
 }
 
-// パスワードを変えると、その人のログイン（セッション）と AI アプリの接続（API トークン・OAuth トークン・認可コード）はすべて解除される。
+// ユーザー情報を変えると、その人のログイン（セッション）と AI アプリの接続（API トークン・OAuth トークン・認可コード）はすべて解除される。
 // ほかの人のものは残る。
-func TestUpdateUserPasswordRevokesSessionsAndTokens(t *testing.T) {
-	db := setupTestDB(t)
-	target, err := CreateUser(db, "member1", "メンバー", "oldpassword1", RoleWriter)
-	if err != nil {
+func TestUserChangesRevokeSessionsAndTokens(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(db *sqlx.DB) error
+	}{
+		{"password", func(db *sqlx.DB) error { return UpdateUserPassword(db, "target", "newpassword1") }},
+		{"role", func(db *sqlx.DB) error { return UpdateUser(db, "other", "target", "メンバー", RoleEditor) }},
+		{"deactivation", func(db *sqlx.DB) error { return SetUserActive(t.Context(), db.DB, "target", false) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTestDB(t)
+			insertUser(t, db, "target", "member1", RoleWriter)
+			insertUser(t, db, "other", "member2", RoleAdmin)
+			seedUserCredentials(t, db, "target", "other")
+			if err := tc.change(db); err != nil {
+				t.Fatal(err)
+			}
+			assertLiveCredentials(t, db, "target", 0)
+			assertLiveCredentials(t, db, "other", 1)
+			if n := countWhere(t, db, "oauth_tokens", "target"); n != 1 {
+				t.Errorf("OAuth revocation records for target = %d, want 1", n)
+			}
+		})
+	}
+}
+
+func TestUserChangesRollBackWhenRevocationFails(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(db *sqlx.DB) error
+	}{
+		{"role", func(db *sqlx.DB) error { return UpdateUser(db, "other", "target", "編集者", RoleEditor) }},
+		{"deactivation", func(db *sqlx.DB) error { return SetUserActive(t.Context(), db.DB, "target", false) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTestDB(t)
+			insertUser(t, db, "target", "member1", RoleWriter)
+			seedUserCredentials(t, db, "target")
+			if _, err := db.Exec(`CREATE TRIGGER fail_revoke BEFORE UPDATE OF revoked_at ON oauth_tokens
+				BEGIN SELECT RAISE(ABORT, 'injected failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.change(db); err == nil {
+				t.Fatal("change succeeded despite OAuth revocation failure")
+			}
+			u, err := GetUserByID(db, "target")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !u.IsActive || u.Role != RoleWriter || u.DisplayName != "MEMBER1" {
+				t.Errorf("updated user despite revocation failure: %+v", u)
+			}
+			assertLiveCredentials(t, db, "target", 1)
+		})
+	}
+}
+
+func TestLastActiveAdminIsProtected(t *testing.T) {
+	db := openDB(t)
+	insertUser(t, db, "a1", "admin1", RoleAdmin)
+	insertUser(t, db, "a2", "admin2", RoleAdmin)
+	seedUserCredentials(t, db, "a1")
+	if err := SetUserActive(t.Context(), db.DB, "a2", false); err != nil {
 		t.Fatal(err)
 	}
-	other, err := CreateUser(db, "member2", "ほかの人", "otherpass12", RoleWriter)
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name   string
+		change func() error
+	}{
+		{"deactivate", func() error { return SetUserActive(t.Context(), db.DB, "a1", false) }},
+		{"demote", func() error { return UpdateUser(db, "a2", "a1", "", RoleEditor) }},
+		{"delete", func() error { return DeleteUser(db, "a2", "a1") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.change(); !errors.Is(err, ErrCannotDeleteLastAdmin) {
+				t.Fatalf("last active admin: got %v, want ErrCannotDeleteLastAdmin", err)
+			}
+			assertLiveCredentials(t, db, "a1", 1)
+		})
 	}
+}
+
+func seedUserCredentials(t *testing.T, db *sqlx.DB, userIDs ...string) {
+	t.Helper()
 	if _, err := db.Exec(`INSERT INTO oauth_clients (client_id, client_name, redirect_uris) VALUES ('c1', 'Claude', '["https://claude.ai/api/mcp/auth_callback"]')`); err != nil {
 		t.Fatal(err)
 	}
-	for _, u := range []*User{target, other} {
-		if _, err := CreateSession(db, u.ID, time.Hour); err != nil {
-			t.Fatal(err)
-		}
-		insertMCPToken(t, db, "tok-"+u.ID, u.ID)
+	for _, id := range userIDs {
+		mustCreateSession(t, db, id)
+		insertMCPToken(t, db, "tok-"+id, id)
 		if _, err := db.Exec(`INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, expires_at) VALUES (?, 'c1', ?, 'https://claude.ai/api/mcp/auth_callback', 'ch', ?)`,
-			"code-"+u.ID, u.ID, time.Now().UTC().Add(time.Hour)); err != nil {
+			"code-"+id, id, time.Now().UTC().Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(`INSERT INTO oauth_tokens (id, token_hash, refresh_token_hash, client_id, user_id, expires_at) VALUES (?, ?, ?, 'c1', ?, ?)`,
-			"ot-"+u.ID, "oth-"+u.ID, "rth-"+u.ID, u.ID, time.Now().UTC().Add(time.Hour)); err != nil {
+			"ot-"+id, "oth-"+id, "rth-"+id, id, time.Now().UTC().Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
 
-	if err := UpdateUserPassword(db, target.ID, "newpassword1"); err != nil {
-		t.Fatalf("UpdateUserPassword: %v", err)
-	}
-	if n := countWhere(t, db, "sessions", target.ID); n != 0 {
-		t.Errorf("sessions of the user = %d, want 0", n)
-	}
-	if n := countWhere(t, db, "mcp_tokens", target.ID); n != 0 {
-		t.Errorf("API tokens of the user = %d, want 0", n)
-	}
-	if n := countWhere(t, db, "oauth_codes", target.ID); n != 0 {
-		t.Errorf("oauth_codes of the user = %d, want 0", n)
+func assertLiveCredentials(t *testing.T, db *sqlx.DB, id string, want int) {
+	t.Helper()
+	for _, table := range []string{"sessions", "mcp_tokens", "oauth_codes"} {
+		if n := countWhere(t, db, table, id); n != want {
+			t.Errorf("%s for %s = %d, want %d", table, id, n, want)
+		}
 	}
 	var liveOAuth int
-	if err := db.Get(&liveOAuth, `SELECT COUNT(*) FROM oauth_tokens WHERE user_id = ? AND revoked_at IS NULL`, target.ID); err != nil || liveOAuth != 0 {
-		t.Errorf("live oauth_tokens of the user = %d (err %v), want 0", liveOAuth, err)
-	}
-	if countWhere(t, db, "sessions", other.ID) != 1 || countWhere(t, db, "mcp_tokens", other.ID) != 1 || countWhere(t, db, "oauth_codes", other.ID) != 1 {
-		t.Error("another user's session, API token, or oauth_code was removed")
-	}
-	if err := db.Get(&liveOAuth, `SELECT COUNT(*) FROM oauth_tokens WHERE user_id = ? AND revoked_at IS NULL`, other.ID); err != nil || liveOAuth != 1 {
-		t.Errorf("live oauth_tokens of another user = %d (err %v), want 1", liveOAuth, err)
+	if err := db.Get(&liveOAuth, `SELECT COUNT(*) FROM oauth_tokens WHERE user_id = ? AND revoked_at IS NULL`, id); err != nil || liveOAuth != want {
+		t.Errorf("live oauth_tokens for %s = %d (err %v), want %d", id, liveOAuth, err, want)
 	}
 }
 
@@ -128,13 +192,11 @@ func openFileDB(t *testing.T) *sqlx.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if err := database.Migrate(db); err != nil {
-		t.Fatal(err)
-	}
+	migrateAuthTestDB(t, db)
 	return db
 }
 
-// 管理者が2人のとき、2人を同時に降格・削除しても、少なくとも1人は管理者のまま残る。
+// 管理者が2人のとき、2人を同時に降格・削除・無効化しても、有効な管理者が残る。
 func TestLastAdminSurvivesConcurrentChanges(t *testing.T) {
 	db := openFileDB(t)
 	if _, err := db.Exec(`INSERT INTO users (id, username, display_name, password_hash, role) VALUES ('op', 'operator', '', 'x', 'editor')`); err != nil {
@@ -142,6 +204,7 @@ func TestLastAdminSurvivesConcurrentChanges(t *testing.T) {
 	}
 	demote := func(id string) error { return UpdateUser(db, "op", id, "", RoleEditor) }
 	remove := func(id string) error { return DeleteUser(db, "op", id) }
+	disable := func(id string) error { return SetUserActive(t.Context(), db.DB, id, false) }
 	cases := []struct {
 		name   string
 		first  func(id string) error
@@ -150,6 +213,9 @@ func TestLastAdminSurvivesConcurrentChanges(t *testing.T) {
 		{"demote both", demote, demote},
 		{"delete both", remove, remove},
 		{"demote and delete", demote, remove},
+		{"deactivate both", disable, disable},
+		{"deactivate and demote", disable, demote},
+		{"deactivate and delete", disable, remove},
 	}
 	const rounds = 30
 	for _, tc := range cases {
@@ -177,7 +243,7 @@ func TestLastAdminSurvivesConcurrentChanges(t *testing.T) {
 				wg.Wait()
 
 				var admins int
-				if err := db.Get(&admins, `SELECT COUNT(*) FROM users WHERE role = 'admin'`); err != nil {
+				if err := db.Get(&admins, `SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1`); err != nil {
 					t.Fatal(err)
 				}
 				if admins != 1 {
@@ -198,5 +264,35 @@ func TestLastAdminSurvivesConcurrentChanges(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUpdateUserDisplayNameOnlyKeepsCredentials(t *testing.T) {
+	db := setupTestDB(t)
+	insertUser(t, db, "admin", "admin", RoleAdmin)
+	insertUser(t, db, "writer", "writer", RoleWriter)
+	seedUserCredentials(t, db, "writer")
+	assertLiveCredentials(t, db, "writer", 1)
+
+	if err := UpdateUser(db, "admin", "writer", "Renamed Writer", RoleWriter); err != nil {
+		t.Fatalf("UpdateUser display name only: %v", err)
+	}
+	assertLiveCredentials(t, db, "writer", 1)
+
+	var displayName string
+	if err := db.Get(&displayName, `SELECT display_name FROM users WHERE id = ?`, "writer"); err != nil {
+		t.Fatalf("select display_name: %v", err)
+	}
+	if displayName != "Renamed Writer" {
+		t.Fatalf("display_name = %q, want %q", displayName, "Renamed Writer")
+	}
+
+	if err := UpdateUser(db, "admin", "writer", "Promoted Editor", RoleEditor); err != nil {
+		t.Fatalf("UpdateUser role change: %v", err)
+	}
+	assertLiveCredentials(t, db, "writer", 0)
+
+	if err := UpdateUser(db, "admin", "missing", "Missing", RoleWriter); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("UpdateUser missing user err = %v, want ErrUserNotFound", err)
 	}
 }
