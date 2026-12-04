@@ -1014,6 +1014,8 @@ func (s *Server) routes() {
 	authed.POST("/users/:id/edit", s.handleUserEdit, adminOnly)
 	authed.POST("/users/:id/password", s.handleUserPassword, adminOnly)
 	authed.POST("/users/:id/delete", s.handleUserDelete, adminOnly)
+	authed.POST("/users/:id/reassign", s.handleUserReassign, adminOnly)
+	authed.POST("/users/:id/active", s.handleUserToggleActive, adminOnly)
 }
 
 // SetTimeouts は hs に、低速なクライアントによる接続資源の占有（Slowloris 等）を防ぐ待ち時間の上限を付ける。

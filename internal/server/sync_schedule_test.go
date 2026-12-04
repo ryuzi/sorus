@@ -515,7 +515,7 @@ func TestRemoteSchedulePartials(t *testing.T) {
 	if err := env.server.echo.Renderer.Render(&buf, "remote_pending_panel", page{Lang: "ja"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	expectContains(t, buf.String(), "承認して本番公開", "日時を決めて予約", `type="datetime-local"`, `name="publish_at"`,
+	expectContains(t, buf.String(), "公開サーバーで公開する", "日時を決めて予約", `type="datetime-local"`, `name="publish_at"`,
 		"data-remote-schedule-template", `id="remote-sync-modal-schedule"`, "data-remote-scheduled-list", "公開サーバーで予約中の記事",
 		`data-unschedule-label="予約を取り消す"`, "data-remote-schedule-note")
 

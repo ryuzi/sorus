@@ -374,7 +374,7 @@ func TestE2EPublicOnlyCacheHeaders(t *testing.T) {
 }
 
 // §6.3 をローカル CMS の管理画面から行う: ライターが「公開サーバーへ提出」し、編集者がダッシュボードの
-// 校閲待ち一覧から「承認して本番公開」する。公開サーバーは公開専用モードで、秘匿パスに同期 API を置く。
+// 校閲待ち一覧から「公開サーバーで公開する」で公開する。公開サーバーは公開専用モードで、秘匿パスに同期 API を置く。
 func TestE2ELocalAdminToPublicOnlyServer(t *testing.T) {
 	env := &remoteEnv{local: newTestEnv(t), remote: newPublicOnlyEnv(t, nil)}
 	id := seedArticle(t, env.local.db, article.Article{Title: "ローカルで書いた記事", Slug: "local-post",
@@ -408,7 +408,7 @@ func TestE2ELocalAdminToPublicOnlyServer(t *testing.T) {
 
 	edit := writer.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, edit, http.StatusOK)
-	expectContains(t, edit.Body, `data-remote-submit="`+id+`"`, "原稿を下書きとして提出", "/static/js/remote_sync.js")
+	expectContains(t, edit.Body, `data-remote-submit="`+id+`"`, "公開サーバーへ提出", "/static/js/remote_sync.js")
 
 	var submitted struct {
 		Created bool           `json:"created"`

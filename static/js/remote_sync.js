@@ -48,18 +48,27 @@
   }
 
   // takeover は send(force) で操作を送り、ほかの人が PC で編集中（409・code: checked_out・need_force）なら、確かめてから
-  // force=1 で送り直す（引き継ぐ）。引き継がなかったときは cancelled の付いた Error で断る（呼び出し側は知らせない）。
+  // force=1 で送り直す（引き継ぐ）。相手が保存していない編集内容は上書きされる可能性があることを添える。
+  // 引き継がなかったときは cancelled の付いた Error で断る（呼び出し側は知らせない）。
   function takeover(send) {
     return send(false).catch(function (err) {
       var d = err.data || {};
       if (d.code !== 'checked_out' || !d.need_force) throw err;
-      return sorus.confirmTakeover(err.message).then(function (ok) {
+      var message = (err.message || '') + '\n' + T('js_takeover_overwrite_warn');
+      return sorus.confirmTakeover(message).then(function (ok) {
         if (ok) return send(true);
         var stop = new Error('');
         stop.cancelled = true;
         throw stop;
       });
     });
+  }
+
+  // ensureSaved は、編集画面で「公開サーバーへ提出」「公開サーバーへ送り直す」を押したとき、未保存の変更があれば
+  // 裏で自動的にローカル保存（editor.js の sorusEnsureSaved）してから送る。「保存し忘れで古い原稿を送る」事故を防ぐ。
+  function ensureSaved() {
+    if (typeof window.sorusEnsureSaved === 'function') return window.sorusEnsureSaved();
+    return Promise.resolve(true);
   }
 
   // inboxPreviewURL は、届いた原稿 id の中身と差分を見せる「届いた原稿」の画面の URL。
@@ -201,7 +210,8 @@
       var d = err.data || {};
       if (d.code === 'conflict') { showConflict(button, id, action, d); return; }
       if (d.code === 'checked_out' && d.need_force) {
-        return sorus.confirmTakeover(err.message).then(function (ok) {
+        var message = (err.message || '') + '\n' + T('js_takeover_overwrite_warn');
+        return sorus.confirmTakeover(message).then(function (ok) {
           if (ok) {
             button.disabled = false;
             button.textContent = label;
@@ -298,13 +308,19 @@
     if (submit && !submit.disabled && submit.getAttribute('data-remote-submit')) {
       confirmFirst(submit.getAttribute('data-confirm-message')).then(function (ok) {
         if (!ok || submit.disabled) return;
-        sendArticle(submit, submit.getAttribute('data-remote-submit'), 'submit', {});
+        ensureSaved().then(function (saved) {
+          if (!saved || submit.disabled) return;
+          sendArticle(submit, submit.getAttribute('data-remote-submit'), 'submit', {});
+        });
       });
       return;
     }
     var resend = e.target.closest('[data-remote-resend]');
     if (resend && !resend.disabled && resend.getAttribute('data-remote-resend')) {
-      sendArticle(resend, resend.getAttribute('data-remote-resend'), 'publish', {});
+      ensureSaved().then(function (saved) {
+        if (!saved || resend.disabled) return;
+        sendArticle(resend, resend.getAttribute('data-remote-resend'), 'publish', {});
+      });
     }
   });
 
