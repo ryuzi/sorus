@@ -143,7 +143,7 @@ func TestArticleEditorOfflineDraftDiffUI(t *testing.T) {
 		`id="offline-draft-diff-toggle"`, `aria-controls="offline-draft-diff"`, `aria-expanded="false"`,
 		`id="offline-draft-diff" class="hidden`,
 		`data-msg-view-diff="差分を確認"`, `data-msg-hide-diff="差分を閉じる"`,
-		`data-msg-current="現在（サーバー）"`, `data-msg-local="未保存の下書き"`,
+		`data-msg-current="現在（サーバー）"`, `data-msg-local="このブラウザの書きかけ下書き"`,
 		`data-msg-no-body-diff="本文に違いはありません。"`,
 		`data-label-title="タイトル"`, `data-label-content-markdown="本文"`, `data-label-category-id="カテゴリ"`)
 	// ギャラリーのタグ入力の例は、特定の業界・行事に寄らない汎用の言葉にする。
@@ -158,7 +158,7 @@ func TestArticleEditorOfflineDraftDiffUI(t *testing.T) {
 	expectContains(t, en.Body,
 		`id="offline-draft-diff-toggle"`, `>View changes</button>`,
 		`data-msg-view-diff="View changes"`, `data-msg-hide-diff="Hide changes"`,
-		`data-msg-current="Current (server)"`, `data-msg-local="Unsaved draft"`,
+		`data-msg-current="Current (server)"`, `data-msg-local="Draft in this browser"`,
 		`data-label-title="Title"`, `data-label-content-markdown="Body"`, `placeholder="e.g. event"`)
 }
 
@@ -1081,8 +1081,8 @@ func TestArticleEditorDesktopPreviewLink(t *testing.T) {
 	}
 }
 
-// 公開サーバーに執筆者として参加しているとき、記事画面の「公開する」はこの PC の中だけの公開なので、「この PC で公開」と
-// 名前を変え、公開サーバーへは「原稿を下書きとして提出」で送ると案内する。編集者として参加しているときは、
+// 公開サーバーに執筆者として参加しているとき、記事画面の「公開する」はこの PC の中だけの公開なので、「この PC で確認公開（プレビュー用）」と
+// 名前を変え、公開サーバーへは「公開サーバーへ提出」で送ると案内する。編集者として参加しているときは、
 // 「公開する」で公開サーバーにも反映すると添える。action="publish" と id はそのまま（ux_security_docs_final_polish_spec.md §1.3）。
 func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 	env, _ := newDesktopEnv(t)
@@ -1100,7 +1100,7 @@ func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 	plain := c.get("/admin/articles/" + draftID + "/edit").Body
 	expectContains(t, tagWithID(t, plain, "publish-button"), `name="action" value="publish"`)
 	expectContains(t, plain, ">公開する")
-	expectNotContains(t, plain, `id="publish-scope-note"`, "この PC で公開")
+	expectNotContains(t, plain, `id="publish-scope-note"`, "この PC で確認公開")
 
 	remote := newSyncEnv(t)
 	save := func(role auth.Role) {
@@ -1114,11 +1114,11 @@ func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 	body := c.get("/admin/articles/" + draftID + "/edit").Body
 	btn := tagWithID(t, body, "publish-button")
 	expectContains(t, btn, `name="action" value="publish"`, `aria-describedby="publish-scope-note"`, "公開サーバーのサイトには出ません")
-	expectContains(t, body, "この PC で公開", `id="publish-scope-note"`, "この PC の中での公開状態（確認用）",
-		"公開サーバーのサイトには出ません。", "「原稿を下書きとして提出」で送り", `data-remote-submit="`+draftID+`"`)
-	expectContains(t, c.get("/admin/articles/"+pubID+"/edit").Body, "この PC で更新して公開")
+	expectContains(t, body, "この PC で確認公開", `id="publish-scope-note"`, "この PC で確認公開」は、この PC の中での公開状態",
+		"公開サーバーのサイトには出ません。", "「公開サーバーへ提出」で送り", `data-remote-submit="`+draftID+`"`)
+	expectContains(t, c.get("/admin/articles/"+pubID+"/edit").Body, "この PC で更新して確認公開")
 	newPage := c.get("/admin/articles/new").Body
-	expectContains(t, newPage, "この PC で公開", "（提出は下書き保存のあとにできます）")
+	expectContains(t, newPage, "この PC で確認公開", "（提出は下書き保存のあとにできます）")
 
 	// 公開ボタンの値は変わらないので、押せば今まで通りこの PC で公開される。
 	form := articleFormFor("私の記事", "my-article", "publish")
@@ -1134,13 +1134,13 @@ func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 	save(auth.RoleEditor)
 	body = c.get("/admin/articles/" + pubID + "/edit").Body
 	expectContains(t, body, `id="publish-scope-note"`, "この PC で公開したうえで公開サーバーのサイトにも反映します", "更新して公開")
-	expectNotContains(t, body, "この PC で更新して公開", `data-remote-submit=`)
+	expectNotContains(t, body, "この PC で更新して確認公開", `data-remote-submit=`)
 
 	// 英語の画面。
 	save(auth.RoleWriter)
 	expectStatus(t, c.get("/admin/set-lang?lang=en&return=/admin"), http.StatusSeeOther)
 	en := c.get("/admin/articles/" + pubID + "/edit").Body
-	expectContains(t, en, "Update and publish on this PC", "It does not appear on the publish server's site.", "Submit manuscript as draft")
+	expectContains(t, en, "Update the preview on this PC", "It does not appear on the publish server's site.", "Submit to the publish server")
 }
 
 // trashedArticle は writer で記事を作って添付資料を1つ付け、ゴミ箱に移す。記事 ID と添付資料の保存先を返す。

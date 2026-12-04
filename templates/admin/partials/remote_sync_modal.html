@@ -1,11 +1,11 @@
 {{/* 公開サーバーの部品。static/js/remote_sync.js が data-remote-* の要素を探して動かす。 */}}
 
-{{/* remote_sync_submit_button は外部ライター向けの下書き提出ボタン。引数は記事 ID と表示言語（remoteSubmitButton。新規作成中は ID が空）。 */}}
+{{/* remote_sync_submit_button は公開サーバーへ提出するボタン（書き手向け）。引数は記事 ID と表示言語（remoteSubmitButton。新規作成中は ID が空）。 */}}
 {{define "remote_sync_submit_button"}}{{if .ArticleID}}{{$ja := ne .Lang "en"}}
 <button type="button" id="remote-submit-button" data-remote-submit="{{.ArticleID}}"
-        data-confirm-message="{{if $ja}}保存済みの記事を公開サーバーへ下書きとして提出します。未保存の変更は先に保存してください。提出しますか？{{else}}Submit the saved article to the publish server as a draft? Save any unsaved changes first.{{end}}"
+        data-confirm-message="{{if $ja}}保存済みの記事を公開サーバーへ提出します。未保存の変更は自動で保存してから提出します。提出しますか？{{else}}Submit the saved article to the publish server? Unsaved changes are saved automatically before submitting.{{end}}"
         class="btn btn-secondary btn-md">
-  {{if $ja}}原稿を下書きとして提出{{else}}Submit manuscript as draft{{end}}
+  {{if $ja}}公開サーバーへ提出{{else}}Submit to the publish server{{end}}
 </button>
 {{template "remote_conflict_dialog" .}}
 {{end}}{{end}}
@@ -125,11 +125,11 @@
     <div id="remote-sync-modal-body" class="prose-preview text-sm"></div>
   </div>
   <div class="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200 px-5 py-3">
-    <p id="remote-sync-modal-note" class="text-xs text-neutral-500">{{if $ja}}ローカルに取り込むと、エディタで推敲してから公開サーバーへ提出し直せます。{{else}}Importing it locally lets you polish it in the editor and resubmit it to the publish server.{{end}}</p>
+    <p id="remote-sync-modal-note" class="text-xs text-neutral-500">{{if $ja}}この PC に受け取ると、エディタで推敲してから公開サーバーへ提出し直せます。{{else}}Receiving it on this PC lets you polish it in the editor and resubmit it to the publish server.{{end}}</p>
     <div class="flex flex-wrap items-start gap-2">
       <button type="button" data-remote-modal-close class="btn btn-secondary btn-md">{{.T "close"}}</button>
-      <button type="button" id="remote-sync-modal-import" class="btn btn-secondary btn-md">{{if $ja}}ローカルに取り込む{{else}}Import locally{{end}}</button>
-      <button type="button" id="remote-sync-modal-publish" class="btn btn-primary btn-md">{{if $ja}}承認して本番公開{{else}}Approve and publish live{{end}}</button>
+      <button type="button" id="remote-sync-modal-import" class="btn btn-secondary btn-md">{{if $ja}}受け取る{{else}}Receive{{end}}</button>
+      <button type="button" id="remote-sync-modal-publish" class="btn btn-primary btn-md">{{if $ja}}公開サーバーで公開する{{else}}Publish on the publish server{{end}}</button>
       {{/* 公開サーバーが予約に対応しているときだけ remote_sync.js が出す。 */}}
       <div id="remote-sync-modal-schedule" class="btn-group-md" hidden>{{template "remote_schedule_picker" (.SchedulePicker "" "" "" "" false)}}</div>
     </div>

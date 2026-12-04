@@ -875,6 +875,117 @@
     f.addEventListener('submit', function (e) { confirmUnsaved(e, 'js_unsaved_continue'); });
   });
 
+  // --- 裏保存（送信前の自動保存・引き継ぎ保存で共通） ------------------------------
+  // 送る値は、閲覧専用で無効にしている欄も含めて集める（無効な欄は FormData に入らないため、一時的に有効にする）。
+  function collectAllValues() {
+    var reenable = [];
+    form.querySelectorAll(':disabled').forEach(function (el) { reenable.push(el); el.disabled = false; });
+    var body = new FormData(form);
+    reenable.forEach(function (el) { el.disabled = true; });
+    return body;
+  }
+  // applyQuietSave は裏保存の応答 HTML から base_updated_at・base_version を写し、続けて送れる状態にする。
+  function applyQuietSave(html) {
+    var updated = /name="base_updated_at" value="(\d+)"/.exec(html);
+    if (!updated) return false;
+    var baseInput = form.querySelector('input[name="base_updated_at"]');
+    if (baseInput) baseInput.value = updated[1];
+    form.dataset.updatedAt = updated[1];
+    var version = /name="base_version" value="(\d+)"/.exec(html);
+    if (version) {
+      var versionInput = form.querySelector('input[name="base_version"]');
+      if (versionInput) versionInput.value = version[1];
+    }
+    return true;
+  }
+  // clearBrowserDraft はこのブラウザの書きかけ下書きを消し、ステータスバーの表示を「なし」に戻す。
+  function clearBrowserDraft() {
+    if (!articleId) return;
+    try { window.localStorage.removeItem('sorus:draft:' + articleId); } catch (_) {}
+    var draftValue = document.getElementById('edit-status-draft-value');
+    if (draftValue) draftValue.textContent = draftValue.getAttribute('data-none') || '';
+  }
+  // quietSave は編集中の内容を裏でローカル保存（action=save。状態は変えない）する。成功すれば true を返す。
+  function quietSave(extra) {
+    var body = collectAllValues();
+    body.set('action', 'save');
+    Object.keys(extra || {}).forEach(function (k) { body.set(k, extra[k]); });
+    return fetch(form.action, { method: 'POST', body: body, credentials: 'same-origin' }).then(function (res) {
+      return res.text().then(function (html) { return { ok: res.ok, html: html }; });
+    }).then(function (r) {
+      if (!applyQuietSave(r.html)) {
+        window.cmsToast(T('edit_autosave_failed'), 'error');
+        return false;
+      }
+      clearBrowserDraft();
+      savedState = formState();
+      return true;
+    }).catch(function () {
+      window.cmsToast(T('edit_autosave_failed'), 'error');
+      return false;
+    });
+  }
+  // sorusEnsureSaved は未保存の変更があれば裏で保存し、送ってよいかを返す（remote_sync.js が提出前に使う）。
+  window.sorusEnsureSaved = function () {
+    if (!articleId || !isDirty()) return Promise.resolve(true);
+    return quietSave();
+  };
+
+  // --- 他の PC の編集中の引き継ぎ --------------------------------------------------
+  // チェックアウト中の記事を編集者以上が開くと、画面上部に「引き継いで編集する」が出る。
+  // 押すと確認し、force=1 で裏保存して編集中の印を引き継ぎ、編集できる状態で開き直す。
+  // 裏保存に失敗したときは、入力欄だけを開いて手動で保存できるようにする。
+  var takeoverButton = document.getElementById('checkout-takeover-button');
+  function unlockForEdit() {
+    readOnly = false;
+    form.dataset.readOnly = 'false';
+    form.querySelectorAll('input[readonly], textarea[readonly]').forEach(function (el) { el.removeAttribute('readonly'); });
+    form.querySelectorAll('select:disabled').forEach(function (el) { el.disabled = false; });
+    ['save-button', 'publish-button', 'withdraw-button', 'keep-schedule-button', 'schedule-button'].forEach(function (id) {
+      var b = document.getElementById(id);
+      if (b) b.disabled = false;
+    });
+    document.querySelectorAll('[data-proxy-for]').forEach(function (proxy) { proxy.disabled = false; });
+    var banner = document.getElementById('checkout-banner');
+    if (banner) banner.remove();
+    textarea.focus();
+  }
+  if (takeoverButton && articleId) {
+    takeoverButton.addEventListener('click', function () {
+      window.sorusConfirm({ message: takeoverButton.getAttribute('data-confirm-message') }).then(function (ok) {
+        if (!ok || takeoverButton.disabled) return;
+        takeoverButton.disabled = true;
+        quietSave({ force: '1' }).then(function (saved) {
+          if (saved) {
+            window.location.reload();
+            return;
+          }
+          takeoverButton.disabled = false;
+          unlockForEdit();
+        });
+      });
+    });
+  }
+
+  // --- 送信前の自動保存 ------------------------------------------------------------
+  // 「公開する」を押したとき、未保存の変更があれば裏で自動的にローカル保存してから送る。
+  // 「保存し忘れで古い原稿を送る」事故を防ぐ。「公開サーバーへ提出」は remote_sync.js が sorusEnsureSaved で同じことをする。
+  var autoSaving = false;
+  form.addEventListener('submit', function (e) {
+    if (autoSaving) return;
+    var submitter = e.submitter;
+    if (submitter && submitter.id === 'publish-button' && articleId && isDirty()) {
+      e.preventDefault();
+      quietSave().then(function (saved) {
+        if (!saved) return;
+        autoSaving = true;
+        if (typeof form.requestSubmit === 'function') form.requestSubmit(submitter);
+        else submitter.click();
+        setTimeout(function () { autoSaving = false; }, 0);
+      });
+    }
+  }, true);
+
   // --- 校閲・申し送りメモ ------------------------------------------------------
   var comments = document.getElementById('comments');
   if (comments) setupComments();
@@ -1077,6 +1188,12 @@
         return res.json().then(function (data) {
           clearInterval(heartbeatTimer);
           setReadOnly(data.message || T('js_lock_lost'));
+          // 6秒のトーストだけでなく、画面上部に永続警告バナーと「最新を読み込む」ボタンを出す。
+          var banner = document.getElementById('lock-lost-banner');
+          if (banner) {
+            banner.classList.remove('hidden');
+            banner.classList.add('flex');
+          }
         });
       }
       if (res.status === 401) {

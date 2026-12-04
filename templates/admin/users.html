@@ -30,12 +30,13 @@
               <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}ユーザー名{{else}}User name{{end}}</th>
               <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}表示名{{else}}Display name{{end}}</th>
               <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}権限 (ロール){{else}}Role{{end}}</th>
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}状態{{else}}Status{{end}}</th>
               <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}作成日{{else}}Created{{end}}</th>
               <th class="whitespace-nowrap px-4 py-2 text-right"><span class="sr-only">{{if $ja}}操作{{else}}Actions{{end}}</span></th>
             </tr>
           </thead>
           <tbody class="divide-y divide-neutral-100">
-            {{range $d.Users}}
+            {{range $d.Users}}{{$u := .}}
             <tr class="hover:bg-neutral-50/50">
               <td class="whitespace-nowrap px-4 py-3 font-mono font-medium text-neutral-900">
                 {{.Username}}
@@ -52,6 +53,9 @@
                     <option value="admin"{{if eq .Role "admin"}} selected{{end}}>{{if $ja}}管理者 (Admin){{else}}Admin{{end}}</option>
                   </select>
                 </form>
+              </td>
+              <td class="whitespace-nowrap px-4 py-3">
+                {{if .IsActive}}<span class="whitespace-nowrap rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-800">{{if $ja}}有効{{else}}Active{{end}}</span>{{else}}<span class="whitespace-nowrap rounded bg-neutral-200 px-1.5 py-0.5 text-xs text-neutral-700">{{$.T "user_inactive"}}</span>{{end}}
               </td>
               <td class="whitespace-nowrap px-4 py-3 text-xs text-neutral-500">{{formatTime .CreatedAt}}</td>
               <td class="whitespace-nowrap px-4 py-3 text-right">
@@ -78,6 +82,34 @@
                     </form>
                   </dialog>
                   {{if ne .ID $d.CurrentUser.ID}}
+                  <form method="post" action="/admin/users/{{.ID}}/active"{{if .IsActive}} data-confirm="{{$.T "user_confirm_deactivate" .Username}}"{{end}} class="inline">
+                    <input type="hidden" name="_csrf" value="{{$csrf}}">
+                    <input type="hidden" name="active" value="{{if .IsActive}}0{{else}}1{{end}}">
+                    <button type="submit" class="btn btn-secondary btn-sm">{{if .IsActive}}{{$.T "user_deactivate"}}{{else}}{{$.T "user_activate"}}{{end}}</button>
+                  </form>
+                  <button type="button" onclick="document.getElementById('reassign-modal-{{.ID}}').showModal()" class="btn btn-secondary btn-sm">{{$.T "user_reassign_submit"}}</button>
+                  <dialog id="reassign-modal-{{.ID}}" class="ai-modal w-[min(28rem,calc(100vw-2rem))] whitespace-normal rounded-xl p-5 shadow-2xl" aria-labelledby="reassign-modal-title-{{.ID}}">
+                    <div class="flex items-center justify-between border-b border-neutral-200 pb-3">
+                      <h3 id="reassign-modal-title-{{.ID}}" class="text-base font-semibold text-neutral-900">{{$.T "user_reassign_title"}}: {{.Username}}</h3>
+                      <button type="button" onclick="this.closest('dialog').close()" class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">
+                        <svg class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                          <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/>
+                        </svg>
+                      </button>
+                    </div>
+                    <form method="post" action="/admin/users/{{.ID}}/reassign" data-confirm="{{$.T "user_reassign_confirm"}}" class="mt-4 flex flex-col gap-4 text-left">
+                      <input type="hidden" name="_csrf" value="{{$csrf}}">
+                      <label class="text-xs font-medium text-neutral-700">{{$.T "user_reassign_label"}}
+                        <select name="to_user_id" required class="mt-1.5 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
+                          {{range $others := $d.Users}}{{if ne $others.ID $u.ID}}<option value="{{$others.ID}}">{{$others.Username}}{{with $others.DisplayName}} ({{.}}){{end}}</option>{{end}}{{end}}
+                        </select>
+                      </label>
+                      <div class="flex items-center justify-end gap-2 border-t border-neutral-100 pt-3">
+                        <button type="button" onclick="this.closest('dialog').close()" class="btn btn-secondary btn-md">{{if $ja}}キャンセル{{else}}Cancel{{end}}</button>
+                        <button type="submit" class="btn btn-primary btn-md">{{$.T "user_reassign_submit"}}</button>
+                      </div>
+                    </form>
+                  </dialog>
                   <form method="post" action="/admin/users/{{.ID}}/delete" data-confirm="{{if $ja}}ユーザー「{{.Username}}」を削除しますか？{{else}}Delete the user “{{.Username}}”?{{end}}">
                     <input type="hidden" name="_csrf" value="{{$csrf}}">
                     <button type="submit" class="btn btn-danger btn-sm">{{if $ja}}削除{{else}}Delete{{end}}</button>
@@ -117,11 +149,11 @@
                class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
       </label>
       <div>
-        <div class="flex items-center"><label for="add-user-role" class="text-xs font-medium text-neutral-600">{{if $ja}}権限 (ロール){{else}}Role{{end}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}<strong>ライター</strong>: 記事を書いて下書き保存・校閲に回せます。{{else}}<strong>Writer</strong>: writes articles, saves drafts and sends them for review.{{end}}</span><span>{{if $ja}}<strong>編集者</strong>: すべての記事を校閲・公開・管理できます。{{else}}<strong>Editor</strong>: reviews, publishes and manages all articles.{{end}}</span><span>{{if $ja}}<strong>管理者</strong>: サイトの設定とユーザーの管理を行います。{{else}}<strong>Admin</strong>: manages site settings and users.{{end}}</span></span></span></div>
+        <div class="flex items-center"><label for="add-user-role" class="text-xs font-medium text-neutral-600">{{if $ja}}権限 (ロール){{else}}Role{{end}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}<strong>ライター</strong>: 記事を書いて下書き保存・校閲に回せます。{{else}}<strong>Writer</strong>: writes articles, saves drafts and sends them for review.{{end}}</span><span>{{if $ja}}<strong>編集者</strong>: すべての記事を校閲・公開・管理できます。{{else}}<strong>Editor</strong>: reviews, publishes and manages all articles.{{end}}</span><span>{{if $ja}}<strong>管理者</strong>: すべての操作（記事の校閲・公開、サイトの設定、ユーザーの管理）を行えます。{{else}}<strong>Admin</strong>: can do everything (review and publish articles, site settings, user management).{{end}}</span></span></span></div>
         <select id="add-user-role" name="role" class="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
           <option value="writer" selected>{{if $ja}}ライター (Writer: 執筆・下書きのみ){{else}}Writer (writing and drafts only){{end}}</option>
           <option value="editor">{{if $ja}}編集者 (Editor: 校閲・公開・全記事管理){{else}}Editor (review, publish, manage all articles){{end}}</option>
-          <option value="admin">{{if $ja}}管理者 (Admin: 設定・ユーザー管理のみ){{else}}Admin (settings and user management only){{end}}</option>
+          <option value="admin">{{if $ja}}管理者 (Admin: すべての操作（記事・校閲・設定・ユーザー管理）){{else}}Admin (everything: articles, review, settings, users){{end}}</option>
         </select>
       </div>
       <div class="mt-2 flex items-center justify-end gap-2 border-t border-neutral-100 pt-3">
@@ -138,7 +170,7 @@
 {{define "scripts"}}
 <script>
 (function() {
-  document.querySelectorAll('dialog[id^="password-modal-"], #add-user-modal').forEach(function(d) {
+  document.querySelectorAll('dialog[id^="password-modal-"], dialog[id^="reassign-modal-"], #add-user-modal').forEach(function(d) {
     d.addEventListener('click', function(e) {
       if (e.target === d) d.close();
     });

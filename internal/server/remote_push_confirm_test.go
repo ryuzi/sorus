@@ -27,7 +27,7 @@ func pushConfirm(t *testing.T, c *client, path string) string {
 }
 
 // 「公開サーバーへ反映する」（共通バナー）の確認は、外観テーマ・サイト構成・公開サーバーの3画面とも、適用中が独自テーマなら
-// そのファイルもこのPCの内容で上書きすることをテーマの名前とともに伝える（日本語・英語）。標準テーマなら従来の文のまま。
+// そのファイルもこの PC の内容で上書きすることをテーマの名前とともに伝える（日本語・英語）。標準テーマなら従来の文のまま。
 func TestRemotePushConfirmMentionsCustomTheme(t *testing.T) {
 	env, pcThemes, _ := newRemoteThemeEnv(t, false)
 	writeTestTheme(t, pcThemes, "paper", "ペーパー")
@@ -55,7 +55,7 @@ func TestRemotePushConfirmMentionsCustomTheme(t *testing.T) {
 		label := map[string]string{"ja": "ペーパー", "en": "paper"}[lang]
 		want := i18n.Translate(lang, "remote_push_confirm_custom", label)
 		mention := map[string][]string{
-			"ja": {"独自テーマ「ペーパー」", "このPCのテーマのファイルで上書き"},
+			"ja": {"独自テーマ「ペーパー」", "この PC のテーマのファイルで上書き"},
 			"en": {`custom theme "paper"`, "overwritten with the theme files on this PC"},
 		}[lang]
 		for _, p := range paths {
