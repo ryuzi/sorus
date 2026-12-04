@@ -145,9 +145,14 @@ const (
 	// 記事か案が無ければ 404 を返す。
 	SyncActionFetchProposal = "fetch_proposal"
 	// SyncActionPullArticle は記事 ArticleID 1件を本文と添付画像のファイル名とともに返す（writer, editor, admin）。
-	// PC の sorus で続きを書くために取り込む下書き・校閲待ちの記事に限り、それ以外の状態（公開中・予約中など）は 409、
-	// 記事が無ければ 404 を返す。知らない古い公開サーバーは未対応の action として 400 で断る。
+	// PC の sorus で続きを書くために取り込む下書き・校閲待ち・公開済みの記事に限り、予約中の記事は編集者以上だけ、
+	// それ以外の状態（削除済みなど）は 404/409 を返す。
 	SyncActionPullArticle = "pull_article"
+	// SyncActionFetchPublished は公開済み記事の一覧を limit・offset・q で絞り込んで返す（writer, editor, admin）。
+	SyncActionFetchPublished = "fetch_published"
+	// SyncActionSubmitProposal は公開済み・予約中の記事（または校閲待ち）に対する変更案（mcp.Proposal）を登録する
+	// （writer, editor, admin）。公開サーバーの記事本体は書き換えず、編集者の変更案一覧へ追加する。
+	SyncActionSubmitProposal = "submit_proposal"
 	// SyncActionAnalyticsReport は公開サーバーが数えた読者の数字（直近 Days 日の analytics.Report と記事ごとの閲覧数）を
 	// 返す（editor, admin。handlers_sync_analytics.go）。読み取りだけで、何も変えない。訪問者ごとの記録は返さない。
 	// PC の sorus は server_info の Analytics で対応を確かめてから呼ぶ（知らない古い公開サーバーは未対応の action として 400 で断る）。
@@ -239,6 +244,10 @@ type SyncRequest struct {
 	BaseVersion string `json:"base_version,omitempty"`
 	// Days は analytics_report で読む期間（今日を含む直近の日数）。1〜MaxSyncAnalyticsDays に収め、省略（0）なら30日。
 	Days int `json:"days,omitempty"`
+	// Limit・Offset・Query は fetch_published のページングと検索語。
+	Limit  int    `json:"limit,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+	Query  string `json:"q,omitempty"`
 }
 
 // SyncAttachment は sync_attachments で送る添付資料1件の記録（attachments の行）。公開サーバーは同じ ID で保存し、
@@ -501,6 +510,8 @@ type SyncSubmitResponse struct {
 	Fingerprint string         `json:"fingerprint,omitempty"`
 	Action      string         `json:"action"`
 	Created     bool           `json:"created"`
+	Proposed    bool           `json:"proposed,omitempty"`
+	ProposalID  string         `json:"proposal_id,omitempty"`
 	Article     SyncArticleRef `json:"article"`
 	// Images は保存した（または同じ内容で保存済みだった）画像の配信 URL。
 	Images []string `json:"images"`
@@ -614,6 +625,15 @@ type SyncPendingResponse struct {
 	// Proposals は AI アプリからの確認待ちの変更案（PendingProposal）がある公開中の記事（更新日時の古い順）。一覧に載せるのは
 	// 概要だけで、記事の本文と案の中身は空にする（PC は「差分を見て反映」で fetch_proposal を呼んで1件ずつ読む）。
 	Proposals []SyncPendingArticle `json:"proposals"`
+	// HasMore はいずれかの一覧が上限件数（200件）を超えて切り詰められたか。
+	HasMore bool `json:"has_more"`
+}
+
+// SyncPublishedResponse は fetch_published の応答。公開済み記事の一覧と次ページの有無を返す。
+type SyncPublishedResponse struct {
+	Action   string               `json:"action"`
+	Articles []SyncPendingArticle `json:"articles"`
+	HasMore  bool                 `json:"has_more"`
 }
 
 // SyncPublishResponse は publish_article・schedule_article・unschedule_article の応答。Article は操作した後の記事。

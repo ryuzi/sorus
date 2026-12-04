@@ -160,8 +160,10 @@ type inboxItem struct {
 	// 記事が変わっていれば公開サーバーは反映しない。
 	BaseVersion string
 	// Live は公開サーバーで公開中・予約中の記事か（「公開中・予約中の記事への変更案」の1件）。Scheduled は予約中の記事か。
-	Live      bool
-	Scheduled bool
+	Live              bool
+	Scheduled         bool
+	ServerUpdatedAt   time.Time
+	ServerFingerprint string
 }
 
 // inboxProposal は「差分を見て反映」で見せる変更案。Lines は本文の差分（離れた同じ行はまとめる）。
@@ -271,6 +273,7 @@ type inboxData struct {
 	// Scheduled は公開サーバーで予約中の記事。Schedule は「日時を決めて予約」の選択肢を出すかと入力欄の値。
 	Scheduled []remoteScheduledItem
 	Schedule  remoteScheduleView
+	HasMore   bool
 }
 
 // handleManuscriptInbox は「届いた原稿」の画面。公開サーバーの校閲を待っている原稿の一覧を、「公開サーバー」の画面と
@@ -303,6 +306,7 @@ func (s *Server) handleManuscriptInbox(c echo.Context) error {
 			}
 			data.Scheduled = remoteScheduledItems(lang, queue.scheduled)
 			data.Schedule = remoteScheduleViewFor(ctx, lang, s.loadRemoteConfig())
+			data.HasMore = queue.hasMore
 		}
 		newestFirst := func(a, b inboxItem) int { return b.ArrivedAt.Compare(a.ArrivedAt) }
 		slices.SortStableFunc(data.Items, newestFirst)
@@ -320,6 +324,7 @@ type remoteInbox struct {
 	scheduled []SyncPendingArticle
 	// proposals は AI アプリからの変更案が届いている公開中・予約中の記事。
 	proposals []inboxItem
+	hasMore   bool
 }
 
 // remoteInboxItems は公開サーバーの校閲待ちの記事・作成中の下書きと、予約中の記事、
@@ -352,7 +357,7 @@ func (s *Server) remoteInboxItems(ctx context.Context) (remoteInbox, error) {
 			proposals = append(proposals, it)
 		}
 	}
-	return remoteInbox{items: toItems(queue.Articles), drafts: toItems(queue.Drafts), scheduled: queue.Scheduled, proposals: proposals}, nil
+	return remoteInbox{items: toItems(queue.Articles), drafts: toItems(queue.Drafts), scheduled: queue.Scheduled, proposals: proposals, hasMore: queue.HasMore}, nil
 }
 
 // inboxItemBuilder は公開サーバーの記事を「届いた原稿」の1件にする関数を返す。list はこの PC にある同じ記事の状態を
@@ -370,7 +375,8 @@ func (s *Server) inboxItemBuilder(ctx context.Context, cfg remoteConfig, list []
 	now := clockNow()
 	return func(p SyncPendingArticle) inboxItem {
 		it := inboxItem{ID: p.ID, Title: p.Title, AuthorName: p.AuthorName, ArrivedAt: p.UpdatedAt, LocalStatus: local[p.ID],
-			IsDraft: remotePendingIsDraft(&p), CheckedOutBy: p.CheckedOutBy, Proposal: inboxProposalSummary(p)}
+			IsDraft: remotePendingIsDraft(&p), CheckedOutBy: p.CheckedOutBy, Proposal: inboxProposalSummary(p),
+			ServerUpdatedAt: p.UpdatedAt, ServerFingerprint: p.fingerprint()}
 		if it.CheckedOutBy != "" {
 			it.CheckedOutHere = checkedOutHere(p, me, mine)
 			it.CheckedOutElsewhere = !it.CheckedOutHere

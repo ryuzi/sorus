@@ -186,6 +186,7 @@ func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, loca
 	if local != nil {
 		next = *local
 	}
+	next.LastEditedBy = userID
 	if err := s.applyWire(ctx, &next, p.SyncArticle); err != nil {
 		return err
 	}

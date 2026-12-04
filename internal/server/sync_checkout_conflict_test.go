@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -383,10 +384,15 @@ func TestSyncPullArticle(t *testing.T) {
 
 	published := seedArticle(t, env.db, article.Article{Title: "公開中", Status: article.StatusPublished})
 	scheduled := seedArticle(t, env.db, article.Article{Title: "予約中", Status: article.StatusPublished, PublishedAt: timePtr(time.Now().Add(time.Hour))})
-	// 公開中・予約中の記事は、公開できる招待（編集者以上。食い違いの画面で「サーバー版を取り込む」を選んだ編集者）だけが読める。
+	// 公開済みの記事は書き手・編集者ともに読める。予約中（未公開）の記事は編集者以上だけが読める。
 	editor := env.token("佐藤", auth.RoleEditor)
+	rec = env.call(writer, SyncRequest{Action: SyncActionPullArticle, ArticleID: published})
+	expectSyncStatus(t, rec, http.StatusOK)
+	if res := decodeSync[SyncPullArticleResponse](t, rec); res.Article.ID != published || res.Article.Status != article.StatusPublished {
+		t.Errorf("writer pull_article published = %+v", res)
+	}
+	expectSyncStatus(t, env.call(writer, SyncRequest{Action: SyncActionPullArticle, ArticleID: scheduled}), http.StatusConflict)
 	for _, id := range []string{published, scheduled} {
-		expectSyncStatus(t, env.call(writer, SyncRequest{Action: SyncActionPullArticle, ArticleID: id}), http.StatusConflict)
 		rec := env.call(editor, SyncRequest{Action: SyncActionPullArticle, ArticleID: id})
 		expectSyncStatus(t, rec, http.StatusOK)
 		if res := decodeSync[SyncPullArticleResponse](t, rec); res.Article.ID != id || res.Article.Status != article.StatusPublished {
@@ -587,4 +593,355 @@ func setSyncWriteHook(t *testing.T, f func(id string)) {
 		f(id)
 	}
 	t.Cleanup(func() { syncBeforeArticleWrite = nil })
+}
+
+func TestSyncFetchPublishedAndPendingHasMore(t *testing.T) {
+	env := newSyncEnv(t)
+	writer := env.token("田中", auth.RoleWriter)
+	editor := env.token("佐藤", auth.RoleEditor)
+	adminTok := env.token("管理", auth.RoleAdmin)
+
+	base := time.Now().UTC().Add(-time.Hour)
+	seedPub := func(title, slug string, offset time.Duration) string {
+		pub := base.Add(offset)
+		return seedArticle(t, env.db, article.Article{
+			Title: title, Slug: slug, ContentMarkdown: "本文:" + title,
+			Status: article.StatusPublished, PublishedAt: &pub, AuthorID: studentA.ID,
+		})
+	}
+	idOld := seedPub("100%学祭レポート", "fes-100pct", 0)
+	idMid := seedPub("春休み案内", "spring-guide", time.Minute)
+	idNew := seedPub("学祭プログラム案内", "fes-program", 2*time.Minute)
+	seedArticle(t, env.db, article.Article{Title: "下書き記事", Status: article.StatusDraft, AuthorID: studentA.ID})
+	seedArticle(t, env.db, article.Article{Title: "校閲待ち記事", Status: article.StatusReview, AuthorID: studentA.ID})
+	seedArticle(t, env.db, article.Article{Title: "予約記事", Status: article.StatusPublished, PublishedAt: timePtr(time.Now().Add(time.Hour)), AuthorID: studentA.ID})
+	seedArticle(t, env.db, article.Article{Title: "削除記事", Status: article.StatusDeleted, AuthorID: studentA.ID})
+
+	// 公開記事に確認待ちの変更案があっても、fetch_published では提案の中身を漏らさない。
+	propBody := "変更案の本文"
+	propID := env.seedProposal(idNew, "prop-1", mcp.ProposalChanges{ContentMarkdown: &propBody})
+
+	// writer / editor / admin 全員が取得でき、limit/offset/has_more が効く。
+	for _, tok := range []string{writer, editor, adminTok} {
+		rec := env.call(tok, SyncRequest{Action: SyncActionFetchPublished, Limit: 2, Offset: 0})
+		expectSyncStatus(t, rec, http.StatusOK)
+		res := decodeSync[SyncPublishedResponse](t, rec)
+		if res.Action != SyncActionFetchPublished || !res.HasMore || len(res.Articles) != 2 {
+			t.Fatalf("page 1 = action:%s has_more:%v len:%d", res.Action, res.HasMore, len(res.Articles))
+		}
+		if res.Articles[0].ID != idNew || res.Articles[1].ID != idMid {
+			t.Fatalf("unexpected order = [%s %s], want [%s %s]", res.Articles[0].ID, res.Articles[1].ID, idNew, idMid)
+		}
+		pp := res.Articles[0].PendingProposal
+		if pp == nil || pp.ID != propID || !pp.HasContent || pp.ContentMarkdown != "" || pp.Title != "" {
+			t.Fatalf("proposal leaked or missing summary = %+v", pp)
+		}
+	}
+
+	// 2ページ目は 1件のみ返り has_more=false。
+	rec := env.call(writer, SyncRequest{Action: SyncActionFetchPublished, Limit: 2, Offset: 2})
+	expectSyncStatus(t, rec, http.StatusOK)
+	page2 := decodeSync[SyncPublishedResponse](t, rec)
+	if page2.HasMore || len(page2.Articles) != 1 || page2.Articles[0].ID != idOld {
+		t.Fatalf("page 2 = %+v", page2)
+	}
+
+	// q でタイトル・スラッグ検索でき、% は文字どおりエスケープして一致させる。
+	rec = env.call(writer, SyncRequest{Action: SyncActionFetchPublished, Query: "100%"})
+	expectSyncStatus(t, rec, http.StatusOK)
+	qRes := decodeSync[SyncPublishedResponse](t, rec)
+	if len(qRes.Articles) != 1 || qRes.Articles[0].ID != idOld {
+		t.Fatalf("escaped %% search = %+v", qRes)
+	}
+
+	rec = env.call(writer, SyncRequest{Action: SyncActionFetchPublished, Query: "spring-guide"})
+	expectSyncStatus(t, rec, http.StatusOK)
+	slugRes := decodeSync[SyncPublishedResponse](t, rec)
+	if len(slugRes.Articles) != 1 || slugRes.Articles[0].ID != idMid {
+		t.Fatalf("slug search = %+v", slugRes)
+	}
+
+	// fetch_pending の has_more: 200件以下は false、201件で true。
+	recPending := env.call(editor, SyncRequest{Action: SyncActionFetchPending})
+	expectSyncStatus(t, recPending, http.StatusOK)
+	if p := decodeSync[SyncPendingResponse](t, recPending); p.HasMore {
+		t.Fatalf("expected has_more=false when <= 200")
+	}
+	for i := 0; i < maxPendingArticles; i++ {
+		seedArticle(t, env.db, article.Article{
+			Title: fmt.Sprintf("審査%03d", i), Slug: fmt.Sprintf("review-%03d", i),
+			Status: article.StatusReview, AuthorID: studentA.ID,
+		})
+	}
+	recOver := env.call(editor, SyncRequest{Action: SyncActionFetchPending})
+	expectSyncStatus(t, recOver, http.StatusOK)
+	over := decodeSync[SyncPendingResponse](t, recOver)
+	if !over.HasMore || len(over.Articles) != maxPendingArticles {
+		t.Fatalf("fetch_pending >200: has_more=%v len=%d", over.HasMore, len(over.Articles))
+	}
+}
+
+func TestSyncWriterProposalOnLiveAndScheduled(t *testing.T) {
+	env := newSyncEnv(t)
+	writer := env.token("田中", auth.RoleWriter)
+	editor := env.token("佐藤", auth.RoleEditor)
+
+	imgs := localImages(t, 12, 8)
+	imgName := imgs[0].Name
+	past := time.Now().UTC().Add(-2 * time.Hour)
+	pubID := seedArticle(t, env.db, article.Article{
+		Title: "公開中タイトル", Slug: "pub-prop", ContentMarkdown: "公開本文",
+		Status: article.StatusPublished, PublishedAt: &past, AuthorID: studentA.ID,
+	})
+	future := time.Now().UTC().Add(48 * time.Hour)
+	schedID := seedArticle(t, env.db, article.Article{
+		Title: "予約中タイトル", Slug: "sched-prop", ContentMarkdown: "予約本文",
+		Status: article.StatusPublished, PublishedAt: &future, AuthorID: studentA.ID,
+	})
+	draftID := seedArticle(t, env.db, article.Article{
+		Title: "下書き", Slug: "draft-prop", ContentMarkdown: "下書き本文",
+		Status: article.StatusDraft, AuthorID: studentA.ID,
+	})
+
+	// 1) writer が submit_draft で公開済み記事を更新しようとすると本番は上書きせず Proposal に保存する。
+	pubArt := env.getArticle(pubID)
+	pubStored, _ := storedSyncArticle(t.Context(), env.db, pubID)
+	rec := env.call(writer, SyncRequest{
+		Action:          SyncActionSubmitDraft,
+		BaseUpdatedAt:   &pubArt.UpdatedAt,
+		BaseFingerprint: pubStored.fingerprint(),
+		Article: &SyncArticle{
+			ID: pubID, Title: "改訂案タイトル", ContentMarkdown: "改訂 ![図](" + UploadURLPrefix + imgName + ")", Excerpt: "新しい抜粋",
+		},
+		Images: []SyncImage{imgs[0]},
+	})
+	expectSyncStatus(t, rec, http.StatusOK)
+	subRes := decodeSync[SyncSubmitResponse](t, rec)
+	if !subRes.Proposed || subRes.ProposalID == "" || subRes.Created || len(subRes.Images) != 1 {
+		t.Fatalf("writer proposal response = %+v", subRes)
+	}
+	// 本番記事は変わっていない。
+	afterPub := env.getArticle(pubID)
+	if afterPub.Title != "公開中タイトル" || afterPub.ContentMarkdown != "公開本文" || afterPub.Status != article.StatusPublished {
+		t.Fatalf("live article mutated by writer: %+v", afterPub)
+	}
+	// Proposal が保存されており、編集者が fetch_proposal -> accept で反映できる。
+	prop, err := mcp.LoadProposal(t.Context(), env.db, pubID)
+	if err != nil || prop == nil || prop.ID != subRes.ProposalID {
+		t.Fatalf("LoadProposal = %v, %+v", err, prop)
+	}
+	if prop.Changes.Title == nil || *prop.Changes.Title != "改訂案タイトル" || prop.Changes.ContentMarkdown == nil {
+		t.Fatalf("proposal changes = %+v", prop.Changes)
+	}
+
+	// editor が fetch_pending -> fetch_proposal -> resolve_proposal(accept) で公開記事へ反映する。
+	pendRec := env.call(editor, SyncRequest{Action: SyncActionFetchPending})
+	expectSyncStatus(t, pendRec, http.StatusOK)
+	pend := decodeSync[SyncPendingResponse](t, pendRec)
+	if len(pend.Proposals) != 1 || pend.Proposals[0].ID != pubID || pend.Proposals[0].PendingProposal.ID != prop.ID {
+		t.Fatalf("fetch_pending proposals = %+v", pend.Proposals)
+	}
+	fpRec := env.call(editor, SyncRequest{Action: SyncActionFetchProposal, ArticleID: pubID})
+	expectSyncStatus(t, fpRec, http.StatusOK)
+	fpRes := decodeSync[SyncProposalResponse](t, fpRec)
+	accRec := env.call(editor, SyncRequest{
+		Action:         SyncActionResolveProposal,
+		ArticleID:      pubID,
+		ProposalAction: SyncProposalAccept,
+		ProposalID:     prop.ID,
+		BaseVersion:    fpRes.Article.Version,
+	})
+	expectSyncStatus(t, accRec, http.StatusOK)
+	if merged := env.getArticle(pubID); merged.Title != "改訂案タイトル" || !strings.Contains(merged.ContentMarkdown, imgName) || merged.Status != article.StatusPublished {
+		t.Fatalf("merged published article = %+v", merged)
+	}
+
+	// 2) 予約中記事への writer の submit_draft / submit_proposal も同様に Proposal として保存され予約を壊さない。
+	schedArt := env.getArticle(schedID)
+	schedStored, _ := storedSyncArticle(t.Context(), env.db, schedID)
+	recSched := env.call(writer, SyncRequest{
+		Action:          SyncActionSubmitProposal,
+		BaseUpdatedAt:   &schedArt.UpdatedAt,
+		BaseFingerprint: schedStored.fingerprint(),
+		Article:         &SyncArticle{ID: schedID, Title: "予約の改訂案", ContentMarkdown: "予約改訂本文"},
+	})
+	expectSyncStatus(t, recSched, http.StatusOK)
+	schedSub := decodeSync[SyncSubmitResponse](t, recSched)
+	if schedSub.Action != SyncActionSubmitProposal || !schedSub.Proposed || schedSub.ProposalID == "" {
+		t.Fatalf("scheduled proposal = %+v", schedSub)
+	}
+	if cur := env.getArticle(schedID); cur.Title != "予約中タイトル" || cur.PublishedAt == nil || !cur.PublishedAt.Equal(schedArt.PublishedAt.UTC()) {
+		t.Fatalf("scheduled article mutated = %+v", cur)
+	}
+
+	// 3) エラーケース・ガード: 下書きは submit_proposal 409、存在しない記事は 404、古い BaseUpdatedAt/Fingerprint は 409、他者チェックアウトも 409。
+	draftArt := env.getArticle(draftID)
+	expectSyncStatus(t, env.call(writer, SyncRequest{
+		Action: SyncActionSubmitProposal, BaseUpdatedAt: &draftArt.UpdatedAt,
+		Article: &SyncArticle{ID: draftID, Title: "x", ContentMarkdown: "y"},
+	}), http.StatusConflict)
+	expectSyncStatus(t, env.call(writer, SyncRequest{
+		Action: SyncActionSubmitProposal, BaseUpdatedAt: &past,
+		Article: &SyncArticle{ID: "missing-id", Title: "x", ContentMarkdown: "y"},
+	}), http.StatusNotFound)
+
+	curPub := env.getArticle(pubID)
+	expectSyncStatus(t, env.call(writer, SyncRequest{
+		Action: SyncActionSubmitProposal, BaseUpdatedAt: timePtr(curPub.UpdatedAt.Add(-time.Minute)),
+		Article: &SyncArticle{ID: pubID, Title: "stale", ContentMarkdown: "y"},
+	}), http.StatusConflict)
+	expectSyncStatus(t, env.call(writer, SyncRequest{
+		Action: SyncActionSubmitProposal, BaseUpdatedAt: &curPub.UpdatedAt, BaseFingerprint: "wrong-fp",
+		Article: &SyncArticle{ID: pubID, Title: "bad-fp", ContentMarkdown: "y"},
+	}), http.StatusConflict)
+
+	if err := env.server.articles.SetCheckout(t.Context(), pubID, "鈴木", "other-pc", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	expectSyncStatus(t, env.call(writer, SyncRequest{
+		Action: SyncActionSubmitProposal, BaseUpdatedAt: &curPub.UpdatedAt,
+		Article: &SyncArticle{ID: pubID, Title: "checked", ContentMarkdown: "y"},
+	}), http.StatusConflict)
+}
+
+func TestSyncUnpublishAndUnscheduleGuards(t *testing.T) {
+	env := newSyncEnv(t)
+	sato := env.token("佐藤", auth.RoleEditor)
+	suzuki := env.token("鈴木", auth.RoleEditor)
+
+	past := time.Now().UTC().Add(-time.Hour)
+	pubID := seedArticle(t, env.db, article.Article{
+		Title: "公開済み", Slug: "unpub-guard", ContentMarkdown: "本文",
+		Status: article.StatusPublished, PublishedAt: &past, AuthorID: studentA.ID,
+	})
+	future := time.Now().UTC().Add(48 * time.Hour)
+	schedID := seedArticle(t, env.db, article.Article{
+		Title: "予約済み", Slug: "unsched-guard", ContentMarkdown: "本文",
+		Status: article.StatusPublished, PublishedAt: &future, AuthorID: studentA.ID,
+	})
+
+	// 他の人がチェックアウト中なら unpublish / unschedule は 409 で拒否される。
+	if err := env.server.articles.SetCheckout(t.Context(), pubID, "鈴木", "pc-suzuki", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.server.articles.SetCheckout(t.Context(), schedID, "鈴木", "pc-suzuki", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionUnpublishArticle, ArticleID: pubID, ClientID: "pc-sato"}), http.StatusConflict)
+	expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionUnscheduleArticle, ArticleID: schedID, ClientID: "pc-sato"}), http.StatusConflict)
+
+	// BaseUpdatedAt / BaseFingerprint が古い場合は、チェックアウト保持者でも 409 conflict を返す。
+	pubArt := env.getArticle(pubID)
+	schedArt := env.getArticle(schedID)
+	expectSyncStatus(t, env.call(suzuki, SyncRequest{
+		Action: SyncActionUnpublishArticle, ArticleID: pubID, ClientID: "pc-suzuki",
+		BaseUpdatedAt: timePtr(pubArt.UpdatedAt.Add(-time.Minute)),
+	}), http.StatusConflict)
+	expectSyncStatus(t, env.call(suzuki, SyncRequest{
+		Action: SyncActionUnpublishArticle, ArticleID: pubID, ClientID: "pc-suzuki",
+		BaseUpdatedAt: &pubArt.UpdatedAt, BaseFingerprint: "bad-fp",
+	}), http.StatusConflict)
+	expectSyncStatus(t, env.call(suzuki, SyncRequest{
+		Action: SyncActionUnscheduleArticle, ArticleID: schedID, ClientID: "pc-suzuki",
+		BaseUpdatedAt: timePtr(schedArt.UpdatedAt.Add(-time.Minute)),
+	}), http.StatusConflict)
+	expectSyncStatus(t, env.call(suzuki, SyncRequest{
+		Action: SyncActionUnscheduleArticle, ArticleID: schedID, ClientID: "pc-suzuki",
+		BaseUpdatedAt: &schedArt.UpdatedAt, BaseFingerprint: "bad-fp",
+	}), http.StatusConflict)
+
+	// Force=true か本人 + 一致する BaseUpdatedAt・BaseFingerprint なら成功し、version と last_edited_by が更新される。
+	pubStored, _ := storedSyncArticle(t.Context(), env.db, pubID)
+	rec := env.call(sato, SyncRequest{
+		Action: SyncActionUnpublishArticle, ArticleID: pubID, ClientID: "pc-sato", Force: true,
+		BaseUpdatedAt: &pubArt.UpdatedAt, BaseFingerprint: pubStored.fingerprint(),
+	})
+	expectSyncStatus(t, rec, http.StatusOK)
+	afterPub := env.getArticle(pubID)
+	if afterPub.Status != article.StatusDraft || afterPub.Version != pubArt.Version+1 || afterPub.LastEditedBy == "" {
+		t.Fatalf("after guarded unpublish = %+v", afterPub)
+	}
+
+	schedStored, _ := storedSyncArticle(t.Context(), env.db, schedID)
+	rec = env.call(suzuki, SyncRequest{
+		Action: SyncActionUnscheduleArticle, ArticleID: schedID, ClientID: "pc-suzuki",
+		BaseUpdatedAt: &schedArt.UpdatedAt, BaseFingerprint: schedStored.fingerprint(),
+	})
+	expectSyncStatus(t, rec, http.StatusOK)
+	afterSched := env.getArticle(schedID)
+	if afterSched.Status != article.StatusReview || afterSched.Version != schedArt.Version+1 || afterSched.LastEditedBy == "" {
+		t.Fatalf("after guarded unschedule = %+v", afterSched)
+	}
+}
+
+func TestSyncBaseFingerprintAndLastEditedByStrictness(t *testing.T) {
+	env := newSyncEnv(t)
+	sato := env.token("佐藤", auth.RoleEditor)
+	suzuki := env.token("鈴木", auth.RoleEditor)
+
+	id := seedArticle(t, env.db, article.Article{
+		Title: "元の題", Slug: "strict-fp", ContentMarkdown: "元の本文",
+		Status: article.StatusReview, AuthorID: studentA.ID,
+	})
+	a := env.getArticle(id)
+
+	// BaseUpdatedAt が一致していても BaseFingerprint が違えば 409 conflict を返す。
+	for _, action := range []string{SyncActionSubmitDraft, SyncActionPublishArticle} {
+		rec := env.call(sato, SyncRequest{
+			Action:          action,
+			BaseUpdatedAt:   &a.UpdatedAt,
+			BaseFingerprint: "mismatched-fingerprint",
+			Article:         &SyncArticle{ID: id, Title: "更新", ContentMarkdown: "更新本文"},
+		})
+		expectSyncStatus(t, rec, http.StatusConflict)
+		if res := decodeSync[SyncConflictResponse](t, rec); res.Code != SyncConflictCode {
+			t.Fatalf("%s mismatch code = %q", action, res.Code)
+		}
+	}
+
+	// BaseFingerprint が空のまま読み取りから保存までの間に DB の内容だけ同じ updated_at のまま変わった場合も ErrChanged -> 409 で拒否する。
+	setSyncWriteHook(t, func(aid string) {
+		if _, err := env.db.Exec(`UPDATE articles SET content_markdown = '別人が直した本文' WHERE id = ?`, aid); err != nil {
+			t.Fatal(err)
+		}
+	})
+	recRace := env.call(sato, SyncRequest{
+		Action:        SyncActionSubmitDraft,
+		BaseUpdatedAt: &a.UpdatedAt,
+		Article:       &SyncArticle{ID: id, Title: "競合する更新", ContentMarkdown: "競合本文"},
+	})
+	expectSyncStatus(t, recRace, http.StatusConflict)
+	if cur := env.getArticle(id); cur.ContentMarkdown != "別人が直した本文" {
+		t.Fatalf("race overwrote article: %q", cur.ContentMarkdown)
+	}
+
+	// 正常な更新では LastEditedBy が実行ユーザー（佐藤 → 鈴木）になり、AuthorID は元の著者のまま保たれる。
+	cur := env.getArticle(id)
+	stored, _ := storedSyncArticle(t.Context(), env.db, id)
+	expectSyncStatus(t, env.call(sato, SyncRequest{
+		Action: SyncActionSubmitDraft, BaseUpdatedAt: &cur.UpdatedAt, BaseFingerprint: stored.fingerprint(),
+		Article: &SyncArticle{ID: id, Title: "佐藤が編集", ContentMarkdown: "佐藤の本文"},
+	}), http.StatusOK)
+	afterSato := env.getArticle(id)
+	var satoUserID string
+	if err := env.db.Get(&satoUserID, `SELECT id FROM users WHERE display_name = ? ORDER BY created_at DESC LIMIT 1`, "佐藤"); err != nil {
+		t.Fatalf("lookup sato sync user: %v", err)
+	}
+	if afterSato.AuthorID != studentA.ID || afterSato.LastEditedBy != satoUserID {
+		t.Fatalf("afterSato author=%q last_edited_by=%q (want %q %q)", afterSato.AuthorID, afterSato.LastEditedBy, studentA.ID, satoUserID)
+	}
+
+	stored2, _ := storedSyncArticle(t.Context(), env.db, id)
+	expectSyncStatus(t, env.call(suzuki, SyncRequest{
+		Action: SyncActionPublishArticle, BaseUpdatedAt: &afterSato.UpdatedAt, BaseFingerprint: stored2.fingerprint(),
+		Article: &SyncArticle{ID: id, Title: "鈴木が公開", ContentMarkdown: "鈴木の本文"},
+	}), http.StatusOK)
+	afterSuzuki := env.getArticle(id)
+	var suzukiUserID string
+	if err := env.db.Get(&suzukiUserID, `SELECT id FROM users WHERE display_name = ? ORDER BY created_at DESC LIMIT 1`, "鈴木"); err != nil {
+		t.Fatalf("lookup suzuki sync user: %v", err)
+	}
+	if afterSuzuki.AuthorID != studentA.ID || afterSuzuki.LastEditedBy != suzukiUserID {
+		t.Fatalf("afterSuzuki author=%q last_edited_by=%q (want %q %q)", afterSuzuki.AuthorID, afterSuzuki.LastEditedBy, studentA.ID, suzukiUserID)
+	}
 }

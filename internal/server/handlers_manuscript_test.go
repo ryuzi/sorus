@@ -223,3 +223,46 @@ func TestLineDiff(t *testing.T) {
 		t.Errorf("diffRow json = %s", b)
 	}
 }
+
+func TestPullPublishedRemoteCreatesNewAndSetsLastEditedBy(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	past := time.Now().UTC().Add(-time.Hour)
+	id := seedArticle(t, e.remote.db, article.Article{
+		Title: "新規公開取得", Slug: "new-published-pull", ContentMarkdown: "公開内容",
+		Status: article.StatusPublished, PublishedAt: &past, AuthorID: studentA.ID,
+	})
+
+	// ローカルに同じIDが無くても、公開サーバーから公開済み記事を新規取り込みできる。
+	expectStatus(t, ed.postJSON("/admin/remote/published/"+id+"/import", nil, nil), http.StatusOK)
+	got := e.local.mustGetArticle(id)
+	if got.Title != "新規公開取得" || got.Status != article.StatusPublished || got.LastEditedBy != chief.ID || got.RemoteFingerprint == "" {
+		t.Fatalf("locally created published article = %+v", got)
+	}
+}
+
+func TestManuscriptInboxItemsExposeServerBaseAndHasMore(t *testing.T) {
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	for i := 0; i < maxPendingArticles+1; i++ {
+		seedArticle(t, e.remote.db, article.Article{
+			Title: fmt.Sprintf("原稿%03d", i), Slug: fmt.Sprintf("ms-%03d", i),
+			Status: article.StatusReview, AuthorID: studentA.ID,
+		})
+	}
+	var pend struct {
+		HasMore bool `json:"has_more"`
+		Count   int  `json:"count"`
+	}
+	expectStatus(t, ed.getJSON("/admin/remote/pending", &pend), http.StatusOK)
+	if !pend.HasMore || pend.Count != maxPendingArticles {
+		t.Fatalf("GET /admin/remote/pending = %+v", pend)
+	}
+	queue, err := e.local.server.remoteInboxItems(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !queue.hasMore || len(queue.items) != maxPendingArticles || queue.items[0].ServerUpdatedAt.IsZero() || queue.items[0].ServerFingerprint == "" {
+		t.Fatalf("remoteInboxItems = hasMore:%v len:%d first:%+v", queue.hasMore, len(queue.items), queue.items[0])
+	}
+}
