@@ -514,7 +514,7 @@ func TestManuscriptInboxHasMoreNoticeAndLockBannerTakeoverCopy(t *testing.T) {
 	// lock_banner.html: チェックアウト時の「引き継ぐと編集できるようになります」文言は編集者以上のみ表示する。
 	coID := wr.createArticle("チェックアウトバナー確認", "本文")
 	expectStatus(t, wr.postAPI("/admin/articles/"+coID+"/unlock", "", nil), http.StatusNoContent)
-	if err := e.local.server.articles.SetCheckout(t.Context(), coID, "別のPC", "pc-other", clockNow().UTC()); err != nil {
+	if err := e.local.server.articles.SetCheckout(t.Context(), coID, "別のPC", "pc-other", e.local.server.now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -560,7 +560,8 @@ func extractHTMLTagAttr(t *testing.T, body, marker, attr string) string {
 func TestManuscriptsHTMLRoundTripWithNanosecondTimestamps(t *testing.T) {
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	now := time.Now().UTC().Add(time.Minute).Truncate(time.Second).Add(987654321 * time.Nanosecond)
-	setClock(t, now)
+	e.local.setClock(now)
+	e.remote.setClock(now)
 	ed := e.local.loggedIn(chief)
 
 	pubID := seedArticle(t, e.remote.db, article.Article{
@@ -646,7 +647,8 @@ func TestManuscriptsHTMLRoundTripWithNanosecondTimestamps(t *testing.T) {
 	if len(pend.Articles) != 1 || pend.Articles[0].ID != schedID || pend.Articles[0].ServerUpdatedAt == nil {
 		t.Fatalf("pending articles = %+v", pend.Articles)
 	}
-	setClock(t, now.Add(time.Minute))
+	e.local.setClock(now.Add(time.Minute))
+	e.remote.setClock(now.Add(time.Minute))
 	expectStatus(t, ed.postJSON("/admin/remote/pending/"+schedID+"/schedule", url.Values{
 		"publish_at":      {future},
 		"base_updated_at": {pend.Articles[0].ServerUpdatedAt.UTC().Format(time.RFC3339Nano)},

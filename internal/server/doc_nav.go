@@ -235,7 +235,7 @@ func (s *Server) pageHierarchyFor(ctx context.Context, cur publicArticle, st Sit
 		return pageHierarchy{}, nil
 	}
 	lang := cur.Lang
-	now := clockNow().UTC()
+	now := s.now().UTC()
 	langCond := pageNavLangCondition(lang)
 	if cur.ParentID == "" {
 		var hasChildren bool
@@ -384,7 +384,7 @@ func (s *Server) fullDocsHierarchyNav(ctx context.Context, curID, lang string, s
 		var enFront publicArticle
 		err := s.db.GetContext(ctx, &enFront, `SELECT `+publicArticleColumns+publicArticleFrom+
 			`WHERE a.translation_group_id = ? AND a.lang = 'en' AND `+publishedCondition,
-			front.TranslationGroupID, article.StatusPublished, clockNow().UTC())
+			front.TranslationGroupID, article.StatusPublished, s.now().UTC())
 		switch {
 		case err == nil:
 			front = enFront
@@ -402,7 +402,7 @@ func (s *Server) fullDocsHierarchyNav(ctx context.Context, curID, lang string, s
 }
 
 func (s *Server) fullDocsHierarchyNavWithFront(ctx context.Context, front publicArticle, hasFront bool, curID, lang string, st SiteStructure) (*docNav, error) {
-	now := clockNow().UTC()
+	now := s.now().UTC()
 	langCond := pageNavLangCondition(lang)
 	var pages []pageNavNode
 	err := s.db.SelectContext(ctx, &pages, `SELECT a.id, a.title, a.slug,

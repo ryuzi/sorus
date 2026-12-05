@@ -54,6 +54,18 @@ type testEnv struct {
 	attachmentDir string
 }
 
+func (e *testEnv) setClock(now time.Time) {
+	e.setClockFunc(func() time.Time { return now })
+}
+
+func (e *testEnv) setClockFunc(fn func() time.Time) {
+	e.t.Helper()
+	s := e.server
+	prev := s.nowOverride.Load()
+	s.setNow(fn)
+	e.t.Cleanup(func() { s.nowOverride.Store(prev) })
+}
+
 // newTestEnv はファイルDB・一時アップロード先・テストユーザーを用意してサーバーを起動する。
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()

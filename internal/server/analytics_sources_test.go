@@ -40,7 +40,7 @@ func useAnalyticsCandidates(t *testing.T, cands ...analyticsCandidate) {
 
 // externalReport は外部の出どころが返す30日分の数字。今日が 11 PV、直近30日が 300 PV（前の30日は 200 PV）。
 func externalReport() analytics.Report {
-	today := clockNow().In(jst)
+	today := time.Now().In(jst)
 	r := analytics.Report{
 		Source: analytics.SourceCloudflare,
 		Today:  analytics.Totals{Views: 11, Visitors: 7}, Yesterday: analytics.Totals{Views: 3, Visitors: 2},

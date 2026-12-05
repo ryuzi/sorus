@@ -137,7 +137,7 @@ func (s *Server) handleThemePreview(c echo.Context) error {
 func (s *Server) latestPublicSlug(ctx context.Context) (string, error) {
 	var slugs []string
 	err := s.db.SelectContext(ctx, &slugs, `SELECT a.slug FROM articles a WHERE `+postKindCondition+` AND `+publishedCondition+
-		` ORDER BY julianday(a.published_at) DESC, a.id LIMIT 1`, article.StatusPublished, clockNow().UTC())
+		` ORDER BY julianday(a.published_at) DESC, a.id LIMIT 1`, article.StatusPublished, s.now().UTC())
 	if err != nil || len(slugs) == 0 {
 		return "", err
 	}

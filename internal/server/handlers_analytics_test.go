@@ -109,7 +109,7 @@ func TestCountStaffViews(t *testing.T) {
 // seedViews は日次の PV 集計を直接入れる。daysAgo はサイトのタイムゾーン（JST）の今日から何日前か。
 func seedViews(t *testing.T, env *testEnv, articleID string, daysAgo int, views, unique int64) {
 	t.Helper()
-	seedViewsOn(t, env, articleID, clockNow().In(env.server.timeLocation()).AddDate(0, 0, -daysAgo).Format(analyticsDate), views, unique)
+	seedViewsOn(t, env, articleID, env.server.now().In(env.server.timeLocation()).AddDate(0, 0, -daysAgo).Format(analyticsDate), views, unique)
 }
 
 // seedViewsOn は date（YYYY-MM-DD）の日次の PV 集計を直接入れる。
@@ -212,7 +212,7 @@ func TestDashboard(t *testing.T) {
 // 2026-10-20 01:30 JST は UTC ではまだ 10/19 なので、UTC で区切ると「本日」が 1 日ずれる。
 func TestDashboardUsesLocalDates(t *testing.T) {
 	env := newPublicEnv(t)
-	setClock(t, time.Date(2026, 10, 19, 16, 30, 0, 0, time.UTC))
+	env.setClock(time.Date(2026, 10, 19, 16, 30, 0, 0, time.UTC))
 	seedViewsOn(t, env, "", "2026-10-20", 50, 40)   // JST の今日
 	seedViewsOn(t, env, "", "2026-10-19", 7, 6)     // JST の昨日（UTC では今日）
 	seedViewsOn(t, env, "", "2026-09-21", 3, 3)     // 過去30日の初日
@@ -405,7 +405,7 @@ func TestStaticExportDoesNotRecordPageViews(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	env.flushAnalytics()
-	today := clockNow().In(env.server.timeLocation()).Format(analyticsDate)
+	today := env.server.now().In(env.server.timeLocation()).Format(analyticsDate)
 	if n := env.countRows(`SELECT COALESCE(SUM(views), 0) FROM site_views_daily WHERE date = ?`, today); n != 0 {
 		t.Errorf("site views today after an export = %d, want 0", n)
 	}

@@ -42,7 +42,8 @@ const (
 
 // handleRAGSearch は公開済み記事の類似チャンクを管理画面向けに検索する。
 func (s *Server) handleRAGSearch(c echo.Context) error {
-	if s.ragService == nil || !s.ragService.Enabled() {
+	ragService := s.ragService.Load()
+	if ragService == nil || !ragService.Enabled() {
 		return c.JSON(http.StatusOK, map[string]any{"configured": false, "results": []rag.SearchResult{}})
 	}
 	query := strings.TrimSpace(c.QueryParam("q"))
@@ -60,7 +61,7 @@ func (s *Server) handleRAGSearch(c echo.Context) error {
 		}
 		limit = n
 	}
-	results, err := s.ragService.Search(c.Request().Context(), query, limit, 0)
+	results, err := ragService.Search(c.Request().Context(), query, limit, 0)
 	if err != nil {
 		c.Logger().Warnf("rag: search: %v", err)
 		return echo.NewHTTPError(http.StatusBadGateway, "類似記事を検索できませんでした")
@@ -94,7 +95,7 @@ func newRAGIndexer() *ragIndexer {
 // 失敗しても記事の保存は失敗させず、再試行してもだめならログに残す。RAG を使わない構成と、AI 機能を OFF にした
 // サイト（aiEnabled）では何もしない（外部の Embeddings API に本文を送らず、保存済みの埋め込みも消さない）。
 func (s *Server) scheduleRAGIndex(id string) {
-	if s.ragService == nil || !s.aiEnabled() {
+	if s.ragService.Load() == nil || !s.aiEnabled() {
 		return
 	}
 	q := s.ragIndexer
@@ -165,20 +166,21 @@ func (s *Server) runRAGIndex(id string) {
 //
 // 待っているあいだや再試行のあいだに AI 機能を OFF にしたときも、外部へ送らず保存済みの埋め込みも消さずに終える。
 func (s *Server) indexRAGArticle(ctx context.Context, id string) error {
-	if !s.aiEnabled() {
+	ragService := s.ragService.Load()
+	if ragService == nil || !s.aiEnabled() {
 		return nil
 	}
 	a, err := s.articles.GetByID(id)
 	if err != nil && !errors.Is(err, article.ErrNotFound) {
 		return err
 	}
-	if !article.IsVisible(a, clockNow()) {
-		return s.ragService.DeleteArticle(ctx, id)
+	if !article.IsVisible(a, s.now()) {
+		return ragService.DeleteArticle(ctx, id)
 	}
-	if !s.ragService.Enabled() {
+	if !ragService.Enabled() {
 		return nil
 	}
-	return s.ragService.IndexArticle(ctx, a.ID, a.ContentMarkdown)
+	return ragService.IndexArticle(ctx, a.ID, a.ContentMarkdown)
 }
 
 // waitRAGIndex はバックグラウンドの埋め込みの更新がすべて終わるまで待つ（テスト用）。
@@ -210,6 +212,7 @@ func (s *Server) stopRAGIndex(ctx context.Context) error {
 // （ある記事の変更は他の記事の推薦にも影響するため）。
 type relatedCache struct {
 	ttl time.Duration
+	now func() time.Time
 
 	mu sync.Mutex
 	// gen は invalidate のたびに増える世代。計算中に捨てられた古い結果を put で保存しないために使う。
@@ -222,8 +225,8 @@ type relatedEntry struct {
 	expires time.Time
 }
 
-func newRelatedCache(ttl time.Duration) *relatedCache {
-	return &relatedCache{ttl: ttl, entries: map[string]relatedEntry{}}
+func newRelatedCache(ttl time.Duration, now func() time.Time) *relatedCache {
+	return &relatedCache{ttl: ttl, now: now, entries: map[string]relatedEntry{}}
 }
 
 // get は articleID の推薦結果を返す。無ければ ok = false と、計算した結果を put に渡すときの世代を返す。
@@ -231,7 +234,7 @@ func (rc *relatedCache) get(articleID string) (related []rag.RelatedArticle, gen
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
 	e, ok := rc.entries[articleID]
-	if ok && time.Now().Before(e.expires) {
+	if ok && rc.now().Before(e.expires) {
 		return e.related, rc.gen, true
 	}
 	return nil, rc.gen, false
@@ -247,7 +250,7 @@ func (rc *relatedCache) put(articleID string, gen uint64, related []rag.RelatedA
 	if len(rc.entries) >= relatedCacheMaxEntries {
 		rc.entries = map[string]relatedEntry{}
 	}
-	rc.entries[articleID] = relatedEntry{related: related, expires: time.Now().Add(rc.ttl)}
+	rc.entries[articleID] = relatedEntry{related: related, expires: rc.now().Add(rc.ttl)}
 }
 
 // invalidate はすべての推薦結果を捨てる。
@@ -260,12 +263,12 @@ func (rc *relatedCache) invalidate() {
 
 // findRelated は記事 a の関連記事を、埋め込みのコサイン類似度と全文検索のスコアのハイブリッドで求める。
 // 結果は relatedCache に保存し、次からは計算し直さない。
-func (s *Server) findRelated(ctx context.Context, a publicArticle) ([]rag.RelatedArticle, error) {
+func (s *Server) findRelated(ctx context.Context, a publicArticle, ragService *rag.Service) ([]rag.RelatedArticle, error) {
 	related, gen, ok := s.related.get(a.ID)
 	if ok {
 		return related, nil
 	}
-	related, err := s.ragService.FindRelatedArticlesWithOptions(ctx, a.ID, rag.RelatedOptions{
+	related, err := ragService.FindRelatedArticlesWithOptions(ctx, a.ID, rag.RelatedOptions{
 		Limit:         rag.DefaultRelatedLimit,
 		KeywordScores: s.keywordScores(ctx, a),
 	})

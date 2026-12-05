@@ -68,7 +68,7 @@ func (s *Server) handleLLMSFullTxt(c echo.Context) error {
 	}
 	rows, err := s.db.QueryxContext(c.Request().Context(), `SELECT a.title, a.slug, a.content_markdown, a.excerpt, a.published_at,
 		COALESCE(cat.name, '') AS category_name, a.kind, COALESCE(NULLIF(a.lang, ''), 'ja') AS lang FROM articles a LEFT JOIN categories cat ON cat.id = a.category_id
-		WHERE `+publishedCondition+s.enExcludedCondition()+` ORDER BY a.kind = 'post', julianday(a.published_at) DESC, a.id`, article.StatusPublished, clockNow().UTC())
+		WHERE `+publishedCondition+s.enExcludedCondition()+` ORDER BY a.kind = 'post', julianday(a.published_at) DESC, a.id`, article.StatusPublished, s.now().UTC())
 	if err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func (s *Server) llmsArticles(c echo.Context) ([]publicArticle, error) {
 	var rows []publicArticle
 	// 多言語対応が OFF なら、開けない /en の URL を載せないよう英語の記事・ページを除く。
 	err := s.db.SelectContext(c.Request().Context(), &rows, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+publishedCondition+
-		s.enExcludedCondition()+` ORDER BY julianday(a.published_at) DESC, a.id`, article.StatusPublished, clockNow().UTC())
+		s.enExcludedCondition()+` ORDER BY julianday(a.published_at) DESC, a.id`, article.StatusPublished, s.now().UTC())
 	return rows, err
 }
 

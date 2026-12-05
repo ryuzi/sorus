@@ -114,7 +114,7 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 	}
 	if !checkBaseVersion(c, &read) {
 		if !isAsync(c) && hasForm {
-			errData := editData{Form: withStoredState(form, &read)}
+			errData := editData{Form: withStoredState(form, &read, s.now())}
 			errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(&read)
 			return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
 		}
@@ -130,13 +130,13 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 			if proposal, msg, err = s.confirmedProposal(c, a); err != nil {
 				return err
 			} else if msg != "" {
-				return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, &read)}, msg)
+				return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, &read, s.now())}, msg)
 			}
 		}
 		if msg, err := s.applyForm(c, a, form, actionReview, user); err != nil {
 			return err
 		} else if msg != "" {
-			return s.renderFormError(c, http.StatusUnprocessableEntity, editData{Form: withStoredState(form, &read)}, msg)
+			return s.renderFormError(c, http.StatusUnprocessableEntity, editData{Form: withStoredState(form, &read, s.now())}, msg)
 		}
 	} else {
 		a.Status = article.StatusReview
@@ -154,7 +154,7 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 	if proposal.KeepOutdated {
 		a.IsOutdated = true
 	}
-	clearCheckout := force && read.IsCheckedOut(clockNow())
+	clearCheckout := force && read.IsCheckedOut(s.now())
 	var inTx article.TxHook
 	if clearCheckout {
 		inTx = func(txCtx context.Context, conn *sqlx.Conn, now time.Time) error {
@@ -171,7 +171,7 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 				if getErr != nil {
 					return getErr
 				}
-				errData := editData{Form: withStoredState(form, latest)}
+				errData := editData{Form: withStoredState(form, latest, s.now())}
 				errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(latest)
 				return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
 			}
@@ -292,7 +292,7 @@ func (s *Server) handleApprovePublish(c echo.Context) (err error) {
 	if utf8.RuneCountInString(comment) > maxCommentRunes {
 		return s.workflowError(c, id, http.StatusUnprocessableEntity, fmt.Sprintf("コメントは%d文字以内で入力してください", maxCommentRunes))
 	}
-	now := clockNow().UTC()
+	now := s.now().UTC()
 	scheduledAt, msg := parsePublishAt(c.FormValue("publish_at"), now)
 	if msg != "" {
 		return s.workflowError(c, id, http.StatusUnprocessableEntity, msg)
@@ -407,7 +407,7 @@ func (s *Server) workflowError(c echo.Context, id string, code int, msg string) 
 	if err != nil {
 		return err
 	}
-	data := editData{Form: formFromArticle(a)}
+	data := editData{Form: formFromArticle(a, s.now())}
 	data.CheckedOut, data.CheckedOutBy, data.CheckedOutAt = s.checkoutView(a)
 	if info, err := s.locker.Check(c.Request().Context(), id, currentUser(c).ID); err == nil && info.IsLocked && !info.IsOwnLock {
 		data.Lock = info

@@ -110,7 +110,7 @@ func (s *Server) handlePhase7AI(c echo.Context, run func(context.Context, ai.Pro
 	}
 	ctx := c.Request().Context()
 	if strings.EqualFold(c.FormValue("use_rag"), "true") {
-		chunks, err := ai.RetrieveRAGContext(ctx, s.ragService, text, c.FormValue("article_id"))
+		chunks, err := ai.RetrieveRAGContext(ctx, s.ragService.Load(), text, c.FormValue("article_id"))
 		if err != nil {
 			c.Logger().Warnf("rag: retrieve context: %v", err)
 			return echo.NewHTTPError(http.StatusBadGateway, "過去記事の検索に失敗しました。時間をおいて再試行してください")

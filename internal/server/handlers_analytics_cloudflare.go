@@ -45,13 +45,6 @@ const analyticsLabelCloudflare = "analytics_source_cloudflare"
 // （本番では変えない。実際のトークンを使わずに確かめるため）。
 var cloudflareAnalyticsEndpoint = analytics.CloudflareGraphQLURL
 
-// cloudflareAnalyticsCache は Cloudflare から読んだ数字を 10 分、取得できなかったこと（接続できない・トークンが無効など）を
-// 2 分覚えておく（そのあいだ、ダッシュボード・記事一覧・編集画面を開くたびに Cloudflare を待たない）。鍵に問い合わせ先・
-// トークンの指紋・アカウント・サイト・日数・種類・日付を含むため、同じプロセスの複数のサイトで共有してよい。基本設定の
-// 保存と接続テストで捨てる。時刻は clockNow（試験で進められる）。
-var cloudflareAnalyticsCache = analytics.NewCloudflareCache(analytics.CloudflareCacheTTL, analytics.CloudflareFailureTTL,
-	func() time.Time { return clockNow() })
-
 // cloudflareAnalyticsConfig は保存済みの設定から決めた、Cloudflare Web Analytics を読むのに要るもの。
 type cloudflareAnalyticsConfig struct {
 	// Host は数字を読む公開サイトのホスト名（cloudflareAnalyticsHost）。
@@ -122,7 +115,7 @@ func (s *Server) newCloudflareAnalytics(cfg cloudflareAnalyticsConfig) *analytic
 	return analytics.NewCloudflare(analytics.CloudflareConfig{
 		APIToken: cfg.Token, AccountID: cfg.AccountID, Host: cfg.Host,
 		Endpoint: cloudflareAnalyticsEndpoint, Location: s.timeLocation(), SelfHosts: s.analyticsSelfHosts(),
-		Cache: cloudflareAnalyticsCache, Now: clockNow,
+		Cache: s.cloudflareCache, Now: s.now,
 	})
 }
 
@@ -275,7 +268,7 @@ func (s *Server) cloudflareAnalyticsForm(c echo.Context) (values map[string]stri
 
 // cloudflareAnalyticsSaved は基本設定を保存したあとに呼ぶ。覚えておいた数字を捨て、次に画面を開いたときに新しい設定で
 // 読み直す。
-func (s *Server) cloudflareAnalyticsSaved() { cloudflareAnalyticsCache.Clear() }
+func (s *Server) cloudflareAnalyticsSaved() { s.cloudflareCache.Clear() }
 
 // wantsCloudflareAnalyticsTest は基本設定の保存が「保存して接続テスト」のボタンで送られたか。
 func wantsCloudflareAnalyticsTest(c echo.Context) bool { return c.FormValue(formCFAnalyticsTest) != "" }
@@ -293,7 +286,7 @@ func (s *Server) renderCloudflareAnalyticsTest(c echo.Context) error {
 // ことを含む）は捨ててから、必ず Cloudflare に問い合わせる。足りない設定・トークンの問題・データが無い（ホスト名の
 // 違いを含む）・接続できないを区別して伝える。
 func (s *Server) testCloudflareAnalytics(ctx context.Context, lang string) cloudflareAnalyticsTest {
-	cloudflareAnalyticsCache.Clear()
+	s.cloudflareCache.Clear()
 	msg := func(key string, args ...any) string { return i18n.Translate(lang, key, args...) }
 	cfg := s.cloudflareAnalyticsConfig()
 	switch {

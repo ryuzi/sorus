@@ -272,7 +272,7 @@ func siteAccessSaveBlocked(lang i18n.Lang, cfg remoteConfig, st SyncSiteAccessRe
 // siteAccessView は公開サーバーの状態 st を外から確かめ（probeSiteAccess）、画面に出す状態を作る。この PC から変更
 // できるか（CanSave）と、できない理由（SaveBlocked）も入れる。
 func (s *Server) siteAccessView(ctx context.Context, lang i18n.Lang, cfg remoteConfig, st SyncSiteAccessResponse) remoteSiteAccessView {
-	v := buildSiteAccessView(lang, st, s.probeSiteAccess(ctx, lang, siteAccessTargets(cfg, st)))
+	v := buildSiteAccessView(lang, st, s.probeSiteAccess(ctx, lang, siteAccessTargets(cfg, st)), s.now())
 	v.SaveBlocked = siteAccessSaveBlocked(lang, cfg, st)
 	v.CanSave = v.SaveBlocked == ""
 	return v
@@ -445,12 +445,12 @@ func probeSiteAccessURL(ctx context.Context, lang i18n.Lang, client *http.Client
 // buildSiteAccessView は公開サーバーの設定 st と外から確かめた結果 checks から、画面に出す状態を決める。
 // 公開サーバーで有効でも、確かめたすべての URL でパスワードを求められなければ checked にしない。checked でも、
 // 確かめていない URL（CDN に残るほかのキャッシュなど）があるため、成功の色（ok）にはせず、範囲を限って示す（info）。
-func buildSiteAccessView(lang i18n.Lang, st SyncSiteAccessResponse, checks []remoteSiteAccessCheck) remoteSiteAccessView {
+func buildSiteAccessView(lang i18n.Lang, st SyncSiteAccessResponse, checks []remoteSiteAccessCheck, now time.Time) remoteSiteAccessView {
 	l := string(lang)
 	v := remoteSiteAccessView{
 		Enabled: st.Enabled, Active: st.Active, User: st.User, PasswordSet: st.PasswordSet, Revision: st.Revision,
 		Checks:       checks,
-		CheckedLabel: remoteCheckedLabel(lang),
+		CheckedLabel: remoteCheckedLabel(lang, now),
 	}
 	if v.Checks == nil {
 		v.Checks = []remoteSiteAccessCheck{}

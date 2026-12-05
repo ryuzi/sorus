@@ -18,7 +18,6 @@ import (
 
 func TestHeadlessExport_SitePagesArticlesAndPrivacyFilter(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	setClock(t, now)
 
 	var (
 		newsCatID  int64
@@ -29,6 +28,7 @@ func TestHeadlessExport_SitePagesArticlesAndPrivacyFilter(t *testing.T) {
 		contactID  string
 	)
 	env := newTestEnvWith(t, Config{
+		Now:             func() time.Time { return now },
 		BaseURL:         testBaseURL,
 		SiteName:        "Headless テストサイト",
 		SiteDescription: "Headless JSON 出力の検証",
@@ -355,8 +355,8 @@ func TestHeadlessExport_SitePagesArticlesAndPrivacyFilter(t *testing.T) {
 
 func TestHeadlessExport_PageHierarchyAndAttachmentLinkRewrite(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	setClock(t, now)
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL, SiteName: "階層と添付のテスト"}, nil)
+	env.setClock(now)
 	past := now.Add(-time.Hour)
 
 	parentID := seedPage(t, env.db, article.Article{

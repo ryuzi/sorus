@@ -156,7 +156,7 @@ func TestV4MediaUsagePublicURL(t *testing.T) {
 	env := newTestEnv(t)
 	// 記事を保存した時刻（公開日時）より後の時計で確かめる。予約は1時間後なので、まだ読者に見えない。
 	now := time.Now()
-	setClock(t, now.Add(time.Minute))
+	env.setClock(now.Add(time.Minute))
 	file := "v4_photo.webp"
 	if _, err := env.db.Exec(`INSERT INTO media (id, filename, path_original, path_large, path_medium, path_small,
 			width, height, mime_type, uploaded_by, alt, caption) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

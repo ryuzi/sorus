@@ -32,9 +32,9 @@ func (s *Server) mcpPublishSite(ctx context.Context, purge bool, wait time.Durat
 		st.mu.Unlock()
 		return mcp.PublishResult{}, mcp.ToolErrorf("サイトへの反映が進行中です。進捗や完了結果は cms_get_publish_status で確認できます")
 	}
-	st.running, st.phase, st.progress, st.startedAt = true, publishPhaseConnect, publish.Progress{}, clockNow()
+	st.running, st.phase, st.progress, st.startedAt = true, publishPhaseConnect, publish.Progress{}, s.now()
 	st.mu.Unlock()
-	started := clockNow()
+	started := s.now()
 	type completed struct {
 		out publishOutcome
 	}
@@ -312,7 +312,7 @@ func (s *Server) beginReflect(trigger string, queue bool) (started, queued bool)
 	st.reflects++
 	st.mu.Unlock()
 	// 始めた時刻より前に公開日時を迎えた記事は、この反映で送る（成功したら保存する: PendingScheduledReflects）。
-	begun := clockNow()
+	begun := s.now()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), publishTimeout)
@@ -367,7 +367,7 @@ func (s *Server) ReflectDueNow() bool {
 		s.echo.Logger.Warnf("publish: count scheduled articles to reflect: %v", err)
 		return false
 	}
-	now, due := clockNow(), false
+	now, due := s.now(), false
 	for _, r := range list {
 		if !r.PublishedAt.After(now) {
 			due = true
@@ -850,7 +850,7 @@ func (s *Server) onScheduledPublished(ids []string) {
 	if s.cfg.PublicOnly {
 		// 公開専用のサーバーは反映せず、読者に見え始めた予約は送り終えたのと同じ。知らせ終えた予約は、予約だった記事
 		// として覚えておく必要がない。
-		if err := scheduler.ForgetSent(context.Background(), s.db, time.Now()); err != nil {
+		if err := scheduler.ForgetSent(context.Background(), s.db, s.now()); err != nil {
 			s.echo.Logger.Warnf("publish: forget published scheduled articles: %v", err)
 		}
 		return

@@ -620,7 +620,7 @@ func (s *Server) oauthAppsFor(userID string, all bool, limit int) ([]oauthAppRow
 		JOIN users u ON u.id = t.user_id
 		WHERE t.revoked_at IS NULL AND julianday(COALESCE(t.refresh_expires_at, t.expires_at)) > julianday(?)
 		  AND (t.user_id = ? OR ?)
-		ORDER BY julianday(t.created_at) DESC, t.id LIMIT ?`, clockNow().UTC(), userID, all, limit)
+		ORDER BY julianday(t.created_at) DESC, t.id LIMIT ?`, s.now().UTC(), userID, all, limit)
 	apps := make([]oauthAppRow, 0, len(rows))
 	for _, r := range rows {
 		app := oauthAppRow{ID: r.ID, UserID: r.UserID, ClientName: r.ClientName, OwnerName: r.OwnerName, CreatedAt: r.CreatedAt,
@@ -638,7 +638,7 @@ func (s *Server) oauthAppsFor(userID string, all bool, limit int) ([]oauthAppRow
 func (s *Server) handleOAuthAppRevoke(c echo.Context) error {
 	user := currentUser(c)
 	res, err := s.db.Exec(`UPDATE oauth_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND (user_id = ? OR ?)`,
-		clockNow().UTC(), c.Param("id"), user.ID, user.HasRole(auth.RoleAdmin))
+		s.now().UTC(), c.Param("id"), user.ID, user.HasRole(auth.RoleAdmin))
 	if err != nil {
 		return err
 	}

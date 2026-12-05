@@ -19,23 +19,20 @@ import (
 	"sorus/internal/auth"
 )
 
-// useAdvancingClock は clockNow を、今から始まり advance で進む時計にする。日付の変わり目の30分前を過ぎていれば翌日の
-// 0:30 から始める（試験の中で進める時間が日付をまたいで、今日の数字が昨日に移らないように。時計は先へだけずらす）。
-func useAdvancingClock(t *testing.T) (advance func(time.Duration)) {
-	t.Helper()
+// analyticsClockBase は試験の間に日付が変わらないよう、日付の変わり目の30分前を過ぎていれば翌日の 0:30 を返す。
+func analyticsClockBase() time.Time {
 	base := time.Now()
 	if j := base.In(jst); j.Hour() == 23 && j.Minute() >= 30 {
-		base = time.Date(j.Year(), j.Month(), j.Day()+1, 0, 30, 0, 0, jst)
+		return time.Date(j.Year(), j.Month(), j.Day()+1, 0, 30, 0, 0, jst)
 	}
-	return useAdvancingClockFrom(t, base)
+	return base
 }
 
-func useAdvancingClockFrom(t *testing.T, base time.Time) func(time.Duration) {
-	t.Helper()
-	var now atomic.Int64
-	now.Store(base.UnixNano())
-	setClockFunc(t, func() time.Time { return time.Unix(0, now.Load()) })
-	return func(d time.Duration) { now.Add(int64(d)) }
+func advancingClock(base time.Time) (now func() time.Time, advance func(time.Duration)) {
+	var nanos atomic.Int64
+	nanos.Store(base.UnixNano())
+	return func() time.Time { return time.Unix(0, nanos.Load()) },
+		func(d time.Duration) { nanos.Add(int64(d)) }
 }
 
 // syncActionCounter は同期 API への要求を action ごとに数えてから handler に渡す中継（公開サーバーの前に置く）。
@@ -101,16 +98,17 @@ type analyticsRemoteEnv struct {
 	localIDs  map[string]string
 }
 
-func newAnalyticsRemoteEnv(t *testing.T) *analyticsRemoteEnv {
+func newAnalyticsRemoteEnv(t *testing.T, now func() time.Time) *analyticsRemoteEnv {
 	t.Helper()
-	return newAnalyticsRemoteEnvIn(t, nil)
+	return newAnalyticsRemoteEnvIn(t, nil, now)
 }
 
 // newAnalyticsRemoteEnvIn は newAnalyticsRemoteEnv と同じ組を、公開サーバーのサイトのタイムゾーンを loc（nil なら既定の
 // 日本時間）にして作る。PC は日本時間のまま。
-func newAnalyticsRemoteEnvIn(t *testing.T, loc *time.Location) *analyticsRemoteEnv {
+func newAnalyticsRemoteEnvIn(t *testing.T, loc *time.Location, now func() time.Time) *analyticsRemoteEnv {
 	t.Helper()
 	remote, remoteIDs := newAnalyticsPublicServerIn(t, loc)
+	remote.setClockFunc(now)
 	seedViews(t, remote.testEnv, remoteIDs["keion-live"], 0, 50, 20)
 	seedViews(t, remote.testEnv, remoteIDs["keion-live"], 3, 30, 10)
 	seedViews(t, remote.testEnv, remoteIDs["about"], 1, 40, 15)
@@ -118,6 +116,7 @@ func newAnalyticsRemoteEnvIn(t *testing.T, loc *time.Location) *analyticsRemoteE
 	seedReferrer(t, remote.testEnv, 0, "news.google.com", 60)
 
 	local, _ := newDesktopEnv(t)
+	local.setClockFunc(now)
 	pc := local.completeSetup()
 	var author string
 	if err := local.db.Get(&author, `SELECT id FROM users WHERE username = 'hanako'`); err != nil {
@@ -163,8 +162,8 @@ func todayViews(t *testing.T, body string) string {
 // 出す（出どころの1行は「公開サーバーが数えた数字です」）。記事はスラッグで PC の記事と照合し（記事 ID は違う）、PC に
 // 無い記事は公開サーバーでのタイトルとパスで出す。
 func TestRemoteAnalyticsOnDesktopDashboard(t *testing.T) {
-	useAdvancingClock(t)
-	e := newAnalyticsRemoteEnv(t)
+	base := analyticsClockBase()
+	e := newAnalyticsRemoteEnv(t, func() time.Time { return base })
 	if e.remoteIDs["keion-live"] == e.localIDs["keion-live"] {
 		t.Fatal("the PC and the public server share an article ID; the test would not check slug mapping")
 	}
@@ -208,8 +207,8 @@ func TestRemoteAnalyticsOnDesktopDashboard(t *testing.T) {
 
 // 読んだ数字は 10 分覚え、そのあいだは公開サーバーに問い合わせない。接続先を変える（参加し直す）と覚えた数字は使わない。
 func TestRemoteAnalyticsCache(t *testing.T) {
-	advance := useAdvancingClock(t)
-	e := newAnalyticsRemoteEnv(t)
+	now, advance := advancingClock(analyticsClockBase())
+	e := newAnalyticsRemoteEnv(t, now)
 	if got := todayViews(t, e.pc.get("/admin").Body); got != "50" {
 		t.Fatalf("today views = %s, want 50", got)
 	}
@@ -289,7 +288,7 @@ func TestRemoteAnalyticsOldServer(t *testing.T) {
 		{"without server_info", http.StatusBadRequest, 3 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			advance := useAdvancingClock(t)
+			now, advance := advancingClock(analyticsClockBase())
 			old := fakeSyncServer(t, func(action string) (int, string) {
 				if action == SyncActionServerInfo && tc.infoStatus == http.StatusOK {
 					return http.StatusOK, `{"action":"server_info","schedule":true,"custom_themes":true}`
@@ -297,6 +296,7 @@ func TestRemoteAnalyticsOldServer(t *testing.T) {
 				return http.StatusBadRequest, `{"message":"未対応の action です"}`
 			})
 			local, pc := connectDesktopTo(t, old.srv.URL, auth.RoleEditor)
+			local.setClockFunc(now)
 			logs := captureLogs(local)
 			for range 3 {
 				res := pc.get("/admin")
@@ -333,9 +333,10 @@ func TestRemoteAnalyticsOldServer(t *testing.T) {
 // 公開サーバーに接続できないときも、ダッシュボード・記事一覧は開け、理由を1行で出す。取得できなかったことは 2 分覚え、
 // そのあいだは画面を開くたびに公開サーバーを待たない。
 func TestRemoteAnalyticsUnreachable(t *testing.T) {
-	advance := useAdvancingClock(t)
+	now, advance := advancingClock(analyticsClockBase())
 	down := fakeSyncServer(t, func(string) (int, string) { return http.StatusServiceUnavailable, `{"message":"maintenance"}` })
-	_, pc := connectDesktopTo(t, down.srv.URL, auth.RoleEditor)
+	local, pc := connectDesktopTo(t, down.srv.URL, auth.RoleEditor)
+	local.setClockFunc(now)
 	for range 2 {
 		res := pc.get("/admin")
 		expectStatus(t, res, http.StatusOK)
@@ -368,8 +369,8 @@ func TestRemoteAnalyticsUnreachable(t *testing.T) {
 // ライターの招待では数字を読めないため、送らずに理由（編集者か管理者の招待が要る）を出す。公開サーバーが招待を認めない
 // （取り消し・別のサーバーの招待など）ときは、新しい招待コードを案内する。
 func TestRemoteAnalyticsInviteProblems(t *testing.T) {
-	useAdvancingClock(t)
-	e := newAnalyticsRemoteEnv(t)
+	base := analyticsClockBase()
+	e := newAnalyticsRemoteEnv(t, func() time.Time { return base })
 	e.connect(e.remote.token("pc-writer", auth.RoleWriter))
 	body := e.pc.get("/admin").Body
 	expectContains(t, body, `id="analytics-unmeasurable"`, "いまの招待では、公開サーバーが数えた数字を見られません。編集者か管理者の招待で参加すると表示されます。")
@@ -398,9 +399,9 @@ func TestRemoteAnalyticsInviteProblems(t *testing.T) {
 // 外部の出どころの順: Cloudflare Web Analytics → 公開サーバー。Cloudflare から取得できれば Cloudflare、できなければ公開サーバーの
 // 数字と Cloudflare の失敗理由を出す。公開サーバーの出どころはデスクトップ版だけ（サーバー版は自分で数える）。
 func TestRemoteAnalyticsCandidateOrder(t *testing.T) {
-	useAdvancingClock(t)
-	e := newAnalyticsRemoteEnv(t)
-	f := useFakeCloudflareAnalytics(t)
+	base := analyticsClockBase()
+	e := newAnalyticsRemoteEnv(t, func() time.Time { return base })
+	f := useFakeCloudflareAnalytics(t, e.local)
 	configureCloudflareAnalytics(t, e.local)
 	var names []string
 	for _, c := range e.local.server.externalAnalyticsCandidates() {
@@ -412,7 +413,7 @@ func TestRemoteAnalyticsCandidateOrder(t *testing.T) {
 	expectContains(t, e.pc.get("/admin").Body, "Cloudflare Web Analytics の数字です")
 
 	f.respond(http.StatusInternalServerError, `{"errors":[{"message":"boom"}]}`)
-	cloudflareAnalyticsCache.Clear()
+	e.local.server.cloudflareCache.Clear()
 	body := e.pc.get("/admin").Body
 	expectContains(t, body, "公開サーバーが数えた数字です", `id="analytics-notice"`, "Cloudflare Web Analytics に接続できず")
 	if got := todayViews(t, body); got != "50" {
@@ -450,7 +451,6 @@ func (c *syncActionCounter) total() int {
 // ダッシュボード・記事一覧・編集画面は公開サーバーを待たない（公開サーバーが読み出しに対応しているかの確認は、公開サーバーの
 // 数字を読むときに行う。出どころの候補を並べるときは、この PC の設定と招待だけで決める）。
 func TestRemoteAnalyticsNotAskedWhenCloudflareSucceeds(t *testing.T) {
-	useAdvancingClock(t)
 	release := make(chan struct{})
 	hung := newSyncActionCounter(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -460,7 +460,7 @@ func TestRemoteAnalyticsNotAskedWhenCloudflareSucceeds(t *testing.T) {
 	}))
 	t.Cleanup(func() { close(release) }) // 中継を閉じる前に、待たせている要求を終わらせる
 	local, pc := connectDesktopTo(t, hung.srv.URL, auth.RoleEditor)
-	useFakeCloudflareAnalytics(t)
+	useFakeCloudflareAnalytics(t, local)
 	configureCloudflareAnalytics(t, local)
 	id := pc.createArticle("公開中の記事", "本文")
 	if _, err := local.db.Exec(`UPDATE articles SET status = 'published', published_at = ?, slug = 'published-one' WHERE id = ?`,
@@ -490,8 +490,8 @@ func TestRemoteAnalyticsNotAskedWhenCloudflareSucceeds(t *testing.T) {
 // 公開サーバーにだけある記事・ページは、パスがこの PC のトップのページ（/ や /en/）と同じでも、この PC の記事として
 // 出さない（編集ボタンを出さず、PC の記事の数字に足さない）。公開サーバーでのタイトルとパスで出す。
 func TestRemoteAnalyticsServerOnlyFrontPage(t *testing.T) {
-	useAdvancingClock(t)
-	e := newAnalyticsRemoteEnv(t)
+	base := analyticsClockBase()
+	e := newAnalyticsRemoteEnv(t, func() time.Time { return base })
 	ctx := t.Context()
 	top := seedArticle(t, e.remote.db, article.Article{Title: "公開サーバーのトップ", Slug: "server-top", Kind: article.KindPage,
 		ContentMarkdown: "本文", Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
@@ -523,8 +523,8 @@ func TestRemoteAnalyticsServerOnlyFrontPage(t *testing.T) {
 
 func TestRemoteAnalyticsCacheAtMidnight(t *testing.T) {
 	today := time.Now().In(jst)
-	advance := useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst))
-	e := newAnalyticsRemoteEnv(t)
+	now, advance := advancingClock(time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst))
+	e := newAnalyticsRemoteEnv(t, now)
 	if got := todayViews(t, e.pc.get("/admin").Body); got != "50" {
 		t.Fatalf("before midnight: got %s views", got)
 	}
@@ -608,7 +608,6 @@ func TestRemoteAnalyticsResponseValidation(t *testing.T) {
 		{"day already over", withDayEndsIn(valid1, "0"), 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			useAdvancingClock(t)
 			remote := fakeSyncServer(t, func(action string) (int, string) {
 				if action == SyncActionServerInfo {
 					return http.StatusOK, `{"action":"server_info","analytics":true}`
@@ -635,8 +634,8 @@ func TestRemoteAnalyticsResponseValidation(t *testing.T) {
 
 // remoteDashboardReportJSON はダッシュボードが求める30日分（今日で終わる連続した暦日）の正常な応答。本日の閲覧数は 7
 // （画面に数字が出たことを 0 の表示と区別するため）。
-func remoteDashboardReportJSON() string {
-	end := clockNow().In(time.UTC)
+func remoteDashboardReportJSON(now time.Time) string {
+	end := now.In(time.UTC)
 	dates := make([]string, analyticsDays)
 	for i := range dates {
 		dates[i] = end.AddDate(0, 0, i-analyticsDays+1).Format(time.DateOnly)
@@ -651,8 +650,8 @@ func remoteDashboardReportJSON() string {
 func TestRemoteAnalyticsReplyWithoutDayEndsIn(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{{"absent", ""}, {"null", "null"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			advance := useAdvancingClock(t)
-			valid := remoteDashboardReportJSON()
+			now, advance := advancingClock(analyticsClockBase())
+			valid := remoteDashboardReportJSON(now())
 			var mu sync.Mutex
 			body := withDayEndsIn(valid, tc.value)
 			if body == valid {
@@ -667,6 +666,7 @@ func TestRemoteAnalyticsReplyWithoutDayEndsIn(t *testing.T) {
 				return http.StatusOK, body
 			})
 			local, pc := connectDesktopTo(t, remote.srv.URL, auth.RoleEditor)
+			local.setClockFunc(now)
 			local.server.cfg.Location = time.UTC
 
 			page := pc.get("/admin").Body
@@ -698,8 +698,8 @@ func TestRemoteAnalyticsReplyWithoutDayEndsIn(t *testing.T) {
 // 読んだ数字をそれより長く覚えない。
 func TestRemoteAnalyticsCacheAtServerMidnight(t *testing.T) {
 	today := time.Now().In(jst)
-	advance := useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst))
-	e := newAnalyticsRemoteEnv(t)
+	now, advance := advancingClock(time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst))
+	e := newAnalyticsRemoteEnv(t, now)
 	e.local.server.cfg.Location = time.UTC
 	if got := todayViews(t, e.pc.get("/admin").Body); got != "50" {
 		t.Fatalf("before the server's midnight: got %s views", got)
@@ -725,7 +725,7 @@ func TestRemoteAnalyticsCacheAtServerMidnight(t *testing.T) {
 // 残りが長くても、覚えるのは最長 10 分。
 func TestRemoteAnalyticsCacheUsesServerDayEnd(t *testing.T) {
 	today := time.Now().In(jst)
-	advance := useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 12, 0, 0, 0, jst))
+	base := time.Date(today.Year(), today.Month(), today.Day(), 12, 0, 0, 0, jst)
 	date := today.Format(time.DateOnly)
 	for _, tc := range []struct {
 		name      string
@@ -744,6 +744,8 @@ func TestRemoteAnalyticsCacheUsesServerDayEnd(t *testing.T) {
 				return http.StatusOK, withDayEndsIn(remoteReportJSON([]string{date}), tc.dayEndsIn)
 			})
 			local, _ := connectDesktopTo(t, remote.srv.URL, auth.RoleEditor)
+			now, advance := advancingClock(base)
+			local.setClockFunc(now)
 			fetch := func() {
 				t.Helper()
 				if v, err := local.server.analyticsView(t.Context(), 1); err != nil || v.SourceLabel != analyticsLabelRemote {
@@ -768,9 +770,9 @@ func TestRemoteAnalyticsCacheUsesServerDayEnd(t *testing.T) {
 // Cloudflare Web Analytics から取得できず公開サーバーの数字を出すとき、記事一覧・編集画面にもダッシュボードと同じ理由を
 // 出す（ダッシュボードを開かずに直接開いても、出どころの1行と並べて気づける）。
 func TestRemoteAnalyticsCloudflareNoticeOnArticleScreens(t *testing.T) {
-	useAdvancingClock(t)
-	e := newAnalyticsRemoteEnv(t)
-	f := useFakeCloudflareAnalytics(t)
+	base := analyticsClockBase()
+	e := newAnalyticsRemoteEnv(t, func() time.Time { return base })
+	f := useFakeCloudflareAnalytics(t, e.local)
 	configureCloudflareAnalytics(t, e.local)
 	f.respond(http.StatusForbidden, `{"errors":[{"message":"Forbidden"}]}`)
 	const notice = "Cloudflare Web Analytics から数字を取得できませんでした。API トークンかアカウント ID が正しくないか、トークンに「アカウント分析の読み取り」の許可がありません。"
@@ -784,9 +786,9 @@ func TestRemoteAnalyticsCloudflareNoticeOnArticleScreens(t *testing.T) {
 
 	// 取得できれば理由は出さない。
 	f.mu.Lock()
-	f.status, f.report, f.pages = http.StatusOK, cfReportResponse(), cfPagesResponse
+	f.status, f.report, f.pages = http.StatusOK, cfReportResponse(e.local.server.now()), cfPagesResponse
 	f.mu.Unlock()
-	cloudflareAnalyticsCache.Clear()
+	e.local.server.cloudflareCache.Clear()
 	list = e.pc.get("/admin/articles?status=published").Body
 	expectContains(t, list, "閲覧数（30日）: Cloudflare Web Analytics の数字です")
 	expectNotContains(t, list, `id="article-views-notice"`)
@@ -794,7 +796,7 @@ func TestRemoteAnalyticsCloudflareNoticeOnArticleScreens(t *testing.T) {
 
 	e.pc.useEnglish()
 	f.respond(http.StatusForbidden, `{"errors":[{"message":"Forbidden"}]}`)
-	cloudflareAnalyticsCache.Clear()
+	e.local.server.cloudflareCache.Clear()
 	expectContains(t, e.pc.get("/admin/articles?status=published").Body, "Could not get numbers from Cloudflare Web Analytics.")
 }
 
@@ -815,8 +817,8 @@ func TestRemoteAnalyticsReplyHeldPastMidnight(t *testing.T) {
 		{"under a second left", at(59, 500_000_000), time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			advance := useAdvancingClockFrom(t, tc.start)
-			e := newAnalyticsRemoteEnv(t)
+			now, advance := advancingClock(tc.start)
+			e := newAnalyticsRemoteEnv(t, now)
 			e.counter.holdReplies(func(action string) {
 				if action == SyncActionAnalyticsReport {
 					advance(tc.hold) // 公開サーバーが前日の数字を返し、PC には翌日の 0:00 過ぎに届く
@@ -847,8 +849,8 @@ func TestRemoteAnalyticsUnusualServerDays(t *testing.T) {
 		{"day without midnight", noMidnightNoon(t)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			advance := useAdvancingClockFrom(t, tc.at)
-			e := newAnalyticsRemoteEnvIn(t, tc.at.Location())
+			now, advance := advancingClock(tc.at)
+			e := newAnalyticsRemoteEnvIn(t, tc.at.Location(), now)
 			body := e.pc.get("/admin").Body
 			expectContains(t, body, "公開サーバーが数えた数字です")
 			expectNotContains(t, body, `id="analytics-notice"`)
@@ -872,26 +874,20 @@ func TestRemoteAnalyticsUnusualServerDays(t *testing.T) {
 // 覚えるのは、受け取った時点でまだ期限が来ていない結果だけ。同じ鍵に、後から始まった要求の結果がすでにあれば、先に始まった
 // 要求の結果で上書きしない（遅れて届いた古い返信が新しい日の数字を消さない）。
 func TestRememberRemoteAnalyticsKeepsNewerEntry(t *testing.T) {
-	useAdvancingClock(t)
-	now := clockNow()
-	key, expired := "test\x00newer", "test\x00expired"
-	t.Cleanup(func() {
-		remoteAnalyticsCache.Lock()
-		delete(remoteAnalyticsCache.m, key)
-		delete(remoteAnalyticsCache.m, expired)
-		remoteAnalyticsCache.Unlock()
-	})
-	rememberRemoteAnalytics(key, "newer", nil, now.Add(-time.Second), now.Add(10*time.Minute))
-	rememberRemoteAnalytics(key, "older", nil, now.Add(-2*time.Second), now.Add(5*time.Minute))
-	if v, _, ok := remoteAnalyticsCached(key); !ok || v != "newer" {
+	var cache remoteAnalyticsCache
+	now := time.Unix(1_000, 0)
+	key, expired := "newer", "expired"
+	cache.remember(key, "newer", nil, now.Add(-time.Second), now.Add(10*time.Minute), now)
+	cache.remember(key, "older", nil, now.Add(-2*time.Second), now.Add(5*time.Minute), now)
+	if v, _, ok := cache.cached(key, now); !ok || v != "newer" {
 		t.Errorf("cached = %v (%v), want the newer entry", v, ok)
 	}
-	rememberRemoteAnalytics(key, "latest", nil, now, now.Add(time.Minute))
-	if v, _, ok := remoteAnalyticsCached(key); !ok || v != "latest" {
+	cache.remember(key, "latest", nil, now, now.Add(time.Minute), now)
+	if v, _, ok := cache.cached(key, now); !ok || v != "latest" {
 		t.Errorf("cached = %v (%v), want the latest entry", v, ok)
 	}
-	rememberRemoteAnalytics(expired, "late", nil, now.Add(-time.Minute), now)
-	if _, _, ok := remoteAnalyticsCached(expired); ok {
+	cache.remember(expired, "late", nil, now.Add(-time.Minute), now, now)
+	if _, _, ok := cache.cached(expired, now); ok {
 		t.Error("a result already expired on receipt was remembered")
 	}
 }

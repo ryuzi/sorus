@@ -61,7 +61,7 @@ func TestSchedulePublishFromArticleForm(t *testing.T) {
 	}
 	expectNotContains(t, reader.get("/search?q="+url.QueryEscape("合言葉")).Body, "予約する記事")
 
-	setClock(t, time.Now().Add(3*time.Hour))
+	env.setClock(time.Now().Add(3 * time.Hour))
 	expectStatus(t, reader.get("/articles/"+a.Slug), http.StatusOK)
 }
 
@@ -87,7 +87,7 @@ func TestSchedulePublishNewArticle(t *testing.T) {
 		t.Fatalf("revision comments = %v", got)
 	}
 	expectStatus(t, reader.get("/articles/"+a.Slug), http.StatusNotFound)
-	setClock(t, time.Now().Add(2*time.Hour))
+	env.setClock(time.Now().Add(2 * time.Hour))
 	expectStatus(t, reader.get("/articles/"+a.Slug), http.StatusOK)
 }
 
@@ -120,7 +120,7 @@ func TestSchedulePublishRejectsBadTimes(t *testing.T) {
 	articles := env.countRows(`SELECT COUNT(*) FROM articles`)
 
 	now := time.Date(2030, 1, 1, 9, 0, 30, 0, jst)
-	setClock(t, now)
+	env.setClock(now)
 	for _, tc := range []struct{ name, publishAt, want string }{
 		{"malformed", "tomorrow", "予約日時の形式が正しくありません"},
 		{"past", "2030-01-01T08:00", "現在より後の日時"},

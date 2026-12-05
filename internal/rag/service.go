@@ -137,6 +137,14 @@ func NewService(db *sqlx.DB, embedder Embedder) *Service {
 	return &Service{db: db, embedder: embedder, now: time.Now}
 }
 
+// SetNow は公開日時の判定に使う時計を設定する。nil は time.Now に戻す。サービスの使用前に呼ぶ。
+func (s *Service) SetNow(fn func() time.Time) {
+	if fn == nil {
+		fn = time.Now
+	}
+	s.now = fn
+}
+
 // Enabled は Embeddings API を使えるか（IndexArticle と Search を呼べるか）を返す。
 func (s *Service) Enabled() bool { return s.embedder != nil }
 

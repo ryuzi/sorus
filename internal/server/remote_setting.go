@@ -139,8 +139,8 @@ func remoteJoin(l, msg, key string) string {
 }
 
 // remoteCheckedLabel は公開サーバーに問い合わせた時刻（いま）の表示。
-func remoteCheckedLabel(lang i18n.Lang) string {
-	return i18n.Translate(string(lang), "remote_access_checked_at", clockNow().In(jst).Format(remoteTimeLayout))
+func remoteCheckedLabel(lang i18n.Lang, now time.Time) string {
+	return i18n.Translate(string(lang), "remote_access_checked_at", now.In(jst).Format(remoteTimeLayout))
 }
 
 // saveSettingAt は settings のキー key に value を、更新日時 at（UTC。SQLite の CURRENT_TIMESTAMP と同じ書式）とともに保存する。

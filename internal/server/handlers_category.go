@@ -161,7 +161,7 @@ func (s *Server) handleCategorySave(c echo.Context) error {
 		return err
 	}
 	var publishedCount int
-	visible, visibleArgs := article.VisibleCondition, []any{article.StatusPublished, clockNow()}
+	visible, visibleArgs := article.VisibleCondition, []any{article.StatusPublished, s.now()}
 	if err := s.db.GetContext(c.Request().Context(), &publishedCount, `SELECT COUNT(*) FROM articles a WHERE a.category_id = ? AND `+visible, append([]any{cat.ID}, visibleArgs...)...); err != nil {
 		return err
 	}
@@ -199,7 +199,7 @@ func (s *Server) handleCategoryDelete(c echo.Context) error {
 		return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?error=category_default")
 	}
 	var publishedCount int
-	visible, visibleArgs := article.VisibleCondition, []any{article.StatusPublished, clockNow()}
+	visible, visibleArgs := article.VisibleCondition, []any{article.StatusPublished, s.now()}
 	if err := tx.GetContext(c.Request().Context(), &publishedCount, `SELECT COUNT(*) FROM articles a WHERE a.category_id = ? AND `+visible, append([]any{cat.ID}, visibleArgs...)...); err != nil {
 		return err
 	}

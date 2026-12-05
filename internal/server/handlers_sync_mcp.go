@@ -155,7 +155,7 @@ func (s *Server) syncMCP(c echo.Context, claims *auth.Claims, req *SyncRequest) 
 		return syncMCPRevoked(c, res, err, SyncActionMCPRevokeToken, in.ID, "API トークン")
 	case SyncActionMCPRevokeOAuthApp:
 		res, err := s.db.ExecContext(ctx, `UPDATE oauth_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND (user_id = ? OR ?)`,
-			clockNow().UTC(), in.ID, userID, all)
+			s.now().UTC(), in.ID, userID, all)
 		return syncMCPRevoked(c, res, err, SyncActionMCPRevokeOAuthApp, in.ID, "AI アプリの連携")
 	default: // SyncActionMCPIssueLoginCode
 		code, expires, err := s.oauthLogins.issueCode(userID)
@@ -247,7 +247,7 @@ func (s *Server) syncMCPIssueToken(c echo.Context, userID string, in *SyncMCPReq
 	}
 	var expiresAt *time.Time
 	if in.ExpiresDays > 0 {
-		t := clockNow().UTC().AddDate(0, 0, in.ExpiresDays)
+		t := s.now().UTC().AddDate(0, 0, in.ExpiresDays)
 		expiresAt = &t
 	}
 	raw, id, err := mcp.IssueToken(ctx, s.db, userID, name, expiresAt)

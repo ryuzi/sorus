@@ -409,7 +409,7 @@ func (s *Server) syncSetMaintenance(c echo.Context, req *SyncRequest) error {
 		writePage = !cur.Page.equal(nextPage)
 	}
 
-	at := clockNow().UTC().Truncate(time.Second)
+	at := s.now().UTC().Truncate(time.Second)
 	if writeEnabled || writePage {
 		tx, err := s.db.BeginTxx(ctx, nil)
 		if err != nil {

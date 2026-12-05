@@ -130,7 +130,7 @@ func (s *Server) analyticsDayEndsIn(r analytics.Report) *int64 {
 	var secs int64
 	if len(r.Daily) > 0 {
 		if day, err := time.Parse(time.DateOnly, r.Daily[len(r.Daily)-1].Date); err == nil {
-			left := nextDayStart(day.Year(), day.Month(), day.Day(), s.analytics.Location()).Sub(clockNow())
+			left := nextDayStart(day.Year(), day.Month(), day.Day(), s.analytics.Location()).Sub(s.now())
 			secs = max(int64(left/time.Second), 0)
 		}
 	}

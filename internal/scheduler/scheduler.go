@@ -107,6 +107,14 @@ func New(db *sqlx.DB, index Indexer, interval time.Duration) *Scheduler {
 	}
 }
 
+// SetNow は現在時刻を返す関数を設定する。nil は time.Now に戻す。ワーカーの起動前に呼ぶ。
+func (s *Scheduler) SetNow(fn func() time.Time) {
+	if fn == nil {
+		fn = time.Now
+	}
+	s.now = fn
+}
+
 // Run は直ちに1回、その後 interval ごとに NotifyDueArticles を実行し、ctx が終了するまでブロックする。
 // 起動直後の実行により、sorus を閉じている間に公開日時を迎えた記事もすぐに知らせる。
 // 実行中のエラーはログに出力して次の周期で再試行する。ctx の終了で nil を返し、

@@ -72,7 +72,7 @@ func (s *Server) remoteAIStateSaved() *remoteAIState {
 
 // saveRemoteAIState は公開サーバーの AI 機能の状態を記録する（失敗はログだけ）。
 func (s *Server) saveRemoteAIState(c echo.Context, st remoteAIState) {
-	st.At = clockNow().UTC()
+	st.At = s.now().UTC()
 	b, err := json.Marshal(st)
 	if err == nil {
 		err = upsertSetting(s.db, remoteSettingAIState, string(b))
@@ -186,7 +186,7 @@ func (s *Server) aiIntegrationsData(c echo.Context) aiIntegrationsData {
 	d := aiIntegrationsData{AIEnabledSetting: s.aiEnabledSetting(), RevokePending: s.remoteRevokeMCPPending()}
 	_ = s.db.GetContext(ctx, &d.LocalTokens, `SELECT COUNT(*) FROM mcp_tokens`)
 	_ = s.db.GetContext(ctx, &d.LocalApps, `SELECT COUNT(*) FROM oauth_tokens WHERE revoked_at IS NULL
-		AND julianday(COALESCE(refresh_expires_at, expires_at)) > julianday(?)`, clockNow().UTC())
+		AND julianday(COALESCE(refresh_expires_at, expires_at)) > julianday(?)`, s.now().UTC())
 	cfg := s.loadRemoteConfig()
 	if cfg.connected() {
 		d.RemoteConnected = true
@@ -236,7 +236,7 @@ func (s *Server) handleAIIntegrationsSave(c echo.Context) error {
 		flash = "ai_integrations_saved_off"
 	}
 	if revoke {
-		tokens, apps, err := revokeAllMCPAccess(c.Request().Context(), s.db)
+		tokens, apps, err := revokeAllMCPAccess(c.Request().Context(), s.db, s.now())
 		if err != nil {
 			return err
 		}

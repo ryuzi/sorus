@@ -270,17 +270,19 @@ func seedDesktopUserAndTarget(t *testing.T, env *testEnv, out, siteURL string) {
 // いない予約として数え、次の起動で1回だけ「予約時刻を過ぎた記事」として尋ねる。その次の起動では尋ね直さない。
 func TestDesktopFailedScheduledReflectIsAskedOnceAfterRestart(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "site-export")
-	at := time.Now().UTC().Add(1500 * time.Millisecond)
-	var id string
 	first := newDesktopEnvWith(t, func(env *testEnv) {
 		seedDesktopUserAndTarget(t, env, out, "")
-		id = seedScheduled(t, env.db, article.Article{AuthorID: "w", Title: "起動中に迎えた予約", Slug: "while-running",
-			ContentMarkdown: "本文"}, at)
 	})
 	st := first.server.publishState()
 	st.mu.Lock()
 	st.debounce = 20 * time.Millisecond
 	st.mu.Unlock()
+	// サーバーの起動後に予約を入れる。保存が終わるまで時計を止め、スケジューラが公開日時を先に通り過ぎないようにする。
+	first.setClock(time.Now())
+	at := time.Now().UTC().Add(1500 * time.Millisecond)
+	id := seedScheduled(t, first.db, article.Article{AuthorID: "w", Title: "起動中に迎えた予約", Slug: "while-running",
+		ContentMarkdown: "本文"}, at)
+	first.setClockFunc(time.Now)
 	waitForCond(t, "the scheduled reflect to fail", func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
@@ -376,7 +378,7 @@ func TestImmediatePublishesAreNeverPendingScheduledReflects(t *testing.T) {
 	expectRedirect(t, ed.postForm("/admin/articles/"+sched, form), "/admin/articles/"+sched+"/edit")
 	expectNone("published now")
 
-	setClock(t, time.Now().Add(3*time.Hour))
+	env.setClock(time.Now().Add(3 * time.Hour))
 	expectNone("hours later")
 }
 
@@ -425,14 +427,15 @@ func TestScheduledSetForgetsDeletedAndUnscheduledArticles(t *testing.T) {
 func TestPublicServerForgetsScheduledArticleOnceVisible(t *testing.T) {
 	env := newSyncEnvWith(t, Config{PublicOnly: true, SyncAPIPath: newSecretSyncAPIPath(t), BaseURL: testBaseURL + "/",
 		SchedulerInterval: 20 * time.Millisecond}, nil)
-	// 予約の受け付けは差し替えた時計（clockNow）で、scheduler は実際の時刻で確かめる。
+	// 予約を受け付けたあとで、サーバーとスケジューラが共有する時計を公開日時まで進める。
 	publishAt := time.Now().UTC().Add(1500 * time.Millisecond)
-	setClock(t, publishAt.Add(-time.Hour))
+	env.setClock(publishAt.Add(-time.Hour))
 	id := env.seedReview("公開サーバーで予約", "public-scheduled")
 	expectSyncStatus(t, env.call(env.token("desk", auth.RoleEditor), env.latest(scheduleRequest(id, publishAt))), http.StatusOK)
 	if got, ok := scheduledSetIn(t, env.testEnv)[id]; !ok || !got.Equal(publishAt) {
 		t.Fatalf("scheduled set[%s] = %v (%v), want %v", id, got, ok, publishAt)
 	}
+	env.setClock(publishAt)
 	waitForCond(t, "the visible article to leave the scheduled set", func() bool {
 		_, ok := scheduledSetIn(t, env.testEnv)[id]
 		return !ok

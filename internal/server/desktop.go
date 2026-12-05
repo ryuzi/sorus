@@ -245,7 +245,7 @@ func (s *Server) handleDesktopPreviewOpen(c echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
-	token, err := s.previewTokens.issue(a.ID, clockNow())
+	token, err := s.previewTokens.issue(a.ID, s.now())
 	if err != nil {
 		return err
 	}
@@ -429,7 +429,7 @@ func (s *Server) unreflectedScheduled(ctx context.Context) ([]scheduledReflect, 
 	if err != nil {
 		return nil, err
 	}
-	now, since := clockNow().UTC(), s.lastReflectStarted()
+	now, since := s.now().UTC(), s.lastReflectStarted()
 	var rows []scheduledReflect
 	err = s.db.SelectContext(ctx, &rows, `SELECT a.id, a.published_at FROM articles a
 		WHERE a.status = ? AND a.published_at IS NOT NULL AND (

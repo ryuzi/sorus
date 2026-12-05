@@ -634,7 +634,7 @@ func (s *Server) resolveStructureRefs(ctx context.Context, st SiteStructure) (st
 			TranslationGroupID string `db:"translation_group_id"`
 		}
 		q, args, err := sqlx.In(`SELECT a.slug, a.title, a.lang, a.translation_group_id FROM articles a WHERE a.slug IN (?) AND a.kind = 'page' AND `+
-			publishedCondition, pageSlugs, article.StatusPublished, clockNow().UTC())
+			publishedCondition, pageSlugs, article.StatusPublished, s.now().UTC())
 		if err != nil {
 			return refs, err
 		}
@@ -655,7 +655,7 @@ func (s *Server) resolveStructureRefs(ctx context.Context, st SiteStructure) (st
 		}
 		if len(clusterGroupIDs) > 0 {
 			qEn, argsEn, err := sqlx.In(`SELECT a.slug, a.title, a.translation_group_id FROM articles a WHERE a.translation_group_id IN (?) AND a.lang = 'en' AND a.kind = 'page' AND `+
-				publishedCondition, clusterGroupIDs, article.StatusPublished, clockNow().UTC())
+				publishedCondition, clusterGroupIDs, article.StatusPublished, s.now().UTC())
 			if err == nil {
 				var enRows []struct {
 					Slug               string `db:"slug"`
@@ -1213,7 +1213,7 @@ func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, 
 	}
 	if len(lookupSlugs) > 0 {
 		q, args, err := sqlx.In(`SELECT `+publicArticleColumns+publicArticleFrom+`WHERE a.slug IN (?) AND a.kind = 'page' AND `+
-			publishedCondition, lookupSlugs, article.StatusPublished, clockNow().UTC())
+			publishedCondition, lookupSlugs, article.StatusPublished, s.now().UTC())
 		if err != nil {
 			return err
 		}
@@ -1237,7 +1237,7 @@ func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, 
 	data.News = []publicArticle{}
 	if err := s.db.SelectContext(ctx, &data.News, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+postKindCondition+
 		` AND `+publishedCondition+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`,
-		article.StatusPublished, clockNow().UTC(), frontNewsCount); err != nil {
+		article.StatusPublished, s.now().UTC(), frontNewsCount); err != nil {
 		return err
 	}
 	for i := range data.News {
@@ -1287,7 +1287,7 @@ func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, 
 				if p.Lang == "en" {
 					langCondition = ` AND a.lang = 'en'`
 				}
-				if err := s.db.SelectContext(ctx, &view.News, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+postKindCondition+langCondition+` AND a.category_id = ? AND `+publishedCondition+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`, categoryID, article.StatusPublished, clockNow().UTC(), frontNewsCount); err != nil {
+				if err := s.db.SelectContext(ctx, &view.News, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+postKindCondition+langCondition+` AND a.category_id = ? AND `+publishedCondition+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`, categoryID, article.StatusPublished, s.now().UTC(), frontNewsCount); err != nil {
 					return err
 				}
 				for i := range view.News {
@@ -1825,7 +1825,7 @@ func (s *Server) renderStructure(c echo.Context, code int, st SiteStructure, uns
 	}
 	d.TopGalleryStatus = topGalleryStatus(lang, gallery.Tag, d.TopGalleryCount, d.TopGalleryLimit)
 	if err := s.db.SelectContext(ctx, &d.Pages, `SELECT a.slug, a.title FROM articles a WHERE a.kind = 'page' AND `+
-		publishedCondition+` ORDER BY a.title, a.slug`, article.StatusPublished, clockNow().UTC()); err != nil {
+		publishedCondition+` ORDER BY a.title, a.slug`, article.StatusPublished, s.now().UTC()); err != nil {
 		return err
 	}
 	if err := s.db.SelectContext(ctx, &d.Categories, `SELECT slug, name AS title FROM categories ORDER BY id`); err != nil {

@@ -88,7 +88,7 @@ type sitemapURL struct {
 func (s *Server) handleFeed(c echo.Context) error {
 	articles := []publicArticle{}
 	err := s.db.Select(&articles, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+postKindCondition+` AND `+publishedCondition+
-		s.enExcludedCondition()+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`, article.StatusPublished, clockNow().UTC(), feedItems)
+		s.enExcludedCondition()+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`, article.StatusPublished, s.now().UTC(), feedItems)
 	if err != nil {
 		return err
 	}
@@ -179,7 +179,7 @@ func (s *Server) handleSitemap(c echo.Context) error {
 		COALESCE(NULLIF(a.translation_group_id, ''), a.id) AS translation_group_id
 		FROM articles a WHERE `+publishedCondition+s.enExcludedCondition()+
 		` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`,
-		article.StatusPublished, clockNow().UTC(), max(sitemapMaxURLs-4-len(cats)*2, 0))
+		article.StatusPublished, s.now().UTC(), max(sitemapMaxURLs-4-len(cats)*2, 0))
 	if err != nil {
 		return err
 	}

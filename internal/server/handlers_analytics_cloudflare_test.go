@@ -34,6 +34,7 @@ const (
 type fakeCFAnalytics struct {
 	srv   *httptest.Server
 	calls atomic.Int32
+	now   func() time.Time
 
 	mu       sync.Mutex
 	status   int
@@ -48,10 +49,10 @@ type fakeCFAnalytics struct {
 	siteTagged int
 }
 
-// useFakeCloudflareAnalytics は Cloudflare への問い合わせ先を模擬サーバーにし、覚えた数字を捨てる。
-func useFakeCloudflareAnalytics(t *testing.T) *fakeCFAnalytics {
+// useFakeCloudflareAnalytics は Cloudflare への問い合わせ先を模擬サーバーにする。
+func useFakeCloudflareAnalytics(t *testing.T, env *testEnv) *fakeCFAnalytics {
 	t.Helper()
-	f := &fakeCFAnalytics{status: http.StatusOK, report: cfReportResponse(), pages: cfPagesResponse}
+	f := &fakeCFAnalytics{status: http.StatusOK, report: cfReportResponse(env.server.now()), pages: cfPagesResponse, now: env.server.now}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
 		var body struct {
@@ -82,10 +83,8 @@ func useFakeCloudflareAnalytics(t *testing.T) *fakeCFAnalytics {
 	}))
 	prev := cloudflareAnalyticsEndpoint
 	cloudflareAnalyticsEndpoint = f.srv.URL
-	cloudflareAnalyticsCache.Clear()
 	t.Cleanup(func() {
 		cloudflareAnalyticsEndpoint = prev
-		cloudflareAnalyticsCache.Clear()
 		f.srv.Close()
 	})
 	return f
@@ -108,7 +107,7 @@ func (f *fakeCFAnalytics) respondPages(fn func(after string) string) {
 func (f *fakeCFAnalytics) healthy() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.status, f.report, f.pages, f.pagesFn = http.StatusOK, cfReportResponse(), cfPagesResponse, nil
+	f.status, f.report, f.pages, f.pagesFn = http.StatusOK, cfReportResponse(f.now()), cfPagesResponse, nil
 }
 
 func (f *fakeCFAnalytics) lastRequest(t *testing.T) (auth, host, account string) {
@@ -129,8 +128,8 @@ func (f *fakeCFAnalytics) lastRequest(t *testing.T) (auth, host, account string)
 // 末尾の / 違い・一覧・トップ、流入元は検索・直接・自分のサイト（直接にまとめる）。1時間ごとの区切りは協定世界時で、
 // 今日の 11 PV は日本時間の午前0時台（4）と午前8時台（7）。どちらも協定世界時ではまだ前の日だが、サイトのタイムゾーン
 // （日本時間）で今日に入る。昨日の 3 PV は日本時間の午後11時台。
-func cfReportResponse() string {
-	y, m, d := clockNow().In(jst).Date()
+func cfReportResponse(now time.Time) string {
+	y, m, d := now.In(jst).Date()
 	hour := func(daysAgo, h int) string {
 		return time.Date(y, m, d-daysAgo, h, 0, 0, 0, jst).UTC().Format(time.RFC3339)
 	}
@@ -445,7 +444,7 @@ func TestCloudflareAnalyticsAccountFromPublish(t *testing.T) {
 func TestCloudflareAnalyticsConnectionTest(t *testing.T) {
 	env := newTestEnv(t)
 	logs := captureLogs(env)
-	f := useFakeCloudflareAnalytics(t)
+	f := useFakeCloudflareAnalytics(t, env)
 	adm := env.loggedIn(admin)
 	test := func(form url.Values) string {
 		t.Helper()
@@ -537,7 +536,7 @@ func TestCloudflareAnalyticsConnectionTest(t *testing.T) {
 func TestDashboardShowsCloudflareNumbers(t *testing.T) {
 	env := newPublicEnv(t)
 	logs := captureLogs(env)
-	f := useFakeCloudflareAnalytics(t)
+	f := useFakeCloudflareAnalytics(t, env)
 	keion, library := env.articleIDBySlug("keion-live"), env.articleIDBySlug("library-room")
 	seedViews(t, env, keion, 0, 5555, 1) // 内蔵の集計は出さない
 	configureCloudflareAnalytics(t, env)
@@ -595,13 +594,10 @@ func TestDashboardShowsCloudflareNumbers(t *testing.T) {
 // 問い合わせない（接続できない・トークンが無効なときに、画面を開くたびに待たせない）。2 分過ぎたら問い直す。基本設定の
 // 保存と接続テストは覚えた失敗を捨て、必ず問い合わせる。
 func TestCloudflareFailureIsRememberedBriefly(t *testing.T) {
-	var now atomic.Int64
-	now.Store(time.Date(2026, 11, 29, 12, 0, 0, 0, jst).UnixNano())
-	setClockFunc(t, func() time.Time { return time.Unix(0, now.Load()) })
-	advance := func(d time.Duration) { now.Add(int64(d)) }
-
 	env := newPublicEnv(t)
-	f := useFakeCloudflareAnalytics(t)
+	now, advance := advancingClock(analyticsClockBase())
+	env.setClockFunc(now)
+	f := useFakeCloudflareAnalytics(t, env)
 	keion := env.articleIDBySlug("keion-live")
 	configureCloudflareAnalytics(t, env)
 	c := env.loggedIn(admin)
@@ -680,7 +676,7 @@ func TestCloudflareFailureIsRememberedBriefly(t *testing.T) {
 func TestDashboardCloudflareFallback(t *testing.T) {
 	env := newPublicEnv(t)
 	logs := captureLogs(env)
-	f := useFakeCloudflareAnalytics(t)
+	f := useFakeCloudflareAnalytics(t, env)
 	keion := env.articleIDBySlug("keion-live")
 	seedViews(t, env, keion, 0, 42, 40)
 	configureCloudflareAnalytics(t, env)
@@ -695,7 +691,7 @@ func TestDashboardCloudflareFallback(t *testing.T) {
 		{http.StatusBadGateway, `upstream failure`, "Cloudflare Web Analytics に接続できず、数字を取得できませんでした。"},
 	} {
 		f.respond(tc.status, tc.body)
-		cloudflareAnalyticsCache.Clear()
+		env.server.cloudflareCache.Clear()
 		body := c.get("/admin").Body
 		expectContains(t, body, `<p id="analytics-notice" role="status" class="notice notice-warn mb-4">`+tc.want,
 			`id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この SORUS が数えた数字です</p>`)
@@ -719,7 +715,7 @@ func TestDashboardCloudflareFallback(t *testing.T) {
 // できなかったとも言わない）。データが無いことの理由の候補は、接続テストだけが伝える。
 func TestDashboardCloudflareEmptyIsZero(t *testing.T) {
 	env := newPublicEnv(t)
-	f := useFakeCloudflareAnalytics(t)
+	f := useFakeCloudflareAnalytics(t, env)
 	keion := env.articleIDBySlug("keion-live")
 	seedViews(t, env, keion, 0, 42, 40) // 内蔵の集計は出さない
 	configureCloudflareAnalytics(t, env)
@@ -754,7 +750,7 @@ func TestDashboardCloudflareEmptyIsZero(t *testing.T) {
 // 記事ごとの閲覧数は、1000 件を超えるパスも続きを読んですべて数える（上位 1000 件より後の記事も 0 にならない）。
 func TestCloudflareArticleViewsBeyondFirstPage(t *testing.T) {
 	env := newPublicEnv(t)
-	f := useFakeCloudflareAnalytics(t)
+	f := useFakeCloudflareAnalytics(t, env)
 	keion, library := env.articleIDBySlug("keion-live"), env.articleIDBySlug("library-room")
 	configureCloudflareAnalytics(t, env)
 	// パスの順で記事より前に 1500 件のパスがあり、記事のパスは2回目の問い合わせで返る。
@@ -812,7 +808,7 @@ func TestCloudflareIncompleteArticleViews(t *testing.T) {
 
 	t.Run("server", func(t *testing.T) {
 		env := newPublicEnv(t)
-		f := useFakeCloudflareAnalytics(t)
+		f := useFakeCloudflareAnalytics(t, env)
 		keion := env.articleIDBySlug("keion-live")
 		seedViews(t, env, keion, 0, 42, 40)
 		configureCloudflareAnalytics(t, env)
@@ -833,12 +829,12 @@ func TestCloudflareIncompleteArticleViews(t *testing.T) {
 
 	t.Run("desktop", func(t *testing.T) {
 		env := newDesktopEnvLogging(t, &lockedBuffer{})
-		f := useFakeCloudflareAnalytics(t)
+		f := useFakeCloudflareAnalytics(t, env)
 		c := env.completeSetup()
 		configureCloudflareAnalytics(t, env)
 		// 読みきれれば、PC に入れた sorus でも Cloudflare の記事ごとの数字の列を出す。
 		expectContains(t, c.get("/admin/articles").Body, "閲覧数（30日）: Cloudflare Web Analytics の数字です")
-		cloudflareAnalyticsCache.Clear()
+		env.server.cloudflareCache.Clear()
 		f.respondPages(endless)
 		list := c.get("/admin/articles").Body
 		expectNotContains(t, list, `id="article-views-source"`, "article-views whitespace-nowrap")
@@ -881,7 +877,7 @@ func TestDesktopExternalFailureKeepsNotice(t *testing.T) {
 	t.Run("dashboard", func(t *testing.T) {
 		logs := &lockedBuffer{}
 		env := newDesktopEnvLogging(t, logs)
-		f := useFakeCloudflareAnalytics(t)
+		f := useFakeCloudflareAnalytics(t, env)
 		f.respond(http.StatusInternalServerError, `{}`)
 		c := env.completeSetup()
 		configureCloudflareAnalytics(t, env)
@@ -892,8 +888,8 @@ func TestDesktopExternalFailureKeepsNotice(t *testing.T) {
 		expectNoToken(t, "the dashboard", body)
 
 		// Cloudflare から取得できれば、デスクトップ版でも数字を出す。
-		f.respond(http.StatusOK, cfReportResponse())
-		cloudflareAnalyticsCache.Clear()
+		f.respond(http.StatusOK, cfReportResponse(env.server.now()))
+		env.server.cloudflareCache.Clear()
 		body = c.get("/admin").Body
 		expectContains(t, body, `id="stat-today-views"`, "Cloudflare Web Analytics の数字です")
 		expectNotContains(t, body, `id="analytics-unmeasurable"`, `id="analytics-notice"`)

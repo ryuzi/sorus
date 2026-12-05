@@ -21,7 +21,7 @@ import (
 
 func TestPublicArticleShowsRelatedRAGCards(t *testing.T) {
 	env := newTestEnv(t)
-	env.server.ragService = rag.NewService(env.db, nil)
+	env.server.setRAGService(rag.NewService(env.db, nil))
 	targetID := seedArticle(t, env.db, article.Article{Title: "研究の対象", Slug: "rag-target", ContentMarkdown: "対象の本文。",
 		Status: article.StatusPublished, PublishedAt: ago(2 * time.Hour)})
 	relatedID := seedArticle(t, env.db, article.Article{Title: "関連する研究記事", Slug: "rag-related", Excerpt: "研究の紹介です。",
@@ -91,7 +91,7 @@ func TestPublicRelatedArticlesAreHybridAndCached(t *testing.T) {
 		keywordID = seedArticle(t, db, article.Article{Title: "量子コンピュータの基礎", Slug: "hybrid-keyword", CategoryID: cat,
 			ContentMarkdown: "量子コンピュータの仕組みを解説します。", Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
 	})
-	env.server.ragService = rag.NewService(env.db, nil)
+	env.server.setRAGService(rag.NewService(env.db, nil))
 	setEmbedding(t, env.db, targetID, []float32{1, 0})
 	setEmbedding(t, env.db, semanticID, []float32{0.6, 0.8}) // コサイン類似度 0.6、語の重なりなし
 	setEmbedding(t, env.db, keywordID, []float32{0, 1})      // コサイン類似度 0、タイトルの語が重なる
@@ -118,7 +118,7 @@ func TestPublicRelatedArticlesAreHybridAndCached(t *testing.T) {
 }
 
 func TestRelatedCache(t *testing.T) {
-	rc := newRelatedCache(time.Hour)
+	rc := newRelatedCache(time.Hour, time.Now)
 	if _, _, ok := rc.get("a"); ok {
 		t.Fatal("empty cache returned an entry")
 	}
@@ -144,7 +144,7 @@ func TestRelatedCache(t *testing.T) {
 		}
 	}
 
-	expired := newRelatedCache(-time.Second)
+	expired := newRelatedCache(-time.Second, time.Now)
 	_, gen, _ = expired.get("a")
 	expired.put("a", gen, []rag.RelatedArticle{{ArticleID: "b"}})
 	if _, _, ok := expired.get("a"); ok {
@@ -180,7 +180,7 @@ func TestReindexArticleWithRAGOnly(t *testing.T) {
 	idx := env.server.search
 	env.server.search = nil
 	t.Cleanup(func() { env.server.search = idx }) // Shutdown の前に戻す（New が作ったインデックスを閉じる）。
-	env.server.ragService = rag.NewService(env.db, nil)
+	env.server.setRAGService(rag.NewService(env.db, nil))
 	id := seedArticle(t, env.db, article.Article{Title: "RAG だけの構成", Slug: "rag-only", ContentMarkdown: "本文。",
 		Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
 
@@ -242,7 +242,7 @@ func (e *fakeEmbedder) recorded() [][]string {
 func TestArticleSaveDoesNotWaitForRAGIndexing(t *testing.T) {
 	env := newTestEnv(t)
 	emb := &fakeEmbedder{release: make(chan struct{}), started: make(chan struct{}, 10)}
-	env.server.ragService = rag.NewService(env.db, emb)
+	env.server.setRAGService(rag.NewService(env.db, emb))
 	// 埋め込みを作るのは公開中の記事だけなので、公開できる編集者で保存する。
 	ed := env.loggedIn(chief)
 	save := func(id, action, body string) *response {
@@ -297,7 +297,7 @@ func TestArticleSaveDoesNotWaitForRAGIndexing(t *testing.T) {
 func TestRAGIndexingRetriesInBackground(t *testing.T) {
 	env := newTestEnv(t)
 	emb := &fakeEmbedder{failures: 2, started: make(chan struct{}, 10)}
-	env.server.ragService = rag.NewService(env.db, emb)
+	env.server.setRAGService(rag.NewService(env.db, emb))
 	env.server.ragIndexer.retryDelay = time.Millisecond
 	// 埋め込みを作るのは公開中の記事だけなので、公開できる編集者で保存する。
 	ed := env.loggedIn(chief)

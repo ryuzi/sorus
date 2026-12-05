@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
 )
@@ -95,8 +96,8 @@ type contextExecer interface {
 // （アクセストークン・リフレッシュトークン）を取り消し済みにし、まだ交換されていない認可コードも使えなくする。
 // 「AI・外部連携」を OFF にするときの「許可済みの連携も解除する」と、同期 API の RevokeAllMCP で使う。
 // 取り消した API トークンと連携の数を返す。
-func revokeAllMCPAccess(ctx context.Context, db contextExecer) (tokens, apps int, err error) {
-	now := clockNow().UTC()
+func revokeAllMCPAccess(ctx context.Context, db contextExecer, now time.Time) (tokens, apps int, err error) {
+	now = now.UTC()
 	res, err := db.ExecContext(ctx, `DELETE FROM mcp_tokens`)
 	if err != nil {
 		return 0, 0, fmt.Errorf("revoke mcp tokens: %w", err)

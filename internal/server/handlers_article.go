@@ -454,7 +454,7 @@ func (s *Server) handleArticleList(c echo.Context) error {
 	uiLang := string(language(c))
 	proposalsOnly := s.aiEnabled() && c.QueryParam("proposals") == "1"
 
-	now := clockNow().UTC()
+	now := s.now().UTC()
 	counts, err := s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly)
 	if err != nil {
 		return err
@@ -620,7 +620,7 @@ func (s *Server) handleArticleView(c echo.Context) error {
 	if err := s.db.Get(&authorName, `SELECT COALESCE(NULLIF(display_name, ''), username, '') FROM users WHERE id = ?`, a.AuthorID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	status := article.ViewStatus(a, clockNow())
+	status := article.ViewStatus(a, s.now())
 	publicURL := ""
 	if status == article.StatusPublished {
 		publicURL = a.URL()
@@ -661,7 +661,7 @@ func (s *Server) handleArticleCreate(c echo.Context) error {
 	s.trackScheduled(c, a.ID)
 	createComment := "作成"
 	if action == actionReview || action == actionPublish {
-		createComment = revisionComment(a, action, createComment)
+		createComment = revisionComment(a, action, createComment, s.now())
 	}
 	s.snapshot(c, a, createComment)
 	if a.Status == article.StatusReview {
@@ -672,11 +672,11 @@ func (s *Server) handleArticleCreate(c echo.Context) error {
 		}
 		return c.Redirect(http.StatusSeeOther, redirect)
 	}
-	if action == actionPublish && article.IsScheduled(a, clockNow()) {
+	if action == actionPublish && article.IsScheduled(a, s.now()) {
 		return c.Redirect(http.StatusSeeOther, articleEditRedirect(a.ID, "scheduled", token))
 	}
 	flash := "created"
-	if article.ViewStatus(a, clockNow()) == article.StatusPublished {
+	if article.ViewStatus(a, s.now()) == article.StatusPublished {
 		// 今すぐ公開した記事は、記事公開時の自動反映の設定に従ってサイトに反映し、その旨を知らせる。
 		if key := s.reflectAfterPublish(); key != "" {
 			flash = key
@@ -712,7 +712,7 @@ func (s *Server) canWriterRevisePublished(user *auth.User, a *article.Article) b
 	if user == nil || a == nil || canPublish(user) {
 		return false
 	}
-	if article.ViewStatus(a, clockNow()) != article.StatusPublished {
+	if article.ViewStatus(a, s.now()) != article.StatusPublished {
 		return false
 	}
 	rs := s.remoteSyncViewFor(user)
@@ -731,7 +731,7 @@ func canTakeoverCheckout(c echo.Context, user *auth.User) bool {
 }
 
 func (s *Server) checkoutView(a *article.Article) (checkedOut bool, by, at string) {
-	if a == nil || !a.IsCheckedOut(clockNow()) {
+	if a == nil || !a.IsCheckedOut(s.now()) {
 		return false, "", ""
 	}
 	if a.CheckedOutAt != nil {
@@ -779,7 +779,7 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 		return err
 	}
 
-	data := editData{Form: formFromArticle(a), SavedDraftToken: c.QueryParam("saved_draft_token")}
+	data := editData{Form: formFromArticle(a, s.now()), SavedDraftToken: c.QueryParam("saved_draft_token")}
 	if checkedOut, by, at := s.checkoutView(a); checkedOut {
 		data.CheckedOut = true
 		data.CheckedOutBy = by
@@ -842,7 +842,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	}
 	if checkedOut, by, at := s.checkoutView(a); checkedOut && !force {
 		return s.renderFormError(c, http.StatusConflict, editData{
-			Form:         withStoredState(form, a),
+			Form:         withStoredState(form, a, s.now()),
 			CheckedOut:   true,
 			CheckedOutBy: by,
 			CheckedOutAt: at,
@@ -855,7 +855,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	}
 	if errors.Is(err, lock.ErrAlreadyLocked) {
 		// 入力内容を失わないよう、送信された値を閲覧専用で表示し直す。
-		return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, a), Lock: info},
+		return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, a, s.now()), Lock: info},
 			info.UserName+"さんが編集中のため保存できませんでした")
 	}
 	if err != nil {
@@ -875,7 +875,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	}
 	if checkedOut, by, at := s.checkoutView(a); checkedOut && !force {
 		return s.renderFormError(c, http.StatusConflict, editData{
-			Form:         withStoredState(form, a),
+			Form:         withStoredState(form, a, s.now()),
 			CheckedOut:   true,
 			CheckedOutBy: by,
 			CheckedOutAt: at,
@@ -883,12 +883,12 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	}
 	read := *a
 	if !checkBaseVersion(c, &read) {
-		errData := editData{Form: withStoredState(form, &read)}
+		errData := editData{Form: withStoredState(form, &read, s.now())}
 		errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(&read)
 		return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
 	}
 	if base, parseErr := strconv.ParseInt(c.FormValue("base_updated_at"), 10, 64); parseErr == nil && base != 0 && base != read.UpdatedAt.Unix() {
-		errData := editData{Form: withStoredState(form, &read)}
+		errData := editData{Form: withStoredState(form, &read, s.now())}
 		errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(&read)
 		return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
 	}
@@ -901,10 +901,10 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 			return err
 		}
 		if msg != "" {
-			return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, &read)}, msg)
+			return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, &read, s.now())}, msg)
 		}
 	}
-	wasPublished := article.ViewStatus(a, clockNow()) == article.StatusPublished
+	wasPublished := article.ViewStatus(a, s.now()) == article.StatusPublished
 	writerPublished := s.canWriterRevisePublished(user, &read)
 	action := c.FormValue("action")
 	oldTitle := a.Title
@@ -913,12 +913,12 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		return err
 	} else if msg != "" {
 		// applyForm は不備を見つけると a を変えずに返すため、a は保存済みの記事のまま。
-		return s.renderFormError(c, http.StatusUnprocessableEntity, editData{Form: withStoredState(form, &read)}, msg)
+		return s.renderFormError(c, http.StatusUnprocessableEntity, editData{Form: withStoredState(form, &read, s.now())}, msg)
 	}
 
 	// 保存直前にもロック状態を再確認（処理中の強制解除・他者奪取による上書き事故を防止）
 	if check, err := s.locker.Check(ctx, id, user.ID); err == nil && (!check.IsOwnLock || !check.IsLocked) {
-		return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, &read), Lock: check},
+		return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, &read, s.now()), Lock: check},
 			"編集ロックが失効または解除されたため保存できませんでした")
 	}
 
@@ -932,7 +932,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	}
 
 	contentChanged := (oldTitle != a.Title || oldContent != a.ContentMarkdown)
-	clearCheckout := force && read.IsCheckedOut(clockNow())
+	clearCheckout := force && read.IsCheckedOut(s.now())
 	var inTx article.TxHook
 	if clearCheckout || (a.Lang == "ja" && a.TranslationGroupID != "" && contentChanged) {
 		inTx = func(txCtx context.Context, conn *sqlx.Conn, now time.Time) error {
@@ -959,11 +959,11 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 			if getErr != nil {
 				return getErr
 			}
-			errData := editData{Form: withStoredState(form, latest)}
+			errData := editData{Form: withStoredState(form, latest, s.now())}
 			errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(latest)
 			return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
 		}
-		return s.saveError(c, editData{Form: withStoredState(form, &read)}, err)
+		return s.saveError(c, editData{Form: withStoredState(form, &read, s.now())}, err)
 	}
 	if clearCheckout {
 		a.CheckedOutBy, a.CheckedOutClient, a.CheckedOutAt = "", "", nil
@@ -971,12 +971,12 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 
 	s.reindexArticle(c, a.ID)
 	s.trackScheduled(c, a.ID)
-	s.snapshot(c, a, proposalComment(revisionComment(a, action, "保存"), proposal.Proposal))
+	s.snapshot(c, a, proposalComment(revisionComment(a, action, "保存", s.now()), proposal.Proposal))
 	if s.aiEnabled() {
 		s.finishProposal(c, a.ID, proposal.ID)
 	}
 	remoteUnpublishFlash := ""
-	if wasPublished && article.ViewStatus(a, clockNow()) != article.StatusPublished {
+	if wasPublished && article.ViewStatus(a, s.now()) != article.StatusPublished {
 		// 公開中の記事を下書きなどへ戻したら、公開先も最新の公開状態に同期する。
 		s.reflectAfterPublish()
 		if s.remoteSyncViewFor(user).CanPublish {
@@ -991,7 +991,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 
 	flash := "saved"
 	if !writerPublished {
-		switch article.ViewStatus(a, clockNow()) {
+		switch article.ViewStatus(a, s.now()) {
 		case article.StatusPublished:
 			// 下書き・校閲待ちから公開した記事も、公開中のまま直した記事も、記事公開時の自動反映の設定に従ってサイトに反映する。
 			flash = "published"
@@ -1035,15 +1035,15 @@ func articleEditRedirect(id, flash, token string) string {
 // 失敗してもログに残すだけにする（予約中の記事は公開日時で数え、集合は scheduler が確かめるたびに合わせ直す）。
 func (s *Server) trackScheduled(c echo.Context, ids ...string) {
 	ctx := context.WithoutCancel(c.Request().Context())
-	if err := scheduler.Track(ctx, s.db, clockNow(), ids...); err != nil {
+	if err := scheduler.Track(ctx, s.db, s.now(), ids...); err != nil {
 		c.Logger().Warnf("scheduler: track scheduled articles %v: %v", ids, err)
 	}
 }
 
 // revisionComment は保存した記事 a のリビジョンに付けるメモを決める。「公開する」で予約にした記事は「予約公開」、
 // それ以外は snapshotComment で action から決める。
-func revisionComment(a *article.Article, action, fallback string) string {
-	if action == actionPublish && article.IsScheduled(a, clockNow()) {
+func revisionComment(a *article.Article, action, fallback string, now time.Time) string {
+	if action == actionPublish && article.IsScheduled(a, now) {
 		return "予約公開"
 	}
 	return snapshotComment(action, fallback)
@@ -1125,7 +1125,7 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
 		return echo.NewHTTPError(http.StatusConflict, checkedOutErrorMessage(by, "削除"))
 	}
-	if force && a.IsCheckedOut(clockNow()) {
+	if force && a.IsCheckedOut(s.now()) {
 		if err := s.articles.ClearCheckout(ctx, id); err != nil && !errors.Is(err, article.ErrNotFound) {
 			return err
 		}
@@ -1139,7 +1139,7 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 	}
 	s.reindexArticle(c, id)
 	s.trackScheduled(c, id)
-	deletedPublic := article.ViewStatus(a, clockNow()) == article.StatusPublished || article.IsScheduled(a, clockNow())
+	deletedPublic := article.ViewStatus(a, s.now()) == article.StatusPublished || article.IsScheduled(a, s.now())
 	flash := "deleted"
 	if deletedPublic {
 		// 公開・予約中の記事をゴミ箱へ移したら、公開先からも取り下げる。
@@ -1322,7 +1322,7 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	data.RemoteSync = s.remoteSyncViewFor(user)
 	writerPublished := !data.CanPublish && data.RemoteSync.CanSubmit && !data.RemoteSync.CanPublish && data.Form.Status == article.StatusPublished
 	data.Locked = !data.CanPublish && requiresPublisher(data.Form.Status) && !writerPublished
-	data.MinScheduleAt = minScheduleAt(clockNow())
+	data.MinScheduleAt = minScheduleAt(s.now())
 	if data.Form.IsPage() {
 		if data.ParentPages, err = s.parentPageOptions(c.Request().Context(), data.Form); err != nil {
 			return err
@@ -1412,7 +1412,7 @@ func (s *Server) applyForm(c echo.Context, a *article.Article, form articleForm,
 	if err != nil {
 		return "", err
 	}
-	now := clockNow().UTC()
+	now := s.now().UTC()
 	var scheduledAt *time.Time
 	if action == actionPublish {
 		var msg string
@@ -1644,8 +1644,8 @@ func readArticleForm(c echo.Context) articleForm {
 
 // withStoredState は入力 form に、保存済みの記事 a の状態（状態・公開日時・最終更新）を写す。入力の不備で編集画面を
 // 出し直すとき、ボタンと予約の欄を保存済みの記事に合わせる（一度公開した記事に予約の欄を出さない）。
-func withStoredState(form articleForm, a *article.Article) articleForm {
-	stored := formFromArticle(a)
+func withStoredState(form articleForm, a *article.Article, now time.Time) articleForm {
+	stored := formFromArticle(a, now)
 	form.Status, form.UpdatedAt, form.Version, form.PublishedAt, form.WasPublished = stored.Status, stored.UpdatedAt, stored.Version, stored.PublishedAt, stored.WasPublished
 	form.Lang, form.TranslationGroupID, form.SourceArticleID, form.IsOutdated = stored.Lang, stored.TranslationGroupID, stored.SourceArticleID, stored.IsOutdated
 	// 種類の欄・親ページの欄が無い（閲覧専用・公開中で無効にした）送信では、保存済みの種類・階層で出し直す。
@@ -1658,8 +1658,7 @@ func withStoredState(form articleForm, a *article.Article) articleForm {
 	return form
 }
 
-func formFromArticle(a *article.Article) articleForm {
-	now := clockNow()
+func formFromArticle(a *article.Article, now time.Time) articleForm {
 	return articleForm{
 		ID:                 a.ID,
 		Title:              a.Title,

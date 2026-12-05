@@ -212,8 +212,8 @@ func (s *Server) mediaUsageArticles(m mediaRecord) ([]MediaUsedArticle, error) {
 	if articles == nil {
 		articles = []MediaUsedArticle{}
 	}
-	// 読者に見えるか（予約中でないか）は、公開サイトと同じ時計（clockNow）で決める。
-	now := clockNow()
+	// 読者に見えるか（予約中でないか）は、公開サイトと同じ時計（s.now）で決める。
+	now := s.now()
 	for i := range articles {
 		a := &articles[i]
 		a.PublicURL = articlePublicPath(a.Kind, a.Slug, a.Lang)

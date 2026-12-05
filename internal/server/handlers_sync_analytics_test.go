@@ -53,7 +53,7 @@ func newAnalyticsPublicServerIn(t *testing.T, loc *time.Location) (*syncEnv, map
 // seedReferrer は流入元の日次の集計を直接入れる。
 func seedReferrer(t *testing.T, env *testEnv, daysAgo int, host string, views int64) {
 	t.Helper()
-	date := clockNow().In(env.server.timeLocation()).AddDate(0, 0, -daysAgo).Format(analyticsDate)
+	date := env.server.now().In(env.server.timeLocation()).AddDate(0, 0, -daysAgo).Format(analyticsDate)
 	if _, err := env.db.Exec(`INSERT INTO referrer_views_daily (date, host, views) VALUES (?, ?, ?)
 		ON CONFLICT(date, host) DO UPDATE SET views = views + excluded.views`, date, host, views); err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func TestSyncAnalyticsReportShape(t *testing.T) {
 	if res.Period != (SyncAnalyticsTotals{Views: 239, Visitors: 63}) || res.PrevPeriod != (SyncAnalyticsTotals{Views: 700, Visitors: 70}) {
 		t.Errorf("period = %+v, prev = %+v", res.Period, res.PrevPeriod)
 	}
-	if len(res.Daily) != 30 || res.Daily[29].Views != 149 || res.Daily[29].Date != clockNow().In(jst).Format(analyticsDate) {
+	if len(res.Daily) != 30 || res.Daily[29].Views != 149 || res.Daily[29].Date != env.server.now().In(jst).Format(analyticsDate) {
 		t.Errorf("daily = %d points, last = %+v", len(res.Daily), res.Daily[len(res.Daily)-1])
 	}
 
@@ -244,8 +244,9 @@ func TestSyncAnalyticsTopPagesExcludeNonPublicBeforeRanking(t *testing.T) {
 }
 
 func TestSyncAnalyticsSnapshotDuringFlush(t *testing.T) {
-	advance := useAdvancingClock(t)
+	now, advance := advancingClock(analyticsClockBase())
 	env, ids := newAnalyticsPublicServer(t)
+	env.setClockFunc(now)
 	id := ids["about"]
 	seedViews(t, env.testEnv, id, 0, 10, 1)
 	tx, err := env.db.BeginTxx(t.Context(), &sql.TxOptions{ReadOnly: true})
@@ -261,7 +262,7 @@ func TestSyncAnalyticsSnapshotDuringFlush(t *testing.T) {
 	if len(r.TopPages) != 1 || r.TopPages[0].Views != 10 {
 		t.Fatalf("top pages = %+v", r.TopPages)
 	}
-	writer := analytics.NewService(env.db, analytics.WithClock(clockNow), analytics.WithLocation(jst))
+	writer := analytics.NewService(env.db, analytics.WithClock(env.server.now), analytics.WithLocation(jst))
 	if !writer.RecordView(id, "192.0.2.1", "Mozilla/5.0") {
 		t.Fatal("flush fixture rejected")
 	}
@@ -282,14 +283,14 @@ func TestSyncAnalyticsSnapshotDuringFlush(t *testing.T) {
 // 実際の analytics_report のハンドラは、記事の順位（top_pages）と記事ごとの閲覧数（articles）を同じ読み取りの
 // スナップショットから返す。2つの読み取りのあいだに別の接続の書き込みが確定しても、同じ記事の2つの数はそろう。
 func TestSyncAnalyticsReportHandlerUsesOneSnapshot(t *testing.T) {
-	useAdvancingClock(t)
 	env, ids := newAnalyticsPublicServer(t)
+	env.setClock(analyticsClockBase())
 	id := ids["about"]
 	seedViews(t, env.testEnv, id, 0, 10, 1)
 	wrote := false
 	prev := syncAnalyticsBetweenReads
 	syncAnalyticsBetweenReads = func() {
-		writer := analytics.NewService(env.db, analytics.WithClock(clockNow), analytics.WithLocation(jst))
+		writer := analytics.NewService(env.db, analytics.WithClock(env.server.now), analytics.WithLocation(jst))
 		if !writer.RecordView(id, "192.0.2.1", "Mozilla/5.0") {
 			t.Error("flush fixture rejected")
 		}
@@ -330,8 +331,6 @@ func TestSyncAnalyticsReportHandlerUsesOneSnapshot(t *testing.T) {
 
 // analytics_report は、集計に使った公開サーバーの日（サイトのタイムゾーン）の残り秒数を day_ends_in で返す（1秒未満は
 // 切り捨て。残りが1秒未満なら明示的な 0 = PC は覚えない）。日別の最後の日付はその日。
-// 時計（clockNow）はサーバーが裏でも読むため、ケースごとに t.Run で分け、前のケースのサーバーを止めてから
-// 次の時計にする（t.Cleanup は登録の逆順に動くので、サーバーの停止が時計を戻すより先に終わる）。
 func TestSyncAnalyticsReportDayEndsIn(t *testing.T) {
 	today := time.Now().In(jst)
 	for _, tc := range []struct {
@@ -343,8 +342,8 @@ func TestSyncAnalyticsReportDayEndsIn(t *testing.T) {
 		{59*time.Second + 100*time.Millisecond, 0},
 	} {
 		t.Run(fmt.Sprintf("23:59:00+%v", tc.at), func(t *testing.T) {
-			useAdvancingClockFrom(t, time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst).Add(tc.at))
 			env, _ := newAnalyticsPublicServer(t)
+			env.setClock(time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst).Add(tc.at))
 			rec := env.call(env.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionAnalyticsReport, Days: 3})
 			if !strings.Contains(rec.Body.String(), fmt.Sprintf(`"day_ends_in":%d`, tc.want)) {
 				t.Errorf("body %s, want day_ends_in %d (sent even when 0)", rec.Body.String(), tc.want)
@@ -414,8 +413,8 @@ func TestSyncAnalyticsReportDayEndsInUnusualDays(t *testing.T) {
 		{"day without midnight", noMidnightNoon(t), 12 * 60 * 60},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			useAdvancingClockFrom(t, tc.at)
 			env, _ := newAnalyticsPublicServerIn(t, tc.at.Location())
+			env.setClock(tc.at)
 			res := decodeSync[SyncAnalyticsReportResponse](t, env.call(env.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionAnalyticsReport, Days: 3}))
 			if res.DayEndsIn == nil || *res.DayEndsIn != tc.want {
 				t.Errorf("day_ends_in = %v, want %d", res.DayEndsIn, tc.want)

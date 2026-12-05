@@ -165,7 +165,7 @@ func TestPublicArticleCardImagesOffOnFrontNews(t *testing.T) {
 
 func TestPublicRelatedCardImagesToggle(t *testing.T) {
 	env := newTestEnv(t)
-	env.server.ragService = rag.NewService(env.db, nil)
+	env.server.setRAGService(rag.NewService(env.db, nil))
 	targetID := seedArticle(t, env.db, article.Article{Title: "研究の対象", Slug: "rag-target", ContentMarkdown: "対象の本文。",
 		Status: article.StatusPublished, PublishedAt: ago(2 * time.Hour)})
 	relatedID := seedArticle(t, env.db, article.Article{Title: "関連する研究記事", Slug: "rag-related", Excerpt: "研究の紹介です。",

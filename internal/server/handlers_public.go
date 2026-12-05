@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -483,19 +482,8 @@ const publicArticleColumns = `a.id, a.title, a.slug, a.excerpt, a.featured_image
 	COALESCE(a.parent_id, '') AS parent_id`
 
 // publishedCondition は公開中で公開日時を迎えた（読者に見える）記事の WHERE 条件（article.VisibleCondition）。
-// プレースホルダは状態・現在時刻の順で、現在時刻には clockNow を使う。
+// プレースホルダは状態・現在時刻の順。
 const publishedCondition = article.VisibleCondition
-
-// clockOverride は試験用の時計。公開ハンドラーやバックグラウンド処理と並行して差し替えられる。
-var clockOverride atomic.Pointer[func() time.Time]
-
-// clockNow は読者に見せるか（公開日時を迎えたか）を決める現在時刻を返す。
-func clockNow() time.Time {
-	if now := clockOverride.Load(); now != nil {
-		return (*now)()
-	}
-	return time.Now()
-}
 
 // postKindCondition は記事（kind = post）に限る WHERE 条件。時系列の一覧（トップ・記事一覧・カテゴリ・RSS・
 // 関連記事）はすべてこの条件を付け、固定ページを出さない。
@@ -547,7 +535,7 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 		var enFront publicArticle
 		err := s.db.Get(&enFront, `SELECT `+publicArticleColumns+publicArticleFrom+
 			`WHERE a.translation_group_id = ? AND a.lang = 'en' AND `+publishedCondition,
-			front.TranslationGroupID, article.StatusPublished, clockNow().UTC())
+			front.TranslationGroupID, article.StatusPublished, s.now().UTC())
 		if err == nil {
 			front = enFront
 		} else {
@@ -863,10 +851,10 @@ func (s *Server) publishedBySlugAndLang(slug, lang string) (publicArticle, error
 	var err error
 	if lang == "en" {
 		err = s.db.Get(&a, `SELECT `+publicArticleColumns+publicArticleFrom+
-			`WHERE a.slug = ? AND a.lang = 'en' AND `+publishedCondition, slug, article.StatusPublished, clockNow().UTC())
+			`WHERE a.slug = ? AND a.lang = 'en' AND `+publishedCondition, slug, article.StatusPublished, s.now().UTC())
 	} else {
 		err = s.db.Get(&a, `SELECT `+publicArticleColumns+publicArticleFrom+
-			`WHERE a.slug = ? AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL) AND `+publishedCondition, slug, article.StatusPublished, clockNow().UTC())
+			`WHERE a.slug = ? AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL) AND `+publishedCondition, slug, article.StatusPublished, s.now().UTC())
 	}
 	return a, err
 }
@@ -888,7 +876,7 @@ func (s *Server) hasPublishedEnContent() bool {
 		return false
 	}
 	var count int
-	err := s.db.Get(&count, `SELECT COUNT(*) FROM articles a WHERE a.lang = 'en' AND `+publishedCondition, article.StatusPublished, clockNow().UTC())
+	err := s.db.Get(&count, `SELECT COUNT(*) FROM articles a WHERE a.lang = 'en' AND `+publishedCondition, article.StatusPublished, s.now().UTC())
 	return err == nil && count > 0
 }
 
@@ -911,7 +899,7 @@ func (s *Server) buildTranslationsAndHreflangs(base string, a publicArticle) ([]
 	if a.TranslationGroupID != "" {
 		_ = s.db.Select(&cluster, `SELECT `+publicArticleColumns+publicArticleFrom+
 			`WHERE a.translation_group_id = ? AND `+publishedCondition+
-			` ORDER BY a.lang ASC, a.created_at ASC`, a.TranslationGroupID, article.StatusPublished, clockNow().UTC())
+			` ORDER BY a.lang ASC, a.created_at ASC`, a.TranslationGroupID, article.StatusPublished, s.now().UTC())
 	}
 
 	byLang := make(map[string]publicArticle)
@@ -1326,11 +1314,12 @@ func (s *Server) renderPageDetail(c echo.Context, a publicArticle, lang string, 
 // relatedPublicArticles は記事 a の関連記事（埋め込みのコサイン類似度と全文検索のハイブリッドで求め、
 // キャッシュしたもの）を公開可能な記事カードに展開する。RAG が無効なら nil を返す。
 func (s *Server) relatedPublicArticles(c echo.Context, a publicArticle) []publicArticle {
-	if s.ragService == nil {
+	ragService := s.ragService.Load()
+	if ragService == nil {
 		return nil
 	}
 	articleID := a.ID
-	related, err := s.findRelated(c.Request().Context(), a)
+	related, err := s.findRelated(c.Request().Context(), a, ragService)
 	if err != nil {
 		c.Logger().Warnf("rag: related articles for %s: %v", articleID, err)
 		return nil
@@ -1343,7 +1332,7 @@ func (s *Server) relatedPublicArticles(c echo.Context, a publicArticle) []public
 		ids = append(ids, r.ArticleID)
 	}
 	query, args, err := sqlx.In(`SELECT `+publicArticleColumns+publicArticleFrom+`WHERE a.id IN (?) AND `+postKindCondition+
-		` AND `+publishedCondition, ids, article.StatusPublished, clockNow().UTC())
+		` AND `+publishedCondition, ids, article.StatusPublished, s.now().UTC())
 	if err != nil {
 		return nil
 	}
@@ -1522,9 +1511,9 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 
 // publicListCondition は現在の言語の、公開中の記事（ページを除く）の WHERE 条件と引数。
 // categoryID が 0 でなければそのカテゴリ、year（YYYY）が空でなければその年の記事に絞る。
-func publicListCondition(lang string, categoryID int64, year string) (string, []any) {
+func publicListCondition(lang string, categoryID int64, year string, now time.Time) (string, []any) {
 	where := postKindCondition + ` AND ` + publishedCondition
-	args := []any{article.StatusPublished, clockNow().UTC()}
+	args := []any{article.StatusPublished, now.UTC()}
 	if lang == "en" {
 		where += ` AND a.lang = 'en'`
 	} else {
@@ -1545,7 +1534,7 @@ func publicListCondition(lang string, categoryID int64, year string) (string, []
 // year（検査済みの YYYY）が空なら全期間。basePath はページ送りのリンク先。
 func (s *Server) listPublic(c echo.Context, categoryID int64, year string, pageNum int, basePath string) ([]publicArticle, pagination, error) {
 	lang := currentLang(c)
-	where, args := publicListCondition(lang, categoryID, year)
+	where, args := publicListCondition(lang, categoryID, year, s.now())
 	var total int
 	if err := s.db.Get(&total, `SELECT COUNT(*) FROM articles a WHERE `+where, args...); err != nil {
 		return nil, pagination{}, err
@@ -1589,7 +1578,7 @@ func validArchiveYear(year string) bool {
 // カテゴリ（categoryID・categorySlug）の中で数え、各年の URL はそのカテゴリを保つ。選んでいる年 selected に記事が無くても
 // 項目には残す（記事数 0）。
 func (s *Server) publicArchiveYears(c echo.Context, basePath string, categoryID int64, categorySlug, selected string) ([]archiveYear, int, error) {
-	where, args := publicListCondition(currentLang(c), categoryID, "")
+	where, args := publicListCondition(currentLang(c), categoryID, "", s.now())
 	var years []struct {
 		Year  string `db:"year"`
 		Count int    `db:"count"`
@@ -1617,7 +1606,7 @@ func (s *Server) publicArchiveYears(c echo.Context, basePath string, categoryID 
 // 選んでいる年 year の中で数え、各カテゴリの URL はその年を保つ。記事の無いカテゴリは出さないが、選んでいるカテゴリ
 // （selectedSlug・selectedName）は記事が無くても残す（記事数 0）。
 func (s *Server) publicArchiveCategories(c echo.Context, basePath, selectedSlug, selectedName, year string) ([]archiveCategory, int, error) {
-	where, args := publicListCondition(currentLang(c), 0, year)
+	where, args := publicListCondition(currentLang(c), 0, year, s.now())
 	var total int
 	if err := s.db.Get(&total, `SELECT COUNT(*) FROM articles a WHERE `+where, args...); err != nil {
 		return nil, 0, err
@@ -2032,7 +2021,7 @@ func (s *Server) publicCategories() ([]publicCategory, error) {
 	cats := []publicCategory{}
 	err := s.db.Select(&cats, `SELECT c.name, c.slug, c.description FROM categories c
 		WHERE EXISTS (SELECT 1 FROM articles a WHERE a.category_id = c.id AND `+postKindCondition+` AND `+publishedCondition+`)
-		ORDER BY c.id`, article.StatusPublished, clockNow().UTC())
+		ORDER BY c.id`, article.StatusPublished, s.now().UTC())
 	return cats, err
 }
 
@@ -2269,7 +2258,7 @@ func (s *Server) handleTokenThemePreview(c echo.Context) error {
 	if !s.cfg.Desktop {
 		return echo.ErrNotFound
 	}
-	id, ok := s.previewTokens.consume(c.Param("token"), clockNow())
+	id, ok := s.previewTokens.consume(c.Param("token"), s.now())
 	if !ok {
 		return echo.ErrNotFound
 	}

@@ -13,7 +13,7 @@ import (
 // useFakeEmbedder は RAG の埋め込み API を、呼び出しを記録する偽物（fakeEmbedder）にする。
 func (e *testEnv) useFakeEmbedder() *fakeEmbedder {
 	emb := &fakeEmbedder{}
-	e.server.ragService = rag.NewService(e.db, emb)
+	e.server.setRAGService(rag.NewService(e.db, emb))
 	return emb
 }
 

@@ -59,11 +59,11 @@ const (
 )
 
 // remoteAnalyticsCache は公開サーバーから読んだ結果（取得できなかったことを含む）を、決まった時間だけ覚えておく。
-// 鍵に接続先（remoteProbeKey）を含むため、同じプロセスの複数のサイトで共有してよい。時刻は clockNow（試験で進められる）。
-var remoteAnalyticsCache = struct {
+// サーバーごとに保持し、鍵に接続先（remoteProbeKey）を含める。
+type remoteAnalyticsCache struct {
 	sync.Mutex
 	m map[string]remoteAnalyticsEntry
-}{m: map[string]remoteAnalyticsEntry{}}
+}
 
 // remoteAnalyticsEntry は覚えた結果。err があれば取得できなかったことを覚えている。started はその結果を得た要求を送り
 // 始めた時刻（先に始まった要求の結果で、後から始まった要求の結果を上書きしない）。
@@ -74,36 +74,38 @@ type remoteAnalyticsEntry struct {
 	expires time.Time
 }
 
-// remoteAnalyticsCached は key で覚えた結果を返す。覚えていない・時間切れなら ok=false。
-func remoteAnalyticsCached(key string) (value any, err error, ok bool) {
-	remoteAnalyticsCache.Lock()
-	defer remoteAnalyticsCache.Unlock()
-	e, found := remoteAnalyticsCache.m[key]
-	if !found || !clockNow().Before(e.expires) {
-		delete(remoteAnalyticsCache.m, key)
+// cached は key で覚えた結果を返す。覚えていない・時間切れなら ok=false。
+func (c *remoteAnalyticsCache) cached(key string, now time.Time) (value any, err error, ok bool) {
+	c.Lock()
+	defer c.Unlock()
+	e, found := c.m[key]
+	if !found || !now.Before(e.expires) {
+		delete(c.m, key)
 		return nil, nil, false
 	}
 	return e.value, e.err, true
 }
 
-// rememberRemoteAnalytics は、started に送り始めた要求の結果を key で expires まで覚える。受け取った今すでに expires を
+// remember は、started に送り始めた要求の結果を key で expires まで覚える。受け取った今すでに expires を
 // 過ぎていれば覚えない。同じ key に、後から始まった要求の結果があれば上書きしない。時間切れの結果はこのときに捨てる。
-func rememberRemoteAnalytics(key string, value any, err error, started, expires time.Time) {
-	remoteAnalyticsCache.Lock()
-	defer remoteAnalyticsCache.Unlock()
-	now := clockNow()
-	for k, e := range remoteAnalyticsCache.m {
+func (c *remoteAnalyticsCache) remember(key string, value any, err error, started, expires, now time.Time) {
+	c.Lock()
+	defer c.Unlock()
+	for k, e := range c.m {
 		if !now.Before(e.expires) {
-			delete(remoteAnalyticsCache.m, k)
+			delete(c.m, k)
 		}
 	}
 	if !now.Before(expires) {
 		return
 	}
-	if e, found := remoteAnalyticsCache.m[key]; found && e.started.After(started) {
+	if e, found := c.m[key]; found && e.started.After(started) {
 		return
 	}
-	remoteAnalyticsCache.m[key] = remoteAnalyticsEntry{value: value, err: err, started: started, expires: expires}
+	if c.m == nil {
+		c.m = make(map[string]remoteAnalyticsEntry)
+	}
+	c.m[key] = remoteAnalyticsEntry{value: value, err: err, started: started, expires: expires}
 }
 
 // remoteAnalyticsError は公開サーバーから数字を読めなかった理由を、画面に出す1行の i18n キーで伝える（analyticsNoticeError）。
@@ -139,15 +141,15 @@ func remoteAnalyticsFailure(err error) error {
 // remoteAnalyticsSupported は公開サーバーが analytics_report に対応しているか（server_info の analytics）を返す。
 // PC と公開サーバーは同じ版で動かすため、server_info の応答が無い・読めない・action が違う・対応していないときは、
 // 無通知の切り替えをせず、通常の接続/応答エラーとして返す。対応の有無が分かる応答は覚えておく。
-func remoteAnalyticsSupported(ctx context.Context, cfg remoteConfig) (bool, error) {
+func (s *Server) remoteAnalyticsSupported(ctx context.Context, cfg remoteConfig) (bool, error) {
 	key := "probe\x00" + remoteProbeKey(cfg)
-	if v, err, ok := remoteAnalyticsCached(key); ok {
+	if v, err, ok := s.remoteAnalyticsCache.cached(key, s.now()); ok {
 		if err != nil {
 			return false, err
 		}
 		return v.(bool), nil
 	}
-	start := clockNow()
+	start := s.now()
 	cctx, cancel := context.WithTimeout(ctx, remoteAnalyticsTimeout)
 	defer cancel()
 	var out SyncServerInfoResponse
@@ -155,7 +157,7 @@ func remoteAnalyticsSupported(ctx context.Context, cfg remoteConfig) (bool, erro
 		err = remoteAnalyticsFailure(err)
 		// 呼び出し側が要求をやめた（ctx が終わった）ための失敗は、公開サーバーの状態ではないため覚えない。
 		if ctx.Err() == nil {
-			rememberRemoteAnalytics(key, nil, err, start, start.Add(remoteAnalyticsFailureTTL))
+			s.remoteAnalyticsCache.remember(key, nil, err, start, start.Add(remoteAnalyticsFailureTTL), s.now())
 		}
 		return false, err
 	}
@@ -163,7 +165,7 @@ func remoteAnalyticsSupported(ctx context.Context, cfg remoteConfig) (bool, erro
 		err := remoteAnalyticsError{key: analyticsNoticeRemoteFailed,
 			err: errors.New("remote analytics: unexpected server_info action")}
 		if ctx.Err() == nil {
-			rememberRemoteAnalytics(key, nil, err, start, start.Add(remoteAnalyticsFailureTTL))
+			s.remoteAnalyticsCache.remember(key, nil, err, start, start.Add(remoteAnalyticsFailureTTL), s.now())
 		}
 		return false, err
 	}
@@ -171,7 +173,7 @@ func remoteAnalyticsSupported(ctx context.Context, cfg remoteConfig) (bool, erro
 	if out.Analytics {
 		ttl = remoteAnalyticsSupportedTTL
 	}
-	rememberRemoteAnalytics(key, out.Analytics, nil, start, start.Add(ttl))
+	s.remoteAnalyticsCache.remember(key, out.Analytics, nil, start, start.Add(ttl), s.now())
 	return out.Analytics, nil
 }
 
@@ -223,7 +225,7 @@ type remoteAnalyticsProvider struct {
 // エラーとして返す（selectAnalytics が理由の1行を添えて内蔵の数字に切り替える）。対応していて招待のロールでは
 // 読めなければ、その理由を返す（analytics_report は送らない）。
 func (p remoteAnalyticsProvider) ready(ctx context.Context) error {
-	supported, err := remoteAnalyticsSupported(ctx, p.cfg)
+	supported, err := p.s.remoteAnalyticsSupported(ctx, p.cfg)
 	switch {
 	case err != nil:
 		return err
@@ -245,13 +247,13 @@ func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnal
 	}
 	days = syncAnalyticsDays(days)
 	key := "report\x00" + remoteProbeKey(p.cfg) + "\x00" + strconv.Itoa(days)
-	if v, err, ok := remoteAnalyticsCached(key); ok {
+	if v, err, ok := p.s.remoteAnalyticsCache.cached(key, p.s.now()); ok {
 		if err != nil {
 			return nil, err
 		}
 		return v.(*SyncAnalyticsReportResponse), nil
 	}
-	start := clockNow()
+	start := p.s.now()
 	cctx, cancel := context.WithTimeout(ctx, remoteAnalyticsTimeout)
 	defer cancel()
 	var raw json.RawMessage
@@ -265,11 +267,11 @@ func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnal
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			rememberRemoteAnalytics(key, nil, err, start, start.Add(remoteAnalyticsFailureTTL))
+			p.s.remoteAnalyticsCache.remember(key, nil, err, start, start.Add(remoteAnalyticsFailureTTL), p.s.now())
 		}
 		return nil, err
 	}
-	rememberRemoteAnalytics(key, &out, nil, start, remoteReportExpires(&out, start))
+	p.s.remoteAnalyticsCache.remember(key, &out, nil, start, remoteReportExpires(&out, start), p.s.now())
 	return &out, nil
 }
 

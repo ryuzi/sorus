@@ -410,7 +410,7 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 	if a == nil {
 		return echo.NewHTTPError(http.StatusNotFound, i18n.Translate(lang, "remote_article_missing"))
 	}
-	if article.ViewStatus(a, clockNow()) != article.StatusPublished {
+	if article.ViewStatus(a, s.now()) != article.StatusPublished {
 		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_resend_not_published"))
 	}
 	base, err := remoteBaseUpdatedAt(c, a)

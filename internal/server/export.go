@@ -402,7 +402,7 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 		effectiveBaseURL = b
 	}
 	// now は読者に見せる記事を決める時刻。添付資料と記事の一覧を同じ時刻で絞る。
-	now := clockNow().UTC()
+	now := s.now().UTC()
 	// 多言語対応を OFF にしたサイト（isMultilingualEnabled）では、公開サーバーと同じく英語のページ（/en 以下）を書き出さない。
 	multilingual := s.isMultilingualEnabled()
 	// 添付資料は、ページの中のリンクを書き換えるため先に予定を決め、ページを書き出したあとでコピーする。
@@ -796,7 +796,7 @@ func (s *Server) publishedPostCountByLang(ctx context.Context, categoryID int64,
 	} else {
 		where += ` AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL)`
 	}
-	args := []any{article.StatusPublished, clockNow().UTC()}
+	args := []any{article.StatusPublished, s.now().UTC()}
 	if categoryID != 0 {
 		where += ` AND a.category_id = ?`
 		args = append(args, categoryID)
@@ -837,7 +837,7 @@ func (s *Server) writeSearchIndex(ctx context.Context, dest string) error {
 	var items []publicArticle
 	// 多言語対応が OFF なら、開けない英語の記事・ページを検索の対象にしない。
 	if err := s.db.SelectContext(ctx, &items, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+publishedCondition+
-		s.enExcludedCondition()+` ORDER BY julianday(a.published_at) DESC, a.id`, article.StatusPublished, clockNow().UTC()); err != nil {
+		s.enExcludedCondition()+` ORDER BY julianday(a.published_at) DESC, a.id`, article.StatusPublished, s.now().UTC()); err != nil {
 		return err
 	}
 	index := struct {

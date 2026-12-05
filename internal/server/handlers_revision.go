@@ -122,7 +122,7 @@ func (s *Server) handleRevisionDiff(c echo.Context) error {
 		Changed:   ai.HasChanges(body) || ai.HasChanges(title),
 		CSRFToken: csrfToken(c),
 	}
-	if data.Changed && (canPublish(currentUser(c)) || (!requiresPublisher(a.Status) && a.AuthorID == currentUser(c).ID)) && !a.IsCheckedOut(clockNow()) {
+	if data.Changed && (canPublish(currentUser(c)) || (!requiresPublisher(a.Status) && a.AuthorID == currentUser(c).ID)) && !a.IsCheckedOut(s.now()) {
 		info, err := s.locker.Check(c.Request().Context(), id, currentUser(c).ID)
 		data.CanRestore = err == nil && (!info.IsLocked || info.IsOwnLock)
 	}
@@ -173,11 +173,11 @@ func (s *Server) handleRevisionRestore(c echo.Context) (err error) {
 	}
 
 	contentChanged := a.Title != rev.Title || a.ContentMarkdown != rev.ContentMarkdown
-	wasPublished := article.ViewStatus(a, clockNow()) == article.StatusPublished
+	wasPublished := article.ViewStatus(a, s.now()) == article.StatusPublished
 	a.Title = rev.Title
 	a.ContentMarkdown = rev.ContentMarkdown
 	a.LastEditedBy = user.ID
-	clearCheckout := force && read.IsCheckedOut(clockNow())
+	clearCheckout := force && read.IsCheckedOut(s.now())
 	inTx := func(txCtx context.Context, conn *sqlx.Conn, now time.Time) error {
 		if clearCheckout {
 			if err := clearCheckoutInTx(txCtx, conn, a.ID); err != nil {

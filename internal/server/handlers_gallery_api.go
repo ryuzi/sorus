@@ -126,7 +126,7 @@ func parseGalleryAPIQuery(c echo.Context) (markdown.GalleryQuery, bool) {
 func (s *Server) publishedGalleryTags(c echo.Context) ([]string, error) {
 	var bodies []string
 	if err := s.db.SelectContext(c.Request().Context(), &bodies, `SELECT a.content_markdown FROM articles a
-		WHERE `+publishedCondition+` AND a.content_markdown LIKE '%:::gallery%'`, article.StatusPublished, clockNow().UTC()); err != nil {
+		WHERE `+publishedCondition+` AND a.content_markdown LIKE '%:::gallery%'`, article.StatusPublished, s.now().UTC()); err != nil {
 		return nil, err
 	}
 	var tags []string

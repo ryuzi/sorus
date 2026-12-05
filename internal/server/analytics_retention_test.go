@@ -44,7 +44,7 @@ func TestAnalyticsRetentionRunsOnStartInEveryMode(t *testing.T) {
 // 1日の上位に入らなかった流入元をまとめた行（analytics.OtherHost）は、ダッシュボードの流入元に「その他」と出る。
 func TestDashboardShowsMergedReferrersAsOther(t *testing.T) {
 	env := newPublicEnv(t)
-	setClock(t, time.Date(2026, 11, 28, 3, 0, 0, 0, time.UTC))
+	env.setClock(time.Date(2026, 11, 28, 3, 0, 0, 0, time.UTC))
 	if _, err := env.db.Exec(`INSERT INTO referrer_views_daily (date, host, views) VALUES
 		('2026-11-27', ?, 9), ('2026-11-27', 'www.google.com', 5), ('2026-11-27', '', 3)`, analytics.OtherHost); err != nil {
 		t.Fatal(err)

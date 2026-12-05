@@ -292,7 +292,7 @@ func (s *Server) handleAttachmentDownload(c echo.Context) error {
 	err := s.db.Get(&att, `SELECT at.id, at.article_id, at.filename, at.file_path, at.file_size, at.mime_type,
 			at.download_count, at.created_at
 		FROM attachments at JOIN articles a ON a.id = at.article_id
-		WHERE at.id = ? AND `+publishedCondition, c.Param("id"), article.StatusPublished, clockNow().UTC())
+		WHERE at.id = ? AND `+publishedCondition, c.Param("id"), article.StatusPublished, s.now().UTC())
 	if errors.Is(err, sql.ErrNoRows) {
 		return echo.ErrNotFound
 	}

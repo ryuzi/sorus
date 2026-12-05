@@ -584,6 +584,9 @@ func TestRemotePendingImportPublish(t *testing.T) {
 		if !strings.Contains(res.Body, `"need_confirm":true`) {
 			t.Errorf("import without confirmation = %s", res.Body)
 		}
+		if message := jsonMessage(t, res); strings.Contains(message, "%!") {
+			t.Errorf("import confirmation message contains a formatting error: %q", message)
+		}
 		if got := env.local.mustGetArticle(id); got.ContentMarkdown != "ローカルで書き換えた本文" || got.Status != la.Status {
 			t.Errorf("local article changed without confirmation: %+v", got)
 		}
@@ -956,7 +959,7 @@ func TestRemoteUnpublishOnDeleteScheduled(t *testing.T) {
 	loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("予約中の削除", "remote-unpublish-scheduled", "publish")), "/admin/articles/")
 	id := editPathPattern.FindStringSubmatch(loc)[1]
 	// Turn both sides into a scheduled article (published_at in the future).
-	future := clockNow().UTC().Add(24 * time.Hour)
+	future := env.local.server.now().UTC().Add(24 * time.Hour)
 	if _, err := env.local.db.Exec(`UPDATE articles SET published_at = ? WHERE id = ?`, future, id); err != nil {
 		t.Fatal(err)
 	}

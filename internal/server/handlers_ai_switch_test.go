@@ -353,7 +353,7 @@ func TestAIDisabledStopsEmbeddingsAndKeepsStoredOnes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEmbedder: %v", err)
 	}
-	env.server.ragService = rag.NewService(env.db, emb)
+	env.server.setRAGService(rag.NewService(env.db, emb))
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("埋め込みの記事", "下書きの本文。")
 	edit := "/admin/articles/" + id

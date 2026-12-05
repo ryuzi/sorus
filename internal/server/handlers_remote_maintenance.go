@@ -100,7 +100,7 @@ func (s *Server) handleRemoteMaintenance(c echo.Context) error {
 	if err != nil {
 		return remoteMaintenanceFail(c, lang, err, maintenanceRemote, remotePhaseRead, local)
 	}
-	return c.JSON(http.StatusOK, buildMaintenanceView(lang, st, local))
+	return c.JSON(http.StatusOK, buildMaintenanceView(lang, st, local, s.now()))
 }
 
 // handleRemoteMaintenanceSave は公開サーバーのメンテナンス表示を始める（フォームの enabled が "1"）・終える（"0"）。
@@ -133,7 +133,7 @@ func (s *Server) handleRemoteMaintenanceSave(c echo.Context) error {
 	if err != nil {
 		return remoteMaintenanceFail(c, lang, err, maintenanceRemote, remotePhaseSent, localView)
 	}
-	view := buildMaintenanceView(lang, out, localView)
+	view := buildMaintenanceView(lang, out, localView, s.now())
 	if out.Enabled != want {
 		return maintenanceNotApplied(c, lang, "remote_maint_mismatch", view, localView)
 	}
@@ -174,7 +174,7 @@ func (s *Server) handleRemoteMaintenancePage(c echo.Context) error {
 		}
 	}
 	ctx := c.Request().Context()
-	at := clockNow().UTC().Truncate(time.Second)
+	at := s.now().UTC().Truncate(time.Second)
 	s.maintenanceMu.Lock()
 	saveErr := saveMaintenancePage(ctx, s.db, maintenancePageLocalSetting, page, at)
 	if saveErr == nil {
@@ -208,7 +208,7 @@ func (s *Server) handleRemoteMaintenanceApply(c echo.Context) error {
 	if err != nil {
 		return remoteMaintenanceFail(c, lang, err, maintenancePageRemote, remotePhaseSent, localView)
 	}
-	view := buildMaintenanceView(lang, out, localView)
+	view := buildMaintenanceView(lang, out, localView, s.now())
 	if !out.Enabled {
 		return maintenanceNotApplied(c, lang, "remote_maint_page_not_on", view, localView)
 	}
@@ -384,13 +384,13 @@ func buildMaintenancePageView(lang i18n.Lang, page, local maintenancePage) *main
 }
 
 // buildMaintenanceView は公開サーバーが返した状態 st から、画面に出す状態を作る。
-func buildMaintenanceView(lang i18n.Lang, st SyncMaintenanceResponse, local *maintenancePageView) remoteMaintenanceView {
+func buildMaintenanceView(lang i18n.Lang, st SyncMaintenanceResponse, local *maintenancePageView, now time.Time) remoteMaintenanceView {
 	l := string(lang)
 	v := remoteMaintenanceView{
 		Enabled:      st.Enabled,
 		Status:       maintenanceStatusOff,
 		Tone:         "neutral",
-		CheckedLabel: remoteCheckedLabel(lang),
+		CheckedLabel: remoteCheckedLabel(lang, now),
 		LocalPage:    local,
 	}
 	if st.Enabled {

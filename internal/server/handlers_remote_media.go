@@ -46,7 +46,7 @@ func (s *Server) remoteGalleryTags(ctx context.Context, frontTags []string) ([]s
 	var bodies []string
 	if err := s.db.SelectContext(ctx, &bodies, `SELECT a.content_markdown FROM articles a WHERE `+publishedCondition+`
 			AND instr(a.content_markdown, ':::gallery') > 0 ORDER BY a.published_at DESC, a.id`,
-		article.StatusPublished, clockNow().UTC()); err != nil {
+		article.StatusPublished, s.now().UTC()); err != nil {
 		return nil, fmt.Errorf("server: remote media: list gallery articles: %w", err)
 	}
 	for _, body := range bodies {

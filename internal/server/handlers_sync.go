@@ -538,7 +538,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if err := checkSyncEditable(a, publish); err != nil {
 			return err
 		}
-		if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
+		if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, s.now()); err != nil {
 			return err
 		}
 		stored, serr := storedSyncArticle(ctx, s.db, a.ID)
@@ -588,7 +588,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		}
 		// 公開済みの記事を未来日時で予約に戻さない（PC の受信側 exact はそのまま）。
 		if existing != nil {
-			now := clockNow().UTC()
+			now := s.now().UTC()
 			if article.IsVisible(a, now) && in.PublishedAt.After(now) {
 				return echo.NewHTTPError(http.StatusUnprocessableEntity, "この記事はすでに公開中のため、予約にできません")
 			}
@@ -884,7 +884,7 @@ func (s *Server) syncFetchPending(c echo.Context) error {
 	scheduled := []SyncPendingArticle{}
 	err = s.db.SelectContext(ctx, &scheduled, syncPendingSelect+`WHERE `+article.ScheduledCondition+`
 		ORDER BY julianday(a.published_at), a.id
-		LIMIT ?`, article.StatusPublished, clockNow().UTC(), maxPendingArticles+1)
+		LIMIT ?`, article.StatusPublished, s.now().UTC(), maxPendingArticles+1)
 	if err != nil {
 		return fmt.Errorf("server: sync fetch pending: scheduled: %w", err)
 	}
@@ -896,7 +896,7 @@ func (s *Server) syncFetchPending(c echo.Context) error {
 		return fmt.Errorf("server: sync fetch pending: drafts: %w", err)
 	}
 	proposals := []SyncPendingArticle{}
-	liveCond, liveArgs := article.StatusCondition(article.StatusPublished, clockNow().UTC())
+	liveCond, liveArgs := article.StatusCondition(article.StatusPublished, s.now().UTC())
 	err = s.db.SelectContext(ctx, &proposals, syncPendingSelect+`WHERE `+liveCond+`
 		AND EXISTS (SELECT 1 FROM settings st WHERE st.key = ? || a.id)
 		ORDER BY julianday(a.updated_at), a.id
@@ -911,7 +911,7 @@ func (s *Server) syncFetchPending(c echo.Context) error {
 			hasMore = true
 		}
 	}
-	now := clockNow()
+	now := s.now()
 	for _, list := range [][]SyncPendingArticle{articles, scheduled, drafts, proposals} {
 		for i := range list {
 			if err := s.decorateSyncPending(c, &list[i], now); err != nil {
@@ -947,7 +947,7 @@ func (s *Server) syncFetchPublished(c echo.Context, req *SyncRequest) error {
 		limit = maxPendingArticles
 	}
 	offset := max(req.Offset, 0)
-	now := clockNow().UTC()
+	now := s.now().UTC()
 	where, args := article.StatusCondition(article.StatusPublished, now)
 	if q := strings.TrimSpace(req.Query); q != "" {
 		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
@@ -1023,9 +1023,9 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 		return err
 	}
 	if a.Status != article.StatusPublished && a.Status != article.StatusReview {
-		return echo.NewHTTPError(http.StatusConflict, "変更案を提出できるのは公開中・予約中・校閲待ちの記事だけです（現在: "+statusLabel(article.ViewStatus(a, clockNow()))+"）")
+		return echo.NewHTTPError(http.StatusConflict, "変更案を提出できるのは公開中・予約中・校閲待ちの記事だけです（現在: "+statusLabel(article.ViewStatus(a, s.now()))+"）")
 	}
-	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
+	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, s.now()); err != nil {
 		return err
 	}
 	stored, err := storedSyncArticle(ctx, s.db, a.ID)
@@ -1109,7 +1109,7 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 		ArticleID:  a.ID,
 		Kind:       mcp.ProposalEdit,
 		ProposedBy: userID,
-		CreatedAt:  clockNow().UTC().Truncate(time.Second),
+		CreatedAt:  s.now().UTC().Truncate(time.Second),
 		Changes:    changes,
 	}
 	value, err := json.Marshal(&prop)
@@ -1135,7 +1135,7 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 		return s.syncConflict(c, curArt)
 	}
 	if err := checkSyncCheckout(&article.Article{CheckedOutBy: cur.CheckedOutBy, CheckedOutClient: cur.CheckedOutClient, CheckedOutAt: cur.CheckedOutAt},
-		syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
+		syncActorName(claims), req.ClientID, req.Force, s.now()); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
@@ -1179,7 +1179,7 @@ func (s *Server) syncPullArticle(c echo.Context, claims *auth.Claims, req *SyncR
 	} else if err != nil {
 		return fmt.Errorf("server: sync pull article: %w", err)
 	}
-	now := clockNow()
+	now := s.now()
 	publishedVisible := p.Status == article.StatusPublished && !article.IsScheduled(&article.Article{Status: p.Status, PublishedAt: p.PublishedAt}, now)
 	if p.Status != article.StatusDraft && p.Status != article.StatusReview && !publishedVisible && !auth.CanPublish(claims.Role) {
 		return echo.NewHTTPError(http.StatusConflict, "下書き・校閲待ち・公開済みの記事だけを取り込めます")
@@ -1226,7 +1226,7 @@ func (s *Server) syncPublishArticle(c echo.Context, claims *auth.Claims, req *Sy
 	} else if err != nil && !errors.Is(err, article.ErrNotFound) {
 		return err
 	} else if err == nil {
-		if stop, err := s.verifySyncPartialPreconditions(c, claims, a, req, clockNow()); stop {
+		if stop, err := s.verifySyncPartialPreconditions(c, claims, a, req, s.now()); stop {
 			return err
 		}
 	}
@@ -1312,7 +1312,7 @@ func (s *Server) syncScheduleArticle(c echo.Context, claims *auth.Claims, req *S
 		return echo.NewHTTPError(http.StatusBadRequest, "publish_at を指定してください")
 	}
 	publishAt := req.PublishAt.UTC()
-	if now := clockNow().UTC(); publishAt.Before(now.Add(MinScheduleLead)) {
+	if now := s.now().UTC(); publishAt.Before(now.Add(MinScheduleLead)) {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "予約の日時には、今から1分以上先の日時を指定してください")
 	}
 	ctx := c.Request().Context()
@@ -1333,7 +1333,7 @@ func (s *Server) syncScheduleArticle(c echo.Context, claims *auth.Claims, req *S
 		return err
 	}
 	// ロックの獲得を待つ間に時刻が進むため、読み直した記事と同じ時刻で判定する。
-	now := clockNow().UTC()
+	now := s.now().UTC()
 	switch {
 	case article.IsVisible(a, now):
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "この記事はすでに公開中のため、予約にできません")
@@ -1405,7 +1405,7 @@ func (s *Server) syncUnscheduleArticle(c echo.Context, claims *auth.Claims, req 
 	} else if err != nil {
 		return err
 	}
-	now := clockNow().UTC()
+	now := s.now().UTC()
 	if stop, err := s.verifySyncPartialPreconditions(c, claims, a, req, now); stop {
 		return err
 	}
@@ -1468,7 +1468,7 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 	} else if err != nil {
 		return err
 	}
-	now := clockNow().UTC()
+	now := s.now().UTC()
 	if stop, err := s.verifySyncPartialPreconditions(c, claims, a, req, now); stop {
 		return err
 	}
@@ -1651,7 +1651,7 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 	}
 	var revokedTokens, revokedApps int
 	if in.RevokeAllMCP {
-		if revokedTokens, revokedApps, err = revokeAllMCPAccess(ctx, tx); err != nil {
+		if revokedTokens, revokedApps, err = revokeAllMCPAccess(ctx, tx, s.now()); err != nil {
 			return fmt.Errorf("server: sync settings: %w", err)
 		}
 	}
@@ -2014,7 +2014,7 @@ func (s *Server) syncCheckout(c echo.Context, claims *auth.Claims, req *SyncRequ
 	} else if err != nil {
 		return err
 	}
-	now := clockNow().UTC()
+	now := s.now().UTC()
 	if err := checkSyncCheckout(a, actor, req.ClientID, req.Force, now); err != nil {
 		return err
 	}
@@ -2042,7 +2042,7 @@ func (s *Server) syncReleaseCheckout(c echo.Context, claims *auth.Claims, req *S
 	} else if err != nil {
 		return err
 	}
-	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, clockNow()); err != nil {
+	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, s.now()); err != nil {
 		return err
 	}
 	if err := s.articles.ClearCheckout(ctx, id); errors.Is(err, article.ErrNotFound) {

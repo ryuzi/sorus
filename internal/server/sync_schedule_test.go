@@ -49,10 +49,10 @@ func syncSearchCount(t *testing.T, env *syncEnv, q string) string {
 // 検索）にも出ず、公開日時を過ぎると記事を保存し直さなくても出る。公開サーバーで時刻のために動く処理は無い。
 func TestSyncAPIScheduleArticleIsShownFromPublishTime(t *testing.T) {
 	env := newSyncEnvWith(t, Config{PublicOnly: true, SyncAPIPath: newSecretSyncAPIPath(t), BaseURL: testBaseURL + "/"}, nil)
-	// 予約の受け付けと読者向けのページは差し替えた時計（clockNow）で、検索は実際の時刻で絞る。検索でも公開日時の
+	// 予約の受け付けと読者向けのページは差し替えた時計で、検索は実際の時刻で絞る。検索でも公開日時の
 	// 前後を確かめられるよう、実際の時刻の数秒後を公開日時にし、時計はその1時間前にしておく。
 	publishAt := time.Now().UTC().Add(4 * time.Second).Truncate(time.Second)
-	setClock(t, publishAt.Add(-time.Hour))
+	env.setClock(publishAt.Add(-time.Hour))
 
 	submitted := decodeSync[SyncSubmitResponse](t, env.call(env.token("tanaka", auth.RoleWriter), submitRequest(SyncArticle{
 		Title: "文化祭の模擬店レポート", Slug: "festival-report", ContentMarkdown: "模擬店の焼きそばが昼までに完売した。",
@@ -90,7 +90,7 @@ func TestSyncAPIScheduleArticleIsShownFromPublishTime(t *testing.T) {
 		t.Fatal("the search before the publish time ran after it; the check is not valid")
 	}
 	for _, at := range []time.Time{publishAt.Add(-time.Hour), publishAt.Add(-time.Second)} {
-		setClock(t, at)
+		env.setClock(at)
 		for name, ok := range shown() {
 			if ok {
 				t.Errorf("at %v (before publish time): shown in %s", at, name)
@@ -98,7 +98,7 @@ func TestSyncAPIScheduleArticleIsShownFromPublishTime(t *testing.T) {
 		}
 	}
 
-	setClock(t, publishAt.Add(time.Second))
+	env.setClock(publishAt.Add(time.Second))
 	got := shown()
 	for name, ok := range got {
 		if !ok {
@@ -129,7 +129,7 @@ func TestSyncAPIScheduleArticleIsShownFromPublishTime(t *testing.T) {
 func TestSyncAPIScheduleArticlePreconditions(t *testing.T) {
 	env := newSyncEnv(t)
 	now := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC)
-	setClock(t, now)
+	env.setClock(now)
 	editor := env.token("desk", auth.RoleEditor)
 	future := now.Add(48 * time.Hour)
 
@@ -219,7 +219,7 @@ func sameTimePtr(a, b *time.Time) bool {
 func TestSyncAPIUnscheduleArticle(t *testing.T) {
 	env := newSyncEnv(t)
 	now := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC)
-	setClock(t, now)
+	env.setClock(now)
 	editor := env.token("desk", auth.RoleEditor)
 	id := env.seedReview("取り消す記事", "to-unschedule")
 	at := now.Add(2 * time.Hour)
@@ -257,7 +257,7 @@ func TestSyncAPIUnscheduleArticle(t *testing.T) {
 	t.Run("publish time passed", func(t *testing.T) {
 		again := env.seedReview("時刻を過ぎた予約", "passed")
 		expectSyncStatus(t, env.call(editor, env.latest(scheduleRequest(again, at))), http.StatusOK)
-		setClock(t, at.Add(time.Minute))
+		env.setClock(at.Add(time.Minute))
 		rec := env.call(editor, env.latest(unscheduleRequest(again)))
 		expectSyncStatus(t, rec, http.StatusConflict)
 		if !strings.Contains(syncErrorMessage(t, rec), "すでに公開") {
@@ -274,7 +274,7 @@ func TestSyncAPIUnscheduleArticle(t *testing.T) {
 func TestSyncAPIFetchPendingScheduled(t *testing.T) {
 	env := newSyncEnv(t)
 	now := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC)
-	setClock(t, now)
+	env.setClock(now)
 	editor := env.token("desk", auth.RoleEditor)
 	review := env.seedReview("校閲待ちの記事", "waiting")
 	later := env.seedReview("あとの予約", "later")
@@ -398,7 +398,9 @@ type remotePendingList struct {
 // 予約と取り消しは CSRF トークンの無い要求を断る。
 func TestRemoteScheduleFromDesktop(t *testing.T) {
 	env := newRemoteEnv(t)
-	setClock(t, time.Date(2026, 11, 1, 10, 0, 0, 0, jst))
+	now := time.Date(2026, 11, 1, 10, 0, 0, 0, jst)
+	env.local.setClock(now)
+	env.remote.setClock(now)
 	env.configure("sato", auth.RoleEditor)
 	submitted := decodeSync[SyncSubmitResponse](t, env.remote.call(env.remote.token("tanaka", auth.RoleWriter), submitRequest(SyncArticle{
 		Title: "合唱部の冬の演奏会", Slug: "choir-winter", ContentMarkdown: "冬の演奏会の案内。",
@@ -511,7 +513,7 @@ func TestRemoteScheduleFromDesktop(t *testing.T) {
 			"base_updated_at": {env.remote.mustGetArticle(id).UpdatedAt.Format(time.RFC3339Nano)},
 		}, nil)
 		expectStatus(t, res, http.StatusBadGateway)
-		if a := env.remote.mustGetArticle(id); !article.IsScheduled(a, clockNow()) {
+		if a := env.remote.mustGetArticle(id); !article.IsScheduled(a, env.remote.server.now()) {
 			t.Errorf("scheduled article was published now: %s %v", a.Status, a.PublishedAt)
 		}
 	})
@@ -590,7 +592,9 @@ func (o *oldSyncServer) called(action string) bool {
 // 通常のエラーとして止め、即時公開（publish_article）には切り替えない。
 func TestRemoteScheduleAgainstOldServer(t *testing.T) {
 	env := newRemoteEnv(t)
-	setClock(t, time.Date(2026, 11, 1, 10, 0, 0, 0, jst))
+	now := time.Date(2026, 11, 1, 10, 0, 0, 0, jst)
+	env.local.setClock(now)
+	env.remote.setClock(now)
 	old := newOldSyncServer(t, env.remote)
 	cfg := remoteConfig{URL: old.srv.URL, SyncPath: env.remote.server.cfg.SyncAPIPath, Token: env.remote.token("sato", auth.RoleEditor)}
 	if err := env.local.server.saveRemoteConfig(cfg); err != nil {
@@ -735,7 +739,8 @@ func TestRemoteCanScheduleCachesPerConfig(t *testing.T) {
 func TestRemoteScheduleManuscriptsHTMLRoundTrip(t *testing.T) {
 	env := newRemoteEnv(t)
 	now := time.Date(2026, 11, 1, 10, 0, 0, 345678912, jst)
-	setClock(t, now)
+	env.local.setClock(now)
+	env.remote.setClock(now)
 	env.configure("sato", auth.RoleEditor)
 	editor := env.local.loggedIn(chief)
 

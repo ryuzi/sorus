@@ -586,6 +586,7 @@ func TestWindowPathIsReservedSlug(t *testing.T) {
 // pendingSite は PendingScheduledReflects を確かめるための、予約投稿の自動の確認を止めたデスクトップモードのサイト。
 // 同じ DB のファイルで起動し直せる。
 type pendingSite struct {
+	now    func() time.Time
 	t      *testing.T
 	dir    string
 	db     *sqlx.DB
@@ -613,11 +614,16 @@ func (p *pendingSite) start() {
 		p.t.Fatal(err)
 	}
 	s, err := New(Config{DB: db, UploadDir: filepath.Join(p.dir, "uploads"), AttachmentDir: filepath.Join(p.dir, "attachments"),
-		Desktop: true, DisableScheduler: true, LogOutput: io.Discard})
+		Desktop: true, DisableScheduler: true, LogOutput: io.Discard, Now: p.now})
 	if err != nil {
 		p.t.Fatal(err)
 	}
 	p.db, p.server = db, s
+}
+
+func (p *pendingSite) setClock(now time.Time) {
+	p.now = func() time.Time { return now }
+	p.server.setNow(p.now)
 }
 
 func (p *pendingSite) stop() {
@@ -687,7 +693,7 @@ func TestPendingScheduledReflectsWithoutTarget(t *testing.T) {
 func TestPendingScheduledReflectsUntilReflectSucceeds(t *testing.T) {
 	p := newPendingSite(t)
 	now := time.Now().UTC().Truncate(time.Second)
-	setClock(t, now)
+	p.setClock(now)
 	p.useFolderTarget("")
 	seedArticle(t, p.db, article.Article{AuthorID: "w", Title: "すぐに公開", Slug: "now", ContentMarkdown: "本文",
 		Status: article.StatusPublished, PublishedAt: &now})
@@ -697,7 +703,7 @@ func TestPendingScheduledReflectsUntilReflectSucceeds(t *testing.T) {
 	p.expectPending("two scheduled", 2, late)
 
 	// 先の予約が公開日時を迎えた。まだ反映していないため数えたまま。
-	setClock(t, now.Add(2*time.Hour))
+	p.setClock(now.Add(2 * time.Hour))
 	p.expectPending("one due, not reflected", 2, late)
 	// 反映が失敗した（公開サイトURLが無い）ときも数えたまま。起動し直しても同じ。
 	if out := p.reflect(); out.OK {
@@ -720,7 +726,7 @@ func TestPendingScheduledReflectsUntilReflectSucceeds(t *testing.T) {
 	p.expectPending("successful reflect, after restart", 1, late)
 
 	// 後の予約も公開日時を迎え、反映したら 0。
-	setClock(t, now.Add(4*time.Hour))
+	p.setClock(now.Add(4 * time.Hour))
 	p.expectPending("second due", 1, late)
 	if res := p.reflect(); !res.OK {
 		t.Fatalf("second reflect failed: %+v", res)
@@ -732,7 +738,7 @@ func TestPendingScheduledReflectsUntilReflectSucceeds(t *testing.T) {
 func TestPendingScheduledReflectsFallsBackToLastOutcome(t *testing.T) {
 	p := newPendingSite(t)
 	now := time.Now().UTC().Truncate(time.Second)
-	setClock(t, now)
+	p.setClock(now)
 	p.useFolderTarget(testBaseURL)
 	due := now.Add(-2 * time.Hour)
 	seedScheduled(t, p.db, article.Article{AuthorID: "w", Title: "過ぎた予約", Slug: "due", ContentMarkdown: "本文"}, due)

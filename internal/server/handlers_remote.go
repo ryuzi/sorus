@@ -1482,8 +1482,8 @@ func (s *Server) handleRemotePending(c echo.Context) error {
 		"articles":   items,
 		"has_more":   queue.HasMore,
 		"remote_url": cfg.URL,
-		"scheduled":  remoteScheduledItems(lang, queue.Scheduled),
-		"schedule":   remoteScheduleViewFor(ctx, lang, cfg),
+		"scheduled":  remoteScheduledItems(lang, queue.Scheduled, s.now()),
+		"schedule":   remoteScheduleViewFor(ctx, lang, cfg, s.now),
 	}
 	if s.aiEnabled() {
 		d, err := s.proposalDashboardFor(c, remoteProposalNotices(queue))
@@ -1875,7 +1875,7 @@ func (s *Server) buildManuscriptPreview(c echo.Context, cfg remoteConfig, p *Syn
 		}
 		textChanged := existing.Title != p.Title || existing.ContentMarkdown != p.ContentMarkdown
 		pv.Existing = existingView(existing, p.Title, p.ContentMarkdown, fields, true,
-			overwriteConfirmReason(lang, textChanged, fields))
+			overwriteConfirmReason(lang, textChanged, fields), s.now())
 	}
 	return pv, nil
 }
@@ -2337,7 +2337,7 @@ type remoteScheduleView struct {
 // remoteScheduleViewFor は接続先 cfg で予約の選択肢を出すかを決める。トークンに公開の権限が無ければ何も出さない。
 // 公開サーバーが予約に対応していない・確かめられなかったときは、選択肢も案内も出さない（一覧の読み込みの
 // 失敗として別に伝わる）。PC と公開サーバーは同じ版で動かすため、版差の案内は出さない。
-func remoteScheduleViewFor(ctx context.Context, lang i18n.Lang, cfg remoteConfig) remoteScheduleView {
+func remoteScheduleViewFor(ctx context.Context, lang i18n.Lang, cfg remoteConfig, nowFunc func() time.Time) remoteScheduleView {
 	info, err := parseRemoteToken(cfg.Token, time.Now())
 	if err != nil || info.Expired || !auth.CanPublish(info.Role) {
 		return remoteScheduleView{}
@@ -2346,7 +2346,7 @@ func remoteScheduleViewFor(ctx context.Context, lang i18n.Lang, cfg remoteConfig
 	if err != nil || !supported {
 		return remoteScheduleView{}
 	}
-	now := clockNow()
+	now := nowFunc()
 	// 入力欄は分単位のため、分の途中なら次の分に切り上げ、選べる最小の日時が MinScheduleLead より近くならないようにする。
 	minAt := now.Add(MinScheduleLead)
 	if t := minAt.Truncate(time.Minute); !t.Equal(minAt) {
@@ -2425,8 +2425,7 @@ type remoteScheduledItem struct {
 
 // remoteScheduledItems は fetch_pending の予約中の記事を表示用にする。公開日時の無い記事は除き、
 // 常に配列（空なら空配列）を返す。
-func remoteScheduledItems(lang i18n.Lang, scheduled []SyncPendingArticle) []remoteScheduledItem {
-	now := clockNow()
+func remoteScheduledItems(lang i18n.Lang, scheduled []SyncPendingArticle, now time.Time) []remoteScheduledItem {
 	items := make([]remoteScheduledItem, 0, len(scheduled))
 	for _, p := range scheduled {
 		if p.PublishedAt == nil {
@@ -2473,7 +2472,7 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(lang, "remote_schedule_time_invalid"))
 	}
-	if publishAt.Before(clockNow().Add(MinScheduleLead)) {
+	if publishAt.Before(s.now().Add(MinScheduleLead)) {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(lang, "remote_schedule_time_past"))
 	}
 	ctx := c.Request().Context()
@@ -2498,7 +2497,7 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 	if out.Article.PublishedAt != nil {
 		when = *out.Article.PublishedAt
 	}
-	now := clockNow()
+	now := s.now()
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":       "remote_scheduled_done",
 		"message":    i18n.Translate(lang, "remote_scheduled_done", scheduleTimeText(language(c), when, now)) + note,

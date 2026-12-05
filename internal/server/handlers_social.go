@@ -47,7 +47,7 @@ func (s *Server) handleOGImage(c echo.Context) error {
 	}
 	err := s.db.Get(&row, `SELECT a.title, COALESCE(c.name, '') AS category_name, a.published_at, a.kind
 		FROM articles a LEFT JOIN categories c ON c.id = a.category_id
-		WHERE a.slug = ? AND `+publishedCondition, slug, article.StatusPublished, clockNow().UTC())
+		WHERE a.slug = ? AND `+publishedCondition, slug, article.StatusPublished, s.now().UTC())
 	if errors.Is(err, sql.ErrNoRows) {
 		return echo.ErrNotFound
 	}
@@ -143,7 +143,7 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 			return err
 		}
 		// 執筆チーム内では非公開の記事を共有するため、誰の記事でも告知文を作れる（読者に見えるまで URL は付けない）。
-		visible := article.IsVisible(&article.Article{Status: a.Status, PublishedAt: a.PublishedAt}, clockNow())
+		visible := article.IsVisible(&article.Article{Status: a.Status, PublishedAt: a.PublishedAt}, s.now())
 		if title == "" {
 			title = a.Title
 		}

@@ -105,7 +105,7 @@ type manuscriptExistingView struct {
 // existingView は同じ ID のローカルの記事 a と、届いた原稿（タイトル title・本文 content）との差分を返す。
 // fields はタイトル・本文以外の wire 項目の差分（conflictView と同じ）。needConfirm・reason は、上書きの前に
 // 「この内容で上書きする」の確認が要るかとその理由。
-func existingView(a *article.Article, title, content string, fields []conflictField, needConfirm bool, reason string) *manuscriptExistingView {
+func existingView(a *article.Article, title, content string, fields []conflictField, needConfirm bool, reason string, now time.Time) *manuscriptExistingView {
 	rows := lineDiff(a.ContentMarkdown, content)
 	changed := a.Title != title || len(fields) > 0
 	for _, r := range rows {
@@ -117,7 +117,7 @@ func existingView(a *article.Article, title, content string, fields []conflictFi
 	}
 	return &manuscriptExistingView{
 		Title:       a.Title,
-		StatusLabel: statusLabel(article.ViewStatus(a, clockNow())),
+		StatusLabel: statusLabel(article.ViewStatus(a, now)),
 		UpdatedAt:   a.UpdatedAt.In(jst).Format("2006/01/02 15:04"),
 		EditURL:     "/admin/articles/" + url.PathEscape(a.ID) + "/edit",
 		NeedConfirm: needConfirm,
@@ -304,8 +304,8 @@ func (s *Server) handleManuscriptInbox(c echo.Context) error {
 					}
 				}
 			}
-			data.Scheduled = remoteScheduledItems(lang, queue.scheduled)
-			data.Schedule = remoteScheduleViewFor(ctx, lang, s.loadRemoteConfig())
+			data.Scheduled = remoteScheduledItems(lang, queue.scheduled, s.now())
+			data.Schedule = remoteScheduleViewFor(ctx, lang, s.loadRemoteConfig(), s.now)
 			data.HasMore = queue.hasMore
 		}
 		newestFirst := func(a, b inboxItem) int { return b.ArrivedAt.Compare(a.ArrivedAt) }
@@ -372,7 +372,7 @@ func (s *Server) inboxItemBuilder(ctx context.Context, cfg remoteConfig, list []
 		me = strings.TrimSpace(info.Subject)
 	}
 	mine := s.remoteClientID(ctx)
-	now := clockNow()
+	now := s.now()
 	return func(p SyncPendingArticle) inboxItem {
 		it := inboxItem{ID: p.ID, Title: p.Title, AuthorName: p.AuthorName, ArrivedAt: p.UpdatedAt, LocalStatus: local[p.ID],
 			IsDraft: remotePendingIsDraft(&p), CheckedOutBy: p.CheckedOutBy, Proposal: inboxProposalSummary(p),

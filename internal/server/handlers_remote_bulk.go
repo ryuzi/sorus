@@ -113,7 +113,7 @@ type remoteBulkPlan struct {
 func (s *Server) remoteBulkArticleIDs(ctx context.Context) ([]string, error) {
 	var rows []syncDependency
 	err := s.db.SelectContext(ctx, &rows, `SELECT a.id, COALESCE(a.parent_id, '') AS parent_id, COALESCE(a.source_article_id, '') AS source_article_id FROM articles a WHERE `+publishedCondition+`
-		ORDER BY julianday(a.published_at), a.id`, article.StatusPublished, clockNow().UTC())
+		ORDER BY julianday(a.published_at), a.id`, article.StatusPublished, s.now().UTC())
 	if err != nil {
 		return nil, fmt.Errorf("server: remote bulk sync: list articles: %w", err)
 	}
@@ -123,9 +123,9 @@ func (s *Server) remoteBulkArticleIDs(ctx context.Context) ([]string, error) {
 // remoteBulkPlanFor は一括同期で送る記事と添付資料の数を数える。
 func (s *Server) remoteBulkPlanFor(ctx context.Context) remoteBulkPlan {
 	var p remoteBulkPlan
-	_ = s.db.GetContext(ctx, &p.Articles, `SELECT COUNT(*) FROM articles a WHERE `+publishedCondition, article.StatusPublished, clockNow().UTC())
+	_ = s.db.GetContext(ctx, &p.Articles, `SELECT COUNT(*) FROM articles a WHERE `+publishedCondition, article.StatusPublished, s.now().UTC())
 	_ = s.db.GetContext(ctx, &p.Attachments, `SELECT COUNT(*) FROM attachments at JOIN articles a ON a.id = at.article_id
-		WHERE `+publishedCondition, article.StatusPublished, clockNow().UTC())
+		WHERE `+publishedCondition, article.StatusPublished, s.now().UTC())
 	return p
 }
 
@@ -226,7 +226,7 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 			return
 		}
 		a, err := s.articles.GetByID(id)
-		if err != nil || article.ViewStatus(a, clockNow()) != article.StatusPublished {
+		if err != nil || article.ViewStatus(a, s.now()) != article.StatusPublished {
 			// 送る間に非公開にした・削除した記事は送らない。
 			s.remoteBulk.update(func(st *remoteBulkStatus) { st.Done++ })
 			continue
@@ -300,7 +300,7 @@ func (s *Server) finishRemoteBulkSync(notes []string, stopped, stopCode string) 
 		st.Current = ""
 		st.Waiting = 0
 		st.Notes = append(st.Notes, notes...)
-		st.FinishedText = clockNow().In(jst).Format(displayTimeLayout)
+		st.FinishedText = s.now().In(jst).Format(displayTimeLayout)
 		switch {
 		case stopped != "":
 			st.Outcome, st.StopCode = stopped, stopCode

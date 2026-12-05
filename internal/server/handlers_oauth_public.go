@@ -365,7 +365,7 @@ func syncUserUsableQ(ctx context.Context, q sqlx.QueryerContext, userID string, 
 
 // syncUserUsable は userID が使えるユーザーか（syncUserUsableQ）を返す。
 func (s *Server) syncUserUsable(ctx context.Context, userID string) bool {
-	return syncUserUsableQ(ctx, s.db, userID, clockNow())
+	return syncUserUsableQ(ctx, s.db, userID, s.now())
 }
 
 // syncAwareTokenStore は MCP の Bearer トークン（API トークン・OAuth 2.1 のアクセストークン）を inner で照合し、
@@ -374,6 +374,7 @@ func (s *Server) syncUserUsable(ctx context.Context, userID string) bool {
 type syncAwareTokenStore struct {
 	db    *sqlx.DB
 	inner mcp.TokenStore
+	now   func() time.Time
 }
 
 // Authenticate は mcp.TokenStore を満たす。
@@ -398,7 +399,7 @@ func (t *syncAwareTokenStore) AuthenticateConnection(ctx context.Context, rawTok
 	if err != nil {
 		return nil, "", err
 	}
-	if !syncUserUsableQ(ctx, t.db, u.ID, clockNow()) {
+	if !syncUserUsableQ(ctx, t.db, u.ID, t.now()) {
 		return nil, "", mcp.ErrInvalidToken
 	}
 	return u, conn, nil

@@ -180,6 +180,6 @@ func singleSegment(p string) (string, bool) {
 func (s *Server) isPublishedPage(c echo.Context, slug string) bool {
 	var exists bool
 	err := s.db.GetContext(c.Request().Context(), &exists, `SELECT EXISTS (SELECT 1 FROM articles a
-		WHERE a.slug = ? AND a.kind = ? AND `+publishedCondition+`)`, slug, article.KindPage, article.StatusPublished, clockNow().UTC())
+		WHERE a.slug = ? AND a.kind = ? AND `+publishedCondition+`)`, slug, article.KindPage, article.StatusPublished, s.now().UTC())
 	return err == nil && exists
 }

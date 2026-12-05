@@ -463,7 +463,7 @@ func TestPublicRelatedArticlesShowThree(t *testing.T) {
 				ContentMarkdown: "本文です。", Status: article.StatusPublished, PublishedAt: ago(time.Duration(i+1) * 30 * 24 * time.Hour)})
 		}
 	})
-	env.server.ragService = rag.NewService(env.db, nil)
+	env.server.setRAGService(rag.NewService(env.db, nil))
 	setEmbedding(t, env.db, ids["target"], []float32{1, 0})
 	for i, slug := range []string{"r1", "r2", "r3", "r4", "r5"} {
 		setEmbedding(t, env.db, ids[slug], []float32{1, float32(i+1) * 0.1})

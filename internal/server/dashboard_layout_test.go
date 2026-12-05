@@ -103,7 +103,7 @@ func TestDashboardShowsOnlyArticleStatusesWithWork(t *testing.T) {
 
 func TestDashboardDailyTable(t *testing.T) {
 	env := newPublicEnv(t)
-	setClock(t, time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC))
+	env.setClock(time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC))
 	seedViews(t, env, "", 0, 8, 3)
 	seedViews(t, env, "", 1, 5, 0)
 	seedViews(t, env, "", 2, 4, 2)
@@ -126,7 +126,7 @@ func TestDashboardDailyTable(t *testing.T) {
 		t.Fatalf("daily table has %d rows, want %d", got, analyticsDays)
 	}
 	for i, row := range rows[1:] {
-		date := clockNow().In(env.server.timeLocation()).AddDate(0, 0, -i).Format(analyticsDate)
+		date := env.server.now().In(env.server.timeLocation()).AddDate(0, 0, -i).Format(analyticsDate)
 		expectContains(t, row, ">"+date+"</td>")
 	}
 	expectContains(t, rows[1], ">8</td>", ">3</td>", ">2.7</td>")

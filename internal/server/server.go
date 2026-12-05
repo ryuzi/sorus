@@ -84,6 +84,8 @@ const (
 type Config struct {
 	// DB は database.Migrate 適用済みの接続。
 	DB *sqlx.DB
+	// Now は公開日時の判定などに使う時計。並行して呼び出される。省略すると time.Now を使う。
+	Now func() time.Time
 	// UploadDir はアップロード画像の保存先ディレクトリ。既定は DefaultUploadDir。
 	UploadDir string
 	// SecureCookie はセッション・CSRF Cookie に Secure 属性を付けるか。HTTPS で配信する本番では true にする。
@@ -204,6 +206,8 @@ type Server struct {
 	echo *echo.Echo
 	db   *sqlx.DB
 	cfg  Config
+	// nowOverride はハンドラーとバックグラウンド処理が並行して動く試験で時計を差し替えるために使う。
+	nowOverride atomic.Pointer[func() time.Time]
 	// siteMu は s.cfg.BaseURL, SiteName, SiteDescription の動的更新と並行した読み出しを排他する。
 	siteMu   sync.RWMutex
 	articles *article.Service
@@ -215,7 +219,7 @@ type Server struct {
 	// aiCur は記事エディタ・MCP が使う AI プロバイダー。「設定」→「AI」で保存すると差し替えるため、多くの
 	// goroutine（要求の処理）から同時に読まれても競合しないよう atomic に読み書きする（aiProvider・setAIProvider）。
 	aiCur      atomic.Pointer[providerBox]
-	ragService *rag.Service
+	ragService atomic.Pointer[rag.Service]
 	revisions  *revision.Service
 	// themes はビルトインとカスタムテーマを合わせたカタログ（themeCatalog）。テーマを取り込む・削除すると
 	// Reload で中身を入れ替える。themeMu は取り込み・削除どうしを排他する（読み出しはカタログ自身が排他する）。
@@ -234,8 +238,10 @@ type Server struct {
 	startedAt time.Time
 
 	// analytics は公開記事の PV 集計。ownsAnalytics は New が作成し、Shutdown で閉じるか。
-	analytics     *analytics.Service
-	ownsAnalytics bool
+	analytics            *analytics.Service
+	ownsAnalytics        bool
+	cloudflareCache      *analytics.CloudflareCache
+	remoteAnalyticsCache remoteAnalyticsCache
 	// ogp は動的 OGP 画像の生成とキャッシュ。
 	ogp *social.Generator
 	// mcp は外部の AI エージェント向けの MCP サーバー（/api/mcp）。
@@ -309,11 +315,39 @@ type Server struct {
 	accessLogMu sync.Mutex
 }
 
+func (s *Server) now() time.Time {
+	if fn := s.nowOverride.Load(); fn != nil {
+		return (*fn)()
+	}
+	if s.cfg.Now != nil {
+		return s.cfg.Now()
+	}
+	return time.Now()
+}
+
+func (s *Server) setNow(fn func() time.Time) {
+	if fn == nil {
+		s.nowOverride.Store(nil)
+		return
+	}
+	s.nowOverride.Store(&fn)
+}
+
+func (s *Server) setRAGService(service *rag.Service) {
+	if service != nil {
+		service.SetNow(s.now)
+	}
+	s.ragService.Store(service)
+}
+
 // New は cfg に従ってルーティングとミドルウェアを設定した Server を返す。
 // カテゴリが1件も無ければ、記事を作成できるよう既定のカテゴリ「未分類」を登録する。
 func New(cfg Config) (*Server, error) {
 	if cfg.DB == nil {
 		return nil, errors.New("server: nil DB")
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
 	}
 	if cfg.SyncPublicKey != nil {
 		if len(cfg.SyncPublicKey) != ed25519.PublicKeySize {
@@ -446,7 +480,7 @@ func New(cfg Config) (*Server, error) {
 	// AI 検索（RAG）の埋め込みも、読者に見えている記事のものだけを残す。埋め込みを公開中の記事だけに作るようにする前に
 	// 作られた下書きなどの埋め込みを消す（毎回の起動で行っても、消すものが無ければ何も変わらない）。
 	if _, err := cfg.DB.Exec(`DELETE FROM article_embeddings WHERE article_id NOT IN (SELECT a.id FROM articles a WHERE `+
-		article.VisibleCondition+`)`, article.StatusPublished, clockNow().UTC()); err != nil {
+		article.VisibleCondition+`)`, article.StatusPublished, cfg.Now().UTC()); err != nil {
 		if ownsSearch {
 			idx.Close()
 		}
@@ -485,11 +519,9 @@ func New(cfg Config) (*Server, error) {
 		search:     idx,
 		ownsSearch: ownsSearch,
 		redirects:  newRedirectCache(cfg.DB, redirectCacheTTL),
-		ragService: cfg.RAG,
 		revisions:  revision.NewService(cfg.DB),
 		themes:     themes,
 		ragIndexer: newRAGIndexer(),
-		related:    newRelatedCache(relatedCacheTTL),
 		startedAt:  time.Now(),
 		ogp:        ogp,
 		cookies:    auth.CookieNamesFor(cfg.SiteKey),
@@ -497,6 +529,8 @@ func New(cfg Config) (*Server, error) {
 		allowedHosts: allowedHosts,
 		proxies:      proxies,
 	}
+	s.related = newRelatedCache(relatedCacheTTL, s.now)
+	s.cloudflareCache = analytics.NewCloudflareCache(analytics.CloudflareCacheTTL, analytics.CloudflareFailureTTL, s.now)
 	s.setBasicAuth(basicAuth)
 	s.maintenance.Store(maintenance.Enabled)
 	s.setMaintenancePage(maintenance.Page)
@@ -514,7 +548,7 @@ func New(cfg Config) (*Server, error) {
 		BasePath: cfg.MCPAPIPath,
 		// 同期 API のトークン（招待）で作られたユーザー（公開サーバーで確認コードから許可した連携・PC から発行した
 		// トークン）は、元の招待が取り消された・期限が切れたら使えなくする（syncAwareTokenStore）。
-		Tokens: &syncAwareTokenStore{db: cfg.DB, inner: mcp.NewDBTokenStore(cfg.DB)},
+		Tokens: &syncAwareTokenStore{db: cfg.DB, inner: mcp.NewDBTokenStore(cfg.DB), now: s.now},
 		Search: idx,
 		RAG:    cfg.RAG,
 		AI:     cfg.AI,
@@ -575,10 +609,11 @@ func New(cfg Config) (*Server, error) {
 		}
 		return nil, fmt.Errorf("server: %w", err)
 	}
+	s.setRAGService(cfg.RAG)
 	s.analytics = cfg.Analytics
 	if s.analytics == nil {
 		s.analytics, s.ownsAnalytics = analytics.NewService(cfg.DB,
-			analytics.WithLocation(s.timeLocation()), analytics.WithClock(func() time.Time { return clockNow() })), true
+			analytics.WithLocation(s.timeLocation()), analytics.WithClock(s.now)), true
 	}
 	s.routes()
 	if !cfg.DisableScheduler {
@@ -605,6 +640,7 @@ func permissionsPolicyMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 // startScheduler は予約投稿の自動公開ワーカーをバックグラウンドで起動する。Shutdown で停止する。
 func (s *Server) startScheduler() {
 	s.scheduler = scheduler.New(s.db, s.search, s.cfg.SchedulerInterval)
+	s.scheduler.SetNow(s.now)
 	s.scheduler.SetOnPublished(s.onScheduledPublished)
 	// ゴミ箱に入れてから30日たった記事は、スケジューラが1日ごとに完全削除する。添付資料のファイルと
 	// 検索インデックスの後片付けは、管理画面からの完全削除と同じく afterPurge で行う。

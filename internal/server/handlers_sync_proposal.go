@@ -57,7 +57,7 @@ func (s *Server) syncProposalArticle(c echo.Context, id string) (*SyncPendingArt
 		return nil, nil
 	}
 	p := &out[0]
-	if err := s.decorateSyncPending(c, p, clockNow()); err != nil {
+	if err := s.decorateSyncPending(c, p, s.now()); err != nil {
 		return nil, err
 	}
 	source := ""
@@ -152,7 +152,7 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 		return err
 	}
 	actor := syncActorName(claims)
-	if err := checkSyncCheckout(a, actor, req.ClientID, req.Force, clockNow()); err != nil {
+	if err := checkSyncCheckout(a, actor, req.ClientID, req.Force, s.now()); err != nil {
 		return err
 	}
 	p, err := mcp.LoadProposal(ctx, s.db, id)
@@ -273,7 +273,7 @@ func (s *Server) acceptSyncProposal(c echo.Context, a *article.Article, p *mcp.P
 	afterProposalWrite(a.ID)
 	s.reindexArticle(c, a.ID)
 	s.trackScheduled(c, a.ID)
-	if !(&article.Article{CheckedOutBy: written.CheckedOutBy, CheckedOutAt: written.CheckedOutAt}).IsCheckedOut(clockNow()) {
+	if !(&article.Article{CheckedOutBy: written.CheckedOutBy, CheckedOutAt: written.CheckedOutAt}).IsCheckedOut(s.now()) {
 		written.CheckedOutBy, written.CheckedOutAt, written.CheckedOutClient = "", nil, ""
 	}
 	written.Version = syncArticleVersion(written.UpdatedAt, written.Title, written.Excerpt, written.ContentMarkdown, "")

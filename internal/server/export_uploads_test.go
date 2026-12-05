@@ -70,8 +70,8 @@ func imageWarnings(rep *ExportReport) []string {
 // 使う画像、どこにも使われない画像、ほかのサイトの同じ名前の URL は書き出さない。元のファイルは保存先に残る。
 func TestServerExport_OnlyPublicImages(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	setClock(t, now)
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL, SiteName: "画像の書き出し"}, nil)
+	env.setClock(now)
 	past, future := now.Add(-time.Hour), now.Add(time.Hour)
 
 	seedImage(t, env, "hero", "PUBLIC hero", "")

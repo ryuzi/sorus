@@ -152,7 +152,7 @@ func TestPublicPageRedirectsAndNotFound(t *testing.T) {
 
 func TestPagesAreNotInTimeOrderedLists(t *testing.T) {
 	env := newPagesEnv(t, Config{})
-	env.server.ragService = rag.NewService(env.db, nil)
+	env.server.setRAGService(rag.NewService(env.db, nil))
 	// すべて同じ埋め込みにして、ページが関連記事の候補に入る状況を作る。
 	for _, slug := range []string{"keion-live", "library-room", "research", "access"} {
 		setEmbedding(t, env.db, env.articleIDBySlug(slug), []float32{1, 0})

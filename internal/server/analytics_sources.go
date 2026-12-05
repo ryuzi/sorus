@@ -65,7 +65,7 @@ type analyticsView struct {
 // Measurable は数字を出せるか（測れない構成でないか）。
 func (v analyticsView) Measurable() bool { return v.State != analyticsUnmeasurable }
 
-// extraAnalyticsCandidates は試験で外部の出どころを差し込むためのもの（clockNow と同じく、本番では nil）。
+// extraAnalyticsCandidates は試験で外部の出どころを差し込むためのもの（本番では nil）。
 var extraAnalyticsCandidates func(*Server) []analyticsCandidate
 
 // externalAnalyticsCandidates は数字を取り込める外部の出どころを、優先する順に返す。接続していないものは含めない。

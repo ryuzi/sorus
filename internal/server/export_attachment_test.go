@@ -103,8 +103,8 @@ func expectExportedAttachments(t *testing.T, dir string, want map[string]string)
 // どの記事の資料でもないファイルは書き出さない。
 func TestServerExport_OnlyPublicArticleAttachments(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	setClock(t, now)
 	env := newTestEnv(t)
+	env.setClock(now)
 	past, future := now.Add(-time.Hour), now.Add(time.Hour)
 	post := func(title, slug string, st article.Status, at *time.Time) string {
 		return seedArticle(t, env.db, article.Article{Title: title, Slug: slug, ContentMarkdown: title + "の本文", Status: st, PublishedAt: at})

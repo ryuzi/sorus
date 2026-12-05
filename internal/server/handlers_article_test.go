@@ -1380,7 +1380,7 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	expectStatus(t, writer.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
 
 	ctx := context.Background()
-	now := clockNow().UTC()
+	now := env.server.now().UTC()
 	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", now); err != nil {
 		t.Fatal(err)
 	}
@@ -1415,12 +1415,12 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/delete", nil), http.StatusConflict)
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", nil), http.StatusConflict)
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/submit-review", nil), http.StatusConflict)
-	if a := env.mustGetArticle(id); a.ContentMarkdown != "第2版" || a.Status != article.StatusDraft || !a.IsCheckedOut(clockNow()) {
+	if a := env.mustGetArticle(id); a.ContentMarkdown != "第2版" || a.Status != article.StatusDraft || !a.IsCheckedOut(env.server.now()) {
 		t.Fatalf("article modified without force=1: %+v", a)
 	}
 
 	// 期限切れのチェックアウトはブロックせず通常通り編集・保存できる。
-	if err := env.server.articles.SetCheckout(ctx, id, "期限切れPC", "pc-old", clockNow().UTC().Add(-2*article.CheckoutTTL)); err != nil {
+	if err := env.server.articles.SetCheckout(ctx, id, "期限切れPC", "pc-old", env.server.now().UTC().Add(-2*article.CheckoutTTL)); err != nil {
 		t.Fatal(err)
 	}
 	expectRedirect(t, writer.postForm("/admin/articles/"+id, url.Values{
@@ -1429,7 +1429,7 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	expectStatus(t, writer.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
 
 	// 改めて有効なチェックアウトを設定する。ライターの force=1 は無視されて 409 のまま、編集者の force=1 で引き継げる。
-	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", clockNow().UTC()); err != nil {
+	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", env.server.now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	expectStatus(t, writer.postForm("/admin/articles/"+id, url.Values{
@@ -1438,7 +1438,7 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"force": {"1"}}), http.StatusConflict)
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/submit-review", url.Values{"force": {"1"}}), http.StatusConflict)
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/delete", url.Values{"force": {"1"}}), http.StatusConflict)
-	if a := env.mustGetArticle(id); !a.IsCheckedOut(clockNow()) || a.ContentMarkdown == "ライター本文" {
+	if a := env.mustGetArticle(id); !a.IsCheckedOut(env.server.now()) || a.ContentMarkdown == "ライター本文" {
 		t.Fatalf("writer force=1 modified checked-out article: %+v", a)
 	}
 
@@ -1452,7 +1452,7 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	}
 
 	// 復元でも編集者の force=1 でチェックアウトが解除される。
-	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", clockNow().UTC()); err != nil {
+	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", env.server.now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"force": {"1"}}), "/admin/articles/"+id+"/edit?flash=restored")
@@ -1461,7 +1461,7 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	}
 
 	// 校閲申請でも編集者の force=1 でチェックアウトが解除される。
-	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", clockNow().UTC()); err != nil {
+	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", env.server.now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/submit-review", url.Values{"force": {"1"}}), "/admin/articles?status=review")
@@ -1470,7 +1470,7 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	}
 
 	// 削除でも編集者の force=1 でチェックアウトが解除される。
-	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", clockNow().UTC()); err != nil {
+	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", env.server.now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/delete", url.Values{"force": {"1"}}), "/admin/articles?status=deleted")

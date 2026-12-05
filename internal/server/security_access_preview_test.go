@@ -258,10 +258,9 @@ func TestDesktopPreviewTokenRejectsExpiredAndUnknownTokens(t *testing.T) {
 	t.Setenv("THEMES_DIR", t.TempDir())
 	var now atomic.Int64
 	now.Store(time.Now().UnixNano())
-	setClockFunc(t, func() time.Time { return time.Unix(0, now.Load()) })
-
 	opened := stubDesktopOpenBrowser(t, nil)
 	env, _ := newDesktopEnv(t)
+	env.setClockFunc(func() time.Time { return time.Unix(0, now.Load()) })
 	c := env.completeSetup()
 	id := c.createArticle("期限を確かめる下書き", "本文")
 	browser := env.newClient()
@@ -329,7 +328,7 @@ func TestPreviewTokenRoutesAreDesktopOnly(t *testing.T) {
 	expectStatus(t, writer.postAPI("/admin/articles/"+id+"/preview-open", "", nil), http.StatusNotFound)
 	expectStatus(t, env.newClient().get(PreviewTokenPath+"/"+strings.Repeat("a", 32)), http.StatusNotFound)
 	// 構造体のメソッドを直接呼んでも、デスクトップモードでなければ描画しない。
-	token, err := env.server.previewTokens.issue(id, clockNow())
+	token, err := env.server.previewTokens.issue(id, env.server.now())
 	if err != nil {
 		t.Fatal(err)
 	}

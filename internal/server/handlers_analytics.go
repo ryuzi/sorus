@@ -197,7 +197,7 @@ type popularRow struct {
 // よく読まれているページ・流入元）を表示する。数字の出どころは analyticsView が1つ選ぶ。
 func (s *Server) handleDashboard(c echo.Context) error {
 	ctx := c.Request().Context()
-	now := clockNow().In(s.timeLocation())
+	now := s.now().In(s.timeLocation())
 	user := currentUser(c)
 	data := dashboardData{RemoteSync: s.remoteSyncViewFor(user), TimeZone: now.Format("MST"),
 		CanEditSettings: user.HasRole(auth.RoleAdmin)}
@@ -223,7 +223,7 @@ func (s *Server) handleDashboard(c echo.Context) error {
 		}
 	}
 	// ダッシュボードの件数は記事・ページを合わせて数える（校閲待ちのページも見落とさない）。
-	counts, err := s.countByStatus("", clockNow().UTC(), "", "", false)
+	counts, err := s.countByStatus("", s.now().UTC(), "", "", false)
 	if err != nil {
 		return err
 	}
@@ -289,7 +289,7 @@ func (s *Server) topPageRows(ctx context.Context, pages []analytics.PageViews) (
 			bySlug[r.Slug] = r
 		}
 	}
-	now := clockNow()
+	now := s.now()
 	origin := s.publicSiteOrigin()
 	index := map[string]int{} // 記事 ID または照合できなかったパス → out の位置
 	for i, p := range pages {

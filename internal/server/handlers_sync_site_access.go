@@ -65,7 +65,7 @@ func (s *Server) siteAccessCheckPaths(ctx context.Context) []string {
 	}
 	err := s.db.GetContext(ctx, &latest, `SELECT a.kind, a.slug, COALESCE(NULLIF(a.lang, ''), 'ja') AS lang, a.featured_image_url AS image
 		FROM articles a WHERE `+postKindCondition+` AND `+publishedCondition+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT 1`,
-		article.StatusPublished, clockNow().UTC())
+		article.StatusPublished, s.now().UTC())
 	if err == nil {
 		paths = append(paths, latest.URL())
 	} else if !errors.Is(err, sql.ErrNoRows) {
