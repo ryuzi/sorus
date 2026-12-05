@@ -34,9 +34,7 @@ func useAdvancingClockFrom(t *testing.T, base time.Time) func(time.Duration) {
 	t.Helper()
 	var now atomic.Int64
 	now.Store(base.UnixNano())
-	prev := clockNow
-	clockNow = func() time.Time { return time.Unix(0, now.Load()) }
-	t.Cleanup(func() { clockNow = prev })
+	setClockFunc(t, func() time.Time { return time.Unix(0, now.Load()) })
 	return func(d time.Duration) { now.Add(int64(d)) }
 }
 

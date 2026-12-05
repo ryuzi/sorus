@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -485,8 +486,16 @@ const publicArticleColumns = `a.id, a.title, a.slug, a.excerpt, a.featured_image
 // プレースホルダは状態・現在時刻の順で、現在時刻には clockNow を使う。
 const publishedCondition = article.VisibleCondition
 
-// clockNow は読者に見せるか（公開日時を迎えたか）を決める現在時刻を返す。試験で時計を差し替える。
-var clockNow = time.Now
+// clockOverride は試験用の時計。公開ハンドラーやバックグラウンド処理と並行して差し替えられる。
+var clockOverride atomic.Pointer[func() time.Time]
+
+// clockNow は読者に見せるか（公開日時を迎えたか）を決める現在時刻を返す。
+func clockNow() time.Time {
+	if now := clockOverride.Load(); now != nil {
+		return (*now)()
+	}
+	return time.Now()
+}
 
 // postKindCondition は記事（kind = post）に限る WHERE 条件。時系列の一覧（トップ・記事一覧・カテゴリ・RSS・
 // 関連記事）はすべてこの条件を付け、固定ページを出さない。

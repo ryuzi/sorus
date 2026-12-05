@@ -258,9 +258,7 @@ func TestDesktopPreviewTokenRejectsExpiredAndUnknownTokens(t *testing.T) {
 	t.Setenv("THEMES_DIR", t.TempDir())
 	var now atomic.Int64
 	now.Store(time.Now().UnixNano())
-	prev := clockNow
-	clockNow = func() time.Time { return time.Unix(0, now.Load()) }
-	t.Cleanup(func() { clockNow = prev })
+	setClockFunc(t, func() time.Time { return time.Unix(0, now.Load()) })
 
 	opened := stubDesktopOpenBrowser(t, nil)
 	env, _ := newDesktopEnv(t)

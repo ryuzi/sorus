@@ -38,9 +38,30 @@ func seedScheduled(t *testing.T, db *sqlx.DB, a article.Article, at time.Time) s
 // setClock は読者に見せるかを決める時計（clockNow）を now に固定し、試験の終わりに戻す。
 func setClock(t *testing.T, now time.Time) {
 	t.Helper()
-	prev := clockNow
-	clockNow = func() time.Time { return now }
-	t.Cleanup(func() { clockNow = prev })
+	setClockFunc(t, func() time.Time { return now })
+}
+
+func setClockFunc(t *testing.T, now func() time.Time) {
+	t.Helper()
+	prev := clockOverride.Swap(&now)
+	t.Cleanup(func() { clockOverride.Store(prev) })
+}
+
+func TestClockNowConcurrentOverride(t *testing.T) {
+	before := time.Unix(1, 0)
+	after := before.Add(time.Second)
+	setClock(t, before)
+
+	read := make(chan time.Time, 1)
+	go func() { read <- clockNow() }()
+	setClock(t, after)
+
+	if got := <-read; !got.Equal(before) && !got.Equal(after) {
+		t.Errorf("concurrent clock read = %v, want %v or %v", got, before, after)
+	}
+	if got := clockNow(); !got.Equal(after) {
+		t.Errorf("clock after override = %v, want %v", got, after)
+	}
 }
 
 // expectNoStoredScheduled は、状態 scheduled のまま保存した記事が無いことを確かめる（予約投稿は公開＋未来の公開日時）。
@@ -54,12 +75,9 @@ func (e *testEnv) expectNoStoredScheduled(step string) {
 // 予約投稿は読者向けのどの出口（記事・ページ・一覧・カテゴリ・RSS・サイトマップ・llms.txt・添付資料・告知文・静的書き出し）
 // にも公開日時を迎えるまで出ず、迎えたら記事を保存し直さなくても出る。
 func TestReadersShowScheduledArticleFromPublishTime(t *testing.T) {
-	env := newPublicEnv(t)
+	env := newTestEnvWith(t, Config{BaseURL: testBaseURL + "/", DisableScheduler: true}, nil)
 	at := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
-	var circle int64
-	if err := env.db.Get(&circle, `SELECT id FROM categories WHERE slug = 'circle'`); err != nil {
-		t.Fatal(err)
-	}
+	circle := seedCategory(t, env.db, "サークル", "circle", "学内サークルの活動を紹介します")
 	postID := seedScheduled(t, env.db, article.Article{Title: "予約した特集", Slug: "future-feature", CategoryID: circle,
 		Excerpt: "予約した特集の抜粋", ContentMarkdown: "予約した特集の本文"}, at)
 	seedScheduled(t, env.db, article.Article{Kind: article.KindPage, Title: "予約した案内ページ", Slug: "future-page",
@@ -136,7 +154,10 @@ func TestReadersShowScheduledArticleFromPublishTime(t *testing.T) {
 
 // 関連記事欄は、関連する記事が公開日時を迎えるまでその記事を出さない。
 func TestRelatedArticlesWaitForPublishTime(t *testing.T) {
-	env := newTestEnv(t)
+	env := newTestEnvWith(t, Config{DisableScheduler: true}, nil)
+	if env.server.scheduler != nil {
+		t.Fatal("scheduler must be disabled while testing related article visibility with a fake clock")
+	}
 	env.server.ragService = rag.NewService(env.db, nil)
 	targetID := seedArticle(t, env.db, article.Article{Title: "研究の対象", Slug: "rag-target", ContentMarkdown: "対象の本文。",
 		Status: article.StatusPublished, PublishedAt: ago(3 * time.Hour)})
@@ -161,12 +182,15 @@ func TestRelatedArticlesWaitForPublishTime(t *testing.T) {
 	if got := relatedTitles(t, res.Body); !slices.Contains(got, "あとから公開する関連記事") {
 		t.Errorf("after publish time: related = %q", got)
 	}
+	if got := env.countRows(`SELECT COUNT(*) FROM article_embeddings WHERE article_id = ?`, relatedID); got != 1 {
+		t.Errorf("related article has %d embeddings after both reads, want 1", got)
+	}
 }
 
 // 公開日時が未来の記事は予約投稿タブとダッシュボードの対応項目に出る。公開日時を迎えると公開中タブへ移る。
 // 予約中の記事を変更・ゴミ箱へ移せるのは編集者だけ。
 func TestAdminListsAndCountsScheduledArticles(t *testing.T) {
-	env := newTestEnv(t)
+	env := newTestEnvWith(t, Config{DisableScheduler: true}, nil)
 	at := time.Now().UTC().Add(2 * time.Hour)
 	id := seedScheduled(t, env.db, article.Article{Title: "予約中の記事", Slug: "sched", ContentMarkdown: "本文"}, at)
 	seedArticle(t, env.db, article.Article{Title: "公開中の記事", Slug: "live", ContentMarkdown: "本文",

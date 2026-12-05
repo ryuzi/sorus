@@ -597,9 +597,7 @@ func TestDashboardShowsCloudflareNumbers(t *testing.T) {
 func TestCloudflareFailureIsRememberedBriefly(t *testing.T) {
 	var now atomic.Int64
 	now.Store(time.Date(2026, 11, 29, 12, 0, 0, 0, jst).UnixNano())
-	prev := clockNow
-	clockNow = func() time.Time { return time.Unix(0, now.Load()) }
-	t.Cleanup(func() { clockNow = prev })
+	setClockFunc(t, func() time.Time { return time.Unix(0, now.Load()) })
 	advance := func(d time.Duration) { now.Add(int64(d)) }
 
 	env := newPublicEnv(t)
