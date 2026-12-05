@@ -179,6 +179,63 @@ func TestT5EditorScriptsHaveTakeoverAutosaveAndPublishedFlow(t *testing.T) {
 	}
 }
 
+func TestT5EditorPublishAutosaveUsesArticleFormAction(t *testing.T) {
+	env := newTestEnv(t)
+	ed := env.loggedIn(chief)
+	id := ed.createArticle("公開前の固定ページ", "本文")
+	path := "/admin/articles/" + id
+	editPath := path + "/edit"
+	form := articleFormFor("公開前の固定ページ", "autosave-page", "draft")
+	form.Set("kind", "page")
+	form.Set("draft_token", "previous-draft-token")
+	saved := expectRedirect(t, ed.postForm(path, form), editPath)
+	page := ed.get(saved)
+	expectStatus(t, page, http.StatusOK)
+	expectContains(t, tagWithID(t, page.Body, "save-button"), `name="action" value="draft"`)
+	expectContains(t, tagWithID(t, page.Body, "publish-button"), `name="action" value="publish"`)
+	action := extractHTMLTagAttr(t, page.Body, `id="article-form"`, "action")
+	if action != path {
+		t.Fatalf("article form action = %q, want %q", action, path)
+	}
+
+	editor := ed.get("/static/js/editor.js")
+	expectStatus(t, editor, http.StatusOK)
+	_, after, ok := strings.Cut(editor.Body, "function quietSave(extra) {")
+	if !ok {
+		t.Fatal("quietSave is missing")
+	}
+	quietSave, _, _ := strings.Cut(after, "\n  }")
+	if !strings.Contains(quietSave, "fetch(form.getAttribute('action'),") {
+		t.Error("quietSave must use the action attribute because the two action buttons shadow the DOM property")
+	}
+
+	form.Set("action", "save")
+	form.Set("content_markdown", "公開直前に編集した本文")
+	saved = expectRedirect(t, ed.postForm(action, form), editPath)
+	page = ed.get(saved)
+	form.Set("base_version", extractHTMLTagAttr(t, page.Body, `name="base_version"`, "value"))
+	form.Set("action", "publish")
+	expectRedirect(t, ed.postForm(action, form), editPath)
+	if got := env.mustGetArticle(id); got.Status != article.StatusPublished || got.ContentMarkdown != "公開直前に編集した本文" {
+		t.Fatalf("published article = status %q, body %q", got.Status, got.ContentMarkdown)
+	}
+}
+
+func TestT5EditorDirtyStateIgnoresBrowserDraftToken(t *testing.T) {
+	env := newTestEnv(t)
+	ed := env.loggedIn(chief)
+	editor := ed.get("/static/js/editor.js")
+	expectStatus(t, editor, http.StatusOK)
+	_, after, ok := strings.Cut(editor.Body, "function formState() {")
+	if !ok {
+		t.Fatal("formState is missing")
+	}
+	formState, _, _ := strings.Cut(after, "\n  }")
+	if !strings.Contains(formState, "new FormData(form)") || !strings.Contains(formState, ".delete('draft_token')") {
+		t.Error("dirty-state snapshots must compare the form fields while ignoring the browser-generated draft_token")
+	}
+}
+
 func TestWriterPublishedLocalSaveAndSubmit(t *testing.T) {
 	e := newPCUXEnv(t, "花子", auth.RoleWriter)
 	pubID := seedArticle(t, e.remote.db, article.Article{

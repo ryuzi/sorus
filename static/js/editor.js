@@ -845,7 +845,10 @@
   // 承認・差し戻し・復元は保存済みの内容が対象のため、本文を編集中なら確認する。
   var savedState = formState();
   function formState() {
-    return new URLSearchParams(new FormData(form)).toString();
+    var values = new FormData(form);
+    // 遅延読み込みの offline_draft.js が初期化時に設定する管理用トークンは、変更判定から外す。
+    values.delete('draft_token');
+    return new URLSearchParams(values).toString();
   }
   function isDirty() {
     return formState() !== savedState;
@@ -910,7 +913,8 @@
     var body = collectAllValues();
     body.set('action', 'save');
     Object.keys(extra || {}).forEach(function (k) { body.set(k, extra[k]); });
-    return fetch(form.action, { method: 'POST', body: body, credentials: 'same-origin' }).then(function (res) {
+    // name="action" の送信ボタンが form.action を隠すため、HTML の action 属性から送信先を読む。
+    return fetch(form.getAttribute('action'), { method: 'POST', body: body, credentials: 'same-origin' }).then(function (res) {
       return res.text().then(function (html) { return { ok: res.ok, html: html }; });
     }).then(function (r) {
       if (!applyQuietSave(r.html)) {
