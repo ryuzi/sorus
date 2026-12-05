@@ -14,11 +14,11 @@
   </section>
   {{else}}
   {{/* 校閲待ち・下書きの「届いた原稿」と、公開済みの記事のタブ。公開済みタブの中身は manuscript.js が描く。 */}}
-  <div id="manuscript-tabs" class="mb-4 flex gap-1 rounded-lg border border-neutral-200 bg-white p-1" role="tablist" aria-label="{{$.T "nav_manuscripts"}}">
+  <div id="manuscript-tabs" class="mb-4 flex gap-1 overflow-x-auto border-b border-neutral-200" role="tablist" aria-label="{{$.T "nav_manuscripts"}}">
     <button type="button" id="manuscript-tab-inbox" role="tab" aria-selected="true" aria-controls="manuscript-inbox-panels"
-            class="flex-1 rounded-md px-3 py-2 text-sm font-medium text-neutral-600 aria-selected:bg-neutral-900 aria-selected:text-white">{{if $ja}}届いた原稿{{else}}Received manuscripts{{end}}</button>
+            class="shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors border-transparent text-neutral-500 hover:text-neutral-800 aria-selected:border-neutral-900 aria-selected:font-bold aria-selected:text-neutral-900">{{if $ja}}届いた原稿{{else}}Received manuscripts{{end}}</button>
     <button type="button" id="manuscript-tab-published" role="tab" aria-selected="false" aria-controls="manuscript-published"
-            class="flex-1 rounded-md px-3 py-2 text-sm font-medium text-neutral-600 aria-selected:bg-neutral-900 aria-selected:text-white">{{$.T "manuscript_tab_published"}}</button>
+            class="shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors border-transparent text-neutral-500 hover:text-neutral-800 aria-selected:border-neutral-900 aria-selected:font-bold aria-selected:text-neutral-900">{{$.T "manuscript_tab_published"}}</button>
   </div>
   <div id="manuscript-previews" data-manuscript-previews class="mb-6 flex flex-col gap-4 empty:hidden" aria-live="polite"></div>
 
