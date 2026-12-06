@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/xml"
 	"net/http"
 	"time"
@@ -84,11 +85,21 @@ type sitemapURL struct {
 	Links   []sitemapLink `xml:"xhtml:link,omitempty"`
 }
 
+// sitemapCategories は、言語を問わず公開記事が1件以上あるカテゴリを返す。ページはカテゴリに出さないため数えない。
+// 公開の判定はエクスポートを始めた時刻（nowFor）で行い、書き出しの途中で公開日時を迎えた記事のカテゴリを載せない。
+func (s *Server) sitemapCategories(ctx context.Context) ([]publicCategory, error) {
+	cats := []publicCategory{}
+	err := s.db.SelectContext(ctx, &cats, `SELECT c.name, c.slug, c.description FROM categories c
+		WHERE EXISTS (SELECT 1 FROM articles a WHERE a.category_id = c.id AND `+postKindCondition+` AND `+publishedCondition+`)
+		ORDER BY c.id`, article.StatusPublished, s.nowFor(ctx))
+	return cats, err
+}
+
 // handleFeed は最新の公開記事の RSS 2.0 フィードを返す。固定ページは時系列の記事ではないため載せない。
 func (s *Server) handleFeed(c echo.Context) error {
 	articles := []publicArticle{}
 	err := s.db.Select(&articles, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+postKindCondition+` AND `+publishedCondition+
-		s.enExcludedCondition()+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`, article.StatusPublished, s.now().UTC(), feedItems)
+		s.enExcludedCondition()+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`, article.StatusPublished, s.nowFor(c.Request().Context()), feedItems)
 	if err != nil {
 		return err
 	}
@@ -160,7 +171,7 @@ func (s *Server) handleSitemap(c echo.Context) error {
 		_ = s.db.Get(&frontGroupID, `SELECT COALESCE(NULLIF(translation_group_id, ''), id) FROM articles WHERE slug = ? AND kind = ?`, front, article.KindPage)
 	}
 
-	cats, err := s.publicCategories()
+	cats, err := s.sitemapCategories(c.Request().Context())
 	if err != nil {
 		return err
 	}
@@ -179,7 +190,7 @@ func (s *Server) handleSitemap(c echo.Context) error {
 		COALESCE(NULLIF(a.translation_group_id, ''), a.id) AS translation_group_id
 		FROM articles a WHERE `+publishedCondition+s.enExcludedCondition()+
 		` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`,
-		article.StatusPublished, s.now().UTC(), max(sitemapMaxURLs-4-len(cats)*2, 0))
+		article.StatusPublished, s.nowFor(c.Request().Context()), max(sitemapMaxURLs-4-len(cats)*2, 0))
 	if err != nil {
 		return err
 	}

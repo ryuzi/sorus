@@ -252,6 +252,15 @@ func TestServerExport_UsesStartTimeForAllPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectNotContainsAny(t, "search index", string(index), "/articles/scheduled")
+	// フィード・サイトマップ・llms も、エクスポートを始めた時刻で記事を選ぶ（途中で公開日時を迎えた予約記事を載せない）。
+	for _, f := range []string{"feed.xml", "sitemap.xml", "llms.txt", "llms-full.txt"} {
+		data, err := os.ReadFile(filepath.Join(outDir, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectContains(t, string(data), "published")
+		expectNotContainsAny(t, f, string(data), "途中で公開日時を迎える記事", "/articles/scheduled")
+	}
 	checkExportedLinks(t, outDir, testBaseURL)
 }
 
