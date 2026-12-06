@@ -104,6 +104,19 @@ func isStaticExport(c echo.Context) bool {
 	return v
 }
 
+// exportNowKey は静的エクスポートを始めた時刻（UTC）を、書き出しの文脈と内部要求に入れるキー。
+type exportNowKey struct{}
+
+// nowFor は、読者に見える（公開日時を迎えた）記事を決める時刻を返す。静的エクスポートの書き出しと内部要求では
+// 書き出しを始めた時刻（書き出すすべてのページで同じ。途中で公開日時を迎えた予約投稿を、一覧にだけ載せない）、
+// それ以外は現在時刻。
+func (s *Server) nowFor(ctx context.Context) time.Time {
+	if t, ok := ctx.Value(exportNowKey{}).(time.Time); ok {
+		return t
+	}
+	return s.now().UTC()
+}
+
 // Export は公開されているすべての記事・固定ページ・カテゴリ・フィードおよび静的アセットを、
 // 外部ミドルウェア不要で配信可能な静的ファイル群として outDir に書き出す。記事の一覧・カテゴリは2ページ目以降も書き出し、
 // サイト内検索は検索用インデックス（/search-index.json）をブラウザで絞り込む検索ページ（/search/）にする。
@@ -485,10 +498,15 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 	if b, ok := ctx.Value(exportBaseURLKey{}).(string); ok && b != "" {
 		effectiveBaseURL = b
 	}
-	// now は読者に見せる記事を決める時刻。添付資料と記事の一覧を同じ時刻で絞る。
-	now := s.now().UTC()
+	// now は読者に見せる記事を決める、書き出しを始めた時刻。文脈に入れて内部要求（saveURL）にも渡し（nowFor）、
+	// 添付資料・記事の一覧・書き出すページ・検索用インデックスをすべて同じ時刻で絞る。
+	now := s.nowFor(ctx)
+	ctx = context.WithValue(ctx, exportNowKey{}, now)
 	// 多言語対応を OFF にしたサイト（isMultilingualEnabled）では、公開サーバーと同じく英語のページ（/en 以下）を書き出さない。
-	multilingual := s.isMultilingualEnabled()
+	langs := []string{"ja"}
+	if s.isMultilingualEnabled() {
+		langs = append(langs, "en")
+	}
 	// 添付資料は、ページの中のリンクを書き換えるため先に予定を決め、ページを書き出したあとでコピーする。
 	attachments, err := s.planAttachmentExport(ctx, now)
 	if err != nil {
@@ -548,38 +566,10 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 		return nil
 	}
 
-	// 5. トップページ・フィード・サイトマップの書き出し
-	if err := saveURL("/", filepath.Join(outDir, "index.html")); err != nil {
-		return fmt.Errorf("export: index.html: %w", err)
-	}
-	if err := saveURL("/feed.xml", filepath.Join(outDir, "feed.xml")); err != nil {
-		return fmt.Errorf("export: feed.xml: %w", err)
-	}
-	if err := saveURL("/sitemap.xml", filepath.Join(outDir, "sitemap.xml")); err != nil {
-		return fmt.Errorf("export: sitemap.xml: %w", err)
-	}
-	if err := saveURL("/llms.txt", filepath.Join(outDir, "llms.txt")); err != nil {
-		return fmt.Errorf("export: llms.txt: %w", err)
-	}
-	if err := saveURL("/llms-full.txt", filepath.Join(outDir, "llms-full.txt")); err != nil {
-		return fmt.Errorf("export: llms-full.txt: %w", err)
-	}
-	if err := saveURL("/robots.txt", filepath.Join(outDir, "robots.txt")); err != nil {
-		return fmt.Errorf("export: robots.txt: %w", err)
-	}
-	if err := saveURL("/manifest.json", filepath.Join(outDir, "manifest.json")); err != nil {
-		return fmt.Errorf("export: manifest.json: %w", err)
-	}
-	if err := saveURL("/sw.js", filepath.Join(outDir, "sw.js")); err != nil {
-		return fmt.Errorf("export: sw.js: %w", err)
-	}
-	// サイト内検索は、検索用インデックスをブラウザで絞り込むページにする（静的ホスティングでは /search が /search/ になる）。
-	if err := saveURL("/search", filepath.Join(outDir, "search", "index.html")); err != nil {
-		return fmt.Errorf("export: search/index.html: %w", err)
-	}
-	if multilingual {
-		if err := saveURL("/en/search", filepath.Join(outDir, "en", "search", "index.html")); err != nil {
-			return fmt.Errorf("export: en search/index.html: %w", err)
+	// 5. フィード・サイトマップなど、サイトに1つずつのファイルの書き出し
+	for _, f := range []string{"/feed.xml", "/sitemap.xml", "/llms.txt", "/llms-full.txt", "/robots.txt", "/manifest.json", "/sw.js"} {
+		if err := saveURL(f, filepath.Join(outDir, strings.TrimPrefix(f, "/"))); err != nil {
+			return fmt.Errorf("export: %s: %w", strings.TrimPrefix(f, "/"), err)
 		}
 	}
 	if err := s.writeSearchIndex(ctx, filepath.Join(outDir, filepath.FromSlash(strings.TrimPrefix(searchIndexPath, "/")))); err != nil {
@@ -587,10 +577,14 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 	}
 	rep.FilesCount++
 
-	// 5.8 静的ホスティング（Cloudflare Pages / Netlify 等）向けの _headers ファイル出力
+	// 5.8 静的ホスティング（Cloudflare Pages / Netlify 等）向けの _headers ファイル出力。カスタムテーマのファイルと
+	// アップロードした画像（SVG を含む）には、公開サーバー（handleCustomThemeAsset・uploadCSPMiddleware）と同じ sandbox の
+	// CSP を付ける。ホスティングは当てはまる規則のヘッダーをすべて付ける（同じ名前は2つの方針になり、どちらも効く）。
 	csp := buildPublicCSP(string(s.getAnalyticsTag()))
 	headersContent := "/*\n  Content-Security-Policy: " + csp + "\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: SAMEORIGIN\n  Referrer-Policy: strict-origin-when-cross-origin\n" +
-		"/api-data/*.json\n  Content-Type: application/json; charset=utf-8\n"
+		"/api-data/*.json\n  Content-Type: application/json; charset=utf-8\n" +
+		CustomThemeURLPrefix + "*\n  Content-Security-Policy: " + customThemeAssetCSP + "\n" +
+		UploadURLPrefix + "*\n  Content-Security-Policy: " + uploadCSP + "\n"
 	if err := os.WriteFile(filepath.Join(outDir, "_headers"), []byte(headersContent), 0644); err != nil {
 		return fmt.Errorf("export: _headers: %w", err)
 	}
@@ -601,263 +595,20 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 		return fmt.Errorf("export: headless data: %w", err)
 	}
 
-	// savePagedLang は一覧 listPath の2ページ目以降を言語ごとに dirParts/page/N/index.html に書き出す。
-	savePagedLang := func(listPath string, categoryID int64, lang string, dirParts ...string) error {
-		total, err := s.publishedPostCountByLang(ctx, categoryID, lang)
-		if err != nil {
-			return err
-		}
-		for n := 2; n <= (total+publicPerPage-1)/publicPerPage; n++ {
-			dest, err := safeSubpath(outDir, append(dirParts, "page", strconv.Itoa(n), "index.html")...)
-			if err != nil {
-				return err
-			}
-			if err := saveURL(pagedURL(listPath, n), dest); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	// savePaged は一覧 listPath（1ページ目は dirParts/index.html）の2ページ目以降を、公開サーバーと同じ URL
-	// （pagedURL: <listPath>/page/N）で開ける dirParts/page/N/index.html に書き出す。
-	savePaged := func(listPath string, categoryID int64, dirParts ...string) error {
-		return savePagedLang(listPath, categoryID, "ja", dirParts...)
-	}
-
-	// 記事の一覧（/articles）は、全ページを書き出す。
-	if err := saveURL(articlesListPath, filepath.Join(outDir, "articles", "index.html")); err != nil {
-		return fmt.Errorf("export: articles/index.html: %w", err)
-	}
-	if err := savePaged(articlesListPath, 0, "articles"); err != nil {
-		return fmt.Errorf("export: articles list pages: %w", err)
-	}
-
-	// 5.5 英語トップページ・英語記事一覧の書き出し
-	if multilingual {
-		if err := saveURL("/en", filepath.Join(outDir, "en", "index.html")); err != nil {
-			return fmt.Errorf("export: en index.html: %w", err)
-		}
-		if err := saveURL("/en/articles", filepath.Join(outDir, "en", "articles", "index.html")); err != nil {
-			return fmt.Errorf("export: en articles/index.html: %w", err)
-		}
-		if err := savePagedLang("/en/articles", 0, "en", "en", "articles"); err != nil {
-			return fmt.Errorf("export: en articles list pages: %w", err)
-		}
-	}
-
-	// 6. 公開中の記事を抽出して個別ページを出力
-	// 予約中の記事（公開日時が未来）は、公開サイトと同じく publishedCondition で除く。
-	var slugs []string
-	err = s.db.SelectContext(ctx, &slugs, `
-		SELECT a.slug FROM articles a
-		WHERE a.kind = ? AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL) AND `+publishedCondition+`
-		ORDER BY julianday(a.published_at) DESC
-	`, article.KindPost, article.StatusPublished, now)
-	if err != nil {
-		return fmt.Errorf("export: list published articles: %w", err)
-	}
-
-	for _, slug := range slugs {
-		dest, err := safeSubpath(outDir, "articles", slug, "index.html")
-		if err != nil {
-			return fmt.Errorf("export: invalid article slug %q: %w", slug, err)
-		}
-		if err := saveURL("/articles/"+slug, dest); err != nil {
-			return fmt.Errorf("export: article %q: %w", slug, err)
-		}
-		rep.ArticlesCount++
-	}
-
-	// 6.2 英語公開記事を抽出して /en/articles/<slug>/index.html に出力（多言語対応が OFF なら書き出さない）
-	var enSlugs []string
-	if multilingual {
-		err = s.db.SelectContext(ctx, &enSlugs, `
-		SELECT a.slug FROM articles a
-		WHERE a.kind = ? AND a.lang = 'en' AND `+publishedCondition+`
-		ORDER BY julianday(a.published_at) DESC
-	`, article.KindPost, article.StatusPublished, now)
-		if err != nil {
-			return fmt.Errorf("export: list published en articles: %w", err)
-		}
-	}
-	for _, slug := range enSlugs {
-		dest, err := safeSubpath(outDir, "en", "articles", slug, "index.html")
-		if err != nil {
-			return fmt.Errorf("export: invalid en article slug %q: %w", slug, err)
-		}
-		if err := saveURL("/en/articles/"+slug, dest); err != nil {
-			return fmt.Errorf("export: en article %q: %w", slug, err)
-		}
-		rep.ArticlesCount++
-	}
-
-	// 6.5 公開中の固定ページを /<slug>/index.html に出力。予約語（articles・static など）はページのスラッグに
-	// 使えないため、記事・アセットの出力先とは重ならない。
-	var pageSlugs []string
-	err = s.db.SelectContext(ctx, &pageSlugs, `
-		SELECT a.slug FROM articles a
-		WHERE a.kind = ? AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL) AND `+publishedCondition+`
-		ORDER BY julianday(a.published_at) DESC
-	`, article.KindPage, article.StatusPublished, now)
-	if err != nil {
-		return fmt.Errorf("export: list published pages: %w", err)
-	}
-	front, err := s.frontPageSlug(ctx)
+	// 6. 言語ごとのページ（日本語は /、英語は /en 以下）の書き出し。トップに出すページとトップの新着記事の絞り込みは、
+	// 公開サーバーのトップ・固定ページ（publicFrontPage・handlePublicPage）と同じ frontPageSlugs・frontListCategory で決め、
+	// 公開サーバーが転送（302）するページ送りを書き出そうとしない。
+	fronts, err := s.frontPageSlugs(ctx)
 	if err != nil {
 		return fmt.Errorf("export: front page: %w", err)
 	}
-	var frontGroupID string
-	var hasEnFront bool
-	if front != "" {
-		_ = s.db.GetContext(ctx, &frontGroupID, `SELECT COALESCE(NULLIF(translation_group_id, ''), id) FROM articles WHERE slug = ? AND kind = ?`, front, article.KindPage)
-		if frontGroupID != "" {
-			var count int
-			_ = s.db.GetContext(ctx, &count, `SELECT COUNT(*) FROM articles WHERE translation_group_id = ? AND lang = 'en' AND kind = ? AND `+publishedCondition, frontGroupID, article.KindPage, now)
-			if count > 0 {
-				hasEnFront = true
-			}
-		}
-	}
-	// トップに固定ページを出さないサイトは、トップの新着記事にもページ送り（/page/N）がある。
-	if front == "" {
-		categoryID := int64(0)
-		st := s.loadSiteStructure(ctx)
-		if len(st.FrontSections) == 1 && st.FrontSections[0].Type == FrontSectionArticleList && st.FrontSections[0].ArticleTag != "" {
-			categoryID, err = s.articleTagCategoryID(st.FrontSections[0].ArticleTag)
-			if err != nil {
-				return fmt.Errorf("export: front article tag: %w", err)
-			}
-		}
-		if err := savePaged("/", categoryID); err != nil {
-			return fmt.Errorf("export: front list pages: %w", err)
-		}
-	}
-	// 英語フロント固定ページが存在しない場合は、英語トップ新着一覧のページ送り（/en/page/N）を書き出す。
-	if multilingual && !hasEnFront {
-		categoryID := int64(0)
-		st := s.loadSiteStructure(ctx)
-		if len(st.FrontSections) == 1 && st.FrontSections[0].Type == FrontSectionArticleList && st.FrontSections[0].ArticleTag != "" {
-			categoryID, err = s.articleTagCategoryID(st.FrontSections[0].ArticleTag)
-			if err != nil {
-				return fmt.Errorf("export: English front article tag: %w", err)
-			}
-		}
-		if err := savePagedLang("/en", categoryID, "en", "en"); err != nil {
-			return fmt.Errorf("export: en front list pages: %w", err)
-		}
-	}
-	for _, slug := range pageSlugs {
-		if article.IsReservedPageSlug(slug) {
-			return fmt.Errorf("export: page slug %q is reserved", slug)
-		}
-		dest, err := safeSubpath(outDir, slug, "index.html")
-		if err != nil {
-			return fmt.Errorf("export: invalid page slug %q: %w", slug, err)
-		}
-		// トップに出しているページは公開サーバーと同じく / が唯一の URL。静的ホスティングでは転送を設定できないため、
-		// 古いリンクを / へ送る転送用の HTML を置く。
-		if slug == front {
-			if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
-				return fmt.Errorf("export: page %q: %w", slug, err)
-			}
-			if err := os.WriteFile(dest, []byte(s.frontRedirectStub(effectiveBaseURL)), 0644); err != nil {
-				return fmt.Errorf("export: page %q: %w", slug, err)
-			}
-			rep.PagesCount++
-			continue
-		}
-		if err := saveURL(pagePath(slug), dest); err != nil {
-			return fmt.Errorf("export: page %q: %w", slug, err)
-		}
-	}
-
-	// 6.7 英語公開固定ページを /en/<slug>/index.html に出力（多言語対応が OFF なら書き出さない）
-	var enPageSlugs []string
-	if multilingual {
-		err = s.db.SelectContext(ctx, &enPageSlugs, `
-		SELECT a.slug FROM articles a
-		WHERE a.kind = ? AND a.lang = 'en' AND `+publishedCondition+`
-		ORDER BY julianday(a.published_at) DESC
-	`, article.KindPage, article.StatusPublished, now)
-		if err != nil {
-			return fmt.Errorf("export: list published en pages: %w", err)
-		}
-	}
-	for _, slug := range enPageSlugs {
-		if article.IsReservedPageSlug(slug) {
-			return fmt.Errorf("export: en page slug %q is reserved", slug)
-		}
-		dest, err := safeSubpath(outDir, "en", slug, "index.html")
-		if err != nil {
-			return fmt.Errorf("export: invalid en page slug %q: %w", slug, err)
-		}
-		var pageGroupID string
-		_ = s.db.GetContext(ctx, &pageGroupID, `SELECT COALESCE(NULLIF(translation_group_id, ''), id) FROM articles WHERE slug = ? AND kind = ? AND lang = 'en'`, slug, article.KindPage)
-		if slug == front || (frontGroupID != "" && pageGroupID == frontGroupID) {
-			if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
-				return fmt.Errorf("export: en page %q: %w", slug, err)
-			}
-			if err := os.WriteFile(dest, []byte(s.frontRedirectStubLang("/en/", "en", effectiveBaseURL)), 0644); err != nil {
-				return fmt.Errorf("export: en page %q: %w", slug, err)
-			}
-			rep.PagesCount++
-			continue
-		}
-		if err := saveURL("/en/"+slug, dest); err != nil {
-			return fmt.Errorf("export: en page %q: %w", slug, err)
-		}
-		rep.PagesCount++
-	}
-
-	// 7. 公開記事を持つカテゴリを抽出してカテゴリ一覧ページを出力
-	var cats []struct {
-		ID   int64  `db:"id"`
-		Slug string `db:"slug"`
-	}
-	err = s.db.SelectContext(ctx, &cats, `
-		SELECT c.id, c.slug FROM categories c
-		WHERE EXISTS (
-			SELECT 1 FROM articles a
-			WHERE a.category_id = c.id
-			  AND `+postKindCondition+`
-			  AND `+publishedCondition+`
-		)
-		ORDER BY c.id
-	`, article.StatusPublished, now)
+	frontCategory, err := s.frontListCategory(s.loadSiteStructure(ctx))
 	if err != nil {
-		return fmt.Errorf("export: list categories: %w", err)
+		return fmt.Errorf("export: front article tag: %w", err)
 	}
-
-	for _, cat := range cats {
-		dest, err := safeSubpath(outDir, "categories", cat.Slug, "index.html")
-		if err != nil {
-			return fmt.Errorf("export: invalid category slug %q: %w", cat.Slug, err)
-		}
-		if err := saveURL("/categories/"+cat.Slug, dest); err != nil {
-			return fmt.Errorf("export: category %q: %w", cat.Slug, err)
-		}
-		if err := savePaged(categoryPath(cat.Slug), cat.ID, "categories", cat.Slug); err != nil {
-			return fmt.Errorf("export: category %q pages: %w", cat.Slug, err)
-		}
-		if !multilingual {
-			continue
-		}
-		countEn, err := s.publishedPostCountByLang(ctx, cat.ID, "en")
-		if err != nil {
-			return fmt.Errorf("export: category %q en count: %w", cat.Slug, err)
-		}
-		if countEn > 0 {
-			enDest, err := safeSubpath(outDir, "en", "categories", cat.Slug, "index.html")
-			if err != nil {
-				return fmt.Errorf("export: invalid en category slug %q: %w", cat.Slug, err)
-			}
-			if err := saveURL("/en/categories/"+cat.Slug, enDest); err != nil {
-				return fmt.Errorf("export: en category %q: %w", cat.Slug, err)
-			}
-			if err := savePagedLang("/en/categories/"+cat.Slug, cat.ID, "en", "en", "categories", cat.Slug); err != nil {
-				return fmt.Errorf("export: en category %q pages: %w", cat.Slug, err)
-			}
+	for _, lang := range langs {
+		if err := s.exportLangPages(ctx, outDir, lang, fronts.forLang(lang), frontCategory, effectiveBaseURL, saveURL, rep); err != nil {
+			return err
 		}
 	}
 
@@ -872,28 +623,137 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 	return nil
 }
 
-// publishedPostCountByLang は指定言語の一覧に並ぶ公開記事の件数を返す。
-func (s *Server) publishedPostCountByLang(ctx context.Context, categoryID int64, lang string) (int, error) {
-	where := postKindCondition + ` AND ` + publishedCondition
+// exportLangPages は言語 lang のページ一式（トップ・検索ページ・記事の一覧・記事・固定ページ・カテゴリページと、一覧の
+// ページ送り）を outDir に書き出す。英語は en/ の下に置く。front は lang のトップに出す固定ページのスラッグ（無ければ空で、
+// トップは frontCategory の新着記事の一覧）。一覧のページ数とカテゴリページを書き出す条件は、公開サーバーの一覧と同じ
+// publicListCondition で決める（publishedPostCountByLang・publicCategoriesByLang）。saveURL は内部要求の応答を書き出す。
+func (s *Server) exportLangPages(ctx context.Context, outDir, lang, front string, frontCategory int64, baseURL string,
+	saveURL func(urlPath, targetFile string) error, rep *ExportReport) error {
+	prefix := langPathPrefix(lang)
+	var root []string
+	label := ""
 	if lang == "en" {
-		where += ` AND a.lang = 'en'`
-	} else {
-		where += ` AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL)`
+		root, label = []string{"en"}, "en "
 	}
-	args := []any{article.StatusPublished, s.now().UTC()}
-	if categoryID != 0 {
-		where += ` AND a.category_id = ?`
-		args = append(args, categoryID)
+	// dest は言語のフォルダ（英語は en/）の下の parts/index.html を、書き出し先の中に収まると確かめて返す。
+	dest := func(parts ...string) (string, error) {
+		return safeSubpath(outDir, append(append(slices.Clone(root), parts...), "index.html")...)
 	}
-	var total int
-	err := s.db.GetContext(ctx, &total, `SELECT COUNT(*) FROM articles a WHERE `+where, args...)
-	return total, err
-}
+	// savePages は一覧 listPath（1ページ目は parts/index.html）の全ページを、公開サーバーと同じ URL（pagedURL:
+	// <listPath>/page/N）で開ける parts/page/N/index.html に書き出す。
+	savePages := func(listPath string, categoryID int64, parts ...string) error {
+		total, err := s.publishedPostCountByLang(ctx, categoryID, lang)
+		if err != nil {
+			return err
+		}
+		for n := 1; n == 1 || n <= (total+publicPerPage-1)/publicPerPage; n++ {
+			sub := parts
+			if n > 1 {
+				sub = append(slices.Clone(parts), "page", strconv.Itoa(n))
+			}
+			target, err := dest(sub...)
+			if err != nil {
+				return err
+			}
+			if err := saveURL(pagedURL(listPath, n), target); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	// saveStub はトップに出しているページの target に、トップへ転送する HTML を置く。公開サーバーはそのページを
+	// トップへ転送（302）するが、静的ホスティングでは転送を設定できないため。
+	saveStub := func(target string) error {
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(target, []byte(s.frontRedirectStub(lang, baseURL)), 0644); err != nil {
+			return err
+		}
+		rep.PagesCount++
+		return nil
+	}
 
-// publishedPostCount は一覧（トップ・記事の一覧・カテゴリ）に並ぶ日本語公開記事の件数を返す。categoryID が 0 なら全カテゴリ。
-// 条件は listPublic と同じ。
-func (s *Server) publishedPostCount(ctx context.Context, categoryID int64) (int, error) {
-	return s.publishedPostCountByLang(ctx, categoryID, "ja")
+	// トップ。固定ページを出さないトップは新着記事の一覧で、ページ送り（/page/N）がある。
+	if front != "" {
+		target, err := dest()
+		if err != nil {
+			return err
+		}
+		if err := saveURL(prefix+"/", target); err != nil {
+			return fmt.Errorf("export: %sindex.html: %w", label, err)
+		}
+	} else if err := savePages(prefix+"/", frontCategory); err != nil {
+		return fmt.Errorf("export: %sfront list pages: %w", label, err)
+	}
+	// サイト内検索は、検索用インデックスをブラウザで絞り込むページにする（静的ホスティングでは /search が /search/ になる）。
+	target, err := dest("search")
+	if err != nil {
+		return err
+	}
+	if err := saveURL(prefix+"/search", target); err != nil {
+		return fmt.Errorf("export: %ssearch/index.html: %w", label, err)
+	}
+	if err := savePages(prefix+articlesListPath, 0, "articles"); err != nil {
+		return fmt.Errorf("export: %sarticles list pages: %w", label, err)
+	}
+
+	// 公開中の記事・固定ページ。予約中の記事（公開日時が未来）は、公開サイトと同じく publishedCondition で除く。
+	// 予約語（articles・static など）は固定ページのスラッグに使えないため、記事・アセットの出力先とは重ならない。
+	var items []struct {
+		Slug string       `db:"slug"`
+		Kind article.Kind `db:"kind"`
+	}
+	if err := s.db.SelectContext(ctx, &items, `SELECT a.slug, a.kind FROM articles a
+		WHERE a.kind IN (?, ?) AND `+pageNavLangCondition(lang)+` AND `+publishedCondition+`
+		ORDER BY julianday(a.published_at) DESC, a.id`, article.KindPost, article.KindPage, article.StatusPublished, s.nowFor(ctx)); err != nil {
+		return fmt.Errorf("export: list published %sarticles: %w", label, err)
+	}
+	for _, it := range items {
+		if it.Kind == article.KindPost {
+			target, err := dest("articles", it.Slug)
+			if err != nil {
+				return fmt.Errorf("export: invalid %sarticle slug %q: %w", label, it.Slug, err)
+			}
+			if err := saveURL(prefix+articlePath(it.Slug), target); err != nil {
+				return fmt.Errorf("export: %sarticle %q: %w", label, it.Slug, err)
+			}
+			rep.ArticlesCount++
+			continue
+		}
+		if article.IsReservedPageSlug(it.Slug) {
+			return fmt.Errorf("export: %spage slug %q is reserved", label, it.Slug)
+		}
+		target, err := dest(it.Slug)
+		if err != nil {
+			return fmt.Errorf("export: invalid %spage slug %q: %w", label, it.Slug, err)
+		}
+		// トップに出しているページは公開サーバーと同じくトップが唯一の URL。古いリンクをトップへ送る転送用の HTML を置く。
+		if it.Slug == front {
+			if err := saveStub(target); err != nil {
+				return fmt.Errorf("export: %spage %q: %w", label, it.Slug, err)
+			}
+			continue
+		}
+		if err := saveURL(prefix+pagePath(it.Slug), target); err != nil {
+			return fmt.Errorf("export: %spage %q: %w", label, it.Slug, err)
+		}
+	}
+
+	// その言語の公開記事があるカテゴリのページ（ナビゲーション・言語の切り替えが指すものと同じ）。
+	cats, err := s.publicCategoriesByLang(ctx, lang)
+	if err != nil {
+		return fmt.Errorf("export: list %scategories: %w", label, err)
+	}
+	for _, cat := range cats {
+		if _, err := dest("categories", cat.Slug); err != nil {
+			return fmt.Errorf("export: invalid %scategory slug %q: %w", label, cat.Slug, err)
+		}
+		if err := savePages(cat.Path(lang), cat.ID, "categories", cat.Slug); err != nil {
+			return fmt.Errorf("export: %scategory %q: %w", label, cat.Slug, err)
+		}
+	}
+	return nil
 }
 
 // searchIndexEntry は検索用インデックス（/search-index.json）の1件。static-search.js が読む。
@@ -914,14 +774,14 @@ type searchIndexEntry struct {
 
 // writeSearchIndex は公開中で公開日時を迎えた記事・ページの検索用インデックスを dest に書き出す。新しい順に並べる。
 func (s *Server) writeSearchIndex(ctx context.Context, dest string) error {
-	front, err := s.frontPageSlug(ctx)
+	fronts, err := s.frontPageSlugs(ctx)
 	if err != nil {
 		return err
 	}
 	var items []publicArticle
 	// 多言語対応が OFF なら、開けない英語の記事・ページを検索の対象にしない。
 	if err := s.db.SelectContext(ctx, &items, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+publishedCondition+
-		s.enExcludedCondition()+` ORDER BY julianday(a.published_at) DESC, a.id`, article.StatusPublished, s.now().UTC()); err != nil {
+		s.enExcludedCondition()+` ORDER BY julianday(a.published_at) DESC, a.id`, article.StatusPublished, s.nowFor(ctx)); err != nil {
 		return err
 	}
 	index := struct {
@@ -944,7 +804,7 @@ func (s *Server) writeSearchIndex(ctx context.Context, dest string) error {
 		}
 		index.Articles = append(index.Articles, searchIndexEntry{
 			Title:     a.Title,
-			URL:       publicURLPath(a.Kind, a.Slug, front, a.Lang),
+			URL:       publicURLPath(a.Kind, a.Slug, fronts.forLang(a.Lang), a.Lang),
 			Kind:      string(a.Kind),
 			Lang:      itemLang,
 			Category:  a.CategoryName,
@@ -963,23 +823,15 @@ func (s *Server) writeSearchIndex(ctx context.Context, dest string) error {
 	return os.WriteFile(dest, data, 0644)
 }
 
-// frontRedirectStub はトップに出しているページの /<slug>/index.html に置く、/ へ転送する HTML を返す。
-// 検索エンジンには登録させず、正規 URL を / と伝える。
-func (s *Server) frontRedirectStub(baseURL ...string) string {
-	return s.frontRedirectStubLang("/", "ja", baseURL...)
-}
-
-// frontRedirectStubLang はトップに出しているページの言語別 /<slug>/index.html に置く、targetURL へ転送する HTML を返す。
-func (s *Server) frontRedirectStubLang(targetURL, lang string, baseURL ...string) string {
-	if lang == "" {
+// frontRedirectStub は言語 lang のトップに出しているページの /<slug>/index.html（英語は /en/<slug>/index.html）に置く、
+// そのトップ（/ か /en/）へ転送する HTML を返す。検索エンジンには登録させず、正規 URL を公開サイト URL baseURL のトップと伝える。
+func (s *Server) frontRedirectStub(lang, baseURL string) string {
+	targetURL := langPathPrefix(lang) + "/"
+	if lang != "en" {
 		lang = "ja"
 	}
-	base := s.getBaseURL()
-	if len(baseURL) > 0 && baseURL[0] != "" {
-		base = baseURL[0]
-	}
-	canonical := html.EscapeString(base + targetURL)
-	name := html.EscapeString(s.getSiteName())
+	canonical := html.EscapeString(baseURL + targetURL)
+	name := html.EscapeString(s.siteNameFor(lang))
 	return `<!DOCTYPE html>
 <html lang="` + lang + `">
 <head>

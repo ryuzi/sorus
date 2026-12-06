@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -222,6 +223,7 @@ type galleryTemplateData struct {
 
 // publicCategory はナビゲーションとカテゴリページに出すカテゴリ。
 type publicCategory struct {
+	ID          int64  `db:"id"`
 	Name        string `db:"name"`
 	Slug        string `db:"slug"`
 	Description string `db:"description"`
@@ -505,6 +507,68 @@ func currentLang(c echo.Context) string {
 	return "ja"
 }
 
+// langPathPrefix は言語 lang の公開ページの URL のパスの前置き（英語は /en、日本語は空）。
+func langPathPrefix(lang string) string {
+	if lang == "en" {
+		return "/en"
+	}
+	return ""
+}
+
+// langAlternates は日本語のページ jaPath と英語のページ enPath の、言語の切り替え（Translations）と hreflang（base からの
+// 絶対 URL。x-default は日本語、無ければ英語）を返す。空のパスの言語はページが無いものとして、切り替えでは選べない表示に
+// し、hreflang に載せない（静的エクスポートが書き出さないページを指さない）。
+func langAlternates(base, jaPath, enPath string) ([]PublicTranslation, []HreflangTag) {
+	var trans []PublicTranslation
+	var tags []HreflangTag
+	for _, l := range []struct{ lang, title, path string }{{"ja", "日本語", jaPath}, {"en", "English", enPath}} {
+		trans = append(trans, PublicTranslation{Lang: l.lang, URL: l.path, Title: l.title, Available: l.path != ""})
+		if l.path != "" {
+			tags = append(tags, HreflangTag{Lang: l.lang, URL: base + l.path})
+		}
+	}
+	if len(tags) > 0 {
+		tags = append(tags, HreflangTag{Lang: "x-default", URL: tags[0].URL})
+	}
+	return trans, tags
+}
+
+// publicFrontPage は言語 lang のトップ（/ か /en/）に出す固定ページを返す。トップに出すページの判定は frontPageSlugs
+// （サイトマップ・アクセス解析と同じ）で、静的エクスポートもこの判定でトップのページ送りと転送用の HTML を決める。
+// lang のトップに出すページが無ければ ok=false で、そのトップは新着記事の一覧（ページ送りあり）になる。
+func (s *Server) publicFrontPage(ctx context.Context, lang string) (publicArticle, bool, error) {
+	fronts, err := s.frontPageSlugs(ctx)
+	if err != nil {
+		return publicArticle{}, false, err
+	}
+	slug := fronts.forLang(lang)
+	if slug == "" {
+		return publicArticle{}, false, nil
+	}
+	// frontPageSlugs は日本語のトップに、言語を問わずスラッグの一致する公開中の固定ページを選ぶため、同じ条件で lang を優先して読む。
+	var a publicArticle
+	err = s.db.GetContext(ctx, &a, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE a.slug = ? AND a.kind = ? AND `+publishedCondition+
+		` ORDER BY CASE WHEN COALESCE(NULLIF(a.lang, ''), 'ja') = ? THEN 0 ELSE 1 END LIMIT 1`,
+		slug, article.KindPage, article.StatusPublished, s.nowFor(ctx), lang)
+	if errors.Is(err, sql.ErrNoRows) {
+		return publicArticle{}, false, nil
+	}
+	if err != nil {
+		return publicArticle{}, false, err
+	}
+	return a, true, nil
+}
+
+// frontListCategory はトップに固定ページを出さないときの、トップの新着記事（とそのページ送り /page/N）のカテゴリを返す。
+// トップが記事の一覧のセクション1つだけで、そのセクションが表示する記事（article_tag）を決めていればそのカテゴリ、それ以外は
+// 0（全カテゴリ）。公開サーバーのトップ（publicIndex）と静的エクスポートのページ送りの書き出しが共有する。
+func (s *Server) frontListCategory(st SiteStructure) (int64, error) {
+	if len(st.FrontSections) == 1 && st.FrontSections[0].Type == FrontSectionArticleList && st.FrontSections[0].ArticleTag != "" {
+		return s.articleTagCategoryID(st.FrontSections[0].ArticleTag)
+	}
+	return 0, nil
+}
+
 // handlePublicIndex は最新の公開記事一覧（トップページ）を返す。
 // ?category=<slug> はカテゴリページへ恒久的に転送し、正規 URL を1つにする。
 func (s *Server) handlePublicIndex(c echo.Context) error {
@@ -525,22 +589,12 @@ func (s *Server) handlePublicIndex(c echo.Context) error {
 
 // publicIndex はトップページの pageNum ページ目を返す。2ページ目以降は /page/N（旧形式の /?page=N も同じ内容）。
 func (s *Server) publicIndex(c echo.Context, pageNum int) error {
+	ctx := c.Request().Context()
 	lang := currentLang(c)
-	st := s.loadSiteStructure(c.Request().Context())
-	front, hasFront, err := s.frontPage(st)
+	st := s.loadSiteStructure(ctx)
+	front, hasFront, err := s.publicFrontPage(ctx, lang)
 	if err != nil {
 		return err
-	}
-	if hasFront && lang == "en" {
-		var enFront publicArticle
-		err := s.db.Get(&enFront, `SELECT `+publicArticleColumns+publicArticleFrom+
-			`WHERE a.translation_group_id = ? AND a.lang = 'en' AND `+publishedCondition,
-			front.TranslationGroupID, article.StatusPublished, s.now().UTC())
-		if err == nil {
-			front = enFront
-		} else {
-			hasFront = false
-		}
 	}
 	topPath := "/"
 	articlesPath := articlesListPath
@@ -562,12 +616,9 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 		pg       pagination
 	)
 	if !hasFront {
-		categoryID := int64(0)
-		if len(st.FrontSections) == 1 && st.FrontSections[0].Type == FrontSectionArticleList && st.FrontSections[0].ArticleTag != "" {
-			categoryID, err = s.articleTagCategoryID(st.FrontSections[0].ArticleTag)
-			if err != nil {
-				return err
-			}
+		categoryID, err := s.frontListCategory(st)
+		if err != nil {
+			return err
 		}
 		articles, pg, err = s.listPublic(c, categoryID, "", pageNum, basePath)
 		if err != nil {
@@ -581,16 +632,12 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 	canonical := pagedURL(base+topPath, pageNum)
 	p := s.newPublicPage("", s.getSiteDescription(), canonical)
 	p.Lang = lang
-	if s.hasPublishedEnContent() {
-		p.Translations = []PublicTranslation{
-			{Lang: "ja", URL: "/", Title: "日本語", Available: true},
-			{Lang: "en", URL: "/en/", Title: "English", Available: true},
-		}
-		p.Hreflangs = []HreflangTag{
-			{Lang: "ja", URL: base + "/"},
-			{Lang: "en", URL: base + "/en/"},
-			{Lang: "x-default", URL: base + "/"},
-		}
+	hasEn, err := s.hasPublishedEnContent(ctx)
+	if err != nil {
+		return err
+	}
+	if hasEn {
+		p.Translations, p.Hreflangs = langAlternates(base, "/", "/en/")
 	}
 	searchTarget := base + "/search?q={search_term_string}"
 	if lang == "en" {
@@ -678,6 +725,7 @@ func (s *Server) handlePublicArticles(c echo.Context) error {
 
 // publicArticles は記事の一覧の pageNum ページ目を返す。2ページ目以降は /articles/page/N（旧形式の ?page=N も同じ内容）。
 func (s *Server) publicArticles(c echo.Context, pageNum int) error {
+	ctx := c.Request().Context()
 	lang := currentLang(c)
 	articlesPath := articlesListPath
 	if lang == "en" {
@@ -694,7 +742,7 @@ func (s *Server) publicArticles(c echo.Context, pageNum int) error {
 		Slug string `db:"slug"`
 	}
 	if slug := strings.TrimSpace(c.QueryParam("category")); slug != "" {
-		err := s.db.Get(&cat, `SELECT id, name, slug FROM categories WHERE slug = ?`, slug)
+		err := s.db.GetContext(ctx, &cat, `SELECT id, name, slug FROM categories WHERE slug = ?`, slug)
 		if errors.Is(err, sql.ErrNoRows) {
 			return echo.ErrNotFound
 		}
@@ -711,7 +759,7 @@ func (s *Server) publicArticles(c echo.Context, pageNum int) error {
 		return echo.ErrNotFound
 	}
 	base := s.baseURL(c)
-	st := s.loadSiteStructure(c.Request().Context())
+	st := s.loadSiteStructure(ctx)
 	title := articlesLabels(st, lang).Label
 	desc := title + " | " + s.getSiteName()
 	if lang == "en" {
@@ -721,16 +769,12 @@ func (s *Server) publicArticles(c echo.Context, pageNum int) error {
 	p := s.newPublicPage(title, desc, canonical)
 	p.structure = &st
 	p.Lang = lang
-	if s.hasPublishedEnContent() {
-		p.Translations = []PublicTranslation{
-			{Lang: "ja", URL: articlesListPath, Title: "日本語", Available: true},
-			{Lang: "en", URL: "/en" + articlesListPath, Title: "English", Available: true},
-		}
-		p.Hreflangs = []HreflangTag{
-			{Lang: "ja", URL: base + articlesListPath},
-			{Lang: "en", URL: base + "/en" + articlesListPath},
-			{Lang: "x-default", URL: base + articlesListPath},
-		}
+	hasEn, err := s.hasPublishedEnContent(ctx)
+	if err != nil {
+		return err
+	}
+	if hasEn {
+		p.Translations, p.Hreflangs = langAlternates(base, articlesListPath, "/en"+articlesListPath)
 	}
 	if pageNum > 1 {
 		if lang == "en" {
@@ -755,10 +799,17 @@ func (s *Server) publicArticles(c echo.Context, pageNum int) error {
 		AllCategoriesURL: articlesFilterURL(articlesPath, "", year),
 		AllYearsURL:      articlesFilterURL(articlesPath, cat.Slug, ""),
 	}
-	if data.ArchiveYears, data.TotalArchiveCount, err = s.publicArchiveYears(c, articlesPath, cat.ID, cat.Slug, year); err != nil {
+	if data.Categories, data.CategoryTotal, err = s.publicArchiveCategories(c, articlesPath, cat.Slug, cat.Name, year); err != nil {
 		return err
 	}
-	if data.Categories, data.CategoryTotal, err = s.publicArchiveCategories(c, articlesPath, cat.Slug, cat.Name, year); err != nil {
+	if isStaticExport(c) {
+		// 静的に書き出したサイトはクエリ（?category=・?year=）を読めない。年の絞り込みは出さず、カテゴリの絞り込みは
+		// 書き出したカテゴリページへのリンクにする（並ぶのは表示言語の公開記事があるカテゴリで、静的エクスポートが
+		// カテゴリページを書き出す publicCategoriesByLang と同じ条件）。
+		for i := range data.Categories {
+			data.Categories[i].URL = publicCategory{Slug: data.Categories[i].Slug}.Path(lang)
+		}
+	} else if data.ArchiveYears, data.TotalArchiveCount, err = s.publicArchiveYears(c, articlesPath, cat.ID, cat.Slug, year); err != nil {
 		return err
 	}
 	p.Data = data
@@ -777,11 +828,9 @@ func (s *Server) handlePublicCategory(c echo.Context) error {
 			return echo.ErrNotFound
 		}
 	}
-	var cat struct {
-		ID int64 `db:"id"`
-		publicCategory
-	}
-	err := s.db.Get(&cat, `SELECT id, name, slug, description FROM categories WHERE slug = ?`, slug)
+	ctx := c.Request().Context()
+	var cat publicCategory
+	err := s.db.GetContext(ctx, &cat, `SELECT id, name, slug, description FROM categories WHERE slug = ?`, slug)
 	if errors.Is(err, sql.ErrNoRows) {
 		return echo.ErrNotFound
 	}
@@ -789,10 +838,7 @@ func (s *Server) handlePublicCategory(c echo.Context) error {
 		return err
 	}
 	lang := currentLang(c)
-	basePath := categoryPath(cat.Slug)
-	if lang == "en" {
-		basePath = "/en" + basePath
-	}
+	basePath := cat.Path(lang)
 	articles, pg, err := s.listPublic(c, cat.ID, "", pageNum, basePath)
 	if err != nil {
 		return err
@@ -813,16 +859,8 @@ func (s *Server) handlePublicCategory(c echo.Context) error {
 	}
 	p := s.newPublicPage(cat.Name, desc, canonical)
 	p.Lang = lang
-	if s.hasPublishedEnContent() {
-		p.Translations = []PublicTranslation{
-			{Lang: "ja", URL: categoryPath(cat.Slug), Title: "日本語", Available: true},
-			{Lang: "en", URL: "/en" + categoryPath(cat.Slug), Title: "English", Available: true},
-		}
-		p.Hreflangs = []HreflangTag{
-			{Lang: "ja", URL: base + categoryPath(cat.Slug)},
-			{Lang: "en", URL: base + "/en" + categoryPath(cat.Slug)},
-			{Lang: "x-default", URL: base + categoryPath(cat.Slug)},
-		}
+	if p.Translations, p.Hreflangs, err = s.categoryAlternates(ctx, base, cat); err != nil {
+		return err
 	}
 	if pageNum > 1 {
 		if lang == "en" {
@@ -841,29 +879,46 @@ func (s *Server) handlePublicCategory(c echo.Context) error {
 		crumb{homeLabel, topURL},
 		crumb{cat.Name, base + basePath},
 	)}
-	p.Data = categoryData{Category: cat.publicCategory, Articles: articles, Pagination: pg}
+	p.Data = categoryData{Category: cat, Articles: articles, Pagination: pg}
 	return s.renderPublic(c, http.StatusOK, "category", p)
 }
 
-// publishedBySlugAndLang はスラッグと指定言語の、公開中で公開日時を迎えた記事・ページを返す。
-func (s *Server) publishedBySlugAndLang(slug, lang string) (publicArticle, error) {
-	var a publicArticle
-	var err error
-	if lang == "en" {
-		err = s.db.Get(&a, `SELECT `+publicArticleColumns+publicArticleFrom+
-			`WHERE a.slug = ? AND a.lang = 'en' AND `+publishedCondition, slug, article.StatusPublished, s.now().UTC())
-	} else {
-		err = s.db.Get(&a, `SELECT `+publicArticleColumns+publicArticleFrom+
-			`WHERE a.slug = ? AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL) AND `+publishedCondition, slug, article.StatusPublished, s.now().UTC())
+// categoryAlternates はカテゴリページの言語の切り替えと hreflang を返す。それぞれの言語のカテゴリページは、そのカテゴリに
+// その言語の公開記事があるとき（categoryHasPosts。静的エクスポートがカテゴリページを書き出す条件と同じ）だけ指し、
+// 記事の無い言語は切り替えで選べない表示にする。サイトに公開中の英語のコンテンツが無ければ、どちらも出さない。
+func (s *Server) categoryAlternates(ctx context.Context, base string, cat publicCategory) ([]PublicTranslation, []HreflangTag, error) {
+	hasEn, err := s.hasPublishedEnContent(ctx)
+	if err != nil || !hasEn {
+		return nil, nil, err
 	}
+	paths := map[string]string{}
+	for _, lang := range []string{"ja", "en"} {
+		ok, err := s.categoryHasPosts(ctx, cat.ID, lang)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			paths[lang] = cat.Path(lang)
+		}
+	}
+	trans, tags := langAlternates(base, paths["ja"], paths["en"])
+	return trans, tags, nil
+}
+
+// publishedBySlugAndLang はスラッグと指定言語の、公開中で公開日時を迎えた記事・ページを返す。
+func (s *Server) publishedBySlugAndLang(ctx context.Context, slug, lang string) (publicArticle, error) {
+	var a publicArticle
+	err := s.db.GetContext(ctx, &a, `SELECT `+publicArticleColumns+publicArticleFrom+
+		`WHERE a.slug = ? AND `+pageNavLangCondition(lang)+` AND `+publishedCondition, slug, article.StatusPublished, s.nowFor(ctx))
 	return a, err
 }
 
 // publishedBySlug はスラッグが slug の、公開中で公開日時を迎えた記事・ページを返す。無ければ sql.ErrNoRows を返す。
 func (s *Server) publishedBySlug(slug string) (publicArticle, error) {
-	a, err := s.publishedBySlugAndLang(slug, "ja")
+	ctx := context.Background()
+	a, err := s.publishedBySlugAndLang(ctx, slug, "ja")
 	if errors.Is(err, sql.ErrNoRows) {
-		return s.publishedBySlugAndLang(slug, "en")
+		return s.publishedBySlugAndLang(ctx, slug, "en")
 	}
 	return a, err
 }
@@ -871,13 +926,14 @@ func (s *Server) publishedBySlug(slug string) (publicArticle, error) {
 // hasPublishedEnContent はサイト全体に公開中の英語コンテンツ（記事またはページ）が1件以上存在するかを返す。
 // 多言語対応を OFF にしたサイト（isMultilingualEnabled）では、英語の記事があっても false を返し、言語の切り替え
 // （Translations）と hreflang を出さない。
-func (s *Server) hasPublishedEnContent() bool {
+func (s *Server) hasPublishedEnContent(ctx context.Context) (bool, error) {
 	if !s.isMultilingualEnabled() {
-		return false
+		return false, nil
 	}
-	var count int
-	err := s.db.Get(&count, `SELECT COUNT(*) FROM articles a WHERE a.lang = 'en' AND `+publishedCondition, article.StatusPublished, s.now().UTC())
-	return err == nil && count > 0
+	var exists bool
+	err := s.db.GetContext(ctx, &exists, `SELECT EXISTS (SELECT 1 FROM articles a WHERE a.lang = 'en' AND `+publishedCondition+`)`,
+		article.StatusPublished, s.nowFor(ctx))
+	return exists, err
 }
 
 // enExcludedCondition は多言語対応が OFF のとき、英語の記事・ページ（/en 以下で配信するもの）を除く SQL の条件
@@ -891,15 +947,18 @@ func (s *Server) enExcludedCondition() string {
 }
 
 // buildTranslationsAndHreflangs は同一翻訳グループの公開記事から言語スイッチャー用リンクと hreflang タグを生成する。
-func (s *Server) buildTranslationsAndHreflangs(base string, a publicArticle) ([]PublicTranslation, []HreflangTag) {
-	if !s.hasPublishedEnContent() {
-		return nil, nil
+func (s *Server) buildTranslationsAndHreflangs(ctx context.Context, base string, a publicArticle) ([]PublicTranslation, []HreflangTag, error) {
+	hasEn, err := s.hasPublishedEnContent(ctx)
+	if err != nil || !hasEn {
+		return nil, nil, err
 	}
 	var cluster []publicArticle
 	if a.TranslationGroupID != "" {
-		_ = s.db.Select(&cluster, `SELECT `+publicArticleColumns+publicArticleFrom+
+		if err := s.db.SelectContext(ctx, &cluster, `SELECT `+publicArticleColumns+publicArticleFrom+
 			`WHERE a.translation_group_id = ? AND `+publishedCondition+
-			` ORDER BY a.lang ASC, a.created_at ASC`, a.TranslationGroupID, article.StatusPublished, s.now().UTC())
+			` ORDER BY a.lang ASC, a.created_at ASC`, a.TranslationGroupID, article.StatusPublished, s.nowFor(ctx)); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	byLang := make(map[string]publicArticle)
@@ -969,7 +1028,7 @@ func (s *Server) buildTranslationsAndHreflangs(base string, a publicArticle) ([]
 		})
 	}
 
-	return trans, hreflangs
+	return trans, hreflangs, nil
 }
 
 // loadArticleBody は記事・ページの本文（目次付き）・添付資料・アイキャッチを読み込んだ articleData を返す。
@@ -1100,7 +1159,7 @@ func (s *Server) handlePublicArticle(c echo.Context) error {
 		return s.publicArticles(c, pageNum)
 	}
 	lang := currentLang(c)
-	a, err := s.publishedBySlugAndLang(slug, lang)
+	a, err := s.publishedBySlugAndLang(c.Request().Context(), slug, lang)
 	if errors.Is(err, sql.ErrNoRows) {
 		return echo.ErrNotFound
 	}
@@ -1120,7 +1179,10 @@ func (s *Server) renderArticleDetail(c echo.Context, a publicArticle, lang strin
 	canonical := base + a.URL()
 	p := s.newPublicPage(a.Title, "", canonical)
 	p.Lang = lang
-	p.Translations, p.Hreflangs = s.buildTranslationsAndHreflangs(base, a)
+	var err error
+	if p.Translations, p.Hreflangs, err = s.buildTranslationsAndHreflangs(c.Request().Context(), base, a); err != nil {
+		return err
+	}
 
 	data, err := s.loadArticleBody(c, a, &p, base)
 	if err != nil {
@@ -1212,8 +1274,9 @@ func (s *Server) handlePublicPage(c echo.Context) error {
 	if slug == "" || strings.Contains(slug, "/") {
 		return echo.ErrNotFound
 	}
+	ctx := c.Request().Context()
 	lang := currentLang(c)
-	a, err := s.publishedBySlugAndLang(slug, lang)
+	a, err := s.publishedBySlugAndLang(ctx, slug, lang)
 	if errors.Is(err, sql.ErrNoRows) {
 		return echo.ErrNotFound
 	}
@@ -1223,19 +1286,17 @@ func (s *Server) handlePublicPage(c echo.Context) error {
 	if a.Kind != article.KindPage {
 		return c.Redirect(http.StatusMovedPermanently, a.URL())
 	}
-	st := s.loadSiteStructure(c.Request().Context())
 	if _, ok := themeOverrideFrom(c); !ok {
-		front, hasFront, _ := s.frontPage(st)
-		isFront := (st.FrontPage != "" && st.FrontPage == a.Slug) || (hasFront && front.TranslationGroupID != "" && front.TranslationGroupID == a.TranslationGroupID)
-		if isFront {
-			topURL := "/"
-			if lang == "en" {
-				topURL = "/en/"
-			}
-			return c.Redirect(http.StatusFound, topURL)
+		// トップに出しているページの判定は、トップ（publicFrontPage）と静的エクスポートの転送用の HTML と同じ frontPageSlugs。
+		fronts, err := s.frontPageSlugs(ctx)
+		if err != nil {
+			return err
+		}
+		if a.Slug == fronts.forLang(lang) {
+			return c.Redirect(http.StatusFound, langPathPrefix(lang)+"/")
 		}
 	}
-	return s.renderPageDetail(c, a, lang, st)
+	return s.renderPageDetail(c, a, lang, s.loadSiteStructure(ctx))
 }
 
 // renderPageDetail はページ a を公開テーマで描画する。公開ページ（handlePublicPage）と、管理画面の
@@ -1245,7 +1306,10 @@ func (s *Server) renderPageDetail(c echo.Context, a publicArticle, lang string, 
 	canonical := base + a.URL()
 	p := s.newPublicPage(a.Title, "", canonical)
 	p.Lang = lang
-	p.Translations, p.Hreflangs = s.buildTranslationsAndHreflangs(base, a)
+	var err error
+	if p.Translations, p.Hreflangs, err = s.buildTranslationsAndHreflangs(c.Request().Context(), base, a); err != nil {
+		return err
+	}
 	p.structure = &st
 	data, err := s.loadArticleBody(c, a, &p, base)
 	if err != nil {
@@ -1332,7 +1396,7 @@ func (s *Server) relatedPublicArticles(c echo.Context, a publicArticle) []public
 		ids = append(ids, r.ArticleID)
 	}
 	query, args, err := sqlx.In(`SELECT `+publicArticleColumns+publicArticleFrom+`WHERE a.id IN (?) AND `+postKindCondition+
-		` AND `+publishedCondition, ids, article.StatusPublished, s.now().UTC())
+		` AND `+publishedCondition, ids, article.StatusPublished, s.nowFor(c.Request().Context()))
 	if err != nil {
 		return nil
 	}
@@ -1431,11 +1495,8 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 		}
 		p := s.newPublicPage(title, desc, s.baseURL(c)+searchPath)
 		p.Lang = lang
-		if s.hasPublishedEnContent() {
-			p.Translations = []PublicTranslation{
-				{Lang: "ja", URL: "/search", Title: "日本語", Available: true},
-				{Lang: "en", URL: "/en/search", Title: "English", Available: true},
-			}
+		if err := s.setSearchTranslations(c, &p); err != nil {
+			return err
 		}
 		p.NoIndex = true
 		p.Data = searchData{Static: true, Lang: lang}
@@ -1497,11 +1558,8 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 	}
 	p := s.newPublicPage(title, desc, s.baseURL(c)+searchPath)
 	p.Lang = lang
-	if s.hasPublishedEnContent() {
-		p.Translations = []PublicTranslation{
-			{Lang: "ja", URL: "/search", Title: "日本語", Available: true},
-			{Lang: "en", URL: "/en/search", Title: "English", Available: true},
-		}
+	if err := s.setSearchTranslations(c, &p); err != nil {
+		return err
 	}
 	p.NoIndex = true
 	p.Query = q
@@ -1509,16 +1567,21 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 	return s.renderPublic(c, http.StatusOK, "search", p)
 }
 
-// publicListCondition は現在の言語の、公開中の記事（ページを除く）の WHERE 条件と引数。
-// categoryID が 0 でなければそのカテゴリ、year（YYYY）が空でなければその年の記事に絞る。
-func publicListCondition(lang string, categoryID int64, year string, now time.Time) (string, []any) {
-	where := postKindCondition + ` AND ` + publishedCondition
-	args := []any{article.StatusPublished, now.UTC()}
-	if lang == "en" {
-		where += ` AND a.lang = 'en'`
-	} else {
-		where += ` AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL)`
+// setSearchTranslations は検索ページ（検索エンジンに登録させないため hreflang は出さない）に言語の切り替えを付ける。
+func (s *Server) setSearchTranslations(c echo.Context, p *publicPage) error {
+	hasEn, err := s.hasPublishedEnContent(c.Request().Context())
+	if err == nil && hasEn {
+		p.Translations, _ = langAlternates("", "/search", "/en/search")
 	}
+	return err
+}
+
+// publicListCondition は言語 lang の一覧に並ぶ、公開中の記事（ページを除く）の WHERE 条件と引数。
+// categoryID が 0 でなければそのカテゴリ、year（YYYY）が空でなければその年の記事に絞る。公開サーバーの一覧・件数と、
+// 静的エクスポートが書き出すページ（ページ送り・カテゴリページ）の判定は、すべてこの条件で数える。
+func publicListCondition(lang string, categoryID int64, year string, now time.Time) (string, []any) {
+	where := postKindCondition + ` AND ` + publishedCondition + ` AND ` + pageNavLangCondition(lang)
+	args := []any{article.StatusPublished, now.UTC()}
 	if categoryID != 0 {
 		where += ` AND a.category_id = ?`
 		args = append(args, categoryID)
@@ -1533,14 +1596,15 @@ func publicListCondition(lang string, categoryID int64, year string, now time.Ti
 // listPublic は公開記事（ページを除く）を公開日時の新しい順に pageNum ページ目だけ返す。categoryID が 0 なら全カテゴリ、
 // year（検査済みの YYYY）が空なら全期間。basePath はページ送りのリンク先。
 func (s *Server) listPublic(c echo.Context, categoryID int64, year string, pageNum int, basePath string) ([]publicArticle, pagination, error) {
+	ctx := c.Request().Context()
 	lang := currentLang(c)
-	where, args := publicListCondition(lang, categoryID, year, s.now())
+	where, args := publicListCondition(lang, categoryID, year, s.nowFor(ctx))
 	var total int
-	if err := s.db.Get(&total, `SELECT COUNT(*) FROM articles a WHERE `+where, args...); err != nil {
+	if err := s.db.GetContext(ctx, &total, `SELECT COUNT(*) FROM articles a WHERE `+where, args...); err != nil {
 		return nil, pagination{}, err
 	}
 	articles := []publicArticle{}
-	err := s.db.Select(&articles, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+where+
+	err := s.db.SelectContext(ctx, &articles, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+where+
 		` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ? OFFSET ?`,
 		append(args, publicPerPage, (pageNum-1)*publicPerPage)...)
 	if err != nil {
@@ -1578,12 +1642,13 @@ func validArchiveYear(year string) bool {
 // カテゴリ（categoryID・categorySlug）の中で数え、各年の URL はそのカテゴリを保つ。選んでいる年 selected に記事が無くても
 // 項目には残す（記事数 0）。
 func (s *Server) publicArchiveYears(c echo.Context, basePath string, categoryID int64, categorySlug, selected string) ([]archiveYear, int, error) {
-	where, args := publicListCondition(currentLang(c), categoryID, "", s.now())
+	ctx := c.Request().Context()
+	where, args := publicListCondition(currentLang(c), categoryID, "", s.nowFor(ctx))
 	var years []struct {
 		Year  string `db:"year"`
 		Count int    `db:"count"`
 	}
-	if err := s.db.Select(&years, `SELECT strftime('%Y', a.published_at) AS year, COUNT(*) AS count
+	if err := s.db.SelectContext(ctx, &years, `SELECT strftime('%Y', a.published_at) AS year, COUNT(*) AS count
 		FROM articles a WHERE `+where+` GROUP BY year ORDER BY year DESC`, args...); err != nil {
 		return nil, 0, err
 	}
@@ -1606,13 +1671,14 @@ func (s *Server) publicArchiveYears(c echo.Context, basePath string, categoryID 
 // 選んでいる年 year の中で数え、各カテゴリの URL はその年を保つ。記事の無いカテゴリは出さないが、選んでいるカテゴリ
 // （selectedSlug・selectedName）は記事が無くても残す（記事数 0）。
 func (s *Server) publicArchiveCategories(c echo.Context, basePath, selectedSlug, selectedName, year string) ([]archiveCategory, int, error) {
-	where, args := publicListCondition(currentLang(c), 0, year, s.now())
+	ctx := c.Request().Context()
+	where, args := publicListCondition(currentLang(c), 0, year, s.nowFor(ctx))
 	var total int
-	if err := s.db.Get(&total, `SELECT COUNT(*) FROM articles a WHERE `+where, args...); err != nil {
+	if err := s.db.GetContext(ctx, &total, `SELECT COUNT(*) FROM articles a WHERE `+where, args...); err != nil {
 		return nil, 0, err
 	}
 	cats := []archiveCategory{}
-	if err := s.db.Select(&cats, `SELECT c.name, c.slug, COUNT(*) AS count
+	if err := s.db.SelectContext(ctx, &cats, `SELECT c.name, c.slug, COUNT(*) AS count
 		FROM articles a JOIN categories c ON c.id = a.category_id WHERE `+where+`
 		GROUP BY c.id ORDER BY c.id`, args...); err != nil {
 		return nil, 0, err
@@ -1936,16 +2002,14 @@ func (s *Server) renderPublic(c echo.Context, code int, name string, p publicPag
 	labels := articlesLabels(*st, p.Lang)
 	p.ArticlesLabel, p.ArticlesBackLabel, p.ArticlesAllLabel = labels.Label, labels.Back, labels.All
 	if len(menu) == 0 {
-		cats, err := s.publicCategories()
+		// 表示言語の公開記事があるカテゴリだけを並べる（静的エクスポートが書き出すカテゴリページと同じ）。
+		cats, err := s.publicCategoriesByLang(c.Request().Context(), p.Lang)
 		if err != nil {
 			return err
 		}
-		prefix := ""
-		if p.Lang == "en" {
-			prefix = "/en"
-		}
 		for i := range cats {
-			cats[i].Current = prefix+"/categories/"+cats[i].Slug == current
+			// current はデコード済みのパスのため、エスケープしないスラッグで比べる。
+			cats[i].Current = langPathPrefix(p.Lang)+"/categories/"+cats[i].Slug == current
 		}
 		p.Categories = cats
 	}
@@ -2016,7 +2080,37 @@ func (s *Server) publicTheme(c echo.Context) theme.Theme {
 	return s.themeCatalog().Resolve(s.getSetting("theme", theme.Default))
 }
 
-// publicCategories は公開記事が1件以上あるカテゴリを返す。ページはカテゴリに出さないため数えない。
+// publicCategoriesByLang は言語 lang の一覧（publicListCondition）に公開記事が1件以上あるカテゴリを登録順に返す。
+// 公開サイトのナビゲーションと、静的エクスポートが書き出すカテゴリページが共有し、書き出さないカテゴリページへの
+// リンクを出さない。
+func (s *Server) publicCategoriesByLang(ctx context.Context, lang string) ([]publicCategory, error) {
+	where, args := publicListCondition(lang, 0, "", s.nowFor(ctx))
+	cats := []publicCategory{}
+	err := s.db.SelectContext(ctx, &cats, `SELECT c.id, c.name, c.slug, c.description FROM categories c
+		WHERE EXISTS (SELECT 1 FROM articles a WHERE a.category_id = c.id AND `+where+`)
+		ORDER BY c.id`, args...)
+	return cats, err
+}
+
+// categoryHasPosts はカテゴリ categoryID に、言語 lang の一覧（publicListCondition）に並ぶ公開記事があるかを返す。
+// その言語のカテゴリページへのリンク（言語の切り替え・hreflang）は、これが true のときだけ出す（publicCategoriesByLang と同じ条件）。
+func (s *Server) categoryHasPosts(ctx context.Context, categoryID int64, lang string) (bool, error) {
+	where, args := publicListCondition(lang, categoryID, "", s.nowFor(ctx))
+	var exists bool
+	err := s.db.GetContext(ctx, &exists, `SELECT EXISTS (SELECT 1 FROM articles a WHERE `+where+`)`, args...)
+	return exists, err
+}
+
+// publishedPostCountByLang は言語 lang の一覧に並ぶ公開記事の件数を返す。categoryID が 0 なら全カテゴリ。
+// 静的エクスポートが書き出すページ送りの数を、公開サーバーの一覧（listPublic）と同じ条件で数える。
+func (s *Server) publishedPostCountByLang(ctx context.Context, categoryID int64, lang string) (int, error) {
+	where, args := publicListCondition(lang, categoryID, "", s.nowFor(ctx))
+	var total int
+	err := s.db.GetContext(ctx, &total, `SELECT COUNT(*) FROM articles a WHERE `+where, args...)
+	return total, err
+}
+
+// publicCategories は、言語を問わず公開記事が1件以上あるカテゴリを返す。ページはカテゴリに出さないため数えない。
 func (s *Server) publicCategories() ([]publicCategory, error) {
 	cats := []publicCategory{}
 	err := s.db.Select(&cats, `SELECT c.name, c.slug, c.description FROM categories c
