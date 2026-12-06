@@ -190,6 +190,10 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			}
 			return err
 		}
+		// 無効にされた同期ユーザーは、読み取り・管理を含むすべての action を処理に入る前に断る。
+		if err := s.checkSyncUserActive(c.Request().Context(), claims); err != nil {
+			return err
+		}
 		// 有効なトークンの要求に限り、本文（画像・独自テーマのファイルで十数 MB になる）を読み終えて応答するまでの
 		// 期限を延ばす（サーバーの ReadTimeout・WriteTimeout は、認証の前の低速な接続の占有を防ぐためのもの）。
 		extendSyncDeadlines(c)
@@ -1770,7 +1774,7 @@ func (s *Server) syncUser(ctx context.Context, claims *auth.Claims) (string, err
 		displayName = string(r[:maxSyncDisplayNameRunes])
 	}
 
-	userID := syncUserIDPrefix + "tok-" + claims.ID
+	userID := syncUserID(claims)
 
 	var id string
 	err := s.db.GetContext(ctx, &id, `SELECT id FROM users WHERE id = ? AND is_active = 1`, userID)
@@ -1790,12 +1794,37 @@ func (s *Server) syncUser(ctx context.Context, claims *auth.Claims) (string, err
 	// 無効にされたユーザー（is_active = 0）は、ここで見つからない。同期 API を使わせない。
 	err = s.db.GetContext(ctx, &id, `SELECT id FROM users WHERE id = ? AND is_active = 1`, userID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", echo.NewHTTPError(http.StatusForbidden, "このトークンのユーザーは無効にされています")
+		return "", errSyncUserInactive()
 	}
 	if err != nil {
 		return "", fmt.Errorf("server: sync user: create %s: %w", userID, err)
 	}
 	return id, nil
+}
+
+// syncUserID はトークンの jti に結びつく同期ユーザーの ID を返す。
+func syncUserID(claims *auth.Claims) string {
+	return syncUserIDPrefix + "tok-" + claims.ID
+}
+
+func errSyncUserInactive() error {
+	return echo.NewHTTPError(http.StatusForbidden, "このトークンのユーザーは無効にされています")
+}
+
+// checkSyncUserActive は、トークンの同期ユーザーが既にあって無効にされている（is_active = 0）なら 403 を返す。
+// まだ作られていない（初めて使う）トークンは通す（書き込む操作の syncUser が作る）。
+func (s *Server) checkSyncUserActive(ctx context.Context, claims *auth.Claims) error {
+	var active bool
+	err := s.db.GetContext(ctx, &active, `SELECT is_active FROM users WHERE id = ?`, syncUserID(claims))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("server: sync user active: %w", err)
+	case !active:
+		return errSyncUserInactive()
+	}
+	return nil
 }
 
 // syncCategoryID は name（スラッグまたは名前、スラッグの一致を優先）のカテゴリの ID を返す。

@@ -1378,7 +1378,7 @@ func (s *Server) toolSubmitForReview(ctx context.Context, user *auth.User, raw j
 	submitted := false
 	defer func() { release(submitted) }()
 
-	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?, updated_at = ? WHERE id = ? AND status = ?`,
+	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?, updated_at = ?, version = version + 1 WHERE id = ? AND status = ?`,
 		article.StatusReview, time.Now().UTC(), id, article.StatusDraft)
 	if err != nil {
 		return nil, fmt.Errorf("submit for review: %w", err)
