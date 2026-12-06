@@ -116,7 +116,7 @@ func (x *Index) SearchWithOptions(ctx context.Context, q string, page, pageSize 
 		return res, nil
 	}
 
-	req := bleve.NewSearchRequestOptions(buildQuery(terms, time.Now(), opts), pageSize, (page-1)*pageSize, false)
+	req := bleve.NewSearchRequestOptions(buildQuery(terms, x.currentTime(), opts), pageSize, (page-1)*pageSize, false)
 	req.Fields = []string{"id", "slug", "title", "content", "excerpt", "category", "author", "published_at", "kind", "lang"}
 	req.IncludeLocations = true
 	req.SortBy([]string{"-_score", "-published_at", "_id"})

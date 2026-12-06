@@ -77,8 +77,7 @@ func newTestLocker(t *testing.T) (*Locker, *fakeClock, *sqlx.DB) {
 	t.Helper()
 	db := openDB(t, ":memory:")
 	clock := &fakeClock{t: time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)}
-	l := NewLocker(db, testTTL)
-	l.now = clock.Now
+	l := NewLocker(db, testTTL, WithNow(clock.Now))
 	return l, clock, db
 }
 

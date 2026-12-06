@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
@@ -125,7 +126,8 @@ func TestSaveProposalInReplacesOnlySameUserAndChannel(t *testing.T) {
 		}
 		defer tx.Rollback()
 		title := "案"
-		p := &Proposal{ArticleID: id, Kind: ProposalEdit, ProposedBy: by, Channel: channel, Changes: ProposalChanges{Title: &title}}
+		p := &Proposal{ArticleID: id, Kind: ProposalEdit, ProposedBy: by, Channel: channel, Changes: ProposalChanges{Title: &title},
+			CreatedAt: time.Now().UTC().Truncate(time.Second)}
 		replaced, err := SaveProposalIn(t.Context(), tx, p)
 		if err == nil {
 			if err := tx.Commit(); err != nil {

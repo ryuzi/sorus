@@ -856,8 +856,8 @@ const inviteCodeVersion = 1
 // maxInviteCodeLength は読み取りを受け付ける招待コードの長さ。正規の招待コードは1KB 程度に収まる。
 const maxInviteCodeLength = 8192
 
-// ErrInvalidInviteCode は招待コードの形式が正しくないことを示す。Error の文言は利用者にそのまま見せる。
-var ErrInvalidInviteCode = errors.New("招待コードの形式が正しくありません。受け取った sorus-invite: で始まる文字列を、全部そのまま貼り付けてください")
+// ErrInvalidInviteCode は招待コードの形式が正しくないことを示す。画面には表示言語の文言（errorText）で見せる。
+var ErrInvalidInviteCode error = newLocalizedError("remote_invite_code_invalid", InviteCodePrefix)
 
 // InviteCode は招待コードの中身。
 type InviteCode struct {
@@ -901,7 +901,7 @@ func DecodeInviteCode(raw string) (*InviteCode, error) {
 		return nil, ErrInvalidInviteCode
 	}
 	if inv.V != inviteCodeVersion {
-		return nil, errors.New("この招待コードは、お使いの SORUS より新しい版で作られています。SORUS を更新してから貼り付けてください")
+		return nil, newLocalizedError("remote_invite_code_newer")
 	}
 	if err := inv.validate(); err != nil {
 		return nil, err
@@ -912,9 +912,10 @@ func DecodeInviteCode(raw string) (*InviteCode, error) {
 // validate は招待コードの URL とトークンを、公開サーバーの設定と同じ規則（normalizeRemoteURL・parseRemoteToken）で検査する。
 func (inv InviteCode) validate() error {
 	if _, _, err := normalizeRemoteURL(inv.URL); err != nil {
-		return fmt.Errorf("招待コードの公開サーバーの URL が正しくありません: %w", err)
+		return newLocalizedError("remote_invite_code_bad_url", err)
 	}
-	if _, err := parseRemoteToken(inv.Token, time.Now()); err != nil {
+	// ここでは形式だけを確かめる（有効期限は、参加するとき handleRemoteJoin が確かめる）。
+	if _, err := parseRemoteToken(inv.Token, time.Time{}); err != nil {
 		return ErrInvalidInviteCode
 	}
 	return nil

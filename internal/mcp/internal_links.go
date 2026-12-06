@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
@@ -201,7 +200,7 @@ func (s *Server) articleTarget(p string) (slug string, kind article.Kind, lang s
 // 執筆チームでない人には、読者に見えない記事の有無を明かさない（すべて missing として返す）。
 func (s *Server) checkInternalLinks(user *auth.User, md string) ([]internalLinkIssue, error) {
 	var out []internalLinkIssue
-	now := time.Now()
+	now := s.now()
 	for _, l := range bodyLinks(md) {
 		p, ok := s.sitePath(l.URL)
 		if !ok {
@@ -218,7 +217,7 @@ func (s *Server) checkInternalLinks(user *auth.User, md string) ([]internalLinkI
 			issue.Status = linkMissing
 		case err != nil:
 			return nil, fmt.Errorf("check internal link: %w", err)
-		case a.Status == article.StatusDeleted || !visible(user, a):
+		case a.Status == article.StatusDeleted || !s.visible(user, a):
 			issue.Status = linkMissing
 		default:
 			if inTeam(user) {

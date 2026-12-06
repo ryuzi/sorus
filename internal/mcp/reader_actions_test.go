@@ -176,7 +176,7 @@ func TestSiteStructureNeedsAdmin(t *testing.T) {
 // 版のコメントにはどの AI 接続（API トークンの名前）が変えたかを残す。編集ロックは今どおり確かめる。
 func TestSaveDraftSavesDraftsDirectly(t *testing.T) {
 	env := newTestEnv(t, Config{})
-	raw, _, err := IssueToken(context.Background(), env.db, writerA.ID, "Claude Desktop", nil)
+	raw, _, err := IssueToken(context.Background(), env.db, writerA.ID, "Claude Desktop", nil, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

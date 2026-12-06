@@ -131,7 +131,7 @@ func (e *testEnv) addUser(u testUser) {
 	e.t.Helper()
 	mustExec(e.t, e.db, `INSERT INTO users (id, username, display_name, password_hash, role) VALUES (?, ?, ?, 'unused', ?)`,
 		u.ID, u.Username, u.DisplayName, u.Role)
-	raw, _, err := IssueToken(context.Background(), e.db, u.ID, "test", nil)
+	raw, _, err := IssueToken(context.Background(), e.db, u.ID, "test", nil, time.Now())
 	if err != nil {
 		e.t.Fatalf("IssueToken: %v", err)
 	}
@@ -432,7 +432,7 @@ func TestAuthentication(t *testing.T) {
 	unauthorized("too long token", map[string]string{"Authorization": "Bearer " + strings.Repeat("a", maxTokenBytes+1)}, true)
 
 	past := time.Now().Add(-time.Minute)
-	expired, _, err := IssueToken(context.Background(), env.db, writerA.ID, "expired", &past)
+	expired, _, err := IssueToken(context.Background(), env.db, writerA.ID, "expired", &past, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +448,7 @@ func TestAuthentication(t *testing.T) {
 	unauthorized("deleted user", map[string]string{"Authorization": "Bearer " + env.tokens[gone.ID]}, true)
 
 	future := time.Now().Add(time.Hour)
-	valid, tokenID, err := IssueToken(context.Background(), env.db, writerA.ID, "valid", &future)
+	valid, tokenID, err := IssueToken(context.Background(), env.db, writerA.ID, "valid", &future, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

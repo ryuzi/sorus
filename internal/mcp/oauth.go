@@ -117,13 +117,17 @@ type OAuthTokenSet struct {
 // OAuthStore は oauth_clients・oauth_codes・oauth_tokens を読み書きする。並行に使用してよい。
 type OAuthStore struct {
 	db *sqlx.DB
-	// now は現在時刻を返す。テストで時刻を進めるために差し替える。
+	// now は発行日時と期限の判定に使う時計（NewOAuthStore。試験では SetClock で進める）。
 	now func() time.Time
 }
 
-// NewOAuthStore は db（database.Migrate 適用済み）の OAuthStore を返す。
-func NewOAuthStore(db *sqlx.DB) *OAuthStore {
-	return &OAuthStore{db: db, now: time.Now}
+// NewOAuthStore は db（database.Migrate 適用済み）の OAuthStore を返す。now は発行日時と期限の判定に使う時計
+// （管理画面と同じ server.Config.Now）で、nil なら time.Now を使う。
+func NewOAuthStore(db *sqlx.DB, now func() time.Time) *OAuthStore {
+	if now == nil {
+		now = time.Now
+	}
+	return &OAuthStore{db: db, now: now}
 }
 
 // SetClock は現在時刻を返す関数を差し替える（テスト用）。

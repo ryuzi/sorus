@@ -17,6 +17,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"sorus/internal/i18n"
 	"sorus/internal/mcp"
 	"sorus/internal/publish"
 	"sorus/internal/scheduler"
@@ -473,7 +474,8 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 		if errors.As(err, &hk) {
 			out.HostKeyChanged = true
 		}
-		out.Message = "サイトに反映できませんでした。" + describePublishError(err)
+		// 反映の結果は、あとで誰が開いても同じものを見せるよう保存する（表示言語ごとには持たない）ため、ほかの文と同じ日本語で書く。
+		out.Message = "サイトに反映できませんでした。" + describePublishError(string(i18n.JA), err)
 		out.Error = err.Error()
 		return out
 	}
@@ -764,8 +766,9 @@ func formatPublishDuration(d time.Duration) string {
 	return fmt.Sprintf("%d分%d秒", sec/60, sec%60)
 }
 
-// describePublishError は反映・接続テストの失敗を、利用者が次に何をすればよいか分かる文にする。
-func describePublishError(err error) string {
+// describePublishError は反映・接続テストの失敗を、利用者が次に何をすればよいか分かる lang の文（辞書の publish_fail_*）にする。
+func describePublishError(lang string, err error) string {
+	t := func(key string, args ...any) string { return i18n.Translate(lang, key, args...) }
 	var hk *publish.HostKeyChangedError
 	var cf *publish.CloudflareError
 	var gh *publish.GitHubError
@@ -780,58 +783,58 @@ func describePublishError(err error) string {
 	case errors.As(err, &gh):
 		switch gh.Code {
 		case publish.ErrGitHubAuth:
-			return "GitHub のトークンが無効です。Personal Access Token を確かめてください。"
+			return t("publish_fail_github_auth")
 		case publish.ErrGitHubPermission:
-			return "このリポジトリへの書き込み権限がありません。トークンに Contents の Read and write 権限を付けてください。"
+			return t("publish_fail_github_permission")
 		case publish.ErrGitHubRateLimited:
-			return "GitHub の利用回数制限に達しました。しばらく待ってからもう一度試してください。"
+			return t("publish_fail_github_rate_limited")
 		case publish.ErrGitHubNotFound:
-			return "リポジトリが見つからないか、名前が変更されています。所有者名とリポジトリ名を確かめてください。"
+			return t("publish_fail_github_not_found")
 		case publish.ErrGitHubConflict:
-			return "GitHub リポジトリが空か、更新が競合しました。もう一度接続を試してください。"
+			return t("publish_fail_github_conflict")
 		default:
-			return "GitHub が設定を受け付けませんでした。ブランチ名と公開先の設定を確かめてください。"
+			return t("publish_fail_github_other")
 		}
 	case errors.As(err, &nl) && errors.Is(err, publish.ErrAuth):
-		return "Netlify の Personal Access Token が無効か、このサイトを操作する権限がありません。トークンと Site ID を確かめてください。"
+		return t("publish_fail_netlify_auth")
 	case errors.Is(err, publish.ErrNetlifySiteNotFound):
-		return "Netlify にこの Site ID のサイトが見つかりません。サイト名や URL ではなく、「Site details」にある Site ID を貼り付けてください。"
+		return t("publish_fail_netlify_site_not_found")
 	case errors.As(err, &nl) && nl.Status == http.StatusTooManyRequests:
-		return "Netlify の利用回数制限に達しました。しばらく待ってからもう一度試してください。"
+		return t("publish_fail_netlify_rate_limited")
 	case errors.As(err, &nl):
-		return "Netlify が反映を受け付けませんでした。Site ID とトークンを確かめるか、しばらくしてからもう一度試してください。"
+		return t("publish_fail_netlify_other")
 	case errors.As(err, &hk):
-		return "接続先のサーバーの鍵が、前に接続したときと違います。サーバー会社による引っ越しなどで変わったのでなければ、別のサーバーになりすまされているおそれがあります。サーバー会社に確かめてから「この接続先を信頼する」を押してください。それまでは何も送りません。"
+		return t("publish_fail_host_key_changed")
 	case errors.Is(err, publish.ErrUnsafeRoot):
-		return "アップロード先のフォルダに、空欄や「/」だけは指定できません。ほかのファイルを消さないよう、公開用のフォルダ（例: /public_html）を指定してください。"
+		return t("publish_fail_unsafe_root")
 	case errors.Is(err, publish.ErrFTPNoEncryption):
-		return "このサーバーは、暗号化して送る方法に対応していません。サーバー会社が SFTP に対応していれば、「接続のしかた」で SFTP を選んでください。どうしても FTP で送るときは、「暗号化しないで送る」にチェックを入れて保存してください（パスワードが読み取られるおそれがあるため、おすすめしません）。"
+		return t("publish_fail_ftp_no_encryption")
 	case errors.Is(err, publish.ErrAuth):
-		return "ユーザー名とパスワード（または API トークン・鍵）を受け付けてもらえませんでした。入力を確かめてください。Cloudflare の場合は、API トークンに「Cloudflare Pages の編集」（Cloudflare Workers では「Workers スクリプトの編集」）の権限があるかも確かめてください。"
+		return t("publish_fail_auth")
 	case errors.Is(err, publish.ErrFileTooLarge):
-		return "25MB より大きいファイルは Cloudflare（Pages・Workers）に置けません。大きな動画や資料は別の場所に置き、記事からリンクしてください。"
+		return t("publish_fail_file_too_large")
 	case errors.Is(err, publish.ErrGitHubFileTooLarge):
-		return "100MB より大きいファイルは GitHub Pages に置けません。動画などの大きいファイルは外部ストレージに置くか、小さくしてください。"
+		return t("publish_fail_github_file_too_large")
 	case errors.Is(err, publish.ErrTooManyFiles):
-		return "ファイルの数が Cloudflare の上限を超えています（Cloudflare Pages は2万件、Cloudflare Workers は無料プランで2万件・有料プランで10万件まで）。"
+		return t("publish_fail_too_many_files")
 	case errors.Is(err, publish.ErrWorkersSubdomainNotFound):
-		return "Cloudflare のアカウントに workers.dev のサブドメインがまだありません。Cloudflare の画面で「Workers & Pages」を一度開いてサブドメインを決めてから、もう一度試してください（独自ドメインで公開するときは、「サイト基本設定」の公開サイトURLにそのアドレスを入れてください）。"
+		return t("publish_fail_workers_subdomain")
 	case errors.Is(err, publish.ErrTopPageIsFolder):
-		return "書き出すフォルダの中に「index.html」という名前のフォルダがあるため、トップページを書き出せません。まだ何も書き換えていません。空のフォルダか新しいフォルダを指定してください。"
+		return t("publish_fail_top_page_is_folder")
 	case errors.Is(err, ErrUnsafeExportDir), errors.Is(err, errPublishFolderInData):
-		return "このフォルダは書き出し先に使えません。ホームフォルダ全体や、SORUS のデータ・Git の管理フォルダ・データベースを含むフォルダは選べません。新しい空のフォルダを指定してください。"
+		return t("publish_fail_unsafe_folder")
 	case errors.As(err, &cert), errors.As(err, &host), errors.As(err, &unknown):
-		return "暗号化のための証明書を確かめられませんでした。ホスト名を、サーバー会社の案内にあるサーバー名（例: sv1234.example.jp）にしてみてください。"
+		return t("publish_fail_certificate")
 	case errors.As(err, &dns):
-		return "接続先「" + dns.Name + "」が見つかりません。ホスト名を確かめてください。"
+		return t("publish_fail_dns", dns.Name)
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
-		return "接続先から応答がありません。ホスト名・ポート番号を確かめるか、しばらくしてからもう一度試してください。"
+		return t("publish_fail_timeout")
 	case errors.As(err, &op) && op.Op == "dial":
-		return "接続できませんでした。ホスト名・ポート番号と、インターネットにつながっているかを確かめてください。"
+		return t("publish_fail_dial")
 	case errors.As(err, &cf):
-		return "Cloudflare から「" + cf.Message + "」と返されました。アカウント ID とプロジェクト名（Cloudflare Workers では Worker 名）を確かめるか、しばらくしてからもう一度試してください。"
+		return t("publish_fail_cloudflare", cf.Message)
 	}
-	return "もう一度試しても直らないときは、下の「詳しい情報」を確かめてください。"
+	return t("publish_fail_unknown")
 }
 
 // onScheduledPublished は、予約投稿が公開日時を迎えたとき（scheduler.SetOnPublished）に呼ばれる。ids の記事は

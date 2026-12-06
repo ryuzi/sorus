@@ -21,18 +21,19 @@ import (
 // 記事を直接変える操作は guardWrite、変更案を預ける操作は guardPropose と stageProposal を使い、
 // 断るときの文言と順序をすべての道具でそろえる。
 
-// editCheck は user が記事 a を MCP から変更できる（権限と状態）かを確かめ、できなければ toolError を返す。
-type editCheck func(user *auth.User, a *article.Article) error
+// editCheck は user が記事 a を MCP から変更できる（権限と状態）かを、サーバーの時計の今の時刻 now で確かめ、
+// できなければ toolError を返す。
+type editCheck func(user *auth.User, a *article.Article, now time.Time) error
 
 // checkEditable は user が記事 a を MCP から変更できるかを確かめる。変更できるのは下書きだけで、管理画面と同じく
 // 執筆チームの人は他の人の下書きも変更できる。公開中・予約中の記事は編集者でも変更できない（公開の取り下げにあたるため）。
-func checkEditable(user *auth.User, a *article.Article) error {
+func checkEditable(user *auth.User, a *article.Article, now time.Time) error {
 	if !inTeam(user) {
 		return errNoEditPermission()
 	}
 	if a.Status != article.StatusDraft {
 		return toolErrorf("変更できるのは下書き（draft）の記事だけです（現在: %s）。校閲待ちの記事は差し戻されると下書きに戻ります",
-			article.ViewStatus(a, time.Now()))
+			article.ViewStatus(a, now))
 	}
 	return nil
 }
@@ -43,11 +44,11 @@ func checkEditable(user *auth.User, a *article.Article) error {
 // fetch_pending（proposals）で PC の SORUS に届き、PC の「届いた原稿」と編集画面で確かめる（internal/server）。
 // 引数は呼び出し側（tools.go）との互換のために残しており、使わない。
 func checkProposable(_ bool) editCheck {
-	return func(user *auth.User, a *article.Article) error {
+	return func(user *auth.User, a *article.Article, now time.Time) error {
 		if !inTeam(user) {
 			return errNoEditPermission()
 		}
-		switch article.ViewStatus(a, time.Now()) {
+		switch article.ViewStatus(a, now) {
 		case article.StatusPublished, article.StatusScheduled, article.StatusReview, article.StatusDraft:
 			return nil
 		}
@@ -58,9 +59,9 @@ func checkProposable(_ bool) editCheck {
 // checkSyncable は user が翻訳の記事 a の再翻訳を依頼できるかを確かめる editCheck を返す。下書きは checkEditable と同じく
 // 執筆チームの誰でも、公開中の記事は編集者・管理者が force を付けたときだけ（反映は sorus の画面で公開の権限を持つ人が確かめる）。
 func checkSyncable(force bool) editCheck {
-	return func(user *auth.User, a *article.Article) error {
+	return func(user *auth.User, a *article.Article, now time.Time) error {
 		if a.Status != article.StatusPublished {
-			return checkEditable(user, a)
+			return checkEditable(user, a, now)
 		}
 		if !inTeam(user) {
 			return errNoEditPermission()
@@ -76,7 +77,7 @@ func checkSyncable(force bool) editCheck {
 }
 
 // checkApprovable は記事 a が承認して公開できる（校閲待ちの）記事かを確かめる。承認の権限は道具の側で確かめる。
-func checkApprovable(_ *auth.User, a *article.Article) error {
+func checkApprovable(_ *auth.User, a *article.Article, _ time.Time) error {
 	if a.Status != article.StatusReview {
 		return toolErrorf("校閲待ち（review）の記事だけを承認できます（現在: %s）", a.Status)
 	}
@@ -87,18 +88,20 @@ func errNoEditPermission() error {
 	return toolErrorf("記事を変更する権限がありません")
 }
 
-// checkWritable は読み込んだ記事 a について、check（権限と状態）→ PC で編集中でないか、の順に確かめる。
-func checkWritable(user *auth.User, a *article.Article, check editCheck) error {
-	if err := check(user, a); err != nil {
+// checkWritable は読み込んだ記事 a について、check（権限と状態）→ PC で編集中でないか、の順に、サーバーの時計の
+// 同じ時刻で確かめる。
+func (s *Server) checkWritable(user *auth.User, a *article.Article, check editCheck) error {
+	now := s.now()
+	if err := check(user, a, now); err != nil {
 		return err
 	}
-	return checkNotCheckedOut(a)
+	return checkNotCheckedOut(a, now)
 }
 
 // guardWrite は記事 a を直接変える前の確認をまとめて行い、操作の後に呼ぶ release を返す。
 // check（権限と状態）→ PC で編集中でないか → 編集ロックの獲得 → PC で編集中でないかの読み直し、の順に確かめる。
 func (s *Server) guardWrite(ctx context.Context, user *auth.User, a *article.Article, check editCheck) (release func(always bool), err error) {
-	if err := checkWritable(user, a, check); err != nil {
+	if err := s.checkWritable(user, a, check); err != nil {
 		return nil, err
 	}
 	return s.lockForWrite(ctx, user, a.ID)
@@ -108,7 +111,7 @@ func (s *Server) guardWrite(ctx context.Context, user *auth.User, a *article.Art
 // check（権限と状態）→ PC で編集中でないか → 他の人が管理画面で編集中でないか、の順に確かめる（ロックは獲得しない）。
 // 案を預ける直前の確かめ直しは stageProposal が行う。
 func (s *Server) guardPropose(ctx context.Context, user *auth.User, a *article.Article, check editCheck) error {
-	if err := checkWritable(user, a, check); err != nil {
+	if err := s.checkWritable(user, a, check); err != nil {
 		return err
 	}
 	return s.checkNotLockedByOther(ctx, user, a.ID)
@@ -128,10 +131,10 @@ func (s *Server) lockForWrite(ctx context.Context, user *auth.User, id string) (
 	return release, nil
 }
 
-// checkNotCheckedOut は記事 a が PC の sorus で編集中（有効なチェックアウトがある）なら toolError を返す。
+// checkNotCheckedOut は記事 a が now の時点で PC の sorus で編集中（有効なチェックアウトがある）なら toolError を返す。
 // PC 側の変更と食い違わないよう、編集中は MCP からの保存・申請・公開・変更案を断る。
-func checkNotCheckedOut(a *article.Article) error {
-	if a.IsCheckedOut(time.Now()) {
+func checkNotCheckedOut(a *article.Article, now time.Time) error {
+	if a.IsCheckedOut(now) {
 		return errCheckedOut(a.CheckedOutBy)
 	}
 	return nil
@@ -150,7 +153,7 @@ func (s *Server) recheckNotCheckedOut(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("check checkout: %w", err)
 	}
-	return checkNotCheckedOut(&article.Article{CheckedOutBy: by, CheckedOutAt: at})
+	return checkNotCheckedOut(&article.Article{CheckedOutBy: by, CheckedOutAt: at}, s.now())
 }
 
 func errLockedByOther(name string) error {

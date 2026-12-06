@@ -173,7 +173,7 @@ func (s *Server) handleMCPTokenCreate(c echo.Context) error {
 		t := time.Now().UTC().AddDate(0, 0, days)
 		expiresAt = &t
 	}
-	raw, _, err := mcp.IssueToken(c.Request().Context(), s.db, user.ID, name, expiresAt)
+	raw, _, err := mcp.IssueToken(c.Request().Context(), s.db, user.ID, name, expiresAt, s.now())
 	if err != nil {
 		return err
 	}

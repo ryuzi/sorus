@@ -251,7 +251,7 @@ func (s *Server) syncMCPIssueToken(c echo.Context, userID string, in *SyncMCPReq
 		expiresAt = &t
 	}
 	// 無効化された（is_active = 0 の）ユーザーには発行しない（mcp.IssueToken が有効かの確認と保存を1つの文で行う）。
-	raw, id, err := mcp.IssueToken(ctx, s.db, userID, name, expiresAt)
+	raw, id, err := mcp.IssueToken(ctx, s.db, userID, name, expiresAt, s.now())
 	if errors.Is(err, mcp.ErrUserNotActive) {
 		return echo.NewHTTPError(http.StatusForbidden, "このユーザーは無効化されているため、公開サーバーの API トークンを発行できません")
 	}

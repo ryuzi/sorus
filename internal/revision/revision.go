@@ -50,13 +50,31 @@ const columns = `id, article_id, revision_num, title, content_markdown, author_i
 // Service はリビジョンの記録と取得を行う。並行に使用してよい。
 type Service struct {
 	db *sqlx.DB
-	// now は現在時刻を返す。テストで時刻を固定するために差し替える。
+	// now はリビジョンの記録日時に使う時計（WithNow）。並行して呼び出される。
 	now func() time.Time
 }
 
+// Option は NewService の設定。
+type Option func(*Service)
+
+// WithNow は now を、リビジョンの記録日時に使う時計にする（サーバーの時計と揃えるため）。
+// 並行して呼び出される関数を渡すこと。nil なら time.Now を使う。
+func WithNow(now func() time.Time) Option {
+	return func(s *Service) {
+		if now != nil {
+			s.now = now
+		}
+	}
+}
+
 // NewService は db を使う Service を返す。db は database.Migrate 適用済みであること。
-func NewService(db *sqlx.DB) *Service {
-	return &Service{db: db, now: time.Now}
+// opts を省略すると時計は time.Now を使う。
+func NewService(db *sqlx.DB, opts ...Option) *Service {
+	s := &Service{db: db, now: time.Now}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // SaveSnapshot は記事 a のタイトルと本文を新しいリビジョンとして記録する。

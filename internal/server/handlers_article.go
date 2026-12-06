@@ -430,10 +430,12 @@ func (d editData) ReadOnly() bool { return d.Lock != nil || d.CheckedOut }
 func (d editData) EditableFields() bool { return !d.ReadOnly() && (!d.Locked || d.Revision) }
 
 // writerRevision は、公開の権限の無い書き手 user が、画面に出す状態 st の記事を、この PC に保存せずに改訂案として
-// 公開サーバーへ提出するか（公開中の記事で、公開サーバーへ提出できるとき）を返す。この PC の公開中の記事の行は、
-// 作成者本人でも公開の権限が無ければ書き換えない（requireArticleAccess）。予約中の記事は改訂案の対象にしない。
-func writerRevision(user *auth.User, st article.Status, rs remoteSyncView) bool {
-	return !canPublish(user) && st == article.StatusPublished && rs.CanSubmit
+// 公開サーバーへ提出するか（公開中の記事で、公開サーバーへ提出でき、ほかの人・PC が編集中でない（readOnly でない）とき）を
+// 返す。この PC の公開中の記事の行は、作成者本人でも公開の権限が無ければ書き換えない（requireArticleAccess）。予約中の記事は
+// 改訂案の対象にしない。編集画面の「改訂案として提出」（editData.Revision）と、その提出を受け付ける handleRemoteSubmit
+// （revisionArticle）は、どちらもこの基準で決める（画面に出した操作だけを受け付け、出さない操作は受け付けない）。
+func writerRevision(user *auth.User, st article.Status, rs remoteSyncView, readOnly bool) bool {
+	return !readOnly && !canPublish(user) && st == article.StatusPublished && rs.CanSubmit
 }
 
 // T は表示言語 Lang の文言を返す（page.T と同じ）。
@@ -853,7 +855,7 @@ func (s *Server) softDeleteIfUnchanged(ctx context.Context, read *article.Articl
 	if cur.Version != read.Version || cur.Status != read.Status {
 		return article.ErrChanged
 	}
-	now := time.Now().UTC()
+	now := s.now().UTC()
 	if guard != nil {
 		if err := guard(ctx, conn, now); err != nil {
 			return err
@@ -1454,7 +1456,7 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	// 公開中・予約中の記事は、公開の権限が無ければ作成者本人でも保存させない（保存は requireArticleAccess が 403 で断る）。
 	// 公開サーバーへ提出できる書き手は、公開中の記事を改訂案として提出できる（Revision）。
 	data.Locked = !data.CanPublish && requiresPublisher(data.Form.Status)
-	data.Revision = data.Locked && !data.IsNew && !data.ReadOnly() && writerRevision(user, data.Form.Status, data.RemoteSync)
+	data.Revision = !data.IsNew && writerRevision(user, data.Form.Status, data.RemoteSync, data.ReadOnly())
 	loc := s.timeLocation()
 	data.MinScheduleAt = minScheduleAt(s.now(), loc)
 	data.TimeZone = s.now().In(loc).Format("MST")
@@ -1950,7 +1952,7 @@ func (s *Server) countByKind(now time.Time, lang string, query string, proposals
 // listArticles は種類 kind・画面に出す状態 status の記事を並び順 sort（listOrder）で返す。作成者名と、有効なロックの保持者名、
 // 確認待ちの変更案があるかを含む。proposalsOnly なら変更案がある記事だけを返す。
 func (s *Server) listArticles(kind article.Kind, status article.Status, now time.Time, limit, offset int, lang string, query string, sort string, proposalsOnly bool) ([]articleRow, error) {
-	lockedSince := time.Now().UTC().Add(-s.cfg.LockTTL)
+	lockedSince := now.UTC().Add(-s.cfg.LockTTL)
 	rows := []articleRow{}
 	order := listOrder(status, sort)
 	cond, condArgs := article.StatusCondition(status, now)

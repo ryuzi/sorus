@@ -217,7 +217,8 @@ func DeleteLiveProposal(ctx context.Context, db sqlx.ExecerContext, articleID, p
 // SaveProposalIn は p を記事 p.ArticleID の変更案として tx の中で保存し、前の案を置き換えたかを返す。AI アプリ（MCP）と
 // 同期（internal/server）で共通の保存規則で、案が無ければ置き、前の案があれば、出した人（ProposedBy）と経路（Channel）が
 // どちらも同じときだけ置き換える。ほかの人の案・別の経路の案・経路の記録が無い旧版の案は置き換えずに ErrProposalPending を返す
-// （確かめた後に届いた案も、条件付きの書き込みで置き換えない）。p.ID はここで決め、p.CreatedAt が空なら今の時刻にする。
+// （確かめた後に届いた案も、条件付きの書き込みで置き換えない）。p.ID はここで決める。p.CreatedAt は呼び出し側がサーバーの時計で
+// 決めて渡す（空なら保存しない）。
 func SaveProposalIn(ctx context.Context, tx sqlx.ExtContext, p *Proposal) (replaced bool, err error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -225,7 +226,7 @@ func SaveProposalIn(ctx context.Context, tx sqlx.ExtContext, p *Proposal) (repla
 	}
 	p.ID = hex.EncodeToString(b)
 	if p.CreatedAt.IsZero() {
-		p.CreatedAt = time.Now().UTC().Truncate(time.Second)
+		return false, errors.New("mcp: save proposal: created_at is required")
 	}
 	value, err := json.Marshal(p)
 	if err != nil {
@@ -331,7 +332,8 @@ func (s *Server) stageProposal(ctx context.Context, user *auth.User, a *article.
 	if err := s.recheckNotCheckedOut(ctx, a.ID); err != nil {
 		return nil, err
 	}
-	p := &Proposal{ArticleID: a.ID, Kind: kind, ProposedBy: user.ID, Changes: changes, Connection: connectionName(ctx)}
+	p := &Proposal{ArticleID: a.ID, Kind: kind, ProposedBy: user.ID, Changes: changes, Connection: connectionName(ctx),
+		CreatedAt: s.now().UTC().Truncate(time.Second)}
 	if src != nil {
 		p.SourceArticleID, p.SourceBase, p.SourceLang = src.ID, SourceFingerprint(src), src.Lang
 	}

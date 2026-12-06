@@ -96,7 +96,7 @@ func (s *Server) toolGetTranslationStatus(ctx context.Context, user *auth.User, 
 
 	var baseConds []string
 	var baseArgs []any
-	if cond, a := visibilityCond(user); cond != "" {
+	if cond, a := s.visibilityCond(user); cond != "" {
 		baseConds = append(baseConds, cond)
 		baseArgs = append(baseArgs, a...)
 	}
@@ -298,7 +298,7 @@ func (s *Server) proposeTranslation(ctx context.Context, user *auth.User, target
 	if err != nil {
 		return nil, err
 	}
-	if err := checkWritable(user, latest, check); err != nil {
+	if err := s.checkWritable(user, latest, check); err != nil {
 		return nil, err
 	}
 	var changes ProposalChanges

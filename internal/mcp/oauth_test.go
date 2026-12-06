@@ -89,8 +89,8 @@ type oauthFixture struct {
 func newOAuthFixture(t *testing.T, cfg Config) *oauthFixture {
 	t.Helper()
 	env := newTestEnv(t, cfg)
-	f := &oauthFixture{env: env, store: NewOAuthStore(env.db), now: time.Now().UTC()}
-	f.store.SetClock(func() time.Time { return f.now })
+	f := &oauthFixture{env: env, now: time.Now().UTC()}
+	f.store = NewOAuthStore(env.db, func() time.Time { return f.now })
 	c, err := f.store.RegisterClient(context.Background(), "Claude", []string{testRedirect, "http://127.0.0.1:6274/cb"})
 	if err != nil {
 		t.Fatalf("RegisterClient: %v", err)
@@ -218,8 +218,7 @@ func TestOAuthRefreshRotation(t *testing.T) {
 	if second.AccessToken == first.AccessToken || second.RefreshToken == first.RefreshToken {
 		t.Fatal("refresh did not rotate tokens")
 	}
-	tokens := NewDBTokenStore(f.env.db)
-	tokens.now = func() time.Time { return f.now }
+	tokens := NewDBTokenStore(f.env.db, func() time.Time { return f.now })
 	// 古い組（アクセストークンも）は使えず、新しい組は使える。
 	if _, err := tokens.Authenticate(ctx, first.AccessToken); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("old access token after rotation: err = %v, want ErrInvalidToken", err)

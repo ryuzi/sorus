@@ -181,7 +181,7 @@ func TestDescribePublishErrorNetlify(t *testing.T) {
 		"rate":      {&publish.NetlifyError{Status: http.StatusTooManyRequests}, "利用回数制限"},
 		"other":     {&publish.NetlifyError{Status: http.StatusUnprocessableEntity}, "Netlify が反映を受け付けませんでした"},
 	} {
-		if got := describePublishError(tc.err); !strings.Contains(got, tc.want) {
+		if got := describePublishError("ja", tc.err); !strings.Contains(got, tc.want) {
 			t.Errorf("%s: describePublishError = %q, want %q", name, got, tc.want)
 		}
 	}

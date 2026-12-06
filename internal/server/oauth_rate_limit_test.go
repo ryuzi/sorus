@@ -81,7 +81,7 @@ func TestOAuthClientKeyAggregatesIPv6(t *testing.T) {
 
 // 同じ /64 の中でアドレスを変えても、OAuth 2.1 のエンドポイントの送り元ごとの上限を逃れられない。
 func TestOAuthRateLimitIPv6SameNetworkSharesLimit(t *testing.T) {
-	l := newOAuthRateLimits(mcp.TrustedProxies{})
+	l := newOAuthRateLimits(mcp.TrustedProxies{}, nil)
 	l.token.setLimit(2)
 	req := func(remote string) *http.Request {
 		r := httptest.NewRequest(http.MethodPost, "/oauth/token", nil)
@@ -117,7 +117,7 @@ func TestOAuthRateLimitRefusedRequestsDoNotConsumeGlobal(t *testing.T) {
 			(*oauthRateLimits).allowAuthorize},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := newOAuthRateLimits(mcp.TrustedProxies{})
+			l := newOAuthRateLimits(mcp.TrustedProxies{}, nil)
 			perClient, global := tc.pick(l)
 			perClient.setLimit(3)
 			global.setLimit(5)
@@ -153,7 +153,7 @@ func TestOAuthRateLimitRefusedRequestsDoNotConsumeGlobal(t *testing.T) {
 // 記録の数が上限に達したら、区切りの過ぎた記録を先に消し、全部は消さない。
 func TestRateLimiterEvictsExpiredFirst(t *testing.T) {
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
-	l := newRateLimiter(1, time.Minute)
+	l := newRateLimiter(1, time.Minute, nil)
 	l.maxKeys = 4
 	l.setClock(func() time.Time { return now })
 	l.hit("old1")
@@ -185,7 +185,7 @@ func TestRateLimiterEvictsExpiredFirst(t *testing.T) {
 // 新しい送り元を大量に作っても、止められている送り元の記録は押し出せない。
 func TestRateLimiterEvictsLowestCountFirst(t *testing.T) {
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
-	l := newRateLimiter(3, 10*time.Minute)
+	l := newRateLimiter(3, 10*time.Minute, nil)
 	l.maxKeys = 20
 	l.setClock(func() time.Time { return now })
 	for range 4 {
@@ -219,7 +219,7 @@ func TestRateLimiterEvictsLowestCountFirst(t *testing.T) {
 }
 
 func TestRateLimiterReset(t *testing.T) {
-	l := newRateLimiter(1, time.Minute)
+	l := newRateLimiter(1, time.Minute, nil)
 	l.hit("a")
 	l.hit("a")
 	if _, blocked := l.blocked("a"); !blocked {
@@ -233,7 +233,7 @@ func TestRateLimiterReset(t *testing.T) {
 
 // 同意画面は送り元ごとに加えて全体の回数も制限する（多数の送り元からの総当たりを抑える）。
 func TestAllowAuthorizeGlobalLimit(t *testing.T) {
-	l := newOAuthRateLimits(mcp.TrustedProxies{})
+	l := newOAuthRateLimits(mcp.TrustedProxies{}, nil)
 	l.authorizeGlobal.setLimit(2)
 	req := func(remote string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/oauth/authorize", nil)

@@ -56,11 +56,11 @@ func (s *Server) lifecycleTools() []*tool {
 
 // checkUnpublishable は user が記事 a を下書きに戻せるかを確かめる。公開中・予約中の記事は編集者・管理者だけ
 // （公開の取り下げにあたるため。管理画面の requiresPublisher と同じ）、校閲待ちの記事は編集者・管理者と作成者。
-func checkUnpublishable(user *auth.User, a *article.Article) error {
+func checkUnpublishable(user *auth.User, a *article.Article, now time.Time) error {
 	if !inTeam(user) {
 		return errNoEditPermission()
 	}
-	switch article.ViewStatus(a, time.Now()) {
+	switch article.ViewStatus(a, now) {
 	case article.StatusPublished, article.StatusScheduled:
 		if !canSeeAll(user) {
 			return toolErrorf("公開中・予約中の記事を下書きに戻せるのは編集者・管理者だけです")
@@ -79,11 +79,11 @@ func checkUnpublishable(user *auth.User, a *article.Article) error {
 
 // checkTrashable は user が記事 a をゴミ箱へ移せるかを確かめる。公開中・予約中の記事は誤って取り下げないよう、
 // 先に下書きに戻してもらう。校閲待ちは編集者・管理者、下書きは編集者・管理者と作成者。
-func checkTrashable(user *auth.User, a *article.Article) error {
+func checkTrashable(user *auth.User, a *article.Article, now time.Time) error {
 	if !inTeam(user) {
 		return errNoEditPermission()
 	}
-	switch article.ViewStatus(a, time.Now()) {
+	switch article.ViewStatus(a, now) {
 	case article.StatusPublished, article.StatusScheduled:
 		return toolErrorf("公開中・予約中の記事はゴミ箱へ移せません。先に下書きに戻してください（編集者・管理者が管理画面で。管理者がオンにしていれば cms_unpublish_article でも戻せます）")
 	case article.StatusReview:
@@ -143,7 +143,7 @@ func (s *Server) lockedArticle(ctx context.Context, user *auth.User, id string, 
 		return nil, nil, err
 	}
 	if a, err = s.loadArticle(user, id, ""); err == nil {
-		err = checkWritable(user, a, check)
+		err = s.checkWritable(user, a, check)
 	}
 	if err != nil {
 		release(false)
@@ -163,7 +163,7 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 	}
 	defer release(false)
 
-	now := time.Now().UTC()
+	now := s.now().UTC()
 	prev := article.ViewStatus(a, now)
 	// 同期 API の下書きに戻す操作（syncUnpublishArticle）と同じく、過去の公開日時は初回公開日時として残し、
 	// 未来の公開日時（予約）は消す。ロックの獲得後に読んだ状態のままのときだけ変える。
@@ -231,7 +231,7 @@ func (s *Server) toolDeleteArticle(ctx context.Context, user *auth.User, raw jso
 	// ゴミ箱の記事は編集しないため、管理画面の削除と同じく自分のロックも残さない。
 	defer release(true)
 
-	prev := article.ViewStatus(a, time.Now())
+	prev := article.ViewStatus(a, s.now())
 	if err := s.articles.SoftDelete(id); err != nil {
 		if errors.Is(err, article.ErrNotFound) {
 			return nil, errArticleNotFound(id)

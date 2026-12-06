@@ -205,10 +205,10 @@
           <dt class="text-neutral-500">{{if $ja}}できること{{else}}Allowed actions{{end}}</dt>
           <dd class="text-neutral-800">
             <ul class="flex flex-wrap gap-1.5">
-              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.SubmitDraft}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{if $ja}}記事の提出{{else}}Submit articles{{end}}</li>
-              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.FetchPending}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{if $ja}}校閲待ちの取得{{else}}Fetch pending reviews{{end}}</li>
-              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.PublishArticle}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{if $ja}}承認して公開{{else}}Approve and publish{{end}}</li>
-              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.SyncSettings}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{if $ja}}サイト設定の反映{{else}}Push site settings{{end}}</li>
+              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.SubmitDraft}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{$.T "js_perm_submit_draft"}}</li>
+              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.FetchPending}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{$.T "js_perm_fetch_pending"}}</li>
+              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.PublishArticle}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{$.T "js_perm_publish_article"}}</li>
+              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.SyncSettings}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{$.T "js_perm_sync_settings"}}</li>
             </ul>
           </dd>
         </dl>
