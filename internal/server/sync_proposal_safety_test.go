@@ -130,6 +130,58 @@ func TestSyncProposalDoesNotOverwriteOthersProposal(t *testing.T) {
 	}
 }
 
+func TestSyncProposalPreservesSameUsersOtherChannels(t *testing.T) {
+	env := newSyncEnv(t)
+	writer := env.token("山田", auth.RoleWriter)
+	id, req := env.seedPublishedForProposal("channel")
+	req.Article = &SyncArticle{ID: id, Title: "PC の題", ContentMarkdown: "本文"}
+	expectSyncStatus(t, env.call(writer, req), http.StatusOK)
+	first, err := mcp.LoadProposal(t.Context(), env.db, id)
+	if err != nil || first == nil || first.Channel != mcp.ProposalChannelSync {
+		t.Fatalf("first proposal = %+v, %v; want channel %q", first, err, mcp.ProposalChannelSync)
+	}
+	key := mcp.ProposalKeyPrefix + id
+	for _, channel := range []string{"mcp", ""} {
+		// 提出者を維持して別経路の案を置く。旧版には channel が無い。
+		if _, err := env.db.Exec(`UPDATE settings SET value = CASE WHEN ? = '' THEN json_remove(value, '$.channel')
+			ELSE json_set(value, '$.channel', ?) END WHERE key = ?`, channel, channel, key); err != nil {
+			t.Fatal(err)
+		}
+		rec := env.call(writer, req)
+		expectSyncStatus(t, rec, http.StatusConflict)
+		if !strings.Contains(rec.Body.String(), "proposal_pending") {
+			t.Errorf("channel %q: %s", channel, rec.Body)
+		}
+		if p, err := mcp.LoadProposal(t.Context(), env.db, id); err != nil || p == nil || p.ID != first.ID {
+			t.Fatalf("channel %q: pending proposal = %+v, %v", channel, p, err)
+		}
+	}
+}
+
+func TestSyncAcceptLegacyProposalChangesOnlyFourFields(t *testing.T) {
+	env := newSyncEnv(t)
+	editor := env.token("佐藤", auth.RoleEditor)
+	id, _ := env.seedPublishedForProposal("legacy")
+	before := env.getArticle(id)
+	other := seedCategory(t, env.db, "別のカテゴリー", "other-category", "")
+	page := article.KindPage
+	env.seedProposal(id, "legacy", mcp.ProposalChanges{
+		Title: strPtr("新題"), ContentMarkdown: strPtr("新本文"), Excerpt: strPtr("新抜粋"), FeaturedImage: strPtr("/uploads/new.webp"),
+		CategoryID: &other, Slug: strPtr("other"), Kind: &page, Lang: strPtr("en"),
+		TranslationGroupID: strPtr("other-group"), SourceArticleID: strPtr("other-source"),
+	})
+	version := env.fetchProposal(editor, id).Version
+	if code, body := env.resolve(editor, id, SyncProposalAccept, "legacy", version); code != http.StatusOK {
+		t.Fatalf("accept = %d %s", code, body)
+	}
+	after := env.getArticle(id)
+	if after.Title != "新題" || after.ContentMarkdown != "新本文" || after.Excerpt != "新抜粋" || after.FeaturedImage != "/uploads/new.webp" ||
+		after.CategoryID != before.CategoryID || after.Slug != before.Slug || after.Kind != before.Kind || after.Lang != before.Lang ||
+		after.TranslationGroupID != before.TranslationGroupID || after.SourceArticleID != before.SourceArticleID {
+		t.Errorf("legacy proposal acceptance: %+v", after)
+	}
+}
+
 // 変更案の提出は公開記事の編集中の印を要求せず、外しもしない。
 func TestSyncProposalIgnoresCheckout(t *testing.T) {
 	env := newSyncEnv(t)

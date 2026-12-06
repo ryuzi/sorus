@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -679,6 +677,10 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if read == nil {
 			return nil
 		}
+		// 版を確かめてから書き込むまで（画像の保存中など）に、編集ロックが強制解除・失効した、ほかの人が獲得したなら書き込まない。
+		if err := s.locker.RequireHeldIn(ctx, conn, a.ID, userID); err != nil {
+			return err
+		}
 		cur, err := storedSyncArticle(ctx, conn, a.ID)
 		if err != nil {
 			return err
@@ -720,6 +722,12 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 				return gerr
 			}
 			return s.syncConflict(c, cur)
+		case errors.Is(err, lock.ErrNotLockHolder):
+			// 書き込みの直前に編集ロックを失っていた。記事は変えておらず、PC の内容はそのまま残る。
+			if info, cerr := s.locker.Check(ctx, a.ID, userID); cerr == nil && info.IsLocked && !info.IsOwnLock {
+				return echo.NewHTTPError(http.StatusConflict, info.UserName+"さんが編集中のため変更できません")
+			}
+			return echo.NewHTTPError(http.StatusConflict, syncLockLostMessage)
 		case errors.As(err, &he):
 			// 書き込みの直前に、ほかの PC が編集中の印を付けた（SaveTransfer の before での確認）。
 			return he
@@ -991,8 +999,9 @@ func (s *Server) syncFetchPublished(c echo.Context, req *SyncRequest) error {
 // 公開サーバーの本番記事は書き換えず、編集者が「変更案」一覧で差分を確認して採用・公開できるようにする。
 //
 // 案にできるのは、差分の画面に出るタイトル・抜粋・本文・アイキャッチ画像だけ（スラッグ・カテゴリ・種類・言語・翻訳グループ・
-// 原文の記事は、送られても案に入れない）。ほかのユーザーや AI アプリの確認待ちの案があれば、黙って置き換えずに 409 を返す
-// （同じ人の前の案は置き換える）。案の提出は編集中の印（チェックアウト）を確かめず、外しもしない。
+// 原文の記事は、送られても案に入れない）。保存は AI アプリ（MCP）と共通の規則（mcp.SaveProposalIn）で、同じ人が同期で出した
+// 前の案だけを置き換え、ほかのユーザーの案や、同じ人でも AI アプリから出した案があれば、黙って置き換えずに 409 を返す。
+// 案の提出は編集中の印（チェックアウト）を確かめず、外しもしない。
 func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *SyncRequest, responseAction string) error {
 	p, err := s.parseSyncArticlePayload(req)
 	if err != nil {
@@ -1067,21 +1076,13 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 		changes.Title = &title
 	}
 
-	var propIDBytes [16]byte
-	if _, err := rand.Read(propIDBytes[:]); err != nil {
-		return fmt.Errorf("server: sync proposal id: %w", err)
-	}
 	prop := mcp.Proposal{
-		ID:         hex.EncodeToString(propIDBytes[:]),
 		ArticleID:  a.ID,
 		Kind:       mcp.ProposalEdit,
 		ProposedBy: userID,
+		Channel:    mcp.ProposalChannelSync,
 		CreatedAt:  s.now().UTC().Truncate(time.Second),
 		Changes:    changes,
-	}
-	value, err := json.Marshal(&prop)
-	if err != nil {
-		return fmt.Errorf("server: encode sync proposal: %w", err)
 	}
 
 	tx, err := s.db.BeginTxx(ctx, nil)
@@ -1101,7 +1102,9 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 		}
 		return s.syncConflict(c, curArt)
 	}
-	if err := s.saveSyncProposalRow(ctx, tx, a.ID, userID, string(value)); err != nil {
+	if _, err := mcp.SaveProposalIn(ctx, tx, &prop); errors.Is(err, mcp.ErrProposalPending) {
+		return syncProposalPending()
+	} else if err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1122,42 +1125,13 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 	})
 }
 
-// syncProposalPending は、記事に別の人（ほかのユーザーや AI アプリ）の確認待ちの変更案があるときの 409。
+// syncProposalPending は、記事に別の人（ほかのユーザーや AI アプリ）の確認待ちの変更案があるときの 409（mcp.ErrProposalPending）。
 // 案は黙って置き換えず、編集者が先に確かめて採用・破棄してから、もう一度出してもらう。
 func syncProposalPending() error {
 	return echo.NewHTTPError(http.StatusConflict, map[string]any{
 		"message": "この記事には、別の人や AI アプリからの確認待ちの変更案があります。編集者が確認して採用・破棄した後に、もう一度出してください",
 		"code":    "proposal_pending",
 	})
-}
-
-// saveSyncProposalRow は記事 articleID の変更案 value を tx の中で保存する。案が無ければ置き、userID 自身の前の案なら置き換える。
-// ほかの人の案があれば（確かめた後に届いた案も含め）置き換えずに syncProposalPending を返す。
-func (s *Server) saveSyncProposalRow(ctx context.Context, tx *sqlx.Tx, articleID, userID, value string) error {
-	key := mcp.ProposalKeyPrefix + articleID
-	prev, err := mcp.LoadProposal(ctx, tx, articleID)
-	if err != nil {
-		return err
-	}
-	var res sql.Result
-	if prev == nil {
-		res, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-			ON CONFLICT(key) DO NOTHING`, key, value)
-	} else if prev.ProposedBy == userID {
-		res, err = tx.ExecContext(ctx, `UPDATE settings SET value = ?, updated_at = CURRENT_TIMESTAMP
-			WHERE key = ? AND json_extract(value, '$.id') = ?`, value, key, prev.ID)
-	} else {
-		return syncProposalPending()
-	}
-	if err != nil {
-		return fmt.Errorf("server: sync save proposal: %w", err)
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return fmt.Errorf("server: sync save proposal: %w", err)
-	} else if n == 0 {
-		return syncProposalPending()
-	}
-	return nil
 }
 
 // syncPullArticle は記事 article_id 1件を、本文と、公開サーバーにある参照画像のファイル名とともに返す（PC の食い違いの画面の
@@ -1855,6 +1829,9 @@ func (s *Server) syncDefaultCategoryID(ctx context.Context) (int64, error) {
 	}
 	return id, nil
 }
+
+// syncLockLostMessage は、同期の保存が書き込みの直前に編集ロックを失っていた（強制解除・失効）ため、記事を変えなかったときの文。
+const syncLockLostMessage = "編集ロックが失効または解除されたため保存できませんでした。もう一度送ってください"
 
 // lockForSync は記事 id の編集ロックを userID で獲得し、操作の後に呼ぶ解放関数を返す。
 // 記事が無ければ 404、他のユーザーが管理画面で編集中なら 409 を返す。操作の前から userID がロックを

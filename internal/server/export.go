@@ -47,16 +47,30 @@ type ExportOptions struct {
 }
 
 // exportMarkerFile は書き出しが書き出し先に置く、sorus が書き出したフォルダの印のファイル名。Clean の書き出しは、
-// 空のフォルダかこの印のあるフォルダだけを入れ替え、ほかの既存のフォルダ（書類フォルダなど）は断る。
+// 空のフォルダかこの印のあるフォルダだけを入れ替え、ほかの既存のフォルダ（書類フォルダなど）は断る。通常の書き出しが印を
+// 置くのは、新しく作った・空の・すでに印のある書き出し先だけ（中身のある既存のフォルダには置かない。置くと、あとの Clean の
+// 書き出しでそのフォルダの中身が消えてしまう）。
 const exportMarkerFile = ".sorus-export"
 
-// writeExportMarker は dir に exportMarkerFile を置く。
+// writeExportMarker は dir に exportMarkerFile を置く。writeExportFile で書くため、もともとある同じ名前のファイルのリンク先
+// （ハードリンク・シンボリックリンク）は書き換えず、通常のファイルでなければ（シンボリックリンク・フォルダなど）何も変えずに断る。
 func writeExportMarker(dir string) error {
 	const note = "このフォルダは SORUS の書き出し（sorus export）で作られました。--clean の書き出しでは、この印のあるフォルダの中身を入れ替えます。\n"
-	if err := os.WriteFile(filepath.Join(dir, exportMarkerFile), []byte(note), 0644); err != nil {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("export: write marker: %w", err)
+	}
+	defer root.Close()
+	if err := writeExportFile(root, exportMarkerFile, strings.NewReader(note)); err != nil {
 		return fmt.Errorf("export: write marker: %w", err)
 	}
 	return nil
+}
+
+// hasExportMarker は dir に前回の書き出しの印（通常のファイルの exportMarkerFile）があるかを返す。
+func hasExportMarker(dir string) bool {
+	m, err := os.Lstat(filepath.Join(dir, exportMarkerFile))
+	return err == nil && m.Mode().IsRegular()
 }
 
 // ExportReport はエクスポート結果の統計情報。
@@ -121,13 +135,16 @@ func (s *Server) Export(ctx context.Context, opts ExportOptions) (*ExportReport,
 
 	rep := &ExportReport{OutDir: outDir}
 	if !opts.Clean {
+		// 印を置くのは、新しく作る・空の・すでに印のある書き出し先だけ（書き出す前に確かめる）。
+		_, statErr := os.Lstat(outDir)
+		mark := !opts.noMarker && (errors.Is(statErr, fs.ErrNotExist) || isEmptyDir(outDir) || hasExportMarker(outDir))
 		if err := os.MkdirAll(outDir, 0755); err != nil {
 			return nil, fmt.Errorf("export: create output dir %q: %w", outDir, err)
 		}
 		if err := s.exportInto(ctx, outDir, override, rep); err != nil {
 			return nil, err
 		}
-		if !opts.noMarker {
+		if mark {
 			if err := writeExportMarker(outDir); err != nil {
 				return nil, err
 			}
@@ -180,18 +197,22 @@ var (
 // フォルダが作られることもある）が、前回の書き出しは退避先に残っており、次に同じ outDir へ Clean の書き出しを
 // したとき最初に outDir へ戻す（recoverCleanExport）。一時フォルダと退避先の名前は outDir から決まるため、
 // 同じ outDir への Clean の書き出しを同時に2つ動かすことはできない（後から始めた方が先の一時フォルダを消す）。
+//
+// 退避先は、確かめた後・名前を変えるまでの間に書き出し先が別のフォルダ（印の無い書類フォルダなど）に差し替えられていることが
+// あるため、消す前にも書き出し先と同じ条件（checkReplaceableExportDir）で確かめ、合わなければ消さずに残して Warnings で知らせる。
 func (s *Server) exportClean(ctx context.Context, outDir string, override *themeOverride, rep *ExportReport) error {
-	target, err := checkReplaceableExportDir(outDir, s.cfg.UploadDir, s.cfg.AttachmentDir)
+	keepDirs := []string{s.cfg.UploadDir, s.cfg.AttachmentDir}
+	target, err := checkReplaceableExportDir(outDir, keepDirs...)
 	if err != nil {
 		return err
 	}
-	restored, err := recoverCleanExport(target)
+	restored, err := recoverCleanExport(target, keepDirs...)
 	if err != nil {
 		return err
 	}
 	if restored {
 		// 戻した前回の書き出しも、入れ替えてよいか確かめ直す。
-		if _, err := checkReplaceableExportDir(outDir, s.cfg.UploadDir, s.cfg.AttachmentDir); err != nil {
+		if _, err := checkReplaceableExportDir(outDir, keepDirs...); err != nil {
 			return err
 		}
 	}
@@ -237,6 +258,11 @@ func (s *Server) exportClean(ctx context.Context, outDir string, override *theme
 		os.RemoveAll(tmp)
 		return fmt.Errorf("export: move %q into place: %w", tmp, err)
 	}
+	if _, err := checkReplaceableExportDir(old, keepDirs...); err != nil {
+		rep.Warnings = append(rep.Warnings, "入れ替えた前回の書き出しのフォルダが、SORUS の書き出しだと確かめられなかった（印が無い・大事なファイルがあるなど）ため、消さずに残しました。"+
+			"中身を確かめ、不要なら「"+old+"」フォルダを削除してください（残っている間は、次の --clean の書き出しを断ります）。")
+		return nil
+	}
 	if err := os.RemoveAll(old); err != nil {
 		rep.Warnings = append(rep.Warnings, "前回の書き出しの一部を消せませんでした。不要なら「"+old+"」フォルダを削除してください。")
 	}
@@ -253,9 +279,11 @@ func cleanExportSiblings(target string) (tmp, old string) {
 // recoverCleanExport は、途中で止まった Clean の書き出しの跡を片付ける。書きかけの一時フォルダは消す。退避先に前回の
 // 書き出しが残っていて、target が無いか空のフォルダ（止まったあとに作り直されたもの）なら、空の target を消して前回の
 // 書き出しを target に戻し、true を返す。target に中身があれば、入れ替えは済んでおり、退避先の残りは消し損ねた前回の
-// 書き出しなので消す。触れるのは cleanExportSiblings の名前のフォルダと空の target だけで、同じ名前でもフォルダで
-// ないもの（ファイルやショートカット）や、ほかの名前のものには触れない。
-func recoverCleanExport(target string) (restored bool, err error) {
+// 書き出しなので消す。ただし退避先も、消す前に書き出し先と同じ条件（checkReplaceableExportDir。keepDirs は
+// その保存先）で確かめ、合わなければ（印の無い書類フォルダなど）消さずに ErrUnsafeExportDir を返す。触れるのは
+// cleanExportSiblings の名前のフォルダと空の target だけで、同じ名前でもフォルダでないもの（ファイルやショートカット）や、
+// ほかの名前のものには触れない。
+func recoverCleanExport(target string, keepDirs ...string) (restored bool, err error) {
 	tmp, old := cleanExportSiblings(target)
 	if isPlainDir(tmp) {
 		if err := os.RemoveAll(tmp); err != nil {
@@ -276,6 +304,9 @@ func recoverCleanExport(target string) (restored bool, err error) {
 			return false, fmt.Errorf("export: remove empty output dir %q: %w", target, err)
 		}
 	default:
+		if _, err := checkReplaceableExportDir(old, keepDirs...); err != nil {
+			return false, fmt.Errorf("export: 前回の書き出しの退避先「%s」を消さずに残しました。中身を確かめ、不要なら削除してください: %w", old, err)
+		}
 		if err := os.RemoveAll(old); err != nil {
 			return false, fmt.Errorf("export: remove leftover previous export %q: %w", old, err)
 		}
@@ -397,7 +428,7 @@ func checkReplaceableExportDir(outDir string, keepDirs ...string) (string, error
 	if !info.IsDir() || isEmptyDir(target) {
 		return target, nil
 	}
-	if m, err := os.Lstat(filepath.Join(target, exportMarkerFile)); err != nil || !m.Mode().IsRegular() {
+	if !hasExportMarker(target) {
 		return "", fmt.Errorf("export: %w（空のフォルダではなく、SORUS の書き出し（%s）の印もありません: %s）", ErrUnsafeExportDir, exportMarkerFile, target)
 	}
 	return target, nil

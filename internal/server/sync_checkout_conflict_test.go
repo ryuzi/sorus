@@ -566,6 +566,32 @@ func TestSyncFullSaveRechecksInWriteTransaction(t *testing.T) {
 			}
 		})
 	}
+	for _, lost := range []struct{ name, holder, want string }{
+		{"released edit lock", "", "編集ロック"},
+		{"edit lock taken over", studentB.ID, studentB.DisplayName + "さんが編集中"},
+	} {
+		t.Run(lost.name, func(t *testing.T) {
+			id := seedArticle(t, env.db, article.Article{Title: "保存済み", ContentMarkdown: "本文", Status: article.StatusReview, AuthorID: studentA.ID})
+			setSyncWriteHook(t, func(id string) {
+				if err := env.server.locker.ForceUnlock(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+				if lost.holder != "" {
+					if _, err := env.server.locker.Acquire(t.Context(), id, lost.holder); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			rec := env.call(editor, env.latest(submitRequest(SyncArticle{ID: id, Title: "PC の題", ContentMarkdown: "PC の本文"})))
+			expectSyncStatus(t, rec, http.StatusConflict)
+			if !strings.Contains(rec.Body.String(), lost.want) {
+				t.Errorf("body = %s, want %q", rec.Body, lost.want)
+			}
+			if a := env.getArticle(id); a.Title != "保存済み" || len(env.revisionsOf(id)) != 0 {
+				t.Errorf("save after losing the lock: %+v", a)
+			}
+		})
+	}
 	t.Run("checkout", func(t *testing.T) {
 		id := seedArticle(t, env.db, article.Article{Title: "サーバーの題", ContentMarkdown: "本文",
 			Status: article.StatusReview, AuthorID: studentA.ID})

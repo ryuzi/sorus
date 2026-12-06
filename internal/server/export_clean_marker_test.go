@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -17,6 +18,12 @@ func TestServerExport_CleanRequiresEmptyOrMarkedDir(t *testing.T) {
 	docs := filepath.Join(base, "Documents")
 	writeTestFile(t, filepath.Join(docs, "report.docx"), "keep")
 	writeTestFile(t, filepath.Join(docs, "photos", "a.jpg"), "keep")
+	if _, err := env.server.Export(t.Context(), ExportOptions{OutDir: docs}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(docs, exportMarkerFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("normal export marked an existing non-empty directory: %v", err)
+	}
 	_, err := env.server.Export(context.Background(), ExportOptions{OutDir: docs, Clean: true})
 	if !errors.Is(err, ErrUnsafeExportDir) {
 		t.Fatalf("clean export into Documents: err = %v, want ErrUnsafeExportDir", err)
@@ -38,6 +45,18 @@ func TestServerExport_CleanRequiresEmptyOrMarkedDir(t *testing.T) {
 	writeTestFile(t, filepath.Join(fake, "keep.txt"), "keep")
 	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: fake, Clean: true}); !errors.Is(err, ErrUnsafeExportDir) {
 		t.Errorf("clean export with a marker directory: err = %v, want ErrUnsafeExportDir", err)
+	}
+
+	// 空のフォルダへの通常の書き出しは印を置く。
+	plain := filepath.Join(base, "plain")
+	if err := os.Mkdir(plain, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.server.Export(t.Context(), ExportOptions{OutDir: plain}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasExportMarker(plain) {
+		t.Error("normal export into an empty dir left no marker")
 	}
 
 	// 空のフォルダは入れ替えられ、書き出し後は印が付く。
@@ -62,6 +81,10 @@ func TestServerExport_CleanRequiresEmptyOrMarkedDir(t *testing.T) {
 	}
 	stale := filepath.Join(site, "stale.html")
 	writeTestFile(t, stale, "old")
+	// 印のある前回の書き出しへの通常の書き出しは、印を残す。
+	if _, err := env.server.Export(t.Context(), ExportOptions{OutDir: site}); err != nil || !hasExportMarker(site) {
+		t.Fatalf("normal export over a marked dir: marker %v, %v", hasExportMarker(site), err)
+	}
 	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: site, Clean: true}); err != nil {
 		t.Fatalf("clean export over a marked dir: %v", err)
 	}
@@ -70,6 +93,61 @@ func TestServerExport_CleanRequiresEmptyOrMarkedDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(site, exportMarkerFile)); err != nil {
 		t.Errorf("marker missing after second clean export: %v", err)
+	}
+}
+
+func TestExportMarkerPreservesLinkedFile(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		link    func(string, string) error
+		wantErr bool
+	}{{"hard", os.Link, false}, {"symbolic", os.Symlink, true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			original := filepath.Join(dir, "original")
+			writeTestFile(t, original, "keep")
+			if err := tt.link(original, filepath.Join(dir, exportMarkerFile)); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeExportMarker(dir); (err != nil) != tt.wantErr {
+				t.Errorf("write marker = %v, want error %v", err, tt.wantErr)
+			}
+			if b, err := os.ReadFile(original); err != nil || string(b) != "keep" {
+				t.Fatalf("original = %q, %v", b, err)
+			}
+		})
+	}
+}
+
+func TestExportCleanRechecksBackupBeforeRemoval(t *testing.T) {
+	env := newPagedExportEnv(t, testBaseURL)
+	target := filepath.Join(t.TempDir(), "dist")
+	opts := ExportOptions{OutDir: target, Clean: true}
+	if _, err := env.server.Export(t.Context(), opts); err != nil {
+		t.Fatal(err)
+	}
+	_, old := cleanExportSiblings(target)
+	rename := exportRename
+	t.Cleanup(func() { exportRename = rename })
+	exportRename = func(from, to string) error {
+		if err := rename(from, to); err != nil {
+			return err
+		}
+		if to == old {
+			writeTestFile(t, filepath.Join(old, "notes.txt"), "keep")
+			return os.Remove(filepath.Join(old, exportMarkerFile))
+		}
+		return nil
+	}
+	report, err := env.server.Export(t.Context(), opts)
+	if err != nil || !strings.Contains(strings.Join(report.Warnings, "\n"), old) {
+		t.Fatalf("clean with an unmarked backup = %+v, %v", report, err)
+	}
+	if _, err := env.server.Export(t.Context(), opts); !errors.Is(err, ErrUnsafeExportDir) {
+		t.Errorf("recover with an unmarked backup = %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(old, "notes.txt")); err != nil || string(b) != "keep" {
+		t.Errorf("backup after recovery = %q, %v", b, err)
 	}
 }
 

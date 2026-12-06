@@ -13,11 +13,60 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/labstack/echo/v4"
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/database"
+	"sorus/internal/lock"
 	"sorus/internal/mcp"
 )
+
+func TestSyncReceiveChecksCurrentLockAndCheckout(t *testing.T) {
+	for _, state := range []string{"released", "another holder", "checked out", "held"} {
+		t.Run(state, func(t *testing.T) {
+			env := newTestEnv(t)
+			s := env.server
+			ctx := t.Context()
+			id := seedArticle(t, env.db, article.Article{Title: "PC の題", ContentMarkdown: "PC の本文", Status: article.StatusDraft, AuthorID: studentA.ID})
+			local := env.mustGetArticle(id)
+			wire, err := s.remoteSyncArticle(ctx, local)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire.ContentMarkdown = "サーバーの本文"
+			p := SyncPendingArticle{SyncArticle: wire, UpdatedAt: time.Now().UTC()}
+			holder := studentA.ID
+			if state == "another holder" {
+				holder = studentB.ID
+			}
+			if state != "released" {
+				if _, err := s.locker.Acquire(ctx, id, holder); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == "checked out" {
+				if err := s.articles.SetCheckout(ctx, id, "鈴木", "other-pc", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = s.receiveArticle(ctx, &p, local, studentA.ID, "取り込み", nil)
+			got := env.mustGetArticle(id)
+			if state == "held" {
+				if err != nil || got.ContentMarkdown != wire.ContentMarkdown || got.RemoteFingerprint != wire.fingerprint() {
+					t.Errorf("receive with edit lock = %+v, %v", got, err)
+				}
+				return
+			}
+			var he *echo.HTTPError
+			if !errors.As(err, &he) || he.Code != http.StatusConflict {
+				t.Errorf("receive = %v, want 409", err)
+			}
+			if got.ContentMarkdown != local.ContentMarkdown || got.Version != local.Version || got.RemoteUpdatedAt != nil || got.RemoteFingerprint != "" {
+				t.Errorf("local content or baseline changed: %+v", got)
+			}
+		})
+	}
+}
 
 func TestRemotePartialOperationAndNextFullSend(t *testing.T) {
 	for _, action := range []string{"publish", "schedule"} {
@@ -141,7 +190,11 @@ func TestRemoteMigratedArticleFirstTransfer(t *testing.T) {
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{db: db, articles: article.NewService(db)}
+	s := &Server{db: db, articles: article.NewService(db), locker: lock.NewLocker(db, 0)}
+	// 取り込みの呼び出し側と同じく、置き換える前に編集ロックを獲得しておく。
+	if _, err := s.locker.Acquire(t.Context(), "old", "editor"); err != nil {
+		t.Fatal(err)
+	}
 	a, err := s.articles.GetByID("old")
 	if err != nil || a.RemoteFingerprint != "" || !sameInstant(a.RemoteUpdatedAt, version) {
 		t.Fatalf("migration did not invalidate legacy receipt: %+v, %v", a, err)
