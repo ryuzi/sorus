@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -324,7 +325,11 @@ type editData struct {
 	CheckedOut   bool
 	CheckedOutBy string
 	CheckedOutAt string
-	Preview      previewData
+	// Conflict は、開いた後にほかの人・端末が記事を更新していた（保存の競合）ため、送った入力を最新版の状態・版で出し直した画面か
+	// （conflictData）。表示中の本文は保存されていない入力で、承認・差し戻しの対象（保存済みの最新版）と違うため、承認・差し戻しを
+	// 押せなくする。最新版を開き直すか、表示中の内容を保存すれば押せる。
+	Conflict bool
+	Preview  previewData
 	// HeartbeatSeconds はロックのハートビート間隔（秒）。
 	HeartbeatSeconds int
 	// AIConfigured は AI 執筆アシスタントが使えるか。false ならツールバーのボタンは設定ガイドを表示する。
@@ -796,8 +801,68 @@ func (s *Server) writeGuard(id, userID string, force bool, cleared *bool, extra 
 	}
 }
 
+// softDeleteIfUnchanged は記事 read を、保存済みの記事が read の版のまま（版番号・状態が同じ）なら、guard（writeGuard）を確かめた
+// 同じ書き込みトランザクションでゴミ箱へ移す（article.Service.SoftDelete と同じ書き換え。予約中の未来の公開日時は消す）。
+// 読んだ後に記事が変わっていた（無くなったときも）なら article.ErrChanged、guard が断ればそのエラーを返し、どちらも何も変えない。
+// 記事を読んでからゴミ箱へ移すまでの間に、編集ロックを失った・ほかの PC が編集中にした・公開された記事を、古い読み取りのまま
+// 消さないために使う。
+func (s *Server) softDeleteIfUnchanged(ctx context.Context, read *article.Article, guard article.TxHook) error {
+	conn, err := s.db.Connx(ctx)
+	if err != nil {
+		return fmt.Errorf("server: soft delete: acquire conn: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("server: soft delete: begin: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		}
+	}()
+	cur, err := article.GetByIDIn(ctx, conn, read.ID)
+	if errors.Is(err, article.ErrNotFound) {
+		return article.ErrChanged
+	}
+	if err != nil {
+		return err
+	}
+	if cur.Version != read.Version || cur.Status != read.Status {
+		return article.ErrChanged
+	}
+	now := time.Now().UTC()
+	if guard != nil {
+		if err := guard(ctx, conn, now); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE articles SET status = ?, updated_at = ?, version = version + 1,
+			published_at = CASE WHEN julianday(published_at) > julianday(?) THEN NULL ELSE published_at END
+		WHERE id = ?`, article.StatusDeleted, now, now, read.ID); err != nil {
+		return fmt.Errorf("server: soft delete: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("server: soft delete: commit: %w", err)
+	}
+	committed = true
+	return nil
+}
+
 // lockLostMessage は、書き込むトランザクションの中で編集ロックを保持していなかった（失効した・解除された・他の人が獲得した）ときの文。
 const lockLostMessage = "編集ロックが失効または解除されたため保存できませんでした"
+
+// changedMessage は、編集画面を開いた後にほかの人・端末が記事を更新していたため保存しなかったときの文。
+const changedMessage = "他の端末またはユーザーによって記事が更新されています"
+
+// conflictData は、編集画面を開いた後にほかの人・端末が記事を更新していた（保存の競合）ときに、送った入力 form を保存済みの
+// 最新の記事 latest の状態・版で出し直す編集画面のデータ。表示中の本文は保存されていないため、保存済みの最新版に対して行う
+// 承認・差し戻しは押せなくする（Conflict）。
+func (s *Server) conflictData(form articleForm, latest *article.Article) editData {
+	d := editData{Form: withStoredState(form, latest, s.now()), Conflict: true}
+	d.CheckedOut, d.CheckedOutBy, d.CheckedOutAt = s.checkoutView(latest)
+	return d
+}
 
 // othersLock は記事 id の、他の人が保持している有効なロックを返す（無ければ nil）。エラー画面を閲覧専用で出すかの判断に使う。
 func (s *Server) othersLock(ctx context.Context, id, userID string) *lock.LockInfo {
@@ -830,9 +895,11 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 		data.CheckedOut = true
 		data.CheckedOutBy = by
 		data.CheckedOutAt = at
-		if info, err := s.locker.Check(ctx, id, user.ID); err == nil && info.IsLocked && !info.IsOwnLock {
-			data.Lock = info
-		}
+		data.Lock = s.othersLock(ctx, id, user.ID)
+	} else if requireArticleAccess(user, a, false) != nil {
+		// 書き込めない人（公開中・予約中の記事を開いた公開の権限の無い執筆者）は閲覧専用（renderEditPage の Locked）。
+		// 開いただけで編集ロックを獲得すると、編集者が保存できなくなるため獲得せず、ほかの人のロックを表示するだけにする。
+		data.Lock = s.othersLock(ctx, id, user.ID)
 	} else {
 		info, err := s.locker.Acquire(ctx, id, user.ID)
 		if errors.Is(err, lock.ErrArticleNotFound) {
@@ -929,14 +996,10 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	}
 	read := *a
 	if !baseVersionMatches(c, &read) {
-		errData := editData{Form: withStoredState(form, &read, s.now())}
-		errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(&read)
-		return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
+		return s.renderFormError(c, http.StatusConflict, s.conflictData(form, &read), changedMessage)
 	}
 	if base, parseErr := strconv.ParseInt(c.FormValue("base_updated_at"), 10, 64); parseErr == nil && base != 0 && base != read.UpdatedAt.Unix() {
-		errData := editData{Form: withStoredState(form, &read, s.now())}
-		errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(&read)
-		return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
+		return s.renderFormError(c, http.StatusConflict, s.conflictData(form, &read), changedMessage)
 	}
 	// AI アプリの変更案を編集欄に反映して保存するときは、確かめた案と記事の内容が変わっていないかを確かめる。
 	// AI 機能が OFF なら変更案は扱わず、ふだんの保存にする（案は確定も削除もしない）。
@@ -991,9 +1054,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 			if getErr != nil {
 				return getErr
 			}
-			errData := editData{Form: withStoredState(form, latest, s.now())}
-			errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(latest)
-			return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
+			return s.renderFormError(c, http.StatusConflict, s.conflictData(form, latest), changedMessage)
 		case errors.Is(err, lock.ErrNotLockHolder):
 			return s.renderFormError(c, http.StatusConflict,
 				editData{Form: withStoredState(form, &read, s.now()), Lock: s.othersLock(ctx, id, user.ID)}, lockLostMessage)
@@ -1164,15 +1225,18 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
 		return echo.NewHTTPError(http.StatusConflict, checkedOutErrorMessage(by, "削除"))
 	}
-	if force && a.IsCheckedOut(s.now()) {
-		if err := s.articles.ClearCheckout(ctx, id); err != nil && !errors.Is(err, article.ErrNotFound) {
-			return err
-		}
-	}
 
-	if err := s.articles.SoftDelete(id); err != nil {
-		if errors.Is(err, article.ErrNotFound) {
-			return echo.ErrNotFound
+	// 編集ロック・チェックアウト・読んだときの版（状態）は、ゴミ箱へ移すのと同じトランザクションで確かめ直す。force なら
+	// ほかの PC の編集中の印も同じトランザクションで外す（writeGuard）。断ったときは記事を変えない。
+	if err := s.softDeleteIfUnchanged(ctx, a, s.writeGuard(id, user.ID, force, nil, nil)); err != nil {
+		var co *checkedOutError
+		switch {
+		case errors.Is(err, article.ErrChanged):
+			return echo.NewHTTPError(http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため削除できません。画面を開き直して内容を確かめてください")
+		case errors.Is(err, lock.ErrNotLockHolder):
+			return echo.NewHTTPError(http.StatusConflict, "編集ロックが失効または解除されたため削除できませんでした")
+		case errors.As(err, &co):
+			return echo.NewHTTPError(http.StatusConflict, checkedOutErrorMessage(co.by, "削除"))
 		}
 		return err
 	}
