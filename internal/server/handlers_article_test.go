@@ -267,7 +267,7 @@ func TestArticlePublishAutoReflects(t *testing.T) {
 	if !status.Running || status.Message == "" {
 		t.Errorf("status while waiting for the automatic reflect = %+v, want running with a message", status)
 	}
-	expectContains(t, ed.get(loc).Body, "記事を公開しました。静的サイトへの反映を開始しました")
+	expectContains(t, ed.get(loc).Body, "記事を公開しました。公開先への反映を開始しました")
 	got := waitReflectDone(t, env.server)
 	if !got.OK || got.Trigger != publishTriggerArticlePublish {
 		t.Fatalf("reflect after creating a published article = %+v", got)
@@ -328,7 +328,7 @@ func TestArticlePublishWithoutAutoReflect(t *testing.T) {
 
 	loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("自動で送らない記事", "no-auto", "publish")), "/admin/articles/")
 	expectFlash(t, loc, flashPublishedManual)
-	expectContains(t, ed.get(loc).Body, "記事を公開しました。静的サイトへ反映するには『サイトに反映』を実行してください")
+	expectContains(t, ed.get(loc).Body, "記事を公開しました。公開先へ反映するには『サイトに反映』を実行してください")
 	id := editPathPattern.FindStringSubmatch(loc)[1]
 	expectFlash(t, expectRedirect(t, ed.postForm("/admin/articles/"+id, articleFormFor("自動で送らない記事", "no-auto", "save")),
 		"/admin/articles/"+id+"/edit"), flashPublishedManual)

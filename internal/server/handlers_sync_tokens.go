@@ -83,7 +83,7 @@ func (s *Server) checkSyncTokenRecord(c echo.Context, claims *auth.Claims) error
 	}
 	if revoked {
 		return syncUnauthorized(c, "invalid_token", "token_revoked",
-			"この招待は取り消されています。サイト管理者に新しい招待コードを発行してもらい、"+InviteJoinHint)
+			localizedMessagef(c, "sync_invite_revoked", localizedMessage(c, "invite_join_hint")))
 	}
 	return nil
 }
@@ -92,38 +92,37 @@ func (s *Server) checkSyncTokenRecord(c echo.Context, claims *auth.Claims) error
 // 招待コードの URL は、管理者のアプリが実際に接続できた URL（要求のスキームとホスト）を使う。
 func (s *Server) syncIssueInvite(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	if s.cfg.SyncSigningKey == nil {
-		return echo.NewHTTPError(http.StatusNotImplemented,
-			"この公開サーバーでは招待を発行できません。公開サーバーの SORUS を最新版にして再起動するか、サーバーで sorus token create を使ってください")
+		return echo.NewHTTPError(http.StatusNotImplemented, localizedMessage(c, "sync_invite_unsupported"))
 	}
 	role := auth.Role(strings.TrimSpace(req.Role))
 	switch role {
 	case auth.RoleWriter, auth.RoleEditor, auth.RoleAdmin:
 	default:
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "招待する人の立場（writer・editor・admin）を指定してください")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "sync_invite_role_required"))
 	}
 	sub := strings.TrimSpace(req.Subject)
 	if sub == "" {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "招待する人の名前を入力してください")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "sync_invite_name_required"))
 	}
 	if utf8.RuneCountInString(sub) > maxSyncDisplayNameRunes || strings.ContainsFunc(sub, unicode.IsControl) {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("名前は改行を含まない%d文字以内で入力してください", maxSyncDisplayNameRunes))
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessagef(c, "sync_invite_name_long", maxSyncDisplayNameRunes))
 	}
 	if strings.HasPrefix(strings.ToLower(sub), "sync-") {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "「sync-」で始まる名前は招待に使用できません")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "sync_invite_name_reserved"))
 	}
 	var existingUserCount int
 	if err := s.db.GetContext(c.Request().Context(), &existingUserCount, `SELECT COUNT(*) FROM users WHERE username = ? OR id = ?`, sub, sub); err != nil {
 		return fmt.Errorf("server: sync issue invite: check existing user: %w", err)
 	}
 	if existingUserCount > 0 {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "既存のユーザーと同じ名前は招待に使用できません")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "sync_invite_name_taken"))
 	}
 	days := req.TTLDays
 	if days == 0 {
 		days = defaultInviteTTLDays
 	}
 	if days < 1 || days > maxInviteTTLDays {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("有効期間は1日から%d日までで指定してください", maxInviteTTLDays))
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessagef(c, "sync_invite_ttl", maxInviteTTLDays))
 	}
 	// 公開 URL（BaseURL）のホスト名が要求の Host と同じなら、そのスキーム・ポートを使う。それ以外は、接続自体の
 	// TLS か TRUSTED_PROXIES（Config.TrustedProxies）のリバースプロキシが付けた X-Forwarded-Proto だけでスキームを
@@ -131,8 +130,7 @@ func (s *Server) syncIssueInvite(c echo.Context, claims *auth.Claims, req *SyncR
 	// クライアントが書いた転送ヘッダーや Host で、平文の接続を https と偽ったり、別のホストを指す招待コードを作らせない。
 	syncURL := s.advertisedOrigin(c) + s.cfg.SyncAPIPath
 	if _, _, err := normalizeRemoteURL(syncURL); err != nil {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity,
-			"この公開サーバーへの接続が https ではないため、招待コードを作れません。https:// で始まる URL で接続し直してください")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "sync_invite_not_https"))
 	}
 
 	token, issued, err := auth.IssueTokenClaims(s.cfg.SyncSigningKey, sub, string(role), time.Duration(days)*24*time.Hour)
@@ -149,8 +147,7 @@ func (s *Server) syncIssueInvite(c echo.Context, claims *auth.Claims, req *SyncR
 		return err
 	}
 	if !recorded {
-		return echo.NewHTTPError(http.StatusTooManyRequests,
-			fmt.Sprintf("招待の発行は1時間に%d件までです。しばらく待ってからもう一度お試しください", maxInvitesPerHour))
+		return echo.NewHTTPError(http.StatusTooManyRequests, localizedMessagef(c, "sync_invite_rate", maxInvitesPerHour))
 	}
 	return c.JSON(http.StatusOK, SyncIssueInviteResponse{
 		Action:     SyncActionIssueInvite,
@@ -205,10 +202,10 @@ func (s *Server) syncListTokens(c echo.Context, claims *auth.Claims) error {
 func (s *Server) syncRevokeToken(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	jti := strings.TrimSpace(req.JTI)
 	if !auth.ValidTokenID(jti) {
-		return echo.NewHTTPError(http.StatusBadRequest, "取り消す招待の ID（jti）を正しく指定してください")
+		return echo.NewHTTPError(http.StatusBadRequest, localizedMessage(c, "sync_revoke_bad_id"))
 	}
 	ctx := c.Request().Context()
-	rec, err := s.syncTokenRecord(ctx, jti)
+	rec, err := s.syncTokenRecord(c, jti)
 	if err != nil {
 		return err
 	}
@@ -217,8 +214,7 @@ func (s *Server) syncRevokeToken(c echo.Context, claims *auth.Claims, req *SyncR
 		return c.JSON(http.StatusOK, SyncRevokeTokenResponse{Action: SyncActionRevokeToken, Token: *rec})
 	}
 	if jti == claims.ID && !req.ConfirmSelf {
-		return echo.NewHTTPError(http.StatusConflict,
-			"いま使っている招待を取り消そうとしています。取り消すと、このアプリから公開サーバーに接続できなくなります。続けるには確認したうえで confirm_self を指定してください")
+		return echo.NewHTTPError(http.StatusConflict, localizedMessage(c, "sync_revoke_self_confirm"))
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -235,12 +231,12 @@ func (s *Server) syncRevokeToken(c echo.Context, claims *auth.Claims, req *SyncR
 	if err != nil {
 		return fmt.Errorf("server: sync revoke token: %w", err)
 	}
-	if rec, err = s.syncTokenRecord(ctx, jti); err != nil {
+	if rec, err = s.syncTokenRecord(c, jti); err != nil {
 		return err
 	}
 	if n == 0 && rec.RevokedAt == nil {
 		return echo.NewHTTPError(http.StatusConflict, map[string]any{
-			"message": "最後のサイト管理者の招待は取り消せません。先に別のサイト管理者の招待を発行し、その招待で参加してから取り消してください",
+			"message": localizedMessage(c, "sync_revoke_last_admin"),
 			"code":    "last_admin",
 		})
 	}
@@ -249,11 +245,11 @@ func (s *Server) syncRevokeToken(c echo.Context, claims *auth.Claims, req *SyncR
 }
 
 // syncTokenRecord は jti の発行の記録を返す。無ければ 404 を返す。
-func (s *Server) syncTokenRecord(ctx context.Context, jti string) (*SyncTokenRecord, error) {
+func (s *Server) syncTokenRecord(c echo.Context, jti string) (*SyncTokenRecord, error) {
 	var rec SyncTokenRecord
-	err := s.db.GetContext(ctx, &rec, `SELECT `+syncTokenColumns+` FROM sync_tokens WHERE jti = ?`, jti)
+	err := s.db.GetContext(c.Request().Context(), &rec, `SELECT `+syncTokenColumns+` FROM sync_tokens WHERE jti = ?`, jti)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, echo.NewHTTPError(http.StatusNotFound, "この招待は公開サーバーに記録されていません")
+		return nil, echo.NewHTTPError(http.StatusNotFound, localizedMessage(c, "sync_token_unknown"))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("server: sync token: %w", err)

@@ -41,12 +41,12 @@ func TestPushFailureSpeaksPCLanguage(t *testing.T) {
 				{name: "rejected", status: http.StatusUnprocessableEntity,
 					body:    `{"message":"サーバー側の失敗文面422XYZ"}`,
 					want:    []string{"要求が正しくありません", "公開サーバーの設定とテーマは変更されていません"},
-					wantEN:  []string{"The request is not valid", "The public server rejected the request"},
+					wantEN:  []string{"The request is not valid", "The publish server rejected the request"},
 					notWant: "サーバー側の失敗文面422XYZ"},
 				{name: "server error", status: http.StatusInternalServerError,
 					body:    `{"message":"サーバー側の失敗文面500XYZ"}`,
 					want:    []string{"公開サーバーでエラーが発生しました（500）", "分かりません"},
-					wantEN:  []string{"The publish server returned an error (500)", "unknown whether the push reached"},
+					wantEN:  []string{"The publish server returned an error (500)", "unknown whether the settings reached"},
 					notWant: "サーバー側の失敗文面500XYZ"},
 				{name: "unreachable", closed: true,
 					want:    []string{"接続できませんでした", "公開サーバーの設定とテーマは変更していません"},
@@ -119,7 +119,7 @@ func TestPushGalleryFailureSpeaksPCLanguage(t *testing.T) {
 			}
 			want := []string{"フォトギャラリーの画像を反映できませんでした", "公開サーバーでエラーが発生しました（500）"}
 			if lang == "en" {
-				want = []string{"photo gallery pictures could not be pushed", "The publish server returned an error (500)"}
+				want = []string{"photo gallery pictures could not be sent", "The publish server returned an error (500)"}
 				expectNoJapanese(t, "English gallery failure message", out.Message)
 			}
 			expectContains(t, out.Message, want...)

@@ -318,9 +318,6 @@ func oauthTooManyRequests(c echo.Context, retry time.Duration) error {
 // renderOAuthTooManyRequests は同意画面の 429 を、同意画面の見た目で返す。
 func (s *Server) renderOAuthTooManyRequests(c echo.Context, retry time.Duration) error {
 	setRetryAfter(c, retry)
-	msg := "短い時間に何度も試されたため、受け付けを一時的に止めています。しばらく待ってから、AI アプリの画面から接続をやり直してください。"
-	if language(c) == "en" {
-		msg = "Too many attempts in a short time. Please wait a while, then start connecting again from the AI app."
-	}
-	return s.renderOAuthAuthorize(c, http.StatusTooManyRequests, oauthAuthorizeData{Error: msg, HideSiteName: s.oauthHidesSiteName()})
+	return s.renderOAuthAuthorize(c, http.StatusTooManyRequests,
+		oauthAuthorizeData{Error: localizedMessage(c, "oauth_err_too_many"), HideSiteName: s.oauthHidesSiteName()})
 }

@@ -597,7 +597,7 @@ func TestRemoteSiteAccessFlow(t *testing.T) {
 
 	page := adm.get(operationsPagePath)
 	expectStatus(t, page, http.StatusOK)
-	expectContains(t, page.Body, "data-remote-site-access", "公開サーバーの閲覧制限（Basic認証）", `src="/static/js/remote_site_access.js?v=`,
+	expectContains(t, page.Body, "data-remote-site-access", "公開サーバーの閲覧制限（Basic 認証）", `src="/static/js/remote_site_access.js?v=`,
 		`for="remote_access_user"`, `for="remote_access_pass"`, `type="password" autocomplete="new-password"`,
 		"この SORUS の「サイト設定」の閲覧制限とは別の、独立した設定です", "CDN のキャッシュを削除（パージ）")
 	expectNotContains(t, page.Body, "onpaste", "readonly id=\"remote_access_pass\"")

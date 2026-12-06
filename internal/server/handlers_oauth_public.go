@@ -270,7 +270,6 @@ func (s *Server) handlePublicOAuthAuthorizePost(c echo.Context) error {
 	if done {
 		return err
 	}
-	ja := language(c) != "en"
 	ctx := c.Request().Context()
 	// 「やめる」「許可しない」は、確認コードの画面（step=login の隠し欄つき）からでも、本人を確かめずに access_denied で戻す
 	// （確認コードの誤りとして数えない）。確かめた結果（チケット）があれば使えなくする。
@@ -299,11 +298,8 @@ func (s *Server) handlePublicOAuthAuthorizePost(c echo.Context) error {
 		}
 		if !ok {
 			s.oauthLimits.loginFailed(c.Request())
-			msg := "確認コードが正しくないか、有効期限（10分）が切れています。PC の SORUS の「設定」→「MCP連携」で、新しい確認コードを表示して入れ直してください。"
-			if !ja {
-				msg = "The confirmation code is wrong or has expired (10 minutes). Show a new code in SORUS on your PC (Settings → MCP) and enter it again."
-			}
-			return s.renderOAuthAuthorize(c, http.StatusUnprocessableEntity, s.publicOAuthLoginData(client, req, msg))
+			return s.renderOAuthAuthorize(c, http.StatusUnprocessableEntity,
+				s.publicOAuthLoginData(client, req, localizedMessage(c, "oauth_err_code_invalid")))
 		}
 		ticket, err := s.oauthLogins.issueTicket(user.ID, req)
 		if err != nil {
@@ -325,11 +321,8 @@ func (s *Server) handlePublicOAuthAuthorizePost(c echo.Context) error {
 		ok = false
 	}
 	if !ok {
-		msg := "確認の有効期限が切れたか、確認が済んでいません。もう一度、PC の SORUS で表示した確認コードを入れてください。"
-		if !ja {
-			msg = "The confirmation has expired or was not completed. Enter the confirmation code shown in SORUS on your PC again."
-		}
-		return s.renderOAuthAuthorize(c, http.StatusUnprocessableEntity, s.publicOAuthLoginData(client, req, msg))
+		return s.renderOAuthAuthorize(c, http.StatusUnprocessableEntity,
+			s.publicOAuthLoginData(client, req, localizedMessage(c, "oauth_err_confirm_expired")))
 	}
 	code, err := s.oauth.IssueCode(ctx, mcp.OAuthCodeRequest{
 		ClientID: client.ClientID, UserID: userID, RedirectURI: req.RedirectURI,

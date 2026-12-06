@@ -535,7 +535,7 @@ func TestRemoteSchedulePartials(t *testing.T) {
 	if err := env.server.echo.Renderer.Render(&buf, "remote_pending_panel", page{Lang: "en"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	expectContains(t, buf.String(), "Schedule for this time", "Scheduled on the public server", "Cancel schedule")
+	expectContains(t, buf.String(), "Schedule for this time", "Scheduled on the publish server", "Cancel schedule")
 
 	res := env.newClient().get("/static/js/remote_sync.js")
 	expectStatus(t, res, http.StatusOK)
