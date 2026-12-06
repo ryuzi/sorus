@@ -281,3 +281,42 @@ func TestServerExport_HeadersSandboxAssets(t *testing.T) {
 		"\n"+UploadURLPrefix+"*\n  Content-Security-Policy: "+uploadCSP+"\n",
 	)
 }
+
+// サイトマップは、その言語の公開記事があるカテゴリページだけを載せ（静的エクスポートが書き出すものと同じ
+// publicCategoriesByLang）、言語の候補（hreflang）もある言語のカテゴリページだけを指す。書き出したサイトマップの
+// URL は、どれも書き出したファイルで開ける。多言語対応が OFF なら英語のカテゴリページを載せない。
+func TestSitemapCategoryPagesMatchExport(t *testing.T) {
+	env := newMultilingualExportEnv(t)
+	outDir := filepath.Join(t.TempDir(), "dist")
+	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir}); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(outDir, "sitemap.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sitemap := string(b)
+	expectContains(t, sitemap,
+		"<loc>"+testBaseURL+"/categories/news</loc>", "<loc>"+testBaseURL+"/en/categories/news</loc>",
+		"<loc>"+testBaseURL+"/categories/jaonly</loc>", "<loc>"+testBaseURL+"/en/categories/enonly</loc>",
+		`<xhtml:link rel="alternate" hreflang="en" href="`+testBaseURL+`/en/categories/news"></xhtml:link>`)
+	expectNotContainsAny(t, "sitemap", sitemap, testBaseURL+"/en/categories/jaonly<", testBaseURL+"/categories/enonly<",
+		`href="`+testBaseURL+`/en/categories/jaonly"`, `href="`+testBaseURL+`/categories/enonly"`)
+	urls := regexp.MustCompile(`(?:<loc>|href=")`+regexp.QuoteMeta(testBaseURL)+`([^<"]*)`).FindAllStringSubmatch(sitemap, -1)
+	if len(urls) < 10 {
+		t.Fatalf("sitemap lists %d URLs, want at least 10:\n%s", len(urls), sitemap)
+	}
+	for _, m := range urls {
+		if _, err := os.Stat(exportedFile(outDir, m[1])); err != nil {
+			t.Errorf("sitemap URL %s was not exported: %v", m[1], err)
+		}
+	}
+
+	if err := env.server.putSetting(settingMultilingualEnabled, "false"); err != nil {
+		t.Fatal(err)
+	}
+	res := env.newClient().get("/sitemap.xml")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, "<loc>"+testBaseURL+"/categories/news</loc>", "<loc>"+testBaseURL+"/categories/jaonly</loc>")
+	expectNotContainsAny(t, "sitemap with multilingual off", res.Body, testBaseURL+"/en/", "/categories/enonly")
+}

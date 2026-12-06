@@ -29,18 +29,16 @@ func init() {
 	if !slices.Contains(pageNames, "settings_category_edit") {
 		pageNames = append(pageNames, "settings_category_edit")
 	}
-	flashMessages["category_created"] = "カテゴリを追加しました"
-	flashMessages["category_saved"] = "カテゴリを保存しました"
-	flashMessages["category_deleted"] = "カテゴリを削除しました"
-	for _, action := range []string{"category_saved", "category_deleted"} {
-		flashMessages[action+"_reflecting"] = flashMessages[action] + "。公開サイトへの自動反映を開始しました"
-		flashMessages[action+"_manual"] = flashMessages[action] + "。静的サイトへ反映するには『サイトに反映』を実行してください"
-		flashMessages[action+"_no_target"] = flashMessages[action] + "。公開先設定画面で公開先を設定してください"
-		for _, outcome := range []string{"reflecting", "manual", "no_target"} {
-			key := action + "_" + outcome
-			flashKeys[key] = key
-		}
-	}
+	// 通知の文言は辞書（internal/i18n）の同じ名前のキーから表示言語で引く（registerFlash）。保存・削除で公開中の記事の
+	// 表示が変わったときは、サイトへの反映の結果（categoryReflectFlash）を付けた通知にする。
+	registerFlash(categoryFlashKeys...)
+}
+
+// categoryFlashKeys はカテゴリの設定が出す通知のキー。
+var categoryFlashKeys = []string{
+	"category_created",
+	"category_saved", "category_saved_reflecting", "category_saved_manual", "category_saved_no_target",
+	"category_deleted", "category_deleted_reflecting", "category_deleted_manual", "category_deleted_no_target",
 }
 
 type managedCategory struct {
@@ -203,7 +201,9 @@ func (s *Server) handleCategoryDelete(c echo.Context) error {
 	if err := tx.GetContext(c.Request().Context(), &publishedCount, `SELECT COUNT(*) FROM articles a WHERE a.category_id = ? AND `+visible, append([]any{cat.ID}, visibleArgs...)...); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(c.Request().Context(), `UPDATE articles SET category_id = ? WHERE category_id = ?`, fallbackID, cat.ID); err != nil {
+	// 記事の版を進め、削除の前に開いた編集画面からの保存（SaveIfUnchanged）を古い保存として断る。更新日時は変えない
+	// （ゴミ箱の保存期限の起点のため。カテゴリの名前を変えたときも記事の更新日時は変わらない）。
+	if _, err := tx.ExecContext(c.Request().Context(), `UPDATE articles SET category_id = ?, version = version + 1 WHERE category_id = ?`, fallbackID, cat.ID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(c.Request().Context(), `DELETE FROM categories WHERE id = ?`, cat.ID); err != nil {

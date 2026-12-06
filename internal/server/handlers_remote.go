@@ -662,7 +662,7 @@ func (s *Server) requireRemote(lang string, allowed func(auth.Role) bool, action
 	if cfg.URL == "" || cfg.Token == "" {
 		return cfg, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_unconfigured"))
 	}
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil {
 		return cfg, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_token_unreadable"))
 	}
@@ -691,7 +691,7 @@ func (s *Server) remoteSyncViewFor(user *auth.User) remoteSyncView {
 	if user == nil || cfg.URL == "" || cfg.Token == "" {
 		return remoteSyncView{}
 	}
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil || info.Expired {
 		return remoteSyncView{}
 	}
@@ -978,7 +978,7 @@ func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSett
 	d.TokenPreview = maskToken(cfg.Token)
 	// 招待コードが壊れていても、いまの公開方式（#remote-current-method）に接続先を出せるよう先に決める。
 	d.ServerHost = remoteServerHost(cfg.URL)
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil {
 		d.TokenError = errorText(string(language(c)), err)
 		return d
@@ -990,7 +990,7 @@ func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSett
 		d.PushConfirm = s.remotePushConfirm(c)
 	}
 	d.Role = roleWordsFor(info.Role, string(language(c)))
-	d.ExpiryText = expiryTextFor(info.ExpiresAt, time.Now(), string(language(c)))
+	d.ExpiryText = expiryTextFor(info.ExpiresAt, s.now(), string(language(c)))
 	d.CanInvite = cfg.URL != "" && user.HasRole(auth.RoleAdmin) && auth.CanManageInvites(info.Role) && !info.Expired
 	d.CanManageSiteAccess = cfg.URL != "" && user.HasRole(auth.RoleAdmin) && auth.CanSyncSettings(info.Role) && !info.Expired
 	d.CanManageMaintenance = d.CanManageSiteAccess
@@ -1044,7 +1044,7 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 	case c.FormValue("clear_token") != "":
 		next.Token = ""
 	case rawToken != "":
-		if _, err := parseRemoteToken(rawToken, time.Now()); err != nil {
+		if _, err := parseRemoteToken(rawToken, s.now()); err != nil {
 			return fail(errorText(string(language(c)), err))
 		}
 		next.Token = rawToken
@@ -1222,7 +1222,7 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	if !p.User.HasRole(auth.RoleAdmin) {
 		return
 	}
-	if info, err := parseRemoteToken(cfg.Token, time.Now()); err == nil && auth.CanSyncSettings(info.Role) {
+	if info, err := parseRemoteToken(cfg.Token, s.now()); err == nil && auth.CanSyncSettings(info.Role) {
 		p.RemoteCanPushSettings = true
 		p.RemoteBannerStandby = p.AtPath("/admin/media")
 		if len(p.RemoteDirty) > 0 || p.RemoteBannerStandby {
@@ -1273,7 +1273,7 @@ func (s *Server) handleRemoteTest(c echo.Context) error {
 	if cfg.URL == "" || cfg.Token == "" {
 		return c.JSON(http.StatusOK, remoteTestResult{Message: localizedMessage(c, "remote_test_input_required")})
 	}
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil {
 		return c.JSON(http.StatusOK, remoteTestResult{Message: errorText(string(language(c)), err)})
 	}
@@ -2013,7 +2013,7 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 		return s.pullPublishedRemote(c, cfg, &out.Article, local)
 	}
 	canFetch := false
-	if info, err := parseRemoteToken(cfg.Token, time.Now()); err == nil {
+	if info, err := parseRemoteToken(cfg.Token, s.now()); err == nil {
 		canFetch = auth.CanFetchPending(info.Role)
 	}
 	return s.importRemoteArticle(c, cfg, &out.Article, true, canFetch)
@@ -2403,7 +2403,7 @@ type remoteScheduleView struct {
 // 失敗として別に伝わる）。PC と公開サーバーは同じ版で動かすため、版差の案内は出さない。日時の入力欄の値は、記事の予約と
 // 同じくサイトのタイムゾーン（timeLocation）で出す。
 func (s *Server) remoteScheduleViewFor(ctx context.Context, cfg remoteConfig) remoteScheduleView {
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil || info.Expired || !auth.CanPublish(info.Role) {
 		return remoteScheduleView{}
 	}

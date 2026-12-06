@@ -717,3 +717,21 @@ func TestSetOnDaily_RunsOnStartThenOncePerDay(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// 記事のサービスもスケジューラの時計（SetNow で差し替えたもの）で今の時刻を決め、ゴミ箱の保存期限をその時計で数える。
+func TestScheduler_ArticleServiceUsesSchedulerClock(t *testing.T) {
+	db := openDB(t, ":memory:")
+	a := saveArticle(t, db, &article.Article{Title: "ゴミ箱の記事", Status: article.StatusDraft})
+	if err := article.NewService(db).SoftDelete(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	s := New(db, nil, 0)
+	s.log = log.New(io.Discard, "", 0)
+	if res, err := s.PurgeExpiredTrash(context.Background()); err != nil || len(res.IDs) != 0 {
+		t.Fatalf("PurgeExpiredTrash right after trashing = %v, %v; want nothing purged", res.IDs, err)
+	}
+	s.SetNow(func() time.Time { return time.Now().Add(article.TrashRetention + time.Hour) })
+	if res, err := s.PurgeExpiredTrash(context.Background()); err != nil || len(res.IDs) != 1 || res.IDs[0] != a.ID {
+		t.Fatalf("PurgeExpiredTrash on the scheduler clock past the retention = %v, %v; want [%s]", res.IDs, err, a.ID)
+	}
+}

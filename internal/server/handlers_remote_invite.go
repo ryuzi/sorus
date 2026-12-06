@@ -109,7 +109,7 @@ func (s *Server) handleRemoteJoin(c echo.Context) error {
 		return fail(errorText(lang, err))
 	}
 	cfg := remoteConfig{URL: base, SyncPath: syncPath, Token: normalizeRemoteToken(inv.Token)}
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil {
 		return fail(errorText(lang, err))
 	}
@@ -145,7 +145,7 @@ func (s *Server) requireRemoteAdmin(lang string) (remoteConfig, *remoteTokenInfo
 		return cfg, nil, err
 	}
 	// requireRemote でトークンを読めることは確かめてある。
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil {
 		return cfg, nil, err
 	}
@@ -208,7 +208,7 @@ func (s *Server) handleRemoteTokens(c echo.Context) error {
 	if err := callRemote(c.Request().Context(), cfg, SyncRequest{Action: SyncActionListTokens}, &out); err != nil {
 		return remoteFailure(c, err)
 	}
-	now := time.Now()
+	now := s.now()
 	items := make([]remoteTokenItem, 0, len(out.Tokens))
 	for _, r := range out.Tokens {
 		items = append(items, newRemoteTokenItemFor(r, now, string(language(c))))
@@ -285,7 +285,7 @@ func (s *Server) handleRemoteRevoke(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"message": msg,
-		"token":   newRemoteTokenItemFor(out.Token, time.Now(), lang),
+		"token":   newRemoteTokenItemFor(out.Token, s.now(), lang),
 	})
 }
 

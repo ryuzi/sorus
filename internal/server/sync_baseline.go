@@ -129,8 +129,10 @@ func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncAr
 		}
 		return err
 	}
+	// スラッグを付け直すときは記事の版も進め、付け直す前に開いた編集画面からの保存（SaveIfUnchanged）を古い保存として断る。
+	version := a.Version
 	if a.Slug != res.Article.Slug {
-		if _, err := tx.ExecContext(ctx, "UPDATE articles SET slug=? WHERE id=?", res.Article.Slug, a.ID); err != nil {
+		if err := tx.GetContext(ctx, &version, "UPDATE articles SET slug=?, version = version + 1 WHERE id=? RETURNING version", res.Article.Slug, a.ID); err != nil {
 			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 				return echo.NewHTTPError(http.StatusConflict, sentMeanwhile)
 			}
@@ -146,7 +148,7 @@ func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncAr
 	if a.Slug != res.Article.Slug {
 		s.reindex(s.echo.Logger, a.ID)
 	}
-	a.Slug = res.Article.Slug
+	a.Slug, a.Version = res.Article.Slug, version
 	a.RemoteUpdatedAt, a.RemoteFingerprint = &res.Article.UpdatedAt, res.Fingerprint
 	return nil
 }

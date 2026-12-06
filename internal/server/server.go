@@ -145,8 +145,9 @@ type Config struct {
 	Analytics *analytics.Service
 	// CountStaffViews はログイン中の編集部員（管理画面のセッションを持つ人）の閲覧も PV に数えるか。既定は数えない。
 	CountStaffViews bool
-	// Location は PV の日次集計（ダッシュボードの「本日」・推移の日付の区切り）に使うタイムゾーン。
-	// 省略すると管理画面の表示と同じ日本時間（JST）。Analytics を渡すときは同じタイムゾーンで作る。
+	// Location はサイトのタイムゾーン。管理画面の日時の表示（formatTime・formatTimePtr）・予約の入力欄と、PV の日次集計
+	// （ダッシュボードの「本日」・推移の日付の区切り）に使う。省略すると日本時間（JST）。Analytics を渡すときは同じ
+	// タイムゾーンで作る。
 	Location *time.Location
 	// MCPAllowedOrigins は MCP サーバー（MCPAPIPath）へのブラウザからの要求で許可するオリジン。
 	// 同じホストからの要求と、Origin ヘッダーの無い要求（CLI・エディタ）は常に許可する。
@@ -349,6 +350,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.Location == nil {
+		cfg.Location = jst
+	}
 	if cfg.SyncPublicKey != nil {
 		if len(cfg.SyncPublicKey) != ed25519.PublicKeySize {
 			return nil, fmt.Errorf("server: sync public key: %w", auth.ErrInvalidKey)
@@ -454,7 +458,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("server: load themes: %w", err)
 	}
 
-	r, err := newRenderer(templates.FS)
+	r, err := newRenderer(templates.FS, cfg.Location)
 	if err != nil {
 		return nil, fmt.Errorf("server: %w", err)
 	}

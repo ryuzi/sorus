@@ -412,3 +412,38 @@ func TestRemoteDiffAndFingerprintCoverWireFields(t *testing.T) {
 		})
 	}
 }
+
+// 送った後に公開サーバーが付け直したスラッグを取り込むと記事の版が進み、取り込む前に読んだ記事での保存（SaveIfUnchanged）は
+// 古い保存として断る（付け直したスラッグを古いスラッグへ戻す上書きをしない）。呼び出し側の記事も保存済みの版にそろう。
+func TestSyncBaselineAcceptSendSlugBumpsVersion(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	a := &article.Article{Title: "送る記事", Slug: "pc-slug", ContentMarkdown: "本文", Status: article.StatusPublished, AuthorID: chief.ID, CategoryID: 1}
+	if err := env.server.articles.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	read := env.mustGetArticle(a.ID)
+	sent, err := env.server.remoteSyncArticle(ctx, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adopted := sent
+	adopted.Slug = "server-slug"
+	res := SyncSubmitResponse{Fingerprint: adopted.fingerprint(), Article: SyncArticleRef{ID: read.ID, Slug: "server-slug", UpdatedAt: time.Now().UTC()}}
+	caller := *read
+	if err := env.server.acceptSend(ctx, &caller, sent, res); err != nil {
+		t.Fatalf("acceptSend: %v", err)
+	}
+	got := env.mustGetArticle(a.ID)
+	if got.Slug != "server-slug" || got.Version != read.Version+1 || caller.Version != got.Version {
+		t.Fatalf("after acceptSend: slug=%q version=%d caller version=%d, want server-slug and version %d", got.Slug, got.Version, caller.Version, read.Version+1)
+	}
+	stale := *read
+	stale.Title = "取り込む前に開いた画面からの保存"
+	if err := env.server.articles.SaveIfUnchanged(&stale, read, nil); !errors.Is(err, article.ErrChanged) {
+		t.Fatalf("SaveIfUnchanged with the article read before the slug was adopted = %v, want ErrChanged", err)
+	}
+	if err := env.server.articles.SaveIfUnchanged(&caller, &caller, nil); err != nil {
+		t.Fatalf("SaveIfUnchanged with the caller's article after acceptSend = %v, want nil", err)
+	}
+}

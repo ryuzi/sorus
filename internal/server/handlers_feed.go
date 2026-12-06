@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -85,14 +86,61 @@ type sitemapURL struct {
 	Links   []sitemapLink `xml:"xhtml:link,omitempty"`
 }
 
-// sitemapCategories は、言語を問わず公開記事が1件以上あるカテゴリを返す。ページはカテゴリに出さないため数えない。
-// 公開の判定はエクスポートを始めた時刻（nowFor）で行い、書き出しの途中で公開日時を迎えた記事のカテゴリを載せない。
-func (s *Server) sitemapCategories(ctx context.Context) ([]publicCategory, error) {
-	cats := []publicCategory{}
-	err := s.db.SelectContext(ctx, &cats, `SELECT c.name, c.slug, c.description FROM categories c
-		WHERE EXISTS (SELECT 1 FROM articles a WHERE a.category_id = c.id AND `+postKindCondition+` AND `+publishedCondition+`)
-		ORDER BY c.id`, article.StatusPublished, s.nowFor(ctx))
-	return cats, err
+// sitemapCategory はサイトマップに載せるカテゴリページ。JA・EN はその言語のカテゴリページのパスで、その言語の公開記事が
+// 無ければ空（ページを載せない）。
+type sitemapCategory struct {
+	JA, EN string
+}
+
+// sitemapCategories はサイトマップに載せるカテゴリページを登録順に返す。載せる条件は公開サイトのナビゲーション・
+// 静的エクスポートと同じ publicCategoriesByLang で、多言語対応が OFF のサイトでは英語のカテゴリページを載せない
+// （静的エクスポートも書き出さない）。公開の判定はエクスポートを始めた時刻（nowFor）で行う。
+func (s *Server) sitemapCategories(ctx context.Context) ([]sitemapCategory, error) {
+	langs := []string{"ja"}
+	if s.isMultilingualEnabled() {
+		langs = append(langs, "en")
+	}
+	byID := map[int64]*sitemapCategory{}
+	var ids []int64
+	for _, lang := range langs {
+		cats, err := s.publicCategoriesByLang(ctx, lang)
+		if err != nil {
+			return nil, err
+		}
+		for _, cat := range cats {
+			sc, ok := byID[cat.ID]
+			if !ok {
+				sc = &sitemapCategory{}
+				byID[cat.ID] = sc
+				ids = append(ids, cat.ID)
+			}
+			if lang == "en" {
+				sc.EN = cat.Path(lang)
+			} else {
+				sc.JA = cat.Path(lang)
+			}
+		}
+	}
+	slices.Sort(ids)
+	out := make([]sitemapCategory, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, *byID[id])
+	}
+	return out, nil
+}
+
+// sitemapCategoryURLs はカテゴリページ cats がサイトマップに載せる URL の数を返す。
+func sitemapCategoryURLs(cats []sitemapCategory) int {
+	n := 0
+	for _, c := range cats {
+		if c.JA != "" {
+			n++
+		}
+		if c.EN != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // handleFeed は最新の公開記事の RSS 2.0 フィードを返す。固定ページは時系列の記事ではないため載せない。
@@ -184,13 +232,13 @@ func (s *Server) handleSitemap(c echo.Context) error {
 		TranslationGroupID string       `db:"translation_group_id"`
 	}
 	// トップ・記事の一覧・カテゴリを含めて上限に収まる件数だけ、新しい記事・ページから載せる。
-	// 多言語（ホーム2件、記事一覧2件、カテゴリ各2件）の重複を考慮して安全に上限を計算する。
+	// 多言語（ホーム2件、記事一覧2件）と、言語ごとのカテゴリページの数を差し引いて上限を計算する。
 	err = s.db.Select(&rows, `SELECT a.id, a.slug, a.updated_at, a.kind,
 		COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
 		COALESCE(NULLIF(a.translation_group_id, ''), a.id) AS translation_group_id
 		FROM articles a WHERE `+publishedCondition+s.enExcludedCondition()+
 		` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`,
-		article.StatusPublished, s.nowFor(c.Request().Context()), max(sitemapMaxURLs-4-len(cats)*2, 0))
+		article.StatusPublished, s.nowFor(c.Request().Context()), max(sitemapMaxURLs-4-sitemapCategoryURLs(cats), 0))
 	if err != nil {
 		return err
 	}
@@ -245,7 +293,9 @@ func (s *Server) handleSitemap(c echo.Context) error {
 			}
 		}
 		for _, cat := range cats {
-			set.URLs = append(set.URLs, sitemapURL{Loc: base + categoryPath(cat.Slug)})
+			if cat.JA != "" {
+				set.URLs = append(set.URLs, sitemapURL{Loc: base + cat.JA})
+			}
 		}
 		for _, r := range rows {
 			if publicURLPath(r.Kind, r.Slug, front) == "/" {
@@ -287,14 +337,19 @@ func (s *Server) handleSitemap(c echo.Context) error {
 			break
 		}
 	}
+	// カテゴリページは、その言語の公開記事があるものだけを載せ、言語の候補（hreflang）もカテゴリページと同じ
+	// langAlternates（categoryAlternates）で、ある言語だけを指す。
 	for _, cat := range cats {
-		catLinks := []sitemapLink{
-			{Rel: "alternate", Hreflang: "ja", Href: base + categoryPath(cat.Slug)},
-			{Rel: "alternate", Hreflang: "en", Href: base + "/en" + categoryPath(cat.Slug)},
-			{Rel: "alternate", Hreflang: "x-default", Href: base + categoryPath(cat.Slug)},
+		_, tags := langAlternates(base, cat.JA, cat.EN)
+		catLinks := make([]sitemapLink, 0, len(tags))
+		for _, tag := range tags {
+			catLinks = append(catLinks, sitemapLink{Rel: "alternate", Hreflang: tag.Lang, Href: tag.URL})
 		}
-		set.URLs = append(set.URLs, sitemapURL{Loc: base + categoryPath(cat.Slug), Links: catLinks})
-		set.URLs = append(set.URLs, sitemapURL{Loc: base + "/en" + categoryPath(cat.Slug), Links: catLinks})
+		for _, path := range []string{cat.JA, cat.EN} {
+			if path != "" {
+				set.URLs = append(set.URLs, sitemapURL{Loc: base + path, Links: catLinks})
+			}
+		}
 	}
 	for _, r := range rows {
 		if r.Kind == article.KindPage {

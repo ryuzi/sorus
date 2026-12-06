@@ -5,6 +5,7 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"maps"
 	"strings"
 	"time"
 
@@ -20,62 +21,50 @@ import (
 // pageNames は layout.html に埋め込んで描画するページテンプレート（templates/admin/<name>.html）。
 var pageNames = []string{"login", "article_list", "article_edit", "article_view", "dashboard", "mcp_tokens", "settings_theme", "settings_structure", "users", "settings_general"}
 
-// jst は管理画面で日時を表示するタイムゾーン。tzdata に依存しないよう固定オフセットで持つ。
+// jst はサイトのタイムゾーン（Config.Location）を指定しないときの既定の日本時間。tzdata に依存しないよう固定オフセットで持つ。
 var jst = time.FixedZone("JST", 9*60*60)
 
-// displayTimeLayout は管理画面に日時を出す書式（JST）。テンプレートの formatTime・formatTimePtr と同じ。
+// displayTimeLayout は管理画面に日時を出す書式。テンプレートの formatTime・formatTimePtr と同じ。
 const displayTimeLayout = "2006/01/02 15:04"
 
-// flashMessages はリダイレクト先で表示するトースト通知。クエリの任意文字列を画面に出さないよう、
-// ?flash=<key> のキーだけを受け付ける。
-var flashMessages = map[string]string{
-	"saved":                   "保存しました",
-	"published":               "公開しました",
-	"remote_published":        "記事を公開し、公開サーバーへ反映しました",
-	"remote_publish_failed":   "ローカルで公開しましたが、公開サーバーへの反映は行えませんでした",
-	"remote_unpublished":      "記事を非公開にし、公開サーバーからも取り下げました",
-	"remote_unpublish_failed": "ローカルでは非公開にしましたが、公開サーバーからの取り下げは行えませんでした",
-	"created":                 "記事を作成しました",
-	"deleted":                 "ゴミ箱に移動しました",
-	"unlocked":                "ロックを強制解除しました",
-	"logged_out":              "ログアウトしました",
-	"submitted":               "校閲を申請しました。編集長・管理者の確認をお待ちください",
-	"rejected":                "差し戻しました",
-	"approved":                "承認して公開しました",
-	"scheduled":               "公開するよう予約しました",
-	"restored":                "過去のバージョンに復元しました",
-	"token_revoked":           "APIトークンを失効させました",
-	"user_created":            "ユーザーを作成しました",
-	"user_updated":            "ユーザー情報を更新しました",
-	"user_password_updated":   "パスワードを変えました。その人はログアウトされ、AIアプリはトークンの発行し直しが必要です",
-	"user_deleted":            "ユーザーを削除しました",
-	"user_reassigned":         "記事の作成者を引き継ぎました",
-	"settings_saved":          "設定を保存しました",
-	"backup_restored":         "バックアップから復元しました",
-	"backup_relogin":          "バックアップから復元しました。復元したデータのアカウントでもう一度ログインしてください",
-	"media_saved":             "画像の情報を保存しました",
-	"media_deleted":           "画像を削除しました",
-	"media_uploaded":          "画像をアップロードしました",
-	"theme_saved":             "テーマを適用しました。CDN を使っている場合、公開サイトへの反映には最大1時間かかります",
-	"structure_saved":         "サイト構成を保存しました。CDN を使っている場合、公開サイトへの反映には最大1時間かかります",
-	"card_images_saved":       "公開カードのアイキャッチ画像表示を保存しました",
+// flashMessages は ?flash=<key> で受け付けるトースト通知のキーと、表示言語の辞書が無いときの既定（日本語）の文言。
+// クエリの任意文字列を画面に出さないよう、ここにあるキーだけを受け付ける。通知は registerFlash で登録し、文言は
+// 辞書（internal/i18n）の同じ名前のキーから表示言語で引く。
+var flashMessages = map[string]string{}
+
+func init() { registerFlash(adminFlashKeys...) }
+
+// adminFlashKeys は記事・ユーザー・設定・メディアなどの画面が出す通知のキー。
+var adminFlashKeys = []string{
+	"saved", "published", "created", "deleted", "unlocked", "logged_out", "submitted", "rejected", "approved",
+	"scheduled", "restored", "token_revoked", "backup_restored", "backup_relogin", "settings_saved",
+	"remote_published", "remote_publish_failed", "remote_unpublished", "remote_unpublish_failed",
+	"user_created", "user_updated", "user_password_updated", "user_deleted", "user_reassigned",
+	"media_saved", "media_deleted", "media_uploaded", "theme_saved", "structure_saved", "card_images_saved",
+}
+
+// adminTemplateFuncs は管理画面のテンプレート関数 templateFuncs に、日時をサイトのタイムゾーン loc（Config.Location。
+// Server.timeLocation と同じ）で出す formatTime・formatTimePtr を加えたものを返す。
+func adminTemplateFuncs(loc *time.Location) template.FuncMap {
+	funcs := maps.Clone(templateFuncs)
+	funcs["formatTime"] = func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.In(loc).Format(displayTimeLayout)
+	}
+	funcs["formatTimePtr"] = func(t *time.Time) string {
+		if t == nil || t.IsZero() {
+			return ""
+		}
+		return t.In(loc).Format(displayTimeLayout)
+	}
+	return funcs
 }
 
 var templateFuncs = template.FuncMap{
 	// asset は静的アセットの URL を、内容のハッシュ付き（/static/<name>?v=<hash>）で返す。
-	"asset": static.URL,
-	"formatTime": func(t time.Time) string {
-		if t.IsZero() {
-			return ""
-		}
-		return t.In(jst).Format(displayTimeLayout)
-	},
-	"formatTimePtr": func(t *time.Time) string {
-		if t == nil || t.IsZero() {
-			return ""
-		}
-		return t.In(jst).Format(displayTimeLayout)
-	},
+	"asset":       static.URL,
 	"statusLabel": statusLabel,
 	"statusLabelFor": func(st article.Status, lang string) string {
 		key := "status_draft"
@@ -203,8 +192,9 @@ type renderer struct {
 	publicPartials *template.Template
 }
 
-func newRenderer(fsys fs.FS) (*renderer, error) {
-	partials, pages, err := parseTemplateSet(fsys, "admin", templateFuncs, pageNames)
+// newRenderer は fsys のテンプレートを読み込む。管理画面の日時（formatTime・formatTimePtr）はサイトのタイムゾーン loc で出す。
+func newRenderer(fsys fs.FS, loc *time.Location) (*renderer, error) {
+	partials, pages, err := parseTemplateSet(fsys, "admin", adminTemplateFuncs(loc), pageNames)
 	if err != nil {
 		return nil, err
 	}
@@ -411,17 +401,9 @@ var flashErrorKeys = map[string]bool{
 	"publish_method_unavailable": true,
 }
 
-var flashKeys = map[string]string{
-	// Identifier keys
-	"saved": "saved", "published": "published", "created": "created", "deleted": "deleted",
-	"unlocked": "unlocked", "logged_out": "logged_out", "submitted": "submitted",
-	"rejected": "rejected", "approved": "approved", "scheduled": "scheduled",
-	"restored": "restored", "token_revoked": "token_revoked", "token_created": "token_created",
-	"login_error": "login_error", "backup_restored": "backup_restored", "backup_relogin": "backup_relogin",
-	"media_saved": "media_saved", "media_deleted": "media_deleted", "media_uploaded": "media_uploaded",
-	"theme_saved": "theme_saved", "structure_saved": "structure_saved", "card_images_saved": "card_images_saved",
-	"user_reassigned": "user_reassigned",
-}
+// flashKeys は通知のキーから、表示言語の文言を引く辞書のキーへの対応（registerFlash は同じ名前のキーを入れる）。
+// token_created は ?flash= では受け付けず、トークンを発行した画面が renderPage へ直接渡す。
+var flashKeys = map[string]string{"token_created": "token_created"}
 
 // langCookieContextKey は、要求を受けたサイトの表示言語の Cookie の名前（auth.CookieNames の Lang）を
 // echo.Context に入れるキー。Server.routes が要求ごとに入れる。
