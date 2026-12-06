@@ -595,7 +595,8 @@ func TestPublishAdminOnly(t *testing.T) {
 	c := env.loggedIn(admin)
 	expectStatus(t, c.postJSONAccept("/admin/publish/reflect"), http.StatusConflict)
 	expectContains(t, c.get("/admin/publish/panel").Body, `id="publish-dashboard-setup"`)
-	expectContains(t, c.get("/admin").Body, `data-publish-panel="/admin/publish/panel"`, `src="/static/js/reflect.js?v=`)
+	// ダッシュボードでは「はじめの3ステップ」の「公開先を選ぶ」が公開先の画面へ案内する。
+	expectContains(t, c.get("/admin").Body, `id="dashboard-onboarding"`, `href="/admin/publish" id="onboarding-destination"`)
 	expectContains(t, c.get("/admin/settings").Body, `href="/admin/publish"`)
 	if js := c.get("/static/js/reflect.js"); js.StatusCode != http.StatusOK || !strings.Contains(js.Body, "/admin/publish/status") {
 		t.Errorf("reflect.js = %d", js.StatusCode)

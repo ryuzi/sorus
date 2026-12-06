@@ -67,6 +67,8 @@ type dashboardData struct {
 	PublishPending                    bool
 	// Proposals は AI アプリから届いた確認待ちの変更案（AI 機能が ON で、記事を書ける人だけ。handlers_proposal_inbox.go）。
 	Proposals proposalDashboard
+	// Onboarding は新しいサイトの「はじめの3ステップ」（handlers_dashboard.go）。
+	Onboarding onboardingView
 }
 
 // HasActions は対応項目があるか、公開サーバーから後で取得できるときに true を返す。
@@ -229,6 +231,13 @@ func (s *Server) handleDashboard(c echo.Context) error {
 	}
 	data.Drafts, data.Reviews = counts[article.StatusDraft], counts[article.StatusReview]
 	data.Scheduled = counts[article.StatusScheduled]
+	if data.Onboarding, err = s.dashboardOnboarding(ctx, user); err != nil {
+		return err
+	}
+	if data.Onboarding.Show && !data.Onboarding.Destination {
+		// 公開先を選ぶ案内は「はじめの3ステップ」の 2. にまとめ、下の対応項目に同じ案内（publish_panel）を重ねて出さない。
+		data.PublishAttention = false
+	}
 	if s.aiEnabled() && user.HasRole(auth.RoleEditor, auth.RoleWriter) {
 		// 公開サーバーの案は、公開サーバーの一覧を読んだ後に remote_sync.js がこの枠を描き直して加える（handleRemotePending）。
 		if data.Proposals, err = s.proposalDashboardFor(c, nil); err != nil {

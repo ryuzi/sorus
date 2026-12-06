@@ -144,10 +144,12 @@ func TestDashboardPublishPanelPlacement(t *testing.T) {
 	c := env.loggedIn(admin)
 	const panel = `data-publish-panel="/admin/publish/panel"`
 
+	// 公開先が無いうちは、公開先を選ぶ案内を「はじめの3ステップ」の 2. にまとめ、下の対応項目に同じ案内を重ねない。
 	body := c.get("/admin").Body
-	expectContains(t, body, panel)
+	expectContains(t, body, `id="dashboard-onboarding"`, `id="onboarding-destination"`)
+	expectNotContains(t, body, panel)
 	expectContains(t, c.get("/admin/publish/panel").Body, `id="publish-dashboard-setup"`)
-	if indexOf(t, body, panel) > indexOf(t, body, `id="analytics"`) {
+	if indexOf(t, body, `id="onboarding-destination"`) > indexOf(t, body, `id="analytics"`) {
 		t.Error("publish setup should appear above analytics")
 	}
 

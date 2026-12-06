@@ -184,13 +184,32 @@
   // 公開サーバーの記事が、この PC で最後に送った・取り込んだ後に変わっていたら（409・code: conflict）、違いの画面
   // （#remote-conflict-modal）で「サーバー版を取り込む」か「この PC の内容で上書き」（server_updated_at を base_updated_at に
   // 付けて同じ操作を送り直す）を選ぶ。ほかの人が PC で編集中（code: checked_out）なら、確かめてから force=1 で引き継ぐ。
+  // 改訂案（data-remote-revision の付いた提出ボタン）は、この PC に保存できない公開中の記事を直した書き手の提出で、
+  // 保存せずに編集欄の入力（タイトル・抜粋・本文・アイキャッチ）をそのまま送る。送り直し（上書き・引き継ぎ）でも毎回付ける。
+  var revisionFields = ['title', 'excerpt', 'content_markdown', 'featured_image_url'];
+  function isRevision(button) { return !!(button && button.hasAttribute && button.hasAttribute('data-remote-revision')); }
+
   function sendArticle(button, id, action, extra) {
     var label = button.textContent;
+    var revision = isRevision(button);
     button.disabled = true;
     button.textContent = T(action === 'publish' ? 'js_sending' : 'js_submitting');
     var body = new URLSearchParams();
     Object.keys(extra || {}).forEach(function (k) { body.set(k, extra[k]); });
+    var form = document.getElementById('article-form');
+    if (revision && form) {
+      body.set('revision', '1');
+      revisionFields.forEach(function (name) {
+        var input = form.elements.namedItem(name);
+        if (input && typeof input.value === 'string') body.set(name, input.value);
+      });
+    }
     return request('POST', '/admin/remote/articles/' + encodeURIComponent(id) + '/' + action, body).then(function (data) {
+      if (revision) {
+        // 改訂案はこの PC の記事を変えない。送った入力を「保存済み」とみなし、このブラウザの書きかけ下書きを消す
+        // （editor.js・offline_draft.js が受け取る）。
+        document.dispatchEvent(new CustomEvent('sorus:revision-submitted'));
+      }
       if (data.replaced) {
         // 提出でこの PC の記事が公開サーバーの版で置き換わった（更新日時も状態も変わる）ため、
         // 古い版のまま保存すると 409 になる。編集画面を開き直して新しい版で続ける。
@@ -279,6 +298,9 @@
       sendArticle(button, id, action, { base_updated_at: d.server_updated_at, base_fingerprint: d.server_fingerprint });
     });
     var pull = modal.querySelector('[data-remote-conflict-pull]');
+    // 改訂案では、公開中の記事をこの PC へ取り込めない（公開の権限が要る）ため、「サーバー版を取り込む」を出さない。
+    // 公開サーバーの今の記事に対する案として出し直す（上書き）か、閉じるかを選ぶ。
+    pull.hidden = isRevision(button);
     pull.addEventListener('click', function () {
       window.sorusConfirm({ message: pullMessage }).then(function (ok) {
         if (!ok) return;
@@ -308,7 +330,8 @@
     if (submit && !submit.disabled && submit.getAttribute('data-remote-submit')) {
       confirmFirst(submit.getAttribute('data-confirm-message')).then(function (ok) {
         if (!ok || submit.disabled) return;
-        ensureSaved().then(function (saved) {
+        // 改訂案は保存せずに入力をそのまま送る（この PC の公開中の記事は書き換えない）。
+        (isRevision(submit) ? Promise.resolve(true) : ensureSaved()).then(function (saved) {
           if (!saved || submit.disabled) return;
           sendArticle(submit, submit.getAttribute('data-remote-submit'), 'submit', {});
         });

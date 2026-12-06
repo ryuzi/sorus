@@ -158,6 +158,21 @@ type listData struct {
 	// ProposalTotal は変更案がある記事・ページの数（0 で絞っていなければ「変更案あり」を出さない）。
 	ProposalsOnly bool
 	ProposalTotal int
+	// OtherTabs は表示中のタブが空のときに案内する、記事のあるほかのタブ（ゴミ箱を除く。タブの並び順）。
+	// KindTotal は表示中の種類の、ゴミ箱以外の記事の数（0 なら「まだ記事がありません」と書き始め方を案内する）。
+	OtherTabs []listTab
+	KindTotal int
+}
+
+// defaultListStatus は状態（?status=）を指定せずに記事一覧を開いたときのタブを返す。下書き・公開中などに決め打ちせず、
+// 記事のある最初のタブ（タブの並び順。ゴミ箱は選ばない）にする。どのタブにも無ければ下書き。
+func defaultListStatus(counts map[article.Status]int) article.Status {
+	for _, st := range listTabs {
+		if st != article.StatusDeleted && counts[st] > 0 {
+			return st
+		}
+	}
+	return article.StatusDraft
 }
 
 // sortOption は記事一覧の並び順の選択肢の1つ。
@@ -209,8 +224,9 @@ func listOrder(status article.Status, sort string) string {
 	return `julianday(a.updated_at) DESC, a.id`
 }
 
-// setRowDates は各行の「日付」の列の文を、画面の言語 lang（"en" なら英語）で入れる。日時は JST で出す。
-func setRowDates(rows []articleRow, lang string) {
+// setRowDates は各行の「日付」の列の文を、画面の言語 lang（"en" なら英語）で入れる。日時はサイトのタイムゾーン loc
+// （Server.timeLocation。予約の入力欄と同じ）で出す。
+func setRowDates(rows []articleRow, lang string, loc *time.Location) {
 	en := lang == "en"
 	label := func(ja, enLabel string) string {
 		if en {
@@ -224,20 +240,20 @@ func setRowDates(rows []articleRow, lang string) {
 		switch r.Status {
 		case article.StatusPublished, article.StatusScheduled:
 			if r.PublishedAt == nil || r.PublishedAt.IsZero() {
-				r.DatePrimary = label("更新 ", "Updated ") + r.UpdatedAt.In(jst).Format(displayTimeLayout)
+				r.DatePrimary = label("更新 ", "Updated ") + r.UpdatedAt.In(loc).Format(displayTimeLayout)
 				continue
 			}
 			if r.Status == article.StatusScheduled {
-				r.DatePrimary = label("公開予定 ", "Scheduled ") + r.PublishedAt.In(jst).Format(displayTimeLayout)
+				r.DatePrimary = label("公開予定 ", "Scheduled ") + r.PublishedAt.In(loc).Format(displayTimeLayout)
 				continue
 			}
-			r.DatePrimary = label("公開 ", "Published ") + r.PublishedAt.In(jst).Format(displayTimeLayout)
+			r.DatePrimary = label("公開 ", "Published ") + r.PublishedAt.In(loc).Format(displayTimeLayout)
 			if r.UpdatedAt.Sub(*r.PublishedAt) > 24*time.Hour {
-				r.DateNote = label("更新 ", "Updated ") + r.UpdatedAt.In(jst).Format("2006/01/02")
+				r.DateNote = label("更新 ", "Updated ") + r.UpdatedAt.In(loc).Format("2006/01/02")
 			}
 		default:
 			if !r.UpdatedAt.IsZero() {
-				r.DatePrimary = label("更新 ", "Updated ") + r.UpdatedAt.In(jst).Format(displayTimeLayout)
+				r.DatePrimary = label("更新 ", "Updated ") + r.UpdatedAt.In(loc).Format(displayTimeLayout)
 			}
 		}
 	}
@@ -285,7 +301,7 @@ type articleForm struct {
 	// （欄の無い送信では既存のアイキャッチを消さない）。
 	FeaturedImage    string
 	HasFeaturedImage bool
-	// PublishAt は「公開する」の「日時を決めて予約」で入力した予約日時（datetime-local の値、日本時間）。空なら今すぐ公開する。
+	// PublishAt は「公開する」の「日時を決めて予約」で入力した予約日時（datetime-local の値、サイトのタイムゾーン）。空なら今すぐ公開する。
 	// 入力の不備で編集画面を出し直すときは、入力欄を開いたまま値を残す。
 	PublishAt string
 
@@ -345,10 +361,20 @@ type editData struct {
 	CanPublish bool
 	// Locked は公開中・予約中（article.IsScheduled）の記事で、執筆者には保存できないか。
 	Locked bool
+	// Revision は、この PC に保存できない公開中の記事（Locked）を、公開サーバーへ提出できる書き手が開いた画面か
+	// （writerRevision）。タイトル・抜粋・本文・アイキャッチを直し、この PC の記事を書き換えずに改訂案として提出する。
+	Revision bool
+	// TimeZone は予約の入力欄の日時と、公開日時・公開予定日時の表示に使うタイムゾーンの略称（Server.timeLocation）。
+	// PublishedAtText は公開日時（予約中は公開予定日時）をそのタイムゾーンで表した文（無ければ空）。
+	TimeZone        string
+	PublishedAtText string
+	// URLPrefixPost・URLPrefixPage は「URL の末尾」（スラッグ）の前に付く、記事・固定ページの公開 URL（公開サイトの URL が
+	// 分かれば本番の URL、分からなければこの PC の相対パス）。入力欄の下の URL の見本に使う。
+	URLPrefixPost, URLPrefixPage string
 	// Attachments は記事の添付資料、Comments は内部の申し送りコメント。
 	Attachments attachmentListData
 	Comments    commentListData
-	// MinScheduleAt は予約日時の入力欄の最小値（datetime-local 形式、JST）。
+	// MinScheduleAt は予約日時の入力欄の最小値（datetime-local 形式、サイトのタイムゾーン）。
 	MinScheduleAt string
 	// RemoteSync は公開サーバー連携で表示・実行できる操作。
 	RemoteSync remoteSyncView
@@ -399,6 +425,17 @@ type parentPageOption struct {
 // ReadOnly は他のユーザーまたは他 PC が編集中で、閲覧専用で表示するか。
 func (d editData) ReadOnly() bool { return d.Lock != nil || d.CheckedOut }
 
+// EditableFields はタイトル・抜粋・本文・アイキャッチの欄を直せるか。ほかの人・PC が編集中のときと、保存も改訂案の提出も
+// できない公開中・予約中の記事（Locked で Revision でない）では直せない（直しても届け先が無いため）。
+func (d editData) EditableFields() bool { return !d.ReadOnly() && (!d.Locked || d.Revision) }
+
+// writerRevision は、公開の権限の無い書き手 user が、画面に出す状態 st の記事を、この PC に保存せずに改訂案として
+// 公開サーバーへ提出するか（公開中の記事で、公開サーバーへ提出できるとき）を返す。この PC の公開中の記事の行は、
+// 作成者本人でも公開の権限が無ければ書き換えない（requireArticleAccess）。予約中の記事は改訂案の対象にしない。
+func writerRevision(user *auth.User, st article.Status, rs remoteSyncView) bool {
+	return !canPublish(user) && st == article.StatusPublished && rs.CanSubmit
+}
+
 // T は表示言語 Lang の文言を返す（page.T と同じ）。
 func (d editData) T(key string, args ...any) string { return i18n.Translate(d.Lang, key, args...) }
 
@@ -427,7 +464,8 @@ type previewData struct {
 	Lang string
 }
 
-// handleArticleList は種類（?kind=post|page、既定は記事）と状態ごとのタブで記事一覧を返す。
+// handleArticleList は種類（?kind=post|page、既定は記事）と状態ごとのタブで記事一覧を返す。状態を指定しなければ、
+// 記事のある最初のタブを開く（defaultListStatus）。開いたタブが空なら、記事のあるほかのタブを件数とリンクで案内する。
 func (s *Server) handleArticleList(c echo.Context) error {
 	kind := article.Kind(c.QueryParam("kind"))
 	if !kind.Valid() {
@@ -436,13 +474,9 @@ func (s *Server) handleArticleList(c echo.Context) error {
 	rawStatus := c.QueryParam("status")
 	status := article.Status(rawStatus)
 	switch status {
-	case article.StatusReview, article.StatusScheduled, article.StatusPublished, article.StatusDeleted:
+	case article.StatusDraft, article.StatusReview, article.StatusScheduled, article.StatusPublished, article.StatusDeleted:
 	default:
-		if rawStatus == "" && kind == article.KindPage {
-			status = article.StatusPublished
-		} else {
-			status = article.StatusDraft
-		}
+		status = article.StatusDraft
 	}
 	pageNum, err := strconv.Atoi(c.QueryParam("page"))
 	if err != nil || pageNum < 1 {
@@ -468,33 +502,26 @@ func (s *Server) handleArticleList(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if proposalsOnly {
-		// 「変更案あり」で開いたときは、種類・状態を指定していなければ、案がある最初の種類・タブを開く。
-		if c.QueryParam("kind") == "" && kindCounts[kind] == 0 {
-			for _, k := range listKinds {
-				if kindCounts[k] > 0 {
-					kind = k
-					if counts, err = s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly); err != nil {
-						return err
-					}
-					break
+	// 「変更案あり」で開いたときは、種類を指定していなければ、案がある最初の種類を開く。
+	if proposalsOnly && c.QueryParam("kind") == "" && kindCounts[kind] == 0 {
+		for _, k := range listKinds {
+			if kindCounts[k] > 0 {
+				kind = k
+				if counts, err = s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly); err != nil {
+					return err
 				}
+				break
 			}
 		}
-		if rawStatus == "" && counts[status] == 0 {
-			for _, st := range listTabs {
-				if counts[st] > 0 {
-					status = st
-					break
-				}
-			}
-		}
+	}
+	if rawStatus == "" {
+		status = defaultListStatus(counts)
 	}
 	rows, err := s.listArticles(kind, status, now, articlesPerPage+1, (pageNum-1)*articlesPerPage, currentLang, searchQuery, sort, proposalsOnly)
 	if err != nil {
 		return err
 	}
-	setRowDates(rows, uiLang)
+	setRowDates(rows, uiLang, s.timeLocation())
 	views, av, err := s.articleViews(c.Request().Context(), analyticsDays)
 	if err != nil {
 		return err
@@ -543,8 +570,13 @@ func (s *Server) handleArticleList(c echo.Context) error {
 		data.PrevPage = pageNum - 1
 	}
 	for _, st := range listTabs {
-		data.Tabs = append(data.Tabs, listTab{Status: st, Label: statusLabel(st), Count: counts[st], Active: st == status})
+		tab := listTab{Status: st, Label: statusLabel(st), Count: counts[st], Active: st == status}
+		data.Tabs = append(data.Tabs, tab)
+		if !tab.Active && tab.Count > 0 && st != article.StatusDeleted {
+			data.OtherTabs = append(data.OtherTabs, tab)
+		}
 	}
+	data.KindTotal = kindCounts[kind]
 	if status == article.StatusDeleted {
 		if err := s.db.Get(&data.TrashTotal, `SELECT COUNT(*) FROM articles WHERE status = ?`, article.StatusDeleted); err != nil {
 			return err
@@ -1111,6 +1143,12 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, articleEditRedirect(a.ID, flash, token))
 }
 
+// scheduledNotice は予約したあとの通知（「2026/11/03 09:00 に公開するよう予約しました」）。日時は予約の入力欄と同じ
+// サイトのタイムゾーン（Server.timeLocation）で出す。?flash=scheduled の編集画面と、承認の fetch の応答で使う。
+func (s *Server) scheduledNotice(c echo.Context, at time.Time) string {
+	return i18n.Translate(string(language(c)), "scheduled_at", at.In(s.timeLocation()).Format(displayTimeLayout))
+}
+
 func articleEditRedirect(id, flash, token string) string {
 	query := url.Values{"flash": {flash}}
 	if token != "" {
@@ -1413,9 +1451,19 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	data.CanPublish = canPublish(user)
 	data.MultilingualEnabled = s.isMultilingualEnabled()
 	data.RemoteSync = s.remoteSyncViewFor(user)
-	// 公開中・予約中の記事は、公開の権限が無ければ作成者本人でも閲覧専用にする（保存は requireArticleAccess が 403 で断る）。
+	// 公開中・予約中の記事は、公開の権限が無ければ作成者本人でも保存させない（保存は requireArticleAccess が 403 で断る）。
+	// 公開サーバーへ提出できる書き手は、公開中の記事を改訂案として提出できる（Revision）。
 	data.Locked = !data.CanPublish && requiresPublisher(data.Form.Status)
-	data.MinScheduleAt = minScheduleAt(s.now())
+	data.Revision = data.Locked && !data.IsNew && !data.ReadOnly() && writerRevision(user, data.Form.Status, data.RemoteSync)
+	loc := s.timeLocation()
+	data.MinScheduleAt = minScheduleAt(s.now(), loc)
+	data.TimeZone = s.now().In(loc).Format("MST")
+	if at := data.Form.PublishedAt; at != nil && !at.IsZero() {
+		data.PublishedAtText = at.In(loc).Format(displayTimeLayout)
+	}
+	origin := s.publicSiteOrigin()
+	data.URLPrefixPost = origin + strings.TrimSuffix(articlePublicPath(article.KindPost, "-", data.Form.Lang), "-")
+	data.URLPrefixPage = origin + strings.TrimSuffix(articlePublicPath(article.KindPage, "-", data.Form.Lang), "-")
 	if data.Form.IsPage() {
 		if data.ParentPages, err = s.parentPageOptions(c.Request().Context(), data.Form); err != nil {
 			return err
@@ -1469,7 +1517,7 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	// 予約した直後（?flash=scheduled）は、予約中の記事の公開予定日時を通知に入れる。開くまでに予約でなくなっていれば
 	// 日時を付けない既定の通知を出す。
 	if c.QueryParam("flash") == "scheduled" && data.Form.Status == article.StatusScheduled && data.Form.PublishedAt != nil {
-		return s.renderPage(c, code, "article_edit", title, data, scheduledMessage(c, *data.Form.PublishedAt), false)
+		return s.renderPage(c, code, "article_edit", title, data, s.scheduledNotice(c, *data.Form.PublishedAt), false)
 	}
 	return s.render(c, code, "article_edit", title, data)
 }
@@ -1509,7 +1557,7 @@ func (s *Server) applyForm(c echo.Context, a *article.Article, form articleForm,
 	var scheduledAt *time.Time
 	if action == actionPublish {
 		var msg string
-		if scheduledAt, msg = parsePublishAt(form.PublishAt, now); msg != "" {
+		if scheduledAt, msg = parsePublishAt(form.PublishAt, now, s.timeLocation()); msg != "" {
 			return msg, nil
 		}
 		if refusesSchedule(a, scheduledAt, now) {

@@ -81,7 +81,7 @@ func TestSetRowDates(t *testing.T) {
 		{"Updated 2026/11/04 10:30", ""},
 	}
 	for lang, wants := range map[string][]want{"ja": ja, "en": en} {
-		setRowDates(rows, lang)
+		setRowDates(rows, lang, jst)
 		for i, w := range wants {
 			if rows[i].DatePrimary != w.primary || rows[i].DateNote != w.note {
 				t.Errorf("%s row %d (%s) = %q / %q, want %q / %q", lang, i, rows[i].Status, rows[i].DatePrimary, rows[i].DateNote, w.primary, w.note)

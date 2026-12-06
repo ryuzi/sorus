@@ -499,7 +499,7 @@ func TestArticleCRUD(t *testing.T) {
 		t.Fatalf("updated article = %+v", a)
 	}
 	expectContains(t, c.get("/admin/articles?status=published").Body, "公開した記事", "公開中")
-	if strings.Contains(c.get("/admin/articles").Body, "公開した記事") {
+	if strings.Contains(c.get("/admin/articles?status=draft").Body, "公開した記事") {
 		t.Fatal("published article is listed in drafts tab")
 	}
 

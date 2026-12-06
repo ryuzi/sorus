@@ -10,10 +10,70 @@
 
   var articleId = form.dataset.articleId;
   var readOnly = form.dataset.readOnly === 'true';
+  // revision は、この PC に保存できない公開中の記事を、書き手が改訂案として公開サーバーへ提出する画面か（data-revision）。
+  // 入力欄は直せるが、この記事のフォームは送らない（保存は断られる）。提出は remote_sync.js が入力をそのまま送る。
+  var revision = form.dataset.revision === 'true';
   var heartbeatMs = (parseInt(form.dataset.heartbeatSeconds, 10) || 30) * 1000;
   var textarea = document.getElementById('content_markdown');
   var preview = document.getElementById('preview');
   var csrf = window.cmsCSRFToken();
+
+  // 画面を読み込み直すボタン（ロック喪失のバナーの「最新を読み込む」。data-reload-page）と、通知を閉じるボタン
+  // （data-dismiss に閉じる要素の id）。テンプレートにはインラインのイベント属性を書かない。
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest) return;
+    if (e.target.closest('[data-reload-page]')) {
+      window.location.reload();
+      return;
+    }
+    var dismiss = e.target.closest('[data-dismiss]');
+    if (dismiss) {
+      var box = document.getElementById(dismiss.getAttribute('data-dismiss'));
+      if (box) box.classList.add('hidden');
+    }
+  });
+
+  if (revision) {
+    // 改訂案の画面では、記事のフォームを送らない（Enter キーでの送信も含む）。
+    form.addEventListener('submit', function (e) { e.preventDefault(); }, true);
+  }
+
+  // --- URL の末尾（スラッグ）の見本 -------------------------------------------
+  // 入力欄の下に公開 URL を出す。末尾は保存のときと同じ規則（article.NormalizeSlug: 小文字にし、文字・数字を残し、空白・
+  // "-"・"_" の連続を1つの "-" にする）の目安で、空欄ならタイトルから作る。重なる URL には保存のときに番号が付く。
+  var slugInput = document.getElementById('slug');
+  var slugPreview = document.getElementById('slug-preview');
+  if (slugInput && slugPreview) {
+    var titleInput = document.getElementById('title');
+    var kindSelect = document.getElementById('kind');
+    var slugPrefix = document.getElementById('slug-preview-prefix');
+    var slugValue = document.getElementById('slug-preview-value');
+    var slugify = function (text) {
+      var out = '';
+      var dash = false;
+      Array.from(String(text || '').normalize('NFC').toLowerCase()).forEach(function (ch) {
+        if (/[\p{L}\p{N}]/u.test(ch)) {
+          if (dash && out) out += '-';
+          dash = false;
+          out += ch;
+        } else if (/[\s_-]/.test(ch)) {
+          dash = true;
+        }
+      });
+      return out;
+    };
+    var updateSlugPreview = function () {
+      var page = kindSelect && kindSelect.value === 'page';
+      slugPrefix.textContent = slugPreview.getAttribute(page ? 'data-prefix-page' : 'data-prefix-post') || '';
+      slugValue.textContent = slugify(slugInput.value) || slugify(titleInput ? titleInput.value : '') || 'article';
+    };
+    [slugInput, titleInput, kindSelect].forEach(function (el) {
+      if (!el) return;
+      el.addEventListener('input', updateSlugPreview);
+      el.addEventListener('change', updateSlugPreview);
+    });
+    updateSlugPreview();
+  }
 
   // --- リアルタイムプレビュー ---------------------------------------------
   var previewTimer = null;
@@ -901,13 +961,18 @@
     }
     return true;
   }
-  // clearBrowserDraft はこのブラウザの書きかけ下書きを消し、ステータスバーの表示を「なし」に戻す。
+  // clearBrowserDraft はこのブラウザの書きかけ下書きを消し、offline_draft.js に知らせる（今の入力を基準にし直し、
+  // ステータスバーの書きかけ下書き #edit-status-draft-value の表示を消す）。
   function clearBrowserDraft() {
     if (!articleId) return;
     try { window.localStorage.removeItem('sorus:draft:' + articleId); } catch (_) {}
-    var draftValue = document.getElementById('edit-status-draft-value');
-    if (draftValue) draftValue.textContent = draftValue.getAttribute('data-none') || '';
+    document.dispatchEvent(new CustomEvent('sorus:browser-draft-cleared'));
   }
+  // 改訂案を提出できたら（remote_sync.js）、送った入力を「保存済み」とみなす。
+  document.addEventListener('sorus:revision-submitted', function () {
+    clearBrowserDraft();
+    savedState = formState();
+  });
   // quietSaveError は裏保存を断った応答（409 の競合・ロック喪失、403 など）の HTML から、サーバーが画面に出す通知の文
   // （layout.html の data-flash）を読む。読めなければ自動保存の失敗の文にする。
   function quietSaveError(html) {
@@ -960,7 +1025,7 @@
     form.dataset.readOnly = 'false';
     form.querySelectorAll('input[readonly], textarea[readonly]').forEach(function (el) { el.removeAttribute('readonly'); });
     form.querySelectorAll('select:disabled').forEach(function (el) { el.disabled = false; });
-    ['save-button', 'publish-button', 'withdraw-button', 'keep-schedule-button', 'schedule-button'].forEach(function (id) {
+    ['save-button', 'publish-button', 'withdraw-button', 'keep-schedule-button', 'schedule-button', 'unpublish-button'].forEach(function (id) {
       var b = document.getElementById(id);
       if (b) b.disabled = false;
     });
@@ -1176,163 +1241,171 @@
 
   // 新規作成画面と閲覧専用モードでは、ロックも画像アップロードも扱わない。
   if (!articleId || readOnly) return;
+  // 改訂案の画面では、この PC の記事を書き換えないため編集ロックを取らない（サーバーも書き手の公開中の記事のロックを断る）。
+  // 画像はアップロードでき、提出のときに改訂案と一緒に送る。
+  if (!revision) setupLock();
+  setupImageUpload();
 
   // --- 排他ロック ------------------------------------------------------------
-  var submitting = false;
-  var released = false;
+  function setupLock() {
+    var submitting = false;
+    var released = false;
 
-  function setReadOnly(message) {
-    readOnly = true;
-    ['save-button', 'publish-button'].forEach(function (id) {
-      var b = document.getElementById(id);
-      if (b) b.disabled = true;
-    });
-    document.querySelectorAll('[data-proxy-for]').forEach(function (proxy) {
-      proxy.disabled = true;
-    });
-    textarea.readOnly = true;
-    document.querySelectorAll('#ai-toolbar [data-ai-action], [data-ai-partial], #translate-article-btn, #source-partial-translate-btn').forEach(function (b) { b.disabled = true; });
-    window.cmsToast(message, 'error');
-  }
-
-  function heartbeat() {
-    // 通信断中はロック取得を試さず、復帰時の online イベントで直ちに再取得する。
-    if (readOnly || !navigator.onLine) return;
-    fetch('/admin/articles/' + encodeURIComponent(articleId) + '/lock', {
-      method: 'POST',
-      headers: { 'X-CSRF-Token': csrf, 'Accept': 'application/json' },
-      credentials: 'same-origin'
-    }).then(function (res) {
-      if (res.status === 409) {
-        return res.json().then(function (data) {
-          clearInterval(heartbeatTimer);
-          setReadOnly(data.message || T('js_lock_lost'));
-          // 6秒のトーストだけでなく、画面上部に永続警告バナーと「最新を読み込む」ボタンを出す。
-          var banner = document.getElementById('lock-lost-banner');
-          if (banner) {
-            banner.classList.remove('hidden');
-            banner.classList.add('flex');
-          }
-        });
-      }
-      // 403 は、この記事に書き込めなくなった（開いた後に公開された記事など）。サーバーはロックを延長せずに手放したため、
-      // ハートビートを止めて閲覧専用にする（サーバーの理由の文を出す）。
-      if (res.status === 403) {
-        return res.json().then(function (data) {
-          clearInterval(heartbeatTimer);
-          setReadOnly(data.message || T('js_lock_lost'));
-        });
-      }
-      if (res.status === 401) {
-        clearInterval(heartbeatTimer);
-        window.cmsToast(T('js_session_expired'), 'error');
-      }
-    }).catch(function () { /* 一時的な通信断。TTL 内に次のハートビートで回復する */ });
-  }
-  var heartbeatTimer = setInterval(heartbeat, heartbeatMs);
-  window.addEventListener('online', heartbeat);
-
-  function releaseLock() {
-    if (submitting || released || readOnly) return;
-    released = true;
-    var data = new FormData();
-    data.append('_csrf', csrf);
-    navigator.sendBeacon('/admin/articles/' + encodeURIComponent(articleId) + '/unlock', data);
-  }
-  // 保存の送信ではロックを手放さない（保存後に同じ編集画面へ戻るため）。
-  form.addEventListener('submit', function (e) { if (e.defaultPrevented) { submitting = false; return; } submitting = true; });
-  window.addEventListener('beforeunload', releaseLock);
-  window.addEventListener('pagehide', releaseLock);
-  // 戻る操作で bfcache から復帰したら、すぐにロックを取り直す。
-  window.addEventListener('pageshow', function (e) {
-    if (e.persisted) {
-      released = false;
-      submitting = false;
-      heartbeat();
+    function setReadOnly(message) {
+      readOnly = true;
+      ['save-button', 'publish-button', 'unpublish-button'].forEach(function (id) {
+        var b = document.getElementById(id);
+        if (b) b.disabled = true;
+      });
+      document.querySelectorAll('[data-proxy-for]').forEach(function (proxy) {
+        proxy.disabled = true;
+      });
+      textarea.readOnly = true;
+      document.querySelectorAll('#ai-toolbar [data-ai-action], [data-ai-partial], #translate-article-btn, #source-partial-translate-btn').forEach(function (b) { b.disabled = true; });
+      window.cmsToast(message, 'error');
     }
-  });
+
+    function heartbeat() {
+      // 通信断中はロック取得を試さず、復帰時の online イベントで直ちに再取得する。
+      if (readOnly || !navigator.onLine) return;
+      fetch('/admin/articles/' + encodeURIComponent(articleId) + '/lock', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrf, 'Accept': 'application/json' },
+        credentials: 'same-origin'
+      }).then(function (res) {
+        if (res.status === 409) {
+          return res.json().then(function (data) {
+            clearInterval(heartbeatTimer);
+            setReadOnly(data.message || T('js_lock_lost'));
+            // 6秒のトーストだけでなく、画面上部に永続警告バナーと「最新を読み込む」ボタンを出す。
+            var banner = document.getElementById('lock-lost-banner');
+            if (banner) {
+              banner.classList.remove('hidden');
+              banner.classList.add('flex');
+            }
+          });
+        }
+        // 403 は、この記事に書き込めなくなった（開いた後に公開された記事など）。サーバーはロックを延長せずに手放したため、
+        // ハートビートを止めて閲覧専用にする（サーバーの理由の文を出す）。
+        if (res.status === 403) {
+          return res.json().then(function (data) {
+            clearInterval(heartbeatTimer);
+            setReadOnly(data.message || T('js_lock_lost'));
+          });
+        }
+        if (res.status === 401) {
+          clearInterval(heartbeatTimer);
+          window.cmsToast(T('js_session_expired'), 'error');
+        }
+      }).catch(function () { /* 一時的な通信断。TTL 内に次のハートビートで回復する */ });
+    }
+    var heartbeatTimer = setInterval(heartbeat, heartbeatMs);
+    window.addEventListener('online', heartbeat);
+
+    function releaseLock() {
+      if (submitting || released || readOnly) return;
+      released = true;
+      var data = new FormData();
+      data.append('_csrf', csrf);
+      navigator.sendBeacon('/admin/articles/' + encodeURIComponent(articleId) + '/unlock', data);
+    }
+    // 保存の送信ではロックを手放さない（保存後に同じ編集画面へ戻るため）。
+    form.addEventListener('submit', function (e) { if (e.defaultPrevented) { submitting = false; return; } submitting = true; });
+    window.addEventListener('beforeunload', releaseLock);
+    window.addEventListener('pagehide', releaseLock);
+    // 戻る操作で bfcache から復帰したら、すぐにロックを取り直す。
+    window.addEventListener('pageshow', function (e) {
+      if (e.persisted) {
+        released = false;
+        submitting = false;
+        heartbeat();
+      }
+    });
+  }
 
   // --- 画像のドラッグ＆ドロップ・貼り付け ------------------------------------
-  var dropzone = document.getElementById('dropzone');
-  var dropLabel = document.getElementById('dropzone-label');
-  var fileInput = document.getElementById('image-input');
-  var defaultLabel = dropLabel ? dropLabel.textContent : '';
-  var uploading = 0;
+  function setupImageUpload() {
+    var dropzone = document.getElementById('dropzone');
+    var dropLabel = document.getElementById('dropzone-label');
+    var fileInput = document.getElementById('image-input');
+    var defaultLabel = dropLabel ? dropLabel.textContent : '';
+    var uploading = 0;
 
-  function insertAtCursor(text) {
-    var start = textarea.selectionStart;
-    var end = textarea.selectionEnd;
-    var before = textarea.value.slice(0, start);
-    var prefix = before && !before.endsWith('\n') ? '\n' : '';
-    var insert = prefix + text + '\n';
-    textarea.setRangeText(insert, start, end, 'end');
-    textarea.focus();
-    textarea.dispatchEvent(new Event('input'));
-  }
-
-  function setUploading(delta) {
-    uploading += delta;
-    if (dropLabel) dropLabel.textContent = uploading > 0 ? T('js_image_uploading', uploading) : defaultLabel;
-  }
-
-  function upload(file) {
-    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
-      window.cmsToast(T('js_image_type'), 'error');
-      return;
+    function insertAtCursor(text) {
+      var start = textarea.selectionStart;
+      var end = textarea.selectionEnd;
+      var before = textarea.value.slice(0, start);
+      var prefix = before && !before.endsWith('\n') ? '\n' : '';
+      var insert = prefix + text + '\n';
+      textarea.setRangeText(insert, start, end, 'end');
+      textarea.focus();
+      textarea.dispatchEvent(new Event('input'));
     }
-    var data = new FormData();
-    data.append('file', file, file.name || 'image.png');
-    setUploading(1);
-    fetch('/admin/media/upload', {
-      method: 'POST',
-      headers: { 'X-CSRF-Token': csrf, 'Accept': 'application/json' },
-      body: data,
-      credentials: 'same-origin'
-    }).then(function (res) {
-      return res.json().then(function (json) {
-        if (!res.ok) throw new Error(json.message || T('js_image_upload_failed'));
-        return json;
+
+    function setUploading(delta) {
+      uploading += delta;
+      if (dropLabel) dropLabel.textContent = uploading > 0 ? T('js_image_uploading', uploading) : defaultLabel;
+    }
+
+    function upload(file) {
+      if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
+        window.cmsToast(T('js_image_type'), 'error');
+        return;
+      }
+      var data = new FormData();
+      data.append('file', file, file.name || 'image.png');
+      setUploading(1);
+      fetch('/admin/media/upload', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrf, 'Accept': 'application/json' },
+        body: data,
+        credentials: 'same-origin'
+      }).then(function (res) {
+        return res.json().then(function (json) {
+          if (!res.ok) throw new Error(json.message || T('js_image_upload_failed'));
+          return json;
+        });
+      }).then(function (json) {
+        insertAtCursor(json.markdown);
+        window.cmsToast(T('js_image_inserted'), 'success');
+      }).catch(function (err) {
+        window.cmsToast(err.message || T('js_image_upload_failed'), 'error');
+      }).finally(function () { setUploading(-1); });
+    }
+
+    function uploadAll(files) {
+      Array.prototype.forEach.call(files || [], upload);
+    }
+
+    [textarea, dropzone].forEach(function (el) {
+      if (!el) return;
+      el.addEventListener('dragover', function (e) {
+        if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') >= 0) {
+          e.preventDefault();
+          el.classList.add('is-dragover');
+        }
       });
-    }).then(function (json) {
-      insertAtCursor(json.markdown);
-      window.cmsToast(T('js_image_inserted'), 'success');
-    }).catch(function (err) {
-      window.cmsToast(err.message || T('js_image_upload_failed'), 'error');
-    }).finally(function () { setUploading(-1); });
-  }
-
-  function uploadAll(files) {
-    Array.prototype.forEach.call(files || [], upload);
-  }
-
-  [textarea, dropzone].forEach(function (el) {
-    if (!el) return;
-    el.addEventListener('dragover', function (e) {
-      if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') >= 0) {
+      el.addEventListener('dragleave', function () { el.classList.remove('is-dragover'); });
+      el.addEventListener('drop', function (e) {
+        el.classList.remove('is-dragover');
+        if (e.dataTransfer && e.dataTransfer.files.length > 0) {
+          e.preventDefault();
+          uploadAll(e.dataTransfer.files);
+        }
+      });
+    });
+    textarea.addEventListener('paste', function (e) {
+      var files = e.clipboardData && e.clipboardData.files;
+      if (files && files.length > 0) {
         e.preventDefault();
-        el.classList.add('is-dragover');
+        uploadAll(files);
       }
     });
-    el.addEventListener('dragleave', function () { el.classList.remove('is-dragover'); });
-    el.addEventListener('drop', function (e) {
-      el.classList.remove('is-dragover');
-      if (e.dataTransfer && e.dataTransfer.files.length > 0) {
-        e.preventDefault();
-        uploadAll(e.dataTransfer.files);
-      }
-    });
-  });
-  textarea.addEventListener('paste', function (e) {
-    var files = e.clipboardData && e.clipboardData.files;
-    if (files && files.length > 0) {
-      e.preventDefault();
-      uploadAll(files);
+    if (fileInput) {
+      fileInput.addEventListener('change', function () {
+        uploadAll(fileInput.files);
+        fileInput.value = '';
+      });
     }
-  });
-  if (fileInput) {
-    fileInput.addEventListener('change', function () {
-      uploadAll(fileInput.files);
-      fileInput.value = '';
-    });
   }
 })();
