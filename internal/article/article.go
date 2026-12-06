@@ -247,6 +247,8 @@ type Service struct {
 	db *sqlx.DB
 	// reserved は固定の予約語に加えてページのスラッグに使えない語（小文字）。
 	reserved map[string]bool
+	// now は更新日時・公開日時・読者に見えるかの判定に使う時計（WithNow）。並行して呼び出される。
+	now func() time.Time
 }
 
 // Option は NewService の設定。
@@ -268,10 +270,20 @@ func WithReservedSlugs(words ...string) Option {
 	}
 }
 
+// WithNow は now を、更新日時・公開日時・読者に見えるかの判定に使う時計にする（サーバーの時計と揃えるため）。
+// 並行して呼び出される関数を渡すこと。nil なら time.Now を使う。
+func WithNow(now func() time.Time) Option {
+	return func(s *Service) {
+		if now != nil {
+			s.now = now
+		}
+	}
+}
+
 // NewService は db を使う Service を返す。db は database.Migrate 適用済みであること。
-// opts を省略すると、ページのスラッグは固定の予約語（IsReservedPageSlug）だけを拒否する。
+// opts を省略すると、ページのスラッグは固定の予約語（IsReservedPageSlug）だけを拒否し、時計は time.Now を使う。
 func NewService(db *sqlx.DB, opts ...Option) *Service {
-	s := &Service{db: db}
+	s := &Service{db: db, now: time.Now}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -418,7 +430,7 @@ func (s *Service) save(ctx context.Context, a *Article, createOnly, exact bool, 
 		return fmt.Errorf("%w: %w: %q", ErrInvalid, ErrReservedSlug, base)
 	}
 
-	now := time.Now().UTC()
+	now := s.now().UTC()
 	next.UpdatedAt = now
 	if !exact && next.Status == StatusPublished && next.PublishedAt == nil {
 		next.PublishedAt = &now
@@ -696,7 +708,7 @@ func (s *Service) ReassignAuthor(ctx context.Context, fromUserID, toUserID strin
 // SoftDelete は記事を論理削除 (status = 'deleted') する。予約中の記事の未来の公開日時は、Save と同じく消す。
 // 削除済みの記事に対しても成功する。存在しなければ ErrNotFound を返す。
 func (s *Service) SoftDelete(id string) error {
-	now := time.Now().UTC()
+	now := s.now().UTC()
 	res, err := s.db.Exec(`UPDATE articles SET status = ?, updated_at = ?, version = version + 1,
 			published_at = CASE WHEN julianday(published_at) > julianday(?) THEN NULL ELSE published_at END
 		WHERE id = ?`, StatusDeleted, now, now, id)
@@ -727,7 +739,7 @@ type PurgeResult struct {
 // ErrRestoreConflict を返す。
 func (s *Service) RestoreFromTrash(id string) error {
 	res, err := s.db.Exec(`UPDATE articles SET status = ?, updated_at = ?, version = version + 1 WHERE id = ? AND status = ?`,
-		StatusDraft, time.Now().UTC(), id, StatusDeleted)
+		StatusDraft, s.now().UTC(), id, StatusDeleted)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return fmt.Errorf("article: restore: %w", ErrRestoreConflict)
@@ -790,7 +802,7 @@ func (s *Service) EmptyTrash() (PurgeResult, error) {
 
 // PurgeExpiredTrash はゴミ箱に入れてから olderThan 以上たった記事を物理削除する。自動削除は TrashRetention を渡す。
 func (s *Service) PurgeExpiredTrash(olderThan time.Duration) (PurgeResult, error) {
-	return s.PurgeTrashBefore(time.Now().UTC().Add(-olderThan))
+	return s.PurgeTrashBefore(s.now().UTC().Add(-olderThan))
 }
 
 // PurgeTrashBefore は cutoff 以前にゴミ箱に入れた記事を物理削除する。ゴミ箱に入れた日時は、ゴミ箱の記事の
@@ -865,7 +877,7 @@ func (s *Service) ListPublished(limit, offset int) ([]*Article, error) {
 	err := s.db.Select(&articles, `SELECT `+columns+` FROM articles a
 		WHERE a.kind = ? AND `+VisibleCondition+`
 		ORDER BY julianday(a.published_at) DESC, a.id
-		LIMIT ? OFFSET ?`, KindPost, StatusPublished, time.Now().UTC(), limit, offset)
+		LIMIT ? OFFSET ?`, KindPost, StatusPublished, s.now().UTC(), limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("article: list published: %w", err)
 	}

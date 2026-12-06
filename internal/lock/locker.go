@@ -39,17 +39,34 @@ type LockInfo struct {
 type Locker struct {
 	db  *sqlx.DB
 	ttl time.Duration
-	// now は現在時刻を返す。テストで時刻を固定するために差し替える。
+	// now はロックの獲得日時と失効の判定に使う時計（WithNow）。並行して呼び出される。
 	now func() time.Time
 }
 
+// Option は NewLocker の設定。
+type Option func(*Locker)
+
+// WithNow は now を、ロックの獲得日時と失効の判定に使う時計にする（サーバーの時計と揃えるため）。
+// 並行して呼び出される関数を渡すこと。nil なら time.Now を使う。
+func WithNow(now func() time.Time) Option {
+	return func(l *Locker) {
+		if now != nil {
+			l.now = now
+		}
+	}
+}
+
 // NewLocker は db を使う Locker を返す。db は database.Migrate 適用済みであること。
-// ttl が 0 以下なら DefaultTTL を使う。
-func NewLocker(db *sqlx.DB, ttl time.Duration) *Locker {
+// ttl が 0 以下なら DefaultTTL を使う。opts を省略すると時計は time.Now を使う。
+func NewLocker(db *sqlx.DB, ttl time.Duration, opts ...Option) *Locker {
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
-	return &Locker{db: db, ttl: ttl, now: time.Now}
+	l := &Locker{db: db, ttl: ttl, now: time.Now}
+	for _, opt := range opts {
+		opt(l)
+	}
+	return l
 }
 
 // lockRow は記事のロック列と、ロック保持者の表示名。

@@ -71,7 +71,8 @@ func mustList(t *testing.T, s *Service, articleID string) []*Revision {
 func TestSaveSnapshot_RecordsSequentialRevisions(t *testing.T) {
 	s, _, a := setup(t, ":memory:")
 	fixed := time.Date(2026, 10, 20, 9, 0, 0, 0, time.FixedZone("JST", 9*60*60))
-	s.now = func() time.Time { return fixed }
+	// サーバーの時計（WithNow）で記録日時を決める。
+	s = NewService(s.db, WithNow(func() time.Time { return fixed }))
 
 	first, created := mustSnapshot(t, s, a, writerID, "手動保存")
 	if !created {

@@ -99,18 +99,19 @@ func (s *Server) handleRemoteJoin(c echo.Context) error {
 	if strings.TrimSpace(raw) == "" {
 		return fail(localizedMessage(c, "remote_join_code_required"))
 	}
+	lang := string(language(c))
 	inv, err := DecodeInviteCode(raw)
 	if err != nil {
-		return fail(err.Error())
+		return fail(errorText(lang, err))
 	}
 	base, syncPath, err := normalizeRemoteURL(inv.URL)
 	if err != nil {
-		return fail(err.Error())
+		return fail(errorText(lang, err))
 	}
 	cfg := remoteConfig{URL: base, SyncPath: syncPath, Token: normalizeRemoteToken(inv.Token)}
 	info, err := parseRemoteToken(cfg.Token, time.Now())
 	if err != nil {
-		return fail(err.Error())
+		return fail(errorText(lang, err))
 	}
 	if info.Expired {
 		return fail(localizedMessage(c, "remote_join_code_expired"))

@@ -849,7 +849,7 @@ func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishCo
 		if p == "" || !filepath.IsAbs(p) {
 			fail("publish_err_folder", s.defaultPublishFolder())
 		} else if abs, err := s.checkPublishFolder(p); err != nil {
-			errs = append(errs, describePublishError(err))
+			errs = append(errs, describePublishError(string(language(c)), err))
 		} else {
 			cfg.Folder.Path = abs
 		}
@@ -1059,7 +1059,7 @@ func (s *Server) handlePublishTest(c echo.Context) error {
 	defer cancel()
 	fail := func(err error) error {
 		var hk *publish.HostKeyChangedError
-		return c.JSON(http.StatusOK, publishTestResult{Message: localizedMessagef(c, "publish_test_failed", describePublishError(err)),
+		return c.JSON(http.StatusOK, publishTestResult{Message: localizedMessagef(c, "publish_test_failed", describePublishError(string(language(c)), err)),
 			Error: err.Error(), HostKeyChanged: errors.As(err, &hk)})
 	}
 

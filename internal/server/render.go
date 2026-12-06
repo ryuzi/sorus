@@ -265,6 +265,9 @@ type page struct {
 	Data        any
 	Lang        string
 	CurrentPath string
+	// TimeZone は日時の入力欄と表示に使うサイトのタイムゾーンの略称（例: JST。Server.timeLocation）。公開サーバーの予約の
+	// 入力欄（remote_schedule_picker）の見出しに出し、記事の予約の入力欄（editData.TimeZone）とそろえる。
+	TimeZone string
 	// FaviconURL・FaviconType は <link rel="icon"> に出す Favicon の URL と MIME タイプ。
 	FaviconURL  string
 	FaviconType string
@@ -351,6 +354,7 @@ func (s *Server) renderPage(c echo.Context, code int, name, title string, data a
 		Data:        data,
 		Lang:        string(lang),
 		CurrentPath: c.Request().URL.RequestURI(),
+		TimeZone:    s.now().In(s.timeLocation()).Format("MST"),
 		Desktop:     s.cfg.Desktop,
 	}
 	p.AIForcedOffByEnv = s.aiEnvForcedOff()

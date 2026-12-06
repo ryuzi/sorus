@@ -68,8 +68,13 @@ type rateEntry struct {
 	count int
 }
 
-func newRateLimiter(limit int, window time.Duration) *rateLimiter {
-	return &rateLimiter{limit: limit, window: window, entries: map[string]*rateEntry{}, now: time.Now, maxKeys: maxRateLimitKeys}
+// newRateLimiter は window ごとに limit 回までの rateLimiter を返す。now は区切りの判定に使う時計（Server.now）で、nil なら
+// time.Now を使う。
+func newRateLimiter(limit int, window time.Duration, now func() time.Time) *rateLimiter {
+	if now == nil {
+		now = time.Now
+	}
+	return &rateLimiter{limit: limit, window: window, entries: map[string]*rateEntry{}, now: now, maxKeys: maxRateLimitKeys}
 }
 
 // setLimit は上限を変える（動いているサーバーの上限を試験で小さくするため。l.mu の中で変える）。
@@ -187,23 +192,25 @@ type oauthRateLimits struct {
 	proxies mcp.TrustedProxies
 }
 
-// newOAuthRateLimits は回数の制限を作る。proxies は Config.TrustedProxies を解析した一覧（Server.proxies）。
-func newOAuthRateLimits(proxies mcp.TrustedProxies) *oauthRateLimits {
+// newOAuthRateLimits は回数の制限を作る。proxies は Config.TrustedProxies を解析した一覧（Server.proxies）、now は区切りの
+// 判定に使う時計（Server.now。nil なら time.Now）。
+func newOAuthRateLimits(proxies mcp.TrustedProxies, now func() time.Time) *oauthRateLimits {
+	limiter := func(limit int) *rateLimiter { return newRateLimiter(limit, oauthRateWindow, now) }
 	return &oauthRateLimits{
 		proxies: proxies,
 
-		register:        newRateLimiter(oauthRegisterPerClient, oauthRateWindow),
-		registerGlobal:  newRateLimiter(oauthRegisterGlobal, oauthRateWindow),
-		token:           newRateLimiter(oauthTokenPerClient, oauthRateWindow),
-		tokenGlobal:     newRateLimiter(oauthTokenGlobal, oauthRateWindow),
-		authorize:       newRateLimiter(oauthAuthorizePerClient, oauthRateWindow),
-		authorizeGlobal: newRateLimiter(oauthAuthorizeGlobal, oauthRateWindow),
-		loginFail:       newRateLimiter(oauthLoginFailPerClient, oauthRateWindow),
-		loginFailGlobal: newRateLimiter(oauthLoginFailGlobal, oauthRateWindow),
+		register:        limiter(oauthRegisterPerClient),
+		registerGlobal:  limiter(oauthRegisterGlobal),
+		token:           limiter(oauthTokenPerClient),
+		tokenGlobal:     limiter(oauthTokenGlobal),
+		authorize:       limiter(oauthAuthorizePerClient),
+		authorizeGlobal: limiter(oauthAuthorizeGlobal),
+		loginFail:       limiter(oauthLoginFailPerClient),
+		loginFailGlobal: limiter(oauthLoginFailGlobal),
 
-		adminLoginClient:  newRateLimiter(adminLoginFailPerClient, oauthRateWindow),
-		adminLoginUser:    newRateLimiter(adminLoginFailPerUser, oauthRateWindow),
-		adminLoginUnknown: newRateLimiter(adminLoginFailPerUser, oauthRateWindow),
+		adminLoginClient:  limiter(adminLoginFailPerClient),
+		adminLoginUser:    limiter(adminLoginFailPerUser),
+		adminLoginUnknown: limiter(adminLoginFailPerUser),
 	}
 }
 

@@ -111,6 +111,9 @@ type Config struct {
 	AISource func() ai.Provider
 	// LockTTL は編集ロックの有効期間。管理画面（server.Config.LockTTL）と同じ値にする。既定は lock.DefaultTTL。
 	LockTTL time.Duration
+	// Now は公開日時を迎えたか・編集ロックやチェックアウトの失効・保存日時などの判定に使う時計。管理画面（server.Config.Now）と
+	// 同じ時計にする。並行して呼び出される。省略すると time.Now を使う。
+	Now func() time.Time
 	// Tokens は Bearer トークンの照合方法。省略すると mcp_tokens テーブルと照合する NewDBTokenStore を使う。
 	Tokens TokenStore
 	// OnArticleChanged は MCP で記事を保存・校閲申請した後に呼ばれる。検索インデックスや RAG の埋め込みの
@@ -253,6 +256,7 @@ type PublishHealthResult struct {
 type Server struct {
 	cfg       Config
 	db        *sqlx.DB
+	now       func() time.Time
 	articles  *article.Service
 	locker    *lock.Locker
 	revisions *revision.Service
@@ -295,8 +299,11 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Version == "" {
 		cfg.Version = defaultVersion
 	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
 	if cfg.Tokens == nil {
-		cfg.Tokens = NewDBTokenStore(cfg.DB)
+		cfg.Tokens = NewDBTokenStore(cfg.DB, cfg.Now)
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = log.Default()
@@ -314,9 +321,10 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		cfg:       cfg,
 		db:        cfg.DB,
-		articles:  article.NewService(cfg.DB, article.WithReservedSlugs(cfg.ReservedPageSlugs...)),
-		locker:    lock.NewLocker(cfg.DB, cfg.LockTTL),
-		revisions: revision.NewService(cfg.DB),
+		now:       cfg.Now,
+		articles:  article.NewService(cfg.DB, article.WithReservedSlugs(cfg.ReservedPageSlugs...), article.WithNow(cfg.Now)),
+		locker:    lock.NewLocker(cfg.DB, cfg.LockTTL, lock.WithNow(cfg.Now)),
+		revisions: revision.NewService(cfg.DB, revision.WithNow(cfg.Now)),
 		tokens:    cfg.Tokens,
 		logger:    cfg.Logger,
 		sessions:  &sessionRegistry{sessions: map[string]*sseSession{}, closing: make(chan struct{})},
@@ -839,7 +847,7 @@ func HashToken(rawToken string) string {
 // 生のトークンとトークンの ID を返す。expiresAt が nil なら無期限。ユーザーが無効化されている（is_active = 0）か
 // 存在しなければ発行せず ErrUserNotActive を返す（有効かの確認と保存を1つの文で行い、確認の後に無効化されても
 // 発行しない）。
-func IssueToken(ctx context.Context, db *sqlx.DB, userID, name string, expiresAt *time.Time) (rawToken, tokenID string, err error) {
+func IssueToken(ctx context.Context, db *sqlx.DB, userID, name string, expiresAt *time.Time, now time.Time) (rawToken, tokenID string, err error) {
 	rawToken, err = GenerateToken()
 	if err != nil {
 		return "", "", err
@@ -855,7 +863,7 @@ func IssueToken(ctx context.Context, db *sqlx.DB, userID, name string, expiresAt
 	}
 	res, err := db.ExecContext(ctx, `INSERT INTO mcp_tokens (id, user_id, name, token_hash, expires_at, created_at)
 		SELECT ?, id, ?, ?, ?, ? FROM users WHERE id = ? AND is_active = 1`,
-		tokenID, name, HashToken(rawToken), expires, time.Now().UTC(), userID)
+		tokenID, name, HashToken(rawToken), expires, now.UTC(), userID)
 	if err != nil {
 		return "", "", fmt.Errorf("mcp: issue token: %w", err)
 	}
@@ -870,13 +878,17 @@ func IssueToken(ctx context.Context, db *sqlx.DB, userID, name string, expiresAt
 // DBTokenStore は mcp_tokens テーブルと照合する TokenStore。
 type DBTokenStore struct {
 	db *sqlx.DB
-	// now は現在時刻を返す。テストで時刻を固定するために差し替える。
+	// now はトークンの期限と最終使用日時の判定に使う時計（NewDBTokenStore）。
 	now func() time.Time
 }
 
-// NewDBTokenStore は db の mcp_tokens と照合する DBTokenStore を返す。
-func NewDBTokenStore(db *sqlx.DB) *DBTokenStore {
-	return &DBTokenStore{db: db, now: time.Now}
+// NewDBTokenStore は db の mcp_tokens と照合する DBTokenStore を返す。now はトークンの期限と最終使用日時の判定に使う時計で、
+// nil なら time.Now を使う。
+func NewDBTokenStore(db *sqlx.DB, now func() time.Time) *DBTokenStore {
+	if now == nil {
+		now = time.Now
+	}
+	return &DBTokenStore{db: db, now: now}
 }
 
 // Authenticate はトークンの SHA-256 ハッシュで mcp_tokens（管理画面で発行した API トークン）を引き、無ければ
