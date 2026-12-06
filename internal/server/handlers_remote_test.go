@@ -1027,15 +1027,26 @@ func TestRemoteSyncPartials(t *testing.T) {
 	if err := r.Render(&buf, "remote_sync_submit_button", remoteSubmitButton{ArticleID: "abc123", Lang: "ja"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	expectContains(t, buf.String(), `data-remote-submit="abc123"`, "公開サーバーへ提出")
+	// 書き手の主ボタン（btn-primary）。保存済みの記事には違いの画面も添える。
+	submit := tagWithID(t, buf.String(), "remote-submit-button")
+	expectContains(t, submit, `data-remote-submit="abc123"`, `aria-describedby="publish-scope-note"`, "btn btn-primary btn-md")
+	expectContains(t, buf.String(), "公開サーバーへ提出", `id="remote-conflict-modal"`)
 
+	// 新しい（保存前の）記事では「保存して提出」になり、1回押すだけで下書きとして保存してから提出する（remote_sync.js）。
+	// 公開サーバーの記事と食い違うことはないため、違いの画面は出さない。
 	buf.Reset()
 	if err := r.Render(&buf, "remote_sync_submit_button", remoteSubmitButton{Lang: "ja"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(buf.String(), "<button") {
-		t.Error("submit button must not render for a new (unsaved) article")
+	expectContains(t, tagWithID(t, buf.String(), "remote-submit-button"), `data-remote-submit=""`, "btn btn-primary btn-md",
+		"記事を下書きとして保存し、公開サーバーへ提出します。")
+	expectContains(t, buf.String(), "保存して提出")
+	expectNotContains(t, buf.String(), `id="remote-conflict-modal"`)
+	buf.Reset()
+	if err := r.Render(&buf, "remote_sync_submit_button", remoteSubmitButton{Lang: "en"}, nil); err != nil {
+		t.Fatal(err)
 	}
+	expectContains(t, buf.String(), "Save and submit", "Save the article as a draft and submit it to the publish server?")
 
 	// 一覧は予約の文言（i18n）にページの言語を使うため、ページ（page）を渡して描く。
 	buf.Reset()
@@ -1204,7 +1215,7 @@ func TestRemoteCurrentMethodShowsHostWithBrokenToken(t *testing.T) {
 	expectContains(t, res.Body, `<details id="remote-manage" class="publish-manage" open>`, `id="publish-method-clear-remote"`)
 }
 
-// 静的サイトを設定済みなら、公開サーバーの画面のタブは英語でも「動作中」を訳して出す（日本語を混ぜない）。
+// ファイルを送る公開（静的サイト）を設定済みなら、公開サーバーの画面のタブは英語でも「使用中」を訳して出す（日本語を混ぜない）。
 func TestRemoteCurrentMethodStaticBannerEnglish(t *testing.T) {
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
@@ -1213,8 +1224,8 @@ func TestRemoteCurrentMethodStaticBannerEnglish(t *testing.T) {
 	res := c.get("/admin/settings/remote")
 	expectStatus(t, res, http.StatusOK)
 	tabs := between(t, res.Body, `<nav id="publish-method-tabs"`, `</nav>`)
-	expectContains(t, tabs, `>Static site<span class="badge badge-static">Active</span>`, `>Publish server</a>`)
-	expectNotContains(t, tabs, "動作中", "未設定", "静的サイト", "公開サーバー")
+	expectContains(t, tabs, `>Publish by uploading files<span class="badge badge-static">In use</span>`, `>Team publish server</a>`)
+	expectNotContains(t, tabs, "使用中", "未設定", "ファイルを送って公開", "公開サーバー", "Static site", "Active")
 	expectNotContains(t, res.Body, "Delete settings", `id="publish-method-status"`)
 }
 

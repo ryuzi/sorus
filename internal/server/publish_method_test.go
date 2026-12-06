@@ -52,29 +52,29 @@ func TestPublishMethodSwitchAndStandby(t *testing.T) {
 	remotePage := c.get("/admin/settings/remote")
 	expectStatus(t, remotePage, http.StatusOK)
 	status := between(t, remotePage.Body, `<div id="publish-method-status"`, `</div>`)
-	expectContains(t, status, `data-publish-method="remote"`, `role="status"`, `aria-label="現在の公開方式"`,
-		"現在：公開サーバーが有効です（静的サイトは待機中）", "二重に公開されることはありません")
+	expectContains(t, status, `data-publish-method="remote"`, `role="status"`, `aria-label="いまの公開のしかた"`,
+		"いまは「みんなで書く公開サーバー」で公開しています（「ファイルを送って公開」は使っていません）", "二重に公開されることはありません")
 	expectNotContains(t, remotePage.Body, `id="publish-method-switch-`, `id="publish-method-clear-static"`, `data-method-card=`, `id="publish-method-both"`)
 	expectContains(t, afterMarker(t, remotePage.Body, `<details id="remote-manage"`), `id="publish-method-clear-remote"`)
 	tabs := between(t, remotePage.Body, `<nav id="publish-method-tabs"`, `</nav>`)
-	expectContains(t, tabs, `<span class="badge badge-remote">動作中</span>`, `静的サイト<span class="badge badge-standby">待機中</span>`)
+	expectContains(t, tabs, `<span class="badge badge-remote">使用中</span>`, `ファイルを送って公開<span class="badge badge-standby">未使用</span>`)
 
 	// 静的サイトの画面（待機中）では、同じ1行から静的サイトへ切り替えられる。「サイトに反映」は押せず、待機中であることを知らせる。
 	staticPage := c.get("/admin/publish?view=static")
 	expectStatus(t, staticPage, http.StatusOK)
 	status = between(t, staticPage.Body, `<div id="publish-method-status"`, `</form>`)
-	expectContains(t, status, "現在：公開サーバーが有効です（静的サイトは待機中）",
-		`<form method="post" action="/admin/publish/method" class="shrink-0" data-confirm="これからは記事を公開すると静的サイトへ反映します。`,
+	expectContains(t, status, "いまは「みんなで書く公開サーバー」で公開しています（「ファイルを送って公開」は使っていません）",
+		`<form method="post" action="/admin/publish/method" class="shrink-0" data-confirm="これからは記事を公開すると、公開先へファイルを送って反映します。`,
 		`<input type="hidden" name="method" value="static">`, `<input type="hidden" name="return" value="static">`,
-		`id="publish-method-switch-static" class="btn btn-secondary btn-sm">静的サイトに切り替える</button>`)
+		`id="publish-method-switch-static" class="btn btn-secondary btn-sm">「ファイルを送って公開」に切り替える</button>`)
 	expectNotContains(t, staticPage.Body, `id="publish-method-clear-remote"`, `id="publish-method-switch-remote"`)
 	expectContains(t, between(t, staticPage.Body, `<details id="publish-manage" class="publish-manage">`, `</details>`), `id="publish-method-clear-static"`)
-	expectContains(t, staticPage.Body, `id="publish-reflect-standby"`, `<button type="button" id="publish-reflect-button" disabled`, "静的サイトに切り替える」を押してください")
+	expectContains(t, staticPage.Body, `id="publish-reflect-standby"`, `<button type="button" id="publish-reflect-button" disabled`, "使うときは上の切り替えのボタンを押してください。")
 	expectNotContains(t, staticPage.Body, `action="/admin/publish/reflect"`)
 	expectRedirect(t, c.postForm("/admin/publish/reflect", nil), "/admin/publish?view=static&flash=publish_static_standby")
 	res := c.postAPI("/admin/publish/reflect", "", nil)
 	expectStatus(t, res, http.StatusConflict)
-	expectContains(t, res.Body, "静的サイトは待機中のため反映していません")
+	expectContains(t, res.Body, "「ファイルを送って公開」はいま使っていないため、反映していません")
 	expectStatus(t, c.get("/admin/publish/panel"), http.StatusNoContent)
 	if st := env.server.publishState(); st.running {
 		t.Fatal("standby static site must not start a reflect")
@@ -89,10 +89,10 @@ func TestPublishMethodSwitchAndStandby(t *testing.T) {
 	expectStatus(t, c.get("/admin/publish"), http.StatusOK)
 	remotePage = c.get("/admin/settings/remote")
 	status = between(t, remotePage.Body, `<div id="publish-method-status"`, `</form>`)
-	expectContains(t, status, `data-publish-method="static"`, "現在：静的サイトが有効です（公開サーバーは待機中）",
-		`<input type="hidden" name="method" value="remote">`, `id="publish-method-switch-remote" class="btn btn-secondary btn-sm">公開サーバーに切り替える</button>`)
+	expectContains(t, status, `data-publish-method="static"`, "いまは「ファイルを送って公開」で公開しています（「みんなで書く公開サーバー」は使っていません）",
+		`<input type="hidden" name="method" value="remote">`, `id="publish-method-switch-remote" class="btn btn-secondary btn-sm">「みんなで書く公開サーバー」に切り替える</button>`)
 	expectContains(t, between(t, remotePage.Body, `<nav id="publish-method-tabs"`, `</nav>`),
-		`公開サーバー<span class="badge badge-standby">待機中</span>`, `静的サイト<span class="badge badge-static">動作中</span>`)
+		`みんなで書く公開サーバー<span class="badge badge-standby">未使用</span>`, `ファイルを送って公開<span class="badge badge-static">使用中</span>`)
 	expectNotContains(t, c.get("/admin/publish").Body, `id="publish-method-switch-`)
 	staticPage = c.get("/admin/publish")
 	expectContains(t, staticPage.Body, `action="/admin/publish/reflect"`)

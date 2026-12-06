@@ -147,3 +147,48 @@ func TestCatalogTerminologyIsConsistent(t *testing.T) {
 		}
 	}
 }
+
+// 画面の例は、特定の分野（研究室など）の言葉ではなく、どのサイトにも当てはまる言葉にする（固定ページの例は会社概要・
+// プロフィール・お問い合わせなど）。
+func TestCatalogExamplesAreNotFieldSpecific(t *testing.T) {
+	for key, ja := range catalog[JA] {
+		if strings.Contains(ja, "研究") {
+			t.Errorf("ja %q uses a field-specific example (研究): %q", key, ja)
+		}
+	}
+	for key, en := range catalog[EN] {
+		if strings.Contains(strings.ToLower(en), "research") {
+			t.Errorf("en %q uses a field-specific example (research): %q", key, en)
+		}
+	}
+	for _, key := range []string{"kind_help", "no_pages", "card_images_front_desc"} {
+		if !strings.Contains(catalog[JA][key], "会社概要") {
+			t.Errorf("ja %q should give generic page examples such as 会社概要: %q", key, catalog[JA][key])
+		}
+	}
+}
+
+// 「公開先」のタブ（公開のしかた）とその状態は、専門用語（静的サイト・動作中・待機中・有効）ではなく、何をするのかが分かる
+// 言葉で示す。
+func TestCatalogPublishMethodNamesAreBeginnerFriendly(t *testing.T) {
+	for _, key := range []string{"publish_method_remote", "publish_method_static", "publish_method_active", "publish_method_standby_short",
+		"publish_method_status_remote", "publish_method_status_static", "publish_method_switch_to_remote", "publish_method_switch_to_static",
+		"publish_method_none_note", "publish_method_both_note", "publish_method_tabs"} {
+		for _, bad := range []string{"静的サイト", "動作中", "待機中", "有効", "公開方式"} {
+			if strings.Contains(catalog[JA][key], bad) {
+				t.Errorf("ja %q uses the specialist term %q: %q", key, bad, catalog[JA][key])
+			}
+		}
+		for _, bad := range []string{"static site", "Static site", "standby", "Standby", "Active"} {
+			if strings.Contains(catalog[EN][key], bad) {
+				t.Errorf("en %q uses the specialist term %q: %q", key, bad, catalog[EN][key])
+			}
+		}
+	}
+	if got := catalog[JA]["publish_method_static"]; got != "ファイルを送って公開" {
+		t.Errorf("ja publish_method_static = %q", got)
+	}
+	if got := catalog[JA]["publish_method_remote"]; got != "みんなで書く公開サーバー" {
+		t.Errorf("ja publish_method_remote = %q", got)
+	}
+}

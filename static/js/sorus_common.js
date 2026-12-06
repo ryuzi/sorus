@@ -6,7 +6,7 @@
 //   sorus.requestJSON(method, url, body) CSRF トークン付きでローカルの API を呼び、Promise<{ok, status, data}> を返す
 //                                     （HTTP のエラーでも resolve し、つながらなかったときだけ reject する）
 //   sorus.postJSON(url, body)          requestJSON('POST', url, body)
-//   sorus.fmtDate(v)                   日時を管理画面の表示（日本時間の YYYY/MM/DD HH:MM。サーバーの formatTime と同じ）にする
+//   sorus.fmtDate(v)                   日時を管理画面の表示（サイトのタイムゾーンの YYYY/MM/DD HH:MM。サーバーの formatTime と同じ）にする
 //   sorus.diffTable(rows, opts)        左右に並べた差分の表（変わった行の前後 2 行より離れた同じ行はまとめる）
 //   sorus.confirmTakeover(message)     ほかの人が PC で編集中の記事を引き継ぐか確かめる（Promise<boolean>）
 //   sorus.remoteDirty.add(key)         共通バナー（#remote-dirty-banner）に未反映の項目 key を足して出す
@@ -50,18 +50,32 @@
     return requestJSON('POST', url, body);
   }
 
+  // defaultTimeZone はサイトのタイムゾーンが分からないときに使う、サーバーの既定（Server.timeLocation）と同じタイムゾーン。
+  var defaultTimeZone = 'Asia/Tokyo';
+  // siteTimeZone はサイトのタイムゾーン（<body data-time-zone="Asia/Tokyo"> の IANA 名）。無ければ defaultTimeZone。
+  function siteTimeZone() {
+    return (document.body && document.body.getAttribute('data-time-zone')) || defaultTimeZone;
+  }
+  function dateParts(d, timeZone) {
+    var parts = {};
+    new Intl.DateTimeFormat('en-US', { timeZone: timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).forEach(function (p) { parts[p.type] = p.value; });
+    return parts;
+  }
+  // fmtDate は日時 v（ISO 8601 の文字列・ミリ秒・Date）を、サイトのタイムゾーンの YYYY/MM/DD HH:MM にする。
+  // 渡されたタイムゾーンを使えないときは既定のタイムゾーンで、それも使えない環境では端末の時刻で表す。
   function fmtDate(v) {
     var d = new Date(v);
     if (!v || isNaN(d.getTime())) return String(v || '');
     var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    var parts;
     try {
-      var parts = {};
-      new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
-        hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).forEach(function (p) { parts[p.type] = p.value; });
-      return parts.year + '/' + parts.month + '/' + parts.day + ' ' + parts.hour + ':' + parts.minute;
+      parts = dateParts(d, siteTimeZone());
     } catch (e) {
-      return d.getFullYear() + '/' + pad(d.getMonth() + 1) + '/' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+      try { parts = dateParts(d, defaultTimeZone); } catch (e2) { parts = null; }
     }
+    if (parts) return parts.year + '/' + parts.month + '/' + parts.day + ' ' + parts.hour + ':' + parts.minute;
+    return d.getFullYear() + '/' + pad(d.getMonth() + 1) + '/' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
   }
 
   // --- 差分の表 ---

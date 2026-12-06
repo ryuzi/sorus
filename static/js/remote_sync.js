@@ -15,16 +15,24 @@
   var toast = sorus.toast;
   var fmtDate = sorus.fmtDate;
 
-  // 提出の成功の通知は、編集画面を開き直す（location.reload）前に sessionStorage に残し、
-  // 読み直した後に取り出して出す（media.js の一括タグ操作と同じ形）。保存できない環境では通知を出さないだけ。
+  // 提出の結果の通知は、編集画面を開き直す（location.reload・新しい記事は保存した記事の編集画面を開く）前に sessionStorage に
+  // { message, kind } で残し、開いた後に取り出して出す（media.js の一括タグ操作と同じ形）。保存できない環境では通知を出さないだけ。
   var submitFlashKey = 'sorus-remote-submit-flash';
   try {
     var submitFlash = window.sessionStorage.getItem(submitFlashKey);
     if (submitFlash) {
       window.sessionStorage.removeItem(submitFlashKey);
-      toast(submitFlash, 'success');
+      var flash = JSON.parse(submitFlash) || {};
+      toast(flash.message, flash.kind === 'error' ? 'error' : 'success');
     }
   } catch (e) { /* 保存できない環境では通知を出さないだけ */ }
+
+  // reopenWith は通知 message（kind は success・error）を残してから、url（無ければこの画面）を開き直す。
+  function reopenWith(message, kind, url) {
+    try { window.sessionStorage.setItem(submitFlashKey, JSON.stringify({ message: message, kind: kind })); } catch (e) { /* 通知なしで開き直す */ }
+    if (url) window.location.assign(url);
+    else window.location.reload();
+  }
 
   // confirmFirst は、確認の文があれば管理画面共通の確認モーダル（window.sorusConfirm）で確かめ、Promise<boolean> を返す。
   function confirmFirst(message) {
@@ -189,9 +197,12 @@
   var revisionFields = ['title', 'excerpt', 'content_markdown', 'featured_image_url'];
   function isRevision(button) { return !!(button && button.hasAttribute && button.hasAttribute('data-remote-revision')); }
 
-  function sendArticle(button, id, action, extra) {
+  // sendArticle は記事 id を公開サーバーへ送る（action は submit・publish）。next があれば、結果（成功・失敗とも）を通知に残して
+  // next の画面を開く（新しい記事の「保存して提出」。保存は済んでいるため、保存した記事の編集画面で結果を知らせる）。
+  function sendArticle(button, id, action, extra, next) {
     var label = button.textContent;
     var revision = isRevision(button);
+    var leaving = false;
     button.disabled = true;
     button.textContent = T(action === 'publish' ? 'js_sending' : 'js_submitting');
     var body = new URLSearchParams();
@@ -210,12 +221,12 @@
         // （editor.js・offline_draft.js が受け取る）。
         document.dispatchEvent(new CustomEvent('sorus:revision-submitted'));
       }
-      if (data.replaced) {
+      if (data.replaced || next) {
         // 提出でこの PC の記事が公開サーバーの版で置き換わった（更新日時も状態も変わる）ため、
         // 古い版のまま保存すると 409 になる。編集画面を開き直して新しい版で続ける。
         // 成功の通知は開き直しの後に消えないよう、読み直す前に残しておく。
-        try { window.sessionStorage.setItem(submitFlashKey, data.message || T('js_submitted_draft')); } catch (e) { /* 通知なしで読み直す */ }
-        window.location.reload();
+        leaving = true;
+        reopenWith(data.message || T('js_submitted_draft'), 'success', next);
         return;
       }
       toast(data.message || T('js_submitted_draft'), 'success');
@@ -226,6 +237,11 @@
       var box = button.closest && button.closest('[data-remote-resend-box]');
       if (box) box.remove();
     }).catch(function (err) {
+      if (next) {
+        leaving = true;
+        reopenWith(err.message, 'error', next);
+        return;
+      }
       var d = err.data || {};
       if (d.code === 'conflict') { showConflict(button, id, action, d); return; }
       if (d.code === 'checked_out' && d.need_force) {
@@ -241,8 +257,23 @@
       }
       toast(err.message, 'error');
     }).then(function () {
+      if (leaving) return;
       button.disabled = false;
       button.textContent = label;
+    });
+  }
+
+  // submitNew は新しい記事の「保存して提出」。下書きとして保存し（editor.js の sorusCreateDraft）、続けて公開サーバーへ提出して、
+  // 保存した記事の編集画面を開く。保存できなければこの画面のまま（入力を直して押し直せる）。
+  function submitNew(button) {
+    if (typeof window.sorusCreateDraft !== 'function') return;
+    var label = button.textContent;
+    button.disabled = true;
+    button.textContent = T('js_submitting');
+    window.sorusCreateDraft().then(function (saved) {
+      button.disabled = false;
+      button.textContent = label;
+      if (saved) sendArticle(button, saved.id, 'submit', {}, saved.url);
     });
   }
 
@@ -327,9 +358,11 @@
   document.addEventListener('click', function (e) {
     if (!e.target.closest) return;
     var submit = e.target.closest('[data-remote-submit]');
-    if (submit && !submit.disabled && submit.getAttribute('data-remote-submit')) {
+    if (submit && !submit.disabled) {
       confirmFirst(submit.getAttribute('data-confirm-message')).then(function (ok) {
         if (!ok || submit.disabled) return;
+        // 新しい記事（記事 ID が空）は、下書きとして保存してから提出する。
+        if (!submit.getAttribute('data-remote-submit')) { submitNew(submit); return; }
         // 改訂案は保存せずに入力をそのまま送る（この PC の公開中の記事は書き換えない）。
         (isRevision(submit) ? Promise.resolve(true) : ensureSaved()).then(function (saved) {
           if (!saved || submit.disabled) return;

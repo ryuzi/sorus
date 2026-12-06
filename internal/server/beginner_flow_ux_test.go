@@ -356,3 +356,98 @@ func TestWriterRevisionSubmitOverHTTP(t *testing.T) {
 	}
 	assertUntouched("accepted revision")
 }
+
+// TestWriterSubmitIsTheOnlyPrimaryAction は、この PC の書き手（公開の権限なし）が公開サーバーに執筆者として参加しているとき、
+// この PC の中だけの「校閲を申請」とメモの欄を出さず、主ボタンを「公開サーバーへ提出」（新しい記事は「保存して提出」）の1つに
+// することを確かめる。スマートフォンの下の操作バーの主ボタンも同じボタンを押す。
+func TestWriterSubmitIsTheOnlyPrimaryAction(t *testing.T) {
+	e := newPCUXEnv(t, "花子", auth.RoleWriter)
+	w := e.local.loggedIn(studentA)
+
+	newPage := w.get("/admin/articles/new").Body
+	expectContains(t, tagWithID(t, newPage, "remote-submit-button"), `data-remote-submit=""`, "btn btn-primary btn-md")
+	expectContains(t, newPage, "保存して提出", `data-proxy-for="remote-submit-button"`, `id="publish-scope-note"`)
+	expectNotContains(t, newPage, `id="publish-button"`, `id="review-note"`, `data-proxy-for="publish-button"`)
+
+	draftID := seedArticle(t, e.local.db, article.Article{Title: "書きかけ", Slug: "writer-primary-draft", ContentMarkdown: "下書き",
+		Status: article.StatusDraft, AuthorID: studentA.ID})
+	draft := w.get("/admin/articles/" + draftID + "/edit").Body
+	expectContains(t, tagWithID(t, draft, "remote-submit-button"), `data-remote-submit="`+draftID+`"`, "btn btn-primary btn-md")
+	expectContains(t, draft, "公開サーバーへ提出", ">下書き保存", `id="remote-conflict-modal"`)
+	expectNotContains(t, draft, `id="publish-button"`, `id="review-note"`, `formaction="/admin/articles/`+draftID+`/submit-review"`)
+
+	// 公開サーバーに参加していない書き手には、今まで通りこの PC の「校閲を申請」を出す。
+	plain := newTestEnv(t)
+	pw := plain.loggedIn(studentA)
+	page := pw.get("/admin/articles/new").Body
+	expectContains(t, tagWithID(t, page, "publish-button"), `name="action" value="review"`)
+	expectContains(t, page, `id="review-note"`, `data-proxy-for="publish-button"`)
+	expectNotContains(t, page, `id="remote-submit-button"`)
+}
+
+// TestWriterSaveAndSubmitNewArticle は、新しい記事の「保存して提出」の配線（editor.js が下書きとして裏で保存し、remote_sync.js が
+// 続けて提出してから保存した記事の編集画面を開く）と、それが頼るサーバーの応答（作成後に移る編集画面の URL）を確かめる。
+func TestWriterSaveAndSubmitNewArticle(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join("..", "..", "static", "js", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	editor := read("editor.js")
+	expectContains(t, editor, "window.sorusCreateDraft = function", "body.set('action', 'draft')",
+		`/^\/admin\/articles\/([^/]+)\/edit$/`, "url.searchParams.delete('flash')", "quietSaveError(r.html)")
+	remote := read("remote_sync.js")
+	expectContains(t, remote, "if (!submit.getAttribute('data-remote-submit')) { submitNew(submit); return; }",
+		"window.sorusCreateDraft().then", "sendArticle(button, saved.id, 'submit', {}, saved.url)",
+		"reopenWith(err.message, 'error', next)", "JSON.stringify({ message: message, kind: kind })")
+
+	// 作成した下書きは、その記事の編集画面（/admin/articles/{id}/edit）へ移り、このブラウザの下書きを消す印を付ける。
+	// 続けて提出すると、公開サーバーに届く。
+	e := newPCUXEnv(t, "花子", auth.RoleWriter)
+	w := e.local.loggedIn(studentA)
+	form := articleFormFor("保存して提出", "save-and-submit", "draft")
+	form.Set("draft_token", "tok-123")
+	loc := expectRedirect(t, w.postForm("/admin/articles/new", form), "/admin/articles/")
+	m := regexp.MustCompile(`^/admin/articles/([^/?]+)/edit\?(.*)$`).FindStringSubmatch(loc)
+	if m == nil {
+		t.Fatalf("redirect after creating = %q, want /admin/articles/{id}/edit?...", loc)
+	}
+	q, err := url.ParseQuery(m[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Get("saved_draft_token") != "tok-123" || q.Get("flash") != "created" {
+		t.Errorf("redirect query = %v, want saved_draft_token=tok-123 and flash=created", q)
+	}
+	var out struct {
+		Message string `json:"message"`
+	}
+	expectStatus(t, w.postJSON("/admin/remote/articles/"+m[1]+"/submit", nil, &out), http.StatusOK)
+	if out.Message == "" {
+		t.Error("submit response has no message for the notification")
+	}
+	if rem := e.remote.getArticle(m[1]); rem.Title != "保存して提出" {
+		t.Errorf("remote article title = %q, want the submitted draft", rem.Title)
+	}
+}
+
+// TestAdminDatesUseSiteTimeZone は、管理画面の JS が出す日時（sorus.fmtDate）が Asia/Tokyo 決め打ちではなく、ページの
+// data-time-zone（無ければ Asia/Tokyo）で表し、このブラウザの書きかけ下書きの保存日時も同じ書式・タイムゾーンで出すことを確かめる。
+func TestAdminDatesUseSiteTimeZone(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join("..", "..", "static", "js", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	common := read("sorus_common.js")
+	expectContains(t, common, "var defaultTimeZone = 'Asia/Tokyo';", "getAttribute('data-time-zone')", "dateParts(d, siteTimeZone())",
+		"dateParts(d, defaultTimeZone)")
+	expectNotContains(t, common, "timeZone: 'Asia/Tokyo'")
+	draft := read("offline_draft.js")
+	expectContains(t, draft, "time.textContent = window.sorus.fmtDate(Number(draft.savedAt))")
+	expectNotContains(t, draft, "new Date(Number(draft.savedAt)).toLocaleString()")
+}
