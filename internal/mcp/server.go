@@ -78,6 +78,9 @@ const (
 // ErrInvalidToken は API トークンが存在しない・失効した・期限切れであることを表す。
 var ErrInvalidToken = errors.New("mcp: invalid or expired token")
 
+// ErrUserNotActive はトークンを発行しようとしたユーザーが無効化されている（users.is_active = 0）か、存在しないことを表す。
+var ErrUserNotActive = errors.New("mcp: user is not active")
+
 // TokenStore は Bearer トークンを照合して、トークンを発行したユーザーを返す。
 type TokenStore interface {
 	// Authenticate は生のトークンが有効なら発行したユーザーを返し、無効なら ErrInvalidToken を返す。
@@ -833,7 +836,9 @@ func HashToken(rawToken string) string {
 }
 
 // IssueToken は userID のユーザーに name という名前の API トークンを発行して mcp_tokens に保存し、
-// 生のトークンとトークンの ID を返す。expiresAt が nil なら無期限。
+// 生のトークンとトークンの ID を返す。expiresAt が nil なら無期限。ユーザーが無効化されている（is_active = 0）か
+// 存在しなければ発行せず ErrUserNotActive を返す（有効かの確認と保存を1つの文で行い、確認の後に無効化されても
+// 発行しない）。
 func IssueToken(ctx context.Context, db *sqlx.DB, userID, name string, expiresAt *time.Time) (rawToken, tokenID string, err error) {
 	rawToken, err = GenerateToken()
 	if err != nil {
@@ -848,10 +853,16 @@ func IssueToken(ctx context.Context, db *sqlx.DB, userID, name string, expiresAt
 	if expiresAt != nil {
 		expires = expiresAt.UTC()
 	}
-	_, err = db.ExecContext(ctx, `INSERT INTO mcp_tokens (id, user_id, name, token_hash, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, tokenID, userID, name, HashToken(rawToken), expires, time.Now().UTC())
+	res, err := db.ExecContext(ctx, `INSERT INTO mcp_tokens (id, user_id, name, token_hash, expires_at, created_at)
+		SELECT ?, id, ?, ?, ?, ? FROM users WHERE id = ? AND is_active = 1`,
+		tokenID, name, HashToken(rawToken), expires, time.Now().UTC(), userID)
 	if err != nil {
 		return "", "", fmt.Errorf("mcp: issue token: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return "", "", fmt.Errorf("mcp: issue token: %w", err)
+	} else if n == 0 {
+		return "", "", ErrUserNotActive
 	}
 	return rawToken, tokenID, nil
 }
@@ -870,7 +881,8 @@ func NewDBTokenStore(db *sqlx.DB) *DBTokenStore {
 
 // Authenticate はトークンの SHA-256 ハッシュで mcp_tokens（管理画面で発行した API トークン）を引き、無ければ
 // oauth_tokens（OAuth 2.1 で AI アプリに発行したアクセストークン）を引いて、期限内なら発行したユーザーを返す。
-// 発行したユーザーが削除されたトークンは外部キーの CASCADE で消えるため、無効になる。
+// 発行したユーザーが削除されたトークンは外部キーの CASCADE で消えるため、無効になる。無効化された
+// （is_active = 0 の）ユーザーのトークンも受け付けない。
 // 照合できたトークンの last_used_at を lastUsedInterval ごとに更新する（失敗しても認証は成功させる）。
 func (s *DBTokenStore) Authenticate(ctx context.Context, rawToken string) (*auth.User, error) {
 	user, _, err := s.AuthenticateConnection(ctx, rawToken)
@@ -895,9 +907,9 @@ func (s *DBTokenStore) AuthenticateConnection(ctx context.Context, rawToken stri
 	// 日時の比較は SQLite の julianday で行い、保存形式の違い（タイムゾーン表記など）に左右されないようにする。
 	err := s.db.GetContext(ctx, &row, `SELECT t.id AS token_id,
 			(t.last_used_at IS NULL OR julianday(t.last_used_at) <= julianday(?)) AS stale, t.name AS conn_name,
-			u.id, u.username, u.display_name, u.password_hash, u.role, u.created_at
+			u.id, u.username, u.display_name, u.password_hash, u.role, u.is_active, u.created_at
 		FROM mcp_tokens t JOIN users u ON u.id = t.user_id
-		WHERE t.token_hash = ? AND (t.expires_at IS NULL OR julianday(t.expires_at) > julianday(?))`,
+		WHERE t.token_hash = ? AND u.is_active = 1 AND (t.expires_at IS NULL OR julianday(t.expires_at) > julianday(?))`,
 		now.Add(-lastUsedInterval), HashToken(rawToken), now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s.authenticateOAuth(ctx, rawToken, now)
@@ -913,8 +925,9 @@ func (s *DBTokenStore) AuthenticateConnection(ctx context.Context, rawToken stri
 	return &row.User, row.Conn, nil
 }
 
-// authenticateOAuth は OAuth 2.1 で発行したアクセストークンを oauth_tokens と照合し、取り消されておらず期限内なら
-// 連携を許可したユーザーと AI アプリの名前を返す。照合できたトークンの last_used_at を lastUsedInterval ごとに更新する。
+// authenticateOAuth は OAuth 2.1 で発行したアクセストークンを oauth_tokens と照合し、取り消されておらず期限内で、
+// 連携を許可したユーザーが有効（is_active = 1）なら、そのユーザーと AI アプリの名前を返す。照合できたトークンの
+// last_used_at を lastUsedInterval ごとに更新する。
 func (s *DBTokenStore) authenticateOAuth(ctx context.Context, rawToken string, now time.Time) (*auth.User, string, error) {
 	var row struct {
 		TokenID string `db:"token_id"`
@@ -925,9 +938,9 @@ func (s *DBTokenStore) authenticateOAuth(ctx context.Context, rawToken string, n
 	err := s.db.GetContext(ctx, &row, `SELECT t.id AS token_id,
 			(t.last_used_at IS NULL OR julianday(t.last_used_at) <= julianday(?)) AS stale,
 			COALESCE(NULLIF(c.client_name, ''), t.client_id) AS conn_name,
-			u.id, u.username, u.display_name, u.password_hash, u.role, u.created_at
+			u.id, u.username, u.display_name, u.password_hash, u.role, u.is_active, u.created_at
 		FROM oauth_tokens t JOIN users u ON u.id = t.user_id LEFT JOIN oauth_clients c ON c.client_id = t.client_id
-		WHERE t.token_hash = ? AND t.revoked_at IS NULL AND julianday(t.expires_at) > julianday(?)`,
+		WHERE t.token_hash = ? AND u.is_active = 1 AND t.revoked_at IS NULL AND julianday(t.expires_at) > julianday(?)`,
 		now.Add(-lastUsedInterval), HashToken(rawToken), now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", ErrInvalidToken

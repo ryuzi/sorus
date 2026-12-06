@@ -177,7 +177,7 @@ type oauthRateLimits struct {
 	token, tokenGlobal         *rateLimiter
 	authorize, authorizeGlobal *rateLimiter
 	loginFail, loginFailGlobal *rateLimiter
-	// adminLoginClient は管理画面のログインの誤りの送り元ごと（adminLoginClientKey）の数。adminLoginUser は
+	// adminLoginClient は管理画面のログインの誤りの送り元ごと（oauthClientKey）の数。adminLoginUser は
 	// 登録されているユーザー名ごとの数、adminLoginUnknown は登録されていないユーザー名ごとの数。登録されていない
 	// ユーザー名を大量に試して、登録されているユーザー名の記録を押し出せないよう、別に数える（どちらも同じ上限で
 	// 止めるため、止まり方からユーザー名の有無は分からない）。
@@ -207,14 +207,14 @@ func newOAuthRateLimits(proxies mcp.TrustedProxies) *oauthRateLimits {
 	}
 }
 
-// hitBoth は送り元ごとと全体の両方を数え、どちらかが上限を超えたら ok = false を返す。
+// hitBoth は送り元ごとの回数を数え、上限以内の要求だけを全体の回数にも数える。どちらかが上限を超えたら ok = false を
+// 返す。送り元ごとの上限で断った要求を全体に数えると、1つの送り元が断られる要求を送り続けるだけで全体の上限を使い切り、
+// ほかの全員を締め出せるため、全体には数えない。
 func (l *oauthRateLimits) hitBoth(perClient, global *rateLimiter, r *http.Request) (time.Duration, bool) {
-	retry1, ok1 := perClient.hit(oauthClientKey(r, l.proxies))
-	retry2, ok2 := global.hit(oauthRateGlobalKey)
-	if ok1 && ok2 {
-		return 0, true
+	if retry, ok := perClient.hit(oauthClientKey(r, l.proxies)); !ok {
+		return retry, false
 	}
-	return max(retry1, retry2), false
+	return global.hit(oauthRateGlobalKey)
 }
 
 // allowRegister はクライアント登録を受け付けるかを返す。
@@ -248,14 +248,14 @@ func (l *oauthRateLimits) loginFailed(r *http.Request) {
 // adminLoginBlocked は管理画面のログインのパスワードの誤りが、送り元ごとかユーザー名ごとの上限に達しているかを返す。
 // known はユーザー名が登録されているか。
 func (l *oauthRateLimits) adminLoginBlocked(r *http.Request, username string, known bool) (time.Duration, bool) {
-	retry1, b1 := l.adminLoginClient.blocked(adminLoginClientKey(r, l.proxies))
+	retry1, b1 := l.adminLoginClient.blocked(oauthClientKey(r, l.proxies))
 	retry2, b2 := l.adminLoginNames(known).blocked(adminLoginUserKey(username, known))
 	return max(retry1, retry2), b1 || b2
 }
 
 // adminLoginFailed は管理画面のログインのパスワードの誤りを1回数える。known はユーザー名が登録されているか。
 func (l *oauthRateLimits) adminLoginFailed(r *http.Request, username string, known bool) {
-	l.adminLoginClient.hit(adminLoginClientKey(r, l.proxies))
+	l.adminLoginClient.hit(oauthClientKey(r, l.proxies))
 	l.adminLoginNames(known).hit(adminLoginUserKey(username, known))
 }
 
@@ -284,25 +284,20 @@ func adminLoginUserKey(username string, known bool) string {
 	return username
 }
 
-// adminLoginClientKey は管理画面のログインで送り元ごとの数を数えるキー。oauthClientKey のアドレスのうち、IPv6 は
-// /64 のネットワークにまとめる（1つの契約で /64 の中のアドレスを自由に使えるため、アドレスを変えて上限を逃れられない
-// ようにする）。
-func adminLoginClientKey(r *http.Request, proxies mcp.TrustedProxies) string {
-	key := oauthClientKey(r, proxies)
-	a, err := netip.ParseAddr(key)
-	if err != nil || !a.Is6() {
-		return key
-	}
-	return netip.PrefixFrom(a, 64).Masked().String()
-}
-
-// oauthClientKey は回数を数える送り元（IP アドレス）を返す。接続元が proxies（Config.TrustedProxies）のリバース
-// プロキシなら、そのプロキシが付け足した X-Forwarded-For の値を使う（クライアントが自分で書いた前の方の値は偽れる
-// ため使わない。mcp.TrustedProxies.ClientIP）。それ以外は、この PC 自身や私設のアドレスからの接続でも接続元の
+// oauthClientKey は回数を数える送り元を返す。送り元の IP アドレスは、接続元が proxies（Config.TrustedProxies）の
+// リバースプロキシなら、そのプロキシが付け足した X-Forwarded-For の値を使う（クライアントが自分で書いた前の方の値は
+// 偽れるため使わない。mcp.TrustedProxies.ClientIP）。それ以外は、この PC 自身や私設のアドレスからの接続でも接続元の
 // アドレス（TrustedProxies が未設定なら、X-Forwarded-For を書いて送り元を偽ることはできない）。環境変数
 // TRUSTED_PROXIES は直接読まない（main.go が Config.TrustedProxies に渡す）。
+// IPv6 は /64 のネットワークにまとめる（1つの契約で /64 の中のアドレスを自由に使えるため、アドレスを変えて送り元ごとの
+// 上限を逃れたり、記録を大量に作ったりできないようにする）。OAuth 2.1 のエンドポイントと管理画面のログインで共通に使う。
 func oauthClientKey(r *http.Request, proxies mcp.TrustedProxies) string {
-	return proxies.ClientIP(r)
+	ip := proxies.ClientIP(r)
+	a, err := netip.ParseAddr(ip)
+	if err != nil || !a.Is6() {
+		return ip
+	}
+	return netip.PrefixFrom(a, 64).Masked().String()
 }
 
 // setRetryAfter は Retry-After ヘッダー（秒）を付ける。
