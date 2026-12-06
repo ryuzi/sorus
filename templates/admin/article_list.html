@@ -5,7 +5,7 @@
   <div class="mb-4 flex flex-wrap items-center justify-between gap-4 border-b border-neutral-200 pb-4">
     <nav id="kind-switch" class="inline-flex rounded-xl bg-neutral-100 p-1 text-sm font-medium" aria-label="{{.T "kind_switch"}}">
       {{range .Data.KindTabs}}
-      <a href="/admin/articles?kind={{.Kind}}{{if and (eq .Kind "page") (not $.Data.ProposalsOnly)}}&status=published{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}"{{if .Active}} aria-current="page"{{end}}
+      <a href="/admin/articles?kind={{.Kind}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}"{{if .Active}} aria-current="page"{{end}}
          class="inline-flex items-center gap-2 rounded-lg px-4 py-2 transition-all {{if .Active}}bg-white font-bold text-neutral-900 shadow-sm{{else}}text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/60{{end}}">
         <span>{{$.T (printf "kind_%s" .Kind)}}</span>
         <span class="rounded-full px-2 py-0.5 text-xs {{if .Active}}bg-neutral-900 text-white{{else}}bg-neutral-200 text-neutral-600{{end}}"{{if $ja}}>{{.Count}}件</span>{{else}}>{{.Count}}</span>{{end}}
@@ -76,7 +76,7 @@
           {{with $.Data.Query}}<input type="hidden" name="q" value="{{.}}">{{end}}
           {{if $.Data.ProposalsOnly}}<input type="hidden" name="proposals" value="1">{{end}}
           <label for="article-sort-select" class="text-neutral-400">{{$.T "sort_label"}}</label>
-          <select name="sort" id="article-sort-select" onchange="this.form.submit()"
+          <select name="sort" id="article-sort-select" data-auto-submit
                   class="rounded-lg border border-neutral-200 bg-white py-1.5 pl-2 pr-7 text-xs font-medium text-neutral-700 focus:border-zinc-500 focus:outline-none focus:ring-1 focus:ring-zinc-500">
             {{range $.Data.Sorts}}<option value="{{.Value}}"{{if .Active}} selected{{end}}>{{.Label}}</option>{{end}}
           </select>

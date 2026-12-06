@@ -35,7 +35,7 @@ func (s *Server) multilingualTools() []*tool {
 				Title: "翻訳下書きの作成",
 				Description: "原文記事から AI 翻訳を実行し、同一翻訳クラスタに属する翻訳ドラフト（下書き）を作成・保存します。" +
 					"タイトルや本文を省略した場合は AI が自動翻訳します。すでに同一言語の翻訳記事がある場合は、その記事を置き換えずに" +
-					"「変更案」として預かります（needs_confirmation: true）。" + s.proposalReviewNote() + "同じ記事に新しい案を送ると前の案は置き換わります。",
+					"「変更案」として預かります（needs_confirmation: true）。" + s.proposalReviewNote() + "別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります。",
 				InputSchema: objectSchema(map[string]any{
 					"source_article_id": stringProp("翻訳元の記事 ID"),
 					"target_lang":       stringProp("翻訳先の言語コード（例: en）"),
@@ -52,7 +52,8 @@ func (s *Server) multilingualTools() []*tool {
 				Name:  "cms_sync_translation",
 				Title: "翻訳記事の再同期",
 				Description: "原文が更新された翻訳記事（is_outdated=1）を最新の原文に合わせて再翻訳します。翻訳は既存の内容を丸ごと置き換えるため、" +
-					"記事はすぐには変えずに「変更案」として預かり（needs_confirmation: true）、人が確かめて取り込むと要更新の印も外れます。" + s.proposalReviewNote(),
+					"記事はすぐには変えずに「変更案」として預かり（needs_confirmation: true）、人が確かめて取り込むと要更新の印も外れます。" + s.proposalReviewNote() +
+					"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります。",
 				InputSchema: objectSchema(map[string]any{
 					"article_id": stringProp("同期対象の翻訳記事 ID"),
 					"provider":   stringProp("翻訳に使用する AI プロバイダー名（省略時は既定）"),
@@ -95,7 +96,7 @@ func (s *Server) toolGetTranslationStatus(ctx context.Context, user *auth.User, 
 
 	var baseConds []string
 	var baseArgs []any
-	if cond, a := visibilityCond(user); cond != "" {
+	if cond, a := s.visibilityCond(user); cond != "" {
 		baseConds = append(baseConds, cond)
 		baseArgs = append(baseArgs, a...)
 	}
@@ -297,7 +298,7 @@ func (s *Server) proposeTranslation(ctx context.Context, user *auth.User, target
 	if err != nil {
 		return nil, err
 	}
-	if err := checkWritable(user, latest, check); err != nil {
+	if err := s.checkWritable(user, latest, check); err != nil {
 		return nil, err
 	}
 	var changes ProposalChanges

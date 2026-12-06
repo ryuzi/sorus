@@ -13,11 +13,60 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/labstack/echo/v4"
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/database"
+	"sorus/internal/lock"
 	"sorus/internal/mcp"
 )
+
+func TestSyncReceiveChecksCurrentLockAndCheckout(t *testing.T) {
+	for _, state := range []string{"released", "another holder", "checked out", "held"} {
+		t.Run(state, func(t *testing.T) {
+			env := newTestEnv(t)
+			s := env.server
+			ctx := t.Context()
+			id := seedArticle(t, env.db, article.Article{Title: "PC の題", ContentMarkdown: "PC の本文", Status: article.StatusDraft, AuthorID: studentA.ID})
+			local := env.mustGetArticle(id)
+			wire, err := s.remoteSyncArticle(ctx, local)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire.ContentMarkdown = "サーバーの本文"
+			p := SyncPendingArticle{SyncArticle: wire, UpdatedAt: time.Now().UTC()}
+			holder := studentA.ID
+			if state == "another holder" {
+				holder = studentB.ID
+			}
+			if state != "released" {
+				if _, err := s.locker.Acquire(ctx, id, holder); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == "checked out" {
+				if err := s.articles.SetCheckout(ctx, id, "鈴木", "other-pc", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = s.receiveArticle(ctx, &p, local, studentA.ID, "取り込み", nil)
+			got := env.mustGetArticle(id)
+			if state == "held" {
+				if err != nil || got.ContentMarkdown != wire.ContentMarkdown || got.RemoteFingerprint != wire.fingerprint() {
+					t.Errorf("receive with edit lock = %+v, %v", got, err)
+				}
+				return
+			}
+			var he *echo.HTTPError
+			if !errors.As(err, &he) || he.Code != http.StatusConflict {
+				t.Errorf("receive = %v, want 409", err)
+			}
+			if got.ContentMarkdown != local.ContentMarkdown || got.Version != local.Version || got.RemoteUpdatedAt != nil || got.RemoteFingerprint != "" {
+				t.Errorf("local content or baseline changed: %+v", got)
+			}
+		})
+	}
+}
 
 func TestRemotePartialOperationAndNextFullSend(t *testing.T) {
 	for _, action := range []string{"publish", "schedule"} {
@@ -141,7 +190,11 @@ func TestRemoteMigratedArticleFirstTransfer(t *testing.T) {
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{db: db, articles: article.NewService(db)}
+	s := &Server{db: db, articles: article.NewService(db), locker: lock.NewLocker(db, 0)}
+	// 取り込みの呼び出し側と同じく、置き換える前に編集ロックを獲得しておく。
+	if _, err := s.locker.Acquire(t.Context(), "old", "editor"); err != nil {
+		t.Fatal(err)
+	}
 	a, err := s.articles.GetByID("old")
 	if err != nil || a.RemoteFingerprint != "" || !sameInstant(a.RemoteUpdatedAt, version) {
 		t.Fatalf("migration did not invalidate legacy receipt: %+v, %v", a, err)
@@ -357,5 +410,40 @@ func TestRemoteDiffAndFingerprintCoverWireFields(t *testing.T) {
 				t.Fatalf("%s not displayed distinctly: %+v", field.Name, view)
 			}
 		})
+	}
+}
+
+// 送った後に公開サーバーが付け直したスラッグを取り込むと記事の版が進み、取り込む前に読んだ記事での保存（SaveIfUnchanged）は
+// 古い保存として断る（付け直したスラッグを古いスラッグへ戻す上書きをしない）。呼び出し側の記事も保存済みの版にそろう。
+func TestSyncBaselineAcceptSendSlugBumpsVersion(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	a := &article.Article{Title: "送る記事", Slug: "pc-slug", ContentMarkdown: "本文", Status: article.StatusPublished, AuthorID: chief.ID, CategoryID: 1}
+	if err := env.server.articles.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	read := env.mustGetArticle(a.ID)
+	sent, err := env.server.remoteSyncArticle(ctx, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adopted := sent
+	adopted.Slug = "server-slug"
+	res := SyncSubmitResponse{Fingerprint: adopted.fingerprint(), Article: SyncArticleRef{ID: read.ID, Slug: "server-slug", UpdatedAt: time.Now().UTC()}}
+	caller := *read
+	if err := env.server.acceptSend(ctx, &caller, sent, res); err != nil {
+		t.Fatalf("acceptSend: %v", err)
+	}
+	got := env.mustGetArticle(a.ID)
+	if got.Slug != "server-slug" || got.Version != read.Version+1 || caller.Version != got.Version {
+		t.Fatalf("after acceptSend: slug=%q version=%d caller version=%d, want server-slug and version %d", got.Slug, got.Version, caller.Version, read.Version+1)
+	}
+	stale := *read
+	stale.Title = "取り込む前に開いた画面からの保存"
+	if err := env.server.articles.SaveIfUnchanged(&stale, read, nil); !errors.Is(err, article.ErrChanged) {
+		t.Fatalf("SaveIfUnchanged with the article read before the slug was adopted = %v, want ErrChanged", err)
+	}
+	if err := env.server.articles.SaveIfUnchanged(&caller, &caller, nil); err != nil {
+		t.Fatalf("SaveIfUnchanged with the caller's article after acceptSend = %v, want nil", err)
 	}
 }

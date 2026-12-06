@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -190,6 +188,10 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			}
 			return err
 		}
+		// 無効にされた同期ユーザーは、読み取り・管理を含むすべての action を処理に入る前に断る。
+		if err := s.checkSyncUserActive(c.Request().Context(), claims); err != nil {
+			return err
+		}
 		// 有効なトークンの要求に限り、本文（画像・独自テーマのファイルで十数 MB になる）を読み終えて応答するまでの
 		// 期限を延ばす（サーバーの ReadTimeout・WriteTimeout は、認証の前の低速な接続の占有を防ぐためのもの）。
 		extendSyncDeadlines(c)
@@ -204,6 +206,9 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 		if !allowed(claims.Role) {
 			return echo.NewHTTPError(http.StatusForbidden, fmt.Sprintf("このトークン（%s）には %s の権限がありません", claims.Role, req.Action))
 		}
+		// 別の PC の編集中の印を引き継ぐ（force）のは公開できる立場（editor, admin）だけ。書き手が force を付けても無視し、
+		// checkSyncCheckout はふつうの確認をする。
+		req.Force = req.Force && auth.CanPublish(claims.Role)
 		switch req.Action {
 		case SyncActionSubmitDraft:
 			return s.syncSubmitDraft(c, claims, req)
@@ -672,6 +677,10 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if read == nil {
 			return nil
 		}
+		// 版を確かめてから書き込むまで（画像の保存中など）に、編集ロックが強制解除・失効した、ほかの人が獲得したなら書き込まない。
+		if err := s.locker.RequireHeldIn(ctx, conn, a.ID, userID); err != nil {
+			return err
+		}
 		cur, err := storedSyncArticle(ctx, conn, a.ID)
 		if err != nil {
 			return err
@@ -713,6 +722,12 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 				return gerr
 			}
 			return s.syncConflict(c, cur)
+		case errors.Is(err, lock.ErrNotLockHolder):
+			// 書き込みの直前に編集ロックを失っていた。記事は変えておらず、PC の内容はそのまま残る。
+			if info, cerr := s.locker.Check(ctx, a.ID, userID); cerr == nil && info.IsLocked && !info.IsOwnLock {
+				return echo.NewHTTPError(http.StatusConflict, info.UserName+"さんが編集中のため変更できません")
+			}
+			return echo.NewHTTPError(http.StatusConflict, syncLockLostMessage)
 		case errors.As(err, &he):
 			// 書き込みの直前に、ほかの PC が編集中の印を付けた（SaveTransfer の before での確認）。
 			return he
@@ -982,30 +997,23 @@ func (s *Server) syncFetchPublished(c echo.Context, req *SyncRequest) error {
 
 // syncStageProposal は公開中・予約中（または校閲待ち）の記事に対する改訂案を mcp.Proposal として保存する。
 // 公開サーバーの本番記事は書き換えず、編集者が「変更案」一覧で差分を確認して採用・公開できるようにする。
+//
+// 案にできるのは、差分の画面に出るタイトル・抜粋・本文・アイキャッチ画像だけ（スラッグ・カテゴリ・種類・言語・翻訳グループ・
+// 原文の記事は、送られても案に入れない）。保存は AI アプリ（MCP）と共通の規則（mcp.SaveProposalIn）で、同じ人が同期で出した
+// 前の案だけを置き換え、ほかのユーザーの案や、同じ人でも AI アプリから出した案があれば、黙って置き換えずに 409 を返す。
+// 案の提出は編集中の印（チェックアウト）を確かめず、外しもしない。
 func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *SyncRequest, responseAction string) error {
 	p, err := s.parseSyncArticlePayload(req)
 	if err != nil {
 		return err
 	}
-	in, title, id, kind, featuredImage := p.in, p.title, p.id, p.kind, p.featuredImage
+	in, title, id, featuredImage := p.in, p.title, p.id, p.featuredImage
 	if id == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "article_id を指定してください")
-	}
-	groupID := strings.TrimSpace(in.TranslationGroupID)
-	if groupID != "" && !syncArticleIDPattern.MatchString(groupID) {
-		return echo.NewHTTPError(http.StatusBadRequest, "translation_group_id の形式が正しくありません")
-	}
-	sourceID := strings.TrimSpace(in.SourceArticleID)
-	if sourceID != "" && !syncArticleIDPattern.MatchString(sourceID) {
-		return echo.NewHTTPError(http.StatusBadRequest, "source_article_id の形式が正しくありません")
 	}
 
 	ctx := c.Request().Context()
 	userID, err := s.syncUser(ctx, claims)
-	if err != nil {
-		return err
-	}
-	catID, err := s.syncCategoryID(ctx, in.Category)
 	if err != nil {
 		return err
 	}
@@ -1025,9 +1033,6 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 	if a.Status != article.StatusPublished && a.Status != article.StatusReview {
 		return echo.NewHTTPError(http.StatusConflict, "変更案を提出できるのは公開中・予約中・校閲待ちの記事だけです（現在: "+statusLabel(article.ViewStatus(a, s.now()))+"）")
 	}
-	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, s.now()); err != nil {
-		return err
-	}
 	stored, err := storedSyncArticle(ctx, s.db, a.ID)
 	if err != nil {
 		return err
@@ -1042,17 +1047,6 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 	expectedFP := req.BaseFingerprint
 	if expectedFP == "" {
 		expectedFP = readFP
-	}
-
-	slug := strings.TrimSpace(in.Slug)
-	effectiveKind := a.Kind
-	if kind != "" {
-		effectiveKind = kind
-	}
-	if effectiveKind == article.KindPage && slug != "" {
-		if norm := article.NormalizeSlug(slug); s.articles.IsReservedPageSlug(norm) {
-			return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(string(i18n.JA), "reserved_page_slug", norm))
-		}
 	}
 
 	if syncBeforeArticleWrite != nil {
@@ -1075,24 +1069,6 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 	if excerpt != a.Excerpt {
 		changes.Excerpt = &excerpt
 	}
-	if slug != "" && slug != a.Slug {
-		changes.Slug = &slug
-	}
-	if catID != 0 && catID != a.CategoryID {
-		changes.CategoryID = &catID
-	}
-	if kind != "" && kind != a.Kind {
-		changes.Kind = &kind
-	}
-	if l := strings.TrimSpace(in.Lang); l != "" && l != a.Lang {
-		changes.Lang = &l
-	}
-	if groupID != "" && groupID != a.TranslationGroupID {
-		changes.TranslationGroupID = &groupID
-	}
-	if sourceID != "" && sourceID != a.SourceArticleID.String {
-		changes.SourceArticleID = &sourceID
-	}
 	if featuredImage != nil && *featuredImage != a.FeaturedImage {
 		changes.FeaturedImage = featuredImage
 	}
@@ -1100,21 +1076,13 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 		changes.Title = &title
 	}
 
-	var propIDBytes [16]byte
-	if _, err := rand.Read(propIDBytes[:]); err != nil {
-		return fmt.Errorf("server: sync proposal id: %w", err)
-	}
 	prop := mcp.Proposal{
-		ID:         hex.EncodeToString(propIDBytes[:]),
 		ArticleID:  a.ID,
 		Kind:       mcp.ProposalEdit,
 		ProposedBy: userID,
+		Channel:    mcp.ProposalChannelSync,
 		CreatedAt:  s.now().UTC().Truncate(time.Second),
 		Changes:    changes,
-	}
-	value, err := json.Marshal(&prop)
-	if err != nil {
-		return fmt.Errorf("server: encode sync proposal: %w", err)
 	}
 
 	tx, err := s.db.BeginTxx(ctx, nil)
@@ -1134,20 +1102,15 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 		}
 		return s.syncConflict(c, curArt)
 	}
-	if err := checkSyncCheckout(&article.Article{CheckedOutBy: cur.CheckedOutBy, CheckedOutClient: cur.CheckedOutClient, CheckedOutAt: cur.CheckedOutAt},
-		syncActorName(claims), req.ClientID, req.Force, s.now()); err != nil {
+	if _, err := mcp.SaveProposalIn(ctx, tx, &prop); errors.Is(err, mcp.ErrProposalPending) {
+		return syncProposalPending()
+	} else if err != nil {
 		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
-		mcp.ProposalKeyPrefix+a.ID, string(value)); err != nil {
-		return fmt.Errorf("server: sync save proposal: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("server: sync commit proposal: %w", err)
 	}
 
-	s.clearSyncCheckout(c, a)
 	ref, err := s.syncArticleRef(ctx, a)
 	if err != nil {
 		return err
@@ -1159,6 +1122,15 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 		ProposalID: prop.ID,
 		Article:    ref,
 		Images:     urls,
+	})
+}
+
+// syncProposalPending は、記事に別の人（ほかのユーザーや AI アプリ）の確認待ちの変更案があるときの 409（mcp.ErrProposalPending）。
+// 案は黙って置き換えず、編集者が先に確かめて採用・破棄してから、もう一度出してもらう。
+func syncProposalPending() error {
+	return echo.NewHTTPError(http.StatusConflict, map[string]any{
+		"message": "この記事には、別の人や AI アプリからの確認待ちの変更案があります。編集者が確認して採用・破棄した後に、もう一度出してください",
+		"code":    "proposal_pending",
 	})
 }
 
@@ -1463,7 +1435,7 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 	defer release()
 
 	a, err := s.articles.GetByID(id)
-	if errors.Is(err, article.ErrNotFound) {
+	if errors.Is(err, article.ErrNotFound) || (err == nil && a.Status == article.StatusDeleted) {
 		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
 	} else if err != nil {
 		return err
@@ -1473,10 +1445,18 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 		return err
 	}
 
-	if _, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?,
+	// ゴミ箱の記事を下書きに戻さないよう、書き込みでも状態を確かめる（確かめた後にゴミ箱へ移された場合も含む）。
+	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?,
 		published_at = CASE WHEN published_at IS NOT NULL AND julianday(published_at) > julianday(?) THEN NULL ELSE published_at END,
-		scheduled_at = NULL, updated_at = ?, last_edited_by = ?, version = version + 1 WHERE id = ?`, article.StatusDraft, now, now, userID, id); err != nil {
+		scheduled_at = NULL, updated_at = ?, last_edited_by = ?, version = version + 1 WHERE id = ? AND status <> ?`,
+		article.StatusDraft, now, now, userID, id, article.StatusDeleted)
+	if err != nil {
 		return fmt.Errorf("server: sync unpublish: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("server: sync unpublish: %w", err)
+	} else if n == 0 {
+		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
 	}
 	a, err = s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
@@ -1760,7 +1740,7 @@ func normalizeSyncBaseURL(raw string) (string, error) {
 // 招待の名前文字列ではなくトークンの一意な jti を利用者ID（sync-tok-<jti>）に結びつけ、
 // 名前は表示用（display_name）としてのみ保持する。
 // 公開サーバーには管理画面のログインが無いため、作成するユーザーはログインできない（unusablePasswordHash）。
-// 記事の執筆者（author_id）と編集ロックの保持者に使う。
+// 記事の執筆者（author_id）と編集ロックの保持者に使う。無効にされたユーザー（is_active = 0）なら 403 を返す。
 func (s *Server) syncUser(ctx context.Context, claims *auth.Claims) (string, error) {
 	sub := strings.TrimSpace(claims.Subject)
 	displayName := sub
@@ -1768,10 +1748,10 @@ func (s *Server) syncUser(ctx context.Context, claims *auth.Claims) (string, err
 		displayName = string(r[:maxSyncDisplayNameRunes])
 	}
 
-	userID := syncUserIDPrefix + "tok-" + claims.ID
+	userID := syncUserID(claims)
 
 	var id string
-	err := s.db.GetContext(ctx, &id, `SELECT id FROM users WHERE id = ?`, userID)
+	err := s.db.GetContext(ctx, &id, `SELECT id FROM users WHERE id = ? AND is_active = 1`, userID)
 	if err == nil {
 		return id, nil
 	}
@@ -1785,10 +1765,40 @@ func (s *Server) syncUser(ctx context.Context, claims *auth.Claims) (string, err
 		userID, userID, displayName, unusablePasswordHash, claims.Role, time.Now().UTC()); err != nil {
 		return "", fmt.Errorf("server: sync user: create: %w", err)
 	}
-	if err := s.db.GetContext(ctx, &id, `SELECT id FROM users WHERE id = ?`, userID); err != nil {
+	// 無効にされたユーザー（is_active = 0）は、ここで見つからない。同期 API を使わせない。
+	err = s.db.GetContext(ctx, &id, `SELECT id FROM users WHERE id = ? AND is_active = 1`, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errSyncUserInactive()
+	}
+	if err != nil {
 		return "", fmt.Errorf("server: sync user: create %s: %w", userID, err)
 	}
 	return id, nil
+}
+
+// syncUserID はトークンの jti に結びつく同期ユーザーの ID を返す。
+func syncUserID(claims *auth.Claims) string {
+	return syncUserIDPrefix + "tok-" + claims.ID
+}
+
+func errSyncUserInactive() error {
+	return echo.NewHTTPError(http.StatusForbidden, "このトークンのユーザーは無効にされています")
+}
+
+// checkSyncUserActive は、トークンの同期ユーザーが既にあって無効にされている（is_active = 0）なら 403 を返す。
+// まだ作られていない（初めて使う）トークンは通す（書き込む操作の syncUser が作る）。
+func (s *Server) checkSyncUserActive(ctx context.Context, claims *auth.Claims) error {
+	var active bool
+	err := s.db.GetContext(ctx, &active, `SELECT is_active FROM users WHERE id = ?`, syncUserID(claims))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("server: sync user active: %w", err)
+	case !active:
+		return errSyncUserInactive()
+	}
+	return nil
 }
 
 // syncCategoryID は name（スラッグまたは名前、スラッグの一致を優先）のカテゴリの ID を返す。
@@ -1819,6 +1829,9 @@ func (s *Server) syncDefaultCategoryID(ctx context.Context) (int64, error) {
 	}
 	return id, nil
 }
+
+// syncLockLostMessage は、同期の保存が書き込みの直前に編集ロックを失っていた（強制解除・失効）ため、記事を変えなかったときの文。
+const syncLockLostMessage = "編集ロックが失効または解除されたため保存できませんでした。もう一度送ってください"
 
 // lockForSync は記事 id の編集ロックを userID で獲得し、操作の後に呼ぶ解放関数を返す。
 // 記事が無ければ 404、他のユーザーが管理画面で編集中なら 409 を返す。操作の前から userID がロックを

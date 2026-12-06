@@ -77,8 +77,7 @@ func newTestLocker(t *testing.T) (*Locker, *fakeClock, *sqlx.DB) {
 	t.Helper()
 	db := openDB(t, ":memory:")
 	clock := &fakeClock{t: time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)}
-	l := NewLocker(db, testTTL)
-	l.now = clock.Now
+	l := NewLocker(db, testTTL, WithNow(clock.Now))
 	return l, clock, db
 }
 
@@ -520,4 +519,54 @@ func TestCanceledContextLeavesNoOpenTransaction(t *testing.T) {
 	// インメモリDBは単一接続のため、トランザクションが残っていれば次の書き込みが失敗する。
 	mustAcquire(t, l, testArticleID, userA)
 	assertHeldBy(t, l, db, userA)
+}
+
+// RequireHeldIn は、呼び出し側の書き込みトランザクションの中で、自分の有効なロックを保持しているときだけ nil を返す。
+// ロックが無い・他の人が保持している・TTL を過ぎた・強制解除されたときは ErrNotLockHolder、記事が無ければ ErrArticleNotFound。
+func TestRequireHeldIn(t *testing.T) {
+	l, clock, db := newTestLocker(t)
+	ctx := context.Background()
+	requireIn := func(articleID, userID string) error {
+		t.Helper()
+		conn, err := db.Connx(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			t.Fatal(err)
+		}
+		defer conn.ExecContext(context.Background(), "ROLLBACK")
+		return l.RequireHeldIn(ctx, conn, articleID, userID)
+	}
+
+	if err := requireIn(testArticleID, userA); !errors.Is(err, ErrNotLockHolder) {
+		t.Fatalf("no lock: err = %v, want ErrNotLockHolder", err)
+	}
+	mustAcquire(t, l, testArticleID, userA)
+	if err := requireIn(testArticleID, userA); err != nil {
+		t.Fatalf("own valid lock: err = %v, want nil", err)
+	}
+	if err := requireIn(testArticleID, userB); !errors.Is(err, ErrNotLockHolder) {
+		t.Fatalf("other's lock: err = %v, want ErrNotLockHolder", err)
+	}
+
+	// 強制解除の後に他の人が獲得したら、前の保持者は保持していない。
+	if err := l.ForceUnlock(ctx, testArticleID); err != nil {
+		t.Fatal(err)
+	}
+	mustAcquire(t, l, testArticleID, userB)
+	if err := requireIn(testArticleID, userA); !errors.Is(err, ErrNotLockHolder) {
+		t.Fatalf("after takeover by another user: err = %v, want ErrNotLockHolder", err)
+	}
+
+	// TTL を過ぎた自分のロックは保持していないとみなす（列は残っていても）。
+	clock.Advance(testTTL)
+	if err := requireIn(testArticleID, userB); !errors.Is(err, ErrNotLockHolder) {
+		t.Fatalf("expired own lock: err = %v, want ErrNotLockHolder", err)
+	}
+
+	if err := requireIn("missing-article", userA); !errors.Is(err, ErrArticleNotFound) {
+		t.Fatalf("missing article: err = %v, want ErrArticleNotFound", err)
+	}
 }

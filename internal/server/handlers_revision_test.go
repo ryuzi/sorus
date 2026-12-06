@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -10,6 +11,15 @@ import (
 
 	"sorus/internal/article"
 )
+
+// restoreForm は履歴の復元のフォームが送る値（現在の記事の版を base_version に付ける）を返す。extra は force などの追加の値。
+func (e *testEnv) restoreForm(id string, extra ...string) url.Values {
+	form := url.Values{"base_version": {strconv.FormatInt(e.mustGetArticle(id).Version, 10)}}
+	for i := 0; i+1 < len(extra); i += 2 {
+		form.Set(extra[i], extra[i+1])
+	}
+	return form
+}
 
 func TestRevisionHistoryDiffAndRestore(t *testing.T) {
 	env := newTestEnv(t)
@@ -65,7 +75,7 @@ func TestRevisionHistoryDiffAndRestore(t *testing.T) {
 	}
 
 	// 第1版に復元する。状態は変えず、復元の記録を版として残す。
-	res = writer.postForm("/admin/articles/"+id+"/revisions/1/restore", nil)
+	res = writer.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id))
 	expectRedirect(t, res, "/admin/articles/"+id+"/edit?flash=restored")
 	a := env.mustGetArticle(id)
 	if a.Title != "リビジョンの記事" || a.ContentMarkdown != "1行目\n2行目" || a.Status != article.StatusDraft {
@@ -77,7 +87,8 @@ func TestRevisionHistoryDiffAndRestore(t *testing.T) {
 	expectContains(t, writer.get("/admin/articles/"+id+"/edit?flash=restored").Body, "過去のバージョンに復元しました")
 
 	// 復元前の内容（第3版）にも戻せる。
-	res = writer.postAPI("/admin/articles/"+id+"/revisions/3/restore", "", nil)
+	res = writer.postAPI("/admin/articles/"+id+"/revisions/3/restore", "application/x-www-form-urlencoded",
+		strings.NewReader(env.restoreForm(id).Encode()))
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, `"revision_num":3`)
 	if a := env.mustGetArticle(id); a.Title != "改題した記事" {
@@ -104,7 +115,7 @@ func TestRevisionRestoreRequiresPublisherForPublishedArticle(t *testing.T) {
 		t.Error("writer is offered restore on a published article")
 	}
 
-	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", nil), "/admin/articles/"+id+"/edit?flash=restored")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id)), "/admin/articles/"+id+"/edit?flash=restored")
 	a := env.mustGetArticle(id)
 	if a.ContentMarkdown != "旧本文" || a.Status != article.StatusPublished {
 		t.Fatalf("after restore by editor: %+v", a)
@@ -125,9 +136,82 @@ func TestRevisionRestoreKeepsUnsnapshottedContent(t *testing.T) {
 
 	form := url.Values{"title": {"旧記事"}, "category_id": {"1"}, "content_markdown": {"書き換えた本文"}, "action": {"draft"}}
 	expectRedirect(t, writer.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
-	expectRedirect(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", nil), "/admin/articles/"+id+"/edit?flash=restored")
+	expectRedirect(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id)), "/admin/articles/"+id+"/edit?flash=restored")
 	if got := env.revisionComments(id); len(got) != 1 {
 		// 第1版（書き換え後）からの復元は内容が同じため、新しい版を作らない。
 		t.Fatalf("revisions = %q", got)
 	}
+}
+
+// 履歴からの復元は、読んでから書き込むまでの間に編集ロックを失った（強制解除されてほかの人が獲得した）ら、書き込みと同じ
+// トランザクションで気づいて 409 にし、記事・版・版の履歴（復元前の自動保存）・ほかの人のロックを変えない。
+func TestRevisionRestoreRechecksLockInTransaction(t *testing.T) {
+	env := newTestEnv(t)
+	ed := env.loggedIn(chief)
+	id := ed.createArticle("復元する記事", "第1版の本文")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id, url.Values{"title": {"復元する記事"}, "category_id": {"1"},
+		"content_markdown": {"今の本文"}, "action": {"draft"}}), "/admin/articles/"+id+"/edit")
+	before := env.mustGetArticle(id)
+	revisions := env.revisionComments(id)
+
+	// 復元の要求がロックを獲得した直後に、管理者が強制解除して編集を始めた。
+	if _, err := env.db.Exec(`CREATE TRIGGER steal_lock_after_acquire AFTER UPDATE OF locked_at ON articles
+		WHEN NEW.locked_by = '` + chief.ID + `'
+		BEGIN UPDATE articles SET locked_by = '` + admin.ID + `' WHERE id = NEW.id; END`); err != nil {
+		t.Fatal(err)
+	}
+	res := ed.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id))
+	expectStatus(t, res, http.StatusConflict)
+	expectContains(t, res.Body, "編集ロックが失効または解除されたため復元できませんでした")
+	got := env.mustGetArticle(id)
+	if got.ContentMarkdown != before.ContentMarkdown || got.Title != before.Title || got.Version != before.Version {
+		t.Fatalf("restore after losing the lock changed the article: %q version %d", got.ContentMarkdown, got.Version)
+	}
+	if got.LockedBy == nil || *got.LockedBy != admin.ID {
+		t.Fatalf("restore released the new holder's lock: locked_by = %v", got.LockedBy)
+	}
+	if after := env.revisionComments(id); len(after) != len(revisions) {
+		t.Fatalf("refused restore left revisions %q, want %q", after, revisions)
+	}
+
+	// ロックを取り戻せば復元できる。
+	if _, err := env.db.Exec(`DROP TRIGGER steal_lock_after_acquire`); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.server.locker.ForceUnlock(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id)), "/admin/articles/"+id+"/edit?flash=")
+	if got := env.mustGetArticle(id); got.ContentMarkdown != "第1版の本文" || got.Version != before.Version+1 {
+		t.Fatalf("restore = %q version %d, want the first revision at version %d", got.ContentMarkdown, got.Version, before.Version+1)
+	}
+}
+
+// 履歴の復元は、ほかの書き込みと同じく base_version が必須。無い・形式が正しくない・古いときは 409 で記事も版の履歴も変えず、
+// 差分の画面のフォームは現在の版を送る。
+func TestRevisionRestoreRequiresBaseVersion(t *testing.T) {
+	env := newTestEnv(t)
+	ed := env.loggedIn(chief)
+	id := ed.createArticle("版必須の記事", "第1版の本文")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id, url.Values{"title": {"版必須の記事"}, "category_id": {"1"},
+		"content_markdown": {"今の本文"}, "action": {"draft"}}), "/admin/articles/"+id+"/edit")
+	before := env.mustGetArticle(id)
+	revisions := env.revisionComments(id)
+
+	expectContains(t, ed.getHX("/admin/articles/"+id+"/revisions/1/diff").Body,
+		`name="base_version" value="`+strconv.FormatInt(before.Version, 10)+`"`)
+
+	for name, form := range map[string]url.Values{
+		"missing": nil, "empty": {"base_version": {""}}, "invalid": {"base_version": {"abc"}}, "zero": {"base_version": {"0"}},
+		"stale": {"base_version": {strconv.FormatInt(before.Version-1, 10)}},
+	} {
+		expectStatus(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", form), http.StatusConflict)
+		if got := env.mustGetArticle(id); got.ContentMarkdown != before.ContentMarkdown || got.Version != before.Version {
+			t.Fatalf("%s base_version changed the article: %q version %d", name, got.ContentMarkdown, got.Version)
+		}
+		if after := env.revisionComments(id); len(after) != len(revisions) {
+			t.Fatalf("%s base_version left revisions %q, want %q", name, after, revisions)
+		}
+	}
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id)), "/admin/articles/"+id+"/edit?flash=restored")
 }

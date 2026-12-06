@@ -39,17 +39,34 @@ type LockInfo struct {
 type Locker struct {
 	db  *sqlx.DB
 	ttl time.Duration
-	// now は現在時刻を返す。テストで時刻を固定するために差し替える。
+	// now はロックの獲得日時と失効の判定に使う時計（WithNow）。並行して呼び出される。
 	now func() time.Time
 }
 
+// Option は NewLocker の設定。
+type Option func(*Locker)
+
+// WithNow は now を、ロックの獲得日時と失効の判定に使う時計にする（サーバーの時計と揃えるため）。
+// 並行して呼び出される関数を渡すこと。nil なら time.Now を使う。
+func WithNow(now func() time.Time) Option {
+	return func(l *Locker) {
+		if now != nil {
+			l.now = now
+		}
+	}
+}
+
 // NewLocker は db を使う Locker を返す。db は database.Migrate 適用済みであること。
-// ttl が 0 以下なら DefaultTTL を使う。
-func NewLocker(db *sqlx.DB, ttl time.Duration) *Locker {
+// ttl が 0 以下なら DefaultTTL を使う。opts を省略すると時計は time.Now を使う。
+func NewLocker(db *sqlx.DB, ttl time.Duration, opts ...Option) *Locker {
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
-	return &Locker{db: db, ttl: ttl, now: time.Now}
+	l := &Locker{db: db, ttl: ttl, now: time.Now}
+	for _, opt := range opts {
+		opt(l)
+	}
+	return l
 }
 
 // lockRow は記事のロック列と、ロック保持者の表示名。
@@ -65,7 +82,7 @@ const selectLock = `SELECT a.locked_by, a.locked_at,
 	FROM articles a LEFT JOIN users u ON u.id = a.locked_by
 	WHERE a.id = ?`
 
-// querier は *sqlx.DB と *sqlx.Conn に共通の読み取り操作。
+// querier は *sqlx.DB・*sqlx.Conn・*sqlx.Tx に共通の読み取り操作。
 type querier interface {
 	GetContext(ctx context.Context, dest any, query string, args ...any) error
 }
@@ -171,6 +188,21 @@ func (l *Locker) ForceUnlock(ctx context.Context, articleID string) error {
 		return clearLock(ctx, conn, articleID)
 	})
 	return wrap("force unlock", err)
+}
+
+// RequireHeldIn は、呼び出し側の書き込みトランザクション q（BEGIN IMMEDIATE 済みの接続。article.TxHook の conn など）の中で、
+// userID が記事 articleID の有効なロック（locked_by が userID で TTL 内）を保持しているかを確かめる。保持していなければ
+// ErrNotLockHolder、記事が無ければ ErrArticleNotFound を返す。記事を書き込む同じトランザクションで確かめることで、
+// 確かめてから書き込むまでの間に強制解除・失効・他の人の獲得が割り込んでも、古いロックのまま書き込まない。
+func (l *Locker) RequireHeldIn(ctx context.Context, q querier, articleID, userID string) error {
+	cur, err := l.load(ctx, q, articleID, userID, l.now().UTC())
+	if err != nil {
+		return wrap("require held", err)
+	}
+	if !cur.IsOwnLock {
+		return ErrNotLockHolder
+	}
+	return nil
 }
 
 // Check は記事の現在のロック状況を返す。TTL を過ぎたロックはロック無しとして扱う。

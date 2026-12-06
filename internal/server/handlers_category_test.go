@@ -1,11 +1,14 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"testing"
+
+	"sorus/internal/article"
 )
 
 func categoryValues(name, slug, description string) url.Values {
@@ -102,4 +105,33 @@ func insertTestCategory(t *testing.T, env *testEnv, name, slug string) (int64, e
 	}
 	id, err := res.LastInsertId()
 	return id, err
+}
+
+// カテゴリを削除して記事を未分類へ移すと記事の版が進み、削除の前に読んだ記事での保存（SaveIfUnchanged）は古い保存として断る
+// （消えたカテゴリへ戻す上書きをしない）。
+func TestCategoryDeleteBumpsArticleVersion(t *testing.T) {
+	env := newTestEnv(t)
+	ed := env.loggedIn(chief)
+	id, err := insertTestCategory(t, env, "お知らせ", "news")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &article.Article{Title: "記事", Slug: "category-version", ContentMarkdown: "本文", Status: article.StatusDraft, AuthorID: chief.ID, CategoryID: id}
+	if err := env.server.articles.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	read := env.mustGetArticle(a.ID)
+	expectRedirect(t, ed.postForm(categorySettingsPath+"/"+strconv.FormatInt(id, 10)+"/delete", nil), categorySettingsPath+"?flash=category_deleted")
+	got := env.mustGetArticle(a.ID)
+	if got.CategoryID == id || got.Version != read.Version+1 {
+		t.Fatalf("after delete: category_id=%d version=%d, want moved off %d and version %d", got.CategoryID, got.Version, id, read.Version+1)
+	}
+	if !got.UpdatedAt.Equal(read.UpdatedAt) {
+		t.Errorf("updated_at moved from %v to %v; moving to Uncategorized must not restart the trash retention", read.UpdatedAt, got.UpdatedAt)
+	}
+	stale := *read
+	stale.Title = "削除の前に開いた画面からの保存"
+	if err := env.server.articles.SaveIfUnchanged(&stale, read, nil); !errors.Is(err, article.ErrChanged) {
+		t.Fatalf("SaveIfUnchanged with the article read before the delete = %v, want ErrChanged", err)
+	}
 }

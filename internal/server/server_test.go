@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -237,14 +238,27 @@ func cloneValues(v url.Values) url.Values {
 }
 
 // postForm はフォーム送信を行う。CSRF トークンは _csrf フィールドで自動的に付ける。
+// 記事の保存・校閲申請・承認・差し戻し（articleVersionPath）では、編集画面のフォームと同じく base_version（記事の今の版）も
+// 付ける。base_version を送らない要求を試すときは、form に空の base_version を入れるか postRaw を使う。
 func (c *client) postForm(path string, form url.Values) *response {
 	c.t.Helper()
 	form = cloneValues(form)
 	if !form.Has(CSRFFormField) {
 		form.Set(CSRFFormField, c.csrfToken())
 	}
+	pathOnly, _, _ := strings.Cut(path, "?")
+	if m := articleVersionPath.FindStringSubmatch(pathOnly); m != nil && !form.Has("base_version") {
+		var version int64
+		if err := c.env.db.Get(&version, `SELECT version FROM articles WHERE id = ?`, m[1]); err == nil {
+			form.Set("base_version", strconv.FormatInt(version, 10))
+		}
+	}
 	return c.postRaw(path, form)
 }
+
+// articleVersionPath は base_version を必須とする、記事を書き込む管理画面のフォームの送信先（クエリを除いたパスから記事 ID を
+// 取り出す）。/admin/articles/new のように記事が無い ID には版を付けない。
+var articleVersionPath = regexp.MustCompile(`^/admin/articles/([^/]+)(?:/(?:submit-review|approve-publish|reject-review))?$`)
 
 // postRaw は form をそのまま送る（CSRF トークンを付けない）。
 func (c *client) postRaw(path string, form url.Values) *response {
@@ -485,7 +499,7 @@ func TestArticleCRUD(t *testing.T) {
 		t.Fatalf("updated article = %+v", a)
 	}
 	expectContains(t, c.get("/admin/articles?status=published").Body, "公開した記事", "公開中")
-	if strings.Contains(c.get("/admin/articles").Body, "公開した記事") {
+	if strings.Contains(c.get("/admin/articles?status=draft").Body, "公開した記事") {
 		t.Fatal("published article is listed in drafts tab")
 	}
 
@@ -671,7 +685,7 @@ func TestAdminCanReviewArticles(t *testing.T) {
 	if a := env.mustGetArticle(id); a.Status != article.StatusDraft {
 		t.Fatalf("status after admin reject = %s, want draft", a.Status)
 	}
-	expectStatus(t, writer.postAPI("/admin/articles/"+id+"/submit-review", "", nil), http.StatusOK)
+	expectStatus(t, writer.postWorkflowAPI(id, "submit-review", nil), http.StatusOK)
 	expectRedirect(t, adm.postForm("/admin/articles/"+id+"/approve-publish", nil), "/admin/articles")
 	if a := env.mustGetArticle(id); a.Status != article.StatusPublished {
 		t.Fatalf("status after admin approve = %s, want published", a.Status)

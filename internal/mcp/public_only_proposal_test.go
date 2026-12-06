@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
+	"time"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
@@ -66,5 +68,105 @@ func TestProposalRecordsConnectionName(t *testing.T) {
 	p, err := LoadProposal(context.Background(), env.db, id)
 	if err != nil || p == nil || p.Connection != "Claude（山田）" {
 		t.Fatalf("proposal = %+v, %v", p, err)
+	}
+}
+
+func TestMCPProposalPreservesOtherPendingProposals(t *testing.T) {
+	env := newTestEnv(t, Config{PublicOnly: true})
+	id := env.seed(article.Article{Title: "公開記事", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusPublished})
+	args := map[string]any{"article_id": id, "title": "新しい題"}
+	for _, tc := range []struct{ name, by, channel string }{
+		{"other MCP user", writerB.ID, "mcp"},
+		{"same sync user", writerA.ID, "sync"},
+		{"same legacy user", writerA.ID, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := map[string]any{"id": "pending", "article_id": id, "kind": ProposalEdit, "proposed_by": tc.by,
+				"changes": map[string]string{"title": "確認待ち"}}
+			if tc.channel != "" {
+				data["channel"] = tc.channel
+			}
+			b, err := json.Marshal(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := ProposalKeyPrefix + id
+			mustExec(t, env.db, `INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, string(b))
+			res := env.callTool(writerA.ID, "cms_save_draft", args)
+			if !res.IsError {
+				t.Fatal("expected proposal conflict")
+			}
+			expectContains(t, res.Content[0].Text, "確認待ちの変更案")
+			var saved string
+			if err := env.db.Get(&saved, "SELECT value FROM settings WHERE key = ?", key); err != nil || saved != string(b) {
+				t.Fatalf("pending proposal changed: %q, %v", saved, err)
+			}
+		})
+	}
+}
+
+// SaveProposalIn は同期と MCP で共通の変更案の保存規則: 案が無ければ置き、同じ人・同じ経路の前の案だけを置き換え、
+// ほかの人・別の経路・経路の記録が無い旧版の案は置き換えずに ErrProposalPending を返す。AI アプリの案には経路 mcp を記録する。
+func TestSaveProposalInReplacesOnlySameUserAndChannel(t *testing.T) {
+	env := newTestEnv(t, Config{})
+	id := env.seed(article.Article{Title: "公開中", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusPublished})
+	current := func() *Proposal {
+		t.Helper()
+		p, err := LoadProposal(t.Context(), env.db, id)
+		if err != nil || p == nil {
+			t.Fatalf("proposal = %+v, %v", p, err)
+		}
+		return p
+	}
+	save := func(by, channel string) (*Proposal, bool, error) {
+		t.Helper()
+		tx, err := env.db.BeginTxx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		title := "案"
+		p := &Proposal{ArticleID: id, Kind: ProposalEdit, ProposedBy: by, Channel: channel, Changes: ProposalChanges{Title: &title},
+			CreatedAt: time.Now().UTC().Truncate(time.Second)}
+		replaced, err := SaveProposalIn(t.Context(), tx, p)
+		if err == nil {
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return p, replaced, err
+	}
+
+	first, replaced, err := save(writerA.ID, ProposalChannelSync)
+	if err != nil || replaced || first.ID == "" || first.CreatedAt.IsZero() || current().ID != first.ID {
+		t.Fatalf("first save = %+v, %v, %v", first, replaced, err)
+	}
+	for _, c := range []struct{ by, channel string }{
+		{writerA.ID, ProposalChannelMCP},
+		{writerB.ID, ProposalChannelSync},
+		{writerA.ID, ""},
+	} {
+		if _, _, err := save(c.by, c.channel); !errors.Is(err, ErrProposalPending) {
+			t.Errorf("save by %s via %q = %v, want ErrProposalPending", c.by, c.channel, err)
+		}
+		if got := current().ID; got != first.ID {
+			t.Errorf("save by %s via %q replaced the proposal: %q", c.by, c.channel, got)
+		}
+	}
+	second, replaced, err := save(writerA.ID, ProposalChannelSync)
+	if err != nil || !replaced || second.ID == first.ID || current().ID != second.ID {
+		t.Errorf("same user and channel = %+v, %v, %v; want it to replace %q", second, replaced, err, first.ID)
+	}
+
+	// AI アプリから出した案は経路 mcp で記録され、同じ人がもう一度 AI アプリから出せば置き換わる。
+	other := env.seed(article.Article{Title: "公開中2", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusPublished})
+	var out saveDraftResult
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": other, "content_markdown": "AI の本文"}, &out)
+	if p, err := LoadProposal(t.Context(), env.db, other); err != nil || p == nil || p.Channel != ProposalChannelMCP || p.ProposedBy != writerA.ID {
+		t.Fatalf("MCP proposal = %+v, %v", p, err)
+	}
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": other, "content_markdown": "AI の本文 2"}, &out)
+	if out.Proposal == nil || !out.Proposal.ReplacedPrevious {
+		t.Errorf("own MCP proposal not replaced: %+v", out.Proposal)
 	}
 }

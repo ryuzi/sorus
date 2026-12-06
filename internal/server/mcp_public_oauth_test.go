@@ -704,7 +704,7 @@ func TestPublicOnlyMCPBehindSiteAccess(t *testing.T) {
 
 func TestRateLimiter(t *testing.T) {
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
-	l := newRateLimiter(2, time.Minute)
+	l := newRateLimiter(2, time.Minute, nil)
 	l.now = func() time.Time { return now }
 	for i := 0; i < 2; i++ {
 		if _, ok := l.hit("a"); !ok {

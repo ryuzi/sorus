@@ -615,8 +615,8 @@ func TestRemotePushCustomThemeWithoutSupport(t *testing.T) {
 		res := en.postJSON("/admin/remote/settings/push", nil, nil)
 		expectStatus(t, res, http.StatusBadGateway)
 		msg := jsonMessage(t, res)
-		expectContains(t, msg, "could not confirm that the public server can receive",
-			"were not changed", "Update SORUS on the public server")
+		expectContains(t, msg, "could not confirm that the publish server can receive",
+			"were not changed", "Update SORUS on the publish server")
 		expectNotContains(t, msg, "were pushed")
 		if seen := fake.requests(); strings.Contains(seen, SyncActionSyncSettings) {
 			t.Errorf("settings were sent to an unsupported server: %.300s", seen)

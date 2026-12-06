@@ -1,14 +1,16 @@
 {{/* 公開サーバーの部品。static/js/remote_sync.js が data-remote-* の要素を探して動かす。 */}}
 
-{{/* remote_sync_submit_button は公開サーバーへ提出するボタン（書き手向け）。引数は記事 ID と表示言語（remoteSubmitButton。新規作成中は ID が空）。 */}}
-{{define "remote_sync_submit_button"}}{{if .ArticleID}}{{$ja := ne .Lang "en"}}
-<button type="button" id="remote-submit-button" data-remote-submit="{{.ArticleID}}"
-        data-confirm-message="{{if $ja}}保存済みの記事を公開サーバーへ提出します。未保存の変更は自動で保存してから提出します。提出しますか？{{else}}Submit the saved article to the publish server? Unsaved changes are saved automatically before submitting.{{end}}"
-        class="btn btn-secondary btn-md">
-  {{if $ja}}公開サーバーへ提出{{else}}Submit to the publish server{{end}}
+{{/* remote_sync_submit_button は公開サーバーへ提出するボタン（書き手向けの主ボタン。編集画面の #publish-scope-note が説明）。
+     引数は記事 ID と表示言語（remoteSubmitButton）。新しい記事（ID が空）では「保存して提出」になり、remote_sync.js が下書きとして
+     保存してから提出する（1回押すだけで済む）。 */}}
+{{define "remote_sync_submit_button"}}{{$ja := ne .Lang "en"}}
+<button type="button" id="remote-submit-button" data-remote-submit="{{.ArticleID}}" aria-describedby="publish-scope-note"
+        data-confirm-message="{{if .ArticleID}}{{if $ja}}記事を公開サーバーへ提出します。未保存の変更は自動で保存してから提出します。提出しますか？{{else}}Submit the article to the publish server? Unsaved changes are saved automatically before submitting.{{end}}{{else}}{{if $ja}}記事を下書きとして保存し、公開サーバーへ提出します。提出しますか？{{else}}Save the article as a draft and submit it to the publish server?{{end}}{{end}}"
+        class="btn btn-primary btn-md">
+  {{if .ArticleID}}{{if $ja}}公開サーバーへ提出{{else}}Submit to the publish server{{end}}{{else}}{{if $ja}}保存して提出{{else}}Save and submit{{end}}{{end}}
 </button>
-{{template "remote_conflict_dialog" .}}
-{{end}}{{end}}
+{{if .ArticleID}}{{template "remote_conflict_dialog" .}}{{end}}
+{{end}}
 
 {{/* remote_resend_box は編集者向けの「公開サーバーへ送り直す」。この PC で公開した記事を公開サーバーへ送ろうとしたが、公開サーバーで
      記事が変わっていたため送らなかったとき（通知 remote_publish_conflict。保存のあとと、一括同期の結果から開いたとき）に出す。
@@ -94,14 +96,15 @@
 {{template "remote_sync_modal" .}}
 {{end}}
 
-{{/* remote_schedule_picker は公開サーバーの記事を「日時を決めて予約」する入力欄（日本時間）。引数は remoteSchedulePicker。
+{{/* remote_schedule_picker は公開サーバーの記事を「日時を決めて予約」する入力欄。日時は記事の予約と同じサイトのタイムゾーン
+     （page.TimeZone）で選ぶ。引数は remoteSchedulePicker。
      送信は remote_sync.js が受け持ち、/admin/remote/pending/:id/schedule に CSRF トークン付きで送る。 */}}
 {{define "remote_schedule_picker"}}
 <details class="relative" data-remote-schedule-box>
   <summary class="btn btn-secondary btn-sm">{{.Page.T "remote_schedule"}}</summary>
   <form class="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-neutral-200 bg-white p-3 shadow-sm" data-remote-schedule-form="{{.ID}}"{{if .Reload}} data-reload{{end}}{{if .ServerUpdatedAt}} data-server-updated-at="{{.ServerUpdatedAt}}"{{end}}
         data-confirm-message="{{if .Title}}{{.Page.T "remote_schedule_confirm" .Title}}{{end}}">
-    <label class="flex flex-col gap-1 text-xs font-medium text-neutral-600">{{.Page.T "remote_schedule_at"}}
+    <label class="flex flex-col gap-1 text-xs font-medium text-neutral-600">{{.Page.T "remote_schedule_at" .Page.TimeZone}}
       <input type="datetime-local" name="publish_at" value="{{.Default}}" min="{{.Min}}" required
              class="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm text-neutral-900 focus:border-zinc-500 focus:outline-none">
     </label>

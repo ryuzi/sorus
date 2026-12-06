@@ -23,11 +23,24 @@ import (
 // 下書きは読者に見えず版の履歴で戻せるため、cms_save_draft はそのまま保存する（案にしない）。
 //
 // 案は settings テーブルに記事ごとに1件だけ置く（キー ProposalKeyPrefix + 記事 ID、値は Proposal の JSON）。
-// 同じ記事に新しい案が来たら前の案を置き換える。案には公開前の本文が含まれるため、公開サイト・静的出力・
-// 公開サーバーとの同期・ログには出さない（settings は決まったキーだけを読み書きする）。
+// 案は AI アプリ（MCP）と、公開サーバーへの PC の SORUS の同期（internal/server）の2つの経路から届く。どちらも SaveProposalIn で
+// 保存し、同じ人が同じ経路で出した前の案だけを置き換える（ほかの人や別の経路の確認待ちの案は黙って置き換えずに断る）。
+// 案には公開前の本文が含まれるため、公開サイト・静的出力・公開サーバーとの同期・ログには出さない（settings は決まったキーだけを
+// 読み書きする）。
 
 // ProposalKeyPrefix は変更案を置く settings のキーの接頭辞。
 const ProposalKeyPrefix = "article_proposal:"
+
+// 変更案を出した経路（Proposal.Channel）。
+const (
+	// ProposalChannelMCP は AI アプリ（MCP）から出した案。
+	ProposalChannelMCP = "mcp"
+	// ProposalChannelSync は PC の SORUS から公開サーバーへの同期（submit_proposal など）で出した案。
+	ProposalChannelSync = "sync"
+)
+
+// ErrProposalPending は、記事にほかの人か別の経路の確認待ちの変更案があるため、新しい案を保存しなかったことを示す。
+var ErrProposalPending = errors.New("mcp: another pending proposal exists for the article")
 
 // 変更案の種類。
 const (
@@ -59,6 +72,9 @@ type Proposal struct {
 	Changes    ProposalChanges `json:"changes"`
 	// Connection は案を出した AI 接続の名前（API トークンの名前か OAuth で許可したアプリの名前。分からなければ空）。
 	Connection string `json:"connection,omitempty"`
+	// Channel は案を出した経路（ProposalChannelMCP・ProposalChannelSync）。経路を記録していなかった旧版の案では空で、
+	// どの経路の新しい案でも置き換えない。
+	Channel string `json:"channel,omitempty"`
 }
 
 // IsTranslation は案が原文を訳した翻訳の案（cms_create_translation・cms_sync_translation）かを返す。
@@ -124,7 +140,9 @@ func (c ProposalChanges) Fields() []string {
 	return out
 }
 
-// Apply は a に案を重ねた記事を返す（a は変えない）。
+// Apply は a に案を重ねた記事を返す（a は変えない）。重ねるのはタイトル・本文・抜粋・アイキャッチ画像の4項目だけで、
+// カテゴリ・URL・種類・言語・翻訳グループ・原文の記事（CategoryID・Slug・Kind・Lang・TranslationGroupID・SourceArticleID）は、
+// 案に入っていても公開中の記事へ反映しない（それらを変える案は作らない。古い案や外から置かれた案でも変わらない）。
 func (c ProposalChanges) Apply(a article.Article) article.Article {
 	if c.Title != nil {
 		a.Title = *c.Title
@@ -134,24 +152,6 @@ func (c ProposalChanges) Apply(a article.Article) article.Article {
 	}
 	if c.Excerpt != nil {
 		a.Excerpt = *c.Excerpt
-	}
-	if c.Slug != nil {
-		a.Slug = *c.Slug
-	}
-	if c.CategoryID != nil {
-		a.CategoryID = *c.CategoryID
-	}
-	if c.Kind != nil {
-		a.Kind = *c.Kind
-	}
-	if c.Lang != nil {
-		a.Lang = *c.Lang
-	}
-	if c.TranslationGroupID != nil {
-		a.TranslationGroupID = *c.TranslationGroupID
-	}
-	if c.SourceArticleID != nil {
-		a.SourceArticleID = sql.NullString{String: *c.SourceArticleID, Valid: true}
 	}
 	if c.FeaturedImage != nil {
 		a.FeaturedImage = *c.FeaturedImage
@@ -214,35 +214,66 @@ func DeleteLiveProposal(ctx context.Context, db sqlx.ExecerContext, articleID, p
 	return n > 0, nil
 }
 
-// saveProposal は p を記事の変更案として保存し、前の案を置き換えたかを返す。p.ID と p.CreatedAt はここで決める。
-func saveProposal(ctx context.Context, db *sqlx.DB, p *Proposal) (replaced bool, err error) {
+// SaveProposalIn は p を記事 p.ArticleID の変更案として tx の中で保存し、前の案を置き換えたかを返す。AI アプリ（MCP）と
+// 同期（internal/server）で共通の保存規則で、案が無ければ置き、前の案があれば、出した人（ProposedBy）と経路（Channel）が
+// どちらも同じときだけ置き換える。ほかの人の案・別の経路の案・経路の記録が無い旧版の案は置き換えずに ErrProposalPending を返す
+// （確かめた後に届いた案も、条件付きの書き込みで置き換えない）。p.ID はここで決める。p.CreatedAt は呼び出し側がサーバーの時計で
+// 決めて渡す（空なら保存しない）。
+func SaveProposalIn(ctx context.Context, tx sqlx.ExtContext, p *Proposal) (replaced bool, err error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return false, fmt.Errorf("mcp: proposal id: %w", err)
 	}
 	p.ID = hex.EncodeToString(b)
-	p.CreatedAt = time.Now().UTC().Truncate(time.Second)
+	if p.CreatedAt.IsZero() {
+		return false, errors.New("mcp: save proposal: created_at is required")
+	}
 	value, err := json.Marshal(p)
 	if err != nil {
 		return false, fmt.Errorf("mcp: encode proposal: %w", err)
 	}
+	key := ProposalKeyPrefix + p.ArticleID
+	prev, err := LoadProposal(ctx, tx, p.ArticleID)
+	if err != nil {
+		return false, err
+	}
+	var res sql.Result
+	switch {
+	case prev == nil:
+		res, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+			ON CONFLICT(key) DO NOTHING`, key, string(value))
+	case prev.ProposedBy == p.ProposedBy && prev.Channel != "" && prev.Channel == p.Channel:
+		res, err = tx.ExecContext(ctx, `UPDATE settings SET value = ?, updated_at = CURRENT_TIMESTAMP
+			WHERE key = ? AND json_extract(value, '$.id') = ?`, string(value), key, prev.ID)
+	default:
+		return false, ErrProposalPending
+	}
+	if err != nil {
+		return false, fmt.Errorf("mcp: save proposal: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return false, fmt.Errorf("mcp: save proposal: %w", err)
+	} else if n == 0 {
+		return false, ErrProposalPending
+	}
+	return prev != nil, nil
+}
+
+// saveProposal は p を AI アプリ（MCP）の変更案として SaveProposalIn で保存し、前の案を置き換えたかを返す。
+func saveProposal(ctx context.Context, db *sqlx.DB, p *Proposal) (replaced bool, err error) {
+	p.Channel = ProposalChannelMCP
 	tx, err := db.BeginTxx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("mcp: save proposal: %w", err)
 	}
 	defer tx.Rollback()
-	var n int
-	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM settings WHERE key = ?`, ProposalKeyPrefix+p.ArticleID); err != nil {
-		return false, fmt.Errorf("mcp: save proposal: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, ProposalKeyPrefix+p.ArticleID, string(value)); err != nil {
-		return false, fmt.Errorf("mcp: save proposal: %w", err)
+	if replaced, err = SaveProposalIn(ctx, tx, p); err != nil {
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("mcp: save proposal: %w", err)
 	}
-	return n > 0, nil
+	return replaced, nil
 }
 
 // proposalSummary は MCP の結果に返す変更案の概要。本文などの中身は返さない。
@@ -291,6 +322,7 @@ func (s *Server) pendingProposal(ctx context.Context, id string) (*proposalSumma
 }
 
 // stageProposal は記事 a への変更 changes を、記事を変えずに変更案として預ける。他のユーザーが編集中なら預からない。
+// ほかの人の案や、同期など別の経路の確認待ちの案があれば置き換えずに断る（SaveProposalIn）。
 // 翻訳の案なら、訳した原文 src（AI に渡した時点の原文）とその印を残す。翻訳でなければ src は nil。
 func (s *Server) stageProposal(ctx context.Context, user *auth.User, a *article.Article, kind string, src *article.Article, changes ProposalChanges) (*proposalSummary, error) {
 	if err := s.checkNotLockedByOther(ctx, user, a.ID); err != nil {
@@ -300,11 +332,16 @@ func (s *Server) stageProposal(ctx context.Context, user *auth.User, a *article.
 	if err := s.recheckNotCheckedOut(ctx, a.ID); err != nil {
 		return nil, err
 	}
-	p := &Proposal{ArticleID: a.ID, Kind: kind, ProposedBy: user.ID, Changes: changes, Connection: connectionName(ctx)}
+	p := &Proposal{ArticleID: a.ID, Kind: kind, ProposedBy: user.ID, Changes: changes, Connection: connectionName(ctx),
+		CreatedAt: s.now().UTC().Truncate(time.Second)}
 	if src != nil {
 		p.SourceArticleID, p.SourceBase, p.SourceLang = src.ID, SourceFingerprint(src), src.Lang
 	}
 	replaced, err := saveProposal(ctx, s.db, p)
+	if errors.Is(err, ErrProposalPending) {
+		return nil, toolErrorf("この記事には、ほかの人の、または PC の SORUS から同期で出した確認待ちの変更案があるため、この案は預かっていません。" +
+			"編集者がその案を確かめて反映・破棄した後に、もう一度送ってください")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -330,9 +367,9 @@ func (s *Server) proposalMessage(lead string, p *proposalSummary) string {
 			"AI アプリの側で承認しても反映されません。利用者に、PC の SORUS の「届いた原稿」で確認するよう伝えてください。"
 	}
 	if p.ReplacedPrevious {
-		msg += "この記事にあった前の変更案は、この案に置き換えました。"
+		msg += "この記事にあった、同じ人が AI アプリから出した前の変更案は、この案に置き換えました。"
 	} else {
-		msg += "同じ記事に新しい案を送ると、この案は置き換わります。"
+		msg += "同じ人が AI アプリから同じ記事に新しい案を送ると、この案は置き換わります。"
 	}
 	return msg
 }

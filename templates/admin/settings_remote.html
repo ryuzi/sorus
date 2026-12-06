@@ -151,6 +151,11 @@
 {{define "remote_join_card"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}
   <section id="remote-join" class="{{if not $d.HasToken}}mb-6 {{end}}rounded-xl border border-neutral-200 bg-white p-6 shadow-sm" aria-labelledby="remote-join-heading">
     <h2 class="text-sm font-semibold text-neutral-800" id="remote-join-heading">{{if $ja}}{{if $d.HasToken}}別の招待コードで参加し直す{{else}}公開サーバーに参加する{{end}}{{else}}{{if $d.HasToken}}Rejoin with another invite code{{else}}Join a publish server{{end}}{{end}}</h2>
+    {{/* 未接続のときは、公開サーバーが何か・どう用意するかを先に示し、詳しい手順はガイド（docs/decoupled_sync_guide.md）へ案内する。 */}}
+    {{if not $d.HasToken}}
+    <p id="remote-about" class="mt-1 flex flex-wrap items-center gap-x-2 text-sm text-neutral-600"><span class="flex items-center">{{$.T "publish_remote_about"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "publish_remote_about_detail"}}</span></span></span>
+      <a id="remote-about-guide" href="https://github.com/ryuzi/sorus/blob/main/docs/decoupled_sync_guide.md" target="_blank" rel="noopener" class="font-medium text-zinc-800 underline">{{$.T "publish_remote_guide_link"}} ↗</a></p>
+    {{end}}
     <form id="remote-join-form" method="post" action="/admin/settings/remote/join" class="mt-3 flex flex-col gap-4" autocomplete="off">
       <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
       <div>
@@ -205,10 +210,10 @@
           <dt class="text-neutral-500">{{if $ja}}できること{{else}}Allowed actions{{end}}</dt>
           <dd class="text-neutral-800">
             <ul class="flex flex-wrap gap-1.5">
-              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.SubmitDraft}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{if $ja}}記事の提出{{else}}Submit articles{{end}}</li>
-              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.FetchPending}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{if $ja}}校閲待ちの取得{{else}}Fetch pending reviews{{end}}</li>
-              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.PublishArticle}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{if $ja}}承認して公開{{else}}Approve and publish{{end}}</li>
-              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.SyncSettings}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{if $ja}}サイト設定の反映{{else}}Push site settings{{end}}</li>
+              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.SubmitDraft}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{$.T "js_perm_submit_draft"}}</li>
+              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.FetchPending}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{$.T "js_perm_fetch_pending"}}</li>
+              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.PublishArticle}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{$.T "js_perm_publish_article"}}</li>
+              <li class="rounded-full px-2 py-0.5 {{if $d.Permissions.SyncSettings}}bg-zinc-800 text-white{{else}}bg-neutral-200 text-neutral-500 line-through{{end}}">{{$.T "js_perm_sync_settings"}}</li>
             </ul>
           </dd>
         </dl>

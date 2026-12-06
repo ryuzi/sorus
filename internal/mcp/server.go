@@ -78,6 +78,9 @@ const (
 // ErrInvalidToken は API トークンが存在しない・失効した・期限切れであることを表す。
 var ErrInvalidToken = errors.New("mcp: invalid or expired token")
 
+// ErrUserNotActive はトークンを発行しようとしたユーザーが無効化されている（users.is_active = 0）か、存在しないことを表す。
+var ErrUserNotActive = errors.New("mcp: user is not active")
+
 // TokenStore は Bearer トークンを照合して、トークンを発行したユーザーを返す。
 type TokenStore interface {
 	// Authenticate は生のトークンが有効なら発行したユーザーを返し、無効なら ErrInvalidToken を返す。
@@ -108,6 +111,9 @@ type Config struct {
 	AISource func() ai.Provider
 	// LockTTL は編集ロックの有効期間。管理画面（server.Config.LockTTL）と同じ値にする。既定は lock.DefaultTTL。
 	LockTTL time.Duration
+	// Now は公開日時を迎えたか・編集ロックやチェックアウトの失効・保存日時などの判定に使う時計。管理画面（server.Config.Now）と
+	// 同じ時計にする。並行して呼び出される。省略すると time.Now を使う。
+	Now func() time.Time
 	// Tokens は Bearer トークンの照合方法。省略すると mcp_tokens テーブルと照合する NewDBTokenStore を使う。
 	Tokens TokenStore
 	// OnArticleChanged は MCP で記事を保存・校閲申請した後に呼ばれる。検索インデックスや RAG の埋め込みの
@@ -250,6 +256,7 @@ type PublishHealthResult struct {
 type Server struct {
 	cfg       Config
 	db        *sqlx.DB
+	now       func() time.Time
 	articles  *article.Service
 	locker    *lock.Locker
 	revisions *revision.Service
@@ -292,8 +299,11 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Version == "" {
 		cfg.Version = defaultVersion
 	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
 	if cfg.Tokens == nil {
-		cfg.Tokens = NewDBTokenStore(cfg.DB)
+		cfg.Tokens = NewDBTokenStore(cfg.DB, cfg.Now)
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = log.Default()
@@ -311,9 +321,10 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		cfg:       cfg,
 		db:        cfg.DB,
-		articles:  article.NewService(cfg.DB, article.WithReservedSlugs(cfg.ReservedPageSlugs...)),
-		locker:    lock.NewLocker(cfg.DB, cfg.LockTTL),
-		revisions: revision.NewService(cfg.DB),
+		now:       cfg.Now,
+		articles:  article.NewService(cfg.DB, article.WithReservedSlugs(cfg.ReservedPageSlugs...), article.WithNow(cfg.Now)),
+		locker:    lock.NewLocker(cfg.DB, cfg.LockTTL, lock.WithNow(cfg.Now)),
+		revisions: revision.NewService(cfg.DB, revision.WithNow(cfg.Now)),
 		tokens:    cfg.Tokens,
 		logger:    cfg.Logger,
 		sessions:  &sessionRegistry{sessions: map[string]*sseSession{}, closing: make(chan struct{})},
@@ -833,8 +844,10 @@ func HashToken(rawToken string) string {
 }
 
 // IssueToken は userID のユーザーに name という名前の API トークンを発行して mcp_tokens に保存し、
-// 生のトークンとトークンの ID を返す。expiresAt が nil なら無期限。
-func IssueToken(ctx context.Context, db *sqlx.DB, userID, name string, expiresAt *time.Time) (rawToken, tokenID string, err error) {
+// 生のトークンとトークンの ID を返す。expiresAt が nil なら無期限。ユーザーが無効化されている（is_active = 0）か
+// 存在しなければ発行せず ErrUserNotActive を返す（有効かの確認と保存を1つの文で行い、確認の後に無効化されても
+// 発行しない）。
+func IssueToken(ctx context.Context, db *sqlx.DB, userID, name string, expiresAt *time.Time, now time.Time) (rawToken, tokenID string, err error) {
 	rawToken, err = GenerateToken()
 	if err != nil {
 		return "", "", err
@@ -848,10 +861,16 @@ func IssueToken(ctx context.Context, db *sqlx.DB, userID, name string, expiresAt
 	if expiresAt != nil {
 		expires = expiresAt.UTC()
 	}
-	_, err = db.ExecContext(ctx, `INSERT INTO mcp_tokens (id, user_id, name, token_hash, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, tokenID, userID, name, HashToken(rawToken), expires, time.Now().UTC())
+	res, err := db.ExecContext(ctx, `INSERT INTO mcp_tokens (id, user_id, name, token_hash, expires_at, created_at)
+		SELECT ?, id, ?, ?, ?, ? FROM users WHERE id = ? AND is_active = 1`,
+		tokenID, name, HashToken(rawToken), expires, now.UTC(), userID)
 	if err != nil {
 		return "", "", fmt.Errorf("mcp: issue token: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return "", "", fmt.Errorf("mcp: issue token: %w", err)
+	} else if n == 0 {
+		return "", "", ErrUserNotActive
 	}
 	return rawToken, tokenID, nil
 }
@@ -859,18 +878,23 @@ func IssueToken(ctx context.Context, db *sqlx.DB, userID, name string, expiresAt
 // DBTokenStore は mcp_tokens テーブルと照合する TokenStore。
 type DBTokenStore struct {
 	db *sqlx.DB
-	// now は現在時刻を返す。テストで時刻を固定するために差し替える。
+	// now はトークンの期限と最終使用日時の判定に使う時計（NewDBTokenStore）。
 	now func() time.Time
 }
 
-// NewDBTokenStore は db の mcp_tokens と照合する DBTokenStore を返す。
-func NewDBTokenStore(db *sqlx.DB) *DBTokenStore {
-	return &DBTokenStore{db: db, now: time.Now}
+// NewDBTokenStore は db の mcp_tokens と照合する DBTokenStore を返す。now はトークンの期限と最終使用日時の判定に使う時計で、
+// nil なら time.Now を使う。
+func NewDBTokenStore(db *sqlx.DB, now func() time.Time) *DBTokenStore {
+	if now == nil {
+		now = time.Now
+	}
+	return &DBTokenStore{db: db, now: now}
 }
 
 // Authenticate はトークンの SHA-256 ハッシュで mcp_tokens（管理画面で発行した API トークン）を引き、無ければ
 // oauth_tokens（OAuth 2.1 で AI アプリに発行したアクセストークン）を引いて、期限内なら発行したユーザーを返す。
-// 発行したユーザーが削除されたトークンは外部キーの CASCADE で消えるため、無効になる。
+// 発行したユーザーが削除されたトークンは外部キーの CASCADE で消えるため、無効になる。無効化された
+// （is_active = 0 の）ユーザーのトークンも受け付けない。
 // 照合できたトークンの last_used_at を lastUsedInterval ごとに更新する（失敗しても認証は成功させる）。
 func (s *DBTokenStore) Authenticate(ctx context.Context, rawToken string) (*auth.User, error) {
 	user, _, err := s.AuthenticateConnection(ctx, rawToken)
@@ -895,9 +919,9 @@ func (s *DBTokenStore) AuthenticateConnection(ctx context.Context, rawToken stri
 	// 日時の比較は SQLite の julianday で行い、保存形式の違い（タイムゾーン表記など）に左右されないようにする。
 	err := s.db.GetContext(ctx, &row, `SELECT t.id AS token_id,
 			(t.last_used_at IS NULL OR julianday(t.last_used_at) <= julianday(?)) AS stale, t.name AS conn_name,
-			u.id, u.username, u.display_name, u.password_hash, u.role, u.created_at
+			u.id, u.username, u.display_name, u.password_hash, u.role, u.is_active, u.created_at
 		FROM mcp_tokens t JOIN users u ON u.id = t.user_id
-		WHERE t.token_hash = ? AND (t.expires_at IS NULL OR julianday(t.expires_at) > julianday(?))`,
+		WHERE t.token_hash = ? AND u.is_active = 1 AND (t.expires_at IS NULL OR julianday(t.expires_at) > julianday(?))`,
 		now.Add(-lastUsedInterval), HashToken(rawToken), now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s.authenticateOAuth(ctx, rawToken, now)
@@ -913,8 +937,9 @@ func (s *DBTokenStore) AuthenticateConnection(ctx context.Context, rawToken stri
 	return &row.User, row.Conn, nil
 }
 
-// authenticateOAuth は OAuth 2.1 で発行したアクセストークンを oauth_tokens と照合し、取り消されておらず期限内なら
-// 連携を許可したユーザーと AI アプリの名前を返す。照合できたトークンの last_used_at を lastUsedInterval ごとに更新する。
+// authenticateOAuth は OAuth 2.1 で発行したアクセストークンを oauth_tokens と照合し、取り消されておらず期限内で、
+// 連携を許可したユーザーが有効（is_active = 1）なら、そのユーザーと AI アプリの名前を返す。照合できたトークンの
+// last_used_at を lastUsedInterval ごとに更新する。
 func (s *DBTokenStore) authenticateOAuth(ctx context.Context, rawToken string, now time.Time) (*auth.User, string, error) {
 	var row struct {
 		TokenID string `db:"token_id"`
@@ -925,9 +950,9 @@ func (s *DBTokenStore) authenticateOAuth(ctx context.Context, rawToken string, n
 	err := s.db.GetContext(ctx, &row, `SELECT t.id AS token_id,
 			(t.last_used_at IS NULL OR julianday(t.last_used_at) <= julianday(?)) AS stale,
 			COALESCE(NULLIF(c.client_name, ''), t.client_id) AS conn_name,
-			u.id, u.username, u.display_name, u.password_hash, u.role, u.created_at
+			u.id, u.username, u.display_name, u.password_hash, u.role, u.is_active, u.created_at
 		FROM oauth_tokens t JOIN users u ON u.id = t.user_id LEFT JOIN oauth_clients c ON c.client_id = t.client_id
-		WHERE t.token_hash = ? AND t.revoked_at IS NULL AND julianday(t.expires_at) > julianday(?)`,
+		WHERE t.token_hash = ? AND u.is_active = 1 AND t.revoked_at IS NULL AND julianday(t.expires_at) > julianday(?)`,
 		now.Add(-lastUsedInterval), HashToken(rawToken), now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", ErrInvalidToken

@@ -59,3 +59,25 @@ func TestScheduledArticleIsIndexedAndFilteredAtQueryTime(t *testing.T) {
 		})
 	}
 }
+
+// 公開の検索（SearchWithOptions）は、SetNow で渡したサーバーの時計で公開日時を迎えたかを判定する。実時間で判定すると、
+// サーバーの時計を進めて予約を公開した後も、検索にだけ出ない（または予約中の記事が先に出る）。
+func TestSetNowDrivesPublishedFilter(t *testing.T) {
+	x := newTestIndex(t)
+	at := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
+	a := &article.Article{ID: "scheduled-1", Slug: "scheduled-1", Title: "予約した特集", ContentMarkdown: "焼きそばの特集",
+		Status: article.StatusPublished, PublishedAt: &at, Kind: article.KindPost}
+	if err := x.IndexArticle(a, "佐藤花子", "学園祭"); err != nil {
+		t.Fatalf("IndexArticle: %v", err)
+	}
+	clock := at.Add(-time.Minute)
+	x.SetNow(func() time.Time { return clock })
+	assertIDs(t, x, "焼きそば")
+
+	clock = at
+	assertIDs(t, x, "焼きそば", a.ID)
+
+	// nil で実時間に戻すと、まだ公開日時の前のため出ない。
+	x.SetNow(nil)
+	assertIDs(t, x, "焼きそば")
+}

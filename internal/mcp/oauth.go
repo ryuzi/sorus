@@ -117,13 +117,17 @@ type OAuthTokenSet struct {
 // OAuthStore は oauth_clients・oauth_codes・oauth_tokens を読み書きする。並行に使用してよい。
 type OAuthStore struct {
 	db *sqlx.DB
-	// now は現在時刻を返す。テストで時刻を進めるために差し替える。
+	// now は発行日時と期限の判定に使う時計（NewOAuthStore。試験では SetClock で進める）。
 	now func() time.Time
 }
 
-// NewOAuthStore は db（database.Migrate 適用済み）の OAuthStore を返す。
-func NewOAuthStore(db *sqlx.DB) *OAuthStore {
-	return &OAuthStore{db: db, now: time.Now}
+// NewOAuthStore は db（database.Migrate 適用済み）の OAuthStore を返す。now は発行日時と期限の判定に使う時計
+// （管理画面と同じ server.Config.Now）で、nil なら time.Now を使う。
+func NewOAuthStore(db *sqlx.DB, now func() time.Time) *OAuthStore {
+	if now == nil {
+		now = time.Now
+	}
+	return &OAuthStore{db: db, now: now}
 }
 
 // SetClock は現在時刻を返す関数を差し替える（テスト用）。
@@ -362,8 +366,9 @@ func (s *OAuthStore) pruneTokens(ctx context.Context, ex execer, now time.Time) 
 }
 
 // ExchangeCode は認可コードをトークンの組に引き換える（grant_type=authorization_code）。コードが存在し、期限内で
-// 未使用で、発行したときのクライアント・リダイレクト URI と一致し、codeVerifier が PKCE（S256）の検証を通るときだけ
-// コードを使用済みにしてトークンを発行する。それ以外は ErrOAuthInvalidGrant。
+// 未使用で、発行したときのクライアント・リダイレクト URI と一致し、codeVerifier が PKCE（S256）の検証を通り、
+// 許可したユーザーが有効（is_active = 1）なときだけコードを使用済みにしてトークンを発行する。それ以外は
+// ErrOAuthInvalidGrant。
 func (s *OAuthStore) ExchangeCode(ctx context.Context, rawCode, clientID, redirectURI, codeVerifier string) (*OAuthTokenSet, error) {
 	if rawCode == "" || len(rawCode) > maxTokenBytes {
 		return nil, ErrOAuthInvalidGrant
@@ -384,9 +389,11 @@ func (s *OAuthStore) ExchangeCode(ctx context.Context, rawCode, clientID, redire
 		Resource      string `db:"resource"`
 		Used          bool   `db:"used"`
 		Live          bool   `db:"live"`
+		Active        bool   `db:"active"`
 	}
 	err = tx.GetContext(ctx, &code, `SELECT client_id, user_id, redirect_uri, code_challenge, code_challenge_method, scope, resource,
-			used_at IS NOT NULL AS used, julianday(expires_at) > julianday(?) AS live
+			used_at IS NOT NULL AS used, julianday(expires_at) > julianday(?) AS live,
+			EXISTS (SELECT 1 FROM users u WHERE u.id = oauth_codes.user_id AND u.is_active = 1) AS active
 		FROM oauth_codes WHERE code_hash = ?`, now, HashToken(rawCode))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrOAuthInvalidGrant
@@ -394,7 +401,7 @@ func (s *OAuthStore) ExchangeCode(ctx context.Context, rawCode, clientID, redire
 	if err != nil {
 		return nil, fmt.Errorf("mcp: oauth: exchange code: %w", err)
 	}
-	if code.Used || !code.Live || code.ClientID != clientID || code.RedirectURI != redirectURI ||
+	if code.Used || !code.Live || !code.Active || code.ClientID != clientID || code.RedirectURI != redirectURI ||
 		code.Method != OAuthCodeChallengeMethod || !VerifyPKCE(codeVerifier, code.CodeChallenge) {
 		return nil, ErrOAuthInvalidGrant
 	}
@@ -423,6 +430,7 @@ func (s *OAuthStore) ExchangeCode(ctx context.Context, rawCode, clientID, redire
 // Refresh はリフレッシュトークンを新しいトークンの組に引き換える（grant_type=refresh_token）。古い組（アクセス
 // トークンとリフレッシュトークン）は無効にする（ローテーション）。無効にしたリフレッシュトークンがもう一度使われたら、
 // トークンが漏れて別の人が使った恐れがあるため、同じクライアント・ユーザーの有効なトークンをすべて無効にする。
+// 連携を許可したユーザーが無効化されている（is_active = 0）なら、新しい組を発行しない（ErrOAuthInvalidGrant）。
 func (s *OAuthStore) Refresh(ctx context.Context, rawRefresh, clientID string) (*OAuthTokenSet, error) {
 	if rawRefresh == "" || len(rawRefresh) > maxTokenBytes {
 		return nil, ErrOAuthInvalidGrant
@@ -442,10 +450,12 @@ func (s *OAuthStore) Refresh(ctx context.Context, rawRefresh, clientID string) (
 		CreatedAt time.Time `db:"created_at"`
 		Revoked   bool      `db:"revoked"`
 		Live      bool      `db:"live"`
+		Active    bool      `db:"active"`
 	}
 	err = tx.GetContext(ctx, &tok, `SELECT id, client_id, user_id, scope, resource, created_at,
 			revoked_at IS NOT NULL AS revoked,
-			(refresh_expires_at IS NOT NULL AND julianday(refresh_expires_at) > julianday(?)) AS live
+			(refresh_expires_at IS NOT NULL AND julianday(refresh_expires_at) > julianday(?)) AS live,
+			EXISTS (SELECT 1 FROM users u WHERE u.id = oauth_tokens.user_id AND u.is_active = 1) AS active
 		FROM oauth_tokens WHERE refresh_token_hash = ?`, now, HashToken(rawRefresh))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrOAuthInvalidGrant
@@ -466,7 +476,7 @@ func (s *OAuthStore) Refresh(ctx context.Context, rawRefresh, clientID string) (
 		}
 		return nil, ErrOAuthInvalidGrant
 	}
-	if !tok.Live {
+	if !tok.Live || !tok.Active {
 		return nil, ErrOAuthInvalidGrant
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE oauth_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, tok.ID)

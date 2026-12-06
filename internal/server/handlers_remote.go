@@ -223,8 +223,44 @@ func permissionsFor(role auth.Role) remotePermissions {
 	}
 }
 
-var errRemoteTokenFormat = errors.New("トークンの形式が正しくありません。発行されたトークンを改行や空白を含めずにそのまま貼り付けてください")
-var errRemoteTokenNeedsRenewal = errors.New("この招待コードは現在使えません。公開サーバーのサイト管理者に新しい招待コードを発行してもらってください")
+var errRemoteTokenFormat = newLocalizedError("remote_token_format")
+var errRemoteTokenNeedsRenewal = newLocalizedError("remote_token_needs_renewal")
+
+// localizedError は利用者に見せる入力の誤り。文言はコードに書かず、辞書（internal/i18n）の key から画面の表示言語で引く
+// （errorText）。Error は既定の言語（日本語）の文言を返す（ログやコマンドの出力など、表示言語の無い呼び出し側のため）。
+// args に error を渡すと、それも同じ言語の文言（errorText）にして埋め込む。
+type localizedError struct {
+	key  string
+	args []any
+}
+
+func newLocalizedError(key string, args ...any) *localizedError {
+	return &localizedError{key: key, args: args}
+}
+
+func (e *localizedError) Error() string { return e.text(string(i18n.JA)) }
+
+// text は lang の文言を返す。
+func (e *localizedError) text(lang string) string {
+	args := make([]any, len(e.args))
+	for i, a := range e.args {
+		if err, ok := a.(error); ok {
+			a = errorText(lang, err)
+		}
+		args[i] = a
+	}
+	return i18n.Translate(lang, e.key, args...)
+}
+
+// errorText は err を、利用者に見せる lang の文言にする。辞書の文言を持つ誤り（localizedError）はその言語で、
+// ほかの誤りは err.Error() のまま返す。
+func errorText(lang string, err error) string {
+	var le *localizedError
+	if errors.As(err, &le) {
+		return le.text(lang)
+	}
+	return err.Error()
+}
 
 // normalizeRemoteToken は貼り付けたトークンから改行・空白を取り除く。
 func normalizeRemoteToken(raw string) string { return strings.Join(strings.Fields(raw), "") }
@@ -275,26 +311,26 @@ func parseRemoteToken(token string, now time.Time) (*remoteTokenInfo, error) {
 // 同期 API のパスにする。パスが無ければ syncPath は空（DefaultSyncAPIPath を使う）。
 // トークンを平文で流さないよう、http:// はこの PC 内（localhost）のサーバーにだけ許す。
 func normalizeRemoteURL(raw string) (base, syncPath string, err error) {
-	errFormat := errors.New("公開サーバーの URL は https://example.com または https://example.com/api/sync-... の形式で入力してください")
+	errFormat := newLocalizedError("remote_url_format")
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" || u.Opaque != "" {
 		return "", "", errFormat
 	}
 	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", "", errors.New("公開サーバーの URL にはユーザー名・パスワード・? 以降・# 以降を含めないでください")
+		return "", "", newLocalizedError("remote_url_extra_parts")
 	}
 	switch u.Scheme = strings.ToLower(u.Scheme); u.Scheme {
 	case "https":
 	case "http":
 		if !isLoopbackHost(u.Hostname()) {
-			return "", "", errors.New("暗号化されない http:// はこの PC 内のサーバー（localhost）にだけ使えます。https:// で始まる URL を入力してください")
+			return "", "", newLocalizedError("remote_url_http_local_only")
 		}
 	default:
 		return "", "", errFormat
 	}
 	if p := strings.TrimRight(u.Path, "/"); p != "" {
 		if syncPath, err = NormalizeSyncAPIPath(p); err != nil {
-			return "", "", errors.New("公開サーバーの URL のパス（同期 API のパス）が正しくありません。公開サーバーの管理者から受け取った https://example.com/api/sync-... の URL をそのまま貼り付けてください")
+			return "", "", newLocalizedError("remote_url_bad_path")
 		}
 	}
 	u.Path, u.RawPath = "", ""
@@ -626,7 +662,7 @@ func (s *Server) requireRemote(lang string, allowed func(auth.Role) bool, action
 	if cfg.URL == "" || cfg.Token == "" {
 		return cfg, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_unconfigured"))
 	}
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil {
 		return cfg, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_token_unreadable"))
 	}
@@ -655,7 +691,7 @@ func (s *Server) remoteSyncViewFor(user *auth.User) remoteSyncView {
 	if user == nil || cfg.URL == "" || cfg.Token == "" {
 		return remoteSyncView{}
 	}
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil || info.Expired {
 		return remoteSyncView{}
 	}
@@ -821,7 +857,7 @@ func (s *Server) collectRemoteImageBatches(a *article.Article) ([][]SyncImage, e
 		}
 		if groupSize > maxRemoteImageBytes {
 			return nil, echo.NewHTTPError(http.StatusRequestEntityTooLarge,
-				fmt.Sprintf("画像が大きすぎるため公開サーバーへ送れません（1枚の画像は合計%dMBまで）", maxRemoteImageBytes>>20))
+				newLocalizedError("remote_image_too_large", maxRemoteImageBytes>>20))
 		}
 		if len(cur)+len(group) > maxSyncImages || size+groupSize > maxRemoteImageBytes {
 			batches = append(batches, cur)
@@ -942,9 +978,9 @@ func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSett
 	d.TokenPreview = maskToken(cfg.Token)
 	// 招待コードが壊れていても、いまの公開方式（#remote-current-method）に接続先を出せるよう先に決める。
 	d.ServerHost = remoteServerHost(cfg.URL)
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil {
-		d.TokenError = err.Error()
+		d.TokenError = errorText(string(language(c)), err)
 		return d
 	}
 	d.Token = info
@@ -954,7 +990,7 @@ func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSett
 		d.PushConfirm = s.remotePushConfirm(c)
 	}
 	d.Role = roleWordsFor(info.Role, string(language(c)))
-	d.ExpiryText = expiryTextFor(info.ExpiresAt, time.Now(), string(language(c)))
+	d.ExpiryText = expiryTextFor(info.ExpiresAt, s.now(), string(language(c)))
 	d.CanInvite = cfg.URL != "" && user.HasRole(auth.RoleAdmin) && auth.CanManageInvites(info.Role) && !info.Expired
 	d.CanManageSiteAccess = cfg.URL != "" && user.HasRole(auth.RoleAdmin) && auth.CanSyncSettings(info.Role) && !info.Expired
 	d.CanManageMaintenance = d.CanManageSiteAccess
@@ -1000,7 +1036,7 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 	if rawURL != "" {
 		base, syncPath, err := normalizeRemoteURL(rawURL)
 		if err != nil {
-			return fail(err.Error())
+			return fail(errorText(string(language(c)), err))
 		}
 		next.URL, next.SyncPath = base, syncPath
 	}
@@ -1008,8 +1044,8 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 	case c.FormValue("clear_token") != "":
 		next.Token = ""
 	case rawToken != "":
-		if _, err := parseRemoteToken(rawToken, time.Now()); err != nil {
-			return fail(err.Error())
+		if _, err := parseRemoteToken(rawToken, s.now()); err != nil {
+			return fail(errorText(string(language(c)), err))
 		}
 		next.Token = rawToken
 	}
@@ -1023,7 +1059,7 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 	// [H-2] 既存設定のトークンが残っている状態で URL が設定・変更される場合（next.URL != cfg.URL）、
 	// 新しいトークン（rawToken != ""）の再入力を必須とし、古いトークンを別ホストへ引き継がない
 	if next.URL != "" && cfg.Token != "" && next.URL != cfg.URL && rawToken == "" && c.FormValue("clear_token") == "" {
-		return fail("接続先を変更する場合は、新しいトークンを入力してください")
+		return fail(localizedMessage(c, "remote_url_changed_token_required"))
 	}
 
 	if err := s.saveRemoteConfig(next); err != nil {
@@ -1186,7 +1222,7 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	if !p.User.HasRole(auth.RoleAdmin) {
 		return
 	}
-	if info, err := parseRemoteToken(cfg.Token, time.Now()); err == nil && auth.CanSyncSettings(info.Role) {
+	if info, err := parseRemoteToken(cfg.Token, s.now()); err == nil && auth.CanSyncSettings(info.Role) {
 		p.RemoteCanPushSettings = true
 		p.RemoteBannerStandby = p.AtPath("/admin/media")
 		if len(p.RemoteDirty) > 0 || p.RemoteBannerStandby {
@@ -1221,7 +1257,7 @@ func (s *Server) handleRemoteTest(c echo.Context) error {
 	if raw := strings.TrimSpace(c.FormValue("remote_url")); raw != "" {
 		base, syncPath, err := normalizeRemoteURL(raw)
 		if err != nil {
-			return c.JSON(http.StatusOK, remoteTestResult{Message: err.Error()})
+			return c.JSON(http.StatusOK, remoteTestResult{Message: errorText(string(language(c)), err)})
 		}
 		if base != cfg.URL {
 			urlChanged = true
@@ -1232,14 +1268,14 @@ func (s *Server) handleRemoteTest(c echo.Context) error {
 	if rawToken != "" {
 		cfg.Token = rawToken
 	} else if urlChanged && cfg.Token != "" {
-		return c.JSON(http.StatusOK, remoteTestResult{Message: "接続先を変更する場合は、新しいトークンを入力してください"})
+		return c.JSON(http.StatusOK, remoteTestResult{Message: localizedMessage(c, "remote_url_changed_token_required")})
 	}
 	if cfg.URL == "" || cfg.Token == "" {
-		return c.JSON(http.StatusOK, remoteTestResult{Message: "公開サーバーの URL とトークンを入力してください"})
+		return c.JSON(http.StatusOK, remoteTestResult{Message: localizedMessage(c, "remote_test_input_required")})
 	}
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil {
-		return c.JSON(http.StatusOK, remoteTestResult{Message: err.Error()})
+		return c.JSON(http.StatusOK, remoteTestResult{Message: errorText(string(language(c)), err)})
 	}
 	res := remoteTestResult{
 		Subject:     info.Subject,
@@ -1249,7 +1285,7 @@ func (s *Server) handleRemoteTest(c echo.Context) error {
 		Permissions: permissionsFor(info.Role),
 	}
 	if info.Expired {
-		res.Message = "トークンの有効期限が切れています。新しいトークンを発行してもらってください"
+		res.Message = localizedMessage(c, "remote_test_token_expired")
 		return c.JSON(http.StatusOK, res)
 	}
 
@@ -1270,7 +1306,7 @@ func (s *Server) handleRemoteTest(c echo.Context) error {
 	default:
 		return err
 	}
-	res.Message = fmt.Sprintf("接続できました（%s として %s の権限）", info.Subject, info.Role)
+	res.Message = localizedMessagef(c, "remote_test_ok", info.Subject, info.Role)
 	return c.JSON(http.StatusOK, res)
 }
 
@@ -1279,6 +1315,8 @@ func (s *Server) handleRemoteTest(c echo.Context) error {
 // handleRemoteSubmit は保存済みの記事と、本文・アイキャッチが参照する画像を公開サーバーへ提出する。
 // 公開サーバーでは校閲待ちとして保存され、編集者が承認するまで公開ページには出ない。
 // 執筆チーム内では非公開の記事を共有するため、誰の記事でも提出できる。
+// revision=1 は、この PC に保存できない公開中の記事を直した書き手の改訂案（writerRevision）で、送られた入力（タイトル・抜粋・
+// 本文・アイキャッチ）を、この PC の記事を書き換えずに変更案（submit_proposal）として提出する（revisionArticle）。
 func (s *Server) handleRemoteSubmit(c echo.Context) error {
 	cfg, err := s.requireRemote(string(language(c)), auth.CanSubmitDraft, "remote_action_submit")
 	if err != nil {
@@ -1294,6 +1332,12 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 	}
 	if a.Status == article.StatusDeleted {
 		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_local_unimportable", i18n.Translate(lang, "status_"+string(a.Status))))
+	}
+	revision := c.FormValue("revision") == "1"
+	if revision {
+		if a, err = s.revisionArticle(c, a); err != nil {
+			return err
+		}
 	}
 	ctx := c.Request().Context()
 	w, err := s.remoteSyncArticle(ctx, a)
@@ -1311,19 +1355,20 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 			action = SyncActionSubmitProposal
 		}
 	}
+	if revision {
+		// 改訂案は公開サーバーの公開中の記事を書き換えず、変更案として編集者に届ける。この PC の記事も書き換えない
+		// （変更案の応答は、下の refreshAfterPartial の前に返す）。
+		action = SyncActionSubmitProposal
+	}
 	req := SyncRequest{Action: action, Article: &w, Images: images}
 	var out SyncSubmitResponse
 	if err := s.remoteArticleCall(c, cfg, a, req, &out); err != nil {
 		return s.remoteSyncFailure(c, err, a)
 	}
 	if out.Proposed {
-		msg := "公開サーバーへ変更案を提出しました。編集者の採用を待っています"
-		if lang == string(i18n.EN) {
-			msg = "Submitted a change proposal to the publish server. Waiting for an editor to review it."
-		}
 		return c.JSON(http.StatusOK, map[string]any{
 			"code":         "remote_proposal_submitted",
-			"message":      msg,
+			"message":      i18n.Translate(lang, "remote_proposal_submitted"),
 			"created":      false,
 			"proposed":     true,
 			"proposal_id":  out.ProposalID,
@@ -1357,9 +1402,36 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 	})
 }
 
+// revisionArticle は書き手の改訂案（handleRemoteSubmit の revision=1）として送る記事を返す。この PC の公開中の記事 a の写しに、
+// 編集画面の入力（タイトル・抜粋・本文・アイキャッチ。ほかの欄は改訂案の対象にしない）を重ねる。a は書き換えず、保存もしない。
+// 改訂案を出せるかは、編集画面が「改訂案として提出」を出すのと同じ基準（writerRevision。画面に出す状態・公開サーバーへの
+// 提出の可否・ほかの人や PC が編集中で閲覧専用か）で決め、出せなければ 409、入力の誤りは 422 で断る。
+func (s *Server) revisionArticle(c echo.Context, a *article.Article) (*article.Article, error) {
+	user := currentUser(c)
+	now := s.now()
+	readOnly := a.IsCheckedOut(now) || s.othersLock(c.Request().Context(), a.ID, user.ID) != nil
+	if !writerRevision(user, article.ViewStatus(a, now), s.remoteSyncViewFor(user), readOnly) {
+		return nil, echo.NewHTTPError(http.StatusConflict, localizedMessage(c, "remote_revision_not_allowed"))
+	}
+	rev := *a
+	rev.Title = strings.TrimSpace(c.FormValue("title"))
+	rev.Excerpt = strings.TrimSpace(normalizeNewlines(c.FormValue("excerpt")))
+	rev.ContentMarkdown = normalizeNewlines(c.FormValue("content_markdown"))
+	if params, _ := c.FormParams(); params.Has("featured_image_url") {
+		rev.FeaturedImage = strings.TrimSpace(c.FormValue("featured_image_url"))
+	}
+	if rev.Title == "" {
+		return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "remote_revision_title_required"))
+	}
+	if rev.FeaturedImage != a.FeaturedImage && !validFeaturedImageURL(rev.FeaturedImage) {
+		return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "remote_revision_featured_invalid"))
+	}
+	return &rev, nil
+}
+
 // remoteArticleCall は記事を変える同期の要求 req（提出・公開・予約）を公開サーバーへ送り、応答を out に読む。
 // req には、この PC の記事 local（nil 可）と公開サーバーの食い違いを確かめる base_updated_at（remoteBaseUpdatedAt）、
-// 利用者が選んだ上書き（force）、この PC の ID を足す。送れなければそのエラー（base_updated_at の形式の誤りは 400 の
+// 利用者が選んだ引き継ぎ（force。引き継げるのは公開の権限を持つ人だけ: canTakeoverCheckout）、この PC の ID を足す。送れなければそのエラー（base_updated_at の形式の誤りは 400 の
 // echo.HTTPError、ほかは公開サーバーとの通信の失敗）を返し、応答の作り方は呼び出し側が決める（ふつうは remoteSyncFailure）。
 func (s *Server) remoteArticleCall(c echo.Context, cfg remoteConfig, local *article.Article, req SyncRequest, out any) error {
 	base, err := remoteBaseUpdatedAt(c, local)
@@ -1372,7 +1444,7 @@ func (s *Server) remoteArticleCall(c echo.Context, cfg remoteConfig, local *arti
 		fp = local.RemoteFingerprint
 	}
 	req.BaseFingerprint = fp
-	req.BaseUpdatedAt, req.Force, req.ClientID = base, remoteFlag(c, "force"), s.remoteClientID(ctx)
+	req.BaseUpdatedAt, req.Force, req.ClientID = base, canTakeoverCheckout(c, currentUser(c)), s.remoteClientID(ctx)
 	return callRemote(ctx, cfg, req, out)
 }
 
@@ -1393,7 +1465,7 @@ func (s *Server) collectRemoteImages(a *article.Article) ([]SyncImage, error) {
 	var images []SyncImage
 	total := 0
 	tooMany := echo.NewHTTPError(http.StatusRequestEntityTooLarge,
-		fmt.Sprintf("画像が多すぎるため一度に提出できません（最大%dファイル・合計%dMBまで）", maxSyncImages, maxRemoteImageBytes>>20))
+		newLocalizedError("remote_images_too_many", maxSyncImages, maxRemoteImageBytes>>20))
 	for _, hash := range referencedImageHashes(a.ContentMarkdown + "\n" + a.FeaturedImage) {
 		for _, variant := range remoteImageVariants {
 			name := hash + "-" + variant + ".webp"
@@ -1482,8 +1554,8 @@ func (s *Server) handleRemotePending(c echo.Context) error {
 		"articles":   items,
 		"has_more":   queue.HasMore,
 		"remote_url": cfg.URL,
-		"scheduled":  remoteScheduledItems(lang, queue.Scheduled, s.now()),
-		"schedule":   remoteScheduleViewFor(ctx, lang, cfg, s.now),
+		"scheduled":  s.remoteScheduledItems(lang, queue.Scheduled),
+		"schedule":   s.remoteScheduleViewFor(ctx, cfg),
 	}
 	if s.aiEnabled() {
 		d, err := s.proposalDashboardFor(c, remoteProposalNotices(queue))
@@ -1564,7 +1636,7 @@ func (s *Server) handleRemotePublished(c echo.Context) error {
 	if raw := strings.TrimSpace(c.QueryParam("limit")); raw != "" {
 		n, perr := strconv.Atoi(raw)
 		if perr != nil || n <= 0 {
-			return echo.NewHTTPError(http.StatusBadRequest, "limit は1以上の整数で指定してください")
+			return echo.NewHTTPError(http.StatusBadRequest, localizedMessage(c, "remote_limit_invalid"))
 		}
 		limit = min(n, maxPendingArticles)
 	}
@@ -1572,7 +1644,7 @@ func (s *Server) handleRemotePublished(c echo.Context) error {
 	if raw := strings.TrimSpace(c.QueryParam("offset")); raw != "" {
 		n, perr := strconv.Atoi(raw)
 		if perr != nil || n < 0 {
-			return echo.NewHTTPError(http.StatusBadRequest, "offset は0以上の整数で指定してください")
+			return echo.NewHTTPError(http.StatusBadRequest, localizedMessage(c, "remote_offset_invalid"))
 		}
 		offset = n
 	}
@@ -1643,6 +1715,7 @@ func (s *Server) handleRemotePublishedImport(c echo.Context) error {
 }
 
 // handleRemoteReleaseCheckout は公開サーバー上の記事の編集中チェックアウトを解除し、ローカル記事の印も外す。
+// ほかの人の印を外す（force）のは、管理画面の引き継ぎと同じく公開の権限を持つ人だけ（canTakeoverCheckout）。
 func (s *Server) handleRemoteReleaseCheckout(c echo.Context) error {
 	id, err := remotePendingID(c)
 	if err != nil {
@@ -1662,7 +1735,7 @@ func (s *Server) handleRemoteReleaseCheckout(c echo.Context) error {
 	err = callRemote(ctx, cfg, SyncRequest{
 		Action:    SyncActionReleaseCheckout,
 		ArticleID: id,
-		Force:     remoteFlag(c, "force"),
+		Force:     canTakeoverCheckout(c, currentUser(c)),
 		ClientID:  s.remoteClientID(ctx),
 	}, &out)
 	if err != nil {
@@ -1677,13 +1750,9 @@ func (s *Server) handleRemoteReleaseCheckout(c echo.Context) error {
 			return cerr
 		}
 	}
-	msg := "公開サーバーの編集中ロックを解除しました"
-	if lang == string(i18n.EN) {
-		msg = "Released the edit lock on the publish server."
-	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":       "remote_checkout_released",
-		"message":    msg,
+		"message":    i18n.Translate(lang, "remote_checkout_released"),
 		"article_id": out.ArticleID,
 		"updated_at": out.UpdatedAt,
 	})
@@ -1856,7 +1925,7 @@ func (s *Server) buildManuscriptPreview(c echo.Context, cfg remoteConfig, p *Syn
 		Kind:              p.Kind,
 		Category:          p.CategoryName,
 		AuthorName:        p.AuthorName,
-		AuthorNote:        "あなたが受け取った記事として、この PC に入れます。",
+		AuthorNote:        localizedMessage(c, "remote_receive_note_new"),
 		CreatedAt:         p.UpdatedAt.In(jst).Format("2006/01/02 15:04"),
 		Images:            len(referencedImageHashes(p.ContentMarkdown)),
 		HTML:              remotePreviewHTML(rendered.HTML, cfg),
@@ -1868,7 +1937,7 @@ func (s *Server) buildManuscriptPreview(c echo.Context, cfg remoteConfig, p *Syn
 	}
 	if existing != nil {
 		lang := string(language(c))
-		pv.AuthorNote = "今ある記事の書き手のまま受け取ります。"
+		pv.AuthorNote = i18n.Translate(lang, "remote_receive_note_existing")
 		fields, ferr := s.manuscriptDiffFields(c, existing, &p.SyncArticle)
 		if ferr != nil {
 			return manuscriptPreview{}, ferr
@@ -1944,7 +2013,7 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 		return s.pullPublishedRemote(c, cfg, &out.Article, local)
 	}
 	canFetch := false
-	if info, err := parseRemoteToken(cfg.Token, time.Now()); err == nil {
+	if info, err := parseRemoteToken(cfg.Token, s.now()); err == nil {
 		canFetch = auth.CanFetchPending(info.Role)
 	}
 	return s.importRemoteArticle(c, cfg, &out.Article, true, canFetch)
@@ -2108,10 +2177,10 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 	ctx := c.Request().Context()
 	user := currentUser(c)
 
-	// 公開サーバーに「この PC で編集中」の印を付ける。ほかの人が編集中なら、引き継ぐ（force=1）まで取り込まない。
+	// 公開サーバーに「この PC で編集中」の印を付ける。ほかの人が編集中なら、引き継ぐ（force=1。公開の権限を持つ人だけ）まで取り込まない。
 	imported := false
 	if checkout {
-		if err := s.checkoutRemote(ctx, cfg, id, remoteFlag(c, "force")); err != nil {
+		if err := s.checkoutRemote(ctx, cfg, id, canTakeoverCheckout(c, user)); err != nil {
 			return s.remoteSyncFailure(c, err, a)
 		}
 		defer func() {
@@ -2127,13 +2196,8 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		if err != nil {
 			return err
 		}
+		// 保存はロックの列を書き換えないため、取得したロックは古い値で巻き戻らない（article.Service.Save）。
 		defer release()
-		// 取得したロックを保つため読み直し、ロック列だけ写す（古い値で巻き戻さない）。
-		locked, lerr := s.articles.GetByID(id)
-		if lerr != nil {
-			return lerr
-		}
-		a.LockedBy, a.LockedAt = locked.LockedBy, locked.LockedAt
 	}
 	if err := s.receiveArticle(ctx, p, a, user.ID, "公開サーバーから取り込み", nil); err != nil {
 		if errors.Is(err, article.ErrExists) || errors.Is(err, article.ErrChanged) {
@@ -2329,16 +2393,17 @@ type remoteScheduleView struct {
 	Available bool `json:"available"`
 	// Note は選択肢を出さない理由の案内（今は使わない。空のまま置く）。
 	Note string `json:"note,omitempty"`
-	// Default・Min は日時の入力欄（datetime-local、日本時間）の初期値と最小値。初期値は次の正時。
+	// Default・Min は日時の入力欄（datetime-local、サイトのタイムゾーン Server.timeLocation）の初期値と最小値。初期値は次の正時。
 	Default string `json:"default,omitempty"`
 	Min     string `json:"min,omitempty"`
 }
 
 // remoteScheduleViewFor は接続先 cfg で予約の選択肢を出すかを決める。トークンに公開の権限が無ければ何も出さない。
 // 公開サーバーが予約に対応していない・確かめられなかったときは、選択肢も案内も出さない（一覧の読み込みの
-// 失敗として別に伝わる）。PC と公開サーバーは同じ版で動かすため、版差の案内は出さない。
-func remoteScheduleViewFor(ctx context.Context, lang i18n.Lang, cfg remoteConfig, nowFunc func() time.Time) remoteScheduleView {
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+// 失敗として別に伝わる）。PC と公開サーバーは同じ版で動かすため、版差の案内は出さない。日時の入力欄の値は、記事の予約と
+// 同じくサイトのタイムゾーン（timeLocation）で出す。
+func (s *Server) remoteScheduleViewFor(ctx context.Context, cfg remoteConfig) remoteScheduleView {
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil || info.Expired || !auth.CanPublish(info.Role) {
 		return remoteScheduleView{}
 	}
@@ -2346,16 +2411,12 @@ func remoteScheduleViewFor(ctx context.Context, lang i18n.Lang, cfg remoteConfig
 	if err != nil || !supported {
 		return remoteScheduleView{}
 	}
-	now := nowFunc()
-	// 入力欄は分単位のため、分の途中なら次の分に切り上げ、選べる最小の日時が MinScheduleLead より近くならないようにする。
-	minAt := now.Add(MinScheduleLead)
-	if t := minAt.Truncate(time.Minute); !t.Equal(minAt) {
-		minAt = t.Add(time.Minute)
-	}
+	now, loc := s.now(), s.timeLocation()
 	return remoteScheduleView{
 		Available: true,
-		Default:   defaultScheduleAt(now).In(jst).Format(datetimeLocalLayout),
-		Min:       minAt.In(jst).Format(datetimeLocalLayout),
+		Default:   defaultScheduleAt(now, loc).In(loc).Format(datetimeLocalLayout),
+		// 選べる最小の日時は、記事の予約の入力欄と同じ規則（今から MinScheduleLead 以上先。分単位に切り上げ）で決める。
+		Min: minScheduleAt(now, loc),
 	}
 }
 
@@ -2383,16 +2444,17 @@ func (p page) SchedulePicker(id, title, def, min string, reload bool, serverUpda
 	return remoteSchedulePicker{Page: p, ID: id, Title: title, Default: def, Min: min, Reload: reload, ServerUpdatedAt: base}
 }
 
-// defaultScheduleAt は日時の入力欄の初期値。now から remoteScheduleDefaultMargin 以上先の、最も近い正時。
-// 日本時間は UTC との差が時間単位のため、Truncate で日本時間の正時にそろう。
-func defaultScheduleAt(now time.Time) time.Time {
-	return now.Add(remoteScheduleDefaultMargin).Truncate(time.Hour).Add(time.Hour).UTC()
+// defaultScheduleAt は日時の入力欄の初期値。now から remoteScheduleDefaultMargin 以上先の、サイトのタイムゾーン loc で
+// 最も近い正時（UTC との差が時間単位でないタイムゾーンでも、loc の正時にそろえる）。
+func defaultScheduleAt(now time.Time, loc *time.Location) time.Time {
+	t := now.Add(remoteScheduleDefaultMargin).In(loc)
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, loc).Add(time.Hour).UTC()
 }
 
-// scheduleTimeText は予約の日時を日本時間で「11月3日 9:00」（英語では「Nov 3, 9:00」）の形にする。
-// now と年が違えば年も付ける。
-func scheduleTimeText(lang i18n.Lang, t, now time.Time) string {
-	t, now = t.In(jst), now.In(jst)
+// scheduleTimeText は予約の日時を、記事の予約と同じサイトのタイムゾーン loc で「11月3日 9:00」（英語では「Nov 3, 9:00」）の
+// 形にする。now と年が違えば年も付ける。
+func scheduleTimeText(lang i18n.Lang, loc *time.Location, t, now time.Time) string {
+	t, now = t.In(loc), now.In(loc)
 	if lang == i18n.EN {
 		date := fmt.Sprintf("%s %d", t.Month().String()[:3], t.Day())
 		if t.Year() != now.Year() {
@@ -2423,9 +2485,10 @@ type remoteScheduledItem struct {
 	ServerUpdatedAt *time.Time `json:"server_updated_at,omitempty"`
 }
 
-// remoteScheduledItems は fetch_pending の予約中の記事を表示用にする。公開日時の無い記事は除き、
-// 常に配列（空なら空配列）を返す。
-func remoteScheduledItems(lang i18n.Lang, scheduled []SyncPendingArticle, now time.Time) []remoteScheduledItem {
+// remoteScheduledItems は fetch_pending の予約中の記事を表示用にする。公開日時はサイトのタイムゾーンで出す。公開日時の無い
+// 記事は除き、常に配列（空なら空配列）を返す。
+func (s *Server) remoteScheduledItems(lang i18n.Lang, scheduled []SyncPendingArticle) []remoteScheduledItem {
+	now, loc := s.now(), s.timeLocation()
 	items := make([]remoteScheduledItem, 0, len(scheduled))
 	for _, p := range scheduled {
 		if p.PublishedAt == nil {
@@ -2443,7 +2506,7 @@ func remoteScheduledItems(lang i18n.Lang, scheduled []SyncPendingArticle, now ti
 			AuthorName:        p.AuthorName,
 			CategoryName:      p.CategoryName,
 			PublishAt:         p.PublishedAt.UTC(),
-			Label:             i18n.Translate(string(lang), "remote_scheduled_label", scheduleTimeText(lang, *p.PublishedAt, now)),
+			Label:             i18n.Translate(string(lang), "remote_scheduled_label", scheduleTimeText(lang, loc, *p.PublishedAt, now)),
 			UnscheduleConfirm: i18n.Translate(string(lang), "remote_unschedule_confirm", p.Title),
 			ServerUpdatedAt:   serverUpdatedAt,
 		})
@@ -2451,7 +2514,7 @@ func remoteScheduledItems(lang i18n.Lang, scheduled []SyncPendingArticle, now ti
 	return items
 }
 
-// handleRemoteSchedule は公開サーバーの校閲待ちの記事を承認し、publish_at（datetime-local、日本時間）に公開する予約にする。
+// handleRemoteSchedule は公開サーバーの校閲待ちの記事を承認し、publish_at（datetime-local、サイトのタイムゾーン）に公開する予約にする。
 // 日時は UTC にして schedule_article で送る。PC と公開サーバーは同じ版で動かすため、予約に対応していない・
 // 断られたときは即時公開（publish_article）に切り替えず、通常のエラーとして止める。
 func (s *Server) handleRemoteSchedule(c echo.Context) error {
@@ -2468,7 +2531,10 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 	if v == "" {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(lang, "remote_schedule_time_required"))
 	}
-	publishAt, err := parseDatetimeLocal(v)
+	// 公開サーバーの予約の入力欄（remote_schedule_picker）は、見出し（remote_schedule_at）・初期値・最小値（remoteScheduleViewFor）・
+	// 予約の表示（scheduleTimeText）を記事の予約と同じサイトのタイムゾーン（timeLocation）でそろえているため、ここも同じく読む。
+	loc := s.timeLocation()
+	publishAt, err := parseDatetimeLocal(v, loc)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(lang, "remote_schedule_time_invalid"))
 	}
@@ -2500,10 +2566,10 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 	now := s.now()
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":       "remote_scheduled_done",
-		"message":    i18n.Translate(lang, "remote_scheduled_done", scheduleTimeText(language(c), when, now)) + note,
+		"message":    i18n.Translate(lang, "remote_scheduled_done", scheduleTimeText(language(c), loc, when, now)) + note,
 		"article":    out.Article,
 		"publish_at": when.UTC(),
-		"label":      i18n.Translate(lang, "remote_scheduled_label", scheduleTimeText(language(c), when, now)),
+		"label":      i18n.Translate(lang, "remote_scheduled_label", scheduleTimeText(language(c), loc, when, now)),
 	})
 }
 
@@ -2651,9 +2717,9 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 		return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusBadGateway, Partial: true, RemoteStatus: http.StatusOK,
 			Message: i18n.Translate(lang, "remote_push_theme_unconfirmed", themeLabel)})
 	}
-	msg := "サイト基本設定とサイト構成を公開サーバーへ反映しました"
+	msg := i18n.Translate(lang, "remote_push_done")
 	if pkg != nil {
-		msg = fmt.Sprintf("サイト基本設定・サイト構成と、独自テーマ「%s」のファイルを公開サーバーへ反映しました", themeLabel)
+		msg = i18n.Translate(lang, "remote_push_done_theme", themeLabel)
 	}
 	// PC と公開サーバーは同じ版で動かすため、応答に必要な項目が無いときは部分成功にせず、結果不明の
 	// エラーとして止める。

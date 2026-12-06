@@ -267,7 +267,7 @@ func TestArticlePublishAutoReflects(t *testing.T) {
 	if !status.Running || status.Message == "" {
 		t.Errorf("status while waiting for the automatic reflect = %+v, want running with a message", status)
 	}
-	expectContains(t, ed.get(loc).Body, "記事を公開しました。静的サイトへの反映を開始しました")
+	expectContains(t, ed.get(loc).Body, "記事を公開しました。公開先への反映を開始しました")
 	got := waitReflectDone(t, env.server)
 	if !got.OK || got.Trigger != publishTriggerArticlePublish {
 		t.Fatalf("reflect after creating a published article = %+v", got)
@@ -328,7 +328,7 @@ func TestArticlePublishWithoutAutoReflect(t *testing.T) {
 
 	loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("自動で送らない記事", "no-auto", "publish")), "/admin/articles/")
 	expectFlash(t, loc, flashPublishedManual)
-	expectContains(t, ed.get(loc).Body, "記事を公開しました。静的サイトへ反映するには『サイトに反映』を実行してください")
+	expectContains(t, ed.get(loc).Body, "記事を公開しました。公開先へ反映するには『サイトに反映』を実行してください")
 	id := editPathPattern.FindStringSubmatch(loc)[1]
 	expectFlash(t, expectRedirect(t, ed.postForm("/admin/articles/"+id, articleFormFor("自動で送らない記事", "no-auto", "save")),
 		"/admin/articles/"+id+"/edit"), flashPublishedManual)
@@ -1081,9 +1081,10 @@ func TestArticleEditorDesktopPreviewLink(t *testing.T) {
 	}
 }
 
-// 公開サーバーに執筆者として参加しているとき、記事画面の「公開する」はこの PC の中だけの公開なので、「この PC で確認公開（プレビュー用）」と
-// 名前を変え、公開サーバーへは「公開サーバーへ提出」で送ると案内する。編集者として参加しているときは、
-// 「公開する」で公開サーバーにも反映すると添える。action="publish" と id はそのまま（ux_security_docs_final_polish_spec.md §1.3）。
+// 公開サーバーに執筆者として参加しているとき、この PC での公開は公開サーバーに届かないため、「この PC で確認公開」のような紛らわしい
+// ボタン・予約・校閲の申請は出さず、主ボタンは「公開サーバーへ提出」（新しい記事は「保存して提出」）の1つにする。仕上がりの確認は
+// 「公開デザインで確認」に一本化する。編集者として参加しているときは、「公開する」で公開サーバーにも反映すると添える
+// （ux_security_docs_final_polish_spec.md §1.3）。
 func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
@@ -1099,8 +1100,8 @@ func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 	// 公開サーバー未連携: いつもの「公開する」で、案内は出さない。
 	plain := c.get("/admin/articles/" + draftID + "/edit").Body
 	expectContains(t, tagWithID(t, plain, "publish-button"), `name="action" value="publish"`)
-	expectContains(t, plain, ">公開する")
-	expectNotContains(t, plain, `id="publish-scope-note"`, "この PC で確認公開")
+	expectContains(t, plain, ">公開する", `data-proxy-for="publish-button"`)
+	expectNotContains(t, plain, `id="publish-scope-note"`, `id="remote-submit-button"`)
 
 	remote := newSyncEnv(t)
 	save := func(role auth.Role) {
@@ -1112,35 +1113,37 @@ func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 
 	save(auth.RoleWriter)
 	body := c.get("/admin/articles/" + draftID + "/edit").Body
-	btn := tagWithID(t, body, "publish-button")
-	expectContains(t, btn, `name="action" value="publish"`, `aria-describedby="publish-scope-note"`, "公開サーバーのサイトには出ません")
-	expectContains(t, body, "この PC で確認公開", `id="publish-scope-note"`, "この PC で確認公開」は、この PC の中での公開状態",
-		"公開サーバーのサイトには出ません。", "「公開サーバーへ提出」で送り", `data-remote-submit="`+draftID+`"`)
-	expectContains(t, c.get("/admin/articles/"+pubID+"/edit").Body, "この PC で更新して確認公開")
-	newPage := c.get("/admin/articles/new").Body
-	expectContains(t, newPage, "この PC で確認公開", "（提出は下書き保存のあとにできます）")
+	expectNotContains(t, body, `id="publish-button"`, `id="schedule-box"`, "確認公開", "Preview on this PC", "校閲を申請")
+	submit := tagWithID(t, body, "remote-submit-button")
+	expectContains(t, submit, `data-remote-submit="`+draftID+`"`, "btn btn-primary btn-md", `aria-describedby="publish-scope-note"`)
+	expectContains(t, body, ">下書き保存", "公開サーバーへ提出", `data-proxy-for="remote-submit-button"`,
+		"「公開サーバーへ提出」で送ると、公開サーバーの編集者が確かめてから公開します。", "仕上がりは「公開デザインで確認」で見られます。")
+	expectContains(t, tagWithID(t, body, "publish-scope-note"), `class="-mt-2 mb-4 text-right text-xs text-neutral-500"`)
 
-	// 公開ボタンの値は変わらないので、押せば今まで通りこの PC で公開される。
-	form := articleFormFor("私の記事", "my-article", "publish")
-	expectRedirect(t, c.postForm("/admin/articles/"+draftID, form), "/admin/articles/"+draftID)
-	var st string
-	if err := env.db.Get(&st, `SELECT status FROM articles WHERE id = ?`, draftID); err != nil {
-		t.Fatal(err)
-	}
-	if st != string(article.StatusPublished) {
-		t.Errorf("status after publish = %q, want published", st)
-	}
+	// 公開中の記事も、この PC への保存と「公開サーバーへ提出」だけを出す（「この PC で更新して確認公開」は出さない）。
+	pub := c.get("/admin/articles/" + pubID + "/edit").Body
+	expectContains(t, tagWithID(t, pub, "save-button"), `name="action" value="save"`)
+	expectContains(t, pub, ">この PC に保存", `data-remote-submit="`+pubID+`"`)
+	expectNotContains(t, pub, `id="publish-button"`, "確認公開")
+
+	// 新しい記事は「保存して提出」1回で、下書きとして保存してから提出する（remote_sync.js・editor.js の sorusCreateDraft）。
+	newPage := c.get("/admin/articles/new").Body
+	expectContains(t, tagWithID(t, newPage, "remote-submit-button"), `data-remote-submit=""`, "btn btn-primary btn-md")
+	expectContains(t, newPage, "保存して提出", "「保存して提出」で送ると", "記事を下書きとして保存し、公開サーバーへ提出します。")
+	expectNotContains(t, newPage, `id="publish-button"`, "確認公開", "（提出は下書き保存のあとにできます）")
 
 	save(auth.RoleEditor)
 	body = c.get("/admin/articles/" + pubID + "/edit").Body
 	expectContains(t, body, `id="publish-scope-note"`, "この PC で公開したうえで公開サーバーのサイトにも反映します", "更新して公開")
-	expectNotContains(t, body, "この PC で更新して確認公開", `data-remote-submit=`)
+	expectNotContains(t, body, `data-remote-submit=`)
 
 	// 英語の画面。
 	save(auth.RoleWriter)
 	expectStatus(t, c.get("/admin/set-lang?lang=en&return=/admin"), http.StatusSeeOther)
 	en := c.get("/admin/articles/" + pubID + "/edit").Body
-	expectContains(t, en, "Update the preview on this PC", "It does not appear on the publish server's site.", "Submit to the publish server")
+	expectContains(t, en, "Submit to the publish server", "an editor checks it before publishing", "View in site design")
+	expectNotContains(t, en, "Update the preview on this PC", "Preview on this PC")
+	expectContains(t, c.get("/admin/articles/new").Body, "Save and submit")
 }
 
 // trashedArticle は writer で記事を作って添付資料を1つ付け、ゴミ箱に移す。記事 ID と添付資料の保存先を返す。
@@ -1435,7 +1438,7 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	expectStatus(t, writer.postForm("/admin/articles/"+id, url.Values{
 		"title": {"ライター引き継ぎ"}, "category_id": {"1"}, "content_markdown": {"ライター本文"}, "action": {"draft"}, "force": {"1"},
 	}), http.StatusConflict)
-	expectStatus(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"force": {"1"}}), http.StatusConflict)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id, "force", "1")), http.StatusConflict)
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/submit-review", url.Values{"force": {"1"}}), http.StatusConflict)
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/delete", url.Values{"force": {"1"}}), http.StatusConflict)
 	if a := env.mustGetArticle(id); !a.IsCheckedOut(env.server.now()) || a.ContentMarkdown == "ライター本文" {
@@ -1455,7 +1458,7 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", env.server.now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"force": {"1"}}), "/admin/articles/"+id+"/edit?flash=restored")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id, "force", "1")), "/admin/articles/"+id+"/edit?flash=restored")
 	if a := env.mustGetArticle(id); a.ContentMarkdown != "第1版" || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
 		t.Fatalf("restore with force=1 did not clear checkout: %+v", a)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -157,6 +158,21 @@ type listData struct {
 	// ProposalTotal は変更案がある記事・ページの数（0 で絞っていなければ「変更案あり」を出さない）。
 	ProposalsOnly bool
 	ProposalTotal int
+	// OtherTabs は表示中のタブが空のときに案内する、記事のあるほかのタブ（ゴミ箱を除く。タブの並び順）。
+	// KindTotal は表示中の種類の、ゴミ箱以外の記事の数（0 なら「まだ記事がありません」と書き始め方を案内する）。
+	OtherTabs []listTab
+	KindTotal int
+}
+
+// defaultListStatus は状態（?status=）を指定せずに記事一覧を開いたときのタブを返す。下書き・公開中などに決め打ちせず、
+// 記事のある最初のタブ（タブの並び順。ゴミ箱は選ばない）にする。どのタブにも無ければ下書き。
+func defaultListStatus(counts map[article.Status]int) article.Status {
+	for _, st := range listTabs {
+		if st != article.StatusDeleted && counts[st] > 0 {
+			return st
+		}
+	}
+	return article.StatusDraft
 }
 
 // sortOption は記事一覧の並び順の選択肢の1つ。
@@ -208,8 +224,9 @@ func listOrder(status article.Status, sort string) string {
 	return `julianday(a.updated_at) DESC, a.id`
 }
 
-// setRowDates は各行の「日付」の列の文を、画面の言語 lang（"en" なら英語）で入れる。日時は JST で出す。
-func setRowDates(rows []articleRow, lang string) {
+// setRowDates は各行の「日付」の列の文を、画面の言語 lang（"en" なら英語）で入れる。日時はサイトのタイムゾーン loc
+// （Server.timeLocation。予約の入力欄と同じ）で出す。
+func setRowDates(rows []articleRow, lang string, loc *time.Location) {
 	en := lang == "en"
 	label := func(ja, enLabel string) string {
 		if en {
@@ -223,20 +240,20 @@ func setRowDates(rows []articleRow, lang string) {
 		switch r.Status {
 		case article.StatusPublished, article.StatusScheduled:
 			if r.PublishedAt == nil || r.PublishedAt.IsZero() {
-				r.DatePrimary = label("更新 ", "Updated ") + r.UpdatedAt.In(jst).Format(displayTimeLayout)
+				r.DatePrimary = label("更新 ", "Updated ") + r.UpdatedAt.In(loc).Format(displayTimeLayout)
 				continue
 			}
 			if r.Status == article.StatusScheduled {
-				r.DatePrimary = label("公開予定 ", "Scheduled ") + r.PublishedAt.In(jst).Format(displayTimeLayout)
+				r.DatePrimary = label("公開予定 ", "Scheduled ") + r.PublishedAt.In(loc).Format(displayTimeLayout)
 				continue
 			}
-			r.DatePrimary = label("公開 ", "Published ") + r.PublishedAt.In(jst).Format(displayTimeLayout)
+			r.DatePrimary = label("公開 ", "Published ") + r.PublishedAt.In(loc).Format(displayTimeLayout)
 			if r.UpdatedAt.Sub(*r.PublishedAt) > 24*time.Hour {
-				r.DateNote = label("更新 ", "Updated ") + r.UpdatedAt.In(jst).Format("2006/01/02")
+				r.DateNote = label("更新 ", "Updated ") + r.UpdatedAt.In(loc).Format("2006/01/02")
 			}
 		default:
 			if !r.UpdatedAt.IsZero() {
-				r.DatePrimary = label("更新 ", "Updated ") + r.UpdatedAt.In(jst).Format(displayTimeLayout)
+				r.DatePrimary = label("更新 ", "Updated ") + r.UpdatedAt.In(loc).Format(displayTimeLayout)
 			}
 		}
 	}
@@ -284,7 +301,7 @@ type articleForm struct {
 	// （欄の無い送信では既存のアイキャッチを消さない）。
 	FeaturedImage    string
 	HasFeaturedImage bool
-	// PublishAt は「公開する」の「日時を決めて予約」で入力した予約日時（datetime-local の値、日本時間）。空なら今すぐ公開する。
+	// PublishAt は「公開する」の「日時を決めて予約」で入力した予約日時（datetime-local の値、サイトのタイムゾーン）。空なら今すぐ公開する。
 	// 入力の不備で編集画面を出し直すときは、入力欄を開いたまま値を残す。
 	PublishAt string
 
@@ -324,7 +341,11 @@ type editData struct {
 	CheckedOut   bool
 	CheckedOutBy string
 	CheckedOutAt string
-	Preview      previewData
+	// Conflict は、開いた後にほかの人・端末が記事を更新していた（保存の競合）ため、送った入力を最新版の状態・版で出し直した画面か
+	// （conflictData）。表示中の本文は保存されていない入力で、承認・差し戻しの対象（保存済みの最新版）と違うため、承認・差し戻しを
+	// 押せなくする。最新版を開き直すか、表示中の内容を保存すれば押せる。
+	Conflict bool
+	Preview  previewData
 	// HeartbeatSeconds はロックのハートビート間隔（秒）。
 	HeartbeatSeconds int
 	// AIConfigured は AI 執筆アシスタントが使えるか。false ならツールバーのボタンは設定ガイドを表示する。
@@ -340,10 +361,20 @@ type editData struct {
 	CanPublish bool
 	// Locked は公開中・予約中（article.IsScheduled）の記事で、執筆者には保存できないか。
 	Locked bool
+	// Revision は、この PC に保存できない公開中の記事（Locked）を、公開サーバーへ提出できる書き手が開いた画面か
+	// （writerRevision）。タイトル・抜粋・本文・アイキャッチを直し、この PC の記事を書き換えずに改訂案として提出する。
+	Revision bool
+	// TimeZone は予約の入力欄の日時と、公開日時・公開予定日時の表示に使うタイムゾーンの略称（Server.timeLocation）。
+	// PublishedAtText は公開日時（予約中は公開予定日時）をそのタイムゾーンで表した文（無ければ空）。
+	TimeZone        string
+	PublishedAtText string
+	// URLPrefixPost・URLPrefixPage は「URL の末尾」（スラッグ）の前に付く、記事・固定ページの公開 URL（公開サイトの URL が
+	// 分かれば本番の URL、分からなければこの PC の相対パス）。入力欄の下の URL の見本に使う。
+	URLPrefixPost, URLPrefixPage string
 	// Attachments は記事の添付資料、Comments は内部の申し送りコメント。
 	Attachments attachmentListData
 	Comments    commentListData
-	// MinScheduleAt は予約日時の入力欄の最小値（datetime-local 形式、JST）。
+	// MinScheduleAt は予約日時の入力欄の最小値（datetime-local 形式、サイトのタイムゾーン）。
 	MinScheduleAt string
 	// RemoteSync は公開サーバー連携で表示・実行できる操作。
 	RemoteSync remoteSyncView
@@ -394,6 +425,19 @@ type parentPageOption struct {
 // ReadOnly は他のユーザーまたは他 PC が編集中で、閲覧専用で表示するか。
 func (d editData) ReadOnly() bool { return d.Lock != nil || d.CheckedOut }
 
+// EditableFields はタイトル・抜粋・本文・アイキャッチの欄を直せるか。ほかの人・PC が編集中のときと、保存も改訂案の提出も
+// できない公開中・予約中の記事（Locked で Revision でない）では直せない（直しても届け先が無いため）。
+func (d editData) EditableFields() bool { return !d.ReadOnly() && (!d.Locked || d.Revision) }
+
+// writerRevision は、公開の権限の無い書き手 user が、画面に出す状態 st の記事を、この PC に保存せずに改訂案として
+// 公開サーバーへ提出するか（公開中の記事で、公開サーバーへ提出でき、ほかの人・PC が編集中でない（readOnly でない）とき）を
+// 返す。この PC の公開中の記事の行は、作成者本人でも公開の権限が無ければ書き換えない（requireArticleAccess）。予約中の記事は
+// 改訂案の対象にしない。編集画面の「改訂案として提出」（editData.Revision）と、その提出を受け付ける handleRemoteSubmit
+// （revisionArticle）は、どちらもこの基準で決める（画面に出した操作だけを受け付け、出さない操作は受け付けない）。
+func writerRevision(user *auth.User, st article.Status, rs remoteSyncView, readOnly bool) bool {
+	return !readOnly && !canPublish(user) && st == article.StatusPublished && rs.CanSubmit
+}
+
 // T は表示言語 Lang の文言を返す（page.T と同じ）。
 func (d editData) T(key string, args ...any) string { return i18n.Translate(d.Lang, key, args...) }
 
@@ -422,7 +466,8 @@ type previewData struct {
 	Lang string
 }
 
-// handleArticleList は種類（?kind=post|page、既定は記事）と状態ごとのタブで記事一覧を返す。
+// handleArticleList は種類（?kind=post|page、既定は記事）と状態ごとのタブで記事一覧を返す。状態を指定しなければ、
+// 記事のある最初のタブを開く（defaultListStatus）。開いたタブが空なら、記事のあるほかのタブを件数とリンクで案内する。
 func (s *Server) handleArticleList(c echo.Context) error {
 	kind := article.Kind(c.QueryParam("kind"))
 	if !kind.Valid() {
@@ -431,13 +476,9 @@ func (s *Server) handleArticleList(c echo.Context) error {
 	rawStatus := c.QueryParam("status")
 	status := article.Status(rawStatus)
 	switch status {
-	case article.StatusReview, article.StatusScheduled, article.StatusPublished, article.StatusDeleted:
+	case article.StatusDraft, article.StatusReview, article.StatusScheduled, article.StatusPublished, article.StatusDeleted:
 	default:
-		if rawStatus == "" && kind == article.KindPage {
-			status = article.StatusPublished
-		} else {
-			status = article.StatusDraft
-		}
+		status = article.StatusDraft
 	}
 	pageNum, err := strconv.Atoi(c.QueryParam("page"))
 	if err != nil || pageNum < 1 {
@@ -463,33 +504,26 @@ func (s *Server) handleArticleList(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if proposalsOnly {
-		// 「変更案あり」で開いたときは、種類・状態を指定していなければ、案がある最初の種類・タブを開く。
-		if c.QueryParam("kind") == "" && kindCounts[kind] == 0 {
-			for _, k := range listKinds {
-				if kindCounts[k] > 0 {
-					kind = k
-					if counts, err = s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly); err != nil {
-						return err
-					}
-					break
+	// 「変更案あり」で開いたときは、種類を指定していなければ、案がある最初の種類を開く。
+	if proposalsOnly && c.QueryParam("kind") == "" && kindCounts[kind] == 0 {
+		for _, k := range listKinds {
+			if kindCounts[k] > 0 {
+				kind = k
+				if counts, err = s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly); err != nil {
+					return err
 				}
+				break
 			}
 		}
-		if rawStatus == "" && counts[status] == 0 {
-			for _, st := range listTabs {
-				if counts[st] > 0 {
-					status = st
-					break
-				}
-			}
-		}
+	}
+	if rawStatus == "" {
+		status = defaultListStatus(counts)
 	}
 	rows, err := s.listArticles(kind, status, now, articlesPerPage+1, (pageNum-1)*articlesPerPage, currentLang, searchQuery, sort, proposalsOnly)
 	if err != nil {
 		return err
 	}
-	setRowDates(rows, uiLang)
+	setRowDates(rows, uiLang, s.timeLocation())
 	views, av, err := s.articleViews(c.Request().Context(), analyticsDays)
 	if err != nil {
 		return err
@@ -538,8 +572,13 @@ func (s *Server) handleArticleList(c echo.Context) error {
 		data.PrevPage = pageNum - 1
 	}
 	for _, st := range listTabs {
-		data.Tabs = append(data.Tabs, listTab{Status: st, Label: statusLabel(st), Count: counts[st], Active: st == status})
+		tab := listTab{Status: st, Label: statusLabel(st), Count: counts[st], Active: st == status}
+		data.Tabs = append(data.Tabs, tab)
+		if !tab.Active && tab.Count > 0 && st != article.StatusDeleted {
+			data.OtherTabs = append(data.OtherTabs, tab)
+		}
 	}
+	data.KindTotal = kindCounts[kind]
 	if status == article.StatusDeleted {
 		if err := s.db.Get(&data.TrashTotal, `SELECT COUNT(*) FROM articles WHERE status = ?`, article.StatusDeleted); err != nil {
 			return err
@@ -691,7 +730,8 @@ func (s *Server) handleArticleCreate(c echo.Context) error {
 
 // requireArticleAccess は記事の変更・編集権限を確かめる。編集長・管理者は全員の記事を操作でき、
 // 執筆者は自分の下書き・校閲待ちのみ操作可能。公開中・予約中の記事は GET の編集画面のみ閲覧専用で許可し、
-// 更新系の操作は 403 で拒否する。
+// 更新系の操作は 403 で拒否する（作成者本人でも、公開の権限が無ければ読者に見える記事を直接書き換えない。
+// 校閲を経ない内容が公開記事に入らないようにするため）。
 func requireArticleAccess(user *auth.User, a *article.Article, allowPublishedReadOnly bool) error {
 	if user.HasRole(auth.RoleEditor) {
 		return nil
@@ -708,26 +748,12 @@ func requireArticleAccess(user *auth.User, a *article.Article, allowPublishedRea
 	return nil
 }
 
-func (s *Server) canWriterRevisePublished(user *auth.User, a *article.Article) bool {
-	if user == nil || a == nil || canPublish(user) {
-		return false
-	}
-	if article.ViewStatus(a, s.now()) != article.StatusPublished {
-		return false
-	}
-	rs := s.remoteSyncViewFor(user)
-	return rs.CanSubmit && !rs.CanPublish
-}
-
-func (s *Server) requireSaveAccess(user *auth.User, a *article.Article) error {
-	if s.canWriterRevisePublished(user, a) {
-		return nil
-	}
-	return requireArticleAccess(user, a, false)
-}
-
+// canTakeoverCheckout は要求が force（ほかの人の編集中の印を引き継ぐ）を求め、user にその権限があるかを返す。
+// 引き継げるのは公開の権限を持つ人（canPublish: 編集者・管理者）だけで、管理画面の保存・申請・削除・復元と、公開サーバーへの
+// 要求（提出・取り込み・編集中の印の解除）で同じ規則にする。権限の無い人の force は無視し、編集中の印を理由に断る。
+// 値はフォームでも JSON でもよい（remoteFlag）。
 func canTakeoverCheckout(c echo.Context, user *auth.User) bool {
-	return canPublish(user) && c.FormValue("force") == "1"
+	return canPublish(user) && remoteFlag(c, "force")
 }
 
 func (s *Server) checkoutView(a *article.Article) (checkedOut bool, by, at string) {
@@ -744,12 +770,11 @@ func checkedOutErrorMessage(by, op string) string {
 	return by + "さんがPCアプリで編集中のため" + op + "できません"
 }
 
-func checkBaseVersion(c echo.Context, a *article.Article) bool {
-	raw := strings.TrimSpace(c.FormValue("base_version"))
-	if raw == "" {
-		return true
-	}
-	v, err := strconv.ParseInt(raw, 10, 64)
+// baseVersionMatches は、送られた base_version（編集画面を開いたときの記事の版）が保存済みの記事 a の版と同じかを返す。
+// 送られていない・形式が正しくないときも違うとみなす（どの版を見て操作したか分からない要求で上書きしない）。
+// 編集画面の保存・校閲申請・承認・差し戻しのフォームは、どれも base_version を送る。
+func baseVersionMatches(c echo.Context, a *article.Article) bool {
+	v, err := strconv.ParseInt(strings.TrimSpace(c.FormValue("base_version")), 10, 64)
 	return err == nil && v > 0 && v == a.Version
 }
 
@@ -757,6 +782,116 @@ func clearCheckoutInTx(ctx context.Context, conn *sqlx.Conn, id string) error {
 	if _, err := conn.ExecContext(ctx,
 		`UPDATE articles SET checked_out_by = '', checked_out_client = '', checked_out_at = NULL WHERE id = ?`, id); err != nil {
 		return err
+	}
+	return nil
+}
+
+// checkedOutError は、記事を書き込むトランザクションの中で、ほかの PC の有効な編集中の印（チェックアウト）を見つけたことを示す。
+type checkedOutError struct{ by string }
+
+func (e *checkedOutError) Error() string { return "article is checked out by " + e.by }
+
+// writeGuard は、管理画面で記事を書き込む操作（保存・校閲申請・承認・差し戻し）の書き込みトランザクションの中で、
+// 版を確かめた後・書き込む直前に確かめる article.TxHook を返す。読んでから書き込むまでの間に変わりうることを、
+// 書き込みと同じトランザクションで確かめ直す。
+//  1. userID が記事 id の有効な編集ロックを保持している（無ければ lock.ErrNotLockHolder）。
+//  2. ほかの PC の有効なチェックアウトが無い（あれば *checkedOutError）。force（canTakeoverCheckout）なら印を外し、
+//     cleared が nil でなければ *cleared を true にする。
+//  3. extra（nil でもよい）。
+func (s *Server) writeGuard(id, userID string, force bool, cleared *bool, extra article.TxHook) article.TxHook {
+	return func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+		if err := s.locker.RequireHeldIn(ctx, conn, id, userID); err != nil {
+			return err
+		}
+		cur, err := article.GetByIDIn(ctx, conn, id)
+		if err != nil {
+			return err
+		}
+		if cur.IsCheckedOut(s.now()) {
+			if !force {
+				return &checkedOutError{by: cur.CheckedOutBy}
+			}
+			if err := clearCheckoutInTx(ctx, conn, id); err != nil {
+				return err
+			}
+			if cleared != nil {
+				*cleared = true
+			}
+		}
+		if extra != nil {
+			return extra(ctx, conn, now)
+		}
+		return nil
+	}
+}
+
+// softDeleteIfUnchanged は記事 read を、保存済みの記事が read の版のまま（版番号・状態が同じ）なら、guard（writeGuard）を確かめた
+// 同じ書き込みトランザクションでゴミ箱へ移す（article.Service.SoftDelete と同じ書き換え。予約中の未来の公開日時は消す）。
+// 読んだ後に記事が変わっていた（無くなったときも）なら article.ErrChanged、guard が断ればそのエラーを返し、どちらも何も変えない。
+// 記事を読んでからゴミ箱へ移すまでの間に、編集ロックを失った・ほかの PC が編集中にした・公開された記事を、古い読み取りのまま
+// 消さないために使う。
+func (s *Server) softDeleteIfUnchanged(ctx context.Context, read *article.Article, guard article.TxHook) error {
+	conn, err := s.db.Connx(ctx)
+	if err != nil {
+		return fmt.Errorf("server: soft delete: acquire conn: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("server: soft delete: begin: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		}
+	}()
+	cur, err := article.GetByIDIn(ctx, conn, read.ID)
+	if errors.Is(err, article.ErrNotFound) {
+		return article.ErrChanged
+	}
+	if err != nil {
+		return err
+	}
+	if cur.Version != read.Version || cur.Status != read.Status {
+		return article.ErrChanged
+	}
+	now := s.now().UTC()
+	if guard != nil {
+		if err := guard(ctx, conn, now); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE articles SET status = ?, updated_at = ?, version = version + 1,
+			published_at = CASE WHEN julianday(published_at) > julianday(?) THEN NULL ELSE published_at END
+		WHERE id = ?`, article.StatusDeleted, now, now, read.ID); err != nil {
+		return fmt.Errorf("server: soft delete: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("server: soft delete: commit: %w", err)
+	}
+	committed = true
+	return nil
+}
+
+// lockLostMessage は、書き込むトランザクションの中で編集ロックを保持していなかった（失効した・解除された・他の人が獲得した）ときの文。
+const lockLostMessage = "編集ロックが失効または解除されたため保存できませんでした"
+
+// changedMessage は、編集画面を開いた後にほかの人・端末が記事を更新していたため保存しなかったときの文。
+const changedMessage = "他の端末またはユーザーによって記事が更新されています"
+
+// conflictData は、編集画面を開いた後にほかの人・端末が記事を更新していた（保存の競合）ときに、送った入力 form を保存済みの
+// 最新の記事 latest の状態・版で出し直す編集画面のデータ。表示中の本文は保存されていないため、保存済みの最新版に対して行う
+// 承認・差し戻しは押せなくする（Conflict）。
+func (s *Server) conflictData(form articleForm, latest *article.Article) editData {
+	d := editData{Form: withStoredState(form, latest, s.now()), Conflict: true}
+	d.CheckedOut, d.CheckedOutBy, d.CheckedOutAt = s.checkoutView(latest)
+	return d
+}
+
+// othersLock は記事 id の、他の人が保持している有効なロックを返す（無ければ nil）。エラー画面を閲覧専用で出すかの判断に使う。
+func (s *Server) othersLock(ctx context.Context, id, userID string) *lock.LockInfo {
+	if info, err := s.locker.Check(ctx, id, userID); err == nil && info.IsLocked && !info.IsOwnLock {
+		return info
 	}
 	return nil
 }
@@ -784,9 +919,11 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 		data.CheckedOut = true
 		data.CheckedOutBy = by
 		data.CheckedOutAt = at
-		if info, err := s.locker.Check(ctx, id, user.ID); err == nil && info.IsLocked && !info.IsOwnLock {
-			data.Lock = info
-		}
+		data.Lock = s.othersLock(ctx, id, user.ID)
+	} else if requireArticleAccess(user, a, false) != nil {
+		// 書き込めない人（公開中・予約中の記事を開いた公開の権限の無い執筆者）は閲覧専用（renderEditPage の Locked）。
+		// 開いただけで編集ロックを獲得すると、編集者が保存できなくなるため獲得せず、ほかの人のロックを表示するだけにする。
+		data.Lock = s.othersLock(ctx, id, user.ID)
 	} else {
 		info, err := s.locker.Acquire(ctx, id, user.ID)
 		if errors.Is(err, lock.ErrArticleNotFound) {
@@ -837,7 +974,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := s.requireSaveAccess(user, a); err != nil {
+	if err := requireArticleAccess(user, a, false); err != nil {
 		return err
 	}
 	if checkedOut, by, at := s.checkoutView(a); checkedOut && !force {
@@ -862,7 +999,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		return err
 	}
 
-	// ロック獲得後に読み直し、Save が保存する locked_by / locked_at および版情報を最新にする。
+	// ロック獲得後に読み直し、版情報を最新にする（ロックの列は Save が書き換えない）。
 	a, err = s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
 		return echo.ErrNotFound
@@ -870,7 +1007,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := s.requireSaveAccess(user, a); err != nil {
+	if err := requireArticleAccess(user, a, false); err != nil {
 		return err
 	}
 	if checkedOut, by, at := s.checkoutView(a); checkedOut && !force {
@@ -882,15 +1019,11 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		}, checkedOutErrorMessage(by, "保存"))
 	}
 	read := *a
-	if !checkBaseVersion(c, &read) {
-		errData := editData{Form: withStoredState(form, &read, s.now())}
-		errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(&read)
-		return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
+	if !baseVersionMatches(c, &read) {
+		return s.renderFormError(c, http.StatusConflict, s.conflictData(form, &read), changedMessage)
 	}
 	if base, parseErr := strconv.ParseInt(c.FormValue("base_updated_at"), 10, 64); parseErr == nil && base != 0 && base != read.UpdatedAt.Unix() {
-		errData := editData{Form: withStoredState(form, &read, s.now())}
-		errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(&read)
-		return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
+		return s.renderFormError(c, http.StatusConflict, s.conflictData(form, &read), changedMessage)
 	}
 	// AI アプリの変更案を編集欄に反映して保存するときは、確かめた案と記事の内容が変わっていないかを確かめる。
 	// AI 機能が OFF なら変更案は扱わず、ふだんの保存にする（案は確定も削除もしない）。
@@ -905,7 +1038,6 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		}
 	}
 	wasPublished := article.ViewStatus(a, s.now()) == article.StatusPublished
-	writerPublished := s.canWriterRevisePublished(user, &read)
 	action := c.FormValue("action")
 	oldTitle := a.Title
 	oldContent := a.ContentMarkdown
@@ -914,12 +1046,6 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	} else if msg != "" {
 		// applyForm は不備を見つけると a を変えずに返すため、a は保存済みの記事のまま。
 		return s.renderFormError(c, http.StatusUnprocessableEntity, editData{Form: withStoredState(form, &read, s.now())}, msg)
-	}
-
-	// 保存直前にもロック状態を再確認（処理中の強制解除・他者奪取による上書き事故を防止）
-	if check, err := s.locker.Check(ctx, id, user.ID); err == nil && (!check.IsOwnLock || !check.IsLocked) {
-		return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, &read, s.now()), Lock: check},
-			"編集ロックが失効または解除されたため保存できませんでした")
 	}
 
 	a.LastEditedBy = user.ID
@@ -932,26 +1058,19 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	}
 
 	contentChanged := (oldTitle != a.Title || oldContent != a.ContentMarkdown)
-	clearCheckout := force && read.IsCheckedOut(s.now())
-	var inTx article.TxHook
-	if clearCheckout || (a.Lang == "ja" && a.TranslationGroupID != "" && contentChanged) {
-		inTx = func(txCtx context.Context, conn *sqlx.Conn, now time.Time) error {
-			if clearCheckout {
-				if err := clearCheckoutInTx(txCtx, conn, a.ID); err != nil {
-					return err
-				}
-			}
-			if a.Lang == "ja" && a.TranslationGroupID != "" && contentChanged {
-				if err := article.MarkTranslationsOutdatedIn(txCtx, conn, a.TranslationGroupID, a.ID); err != nil {
-					return err
-				}
-			}
-			return nil
+	var markOutdated article.TxHook
+	if a.Lang == "ja" && a.TranslationGroupID != "" && contentChanged {
+		markOutdated = func(txCtx context.Context, conn *sqlx.Conn, now time.Time) error {
+			return article.MarkTranslationsOutdatedIn(txCtx, conn, a.TranslationGroupID, a.ID)
 		}
 	}
 
-	if err := s.articles.SaveIfUnchanged(a, &read, inTx); err != nil {
-		if errors.Is(err, article.ErrChanged) {
+	// 編集ロック・チェックアウトは、書き込みと同じトランザクションで確かめ直す（writeGuard）。
+	clearedCheckout := false
+	if err := s.articles.SaveIfUnchanged(a, &read, s.writeGuard(id, user.ID, force, &clearedCheckout, markOutdated)); err != nil {
+		var co *checkedOutError
+		switch {
+		case errors.Is(err, article.ErrChanged):
 			latest, getErr := s.articles.GetByID(id)
 			if errors.Is(getErr, article.ErrNotFound) {
 				return echo.ErrNotFound
@@ -959,13 +1078,20 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 			if getErr != nil {
 				return getErr
 			}
-			errData := editData{Form: withStoredState(form, latest, s.now())}
-			errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(latest)
-			return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
+			return s.renderFormError(c, http.StatusConflict, s.conflictData(form, latest), changedMessage)
+		case errors.Is(err, lock.ErrNotLockHolder):
+			return s.renderFormError(c, http.StatusConflict,
+				editData{Form: withStoredState(form, &read, s.now()), Lock: s.othersLock(ctx, id, user.ID)}, lockLostMessage)
+		case errors.As(err, &co):
+			return s.renderFormError(c, http.StatusConflict, editData{
+				Form:         withStoredState(form, &read, s.now()),
+				CheckedOut:   true,
+				CheckedOutBy: co.by,
+			}, checkedOutErrorMessage(co.by, "保存"))
 		}
 		return s.saveError(c, editData{Form: withStoredState(form, &read, s.now())}, err)
 	}
-	if clearCheckout {
+	if clearedCheckout {
 		a.CheckedOutBy, a.CheckedOutClient, a.CheckedOutAt = "", "", nil
 	}
 
@@ -990,28 +1116,26 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	}
 
 	flash := "saved"
-	if !writerPublished {
-		switch article.ViewStatus(a, s.now()) {
-		case article.StatusPublished:
-			// 下書き・校閲待ちから公開した記事も、公開中のまま直した記事も、記事公開時の自動反映の設定に従ってサイトに反映する。
-			flash = "published"
-			if key := s.reflectAfterPublish(); key != "" {
-				flash = key
-			}
-			// いまの公開方式が公開サーバーのときだけ送る（静的サイトへの自動反映と両方へ送らない。publish_method.go）。
-			if s.canRemotePublish(user) {
-				flash = s.remotePublishFlash(c, a)
-			}
-		case article.StatusScheduled:
-			// 「日時を決めて予約」は予約した日時を知らせる。予約を保ったままの保存は「保存しました」のまま。
-			if action == actionPublish {
-				flash = "scheduled"
-			}
-		case article.StatusReview:
-			if action == actionReview {
-				s.addSystemComment(c, a.ID, reviewRequestComment(strings.TrimSpace(normalizeNewlines(c.FormValue("note")))))
-				flash = "submitted"
-			}
+	switch article.ViewStatus(a, s.now()) {
+	case article.StatusPublished:
+		// 下書き・校閲待ちから公開した記事も、公開中のまま直した記事も、記事公開時の自動反映の設定に従ってサイトに反映する。
+		flash = "published"
+		if key := s.reflectAfterPublish(); key != "" {
+			flash = key
+		}
+		// いまの公開方式が公開サーバーのときだけ送る（静的サイトへの自動反映と両方へ送らない。publish_method.go）。
+		if s.canRemotePublish(user) {
+			flash = s.remotePublishFlash(c, a)
+		}
+	case article.StatusScheduled:
+		// 「日時を決めて予約」は予約した日時を知らせる。予約を保ったままの保存は「保存しました」のまま。
+		if action == actionPublish {
+			flash = "scheduled"
+		}
+	case article.StatusReview:
+		if action == actionReview {
+			s.addSystemComment(c, a.ID, reviewRequestComment(strings.TrimSpace(normalizeNewlines(c.FormValue("note")))))
+			flash = "submitted"
 		}
 	}
 	if remoteUnpublishFlash != "" {
@@ -1019,6 +1143,12 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		flash = remoteUnpublishFlash
 	}
 	return c.Redirect(http.StatusSeeOther, articleEditRedirect(a.ID, flash, token))
+}
+
+// scheduledNotice は予約したあとの通知（「2026/11/03 09:00 に公開するよう予約しました」）。日時は予約の入力欄と同じ
+// サイトのタイムゾーン（Server.timeLocation）で出す。?flash=scheduled の編集画面と、承認の fetch の応答で使う。
+func (s *Server) scheduledNotice(c echo.Context, at time.Time) string {
+	return i18n.Translate(string(language(c)), "scheduled_at", at.In(s.timeLocation()).Format(displayTimeLayout))
 }
 
 func articleEditRedirect(id, flash, token string) string {
@@ -1125,15 +1255,18 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
 		return echo.NewHTTPError(http.StatusConflict, checkedOutErrorMessage(by, "削除"))
 	}
-	if force && a.IsCheckedOut(s.now()) {
-		if err := s.articles.ClearCheckout(ctx, id); err != nil && !errors.Is(err, article.ErrNotFound) {
-			return err
-		}
-	}
 
-	if err := s.articles.SoftDelete(id); err != nil {
-		if errors.Is(err, article.ErrNotFound) {
-			return echo.ErrNotFound
+	// 編集ロック・チェックアウト・読んだときの版（状態）は、ゴミ箱へ移すのと同じトランザクションで確かめ直す。force なら
+	// ほかの PC の編集中の印も同じトランザクションで外す（writeGuard）。断ったときは記事を変えない。
+	if err := s.softDeleteIfUnchanged(ctx, a, s.writeGuard(id, user.ID, force, nil, nil)); err != nil {
+		var co *checkedOutError
+		switch {
+		case errors.Is(err, article.ErrChanged):
+			return echo.NewHTTPError(http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため削除できません。画面を開き直して内容を確かめてください")
+		case errors.Is(err, lock.ErrNotLockHolder):
+			return echo.NewHTTPError(http.StatusConflict, "編集ロックが失効または解除されたため削除できませんでした")
+		case errors.As(err, &co):
+			return echo.NewHTTPError(http.StatusConflict, checkedOutErrorMessage(co.by, "削除"))
 		}
 		return err
 	}
@@ -1320,9 +1453,19 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	data.CanPublish = canPublish(user)
 	data.MultilingualEnabled = s.isMultilingualEnabled()
 	data.RemoteSync = s.remoteSyncViewFor(user)
-	writerPublished := !data.CanPublish && data.RemoteSync.CanSubmit && !data.RemoteSync.CanPublish && data.Form.Status == article.StatusPublished
-	data.Locked = !data.CanPublish && requiresPublisher(data.Form.Status) && !writerPublished
-	data.MinScheduleAt = minScheduleAt(s.now())
+	// 公開中・予約中の記事は、公開の権限が無ければ作成者本人でも保存させない（保存は requireArticleAccess が 403 で断る）。
+	// 公開サーバーへ提出できる書き手は、公開中の記事を改訂案として提出できる（Revision）。
+	data.Locked = !data.CanPublish && requiresPublisher(data.Form.Status)
+	data.Revision = !data.IsNew && writerRevision(user, data.Form.Status, data.RemoteSync, data.ReadOnly())
+	loc := s.timeLocation()
+	data.MinScheduleAt = minScheduleAt(s.now(), loc)
+	data.TimeZone = s.now().In(loc).Format("MST")
+	if at := data.Form.PublishedAt; at != nil && !at.IsZero() {
+		data.PublishedAtText = at.In(loc).Format(displayTimeLayout)
+	}
+	origin := s.publicSiteOrigin()
+	data.URLPrefixPost = origin + strings.TrimSuffix(articlePublicPath(article.KindPost, "-", data.Form.Lang), "-")
+	data.URLPrefixPage = origin + strings.TrimSuffix(articlePublicPath(article.KindPage, "-", data.Form.Lang), "-")
 	if data.Form.IsPage() {
 		if data.ParentPages, err = s.parentPageOptions(c.Request().Context(), data.Form); err != nil {
 			return err
@@ -1376,7 +1519,7 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	// 予約した直後（?flash=scheduled）は、予約中の記事の公開予定日時を通知に入れる。開くまでに予約でなくなっていれば
 	// 日時を付けない既定の通知を出す。
 	if c.QueryParam("flash") == "scheduled" && data.Form.Status == article.StatusScheduled && data.Form.PublishedAt != nil {
-		return s.renderPage(c, code, "article_edit", title, data, scheduledMessage(c, *data.Form.PublishedAt), false)
+		return s.renderPage(c, code, "article_edit", title, data, s.scheduledNotice(c, *data.Form.PublishedAt), false)
 	}
 	return s.render(c, code, "article_edit", title, data)
 }
@@ -1408,7 +1551,7 @@ func (s *Server) saveError(c echo.Context, data editData, err error) error {
 // 403 の HTTP エラーを返す。種類（記事 / ページ）の変更も他の変更と同じ権限の検査に従う
 // （公開中・予約中の記事の種類を変えられるのは公開の権限を持つ人だけ）。
 func (s *Server) applyForm(c echo.Context, a *article.Article, form articleForm, action string, user *auth.User) (string, error) {
-	next, err := s.nextStatusFor(a, action, user)
+	next, err := nextStatus(a.Status, action, user)
 	if err != nil {
 		return "", err
 	}
@@ -1416,7 +1559,7 @@ func (s *Server) applyForm(c echo.Context, a *article.Article, form articleForm,
 	var scheduledAt *time.Time
 	if action == actionPublish {
 		var msg string
-		if scheduledAt, msg = parsePublishAt(form.PublishAt, now); msg != "" {
+		if scheduledAt, msg = parsePublishAt(form.PublishAt, now, s.timeLocation()); msg != "" {
 			return msg, nil
 		}
 		if refusesSchedule(a, scheduledAt, now) {
@@ -1538,20 +1681,6 @@ func (s *Server) reservedPage(a *article.Article) bool {
 // reservedSlugMessage はページに使えないスラッグを保存しようとしたときの、利用者向けのエラー文。
 func reservedSlugMessage(c echo.Context, form articleForm) string {
 	return i18n.Translate(string(language(c)), "reserved_page_slug", pageSlugOf(form))
-}
-
-func (s *Server) nextStatusFor(a *article.Article, action string, user *auth.User) (article.Status, error) {
-	if s.canWriterRevisePublished(user, a) {
-		switch action {
-		case actionSave, "":
-			return article.StatusPublished, nil
-		case actionPublish:
-			return "", echo.NewHTTPError(http.StatusForbidden, "公開できるのは編集長・管理者だけです。「校閲を申請」から依頼してください")
-		default:
-			return "", echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事を変更できるのは編集長・管理者だけです")
-		}
-	}
-	return nextStatus(a.Status, action, user)
 }
 
 // nextStatus は現在の状態 cur の記事を action で保存したときの状態を返す。
@@ -1823,7 +1952,7 @@ func (s *Server) countByKind(now time.Time, lang string, query string, proposals
 // listArticles は種類 kind・画面に出す状態 status の記事を並び順 sort（listOrder）で返す。作成者名と、有効なロックの保持者名、
 // 確認待ちの変更案があるかを含む。proposalsOnly なら変更案がある記事だけを返す。
 func (s *Server) listArticles(kind article.Kind, status article.Status, now time.Time, limit, offset int, lang string, query string, sort string, proposalsOnly bool) ([]articleRow, error) {
-	lockedSince := time.Now().UTC().Add(-s.cfg.LockTTL)
+	lockedSince := now.UTC().Add(-s.cfg.LockTTL)
 	rows := []articleRow{}
 	order := listOrder(status, sort)
 	cond, condArgs := article.StatusCondition(status, now)

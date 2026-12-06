@@ -62,7 +62,7 @@ func TestRevisionRestoreAutoReflectsPublishedArticle(t *testing.T) {
 	if got := waitReflectDone(t, env.server); !got.OK {
 		t.Fatalf("reflect after edit: %+v", got)
 	}
-	loc = expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", nil), "/admin/articles/"+id+"/edit")
+	loc = expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id)), "/admin/articles/"+id+"/edit")
 	expectFlash(t, loc, "restored_reflecting")
 	if got := waitReflectDone(t, env.server); !got.OK || got.Trigger != publishTriggerArticlePublish {
 		t.Fatalf("reflect after restore: %+v", got)
@@ -88,7 +88,7 @@ func TestRevisionRestoreWithAutoReflectOffDoesNotStartReflect(t *testing.T) {
 	id := editPathPattern.FindStringSubmatch(loc)[1]
 	form := articleFormFor("更新記事", "restore-manual", "save")
 	expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
-	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", nil), "/admin/articles/"+id+"/edit?flash=restored_manual")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id)), "/admin/articles/"+id+"/edit?flash=restored_manual")
 	expectNoReflect(t, env, "restore with automatic reflect off", 30*time.Millisecond)
 }
 

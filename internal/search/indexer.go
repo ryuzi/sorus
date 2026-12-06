@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/blevesearch/bleve/v2"
@@ -65,6 +66,26 @@ type IndexedArticle struct {
 // Index は記事の全文検索インデックス。並行に使用してよい。
 type Index struct {
 	idx bleve.Index
+	// now は検索で公開日時を迎えたかを判定する時計（SetNow）。未設定なら time.Now を使う。
+	now atomic.Pointer[func() time.Time]
+}
+
+// SetNow は fn を、検索で公開日時を迎えたかを判定する時計にする（サーバーの時計と揃え、予約中の記事を公開日時まで
+// 検索結果に出さないため）。並行して呼び出される関数を渡すこと。nil なら time.Now に戻す。検索と並行して呼んでもよい。
+func (x *Index) SetNow(fn func() time.Time) {
+	if fn == nil {
+		x.now.Store(nil)
+		return
+	}
+	x.now.Store(&fn)
+}
+
+// currentTime は SetNow の時計で今の時刻を返す。
+func (x *Index) currentTime() time.Time {
+	if fn := x.now.Load(); fn != nil {
+		return (*fn)()
+	}
+	return time.Now()
 }
 
 // OpenOrCreateIndex は dir のインデックスを開き、存在しなければ新規作成する。

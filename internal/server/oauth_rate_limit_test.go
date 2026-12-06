@@ -28,7 +28,7 @@ func TestOAuthClientKey(t *testing.T) {
 		// 既定ではループバック・私設のアドレスからの接続でも X-Forwarded-For を信頼しない。
 		{"loopback untrusted", "", "127.0.0.1:5000", []string{"10.9.9.9, 198.51.100.7"}, "127.0.0.1"},
 		{"private untrusted", "", "192.168.1.10:5000", []string{"1.1.1.1", "198.51.100.8"}, "192.168.1.10"},
-		{"ipv6 loopback", "", "[::1]:5000", []string{"198.51.100.9"}, "::1"},
+		{"ipv6 loopback", "", "[::1]:5000", []string{"198.51.100.9"}, "::/64"}, // IPv6 は /64 にまとめる
 		// 信頼するプロキシからなら、後ろから見て信頼するプロキシでない最初のアドレス（クライアントが書いた前の値は使わない）。
 		{"trusted proxy", "127.0.0.1", "127.0.0.1:5000", []string{"10.9.9.9, 198.51.100.7"}, "198.51.100.7"},
 		{"trusted cidr, multiple headers", "192.168.0.0/16", "192.168.1.10:5000", []string{"1.1.1.1", "198.51.100.8"}, "198.51.100.8"},
@@ -54,26 +54,106 @@ func TestOAuthClientKey(t *testing.T) {
 	}
 }
 
-// 管理画面のログインの送り元ごとの数は、IPv6 を /64 にまとめる（アドレスを変えて上限を逃れられない）。
-func TestAdminLoginClientKey(t *testing.T) {
-	for remote, want := range map[string]string{
-		"203.0.113.5:4000":            "203.0.113.5",
-		"[2001:db8:1:2:3:4:5:6]:4000": "2001:db8:1:2::/64",
-		"[2001:db8:1:2:ffff::1]:4000": "2001:db8:1:2::/64",
-		"[::ffff:203.0.113.5]:4000":   "203.0.113.5",
+// 送り元ごとの数は、OAuth 2.1 のエンドポイントでも管理画面のログインでも、IPv6 を /64 にまとめる（アドレスを変えて
+// 上限を逃れられない）。信頼するプロキシの X-Forwarded-For から決めた送り元も同じようにまとめる。
+func TestOAuthClientKeyAggregatesIPv6(t *testing.T) {
+	for _, tc := range []struct {
+		trusted, remote, xff, want string
+	}{
+		{"", "203.0.113.5:4000", "", "203.0.113.5"},
+		{"", "[2001:db8:1:2:3:4:5:6]:4000", "", "2001:db8:1:2::/64"},
+		{"", "[2001:db8:1:2:ffff::1]:4000", "", "2001:db8:1:2::/64"},
+		{"", "[2001:db8:1:3::1]:4000", "", "2001:db8:1:3::/64"},
+		{"", "[::ffff:203.0.113.5]:4000", "", "203.0.113.5"},
+		{"127.0.0.1", "127.0.0.1:5000", "2001:db8:9:9:a:b:c:d", "2001:db8:9:9::/64"},
+		{"127.0.0.1", "127.0.0.1:5000", "198.51.100.7", "198.51.100.7"},
 	} {
-		r := httptest.NewRequest(http.MethodPost, "/admin/login", nil)
-		r.RemoteAddr = remote
-		if got := adminLoginClientKey(r, mcp.TrustedProxies{}); got != want {
-			t.Errorf("adminLoginClientKey(%s) = %q, want %q", remote, got, want)
+		r := httptest.NewRequest(http.MethodPost, "/oauth/token", nil)
+		r.RemoteAddr = tc.remote
+		if tc.xff != "" {
+			r.Header.Set("X-Forwarded-For", tc.xff)
 		}
+		if got := oauthClientKey(r, testProxies(t, tc.trusted)); got != tc.want {
+			t.Errorf("oauthClientKey(%s, xff %q, trusted %q) = %q, want %q", tc.remote, tc.xff, tc.trusted, got, tc.want)
+		}
+	}
+}
+
+// 同じ /64 の中でアドレスを変えても、OAuth 2.1 のエンドポイントの送り元ごとの上限を逃れられない。
+func TestOAuthRateLimitIPv6SameNetworkSharesLimit(t *testing.T) {
+	l := newOAuthRateLimits(mcp.TrustedProxies{}, nil)
+	l.token.setLimit(2)
+	req := func(remote string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/oauth/token", nil)
+		r.RemoteAddr = remote
+		return r
+	}
+	for i, remote := range []string{"[2001:db8:1:2::1]:1", "[2001:db8:1:2::2]:1"} {
+		if _, ok := l.allowToken(req(remote)); !ok {
+			t.Fatalf("request %d refused", i+1)
+		}
+	}
+	if _, ok := l.allowToken(req("[2001:db8:1:2:ffff:ffff:ffff:ffff]:1")); ok {
+		t.Error("another address in the same /64 escaped the per-client limit")
+	}
+	if _, ok := l.allowToken(req("[2001:db8:1:3::1]:1")); !ok {
+		t.Error("an address in another /64 was refused")
+	}
+}
+
+// 送り元ごとの上限で断った要求は全体の回数に数えない。1つの送り元が断られる要求を送り続けても、全体の上限を使い切って
+// ほかの送り元を締め出せない（登録・トークン・同意画面のどれも）。
+func TestOAuthRateLimitRefusedRequestsDoNotConsumeGlobal(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		pick  func(l *oauthRateLimits) (perClient, global *rateLimiter)
+		allow func(l *oauthRateLimits, r *http.Request) (time.Duration, bool)
+	}{
+		{"register", func(l *oauthRateLimits) (*rateLimiter, *rateLimiter) { return l.register, l.registerGlobal },
+			(*oauthRateLimits).allowRegister},
+		{"token", func(l *oauthRateLimits) (*rateLimiter, *rateLimiter) { return l.token, l.tokenGlobal },
+			(*oauthRateLimits).allowToken},
+		{"authorize", func(l *oauthRateLimits) (*rateLimiter, *rateLimiter) { return l.authorize, l.authorizeGlobal },
+			(*oauthRateLimits).allowAuthorize},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newOAuthRateLimits(mcp.TrustedProxies{}, nil)
+			perClient, global := tc.pick(l)
+			perClient.setLimit(3)
+			global.setLimit(5)
+			req := func(remote string) *http.Request {
+				r := httptest.NewRequest(http.MethodPost, "/oauth/"+tc.name, nil)
+				r.RemoteAddr = remote
+				return r
+			}
+			// 攻撃者は送り元ごとの上限（3）を超えて送り続ける。4回目以降は断る。
+			for i := range 100 {
+				retry, ok := tc.allow(l, req("203.0.113.66:1"))
+				if want := i < 3; ok != want {
+					t.Fatalf("attacker request %d: ok = %v, want %v", i+1, ok, want)
+				}
+				if !ok && retry <= 0 {
+					t.Fatalf("attacker request %d: retry = %v, want > 0", i+1, retry)
+				}
+			}
+			// 全体には攻撃者の通った3回だけを数えるため、ほかの送り元はまだ全体の残り（2回）を使える。
+			for i, remote := range []string{"198.51.100.1:1", "198.51.100.2:1"} {
+				if _, ok := tc.allow(l, req(remote)); !ok {
+					t.Fatalf("other client %d was locked out by the attacker's refused requests", i+1)
+				}
+			}
+			// 全体の上限そのものは効く。
+			if _, ok := tc.allow(l, req("198.51.100.3:1")); ok {
+				t.Error("request over the global limit was accepted")
+			}
+		})
 	}
 }
 
 // 記録の数が上限に達したら、区切りの過ぎた記録を先に消し、全部は消さない。
 func TestRateLimiterEvictsExpiredFirst(t *testing.T) {
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
-	l := newRateLimiter(1, time.Minute)
+	l := newRateLimiter(1, time.Minute, nil)
 	l.maxKeys = 4
 	l.setClock(func() time.Time { return now })
 	l.hit("old1")
@@ -105,7 +185,7 @@ func TestRateLimiterEvictsExpiredFirst(t *testing.T) {
 // 新しい送り元を大量に作っても、止められている送り元の記録は押し出せない。
 func TestRateLimiterEvictsLowestCountFirst(t *testing.T) {
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
-	l := newRateLimiter(3, 10*time.Minute)
+	l := newRateLimiter(3, 10*time.Minute, nil)
 	l.maxKeys = 20
 	l.setClock(func() time.Time { return now })
 	for range 4 {
@@ -139,7 +219,7 @@ func TestRateLimiterEvictsLowestCountFirst(t *testing.T) {
 }
 
 func TestRateLimiterReset(t *testing.T) {
-	l := newRateLimiter(1, time.Minute)
+	l := newRateLimiter(1, time.Minute, nil)
 	l.hit("a")
 	l.hit("a")
 	if _, blocked := l.blocked("a"); !blocked {
@@ -153,7 +233,7 @@ func TestRateLimiterReset(t *testing.T) {
 
 // 同意画面は送り元ごとに加えて全体の回数も制限する（多数の送り元からの総当たりを抑える）。
 func TestAllowAuthorizeGlobalLimit(t *testing.T) {
-	l := newOAuthRateLimits(mcp.TrustedProxies{})
+	l := newOAuthRateLimits(mcp.TrustedProxies{}, nil)
 	l.authorizeGlobal.setLimit(2)
 	req := func(remote string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/oauth/authorize", nil)

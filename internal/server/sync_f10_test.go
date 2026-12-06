@@ -44,6 +44,10 @@ func TestRemoteReceiveRefusesStoredRowChange(t *testing.T) {
 	p := &SyncPendingArticle{SyncArticle: w}
 	p.UpdatedAt = ra.UpdatedAt
 	fp := base.RemoteFingerprint
+	// 取り込みの呼び出し側と同じく、置き換える前に編集ロックを獲得しておく。
+	if _, err := e.local.server.locker.Acquire(t.Context(), id, studentA.ID); err != nil {
+		t.Fatal(err)
+	}
 	err = e.local.server.receiveArticle(t.Context(), p, changed, studentA.ID, "公開サーバーから取り込み", &fp)
 	if !errors.Is(err, errLocalUnsent) {
 		t.Fatalf("receiveArticle = %v, want errLocalUnsent", err)

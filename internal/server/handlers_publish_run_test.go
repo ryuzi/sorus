@@ -22,7 +22,7 @@ import (
 )
 
 func TestDescribeGitHubFileTooLarge(t *testing.T) {
-	got := describePublishError(publish.ErrGitHubFileTooLarge)
+	got := describePublishError("ja", publish.ErrGitHubFileTooLarge)
 	if !strings.Contains(got, "100MB") || !strings.Contains(got, "GitHub Pages") {
 		t.Fatalf("describePublishError = %q", got)
 	}

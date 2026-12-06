@@ -476,8 +476,8 @@ func TestAdminTemplatesRemoteSyncWiring(t *testing.T) {
 
 	env.configure("yamada", auth.RoleWriter)
 	expectContains(t, writer.get("/admin/articles/"+id+"/edit").Body, `data-remote-submit="`+id+`"`, "remote_sync.js")
-	// 保存前の新しい記事には提出する ID が無い。
-	expectNotContains(t, writer.get("/admin/articles/new").Body, "data-remote-submit")
+	// 保存前の新しい記事では、ID の無い「保存して提出」（下書きとして保存してから提出する）を出す。
+	expectContains(t, writer.get("/admin/articles/new").Body, `data-remote-submit=""`, "保存して提出", "remote_sync.js")
 	// writer のトークンでは校閲待ちを取得できないため、編集者にも一覧を出さない。
 	expectNotContains(t, editor.get("/admin").Body, "data-remote-pending", "remote_sync.js")
 	expectNotContains(t, writer.get("/admin").Body, "data-remote-pending")

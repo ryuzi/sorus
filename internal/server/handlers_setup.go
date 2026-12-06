@@ -15,6 +15,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 	"sorus/internal/markdown"
 )
 
@@ -35,7 +36,7 @@ func init() {
 	if !slices.Contains(pageNames, "setup") {
 		pageNames = append(pageNames, "setup")
 	}
-	flashMessages["setup_restored"] = "バックアップから復元しました。バックアップを作ったときのユーザー名とパスワードでログインしてください"
+	registerFlash("setup_restored")
 }
 
 // setupData は setup.html に渡すデータ。パスワードは入力し直してもらうため持たない。
@@ -143,7 +144,7 @@ func (s *Server) handleSetup(c echo.Context) error {
 	} else if done {
 		return s.renderSetupDone(c)
 	}
-	if d.Errors = validateSetup(d, password, c.FormValue("password_confirm")); len(d.Errors) > 0 {
+	if d.Errors = validateSetup(string(language(c)), d, password, c.FormValue("password_confirm")); len(d.Errors) > 0 {
 		return s.renderSetupErrors(c, d)
 	}
 
@@ -159,7 +160,7 @@ func (s *Server) handleSetup(c echo.Context) error {
 	if errors.Is(err, auth.ErrUsernameTaken) {
 		// 画面を返す前にトランザクションを終える（返す画面のために同じ DB を読む）。
 		tx.Rollback()
-		d.Errors = []string{"このユーザー名はすでに使われています。別のユーザー名にしてください"}
+		d.Errors = []string{localizedMessage(c, "setup_err_username_taken")}
 		return s.renderSetupErrors(c, d)
 	}
 	if err != nil {
@@ -217,8 +218,8 @@ func applySetupStarter(tx *sqlx.Tx, userID, starter string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO articles (id,title,slug,content_markdown,content_html,author_id,category_id,status,kind,parent_id,published_at)
-			VALUES (?,?,?,?,?,?,1,'published','page',NULLIF(?,''),CURRENT_TIMESTAMP)`, id, p.title, p.slug, p.body, rendered.HTML, userID, pageIDs[p.parent]); err != nil {
+		if _, err := tx.Exec(`INSERT INTO articles (id,title,slug,content_markdown,content_html,lang,translation_group_id,author_id,category_id,status,kind,parent_id,published_at)
+			VALUES (?,?,?,?,?,'ja',?,?,1,'published','page',NULLIF(?,''),CURRENT_TIMESTAMP)`, id, p.title, p.slug, p.body, rendered.HTML, id, userID, pageIDs[p.parent]); err != nil {
 			return err
 		}
 	}
@@ -247,8 +248,7 @@ func (s *Server) handleSetupRestore(c echo.Context) error {
 		return errBackupBusy
 	}
 	defer s.backupMu.Unlock()
-	if err := s.setupRestoreRefused(
-		"はじめの設定はすでに済んでいるため、ここからは復元できません。ログインしてから「バックアップと復元」の画面で復元してください"); err != nil {
+	if err := s.setupRestoreRefused(c, "setup_restore_done_refused"); err != nil {
 		return err
 	}
 	extendDeadlines(c)
@@ -258,7 +258,7 @@ func (s *Server) handleSetupRestore(c echo.Context) error {
 	}
 	defer os.Remove(zipPath)
 	// 受け取っている間に「はじめに」が済んでいたら、作ったばかりのアカウントを置き換えない。
-	if err := s.setupRestoreRefused("はじめの設定がすでに済んでいるため、復元しませんでした"); err != nil {
+	if err := s.setupRestoreRefused(c, "setup_restore_raced"); err != nil {
 		return err
 	}
 	if err := s.restoreUploadedBackup(c, zipPath); err != nil {
@@ -266,15 +266,15 @@ func (s *Server) handleSetupRestore(c echo.Context) error {
 	}
 	c.Logger().Infof("backup: restored from upload on the setup screen")
 	return c.JSON(http.StatusOK, backupRestoreResponse{
-		Message:  "バックアップから復元しました。バックアップを作ったときのユーザー名とパスワードでログインしてください",
+		Message:  localizedMessage(c, "setup_restored"),
 		Redirect: auth.DefaultLoginPath + "?flash=setup_restored",
 	})
 }
 
 // setupRestoreRefused は、ユーザーがいて「バックアップから始める」を受け付けないとき、その理由を伝える 403 を返す。
-// ユーザーが1人もいなければ nil を返す。「はじめに」が済んでいれば doneMessage を、済んでいない（古い版の取り込みで
-// 作られたユーザーしかいない）なら、先に「はじめに」を済ませてから設定画面で復元するよう伝える。
-func (s *Server) setupRestoreRefused(doneMessage string) error {
+// ユーザーが1人もいなければ nil を返す。「はじめに」が済んでいれば辞書のキー doneKey の文言を、済んでいない（古い版の
+// 取り込みで作られたユーザーしかいない）なら、先に「はじめに」を済ませてから設定画面で復元するよう伝える。
+func (s *Server) setupRestoreRefused(c echo.Context, doneKey string) error {
 	if has, err := s.hasUsers(); err != nil || !has {
 		return err
 	}
@@ -283,10 +283,9 @@ func (s *Server) setupRestoreRefused(doneMessage string) error {
 		return err
 	}
 	if done {
-		return echo.NewHTTPError(http.StatusForbidden, doneMessage)
+		return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, doneKey))
 	}
-	return echo.NewHTTPError(http.StatusForbidden,
-		"この PC の SORUS にはすでにデータがあるため、ここからは復元できません。先に「はじめに」を済ませてログインし、「バックアップと復元」の画面で復元してください")
+	return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, "setup_restore_has_data"))
 }
 
 // setRestoreOption は「バックアップから始める」を出すか（ユーザーが1人もいないときだけ）と、選べるファイルの上限を d に入れる。
@@ -313,31 +312,32 @@ func (s *Server) renderSetupDone(c echo.Context) error {
 	return s.render(c, http.StatusForbidden, "setup", pageTitle(c, "setup_title"), setupData{Done: true})
 }
 
-// validateSetup は「はじめに」画面の入力を検査し、誤りを画面に出す文言で返す。
-func validateSetup(d setupData, password, confirm string) []string {
+// validateSetup は「はじめに」画面の入力を検査し、誤りを画面に出す文言（表示言語 lang）で返す。
+func validateSetup(lang string, d setupData, password, confirm string) []string {
 	var errs []string
+	msg := func(key string, args ...any) { errs = append(errs, i18n.Translate(lang, key, args...)) }
 	switch n := utf8.RuneCountInString(d.DisplayName); {
 	case n == 0:
-		errs = append(errs, "表示名（あなたの名前）を入力してください")
+		msg("setup_err_display_name_required")
 	case n > maxSetupDisplayName:
-		errs = append(errs, "表示名は50文字以内にしてください")
+		msg("setup_err_display_name_long", maxSetupDisplayName)
 	}
 	if !auth.ValidUsername(d.Username) {
-		errs = append(errs, "ユーザー名は半角の英字・数字と「-」「_」を使って、3〜32文字にしてください")
+		msg("setup_err_username_invalid")
 	}
 	switch {
 	case len(password) < 8:
-		errs = append(errs, "パスワードは8文字以上にしてください")
+		msg("setup_err_password_short")
 	case len(password) > maxPasswordBytes:
-		errs = append(errs, "パスワードが長すぎます。半角72文字以内にしてください")
+		msg("setup_err_password_long", maxPasswordBytes)
 	case password != confirm:
-		errs = append(errs, "確認のために入力したパスワードが一致しません")
+		msg("setup_err_password_mismatch")
 	}
 	switch n := utf8.RuneCountInString(d.SiteName); {
 	case n == 0:
-		errs = append(errs, "サイト名を入力してください")
+		msg("setup_err_site_name_required")
 	case n > maxSetupSiteName:
-		errs = append(errs, "サイト名は100文字以内にしてください")
+		msg("setup_err_site_name_long", maxSetupSiteName)
 	}
 	return errs
 }

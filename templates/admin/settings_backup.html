@@ -30,7 +30,7 @@
       <p class="mt-1 text-rose-900">{{.Last.MessageFor $.Lang}}</p>
       {{end}}
       <div class="mt-3 flex flex-wrap gap-2">
-        <form method="post" action="/admin/settings/backup/auto/run" onsubmit="this.querySelector('button').disabled = true">
+        <form method="post" action="/admin/settings/backup/auto/run" data-submit-lock>
           <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
           <button type="submit" id="auto-backup-run" class="btn btn-primary btn-md">{{if $ja}}今すぐバックアップする{{else}}Back up now{{end}}</button>
         </form>
@@ -89,6 +89,8 @@
   <section class="mt-6 rounded-xl border border-neutral-200 bg-white p-6 shadow-sm" aria-labelledby="backup-restore-title">
     <h2 id="backup-restore-title" class="flex items-center text-base font-semibold text-neutral-900">{{if $ja}}バックアップから復元{{else}}Restore from a backup{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}この画面でダウンロードしたバックアップ、または <code>sorus backup</code> コマンドで作成したバックアップ（.zip）から、データベースと画像を復元します。{{else}}Restore the database and images from a backup (.zip) downloaded on this page or created with the <code>sorus backup</code> command.{{end}}</span><span>{{if $ja}}記事・ユーザー・設定・画像が、バックアップを作成した時点の内容に戻ります。{{else}}Articles, users, settings and images return to the state at the time the backup was created.{{end}}</span><span>{{if $ja}}置き換える前のデータは、サーバー上の元の場所に「.pre-restore-日時」を付けた名前で残します。{{else}}The data before the restore is kept on the server next to the original, with ".pre-restore-DATE_TIME" added to its name.{{end}}</span><span>{{if $ja}}復元が終わると、全員がログアウトされます。復元したデータのアカウントでもう一度ログインしてください。{{else}}After the restore, everyone is signed out. Sign in again with an account from the restored data.{{end}}</span></span></span></h2>
     <p class="mt-1 text-sm text-amber-800" role="note">{{if $ja}}復元すると現在のデータが置き換わります。{{else}}Restoring replaces the current data.{{end}}</p>
+    {{/* 復元は、確認の画面（JavaScript）で内容を確かめてから実行する。確認なしで置き換えてしまわないよう、JavaScript が無効なときは使えない。 */}}
+    <noscript><p class="notice notice-warn mt-3" role="note">{{if $ja}}復元には JavaScript が必要です（置き換える前に確認の画面を出すため）。ブラウザの設定で JavaScript を有効にしてから、この画面を開き直してください。{{else}}Restoring needs JavaScript (a confirmation screen is shown before anything is replaced). Turn JavaScript on in your browser settings, then reload this page.{{end}}</p></noscript>
 
     <form id="restore-form" method="post" action="/admin/settings/backup/restore" enctype="multipart/form-data" class="mt-4" data-max-bytes="{{$d.MaxRestoreBytes}}">
       <label for="restore-file" id="restore-drop"

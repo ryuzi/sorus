@@ -16,6 +16,7 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/i18n"
+	"sorus/internal/lock"
 	"sorus/internal/revision"
 )
 
@@ -128,8 +129,10 @@ func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncAr
 		}
 		return err
 	}
+	// スラッグを付け直すときは記事の版も進め、付け直す前に開いた編集画面からの保存（SaveIfUnchanged）を古い保存として断る。
+	version := a.Version
 	if a.Slug != res.Article.Slug {
-		if _, err := tx.ExecContext(ctx, "UPDATE articles SET slug=? WHERE id=?", res.Article.Slug, a.ID); err != nil {
+		if err := tx.GetContext(ctx, &version, "UPDATE articles SET slug=?, version = version + 1 WHERE id=? RETURNING version", res.Article.Slug, a.ID); err != nil {
 			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 				return echo.NewHTTPError(http.StatusConflict, sentMeanwhile)
 			}
@@ -145,7 +148,7 @@ func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncAr
 	if a.Slug != res.Article.Slug {
 		s.reindex(s.echo.Logger, a.ID)
 	}
-	a.Slug = res.Article.Slug
+	a.Slug, a.Version = res.Article.Slug, version
 	a.RemoteUpdatedAt, a.RemoteFingerprint = &res.Article.UpdatedAt, res.Fingerprint
 	return nil
 }
@@ -177,6 +180,11 @@ func (s *Server) applyWire(ctx context.Context, a *article.Article, w SyncArticl
 	return nil
 }
 
+// receiveArticle は公開サーバーの記事 p で、この PC の記事 local を置き換える（local が nil なら新しく作る）。既存の記事を置き換える
+// ときは、呼び出し側が userID で編集ロックを獲得しておく。保存と同じトランザクションの中で、userID がまだ有効な編集ロックを
+// 持っているか（強制解除・失効・ほかの人の獲得が無いか）と、ほかの PC の有効な編集中の印（チェックアウト）が無いかを確かめ直し、
+// どちらかが崩れていれば何も変えずに 409 を返す（この PC の記事の内容と同期の記録はそのまま残る）。
+//
 // expectedFP は受け取りを許す、保存済みの記事の指紋。nil なら呼び出し側が既に確かめた（取り込みの経路）。
 // そうでなければ、保存と同じトランザクションの中で保存済みの行と比べ、違えば（送った・受け取った後に
 // この PC で保存された）置き換えずに errLocalUnsent を返す。空の指紋は、同期の記録が無い記事のため、
@@ -193,6 +201,14 @@ func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, loca
 	before := func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
 		if local == nil {
 			return nil
+		}
+		if err := s.locker.RequireHeldIn(ctx, conn, p.ID, userID); err != nil {
+			return err
+		}
+		if held, err := article.GetByIDIn(ctx, conn, p.ID); err != nil {
+			return err
+		} else if held.IsCheckedOut(s.now()) {
+			return echo.NewHTTPError(http.StatusConflict, checkedOutErrorMessage(held.CheckedOutBy, "取り込み"))
 		}
 		if err := checkReceipt(ctx, conn, local); err != nil {
 			return err
@@ -223,6 +239,11 @@ func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, loca
 	}
 	err := s.articles.SaveTransfer(ctx, &next, local, true, before, after)
 	switch {
+	case errors.Is(err, lock.ErrNotLockHolder):
+		if info, cerr := s.locker.Check(ctx, p.ID, userID); cerr == nil && info.IsLocked && !info.IsOwnLock {
+			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(string(i18n.JA), "remote_local_locked", info.UserName))
+		}
+		return echo.NewHTTPError(http.StatusConflict, "編集ロックが失効または解除されたため取り込めませんでした。もう一度取り込んでください")
 	case errors.Is(err, article.ErrReservedSlug):
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(string(i18n.JA), "reserved_page_slug", next.Slug))
 	case errors.Is(err, article.ErrInvalidParent), errors.Is(err, article.ErrHasChildPages):

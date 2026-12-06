@@ -55,7 +55,9 @@ type revisionDiffData struct {
 	Changed    bool
 	// CanRestore はこの版に復元できるか（他のユーザーが編集中でなく、権限があり、現在と内容が異なる）。
 	CanRestore bool
-	CSRFToken  string
+	// BaseVersion は差分を見せたときの記事の版。復元のフォームが base_version として送り、その後に記事が変わっていれば復元しない。
+	BaseVersion int64
+	CSRFToken   string
 }
 
 // handleRevisionList は記事のリビジョン履歴（新しい順）のパーシャルを返す。
@@ -117,10 +119,11 @@ func (s *Server) handleRevisionDiff(c echo.Context) error {
 		AuthorName: names[rev.AuthorID],
 		Comment:    rev.Comment,
 		// RenderDiffHTML はテキストをすべてエスケープし、<ins>/<del> だけを出力する。
-		TitleDiff: template.HTML(ai.RenderDiffHTML(title)),
-		BodyDiff:  template.HTML(ai.RenderDiffHTML(body)),
-		Changed:   ai.HasChanges(body) || ai.HasChanges(title),
-		CSRFToken: csrfToken(c),
+		TitleDiff:   template.HTML(ai.RenderDiffHTML(title)),
+		BodyDiff:    template.HTML(ai.RenderDiffHTML(body)),
+		Changed:     ai.HasChanges(body) || ai.HasChanges(title),
+		BaseVersion: a.Version,
+		CSRFToken:   csrfToken(c),
 	}
 	if data.Changed && (canPublish(currentUser(c)) || (!requiresPublisher(a.Status) && a.AuthorID == currentUser(c).ID)) && !a.IsCheckedOut(s.now()) {
 		info, err := s.locker.Check(c.Request().Context(), id, currentUser(c).ID)
@@ -168,7 +171,7 @@ func (s *Server) handleRevisionRestore(c echo.Context) (err error) {
 		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "復元"))
 	}
 	read := *a
-	if !checkBaseVersion(c, &read) {
+	if !baseVersionMatches(c, &read) {
 		return s.workflowError(c, id, http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため復元できません")
 	}
 
@@ -177,23 +180,23 @@ func (s *Server) handleRevisionRestore(c echo.Context) (err error) {
 	a.Title = rev.Title
 	a.ContentMarkdown = rev.ContentMarkdown
 	a.LastEditedBy = user.ID
-	clearCheckout := force && read.IsCheckedOut(s.now())
-	inTx := func(txCtx context.Context, conn *sqlx.Conn, now time.Time) error {
-		if clearCheckout {
-			if err := clearCheckoutInTx(txCtx, conn, a.ID); err != nil {
-				return err
-			}
-		}
-		if _, _, err := revision.SnapshotIn(txCtx, conn, now, &read, user.ID, "復元前の自動保存"); err != nil {
-			return err
-		}
-		return nil
+	snapshotBefore := func(txCtx context.Context, conn *sqlx.Conn, now time.Time) error {
+		_, _, err := revision.SnapshotIn(txCtx, conn, now, &read, user.ID, "復元前の自動保存")
+		return err
 	}
-	if err := s.articles.SaveIfUnchanged(a, &read, inTx); err != nil {
-		if errors.Is(err, article.ErrChanged) {
+	// 編集ロック・チェックアウトは、書き込みと同じトランザクションで確かめ直す（writeGuard）。読んだときの版・状態は
+	// SaveIfUnchanged が同じトランザクションで確かめる。断ったときは記事も版の履歴も変えない。
+	clearCheckout := false
+	if err := s.articles.SaveIfUnchanged(a, &read, s.writeGuard(id, user.ID, force, &clearCheckout, snapshotBefore)); err != nil {
+		var co *checkedOutError
+		switch {
+		case errors.Is(err, article.ErrChanged):
 			return s.workflowError(c, id, http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため復元できません")
-		}
-		if errors.Is(err, article.ErrInvalid) {
+		case errors.Is(err, lock.ErrNotLockHolder):
+			return s.workflowError(c, id, http.StatusConflict, "編集ロックが失効または解除されたため復元できませんでした")
+		case errors.As(err, &co):
+			return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(co.by, "復元"))
+		case errors.Is(err, article.ErrInvalid):
 			return s.workflowError(c, id, http.StatusUnprocessableEntity, "この版は復元できません")
 		}
 		return err

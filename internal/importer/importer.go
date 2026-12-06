@@ -444,6 +444,22 @@ type txWriter struct {
 	reserved   func(slug string) bool // 固定ページのスラッグに使えないか（Options.ReservedPageSlug）
 }
 
+// normalizeArticleLang は取り込む記事の言語 raw を articles.lang の値（ja か en）にする。en・en-US のような en-* は en、
+// ja・ja-JP のような ja-* は ja。空なら ja。ほかの言語は ja にして、known=false で呼び出し側に警告させる。
+func normalizeArticleLang(raw string) (lang string, known bool) {
+	l := strings.ToLower(strings.TrimSpace(raw))
+	l = strings.ReplaceAll(l, "_", "-")
+	switch {
+	case l == "":
+		return "ja", true
+	case l == "ja" || strings.HasPrefix(l, "ja-"):
+		return "ja", true
+	case l == "en" || strings.HasPrefix(l, "en-"):
+		return "en", true
+	}
+	return "ja", false
+}
+
 // writeArticle は記事を1件登録する。account が nil でなければ WordPress の著者にかかわらずその記事にする。
 func (tx *txWriter) writeArticle(it *pending, defaultAuthor string, account *userRef) (createdArticle, bool, error) {
 	// トランザクション内で重複（他のプロセスが先行して同じ旧URLをインポートした場合など）を再チェック
@@ -524,25 +540,26 @@ func (tx *txWriter) writeArticle(it *pending, defaultAuthor string, account *use
 	if date.IsZero() {
 		date = now
 	}
-	lang := strings.ToLower(strings.TrimSpace(p.Lang))
-	if lang == "" {
-		lang = "ja"
+	lang, known := normalizeArticleLang(p.Lang)
+	if !known {
+		tx.warnf("記事 %d「%s」の言語「%s」は対応していないため、日本語（ja）として取り込みました", p.ID, title, strings.TrimSpace(p.Lang))
 	}
 	a := &article.Article{
-		ID:              id,
-		Title:           title,
-		Slug:            slug,
-		ContentMarkdown: it.markdown,
-		ContentHTML:     rendered.HTML,
-		Excerpt:         it.excerpt,
-		Lang:            lang,
-		FeaturedImage:   it.featuredImage,
-		AuthorID:        author.id,
-		CategoryID:      cat.id,
-		Status:          article.StatusDraft,
-		Kind:            kind,
-		CreatedAt:       date,
-		UpdatedAt:       now,
+		ID:                 id,
+		TranslationGroupID: id,
+		Title:              title,
+		Slug:               slug,
+		ContentMarkdown:    it.markdown,
+		ContentHTML:        rendered.HTML,
+		Excerpt:            it.excerpt,
+		Lang:               lang,
+		FeaturedImage:      it.featuredImage,
+		AuthorID:           author.id,
+		CategoryID:         cat.id,
+		Status:             article.StatusDraft,
+		Kind:               kind,
+		CreatedAt:          date,
+		UpdatedAt:          now,
 	}
 	if p.Description != "" {
 		a.Excerpt = p.Description
@@ -551,9 +568,9 @@ func (tx *txWriter) writeArticle(it *pending, defaultAuthor string, account *use
 		a.Status = article.StatusPublished
 		a.PublishedAt = &date
 	}
-	q, args, err := sqlx.Named(`INSERT INTO articles (id, title, slug, content_markdown, content_html, excerpt, lang,
+	q, args, err := sqlx.Named(`INSERT INTO articles (id, title, slug, content_markdown, content_html, excerpt, lang, translation_group_id,
 			featured_image_url, author_id, category_id, status, kind, published_at, created_at, updated_at)
-		VALUES (:id, :title, :slug, :content_markdown, :content_html, :excerpt, :lang,
+		VALUES (:id, :title, :slug, :content_markdown, :content_html, :excerpt, :lang, :translation_group_id,
 			:featured_image_url, :author_id, :category_id, :status, :kind, :published_at, :created_at, :updated_at)`, a)
 	if err != nil {
 		return createdArticle{}, false, fmt.Errorf("bind article: %w", err)

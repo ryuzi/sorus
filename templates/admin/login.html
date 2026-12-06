@@ -16,7 +16,7 @@
       {{if .CodeSent}}
       <p class="text-sm text-neutral-700">{{if $ja}}この PC に「{{.File}}」というファイルを作り、そのフォルダを開きました。ファイルを開いて、中に書かれた8桁の数字を入力してください。{{else}}A file named "{{.File}}" was created on this PC and its folder was opened. Open the file and enter the 8-digit number written in it.{{end}}</p>
       <p class="text-xs text-neutral-500">{{if $ja}}フォルダが開かないときは、次の場所を開いてください。<br>{{else}}If the folder did not open, open this location:<br>{{end}}<span id="recovery-folder" class="break-all font-mono text-neutral-700">{{.Folder}}</span></p>
-      <form id="recovery-form" method="post" action="/admin/login/recovery" class="space-y-4" onsubmit="this.querySelector('button[type=submit]').disabled = true">
+      <form id="recovery-form" method="post" action="/admin/login/recovery" class="space-y-4" data-submit-lock>
         <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
         {{if and (not .AskUsername) .Username}}
         {{/* ユーザーが1人のときは、その人のパスワードを変える。ログインに使うユーザー名を取り違えないよう見せておく。

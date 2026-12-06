@@ -79,10 +79,10 @@ func (s *Server) syncFetchProposal(c echo.Context, req *SyncRequest) error {
 		return err
 	}
 	if p == nil {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return echo.NewHTTPError(http.StatusNotFound, localizedMessage(c, "sync_article_not_found"))
 	}
 	if p.PendingProposal == nil {
-		return syncNoProposal()
+		return syncNoProposal(c)
 	}
 	return c.JSON(http.StatusOK, SyncProposalResponse{Action: SyncActionFetchProposal, Article: *p})
 }
@@ -95,18 +95,18 @@ func (p *SyncProposalSummary) dropContents() {
 }
 
 // syncNoProposal は、記事に確認待ちの変更案が無い（ほかの PC で反映・破棄された）ときの 404。
-func syncNoProposal() error {
+func syncNoProposal(c echo.Context) error {
 	return echo.NewHTTPError(http.StatusNotFound, map[string]any{
-		"message": "この記事に確認待ちの変更案はありません",
+		"message": localizedMessage(c, "sync_proposal_gone"),
 		"code":    "proposal_gone",
 	})
 }
 
 // syncProposalReplaced は、確かめた変更案が新しい案に置き換わっていたときの 409。
 // code は記事の食い違い（SyncConflictCode）とは別の値にし、PC が最新の差分を見せ直せるようにする。
-func syncProposalReplaced() error {
+func syncProposalReplaced(c echo.Context) error {
 	return echo.NewHTTPError(http.StatusConflict, map[string]any{
-		"message": "確かめた変更案は、その後に届いた新しい案に置き換わりました。今の案を確かめてください",
+		"message": localizedMessage(c, "sync_proposal_replaced"),
 		"code":    "proposal_replaced",
 	})
 }
@@ -128,12 +128,12 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 	action := strings.TrimSpace(req.ProposalAction)
 	if action != SyncProposalAccept && action != SyncProposalDiscard {
 		return echo.NewHTTPError(http.StatusBadRequest,
-			fmt.Sprintf("proposal_action には %s か %s を指定してください（指定: %q）", SyncProposalAccept, SyncProposalDiscard, req.ProposalAction))
+			localizedMessagef(c, "sync_proposal_bad_action", SyncProposalAccept, SyncProposalDiscard, req.ProposalAction))
 	}
 	base := strings.TrimSpace(req.BaseVersion)
 	want := strings.TrimSpace(req.ProposalID)
 	if want == "" || (action == SyncProposalAccept && base == "") {
-		return echo.NewHTTPError(http.StatusBadRequest, "PC の SORUS が古いため、変更案を確かめられません。PC の SORUS を更新してください")
+		return echo.NewHTTPError(http.StatusBadRequest, localizedMessage(c, "sync_proposal_client_old"))
 	}
 	ctx := c.Request().Context()
 	userID, err := s.syncUser(ctx, claims)
@@ -147,7 +147,7 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 	defer release()
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) || (err == nil && a.Status == article.StatusDeleted) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return echo.NewHTTPError(http.StatusNotFound, localizedMessage(c, "sync_article_not_found"))
 	} else if err != nil {
 		return err
 	}
@@ -160,10 +160,10 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 		return err
 	}
 	if p == nil {
-		return syncNoProposal()
+		return syncNoProposal(c)
 	}
 	if want != p.ID {
-		return syncProposalReplaced()
+		return syncProposalReplaced(c)
 	}
 
 	var written *SyncPendingArticle
@@ -186,7 +186,7 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 		// 書き込みのトランザクションの中で、ほかの PC の編集中の印が見つかった。
 		return he
 	case errors.Is(err, article.ErrInvalid):
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "変更案を取り込めませんでした。案の内容を確認してください")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "sync_proposal_invalid"))
 	case err != nil:
 		return fmt.Errorf("server: sync resolve proposal: %w", err)
 	}
@@ -195,7 +195,7 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 			return err
 		}
 		if written == nil {
-			return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+			return echo.NewHTTPError(http.StatusNotFound, localizedMessage(c, "sync_article_not_found"))
 		}
 	}
 	return c.JSON(http.StatusOK, SyncResolveProposalResponse{Action: SyncActionResolveProposal, ProposalAction: action, Article: *written})
@@ -310,12 +310,12 @@ func (s *Server) syncProposalRaced(c echo.Context, id, proposalID string) error 
 	}
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) || (err == nil && a.Status == article.StatusDeleted) || p == nil {
-		return syncNoProposal()
+		return syncNoProposal(c)
 	} else if err != nil {
 		return err
 	}
 	if p.ID != proposalID {
-		return syncProposalReplaced()
+		return syncProposalReplaced(c)
 	}
 	return s.syncConflict(c, a)
 }

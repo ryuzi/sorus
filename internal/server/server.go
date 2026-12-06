@@ -145,8 +145,9 @@ type Config struct {
 	Analytics *analytics.Service
 	// CountStaffViews はログイン中の編集部員（管理画面のセッションを持つ人）の閲覧も PV に数えるか。既定は数えない。
 	CountStaffViews bool
-	// Location は PV の日次集計（ダッシュボードの「本日」・推移の日付の区切り）に使うタイムゾーン。
-	// 省略すると管理画面の表示と同じ日本時間（JST）。Analytics を渡すときは同じタイムゾーンで作る。
+	// Location はサイトのタイムゾーン。管理画面の日時の表示（formatTime・formatTimePtr）・予約の入力欄と、PV の日次集計
+	// （ダッシュボードの「本日」・推移の日付の区切り）に使う。省略すると日本時間（JST）。Analytics を渡すときは同じ
+	// タイムゾーンで作る。
 	Location *time.Location
 	// MCPAllowedOrigins は MCP サーバー（MCPAPIPath）へのブラウザからの要求で許可するオリジン。
 	// 同じホストからの要求と、Origin ヘッダーの無い要求（CLI・エディタ）は常に許可する。
@@ -349,6 +350,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.Location == nil {
+		cfg.Location = jst
+	}
 	if cfg.SyncPublicKey != nil {
 		if len(cfg.SyncPublicKey) != ed25519.PublicKeySize {
 			return nil, fmt.Errorf("server: sync public key: %w", auth.ErrInvalidKey)
@@ -454,7 +458,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("server: load themes: %w", err)
 	}
 
-	r, err := newRenderer(templates.FS)
+	r, err := newRenderer(templates.FS, cfg.Location)
 	if err != nil {
 		return nil, fmt.Errorf("server: %w", err)
 	}
@@ -514,12 +518,9 @@ func New(cfg Config) (*Server, error) {
 		echo:       e,
 		db:         cfg.DB,
 		cfg:        cfg,
-		articles:   article.NewService(cfg.DB, article.WithReservedSlugs(reservedSlugs...)),
-		locker:     lock.NewLocker(cfg.DB, cfg.LockTTL),
 		search:     idx,
 		ownsSearch: ownsSearch,
 		redirects:  newRedirectCache(cfg.DB, redirectCacheTTL),
-		revisions:  revision.NewService(cfg.DB),
 		themes:     themes,
 		ragIndexer: newRAGIndexer(),
 		startedAt:  time.Now(),
@@ -529,6 +530,12 @@ func New(cfg Config) (*Server, error) {
 		allowedHosts: allowedHosts,
 		proxies:      proxies,
 	}
+	// 記事・編集ロック・リビジョン・検索・回数の制限・MCP は、どれもサーバーの時計（s.now）で今の時刻を決める。実時間
+	// （time.Now）が混ざると、時計を差し替えたとき（予約の公開・ロックの失効・トークンの期限）に画面と保存の判定が食い違う。
+	s.articles = article.NewService(cfg.DB, article.WithReservedSlugs(reservedSlugs...), article.WithNow(s.now))
+	s.locker = lock.NewLocker(cfg.DB, cfg.LockTTL, lock.WithNow(s.now))
+	s.revisions = revision.NewService(cfg.DB, revision.WithNow(s.now))
+	idx.SetNow(s.now)
 	s.related = newRelatedCache(relatedCacheTTL, s.now)
 	s.cloudflareCache = analytics.NewCloudflareCache(analytics.CloudflareCacheTTL, analytics.CloudflareFailureTTL, s.now)
 	s.setBasicAuth(basicAuth)
@@ -540,15 +547,16 @@ func New(cfg Config) (*Server, error) {
 	if cfg.BaseURL != "" {
 		allowedOrigins = append([]string{cfg.BaseURL}, allowedOrigins...)
 	}
-	s.oauth = mcp.NewOAuthStore(cfg.DB)
-	s.oauthLimits = newOAuthRateLimits(proxies)
+	s.oauth = mcp.NewOAuthStore(cfg.DB, s.now)
+	s.oauthLimits = newOAuthRateLimits(proxies, s.now)
 	s.oauthLogins = newOAuthLoginStore()
 	s.mcp, err = mcp.New(mcp.Config{
 		DB:       cfg.DB,
 		BasePath: cfg.MCPAPIPath,
 		// 同期 API のトークン（招待）で作られたユーザー（公開サーバーで確認コードから許可した連携・PC から発行した
 		// トークン）は、元の招待が取り消された・期限が切れたら使えなくする（syncAwareTokenStore）。
-		Tokens: &syncAwareTokenStore{db: cfg.DB, inner: mcp.NewDBTokenStore(cfg.DB), now: s.now},
+		Tokens: &syncAwareTokenStore{db: cfg.DB, inner: mcp.NewDBTokenStore(cfg.DB, s.now), now: s.now},
+		Now:    s.now,
 		Search: idx,
 		RAG:    cfg.RAG,
 		AI:     cfg.AI,
@@ -1192,6 +1200,16 @@ type accessDeniedData struct {
 func (s *Server) httpErrorHandler(err error, c echo.Context) {
 	var he *echo.HTTPError
 	r := c.Request()
+	// 表示言語の分からない深い処理（公開サーバーへ送る画像の検査など）が返した利用者向けの誤り（localizedError）は、
+	// この要求の表示言語の文言にして返す。
+	var le *localizedError
+	if errors.As(err, &he) {
+		if msgErr, ok := he.Message.(error); ok && errors.As(msgErr, &le) {
+			localized := *he
+			localized.Message = le.text(string(language(c)))
+			he, err = &localized, &localized
+		}
+	}
 	if !c.Response().Committed && errors.As(err, &he) && (he.Code == http.StatusForbidden || he.Code == http.StatusUnauthorized) &&
 		isAdminPath(r.URL.Path) {
 		s.adminDenied(he, c)

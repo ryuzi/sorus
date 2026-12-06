@@ -150,7 +150,7 @@ func (s *Server) newTools() []*tool {
 					"下書き（draft）はタイトル・本文・抜粋も含めてそのまま保存します（管理画面と同じく、他の執筆者の下書きも対象）。保存のたびに版（リビジョン）が記録され、人が版の履歴から戻せます。" +
 					"公開中・予約中・校閲待ちの記事では、タイトル・本文・抜粋・アイキャッチ画像の変更を記事をすぐには変えずに「変更案」として預かり（needs_confirmation: true）、" +
 					s.proposalReviewNote() +
-					"同じ記事に新しい案を送ると前の案は置き換わります（変えたい項目はまとめて1回で送ってください）。" +
+					"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります（変えたい項目はまとめて1回で送ってください）。" +
 					"公開中・予約中・校閲待ちの記事のスラッグ・カテゴリ・親・種類・並び順・言語は変えられません（URL や置き場所が変わるため）。" +
 					"他のユーザーが管理画面で編集中・PC の SORUS で編集中の記事は更新できません。この道具では公開しません。",
 				InputSchema: objectSchema(map[string]any{
@@ -400,16 +400,16 @@ func canSeeAll(user *auth.User) bool { return roleRank(user.Role) >= roleRank(au
 func inTeam(user *auth.User) bool { return roleRank(user.Role) >= roleRank(auth.RoleWriter) }
 
 // visible は user が記事 a を閲覧できるかを返す。執筆チームの人はすべての記事、それ以外は読者に見えている記事だけ。
-func visible(user *auth.User, a *article.Article) bool {
-	return inTeam(user) || article.IsVisible(a, time.Now())
+func (s *Server) visible(user *auth.User, a *article.Article) bool {
+	return inTeam(user) || article.IsVisible(a, s.now())
 }
 
 // visibilityCond は visible と同じ条件の SQL（articles の別名 a）と引数を返す。条件が無ければ空文字。
-func visibilityCond(user *auth.User) (string, []any) {
+func (s *Server) visibilityCond(user *auth.User) (string, []any) {
 	if inTeam(user) {
 		return "", nil
 	}
-	return "(" + article.VisibleCondition + ")", []any{article.StatusPublished, time.Now().UTC()}
+	return "(" + article.VisibleCondition + ")", []any{article.StatusPublished, s.now().UTC()}
 }
 
 func errArticleNotFound(id string) error {
@@ -430,7 +430,7 @@ func (s *Server) loadArticle(user *auth.User, id, slug string) (*article.Article
 	default:
 		return nil, toolErrorf("article_id か slug を指定してください")
 	}
-	if errors.Is(err, article.ErrNotFound) || (err == nil && !visible(user, a)) {
+	if errors.Is(err, article.ErrNotFound) || (err == nil && !s.visible(user, a)) {
 		return nil, errArticleNotFound(key)
 	}
 	return a, err
@@ -499,7 +499,7 @@ func (s *Server) queryArticlesOrdered(ctx context.Context, conds []string, args 
 	if err != nil {
 		return nil, fmt.Errorf("list articles: %w", err)
 	}
-	now := time.Now()
+	now := s.now()
 	for i := range rows {
 		rows[i].viewSchedule(now)
 	}
@@ -595,7 +595,7 @@ func (s *Server) toolListArticles(ctx context.Context, user *auth.User, raw json
 		conds, condArgs = append(conds, "a.status <> ?"), append(condArgs, article.StatusDeleted)
 	case article.StatusDraft, article.StatusReview, article.StatusScheduled, article.StatusPublished, article.StatusDeleted:
 		// scheduled は公開日時が未来の公開記事、published はそれを除いた公開記事（article.StatusCondition）。
-		cond, a := article.StatusCondition(st, time.Now().UTC())
+		cond, a := article.StatusCondition(st, s.now().UTC())
 		conds, condArgs = append(conds, cond), append(condArgs, a...)
 	default:
 		return nil, toolErrorf("status %q は不正です（all, draft, review, scheduled, published, deleted のいずれか）", args.Status)
@@ -607,7 +607,7 @@ func (s *Server) toolListArticles(ctx context.Context, user *auth.User, raw json
 	default:
 		return nil, toolErrorf("kind %q は不正です（all, post, page のいずれか）", args.Kind)
 	}
-	if cond, a := visibilityCond(user); cond != "" {
+	if cond, a := s.visibilityCond(user); cond != "" {
 		conds, condArgs = append(conds, cond), append(condArgs, a...)
 	}
 	if args.Mine {
@@ -718,7 +718,7 @@ func (s *Server) toolGetArticle(ctx context.Context, user *auth.User, raw json.R
 		ResourceURI:     articleURIPrefix + a.ID,
 	}
 	d.EditPath, _ = s.editLinks(a.ID)
-	if article.IsVisible(a, time.Now()) {
+	if article.IsVisible(a, s.now()) {
 		d.PublicPath = a.URL()
 	}
 	if a.SourceArticleID.Valid {
@@ -731,11 +731,11 @@ func (s *Server) toolGetArticle(ctx context.Context, user *auth.User, raw json.R
 				if tr.ID == a.ID {
 					continue
 				}
-				if !visible(user, &tr) {
+				if !s.visible(user, &tr) {
 					continue
 				}
 				u := ""
-				if article.IsVisible(&tr, time.Now()) {
+				if article.IsVisible(&tr, s.now()) {
 					u = tr.URL()
 				}
 				d.Translations = append(d.Translations, translationRef{
@@ -882,7 +882,7 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 			return s.proposeEdit(ctx, user, a, args, catID)
 		}
 		// 下書きは読者に見えず、版の履歴で戻せるため、文章の変更もそのまま保存する。
-		if err := checkWritable(user, a, checkEditable); err != nil {
+		if err := s.checkWritable(user, a, checkEditable); err != nil {
 			return nil, err
 		}
 		if err := checkHierarchy(a, args); err != nil {
@@ -899,9 +899,9 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 		}
 		if a.Status != article.StatusDraft {
 			return nil, toolErrorf("記事の状態が変わったため保存できませんでした（現在: %s）。cms_get_article で今の状態を確かめてから、もう一度送ってください",
-				article.ViewStatus(a, time.Now()))
+				article.ViewStatus(a, s.now()))
 		}
-		if err := checkWritable(user, a, checkEditable); err != nil {
+		if err := s.checkWritable(user, a, checkEditable); err != nil {
 			return nil, err
 		}
 		if err := checkHierarchy(a, args); err != nil {
@@ -1053,7 +1053,7 @@ func (s *Server) resolveParent(user *auth.User, id, slug *string) (*string, erro
 	}
 	p, err := s.articles.GetBySlug(key)
 	if errors.Is(err, article.ErrNotFound) ||
-		(err == nil && (p.Kind != article.KindPage || p.Status == article.StatusDeleted || !visible(user, p))) {
+		(err == nil && (p.Kind != article.KindPage || p.Status == article.StatusDeleted || !s.visible(user, p))) {
 		return nil, toolErrorf("親にする固定ページ %q が見つかりません。parent_slug には固定ページ（kind=page）のスラッグを指定してください", key)
 	}
 	if err != nil {
@@ -1086,10 +1086,10 @@ func checkHierarchy(a *article.Article, args saveDraftArgs) error {
 // 案にできるのはタイトル・本文・抜粋だけで、URL や置き場所が変わる項目（スラッグ・カテゴリ・親・種類・並び順など）の変更は断る。
 // 読者の見え方は、人が SORUS の編集画面で差分を確かめて保存するまで変わらない（反映できるのはその記事を保存できる人）。
 func (s *Server) proposeEdit(ctx context.Context, user *auth.User, a *article.Article, args saveDraftArgs, catID int64) (any, error) {
-	if err := checkWritable(user, a, checkProposable(s.cfg.PublicOnly)); err != nil {
+	if err := s.checkWritable(user, a, checkProposable(s.cfg.PublicOnly)); err != nil {
 		return nil, err
 	}
-	state := article.ViewStatus(a, time.Now())
+	state := article.ViewStatus(a, s.now())
 	changes := draftChanges(a, args, catID)
 	if fields := fixedFields(a, args, changes); len(fields) > 0 {
 		return nil, toolErrorf("%sの記事では %s を変えられません（URL や置き場所が変わり、読者に影響するため）。"+
@@ -1184,7 +1184,7 @@ func (s *Server) toolGetSiteContext(ctx context.Context, _ *auth.User, _ json.Ra
 	err := s.db.SelectContext(ctx, &recent, `SELECT a.id, a.title, a.slug, COALESCE(NULLIF(a.excerpt, ''), '') AS summary,
 		COALESCE(c.name, '') AS category, a.published_at FROM articles a LEFT JOIN categories c ON c.id = a.category_id
 		WHERE `+article.VisibleCondition+`
-		ORDER BY julianday(a.published_at) DESC, a.id LIMIT 10`, article.StatusPublished, time.Now().UTC())
+		ORDER BY julianday(a.published_at) DESC, a.id LIMIT 10`, article.StatusPublished, s.now().UTC())
 	if err != nil {
 		return nil, fmt.Errorf("list recent site articles: %w", err)
 	}
@@ -1378,8 +1378,8 @@ func (s *Server) toolSubmitForReview(ctx context.Context, user *auth.User, raw j
 	submitted := false
 	defer func() { release(submitted) }()
 
-	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?, updated_at = ? WHERE id = ? AND status = ?`,
-		article.StatusReview, time.Now().UTC(), id, article.StatusDraft)
+	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?, updated_at = ?, version = version + 1 WHERE id = ? AND status = ?`,
+		article.StatusReview, s.now().UTC(), id, article.StatusDraft)
 	if err != nil {
 		return nil, fmt.Errorf("submit for review: %w", err)
 	}
@@ -1419,7 +1419,7 @@ func (s *Server) insertComment(ctx context.Context, articleID, userID, text stri
 		return fmt.Errorf("generate comment id: %w", err)
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO article_comments (id, article_id, user_id, content, created_at)
-		VALUES (?, ?, ?, ?, ?)`, hex.EncodeToString(b), articleID, userID, text, time.Now().UTC())
+		VALUES (?, ?, ?, ?, ?)`, hex.EncodeToString(b), articleID, userID, text, s.now().UTC())
 	if err != nil {
 		return fmt.Errorf("insert comment: %w", err)
 	}
@@ -1784,7 +1784,7 @@ func (s *Server) listResources(ctx context.Context, user *auth.User, cursor stri
 		})
 	}
 	conds, args := []string{"a.status <> ?"}, []any{article.StatusDeleted}
-	if cond, a := visibilityCond(user); cond != "" {
+	if cond, a := s.visibilityCond(user); cond != "" {
 		conds, args = append(conds, cond), append(args, a...)
 	}
 	rows, err := s.queryArticles(ctx, conds, args, resourcesPageSize+1, offset)
@@ -1884,7 +1884,7 @@ func (s *Server) listCategories(ctx context.Context) ([]categoryRow, error) {
 	cats := []categoryRow{}
 	err := s.db.SelectContext(ctx, &cats, `SELECT c.id, c.name, c.slug, c.description,
 			(SELECT COUNT(*) FROM articles a WHERE a.category_id = c.id AND `+article.VisibleCondition+`) AS published_articles
-		FROM categories c ORDER BY c.id`, article.StatusPublished, time.Now().UTC())
+		FROM categories c ORDER BY c.id`, article.StatusPublished, s.now().UTC())
 	if err != nil {
 		return nil, fmt.Errorf("list categories: %w", err)
 	}

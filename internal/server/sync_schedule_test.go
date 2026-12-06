@@ -369,7 +369,7 @@ func TestScheduleTimeText(t *testing.T) {
 		{time.Date(2026, 11, 3, 9, 0, 0, 0, jst), i18n.EN, "Nov 3, 9:00"},
 		{time.Date(2027, 1, 2, 18, 30, 0, 0, jst), i18n.EN, "Jan 2, 2027, 18:30"},
 	} {
-		if got := scheduleTimeText(tc.lang, tc.at, now); got != tc.want {
+		if got := scheduleTimeText(tc.lang, jst, tc.at, now); got != tc.want {
 			t.Errorf("scheduleTimeText(%s, %v) = %q, want %q", tc.lang, tc.at, got, tc.want)
 		}
 	}
@@ -379,10 +379,63 @@ func TestScheduleTimeText(t *testing.T) {
 		{time.Date(2026, 11, 1, 10, 56, 0, 0, jst), time.Date(2026, 11, 1, 12, 0, 0, 0, jst)},
 		{time.Date(2026, 11, 1, 23, 58, 0, 0, jst), time.Date(2026, 11, 2, 1, 0, 0, 0, jst)},
 	} {
-		if got := defaultScheduleAt(tc.now); !got.Equal(tc.want) {
+		if got := defaultScheduleAt(tc.now, jst); !got.Equal(tc.want) {
 			t.Errorf("defaultScheduleAt(%v) = %v, want %v", tc.now, got.In(jst), tc.want)
 		}
 	}
+	// サイトのタイムゾーンが UTC との差が時間単位でない（インドは +5:30）ときも、そのタイムゾーンの日時と正時で出す。
+	ist := time.FixedZone("IST", 5*60*60+30*60)
+	if got := scheduleTimeText(i18n.JA, ist, time.Date(2026, 11, 3, 3, 30, 0, 0, time.UTC), now); got != "11月3日 9:00" {
+		t.Errorf("scheduleTimeText in IST = %q, want 11月3日 9:00", got)
+	}
+	if got, want := defaultScheduleAt(time.Date(2026, 11, 1, 10, 0, 0, 0, ist), ist), time.Date(2026, 11, 1, 11, 0, 0, 0, ist); !got.Equal(want) {
+		t.Errorf("defaultScheduleAt in IST = %v, want %v", got.In(ist), want)
+	}
+}
+
+// 公開サーバーの予約は、記事の予約と同じくサイトのタイムゾーン（Config.Location）で選び、表示する。日本時間に固定すると、
+// 日本以外のタイムゾーンのサイトでは、入力欄の見出し・初期値と、実際に予約される日時が食い違う。
+func TestRemoteScheduleFollowsSiteTimeZone(t *testing.T) {
+	est := time.FixedZone("EST", -5*60*60)
+	env := &remoteEnv{local: newTestEnvWith(t, Config{Location: est}, nil), remote: newSyncEnv(t)}
+	now := time.Date(2026, 11, 1, 10, 0, 0, 0, est)
+	env.local.setClock(now)
+	env.remote.setClock(now)
+	env.configure("sato", auth.RoleEditor)
+	submitted := decodeSync[SyncSubmitResponse](t, env.remote.call(env.remote.token("tanaka", auth.RoleWriter), submitRequest(SyncArticle{
+		Title: "冬の演奏会", Slug: "winter-concert-est", ContentMarkdown: "演奏会の案内。",
+	})))
+	id := submitted.Article.ID
+	editor := env.local.loggedIn(chief)
+
+	var list remotePendingList
+	expectStatus(t, editor.getJSON("/admin/remote/pending", &list), http.StatusOK)
+	if want := (remoteScheduleView{Available: true, Default: "2026-11-01T11:00", Min: "2026-11-01T10:01"}); list.Schedule != want {
+		t.Errorf("schedule = %+v, want %+v (in the site time zone)", list.Schedule, want)
+	}
+	inbox := editor.get("/admin/manuscripts").Body
+	expectContains(t, inbox, "公開する日時（EST）", `value="2026-11-01T11:00"`)
+	expectNotContains(t, inbox, "日本時間")
+	en := env.local.loggedIn(chief)
+	en.useEnglish()
+	expectContains(t, en.get("/admin/manuscripts").Body, "Publish date and time (EST)")
+
+	var scheduled struct {
+		PublishAt time.Time `json:"publish_at"`
+		Label     string    `json:"label"`
+	}
+	expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/schedule", url.Values{
+		"publish_at":      {"2026-11-03T09:00"},
+		"base_updated_at": {env.remote.mustGetArticle(id).UpdatedAt.Format(time.RFC3339Nano)},
+	}, &scheduled), http.StatusOK)
+	wantAt := time.Date(2026, 11, 3, 14, 0, 0, 0, time.UTC) // EST の 11月3日 9:00
+	if !scheduled.PublishAt.Equal(wantAt) || scheduled.Label != "予約: 11月3日 9:00" {
+		t.Errorf("schedule = %+v, want publish_at %v labelled in EST", scheduled, wantAt)
+	}
+	if a := env.remote.mustGetArticle(id); a.PublishedAt == nil || !a.PublishedAt.Equal(wantAt) {
+		t.Fatalf("remote published_at = %v, want %v", a.PublishedAt, wantAt)
+	}
+
 }
 
 // remotePendingList は /admin/remote/pending の応答。
@@ -393,8 +446,8 @@ type remotePendingList struct {
 	Schedule  remoteScheduleView    `json:"schedule"`
 }
 
-// 予約に対応した公開サーバーでは、「届いた原稿」と「公開サーバー」の一覧に「日時を決めて予約」を出し、日本時間で選んだ
-// 日時を UTC にして予約する。予約中の記事は「予約: 11月3日 9:00」と「予約を取り消す」つきで並び、取り消すと校閲待ちに戻る。
+// 予約に対応した公開サーバーでは、「届いた原稿」と「公開サーバー」の一覧に「日時を決めて予約」を出し、サイトのタイムゾーン
+// （既定は日本時間）で選んだ日時を UTC にして予約する。予約中の記事は「予約: 11月3日 9:00」と「予約を取り消す」つきで並び、取り消すと校閲待ちに戻る。
 // 予約と取り消しは CSRF トークンの無い要求を断る。
 func TestRemoteScheduleFromDesktop(t *testing.T) {
 	env := newRemoteEnv(t)
@@ -535,7 +588,7 @@ func TestRemoteSchedulePartials(t *testing.T) {
 	if err := env.server.echo.Renderer.Render(&buf, "remote_pending_panel", page{Lang: "en"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	expectContains(t, buf.String(), "Schedule for this time", "Scheduled on the public server", "Cancel schedule")
+	expectContains(t, buf.String(), "Schedule for this time", "Scheduled on the publish server", "Cancel schedule")
 
 	res := env.newClient().get("/static/js/remote_sync.js")
 	expectStatus(t, res, http.StatusOK)

@@ -247,6 +247,8 @@ type Service struct {
 	db *sqlx.DB
 	// reserved は固定の予約語に加えてページのスラッグに使えない語（小文字）。
 	reserved map[string]bool
+	// now は更新日時・公開日時・読者に見えるかの判定に使う時計（WithNow）。並行して呼び出される。
+	now func() time.Time
 }
 
 // Option は NewService の設定。
@@ -268,10 +270,20 @@ func WithReservedSlugs(words ...string) Option {
 	}
 }
 
+// WithNow は now を、更新日時・公開日時・読者に見えるかの判定に使う時計にする（サーバーの時計と揃えるため）。
+// 並行して呼び出される関数を渡すこと。nil なら time.Now を使う。
+func WithNow(now func() time.Time) Option {
+	return func(s *Service) {
+		if now != nil {
+			s.now = now
+		}
+	}
+}
+
 // NewService は db を使う Service を返す。db は database.Migrate 適用済みであること。
-// opts を省略すると、ページのスラッグは固定の予約語（IsReservedPageSlug）だけを拒否する。
+// opts を省略すると、ページのスラッグは固定の予約語（IsReservedPageSlug）だけを拒否し、時計は time.Now を使う。
 func NewService(db *sqlx.DB, opts ...Option) *Service {
-	s := &Service{db: db}
+	s := &Service{db: db, now: time.Now}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -297,7 +309,9 @@ func (s *Service) IsReservedPageSlug(slug string) bool {
 // ErrInvalidParent（ErrInvalid を兼ねる）を返す。子ページのあるページを記事に変えると ErrHasChildPages を返す。
 // 作成時の Version は 1。以後の保存で 1 増やし、AuthorID と CreatedAt は維持する。
 // LastEditedBy には呼び出し側が編集者の ID を渡す。作成時に省略した場合は作成者とする。
-// 成功すると a に保存後の値（ID、Slug、ContentHTML、日時など）を反映する。失敗時は a を変更しない。
+// 編集ロックの列（locked_by・locked_at）は作成時だけ a の値で入れ、更新では書き換えない。ロックは lock.Locker だけが変え、
+// ロックを獲得する前に読んだ記事を保存しても、その間に獲得・解除されたロックを古い値で巻き戻さない。
+// 成功すると a に保存後の値（ID、Slug、ContentHTML、日時、保存済みのロックの列など）を反映する。失敗時は a を変更しない。
 func (s *Service) Save(a *Article) error {
 	return s.save(context.Background(), a, false, false, nil, nil, nil)
 }
@@ -307,7 +321,8 @@ func (s *Service) Save(a *Article) error {
 // ErrChanged を返す。読み込んだ後に別の要求が記事を公開・保存していたら、古い内容で上書きしないために使う。
 // 要更新の印は、原文の保存が翻訳の updated_at を変えずに立てる（MarkTranslationsOutdated）ため版に含め、印が立つ前に読んだ翻訳の
 // 保存が、その印を消さないようにする。
-// inTx が nil でなければ、同じトランザクションの中で、版を確かめた後・書き込む前に呼ぶ（書き換える前の版を記録するなど）。
+// inTx が nil でなければ、同じトランザクションの中で、版を確かめた後・書き込む前に呼ぶ（編集ロックの保持を確かめる
+// lock.Locker.RequireHeldIn、書き換える前の版を記録するなど）。
 // inTx がエラーを返したら何も書き込まずにそのエラーを返し、書き込みに失敗したら inTx の書いたものも残さない。
 func (s *Service) SaveIfUnchanged(a, read *Article, inTx TxHook) error {
 	return s.save(context.Background(), a, false, false, read.storedVersion(), inTx, nil)
@@ -415,7 +430,7 @@ func (s *Service) save(ctx context.Context, a *Article, createOnly, exact bool, 
 		return fmt.Errorf("%w: %w: %q", ErrInvalid, ErrReservedSlug, base)
 	}
 
-	now := time.Now().UTC()
+	now := s.now().UTC()
 	next.UpdatedAt = now
 	if !exact && next.Status == StatusPublished && next.PublishedAt == nil {
 		next.PublishedAt = &now
@@ -527,8 +542,8 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 	if exists {
 		query = `UPDATE articles SET title = :title, slug = :slug, content_markdown = :content_markdown,
 			content_html = :content_html, excerpt = :excerpt, featured_image_url = :featured_image_url,
-			last_edited_by = :last_edited_by, version = version + 1, category_id = :category_id, status = :status, locked_by = :locked_by,
-			locked_at = :locked_at, published_at = :published_at, updated_at = :updated_at,
+			last_edited_by = :last_edited_by, version = version + 1, category_id = :category_id, status = :status,
+			published_at = :published_at, updated_at = :updated_at,
 			doi = :doi, journal_name = :journal_name,
 			conference_name = :conference_name, co_authors = :co_authors, kind = :kind,
 			lang = :lang, translation_group_id = :translation_group_id,
@@ -541,11 +556,11 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 			return err
 		}
 	}
-	q, args, err := sqlx.Named(query+" RETURNING author_id, version", a)
+	q, args, err := sqlx.Named(query+" RETURNING author_id, version, locked_by, locked_at", a)
 	if err != nil {
 		return fmt.Errorf("bind: %w", err)
 	}
-	if err := conn.QueryRowxContext(ctx, conn.Rebind(q), args...).Scan(&a.AuthorID, &a.Version); err != nil {
+	if err := conn.QueryRowxContext(ctx, conn.Rebind(q), args...).Scan(&a.AuthorID, &a.Version, &a.LockedBy, &a.LockedAt); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
 
@@ -693,7 +708,7 @@ func (s *Service) ReassignAuthor(ctx context.Context, fromUserID, toUserID strin
 // SoftDelete は記事を論理削除 (status = 'deleted') する。予約中の記事の未来の公開日時は、Save と同じく消す。
 // 削除済みの記事に対しても成功する。存在しなければ ErrNotFound を返す。
 func (s *Service) SoftDelete(id string) error {
-	now := time.Now().UTC()
+	now := s.now().UTC()
 	res, err := s.db.Exec(`UPDATE articles SET status = ?, updated_at = ?, version = version + 1,
 			published_at = CASE WHEN julianday(published_at) > julianday(?) THEN NULL ELSE published_at END
 		WHERE id = ?`, StatusDeleted, now, now, id)
@@ -724,7 +739,7 @@ type PurgeResult struct {
 // ErrRestoreConflict を返す。
 func (s *Service) RestoreFromTrash(id string) error {
 	res, err := s.db.Exec(`UPDATE articles SET status = ?, updated_at = ?, version = version + 1 WHERE id = ? AND status = ?`,
-		StatusDraft, time.Now().UTC(), id, StatusDeleted)
+		StatusDraft, s.now().UTC(), id, StatusDeleted)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return fmt.Errorf("article: restore: %w", ErrRestoreConflict)
@@ -787,7 +802,7 @@ func (s *Service) EmptyTrash() (PurgeResult, error) {
 
 // PurgeExpiredTrash はゴミ箱に入れてから olderThan 以上たった記事を物理削除する。自動削除は TrashRetention を渡す。
 func (s *Service) PurgeExpiredTrash(olderThan time.Duration) (PurgeResult, error) {
-	return s.PurgeTrashBefore(time.Now().UTC().Add(-olderThan))
+	return s.PurgeTrashBefore(s.now().UTC().Add(-olderThan))
 }
 
 // PurgeTrashBefore は cutoff 以前にゴミ箱に入れた記事を物理削除する。ゴミ箱に入れた日時は、ゴミ箱の記事の
@@ -862,7 +877,7 @@ func (s *Service) ListPublished(limit, offset int) ([]*Article, error) {
 	err := s.db.Select(&articles, `SELECT `+columns+` FROM articles a
 		WHERE a.kind = ? AND `+VisibleCondition+`
 		ORDER BY julianday(a.published_at) DESC, a.id
-		LIMIT ? OFFSET ?`, KindPost, StatusPublished, time.Now().UTC(), limit, offset)
+		LIMIT ? OFFSET ?`, KindPost, StatusPublished, s.now().UTC(), limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("article: list published: %w", err)
 	}

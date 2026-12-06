@@ -288,6 +288,8 @@ func TestServerExport_ReportsLeftoverImages(t *testing.T) {
 	writeTestFile(t, filepath.Join(out, "uploads", "draft-1200.webp"), "previously exported image")
 	writeTestFile(t, filepath.Join(out, "uploads", "old", "note.txt"), "利用者のメモ")
 	writeTestFile(t, filepath.Join(out, "uploads", "pub-800.webp"), "stale content")
+	// 前回の書き出しなので、印がある（印の無いフォルダは Clean の書き出しで入れ替えられない）。
+	writeTestFile(t, filepath.Join(out, exportMarkerFile), "marker")
 
 	rep, err := env.server.Export(context.Background(), ExportOptions{OutDir: out})
 	if err != nil {

@@ -59,6 +59,30 @@ func TestUsersListShowsAllUsers(t *testing.T) {
 	expectContains(t, res.Body, `action="/admin/users/`+studentA.ID+`/delete"`)
 }
 
+// 権限の <select> は選んだだけでは送らない。行ごとの「変更」ボタンで送り、管理者にする・外すときだけ確認の文を持つ。
+// 画面の操作は onclick= / onchange= ではなく data 属性（static/js/admin.js が委譲）で行う。
+func TestUsersRoleChangeNeedsExplicitButton(t *testing.T) {
+	env := newTestEnv(t)
+	res := env.loggedIn(admin).get("/admin/users")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body,
+		`id="add-user-open" data-dialog-open="add-user-modal"`,
+		`data-dialog-open="password-modal-`+studentA.ID+`"`,
+		`aria-label="`+studentA.Username+` の権限"`,
+		`aria-label="`+studentA.Username+` の権限を変更"`,
+		`data-confirm-enter="「`+studentA.Username+`」を管理者にします。`,
+		`data-confirm-leave="「`+admin.Username+`」を管理者から外します。`)
+	// 管理者から外す確認は、いま管理者のユーザー（admin）の行だけが持つ（ライター・編集者の2つの選択肢に付く）。
+	if got := strings.Count(res.Body, `data-confirm-leave=`); got != 2 {
+		t.Errorf("data-confirm-leave appears %d times, want 2 (the admin row only)", got)
+	}
+	for _, bad := range []string{"onchange=", "onclick=", "onsubmit=", "this.form.submit()"} {
+		if strings.Contains(res.Body, bad) {
+			t.Errorf("users page still contains inline handler %q", bad)
+		}
+	}
+}
+
 func TestUserCreate(t *testing.T) {
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)

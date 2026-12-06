@@ -84,7 +84,7 @@ func (s *Server) handleRemoteResolveProposal(c echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	req := SyncRequest{Action: SyncActionResolveProposal, ArticleID: id, ProposalAction: action,
-		ProposalID: strings.TrimSpace(params["proposal_id"]), Force: remoteFlag(c, "force"), ClientID: s.remoteClientID(ctx)}
+		ProposalID: strings.TrimSpace(params["proposal_id"]), Force: canTakeoverCheckout(c, currentUser(c)), ClientID: s.remoteClientID(ctx)}
 	var before *SyncPendingArticle
 	if action == SyncProposalAccept {
 		req.BaseVersion = strings.TrimSpace(params["base_version"])

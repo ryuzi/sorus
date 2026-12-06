@@ -304,8 +304,8 @@ func (s *Server) handleManuscriptInbox(c echo.Context) error {
 					}
 				}
 			}
-			data.Scheduled = remoteScheduledItems(lang, queue.scheduled, s.now())
-			data.Schedule = remoteScheduleViewFor(ctx, lang, s.loadRemoteConfig(), s.now)
+			data.Scheduled = s.remoteScheduledItems(lang, queue.scheduled)
+			data.Schedule = s.remoteScheduleViewFor(ctx, s.loadRemoteConfig())
 			data.HasMore = queue.hasMore
 		}
 		newestFirst := func(a, b inboxItem) int { return b.ArrivedAt.Compare(a.ArrivedAt) }

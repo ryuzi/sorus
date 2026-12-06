@@ -3,9 +3,9 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +25,7 @@ import (
 const remoteJoinTimeout = 20 * time.Second
 
 func init() {
-	flashMessages["remote_joined"] = "公開サーバーに参加しました"
+	registerFlash("remote_joined")
 }
 
 // remoteRole はロールを、参加する人に見せる言葉にしたもの。
@@ -34,81 +34,41 @@ type remoteRole struct {
 	Description string
 }
 
-// remoteRoleWords はロールごとの言葉。
-var remoteRoleWords = map[auth.Role]remoteRole{
-	auth.RoleWriter: {"ライター", "記事を書いて公開サーバーへ提出できます"},
-	auth.RoleEditor: {"編集者", "記事の提出に加えて、届いた記事の校閲と公開ができます"},
-	auth.RoleAdmin:  {"サイト管理者", "記事の校閲と公開、サイト設定の反映、招待の発行と取り消しができます"},
-}
+// inviteRoles は招待で選べるロール。
+var inviteRoles = []auth.Role{auth.RoleWriter, auth.RoleEditor, auth.RoleAdmin}
 
-// remoteRoleWordsEN は remoteRoleWords の英語版（管理画面を英語で表示するとき）。
-var remoteRoleWordsEN = map[auth.Role]remoteRole{
-	auth.RoleWriter: {"Writer", "Can write articles and submit them to the publish server"},
-	auth.RoleEditor: {"Editor", "Can submit articles and also review and publish received articles"},
-	auth.RoleAdmin:  {"Site administrator", "Can review and publish articles, push site settings, and issue and revoke invites"},
-}
-
-// roleWordsFor は lang（ja・en）でのロールの言葉を返す。
+// roleWordsFor は lang（ja・en）でのロールの言葉を返す（辞書の remote_role_<ロール> と remote_role_<ロール>_desc）。
+// 招待に使わないロールは、ロールの名前をそのまま返す。
 func roleWordsFor(role auth.Role, lang string) remoteRole {
-	if i18n.Normalize(lang) == i18n.EN {
-		if w, ok := remoteRoleWordsEN[role]; ok {
-			return w
-		}
+	if !slices.Contains(inviteRoles, role) {
+		return remoteRole{Label: string(role)}
 	}
-	return roleWords(role)
+	key := "remote_role_" + string(role)
+	return remoteRole{Label: i18n.Translate(lang, key), Description: i18n.Translate(lang, key+"_desc")}
 }
 
-// formatDateFor は日付を lang（ja・en）の書き方にする。英語は 2006-01-02。
+// formatDateFor は日付を lang（ja・en）の書き方にする（辞書の remote_date_ymd。日本語は 2026年10月28日、英語は 2026-10-28）。
 func formatDateFor(t time.Time, lang string) string {
-	if i18n.Normalize(lang) == i18n.EN {
-		return t.In(jst).Format("2006-01-02")
-	}
-	return formatJapaneseDate(t)
-}
-
-// expiryTextFor は expiryText を lang（ja・en）の文にする。
-func expiryTextFor(exp, now time.Time, lang string) string {
-	if i18n.Normalize(lang) != i18n.EN {
-		return expiryText(exp, now)
-	}
-	if !now.Before(exp) {
-		return "Expired (was valid until " + formatDateFor(exp, lang) + ")"
-	}
-	e, n := exp.In(jst), now.In(jst)
-	days := int(time.Date(e.Year(), e.Month(), e.Day(), 0, 0, 0, 0, time.UTC).
-		Sub(time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, time.UTC)).Hours() / 24)
-	if days == 0 {
-		return "Until " + e.Format("15:04") + " today"
-	}
-	return fmt.Sprintf("Until %s (%d days left)", formatDateFor(exp, lang), days)
-}
-
-func roleWords(role auth.Role) remoteRole {
-	if w, ok := remoteRoleWords[role]; ok {
-		return w
-	}
-	return remoteRole{Label: string(role)}
-}
-
-// formatJapaneseDate は t を「2026年10月28日」の形で返す。
-func formatJapaneseDate(t time.Time) string {
 	t = t.In(jst)
-	return fmt.Sprintf("%d年%d月%d日", t.Year(), int(t.Month()), t.Day())
+	return i18n.Translate(lang, "remote_date_ymd", t.Year(), int(t.Month()), t.Day())
 }
 
-// expiryText は有効期限 exp を「2027年10月28日まで（あと365日）」の形で返す。日数は日本時間の暦の日付で数える。
-// 今日のうちに切れるなら「今日の 14:00 まで」、期限切れなら「期限切れ（…）」。
-func expiryText(exp, now time.Time) string {
+// expiryText は有効期限 exp を日本語で「2027年10月28日まで（あと365日）」の形で返す。expiryTextFor の日本語版。
+func expiryText(exp, now time.Time) string { return expiryTextFor(exp, now, string(i18n.JA)) }
+
+// expiryTextFor は有効期限 exp を lang（ja・en）で「2027年10月28日まで（あと365日）」の形で返す。日数は日本時間の暦の
+// 日付で数える。今日のうちに切れるなら「今日の 14:00 まで」、期限切れなら「期限切れ（…まで）」。
+func expiryTextFor(exp, now time.Time, lang string) string {
 	if !now.Before(exp) {
-		return "期限切れ（" + formatJapaneseDate(exp) + "まで）"
+		return i18n.Translate(lang, "remote_expiry_expired", formatDateFor(exp, lang))
 	}
 	e, n := exp.In(jst), now.In(jst)
 	days := int(time.Date(e.Year(), e.Month(), e.Day(), 0, 0, 0, 0, time.UTC).
 		Sub(time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, time.UTC)).Hours() / 24)
 	if days == 0 {
-		return "今日の " + e.Format("15:04") + " まで"
+		return i18n.Translate(lang, "remote_expiry_today", e.Format("15:04"))
 	}
-	return fmt.Sprintf("%sまで（あと%d日）", formatJapaneseDate(exp), days)
+	return i18n.Translate(lang, "remote_expiry_days", formatDateFor(exp, lang), days)
 }
 
 // pingRemote は公開サーバーに存在しない action を送り、トークンが受け入れられるかを確かめる。公開サーバーは
@@ -137,23 +97,24 @@ func (s *Server) handleRemoteJoin(c echo.Context) error {
 		return s.renderError(c, http.StatusUnprocessableEntity, "settings_remote", pageTitle(c, "settings_nav_publish"), msg, d)
 	}
 	if strings.TrimSpace(raw) == "" {
-		return fail("サイト管理者から受け取った招待コードを貼り付けてください")
+		return fail(localizedMessage(c, "remote_join_code_required"))
 	}
+	lang := string(language(c))
 	inv, err := DecodeInviteCode(raw)
 	if err != nil {
-		return fail(err.Error())
+		return fail(errorText(lang, err))
 	}
 	base, syncPath, err := normalizeRemoteURL(inv.URL)
 	if err != nil {
-		return fail(err.Error())
+		return fail(errorText(lang, err))
 	}
 	cfg := remoteConfig{URL: base, SyncPath: syncPath, Token: normalizeRemoteToken(inv.Token)}
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil {
-		return fail(err.Error())
+		return fail(errorText(lang, err))
 	}
 	if info.Expired {
-		return fail("この招待コードは有効期限が切れています。サイト管理者に新しい招待コードを発行してもらってください")
+		return fail(localizedMessage(c, "remote_join_code_expired"))
 	}
 
 	ctx, cancel := context.WithTimeout(c.Request().Context(), remoteJoinTimeout)
@@ -184,7 +145,7 @@ func (s *Server) requireRemoteAdmin(lang string) (remoteConfig, *remoteTokenInfo
 		return cfg, nil, err
 	}
 	// requireRemote でトークンを読めることは確かめてある。
-	info, err := parseRemoteToken(cfg.Token, time.Now())
+	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil {
 		return cfg, nil, err
 	}
@@ -206,57 +167,33 @@ type remoteTokenItem struct {
 	Current bool `json:"current"`
 }
 
-func newRemoteTokenItem(r SyncTokenRecord, now time.Time) remoteTokenItem {
+// newRemoteTokenItemFor は発行の記録 r を、画面にそのまま出せる言葉（lang は ja・en）にした表の1行にする。
+func newRemoteTokenItemFor(r SyncTokenRecord, now time.Time, lang string) remoteTokenItem {
+	t := func(key string, args ...any) string { return i18n.Translate(lang, key, args...) }
 	item := remoteTokenItem{
 		JTI:       r.JTI,
 		Subject:   r.Subject,
 		Role:      r.Role,
-		RoleLabel: roleWords(r.Role).Label,
-		IssuedAt:  formatJapaneseDate(r.IssuedAt),
-		ExpiresAt: formatJapaneseDate(r.ExpiresAt),
+		RoleLabel: roleWordsFor(r.Role, lang).Label,
+		IssuedAt:  formatDateFor(r.IssuedAt, lang),
+		ExpiresAt: formatDateFor(r.ExpiresAt, lang),
 		Current:   r.Current,
 	}
 	switch {
 	case r.RevokedAt != nil:
-		item.Status, item.StatusLabel = "revoked", "取り消し済み（"+formatJapaneseDate(*r.RevokedAt)+"）"
+		item.Status, item.StatusLabel = "revoked", t("remote_token_status_revoked", formatDateFor(*r.RevokedAt, lang))
 	case !now.Before(r.ExpiresAt):
-		item.Status, item.StatusLabel = "expired", "期限切れ"
+		item.Status, item.StatusLabel = "expired", t("remote_token_status_expired")
 	default:
-		item.Status, item.StatusLabel = "active", "使えます"
+		item.Status, item.StatusLabel = "active", t("remote_token_status_active")
 	}
 	switch r.IssuedVia {
 	case TokenIssuedViaAPI:
 		item.IssuedBy = r.IssuedBy
 	case TokenIssuedViaCLI:
-		item.IssuedBy = "サーバーで発行"
+		item.IssuedBy = t("remote_token_issued_cli")
 	default:
-		item.IssuedBy = "不明（使われたときに記録）"
-	}
-	return item
-}
-
-// newRemoteTokenItemFor は newRemoteTokenItem の表示用の文言を lang（ja・en）にする。
-func newRemoteTokenItemFor(r SyncTokenRecord, now time.Time, lang string) remoteTokenItem {
-	item := newRemoteTokenItem(r, now)
-	if i18n.Normalize(lang) != i18n.EN {
-		return item
-	}
-	item.RoleLabel = roleWordsFor(r.Role, lang).Label
-	item.IssuedAt, item.ExpiresAt = formatDateFor(r.IssuedAt, lang), formatDateFor(r.ExpiresAt, lang)
-	switch item.Status {
-	case "revoked":
-		item.StatusLabel = "Revoked (" + formatDateFor(*r.RevokedAt, lang) + ")"
-	case "expired":
-		item.StatusLabel = "Expired"
-	default:
-		item.StatusLabel = "Active"
-	}
-	switch r.IssuedVia {
-	case TokenIssuedViaAPI:
-	case TokenIssuedViaCLI:
-		item.IssuedBy = "Issued on the server"
-	default:
-		item.IssuedBy = "Unknown (recorded when used)"
+		item.IssuedBy = t("remote_token_issued_unknown")
 	}
 	return item
 }
@@ -271,7 +208,7 @@ func (s *Server) handleRemoteTokens(c echo.Context) error {
 	if err := callRemote(c.Request().Context(), cfg, SyncRequest{Action: SyncActionListTokens}, &out); err != nil {
 		return remoteFailure(c, err)
 	}
-	now := time.Now()
+	now := s.now()
 	items := make([]remoteTokenItem, 0, len(out.Tokens))
 	for _, r := range out.Tokens {
 		items = append(items, newRemoteTokenItemFor(r, now, string(language(c))))
@@ -290,15 +227,15 @@ func (s *Server) handleRemoteInvite(c echo.Context) error {
 	}
 	name := strings.TrimSpace(c.FormValue("name"))
 	if name == "" {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "招待する人の名前を入力してください")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "remote_invite_name_required"))
 	}
 	role := auth.Role(c.FormValue("role"))
-	if _, ok := remoteRoleWords[role]; !ok {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "招待する人の立場を選んでください")
+	if !slices.Contains(inviteRoles, role) {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "remote_invite_role_required"))
 	}
 	days, err := strconv.Atoi(strings.TrimSpace(c.FormValue("ttl_days")))
 	if err != nil || days < 1 || days > maxInviteTTLDays {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("有効期間は1日から%d日までで選んでください", maxInviteTTLDays))
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessagef(c, "remote_invite_ttl", maxInviteTTLDays))
 	}
 	var out SyncIssueInviteResponse
 	req := SyncRequest{Action: SyncActionIssueInvite, Role: string(role), Subject: name, TTLDays: days}
@@ -307,15 +244,11 @@ func (s *Server) handleRemoteInvite(c echo.Context) error {
 	}
 	// 古い公開サーバーなど、招待コードとして読めない応答は渡さない。
 	if _, err := DecodeInviteCode(out.InviteCode); err != nil {
-		return c.JSON(http.StatusBadGateway, map[string]any{"message": "公開サーバーから正しい招待コードを受け取れませんでした。公開サーバーの SORUS を更新してください"})
+		return c.JSON(http.StatusBadGateway, map[string]any{"message": localizedMessage(c, "remote_invite_bad_response")})
 	}
 	lang := string(language(c))
-	msg := fmt.Sprintf("%sさん（%s）の招待コードを作りました", out.Subject, roleWords(out.Role).Label)
-	if i18n.Normalize(lang) == i18n.EN {
-		msg = fmt.Sprintf("Created an invite code for %s (%s)", out.Subject, roleWordsFor(out.Role, lang).Label)
-	}
 	return c.JSON(http.StatusOK, map[string]any{
-		"message":     msg,
+		"message":     i18n.Translate(lang, "remote_invite_created", out.Subject, roleWordsFor(out.Role, lang).Label),
 		"invite_code": out.InviteCode,
 		"jti":         out.JTI,
 		"sub":         out.Subject,
@@ -329,7 +262,7 @@ func (s *Server) handleRemoteInvite(c echo.Context) error {
 func (s *Server) handleRemoteRevoke(c echo.Context) error {
 	jti := c.Param("jti")
 	if !auth.ValidTokenID(jti) {
-		return echo.NewHTTPError(http.StatusBadRequest, "取り消す招待の指定が正しくありません")
+		return echo.NewHTTPError(http.StatusBadRequest, localizedMessage(c, "remote_revoke_invalid"))
 	}
 	cfg, info, err := s.requireRemoteAdmin(string(language(c)))
 	if err != nil {
@@ -338,7 +271,7 @@ func (s *Server) handleRemoteRevoke(c echo.Context) error {
 	self := jti == info.ID
 	confirmSelf := c.FormValue("confirm_self") != ""
 	if self && !confirmSelf {
-		return echo.NewHTTPError(http.StatusConflict, "このアプリが使っている招待です。取り消すと公開サーバーに接続できなくなります")
+		return echo.NewHTTPError(http.StatusConflict, localizedMessage(c, "remote_revoke_self_confirm"))
 	}
 	var out SyncRevokeTokenResponse
 	req := SyncRequest{Action: SyncActionRevokeToken, JTI: jti, ConfirmSelf: self && confirmSelf}
@@ -346,19 +279,13 @@ func (s *Server) handleRemoteRevoke(c echo.Context) error {
 		return remoteFailure(c, err)
 	}
 	lang := string(language(c))
-	msg := fmt.Sprintf("%sさんの招待を取り消しました。この招待ではもう公開サーバーに接続できません", out.Token.Subject)
+	msg := i18n.Translate(lang, "remote_revoked", out.Token.Subject)
 	if self {
-		msg = "このアプリが使っていた招待を取り消しました。公開サーバーに接続し直すには、新しい招待コードを用意して、" + InviteJoinHint
-	}
-	if i18n.Normalize(lang) == i18n.EN {
-		msg = fmt.Sprintf("Revoked the invite for %s. It can no longer be used to connect to the publish server.", out.Token.Subject)
-		if self {
-			msg = "Revoked the invite this app was using. To reconnect to the publish server, get a new invite code and join again under Settings → Publishing → Connect to a publish server."
-		}
+		msg = i18n.Translate(lang, "remote_revoked_self", i18n.Translate(lang, "invite_join_hint"))
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"message": msg,
-		"token":   newRemoteTokenItemFor(out.Token, time.Now(), lang),
+		"token":   newRemoteTokenItemFor(out.Token, s.now(), lang),
 	})
 }
 

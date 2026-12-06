@@ -104,7 +104,7 @@ func TestRemoteBulkSync(t *testing.T) {
 		Message string `json:"message"`
 	}
 	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, &refused), http.StatusConflict)
-	if !strings.Contains(refused.Message, "いまの公開方式が「静的サイト」のため") {
+	if !strings.Contains(refused.Message, "いまの公開のしかたが「ファイルを送って公開」のため") {
 		t.Errorf("standby message = %q", refused.Message)
 	}
 	section = between(t, adm.get("/admin/settings/remote").Body, `<section id="remote-bulk-sync"`, `</section>`)

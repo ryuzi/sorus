@@ -148,7 +148,7 @@ func (s *Server) checkAttachmentEditable(user *auth.User, a *article.Article) er
 	if !inTeam(user) {
 		return errNoEditPermission()
 	}
-	state := article.ViewStatus(a, time.Now())
+	state := article.ViewStatus(a, s.now())
 	switch state {
 	case article.StatusPublished, article.StatusScheduled, article.StatusReview:
 	default:
@@ -183,7 +183,7 @@ func (s *Server) toolAddAttachment(ctx context.Context, user *auth.User, raw jso
 	if err := s.checkAttachmentEditable(user, a); err != nil {
 		return nil, err
 	}
-	if err := checkWritable(user, a, checkEditable); err != nil {
+	if err := s.checkWritable(user, a, checkEditable); err != nil {
 		return nil, err
 	}
 	file, err := readFile(ctx, args.fileArgs, s.cfg.MaxAttachmentBytes, "資料")
@@ -251,7 +251,7 @@ func withDraftLock[T any](ctx context.Context, s *Server, user *auth.User, id, a
 	if err := s.checkAttachmentEditable(user, a); err != nil {
 		return zero, err
 	}
-	if err := checkWritable(user, a, checkEditable); err != nil {
+	if err := s.checkWritable(user, a, checkEditable); err != nil {
 		return zero, err
 	}
 	v, err := fn(versionOf(a))

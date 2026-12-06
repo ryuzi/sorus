@@ -337,8 +337,7 @@ func TestApproveScheduleFlashNamesTheTime(t *testing.T) {
 	expectNotContains(t, body, flashAttr("保存しました"), flashAttr("承認して予約投稿にしました"))
 
 	id = review("fetch で承認して予約する記事")
-	res := ed.postAPI("/admin/articles/"+id+"/approve-publish", "application/x-www-form-urlencoded",
-		strings.NewReader(url.Values{"publish_at": {futureLocal(3 * time.Hour)}}.Encode()))
+	res := ed.postWorkflowAPI(id, "approve-publish", url.Values{"publish_at": {futureLocal(3 * time.Hour)}})
 	expectStatus(t, res, http.StatusOK)
 	var msg struct {
 		Message string `json:"message"`

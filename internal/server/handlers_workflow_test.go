@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,18 @@ func (c *client) request(method, path string, body io.Reader, headers map[string
 		req.Header.Set(k, v)
 	}
 	return c.do(req)
+}
+
+// postWorkflowAPI は fetch と同じく JSON を受け付ける形で、記事 id の校閲の操作 op（submit-review・approve-publish・reject-review）の
+// フォームを送る。編集画面のフォームと同じく base_version（記事の今の版）を付ける。base_version を送らない要求を試すときは、
+// form に空の base_version を入れる。
+func (c *client) postWorkflowAPI(id, op string, form url.Values) *response {
+	c.t.Helper()
+	form = cloneValues(form)
+	if !form.Has("base_version") {
+		form.Set("base_version", strconv.FormatInt(c.env.mustGetArticle(id).Version, 10))
+	}
+	return c.postAPI("/admin/articles/"+id+"/"+op, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
 }
 
 // postHX は HTMX と同じく HX-Request ヘッダー付きでフォームを POST する。
@@ -154,7 +167,7 @@ func TestReviewWorkflowSubmitRejectApprove(t *testing.T) {
 
 	// 編集者は編集画面を離れる。執筆者がフォームなしで（API として）再申請する。
 	expectStatus(t, ed.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
-	res = writer.postAPI("/admin/articles/"+id+"/submit-review", "", nil)
+	res = writer.postWorkflowAPI(id, "submit-review", nil)
 	expectStatus(t, res, http.StatusOK)
 	if a := env.mustGetArticle(id); a.Status != article.StatusReview || a.ContentMarkdown != "第二稿" {
 		t.Fatalf("after resubmit: %+v", a)
@@ -164,8 +177,7 @@ func TestReviewWorkflowSubmitRejectApprove(t *testing.T) {
 	res = ed.postForm("/admin/articles/"+id+"/approve-publish", url.Values{"publish_at": {futureLocal(-time.Hour)}})
 	expectStatus(t, res, http.StatusUnprocessableEntity)
 	expectContains(t, res.Body, "現在より後の日時")
-	expectStatus(t, ed.postAPI("/admin/articles/"+id+"/approve-publish", "application/x-www-form-urlencoded",
-		strings.NewReader("publish_at=tomorrow")), http.StatusUnprocessableEntity)
+	expectStatus(t, ed.postWorkflowAPI(id, "approve-publish", url.Values{"publish_at": {"tomorrow"}}), http.StatusUnprocessableEntity)
 
 	// 即時公開で承認する。公開サイトに表示され、承認の記録が残る。
 	res = ed.postForm("/admin/articles/"+id+"/approve-publish", url.Values{"comment": {"よく書けています"}})
@@ -434,9 +446,9 @@ func TestWorkflowAsyncResponses(t *testing.T) {
 	writer := env.loggedIn(studentA)
 	ed := env.loggedIn(chief)
 	id := writer.createArticle("非同期", "本文")
-	expectStatus(t, writer.postAPI("/admin/articles/"+id+"/submit-review", "", nil), http.StatusOK)
+	expectStatus(t, writer.postWorkflowAPI(id, "submit-review", nil), http.StatusOK)
 
-	res := ed.postAPI("/admin/articles/"+id+"/reject-review", "application/x-www-form-urlencoded", strings.NewReader("reason="))
+	res := ed.postWorkflowAPI(id, "reject-review", url.Values{"reason": {""}})
 	expectStatus(t, res, http.StatusUnprocessableEntity)
 	var msg struct {
 		Message string `json:"message"`
@@ -445,8 +457,7 @@ func TestWorkflowAsyncResponses(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.Body), &msg); err != nil || msg.Message != "差し戻しの理由を入力してください" {
 		t.Fatalf("error body = %s (%v)", res.Body, err)
 	}
-	res = ed.postAPI("/admin/articles/"+id+"/approve-publish", "application/x-www-form-urlencoded",
-		strings.NewReader(url.Values{"publish_at": {futureLocal(time.Hour)}}.Encode()))
+	res = ed.postWorkflowAPI(id, "approve-publish", url.Values{"publish_at": {futureLocal(time.Hour)}})
 	expectStatus(t, res, http.StatusOK)
 	if err := json.Unmarshal([]byte(res.Body), &msg); err != nil || msg.Status != string(article.StatusScheduled) {
 		t.Fatalf("approve body = %s (%v)", res.Body, err)
@@ -467,7 +478,7 @@ func TestApprovePublishAutoReflects(t *testing.T) {
 		if _, err := env.db.Exec(`UPDATE articles SET slug = ? WHERE id = ?`, slug, id); err != nil {
 			t.Fatal(err)
 		}
-		expectStatus(t, writer.postAPI("/admin/articles/"+id+"/submit-review", "", nil), http.StatusOK)
+		expectStatus(t, writer.postWorkflowAPI(id, "submit-review", nil), http.StatusOK)
 		return id
 	}
 
@@ -483,14 +494,14 @@ func TestApprovePublishAutoReflects(t *testing.T) {
 
 	// fetch で承認したときは、応答の文言で知らせる。
 	id = submit("一覧から承認", "approved-async")
-	res := ed.postAPI("/admin/articles/"+id+"/approve-publish", "application/x-www-form-urlencoded", nil)
+	res := ed.postWorkflowAPI(id, "approve-publish", nil)
 	expectStatus(t, res, http.StatusOK)
 	var msg struct {
 		Message string `json:"message"`
 		Status  string `json:"status"`
 	}
 	if err := json.Unmarshal([]byte(res.Body), &msg); err != nil || msg.Status != string(article.StatusPublished) ||
-		msg.Message != "記事を公開しました。静的サイトへの反映を開始しました" {
+		msg.Message != "記事を公開しました。公開先への反映を開始しました" {
 		t.Fatalf("approve body = %s (%v)", res.Body, err)
 	}
 	if got := waitReflectDone(t, env.server); !got.OK {

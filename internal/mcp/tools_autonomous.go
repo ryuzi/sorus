@@ -59,7 +59,7 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 	if utf8.RuneCountInString(comment) > maxNoteRunes {
 		return nil, toolErrorf("comment は%d文字以内で指定してください", maxNoteRunes)
 	}
-	now := time.Now().UTC()
+	now := s.now().UTC()
 	var at time.Time
 	reserved := false
 	if strings.TrimSpace(args.PublishAt) == "" {
@@ -78,7 +78,7 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 	if err != nil {
 		return nil, fmt.Errorf("get article for approval: %w", err)
 	}
-	if err := checkWritable(user, a, checkApprovable); err != nil {
+	if err := s.checkWritable(user, a, checkApprovable); err != nil {
 		return nil, err
 	}
 	reserved = strings.TrimSpace(args.PublishAt) != ""
@@ -96,9 +96,9 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 		return nil, err
 	}
 	defer release(false)
-	query := `UPDATE articles SET status = ?, published_at = ?, updated_at = ? WHERE id = ? AND status = ?`
+	query := `UPDATE articles SET status = ?, published_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND status = ?`
 	if !reserved {
-		query = `UPDATE articles SET status = ?, published_at = CASE WHEN published_at IS NULL OR published_at > ? THEN ? ELSE published_at END, updated_at = ? WHERE id = ? AND status = ?`
+		query = `UPDATE articles SET status = ?, published_at = CASE WHEN published_at IS NULL OR published_at > ? THEN ? ELSE published_at END, updated_at = ?, version = version + 1 WHERE id = ? AND status = ?`
 	}
 	var res sql.Result
 	if reserved {
@@ -139,7 +139,7 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 		}
 	}
 	status, message := "published", "記事を公開しました"
-	if at.After(time.Now()) {
+	if at.After(now) {
 		status, message = "scheduled", "記事の公開を予約しました"
 	} else if s.cfg.OnArticlePublished != nil {
 		s.cfg.OnArticlePublished()

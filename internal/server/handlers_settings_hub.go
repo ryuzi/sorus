@@ -44,7 +44,7 @@ type settingsHubData struct {
 // settingsHubFor は u が使える設定の画面を、入口に並べる順で返す。役割の条件は各画面のルート
 // （server.go の routes・registerPublishRoutes など）と同じにし、auth.User.HasRole で判定する。
 // 表示名は左のメニュー（settings_subnav.html）と同じキーを使い、並びは管理画面の情報設計（SPEC §2-5）に合わせる。
-func settingsHubFor(u *auth.User, hasSites bool, lang string) settingsHubData {
+func settingsHubFor(u *auth.User, hasSites, remoteConnected bool, lang string) settingsHubData {
 	card := func(href, id, label, desc string) settingsHubCard {
 		return settingsHubCard{Href: href, ID: id, Label: translateOr(lang, label), Desc: translateOr(lang, desc)}
 	}
@@ -57,9 +57,14 @@ func settingsHubFor(u *auth.User, hasSites bool, lang string) settingsHubData {
 			// 公開方法は「公開サーバー」か「静的サイト」のどちらか1つなので、入口も「公開先」1枚にまとめる。
 			// 公開サーバーの画面（/admin/settings/remote）へは「公開先」から進む（handlePublishPage）。
 			card("/admin/publish", "hub-publish", "settings_nav_publish", "hub_publish_section_desc"),
-			card(operationsPagePath, "hub-operations", "settings_nav_operations", "hub_operations_desc"),
 			// 管理者の「AI」カードは、AI 機能が OFF の間も表示する。
 			card(aiSettingsPath, "hub-ai", "settings_nav_ai_section", "hub_ai_section_desc"))
+		// 「サイト運用」（閲覧制限・メンテナンス表示）は公開サーバーにだけ効くため、接続しているあいだだけ並べる。
+		// 左のメニュー（settings_subnav.html）も同じ条件にする。
+		if remoteConnected {
+			d.Cards = slices.Insert(d.Cards, 3,
+				card(operationsPagePath, "hub-operations", "settings_nav_operations", "hub_operations_desc"))
+		}
 	} else {
 		// 管理者以外は文章スタイルと外部の AI アプリとの連携（AI 機能が OFF なら出さない）。
 		d.Cards = append(d.Cards, card(aiSettingsPath, "hub-ai-member", "settings_nav_ai_section", "hub_ai_section_member_desc"))
@@ -94,7 +99,7 @@ func translateOr(lang, key string) string {
 func (s *Server) handleSettingsHub(c echo.Context) error {
 	lang := string(language(c))
 	u, _ := auth.UserFromContext(c)
-	d := settingsHubFor(u, s.cfg.Sites != nil, lang)
+	d := settingsHubFor(u, s.cfg.Sites != nil, s.loadRemoteConfig().connected(), lang)
 	if !s.aiEnabled() {
 		d = d.withoutAI()
 	}

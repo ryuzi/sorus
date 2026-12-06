@@ -405,7 +405,7 @@ func TestAdminArticleListKindSwitch(t *testing.T) {
 	expectStatus(t, posts, http.StatusOK)
 	expectContains(t, posts.Body, "軽音楽部の新歓ライブ", `id="kind-switch"`,
 		`id="new-article-button"`,
-		`href="/admin/articles?kind=post" aria-current="page"`, `href="/admin/articles?kind=page&status=published"`)
+		`href="/admin/articles?kind=post" aria-current="page"`, `href="/admin/articles?kind=page"`)
 	expectNotContainsAny(t, "article list header", posts.Body, `id="nav-new-article"`)
 	expectNotContainsAny(t, "post list", posts.Body, "研究紹介", "アクセス", `id="new-page-button"`)
 
@@ -413,7 +413,7 @@ func TestAdminArticleListKindSwitch(t *testing.T) {
 	expectStatus(t, pages, http.StatusOK)
 	expectContains(t, pages.Body, "研究紹介", "アクセス", "メンバー紹介", `href="/research"`,
 		`id="new-page-button"`, `href="/admin/articles/new?kind=page"`, "新しいページ",
-		`href="/admin/articles?kind=page&status=published" aria-current="page"`,
+		`href="/admin/articles?kind=page" aria-current="page"`,
 		// 状態のタブは表示中の種類のまま切り替える。
 		`href="/admin/articles?status=draft&kind=page" role="tab"`)
 	expectNotContainsAny(t, "page list", pages.Body, "軽音楽部の新歓ライブ", `id="new-article-button"`)
@@ -421,9 +421,10 @@ func TestAdminArticleListKindSwitch(t *testing.T) {
 	if !regexp.MustCompile(`(?s)記事.*2件.*ページ.*4件`).MatchString(pages.Body) {
 		t.Errorf("kind switch counts are missing:\n%s", pages.Body)
 	}
-	// kind=page は status 未指定時、デフォルトで published が表示される。
+	// 状態を指定しないと、記事のある最初のタブ（ページは下書き1件・公開中3件なので下書き）を開く。
 	defaultPages := writer.get("/admin/articles?kind=page")
-	expectContains(t, defaultPages.Body, "研究紹介", "アクセス")
+	expectContains(t, defaultPages.Body, "準備中のページ", `href="/admin/articles?status=draft&kind=page" role="tab" aria-selected="true"`)
+	expectNotContainsAny(t, "default page tab", defaultPages.Body, "研究紹介")
 	// 下書きタブでは準備中のページが表示される。
 	drafts := writer.get("/admin/articles?kind=page&status=draft")
 	expectContains(t, drafts.Body, "準備中のページ")

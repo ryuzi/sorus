@@ -175,7 +175,7 @@ func TestMCPSiteStructureUsesAdminValidationAndStorage(t *testing.T) {
 // 公開サーバー（--public-only）では、PC から反映するサイト構成を MCP で変えさせない。
 func TestMCPSiteStructureReadOnlyOnPublicServer(t *testing.T) {
 	env := newTestEnvWith(t, Config{PublicOnly: true}, nil)
-	tok, _, err := mcp.IssueToken(context.Background(), env.db, admin.ID, "public", nil)
+	tok, _, err := mcp.IssueToken(context.Background(), env.db, admin.ID, "public", nil, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestMCPInitializeReturnsReleaseVersion(t *testing.T) {
 	t.Cleanup(func() { version.Version = prev })
 
 	env := newTestEnv(t)
-	tok, _, err := mcp.IssueToken(context.Background(), env.db, admin.ID, "version", nil)
+	tok, _, err := mcp.IssueToken(context.Background(), env.db, admin.ID, "version", nil, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

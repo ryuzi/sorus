@@ -203,10 +203,11 @@ func (s *Server) oauthHidesSiteName() bool {
 	return s.cfg.PublicOnly && s.basicAuthActive()
 }
 
-// oauthUser は同意画面に出すユーザーを読む。
+// oauthUser は同意画面に出すユーザーを読む。無効化された（is_active = 0 の）ユーザーは無いものとして sql.ErrNoRows を返す。
 func (s *Server) oauthUser(ctx context.Context, id string) (*auth.User, error) {
 	var u auth.User
-	err := s.db.GetContext(ctx, &u, `SELECT id, username, display_name, password_hash, role, created_at FROM users WHERE id = ?`, id)
+	err := s.db.GetContext(ctx, &u, `SELECT id, username, display_name, password_hash, role, is_active, created_at
+		FROM users WHERE id = ? AND is_active = 1`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +270,6 @@ func (s *Server) handlePublicOAuthAuthorizePost(c echo.Context) error {
 	if done {
 		return err
 	}
-	ja := language(c) != "en"
 	ctx := c.Request().Context()
 	// 「やめる」「許可しない」は、確認コードの画面（step=login の隠し欄つき）からでも、本人を確かめずに access_denied で戻す
 	// （確認コードの誤りとして数えない）。確かめた結果（チケット）があれば使えなくする。
@@ -298,11 +298,8 @@ func (s *Server) handlePublicOAuthAuthorizePost(c echo.Context) error {
 		}
 		if !ok {
 			s.oauthLimits.loginFailed(c.Request())
-			msg := "確認コードが正しくないか、有効期限（10分）が切れています。PC の SORUS の「設定」→「MCP連携」で、新しい確認コードを表示して入れ直してください。"
-			if !ja {
-				msg = "The confirmation code is wrong or has expired (10 minutes). Show a new code in SORUS on your PC (Settings → MCP) and enter it again."
-			}
-			return s.renderOAuthAuthorize(c, http.StatusUnprocessableEntity, s.publicOAuthLoginData(client, req, msg))
+			return s.renderOAuthAuthorize(c, http.StatusUnprocessableEntity,
+				s.publicOAuthLoginData(client, req, localizedMessage(c, "oauth_err_code_invalid")))
 		}
 		ticket, err := s.oauthLogins.issueTicket(user.ID, req)
 		if err != nil {
@@ -324,11 +321,8 @@ func (s *Server) handlePublicOAuthAuthorizePost(c echo.Context) error {
 		ok = false
 	}
 	if !ok {
-		msg := "確認の有効期限が切れたか、確認が済んでいません。もう一度、PC の SORUS で表示した確認コードを入れてください。"
-		if !ja {
-			msg = "The confirmation has expired or was not completed. Enter the confirmation code shown in SORUS on your PC again."
-		}
-		return s.renderOAuthAuthorize(c, http.StatusUnprocessableEntity, s.publicOAuthLoginData(client, req, msg))
+		return s.renderOAuthAuthorize(c, http.StatusUnprocessableEntity,
+			s.publicOAuthLoginData(client, req, localizedMessage(c, "oauth_err_confirm_expired")))
 	}
 	code, err := s.oauth.IssueCode(ctx, mcp.OAuthCodeRequest{
 		ClientID: client.ClientID, UserID: userID, RedirectURI: req.RedirectURI,
@@ -350,17 +344,16 @@ func syncTokenUserJTI(userID string) (string, bool) {
 	return strings.CutPrefix(userID, syncUserIDPrefix+"tok-")
 }
 
-// syncUserUsableQ は userID が同期 API の招待で作られたユーザーなら、その招待が取り消されておらず期限内かを返す。
-// それ以外のユーザー（管理画面のユーザー）は常に true。記録を読めないときは false（受け付けない）。
+// syncUserUsableQ は userID が使えるユーザーかを返す。ユーザーが有効（is_active = 1）で、同期 API の招待で作られた
+// ユーザーなら、さらにその招待が取り消されておらず期限内のときだけ true。無効化された・存在しないユーザーと、記録を
+// 読めないときは false（受け付けない）。
 func syncUserUsableQ(ctx context.Context, q sqlx.QueryerContext, userID string, now time.Time) bool {
-	jti, ok := syncTokenUserJTI(userID)
-	if !ok {
-		return true
-	}
-	var live bool
-	err := sqlx.GetContext(ctx, q, &live, `SELECT revoked_at IS NULL AND julianday(expires_at) > julianday(?) FROM sync_tokens WHERE jti = ?`,
-		now.UTC(), jti)
-	return err == nil && live
+	jti, invited := syncTokenUserJTI(userID)
+	var usable bool
+	err := sqlx.GetContext(ctx, q, &usable, `SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND is_active = 1)
+		AND (NOT ? OR EXISTS (SELECT 1 FROM sync_tokens WHERE jti = ? AND revoked_at IS NULL AND julianday(expires_at) > julianday(?)))`,
+		userID, invited, jti, now.UTC())
+	return err == nil && usable
 }
 
 // syncUserUsable は userID が使えるユーザーか（syncUserUsableQ）を返す。
@@ -369,8 +362,9 @@ func (s *Server) syncUserUsable(ctx context.Context, userID string) bool {
 }
 
 // syncAwareTokenStore は MCP の Bearer トークン（API トークン・OAuth 2.1 のアクセストークン）を inner で照合し、
-// 持ち主が同期 API の招待で作られたユーザーなら、その招待が取り消されておらず期限内のときだけ受け付ける。公開サーバーで
-// 招待を取り消したら（revoke_token）、その招待で発行した MCP のトークンと AI アプリの連携も、すぐに使えなくなる。
+// 持ち主が使えるユーザー（syncUserUsableQ。有効で、同期 API の招待で作られたユーザーなら、その招待が取り消されて
+// おらず期限内）のときだけ受け付ける。公開サーバーで招待を取り消したら（revoke_token）、その招待で発行した MCP の
+// トークンと AI アプリの連携も、すぐに使えなくなる。
 type syncAwareTokenStore struct {
 	db    *sqlx.DB
 	inner mcp.TokenStore
