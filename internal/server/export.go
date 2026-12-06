@@ -39,8 +39,24 @@ type ExportOptions struct {
 	BaseURL string // エクスポート時のみ上書きする一時的な BaseURL。空なら DB 設定を使う。
 	// Clean は前回の書き出しの残り（下書きに戻した記事など）を残さないか。true なら OutDir の隣の一時フォルダに
 	// すべて書き出してから OutDir と入れ替え、書きかけのサイトを見せない。危ない場所（ホームフォルダ・作業中の
-	// フォルダ・.git やデータベースファイルを含むフォルダなど）は ErrUnsafeExportDir で断る。
+	// フォルダ・.git やデータベースファイルを含むフォルダなど）は ErrUnsafeExportDir で断る。入れ替えられるのは、
+	// 存在しないパス・空のフォルダ・前回の書き出しの印（exportMarkerFile）があるフォルダだけで、中身のあるほかのフォルダは断る。
 	Clean bool
+	// noMarker は書き出し先に exportMarkerFile を置かない（公開先へ送るための一時フォルダの書き出し。ExportToTemp が使う）。
+	noMarker bool
+}
+
+// exportMarkerFile は書き出しが書き出し先に置く、sorus が書き出したフォルダの印のファイル名。Clean の書き出しは、
+// 空のフォルダかこの印のあるフォルダだけを入れ替え、ほかの既存のフォルダ（書類フォルダなど）は断る。
+const exportMarkerFile = ".sorus-export"
+
+// writeExportMarker は dir に exportMarkerFile を置く。
+func writeExportMarker(dir string) error {
+	const note = "このフォルダは SORUS の書き出し（sorus export）で作られました。--clean の書き出しでは、この印のあるフォルダの中身を入れ替えます。\n"
+	if err := os.WriteFile(filepath.Join(dir, exportMarkerFile), []byte(note), 0644); err != nil {
+		return fmt.Errorf("export: write marker: %w", err)
+	}
+	return nil
 }
 
 // ExportReport はエクスポート結果の統計情報。
@@ -111,6 +127,12 @@ func (s *Server) Export(ctx context.Context, opts ExportOptions) (*ExportReport,
 		if err := s.exportInto(ctx, outDir, override, rep); err != nil {
 			return nil, err
 		}
+		if !opts.noMarker {
+			if err := writeExportMarker(outDir); err != nil {
+				return nil, err
+			}
+			rep.FilesCount++
+		}
 	} else {
 		if err := s.exportClean(ctx, outDir, override, rep); err != nil {
 			return nil, err
@@ -133,7 +155,7 @@ func (s *Server) ExportToTemp(ctx context.Context, opts ExportOptions) (dir stri
 		os.RemoveAll(dir)
 		return "", nil, fmt.Errorf("export: chmod temp dir: %w", err)
 	}
-	opts.OutDir, opts.Clean = dir, false
+	opts.OutDir, opts.Clean, opts.noMarker = dir, false, true
 	rep, err = s.Export(ctx, opts)
 	if err != nil {
 		os.RemoveAll(dir)
@@ -159,7 +181,7 @@ var (
 // したとき最初に outDir へ戻す（recoverCleanExport）。一時フォルダと退避先の名前は outDir から決まるため、
 // 同じ outDir への Clean の書き出しを同時に2つ動かすことはできない（後から始めた方が先の一時フォルダを消す）。
 func (s *Server) exportClean(ctx context.Context, outDir string, override *themeOverride, rep *ExportReport) error {
-	target, err := checkCleanExportDir(outDir, s.cfg.UploadDir, s.cfg.AttachmentDir)
+	target, err := checkReplaceableExportDir(outDir, s.cfg.UploadDir, s.cfg.AttachmentDir)
 	if err != nil {
 		return err
 	}
@@ -169,7 +191,7 @@ func (s *Server) exportClean(ctx context.Context, outDir string, override *theme
 	}
 	if restored {
 		// 戻した前回の書き出しも、入れ替えてよいか確かめ直す。
-		if _, err := checkCleanExportDir(outDir, s.cfg.UploadDir, s.cfg.AttachmentDir); err != nil {
+		if _, err := checkReplaceableExportDir(outDir, s.cfg.UploadDir, s.cfg.AttachmentDir); err != nil {
 			return err
 		}
 	}
@@ -190,6 +212,11 @@ func (s *Server) exportClean(ctx context.Context, outDir string, override *theme
 		os.RemoveAll(tmp)
 		return err
 	}
+	if err := writeExportMarker(tmp); err != nil {
+		os.RemoveAll(tmp)
+		return err
+	}
+	rep.FilesCount++
 	if _, err := os.Lstat(target); os.IsNotExist(err) {
 		if err := exportRename(tmp, target); err != nil {
 			os.RemoveAll(tmp)
@@ -283,6 +310,8 @@ func isEmptyDir(p string) bool {
 // checkCleanExportDir は Clean の書き出しで outDir を入れ替えてよいか確かめ、絶対パスを返す。空のパス、ドライブの
 // ルート、ホームフォルダ・作業中のフォルダ（とそれらを含むフォルダ）、アップロード画像・添付資料の保存先を含むフォルダ、
 // フォルダでないもの・シンボリックリンク、.git やデータベースファイルを含むフォルダは ErrUnsafeExportDir で断る。
+// 中身が空か、前回の書き出しの印があるかは確かめない（フォルダへの公開も、書き出し先の安全の確認にこの関数を使う。
+// フォルダにある別のファイルを残して差分だけ送るため）。Clean の書き出しの入れ替えは checkReplaceableExportDir で確かめる。
 func checkCleanExportDir(outDir string, keepDirs ...string) (string, error) {
 	refuse := func(reason, p string) error {
 		return fmt.Errorf("export: %w（%s: %s）", ErrUnsafeExportDir, reason, p)
@@ -346,6 +375,30 @@ func checkCleanExportDir(outDir string, keepDirs ...string) (string, error) {
 	}
 	if err != nil {
 		return "", fmt.Errorf("export: inspect output dir %q: %w", target, err)
+	}
+	return target, nil
+}
+
+// checkReplaceableExportDir は Clean の書き出しで outDir を入れ替えてよいか確かめ、絶対パスを返す。checkCleanExportDir で
+// 危ない場所を断ったうえで、既にあるフォルダは、空か、前回の書き出しの印（exportMarkerFile）があるときだけ許す
+// （書類フォルダのような、中身があって印の無いフォルダは、入れ替えで消えてしまうため ErrUnsafeExportDir で断る）。
+func checkReplaceableExportDir(outDir string, keepDirs ...string) (string, error) {
+	target, err := checkCleanExportDir(outDir, keepDirs...)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(target)
+	if os.IsNotExist(err) {
+		return target, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("export: inspect output dir %q: %w", target, err)
+	}
+	if !info.IsDir() || isEmptyDir(target) {
+		return target, nil
+	}
+	if m, err := os.Lstat(filepath.Join(target, exportMarkerFile)); err != nil || !m.Mode().IsRegular() {
+		return "", fmt.Errorf("export: %w（空のフォルダではなく、SORUS の書き出し（%s）の印もありません: %s）", ErrUnsafeExportDir, exportMarkerFile, target)
 	}
 	return target, nil
 }

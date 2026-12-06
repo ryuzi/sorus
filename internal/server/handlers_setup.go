@@ -217,8 +217,8 @@ func applySetupStarter(tx *sqlx.Tx, userID, starter string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO articles (id,title,slug,content_markdown,content_html,author_id,category_id,status,kind,parent_id,published_at)
-			VALUES (?,?,?,?,?,?,1,'published','page',NULLIF(?,''),CURRENT_TIMESTAMP)`, id, p.title, p.slug, p.body, rendered.HTML, userID, pageIDs[p.parent]); err != nil {
+		if _, err := tx.Exec(`INSERT INTO articles (id,title,slug,content_markdown,content_html,lang,translation_group_id,author_id,category_id,status,kind,parent_id,published_at)
+			VALUES (?,?,?,?,?,'ja',?,?,1,'published','page',NULLIF(?,''),CURRENT_TIMESTAMP)`, id, p.title, p.slug, p.body, rendered.HTML, id, userID, pageIDs[p.parent]); err != nil {
 			return err
 		}
 	}
