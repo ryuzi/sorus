@@ -7,6 +7,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 
+	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/lock"
 )
@@ -26,8 +27,28 @@ type lockResponse struct {
 // lock.Locker.Refresh ではなく Acquire を使い、ページ離脱の sendBeacon が再読み込み後に届いた場合や
 // 通信断で TTL を過ぎた場合でも、他のユーザーが取っていなければロックを取り直す。
 // 他のユーザーがロックを保持していれば 409 を返し、エディタは保存を無効化する。
+//
+// 記事に書き込めない人（公開中・予約中の記事の、公開の権限の無い執筆者。編集画面を開いた後に公開された場合も）には、
+// ロックを獲得・延長せずに 403 を返し、持っているロックも手放す。閲覧しているだけの人がロックを持つと、
+// 編集者が保存できなくなるため（編集画面を開いたとき（handleArticleEdit）と同じ規則）。
 func (s *Server) handleLockHeartbeat(c echo.Context) error {
-	info, err := s.locker.Acquire(c.Request().Context(), c.Param("id"), currentUser(c).ID)
+	ctx := c.Request().Context()
+	id := c.Param("id")
+	user := currentUser(c)
+	a, err := s.articles.GetByID(id)
+	if errors.Is(err, article.ErrNotFound) {
+		return echo.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if denied := requireArticleAccess(user, a, false); denied != nil {
+		if err := s.locker.Release(ctx, id, user.ID); err != nil && !errors.Is(err, lock.ErrNotLockHolder) && !errors.Is(err, lock.ErrArticleNotFound) {
+			return err
+		}
+		return denied
+	}
+	info, err := s.locker.Acquire(ctx, id, user.ID)
 	switch {
 	case errors.Is(err, lock.ErrArticleNotFound):
 		return echo.ErrNotFound

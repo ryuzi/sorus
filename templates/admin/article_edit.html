@@ -43,8 +43,9 @@
       <form id="approve-form" method="post" action="/admin/articles/{{$d.Form.ID}}/approve-publish" class="flex flex-col gap-2 rounded-lg border border-neutral-200 bg-white p-3"
             data-confirm="{{if $ja}}この記事を承認して公開（または予約）しますか？{{else}}Approve and publish (or schedule) this article?{{end}}">
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-        {{/* 承認・差し戻しは、この画面で確かめた版（base_version）だけに行う。開いた後に記事が変わっていれば 409 で断る。 */}}
-        <input type="hidden" name="base_version" value="{{$d.Form.Version}}">
+        {{/* 承認・差し戻しは、この画面で確かめた版（base_version）だけに行う。開いた後に記事が変わっていれば 409 で断る。
+             保存の競合で出し直した画面（$d.Conflict）では最新版の本文を確かめていないため、版を空にして、送っても 409 にする。 */}}
+        <input type="hidden" name="base_version" value="{{if not $d.Conflict}}{{$d.Form.Version}}{{end}}">
         {{if $d.Form.WasPublished}}
         {{/* 一度公開した記事は予約にできない（見えなくなる事故を防ぐ）。最初の公開日時のまま公開する。 */}}
         <p id="publish-at-kept" class="text-xs text-neutral-600">{{if $ja}}一度公開した記事のため、最初の公開日時（{{formatTimePtr $d.Form.PublishedAt}}）のまま公開します。{{else}}This article was published before, so it keeps its original publish date ({{formatTimePtr $d.Form.PublishedAt}}).{{end}}</p>
@@ -60,7 +61,7 @@
       </form>
       <form id="reject-form" method="post" action="/admin/articles/{{$d.Form.ID}}/reject-review" class="flex flex-col gap-2 rounded-lg border border-neutral-200 bg-white p-3">
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-        <input type="hidden" name="base_version" value="{{$d.Form.Version}}">
+        <input type="hidden" name="base_version" value="{{if not $d.Conflict}}{{$d.Form.Version}}{{end}}">
         <label for="reject-reason" class="text-xs font-medium text-neutral-600">{{if $ja}}差し戻しの理由（必須・申し送りメモに残ります）{{else}}Reason for sending back (required; kept in the review notes){{end}}</label>
         <textarea id="reject-reason" name="reason" rows="4" required maxlength="2000"{{if $d.Conflict}} disabled{{end}} placeholder="{{if $ja}}例: 2段落目の数値の出典を追記してください{{else}}e.g. Please add a source for the figures in the second paragraph{{end}}"
                   class="flex-1 rounded-lg border border-neutral-300 px-3 py-1.5 text-sm focus:border-zinc-500 focus:outline-none"></textarea>

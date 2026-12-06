@@ -131,3 +131,47 @@ func TestRevisionRestoreKeepsUnsnapshottedContent(t *testing.T) {
 		t.Fatalf("revisions = %q", got)
 	}
 }
+
+// 履歴からの復元は、読んでから書き込むまでの間に編集ロックを失った（強制解除されてほかの人が獲得した）ら、書き込みと同じ
+// トランザクションで気づいて 409 にし、記事・版・版の履歴（復元前の自動保存）・ほかの人のロックを変えない。
+func TestRevisionRestoreRechecksLockInTransaction(t *testing.T) {
+	env := newTestEnv(t)
+	ed := env.loggedIn(chief)
+	id := ed.createArticle("復元する記事", "第1版の本文")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id, url.Values{"title": {"復元する記事"}, "category_id": {"1"},
+		"content_markdown": {"今の本文"}, "action": {"draft"}}), "/admin/articles/"+id+"/edit")
+	before := env.mustGetArticle(id)
+	revisions := env.revisionComments(id)
+
+	// 復元の要求がロックを獲得した直後に、管理者が強制解除して編集を始めた。
+	if _, err := env.db.Exec(`CREATE TRIGGER steal_lock_after_acquire AFTER UPDATE OF locked_at ON articles
+		WHEN NEW.locked_by = '` + chief.ID + `'
+		BEGIN UPDATE articles SET locked_by = '` + admin.ID + `' WHERE id = NEW.id; END`); err != nil {
+		t.Fatal(err)
+	}
+	res := ed.postForm("/admin/articles/"+id+"/revisions/1/restore", nil)
+	expectStatus(t, res, http.StatusConflict)
+	expectContains(t, res.Body, "編集ロックが失効または解除されたため復元できませんでした")
+	got := env.mustGetArticle(id)
+	if got.ContentMarkdown != before.ContentMarkdown || got.Title != before.Title || got.Version != before.Version {
+		t.Fatalf("restore after losing the lock changed the article: %q version %d", got.ContentMarkdown, got.Version)
+	}
+	if got.LockedBy == nil || *got.LockedBy != admin.ID {
+		t.Fatalf("restore released the new holder's lock: locked_by = %v", got.LockedBy)
+	}
+	if after := env.revisionComments(id); len(after) != len(revisions) {
+		t.Fatalf("refused restore left revisions %q, want %q", after, revisions)
+	}
+
+	// ロックを取り戻せば復元できる。
+	if _, err := env.db.Exec(`DROP TRIGGER steal_lock_after_acquire`); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.server.locker.ForceUnlock(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", nil), "/admin/articles/"+id+"/edit?flash=")
+	if got := env.mustGetArticle(id); got.ContentMarkdown != "第1版の本文" || got.Version != before.Version+1 {
+		t.Fatalf("restore = %q version %d, want the first revision at version %d", got.ContentMarkdown, got.Version, before.Version+1)
+	}
+}
