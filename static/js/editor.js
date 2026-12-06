@@ -1215,6 +1215,14 @@
           }
         });
       }
+      // 403 は、この記事に書き込めなくなった（開いた後に公開された記事など）。サーバーはロックを延長せずに手放したため、
+      // ハートビートを止めて閲覧専用にする（サーバーの理由の文を出す）。
+      if (res.status === 403) {
+        return res.json().then(function (data) {
+          clearInterval(heartbeatTimer);
+          setReadOnly(data.message || T('js_lock_lost'));
+        });
+      }
       if (res.status === 401) {
         clearInterval(heartbeatTimer);
         window.cmsToast(T('js_session_expired'), 'error');
