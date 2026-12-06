@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"sorus/internal/article"
+	"sorus/internal/auth"
+	"sorus/internal/mcp"
 )
 
 // TestArticleListOpensFirstTabWithArticles は、状態を指定せずに記事一覧を開くと、下書き・公開中などに決め打ちせず、
@@ -76,7 +78,11 @@ func TestArticleListAndEditHaveNoInlineHandlers(t *testing.T) {
 	}
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
-	expectContains(t, ed.get("/admin/articles").Body, `id="article-sort-select" data-auto-submit`, "select[data-auto-submit]")
+	list := ed.get("/admin/articles").Body
+	expectContains(t, list, `id="article-sort-select" data-auto-submit`)
+	// 並び順の自動送信は admin.js の委譲だけで行う（一覧のテンプレートに同じ change の委譲を重ねると二重に送信される）。
+	expectNotContains(t, list, "select[data-auto-submit]", "addEventListener('change'")
+	expectContains(t, ed.get("/static/js/admin.js").Body, "hasAttribute('data-auto-submit')", "requestSubmit")
 	id := ed.createArticle("配線の記事", "本文")
 	edit := ed.get("/admin/articles/" + id + "/edit").Body
 	expectContains(t, tagWithID(t, edit, "lock-lost-banner"), `id="lock-lost-banner"`)
@@ -280,4 +286,73 @@ func TestWriterRevisionScriptsSendInputWithoutSaving(t *testing.T) {
 		"sorus:revision-submitted", "pull.hidden = isRevision(button)")
 	editor := read("editor.js")
 	expectContains(t, editor, "form.dataset.revision === 'true'", "if (!revision) setupLock();", "sorus:revision-submitted")
+}
+
+// TestWriterRevisionSubmitOverHTTP は、公開の権限の無いライターが公開中の記事を改訂案（revision=1 の POST）として提出したとき、
+// この PC の公開記事の行（版・更新日時を含む）も公開サーバーの公開記事も変わらず、変更案だけが届くこと、
+// 検証エラーは 422、改訂案にできない場合（公開の権限がある人・公開中でない記事）は 409 で、どれも何も送らないことを確かめる。
+func TestWriterRevisionSubmitOverHTTP(t *testing.T) {
+	e := newPCUXEnv(t, "花子", auth.RoleWriter)
+	pubID := seedArticle(t, e.remote.db, article.Article{
+		Title: "公開元記事", Slug: "revision-http-pub", ContentMarkdown: "公開本文",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour), AuthorID: studentA.ID,
+	})
+	w := e.local.loggedIn(studentA)
+	expectStatus(t, w.postJSON("/admin/remote/published/"+pubID+"/import", nil, nil), http.StatusOK)
+	before := e.local.mustGetArticle(pubID)
+	submit := "/admin/remote/articles/" + pubID + "/submit"
+
+	assertUntouched := func(label string) {
+		t.Helper()
+		if got := e.local.mustGetArticle(pubID); got.Status != article.StatusPublished || got.Title != before.Title ||
+			got.ContentMarkdown != before.ContentMarkdown || got.Excerpt != before.Excerpt || got.FeaturedImage != before.FeaturedImage ||
+			got.Version != before.Version || !got.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Fatalf("%s: local published row changed: before %+v, after %+v", label, before, got)
+		}
+		if rem := e.remote.getArticle(pubID); rem.Title != "公開元記事" || rem.ContentMarkdown != "公開本文" {
+			t.Fatalf("%s: remote live article mutated: %+v", label, rem)
+		}
+	}
+	noProposal := func(label string) {
+		t.Helper()
+		if prop, err := mcp.LoadProposal(t.Context(), e.remote.db, pubID); err != nil || prop != nil {
+			t.Fatalf("%s: remote proposal = (%+v, %v), want none", label, prop, err)
+		}
+	}
+
+	// 検証エラー（422）と競合（409）は、何も送らない。
+	expectStatus(t, w.postJSON(submit, url.Values{"revision": {"1"}, "title": {"  "}, "content_markdown": {"本文"}}, nil), http.StatusUnprocessableEntity)
+	expectStatus(t, w.postJSON(submit, url.Values{"revision": {"1"}, "title": {"改訂"}, "content_markdown": {"本文"},
+		"featured_image_url": {"javascript:alert(1)"}}, nil), http.StatusUnprocessableEntity)
+	expectStatus(t, e.local.loggedIn(chief).postJSON(submit,
+		url.Values{"revision": {"1"}, "title": {"編集者の改訂"}, "content_markdown": {"本文"}}, nil), http.StatusConflict)
+	draftID := seedArticle(t, e.local.db, article.Article{Title: "書きかけ", Slug: "revision-http-draft", ContentMarkdown: "下書き",
+		Status: article.StatusDraft, AuthorID: studentA.ID})
+	expectStatus(t, w.postJSON("/admin/remote/articles/"+draftID+"/submit",
+		url.Values{"revision": {"1"}, "title": {"改訂"}, "content_markdown": {"本文"}}, nil), http.StatusConflict)
+	assertUntouched("rejected revisions")
+	noProposal("rejected revisions")
+	if got := e.local.mustGetArticle(draftID); got.Title != "書きかけ" || got.ContentMarkdown != "下書き" || got.Status != article.StatusDraft {
+		t.Fatalf("rejected draft revision changed the local draft: %+v", got)
+	}
+
+	// 正しい改訂案は変更案として届き、この PC の公開記事の行も公開サーバーの公開記事も変わらない。
+	var out struct {
+		Code     string `json:"code"`
+		Proposed bool   `json:"proposed"`
+	}
+	expectStatus(t, w.postJSON(submit, url.Values{"revision": {"1"}, "title": {"改訂したタイトル"}, "excerpt": {"改訂した抜粋"},
+		"content_markdown": {"改訂した本文"}, "featured_image_url": {before.FeaturedImage}}, &out), http.StatusOK)
+	if !out.Proposed || out.Code != "remote_proposal_submitted" {
+		t.Fatalf("revision submit response = %+v, want remote_proposal_submitted", out)
+	}
+	prop, err := mcp.LoadProposal(t.Context(), e.remote.db, pubID)
+	if err != nil || prop == nil {
+		t.Fatalf("remote revision proposal = (%+v, %v)", prop, err)
+	}
+	if c := prop.Changes; c.Title == nil || *c.Title != "改訂したタイトル" || c.Excerpt == nil || *c.Excerpt != "改訂した抜粋" ||
+		c.ContentMarkdown == nil || *c.ContentMarkdown != "改訂した本文" {
+		t.Fatalf("revision proposal changes = %+v, want the edited title, excerpt and body", prop.Changes)
+	}
+	assertUntouched("accepted revision")
 }

@@ -156,11 +156,4 @@
 {{if .AIEnabled}}{{template "social_modal" .}}{{end}}
 {{end}}
 
-{{define "scripts"}}<script src="{{asset "js/social.js"}}"></script>
-<script>
-// 並び順（data-auto-submit の選択欄）は、選ぶとすぐに一覧を開き直す（JavaScript が無ければ noscript の送信ボタン）。
-document.addEventListener('change', function (e) {
-  var select = e.target.closest && e.target.closest('select[data-auto-submit]');
-  if (select && select.form) select.form.submit();
-});
-</script>{{end}}
+{{define "scripts"}}<script src="{{asset "js/social.js"}}"></script>{{end}}

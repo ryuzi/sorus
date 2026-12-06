@@ -453,9 +453,3 @@ func language(c echo.Context) i18n.Lang {
 func localizedMessage(c echo.Context, key string) string {
 	return i18n.Translate(string(language(c)), key)
 }
-
-// scheduledMessage は予約したあとの通知（「2026/11/03 09:00 に公開するよう予約しました」）。日時は予約のバナーと
-// 同じ書式で出す。?flash=scheduled の編集画面と、承認の fetch の応答で使う。
-func scheduledMessage(c echo.Context, at time.Time) string {
-	return i18n.Translate(string(language(c)), "scheduled_at", at.In(jst).Format(displayTimeLayout))
-}
