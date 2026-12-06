@@ -685,8 +685,9 @@ func TestServerExport_CleanRecoversInterruptedSwap(t *testing.T) {
 		t.Errorf("parent dir contains %q, want only dist", names)
 	}
 
-	// 入れ替えのあと退避先を消し終える前に止まったときは、残った退避先を消してから書き出す。
+	// 入れ替えのあと退避先を消し終える前に止まったときは、残った退避先（印のある前回の書き出し）を消してから書き出す。
 	writeTestFile(t, filepath.Join(old, "index.html"), "older")
+	writeTestFile(t, filepath.Join(old, exportMarkerFile), "marker")
 	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir, Clean: true}); err != nil {
 		t.Fatalf("clean Export with a leftover previous export: %v", err)
 	}
@@ -737,8 +738,9 @@ func TestServerExport_CleanRestoresIntoEmptyOutDir(t *testing.T) {
 		t.Errorf("previous export lost: %q, %v", b, err)
 	}
 
-	// 書き出し先に中身があれば、退避先は消し損ねた前回の書き出しなので消し、書き出し先の中身は残す。
+	// 書き出し先に中身があれば、退避先は消し損ねた前回の書き出し（印がある）なので消し、書き出し先の中身は残す。
 	writeTestFile(t, filepath.Join(old, "index.html"), "older")
+	writeTestFile(t, filepath.Join(old, exportMarkerFile), "marker")
 	if restored, err := recoverCleanExport(outDir); err != nil || restored {
 		t.Fatalf("recoverCleanExport with a non-empty out dir = %v, %v; want not restored", restored, err)
 	}

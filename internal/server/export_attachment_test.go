@@ -239,6 +239,8 @@ func TestServerExport_ReportsLeftoverAttachments(t *testing.T) {
 	writeTestFile(t, filepath.Join(outDir, "attachments", "att-old.pdf"), "previously exported attachment")
 	writeTestFile(t, filepath.Join(outDir, "attachments", "note.txt"), "利用者のメモ")
 	writeTestFile(t, filepath.Join(outDir, "attachments", "att-public.pdf"), "stale content")
+	// 前回の書き出しなので、印がある（印の無いフォルダは Clean の書き出しで入れ替えられない）。
+	writeTestFile(t, filepath.Join(outDir, exportMarkerFile), "marker")
 
 	rep, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir})
 	if err != nil {
