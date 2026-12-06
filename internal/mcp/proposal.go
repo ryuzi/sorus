@@ -124,8 +124,8 @@ func (c ProposalChanges) Fields() []string {
 	return out
 }
 
-// Apply は a に案を重ねた記事を返す（a は変えない）。重ねるのはタイトル・本文・抜粋・カテゴリ・アイキャッチ画像だけで、
-// 差分の画面に出ない URL・種類・言語・翻訳グループ・原文の記事（Slug・Kind・Lang・TranslationGroupID・SourceArticleID）は、
+// Apply は a に案を重ねた記事を返す（a は変えない）。重ねるのはタイトル・本文・抜粋・アイキャッチ画像の4項目だけで、
+// カテゴリ・URL・種類・言語・翻訳グループ・原文の記事（CategoryID・Slug・Kind・Lang・TranslationGroupID・SourceArticleID）は、
 // 案に入っていても公開中の記事へ反映しない（それらを変える案は作らない。古い案や外から置かれた案でも変わらない）。
 func (c ProposalChanges) Apply(a article.Article) article.Article {
 	if c.Title != nil {
@@ -136,9 +136,6 @@ func (c ProposalChanges) Apply(a article.Article) article.Article {
 	}
 	if c.Excerpt != nil {
 		a.Excerpt = *c.Excerpt
-	}
-	if c.CategoryID != nil {
-		a.CategoryID = *c.CategoryID
 	}
 	if c.FeaturedImage != nil {
 		a.FeaturedImage = *c.FeaturedImage

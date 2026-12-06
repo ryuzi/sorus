@@ -169,7 +169,7 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 	// 未来の公開日時（予約）は消す。ロックの獲得後に読んだ状態のままのときだけ変える。
 	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?,
 			published_at = CASE WHEN published_at IS NOT NULL AND julianday(published_at) > julianday(?) THEN NULL ELSE published_at END,
-			scheduled_at = NULL, updated_at = ?
+			scheduled_at = NULL, updated_at = ?, version = version + 1
 		WHERE id = ? AND status = ?`, article.StatusDraft, now, now, id, a.Status)
 	if err != nil {
 		return nil, fmt.Errorf("unpublish article: %w", err)

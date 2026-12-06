@@ -96,9 +96,9 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 		return nil, err
 	}
 	defer release(false)
-	query := `UPDATE articles SET status = ?, published_at = ?, updated_at = ? WHERE id = ? AND status = ?`
+	query := `UPDATE articles SET status = ?, published_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND status = ?`
 	if !reserved {
-		query = `UPDATE articles SET status = ?, published_at = CASE WHEN published_at IS NULL OR published_at > ? THEN ? ELSE published_at END, updated_at = ? WHERE id = ? AND status = ?`
+		query = `UPDATE articles SET status = ?, published_at = CASE WHEN published_at IS NULL OR published_at > ? THEN ? ELSE published_at END, updated_at = ?, version = version + 1 WHERE id = ? AND status = ?`
 	}
 	var res sql.Result
 	if reserved {
