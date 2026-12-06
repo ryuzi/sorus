@@ -908,7 +908,18 @@
     var draftValue = document.getElementById('edit-status-draft-value');
     if (draftValue) draftValue.textContent = draftValue.getAttribute('data-none') || '';
   }
+  // quietSaveError は裏保存を断った応答（409 の競合・ロック喪失、403 など）の HTML から、サーバーが画面に出す通知の文
+  // （layout.html の data-flash）を読む。読めなければ自動保存の失敗の文にする。
+  function quietSaveError(html) {
+    var flash = null;
+    try {
+      flash = new DOMParser().parseFromString(html, 'text/html').querySelector('[data-flash]');
+    } catch (_) {}
+    return (flash && flash.getAttribute('data-flash')) || T('edit_autosave_failed');
+  }
   // quietSave は編集中の内容を裏でローカル保存（action=save。状態は変えない）する。成功すれば true を返す。
+  // 保存を断られたとき（res.ok でない。409 の競合など）は、応答の版を写さず、このブラウザの書きかけ下書きも消さずに false を返す。
+  // 呼び出し側は続けて公開・提出しない。応答の画面は送った入力を最新版の版で出し直したもので、写すと競合を上書きしてしまう。
   function quietSave(extra) {
     var body = collectAllValues();
     body.set('action', 'save');
@@ -917,6 +928,10 @@
     return fetch(form.getAttribute('action'), { method: 'POST', body: body, credentials: 'same-origin' }).then(function (res) {
       return res.text().then(function (html) { return { ok: res.ok, html: html }; });
     }).then(function (r) {
+      if (!r.ok) {
+        window.cmsToast(quietSaveError(r.html), 'error');
+        return false;
+      }
       if (!applyQuietSave(r.html)) {
         window.cmsToast(T('edit_autosave_failed'), 'error');
         return false;

@@ -165,7 +165,7 @@ func (s *Server) localArticle(id string) (*article.Article, error) {
 
 // remoteSyncFailure は公開サーバーとの通信の失敗 err をブラウザへの応答にする。食い違い（SyncConflictCode）は
 // この PC の記事 local（nil 可）との差分を付けた 409、ほかの人の編集中（SyncCheckedOutCode）は need_force 付きの 409、
-// それ以外は remoteFailure（502）にする。
+// 確認待ちの変更案がある（syncProposalPendingCode）ときはその旨の 409、それ以外は remoteFailure（502）にする。
 func (s *Server) remoteSyncFailure(c echo.Context, err error, local *article.Article) error {
 	var re *remoteError
 	if !errors.As(err, &re) || re.Status != http.StatusConflict {
@@ -204,9 +204,22 @@ func (s *Server) remoteSyncFailure(c echo.Context, err error, local *article.Art
 			"checked_out_by": co.CheckedOutBy,
 			"need_force":     true,
 		})
+	case syncProposalPendingCode:
+		// 公開サーバーの記事に、ほかの人や AI アプリの確認待ちの変更案がある。通信の失敗（502）ではなく、公開サーバーの
+		// 編集者が案を片付けるまで送れないことを、この PC の表示言語の文で 409 のまま伝える（引き継ぎ・上書きでは解けない）。
+		return c.JSON(http.StatusConflict, map[string]any{
+			"code": syncProposalPendingCode,
+			"message": adminText(c,
+				"この記事には、ほかの人や AI アプリからの確認待ちの変更案が公開サーバーに届いているため、送れませんでした。公開サーバーの編集者がその変更案を反映または破棄した後に、もう一度送ってください",
+				"This article could not be sent because a change proposal from another person or an AI app is waiting for review on the publish server. Send it again after an editor on the publish server applies or discards that proposal."),
+		})
 	}
 	return remoteFailure(c, err)
 }
+
+// syncProposalPendingCode は、公開サーバーの記事にほかの人や AI アプリの確認待ちの変更案があるため、提出を受け付けなかった
+// ときの 409 のコード（公開サーバーの syncProposalPending と同じ値）。
+const syncProposalPendingCode = "proposal_pending"
 
 // conflictView は公開サーバーの食い違いの応答 sc を、この PC の記事 local（nil なら空として比べる）との差分付きにする。
 // タイトル・本文の差分に加え、どちらかを選ぶと置き換わるほかの項目（抜粋・カテゴリー・スラッグ・アイキャッチ・公開日時）の
