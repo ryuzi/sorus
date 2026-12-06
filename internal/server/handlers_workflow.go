@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -12,7 +11,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
@@ -112,7 +110,7 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 		form = readArticleForm(c)
 		form.ID = id
 	}
-	if !checkBaseVersion(c, &read) {
+	if !baseVersionMatches(c, &read) {
 		if !isAsync(c) && hasForm {
 			errData := editData{Form: withStoredState(form, &read, s.now())}
 			errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(&read)
@@ -154,15 +152,12 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 	if proposal.KeepOutdated {
 		a.IsOutdated = true
 	}
-	clearCheckout := force && read.IsCheckedOut(s.now())
-	var inTx article.TxHook
-	if clearCheckout {
-		inTx = func(txCtx context.Context, conn *sqlx.Conn, now time.Time) error {
-			return clearCheckoutInTx(txCtx, conn, a.ID)
-		}
-	}
-	if err := s.articles.SaveIfUnchanged(a, &read, inTx); err != nil {
-		if errors.Is(err, article.ErrChanged) {
+	// 編集ロック・チェックアウトは、書き込みと同じトランザクションで確かめ直す（writeGuard）。
+	clearedCheckout := false
+	if err := s.articles.SaveIfUnchanged(a, &read, s.writeGuard(id, user.ID, force, &clearedCheckout, nil)); err != nil {
+		var co *checkedOutError
+		switch {
+		case errors.Is(err, article.ErrChanged):
 			if !isAsync(c) && hasForm {
 				latest, getErr := s.articles.GetByID(id)
 				if errors.Is(getErr, article.ErrNotFound) {
@@ -176,13 +171,20 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 				return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
 			}
 			return s.workflowError(c, id, http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため校閲を申請できません")
-		}
-		if errors.Is(err, article.ErrInvalid) {
+		case errors.Is(err, lock.ErrNotLockHolder):
+			if !isAsync(c) && hasForm {
+				return s.renderFormError(c, http.StatusConflict,
+					editData{Form: withStoredState(form, &read, s.now()), Lock: s.othersLock(ctx, id, user.ID)}, lockLostMessage)
+			}
+			return s.workflowError(c, id, http.StatusConflict, "編集ロックが失効または解除されたため校閲を申請できませんでした")
+		case errors.As(err, &co):
+			return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(co.by, "校閲申請"))
+		case errors.Is(err, article.ErrInvalid):
 			return s.workflowError(c, id, http.StatusUnprocessableEntity, "入力内容を確認してください")
 		}
 		return err
 	}
-	if clearCheckout {
+	if clearedCheckout {
 		a.CheckedOutBy, a.CheckedOutClient, a.CheckedOutAt = "", "", nil
 	}
 	s.reindexArticle(c, id)
@@ -239,7 +241,8 @@ func reviewRequestComment(note string) string {
 
 // handleRejectReview は校閲待ちの記事を差し戻す（校閲待ち → 下書き）。編集者・管理者のみ。
 // 差し戻し理由（reason・必須）は申し送りコメントとして自動で登録する。
-// 他のユーザーが編集中の場合は 409 を返す。
+// 他のユーザーが編集中・ほかの PC で編集中（force で引き継がないとき）・編集画面を開いた後に記事が変わった（base_version）
+// 場合は 409 を返す。
 func (s *Server) handleRejectReview(c echo.Context) (err error) {
 	id := c.Param("id")
 	reason := strings.TrimSpace(normalizeNewlines(c.FormValue("reason")))
@@ -266,9 +269,9 @@ func (s *Server) handleRejectReview(c echo.Context) (err error) {
 		}
 	}()
 
-	now := time.Now().UTC()
-	ok, err := s.transition(c, id, `UPDATE articles SET status = ?, updated_at = ? WHERE id = ? AND status = ?`,
-		article.StatusDraft, now, id, article.StatusReview)
+	_, ok, err := s.decideReview(c, id, "差し戻し", nil, func(a *article.Article) {
+		a.Status = article.StatusDraft
+	})
 	if err != nil || !ok {
 		return err
 	}
@@ -285,7 +288,8 @@ func (s *Server) handleRejectReview(c echo.Context) (err error) {
 // 予約投稿は状態を公開、公開日時をその日時として保存し、その日時から読者に見え始める（article.IsScheduled）。
 // 一度読者に見えた記事（公開日時が過去の記事）は、予約にはできず（422）、即時公開では最初の公開日時を保つ。
 // 任意のコメント（comment）は承認の記録とともに申し送りコメントに残す。
-// 他のユーザーが編集中の場合は 409 を返す。
+// 他のユーザーが編集中・ほかの PC で編集中（force で引き継がないとき）・編集画面を開いた後に記事が変わった（base_version）
+// 場合は 409 を返す。承認するのは編集画面で確かめた版だけにする。
 func (s *Server) handleApprovePublish(c echo.Context) (err error) {
 	id := c.Param("id")
 	comment := strings.TrimSpace(normalizeNewlines(c.FormValue("comment")))
@@ -314,29 +318,28 @@ func (s *Server) handleApprovePublish(c echo.Context) (err error) {
 		}
 	}()
 
-	// 設定を変える前に保存したページは、公開してから同期 API などのパスを隠さないよう、状態を変える前に検査する。
-	if a, err := s.articles.GetByID(id); err == nil && s.reservedPage(a) {
-		return s.workflowError(c, id, http.StatusUnprocessableEntity, i18n.Translate(string(language(c)), "reserved_page_slug", a.Slug))
-	} else if err == nil && refusesSchedule(a, scheduledAt, now) {
+	precheck := func(a *article.Article) (int, string) {
+		// 設定を変える前に保存したページは、公開してから同期 API などのパスを隠さないよう、状態を変える前に検査する。
+		if s.reservedPage(a) {
+			return http.StatusUnprocessableEntity, i18n.Translate(string(language(c)), "reserved_page_slug", a.Slug)
+		}
 		// 一度公開した記事を予約にすると、公開日時まで読者から見えなくなる。断って即時公開での再承認を案内する。
-		return s.workflowError(c, id, http.StatusUnprocessableEntity, "一度公開した記事は予約投稿にできません。公開日時を空欄にして承認してください（最初の公開日時のまま公開します）")
-	} else if err != nil && !errors.Is(err, article.ErrNotFound) {
-		return err
+		if refusesSchedule(a, scheduledAt, now) {
+			return http.StatusUnprocessableEntity, "一度公開した記事は予約投稿にできません。公開日時を空欄にして承認してください（最初の公開日時のまま公開します）"
+		}
+		return 0, ""
 	}
-
-	var ok bool
-	if scheduledAt == nil {
-		// 一度公開した記事を再承認した場合は、最初の公開日時を保つ（article.Service.Save と同じ扱い）。
-		// 公開日時が未来のまま残っていれば（予約を取り消しきれていない記事）、今を公開日時にする。
-		ok, err = s.transition(c, id, `UPDATE articles SET status = ?,
-				published_at = CASE WHEN published_at IS NULL OR julianday(published_at) > julianday(?) THEN ? ELSE published_at END,
-				updated_at = ? WHERE id = ? AND status = ?`,
-			article.StatusPublished, now, now, now, id, article.StatusReview)
-	} else {
-		ok, err = s.transition(c, id, `UPDATE articles SET status = ?, published_at = ?, updated_at = ?
-				WHERE id = ? AND status = ?`,
-			article.StatusPublished, *scheduledAt, now, id, article.StatusReview)
-	}
+	a, ok, err := s.decideReview(c, id, "承認", precheck, func(a *article.Article) {
+		a.Status = article.StatusPublished
+		switch {
+		case scheduledAt != nil:
+			a.PublishedAt = scheduledAt
+		case a.PublishedAt == nil || a.PublishedAt.After(now):
+			// 一度公開した記事を再承認した場合は、最初の公開日時を保つ（article.Service.Save と同じ扱い）。
+			// 公開日時が未来のまま残っていれば（予約を取り消しきれていない記事）、今を公開日時にする。
+			a.PublishedAt = &now
+		}
+	})
 	if err != nil || !ok {
 		return err
 	}
@@ -352,9 +355,7 @@ func (s *Server) handleApprovePublish(c echo.Context) (err error) {
 		// 今すぐ公開した記事は、記事公開時の自動反映の設定に従ってサイトに反映し、その旨を知らせる。
 		flash = key
 	}
-	if a, err := s.articles.GetByID(id); err == nil {
-		s.snapshot(c, a, snap)
-	}
+	s.snapshot(c, a, snap)
 	if comment != "" {
 		record += "\n" + comment
 	}
@@ -370,29 +371,56 @@ func (s *Server) handleApprovePublish(c echo.Context) (err error) {
 	return c.Redirect(http.StatusSeeOther, "/admin/articles/"+id+"/edit?flash="+flash)
 }
 
-// transition は query（状態を条件にした UPDATE）で記事の状態を遷移させる。
-// 記事が無ければ 404、状態が条件に合わず更新されなければ（他の校閲者が先に処理した場合など）409 を返す。
-// 戻り値の ok が false のときは、利用者向けの応答を返し終えている。
-func (s *Server) transition(c echo.Context, id, query string, args ...any) (ok bool, err error) {
-	res, err := s.db.ExecContext(c.Request().Context(), query, args...)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if n > 0 {
-		return true, nil
-	}
+// decideReview は校閲待ちの記事 id に、承認・差し戻し（op は文言に使う操作名）の決定を書き込む。呼び出し側が lockForAction で
+// 編集ロックを獲得してから呼ぶ。保存済みの記事を読み直し、校閲待ちであること・ほかの PC の編集中の印が無いこと（引き継ぐ
+// 権限のある人の force なら印を外す。canTakeoverCheckout）・送られた base_version（編集画面を開いたときの版）が今の版と同じことを
+// 確かめ、precheck（nil 可。断るなら状態コードと文を返す）が断らなければ、apply で状態を変えて、版を確かめる保存
+// （SaveIfUnchanged）で書き込む。版は保存のたびに Save が1つ進める。編集ロックとチェックアウトは書き込みと同じトランザクションで
+// 確かめ直す（writeGuard）。成功すれば保存後の記事と true を返す。断ったときは利用者向けの応答を返し終えて false を返す。
+func (s *Server) decideReview(c echo.Context, id, op string, precheck func(*article.Article) (int, string), apply func(*article.Article)) (*article.Article, bool, error) {
+	user := currentUser(c)
+	force := canTakeoverCheckout(c, user)
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
-		return false, echo.ErrNotFound
+		return nil, false, echo.ErrNotFound
 	}
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
-	return false, s.workflowError(c, id, http.StatusConflict, "校閲待ちの記事ではありません（現在: "+statusLabel(a.Status)+"）")
+	if a.Status != article.StatusReview {
+		return nil, false, s.workflowError(c, id, http.StatusConflict, "校閲待ちの記事ではありません（現在: "+statusLabel(a.Status)+"）")
+	}
+	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
+		return nil, false, s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, op))
+	}
+	changedMsg := "他の端末またはユーザーによって記事が更新されているため" + op + "できません。画面を開き直して内容を確かめてください"
+	read := *a
+	if !baseVersionMatches(c, &read) {
+		return nil, false, s.workflowError(c, id, http.StatusConflict, changedMsg)
+	}
+	if precheck != nil {
+		if code, msg := precheck(a); msg != "" {
+			return nil, false, s.workflowError(c, id, code, msg)
+		}
+	}
+	apply(a)
+	if err := s.articles.SaveIfUnchanged(a, &read, s.writeGuard(id, user.ID, force, nil, nil)); err != nil {
+		var co *checkedOutError
+		switch {
+		case errors.Is(err, article.ErrChanged):
+			return nil, false, s.workflowError(c, id, http.StatusConflict, changedMsg)
+		case errors.Is(err, lock.ErrNotLockHolder):
+			return nil, false, s.workflowError(c, id, http.StatusConflict, "編集ロックが失効または解除されたため"+op+"できませんでした")
+		case errors.As(err, &co):
+			return nil, false, s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(co.by, op))
+		case errors.Is(err, article.ErrReservedSlug):
+			return nil, false, s.workflowError(c, id, http.StatusUnprocessableEntity, i18n.Translate(string(language(c)), "reserved_page_slug", a.Slug))
+		case errors.Is(err, article.ErrInvalid):
+			return nil, false, s.workflowError(c, id, http.StatusUnprocessableEntity, "記事の内容を確認してください")
+		}
+		return nil, false, err
+	}
+	return a, true, nil
 }
 
 // workflowError は状態・入力の不備を、fetch・HTMX には JSON のエラー、フォーム送信にはエラー通知付きの編集画面で返す。

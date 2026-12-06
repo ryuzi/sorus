@@ -1359,7 +1359,7 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 
 // remoteArticleCall は記事を変える同期の要求 req（提出・公開・予約）を公開サーバーへ送り、応答を out に読む。
 // req には、この PC の記事 local（nil 可）と公開サーバーの食い違いを確かめる base_updated_at（remoteBaseUpdatedAt）、
-// 利用者が選んだ上書き（force）、この PC の ID を足す。送れなければそのエラー（base_updated_at の形式の誤りは 400 の
+// 利用者が選んだ引き継ぎ（force。引き継げるのは公開の権限を持つ人だけ: canTakeoverCheckout）、この PC の ID を足す。送れなければそのエラー（base_updated_at の形式の誤りは 400 の
 // echo.HTTPError、ほかは公開サーバーとの通信の失敗）を返し、応答の作り方は呼び出し側が決める（ふつうは remoteSyncFailure）。
 func (s *Server) remoteArticleCall(c echo.Context, cfg remoteConfig, local *article.Article, req SyncRequest, out any) error {
 	base, err := remoteBaseUpdatedAt(c, local)
@@ -1372,7 +1372,7 @@ func (s *Server) remoteArticleCall(c echo.Context, cfg remoteConfig, local *arti
 		fp = local.RemoteFingerprint
 	}
 	req.BaseFingerprint = fp
-	req.BaseUpdatedAt, req.Force, req.ClientID = base, remoteFlag(c, "force"), s.remoteClientID(ctx)
+	req.BaseUpdatedAt, req.Force, req.ClientID = base, canTakeoverCheckout(c, currentUser(c)), s.remoteClientID(ctx)
 	return callRemote(ctx, cfg, req, out)
 }
 
@@ -1643,6 +1643,7 @@ func (s *Server) handleRemotePublishedImport(c echo.Context) error {
 }
 
 // handleRemoteReleaseCheckout は公開サーバー上の記事の編集中チェックアウトを解除し、ローカル記事の印も外す。
+// ほかの人の印を外す（force）のは、管理画面の引き継ぎと同じく公開の権限を持つ人だけ（canTakeoverCheckout）。
 func (s *Server) handleRemoteReleaseCheckout(c echo.Context) error {
 	id, err := remotePendingID(c)
 	if err != nil {
@@ -1662,7 +1663,7 @@ func (s *Server) handleRemoteReleaseCheckout(c echo.Context) error {
 	err = callRemote(ctx, cfg, SyncRequest{
 		Action:    SyncActionReleaseCheckout,
 		ArticleID: id,
-		Force:     remoteFlag(c, "force"),
+		Force:     canTakeoverCheckout(c, currentUser(c)),
 		ClientID:  s.remoteClientID(ctx),
 	}, &out)
 	if err != nil {
@@ -2108,10 +2109,10 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 	ctx := c.Request().Context()
 	user := currentUser(c)
 
-	// 公開サーバーに「この PC で編集中」の印を付ける。ほかの人が編集中なら、引き継ぐ（force=1）まで取り込まない。
+	// 公開サーバーに「この PC で編集中」の印を付ける。ほかの人が編集中なら、引き継ぐ（force=1。公開の権限を持つ人だけ）まで取り込まない。
 	imported := false
 	if checkout {
-		if err := s.checkoutRemote(ctx, cfg, id, remoteFlag(c, "force")); err != nil {
+		if err := s.checkoutRemote(ctx, cfg, id, canTakeoverCheckout(c, user)); err != nil {
 			return s.remoteSyncFailure(c, err, a)
 		}
 		defer func() {
@@ -2127,13 +2128,8 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		if err != nil {
 			return err
 		}
+		// 保存はロックの列を書き換えないため、取得したロックは古い値で巻き戻らない（article.Service.Save）。
 		defer release()
-		// 取得したロックを保つため読み直し、ロック列だけ写す（古い値で巻き戻さない）。
-		locked, lerr := s.articles.GetByID(id)
-		if lerr != nil {
-			return lerr
-		}
-		a.LockedBy, a.LockedAt = locked.LockedBy, locked.LockedAt
 	}
 	if err := s.receiveArticle(ctx, p, a, user.ID, "公開サーバーから取り込み", nil); err != nil {
 		if errors.Is(err, article.ErrExists) || errors.Is(err, article.ErrChanged) {

@@ -297,7 +297,9 @@ func (s *Service) IsReservedPageSlug(slug string) bool {
 // ErrInvalidParent（ErrInvalid を兼ねる）を返す。子ページのあるページを記事に変えると ErrHasChildPages を返す。
 // 作成時の Version は 1。以後の保存で 1 増やし、AuthorID と CreatedAt は維持する。
 // LastEditedBy には呼び出し側が編集者の ID を渡す。作成時に省略した場合は作成者とする。
-// 成功すると a に保存後の値（ID、Slug、ContentHTML、日時など）を反映する。失敗時は a を変更しない。
+// 編集ロックの列（locked_by・locked_at）は作成時だけ a の値で入れ、更新では書き換えない。ロックは lock.Locker だけが変え、
+// ロックを獲得する前に読んだ記事を保存しても、その間に獲得・解除されたロックを古い値で巻き戻さない。
+// 成功すると a に保存後の値（ID、Slug、ContentHTML、日時、保存済みのロックの列など）を反映する。失敗時は a を変更しない。
 func (s *Service) Save(a *Article) error {
 	return s.save(context.Background(), a, false, false, nil, nil, nil)
 }
@@ -307,7 +309,8 @@ func (s *Service) Save(a *Article) error {
 // ErrChanged を返す。読み込んだ後に別の要求が記事を公開・保存していたら、古い内容で上書きしないために使う。
 // 要更新の印は、原文の保存が翻訳の updated_at を変えずに立てる（MarkTranslationsOutdated）ため版に含め、印が立つ前に読んだ翻訳の
 // 保存が、その印を消さないようにする。
-// inTx が nil でなければ、同じトランザクションの中で、版を確かめた後・書き込む前に呼ぶ（書き換える前の版を記録するなど）。
+// inTx が nil でなければ、同じトランザクションの中で、版を確かめた後・書き込む前に呼ぶ（編集ロックの保持を確かめる
+// lock.Locker.RequireHeldIn、書き換える前の版を記録するなど）。
 // inTx がエラーを返したら何も書き込まずにそのエラーを返し、書き込みに失敗したら inTx の書いたものも残さない。
 func (s *Service) SaveIfUnchanged(a, read *Article, inTx TxHook) error {
 	return s.save(context.Background(), a, false, false, read.storedVersion(), inTx, nil)
@@ -527,8 +530,8 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 	if exists {
 		query = `UPDATE articles SET title = :title, slug = :slug, content_markdown = :content_markdown,
 			content_html = :content_html, excerpt = :excerpt, featured_image_url = :featured_image_url,
-			last_edited_by = :last_edited_by, version = version + 1, category_id = :category_id, status = :status, locked_by = :locked_by,
-			locked_at = :locked_at, published_at = :published_at, updated_at = :updated_at,
+			last_edited_by = :last_edited_by, version = version + 1, category_id = :category_id, status = :status,
+			published_at = :published_at, updated_at = :updated_at,
 			doi = :doi, journal_name = :journal_name,
 			conference_name = :conference_name, co_authors = :co_authors, kind = :kind,
 			lang = :lang, translation_group_id = :translation_group_id,
@@ -541,11 +544,11 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 			return err
 		}
 	}
-	q, args, err := sqlx.Named(query+" RETURNING author_id, version", a)
+	q, args, err := sqlx.Named(query+" RETURNING author_id, version, locked_by, locked_at", a)
 	if err != nil {
 		return fmt.Errorf("bind: %w", err)
 	}
-	if err := conn.QueryRowxContext(ctx, conn.Rebind(q), args...).Scan(&a.AuthorID, &a.Version); err != nil {
+	if err := conn.QueryRowxContext(ctx, conn.Rebind(q), args...).Scan(&a.AuthorID, &a.Version, &a.LockedBy, &a.LockedAt); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
 
