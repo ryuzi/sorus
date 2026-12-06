@@ -203,10 +203,11 @@ func (s *Server) oauthHidesSiteName() bool {
 	return s.cfg.PublicOnly && s.basicAuthActive()
 }
 
-// oauthUser は同意画面に出すユーザーを読む。
+// oauthUser は同意画面に出すユーザーを読む。無効化された（is_active = 0 の）ユーザーは無いものとして sql.ErrNoRows を返す。
 func (s *Server) oauthUser(ctx context.Context, id string) (*auth.User, error) {
 	var u auth.User
-	err := s.db.GetContext(ctx, &u, `SELECT id, username, display_name, password_hash, role, created_at FROM users WHERE id = ?`, id)
+	err := s.db.GetContext(ctx, &u, `SELECT id, username, display_name, password_hash, role, is_active, created_at
+		FROM users WHERE id = ? AND is_active = 1`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -350,17 +351,16 @@ func syncTokenUserJTI(userID string) (string, bool) {
 	return strings.CutPrefix(userID, syncUserIDPrefix+"tok-")
 }
 
-// syncUserUsableQ は userID が同期 API の招待で作られたユーザーなら、その招待が取り消されておらず期限内かを返す。
-// それ以外のユーザー（管理画面のユーザー）は常に true。記録を読めないときは false（受け付けない）。
+// syncUserUsableQ は userID が使えるユーザーかを返す。ユーザーが有効（is_active = 1）で、同期 API の招待で作られた
+// ユーザーなら、さらにその招待が取り消されておらず期限内のときだけ true。無効化された・存在しないユーザーと、記録を
+// 読めないときは false（受け付けない）。
 func syncUserUsableQ(ctx context.Context, q sqlx.QueryerContext, userID string, now time.Time) bool {
-	jti, ok := syncTokenUserJTI(userID)
-	if !ok {
-		return true
-	}
-	var live bool
-	err := sqlx.GetContext(ctx, q, &live, `SELECT revoked_at IS NULL AND julianday(expires_at) > julianday(?) FROM sync_tokens WHERE jti = ?`,
-		now.UTC(), jti)
-	return err == nil && live
+	jti, invited := syncTokenUserJTI(userID)
+	var usable bool
+	err := sqlx.GetContext(ctx, q, &usable, `SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND is_active = 1)
+		AND (NOT ? OR EXISTS (SELECT 1 FROM sync_tokens WHERE jti = ? AND revoked_at IS NULL AND julianday(expires_at) > julianday(?)))`,
+		userID, invited, jti, now.UTC())
+	return err == nil && usable
 }
 
 // syncUserUsable は userID が使えるユーザーか（syncUserUsableQ）を返す。
@@ -369,8 +369,9 @@ func (s *Server) syncUserUsable(ctx context.Context, userID string) bool {
 }
 
 // syncAwareTokenStore は MCP の Bearer トークン（API トークン・OAuth 2.1 のアクセストークン）を inner で照合し、
-// 持ち主が同期 API の招待で作られたユーザーなら、その招待が取り消されておらず期限内のときだけ受け付ける。公開サーバーで
-// 招待を取り消したら（revoke_token）、その招待で発行した MCP のトークンと AI アプリの連携も、すぐに使えなくなる。
+// 持ち主が使えるユーザー（syncUserUsableQ。有効で、同期 API の招待で作られたユーザーなら、その招待が取り消されて
+// おらず期限内）のときだけ受け付ける。公開サーバーで招待を取り消したら（revoke_token）、その招待で発行した MCP の
+// トークンと AI アプリの連携も、すぐに使えなくなる。
 type syncAwareTokenStore struct {
 	db    *sqlx.DB
 	inner mcp.TokenStore
