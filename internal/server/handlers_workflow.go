@@ -22,7 +22,7 @@ import (
 const (
 	// maxCommentRunes は内部コメント・差し戻し理由の最大文字数。
 	maxCommentRunes = 2000
-	// datetimeLocalLayout は <input type="datetime-local"> の値の形式（JST として解釈する）。
+	// datetimeLocalLayout は <input type="datetime-local"> の値の形式（サイトのタイムゾーン Server.timeLocation として解釈する）。
 	datetimeLocalLayout = "2006-01-02T15:04"
 )
 
@@ -284,7 +284,7 @@ func (s *Server) handleRejectReview(c echo.Context) (err error) {
 }
 
 // handleApprovePublish は校閲待ちの記事を承認して公開する。編集者・管理者のみ。
-// publish_at（datetime-local、JST）が空なら即時公開（校閲待ち → 公開中）、未来の日時なら予約投稿にする。
+// publish_at（datetime-local、サイトのタイムゾーン）が空なら即時公開（校閲待ち → 公開中）、未来の日時なら予約投稿にする。
 // 予約投稿は状態を公開、公開日時をその日時として保存し、その日時から読者に見え始める（article.IsScheduled）。
 // 一度読者に見えた記事（公開日時が過去の記事）は、予約にはできず（422）、即時公開では最初の公開日時を保つ。
 // 任意のコメント（comment）は承認の記録とともに申し送りコメントに残す。
@@ -297,7 +297,7 @@ func (s *Server) handleApprovePublish(c echo.Context) (err error) {
 		return s.workflowError(c, id, http.StatusUnprocessableEntity, fmt.Sprintf("コメントは%d文字以内で入力してください", maxCommentRunes))
 	}
 	now := s.now().UTC()
-	scheduledAt, msg := parsePublishAt(c.FormValue("publish_at"), now)
+	scheduledAt, msg := parsePublishAt(c.FormValue("publish_at"), now, s.timeLocation())
 	if msg != "" {
 		return s.workflowError(c, id, http.StatusUnprocessableEntity, msg)
 	}
@@ -350,7 +350,7 @@ func (s *Server) handleApprovePublish(c echo.Context) (err error) {
 	status, flash, snap, record := article.StatusPublished, "approved", "承認・公開", "【承認】公開しました。"
 	if scheduledAt != nil {
 		status, flash, snap = article.StatusScheduled, "scheduled", "承認・予約公開"
-		record = "【承認】" + scheduledAt.In(jst).Format("2006/01/02 15:04") + " に予約公開します。"
+		record = "【承認】" + scheduledAt.In(s.timeLocation()).Format("2006/01/02 15:04") + " に予約公開します。"
 	} else if key := s.reflectAfterPublish(); key != "" {
 		// 今すぐ公開した記事は、記事公開時の自動反映の設定に従ってサイトに反映し、その旨を知らせる。
 		flash = key
@@ -364,7 +364,7 @@ func (s *Server) handleApprovePublish(c echo.Context) (err error) {
 	if isAsync(c) {
 		message := localizedMessage(c, flash)
 		if scheduledAt != nil {
-			message = scheduledMessage(c, *scheduledAt)
+			message = s.scheduledNotice(c, *scheduledAt)
 		}
 		return c.JSON(http.StatusOK, map[string]any{"status": status, "message": message})
 	}
@@ -443,15 +443,15 @@ func (s *Server) workflowError(c echo.Context, id string, code int, msg string) 
 	return s.renderFormError(c, code, data, msg)
 }
 
-// parsePublishAt は予約日時の入力 v（datetime-local の値、日本時間）を、承認して公開・「公開する」の予約で共通の規則で
-// 解釈する。空なら nil（今すぐ公開）を返す。形式の誤り・今以前の日時・今から MinScheduleLead より近い日時は、
+// parsePublishAt は予約日時の入力 v（datetime-local の値、サイトのタイムゾーン loc）を、承認して公開・「公開する」の予約で
+// 共通の規則で解釈する。空なら nil（今すぐ公開）を返す。形式の誤り・今以前の日時・今から MinScheduleLead より近い日時は、
 // 利用者向けのメッセージ msg を返す。
-func parsePublishAt(v string, now time.Time) (at *time.Time, msg string) {
+func parsePublishAt(v string, now time.Time, loc *time.Location) (at *time.Time, msg string) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return nil, ""
 	}
-	t, err := parseDatetimeLocal(v)
+	t, err := parseDatetimeLocal(v, loc)
 	if err != nil {
 		return nil, "予約日時の形式が正しくありません"
 	}
@@ -470,20 +470,20 @@ func refusesSchedule(a *article.Article, at *time.Time, now time.Time) bool {
 	return at != nil && a.PublishedAt != nil && !a.PublishedAt.After(now)
 }
 
-// minScheduleAt は予約日時の入力欄に選べる最小の日時（datetime-local 形式、日本時間）を返す。入力欄は分単位のため、
-// 分の途中なら次の分に切り上げ、選んだ日時が parsePublishAt の規則（今から MinScheduleLead 以上先）に合うようにする。
-func minScheduleAt(now time.Time) string {
+// minScheduleAt は予約日時の入力欄に選べる最小の日時（datetime-local 形式、サイトのタイムゾーン loc）を返す。入力欄は
+// 分単位のため、分の途中なら次の分に切り上げ、選んだ日時が parsePublishAt の規則（今から MinScheduleLead 以上先）に合うようにする。
+func minScheduleAt(now time.Time, loc *time.Location) string {
 	at := now.Add(MinScheduleLead)
 	if t := at.Truncate(time.Minute); !t.Equal(at) {
 		at = t.Add(time.Minute)
 	}
-	return at.In(jst).Format(datetimeLocalLayout)
+	return at.In(loc).Format(datetimeLocalLayout)
 }
 
-// parseDatetimeLocal は datetime-local の値（秒は省略可）を JST の日時として解釈し、UTC で返す。
-func parseDatetimeLocal(v string) (time.Time, error) {
+// parseDatetimeLocal は datetime-local の値（秒は省略可）をサイトのタイムゾーン loc の日時として解釈し、UTC で返す。
+func parseDatetimeLocal(v string, loc *time.Location) (time.Time, error) {
 	for _, layout := range []string{datetimeLocalLayout, datetimeLocalLayout + ":05"} {
-		if t, err := time.ParseInLocation(layout, v, jst); err == nil {
+		if t, err := time.ParseInLocation(layout, v, loc); err == nil {
 			return t.UTC(), nil
 		}
 	}

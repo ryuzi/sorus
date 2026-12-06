@@ -10,6 +10,39 @@
     {{end}}
   </header>
 
+  {{with $d.Onboarding}}{{if .Show}}{{$next := .Next}}
+  {{/* 新しいサイトの「はじめの3ステップ」（handlers_dashboard.go の onboardingView）。管理者にだけ、3つとも済むまで最上段に出す。
+       次にするステップだけを主ボタンにし、済んだステップには「完了」を付ける。 */}}
+  <section id="dashboard-onboarding" class="mb-6 rounded-xl border border-zinc-300 bg-white p-4" aria-labelledby="dashboard-onboarding-title">
+    <h2 id="dashboard-onboarding-title" class="text-base font-semibold text-neutral-900">{{if $ja}}サイトを公開するまでの3ステップ{{else}}Three steps to publish your site{{end}}</h2>
+    <ol class="mt-3 grid gap-2 sm:grid-cols-3">
+      <li data-onboarding-step="1" data-done="{{.Wrote}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 1}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Wrote}} bg-neutral-50{{end}}"{{if eq $next 1}} aria-current="step"{{end}}>
+        <p class="text-xs font-medium text-neutral-500">{{if $ja}}ステップ 1{{else}}Step 1{{end}}{{if .Wrote}} · <span class="text-emerald-700">{{if $ja}}完了{{else}}Done{{end}}</span>{{end}}</p>
+        <p class="text-sm font-semibold text-neutral-900">{{if $ja}}記事を書く{{else}}Write an article{{end}}</p>
+        {{if not .Wrote}}<p class="text-xs text-neutral-600">{{if $ja}}最初の記事を書いて公開します。{{else}}Write and publish your first article.{{end}}</p>
+        <a href="/admin/articles/new" id="onboarding-write" class="btn {{if eq $next 1}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{if $ja}}記事を書く{{else}}Write an article{{end}}</a>{{end}}
+      </li>
+      <li data-onboarding-step="2" data-done="{{.Destination}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 2}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Destination}} bg-neutral-50{{end}}"{{if eq $next 2}} aria-current="step"{{end}}>
+        <p class="text-xs font-medium text-neutral-500">{{if $ja}}ステップ 2{{else}}Step 2{{end}}{{if .Destination}} · <span class="text-emerald-700">{{if $ja}}完了{{else}}Done{{end}}</span>{{end}}</p>
+        <p class="text-sm font-semibold text-neutral-900">{{if $ja}}公開先を選ぶ{{else}}Choose a destination{{end}}</p>
+        {{if not .Destination}}<p class="text-xs text-neutral-600">{{if $ja}}記事を公開する場所を1つ選びます。{{else}}Choose one place to publish your articles.{{end}}</p>
+        <a href="/admin/publish" id="onboarding-destination" class="btn {{if eq $next 2}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{if $ja}}公開先を選ぶ{{else}}Choose a destination{{end}}</a>{{end}}
+      </li>
+      <li data-onboarding-step="3" data-done="{{.Reflected}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 3}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Reflected}} bg-neutral-50{{end}}"{{if eq $next 3}} aria-current="step"{{end}}>
+        <p class="text-xs font-medium text-neutral-500">{{if $ja}}ステップ 3{{else}}Step 3{{end}}{{if .Reflected}} · <span class="text-emerald-700">{{if $ja}}完了{{else}}Done{{end}}</span>{{end}}</p>
+        <p class="text-sm font-semibold text-neutral-900">{{if $ja}}サイトに反映{{else}}Update the site{{end}}</p>
+        {{if not .Reflected}}
+        {{if not .Destination}}<p class="text-xs text-neutral-600">{{if $ja}}公開先を選ぶと、公開した記事をサイトに出せます。{{else}}After you choose a destination, you can put your published articles on the site.{{end}}</p>
+        {{else if .Remote}}<p class="text-xs text-neutral-600">{{if $ja}}記事を公開すると、公開サーバーのサイトに送られます。{{else}}When you publish an article, it is sent to the publish server's site.{{end}}</p>
+        <a href="/admin/articles" id="onboarding-reflect" class="btn {{if eq $next 3}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{if $ja}}記事の一覧へ{{else}}Go to articles{{end}}</a>
+        {{else}}<p class="text-xs text-neutral-600">{{if $ja}}公開した記事を、公開先のサイトに出します。{{else}}Put your published articles on the destination site.{{end}}</p>
+        <a href="/admin/publish" id="onboarding-reflect" class="btn {{if eq $next 3}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{if $ja}}サイトに反映する{{else}}Update the site{{end}}</a>{{end}}
+        {{end}}
+      </li>
+    </ol>
+  </section>
+  {{end}}{{end}}
+
   {{if or .Desktop $d.HasActions}}
   {{/* 非同期の部品は内容が届いたときだけ、見出しと一緒に表示する。閉じた更新のお知らせも数えない。 */}}
   <style>

@@ -1279,6 +1279,8 @@ func (s *Server) handleRemoteTest(c echo.Context) error {
 // handleRemoteSubmit は保存済みの記事と、本文・アイキャッチが参照する画像を公開サーバーへ提出する。
 // 公開サーバーでは校閲待ちとして保存され、編集者が承認するまで公開ページには出ない。
 // 執筆チーム内では非公開の記事を共有するため、誰の記事でも提出できる。
+// revision=1 は、この PC に保存できない公開中の記事を直した書き手の改訂案（writerRevision）で、送られた入力（タイトル・抜粋・
+// 本文・アイキャッチ）を、この PC の記事を書き換えずに変更案（submit_proposal）として提出する（revisionArticle）。
 func (s *Server) handleRemoteSubmit(c echo.Context) error {
 	cfg, err := s.requireRemote(string(language(c)), auth.CanSubmitDraft, "remote_action_submit")
 	if err != nil {
@@ -1295,6 +1297,12 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 	if a.Status == article.StatusDeleted {
 		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_local_unimportable", i18n.Translate(lang, "status_"+string(a.Status))))
 	}
+	revision := c.FormValue("revision") == "1"
+	if revision {
+		if a, err = s.revisionArticle(c, a); err != nil {
+			return err
+		}
+	}
 	ctx := c.Request().Context()
 	w, err := s.remoteSyncArticle(ctx, a)
 	if err != nil {
@@ -1310,6 +1318,11 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 		if remoteFlag(c, "proposal") || strings.EqualFold(strings.TrimSpace(c.FormValue("proposal")), "true") || strings.TrimSpace(c.FormValue("proposal")) == "1" {
 			action = SyncActionSubmitProposal
 		}
+	}
+	if revision {
+		// 改訂案は公開サーバーの公開中の記事を書き換えず、変更案として編集者に届ける。この PC の記事も書き換えない
+		// （変更案の応答は、下の refreshAfterPartial の前に返す）。
+		action = SyncActionSubmitProposal
 	}
 	req := SyncRequest{Action: action, Article: &w, Images: images}
 	var out SyncSubmitResponse
@@ -1355,6 +1368,34 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 		"slug_adopted": adopted,
 		"replaced":     replaced,
 	})
+}
+
+// revisionArticle は書き手の改訂案（handleRemoteSubmit の revision=1）として送る記事を返す。この PC の公開中の記事 a の写しに、
+// 編集画面の入力（タイトル・抜粋・本文・アイキャッチ。ほかの欄は改訂案の対象にしない）を重ねる。a は書き換えず、保存もしない。
+// 改訂案を出せるのは、この PC に保存できない（公開の権限の無い）人が、公開中の記事を直したときだけ（writerRevision）。
+// それ以外は 409、入力の誤りは 422 で断る。
+func (s *Server) revisionArticle(c echo.Context, a *article.Article) (*article.Article, error) {
+	user := currentUser(c)
+	if canPublish(user) || article.ViewStatus(a, s.now()) != article.StatusPublished {
+		return nil, echo.NewHTTPError(http.StatusConflict, adminText(c,
+			"改訂案として提出できるのは、公開の権限が無い人が公開中の記事を直したときだけです。画面を開き直してください",
+			"Only a writer without publishing permission can submit a revision of a published article. Reload the page."))
+	}
+	rev := *a
+	rev.Title = strings.TrimSpace(c.FormValue("title"))
+	rev.Excerpt = strings.TrimSpace(normalizeNewlines(c.FormValue("excerpt")))
+	rev.ContentMarkdown = normalizeNewlines(c.FormValue("content_markdown"))
+	if params, _ := c.FormParams(); params.Has("featured_image_url") {
+		rev.FeaturedImage = strings.TrimSpace(c.FormValue("featured_image_url"))
+	}
+	if rev.Title == "" {
+		return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, adminText(c, "タイトルを入力してください", "Enter a title."))
+	}
+	if rev.FeaturedImage != a.FeaturedImage && !validFeaturedImageURL(rev.FeaturedImage) {
+		return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, adminText(c,
+			"アイキャッチ画像の URL が正しくありません", "The featured image URL is not valid."))
+	}
+	return &rev, nil
 }
 
 // remoteArticleCall は記事を変える同期の要求 req（提出・公開・予約）を公開サーバーへ送り、応答を out に読む。
@@ -2464,7 +2505,9 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 	if v == "" {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(lang, "remote_schedule_time_required"))
 	}
-	publishAt, err := parseDatetimeLocal(v)
+	// 公開サーバーの予約の入力欄（remote_schedule_picker）は、見出し（remote_schedule_at）・初期値・最小値（remoteScheduleViewFor）・
+	// 予約の表示（scheduleTimeText）を日本時間でそろえているため、ここも日本時間として読む。
+	publishAt, err := parseDatetimeLocal(v, jst)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(lang, "remote_schedule_time_invalid"))
 	}

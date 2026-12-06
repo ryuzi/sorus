@@ -28,19 +28,26 @@
     } catch (_) {}
   }
   function message(name, fallback) { return form.dataset['msg' + name] || fallback; }
-  function clearAllDrafts() { try { Object.keys(localStorage).forEach(function(k) { if (k.indexOf('sorus:draft:') === 0) localStorage.removeItem(k); }); } catch (_) {} }
 
   function setStatus(message) {
     if (status) status.textContent = message;
     if (mobileStatus) mobileStatus.textContent = message;
   }
 
-  // updateDraftIndicator は統合ステータスバー（#edit-status-draft-value）の書きかけ下書きの有無を更新する。
+  // updateDraftIndicator は統合ステータスバーの書きかけ下書き（#edit-status-draft・#edit-status-draft-value）を、
+  // 下書きがあるときだけ出す。ステータスバーは、出す項目（ほかの人の編集中・公開サーバー・書きかけ下書き）が1つも無ければ隠す。
+  var statusBar = document.getElementById('edit-status-bar');
+  var draftItem = document.getElementById('edit-status-draft');
   var draftValue = document.getElementById('edit-status-draft-value');
   function updateDraftIndicator(has) {
-    if (!draftValue) return;
-    var label = has ? draftValue.getAttribute('data-exists') : draftValue.getAttribute('data-none');
-    if (label !== null) draftValue.textContent = label;
+    if (draftValue) {
+      var label = has ? draftValue.getAttribute('data-exists') : draftValue.getAttribute('data-none');
+      if (label !== null) draftValue.textContent = label;
+    }
+    if (draftItem) draftItem.hidden = !has;
+    if (statusBar) {
+      statusBar.hidden = !Array.prototype.some.call(statusBar.querySelectorAll('[data-status-item]'), function (item) { return !item.hidden; });
+    }
   }
 
   function readFields() {
@@ -315,6 +322,17 @@
 
   form.addEventListener('input', scheduleSave);
   form.addEventListener('change', scheduleSave);
+  // editor.js が下書きを消した（裏保存・改訂案の提出が済んだ）ら、今の入力を基準にし直し、表示を消す。
+  document.addEventListener('sorus:browser-draft-cleared', function () {
+    window.clearTimeout(timer);
+    current = readFields();
+    existingDraft = null;
+    restoredDraft = null;
+    pendingChoice = false;
+    if (banner) banner.classList.add('hidden');
+    setStatus('');
+    updateDraftIndicator(false);
+  });
   window.addEventListener('beforeunload', function () { if (!submitting) saveDraft(); });
   window.addEventListener('pagehide', function () { if (!submitting) saveDraft(); });
 
@@ -343,6 +361,8 @@
   });
 
   form.addEventListener('submit', function (event) {
+    // 先に止められた送信（改訂案の画面の Enter キーなど。editor.js）は送らないため、下書きの保存を続ける。
+    if (event.defaultPrevented) return;
     if (!navigator.onLine) {
       event.preventDefault();
       saveDraft();
