@@ -82,7 +82,7 @@ func TestPublicArticlesFilterBar(t *testing.T) {
 		`href="/articles?category=conference">学会・研究発表 <span class="category-filter-count">(`+fmt.Sprint(publicPerPage+3)+`)</span>`,
 		`href="/articles?category=news">お知らせ <span class="category-filter-count">(3)</span>`,
 		`<div class="year-filter-select">`,
-		`<select id="year-filter" aria-label="年別アーカイブ" onchange="if(this.value) window.location.href=this.value;">`,
+		`<select id="year-filter" aria-label="年別アーカイブ" data-nav-select>`,
 		`<option value="/articles" selected>すべての年 (`+fmt.Sprint(publicPerPage+6)+`)</option>`,
 		`<option value="/articles?year=2026">2026年 (3)</option>`,
 		`<option value="/articles?year=2025">2025年 (`+fmt.Sprint(publicPerPage+2)+`)</option>`,

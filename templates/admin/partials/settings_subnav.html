@@ -11,7 +11,10 @@
         <li><a class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/settings/theme" "/admin/settings/structure"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/settings/theme"{{if .AtPath "/admin/settings/theme" "/admin/settings/structure"}} aria-current="page"{{end}}>{{.T "settings_nav_appearance"}}</a></li>
         {{/* 公開方法は「公開サーバー」か「静的サイト」のどちらか1つなので、左メニューは「公開先」1項目にまとめ、両方の画面で選択中にする。 */}}
         <li><a class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/publish" "/admin/settings/remote"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/publish"{{if .AtPath "/admin/publish" "/admin/settings/remote"}} aria-current="page"{{end}}>{{.T "settings_nav_publish"}}</a></li>
+        {{/* サイト運用（閲覧制限・メンテナンス表示）は公開サーバーにだけ効く。接続していないあいだは出さず、「公開先」から公開サーバーに接続すると現れる（この画面を開いているあいだは残す）。 */}}
+        {{if or .RemoteConnected (.AtPath "/admin/settings/operations")}}
         <li><a class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/settings/operations"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/settings/operations"{{if .AtPath "/admin/settings/operations"}} aria-current="page"{{end}}>{{.T "settings_nav_operations"}}</a></li>
+        {{end}}
         {{end}}
         {{/* 管理者には AI 機能が OFF でも、ON に戻す入口を表示する。 */}}
         {{if or .AIEnabled (.User.HasRole "admin")}}

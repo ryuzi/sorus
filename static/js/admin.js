@@ -13,38 +13,71 @@
   var T = window.sorusT;
 
   // cmsToast は画面右下にトースト通知を表示する。kind は 'success' または 'error'。
-  window.cmsToast = function (message, kind, action) {
+  // エラーと、操作（action）付き・opts.sticky のトーストは、自動では消えず「閉じる」ボタンを付ける。
+  // それ以外は3秒で消えるが、マウスを載せている間やフォーカスがある間は消えない。
+  // 戻り値のトースト要素の sorusDismiss() で、通知の側から消せる（反映の進み具合の通知を終えるときに使う）。
+  window.cmsToast = function (message, kind, action, opts) {
     var container = document.getElementById('toast-container');
-    if (!container || !message) return;
+    if (!container || !message) return null;
+    var sticky = !!(opts && opts.sticky) || kind === 'error' || !!(action && action.label);
     var el = document.createElement('div');
-    el.className = 'toast is-hidden pointer-events-auto rounded-lg px-4 py-3 text-sm font-medium text-white shadow-lg ' +
+    el.className = 'toast is-hidden pointer-events-auto flex items-center gap-1 rounded-lg px-4 py-3 text-sm font-medium text-white shadow-lg ' +
       (kind === 'error' ? 'bg-rose-600' : 'bg-emerald-600');
     el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
     var text = document.createElement('span');
     text.textContent = message;
     el.appendChild(text);
+    var timer = null;
+    var gone = false;
+    function dismiss() {
+      if (gone) return;
+      gone = true;
+      clearTimeout(timer);
+      el.classList.add('is-hidden');
+      setTimeout(function () { el.remove(); }, 400);
+    }
+    el.sorusDismiss = dismiss;
     if (action && action.label) {
       var control;
       if (action.href) {
         control = document.createElement('a');
         control.href = action.href;
-        control.target = '_blank';
-        control.rel = 'noopener noreferrer';
+        if (action.newTab !== false) {
+          control.target = '_blank';
+          control.rel = 'noopener noreferrer';
+        }
       } else {
         control = document.createElement('button');
         control.type = 'button';
-        control.addEventListener('click', action.onClick);
+        control.addEventListener('click', function () {
+          dismiss();
+          if (action.onClick) action.onClick();
+        });
       }
       control.className = 'ml-3 inline-block rounded-md bg-white/15 px-2.5 py-1 font-semibold underline';
       control.textContent = action.label;
       el.appendChild(control);
     }
+    if (sticky) {
+      var close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'ml-2 rounded-md px-2 py-1 font-semibold leading-none hover:bg-white/15';
+      close.setAttribute('aria-label', T('js_close'));
+      close.textContent = '\u00d7';
+      close.addEventListener('click', dismiss);
+      el.appendChild(close);
+    }
     container.appendChild(el);
     requestAnimationFrame(function () { el.classList.remove('is-hidden'); });
-    setTimeout(function () {
-      el.classList.add('is-hidden');
-      setTimeout(function () { el.remove(); }, 400);
-    }, action ? 10000 : (kind === 'error' ? 6000 : 3000));
+    if (!sticky) {
+      var arm = function () { clearTimeout(timer); timer = setTimeout(dismiss, 3000); };
+      el.addEventListener('mouseenter', function () { clearTimeout(timer); });
+      el.addEventListener('mouseleave', arm);
+      el.addEventListener('focusin', function () { clearTimeout(timer); });
+      el.addEventListener('focusout', arm);
+      arm();
+    }
+    return el;
   };
 
   function csrfToken() {
@@ -55,10 +88,12 @@
   // 保存画面から始めた公開反映を見届け、成功時は公開サイトへのリンクを出す。
   // 小さなサイトの反映は1秒の確認間隔より早く終わることがあるため、「反映中」を見たかではなく、
   // 最後に終わった反映の終了日時が見始めたときから変わったかで完了を判断する。
-  function watchPublish(start) {
+  // progress は「反映中」を伝えているトースト。結果を出すとき（失敗を含む）に閉じる。
+  function watchPublish(start, progress) {
     var baseline = null;
     var startedAt = Date.now();
     function finishedAt(status) { return (status.last && status.last.finished_at) || ''; }
+    function settle() { if (progress && progress.sorusDismiss) progress.sorusDismiss(); }
     function getStatus() {
       return fetch('/admin/publish/status', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
         .then(function (r) { if (!r.ok) throw new Error('status'); return r.json(); });
@@ -68,6 +103,7 @@
         .then(function (status) {
           if (baseline === null) baseline = finishedAt(status);
           if (!status.running && finishedAt(status) !== baseline) {
+            settle();
             var outcome = status.last || {};
             var action = /^https?:\/\//.test(outcome.site_url || '')
               ? { label: T('js_open_site'), href: outcome.site_url } : null;
@@ -75,17 +111,20 @@
             return;
           }
           if (Date.now() - startedAt > 600000) {
+            settle();
             window.cmsToast(T('js_reflect_status_unknown'), 'error');
             return;
           }
           setTimeout(tick, 1000);
         })
         .catch(function () {
+          settle();
           window.cmsToast(T('js_reflect_status_load_failed'), 'error');
         });
     }
     if (start) {
-      // 反映を始める前の終了日時を基準にしてから始める。
+      // 反映を始める前の終了日時を基準にしてから始める。始めたことは「反映中…」で伝え、結果を出すときに閉じる。
+      if (!progress) progress = window.cmsToast(T('js_pub_running'), 'success', null, { sticky: true });
       getStatus().then(function (status) {
         baseline = finishedAt(status);
         return fetch('/admin/publish/run', {
@@ -97,7 +136,7 @@
           if (!r.ok) throw new Error(body.message || T('js_reflect_start_failed'));
           setTimeout(tick, 1000);
         });
-      }).catch(function (err) { window.cmsToast(err.message || T('js_reflect_start_failed'), 'error'); });
+      }).catch(function (err) { settle(); window.cmsToast(err.message || T('js_reflect_start_failed'), 'error'); });
     } else {
       // 保存後の反映は debounce（10秒）の後に始まるため、最初の確認で基準を取る。
       tick();
@@ -284,6 +323,23 @@
     }
   };
 
+  // selectChangeConfirm は、フォームの <select> で選び直した項目に応じた確認の文を返す（無ければ空）。
+  // 選んだ <option> の data-confirm-enter（その項目に変えるとき）か、もとの <option> の data-confirm-leave
+  // （その項目から変えるとき）に文を書く。ユーザーの権限を管理者にする・外すときなど、一部の変更だけ確かめたい <select> に使う。
+  function selectChangeConfirm(form) {
+    var selects = form.querySelectorAll ? form.querySelectorAll('select') : [];
+    for (var i = 0; i < selects.length; i++) {
+      var sel = selects[i];
+      var chosen = sel.options[sel.selectedIndex];
+      var initial = null;
+      for (var j = 0; j < sel.options.length; j++) if (sel.options[j].defaultSelected) initial = sel.options[j];
+      if (!chosen || !initial || chosen === initial) continue;
+      var text = chosen.getAttribute('data-confirm-enter') || initial.getAttribute('data-confirm-leave');
+      if (text) return text;
+    }
+    return '';
+  }
+
   // data-confirm="<確認の文>" を付けたフォーム（または送信のボタン。そのボタンで送るときだけ確かめる）は、送る前に確認の
   // モーダルで確かめる。data-confirm-title・data-confirm-ok で見出しと実行のボタンの文を変え、data-confirm-danger があるか、
   // 押したボタンが赤（btn-danger）なら実行のボタンも赤にする。確かめるまでは送信を止め、ほかの submit の処理にも渡さない
@@ -293,7 +349,7 @@
     if (!form || !form.getAttribute || form.sorusConfirmed) return;
     var submitter = e.submitter || null;
     var source = submitter && submitter.hasAttribute && submitter.hasAttribute('data-confirm') ? submitter : form;
-    var msg = source.getAttribute('data-confirm');
+    var msg = source.getAttribute('data-confirm') || selectChangeConfirm(form);
     if (!msg) return;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -371,6 +427,74 @@
     });
   });
 
+  // --- インラインのイベント属性（onclick= など）の代わりの共通の委譲 --------------------------------
+  // CSP のため、テンプレートに onclick= などは書かない。次の data 属性で同じことをする。
+  //   data-dialog-open="<dialog の id>"   押すとそのモーダル（<dialog>）を開く。
+  //   data-dialog-close                   押すと、そのボタンを含むモーダルを閉じる。
+  //   data-auto-submit                    <select> などを変えたら、そのフォームを送る（検索の並び順など、変えるだけで済むもの）。
+  //   data-submit-lock                    フォームを送ったら、送信のボタンを押せなくして二重送信を防ぐ。
+  //   data-dirty-guard                    フォームを書き換えたまま画面を離れようとしたら、ブラウザの確認を出す（送信では出さない）。
+  //   data-history-back / data-reload     「戻る」「再読み込み」のリンク・ボタン（オフライン画面など）。
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-dialog-open],[data-dialog-close],[data-history-back],[data-reload]');
+    if (!t) return;
+    if (t.hasAttribute('data-dialog-open')) {
+      var dlg = document.getElementById(t.getAttribute('data-dialog-open'));
+      if (dlg && typeof dlg.showModal === 'function' && !dlg.open) dlg.showModal();
+    } else if (t.hasAttribute('data-dialog-close')) {
+      var own = t.closest('dialog');
+      if (own) own.close();
+    } else if (t.hasAttribute('data-history-back')) {
+      e.preventDefault();
+      history.back();
+    } else {
+      window.location.reload();
+    }
+  });
+
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (!t || !t.hasAttribute || !t.hasAttribute('data-auto-submit') || !t.form) return;
+    if (typeof t.form.requestSubmit === 'function') t.form.requestSubmit();
+    else t.form.submit();
+  });
+
+  // 送信したあとにボタンを無効にすると、そのボタンの値が送られなくなるため、送信の処理が終わってから無効にする。
+  // 確認のモーダルで止められた送信（defaultPrevented）では無効にしない。
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (!form || !form.hasAttribute || !form.hasAttribute('data-submit-lock')) return;
+    setTimeout(function () {
+      if (e.defaultPrevented) return;
+      Array.prototype.forEach.call(form.querySelectorAll('button[type=submit], button:not([type])'), function (b) { b.disabled = true; });
+    }, 0);
+  });
+
+  var dirtyForms = [];
+  function dirtyBeforeUnload(e) {
+    if (!dirtyForms.length) return;
+    e.preventDefault();
+    e.returnValue = '';
+  }
+  function markDirty(form, dirty) {
+    var at = dirtyForms.indexOf(form);
+    if (dirty && at < 0) dirtyForms.push(form);
+    if (!dirty && at >= 0) dirtyForms.splice(at, 1);
+  }
+  ['input', 'change'].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      var form = e.target && e.target.form;
+      if (form && form.hasAttribute('data-dirty-guard')) markDirty(form, true);
+    });
+  });
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (!form || !form.hasAttribute || !form.hasAttribute('data-dirty-guard')) return;
+    // 送ろうとしている間は、画面を離れる確認を出さない。確認のモーダルで止められた送信は、ここまで届かない。
+    markDirty(form, false);
+  });
+  window.addEventListener('beforeunload', dirtyBeforeUnload);
+
   // 統一ヘルプポップオーバー（.help-tip）。「?」ボタンのクリックで説明の吹き出しを開閉する。
   // 同時に開くのは1つだけ。Esc・外側のクリックで閉じ、吹き出しは画面の端からはみ出さない位置に置く。
   var openTip = null;
@@ -447,6 +571,27 @@
 
 
 
+  // 保存・公開・復元のあとの通知（?flash=）。公開サイトへの反映に関わるキーは、末尾で次のように扱う。
+  //   *_reflecting: 反映を始めたことを伝え、完了か失敗まで見届けて結果を知らせる。
+  //   *_manual:     自動反映がオフ。「今すぐサイトに反映」を添える。
+  //   *_no_target:  公開先が未設定。公開先の画面へ進む操作を添える。
+  function showFlash(flash, key, isError) {
+    key = key || '';
+    // 設定・サイト構成の保存は、画面の文言を辞書から引く（保存した内容を短く伝える）。
+    var settingsSave = /^(settings|structure)_saved_/.test(key);
+    if (!isError && /_manual$/.test(key)) {
+      window.cmsToast(settingsSave ? T('js_settings_saved') : flash, 'success',
+        { label: T('js_reflect_now'), onClick: function () { watchPublish(true); } });
+    } else if (!isError && /_no_target$/.test(key)) {
+      window.cmsToast(flash, 'success', { label: T('js_pub_check_destination'), href: '/admin/publish', newTab: false });
+    } else if (!isError && /_reflecting$/.test(key)) {
+      var progress = window.cmsToast(settingsSave ? T('js_settings_saved_auto') : flash, 'success', null, { sticky: true });
+      watchPublish(false, progress);
+    } else {
+      window.cmsToast(flash, isError ? 'error' : 'success');
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     var container = document.getElementById('toast-container');
     if (!container) return;
@@ -455,14 +600,7 @@
     // ログイン画面はフォーム内に通知（#login-flash）やエラーを表示するため、トーストは重ねない。
     if (flash && !document.getElementById('login-flash') &&
         !(container.getAttribute('data-flash-error') === 'true' && document.getElementById('password'))) {
-      if (flashKey === 'settings_saved_manual' || flashKey === 'structure_saved_manual') {
-        window.cmsToast(T('js_settings_saved'), 'success', { label: T('js_reflect_now'), onClick: function () { watchPublish(true); } });
-      } else if (flashKey === 'settings_saved_reflecting' || flashKey === 'structure_saved_reflecting') {
-        window.cmsToast(T('js_settings_saved_auto'), 'success');
-        watchPublish(false);
-      } else {
-        window.cmsToast(flash, container.getAttribute('data-flash-error') === 'true' ? 'error' : 'success');
-      }
+      showFlash(flash, flashKey, container.getAttribute('data-flash-error') === 'true');
     }
   });
 })();

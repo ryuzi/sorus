@@ -16,7 +16,7 @@
       {{if $d.Untagged}}<input type="hidden" name="untagged" value="1">{{end}}
       {{/* 並び順。選ぶとすぐ同じ検索語・タグの絞り込みのまま並べ替える（ページ送り・タグのリンクも並び順を残す）。 */}}
       <label for="media-sort" class="sr-only">{{.T "sort_label"}}</label>
-      <select id="media-sort" name="sort" onchange="this.form.submit()"
+      <select id="media-sort" name="sort" data-auto-submit
               class="rounded-lg border border-neutral-300 bg-white py-2 pl-2 pr-7 text-sm text-neutral-700 focus:border-zinc-500 focus:outline-none">
         <option value="taken_desc"{{if eq $d.Sort "taken_desc"}} selected{{end}}>{{.T "media_sort_taken_desc"}}</option>
         <option value="taken_asc"{{if eq $d.Sort "taken_asc"}} selected{{end}}>{{.T "media_sort_taken_asc"}}</option>
@@ -58,6 +58,7 @@
     <span class="text-xs text-neutral-400">{{if $ja}}JPEG・PNG・WebP、1枚15MBまで。複数枚をまとめてアップロードできます。{{else}}JPEG, PNG or WebP, up to 15 MB each. You can upload several at once.{{end}}</span>
   </label>
   <input id="media-upload-input" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" multiple>
+  <noscript><p class="notice notice-warn mb-5" role="note">{{if $ja}}画像のアップロードには JavaScript が必要です。ブラウザの設定で JavaScript を有効にしてから、この画面を開き直してください。{{else}}Uploading images needs JavaScript. Turn JavaScript on in your browser settings, then reload this page.{{end}}</p></noscript>
   {{end}}
 
   <div class="mb-3 flex flex-wrap items-center justify-between gap-2">

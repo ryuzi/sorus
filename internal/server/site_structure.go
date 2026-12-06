@@ -1356,6 +1356,8 @@ type structureMenuEditor struct {
 	MaxTop, MaxChildren, MaxLabelRunes int
 	Pages, Categories                  []structureOption
 	Types                              []MenuItemType
+	// Multilingual は多言語対応が ON か。OFF のあいだは「表示名（英語）」の欄を出さない（値は消えないよう hidden で送り直す）。
+	Multilingual bool
 }
 
 // T は編集欄の表示言語で key を翻訳する。
@@ -1857,7 +1859,7 @@ func (s *Server) renderStructure(c echo.Context, code int, st SiteStructure, uns
 	editor := func(prefix, opPrefix string, footer bool, maxTop int, items []MenuItem) *structureMenuEditor {
 		e := &structureMenuEditor{Lang: lang, Prefix: prefix, OpPrefix: opPrefix, Footer: footer, CanAdd: len(items) < maxTop,
 			MaxTop: maxTop, MaxChildren: maxMenuChildren, MaxLabelRunes: maxMenuLabelRunes,
-			Pages: d.Pages, Categories: d.Categories, Types: menuItemTypes}
+			Pages: d.Pages, Categories: d.Categories, Types: menuItemTypes, Multilingual: s.isMultilingualEnabled()}
 		e.Rows = structureRows(e, items, refs)
 		d.Warnings = append(d.Warnings, structureRowWarnings(lang, e.Rows, footer)...)
 		return e

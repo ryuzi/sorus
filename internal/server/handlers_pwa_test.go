@@ -15,8 +15,10 @@ func TestPWAOfflinePage(t *testing.T) {
 		"通信が切断されています",
 		"再接続を試す",
 		"前の画面に戻る",
-		"window.location.reload()",
+		// 再接続・戻るは onclick= ではなく data 属性で、admin.js が処理する。
+		"data-reload", "data-history-back",
 	)
+	expectNotContains(t, res.Body, "onclick=", "window.location.reload()")
 
 	t.Run("English", func(t *testing.T) {
 		res := env.newClient().getAs("/admin/offline", "", map[string]string{"Accept-Language": "en"})
