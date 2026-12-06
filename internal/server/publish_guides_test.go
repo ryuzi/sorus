@@ -22,8 +22,10 @@ func TestSettingsHubShowsBalancedCategoryCards(t *testing.T) {
 		"記事・画像・設定を1つの Zip にまとめて保存し、必要なときに復元します。",
 		"公開サーバーに接続する、または静的サイトとして",
 		"外部サービス・ブログ（WordPress 等）から")
-	// 公開方法は公開サーバーか静的サイトのどちらか1つなので、入口は「公開先」1枚にまとめる。サイト運用は別のカード。
-	expectContains(t, res.Body, `href="/admin/publish" id="hub-publish"`, `href="/admin/settings/operations" id="hub-operations"`)
+	// 公開方法は公開サーバーか静的サイトのどちらか1つなので、入口は「公開先」1枚にまとめる。サイト運用は公開サーバーに
+	// 接続するまで出さない（TestSettingsOperationsOnlyWhenRemoteConnected）。
+	expectContains(t, res.Body, `href="/admin/publish" id="hub-publish"`)
+	expectNotContains(t, res.Body, `id="hub-operations"`)
 	expectNotContains(t, res.Body, `id="hub-remote"`, `href="/admin/settings/remote"`)
 	expectNotContains(t, res.Body, `id="settings-hub-publish"`, `data-hub-publishing-method=`, "必要なもの", "向いている使い方")
 	if got := strings.Count(res.Body, `id="hub-`); got < 6 {
@@ -79,10 +81,14 @@ func TestUnifiedSettingsSubnavigation(t *testing.T) {
 		nav := res.Body[start : start+end]
 		// 公開サーバーと静的サイトは「公開先」1項目にまとめ、サイト運用は別の項目にする。「スマートフォンで書く」は削除した。
 		for _, href := range []string{`/admin/settings/general`, `/admin/settings/theme`, `/admin/publish`,
-			`/admin/settings/operations`, `/admin/settings/ai`, `/admin/settings/backup`, `/admin/settings/migration`} {
+			`/admin/settings/ai`, `/admin/settings/backup`, `/admin/settings/migration`} {
 			if !strings.Contains(nav, `href="`+href+`"`) {
 				t.Errorf("%s: settings navigation is missing %s", tc.path, href)
 			}
+		}
+		// サイト運用は公開サーバーに接続するまで出さない。ただしその画面を開いているあいだは、選択中の項目として残す。
+		if has := strings.Contains(nav, `href="/admin/settings/operations"`); has != (tc.path == "/admin/settings/operations") {
+			t.Errorf("%s: operations item present = %v without a public server connection", tc.path, has)
 		}
 		if got := strings.Count(nav, `href="/admin/publish"`); got != 1 {
 			t.Errorf("%s: settings navigation has %d publishing items, want 1", tc.path, got)

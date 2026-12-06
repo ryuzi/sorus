@@ -6,7 +6,7 @@
   {{if .ArchiveYears}}
   <div class="year-filter-select">
     <label class="year-filter-label" for="year-filter">{{if eq $.Lang "en"}}Year{{else}}年別{{end}}</label>
-    <select id="year-filter" aria-label="{{if eq $.Lang "en"}}Archive by Year{{else}}年別アーカイブ{{end}}" onchange="if(this.value) window.location.href=this.value;">
+    <select id="year-filter" aria-label="{{if eq $.Lang "en"}}Archive by Year{{else}}年別アーカイブ{{end}}" data-nav-select>
       <option value="{{.AllYearsURL}}"{{if not .CurrentYear}} selected{{end}}>{{if eq $.Lang "en"}}All Years ({{.TotalArchiveCount}}){{else}}すべての年 ({{.TotalArchiveCount}}){{end}}</option>
       {{range .ArchiveYears}}<option value="{{.URL}}"{{if .Current}} selected{{end}}>{{if eq $.Lang "en"}}{{.Year}} ({{.Count}}){{else}}{{.Year}}年 ({{.Count}}){{end}}</option>
       {{end}}

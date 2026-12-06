@@ -112,6 +112,9 @@ func TestSettingsGeneral_SiteNameEn_ThreadSafety(t *testing.T) {
 func TestSiteStructure_SaveAndLoadMultilingualMenu(t *testing.T) {
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
+	if err := env.server.putSetting(settingMultilingualEnabled, "1"); err != nil {
+		t.Fatal(err)
+	}
 
 	// 管理画面サイト構成のフォームから LabelEn を含むメニューを送信
 	form := url.Values{
@@ -412,4 +415,44 @@ func TestMultilingual_PublicSiteNameAndNavRendering(t *testing.T) {
 	resArticlesEN := c.get("/en/articles")
 	expectStatus(t, resArticlesEN, http.StatusOK)
 	expectContains(t, resArticlesEN.Body, "Advanced Media Lab", "Articles | Advanced Media Lab")
+}
+
+// 多言語対応が OFF のあいだは「表示名（英語）」の欄を出さない。保存済みの英語の表示名は hidden で送り直すため、
+// 何も触らずに保存しても消えない。ON に戻すと欄が現れ、値も残っている。
+func TestSiteStructure_EnglishLabelColumnFollowsMultilingual(t *testing.T) {
+	env := newTestEnv(t)
+	adm := env.loggedIn(admin)
+	if err := env.server.putSetting(settingMultilingualEnabled, "1"); err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{
+		"op":            {"save"},
+		"menu_type":     {"url"},
+		"menu_url":      {"/"},
+		"menu_category": {""},
+		"menu_label":    {"ホーム"},
+		"menu_label_en": {"Home"},
+	}
+	expectRedirect(t, adm.postForm("/admin/settings/structure", form), "/admin/settings/structure?flash=structure_saved")
+
+	if err := env.server.putSetting(settingMultilingualEnabled, "0"); err != nil {
+		t.Fatal(err)
+	}
+	res := adm.get("/admin/settings/structure")
+	expectStatus(t, res, http.StatusOK)
+	expectNotContains(t, res.Body, "表示名（英語）", `id="menu-label-en-0"`)
+	expectContains(t, res.Body, `<input type="hidden" name="menu_label_en" value="Home">`)
+	// 欄を隠したまま保存しても、英語の表示名は残る。
+	form.Set("menu_label", "トップ")
+	form.Set("menu_label_en", "Home")
+	expectRedirect(t, adm.postForm("/admin/settings/structure", form), "/admin/settings/structure?flash=structure_saved")
+	if st := env.server.loadSiteStructure(context.Background()); len(st.Menu) != 1 || st.Menu[0].LabelEn != "Home" || st.Menu[0].Label != "トップ" {
+		t.Errorf("menu = %+v", st.Menu)
+	}
+
+	if err := env.server.putSetting(settingMultilingualEnabled, "1"); err != nil {
+		t.Fatal(err)
+	}
+	res = adm.get("/admin/settings/structure")
+	expectContains(t, res.Body, "表示名（英語）", `id="menu-label-en-0"`, `value="Home"`)
 }

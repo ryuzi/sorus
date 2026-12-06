@@ -754,3 +754,14 @@
     setActive(0, true);
   }
 })();
+
+// data-nav-select を付けた <select> は、選ぶとその value の URL へ移動する（記事一覧の年別アーカイブなど）。
+// CSP のためテンプレートに onchange= は書かない。JavaScript が無効でも、同じ内容のリンク（nav.archive-years）から移動できる。
+(function () {
+  "use strict";
+  document.addEventListener("change", function (e) {
+    var select = e.target;
+    if (!select || !select.hasAttribute || !select.hasAttribute("data-nav-select")) return;
+    if (select.value) window.location.href = select.value;
+  });
+})();

@@ -4,6 +4,7 @@ import (
 	"html"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -194,7 +195,7 @@ func TestSettingsHubCardsFollowRoles(t *testing.T) {
 			hubCard(lang, "/admin/settings/theme", "settings_nav_appearance"),
 			// 公開サーバーと静的サイトは「公開先」1枚にまとめる（公開サーバーの画面へは公開先から進む）。
 			hubCard(lang, "/admin/publish", "settings_nav_publish"),
-			hubCard(lang, "/admin/settings/operations", "settings_nav_operations"),
+			// 「サイト運用」は公開サーバーに接続しているあいだだけ（TestSettingsOperationsOnlyWhenRemoteConnected）。
 			// AI 設定の初期タブを開く。
 			hubCard(lang, "/admin/settings/ai", "settings_nav_ai_section"),
 			hubCard(lang, "/admin/settings/categories", "categories"),
@@ -325,4 +326,32 @@ func TestStructureMenuEditorCompact(t *testing.T) {
 		}
 	}
 	expectContains(t, body, `role="group" aria-labelledby="menu-row-0"`, `id="menu-row-3" class="text-sm font-semibold text-neutral-800 md:sr-only">4番目の項目</span>`)
+}
+
+// 「サイト運用」（閲覧制限・メンテナンス表示）は公開サーバーにだけ効くため、接続していないあいだは設定の入口にも
+// 左のメニューにも出さない。接続すると両方に現れる。この画面そのものは、開いているあいだ左のメニューに残る。
+func TestSettingsOperationsOnlyWhenRemoteConnected(t *testing.T) {
+	env := newRemoteEnv(t)
+	adm := env.local.loggedIn(admin)
+	const link = `href="/admin/settings/operations"`
+	for _, path := range []string{"/admin/settings", "/admin/settings/general", "/admin/users"} {
+		res := adm.get(path)
+		expectStatus(t, res, http.StatusOK)
+		expectNotContains(t, res.Body, link, `id="hub-operations"`)
+	}
+	// 接続していなくても、画面の URL を直接開けば案内が出る（メニューには残る）。
+	res := adm.get(operationsPagePath)
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, link, `id="operations-unavailable"`)
+
+	env.configure("Remote admin", auth.RoleAdmin)
+	for _, path := range []string{"/admin/settings", "/admin/settings/general", "/admin/users"} {
+		res := adm.get(path)
+		expectStatus(t, res, http.StatusOK)
+		expectContains(t, res.Body, link)
+	}
+	cards, _ := settingsHubCards(t, adm.get("/admin/settings").Body)
+	if want := "/admin/settings/operations " + translateOr("ja", "settings_nav_operations"); !slices.Contains(cards, want) {
+		t.Errorf("connected hub cards = %v, want to include %q", cards, want)
+	}
 }

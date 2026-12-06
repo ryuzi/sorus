@@ -193,8 +193,8 @@
 {{define "structure_menu_editor"}}{{$e := .}}{{$ja := ne .Lang "en"}}
       {{/* 768px 以上は1項目を1行にし、欄の名前は見出し行に1回だけ出す（各行のラベルは読み上げ用に残す）。 */}}
       {{if $e.Rows}}
-      <div class="mt-4 hidden gap-2 border-b border-neutral-200 pb-2 text-xs font-medium text-neutral-600 md:grid md:grid-cols-[1.5rem_7rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_12rem] lg:grid-cols-[1.5rem_10rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_12rem]" aria-hidden="true">
-        <span>#</span><span>{{$e.T "structure_col_type"}}</span><span>{{$e.T "structure_col_target"}}</span><span>{{$e.T "structure_col_label"}}</span><span>{{if $ja}}表示名（英語）{{else}}Label (English){{end}}</span><span></span>
+      <div class="mt-4 hidden gap-2 border-b border-neutral-200 pb-2 text-xs font-medium text-neutral-600 md:grid {{if $e.Multilingual}}md:grid-cols-[1.5rem_7rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_12rem] lg:grid-cols-[1.5rem_10rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_12rem]{{else}}md:grid-cols-[1.5rem_7rem_minmax(0,1.2fr)_minmax(0,1fr)_12rem] lg:grid-cols-[1.5rem_10rem_minmax(0,1.2fr)_minmax(0,1fr)_12rem]{{end}}" aria-hidden="true">
+        <span>#</span><span>{{$e.T "structure_col_type"}}</span><span>{{$e.T "structure_col_target"}}</span><span>{{$e.T "structure_col_label"}}</span>{{if $e.Multilingual}}<span>{{if $ja}}表示名（英語）{{else}}Label (English){{end}}</span>{{end}}<span></span>
       </div>
       {{end}}
       <ol class="mt-4 space-y-3 md:mt-0 md:space-y-0" data-structure-list="{{$e.Prefix}}">
@@ -220,7 +220,7 @@
 
 {{/* 編集欄の1行（structureRow）。子項目の行は depth=1 を送り、保存時に直前の最上位の行の子項目になる。 */}}
 {{define "structure_menu_row"}}{{$r := .}}{{$e := $r.E}}{{$ja := ne .Lang "en"}}
-          <div class="grid gap-3 p-4 md:items-center md:gap-2 md:px-0 md:py-2 md:grid-cols-[1.5rem_7rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_12rem] lg:grid-cols-[1.5rem_10rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_12rem]"
+          <div class="grid gap-3 p-4 md:items-center md:gap-2 md:px-0 md:py-2 {{if $e.Multilingual}}md:grid-cols-[1.5rem_7rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_12rem] lg:grid-cols-[1.5rem_10rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_12rem]{{else}}md:grid-cols-[1.5rem_7rem_minmax(0,1.2fr)_minmax(0,1fr)_12rem] lg:grid-cols-[1.5rem_10rem_minmax(0,1.2fr)_minmax(0,1fr)_12rem]{{end}}"
                data-structure-row role="group" aria-labelledby="{{$e.Prefix}}-row-{{$r.Index}}">
             <input type="hidden" name="{{$e.Prefix}}_depth" value="{{if $r.IsChild}}1{{else}}0{{end}}">
             <div>
@@ -263,11 +263,16 @@
               <input id="{{$e.Prefix}}-label-{{$r.Index}}" name="{{$e.Prefix}}_label" type="text" maxlength="{{$e.MaxLabelRunes}}" value="{{$r.Label}}" placeholder="{{if $ja}}表示名（日本語）{{else}}Label (Japanese){{end}}"
                      aria-describedby="structure-label-hint" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm md:mt-0">
             </div>
+            {{/* 多言語対応が OFF のあいだは英語の表示名の欄を出さない。保存済みの値は消えないよう、そのまま送り直す。 */}}
+            {{if $e.Multilingual}}
             <div class="min-w-0">
               <label for="{{$e.Prefix}}-label-en-{{$r.Index}}" class="text-xs font-medium text-neutral-600 md:sr-only">{{if $ja}}表示名（英語）{{else}}Label (English){{end}}</label>
               <input id="{{$e.Prefix}}-label-en-{{$r.Index}}" name="{{$e.Prefix}}_label_en" type="text" maxlength="{{$e.MaxLabelRunes}}" value="{{$r.LabelEn}}" placeholder="{{if $ja}}英語（任意）{{else}}English (optional){{end}}"
                      class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm md:mt-0">
             </div>
+            {{else}}
+            <input type="hidden" name="{{$e.Prefix}}_label_en" value="{{$r.LabelEn}}">
+            {{end}}
             <div class="flex flex-wrap justify-end gap-1 text-sm">
               <button type="submit" name="op" value="{{$e.OpPrefix}}up:{{$r.Index}}" {{if $r.First}}disabled{{end}}
                       class="btn btn-secondary btn-sm">{{$e.T "structure_move_up"}}</button>

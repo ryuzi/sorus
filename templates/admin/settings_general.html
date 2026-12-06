@@ -11,7 +11,7 @@
   </div>
 
   <div class="rounded-xl border border-neutral-200 bg-white p-6 shadow-sm">
-    <form method="post" action="/admin/settings/general" enctype="multipart/form-data" class="flex flex-col gap-5">
+    <form method="post" action="/admin/settings/general" enctype="multipart/form-data" class="flex flex-col gap-5" data-dirty-guard>
       <input type="hidden" name="_csrf" value="{{$csrf}}">
       {{/* Enter キーで送ったときは、いつも「設定を保存する」と同じにする（最初の送信ボタンが既定になるため、途中の
            「保存して接続テスト」「デフォルトに戻す」などが既定にならないよう、先頭に置く）。 */}}
@@ -89,6 +89,12 @@
         <legend class="sr-only">{{$.T "analytics_title"}}</legend>
         <div class="flex items-center"><h2 class="text-sm font-semibold text-neutral-800" aria-hidden="true">{{$.T "analytics_title"}}</h2><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "analytics_help_builtin"}}</span><span>{{$.T "analytics_help_desktop"}}</span><span>{{$.T "analytics_help_external"}}</span></span></span></div>
 
+        {{/* 計測タグ・Cloudflare の API トークン／アカウント ID・解析画面の URL は、ふだんは触らない上級者向けの設定なので折りたたむ。
+             どれかを設定済み（または接続テストの結果を出している）ときは開いておく。閉じていても入力の値はそのまま送られる。 */}}
+        {{$cf := $d.CloudflareAnalytics}}
+        <details id="analytics-advanced" class="mt-3 rounded-lg border border-neutral-200 px-4 py-3"{{if or $d.AnalyticsTag $d.AnalyticsDashboardURL $cf.TokenSet $cf.AccountID $cf.Test}} open{{end}}>
+          <summary class="cursor-pointer select-none text-sm font-semibold text-neutral-800">{{$.T "settings_hub_advanced"}}<span class="ml-2 text-xs font-normal text-neutral-600">{{if $ja}}計測タグ・Cloudflare Web Analytics との連携・解析画面の URL{{else}}Tracking tag, Cloudflare Web Analytics connection, dashboard URL{{end}}</span></summary>
+
         <div class="mt-3">
           <div class="flex items-center"><label for="analytics_tag" class="text-sm font-medium text-neutral-800">{{$.T "analytics_tag_label"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}Cloudflare Web Analytics や Google Analytics などの計測タグ（<code>&lt;script&gt;...&lt;/script&gt;</code>）を貼り付けます。{{else}}Paste a tracking tag (<code>&lt;script&gt;...&lt;/script&gt;</code>) from Cloudflare Web Analytics, Google Analytics, etc.{{end}}</span><span>{{if $ja}}公開ページの <code>&lt;head&gt;</code> 内に自動的に埋め込まれます。{{else}}It is embedded automatically in the <code>&lt;head&gt;</code> of public pages.{{end}}</span></span></span></div>
           <textarea id="analytics_tag" name="analytics_tag" rows="5" spellcheck="false" placeholder="<!-- Cloudflare Web Analytics -->&#10;<script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{...}'></script>"
@@ -98,7 +104,6 @@
         {{/* Cloudflare Web Analytics の数字を SORUS に表示する（任意。handlers_analytics_cloudflare.go）。API トークンは画面に出さず、
              空欄で保存すれば保存済みのものを使い続ける。「保存して接続テスト」はこのフォーム全体を保存してから接続を確かめ、結果を
              トーストとこの欄の1行に出す（JavaScript が無くてもフォームの送信だけで動く）。 */}}
-        {{$cf := $d.CloudflareAnalytics}}
         <div id="cf-analytics" class="mt-4 rounded-lg border border-neutral-200 p-4">
           <div class="flex items-center"><h3 class="text-sm font-medium text-neutral-800">{{$.T "cf_analytics_title"}}</h3><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "cf_analytics_help_what"}}</span><span>{{$.T "cf_analytics_help_site"}}</span><span>{{$.T "cf_analytics_help_days"}}</span></span></span></div>
           {{with $cf.Test}}<p id="cf-analytics-test" role="status" class="notice {{if .OK}}notice-success{{else}}notice-warn{{end}} mt-2">{{.Message}}</p>
@@ -126,6 +131,7 @@
           <input id="analytics_dashboard_url" name="analytics_dashboard_url" type="url" value="{{$d.AnalyticsDashboardURL}}" placeholder="https://dash.cloudflare.com/..."
                  class="mt-2 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm font-mono text-neutral-800 focus:border-zinc-500 focus:outline-none">
         </div>
+        </details>
       </fieldset>
 
       {{if $d.BasicAuth}}

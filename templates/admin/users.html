@@ -10,8 +10,13 @@
         {{if $ja}}ライター、編集者、管理者のアカウント追加・権限管理を行います。{{else}}Add accounts for writers, editors, and administrators, and manage their permissions.{{end}}
       </p>
     </div>
-    <button type="button" id="add-user-open" onclick="document.getElementById('add-user-modal').showModal()" class="btn btn-primary btn-md shrink-0">{{if $ja}}＋ 新規ユーザーを登録{{else}}+ Add user{{end}}</button>
+    <button type="button" id="add-user-open" data-dialog-open="add-user-modal" class="btn btn-primary btn-md shrink-0">{{if $ja}}＋ 新規ユーザーを登録{{else}}+ Add user{{end}}</button>
   </div>
+
+  {{/* ユーザーの追加・パスワード変更・引き継ぎは、モーダルで入力する。JavaScript が無効だと開けないため案内する。権限の変更・有効化・削除は、そのまま使える。 */}}
+  <noscript>
+    <div class="notice notice-warn mb-5" role="note">{{if $ja}}ユーザーの追加・パスワードの変更・記事の引き継ぎには JavaScript が必要です。ブラウザの設定で JavaScript を有効にしてから、この画面を開き直してください。{{else}}Adding users, changing passwords and reassigning articles need JavaScript. Turn JavaScript on in your browser settings, then reload this page.{{end}}</div>
+  </noscript>
 
   {{if $d.Error}}
   <div class="notice notice-error mb-5" role="alert">
@@ -44,14 +49,16 @@
               </td>
               <td class="max-w-[16rem] truncate whitespace-nowrap px-4 py-3 text-neutral-700" title="{{.DisplayName}}">{{if .DisplayName}}{{.DisplayName}}{{else}}-{{end}}</td>
               <td class="whitespace-nowrap px-4 py-3">
+                {{/* 権限は選ぶだけでは変わらない。「変更」を押して初めて保存する（管理者にする・外すときは確認を挟む）。 */}}
                 <form method="post" action="/admin/users/{{.ID}}/edit" class="flex items-center gap-2">
                   <input type="hidden" name="_csrf" value="{{$csrf}}">
                   <input type="hidden" name="display_name" value="{{.DisplayName}}">
-                  <select name="role" onchange="this.form.submit()" class="rounded border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-800 focus:border-zinc-500 focus:outline-none">
-                    <option value="writer"{{if eq .Role "writer"}} selected{{end}}>{{if $ja}}ライター (Writer){{else}}Writer{{end}}</option>
-                    <option value="editor"{{if eq .Role "editor"}} selected{{end}}>{{if $ja}}編集者 (Editor){{else}}Editor{{end}}</option>
-                    <option value="admin"{{if eq .Role "admin"}} selected{{end}}>{{if $ja}}管理者 (Admin){{else}}Admin{{end}}</option>
+                  <select name="role" aria-label="{{if $ja}}{{.Username}} の権限{{else}}Role for {{.Username}}{{end}}" class="rounded border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-800 focus:border-zinc-500 focus:outline-none">
+                    <option value="writer"{{if eq .Role "writer"}} selected{{end}}{{if eq .Role "admin"}} data-confirm-leave="{{if $ja}}「{{.Username}}」を管理者から外します。サイトの設定やユーザーの管理はできなくなります。よろしいですか？{{else}}Remove administrator access from “{{.Username}}”? They will no longer be able to change site settings or manage users.{{end}}"{{end}}>{{if $ja}}ライター (Writer){{else}}Writer{{end}}</option>
+                    <option value="editor"{{if eq .Role "editor"}} selected{{end}}{{if eq .Role "admin"}} data-confirm-leave="{{if $ja}}「{{.Username}}」を管理者から外します。サイトの設定やユーザーの管理はできなくなります。よろしいですか？{{else}}Remove administrator access from “{{.Username}}”? They will no longer be able to change site settings or manage users.{{end}}"{{end}}>{{if $ja}}編集者 (Editor){{else}}Editor{{end}}</option>
+                    <option value="admin"{{if eq .Role "admin"}} selected{{end}} data-confirm-enter="{{if $ja}}「{{.Username}}」を管理者にします。管理者はサイトの設定とユーザーの管理を含む、すべての操作ができます。よろしいですか？{{else}}Make “{{.Username}}” an administrator? Administrators can do everything, including changing site settings and managing users.{{end}}">{{if $ja}}管理者 (Admin){{else}}Admin{{end}}</option>
                   </select>
+                  <button type="submit" class="btn btn-secondary btn-sm" aria-label="{{if $ja}}{{.Username}} の権限を変更{{else}}Change role for {{.Username}}{{end}}">{{if $ja}}変更{{else}}Change{{end}}</button>
                 </form>
               </td>
               <td class="whitespace-nowrap px-4 py-3">
@@ -60,11 +67,11 @@
               <td class="whitespace-nowrap px-4 py-3 text-xs text-neutral-500">{{formatTime .CreatedAt}}</td>
               <td class="whitespace-nowrap px-4 py-3 text-right">
                 <div class="flex flex-nowrap items-center justify-end gap-2">
-                  <button type="button" onclick="document.getElementById('password-modal-{{.ID}}').showModal()" class="btn btn-secondary btn-sm">{{if $ja}}パスワード変更{{else}}Change password{{end}}</button>
+                  <button type="button" data-dialog-open="password-modal-{{.ID}}" class="btn btn-secondary btn-sm">{{if $ja}}パスワード変更{{else}}Change password{{end}}</button>
                   <dialog id="password-modal-{{.ID}}" class="ai-modal w-[min(28rem,calc(100vw-2rem))] whitespace-normal rounded-xl p-5 shadow-2xl" aria-labelledby="password-modal-title-{{.ID}}">
                     <div class="flex items-center justify-between border-b border-neutral-200 pb-3">
                       <h3 id="password-modal-title-{{.ID}}" class="text-base font-semibold text-neutral-900">{{if $ja}}パスワード変更: {{.Username}}{{else}}Change password: {{.Username}}{{end}}</h3>
-                      <button type="button" onclick="this.closest('dialog').close()" class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">
+                      <button type="button" data-dialog-close class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">
                         <svg class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
                           <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/>
                         </svg>
@@ -76,7 +83,7 @@
                         <input type="password" name="password" required minlength="8" autofocus class="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
                       </label>
                       <div class="flex items-center justify-end gap-2 border-t border-neutral-100 pt-3">
-                        <button type="button" onclick="this.closest('dialog').close()" class="btn btn-secondary btn-md">{{if $ja}}キャンセル{{else}}Cancel{{end}}</button>
+                        <button type="button" data-dialog-close class="btn btn-secondary btn-md">{{if $ja}}キャンセル{{else}}Cancel{{end}}</button>
                         <button type="submit" class="btn btn-primary btn-md">{{if $ja}}更新する{{else}}Update{{end}}</button>
                       </div>
                     </form>
@@ -87,11 +94,11 @@
                     <input type="hidden" name="active" value="{{if .IsActive}}0{{else}}1{{end}}">
                     <button type="submit" class="btn btn-secondary btn-sm">{{if .IsActive}}{{$.T "user_deactivate"}}{{else}}{{$.T "user_activate"}}{{end}}</button>
                   </form>
-                  <button type="button" onclick="document.getElementById('reassign-modal-{{.ID}}').showModal()" class="btn btn-secondary btn-sm">{{$.T "user_reassign_submit"}}</button>
+                  <button type="button" data-dialog-open="reassign-modal-{{.ID}}" class="btn btn-secondary btn-sm">{{$.T "user_reassign_submit"}}</button>
                   <dialog id="reassign-modal-{{.ID}}" class="ai-modal w-[min(28rem,calc(100vw-2rem))] whitespace-normal rounded-xl p-5 shadow-2xl" aria-labelledby="reassign-modal-title-{{.ID}}">
                     <div class="flex items-center justify-between border-b border-neutral-200 pb-3">
                       <h3 id="reassign-modal-title-{{.ID}}" class="text-base font-semibold text-neutral-900">{{$.T "user_reassign_title"}}: {{.Username}}</h3>
-                      <button type="button" onclick="this.closest('dialog').close()" class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">
+                      <button type="button" data-dialog-close class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">
                         <svg class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
                           <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/>
                         </svg>
@@ -105,7 +112,7 @@
                         </select>
                       </label>
                       <div class="flex items-center justify-end gap-2 border-t border-neutral-100 pt-3">
-                        <button type="button" onclick="this.closest('dialog').close()" class="btn btn-secondary btn-md">{{if $ja}}キャンセル{{else}}Cancel{{end}}</button>
+                        <button type="button" data-dialog-close class="btn btn-secondary btn-md">{{if $ja}}キャンセル{{else}}Cancel{{end}}</button>
                         <button type="submit" class="btn btn-primary btn-md">{{$.T "user_reassign_submit"}}</button>
                       </div>
                     </form>
@@ -128,7 +135,7 @@
   <dialog id="add-user-modal" class="ai-modal w-[min(28rem,calc(100vw-2rem))] rounded-xl p-5 shadow-2xl" aria-labelledby="add-user-title">
     <div class="flex items-center justify-between border-b border-neutral-200 pb-3">
       <h2 id="add-user-title" class="text-base font-semibold text-neutral-900">{{if $ja}}新規ユーザー登録{{else}}Add user{{end}}</h2>
-      <button type="button" onclick="this.closest('dialog').close()" class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">
+      <button type="button" data-dialog-close class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">
         <svg class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
           <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/>
         </svg>
@@ -157,7 +164,7 @@
         </select>
       </div>
       <div class="mt-2 flex items-center justify-end gap-2 border-t border-neutral-100 pt-3">
-        <button type="button" onclick="this.closest('dialog').close()" class="btn btn-secondary btn-md">{{if $ja}}キャンセル{{else}}Cancel{{end}}</button>
+        <button type="button" data-dialog-close class="btn btn-secondary btn-md">{{if $ja}}キャンセル{{else}}Cancel{{end}}</button>
         <button type="submit" class="btn btn-primary btn-md">{{if $ja}}アカウント作成{{else}}Create account{{end}}</button>
       </div>
     </form>
