@@ -371,22 +371,15 @@ func validState(state string) bool {
 // 攻撃者のサイトへコードやエラーを送らないよう、リダイレクトせずにこの sorus の画面で断る（fatal に理由を返す）。
 // それ以外の不備は、RFC 6749 4.1.2.1 のとおりリダイレクト先へ error（errCode）で知らせる。
 func (s *Server) checkOAuthAuthorizeRequest(c echo.Context, req oauthAuthorizeRequest) (client *mcp.OAuthClient, fatal, errCode, errDesc string, err error) {
-	ja := language(c) != "en"
 	client, err = s.oauth.GetClient(c.Request().Context(), req.ClientID)
 	if errors.Is(err, mcp.ErrOAuthInvalidClient) {
-		if ja {
-			return nil, "この AI アプリは SORUS に登録されていません。AI アプリの画面から、もう一度接続をやり直してください。", "", "", nil
-		}
-		return nil, "This AI app is not registered with SORUS. Start connecting again from the AI app.", "", "", nil
+		return nil, localizedMessage(c, "oauth_err_client_unknown"), "", "", nil
 	}
 	if err != nil {
 		return nil, "", "", "", err
 	}
 	if req.RedirectURI == "" || !client.HasRedirectURI(req.RedirectURI) {
-		if ja {
-			return nil, "AI アプリが知らせた戻り先（redirect_uri）が、登録された戻り先と一致しません。安全のため接続を中止しました。", "", "", nil
-		}
-		return nil, "The return address (redirect_uri) sent by the AI app does not match the registered one. The connection was stopped for safety.", "", "", nil
+		return nil, localizedMessage(c, "oauth_err_redirect_mismatch"), "", "", nil
 	}
 	switch {
 	case req.ResponseType != "code":

@@ -114,7 +114,7 @@ func TestBasicAuthProtectsPublicSite(t *testing.T) {
 	}
 	page := adm.get("/admin/settings/general")
 	expectStatus(t, page, http.StatusOK)
-	expectContains(t, page.Body, "サイト閲覧制限（Basic認証）", "SORUS サーバーが直接配信する公開サイト", "Cloudflare Pages、S3",
+	expectContains(t, page.Body, "サイト閲覧制限（Basic 認証）", "SORUS サーバーが直接配信する公開サイト", "Cloudflare Pages、S3",
 		`name="basic_auth_enabled" type="checkbox" value="1" checked`,
 		`value="`+testBasicAuthUser+`"`, "パスワードは設定済みです")
 	expectNotContains(t, page.Body, testBasicAuthPass, hash)
@@ -714,7 +714,7 @@ func TestServerModeKeepsSavedBasicAuthAfterUpdate(t *testing.T) {
 	adm := env.loggedIn(admin)
 	page := adm.get("/admin/settings/general")
 	expectStatus(t, page, http.StatusOK)
-	expectContains(t, page.Body, "サイト閲覧制限（Basic認証）", `name="basic_auth_enabled" type="checkbox" value="1" checked`,
+	expectContains(t, page.Body, "サイト閲覧制限（Basic 認証）", `name="basic_auth_enabled" type="checkbox" value="1" checked`,
 		`value="`+testBasicAuthUser+`"`, "パスワードは設定済みです", `name="basic_auth_revision" value="`+testBasicAuthRevision+`"`)
 	if got := siteSettingsRevision(t, adm); got != testBasicAuthRevision {
 		t.Fatalf("form revision = %q, want %q", got, testBasicAuthRevision)
@@ -946,7 +946,7 @@ func TestRemoteSiteAccessNoteMatchesMode(t *testing.T) {
 			continue
 		}
 		expectContains(t, ja.Body, "公開サーバーに保存される設定で、この PC には保存しません。")
-		expectContains(t, en.Body, "This setting is stored on the public server, not on this PC.")
+		expectContains(t, en.Body, "This setting is stored on the publish server, not on this PC.")
 		for _, s := range []string{"「サイト設定」の閲覧制限", "サイト閲覧制限"} {
 			if strings.Contains(ja.Body, s) {
 				t.Errorf("desktop: the Japanese public server page mentions %q", s)
@@ -973,5 +973,5 @@ func TestServerSiteSettingsExplainsIndependentRemoteAccess(t *testing.T) {
 	en := adm.get("/admin/settings/general")
 	expectStatus(t, en, http.StatusOK)
 	expectContains(t, en.Body, `id="basic-auth-remote-note"`,
-		"Changing it here does not change the public server&#39;s restriction, and changing the public server&#39;s does not change this one.")
+		"Changing it here does not change the publish server&#39;s restriction, and changing the publish server&#39;s does not change this one.")
 }

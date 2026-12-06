@@ -85,25 +85,11 @@ func init() {
 	if !slices.Contains(pageNames, "publish") {
 		pageNames = append(pageNames, "publish")
 	}
-	flashMessages["publish_saved"] = "公開先を保存しました"
-	flashMessages["publish_trusted"] = "接続先の新しい鍵を信頼しました。もう一度「サイトに反映」を押してください"
-	// 記事を今すぐ公開したあとの通知（reflectAfterPublish）。文言は i18n のカタログで言語ごとに出す。
-	flashMessages[flashPublishedReflecting] = "記事を公開しました。静的サイトへの反映を開始しました"
-	flashMessages[flashPublishedNoTarget] = "記事を公開しました。（公開先が未設定のため、公開先設定画面から設定してください）"
-	flashMessages[flashPublishedManual] = "記事を公開しました。静的サイトへ反映するには『サイトに反映』を実行してください"
-	flashMessages["restored_reflecting"] = "過去のバージョンに復元しました。静的サイトへの反映を開始しました"
-	flashMessages["restored_manual"] = "過去のバージョンに復元しました。静的サイトへ反映するには『サイトに反映』を実行してください"
-	flashMessages["restored_no_target"] = "過去のバージョンに復元しました。公開先設定画面で公開先を設定してください"
-	flashMessages["settings_saved_manual"] = "設定を保存しました"
-	flashMessages["settings_saved_reflecting"] = "設定を保存しました。公開サイトへ自動反映中..."
-	flashMessages["structure_saved_manual"] = "サイト構成を保存しました"
-	flashMessages["structure_saved_reflecting"] = "設定を保存しました。公開サイトへ自動反映中..."
-	for _, key := range []string{flashPublishedReflecting, flashPublishedNoTarget, flashPublishedManual} {
-		flashKeys[key] = key
-	}
-	for _, key := range []string{"restored_reflecting", "restored_manual", "restored_no_target"} {
-		flashKeys[key] = key
-	}
+	// 通知の文言は辞書（internal/i18n）の同じ名前のキーから表示言語で引く（registerFlash）。
+	registerFlash("publish_saved", "publish_trusted",
+		flashPublishedReflecting, flashPublishedNoTarget, flashPublishedManual,
+		"restored_reflecting", "restored_manual", "restored_no_target",
+		"settings_saved_manual", "settings_saved_reflecting", "structure_saved_manual", "structure_saved_reflecting")
 }
 
 // publishPanelTemplate はダッシュボードに読み込む「サイトに反映」の部分（templates/admin/publish_panel.html）。
@@ -305,42 +291,24 @@ func (c publishConfig) configured() bool {
 // label は公開先を1行で表した文（例: Cloudflare Pages（my-site））。
 func (c publishConfig) label() string { return c.labelIn("ja") }
 
-// labelIn は label を表示言語 lang で返す（英語では種類の名前と括弧を英語にする）。
+// labelIn は label を表示言語 lang で返す（種類の名前の書き方は辞書の publish_label_* で言語ごとに決める）。
 func (c publishConfig) labelIn(lang string) string {
-	if i18n.Normalize(lang) == i18n.EN {
-		switch c.Kind {
-		case publishKindServer:
-			return "Rental server (" + strings.ToUpper(c.Server.Protocol) + ": " + c.Server.Root + " on " + c.Server.Host + ")"
-		case publishKindCloudflare:
-			return "Cloudflare Pages (" + c.Cloudflare.Project + ")"
-		case publishKindCloudflareWorkers:
-			return "Cloudflare Workers (" + c.CloudflareWorkers.Script + ")"
-		case publishKindGitHub:
-			return "GitHub Pages (" + c.GitHub.Owner + "/" + c.GitHub.Repository + ")"
-		case publishKindNetlify:
-			return "Netlify (" + c.Netlify.SiteID + ")"
-		case publishKindS3:
-			return "S3-compatible storage (" + c.S3.Bucket + ")"
-		case publishKindFolder:
-			return "Folder (" + c.Folder.Path + ")"
-		}
-		return ""
-	}
+	t := func(key string, args ...any) string { return i18n.Translate(lang, key, args...) }
 	switch c.Kind {
 	case publishKindServer:
-		return "レンタルサーバー（" + strings.ToUpper(c.Server.Protocol) + ": " + c.Server.Host + " の " + c.Server.Root + "）"
+		return t("publish_label_server", strings.ToUpper(c.Server.Protocol), c.Server.Host, c.Server.Root)
 	case publishKindCloudflare:
-		return "Cloudflare Pages（" + c.Cloudflare.Project + "）"
+		return t("publish_label_cloudflare", c.Cloudflare.Project)
 	case publishKindCloudflareWorkers:
-		return "Cloudflare Workers（" + c.CloudflareWorkers.Script + "）"
+		return t("publish_label_cloudflare_workers", c.CloudflareWorkers.Script)
 	case publishKindGitHub:
-		return "GitHub Pages（" + c.GitHub.Owner + "/" + c.GitHub.Repository + "）"
+		return t("publish_label_github", c.GitHub.Owner+"/"+c.GitHub.Repository)
 	case publishKindNetlify:
-		return "Netlify（" + c.Netlify.SiteID + "）"
+		return t("publish_label_netlify", c.Netlify.SiteID)
 	case publishKindS3:
-		return "S3 互換ストレージ（" + c.S3.Bucket + "）"
+		return t("publish_label_s3", c.S3.Bucket)
 	case publishKindFolder:
-		return "フォルダ（" + c.Folder.Path + "）"
+		return t("publish_label_folder", c.Folder.Path)
 	}
 	return ""
 }
@@ -527,12 +495,16 @@ func (s *Server) saveBaseURL(u string) error {
 	return nil
 }
 
+// errInvalidSiteURL は「公開サイトのURL」の入力が https://example.jp の形でないこと。画面に出す文言は呼び出し側が
+// 表示言語で用意する（publish_err_site_url）。
+var errInvalidSiteURL = errors.New("invalid public site URL")
+
 // normalizeSiteURL は「公開サイトのURL」の入力を検査し、末尾の / を除いて返す。
 func normalizeSiteURL(raw string) (string, error) {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("「公開サイトのURL」は https://example.jp の形で入力してください")
+		return "", errInvalidSiteURL
 	}
 	return raw, nil
 }
@@ -604,7 +576,7 @@ type publishNetlifyView struct {
 
 func (s *Server) publishPageData(c echo.Context, cfg publishConfig) publishPageData {
 	d := publishPageData{
-		CSRFToken: csrfToken(c), Kind: cfg.Kind, Configured: cfg.configured(), Label: cfg.label(),
+		CSRFToken: csrfToken(c), Kind: cfg.Kind, Configured: cfg.configured(), Label: cfg.labelIn(string(language(c))),
 		Server: publishServerView{Protocol: cfg.Server.Protocol, Host: cfg.Server.Host, User: cfg.Server.User, Root: cfg.Server.Root,
 			HasPassword: cfg.Server.Password != "", HasKey: cfg.Server.PrivateKey != "", AllowPlainFTP: cfg.Server.AllowPlainFTP},
 		Cloudflare: publishCloudflareView{AccountID: cfg.Cloudflare.AccountID, Project: cfg.Cloudflare.Project,
@@ -684,12 +656,14 @@ func (s *Server) publishPageURL(flash string) string {
 // publishForm はフォームの入力から公開先の設定と公開サイトのURLを組み立てる。パスワード・トークン・鍵の欄が空なら
 // 保存済みの値を使う。入力の誤りは利用者に見せる文で返す。
 func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishConfig, siteURL string, errs []string) {
+	// fail は入力の誤りを、辞書のキー key の文言（表示言語）で errs に加える。
+	fail := func(key string, args ...any) { errs = append(errs, localizedMessagef(c, key, args...)) }
 	cfg = saved
 	cfg.Kind = c.FormValue("kind")
 	secret := func(name, keep string) string {
 		if v := strings.TrimSpace(c.FormValue(name)); v != "" {
 			if len(v) > maxPublishSecretLength {
-				errs = append(errs, "入力が長すぎます")
+				fail("publish_err_too_long")
 				return keep
 			}
 			return v
@@ -718,7 +692,7 @@ func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishCo
 			sc.PrivateKey = ""
 		}
 		if sc.Protocol != publishProtocolFTP && sc.Protocol != publishProtocolSFTP {
-			errs = append(errs, "接続のしかた（SFTP か FTP）を選んでください")
+			fail("publish_err_protocol")
 		}
 		if h := strings.ToLower(sc.Host); strings.Contains(h, "://") {
 			// 「ftp://example.jp」のように貼り付けられたら、ホスト名だけにする。
@@ -727,30 +701,30 @@ func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishCo
 			}
 		}
 		if sc.Host == "" || strings.ContainsAny(sc.Host, " /\\@") {
-			errs = append(errs, "ホスト名を入力してください（例: sv1234.example.jp）")
+			fail("publish_err_host")
 		}
 		if p := strings.TrimSpace(c.FormValue("port")); p != "" {
 			n, err := strconv.Atoi(p)
 			if err != nil || n < 1 || n > 65535 {
-				errs = append(errs, "ポート番号は 1〜65535 の数字で入力してください（空欄なら SFTP は 22、FTP は 21）")
+				fail("publish_err_port")
 			}
 			sc.Port = n
 		}
 		if sc.User == "" {
-			errs = append(errs, "ユーザー名を入力してください")
+			fail("publish_err_user")
 		}
 		if sc.Password == "" && sc.PrivateKey == "" {
-			errs = append(errs, "パスワードを入力してください")
+			fail("publish_err_password")
 		}
 		if root, err := publish.CleanRoot(sc.Root); err != nil {
-			errs = append(errs, "アップロード先のフォルダを入力してください（例: /public_html）。ほかのファイルを消さないよう、空欄や「/」だけは指定できません")
+			fail("publish_err_root")
 		} else {
 			sc.Root = root
 		}
 		cfg.Server = sc
 		u, err := normalizeSiteURL(c.FormValue("server_site_url"))
 		if err != nil {
-			errs = append(errs, err.Error())
+			fail("publish_err_site_url")
 		}
 		siteURL = u
 	case publishKindCloudflare:
@@ -767,11 +741,11 @@ func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishCo
 		if err := cc.client().Validate(); err != nil {
 			switch {
 			case strings.HasSuffix(err.Error(), "account id"):
-				errs = append(errs, "アカウント ID は、Cloudflare の画面に出ている32文字の英数字を貼り付けてください")
+				fail("publish_err_cf_account")
 			case strings.HasSuffix(err.Error(), "project"):
-				errs = append(errs, "プロジェクト名は、半角の英小文字・数字・ハイフンで入力してください（例: my-site）")
+				fail("publish_err_cf_project")
 			default:
-				errs = append(errs, "API トークンを貼り付けてください")
+				fail("publish_err_cf_token")
 			}
 		}
 	case publishKindCloudflareWorkers:
@@ -788,11 +762,11 @@ func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishCo
 		if err := wc.client().Validate(); err != nil {
 			switch {
 			case strings.HasSuffix(err.Error(), "account id"):
-				errs = append(errs, "アカウント ID は、Cloudflare の画面に出ている32文字の英数字を貼り付けてください")
+				fail("publish_err_cf_account")
 			case strings.HasSuffix(err.Error(), "script"):
-				errs = append(errs, "Worker 名は、半角の英小文字・数字・ハイフンで63文字までで入力してください（例: my-site）。先頭と末尾にハイフンは使えません")
+				fail("publish_err_cfw_script")
 			default:
-				errs = append(errs, "API トークンを貼り付けてください")
+				fail("publish_err_cf_token")
 			}
 		}
 	case publishKindGitHub:
@@ -809,15 +783,15 @@ func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishCo
 		if err := gc.client().Validate(); err != nil {
 			switch {
 			case strings.HasSuffix(err.Error(), "owner"):
-				errs = append(errs, "GitHub のユーザー名または組織名を入力してください")
+				fail("publish_err_github_owner")
 			case strings.HasSuffix(err.Error(), "repository"):
-				errs = append(errs, "GitHub のリポジトリ名を入力してください")
+				fail("publish_err_github_repository")
 			case strings.HasSuffix(err.Error(), "branch"):
-				errs = append(errs, "公開元のブランチ名を入力してください")
+				fail("publish_err_github_branch")
 			case strings.HasSuffix(err.Error(), "directory"):
-				errs = append(errs, "リポジトリ内のフォルダを確認してください")
+				fail("publish_err_github_directory")
 			default:
-				errs = append(errs, "GitHub の Personal Access Token を入力してください")
+				fail("publish_err_github_token")
 			}
 		}
 		u := "https://" + strings.ToLower(gc.Owner) + ".github.io"
@@ -836,9 +810,9 @@ func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishCo
 		if err := nc.client().Validate(); err != nil {
 			switch {
 			case strings.HasSuffix(err.Error(), "site id"):
-				errs = append(errs, "Netlify の Site ID を入力してください")
+				fail("publish_err_netlify_site")
 			default:
-				errs = append(errs, "Netlify の Personal Access Token を入力してください")
+				fail("publish_err_netlify_token")
 			}
 		}
 		siteURL = ""
@@ -856,24 +830,24 @@ func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishCo
 		if err := sc.client().Validate(); err != nil {
 			switch {
 			case strings.HasSuffix(err.Error(), "endpoint"):
-				errs = append(errs, "エンドポイント URL は https://example.com の形で入力してください")
+				fail("publish_err_s3_endpoint")
 			case strings.HasSuffix(err.Error(), "bucket"):
-				errs = append(errs, "バケット名を入力してください")
+				fail("publish_err_s3_bucket")
 			case strings.HasSuffix(err.Error(), "region"):
-				errs = append(errs, "リージョンは半角英小文字・数字・ハイフンで入力してください（例: auto、ap-northeast-1）")
+				fail("publish_err_s3_region")
 			default:
-				errs = append(errs, "アクセスキー ID とシークレットアクセスキーを入力してください")
+				fail("publish_err_s3_keys")
 			}
 		}
 		u, err := normalizeSiteURL(c.FormValue("s3_site_url"))
 		if err != nil {
-			errs = append(errs, err.Error())
+			fail("publish_err_site_url")
 		}
 		siteURL = u
 	case publishKindFolder:
 		p := strings.TrimSpace(c.FormValue("folder_path"))
 		if p == "" || !filepath.IsAbs(p) {
-			errs = append(errs, "書き出すフォルダの場所を、ドライブやフォルダの名前から入力してください（例: "+s.defaultPublishFolder()+"）")
+			fail("publish_err_folder", s.defaultPublishFolder())
 		} else if abs, err := s.checkPublishFolder(p); err != nil {
 			errs = append(errs, describePublishError(err))
 		} else {
@@ -882,12 +856,12 @@ func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishCo
 		if raw := strings.TrimSpace(c.FormValue("folder_site_url")); raw != "" {
 			u, err := normalizeSiteURL(raw)
 			if err != nil {
-				errs = append(errs, err.Error())
+				fail("publish_err_site_url")
 			}
 			siteURL = u
 		}
 	default:
-		errs = append(errs, "公開先を選んでください")
+		fail("publish_err_choose")
 	}
 	return cfg, siteURL, errs
 }
@@ -922,16 +896,16 @@ func (s *Server) handlePublishSave(c echo.Context) error {
 			cdnToken = token
 		}
 		if len(zoneID) > 256 || hasControl(zoneID) || (zoneID != "" && !validCloudflareID(zoneID)) {
-			errs = append(errs, "Cloudflare Zone ID は半角の英数字とハイフンで入力してください")
+			errs = append(errs, localizedMessage(c, "publish_err_cdn_zone"))
 		}
 		if len(cdnToken) > maxPublishSecretLength || hasControl(cdnToken) {
-			errs = append(errs, "Cloudflare API Token の長さまたは文字を確かめてください")
+			errs = append(errs, localizedMessage(c, "publish_err_cdn_token"))
 		}
 		cdnEnabled = zoneID != "" && cdnToken != ""
 	}
 	if len(errs) > 0 {
 		d := s.publishPageData(c, cfg)
-		d.Kind, d.Configured, d.Label, d.Errors = cfg.Kind, cfg.configured(), cfg.label(), errs
+		d.Kind, d.Configured, d.Label, d.Errors = cfg.Kind, cfg.configured(), cfg.labelIn(string(language(c))), errs
 		d.PlainFTP = cfg.Kind == publishKindServer && cfg.Server.plainFTP()
 		d.CDNZoneID = zoneID
 		if hasCDNPurgeSettings {
@@ -960,7 +934,7 @@ func (s *Server) handlePublishSave(c echo.Context) error {
 		if hasAutoReflect {
 			d.AutoReflect = autoReflect
 		}
-		return s.renderError(c, http.StatusUnprocessableEntity, "publish", pageTitle(c, "settings_nav_publish"), "入力を確かめてください", d)
+		return s.renderError(c, http.StatusUnprocessableEntity, "publish", pageTitle(c, "settings_nav_publish"), localizedMessage(c, "publish_err_check_input"), d)
 	}
 	if err := s.savePublishConfig(cfg); err != nil {
 		return err
@@ -1046,14 +1020,14 @@ func (s *Server) handleCDNPurgeTest(c echo.Context) error {
 		zoneID = s.getSetting("cdn_cf_zone_id", "")
 	}
 	if len(zoneID) > 256 || !validCloudflareID(zoneID) || len(token) > maxPublishSecretLength || token == "" || hasControl(token) {
-		return c.JSON(http.StatusOK, publishTestResult{Message: "Zone ID と API Token を確かめてください"})
+		return c.JSON(http.StatusOK, publishTestResult{Message: localizedMessage(c, "publish_test_zone_token")})
 	}
 	ctx, cancel := context.WithTimeout(c.Request().Context(), 10*time.Second)
 	defer cancel()
 	if err := purgeCDNCache(ctx, nil, token, zoneID, nil); err != nil {
-		return c.JSON(http.StatusOK, publishTestResult{Message: "CDN キャッシュをパージできませんでした。" + err.Error(), Error: err.Error()})
+		return c.JSON(http.StatusOK, publishTestResult{Message: localizedMessagef(c, "publish_test_purge_failed", err.Error()), Error: err.Error()})
 	}
-	return c.JSON(http.StatusOK, publishTestResult{OK: true, Message: "接続できました。サイト全体の CDN キャッシュをパージしました。"})
+	return c.JSON(http.StatusOK, publishTestResult{OK: true, Message: localizedMessage(c, "publish_test_purge_ok")})
 }
 
 // publishTestResult は接続テストの結果。
@@ -1071,15 +1045,21 @@ type publishTestResult struct {
 func (s *Server) handlePublishTest(c echo.Context) error {
 	cfg, _, errs := s.publishForm(c, s.loadPublishConfig())
 	// 接続テストには公開サイトのURLは要らない。
-	errs = slices.DeleteFunc(errs, func(e string) bool { return strings.Contains(e, "公開サイトのURL") })
+	siteURLErr := localizedMessage(c, "publish_err_site_url")
+	errs = slices.DeleteFunc(errs, func(e string) bool { return e == siteURLErr })
 	if len(errs) > 0 {
-		return c.JSON(http.StatusOK, publishTestResult{Message: strings.Join(errs, "。")})
+		// 日本語の文は句点なしで書いてあるため「。」でつなぐ。英語の文は文末のピリオドまで書いてあるため空白でつなぐ。
+		sep := "。"
+		if language(c) == i18n.EN {
+			sep = " "
+		}
+		return c.JSON(http.StatusOK, publishTestResult{Message: strings.Join(errs, sep)})
 	}
 	ctx, cancel := context.WithTimeout(c.Request().Context(), 2*publish.DefaultTimeout)
 	defer cancel()
 	fail := func(err error) error {
 		var hk *publish.HostKeyChangedError
-		return c.JSON(http.StatusOK, publishTestResult{Message: "接続できませんでした。" + describePublishError(err),
+		return c.JSON(http.StatusOK, publishTestResult{Message: localizedMessagef(c, "publish_test_failed", describePublishError(err)),
 			Error: err.Error(), HostKeyChanged: errors.As(err, &hk)})
 	}
 
@@ -1087,14 +1067,14 @@ func (s *Server) handlePublishTest(c echo.Context) error {
 		pages := publish.NewCloudflare(cfg.Cloudflare.client())
 		p, err := pages.Project(ctx)
 		if errors.Is(err, publish.ErrProjectNotFound) {
-			return c.JSON(http.StatusOK, publishTestResult{OK: true, Message: "接続できました。",
-				Details: []string{"プロジェクト「" + cfg.Cloudflare.Project + "」はまだありません。最初に「サイトに反映」したときに作ります。"}})
+			return c.JSON(http.StatusOK, publishTestResult{OK: true, Message: localizedMessage(c, "publish_test_ok"),
+				Details: []string{localizedMessagef(c, "publish_test_cf_project_new", cfg.Cloudflare.Project)}})
 		}
 		if err != nil {
 			return fail(err)
 		}
-		return c.JSON(http.StatusOK, publishTestResult{OK: true, Message: "接続できました。",
-			Details: []string{"公開サイトの URL: " + p.URL()}})
+		return c.JSON(http.StatusOK, publishTestResult{OK: true, Message: localizedMessage(c, "publish_test_ok"),
+			Details: []string{localizedMessagef(c, "publish_test_site_url", p.URL())}})
 	}
 	if cfg.Kind == publishKindCloudflareWorkers {
 		return s.handleCloudflareWorkersPublishTest(c, cfg.CloudflareWorkers, ctx, fail)
@@ -1113,7 +1093,7 @@ func (s *Server) handlePublishTest(c echo.Context) error {
 		if err := client.TestConnection(ctx); err != nil {
 			return fail(err)
 		}
-		return c.JSON(http.StatusOK, publishTestResult{OK: true, Message: "接続できました。", Details: []string{i18n.Translate(string(language(c)), "publish_s3_connection_ok", cfg.S3.Bucket)}})
+		return c.JSON(http.StatusOK, publishTestResult{OK: true, Message: localizedMessage(c, "publish_test_ok"), Details: []string{localizedMessagef(c, "publish_s3_connection_ok", cfg.S3.Bucket)}})
 	}
 
 	r, err := s.openPublishRemote(ctx, cfg)
@@ -1121,7 +1101,7 @@ func (s *Server) handlePublishTest(c echo.Context) error {
 		return fail(err)
 	}
 	defer r.Close()
-	res := publishTestResult{OK: true, Message: "接続できました。アップロード先のフォルダに書き込めます。"}
+	res := publishTestResult{OK: true, Message: localizedMessage(c, "publish_test_folder_ok")}
 	n, err := r.CountEntries(ctx)
 	if err != nil {
 		return fail(err)
@@ -1134,8 +1114,7 @@ func (s *Server) handlePublishTest(c echo.Context) error {
 		return fail(fmt.Errorf("delete test file: %w", err))
 	}
 	if n > 0 {
-		res.Details = append(res.Details, fmt.Sprintf(
-			"アップロード先のフォルダには、すでに %d 件のファイル・フォルダがあります。SORUS が送ったもの以外は消しません。", n))
+		res.Details = append(res.Details, localizedMessagef(c, "publish_test_folder_nonempty", n))
 	}
 	res.Details = append(res.Details, r.Notes()...)
 	return c.JSON(http.StatusOK, res)
@@ -1152,14 +1131,14 @@ func (s *Server) handlePublishReflect(c echo.Context) error {
 		if !wantsJSON(c) {
 			return c.Redirect(http.StatusSeeOther, s.publishPageURL(""))
 		}
-		return c.JSON(http.StatusConflict, map[string]string{"message": "公開先がまだ決まっていません。「公開先」の画面で公開先を選んでください。"})
+		return c.JSON(http.StatusConflict, map[string]string{"message": localizedMessage(c, "publish_reflect_no_target")})
 	}
 	// 公開サーバーを使っているあいだ（静的サイトは待機中）は、静的サイトへ送らない（二重公開を防ぐ。publish_method.go）。
 	if !s.staticPublishActive() {
 		if !wantsJSON(c) {
 			return c.Redirect(http.StatusSeeOther, s.publishPageURL("publish_static_standby"))
 		}
-		return c.JSON(http.StatusConflict, map[string]string{"message": i18n.Translate(string(language(c)), "publish_static_standby")})
+		return c.JSON(http.StatusConflict, map[string]string{"message": localizedMessage(c, "publish_static_standby")})
 	}
 	st := s.publishState()
 	st.mu.Lock()
@@ -1182,7 +1161,7 @@ func (s *Server) handlePublishHealthCheck(c echo.Context) error {
 		if !wantsJSON(c) {
 			return c.Redirect(http.StatusSeeOther, s.publishPageURL(""))
 		}
-		return c.JSON(http.StatusConflict, map[string]string{"message": "公開先を設定してから確認してください。"})
+		return c.JSON(http.StatusConflict, map[string]string{"message": localizedMessage(c, "publish_health_no_target")})
 	}
 	ctx, cancel := context.WithTimeout(c.Request().Context(), 10*time.Second)
 	defer cancel()
@@ -1323,7 +1302,7 @@ func (s *Server) handlePublishTrustHostKey(c echo.Context) error {
 	st.mu.Unlock()
 	// 画面に出した鍵と違う鍵を信頼しないよう、フォームの指紋と照らし合わせる。
 	if pending == nil || c.FormValue("fingerprint") != pending.Got {
-		return echo.NewHTTPError(http.StatusConflict, "確認を待っている接続先の鍵がありません")
+		return echo.NewHTTPError(http.StatusConflict, localizedMessage(c, "publish_hostkey_none"))
 	}
 	if err := s.rememberHostKey(pending.Addr, pending.Got); err != nil {
 		return err
@@ -1349,7 +1328,7 @@ func (s *Server) handlePublishReplaceSite(c echo.Context) error {
 	}
 	st.mu.Unlock()
 	if !asked {
-		const msg = "置き換えるかを尋ねている公開先がありません。もう一度「サイトに反映」を押してください。"
+		msg := localizedMessage(c, "publish_replace_none")
 		if !wantsJSON(c) {
 			return echo.NewHTTPError(http.StatusConflict, msg)
 		}

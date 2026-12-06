@@ -501,7 +501,7 @@ func TestApprovePublishAutoReflects(t *testing.T) {
 		Status  string `json:"status"`
 	}
 	if err := json.Unmarshal([]byte(res.Body), &msg); err != nil || msg.Status != string(article.StatusPublished) ||
-		msg.Message != "記事を公開しました。静的サイトへの反映を開始しました" {
+		msg.Message != "記事を公開しました。公開先への反映を開始しました" {
 		t.Fatalf("approve body = %s (%v)", res.Body, err)
 	}
 	if got := waitReflectDone(t, env.server); !got.OK {
