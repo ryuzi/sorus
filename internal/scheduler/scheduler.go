@@ -96,15 +96,17 @@ func New(db *sqlx.DB, index Indexer, interval time.Duration) *Scheduler {
 	if interval <= 0 {
 		interval = DefaultInterval
 	}
-	return &Scheduler{
+	s := &Scheduler{
 		db:       db,
-		articles: article.NewService(db),
 		index:    index,
 		interval: interval,
 		now:      time.Now,
 		log:      log.Default(),
 		pending:  make(map[string]struct{}),
 	}
+	// 記事のサービスも、予約の確認と同じ時計（SetNow で差し替えたもの）で今の時刻を決める。
+	s.articles = article.NewService(db, article.WithNow(func() time.Time { return s.now() }))
+	return s
 }
 
 // SetNow は現在時刻を返す関数を設定する。nil は time.Now に戻す。ワーカーの起動前に呼ぶ。
@@ -244,7 +246,7 @@ func (s *Scheduler) PurgeExpiredTrash(ctx context.Context) (article.PurgeResult,
 	if err := ctx.Err(); err != nil {
 		return article.PurgeResult{}, err
 	}
-	res, err := s.articles.PurgeTrashBefore(s.now().UTC().Add(-article.TrashRetention))
+	res, err := s.articles.PurgeExpiredTrash(article.TrashRetention)
 	if err != nil {
 		return article.PurgeResult{}, fmt.Errorf("scheduler: purge expired trash: %w", err)
 	}

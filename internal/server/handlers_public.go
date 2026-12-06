@@ -2081,8 +2081,8 @@ func (s *Server) publicTheme(c echo.Context) theme.Theme {
 }
 
 // publicCategoriesByLang は言語 lang の一覧（publicListCondition）に公開記事が1件以上あるカテゴリを登録順に返す。
-// 公開サイトのナビゲーションと、静的エクスポートが書き出すカテゴリページが共有し、書き出さないカテゴリページへの
-// リンクを出さない。
+// 公開サイトのナビゲーション、静的エクスポートが書き出すカテゴリページ、サイトマップが載せるカテゴリページが共有し、
+// 書き出さないカテゴリページへのリンクを出さない。
 func (s *Server) publicCategoriesByLang(ctx context.Context, lang string) ([]publicCategory, error) {
 	where, args := publicListCondition(lang, 0, "", s.nowFor(ctx))
 	cats := []publicCategory{}
@@ -2108,15 +2108,6 @@ func (s *Server) publishedPostCountByLang(ctx context.Context, categoryID int64,
 	var total int
 	err := s.db.GetContext(ctx, &total, `SELECT COUNT(*) FROM articles a WHERE `+where, args...)
 	return total, err
-}
-
-// publicCategories は、言語を問わず公開記事が1件以上あるカテゴリを返す。ページはカテゴリに出さないため数えない。
-func (s *Server) publicCategories() ([]publicCategory, error) {
-	cats := []publicCategory{}
-	err := s.db.Select(&cats, `SELECT c.name, c.slug, c.description FROM categories c
-		WHERE EXISTS (SELECT 1 FROM articles a WHERE a.category_id = c.id AND `+postKindCondition+` AND `+publishedCondition+`)
-		ORDER BY c.id`, article.StatusPublished, s.now().UTC())
-	return cats, err
 }
 
 // baseURL はサイトの絶対 URL の起点（末尾の / なし）。Config.BaseURL を優先し、無ければリクエストから組み立てる。
