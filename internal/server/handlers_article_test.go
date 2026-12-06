@@ -1435,7 +1435,7 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	expectStatus(t, writer.postForm("/admin/articles/"+id, url.Values{
 		"title": {"ライター引き継ぎ"}, "category_id": {"1"}, "content_markdown": {"ライター本文"}, "action": {"draft"}, "force": {"1"},
 	}), http.StatusConflict)
-	expectStatus(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"force": {"1"}}), http.StatusConflict)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id, "force", "1")), http.StatusConflict)
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/submit-review", url.Values{"force": {"1"}}), http.StatusConflict)
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/delete", url.Values{"force": {"1"}}), http.StatusConflict)
 	if a := env.mustGetArticle(id); !a.IsCheckedOut(env.server.now()) || a.ContentMarkdown == "ライター本文" {
@@ -1455,7 +1455,7 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", env.server.now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"force": {"1"}}), "/admin/articles/"+id+"/edit?flash=restored")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id, "force", "1")), "/admin/articles/"+id+"/edit?flash=restored")
 	if a := env.mustGetArticle(id); a.ContentMarkdown != "第1版" || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
 		t.Fatalf("restore with force=1 did not clear checkout: %+v", a)
 	}

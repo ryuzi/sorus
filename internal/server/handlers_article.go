@@ -744,16 +744,6 @@ func baseVersionMatches(c echo.Context, a *article.Article) bool {
 	return err == nil && v > 0 && v == a.Version
 }
 
-// checkBaseVersion は baseVersionMatches と同じく版を確かめるが、base_version が送られていなければ確かめない。
-// 版を送らない版の履歴の復元のフォーム（partials/revision_modal.html・handleRevisionRestore）のためだけに残す。
-// 記事を書き込むほかの操作では baseVersionMatches を使う。
-func checkBaseVersion(c echo.Context, a *article.Article) bool {
-	if strings.TrimSpace(c.FormValue("base_version")) == "" {
-		return true
-	}
-	return baseVersionMatches(c, a)
-}
-
 func clearCheckoutInTx(ctx context.Context, conn *sqlx.Conn, id string) error {
 	if _, err := conn.ExecContext(ctx,
 		`UPDATE articles SET checked_out_by = '', checked_out_client = '', checked_out_at = NULL WHERE id = ?`, id); err != nil {

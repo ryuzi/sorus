@@ -434,7 +434,7 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 		c.Logger().Warnf("remote publish: extend write deadline: %v", err)
 	}
 	ctx := withRemotePatience(c.Request().Context(), nil)
-	out, err := s.sendRemoteArticle(ctx, cfg, a, remoteSendOptions{Base: base, BaseFingerprint: remoteBaseFingerprint(c, a), Force: remoteFlag(c, "force")}, c.Logger().Warnf)
+	out, err := s.sendRemoteArticle(ctx, cfg, a, remoteSendOptions{Base: base, BaseFingerprint: remoteBaseFingerprint(c, a), Force: canTakeoverCheckout(c, currentUser(c))}, c.Logger().Warnf)
 	if err != nil {
 		return s.remoteSyncFailure(c, err, a)
 	}

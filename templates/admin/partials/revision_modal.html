@@ -46,6 +46,7 @@
   <form id="revision-restore-form" method="post" action="/admin/articles/{{.ArticleID}}/revisions/{{.Num}}/restore"
         data-confirm="{{if $ja}}第{{.Num}}版の内容に復元しますか？現在の内容も履歴に残るため、あとから元に戻せます。{{else}}Restore version {{.Num}}? The current content is also kept in the history, so you can undo this later.{{end}}">
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <input type="hidden" name="base_version" value="{{.BaseVersion}}">
     <button type="submit" id="revision-restore-button" class="btn btn-primary btn-sm">{{if $ja}}このバージョンに復元{{else}}Restore this version{{end}}</button>
   </form>
   {{end}}

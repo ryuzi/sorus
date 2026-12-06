@@ -55,7 +55,9 @@ type revisionDiffData struct {
 	Changed    bool
 	// CanRestore はこの版に復元できるか（他のユーザーが編集中でなく、権限があり、現在と内容が異なる）。
 	CanRestore bool
-	CSRFToken  string
+	// BaseVersion は差分を見せたときの記事の版。復元のフォームが base_version として送り、その後に記事が変わっていれば復元しない。
+	BaseVersion int64
+	CSRFToken   string
 }
 
 // handleRevisionList は記事のリビジョン履歴（新しい順）のパーシャルを返す。
@@ -117,10 +119,11 @@ func (s *Server) handleRevisionDiff(c echo.Context) error {
 		AuthorName: names[rev.AuthorID],
 		Comment:    rev.Comment,
 		// RenderDiffHTML はテキストをすべてエスケープし、<ins>/<del> だけを出力する。
-		TitleDiff: template.HTML(ai.RenderDiffHTML(title)),
-		BodyDiff:  template.HTML(ai.RenderDiffHTML(body)),
-		Changed:   ai.HasChanges(body) || ai.HasChanges(title),
-		CSRFToken: csrfToken(c),
+		TitleDiff:   template.HTML(ai.RenderDiffHTML(title)),
+		BodyDiff:    template.HTML(ai.RenderDiffHTML(body)),
+		Changed:     ai.HasChanges(body) || ai.HasChanges(title),
+		BaseVersion: a.Version,
+		CSRFToken:   csrfToken(c),
 	}
 	if data.Changed && (canPublish(currentUser(c)) || (!requiresPublisher(a.Status) && a.AuthorID == currentUser(c).ID)) && !a.IsCheckedOut(s.now()) {
 		info, err := s.locker.Check(c.Request().Context(), id, currentUser(c).ID)
@@ -168,7 +171,7 @@ func (s *Server) handleRevisionRestore(c echo.Context) (err error) {
 		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "復元"))
 	}
 	read := *a
-	if !checkBaseVersion(c, &read) {
+	if !baseVersionMatches(c, &read) {
 		return s.workflowError(c, id, http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため復元できません")
 	}
 
