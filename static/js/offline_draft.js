@@ -98,7 +98,8 @@
   function showRestoreBanner(draft) {
     restoredDraft = draft;
     var time = document.getElementById('offline-draft-time');
-    if (time) time.textContent = new Date(Number(draft.savedAt)).toLocaleString();
+    // 保存日時は管理画面のほかの日時と同じ書式・タイムゾーン（sorus_common.js の sorus.fmtDate）で出す。
+    if (time) time.textContent = window.sorus.fmtDate(Number(draft.savedAt));
     renderDiff();
     if (banner) banner.classList.remove('hidden');
   }

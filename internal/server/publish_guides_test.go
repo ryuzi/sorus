@@ -20,7 +20,7 @@ func TestSettingsHubShowsBalancedCategoryCards(t *testing.T) {
 	expectContains(t, res.Body, `id="settings-hub"`, "多言語対応の ON/OFF、Favicon、アクセス解析",
 		"公開サイトのテーマ・色・メニュー・トップページの構成を整えます。",
 		"記事・画像・設定を1つの Zip にまとめて保存し、必要なときに復元します。",
-		"公開サーバーに接続する、または静的サイトとして",
+		"仲間と書いて自分たちの公開サーバーで公開する、またはファイルを Cloudflare Pages",
 		"外部サービス・ブログ（WordPress 等）から")
 	// 公開方法は公開サーバーか静的サイトのどちらか1つなので、入口は「公開先」1枚にまとめる。サイト運用は公開サーバーに
 	// 接続するまで出さない（TestSettingsOperationsOnlyWhenRemoteConnected）。
@@ -40,7 +40,7 @@ func TestSettingsHubShowsBalancedCategoryCards(t *testing.T) {
 	c.useEnglish()
 	english := c.get(settingsHubPath)
 	expectContains(t, english.Body, `href="/admin/publish"`, ">Publishing</span>",
-		"connect to a publish server, or publish a static site",
+		"write together and publish on your own publish server, or upload files to Cloudflare Pages",
 		"from external services and blogs (WordPress, etc.)")
 }
 
@@ -122,8 +122,8 @@ func TestPublishPageFirstSetupFlow(t *testing.T) {
 	expectNotContains(t, res.Body, `id="publish-method-choice"`, `data-publish-choice=`, "公開方法を選ぶ", "① 公開サーバーに接続する", "② 静的サイトとして公開する")
 	expectContains(t, res.Body, `<p class="mt-1 text-sm text-neutral-600">書いた記事を HTML ファイルにして、選んだ公開先へ送ります。</p>`)
 	tabs := between(t, res.Body, `<nav id="publish-method-tabs"`, `</nav>`)
-	expectContains(t, tabs, `href="/admin/settings/remote" id="publish-tab-remote" class="publish-tab">公開サーバー</a>`,
-		`href="/admin/publish?view=static" id="publish-tab-static" class="publish-tab is-current" aria-current="page">静的サイト</a>`)
+	expectContains(t, tabs, `href="/admin/settings/remote" id="publish-tab-remote" class="publish-tab">みんなで書く公開サーバー</a>`,
+		`href="/admin/publish?view=static" id="publish-tab-static" class="publish-tab is-current" aria-current="page">ファイルを送って公開</a>`)
 	if strings.Index(res.Body, `id="publish-method-tabs"`) > strings.Index(res.Body, `<form id="publish-form"`) {
 		t.Error("the method tabs must come before the static site form")
 	}
@@ -141,7 +141,7 @@ func TestPublishStaticViewUnconfiguredIsSimple(t *testing.T) {
 	res := c.get("/admin/publish?view=static")
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, `id="publish-method-tabs"`, `<form id="publish-form"`, "書いた記事を HTML ファイルにして、選んだ公開先へ送ります。",
-		`id="publish-tab-static" class="publish-tab is-current" aria-current="page">静的サイト</a>`,
+		`id="publish-tab-static" class="publish-tab is-current" aria-current="page">ファイルを送って公開</a>`,
 		`<span>公開先を選ぶ</span>`)
 	expectNotContains(t, res.Body, `id="publish-method-choice"`, `data-publish-choice=`, "公開方法を選ぶ", "② 静的サイトとして公開する")
 
@@ -170,8 +170,8 @@ func TestPublishPageShowsCurrentTargetOnly(t *testing.T) {
 	// 静的サイトを設定済みなら、先頭のタブで静的サイトが「動作中」であることを示す。選んでいるタブ（静的サイト）の内容だけを出し、
 	// 未設定の公開サーバーのカード・導線は重ねて出さない。片方だけの設定なら、どちらが有効かの1行も出さない。
 	tabs := between(t, page, `<nav id="publish-method-tabs"`, `</nav>`)
-	expectContains(t, tabs, `id="publish-tab-static" class="publish-tab is-current" aria-current="page">静的サイト<span class="badge badge-static">動作中</span>`,
-		`href="/admin/settings/remote" id="publish-tab-remote" class="publish-tab">公開サーバー</a>`)
+	expectContains(t, tabs, `id="publish-tab-static" class="publish-tab is-current" aria-current="page">ファイルを送って公開<span class="badge badge-static">使用中</span>`,
+		`href="/admin/settings/remote" id="publish-tab-remote" class="publish-tab">みんなで書く公開サーバー</a>`)
 	expectNotContains(t, page, `id="publish-method-status"`, `id="publish-method-banner"`, `data-method-card=`, `id="publish-method-setup-remote"`,
 		"公開サーバーに接続する</a>", `id="publish-method-switch-`, `id="publish-method-clear-remote"`)
 	// 設定の削除は、最初に目に入る位置に出さず、最下部の閉じた「接続・設定の管理」に収める。
@@ -196,22 +196,33 @@ func TestRemotePageGuide(t *testing.T) {
 	res := c.get("/admin/settings/remote")
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, ">公開先</h1>", "この PC で書いた記事を、インターネット上の公開サーバー（SORUS 公開サーバー）へ送ります。",
-		`id="publish-method-none" data-publish-method="none"`, "まだ公開方式が設定されていません。",
-		`href="/admin/settings/remote" id="publish-tab-remote" class="publish-tab is-current" aria-current="page">公開サーバー</a>`,
-		`href="/admin/publish?view=static" id="publish-tab-static" class="publish-tab">静的サイト</a>`)
+		`id="publish-method-none" data-publish-method="none"`, "まだ公開のしかたを決めていません。",
+		`href="/admin/settings/remote" id="publish-tab-remote" class="publish-tab is-current" aria-current="page">みんなで書く公開サーバー</a>`,
+		`href="/admin/publish?view=static" id="publish-tab-static" class="publish-tab">ファイルを送って公開</a>`)
 	expectNotContains(t, res.Body, `id="remote-guide"`, `id="remote-publish-title"`, "静的サイト公開の設定を開く →", ">公開サーバー</h1>",
 		`id="publish-method-banner"`)
 	tabs := between(t, res.Body, `<nav id="publish-method-tabs"`, `</nav>`)
 	expectNotContains(t, tabs, "btn-primary", "btn ")
+	// タブの名前とバッジは専門用語（静的サイト・動作中・待機中）ではなく、何をするのかが分かる言葉にする。
+	expectNotContains(t, tabs, "静的サイト", "動作中", "待機中")
+	// 未接続の公開サーバーのタブでは、参加のフォームの先頭で公開サーバーが何かを示し、しくみと用意のしかたのガイドへ案内する。
+	join := between(t, res.Body, `<section id="remote-join"`, `</section>`)
+	expectContains(t, join, `id="remote-about"`, "仲間と記事を書き、インターネット上の自分たちのサーバーで公開するしくみです。",
+		`<span class="help-tip-pop" hidden>それぞれの PC の SORUS から記事を提出し、編集者が確かめてから公開します。`,
+		`<a id="remote-about-guide" href="https://github.com/ryuzi/sorus/blob/main/docs/decoupled_sync_guide.md" target="_blank" rel="noopener"`,
+		"公開サーバーとは・用意のしかた（ガイド）")
+	if strings.Index(join, `id="remote-about"`) > strings.Index(join, `<form id="remote-join-form"`) {
+		t.Error("the publish server explanation must come before the join form")
+	}
 	expectStatus(t, c.get("/admin/publish"), http.StatusOK)
 
 	c.useEnglish()
 	res = c.get("/admin/settings/remote")
 	expectStatus(t, res, http.StatusOK)
 	expectNotContains(t, res.Body, `id="remote-guide"`, "How this differs from static site publishing")
-	expectContains(t, res.Body, ">Publishing</h1>", `href="/admin/publish?view=static" id="publish-tab-static" class="publish-tab">Static site</a>`,
-		"No publishing method is set up yet.")
-	expectNotContains(t, res.Body, "まだ公開方式が設定されていません。")
+	expectContains(t, res.Body, ">Publishing</h1>", `href="/admin/publish?view=static" id="publish-tab-static" class="publish-tab">Publish by uploading files</a>`,
+		"You have not chosen how to publish yet.", "What a publish server is and how to set one up (guide, in Japanese)")
+	expectNotContains(t, res.Body, "まだ公開のしかたを決めていません。", "公開サーバーとは・用意のしかた")
 }
 
 // 公開サーバーに接続済みなら、公開サーバーのタブに「動作中」を出し、いまの接続（接続先）を最初に見せる。接続の解除は最下部の
@@ -226,11 +237,11 @@ func TestPublishMethodStatusWhenRemoteConnected(t *testing.T) {
 	res := c.get("/admin/settings/remote")
 	expectStatus(t, res, http.StatusOK)
 	tabs := between(t, res.Body, `<nav id="publish-method-tabs"`, `</nav>`)
-	expectContains(t, tabs, `id="publish-tab-remote" class="publish-tab is-current" aria-current="page">公開サーバー<span class="badge badge-remote">動作中</span>`,
-		`id="publish-tab-static" class="publish-tab">静的サイト</a>`)
+	expectContains(t, tabs, `id="publish-tab-remote" class="publish-tab is-current" aria-current="page">みんなで書く公開サーバー<span class="badge badge-remote">使用中</span>`,
+		`id="publish-tab-static" class="publish-tab">ファイルを送って公開</a>`)
 	expectContains(t, between(t, res.Body, `<section id="remote-connection"`, `</section>`), "media.example.jp")
 	expectNotContains(t, res.Body, `id="publish-method-status"`, `id="publish-method-setup-static"`, "静的サイトを設定する", `data-method-card=`,
-		`id="publish-method-clear-static"`)
+		`id="publish-method-clear-static"`, `id="remote-about"`)
 	manage := afterMarker(t, res.Body, `<details id="remote-manage" class="publish-manage"`)
 	expectContains(t, manage, `id="publish-method-clear-remote"`, ">接続を解除する</button>", `id="remote-join-form"`, ">別の招待コードで参加し直す</h2>")
 	if strings.Index(res.Body, `id="publish-method-clear-remote"`) < strings.Index(res.Body, `<details id="remote-manage"`) {
@@ -242,15 +253,15 @@ func TestPublishMethodStatusWhenRemoteConnected(t *testing.T) {
 	// 静的サイトの設定（?view=static）を開いたときも、タブで公開サーバーが動作中であることを示し、タブで公開サーバーの画面へ戻れる。
 	static := c.get("/admin/publish?view=static")
 	expectStatus(t, static, http.StatusOK)
-	expectContains(t, static.Body, `href="/admin/settings/remote" id="publish-tab-remote" class="publish-tab">公開サーバー<span class="badge badge-remote">動作中</span></a>`,
-		`id="publish-tab-static" class="publish-tab is-current" aria-current="page">静的サイト</a>`, `id="publish-form"`)
+	expectContains(t, static.Body, `href="/admin/settings/remote" id="publish-tab-remote" class="publish-tab">みんなで書く公開サーバー<span class="badge badge-remote">使用中</span></a>`,
+		`id="publish-tab-static" class="publish-tab is-current" aria-current="page">ファイルを送って公開</a>`, `id="publish-form"`)
 	expectNotContains(t, static.Body, `id="publish-method-choice"`, `id="publish-method-status"`, `data-method-card=`, `id="publish-manage"`,
 		`id="publish-method-clear-remote"`, `id="remote-connection"`)
 
 	c.useEnglish()
 	res = c.get("/admin/settings/remote")
-	expectContains(t, res.Body, `>Publish server<span class="badge badge-remote">Active</span>`, ">Connection and settings</summary>", ">Disconnect</button>")
-	expectNotContains(t, between(t, res.Body, `<nav id="publish-method-tabs"`, `</nav>`), "動作中", "公開サーバー")
+	expectContains(t, res.Body, `>Team publish server<span class="badge badge-remote">In use</span>`, ">Connection and settings</summary>", ">Disconnect</button>")
+	expectNotContains(t, between(t, res.Body, `<nav id="publish-method-tabs"`, `</nav>`), "使用中", "公開サーバー")
 }
 
 // 静的サイトを設定済みで公開サーバーに未接続なら、公開サーバーのタブの画面では、静的サイトのタブに「動作中」を出すだけにし、
@@ -261,8 +272,8 @@ func TestRemotePageShowsStaticMethod(t *testing.T) {
 	saveFolderDestination(t, c, t.TempDir())
 	res := c.get("/admin/settings/remote")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `href="/admin/publish?view=static" id="publish-tab-static" class="publish-tab">静的サイト<span class="badge badge-static">動作中</span></a>`,
-		`<section id="remote-join" class="mb-6 `, ">公開サーバーに参加する</h2>")
+	expectContains(t, res.Body, `href="/admin/publish?view=static" id="publish-tab-static" class="publish-tab">ファイルを送って公開<span class="badge badge-static">使用中</span></a>`,
+		`<section id="remote-join" class="mb-6 `, ">公開サーバーに参加する</h2>", `id="remote-about-guide"`)
 	expectNotContains(t, res.Body, `id="publish-method-status"`, `data-method-card=`, `id="publish-method-setup-remote"`, "フォルダ（",
 		`id="publish-method-clear-static"`, `id="remote-manage"`, `id="publish-method-none"`)
 }

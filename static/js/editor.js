@@ -1014,6 +1014,31 @@
     if (!articleId || !isDirty()) return Promise.resolve(true);
     return quietSave();
   };
+  // sorusCreateDraft は保存前の新しい記事を裏で下書きとして保存し、保存した記事の { id, url }（編集画面。作成の通知 ?flash= は外す）を
+  // 返す（書き手の「保存して提出」。remote_sync.js が続けて提出し、url を開く）。保存を断られたとき（入力の不備など）は、
+  // サーバーが画面に出す通知の文を出して null を返す（この画面のまま直せる）。
+  window.sorusCreateDraft = function () {
+    if (articleId) return Promise.resolve(null);
+    var body = collectAllValues();
+    body.set('action', 'draft');
+    return fetch(form.getAttribute('action'), { method: 'POST', body: body, credentials: 'same-origin' }).then(function (res) {
+      return res.text().then(function (html) { return { ok: res.ok, url: res.url, html: html }; });
+    }).then(function (r) {
+      // 作成できたら、サーバーは作成した記事の編集画面（/admin/articles/{id}/edit）へ移す。
+      var url = r.ok && r.url ? new URL(r.url, window.location.href) : null;
+      var match = url && /^\/admin\/articles\/([^/]+)\/edit$/.exec(url.pathname);
+      if (!match) {
+        window.cmsToast(r.ok ? T('edit_autosave_failed') : quietSaveError(r.html), 'error');
+        return null;
+      }
+      url.searchParams.delete('flash');
+      savedState = formState();
+      return { id: decodeURIComponent(match[1]), url: url.pathname + url.search };
+    }).catch(function () {
+      window.cmsToast(T('edit_autosave_failed'), 'error');
+      return null;
+    });
+  };
 
   // --- 他の PC の編集中の引き継ぎ --------------------------------------------------
   // チェックアウト中の記事を編集者以上が開くと、画面上部に「引き継いで編集する」が出る。
