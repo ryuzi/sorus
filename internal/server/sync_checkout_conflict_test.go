@@ -798,10 +798,14 @@ func TestSyncWriterProposalOnLiveAndScheduled(t *testing.T) {
 	if err := env.server.articles.SetCheckout(t.Context(), pubID, "鈴木", "other-pc", time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	// 変更案の提出は編集中の印を要求せず、外しもしない（公開記事を編集中の PC の編集は妨げない）。
 	expectSyncStatus(t, env.call(writer, SyncRequest{
 		Action: SyncActionSubmitProposal, BaseUpdatedAt: &curPub.UpdatedAt,
 		Article: &SyncArticle{ID: pubID, Title: "checked", ContentMarkdown: "y"},
-	}), http.StatusConflict)
+	}), http.StatusOK)
+	if a := env.getArticle(pubID); a.CheckedOutBy != "鈴木" || a.CheckedOutClient != "other-pc" {
+		t.Errorf("proposal cleared the checkout: %+v", a)
+	}
 }
 
 func TestSyncUnpublishAndUnscheduleGuards(t *testing.T) {
