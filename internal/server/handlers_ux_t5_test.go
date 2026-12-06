@@ -236,47 +236,48 @@ func TestT5EditorDirtyStateIgnoresBrowserDraftToken(t *testing.T) {
 	}
 }
 
-func TestWriterPublishedLocalSaveAndSubmit(t *testing.T) {
+// TestWriterCannotOverwritePublishedArticle は、公開の権限の無いライターが、公開サーバーへ提出できる環境でも、作成者本人でも、
+// この PC の公開中の記事の行を直接書き換えられない（保存・下書き・申請・公開・削除がすべて 403 で、未校閲の内容が公開記事に
+// 入らない）ことと、編集画面が閲覧専用（公開の権限が要る旨のバナー）になることを確かめる。公開サーバーへの提出は記事を変えずに
+// 改訂案として届く。
+func TestWriterCannotOverwritePublishedArticle(t *testing.T) {
 	e := newPCUXEnv(t, "花子", auth.RoleWriter)
 	pubID := seedArticle(t, e.remote.db, article.Article{
 		Title: "公開元記事", Slug: "writer-revise-pub", ContentMarkdown: "公開本文",
-		Status: article.StatusPublished, PublishedAt: ago(time.Hour), AuthorID: chief.ID,
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour), AuthorID: studentA.ID,
 	})
 
 	w := e.local.loggedIn(studentA)
 	expectStatus(t, w.postJSON("/admin/remote/published/"+pubID+"/import", nil, nil), http.StatusOK)
+	before := e.local.mustGetArticle(pubID)
+	if before.Status != article.StatusPublished || before.AuthorID != studentA.ID {
+		t.Fatalf("imported article = status %q author %q, want published by the writer", before.Status, before.AuthorID)
+	}
 
 	edit := w.get("/admin/articles/" + pubID + "/edit")
 	expectStatus(t, edit, http.StatusOK)
-	expectNotContains(t, edit.Body, `id="publisher-only-banner"`, `data-read-only="true"`, `action="/admin/articles/`+pubID+`/delete"`)
-	expectContains(t, edit.Body, `id="save-button"`, `id="remote-submit-button"`, "ここでの保存はこの PC の中だけ")
+	expectContains(t, edit.Body, `id="publisher-only-banner"`, `id="remote-submit-button"`)
+	expectContains(t, tagWithID(t, edit.Body, "save-button"), "disabled")
+	expectNotContains(t, edit.Body, "ここでの保存はこの PC の中だけ", `action="/admin/articles/`+pubID+`/delete"`)
 
-	w.useEnglish()
-	editEN := w.get("/admin/articles/" + pubID + "/edit")
-	expectStatus(t, editEN, http.StatusOK)
-	expectContains(t, editEN.Body, "Save on this PC")
-	w.useJapanese()
-
-	for _, action := range []string{"publish", "draft", "review"} {
+	// 作成者本人でも、どのボタンの保存も 403 で、公開中の記事の行は変わらない。
+	for _, action := range []string{"save", "", "publish", "draft", "review"} {
 		expectStatus(t, w.postForm("/admin/articles/"+pubID, url.Values{
-			"title": {"禁止操作"}, "category_id": {"1"}, "content_markdown": {"本文"}, "action": {action},
+			"title": {"未校閲のタイトル"}, "category_id": {"1"}, "content_markdown": {"未校閲の本文"}, "action": {action},
 		}), http.StatusForbidden)
 	}
+	expectStatus(t, w.postForm("/admin/articles/"+pubID+"/submit-review", url.Values{
+		"title": {"未校閲のタイトル"}, "category_id": {"1"}, "content_markdown": {"未校閲の本文"},
+	}), http.StatusForbidden)
 	expectStatus(t, w.postForm("/admin/articles/"+pubID+"/delete", nil), http.StatusForbidden)
 
-	loc := expectRedirect(t, w.postForm("/admin/articles/"+pubID, url.Values{
-		"title": {"ローカル改訂タイトル"}, "category_id": {"1"}, "content_markdown": {"ローカル改訂本文"}, "action": {"save"},
-	}), "/admin/articles/"+pubID+"/edit")
-	expectFlash(t, loc, "saved")
-
-	localA := e.local.mustGetArticle(pubID)
-	if localA.Status != article.StatusPublished || localA.Title != "ローカル改訂タイトル" || localA.ContentMarkdown != "ローカル改訂本文" {
-		t.Fatalf("local published save unexpected = %+v", localA)
-	}
-	if rem := e.remote.getArticle(pubID); rem.Title != "公開元記事" || rem.ContentMarkdown != "公開本文" {
-		t.Fatalf("remote should not be modified by local save: %+v", rem)
+	after := e.local.mustGetArticle(pubID)
+	if after.Status != article.StatusPublished || after.Title != "公開元記事" || after.ContentMarkdown != "公開本文" ||
+		after.Version != before.Version || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatalf("writer changed the published article: before %+v, after %+v", before, after)
 	}
 
+	// 公開サーバーへの提出は、公開中の記事を変えずに改訂案として届く。
 	var submitOut struct {
 		Code     string `json:"code"`
 		Proposed bool   `json:"proposed"`
@@ -285,12 +286,11 @@ func TestWriterPublishedLocalSaveAndSubmit(t *testing.T) {
 	if !submitOut.Proposed || submitOut.Code != "remote_proposal_submitted" {
 		t.Fatalf("submit response = %+v, want remote_proposal_submitted", submitOut)
 	}
-	if rem := e.remote.getArticle(pubID); rem.Title != "公開元記事" {
+	if rem := e.remote.getArticle(pubID); rem.Title != "公開元記事" || rem.ContentMarkdown != "公開本文" {
 		t.Fatalf("remote live article mutated by proposal submit: %+v", rem)
 	}
-	prop, err := mcp.LoadProposal(t.Context(), e.remote.db, pubID)
-	if err != nil || prop == nil || prop.Changes.Title == nil || *prop.Changes.Title != "ローカル改訂タイトル" {
-		t.Fatalf("remote proposal = (%+v, %v), want changes.title %q", prop, err, "ローカル改訂タイトル")
+	if prop, err := mcp.LoadProposal(t.Context(), e.remote.db, pubID); err != nil || prop == nil {
+		t.Fatalf("remote proposal = (%+v, %v), want a staged proposal", prop, err)
 	}
 
 	// 予約公開の記事や、公開サーバー提出権のない環境では引き続き閲覧専用・保存不可。
