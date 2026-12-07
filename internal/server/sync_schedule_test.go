@@ -577,7 +577,7 @@ func TestRemoteScheduleFromDesktop(t *testing.T) {
 func TestRemoteSchedulePartials(t *testing.T) {
 	env := newTestEnv(t)
 	var buf bytes.Buffer
-	if err := env.server.echo.Renderer.Render(&buf, "remote_pending_panel", page{Lang: "ja"}, nil); err != nil {
+	if err := env.server.echo.Renderer.Render(&buf, "remote_pending_panel", page{Translator: i18n.Translator{Lang: "ja"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	expectContains(t, buf.String(), "公開サーバーで公開する", "日時を決めて予約", `type="datetime-local"`, `name="publish_at"`,
@@ -585,7 +585,7 @@ func TestRemoteSchedulePartials(t *testing.T) {
 		`data-unschedule-label="予約を取り消す"`, "data-remote-schedule-note")
 
 	buf.Reset()
-	if err := env.server.echo.Renderer.Render(&buf, "remote_pending_panel", page{Lang: "en"}, nil); err != nil {
+	if err := env.server.echo.Renderer.Render(&buf, "remote_pending_panel", page{Translator: i18n.Translator{Lang: "en"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	expectContains(t, buf.String(), "Schedule for this time", "Scheduled on the publish server", "Cancel schedule")

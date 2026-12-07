@@ -260,6 +260,11 @@ func resolveForJapanese(s string) string {
 			if m := regexp.MustCompile(`^\$?\.T "([^"]+)"`).FindStringSubmatch(a); m != nil && i18n.Has(m[1]) {
 				cur().WriteString(i18n.Translate("ja", m[1]))
 			}
+		case strings.HasPrefix(a, ".THtml ") || strings.HasPrefix(a, "$.THtml "):
+			// 文言に含まれるタグは画面に出ないので数えない。
+			if m := regexp.MustCompile(`^\$?\.THtml "([^"]+)"`).FindStringSubmatch(a); m != nil && i18n.Has(m[1]) {
+				cur().WriteString(htmlTagRe.ReplaceAllString(string(i18n.TranslateHTML("ja", m[1])), ""))
+			}
 		}
 	}
 	cur().WriteString(s[last:])
@@ -270,6 +275,8 @@ func resolveForJapanese(s string) string {
 	}
 	return stack[0].branches[0].String()
 }
+
+var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
 
 var (
 	jaFirst = regexp.MustCompile(`^(?:\$ja|ne \$?\.Lang "en"|eq \$?\.Lang "ja")$`)

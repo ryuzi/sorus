@@ -1,4 +1,4 @@
-{{define "content"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}
+{{define "content"}}{{$d := .Data}}{{$help := $.T "help_show"}}
 {{/* サイトの一覧・削除も、ほかの設定画面と同じ左メニュー付きの2ペインにする（admin_ux_polish_and_mcp_spec.md §2-3）。 */}}
 <div class="mx-auto max-w-7xl px-4 py-6">
   <div class="grid gap-6 md:grid-cols-[15rem_minmax(0,1fr)]">

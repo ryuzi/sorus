@@ -1,4 +1,4 @@
-{{define "content"}}{{$ja := ne .Lang "en"}}
+{{define "content"}}
 <div class="mx-auto max-w-7xl px-4 py-6">
   <!-- 最上位ナビゲーション: 記事 / 固定ページの切り替え（左）と新規作成ボタン（右端）。検索は下の絞り込み行に置き、
        検索欄のすぐ隣に「新しい記事」が並んで押し間違えないように分ける。 -->
@@ -8,7 +8,7 @@
       <a href="/admin/articles?kind={{.Kind}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}"{{if .Active}} aria-current="page"{{end}}
          class="inline-flex items-center gap-2 rounded-lg px-4 py-2 transition-all {{if .Active}}bg-white font-bold text-neutral-900 shadow-sm{{else}}text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/60{{end}}">
         <span>{{$.T (printf "kind_%s" .Kind)}}</span>
-        <span class="rounded-full px-2 py-0.5 text-xs {{if .Active}}bg-neutral-900 text-white{{else}}bg-neutral-200 text-neutral-600{{end}}"{{if $ja}}>{{.Count}}件</span>{{else}}>{{.Count}}</span>{{end}}
+        <span class="rounded-full px-2 py-0.5 text-xs {{if .Active}}bg-neutral-900 text-white{{else}}bg-neutral-200 text-neutral-600{{end}}">{{$.T "article_list_count" .Count}}</span>
       </a>
       {{end}}
     </nav>
@@ -38,16 +38,16 @@
         {{if .Data.ProposalsOnly}}<input type="hidden" name="proposals" value="1">{{end}}
         <div class="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
           <svg class="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-          <input type="search" name="q" id="article-search-input" value="{{.Data.Query}}" placeholder="{{if $ja}}記事を検索（タイトル・スラッグ）{{else}}Search articles (title, slug){{end}}" aria-label="{{if $ja}}記事を検索{{else}}Search articles{{end}}"
+          <input type="search" name="q" id="article-search-input" value="{{.Data.Query}}" placeholder="{{$.T "article_list_search_articles_title_slug"}}" aria-label="{{$.T "search_article"}}"
                  class="h-[2.375rem] w-full rounded border border-neutral-300 bg-white pl-8 {{if .Data.Query}}pr-8{{else}}pr-3{{end}} text-sm text-neutral-900 placeholder-neutral-400 focus:border-zinc-500 focus:outline-none focus:ring-1 focus:ring-zinc-500 [&::-webkit-search-cancel-button]:appearance-none">
           {{if .Data.Query}}
-          <a href="/admin/articles?kind={{.Data.Kind}}&status={{.Data.Status}}&lang={{.Data.Lang}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" id="article-search-clear" aria-label="{{if $ja}}検索をクリア{{else}}Clear search{{end}}" title="{{if $ja}}クリア{{else}}Clear{{end}}"
+          <a href="/admin/articles?kind={{.Data.Kind}}&status={{.Data.Status}}&lang={{.Data.Lang}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" id="article-search-clear" aria-label="{{$.T "article_list_clear_search"}}" title="{{$.T "article_list_clear"}}"
              class="absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-neutral-400 hover:bg-neutral-100 hover:text-neutral-800">
             <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"/></svg>
           </a>
           {{end}}
         </div>
-        <button type="submit" id="article-search-submit" class="btn btn-secondary btn-md">{{if $ja}}検索{{else}}Search{{end}}</button>
+        <button type="submit" id="article-search-submit" class="btn btn-secondary btn-md">{{$.T "search"}}</button>
       </form>
 
       <div class="flex max-w-full flex-wrap items-center gap-2">
@@ -61,9 +61,9 @@
         </a>
         {{end}}
         {{if $.MultilingualEnabled}}
-        <div id="lang-filter" class="inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-neutral-200 bg-white p-1 text-xs font-medium" aria-label="{{if $ja}}言語フィルター{{else}}Language filter{{end}}">
-          <span class="px-2 text-neutral-400">{{if $ja}}言語:{{else}}Language:{{end}}</span>
-          <a href="/admin/articles?status={{$.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" class="rounded-md px-2.5 py-1 transition {{if eq $.Data.Lang ""}}bg-neutral-900 font-semibold text-white{{else}}text-neutral-600 hover:bg-neutral-100{{end}}">{{if $ja}}すべて{{else}}All{{end}}</a>
+        <div id="lang-filter" class="inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-neutral-200 bg-white p-1 text-xs font-medium" aria-label="{{$.T "article_list_language_filter"}}">
+          <span class="px-2 text-neutral-400">{{$.T "article_list_language"}}</span>
+          <a href="/admin/articles?status={{$.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" class="rounded-md px-2.5 py-1 transition {{if eq $.Data.Lang ""}}bg-neutral-900 font-semibold text-white{{else}}text-neutral-600 hover:bg-neutral-100{{end}}">{{$.T "gallery_limit_all"}}</a>
           <a href="/admin/articles?status={{$.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}&lang=ja{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" class="rounded-md px-2.5 py-1 transition {{if eq $.Data.Lang "ja"}}bg-neutral-900 font-semibold text-white{{else}}text-neutral-600 hover:bg-neutral-100{{end}}">日本語 (JA)</a>
           <a href="/admin/articles?status={{$.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}&lang=en{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" class="rounded-md px-2.5 py-1 transition {{if eq $.Data.Lang "en"}}bg-neutral-900 font-semibold text-white{{else}}text-neutral-600 hover:bg-neutral-100{{end}}">English (EN)</a>
         </div>
@@ -148,8 +148,8 @@
   {{with .Data.ViewsNotice}}<p id="article-views-notice" role="status" class="notice notice-warn mt-2">{{$.T .}}</p>{{end}}{{end}}
   {{if or .Data.PrevPage .Data.NextPage}}
   <div class="mt-4 flex justify-between text-sm">
-    {{if .Data.PrevPage}}<a class="text-neutral-700 font-medium hover:underline" href="/admin/articles?status={{.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}&page={{.Data.PrevPage}}">{{if $ja}}← 前へ{{else}}← Previous{{end}}</a>{{else}}<span></span>{{end}}
-    {{if .Data.NextPage}}<a class="text-neutral-700 font-medium hover:underline" href="/admin/articles?status={{.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}&page={{.Data.NextPage}}">{{if $ja}}次へ →{{else}}Next →{{end}}</a>{{end}}
+    {{if .Data.PrevPage}}<a class="text-neutral-700 font-medium hover:underline" href="/admin/articles?status={{.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}&page={{.Data.PrevPage}}">{{$.T "article_list_previous"}}</a>{{else}}<span></span>{{end}}
+    {{if .Data.NextPage}}<a class="text-neutral-700 font-medium hover:underline" href="/admin/articles?status={{.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}&page={{.Data.NextPage}}">{{$.T "article_list_next"}}</a>{{end}}
   </div>
   {{end}}
 </div>

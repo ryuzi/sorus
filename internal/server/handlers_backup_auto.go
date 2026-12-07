@@ -299,12 +299,8 @@ func (s *Server) handleAutoBackupOff(c echo.Context) error {
 // backupStatusData は自動バックアップの状態の部分（backupStatusTemplate・backupStatusCompactTemplate）に渡すデータ。
 type backupStatusData struct {
 	View autoBackupView
-	Lang string
-}
-
-// T は key の文言を表示言語で返す（テンプレートから {{.T "key"}} で呼ぶ）。
-func (d backupStatusData) T(key string, args ...any) string {
-	return i18n.Translate(d.Lang, key, args...)
+	// Translator は表示言語（Lang）と {{.T}}・{{.THtml}}。
+	i18n.Translator
 }
 
 // backupStatusTemplate はダッシュボードに出す自動バックアップの状態。
@@ -356,7 +352,7 @@ func (v autoBackupView) needsAttention() bool {
 func (s *Server) handleBackupStatus(c echo.Context) error {
 	var buf bytes.Buffer
 	if currentUser(c).HasRole(auth.RoleAdmin) {
-		d := backupStatusData{View: s.autoBackupView(false), Lang: string(language(c))}
+		d := backupStatusData{View: s.autoBackupView(false), Translator: i18n.Translator{Lang: string(language(c))}}
 		var err error
 		if c.QueryParam("compact") != "" && !d.View.needsAttention() {
 			err = backupStatusCompactTemplate.Execute(&buf, d)

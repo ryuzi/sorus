@@ -1,4 +1,4 @@
-{{define "content"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}
+{{define "content"}}{{$d := .Data}}{{$help := $.T "help_show"}}
 <div class="mx-auto max-w-7xl px-4 py-6">
   <div class="grid gap-6 md:grid-cols-[15rem_minmax(0,1fr)]">
   {{template "settings_subnav" $}}
@@ -18,7 +18,7 @@
             <input name="name" value="{{$d.Form.Name}}" required maxlength="100" class="rounded-lg border border-neutral-300 px-3 py-2">
           </label>
           <div class="grid gap-1 text-sm">
-            <div class="flex items-center"><label for="category-slug">{{.T "category_slug"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}カテゴリのページのアドレス（<code>/categories/スラッグ</code>）に使う、半角英数字とハイフンの短い名前です。例: <code>news</code>{{else}}A short name of letters, digits and hyphens used in the category page address (<code>/categories/slug</code>). e.g. <code>news</code>{{end}}</span></span></div>
+            <div class="flex items-center"><label for="category-slug">{{.T "category_slug"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.THtml "settings_categories_slug_help"}}</span></span></div>
             <input id="category-slug" name="slug" value="{{$d.Form.Slug}}" required maxlength="200" placeholder="news" class="rounded-lg border border-neutral-300 px-3 py-2">
           </div>
           <label class="grid gap-1 text-sm">{{.T "category_description"}}

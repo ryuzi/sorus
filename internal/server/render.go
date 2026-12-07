@@ -251,9 +251,10 @@ type page struct {
 	Flash     string
 	FlashKey  string
 	// FlashError は Flash をエラー（赤）として表示するか。
-	FlashError  bool
-	Data        any
-	Lang        string
+	FlashError bool
+	Data       any
+	// Translator は表示言語（Lang）と {{.T}}・{{.THtml}} を持つ。
+	i18n.Translator
 	CurrentPath string
 	// TimeZone は日時の入力欄と表示に使うサイトのタイムゾーンの略称（例: JST。Server.timeLocation）。公開サーバーの予約の
 	// 入力欄（remote_schedule_picker）の見出しに出し、記事の予約の入力欄（editData.TimeZone）とそろえる。
@@ -300,8 +301,6 @@ type page struct {
 	AISwitch *aiIntegrationsData
 }
 
-func (p page) T(key string, args ...any) string { return i18n.Translate(p.Lang, key, args...) }
-
 // pageTitle は管理画面のページの題名（<title>）を、表示言語の辞書から引く。
 func pageTitle(c echo.Context, key string) string { return i18n.Translate(string(language(c)), key) }
 
@@ -342,7 +341,7 @@ func (s *Server) renderPage(c echo.Context, code int, name, title string, data a
 		FlashKey:    flash,
 		FlashError:  flashError || flashErrorKeys[flash],
 		Data:        data,
-		Lang:        string(lang),
+		Translator:  i18n.Translator{Lang: string(lang)},
 		CurrentPath: c.Request().URL.RequestURI(),
 		TimeZone:    s.now().In(s.timeLocation()).Format("MST"),
 		Desktop:     s.cfg.Desktop,

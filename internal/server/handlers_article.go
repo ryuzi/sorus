@@ -388,10 +388,10 @@ type editData struct {
 	// ProposalWaiting は案があるが、他の人が編集中・公開の権限が無いなどでこの画面からは確かめられないとき。
 	Proposal        *proposalView
 	ProposalWaiting bool
-	// SavedBy は今のタイトル・本文を保存した人（分からなければ「不明」）。AI翻訳で編集欄を置き換える前の確認に出す。
+	// SavedBy は今のタイトル・本文を保存した人（分からなければ空）。AI翻訳で編集欄を置き換える前の確認に出す。
 	SavedBy string
-	// Lang は管理画面の表示言語。editData を受け取るパーシャル（版履歴・AI・SNS のモーダル）の T に使う。
-	Lang string
+	// Translator は管理画面の表示言語（Lang）と {{.T}}・{{.THtml}}。editData を受け取るパーシャル（版履歴・AI・SNS のモーダル）が使う。
+	i18n.Translator
 	// MultilingualEnabled は多言語対応を有効にしているか。OFF なら翻訳ボタン・英語版の作成・言語バッジを出さない。
 	MultilingualEnabled bool
 	// ParentPages は固定ページの編集で「親ページ」の欄に出す候補（ゴミ箱にない固定ページを階層の順に。自分自身と
@@ -438,32 +438,25 @@ func writerRevision(user *auth.User, st article.Status, rs remoteSyncView, readO
 	return !readOnly && !canPublish(user) && st == article.StatusPublished && rs.CanSubmit
 }
 
-// T は表示言語 Lang の文言を返す（page.T と同じ）。
-func (d editData) T(key string, args ...any) string { return i18n.Translate(d.Lang, key, args...) }
-
 // remoteSubmitButton は partials/remote_sync_modal.html の "remote_sync_submit_button"・"remote_resend_box"・
 // "remote_conflict_dialog" に渡すデータ。ArticleID が空（保存前の新しい記事）のときはボタンを出さない。
 type remoteSubmitButton struct {
 	ArticleID string
-	Lang      string
-}
-
-// T は表示言語 Lang の文言を返す。
-func (b remoteSubmitButton) T(key string, args ...any) string {
-	return i18n.Translate(b.Lang, key, args...)
+	// Translator は管理画面の表示言語（Lang）と {{.T}}・{{.THtml}}。
+	i18n.Translator
 }
 
 // RemoteSubmitButton は公開サーバーへの提出ボタンに渡すデータを返す。
 func (d editData) RemoteSubmitButton() remoteSubmitButton {
-	return remoteSubmitButton{ArticleID: d.Form.ID, Lang: d.Lang}
+	return remoteSubmitButton{ArticleID: d.Form.ID, Translator: d.Translator}
 }
 
 // previewData は partials/preview.html に渡すデータ。HTML は markdown.Render でサニタイズ済み。
 type previewData struct {
 	HTML     template.HTML
 	Headings []markdown.Heading
-	// Lang は管理画面の表示言語（「目次」などの見出しに使う）。
-	Lang string
+	// Translator は管理画面の表示言語（Lang。「目次」などの見出しに使う）と {{.T}}・{{.THtml}}。
+	i18n.Translator
 }
 
 // handleArticleList は種類（?kind=post|page、既定は記事）と状態ごとのタブで記事一覧を返す。状態を指定しなければ、
@@ -1445,9 +1438,9 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	if data.Preview, err = s.renderPreview(data.Form.ContentMarkdown); err != nil {
 		return err
 	}
-	data.Preview.Lang = data.Lang
 	data.HeartbeatSeconds = int(HeartbeatInterval / time.Second)
-	data.Lang = string(language(c))
+	data.Translator = i18n.Translator{Lang: string(language(c))}
+	data.Preview.Translator = data.Translator
 	user := currentUser(c)
 	data.CanForceUnlock = data.Lock != nil && user.HasRole(auth.RoleEditor, auth.RoleAdmin)
 	data.CanPublish = canPublish(user)

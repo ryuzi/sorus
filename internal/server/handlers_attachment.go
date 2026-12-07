@@ -25,6 +25,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"sorus/internal/article"
+	"sorus/internal/i18n"
 	"sorus/internal/lock"
 )
 
@@ -119,8 +120,8 @@ type attachmentListData struct {
 	// MaxMB はアップロードの上限（MB）、Accept は file input の accept 属性。
 	MaxMB  int64
 	Accept string
-	// Lang は管理画面の表示言語。
-	Lang string
+	// Translator は管理画面の表示言語（Lang）と {{.T}}・{{.THtml}}。
+	i18n.Translator
 }
 
 // attachmentAccept は file input の accept 属性に使う、許可する拡張子の一覧。
@@ -593,12 +594,12 @@ func attachmentError(err error, max int64) error {
 // attachmentList は記事の添付資料を古い順に返す。CanEdit は呼び出し側で設定する。
 func (s *Server) attachmentList(c echo.Context, articleID string) (attachmentListData, error) {
 	data := attachmentListData{
-		ArticleID: articleID,
-		Items:     []attachmentView{},
-		CSRFToken: csrfToken(c),
-		MaxMB:     s.cfg.MaxAttachmentSize >> 20,
-		Accept:    attachmentAccept,
-		Lang:      string(language(c)),
+		ArticleID:  articleID,
+		Items:      []attachmentView{},
+		CSRFToken:  csrfToken(c),
+		MaxMB:      s.cfg.MaxAttachmentSize >> 20,
+		Accept:     attachmentAccept,
+		Translator: i18n.Translator{Lang: string(language(c))},
 	}
 	items, err := s.articleAttachments(c.Request().Context(), articleID)
 	if err != nil {

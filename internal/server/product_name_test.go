@@ -1,6 +1,7 @@
 package server
 
 import (
+	"html/template"
 	"net/http"
 	"strings"
 	"testing"
@@ -69,10 +70,11 @@ func TestPublishCloudflareTokenPathMatchesDashboard(t *testing.T) {
 
 	c.useEnglish()
 	en := c.get("/admin/publish").Body
-	const enPath = `profile icon (top right) → &#34;Settings&#34; → &#34;API credentials&#34; → &#34;API Tokens&#34; → &#34;+ Create Token&#34;`
-	if n := strings.Count(en, enPath) + strings.Count(en, strings.ReplaceAll(enPath, "&#34;", `"`)); n != 2 {
+	// 英語の文言は T が HTML エスケープして出す（" は &#34;、+ は &#43;）。
+	enPath := strings.ReplaceAll(template.HTMLEscapeString(`profile icon (top right) → "Settings" → "API credentials" → "API Tokens" → "+ Create Token"`), "+", "&#43;")
+	if n := strings.Count(en, enPath); n != 2 {
 		t.Errorf("English Cloudflare token path appears %d times, want 2 (Pages and Workers)", n)
 	}
-	expectContains(t, en, `"Account" / "Cloudflare Pages" / "Edit"`, `"Account" / "Workers Scripts" / "Edit"`)
+	expectContains(t, en, template.HTMLEscapeString(`"Account" / "Cloudflare Pages" / "Edit"`), template.HTMLEscapeString(`"Account" / "Workers Scripts" / "Edit"`))
 	expectNotContains(t, en, `"Profile" → "API Tokens"`, "person icon", "Custom token")
 }

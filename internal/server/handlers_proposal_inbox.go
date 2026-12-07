@@ -96,18 +96,13 @@ const proposalEditAnchor = "#article-proposal"
 
 // proposalDashboard はダッシュボードの「AI からの変更案」（templates/admin/partials/ai_proposals.html の ai_proposals_section）。
 type proposalDashboard struct {
-	// Lang は表示言語（部品の中で T と {{$ja := ne .Lang "en"}} に使う）。
-	Lang  string
+	// Translator は表示言語（Lang）と {{.T}}・{{.THtml}}（部品の中で使う）。
+	i18n.Translator
 	Items []proposalNotice
 	Total int
 	// More は Items に入らなかった件数。MoreRemote はそのうち公開サーバーの案の数（「届いた原稿」へ案内する）。
 	More       int
 	MoreRemote int
-}
-
-// T は表示言語の辞書から文を引く（部品の中で {{.T "..."}} として使う）。
-func (d proposalDashboard) T(key string, args ...any) string {
-	return i18n.Translate(d.Lang, key, args...)
 }
 
 // proposalDashboardFor はダッシュボードの「AI からの変更案」を、この PC の案と公開サーバーの案 remote から作る。
@@ -116,7 +111,7 @@ func (s *Server) proposalDashboardFor(c echo.Context, remote []proposalNotice) (
 	if err != nil {
 		return proposalDashboard{}, err
 	}
-	d := proposalDashboard{Lang: string(language(c)), Items: all[:min(len(all), maxDashboardProposals)], Total: len(all)}
+	d := proposalDashboard{Translator: i18n.Translator{Lang: string(language(c))}, Items: all[:min(len(all), maxDashboardProposals)], Total: len(all)}
 	for _, n := range all[len(d.Items):] {
 		d.More++
 		if n.Remote {

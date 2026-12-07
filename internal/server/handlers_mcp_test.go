@@ -57,7 +57,7 @@ func TestMCPTokenLifecycle(t *testing.T) {
 	res := writer.get("/admin/settings/mcp")
 	expectStatus(t, res, http.StatusOK)
 	// 接続先は公開サイトの URL（BaseURL）ではなく、管理画面を開いているこの sorus（mcpEndpointURL）。
-	expectContains(t, res.Body, "まだAPIトークンがありません", env.srv.URL+"/api/mcp", "ライター",
+	expectContains(t, res.Body, "まだ API トークンがありません", env.srv.URL+"/api/mcp", "ライター",
 		`href="https://sorus.app/ops-mcp"`, "SORUS Docs")
 	expectNotContains(t, res.Body, testBaseURL+"/api/mcp", "claude mcp add", "~/.copilot/mcp-config.json")
 

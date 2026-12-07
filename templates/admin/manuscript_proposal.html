@@ -1,4 +1,4 @@
-{{define "content"}}{{$ja := ne .Lang "en"}}{{$it := .Data.Item}}{{$sep := " · "}}{{if $ja}}{{$sep = "・"}}{{end}}
+{{define "content"}}{{$it := .Data.Item}}{{$sep := $.T "js_ms_meta_separator"}}
 {{/* 公開サーバーの記事に届いた AI アプリの変更案の差分の画面（handleManuscriptProposal）。反映・破棄は公開サーバーの記事に直接
      行う（handleRemoteResolveProposal）。JavaScript を使わなくても、CSRF トークン付きのフォームで送れる。フォームには差分を見せた
      案の ID と記事の版を添え、その後にどちらかが変わっていれば公開サーバーは何も変えず、この画面に最新の差分を出し直す。 */}}
@@ -21,7 +21,7 @@
     <div class="notice {{if eq .SourceStatus "current"}}notice-neutral{{else}}notice-warn{{end}} mt-2 text-xs" data-proposal-source="{{.SourceStatus}}"{{if ne .SourceStatus "current"}} role="alert"{{end}}>
       {{if eq .SourceStatus "current"}}<p>{{$.T "manuscript_proposal_source_current" .SourceTitle}}</p>{{else}}
       <p class="font-semibold">{{if eq .SourceStatus "changed"}}{{$.T "manuscript_proposal_source_changed"}}{{else}}{{$.T "manuscript_proposal_source_unknown"}}{{end}}</p>
-      {{if and $ja .SourceNote}}<p class="mt-1">{{.SourceNote}}</p>{{end}}
+      {{if and (ne $.Lang "en") .SourceNote}}<p class="mt-1">{{.SourceNote}}</p>{{end}}
       <p class="mt-1">{{$.T "manuscript_proposal_source_keep"}}</p>{{end}}
     </div>
     {{end}}
@@ -31,7 +31,7 @@
       <tbody class="divide-y divide-neutral-100 font-mono">
         {{with .TitleRow}}<tr data-diff-op="change" data-diff-field="title"><td class="whitespace-pre-wrap break-words bg-rose-50 px-2 py-0.5 font-semibold text-rose-900">{{.Left}}</td><td class="whitespace-pre-wrap break-words bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-900">{{.Right}}</td></tr>{{end}}
         {{with .ExcerptRow}}<tr data-diff-op="change" data-diff-field="excerpt"><td class="whitespace-pre-wrap break-words bg-rose-50 px-2 py-0.5 text-rose-900">{{.Left}}</td><td class="whitespace-pre-wrap break-words bg-emerald-50 px-2 py-0.5 text-emerald-900">{{.Right}}</td></tr>{{end}}
-        {{range .Lines}}{{if .Skipped}}<tr><td colspan="2" class="px-2 py-1 text-center text-neutral-400">{{if $ja}}（同じ行 {{.Skipped}} 行）{{else}}({{.Skipped}} unchanged lines){{end}}</td></tr>{{else}}<tr data-diff-op="{{.Op}}"><td class="whitespace-pre-wrap break-words px-2 py-0.5 align-top {{if or (eq .Op "del") (eq .Op "change")}}bg-rose-50 text-rose-900{{else if eq .Op "add"}}bg-neutral-50{{else}}text-neutral-600{{end}}">{{.Left}}</td><td class="whitespace-pre-wrap break-words px-2 py-0.5 align-top {{if or (eq .Op "add") (eq .Op "change")}}bg-emerald-50 text-emerald-900{{else if eq .Op "del"}}bg-neutral-50{{else}}text-neutral-600{{end}}">{{.Right}}</td></tr>{{end}}{{end}}
+        {{range .Lines}}{{if .Skipped}}<tr><td colspan="2" class="px-2 py-1 text-center text-neutral-400">{{$.T "manuscript_proposal_unchanged_lines" .Skipped}}</td></tr>{{else}}<tr data-diff-op="{{.Op}}"><td class="whitespace-pre-wrap break-words px-2 py-0.5 align-top {{if or (eq .Op "del") (eq .Op "change")}}bg-rose-50 text-rose-900{{else if eq .Op "add"}}bg-neutral-50{{else}}text-neutral-600{{end}}">{{.Left}}</td><td class="whitespace-pre-wrap break-words px-2 py-0.5 align-top {{if or (eq .Op "add") (eq .Op "change")}}bg-emerald-50 text-emerald-900{{else if eq .Op "del"}}bg-neutral-50{{else}}text-neutral-600{{end}}">{{.Right}}</td></tr>{{end}}{{end}}
       </tbody>
     </table>
     <form method="post" action="/admin/remote/pending/{{$it.ID}}/proposal" class="mt-4 flex flex-wrap gap-2" data-proposal-form="{{$it.ID}}">

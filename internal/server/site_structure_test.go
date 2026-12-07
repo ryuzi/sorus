@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"sorus/internal/article"
+	"sorus/internal/i18n"
 	"sorus/internal/theme"
 )
 
@@ -848,7 +849,7 @@ func TestFrontPageViewsAreCounted(t *testing.T) {
 		t.Errorf("/research: %d, want 302", res.StatusCode)
 	}
 	tech, _ := theme.Builtin.Get("tech")
-	pv := &themePreview{Theme: tech, Lang: "ja", Page: previewPageHome}
+	pv := &themePreview{Theme: tech, Translator: i18n.Translator{Lang: "ja"}, Page: previewPageHome}
 	if rec := env.server.serveInternal(httptest.NewRequest(http.MethodGet, "/", nil), &themeOverride{ID: tech.ID, Preview: pv}); rec.Code != http.StatusOK {
 		t.Errorf("preview /: %d", rec.Code)
 	}
@@ -966,7 +967,7 @@ func TestSiteStructureSectionEditorUIAndI18n(t *testing.T) {
 		"Secondary button text",
 		`placeholder="View details"`,
 		`<option value="masonry" selected>Masonry</option>`,
-		"+ Add section",
+		"&#43; Add section",
 	)
 	expectNotContainsAny(t, "English section editor", enRes.Body,
 		"Section 0", "Move up", "Move down", "Page slugs (comma separated)", "トップページのセクション",

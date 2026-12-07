@@ -15,6 +15,7 @@ import (
 
 	"sorus/internal/ai"
 	"sorus/internal/article"
+	"sorus/internal/i18n"
 	"sorus/internal/lock"
 	"sorus/internal/revision"
 )
@@ -36,15 +37,15 @@ type revisionRow struct {
 type revisionListData struct {
 	ArticleID string
 	Revisions []revisionRow
-	// Lang は管理画面の表示言語。
-	Lang string
+	// Translator は管理画面の表示言語（Lang）と {{.T}}・{{.THtml}}。
+	i18n.Translator
 }
 
 // revisionDiffData は partials/revision_modal.html の "revision_diff" に渡すデータ。
 // 差分は第 Num 版（旧）から現在の記事（新）への変化で、HTML は ai.RenderDiffHTML でエスケープ済み。
 type revisionDiffData struct {
-	// Lang は管理画面の表示言語。
-	Lang       string
+	// Translator は管理画面の表示言語（Lang）と {{.T}}・{{.THtml}}。
+	i18n.Translator
 	ArticleID  string
 	Num        int
 	CreatedAt  time.Time
@@ -79,7 +80,7 @@ func (s *Server) handleRevisionList(c echo.Context) error {
 		return err
 	}
 
-	data := revisionListData{ArticleID: id, Revisions: make([]revisionRow, len(revs)), Lang: string(language(c))}
+	data := revisionListData{ArticleID: id, Revisions: make([]revisionRow, len(revs)), Translator: i18n.Translator{Lang: string(language(c))}}
 	for i, r := range revs {
 		row := revisionRow{
 			Num:        r.RevisionNum,
@@ -112,7 +113,7 @@ func (s *Server) handleRevisionDiff(c echo.Context) error {
 	body := ai.Diff(rev.ContentMarkdown, a.ContentMarkdown)
 	title := ai.Diff(rev.Title, a.Title)
 	data := revisionDiffData{
-		Lang:       string(language(c)),
+		Translator: i18n.Translator{Lang: string(language(c))},
 		ArticleID:  id,
 		Num:        rev.RevisionNum,
 		CreatedAt:  rev.CreatedAt,

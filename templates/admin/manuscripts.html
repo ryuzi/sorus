@@ -1,22 +1,22 @@
-{{define "content"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}
+{{define "content"}}{{$d := .Data}}
 <div class="mx-auto max-w-7xl px-4 py-6" data-manuscript-inbox>
   <div class="mb-5">
     <h1 class="text-xl font-bold text-neutral-900">{{$.T "nav_manuscripts"}}</h1>
-    <p class="mt-1 text-sm text-neutral-600">{{if $ja}}書き手が公開サーバーに提出した原稿を、中身と差分を確かめてからこの PC に受け取り、校閲して公開します。{{else}}Check the content and differences of manuscripts that writers submitted to the publish server, receive them on this PC, then review and publish them.{{end}}</p>
+    <p class="mt-1 text-sm text-neutral-600">{{$.T "manuscripts_check_the_content_and_differences"}}</p>
   </div>
 
   {{if not $d.RemoteConnected}}
   {{/* 公開サーバーに参加していないときは、参加の案内だけを出す。 */}}
   <section id="manuscript-join-guide" class="rounded-xl border border-neutral-200 bg-white p-6 shadow-sm" aria-labelledby="manuscript-join-guide-title">
-    <h2 id="manuscript-join-guide-title" class="text-base font-semibold text-neutral-900">{{if $ja}}公開サーバーに参加すると、ここに原稿が届きます{{else}}Join a publish server to receive manuscripts here{{end}}</h2>
-    <p class="mt-2 flex items-center text-sm text-neutral-600">{{if $ja}}公開サーバーの管理者から招待コードを受け取って参加すると、書き手が提出した原稿がここに並びます。{{else}}Join with an invite code from the publish server administrator, and manuscripts that writers submit will be listed here.{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{if $ja}}説明を表示{{else}}Show help{{end}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}編集者の招待コードを受け取ったら、SORUS の「設定」→「公開先」で「公開サーバーに接続する」を開き、貼り付けて参加します。{{else}}After you get an editor invite code, open "Settings" → "Publishing" → "Connect to a publish server" in SORUS and paste it to join.{{end}}</span></span></p>
-    {{if $.User.HasRole "admin"}}<a href="/admin/settings/remote" id="manuscript-join-link" class="btn btn-primary btn-md mt-4">{{if $ja}}公開サーバーの設定を開く{{else}}Open publish server settings{{end}}</a>{{end}}
+    <h2 id="manuscript-join-guide-title" class="text-base font-semibold text-neutral-900">{{$.T "manuscripts_join_a_publish_server_to"}}</h2>
+    <p class="mt-2 flex items-center text-sm text-neutral-600">{{$.T "manuscripts_join_with_an_invite_code"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$.T "help_show"}}">?</button><span class="help-tip-pop" hidden>{{$.T "manuscripts_after_you_get_an_editor"}}</span></span></p>
+    {{if $.User.HasRole "admin"}}<a href="/admin/settings/remote" id="manuscript-join-link" class="btn btn-primary btn-md mt-4">{{$.T "analytics_option_server_link"}}</a>{{end}}
   </section>
   {{else}}
   {{/* 校閲待ち・下書きの「届いた原稿」と、公開済みの記事のタブ。公開済みタブの中身は manuscript.js が描く。 */}}
   <div id="manuscript-tabs" class="mb-4 flex gap-1 overflow-x-auto border-b border-neutral-200" role="tablist" aria-label="{{$.T "nav_manuscripts"}}">
     <button type="button" id="manuscript-tab-inbox" role="tab" aria-selected="true" aria-controls="manuscript-inbox-panels"
-            class="shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors border-transparent text-neutral-500 hover:text-neutral-800 aria-selected:border-neutral-900 aria-selected:font-bold aria-selected:text-neutral-900">{{if $ja}}届いた原稿{{else}}Received manuscripts{{end}}</button>
+            class="shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors border-transparent text-neutral-500 hover:text-neutral-800 aria-selected:border-neutral-900 aria-selected:font-bold aria-selected:text-neutral-900">{{$.T "manuscripts_received_manuscripts"}}</button>
     <button type="button" id="manuscript-tab-published" role="tab" aria-selected="false" aria-controls="manuscript-published"
             class="shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors border-transparent text-neutral-500 hover:text-neutral-800 aria-selected:border-neutral-900 aria-selected:font-bold aria-selected:text-neutral-900">{{$.T "manuscript_tab_published"}}</button>
   </div>
@@ -24,7 +24,7 @@
 
   <div id="manuscript-inbox-panels" role="tabpanel" aria-labelledby="manuscript-tab-inbox">
   <section id="manuscript-inbox-list" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4" aria-labelledby="manuscript-inbox-title">
-    <h2 id="manuscript-inbox-title" class="text-sm font-semibold text-neutral-800">{{if $ja}}校閲を待っている記事（{{len $d.Items}}件）{{else}}Awaiting review ({{len $d.Items}}){{end}}</h2>
+    <h2 id="manuscript-inbox-title" class="text-sm font-semibold text-neutral-800">{{$.T "manuscripts_awaiting_review_count" (len $d.Items)}}</h2>
     {{with $d.RemoteError}}<p id="manuscript-remote-error" class="notice notice-warn mt-2" role="alert">{{.}}</p>{{end}}
     {{if $d.HasMore}}<p id="manuscript-inbox-more" class="notice notice-warn mt-2" role="status">{{$.T "manuscript_inbox_more"}}</p>{{end}}
     {{if $d.Items}}
@@ -32,7 +32,7 @@
       {{range $d.Items}}{{template "manuscript_inbox_item" ($.ManuscriptRow .)}}{{end}}
     </ul>
     {{else}}
-    <p id="manuscript-inbox-empty" class="py-8 text-center text-sm text-neutral-400">{{if $ja}}いま校閲を待っている原稿はありません。{{else}}No manuscripts are awaiting review.{{end}}</p>
+    <p id="manuscript-inbox-empty" class="py-8 text-center text-sm text-neutral-400">{{$.T "manuscripts_no_manuscripts_are_awaiting_review"}}</p>
     {{end}}
     {{with $d.Schedule.Note}}<p id="manuscript-schedule-note" class="mt-3 text-xs text-neutral-500" data-remote-schedule-note>{{.}}</p>{{end}}
   </section>
@@ -52,7 +52,7 @@
   {{if $d.Drafts}}
   {{/* 公開サーバーで作成中の下書き。この PC に取り込んで続きを書ける（取り込むと公開サーバーに「編集中」の印が付く）。 */}}
   <section id="manuscript-drafts" class="mt-6 rounded-xl border border-neutral-200 bg-white shadow-sm p-4" aria-labelledby="manuscript-drafts-title">
-    <h2 id="manuscript-drafts-title" class="text-sm font-semibold text-neutral-800">{{if $ja}}作成中の下書き（{{len $d.Drafts}}件）{{else}}Drafts in progress ({{len $d.Drafts}}){{end}}</h2>
+    <h2 id="manuscript-drafts-title" class="text-sm font-semibold text-neutral-800">{{$.T "manuscripts_drafts_count" (len $d.Drafts)}}</h2>
     <ul class="mt-3 flex flex-col divide-y divide-neutral-100">
       {{range $d.Drafts}}{{template "manuscript_inbox_item" ($.ManuscriptRow .)}}{{end}}
     </ul>
@@ -62,7 +62,7 @@
   {{if $d.Scheduled}}
   {{/* 公開サーバーで予約中の記事。時刻が来ると公開サーバーが読者に見せ始めるため、この PC の SORUS を閉じていてもよい。 */}}
   <section id="manuscript-scheduled" class="mt-6 rounded-xl border border-neutral-200 bg-white shadow-sm p-4" aria-labelledby="manuscript-scheduled-title">
-    <h2 id="manuscript-scheduled-title" class="text-sm font-semibold text-neutral-800">{{$.T "remote_scheduled_heading"}}{{if $ja}}（{{len $d.Scheduled}}）{{else}} ({{len $d.Scheduled}}){{end}}</h2>
+    <h2 id="manuscript-scheduled-title" class="text-sm font-semibold text-neutral-800">{{$.T "manuscripts_scheduled_heading" (len $d.Scheduled)}}</h2>
     <ul class="mt-3 flex flex-col divide-y divide-neutral-100">
       {{range $d.Scheduled}}
       <li class="flex flex-wrap items-center justify-between gap-3 py-3" data-remote-scheduled-item data-id="{{.ID}}">
@@ -71,7 +71,7 @@
             <span class="status-scheduled rounded-full px-2 py-0.5 text-xs font-medium" data-remote-scheduled-label>{{.Label}}</span>
             <span class="font-medium text-neutral-900">{{.Title}}</span>
           </p>
-          {{with .AuthorName}}{{if $ja}}<p class="mt-1 text-xs text-neutral-500">{{.}} さん</p>{{else}}<p class="mt-1 text-xs text-neutral-500">{{.}}</p>{{end}}{{end}}
+          {{with .AuthorName}}<p class="mt-1 text-xs text-neutral-500">{{$.T "ai_proposals_by" .}}</p>{{end}}
         </div>
         {{if $d.CanRemotePublish}}
         <button type="button" data-remote-unschedule="{{.ID}}"{{if .ServerUpdatedAt}} data-server-updated-at="{{.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-reload data-confirm-message="{{.UnscheduleConfirm}}"
@@ -87,7 +87,7 @@
   {{/* 公開サーバーの公開済み記事。検索・ページ送り・この PC への受け取り・編集中の印の返却は manuscript.js が受け持つ。 */}}
   <section id="manuscript-published" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4 hidden" role="tabpanel" aria-labelledby="manuscript-tab-published" data-manuscript-published hidden>
     <h2 id="manuscript-published-title" class="text-sm font-semibold text-neutral-800">{{$.T "manuscript_tab_published"}}</h2>
-    <p class="mt-0.5 text-xs text-neutral-500">{{if $ja}}公開済みの記事をこの PC に受け取って、改訂版の土台にできます。{{else}}Receive published articles on this PC as a starting point for a revision.{{end}}</p>
+    <p class="mt-0.5 text-xs text-neutral-500">{{$.T "manuscripts_receive_published_articles_on_this"}}</p>
     <form id="manuscript-published-search-form" class="mt-3 flex gap-2" role="search">
       <label for="manuscript-published-q" class="sr-only">{{$.T "manuscript_published_search"}}</label>
       <input id="manuscript-published-q" name="q" type="search" autocomplete="off" placeholder="{{$.T "manuscript_published_search"}}"
@@ -111,31 +111,31 @@
 
 {{/* manuscript_inbox_item は「届いた原稿」の1件（校閲待ち・下書き共通）。引数は manuscriptRow（page.ManuscriptRow）。
      状態は短いピル（下書き・この PC で編集中／別PCで編集中・変更案あり）で示し、操作は1〜2語のボタンにする。 */}}
-{{define "manuscript_inbox_item"}}{{$ja := ne .Lang "en"}}{{$it := .Item}}{{$p := .Page}}{{$d := .Data}}
+{{define "manuscript_inbox_item"}}{{$it := .Item}}{{$p := .Page}}{{$d := .Data}}{{$sep := $p.T "js_ms_meta_separator"}}
 <li class="flex flex-col gap-2 py-3" data-inbox-item data-id="{{$it.ID}}" data-status="{{if $it.IsDraft}}draft{{else}}review{{end}}">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="min-w-0">
       <p class="flex flex-wrap items-center gap-1.5">
         <span class="font-medium text-neutral-900">{{$it.Title}}</span>
-        {{if $it.IsDraft}}<span class="badge bg-neutral-100 text-neutral-700" data-pill="draft">{{if $ja}}下書き{{else}}Draft{{end}}</span>{{end}}
-        {{if $it.CheckedOutHere}}<span class="badge bg-emerald-50 text-emerald-800" data-pill="checked-out" data-checkout="here">{{if $ja}}この PC で編集中{{else}}Editing on this PC{{end}}</span>
-        {{else if $it.CheckedOutElsewhere}}<span class="badge bg-amber-50 text-amber-800" data-pill="checked-out" data-checkout="elsewhere">{{if $it.CheckedOutBySelf}}{{if $ja}}別PCで編集中{{else}}Editing on another PC{{end}}{{else}}{{if $ja}}{{$it.CheckedOutBy}}さんが別PCで編集中{{else}}{{$it.CheckedOutBy}} is editing on another PC{{end}}{{end}}</span>{{end}}
-        {{if $it.Proposal}}<span class="badge bg-sky-50 text-sky-800" data-pill="proposal">{{if $ja}}変更案あり{{else}}Suggested edits{{end}}</span>{{end}}
+        {{if $it.IsDraft}}<span class="badge bg-neutral-100 text-neutral-700" data-pill="draft">{{$p.T "status_draft"}}</span>{{end}}
+        {{if $it.CheckedOutHere}}<span class="badge bg-emerald-50 text-emerald-800" data-pill="checked-out" data-checkout="here">{{$p.T "manuscripts_editing_on_this_pc"}}</span>
+        {{else if $it.CheckedOutElsewhere}}<span class="badge bg-amber-50 text-amber-800" data-pill="checked-out" data-checkout="elsewhere">{{if $it.CheckedOutBySelf}}{{$p.T "manuscripts_editing_on_another_pc"}}{{else}}{{$p.T "manuscripts_editing_on_another_pc_by" $it.CheckedOutBy}}{{end}}</span>{{end}}
+        {{if $it.Proposal}}<span class="badge bg-sky-50 text-sky-800" data-pill="proposal">{{$p.T "manuscripts_suggested_edits"}}</span>{{end}}
       </p>
-      <p class="mt-1 text-xs text-neutral-500">{{if $ja}}{{with $it.AuthorName}}{{.}} さん・{{end}}{{if $it.IsDraft}}更新{{else}}提出{{end}} {{formatTime $it.ArrivedAt}}{{if $it.LocalStatus}}・この PC に取り込み済み（{{statusLabel $it.LocalStatus}}）{{end}}{{else}}{{with $it.AuthorName}}{{.}} · {{end}}{{if $it.IsDraft}}Updated{{else}}Submitted{{end}} {{formatTime $it.ArrivedAt}}{{if $it.LocalStatus}} · Already on this PC ({{statusLabelFor $it.LocalStatus "en"}}){{end}}{{end}}</p>
+      <p class="mt-1 text-xs text-neutral-500">{{with $it.AuthorName}}{{$p.T "ai_proposals_by" .}}{{$sep}}{{end}}{{if $it.IsDraft}}{{$p.T "manuscripts_updated"}}{{else}}{{$p.T "manuscripts_submitted"}}{{end}} {{formatTime $it.ArrivedAt}}{{if $it.LocalStatus}}{{$sep}}{{$p.T "manuscripts_already_on_pc" (statusLabelFor $it.LocalStatus $p.Lang)}}{{end}}</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
       {{if $it.Proposal}}<a href="{{$it.DiffURL}}" data-proposal-open="{{$it.ID}}" class="btn btn-secondary btn-sm">{{$p.T "manuscript_proposal_review"}}</a>{{end}}
-      {{if $it.EditURL}}<a href="{{$it.EditURL}}" data-inbox-edit class="btn btn-primary btn-sm">{{if $it.IsDraft}}{{if $ja}}この PC で続きを書く{{else}}Continue on this PC{{end}}{{else}}{{if $ja}}開いて校閲する{{else}}Open and review{{end}}{{end}}</a>{{end}}
+      {{if $it.EditURL}}<a href="{{$it.EditURL}}" data-inbox-edit class="btn btn-primary btn-sm">{{if $it.IsDraft}}{{$p.T "js_ms_continue"}}{{else}}{{$p.T "js_ms_open_review"}}{{end}}</a>{{end}}
       {{if or (not $it.LocalStatus) (eq $it.LocalStatus "draft") (eq $it.LocalStatus "review")}}
       {{if $it.CheckedOutElsewhere}}
       <button type="button" data-remote-inbox-import="{{$it.ID}}" data-force="1"{{if $it.IsDraft}} data-draft{{end}}
-              data-confirm-message="{{if $it.CheckedOutBySelf}}{{if $ja}}別の PC での編集を引き継ぎますか？{{else}}Take over the editing on your other PC?{{end}}{{else}}{{if $ja}}{{$it.CheckedOutBy}}さんの編集を引き継ぎますか？{{else}}Take over from {{$it.CheckedOutBy}}?{{end}}{{end}} {{$p.T "js_takeover_overwrite_warn"}}"
-              class="btn btn-secondary btn-sm">{{if $ja}}引き継ぐ{{else}}Take over{{end}}</button>
+              data-confirm-message="{{if $it.CheckedOutBySelf}}{{$p.T "manuscripts_take_over_the_editing_on"}}{{else}}{{$p.T "manuscripts_take_over_from" $it.CheckedOutBy}}{{end}} {{$p.T "js_takeover_overwrite_warn"}}"
+              class="btn btn-secondary btn-sm">{{$p.T "manuscripts_take_over"}}</button>
       {{else if not $it.EditURL}}
-      <button type="button" data-remote-inbox-import="{{$it.ID}}"{{if $it.IsDraft}} data-draft{{end}} class="btn btn-primary btn-sm">{{if $it.IsDraft}}{{if $ja}}この PC で続きを書く{{else}}Continue on this PC{{end}}{{else}}{{if $ja}}受け取る{{else}}Receive{{end}}{{end}}</button>
+      <button type="button" data-remote-inbox-import="{{$it.ID}}"{{if $it.IsDraft}} data-draft{{end}} class="btn btn-primary btn-sm">{{if $it.IsDraft}}{{$p.T "js_ms_continue"}}{{else}}{{$p.T "js_import_local"}}{{end}}</button>
       {{else}}
-      <button type="button" data-remote-inbox-import="{{$it.ID}}"{{if $it.IsDraft}} data-draft{{end}} class="btn btn-secondary btn-sm">{{if $ja}}受け取る{{else}}Receive{{end}}</button>
+      <button type="button" data-remote-inbox-import="{{$it.ID}}"{{if $it.IsDraft}} data-draft{{end}} class="btn btn-secondary btn-sm">{{$p.T "js_import_local"}}</button>
       {{end}}
       {{end}}
       {{if $it.CheckedOutElsewhere}}
@@ -143,8 +143,8 @@
               class="btn btn-secondary btn-sm">{{$p.T "manuscript_release_checkout"}}</button>
       {{end}}
       {{if and $d.CanRemotePublish (not $it.IsDraft)}}
-      <button type="button" data-remote-inbox-publish="{{$it.ID}}"{{if not $it.ServerUpdatedAt.IsZero}} data-server-updated-at="{{$it.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-confirm-message="{{if $ja}}「{{$it.Title}}」を公開サーバーで公開します。よろしいですか？{{else}}Publish “{{$it.Title}}” on the publish server?{{end}}"
-              class="btn btn-secondary btn-sm">{{if $ja}}公開サーバーで公開する{{else}}Publish on the publish server{{end}}</button>
+      <button type="button" data-remote-inbox-publish="{{$it.ID}}"{{if not $it.ServerUpdatedAt.IsZero}} data-server-updated-at="{{$it.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-confirm-message="{{$p.T "manuscripts_publish_confirm" $it.Title}}"
+              class="btn btn-secondary btn-sm">{{$p.T "js_approve_publish_live"}}</button>
       {{if $d.Schedule.Available}}{{template "remote_schedule_picker" ($p.SchedulePicker $it.ID $it.Title $d.Schedule.Default $d.Schedule.Min true $it.ServerUpdatedAt)}}{{end}}
       {{end}}
     </div>
@@ -154,7 +154,7 @@
 
 {{/* manuscript_proposal_item は「公開中・予約中の記事への変更案」の1件。引数は manuscriptRow。「差分を見て反映」で差分の画面
      （DiffURL）を開く。 */}}
-{{define "manuscript_proposal_item"}}{{$ja := ne .Lang "en"}}{{$it := .Item}}{{$p := .Page}}{{$sep := " · "}}{{if $ja}}{{$sep = "・"}}{{end}}
+{{define "manuscript_proposal_item"}}{{$it := .Item}}{{$p := .Page}}{{$sep := $p.T "js_ms_meta_separator"}}
 <li class="flex flex-col gap-2 py-3" data-inbox-item data-id="{{$it.ID}}" data-status="{{if $it.Scheduled}}scheduled{{else}}published{{end}}">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="min-w-0">

@@ -1,4 +1,4 @@
-{{define "comment_list"}}{{$ja := ne .Lang "en"}}
+{{define "comment_list"}}
 <ol class="comment-thread space-y-3" data-comment-count="{{len .Comments}}">
   {{range .Comments}}
   <li class="comment {{commentKind .Content}}{{if .IsMine}} is-mine{{end}}" data-comment-id="{{.ID}}">
@@ -10,7 +10,7 @@
     <p class="mt-1 whitespace-pre-wrap break-words text-sm text-neutral-800">{{.Content}}</p>
   </li>
   {{else}}
-  <li class="py-4 text-center text-sm text-neutral-400">{{if $ja}}まだメモはありません。校閲の依頼や修正の申し送りをここに書けます。{{else}}No notes yet. Write review requests or notes on corrections here.{{end}}</li>
+  <li class="py-4 text-center text-sm text-neutral-400">{{$.T "comment_list_empty"}}</li>
   {{end}}
 </ol>
 {{end}}

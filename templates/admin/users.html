@@ -1,4 +1,4 @@
-{{define "content"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}{{$csrf := .CSRFToken}}
+{{define "content"}}{{$d := .Data}}{{$help := $.T "help_show"}}{{$csrf := .CSRFToken}}
 <div class="mx-auto max-w-7xl px-4 py-6">
   <div class="grid gap-6 md:grid-cols-[15rem_minmax(0,1fr)]">
     {{template "settings_subnav" $}}
@@ -7,15 +7,15 @@
     <div>
       <h1 class="text-xl font-bold text-neutral-900">{{$.T "users"}}</h1>
       <p class="mt-1 text-sm text-neutral-600">
-        {{if $ja}}ライター、編集者、管理者のアカウント追加・権限管理を行います。{{else}}Add accounts for writers, editors, and administrators, and manage their permissions.{{end}}
+        {{$.T "users_add_accounts_for_writers_editors_and"}}
       </p>
     </div>
-    <button type="button" id="add-user-open" data-dialog-open="add-user-modal" class="btn btn-primary btn-md shrink-0">{{if $ja}}＋ 新規ユーザーを登録{{else}}+ Add user{{end}}</button>
+    <button type="button" id="add-user-open" data-dialog-open="add-user-modal" class="btn btn-primary btn-md shrink-0">{{$.T "users_add_user"}}</button>
   </div>
 
   {{/* ユーザーの追加・パスワード変更・引き継ぎは、モーダルで入力する。JavaScript が無効だと開けないため案内する。権限の変更・有効化・削除は、そのまま使える。 */}}
   <noscript>
-    <div class="notice notice-warn mb-5" role="note">{{if $ja}}ユーザーの追加・パスワードの変更・記事の引き継ぎには JavaScript が必要です。ブラウザの設定で JavaScript を有効にしてから、この画面を開き直してください。{{else}}Adding users, changing passwords and reassigning articles need JavaScript. Turn JavaScript on in your browser settings, then reload this page.{{end}}</div>
+    <div class="notice notice-warn mb-5" role="note">{{$.T "users_adding_users_changing_passwords_and_reassigning"}}</div>
   </noscript>
 
   {{if $d.Error}}
@@ -26,18 +26,18 @@
 
   <section class="w-full rounded-xl border border-neutral-200 bg-white shadow-sm" aria-labelledby="user-list-title">
       <h2 id="user-list-title" class="border-b border-neutral-200 px-4 py-3 text-sm font-semibold text-neutral-800">
-        {{if $ja}}登録ユーザー一覧（{{len $d.Users}}名）{{else}}Users ({{len $d.Users}}){{end}}
+        {{$.T "users_users" (len $d.Users)}}
       </h2>
       <div class="overflow-x-auto">
         <table class="w-full text-left text-sm">
           <thead class="bg-neutral-50 text-xs text-neutral-500">
             <tr>
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}ユーザー名{{else}}User name{{end}}</th>
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}表示名{{else}}Display name{{end}}</th>
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}権限 (ロール){{else}}Role{{end}}</th>
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}状態{{else}}Status{{end}}</th>
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}作成日{{else}}Created{{end}}</th>
-              <th class="whitespace-nowrap px-4 py-2 text-right"><span class="sr-only">{{if $ja}}操作{{else}}Actions{{end}}</span></th>
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "login_username"}}</th>
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "setup_display_name"}}</th>
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "users_role"}}</th>
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "settings_remote_status"}}</th>
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "users_created"}}</th>
+              <th class="whitespace-nowrap px-4 py-2 text-right"><span class="sr-only">{{$.T "col_actions"}}</span></th>
             </tr>
           </thead>
           <tbody class="divide-y divide-neutral-100">
@@ -45,7 +45,7 @@
             <tr class="hover:bg-neutral-50/50">
               <td class="whitespace-nowrap px-4 py-3 font-mono font-medium text-neutral-900">
                 {{.Username}}
-                {{if eq .ID $d.CurrentUser.ID}}<span class="ml-1 whitespace-nowrap rounded bg-zinc-100 px-1.5 py-0.5 text-xs text-zinc-700">{{if $ja}}あなた{{else}}You{{end}}</span>{{end}}
+                {{if eq .ID $d.CurrentUser.ID}}<span class="ml-1 whitespace-nowrap rounded bg-zinc-100 px-1.5 py-0.5 text-xs text-zinc-700">{{$.T "users_you"}}</span>{{end}}
               </td>
               <td class="max-w-[16rem] truncate whitespace-nowrap px-4 py-3 text-neutral-700" title="{{.DisplayName}}">{{if .DisplayName}}{{.DisplayName}}{{else}}-{{end}}</td>
               <td class="whitespace-nowrap px-4 py-3">
@@ -53,25 +53,25 @@
                 <form method="post" action="/admin/users/{{.ID}}/edit" class="flex items-center gap-2">
                   <input type="hidden" name="_csrf" value="{{$csrf}}">
                   <input type="hidden" name="display_name" value="{{.DisplayName}}">
-                  <select name="role" aria-label="{{if $ja}}{{.Username}} の権限{{else}}Role for {{.Username}}{{end}}" class="rounded border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-800 focus:border-zinc-500 focus:outline-none">
-                    <option value="writer"{{if eq .Role "writer"}} selected{{end}}{{if eq .Role "admin"}} data-confirm-leave="{{if $ja}}「{{.Username}}」を管理者から外します。サイトの設定やユーザーの管理はできなくなります。よろしいですか？{{else}}Remove administrator access from “{{.Username}}”? They will no longer be able to change site settings or manage users.{{end}}"{{end}}>{{if $ja}}ライター (Writer){{else}}Writer{{end}}</option>
-                    <option value="editor"{{if eq .Role "editor"}} selected{{end}}{{if eq .Role "admin"}} data-confirm-leave="{{if $ja}}「{{.Username}}」を管理者から外します。サイトの設定やユーザーの管理はできなくなります。よろしいですか？{{else}}Remove administrator access from “{{.Username}}”? They will no longer be able to change site settings or manage users.{{end}}"{{end}}>{{if $ja}}編集者 (Editor){{else}}Editor{{end}}</option>
-                    <option value="admin"{{if eq .Role "admin"}} selected{{end}} data-confirm-enter="{{if $ja}}「{{.Username}}」を管理者にします。管理者はサイトの設定とユーザーの管理を含む、すべての操作ができます。よろしいですか？{{else}}Make “{{.Username}}” an administrator? Administrators can do everything, including changing site settings and managing users.{{end}}">{{if $ja}}管理者 (Admin){{else}}Admin{{end}}</option>
+                  <select name="role" aria-label="{{$.T "users_role_for" .Username}}" class="rounded border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-800 focus:border-zinc-500 focus:outline-none">
+                    <option value="writer"{{if eq .Role "writer"}} selected{{end}}{{if eq .Role "admin"}} data-confirm-leave="{{$.T "users_remove_administrator_access_from"}}{{.Username}}{{$.T "users_they_will_no_longer_be_able"}}"{{end}}>{{$.T "users_writer"}}</option>
+                    <option value="editor"{{if eq .Role "editor"}} selected{{end}}{{if eq .Role "admin"}} data-confirm-leave="{{$.T "users_remove_administrator_access_from"}}{{.Username}}{{$.T "users_they_will_no_longer_be_able"}}"{{end}}>{{$.T "users_editor"}}</option>
+                    <option value="admin"{{if eq .Role "admin"}} selected{{end}} data-confirm-enter="{{$.T "users_make"}}{{.Username}}{{$.T "users_an_administrator_administrators_can_do_everything"}}">{{$.T "users_admin"}}</option>
                   </select>
-                  <button type="submit" class="btn btn-secondary btn-sm" aria-label="{{if $ja}}{{.Username}} の権限を変更{{else}}Change role for {{.Username}}{{end}}">{{if $ja}}変更{{else}}Change{{end}}</button>
+                  <button type="submit" class="btn btn-secondary btn-sm" aria-label="{{$.T "users_change_role_for" .Username}}">{{$.T "users_change"}}</button>
                 </form>
               </td>
               <td class="whitespace-nowrap px-4 py-3">
-                {{if .IsActive}}<span class="whitespace-nowrap rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-800">{{if $ja}}有効{{else}}Active{{end}}</span>{{else}}<span class="whitespace-nowrap rounded bg-neutral-200 px-1.5 py-0.5 text-xs text-neutral-700">{{$.T "user_inactive"}}</span>{{end}}
+                {{if .IsActive}}<span class="whitespace-nowrap rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-800">{{$.T "users_active"}}</span>{{else}}<span class="whitespace-nowrap rounded bg-neutral-200 px-1.5 py-0.5 text-xs text-neutral-700">{{$.T "user_inactive"}}</span>{{end}}
               </td>
               <td class="whitespace-nowrap px-4 py-3 text-xs text-neutral-500">{{formatTime .CreatedAt}}</td>
               <td class="whitespace-nowrap px-4 py-3 text-right">
                 <div class="flex flex-nowrap items-center justify-end gap-2">
-                  <button type="button" data-dialog-open="password-modal-{{.ID}}" class="btn btn-secondary btn-sm">{{if $ja}}パスワード変更{{else}}Change password{{end}}</button>
+                  <button type="button" data-dialog-open="password-modal-{{.ID}}" class="btn btn-secondary btn-sm">{{$.T "users_change_password"}}</button>
                   <dialog id="password-modal-{{.ID}}" class="ai-modal w-[min(28rem,calc(100vw-2rem))] whitespace-normal rounded-xl p-5 shadow-2xl" aria-labelledby="password-modal-title-{{.ID}}">
                     <div class="flex items-center justify-between border-b border-neutral-200 pb-3">
-                      <h3 id="password-modal-title-{{.ID}}" class="text-base font-semibold text-neutral-900">{{if $ja}}パスワード変更: {{.Username}}{{else}}Change password: {{.Username}}{{end}}</h3>
-                      <button type="button" data-dialog-close class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">
+                      <h3 id="password-modal-title-{{.ID}}" class="text-base font-semibold text-neutral-900">{{$.T "users_change_password_2"}} {{.Username}}</h3>
+                      <button type="button" data-dialog-close class="btn btn-ghost btn-sm" aria-label="{{$.T "close"}}">
                         <svg class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
                           <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/>
                         </svg>
@@ -79,12 +79,12 @@
                     </div>
                     <form method="post" action="/admin/users/{{.ID}}/password" class="mt-4 flex flex-col gap-4 text-left">
                       <input type="hidden" name="_csrf" value="{{$csrf}}">
-                      <label class="text-xs font-medium text-neutral-700">{{if $ja}}新しいパスワード (8文字以上){{else}}New password (8+ characters){{end}}
+                      <label class="text-xs font-medium text-neutral-700">{{$.T "users_new_password_8_characters"}}
                         <input type="password" name="password" required minlength="8" autofocus class="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
                       </label>
                       <div class="flex items-center justify-end gap-2 border-t border-neutral-100 pt-3">
-                        <button type="button" data-dialog-close class="btn btn-secondary btn-md">{{if $ja}}キャンセル{{else}}Cancel{{end}}</button>
-                        <button type="submit" class="btn btn-primary btn-md">{{if $ja}}更新する{{else}}Update{{end}}</button>
+                        <button type="button" data-dialog-close class="btn btn-secondary btn-md">{{$.T "category_cancel_action"}}</button>
+                        <button type="submit" class="btn btn-primary btn-md">{{$.T "btn_update"}}</button>
                       </div>
                     </form>
                   </dialog>
@@ -98,7 +98,7 @@
                   <dialog id="reassign-modal-{{.ID}}" class="ai-modal w-[min(28rem,calc(100vw-2rem))] whitespace-normal rounded-xl p-5 shadow-2xl" aria-labelledby="reassign-modal-title-{{.ID}}">
                     <div class="flex items-center justify-between border-b border-neutral-200 pb-3">
                       <h3 id="reassign-modal-title-{{.ID}}" class="text-base font-semibold text-neutral-900">{{$.T "user_reassign_title"}}: {{.Username}}</h3>
-                      <button type="button" data-dialog-close class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">
+                      <button type="button" data-dialog-close class="btn btn-ghost btn-sm" aria-label="{{$.T "close"}}">
                         <svg class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
                           <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/>
                         </svg>
@@ -112,14 +112,14 @@
                         </select>
                       </label>
                       <div class="flex items-center justify-end gap-2 border-t border-neutral-100 pt-3">
-                        <button type="button" data-dialog-close class="btn btn-secondary btn-md">{{if $ja}}キャンセル{{else}}Cancel{{end}}</button>
+                        <button type="button" data-dialog-close class="btn btn-secondary btn-md">{{$.T "category_cancel_action"}}</button>
                         <button type="submit" class="btn btn-primary btn-md">{{$.T "user_reassign_submit"}}</button>
                       </div>
                     </form>
                   </dialog>
-                  <form method="post" action="/admin/users/{{.ID}}/delete" data-confirm="{{if $ja}}ユーザー「{{.Username}}」を削除しますか？{{else}}Delete the user “{{.Username}}”?{{end}}">
+                  <form method="post" action="/admin/users/{{.ID}}/delete" data-confirm="{{$.T "users_delete_the_user" .Username}}">
                     <input type="hidden" name="_csrf" value="{{$csrf}}">
-                    <button type="submit" class="btn btn-danger btn-sm">{{if $ja}}削除{{else}}Delete{{end}}</button>
+                    <button type="submit" class="btn btn-danger btn-sm">{{$.T "category_delete_action"}}</button>
                   </form>
                   {{end}}
                 </div>
@@ -134,8 +134,8 @@
   {{/* 新規ユーザーの登録は、上の「＋ 新規ユーザーを登録」から開くモーダルで行う（admin_ux_redesign_spec.md §2-10）。 */}}
   <dialog id="add-user-modal" class="ai-modal w-[min(28rem,calc(100vw-2rem))] rounded-xl p-5 shadow-2xl" aria-labelledby="add-user-title">
     <div class="flex items-center justify-between border-b border-neutral-200 pb-3">
-      <h2 id="add-user-title" class="text-base font-semibold text-neutral-900">{{if $ja}}新規ユーザー登録{{else}}Add user{{end}}</h2>
-      <button type="button" data-dialog-close class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">
+      <h2 id="add-user-title" class="text-base font-semibold text-neutral-900">{{$.T "users_add_user_2"}}</h2>
+      <button type="button" data-dialog-close class="btn btn-ghost btn-sm" aria-label="{{$.T "close"}}">
         <svg class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
           <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/>
         </svg>
@@ -143,29 +143,29 @@
     </div>
     <form method="post" action="/admin/users" id="add-user-form" class="mt-4 flex flex-col gap-3">
       <input type="hidden" name="_csrf" value="{{$csrf}}">
-      <label class="text-xs font-medium text-neutral-600">{{if $ja}}ユーザー名 (半角英数字3〜32字){{else}}User name (3–32 letters, digits, - or _){{end}}
-        <input name="username" type="text" required pattern="[a-zA-Z0-9_-]{3,32}" placeholder="{{if $ja}}例: yamada{{else}}e.g. jsmith{{end}}"
+      <label class="text-xs font-medium text-neutral-600">{{$.T "users_user_name_3_32_letters_digits"}}
+        <input name="username" type="text" required pattern="[a-zA-Z0-9_-]{3,32}" placeholder="{{$.T "users_e_g_jsmith"}}"
                class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
       </label>
-      <label class="text-xs font-medium text-neutral-600">{{if $ja}}表示名 (任意){{else}}Display name (optional){{end}}
-        <input name="display_name" type="text" placeholder="{{if $ja}}例: 山田 太郎{{else}}e.g. John Smith{{end}}"
+      <label class="text-xs font-medium text-neutral-600">{{$.T "users_display_name_optional"}}
+        <input name="display_name" type="text" placeholder="{{$.T "users_e_g_john_smith"}}"
                class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
       </label>
-      <label class="text-xs font-medium text-neutral-600">{{if $ja}}初期パスワード (8文字以上){{else}}Initial password (8+ characters){{end}}
+      <label class="text-xs font-medium text-neutral-600">{{$.T "users_initial_password_8_characters"}}
         <input name="password" type="password" required minlength="8"
                class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
       </label>
       <div>
-        <div class="flex items-center"><label for="add-user-role" class="text-xs font-medium text-neutral-600">{{if $ja}}権限 (ロール){{else}}Role{{end}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}<strong>ライター</strong>: 記事を書いて下書き保存・校閲に回せます。{{else}}<strong>Writer</strong>: writes articles, saves drafts and sends them for review.{{end}}</span><span>{{if $ja}}<strong>編集者</strong>: すべての記事を校閲・公開・管理できます。{{else}}<strong>Editor</strong>: reviews, publishes and manages all articles.{{end}}</span><span>{{if $ja}}<strong>管理者</strong>: すべての操作（記事の校閲・公開、サイトの設定、ユーザーの管理）を行えます。{{else}}<strong>Admin</strong>: can do everything (review and publish articles, site settings, user management).{{end}}</span></span></span></div>
+        <div class="flex items-center"><label for="add-user-role" class="text-xs font-medium text-neutral-600">{{$.T "users_role"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.THtml "users_role_help_writer" ($.T "role_writer")}}</span><span>{{$.THtml "users_role_help_editor" ($.T "role_editor")}}</span><span>{{$.THtml "users_role_help_admin" ($.T "users_admin_2")}}</span></span></span></div>
         <select id="add-user-role" name="role" class="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
-          <option value="writer" selected>{{if $ja}}ライター (Writer: 執筆・下書きのみ){{else}}Writer (writing and drafts only){{end}}</option>
-          <option value="editor">{{if $ja}}編集者 (Editor: 校閲・公開・全記事管理){{else}}Editor (review, publish, manage all articles){{end}}</option>
-          <option value="admin">{{if $ja}}管理者 (Admin: すべての操作（記事・校閲・設定・ユーザー管理）){{else}}Admin (everything: articles, review, settings, users){{end}}</option>
+          <option value="writer" selected>{{$.T "users_writer_writing_and_drafts_only"}}</option>
+          <option value="editor">{{$.T "users_editor_review_publish_manage_all_articles"}}</option>
+          <option value="admin">{{$.T "users_admin_everything_articles_review_settings_users"}}</option>
         </select>
       </div>
       <div class="mt-2 flex items-center justify-end gap-2 border-t border-neutral-100 pt-3">
-        <button type="button" data-dialog-close class="btn btn-secondary btn-md">{{if $ja}}キャンセル{{else}}Cancel{{end}}</button>
-        <button type="submit" class="btn btn-primary btn-md">{{if $ja}}アカウント作成{{else}}Create account{{end}}</button>
+        <button type="button" data-dialog-close class="btn btn-secondary btn-md">{{$.T "category_cancel_action"}}</button>
+        <button type="submit" class="btn btn-primary btn-md">{{$.T "users_create_account"}}</button>
       </div>
     </form>
   </dialog>

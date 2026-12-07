@@ -1,4 +1,4 @@
-{{define "content"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}
+{{define "content"}}{{$d := .Data}}{{$help := $.T "help_show"}}
 {{/* サイトの一覧・削除も、ほかの設定画面と同じ左メニュー付きの2ペインにする（admin_ux_polish_and_mcp_spec.md §2-3）。 */}}
 <div class="mx-auto max-w-7xl px-4 py-6">
   <div class="grid gap-6 md:grid-cols-[15rem_minmax(0,1fr)]">
@@ -24,7 +24,7 @@
       <p class="mt-1 text-sm text-neutral-700">{{$.T "site_delete_backup_body"}}</p>
       <p id="site-delete-theme-warning" class="notice notice-warn mt-2">{{$.T "site_delete_theme_warning"}}</p>
       <p id="site-delete-backup-folder" class="mt-2 break-all rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 font-mono text-sm text-neutral-900">{{$d.BackupFolder}}</p>
-      <p class="mt-2 flex items-center text-sm text-neutral-600">{{if $ja}}あとで戻すには{{else}}To restore later{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "site_delete_restore_note"}}</span><span>{{$.T "site_delete_theme_restore"}}</span></span></span></p>
+      <p class="mt-2 flex items-center text-sm text-neutral-600">{{$.T "settings_sites_delete_to_restore_later"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "site_delete_restore_note"}}</span><span>{{$.T "site_delete_theme_restore"}}</span></span></span></p>
     </section>
 
     <form id="site-delete-form" method="post" action="/admin/settings/sites/delete" class="mt-5 border-t border-neutral-200 pt-5">

@@ -399,9 +399,10 @@ var a = 1; /* コメント */</script>`, 0},
 	}
 }
 
-var tKeyRe = regexp.MustCompile(`\.T "([^"]+)"`)
+// tKeyRe は {{.T "key"}}・{{$.T "key"}} と、HTML を返す {{.THtml "key"}}・{{$.THtml "key"}} のキーを拾う。
+var tKeyRe = regexp.MustCompile(`\.T(?:Html)? "([^"]+)"`)
 
-// TestAdminTemplateKeysExist は、テンプレートが {{$.T "key"}} で引くキーが辞書の JA・EN 両方にあることを確かめる。
+// TestAdminTemplateKeysExist は、テンプレートが {{$.T "key"}}・{{$.THtml "key"}} で引くキーが辞書の JA・EN 両方にあることを確かめる。
 // 辞書に無いキーはキー名そのものが画面に出てしまう。
 func TestAdminTemplateKeysExist(t *testing.T) {
 	for _, path := range adminTemplateFiles(t) {

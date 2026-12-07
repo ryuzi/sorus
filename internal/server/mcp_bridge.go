@@ -85,7 +85,7 @@ func (s *Server) siteStructureWarnings(ctx context.Context, st SiteStructure) ([
 		footer bool
 		maxTop int
 	}{{st.Menu, false, maxMenuItems}, {st.FooterMenu, true, maxFooterColumns}} {
-		e := &structureMenuEditor{Lang: lang, Footer: ed.footer, MaxTop: ed.maxTop}
+		e := &structureMenuEditor{Translator: i18n.Translator{Lang: lang}, Footer: ed.footer, MaxTop: ed.maxTop}
 		out = append(out, structureRowWarnings(lang, structureRows(e, ed.items, refs), ed.footer)...)
 	}
 	for _, section := range st.FrontSections {

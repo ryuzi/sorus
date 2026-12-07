@@ -1,4 +1,4 @@
-{{define "content"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}{{$st := $d.Form.Status}}{{$noSave := or $d.ReadOnly $d.Locked}}{{$editable := $d.EditableFields}}{{$ml := $.MultilingualEnabled}}
+{{define "content"}}{{$d := .Data}}{{$st := $d.Form.Status}}{{$noSave := or $d.ReadOnly $d.Locked}}{{$editable := $d.EditableFields}}{{$ml := $.MultilingualEnabled}}
 {{/* 多言語対応が無効なとき（$ml が false）は、翻訳・原文との並列表示・言語の表示を出さない（admin_ux_polish_and_mcp_spec.md §2-5）。 */}}
 {{/* 「公開デザインで確認 ↗」（admin_ux_phase5_spec.md §1.4）: 保存済みの記事なら下書き・校閲待ち・予約中でも、公開テーマを当てた
      保存済みの内容を /admin/articles/{id}/preview で開ける。公開中の記事は実際の公開ページを開く。未保存の新規記事では案内だけを出す。
@@ -34,55 +34,55 @@
 
   {{if and (not $d.IsNew) (eq $st "review")}}
   <section id="review-panel" class="mb-4 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-neutral-950">
-    <p class="font-semibold"> {{if $ja}}この記事は校閲待ちです{{else}}This article is awaiting review{{end}}</p>
+    <p class="font-semibold"> {{$.T "article_edit_this_article_is_awaiting_review"}}</p>
     {{if $d.CanPublish}}
-    <p class="mt-1 text-sm text-neutral-900">{{if $ja}}内容を確認し、承認して公開するか、理由を添えて差し戻してください。承認・差し戻しの対象は<strong>保存済みの内容</strong>です（編集した場合は先に「保存」してください）。{{else}}Check the content, then approve and publish it, or send it back with a reason. Approval and send-back apply to the <strong>saved content</strong> (if you have edited it, save first).{{end}}</p>
+    <p class="mt-1 text-sm text-neutral-900">{{$.THtml "article_edit_check_the_content_then_approve_and"}}</p>
     {{/* 保存の競合で出し直した画面（$d.Conflict）は、表示中の本文が保存されていない入力で、承認・差し戻しの対象（保存済みの最新版）と
          違う。見ていない最新版を承認・差し戻ししないよう、最新版を開き直すか表示中の内容を保存するまで押せなくする。 */}}
     {{if $d.Conflict}}
     <div id="review-conflict-note" class="notice notice-warn mt-3 flex flex-wrap items-center justify-between gap-3 p-3 text-sm" role="alert">
-      <p>{{if $ja}}ほかの人が記事を更新したため、承認・差し戻しはできません。表示中の内容はまだ保存されていません。最新版を開き直して確かめるか、表示中の内容を保存してから承認・差し戻ししてください。{{else}}Someone else updated this article, so you cannot approve or send it back now. The content shown here is not saved yet. Reopen the latest version to check it, or save the content shown here first, then approve or send it back.{{end}}</p>
-      <a id="review-conflict-reload" href="/admin/articles/{{$d.Form.ID}}/edit" class="btn btn-secondary btn-sm shrink-0">{{if $ja}}最新版を開き直す{{else}}Reopen the latest version{{end}}</a>
+      <p>{{$.T "article_edit_someone_else_updated_this_article_so"}}</p>
+      <a id="review-conflict-reload" href="/admin/articles/{{$d.Form.ID}}/edit" class="btn btn-secondary btn-sm shrink-0">{{$.T "article_edit_reopen_the_latest_version"}}</a>
     </div>
     {{end}}
     <div class="mt-3 grid gap-4 md:grid-cols-2">
       <form id="approve-form" method="post" action="/admin/articles/{{$d.Form.ID}}/approve-publish" class="flex flex-col gap-2 rounded-lg border border-neutral-200 bg-white p-3"
-            data-confirm="{{if $ja}}この記事を承認して公開（または予約）しますか？{{else}}Approve and publish (or schedule) this article?{{end}}">
+            data-confirm="{{$.T "article_edit_approve_and_publish_or_schedule_this"}}">
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         {{/* 承認・差し戻しは、この画面で確かめた版（base_version）だけに行う。開いた後に記事が変わっていれば 409 で断る。
              保存の競合で出し直した画面（$d.Conflict）では最新版の本文を確かめていないため、版を空にして、送っても 409 にする。 */}}
         <input type="hidden" name="base_version" value="{{if not $d.Conflict}}{{$d.Form.Version}}{{end}}">
         {{if $d.Form.WasPublished}}
         {{/* 一度公開した記事は予約にできない（見えなくなる事故を防ぐ）。最初の公開日時のまま公開する。 */}}
-        <p id="publish-at-kept" class="text-xs text-neutral-600">{{if $ja}}一度公開した記事のため、最初の公開日時（{{$d.PublishedAtText}} {{$d.TimeZone}}）のまま公開します。{{else}}This article was published before, so it keeps its original publish date ({{$d.PublishedAtText}} {{$d.TimeZone}}).{{end}}</p>
+        <p id="publish-at-kept" class="text-xs text-neutral-600">{{$.T "article_edit_this_article_was_published_before_so" $d.PublishedAtText $d.TimeZone}}</p>
         {{else}}
-        <label for="publish_at" class="text-xs font-medium text-neutral-600">{{if $ja}}公開日時（空欄なら今すぐ公開・{{$d.TimeZone}}）{{else}}Publish date (leave blank to publish now; {{$d.TimeZone}}){{end}}</label>
+        <label for="publish_at" class="text-xs font-medium text-neutral-600">{{$.T "article_edit_publish_date_leave_blank_to_publish" $d.TimeZone}}</label>
         <input id="publish_at" name="publish_at" type="datetime-local" min="{{$d.MinScheduleAt}}"{{if $d.Conflict}} disabled{{end}}
                class="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm focus:border-zinc-500 focus:outline-none">
         {{end}}
-        <label for="approve-comment" class="sr-only">{{if $ja}}執筆者へのコメント{{else}}Comment to the writer{{end}}</label>
-        <textarea id="approve-comment" name="comment" rows="2" maxlength="2000"{{if $d.Conflict}} disabled{{end}} placeholder="{{if $ja}}執筆者へのコメント（任意）{{else}}Comment to the writer (optional){{end}}"
+        <label for="approve-comment" class="sr-only">{{$.T "article_edit_comment_to_the_writer"}}</label>
+        <textarea id="approve-comment" name="comment" rows="2" maxlength="2000"{{if $d.Conflict}} disabled{{end}} placeholder="{{$.T "article_edit_comment_to_the_writer_optional"}}"
                   class="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm focus:border-zinc-500 focus:outline-none"></textarea>
-        <button type="submit" id="approve-button"{{if $d.Conflict}} disabled{{end}} class="btn btn-primary btn-md self-start"> {{if $ja}}承認して公開{{else}}Approve and publish{{end}}</button>
+        <button type="submit" id="approve-button"{{if $d.Conflict}} disabled{{end}} class="btn btn-primary btn-md self-start"> {{$.T "action_approve"}}</button>
       </form>
       <form id="reject-form" method="post" action="/admin/articles/{{$d.Form.ID}}/reject-review" class="flex flex-col gap-2 rounded-lg border border-neutral-200 bg-white p-3">
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         <input type="hidden" name="base_version" value="{{if not $d.Conflict}}{{$d.Form.Version}}{{end}}">
-        <label for="reject-reason" class="text-xs font-medium text-neutral-600">{{if $ja}}差し戻しの理由（必須・申し送りメモに残ります）{{else}}Reason for sending back (required; kept in the review notes){{end}}</label>
-        <textarea id="reject-reason" name="reason" rows="4" required maxlength="2000"{{if $d.Conflict}} disabled{{end}} placeholder="{{if $ja}}例: 2段落目の数値の出典を追記してください{{else}}e.g. Please add a source for the figures in the second paragraph{{end}}"
+        <label for="reject-reason" class="text-xs font-medium text-neutral-600">{{$.T "article_edit_reason_for_sending_back_required_kept"}}</label>
+        <textarea id="reject-reason" name="reason" rows="4" required maxlength="2000"{{if $d.Conflict}} disabled{{end}} placeholder="{{$.T "article_edit_e_g_please_add_a_source"}}"
                   class="flex-1 rounded-lg border border-neutral-300 px-3 py-1.5 text-sm focus:border-zinc-500 focus:outline-none"></textarea>
         <button type="submit" id="reject-button"{{if $d.Conflict}} disabled{{end}} class="btn btn-secondary btn-md self-start">{{$.T "action_reject"}}</button>
       </form>
     </div>
     {{else}}
-    <p class="mt-1 text-sm text-neutral-900">{{if $ja}}編集者・管理者の確認をお待ちください。内容を直すときは「保存（校閲待ちのまま）」、申請をやめるときは「申請を取り下げる」を使います。{{else}}Please wait for an editor or administrator to review it. To make changes, use "Save (keep in review)"; to cancel the request, use "Withdraw request".{{end}}</p>
+    <p class="mt-1 text-sm text-neutral-900">{{$.T "article_edit_please_wait_for_an_editor_or"}}</p>
     {{end}}
   </section>
   {{end}}
 
   {{if eq $st "scheduled"}}
   <div id="schedule-banner" class="mb-4 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-900">
-     {{if $ja}}<strong>{{$d.PublishedAtText}}（{{$d.TimeZone}}）</strong> に自動で公開されます。予約を取り消すときは「下書きに戻す」を使います。{{else}}This article will be published automatically at <strong>{{$d.PublishedAtText}} ({{$d.TimeZone}})</strong>. To cancel the schedule, use "Back to draft".{{end}}
+     {{$.THtml "article_edit_this_article_will_be_published_automatically" $d.PublishedAtText $d.TimeZone}}
   </div>
   {{end}}
 
@@ -90,7 +90,7 @@
   {{/* 公開中の記事を、公開の権限の無い書き手が公開サーバーへ提出できるとき（editData.Revision）。この PC の記事は書き換えず、
        直した内容を改訂案として提出する（remote_sync.js が data-remote-revision のボタンで入力をそのまま送る）。 */}}
   <div id="publisher-only-banner" data-revision-banner class="mb-4 rounded-xl border border-neutral-200 bg-white px-4 py-3 text-sm text-neutral-700">
-    {{if $ja}}公開中の記事は、この PC では書き換えません。タイトル・抜粋・本文・アイキャッチ画像を直して「改訂案を提出」を押すと、公開サーバーの編集者に改訂案として届き、採用されると公開中の記事に入ります。直している内容は、このブラウザに自動で残ります。{{else}}Published articles are not changed on this PC. Edit the title, excerpt, body or featured image and press "Submit revision" to send it to an editor on the publish server; it goes into the live article once accepted. Your edits are kept in this browser automatically.{{end}}
+    {{$.T "article_edit_published_articles_are_not_changed_on"}}
   </div>
   {{else if $d.Locked}}
   <div id="publisher-only-banner" class="mb-4 rounded-xl border border-neutral-200 bg-white px-4 py-3 text-sm text-neutral-600">
@@ -102,11 +102,11 @@
   <div id="outdated-banner" class="notice notice-warn mb-4 p-4" role="alert">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-2">
-        <span class="inline-flex items-center rounded border border-amber-400 bg-amber-200 px-2 py-0.5 text-xs font-semibold text-amber-900">{{if $ja}}要更新{{else}}Needs update{{end}}</span>
-        <p class="font-medium">{{if $ja}}原文（日本語）が更新されています。内容を確認し、翻訳を更新してください。{{else}}The original (Japanese) has been updated. Check it and update the translation.{{end}}</p>
+        <span class="inline-flex items-center rounded border border-amber-400 bg-amber-200 px-2 py-0.5 text-xs font-semibold text-amber-900">{{$.T "article_rows_needs_update"}}</span>
+        <p class="font-medium">{{$.T "article_edit_the_original_japanese_has_been_updated"}}</p>
       </div>
       {{if and (not $d.ReadOnly) $d.SourceArticle $.AIEnabled}}
-      <button type="button" id="retranslate-button" class="btn btn-primary btn-sm">{{if $ja}}AIで再翻訳{{else}}Retranslate with AI{{end}}</button>
+      <button type="button" id="retranslate-button" class="btn btn-primary btn-sm">{{$.T "article_edit_retranslate_with_ai"}}</button>
       {{end}}
     </div>
   </div>
@@ -119,21 +119,21 @@
   <section id="article-proposal" class="mb-4 rounded-xl border border-zinc-300 bg-zinc-50 px-4 py-3 text-sm text-zinc-900" role="status">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="min-w-0">
-        <p class="font-semibold">{{if $ja}}{{.KindLabel}}が届いています（記事はまだ変わっていません）{{else}}{{.KindLabel}} received (the article has not changed yet){{end}}</p>
-        <p class="mt-1 text-xs text-zinc-700">{{if $ja}}{{.ProposedBy}}さんがAIアプリから作成（{{formatTime .CreatedAt}}）。差分を確かめて「編集欄に反映」し、保存すると記事に入ります。{{else}}Created by {{.ProposedBy}} from an AI app ({{formatTime .CreatedAt}}). Check the differences, choose "Apply to editor", and save to put it in the article.{{end}}</p>
+        <p class="font-semibold">{{$.T "article_edit_received_the_article_has_not_changed" .KindLabel}}</p>
+        <p class="mt-1 text-xs text-zinc-700">{{$.T "article_edit_created_by_from_an_ai_app" .ProposedBy (formatTime .CreatedAt)}}</p>
         {{if eq .SourceStatus "changed" "unknown"}}
         <p id="proposal-source-warning" class="notice notice-warn mt-2 text-xs font-medium" role="alert">
-          {{if eq .SourceStatus "changed"}}{{if $ja}}注意: この翻訳案を作った後に原文が変わっています。{{else}}Note: The original changed after this translation proposal was made.{{end}}{{else}}{{if $ja}}注意: この翻訳案がどの版の原文から作られたかを確かめられませんでした。{{else}}Note: We could not confirm which version of the original this translation proposal was made from.{{end}}{{end}}{{if $ja}}反映するかは、差分と原文を確かめて判断してください（反映して保存しても「要更新」のままです）。{{else}}Check the differences and the original before applying it (even after applying and saving, it stays "Needs update").{{end}}
+          {{if eq .SourceStatus "changed"}}{{$.T "article_edit_note_the_original_changed_after_this"}}{{else}}{{$.T "article_edit_note_we_could_not_confirm_which"}}{{end}}{{$.T "article_edit_check_the_differences_and_the_original"}}
         </p>
         {{end}}
-        <p id="proposal-applied-note" class="mt-1 text-xs font-semibold text-zinc-900" hidden>{{if $ja}}編集欄に反映しました。内容を確かめて保存すると記事に入ります（保存するまで記事は変わりません）。{{else}}Applied to the editor. Check the content and save to put it in the article (the article does not change until you save).{{end}}</p>
+        <p id="proposal-applied-note" class="mt-1 text-xs font-semibold text-zinc-900" hidden>{{$.T "article_edit_applied_to_the_editor_check_the"}}</p>
       </div>
-      <button type="button" id="proposal-open-btn" class="btn btn-primary btn-sm shrink-0">{{if $ja}}差分を確かめる{{else}}Review differences{{end}}</button>
+      <button type="button" id="proposal-open-btn" class="btn btn-primary btn-sm shrink-0">{{$.T "article_edit_review_differences"}}</button>
     </div>
   </section>
   {{else}}{{if $d.ProposalWaiting}}
   <div id="article-proposal-waiting" class="mb-4 rounded-xl border border-neutral-200 bg-white px-4 py-3 text-sm text-neutral-700" role="status">
-    {{if $ja}}AIアプリからの変更案が確認を待っています。この記事を編集できる人が、編集できる状態で開くと差分を確かめられます。{{else}}A change proposal from an AI app is waiting for review. Someone who can edit this article can review the differences by opening it for editing.{{end}}
+    {{$.T "article_edit_a_change_proposal_from_an_ai"}}
   </div>
   {{end}}{{end}}{{end}}
 
@@ -147,7 +147,7 @@
         data-read-only="{{not $editable}}" data-revision="{{$d.Revision}}"
         data-updated-at="{{if not $d.Form.UpdatedAt.IsZero}}{{$d.Form.UpdatedAt.Unix}}{{else}}0{{end}}"
         data-heartbeat-seconds="{{$d.HeartbeatSeconds}}"
-        data-saved-by="{{$d.SavedBy}}" data-saved-by-known="{{if ne $d.SavedBy "不明"}}true{{end}}" data-saved-at="{{if not $d.Form.UpdatedAt.IsZero}}{{formatTime $d.Form.UpdatedAt}}{{end}}"
+        data-saved-by="{{$d.SavedBy}}" data-saved-by-known="{{if $d.SavedByKnown}}true{{end}}" data-saved-at="{{if not $d.Form.UpdatedAt.IsZero}}{{formatTime $d.Form.UpdatedAt}}{{end}}"
         data-msg-saving="{{$.T "offline_status_saving"}}" data-msg-unavailable="{{$.T "offline_status_unavailable"}}" data-msg-offline="{{$.T "offline_status_offline_short"}}" data-msg-online="{{$.T "offline_status_online"}}" data-msg-saved="{{$.T "offline_status_saved"}}" data-msg-submit-error="{{$.T "offline_submit_error"}}" data-msg-conflict="{{$.T "offline_conflict"}}" data-msg-discard-confirm="{{$.T "offline_discard_confirm"}}">
     {{if not $d.IsNew}}<input type="hidden" name="base_updated_at" value="{{$d.Form.UpdatedAt.Unix}}">{{end}}
     {{if not $d.IsNew}}<input type="hidden" name="base_version" value="{{$d.Form.Version}}">{{end}}
@@ -163,36 +163,36 @@
 
     <div id="translation-notification-banner" class="notice notice-success hidden mb-4 p-4" role="status">
       <div class="flex items-center justify-between gap-3">
-        <span id="translation-notification-text">{{if $ja}}AI翻訳を反映しました。内容を確認・修正してください。{{else}}AI translation applied. Check and correct the content.{{end}}</span>
-        <button type="button" data-dismiss="translation-notification-banner" class="text-xs font-semibold text-emerald-700 hover:text-emerald-900">{{if $ja}}閉じる{{else}}Close{{end}}</button>
+        <span id="translation-notification-text">{{$.T "article_edit_ai_translation_applied_check_and_correct"}}</span>
+        <button type="button" data-dismiss="translation-notification-banner" class="text-xs font-semibold text-emerald-700 hover:text-emerald-900">{{$.T "close"}}</button>
       </div>
     </div>
 
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <a href="/admin/articles{{if $d.Form.IsPage}}?kind=page{{end}}" class="btn btn-secondary btn-sm">{{if $ja}}← 一覧へ{{else}}← Back to list{{end}}</a>
+        <a href="/admin/articles{{if $d.Form.IsPage}}?kind=page{{end}}" class="btn btn-secondary btn-sm">{{$.T "article_edit_back_to_list"}}</a>
         <span class="status-badge rounded-full px-2.5 py-0.5 text-xs font-medium {{statusBadge $st}}">{{$.T (statusKey $st)}}</span>
-        {{if not $d.Form.UpdatedAt.IsZero}}<span class="text-xs text-neutral-400">{{if $ja}}最終更新 {{formatTime $d.Form.UpdatedAt}}{{else}}Last updated {{formatTime $d.Form.UpdatedAt}}{{end}}</span>{{end}}
+        {{if not $d.Form.UpdatedAt.IsZero}}<span class="text-xs text-neutral-400">{{$.T "article_edit_last_updated" (formatTime $d.Form.UpdatedAt)}}</span>{{end}}
         {{/* 公開中の記事の直近の閲覧数と、その出どころ（analyticsView。ダッシュボード・記事一覧と同じ数字）。外部の出どころから取得できなかったときは、その理由を次の行に。 */}}
         {{with $d.Views}}<span id="article-views-line" class="text-xs text-neutral-500">{{$.T "analytics_article_views" .Days (formatCount .Count)}}<span class="text-neutral-400"> · {{$.T .SourceLabel}}</span></span>
         {{with .Notice}}<span id="article-views-notice" role="status" class="basis-full text-xs text-amber-700">{{$.T .}}</span>{{end}}{{end}}
       </div>
       <div class="flex flex-wrap items-center gap-2">
         {{if and (not $d.CanPublish) (not $noSave) (not $localOnly) (or $d.IsNew (eq $st "draft") (eq $st "deleted"))}}
-        <label for="review-note" class="sr-only">{{if $ja}}校閲者へのメモ{{else}}Note to the reviewer{{end}}</label>
-        <input id="review-note" name="note" type="text" maxlength="2000" placeholder="{{if $ja}}校閲者へのメモ（任意）{{else}}Note to the reviewer (optional){{end}}"
+        <label for="review-note" class="sr-only">{{$.T "article_edit_note_to_the_reviewer"}}</label>
+        <input id="review-note" name="note" type="text" maxlength="2000" placeholder="{{$.T "article_edit_note_to_the_reviewer_optional"}}"
                class="w-56 rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none">
         {{end}}
         {{if eq $st "review"}}
         <button type="submit" id="withdraw-button" name="action" value="draft"{{if $noSave}} disabled{{end}}
-                class="btn btn-ghost btn-md">{{if $ja}}申請を取り下げる{{else}}Withdraw request{{end}}</button>
+                class="btn btn-ghost btn-md">{{$.T "article_edit_withdraw_request"}}</button>
         <button type="submit" id="save-button" name="action" value="save"{{if $noSave}} disabled{{end}}
-                class="btn btn-secondary btn-md">{{if $ja}}保存（校閲待ちのまま）{{else}}Save (keep in review){{end}}</button>
+                class="btn btn-secondary btn-md">{{$.T "article_edit_save_keep_in_review"}}</button>
         {{else if eq $st "scheduled"}}
         <button type="submit" id="save-button" name="action" value="draft"{{if $noSave}} disabled{{end}}
-                class="btn btn-secondary btn-md">{{if $ja}}下書きに戻す{{else}}Back to draft{{end}}</button>
+                class="btn btn-secondary btn-md">{{$.T "article_edit_back_to_draft"}}</button>
         <button type="submit" id="keep-schedule-button" name="action" value="save"{{if $noSave}} disabled{{end}}
-                class="btn btn-secondary btn-md">{{if $ja}}保存（予約を維持）{{else}}Save (keep schedule){{end}}</button>
+                class="btn btn-secondary btn-md">{{$.T "article_edit_save_keep_schedule"}}</button>
         {{else if $d.Revision}}
         {{/* 改訂案の画面では、この PC に保存するボタンを出さない（提出は下の「改訂案を提出」）。 */}}
         {{else if and (or (not $d.CanPublish) $localOnly) (eq $st "published")}}
@@ -201,7 +201,7 @@
         {{else if ne $st "published"}}
         {{/* 公開中の記事の「公開をやめる（下書きに戻す）」は、取り消しにくい操作のため、ここには並べず画面の下に分けて置く（#unpublish-section）。 */}}
         <button type="submit" id="save-button" name="action" value="draft"{{if $noSave}} disabled{{end}}
-                class="btn btn-secondary btn-md">{{if $ja}}下書き保存{{else}}Save draft{{end}}</button>
+                class="btn btn-secondary btn-md">{{$.T "btn_save_draft"}}</button>
         {{end}}
         {{if $localOnly}}
         {{/* 公開サーバーに執筆者として参加しているとき（$localOnly）は、この PC での公開・予約・校閲の申請を出さない（どれも公開サーバーには
@@ -209,47 +209,47 @@
         {{else if $d.CanPublish}}
         {{/* 編集者以上で参加しているとき（$alsoRemote）は、公開サーバーにも反映することを添える（ux_security_docs_final_polish_spec.md §1.3）。 */}}
         <button type="submit" id="publish-button" name="action" value="publish"{{if $noSave}} disabled{{end}}{{if $alsoRemote}} aria-describedby="publish-scope-note"
-                title="{{if $ja}}この PC で公開し、公開サーバーのサイトにも反映します{{else}}Publishes on this PC and also on the publish server's site{{end}}"{{end}}
+                title="{{$.T "article_edit_publishes_on_this_pc_and_also"}}"{{end}}
                 class="btn btn-primary btn-md">
-          {{if $ja}}{{if eq $st "published"}}更新して公開{{else if eq $st "scheduled"}}今すぐ公開{{else if eq $st "review"}}保存して公開{{else}}公開する{{end}}{{else}}{{if eq $st "published"}}Update and publish{{else if eq $st "scheduled"}}Publish now{{else if eq $st "review"}}Save and publish{{else}}Publish{{end}}{{end}}
+          {{if eq $st "published"}}{{$.T "article_edit_update_and_publish"}}{{else if eq $st "scheduled"}}{{$.T "article_edit_publish_now"}}{{else if eq $st "review"}}{{$.T "article_edit_save_and_publish"}}{{else}}{{$.T "btn_publish"}}{{end}}
         </button>
         {{if and (not $noSave) (not $d.Form.WasPublished) (or $d.IsNew (eq $st "draft") (eq $st "deleted"))}}
         {{/* 「日時を決めて予約」: 編集中の内容を保存し、選んだ日時に公開する予約投稿にする（action=publish ＋ publish_at）。
              一度公開した記事は予約にできない（見えなくなる事故を防ぐ）ため出さない。入力欄は開いているときだけ送り、
              他のボタンで送るときは外す（下のスクリプト）。日時の規則は承認して公開の欄と同じ。 */}}
         <details id="schedule-box" class="relative"{{if $d.Form.PublishAt}} open{{end}}>
-          <summary class="btn btn-secondary btn-md">{{if $ja}}日時を決めて予約{{else}}Schedule{{end}}</summary>
+          <summary class="btn btn-secondary btn-md">{{$.T "remote_schedule"}}</summary>
           <div class="absolute right-0 z-20 mt-2 flex w-72 flex-col gap-2 rounded-lg border border-neutral-200 bg-white p-3 shadow-sm">
-            <label for="schedule-publish-at" class="text-xs font-medium text-neutral-600">{{if $ja}}公開する日時（{{$d.TimeZone}}）{{else}}Publish date ({{$d.TimeZone}}){{end}}</label>
+            <label for="schedule-publish-at" class="text-xs font-medium text-neutral-600">{{$.T "article_edit_publish_date" $d.TimeZone}}</label>
             <input id="schedule-publish-at" name="publish_at" type="datetime-local" min="{{$d.MinScheduleAt}}" value="{{$d.Form.PublishAt}}" required{{if not $d.Form.PublishAt}} disabled{{end}}
                    class="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm text-neutral-900 focus:border-zinc-500 focus:outline-none">
-            <p class="text-xs text-neutral-500">{{if $ja}}編集中の内容を保存し、この日時に自動で公開します。{{else}}Saves what you are editing and publishes it automatically at this date and time.{{end}}</p>
+            <p class="text-xs text-neutral-500">{{$.T "article_edit_saves_what_you_are_editing_and"}}</p>
             <button type="submit" id="schedule-button" name="action" value="publish"
-                    class="btn btn-primary btn-sm self-start">{{if $ja}}この日時に予約する{{else}}Schedule for this time{{end}}</button>
+                    class="btn btn-primary btn-sm self-start">{{$.T "remote_schedule_submit"}}</button>
           </div>
         </details>
         {{end}}
         {{else if or $d.IsNew (eq $st "draft") (eq $st "deleted")}}
         <button type="submit" id="publish-button" name="action" value="review"{{if not $d.IsNew}} formaction="/admin/articles/{{$d.Form.ID}}/submit-review"{{end}}{{if $noSave}} disabled{{end}}
                 class="btn btn-primary btn-md">
-           {{if $ja}}校閲を申請{{else}}Request review{{end}}
+           {{$.T "article_edit_request_review"}}
         </button>
         {{end}}
         {{if $d.Revision}}
         {{/* 改訂案の提出: 保存せずに、編集欄の入力（タイトル・抜粋・本文・アイキャッチ画像）を変更案として公開サーバーへ送る
              （remote_sync.js。POST /admin/remote/articles/:id/submit に revision=1）。この PC の記事も公開中の記事もすぐには変わらない。 */}}
         <button type="button" id="remote-submit-button" data-remote-submit="{{$d.Form.ID}}" data-remote-revision
-                data-confirm-message="{{if $ja}}直した内容（タイトル・抜粋・本文・アイキャッチ画像）を、改訂案として公開サーバーへ提出します。公開中の記事は、編集者が採用するまで変わりません。提出しますか？{{else}}Submit your changes (title, excerpt, body and featured image) to the publish server as a revision? The live article does not change until an editor accepts it.{{end}}"
-                class="btn btn-primary btn-md">{{if $ja}}改訂案を提出{{else}}Submit revision{{end}}</button>
+                data-confirm-message="{{$.T "article_edit_submit_your_changes_title_excerpt_body"}}"
+                class="btn btn-primary btn-md">{{$.T "article_edit_submit_revision"}}</button>
         {{template "remote_conflict_dialog" $d.RemoteSubmitButton}}
         {{else if $localOnly}}{{template "remote_sync_submit_button" $d.RemoteSubmitButton}}{{end}}
       </div>
     </div>
     {{if $localOnly}}
     {{/* 提出した後の流れ（公開サーバーの編集者が確かめて公開する）と、仕上がりの確かめ方を1行で示す。 */}}
-    <p id="publish-scope-note" class="-mt-2 mb-4 text-right text-xs text-neutral-500">{{if $ja}}{{if $d.IsNew}}「保存して提出」{{else}}「公開サーバーへ提出」{{end}}で送ると、公開サーバーの編集者が確かめてから公開します。仕上がりは「公開デザインで確認」で見られます。{{else}}{{if $d.IsNew}}"Save and submit"{{else}}"Submit to the publish server"{{end}} sends it to the publish server, where an editor checks it before publishing. Use "View in site design" to see how it will look.{{end}}</p>
+    <p id="publish-scope-note" class="-mt-2 mb-4 text-right text-xs text-neutral-500">{{if $d.IsNew}}{{$.T "article_edit_publish_scope_note_new"}}{{else}}{{$.T "article_edit_publish_scope_note_existing"}}{{end}}</p>
     {{else if $alsoRemote}}
-    <p id="publish-scope-note" class="-mt-2 mb-4 text-right text-xs text-neutral-500">{{if $ja}}「公開する」を押すと、この PC で公開したうえで公開サーバーのサイトにも反映します。{{else}}"Publish" publishes on this PC and also updates the publish server's site.{{end}}</p>
+    <p id="publish-scope-note" class="-mt-2 mb-4 text-right text-xs text-neutral-500">{{$.T "article_edit_publish_publishes_on_this_pc_and"}}</p>
     {{if eq $.FlashKey "remote_publish_conflict"}}{{template "remote_resend_box" $d.RemoteSubmitButton}}{{end}}
     {{end}}
 
@@ -270,7 +270,7 @@
           </svg>
           <div>
             <p class="font-medium" id="offline-draft-banner-title" data-normal-title="{{$.T "offline_draft_banner_title"}}" data-conflict-title="{{$.T "offline_conflict"}}">{{$.T "offline_draft_banner_title"}}</p>
-            <p class="text-xs text-amber-700" id="offline-draft-banner-desc">{{if $ja}}（保存日時: <span id="offline-draft-time"></span>）{{else}}(Saved: <span id="offline-draft-time"></span>){{end}}</p>
+            <p class="text-xs text-amber-700" id="offline-draft-banner-desc">{{$.THtml "article_edit_offline_draft_saved_at"}}</p>
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -292,22 +292,22 @@
            表示の2択をここに出す。表示の切り替えは static/js/editor.js。 */}}
       <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
         <div class="flex min-w-0 items-center gap-2">
-          <span class="shrink-0 rounded border border-neutral-300 bg-neutral-200 px-1.5 py-0.5 text-xs font-semibold text-neutral-700">{{if $ja}}原文 (JA){{else}}Original (JA){{end}}</span>
+          <span class="shrink-0 rounded border border-neutral-300 bg-neutral-200 px-1.5 py-0.5 text-xs font-semibold text-neutral-700">{{$.T "article_edit_original_ja"}}</span>
           <a id="source-article-link" href="/admin/articles/{{$d.SourceArticle.ID}}/edit" target="_blank" rel="noopener"
-             title="{{if $ja}}原文を別タブで開きます{{else}}Open the original in a new tab{{end}}"
+             title="{{$.T "article_edit_open_the_original_in_a_new"}}"
              class="min-w-0 truncate font-medium text-zinc-700 underline hover:text-zinc-900">{{$d.SourceArticle.Title}}</a>
           <span class="shrink-0 text-neutral-400" aria-hidden="true">→</span>
           <span class="shrink-0 rounded border border-zinc-300 bg-white px-1.5 py-0.5 text-xs font-semibold text-zinc-700">EN</span>
         </div>
-        {{if and (not $d.ReadOnly) $.AIEnabled}}<span class="text-xs text-neutral-500">{{if $ja}}下の「全文をAI翻訳」から始めると、原文をまとめて英語にできます。{{else}}Start with "Translate all with AI" below to put the whole original into English.{{end}}</span>{{end}}
+        {{if and (not $d.ReadOnly) $.AIEnabled}}<span class="text-xs text-neutral-500">{{$.T "article_edit_start_with_translate_all_with_ai"}}</span>{{end}}
       </div>
       <div class="flex flex-wrap items-center gap-2">
         {{/* 表示の2択は、AI ツールバーが無いとき（閲覧専用・AI 機能が OFF）だけここに出す。 */}}
         {{if or $d.ReadOnly (not $.AIEnabled)}}{{template "translation_view_toggle" $d}}{{end}}
         {{if $canDesign}}
         <a id="translation-public-design-link" href="{{$designURL}}" target="_blank" rel="noopener"{{if $previewOpen}} data-desktop-preview="{{$previewOpen}}"{{end}}
-           title="{{if $ja}}公開テーマを当てた見た目を別タブで開きます（表示されるのは保存済みの内容です）{{else}}Open it with the site theme applied in a new tab (shows the saved content){{end}}"
-           class="btn btn-ghost btn-sm px-2 text-xs text-neutral-600">{{if $ja}}公開デザインで確認 ↗{{else}}View in site design ↗{{end}}</a>
+           title="{{$.T "article_edit_open_it_with_the_site_theme"}}"
+           class="btn btn-ghost btn-sm px-2 text-xs text-neutral-600">{{$.T "article_edit_view_in_site_design"}}</a>
         {{end}}
       </div>
     </div>
@@ -315,15 +315,15 @@
 
     <div class="mb-4 grid gap-3 md:grid-cols-[1fr_14rem_8rem_minmax(16rem,auto)]">
       <div>
-        <label for="title" class="mb-1 block text-xs font-medium text-neutral-600">{{if $ja}}タイトル{{else}}Title{{end}}</label>
-        <input id="title" name="title" type="text" required placeholder="{{if $ja}}タイトルを入力{{else}}Enter a title{{end}}" value="{{$d.Form.Title}}"{{if not $editable}} readonly{{end}}
+        <label for="title" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "col_title"}}</label>
+        <input id="title" name="title" type="text" required placeholder="{{$.T "article_edit_enter_a_title"}}" value="{{$d.Form.Title}}"{{if not $editable}} readonly{{end}}
                class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-lg font-semibold focus:border-zinc-500 focus:outline-none">
       </div>
       <div>
         {{/* スラッグは「URL の末尾」と呼び、下に公開 URL の見本を出す（editor.js が入力・タイトル・種類に合わせて更新する。
              空欄ならタイトルから作る。重なれば保存のときに番号が付く）。改訂案には含めないため、改訂案の画面でも直せない。 */}}
-        <label for="slug" class="mb-1 block text-xs font-medium text-neutral-600">{{if $ja}}URL の末尾{{else}}End of the URL{{end}}</label>
-        <input id="slug" name="slug" type="text" placeholder="{{if $ja}}空欄ならタイトルから{{else}}Leave blank to use the title{{end}}" value="{{$d.Form.Slug}}"{{if $noSave}} readonly{{end}} aria-describedby="slug-preview"
+        <label for="slug" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "article_edit_end_of_the_url"}}</label>
+        <input id="slug" name="slug" type="text" placeholder="{{$.T "article_edit_leave_blank_to_use_the_title"}}" value="{{$d.Form.Slug}}"{{if $noSave}} readonly{{end}} aria-describedby="slug-preview"
                class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none read-only:cursor-not-allowed read-only:bg-neutral-100 read-only:text-neutral-500">
         <p id="slug-preview" class="mt-1 break-all text-xs text-neutral-500" data-prefix-post="{{$d.URLPrefixPost}}" data-prefix-page="{{$d.URLPrefixPage}}"><span id="slug-preview-prefix">{{if $d.Form.IsPage}}{{$d.URLPrefixPage}}{{else}}{{$d.URLPrefixPost}}{{end}}</span><span id="slug-preview-value" class="font-medium text-neutral-700">{{$d.Form.Slug}}</span></p>
       </div>
@@ -337,7 +337,7 @@
         </select>
       </div>
       <div id="category-field"{{if $d.Form.IsPage}} hidden{{end}}>
-        <label for="category_id" class="mb-1 block text-xs font-medium text-neutral-600">{{if $ja}}カテゴリ{{else}}Category{{end}}</label>
+        <label for="category_id" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "label_category"}}</label>
         <div class="flex items-center gap-2">
           <select id="category_id" name="category_id"{{if $noSave}} disabled{{end}}
                   class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50">
@@ -354,43 +354,43 @@
     <div id="page-hierarchy-field" class="mb-4 rounded-lg border border-neutral-200 bg-white px-3 py-3">
       <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_9rem]">
         <div>
-          <label for="parent_id" class="mb-1 block text-xs font-medium text-neutral-600">{{if $ja}}親ページ{{else}}Parent page{{end}}</label>
+          <label for="parent_id" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "remote_conflict_field_parent"}}</label>
           <select id="parent_id" name="parent_id"{{if $noSave}} disabled{{end}} aria-describedby="page-hierarchy-help"
                   class="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50">
-            <option value=""{{if not $d.Form.ParentID}} selected{{end}}>{{if $ja}}なし（最上位のページ）{{else}}None (top-level page){{end}}</option>
+            <option value=""{{if not $d.Form.ParentID}} selected{{end}}>{{$.T "article_edit_none_top_level_page"}}</option>
             {{- range $d.ParentPages}}
-            <option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Label}}{{if .Missing}}{{if eq .Status "deleted"}}{{if $ja}}（ゴミ箱）{{else}} (in trash){{end}}{{else}}{{if $ja}}（別の言語）{{else}} (another language){{end}}{{end}}{{else if eq .Status "draft"}}{{if $ja}}（下書き）{{else}} (draft){{end}}{{else if eq .Status "review"}}{{if $ja}}（校閲待ち）{{else}} (in review){{end}}{{end}}</option>
+            <option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{if .Missing}}{{if eq .Status "deleted"}}{{$.T "article_edit_page_label_in_trash" .Label}}{{else}}{{$.T "article_edit_page_label_another_language" .Label}}{{end}}{{else if eq .Status "draft"}}{{$.T "article_edit_page_label_draft" .Label}}{{else if eq .Status "review"}}{{$.T "article_edit_page_label_in_review" .Label}}{{else}}{{.Label}}{{end}}</option>
             {{- end}}
           </select>
         </div>
         <div>
-          <label for="sort_order" class="mb-1 block text-xs font-medium text-neutral-600">{{if $ja}}並び順{{else}}Order{{end}}</label>
+          <label for="sort_order" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "article_edit_order"}}</label>
           <input id="sort_order" name="sort_order" type="number" inputmode="numeric" step="1" min="-1000000" max="1000000" value="{{$d.Form.SortOrder}}"{{if $noSave}} readonly{{end}} aria-describedby="page-hierarchy-help"
                  class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none">
         </div>
       </div>
-      <p id="page-hierarchy-help" class="mt-2 text-xs text-neutral-500">{{if $ja}}親ページの下に入り、サイドバー・パンくずリスト・前後のページ送りが自動で付きます。並び順は小さい数ほど先です。{{else}}The page goes under its parent and gets a sidebar, breadcrumb and previous/next links automatically. Lower numbers come first.{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{if $ja}}親ページと並び順とは{{else}}About parent pages and order{{end}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}子ページをサイト構成のメニューに並べる必要はありません。サイドバーには親をたどった一番上のページと、その下のページが並びます。並び順が同じページはタイトル順です。{{else}}You do not need to list child pages in the site menu. The sidebar shows the top page of the hierarchy and the pages under it. Pages with the same order are sorted by title.{{end}}</span></span></p>
+      <p id="page-hierarchy-help" class="mt-2 text-xs text-neutral-500">{{$.T "article_edit_the_page_goes_under_its_parent"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$.T "article_edit_about_parent_pages_and_order"}}">?</button><span class="help-tip-pop" hidden>{{$.T "article_edit_you_do_not_need_to_list"}}</span></span></p>
     </div>
     {{end}}
     <div class="mb-4">
-      <label for="excerpt" class="mb-1 block text-xs font-medium text-neutral-600">{{if $ja}}抜粋（任意）{{else}}Excerpt (optional){{end}}</label>
-      <input id="excerpt" name="excerpt" type="text" placeholder="{{if $ja}}一覧やSNSで表示される紹介文{{else}}Summary shown in lists and on social media{{end}}" value="{{$d.Form.Excerpt}}"{{if not $editable}} readonly{{end}}
+      <label for="excerpt" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "article_edit_excerpt_optional"}}</label>
+      <input id="excerpt" name="excerpt" type="text" placeholder="{{$.T "article_edit_summary_shown_in_lists_and_on"}}" value="{{$d.Form.Excerpt}}"{{if not $editable}} readonly{{end}}
              class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none">
     </div>
     <div id="featured-image-field" class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-neutral-200 bg-white px-3 py-2">
       <input type="hidden" id="featured_image_url" name="featured_image_url" value="{{$d.Form.FeaturedImage}}">
       <img id="featured-image-preview" alt=""{{with $d.Form.FeaturedImage}} src="{{.}}"{{else}} hidden{{end}} class="h-12 w-20 rounded object-cover">
-      <span class="text-sm font-medium text-neutral-700">{{if $ja}}アイキャッチ画像{{else}}Featured image{{end}}</span>
-      <span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{if $ja}}アイキャッチ画像とは{{else}}About the featured image{{end}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}記事の一覧・トップページのカード・SNS で共有したときに表示する画像です。{{else}}Shown in article lists, front page cards and when the article is shared on social media.{{end}}</span></span>
-      <span id="featured-image-label" data-empty="{{if $ja}}未設定{{else}}Not set{{end}}" class="min-w-0 flex-1 truncate text-xs text-neutral-500">{{with $d.Form.FeaturedImage}}{{.}}{{else}}{{if $ja}}未設定{{else}}Not set{{end}}{{end}}</span>
+      <span class="text-sm font-medium text-neutral-700">{{$.T "proposal_featured_image"}}</span>
+      <span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$.T "article_edit_about_the_featured_image"}}">?</button><span class="help-tip-pop" hidden>{{$.T "article_edit_shown_in_article_lists_front_page"}}</span></span>
+      <span id="featured-image-label" data-empty="{{$.T "remote_access_password_unset"}}" class="min-w-0 flex-1 truncate text-xs text-neutral-500">{{with $d.Form.FeaturedImage}}{{.}}{{else}}{{$.T "remote_access_password_unset"}}{{end}}</span>
       {{if $editable}}
       {{/* 未設定で本文に画像があるときだけ media_picker.js が出す。モーダルを開かずに本文の最初の画像を使う。 */}}
       <button type="button" id="featured-image-use-first" hidden
-              class="btn btn-secondary btn-sm">{{if $ja}}本文の最初の画像を使う{{else}}Use the first image in the article{{end}}</button>
+              class="btn btn-secondary btn-sm">{{$.T "article_edit_use_the_first_image_in_the"}}</button>
       <button type="button" id="featured-image-select" data-media-picker-open="featured"
-              class="btn btn-secondary btn-sm">{{if $ja}}メディアライブラリから選択{{else}}Choose from media library{{end}}</button>
+              class="btn btn-secondary btn-sm">{{$.T "article_edit_choose_from_media_library"}}</button>
       <button type="button" id="featured-image-clear"{{if not $d.Form.FeaturedImage}} hidden{{end}}
-              class="btn btn-ghost btn-sm">{{if $ja}}外す{{else}}Remove{{end}}</button>
+              class="btn btn-ghost btn-sm">{{$.T "gallery_remove"}}</button>
       {{end}}
     </div>
 
@@ -400,34 +400,34 @@
          位置と高さをそろえる。ux_security_docs_final_polish_spec.md §1.3）。 */}}
     {{/* AI 機能が OFF のサイトでは AI ツールバーを DOM ごと出さない（handlers_ai_switch.go）。 */}}
     {{if and (not $d.ReadOnly) $.AIEnabled}}{{template "ai_toolbar" $d}}{{end}}
-    <div id="editor-tabs" class="mb-3 flex gap-1 rounded-lg border border-neutral-200 bg-white p-1 lg:hidden" role="tablist" aria-label="{{if $ja}}編集とプレビューの切り替え{{else}}Switch between editing and preview{{end}}">
+    <div id="editor-tabs" class="mb-3 flex gap-1 rounded-lg border border-neutral-200 bg-white p-1 lg:hidden" role="tablist" aria-label="{{$.T "article_edit_switch_between_editing_and_preview"}}">
       <button type="button" role="tab" id="editor-tab-edit" data-editor-tab="edit" aria-controls="editor-pane-edit" aria-selected="true"
-              class="flex-1 rounded-md px-3 py-2 text-sm font-medium text-neutral-600 aria-selected:bg-neutral-900 aria-selected:text-white">{{if $ja}}編集{{else}}Edit{{end}}</button>
+              class="flex-1 rounded-md px-3 py-2 text-sm font-medium text-neutral-600 aria-selected:bg-neutral-900 aria-selected:text-white">{{$.T "category_edit_action"}}</button>
       <button type="button" role="tab" id="editor-tab-preview" data-editor-tab="preview" aria-controls="editor-pane-preview" aria-selected="false"
-              class="flex-1 rounded-md px-3 py-2 text-sm font-medium text-neutral-600 aria-selected:bg-neutral-900 aria-selected:text-white">{{if $ja}}プレビュー{{else}}Preview{{end}}</button>
+              class="flex-1 rounded-md px-3 py-2 text-sm font-medium text-neutral-600 aria-selected:bg-neutral-900 aria-selected:text-white">{{$.T "btn_preview"}}</button>
     </div>
     <div class="grid gap-4 lg:grid-cols-2">
       {{if and $d.SourceArticle $ml}}
-      <section id="split-source-pane" class="{{if not $d.ShowSplitView}}hidden{{end}} flex min-w-0 flex-col" aria-label="{{if $ja}}原文{{else}}Original{{end}}">
+      <section id="split-source-pane" class="{{if not $d.ShowSplitView}}hidden{{end}} flex min-w-0 flex-col" aria-label="{{$.T "article_edit_original"}}">
         {{/* 原文（左）と翻訳の編集欄（右）は、上の操作行（右の装飾ツールバーと同じ枠・高さ）と本文の枠（同じ高さ・余白・
              文字の大きさ・行の高さ）をそろえ、見比べながら直せるようにする。スクロールは既定で連動する（editor.js）。 */}}
         <div id="source-pane-toolbar" class="mb-1.5 flex flex-wrap items-center gap-1 rounded-lg border border-neutral-200 bg-neutral-50 px-1 py-1">
-          <span class="px-1.5 text-xs font-semibold text-neutral-700">{{if $ja}}原文 (JA){{else}}Original (JA){{end}}</span>
+          <span class="px-1.5 text-xs font-semibold text-neutral-700">{{$.T "article_edit_original_ja"}}</span>
           {{if and (not $d.ReadOnly) $.AIEnabled}}
           <button type="button" id="source-partial-translate-btn" class="btn btn-secondary btn-sm px-2 text-xs"
-                  title="{{if $ja}}原文で選んだ文を英語に翻訳し、右の編集欄のカーソル位置（未選択なら末尾）に入れます{{else}}Translate the sentences you selected in the original and insert them at the cursor in the editor on the right (or at the end){{end}}">{{if $ja}}選択文を翻訳して挿入 →{{else}}Translate selection and insert →{{end}}</button>
+                  title="{{$.T "article_edit_translate_the_sentences_you_selected_in"}}">{{$.T "article_edit_translate_selection_and_insert"}}</button>
           {{end}}
           <label class="ml-auto flex items-center gap-1 whitespace-nowrap px-1 text-xs text-neutral-500">
             <input id="source-scroll-sync" type="checkbox" checked class="rounded border-neutral-300 text-zinc-600 focus:ring-zinc-500">
-            {{if $ja}}スクロールを合わせる{{else}}Sync scrolling{{end}}
+            {{$.T "article_edit_sync_scrolling"}}
           </label>
         </div>
         <div id="source-body-scroll" tabindex="0" class="h-[60vh] overflow-y-auto rounded border border-neutral-300 bg-neutral-50 p-4 text-base leading-relaxed text-neutral-800 lg:h-[65vh] lg:text-sm">
           <div class="mb-3 border-b border-neutral-200 pb-3 font-sans">
-            <div class="text-xs text-neutral-400">{{if $ja}}タイトル{{else}}Title{{end}}</div>
+            <div class="text-xs text-neutral-400">{{$.T "col_title"}}</div>
             <div id="source-title-display" class="font-semibold text-neutral-900">{{$d.SourceArticle.Title}}</div>
             {{if $d.SourceArticle.Excerpt}}
-            <div class="mt-2 text-xs text-neutral-400">{{if $ja}}抜粋{{else}}Excerpt{{end}}</div>
+            <div class="mt-2 text-xs text-neutral-400">{{$.T "offline_draft_field_excerpt"}}</div>
             <div id="source-excerpt-display" class="text-xs text-neutral-700">{{$d.SourceArticle.Excerpt}}</div>
             {{end}}
           </div>
@@ -439,35 +439,19 @@
         {{/* 装飾ツールバー（desktop_quit_and_editor_ux_spec.md §1.3-2）。「Markdown」という言葉を前面に出さず、押すと本文の
              カーソル位置・選択範囲に記法を入れる（editor.js）。押したあとは input イベントでプレビューと端末の下書きを更新する。 */}}
         {{if $editable}}
-        <div id="editor-format-toolbar" role="toolbar" aria-controls="content_markdown" aria-label="{{if $ja}}文字の装飾{{else}}Text formatting{{end}}"
+        <div id="editor-format-toolbar" role="toolbar" aria-controls="content_markdown" aria-label="{{$.T "article_edit_text_formatting"}}"
              class="mb-1.5 flex flex-wrap items-center gap-0.5 rounded-lg border border-neutral-200 bg-neutral-50 px-1 py-1">
-          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="heading" title="{{if $ja}}行の先頭に「## 」を付けて見出しにします{{else}}Turn the line into a heading (adds “## ”){{end}}">{{if $ja}}見出し{{else}}Heading{{end}}</button>
-          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="bold" data-md-placeholder="{{if $ja}}太字{{else}}bold text{{end}}" title="{{if $ja}}選んだ文字を太字にします{{else}}Make the selected text bold{{end}}">{{if $ja}}太字{{else}}Bold{{end}}</button>
-          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="link" data-md-placeholder="{{if $ja}}リンクの文字{{else}}link text{{end}}" title="{{if $ja}}選んだ文字をリンクにします（URL の部分を書き換えてください）{{else}}Turn the selected text into a link (replace the URL part){{end}}">{{if $ja}}リンク{{else}}Link{{end}}</button>
-          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="list" title="{{if $ja}}行の先頭に「- 」を付けて箇条書きにします{{else}}Turn the lines into a bulleted list (adds “- ”){{end}}">{{if $ja}}箇条書き{{else}}List{{end}}</button>
-          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="quote" title="{{if $ja}}行の先頭に「> 」を付けて引用にします{{else}}Turn the lines into a quote (adds “> ”){{end}}">{{if $ja}}引用{{else}}Quote{{end}}</button>
-          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="code" data-md-placeholder="{{if $ja}}コード{{else}}code{{end}}" title="{{if $ja}}プログラムなどをそのまま表示します（複数行なら枠で囲みます）{{else}}Show code as is (several lines become a code block){{end}}">{{if $ja}}コード{{else}}Code{{end}}</button>
-          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="math" data-md-placeholder="E=mc^2" title="{{if $ja}}数式を入れます（複数行なら独立した行の数式にします）{{else}}Insert a formula (several lines become a display formula){{end}}">{{if $ja}}数式{{else}}Math{{end}}</button>
+          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="heading" title="{{$.T "article_edit_turn_the_line_into_a_heading"}}">{{$.T "article_edit_heading"}}</button>
+          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="bold" data-md-placeholder="{{$.T "article_edit_bold_placeholder"}}" title="{{$.T "article_edit_make_the_selected_text_bold"}}">{{$.T "article_edit_bold"}}</button>
+          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="link" data-md-placeholder="{{$.T "article_edit_link_placeholder"}}" title="{{$.T "article_edit_turn_the_selected_text_into_a"}}">{{$.T "article_edit_link"}}</button>
+          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="list" title="{{$.T "article_edit_turn_the_lines_into_a_bulleted"}}">{{$.T "article_edit_list"}}</button>
+          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="quote" title="{{$.T "article_edit_turn_the_lines_into_a_quote"}}">{{$.T "article_edit_quote"}}</button>
+          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="code" data-md-placeholder="{{$.T "article_edit_code_placeholder"}}" title="{{$.T "article_edit_show_code_as_is_several_lines"}}">{{$.T "article_edit_code"}}</button>
+          <button type="button" class="btn btn-ghost btn-sm px-1.5 text-xs" data-md-format="math" data-md-placeholder="E=mc^2" title="{{$.T "article_edit_insert_a_formula_several_lines_become"}}">{{$.T "article_edit_math"}}</button>
           <span id="editor-writing-guide" class="help-tip ml-1">
-            <button type="button" class="help-tip-btn editor-guide-btn" aria-expanded="false">{{if $ja}}? 書き方ガイド{{else}}? Writing guide{{end}}</button>
+            <button type="button" class="help-tip-btn editor-guide-btn" aria-expanded="false">{{$.T "article_edit_writing_guide"}}</button>
             <span class="help-tip-pop" hidden>
-              {{if $ja}}
-              <span><strong>見出し</strong>: 行の先頭に <code>## </code>（小見出しは <code>### </code>）を付けます。</span>
-              <span><strong>太字</strong>: 文字を <code>**</code> で挟みます（例: <code>**大事**</code>）。</span>
-              <span><strong>箇条書き</strong>: 行の先頭に <code>- </code>（番号付きは <code>1. </code>）を付けます。</span>
-              <span><strong>リンク</strong>: <code>[表示する文字](https://example.com)</code> と書きます。</span>
-              <span><strong>画像</strong>: 本文欄にドラッグ＆ドロップするか、コピーした画像を貼り付けると入ります。</span>
-              <span><strong>数式</strong>: 文の中は <code>$E=mc^2$</code>、独立した行は前後の行を <code>$$</code> だけにして挟みます。</span>
-              <span class="text-neutral-500">詳しい方向け: Markdown 記法に対応しています。</span>
-              {{else}}
-              <span><strong>Heading</strong>: start the line with <code>## </code> (<code>### </code> for a subheading).</span>
-              <span><strong>Bold</strong>: wrap text in <code>**</code> (e.g. <code>**important**</code>).</span>
-              <span><strong>List</strong>: start the line with <code>- </code> (<code>1. </code> for a numbered list).</span>
-              <span><strong>Link</strong>: write <code>[text to show](https://example.com)</code>.</span>
-              <span><strong>Image</strong>: drag and drop an image onto the body, or paste a copied image.</span>
-              <span><strong>Math</strong>: inline <code>$E=mc^2$</code>; for a formula on its own lines, put <code>$$</code> on the lines before and after.</span>
-              <span class="text-neutral-500">For advanced users: Markdown syntax is supported.</span>
-              {{end}}
+              {{$.THtml "article_edit_heading_start_the_line_with_for"}}
             </span>
           </span>
         </div>
@@ -481,22 +465,22 @@
                文頭は大文字（autocapitalize）にする。iOS Safari が入力時に画面を拡大しないよう、狭い画面では 16px（admin.css）。 */}}
           <textarea id="content_markdown" name="content_markdown" spellcheck="false" enterkeyhint="enter" autocapitalize="sentences"{{if not $editable}} readonly{{end}}
                     class="editor-input h-[60vh] w-full resize-y rounded-lg border border-neutral-300 bg-white text-base focus:border-zinc-500 focus:outline-none lg:h-[65vh] lg:text-sm"
-                    placeholder="{{if $ja}}# 見出し&#10;&#10;ここに本文を書きます。{{else}}# Heading&#10;&#10;Write the body here.{{end}}">{{$d.Form.ContentMarkdown}}</textarea>
+                    placeholder="{{$.T "article_edit_heading_write_the_body_here"}}">{{$d.Form.ContentMarkdown}}</textarea>
         </div>
         {{if $editable}}
         {{/* メディアバー: 画像のドロップ枠と、ギャラリー・メディアライブラリからの挿入を1行にまとめる。 */}}
         <div id="editor-media-bar" class="mt-2 flex flex-wrap items-stretch gap-2">
-          <label id="dropzone" for="image-input" title="{{if $ja}}画像をここにドラッグ＆ドロップするか、本文に貼り付けると入ります。クリックしてファイルから選ぶこともできます。{{else}}Drag and drop images here or paste them into the body. You can also click to choose a file.{{end}}"
+          <label id="dropzone" for="image-input" title="{{$.T "article_edit_drag_and_drop_images_here_or"}}"
                  class="dropzone flex min-w-[12rem] flex-1 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-neutral-300 px-3 py-1.5 text-xs text-neutral-500 hover:border-zinc-400 hover:text-zinc-600">
             <span aria-hidden="true">+</span>
-            <span id="dropzone-label">{{if $ja}}画像はドロップ・貼り付けで挿入{{else}}Drop or paste images to insert{{end}}</span>
+            <span id="dropzone-label">{{$.T "article_edit_drop_or_paste_images_to_insert"}}</span>
           </label>
           <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" multiple>
           <div class="flex flex-wrap gap-2">
             <button type="button" id="gallery-modal-open" data-gallery-modal-open aria-haspopup="dialog"
                     class="btn btn-secondary btn-sm text-xs">{{.T "gallery_open"}}</button>
             <button type="button" id="media-picker-open" data-media-picker-open="insert"
-                    class="btn btn-secondary btn-sm text-xs">{{if $ja}}メディアライブラリから選択{{else}}Choose from media library{{end}}</button>
+                    class="btn btn-secondary btn-sm text-xs">{{$.T "article_edit_choose_from_media_library"}}</button>
           </div>
         </div>
         {{end}}
@@ -505,13 +489,13 @@
         {{/* プレビューは本文だけの簡易表示。公開テーマを当てた実際の見た目は「公開デザインで確認」で開く（保存済みの記事なら
              ステータスを問わず開ける。開くのは保存済みの内容。リンク先は上の $designURL）。 */}}
         <div id="preview-header" class="mb-1.5 flex min-h-[2.625rem] flex-wrap items-center justify-between gap-2 text-xs text-neutral-500">
-          <span>{{if $ja}}内容のプレビュー（簡易表示）{{else}}Content preview (quick view){{end}}</span>
+          <span>{{$.T "article_edit_content_preview_quick_view"}}</span>
           {{if $canDesign}}
           <a id="public-design-link" href="{{$designURL}}" target="_blank" rel="noopener"{{if $previewOpen}} data-desktop-preview="{{$previewOpen}}"{{end}}
-             title="{{if $ja}}公開テーマを当てた見た目を別タブで開きます（表示されるのは保存済みの内容です。下書きでも公開はされません）{{else}}Open it with the site theme applied in a new tab (shows the saved content; drafts are not published){{end}}"
-             class="btn btn-ghost btn-sm px-2 text-xs text-neutral-600">{{if $ja}}公開デザインで確認 ↗{{else}}View in site design ↗{{end}}</a>
+             title="{{$.T "article_edit_open_it_with_the_site_theme_2"}}"
+             class="btn btn-ghost btn-sm px-2 text-xs text-neutral-600">{{$.T "article_edit_view_in_site_design"}}</a>
           {{else}}
-          <span id="public-design-hint" class="text-neutral-400">{{if $ja}}下書き保存すると公開デザインで確認できます{{else}}Save a draft to check it in the site design{{end}}</span>
+          <span id="public-design-hint" class="text-neutral-400">{{$.T "article_edit_save_a_draft_to_check_it"}}</span>
           {{end}}
         </div>
         <div id="preview" class="h-[60vh] overflow-y-auto rounded-lg border border-neutral-200 bg-white p-4 lg:h-[65vh] lg:p-6" data-math-root>
@@ -527,9 +511,9 @@
       <span id="offline-save-status-mobile" class="absolute -top-6 right-4 rounded bg-white/95 px-2 py-1 text-xs text-neutral-500" aria-live="polite"></span>
       {{/* 公開中の記事では「公開をやめる（下書きに戻す）」を下のバーに出さない（押し間違えやすいため。画面の下の #unpublish-section だけ）。 */}}
       {{if ne $st "published"}}<button type="button" data-proxy-for="save-button"
-              class="btn btn-secondary btn-md flex-1">{{if $ja}}下書き保存{{else}}Save draft{{end}}</button>{{end}}
+              class="btn btn-secondary btn-md flex-1">{{$.T "btn_save_draft"}}</button>{{end}}
       <button type="button" data-proxy-for="{{if $localOnly}}remote-submit-button{{else}}publish-button{{end}}"
-              class="btn btn-primary btn-md flex-1">{{if $localOnly}}{{if $ja}}公開サーバーへ提出{{else}}Submit to the publish server{{end}}{{else}}{{if $ja}}公開する{{else}}Publish{{end}}{{end}}</button>
+              class="btn btn-primary btn-md flex-1">{{if $localOnly}}{{$.T "remote_sync_modal_submit_to_the_publish_server"}}{{else}}{{$.T "btn_publish"}}{{end}}</button>
     </div>
     {{end}}
   </form>
@@ -539,89 +523,89 @@
   {{if $.AIEnabled}}{{template "ai_modal" $d}}{{template "social_modal" $d}}
   <dialog id="partial-translate-modal" class="ai-modal w-[min(42rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="partial-translate-title">
     <div class="flex items-center justify-between border-b border-neutral-200 px-5 py-3">
-      <h3 id="partial-translate-title" class="font-semibold text-neutral-800">{{if $ja}}AI翻訳・推敲アシスタント{{else}}AI translation & polishing assistant{{end}}</h3>
-      <button type="button" id="partial-translate-close-x" class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">{{if $ja}}閉じる{{else}}Close{{end}}</button>
+      <h3 id="partial-translate-title" class="font-semibold text-neutral-800">{{$.T "article_edit_ai_translation_polishing_assistant"}}</h3>
+      <button type="button" id="partial-translate-close-x" class="btn btn-ghost btn-sm" aria-label="{{$.T "close"}}">{{$.T "close"}}</button>
     </div>
     <div class="p-5 flex flex-col gap-4">
       <div>
-        <label for="partial-translate-input" class="mb-1 block text-xs font-semibold text-neutral-600">{{if $ja}}対象テキスト（未選択時は直接入力できます）{{else}}Target text (type it directly if nothing is selected){{end}}</label>
-        <textarea id="partial-translate-input" rows="4" class="w-full rounded-lg border border-neutral-300 p-2.5 font-mono text-sm leading-relaxed focus:border-zinc-500 focus:outline-none" placeholder="{{if $ja}}翻訳・推敲したい文章を入力または選択してください{{else}}Enter or select the text to translate or polish{{end}}"></textarea>
+        <label for="partial-translate-input" class="mb-1 block text-xs font-semibold text-neutral-600">{{$.T "article_edit_target_text_type_it_directly_if"}}</label>
+        <textarea id="partial-translate-input" rows="4" class="w-full rounded-lg border border-neutral-300 p-2.5 font-mono text-sm leading-relaxed focus:border-zinc-500 focus:outline-none" placeholder="{{$.T "article_edit_enter_or_select_the_text_to"}}"></textarea>
       </div>
 
       <div>
-        <span class="mb-1.5 block text-xs font-semibold text-neutral-600">{{if $ja}}トーン・目的の選択{{else}}Tone and purpose{{end}}</span>
+        <span class="mb-1.5 block text-xs font-semibold text-neutral-600">{{$.T "article_edit_tone_and_purpose"}}</span>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs" id="partial-translate-style-options">
           <label class="flex items-center gap-2 rounded-lg border border-neutral-200 p-2.5 cursor-pointer hover:bg-neutral-50 has-[:checked]:border-zinc-800 has-[:checked]:bg-zinc-50">
             <input type="radio" name="partial-style" value="natural" checked class="text-zinc-800 focus:ring-zinc-600">
             <div>
-              <div class="font-medium text-neutral-800">{{if $ja}}自然な洗練 (Natural Polish){{else}}Natural Polish{{end}}</div>
-              <div class="text-[11px] text-neutral-500">{{if $ja}}原文の意味を保ちつつ自然な表現に洗練{{else}}Refines wording naturally while keeping the meaning{{end}}</div>
+              <div class="font-medium text-neutral-800">{{$.T "article_edit_natural_polish"}}</div>
+              <div class="text-[11px] text-neutral-500">{{$.T "article_edit_refines_wording_naturally_while_keeping_the"}}</div>
             </div>
           </label>
           <label class="flex items-center gap-2 rounded-lg border border-neutral-200 p-2.5 cursor-pointer hover:bg-neutral-50 has-[:checked]:border-zinc-800 has-[:checked]:bg-zinc-50">
             <input type="radio" name="partial-style" value="professional" class="text-zinc-800 focus:ring-zinc-600">
             <div>
-              <div class="font-medium text-neutral-800">{{if $ja}}フォーマル・高品位 (Professional){{else}}Professional{{end}}</div>
-              <div class="text-[11px] text-neutral-500">{{if $ja}}企業や学術向けの格調高いトーン{{else}}A polished tone for business or academic readers{{end}}</div>
+              <div class="font-medium text-neutral-800">{{$.T "article_edit_professional"}}</div>
+              <div class="text-[11px] text-neutral-500">{{$.T "article_edit_a_polished_tone_for_business_or"}}</div>
             </div>
           </label>
           <label class="flex items-center gap-2 rounded-lg border border-neutral-200 p-2.5 cursor-pointer hover:bg-neutral-50 has-[:checked]:border-zinc-800 has-[:checked]:bg-zinc-50">
             <input type="radio" name="partial-style" value="friendly" class="text-zinc-800 focus:ring-zinc-600">
             <div>
-              <div class="font-medium text-neutral-800">{{if $ja}}親しみやすく・平易に (Friendly){{else}}Friendly{{end}}</div>
-              <div class="text-[11px] text-neutral-500">{{if $ja}}ブログや一般読者向けの親しみやすいトーン{{else}}An approachable tone for blogs and general readers{{end}}</div>
+              <div class="font-medium text-neutral-800">{{$.T "article_edit_friendly"}}</div>
+              <div class="text-[11px] text-neutral-500">{{$.T "article_edit_an_approachable_tone_for_blogs_and"}}</div>
             </div>
           </label>
           <label class="flex items-center gap-2 rounded-lg border border-neutral-200 p-2.5 cursor-pointer hover:bg-neutral-50 has-[:checked]:border-zinc-800 has-[:checked]:bg-zinc-50">
             <input type="radio" name="partial-style" value="compelling" class="text-zinc-800 focus:ring-zinc-600">
             <div>
-              <div class="font-medium text-neutral-800">{{if $ja}}魅力的に伝える (Compelling){{else}}Compelling{{end}}</div>
-              <div class="text-[11px] text-neutral-500">{{if $ja}}魅力や熱量を引き出し読者を惹きつけるトーン{{else}}Brings out appeal and energy to draw readers in{{end}}</div>
+              <div class="font-medium text-neutral-800">{{$.T "article_edit_compelling"}}</div>
+              <div class="text-[11px] text-neutral-500">{{$.T "article_edit_brings_out_appeal_and_energy_to"}}</div>
             </div>
           </label>
           <label class="flex items-center gap-2 rounded-lg border border-neutral-200 p-2.5 cursor-pointer hover:bg-neutral-50 has-[:checked]:border-zinc-800 has-[:checked]:bg-zinc-50 sm:col-span-2">
             <input type="radio" name="partial-style" value="concise" class="text-zinc-800 focus:ring-zinc-600">
             <div>
-              <div class="font-medium text-neutral-800">{{if $ja}}簡潔に要約 (Concise){{else}}Concise{{end}}</div>
-              <div class="text-[11px] text-neutral-500">{{if $ja}}不要な修飾を削ぎ落とし要点を明快に伝達{{else}}Cuts unnecessary words and states the point clearly{{end}}</div>
+              <div class="font-medium text-neutral-800">{{$.T "article_edit_concise"}}</div>
+              <div class="text-[11px] text-neutral-500">{{$.T "article_edit_cuts_unnecessary_words_and_states_the"}}</div>
             </div>
           </label>
         </div>
       </div>
 
       <div>
-        <label for="partial-translate-instruction" class="mb-1 block text-xs font-semibold text-neutral-600">{{if $ja}}追加のこだわり指示（任意）{{else}}Additional instructions (optional){{end}}</label>
-        <input type="text" id="partial-translate-instruction" class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-xs focus:border-zinc-500 focus:outline-none" placeholder="{{if $ja}}例: 朝の空気感が伝わる表現で / 専門用語〇〇を主語にして{{else}}e.g. Convey the feel of the morning air / Make term X the subject{{end}}">
+        <label for="partial-translate-instruction" class="mb-1 block text-xs font-semibold text-neutral-600">{{$.T "article_edit_additional_instructions_optional"}}</label>
+        <input type="text" id="partial-translate-instruction" class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-xs focus:border-zinc-500 focus:outline-none" placeholder="{{$.T "article_edit_e_g_convey_the_feel_of"}}">
       </div>
 
       <div id="partial-translate-status" class="text-xs text-neutral-600 hidden py-1" role="status"></div>
     </div>
     <div class="flex items-center justify-end gap-2 border-t border-neutral-200 px-5 py-3">
-      <button type="button" id="partial-translate-cancel" class="btn btn-secondary btn-sm">{{if $ja}}キャンセル{{else}}Cancel{{end}}</button>
-      <button type="button" id="partial-translate-submit" class="btn btn-primary btn-sm">{{if $ja}}意図を反映して置換 / 挿入{{else}}Replace / insert with these settings{{end}}</button>
+      <button type="button" id="partial-translate-cancel" class="btn btn-secondary btn-sm">{{$.T "category_cancel_action"}}</button>
+      <button type="button" id="partial-translate-submit" class="btn btn-primary btn-sm">{{$.T "article_edit_replace_insert_with_these_settings"}}</button>
     </div>
   </dialog>
 
   {{/* 「AI翻訳を実行」「AIで再翻訳」で、すでに入っているタイトル・本文を置き換える前に、差分を見せて確かめる。 */}}
   <dialog id="translate-confirm-modal" class="ai-modal w-[min(64rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="translate-confirm-title">
     <div class="flex items-center justify-between border-b border-neutral-200 px-5 py-3">
-      <h2 id="translate-confirm-title" class="font-semibold text-neutral-800">{{if $ja}}AI翻訳で編集欄を置き換えますか？{{else}}Replace the editor content with the AI translation?{{end}}</h2>
-      <button type="button" data-translate-confirm-cancel class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">{{if $ja}}閉じる{{else}}Close{{end}}</button>
+      <h2 id="translate-confirm-title" class="font-semibold text-neutral-800">{{$.T "article_edit_replace_the_editor_content_with_the"}}</h2>
+      <button type="button" data-translate-confirm-cancel class="btn btn-ghost btn-sm" aria-label="{{$.T "close"}}">{{$.T "close"}}</button>
     </div>
     <div class="max-h-[70vh] overflow-y-auto px-5 py-4">
       <p id="translate-confirm-saved" class="mb-1 text-xs text-neutral-600"></p>
-      <p id="translate-confirm-unsaved" class="mb-1 text-xs font-semibold text-neutral-800" hidden>{{if $ja}}編集欄には、まだ保存していない変更も含まれています。置き換えると、その変更も消えます。{{else}}The editor contains unsaved changes. Replacing will discard them too.{{end}}</p>
-      <p class="mb-3 text-xs text-neutral-500">{{if $ja}}<del class="diff-del">赤の取り消し線</del> は編集欄から消える部分、<ins class="diff-add">緑の下線</ins> はAI翻訳で入る部分です。反映しても、保存するまで記事は変わりません。{{else}}<del class="diff-del">Red strikethrough</del> marks text removed from the editor, and <ins class="diff-add">green underline</ins> marks text added by the AI translation. The article does not change until you save.{{end}}</p>
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{if $ja}}タイトル{{else}}Title{{end}}</div>
+      <p id="translate-confirm-unsaved" class="mb-1 text-xs font-semibold text-neutral-800" hidden>{{$.T "article_edit_the_editor_contains_unsaved_changes_replacing"}}</p>
+      <p class="mb-3 text-xs text-neutral-500">{{$.THtml "article_edit_red_strikethrough_marks_text_removed_from"}}</p>
+      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "col_title"}}</div>
       <div id="translate-confirm-title-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm"></div>
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{if $ja}}抜粋{{else}}Excerpt{{end}}</div>
+      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "offline_draft_field_excerpt"}}</div>
       <div id="translate-confirm-excerpt-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm"></div>
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{if $ja}}本文{{else}}Body{{end}}</div>
+      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "offline_draft_field_body"}}</div>
       <div id="translate-confirm-body-diff" class="diff-view rounded-lg border border-neutral-200 bg-neutral-50 p-3 font-mono text-sm leading-relaxed"></div>
     </div>
     <div class="flex items-center justify-end gap-2 border-t border-neutral-200 px-5 py-3">
-      <button type="button" data-translate-confirm-cancel class="btn btn-secondary btn-sm">{{if $ja}}キャンセル{{else}}Cancel{{end}}</button>
-      <button type="button" id="translate-confirm-apply" class="btn btn-primary btn-sm">{{if $ja}}編集欄に反映{{else}}Apply to editor{{end}}</button>
+      <button type="button" data-translate-confirm-cancel class="btn btn-secondary btn-sm">{{$.T "category_cancel_action"}}</button>
+      <button type="button" id="translate-confirm-apply" class="btn btn-primary btn-sm">{{$.T "article_edit_apply_to_editor"}}</button>
     </div>
   </dialog>
 
@@ -634,43 +618,43 @@
           data-has-featured-image="{{.HasFeaturedImage}}" data-featured-image="{{.FeaturedImage}}">
     <div class="flex items-center justify-between border-b border-neutral-200 px-5 py-3">
       <h2 id="proposal-modal-title" class="font-semibold text-neutral-800">{{.KindLabel}}</h2>
-      <button type="button" data-proposal-close class="btn btn-ghost btn-sm" aria-label="{{if $ja}}閉じる{{else}}Close{{end}}">{{if $ja}}閉じる{{else}}Close{{end}}</button>
+      <button type="button" data-proposal-close class="btn btn-ghost btn-sm" aria-label="{{$.T "close"}}">{{$.T "close"}}</button>
     </div>
     <div class="max-h-[70vh] overflow-y-auto px-5 py-4">
       <dl class="mb-3 grid gap-2 text-xs text-neutral-700 sm:grid-cols-2">
         <div class="rounded-lg border border-neutral-200 bg-white p-2">
-          <dt class="font-semibold text-neutral-800">{{if $ja}}今の保存内容（置き換えられる側）{{else}}Current saved content (to be replaced){{end}}</dt>
-          <dd id="proposal-saved-by">{{if $ja}}{{if eq .SavedBy "不明"}}保存した人: 不明{{else}}{{.SavedBy}}さんが保存{{end}}（最終更新 {{formatTime .SavedAt}}）{{else}}{{if eq .SavedBy "不明"}}Saved by: unknown{{else}}Saved by {{.SavedBy}}{{end}} (last updated {{formatTime .SavedAt}}){{end}}</dd>
+          <dt class="font-semibold text-neutral-800">{{$.T "article_edit_current_saved_content_to_be_replaced"}}</dt>
+          <dd id="proposal-saved-by">{{if .SavedByKnown}}{{$.T "article_edit_saved_by_with_time" .SavedBy (formatTime .SavedAt)}}{{else}}{{$.T "article_edit_saved_by_unknown_with_time" (formatTime .SavedAt)}}{{end}}</dd>
         </div>
         <div class="rounded-lg border border-neutral-200 bg-white p-2">
-          <dt class="font-semibold text-neutral-800">{{if $ja}}変更案{{else}}Proposal{{end}}</dt>
-          <dd id="proposal-proposed-by">{{if $ja}}{{.ProposedBy}}さんがAIアプリから作成（{{formatTime .CreatedAt}}）{{with .SourceTitle}}・原文「{{.}}」{{end}}{{else}}Created by {{.ProposedBy}} from an AI app ({{formatTime .CreatedAt}}){{with .SourceTitle}} · Original: "{{.}}"{{end}}{{end}}</dd>
+          <dt class="font-semibold text-neutral-800">{{$.T "article_edit_proposal"}}</dt>
+          <dd id="proposal-proposed-by">{{if .SourceTitle}}{{$.T "article_edit_proposal_created_by_with_source" .ProposedBy (formatTime .CreatedAt) .SourceTitle}}{{else}}{{$.T "article_edit_proposal_created_by" .ProposedBy (formatTime .CreatedAt)}}{{end}}</dd>
         </div>
       </dl>
       {{if .SourceStatus}}
       {{/* 翻訳の案: どの原文から作られたかを示す。原文が変わった・確かめられないときは、反映する前に警告する（handlers_proposal.go）。 */}}
       <div id="proposal-source-check" class="mb-3 notice text-xs {{if eq .SourceStatus "current"}}notice-neutral{{else}}notice-warn{{end}}"{{if ne .SourceStatus "current"}} role="alert"{{end}}>
         {{if eq .SourceStatus "current"}}
-        <p>{{if $ja}}原文「{{.SourceTitle}}」の今の内容から作られた案です（原文の最終更新 {{formatTime .SourceUpdatedAt}}）。{{else}}This proposal was made from the current content of the original "{{.SourceTitle}}" (original last updated {{formatTime .SourceUpdatedAt}}).{{end}}</p>
+        <p>{{$.T "article_edit_this_proposal_was_made_from_the" .SourceTitle (formatTime .SourceUpdatedAt)}}</p>
         {{else}}
-        <p class="font-semibold">{{if $ja}}{{if eq .SourceStatus "changed"}}注意: 原文が変わっています{{else}}注意: 原文を確かめられませんでした{{end}}{{else}}{{if eq .SourceStatus "changed"}}Note: The original has changed{{else}}Note: The original could not be checked{{end}}{{end}}</p>
-        <p class="mt-1">{{.SourceNote}}{{if $ja}}{{if not .SourceUpdatedAt.IsZero}}（原文の最終更新 {{formatTime .SourceUpdatedAt}}）{{end}}。{{if eq .SourceStatus "changed"}}この案は、今の原文ではなく、案を作ったときの原文を訳したものです。{{else}}今の原文を訳した案かどうかは分かりません。{{end}}{{else}}{{if not .SourceUpdatedAt.IsZero}} (original last updated {{formatTime .SourceUpdatedAt}}){{end}}. {{if eq .SourceStatus "changed"}}This proposal translates the original as it was when the proposal was made, not the current original.{{else}}We cannot tell whether it translates the current original.{{end}}{{end}}</p>
-        <p class="mt-1 font-semibold">{{if $ja}}反映して保存しても、この翻訳は「要更新」のままになります。原文を確かめてから、反映するか判断してください。{{else}}Even after applying and saving, this translation stays "Needs update". Check the original before deciding whether to apply it.{{end}}</p>
+        <p class="font-semibold">{{if eq .SourceStatus "changed"}}{{$.T "article_edit_note_the_original_has_changed"}}{{else}}{{$.T "article_edit_note_the_original_could_not_be_checked"}}{{end}}</p>
+        <p class="mt-1">{{if eq .SourceStatus "changed"}}{{if .SourceUpdatedAt.IsZero}}{{$.T "article_edit_source_note_changed" .SourceNote}}{{else}}{{$.T "article_edit_source_note_changed_with_time" .SourceNote (formatTime .SourceUpdatedAt)}}{{end}}{{else}}{{if .SourceUpdatedAt.IsZero}}{{$.T "article_edit_source_note_unknown" .SourceNote}}{{else}}{{$.T "article_edit_source_note_unknown_with_time" .SourceNote (formatTime .SourceUpdatedAt)}}{{end}}{{end}}</p>
+        <p class="mt-1 font-semibold">{{$.T "article_edit_even_after_applying_and_saving_this"}}</p>
         {{end}}
       </div>
       {{end}}
       {{/* 文字の差分がある案だけ、取り消し線・下線の見方を添える（アイキャッチ画像だけの案には差分の表示が無い）。 */}}
-      <p class="mb-3 text-xs text-neutral-500">{{if or .HasTitle .HasExcerpt .HasBody}}{{if $ja}}<del class="diff-del">赤の取り消し線</del> は今の保存内容から消える部分、<ins class="diff-add">緑の下線</ins> は案で入る部分です。{{else}}<del class="diff-del">Red strikethrough</del> marks text removed from the current saved content, and <ins class="diff-add">green underline</ins> marks text added by the proposal. {{end}}{{end}}{{if $ja}}AIアプリの側で承認しても記事は変わりません。ここで確かめて保存したときだけ記事に入ります。{{else}}Approving in the AI app does not change the article; it changes only when you check and save it here.{{end}}</p>
+      <p class="mb-3 text-xs text-neutral-500">{{if or .HasTitle .HasExcerpt .HasBody}}{{$.THtml "article_edit_proposal_diff_note_and_approval"}}{{else}}{{$.T "article_edit_approving_in_the_ai_app_does"}}{{end}}</p>
       {{if .HasTitle}}
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{if $ja}}タイトル{{else}}Title{{end}}</div>
+      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "col_title"}}</div>
       <div id="proposal-title-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm">{{.TitleDiff}}</div>
       {{end}}
       {{if .HasExcerpt}}
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{if $ja}}抜粋{{else}}Excerpt{{end}}</div>
+      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "offline_draft_field_excerpt"}}</div>
       <div id="proposal-excerpt-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm">{{.ExcerptDiff}}</div>
       {{end}}
       {{if .HasBody}}
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{if $ja}}本文{{else}}Body{{end}}</div>
+      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "offline_draft_field_body"}}</div>
       <div id="proposal-body-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 font-mono text-sm leading-relaxed">{{.BodyDiff}}</div>
       {{end}}
       {{if .HasFeaturedImage}}
@@ -688,7 +672,7 @@
       </div>
       {{end}}
       {{if .Others}}
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{if $ja}}そのほかの変更{{else}}Other changes{{end}}</div>
+      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "article_edit_other_changes"}}</div>
       <ul id="proposal-other-changes" class="mb-2 space-y-1 text-xs text-neutral-700">
         {{range .Others}}<li><span class="font-semibold">{{.Label}}</span>: {{.From}} → {{.To}}</li>{{end}}
       </ul>
@@ -698,15 +682,15 @@
       <textarea id="proposal-content-value" hidden>{{.Content}}</textarea>
     </div>
     <div class="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200 px-5 py-3">
-      <form id="proposal-discard-form" method="post" action="/admin/articles/{{$d.Form.ID}}/proposal/discard" data-confirm="{{if $ja}}この変更案を破棄しますか？記事は変わりません。{{else}}Discard this proposal? The article will not change.{{end}}">
+      <form id="proposal-discard-form" method="post" action="/admin/articles/{{$d.Form.ID}}/proposal/discard" data-confirm="{{$.T "article_edit_discard_this_proposal_the_article_will"}}">
         <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
         <input type="hidden" name="proposal_id" value="{{.ID}}">
-        <button type="submit" id="proposal-discard-btn" class="btn btn-ghost btn-sm">{{if $ja}}案を破棄{{else}}Discard proposal{{end}}</button>
+        <button type="submit" id="proposal-discard-btn" class="btn btn-ghost btn-sm">{{$.T "article_edit_discard_proposal"}}</button>
       </form>
       <div class="flex items-center gap-2">
-        <span class="text-xs text-neutral-500">{{if $ja}}反映しても、保存するまで記事は変わりません。{{else}}The article does not change until you save.{{end}}</span>
-        <button type="button" data-proposal-close class="btn btn-secondary btn-sm">{{if $ja}}閉じる{{else}}Close{{end}}</button>
-        <button type="button" id="proposal-apply-btn" class="btn btn-primary btn-sm">{{if $ja}}編集欄に反映{{else}}Apply to editor{{end}}</button>
+        <span class="text-xs text-neutral-500">{{$.T "article_edit_the_article_does_not_change_until"}}</span>
+        <button type="button" data-proposal-close class="btn btn-secondary btn-sm">{{$.T "close"}}</button>
+        <button type="button" id="proposal-apply-btn" class="btn btn-primary btn-sm">{{$.T "article_edit_apply_to_editor"}}</button>
       </div>
     </div>
   </dialog>
@@ -718,14 +702,14 @@
   <div class="mt-6 grid gap-4 lg:grid-cols-[1fr_24rem]">
     <section id="comments" class="rounded-xl border border-neutral-200 bg-white p-4"
              data-comments-url="/admin/articles/{{$d.Form.ID}}/comments">
-      <h2 class="mb-3 text-sm font-semibold text-neutral-800"> {{if $ja}}校閲・申し送りメモ{{else}}Review notes{{end}} <span class="text-xs font-normal text-neutral-400">{{if $ja}}（公開サイトには表示されません）{{else}}(not shown on the public site){{end}}</span></h2>
+      <h2 class="mb-3 text-sm font-semibold text-neutral-800"> {{$.T "article_edit_review_notes"}} <span class="text-xs font-normal text-neutral-400">{{$.T "article_edit_not_shown_on_the_public_site"}}</span></h2>
       <div id="comment-list" class="max-h-96 overflow-y-auto pr-1">{{template "comment_list" $d.Comments}}</div>
       <form id="comment-form" method="post" action="/admin/articles/{{$d.Form.ID}}/comments" class="mt-3 flex flex-col gap-2">
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-        <label for="comment-content" class="sr-only">{{if $ja}}メモ{{else}}Note{{end}}</label>
-        <textarea id="comment-content" name="content" rows="2" required maxlength="2000" placeholder="{{if $ja}}校閲の依頼・修正の申し送りなど（Ctrl+Enter で送信）{{else}}Review requests, notes on corrections, etc. (Ctrl+Enter to send){{end}}"
+        <label for="comment-content" class="sr-only">{{$.T "article_edit_note"}}</label>
+        <textarea id="comment-content" name="content" rows="2" required maxlength="2000" placeholder="{{$.T "article_edit_review_requests_notes_on_corrections_etc"}}"
                   class="rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none"></textarea>
-        <button type="submit" id="comment-submit" class="btn btn-primary btn-sm self-end">{{if $ja}}送信{{else}}Send{{end}}</button>
+        <button type="submit" id="comment-submit" class="btn btn-primary btn-sm self-end">{{$.T "article_edit_send"}}</button>
       </form>
     </section>
 
@@ -735,10 +719,10 @@
         <div id="attachment-list">{{template "attachment_list" $d.Attachments}}</div>
       </section>
       <section id="revisions" class="rounded-xl border border-neutral-200 bg-white p-4">
-        <h2 class="mb-1 text-sm font-semibold text-neutral-800"> {{if $ja}}リビジョン履歴{{else}}Revision history{{end}}</h2>
-        <p class="mb-3 text-xs text-neutral-500">{{if $ja}}保存・校閲申請・公開のたびに自動で記録されます（最新50件）。過去の版との差分を確認し、復元できます。{{else}}Recorded automatically each time you save, request review, or publish (latest 50). You can compare with past versions and restore them.{{end}}</p>
+        <h2 class="mb-1 text-sm font-semibold text-neutral-800"> {{$.T "revision_modal_revision_history"}}</h2>
+        <p class="mb-3 text-xs text-neutral-500">{{$.T "article_edit_recorded_automatically_each_time_you_save"}}</p>
         <button type="button" id="revision-button" data-revisions-url="/admin/articles/{{$d.Form.ID}}/revisions"
-                class="btn btn-secondary btn-sm">{{if $ja}}履歴を表示{{else}}Show history{{end}}</button>
+                class="btn btn-secondary btn-sm">{{$.T "article_edit_show_history"}}</button>
       </section>
     </div>
   </div>
@@ -750,26 +734,26 @@
        上の「更新して公開」とは分けて画面の下に置き、赤いボタンと確認を付ける（admin.js の data-confirm）。 */}}
   <section id="unpublish-section" class="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white px-4 py-3" aria-labelledby="unpublish-title">
     <div class="min-w-0">
-      <h2 id="unpublish-title" class="text-sm font-semibold text-neutral-800">{{if $ja}}公開をやめる{{else}}Unpublish{{end}}</h2>
-      <p class="mt-0.5 text-xs text-neutral-500">{{if $ja}}サイトから記事を取り下げて下書きに戻します。編集中の内容も保存します。{{if $alsoRemote}}公開サーバーのサイトからも取り下げます。{{end}}{{else}}Takes the article off the site and returns it to a draft. What you are editing is saved too.{{if $alsoRemote}} It is also taken off the publish server's site.{{end}}{{end}}</p>
+      <h2 id="unpublish-title" class="text-sm font-semibold text-neutral-800">{{$.T "article_edit_unpublish"}}</h2>
+      <p class="mt-0.5 text-xs text-neutral-500">{{if $alsoRemote}}{{$.T "article_edit_takes_the_article_off_the_site_and_publish_server"}}{{else}}{{$.T "article_edit_takes_the_article_off_the_site"}}{{end}}</p>
     </div>
     <button type="submit" form="article-form" id="unpublish-button" name="action" value="draft"
-            data-confirm="{{if $ja}}この記事の公開をやめて、下書きに戻しますか？読者には見えなくなります。{{else}}Stop publishing this article and return it to a draft? Readers will no longer see it.{{end}}"
-            data-confirm-ok="{{if $ja}}公開をやめる{{else}}Unpublish{{end}}"
-            class="btn btn-danger btn-md shrink-0">{{if $ja}}公開をやめる（下書きに戻す）{{else}}Unpublish (back to draft){{end}}</button>
+            data-confirm="{{$.T "article_edit_stop_publishing_this_article_and_return"}}"
+            data-confirm-ok="{{$.T "article_edit_unpublish"}}"
+            class="btn btn-danger btn-md shrink-0">{{$.T "article_edit_unpublish_back_to_draft"}}</button>
   </section>
   {{end}}
 
   {{if and (not $d.IsNew) (not $noSave) (ne $st "deleted") (or $d.CanPublish (and (ne $st "published") (ne $st "scheduled")))}}
-  <form method="post" action="/admin/articles/{{$d.Form.ID}}/delete" class="mt-6 text-right" data-confirm="{{if $ja}}この記事をゴミ箱に移動しますか？{{else}}Move this article to the trash?{{end}}">
+  <form method="post" action="/admin/articles/{{$d.Form.ID}}/delete" class="mt-6 text-right" data-confirm="{{$.T "article_edit_move_this_article_to_the_trash"}}">
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-    <button type="submit" class="text-sm text-neutral-400 hover:text-neutral-600">{{if $ja}}ゴミ箱に移動{{else}}Move to trash{{end}}</button>
+    <button type="submit" class="text-sm text-neutral-400 hover:text-neutral-600">{{$.T "article_edit_move_to_trash"}}</button>
   </form>
   {{end}}
 </div>
 {{end}}
 
-{{define "scripts"}}{{$ja := ne .Lang "en"}}{{template "katex_assets"}}{{template "mermaid_assets"}}<script src="{{asset "js/offline_draft.js"}}" defer></script><script src="{{asset "js/editor.js"}}"></script><script src="{{asset "js/social.js"}}"></script>{{if not .Data.ReadOnly}}<script src="{{asset "js/media_picker.js"}}"></script><script src="{{asset "js/gallery_modal.js"}}"></script>{{end}}{{if or .Data.RemoteSync.CanSubmit (and .Data.RemoteSync.CanPublish (eq .FlashKey "remote_publish_conflict"))}}{{template "remote_sync_assets"}}{{end}}
+{{define "scripts"}}{{template "katex_assets"}}{{template "mermaid_assets"}}<script src="{{asset "js/offline_draft.js"}}" defer></script><script src="{{asset "js/editor.js"}}"></script><script src="{{asset "js/social.js"}}"></script>{{if not .Data.ReadOnly}}<script src="{{asset "js/media_picker.js"}}"></script><script src="{{asset "js/gallery_modal.js"}}"></script>{{end}}{{if or .Data.RemoteSync.CanSubmit (and .Data.RemoteSync.CanPublish (eq .FlashKey "remote_publish_conflict"))}}{{template "remote_sync_assets"}}{{end}}
 <script>
 // 「日時を決めて予約」の入力欄は、開いているときだけ送る。「この日時に予約する」以外のボタン（「公開する」など）で
 // 送るときは外し、日時を入れたまま「公開する」を押しても今すぐ公開する。
@@ -793,6 +777,10 @@
   var sourceIdInput = document.getElementById('source-article-id');
   var notifBanner = document.getElementById('translation-notification-banner');
 
+  // 文言の {name} を値に置き換える（置き換える値に $ が入っていてもそのまま入れる）。
+  function fillText(text, vars) {
+    return text.replace(/\{(\w+)\}/g, function (match, name) { return Object.prototype.hasOwnProperty.call(vars, name) ? vars[name] : match; });
+  }
   function showTranslationNotification(msg, isError) {
     if (!notifBanner) return;
     var notifText = document.getElementById('translation-notification-text');
@@ -849,7 +837,7 @@
       insertOrReplaceInTextarea(contentInput, 0, contentInput.value.length, data.markdown);
     }
     clearAppliedProposal();
-    showTranslationNotification('{{if $ja}}AI翻訳を反映しました。内容を確認・修正してから保存してください（保存するまで記事は変わりません）。{{else}}AI translation applied. Check and correct it, then save (the article does not change until you save).{{end}}', false);
+    showTranslationNotification('{{$.T "article_edit_ai_translation_applied_check_and_correct_2"}}', false);
   }
 
   // すでにタイトル・本文が入っている編集欄を AI翻訳で置き換える前に、誰が保存した何がどう変わるかを見せて確かめる。
@@ -861,7 +849,7 @@
   }
   function confirmTranslation(data) {
     if (!translateConfirm) {
-      window.sorusConfirm({ message: '{{if $ja}}編集欄のタイトル・本文をAI翻訳で置き換えます。よろしいですか？（保存するまで記事は変わりません）{{else}}Replace the title and body in the editor with the AI translation? (The article does not change until you save.){{end}}' })
+      window.sorusConfirm({ message: '{{$.T "article_edit_replace_the_title_and_body_in"}}' })
         .then(function (ok) { if (ok) applyTranslation(data); });
       return;
     }
@@ -869,9 +857,9 @@
     var savedBy = articleForm ? articleForm.dataset.savedBy : '';
     var savedByKnown = !!(articleForm && articleForm.dataset.savedByKnown === 'true' && savedBy);
     var savedAt = articleForm ? (articleForm.dataset.savedAt || '') : '';
-    var who = savedByKnown ? {{if $ja}}savedBy + 'さんが保存した内容'{{else}}'content saved by ' + savedBy{{end}} : '{{if $ja}}保存した人: 不明{{else}}saved by: unknown{{end}}';
+    var who = savedByKnown ? fillText('{{$.T "article_edit_content_saved_by"}}', { name: savedBy }) : '{{$.T "article_edit_saved_by_unknown"}}';
     document.getElementById('translate-confirm-saved').textContent =
-      '{{if $ja}}置き換えられる編集欄の内容: {{else}}Editor content to be replaced: {{end}}' + who + (savedAt ? '{{if $ja}}（最終更新 {{else}} (last updated {{end}}' + savedAt + '{{if $ja}}）{{else}}){{end}}' : '{{if $ja}}（まだ保存していない記事）{{else}} (article not saved yet){{end}}');
+      savedAt ? fillText('{{$.T "article_edit_editor_content_to_be_replaced_saved"}}', { who: who, time: savedAt }) : fillText('{{$.T "article_edit_editor_content_to_be_replaced_unsaved"}}', { who: who });
     var dirty = fieldValue('title') !== loadedValues.title || fieldValue('excerpt') !== loadedValues.excerpt ||
       fieldValue('content_markdown') !== loadedValues.content;
     document.getElementById('translate-confirm-unsaved').hidden = !dirty;
@@ -885,7 +873,7 @@
     translateConfirm.querySelectorAll('[data-translate-confirm-cancel]').forEach(function (b) {
       b.addEventListener('click', function () {
         closeTranslateConfirm();
-        showTranslationNotification('{{if $ja}}AI翻訳での置き換えをやめました。編集欄は変わっていません。{{else}}AI translation replacement canceled. The editor has not changed.{{end}}', false);
+        showTranslationNotification('{{$.T "article_edit_ai_translation_replacement_canceled_the_editor"}}', false);
       });
     });
     translateConfirm.addEventListener('cancel', function () { pendingTranslation = null; });
@@ -901,7 +889,7 @@
     if (!sourceId) return;
     var originalText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = '{{if $ja}}翻訳中...{{else}}Translating...{{end}}';
+    btn.textContent = '{{$.T "article_edit_translating"}}';
     var csrf = window.cmsCSRFToken ? window.cmsCSRFToken() : '';
     var currentTitle = fieldValue('title');
     var currentExcerpt = fieldValue('excerpt');
@@ -926,7 +914,7 @@
     .then(function (res) {
       return res.json().then(function (data) {
         if (!res.ok || !data.ok) {
-          throw new Error(data.error || '{{if $ja}}翻訳処理に失敗しました{{else}}Translation failed{{end}}');
+          throw new Error(data.error || '{{$.T "article_edit_translation_failed"}}');
         }
         return data;
       });
@@ -943,13 +931,13 @@
         return;
       }
       if (!data.diff.changed) {
-        showTranslationNotification('{{if $ja}}AI翻訳の結果は、編集欄の内容と同じでした。{{else}}The AI translation is the same as the editor content.{{end}}', false);
+        showTranslationNotification('{{$.T "article_edit_the_ai_translation_is_the_same"}}', false);
         return;
       }
       confirmTranslation(data);
     })
     .catch(function (err) {
-      showTranslationNotification(err.message || '{{if $ja}}翻訳中にエラーが発生しました{{else}}An error occurred while translating{{end}}', true);
+      showTranslationNotification(err.message || '{{$.T "article_edit_an_error_occurred_while_translating"}}', true);
     })
     .finally(function () {
       btn.disabled = false;
@@ -997,12 +985,12 @@
       document.getElementById('proposal-id').value = d.proposalId;
       document.getElementById('proposal-base').value = d.proposalBase;
       document.getElementById('proposal-source').value = d.proposalSource || '';
-      var message = '{{if $ja}}変更案を編集欄に反映しました。内容を確かめて保存すると記事に入ります（保存するまで記事は変わりません）。{{else}}Proposal applied to the editor. Check the content and save to put it in the article (the article does not change until you save).{{end}}';
+      var message = '{{$.T "article_edit_proposal_applied_to_the_editor_check"}}';
       if (d.sourceStatus === 'changed' || d.sourceStatus === 'unknown') {
         // 原文が変わる前の（または確かめられない）翻訳の案。保存しても要更新の印は外れない（handlers_proposal.go）。
         message += d.sourceStatus === 'changed'
-          ? '{{if $ja}}案を作った後に原文が変わっているため、保存してもこの翻訳は「要更新」のままです。{{else}}The original changed after the proposal was made, so this translation stays "Needs update" even after saving.{{end}}'
-          : '{{if $ja}}原文を確かめられなかったため、保存してもこの翻訳は「要更新」のままです。{{else}}The original could not be checked, so this translation stays "Needs update" even after saving.{{end}}';
+          ? '{{$.T "article_edit_the_original_changed_after_the_proposal"}}'
+          : '{{$.T "article_edit_the_original_could_not_be_checked"}}';
       }
       var note = document.getElementById('proposal-applied-note');
       if (note) {
@@ -1138,7 +1126,7 @@
     partialSubmit.addEventListener('click', function () {
       var text = partialInput.value.trim();
       if (!text) {
-        partialStatus.textContent = '{{if $ja}}対象テキストを入力または選択してください。{{else}}Enter or select the target text.{{end}}';
+        partialStatus.textContent = '{{$.T "article_edit_enter_or_select_the_target_text"}}';
         partialStatus.classList.remove('hidden');
         return;
       }
@@ -1160,7 +1148,7 @@
 
       var originalBtnText = partialSubmit.textContent;
       partialSubmit.disabled = true;
-      partialSubmit.textContent = '{{if $ja}}AI翻訳・推敲中...{{else}}AI translating / polishing...{{end}}';
+      partialSubmit.textContent = '{{$.T "article_edit_ai_translating_polishing"}}';
       partialStatus.classList.add('hidden');
 
       abortPendingRequest();
@@ -1190,7 +1178,7 @@
       .then(function (res) {
         return res.json().then(function (data) {
           if (!res.ok || !data.ok) {
-            throw new Error(data.error || '{{if $ja}}処理に失敗しました{{else}}Processing failed{{end}}');
+            throw new Error(data.error || '{{$.T "article_edit_processing_failed"}}');
           }
           return data;
         });
@@ -1223,17 +1211,16 @@
 
         closePartialModal();
 
-        var notifMsg = '{{if $ja}}選択部分のAI翻訳・推敲を反映しました。{{else}}AI translation / polishing of the selection applied.{{end}}';
-        if (data.warning) {
-          notifMsg += '{{if $ja}}（{{else}} ({{end}}' + data.warning + '{{if $ja}}）{{else}}){{end}}';
-        }
+        var notifMsg = data.warning
+          ? fillText('{{$.T "article_edit_ai_translation_polishing_of_the_selection_warning"}}', { warning: data.warning })
+          : '{{$.T "article_edit_ai_translation_polishing_of_the_selection"}}';
         showTranslationNotification(notifMsg, false);
       })
       .catch(function (err) {
         if (err.name === 'AbortError') {
           return;
         }
-        partialStatus.textContent = err.message || '{{if $ja}}通信エラーが発生しました{{else}}A network error occurred{{end}}';
+        partialStatus.textContent = err.message || '{{$.T "article_edit_a_network_error_occurred"}}';
         partialStatus.classList.remove('hidden');
       })
       .finally(function () {

@@ -1,4 +1,4 @@
-{{define "content"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}{{$t := $d.Trend}}{{$canEdit := .User.HasRole "editor" "writer"}}
+{{define "content"}}{{$d := .Data}}{{$t := $d.Trend}}{{$canEdit := .User.HasRole "editor" "writer"}}
 <div class="mx-auto max-w-7xl px-4 py-6">
   <header class="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-neutral-200 pb-5">
     <h1 class="text-xl font-bold text-neutral-900">{{$.T "dashboard"}}</h1>
@@ -14,29 +14,29 @@
   {{/* 新しいサイトの「はじめの3ステップ」（handlers_dashboard.go の onboardingView）。管理者にだけ、3つとも済むまで最上段に出す。
        次にするステップだけを主ボタンにし、済んだステップには「完了」を付ける。 */}}
   <section id="dashboard-onboarding" class="mb-6 rounded-xl border border-zinc-300 bg-white p-4" aria-labelledby="dashboard-onboarding-title">
-    <h2 id="dashboard-onboarding-title" class="text-base font-semibold text-neutral-900">{{if $ja}}サイトを公開するまでの3ステップ{{else}}Three steps to publish your site{{end}}</h2>
+    <h2 id="dashboard-onboarding-title" class="text-base font-semibold text-neutral-900">{{$.T "dashboard_three_steps_to_publish_your_site"}}</h2>
     <ol class="mt-3 grid gap-2 sm:grid-cols-3">
       <li data-onboarding-step="1" data-done="{{.Wrote}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 1}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Wrote}} bg-neutral-50{{end}}"{{if eq $next 1}} aria-current="step"{{end}}>
-        <p class="text-xs font-medium text-neutral-500">{{if $ja}}ステップ 1{{else}}Step 1{{end}}{{if .Wrote}} · <span class="text-emerald-700">{{if $ja}}完了{{else}}Done{{end}}</span>{{end}}</p>
-        <p class="text-sm font-semibold text-neutral-900">{{if $ja}}記事を書く{{else}}Write an article{{end}}</p>
-        {{if not .Wrote}}<p class="text-xs text-neutral-600">{{if $ja}}最初の記事を書いて公開します。{{else}}Write and publish your first article.{{end}}</p>
-        <a href="/admin/articles/new" id="onboarding-write" class="btn {{if eq $next 1}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{if $ja}}記事を書く{{else}}Write an article{{end}}</a>{{end}}
+        <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_1"}}{{if .Wrote}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{end}}</p>
+        <p class="text-sm font-semibold text-neutral-900">{{$.T "dashboard_write_an_article"}}</p>
+        {{if not .Wrote}}<p class="text-xs text-neutral-600">{{$.T "dashboard_write_and_publish_your_first_article"}}</p>
+        <a href="/admin/articles/new" id="onboarding-write" class="btn {{if eq $next 1}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "dashboard_write_an_article"}}</a>{{end}}
       </li>
       <li data-onboarding-step="2" data-done="{{.Destination}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 2}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Destination}} bg-neutral-50{{end}}"{{if eq $next 2}} aria-current="step"{{end}}>
-        <p class="text-xs font-medium text-neutral-500">{{if $ja}}ステップ 2{{else}}Step 2{{end}}{{if .Destination}} · <span class="text-emerald-700">{{if $ja}}完了{{else}}Done{{end}}</span>{{end}}</p>
-        <p class="text-sm font-semibold text-neutral-900">{{if $ja}}公開先を選ぶ{{else}}Choose a destination{{end}}</p>
-        {{if not .Destination}}<p class="text-xs text-neutral-600">{{if $ja}}記事を公開する場所を1つ選びます。{{else}}Choose one place to publish your articles.{{end}}</p>
-        <a href="/admin/publish" id="onboarding-destination" class="btn {{if eq $next 2}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{if $ja}}公開先を選ぶ{{else}}Choose a destination{{end}}</a>{{end}}
+        <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_2"}}{{if .Destination}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{end}}</p>
+        <p class="text-sm font-semibold text-neutral-900">{{$.T "dashboard_choose_a_destination"}}</p>
+        {{if not .Destination}}<p class="text-xs text-neutral-600">{{$.T "dashboard_choose_one_place_to_publish_your"}}</p>
+        <a href="/admin/publish" id="onboarding-destination" class="btn {{if eq $next 2}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "dashboard_choose_a_destination"}}</a>{{end}}
       </li>
       <li data-onboarding-step="3" data-done="{{.Reflected}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 3}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Reflected}} bg-neutral-50{{end}}"{{if eq $next 3}} aria-current="step"{{end}}>
-        <p class="text-xs font-medium text-neutral-500">{{if $ja}}ステップ 3{{else}}Step 3{{end}}{{if .Reflected}} · <span class="text-emerald-700">{{if $ja}}完了{{else}}Done{{end}}</span>{{end}}</p>
-        <p class="text-sm font-semibold text-neutral-900">{{if $ja}}サイトに反映{{else}}Update the site{{end}}</p>
+        <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_3"}}{{if .Reflected}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{end}}</p>
+        <p class="text-sm font-semibold text-neutral-900">{{$.T "dashboard_update_the_site"}}</p>
         {{if not .Reflected}}
-        {{if not .Destination}}<p class="text-xs text-neutral-600">{{if $ja}}公開先を選ぶと、公開した記事をサイトに出せます。{{else}}After you choose a destination, you can put your published articles on the site.{{end}}</p>
-        {{else if .Remote}}<p class="text-xs text-neutral-600">{{if $ja}}記事を公開すると、公開サーバーのサイトに送られます。{{else}}When you publish an article, it is sent to the publish server's site.{{end}}</p>
-        <a href="/admin/articles" id="onboarding-reflect" class="btn {{if eq $next 3}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{if $ja}}記事の一覧へ{{else}}Go to articles{{end}}</a>
-        {{else}}<p class="text-xs text-neutral-600">{{if $ja}}公開した記事を、公開先のサイトに出します。{{else}}Put your published articles on the destination site.{{end}}</p>
-        <a href="/admin/publish" id="onboarding-reflect" class="btn {{if eq $next 3}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{if $ja}}サイトに反映する{{else}}Update the site{{end}}</a>{{end}}
+        {{if not .Destination}}<p class="text-xs text-neutral-600">{{$.T "dashboard_after_you_choose_a_destination_you"}}</p>
+        {{else if .Remote}}<p class="text-xs text-neutral-600">{{$.T "dashboard_when_you_publish_an_article_it"}}</p>
+        <a href="/admin/articles" id="onboarding-reflect" class="btn {{if eq $next 3}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "dashboard_go_to_articles"}}</a>
+        {{else}}<p class="text-xs text-neutral-600">{{$.T "dashboard_put_your_published_articles_on_the"}}</p>
+        <a href="/admin/publish" id="onboarding-reflect" class="btn {{if eq $next 3}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "mcp_action_cms_publish_site"}}</a>{{end}}
         {{end}}
       </li>
     </ol>
@@ -56,13 +56,13 @@
     }
   </style>
   <section id="dashboard-actions" class="mb-6" aria-labelledby="dashboard-actions-title">
-    <h2 id="dashboard-actions-title" class="mb-2 text-base font-semibold text-neutral-900">{{if $ja}}確認・対応が必要な項目{{else}}Action needed{{end}}</h2>
+    <h2 id="dashboard-actions-title" class="mb-2 text-base font-semibold text-neutral-900">{{$.T "dashboard_action_needed"}}</h2>
     <div class="flex flex-col gap-2">
       {{if .Desktop}}<div id="update-banner" class="empty:hidden" data-desktop-part="/admin/update/banner"></div>{{end}}
       {{if $d.BackupAttention}}<div id="backup-status-panel" class="empty:hidden" data-desktop-part="/admin/backup/status"></div>{{end}}
       {{if $d.PublishAttention}}
       <div id="dashboard-publish-action">
-        {{if $d.PublishPending}}<p class="mb-1 text-sm text-neutral-600">{{if $ja}}まだサイトに反映していない変更があります。{{else}}Some changes still need to be published to your site.{{end}}</p>{{end}}
+        {{if $d.PublishPending}}<p class="mb-1 text-sm text-neutral-600">{{$.T "dashboard_some_changes_still_need_to_be"}}</p>{{end}}
         <div id="publish-panel" class="empty:hidden" data-publish-panel="/admin/publish/panel"></div>
       </div>
       {{end}}
@@ -71,20 +71,20 @@
       <ul id="article-status" class="flex flex-wrap gap-2">
         {{if $d.Reviews}}
         <li><a href="/admin/articles?status=review" class="btn btn-secondary btn-sm gap-2">
-          <span>{{if $ja}}校閲待ちの記事{{else}}Articles awaiting review{{end}}</span>
-          <span class="font-semibold tabular-nums">{{$d.Reviews}}{{if $ja}}件{{end}}</span>
+          <span>{{$.T "dashboard_articles_awaiting_review"}}</span>
+          <span class="font-semibold tabular-nums">{{$.T "dashboard_item_count" $d.Reviews}}</span>
         </a></li>
         {{end}}
         {{if $d.Drafts}}
         <li><a href="/admin/articles?status=draft" class="btn btn-secondary btn-sm gap-2">
-          <span>{{if $ja}}書きかけの下書き{{else}}Unfinished drafts{{end}}</span>
-          <span class="font-semibold tabular-nums">{{$d.Drafts}}{{if $ja}}件{{end}}</span>
+          <span>{{$.T "dashboard_unfinished_drafts"}}</span>
+          <span class="font-semibold tabular-nums">{{$.T "dashboard_item_count" $d.Drafts}}</span>
         </a></li>
         {{end}}
         {{if $d.Scheduled}}
         <li><a href="/admin/articles?status=scheduled" class="btn btn-secondary btn-sm gap-2">
-          <span>{{if $ja}}公開予約中{{else}}Scheduled to publish{{end}}</span>
-          <span class="font-semibold tabular-nums">{{$d.Scheduled}}{{if $ja}}件{{end}}</span>
+          <span>{{$.T "dashboard_scheduled_to_publish"}}</span>
+          <span class="font-semibold tabular-nums">{{$.T "dashboard_item_count" $d.Scheduled}}</span>
         </a></li>
         {{end}}
       </ul>
@@ -107,7 +107,7 @@
       <div class="min-w-0">
         <h2 id="analytics-title" class="text-xl font-semibold text-neutral-900">{{$.T "analytics_title"}}</h2>
         <div class="mt-1 flex flex-wrap items-baseline gap-x-3">
-          <p id="analytics-period" class="text-xs font-medium text-neutral-700">{{if $ja}}直近 {{$days}} 日{{else}}Last {{$days}} days{{end}}</p>
+          <p id="analytics-period" class="text-xs font-medium text-neutral-700">{{$.T "dashboard_last"}} {{$days}} {{$.T "dashboard_days"}}</p>
           {{if $a.Measurable}}<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">{{$.T $a.SourceLabel}}</p>{{end}}
         </div>
       </div>
@@ -150,7 +150,7 @@
       <div class="pv-chart-wrap relative mx-auto mt-3 max-w-4xl">
         <svg class="pv-chart block h-auto w-full" viewBox="0 0 {{$t.Width}} {{$t.Height}}" role="img"
              aria-labelledby="pv-trend-title pv-trend-desc">
-          <desc id="pv-trend-desc">{{if $ja}}{{$t.FirstLabel}}から{{$t.LastLabel}}までの日別PV。下の表でも確認できます。{{else}}Daily page views from {{$t.FirstLabel}} to {{$t.LastLabel}}. The data is also available in the table below.{{end}}</desc>
+          <desc id="pv-trend-desc">{{$.T "dashboard_pv_trend_desc" $t.FirstLabel $t.LastLabel}}</desc>
           {{range $t.Grid}}
           <line class="chart-grid" x1="{{$t.PlotLeft}}" x2="{{$t.PlotRight}}" y1="{{.Y}}" y2="{{.Y}}"></line>
           <text class="chart-tick" x="{{$t.PlotLeft}}" y="{{.Y}}" dx="-6" dy="4" text-anchor="end">{{.Label}}</text>
@@ -160,14 +160,14 @@
           {{range $t.Bars}}
           <g class="chart-bar{{if .IsToday}} is-today{{end}}" tabindex="0" data-date="{{.Date}}" data-views="{{formatCount .Views}}"
              data-visitors="{{formatCount .Unique}}" data-x="{{.TooltipX}}" data-y="{{.TooltipY}}"
-             aria-label="{{if $ja}}{{.Date}} PV {{.Views}}・訪問者 {{.Unique}}{{else}}{{.Date}} PV {{.Views}}, visitors {{.Unique}}{{end}}">
+             aria-label="{{.Date}} PV {{.Views}}{{$.T "dashboard_visitors"}} {{.Unique}}">
             <rect class="chart-hit" x="{{.HitX}}" y="{{$t.PlotTop}}" width="{{.HitWidth}}" height="{{$t.PlotHeight}}"></rect>
             {{with .Path}}<path class="chart-mark" d="{{.}}"></path>{{end}}
             {{if .IsMaxValue}}<text class="chart-value" x="{{.TooltipX}}" y="{{.TooltipY}}" dy="-6" text-anchor="middle">{{formatCount .Views}}</text>{{end}}
           </g>
           {{end}}
           <text class="chart-tick" x="{{$t.PlotLeft}}" y="{{$t.BaselineY}}" dy="18">{{$t.FirstLabel}}</text>
-          <text class="chart-tick" x="{{$t.PlotRight}}" y="{{$t.BaselineY}}" dy="18" text-anchor="end">{{if $ja}}今日（{{$t.LastLabel}}）{{else}}Today ({{$t.LastLabel}}){{end}}</text>
+          <text class="chart-tick" x="{{$t.PlotRight}}" y="{{$t.BaselineY}}" dy="18" text-anchor="end">{{$.T "dashboard_today_with_date" $t.LastLabel}}</text>
         </svg>
         <div id="pv-tooltip" class="chart-tooltip" role="status" hidden></div>
         {{if $t.Empty}}
@@ -185,7 +185,7 @@
                 <th scope="col" class="py-1 pr-3 font-medium">{{$.T "date_in_zone" $d.TimeZone}}</th>
                 <th scope="col" class="py-1 pr-3 text-right font-medium">{{$.T "pv"}}</th>
                 <th scope="col" class="py-1 pr-3 text-right font-medium">{{$.T "visitors"}}</th>
-                <th scope="col" class="py-1 text-right font-medium">{{if $ja}}1人あたりの閲覧数{{else}}Views / visitor{{end}}</th>
+                <th scope="col" class="py-1 text-right font-medium">{{$.T "dashboard_views_visitor"}}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-neutral-100 tabular-nums">
@@ -239,13 +239,13 @@
             <div class="min-w-0 flex-1">
               {{/* 公開中なら公開ページ（新しいタブ）、未公開なら編集画面（編集できなければ閲覧画面）へ。記事と照合できなかったページは、
                    出どころ（公開サーバーなど）が付けたタイトルがあればそれ、無ければパスを出す（タイトルのときはパスを下に添える）。 */}}
-              {{if .PublicURL}}<a href="{{.PublicURL}}" target="_blank" rel="noopener" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600 [overflow-wrap:anywhere]">{{if or .ID .Title}}{{.Title}}{{else if eq .Path "/"}}{{$.T "analytics_home_page"}}{{else}}{{.Path}}{{end}}<span aria-hidden="true" class="ml-1 text-xs text-neutral-400">↗</span><span class="sr-only">{{if $ja}}（公開ページを新しいタブで開きます）{{else}} (opens the public page in a new tab){{end}}</span></a>
+              {{if .PublicURL}}<a href="{{.PublicURL}}" target="_blank" rel="noopener" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600 [overflow-wrap:anywhere]">{{if or .ID .Title}}{{.Title}}{{else if eq .Path "/"}}{{$.T "analytics_home_page"}}{{else}}{{.Path}}{{end}}<span aria-hidden="true" class="ml-1 text-xs text-neutral-400">↗</span><span class="sr-only">{{$.T "dashboard_opens_the_public_page_in_a"}}</span></a>
               {{else}}<a href="{{if $canEdit}}/admin/articles/{{.ID}}/edit{{else}}/admin/articles/{{.ID}}{{end}}" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600">{{.Title}}</a>{{end}}
               <p class="mt-0.5 text-xs text-neutral-500 tabular-nums">
-                <span class="font-semibold text-neutral-700">{{formatCount .Views}}</span> PV{{if and .ID (not .PublicURL)}}{{if $ja}}・未公開{{else}}, Not public{{end}}{{end}}{{if and (not .ID) .Title}}{{if $ja}}・{{else}}, {{end}}<span class="popular-path [overflow-wrap:anywhere]">{{.Path}}</span>{{end}}
+                <span class="font-semibold text-neutral-700">{{formatCount .Views}}</span> PV{{if and .ID (not .PublicURL)}}{{$.T "dashboard_not_public"}}{{end}}{{if and (not .ID) .Title}}{{$.T "dashboard_title_path_separator"}}<span class="popular-path [overflow-wrap:anywhere]">{{.Path}}</span>{{end}}
               </p>
             </div>
-            {{if and $canEdit .ID}}<a href="/admin/articles/{{.ID}}/edit" class="popular-edit btn btn-secondary btn-sm shrink-0" aria-label="{{if $ja}}{{.Title}} を編集{{else}}Edit {{.Title}}{{end}}">{{if $ja}}編集{{else}}Edit{{end}}</a>{{end}}
+            {{if and $canEdit .ID}}<a href="/admin/articles/{{.ID}}/edit" class="popular-edit btn btn-secondary btn-sm shrink-0" aria-label="{{$.T "dashboard_edit_title" .Title}}">{{$.T "category_edit_action"}}</a>{{end}}
           </li>
           {{end}}
         </ol>

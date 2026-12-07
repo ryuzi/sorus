@@ -1,10 +1,10 @@
 {{define "settings_subnav"}}
 {{/* 設定の左メニュー。項目名は各画面の見出し（<h1>）・設定の入口と同じにする（admin_ux_redesign_spec.md §2-5）。 */}}
-{{if .User}}{{$ja := ne .Lang "en"}}
+{{if .User}}
 <nav class="admin-settings-sidebar md:sticky md:top-20 self-start rounded-xl border border-neutral-200 bg-white p-2 shadow-sm" aria-label="{{.T "settings"}}">
   <div class="flex flex-col gap-3">
     <div>
-      <div class="px-3 py-1 text-xs font-semibold text-neutral-400">{{if $ja}}基本設定{{else}}General{{end}}</div>
+      <div class="px-3 py-1 text-xs font-semibold text-neutral-400">{{$.T "settings_nav_general"}}</div>
       <ul class="flex flex-col gap-1">
         {{if .User.HasRole "admin"}}
         <li><a class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/settings/general"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/settings/general"{{if .AtPath "/admin/settings/general"}} aria-current="page"{{end}}>{{.T "settings_nav_general"}}</a></li>
@@ -24,7 +24,7 @@
     </div>
     {{if .User.HasRole "admin" "editor"}}
     <div>
-      <div class="px-3 py-1 text-xs font-semibold text-neutral-400">{{if $ja}}コンテンツ{{else}}Content{{end}}</div>
+      <div class="px-3 py-1 text-xs font-semibold text-neutral-400">{{$.T "settings_subnav_content"}}</div>
       <ul class="flex flex-col gap-1">
         <li><a class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/settings/categories"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/settings/categories"{{if .AtPath "/admin/settings/categories"}} aria-current="page"{{end}}>{{.T "categories"}}</a></li>
       </ul>
@@ -32,7 +32,7 @@
     {{end}}
     {{if .User.HasRole "admin"}}
     <div>
-      <div class="px-3 py-1 text-xs font-semibold text-neutral-400">{{if $ja}}管理{{else}}Administration{{end}}</div>
+      <div class="px-3 py-1 text-xs font-semibold text-neutral-400">{{$.T "settings_subnav_administration"}}</div>
       <ul class="flex flex-col gap-1">
         <li><a class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/settings/backup"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/settings/backup"{{if .AtPath "/admin/settings/backup"}} aria-current="page"{{end}}>{{.T "settings_nav_backup"}}</a></li>
         <li><a class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/settings/migration" "/admin/import" "/admin/import/preview" "/admin/import/run"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/settings/migration"{{if .AtPath "/admin/settings/migration" "/admin/import" "/admin/import/preview" "/admin/import/run"}} aria-current="page"{{end}}>{{.T "settings_nav_migration"}}</a></li>

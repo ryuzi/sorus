@@ -34,7 +34,7 @@ func TestAdminDelegatedAttributes(t *testing.T) {
 	expectAll(t, "users.html", users, `id="add-user-open" data-dialog-open="add-user-modal"`, `data-dialog-open="password-modal-{{.ID}}"`,
 		`data-dialog-open="reassign-modal-{{.ID}}"`, "data-dialog-close", "<noscript>",
 		// 権限は選ぶだけでは変えず、「変更」を押して保存する。管理者にする・外すときは確認を挟む。
-		"data-confirm-enter=", "data-confirm-leave=", `aria-label="{{if $ja}}{{.Username}} の権限を変更`)
+		"data-confirm-enter=", "data-confirm-leave=", `aria-label="{{$.T "users_change_role_for" .Username}}"`)
 	expectAll(t, "media.html", readTemplate(t, "admin", "media.html"), `name="sort" data-auto-submit`, "<noscript>")
 	expectAll(t, "settings_backup.html", readTemplate(t, "admin", "settings_backup.html"), "data-submit-lock", "<noscript>")
 	expectAll(t, "setup.html", readTemplate(t, "admin", "setup.html"), "data-submit-lock", "<noscript>")

@@ -413,8 +413,6 @@ func checkedOutHere(p SyncPendingArticle, me, mine string) bool {
 
 // manuscriptRow は manuscripts.html の1件（manuscript_inbox_item）に渡す、記事・ページ・画面のデータの組。
 type manuscriptRow struct {
-	// Lang はページの表示言語（部品の中で {{$ja := ne .Lang "en"}} として使う）。
-	Lang string
 	Item inboxItem
 	Page page
 	Data inboxData
@@ -423,7 +421,7 @@ type manuscriptRow struct {
 // ManuscriptRow は「届いた原稿」の1件 it を、テンプレートの部品に渡す形にする。
 func (p page) ManuscriptRow(it inboxItem) manuscriptRow {
 	d, _ := p.Data.(inboxData)
-	return manuscriptRow{Lang: p.Lang, Item: it, Page: p, Data: d}
+	return manuscriptRow{Item: it, Page: p, Data: d}
 }
 
 // manuscriptProposalData は manuscript_proposal.html（公開サーバーの記事に届いた AI アプリの変更案の差分の画面）に渡すデータ。

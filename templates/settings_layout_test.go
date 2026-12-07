@@ -83,10 +83,18 @@ func TestSettingsSubnavStructure(t *testing.T) {
 	content := string(data)
 
 	// Verify group headings
-	requiredGroups := []string{"基本設定", "コンテンツ", "管理"}
-	for _, grp := range requiredGroups {
-		if !strings.Contains(content, grp) {
-			t.Errorf("subnav missing required group heading %q", grp)
+	// 見出しは辞書のキーで引く。日本語の文言は辞書の値で確かめる。
+	requiredGroups := map[string]string{
+		"settings_nav_general":           "基本設定",
+		"settings_subnav_content":        "コンテンツ",
+		"settings_subnav_administration": "管理",
+	}
+	for key, heading := range requiredGroups {
+		if !strings.Contains(content, `"`+key+`"`) {
+			t.Errorf("subnav missing required group heading key %q", key)
+		}
+		if got := i18n.Translate("ja", key); got != heading {
+			t.Errorf("group heading %q is %q in Japanese, want %q", key, got, heading)
 		}
 	}
 
@@ -305,7 +313,12 @@ func TestAdminScriptsUseSharedCommon(t *testing.T) {
 // 公開サーバーの画面は接続・参加・招待・詳細設定に絞り、閲覧制限・メンテナンス表示は「サイト運用」へ移す（§2-6）。
 func TestRemoteAndOperationsSeparated(t *testing.T) {
 	remote := readTemplate(t, "admin", "settings_remote.html")
-	expectAll(t, "settings_remote.html", remote, `id="remote-join-form"`, `data-remote-invites`, `id="remote-advanced"`, `href="/admin/settings/operations"`)
+	expectAll(t, "settings_remote.html", remote, `id="remote-join-form"`, `data-remote-invites`, `id="remote-advanced"`, `.THtml "settings_remote_ops_note"`)
+	for _, lang := range []string{"ja", "en"} {
+		if note := string(i18n.TranslateHTML(lang, "settings_remote_ops_note")); !strings.Contains(note, `href="/admin/settings/operations"`) {
+			t.Errorf("settings_remote_ops_note (%s) must link to /admin/settings/operations: %q", lang, note)
+		}
+	}
 	expectNone(t, "settings_remote.html", remote, `id="remote-site-access"`, `id="remote-maintenance"`, `remote_pending_panel`, `site_access.js`, `site-access.js`, `remote_maintenance.js`)
 
 	ops := readTemplate(t, "admin", "settings_operations.html")
@@ -325,7 +338,14 @@ func TestRemoteAndOperationsSeparated(t *testing.T) {
 func TestShowAuthorDescription(t *testing.T) {
 	general := readTemplate(t, "admin", "settings_general.html")
 	expectNone(t, "settings_general.html", general, "研究室", "組織名")
-	expectAll(t, "settings_general.html", general, "サイト名による公式発信", "構造化データの著者にもサイト名")
+	// 文言は辞書のキーで引く。日本語の文言は辞書の値で確かめる。
+	expectAll(t, "settings_general.html", general, `{{$.T "settings_general_when_unchecked_author_names_are_hidden"}}`)
+	ja := i18n.Translate("ja", "settings_general_when_unchecked_author_names_are_hidden")
+	for _, want := range []string{"サイト名による公式発信", "構造化データの著者にもサイト名"} {
+		if !strings.Contains(ja, want) {
+			t.Errorf("show-author description %q missing %q", ja, want)
+		}
+	}
 }
 
 // AI設定はプロバイダーごとにキーを保存でき、メインAI・翻訳AIを選べる。記事エディタでも使うAIを切り替えられる（§2-7）。
@@ -349,9 +369,10 @@ func TestMCPPageLayers(t *testing.T) {
 	mcp := readTemplate(t, "admin", "mcp_tokens.html")
 	expectAll(t, "mcp_tokens.html", mcp,
 		`id="mcp-intro"`, `id="mcp-connect-oauth"`, `id="mcp-connect-local"`,
-		"アプリ版（ローカル）での接続", "Web・公開サーバーでの接続", "OAuth 2.1",
-		`href="https://sorus.app/ops-mcp"`, "SORUS Docs",
-		"ChatGPT / Claude / Gemini / Perplexity",
+		`{{$.T "mcp_tokens_connect_to_the_desktop_app_local"}}`, `{{$.T "mcp_tokens_connect_via_the_web_or_a"}}`,
+		`{{$.T "mcp_tokens_connect_web_and_mobile_ai_apps"}}`,
+		`{{$.THtml "mcp_tokens_see_sorus_docs_for_setup_instructions" "https://sorus.app/ops-mcp"}}`,
+		`{{$.T "mcp_tokens_connecting_chatgpt_claude_gemini_perplexity_or"}}`,
 		`href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer"`,
 		`href="https://claude.ai/" target="_blank" rel="noopener noreferrer"`,
 		`id="oauth-apps"`, `{{range $d.OAuthApps}}`, `{{.ClientName}}`, `action="/admin/settings/mcp/oauth/{{.ID}}/revoke"`,
@@ -361,10 +382,41 @@ func TestMCPPageLayers(t *testing.T) {
 	)
 	expectNone(t, "mcp_tokens.html", mcp, "開発者・エンジニア向け設定", "Settings for developers and engineers", "Skywork")
 	expectAll(t, "mcp_tokens.html", mcp,
-		"この PC 専用の接続URL（ローカル）", "URL for this PC only (local)",
-		"どこからでも使える接続URL（公開サーバー）", "URL that works from anywhere (public server)",
+		`{{$.T "mcp_tokens_url_for_this_pc_only_local"}}`, `{{$.T "mcp_tokens_url_that_works_from_anywhere_public"}}`,
 		`id="mcp-endpoint-remote"`,
 	)
+	// 画面の文言は辞書の値で確かめる（テンプレートには日本語・英語の文言を直接書かない）。
+	for lang, wants := range map[string]map[string]string{
+		"ja": {
+			"mcp_tokens_connect_to_the_desktop_app_local":               "アプリ版（ローカル）での接続",
+			"mcp_tokens_connect_via_the_web_or_a":                       "Web・公開サーバーでの接続",
+			"mcp_tokens_connect_web_and_mobile_ai_apps":                 "OAuth 2.1",
+			"mcp_tokens_connecting_chatgpt_claude_gemini_perplexity_or": "ChatGPT / Claude / Gemini / Perplexity",
+			"mcp_tokens_url_for_this_pc_only_local":                     "この PC 専用の接続URL（ローカル）",
+			"mcp_tokens_url_that_works_from_anywhere_public":            "どこからでも使える接続URL（公開サーバー）",
+			"mcp_tokens_see_sorus_docs_for_setup_instructions":          "SORUS Docs",
+		},
+		"en": {
+			"mcp_tokens_connect_to_the_desktop_app_local":               "Connect to the desktop app (local)",
+			"mcp_tokens_connect_via_the_web_or_a":                       "Connect via the web or a publish server",
+			"mcp_tokens_connect_web_and_mobile_ai_apps":                 "OAuth 2.1",
+			"mcp_tokens_connecting_chatgpt_claude_gemini_perplexity_or": "ChatGPT / Claude / Gemini / Perplexity",
+			"mcp_tokens_url_for_this_pc_only_local":                     "URL for this PC only (local)",
+			"mcp_tokens_url_that_works_from_anywhere_public":            "URL that works from anywhere (publish server)",
+			"mcp_tokens_see_sorus_docs_for_setup_instructions":          "SORUS Docs",
+		},
+	} {
+		for key, want := range wants {
+			if got := string(i18n.TranslateHTML(lang, key, "https://sorus.app/ops-mcp")); !strings.Contains(got, want) {
+				t.Errorf("%s %q = %q, want it to contain %q", lang, key, got, want)
+			}
+		}
+	}
+	for _, lang := range []string{"ja", "en"} {
+		if got := string(i18n.TranslateHTML(lang, "mcp_tokens_see_sorus_docs_for_setup_instructions", "https://sorus.app/ops-mcp")); !strings.Contains(got, `href="https://sorus.app/ops-mcp"`) {
+			t.Errorf("%s SORUS Docs link must point to https://sorus.app/ops-mcp: %q", lang, got)
+		}
+	}
 	expectNone(t, "mcp_tokens.html", mcp, `href="#mcp-developer"`, `id="mcp-setup"`, `id="snippet-codex"`, `data-mcp-url-switch`, "<script>", "onclick=")
 	js := readTemplate(t, "..", "static", "js", "mcp_tokens.js")
 	expectAll(t, "mcp_tokens.js", js, "localDialog.showModal()", "dialog.showModal()")
@@ -416,7 +468,10 @@ func TestSettingsPagesUseHelpTips(t *testing.T) {
 			}
 		}
 		// 「?」の名前（$help）を、その画面で表示言語に合わせて用意している。
-		expectAll(t, name, content, `{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}`)
+		if !strings.Contains(content, `{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}`) &&
+			!strings.Contains(content, `{{$help := $.T "help_show"}}`) {
+			t.Errorf("%s does not prepare the language-aware $help name", name)
+		}
 	}
 
 	// 項目の下に並んでいた長い説明の段落は残さない。
@@ -442,9 +497,19 @@ func TestMultilingualToggleUI(t *testing.T) {
 		`<div id="site-name-en-field"{{if not $.MultilingualEnabled}} hidden{{end}}>`,
 		"enField.hidden = !multi.checked",
 		// 公開サイトの多言語対応と管理画面の表示言語は別の設定であることを、ラベルと「?」で伝える（admin_ux_and_desktop_polish_spec.md §1-3）。
-		"公開サイトの多言語対応（英語ページ /en/ を使う）", "Multilingual public site (use English pages at /en/)",
-		"右上のアカウントメニュー", "account menu in the top right",
+		`{{$.T "settings_general_multilingual_public_site_use_english_pages"}}`, `{{$.T "settings_general_this_does_not_change_the_language"}}`,
 	)
+	for lang, wants := range map[string][]string{
+		"ja": {"公開サイトの多言語対応（英語ページ /en/ を使う）", "右上のアカウントメニュー"},
+		"en": {"Multilingual public site (use English pages at /en/)", "account menu in the top right"},
+	} {
+		got := i18n.Translate(lang, "settings_general_multilingual_public_site_use_english_pages") + i18n.Translate(lang, "settings_general_this_does_not_change_the_language")
+		for _, want := range wants {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s multilingual label text %q missing %q", lang, got, want)
+			}
+		}
+	}
 	expectNone(t, "settings_general.html", general, "多言語対応（英語ページ・翻訳機能）を有効にする")
 	if i, j := strings.Index(general, `id="site-name-en-field"`), strings.Index(general, `name="site_name_en"`); i < 0 || j < i {
 		t.Errorf("settings_general.html: the English site name must be inside #site-name-en-field")

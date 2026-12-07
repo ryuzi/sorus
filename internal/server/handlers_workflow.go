@@ -42,8 +42,8 @@ type commentView struct {
 type commentListData struct {
 	ArticleID string
 	Comments  []commentView
-	// Lang は管理画面の表示言語。
-	Lang string
+	// Translator は管理画面の表示言語（Lang）と {{.T}}・{{.THtml}}。
+	i18n.Translator
 }
 
 // isAsync は fetch（JSON を受け付ける）または HTMX からの要求かを返す。フォーム送信と応答の形を分ける。
@@ -554,7 +554,7 @@ func (s *Server) insertComment(c echo.Context, articleID, userID, content string
 // commentList は記事の内部コメントを古い順に返す。
 // 同じミリ秒のコメントは書いた順（rowid）に並べる。ID はランダムなので順序に使えない。
 func (s *Server) commentList(c echo.Context, articleID string) (commentListData, error) {
-	data := commentListData{ArticleID: articleID, Comments: []commentView{}, Lang: string(language(c))}
+	data := commentListData{ArticleID: articleID, Comments: []commentView{}, Translator: i18n.Translator{Lang: string(language(c))}}
 	err := s.db.SelectContext(c.Request().Context(), &data.Comments, `SELECT cm.id, cm.user_id, cm.content, cm.created_at,
 			COALESCE(NULLIF(u.display_name, ''), u.username, '') AS user_name, COALESCE(u.role, '') AS user_role
 		FROM article_comments cm

@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"html/template"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -211,7 +212,8 @@ func TestPublishCloudflareWorkersSettings(t *testing.T) {
 
 	c.useEnglish()
 	page = c.get("/admin/publish").Body
-	expectContains(t, page, "Cloudflare Workers", `"Account" / "Workers Scripts" / "Edit"`)
+	// 英語の文言は T が HTML エスケープして出す（" は &#34;）。
+	expectContains(t, page, "Cloudflare Workers", template.HTMLEscapeString(`"Account" / "Workers Scripts" / "Edit"`))
 	expectNotContainsAny(t, "publish page (en)", page, "Recommended", "currently recommended")
 }
 

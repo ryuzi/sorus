@@ -1,9 +1,9 @@
-{{define "mcp_actions"}}{{$d := .Data}}{{$help := "Show help"}}{{if ne .Lang "en"}}{{$help = "説明を表示"}}{{end}}
+{{define "mcp_actions"}}{{$d := .Data}}
 {{/* 「AI アプリに任せる操作」（ai-editing.md E1）。読者に見える状態を変える MCP の道具は既定ですべてオフで、管理者が道具ごとに
      オンにできる。1行に1つの操作（平易な名前と1行の危険の説明）。管理者にだけ出す（handlers_mcp.go の ReaderActions）。
      JS が無くても、チェックして保存するだけで完結する。 */}}
 <section id="mcp-actions" class="mb-6 rounded-xl border border-neutral-200 bg-white p-5 shadow-sm" aria-labelledby="mcp-actions-title">
-  <h2 id="mcp-actions-title" class="flex items-center text-sm font-semibold text-neutral-800">{{.T "mcp_actions_title"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{.T "mcp_actions_help_roles"}}</span><span>{{.T "mcp_actions_help_drafts"}}</span><span>{{.T "mcp_actions_help_reconnect"}}</span></span></span></h2>
+  <h2 id="mcp-actions-title" class="flex items-center text-sm font-semibold text-neutral-800">{{.T "mcp_actions_title"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{.T "help_show"}}">?</button><span class="help-tip-pop" hidden><span>{{.T "mcp_actions_help_roles"}}</span><span>{{.T "mcp_actions_help_drafts"}}</span><span>{{.T "mcp_actions_help_reconnect"}}</span></span></span></h2>
   <p class="mt-1 text-xs text-neutral-600">{{.T "mcp_actions_desc"}}</p>
   <form id="mcp-actions-form" method="post" action="/admin/settings/mcp/actions" class="mt-3">
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">

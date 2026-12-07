@@ -1,13 +1,13 @@
-{{define "content"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}
+{{define "content"}}{{$d := .Data}}{{$help := $.T "help_show"}}
 <div class="mx-auto max-w-7xl px-4 py-6">
   <div class="grid gap-6 md:grid-cols-[15rem_minmax(0,1fr)]">
     {{template "settings_subnav" $}}
     <div class="min-w-0">
   {{template "ai_tabs" $}}
   <p id="mcp-description" class="mb-5 text-sm text-neutral-600">
-    {{$.T "mcp_description"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}AI アプリは、連携を許可した（APIトークンを発行した）あなたの権限（<strong>{{$.T (roleKey $d.Role)}}</strong>）で動作します。{{else}}AI apps act with the permissions of you, the person who allowed the connection or issued the API token (<strong>{{$.T (roleKey $d.Role)}}</strong>).{{end}}</span><span>{{if $ja}}MCP（Model Context Protocol）は、AI アプリが外部のサービスを使うための共通の仕組みです。{{else}}MCP (Model Context Protocol) is a common way for AI apps to use external services.{{end}}</span></span></span>
+    {{$.T "mcp_description"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.THtml "mcp_tokens_ai_apps_act_with_the_permissions_2" ($.T (roleKey $d.Role))}}</span><span>{{$.T "mcp_tokens_mcp_model_context_protocol_is_a"}}</span></span></span>
   </p>
-  <p class="mb-5 text-sm text-neutral-600">{{if $ja}}アプリごとの接続手順は <a href="https://sorus.app/ops-mcp" class="font-medium underline">SORUS Docs</a> をご覧ください。{{else}}See <a href="https://sorus.app/ops-mcp" class="font-medium underline">SORUS Docs</a> for setup instructions for each app.{{end}}</p>
+  <p class="mb-5 text-sm text-neutral-600">{{$.THtml "mcp_tokens_see_sorus_docs_for_setup_instructions" "https://sorus.app/ops-mcp"}}</p>
 
   {{$remoteURL := ""}}{{with $d.Remote}}{{$remoteURL = .Endpoint}}{{end}}
   {{$remoteFirst := and $d.EndpointLocal (ne $remoteURL "")}}
@@ -16,10 +16,10 @@
     <h2 id="new-token-title" class="text-xl font-semibold text-neutral-900">{{$.T "mcp_token_issued"}}</h2>
     <p id="new-token-warning" class="mt-2 text-base font-medium text-neutral-800">{{template "mcp_token_warning" $}}</p>
     <div class="mt-4 flex flex-col gap-2 sm:flex-row">
-      <label for="new-token-value" class="sr-only">{{if $ja}}APIトークン{{else}}API token{{end}}</label>
+      <label for="new-token-value" class="sr-only">{{$.T "mcp_tokens_api_token"}}</label>
       <input id="new-token-value" type="text" readonly value="{{$d.NewToken}}" spellcheck="false"
              class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 font-mono text-base text-neutral-900">
-      <button type="button" data-copy-target="#new-token-value" class="btn btn-primary btn-md">{{if $ja}}トークンをコピー{{else}}Copy token{{end}}</button>
+      <button type="button" data-copy-target="#new-token-value" class="btn btn-primary btn-md">{{$.T "mcp_tokens_copy_token"}}</button>
     </div>
   </section>
   <dialog id="new-token-dialog" class="ai-modal w-[min(36rem,calc(100vw-2rem))] rounded-xl bg-white p-0 shadow-2xl"
@@ -33,18 +33,18 @@
       {{template "mcp_remote" $}}
     {{else if $d.EndpointLocal}}
       <section id="mcp-connect-local" class="mb-6 rounded-xl border border-neutral-200 bg-white p-5 shadow-sm" aria-labelledby="mcp-local-title">
-        <h2 id="mcp-local-title" class="text-lg font-semibold text-neutral-900">{{if $ja}}アプリ版（ローカル）での接続{{else}}Connect to the desktop app (local){{end}}</h2>
+        <h2 id="mcp-local-title" class="text-lg font-semibold text-neutral-900">{{$.T "mcp_tokens_connect_to_the_desktop_app_local"}}</h2>
         {{template "mcp_local_connection" $}}
-        <p class="mt-4 text-sm text-neutral-600">{{if $ja}}Web・スマホから使うには、{{if $d.ShowOwner}}<a href="/admin/settings/remote" class="font-medium underline">公開サーバーをつないでください</a>{{else}}管理者に公開サーバーへの接続を依頼してください{{end}}。{{else}}For web and mobile access, {{if $d.ShowOwner}}<a href="/admin/settings/remote" class="font-medium underline">connect a public server</a>{{else}}ask your administrator to connect a public server{{end}}.{{end}}</p>
+        <p class="mt-4 text-sm text-neutral-600">{{if $d.ShowOwner}}{{$.THtml "mcp_tokens_for_web_and_mobile_access_connect_a_public_server"}}{{else}}{{$.T "mcp_tokens_for_web_and_mobile_access_ask_your_administrator"}}{{end}}</p>
       </section>
     {{else}}
       <section id="mcp-connect-oauth" class="mb-6 rounded-xl border border-neutral-200 bg-white p-5 shadow-sm" aria-labelledby="mcp-oauth-title">
-        <h2 id="mcp-oauth-title" class="text-lg font-semibold text-neutral-900">{{if $ja}}Web・公開サーバーでの接続{{else}}Connect via the web or a public server{{end}}</h2>
-        <p class="mt-2 text-sm text-neutral-600">{{if $ja}}Web・スマホから ChatGPT / Claude / Gemini / Perplexity などをつなぐには、公開 HTTPS アドレスが必要です。{{else}}Connecting ChatGPT / Claude / Gemini / Perplexity or other web and mobile apps requires a public HTTPS address.{{end}}</p>
+        <h2 id="mcp-oauth-title" class="text-lg font-semibold text-neutral-900">{{$.T "mcp_tokens_connect_via_the_web_or_a"}}</h2>
+        <p class="mt-2 text-sm text-neutral-600">{{$.T "mcp_tokens_connecting_chatgpt_claude_gemini_perplexity_or"}}</p>
         {{template "mcp_endpoint" $}}
         <ol class="mt-4 list-decimal space-y-1 pl-5 text-sm text-neutral-700">
-          <li>{{if $ja}}AI アプリの設定で「コネクタを追加」を開き、接続URLを貼り付けます。{{else}}In the AI app's settings, open “Add connector” and paste the connection URL.{{end}}</li>
-          <li>{{if $ja}}SORUS にログインし、OAuth 2.1 の同意画面で「許可」を押します。{{else}}Sign in to SORUS and press “Allow” on the OAuth 2.1 consent screen.{{end}}</li>
+          <li>{{$.T "mcp_tokens_in_the_ai_app_s_settings"}}</li>
+          <li>{{$.T "mcp_tokens_sign_in_to_sorus_and_press"}}</li>
         </ol>
         {{template "mcp_oauth_links" $}}
       </section>
@@ -57,8 +57,8 @@
   {{if or $remoteFirst (not $d.EndpointLocal)}}
     <details id="mcp-local-settings" class="mb-6 rounded-xl border border-neutral-200 bg-white shadow-sm"{{if or $d.NewToken .FlashError}} open{{end}}>
       <summary class="cursor-pointer px-5 py-4 text-sm font-semibold text-neutral-800">
-        {{if $d.EndpointLocal}}{{if $ja}}アプリ版（ローカル）での接続{{else}}Connect to the desktop app (local){{end}}
-        {{else}}{{if $ja}}PC のツール・CLI での接続{{else}}Connect from PC tools or the CLI{{end}}{{end}}
+        {{if $d.EndpointLocal}}{{$.T "mcp_tokens_connect_to_the_desktop_app_local"}}
+        {{else}}{{$.T "mcp_tokens_connect_from_pc_tools_or_the"}}{{end}}
       </summary>
       <section id="mcp-connect-local" class="border-t border-neutral-200 px-5 pb-5">
         {{template "mcp_local_connection" $}}
@@ -76,61 +76,61 @@
 
 {{define "scripts"}}<script src="{{asset "js/mcp_tokens.js"}}"></script>{{end}}
 
-{{define "mcp_endpoint"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}
+{{define "mcp_endpoint"}}{{$d := .Data}}
   <div id="mcp-endpoint-local" class="mt-4">
-    <label for="mcp-endpoint" class="text-sm font-semibold text-neutral-800">{{if $d.EndpointLocal}}{{if $ja}}この PC 専用の接続URL（ローカル）{{else}}URL for this PC only (local){{end}}{{else}}{{if $ja}}接続URL{{else}}Connection URL{{end}}{{end}}</label>
+    <label for="mcp-endpoint" class="text-sm font-semibold text-neutral-800">{{if $d.EndpointLocal}}{{$.T "mcp_tokens_url_for_this_pc_only_local"}}{{else}}{{$.T "mcp_tokens_connection_url"}}{{end}}</label>
     <div class="mt-1.5 flex flex-col gap-2 sm:flex-row">
       <input id="mcp-endpoint" type="text" readonly value="{{$d.Endpoint}}" spellcheck="false"
              class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 font-mono text-sm text-neutral-800">
-      <button type="button" data-copy-target="#mcp-endpoint" class="btn btn-secondary btn-md">{{if $ja}}コピー{{else}}Copy{{end}}</button>
+      <button type="button" data-copy-target="#mcp-endpoint" class="btn btn-secondary btn-md">{{$.T "copy"}}</button>
     </div>
   </div>
 {{end}}
 
-{{define "mcp_oauth_links"}}{{$ja := ne .Lang "en"}}
+{{define "mcp_oauth_links"}}
   <div class="mt-4 flex flex-wrap gap-2">
-    <a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer" id="mcp-link-chatgpt" class="btn btn-secondary btn-sm">{{if $ja}}ChatGPT を開く{{else}}Open ChatGPT{{end}}<span class="sr-only">{{if $ja}}（新しいタブ）{{else}} (new tab){{end}}</span></a>
-    <a href="https://claude.ai/" target="_blank" rel="noopener noreferrer" id="mcp-link-claude" class="btn btn-secondary btn-sm">{{if $ja}}Claude を開く{{else}}Open Claude{{end}}<span class="sr-only">{{if $ja}}（新しいタブ）{{else}} (new tab){{end}}</span></a>
+    <a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer" id="mcp-link-chatgpt" class="btn btn-secondary btn-sm">{{$.T "mcp_tokens_open_chatgpt"}}<span class="sr-only"> {{$.T "mcp_tokens_new_tab"}}</span></a>
+    <a href="https://claude.ai/" target="_blank" rel="noopener noreferrer" id="mcp-link-claude" class="btn btn-secondary btn-sm">{{$.T "mcp_tokens_open_claude"}}<span class="sr-only"> {{$.T "mcp_tokens_new_tab"}}</span></a>
   </div>
 {{end}}
 
-{{define "mcp_local_connection"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}{{$csrf := .CSRFToken}}{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}
+{{define "mcp_local_connection"}}{{$d := .Data}}{{$csrf := .CSRFToken}}{{$help := $.T "help_show"}}
   {{if $d.EndpointLocal}}
-    <p class="mt-4 text-sm text-neutral-600">{{if $ja}}この接続URL（<code>127.0.0.1</code>）は、同じ PC 上の AI アプリで使えます。{{else}}This connection URL (<code>127.0.0.1</code>) works for AI apps running on the same PC.{{end}}</p>
+    <p class="mt-4 text-sm text-neutral-600">{{$.THtml "mcp_tokens_this_connection_url_127_0_0"}}</p>
     {{template "mcp_endpoint" $}}
   {{end}}
-  <p class="mt-4 text-sm text-neutral-700">{{if $ja}}使うアプリの名前で API トークンを発行し、接続URLと一緒にアプリの MCP 設定に入力します。{{else}}Issue an API token named after your app, then enter it and the connection URL in the app's MCP settings.{{end}}</p>
+  <p class="mt-4 text-sm text-neutral-700">{{$.T "mcp_tokens_issue_an_api_token_named_after"}}</p>
   <div class="mt-4 grid gap-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
     <section id="token-form-section" class="min-w-0 rounded-xl border border-neutral-200 bg-white p-4" aria-labelledby="token-form-title">
-      <h2 id="token-form-title" class="mb-3 flex items-center text-sm font-semibold text-neutral-800">{{if $ja}}新しいAPIトークンを発行{{else}}Issue a new API token{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}PC の AI ツール用です。トークンはパスワードと同じように扱ってください。CMS にはハッシュ値だけを保存し、発行したときに1回だけ表示します。{{else}}For AI tools on a PC. Treat tokens like passwords. The CMS stores only their hash and shows the token only once, when it is issued.{{end}}</span></span></h2>
+      <h2 id="token-form-title" class="mb-3 flex items-center text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_issue_a_new_api_token"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "mcp_tokens_for_ai_tools_on_a_pc"}}</span></span></h2>
       <form id="token-form" method="post" action="/admin/settings/mcp" class="flex flex-col gap-3">
         <input type="hidden" name="_csrf" value="{{$csrf}}">
-        <label class="text-xs font-medium text-neutral-600">{{if $ja}}名前（使うツールや端末）{{else}}Name (tool or device you will use){{end}}
-          <input name="name" type="text" required maxlength="100" value="{{$d.FormName}}" placeholder="{{if $ja}}使うツールや端末の名前{{else}}Name of the tool or device{{end}}"
+        <label class="text-xs font-medium text-neutral-600">{{$.T "mcp_tokens_name_tool_or_device_you_will"}}
+          <input name="name" type="text" required maxlength="100" value="{{$d.FormName}}" placeholder="{{$.T "mcp_tokens_name_of_the_tool_or_device"}}"
                  class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
         </label>
-        <label class="text-xs font-medium text-neutral-600">{{if $ja}}有効期限{{else}}Expires{{end}}
+        <label class="text-xs font-medium text-neutral-600">{{$.T "mcp_token_expires"}}
           <select name="expires" class="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
-            {{range $d.Expiries}}<option value="{{.Value}}"{{if eq .Value $d.FormExpiry}} selected{{end}}>{{if $ja}}{{.Label}}{{else if eq .Value "never"}}No expiry{{else if eq .Value "365"}}1 year{{else}}{{.Days}} days{{end}}</option>{{end}}
+            {{range $d.Expiries}}<option value="{{.Value}}"{{if eq .Value $d.FormExpiry}} selected{{end}}>{{if eq .Value "never"}}{{$.T "mcp_never_expires"}}{{else if eq .Value "365"}}{{$.T "settings_remote_1_year"}}{{else}}{{$.T "mcp_tokens_expiry_days" .Days}}{{end}}</option>{{end}}
           </select>
         </label>
-        <button type="submit" class="btn btn-primary btn-md">{{if $ja}}発行する{{else}}Issue{{end}}</button>
+        <button type="submit" class="btn btn-primary btn-md">{{$.T "mcp_tokens_issue"}}</button>
       </form>
     </section>
     <section id="token-list" class="min-w-0 rounded-xl border border-neutral-200 bg-white" aria-labelledby="token-list-title">
       <h2 id="token-list-title" class="border-b border-neutral-200 px-4 py-3 text-sm font-semibold text-neutral-800">
-        {{if $ja}}{{if $d.ShowOwner}}発行済みのAPIトークン（全員分）{{else}}あなたのAPIトークン{{end}}{{else}}{{if $d.ShowOwner}}Issued API tokens (everyone){{else}}Your API tokens{{end}}{{end}}
+        {{if $d.ShowOwner}}{{$.T "mcp_tokens_issued_api_tokens_everyone"}}{{else}}{{$.T "mcp_tokens_your_api_tokens"}}{{end}}
       </h2>
       <div class="overflow-x-auto">
         <table class="w-full text-left text-sm">
           <thead class="bg-neutral-50 text-xs text-neutral-500">
             <tr>
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}名前{{else}}Name{{end}}</th>
-              {{if $d.ShowOwner}}<th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}発行者{{else}}Issued by{{end}}</th>{{end}}
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}作成{{else}}Created{{end}}</th>
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}最終使用{{else}}Last used{{end}}</th>
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}有効期限{{else}}Expires{{end}}</th>
-              <th class="px-4 py-2"><span class="sr-only">{{if $ja}}操作{{else}}Actions{{end}}</span></th>
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "category_name"}}</th>
+              {{if $d.ShowOwner}}<th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_tokens_issued_by"}}</th>{{end}}
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_token_created"}}</th>
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_token_last_used"}}</th>
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_token_expires"}}</th>
+              <th class="px-4 py-2"><span class="sr-only">{{$.T "col_actions"}}</span></th>
             </tr>
           </thead>
           <tbody class="divide-y divide-neutral-100">
@@ -139,21 +139,21 @@
               <td class="px-4 py-2.5 font-medium text-neutral-900">{{.Name}}</td>
               {{if $d.ShowOwner}}<td class="px-4 py-2.5 text-neutral-600">{{.OwnerName}}</td>{{end}}
               <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{formatTime .CreatedAt}}</td>
-              <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{with .LastUsedAt}}{{formatTimePtr .}}{{else}}<span class="text-neutral-400">{{if $ja}}未使用{{else}}Never used{{end}}</span>{{end}}</td>
+              <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{with .LastUsedAt}}{{formatTimePtr .}}{{else}}<span class="text-neutral-400">{{$.T "mcp_tokens_never_used"}}</span>{{end}}</td>
               <td class="whitespace-nowrap px-4 py-2.5">
-                {{if .Expired}}<span class="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-800">{{if $ja}}期限切れ{{else}}Expired{{end}}</span>
+                {{if .Expired}}<span class="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-800">{{$.T "mcp_expired"}}</span>
                 {{else if .ExpiresAt}}<span class="text-neutral-500">{{formatTimePtr .ExpiresAt}}</span>
-                {{else}}<span class="text-neutral-500">{{if $ja}}無期限{{else}}No expiry{{end}}</span>{{end}}
+                {{else}}<span class="text-neutral-500">{{$.T "mcp_tokens_no_expiry"}}</span>{{end}}
               </td>
               <td class="whitespace-nowrap px-4 py-2.5 text-right">
-                <form method="post" action="/admin/settings/mcp/{{.ID}}/revoke" data-confirm="{{if $ja}}APIトークン「{{.Name}}」を失効させますか？このトークンを使っている AI ツールは接続できなくなります。{{else}}Revoke the API token “{{.Name}}”? AI tools using this token will no longer be able to connect.{{end}}">
+                <form method="post" action="/admin/settings/mcp/{{.ID}}/revoke" data-confirm="{{$.T "mcp_tokens_revoke_the_api_token_ai_tools" .Name}}">
                   <input type="hidden" name="_csrf" value="{{$csrf}}">
-                  <button type="submit" class="btn btn-danger btn-sm">{{if $ja}}失効{{else}}Revoke{{end}}</button>
+                  <button type="submit" class="btn btn-danger btn-sm">{{$.T "mcp_revoke"}}</button>
                 </form>
               </td>
             </tr>
             {{else}}
-            <tr><td colspan="{{if $d.ShowOwner}}6{{else}}5{{end}}" class="px-4 py-10 text-center text-neutral-400">{{if $ja}}まだAPIトークンがありません。{{else}}No API tokens yet.{{end}}</td></tr>
+            <tr><td colspan="{{if $d.ShowOwner}}6{{else}}5{{end}}" class="px-4 py-10 text-center text-neutral-400">{{$.T "mcp_tokens_no_api_tokens_yet"}}</td></tr>
             {{end}}
           </tbody>
         </table>
@@ -163,19 +163,19 @@
   </div>
 {{end}}
 
-{{define "mcp_local_oauth"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}{{$csrf := .CSRFToken}}{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}
+{{define "mcp_local_oauth"}}{{$d := .Data}}{{$csrf := .CSRFToken}}{{$help := $.T "help_show"}}
   <section id="oauth-apps" class="mb-6 rounded-xl border border-neutral-200 bg-white shadow-sm" aria-labelledby="oauth-apps-title">
-    <h2 id="oauth-apps-title" class="flex items-center border-b border-neutral-200 px-4 py-3 text-sm font-semibold text-neutral-800">{{if $ja}}{{if $d.ShowOwner}}連携中のアプリ（全員分）{{else}}連携中のアプリ{{end}}{{else}}{{if $d.ShowOwner}}Connected apps (everyone){{else}}Connected apps{{end}}{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}Web・スマホの AI アプリで「許可」したものです。心当たりのないアプリや使わなくなったアプリは「取り消す」を押すと、すぐに接続できなくなります。{{else}}Apps you allowed from web and mobile AI apps. Press "Revoke" on an app you do not recognize or no longer use to disconnect it immediately.{{end}}</span></span></h2>
+    <h2 id="oauth-apps-title" class="flex items-center border-b border-neutral-200 px-4 py-3 text-sm font-semibold text-neutral-800">{{if $d.ShowOwner}}{{$.T "mcp_tokens_connected_apps_everyone"}}{{else}}{{$.T "mcp_tokens_connected_apps"}}{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "mcp_tokens_apps_you_allowed_from_web_and"}}</span></span></h2>
     <div class="overflow-x-auto">
       <table class="w-full text-left text-sm">
         <thead class="bg-neutral-50 text-xs text-neutral-500">
           <tr>
-            <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}アプリ{{else}}App{{end}}</th>
-            {{if $d.ShowOwner}}<th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}許可した人{{else}}Allowed by{{end}}</th>{{end}}
-            <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}許可した日{{else}}Allowed{{end}}</th>
-            <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}最終使用{{else}}Last used{{end}}</th>
-            <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}有効期限{{else}}Expires{{end}}</th>
-            <th class="px-4 py-2"><span class="sr-only">{{if $ja}}操作{{else}}Actions{{end}}</span></th>
+            <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_tokens_app"}}</th>
+            {{if $d.ShowOwner}}<th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_tokens_allowed_by"}}</th>{{end}}
+            <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_tokens_allowed"}}</th>
+            <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_token_last_used"}}</th>
+            <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_token_expires"}}</th>
+            <th class="px-4 py-2"><span class="sr-only">{{$.T "col_actions"}}</span></th>
           </tr>
         </thead>
         <tbody class="divide-y divide-neutral-100">
@@ -184,17 +184,17 @@
             <td class="px-4 py-2.5 font-medium text-neutral-900">{{.ClientName}}</td>
             {{if $d.ShowOwner}}<td class="px-4 py-2.5 text-neutral-600">{{.OwnerName}}</td>{{end}}
             <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{formatTime .CreatedAt}}</td>
-            <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{with .LastUsedAt}}{{formatTimePtr .}}{{else}}<span class="text-neutral-400">{{if $ja}}未使用{{else}}Never used{{end}}</span>{{end}}</td>
+            <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{with .LastUsedAt}}{{formatTimePtr .}}{{else}}<span class="text-neutral-400">{{$.T "mcp_tokens_never_used"}}</span>{{end}}</td>
             <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{formatTime .ExpiresAt}}</td>
             <td class="whitespace-nowrap px-4 py-2.5 text-right">
-              <form method="post" action="/admin/settings/mcp/oauth/{{.ID}}/revoke" data-confirm="{{if $ja}}「{{.ClientName}}」との連携を取り消しますか？このアプリは接続できなくなります。{{else}}Revoke the connection with “{{.ClientName}}”? This app will no longer be able to connect.{{end}}">
+              <form method="post" action="/admin/settings/mcp/oauth/{{.ID}}/revoke" data-confirm="{{$.T "mcp_tokens_revoke_the_connection_with_this_app" .ClientName}}">
                 <input type="hidden" name="_csrf" value="{{$csrf}}">
-                <button type="submit" class="btn btn-danger btn-sm">{{if $ja}}取り消す{{else}}Revoke{{end}}</button>
+                <button type="submit" class="btn btn-danger btn-sm">{{$.T "js_inv_revoke"}}</button>
               </form>
             </td>
           </tr>
           {{else}}
-          <tr><td colspan="{{if $d.ShowOwner}}6{{else}}5{{end}}" class="px-4 py-6 text-center text-neutral-400">{{if $ja}}連携中のアプリはありません。{{else}}No connected apps.{{end}}</td></tr>
+          <tr><td colspan="{{if $d.ShowOwner}}6{{else}}5{{end}}" class="px-4 py-6 text-center text-neutral-400">{{$.T "mcp_tokens_no_connected_apps"}}</td></tr>
           {{end}}
         </tbody>
       </table>
@@ -203,14 +203,14 @@
 
 {{end}}
 
-{{define "mcp_remote"}}{{$d := .Data}}{{$r := $d.Remote}}{{$ja := ne .Lang "en"}}{{$csrf := .CSRFToken}}{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}
+{{define "mcp_remote"}}{{$d := .Data}}{{$r := $d.Remote}}{{$csrf := .CSRFToken}}{{$help := $.T "help_show"}}
   <section id="remote-mcp" class="mb-6 rounded-xl border border-neutral-200 bg-white p-5 shadow-sm" aria-labelledby="remote-mcp-title"
            data-remote-mcp
-           data-err-generic="{{if $ja}}公開サーバーとの通信に失敗しました{{else}}Failed to communicate with the public server{{end}}">
+           data-err-generic="{{$.T "mcp_tokens_failed_to_communicate_with_the_public"}}">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 id="remote-mcp-title" class="flex items-center text-lg font-semibold text-neutral-900">{{if $r.Endpoint}}{{if $ja}}Web・公開サーバーでの接続{{else}}Connect via the web or a public server{{end}}{{else}}{{if $ja}}公開サーバーの MCP 連携{{else}}Public server MCP integration{{end}}{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}接続中の公開サーバー（<code>{{$r.ServerURL}}</code>）には管理画面が無いため、公開サーバーの秘匿 MCP URL・本人確認コード・連携中のアプリ・APIトークンをこの画面から管理します。{{else}}Because the connected public server (<code>{{$r.ServerURL}}</code>) has no admin screen, manage its secret MCP URL, confirmation code, connected apps, and API tokens from here.{{end}}</span><span>{{if $ja}}AI アプリは、公開サーバーへの接続に使っている招待の権限（<strong>{{$.T (roleKey $r.Role)}}</strong>）で動作します。{{else}}AI apps act with the permissions of the invite used to connect to the public server (<strong>{{$.T (roleKey $r.Role)}}</strong>).{{end}}</span></span></span></h2>
+      <h2 id="remote-mcp-title" class="flex items-center text-lg font-semibold text-neutral-900">{{if $r.Endpoint}}{{$.T "mcp_tokens_connect_via_the_web_or_a"}}{{else}}{{$.T "mcp_tokens_public_server_mcp_integration"}}{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.THtml "mcp_tokens_because_the_connected_public_server_has" $r.ServerURL}}</span><span>{{$.THtml "mcp_tokens_ai_apps_act_with_the_permissions" ($.T (roleKey $r.Role))}}</span></span></span></h2>
       <p class="text-xs text-neutral-500">
-        <span class="font-mono">{{$r.ServerURL}}</span>{{if $r.Subject}} · {{$r.Subject}}{{if $ja}}（{{$.T (roleKey $r.Role)}}）{{else}} ({{$.T (roleKey $r.Role)}}){{end}}{{end}}
+        <span class="font-mono">{{$r.ServerURL}}</span>{{if $r.Subject}} · {{$r.Subject}}{{$.T "settings_remote_role_description" ($.T (roleKey $r.Role))}}{{end}}
       </p>
     </div>
 
@@ -221,44 +221,44 @@
       <h2 id="remote-new-token-issued-title" class="text-xl font-semibold text-neutral-900">{{$.T "mcp_token_issued"}}</h2>
       <p id="remote-new-token-issued-warning" class="mt-2 text-base font-medium text-neutral-800">{{template "mcp_token_warning" $}}</p>
       <div class="mt-4 flex flex-col gap-2 sm:flex-row">
-        <label for="remote-new-token-issued-value" class="sr-only">{{if $ja}}公開サーバーのAPIトークン{{else}}Public server API token{{end}}</label>
+        <label for="remote-new-token-issued-value" class="sr-only">{{$.T "mcp_tokens_public_server_api_token"}}</label>
         <input id="remote-new-token-issued-value" type="text" readonly value="{{$r.NewToken}}" spellcheck="false"
                class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 font-mono text-base text-neutral-900">
-        <button type="button" data-copy-target="#remote-new-token-issued-value" class="btn btn-primary btn-md">{{if $ja}}トークンをコピー{{else}}Copy token{{end}}</button>
+        <button type="button" data-copy-target="#remote-new-token-issued-value" class="btn btn-primary btn-md">{{$.T "mcp_tokens_copy_token"}}</button>
       </div>
     </section>
     {{end}}
 
     {{if $r.Endpoint}}
-    {{if $r.OAuth}}<p class="mt-3 text-sm text-neutral-600">{{if $ja}}Web・スマホの AI アプリを OAuth 2.1 でつなげます。MCP の接続URLと本人確認コードを使います。{{else}}Connect web and mobile AI apps with OAuth 2.1 using this MCP URL and a confirmation code.{{end}}</p>{{end}}
+    {{if $r.OAuth}}<p class="mt-3 text-sm text-neutral-600">{{$.T "mcp_tokens_connect_web_and_mobile_ai_apps"}}</p>{{end}}
     <div id="mcp-endpoint-anywhere" class="mt-4">
-      <div class="flex items-center"><label for="mcp-endpoint-remote" class="text-sm font-semibold text-neutral-800">{{if $ja}}どこからでも使える接続URL（公開サーバー）{{else}}URL that works from anywhere (public server){{end}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}第三者に推測されない秘匿パス（<code>/api/mcp-...</code>）を含んだ URL です。外出先の PC・スマホ・Web 版の AI アプリ（ChatGPT・Claude など）に貼り付けてください。{{else}}A URL with an unguessable secret path (<code>/api/mcp-...</code>). Paste it into AI apps on any PC, phone, or the web (ChatGPT, Claude, etc.).{{end}}</span><span>{{if $ja}}PC の AI ツールで公開サーバーにつなぐときは、下で発行する公開サーバーの APIトークンを使います（この PC の APIトークンは公開サーバーでは使えません）。{{else}}When connecting a PC AI tool to the public server, use a public server API token issued below (this PC's API tokens do not work on the public server).{{end}}</span></span></span></div>
+      <div class="flex items-center"><label for="mcp-endpoint-remote" class="text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_url_that_works_from_anywhere_public"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.THtml "mcp_tokens_a_url_with_an_unguessable_secret"}}</span><span>{{$.T "mcp_tokens_when_connecting_a_pc_ai_tool"}}</span></span></span></div>
       <div class="mt-1.5 flex flex-col gap-2 sm:flex-row">
         <input id="mcp-endpoint-remote" type="text" readonly value="{{$r.Endpoint}}" spellcheck="false"
                class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 font-mono text-sm text-neutral-800">
-        <button type="button" data-copy-target="#mcp-endpoint-remote" class="btn btn-secondary btn-md">{{if $ja}}コピー{{else}}Copy{{end}}</button>
+        <button type="button" data-copy-target="#mcp-endpoint-remote" class="btn btn-secondary btn-md">{{$.T "copy"}}</button>
       </div>
     </div>
 
     {{if $r.OAuth}}
     <ol class="mt-4 list-decimal space-y-1 pl-5 text-sm text-neutral-700">
-      <li>{{if $ja}}AI アプリの設定で「コネクタを追加」を開き、接続URLを貼り付けます。{{else}}In the AI app's settings, open “Add connector” and paste the connection URL.{{end}}</li>
-      <li>{{if $ja}}同意画面が開いたら、ここで表示した本人確認コードを入力し、「許可」を押します。{{else}}When the consent screen opens, enter the confirmation code shown here and press “Allow”.{{end}}</li>
+      <li>{{$.T "mcp_tokens_in_the_ai_app_s_settings"}}</li>
+      <li>{{$.T "mcp_tokens_when_the_consent_screen_opens_enter"}}</li>
     </ol>
     <div id="remote-mcp-login-code" class="mt-4 rounded-lg border border-neutral-200 bg-neutral-50 p-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 class="flex items-center text-sm font-semibold text-neutral-800">{{if $ja}}同意画面の本人確認コード{{else}}Confirmation code for the consent screen{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}公開サーバーにはログイン画面が無いため、AI アプリ（ChatGPT・Claude など）をつなぐときは、この PC で表示した8文字の確認コードを同意画面に入力して本人確認を行います（10分間・1回限り有効）。{{else}}Because the public server has no sign-in page, when connecting an AI app (ChatGPT, Claude, etc.), enter the 8-character confirmation code shown on this PC into the consent screen (valid for 10 minutes, once).{{end}}</span></span></span></h3>
-          <p class="mt-0.5 text-xs text-neutral-600">{{if $ja}}コードは発行から10分間、1回だけ使えます。{{else}}The code is valid for one use within 10 minutes.{{end}}</p>
+          <h3 class="flex items-center text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_confirmation_code_for_the_consent_screen"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "mcp_tokens_because_the_public_server_has_no"}}</span></span></span></h3>
+          <p class="mt-0.5 text-xs text-neutral-600">{{$.T "mcp_tokens_the_code_is_valid_for_one"}}</p>
         </div>
-        <button type="button" id="remote-mcp-login-code-btn" class="btn btn-primary btn-sm">{{if $ja}}確認コードを表示{{else}}Show confirmation code{{end}}</button>
+        <button type="button" id="remote-mcp-login-code-btn" class="btn btn-primary btn-sm">{{$.T "mcp_tokens_show_confirmation_code"}}</button>
       </div>
       <div id="remote-mcp-login-code-box" class="mt-3" hidden>
         <div class="flex flex-wrap items-center gap-2">
-          <label for="remote-mcp-login-code-value" class="sr-only">{{if $ja}}確認コード{{else}}Confirmation code{{end}}</label>
+          <label for="remote-mcp-login-code-value" class="sr-only">{{$.T "oauth_confirmation_code"}}</label>
           <input id="remote-mcp-login-code-value" type="text" readonly value="" spellcheck="false"
                  class="w-40 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-center font-mono text-base font-bold tracking-widest text-neutral-900">
-          <button type="button" data-copy-target="#remote-mcp-login-code-value" class="btn btn-secondary btn-sm">{{if $ja}}コピー{{else}}Copy{{end}}</button>
+          <button type="button" data-copy-target="#remote-mcp-login-code-value" class="btn btn-secondary btn-sm">{{$.T "copy"}}</button>
         </div>
       </div>
     </div>
@@ -271,27 +271,27 @@
         <h2 id="remote-new-token-title" class="text-xl font-semibold text-neutral-900">{{$.T "mcp_token_issued"}}</h2>
         <p id="remote-new-token-warning" class="mt-2 text-base font-medium text-neutral-800">{{template "mcp_token_warning" $}}</p>
         <div class="mt-4 flex flex-col gap-2 sm:flex-row">
-          <label for="remote-new-token-value" class="sr-only">{{if $ja}}公開サーバーのAPIトークン{{else}}Public server API token{{end}}</label>
+          <label for="remote-new-token-value" class="sr-only">{{$.T "mcp_tokens_public_server_api_token"}}</label>
           <input id="remote-new-token-value" type="text" readonly spellcheck="false"
                  class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 font-mono text-base text-neutral-900">
-          <button type="button" data-copy-target="#remote-new-token-value" class="btn btn-primary btn-md">{{if $ja}}トークンをコピー{{else}}Copy token{{end}}</button>
+          <button type="button" data-copy-target="#remote-new-token-value" class="btn btn-primary btn-md">{{$.T "mcp_tokens_copy_token"}}</button>
         </div>
       </div>
       {{template "mcp_dialog_footer" $}}
     </dialog>
 
     <details id="remote-oauth-apps" class="mt-5 rounded-xl border border-neutral-200 bg-white">
-      <summary class="cursor-pointer px-4 py-3 text-sm font-semibold text-neutral-800">{{if $ja}}{{if $r.ShowOwner}}公開サーバーの連携中のアプリ（全員分）{{else}}公開サーバーの連携中のアプリ{{end}}{{else}}{{if $r.ShowOwner}}Connected apps on public server (everyone){{else}}Connected apps on public server{{end}}{{end}}</summary>
+      <summary class="cursor-pointer px-4 py-3 text-sm font-semibold text-neutral-800">{{if $r.ShowOwner}}{{$.T "mcp_tokens_connected_apps_on_public_server_everyone"}}{{else}}{{$.T "mcp_tokens_connected_apps_on_public_server"}}{{end}}</summary>
       <div class="overflow-x-auto">
         <table class="w-full text-left text-sm">
           <thead class="bg-neutral-50 text-xs text-neutral-500">
             <tr>
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}アプリ{{else}}App{{end}}</th>
-              {{if $r.ShowOwner}}<th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}許可した人{{else}}Allowed by{{end}}</th>{{end}}
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}許可した日{{else}}Allowed{{end}}</th>
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}最終使用{{else}}Last used{{end}}</th>
-              <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}有効期限{{else}}Expires{{end}}</th>
-              <th class="px-4 py-2"><span class="sr-only">{{if $ja}}操作{{else}}Actions{{end}}</span></th>
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_tokens_app"}}</th>
+              {{if $r.ShowOwner}}<th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_tokens_allowed_by"}}</th>{{end}}
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_tokens_allowed"}}</th>
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_token_last_used"}}</th>
+              <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_token_expires"}}</th>
+              <th class="px-4 py-2"><span class="sr-only">{{$.T "col_actions"}}</span></th>
             </tr>
           </thead>
           <tbody class="divide-y divide-neutral-100">
@@ -300,15 +300,15 @@
               <td class="px-4 py-2.5 font-medium text-neutral-900">{{.ClientName}}</td>
               {{if $r.ShowOwner}}<td class="px-4 py-2.5 text-neutral-600">{{.OwnerName}}</td>{{end}}
               <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{formatTime .CreatedAt}}</td>
-              <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{with .LastUsedAt}}{{formatTimePtr .}}{{else}}<span class="text-neutral-400">{{if $ja}}未使用{{else}}Never used{{end}}</span>{{end}}</td>
+              <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{with .LastUsedAt}}{{formatTimePtr .}}{{else}}<span class="text-neutral-400">{{$.T "mcp_tokens_never_used"}}</span>{{end}}</td>
               <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{formatTime .ExpiresAt}}</td>
               <td class="whitespace-nowrap px-4 py-2.5 text-right">
                 <button type="button" class="btn btn-danger btn-sm" data-remote-oauth-revoke="{{.ID}}"
-                        data-confirm="{{if $ja}}公開サーバーの「{{.ClientName}}」との連携を取り消しますか？{{else}}Revoke the connection with “{{.ClientName}}” on the public server?{{end}}">{{if $ja}}取り消す{{else}}Revoke{{end}}</button>
+                        data-confirm="{{$.T "mcp_tokens_revoke_the_connection_with_on_the" .ClientName}}">{{$.T "js_inv_revoke"}}</button>
               </td>
             </tr>
             {{else}}
-            <tr><td colspan="{{if $r.ShowOwner}}6{{else}}5{{end}}" class="px-4 py-5 text-center text-neutral-400">{{if $ja}}公開サーバーで連携中のアプリはありません。{{else}}No connected apps on the public server.{{end}}</td></tr>
+            <tr><td colspan="{{if $r.ShowOwner}}6{{else}}5{{end}}" class="px-4 py-5 text-center text-neutral-400">{{$.T "mcp_tokens_no_connected_apps_on_the_public"}}</td></tr>
             {{end}}
           </tbody>
         </table>
@@ -316,20 +316,20 @@
     </details>
 
     <details class="mt-3 rounded-xl border border-neutral-200 bg-white">
-      <summary class="cursor-pointer px-4 py-3 text-sm font-semibold text-neutral-800">{{if $ja}}PC のツール・CLI から公開サーバーにつなぐ{{else}}Connect PC tools or the CLI to the public server{{end}}</summary>
+      <summary class="cursor-pointer px-4 py-3 text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_connect_pc_tools_or_the_cli"}}</summary>
       <div class="grid gap-4 border-t border-neutral-200 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
       <div id="remote-token-list" class="min-w-0 rounded-xl border border-neutral-200 bg-white">
-        <h3 class="border-b border-neutral-200 px-4 py-2.5 text-sm font-semibold text-neutral-800">{{if $ja}}{{if $r.ShowOwner}}公開サーバーのAPIトークン（全員分）{{else}}公開サーバーのAPIトークン{{end}}{{else}}{{if $r.ShowOwner}}Public server API tokens (everyone){{else}}Public server API tokens{{end}}{{end}}</h3>
+        <h3 class="border-b border-neutral-200 px-4 py-2.5 text-sm font-semibold text-neutral-800">{{if $r.ShowOwner}}{{$.T "mcp_tokens_public_server_api_tokens_everyone"}}{{else}}{{$.T "mcp_tokens_public_server_api_tokens"}}{{end}}</h3>
         <div class="overflow-x-auto">
           <table class="w-full text-left text-sm">
             <thead class="bg-neutral-50 text-xs text-neutral-500">
               <tr>
-                <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}名前{{else}}Name{{end}}</th>
-                {{if $r.ShowOwner}}<th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}発行者{{else}}Issued by{{end}}</th>{{end}}
-                <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}作成{{else}}Created{{end}}</th>
-                <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}最終使用{{else}}Last used{{end}}</th>
-                <th class="whitespace-nowrap px-4 py-2 font-medium">{{if $ja}}有効期限{{else}}Expires{{end}}</th>
-                <th class="px-4 py-2"><span class="sr-only">{{if $ja}}操作{{else}}Actions{{end}}</span></th>
+                <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "category_name"}}</th>
+                {{if $r.ShowOwner}}<th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_tokens_issued_by"}}</th>{{end}}
+                <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_token_created"}}</th>
+                <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_token_last_used"}}</th>
+                <th class="whitespace-nowrap px-4 py-2 font-medium">{{$.T "mcp_token_expires"}}</th>
+                <th class="px-4 py-2"><span class="sr-only">{{$.T "col_actions"}}</span></th>
               </tr>
             </thead>
             <tbody class="divide-y divide-neutral-100">
@@ -338,19 +338,19 @@
                 <td class="px-4 py-2.5 font-medium text-neutral-900">{{.Name}}</td>
                 {{if $r.ShowOwner}}<td class="px-4 py-2.5 text-neutral-600">{{.OwnerName}}</td>{{end}}
                 <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{formatTime .CreatedAt}}</td>
-                <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{with .LastUsedAt}}{{formatTimePtr .}}{{else}}<span class="text-neutral-400">{{if $ja}}未使用{{else}}Never used{{end}}</span>{{end}}</td>
+                <td class="whitespace-nowrap px-4 py-2.5 text-neutral-500">{{with .LastUsedAt}}{{formatTimePtr .}}{{else}}<span class="text-neutral-400">{{$.T "mcp_tokens_never_used"}}</span>{{end}}</td>
                 <td class="whitespace-nowrap px-4 py-2.5">
-                  {{if .Expired}}<span class="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-800">{{if $ja}}期限切れ{{else}}Expired{{end}}</span>
+                  {{if .Expired}}<span class="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-800">{{$.T "mcp_expired"}}</span>
                   {{else if .ExpiresAt}}<span class="text-neutral-500">{{formatTimePtr .ExpiresAt}}</span>
-                  {{else}}<span class="text-neutral-500">{{if $ja}}無期限{{else}}No expiry{{end}}</span>{{end}}
+                  {{else}}<span class="text-neutral-500">{{$.T "mcp_tokens_no_expiry"}}</span>{{end}}
                 </td>
                 <td class="whitespace-nowrap px-4 py-2.5 text-right">
                   <button type="button" class="btn btn-danger btn-sm" data-remote-token-revoke="{{.ID}}"
-                          data-confirm="{{if $ja}}公開サーバーのAPIトークン「{{.Name}}」を失効させますか？{{else}}Revoke the API token “{{.Name}}” on the public server?{{end}}">{{if $ja}}失効{{else}}Revoke{{end}}</button>
+                          data-confirm="{{$.T "mcp_tokens_revoke_the_api_token_on_the" .Name}}">{{$.T "mcp_revoke"}}</button>
                 </td>
               </tr>
               {{else}}
-              <tr><td colspan="{{if $r.ShowOwner}}6{{else}}5{{end}}" class="px-4 py-6 text-center text-neutral-400">{{if $ja}}公開サーバーのAPIトークンはありません。{{else}}No API tokens on the public server.{{end}}</td></tr>
+              <tr><td colspan="{{if $r.ShowOwner}}6{{else}}5{{end}}" class="px-4 py-6 text-center text-neutral-400">{{$.T "mcp_tokens_no_api_tokens_on_the_public"}}</td></tr>
               {{end}}
             </tbody>
           </table>
@@ -358,19 +358,19 @@
       </div>
 
       <div class="rounded-xl border border-neutral-200 bg-white p-4">
-        <h3 class="mb-3 text-sm font-semibold text-neutral-800">{{if $ja}}公開サーバーのAPIトークンを発行{{else}}Issue a public server API token{{end}}</h3>
+        <h3 class="mb-3 text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_issue_a_public_server_api_token"}}</h3>
         <form id="remote-token-form" method="post" action="/admin/settings/mcp/remote/tokens" class="flex flex-col gap-3">
           <input type="hidden" name="_csrf" value="{{$csrf}}">
-          <label class="text-xs font-medium text-neutral-600">{{if $ja}}名前（使うツールや端末）{{else}}Name (tool or device you will use){{end}}
-            <input name="name" type="text" required maxlength="100" placeholder="{{if $ja}}使うツールや端末の名前{{else}}Name of the tool or device{{end}}"
+          <label class="text-xs font-medium text-neutral-600">{{$.T "mcp_tokens_name_tool_or_device_you_will"}}
+            <input name="name" type="text" required maxlength="100" placeholder="{{$.T "mcp_tokens_name_of_the_tool_or_device"}}"
                    class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
           </label>
-          <label class="text-xs font-medium text-neutral-600">{{if $ja}}有効期限{{else}}Expires{{end}}
+          <label class="text-xs font-medium text-neutral-600">{{$.T "mcp_token_expires"}}
             <select name="expires" class="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
-              {{range $d.Expiries}}<option value="{{.Value}}"{{if eq .Value $d.FormExpiry}} selected{{end}}>{{if $ja}}{{.Label}}{{else if eq .Value "never"}}No expiry{{else if eq .Value "365"}}1 year{{else}}{{.Days}} days{{end}}</option>{{end}}
+              {{range $d.Expiries}}<option value="{{.Value}}"{{if eq .Value $d.FormExpiry}} selected{{end}}>{{if eq .Value "never"}}{{$.T "mcp_never_expires"}}{{else if eq .Value "365"}}{{$.T "settings_remote_1_year"}}{{else}}{{$.T "mcp_tokens_expiry_days" .Days}}{{end}}</option>{{end}}
             </select>
           </label>
-          <button type="submit" class="btn btn-primary btn-md">{{if $ja}}公開サーバーで発行する{{else}}Issue on public server{{end}}</button>
+          <button type="submit" class="btn btn-primary btn-md">{{$.T "mcp_tokens_issue_on_public_server"}}</button>
         </form>
       </div>
       </div>
@@ -380,14 +380,14 @@
 {{end}}
 
 {{define "mcp_token_warning"}}
-  {{if ne .Lang "en"}}この画面を閉じると二度と表示されません。閉じる前にトークンをコピーしてください。{{else}}This token will only be shown once. Copy it before closing this screen.{{end}}
+  {{.T "mcp_token_warning"}}
 {{end}}
 
-{{define "mcp_dialog_footer"}}{{$ja := ne .Lang "en"}}
+{{define "mcp_dialog_footer"}}
   <form method="dialog" class="flex flex-wrap items-center justify-end gap-3 px-5 pb-5">
     <p class="min-w-0 flex-1 text-sm text-neutral-700" role="status" data-copy-status
-       data-copied="{{if $ja}}コピーしました{{else}}Token copied{{end}}"
-       data-copy-failed="{{if $ja}}トークンを選択しました。手動でコピーしてください。{{else}}The token is selected. Copy it manually.{{end}}"></p>
-    <button type="submit" class="btn btn-secondary btn-md">{{if $ja}}閉じる{{else}}Close{{end}}</button>
+       data-copied="{{$.T "mcp_tokens_token_copied"}}"
+       data-copy-failed="{{$.T "mcp_tokens_the_token_is_selected_copy_it"}}"></p>
+    <button type="submit" class="btn btn-secondary btn-md">{{$.T "close"}}</button>
   </form>
 {{end}}

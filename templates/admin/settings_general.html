@@ -1,4 +1,4 @@
-{{define "content"}}{{$d := .Data}}{{$ja := ne .Lang "en"}}{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}{{$csrf := .CSRFToken}}
+{{define "content"}}{{$d := .Data}}{{$help := $.T "help_show"}}{{$csrf := .CSRFToken}}
 <div class="mx-auto max-w-7xl px-4 py-6">
   <div class="grid gap-6 md:grid-cols-[15rem_minmax(0,1fr)]">
   {{template "settings_subnav" $}}
@@ -15,10 +15,10 @@
       <input type="hidden" name="_csrf" value="{{$csrf}}">
       {{/* Enter キーで送ったときは、いつも「設定を保存する」と同じにする（最初の送信ボタンが既定になるため、途中の
            「保存して接続テスト」「デフォルトに戻す」などが既定にならないよう、先頭に置く）。 */}}
-      <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">{{if $ja}}設定を保存する{{else}}Save settings{{end}}</button>
+      <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">{{$.T "settings_general_save_settings"}}</button>
 
       <div>
-        <div class="flex items-center"><label for="site_name" class="text-sm font-semibold text-neutral-800">{{if $ja}}サイト名{{else}}Site name{{end}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}ブラウザのタイトルバー、RSSフィード、サイト全体のヘッダーに表示されます。{{else}}Shown in the browser title bar, the RSS feed, and the site-wide header.{{end}}</span></span></div>
+        <div class="flex items-center"><label for="site_name" class="text-sm font-semibold text-neutral-800">{{$.T "setup_site_name"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "settings_general_shown_in_the_browser_title_bar"}}</span></span></div>
         <input id="site_name" name="site_name" type="text" required maxlength="100" value="{{$d.SiteName}}"
                class="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
       </div>
@@ -28,12 +28,12 @@
         <label class="flex cursor-pointer items-center gap-2.5">
           <input id="multilingual_enabled" type="checkbox" name="multilingual_enabled" value="1" {{if $.MultilingualEnabled}}checked{{end}}
                  class="h-4 w-4 rounded border-neutral-300 text-zinc-800 focus:ring-zinc-500">
-          <span class="text-sm font-semibold text-neutral-800">{{if $ja}}公開サイトの多言語対応（英語ページ /en/ を使う）{{else}}Multilingual public site (use English pages at /en/){{end}}</span>
-        </label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}公開サイトに英語ページ（<code>/en/</code>）と言語の切り替えリンクを出し、編集画面で記事の英語版の作成・AI翻訳を使えるようにします。{{else}}Adds English pages (<code>/en/</code>) and a language switch link to your public site, and lets you write English versions of articles and translate them with AI in the editor.{{end}}</span><span>{{if $ja}}管理画面自体の表示言語は、この設定とは別に、右上のアカウントメニューからいつでも切り替えられます。{{else}}This does not change the language of this admin screen. You can switch the admin language at any time from the account menu in the top right.{{end}}</span><span>{{if $ja}}無効にしても、作成済みの英語記事は削除されません。{{else}}Turning it off does not delete English articles you already have.{{end}}</span></span></span>
+          <span class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_multilingual_public_site_use_english_pages"}}</span>
+        </label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.THtml "settings_general_en_help"}}</span><span>{{$.T "settings_general_this_does_not_change_the_language"}}</span><span>{{$.T "settings_general_turning_it_off_does_not_delete"}}</span></span></span>
       </div>
 
       <div id="site-name-en-field"{{if not $.MultilingualEnabled}} hidden{{end}}>
-        <div class="flex items-center"><label for="site_name_en" class="text-sm font-semibold text-neutral-800">{{if $ja}}サイト名（英語）{{else}}Site name (English){{end}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}英語ページ表示時や英語RSSで使用されます。未設定の場合は日本語のサイト名が使用されます。{{else}}Used on English pages and in the English RSS feed. If not set, the Japanese site name is used.{{end}}</span></span></div>
+        <div class="flex items-center"><label for="site_name_en" class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_site_name_english"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "settings_general_used_on_english_pages_and_in"}}</span></span></div>
         <input id="site_name_en" name="site_name_en" type="text" maxlength="100" value="{{$d.SiteNameEn}}"
                class="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
       </div>
@@ -42,44 +42,44 @@
         <label class="flex cursor-pointer items-center gap-2.5">
           <input type="checkbox" name="show_author" value="1" {{if $d.ShowAuthor}}checked{{end}}
                  class="h-4 w-4 rounded border-neutral-300 text-zinc-800 focus:ring-zinc-500">
-          <span class="text-sm font-semibold text-neutral-800">{{if eq $.Lang "en"}}Show author names on articles and lists{{else}}記事や一覧に執筆者名を表示する{{end}}</span>
-        </label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if eq $.Lang "en"}}When unchecked, author names are hidden and articles are presented as official posts under the site name (the site name is also output as the author in structured data).{{else}}チェックを外すと、執筆者名を非表示にし、サイト名による公式発信として表示します（構造化データの著者にもサイト名が出力されます）。{{end}}</span></span>
+          <span class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_show_author_names_on_articles_and"}}</span>
+        </label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "settings_general_when_unchecked_author_names_are_hidden"}}</span></span>
       </div>
 
       <div>
-        <div class="flex items-center"><label for="site_description" class="text-sm font-semibold text-neutral-800">{{if $ja}}サイト説明文{{else}}Site description{{end}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}検索エンジンやSNS共有（OGP）で使われるサイト全体の概要説明文（メタディスクリプション）です。{{else}}A summary of the whole site used by search engines and social media sharing (OGP), also called the meta description.{{end}}</span></span></div>
+        <div class="flex items-center"><label for="site_description" class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_site_description"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "settings_general_a_summary_of_the_whole_site"}}</span></span></div>
         <textarea id="site_description" name="site_description" rows="3"
                   class="mt-1.5 w-full rounded-lg border border-neutral-300 p-3 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">{{$d.SiteDescription}}</textarea>
       </div>
 
       <div>
-        <div class="flex items-center"><label for="base_url" class="text-sm font-semibold text-neutral-800">{{if $ja}}公開サイトURL{{else}}Public site URL{{end}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}本番公開時のURL（Base URL）です。サイトマップやRSSフィードの絶対URLに使用します。{{else}}The URL of the live site (Base URL). Used for absolute URLs in the sitemap and RSS feed.{{end}}</span></span></div>
+        <div class="flex items-center"><label for="base_url" class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_public_site_url"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "settings_general_the_url_of_the_live_site"}}</span></span></div>
         <input id="base_url" name="base_url" type="url" value="{{$d.BaseURL}}" placeholder="https://media.example.jp"
                class="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm font-mono text-neutral-800 focus:border-zinc-500 focus:outline-none">
       </div>
 
       <div>
-        <div class="flex items-center"><label for="favicon" class="text-sm font-semibold text-neutral-800">{{if $ja}}Favicon（サイトアイコン）{{else}}Favicon (site icon){{end}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}ブラウザのタブやブックマークに表示されるアイコンです。SVG・PNG・ICO・WebP 形式、2MB まで。正方形の画像を推奨します。{{else}}The icon shown in browser tabs and bookmarks. SVG, PNG, ICO, or WebP, up to 2 MB. A square image is recommended.{{end}}</span></span></div>
+        <div class="flex items-center"><label for="favicon" class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_favicon_site_icon"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "settings_general_the_icon_shown_in_browser_tabs"}}</span></span></div>
         <div class="mt-2 flex flex-wrap items-center gap-4">
           <div class="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50">
-            <img id="favicon-preview" src="{{$d.FaviconURL}}" alt="{{if $ja}}現在の Favicon{{else}}Current favicon{{end}}" width="32" height="32" class="h-8 w-8 object-contain">
+            <img id="favicon-preview" src="{{$d.FaviconURL}}" alt="{{$.T "settings_general_current_favicon"}}" width="32" height="32" class="h-8 w-8 object-contain">
           </div>
           <div class="flex flex-col gap-1 text-xs text-neutral-600">
-            <span id="favicon-status">{{if $ja}}{{if $d.FaviconCustom}}カスタム Favicon を使用中: <code>{{$d.FaviconURL}}</code>{{else}}既定の Favicon を使用中{{end}}{{else}}{{if $d.FaviconCustom}}Using a custom favicon: <code>{{$d.FaviconURL}}</code>{{else}}Using the default favicon{{end}}{{end}}</span>
+            <span id="favicon-status">{{if $d.FaviconCustom}}{{$.T "settings_general_using_a_custom_favicon"}} <code>{{$d.FaviconURL}}</code>{{else}}{{$.T "settings_general_using_the_default_favicon"}}{{end}}</span>
             <input id="favicon" name="favicon" type="file" accept=".svg,.png,.ico,.webp,image/svg+xml,image/png,image/x-icon,image/vnd.microsoft.icon,image/webp"
                    class="text-sm text-neutral-700 file:mr-3 file:rounded-md file:border-0 file:bg-neutral-100 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-neutral-800 hover:file:bg-neutral-200">
           </div>
           {{if $d.FaviconCustom}}
           <button type="submit" name="favicon_reset" value="1" formnovalidate
                   class="btn btn-secondary btn-sm"
-                  data-confirm="{{if $ja}}カスタム Favicon を削除して既定のアイコンに戻しますか？{{else}}Delete the custom favicon and go back to the default icon?{{end}}" data-confirm-danger>{{if $ja}}デフォルトに戻す（削除）{{else}}Reset to default (delete){{end}}</button>
+                  data-confirm="{{$.T "settings_general_delete_the_custom_favicon_and_go"}}" data-confirm-danger>{{$.T "settings_general_reset_to_default_delete"}}</button>
           {{end}}
         </div>
       </div>
 
       <div>
-        <div class="flex items-center"><label for="copyright" class="text-sm font-semibold text-neutral-800">{{if $ja}}コピーライト表記{{else}}Copyright notice{{end}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{if $ja}}フッターの最下部に表示する著作権表記です。空欄の場合は「&copy; サイト名」になります。{{else}}The copyright notice shown at the bottom of the footer. If blank, "&copy; Site name" is used.{{end}}</span></span></div>
-        <input id="copyright" name="copyright" type="text" value="{{$d.Copyright}}" placeholder="{{if $ja}}例: &copy; 2026 メディア運営委員会{{else}}e.g. &copy; 2026 Example Media{{end}}"
+        <div class="flex items-center"><label for="copyright" class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_copyright_notice"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "settings_general_the_copyright_notice_shown_at_the"}}</span></span></div>
+        <input id="copyright" name="copyright" type="text" value="{{$d.Copyright}}" placeholder="{{$.T "settings_general_e_g_2026_example_media"}}"
                class="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
       </div>
 
@@ -93,10 +93,10 @@
              どれかを設定済み（または接続テストの結果を出している）ときは開いておく。閉じていても入力の値はそのまま送られる。 */}}
         {{$cf := $d.CloudflareAnalytics}}
         <details id="analytics-advanced" class="mt-3 rounded-lg border border-neutral-200 px-4 py-3"{{if or $d.AnalyticsTag $d.AnalyticsDashboardURL $cf.TokenSet $cf.AccountID $cf.Test}} open{{end}}>
-          <summary class="cursor-pointer select-none text-sm font-semibold text-neutral-800">{{$.T "settings_hub_advanced"}}<span class="ml-2 text-xs font-normal text-neutral-600">{{if $ja}}計測タグ・Cloudflare Web Analytics との連携・解析画面の URL{{else}}Tracking tag, Cloudflare Web Analytics connection, dashboard URL{{end}}</span></summary>
+          <summary class="cursor-pointer select-none text-sm font-semibold text-neutral-800">{{$.T "settings_hub_advanced"}}<span class="ml-2 text-xs font-normal text-neutral-600">{{$.T "settings_general_tracking_tag_cloudflare_web_analytics_connection"}}</span></summary>
 
         <div class="mt-3">
-          <div class="flex items-center"><label for="analytics_tag" class="text-sm font-medium text-neutral-800">{{$.T "analytics_tag_label"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}Cloudflare Web Analytics や Google Analytics などの計測タグ（<code>&lt;script&gt;...&lt;/script&gt;</code>）を貼り付けます。{{else}}Paste a tracking tag (<code>&lt;script&gt;...&lt;/script&gt;</code>) from Cloudflare Web Analytics, Google Analytics, etc.{{end}}</span><span>{{if $ja}}公開ページの <code>&lt;head&gt;</code> 内に自動的に埋め込まれます。{{else}}It is embedded automatically in the <code>&lt;head&gt;</code> of public pages.{{end}}</span></span></span></div>
+          <div class="flex items-center"><label for="analytics_tag" class="text-sm font-medium text-neutral-800">{{$.T "analytics_tag_label"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.THtml "settings_general_tag_help_paste"}}</span><span>{{$.THtml "settings_general_tag_help_embedded"}}</span></span></span></div>
           <textarea id="analytics_tag" name="analytics_tag" rows="5" spellcheck="false" placeholder="<!-- Cloudflare Web Analytics -->&#10;<script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{...}'></script>"
                     class="mt-2 w-full rounded-lg border border-neutral-300 bg-neutral-50 p-3 font-mono text-xs text-neutral-800 focus:border-zinc-500 focus:outline-none">{{$d.AnalyticsTag}}</textarea>
         </div>
@@ -127,7 +127,7 @@
         </div>
 
         <div class="mt-4">
-          <div class="flex items-center"><label for="analytics_dashboard_url" class="text-sm font-medium text-neutral-800">{{$.T "analytics_dashboard_url_label"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{if $ja}}Google Analytics や Cloudflare Web Analytics などの解析画面の URL です（例: <code>https://analytics.google.com/...</code>、<code>https://dash.cloudflare.com/...</code>）。{{else}}The URL of your analytics dashboard such as Google Analytics or Cloudflare Web Analytics (e.g. <code>https://analytics.google.com/...</code>, <code>https://dash.cloudflare.com/...</code>).{{end}}</span><span>{{$.T "analytics_dashboard_url_help"}}</span></span></span></div>
+          <div class="flex items-center"><label for="analytics_dashboard_url" class="text-sm font-medium text-neutral-800">{{$.T "analytics_dashboard_url_label"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.THtml "settings_general_dashboard_url_help"}}</span><span>{{$.T "analytics_dashboard_url_help"}}</span></span></span></div>
           <input id="analytics_dashboard_url" name="analytics_dashboard_url" type="url" value="{{$d.AnalyticsDashboardURL}}" placeholder="https://dash.cloudflare.com/..."
                  class="mt-2 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm font-mono text-neutral-800 focus:border-zinc-500 focus:outline-none">
         </div>
@@ -162,7 +162,7 @@
       {{end}}
 
       <div class="flex items-center justify-end gap-3 border-t border-neutral-200 pt-4">
-        <button type="submit" class="btn btn-primary btn-md">{{if $ja}}設定を保存する{{else}}Save settings{{end}}</button>
+        <button type="submit" class="btn btn-primary btn-md">{{$.T "settings_general_save_settings"}}</button>
       </div>
     </form>
   </div>
@@ -171,7 +171,7 @@
 </div>
 {{end}}
 
-{{define "scripts"}}{{$ja := ne .Lang "en"}}
+{{define "scripts"}}
 <script>
 (function() {
   // 多言語対応のチェックに合わせて、英語のサイト名の欄を出し入れする。
@@ -188,7 +188,7 @@
     var file = input.files && input.files[0];
     if (!file) return;
     preview.src = URL.createObjectURL(file);
-    status.textContent = '{{if $ja}}選択中: ' + file.name + '（保存すると反映されます）{{else}}Selected: ' + file.name + ' (applied when you save){{end}}';
+    status.textContent = '{{$.T "settings_general_selected"}}' + file.name + '{{$.T "settings_general_applied_when_you_save"}}';
   });
 })();
 </script>

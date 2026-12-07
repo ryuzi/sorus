@@ -1180,8 +1180,8 @@ type publishPanelData struct {
 	// Overdue はデスクトップモードで起動する前に予約時刻を過ぎていた記事の数。1回だけ尋ねる。
 	Overdue int
 	Status  publishStatus
-	// Lang は管理画面の表示言語。
-	Lang string
+	// Translator は管理画面の表示言語（Lang）と {{.T}}・{{.THtml}}。
+	i18n.Translator
 }
 
 // handlePublishPanel はダッシュボードに読み込む「サイトに反映」の部分を返す。
@@ -1192,7 +1192,7 @@ func (s *Server) handlePublishPanel(c echo.Context) error {
 		return c.NoContent(http.StatusNoContent)
 	}
 	d := publishPanelData{
-		CSRFToken: csrfToken(c), Configured: method == publishMethodStatic, Lang: string(language(c)),
+		CSRFToken: csrfToken(c), Configured: method == publishMethodStatic, Translator: i18n.Translator{Lang: string(language(c))},
 	}
 	name := "publish_panel"
 	if d.Configured {

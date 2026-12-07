@@ -1345,7 +1345,8 @@ func (r structureRow) Lang() string { return r.E.Lang }
 // structureMenuEditor は管理画面のメニュー・フッターのサイトマップの編集欄（settings_structure.html の
 // structure_menu_editor）。2つの欄は同じ部品で描き、欄の名前と操作の値の接頭辞だけを変える。
 type structureMenuEditor struct {
-	Lang string
+	// Translator は編集欄の表示言語（Lang）と {{.T}}・{{.THtml}}。
+	i18n.Translator
 	// Prefix はフォームの欄の名前（<Prefix>_type など）と id（<Prefix>-type-0 など）の接頭辞（menu・footer）。
 	// OpPrefix は行の操作（op）の値の接頭辞（メニューは空、フッターは "footer-"）。
 	Prefix, OpPrefix string
@@ -1358,11 +1359,6 @@ type structureMenuEditor struct {
 	Types                              []MenuItemType
 	// Multilingual は多言語対応が ON か。OFF のあいだは「表示名（英語）」の欄を出さない（値は消えないよう hidden で送り直す）。
 	Multilingual bool
-}
-
-// T は編集欄の表示言語で key を翻訳する。
-func (e *structureMenuEditor) T(key string, args ...any) string {
-	return i18n.Translate(e.Lang, key, args...)
 }
 
 // ChildTypes は子項目の行で選べる種類（見出しのみは最上位だけ）。
@@ -1857,7 +1853,7 @@ func (s *Server) renderStructure(c echo.Context, code int, st SiteStructure, uns
 		return err
 	}
 	editor := func(prefix, opPrefix string, footer bool, maxTop int, items []MenuItem) *structureMenuEditor {
-		e := &structureMenuEditor{Lang: lang, Prefix: prefix, OpPrefix: opPrefix, Footer: footer, CanAdd: len(items) < maxTop,
+		e := &structureMenuEditor{Translator: i18n.Translator{Lang: lang}, Prefix: prefix, OpPrefix: opPrefix, Footer: footer, CanAdd: len(items) < maxTop,
 			MaxTop: maxTop, MaxChildren: maxMenuChildren, MaxLabelRunes: maxMenuLabelRunes,
 			Pages: d.Pages, Categories: d.Categories, Types: menuItemTypes, Multilingual: s.isMultilingualEnabled()}
 		e.Rows = structureRows(e, items, refs)

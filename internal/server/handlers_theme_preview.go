@@ -54,8 +54,8 @@ const (
 // themePreview は公開レイアウトのプレビューバーに渡す情報。
 type themePreview struct {
 	Theme theme.Theme
-	// Lang は管理画面の言語。バーの文言とテーマ名に使う。
-	Lang string
+	// Translator は管理画面の言語（Lang）と {{.T}}・{{.THtml}}。バーの文言とテーマ名に使う。
+	i18n.Translator
 	// Page は表示中のページ（previewPageHome か previewPageArticle）。
 	Page string
 	// HasArticle は「記事」に切り替えられる公開記事があるか。
@@ -67,9 +67,6 @@ type themePreview struct {
 	// CSRFToken はバーの「このテーマを適用」フォームに載せる管理画面の CSRF トークン。
 	CSRFToken string
 }
-
-// T は管理画面の言語で key の文言を返す。
-func (p *themePreview) T(key string, args ...any) string { return i18n.Translate(p.Lang, key, args...) }
 
 // Label は管理画面の言語でのテーマ名を返す。
 func (p *themePreview) Label() string { return p.Theme.Label(p.Lang) }
@@ -104,7 +101,7 @@ func (s *Server) handleThemePreview(c echo.Context) error {
 	applied, ok := s.themeCatalog().Get(s.getSetting("theme", theme.Default))
 	pv := &themePreview{
 		Theme:      t,
-		Lang:       string(language(c)),
+		Translator: i18n.Translator{Lang: string(language(c))},
 		Page:       previewPageHome,
 		HasArticle: slug != "",
 		Frame:      c.QueryParam("frame") == "1",

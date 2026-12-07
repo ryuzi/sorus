@@ -15,6 +15,7 @@ import (
 
 	"sorus/internal/ai"
 	"sorus/internal/article"
+	"sorus/internal/i18n"
 	"sorus/internal/lock"
 	"sorus/internal/mcp"
 )
@@ -36,7 +37,7 @@ const (
 	proposalBaseField = "proposal_base"
 	// proposalSourceField は、差分を出したときの今の原文の印（翻訳の案だけ。原文を確かめられなければ空）を送る欄。
 	proposalSourceField = "proposal_source"
-	// unknownSaver は保存した人が分からないときに出す名前（推測しない）。
+	// unknownSaver は変更案を出した人が分からないときに出す名前（推測しない）。保存した人が不明のときは SavedBy を空にする。
 	unknownSaver = "不明"
 )
 
@@ -117,7 +118,7 @@ type proposalView struct {
 	SourceSeen string
 	// Base は差分を作ったときの記事の内容の印（articleFingerprint）。反映した後の保存で照らし合わせる。
 	Base string
-	// SavedBy・SavedAt は今のタイトル・本文を保存した人（分からなければ「不明」）と記事の最終更新日時。
+	// SavedBy・SavedAt は今のタイトル・本文を保存した人（分からなければ空）と記事の最終更新日時。
 	SavedBy string
 	SavedAt time.Time
 
@@ -139,15 +140,15 @@ type proposalView struct {
 	SourceArticleID         string
 }
 
-// proposalKindLabel は変更案の種類を利用者に見せる名前にする。
-func proposalKindLabel(kind string) string {
+// proposalKindLabel は変更案の種類を、画面の言語 lang で利用者に見せる名前にする。
+func proposalKindLabel(lang, kind string) string {
 	switch kind {
 	case mcp.ProposalTranslation:
-		return "AIアプリからの翻訳案"
+		return i18n.Translate(lang, "proposal_kind_translation")
 	case mcp.ProposalTranslationSync:
-		return "AIアプリからの再翻訳案（原文の更新に合わせた翻訳）"
+		return i18n.Translate(lang, "proposal_kind_translation_sync")
 	}
-	return "AIアプリからの変更案"
+	return i18n.Translate(lang, "proposal_kind_proposal")
 }
 
 // articleFingerprint は記事の内容（変更案が置き換える項目と状態）の印を返す。秒単位の更新日時では
@@ -168,24 +169,28 @@ func articleFingerprint(a *article.Article) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// SavedByKnown は SavedBy が実在の人の名前か。保存した人が分からないときは SavedBy が空（savedByName）なので、
+// テンプレートは名前の文言ではなく「不明」の文言を言語ごとの辞書から出す。
+func (d editData) SavedByKnown() bool { return d.SavedBy != "" }
+
+// SavedByKnown は SavedBy が実在の人の名前か（空なら不明）。
+func (v proposalView) SavedByKnown() bool { return v.SavedBy != "" }
+
 // savedByName は記事 a の今のタイトル・本文を保存した人の名前を返す。最新の版（リビジョン）が今の内容と同じなら
-// その版を記録した人、違えば（版を残さずに変わった記事など）推測せず「不明」とする。
+// その版を記録した人、違えば（版を残さずに変わった記事など）推測せず空（不明）とする。
 func (s *Server) savedByName(c echo.Context, a *article.Article) (string, error) {
 	revs, err := s.revisions.ListRevisions(c.Request().Context(), a.ID)
 	if err != nil {
 		return "", err
 	}
 	if len(revs) == 0 || revs[0].Title != a.Title || revs[0].ContentMarkdown != a.ContentMarkdown {
-		return unknownSaver, nil
+		return "", nil
 	}
 	names, err := s.userNames(c, []string{revs[0].AuthorID})
 	if err != nil {
 		return "", err
 	}
-	if name := names[revs[0].AuthorID]; name != "" {
-		return name, nil
-	}
-	return unknownSaver, nil
+	return names[revs[0].AuthorID], nil
 }
 
 // proposalViewFor は記事 id の変更案を、保存済みの記事との差分にして返す。案が無ければ nil。
@@ -205,7 +210,7 @@ func (s *Server) proposalViewFor(c echo.Context, id string) (*proposalView, erro
 		return nil, err
 	}
 	v := &proposalView{
-		ID: p.ID, KindLabel: proposalKindLabel(p.Kind), ProposedBy: names[p.ProposedBy], CreatedAt: p.CreatedAt,
+		ID: p.ID, KindLabel: proposalKindLabel(string(language(c)), p.Kind), ProposedBy: names[p.ProposedBy], CreatedAt: p.CreatedAt,
 		Base: articleFingerprint(cur), SavedAt: cur.UpdatedAt,
 		HasTitle: p.Changes.Title != nil, HasExcerpt: p.Changes.Excerpt != nil, HasBody: p.Changes.ContentMarkdown != nil,
 		TitleDiff:   template.HTML(ai.RenderDiffHTML(ai.Diff(cur.Title, next.Title))),

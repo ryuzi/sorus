@@ -18,6 +18,7 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 // remoteEnv はローカル CMS（local）と、同期 API を有効にした公開サーバー（remote）の組。
@@ -1024,7 +1025,7 @@ func TestRemoteSyncPartials(t *testing.T) {
 	env := newTestEnv(t)
 	r := env.server.echo.Renderer
 	var buf bytes.Buffer
-	if err := r.Render(&buf, "remote_sync_submit_button", remoteSubmitButton{ArticleID: "abc123", Lang: "ja"}, nil); err != nil {
+	if err := r.Render(&buf, "remote_sync_submit_button", remoteSubmitButton{ArticleID: "abc123", Translator: i18n.Translator{Lang: "ja"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	// 書き手の主ボタン（btn-primary）。保存済みの記事には違いの画面も添える。
@@ -1035,7 +1036,7 @@ func TestRemoteSyncPartials(t *testing.T) {
 	// 新しい（保存前の）記事では「保存して提出」になり、1回押すだけで下書きとして保存してから提出する（remote_sync.js）。
 	// 公開サーバーの記事と食い違うことはないため、違いの画面は出さない。
 	buf.Reset()
-	if err := r.Render(&buf, "remote_sync_submit_button", remoteSubmitButton{Lang: "ja"}, nil); err != nil {
+	if err := r.Render(&buf, "remote_sync_submit_button", remoteSubmitButton{Translator: i18n.Translator{Lang: "ja"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	expectContains(t, tagWithID(t, buf.String(), "remote-submit-button"), `data-remote-submit=""`, "btn btn-primary btn-md",
@@ -1043,19 +1044,19 @@ func TestRemoteSyncPartials(t *testing.T) {
 	expectContains(t, buf.String(), "保存して提出")
 	expectNotContains(t, buf.String(), `id="remote-conflict-modal"`)
 	buf.Reset()
-	if err := r.Render(&buf, "remote_sync_submit_button", remoteSubmitButton{Lang: "en"}, nil); err != nil {
+	if err := r.Render(&buf, "remote_sync_submit_button", remoteSubmitButton{Translator: i18n.Translator{Lang: "en"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	expectContains(t, buf.String(), "Save and submit", "Save the article as a draft and submit it to the publish server?")
 
 	// 一覧は予約の文言（i18n）にページの言語を使うため、ページ（page）を渡して描く。
 	buf.Reset()
-	if err := r.Render(&buf, "remote_pending_panel", page{Lang: "ja"}, nil); err != nil {
+	if err := r.Render(&buf, "remote_pending_panel", page{Translator: i18n.Translator{Lang: "ja"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	expectContains(t, buf.String(), "data-remote-pending", "data-remote-pending-list", `id="remote-sync-modal"`, "公開サーバーで公開する")
 	buf.Reset()
-	if err := r.Render(&buf, "remote_pending_panel", page{Lang: "en"}, nil); err != nil {
+	if err := r.Render(&buf, "remote_pending_panel", page{Translator: i18n.Translator{Lang: "en"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Count(buf.String(), `>Close</button>`) != 2 {

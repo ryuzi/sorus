@@ -1,6 +1,7 @@
 package i18n
 
 import (
+	"html/template"
 	"regexp"
 	"slices"
 	"sort"
@@ -50,9 +51,9 @@ func TestCatalogKeyParity(t *testing.T) {
 }
 
 // 画面に出る製品名は「SORUS」。文言の中の小文字の sorus は、記録ファイルの名前（sorus.log）と
-// コマンドの名前（sorus token create）だけに使う。
+// コマンドの名前（sorus token create・sorus backup）だけに使う。
 func TestCatalogWritesProductNameInCapitals(t *testing.T) {
-	names := strings.NewReplacer("sorus.log", "", "sorus token create", "")
+	names := strings.NewReplacer("sorus.log", "", "sorus token create", "", "sorus backup", "")
 	for lang, m := range catalog {
 		for key, msg := range m {
 			if strings.Contains(names.Replace(msg), "sorus") {
@@ -190,5 +191,65 @@ func TestCatalogPublishMethodNamesAreBeginnerFriendly(t *testing.T) {
 	}
 	if got := catalog[JA]["publish_method_remote"]; got != "みんなで書く公開サーバー" {
 		t.Errorf("ja publish_method_remote = %q", got)
+	}
+}
+
+func TestTranslateHTMLEscapesArguments(t *testing.T) {
+	const key = "test_html_sentence"
+	catalog[JA][key] = "<code>%s</code>と<a href=\"%s\">%s</a>"
+	catalog[EN][key] = "<a href=\"%[2]s\">%[3]s</a> and <code>%[1]s</code>"
+	t.Cleanup(func() { delete(catalog[JA], key); delete(catalog[EN], key) })
+
+	args := []any{`<script>alert("x")</script>`, `/a?b=1&c="2"`, 42}
+	ja := string(TranslateHTML("ja", key, args...))
+	wantJA := `<code>&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;</code>と<a href="/a?b=1&amp;c=&#34;2&#34;">42</a>`
+	if ja != wantJA {
+		t.Fatalf("ja = %q, want %q", ja, wantJA)
+	}
+	en := string(TranslateHTML("en", key, args...))
+	wantEN := `<a href="/a?b=1&amp;c=&#34;2&#34;">42</a> and <code>&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;</code>`
+	if en != wantEN {
+		t.Fatalf("en = %q, want %q", en, wantEN)
+	}
+	for _, got := range []string{ja, en} {
+		if strings.Contains(got, "<script>") {
+			t.Errorf("unescaped script tag in %q", got)
+		}
+	}
+}
+
+func TestTranslateHTMLKeepsTemplateHTMLArguments(t *testing.T) {
+	const key = "test_html_trusted"
+	catalog[JA][key] = "<p>%s</p>%s"
+	t.Cleanup(func() { delete(catalog[JA], key) })
+
+	got := string(TranslateHTML("ja", key, template.HTML("<b>ok</b>"), "<i>"))
+	if want := "<p><b>ok</b></p>&lt;i&gt;"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestTranslateHTMLFallbacks(t *testing.T) {
+	if got := string(TranslateHTML("en", "dashboard")); got != "Dashboard" {
+		t.Errorf("en = %q", got)
+	}
+	if got := string(TranslateHTML("fr", "dashboard")); got != "ダッシュボード" {
+		t.Errorf("fallback to ja failed: %q", got)
+	}
+	// 辞書に無いキーは、キー名そのものを（エスケープして）返す。
+	if got := string(TranslateHTML("ja", `no_such<key>`)); got != "no_such&lt;key&gt;" {
+		t.Errorf("missing key = %q", got)
+	}
+}
+
+func TestTranslatorUsesItsLanguage(t *testing.T) {
+	if got := (Translator{Lang: "en"}).T("dashboard"); got != "Dashboard" {
+		t.Errorf("T = %q", got)
+	}
+	if got := (Translator{Lang: "ja"}).T("dashboard"); got != "ダッシュボード" {
+		t.Errorf("T = %q", got)
+	}
+	if got := (Translator{Lang: "en"}).THtml("dashboard"); got != template.HTML("Dashboard") {
+		t.Errorf("THtml = %q", got)
 	}
 }

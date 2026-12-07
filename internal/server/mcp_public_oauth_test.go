@@ -612,8 +612,8 @@ func TestRemoteMCPTokenCreateHTMLFallback(t *testing.T) {
 	adm.useEnglish()
 	en := adm.postForm(MCPRemoteSettingsPath+"/tokens", url.Values{"name": {"English Token"}, "expires": {"90"}})
 	expectStatus(t, en, http.StatusCreated)
-	expectContains(t, en.Body, `id="remote-new-token-issued"`, "Public server API token", "Copy token")
-	expectNotContains(t, en.Body, "公開サーバーのAPIトークン", "トークンをコピー")
+	expectContains(t, en.Body, `id="remote-new-token-issued"`, "Publish server API token", "Copy token")
+	expectNotContains(t, en.Body, "公開サーバーの API トークン", "トークンをコピー")
 	if i := strings.Index(en.Body, `id="remote-new-token-issued"`); i >= 0 {
 		section := en.Body[i:]
 		if j := strings.Index(section, `</section>`); j >= 0 {
@@ -1031,7 +1031,7 @@ func TestMCPServerPagePrioritizesOAuth(t *testing.T) {
 	req.Host = "sorus.example.org"
 	res := adm.do(req)
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `id="mcp-connect-oauth"`, "Connect via the web or a public server", "OAuth 2.1",
+	expectContains(t, res.Body, `id="mcp-connect-oauth"`, "Connect via the web or a publish server", "OAuth 2.1",
 		`value="http://sorus.example.org/api/mcp"`, `<details id="mcp-local-settings"`, "Connect from PC tools or the CLI", `id="token-form"`)
 	expectNotContainsAny(t, "server MCP", res.Body, `id="remote-mcp"`, "Connect to the desktop app (local)")
 }
