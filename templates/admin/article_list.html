@@ -124,12 +124,45 @@
   </div>
   {{end}}
 
+  {{if .Data.ProposalBulkError}}
+  <p id="proposal-bulk-error" role="alert" class="notice notice-error mb-3">{{.Data.ProposalBulkError}}</p>
+  {{else if .Data.ProposalBulkNotice}}
+  <p id="proposal-bulk-notice" role="status" class="notice notice-success mb-3">{{.Data.ProposalBulkNotice}}</p>
+  {{end}}
+  {{if .Data.ShowProposalBulk}}
+  <div id="proposal-bulk-toolbar" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neutral-200 bg-white px-4 py-3">
+    <div class="min-w-0 space-y-1">
+      <p id="proposal-bulk-note" class="text-sm text-neutral-600">{{.T "proposal_bulk_review_note"}}{{with .Data.FirstProposalURL}} <a href="{{.}}" id="proposal-bulk-review-one-link" class="font-medium text-zinc-700 underline hover:text-zinc-900">{{$.T "proposal_bulk_review_one_link"}}</a>{{end}}</p>
+      <p id="proposal-bulk-count" class="text-xs font-medium text-neutral-700" data-count-template="{{.T "proposal_bulk_selected_count"}}" hidden></p>
+    </div>
+    <form method="post" action="/admin/proposals/discard-bulk" id="proposal-bulk-discard-form"
+          data-confirm="{{.T "proposal_bulk_confirm_default"}}"
+          data-confirm-template="{{.T "proposal_bulk_confirm_count"}}"
+          data-confirm-title="{{.T "proposal_bulk_confirm_title"}}"
+          data-confirm-ok="{{.T "proposal_bulk_discard_button"}}"
+          data-confirm-danger>
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="return_kind" value="{{.Data.Kind}}">
+      <input type="hidden" name="return_status" value="{{.Data.Status}}">
+      {{with .Data.Lang}}<input type="hidden" name="return_lang" value="{{.}}">{{end}}
+      {{with .Data.Query}}<input type="hidden" name="return_q" value="{{.}}">{{end}}
+      {{with .Data.Sort}}<input type="hidden" name="return_sort" value="{{.}}">{{end}}
+      <button type="submit" id="proposal-bulk-discard-button" class="btn btn-danger btn-sm">{{.T "proposal_bulk_discard_button"}}</button>
+    </form>
+  </div>
+  {{end}}
+
   <!-- 一覧テーブル -->
   {{/* sr-only の操作列ラベルも表のスクロール領域に収める。 */}}
   <div class="relative overflow-x-auto rounded-xl border border-neutral-200 bg-white shadow-sm">
     <table class="w-full text-left text-sm">
       <thead class="bg-neutral-50 text-xs uppercase text-neutral-500 border-b border-neutral-200">
         <tr>
+          {{if .Data.ShowProposalBulk}}
+          <th class="w-10 whitespace-nowrap px-4 py-3">
+            <input type="checkbox" id="proposal-select-all" class="h-4 w-4 rounded border-neutral-300 text-zinc-800 focus:ring-zinc-500" aria-label="{{$.T "proposal_bulk_select_all"}}" hidden>
+          </th>
+          {{end}}
           <th class="w-full px-4 py-3">{{$.T "col_title"}}</th>
           <th class="whitespace-nowrap px-4 py-3">{{$.T "col_author"}}</th>
           <th class="whitespace-nowrap px-4 py-3">{{$.T "col_status"}}</th>
@@ -156,4 +189,4 @@
 {{if .AIEnabled}}{{template "social_modal" .}}{{end}}
 {{end}}
 
-{{define "scripts"}}<script src="{{asset "js/social.js"}}"></script>{{end}}
+{{define "scripts"}}<script src="{{asset "js/social.js"}}"></script>{{if .Data.ShowProposalBulk}}<script src="{{asset "js/proposal_bulk.js"}}"></script>{{end}}{{end}}

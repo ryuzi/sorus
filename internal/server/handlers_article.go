@@ -93,6 +93,10 @@ type articleRow struct {
 	DateNote    string `db:"-"`
 	// HasProposal は AI アプリからの確認待ちの変更案があるか（handlers_proposal_inbox.go）。
 	HasProposal bool `db:"has_proposal"`
+	// AuthorID・ProposalID・CanDiscardProposal は ?proposals=1 の一括破棄で各行の権限・案の版を確かめるために使う。
+	AuthorID           string `db:"author_id"`
+	ProposalID         string `db:"-"`
+	CanDiscardProposal bool   `db:"-"`
 }
 
 type articleViewData struct {
@@ -162,6 +166,13 @@ type listData struct {
 	// KindTotal は表示中の種類の、ゴミ箱以外の記事の数（0 なら「まだ記事がありません」と書き始め方を案内する）。
 	OtherTabs []listTab
 	KindTotal int
+	// ShowProposalBulk は ?proposals=1 で表示中の行に、ログイン中のユーザーが破棄できる変更案が1件以上あるか。
+	// ProposalBulkCount は表示中で破棄できる変更案の数、FirstProposalURL は最初の変更案の差分画面の URL。
+	ShowProposalBulk   bool
+	ProposalBulkCount  int
+	FirstProposalURL   string
+	ProposalBulkNotice string
+	ProposalBulkError  string
 }
 
 // defaultListStatus は状態（?status=）を指定せずに記事一覧を開いたときのタブを返す。下書き・公開中などに決め打ちせず、
@@ -459,51 +470,113 @@ type previewData struct {
 	i18n.Translator
 }
 
+type listQueryOpts struct {
+	RawKind       string
+	RawStatus     string
+	Page          int
+	Lang          string
+	Query         string
+	Sort          string
+	ProposalsOnly bool
+}
+
+func listQueryOptsFromQuery(c echo.Context, aiEnabled bool) listQueryOpts {
+	pageNum, err := strconv.Atoi(c.QueryParam("page"))
+	if err != nil || pageNum < 1 {
+		pageNum = 1
+	}
+	lang := strings.TrimSpace(c.QueryParam("lang"))
+	if lang != "ja" && lang != "en" {
+		lang = ""
+	}
+	return listQueryOpts{
+		RawKind:       c.QueryParam("kind"),
+		RawStatus:     c.QueryParam("status"),
+		Page:          pageNum,
+		Lang:          lang,
+		Query:         strings.TrimSpace(c.QueryParam("q")),
+		Sort:          validSort(c.QueryParam("sort")),
+		ProposalsOnly: aiEnabled && c.QueryParam("proposals") == "1",
+	}
+}
+
+func listQueryOptsFromReturnForm(c echo.Context, aiEnabled bool) listQueryOpts {
+	lang := strings.TrimSpace(c.FormValue("return_lang"))
+	if lang != "ja" && lang != "en" {
+		lang = ""
+	}
+	return listQueryOpts{
+		RawKind:       c.FormValue("return_kind"),
+		RawStatus:     c.FormValue("return_status"),
+		Page:          1,
+		Lang:          lang,
+		Query:         strings.TrimSpace(c.FormValue("return_q")),
+		Sort:          validSort(c.FormValue("return_sort")),
+		ProposalsOnly: aiEnabled,
+	}
+}
+
 // handleArticleList は種類（?kind=post|page、既定は記事）と状態ごとのタブで記事一覧を返す。状態を指定しなければ、
 // 記事のある最初のタブを開く（defaultListStatus）。開いたタブが空なら、記事のあるほかのタブを件数とリンクで案内する。
 func (s *Server) handleArticleList(c echo.Context) error {
-	kind := article.Kind(c.QueryParam("kind"))
+	uiLang := string(language(c))
+	data, err := s.buildArticleListData(c, listQueryOptsFromQuery(c, s.aiEnabled()))
+	if err != nil {
+		return err
+	}
+	if data.DeletedTitle != "" && c.QueryParam("flash") == "deleted" {
+		// 一覧の上のお知らせが同じことを伝えるので、トースト通知は重ねて出さない（公開先からの取り下げの結果は出す）。
+		return s.renderPage(c, http.StatusOK, "article_list", pageTitle(c, "articles"), data, "", false)
+	}
+	if c.QueryParam("flash") == "proposals_discarded_bulk" {
+		msg := i18n.Translate(uiLang, "proposals_discarded_bulk")
+		if n, err := strconv.Atoi(c.QueryParam("discarded")); err == nil && n > 0 {
+			msg = proposalBulkDiscardedMessage(uiLang, n)
+		}
+		data.ProposalBulkNotice = msg
+		return s.renderPage(c, http.StatusOK, "article_list", pageTitle(c, "articles"), data, msg, false)
+	}
+	return s.render(c, http.StatusOK, "article_list", pageTitle(c, "articles"), data)
+}
+
+func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts) (listData, error) {
+	kind := article.Kind(opts.RawKind)
 	if !kind.Valid() {
 		kind = article.KindPost
 	}
-	rawStatus := c.QueryParam("status")
+	rawStatus := opts.RawStatus
 	status := article.Status(rawStatus)
 	switch status {
 	case article.StatusDraft, article.StatusReview, article.StatusScheduled, article.StatusPublished, article.StatusDeleted:
 	default:
 		status = article.StatusDraft
 	}
-	pageNum, err := strconv.Atoi(c.QueryParam("page"))
-	if err != nil || pageNum < 1 {
+	pageNum := opts.Page
+	if pageNum < 1 {
 		pageNum = 1
 	}
-
-	currentLang := strings.TrimSpace(c.QueryParam("lang"))
-	if currentLang != "ja" && currentLang != "en" {
-		currentLang = ""
-	}
-
-	searchQuery := strings.TrimSpace(c.QueryParam("q"))
-	sort := validSort(c.QueryParam("sort"))
+	currentLang := opts.Lang
+	searchQuery := opts.Query
+	sort := opts.Sort
 	uiLang := string(language(c))
-	proposalsOnly := s.aiEnabled() && c.QueryParam("proposals") == "1"
+	proposalsOnly := opts.ProposalsOnly
 
 	now := s.now().UTC()
 	counts, err := s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly)
 	if err != nil {
-		return err
+		return listData{}, err
 	}
 	kindCounts, err := s.countByKind(now, currentLang, searchQuery, proposalsOnly)
 	if err != nil {
-		return err
+		return listData{}, err
 	}
 	// 「変更案あり」で開いたときは、種類を指定していなければ、案がある最初の種類を開く。
-	if proposalsOnly && c.QueryParam("kind") == "" && kindCounts[kind] == 0 {
+	if proposalsOnly && opts.RawKind == "" && kindCounts[kind] == 0 {
 		for _, k := range listKinds {
 			if kindCounts[k] > 0 {
 				kind = k
 				if counts, err = s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly); err != nil {
-					return err
+					return listData{}, err
 				}
 				break
 			}
@@ -514,12 +587,12 @@ func (s *Server) handleArticleList(c echo.Context) error {
 	}
 	rows, err := s.listArticles(kind, status, now, articlesPerPage+1, (pageNum-1)*articlesPerPage, currentLang, searchQuery, sort, proposalsOnly)
 	if err != nil {
-		return err
+		return listData{}, err
 	}
 	setRowDates(rows, uiLang, s.timeLocation())
 	views, av, err := s.articleViews(c.Request().Context(), analyticsDays)
 	if err != nil {
-		return err
+		return listData{}, err
 	}
 	for i := range rows {
 		rows[i].Views = views[rows[i].ID]
@@ -544,7 +617,7 @@ func (s *Server) handleArticleList(c echo.Context) error {
 	}
 	if s.aiEnabled() {
 		if data.ProposalTotal, err = s.countProposals(c); err != nil {
-			return err
+			return listData{}, err
 		}
 	}
 	for _, v := range listSorts {
@@ -564,6 +637,15 @@ func (s *Server) handleArticleList(c echo.Context) error {
 	if pageNum > 1 {
 		data.PrevPage = pageNum - 1
 	}
+	if s.aiEnabled() {
+		bulkCount, firstURL, err := s.populateRowProposals(c.Request().Context(), currentUser(c), data.Rows)
+		if err != nil {
+			return listData{}, err
+		}
+		data.ProposalBulkCount = bulkCount
+		data.FirstProposalURL = firstURL
+		data.ShowProposalBulk = proposalsOnly && bulkCount > 0
+	}
 	for _, st := range listTabs {
 		tab := listTab{Status: st, Label: statusLabel(st), Count: counts[st], Active: st == status}
 		data.Tabs = append(data.Tabs, tab)
@@ -574,7 +656,7 @@ func (s *Server) handleArticleList(c echo.Context) error {
 	data.KindTotal = kindCounts[kind]
 	if status == article.StatusDeleted {
 		if err := s.db.Get(&data.TrashTotal, `SELECT COUNT(*) FROM articles WHERE status = ?`, article.StatusDeleted); err != nil {
-			return err
+			return listData{}, err
 		}
 		if key, ok := trashNotices[c.QueryParam("trash")]; ok {
 			data.TrashNotice = i18n.Translate(uiLang, key)
@@ -585,11 +667,7 @@ func (s *Server) handleArticleList(c echo.Context) error {
 			data.DeletedTitle = a.Title
 		}
 	}
-	if data.DeletedTitle != "" && c.QueryParam("flash") == "deleted" {
-		// 一覧の上のお知らせが同じことを伝えるので、トースト通知は重ねて出さない（公開先からの取り下げの結果は出す）。
-		return s.renderPage(c, http.StatusOK, "article_list", pageTitle(c, "articles"), data, "", false)
-	}
-	return s.render(c, http.StatusOK, "article_list", pageTitle(c, "articles"), data)
+	return data, nil
 }
 
 // handleArticleNew は新規記事の編集画面を返す。?kind=page ならページとして書き始める。保存前の記事にはロックを取らない。
@@ -1967,7 +2045,7 @@ func (s *Server) listArticles(kind article.Kind, status article.Status, now time
 	args = append(args, qArgs...)
 	args = append(args, pArgs...)
 	args = append(args, limit, offset)
-	err := s.db.Select(&rows, `SELECT a.id, a.title, a.slug, a.status, a.kind, a.updated_at, a.published_at,
+	err := s.db.Select(&rows, `SELECT a.id, a.title, a.slug, a.status, a.kind, a.updated_at, a.published_at, a.author_id,
 			COALESCE(NULLIF(au.display_name, ''), au.username, '') AS author_name,
 			CASE WHEN a.locked_at IS NOT NULL AND julianday(a.locked_at) > julianday(?)
 				THEN COALESCE(NULLIF(lu.display_name, ''), lu.username, '') ELSE '' END AS locked_by_name,

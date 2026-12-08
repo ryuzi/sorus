@@ -1,20 +1,26 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/ai"
 	"sorus/internal/article"
+	"sorus/internal/auth"
 	"sorus/internal/i18n"
 	"sorus/internal/lock"
 	"sorus/internal/mcp"
@@ -43,6 +49,7 @@ const (
 
 func init() {
 	flashMessages["proposal_discarded"] = "AIアプリからの変更案を破棄しました（記事は変わっていません）"
+	registerFlash("proposals_discarded_bulk")
 }
 
 // 翻訳の案が訳した原文と、今の原文との関係（proposalSource.Status）。
@@ -380,6 +387,265 @@ func (s *Server) handleProposalDiscard(c echo.Context) (err error) {
 		return s.workflowError(c, id, http.StatusConflict, "破棄しようとした変更案は、新しい案に置き換わったか、すでに破棄されています。今の案を確かめてください")
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/articles/"+id+"/edit?flash=proposal_discarded")
+}
+
+// canDiscardProposal は user が記事（authorID・status）の変更案 p を破棄できるかを返す。
+// 編集者・管理者はすべての記事の案を破棄でき、執筆者は自分が提案した案、または自分の下書き・校閲待ちの記事の案だけを破棄できる。
+// ゴミ箱の記事の案は対象外（記事を戻したときに確かめられるよう残す）。
+func canDiscardProposal(user *auth.User, authorID string, status article.Status, p *mcp.Proposal) bool {
+	if user == nil || p == nil || status == article.StatusDeleted {
+		return false
+	}
+	if !user.HasRole(auth.RoleEditor, auth.RoleWriter) {
+		return false
+	}
+	if canPublish(user) {
+		return true
+	}
+	if p.ProposedBy != "" && p.ProposedBy == user.ID {
+		return true
+	}
+	return !requiresPublisher(status) && authorID == user.ID
+}
+
+// populateRowProposals は一覧に表示する行の変更案 ID と破棄権限を埋め、破棄できる件数と最初の差分画面 URL を返す。
+func (s *Server) populateRowProposals(ctx context.Context, user *auth.User, rows []articleRow) (bulkCount int, firstURL string, err error) {
+	if !s.aiEnabled() || len(rows) == 0 {
+		return 0, "", nil
+	}
+	keys := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if r.HasProposal {
+			keys = append(keys, mcp.ProposalKeyPrefix+r.ID)
+		}
+	}
+	if len(keys) == 0 {
+		return 0, "", nil
+	}
+	query, args, err := sqlx.In(`SELECT key, value FROM settings WHERE key IN (?)`, keys)
+	if err != nil {
+		return 0, "", fmt.Errorf("server: build proposal lookup query: %w", err)
+	}
+	var records []struct {
+		Key   string `db:"key"`
+		Value string `db:"value"`
+	}
+	if err := s.db.SelectContext(ctx, &records, query, args...); err != nil {
+		return 0, "", fmt.Errorf("server: load row proposals: %w", err)
+	}
+	byArticle := make(map[string]*mcp.Proposal, len(records))
+	for _, rec := range records {
+		articleID := strings.TrimPrefix(rec.Key, mcp.ProposalKeyPrefix)
+		var p mcp.Proposal
+		if err := json.Unmarshal([]byte(rec.Value), &p); err != nil || p.ID == "" || p.ArticleID != articleID {
+			continue
+		}
+		cp := p
+		byArticle[articleID] = &cp
+	}
+	for i := range rows {
+		p := byArticle[rows[i].ID]
+		if p == nil {
+			continue
+		}
+		rows[i].ProposalID = p.ID
+		if firstURL == "" {
+			firstURL = "/admin/articles/" + url.PathEscape(rows[i].ID) + "/edit" + proposalEditAnchor
+		}
+		if canDiscardProposal(user, rows[i].AuthorID, rows[i].Status, p) {
+			rows[i].CanDiscardProposal = true
+			bulkCount++
+		}
+	}
+	return bulkCount, firstURL, nil
+}
+
+func proposalBulkDiscardedMessage(lang string, n int) string {
+	if n == 1 {
+		return i18n.Translate(lang, "proposals_discarded_bulk_one")
+	}
+	return i18n.Translate(lang, "proposals_discarded_bulk_count", n)
+}
+
+func proposalBulkReturnURL(c echo.Context, discarded int) string {
+	kind := article.Kind(c.FormValue("return_kind"))
+	if !kind.Valid() {
+		kind = article.KindPost
+	}
+	u := "/admin/articles?proposals=1" + kindQuery(kind)
+	if st := article.Status(c.FormValue("return_status")); slices.Contains(listTabs, st) {
+		u += "&status=" + string(st)
+	}
+	if lang := strings.TrimSpace(c.FormValue("return_lang")); lang == "ja" || lang == "en" {
+		u += "&lang=" + lang
+	}
+	if q := strings.TrimSpace(c.FormValue("return_q")); q != "" {
+		u += "&q=" + url.QueryEscape(q)
+	}
+	u += sortQuery(validSort(c.FormValue("return_sort")))
+	return u + "&flash=proposals_discarded_bulk&discarded=" + strconv.Itoa(discarded)
+}
+
+// handleProposalDiscardBulk は ?proposals=1 で選択した変更案をまとめて破棄する。記事そのものは変更しない。
+// 選択が空なら 422、権限がない案が含まれていれば 403、他の人が編集中または案が置き換わっていれば 409 を返し、1件も破棄しない。
+func (s *Server) handleProposalDiscardBulk(c echo.Context) error {
+	ctx := c.Request().Context()
+	user := currentUser(c)
+	params, err := c.FormParams()
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid form")
+	}
+	rawIDs := params["article_ids"]
+	seen := make(map[string]bool, len(rawIDs))
+	articleIDs := make([]string, 0, len(rawIDs))
+	for _, raw := range rawIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		articleIDs = append(articleIDs, id)
+	}
+	if len(articleIDs) == 0 {
+		data, err := s.buildArticleListData(c, listQueryOptsFromReturnForm(c, s.aiEnabled()))
+		if err != nil {
+			return err
+		}
+		data.ProposalBulkError = localizedMessage(c, "proposal_bulk_none_selected")
+		return s.renderPage(c, http.StatusUnprocessableEntity, "article_list", pageTitle(c, "articles"), data, data.ProposalBulkError, true)
+	}
+
+	expectedPID := make(map[string]string, len(articleIDs))
+	for _, id := range articleIDs {
+		expectedPID[id] = strings.TrimSpace(c.FormValue("proposal_id_" + id))
+		a, err := s.articles.GetByID(id)
+		if errors.Is(err, article.ErrNotFound) {
+			return echo.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if a.Status == article.StatusDeleted {
+			return echo.NewHTTPError(http.StatusConflict, localizedMessage(c, "proposal_bulk_stale"))
+		}
+		p, err := mcp.LoadProposal(ctx, s.db, id)
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			return echo.NewHTTPError(http.StatusConflict, localizedMessage(c, "proposal_bulk_stale"))
+		}
+		if !canDiscardProposal(user, a.AuthorID, a.Status, p) {
+			return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, "proposal_bulk_forbidden"))
+		}
+		if exp := expectedPID[id]; exp != "" && p.ID != exp {
+			return echo.NewHTTPError(http.StatusConflict, localizedMessage(c, "proposal_bulk_stale"))
+		}
+	}
+
+	sortedIDs := slices.Clone(articleIDs)
+	slices.Sort(sortedIDs)
+
+	type bulkTarget struct {
+		articleID  string
+		proposalID string
+	}
+	targets := make([]bulkTarget, 0, len(sortedIDs))
+	var releases []func()
+	defer func() {
+		for _, rel := range releases {
+			rel()
+		}
+	}()
+
+	for _, id := range sortedIDs {
+		held := false
+		if pre, err := s.locker.Check(ctx, id, user.ID); err == nil {
+			held = pre.IsLocked && pre.IsOwnLock
+		}
+		info, err := s.locker.Acquire(ctx, id, user.ID)
+		if errors.Is(err, lock.ErrArticleNotFound) {
+			return echo.ErrNotFound
+		}
+		if errors.Is(err, lock.ErrAlreadyLocked) {
+			return echo.NewHTTPError(http.StatusConflict, localizedMessagef(c, "proposal_bulk_locked", info.UserName))
+		}
+		if err != nil {
+			return err
+		}
+		if !held {
+			lockArticleID := id
+			releases = append(releases, func() {
+				_ = s.locker.Release(context.WithoutCancel(ctx), lockArticleID, user.ID)
+			})
+		}
+
+		a, err := s.articles.GetByID(id)
+		if errors.Is(err, article.ErrNotFound) {
+			return echo.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if a.Status == article.StatusDeleted {
+			return echo.NewHTTPError(http.StatusConflict, localizedMessage(c, "proposal_bulk_stale"))
+		}
+		p, err := mcp.LoadProposal(ctx, s.db, id)
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			return echo.NewHTTPError(http.StatusConflict, localizedMessage(c, "proposal_bulk_stale"))
+		}
+		if !canDiscardProposal(user, a.AuthorID, a.Status, p) {
+			return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, "proposal_bulk_forbidden"))
+		}
+		if exp := expectedPID[id]; exp != "" && p.ID != exp {
+			return echo.NewHTTPError(http.StatusConflict, localizedMessage(c, "proposal_bulk_stale"))
+		}
+		targets = append(targets, bulkTarget{articleID: id, proposalID: p.ID})
+	}
+
+	conn, err := s.db.Connx(ctx)
+	if err != nil {
+		return fmt.Errorf("server: bulk discard proposals: acquire conn: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("server: bulk discard proposals: begin: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		}
+	}()
+
+	auditPairs := make([]string, 0, len(targets))
+	for _, tg := range targets {
+		res, err := conn.ExecContext(ctx, `DELETE FROM settings WHERE key = ? AND json_extract(value, '$.id') = ?
+			AND EXISTS (SELECT 1 FROM articles WHERE id = ? AND status <> ?)`,
+			mcp.ProposalKeyPrefix+tg.articleID, tg.proposalID, tg.articleID, article.StatusDeleted)
+		if err != nil {
+			return fmt.Errorf("server: bulk discard proposal %s: %w", tg.articleID, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("server: bulk discard proposal %s: %w", tg.articleID, err)
+		}
+		if n == 0 {
+			return echo.NewHTTPError(http.StatusConflict, localizedMessage(c, "proposal_bulk_stale"))
+		}
+		auditPairs = append(auditPairs, tg.articleID+":"+tg.proposalID)
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("server: bulk discard proposals: commit: %w", err)
+	}
+	committed = true
+
+	c.Logger().Infof("proposals: bulk discarded %d proposal(s) by user %s (%s): %s",
+		len(targets), user.ID, user.Username, strings.Join(auditPairs, ","))
+	return c.Redirect(http.StatusSeeOther, proposalBulkReturnURL(c, len(targets)))
 }
 
 // loadProposalState は編集画面に出す、変更案と今の保存内容を保存した人を data に入れる。

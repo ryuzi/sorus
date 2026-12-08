@@ -1,6 +1,16 @@
 {{define "article_rows"}}{{$csrf := .CSRFToken}}
 {{range .Data.Rows}}
 <tr class="article-row hover:bg-neutral-50" data-article-id="{{.ID}}">
+  {{if $.Data.ShowProposalBulk}}
+  <td class="whitespace-nowrap px-4 py-3 align-top">
+    {{if and $.AIEnabled .CanDiscardProposal}}
+    <input type="checkbox" name="article_ids" value="{{.ID}}" form="proposal-bulk-discard-form"
+           class="proposal-bulk-checkbox mt-0.5 h-4 w-4 rounded border-neutral-300 text-zinc-800 focus:ring-zinc-500"
+           aria-label="{{$.T "proposal_bulk_select_row" .Title}}">
+    <input type="hidden" name="proposal_id_{{.ID}}" value="{{.ProposalID}}" form="proposal-bulk-discard-form">
+    {{end}}
+  </td>
+  {{end}}
   {{- /* タイトルだけを折り返し、作成者〜操作の列は whitespace-nowrap で1行に保つ（長いタイトルでほかの列が縦に潰れないように）。 */}}
   <td class="article-title-cell min-w-0 max-w-md px-4 py-3 [overflow-wrap:anywhere]">
     <div class="flex flex-wrap items-center gap-1.5">
