@@ -25,6 +25,7 @@ const ReaderActionsKey = "mcp_reader_actions"
 // readerActions は読者に見える状態を変える道具の名前。管理画面にはこの順に並べる。
 var readerActions = []string{
 	"cms_approve_and_publish",
+	"cms_apply_proposal",
 	"cms_unpublish_article",
 	"cms_publish_site",
 	"cms_update_site_structure",

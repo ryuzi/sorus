@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,12 +10,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/revision"
 )
 
 // 変更案（Proposal）は、AI アプリ（MCP）から読者に見えている（見える予定の・校閲中の）記事の文章や、既存の翻訳を
@@ -41,6 +45,18 @@ const (
 
 // ErrProposalPending は、記事にほかの人か別の経路の確認待ちの変更案があるため、新しい案を保存しなかったことを示す。
 var ErrProposalPending = errors.New("mcp: another pending proposal exists for the article")
+
+// errProposalChanged は、変更案を反映するトランザクション中に案が置き換わったか消えたことを表す。
+var errProposalChanged = errors.New("mcp: proposal changed or removed")
+
+// proposalExistsSQL は記事（articles の別名 a）に有効な確認待ちの変更案があるかを判定する SQL の式。引数は ProposalKeyPrefix。
+const proposalExistsSQL = `EXISTS (
+	SELECT 1 FROM settings st
+	WHERE st.key = ? || a.id
+	  AND CASE WHEN json_valid(st.value)
+	    THEN COALESCE(json_extract(st.value, '$.id'), '') <> '' AND COALESCE(json_extract(st.value, '$.article_id'), '') = a.id
+	    ELSE 0 END = 1
+)`
 
 // 変更案の種類。
 const (
@@ -159,6 +175,15 @@ func (c ProposalChanges) Apply(a article.Article) article.Article {
 	return a
 }
 
+// parseProposal は settings の JSON から記事 articleID の変更案を読み込む。読めない・一致しない値は false。
+func parseProposal(articleID, raw string) (*Proposal, bool) {
+	var p Proposal
+	if err := json.Unmarshal([]byte(raw), &p); err != nil || p.ID == "" || p.ArticleID != articleID {
+		return nil, false
+	}
+	return &p, true
+}
+
 // LoadProposal は記事 articleID の変更案を返す。案が無ければ nil, nil を返す。
 func LoadProposal(ctx context.Context, db sqlx.QueryerContext, articleID string) (*Proposal, error) {
 	var raw string
@@ -169,12 +194,85 @@ func LoadProposal(ctx context.Context, db sqlx.QueryerContext, articleID string)
 	if err != nil {
 		return nil, fmt.Errorf("mcp: load proposal: %w", err)
 	}
-	var p Proposal
-	if err := json.Unmarshal([]byte(raw), &p); err != nil || p.ID == "" || p.ArticleID != articleID {
+	p, ok := parseProposal(articleID, raw)
+	if !ok {
 		// 読めない値は案が無いものとして扱う（中身はログに出さない）。
 		return nil, nil
 	}
-	return &p, nil
+	return p, nil
+}
+
+// attachPendingProposals は一覧 rows の各記事に確認待ちの変更案があるかを 1 回のクエリで調べて設定する。
+func (s *Server) attachPendingProposals(ctx context.Context, rows []articleRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(rows))
+	keys := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if _, ok := seen[r.ID]; ok {
+			continue
+		}
+		seen[r.ID] = struct{}{}
+		keys = append(keys, ProposalKeyPrefix+r.ID)
+	}
+	query, args, err := sqlx.In(`SELECT key, value FROM settings WHERE key IN (?)`, keys)
+	if err != nil {
+		return fmt.Errorf("mcp: list proposal keys: %w", err)
+	}
+	var settingsRows []struct {
+		Key   string `db:"key"`
+		Value string `db:"value"`
+	}
+	if err := s.db.SelectContext(ctx, &settingsRows, s.db.Rebind(query), args...); err != nil {
+		return fmt.Errorf("mcp: batch load proposals: %w", err)
+	}
+	has := make(map[string]bool, len(settingsRows))
+	for _, sr := range settingsRows {
+		id := strings.TrimPrefix(sr.Key, ProposalKeyPrefix)
+		if _, ok := parseProposal(id, sr.Value); ok {
+			has[id] = true
+		}
+	}
+	for i := range rows {
+		rows[i].HasPendingProposal = has[rows[i].ID]
+	}
+	return nil
+}
+
+// resolveUserNames はユーザー ID 一覧の表示名をまとめて取得する（見つからない・空なら "不明"）。
+func (s *Server) resolveUserNames(ctx context.Context, userIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(userIDs))
+	unique := make([]string, 0, len(userIDs))
+	for _, id := range userIDs {
+		if id == "" {
+			continue
+		}
+		if _, ok := out[id]; !ok {
+			out[id] = "不明"
+			unique = append(unique, id)
+		}
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	query, args, err := sqlx.In(`SELECT id, COALESCE(NULLIF(display_name, ''), username, '') AS name FROM users WHERE id IN (?)`, unique)
+	if err != nil {
+		return nil, fmt.Errorf("mcp: user names: %w", err)
+	}
+	var rows []struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	if err := s.db.SelectContext(ctx, &rows, s.db.Rebind(query), args...); err != nil {
+		return nil, fmt.Errorf("mcp: user names: %w", err)
+	}
+	for _, r := range rows {
+		if r.Name != "" {
+			out[r.ID] = r.Name
+		}
+	}
+	return out, nil
 }
 
 // DeleteProposal は記事 articleID の変更案が proposalID のときだけ消し、消したかを返す。確認した後に新しい案に
@@ -295,11 +393,11 @@ const proposalAnchor = "#article-proposal"
 
 // summarize は p の概要を返す。
 func (s *Server) summarize(ctx context.Context, p *Proposal) (*proposalSummary, error) {
-	var name string
-	err := s.db.GetContext(ctx, &name, `SELECT COALESCE(NULLIF(display_name, ''), username, '') FROM users WHERE id = ?`, p.ProposedBy)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("mcp: proposal author: %w", err)
+	names, err := s.resolveUserNames(ctx, []string{p.ProposedBy})
+	if err != nil {
+		return nil, err
 	}
+	name := names[p.ProposedBy]
 	if name == "" {
 		name = "不明"
 	}
@@ -372,4 +470,731 @@ func (s *Server) proposalMessage(lead string, p *proposalSummary) string {
 		msg += "同じ人が AI アプリから同じ記事に新しい案を送ると、この案は置き換わります。"
 	}
 	return msg
+}
+
+const (
+	sourceStatusCurrent = "current"
+	sourceStatusChanged = "changed"
+	sourceStatusUnknown = "unknown"
+)
+
+type proposalSourceStatus struct {
+	Status          string
+	Note            string
+	SourceArticleID string
+}
+
+// checkProposalSource は翻訳の変更案 p が訳した原文と今の原文の関係を返す。翻訳の案でなければ nil。
+func (s *Server) checkProposalSource(p *Proposal, cur *article.Article) *proposalSourceStatus {
+	if !p.IsTranslation() {
+		return nil
+	}
+	sourceID := p.SourceArticleID
+	if sourceID == "" && cur.SourceArticleID.Valid {
+		sourceID = cur.SourceArticleID.String
+	}
+	if p.SourceArticleID == "" {
+		return &proposalSourceStatus{
+			Status:          sourceStatusUnknown,
+			Note:            "この案がどの原文から作られたかの記録がありません",
+			SourceArticleID: sourceID,
+		}
+	}
+	src, err := s.articles.GetByID(p.SourceArticleID)
+	if errors.Is(err, article.ErrNotFound) {
+		return &proposalSourceStatus{
+			Status:          sourceStatusUnknown,
+			Note:            "原文の記事が見つかりません",
+			SourceArticleID: sourceID,
+		}
+	}
+	if err != nil {
+		s.logger.Printf("mcp: load source of article %s: %v", cur.ID, err)
+		return &proposalSourceStatus{
+			Status:          sourceStatusUnknown,
+			Note:            "原文の記事を読み込めませんでした",
+			SourceArticleID: sourceID,
+		}
+	}
+	ps := &proposalSourceStatus{Status: sourceStatusCurrent, SourceArticleID: sourceID}
+	switch {
+	case cur.SourceArticleID.Valid && cur.SourceArticleID.String != "" && cur.SourceArticleID.String != src.ID:
+		ps.Status = sourceStatusChanged
+		ps.Note = "この案は、今この翻訳の原文になっている記事とは別の記事「" + src.Title + "」から作られています"
+	case p.SourceBase == "":
+		ps.Status = sourceStatusUnknown
+		ps.Note = "案を作ったときの原文の版の記録がありません"
+	case p.SourceLang == "":
+		ps.Status = sourceStatusUnknown
+		ps.Note = "案を作ったときの原文の言語の記録がありません"
+	case p.SourceLang != src.Lang:
+		ps.Status = sourceStatusChanged
+		ps.Note = "この案を作った後に、原文「" + src.Title + "」の言語が変更されています（" + p.SourceLang + " → " + src.Lang + "）"
+	case p.SourceBase != SourceFingerprint(src):
+		ps.Status = sourceStatusChanged
+		ps.Note = "この案を作った後に、原文「" + src.Title + "」が変更されています"
+	}
+	return ps
+}
+
+// proposalTools は確認・対応が必要な項目と変更案の受信箱（一覧・詳細・破棄・反映）のツールを返す。
+func (s *Server) proposalTools() []*tool {
+	return []*tool{
+		{
+			info: toolInfo{
+				Name:  "cms_get_action_items",
+				Title: "対応が必要な項目の集計",
+				Description: "管理画面ダッシュボードの「確認・対応が必要な項目」に対応する件数（下書き・校閲待ち・予約投稿・確認待ちの変更案・要更新の翻訳・サイト反映待ちの有無・合計件数）を返します。" +
+					"次に何を対応すべきかを素早く把握したいときに使ってください。執筆者・編集者・管理者が使えます。",
+				InputSchema: objectSchema(map[string]any{}),
+				Annotations: &toolAnnotations{Title: "対応が必要な項目の集計", ReadOnlyHint: true, IdempotentHint: true},
+			},
+			run: s.toolGetActionItems,
+		},
+		{
+			info: toolInfo{
+				Name:  "cms_list_proposals",
+				Title: "確認待ちの変更案一覧",
+				Description: "確認待ちの変更案（AI アプリの提案や PC からの同期提案）を新しい順にページング付きで一覧します。" +
+					"対象記事の ID・スラッグ・タイトル・状態・提案の種類・提案者・経路（channel）・接続名・変更項目（changed_fields）・作成日時・確認 URL（confirm_url）を返します。" +
+					"差分や変更案の全文は cms_get_proposal で取得してください。執筆者・編集者・管理者が使えます。",
+				InputSchema: objectSchema(map[string]any{
+					"limit":  integerProp(fmt.Sprintf("返す件数（既定 %d、最大 %d）", defaultListLimit, maxListLimit), 1, maxListLimit),
+					"offset": integerProp("先頭から飛ばす件数（ページング用）", 0, 0),
+				}),
+				Annotations: &toolAnnotations{Title: "確認待ちの変更案一覧", ReadOnlyHint: true, IdempotentHint: true},
+			},
+			run: s.toolListProposals,
+		},
+		{
+			info: toolInfo{
+				Name:  "cms_get_proposal",
+				Title: "変更案の詳細取得",
+				Description: "指定した記事の確認待ちの変更案と現在の記事内容を合わせて取得します。" +
+					"変更案のタイトル・本文・抜粋・アイキャッチ画像と、現在の記事のタイトル・本文・抜粋、翻訳案の場合は原文記事の状態（source_status: current/changed/unknown）を返すため、差分の要約や比較に使えます。執筆者・編集者・管理者が使えます。",
+				InputSchema: objectSchema(map[string]any{
+					"article_id": stringProp("記事の ID"),
+				}, "article_id"),
+				Annotations: &toolAnnotations{Title: "変更案の詳細取得", ReadOnlyHint: true, IdempotentHint: true},
+			},
+			run: s.toolGetProposal,
+		},
+		{
+			info: toolInfo{
+				Name:  "cms_discard_proposal",
+				Title: "変更案の破棄",
+				Description: "記事の確認待ちの変更案を破棄します（記事本文・状態・公開内容は変更しません）。" +
+					"proposal_id を指定すると、その案が新しい案に置き換わっていないかを確かめてから破棄します。" +
+					"編集者・管理者はすべての変更案を、執筆者は自分が MCP（channel: mcp）から出した変更案だけを破棄できます。",
+				InputSchema: objectSchema(map[string]any{
+					"article_id":  stringProp("変更案を破棄する記事の ID"),
+					"proposal_id": stringProp("確認した変更案の ID（省略可。指定時は最新の案と一致するときだけ破棄）"),
+				}, "article_id"),
+				Annotations: &toolAnnotations{Title: "変更案の破棄", DestructiveHint: true},
+			},
+			run: s.toolDiscardProposal,
+		},
+		{
+			info: toolInfo{
+				Name:  "cms_apply_proposal",
+				Title: "変更案の反映",
+				Description: "記事の確認待ちの変更案（タイトル・本文・抜粋・アイキャッチ画像）を記事へ反映し、変更案を削除します。" +
+					"proposal_id を指定すると、その案が新しい案に置き換わっていないかを確かめてから反映します。" +
+					"記事の状態（published・scheduled・review・draft）やスラッグ・カテゴリは維持し、公開中の記事を反映したときは静的サイト反映待ちとして更新され、リビジョン履歴も記録されます。" +
+					"編集者・管理者のみ実行できます。" + readerActionNote,
+				InputSchema: objectSchema(map[string]any{
+					"article_id":  stringProp("変更案を反映する記事の ID"),
+					"proposal_id": stringProp("確認した変更案の ID（省略可。指定時は最新の案と一致するときだけ反映）"),
+				}, "article_id"),
+				Annotations: &toolAnnotations{Title: "変更案の反映"},
+			},
+			run: s.toolApplyProposal,
+		},
+	}
+}
+
+type actionItemsResult struct {
+	DraftCount               int  `json:"draft_count"`
+	ReviewCount              int  `json:"review_count"`
+	ScheduledCount           int  `json:"scheduled_count"`
+	PendingProposalCount     int  `json:"pending_proposal_count"`
+	OutdatedTranslationCount int  `json:"outdated_translation_count"`
+	PublishPending           bool `json:"publish_pending"`
+	TotalActionItems         int  `json:"total_action_items"`
+}
+
+func (s *Server) toolGetActionItems(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
+	if err := teamOnly(user, "確認・対応が必要な項目を見る権限がありません（執筆者・編集者・管理者のみ）"); err != nil {
+		return nil, err
+	}
+	var args struct{}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	now := s.now().UTC()
+	var statusRows []struct {
+		Status article.Status `db:"status"`
+		Count  int            `db:"n"`
+	}
+	err := s.db.SelectContext(ctx, &statusRows, `SELECT CASE WHEN `+article.ScheduledCondition+` THEN ? ELSE a.status END AS status, COUNT(*) AS n
+		FROM articles a
+		WHERE a.status IN (?, ?, ?)
+		GROUP BY 1`,
+		article.StatusPublished, now, article.StatusScheduled, article.StatusDraft, article.StatusReview, article.StatusPublished)
+	if err != nil {
+		return nil, fmt.Errorf("mcp: count action item statuses: %w", err)
+	}
+	var res actionItemsResult
+	for _, r := range statusRows {
+		switch r.Status {
+		case article.StatusDraft:
+			res.DraftCount = r.Count
+		case article.StatusReview:
+			res.ReviewCount = r.Count
+		case article.StatusScheduled:
+			res.ScheduledCount = r.Count
+		}
+	}
+	if err := s.db.GetContext(ctx, &res.OutdatedTranslationCount,
+		`SELECT COUNT(*) FROM articles WHERE status <> ? AND is_outdated = 1`, article.StatusDeleted); err != nil {
+		return nil, fmt.Errorf("mcp: count outdated translations: %w", err)
+	}
+	proposals, err := s.loadProposalRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res.PendingProposalCount = len(proposals)
+	if res.PublishPending, err = s.isPublishPending(ctx, now); err != nil {
+		return nil, err
+	}
+	res.TotalActionItems = res.DraftCount + res.ReviewCount + res.ScheduledCount + res.PendingProposalCount + res.OutdatedTranslationCount
+	if res.PublishPending {
+		res.TotalActionItems++
+	}
+	return res, nil
+}
+
+// isPublishPending は静的サイトへの未反映の変更があるかを返す。
+func (s *Server) isPublishPending(ctx context.Context, now time.Time) (bool, error) {
+	if s.cfg.PublicOnly {
+		return false, nil
+	}
+	if s.cfg.PublishPending != nil {
+		return s.cfg.PublishPending(ctx)
+	}
+	var rows []struct {
+		Key   string `db:"key"`
+		Value string `db:"value"`
+	}
+	if err := s.db.SelectContext(ctx, &rows, `SELECT key, value FROM settings WHERE key IN (
+		'publish_kind', 'publish_active_method', 'remote_url', 'publish_last_success_started_at', 'publish_last_result'
+	)`); err != nil {
+		return false, fmt.Errorf("mcp: load publish settings: %w", err)
+	}
+	kv := make(map[string]string, len(rows))
+	for _, r := range rows {
+		kv[r.Key] = r.Value
+	}
+	if strings.TrimSpace(kv["publish_kind"]) == "" {
+		return false, nil
+	}
+	switch kv["publish_active_method"] {
+	case "remote":
+		return false, nil
+	case "":
+		if strings.TrimSpace(kv["remote_url"]) != "" {
+			return false, nil
+		}
+	}
+	var since time.Time
+	if raw := strings.TrimSpace(kv["publish_last_success_started_at"]); raw != "" {
+		if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+			since = t.UTC()
+		}
+	}
+	if since.IsZero() && strings.TrimSpace(kv["publish_last_result"]) != "" {
+		var last struct {
+			OK         bool      `json:"ok"`
+			FinishedAt time.Time `json:"finished_at"`
+		}
+		if json.Unmarshal([]byte(kv["publish_last_result"]), &last) == nil && last.OK {
+			since = last.FinishedAt.UTC()
+		}
+	}
+	var pending bool
+	err := s.db.GetContext(ctx, &pending, `SELECT
+		NOT EXISTS (SELECT 1 FROM settings WHERE key LIKE 'publish_manifest:%')
+		OR EXISTS (
+			SELECT 1 FROM articles WHERE published_at IS NOT NULL
+			AND julianday(published_at) <= julianday(?)
+			AND (julianday(updated_at) > julianday(?) OR julianday(published_at) > julianday(?))
+		)
+		OR EXISTS (
+			SELECT 1 FROM settings WHERE key IN (
+				'site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag',
+				'theme', 'favicon_url', 'show_author', 'show_front_card_images', 'show_article_card_images',
+				'show_related_card_images', 'site_menu', 'site_footer_menu', 'front_page', 'front_sections'
+			) AND julianday(updated_at) > julianday(?)
+		)`, now, since, since, since)
+	if err != nil {
+		return false, fmt.Errorf("mcp: check publish pending: %w", err)
+	}
+	return pending, nil
+}
+
+type proposalRecord struct {
+	ArticleID     string
+	Slug          string
+	Title         string
+	ArticleStatus article.Status
+	Proposal      *Proposal
+}
+
+// loadProposalRecords はゴミ箱にない記事に付いている有効な確認待ち変更案を新しい順で返す。
+func (s *Server) loadProposalRecords(ctx context.Context) ([]proposalRecord, error) {
+	var rows []struct {
+		ID          string         `db:"id"`
+		Slug        string         `db:"slug"`
+		Title       string         `db:"title"`
+		Status      article.Status `db:"status"`
+		PublishedAt *time.Time     `db:"published_at"`
+		Value       string         `db:"value"`
+	}
+	if err := s.db.SelectContext(ctx, &rows, `SELECT a.id, a.slug, a.title, a.status, a.published_at, st.value
+		FROM articles a JOIN settings st ON st.key = ? || a.id
+		WHERE a.status <> ?`, ProposalKeyPrefix, article.StatusDeleted); err != nil {
+		return nil, fmt.Errorf("mcp: list proposals: %w", err)
+	}
+	now := s.now()
+	out := make([]proposalRecord, 0, len(rows))
+	for _, r := range rows {
+		p, ok := parseProposal(r.ID, r.Value)
+		if !ok {
+			continue
+		}
+		out = append(out, proposalRecord{
+			ArticleID:     r.ID,
+			Slug:          r.Slug,
+			Title:         r.Title,
+			ArticleStatus: article.ViewStatus(&article.Article{Status: r.Status, PublishedAt: r.PublishedAt}, now),
+			Proposal:      p,
+		})
+	}
+	slices.SortStableFunc(out, func(a, b proposalRecord) int {
+		if c := b.Proposal.CreatedAt.Compare(a.Proposal.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ArticleID, b.ArticleID)
+	})
+	return out, nil
+}
+
+type listProposalsArgs struct {
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+type proposalListItem struct {
+	ArticleID     string         `json:"article_id"`
+	ProposalID    string         `json:"proposal_id"`
+	Slug          string         `json:"slug"`
+	Title         string         `json:"title"`
+	ArticleStatus article.Status `json:"article_status"`
+	Kind          string         `json:"kind"`
+	ProposedBy    string         `json:"proposed_by"`
+	Channel       string         `json:"channel"`
+	Connection    string         `json:"connection"`
+	ChangedFields []string       `json:"changed_fields"`
+	CreatedAt     time.Time      `json:"created_at"`
+	ConfirmURL    string         `json:"confirm_url,omitempty"`
+}
+
+type listProposalsResult struct {
+	Proposals  []proposalListItem `json:"proposals"`
+	Total      int                `json:"total"`
+	Limit      int                `json:"limit"`
+	Offset     int                `json:"offset"`
+	NextOffset *int               `json:"next_offset,omitempty"`
+}
+
+func (s *Server) toolListProposals(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
+	if err := teamOnly(user, "確認待ちの変更案を一覧する権限がありません（執筆者・編集者・管理者のみ）"); err != nil {
+		return nil, err
+	}
+	var args listProposalsArgs
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if args.Limit == 0 {
+		args.Limit = defaultListLimit
+	}
+	if args.Limit < 1 || args.Limit > maxListLimit || args.Offset < 0 {
+		return nil, toolErrorf("limit は 1〜%d、offset は 0 以上で指定してください", maxListLimit)
+	}
+	records, err := s.loadProposalRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	total := len(records)
+	res := listProposalsResult{
+		Proposals: []proposalListItem{},
+		Total:     total,
+		Limit:     args.Limit,
+		Offset:    args.Offset,
+	}
+	if args.Offset >= total {
+		return res, nil
+	}
+	end := min(args.Offset+args.Limit, total)
+	page := records[args.Offset:end]
+	userIDs := make([]string, len(page))
+	for i, rec := range page {
+		userIDs[i] = rec.Proposal.ProposedBy
+	}
+	names, err := s.resolveUserNames(ctx, userIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, rec := range page {
+		p := rec.Proposal
+		author := names[p.ProposedBy]
+		if author == "" {
+			author = "不明"
+		}
+		var confirmURL string
+		if _, url := s.editLinks(rec.ArticleID); url != "" {
+			confirmURL = url + proposalAnchor
+		}
+		changedFields := p.Changes.Fields()
+		if changedFields == nil {
+			changedFields = []string{}
+		}
+		res.Proposals = append(res.Proposals, proposalListItem{
+			ArticleID:     rec.ArticleID,
+			ProposalID:    p.ID,
+			Slug:          rec.Slug,
+			Title:         rec.Title,
+			ArticleStatus: rec.ArticleStatus,
+			Kind:          p.Kind,
+			ProposedBy:    author,
+			Channel:       p.Channel,
+			Connection:    p.Connection,
+			ChangedFields: changedFields,
+			CreatedAt:     p.CreatedAt,
+			ConfirmURL:    confirmURL,
+		})
+	}
+	if next := args.Offset + len(res.Proposals); next < total {
+		res.NextOffset = &next
+	}
+	return res, nil
+}
+
+type getProposalArgs struct {
+	ArticleID string `json:"article_id"`
+}
+
+type getProposalResult struct {
+	ArticleID                string         `json:"article_id"`
+	ArticleStatus            article.Status `json:"article_status"`
+	ProposalID               string         `json:"proposal_id"`
+	Kind                     string         `json:"kind"`
+	ProposedBy               string         `json:"proposed_by"`
+	Channel                  string         `json:"channel"`
+	Connection               string         `json:"connection,omitempty"`
+	CreatedAt                time.Time      `json:"created_at"`
+	ChangedFields            []string       `json:"changed_fields"`
+	ProposedTitle            *string        `json:"proposed_title,omitempty"`
+	ProposedContentMarkdown  *string        `json:"proposed_content_markdown,omitempty"`
+	ProposedExcerpt          *string        `json:"proposed_excerpt,omitempty"`
+	ProposedFeaturedImageURL *string        `json:"proposed_featured_image_url,omitempty"`
+	CurrentTitle             string         `json:"current_title"`
+	CurrentContentMarkdown   string         `json:"current_content_markdown"`
+	CurrentExcerpt           string         `json:"current_excerpt"`
+	CurrentFeaturedImageURL  string         `json:"current_featured_image_url,omitempty"`
+	SourceArticleID          string         `json:"source_article_id,omitempty"`
+	SourceStatus             string         `json:"source_status,omitempty"`
+	SourceNote               string         `json:"source_note,omitempty"`
+	ConfirmURL               string         `json:"confirm_url,omitempty"`
+}
+
+func (s *Server) toolGetProposal(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
+	if err := teamOnly(user, "変更案の内容を見る権限がありません（執筆者・編集者・管理者のみ）"); err != nil {
+		return nil, err
+	}
+	var args getProposalArgs
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.ArticleID)
+	if id == "" {
+		return nil, toolErrorf("article_id を指定してください")
+	}
+	a, err := s.loadArticle(user, id, "")
+	if err != nil {
+		return nil, err
+	}
+	p, err := LoadProposal(ctx, s.db, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, toolErrorf("記事 %q に確認待ちの変更案はありません", a.ID)
+	}
+	names, err := s.resolveUserNames(ctx, []string{p.ProposedBy})
+	if err != nil {
+		return nil, err
+	}
+	author := names[p.ProposedBy]
+	if author == "" {
+		author = "不明"
+	}
+	changedFields := p.Changes.Fields()
+	if changedFields == nil {
+		changedFields = []string{}
+	}
+	res := getProposalResult{
+		ArticleID:                a.ID,
+		ArticleStatus:            article.ViewStatus(a, s.now()),
+		ProposalID:               p.ID,
+		Kind:                     p.Kind,
+		ProposedBy:               author,
+		Channel:                  p.Channel,
+		Connection:               p.Connection,
+		CreatedAt:                p.CreatedAt,
+		ChangedFields:            changedFields,
+		ProposedTitle:            p.Changes.Title,
+		ProposedContentMarkdown:  p.Changes.ContentMarkdown,
+		ProposedExcerpt:          p.Changes.Excerpt,
+		ProposedFeaturedImageURL: p.Changes.FeaturedImage,
+		CurrentTitle:             a.Title,
+		CurrentContentMarkdown:   a.ContentMarkdown,
+		CurrentExcerpt:           a.Excerpt,
+		CurrentFeaturedImageURL:  a.FeaturedImage,
+	}
+	if ps := s.checkProposalSource(p, a); ps != nil {
+		res.SourceArticleID = ps.SourceArticleID
+		res.SourceStatus = ps.Status
+		res.SourceNote = ps.Note
+	} else if a.SourceArticleID.Valid {
+		res.SourceArticleID = a.SourceArticleID.String
+	}
+	if _, url := s.editLinks(a.ID); url != "" {
+		res.ConfirmURL = url + proposalAnchor
+	}
+	return res, nil
+}
+
+type proposalActionArgs struct {
+	ArticleID  string `json:"article_id"`
+	ProposalID string `json:"proposal_id"`
+}
+
+func readProposalActionArgs(raw json.RawMessage) (articleID, proposalID string, err error) {
+	var args proposalActionArgs
+	if err := decodeArgs(raw, &args); err != nil {
+		return "", "", err
+	}
+	articleID = strings.TrimSpace(args.ArticleID)
+	if articleID == "" {
+		return "", "", toolErrorf("article_id を指定してください")
+	}
+	return articleID, strings.TrimSpace(args.ProposalID), nil
+}
+
+type discardProposalResult struct {
+	ArticleID  string `json:"article_id"`
+	ProposalID string `json:"proposal_id"`
+	Message    string `json:"message"`
+}
+
+func (s *Server) toolDiscardProposal(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
+	if err := teamOnly(user, "変更案を破棄する権限がありません"); err != nil {
+		return nil, err
+	}
+	id, wantID, err := readProposalActionArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	a, err := s.loadArticle(user, id, "")
+	if err != nil {
+		return nil, err
+	}
+	release, err := s.lockForWrite(ctx, user, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer release(false)
+
+	p, err := LoadProposal(ctx, s.db, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, toolErrorf("記事 %q に確認待ちの変更案はありません", a.ID)
+	}
+	if !canSeeAll(user) && (p.ProposedBy != user.ID || p.Channel != ProposalChannelMCP) {
+		return nil, toolErrorf("他の人が作成した変更案や、PC の SORUS から同期で出された変更案を破棄できるのは編集者・管理者だけです")
+	}
+	if wantID != "" && p.ID != wantID {
+		return nil, toolErrorf("指定された変更案（proposal_id: %s）は、新しい案に置き換わったか、すでに破棄されています。cms_get_proposal で最新の案を確認してください", wantID)
+	}
+	ok, err := DeleteProposal(ctx, s.db, a.ID, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, toolErrorf("変更案が更新または破棄されたため処理できませんでした。cms_get_proposal で最新の案を確認してください")
+	}
+	noteArticle(ctx, a.ID)
+	return discardProposalResult{
+		ArticleID:  a.ID,
+		ProposalID: p.ID,
+		Message:    "変更案を破棄しました（記事の内容は変わっていません）",
+	}, nil
+}
+
+type applyProposalResult struct {
+	Article       articleRow `json:"article"`
+	ProposalID    string     `json:"proposal_id"`
+	AppliedKind   string     `json:"applied_kind"`
+	SourceWarning string     `json:"source_warning,omitempty"`
+	EditPath      string     `json:"edit_path,omitempty"`
+	EditURL       string     `json:"edit_url,omitempty"`
+	Message       string     `json:"message"`
+}
+
+func applyProposalComment(ctx context.Context, p *Proposal) string {
+	comment := "変更案を反映"
+	if p.Connection != "" {
+		comment += "（提案: " + p.Connection + "）"
+	}
+	return comment + via(ctx)
+}
+
+func (s *Server) toolApplyProposal(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
+	if err := publisherOnly(user, "変更案を記事に反映する権限がありません（編集者・管理者のみ）"); err != nil {
+		return nil, err
+	}
+	id, wantID, err := readProposalActionArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	a, err := s.loadArticle(user, id, "")
+	if err != nil {
+		return nil, err
+	}
+	if a.Status == article.StatusDeleted {
+		return nil, toolErrorf("ゴミ箱の記事には変更案を反映できません")
+	}
+	release, err := s.lockForWrite(ctx, user, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer release(false)
+
+	a, err = s.loadArticle(user, id, "")
+	if err != nil {
+		return nil, err
+	}
+	if a.Status == article.StatusDeleted {
+		return nil, toolErrorf("ゴミ箱の記事には変更案を反映できません")
+	}
+	p, err := LoadProposal(ctx, s.db, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, toolErrorf("記事 %q に確認待ちの変更案はありません", a.ID)
+	}
+	if wantID != "" && p.ID != wantID {
+		return nil, toolErrorf("指定された変更案（proposal_id: %s）は、新しい案に置き換わったか、すでに破棄されています。cms_get_proposal で最新の案を確認してください", wantID)
+	}
+
+	before := *a
+	next := p.Changes.Apply(*a)
+	if p.Changes.Title != nil {
+		title, err := validateTitle(next.Title)
+		if err != nil {
+			return nil, err
+		}
+		next.Title = title
+	}
+	if p.Changes.ContentMarkdown != nil {
+		next.ContentMarkdown = normalizeNewlines(next.ContentMarkdown)
+	}
+	if p.Changes.Excerpt != nil {
+		next.Excerpt = normalizeExcerpt(next.Excerpt)
+	}
+	if p.Changes.FeaturedImage != nil {
+		next.FeaturedImage = strings.TrimSpace(next.FeaturedImage)
+		if next.FeaturedImage != before.FeaturedImage {
+			if err := s.checkFeaturedImage(ctx, next.FeaturedImage); err != nil {
+				return nil, err
+			}
+		}
+	}
+	next.LastEditedBy = user.ID
+
+	var sourceWarning string
+	ps := s.checkProposalSource(p, &before)
+	switch {
+	case ps != nil && ps.Status != sourceStatusCurrent:
+		next.IsOutdated = true
+		sourceWarning = ps.Note
+	case p.IsTranslation():
+		next.IsOutdated = false
+	case before.Title != next.Title || before.ContentMarkdown != next.ContentMarkdown:
+		next.IsOutdated = false
+	}
+
+	inTx := func(txCtx context.Context, conn *sqlx.Conn, now time.Time) error {
+		ok, err := DeleteProposal(txCtx, conn, before.ID, p.ID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errProposalChanged
+		}
+		if _, _, err := revision.SnapshotIn(txCtx, conn, now, &before, user.ID, "変更案を反映する前の版"); err != nil {
+			return err
+		}
+		if _, err := revision.RecordIn(txCtx, conn, now, &next, user.ID, applyProposalComment(ctx, p)); err != nil {
+			return err
+		}
+		if article.SourceChanged(&before, &next) {
+			return article.MarkTranslationsOutdatedIn(txCtx, conn, next.TranslationGroupID, next.ID)
+		}
+		return nil
+	}
+
+	if err := s.saveArticleIfUnchanged(&next, &before, inTx, "変更案を反映"); err != nil {
+		if errors.Is(err, errProposalChanged) {
+			return nil, toolErrorf("変更案が更新または破棄されたため反映しませんでした。cms_get_proposal で最新の案を確認してください")
+		}
+		return nil, err
+	}
+	s.changed(ctx, next.ID)
+	if article.ViewStatus(&next, s.now()) == article.StatusPublished && s.cfg.OnArticlePublished != nil {
+		s.cfg.OnArticlePublished()
+	}
+
+	row, err := s.articleRowByID(ctx, next.ID)
+	if err != nil {
+		return nil, err
+	}
+	editPath, editURL := s.editLinks(next.ID)
+	msg := "変更案を記事に反映しました"
+	if sourceWarning != "" {
+		msg += "（注意: " + sourceWarning + "）"
+	}
+	return applyProposalResult{
+		Article:       row,
+		ProposalID:    p.ID,
+		AppliedKind:   p.Kind,
+		SourceWarning: sourceWarning,
+		EditPath:      editPath,
+		EditURL:       editURL,
+		Message:       msg,
+	}, nil
 }

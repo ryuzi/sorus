@@ -102,22 +102,23 @@ func (s *Server) newTools() []*tool {
 			info: toolInfo{
 				Name:  "cms_list_articles",
 				Title: "記事一覧",
-				Description: "CMS の記事を更新日時の新しい順に一覧します。status（draft=下書き, review=校閲待ち, scheduled=予約投稿, " +
-					"published=公開中, deleted=ゴミ箱）・種類（kind: post=記事, page=固定ページ）・カテゴリ・親ページ（parent_id か parent_slug）で絞り込めます。status を省略するとゴミ箱以外のすべてを返します。" +
-					"固定ページの階層は各行の parent_id・parent_slug（親ページ。最上位のページと記事では省略）と sort_order（同じ親の中での並び順）で分かります。親ページで絞り込むと子ページを並び順に返します。" +
-					"管理画面と同じく、執筆チーム（執筆者・編集者・管理者）は他の人の下書きなど公開前の記事も一覧できます。本文は cms_get_article で取得してください。",
-				InputSchema: objectSchema(map[string]any{
-					"status":      enumProp("記事の状態。省略（all）ならゴミ箱以外のすべて", "all", "draft", "review", "scheduled", "published", "deleted"),
-					"kind":        enumProp("記事の種類。省略（all）なら記事と固定ページの両方", "all", "post", "page"),
-					"category":    stringProp("カテゴリのスラッグまたは名前"),
-					"category_id": integerProp("カテゴリの ID", 1, 0),
-					"lang":        stringProp("言語コード（ja, en など）で絞り込み"),
-					"parent_id":   stringProp("この ID の固定ページの子ページだけを一覧する（並び順 sort_order・タイトルの順）"),
-					"parent_slug": stringProp("このスラッグの固定ページの子ページだけを一覧する（parent_id と同じ。どちらか一方を指定）"),
-					"mine":        boolProp("true なら自分が作成した記事だけ"),
-					"limit":       integerProp(fmt.Sprintf("返す件数（既定 %d、最大 %d）", defaultListLimit, maxListLimit), 1, maxListLimit),
-					"offset":      integerProp("先頭から飛ばす件数（ページング用）", 0, 0),
-				}),
+					Description: "CMS の記事を更新日時の新しい順に一覧します。status（draft=下書き, review=校閲待ち, scheduled=予約投稿, " +
+						"published=公開中, deleted=ゴミ箱）・種類（kind: post=記事, page=固定ページ）・カテゴリ・親ページ（parent_id か parent_slug）・変更案の有無（has_proposal）で絞り込めます。status を省略するとゴミ箱以外のすべてを返します。" +
+						"固定ページの階層は各行の parent_id・parent_slug（親ページ。最上位のページと記事では省略）と sort_order（同じ親の中での並び順）で分かります。親ページで絞り込むと子ページを並び順に返します。" +
+						"各行の has_pending_proposal で確認待ちの変更案があるかも分かります。管理画面と同じく、執筆チーム（執筆者・編集者・管理者）は他の人の下書きなど公開前の記事も一覧できます。本文は cms_get_article で取得してください。",
+					InputSchema: objectSchema(map[string]any{
+						"status":       enumProp("記事の状態。省略（all）ならゴミ箱以外のすべて", "all", "draft", "review", "scheduled", "published", "deleted"),
+						"kind":         enumProp("記事の種類。省略（all）なら記事と固定ページの両方", "all", "post", "page"),
+						"category":     stringProp("カテゴリのスラッグまたは名前"),
+						"category_id":  integerProp("カテゴリの ID", 1, 0),
+						"lang":         stringProp("言語コード（ja, en など）で絞り込み"),
+						"parent_id":    stringProp("この ID の固定ページの子ページだけを一覧する（並び順 sort_order・タイトルの順）"),
+						"parent_slug":  stringProp("このスラッグの固定ページの子ページだけを一覧する（parent_id と同じ。どちらか一方を指定）"),
+						"mine":         boolProp("true なら自分が作成した記事だけ"),
+						"has_proposal": boolProp("true なら確認待ちの変更案がある記事だけ、false なら変更案がない記事だけ"),
+						"limit":        integerProp(fmt.Sprintf("返す件数（既定 %d、最大 %d）", defaultListLimit, maxListLimit), 1, maxListLimit),
+						"offset":       integerProp("先頭から飛ばす件数（ページング用）", 0, 0),
+					}),
 				Annotations: &toolAnnotations{Title: "記事一覧", ReadOnlyHint: true, IdempotentHint: true},
 			},
 			run: s.toolListArticles,
@@ -268,6 +269,7 @@ func (s *Server) newTools() []*tool {
 	tools = append(tools, s.attachmentTools()...)
 	tools = append(tools, s.taxonomyTools()...)
 	tools = append(tools, s.revisionTools()...)
+	tools = append(tools, s.proposalTools()...)
 	return tools
 }
 
@@ -454,6 +456,7 @@ type articleRow struct {
 	Lang               string         `db:"lang" json:"lang"`
 	TranslationGroupID string         `db:"translation_group_id" json:"translation_group_id"`
 	IsOutdated         bool           `db:"is_outdated" json:"is_outdated"`
+	HasPendingProposal bool           `db:"-" json:"has_pending_proposal"`
 	// ParentID・ParentSlug は固定ページの親ページの ID とスラッグ。最上位のページと記事では省く。
 	// 親を完全に削除した子ページは最上位に移る。ゴミ箱にある親は ID・スラッグをそのまま返す。
 	ParentID   string `db:"parent_id" json:"parent_id,omitempty"`
@@ -502,6 +505,9 @@ func (s *Server) queryArticlesOrdered(ctx context.Context, conds []string, args 
 	now := s.now()
 	for i := range rows {
 		rows[i].viewSchedule(now)
+	}
+	if err := s.attachPendingProposals(ctx, rows); err != nil {
+		return nil, err
 	}
 	return rows, nil
 }
@@ -556,16 +562,17 @@ func (s *Server) resolveCategory(ctx context.Context, id int64, name string) (in
 }
 
 type listArticlesArgs struct {
-	Status     string `json:"status"`
-	Kind       string `json:"kind"`
-	Category   string `json:"category"`
-	CategoryID int64  `json:"category_id"`
-	Lang       string `json:"lang"`
-	ParentID   string `json:"parent_id"`
-	ParentSlug string `json:"parent_slug"`
-	Mine       bool   `json:"mine"`
-	Limit      int    `json:"limit"`
-	Offset     int    `json:"offset"`
+	Status      string `json:"status"`
+	Kind        string `json:"kind"`
+	Category    string `json:"category"`
+	CategoryID  int64  `json:"category_id"`
+	Lang        string `json:"lang"`
+	ParentID    string `json:"parent_id"`
+	ParentSlug  string `json:"parent_slug"`
+	Mine        bool   `json:"mine"`
+	HasProposal *bool  `json:"has_proposal"`
+	Limit       int    `json:"limit"`
+	Offset      int    `json:"offset"`
 }
 
 type listArticlesResult struct {
@@ -613,6 +620,17 @@ func (s *Server) toolListArticles(ctx context.Context, user *auth.User, raw json
 	if args.Mine {
 		conds, condArgs = append(conds, "a.author_id = ?"), append(condArgs, user.ID)
 	}
+	if args.HasProposal != nil {
+		if !inTeam(user) {
+			if *args.HasProposal {
+				return listArticlesResult{Articles: []articleRow{}, Limit: args.Limit, Offset: args.Offset}, nil
+			}
+		} else if *args.HasProposal {
+			conds, condArgs = append(conds, proposalExistsSQL), append(condArgs, ProposalKeyPrefix)
+		} else {
+			conds, condArgs = append(conds, "NOT "+proposalExistsSQL), append(condArgs, ProposalKeyPrefix)
+		}
+	}
 	catID, err := s.resolveCategory(ctx, args.CategoryID, args.Category)
 	if err != nil {
 		return nil, err
@@ -640,6 +658,11 @@ func (s *Server) toolListArticles(ctx context.Context, user *auth.User, raw json
 	}
 	if res.Articles, err = s.queryArticlesOrdered(ctx, conds, condArgs, order, args.Limit, args.Offset); err != nil {
 		return nil, err
+	}
+	if !inTeam(user) {
+		for i := range res.Articles {
+			res.Articles[i].HasPendingProposal = false
+		}
 	}
 	if next := args.Offset + len(res.Articles); next < res.Total {
 		res.NextOffset = &next
@@ -765,6 +788,8 @@ func (s *Server) toolGetArticle(ctx context.Context, user *auth.User, raw json.R
 		if d.PendingProposal, err = s.pendingProposal(ctx, a.ID); err != nil {
 			return nil, err
 		}
+	} else {
+		d.HasPendingProposal = false
 	}
 	return d, nil
 }
@@ -825,10 +850,11 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 		return nil, err
 	}
 	if args.Title != nil {
-		*args.Title = strings.TrimSpace(*args.Title)
-		if *args.Title == "" {
-			return nil, toolErrorf("title を空にはできません")
+		title, err := validateTitle(*args.Title)
+		if err != nil {
+			return nil, err
 		}
+		*args.Title = title
 	}
 	args.Kind = strings.TrimSpace(args.Kind)
 	if args.Kind != "" && !article.Kind(args.Kind).Valid() {
@@ -991,7 +1017,7 @@ func draftChanges(a *article.Article, args saveDraftArgs, catID int64) ProposalC
 		}
 	}
 	if args.Excerpt != nil {
-		if v := strings.TrimSpace(normalizeNewlines(*args.Excerpt)); v != a.Excerpt {
+		if v := normalizeExcerpt(*args.Excerpt); v != a.Excerpt {
 			c.Excerpt = &v
 		}
 	}
@@ -1202,6 +1228,20 @@ func (s *Server) toolGetSiteContext(ctx context.Context, _ *auth.User, _ json.Ra
 	return out, nil
 }
 
+// validateTitle は記事のタイトルを正規化し、空なら toolError を返す。
+func validateTitle(raw string) (string, error) {
+	title := strings.TrimSpace(raw)
+	if title == "" {
+		return "", toolErrorf("title を空にはできません")
+	}
+	return title, nil
+}
+
+// normalizeExcerpt は抜粋の改行を揃えて前後の空白を除く。
+func normalizeExcerpt(raw string) string {
+	return strings.TrimSpace(normalizeNewlines(raw))
+}
+
 // applyDraft は cms_save_draft で指定された項目を a に反映する。
 func applyDraft(a *article.Article, args saveDraftArgs) {
 	if args.Title != nil {
@@ -1211,7 +1251,7 @@ func applyDraft(a *article.Article, args saveDraftArgs) {
 		a.ContentMarkdown = normalizeNewlines(*args.ContentMarkdown)
 	}
 	if args.Excerpt != nil {
-		a.Excerpt = strings.TrimSpace(normalizeNewlines(*args.Excerpt))
+		a.Excerpt = normalizeExcerpt(*args.Excerpt)
 	}
 	if args.Slug != nil {
 		a.Slug = strings.TrimSpace(*args.Slug)

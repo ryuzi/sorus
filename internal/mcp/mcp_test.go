@@ -792,11 +792,13 @@ func TestToolsList(t *testing.T) {
 		"cms_update_site_structure": false, "cms_list_media": true, "cms_unpublish_article": false, "cms_delete_article": false,
 		"cms_upload_media": false, "cms_update_media": false, "cms_list_attachments": true, "cms_add_attachment": false,
 		"cms_remove_attachment": false, "cms_create_category": false, "cms_list_revisions": true, "cms_get_revision": true,
+		"cms_get_action_items": true, "cms_list_proposals": true, "cms_get_proposal": true, "cms_discard_proposal": false, "cms_apply_proposal": false,
 	}
 	// 公開を取り下げる・ゴミ箱へ移す・ファイルを消す道具は、クライアントが実行前に確認できるよう destructiveHint を付ける。
-	wantDestructive := map[string]bool{"cms_uninstall_theme": true, "cms_unpublish_article": true, "cms_delete_article": true, "cms_remove_attachment": true}
+	wantDestructive := map[string]bool{"cms_uninstall_theme": true, "cms_unpublish_article": true, "cms_delete_article": true, "cms_remove_attachment": true, "cms_discard_proposal": true}
 	wantIdempotent := map[string]bool{"cms_update_site_structure": true, "cms_list_media": true, "cms_unpublish_article": true, "cms_delete_article": true,
-		"cms_update_media": true, "cms_list_attachments": true, "cms_list_revisions": true, "cms_get_revision": true, "cms_create_category": false}
+		"cms_update_media": true, "cms_list_attachments": true, "cms_list_revisions": true, "cms_get_revision": true, "cms_create_category": false,
+		"cms_get_action_items": true, "cms_list_proposals": true, "cms_get_proposal": true}
 	var names []string
 	for _, tl := range res.Tools {
 		names = append(names, tl.Name)
@@ -822,6 +824,7 @@ func TestToolsList(t *testing.T) {
 		"cms_update_site_structure", "cms_list_media", "cms_unpublish_article", "cms_delete_article",
 		"cms_upload_media", "cms_update_media", "cms_list_attachments", "cms_add_attachment", "cms_remove_attachment",
 		"cms_create_category", "cms_list_revisions", "cms_get_revision",
+		"cms_get_action_items", "cms_list_proposals", "cms_get_proposal", "cms_discard_proposal", "cms_apply_proposal",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)

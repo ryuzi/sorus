@@ -42,7 +42,7 @@ func (e *testEnv) listedTools(userID string) []string {
 	return names
 }
 
-// 読者に見える状態を変える7つの道具は、既定ではどれもオフ: tools/list に出さず、呼ばれても実行せずに、管理画面で人が行う
+// 読者に見える状態を変える8つの道具は、既定ではどれもオフ: tools/list に出さず、呼ばれても実行せずに、管理画面で人が行う
 // ことと、オンにする場所を案内する。管理者のトークンでも同じ。
 func TestReaderActionsAreOffByDefault(t *testing.T) {
 	site := &fakeSite{}
@@ -56,9 +56,10 @@ func TestReaderActionsAreOffByDefault(t *testing.T) {
 		},
 	}, func(_ *testEnv, cfg *Config) { site.config(cfg) })
 	reviewID := env.seed(article.Article{Title: "校閲待ち", AuthorID: writerA.ID, Status: article.StatusReview})
-	publishedID := env.seed(article.Article{Title: "公開中", AuthorID: writerA.ID, Status: article.StatusPublished})
+	publishedID := env.seed(article.Article{Title: "公開中", ContentMarkdown: "元の本文", AuthorID: writerA.ID, Status: article.StatusPublished})
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": publishedID, "content_markdown": "変更案の本文"}, nil)
 
-	want := []string{"cms_approve_and_publish", "cms_unpublish_article", "cms_publish_site", "cms_update_site_structure",
+	want := []string{"cms_approve_and_publish", "cms_apply_proposal", "cms_unpublish_article", "cms_publish_site", "cms_update_site_structure",
 		"cms_install_theme", "cms_activate_theme", "cms_uninstall_theme"}
 	if got := ReaderActions(); !slices.Equal(got, want) {
 		t.Fatalf("ReaderActions() = %v, want %v", got, want)
@@ -78,6 +79,7 @@ func TestReaderActionsAreOffByDefault(t *testing.T) {
 
 	calls := map[string]map[string]any{
 		"cms_approve_and_publish":   {"article_id": reviewID},
+		"cms_apply_proposal":        {"article_id": publishedID},
 		"cms_unpublish_article":     {"article_id": publishedID},
 		"cms_publish_site":          {"wait_seconds": 0},
 		"cms_update_site_structure": {"front_sections": []any{}},
@@ -92,8 +94,11 @@ func TestReaderActionsAreOffByDefault(t *testing.T) {
 	if a := env.article(reviewID); a.Status != article.StatusReview {
 		t.Errorf("approve ran while off: %s", a.Status)
 	}
-	if a := env.article(publishedID); a.Status != article.StatusPublished {
-		t.Errorf("unpublish ran while off: %s", a.Status)
+	if a := env.article(publishedID); a.Status != article.StatusPublished || a.ContentMarkdown != "元の本文" {
+		t.Errorf("unpublish or apply ran while off: %+v", a)
+	}
+	if p, err := LoadProposal(context.Background(), env.db, publishedID); err != nil || p == nil {
+		t.Errorf("proposal deleted while cms_apply_proposal was off: %+v, %v", p, err)
 	}
 	if published.Load() != 0 || site.updateCount() != 0 || themeChanged.Load() != 0 || len(env.changedIDs()) != 0 {
 		t.Errorf("a reader-visible tool ran while off: publish=%d structure=%d theme=%d articles=%v",

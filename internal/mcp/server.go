@@ -127,6 +127,9 @@ type Config struct {
 	CheckPublishHealth func(ctx context.Context) PublishHealthResult
 	// OnArticlePublished is called after an article is approved for immediate publication.
 	OnArticlePublished func()
+	// PublishPending reports whether static site changes are waiting to be published.
+	// If nil, cms_get_action_items infers pending status from settings and articles.
+	PublishPending func(ctx context.Context) (bool, error)
 	// OnArticleUnpublished は、読者に見えていた（または予約中の）記事を cms_unpublish_article で下書きに戻した後に呼ばれる。
 	// 管理画面で公開中の記事を下書きに戻したときと同じく、静的サイトへの反映と公開サーバーからの取り下げに使う。
 	// 返したエラーは記事の変更を取り消さず、結果の warning として伝える（toolError ならその文言、それ以外は定型文）。
@@ -761,7 +764,8 @@ const instructions = "SORUS は、あなたのPCの中で動くローカルフ�
 	"既存の翻訳の置き換え（cms_create_translation）と cms_sync_translation も変更案になります。" +
 	"記事を仕上げるには、画像の登録（cms_upload_media）、アイキャッチ画像（cms_save_draft の featured_image_url）、下書きへの資料の添付（cms_add_attachment）、" +
 	"カテゴリの作成（cms_create_category。編集者・管理者）が使えます。公開を頼む前に cms_diagnose_article でサイト内のリンク切れを確かめてください。版の履歴は cms_list_revisions で見られます。" +
-	"読者に見える状態を変える操作（公開・予約・非公開・サイトへの反映・メニューやトップページの変更・テーマの取り込み/適用/削除）は既定でオフで、人が管理画面で行います。" +
+	"確認・対応が必要な項目の件数は cms_get_action_items で、確認待ちの変更案の一覧・詳細・破棄は cms_list_proposals・cms_get_proposal・cms_discard_proposal で扱えます。" +
+	"読者に見える状態を変える操作（公開・変更案の反映・予約・非公開・サイトへの反映・メニューやトップページの変更・テーマの取り込み/適用/削除）は既定でオフで、人が管理画面で行います。" +
 	"管理者が管理画面でオンにした操作だけがツールの一覧に出て、その操作に必要な役割（編集者・管理者）の接続で使えます。" +
 	"管理画面と同じく、執筆チーム（執筆者・編集者・管理者）は他の人の下書きも閲覧・編集できます。"
 

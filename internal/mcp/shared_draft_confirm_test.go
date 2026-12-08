@@ -174,13 +174,14 @@ func TestCreateTranslationDoesNotRollBackConcurrentChange(t *testing.T) {
 	}
 }
 
-// MCP の本人確認の限界: トークンが記事の書き手本人のものでも、操作しているのは AI エージェントで、人が確かめたことには
-// ならない。だから MCP には案を反映する手段を置かない（反映するツールも引数もない）。同じ内容を送り直しても、
-// 案が置き換わるだけで記事は変わらない。校閲申請は今の記事の内容で行い、案は反映しない。
+// 既定（cms_apply_proposal がオフ）では、他の読者向け操作がオンでも、変更案を MCP から反映できない。
+// 同じ内容を送り直しても、案が置き換わるだけで記事は変わらない。校閲申請は今の記事の内容で行い、案は反映しない。
+// cms_apply_proposal がオンになっていても、執筆者は案を反映できない。
 func TestProposalCannotBeAppliedThroughMCP(t *testing.T) {
 	env := newTestEnv(t, Config{AI: &fakeAI{}})
-	// 読者に見える状態を変える道具もオンにして、どの道具も案の反映の代わりにならないことを確かめる。
-	env.allowReaderActions(ReaderActions()...)
+	// cms_apply_proposal 以外の readerActions をオンにしても、変更案の反映はできない。
+	env.allowReaderActions("cms_approve_and_publish", "cms_unpublish_article", "cms_publish_site", "cms_update_site_structure",
+		"cms_install_theme", "cms_activate_theme", "cms_uninstall_theme")
 	lib := seedLibrary(env)
 	before := env.article(lib.publishedB)
 
@@ -193,10 +194,8 @@ func TestProposalCannotBeAppliedThroughMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tool := range tools.Tools {
-		for _, word := range []string{"proposal", "apply", "confirm", "accept"} {
-			if strings.Contains(tool.Name, word) {
-				t.Errorf("MCP exposes %s, which could stand in for a human confirmation", tool.Name)
-			}
+		if tool.Name == "cms_apply_proposal" {
+			t.Errorf("MCP exposes cms_apply_proposal while it is off")
 		}
 	}
 
@@ -218,6 +217,9 @@ func TestProposalCannotBeAppliedThroughMCP(t *testing.T) {
 	} {
 		expectContains(t, env.toolErr(writerB.ID, "cms_save_draft", extra), "引数が正しくありません")
 	}
+	expectContains(t, env.toolErr(editor.ID, "cms_apply_proposal", map[string]any{"article_id": lib.publishedB}), "既定でオフ")
+	env.allowReaderActions(ReaderActions()...)
+	expectContains(t, env.toolErr(writerB.ID, "cms_apply_proposal", map[string]any{"article_id": lib.publishedB}), "権限がありません")
 	if a := env.article(lib.publishedB); a.ContentMarkdown != before.ContentMarkdown || !a.UpdatedAt.Equal(before.UpdatedAt) {
 		t.Errorf("article changed through MCP: %q", a.ContentMarkdown)
 	}
