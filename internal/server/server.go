@@ -996,6 +996,7 @@ func (s *Server) routes() {
 	authed.POST("/articles/:id/revisions/:num/restore", s.handleRevisionRestore, authorOnly)
 	// AI アプリ（MCP）から届いた変更案の破棄。反映は編集欄に入れてから、いつもの保存で行う（handlers_proposal.go）。
 	authed.POST("/articles/:id/proposal/discard", s.handleProposalDiscard, aiOnly, authorOnly)
+	authed.POST("/proposals/discard-bulk", s.handleProposalDiscardBulk, aiOnly, authorOnly)
 
 	authed.POST("/articles/:id/attachments", s.handleAttachmentUpload, authorOnly)
 	authed.DELETE("/articles/:id/attachments/:aid", s.handleAttachmentDelete, authorOnly)

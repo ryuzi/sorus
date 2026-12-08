@@ -120,6 +120,7 @@ func TestAIDisabledRoutesReturnNotFound(t *testing.T) {
 		{http.MethodPost, "/admin/settings/ai/test", nil, false},
 		{http.MethodPost, "/admin/settings/ai/reset", nil, true},
 		{http.MethodPost, "/admin/articles/" + articleID + "/proposal/discard", url.Values{"proposal_id": {"none"}}, true},
+		{http.MethodPost, "/admin/proposals/discard-bulk", url.Values{"article_ids": {articleID}}, true},
 		{http.MethodGet, "/admin/settings/mcp", nil, true},
 		{http.MethodPost, "/admin/settings/mcp", url.Values{"name": {"別のAIアプリ"}, "expires": {"30"}}, true},
 		{http.MethodPost, "/admin/settings/mcp/no-such-token/revoke", nil, false},
