@@ -50,6 +50,7 @@ CLAUDE.local.md
 .github/prompts/
 .navigator/plans/
 .navigator/reviews/
+.navigator/archive/
 .navigator/research/
 docs/specs/
 .env
