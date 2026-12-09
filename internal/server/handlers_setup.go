@@ -49,7 +49,7 @@ type setupData struct {
 	Errors []string
 	// Done は、すでに管理者がいるため登録できないことを伝える表示か。
 	Done bool
-	// CanRestore は「バックアップから始める」を出すか（ユーザーが1人もいないときだけ）。
+	// CanRestore は「バックアップから始める」を出すか（「はじめに」が済んでいないときだけ）。
 	CanRestore bool
 	// MaxRestoreSize・MaxRestoreBytes は「バックアップから始める」で選べるファイルの上限。
 	MaxRestoreSize  string
@@ -63,18 +63,11 @@ func (s *Server) registerSetupRoutes(admin *echo.Group) {
 	admin.POST("/setup/restore", s.handleSetupRestore)
 }
 
-// setupDone は「はじめに」が済んでいる（管理者を登録済み）かを返す。古い版の取り込みで作られた著者のユーザーしか
-// いなければ済んでいない（誰もログインできないため「はじめに」を出す）。sorus import と同じ auth.SetupDone で判定する。
+// setupDone は「はじめに」が済んでいる（管理者を登録済み）かを返す。sorus import と同じ auth.SetupDone で判定する。
+// デスクトップ版でユーザーを作るのは「はじめに」（最初の管理者）・バックアップからの復元・管理者の操作（ユーザーの追加と
+// 記事の取り込み。sorus import も「はじめに」の後だけ）だけのため、済んでいなければユーザーは1人もいない。
 func (s *Server) setupDone() (bool, error) {
 	return auth.SetupDone(s.db)
-}
-
-// hasUsers はユーザーが1人でもいるかを返す。「バックアップから始める」はユーザーが1人もいない間だけ受け付ける
-// （取り込みで作られたユーザーや記事があれば、確かめないまま置き換えない）。
-func (s *Server) hasUsers() (bool, error) {
-	var exists bool
-	err := s.db.Get(&exists, `SELECT EXISTS (SELECT 1 FROM users)`)
-	return exists, err
 }
 
 // requireSetup は、「はじめに」が済んでいなければ「はじめに」画面（「バックアップから始める」を含む）以外の /admin への
@@ -124,7 +117,6 @@ func (s *Server) handleSetupPage(c echo.Context) error {
 
 // handleSetup は最初のユーザーを管理者として登録し、サイト名を保存してログインさせる。
 // 管理者が1人でもいれば何も変えずに 403 を返す（あとから「はじめに」をやり直して管理者を乗っ取れない）。
-// 古い版の取り込みで作られた著者のユーザーしかいなければ登録でき、そのユーザーと同じユーザー名は入力の誤りとして断る。
 func (s *Server) handleSetup(c echo.Context) error {
 	d := setupData{
 		DisplayName: strings.TrimSpace(c.FormValue("display_name")),
@@ -156,12 +148,6 @@ func (s *Server) handleSetup(c echo.Context) error {
 	user, err := auth.CreateFirstUser(tx, d.Username, d.DisplayName, password, auth.RoleAdmin)
 	if errors.Is(err, auth.ErrSetupDone) {
 		return s.renderSetupDone(c)
-	}
-	if errors.Is(err, auth.ErrUsernameTaken) {
-		// 画面を返す前にトランザクションを終える（返す画面のために同じ DB を読む）。
-		tx.Rollback()
-		d.Errors = []string{localizedMessage(c, "setup_err_username_taken")}
-		return s.renderSetupErrors(c, d)
 	}
 	if err != nil {
 		return err
@@ -240,8 +226,7 @@ func applySetupStarter(tx *sqlx.Tx, userID, starter string) error {
 
 // handleSetupRestore は「はじめに」画面の「バックアップから始める」。別の PC で作ったバックアップ（Zip）を、
 // アカウントを作る前のこの PC に復元し、ログイン画面へ送る（復元した DB にその人のアカウントがある）。
-// ユーザーが1人もいない間だけ受け付け、いれば何も変えずに 403 を返す（あとから他人のデータで置き換えさせない。
-// 古い版の取り込みで作られたユーザーと記事も、確かめないまま置き換えない）。
+// 「はじめに」が済む前だけ受け付け、済んでいれば何も変えずに 403 を返す（あとから他人のデータで置き換えさせない）。
 // フォームは設定画面の復元と同じく fetch（XMLHttpRequest）で X-CSRF-Token ヘッダーを付けて送り、検査と上限も同じ。
 func (s *Server) handleSetupRestore(c echo.Context) error {
 	if !s.backupMu.TryLock() {
@@ -271,30 +256,23 @@ func (s *Server) handleSetupRestore(c echo.Context) error {
 	})
 }
 
-// setupRestoreRefused は、ユーザーがいて「バックアップから始める」を受け付けないとき、その理由を伝える 403 を返す。
-// ユーザーが1人もいなければ nil を返す。「はじめに」が済んでいれば辞書のキー doneKey の文言を、済んでいない（古い版の
-// 取り込みで作られたユーザーしかいない）なら、先に「はじめに」を済ませてから設定画面で復元するよう伝える。
+// setupRestoreRefused は、「はじめに」が済んでいて「バックアップから始める」を受け付けないとき、辞書のキー doneKey の
+// 文言で理由を伝える 403 を返す。済んでいなければ nil を返す。
 func (s *Server) setupRestoreRefused(c echo.Context, doneKey string) error {
-	if has, err := s.hasUsers(); err != nil || !has {
+	done, err := s.setupDone()
+	if err != nil || !done {
 		return err
 	}
+	return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, doneKey))
+}
+
+// setRestoreOption は「バックアップから始める」を出すか（「はじめに」が済んでいないときだけ）と、選べるファイルの上限を d に入れる。
+func (s *Server) setRestoreOption(d *setupData) error {
 	done, err := s.setupDone()
 	if err != nil {
 		return err
 	}
-	if done {
-		return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, doneKey))
-	}
-	return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, "setup_restore_has_data"))
-}
-
-// setRestoreOption は「バックアップから始める」を出すか（ユーザーが1人もいないときだけ）と、選べるファイルの上限を d に入れる。
-func (s *Server) setRestoreOption(d *setupData) error {
-	has, err := s.hasUsers()
-	if err != nil {
-		return err
-	}
-	d.CanRestore = !has
+	d.CanRestore = !done
 	d.MaxRestoreSize, d.MaxRestoreBytes = formatByteSize(s.cfg.MaxRestoreSize), s.cfg.MaxRestoreSize
 	return nil
 }

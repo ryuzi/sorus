@@ -303,62 +303,6 @@ func TestDesktopSetupRejectedWhenUserExists(t *testing.T) {
 	expectRedirect(t, attacker.get(SetupPath), "/admin")
 }
 
-// 古い版の取り込みで著者のユーザー（ログインできないライター）だけが作られ、管理者がいないデスクトップでも、
-// 「はじめに」を出して利用者のアカウント（管理者）を作れる。作ったあとは、ほかの人が2人目の管理者を作れない。
-func TestDesktopSetupWhenOnlyNonAdminUsersExist(t *testing.T) {
-	env, _ := newDesktopEnv(t)
-	for _, name := range []string{"taro", "admin"} {
-		if _, err := env.db.Exec(`INSERT INTO users (id, username, display_name, password_hash, role) VALUES (?, ?, ?, '', 'writer')`,
-			"w-"+name, name, name); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	c := env.newClient()
-	for _, path := range []string{"/admin", "/admin/login", "/admin/articles"} {
-		expectRedirect(t, c.get(path), SetupPath)
-	}
-	c.setupCSRF()
-
-	// 取り込みで作られたユーザーと同じユーザー名は、分かる言葉で断る。
-	form := setupForm()
-	form.Set("username", "admin")
-	res := c.postForm(SetupPath, form)
-	expectStatus(t, res, http.StatusUnprocessableEntity)
-	expectContains(t, res.Body, `id="setup-errors"`, "このユーザー名はすでに使われています")
-	if n := env.countRows(`SELECT COUNT(*) FROM users WHERE role = 'admin'`); n != 0 {
-		t.Errorf("admins = %d after a refused setup, want 0", n)
-	}
-
-	expectRedirect(t, c.postForm(SetupPath, setupForm()), "/admin")
-	if c.cookie(auth.SessionCookieName) == "" {
-		t.Fatal("setup did not log the user in")
-	}
-	if n := env.countRows(`SELECT COUNT(*) FROM users WHERE username = 'hanako' AND role = 'admin'`); n != 1 {
-		t.Errorf("admin hanako rows = %d, want 1", n)
-	}
-	expectRedirect(t, c.get(SetupPath), "/admin")
-	expectStatus(t, c.get("/admin/articles"), http.StatusOK)
-
-	// 管理者ができたあとは、ログインしていない人が「はじめに」から2人目の管理者を作れない。
-	attacker := env.newClient()
-	expectStatus(t, attacker.get("/admin/login"), http.StatusOK)
-	form = setupForm()
-	form.Set("username", "mallory")
-	res = attacker.postForm(SetupPath, form)
-	expectStatus(t, res, http.StatusForbidden)
-	expectContains(t, res.Body, "すでに済んでいます")
-	if attacker.cookie(auth.SessionCookieName) != "" {
-		t.Error("a rejected setup issued a session")
-	}
-	if n := env.countRows(`SELECT COUNT(*) FROM users WHERE role = 'admin'`); n != 1 {
-		t.Errorf("admins = %d, want 1", n)
-	}
-	if n := env.countRows(`SELECT COUNT(*) FROM users`); n != 3 {
-		t.Errorf("users = %d, want 3 (2 writers and the account)", n)
-	}
-}
-
 // デスクトップモードの1人の利用者は、保存上の役割が admin のまま、記事を書いて校閲なしで公開できる。
 func TestDesktopUserCanWriteAndPublish(t *testing.T) {
 	env, _ := newDesktopEnv(t)

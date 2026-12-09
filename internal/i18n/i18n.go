@@ -1346,6 +1346,8 @@ var catalog = map[Lang]map[string]string{
 		"js_bulk_finished_at":          "終わった日時: %s",
 		"js_bulk_status_failed":        "進み具合を読み込めませんでした。",
 		"js_bulk_start_failed":         "一括同期を始められませんでした。",
+		// 同期 API が PC と公開サーバーの版の違いで断ったとき（code version_mismatch。handlers_sync.go の checkSyncVersion）。
+		"remote_error_version_mismatch": "この PC と公開サーバーの SORUS の版が違います。両方を最新版に更新してから、もう一度お試しください",
 		// AI アプリ（MCP）からの変更案のアイキャッチ画像（article_edit.html の変更案の差分）
 		"proposal_featured_image":          "アイキャッチ画像",
 		"proposal_featured_image_current":  "今の画像",
@@ -3879,6 +3881,8 @@ var catalog = map[Lang]map[string]string{
 		"js_bulk_finished_at":                     "Finished: %s",
 		"js_bulk_status_failed":                   "Could not load the progress.",
 		"js_bulk_start_failed":                    "Could not start bulk sync.",
+		// The sync API refused because this PC and the publish server run different versions (code version_mismatch).
+		"remote_error_version_mismatch": "SORUS on this PC and on the publish server are different versions. Update both to the latest version, then try again.",
 		// Featured image in a change proposal from an AI app (MCP), shown in the proposal diff on article_edit.html
 		"proposal_featured_image":          "Featured image",
 		"proposal_featured_image_current":  "Current image",

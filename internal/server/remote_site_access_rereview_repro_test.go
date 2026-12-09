@@ -27,6 +27,7 @@ func setSiteAccessOverTLS(t *testing.T, e *syncEnv, token string, upd SyncSiteAc
 	req := httptest.NewRequest(http.MethodPost, "https://media.example.jp"+e.server.cfg.SyncAPIPath,
 		strings.NewReader(mustJSON(t, SyncRequest{Action: SyncActionSetSiteAccess, SiteAccess: &upd})))
 	req.Header.Set(echo.HeaderAuthorization, "Bearer "+token)
+	setSyncAppVersion(req.Header)
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	return e.serve(req)
 }
@@ -50,6 +51,7 @@ func TestReproSiteAccessRefusesPlainRelayThroughLoopback(t *testing.T) {
 			req.Host = host
 		}
 		req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+		setSyncAppVersion(req.Header)
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		res, err := c.Do(req)
 		if err != nil {

@@ -3,7 +3,6 @@ package server
 import (
 	"archive/zip"
 	"bytes"
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -26,17 +25,16 @@ import (
 // PC 側の、独自テーマの公開サーバーへの反映。「公開サーバーへ反映する」（handleRemoteSettingsPush）で、PC で適用中の
 // テーマが独自テーマなら、公開サーバーが使うファイルを Zip にして sync_settings の ThemePackage として送る。
 // 公開サーバーは受け取ったテーマを検証・配置し、設定とともに再起動なしで適用する（handlers_sync_theme.go）。
-//
-// 送る前に server_info で公開サーバーが ThemePackage を受け取れるかを確かめ、受け取れないときは
-// 何も送らずにエラーを返す。
+// PC と公開サーバーは同じ版で動かす（同期 API が版を確かめる）ため、受け取れるかを先に問い合わせない。Zip の上限
+// （theme.MaxArchiveSize など）も同じ値を使うため、送る前に PC で確かめる（packCustomTheme）。
 
 const (
 	// remoteThemePushTimeout は独自テーマのファイルを含む sync_settings の1回の要求の制限時間。Zip は最大 10MB
 	// （Base64 で約 14MB）のため、remoteTimeout より長くする。
 	remoteThemePushTimeout = 3 * time.Minute
-	// remoteThemePushDeadline は独自テーマを送る反映の、ブラウザへの応答の書き込みの期限。server_info と
-	// sync_settings を待ってから結果を返せるよう、サーバーの WriteTimeout（60秒）より延ばす。
-	remoteThemePushDeadline = remoteTimeout + remoteThemePushTimeout + 30*time.Second
+	// remoteThemePushDeadline は独自テーマを送る反映の、ブラウザへの応答の書き込みの期限。sync_settings を待ってから
+	// 結果を返せるよう、サーバーの WriteTimeout（60秒）より延ばす。
+	remoteThemePushDeadline = remoteThemePushTimeout + 30*time.Second
 )
 
 // remoteThemeArchiveTime は送る Zip のエントリに記録する更新時刻。同じ内容のテーマから同じ Zip（同じ SHA-256）を
@@ -168,35 +166,6 @@ func addThemeFile(zw *zip.Writer, dir, rel string, budget int64) (int64, error) 
 		return 0, err
 	}
 	return io.Copy(w, io.LimitReader(f, budget+1))
-}
-
-// checkRemoteThemeSupport は公開サーバーが独自テーマのファイル（ThemePackage）を受け取れるかを server_info で確かめる。
-// 受け取れない・確かめられないときは、利用者に見せる失敗（settingsPushResult）を返す。どちらも何も送っていない。
-// 文言は lang の言葉で結果コードから引き、公開サーバーの応答の文言は利用者には見せない。PC と公開サーバーは
-// 同じ版で動かすため、古い版向けの専用の文は持たず、通常のエラーとして止める。
-func checkRemoteThemeSupport(ctx context.Context, cfg remoteConfig, pkg *SyncThemePackage, label, lang string) *settingsPushResult {
-	var info SyncServerInfoResponse
-	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionServerInfo}, &info)
-	status := http.StatusOK
-	var re *remoteError
-	if errors.As(err, &re) {
-		status = re.Status
-	}
-	switch {
-	case err == nil && (info.Action != SyncActionServerInfo || !info.CustomThemes):
-		// 事前確認で受け取れないと分かった・確かめられないときは、sync_settings をまだ送っていないため、
-		// 反映済みを示す文言は使わず、未送信の旨をそのまま伝える。
-		return &settingsPushResult{status: http.StatusBadGateway, NotSent: true, RemoteStatus: status,
-			Message: i18n.Translate(lang, "remote_push_theme_not_supported", label)}
-	case err != nil:
-		return settingsPushFailure(lang, err, false)
-	case info.MaxThemePackageBytes > 0 && int64(len(pkg.Archive)) > info.MaxThemePackageBytes:
-		return &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true, RemoteStatus: http.StatusOK,
-			Message: joinPushNote(lang,
-				i18n.Translate(lang, "remote_push_theme_package_too_large", label, info.MaxThemePackageBytes>>20),
-				i18n.Translate(lang, "remote_push_not_sent"))}
-	}
-	return nil
 }
 
 // settingsPushResult は「公開サーバーへ反映する」の失敗の応答。Message は利用者に見せる文で、何が変わったか

@@ -191,7 +191,7 @@ func TestSyncMaintenanceLifecycle(t *testing.T) {
 	}
 	expectNotContains(t, anon.get("/manifest.json").Body, siteName)
 	// 同期 API に POST してもトークンが無ければ今までどおり 401（メンテナンス画面ではない）。
-	expectStatus(t, anon.syncHTTP("", SyncRequest{Action: SyncActionServerInfo}), http.StatusUnauthorized)
+	expectStatus(t, anon.syncHTTP("", SyncRequest{Action: SyncActionFetchPending}), http.StatusUnauthorized)
 
 	// 同期 API はトークンで今までどおり使える（記事の提出・校閲待ちの取得）。
 	editor := remote.token("desk", auth.RoleEditor)
@@ -292,6 +292,7 @@ func TestSyncMaintenancePersistsAcrossRestart(t *testing.T) {
 	b, _ := json.Marshal(SyncRequest{Action: SyncActionGetMaintenance})
 	req := httptest.NewRequest(http.MethodPost, remote.server.cfg.SyncAPIPath, bytes.NewReader(b))
 	req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+	setSyncAppVersion(req.Header)
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec = serve(req)
 	expectSyncStatus(t, rec, http.StatusOK)

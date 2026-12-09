@@ -39,6 +39,7 @@ func TestReproSiteAccessIgnoresSpoofedHTTPS(t *testing.T) {
 	newReq := func(target string, header map[string]string) *http.Request {
 		req := httptest.NewRequest(http.MethodPost, target+remote.server.cfg.SyncAPIPath, bytes.NewReader(body))
 		req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+		setSyncAppVersion(req.Header)
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		for k, v := range header {
 			req.Header.Set(k, v)
@@ -82,6 +83,7 @@ func TestReproSiteAccessIgnoresSpoofedHTTPS(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+		setSyncAppVersion(req.Header)
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		for k, v := range header {
 			req.Header.Set(k, v)

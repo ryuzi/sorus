@@ -116,8 +116,10 @@ func (e *syncEnv) callRaw(authorization, contentType string, body []byte) *httpt
 }
 
 // callPath は callRaw と同じ要求を path に送る（設定していないパスが同期 API として応じないことの確認用）。
+// PC の SORUS と同じく、この SORUS の版を付ける（setSyncAppVersion）。
 func (e *syncEnv) callPath(path, authorization, contentType string, body []byte) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	setSyncAppVersion(req.Header)
 	if authorization != "" {
 		req.Header.Set(echo.HeaderAuthorization, authorization)
 	}
@@ -1169,12 +1171,13 @@ func TestSyncAPISyncSettingsShowAuthor(t *testing.T) {
 func TestSyncAPIRateLimitsAuthFailures(t *testing.T) {
 	env := newSyncEnv(t)
 	good := env.token("chief-admin", auth.RoleAdmin)
-	body := []byte(`{"action":"server_info"}`)
+	body := []byte(`{"action":"fetch_pending"}`)
 	send := func(ip, authorization string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, env.server.cfg.SyncAPIPath, bytes.NewReader(body))
 		req.RemoteAddr = ip + ":40000"
 		req.Header.Set(echo.HeaderAuthorization, authorization)
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		setSyncAppVersion(req.Header)
 		// 偽装した X-Forwarded-For では制限を逃れられない。
 		req.Header.Set(echo.HeaderXForwardedFor, fmt.Sprintf("198.51.100.%d", len(authorization)%250))
 		return env.serve(req)

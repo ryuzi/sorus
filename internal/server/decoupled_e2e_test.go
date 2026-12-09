@@ -57,6 +57,7 @@ func (c *client) syncHTTPPath(path, authorization string, body any) *response {
 		req.Header.Set(echo.HeaderAuthorization, authorization)
 	}
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	setSyncAppVersion(req.Header)
 	return c.do(req)
 }
 

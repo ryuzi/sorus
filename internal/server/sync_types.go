@@ -93,16 +93,12 @@ const (
 	SyncActionRevokeToken = "revoke_token"
 	// SyncActionScheduleArticle は校閲待ちの記事を、公開日時（PublishAt）を決めて予約する（editor, admin）。
 	// 予約した記事は状態を公開、公開日時を PublishAt として保存し、その時刻から読者に見え始める（article.IsScheduled）。
-	// 予約を知らない古い公開サーバーは未対応の action として 400 で断るため、即時公開になる事故は起きない。
 	SyncActionScheduleArticle = "schedule_article"
 	// SyncActionUnscheduleArticle は予約中の記事を校閲待ちに戻す（editor, admin）。日時を変えるときは、
 	// 取り消してから予約し直す。
 	SyncActionUnscheduleArticle = "unschedule_article"
 	// SyncActionUnpublishArticle は公開中・予約中の記事を下書きに戻す（editor, admin）。
 	SyncActionUnpublishArticle = "unpublish_article"
-	// SyncActionServerInfo は公開サーバーが対応している機能を返す（writer, editor, admin）。ローカル CMS は
-	// 予約の選択肢を出す前にこれで確かめる。知らない古い公開サーバーは 400 で断り、予約に対応していないと分かる。
-	SyncActionServerInfo = "server_info"
 	// SyncActionGetSiteAccess は公開サーバー自身の閲覧制限（Basic 認証）の状態を返す（admin のみ）。
 	// パスワードとそのハッシュは返さず、設定済みかだけを返す。
 	SyncActionGetSiteAccess = "get_site_access"
@@ -114,31 +110,29 @@ const (
 	// SyncActionSetMaintenance は公開サーバーのメンテナンス表示を始める・終える（admin のみ）。Maintenance を指定する。
 	// 始めるときは選択中の画面（Maintenance.Page）もいっしょに送り、ON と画面を一体で反映する。画面だけを送ると、
 	// 表示中の画面を更新し、ON/OFF は変えない。sync_settings（テーマを含むサイト基本設定の反映）や set_site_access
-	// では変わらない。知らない古い公開サーバーは未対応の action として 400 で断る（何も変わらない）。応答に page が
-	// 無ければ読み取れない（結果不明）として扱う。
+	// では変わらない。応答に page が無ければ読み取れない（結果不明）として扱う。
 	SyncActionSetMaintenance = "set_maintenance"
 	// SyncActionSyncMedia はメディアライブラリの画像の記録（media の行）と画像ファイルを受け取り、同じ ID で保存する
 	// （追加・更新。editor, admin）。公開サイトのフォトギャラリー（トップページのギャラリー・本文の :::gallery）は
 	// タグで media を引くため、記事の添付画像の転送だけでは表示されない。Media を指定し、公開サーバーに無い画像
-	// ファイルだけを Images に付ける（応答の Missing を見て送り直す）。知らない古い公開サーバーは未対応の action
-	// として 400 で断る（何も変わらない）。
+	// ファイルだけを Images に付ける（応答の Missing を見て送り直す）。
 	SyncActionSyncMedia = "sync_media"
 	// SyncActionSyncAttachments は記事の添付資料（PDF など）の記録（attachments の行）とファイルを受け取り、同じ ID で
 	// 保存する（追加・更新。editor, admin。handlers_sync_attachments.go）。ArticleID の記事が公開サーバーに無ければ 404。
 	// Attachments にはその記事の添付資料をすべて並べ、ファイルの中身（Data）は公開サーバーに無いものだけを付ける（応答の
 	// Missing を見て1件ずつ送り直す）。PruneAttachments を付けると、一覧に無い添付資料を公開サーバーから消す（PC で削除した
-	// 資料を公開サイトから取り下げる）。知らない古い公開サーバーは未対応の action として 400 で断る（何も変わらない）。
+	// 資料を公開サイトから取り下げる）。
 	SyncActionSyncAttachments = "sync_attachments"
 	// SyncActionCheckout は記事 ArticleID に、PC の sorus で編集中の印（チェックアウト）を付ける（editor, admin）。
 	// 印は article.CheckoutTTL の間有効で、その間はほかの人の提出・公開・予約を 409 で断る（Force で上書きできる）。
-	// ほかの人の有効な印があれば、Force を付けない限り 409 を返す。知らない古い公開サーバーは未対応の action として 400 で断る。
+	// ほかの人の有効な印があれば、Force を付けない限り 409 を返す。
 	SyncActionCheckout = "checkout"
 	// SyncActionReleaseCheckout は記事 ArticleID の編集中の印を外す（editor, admin）。
 	SyncActionReleaseCheckout = "release_checkout"
 	// SyncActionResolveProposal は記事 ArticleID に届いている AI アプリからの変更案（mcp.Proposal）を、ProposalAction
 	// （SyncProposalAccept・SyncProposalDiscard）に従って記事に取り込むか破棄する（editor, admin）。ProposalID（確かめた案）は
 	// 必須で、案が新しい案に置き換わっていれば 409 で断る。取り込みは BaseVersion（差分を見せたときの記事の版）も必須で、
-	// その後に記事が変わっていれば何も変えずに 409（SyncConflictCode）で断る。どちらかが無ければ 400（PC の更新を案内する）。
+	// その後に記事が変わっていれば何も変えずに 409（SyncConflictCode）で断る。どちらかが無ければ 400（要求が正しくない）。
 	SyncActionResolveProposal = "resolve_proposal"
 	// SyncActionFetchProposal は記事 ArticleID 1件を、届いている変更案の中身（PendingProposal）と記事の版（Version）とともに
 	// 返す（editor, admin）。読むだけで、何も変えない。PC はこれで差分を作り、反映するときに Version を BaseVersion に付ける。
@@ -155,7 +149,7 @@ const (
 	SyncActionSubmitProposal = "submit_proposal"
 	// SyncActionAnalyticsReport は公開サーバーが数えた読者の数字（直近 Days 日の analytics.Report と記事ごとの閲覧数）を
 	// 返す（editor, admin。handlers_sync_analytics.go）。読み取りだけで、何も変えない。訪問者ごとの記録は返さない。
-	// PC の sorus は server_info の Analytics で対応を確かめてから呼ぶ（知らない古い公開サーバーは未対応の action として 400 で断る）。
+	// 公開サーバーが読者の数字を数えていなければ 503 を返す。
 	SyncActionAnalyticsReport = "analytics_report"
 )
 
@@ -173,6 +167,18 @@ const SyncConflictCode = "conflict"
 // SyncCheckedOutCode は、ほかの人の編集中の印（チェックアウト）があるため断った 409 の応答の code。応答の checked_out_by に
 // 編集中の人を入れる。PC は Force を付けて送り直せば引き継げる。
 const SyncCheckedOutCode = "checked_out"
+
+// 同期 API の版の確かめ。PC と公開サーバーは同じ版の SORUS で動かすため、機能ごとに対応を確かめる問い合わせや
+// 古い版向けの分岐は持たず、版をこの1か所で確かめる。PC はすべての要求に自分の版を SyncAppVersionHeader で付け、
+// 公開サーバーはトークンを確かめた直後に自分の版と比べ（syncVersionsMatch）、違えば何もせずに 412 と
+// SyncVersionMismatchCode で断る。公開サーバーは認証できた要求への応答に、自分の版を同じヘッダーで付ける。
+const (
+	// SyncAppVersionHeader は同期 API の要求・応答に付ける、送った側の SORUS の版（internal/version.Version）のヘッダー。
+	SyncAppVersionHeader = "Sorus-App-Version"
+	// SyncVersionMismatchCode は PC と公開サーバーの版が違うため断った 412 の応答の code。PC はこの code から
+	// 「両方を最新版に更新して」と案内する（remote_error_version_mismatch）。
+	SyncVersionMismatchCode = "version_mismatch"
+)
 
 // MinScheduleLead は予約の公開日時に指定できる、今からの最短の間隔。これより近い日時の予約は断る。
 const MinScheduleLead = time.Minute
@@ -469,7 +475,7 @@ type SyncSettings struct {
 	RevokeAllMCP bool `json:"revoke_all_mcp,omitempty"`
 	// ThemePackage は Theme に指定した独自テーマのファイル。付けると公開サーバーはテーマを受け取って配置し
 	// （同じ ID のテーマは置き換える）、設定とともに適用する。ID は Theme と同じでなければならない。
-	// 知らない古い公開サーバーはこの項目を無視するため、ローカル CMS は先に server_info の CustomThemes で確かめる。
+	// 公開サーバーは受け取ったテーマを応答の ThemePackage で返し、PC はそれで受け取られたことを確かめる。
 	ThemePackage *SyncThemePackage `json:"theme_package,omitempty"`
 }
 
@@ -485,8 +491,8 @@ type SyncThemePackage struct {
 	SHA256 string `json:"sha256"`
 }
 
-// SyncThemePackageResult は sync_settings で受け取って配置した独自テーマ。ThemePackage を知らない古い公開サーバーの
-// 応答には無い（読んだ側では nil になる）。
+// SyncThemePackageResult は sync_settings で受け取って配置した独自テーマ。ThemePackage を送らなかった要求の応答には無い
+// （読んだ側では nil になる）。
 type SyncThemePackageResult struct {
 	ID     string `json:"id"`
 	SHA256 string `json:"sha256"`
@@ -640,25 +646,6 @@ type SyncPublishedResponse struct {
 type SyncPublishResponse struct {
 	Action  string         `json:"action"`
 	Article SyncArticleRef `json:"article"`
-}
-
-// SyncServerInfoResponse は server_info の応答。公開サーバーが対応している機能を表す。
-type SyncServerInfoResponse struct {
-	Action string `json:"action"`
-	// Schedule は schedule_article・unschedule_article と、fetch_pending の Scheduled に対応しているか。
-	Schedule bool `json:"schedule"`
-	// CustomThemes は sync_settings の ThemePackage（独自テーマのファイルの受け取り）に対応しているか。
-	CustomThemes bool `json:"custom_themes,omitempty"`
-	// MaxThemePackageBytes は ThemePackage の Archive として受け付ける最大バイト数。
-	MaxThemePackageBytes int64 `json:"max_theme_package_bytes,omitempty"`
-	// Attachments は sync_attachments（記事の添付資料の受け取り）に対応しているか。MaxAttachmentBytes は1件の添付資料
-	// として受け付ける最大バイト数。
-	Attachments        bool  `json:"attachments,omitempty"`
-	MaxAttachmentBytes int64 `json:"max_attachment_bytes,omitempty"`
-	// AISwitch は sync_settings の AIEnabled・RevokeAllMCP（AI 機能の ON/OFF の同期）に対応しているか。
-	AISwitch bool `json:"ai_switch,omitempty"`
-	// Analytics は analytics_report（公開サーバーが数えた読者の数字の読み出し）に対応しているか。
-	Analytics bool `json:"analytics,omitempty"`
 }
 
 // MaxSyncAnalyticsDays は analytics_report で読める期間（日）の上限。日別の詳細は90日だけ残し、レポートは前の期間も

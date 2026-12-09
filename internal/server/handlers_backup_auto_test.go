@@ -274,43 +274,6 @@ func TestSetupRestoreRefusedAfterSetup(t *testing.T) {
 	}
 }
 
-// 古い版の取り込みで著者のユーザーだけがある（管理者がいない）デスクトップでは、「はじめに」は出すが、
-// 「バックアップから始める」は出さず、送られても断る（取り込んだデータを確かめないまま置き換えない）。
-func TestSetupRestoreRefusedWhenNonAdminUsersExist(t *testing.T) {
-	data := movingBackup(t)
-	env, _ := newDesktopEnv(t)
-	if _, err := env.db.Exec(`INSERT INTO users (id, username, display_name, password_hash, role) VALUES ('w1', 'taro', '太郎', '', 'writer')`); err != nil {
-		t.Fatal(err)
-	}
-	c := env.newClient()
-	c.setupCSRF()
-	body := c.get(SetupPath).Body
-	expectContains(t, body, `id="setup-form"`)
-	for _, hidden := range []string{"バックアップから始める", `action="/admin/setup/restore"`, `href="#setup-restore"`} {
-		if strings.Contains(body, hidden) {
-			t.Errorf("setup page offers the restore (%q) although users exist", hidden)
-		}
-	}
-	// 入力の誤りで出し直した画面にも出さない。
-	form := setupForm()
-	form.Set("password_confirm", "different")
-	res := c.postForm(SetupPath, form)
-	expectStatus(t, res, http.StatusUnprocessableEntity)
-	if strings.Contains(res.Body, `action="/admin/setup/restore"`) {
-		t.Error("setup page with errors offers the restore although users exist")
-	}
-
-	res = c.postRestoreTo(setupRestorePath, data)
-	expectStatus(t, res, http.StatusForbidden)
-	expectContains(t, res.Body, "先に「はじめに」を済ませて")
-	if n := env.countRows(`SELECT COUNT(*) FROM users WHERE id = 'w1'`); n != 1 {
-		t.Error("data changed by a refused restore")
-	}
-	if n := env.countRows(`SELECT COUNT(*) FROM articles WHERE id = 'moved-1'`); n != 0 {
-		t.Error("backup was restored over existing users")
-	}
-}
-
 func TestSetupRestoreRequiresCSRFHeaderAndValidArchive(t *testing.T) {
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()

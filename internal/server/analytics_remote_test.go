@@ -196,9 +196,9 @@ func TestRemoteAnalyticsOnDesktopDashboard(t *testing.T) {
 	expectContains(t, edit, `直近30日で 80 回読まれています<span class="text-neutral-400"> · 公開サーバーが数えた数字です</span>`)
 	expectContains(t, e.pc.get("/admin/articles/"+e.localIDs["library-room"]+"/edit").Body, "直近30日で 0 回読まれています")
 
-	// ダッシュボード・記事一覧・編集画面で、公開サーバーへの問い合わせは対応の確認と数字の読み出しの1回ずつ。
-	if n, m := e.counter.count(SyncActionServerInfo), e.counter.count(SyncActionAnalyticsReport); n != 1 || m != 1 {
-		t.Errorf("server_info = %d, analytics_report = %d; want 1 each", n, m)
+	// ダッシュボード・記事一覧・編集画面で、公開サーバーへの問い合わせは数字の読み出しの1回だけ（対応しているかは問い合わせない）。
+	if n, m := e.counter.total(), e.counter.count(SyncActionAnalyticsReport); n != 1 || m != 1 {
+		t.Errorf("requests = %d, analytics_report = %d; want only 1 analytics_report", n, m)
 	}
 
 	e.pc.useEnglish()
@@ -226,18 +226,18 @@ func TestRemoteAnalyticsCache(t *testing.T) {
 	if got := todayViews(t, e.pc.get("/admin").Body); got != "150" {
 		t.Errorf("after 11 minutes: today views = %s, want 150", got)
 	}
-	if n, m := e.counter.count(SyncActionServerInfo), e.counter.count(SyncActionAnalyticsReport); n != 1 || m != 2 {
-		t.Errorf("server_info = %d, analytics_report = %d; want 1 and 2", n, m)
+	if n, m := e.counter.total(), e.counter.count(SyncActionAnalyticsReport); n != 2 || m != 2 {
+		t.Errorf("requests = %d, analytics_report = %d; want only 2 analytics_report", n, m)
 	}
 
-	// 接続を変えると（新しい招待で参加し直す）、覚えた結果を使わずに確かめ直す。
+	// 接続を変えると（新しい招待で参加し直す）、覚えた結果を使わずに読み直す。
 	seedViews(t, e.remote.testEnv, e.remoteIDs["keion-live"], 0, 7, 1)
 	e.connect(e.remote.token("pc-admin", auth.RoleAdmin))
 	if got := todayViews(t, e.pc.get("/admin").Body); got != "157" {
 		t.Errorf("after reconnecting: today views = %s, want 157", got)
 	}
-	if n, m := e.counter.count(SyncActionServerInfo), e.counter.count(SyncActionAnalyticsReport); n != 2 || m != 3 {
-		t.Errorf("after reconnecting: server_info = %d, analytics_report = %d; want 2 and 3", n, m)
+	if n, m := e.counter.total(), e.counter.count(SyncActionAnalyticsReport); n != 3 || m != 3 {
+		t.Errorf("after reconnecting: requests = %d, analytics_report = %d; want only 3 analytics_report", n, m)
 	}
 }
 
@@ -275,59 +275,27 @@ func connectDesktopTo(t *testing.T, url string, role auth.Role) (*testEnv, *clie
 	return local, pc
 }
 
-// 公開サーバーの server_info が無い・読めない・対応していない（古い公開サーバーなど）ときは、無通知で切り替えず、
-// 通常の接続/応答エラーとして理由の1行を出す。analytics_report は送らない。取得できなかったことは 2 分、
-// 対応していないと分かった結果は 5 分覚え、過ぎたら確かめ直す（公開サーバーを更新したら出る）。
-func TestRemoteAnalyticsOldServer(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		infoStatus int
-		recheck    time.Duration
-	}{
-		{"without analytics flag", http.StatusOK, 6 * time.Minute},
-		{"without server_info", http.StatusBadRequest, 3 * time.Minute},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			now, advance := advancingClock(analyticsClockBase())
-			old := fakeSyncServer(t, func(action string) (int, string) {
-				if action == SyncActionServerInfo && tc.infoStatus == http.StatusOK {
-					return http.StatusOK, `{"action":"server_info","schedule":true,"custom_themes":true}`
-				}
-				return http.StatusBadRequest, `{"message":"未対応の action です"}`
-			})
-			local, pc := connectDesktopTo(t, old.srv.URL, auth.RoleEditor)
-			local.setClockFunc(now)
-			logs := captureLogs(local)
-			for range 3 {
-				res := pc.get("/admin")
-				expectStatus(t, res, http.StatusOK)
-				expectContains(t, res.Body, `id="analytics-unmeasurable"`, `id="analytics-notice"`,
-					"公開サーバーに接続できず、公開サーバーが数えた数字を取得できませんでした")
-				expectNotContains(t, res.Body, "公開サーバーが数えた数字です")
-				expectStatus(t, pc.get("/admin/articles"), http.StatusOK)
-			}
-			if n, m := old.count(SyncActionServerInfo), old.count(SyncActionAnalyticsReport); n != 1 || m != 0 {
-				t.Errorf("server_info = %d, analytics_report = %d; want 1 and 0", n, m)
-			}
-			// 無通知の切り替えはしないため、失敗は警告のログに残る。
-			if !strings.Contains(logs.String(), "analytics") {
-				t.Errorf("an old public server produced no analytics warnings:\n%s", logs.String())
-			}
-			advance(tc.recheck)
-			pc.get("/admin")
-			if n := old.count(SyncActionServerInfo); n != 2 {
-				t.Errorf("server_info after %v = %d, want 2 (rechecked)", tc.recheck, n)
-			}
-
-			// ライターの招待でも、読み出せない理由（公開サーバーの応答の問題）を出し、英語でも同じ。
-			_, writer := connectDesktopTo(t, old.srv.URL, auth.RoleWriter)
-			res := writer.get("/admin")
-			expectContains(t, res.Body, `id="analytics-unmeasurable"`, `id="analytics-notice"`,
-				"公開サーバーに接続できず、公開サーバーが数えた数字を取得できませんでした")
-			writer.useEnglish()
-			expectContains(t, writer.get("/admin").Body, "Could not connect to your publish server")
-		})
+// 公開サーバーの SORUS の版が PC と違う（同期 API が version_mismatch で断る）ときは、無通知で切り替えず、両方の更新を
+// 案内する1行を出す（接続できない、とは言わない）。英語でも同じ。
+func TestRemoteAnalyticsVersionMismatch(t *testing.T) {
+	other := fakeSyncServer(t, func(string) (int, string) {
+		return http.StatusPreconditionFailed, `{"code":"version_mismatch","message":"版が違います"}`
+	})
+	local, pc := connectDesktopTo(t, other.srv.URL, auth.RoleEditor)
+	logs := captureLogs(local)
+	res := pc.get("/admin")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `id="analytics-unmeasurable"`, `id="analytics-notice"`,
+		"この PC と公開サーバーの SORUS の版が違います。両方を最新版に更新してから、もう一度お試しください")
+	expectNotContains(t, res.Body, "公開サーバーが数えた数字です", "公開サーバーに接続できず")
+	if n := other.count(SyncActionAnalyticsReport); n != 1 {
+		t.Errorf("analytics_report = %d, want 1", n)
 	}
+	if !strings.Contains(logs.String(), "analytics") {
+		t.Errorf("a version mismatch produced no analytics warnings:\n%s", logs.String())
+	}
+	pc.useEnglish()
+	expectContains(t, pc.get("/admin").Body, "SORUS on this PC and on the publish server are different versions.")
 }
 
 // 公開サーバーに接続できないときも、ダッシュボード・記事一覧は開け、理由を1行で出す。取得できなかったことは 2 分覚え、
@@ -346,13 +314,13 @@ func TestRemoteAnalyticsUnreachable(t *testing.T) {
 		expectStatus(t, list, http.StatusOK)
 		expectNotContains(t, list.Body, "閲覧数（30日）")
 	}
-	if n := down.count(SyncActionServerInfo); n != 1 {
-		t.Errorf("server_info = %d within 2 minutes, want 1", n)
+	if n := down.count(SyncActionAnalyticsReport); n != 1 {
+		t.Errorf("analytics_report = %d within 2 minutes, want 1", n)
 	}
 	advance(3 * time.Minute)
 	pc.get("/admin")
-	if n := down.count(SyncActionServerInfo); n != 2 {
-		t.Errorf("server_info after 3 minutes = %d, want 2", n)
+	if n := down.count(SyncActionAnalyticsReport); n != 2 {
+		t.Errorf("analytics_report after 3 minutes = %d, want 2", n)
 	}
 
 	// 接続そのものができない（公開サーバーが止まっている）ときも同じ。
@@ -426,12 +394,12 @@ func TestRemoteAnalyticsCandidateOrder(t *testing.T) {
 		Token: e.remote.token("server-editor", auth.RoleEditor)}); err != nil {
 		t.Fatal(err)
 	}
-	before := e.counter.count(SyncActionServerInfo)
+	before := e.counter.total()
 	if cands := server.server.externalAnalyticsCandidates(); len(cands) != 0 {
 		t.Errorf("server mode candidates = %+v, want none", cands)
 	}
 	expectContains(t, server.loggedIn(admin).get("/admin").Body, "この SORUS が数えた数字です")
-	if n := e.counter.count(SyncActionServerInfo); n != before {
+	if n := e.counter.total(); n != before {
 		t.Errorf("server mode asked the public server %d times", n-before)
 	}
 }
@@ -448,8 +416,7 @@ func (c *syncActionCounter) total() int {
 }
 
 // Cloudflare Web Analytics から取得できれば、公開サーバーには何も問い合わせない。公開サーバーが応答しなくても、
-// ダッシュボード・記事一覧・編集画面は公開サーバーを待たない（公開サーバーが読み出しに対応しているかの確認は、公開サーバーの
-// 数字を読むときに行う。出どころの候補を並べるときは、この PC の設定と招待だけで決める）。
+// ダッシュボード・記事一覧・編集画面は公開サーバーを待たない（出どころの候補を並べるときは、この PC の設定と招待だけで決める）。
 func TestRemoteAnalyticsNotAskedWhenCloudflareSucceeds(t *testing.T) {
 	release := make(chan struct{})
 	hung := newSyncActionCounter(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -480,7 +447,7 @@ func TestRemoteAnalyticsNotAskedWhenCloudflareSucceeds(t *testing.T) {
 	expectStatus(t, edit, http.StatusOK)
 	expectContains(t, edit.Body, `id="article-views-line"`)
 	if n := hung.total(); n != 0 {
-		t.Errorf("the public server was asked %d times while Cloudflare Web Analytics answered (server_info = %d)", n, hung.count(SyncActionServerInfo))
+		t.Errorf("the public server was asked %d times while Cloudflare Web Analytics answered", n)
 	}
 	if d := time.Since(start); d >= remoteAnalyticsTimeout {
 		t.Errorf("the screens took %v, waiting on the unresponsive public server", d)
@@ -572,7 +539,7 @@ func TestRemoteAnalyticsResponseValidation(t *testing.T) {
 		{"two consecutive days", remoteReportJSON([]string{"2026-11-28", "2026-11-29"}), 2, true},
 		{"across a month", remoteReportJSON([]string{"2026-11-30", "2026-12-01"}), 2, true},
 		{"empty object", `{}`, 1, false},
-		{"wrong action", strings.Replace(valid1, `"action":"analytics_report"`, `"action":"server_info"`, 1), 1, false},
+		{"wrong action", strings.Replace(valid1, `"action":"analytics_report"`, `"action":"fetch_pending"`, 1), 1, false},
 		{"wrong period", strings.Replace(valid1, `"days":1`, `"days":2`, 1), 1, false},
 		{"missing day", strings.Replace(valid1, `{"date":"2026-11-29","views":0,"visitors":0}`, ``, 1), 1, false},
 		{"null day", strings.Replace(valid1, `{"date":"2026-11-29","views":0,"visitors":0}`, `null`, 1), 1, false},
@@ -609,9 +576,6 @@ func TestRemoteAnalyticsResponseValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remote := fakeSyncServer(t, func(action string) (int, string) {
-				if action == SyncActionServerInfo {
-					return http.StatusOK, `{"action":"server_info","analytics":true}`
-				}
 				return http.StatusOK, tc.body
 			})
 			local, _ := connectDesktopTo(t, remote.srv.URL, auth.RoleEditor)
@@ -658,9 +622,6 @@ func TestRemoteAnalyticsReplyWithoutDayEndsIn(t *testing.T) {
 				t.Fatal("the unreadable reply is the same as the valid one")
 			}
 			remote := fakeSyncServer(t, func(action string) (int, string) {
-				if action == SyncActionServerInfo {
-					return http.StatusOK, `{"action":"server_info","analytics":true}`
-				}
 				mu.Lock()
 				defer mu.Unlock()
 				return http.StatusOK, body
@@ -738,9 +699,6 @@ func TestRemoteAnalyticsCacheUsesServerDayEnd(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remote := fakeSyncServer(t, func(action string) (int, string) {
-				if action == SyncActionServerInfo {
-					return http.StatusOK, `{"action":"server_info","analytics":true}`
-				}
 				return http.StatusOK, withDayEndsIn(remoteReportJSON([]string{date}), tc.dayEndsIn)
 			})
 			local, _ := connectDesktopTo(t, remote.srv.URL, auth.RoleEditor)

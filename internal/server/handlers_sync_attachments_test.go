@@ -147,12 +147,6 @@ func TestSyncAttachmentsRejectsBadInput(t *testing.T) {
 	if rec := call(editor, articleID, syncAttachmentOf(attID, "a.pdf", pdfData, true)); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("too large: status %d, want 413", rec.Code)
 	}
-
-	rec := env.call(editor, SyncRequest{Action: SyncActionServerInfo})
-	expectSyncStatus(t, rec, http.StatusOK)
-	if info := decodeSync[SyncServerInfoResponse](t, rec); !info.Attachments || !info.AISwitch || info.MaxAttachmentBytes != env.server.cfg.MaxAttachmentSize {
-		t.Errorf("server_info = %+v, want attachments and the AI switch", info)
-	}
 }
 
 // PC で記事を公開すると、添付資料（PDF）も公開サーバーへ送り、公開サーバーの /attachments/<ID>/download から落とせる。
