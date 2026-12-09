@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -563,5 +564,34 @@ func TestImportStageKeepsLatestPerUser(t *testing.T) {
 	st.clear()
 	if _, ok := st.get(second, "u1"); ok {
 		t.Error("clear left a stage")
+	}
+}
+
+// 取り込み元は、画面で選んだものがあればそれ、無ければ拡張子から決め（.md・.zip は Markdown、それ以外は WordPress）、
+// 決めた取り込み元とファイルの種類が合わなければ断る。
+func TestImportSourceMatchesFile(t *testing.T) {
+	for _, tc := range []struct {
+		selected, filename, source string
+		ok                         bool
+	}{
+		{"", "article.md", "markdown", true},
+		{"", "ARCHIVE.ZIP", "markdown", true},
+		{"", "export.xml", "wordpress", true},
+		{"", "notes.txt", "wordpress", false},
+		{"markdown", "article.md", "markdown", true},
+		{"markdown", "pages.zip", "markdown", true},
+		{"markdown", "export.xml", "markdown", false},
+		{"wordpress", "export.XML", "wordpress", true},
+		{"wordpress", "article.md", "wordpress", false},
+		{"wordpress", "pages.zip", "wordpress", false},
+	} {
+		source := importSourceForFile(tc.selected, tc.filename)
+		if source != tc.source {
+			t.Errorf("importSourceForFile(%q, %q) = %q, want %q", tc.selected, tc.filename, source, tc.source)
+		}
+		err := validateImportSource(source, tc.filename)
+		if tc.ok && err != nil || !tc.ok && !errors.Is(err, errImportSourceMismatch) {
+			t.Errorf("validateImportSource(%q, %q) = %v, want ok=%v", source, tc.filename, err, tc.ok)
+		}
 	}
 }

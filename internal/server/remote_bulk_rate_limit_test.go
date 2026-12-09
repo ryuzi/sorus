@@ -313,7 +313,7 @@ func TestCallRemoteRetryLimits(t *testing.T) {
 	cfg := remoteConfig{URL: srv.URL, Token: "token"}
 
 	// Retry-After が長すぎる: 一括同期でも待たない。
-	err := callRemote(withRemotePatience(context.Background(), nil), cfg, SyncRequest{Action: SyncActionServerInfo}, nil)
+	err := callRemote(withRemotePatience(context.Background(), nil), cfg, SyncRequest{Action: SyncActionFetchPending}, nil)
 	var re *remoteError
 	if !errors.As(err, &re) || re.Status != http.StatusTooManyRequests || calls != 1 || len(waits()) != 0 {
 		t.Fatalf("long Retry-After: err=%v calls=%d waits=%v, want one call and no wait", err, calls, waits())
@@ -324,19 +324,19 @@ func TestCallRemoteRetryLimits(t *testing.T) {
 
 	// 画面の操作（既定）: 30秒の待ちは長すぎるため送り直さない。5秒なら2回まで送り直す。
 	calls, retryAfter = 0, "30"
-	_ = callRemote(context.Background(), cfg, SyncRequest{Action: SyncActionServerInfo}, nil)
+	_ = callRemote(context.Background(), cfg, SyncRequest{Action: SyncActionFetchPending}, nil)
 	if calls != 1 {
 		t.Errorf("interactive call with Retry-After 30: calls = %d, want 1", calls)
 	}
 	calls, retryAfter = 0, "5"
-	_ = callRemote(context.Background(), cfg, SyncRequest{Action: SyncActionServerInfo}, nil)
+	_ = callRemote(context.Background(), cfg, SyncRequest{Action: SyncActionFetchPending}, nil)
 	if calls != 1+remoteRetryDefault.Retries {
 		t.Errorf("interactive call with Retry-After 5: calls = %d, want %d", calls, 1+remoteRetryDefault.Retries)
 	}
 
 	// 一括同期: 送り直しの上限まで送っても受け付けられなければ失敗にする。
 	calls = 0
-	err = callRemote(withRemotePatience(context.Background(), nil), cfg, SyncRequest{Action: SyncActionServerInfo}, nil)
+	err = callRemote(withRemotePatience(context.Background(), nil), cfg, SyncRequest{Action: SyncActionFetchPending}, nil)
 	if !errors.As(err, &re) || re.Status != http.StatusTooManyRequests || calls != 1+remoteRetryPatient.Retries {
 		t.Errorf("patient call: err=%v calls=%d, want %d calls", err, calls, 1+remoteRetryPatient.Retries)
 	}

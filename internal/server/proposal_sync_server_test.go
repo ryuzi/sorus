@@ -227,21 +227,23 @@ func TestSyncResolveProposalKeepsSchedule(t *testing.T) {
 	}
 }
 
-// 確かめた案の ID と（取り込みでは）記事の版は必須。無ければ何も変えずに、PC の更新を案内する 400 を返す。
+// 確かめた案の ID と（取り込みでは）記事の版は必須。無ければ何も変えずに、「要求が正しくない」（400 の invalid_request）
+// として欠けた項目を伝える。版の違いではない（同期 API が版を確かめる）ため、PC の SORUS の更新は案内しない。
 func TestSyncResolveProposalRequiresProposalAndVersion(t *testing.T) {
 	r := newSyncEnv(t)
 	id := seedArticle(t, r.db, article.Article{Title: "公開中", Slug: "live", ContentMarkdown: "本文", Status: article.StatusPublished})
 	r.seedProposal(id, "rp1", mcp.ProposalChanges{Title: newTitle("AI の題")})
 	tok := r.token("佐藤", auth.RoleEditor)
 	version := r.fetchProposal(tok, id).Version
-	for _, tc := range []struct{ action, pid, version string }{
-		{SyncProposalAccept, "rp1", ""},
-		{SyncProposalAccept, "", version},
-		{SyncProposalDiscard, "", ""},
+	for _, tc := range []struct{ action, pid, version, missing string }{
+		{SyncProposalAccept, "rp1", "", "base_version"},
+		{SyncProposalAccept, "", version, "proposal_id"},
+		{SyncProposalDiscard, "", "", "proposal_id"},
 	} {
 		code, body := r.resolve(tok, id, tc.action, tc.pid, tc.version)
-		if code != http.StatusBadRequest || !strings.Contains(body, "PC の SORUS を更新してください") {
-			t.Errorf("%+v = %d %s", tc, code, body)
+		if code != http.StatusBadRequest || !strings.Contains(body, `"code":"`+remoteCodeInvalidRequest+`"`) ||
+			!strings.Contains(body, tc.missing) || strings.Contains(body, "更新") || strings.Contains(body, "古い") {
+			t.Errorf("%+v = %d %s, want invalid_request naming %s without asking to update SORUS", tc, code, body, tc.missing)
 		}
 	}
 	if a := r.getArticle(id); a.Title != "公開中" || !r.hasProposal(id) {

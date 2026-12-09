@@ -236,6 +236,7 @@ func TestSyncMaintenanceCustomPagePersistsAcrossRestart(t *testing.T) {
 	b, _ := json.Marshal(SyncRequest{Action: SyncActionGetMaintenance})
 	req := httptest.NewRequest(http.MethodPost, remote.server.cfg.SyncAPIPath, bytes.NewReader(b))
 	req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+	setSyncAppVersion(req.Header)
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec = httptest.NewRecorder()
 	restarted.Handler().ServeHTTP(rec, req)

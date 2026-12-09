@@ -757,7 +757,7 @@ func TestRemotePendingRejectsMalformedResponses(t *testing.T) {
 		if req.Action == SyncActionFetchPending {
 			return http.StatusOK, pendingBody
 		}
-		return http.StatusOK, `{"action":"server_info","schedule":true,"custom_themes":true}`
+		return http.StatusOK, `{}`
 	})
 	local := newTestEnv(t)
 	configureFake(t, local, fake)

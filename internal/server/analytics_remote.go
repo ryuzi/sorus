@@ -2,18 +2,19 @@ package server
 
 // 公開サーバーが数えた読者の数字を、つないだ PC の sorus に出す（docs/specs/analytics-unify.md §6 Q1・SourceRemote）。
 // デスクトップ版は読者の訪問を受け取れない（builtinAnalyticsMeasurable）が、公開サーバー（--public-only）は公開サイトを
-// 配信して自分で数えている。公開サーバーが同期 API の server_info で analytics を示していれば、外部の出どころの1つとして
-// （Cloudflare Web Analytics の次に）同期 API の analytics_report で数字を読む（handlers_sync_analytics.go）。
-// server_info を確かめるのは、この出どころの数字を読むとき（前の出どころで取得できなかったとき）だけ。出どころの候補を
-// 並べるときは公開サーバーに問い合わせない（Cloudflare から取得できる画面を、応答しない公開サーバーで待たせない）。
+// 配信して自分で数えている。つないだ公開サーバーを外部の出どころの1つとして（Cloudflare Web Analytics の次に）、同期 API の
+// analytics_report で数字を読む（handlers_sync_analytics.go）。公開サーバーに問い合わせるのは、この出どころの数字を読むとき
+// （前の出どころで取得できなかったとき）だけ。出どころの候補を並べるときは公開サーバーに問い合わせない（Cloudflare から
+// 取得できる画面を、応答しない公開サーバーで待たせない）。PC と公開サーバーは同じ版で動かす（同期 API が版を確かめる）ため、
+// 読み出しに対応しているかは先に問い合わせない。数字を数えていない公開サーバーは 503 で断り、取得できなかった理由として出る。
 //
 // 通信は公開サーバー連携の部品（callRemote: HTTP クライアント・トークン・転送を追わない・429 の待ち・応答の大きさの上限）を
 // そのまま使う。記事はスラッグで照合する（PC と公開サーバーで記事 ID が違うため。原則「参照はスラッグ」）。
 //
-// 覚えておく時間（メモリ）: 読んだ数字は 10 分（公開サーバーの日付が変わるまでに限る。reportExpires）、取得できなかったこと（接続できない・招待が認められないなど）は 2 分。
+// 覚えておく時間（メモリ。Cloudflare の数字の analytics.CloudflareCache と同じ考え方）: 読んだ数字は 10 分（公開サーバーの
+// 日付が変わるまでに限る。reportExpires）、取得できなかったこと（接続できない・招待が認められないなど）は 2 分。
 // どれも要求を送り始めた時刻から数え、受け取った時点で過ぎていれば覚えない（日付をまたいで届いた前日の数字を使わない）。
-// 公開サーバーが読み出しに対応しているかは、対応していれば 1 日、対応していなければ 5 分（公開サーバーを更新したら、その
-// うちに出る）。鍵は接続先（同期 API の URL とトークン。remoteProbeKey）ごとのため、公開サーバーの接続を変える・参加し
+// 鍵は接続先（同期 API の URL とトークン。remoteConnectionKey）ごとのため、公開サーバーの接続を変える・参加し
 // 直すと前の結果は使わない。照合する PC の記事は覚えず、毎回読む（取り込んだばかりの記事にもすぐ数字が付く）。
 
 import (
@@ -36,8 +37,11 @@ const analyticsLabelRemote = "analytics_source_remote"
 const (
 	// analyticsNoticeRemoteFailed は接続できない・時間切れ・公開サーバーの誤り。
 	analyticsNoticeRemoteFailed = "analytics_notice_remote_failed"
-	// analyticsNoticeRemoteUnreadable は analytics_report の応答が決めた形でない（公開サーバーの SORUS が PC と違う版など）。
+	// analyticsNoticeRemoteUnreadable は analytics_report の応答が決めた形でない。
 	analyticsNoticeRemoteUnreadable = "analytics_notice_remote_unreadable"
+	// analyticsNoticeRemoteVersion は PC と公開サーバーの SORUS の版が違う（同期 API が断った。SyncVersionMismatchCode）。
+	// 公開サーバーとの通信のほかの失敗と同じ文言（remote_error_version_mismatch）で、両方の更新を案内する。
+	analyticsNoticeRemoteVersion = "remote_error_" + SyncVersionMismatchCode
 	// analyticsNoticeRemoteAuth は招待が認められない（期限切れ・取り消し済み・別の公開サーバーの招待）。
 	analyticsNoticeRemoteAuth = "analytics_notice_remote_auth"
 	// analyticsNoticeRemotePermission は招待のロール（ライター）では数字を読めない（編集者・管理者の招待が要る）。
@@ -50,16 +54,12 @@ const (
 	// remoteAnalyticsFailureTTL は取得できなかったことを覚えておく時間。そのあいだ、画面を開くたびに公開サーバーを最大
 	// remoteAnalyticsTimeout 待たない。
 	remoteAnalyticsFailureTTL = 2 * time.Minute
-	// remoteAnalyticsSupportedTTL・remoteAnalyticsRecheck は、公開サーバーが読み出しに対応している・いないと分かった
-	// 結果を覚えておく時間。
-	remoteAnalyticsSupportedTTL = 24 * time.Hour
-	remoteAnalyticsRecheck      = 5 * time.Minute
 	// remoteAnalyticsTimeout は公開サーバーへの1回の問い合わせの制限時間。ダッシュボードの表示を長く待たせない。
 	remoteAnalyticsTimeout = 10 * time.Second
 )
 
 // remoteAnalyticsCache は公開サーバーから読んだ結果（取得できなかったことを含む）を、決まった時間だけ覚えておく。
-// サーバーごとに保持し、鍵に接続先（remoteProbeKey）を含める。
+// サーバーごとに保持し、鍵に接続先（remoteConnectionKey）を含める。
 type remoteAnalyticsCache struct {
 	sync.Mutex
 	m map[string]remoteAnalyticsEntry
@@ -128,59 +128,22 @@ func remoteAnalyticsFailure(err error) error {
 	key := analyticsNoticeRemoteFailed
 	var re *remoteError
 	if errors.As(err, &re) {
-		switch re.Status {
-		case http.StatusUnauthorized:
+		switch {
+		case re.Code == SyncVersionMismatchCode:
+			key = analyticsNoticeRemoteVersion
+		case re.Status == http.StatusUnauthorized:
 			key = analyticsNoticeRemoteAuth
-		case http.StatusForbidden:
+		case re.Status == http.StatusForbidden:
 			key = analyticsNoticeRemotePermission
 		}
 	}
 	return remoteAnalyticsError{key: key, err: err}
 }
 
-// remoteAnalyticsSupported は公開サーバーが analytics_report に対応しているか（server_info の analytics）を返す。
-// PC と公開サーバーは同じ版で動かすため、server_info の応答が無い・読めない・action が違う・対応していないときは、
-// 無通知の切り替えをせず、通常の接続/応答エラーとして返す。対応の有無が分かる応答は覚えておく。
-func (s *Server) remoteAnalyticsSupported(ctx context.Context, cfg remoteConfig) (bool, error) {
-	key := "probe\x00" + remoteProbeKey(cfg)
-	if v, err, ok := s.remoteAnalyticsCache.cached(key, s.now()); ok {
-		if err != nil {
-			return false, err
-		}
-		return v.(bool), nil
-	}
-	start := s.now()
-	cctx, cancel := context.WithTimeout(ctx, remoteAnalyticsTimeout)
-	defer cancel()
-	var out SyncServerInfoResponse
-	if err := callRemote(cctx, cfg, SyncRequest{Action: SyncActionServerInfo}, &out); err != nil {
-		err = remoteAnalyticsFailure(err)
-		// 呼び出し側が要求をやめた（ctx が終わった）ための失敗は、公開サーバーの状態ではないため覚えない。
-		if ctx.Err() == nil {
-			s.remoteAnalyticsCache.remember(key, nil, err, start, start.Add(remoteAnalyticsFailureTTL), s.now())
-		}
-		return false, err
-	}
-	if out.Action != SyncActionServerInfo {
-		err := remoteAnalyticsError{key: analyticsNoticeRemoteFailed,
-			err: errors.New("remote analytics: unexpected server_info action")}
-		if ctx.Err() == nil {
-			s.remoteAnalyticsCache.remember(key, nil, err, start, start.Add(remoteAnalyticsFailureTTL), s.now())
-		}
-		return false, err
-	}
-	ttl := remoteAnalyticsRecheck
-	if out.Analytics {
-		ttl = remoteAnalyticsSupportedTTL
-	}
-	s.remoteAnalyticsCache.remember(key, out.Analytics, nil, start, start.Add(ttl), s.now())
-	return out.Analytics, nil
-}
-
 // remoteAnalyticsCandidate は、この sorus がデスクトップ版で公開サーバーとつないでいれば、公開サーバーの数字を外部の
 // 出どころとして返す。決めるのはこの PC の設定と招待（期限・ロール）だけで、公開サーバーには問い合わせない。招待の
-// 期限切れは、理由を伝える出どころ（いつも取得に失敗する）にし、画面に1行で出す。公開サーバーが読み出しに対応して
-// いるか・ライターの招待かは、数字を読むときに確かめる（remoteAnalyticsProvider.ready）。
+// 期限切れは、理由を伝える出どころ（いつも取得に失敗する）にし、画面に1行で出す。ライターの招待かは、数字を読むときに
+// 確かめる（remoteAnalyticsProvider.fetch）。
 func (s *Server) remoteAnalyticsCandidate() (analyticsCandidate, bool) {
 	if !s.cfg.Desktop {
 		return analyticsCandidate{}, false
@@ -220,33 +183,16 @@ type remoteAnalyticsProvider struct {
 	permitted bool
 }
 
-// ready は公開サーバーから数字を読めるかを確かめる（server_info。覚えた結果があればそれを使う）。公開サーバーが
-// 読み出しに対応していない（server_info が無い・読めない・対応していない）ときも、無通知で飛ばさず理由付きの
-// エラーとして返す（selectAnalytics が理由の1行を添えて内蔵の数字に切り替える）。対応していて招待のロールでは
-// 読めなければ、その理由を返す（analytics_report は送らない）。
-func (p remoteAnalyticsProvider) ready(ctx context.Context) error {
-	supported, err := p.s.remoteAnalyticsSupported(ctx, p.cfg)
-	switch {
-	case err != nil:
-		return err
-	case !supported:
-		return remoteAnalyticsError{key: analyticsNoticeRemoteFailed,
-			err: errors.New("remote analytics: the public server does not offer numbers")}
-	case !p.permitted:
-		return remoteAnalyticsError{key: analyticsNoticeRemotePermission}
-	}
-	return nil
-}
-
-// fetch は直近 days 日の数字を公開サーバーから読む（覚えた結果があればそれを返す）。読めるか（ready）を先に確かめる。
-// 応答は覚える前に形を確かめ（decodeRemoteAnalyticsReport）、違えば取得できなかったとし（0 と出さない）、公開サーバーの
-// SORUS の更新を勧める理由を返す。
+// fetch は直近 days 日の数字を公開サーバーから読む（覚えた結果があればそれを返す）。招待のロール（ライター）で読めなければ、
+// analytics_report を送らずにその理由を返す。取得できなかったときも無通知で飛ばさず理由付きのエラーとして返す
+// （selectAnalytics が理由の1行を添えて内蔵の数字に切り替える）。応答は覚える前に形を確かめ（decodeRemoteAnalyticsReport）、
+// 違えば取得できなかったとし（0 と出さない）、その理由を返す。
 func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnalyticsReportResponse, error) {
-	if err := p.ready(ctx); err != nil {
-		return nil, err
+	if !p.permitted {
+		return nil, remoteAnalyticsError{key: analyticsNoticeRemotePermission}
 	}
 	days = syncAnalyticsDays(days)
-	key := "report\x00" + remoteProbeKey(p.cfg) + "\x00" + strconv.Itoa(days)
+	key := remoteConnectionKey(p.cfg) + "\x00" + strconv.Itoa(days)
 	if v, err, ok := p.s.remoteAnalyticsCache.cached(key, p.s.now()); ok {
 		if err != nil {
 			return nil, err

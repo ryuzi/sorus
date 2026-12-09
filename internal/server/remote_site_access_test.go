@@ -243,6 +243,7 @@ func TestSyncSiteAccessRequiresHTTPS(t *testing.T) {
 	send := func(target, proto string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, target+remote.server.cfg.SyncAPIPath, bytes.NewReader(body))
 		req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+		setSyncAppVersion(req.Header)
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		if proto != "" {
 			req.Header.Set(echo.HeaderXForwardedProto, proto)
@@ -293,6 +294,7 @@ func TestSyncSiteAccessConflict(t *testing.T) {
 			// https の URL の要求は TLS で直接届いた要求として扱われる。
 			req := httptest.NewRequest(http.MethodPost, "https://media.example.jp"+remote.server.cfg.SyncAPIPath, bytes.NewReader(body(i)))
 			req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+			setSyncAppVersion(req.Header)
 			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 			rec := httptest.NewRecorder()
 			remote.server.Handler().ServeHTTP(rec, req)
@@ -356,6 +358,7 @@ func TestSyncSiteAccessPersistsAcrossRestart(t *testing.T) {
 	b, _ := json.Marshal(SyncRequest{Action: SyncActionGetSiteAccess})
 	req = httptest.NewRequest(http.MethodPost, remote.server.cfg.SyncAPIPath, bytes.NewReader(b))
 	req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+	setSyncAppVersion(req.Header)
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := serve(req)
 	expectSyncStatus(t, rec, http.StatusOK)
@@ -898,7 +901,7 @@ func TestRemoteSiteAccessUnknownIsNeverProtected(t *testing.T) {
 	}
 
 	// 200 でも閲覧制限の応答でない（別のサーバー・壊れた応答）。
-	for _, body := range []string{`{"action":"server_info","schedule":true}`, `<html>ok</html>`, `{}`} {
+	for _, body := range []string{`{"action":"fetch_pending","articles":[]}`, `<html>ok</html>`, `{}`} {
 		weird := newFakeRemote(t, func(SyncRequest) (int, string) { return http.StatusOK, body })
 		configureFake(t, local, weird)
 		expectUnknown("unreadable get "+body, adm.getJSON("/admin/remote/site-access", nil), "読み取れませんでした")

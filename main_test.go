@@ -37,6 +37,7 @@ import (
 	"sorus/internal/search"
 	"sorus/internal/server"
 	"sorus/internal/theme"
+	"sorus/internal/version"
 
 	"golang.org/x/net/websocket"
 )
@@ -1643,6 +1644,8 @@ func TestSecretSyncPathServerAndTokenAgree(t *testing.T) {
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
+		// PC の SORUS と同じく、自分の版を付ける（公開サーバーは版が違えば断る）。
+		req.Header.Set(server.SyncAppVersionHeader, version.Version)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)

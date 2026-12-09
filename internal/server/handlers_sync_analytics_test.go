@@ -209,20 +209,6 @@ func TestSyncAnalyticsReportShape(t *testing.T) {
 	}
 }
 
-// server_info は analytics_report に対応していることを示す（PC はこれを見てから呼ぶ）。ライターの招待でも問い合わせられる。
-func TestSyncServerInfoAdvertisesAnalytics(t *testing.T) {
-	env, _ := newAnalyticsPublicServer(t)
-	for _, role := range []auth.Role{auth.RoleWriter, auth.RoleEditor} {
-		res := decodeSync[SyncServerInfoResponse](t, env.call(env.token("m-"+string(role), role), SyncRequest{Action: SyncActionServerInfo}))
-		if !res.Analytics || !res.Schedule {
-			t.Errorf("%s: server_info = %+v, want analytics and schedule", role, res)
-		}
-	}
-	if analytics.SourceRemote != "remote" {
-		t.Errorf("SourceRemote = %q", analytics.SourceRemote)
-	}
-}
-
 func TestSyncAnalyticsTopPagesExcludeNonPublicBeforeRanking(t *testing.T) {
 	env, ids := newAnalyticsPublicServer(t)
 	for i := range analytics.TopLimit {

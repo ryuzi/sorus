@@ -213,7 +213,7 @@ func (s *Server) handleRemoteMCPInfo(c echo.Context) error {
 
 // remoteMCPWantsJSON は公開サーバーの MCP 連携の操作を JSON で応えるか（JS の fetch からか）を返す。
 // JS（static/js/mcp_tokens.js）は Accept: application/json を送る。通常のブラウザフォーム POST
-//（Accept: text/html）は HTML の画面を返す（JS 無効でも発行したトークンを一度だけ受け取れる）。
+// （Accept: text/html）は HTML の画面を返す（JS 無効でも発行したトークンを一度だけ受け取れる）。
 func remoteMCPWantsJSON(c echo.Context) bool {
 	h := c.Request().Header
 	if strings.Contains(h.Get(echo.HeaderAccept), echo.MIMEApplicationJSON) {
@@ -225,7 +225,7 @@ func remoteMCPWantsJSON(c echo.Context) bool {
 // handleRemoteMCPTokenCreate は公開サーバーで API トークンを発行し、トークンと公開サーバーの MCP の URL を返す。
 // トークンはこの応答でしか受け取れない（公開サーバーはハッシュだけを保存する）。
 // JS の fetch（Accept: application/json）には従来どおり 201 の JSON で応え、JS 無効の通常フォーム POST
-//（HTML を期待する場合）には発行したトークンを一度だけ表示する HTML（mcp_tokens 画面を no-store で描画）で
+// （HTML を期待する場合）には発行したトークンを一度だけ表示する HTML（mcp_tokens 画面を no-store で描画）で
 // 応える。どちらも同じトークンを一度だけ発行し、再発行はしない。
 func (s *Server) handleRemoteMCPTokenCreate(c echo.Context) error {
 	lang := language(c)

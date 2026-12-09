@@ -90,9 +90,10 @@ func (s *Server) checkSyncTokenRecord(c echo.Context, claims *auth.Claims) error
 
 // syncIssueInvite は新しいトークンを発行して記録し、この要求の宛先（同期 API の URL）と束ねた招待コードを返す。
 // 招待コードの URL は、管理者のアプリが実際に接続できた URL（要求のスキームとホスト）を使う。
+// トークンに署名する鍵（Config.SyncSigningKey）を設定していない公開サーバーは、招待を発行できないため 501 を返す。
 func (s *Server) syncIssueInvite(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	if s.cfg.SyncSigningKey == nil {
-		return echo.NewHTTPError(http.StatusNotImplemented, localizedMessage(c, "sync_invite_unsupported"))
+		return echo.NewHTTPError(http.StatusNotImplemented, "この公開サーバーには招待に署名する鍵が設定されていないため、招待を発行できません")
 	}
 	role := auth.Role(strings.TrimSpace(req.Role))
 	switch role {

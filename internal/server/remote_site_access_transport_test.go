@@ -29,6 +29,7 @@ func TestSyncSiteAccessReportsInsecureTransport(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://media.example.jp"+plain.server.cfg.SyncAPIPath,
 		strings.NewReader(mustJSON(t, SyncRequest{Action: SyncActionGetSiteAccess})))
 	req.Header.Set(echo.HeaderAuthorization, "Bearer "+plain.token("owner", auth.RoleAdmin))
+	setSyncAppVersion(req.Header)
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	req.Header.Set(echo.HeaderXForwardedProto, "https")
 	rec := plain.serve(req)

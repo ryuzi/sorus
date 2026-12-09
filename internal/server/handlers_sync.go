@@ -79,8 +79,6 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionScheduleArticle:   auth.CanPublish,
 	SyncActionUnscheduleArticle: auth.CanPublish,
 	SyncActionUnpublishArticle:  auth.CanPublish,
-	// 対応している機能の問い合わせは、有効なトークンならどのロールでもできる（記事の内容は返さない）。
-	SyncActionServerInfo: func(auth.Role) bool { return true },
 	// 公開サーバー自身の閲覧制限（Basic 認証）の確認と変更は、サイト設定と同じく管理者だけ。
 	SyncActionGetSiteAccess: auth.CanSyncSettings,
 	SyncActionSetSiteAccess: auth.CanSyncSettings,
@@ -140,13 +138,8 @@ func (s *Server) syncPublicKey() ed25519.PublicKey {
 	return nil
 }
 
-// syncHandler は同期 API のハンドラを返す。トークンが無い・無効・期限切れ・取り消し済みなら 401、
-// ロールにアクションの権限が無ければ 403 を返す。トークンの検証はボディを読む前に行う。
-//
-// 大量の試行を抑えるため、接続元の IP アドレスごとに要求の数（syncRequestLimit）と認証の失敗の数
-// （syncAuthFailureLimit）を数え、超えたら期間が明けるまで 429 と Retry-After を返す（トークンの検証より前に判定する）。
 // syncErrorHandler は同期 API の失敗を、理由の種類（code）を付けた JSON で返す。
-// PC と公開サーバーは同じ版のため、PC は応答の文言（このサーバーの表示言語）を見せず、
+// PC と公開サーバーは同じ版のため（syncHandler が確かめる）、PC は応答の文言（このサーバーの表示言語）を見せず、
 // code から自らの表示言語で文を作る。code の無い応答にはステータスから決めた値を付ける。
 func (s *Server) syncErrorHandler(he *echo.HTTPError, c echo.Context) error {
 	if m, ok := he.Message.(map[string]any); ok {
@@ -166,6 +159,12 @@ func (s *Server) syncErrorHandler(he *echo.HTTPError, c echo.Context) error {
 	return c.JSON(he.Code, map[string]any{"message": msg, "code": syncResultCode(he.Code, "")})
 }
 
+// syncHandler は同期 API のハンドラを返す。トークンが無い・無効・期限切れ・取り消し済みなら 401、
+// PC の SORUS の版がこの公開サーバーと違えば 412（SyncVersionMismatchCode）、ロールにアクションの権限が無ければ 403 を返す。
+// トークンと版の確かめはボディを読む前に行う。
+//
+// 大量の試行を抑えるため、接続元の IP アドレスごとに要求の数（syncRequestLimit）と認証の失敗の数
+// （syncAuthFailureLimit）を数え、超えたら期間が明けるまで 429 と Retry-After を返す（トークンの検証より前に判定する）。
 func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 	requests := newSyncRateLimiter(syncRequestLimit, syncRequestWindow)
 	failures := newSyncRateLimiter(syncAuthFailureLimit, syncAuthFailureWindow)
@@ -186,6 +185,10 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			if errors.As(err, &he) && he.Code == http.StatusUnauthorized {
 				failures.hit(ip, now)
 			}
+			return err
+		}
+		// 版はトークンを確かめた後に比べ、この公開サーバーの版は認証できた相手にだけ知らせる。
+		if err := checkSyncVersion(c); err != nil {
 			return err
 		}
 		// 無効にされた同期ユーザーは、読み取り・管理を含むすべての action を処理に入る前に断る。
@@ -222,10 +225,6 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			return s.syncUnscheduleArticle(c, claims, req)
 		case SyncActionUnpublishArticle:
 			return s.syncUnpublishArticle(c, claims, req)
-		case SyncActionServerInfo:
-			return c.JSON(http.StatusOK, SyncServerInfoResponse{Action: SyncActionServerInfo, Schedule: true,
-				CustomThemes: true, MaxThemePackageBytes: theme.MaxArchiveSize,
-				Attachments: true, MaxAttachmentBytes: s.cfg.MaxAttachmentSize, AISwitch: true, Analytics: s.analytics != nil})
 		case SyncActionIssueInvite:
 			return s.syncIssueInvite(c, claims, req)
 		case SyncActionListTokens:
@@ -266,6 +265,32 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			return s.syncSettings(c, req)
 		}
 	}
+}
+
+// syncVersionsMatch は PC の SORUS の版 pc と、公開サーバーの版 server が同じ版かを返す。版は前後の空白を除いた文字列が
+// 完全に一致するときだけ同じとみなし、新しい・古いの大小や互換の範囲は考えない。
+//   - リリースのビルド（タグ名。例: v1.2.3）同士は、タグ名が同じときだけ同じ（v1.2.3 と v1.2.4 は違う版）。
+//   - 開発中のビルド（go run や通常の go build。"dev"）同士は同じとみなす（手元の開発・試験で PC と公開サーバーを動かす）。
+//   - 開発中のビルドとリリースのビルドは違う版。
+//   - 版の無い要求（版を送らない古い PC）は、どの版とも違う。
+func syncVersionsMatch(pc, server string) bool {
+	pc = strings.TrimSpace(pc)
+	return pc != "" && pc == strings.TrimSpace(server)
+}
+
+// checkSyncVersion は要求に付いた PC の SORUS の版（SyncAppVersionHeader）を、この公開サーバーの版と比べる。応答には
+// この公開サーバーの版を付ける。違えば何もせずに 412 と SyncVersionMismatchCode を返す（PC は code から更新を案内する）。
+func checkSyncVersion(c echo.Context) error {
+	server := runningVersion()
+	c.Response().Header().Set(SyncAppVersionHeader, server)
+	pc := c.Request().Header.Get(SyncAppVersionHeader)
+	if syncVersionsMatch(pc, server) {
+		return nil
+	}
+	return echo.NewHTTPError(http.StatusPreconditionFailed, map[string]any{
+		"code":    SyncVersionMismatchCode,
+		"message": fmt.Sprintf("PC の SORUS（%q）と公開サーバーの SORUS（%q）の版が違います。両方を最新版に更新してください", pc, server),
+	})
 }
 
 // 同期 API のレート制限。PC の sorus は操作のたびに数回ずつ呼ぶだけのため、通常の利用では届かない値にする。

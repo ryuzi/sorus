@@ -58,6 +58,7 @@ func (e *syncEnv) syncAt(host, proto, token string, body SyncRequest) *httptest.
 		req.Header.Set(echo.HeaderXForwardedProto, proto)
 	}
 	req.Header.Set(echo.HeaderAuthorization, "Bearer "+token)
+	setSyncAppVersion(req.Header)
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	return e.serve(req)
 }
@@ -253,14 +254,16 @@ func TestSyncIssueInvite(t *testing.T) {
 	})
 }
 
-// 署名鍵を渡されていない公開サーバーは、招待の発行だけを分かる言葉で断る。
+// 署名鍵を渡されていない公開サーバーは、招待の発行だけを分かる言葉で断る。原因は設定（署名鍵が無い）であって版の
+// 違いではないため、SORUS の更新は案内しない。
 func TestSyncIssueInviteWithoutSigningKey(t *testing.T) {
 	env := newSyncEnv(t)
 	tok := env.token("admin", auth.RoleAdmin)
 	rec := env.call(tok, issueInviteRequest(auth.RoleWriter, "x", 30))
 	expectSyncStatus(t, rec, http.StatusNotImplemented)
-	if msg := syncErrorMessage(t, rec); !strings.Contains(msg, "招待を発行できません") {
-		t.Errorf("message = %q", msg)
+	if msg := syncErrorMessage(t, rec); !strings.Contains(msg, "招待を発行できません") || !strings.Contains(msg, "署名する鍵") ||
+		strings.Contains(msg, "最新版") || strings.Contains(msg, "更新") {
+		t.Errorf("message = %q, want the missing signing key without asking to update SORUS", msg)
 	}
 	// 一覧と取り消しは署名鍵が無くても使える。
 	expectSyncStatus(t, env.call(tok, SyncRequest{Action: SyncActionListTokens}), http.StatusOK)

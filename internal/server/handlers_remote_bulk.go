@@ -192,16 +192,17 @@ func translateBulkStatus(lang string, st remoteBulkStatus) remoteBulkStatus {
 	if st.StopCode != "" {
 		st.StopReason = remoteErrorText(lang, 0, st.StopCode)
 		// stop_code が server_error のときはステータスが要るが、途中でやめた理由は
-		// 招待の拒否（unauthorized・forbidden）のため、ここには来ない。
+		// 招待の拒否（unauthorized・forbidden）か版の違い（version_mismatch）のため、ここには来ない。
 	}
 	return st
 }
 
-// remoteAuthFailure は、公開サーバーが招待（トークン）を受け付けなかった（取り消し・期限切れ・権限不足）ための失敗か。
-// その場合は、残りの記事を送っても同じく断られるため一括同期をやめる。
-func remoteAuthFailure(err error) bool {
+// remoteRefusesAll は、公開サーバーが招待（トークン）を受け付けなかった（取り消し・期限切れ・権限不足）か、PC と版が
+// 違う（SyncVersionMismatchCode）ための失敗か。その場合は、残りの記事を送っても同じく断られるため一括同期をやめる。
+func remoteRefusesAll(err error) bool {
 	var re *remoteError
-	return errors.As(err, &re) && (re.Status == http.StatusUnauthorized || re.Status == http.StatusForbidden)
+	return errors.As(err, &re) && (re.Status == http.StatusUnauthorized || re.Status == http.StatusForbidden ||
+		re.Code == SyncVersionMismatchCode)
 }
 
 // runRemoteBulkSync は一括同期を行う（handleRemoteBulkStart が別の goroutine で呼ぶ）。公開中の記事を古い順に
@@ -260,7 +261,7 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 				st.Failures = append(st.Failures, remoteBulkFailure{Kind: "attachments", ID: a.ID, Title: a.Title, Code: attCode})
 			}
 		})
-		if err != nil && remoteAuthFailure(err) {
+		if err != nil && remoteRefusesAll(err) {
 			s.finishRemoteBulkSync(notes, remoteBulkStopped, code)
 			return
 		}
@@ -280,7 +281,7 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 		s.remoteBulk.update(func(st *remoteBulkStatus) {
 			st.Failures = append(st.Failures, remoteBulkFailure{Kind: "gallery", Code: code, RemoteStatus: status})
 		})
-		if remoteAuthFailure(err) {
+		if remoteRefusesAll(err) {
 			s.finishRemoteBulkSync(notes, remoteBulkStopped, code)
 			return
 		}
