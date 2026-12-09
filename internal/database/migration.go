@@ -310,7 +310,8 @@ const schemaV14 = `SELECT 1;`
 // 足すため、列の追加と索引 idx_articles_parent_sort は addPageHierarchy（migrationHooks）で行う。SQL の本体はない。
 const schemaV15 = `SELECT 1;`
 
-// schemaV16 は流入元（Referer のホスト名だけ）の日次集計の表を足す（アクセス解析の統一、docs/specs/analytics-unify.md）。
+// schemaV16 は流入元（Referer のホスト名だけ）の日次集計の表を足す（内蔵の計測と Cloudflare Web Analytics で、管理画面に
+// 同じ形の数字（流入元を含む）を出すため。internal/analytics）。
 // host は小文字のホスト名で、空文字は直接（ブックマーク・URL の入力・自サイト内の移動など）。パス・クエリ・IP アドレスは
 // 保存しない。日付は site_views_daily と同じくサイトのタイムゾーンの暦日。既存の表は変えず、表が先にあっても失敗しない。
 const schemaV16 = `
@@ -322,7 +323,7 @@ CREATE TABLE IF NOT EXISTS referrer_views_daily (
 );
 `
 
-// schemaV17 は閲覧数の月別の表を足す（閲覧数データの上限、docs/specs/docs-and-housekeeping.md の N3）。日別の表
+// schemaV17 は閲覧数の月別の表を足す（閲覧数データの上限。使い続けても日別の表が大きくならないようにする）。日別の表
 // （article_views_daily・site_views_daily・referrer_views_daily）は直近90日だけを残し、それより古い日は analytics.Service の
 // Compact が月ごとに足し合わせてここへ移す。month はサイトのタイムゾーンの暦月（"2006-01"。日別の date の先頭7文字）。
 // unique_visitors_sum は日ごとの訪問者数の合計（延べ人数。月の中で同じ人を1人にはまとめない）。host の "*" は、1日の上位に

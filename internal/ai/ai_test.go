@@ -120,24 +120,19 @@ func TestGeminiProofread(t *testing.T) {
 	}
 }
 
-func TestGeminiFallsBackToSecondaryModelOn404(t *testing.T) {
+// モデルが見つからない（404）ときは別のモデルへ切り替えず、誤り（404 の *APIError）を返す。
+func TestGeminiModelNotFoundIsAnError(t *testing.T) {
 	srv, reqs := mockAPI(t, func(w http.ResponseWriter, r *http.Request, body map[string]any) {
-		if strings.Contains(r.URL.Path, DefaultGeminiModel) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]any{"message": "model not found"}})
-			return
-		}
-		writeJSON(w, http.StatusOK, geminiReply("要約です。"))
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]any{"message": "model not found"}})
 	})
 	p := NewGemini(Config{APIKey: "k", BaseURL: srv.URL})
-	got, err := p.Summarize(context.Background(), "本文")
-	if err != nil {
-		t.Fatalf("Summarize: %v", err)
+	_, err := p.Summarize(context.Background(), "本文")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+		t.Fatalf("Summarize err = %v, want a 404 APIError", err)
 	}
-	if got != "要約です。" {
-		t.Errorf("summary = %q", got)
-	}
-	if len(*reqs) != 2 || !strings.Contains((*reqs)[1].Path, DefaultGeminiFallbackModel) {
-		t.Errorf("requests = %+v", *reqs)
+	if len(*reqs) != 1 || !strings.Contains((*reqs)[0].Path, DefaultGeminiModel) {
+		t.Errorf("requests = %+v, want one request to the default model", *reqs)
 	}
 }
 

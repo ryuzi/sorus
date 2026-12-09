@@ -71,7 +71,7 @@ type Snippet struct {
 
 // Options は SearchWithOptions の絞り込み条件。零値なら全言語の記事を、著者名も照合して検索する。
 type Options struct {
-	// Lang を指定した場合は、その言語（"ja", "en" 等）の記事に絞り込む（"ja" の場合は言語未設定の既存記事も含む）。
+	// Lang を指定した場合は、その言語（"ja", "en" 等）の記事に絞り込む。
 	Lang string
 	// HideAuthor は、公開サイトが執筆者名を表示しない設定のときに true にする。著者名だけで一致する記事を
 	// 件数・ページ・スコアのいずれにも含めない。ただし論文・学会発表の記事は公開ページが著者を書誌情報として
@@ -90,7 +90,7 @@ func (x *Index) Search(q string, page, pageSize int, lang ...string) (*SearchRes
 // いずれかに一致すればよく、2文字以上の日本語はバイグラムの全てを含む記事に一致する。
 // 全角英数・半角カナは索引と同じく正規化して照合する。公開日時が未来の記事は含めない。
 // 結果はスコアの高い順、同点なら公開日時の新しい順。q が空なら0件を返す。
-// lang を指定した場合は、その言語（"ja", "en" 等）の記事に絞り込む（"ja" の場合は言語未設定の既存記事も含む）。
+// lang を指定した場合は、その言語（"ja", "en" 等）の記事に絞り込む。
 func (x *Index) SearchContext(ctx context.Context, q string, page, pageSize int, lang ...string) (*SearchResult, error) {
 	var opts Options
 	if len(lang) > 0 {
@@ -165,23 +165,12 @@ func buildQuery(terms []string, now time.Time, opts Options) query.Query {
 	published.SetBoost(0)
 	conj.AddQuery(published)
 
+	// lang はインデックスのどのドキュメントにも必ず入っている（言語未設定の記事は toIndexed が "ja" にする）。
 	if targetLang := strings.ToLower(strings.TrimSpace(opts.Lang)); targetLang != "" {
-		if targetLang == "ja" {
-			// 旧インデックスや lang 未設定の既存記事（日本語）との後方互換性のため、
-			// "ja" は「en 等の他言語以外」のドキュメント（旧日本語記事を含む）を一致させる。
-			boolQ := bleve.NewBooleanQuery()
-			boolQ.AddMust(bleve.NewMatchAllQuery())
-			notOther := bleve.NewTermQuery("en")
-			notOther.SetField("lang")
-			boolQ.AddMustNot(notOther)
-			boolQ.SetBoost(0)
-			conj.AddQuery(boolQ)
-		} else {
-			tq := bleve.NewTermQuery(targetLang)
-			tq.SetField("lang")
-			tq.SetBoost(0)
-			conj.AddQuery(tq)
-		}
+		tq := bleve.NewTermQuery(targetLang)
+		tq.SetField("lang")
+		tq.SetBoost(0)
+		conj.AddQuery(tq)
 	}
 	return conj
 }
@@ -201,9 +190,6 @@ func toHit(h *search.DocumentMatch) Hit {
 		Kind:     article.Kind(str("kind")),
 		Lang:     str("lang"),
 		Score:    h.Score,
-	}
-	if hit.Lang == "" {
-		hit.Lang = "ja"
 	}
 	if !hit.Kind.Valid() {
 		hit.Kind = article.KindPost

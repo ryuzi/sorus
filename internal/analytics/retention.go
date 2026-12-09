@@ -1,6 +1,6 @@
 package analytics
 
-// 閲覧数データの上限（docs/specs/docs-and-housekeeping.md の N3）。日別の詳細は直近 DailyRetentionDays 日だけを残し、
+// 閲覧数データの上限（DB は分けない。PC と公開サーバーで同じ）。日別の詳細は直近 DailyRetentionDays 日だけを残し、
 // それより古い日は月別の表（article_views_monthly・site_views_monthly・referrer_views_monthly）に足し合わせて日別から消す。
 // 流入元は1日あたり上位 ReferrerDailyCap 件だけを残し、残りは「その他」（OtherHost）の1行にまとめる。これで、使い続けた
 // 年数が増えても日別の表は大きくならず、月別の表も1か月に数行〜数百行しか増えない。

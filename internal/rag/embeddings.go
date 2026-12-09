@@ -13,7 +13,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -25,20 +24,20 @@ const (
 )
 
 // 各プロバイダーの既定のモデルと API のベース URL。EMBEDDING_MODEL・EMBEDDING_BASE_URL で上書きできる。
+// 既定のモデルを決めるのはここだけで、提供が終わったモデルはここを書き換えて更新する。モデルが見つからない（404）
+// ときも別のモデルへ黙って切り替えず、誤り（*APIError）として返す。
 const (
-	DefaultGeminiEmbeddingModel = "text-embedding-004"
-	// DefaultGeminiEmbeddingFallbackModel は既定のモデルが見つからない（404）ときに使う後継モデル。
-	DefaultGeminiEmbeddingFallbackModel = "gemini-embedding-001"
-	DefaultOpenAIEmbeddingModel         = "text-embedding-3-small"
-	DefaultOllamaEmbeddingModel         = "nomic-embed-text"
+	DefaultGeminiEmbeddingModel = "gemini-embedding-001"
+	DefaultOpenAIEmbeddingModel = "text-embedding-3-small"
+	DefaultOllamaEmbeddingModel = "nomic-embed-text"
 
 	DefaultGeminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
 	DefaultOpenAIBaseURL = "https://api.openai.com/v1"
 	DefaultOllamaBaseURL = "http://localhost:11434"
 )
 
-// DefaultGeminiDimensions は Gemini に要求する次元数（outputDimensionality）。
-// text-embedding-004 の次元数に揃え、後継モデルに切り替わっても保存サイズを変えない。
+// DefaultGeminiDimensions は Gemini に要求する次元数（outputDimensionality）。モデルの既定の次元数より小さくして、
+// 保存するベクトルの大きさを抑える。
 const DefaultGeminiDimensions = 768
 
 // DefaultEmbeddingTimeout は Embeddings API の1回の呼び出しの既定のタイムアウト。
@@ -96,10 +95,9 @@ type Embeddings struct {
 
 // Embedder は Embeddings API のクライアントの共通インターフェース。
 type Embedder interface {
-	// Name は画面やログに出すプロバイダー名（例: "Gemini (text-embedding-004)"）。
+	// Name は画面やログに出すプロバイダー名（例: "Gemini (gemini-embedding-001)"）。
 	Name() string
-	// Model は次の Embed で使う見込みのモデル。保存済みのベクトルを再利用できるかの判定に使う。
-	// 実際に使ったモデルは Embeddings.Model で分かる。
+	// Model は Embed で使うモデル（Embeddings.Model と同じ）。保存済みのベクトルを再利用できるかの判定に使う。
 	Model() string
 	// Embed は texts の各要素の埋め込みベクトルを返す。texts が空なら API を呼ばずに空の結果を返す。
 	Embed(ctx context.Context, texts []string, task TaskType) (*Embeddings, error)
@@ -233,16 +231,12 @@ func providerName(label, model string) string {
 }
 
 // GeminiEmbedder は Google Gemini の batchEmbedContents API のクライアント。並行に使用してよい。
-// モデルを指定しなかった場合、既定のモデルが見つからない（404、提供終了など）ときは後継モデルで再試行し、
-// 以降の呼び出しは後継モデルから始める。
 type GeminiEmbedder struct {
 	client     *http.Client
 	baseURL    string
 	apiKey     string
-	models     []string
+	model      string
 	dimensions int
-	// active は最後に成功した models の位置。見つからなかったモデルを毎回試さないようにする。
-	active atomic.Int32
 }
 
 func newGeminiEmbedder(cfg EmbedderConfig) *GeminiEmbedder {
@@ -253,17 +247,16 @@ func newGeminiEmbedder(cfg EmbedderConfig) *GeminiEmbedder {
 	if g.dimensions == 0 {
 		g.dimensions = DefaultGeminiDimensions
 	}
-	if cfg.Model != "" {
-		g.models = []string{cfg.Model}
-	} else {
-		g.models = []string{DefaultGeminiEmbeddingModel, DefaultGeminiEmbeddingFallbackModel}
+	g.model = cfg.Model
+	if g.model == "" {
+		g.model = DefaultGeminiEmbeddingModel
 	}
 	return g
 }
 
-func (g *GeminiEmbedder) Name() string { return providerName("Gemini", g.Model()) }
+func (g *GeminiEmbedder) Name() string { return providerName("Gemini", g.model) }
 
-func (g *GeminiEmbedder) Model() string { return g.models[g.active.Load()] }
+func (g *GeminiEmbedder) Model() string { return g.model }
 
 type geminiPart struct {
 	Text string `json:"text"`
@@ -288,39 +281,20 @@ type geminiBatchResponse struct {
 
 func (g *GeminiEmbedder) Embed(ctx context.Context, texts []string, task TaskType) (*Embeddings, error) {
 	if len(texts) == 0 {
-		return &Embeddings{Model: g.Model()}, nil
+		return &Embeddings{Model: g.model}, nil
 	}
 	taskType := "RETRIEVAL_DOCUMENT"
 	if task == TaskQuery {
 		taskType = "RETRIEVAL_QUERY"
 	}
-	var err error
-	for i := int(g.active.Load()); i < len(g.models); i++ {
-		var vectors [][]float32
-		vectors, err = g.embedWith(ctx, g.models[i], texts, taskType)
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-			// 途中のバッチで見つからなくなった場合も、モデルが混ざらないよう後継モデルで最初からやり直す。
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		g.active.Store(int32(i))
-		return &Embeddings{Model: g.models[i], Vectors: vectors}, nil
-	}
-	return nil, err
-}
-
-func (g *GeminiEmbedder) embedWith(ctx context.Context, model string, texts []string, taskType string) ([][]float32, error) {
 	// API キーはクエリ（?key=）ではなくヘッダーで送り、エラーやログの URL に残らないようにする。
 	header := http.Header{"X-Goog-Api-Key": {g.apiKey}}
-	endpoint := g.baseURL + "/models/" + url.PathEscape(model) + ":batchEmbedContents"
-	return embedInBatches(texts, geminiBatchSize, func(batch []string) ([][]float32, error) {
+	endpoint := g.baseURL + "/models/" + url.PathEscape(g.model) + ":batchEmbedContents"
+	vectors, err := embedInBatches(texts, geminiBatchSize, func(batch []string) ([][]float32, error) {
 		reqs := make([]geminiEmbedRequest, len(batch))
 		for i, text := range batch {
 			reqs[i] = geminiEmbedRequest{
-				Model:                "models/" + model,
+				Model:                "models/" + g.model,
 				Content:              geminiContent{Parts: []geminiPart{{Text: text}}},
 				TaskType:             taskType,
 				OutputDimensionality: g.dimensions,
@@ -336,6 +310,10 @@ func (g *GeminiEmbedder) embedWith(ctx context.Context, model string, texts []st
 		}
 		return vectors, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return &Embeddings{Model: g.model, Vectors: vectors}, nil
 }
 
 // OpenAIEmbedder は OpenAI の Embeddings API（/embeddings）のクライアント。OpenAI 互換のサーバーにも使える。

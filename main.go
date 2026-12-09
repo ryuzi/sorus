@@ -1910,7 +1910,7 @@ func parseRestoreArgs(args []string) (cfg restoreConfig, ok bool, err error) {
 }
 
 // runRestore は cfg.src の完全バックアップを検査して内容を out に表示し、確認のうえで DB_PATH と UPLOAD_DIR・
-// ATTACHMENT_DIR に復元する。添付資料を含まない形式のバージョン1のアーカイブでは ATTACHMENT_DIR に触れない。
+// ATTACHMENT_DIR に復元する。添付資料を含まないアーカイブ（manifest.json に attachments が無い）では ATTACHMENT_DIR に触れない。
 // cfg.yes でなければ in から1行読み、yes でなければ何も変えずに errRestoreCancelled を返す。
 func runRestore(cfg restoreConfig, in io.Reader, out io.Writer) error {
 	dbPath := envOr("DB_PATH", "database.db")

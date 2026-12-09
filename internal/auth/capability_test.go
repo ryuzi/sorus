@@ -270,15 +270,26 @@ func TestCapabilityTokenID(t *testing.T) {
 		seen[c.ID] = true
 	}
 
-	t.Run("token without jti stays valid", func(t *testing.T) {
-		old := signRaw(t, priv, `{"alg":"EdDSA","typ":"sorus-cap"}`,
-			fmt.Sprintf(`{"sub":"old","role":"writer","exp":%d,"iat":1700000000}`, time.Now().Add(time.Hour).Unix()))
-		claims, err := VerifyToken(pub, old)
-		if err != nil {
-			t.Fatalf("VerifyToken(old format): %v", err)
+	t.Run("token without jti is rejected", func(t *testing.T) {
+		exp := time.Now().Add(time.Hour).Unix()
+		for name, payload := range map[string]string{
+			"missing": fmt.Sprintf(`{"sub":"x","role":"writer","exp":%d,"iat":1700000000}`, exp),
+			"empty":   fmt.Sprintf(`{"sub":"x","role":"writer","exp":%d,"iat":1700000000,"jti":""}`, exp),
+			"null":    fmt.Sprintf(`{"sub":"x","role":"writer","exp":%d,"iat":1700000000,"jti":null}`, exp),
+		} {
+			tok := signRaw(t, priv, `{"alg":"EdDSA","typ":"sorus-cap"}`, payload)
+			if _, err := VerifyToken(pub, tok); !errors.Is(err, ErrMalformedToken) {
+				t.Errorf("%s jti: err = %v, want ErrMalformedToken", name, err)
+			}
 		}
-		if claims.ID != "" || claims.Subject != "old" {
-			t.Errorf("claims = %+v", *claims)
+	})
+
+	// 期限切れは jti より先に判定する。jti の無い期限切れのトークンにも「期限切れ」と伝える。
+	t.Run("expired token without jti reports expiry", func(t *testing.T) {
+		tok := signRaw(t, priv, `{"alg":"EdDSA","typ":"sorus-cap"}`,
+			fmt.Sprintf(`{"sub":"x","role":"writer","exp":%d,"iat":1700000000}`, time.Now().Add(-time.Minute).Unix()))
+		if _, err := VerifyToken(pub, tok); !errors.Is(err, ErrTokenExpired) {
+			t.Errorf("err = %v, want ErrTokenExpired", err)
 		}
 	})
 
@@ -471,7 +482,7 @@ func TestCapabilityVerifyMalformed(t *testing.T) {
 	validHeader := `{"alg":"EdDSA","typ":"sorus-cap"}`
 	exp := now.Add(time.Hour).Unix()
 	payload := func(sub, role string, exp int64) string {
-		b, err := json.Marshal(map[string]any{"sub": sub, "role": role, "exp": exp, "iat": now.Unix()})
+		b, err := json.Marshal(map[string]any{"sub": sub, "role": role, "exp": exp, "iat": now.Unix(), "jti": strings.Repeat("0123456789abcdef", 2)})
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
 		}
@@ -503,7 +514,7 @@ func TestCapabilityVerifyMalformed(t *testing.T) {
 		"signed payload blank sub":     signRaw(t, priv, validHeader, payload("  ", "writer", exp)),
 		"signed payload unknown role":  signRaw(t, priv, validHeader, payload("alice", "reader", exp)),
 		"signed payload missing role":  signRaw(t, priv, validHeader, payload("alice", "", exp)),
-		"signed payload missing exp":   signRaw(t, priv, validHeader, `{"sub":"alice","role":"writer","iat":0}`),
+		"signed payload missing exp":   signRaw(t, priv, validHeader, `{"sub":"alice","role":"writer","iat":0,"jti":"0123456789abcdef0123456789abcdef"}`),
 		"signed payload negative exp":  signRaw(t, priv, validHeader, payload("alice", "writer", -1)),
 	}
 	for name, malformed := range tests {

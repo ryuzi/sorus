@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,13 +14,12 @@ import (
 const DefaultGeminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
 
 // Gemini は Google Gemini の generateContent API のクライアント。
-// 既定のモデルが見つからない（404）ときは DefaultGeminiFallbackModel で再試行する。
 type Gemini struct {
 	assistant
 	client  *http.Client
 	baseURL string
 	apiKey  string
-	models  []string
+	model   string
 }
 
 // NewGemini は cfg の API キーとモデルで Gemini クライアントを作る。
@@ -33,12 +31,11 @@ func NewGemini(cfg Config) *Gemini {
 	if g.baseURL == "" {
 		g.baseURL = DefaultGeminiBaseURL
 	}
-	if cfg.Model != "" {
-		g.models = []string{cfg.Model}
-	} else {
-		g.models = []string{DefaultGeminiModel, DefaultGeminiFallbackModel}
+	g.model = cfg.Model
+	if g.model == "" {
+		g.model = DefaultGeminiModel
 	}
-	g.assistant = assistant{name: "Gemini (" + g.models[0] + ")", c: g}
+	g.assistant = assistant{name: "Gemini (" + g.model + ")", c: g}
 	return g
 }
 
@@ -121,42 +118,33 @@ func (g *Gemini) complete(ctx context.Context, system, user string) (completion,
 	return completion{text: cand.text(), finishReason: cand.FinishReason}, nil
 }
 
-// generate は req をモデルの候補順に送り、最初の応答候補を返す。モデルが見つからない（404）ときは次のモデルで再試行する。
-// 応答がブロックされたときは *APIError、テキストが空なら ErrEmptyResponse を返す。
+// generate は req をモデルに送り、最初の応答候補を返す。応答がブロックされたときは *APIError、
+// テキストが空なら ErrEmptyResponse を返す。
 func (g *Gemini) generate(ctx context.Context, req geminiRequest) (*geminiCandidate, error) {
 	// API キーはクエリ（?key=）ではなくヘッダーで送り、エラーやログの URL に残らないようにする。
 	header := http.Header{"X-Goog-Api-Key": {g.apiKey}}
-	var err error
-	for _, model := range g.models {
-		var raw json.RawMessage
-		endpoint := g.baseURL + "/models/" + url.PathEscape(model) + ":generateContent"
-		err = postJSON(ctx, g.client, "Gemini", endpoint, header, req, &raw)
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		var res *geminiResponse
-		if res, err = decodeGeminiResponse(raw); err != nil {
-			return nil, err
-		}
-		if res.PromptFeedback.BlockReason != "" {
-			return nil, &APIError{Provider: "Gemini", StatusCode: http.StatusOK, Message: "blocked: " + res.PromptFeedback.BlockReason}
-		}
-		if len(res.Candidates) == 0 {
-			return nil, ErrEmptyResponse
-		}
-		if isTruncatedFinishReason(res.Candidates[0].FinishReason) {
-			return nil, ErrTruncated
-		}
-		if strings.TrimSpace(res.Candidates[0].text()) == "" {
-			return nil, ErrEmptyResponse
-		}
-		return &res.Candidates[0], nil
+	var raw json.RawMessage
+	endpoint := g.baseURL + "/models/" + url.PathEscape(g.model) + ":generateContent"
+	if err := postJSON(ctx, g.client, "Gemini", endpoint, header, req, &raw); err != nil {
+		return nil, err
 	}
-	return nil, err
+	res, err := decodeGeminiResponse(raw)
+	if err != nil {
+		return nil, err
+	}
+	if res.PromptFeedback.BlockReason != "" {
+		return nil, &APIError{Provider: "Gemini", StatusCode: http.StatusOK, Message: "blocked: " + res.PromptFeedback.BlockReason}
+	}
+	if len(res.Candidates) == 0 {
+		return nil, ErrEmptyResponse
+	}
+	if isTruncatedFinishReason(res.Candidates[0].FinishReason) {
+		return nil, ErrTruncated
+	}
+	if strings.TrimSpace(res.Candidates[0].text()) == "" {
+		return nil, ErrEmptyResponse
+	}
+	return &res.Candidates[0], nil
 }
 
 // decodeGeminiResponse は generateContent の応答をデコードする。
