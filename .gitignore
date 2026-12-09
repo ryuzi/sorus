@@ -40,6 +40,9 @@ sync_path.txt
 # Release archives (scripts/release.sh)
 dist-release/
 
+# 未追跡のテーマ（ローカルで作業中のテーマ置き場）
+/themes/
+
 # Local AI agent workflows, skills, and working artifacts (kept locally, excluded from OSS repo)
 CLAUDE.local.md
 .agents/

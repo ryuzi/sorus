@@ -1,0 +1,14 @@
+ナビゲーター側で `./.navigator/verify.sh` を実行したところ、`sorus/internal/server` で以下の 10 件のテストが FAIL しました:
+- TestRemoteSettingsPushGalleryLayoutAndLink
+- TestRemoteMaintenanceApplyFailuresAreNeverSuccess
+- TestRemoteMaintenanceFailuresAreNeverSuccess
+- TestRemotePushBuiltinThemeSendsNoFiles
+- TestRemotePushCustomThemeToOldServer
+- TestRemoteDirtyOldServerKeepsStructure
+- TestRemoteSiteAccessUnknownIsNeverProtected
+- TestRemoteSettingsPushNestedMenu
+- TestRemoteSettingsPushStructure
+- TestPushGalleryFailureSpeaksPCLanguage
+
+特に `TestPushGalleryFailureSpeaksPCLanguage` は G1 で追加した「ギャラリー同期失敗時に PC 言語で部分失敗を返す」正常なエラーハンドリングのテストです。後方互換分岐の削除によって必要な応答処理が壊れていないか確認し、旧サーバー前提のテストは新仕様に合わせて整理・更新してください。
+修正後、`go test -count=1 ./internal/server/...` および `./.navigator/verify.sh` がすべて通過することを確認してから `worker_done` を送ってください。

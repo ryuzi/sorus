@@ -17,11 +17,20 @@ if [ ! -f go.mod ]; then
   exit 1
 fi
 
+step "gofmt"
+unformatted="$(gofmt -l .)"
+if [ -n "$unformatted" ]; then
+  echo "verify.sh: 未フォーマットの Go ファイルがあります（gofmt -w で直してください）:" >&2
+  echo "$unformatted" >&2
+  exit 1
+fi
+
 step "go vet"
 go vet ./...
 
+# -timeout 60m は当面の安全策（internal/server のテストは 12〜26 分かかる。既定の 10 分では落ちる）。
 step "go test"
-go test ./...
+go test -timeout 60m ./...
 
 step "go build"
 go build -v -o /dev/null .
