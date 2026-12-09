@@ -1,6 +1,6 @@
 # 開発者ガイド (Developer Guide)
 
-本ドキュメントは、Full-Stack Go CMS のアーキテクチャ、設計原則、コードベース構成、開発・テスト手法を解説する開発者向けドキュメントです。
+本ドキュメントは、ローカルファースト執筆・発信ツールのアーキテクチャ、設計原則、コードベース構成、開発・テスト手法を解説する開発者向けドキュメントです。
 
 ---
 
@@ -105,9 +105,12 @@ make test
 
 ### 検証ゲートのルール
 `.navigator/verify.sh` は次を順に実行し、すべて成功したら exit 0 になります。
+* `gofmt -l .` の結果が空であること（未フォーマットの `.go` があれば失敗し、ファイル名を表示します。直すには `gofmt -w <ファイル>`）
 * `go vet ./...` がエラーなしであること
-* `go test ./...` が全件 PASS すること
+* `go test -timeout 60m ./...` が全件 PASS すること（`internal/server` のテストは 12〜26 分かかるため、既定の 10 分では足りません）
 * `go build -v -o /dev/null .` が正常終了すること
+
+`make test`（`go test -v ./...`）は `-timeout` を付けないため、`internal/server` を含めて流すと既定の 10 分で止まります。全件を流すときは `./.navigator/verify.sh` か `go test -timeout 60m ./...` を使ってください。
 
 依存を変えたときは、`go mod tidy -diff` に差分がないことも手で確かめてください（verify.sh には含まれません）。
 
