@@ -2,7 +2,6 @@ package server
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"slices"
@@ -25,9 +24,6 @@ import (
 // 公開サーバーの案は「届いた原稿」へ案内する。
 const maxDashboardProposals = 10
 
-// proposalExistsCond は記事（articles a）に確認待ちの変更案があるかの SQL の式。引数は mcp.ProposalKeyPrefix。
-const proposalExistsCond = `EXISTS (SELECT 1 FROM settings st WHERE st.key = ? || a.id)`
-
 // proposalNotice はダッシュボードに出す、確認待ちの変更案1件。
 type proposalNotice struct {
 	ArticleID  string
@@ -47,25 +43,16 @@ type proposalNotice struct {
 // 数えない）に、いまつないでいる公開サーバーから読んだ案 remote を加える。同じ記事の同じ案は1件に数える（同じ記事でも、
 // この PC の案と公開サーバーの案は別に数える）。
 func (s *Server) proposalNotices(c echo.Context, remote []proposalNotice) ([]proposalNotice, error) {
-	var rows []struct {
-		ID    string `db:"id"`
-		Title string `db:"title"`
-		Value string `db:"value"`
-	}
-	if err := s.db.SelectContext(c.Request().Context(), &rows, `SELECT a.id, a.title, st.value
-		FROM articles a JOIN settings st ON st.key = ? || a.id
-		WHERE a.status != ?`, mcp.ProposalKeyPrefix, article.StatusDeleted); err != nil {
+	records, err := mcp.ListLiveProposals(c.Request().Context(), s.db, s.now())
+	if err != nil {
 		return nil, err
 	}
-	out := make([]proposalNotice, 0, len(rows)+len(remote))
+	out := make([]proposalNotice, 0, len(records)+len(remote))
 	var ids []string
-	for _, r := range rows {
-		var p mcp.Proposal
-		if err := json.Unmarshal([]byte(r.Value), &p); err != nil || p.ID == "" || p.ArticleID != r.ID {
-			continue
-		}
-		out = append(out, proposalNotice{ArticleID: r.ID, ProposalID: p.ID, Title: r.Title, ProposedBy: p.ProposedBy,
-			Connection: p.Connection, CreatedAt: p.CreatedAt, URL: "/admin/articles/" + url.PathEscape(r.ID) + "/edit" + proposalEditAnchor})
+	for _, r := range records {
+		p := r.Proposal
+		out = append(out, proposalNotice{ArticleID: r.ArticleID, ProposalID: p.ID, Title: r.Title, ProposedBy: p.ProposedBy,
+			Connection: p.Connection, CreatedAt: p.CreatedAt, URL: proposalEditURL(r.ArticleID)})
 		ids = append(ids, p.ProposedBy)
 	}
 	if len(ids) > 0 {
@@ -93,6 +80,11 @@ func (s *Server) proposalNotices(c echo.Context, remote []proposalNotice) ([]pro
 
 // proposalEditAnchor は編集画面で変更案の確認を開く位置（templates/admin/article_edit.html）。
 const proposalEditAnchor = "#article-proposal"
+
+// proposalEditURL は記事 articleID の変更案の差分を確かめる編集画面の URL。
+func proposalEditURL(articleID string) string {
+	return "/admin/articles/" + url.PathEscape(articleID) + "/edit" + proposalEditAnchor
+}
 
 // proposalDashboard はダッシュボードの「AI からの変更案」（templates/admin/partials/ai_proposals.html の ai_proposals_section）。
 type proposalDashboard struct {
@@ -133,7 +125,7 @@ func (s *Server) renderProposalDashboard(c echo.Context, d proposalDashboard) (s
 // countProposals は確認待ちの変更案がある、ゴミ箱にない記事の数を返す（記事一覧の「変更案あり」に出す）。
 func (s *Server) countProposals(c echo.Context) (int, error) {
 	var n int
-	err := s.db.GetContext(c.Request().Context(), &n, `SELECT COUNT(*) FROM articles a WHERE a.status != ? AND `+proposalExistsCond,
+	err := s.db.GetContext(c.Request().Context(), &n, `SELECT COUNT(*) FROM articles a WHERE a.status != ? AND `+mcp.ProposalExistsCond,
 		article.StatusDeleted, mcp.ProposalKeyPrefix)
 	return n, err
 }

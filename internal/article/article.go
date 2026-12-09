@@ -43,6 +43,13 @@ const VisibleCondition = `a.status = ? AND a.published_at IS NOT NULL AND julian
 // ScheduledCondition は予約中の記事（IsScheduled）の WHERE 条件。別名・プレースホルダは VisibleCondition と同じ。
 const ScheduledCondition = `a.status = ? AND a.published_at IS NOT NULL AND julianday(a.published_at) > julianday(?)`
 
+// FoldedTranslationCondition は、管理画面の一覧・件数で日本語の記事の行にまとめて数える英語の翻訳（同じ翻訳グループに
+// ゴミ箱にない日本語の記事がある英語の記事）の WHERE 条件。articles の別名は a、プレースホルダは無い。言語で絞らない
+// 一覧・ダッシュボードの件数・AI アプリ（MCP）の cms_get_action_items は NOT でこの記事を除き、同じ記事を2件に数えない。
+const FoldedTranslationCondition = `a.lang = 'en' AND a.translation_group_id != '' AND EXISTS (
+	SELECT 1 FROM articles ja WHERE ja.translation_group_id = a.translation_group_id
+	AND (ja.lang = 'ja' OR ja.lang = '' OR ja.lang IS NULL) AND ja.status != 'deleted')`
+
 // IsScheduled は a が予約中か（公開で、公開日時が now より後か）を返す。予約中の記事は公開日時まで読者に見えず、
 // 変更できるのは公開中の記事と同じく編集者・管理者だけ。SQL では ScheduledCondition。
 func IsScheduled(a *Article, now time.Time) bool {

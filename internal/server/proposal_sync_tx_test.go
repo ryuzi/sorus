@@ -230,7 +230,7 @@ func TestSyncTranslationProposalShowsAndRechecksSource(t *testing.T) {
 	seedTranslationProposal("rp1")
 	tok := r.token("佐藤", auth.RoleEditor)
 	shown := r.fetchProposal(tok, en)
-	if pp := shown.PendingProposal; pp == nil || pp.SourceStatus != sourceCurrent || pp.SourceTitle != "原文" {
+	if pp := shown.PendingProposal; pp == nil || pp.SourceStatus != mcp.ProposalSourceCurrent || pp.SourceTitle != "原文" {
 		t.Fatalf("source state on the diff = %+v", pp)
 	}
 
@@ -244,7 +244,7 @@ func TestSyncTranslationProposalShowsAndRechecksSource(t *testing.T) {
 		t.Errorf("stale translation was applied: %+v", a)
 	}
 	latest := r.fetchProposal(tok, en)
-	if pp := latest.PendingProposal; pp == nil || pp.SourceStatus != sourceChanged || pp.SourceNote == "" || latest.Version == shown.Version {
+	if pp := latest.PendingProposal; pp == nil || pp.SourceStatus != mcp.ProposalSourceChanged || pp.SourceNote == "" || latest.Version == shown.Version {
 		t.Fatalf("latest diff does not show the changed source: %+v (version %s)", pp, latest.Version)
 	}
 	if code, body := r.resolve(tok, en, SyncProposalAccept, "rp1", latest.Version); code != http.StatusOK {

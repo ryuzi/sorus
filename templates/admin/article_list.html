@@ -133,10 +133,13 @@
   <div id="proposal-bulk-toolbar" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neutral-200 bg-white px-4 py-3">
     <div class="min-w-0 space-y-1">
       <p id="proposal-bulk-note" class="text-sm text-neutral-600">{{.T "proposal_bulk_review_note"}}{{with .Data.FirstProposalURL}} <a href="{{.}}" id="proposal-bulk-review-one-link" class="font-medium text-zinc-700 underline hover:text-zinc-900">{{$.T "proposal_bulk_review_one_link"}}</a>{{end}}</p>
+      {{/* 破棄できない行（チェックボックスの無い行）があるときは、選べない理由を出す（mcp.CanDiscardProposal）。 */}}
+      {{if lt .Data.ProposalBulkCount .Data.ProposalRows}}<p id="proposal-bulk-partial-note" class="text-xs text-neutral-500">{{.T "proposal_bulk_some_not_selectable"}}</p>{{end}}
       <p id="proposal-bulk-count" class="text-xs font-medium text-neutral-700" data-count-template="{{.T "proposal_bulk_selected_count"}}" hidden></p>
     </div>
     <form method="post" action="/admin/proposals/discard-bulk" id="proposal-bulk-discard-form"
           data-confirm="{{.T "proposal_bulk_confirm_default"}}"
+          data-confirm-one="{{.T "proposal_bulk_confirm_one"}}"
           data-confirm-template="{{.T "proposal_bulk_confirm_count"}}"
           data-confirm-title="{{.T "proposal_bulk_confirm_title"}}"
           data-confirm-ok="{{.T "proposal_bulk_discard_button"}}"
@@ -150,6 +153,10 @@
       <button type="submit" id="proposal-bulk-discard-button" class="btn btn-danger btn-sm">{{.T "proposal_bulk_discard_button"}}</button>
     </form>
   </div>
+  {{else if and .Data.ProposalsOnly .Data.ProposalRows}}
+  {{/* 表示中の変更案を1件も破棄できない人（ほかの執筆者の記事・公開中の記事の、ほかの人の案だけのとき）には、選択の欄を出さず、
+       誰が確かめるかを出す（自分で差分を確かめられる案はここには無い。populateRowProposals）。 */}}
+  <p id="proposal-bulk-readonly-note" role="status" class="notice notice-neutral mb-4">{{.T "proposal_bulk_none_actionable"}}</p>
   {{end}}
 
   <!-- 一覧テーブル -->

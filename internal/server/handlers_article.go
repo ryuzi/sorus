@@ -166,8 +166,11 @@ type listData struct {
 	// KindTotal は表示中の種類の、ゴミ箱以外の記事の数（0 なら「まだ記事がありません」と書き始め方を案内する）。
 	OtherTabs []listTab
 	KindTotal int
-	// ShowProposalBulk は ?proposals=1 で表示中の行に、ログイン中のユーザーが破棄できる変更案が1件以上あるか。
-	// ProposalBulkCount は表示中で破棄できる変更案の数、FirstProposalURL は最初の変更案の差分画面の URL。
+	// ProposalRows は表示中の行のうち確認待ちの変更案がある行の数、ProposalBulkCount はそのうちログイン中のユーザーが
+	// 破棄できる（mcp.CanDiscardProposal）行の数。ShowProposalBulk は ?proposals=1 で、破棄できる行が1件以上あるか
+	// （まとめて破棄する欄と選択の欄を出す）。FirstProposalURL はログイン中のユーザーが編集画面で差分を確かめて反映・破棄できる
+	// 最初の変更案の URL（無ければ空）。ProposalBulkNotice・ProposalBulkError はまとめての破棄の結果のお知らせ。
+	ProposalRows       int
 	ShowProposalBulk   bool
 	ProposalBulkCount  int
 	FirstProposalURL   string
@@ -533,8 +536,9 @@ func (s *Server) handleArticleList(c echo.Context) error {
 		if n, err := strconv.Atoi(c.QueryParam("discarded")); err == nil && n > 0 {
 			msg = proposalBulkDiscardedMessage(uiLang, n)
 		}
+		// 一覧の上のお知らせが結果を伝えるので、トースト通知は重ねて出さない。
 		data.ProposalBulkNotice = msg
-		return s.renderPage(c, http.StatusOK, "article_list", pageTitle(c, "articles"), data, msg, false)
+		return s.renderPage(c, http.StatusOK, "article_list", pageTitle(c, "articles"), data, "", false)
 	}
 	return s.render(c, http.StatusOK, "article_list", pageTitle(c, "articles"), data)
 }
@@ -638,12 +642,11 @@ func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts) (listD
 		data.PrevPage = pageNum - 1
 	}
 	if s.aiEnabled() {
-		bulkCount, firstURL, err := s.populateRowProposals(c.Request().Context(), currentUser(c), data.Rows)
+		proposalRows, bulkCount, firstURL, err := s.populateRowProposals(c.Request().Context(), currentUser(c), data.Rows)
 		if err != nil {
 			return listData{}, err
 		}
-		data.ProposalBulkCount = bulkCount
-		data.FirstProposalURL = firstURL
+		data.ProposalRows, data.ProposalBulkCount, data.FirstProposalURL = proposalRows, bulkCount, firstURL
 		data.ShowProposalBulk = proposalsOnly && bulkCount > 0
 	}
 	for _, st := range listTabs {
@@ -1944,9 +1947,7 @@ func (s *Server) countByStatus(kind article.Kind, now time.Time, lang string, qu
 	}
 	langCond := ""
 	if lang == "" {
-		langCond = ` AND NOT (a.lang = 'en' AND a.translation_group_id != '' AND EXISTS (
-			SELECT 1 FROM articles ja WHERE ja.translation_group_id = a.translation_group_id
-			AND (ja.lang = 'ja' OR ja.lang = '' OR ja.lang IS NULL) AND ja.status != 'deleted'))`
+		langCond = " AND NOT (" + article.FoldedTranslationCondition + ")"
 	}
 	if lang == "en" {
 		langCond = " AND a.lang = 'en'"
@@ -1986,7 +1987,7 @@ func articleProposalCond(proposalsOnly bool) (string, []any) {
 	if !proposalsOnly {
 		return "", nil
 	}
-	return " AND " + proposalExistsCond, []any{mcp.ProposalKeyPrefix}
+	return " AND " + mcp.ProposalExistsCond, []any{mcp.ProposalKeyPrefix}
 }
 
 // countByKind は記事の種類ごとの総件数を返す（ゴミ箱以外の総件数）。
@@ -1997,9 +1998,7 @@ func (s *Server) countByKind(now time.Time, lang string, query string, proposals
 	}
 	langCond := ""
 	if lang == "" {
-		langCond = ` AND NOT (a.lang = 'en' AND a.translation_group_id != '' AND EXISTS (
-			SELECT 1 FROM articles ja WHERE ja.translation_group_id = a.translation_group_id
-			AND (ja.lang = 'ja' OR ja.lang = '' OR ja.lang IS NULL) AND ja.status != 'deleted'))`
+		langCond = " AND NOT (" + article.FoldedTranslationCondition + ")"
 	}
 	if lang == "en" {
 		langCond = " AND a.lang = 'en'"
@@ -2029,9 +2028,7 @@ func (s *Server) listArticles(kind article.Kind, status article.Status, now time
 	cond, condArgs := article.StatusCondition(status, now)
 	langCond := ""
 	if lang == "" {
-		langCond = ` AND NOT (a.lang = 'en' AND a.translation_group_id != '' AND EXISTS (
-			SELECT 1 FROM articles ja WHERE ja.translation_group_id = a.translation_group_id
-			AND (ja.lang = 'ja' OR ja.lang = '' OR ja.lang IS NULL) AND ja.status != 'deleted'))`
+		langCond = " AND NOT (" + article.FoldedTranslationCondition + ")"
 	}
 	if lang == "en" {
 		langCond = " AND a.lang = 'en'"
@@ -2052,7 +2049,7 @@ func (s *Server) listArticles(kind article.Kind, status article.Status, now time
 			COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
 			COALESCE(NULLIF(a.translation_group_id, ''), a.id) AS translation_group_id,
 			COALESCE(a.source_article_id, '') AS source_article_id,
-			a.is_outdated, `+proposalExistsCond+` AS has_proposal
+			a.is_outdated, `+mcp.ProposalExistsCond+` AS has_proposal
 		FROM articles a
 		LEFT JOIN users au ON au.id = a.author_id
 		LEFT JOIN users lu ON lu.id = a.locked_by

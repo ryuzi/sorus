@@ -1223,34 +1223,46 @@ func publishFailed(st publishStatus) bool {
 	return !st.Running && st.Last != nil && !st.Last.OK
 }
 
-// dashboardPublishAttention は公開先の設定・失敗や、未反映の変更があるときに「サイトに反映」を出す。
+// dashboardPublishAttention は公開先の設定・失敗や、未反映の変更があるときに「サイトに反映」を出す（publishAttention）。
+// 未反映の変更を調べられなければ記録して、出さない。
 func (s *Server) dashboardPublishAttention(c echo.Context, now time.Time) (attention, pending bool) {
+	attention, pending, err := s.publishAttention(c.Request().Context(), now)
+	if err != nil {
+		c.Logger().Warnf("publish: check for unreflected changes: %v", err)
+	}
+	return attention, pending
+}
+
+// publishAttention は、ダッシュボードに「サイトに反映」を出すか（attention）と、そのうち静的サイトへの未反映の変更があるためか
+// （pending）を返す。公開先が未設定・前回の反映の失敗・反映を逃した予約は attention だけ、公開サーバーへの方式と反映中は
+// どちらも出さない。ダッシュボードと AI アプリ（MCP）の cms_get_action_items（mcpPublishPending）で共通の判定。
+func (s *Server) publishAttention(ctx context.Context, now time.Time) (attention, pending bool, err error) {
 	if s.cfg.PublicOnly {
-		return false, false
+		return false, false, nil
 	}
 	switch s.activePublishMethod() {
 	case publishMethodRemote:
 		// 公開サーバーへの設定反映は共通バナーが受け持つ。
-		return false, false
+		return false, false, nil
 	case "":
-		return true, false
+		return true, false, nil
 	}
 	status := s.currentPublishStatus()
 	if status.Running {
-		return false, false
+		return false, false, nil
 	}
 	st := s.publishState()
 	st.mu.Lock()
 	overdue := st.overdue > 0 && !st.overdueAsked
 	st.mu.Unlock()
 	if overdue || publishFailed(status) {
-		return true, false
+		return true, false, nil
 	}
-	pending, err := s.staticChangesPending(c.Request().Context(), now)
+	pending, err = s.staticChangesPending(ctx, now)
 	if err != nil {
-		c.Logger().Warnf("publish: check for unreflected changes: %v", err)
+		return false, false, err
 	}
-	return pending, pending
+	return pending, pending, nil
 }
 
 // staticChangesPending は、送信先が変わったか、前回の反映で取り込めなかった公開内容があるかを調べる。

@@ -574,9 +574,11 @@ func New(cfg Config) (*Server, error) {
 		// initialize の serverInfo.version には、管理画面に表示するのと同じリリース版を返す。
 		Version: version.Version,
 		// MCP で保存・校閲申請した記事も、管理画面で保存したときと同じく検索インデックスと RAG に反映する。
-		OnArticleChanged:   func(id string) { s.reindex(e.Logger, id) },
-		PublishSite:        s.mcpPublishSite,
-		GetPublishStatus:   s.mcpGetPublishStatus,
+		OnArticleChanged: func(id string) { s.reindex(e.Logger, id) },
+		PublishSite:      s.mcpPublishSite,
+		GetPublishStatus: s.mcpGetPublishStatus,
+		// cms_get_action_items のサイト反映待ちは、ダッシュボードと同じ判定にする（mcp_bridge.go）。
+		PublishPending:     s.mcpPublishPending,
 		CheckPublishHealth: func(ctx context.Context) mcp.PublishHealthResult { return s.mcpCheckPublishHealth(ctx) },
 		OnArticlePublished: func() { s.reflectAfterPublish() },
 		// MCP の記事の取り下げ・サイト構成・メディアライブラリも、管理画面と同じ検査・保存・後処理を使う（mcp_bridge.go）。

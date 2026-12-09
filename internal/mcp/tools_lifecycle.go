@@ -213,7 +213,7 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 			out.Warning = err.Error()
 		}
 	}
-	if out.Article, err = s.articleRowByID(ctx, id); err != nil {
+	if out.Article, err = s.articleRowByID(ctx, user, id); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -251,7 +251,7 @@ func (s *Server) toolDeleteArticle(ctx context.Context, user *auth.User, raw jso
 		msg += "（それまでは SORUS の管理画面のゴミ箱から元に戻せます）"
 	}
 	out := articleStateResult{PreviousStatus: prev, Message: msg}
-	if out.Article, err = s.articleRowByID(ctx, id); err != nil {
+	if out.Article, err = s.articleRowByID(ctx, user, id); err != nil {
 		return nil, err
 	}
 	return out, nil

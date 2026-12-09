@@ -23,6 +23,13 @@ import (
 // 管理画面と同じ検査・保存・後処理を使うためのつなぎ。mcp パッケージは server を参照できないため、mcp.Config の関数として渡す。
 
 // mcpSiteStructure は今のサイト構成を MCP の形で返す（cms_get_site_context の site_structure）。
+// mcpPublishPending は MCP の cms_get_action_items の publish_pending。ダッシュボードの「まだサイトに反映していない変更が
+// あります」と同じ判定（publishAttention の pending）にする。
+func (s *Server) mcpPublishPending(ctx context.Context) (bool, error) {
+	_, pending, err := s.publishAttention(ctx, s.now())
+	return pending, err
+}
+
 func (s *Server) mcpSiteStructure(ctx context.Context) (mcp.SiteStructure, error) {
 	return toMCPSiteStructure(s.loadSiteStructure(ctx)), nil
 }

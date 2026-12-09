@@ -31,11 +31,9 @@ func (s *Server) multilingualTools() []*tool {
 		},
 		{
 			info: toolInfo{
-				Name:  "cms_create_translation",
-				Title: "翻訳下書きの作成",
-				Description: "原文記事から AI 翻訳を実行し、同一翻訳クラスタに属する翻訳ドラフト（下書き）を作成・保存します。" +
-					"タイトルや本文を省略した場合は AI が自動翻訳します。すでに同一言語の翻訳記事がある場合は、その記事を置き換えずに" +
-					"「変更案」として預かります（needs_confirmation: true）。" + s.proposalReviewNote() + "別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります。",
+				Name:        "cms_create_translation",
+				Title:       "翻訳下書きの作成",
+				Description: s.createTranslationDescription(false),
 				InputSchema: objectSchema(map[string]any{
 					"source_article_id": stringProp("翻訳元の記事 ID"),
 					"target_lang":       stringProp("翻訳先の言語コード（例: en）"),
@@ -45,15 +43,14 @@ func (s *Server) multilingualTools() []*tool {
 				}, "source_article_id", "target_lang"),
 				Annotations: &toolAnnotations{Title: "翻訳下書きの作成"},
 			},
-			run: s.toolCreateTranslation,
+			describe: s.createTranslationDescription,
+			run:      s.toolCreateTranslation,
 		},
 		{
 			info: toolInfo{
-				Name:  "cms_sync_translation",
-				Title: "翻訳記事の再同期",
-				Description: "原文が更新された翻訳記事（is_outdated=1）を最新の原文に合わせて再翻訳します。翻訳は既存の内容を丸ごと置き換えるため、" +
-					"記事はすぐには変えずに「変更案」として預かり（needs_confirmation: true）、人が確かめて取り込むと要更新の印も外れます。" + s.proposalReviewNote() +
-					"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります。",
+				Name:        "cms_sync_translation",
+				Title:       "翻訳記事の再同期",
+				Description: s.syncTranslationDescription(false),
 				InputSchema: objectSchema(map[string]any{
 					"article_id": stringProp("同期対象の翻訳記事 ID"),
 					"provider":   stringProp("翻訳に使用する AI プロバイダー名（省略時は既定）"),
@@ -61,7 +58,8 @@ func (s *Server) multilingualTools() []*tool {
 				}, "article_id"),
 				Annotations: &toolAnnotations{Title: "翻訳記事の再同期"},
 			},
-			run: s.toolSyncTranslation,
+			describe: s.syncTranslationDescription,
+			run:      s.toolSyncTranslation,
 		},
 	}
 }
@@ -75,6 +73,21 @@ type getTranslationStatusResult struct {
 	TargetLang   string       `json:"target_lang"`
 	Untranslated []articleRow `json:"untranslated"`
 	Outdated     []articleRow `json:"outdated"`
+}
+
+// createTranslationDescription は cms_create_translation の説明（applyOn は proposalReviewNote と同じ）。
+func (s *Server) createTranslationDescription(applyOn bool) string {
+	return "原文記事から AI 翻訳を実行し、同一翻訳クラスタに属する翻訳ドラフト（下書き）を作成・保存します。" +
+		"タイトルや本文を省略した場合は AI が自動翻訳します。すでに同一言語の翻訳記事がある場合は、その記事を置き換えずに" +
+		"「変更案」として預かります（needs_confirmation: true）。" + s.proposalReviewNote(applyOn) +
+		"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります。"
+}
+
+// syncTranslationDescription は cms_sync_translation の説明（applyOn は proposalReviewNote と同じ）。
+func (s *Server) syncTranslationDescription(applyOn bool) string {
+	return "原文が更新された翻訳記事（is_outdated=1）を最新の原文に合わせて再翻訳します。翻訳は既存の内容を丸ごと置き換えるため、" +
+		"記事はすぐには変えずに「変更案」として預かり（needs_confirmation: true）、人が確かめて取り込むと要更新の印も外れます。" + s.proposalReviewNote(applyOn) +
+		"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります。"
 }
 
 func (s *Server) toolGetTranslationStatus(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
@@ -118,7 +131,7 @@ func (s *Server) toolGetTranslationStatus(ctx context.Context, user *auth.User, 
 	)
 	untransArgs = append(untransArgs, article.StatusDeleted, targetLang, targetLang, article.StatusDeleted)
 
-	untranslatedRows, err := s.queryArticles(ctx, untransConds, untransArgs, limit, 0)
+	untranslatedRows, err := s.queryArticles(ctx, user, untransConds, untransArgs, limit, 0)
 	if err != nil {
 		return nil, fmt.Errorf("list untranslated: %w", err)
 	}
@@ -133,7 +146,7 @@ func (s *Server) toolGetTranslationStatus(ctx context.Context, user *auth.User, 
 	)
 	outdatedArgs = append(outdatedArgs, article.StatusDeleted, targetLang)
 
-	outdatedRows, err := s.queryArticles(ctx, outdatedConds, outdatedArgs, limit, 0)
+	outdatedRows, err := s.queryArticles(ctx, user, outdatedConds, outdatedArgs, limit, 0)
 	if err != nil {
 		return nil, fmt.Errorf("list outdated: %w", err)
 	}
@@ -274,7 +287,7 @@ func (s *Server) toolCreateTranslation(ctx context.Context, user *auth.User, raw
 	s.snapshot(ctx, target, user, "翻訳作成")
 	s.changed(ctx, target.ID)
 
-	row, err := s.articleRowByID(ctx, target.ID)
+	row, err := s.articleRowByID(ctx, user, target.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +321,7 @@ func (s *Server) proposeTranslation(ctx context.Context, user *auth.User, target
 	if content != latest.ContentMarkdown {
 		changes.ContentMarkdown = &content
 	}
-	row, err := s.articleRowByID(ctx, latest.ID)
+	row, err := s.articleRowByID(ctx, user, latest.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +337,7 @@ func (s *Server) proposeTranslation(ctx context.Context, user *auth.User, target
 	if err != nil {
 		return nil, err
 	}
-	msg := s.proposalMessage(replacingLead, summary)
+	msg := s.proposalMessage(ctx, replacingLead, summary)
 	if kind == ProposalTranslationSync {
 		return syncTranslationResult{Article: row, EditPath: editPath, EditURL: editURL, Message: msg, NeedsConfirmation: true, Proposal: summary}, nil
 	}

@@ -220,7 +220,7 @@ func (s *Server) acceptSyncProposal(c echo.Context, a *article.Article, p *mcp.P
 	}
 	next := p.Changes.Apply(*a)
 	switch {
-	case ps != nil && ps.Status != sourceCurrent:
+	case ps != nil && ps.Status != mcp.ProposalSourceCurrent:
 		next.IsOutdated = true
 	case p.IsTranslation():
 		next.IsOutdated = false

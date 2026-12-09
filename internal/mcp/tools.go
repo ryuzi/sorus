@@ -69,6 +69,9 @@ const (
 type tool struct {
 	info toolInfo
 	run  func(ctx context.Context, user *auth.User, args json.RawMessage) (any, error)
+	// describe は説明（info.Description）が cms_apply_proposal をオンにしているか（applyOn）で変わる道具の説明を返す。
+	// 変わらない道具では nil。tools/list のたびに今の設定で作り直す（listTools）。
+	describe func(applyOn bool) string
 }
 
 // toolError はツールの実行時エラー。メッセージはそのまま AI エージェントに返す（内部の詳細を含めないこと）。
@@ -102,23 +105,23 @@ func (s *Server) newTools() []*tool {
 			info: toolInfo{
 				Name:  "cms_list_articles",
 				Title: "記事一覧",
-					Description: "CMS の記事を更新日時の新しい順に一覧します。status（draft=下書き, review=校閲待ち, scheduled=予約投稿, " +
-						"published=公開中, deleted=ゴミ箱）・種類（kind: post=記事, page=固定ページ）・カテゴリ・親ページ（parent_id か parent_slug）・変更案の有無（has_proposal）で絞り込めます。status を省略するとゴミ箱以外のすべてを返します。" +
-						"固定ページの階層は各行の parent_id・parent_slug（親ページ。最上位のページと記事では省略）と sort_order（同じ親の中での並び順）で分かります。親ページで絞り込むと子ページを並び順に返します。" +
-						"各行の has_pending_proposal で確認待ちの変更案があるかも分かります。管理画面と同じく、執筆チーム（執筆者・編集者・管理者）は他の人の下書きなど公開前の記事も一覧できます。本文は cms_get_article で取得してください。",
-					InputSchema: objectSchema(map[string]any{
-						"status":       enumProp("記事の状態。省略（all）ならゴミ箱以外のすべて", "all", "draft", "review", "scheduled", "published", "deleted"),
-						"kind":         enumProp("記事の種類。省略（all）なら記事と固定ページの両方", "all", "post", "page"),
-						"category":     stringProp("カテゴリのスラッグまたは名前"),
-						"category_id":  integerProp("カテゴリの ID", 1, 0),
-						"lang":         stringProp("言語コード（ja, en など）で絞り込み"),
-						"parent_id":    stringProp("この ID の固定ページの子ページだけを一覧する（並び順 sort_order・タイトルの順）"),
-						"parent_slug":  stringProp("このスラッグの固定ページの子ページだけを一覧する（parent_id と同じ。どちらか一方を指定）"),
-						"mine":         boolProp("true なら自分が作成した記事だけ"),
-						"has_proposal": boolProp("true なら確認待ちの変更案がある記事だけ、false なら変更案がない記事だけ"),
-						"limit":        integerProp(fmt.Sprintf("返す件数（既定 %d、最大 %d）", defaultListLimit, maxListLimit), 1, maxListLimit),
-						"offset":       integerProp("先頭から飛ばす件数（ページング用）", 0, 0),
-					}),
+				Description: "CMS の記事を更新日時の新しい順に一覧します。status（draft=下書き, review=校閲待ち, scheduled=予約投稿, " +
+					"published=公開中, deleted=ゴミ箱）・種類（kind: post=記事, page=固定ページ）・カテゴリ・親ページ（parent_id か parent_slug）・変更案の有無（has_proposal）で絞り込めます。status を省略するとゴミ箱以外のすべてを返します。" +
+					"固定ページの階層は各行の parent_id・parent_slug（親ページ。最上位のページと記事では省略）と sort_order（同じ親の中での並び順）で分かります。親ページで絞り込むと子ページを並び順に返します。" +
+					"各行の has_pending_proposal で確認待ちの変更案があるかも分かります（執筆チームの接続だけ。読者の接続では常に false）。管理画面と同じく、執筆チーム（執筆者・編集者・管理者）は他の人の下書きなど公開前の記事も一覧できます。本文は cms_get_article で取得してください。",
+				InputSchema: objectSchema(map[string]any{
+					"status":       enumProp("記事の状態。省略（all）ならゴミ箱以外のすべて", "all", "draft", "review", "scheduled", "published", "deleted"),
+					"kind":         enumProp("記事の種類。省略（all）なら記事と固定ページの両方", "all", "post", "page"),
+					"category":     stringProp("カテゴリのスラッグまたは名前"),
+					"category_id":  integerProp("カテゴリの ID", 1, 0),
+					"lang":         stringProp("言語コード（ja, en など）で絞り込み"),
+					"parent_id":    stringProp("この ID の固定ページの子ページだけを一覧する（並び順 sort_order・タイトルの順）"),
+					"parent_slug":  stringProp("このスラッグの固定ページの子ページだけを一覧する（parent_id と同じ。どちらか一方を指定）"),
+					"mine":         boolProp("true なら自分が作成した記事だけ"),
+					"has_proposal": boolProp("true なら確認待ちの変更案がある記事だけ、false なら変更案がない記事だけ"),
+					"limit":        integerProp(fmt.Sprintf("返す件数（既定 %d、最大 %d）", defaultListLimit, maxListLimit), 1, maxListLimit),
+					"offset":       integerProp("先頭から飛ばす件数（ページング用）", 0, 0),
+				}),
 				Annotations: &toolAnnotations{Title: "記事一覧", ReadOnlyHint: true, IdempotentHint: true},
 			},
 			run: s.toolListArticles,
@@ -141,19 +144,9 @@ func (s *Server) newTools() []*tool {
 		},
 		{
 			info: toolInfo{
-				Name:  "cms_save_draft",
-				Title: "下書き保存",
-				Description: "記事を新規作成、または既存の記事を更新します。article_id を省略すると新規作成（title 必須）、" +
-					"指定するとその記事を更新し、省略した項目は現在の値を保ちます。スラッグは省略するとタイトルから自動生成し、重複すると連番を付けます。" +
-					"カテゴリを省略した新規作成は最初のカテゴリになります。kind に page を指定すると固定ページ（/スラッグ で公開し、新着一覧・RSS には出ない）になります。" +
-					"固定ページは parent_slug（または parent_id）で親の固定ページの下に置け、sort_order で同じ親の中での並び順（小さいほど先）を決められます。" +
-					"親を持てるのは固定ページだけで、自分自身や自分の子孫は親にできません。parent_id に空文字を指定すると親から外して最上位に戻します。" +
-					"下書き（draft）はタイトル・本文・抜粋も含めてそのまま保存します（管理画面と同じく、他の執筆者の下書きも対象）。保存のたびに版（リビジョン）が記録され、人が版の履歴から戻せます。" +
-					"公開中・予約中・校閲待ちの記事では、タイトル・本文・抜粋・アイキャッチ画像の変更を記事をすぐには変えずに「変更案」として預かり（needs_confirmation: true）、" +
-					s.proposalReviewNote() +
-					"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります（変えたい項目はまとめて1回で送ってください）。" +
-					"公開中・予約中・校閲待ちの記事のスラッグ・カテゴリ・親・種類・並び順・言語は変えられません（URL や置き場所が変わるため）。" +
-					"他のユーザーが管理画面で編集中・PC の SORUS で編集中の記事は更新できません。この道具では公開しません。",
+				Name:        "cms_save_draft",
+				Title:       "下書き保存",
+				Description: s.saveDraftDescription(false),
 				InputSchema: objectSchema(map[string]any{
 					"article_id":           stringProp("更新する下書きの ID。省略すると新規作成"),
 					"title":                stringProp("タイトル（新規作成では必須）"),
@@ -173,7 +166,8 @@ func (s *Server) newTools() []*tool {
 				}),
 				Annotations: &toolAnnotations{Title: "下書き保存"},
 			},
-			run: s.toolSaveDraft,
+			describe: s.saveDraftDescription,
+			run:      s.toolSaveDraft,
 		},
 		{
 			info: toolInfo{
@@ -303,23 +297,52 @@ func integerProp(desc string, lo, hi int) map[string]any {
 	return p
 }
 
-// proposalReviewNote は変更案を人がどこで確かめるかの、道具の説明の1文。PC の SORUS では編集画面（confirm_url）、管理画面の無い
-// 公開サーバー（PublicOnly。confirm_url を返さない）では PC の SORUS の「届いた原稿」へ案内する。
-func (s *Server) proposalReviewNote() string {
+// proposalReviewNote は変更案を人がどこで確かめるかの、道具の説明と変更案を預かったときの案内に入れる文。PC の SORUS では
+// 編集画面（confirm_url）、管理画面の無い公開サーバー（PublicOnly。confirm_url を返さず、cms_apply_proposal も出さない）では
+// PC の SORUS の「届いた原稿」へ案内する。applyOn は管理者が cms_apply_proposal をオンにしているかで、オンなら利用者が確かめた上で
+// AI アプリから反映できることも伝える（オフなら AI アプリの側では反映できないと伝える）。
+func (s *Server) proposalReviewNote(applyOn bool) string {
 	if s.cfg.PublicOnly {
-		return "人が PC の SORUS の「届いた原稿」で差分を確かめて取り込むまで、記事は変わりません。利用者に、PC の SORUS の「届いた原稿」で確認するよう伝えてください。"
+		return "人が PC の SORUS の「届いた原稿」で差分を確かめて取り込むまで、記事は変わりません（AI アプリの側で承認しても反映されません）。" +
+			"利用者に、PC の SORUS の「届いた原稿」で確認するよう伝えてください。"
 	}
-	return "SORUS の編集画面で人が差分を確かめて保存するまで、記事は変わりません。返された confirm_url を利用者に伝えてください。"
+	if applyOn {
+		return "SORUS の編集画面（confirm_url）で人が差分を確かめ、編集欄に反映して保存したときに記事に入ります。" +
+			"利用者が差分を確かめて反映を頼んだときは、編集者・管理者の接続なら cms_apply_proposal で反映することもできます。" +
+			"利用者に confirm_url を伝えて、差分を確かめてもらってください。"
+	}
+	return "SORUS の編集画面（confirm_url）で人が差分を確かめ、編集欄に反映して保存したときに記事に入ります。" +
+		"AI アプリの側で承認しても反映されません。利用者に confirm_url を開いて確認するよう伝えてください。"
+}
+
+// saveDraftDescription は cms_save_draft の説明（applyOn は proposalReviewNote と同じ）。
+func (s *Server) saveDraftDescription(applyOn bool) string {
+	return "記事を新規作成、または既存の記事を更新します。article_id を省略すると新規作成（title 必須）、" +
+		"指定するとその記事を更新し、省略した項目は現在の値を保ちます。スラッグは省略するとタイトルから自動生成し、重複すると連番を付けます。" +
+		"カテゴリを省略した新規作成は最初のカテゴリになります。kind に page を指定すると固定ページ（/スラッグ で公開し、新着一覧・RSS には出ない）になります。" +
+		"固定ページは parent_slug（または parent_id）で親の固定ページの下に置け、sort_order で同じ親の中での並び順（小さいほど先）を決められます。" +
+		"親を持てるのは固定ページだけで、自分自身や自分の子孫は親にできません。parent_id に空文字を指定すると親から外して最上位に戻します。" +
+		"下書き（draft）はタイトル・本文・抜粋も含めてそのまま保存します（管理画面と同じく、他の執筆者の下書きも対象）。保存のたびに版（リビジョン）が記録され、人が版の履歴から戻せます。" +
+		"公開中・予約中・校閲待ちの記事では、タイトル・本文・抜粋・アイキャッチ画像の変更を記事をすぐには変えずに「変更案」として預かり（needs_confirmation: true）、" +
+		s.proposalReviewNote(applyOn) +
+		"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります（変えたい項目はまとめて1回で送ってください）。" +
+		"公開中・予約中・校閲待ちの記事のスラッグ・カテゴリ・親・種類・並び順・言語は変えられません（URL や置き場所が変わるため）。" +
+		"他のユーザーが管理画面で編集中・PC の SORUS で編集中の記事は更新できません。この道具では公開しません。"
 }
 
 // listTools は AI アプリに見せるツールを返す。読者に見える状態を変えるツールは、管理者がオンにしたものだけを出す
 // （reader_actions.go）。
 func (s *Server) listTools(ctx context.Context) listToolsResult {
 	on := s.enabledReaderActions(ctx)
+	applyOn := offered(applyProposalTool, on)
 	out := make([]toolInfo, 0, len(s.tools))
 	for _, t := range s.tools {
 		if offered(t.info.Name, on) {
-			out = append(out, t.info)
+			info := t.info
+			if t.describe != nil {
+				info.Description = t.describe(applyOn)
+			}
+			out = append(out, info)
 		}
 	}
 	return listToolsResult{Tools: out}
@@ -476,12 +499,13 @@ func (r *articleRow) viewSchedule(now time.Time) {
 const updatedOrder = `julianday(a.updated_at) DESC, a.id`
 
 // queryArticles は conds（AND で結ぶ条件、articles の別名 a）に一致する記事を更新日時の新しい順に返す。
-func (s *Server) queryArticles(ctx context.Context, conds []string, args []any, limit, offset int) ([]articleRow, error) {
-	return s.queryArticlesOrdered(ctx, conds, args, updatedOrder, limit, offset)
+func (s *Server) queryArticles(ctx context.Context, user *auth.User, conds []string, args []any, limit, offset int) ([]articleRow, error) {
+	return s.queryArticlesOrdered(ctx, user, conds, args, updatedOrder, limit, offset)
 }
 
-// queryArticlesOrdered は queryArticles を order（ORDER BY 句。定数だけを渡すこと）の順で返す。
-func (s *Server) queryArticlesOrdered(ctx context.Context, conds []string, args []any, order string, limit, offset int) ([]articleRow, error) {
+// queryArticlesOrdered は queryArticles を order（ORDER BY 句。定数だけを渡すこと）の順で返す。確認待ちの変更案の有無
+// （has_pending_proposal）は執筆チームの user にだけ付ける（attachPendingProposals）。
+func (s *Server) queryArticlesOrdered(ctx context.Context, user *auth.User, conds []string, args []any, order string, limit, offset int) ([]articleRow, error) {
 	where := ""
 	if len(conds) > 0 {
 		where = "WHERE " + strings.Join(conds, " AND ")
@@ -506,15 +530,15 @@ func (s *Server) queryArticlesOrdered(ctx context.Context, conds []string, args 
 	for i := range rows {
 		rows[i].viewSchedule(now)
 	}
-	if err := s.attachPendingProposals(ctx, rows); err != nil {
+	if err := s.attachPendingProposals(ctx, user, rows); err != nil {
 		return nil, err
 	}
 	return rows, nil
 }
 
-// articleRowByID は記事 id のメタデータを返す。
-func (s *Server) articleRowByID(ctx context.Context, id string) (articleRow, error) {
-	rows, err := s.queryArticles(ctx, []string{"a.id = ?"}, []any{id}, 1, 0)
+// articleRowByID は記事 id のメタデータを返す（user は確認待ちの変更案の有無を返すかを決める。queryArticlesOrdered）。
+func (s *Server) articleRowByID(ctx context.Context, user *auth.User, id string) (articleRow, error) {
+	rows, err := s.queryArticles(ctx, user, []string{"a.id = ?"}, []any{id}, 1, 0)
 	if err != nil {
 		return articleRow{}, err
 	}
@@ -626,9 +650,9 @@ func (s *Server) toolListArticles(ctx context.Context, user *auth.User, raw json
 				return listArticlesResult{Articles: []articleRow{}, Limit: args.Limit, Offset: args.Offset}, nil
 			}
 		} else if *args.HasProposal {
-			conds, condArgs = append(conds, proposalExistsSQL), append(condArgs, ProposalKeyPrefix)
+			conds, condArgs = append(conds, ProposalExistsCond), append(condArgs, ProposalKeyPrefix)
 		} else {
-			conds, condArgs = append(conds, "NOT "+proposalExistsSQL), append(condArgs, ProposalKeyPrefix)
+			conds, condArgs = append(conds, "NOT "+ProposalExistsCond), append(condArgs, ProposalKeyPrefix)
 		}
 	}
 	catID, err := s.resolveCategory(ctx, args.CategoryID, args.Category)
@@ -656,13 +680,8 @@ func (s *Server) toolListArticles(ctx context.Context, user *auth.User, raw json
 	if err := s.db.GetContext(ctx, &res.Total, `SELECT COUNT(*) FROM articles a WHERE `+strings.Join(conds, " AND "), condArgs...); err != nil {
 		return nil, fmt.Errorf("count articles: %w", err)
 	}
-	if res.Articles, err = s.queryArticlesOrdered(ctx, conds, condArgs, order, args.Limit, args.Offset); err != nil {
+	if res.Articles, err = s.queryArticlesOrdered(ctx, user, conds, condArgs, order, args.Limit, args.Offset); err != nil {
 		return nil, err
-	}
-	if !inTeam(user) {
-		for i := range res.Articles {
-			res.Articles[i].HasPendingProposal = false
-		}
 	}
 	if next := args.Offset + len(res.Articles); next < res.Total {
 		res.NextOffset = &next
@@ -724,7 +743,7 @@ func (s *Server) toolGetArticle(ctx context.Context, user *auth.User, raw json.R
 	if err != nil {
 		return nil, err
 	}
-	row, err := s.articleRowByID(ctx, a.ID)
+	row, err := s.articleRowByID(ctx, user, a.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -788,8 +807,6 @@ func (s *Server) toolGetArticle(ctx context.Context, user *auth.User, raw json.R
 		if d.PendingProposal, err = s.pendingProposal(ctx, a.ID); err != nil {
 			return nil, err
 		}
-	} else {
-		d.HasPendingProposal = false
 	}
 	return d, nil
 }
@@ -974,7 +991,7 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 	}
 	s.changed(ctx, a.ID)
 
-	row, err := s.articleRowByID(ctx, a.ID)
+	row, err := s.articleRowByID(ctx, user, a.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1130,7 +1147,7 @@ func (s *Server) proposeEdit(ctx context.Context, user *auth.User, a *article.Ar
 			return nil, err
 		}
 	}
-	row, err := s.articleRowByID(ctx, a.ID)
+	row, err := s.articleRowByID(ctx, user, a.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1144,7 +1161,7 @@ func (s *Server) proposeEdit(ctx context.Context, user *auth.User, a *article.Ar
 		return nil, err
 	}
 	lead := stateLabel(state) + "の記事のため、記事も読者の見え方もまだ変えていません。タイトル・本文・抜粋・アイキャッチ画像の変更を変更案として預かりました。"
-	msg := s.proposalMessage(lead, summary)
+	msg := s.proposalMessage(ctx, lead, summary)
 	if (state == article.StatusPublished || state == article.StatusScheduled) && !canSeeAll(user) {
 		msg += "公開中・予約中の記事の変更案を反映できるのは、編集者・管理者です。"
 	}
@@ -1441,7 +1458,7 @@ func (s *Server) toolSubmitForReview(ctx context.Context, user *auth.User, raw j
 	}
 	s.changed(ctx, id)
 
-	row, err := s.articleRowByID(ctx, id)
+	row, err := s.articleRowByID(ctx, user, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1827,7 +1844,7 @@ func (s *Server) listResources(ctx context.Context, user *auth.User, cursor stri
 	if cond, a := s.visibilityCond(user); cond != "" {
 		conds, args = append(conds, cond), append(args, a...)
 	}
-	rows, err := s.queryArticles(ctx, conds, args, resourcesPageSize+1, offset)
+	rows, err := s.queryArticles(ctx, user, conds, args, resourcesPageSize+1, offset)
 	if err != nil {
 		s.logger.Printf("mcp: resources/list: %v", err)
 		return nil, newError(CodeInternalError, "internal error")
@@ -1876,7 +1893,7 @@ func (s *Server) readResource(ctx context.Context, user *auth.User, uri string) 
 	if err != nil {
 		return nil, internal(err)
 	}
-	row, err := s.articleRowByID(ctx, id)
+	row, err := s.articleRowByID(ctx, user, id)
 	if err != nil {
 		return nil, internal(err)
 	}

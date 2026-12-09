@@ -73,11 +73,11 @@ func TestProposalBulkDiscardUIAndFlow(t *testing.T) {
 
 	// Partial selection: discard 2 of 3 proposals without JS (pure POST form submission).
 	res := ed.postForm("/admin/proposals/discard-bulk", url.Values{
-		"article_ids":          {id1, id2},
-		"proposal_id_" + id1:   {"propid1"},
-		"proposal_id_" + id2:   {"propid2"},
-		"return_kind":          {"post"},
-		"return_status":        {"published"},
+		"article_ids":        {id1, id2},
+		"proposal_id_" + id1: {"propid1"},
+		"proposal_id_" + id2: {"propid2"},
+		"return_kind":        {"post"},
+		"return_status":      {"published"},
 	})
 	loc := expectRedirect(t, res, "/admin/articles?proposals=1&status=published&flash=proposals_discarded_bulk&discarded=2")
 	afterTwo := ed.get(loc)
@@ -135,7 +135,7 @@ func TestProposalBulkDiscardEnglishRendering(t *testing.T) {
 		"Discard selected proposals",
 		"Review first proposal diff",
 		"{n} selected",
-		"Select all displayed proposals",
+		"Select all proposals you can discard",
 	)
 	expectNoJapanese(t, "english proposal list", stripKnownNonEN(list.Body))
 
@@ -264,13 +264,13 @@ func TestProposalBulkDiscardPermissions(t *testing.T) {
 	seedProposalRow(t, env.db, mcp.Proposal{ID: "pb1", ArticleID: otherDraft, ProposedBy: studentB.ID, CreatedAt: now, Changes: mcp.ProposalChanges{Title: newTitle("T3")}})
 	seedProposalRow(t, env.db, mcp.Proposal{ID: "pb2", ArticleID: otherPub, ProposedBy: studentB.ID, CreatedAt: now, Changes: mcp.ProposalChanges{Title: newTitle("T4")}})
 
-	// Unauthenticated user cannot post to bulk discard, and RoleReader is denied by canDiscardProposal.
+	// Unauthenticated user cannot post to bulk discard, and RoleReader is denied by mcp.CanDiscardProposal.
 	anon := env.newClient()
 	expectStatus(t, anon.postRaw("/admin/proposals/discard-bulk", url.Values{"article_ids": {ownPropOnPub}}), http.StatusForbidden)
 	if loadProposal(t, env.db, ownPropOnPub) == nil {
 		t.Fatal("unauthenticated client discarded proposal")
 	}
-	if canDiscardProposal(&auth.User{ID: "r1", Role: auth.RoleReader}, "r1", article.StatusDraft, &mcp.Proposal{ID: "p", ProposedBy: "r1"}) {
+	if mcp.CanDiscardProposal(&auth.User{ID: "r1", Role: auth.RoleReader}, &article.Article{AuthorID: "r1", Status: article.StatusDraft}, &mcp.Proposal{ID: "p", ProposedBy: "r1"}) {
 		t.Fatal("reader should not be allowed to discard proposals")
 	}
 
