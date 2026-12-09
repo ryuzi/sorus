@@ -51,8 +51,8 @@ type Claims struct {
 	ExpiresAt int64  `json:"exp"`
 	IssuedAt  int64  `json:"iat"`
 	// ID はトークンを1つずつ見分ける ID（jti、32桁の16進数）。公開サーバーはこの ID で発行の記録と取り消しを管理する。
-	// ID を持たない古い形式のトークンも有効だが、個別には取り消せない。
-	ID string `json:"jti,omitempty"`
+	// 必須で、ID の無いトークンは形式の誤りとして拒否する。
+	ID string `json:"jti"`
 }
 
 // GenerateKeyPair は署名用の Ed25519 キーペアを crypto/rand で生成する。
@@ -170,8 +170,9 @@ func ValidTokenID(s string) bool {
 }
 
 // VerifyToken は tokenStr の形式・署名・有効期限を検証し、正当なら Claims を返す。
-// 形式異常は ErrMalformedToken、署名不一致は ErrInvalidSignature、
-// 期限切れは ErrTokenExpired、pubKey の長さ異常は ErrInvalidKey を返す。
+// 形式異常（トークン ID（jti）が無い・形式が違うものを含む）は ErrMalformedToken、署名不一致は ErrInvalidSignature、
+// 期限切れは ErrTokenExpired、pubKey の長さ異常は ErrInvalidKey を返す。期限切れは jti より先に判定する
+// （期限切れのトークンには、ID の有無にかかわらず「期限切れ」と伝える）。
 func VerifyToken(pubKey ed25519.PublicKey, tokenStr string) (*Claims, error) {
 	return verifyTokenAt(pubKey, tokenStr, time.Now())
 }
@@ -221,12 +222,12 @@ func verifyTokenAt(pubKey ed25519.PublicKey, tokenStr string, now time.Time) (*C
 	if strings.TrimSpace(claims.Subject) == "" || !isValidRole(claims.Role) || claims.ExpiresAt <= 0 {
 		return nil, ErrMalformedToken
 	}
-	// jti は省略可（古い形式のトークン）。あるときは発行の記録と照合できる形式に限る。
-	if claims.ID != "" && !ValidTokenID(claims.ID) {
-		return nil, ErrMalformedToken
-	}
 	if now.Unix() >= claims.ExpiresAt {
 		return nil, ErrTokenExpired
+	}
+	// jti は発行の記録と照合し、個別に取り消すために必須。
+	if !ValidTokenID(claims.ID) {
+		return nil, ErrMalformedToken
 	}
 	return &claims, nil
 }

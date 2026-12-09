@@ -7,7 +7,7 @@ import (
 )
 
 func TestCookieNamesFor(t *testing.T) {
-	// 1つ目のサイトとサーバーモードは今までの名前のまま（ログイン中の人をログアウトさせない）。
+	// siteKey が空（サーバーモードと1つ目のサイト）は基本の名前、空でなければ末尾に _<siteKey> を付ける。
 	if got, want := CookieNamesFor(""), (CookieNames{Session: "cms_session", CSRF: "cms_csrf", Lang: "sorus_lang"}); got != want {
 		t.Errorf(`CookieNamesFor("") = %+v, want %+v`, got, want)
 	}

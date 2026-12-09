@@ -167,7 +167,8 @@ func (a *archive) inspect() error {
 		return fmt.Errorf("%w: uploads (%d files, %d bytes) do not match %s (%d files, %d bytes)", ErrInvalidArchive,
 			uploadFiles, uploadBytes, ManifestName, m.Uploads.FileCount, m.Uploads.TotalSize)
 	}
-	// 添付資料は形式のバージョン2から。バージョン1のアーカイブ（添付資料を含まない）はそのまま受け付ける。
+	// 添付資料は形式のバージョン2から。バージョン1のアーカイブ（添付資料を含まない）と、添付資料を含めずに作った
+	// バージョン2のアーカイブは manifest.json に attachments が無く、そのまま受け付ける。
 	switch {
 	case m.Attachments == nil && hasAttachments:
 		return fmt.Errorf("%w: attachments are not listed in %s", ErrInvalidArchive, ManifestName)
@@ -186,8 +187,8 @@ type RestoreTargets struct {
 	DBPath string
 	// UploadDir はアップロード画像のディレクトリ（必須）。
 	UploadDir string
-	// AttachmentDir は添付資料のディレクトリ。空、またはアーカイブに添付資料が無い（形式のバージョン1）ときは
-	// 添付資料のディレクトリには触れない。
+	// AttachmentDir は添付資料のディレクトリ。空、またはアーカイブに添付資料が無い（manifest.json に attachments が無い）
+	// ときは添付資料のディレクトリには触れない。
 	AttachmentDir string
 }
 

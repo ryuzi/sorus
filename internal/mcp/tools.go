@@ -1129,7 +1129,7 @@ func checkHierarchy(a *article.Article, args saveDraftArgs) error {
 // 案にできるのはタイトル・本文・抜粋だけで、URL や置き場所が変わる項目（スラッグ・カテゴリ・親・種類・並び順など）の変更は断る。
 // 読者の見え方は、人が SORUS の編集画面で差分を確かめて保存するまで変わらない（反映できるのはその記事を保存できる人）。
 func (s *Server) proposeEdit(ctx context.Context, user *auth.User, a *article.Article, args saveDraftArgs, catID int64) (any, error) {
-	if err := s.checkWritable(user, a, checkProposable(s.cfg.PublicOnly)); err != nil {
+	if err := s.checkWritable(user, a, checkProposable); err != nil {
 		return nil, err
 	}
 	state := article.ViewStatus(a, s.now())

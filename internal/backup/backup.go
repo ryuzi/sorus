@@ -8,7 +8,7 @@
 //	                （ログインセッションは除く）
 //	uploads/...     アップロード画像のディレクトリ（UPLOAD_DIR）の中身
 //	attachments/... 添付資料のディレクトリ（ATTACHMENT_DIR）の中身。形式のバージョン2から。添付資料を含めずに
-//	                作ったアーカイブ（Create）は、以前の sorus でも復元できるようバージョン1のまま作る
+//	                作ったアーカイブ（Create）には無く、復元しても添付資料はそのまま残す
 //
 // 復元では、展開の前にすべてのエントリ名を検査し、展開先のディレクトリの外へ書き出させるエントリ
 // （Zip Slip）、シンボリックリンク、想定外のエントリを含むアーカイブを拒否する。
@@ -38,11 +38,9 @@ import (
 const (
 	// FormatName は manifest.json の format に記録する、sorus の完全バックアップであることを示す名前。
 	FormatName = "sorus-backup"
-	// FormatVersion はこのパッケージが作成するアーカイブ形式の最新のバージョン（添付資料を含む）。
-	// 復元はこれ以下のバージョンを受け付ける。
+	// FormatVersion はこのパッケージが作成するアーカイブ形式のバージョン。添付資料の有無にかかわらず常にこれで作る。
+	// 復元はこれ以下のバージョンを受け付ける（バージョン1は添付資料を含まない、以前に作られたアーカイブ）。
 	FormatVersion = 2
-	// formatVersionNoAttachments は添付資料を含めないアーカイブの形式のバージョン。
-	formatVersionNoAttachments = 1
 
 	// ManifestName・DatabaseName・UploadsDir・AttachmentsDir はアーカイブ内のエントリ名。
 	ManifestName   = "manifest.json"
@@ -94,7 +92,7 @@ type Manifest struct {
 	SchemaVersion int          `json:"schema_version"`
 	Database      DatabaseInfo `json:"database"`
 	Uploads       UploadsInfo  `json:"uploads"`
-	// Attachments は添付資料の情報。形式のバージョン1のアーカイブには無い。
+	// Attachments は添付資料の情報。添付資料を含めずに作ったアーカイブと、形式のバージョン1のアーカイブには無い。
 	Attachments *UploadsInfo `json:"attachments,omitempty"`
 }
 
@@ -121,7 +119,7 @@ func FileName(t time.Time) string {
 type CreateOptions struct {
 	// UploadDir はアップロード画像のディレクトリ（必須）。
 	UploadDir string
-	// AttachmentDir は添付資料のディレクトリ。空なら添付資料を含めず、形式のバージョン1のアーカイブを作る。
+	// AttachmentDir は添付資料のディレクトリ。空なら添付資料を含めない（manifest.json に attachments を書かない）。
 	AttachmentDir string
 	// WorkDir は DB の一時的な複製を置くディレクトリ。空なら destZipPath と同じディレクトリを使う。
 	// クラウドの同期フォルダに保存するときは、ログインセッションを消す前の複製を同期させないよう、
@@ -252,12 +250,12 @@ func removeSessions(path string) error {
 }
 
 // writeArchive は DB のスナップショット snapshot と uploadDir の中身、manifest.json を Zip として w に書く。
-// attachmentDir が空でなければ、その中身も attachments/ として加え、形式のバージョン2にする。
+// attachmentDir が空でなければ、その中身も attachments/ として加える。
 func writeArchive(w io.Writer, snapshot, uploadDir, attachmentDir string, schemaVersion int) error {
 	zw := zip.NewWriter(w)
 	m := Manifest{
 		Format:        FormatName,
-		FormatVersion: formatVersionNoAttachments,
+		FormatVersion: FormatVersion,
 		CreatedAt:     time.Now().UTC().Truncate(time.Second),
 		AppVersion:    appVersion(),
 		SchemaVersion: schemaVersion,
@@ -277,7 +275,6 @@ func writeArchive(w io.Writer, snapshot, uploadDir, attachmentDir string, schema
 		if err != nil {
 			return fmt.Errorf("archive attachments: %w", err)
 		}
-		m.FormatVersion = FormatVersion
 		m.Attachments = &info
 	}
 

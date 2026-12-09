@@ -272,7 +272,7 @@ func equalInts(a, b []int) bool {
 	return true
 }
 
-// benchVectors は 768 次元（text-embedding-004）のランダムなベクトルを n 件作る。
+// benchVectors は 768 次元（DefaultGeminiDimensions）のランダムなベクトルを n 件作る。
 func benchVectors(n int) ([]float32, [][]float32) {
 	r := rand.New(rand.NewSource(1))
 	vectors := make([][]float32, n)

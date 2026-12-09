@@ -607,8 +607,8 @@ func TestRunBackupRestore_Attachments(t *testing.T) {
 	}
 }
 
-// 添付資料を含まない以前の形式（バージョン1）のバックアップも sorus restore で戻せる。添付資料のディレクトリには触れない。
-func TestRunRestore_FormatV1(t *testing.T) {
+// 添付資料を含まないバックアップも sorus restore で戻せる。添付資料のディレクトリには触れない。
+func TestRunRestore_WithoutAttachments(t *testing.T) {
 	dbPath := setupBackupSource(t)
 	dir := filepath.Dir(dbPath)
 	uploadDir := filepath.Join(dir, "uploads")
@@ -616,7 +616,7 @@ func TestRunRestore_FormatV1(t *testing.T) {
 	t.Setenv("UPLOAD_DIR", uploadDir)
 	writeTestFile(t, filepath.Join(uploadDir, "photo.webp"), "photo")
 	writeTestFile(t, filepath.Join(attachDir, "paper.pdf"), "paper")
-	zipPath := filepath.Join(t.TempDir(), "v1.zip")
+	zipPath := filepath.Join(t.TempDir(), "no-attachments.zip")
 	db, err := database.Connect(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -626,8 +626,8 @@ func TestRunRestore_FormatV1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backup.Create: %v", err)
 	}
-	if m, err := backup.ReadManifest(zipPath); err != nil || m.FormatVersion != 1 {
-		t.Fatalf("manifest = %+v (%v), want format v1", m, err)
+	if m, err := backup.ReadManifest(zipPath); err != nil || m.FormatVersion != backup.FormatVersion || m.Attachments != nil {
+		t.Fatalf("manifest = %+v (%v), want the current format without attachments", m, err)
 	}
 	os.Remove(filepath.Join(uploadDir, "photo.webp"))
 
@@ -642,7 +642,7 @@ func TestRunRestore_FormatV1(t *testing.T) {
 		t.Errorf("paper.pdf = %q (%v), want untouched", data, err)
 	}
 	if prev, _ := filepath.Glob(attachDir + backup.PreRestoreInfix + "*"); len(prev) != 0 {
-		t.Errorf("attachment dir was swapped for a v1 backup: %v", prev)
+		t.Errorf("attachment dir was swapped for a backup without attachments: %v", prev)
 	}
 }
 

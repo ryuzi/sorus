@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -610,33 +611,44 @@ func TestSyncFromDBStoresLang(t *testing.T) {
 	}
 }
 
-func TestSearchLegacyIndexLangCompatibility(t *testing.T) {
+// 言語を指定した検索は、その言語の記事だけに一致する。言語未設定の記事は日本語として索引し、
+// 日本語・英語以外の言語の記事は日本語の検索に混ざらない。
+func TestSearchLangFilter(t *testing.T) {
 	x := newTestIndex(t)
-	// lang が未設定（旧インデックス・旧ドキュメント相当）の記事を登録
-	legacy := published("legacy-doc", "従来の日本語記事", "<p>以前作成された日本語の本文です</p>")
-	legacy.Lang = "" // 空文字
-	mustIndex(t, x, legacy)
-
-	enDoc := published("en-doc", "English Research", "<p>English paper content</p>")
-	enDoc.Lang = "en"
-	mustIndex(t, x, enDoc)
-
-	// lang="ja" で検索したとき、lang 未設定の旧記事も一致すること
-	resJa, err := x.Search("日本語", 1, 10, "ja")
-	if err != nil {
-		t.Fatalf("Search ja: %v", err)
-	}
-	if len(resJa.Hits) != 1 || resJa.Hits[0].ID != "legacy-doc" {
-		t.Fatalf("legacy document should match ja search: hits=%+v", resJa.Hits)
+	unset := published("unset-doc", "言語未設定の研究", "<p>共通語 本文</p>")
+	unset.Lang = ""
+	mustIndex(t, x, unset)
+	for _, lang := range []string{"ja", "en", "fr"} {
+		a := published(lang+"-doc", lang+" research", "<p>共通語 本文</p>")
+		a.Lang = lang
+		mustIndex(t, x, a)
 	}
 
-	// lang="en" では旧日本語記事は一致しないこと
-	resEn, err := x.Search("日本語", 1, 10, "en")
-	if err != nil {
-		t.Fatalf("Search en: %v", err)
-	}
-	if len(resEn.Hits) != 0 {
-		t.Fatalf("legacy ja document should NOT match en search: hits=%+v", resEn.Hits)
+	for _, tc := range []struct {
+		lang string
+		want []string
+	}{
+		{"ja", []string{"ja-doc", "unset-doc"}},
+		{"JA", []string{"ja-doc", "unset-doc"}},
+		{"en", []string{"en-doc"}},
+		{"fr", []string{"fr-doc"}},
+		{"", []string{"en-doc", "fr-doc", "ja-doc", "unset-doc"}},
+	} {
+		res, err := x.Search("共通語", 1, 10, tc.lang)
+		if err != nil {
+			t.Fatalf("Search(%q): %v", tc.lang, err)
+		}
+		var got []string
+		for _, h := range res.Hits {
+			got = append(got, h.ID)
+			if h.ID == "unset-doc" && h.Lang != "ja" {
+				t.Errorf("lang of the article without a language = %q, want ja", h.Lang)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("Search(%q) hits = %v, want %v", tc.lang, got, tc.want)
+		}
 	}
 }
 
