@@ -22,6 +22,7 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/database"
 	"sorus/internal/image"
 	"sorus/internal/markdown"
 	"sorus/internal/search"
@@ -384,15 +385,11 @@ func (im *Importer) write(ctx context.Context, exp *Export, items []*pending, su
 		return nil, fmt.Errorf("importer: acquire conn: %w", err)
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	dbtx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
 		return nil, fmt.Errorf("importer: begin: %w", err)
 	}
-	done := false
-	defer func() {
-		if !done {
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-		}
-	}()
+	defer dbtx.Rollback()
 
 	tx := &txWriter{conn: conn, ctx: ctx, exp: exp, sum: sum, users: map[string]userRef{}, categories: map[string]categoryRef{},
 		warnf: func(format string, args ...any) { im.warnf(sum, format, args...) }, reserved: im.opts.ReservedPageSlug}
@@ -424,10 +421,9 @@ func (im *Importer) write(ctx context.Context, exp *Export, items []*pending, su
 	if im.opts.DryRun {
 		return created, nil // defer でロールバックする
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+	if err := dbtx.Commit(); err != nil {
 		return nil, fmt.Errorf("importer: commit: %w", err)
 	}
-	done = true
 	return created, nil
 }
 

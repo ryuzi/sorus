@@ -39,7 +39,7 @@
     form.action = form.getAttribute(preview ? 'data-preview-action' : 'data-run-action');
     submit.textContent = form.getAttribute(preview ? 'data-label-preview' : 'data-label-run');
     if (preview) form.removeAttribute('data-confirm');
-    else form.setAttribute('data-confirm', form.getAttribute('data-confirm-run'));
+    else form.setAttribute('data-confirm', form.getAttribute('data-confirm-template'));
   }
 
   function check() {

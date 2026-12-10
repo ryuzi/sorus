@@ -122,16 +122,16 @@ func (s *Server) mediaTools() []*tool {
 }
 
 // teamOnly は user が執筆チーム（執筆者・編集者・管理者）でなければ message の toolError を返す。
-func teamOnly(user *auth.User, message string) error {
+func teamOnly(user *auth.User, key string) error {
 	if user == nil || !inTeam(user) {
-		return toolErrKey("mcp_err_086", message)
+		return toolErrKey(key)
 	}
 	return nil
 }
 
 func (s *Server) toolUploadMedia(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
 	// 管理画面のアップロードと同じく執筆チームだけ。
-	if err := teamOnly(user, "画像を登録する権限がありません（執筆者・編集者・管理者のみ）"); err != nil {
+	if err := teamOnly(user, "mcp_err_172"); err != nil {
 		return nil, err
 	}
 	if s.cfg.UploadMedia == nil || s.cfg.MaxMediaBytes <= 0 {
@@ -149,7 +149,7 @@ func (s *Server) toolUploadMedia(ctx context.Context, user *auth.User, raw json.
 	if args.Tags != nil {
 		return nil, errMediaTags()
 	}
-	file, err := readFile(ctx, args.fileArgs, s.cfg.MaxMediaBytes, "画像")
+	file, err := readFile(ctx, args.fileArgs, s.cfg.MaxMediaBytes, "mcp_term_image")
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +166,7 @@ func (s *Server) toolUploadMedia(ctx context.Context, user *auth.User, raw json.
 }
 
 func (s *Server) toolUpdateMedia(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := teamOnly(user, "画像の説明を変える権限がありません（執筆者・編集者・管理者のみ）"); err != nil {
+	if err := teamOnly(user, "mcp_err_173"); err != nil {
 		return nil, err
 	}
 	if s.cfg.UpdateMedia == nil {
@@ -197,7 +197,7 @@ func (s *Server) toolUpdateMedia(ctx context.Context, user *auth.User, raw json.
 		return nil, err
 	}
 	normalizeMediaItem(&item)
-	return updateMediaResult{MediaItem: item, Message: "画像の説明を保存しました"}, nil
+	return updateMediaResult{MediaItem: item, Message: tr(ctx, "mcp_msg_media_updated")}, nil
 }
 
 func normalizeMediaItem(it *MediaItem) {

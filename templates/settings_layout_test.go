@@ -265,7 +265,7 @@ func TestRemotePushBannerInLayoutOnly(t *testing.T) {
 	expectAll(t, "layout.html", layout,
 		`{{if and .RemoteCanPushSettings (gt (len .RemoteDirty) 0)}}`,
 		`id="remote-dirty-banner"`,
-		`id="remote-push-settings" data-confirm-message="{{.RemotePushConfirm}}"`,
+		`id="remote-push-settings" data-confirm="{{.RemotePushConfirm}}" data-confirm-ok="{{$.T "remote_push_settings"}}"`,
 		`id="remote-push-result"`,
 		`eq $k "general"`, `eq $k "theme"`, `eq $k "structure"`,
 		`js/remote_sync.js`,

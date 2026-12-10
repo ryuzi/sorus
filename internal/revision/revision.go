@@ -15,6 +15,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"sorus/internal/article"
+	"sorus/internal/database"
 )
 
 // MaxRevisions は記事ごとに保持するリビジョンの上限。超えた分は古い順に削除する。
@@ -197,24 +198,18 @@ func (s *Service) withWriteTx(ctx context.Context, fn func(conn *sqlx.Conn, now 
 	}
 	defer conn.Close()
 
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	tx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			// ctx がキャンセル済みでも確実に巻き戻し、トランザクションを開いたまま接続をプールに返さない。
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-		}
-	}()
+	defer tx.Rollback()
 
 	if err := fn(conn, s.now().UTC()); err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
-	committed = true
 	return nil
 }
 

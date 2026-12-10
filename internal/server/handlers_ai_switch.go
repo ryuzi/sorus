@@ -31,8 +31,7 @@ const (
 func init() {
 	// AI 機能が OFF のサイトで、パスワード変更の通知（user_password_updated）の代わりに出す、AI アプリ（MCP）に触れない
 	// 通知（renderPage）。
-	flashMessages[flashPasswordUpdatedNoAI] = "パスワードを変えました。その人はログアウトされました"
-	flashKeys[flashPasswordUpdatedNoAI] = flashPasswordUpdatedNoAI
+	registerFlash(flashPasswordUpdatedNoAI)
 }
 
 // flashPasswordUpdatedNoAI は AI 機能が OFF のサイトで出す、パスワード変更の通知のキー。

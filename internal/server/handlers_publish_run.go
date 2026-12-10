@@ -23,13 +23,13 @@ import (
 
 func (s *Server) mcpPublishSite(ctx context.Context, purge bool, wait time.Duration) (mcp.PublishResult, error) {
 	if s.cfg.PublicOnly {
-		return mcp.PublishResult{}, mcp.ToolErrorf("このサーバーでは公開先への反映を実行できません")
+		return mcp.PublishResult{}, mcp.NewToolError(i18n.Translate(mcp.RequestLang(ctx), "publish_mcp_err_public_only"))
 	}
 	st := s.publishState()
 	st.mu.Lock()
 	if st.running {
 		st.mu.Unlock()
-		return mcp.PublishResult{}, mcp.ToolErrorf("サイトへの反映が進行中です。進捗や完了結果は cms_get_publish_status で確認できます")
+		return mcp.PublishResult{}, mcp.NewToolError(i18n.Translate(mcp.RequestLang(ctx), "publish_mcp_err_running"))
 	}
 	st.running, st.phase, st.progress, st.startedAt = true, publishPhaseConnect, publish.Progress{}, s.now()
 	st.mu.Unlock()
@@ -80,17 +80,18 @@ func (s *Server) mcpPublishSite(ctx context.Context, purge bool, wait time.Durat
 		wait = 30 * time.Second
 	}
 	var result completed
+	inProgress := mcp.PublishResult{Status: "in_progress", Message: i18n.Translate(mcp.RequestLang(ctx), "publish_mcp_in_progress")}
 	if wait == 0 {
-		return mcp.PublishResult{Status: "in_progress", Message: "反映処理をバックグラウンドで継続しています。進捗や完了結果は cms_get_publish_status で確認できます"}, nil
+		return inProgress, nil
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case result = <-done:
 	case <-timer.C:
-		return mcp.PublishResult{Status: "in_progress", Message: "反映処理をバックグラウンドで継続しています。進捗や完了結果は cms_get_publish_status で確認できます"}, nil
+		return inProgress, nil
 	case <-ctx.Done():
-		return mcp.PublishResult{Status: "in_progress", Message: "反映処理をバックグラウンドで継続しています。進捗や完了結果は cms_get_publish_status で確認できます"}, nil
+		return inProgress, nil
 	}
 	out := result.out
 	cfg := s.loadPublishConfig()
@@ -110,7 +111,7 @@ func (s *Server) mcpPublishSite(ctx context.Context, purge bool, wait time.Durat
 		status = "success"
 	}
 	if !out.OK {
-		return mcp.PublishResult{}, mcp.ToolErrorf("サイトへの反映に失敗しました: %s", firstNonEmpty(out.Error, out.Message))
+		return mcp.PublishResult{}, mcp.NewToolError(i18n.Translate(mcp.RequestLang(ctx), "publish_mcp_failed", firstNonEmpty(out.Error, out.Message)))
 	}
 	return mcp.PublishResult{Status: status, DestinationType: destination, Uploaded: out.Uploaded, Deleted: out.Deleted, Unchanged: out.Unchanged,
 		DurationMS: duration.Milliseconds(), CDNPurged: cdnPurged, Message: out.Message, Details: out.Details}, nil

@@ -163,7 +163,7 @@ type updateSiteStructureResult struct {
 
 func (s *Server) toolUpdateSiteStructure(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
 	// 管理画面の「サイト構成」と同じく管理者だけ（サイト全体の見た目と案内を変えるため）。
-	if err := adminOnly(user, "サイト構成を変更する権限がありません（管理者のみ）"); err != nil {
+	if err := adminOnly(user, "mcp_err_164"); err != nil {
 		return nil, err
 	}
 	if s.cfg.PublicOnly {
@@ -197,7 +197,7 @@ func (s *Server) toolUpdateSiteStructure(ctx context.Context, user *auth.User, r
 	}
 	return updateSiteStructureResult{
 		SiteStructure: saved, Updated: updated, Warnings: warnings,
-		Message: "サイト構成を保存しました（" + strings.Join(updated, "・") + "）",
+		Message: tr(ctx, "mcp_msg_site_structure_saved", strings.Join(updated, ", ")),
 	}, nil
 }
 

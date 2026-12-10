@@ -116,6 +116,7 @@ func SiteNameOf(db *sqlx.DB) (string, error) {
 //   - 予約投稿による自動の反映: 待っている反映を取り消す。ワーカーが止まるため、新しくは始まらない。すでに送っている
 //     反映（「サイトに反映」を押したものを含む）は止めない。
 //   - 自動バックアップ・新しい版の確認（デスクトップモード）: 止め、作っている途中の自動バックアップが終わるのを待つ。
+//   - 反映のあとの公開サイトの自動の確認: 取り消し（ネットワークの応答を待たない）、終わるのを待つ。
 //
 // 待つのは ctx が終わるまでで、終わったら ctx のエラーを返す（止める指示はそのまま残る）。画面と API はそのまま
 // 応答し続ける（止めるのは Shutdown）。止めているあいだにもう一度呼んでも何もしない。呼んだあとは、
@@ -130,6 +131,7 @@ func (s *Server) StopBackground(ctx context.Context) error {
 		return nil
 	}
 	s.bgStopped = true
+	s.stopHealth()
 	var err error
 	if s.stopScheduler != nil {
 		s.stopScheduler()
@@ -177,6 +179,7 @@ func (s *Server) ResumeBackground() {
 		return
 	}
 	s.bgStopped = false
+	s.healthCtx, s.stopHealth = context.WithCancel(context.Background())
 	// 止める前に動いていたワーカーだけを動かし直す（New で作ったサーバーでは必ず動いている）。
 	if s.scheduler != nil {
 		s.startScheduler()

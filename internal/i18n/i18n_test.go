@@ -34,6 +34,24 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
+// Accept-Language は、英語が日本語より先に挙がっていれば英語、それ以外（無い・日本語が先・ほかの言語だけ）は日本語。
+func TestFromAcceptLanguage(t *testing.T) {
+	for header, want := range map[string]Lang{
+		"":                           JA,
+		"en":                         EN,
+		"en-US,en;q=0.9":             EN,
+		"en-US,ja;q=0.8":             EN,
+		"ja,en-US;q=0.9":             JA,
+		"fr-FR,fr;q=0.9":             JA,
+		"fr-FR,en;q=0.8,ja;q=0.7":    EN,
+		"ja-JP,ja;q=0.9,en-US;q=0.8": JA,
+	} {
+		if got := FromAcceptLanguage(header); got != want {
+			t.Errorf("FromAcceptLanguage(%q) = %q, want %q", header, got, want)
+		}
+	}
+}
+
 func TestCatalogKeyParity(t *testing.T) {
 	jaMap := catalog[JA]
 	enMap := catalog[EN]

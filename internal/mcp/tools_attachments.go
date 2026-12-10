@@ -185,17 +185,17 @@ func (s *Server) toolAddAttachment(ctx context.Context, user *auth.User, raw jso
 	if err := s.checkWritable(user, a, checkEditable); err != nil {
 		return nil, err
 	}
-	file, err := readFile(ctx, args.fileArgs, s.cfg.MaxAttachmentBytes, "資料")
+	file, err := readFile(ctx, args.fileArgs, s.cfg.MaxAttachmentBytes, "mcp_term_file")
 	if err != nil {
 		return nil, err
 	}
-	att, err := withDraftLock(ctx, s, user, a.ID, "資料を添付", func(base ArticleVersion) (Attachment, error) {
+	att, err := withDraftLock(ctx, s, user, a.ID, "mcp_term_attach_file", func(base ArticleVersion) (Attachment, error) {
 		return s.cfg.AddAttachment(ctx, user, a.ID, base, file)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return addAttachmentResult{Attachment: att, Message: "資料を添付しました。本文からリンクするときは markdown をそのまま書いてください（記事が公開されると読者がダウンロードできます）"}, nil
+	return addAttachmentResult{Attachment: att, Message: tr(ctx, "mcp_msg_attachment_added")}, nil
 }
 
 func (s *Server) toolRemoveAttachment(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
@@ -217,7 +217,7 @@ func (s *Server) toolRemoveAttachment(ctx context.Context, user *auth.User, raw 
 	if err := s.checkAttachmentEditable(user, a); err != nil {
 		return nil, err
 	}
-	removed, err := withDraftLock(ctx, s, user, a.ID, "添付資料を削除", func(base ArticleVersion) (bool, error) {
+	removed, err := withDraftLock(ctx, s, user, a.ID, "mcp_term_remove_attachment", func(base ArticleVersion) (bool, error) {
 		return s.cfg.RemoveAttachment(ctx, a.ID, base, attID)
 	})
 	if err != nil {
@@ -226,14 +226,14 @@ func (s *Server) toolRemoveAttachment(ctx context.Context, user *auth.User, raw 
 	if !removed {
 		return nil, toolErrKey("mcp_err_085", attID)
 	}
-	return removeAttachmentResult{Removed: attID, Message: "添付資料を削除しました。本文にリンクを貼っていたら、cms_save_draft で外してください"}, nil
+	return removeAttachmentResult{Removed: attID, Message: tr(ctx, "mcp_msg_attachment_removed")}, nil
 }
 
 // withDraftLock は下書き id の編集ロックを獲得し、ロックの獲得までに下書きでなくなっていないかを読み直して確かめてから、
 // 読み直した版（base）を渡して fn を行う。権限・PC での編集中・他の人の編集中は guardWrite と同じ順で確かめる。
 // 編集ロックは利用者ごとで、同じ利用者の管理画面での公開は間にも通るため、fn は書き込みと同じトランザクションの中で記事が
 // まだ base の版かを確かめる。違っていたら（ErrArticleChanged）、action をしなかったことと読み直すよう伝える。
-func withDraftLock[T any](ctx context.Context, s *Server, user *auth.User, id, action string, fn func(base ArticleVersion) (T, error)) (T, error) {
+func withDraftLock[T any](ctx context.Context, s *Server, user *auth.User, id string, action msgKey, fn func(base ArticleVersion) (T, error)) (T, error) {
 	var zero T
 	a, err := s.loadArticle(user, id, "")
 	if err != nil {

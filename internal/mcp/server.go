@@ -92,8 +92,6 @@ type TokenStore interface {
 type Config struct {
 	// DB は database.Migrate 適用済み（mcp_tokens を含む）の接続。
 	DB *sqlx.DB
-	// Lang はツール応答の文言の言語（"ja" か "en"）。省略すると日本語。
-	Lang string
 	// Site metadata is returned by cms_get_site_context.
 	SiteName        string
 	SiteDescription string
@@ -363,12 +361,17 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// lang はツール応答の文言の言語を返す。
-func (s *Server) lang() string {
-	if s.cfg.Lang != "" {
-		return string(i18n.Normalize(s.cfg.Lang))
+// langKey は要求の表示言語（RequestLang）を context に入れるキー。
+type langKey struct{}
+
+// RequestLang は MCP の要求の表示言語（"ja" か "en"）を返す。ツール応答の文言（誤り・案内）はこの言語で返す。
+// 表示言語は要求の Accept-Language で決める（i18n.FromAcceptLanguage。管理画面で表示言語を選んでいないときと同じ規則）。
+// MCP の要求の外で呼ばれたら日本語。
+func RequestLang(ctx context.Context) string {
+	if l, ok := ctx.Value(langKey{}).(i18n.Lang); ok {
+		return string(l)
 	}
-	return "ja"
+	return string(i18n.JA)
 }
 
 // MaxRequestBytes は1回の POST で受け付ける本文の上限（記事の本文の分に、画像・添付資料・テーマの Zip の Base64 の分を足した値）。
@@ -440,6 +443,7 @@ func (s *Server) Close() {
 // ServeHTTP は BasePath への POST を Streamable HTTP として、BasePath+"/sse" への GET と
 // BasePath+"/messages" への POST を旧仕様の HTTP+SSE として処理する。
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(context.WithValue(r.Context(), langKey{}, i18n.FromAcceptLanguage(r.Header.Get("Accept-Language"))))
 	// DNS リバインディング対策: 認証やパスの判定より前に、宛先（Host）と送り元のページ（Origin）を確かめる。
 	if !s.hostAllowed(r) {
 		writeHTTPError(w, http.StatusForbidden, "forbidden: host not allowed")

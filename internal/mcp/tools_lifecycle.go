@@ -196,11 +196,11 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 	out := articleStateResult{PreviousStatus: prev}
 	switch prev {
 	case article.StatusPublished:
-		out.Message = "公開を取り下げ、下書きに戻しました"
+		out.Message = tr(ctx, "mcp_msg_unpublished_to_draft")
 	case article.StatusScheduled:
-		out.Message = "予約を取り消し、下書きに戻しました"
+		out.Message = tr(ctx, "mcp_msg_unscheduled_to_draft")
 	default:
-		out.Message = "校閲申請を取り下げ、下書きに戻しました"
+		out.Message = tr(ctx, "mcp_msg_review_withdrawn_to_draft")
 	}
 	// 読者に見えていた（見える予定だった）記事は、管理画面と同じく公開先からも取り下げる。
 	if (prev == article.StatusPublished || prev == article.StatusScheduled) && s.cfg.OnArticleUnpublished != nil {
@@ -246,9 +246,9 @@ func (s *Server) toolDeleteArticle(ctx context.Context, user *auth.User, raw jso
 	}
 	s.changed(ctx, id)
 
-	msg := "記事をゴミ箱へ移しました。ゴミ箱の記事は30日後に自動で完全に削除されます"
-	if !s.cfg.PublicOnly {
-		msg += "（それまでは SORUS の管理画面のゴミ箱から元に戻せます）"
+	msg := tr(ctx, "mcp_msg_trashed_restorable")
+	if s.cfg.PublicOnly {
+		msg = tr(ctx, "mcp_msg_trashed")
 	}
 	out := articleStateResult{PreviousStatus: prev, Message: msg}
 	if out.Article, err = s.articleRowByID(ctx, user, id); err != nil {

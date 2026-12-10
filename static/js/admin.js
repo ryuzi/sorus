@@ -323,42 +323,50 @@
     }
   };
 
-  // selectChangeConfirm は、フォームの <select> で選び直した項目に応じた確認の文を返す（無ければ空）。
-  // 選んだ <option> の data-confirm-enter（その項目に変えるとき）か、もとの <option> の data-confirm-leave
-  // （その項目から変えるとき）に文を書く。ユーザーの権限を管理者にする・外すときなど、一部の変更だけ確かめたい <select> に使う。
-  function selectChangeConfirm(form) {
+  // 確認は、確かめる要素に付けた data-confirm="<確認の文>" ひとつで決める（data-confirm-title・data-confirm-ok で見出しと
+  // 実行のボタンの文を変え、data-confirm-danger で実行のボタンを赤にする）。文を画面の状態で組み立てる・一部の状態でだけ
+  // 確かめるときは、画面のスクリプトが data-confirm-template（{n} などを埋める前の文）から作った文を data-confirm に入れる。
+  //
+  // sorusConfirmFor は要素 el の data-confirm で確かめ、確かめ終えたら（文が無ければすぐに）true で解決する。フォームの送信
+  // （下の submit の処理）も、画面のスクリプトがボタンの操作で確かめるときも、これを使う。danger が true なら実行のボタンを赤にする。
+  window.sorusConfirmFor = function (el, danger) {
+    var msg = el && el.getAttribute && el.getAttribute('data-confirm');
+    if (!msg) return Promise.resolve(true);
+    return window.sorusConfirm({
+      title: el.getAttribute('data-confirm-title'),
+      message: msg,
+      okLabel: el.getAttribute('data-confirm-ok'),
+      danger: !!danger || el.hasAttribute('data-confirm-danger')
+    });
+  };
+
+  // chosenOptionToConfirm は、フォームの <select> で選び直した <option> のうち data-confirm を持つものを返す（無ければ null）。
+  // その項目に変えるときだけ確かめる（ユーザーの権限を管理者にする・管理者から外すときなど）。
+  function chosenOptionToConfirm(form) {
     var selects = form.querySelectorAll ? form.querySelectorAll('select') : [];
     for (var i = 0; i < selects.length; i++) {
       var sel = selects[i];
       var chosen = sel.options[sel.selectedIndex];
       var initial = null;
       for (var j = 0; j < sel.options.length; j++) if (sel.options[j].defaultSelected) initial = sel.options[j];
-      if (!chosen || !initial || chosen === initial) continue;
-      var text = chosen.getAttribute('data-confirm-enter') || initial.getAttribute('data-confirm-leave');
-      if (text) return text;
+      if (chosen && initial && chosen !== initial && chosen.getAttribute('data-confirm')) return chosen;
     }
-    return '';
+    return null;
   }
 
-  // data-confirm="<確認の文>" を付けたフォーム（または送信のボタン。そのボタンで送るときだけ確かめる）は、送る前に確認の
-  // モーダルで確かめる。data-confirm-title・data-confirm-ok で見出しと実行のボタンの文を変え、data-confirm-danger があるか、
-  // 押したボタンが赤（btn-danger）なら実行のボタンも赤にする。確かめるまでは送信を止め、ほかの submit の処理にも渡さない
-  // （キャンセルなら何もしない）。
+  // data-confirm を付けたフォーム（または送信のボタン。そのボタンで送るときだけ確かめる。選び直した <option> も）は、送る前に
+  // 確認のモーダルで確かめる。押したボタンが赤（btn-danger）なら実行のボタンも赤にする。確かめるまでは送信を止め、ほかの
+  // submit の処理にも渡さない（キャンセルなら何もしない）。
   document.addEventListener('submit', function (e) {
     var form = e.target;
     if (!form || !form.getAttribute || form.sorusConfirmed) return;
     var submitter = e.submitter || null;
     var source = submitter && submitter.hasAttribute && submitter.hasAttribute('data-confirm') ? submitter : form;
-    var msg = source.getAttribute('data-confirm') || selectChangeConfirm(form);
-    if (!msg) return;
+    if (!source.getAttribute('data-confirm')) source = chosenOptionToConfirm(form);
+    if (!source) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    window.sorusConfirm({
-      title: source.getAttribute('data-confirm-title'),
-      message: msg,
-      okLabel: source.getAttribute('data-confirm-ok'),
-      danger: source.hasAttribute('data-confirm-danger') || !!(submitter && submitter.classList && submitter.classList.contains('btn-danger'))
-    }).then(function (ok) {
+    window.sorusConfirmFor(source, !!(submitter && submitter.classList && submitter.classList.contains('btn-danger'))).then(function (ok) {
       if (ok) window.sorusResubmit(form, submitter);
     });
   }, true);

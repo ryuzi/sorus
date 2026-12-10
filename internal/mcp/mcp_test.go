@@ -75,6 +75,9 @@ type testEnv struct {
 
 	mu      sync.Mutex
 	changed []string
+
+	// acceptLanguage があれば、すべての要求に Accept-Language として付ける（表示言語: RequestLang）。
+	acceptLanguage string
 }
 
 // newTestEnv はファイル DB・テストユーザー・カテゴリ・API トークンを用意して MCP サーバーを起動する。
@@ -201,6 +204,9 @@ func (e *testEnv) do(method, path, userID, body string, headers map[string]strin
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	if e.acceptLanguage != "" {
+		req.Header.Set("Accept-Language", e.acceptLanguage)
+	}
 	if userID != "" {
 		req.Header.Set("Authorization", "Bearer "+e.tokens[userID])
 	}

@@ -646,7 +646,7 @@ func TestRemoteMaintenanceFlow(t *testing.T) {
 	script := adm.get(static.URL("js/remote_maintenance.js"))
 	expectStatus(t, script, http.StatusOK)
 	expectContains(t, script.Body, "/admin/remote/maintenance", "/admin/remote/maintenance/page", "/admin/remote/maintenance/apply",
-		"textContent", "outcome", "confirmStart", "confirmStartDefault")
+		"textContent", "outcome", "askStart", "askStartDefault")
 	expectNotContains(t, script.Body, "innerHTML", "setInterval", "setTimeout")
 
 	res := adm.getJSON("/admin/remote/maintenance", nil)

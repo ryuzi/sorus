@@ -43,7 +43,7 @@
           data-title-markdown="{{$.T "settings_import_import_from_markdown_zip"}}"
           data-drop-markdown="{{$.T "settings_import_drag_and_drop_markdown_md_or"}}"
           data-label-preview="{{.T "import_submit_preview"}}" data-label-run="{{.T "import_submit_run"}}"
-          data-confirm-run="{{.T "import_confirm_run"}}" data-err-type="{{.T "import_err_missing_file"}}" data-err-source="{{.T "import_err_source_mismatch"}}" data-err-size="{{.T "import_err_too_large"}}">
+          data-confirm-template="{{.T "import_confirm_run"}}" data-err-type="{{.T "import_err_missing_file"}}" data-err-source="{{.T "import_err_source_mismatch"}}" data-err-size="{{.T "import_err_too_large"}}">
       <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
       <label for="import-file" id="import-drop"
              class="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-neutral-300 bg-neutral-50 px-4 py-8 text-center transition hover:bg-neutral-100">

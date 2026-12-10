@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -322,56 +321,21 @@ func TestDesktopOverdueIsNotAskedAgainAfterRestart(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "site-export")
 	var overdueID string
 	first := newDesktopEnvWith(t, func(env *testEnv) { overdueID = seedOverdueDesktop(t, env, out) })
-	st := first.server.publishState()
-	waitForCond(t, "overdue article counted", func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return st.overdue == 1
-	})
+	expectOverdueOnStart(t, first)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := first.server.StopBackground(ctx); err != nil {
 		t.Fatalf("StopBackground: %v", err)
 	}
 
-	// 同じデータベースでアプリを起動し直す。
-	restartedAt := time.Now().UTC()
-	s, err := New(Config{DB: first.db, UploadDir: first.uploadDir, AttachmentDir: first.attachmentDir, Desktop: true,
-		SchedulerInterval: 20 * time.Millisecond, LogOutput: io.Discard})
-	if err != nil {
-		t.Fatal(err)
+	// 同じデータベースでアプリを起動し直し、起動したときの確認を動かす（確認し終えてから数える）。
+	again := serveTestEnv(t, Config{DB: first.db, UploadDir: first.uploadDir, AttachmentDir: first.attachmentDir, Desktop: true,
+		LogOutput: io.Discard}, envOptions{noScheduler: true})
+	if n := again.runScheduler(); n != 0 {
+		t.Errorf("the check after restart notified %d articles, want 0 (already notified)", n)
 	}
-	srv := httptest.NewServer(s.Handler())
-	onCleanup(t, srv.Close)
-	onCleanup(t, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := s.Shutdown(ctx); err != nil {
-			t.Errorf("Shutdown: %v", err)
-		}
-	})
-	// 起動後に2回確かめ終わるまで待つ（1回目に知らせた記事があれば、2回目より前に数え終わっている）。
-	checked := func() time.Time {
-		var v string
-		if err := first.db.Get(&v, `SELECT value FROM settings WHERE key = ?`, scheduler.CheckpointSetting); err != nil {
-			return time.Time{}
-		}
-		at, _ := time.Parse(time.RFC3339Nano, v)
-		return at
-	}
-	var firstCheck time.Time
-	waitForCond(t, "first check after restart", func() bool {
-		firstCheck = checked()
-		return firstCheck.After(restartedAt)
-	})
-	waitForCond(t, "second check after restart", func() bool { return checked().After(firstCheck) })
-
-	again := s.publishState()
-	again.mu.Lock()
-	overdue := again.overdue
-	again.mu.Unlock()
-	if overdue != 0 {
-		t.Errorf("overdue after restart = %d, want 0 (already asked)", overdue)
+	if n := again.server.publishState().overdueCount(); n != 0 {
+		t.Errorf("overdue after restart = %d, want 0 (already asked)", n)
 	}
 	if a := first.mustGetArticle(overdueID); !article.IsVisible(a, time.Now()) {
 		t.Errorf("overdue article is not visible: %+v", a)

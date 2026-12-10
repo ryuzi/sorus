@@ -58,8 +58,7 @@ func init() {
 	if !slices.Contains(pageNames, "settings_ai") {
 		pageNames = append(pageNames, "settings_ai")
 	}
-	flashMessages["ai_saved"] = "AIの設定を保存しました"
-	flashMessages["ai_reset"] = "画面で保存したAIの設定を消し、環境変数の設定に戻しました"
+	registerFlash("ai_saved", "ai_reset")
 }
 
 // registerAISettingsRoutes は「設定」→「AI」の画面・保存・接続テストを登録する。
@@ -93,12 +92,12 @@ type savedProviderConfig struct {
 }
 
 // aiProviderOption は画面のプロバイダーの選択肢。
+// 名前・短い名前（入力の誤りの文に出す）・キーの見分け方は、辞書の ai_provider_label_<種類>・ai_provider_short_<種類>・
+// ai_provider_key_hint_<種類> から表示言語で引く。
 type aiProviderOption struct {
-	Value, Label, DefaultModel string
-	// ShortName は入力の誤りの文などに出す短い名前。
-	ShortName string
-	// KeyEnv はこのプロバイダーのキーを読む環境変数名。KeyURL はキーを発行する画面、KeyHint はキーの見分け方。
-	KeyEnv, KeyURL, KeyHint string
+	Value, DefaultModel string
+	// KeyEnv はこのプロバイダーのキーを読む環境変数名。KeyURL はキーを発行する画面。
+	KeyEnv, KeyURL string
 	// Models はモデル名の入力候補。
 	Models []string
 	// KeyOptional はキーを省略できる（ローカル LLM）か。
@@ -106,66 +105,21 @@ type aiProviderOption struct {
 }
 
 var aiProviderOptions = []aiProviderOption{
-	{Value: ai.KindGemini, Label: "Gemini (Google AI Studio)", ShortName: "Gemini", DefaultModel: ai.DefaultGeminiModel,
+	{Value: ai.KindGemini, DefaultModel: ai.DefaultGeminiModel,
 		KeyEnv: "GEMINI_API_KEY", KeyURL: "https://aistudio.google.com/app/apikey",
-		KeyHint: "Google AI Studio で発行したキー（AQ. または AIza で始まる文字列）を貼り付けます。",
-		Models:  []string{ai.DefaultGeminiModel, geminiFallbackModel, "gemini-4-argon"}},
-	{Value: ai.KindOpenAI, Label: "OpenAI 互換（OpenAI の API）", ShortName: "OpenAI", DefaultModel: ai.DefaultOpenAIModel,
+		Models: []string{ai.DefaultGeminiModel, geminiFallbackModel, "gemini-4-argon"}},
+	{Value: ai.KindOpenAI, DefaultModel: ai.DefaultOpenAIModel,
 		KeyEnv: "OPENAI_API_KEY", KeyURL: "https://platform.openai.com/api-keys",
-		KeyHint: "OpenAI で発行したキー（sk- で始まる文字列）を貼り付けます。",
-		Models:  []string{ai.DefaultOpenAIModel}},
-	{Value: ai.KindClaude, Label: "Claude（Anthropic）", ShortName: "Claude", DefaultModel: ai.DefaultClaudeModel,
+		Models: []string{ai.DefaultOpenAIModel}},
+	{Value: ai.KindClaude, DefaultModel: ai.DefaultClaudeModel,
 		KeyEnv: "ANTHROPIC_API_KEY", KeyURL: "https://console.anthropic.com/settings/keys",
-		KeyHint: "Anthropic で発行したキー（sk-ant- で始まる文字列）を貼り付けます。",
-		Models:  []string{ai.DefaultClaudeModel}},
-	{Value: ai.KindCustom, Label: "ローカルLLM・その他の互換API（Ollama・LM Studio など）", ShortName: "ローカルLLM",
+		Models: []string{ai.DefaultClaudeModel}},
+	{Value: ai.KindCustom,
 		KeyEnv: "AI_API_KEY", KeyOptional: true,
-		KeyHint: "このPCで動かす Ollama・LM Studio ならキーは不要です。キーが必要なサービスだけ入力します。",
-		Models:  []string{"llama3.1", "qwen2.5", "gemma2"}},
-	{Value: ai.KindDeepL, Label: "DeepL（高精度・自然な翻訳専用API）", ShortName: "DeepL", DefaultModel: "default",
+		Models: []string{"llama3.1", "qwen2.5", "gemma2"}},
+	{Value: ai.KindDeepL, DefaultModel: "default",
 		KeyEnv: "DEEPL_API_KEY", KeyURL: "https://www.deepl.com/your-account/keys",
-		KeyHint: "DeepL で発行した API キー（Free版は末尾が :fx、Pro版はそれ以外）を貼り付けます。",
-		Models:  []string{"default"}},
-}
-
-// aiProviderTextEN は、管理画面を英語で表示するときのプロバイダーの名前とキーの見分け方（aiProviderOptions の英語版）。
-var aiProviderTextEN = map[string][2]string{
-	ai.KindGemini: {"Gemini (Google AI Studio)", "Paste a key issued in Google AI Studio (a string starting with AQ. or AIza)."},
-	ai.KindOpenAI: {"OpenAI-compatible (OpenAI API)", "Paste a key issued by OpenAI (a string starting with sk-)."},
-	ai.KindClaude: {"Claude (Anthropic)", "Paste a key issued by Anthropic (a string starting with sk-ant-)."},
-	ai.KindCustom: {"Local LLM / other compatible APIs (Ollama, LM Studio, etc.)", "No key is needed for Ollama or LM Studio running on this PC. Enter one only for services that require it."},
-	ai.KindDeepL:  {"DeepL (high-quality, natural translation API)", "Paste an API key issued by DeepL (Free keys end with :fx; Pro keys do not)."},
-}
-
-// localize は、画面に出すプロバイダーの名前・キーの見分け方・キーの出どころを lang（ja・en）の文言にする。
-func (d *aiSettingsData) localize(lang string) {
-	if i18n.Normalize(lang) != i18n.EN {
-		return
-	}
-	for i := range d.ProviderConfigs {
-		it := &d.ProviderConfigs[i]
-		if en, ok := aiProviderTextEN[it.Key]; ok {
-			it.Label, it.KeyHint = en[0], en[1]
-		}
-		it.KeySource = aiKeySourceLabelEN(it.KeySource)
-	}
-	d.KeySource = aiKeySourceLabelEN(d.KeySource)
-}
-
-// aiKeySourceLabelEN は aiKeySourceLabel の文（日本語）を英語にする。
-func aiKeySourceLabelEN(label string) string {
-	switch label {
-	case "なし":
-		return "None"
-	case "この画面で保存したキー":
-		return "Key saved on this page"
-	case "環境変数":
-		return "Environment variable"
-	}
-	if env, ok := strings.CutPrefix(label, "環境変数 "); ok {
-		return "Environment variable " + env
-	}
-	return label
+		Models: []string{"default"}},
 }
 
 // aiProviderOptionFor は kind の選択肢を返す。
@@ -206,7 +160,6 @@ type aiProviderConfigItem struct {
 
 // aiSettingsData は settings_ai.html に渡すデータ。
 type aiSettingsData struct {
-	Providers []aiProviderOption
 	// ProviderConfigs はプロバイダー（gemini・openai・claude・custom・deepl）ごとの設定。
 	ProviderConfigs []aiProviderConfigItem
 	// Form は入力欄の値（キーは出さない）。
@@ -360,8 +313,9 @@ func (s *Server) setAIProvider(p ai.Provider) {
 	s.aiCur.Store(&providerBox{p: p})
 }
 
-// errUnknownAIProvider は /admin/ai/* などで指定されたプロバイダーが、知らない種類だったときのエラー。
-var errUnknownAIProvider = errors.New("使うAIの種類が正しくありません")
+// errUnknownAIProvider は /admin/ai/* などで指定されたプロバイダーが、知らない種類だったときのエラー
+// （利用者には ai_err_unknown_provider を見せる）。
+var errUnknownAIProvider = errors.New("server: unknown AI provider")
 
 // mainAIKind はメインのプロバイダーの種類。画面で保存していなければ環境変数（AI_PROVIDER など）で決まる種類。
 func mainAIKind(saved savedAIConfig, hasSaved bool) string {
@@ -419,15 +373,26 @@ func (s *Server) aiConfiguredProviders() []aiProviderChoice {
 }
 
 // aiFormError は AI の設定のフォームの入力の誤り。Kind はどのプロバイダーの欄の誤りか（全体の誤りは空）。
+// Field はメインでないプロバイダーの欄の誤りで、文の頭にどのプロバイダーの欄かを付けるときの種類（それ以外は空）。
 type aiFormError struct {
-	Kind, Msg string
+	Kind, Field string
+	Msg         *localizedError
 }
 
-// aiFormMessages は誤りの文だけを並べる。
-func aiFormMessages(errs []aiFormError) []string {
+// text は誤りを lang の文にする。
+func (e aiFormError) text(lang string) string {
+	msg := e.Msg.text(lang)
+	if e.Field != "" {
+		return i18n.Translate(lang, "settings_ai_err_field_of", i18n.Translate(lang, "ai_provider_short_"+e.Field), msg)
+	}
+	return msg
+}
+
+// aiFormMessages は誤りの文だけを lang で並べる。
+func aiFormMessages(lang string, errs []aiFormError) []string {
 	msgs := make([]string, len(errs))
 	for i, e := range errs {
-		msgs[i] = e.Msg
+		msgs[i] = e.text(lang)
 	}
 	return msgs
 }
@@ -444,7 +409,7 @@ func (s *Server) aiForm(c echo.Context, saved savedAIConfig, hasSaved bool, main
 	has := func(name string) bool { _, ok := form[name]; return ok }
 	next := savedAIConfig{Provider: ai.NormalizeKind(mainProvider), Providers: map[string]savedProviderConfig{}}
 	if _, ok := aiProviderOptionFor(next.Provider); !ok {
-		errs = append(errs, aiFormError{Msg: "使うAIの種類を選んでください"})
+		errs = append(errs, aiFormError{Msg: newLocalizedError("settings_ai_err_choose_provider")})
 	}
 	if !hasSaved {
 		saved = savedAIConfig{}
@@ -454,11 +419,11 @@ func (s *Server) aiForm(c echo.Context, saved savedAIConfig, hasSaved bool, main
 		kind := opt.Value
 		isMain := kind == next.Provider
 		// メインのプロバイダー以外の欄の誤りには、どのプロバイダーの欄かを付ける。
-		prefix := ""
+		field := ""
 		if !isMain {
-			prefix = opt.ShortName + "の"
+			field = kind
 		}
-		fail := func(msg string) { errs = append(errs, aiFormError{Kind: kind, Msg: prefix + msg}) }
+		fail := func(msg *localizedError) { errs = append(errs, aiFormError{Kind: kind, Field: field, Msg: msg}) }
 		prev := saved.Providers[kind]
 		pc := savedProviderConfig{Model: prev.Model, BaseURL: prev.BaseURL}
 
@@ -466,9 +431,9 @@ func (s *Server) aiForm(c echo.Context, saved savedAIConfig, hasSaved bool, main
 			pc.Model = strings.TrimSpace(c.FormValue("model_" + kind))
 			switch {
 			case len(pc.Model) > maxAIModelLength:
-				fail("モデル名が長すぎます（100文字まで）")
+				fail(newLocalizedError("settings_ai_err_model_long"))
 			case strings.ContainsFunc(pc.Model, func(r rune) bool { return !validModelRune(r) }):
-				fail("モデル名は半角の英数字と . _ - : / @ + で入力してください（例: " + ai.DefaultGeminiModel + "）")
+				fail(newLocalizedError("settings_ai_err_model_chars", ai.DefaultGeminiModel))
 			}
 		}
 
@@ -482,20 +447,20 @@ func (s *Server) aiForm(c echo.Context, saved savedAIConfig, hasSaved bool, main
 					u, err := normalizeAIBaseURL(raw)
 					// サーバーモードで送り先を制限するときは、平文 http の誤りより先に、公開されていないアドレス
 					// （http://169.254.169.254 など）であることを伝える。
-					if (err == nil || errors.Is(err, errPlainHTTPAIBaseURL)) && s.restrictAIBaseURL(u) {
+					if (err == nil || err == errPlainHTTPAIBaseURL) && s.restrictAIBaseURL(u) {
 						if perr := checkPublicAIBaseURL(u); perr != nil {
 							err = perr
 						}
 					}
 					if err != nil {
-						fail(err.Error())
+						fail(err)
 					}
 					pc.BaseURL = u
 				}
 			}
 			if isMain && pc.BaseURL == "" && !hasFailed(errs, kind) {
 				_, err := normalizeAIBaseURL("")
-				fail(err.Error())
+				fail(err)
 			}
 		} else {
 			pc.BaseURL = ""
@@ -505,9 +470,9 @@ func (s *Server) aiForm(c echo.Context, saved savedAIConfig, hasSaved bool, main
 		clear := c.FormValue("clear_key_"+kind) != ""
 		switch {
 		case len(key) > maxAIKeyLength:
-			fail("APIキーが長すぎます")
+			fail(newLocalizedError("settings_ai_err_key_long"))
 		case strings.ContainsFunc(key, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }):
-			fail("APIキーに空白や改行が含まれています。キーだけを貼り付けてください")
+			fail(newLocalizedError("settings_ai_err_key_space"))
 		case key != "":
 			pc.APIKey = key
 		case clear:
@@ -531,11 +496,11 @@ func (s *Server) aiForm(c echo.Context, saved savedAIConfig, hasSaved bool, main
 	case isTranslationKind(tp):
 		next.TranslationProvider = tp
 	default:
-		errs = append(errs, aiFormError{Msg: "有効な翻訳プロバイダー（gemini・claude・openai・custom・deepl）を選択してください"})
+		errs = append(errs, aiFormError{Msg: newLocalizedError("settings_ai_err_translation_provider")})
 	}
 	next.Glossary = strings.TrimSpace(c.FormValue("glossary"))
-	if msg := validateGlossary(next.Glossary); msg != "" {
-		errs = append(errs, aiFormError{Msg: msg})
+	if invalid := validateGlossary(next.Glossary); invalid != nil {
+		errs = append(errs, aiFormError{Msg: invalid})
 	}
 
 	ws := strings.TrimSpace(c.FormValue("writing_style"))
@@ -550,22 +515,22 @@ func (s *Server) aiForm(c echo.Context, saved savedAIConfig, hasSaved bool, main
 	return next, errs
 }
 
-// validateGlossary は用語集の入力を調べ、誤りがあれば利用者に見せる文を、なければ空を返す。
+// validateGlossary は用語集の入力を調べ、誤りがあればその理由を、なければ nil を返す。
 // 文字数は maxAIGlossaryRunes まで。改行・タブ以外の制御文字（NUL・ESC など）は、AI へのプロンプトや画面の表示を
 // 乱すため受け付けない。
-func validateGlossary(g string) string {
+func validateGlossary(g string) *localizedError {
 	if !utf8.ValidString(g) {
-		return "用語集に読み取れない文字が含まれています"
+		return newLocalizedError("settings_ai_err_glossary_unreadable")
 	}
 	if n := utf8.RuneCountInString(g); n > maxAIGlossaryRunes {
-		return fmt.Sprintf("用語集が長すぎます（%d文字まで。いまは%d文字です）", maxAIGlossaryRunes, n)
+		return newLocalizedError("settings_ai_err_glossary_long", maxAIGlossaryRunes, n)
 	}
 	if strings.ContainsFunc(g, func(r rune) bool {
 		return r != '\n' && r != '\r' && r != '\t' && unicode.IsControl(r)
 	}) {
-		return "用語集に使えない制御文字が含まれています。改行・タブ以外の特殊な文字を取り除いてください"
+		return newLocalizedError("settings_ai_err_glossary_control")
 	}
-	return ""
+	return nil
 }
 
 // hasFailed は kind の欄にすでに誤りがあるか。
@@ -602,23 +567,22 @@ func isLocalOrPrivateHost(host string) bool {
 }
 
 // errPlainHTTPAIBaseURL は、外部ホストのベース URL に平文の http:// が使われていたときのエラー。
-var errPlainHTTPAIBaseURL = errors.New("外部ホストへの接続には暗号化された https:// を使用してください（http:// は localhost またはプライベート IP のみ許可されています）")
+var errPlainHTTPAIBaseURL = newLocalizedError("settings_ai_err_base_url_plain_http")
 
 // normalizeAIBaseURL は custom のベース URL を検査し、末尾の / を除いて返す。
 // 外部ホストへの接続で平文 http:// が使われることを防ぐため、http:// は localhost またはプライベート IP のみ許可する。
-func normalizeAIBaseURL(raw string) (string, error) {
-	const msg = "ベースURLは http:// または https:// で始まる URL で入力してください（例: Ollama なら http://localhost:11434/v1）"
+func normalizeAIBaseURL(raw string) (string, *localizedError) {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
 	if raw == "" {
-		return "", errors.New("ローカルLLM・その他の互換APIでは、ベースURLを入力してください（例: Ollama なら http://localhost:11434/v1）")
+		return "", newLocalizedError("settings_ai_err_base_url_required")
 	}
 	if len(raw) > maxAIBaseURLLength {
-		return raw, errors.New("ベースURLが長すぎます")
+		return raw, newLocalizedError("settings_ai_err_base_url_long")
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
 		u.RawQuery != "" || u.Fragment != "" {
-		return raw, errors.New(msg)
+		return raw, newLocalizedError("settings_ai_err_base_url_invalid")
 	}
 	if u.Scheme == "http" && !isLocalOrPrivateHost(u.Host) {
 		return raw, errPlainHTTPAIBaseURL
@@ -633,9 +597,7 @@ const allowPrivateAIBaseURLEnv = "ALLOW_PRIVATE_AI_BASE_URL"
 
 // errPrivateAIBaseURL は、サーバーモードでカスタム AI のベース URL が公開されていないアドレスを指していたときに
 // 利用者に見せる文。
-var errPrivateAIBaseURL = errors.New("サーバーモードでは、このサーバー自身や社内ネットワークのアドレス（localhost・127.0.0.1・" +
-	"192.168.x.x・169.254.169.254 など）はベースURLに使えません。同じサーバーで動かすLLMを使うときは、環境変数 " +
-	allowPrivateAIBaseURLEnv + "=1 を設定して起動し直してください")
+var errPrivateAIBaseURL = newLocalizedError("settings_ai_err_base_url_private", allowPrivateAIBaseURLEnv)
 
 // restrictAIBaseURL は、カスタム AI のベース URL baseURL に、ループバック・私有・リンクローカル（クラウドのメタデータ
 // 169.254.169.254 を含む）など公開されていないアドレスを使わせないか（SSRF を防ぐか）を返す。
@@ -653,7 +615,7 @@ func (s *Server) restrictAIBaseURL(baseURL string) bool {
 // checkPublicAIBaseURL は normalizeAIBaseURL を通ったベース URL のホストが localhost か、公開されていない IP アドレス
 // なら errPrivateAIBaseURL を返す。名前（localhost 以外）は、接続のたびに解決したアドレスを確かめる
 // （ai.Config.DenyPrivateNetwork）。
-func checkPublicAIBaseURL(raw string) error {
+func checkPublicAIBaseURL(raw string) *localizedError {
 	u, err := url.Parse(raw)
 	if err != nil || ai.CheckPublicHost(u.Hostname()) != nil {
 		return errPrivateAIBaseURL
@@ -661,14 +623,14 @@ func checkPublicAIBaseURL(raw string) error {
 	return nil
 }
 
-// aiTestErrorMessage は接続テストの失敗を利用者に見せる文にする。公開されていないアドレスへの接続を断ったときは、
+// aiTestErrorMessage は接続テストの失敗を、利用者に見せる lang の文にする。公開されていないアドレスへの接続を断ったときは、
 // その理由と ALLOW_PRIVATE_AI_BASE_URL の案内を出す。
-func aiTestErrorMessage(err error) string {
+func aiTestErrorMessage(lang string, err error) string {
 	if errors.Is(err, ai.ErrPrivateAddress) {
-		return errPrivateAIBaseURL.Error()
+		return errPrivateAIBaseURL.text(lang)
 	}
 	_, msg := aiErrorStatus(err)
-	return msg
+	return msg.text(lang)
 }
 
 // envAIKeys はキーが設定されている環境変数の名前を返す（値は返さない）。
@@ -682,15 +644,15 @@ func envAIKeys() []string {
 	return names
 }
 
-// aiKeySourceLabel は使っているキーの出どころを画面に出す文にする。
-func aiKeySourceLabel(source string) string {
+// aiKeySourceLabel は使っているキーの出どころ（空・saved・環境変数名）を、画面に出す lang の文にする。
+func aiKeySourceLabel(lang, source string) string {
 	switch source {
 	case "":
-		return "なし"
+		return i18n.Translate(lang, "settings_ai_key_source_none")
 	case "saved":
-		return "この画面で保存したキー"
+		return i18n.Translate(lang, "settings_ai_key_source_saved")
 	}
-	return "環境変数 " + source
+	return i18n.Translate(lang, "settings_ai_key_source_env_named", source)
 }
 
 // maskAIKey は API キーの末尾4文字のみを残し、他をマスクして返す。
@@ -701,12 +663,13 @@ func maskAIKey(key string) string {
 	return strings.Repeat("*", 8) + key[len(key)-4:]
 }
 
-func (s *Server) aiSettingsData(form savedAIConfig, errs []string) aiSettingsData {
+// aiSettingsData は画面のデータを、lang（ja・en）の文言（プロバイダーの名前・キーの見分け方・キーの出どころ）で作る。
+func (s *Server) aiSettingsData(lang string, form savedAIConfig, errs []string) aiSettingsData {
 	saved, hasSaved := s.loadAIConfig()
 	current := s.aiProvider()
 	mainKey := saved.Providers[saved.Provider].APIKey
 	d := aiSettingsData{
-		Providers: aiProviderOptions, Form: form, HasSaved: hasSaved,
+		Form: form, HasSaved: hasSaved,
 		HasSavedKey: hasSaved && mainKey != "",
 		Current:     current.Name(), Configured: ai.IsConfigured(current),
 		EnvKeys: envAIKeys(), Errors: errs,
@@ -722,17 +685,18 @@ func (s *Server) aiSettingsData(form savedAIConfig, errs []string) aiSettingsDat
 	}
 	if hasSaved {
 		_, source := resolveAIConfig(saved, ai.ConfigFromEnv(), os.Getenv)
-		d.KeySource = aiKeySourceLabel(source)
+		d.KeySource = aiKeySourceLabel(lang, source)
 	} else if d.Configured {
-		d.KeySource = "環境変数"
+		d.KeySource = i18n.Translate(lang, "settings_ai_key_source_env")
 	} else {
-		d.KeySource = aiKeySourceLabel("")
+		d.KeySource = aiKeySourceLabel(lang, "")
 	}
 	env := ai.ConfigFromEnv()
 	for _, opt := range aiProviderOptions {
 		kind := opt.Value
 		in := form.Providers[kind]
-		item := aiProviderConfigItem{Key: kind, Label: opt.Label, KeyHint: opt.KeyHint, KeyURL: opt.KeyURL, KeyEnv: opt.KeyEnv,
+		item := aiProviderConfigItem{Key: kind, Label: i18n.Translate(lang, "ai_provider_label_"+kind),
+			KeyHint: i18n.Translate(lang, "ai_provider_key_hint_"+kind), KeyURL: opt.KeyURL, KeyEnv: opt.KeyEnv,
 			DefaultModel: opt.DefaultModel, Models: opt.Models, KeyOptional: opt.KeyOptional, Model: in.Model, BaseURL: in.BaseURL}
 		if key := saved.Providers[kind].APIKey; hasSaved && key != "" {
 			item.HasSavedKey, item.KeyPreview = true, maskAIKey(key)
@@ -741,7 +705,7 @@ func (s *Server) aiSettingsData(form savedAIConfig, errs []string) aiSettingsDat
 		if p, err := ai.NewProvider(cfg); err == nil {
 			item.Configured = ai.IsConfigured(p)
 		}
-		item.KeySource = aiKeySourceLabel(source)
+		item.KeySource = aiKeySourceLabel(lang, source)
 		d.ProviderConfigs = append(d.ProviderConfigs, item)
 	}
 	// 入力欄の値はキーを含めない。
@@ -805,8 +769,7 @@ func (s *Server) handleAISettings(c echo.Context) error {
 	}
 
 	saved, _ := s.loadAIConfig()
-	data := s.aiSettingsData(saved, nil)
-	data.localize(string(language(c)))
+	data := s.aiSettingsData(string(language(c)), saved, nil)
 	data.IsAdmin = isAdmin
 	if !data.IsAdmin {
 		data.redactForNonAdmin()
@@ -849,11 +812,12 @@ func (s *Server) handleAISettingsSave(c echo.Context) error {
 			saved.WritingStyle = ai.WritingStyleStandard
 		}
 		saved.Glossary = strings.TrimSpace(c.FormValue("glossary"))
-		if msg := validateGlossary(saved.Glossary); msg != "" {
+		if invalid := validateGlossary(saved.Glossary); invalid != nil {
 			// 誤りの画面も通常の画面（handleAISettings）と同じく、管理者向けの値（キーの出どころ・環境変数の名前・
 			// ローカル LLM の送り先）を消し、見出しも「AI執筆支援設定」にする。
-			data := s.aiSettingsData(saved, []string{msg})
-			data.localize(string(language(c)))
+			lang := string(language(c))
+			msg := invalid.text(lang)
+			data := s.aiSettingsData(lang, saved, []string{msg})
 			data.IsAdmin = false
 			data.redactForNonAdmin()
 			return s.renderError(c, http.StatusUnprocessableEntity, "settings_ai", pageTitle(c, "ai_style_settings"), msg, data)
@@ -879,21 +843,21 @@ func (s *Server) handleAISettingsSave(c echo.Context) error {
 	}
 
 	next, formErrs := s.aiForm(c, saved, hasSaved, c.FormValue("provider"))
-	errs := aiFormMessages(formErrs)
+	lang := string(language(c))
+	errs := aiFormMessages(lang, formErrs)
 	var p ai.Provider
 	if len(errs) == 0 {
 		var err error
 		if p, _, err = s.buildAIProvider(next); err != nil {
 			c.Logger().Warnf("ai: build provider: %v", err)
-			errs = append(errs, "AIの設定を読み込めませんでした。入力を確かめてください")
+			errs = append(errs, i18n.Translate(lang, "settings_ai_err_unreadable"))
 		} else if !ai.IsConfigured(p) {
 			opt, _ := aiProviderOptionFor(next.Provider)
-			errs = append(errs, "APIキーを入力してください（環境変数 "+opt.KeyEnv+" も設定されていません）")
+			errs = append(errs, i18n.Translate(lang, "settings_ai_err_key_required_env", opt.KeyEnv))
 		}
 	}
 	if len(errs) > 0 {
-		data := s.aiSettingsData(next, errs)
-		data.localize(string(language(c)))
+		data := s.aiSettingsData(lang, next, errs)
 		data.IsAdmin = isAdmin
 		return s.renderError(c, http.StatusUnprocessableEntity, "settings_ai", pageTitle(c, "ai_settings_title"), errs[0], data)
 	}
@@ -938,30 +902,31 @@ func (s *Server) handleAISettingsTest(c echo.Context) error {
 		mainProvider = target
 	}
 	next, formErrs := s.aiForm(c, saved, hasSaved, mainProvider)
+	lang := string(language(c))
 	kind := next.Provider
 	if target != "" {
 		if _, ok := aiProviderOptionFor(target); !ok {
-			return c.JSON(http.StatusOK, aiTestResponse{Message: "使うAIの種類を選んでください"})
+			return c.JSON(http.StatusOK, aiTestResponse{Message: i18n.Translate(lang, "settings_ai_err_choose_provider")})
 		}
 		kind = target
 	}
 	// 試すプロバイダーの欄と、全体の欄の誤りだけを見る（ほかのカードの書きかけの欄で試せなくならないようにする）。
 	for _, e := range formErrs {
 		if e.Kind == "" || e.Kind == kind {
-			return c.JSON(http.StatusOK, aiTestResponse{Message: e.Msg})
+			return c.JSON(http.StatusOK, aiTestResponse{Message: e.text(lang)})
 		}
 	}
 	if kind == ai.KindCustom && next.Providers[kind].BaseURL == "" {
 		_, err := normalizeAIBaseURL("")
-		return c.JSON(http.StatusOK, aiTestResponse{Message: err.Error()})
+		return c.JSON(http.StatusOK, aiTestResponse{Message: err.text(lang)})
 	}
 	p, _, err := s.buildAIProvider(savedAIFor(next, kind))
 	if err != nil {
 		c.Logger().Warnf("ai: test: build provider: %v", err)
-		return c.JSON(http.StatusOK, aiTestResponse{Message: "AIの設定を読み込めませんでした。入力を確かめてください"})
+		return c.JSON(http.StatusOK, aiTestResponse{Message: i18n.Translate(lang, "settings_ai_err_unreadable")})
 	}
 	if !ai.IsConfigured(p) {
-		return c.JSON(http.StatusOK, aiTestResponse{Message: "APIキーを入力してください"})
+		return c.JSON(http.StatusOK, aiTestResponse{Message: i18n.Translate(lang, "settings_ai_err_key_required")})
 	}
 	ctx, cancel := context.WithTimeout(c.Request().Context(), aiTestTimeout)
 	defer cancel()
@@ -972,7 +937,7 @@ func (s *Server) handleAISettingsTest(c echo.Context) error {
 		res := aiTestResponse{Provider: p.Name(), ElapsedMS: time.Since(start).Milliseconds()}
 		if err != nil {
 			c.Logger().Warnf("ai: test: %s: %v", p.Name(), err)
-			res.Message = aiTestErrorMessage(err)
+			res.Message = aiTestErrorMessage(lang, err)
 			return c.JSON(http.StatusOK, res)
 		}
 		res.OK, res.Titles = true, []string{translated}
@@ -984,7 +949,7 @@ func (s *Server) handleAISettingsTest(c echo.Context) error {
 	if err != nil {
 		// 生のエラー（Google のメッセージなど）はログにだけ残す。
 		c.Logger().Warnf("ai: test: %s: %v", p.Name(), err)
-		res.Message = aiTestErrorMessage(err)
+		res.Message = aiTestErrorMessage(lang, err)
 		return c.JSON(http.StatusOK, res)
 	}
 	res.OK, res.Titles = true, titles

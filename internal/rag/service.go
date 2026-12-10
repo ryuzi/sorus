@@ -22,6 +22,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"sorus/internal/article"
+	"sorus/internal/database"
 )
 
 // 検索件数の既定値と上限。
@@ -851,24 +852,18 @@ func (s *Service) withWriteTx(ctx context.Context, fn func(conn *sqlx.Conn) erro
 	}
 	defer conn.Close()
 
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	tx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
 		return fmt.Errorf("rag: begin: %w", err)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			// ctx がキャンセル済みでも確実に巻き戻し、トランザクションを開いたまま接続をプールに返さない。
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-		}
-	}()
+	defer tx.Rollback()
 
 	if err := fn(conn); err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("rag: commit: %w", err)
 	}
-	committed = true
 	return nil
 }
 

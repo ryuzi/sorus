@@ -10,6 +10,7 @@ import (
 	"sorus/internal/ai"
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 // multilingualTools は多言語化・翻訳クラスタ運用のツールを返す。
@@ -79,14 +80,14 @@ type getTranslationStatusResult struct {
 func (s *Server) createTranslationDescription(applyOn bool) string {
 	return "原文記事から AI 翻訳を実行し、同一翻訳クラスタに属する翻訳ドラフト（下書き）を作成・保存します。" +
 		"タイトルや本文を省略した場合は AI が自動翻訳します。すでに同一言語の翻訳記事がある場合は、その記事を置き換えずに" +
-		"「変更案」として預かります（needs_confirmation: true）。" + s.proposalReviewNote(applyOn) +
+		"「変更案」として預かります（needs_confirmation: true）。" + s.proposalReviewNote(string(i18n.JA), applyOn) +
 		"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります。"
 }
 
 // syncTranslationDescription は cms_sync_translation の説明（applyOn は proposalReviewNote と同じ）。
 func (s *Server) syncTranslationDescription(applyOn bool) string {
 	return "原文が更新された翻訳記事（is_outdated=1）を最新の原文に合わせて再翻訳します。翻訳は既存の内容を丸ごと置き換えるため、" +
-		"記事はすぐには変えずに「変更案」として預かり（needs_confirmation: true）、人が確かめて取り込むと要更新の印も外れます。" + s.proposalReviewNote(applyOn) +
+		"記事はすぐには変えずに「変更案」として預かり（needs_confirmation: true）、人が確かめて取り込むと要更新の印も外れます。" + s.proposalReviewNote(string(i18n.JA), applyOn) +
 		"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります。"
 }
 
@@ -297,7 +298,7 @@ func (s *Server) toolCreateTranslation(ctx context.Context, user *auth.User, raw
 		Created:  true,
 		EditPath: editPath,
 		EditURL:  editURL,
-		Message:  "翻訳下書きを作成しました",
+		Message:  tr(ctx, "mcp_msg_translation_created"),
 	}, nil
 }
 
@@ -327,7 +328,7 @@ func (s *Server) proposeTranslation(ctx context.Context, user *auth.User, target
 	}
 	editPath, editURL := s.editLinks(latest.ID)
 	if !changes.ReplacesContent() {
-		msg := "既存の翻訳と同じ内容のため、変更はありません"
+		msg := tr(ctx, "mcp_msg_translation_unchanged")
 		if kind == ProposalTranslationSync {
 			return syncTranslationResult{Article: row, EditPath: editPath, EditURL: editURL, Message: msg}, nil
 		}
@@ -337,7 +338,7 @@ func (s *Server) proposeTranslation(ctx context.Context, user *auth.User, target
 	if err != nil {
 		return nil, err
 	}
-	msg := s.proposalMessage(ctx, replacingLead, summary)
+	msg := s.proposalMessage(ctx, tr(ctx, "mcp_msg_proposal_lead_replacing"), summary)
 	if kind == ProposalTranslationSync {
 		return syncTranslationResult{Article: row, EditPath: editPath, EditURL: editURL, Message: msg, NeedsConfirmation: true, Proposal: summary}, nil
 	}

@@ -157,8 +157,8 @@ func TestReproPublicAddressRulesMatchThemeSSRF(t *testing.T) {
 		}
 		// 公開先のヘルスチェックも、接続する前に公開されていないアドレスとして断る。
 		u := &url.URL{Scheme: "https", Host: net.JoinHostPort(s, "443"), Path: "/"}
-		if err := publicHealthTarget(ctx, u); !errors.Is(err, errNonPublicTarget) {
-			t.Errorf("publish health target %s: err = %v, want errNonPublicTarget", u, err)
+		if got := runPublishHealthCheck(ctx, u.String(), nil, publicDialer{}); got.MessageKey != "publish_health_private_target" {
+			t.Errorf("publish health check %s = %+v, want publish_health_private_target", u, got)
 		}
 	}
 	if len(dialed) != 0 {

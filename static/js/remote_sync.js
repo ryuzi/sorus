@@ -34,11 +34,6 @@
     else window.location.reload();
   }
 
-  // confirmFirst は、確認の文があれば管理画面共通の確認モーダル（window.sorusConfirm）で確かめ、Promise<boolean> を返す。
-  function confirmFirst(message) {
-    return message ? window.sorusConfirm({ message: message }) : Promise.resolve(true);
-  }
-
   // request は CSRF トークン付きでローカルの API を呼び（sorus.requestJSON・sorus.postJSON）、JSON を返す。
   // 失敗時は応答の message を持つ Error を投げる。
   function request(method, url, body) {
@@ -157,13 +152,8 @@
     // 「反映する」を押したときだけ反映する。
     pushButton.addEventListener('click', function () {
       if (pushButton.disabled) return;
-      var msg = pushButton.getAttribute('data-confirm-message');
-      if (!msg) {
-        pushSettings();
-        return;
-      }
-      // 実行のボタンには、押したボタンと同じ「公開サーバーへ反映する」（表示言語に合わせた文）を出す。
-      window.sorusConfirm({ message: msg, okLabel: pushLabel.trim() }).then(function (ok) {
+      // 実行のボタンには、押したボタンと同じ「公開サーバーへ反映する」（data-confirm-ok）を出す。
+      window.sorusConfirmFor(pushButton).then(function (ok) {
         if (ok) pushSettings();
       });
     });
@@ -359,7 +349,7 @@
     if (!e.target.closest) return;
     var submit = e.target.closest('[data-remote-submit]');
     if (submit && !submit.disabled) {
-      confirmFirst(submit.getAttribute('data-confirm-message')).then(function (ok) {
+      window.sorusConfirmFor(submit).then(function (ok) {
         if (!ok || submit.disabled) return;
         // 新しい記事（記事 ID が空）は、下書きとして保存してから提出する。
         if (!submit.getAttribute('data-remote-submit')) { submitNew(submit); return; }
@@ -399,29 +389,27 @@
     var input = form.querySelector('input[name="publish_at"]');
     var button = form.querySelector('button[type="submit"]');
     if (!id || !input || (button && button.disabled)) return;
-    confirmFirst(form.getAttribute('data-confirm-message')).then(function (ok) {
-      if (!ok || (button && button.disabled)) return;
-      // 入力欄の日時は日本時間のまま送り、この PC の sorus が UTC にして公開サーバーへ送る。
-      var publishAt = input.value;
-      var base = form.getAttribute('data-server-updated-at');
-      if (button) button.disabled = true;
-      takeover(function (force) {
-        var body = new URLSearchParams();
-        body.set('publish_at', publishAt);
-        if (base) body.set('base_updated_at', base);
-        if (force) body.set('force', '1');
-        return request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/schedule', body);
-      }).then(function (data) {
-        toast(data.message || T('js_scheduled'), 'success');
-        var box = form.closest('details');
-        if (box) box.open = false;
-        changed(form);
-      }).catch(function (err) {
-        if (err.cancelled) return;
-        if (err.data && err.data.code === 'conflict') { goReview(id, err.message); return; }
-        toast(err.message, 'error');
-      }).then(function () { if (button) button.disabled = false; });
-    });
+    // 確認（data-confirm）は管理画面共通の送信の処理（admin.js）が、この処理より先に済ませている。
+    // 入力欄の日時は日本時間のまま送り、この PC の sorus が UTC にして公開サーバーへ送る。
+    var publishAt = input.value;
+    var base = form.getAttribute('data-server-updated-at');
+    if (button) button.disabled = true;
+    takeover(function (force) {
+      var body = new URLSearchParams();
+      body.set('publish_at', publishAt);
+      if (base) body.set('base_updated_at', base);
+      if (force) body.set('force', '1');
+      return request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/schedule', body);
+    }).then(function (data) {
+      toast(data.message || T('js_scheduled'), 'success');
+      var box = form.closest('details');
+      if (box) box.open = false;
+      changed(form);
+    }).catch(function (err) {
+      if (err.cancelled) return;
+      if (err.data && err.data.code === 'conflict') { goReview(id, err.message); return; }
+      toast(err.message, 'error');
+    }).then(function () { if (button) button.disabled = false; });
   });
 
   document.addEventListener('click', function (e) {
@@ -429,7 +417,7 @@
     if (!button || button.disabled) return;
     var id = button.getAttribute('data-remote-unschedule');
     if (!id) return;
-    confirmFirst(button.getAttribute('data-confirm-message')).then(function (ok) {
+    window.sorusConfirmFor(button).then(function (ok) {
       if (!ok || button.disabled) return;
       var base = button.getAttribute('data-server-updated-at');
       button.disabled = true;
@@ -535,11 +523,7 @@
     };
 
     bulkStart.addEventListener('click', function () {
-      window.sorusConfirm({
-        title: bulkStart.getAttribute('data-confirm-title') || '',
-        message: bulkStart.getAttribute('data-confirm-message') || '',
-        okLabel: bulkStart.getAttribute('data-confirm-ok') || ''
-      }).then(function (ok) {
+      window.sorusConfirmFor(bulkStart).then(function (ok) {
         if (!ok || bulkStart.disabled) return;
         bulkStart.disabled = true;
         request('POST', '/admin/remote/bulk-sync').then(function (st) {
@@ -610,8 +594,8 @@
     form.setAttribute('data-remote-schedule-form', a.id);
     if (a.server_updated_at) form.setAttribute('data-server-updated-at', a.server_updated_at);
     else form.removeAttribute('data-server-updated-at');
-    var confirmText = panel.getAttribute('data-schedule-confirm') || '';
-    form.setAttribute('data-confirm-message', confirmText.replace('%s', a.title || T('js_untitled')));
+    var confirmText = form.getAttribute('data-confirm-template') || '';
+    form.setAttribute('data-confirm', confirmText.replace('%s', a.title || T('js_untitled')));
     var input = form.querySelector('input[name="publish_at"]');
     if (input) {
       input.value = schedule.default || '';
@@ -646,7 +630,7 @@
       cancel.type = 'button';
       cancel.setAttribute('data-remote-unschedule', a.id);
       if (a.server_updated_at) cancel.setAttribute('data-server-updated-at', a.server_updated_at);
-      cancel.setAttribute('data-confirm-message', a.unschedule_confirm || '');
+      cancel.setAttribute('data-confirm', a.unschedule_confirm || '');
       li.appendChild(info);
       li.appendChild(cancel);
       scheduledList.appendChild(li);

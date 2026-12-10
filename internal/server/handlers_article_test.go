@@ -412,12 +412,7 @@ func TestDesktopOverdueSkipsArticlePublishReflect(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "site-export")
 	env := newDesktopEnvWith(t, func(env *testEnv) { seedOverdueDesktop(t, env, out) })
-	st := env.server.publishState()
-	waitForCond(t, "overdue article counted", func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return st.overdue == 1
-	})
+	expectOverdueOnStart(t, env)
 	c := env.loggedIn(testUser{ID: "w", Username: "writer0"})
 	loc := expectRedirect(t, c.postForm("/admin/articles/new", articleFormFor("尋ねているあいだに公開", "while-asking", "publish")), "/admin/articles/")
 	expectFlash(t, loc, flashPublishedManual)

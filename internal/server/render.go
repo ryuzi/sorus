@@ -27,9 +27,9 @@ var jst = time.FixedZone("JST", 9*60*60)
 // displayTimeLayout は管理画面に日時を出す書式。テンプレートの formatTime・formatTimePtr と同じ。
 const displayTimeLayout = "2006/01/02 15:04"
 
-// flashMessages は ?flash=<key> で受け付けるトースト通知のキーと、表示言語の辞書が無いときの既定（日本語）の文言。
+// flashMessages は ?flash=<key> で受け付けるトースト通知のキーと、その日本語の文言。
 // クエリの任意文字列を画面に出さないよう、ここにあるキーだけを受け付ける。通知は registerFlash で登録し、文言は
-// 辞書（internal/i18n）の同じ名前のキーから表示言語で引く。
+// 辞書（internal/i18n）のキー（flashKeys）から表示言語で引く。
 var flashMessages = map[string]string{}
 
 func init() { registerFlash(adminFlashKeys...) }
@@ -363,9 +363,6 @@ func (s *Server) renderPage(c echo.Context, code int, name, title string, data a
 	}
 	if key, ok := flashKeys[flash]; ok {
 		p.Flash = i18n.Translate(string(lang), key)
-	} else if msg, ok := flashMessages[flash]; ok {
-		// 翻訳キーが未登録の通知は、キー名ではなく既定（日本語）の文言を表示する。
-		p.Flash = msg
 	}
 	p.FaviconURL, p.FaviconType = s.layoutFavicon()
 	p.User, _ = auth.UserFromContext(c)
@@ -425,15 +422,7 @@ func language(c echo.Context) i18n.Lang {
 	if cookie, err := c.Cookie(langCookieName(c)); err == nil && cookie.Value != "" {
 		return i18n.Normalize(cookie.Value)
 	}
-	if al := c.Request().Header.Get("Accept-Language"); al != "" {
-		alLower := strings.ToLower(al)
-		enIdx := strings.Index(alLower, "en")
-		jaIdx := strings.Index(alLower, "ja")
-		if enIdx >= 0 && (jaIdx == -1 || enIdx < jaIdx) {
-			return i18n.EN
-		}
-	}
-	return i18n.JA
+	return i18n.FromAcceptLanguage(c.Request().Header.Get("Accept-Language"))
 }
 
 func localizedMessage(c echo.Context, key string) string {

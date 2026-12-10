@@ -88,24 +88,42 @@ func (e *toolError) Error() string { return e.msg }
 // text は lang の文言を返す。辞書のキーが無いものは作成時の文言のまま。
 func (e *toolError) text(lang string) string {
 	if e.key != "" {
-		return i18n.Translate(lang, e.key, e.args...)
+		return translate(lang, e.key, e.args...)
 	}
 	return e.msg
+}
+
+// msgKey は、文言に埋め込む語（「保存」「画像」など）を辞書のキーで渡すための型。文言を表示言語で引くときに、
+// 同じ言語の語に直す（translate）。
+type msgKey string
+
+// translate は辞書の key を lang で引き、args を埋め込む。args のうち msgKey は同じ言語の語に直す。
+func translate(lang, key string, args ...any) string {
+	localized := make([]any, len(args))
+	for i, a := range args {
+		if k, ok := a.(msgKey); ok {
+			a = i18n.Translate(lang, string(k))
+		}
+		localized[i] = a
+	}
+	return i18n.Translate(lang, key, localized...)
+}
+
+// tr は辞書の key を、MCP の要求の表示言語（RequestLang）で引く。ツールの結果の案内（message など）に使う。
+func tr(ctx context.Context, key string, args ...any) string {
+	return translate(RequestLang(ctx), key, args...)
 }
 
 func toolErrorf(format string, a ...any) error { return &toolError{msg: fmt.Sprintf(format, a...)} }
 
 // toolErrKey は辞書の key から利用者向けの誤りを作る。作成時は日本語で組み立て、返すときに表示言語へ直す。
 func toolErrKey(key string, a ...any) error {
-	return &toolError{msg: i18n.Translate("ja", key, a...), key: key, args: a}
+	return &toolError{msg: translate("ja", key, a...), key: key, args: a}
 }
 
 // NewToolError marks a safe, user-facing tool failure. The message is returned
 // to the MCP client without being replaced by the generic internal-error text.
 func NewToolError(msg string) error { return &toolError{msg: msg} }
-
-// ToolErrorf formats a safe, user-facing tool failure.
-func ToolErrorf(format string, a ...any) error { return toolErrorf(format, a...) }
 
 func (s *Server) newTools() []*tool {
 	tools := []*tool{
@@ -320,18 +338,14 @@ func integerProp(desc string, lo, hi int) map[string]any {
 // 編集画面（confirm_url）、管理画面の無い公開サーバー（PublicOnly。confirm_url を返さず、cms_apply_proposal も出さない）では
 // PC の SORUS の「届いた原稿」へ案内する。applyOn は管理者が cms_apply_proposal をオンにしているかで、オンなら利用者が確かめた上で
 // AI アプリから反映できることも伝える（オフなら AI アプリの側では反映できないと伝える）。
-func (s *Server) proposalReviewNote(applyOn bool) string {
-	if s.cfg.PublicOnly {
-		return "人が PC の SORUS の「届いた原稿」で差分を確かめて取り込むまで、記事は変わりません（AI アプリの側で承認しても反映されません）。" +
-			"利用者に、PC の SORUS の「届いた原稿」で確認するよう伝えてください。"
+func (s *Server) proposalReviewNote(lang string, applyOn bool) string {
+	switch {
+	case s.cfg.PublicOnly:
+		return i18n.Translate(lang, "mcp_msg_proposal_review_pc")
+	case applyOn:
+		return i18n.Translate(lang, "mcp_msg_proposal_review_apply")
 	}
-	if applyOn {
-		return "SORUS の編集画面（confirm_url）で人が差分を確かめ、編集欄に反映して保存したときに記事に入ります。" +
-			"利用者が差分を確かめて反映を頼んだときは、編集者・管理者の接続なら cms_apply_proposal で反映することもできます。" +
-			"利用者に confirm_url を伝えて、差分を確かめてもらってください。"
-	}
-	return "SORUS の編集画面（confirm_url）で人が差分を確かめ、編集欄に反映して保存したときに記事に入ります。" +
-		"AI アプリの側で承認しても反映されません。利用者に confirm_url を開いて確認するよう伝えてください。"
+	return i18n.Translate(lang, "mcp_msg_proposal_review")
 }
 
 // saveDraftDescription は cms_save_draft の説明（applyOn は proposalReviewNote と同じ）。
@@ -343,7 +357,7 @@ func (s *Server) saveDraftDescription(applyOn bool) string {
 		"親を持てるのは固定ページだけで、自分自身や自分の子孫は親にできません。parent_id に空文字を指定すると親から外して最上位に戻します。" +
 		"下書き（draft）はタイトル・本文・抜粋も含めてそのまま保存します（管理画面と同じく、他の執筆者の下書きも対象）。保存のたびに版（リビジョン）が記録され、人が版の履歴から戻せます。" +
 		"公開中・予約中・校閲待ちの記事では、タイトル・本文・抜粋・アイキャッチ画像の変更を記事をすぐには変えずに「変更案」として預かり（needs_confirmation: true）、" +
-		s.proposalReviewNote(applyOn) +
+		s.proposalReviewNote(string(i18n.JA), applyOn) +
 		"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります（変えたい項目はまとめて1回で送ってください）。" +
 		"公開中・予約中・校閲待ちの記事のスラッグ・カテゴリ・親・種類・並び順・言語は変えられません（URL や置き場所が変わるため）。" +
 		"他のユーザーが管理画面で編集中・PC の SORUS で編集中の記事は更新できません。この道具では公開しません。"
@@ -383,7 +397,7 @@ func (s *Server) callTool(ctx context.Context, user *auth.User, p callToolParams
 		return nil, newError(CodeInvalidParams, "unknown tool: "+p.Name)
 	}
 	if !offered(t.info.Name, s.enabledReaderActions(ctx)) {
-		return toolErrorResult(s.errReaderActionOff(t.info.Name), s.lang()), nil
+		return toolErrorResult(s.errReaderActionOff(t.info.Name), RequestLang(ctx)), nil
 	}
 	args := bytes.TrimSpace(p.Arguments)
 	if len(args) == 0 || string(args) == "null" {
@@ -397,7 +411,7 @@ func (s *Server) callTool(ctx context.Context, user *auth.User, p callToolParams
 			s.logger.Printf("mcp: tool %s (user %s): %v", p.Name, user.ID, err)
 			te = toolErrKey("mcp_internal_error").(*toolError)
 		}
-		return toolErrorResult(te, s.lang()), nil
+		return toolErrorResult(te, RequestLang(ctx)), nil
 	}
 	text, err := marshalJSON(result, true)
 	if err != nil {
@@ -1006,7 +1020,7 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 		}
 		beforeDraftWrite(a.ID)
 		// 同じ利用者が管理画面で公開・保存する要求は自分のロックで通るため、読んだときの版のままのときだけ保存する。
-		if err := s.saveArticleIfUnchanged(a, &before, inTx, "保存"); err != nil {
+		if err := s.saveArticleIfUnchanged(a, &before, inTx, "mcp_term_save"); err != nil {
 			return nil, err
 		}
 		afterDraftWrite(a.ID)
@@ -1018,9 +1032,9 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 	if err != nil {
 		return nil, err
 	}
-	msg := "下書きを保存しました"
+	msg := tr(ctx, "mcp_msg_draft_saved")
 	if created {
-		msg = "下書きを作成しました"
+		msg = tr(ctx, "mcp_msg_draft_created")
 	}
 	editPath, editURL := s.editLinks(a.ID)
 	return saveDraftResult{Created: created, Article: row, EditPath: editPath, EditURL: editURL, Message: msg}, nil
@@ -1175,16 +1189,15 @@ func (s *Server) proposeEdit(ctx context.Context, user *auth.User, a *article.Ar
 	editPath, editURL := s.editLinks(a.ID)
 	if !changes.ReplacesContent() && changes.FeaturedImage == nil {
 		return saveDraftResult{Article: row, EditPath: editPath, EditURL: editURL,
-			Message: "今の内容と同じため、変更案は作りませんでした（記事はそのままです）"}, nil
+			Message: tr(ctx, "mcp_msg_no_proposal_same")}, nil
 	}
 	summary, err := s.stageProposal(ctx, user, a, ProposalEdit, nil, changes)
 	if err != nil {
 		return nil, err
 	}
-	lead := stateLabel(state) + "の記事のため、記事も読者の見え方もまだ変えていません。タイトル・本文・抜粋・アイキャッチ画像の変更を変更案として預かりました。"
-	msg := s.proposalMessage(ctx, lead, summary)
+	msg := s.proposalMessage(ctx, tr(ctx, "mcp_msg_proposal_lead_state", stateLabel(state)), summary)
 	if (state == article.StatusPublished || state == article.StatusScheduled) && !canSeeAll(user) {
-		msg += "公開中・予約中の記事の変更案を反映できるのは、編集者・管理者です。"
+		msg = sentences(RequestLang(ctx), msg, tr(ctx, "mcp_msg_proposal_publisher_applies"))
 	}
 	return saveDraftResult{
 		Article: row, EditPath: editPath, EditURL: editURL,
@@ -1212,16 +1225,16 @@ func fixedFields(a *article.Article, args saveDraftArgs, c ProposalChanges) []st
 }
 
 // stateLabel は記事の状態（article.ViewStatus）を、AI アプリへの案内に使う短い言葉にする。
-func stateLabel(st article.Status) string {
+func stateLabel(st article.Status) any {
 	switch st {
 	case article.StatusPublished:
-		return "公開中"
+		return msgKey("mcp_term_state_published")
 	case article.StatusScheduled:
-		return "予約中"
+		return msgKey("mcp_term_state_scheduled")
 	case article.StatusReview:
-		return "校閲待ち"
+		return msgKey("mcp_term_state_review")
 	case article.StatusDraft:
-		return "下書き"
+		return msgKey("mcp_term_state_draft")
 	}
 	return string(st)
 }
@@ -1333,7 +1346,7 @@ func (s *Server) saveArticle(a *article.Article) error {
 // saveArticleIfUnchanged は記事 a を、保存済みの記事がまだ read（読んだときの記事）の版（状態・更新日時・要更新の印）のときだけ
 // 保存する。変わっていたら何も変えずに、action（「保存」など）をしなかったことと、読み直すよう伝える toolError を返す。
 // inTx は article.Service.SaveIfUnchanged のとおり、同じトランザクションの中で書き込む前に呼ぶ（nil でもよい）。
-func (s *Server) saveArticleIfUnchanged(a, read *article.Article, inTx article.TxHook, action string) error {
+func (s *Server) saveArticleIfUnchanged(a, read *article.Article, inTx article.TxHook, action msgKey) error {
 	err := s.articles.SaveIfUnchanged(a, read, inTx)
 	if errors.Is(err, article.ErrChanged) {
 		return errChangedMeanwhile(action)
@@ -1357,7 +1370,7 @@ func versionOf(a *article.Article) ArticleVersion {
 var ErrArticleChanged = errors.New("mcp: the article changed since it was read")
 
 // errChangedMeanwhile は、確かめた後に記事が変わったため action（「保存」など）をしなかったときの案内。
-func errChangedMeanwhile(action string) error {
+func errChangedMeanwhile(action msgKey) error {
 	return toolErrKey("mcp_err_046", action)
 }
 

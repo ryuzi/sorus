@@ -7,7 +7,7 @@
     <p class="mt-0.5 text-xs text-neutral-600">{{if $.Data.CanPublish}}{{$.T "lock_banner_readonly_can_take_over"}}{{else}}{{$.T "lock_banner_readonly_wait"}}{{end}}</p>
   </div>
   {{if $.Data.CanPublish}}
-  <button type="button" id="checkout-takeover-button" data-confirm-message="{{$.T "checkout_takeover_confirm"}}" class="btn btn-primary btn-sm">{{$.T "checkout_takeover"}}</button>
+  <button type="button" id="checkout-takeover-button" data-confirm="{{$.T "checkout_takeover_confirm"}}" class="btn btn-primary btn-sm">{{$.T "checkout_takeover"}}</button>
   {{end}}
 </div>
 {{end}}

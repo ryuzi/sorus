@@ -21,6 +21,7 @@ import (
 	"sorus/internal/ai"
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/database"
 	"sorus/internal/i18n"
 	"sorus/internal/lock"
 	"sorus/internal/markdown"
@@ -918,15 +919,11 @@ func (s *Server) softDeleteIfUnchanged(ctx context.Context, read *article.Articl
 		return fmt.Errorf("server: soft delete: acquire conn: %w", err)
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	tx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
 		return fmt.Errorf("server: soft delete: begin: %w", err)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-		}
-	}()
+	defer tx.Rollback()
 	cur, err := article.GetByIDIn(ctx, conn, read.ID)
 	if errors.Is(err, article.ErrNotFound) {
 		return article.ErrChanged
@@ -948,10 +945,9 @@ func (s *Server) softDeleteIfUnchanged(ctx context.Context, read *article.Articl
 		WHERE id = ?`, article.StatusDeleted, now, now, read.ID); err != nil {
 		return fmt.Errorf("server: soft delete: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("server: soft delete: commit: %w", err)
 	}
-	committed = true
 	return nil
 }
 
@@ -2239,7 +2235,7 @@ func (s *Server) handleArticleTranslate(c echo.Context) error {
 		if err != nil {
 			c.Logger().Warnf("partial translate error: %v", err)
 			_, message := aiErrorStatus(err)
-			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_failed", message)})
+			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": localizedMessagef(c, "translate_err_failed", message.text(string(language(c))))})
 		}
 
 		res := map[string]any{
@@ -2304,7 +2300,7 @@ func (s *Server) handleArticleTranslate(c echo.Context) error {
 	if err != nil {
 		c.Logger().Warnf("translate: title: %v", err)
 		_, message := aiErrorStatus(err)
-		return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_title_failed", message)})
+		return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": localizedMessagef(c, "translate_err_title_failed", message.text(string(language(c))))})
 	}
 
 	var excerptTrans string
@@ -2313,7 +2309,7 @@ func (s *Server) handleArticleTranslate(c echo.Context) error {
 		if err != nil {
 			c.Logger().Warnf("translate: excerpt: %v", err)
 			_, message := aiErrorStatus(err)
-			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_excerpt_failed", message)})
+			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": localizedMessagef(c, "translate_err_excerpt_failed", message.text(string(language(c))))})
 		}
 	}
 
@@ -2323,7 +2319,7 @@ func (s *Server) handleArticleTranslate(c echo.Context) error {
 		if err != nil {
 			c.Logger().Warnf("translate: markdown: %v", err)
 			_, message := aiErrorStatus(err)
-			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_body_failed", message)})
+			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": localizedMessagef(c, "translate_err_body_failed", message.text(string(language(c))))})
 		}
 	}
 

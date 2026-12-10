@@ -16,6 +16,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"sorus/internal/article"
+	"sorus/internal/database"
 )
 
 // DefaultInterval は予約投稿を確認する既定の周期。
@@ -291,16 +292,11 @@ func (s *Scheduler) findDue(ctx context.Context, now time.Time) ([]string, error
 	}
 	defer conn.Close()
 
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	tx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
 		return nil, fmt.Errorf("begin: %w", err)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			// ctx がキャンセル済みでも確実に巻き戻し、トランザクションを開いたまま接続をプールに返さない。
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-		}
-	}()
+	defer tx.Rollback()
 
 	since, err := s.checkpoint(ctx, conn, now)
 	if err != nil {
@@ -360,10 +356,9 @@ func (s *Scheduler) findDue(ctx context.Context, now time.Time) ([]string, error
 		CheckpointSetting, checked.Format(time.RFC3339Nano), now); err != nil {
 		return nil, fmt.Errorf("save checkpoint: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
 	}
-	committed = true
 	return ids, nil
 }
 

@@ -318,13 +318,13 @@ type mediaMeta struct {
 
 // readMediaMeta はフォームの alt・caption・ai_tags を整えて返す。長すぎる値は利用者向けのメッセージを返す。
 // 代替テキストは Markdown の画像構文に入れるため、構文を壊す文字と改行を除く。
-func readMediaMeta(c echo.Context) (mediaMeta, string) {
+func readMediaMeta(c echo.Context) (mediaMeta, *localizedError) {
 	return newMediaMeta(c.FormValue("alt"), c.FormValue("caption"), c.FormValue("ai_tags"))
 }
 
-// newMediaMeta は代替テキスト・キャプション・タグ（カンマ区切り）を整えて検査する。管理画面のフォーム（readMediaMeta）と
-// MCP の cms_upload_media・cms_update_media（mcp_bridge.go）が同じ規則を使う。
-func newMediaMeta(alt, caption, tags string) (mediaMeta, string) {
+// newMediaMeta は代替テキスト・キャプション・タグ（カンマ区切り）を整えて検査し、規則に合わなければその理由を返す。
+// 管理画面のフォーム（readMediaMeta）と MCP の cms_upload_media・cms_update_media（mcp_bridge.go）が同じ規則を使う。
+func newMediaMeta(alt, caption, tags string) (mediaMeta, *localizedError) {
 	m := mediaMeta{
 		Alt:     strings.TrimSpace(markdownAltReplacer.Replace(alt)),
 		Caption: strings.TrimSpace(normalizeNewlines(caption)),
@@ -332,13 +332,13 @@ func newMediaMeta(alt, caption, tags string) (mediaMeta, string) {
 	}
 	switch {
 	case utf8.RuneCountInString(m.Alt) > maxMediaAltRunes:
-		return m, fmt.Sprintf("代替テキストは%d文字以内で入力してください", maxMediaAltRunes)
+		return m, newLocalizedError("media_err_alt_too_long", maxMediaAltRunes)
 	case utf8.RuneCountInString(m.Caption) > maxMediaCaptionRunes:
-		return m, fmt.Sprintf("キャプションは%d文字以内で入力してください", maxMediaCaptionRunes)
+		return m, newLocalizedError("media_err_caption_too_long", maxMediaCaptionRunes)
 	case utf8.RuneCountInString(m.AITags) > maxMediaTagsRunes:
-		return m, fmt.Sprintf("タグは合計%d文字以内で入力してください", maxMediaTagsRunes)
+		return m, newLocalizedError("media_err_tags_too_long", maxMediaTagsRunes)
 	}
-	return m, ""
+	return m, nil
 }
 
 // normalizeMediaTags はカンマ（全角・読点を含む）区切りのタグを、空と重複を除いて ", " で連結する。
@@ -935,10 +935,10 @@ func acceptsJSON(c echo.Context) bool {
 // handleMediaUpdate は画像の代替テキスト・キャプション・AI タグを保存する。
 func (s *Server) handleMediaUpdate(c echo.Context) error {
 	id := c.Param("id")
-	meta, msg := readMediaMeta(c)
-	if msg != "" {
+	meta, invalid := readMediaMeta(c)
+	if invalid != nil {
 		if acceptsJSON(c) {
-			return echo.NewHTTPError(http.StatusBadRequest, msg)
+			return echo.NewHTTPError(http.StatusBadRequest, invalid)
 		}
 		return c.Redirect(http.StatusSeeOther, "/admin/media?error=invalid")
 	}
@@ -1053,7 +1053,7 @@ func (s *Server) handleMediaAnalyze(c echo.Context) error {
 	data, err := s.readMediaForAnalysis(m)
 	if err != nil {
 		c.Logger().Warnf("server: read media %s for analysis: %v", id, err)
-		return echo.NewHTTPError(http.StatusNotFound, "画像ファイルが見つからないため自動生成できません")
+		return echo.NewHTTPError(http.StatusNotFound, newLocalizedError("media_err_file_missing_for_ai"))
 	}
 
 	hints, err := s.mediaHintTags()
@@ -1066,7 +1066,7 @@ func (s *Server) handleMediaAnalyze(c echo.Context) error {
 	case errors.Is(err, ai.ErrNotConfigured):
 		return echo.NewHTTPError(http.StatusServiceUnavailable, s.mediaAISetupMessage())
 	case errors.Is(err, ai.ErrInvalidImage):
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "この画像はAIで解析できない形式です")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, newLocalizedError("media_err_ai_unsupported"))
 	case err != nil:
 		return s.aiError(c, err)
 	}

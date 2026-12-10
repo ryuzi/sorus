@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -131,6 +132,18 @@ func fireReflectTimers(s *Server) int {
 	return m.fire()
 }
 
+// runScheduler は予約投稿の自動公開ワーカーの1回分（公開日時を迎えた記事を探して知らせる）を、今のサーバーの時計で
+// 終わるまで行い、知らせた記事の数を返す。ワーカーの周期（実時間）を待たずに、時計を進めた直後の振る舞いを確かめる。
+// 周期で動くワーカーと重ならないよう、newTestEnvWithoutScheduler（envOptions.noScheduler）の環境で使う。
+func (e *testEnv) runScheduler() int {
+	e.t.Helper()
+	n, err := e.server.newScheduler().NotifyDueArticles(context.Background())
+	if err != nil {
+		e.t.Fatalf("scheduler: %v", err)
+	}
+	return n
+}
+
 func (e *testEnv) setClock(now time.Time) {
 	e.setClockFunc(func() time.Time { return now })
 }
@@ -202,6 +215,15 @@ func buildTestServer(t *testing.T, cfg Config) (*Server, *manualTimers) {
 	}
 	timers := &manualTimers{}
 	s.setTimers(timers)
+	// 公開サイトの確認（反映に成功したあとの自動の確認を含む）は、試験の公開サイトURL（testBaseURL など）の名前を実際の
+	// DNS に問い合わせず、見つからない名前として扱う（IP アドレスはそのまま返す）。外のネットワークの速さで、試験の結果や
+	// 終わるまでの時間が変わらないようにする。
+	s.publishHealthDialer.lookup = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		if ip := net.ParseIP(host); ip != nil {
+			return []net.IPAddr{{IP: ip}}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
 	return s, timers
 }
 

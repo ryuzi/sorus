@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"html/template"
 	"io"
 	"net/http"
@@ -24,7 +23,6 @@ import (
 	"sorus/internal/article"
 	"sorus/internal/database"
 	"sorus/internal/publish/publishtest"
-	"sorus/internal/scheduler"
 )
 
 // postJSONAccept は fetch と同じく、Accept: application/json と CSRF ヘッダーを付けて path に POST する。
@@ -677,14 +675,15 @@ func TestPublishTestConnection(t *testing.T) {
 
 func TestScheduledPublishTriggersOneDebouncedReflect(t *testing.T) {
 	t.Parallel()
-	env := newTestEnvWith(t, Config{SchedulerInterval: 20 * time.Millisecond}, nil)
+	// 予約投稿のワーカーは周期では動かさず、試験が時計を進めてから1回ずつ動かす（runScheduler）。
+	env := newTestEnvWithoutScheduler(t, Config{})
 	st := env.server.publishState()
 	c := env.loggedIn(admin)
 	out := filepath.Join(t.TempDir(), "site-export")
 	saveFolderDestination(t, c, out)
 
-	// 続けて予定日時を迎える3件。別々の周期で公開されても、反映は1回にまとめる。時計を1件ずつ進め、ワーカーが
-	// 知らせて自動の反映を待ち直すのを確かめてから次へ進む（待ち時間はまだ過ぎない）。
+	// 続けて予定日時を迎える3件。別々の回に知らされても、反映は1回にまとめる。時計を1件ずつ進めてワーカーを動かし、
+	// 知らせた記事で自動の反映を待ち直すのを確かめてから次へ進む（待ち時間はまだ過ぎない）。
 	base := time.Now()
 	env.setClock(base)
 	ats := make([]time.Time, 3)
@@ -696,7 +695,12 @@ func TestScheduledPublishTriggersOneDebouncedReflect(t *testing.T) {
 	for i, at := range ats {
 		before := env.timers.scheduled()
 		env.setClock(at.Add(time.Second))
-		waitForCond(t, fmt.Sprintf("the scheduler to notice sched-%d", i+1), func() bool { return env.timers.scheduled() > before })
+		if n := env.runScheduler(); n != 1 {
+			t.Fatalf("sched-%d: the scheduler notified %d articles, want 1", i+1, n)
+		}
+		if got := env.timers.scheduled(); got != before+1 {
+			t.Fatalf("sched-%d: reflect timers = %d, want %d (the debounce restarted once)", i+1, got, before+1)
+		}
 		if reflects, pending := reflectState(env.server); reflects != 0 || !pending {
 			t.Fatalf("after sched-%d: reflects = %d (timer pending %v), want waiting without a reflect", i+1, reflects, pending)
 		}
@@ -732,8 +736,28 @@ func TestScheduledPublishWithoutDestinationDoesNotReflect(t *testing.T) {
 	}
 }
 
-// newDesktopEnvWith はデスクトップモードのサーバーを、seed で DB を用意してから起動する。
+// newDesktopEnvWith はデスクトップモードのサーバーを、seed で DB を用意してから起動する。予約投稿の自動公開ワーカーは
+// 動かさず、試験が runScheduler で確かめさせる（起動したときの1回目の確認も、試験が runScheduler で行う）。
 func newDesktopEnvWith(t *testing.T, seed func(env *testEnv)) *testEnv {
+	t.Helper()
+	return launchDesktopEnv(t, seed, Config{}, envOptions{noScheduler: true})
+}
+
+// expectOverdueOnStart は、起動したときの1回目の確認（runScheduler）で、アプリを閉じている間に予約時刻を過ぎた記事を
+// 1件だけ知らせ、反映するかを尋ねる記事として数えることを確かめる。
+func expectOverdueOnStart(t *testing.T, env *testEnv) {
+	t.Helper()
+	if n := env.runScheduler(); n != 1 {
+		t.Fatalf("the first check notified %d articles, want 1 (the overdue one)", n)
+	}
+	if n := env.server.publishState().overdueCount(); n != 1 {
+		t.Fatalf("overdue = %d, want 1", n)
+	}
+}
+
+// launchDesktopEnv は newDesktopEnvWith と同じく seed で DB を用意してから、cfg（DB・保存先・Desktop・LogOutput は
+// ここで決める）と opts でデスクトップモードのサーバーを起動する。
+func launchDesktopEnv(t *testing.T, seed func(env *testEnv), cfg Config, opts envOptions) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
 	db, err := database.Connect(filepath.Join(dir, "desktop.db"))
@@ -746,8 +770,8 @@ func newDesktopEnvWith(t *testing.T, seed func(env *testEnv)) *testEnv {
 	}
 	env := &testEnv{t: t, db: db, uploadDir: filepath.Join(dir, "uploads"), attachmentDir: filepath.Join(dir, "attachments")}
 	seed(env)
-	return serveTestEnv(t, Config{DB: db, UploadDir: env.uploadDir, AttachmentDir: env.attachmentDir, Desktop: true,
-		SchedulerInterval: 20 * time.Millisecond, LogOutput: io.Discard}, envOptions{})
+	cfg.DB, cfg.UploadDir, cfg.AttachmentDir, cfg.Desktop, cfg.LogOutput = db, env.uploadDir, env.attachmentDir, true, io.Discard
+	return serveTestEnv(t, cfg, opts)
 }
 
 // seedOverdueDesktop は、管理者 w（writer0）・フォルダの公開先 out・公開サイトURLと、アプリを閉じている間に予約時刻を
@@ -781,15 +805,11 @@ func TestDesktopOverdueScheduledArticlesAskOnce(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "site-export")
 	var overdueID string
 	env := newDesktopEnvWith(t, func(env *testEnv) { overdueID = seedOverdueDesktop(t, env, out) })
-	waitForCond(t, "overdue article published on start", func() bool {
-		return article.IsVisible(env.mustGetArticle(overdueID), time.Now())
-	})
+	expectOverdueOnStart(t, env)
+	if !article.IsVisible(env.mustGetArticle(overdueID), time.Now()) {
+		t.Fatal("overdue article is not published on start")
+	}
 	st := env.server.publishState()
-	waitForCond(t, "overdue article counted", func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return st.overdue == 1
-	})
 
 	c := env.loggedIn(testUser{ID: "w", Username: "writer0"})
 	panel := c.get("/admin/publish/panel")
@@ -850,21 +870,20 @@ func TestDesktopOverdueBlocksLaterScheduledReflect(t *testing.T) {
 	var later time.Time
 	env := newDesktopEnvWith(t, func(env *testEnv) {
 		overdueID = seedOverdueDesktop(t, env, out)
-		later = time.Now().UTC().Add(1500 * time.Millisecond)
+		later = time.Now().UTC().Add(time.Hour)
 		seedScheduled(t, env.db, article.Article{AuthorID: "w", Title: "起動したあとの予約", Slug: "after-start",
 			ContentMarkdown: "本文"}, later)
 	})
 	st := env.server.publishState()
-	waitForCond(t, "overdue article counted", func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return st.overdue == 1
-	})
+	expectOverdueOnStart(t, env)
 	c := env.loggedIn(testUser{ID: "w", Username: "writer0"})
 	expectContains(t, c.get("/admin/publish/panel").Body, "予約時刻を過ぎた記事が 1 件あります。サイトに反映しますか？")
 
-	// ワーカーが起動したあとの予約を知らせ終えてから、待ち時間を過ぎたことにする。
-	waitSchedulerPassed(t, env, later)
+	// 起動したあとの予約の公開日時を迎えたことにしてワーカーに知らせさせ、待ち時間を過ぎたことにする。
+	env.setClock(later.Add(time.Second))
+	if n := env.runScheduler(); n != 1 {
+		t.Fatalf("the scheduler notified %d articles, want 1 (the later one)", n)
+	}
 	fireReflectTimers(env.server)
 	st.mu.Lock()
 	reflects, pending := st.reflects, st.timer != nil
@@ -941,27 +960,6 @@ func TestPublishPanelGuidesAdminWithoutDestination(t *testing.T) {
 	expectStatus(t, panel, http.StatusOK)
 	expectContains(t, panel.Body, `id="publish-dashboard"`, `id="publish-dashboard-reflect"`, "できませんでした")
 	expectNotContains(t, panel.Body, "サイトを公開するには")
-}
-
-// waitSchedulerPassed は、予約投稿ワーカーが at までを確かめ、そのときに知らせた記事の処理（onScheduledPublished）を
-// 終えるまで待つ。ワーカーは1回ずつ順に確かめるため、at 以降まで確かめた時刻（CheckpointSetting）がもう一度進めば、
-// 前の回の知らせは終わっている。時計を止めていない（確かめた時刻が進む）サーバーで使う。
-func waitSchedulerPassed(t *testing.T, env *testEnv, at time.Time) {
-	t.Helper()
-	checked := func() time.Time {
-		var v string
-		if err := env.db.Get(&v, `SELECT value FROM settings WHERE key = ?`, scheduler.CheckpointSetting); err != nil {
-			return time.Time{}
-		}
-		c, _ := time.Parse(time.RFC3339Nano, v)
-		return c
-	}
-	var first time.Time
-	waitForCond(t, "the scheduler to check past "+at.String(), func() bool {
-		first = checked()
-		return !first.Before(at)
-	})
-	waitForCond(t, "the scheduler to check once more", func() bool { return checked().After(first) })
 }
 
 func waitForCond(t *testing.T, what string, cond func() bool) {

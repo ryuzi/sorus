@@ -25,7 +25,7 @@
            data-error-generic="{{$.T "remote_access_error_generic"}}" data-error-local="{{$.T "remote_access_error_local"}}"
            data-none="{{$.T "remote_access_none"}}" data-pass-keep="{{$.T "basic_auth_pass_keep"}}"
            data-hint-set="{{$.T "basic_auth_pass_set_hint"}}" data-hint-new="{{$.T "basic_auth_pass_new_hint"}}"
-           data-confirm-disable="{{$.T "remote_access_confirm_disable"}}"
+           data-ask-disable="{{$.T "remote_access_confirm_disable"}}"
            data-save="{{$.T "remote_access_save"}}" data-saving="{{$.T "remote_access_saving"}}">
     <h2 id="remote-site-access-title" class="flex items-center text-sm font-semibold text-neutral-800">{{$.T "remote_access_title"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "remote_access_desc"}}</span><span id="remote-site-access-separate-note">{{if $d.LocalBasicAuth}}{{$.T "remote_access_separate_note"}}{{else}}{{$.T "remote_access_separate_note_desktop"}}{{end}}</span><span><strong class="block font-semibold">{{$.T "remote_access_cache_title"}}</strong>{{$.T "remote_access_cache_note"}}</span></span></span></h2>
 
@@ -87,13 +87,13 @@
            data-loading="{{$.T "remote_maint_loading"}}" data-unknown="{{$.T "remote_maint_summary_unknown"}}"
            data-error-generic="{{$.T "remote_access_error_generic"}}" data-error-local="{{$.T "remote_access_error_local"}}"
            data-start="{{$.T "remote_maint_start"}}" data-stop="{{$.T "remote_maint_stop"}}" data-saving="{{$.T "remote_maint_saving"}}"
-           data-confirm-start="{{$.T "remote_maint_confirm_start"}}" data-confirm-start-default="{{$.T "remote_maint_confirm_start_default"}}"
-           data-confirm-apply="{{$.T "remote_maint_confirm_apply"}}" data-confirm-clear="{{$.T "remote_maint_confirm_clear"}}"
+           data-ask-start="{{$.T "remote_maint_confirm_start"}}" data-ask-start-default="{{$.T "remote_maint_confirm_start_default"}}"
+           data-ask-apply="{{$.T "remote_maint_confirm_apply"}}" data-ask-clear="{{$.T "remote_maint_confirm_clear"}}"
            data-apply="{{$.T "remote_maint_apply"}}" data-applying="{{$.T "remote_maint_applying"}}"
            data-local-save="{{$.T "remote_maint_local_save"}}" data-local-saving="{{$.T "remote_maint_local_saving"}}"
            data-local-choose="{{$.T "remote_maint_local_choose"}}" data-page-mismatch="{{$.T "remote_maint_page_mismatch"}}"
-           data-confirm-start-theme="{{$.T "settings_operations_no_custom_html_is_selected_on"}}"
-           data-confirm-clear-theme="{{$.T "settings_operations_stop_using_the_custom_html_on"}}"
+           data-ask-start-theme="{{$.T "settings_operations_no_custom_html_is_selected_on"}}"
+           data-ask-clear-theme="{{$.T "settings_operations_stop_using_the_custom_html_on"}}"
            data-clear-default="{{$.T "remote_maint_local_clear"}}" data-clear-theme="{{$.T "settings_operations_use_the_theme_s_page"}}"
            data-local-kind="{{if $lp}}{{$lp.Kind}}{{else}}default{{end}}" data-local-source="{{if $lp}}{{$lp.Source}}{{else}}default{{end}}" data-local-theme="{{if $lp}}{{$lp.ThemeName}}{{end}}">
     <h2 id="remote-maintenance-title" class="flex items-center text-sm font-semibold text-neutral-800">{{$.T "remote_maint_title"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "remote_maint_desc"}}</span><span>{{$.T "remote_maint_separate_note"}}</span><span><strong class="block font-semibold">{{$.T "remote_maint_cache_title"}}</strong>{{$.T "remote_maint_cache_note"}}</span><span>{{$.T "remote_maint_backup_note"}}</span></span></span></h2>

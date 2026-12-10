@@ -54,9 +54,9 @@
                   <input type="hidden" name="_csrf" value="{{$csrf}}">
                   <input type="hidden" name="display_name" value="{{.DisplayName}}">
                   <select name="role" aria-label="{{$.T "users_role_for" .Username}}" class="rounded border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-800 focus:border-zinc-500 focus:outline-none">
-                    <option value="writer"{{if eq .Role "writer"}} selected{{end}}{{if eq .Role "admin"}} data-confirm-leave="{{$.T "users_remove_administrator_access_from"}}{{.Username}}{{$.T "users_they_will_no_longer_be_able"}}"{{end}}>{{$.T "users_writer"}}</option>
-                    <option value="editor"{{if eq .Role "editor"}} selected{{end}}{{if eq .Role "admin"}} data-confirm-leave="{{$.T "users_remove_administrator_access_from"}}{{.Username}}{{$.T "users_they_will_no_longer_be_able"}}"{{end}}>{{$.T "users_editor"}}</option>
-                    <option value="admin"{{if eq .Role "admin"}} selected{{end}} data-confirm-enter="{{$.T "users_make"}}{{.Username}}{{$.T "users_an_administrator_administrators_can_do_everything"}}">{{$.T "users_admin"}}</option>
+                    <option value="writer"{{if eq .Role "writer"}} selected{{end}}{{if eq .Role "admin"}} data-confirm="{{$.T "users_remove_administrator_access_from"}}{{.Username}}{{$.T "users_they_will_no_longer_be_able"}}"{{end}}>{{$.T "users_writer"}}</option>
+                    <option value="editor"{{if eq .Role "editor"}} selected{{end}}{{if eq .Role "admin"}} data-confirm="{{$.T "users_remove_administrator_access_from"}}{{.Username}}{{$.T "users_they_will_no_longer_be_able"}}"{{end}}>{{$.T "users_editor"}}</option>
+                    <option value="admin"{{if eq .Role "admin"}} selected{{end}} data-confirm="{{$.T "users_make"}}{{.Username}}{{$.T "users_an_administrator_administrators_can_do_everything"}}">{{$.T "users_admin"}}</option>
                   </select>
                   <button type="submit" class="btn btn-secondary btn-sm" aria-label="{{$.T "users_change_role_for" .Username}}">{{$.T "users_change"}}</button>
                 </form>

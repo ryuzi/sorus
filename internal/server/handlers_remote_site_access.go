@@ -168,7 +168,7 @@ func (s *Server) handleRemoteSiteAccessSave(c echo.Context) error {
 	}
 	form, err := c.FormParams()
 	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, "フォームを読み取れませんでした")
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("form_err_unreadable"))
 	}
 	if !form.Has("revision") {
 		return siteAccessRejected(c, lang, "remote_access_revision_required", false)
