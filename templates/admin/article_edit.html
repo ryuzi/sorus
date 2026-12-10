@@ -126,7 +126,6 @@
           {{if eq .SourceStatus "changed"}}{{$.T "article_edit_note_the_original_changed_after_this"}}{{else}}{{$.T "article_edit_note_we_could_not_confirm_which"}}{{end}}{{$.T "article_edit_check_the_differences_and_the_original"}}
         </p>
         {{end}}
-        <p id="proposal-applied-note" class="mt-1 text-xs font-semibold text-zinc-900" hidden>{{$.T "article_edit_applied_to_the_editor_check_the"}}</p>
       </div>
       <button type="button" id="proposal-open-btn" class="btn btn-primary btn-sm shrink-0">{{$.T "article_edit_review_differences"}}</button>
     </div>
@@ -168,10 +167,18 @@
       </div>
     </div>
 
+    {{/* 上の行は「いまの状態」と「次にすること」だけにする。左に公開状態（バッジ）と、元の状態に戻す操作。右に保存（副）と主ボタン（1つ）。
+         主ボタンは役割ごとに1つだけ: 公開できる人は「公開する」、公開サーバーに書き手として参加中なら「公開サーバーへ提出」、
+         それ以外は「校閲を申請」。保存の名前は状態によらず「保存」。取り消しにくい「公開をやめる」「ゴミ箱」は画面の下に分ける。 */}}
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         <a href="/admin/articles{{if $d.Form.IsPage}}?kind=page{{end}}" class="btn btn-secondary btn-sm">{{$.T "article_edit_back_to_list"}}</a>
-        <span class="status-badge rounded-full px-2.5 py-0.5 text-xs font-medium {{statusBadge $st}}">{{$.T (statusKey $st)}}</span>
+        <span class="status-badge rounded-full px-3 py-1 text-sm font-semibold {{statusBadge $st}}">{{$.T (statusKey $st)}}</span>
+        {{if eq $st "review"}}
+        <button type="submit" id="withdraw-button" name="action" value="draft"{{if $noSave}} disabled{{end}} class="btn btn-ghost btn-sm">{{$.T "article_edit_withdraw_request"}}</button>
+        {{else if eq $st "scheduled"}}
+        <button type="submit" id="revert-button" name="action" value="draft"{{if $noSave}} disabled{{end}} class="btn btn-ghost btn-sm">{{$.T "article_edit_back_to_draft"}}</button>
+        {{end}}
         {{if not $d.Form.UpdatedAt.IsZero}}<span class="text-xs text-neutral-400">{{$.T "article_edit_last_updated" (formatTime $d.Form.UpdatedAt)}}</span>{{end}}
         {{/* 公開中の記事の直近の閲覧数と、その出どころ（analyticsView。ダッシュボード・記事一覧と同じ数字）。外部の出どころから取得できなかったときは、その理由を次の行に。 */}}
         {{with $d.Views}}<span id="article-views-line" class="text-xs text-neutral-500">{{$.T "analytics_article_views" .Days (formatCount .Count)}}<span class="text-neutral-400"> · {{$.T .SourceLabel}}</span></span>
@@ -183,47 +190,31 @@
         <input id="review-note" name="note" type="text" maxlength="2000" placeholder="{{$.T "article_edit_note_to_the_reviewer_optional"}}"
                class="w-56 rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none">
         {{end}}
-        {{if eq $st "review"}}
-        <button type="submit" id="withdraw-button" name="action" value="draft"{{if $noSave}} disabled{{end}}
-                class="btn btn-ghost btn-md">{{$.T "article_edit_withdraw_request"}}</button>
-        <button type="submit" id="save-button" name="action" value="save"{{if $noSave}} disabled{{end}}
-                class="btn btn-secondary btn-md">{{$.T "article_edit_save_keep_in_review"}}</button>
-        {{else if eq $st "scheduled"}}
-        <button type="submit" id="save-button" name="action" value="draft"{{if $noSave}} disabled{{end}}
-                class="btn btn-secondary btn-md">{{$.T "article_edit_back_to_draft"}}</button>
-        <button type="submit" id="keep-schedule-button" name="action" value="save"{{if $noSave}} disabled{{end}}
-                class="btn btn-secondary btn-md">{{$.T "article_edit_save_keep_schedule"}}</button>
-        {{else if $d.Revision}}
-        {{/* 改訂案の画面では、この PC に保存するボタンを出さない（提出は下の「改訂案を提出」）。 */}}
-        {{else if and (or (not $d.CanPublish) $localOnly) (eq $st "published")}}
-        <button type="submit" id="save-button" name="action" value="save"{{if $noSave}} disabled{{end}}
-                class="btn btn-secondary btn-md">{{$.T "writer_published_save_local"}}</button>
-        {{else if ne $st "published"}}
-        {{/* 公開中の記事の「公開をやめる（下書きに戻す）」は、取り消しにくい操作のため、ここには並べず画面の下に分けて置く（#unpublish-section）。 */}}
-        <button type="submit" id="save-button" name="action" value="draft"{{if $noSave}} disabled{{end}}
-                class="btn btn-secondary btn-md">{{$.T "btn_save_draft"}}</button>
+        {{/* 保存（状態は変えない）。公開できる人の公開中の記事には出さない（「更新して公開」が保存を兼ねる）。改訂案の画面にも出さない
+             （提出は「改訂案を提出」）。 */}}
+        {{if $d.Revision}}
+        {{else if eq $st "published"}}
+        {{if or (not $d.CanPublish) $localOnly}}<button type="submit" id="save-button" name="action" value="save"{{if $noSave}} disabled{{end}} class="btn btn-secondary btn-md">{{$.T "category_save_action"}}</button>{{end}}
+        {{else}}
+        <button type="submit" id="save-button" name="action" value="{{if or (eq $st "review") (eq $st "scheduled")}}save{{else}}draft{{end}}"{{if $noSave}} disabled{{end}} class="btn btn-secondary btn-md">{{$.T "category_save_action"}}</button>
         {{end}}
         {{if $localOnly}}
         {{/* 公開サーバーに執筆者として参加しているとき（$localOnly）は、この PC での公開・予約・校閲の申請を出さない（どれも公開サーバーには
              届かず、押しても読者に見えないため）。主ボタンは下の「公開サーバーへ提出」1つで、仕上がりの確認は「公開デザインで確認」で行う。 */}}
         {{else if $d.CanPublish}}
-        {{/* 編集者以上で参加しているとき（$alsoRemote）は、公開サーバーにも反映することを添える（ux_security_docs_final_polish_spec.md §1.3）。 */}}
-        <button type="submit" id="publish-button" name="action" value="publish"{{if $noSave}} disabled{{end}}{{if $alsoRemote}} aria-describedby="publish-scope-note"
-                title="{{$.T "article_edit_publishes_on_this_pc_and_also"}}"{{end}}
+        <button type="submit" id="publish-button" name="action" value="publish"{{if $noSave}} disabled{{end}}{{if $alsoRemote}} aria-describedby="publish-scope-note"{{end}}
                 class="btn btn-primary btn-md">
           {{if eq $st "published"}}{{$.T "article_edit_update_and_publish"}}{{else if eq $st "scheduled"}}{{$.T "article_edit_publish_now"}}{{else if eq $st "review"}}{{$.T "article_edit_save_and_publish"}}{{else}}{{$.T "btn_publish"}}{{end}}
         </button>
         {{if and (not $noSave) (not $d.Form.WasPublished) (or $d.IsNew (eq $st "draft") (eq $st "deleted"))}}
         {{/* 「日時を決めて予約」: 編集中の内容を保存し、選んだ日時に公開する予約投稿にする（action=publish ＋ publish_at）。
-             一度公開した記事は予約にできない（見えなくなる事故を防ぐ）ため出さない。入力欄は開いているときだけ送り、
-             他のボタンで送るときは外す（下のスクリプト）。日時の規則は承認して公開の欄と同じ。 */}}
+             一度公開した記事は予約にできないため出さない。入力欄は開いているときだけ送る（static/js/editor_schedule.js）。 */}}
         <details id="schedule-box" class="relative"{{if $d.Form.PublishAt}} open{{end}}>
           <summary class="btn btn-secondary btn-md">{{$.T "remote_schedule"}}</summary>
           <div class="absolute right-0 z-20 mt-2 flex w-72 flex-col gap-2 rounded-lg border border-neutral-200 bg-white p-3 shadow-sm">
             <label for="schedule-publish-at" class="text-xs font-medium text-neutral-600">{{$.T "article_edit_publish_date" $d.TimeZone}}</label>
             <input id="schedule-publish-at" name="publish_at" type="datetime-local" min="{{$d.MinScheduleAt}}" value="{{$d.Form.PublishAt}}" required{{if not $d.Form.PublishAt}} disabled{{end}}
                    class="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm text-neutral-900 focus:border-zinc-500 focus:outline-none">
-            <p class="text-xs text-neutral-500">{{$.T "article_edit_saves_what_you_are_editing_and"}}</p>
             <button type="submit" id="schedule-button" name="action" value="publish"
                     class="btn btn-primary btn-sm self-start">{{$.T "remote_schedule_submit"}}</button>
           </div>
@@ -246,7 +237,7 @@
       </div>
     </div>
     {{if $localOnly}}
-    {{/* 提出した後の流れ（公開サーバーの編集者が確かめて公開する）と、仕上がりの確かめ方を1行で示す。 */}}
+    {{/* 提出した後の流れ（公開サーバーの編集者が確かめて公開する）を1行で示す。 */}}
     <p id="publish-scope-note" class="-mt-2 mb-4 text-right text-xs text-neutral-500">{{if $d.IsNew}}{{$.T "article_edit_publish_scope_note_new"}}{{else}}{{$.T "article_edit_publish_scope_note_existing"}}{{end}}</p>
     {{else if $alsoRemote}}
     <p id="publish-scope-note" class="-mt-2 mb-4 text-right text-xs text-neutral-500">{{$.T "article_edit_publish_publishes_on_this_pc_and"}}</p>
@@ -262,7 +253,8 @@
          data-msg-diff-legend="{{$.T "offline_draft_diff_legend"}}"
          data-label-title="{{$.T "offline_draft_field_title"}}" data-label-slug="{{$.T "offline_draft_field_slug"}}"
          data-label-excerpt="{{$.T "offline_draft_field_excerpt"}}" data-label-kind="{{$.T "offline_draft_field_kind"}}"
-         data-label-category-id="{{$.T "offline_draft_field_category"}}" data-label-content-markdown="{{$.T "offline_draft_field_body"}}">
+         data-label-category-id="{{$.T "offline_draft_field_category"}}" data-label-content-markdown="{{$.T "offline_draft_field_body"}}"
+         data-label-featured-image-url="{{$.T "proposal_featured_image"}}" data-label-parent-id="{{$.T "remote_conflict_field_parent"}}" data-label-sort-order="{{$.T "article_edit_order"}}">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-2">
           <svg class="h-5 w-5 text-amber-600 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -299,7 +291,6 @@
           <span class="shrink-0 text-neutral-400" aria-hidden="true">→</span>
           <span class="shrink-0 rounded border border-zinc-300 bg-white px-1.5 py-0.5 text-xs font-semibold text-zinc-700">EN</span>
         </div>
-        {{if and (not $d.ReadOnly) $.AIEnabled}}<span class="text-xs text-neutral-500">{{$.T "article_edit_start_with_translate_all_with_ai"}}</span>{{end}}
       </div>
       <div class="flex flex-wrap items-center gap-2">
         {{/* 表示の2択は、AI ツールバーが無いとき（閲覧専用・AI 機能が OFF）だけここに出す。 */}}
@@ -330,7 +321,7 @@
       <div>
         <label for="kind" class="mb-1 block text-xs font-medium text-neutral-600">{{.T "kind_label"}}</label>
         {{/* 種類の変更は他の変更と同じ権限に従う（公開中・予約中の記事は編集者だけが変えられる）。 */}}
-        <select id="kind" name="kind"{{if $noSave}} disabled{{end}} aria-describedby="kind-help"
+        <select id="kind" name="kind"{{if $noSave}} disabled{{end}}
                 class="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50">
           <option value="post"{{if not $d.Form.IsPage}} selected{{end}}>{{.T "kind_post"}}</option>
           <option value="page"{{if $d.Form.IsPage}} selected{{end}}>{{.T "kind_page"}}</option>
@@ -347,7 +338,6 @@
         </div>
       </div>
     </div>
-    <p id="kind-help" class="-mt-2 mb-4 text-xs text-neutral-500"{{if not $d.Form.IsPage}} hidden{{end}}>{{.T "kind_help"}}</p>
     {{/* 固定ページの階層（親ページ・並び順）。固定ページの編集のときだけ出す。欄が無い送信（記事の編集・閲覧専用で
          無効にした欄）では、保存済みの親・並び順を変えない（handlers_article.go の applyForm）。 */}}
     {{if $d.Form.IsPage}}
@@ -355,7 +345,7 @@
       <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_9rem]">
         <div>
           <label for="parent_id" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "remote_conflict_field_parent"}}</label>
-          <select id="parent_id" name="parent_id"{{if $noSave}} disabled{{end}} aria-describedby="page-hierarchy-help"
+          <select id="parent_id" name="parent_id"{{if $noSave}} disabled{{end}}
                   class="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50">
             <option value=""{{if not $d.Form.ParentID}} selected{{end}}>{{$.T "article_edit_none_top_level_page"}}</option>
             {{- range $d.ParentPages}}
@@ -365,11 +355,10 @@
         </div>
         <div>
           <label for="sort_order" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "article_edit_order"}}</label>
-          <input id="sort_order" name="sort_order" type="number" inputmode="numeric" step="1" min="-1000000" max="1000000" value="{{$d.Form.SortOrder}}"{{if $noSave}} readonly{{end}} aria-describedby="page-hierarchy-help"
+          <input id="sort_order" name="sort_order" type="number" inputmode="numeric" step="1" min="-1000000" max="1000000" value="{{$d.Form.SortOrder}}"{{if $noSave}} readonly{{end}}
                  class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none">
         </div>
       </div>
-      <p id="page-hierarchy-help" class="mt-2 text-xs text-neutral-500">{{$.T "article_edit_the_page_goes_under_its_parent"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$.T "article_edit_about_parent_pages_and_order"}}">?</button><span class="help-tip-pop" hidden>{{$.T "article_edit_you_do_not_need_to_list"}}</span></span></p>
     </div>
     {{end}}
     <div class="mb-4">
@@ -511,7 +500,7 @@
       <span id="offline-save-status-mobile" class="absolute -top-6 right-4 rounded bg-white/95 px-2 py-1 text-xs text-neutral-500" aria-live="polite"></span>
       {{/* 公開中の記事では「公開をやめる（下書きに戻す）」を下のバーに出さない（押し間違えやすいため。画面の下の #unpublish-section だけ）。 */}}
       {{if ne $st "published"}}<button type="button" data-proxy-for="save-button"
-              class="btn btn-secondary btn-md flex-1">{{$.T "btn_save_draft"}}</button>{{end}}
+              class="btn btn-secondary btn-md flex-1">{{$.T "category_save_action"}}</button>{{end}}
       <button type="button" data-proxy-for="{{if $localOnly}}remote-submit-button{{else}}publish-button{{end}}"
               class="btn btn-primary btn-md flex-1">{{if $localOnly}}{{$.T "remote_sync_modal_submit_to_the_publish_server"}}{{else}}{{$.T "btn_publish"}}{{end}}</button>
     </div>
@@ -682,13 +671,12 @@
       <textarea id="proposal-content-value" hidden>{{.Content}}</textarea>
     </div>
     <div class="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200 px-5 py-3">
-      <form id="proposal-discard-form" method="post" action="/admin/articles/{{$d.Form.ID}}/proposal/discard" data-confirm="{{$.T "article_edit_discard_this_proposal_the_article_will"}}">
+      <form id="proposal-discard-form" method="post" action="/admin/articles/{{$d.Form.ID}}/proposal/discard">
         <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
         <input type="hidden" name="proposal_id" value="{{.ID}}">
         <button type="submit" id="proposal-discard-btn" class="btn btn-ghost btn-sm">{{$.T "article_edit_discard_proposal"}}</button>
       </form>
       <div class="flex items-center gap-2">
-        <span class="text-xs text-neutral-500">{{$.T "article_edit_the_article_does_not_change_until"}}</span>
         <button type="button" data-proposal-close class="btn btn-secondary btn-sm">{{$.T "close"}}</button>
         <button type="button" id="proposal-apply-btn" class="btn btn-primary btn-sm">{{$.T "article_edit_apply_to_editor"}}</button>
       </div>
@@ -719,8 +707,7 @@
         <div id="attachment-list">{{template "attachment_list" $d.Attachments}}</div>
       </section>
       <section id="revisions" class="rounded-xl border border-neutral-200 bg-white p-4">
-        <h2 class="mb-1 text-sm font-semibold text-neutral-800"> {{$.T "revision_modal_revision_history"}}</h2>
-        <p class="mb-3 text-xs text-neutral-500">{{$.T "article_edit_recorded_automatically_each_time_you_save"}}</p>
+        <h2 class="mb-3 text-sm font-semibold text-neutral-800"> {{$.T "revision_modal_revision_history"}}</h2>
         <button type="button" id="revision-button" data-revisions-url="/admin/articles/{{$d.Form.ID}}/revisions"
                 class="btn btn-secondary btn-sm">{{$.T "article_edit_show_history"}}</button>
       </section>
@@ -754,481 +741,4 @@
 {{end}}
 
 {{define "scripts"}}{{template "katex_assets"}}{{template "mermaid_assets"}}<script src="{{asset "js/offline_draft.js"}}" defer></script><script src="{{asset "js/editor.js"}}"></script><script src="{{asset "js/social.js"}}"></script>{{if not .Data.ReadOnly}}<script src="{{asset "js/media_picker.js"}}"></script><script src="{{asset "js/gallery_modal.js"}}"></script>{{end}}{{if or .Data.RemoteSync.CanSubmit (and .Data.RemoteSync.CanPublish (eq .FlashKey "remote_publish_conflict"))}}{{template "remote_sync_assets"}}{{end}}
-<script>
-// 「日時を決めて予約」の入力欄は、開いているときだけ送る。「この日時に予約する」以外のボタン（「公開する」など）で
-// 送るときは外し、日時を入れたまま「公開する」を押しても今すぐ公開する。
-(function () {
-  var box = document.getElementById('schedule-box');
-  var input = document.getElementById('schedule-publish-at');
-  var form = document.getElementById('article-form');
-  if (!box || !input || !form) return;
-  box.addEventListener('toggle', function () { input.disabled = !box.open; });
-  form.addEventListener('click', function (e) {
-    var button = e.target.closest && e.target.closest('button[type="submit"]');
-    if (!button) return;
-    input.disabled = !box.open || button.id !== 'schedule-button';
-    // 送信する値はクリックの処理の中で決まる。入力の不備で送られなかったときも、続けて日時を入れられるよう戻す。
-    setTimeout(function () { input.disabled = !box.open; }, 0);
-  }, true);
-})();
-(function () {
-  var translateBtn = document.getElementById('translate-article-btn');
-  var retranslateBtn = document.getElementById('retranslate-button');
-  var sourceIdInput = document.getElementById('source-article-id');
-  var notifBanner = document.getElementById('translation-notification-banner');
-
-  // 文言の {name} を値に置き換える（置き換える値に $ が入っていてもそのまま入れる）。
-  function fillText(text, vars) {
-    return text.replace(/\{(\w+)\}/g, function (match, name) { return Object.prototype.hasOwnProperty.call(vars, name) ? vars[name] : match; });
-  }
-  function showTranslationNotification(msg, isError) {
-    if (!notifBanner) return;
-    var notifText = document.getElementById('translation-notification-text');
-    if (notifText) {
-      notifText.textContent = msg;
-    }
-    if (isError) {
-      notifBanner.className = 'notice notice-error mb-4';
-    } else {
-      notifBanner.className = 'notice notice-success mb-4';
-    }
-    notifBanner.classList.remove('hidden');
-  }
-
-  // 編集欄の読み込み時の値。AI翻訳で置き換える前の確認で、保存していない変更があるかを示すために使う。
-  var articleForm = document.getElementById('article-form');
-  function fieldValue(id) {
-    var el = document.getElementById(id);
-    return el ? el.value : '';
-  }
-  var loadedValues = { title: fieldValue('title'), excerpt: fieldValue('excerpt'), content: fieldValue('content_markdown') };
-
-  function setField(id, value) {
-    var el = document.getElementById(id);
-    if (!el) return;
-    if (el.tagName === 'TEXTAREA') {
-      insertOrReplaceInTextarea(el, 0, el.value.length, value);
-      return;
-    }
-    el.value = value;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-
-  // 編集欄に反映した変更案を保存のフォームから外す（AI翻訳などで別の内容に置き換えたとき）。
-  function clearAppliedProposal() {
-    var pid = document.getElementById('proposal-id');
-    var pbase = document.getElementById('proposal-base');
-    var psource = document.getElementById('proposal-source');
-    if (pid) pid.value = '';
-    if (pbase) pbase.value = '';
-    if (psource) psource.value = '';
-    var note = document.getElementById('proposal-applied-note');
-    if (note) note.hidden = true;
-  }
-
-  function applyTranslation(data) {
-    var titleInput = document.getElementById('title');
-    var excerptInput = document.getElementById('excerpt');
-    var contentInput = document.getElementById('content_markdown');
-    if (titleInput && data.title) setField('title', data.title);
-    if (excerptInput && data.excerpt !== undefined) setField('excerpt', data.excerpt);
-    if (contentInput && data.markdown) {
-      insertOrReplaceInTextarea(contentInput, 0, contentInput.value.length, data.markdown);
-    }
-    clearAppliedProposal();
-    showTranslationNotification('{{$.T "article_edit_ai_translation_applied_check_and_correct_2"}}', false);
-  }
-
-  // すでにタイトル・本文が入っている編集欄を AI翻訳で置き換える前に、誰が保存した何がどう変わるかを見せて確かめる。
-  var translateConfirm = document.getElementById('translate-confirm-modal');
-  var pendingTranslation = null;
-  function closeTranslateConfirm() {
-    pendingTranslation = null;
-    if (translateConfirm && translateConfirm.open) translateConfirm.close();
-  }
-  function confirmTranslation(data) {
-    if (!translateConfirm) {
-      window.sorusConfirm({ message: '{{$.T "article_edit_replace_the_title_and_body_in"}}' })
-        .then(function (ok) { if (ok) applyTranslation(data); });
-      return;
-    }
-    pendingTranslation = data;
-    var savedBy = articleForm ? articleForm.dataset.savedBy : '';
-    var savedByKnown = !!(articleForm && articleForm.dataset.savedByKnown === 'true' && savedBy);
-    var savedAt = articleForm ? (articleForm.dataset.savedAt || '') : '';
-    var who = savedByKnown ? fillText('{{$.T "article_edit_content_saved_by"}}', { name: savedBy }) : '{{$.T "article_edit_saved_by_unknown"}}';
-    document.getElementById('translate-confirm-saved').textContent =
-      savedAt ? fillText('{{$.T "article_edit_editor_content_to_be_replaced_saved"}}', { who: who, time: savedAt }) : fillText('{{$.T "article_edit_editor_content_to_be_replaced_unsaved"}}', { who: who });
-    var dirty = fieldValue('title') !== loadedValues.title || fieldValue('excerpt') !== loadedValues.excerpt ||
-      fieldValue('content_markdown') !== loadedValues.content;
-    document.getElementById('translate-confirm-unsaved').hidden = !dirty;
-    // 差分の HTML はサーバーが ai.RenderDiffHTML でエスケープ済み（<ins>/<del> だけを含む）。
-    document.getElementById('translate-confirm-title-diff').innerHTML = data.diff.title_html || '';
-    document.getElementById('translate-confirm-excerpt-diff').innerHTML = data.diff.excerpt_html || '';
-    document.getElementById('translate-confirm-body-diff').innerHTML = data.diff.body_html || '';
-    translateConfirm.showModal();
-  }
-  if (translateConfirm) {
-    translateConfirm.querySelectorAll('[data-translate-confirm-cancel]').forEach(function (b) {
-      b.addEventListener('click', function () {
-        closeTranslateConfirm();
-        showTranslationNotification('{{$.T "article_edit_ai_translation_replacement_canceled_the_editor"}}', false);
-      });
-    });
-    translateConfirm.addEventListener('cancel', function () { pendingTranslation = null; });
-    document.getElementById('translate-confirm-apply').addEventListener('click', function () {
-      var data = pendingTranslation;
-      closeTranslateConfirm();
-      if (data) applyTranslation(data);
-    });
-  }
-
-  function doTranslate(btn) {
-    var sourceId = sourceIdInput ? sourceIdInput.value : '';
-    if (!sourceId) return;
-    var originalText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = '{{$.T "article_edit_translating"}}';
-    var csrf = window.cmsCSRFToken ? window.cmsCSRFToken() : '';
-    var currentTitle = fieldValue('title');
-    var currentExcerpt = fieldValue('excerpt');
-    var currentContent = fieldValue('content_markdown');
-    var hasContent = currentTitle.trim() !== '' || currentContent.trim() !== '';
-
-    fetch('/admin/articles/translate', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': csrf,
-        'Accept': 'application/json'
-      },
-      body: JSON.stringify({
-        source_article_id: sourceId,
-        target_lang: 'en',
-        current_title: currentTitle,
-        current_excerpt: currentExcerpt,
-        current_markdown: currentContent
-      })
-    })
-    .then(function (res) {
-      return res.json().then(function (data) {
-        if (!res.ok || !data.ok) {
-          throw new Error(data.error || '{{$.T "article_edit_translation_failed"}}');
-        }
-        return data;
-      });
-    })
-    .then(function (data) {
-      if (!data.diff || typeof data.diff.changed !== 'boolean') {
-        // 差分が無い応答は成功扱いせず、置き換えを中止して通常のエラーとして通知する。
-        // 空の編集欄でもここで止める（hasContent 分岐より前）。
-        showTranslationNotification('{{$.T "translate_diff_unreadable"}}', true);
-        return;
-      }
-      if (!hasContent) {
-        applyTranslation(data);
-        return;
-      }
-      if (!data.diff.changed) {
-        showTranslationNotification('{{$.T "article_edit_the_ai_translation_is_the_same"}}', false);
-        return;
-      }
-      confirmTranslation(data);
-    })
-    .catch(function (err) {
-      showTranslationNotification(err.message || '{{$.T "article_edit_an_error_occurred_while_translating"}}', true);
-    })
-    .finally(function () {
-      btn.disabled = false;
-      btn.textContent = originalText;
-    });
-  }
-
-  if (translateBtn) {
-    translateBtn.addEventListener('click', function () { doTranslate(translateBtn); });
-  }
-  if (retranslateBtn) {
-    retranslateBtn.addEventListener('click', function () { doTranslate(retranslateBtn); });
-  }
-
-  // AI アプリ（MCP）から届いた変更案: 差分を確かめ、「編集欄に反映」で編集欄に入れる。保存はいつもの保存ボタンで行い、
-  // そのときにサーバーが、確かめた案（proposal_id）と記事の内容（proposal_base）が変わっていないかを確かめる。
-  var proposalModal = document.getElementById('proposal-modal');
-  if (proposalModal) {
-    var openProposal = function () {
-      if (typeof proposalModal.showModal === 'function') proposalModal.showModal();
-      else proposalModal.setAttribute('open', '');
-    };
-    var closeProposal = function () {
-      if (typeof proposalModal.close === 'function') proposalModal.close();
-      else proposalModal.removeAttribute('open');
-    };
-    var openBtn = document.getElementById('proposal-open-btn');
-    if (openBtn) openBtn.addEventListener('click', openProposal);
-    proposalModal.querySelectorAll('[data-proposal-close]').forEach(function (b) { b.addEventListener('click', closeProposal); });
-    document.getElementById('proposal-apply-btn').addEventListener('click', function () {
-      var d = proposalModal.dataset;
-      if (d.hasTitle === 'true') setField('title', document.getElementById('proposal-title-value').value);
-      if (d.hasExcerpt === 'true') setField('excerpt', document.getElementById('proposal-excerpt-value').value);
-      if (d.hasBody === 'true') setField('content_markdown', document.getElementById('proposal-content-value').value);
-      if (d.hasSlug === 'true') setField('slug', d.slug || '');
-      if (d.kind) setField('kind', d.kind);
-      if (d.categoryId) setField('category_id', d.categoryId);
-      if (d.lang) setField('article-lang', d.lang);
-      if (d.translationGroupId) {
-        var group = articleForm && articleForm.querySelector('input[name="translation_group_id"]');
-        if (group) group.value = d.translationGroupId;
-      }
-      if (d.sourceArticleId) setField('source-article-id', d.sourceArticleId);
-      if (d.hasFeaturedImage === 'true') document.dispatchEvent(new CustomEvent('cms:set-featured-image', { detail: { url: d.featuredImage || '' } }));
-      document.getElementById('proposal-id').value = d.proposalId;
-      document.getElementById('proposal-base').value = d.proposalBase;
-      document.getElementById('proposal-source').value = d.proposalSource || '';
-      var message = '{{$.T "article_edit_proposal_applied_to_the_editor_check"}}';
-      if (d.sourceStatus === 'changed' || d.sourceStatus === 'unknown') {
-        // 原文が変わる前の（または確かめられない）翻訳の案。保存しても要更新の印は外れない（handlers_proposal.go）。
-        message += d.sourceStatus === 'changed'
-          ? '{{$.T "article_edit_the_original_changed_after_the_proposal"}}'
-          : '{{$.T "article_edit_the_original_could_not_be_checked"}}';
-      }
-      var note = document.getElementById('proposal-applied-note');
-      if (note) {
-        note.textContent = message;
-        note.hidden = false;
-      }
-      closeProposal();
-      showTranslationNotification(message, false);
-    });
-    if (location.hash === '#article-proposal') openProposal();
-  }
-
-  // 普遍的・意図指定型 部分翻訳 & 推敲モーダル。本文側は AI ツールバーの「文章を整える ▾」（翻訳モードでは先頭のボタン）、
-  // 原文側は「選択文を翻訳して挿入」から開く。
-  var partialModal = document.getElementById('partial-translate-modal');
-  var sourcePartialBtn = document.getElementById('source-partial-translate-btn');
-  var partialCloseX = document.getElementById('partial-translate-close-x');
-  var partialCancel = document.getElementById('partial-translate-cancel');
-  var partialSubmit = document.getElementById('partial-translate-submit');
-  var partialInput = document.getElementById('partial-translate-input');
-  var partialInstruction = document.getElementById('partial-translate-instruction');
-  var partialStatus = document.getElementById('partial-translate-status');
-  var editorTextarea = document.getElementById('content_markdown');
-  var articleLangInput = document.getElementById('article-lang');
-
-  var currentOriginPane = 'editor';
-  var savedSelStart = 0;
-  var savedSelEnd = 0;
-  var activeAbortController = null;
-
-  function abortPendingRequest() {
-    if (activeAbortController) {
-      activeAbortController.abort();
-      activeAbortController = null;
-    }
-  }
-
-  function insertOrReplaceInTextarea(textarea, start, end, text) {
-    textarea.focus();
-    textarea.setSelectionRange(start, end);
-    var ok = false;
-    try {
-      ok = document.execCommand('insertText', false, text);
-    } catch (e) {
-      ok = false;
-    }
-    if (!ok) {
-      if (typeof textarea.setRangeText === 'function') {
-        textarea.setRangeText(text, start, end, 'end');
-      } else {
-        textarea.value = textarea.value.substring(0, start) + text + textarea.value.substring(end);
-      }
-    }
-    textarea.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  function openPartialModal(origin) {
-    if (!partialModal) return;
-    abortPendingRequest();
-    currentOriginPane = origin;
-    partialStatus.classList.add('hidden');
-    partialStatus.textContent = '';
-    partialInstruction.value = '';
-
-    var selectedText = '';
-    if (origin === 'editor' && editorTextarea) {
-      savedSelStart = editorTextarea.selectionStart || 0;
-      savedSelEnd = editorTextarea.selectionEnd || 0;
-      if (savedSelStart !== savedSelEnd) {
-        selectedText = editorTextarea.value.substring(savedSelStart, savedSelEnd);
-      }
-    } else if (origin === 'source') {
-      var sel = window.getSelection();
-      if (sel) {
-        selectedText = sel.toString();
-      }
-      if (editorTextarea) {
-        var start = editorTextarea.selectionStart;
-        var end = editorTextarea.selectionEnd;
-        if (start === 0 && end === 0 && editorTextarea.value.length > 0) {
-          savedSelStart = editorTextarea.value.length;
-          savedSelEnd = editorTextarea.value.length;
-        } else {
-          savedSelStart = (typeof start === 'number') ? start : editorTextarea.value.length;
-          savedSelEnd = (typeof end === 'number') ? end : editorTextarea.value.length;
-        }
-      }
-    }
-
-    partialInput.value = selectedText;
-    var defaultRadio = partialModal.querySelector('input[name="partial-style"][value="natural"]');
-    if (defaultRadio) defaultRadio.checked = true;
-
-    if (typeof partialModal.showModal === 'function') {
-      partialModal.showModal();
-    } else {
-      partialModal.setAttribute('open', '');
-    }
-  }
-
-  function closePartialModal() {
-    abortPendingRequest();
-    if (!partialModal) return;
-    if (typeof partialModal.close === 'function') {
-      partialModal.close();
-    } else {
-      partialModal.removeAttribute('open');
-    }
-  }
-
-  // AI ツールバーの「選択範囲を AI 推敲（翻訳・推敲）」（data-ai-partial）から static/js/ai.js が呼ぶ。
-  window.sorusOpenPartialTranslate = function (origin) {
-    openPartialModal(origin === 'source' ? 'source' : 'editor');
-  };
-  if (sourcePartialBtn) {
-    sourcePartialBtn.addEventListener('click', function () {
-      openPartialModal('source');
-    });
-  }
-  if (partialCloseX) {
-    partialCloseX.addEventListener('click', closePartialModal);
-  }
-  if (partialCancel) {
-    partialCancel.addEventListener('click', closePartialModal);
-  }
-  if (partialModal) {
-    partialModal.addEventListener('cancel', function () {
-      abortPendingRequest();
-    });
-  }
-
-  if (partialSubmit) {
-    partialSubmit.addEventListener('click', function () {
-      var text = partialInput.value.trim();
-      if (!text) {
-        partialStatus.textContent = '{{$.T "article_edit_enter_or_select_the_target_text"}}';
-        partialStatus.classList.remove('hidden');
-        return;
-      }
-
-      var styleInput = partialModal.querySelector('input[name="partial-style"]:checked');
-      var style = styleInput ? styleInput.value : 'natural';
-      var instruction = partialInstruction.value.trim();
-      var targetLang = (articleLangInput && articleLangInput.value) ? articleLangInput.value : 'en';
-      var sourceId = sourceIdInput ? sourceIdInput.value : '';
-
-      var beforeContext = '';
-      var afterContext = '';
-      if (editorTextarea && currentOriginPane === 'editor') {
-        var beforeStart = Math.max(0, savedSelStart - 200);
-        beforeContext = editorTextarea.value.substring(beforeStart, savedSelStart);
-        var afterEnd = Math.min(editorTextarea.value.length, savedSelEnd + 200);
-        afterContext = editorTextarea.value.substring(savedSelEnd, afterEnd);
-      }
-
-      var originalBtnText = partialSubmit.textContent;
-      partialSubmit.disabled = true;
-      partialSubmit.textContent = '{{$.T "article_edit_ai_translating_polishing"}}';
-      partialStatus.classList.add('hidden');
-
-      abortPendingRequest();
-      activeAbortController = new AbortController();
-
-      var csrf = window.cmsCSRFToken ? window.cmsCSRFToken() : '';
-
-      fetch('/admin/articles/translate', {
-        method: 'POST',
-        signal: activeAbortController.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CSRF-Token': csrf,
-          'Accept': 'application/json'
-        },
-        body: JSON.stringify({
-          text: text,
-          target_lang: targetLang,
-          source_lang: currentOriginPane === 'source' ? 'ja' : '',
-          style: style,
-          instruction: instruction,
-          source_article_id: sourceId,
-          before_context: beforeContext,
-          after_context: afterContext
-        })
-      })
-      .then(function (res) {
-        return res.json().then(function (data) {
-          if (!res.ok || !data.ok) {
-            throw new Error(data.error || '{{$.T "article_edit_processing_failed"}}');
-          }
-          return data;
-        });
-      })
-      .then(function (data) {
-        var translated = data.translated_text || '';
-        if (editorTextarea) {
-          var insertStart = savedSelStart;
-          var insertEnd = savedSelEnd;
-          var textToInsert = translated;
-
-          if (currentOriginPane === 'source') {
-            if (insertStart === 0 && insertEnd === 0 && editorTextarea.value.length > 0) {
-              insertStart = editorTextarea.value.length;
-              insertEnd = editorTextarea.value.length;
-            }
-            if (insertStart === editorTextarea.value.length && editorTextarea.value.length > 0) {
-              if (!editorTextarea.value.endsWith('\n\n')) {
-                if (editorTextarea.value.endsWith('\n')) {
-                  textToInsert = '\n' + textToInsert;
-                } else {
-                  textToInsert = '\n\n' + textToInsert;
-                }
-              }
-            }
-          }
-
-          insertOrReplaceInTextarea(editorTextarea, insertStart, insertEnd, textToInsert);
-        }
-
-        closePartialModal();
-
-        var notifMsg = data.warning
-          ? fillText('{{$.T "article_edit_ai_translation_polishing_of_the_selection_warning"}}', { warning: data.warning })
-          : '{{$.T "article_edit_ai_translation_polishing_of_the_selection"}}';
-        showTranslationNotification(notifMsg, false);
-      })
-      .catch(function (err) {
-        if (err.name === 'AbortError') {
-          return;
-        }
-        partialStatus.textContent = err.message || '{{$.T "article_edit_a_network_error_occurred"}}';
-        partialStatus.classList.remove('hidden');
-      })
-      .finally(function () {
-        activeAbortController = null;
-        partialSubmit.disabled = false;
-        partialSubmit.textContent = originalBtnText;
-      });
-    });
-  }
-})();
-</script>{{end}}
+<script src="{{asset "js/editor_schedule.js"}}"></script><script src="{{asset "js/editor_translate.js"}}"></script>{{end}}

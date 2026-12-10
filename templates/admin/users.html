@@ -175,13 +175,5 @@
 {{end}}
 
 {{define "scripts"}}
-<script>
-(function() {
-  document.querySelectorAll('dialog[id^="password-modal-"], dialog[id^="reassign-modal-"], #add-user-modal').forEach(function(d) {
-    d.addEventListener('click', function(e) {
-      if (e.target === d) d.close();
-    });
-  });
-})();
-</script>
+<script src="{{asset "js/users.js"}}"></script>
 {{end}}

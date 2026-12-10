@@ -1050,7 +1050,7 @@
     form.dataset.readOnly = 'false';
     form.querySelectorAll('input[readonly], textarea[readonly]').forEach(function (el) { el.removeAttribute('readonly'); });
     form.querySelectorAll('select:disabled').forEach(function (el) { el.disabled = false; });
-    ['save-button', 'publish-button', 'withdraw-button', 'keep-schedule-button', 'schedule-button', 'unpublish-button'].forEach(function (id) {
+    ['save-button', 'publish-button', 'withdraw-button', 'revert-button', 'schedule-button', 'unpublish-button'].forEach(function (id) {
       var b = document.getElementById(id);
       if (b) b.disabled = false;
     });

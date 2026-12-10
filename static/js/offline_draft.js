@@ -9,7 +9,8 @@
   var articleId = form.dataset.articleId;
   var key = articleId ? 'sorus:draft:' + articleId : 'sorus:draft:new';
   var savedDraftToken = form.dataset.savedDraftToken;
-  var fields = ['title', 'slug', 'kind', 'category_id', 'content_markdown', 'excerpt'];
+  // 記事の入力欄のうち端末へ退避するもの（アイキャッチ画像・親ページ・並び順を含む。親ページと並び順は固定ページの編集のときだけ欄がある）。
+  var fields = ['title', 'slug', 'kind', 'category_id', 'content_markdown', 'excerpt', 'featured_image_url', 'parent_id', 'sort_order'];
   var status = document.getElementById('offline-save-status');
   var mobileStatus = document.getElementById('offline-save-status-mobile');
   var banner = document.getElementById('offline-draft-banner');
@@ -109,7 +110,7 @@
   // 下書きは利用者の入力なので、DOM へは必ず textContent で入れる（HTML 文字列として解釈させない）。
   var diffToggle = document.getElementById('offline-draft-diff-toggle');
   var diffBox = document.getElementById('offline-draft-diff');
-  var diffFields = ['title', 'slug', 'excerpt', 'kind', 'category_id', 'content_markdown'];
+  var diffFields = ['title', 'slug', 'excerpt', 'kind', 'category_id', 'featured_image_url', 'parent_id', 'sort_order', 'content_markdown'];
 
   function bannerText(attr, fallback) {
     var value = banner && banner.dataset ? banner.dataset[attr] : '';
@@ -287,6 +288,11 @@
   function setField(name, value) {
     var field = form.elements.namedItem(name);
     if (!field || typeof value !== 'string') return;
+    // アイキャッチ画像は、隠し欄の値だけでなくプレビューの表示も更新するため、media_picker.js の部品を通す。
+    if (name === 'featured_image_url') {
+      document.dispatchEvent(new CustomEvent('cms:set-featured-image', { detail: { url: value } }));
+      return;
+    }
     field.value = value;
     field.dispatchEvent(new Event('input', { bubbles: true }));
     field.dispatchEvent(new Event('change', { bubbles: true }));

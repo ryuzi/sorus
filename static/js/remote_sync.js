@@ -570,7 +570,6 @@
   var modalImport = document.getElementById('remote-sync-modal-import');
   var modalPublish = document.getElementById('remote-sync-modal-publish');
   var modalSchedule = document.getElementById('remote-sync-modal-schedule');
-  var scheduleNote = panel.querySelector('[data-remote-schedule-note]');
   var scheduledBox = panel.querySelector('[data-remote-scheduled]');
   var scheduledList = panel.querySelector('[data-remote-scheduled-list]');
   var scheduledCount = panel.querySelector('[data-remote-scheduled-count]');
@@ -578,7 +577,7 @@
   var articles = [];
   var scheduled = [];
   // schedule は「日時を決めて予約」を出すか（available）と、入力欄の初期値・最小値。予約に対応していない公開サーバーでは
-  // 選択肢を出さず、note の案内を出す（即時公開に切り替えたりはしない）。
+  // 選択肢を出さない（即時公開に切り替えたりはしない）。
   var schedule = {};
   var current = null;
   var localStatusLabels = { draft: T('js_local_draft'), review: T('js_local_review'), published: T('js_local_published'), scheduled: T('js_local_scheduled'), deleted: T('js_local_deleted') };
@@ -628,10 +627,6 @@
   }
 
   function renderScheduled() {
-    if (scheduleNote) {
-      scheduleNote.textContent = schedule.note || '';
-      scheduleNote.hidden = !schedule.note;
-    }
     if (!scheduledBox) return;
     scheduledList.textContent = '';
     scheduledCount.textContent = String(scheduled.length);
@@ -710,6 +705,8 @@
       scheduled = data.scheduled || [];
       schedule = data.schedule || {};
       renderList();
+      // 校閲待ちも予約中も無いあいだは、この枠ごと出さない（読み込めなかったときは理由を見せるため出す）。
+      panel.hidden = !articles.length && !scheduled.length;
       // ダッシュボードの「AI からの変更案」に、いま読んだ公開サーバーの案を加えて描き直す（サーバーが描いた HTML。読むだけ）。
       var slot = document.querySelector('[data-ai-proposals]');
       if (slot && typeof data.ai_proposals_html === 'string') slot.innerHTML = data.ai_proposals_html;
@@ -719,6 +716,7 @@
       scheduled = [];
       schedule = {};
       renderScheduled();
+      panel.hidden = false;
       setStatus(err.message);
     }).then(function () { refreshButton.disabled = false; });
   }

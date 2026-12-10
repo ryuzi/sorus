@@ -1,13 +1,12 @@
-{{define "content"}}{{$d := .Data}}{{$help := $.T "help_show"}}
+{{define "content"}}{{$d := .Data}}
 <div class="mx-auto max-w-7xl px-4 py-6">
   <div class="grid gap-6 md:grid-cols-[15rem_minmax(0,1fr)]">
     {{template "settings_subnav" $}}
     <div class="min-w-0">
   {{template "ai_tabs" $}}
   <p id="mcp-description" class="mb-5 text-sm text-neutral-600">
-    {{$.T "mcp_description"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.THtml "mcp_tokens_ai_apps_act_with_the_permissions_2" ($.T (roleKey $d.Role))}}</span><span>{{$.T "mcp_tokens_mcp_model_context_protocol_is_a"}}</span></span></span>
+    {{$.T "mcp_description"}}
   </p>
-  <p class="mb-5 text-sm text-neutral-600">{{$.THtml "mcp_tokens_see_sorus_docs_for_setup_instructions" "https://sorus.app/ops-mcp"}}</p>
 
   {{$remoteURL := ""}}{{with $d.Remote}}{{$remoteURL = .Endpoint}}{{end}}
   {{$remoteFirst := and $d.EndpointLocal (ne $remoteURL "")}}
@@ -33,20 +32,17 @@
       {{template "mcp_remote" $}}
     {{else if $d.EndpointLocal}}
       <section id="mcp-connect-local" class="mb-6 rounded-xl border border-neutral-200 bg-white p-5 shadow-sm" aria-labelledby="mcp-local-title">
-        <h2 id="mcp-local-title" class="text-lg font-semibold text-neutral-900">{{$.T "mcp_tokens_connect_to_the_desktop_app_local"}}</h2>
-        {{template "mcp_local_connection" $}}
+        <h2 id="mcp-local-title" class="sr-only">{{$.T "mcp_tokens_connect_to_the_desktop_app_local"}}</h2>
+        {{template "mcp_oauth_links" $}}
+        {{template "mcp_endpoint" $}}
         <p class="mt-4 text-sm text-neutral-600">{{if $d.ShowOwner}}{{$.THtml "mcp_tokens_for_web_and_mobile_access_connect_a_public_server"}}{{else}}{{$.T "mcp_tokens_for_web_and_mobile_access_ask_your_administrator"}}{{end}}</p>
       </section>
+      {{template "mcp_advanced" $}}
     {{else}}
       <section id="mcp-connect-oauth" class="mb-6 rounded-xl border border-neutral-200 bg-white p-5 shadow-sm" aria-labelledby="mcp-oauth-title">
-        <h2 id="mcp-oauth-title" class="text-lg font-semibold text-neutral-900">{{$.T "mcp_tokens_connect_via_the_web_or_a"}}</h2>
-        <p class="mt-2 text-sm text-neutral-600">{{$.T "mcp_tokens_connecting_chatgpt_claude_gemini_perplexity_or"}}</p>
-        {{template "mcp_endpoint" $}}
-        <ol class="mt-4 list-decimal space-y-1 pl-5 text-sm text-neutral-700">
-          <li>{{$.T "mcp_tokens_in_the_ai_app_s_settings"}}</li>
-          <li>{{$.T "mcp_tokens_sign_in_to_sorus_and_press"}}</li>
-        </ol>
+        <h2 id="mcp-oauth-title" class="sr-only">{{$.T "mcp_tokens_connect_via_the_web_or_a"}}</h2>
         {{template "mcp_oauth_links" $}}
+        {{template "mcp_endpoint" $}}
       </section>
     {{end}}
   </div>
@@ -54,18 +50,7 @@
   {{if or (not $d.EndpointLocal) (and (not $remoteFirst) $d.OAuthApps)}}{{template "mcp_local_oauth" $}}{{end}}
   {{if and $d.Remote (not $remoteFirst)}}{{template "mcp_remote" $}}{{end}}
 
-  {{if or $remoteFirst (not $d.EndpointLocal)}}
-    <details id="mcp-local-settings" class="mb-6 rounded-xl border border-neutral-200 bg-white shadow-sm"{{if or $d.NewToken .FlashError}} open{{end}}>
-      <summary class="cursor-pointer px-5 py-4 text-sm font-semibold text-neutral-800">
-        {{if $d.EndpointLocal}}{{$.T "mcp_tokens_connect_to_the_desktop_app_local"}}
-        {{else}}{{$.T "mcp_tokens_connect_from_pc_tools_or_the"}}{{end}}
-      </summary>
-      <section id="mcp-connect-local" class="border-t border-neutral-200 px-5 pb-5">
-        {{template "mcp_local_connection" $}}
-      </section>
-      {{if and $d.EndpointLocal $d.OAuthApps}}<div class="px-5">{{template "mcp_local_oauth" $}}</div>{{end}}
-    </details>
-  {{end}}
+  {{if or $remoteFirst (not $d.EndpointLocal)}}{{template "mcp_advanced" $}}{{end}}
 
   {{if $d.ReaderActions}}{{template "mcp_actions" $}}{{end}}
 
@@ -76,33 +61,61 @@
 
 {{define "scripts"}}<script src="{{asset "js/mcp_tokens.js"}}"></script>{{end}}
 
+{{define "mcp_step_badge"}}<span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-neutral-900 text-sm font-bold text-white" aria-hidden="true">{{.}}</span>{{end}}
+
 {{define "mcp_endpoint"}}{{$d := .Data}}
-  <div id="mcp-endpoint-local" class="mt-4">
-    <label for="mcp-endpoint" class="text-sm font-semibold text-neutral-800">{{if $d.EndpointLocal}}{{$.T "mcp_tokens_url_for_this_pc_only_local"}}{{else}}{{$.T "mcp_tokens_connection_url"}}{{end}}</label>
-    <div class="mt-1.5 flex flex-col gap-2 sm:flex-row">
-      <input id="mcp-endpoint" type="text" readonly value="{{$d.Endpoint}}" spellcheck="false"
-             class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 font-mono text-sm text-neutral-800">
-      <button type="button" data-copy-target="#mcp-endpoint" class="btn btn-secondary btn-md">{{$.T "copy"}}</button>
+  <div id="mcp-endpoint-local" class="mt-5 flex items-start gap-3">
+    {{template "mcp_step_badge" "2"}}
+    <div class="min-w-0 flex-1">
+      <label for="mcp-endpoint" class="text-sm font-semibold text-neutral-800">{{if $d.EndpointLocal}}{{$.T "mcp_tokens_url_for_this_pc_only_local"}}{{else}}{{$.T "mcp_tokens_connection_url"}}{{end}}</label>
+      <div class="mt-1.5 flex flex-col gap-2 sm:flex-row">
+        <input id="mcp-endpoint" type="text" readonly value="{{$d.Endpoint}}" spellcheck="false"
+               class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 font-mono text-sm text-neutral-800">
+        <button type="button" data-copy-target="#mcp-endpoint" class="btn btn-secondary btn-md">{{$.T "copy"}}</button>
+      </div>
     </div>
   </div>
 {{end}}
 
+{{/* ステップ1: 使いたいアプリを選ぶ（ChatGPT・Claude・その他）。選ぶと、そのアプリが新しいタブで開く。「その他」は下の接続URLへ進む。 */}}
 {{define "mcp_oauth_links"}}
-  <div class="mt-4 flex flex-wrap gap-2">
-    <a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer" id="mcp-link-chatgpt" class="btn btn-secondary btn-sm">{{$.T "mcp_tokens_open_chatgpt"}}<span class="sr-only"> {{$.T "mcp_tokens_new_tab"}}</span></a>
-    <a href="https://claude.ai/" target="_blank" rel="noopener noreferrer" id="mcp-link-claude" class="btn btn-secondary btn-sm">{{$.T "mcp_tokens_open_claude"}}<span class="sr-only"> {{$.T "mcp_tokens_new_tab"}}</span></a>
+  <div id="mcp-step-app" class="mt-1 flex items-start gap-3">
+    {{template "mcp_step_badge" "1"}}
+    <div class="grid min-w-0 flex-1 gap-3 sm:grid-cols-3">
+      <a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer" id="mcp-link-chatgpt" class="block rounded-xl border border-neutral-200 bg-white px-4 py-3 text-center text-sm font-semibold text-neutral-900 hover:border-neutral-400 hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400">{{$.T "mcp_tokens_open_chatgpt"}}<span class="sr-only"> {{$.T "mcp_tokens_new_tab"}}</span></a>
+      <a href="https://claude.ai/" target="_blank" rel="noopener noreferrer" id="mcp-link-claude" class="block rounded-xl border border-neutral-200 bg-white px-4 py-3 text-center text-sm font-semibold text-neutral-900 hover:border-neutral-400 hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400">{{$.T "mcp_tokens_open_claude"}}<span class="sr-only"> {{$.T "mcp_tokens_new_tab"}}</span></a>
+      <a href="#mcp-endpoint-local" id="mcp-link-other" class="block rounded-xl border border-neutral-200 bg-white px-4 py-3 text-center text-sm font-semibold text-neutral-900 hover:border-neutral-400 hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400">{{$.T "analytics_referrer_other"}}</a>
+    </div>
   </div>
 {{end}}
 
-{{define "mcp_local_connection"}}{{$d := .Data}}{{$csrf := .CSRFToken}}{{$help := $.T "help_show"}}
-  {{if $d.EndpointLocal}}
-    <p class="mt-4 text-sm text-neutral-600">{{$.THtml "mcp_tokens_this_connection_url_127_0_0"}}</p>
-    {{template "mcp_endpoint" $}}
-  {{end}}
+{{/* 開発者・PC ツール向けの詳細（この PC だけの URL、API トークンの発行と一覧）。ふだんは畳んでおく。 */}}
+{{define "mcp_advanced"}}{{$d := .Data}}{{$remoteURL := ""}}{{with $d.Remote}}{{$remoteURL = .Endpoint}}{{end}}{{$localOnly := and $d.EndpointLocal (eq $remoteURL "")}}
+  <details id="mcp-local-settings" class="mb-6 rounded-xl border border-neutral-200 bg-white shadow-sm"{{if or $d.NewToken .FlashError}} open{{end}}>
+    <summary class="cursor-pointer px-5 py-4 text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_connect_from_pc_tools_or_the"}}</summary>
+    <section id="{{if $localOnly}}mcp-connect-local-tokens{{else}}mcp-connect-local{{end}}" class="border-t border-neutral-200 px-5 pb-5">
+      {{if and $d.EndpointLocal (not $localOnly)}}
+      <p class="mt-4 text-sm text-neutral-600">{{$.THtml "mcp_tokens_this_connection_url_127_0_0"}}</p>
+      <div id="mcp-endpoint-local" class="mt-3">
+        <label for="mcp-endpoint" class="text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_url_for_this_pc_only_local"}}</label>
+        <div class="mt-1.5 flex flex-col gap-2 sm:flex-row">
+          <input id="mcp-endpoint" type="text" readonly value="{{$d.Endpoint}}" spellcheck="false"
+                 class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 font-mono text-sm text-neutral-800">
+          <button type="button" data-copy-target="#mcp-endpoint" class="btn btn-secondary btn-md">{{$.T "copy"}}</button>
+        </div>
+      </div>
+      {{end}}
+      {{template "mcp_local_connection" $}}
+    </section>
+    {{if and $d.EndpointLocal $d.OAuthApps (not $localOnly)}}<div class="px-5">{{template "mcp_local_oauth" $}}</div>{{end}}
+  </details>
+{{end}}
+
+{{define "mcp_local_connection"}}{{$d := .Data}}{{$csrf := .CSRFToken}}
   <p class="mt-4 text-sm text-neutral-700">{{$.T "mcp_tokens_issue_an_api_token_named_after"}}</p>
   <div class="mt-4 grid gap-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
     <section id="token-form-section" class="min-w-0 rounded-xl border border-neutral-200 bg-white p-4" aria-labelledby="token-form-title">
-      <h2 id="token-form-title" class="mb-3 flex items-center text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_issue_a_new_api_token"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "mcp_tokens_for_ai_tools_on_a_pc"}}</span></span></h2>
+      <h2 id="token-form-title" class="mb-3 flex items-center text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_issue_a_new_api_token"}}</h2>
       <form id="token-form" method="post" action="/admin/settings/mcp" class="flex flex-col gap-3">
         <input type="hidden" name="_csrf" value="{{$csrf}}">
         <label class="text-xs font-medium text-neutral-600">{{$.T "mcp_tokens_name_tool_or_device_you_will"}}
@@ -163,9 +176,9 @@
   </div>
 {{end}}
 
-{{define "mcp_local_oauth"}}{{$d := .Data}}{{$csrf := .CSRFToken}}{{$help := $.T "help_show"}}
+{{define "mcp_local_oauth"}}{{$d := .Data}}{{$csrf := .CSRFToken}}
   <section id="oauth-apps" class="mb-6 rounded-xl border border-neutral-200 bg-white shadow-sm" aria-labelledby="oauth-apps-title">
-    <h2 id="oauth-apps-title" class="flex items-center border-b border-neutral-200 px-4 py-3 text-sm font-semibold text-neutral-800">{{if $d.ShowOwner}}{{$.T "mcp_tokens_connected_apps_everyone"}}{{else}}{{$.T "mcp_tokens_connected_apps"}}{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "mcp_tokens_apps_you_allowed_from_web_and"}}</span></span></h2>
+    <h2 id="oauth-apps-title" class="flex items-center border-b border-neutral-200 px-4 py-3 text-sm font-semibold text-neutral-800">{{if $d.ShowOwner}}{{$.T "mcp_tokens_connected_apps_everyone"}}{{else}}{{$.T "mcp_tokens_connected_apps"}}{{end}}</h2>
     <div class="overflow-x-auto">
       <table class="w-full text-left text-sm">
         <thead class="bg-neutral-50 text-xs text-neutral-500">
@@ -203,12 +216,12 @@
 
 {{end}}
 
-{{define "mcp_remote"}}{{$d := .Data}}{{$r := $d.Remote}}{{$csrf := .CSRFToken}}{{$help := $.T "help_show"}}
+{{define "mcp_remote"}}{{$d := .Data}}{{$r := $d.Remote}}{{$csrf := .CSRFToken}}
   <section id="remote-mcp" class="mb-6 rounded-xl border border-neutral-200 bg-white p-5 shadow-sm" aria-labelledby="remote-mcp-title"
            data-remote-mcp
            data-err-generic="{{$.T "mcp_tokens_failed_to_communicate_with_the_public"}}">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 id="remote-mcp-title" class="flex items-center text-lg font-semibold text-neutral-900">{{if $r.Endpoint}}{{$.T "mcp_tokens_connect_via_the_web_or_a"}}{{else}}{{$.T "mcp_tokens_public_server_mcp_integration"}}{{end}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.THtml "mcp_tokens_because_the_connected_public_server_has" $r.ServerURL}}</span><span>{{$.THtml "mcp_tokens_ai_apps_act_with_the_permissions" ($.T (roleKey $r.Role))}}</span></span></span></h2>
+      <h2 id="remote-mcp-title" class="flex items-center text-lg font-semibold text-neutral-900">{{if $r.Endpoint}}{{$.T "mcp_tokens_connect_via_the_web_or_a"}}{{else}}{{$.T "mcp_tokens_public_server_mcp_integration"}}{{end}}</h2>
       <p class="text-xs text-neutral-500">
         <span class="font-mono">{{$r.ServerURL}}</span>{{if $r.Subject}} · {{$r.Subject}}{{$.T "settings_remote_role_description" ($.T (roleKey $r.Role))}}{{end}}
       </p>
@@ -230,27 +243,23 @@
     {{end}}
 
     {{if $r.Endpoint}}
-    {{if $r.OAuth}}<p class="mt-3 text-sm text-neutral-600">{{$.T "mcp_tokens_connect_web_and_mobile_ai_apps"}}</p>{{end}}
-    <div id="mcp-endpoint-anywhere" class="mt-4">
-      <div class="flex items-center"><label for="mcp-endpoint-remote" class="text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_url_that_works_from_anywhere_public"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.THtml "mcp_tokens_a_url_with_an_unguessable_secret"}}</span><span>{{$.T "mcp_tokens_when_connecting_a_pc_ai_tool"}}</span></span></span></div>
-      <div class="mt-1.5 flex flex-col gap-2 sm:flex-row">
-        <input id="mcp-endpoint-remote" type="text" readonly value="{{$r.Endpoint}}" spellcheck="false"
-               class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 font-mono text-sm text-neutral-800">
-        <button type="button" data-copy-target="#mcp-endpoint-remote" class="btn btn-secondary btn-md">{{$.T "copy"}}</button>
+    {{if $r.OAuth}}{{template "mcp_oauth_links" $}}{{end}}
+    <div id="mcp-endpoint-anywhere" class="mt-5 flex items-start gap-3">
+      {{template "mcp_step_badge" "2"}}
+      <div class="min-w-0 flex-1">
+        <label for="mcp-endpoint-remote" class="text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_url_that_works_from_anywhere_public"}}</label>
+        <div class="mt-1.5 flex flex-col gap-2 sm:flex-row">
+          <input id="mcp-endpoint-remote" type="text" readonly value="{{$r.Endpoint}}" spellcheck="false"
+                 class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 font-mono text-sm text-neutral-800">
+          <button type="button" data-copy-target="#mcp-endpoint-remote" class="btn btn-secondary btn-md">{{$.T "copy"}}</button>
+        </div>
       </div>
     </div>
 
     {{if $r.OAuth}}
-    <ol class="mt-4 list-decimal space-y-1 pl-5 text-sm text-neutral-700">
-      <li>{{$.T "mcp_tokens_in_the_ai_app_s_settings"}}</li>
-      <li>{{$.T "mcp_tokens_when_the_consent_screen_opens_enter"}}</li>
-    </ol>
     <div id="remote-mcp-login-code" class="mt-4 rounded-lg border border-neutral-200 bg-neutral-50 p-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 class="flex items-center text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_confirmation_code_for_the_consent_screen"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "mcp_tokens_because_the_public_server_has_no"}}</span></span></span></h3>
-          <p class="mt-0.5 text-xs text-neutral-600">{{$.T "mcp_tokens_the_code_is_valid_for_one"}}</p>
-        </div>
+        <h3 class="text-sm font-semibold text-neutral-800">{{$.T "mcp_tokens_confirmation_code_for_the_consent_screen"}}</h3>
         <button type="button" id="remote-mcp-login-code-btn" class="btn btn-primary btn-sm">{{$.T "mcp_tokens_show_confirmation_code"}}</button>
       </div>
       <div id="remote-mcp-login-code-box" class="mt-3" hidden>
@@ -260,9 +269,9 @@
                  class="w-40 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-center font-mono text-base font-bold tracking-widest text-neutral-900">
           <button type="button" data-copy-target="#remote-mcp-login-code-value" class="btn btn-secondary btn-sm">{{$.T "copy"}}</button>
         </div>
+        <p class="mt-2 text-xs text-neutral-600">{{$.T "mcp_tokens_the_code_is_valid_for_one"}}</p>
       </div>
     </div>
-    {{template "mcp_oauth_links" $}}
     {{end}}
 
     <dialog id="remote-new-token" class="ai-modal w-[min(36rem,calc(100vw-2rem))] rounded-xl bg-white p-0 shadow-2xl"
