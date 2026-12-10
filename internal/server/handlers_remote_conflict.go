@@ -208,10 +208,8 @@ func (s *Server) remoteSyncFailure(c echo.Context, err error, local *article.Art
 		// 公開サーバーの記事に、ほかの人や AI アプリの確認待ちの変更案がある。通信の失敗（502）ではなく、公開サーバーの
 		// 編集者が案を片付けるまで送れないことを、この PC の表示言語の文で 409 のまま伝える（引き継ぎ・上書きでは解けない）。
 		return c.JSON(http.StatusConflict, map[string]any{
-			"code": syncProposalPendingCode,
-			"message": adminText(c,
-				"この記事には、ほかの人や AI アプリからの確認待ちの変更案が公開サーバーに届いているため、送れませんでした。公開サーバーの編集者がその変更案を反映または破棄した後に、もう一度送ってください",
-				"This article could not be sent because a change proposal from another person or an AI app is waiting for review on the publish server. Send it again after an editor on the publish server applies or discards that proposal."),
+			"code":    syncProposalPendingCode,
+			"message": localizedMessage(c, "remote_conflict_proposal_pending"),
 		})
 	}
 	return remoteFailure(c, err)

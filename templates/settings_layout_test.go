@@ -73,7 +73,7 @@ func TestSettingsLayout(t *testing.T) {
 }
 
 // TestSettingsSubnavStructure verifies that the settings subnav is organized into
-// three distinct groups ("基本設定", "コンテンツ", "管理") and enforces role-based visibility.
+// three distinct groups ("サイト", "コンテンツ", "管理") and enforces role-based visibility.
 func TestSettingsSubnavStructure(t *testing.T) {
 	subnavPath := filepath.Join("admin", "partials", "settings_subnav.html")
 	data, err := os.ReadFile(subnavPath)
@@ -85,7 +85,7 @@ func TestSettingsSubnavStructure(t *testing.T) {
 	// Verify group headings
 	// 見出しは辞書のキーで引く。日本語の文言は辞書の値で確かめる。
 	requiredGroups := map[string]string{
-		"settings_nav_general":           "基本設定",
+		"settings_subnav_site":           "サイト",
 		"settings_subnav_content":        "コンテンツ",
 		"settings_subnav_administration": "管理",
 	}
@@ -639,9 +639,9 @@ func TestSettingsStructureSectionEditorConventions(t *testing.T) {
 func TestTopNavHasPublishItem(t *testing.T) {
 	layout := readTemplate(t, "admin", "layout.html")
 	expectAll(t, "layout.html", layout,
-		`href="/admin/publish" id="nav-publish"`, `{{$.T "btn_publish"}}`,
-		`{{$atPublish := .AtPath "/admin/publish" "/admin/settings/remote"}}`,
-		`{{if and (eq $section "settings") (not $atPublish)}} aria-current="page"{{end}}`,
+		`href="/admin/publish" id="nav-publish"`, `{{$.T "nav_publish"}}`,
+		`{{if eq $section "publish"}} aria-current="page"{{end}}`,
+		`{{if eq $section "settings"}} aria-current="page"{{end}}`,
 	)
 	if strings.Index(layout, `id="nav-media"`) > strings.Index(layout, `id="nav-publish"`) || strings.Index(layout, `id="nav-publish"`) > strings.Index(layout, `id="nav-settings"`) {
 		t.Errorf("the publish item must sit between media and settings in the top menu")
@@ -654,7 +654,7 @@ func TestPublishPageIsStaged(t *testing.T) {
 	publish := readTemplate(t, "admin", "publish.html")
 	expectAll(t, "publish.html", publish,
 		`{{template "publish_kind_cards" $}}`, `{{define "publish_kind_cards"}}`, `id="publish-more-kinds"`,
-		`value="folder"`, `value="server"`, `{{$.T "publish_method_none"}}`,
+		`value="folder"`, `value="server"`, `{{$.T "publish_decide_later"}}`, `{{$.T "publish_other_methods"}}`,
 		`data-publish-actions`, `data-required-when-visible`,
 	)
 	cards := publish[strings.Index(publish, `{{define "publish_kind_cards"}}`):]
@@ -682,7 +682,7 @@ func TestSetupStarterCards(t *testing.T) {
 	for _, v := range []string{"blog", "docs", "site", "empty"} {
 		expectAll(t, "setup.html", setup, `name="site_starter" value="`+v+`"`)
 	}
-	expectAll(t, "setup.html", setup, "has-[:checked]", "<svg", `{{.T "setup_starter_blog"}}`, `{{.T "setup_starter_empty"}}`,
+	expectAll(t, "setup.html", setup, "has-[:checked]", "<svg", `{{.T "setup_starter_blog"}}`, `{{.T "setup_starter_blank"}}`,
 		`<script src="{{asset "js/setup_restore.js"}}"></script>`)
 	expectNone(t, "setup.html", setup, `setup_decide_two_things_to_get`, `setup_you_can_change_it_later`, "<script>", "XMLHttpRequest")
 	expectAll(t, "setup_restore.js", readTemplate(t, "..", "static", "js", "setup_restore.js"), "sorus.postJSON", "window.sorusT")

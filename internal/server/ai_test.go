@@ -477,7 +477,9 @@ func TestAISettingsGlossaryErrorRedactsForNonAdmin(t *testing.T) {
 	bad := url.Values{"glossary": {"AI=人工知能\x00"}}
 	res := env.loggedIn(admin).postForm(aiSettingsPath, bad)
 	expectStatus(t, res, http.StatusUnprocessableEntity)
-	expectContains(t, res.Body, `id="ai-env-keys"`, "GEMINI_API_KEY")
+	// 管理者にはローカル LLM の送り先が見える。画面で保存した設定があるときは、環境変数の案内は出さない。
+	expectContains(t, res.Body, mock.URL)
+	expectNotContains(t, res.Body, `id="ai-env-keys"`)
 
 	for _, u := range []testUser{chief, studentA} {
 		res := env.loggedIn(u).postForm(aiSettingsPath, bad)

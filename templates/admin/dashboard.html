@@ -36,7 +36,7 @@
         {{else if .Remote}}<p class="text-xs text-neutral-600">{{$.T "dashboard_when_you_publish_an_article_it"}}</p>
         <a href="/admin/articles" id="onboarding-reflect" class="btn {{if eq $next 3}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "dashboard_go_to_articles"}}</a>
         {{else}}<p class="text-xs text-neutral-600">{{$.T "dashboard_put_your_published_articles_on_the"}}</p>
-        <a href="/admin/publish" id="onboarding-reflect" class="btn {{if eq $next 3}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "mcp_action_cms_publish_site"}}</a>{{end}}
+        <a href="/admin/publish" id="onboarding-reflect" class="btn {{if eq $next 3}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "publish_panel_update_site"}}</a>{{end}}
         {{end}}
       </li>
     </ol>

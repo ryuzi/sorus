@@ -10,6 +10,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"sorus/internal/article"
+	"sorus/internal/i18n"
 )
 
 // TestMultilingual_AISettings はAI設定画面でのDeepLおよび翻訳専用設定の保存・読み込みを検証する。
@@ -216,7 +217,7 @@ func TestMultilingual_TranslateEndpoint(t *testing.T) {
 	if resValid.StatusCode != http.StatusBadRequest {
 		t.Errorf("expected 400 when AI key is missing, got %d", resValid.StatusCode)
 	}
-	if !strings.Contains(resValid.Body, "APIキー") {
+	if !strings.Contains(resValid.Body, i18n.Translate("ja", "translate_err_api_key")) {
 		t.Errorf("expected API key error message, got %s", resValid.Body)
 	}
 }

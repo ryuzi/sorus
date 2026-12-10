@@ -520,7 +520,7 @@ func TestRemoteMCPFromPC(t *testing.T) {
 	// 公開サーバーを先頭に案内し、この PC 専用の接続は折りたたむ。
 	expectContains(t, mcpPage.Body, "この PC 専用の接続URL（ローカル）", `id="mcp-endpoint-anywhere"`, "どこからでも使える接続URL（公開サーバー）",
 		`id="mcp-endpoint-remote" type="text" readonly value="`+wantEndpoint+`"`,
-		"アプリ版（ローカル）での接続", "Web・公開サーバーでの接続", `href="https://sorus.app/ops-mcp"`,
+		"Web・公開サーバーでの接続",
 		`<dialog id="remote-new-token"`, `/js/mcp_tokens.js`, `<details id="mcp-local-settings"`)
 	if strings.Index(mcpPage.Body, `id="remote-mcp"`) > strings.Index(mcpPage.Body, `id="mcp-connect-local"`) {
 		t.Error("public server connection should appear before the local connection")
@@ -961,7 +961,7 @@ func TestRemoteMCPErrorsFollowDisplayLanguage(t *testing.T) {
 	// 公開サーバーが未設定（409）。
 	res := en.getJSON(MCPRemoteSettingsPath, nil)
 	expectStatus(t, res, http.StatusConflict)
-	if got := message(res); !strings.HasPrefix(got, "No public server is set up") || !strings.Contains(got, "Settings → Publishing → Connect to a publish server") {
+	if got := message(res); !strings.HasPrefix(got, "No publish server is set up") || !strings.Contains(got, "Connect to a publish server") {
 		t.Errorf("unconfigured (en) = %q", got)
 	}
 	res = ja.getJSON(MCPRemoteSettingsPath, nil)
@@ -1019,7 +1019,7 @@ func TestRemoteMCPErrorsFollowDisplayLanguage(t *testing.T) {
 	}
 }
 
-// 公開サーバー未接続の PC では、ローカル接続とアプリごとの手順へのリンクを案内する。
+// 公開サーバー未接続の PC では、ローカル接続の2ステップ（アプリを選ぶ・つなぐ）を前面に出し、トークンなどの詳細は畳んでおく。
 func TestMCPPageWithoutPublicServer(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -1027,15 +1027,16 @@ func TestMCPPageWithoutPublicServer(t *testing.T) {
 	res := adm.get(MCPSettingsPath)
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, "アプリ版（ローカル）での接続", "この PC 専用の接続URL（ローカル）",
-		`id="mcp-endpoint" type="text" readonly value="`+env.srv.URL+`/api/mcp"`, `href="https://sorus.app/ops-mcp"`)
+		`id="mcp-endpoint" type="text" readonly value="`+env.srv.URL+`/api/mcp"`, `id="mcp-step-app"`,
+		`<details id="mcp-local-settings" class="mb-6 rounded-xl border border-neutral-200 bg-white shadow-sm">`)
 	expectNotContainsAny(t, "desktop standalone MCP", res.Body, `id="remote-mcp"`, `id="mcp-endpoint-anywhere"`,
-		`id="mcp-connect-oauth"`, `id="mcp-local-settings"`, "data-mcp-url-switch", "Skywork")
+		`id="mcp-connect-oauth"`, "data-mcp-url-switch", "Skywork", `href="https://sorus.app/ops-mcp"`)
 
 	en := env.loggedIn(admin)
 	en.useEnglish()
 	res = en.get(MCPSettingsPath)
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "Connect to the desktop app (local)", "URL for this PC only (local)", `href="https://sorus.app/ops-mcp"`)
+	expectContains(t, res.Body, "Connect to the desktop app (local)", "URL for this PC only (local)", ">Choose an app</h3>", ">Connect</h3>")
 	expectNotContainsAny(t, "English desktop standalone MCP", res.Body, `id="mcp-connect-oauth"`, "data-mcp-url-switch")
 	_, main, _ := strings.Cut(res.Body, "<main>")
 	main, _, _ = strings.Cut(main, "</main>")
@@ -1054,7 +1055,7 @@ func TestMCPServerPagePrioritizesOAuth(t *testing.T) {
 	req.Host = "sorus.example.org"
 	res := adm.do(req)
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `id="mcp-connect-oauth"`, "Connect via the web or a publish server", "OAuth 2.1",
+	expectContains(t, res.Body, `id="mcp-connect-oauth"`, "Connect via the web or a publish server", `id="mcp-step-app"`,
 		`value="http://sorus.example.org/api/mcp"`, `<details id="mcp-local-settings"`, "Connect from PC tools or the CLI", `id="token-form"`)
 	expectNotContainsAny(t, "server MCP", res.Body, `id="remote-mcp"`, "Connect to the desktop app (local)")
 }

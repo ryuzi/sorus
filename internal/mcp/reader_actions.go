@@ -111,10 +111,7 @@ func offered(name string, on map[string]bool) bool {
 // AI アプリに任せる場合のオンにする場所を示す。管理画面の無い公開サーバーでは PC の SORUS へ案内する。
 func (s *Server) errReaderActionOff(name string) error {
 	if s.cfg.PublicOnly {
-		return toolErrorf("%s は読者に見える内容を変える操作のため、公開サーバーでは AI アプリから使えません（既定でオフ）。"+
-			"PC の SORUS の管理画面で、人が行ってください", name)
+		return toolErrKey("mcp_err_027", name)
 	}
-	return toolErrorf("%s は読者に見える内容を変える操作のため、AI アプリからは使えないように設定されています（既定でオフ）。"+
-		"SORUS の管理画面で、人が行ってください。AI アプリに任せるときは、管理者が管理画面の「設定 → AI → 外部の AI アプリとつなぐ」の"+
-		"「AI アプリに任せる操作」で、この操作をオンにします", name)
+	return toolErrKey("mcp_err_028", name)
 }

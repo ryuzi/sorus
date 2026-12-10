@@ -83,7 +83,7 @@ const (
 	SyncActionFetchPending = "fetch_pending"
 	// SyncActionPublishArticle は校閲待ちの記事を公開する（editor, admin）。Article・Images を付けると記事更新と公開を一度に行う。
 	SyncActionPublishArticle = "publish_article"
-	// SyncActionSyncSettings はサイト基本設定を更新する（admin のみ）。
+	// SyncActionSyncSettings は基本設定を更新する（admin のみ）。
 	SyncActionSyncSettings = "sync_settings"
 	// SyncActionIssueInvite は新しいトークンを発行し、招待コードにして返す（admin のみ）。
 	SyncActionIssueInvite = "issue_invite"
@@ -103,13 +103,13 @@ const (
 	// パスワードとそのハッシュは返さず、設定済みかだけを返す。
 	SyncActionGetSiteAccess = "get_site_access"
 	// SyncActionSetSiteAccess は公開サーバー自身の閲覧制限を変更する（admin のみ）。SiteAccess を指定する。
-	// PC の閲覧制限とは別の設定で、sync_settings（サイト基本設定の反映）では変わらない。
+	// PC の閲覧制限とは別の設定で、sync_settings（基本設定の反映）では変わらない。
 	SyncActionSetSiteAccess = "set_site_access"
 	// SyncActionGetMaintenance は公開サーバーのメンテナンス表示の状態を返す（admin のみ）。
 	SyncActionGetMaintenance = "get_maintenance"
 	// SyncActionSetMaintenance は公開サーバーのメンテナンス表示を始める・終える（admin のみ）。Maintenance を指定する。
 	// 始めるときは選択中の画面（Maintenance.Page）もいっしょに送り、ON と画面を一体で反映する。画面だけを送ると、
-	// 表示中の画面を更新し、ON/OFF は変えない。sync_settings（テーマを含むサイト基本設定の反映）や set_site_access
+	// 表示中の画面を更新し、ON/OFF は変えない。sync_settings（テーマを含む基本設定の反映）や set_site_access
 	// では変わらない。応答に page が無ければ読み取れない（結果不明）として扱う。
 	SyncActionSetMaintenance = "set_maintenance"
 	// SyncActionSyncMedia はメディアライブラリの画像の記録（media の行）と画像ファイルを受け取り、同じ ID で保存する
@@ -198,7 +198,7 @@ type SyncRequest struct {
 	// PublishAt は schedule_article で予約する公開日時（RFC 3339、ローカル CMS は UTC で送る）。
 	// 今から MinScheduleLead 以上先でなければならない。
 	PublishAt *time.Time `json:"publish_at,omitempty"`
-	// Settings は sync_settings で更新するサイト基本設定。
+	// Settings は sync_settings で更新する基本設定。
 	Settings *SyncSettings `json:"settings,omitempty"`
 	// Role・Subject・TTLDays は issue_invite で発行するトークンのロール・名前（sub）・有効日数（1〜3650、0 なら90日）。
 	Role    string `json:"role,omitempty"`
@@ -238,8 +238,7 @@ type SyncRequest struct {
 	Force bool `json:"force,omitempty"`
 	// ClientID は要求を出した PC の sorus の識別子（PC ごとに一度だけ作って保存する remote_client_id）。同じ人・同じ
 	// トークンを複数の PC で使っていても、checkout で付けた編集中の印がどの PC のものかを見分ける。checkout・
-	// release_checkout・submit_draft・publish_article・schedule_article・resolve_proposal で送る。省略すると（古い PC）
-	// 名前（sub）だけで見分ける。
+	// release_checkout・submit_draft・publish_article・schedule_article・resolve_proposal で送る。checkout では必須とする。
 	ClientID string `json:"client_id,omitempty"`
 	// ProposalAction は resolve_proposal で行う操作（SyncProposalAccept・SyncProposalDiscard）。
 	ProposalAction string `json:"proposal_action,omitempty"`
@@ -392,7 +391,7 @@ type SyncMaintenanceResponse struct {
 }
 
 // SyncSiteAccessUpdate は set_site_access で保存する、公開サーバー自身の閲覧制限（Basic 認証）の設定。
-// 検査の規則は管理画面の「サイト設定」と同じ（validateBasicAuthInput）。
+// 検査の規則は管理画面の「基本設定」と同じ（validateBasicAuthInput）。
 type SyncSiteAccessUpdate struct {
 	// Enabled は閲覧制限を有効にするか。有効にするときは User と、Password または保存済みのパスワードが要る。
 	Enabled bool `json:"enabled"`
@@ -435,7 +434,7 @@ type SyncImage struct {
 	Data []byte `json:"data"`
 }
 
-// SyncSettings は sync_settings で更新するサイト基本設定とサイト構成。nil の項目は変更しない
+// SyncSettings は sync_settings で更新する基本設定とサイト構成。nil の項目は変更しない
 // （サイト構成を知らない古いローカル CMS が反映しても、公開サーバーのメニュー・トップページは消えない）。
 type SyncSettings struct {
 	SiteName        *string `json:"site_name,omitempty"`
@@ -462,7 +461,7 @@ type SyncSettings struct {
 	// MultilingualEnabled は多言語対応（/en 以下の英語ページ・言語切り替え・hreflang）を有効にするか（基本設定の
 	// multilingual_enabled）。知らない古い公開サーバーはこの項目を無視する（応答の Settings.MultilingualEnabled が nil）。
 	MultilingualEnabled *bool `json:"multilingual_enabled,omitempty"`
-	// ShowAuthor は記事や一覧に執筆者名を表示するか（サイト基本設定の「記事や一覧に執筆者名を表示する」）。
+	// ShowAuthor は記事や一覧に執筆者名を表示するか（基本設定の「記事や一覧に執筆者名を表示する」）。
 	// 知らない古い公開サーバーはこの項目を無視する（応答の SyncSettingsValues.ShowAuthor が nil になる）。
 	ShowAuthor *bool `json:"show_author,omitempty"`
 	// AIEnabled は AI 機能を使うか（PC の基本設定・「AI・外部連携」の ai_enabled）。公開サーバーは自分の settings の
@@ -538,7 +537,7 @@ type SyncPendingArticle struct {
 	// CheckedOutBy・CheckedOutAt は PC の sorus でこの記事を編集中の人と、その開始日時（有効な印があるときだけ）。
 	CheckedOutBy string     `db:"checked_out_by" json:"checked_out_by,omitempty"`
 	CheckedOutAt *time.Time `db:"checked_out_at" json:"checked_out_at,omitempty"`
-	// CheckedOutClient は編集中の印を付けた PC の sorus の識別子（SyncRequest.ClientID。古い PC の印では無い）。
+	// CheckedOutClient は編集中の印を付けた PC の sorus の識別子（SyncRequest.ClientID）。
 	// PC は自分の識別子と比べ、「この PC で編集中」と「別の PC で編集中」を見分ける。
 	CheckedOutClient string `db:"checked_out_client" json:"checked_out_client,omitempty"`
 	// PendingProposal はこの記事に届いている、AI アプリからの確認待ちの変更案（無ければ無い）。
@@ -736,7 +735,7 @@ type SyncSiteAccessResponse struct {
 	InsecureTransport bool `json:"insecure_transport,omitempty"`
 }
 
-// SyncSettingsValues は更新後のサイト基本設定とサイト構成。
+// SyncSettingsValues は更新後の基本設定とサイト構成。
 type SyncSettingsValues struct {
 	SiteName        string `json:"site_name"`
 	SiteDescription string `json:"site_description"`

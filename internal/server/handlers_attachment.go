@@ -143,14 +143,14 @@ func (s *Server) handleAttachmentUpload(c echo.Context) error {
 	}
 	fh, err := c.FormFile("file")
 	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, "添付するファイルを選択してください")
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("attachment_err_select_file"))
 	}
 	var n int
 	if err := s.db.Get(&n, `SELECT COUNT(*) FROM attachments WHERE article_id = ?`, id); err != nil {
 		return err
 	}
 	if n >= maxAttachmentsPerArticle {
-		return echo.NewHTTPError(http.StatusConflict, fmt.Sprintf("1つの記事に添付できる資料は%d件までです", maxAttachmentsPerArticle))
+		return echo.NewHTTPError(http.StatusConflict, newLocalizedError("attachment_err_too_many", maxAttachmentsPerArticle))
 	}
 
 	att, err := s.saveAttachment(fh, id, currentUser(c).ID)
@@ -271,7 +271,7 @@ func (s *Server) checkAttachmentEdit(c echo.Context, id string) error {
 		return err
 	}
 	if info.IsLocked && !info.IsOwnLock {
-		return echo.NewHTTPError(http.StatusConflict, info.UserName+"さんが編集中のため添付資料を変更できません")
+		return echo.NewHTTPError(http.StatusConflict, newLocalizedError("attachment_err_editing", info.UserName))
 	}
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
@@ -281,7 +281,7 @@ func (s *Server) checkAttachmentEdit(c echo.Context, id string) error {
 		return err
 	}
 	if requiresPublisher(a.Status) && !canPublish(user) {
-		return echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事の添付資料を変更できるのは編集長・管理者だけです")
+		return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("attachment_err_published_only"))
 	}
 	return nil
 }
@@ -576,17 +576,17 @@ func isASCIILetter(b byte) bool { return (b >= 'a' && b <= 'z') || (b >= 'A' && 
 func attachmentError(err error, max int64) error {
 	switch {
 	case errors.Is(err, errTooManyAttachments):
-		return echo.NewHTTPError(http.StatusConflict, fmt.Sprintf("1つの記事に添付できる資料は%d件までです", maxAttachmentsPerArticle))
+		return echo.NewHTTPError(http.StatusConflict, newLocalizedError("attachment_err_too_many", maxAttachmentsPerArticle))
 	case errors.Is(err, errAttachmentTooLarge):
-		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, fmt.Sprintf("ファイルのサイズが大きすぎます（%dMBまで）", max>>20))
+		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, newLocalizedError("attachment_err_too_large", max>>20))
 	case errors.Is(err, errAttachmentType):
-		return echo.NewHTTPError(http.StatusUnsupportedMediaType, "添付できるのは PDF・ZIP・TXT・CSV・Word・Excel・PowerPoint のファイルです")
+		return echo.NewHTTPError(http.StatusUnsupportedMediaType, newLocalizedError("attachment_err_file_types"))
 	case errors.Is(err, errAttachmentExecutable):
-		return echo.NewHTTPError(http.StatusUnsupportedMediaType, "実行ファイルやスクリプトは添付できません")
+		return echo.NewHTTPError(http.StatusUnsupportedMediaType, newLocalizedError("attachment_err_executable"))
 	case errors.Is(err, errAttachmentMacro):
-		return echo.NewHTTPError(http.StatusUnsupportedMediaType, "マクロを含む Office ファイルは添付できません")
+		return echo.NewHTTPError(http.StatusUnsupportedMediaType, newLocalizedError("attachment_err_macro"))
 	case errors.Is(err, errAttachmentMismatch):
-		return echo.NewHTTPError(http.StatusUnsupportedMediaType, "ファイルの拡張子と中身の形式が一致しません")
+		return echo.NewHTTPError(http.StatusUnsupportedMediaType, newLocalizedError("attachment_err_mime_mismatch"))
 	}
 	return err
 }

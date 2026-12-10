@@ -149,8 +149,8 @@ func TestPublishCloudflareWorkersSettings(t *testing.T) {
 	c := env.loggedIn(admin)
 	page := c.get("/admin/publish").Body
 	expectContains(t, page, `value="cloudflare_workers"`, `data-kind-panel="cloudflare_workers"`, `name="cfw_account_id"`,
-		`name="cfw_api_token"`, `name="cfw_script"`, "「Workers スクリプト」「編集」")
-	expectNotContainsAny(t, "unconfigured publish page (ja)", page, "おすすめ", "Cloudflare がいま勧めている")
+		`name="cfw_api_token"`, `name="cfw_script"`)
+	expectNotContainsAny(t, "unconfigured publish page (ja)", page, "おすすめ", "Cloudflare がいま勧めている", "「Workers スクリプト」「編集」")
 
 	// 入力の誤りは画面に出し、保存しない。貼り付けたトークンは画面に戻さない。
 	res := c.postForm("/admin/publish", url.Values{"kind": {"cloudflare_workers"}, "cfw_account_id": {testCFAccount},
@@ -214,8 +214,8 @@ func TestPublishCloudflareWorkersSettings(t *testing.T) {
 	c.useEnglish()
 	page = c.get("/admin/publish").Body
 	// 英語の文言は T が HTML エスケープして出す（" は &#34;）。
-	expectContains(t, page, "Cloudflare Workers", template.HTMLEscapeString(`"Account" / "Workers Scripts" / "Edit"`))
-	expectNotContainsAny(t, "publish page (en)", page, "Recommended", "currently recommended")
+	expectContains(t, page, "Cloudflare Workers", `name="cfw_api_token"`)
+	expectNotContainsAny(t, "publish page (en)", page, "Recommended", "currently recommended", template.HTMLEscapeString(`"Account" / "Workers Scripts" / "Edit"`))
 }
 
 // Cloudflare Pages の設定があれば、Workers の欄にも同じアカウント ID を入れておく（トークンは引き継がない）。

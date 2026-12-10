@@ -77,10 +77,10 @@ func TestSyncFetchPendingDraftsCheckoutAndProposal(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 有効な印（older）と、期限の切れた印（newer）。
-	if err := env.server.articles.SetCheckout(t.Context(), older, "佐藤", "", time.Now()); err != nil {
+	if err := env.server.articles.SetCheckout(t.Context(), older, "佐藤", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.server.articles.SetCheckout(t.Context(), newer, "鈴木", "", time.Now().Add(-article.CheckoutTTL-time.Minute)); err != nil {
+	if err := env.server.articles.SetCheckout(t.Context(), newer, "鈴木", "pc-other", time.Now().Add(-article.CheckoutTTL-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	env.seedProposal(older, "prop1", mcp.ProposalChanges{ContentMarkdown: strPtr("AI の本文")})
@@ -118,13 +118,21 @@ func TestSyncCheckoutReleaseAndForce(t *testing.T) {
 	suzuki := env.token("鈴木", auth.RoleEditor)
 	writer := env.token("田中", auth.RoleWriter)
 	id := env.seedReview("記事", "a")
+	// PC の sorus は、どの要求にも自分の識別子（client_id）を付けて送る。
+	const pcSato, pcSuzuki = "pc-sato", "pc-suzuki"
 
 	// writer は権限が無い。
-	expectSyncStatus(t, env.call(writer, SyncRequest{Action: SyncActionCheckout, ArticleID: id}), http.StatusForbidden)
-	expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionCheckout, ArticleID: "missing"}), http.StatusNotFound)
+	expectSyncStatus(t, env.call(writer, SyncRequest{Action: SyncActionCheckout, ArticleID: id, ClientID: "pc-writer"}), http.StatusForbidden)
+	expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionCheckout, ArticleID: "missing", ClientID: pcSato}), http.StatusNotFound)
+
+	// 識別子の無い checkout は印を付けずに断る。
+	expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionCheckout, ArticleID: id}), http.StatusBadRequest)
+	if a := env.getArticle(id); a.CheckedOutBy != "" || a.CheckedOutAt != nil {
+		t.Fatalf("checkout without client_id set a mark: %q %v", a.CheckedOutBy, a.CheckedOutAt)
+	}
 
 	before := env.getArticle(id).UpdatedAt
-	rec := env.call(sato, SyncRequest{Action: SyncActionCheckout, ArticleID: id})
+	rec := env.call(sato, SyncRequest{Action: SyncActionCheckout, ArticleID: id, ClientID: pcSato})
 	expectSyncStatus(t, rec, http.StatusOK)
 	res := decodeSync[SyncCheckoutResponse](t, rec)
 	if res.CheckedOutBy != "佐藤" || res.CheckedOutAt == nil || !res.UpdatedAt.Equal(before) {
@@ -134,58 +142,62 @@ func TestSyncCheckoutReleaseAndForce(t *testing.T) {
 		t.Errorf("article after checkout = by %q at %v updated %v", a.CheckedOutBy, a.CheckedOutAt, a.UpdatedAt)
 	}
 	// 同じ人は付け直せる。
-	expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionCheckout, ArticleID: id}), http.StatusOK)
+	expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionCheckout, ArticleID: id, ClientID: pcSato}), http.StatusOK)
 
 	// ほかの人は付けられず、外せず、提出・公開もできない。
-	rec = env.call(suzuki, SyncRequest{Action: SyncActionCheckout, ArticleID: id})
+	rec = env.call(suzuki, SyncRequest{Action: SyncActionCheckout, ArticleID: id, ClientID: pcSuzuki})
 	expectSyncStatus(t, rec, http.StatusConflict)
 	if msg := syncErrorMessage(t, rec); !strings.Contains(msg, "佐藤さんが PC で編集中") {
 		t.Errorf("message = %q", msg)
 	}
-	expectSyncStatus(t, env.call(suzuki, SyncRequest{Action: SyncActionReleaseCheckout, ArticleID: id}), http.StatusConflict)
-	expectSyncStatus(t, env.call(suzuki, submitRequest(SyncArticle{ID: id, Title: "上書き"})), http.StatusConflict)
-	expectSyncStatus(t, env.call(suzuki, publishRequest(id)), http.StatusConflict)
-	expectSyncStatus(t, env.call(suzuki, SyncRequest{Action: SyncActionScheduleArticle, ArticleID: id,
+	expectSyncStatus(t, env.call(suzuki, SyncRequest{Action: SyncActionReleaseCheckout, ArticleID: id, ClientID: pcSuzuki}), http.StatusConflict)
+	submit := submitRequest(SyncArticle{ID: id, Title: "上書き"})
+	submit.ClientID = pcSuzuki
+	expectSyncStatus(t, env.call(suzuki, submit), http.StatusConflict)
+	publish := publishRequest(id)
+	publish.ClientID = pcSuzuki
+	expectSyncStatus(t, env.call(suzuki, publish), http.StatusConflict)
+	expectSyncStatus(t, env.call(suzuki, SyncRequest{Action: SyncActionScheduleArticle, ArticleID: id, ClientID: pcSuzuki,
 		PublishAt: timePtr(time.Now().Add(time.Hour))}), http.StatusConflict)
 	if a := env.getArticle(id); a.Title != "記事" || a.Status != article.StatusReview {
 		t.Fatalf("article changed despite checkout: %q %s", a.Title, a.Status)
 	}
 
 	// 期限の切れた印は無いものとして扱う。
-	if err := env.server.articles.SetCheckout(t.Context(), id, "佐藤", "", time.Now().Add(-article.CheckoutTTL-time.Second)); err != nil {
+	if err := env.server.articles.SetCheckout(t.Context(), id, "佐藤", "pc-other", time.Now().Add(-article.CheckoutTTL-time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	expectSyncStatus(t, env.call(suzuki, SyncRequest{Action: SyncActionCheckout, ArticleID: id}), http.StatusOK)
+	expectSyncStatus(t, env.call(suzuki, SyncRequest{Action: SyncActionCheckout, ArticleID: id, ClientID: pcSuzuki}), http.StatusOK)
 
 	// force で奪える。
-	rec = env.call(sato, SyncRequest{Action: SyncActionCheckout, ArticleID: id, Force: true})
+	rec = env.call(sato, SyncRequest{Action: SyncActionCheckout, ArticleID: id, ClientID: pcSato, Force: true})
 	expectSyncStatus(t, rec, http.StatusOK)
 	if got := env.getArticle(id).CheckedOutBy; got != "佐藤" {
 		t.Errorf("forced checkout by = %q, want 佐藤", got)
 	}
 
 	// 本人は外せる。外した後の外す要求も成功する。
-	expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionReleaseCheckout, ArticleID: id}), http.StatusOK)
+	expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionReleaseCheckout, ArticleID: id, ClientID: pcSato}), http.StatusOK)
 	if a := env.getArticle(id); a.CheckedOutBy != "" || a.CheckedOutAt != nil {
 		t.Errorf("checkout not released: %q %v", a.CheckedOutBy, a.CheckedOutAt)
 	}
-	expectSyncStatus(t, env.call(suzuki, SyncRequest{Action: SyncActionReleaseCheckout, ArticleID: id}), http.StatusOK)
+	expectSyncStatus(t, env.call(suzuki, SyncRequest{Action: SyncActionReleaseCheckout, ArticleID: id, ClientID: pcSuzuki}), http.StatusOK)
 
 	// force ならほかの人の印も外せる。
-	if err := env.server.articles.SetCheckout(t.Context(), id, "佐藤", "", time.Now()); err != nil {
+	if err := env.server.articles.SetCheckout(t.Context(), id, "佐藤", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	expectSyncStatus(t, env.call(suzuki, SyncRequest{Action: SyncActionReleaseCheckout, ArticleID: id, Force: true}), http.StatusOK)
+	expectSyncStatus(t, env.call(suzuki, SyncRequest{Action: SyncActionReleaseCheckout, ArticleID: id, ClientID: pcSuzuki, Force: true}), http.StatusOK)
 	if env.getArticle(id).CheckedOutBy != "" {
 		t.Error("forced release did not clear the checkout")
 	}
 
 	// force の提出はほかの人の印があっても通り、印を外す。
-	if err := env.server.articles.SetCheckout(t.Context(), id, "佐藤", "", time.Now()); err != nil {
+	if err := env.server.articles.SetCheckout(t.Context(), id, "佐藤", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	req := env.latest(submitRequest(SyncArticle{ID: id, Title: "強制で提出"}))
-	req.Force = true
+	req.ClientID, req.Force = pcSuzuki, true
 	expectSyncStatus(t, env.call(suzuki, req), http.StatusOK)
 	if a := env.getArticle(id); a.Title != "強制で提出" || a.CheckedOutBy != "" {
 		t.Errorf("forced submit: title %q checked_out_by %q", a.Title, a.CheckedOutBy)
@@ -200,18 +212,23 @@ func TestSyncSubmitClearsCheckout(t *testing.T) {
 	other := env.seedReview("別の記事", "b")
 	sched := env.seedReview("予約する記事", "c")
 
+	const pc = "pc-sato"
 	for _, aid := range []string{id, other, sched} {
-		expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionCheckout, ArticleID: aid}), http.StatusOK)
+		expectSyncStatus(t, env.call(sato, SyncRequest{Action: SyncActionCheckout, ArticleID: aid, ClientID: pc}), http.StatusOK)
 	}
-	expectSyncStatus(t, env.call(sato, env.latest(submitRequest(SyncArticle{ID: id, Title: "提出した", ContentMarkdown: "本文"}))), http.StatusOK)
+	submit := env.latest(submitRequest(SyncArticle{ID: id, Title: "提出した", ContentMarkdown: "本文"}))
+	submit.ClientID = pc
+	expectSyncStatus(t, env.call(sato, submit), http.StatusOK)
 	if a := env.getArticle(id); a.Title != "提出した" || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
 		t.Errorf("after submit: title %q checkout %q %v", a.Title, a.CheckedOutBy, a.CheckedOutAt)
 	}
-	expectSyncStatus(t, env.call(sato, env.latest(publishRequest(other))), http.StatusOK)
+	publish := env.latest(publishRequest(other))
+	publish.ClientID = pc
+	expectSyncStatus(t, env.call(sato, publish), http.StatusOK)
 	if a := env.getArticle(other); a.Status != article.StatusPublished || a.CheckedOutBy != "" {
 		t.Errorf("after publish: status %s checkout %q", a.Status, a.CheckedOutBy)
 	}
-	expectSyncStatus(t, env.call(sato, env.latest(SyncRequest{Action: SyncActionScheduleArticle, ArticleID: sched,
+	expectSyncStatus(t, env.call(sato, env.latest(SyncRequest{Action: SyncActionScheduleArticle, ArticleID: sched, ClientID: pc,
 		PublishAt: timePtr(time.Now().Add(time.Hour))})), http.StatusOK)
 	if a := env.getArticle(sched); a.CheckedOutBy != "" {
 		t.Errorf("after schedule: checkout %q", a.CheckedOutBy)
@@ -325,7 +342,7 @@ func TestSyncResolveProposal(t *testing.T) {
 
 	// ほかの人の編集中の印があれば、force を付けない限り取り込まない。
 	env.seedProposal(id, "p3", mcp.ProposalChanges{Title: strPtr("次の題")})
-	if err := env.server.articles.SetCheckout(t.Context(), id, "佐藤", "", time.Now()); err != nil {
+	if err := env.server.articles.SetCheckout(t.Context(), id, "佐藤", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	expectSyncStatus(t, env.call(editor, resolve(SyncProposalAccept, "p3")), http.StatusConflict)
@@ -360,7 +377,7 @@ func TestSyncPullArticle(t *testing.T) {
 		FeaturedImage:      "/uploads/" + featHash + "-800.webp",
 		TranslationGroupID: src, SourceArticleID: sql.NullString{String: src, Valid: true},
 	})
-	if err := env.server.articles.SetCheckout(t.Context(), draft, "佐藤", "", time.Now()); err != nil {
+	if err := env.server.articles.SetCheckout(t.Context(), draft, "佐藤", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	review := env.seedReview("校閲待ち", "review")
@@ -414,7 +431,7 @@ func TestSyncPullArticle(t *testing.T) {
 }
 
 // checkSyncCheckout は編集中の印を PC の識別子（client_id）で見分ける。同じ人・同じトークンでも別の PC なら断り、
-// 識別子を送らない古い PC は、印にも識別子が無いときだけ名前で見分ける。
+// 識別子の無い要求は印のある記事を通さない。
 func TestCheckSyncCheckoutClientID(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -433,12 +450,10 @@ func TestCheckSyncCheckoutClientID(t *testing.T) {
 	}{
 		{"same PC", mark("佐藤", "pc-a"), "佐藤", "pc-a", false, true, ""},
 		{"same actor, other PC", mark("佐藤", "pc-a"), "佐藤", "pc-b", false, false, "佐藤さんが別の PC で編集中のため変更できません"},
-		{"same actor, legacy PC against client mark", mark("佐藤", "pc-a"), "佐藤", "", false, false, "佐藤さんが別の PC で編集中のため変更できません"},
-		{"same actor, new PC against legacy mark", mark("佐藤", ""), "佐藤", "pc-a", false, false, "佐藤さんが別の PC で編集中のため変更できません"},
-		{"legacy PC against legacy mark", mark("佐藤", ""), "佐藤", "", false, true, ""},
+		{"same actor, no client ID", mark("佐藤", "pc-a"), "佐藤", "", false, false, "佐藤さんが別の PC で編集中のため変更できません"},
 		{"other actor, same client id", mark("鈴木", "pc-a"), "佐藤", "pc-a", false, true, ""},
 		{"other actor", mark("鈴木", "pc-a"), "佐藤", "pc-b", false, false, "鈴木さんが PC で編集中のため変更できません"},
-		{"other actor, legacy", mark("鈴木", ""), "佐藤", "", false, false, "鈴木さんが PC で編集中のため変更できません"},
+		{"other actor, no client ID", mark("鈴木", "pc-a"), "佐藤", "", false, false, "鈴木さんが PC で編集中のため変更できません"},
 		{"force", mark("佐藤", "pc-a"), "佐藤", "pc-b", true, true, ""},
 		{"no mark", &article.Article{}, "佐藤", "pc-b", false, true, ""},
 	}
@@ -490,7 +505,7 @@ func TestSyncCheckoutSameTokenTwoClients(t *testing.T) {
 		t.Errorf("pull_article client = %q, want %s", pulled.Article.CheckedOutClient, pcA)
 	}
 
-	// 同じトークンでも PC B からの操作はすべて断る（識別子を送らない古い PC も同じ）。
+	// 同じトークンでも PC B からの操作はすべて断る。
 	env.seedProposal(id, "p1", mcp.ProposalChanges{Title: strPtr("AI の題")})
 	submit := env.latest(submitRequest(SyncArticle{ID: id, Title: "PC B の版"}))
 	submit.ClientID = pcB
@@ -503,7 +518,6 @@ func TestSyncCheckoutSameTokenTwoClients(t *testing.T) {
 		"publish_article":  publish,
 		"schedule_article": {Action: SyncActionScheduleArticle, ArticleID: id, ClientID: pcB, PublishAt: timePtr(time.Now().Add(time.Hour))},
 		"resolve_proposal": {Action: SyncActionResolveProposal, ArticleID: id, ClientID: pcB, ProposalAction: SyncProposalDiscard, ProposalID: "p1"},
-		"legacy checkout":  {Action: SyncActionCheckout, ArticleID: id},
 	} {
 		rec := env.call(tok, req)
 		expectSyncStatus(t, rec, http.StatusConflict)
@@ -519,6 +533,8 @@ func TestSyncCheckoutSameTokenTwoClients(t *testing.T) {
 			t.Errorf("%s: 409 body = %+v", name, body)
 		}
 	}
+	// 識別子を送らない checkout は、印を奪わずに断る。
+	expectSyncStatus(t, env.call(tok, SyncRequest{Action: SyncActionCheckout, ArticleID: id}), http.StatusBadRequest)
 	if a := env.getArticle(id); a.Title != "記事" || a.Status != article.StatusReview || a.CheckedOutClient != pcA || !env.hasProposal(id) {
 		t.Fatalf("article changed by PC B: title %q status %s client %q proposal %v", a.Title, a.Status, a.CheckedOutClient, env.hasProposal(id))
 	}

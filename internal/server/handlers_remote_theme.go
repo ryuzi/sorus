@@ -42,9 +42,16 @@ const (
 var remoteThemeArchiveTime = time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // remoteThemeError は独自テーマを送る前に PC で見つかった問題。公開サーバーには何も送っていない。
-type remoteThemeError struct{ message string }
+// 文言は辞書の key と引数で持ち、出すときに表示言語へ直す。
+type remoteThemeError struct {
+	key  string
+	args []any
+}
 
-func (e *remoteThemeError) Error() string { return e.message }
+func (e *remoteThemeError) Error() string { return i18n.Translate("ja", e.key, e.args...) }
+
+// text は lang の文言を返す。
+func (e *remoteThemeError) text(lang string) string { return i18n.Translate(lang, e.key, e.args...) }
 
 // remoteThemePackage は PC のテーマ id が独自テーマなら、公開サーバーへ送るテーマ（Zip と SHA-256）を作る。
 // ビルトインテーマ・PC のカタログに無いテーマなら nil を返す（従来どおり ID だけを送る）。
@@ -57,7 +64,7 @@ func (s *Server) remoteThemePackage(id string) (*SyncThemePackage, theme.Theme, 
 		// PC の独自テーマが壊れていてカタログから外れているときは、公開サーバーの「テーマがありません」ではなく
 		// PC のテーマの問題として伝える。
 		if _, skipped := s.themeCatalog().Skipped()[strings.TrimSpace(id)]; skipped {
-			return nil, theme.Theme{ID: strings.TrimSpace(id)}, &remoteThemeError{fmt.Sprintf("独自テーマ「%s」のファイル（theme.json・theme.css・maintenance.html）が正しくないため、公開サーバーへ送れません。テーマを取り込み直してください", strings.TrimSpace(id))}
+			return nil, theme.Theme{ID: strings.TrimSpace(id)}, &remoteThemeError{key: "remote_theme_invalid_files", args: []any{strings.TrimSpace(id)}}
 		}
 		return nil, t, nil
 	}
@@ -66,17 +73,17 @@ func (s *Server) remoteThemePackage(id string) (*SyncThemePackage, theme.Theme, 
 	}
 	label := t.Label("ja")
 	if _, builtin := theme.Builtin.Get(t.ID); builtin {
-		return nil, t, &remoteThemeError{fmt.Sprintf("独自テーマ「%s」は標準テーマと同じ ID（%s）のため、公開サーバーへ送れません。テーマのフォルダ名を変えて取り込み直してください", label, t.ID)}
+		return nil, t, &remoteThemeError{key: "remote_theme_same_id", args: []any{label, t.ID}}
 	}
 	// 取り込んだ後にファイルが変わっていても、送る前に取り込みと同じ検証を通す。
 	if _, err := theme.ValidateThemeDir(os.DirFS(filepath.Dir(t.Dir)), t.ID); err != nil {
-		return nil, t, &remoteThemeError{fmt.Sprintf("独自テーマ「%s」のファイル（theme.json・theme.css・maintenance.html）が正しくないため、公開サーバーへ送れません。テーマを取り込み直してください", label)}
+		return nil, t, &remoteThemeError{key: "remote_theme_invalid_files", args: []any{label}}
 	}
-	archive, err := packCustomTheme(t.Dir)
+	archive, err := packCustomTheme(t.Dir, label)
 	var tooLarge *remoteThemeError
 	switch {
 	case errors.As(err, &tooLarge):
-		return nil, t, &remoteThemeError{fmt.Sprintf("独自テーマ「%s」%s", label, tooLarge.message)}
+		return nil, t, tooLarge
 	case err != nil:
 		return nil, t, fmt.Errorf("server: remote theme %s: %w", t.ID, err)
 	}
@@ -90,9 +97,9 @@ func (s *Server) remoteThemePackage(id string) (*SyncThemePackage, theme.Theme, 
 // 静的エクスポート（exportCustomTheme）と同じく、隠しファイル・シンボリックリンク・README などは入れない。
 // テーマの取り込みの上限（ファイル数・展開後の合計・Zip の大きさ）を超えたら remoteThemeError を返す。
 // エントリはパスの順に並べ、更新時刻を固定する（同じ内容なら同じ Zip になる）。
-func packCustomTheme(dir string) ([]byte, error) {
-	limitMsg := fmt.Sprintf("のファイルが、公開サーバーへ送れる上限（Zip で %dMB、展開後 %dMB、%d ファイル）を超えています。画像やフォントを減らしてから取り込み直してください",
-		theme.MaxArchiveSize>>20, theme.MaxExtractedSize>>20, theme.MaxArchiveFiles)
+func packCustomTheme(dir, label string) ([]byte, error) {
+	limitErr := &remoteThemeError{key: "remote_theme_over_limit", args: []any{label,
+		theme.MaxArchiveSize >> 20, theme.MaxExtractedSize >> 20, theme.MaxArchiveFiles}}
 	var rels []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -118,7 +125,7 @@ func packCustomTheme(dir string) ([]byte, error) {
 			}
 		}
 		if len(rels) >= theme.MaxArchiveFiles {
-			return &remoteThemeError{limitMsg}
+			return limitErr
 		}
 		rels = append(rels, rel)
 		return nil
@@ -136,17 +143,17 @@ func packCustomTheme(dir string) ([]byte, error) {
 			return nil, err
 		}
 		if budget -= n; budget < 0 {
-			return nil, &remoteThemeError{limitMsg}
+			return nil, limitErr
 		}
 		if buf.Len() > theme.MaxArchiveSize {
-			return nil, &remoteThemeError{limitMsg}
+			return nil, limitErr
 		}
 	}
 	if err := zw.Close(); err != nil {
 		return nil, err
 	}
 	if buf.Len() > theme.MaxArchiveSize {
-		return nil, &remoteThemeError{limitMsg}
+		return nil, limitErr
 	}
 	return buf.Bytes(), nil
 }

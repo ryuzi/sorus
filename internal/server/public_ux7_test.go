@@ -184,8 +184,9 @@ func TestUX7AdminBackupAndMCPCopy(t *testing.T) {
 
 	body = server.get("/admin/settings/mcp").Body
 	desc := regexp.MustCompile(`(?s)<p id="mcp-description"[^>]*>.*?</p>`).FindString(body)
+	// 説明は1文の全幅の段落にし、補足（? の吹き出し）は付けない。詳しい手順は「PC ツール・詳細設定」に畳む。
 	if !strings.HasPrefix(desc, `<p id="mcp-description" class="mb-5 text-sm text-neutral-600">`) ||
-		!strings.Contains(desc, `<span class="help-tip">`) || strings.Contains(desc, "max-w-") || strings.Contains(desc, "flex") {
-		t.Errorf("MCP description = %q, want a full-width paragraph with the help tip inline at the end", desc)
+		strings.Contains(desc, "help-tip") || strings.Contains(desc, "max-w-") || strings.Contains(desc, "flex") {
+		t.Errorf("MCP description = %q, want a full-width paragraph without a help tip", desc)
 	}
 }

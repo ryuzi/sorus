@@ -37,8 +37,7 @@ type MediaUpdate struct {
 
 // errMediaReaderVisible は、読者に見えうる画像の説明を MCP で変えようとしたときの案内。Config.UpdateMedia が返す。
 func errMediaReaderVisible() error {
-	return toolErrorf("この画像はタグが付いている（フォトギャラリーに出る）か、公開中・予約中の記事に使われているため、" +
-		"説明を変えると読者に見えているページがすぐ変わります。AI アプリからは変えられません。SORUS の管理画面のメディアライブラリで変えてください")
+	return toolErrKey("mcp_err_108")
 }
 
 // ErrMediaReaderVisible は Config.UpdateMedia が、読者に見えうる画像（タグがある・公開中/予約中の記事に使われている）の
@@ -47,8 +46,7 @@ var ErrMediaReaderVisible = errors.New("mcp: media is visible to readers")
 
 // errMediaTags は MCP でタグを付けようとしたときの案内。
 func errMediaTags() error {
-	return toolErrorf("タグは AI アプリからは付けられません（タグを付けた画像は、公開中の記事のフォトギャラリーにすぐ出るため）。" +
-		"SORUS の管理画面のメディアライブラリで付けてください")
+	return toolErrKey("mcp_err_109")
 }
 
 type uploadMediaArgs struct {
@@ -126,7 +124,7 @@ func (s *Server) mediaTools() []*tool {
 // teamOnly は user が執筆チーム（執筆者・編集者・管理者）でなければ message の toolError を返す。
 func teamOnly(user *auth.User, message string) error {
 	if user == nil || !inTeam(user) {
-		return toolErrorf("%s", message)
+		return toolErrKey("mcp_err_086", message)
 	}
 	return nil
 }
@@ -137,7 +135,7 @@ func (s *Server) toolUploadMedia(ctx context.Context, user *auth.User, raw json.
 		return nil, err
 	}
 	if s.cfg.UploadMedia == nil || s.cfg.MaxMediaBytes <= 0 {
-		return nil, toolErrorf("画像の登録を利用できません")
+		return nil, toolErrKey("mcp_err_110")
 	}
 	ctx, release, ok := s.tryFileSlot(ctx)
 	if !ok {
@@ -172,7 +170,7 @@ func (s *Server) toolUpdateMedia(ctx context.Context, user *auth.User, raw json.
 		return nil, err
 	}
 	if s.cfg.UpdateMedia == nil {
-		return nil, toolErrorf("画像の説明の変更を利用できません")
+		return nil, toolErrKey("mcp_err_111")
 	}
 	var args updateMediaArgs
 	if err := decodeArgs(raw, &args); err != nil {
@@ -180,17 +178,17 @@ func (s *Server) toolUpdateMedia(ctx context.Context, user *auth.User, raw json.
 	}
 	id := strings.TrimSpace(args.ID)
 	if id == "" {
-		return nil, toolErrorf("id（画像の ID）を指定してください")
+		return nil, toolErrKey("mcp_err_112")
 	}
 	if args.Tags != nil {
 		return nil, errMediaTags()
 	}
 	if args.Alt == nil && args.Caption == nil {
-		return nil, toolErrorf("alt・caption のうち、変える項目を指定してください")
+		return nil, toolErrKey("mcp_err_113")
 	}
 	item, err := s.cfg.UpdateMedia(ctx, id, MediaUpdate{Alt: args.Alt, Caption: args.Caption})
 	if errors.Is(err, ErrMediaNotFound) {
-		return nil, toolErrorf("画像 %q が見つかりません。id は cms_list_media で確かめてください", id)
+		return nil, toolErrKey("mcp_err_114", id)
 	}
 	if errors.Is(err, ErrMediaReaderVisible) {
 		return nil, errMediaReaderVisible()
@@ -214,14 +212,14 @@ func (s *Server) checkFeaturedImage(ctx context.Context, url string) error {
 		return nil
 	}
 	if s.cfg.MediaByURL == nil {
-		return toolErrorf("アイキャッチ画像を設定できません")
+		return toolErrKey("mcp_err_115")
 	}
 	m, err := s.cfg.MediaByURL(ctx, url)
 	if err != nil {
 		return fmt.Errorf("find featured image: %w", err)
 	}
 	if m == nil {
-		return toolErrorf("featured_image_url %q はメディアライブラリの画像ではありません。cms_list_media か cms_upload_media で得た画像の url を指定してください（空文字で外せます）", url)
+		return toolErrKey("mcp_err_116", url)
 	}
 	return nil
 }

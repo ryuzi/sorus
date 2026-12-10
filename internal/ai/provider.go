@@ -147,9 +147,6 @@ const (
 	DefaultClaudeModel = "claude-3-5-haiku-20241022"
 )
 
-// DefaultGeminiFallbackModel は、管理画面でモデル名の入力候補に出す Gemini の軽量なモデル。自動では使わない。
-const DefaultGeminiFallbackModel = "gemini-3.5-flash-lite"
-
 // TitleCount は SuggestTitles が提案するタイトルの件数。
 const TitleCount = 5
 

@@ -157,7 +157,7 @@ func (s *Server) toolGetRevision(ctx context.Context, user *auth.User, raw json.
 		return nil, err
 	}
 	if args.RevisionNum < 1 {
-		return nil, toolErrorf("revision_num には 1 以上の版の番号を指定してください（cms_list_revisions で分かります）")
+		return nil, toolErrKey("mcp_err_125")
 	}
 	a, err := s.loadArticle(user, strings.TrimSpace(args.ArticleID), "")
 	if err != nil {
@@ -165,7 +165,7 @@ func (s *Server) toolGetRevision(ctx context.Context, user *auth.User, raw json.
 	}
 	r, err := s.revisions.GetRevision(ctx, a.ID, args.RevisionNum)
 	if errors.Is(err, revision.ErrNotFound) {
-		return nil, toolErrorf("この記事に第 %d 版はありません。版の番号は cms_list_revisions で確かめてください", args.RevisionNum)
+		return nil, toolErrKey("mcp_err_126", args.RevisionNum)
 	}
 	if err != nil {
 		return nil, err

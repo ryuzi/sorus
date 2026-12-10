@@ -130,7 +130,7 @@ func TestThemeSettingsOffersRemotePush(t *testing.T) {
 	res := adm.get("/admin/settings/theme")
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, `id="remote-dirty-banner"`, `data-remote-dirty-item="theme"`, `id="remote-push-settings"`,
-		`data-confirm-message="公開サーバーのサイト基本設定を、この PC の設定で上書きします。よろしいですか？"`,
+		`data-confirm-message="公開サーバーの基本設定を、この PC の設定で上書きします。よろしいですか？"`,
 		"公開サーバーへ反映する", "/static/js/remote_sync.js?v=")
 
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)

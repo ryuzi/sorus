@@ -49,7 +49,7 @@ var markdownAltReplacer = strings.NewReplacer("[", "", "]", "", "\\", "", "\r", 
 func (s *Server) handleMediaUpload(c echo.Context) error {
 	fh, err := c.FormFile("file")
 	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, "画像ファイルを選択してください")
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("media_err_select_file"))
 	}
 	meta, msg := readMediaMeta(c)
 	if msg != "" {
@@ -135,15 +135,15 @@ func (s *Server) storeMedia(r io.Reader, filename, userID string, meta mediaMeta
 func uploadError(err error) error {
 	switch {
 	case errors.Is(err, image.ErrFileTooLarge):
-		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "画像のサイズが大きすぎます（15MBまで）")
+		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, newLocalizedError("media_err_too_large"))
 	case errors.Is(err, image.ErrUnsupportedType):
-		return echo.NewHTTPError(http.StatusUnsupportedMediaType, "JPEG・PNG・WebP の画像をアップロードしてください")
+		return echo.NewHTTPError(http.StatusUnsupportedMediaType, newLocalizedError("media_err_image_types"))
 	case errors.Is(err, image.ErrMIMEMismatch):
-		return echo.NewHTTPError(http.StatusUnsupportedMediaType, "ファイルの拡張子と中身の形式が一致しません")
+		return echo.NewHTTPError(http.StatusUnsupportedMediaType, newLocalizedError("media_err_mime_mismatch"))
 	case errors.Is(err, image.ErrCorruptImage):
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "画像が壊れているため読み込めません")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, newLocalizedError("media_err_corrupt"))
 	case errors.Is(err, image.ErrTooManyPixels):
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "画像の解像度が大きすぎます")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, newLocalizedError("media_err_too_many_pixels"))
 	}
 	return err
 }

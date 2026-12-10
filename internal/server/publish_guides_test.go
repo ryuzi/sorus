@@ -117,8 +117,8 @@ func TestPublishPageFirstSetupFlow(t *testing.T) {
 	if strings.Index(form, `aria-label="公開先の種類"`) > strings.Index(form, `data-kind-panel="server"`) {
 		t.Fatal("first setup must present target choices before the input panels")
 	}
-	expectContains(t, form, "さくらのレンタルサーバー、エックスサーバー", "指定がある場合のみ入力（既定: 22）", "暗号化なし（非推奨）")
-	expectContains(t, res.Body, "反映仕様")
+	expectContains(t, form, "さくらのレンタルサーバー、エックスサーバー", "暗号化なし（非推奨）")
+	expectNotContains(t, res.Body, "反映仕様", `id="publish-rules"`)
 	expectNotContains(t, form, `type="checkbox" name="cdn_purge_enabled"`)
 	// 方式は上部のタブ（公開サーバー｜静的サイト）だけで選ぶ。この画面はすでに「静的サイト」のタブなので、方式の2択は重ねて出さず、
 	// 導入文は常に静的サイトの説明、フォームの見出しは番号を付けずに「公開先を選ぶ」とする。
@@ -130,10 +130,8 @@ func TestPublishPageFirstSetupFlow(t *testing.T) {
 	if strings.Index(res.Body, `id="publish-method-tabs"`) > strings.Index(res.Body, `<form id="publish-form"`) {
 		t.Error("the method tabs must come before the static site form")
 	}
-	expectContains(t, form, `<h2 id="publish-form-title" class="flex items-center text-base font-semibold text-neutral-900"><span>公開先を選ぶ</span>`)
-	// 反映仕様は見出しの ? にまとめ、画面に長い説明の欄を出さない。
-	expectContains(t, between(t, form, `id="publish-form-title"`, `</h2>`), `id="publish-rules" hidden`, "反映仕様", "初回反映では")
-	expectNotContains(t, res.Body, `id="publish-rules-title"`, `id="publish-manage"`)
+	expectContains(t, form, `<h2 id="publish-form-title" class="text-base font-semibold text-neutral-900">公開先を選ぶ</h2>`)
+	expectNotContains(t, res.Body, `id="publish-rules"`, `id="publish-rules-title"`, `id="publish-manage"`)
 	expectNotContains(t, res.Body, `id="publish-current-method"`, `id="publish-remote-title"`, `id="publish-switch-to-remote"`)
 }
 
@@ -146,14 +144,14 @@ func TestPublishStaticViewUnconfiguredIsSimple(t *testing.T) {
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, `id="publish-method-tabs"`, `<form id="publish-form"`, "書いた記事を HTML ファイルにして、選んだ公開先へ送ります。",
 		`id="publish-tab-static" class="publish-tab is-current" aria-current="page">ファイルを送って公開</a>`,
-		`<span>公開先を選ぶ</span>`)
+		`>公開先を選ぶ</h2>`)
 	expectNotContains(t, res.Body, `id="publish-method-choice"`, `data-publish-choice=`, "公開方法を選ぶ", "② 静的サイトとして公開する")
 
 	c.useEnglish()
 	res = c.get("/admin/publish?view=static")
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, `id="publish-method-tabs"`, `<form id="publish-form"`,
-		"Turns your articles into HTML files and sends them to the destination you choose.", `<span>Choose a destination</span>`)
+		"Turns your articles into HTML files and sends them to the destination you choose.", `>Choose a destination</h2>`)
 	expectNotContains(t, res.Body, `id="publish-method-choice"`, "Choose how to publish", "2. Publish as a static site", ": choose a destination")
 }
 
@@ -171,7 +169,7 @@ func TestPublishPageShowsCurrentTargetOnly(t *testing.T) {
 		`<details id="publish-target-switch" class="mt-6 border-t border-neutral-100 pt-5">`, `>別の公開先に切り替える</summary>`,
 		`<div data-kind-panel="folder" class="mt-6 space-y-4">`, `<div data-kind-panel="cloudflare" class="mt-6 space-y-4" hidden>`)
 	expectNotContains(t, form, `id="publish-guide"`, `>公開先の種類を選ぶ</summary>`)
-	expectContains(t, page, "書いた記事を HTML ファイルにして、選んだ公開先へ送ります。", `<span>公開先を選ぶ</span>`)
+	expectContains(t, page, "書いた記事を HTML ファイルにして、選んだ公開先へ送ります。", `>公開先を選ぶ</h2>`)
 	// 静的サイトを設定済みなら、先頭のタブで静的サイトが「動作中」であることを示す。選んでいるタブ（静的サイト）の内容だけを出し、
 	// 未設定の公開サーバーのカード・導線は重ねて出さない。片方だけの設定なら、どちらが有効かの1行も出さない。
 	tabs := between(t, page, `<nav id="publish-method-tabs"`, `</nav>`)

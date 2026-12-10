@@ -514,7 +514,7 @@ sorus backup --site p7d2wa /path/to/sorus_backup.zip
 | `OPENAI_API_KEY` | 任意 | (未設定) | OpenAI API キー |
 | `ANTHROPIC_API_KEY` | 任意 | (未設定) | Anthropic Claude API キー |
 | `EMBEDDING_PROVIDER` | 任意 | (未設定) | RAG埋め込みモデルのプロバイダー（`gemini`, `openai`, `ollama`） |
-| `EMBEDDING_MODEL` | 任意 | (プロバイダー既定値) | 埋め込みモデル名（Gemini既定: `text-embedding-004`） |
+| `EMBEDDING_MODEL` | 任意 | (プロバイダー既定値) | 埋め込みモデル名（Gemini既定: `gemini-embedding-001`） |
 | `EMBEDDING_API_KEY` | 任意 | (未設定) | 埋め込み用の API キー（`GEMINI_API_KEY`・`OPENAI_API_KEY` より優先） |
 | `EMBEDDING_BASE_URL` | 任意 | (プロバイダー既定値) | 埋め込み API のエンドポイント URL（Ollama など） |
 | `EMBEDDING_DIMENSIONS` | 任意 | (モデル既定値) | 埋め込みベクトルの次元数 |

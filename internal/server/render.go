@@ -115,14 +115,15 @@ var templateFuncs = template.FuncMap{
 		}
 		return "bg-neutral-100 text-neutral-700"
 	},
-	"roleLabel": func(r auth.Role) string {
+	"roleLabelFor": func(r auth.Role, lang string) string {
+		key := "role_writer"
 		switch r {
 		case auth.RoleAdmin:
-			return "管理者"
+			key = "role_admin"
 		case auth.RoleEditor:
-			return "編集長"
+			key = "role_editor"
 		}
-		return "執筆者"
+		return i18n.Translate(lang, key)
 	},
 	"fileSize": formatFileSize,
 	// contentPath は記事（/articles/<slug>）・ページ（/<slug>）の公開 URL のパス。

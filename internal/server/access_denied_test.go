@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -90,8 +91,8 @@ func TestAdminAccessDeniedJSON(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/admin/articles/x", nil)
 	req.Header.Set("Accept", "application/json")
-	env.server.httpErrorHandler(echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事を変更できるのは編集長・管理者だけです"), env.server.echo.NewContext(req, rec))
-	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil || v.Message != "公開中・予約中の記事を変更できるのは編集長・管理者だけです" {
+	env.server.httpErrorHandler(echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事を変更できるのは編集者・管理者だけです"), env.server.echo.NewContext(req, rec))
+	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil || v.Message != "公開中・予約中の記事を変更できるのは編集者・管理者だけです" {
 		t.Errorf("custom message = %q (%v), want kept", v.Message, err)
 	}
 }
@@ -109,6 +110,77 @@ func TestAdminUnauthorizedPage(t *testing.T) {
 	}
 	expectContains(t, rec.Body.String(), deniedJA, `href="/admin"`)
 	expectNotContainsAny(t, "401 page", rec.Body.String(), "Unauthorized")
+}
+
+// 403・401 以外の管理画面の失敗も、ブラウザの画面遷移には JSON ではなく案内ページを返し、fetch には JSON を返す。
+func TestAdminErrorPageForOtherCodes(t *testing.T) {
+	t.Parallel()
+	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/admin/no-such-page", nil)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	env.server.httpErrorHandler(echo.NewHTTPError(http.StatusNotFound, "見つかりません"), env.server.echo.NewContext(req, rec))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status %d, want 404", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("Content-Type = %q, want text/html", ct)
+	}
+	// 404 は「見つからない」と伝え、開き直しても直らないため「もう一度」の案内は出さない。
+	expectContains(t, rec.Body.String(), "<title>ページが見つかりません", "見つかりません", `href="/admin"`)
+	expectNotContainsAny(t, "404 page", rec.Body.String(), `"message"`, "完了できませんでした", "しばらくしてから")
+
+	// それ以外の 4xx（競合など）は汎用の見出しで、ハンドラーが付けた理由を添える。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/admin/articles/x", nil)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	env.server.httpErrorHandler(echo.NewHTTPError(http.StatusConflict, "ほかの人が編集中です"), env.server.echo.NewContext(req, rec))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("409 status %d", rec.Code)
+	}
+	expectContains(t, rec.Body.String(), "完了できませんでした", "ほかの人が編集中です", "しばらくしてから", `href="/admin"`)
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/admin/no-such-page", nil)
+	req.Header.Set("Accept", "application/json")
+	env.server.httpErrorHandler(echo.NewHTTPError(http.StatusNotFound, "見つかりません"), env.server.echo.NewContext(req, rec))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("json status %d, want 404", rec.Code)
+	}
+	var v struct{ Message string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil || v.Message != "見つかりません" {
+		t.Errorf("json message = %q (%v), want the handler message kept", v.Message, err)
+	}
+}
+
+// ハンドラーが HTTPError でない誤りを返したときも、フォームの送信（POST）には案内ページを 500 で返し、
+// 誤りの中身（内部の文）は見せない。fetch には表示言語の文言の JSON を返す。
+func TestAdminErrorPageForPlainError(t *testing.T) {
+	t.Parallel()
+	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
+	internal := errors.New("db: disk I/O error at /var/lib/sorus/sorus.db")
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/admin/settings/general", nil)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	env.server.httpErrorHandler(internal, env.server.echo.NewContext(req, rec))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("Content-Type = %q, want text/html", ct)
+	}
+	expectContains(t, rec.Body.String(), "完了できませんでした", `href="/admin"`)
+	expectNotContainsAny(t, "500 page", rec.Body.String(), "disk I/O", "Internal Server Error", `"message"`)
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/admin/settings/general", nil)
+	env.server.httpErrorHandler(internal, env.server.echo.NewContext(req, rec))
+	var v struct{ Message string }
+	if rec.Code != http.StatusInternalServerError || json.Unmarshal(rec.Body.Bytes(), &v) != nil || v.Message != "完了できませんでした" {
+		t.Errorf("fetch: status %d, body %q, want 500 JSON with the localized message", rec.Code, rec.Body.String())
+	}
 }
 
 // 版履歴・AI・SNS のモーダルの閉じるボタンには、見える文字（英語の表示では Close）がある。

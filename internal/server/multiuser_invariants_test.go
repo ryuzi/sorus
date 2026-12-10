@@ -16,6 +16,7 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 	"sorus/internal/lock"
 )
 
@@ -121,7 +122,7 @@ func TestWriterPublishedArticleHeartbeatLeavesEditorFreeToSave(t *testing.T) {
 	}
 	res := writer.postAPI(draftPath+"/lock", "", nil)
 	expectStatus(t, res, http.StatusForbidden)
-	expectContains(t, res.Body, "公開中・予約中の記事を変更できるのは編集長・管理者だけです")
+	expectContains(t, res.Body, "公開中・予約中の記事を変更できるのは編集者・管理者だけです")
 	if a := env.mustGetArticle(draft); a.LockedBy != nil {
 		t.Fatalf("heartbeat after publication kept the writer's lock: locked_by = %v", a.LockedBy)
 	}
@@ -170,8 +171,8 @@ func TestQuietSaveConflictKeepsBaseVersionAndDraft(t *testing.T) {
 	form.Set("content_markdown", "第1稿からの未保存の編集")
 	res := ed.postForm(path, form)
 	expectStatus(t, res, http.StatusConflict)
-	if got := extractHTMLTagAttr(t, res.Body, `data-flash="`, "data-flash"); got != changedMessage {
-		t.Errorf("conflict data-flash = %q, want %q", got, changedMessage)
+	if got, want := extractHTMLTagAttr(t, res.Body, `data-flash="`, "data-flash"), i18n.Translate("ja", changedKey); got != want {
+		t.Errorf("conflict data-flash = %q, want %q", got, want)
 	}
 	if got := formBaseVersion(t, res.Body, "article-form"); got != strconv.FormatInt(latest.Version, 10) {
 		t.Fatalf("conflict page base_version = %s, want the latest version %d", got, latest.Version)
@@ -430,7 +431,7 @@ func TestWorkflowReviewDecisionChecksVersionAndCheckout(t *testing.T) {
 	}
 	res := ed.postForm("/admin/articles/"+id+"/approve-publish", url.Values{"base_version": {approveVersion}})
 	expectStatus(t, res, http.StatusConflict)
-	expectContains(t, res.Body, checkedOutErrorMessage("佐藤", "承認"))
+	expectContains(t, res.Body, checkedOutErrorMessage("佐藤", "承認").text("ja"))
 	expectStatus(t, ed.postForm("/admin/articles/"+id+"/reject-review", url.Values{"base_version": {approveVersion}, "reason": {"直してください"}}), http.StatusConflict)
 	if got := env.mustGetArticle(id); got.Status != article.StatusReview {
 		t.Fatalf("decision while checked out changed status to %q", got.Status)

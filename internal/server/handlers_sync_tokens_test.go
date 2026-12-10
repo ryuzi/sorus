@@ -441,7 +441,8 @@ func TestSyncRevokeTokenConcurrentAdmins(t *testing.T) {
 	}
 }
 
-// ID の無い招待トークンは、署名が正しくても公開サーバーで拒否する。
+// ID（jti）の無い招待トークンは、署名が正しくても公開サーバーで拒否する（auth.VerifyToken が jti を必須とする）。
+// PC は文言ではなく code（unauthorized）から自らの表示言語で案内を作る。
 func TestSyncTokenWithoutIDRejected(t *testing.T) {
 	t.Parallel()
 	env := newInviteSyncEnv(t)
@@ -452,8 +453,8 @@ func TestSyncTokenWithoutIDRejected(t *testing.T) {
 	}
 	rec := env.call(legacy("昔のライター", auth.RoleWriter), submitRequest(SyncArticle{Title: "古い形式", ContentMarkdown: "本文"}))
 	expectSyncStatus(t, rec, http.StatusUnauthorized)
-	if !strings.Contains(rec.Body.String(), "新しい招待コード") || !strings.Contains(rec.Body.String(), "もう一度参加") {
-		t.Errorf("response = %s, want understandable guidance to get a new invite", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), `"code":"unauthorized"`) || !strings.Contains(rec.Body.String(), "トークンが無効です") {
+		t.Errorf("response = %s, want the unauthorized code for a token without an ID", rec.Body.String())
 	}
 }
 

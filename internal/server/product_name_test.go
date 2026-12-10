@@ -60,26 +60,28 @@ func TestSetupDoesNotPrefillDefaultSiteName(t *testing.T) {
 	expectContains(t, env.newClient().get(SetupPath).Body, `value="学生新聞"`)
 }
 
-// Cloudflare の API トークンの作り方は、いまの Cloudflare の画面の辿り方で案内する。
+// Cloudflare の API トークンの作り方は、基本設定のアクセス解析の案内（cf_analytics_token_help）で、いまの Cloudflare の
+// 画面の辿り方に合わせる。公開先の画面にはベンダーの手順を出さない。
 func TestPublishCloudflareTokenPathMatchesDashboard(t *testing.T) {
 	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
-	ja := c.get("/admin/publish").Body
+	ja := c.get("/admin/settings/general").Body
 	const jaPath = "右上のプロフィールアイコン → 「設定」 → 「API認証情報」 → 「API トークン」 → 「＋トークンを作成」"
-	if n := strings.Count(ja, jaPath); n != 2 {
-		t.Errorf("Japanese Cloudflare token path appears %d times, want 2 (Pages and Workers)", n)
+	if n := strings.Count(ja, jaPath); n != 1 {
+		t.Errorf("Japanese Cloudflare token path appears %d times on the general settings page, want 1", n)
 	}
-	expectContains(t, ja, "「アカウント」「Cloudflare Pages」「編集」", "「アカウント」「Workers スクリプト」「編集」")
 	expectNotContains(t, ja, "「プロファイル」→「API トークン」", "右上の人のマーク", "カスタム トークン")
+	if pub := c.get("/admin/publish").Body; strings.Contains(pub, jaPath) {
+		t.Errorf("publish page still shows the vendor token path")
+	}
 
 	c.useEnglish()
-	en := c.get("/admin/publish").Body
+	en := c.get("/admin/settings/general").Body
 	// 英語の文言は T が HTML エスケープして出す（" は &#34;、+ は &#43;）。
 	enPath := strings.ReplaceAll(template.HTMLEscapeString(`profile icon (top right) → "Settings" → "API credentials" → "API Tokens" → "+ Create Token"`), "+", "&#43;")
-	if n := strings.Count(en, enPath); n != 2 {
-		t.Errorf("English Cloudflare token path appears %d times, want 2 (Pages and Workers)", n)
+	if n := strings.Count(en, enPath); n != 1 {
+		t.Errorf("English Cloudflare token path appears %d times on the general settings page, want 1", n)
 	}
-	expectContains(t, en, template.HTMLEscapeString(`"Account" / "Cloudflare Pages" / "Edit"`), template.HTMLEscapeString(`"Account" / "Workers Scripts" / "Edit"`))
 	expectNotContains(t, en, `"Profile" → "API Tokens"`, "person icon", "Custom token")
 }

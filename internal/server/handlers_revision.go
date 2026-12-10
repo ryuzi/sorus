@@ -150,7 +150,7 @@ func (s *Server) handleRevisionRestore(c echo.Context) (err error) {
 		return err
 	}
 	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
-		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "復元"))
+		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "復元").text(string(language(c))))
 	}
 
 	info, release, err := s.lockForAction(c, id)
@@ -169,7 +169,7 @@ func (s *Server) handleRevisionRestore(c echo.Context) (err error) {
 		return err
 	}
 	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
-		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "復元"))
+		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "復元").text(string(language(c))))
 	}
 	read := *a
 	if !baseVersionMatches(c, &read) {
@@ -196,7 +196,7 @@ func (s *Server) handleRevisionRestore(c echo.Context) (err error) {
 		case errors.Is(err, lock.ErrNotLockHolder):
 			return s.workflowError(c, id, http.StatusConflict, "編集ロックが失効または解除されたため復元できませんでした")
 		case errors.As(err, &co):
-			return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(co.by, "復元"))
+			return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(co.by, "復元").text(string(language(c))))
 		case errors.Is(err, article.ErrInvalid):
 			return s.workflowError(c, id, http.StatusUnprocessableEntity, "この版は復元できません")
 		}

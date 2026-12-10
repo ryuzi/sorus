@@ -61,14 +61,14 @@ func (s *Server) taxonomyTools() []*tool {
 
 func (s *Server) toolCreateCategory(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
 	if user == nil || !canSeeAll(user) {
-		return nil, toolErrorf("カテゴリを作成する権限がありません（編集者・管理者のみ）")
+		return nil, toolErrKey("mcp_err_133")
 	}
 	if s.cfg.PublicOnly {
 		// 公開サーバーのカテゴリは PC の SORUS から反映する（同期で上書きされる）。
-		return nil, toolErrorf("公開サーバーではカテゴリを作成できません。PC の SORUS の管理画面で作成し、公開サーバーへ反映してください")
+		return nil, toolErrKey("mcp_err_134")
 	}
 	if s.cfg.CreateCategory == nil {
-		return nil, toolErrorf("カテゴリの作成を利用できません")
+		return nil, toolErrKey("mcp_err_135")
 	}
 	var args createCategoryArgs
 	if err := decodeArgs(raw, &args); err != nil {

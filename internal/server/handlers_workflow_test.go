@@ -306,7 +306,10 @@ func TestApproveWithScheduleIsPublishedByScheduler(t *testing.T) {
 		t.Fatalf("published_at = %s, want %s (JST)", got, when)
 	}
 	expectContains(t, ed.get("/admin/articles?status=scheduled").Body, "予約される記事", "公開予定", "予約投稿")
-	expectContains(t, ed.get("/admin/articles/"+id+"/edit").Body, `id="schedule-banner"`, "保存（予約を維持）", "今すぐ公開")
+	// 予約中の記事の保存ボタンは状態を変えずに保存する（予約を保つ）。名前は他の状態と同じ「保存」。
+	scheduled := ed.get("/admin/articles/" + id + "/edit").Body
+	expectContains(t, scheduled, `id="schedule-banner"`, "今すぐ公開")
+	expectContains(t, tagWithID(t, scheduled, "save-button"), `name="action" value="save"`)
 	expectStatus(t, reader.get("/articles/"+a.Slug), http.StatusNotFound)
 
 	// 予約日時が今来たことにすると、読者に見え始め、スケジューラーが知らせて検索にも出す。
@@ -414,7 +417,8 @@ func TestComments(t *testing.T) {
 	// HTMX からの投稿はスレッドのパーシャルを返す。本文はエスケープする。
 	res = ed.postHX("/admin/articles/"+id+"/comments", url.Values{"content": {"見出しを短く<script>alert(1)</script>\n2行目"}})
 	expectStatus(t, res, http.StatusCreated)
-	expectContains(t, res.Body, "佐藤デスク", "編集長", "見出しを短く&lt;script&gt;", "2行目")
+	expectContains(t, res.Body, "佐藤デスク", "編集者", "見出しを短く&lt;script&gt;", "2行目")
+	expectNotContains(t, res.Body, "編集長")
 	if strings.Contains(res.Body, "<script>alert") {
 		t.Fatal("comment is not escaped")
 	}

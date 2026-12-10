@@ -110,7 +110,7 @@ func (s *Server) toolListAttachments(ctx context.Context, user *auth.User, raw j
 		return nil, err
 	}
 	if s.cfg.ListAttachments == nil {
-		return nil, toolErrorf("添付資料を利用できません")
+		return nil, toolErrKey("mcp_err_079")
 	}
 	a, err := s.loadArticle(user, strings.TrimSpace(args.ArticleID), "")
 	if err != nil {
@@ -155,16 +155,15 @@ func (s *Server) checkAttachmentEditable(user *auth.User, a *article.Article) er
 		return nil
 	}
 	if s.cfg.PublicOnly {
-		return toolErrorf("%sの記事の添付資料は、読者がダウンロードできるファイルのため AI アプリからは変えられません。PC の SORUS で人が変更してください", stateLabel(state))
+		return toolErrKey("mcp_err_080", stateLabel(state))
 	}
 	_, editURL := s.editLinks(a.ID)
-	return toolErrorf("%sの記事の添付資料は、読者がダウンロードできるファイルのため AI アプリからは変えられません。"+
-		"SORUS の編集画面（%s#attachments）で人が追加・削除するよう、利用者に伝えてください", stateLabel(state), editURL)
+	return toolErrKey("mcp_err_081", stateLabel(state), editURL)
 }
 
 func (s *Server) toolAddAttachment(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
 	if s.cfg.AddAttachment == nil || s.cfg.MaxAttachmentBytes <= 0 {
-		return nil, toolErrorf("資料の添付を利用できません")
+		return nil, toolErrKey("mcp_err_082")
 	}
 	ctx, release, ok := s.tryFileSlot(ctx)
 	if !ok {
@@ -201,7 +200,7 @@ func (s *Server) toolAddAttachment(ctx context.Context, user *auth.User, raw jso
 
 func (s *Server) toolRemoveAttachment(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
 	if s.cfg.RemoveAttachment == nil {
-		return nil, toolErrorf("添付資料の削除を利用できません")
+		return nil, toolErrKey("mcp_err_083")
 	}
 	var args removeAttachmentArgs
 	if err := decodeArgs(raw, &args); err != nil {
@@ -209,7 +208,7 @@ func (s *Server) toolRemoveAttachment(ctx context.Context, user *auth.User, raw 
 	}
 	attID := strings.TrimSpace(args.AttachmentID)
 	if attID == "" {
-		return nil, toolErrorf("attachment_id（削除する添付資料の ID）を指定してください")
+		return nil, toolErrKey("mcp_err_084")
 	}
 	a, err := s.loadArticle(user, strings.TrimSpace(args.ArticleID), "")
 	if err != nil {
@@ -225,7 +224,7 @@ func (s *Server) toolRemoveAttachment(ctx context.Context, user *auth.User, raw 
 		return nil, err
 	}
 	if !removed {
-		return nil, toolErrorf("この記事に添付資料 %q はありません。ID は cms_list_attachments で確かめてください", attID)
+		return nil, toolErrKey("mcp_err_085", attID)
 	}
 	return removeAttachmentResult{Removed: attID, Message: "添付資料を削除しました。本文にリンクを貼っていたら、cms_save_draft で外してください"}, nil
 }

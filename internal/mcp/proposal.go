@@ -537,8 +537,7 @@ func (s *Server) stageProposal(ctx context.Context, user *auth.User, a *article.
 	}
 	replaced, err := saveProposal(ctx, s.db, p)
 	if errors.Is(err, ErrProposalPending) {
-		return nil, toolErrorf("この記事には、ほかの人の、または PC の SORUS から同期で出した確認待ちの変更案があるため、この案は預かっていません。" +
-			"編集者がその案を確かめて反映・破棄した後に、もう一度送ってください")
+		return nil, toolErrKey("mcp_err_015")
 	}
 	if err != nil {
 		return nil, err
@@ -838,7 +837,7 @@ func (s *Server) toolListProposals(ctx context.Context, user *auth.User, raw jso
 		args.Limit = defaultListLimit
 	}
 	if args.Limit < 1 || args.Limit > maxListLimit || args.Offset < 0 {
-		return nil, toolErrorf("limit は 1〜%d、offset は 0 以上で指定してください", maxListLimit)
+		return nil, toolErrKey("mcp_err_016", maxListLimit)
 	}
 	records, err := ListLiveProposals(ctx, s.db, s.now())
 	if err != nil {
@@ -930,7 +929,7 @@ type getProposalResult struct {
 // errTrashedProposal は、ゴミ箱の記事の変更案を扱おうとしたときに返す案内。ゴミ箱の記事の案は、記事を戻したときに確かめられるよう
 // 残す（DeleteLiveProposal・cms_list_proposals・管理画面のまとめての破棄と同じ扱い）。
 func errTrashedProposal(action string) error {
-	return toolErrorf("ゴミ箱の記事の変更案は%sできません。記事をゴミ箱から戻してから確かめてください", action)
+	return toolErrKey("mcp_err_017", action)
 }
 
 func (s *Server) toolGetProposal(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
@@ -943,7 +942,7 @@ func (s *Server) toolGetProposal(ctx context.Context, user *auth.User, raw json.
 	}
 	id := strings.TrimSpace(args.ArticleID)
 	if id == "" {
-		return nil, toolErrorf("article_id を指定してください")
+		return nil, toolErrKey("mcp_err_018")
 	}
 	a, err := s.loadArticle(user, id, "")
 	if err != nil {
@@ -957,7 +956,7 @@ func (s *Server) toolGetProposal(ctx context.Context, user *auth.User, raw json.
 		return nil, err
 	}
 	if p == nil {
-		return nil, toolErrorf("記事 %q に確認待ちの変更案はありません", a.ID)
+		return nil, toolErrKey("mcp_err_019", a.ID)
 	}
 	names, err := s.resolveUserNames(ctx, []string{p.ProposedBy})
 	if err != nil {
@@ -1017,18 +1016,18 @@ func readProposalActionArgs(raw json.RawMessage) (articleID, proposalID string, 
 	}
 	articleID = strings.TrimSpace(args.ArticleID)
 	if articleID == "" {
-		return "", "", toolErrorf("article_id を指定してください")
+		return "", "", toolErrKey("mcp_err_018")
 	}
 	proposalID = strings.TrimSpace(args.ProposalID)
 	if proposalID == "" {
-		return "", "", toolErrorf("proposal_id を指定してください（cms_get_proposal か cms_list_proposals で確かめた変更案の ID）")
+		return "", "", toolErrKey("mcp_err_020")
 	}
 	return articleID, proposalID, nil
 }
 
 // errStaleProposal は、確かめた案（proposal_id）が今の案と違うときに返す案内。
 func errStaleProposal(wantID string) error {
-	return toolErrorf("指定された変更案（proposal_id: %s）は、新しい案に置き換わったか、すでに破棄されています。cms_get_proposal で最新の案を確認してください", wantID)
+	return toolErrKey("mcp_err_021", wantID)
 }
 
 type discardProposalResult struct {
@@ -1070,10 +1069,10 @@ func (s *Server) toolDiscardProposal(ctx context.Context, user *auth.User, raw j
 		return nil, err
 	}
 	if p == nil {
-		return nil, toolErrorf("記事 %q に確認待ちの変更案はありません", a.ID)
+		return nil, toolErrKey("mcp_err_019", a.ID)
 	}
 	if !CanDiscardProposal(user, a, p) {
-		return nil, toolErrorf("この変更案を破棄する権限がありません。執筆者が破棄できるのは、自分が出した変更案と、自分の下書き・校閲待ちの記事の変更案だけです（ほかは編集者・管理者が破棄します）")
+		return nil, toolErrKey("mcp_err_022")
 	}
 	if p.ID != wantID {
 		return nil, errStaleProposal(wantID)
@@ -1083,7 +1082,7 @@ func (s *Server) toolDiscardProposal(ctx context.Context, user *auth.User, raw j
 		return nil, err
 	}
 	if !ok {
-		return nil, toolErrorf("変更案が更新または破棄されたため処理できませんでした。cms_get_proposal で最新の案を確認してください")
+		return nil, toolErrKey("mcp_err_023")
 	}
 	noteArticle(ctx, a.ID)
 	return discardProposalResult{
@@ -1124,7 +1123,7 @@ func (s *Server) toolApplyProposal(ctx context.Context, user *auth.User, raw jso
 		return nil, err
 	}
 	if a.Status == article.StatusDeleted {
-		return nil, toolErrorf("ゴミ箱の記事には変更案を反映できません")
+		return nil, toolErrKey("mcp_err_024")
 	}
 	release, err := s.lockForWrite(ctx, user, a.ID)
 	if err != nil {
@@ -1137,14 +1136,14 @@ func (s *Server) toolApplyProposal(ctx context.Context, user *auth.User, raw jso
 		return nil, err
 	}
 	if a.Status == article.StatusDeleted {
-		return nil, toolErrorf("ゴミ箱の記事には変更案を反映できません")
+		return nil, toolErrKey("mcp_err_024")
 	}
 	p, err := LoadProposal(ctx, s.db, a.ID)
 	if err != nil {
 		return nil, err
 	}
 	if p == nil {
-		return nil, toolErrorf("記事 %q に確認待ちの変更案はありません", a.ID)
+		return nil, toolErrKey("mcp_err_019", a.ID)
 	}
 	if p.ID != wantID {
 		return nil, errStaleProposal(wantID)
@@ -1152,9 +1151,7 @@ func (s *Server) toolApplyProposal(ctx context.Context, user *auth.User, raw jso
 	// 文章以外の項目（スラッグ・カテゴリなど）は Apply で重ねないため、黙って落とさずに断り、人が編集画面で確かめるよう案内する。
 	if fields := p.Changes.NonContentFields(); len(fields) > 0 {
 		_, url := s.editLinks(a.ID)
-		return nil, toolErrorf("この変更案には、AI アプリから反映できない項目（%s）が含まれているため、反映しませんでした。"+
-			"反映できるのはタイトル・本文・抜粋・アイキャッチ画像だけです。利用者に、SORUS の編集画面（%s）で差分を確かめてもらってください",
-			strings.Join(fields, "・"), url+proposalAnchor)
+		return nil, toolErrKey("mcp_err_025", strings.Join(fields, "・"), url+proposalAnchor)
 	}
 
 	before := *a
@@ -1216,7 +1213,7 @@ func (s *Server) toolApplyProposal(ctx context.Context, user *auth.User, raw jso
 
 	if err := s.saveArticleIfUnchanged(&next, &before, inTx, "変更案を反映"); err != nil {
 		if errors.Is(err, errProposalChanged) {
-			return nil, toolErrorf("変更案が更新または破棄されたため反映しませんでした。cms_get_proposal で最新の案を確認してください")
+			return nil, toolErrKey("mcp_err_026")
 		}
 		return nil, err
 	}

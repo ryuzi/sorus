@@ -102,8 +102,9 @@ func TestAISettingsRolePermissions(t *testing.T) {
 		`data-ai-test="gemini"`, `data-ai-test="deepl"`, "の接続テスト",
 		ai.DefaultGeminiModel, "gemini-4-argon", "未設定（AIの機能は使えません）")
 	// 結果は textContent で表示し、innerHTML は使わない（AI の応答やエラーの文を HTML として解釈しない）。
-	_, script, ok := strings.Cut(res.Body, "getElementById('ai-test-result')")
-	script, _, _ = strings.Cut(script, "</script>")
+	// 接続テストのスクリプトは static/js/settings_ai.js にあり、画面はそれを読み込む。
+	expectContains(t, res.Body, "/static/js/settings_ai.js")
+	_, script, ok := strings.Cut(env.loggedIn(admin).get("/static/js/settings_ai.js").Body, "getElementById('ai-test-result')")
 	if !ok || !strings.Contains(script, "statusEl.textContent") || !strings.Contains(script, "messageEl.textContent") ||
 		!strings.Contains(script, "li.textContent") || strings.Contains(script, "innerHTML") {
 		t.Errorf("connection test result must be rendered with textContent only")

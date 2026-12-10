@@ -217,7 +217,9 @@ func TestDesktopSetupHasNoIntentQuestion(t *testing.T) {
 	c.setupCSRF()
 	page := c.get(SetupPath).Body
 	expectNotContainsAny(t, "setup page", page, `name="intent"`, "あなたの立場", "自分で公開する", "原稿を書いて誰かに渡す")
-	expectContains(t, page, "2つのことを決めると")
+	// 前置きの説明文は置かず、入力欄（名前・パスワード・サイト名）だけを並べる。
+	expectContains(t, page, `name="username"`, `name="password"`, `name="site_name"`)
+	expectNotContains(t, page, "2つのことを決めると")
 
 	expectRedirect(t, c.postForm(SetupPath, setupForm()), "/admin")
 	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = 'desktop_intent'`); n != 0 {

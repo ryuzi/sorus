@@ -38,6 +38,8 @@ const (
 	aiSettingsReset    = "/admin/settings/ai/reset"
 	// aiSettingKey は settings テーブルに AI の設定（savedAIConfig の JSON）を保存するキー。
 	aiSettingKey = "ai_config"
+	// geminiFallbackModel は、モデル名の入力候補に出す Gemini の軽量なモデル。自動では使わない。
+	geminiFallbackModel = "gemini-3.5-flash-lite"
 
 	maxAIKeyLength   = 512
 	maxAIModelLength = 100
@@ -107,7 +109,7 @@ var aiProviderOptions = []aiProviderOption{
 	{Value: ai.KindGemini, Label: "Gemini (Google AI Studio)", ShortName: "Gemini", DefaultModel: ai.DefaultGeminiModel,
 		KeyEnv: "GEMINI_API_KEY", KeyURL: "https://aistudio.google.com/app/apikey",
 		KeyHint: "Google AI Studio で発行したキー（AQ. または AIza で始まる文字列）を貼り付けます。",
-		Models:  []string{ai.DefaultGeminiModel, ai.DefaultGeminiFallbackModel, "gemini-4-argon"}},
+		Models:  []string{ai.DefaultGeminiModel, geminiFallbackModel, "gemini-4-argon"}},
 	{Value: ai.KindOpenAI, Label: "OpenAI 互換（OpenAI の API）", ShortName: "OpenAI", DefaultModel: ai.DefaultOpenAIModel,
 		KeyEnv: "OPENAI_API_KEY", KeyURL: "https://platform.openai.com/api-keys",
 		KeyHint: "OpenAI で発行したキー（sk- で始まる文字列）を貼り付けます。",

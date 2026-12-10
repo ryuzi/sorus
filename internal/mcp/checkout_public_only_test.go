@@ -17,7 +17,7 @@ const checkedOutMessage = "山田さんが PC で編集中のため、そちら�
 // checkout は記事 id に、at から 山田 さんが PC で編集中の印を付ける。
 func (e *testEnv) checkout(id string, at time.Time) {
 	e.t.Helper()
-	if err := article.NewService(e.db).SetCheckout(context.Background(), id, "山田", "", at); err != nil {
+	if err := article.NewService(e.db).SetCheckout(context.Background(), id, "山田", "pc-test", at); err != nil {
 		e.t.Fatalf("SetCheckout(%s): %v", id, err)
 	}
 }
@@ -402,4 +402,14 @@ func TestProposalToolDescriptionsPointToManuscriptsOnPublicServer(t *testing.T) 
 			t.Errorf("PC %s: %s", name, d)
 		}
 	}
+}
+
+// ツール応答の文言は辞書（internal/i18n）から引き、Config.Lang が英語なら英語で返す。
+func TestToolErrorsFollowConfigLang(t *testing.T) {
+	env := newTestEnv(t, Config{Lang: "en"})
+	got := env.toolErr(writerA.ID, "cms_save_draft", map[string]any{"content_markdown": "x"})
+	expectContains(t, got, "title is required")
+	ja := newTestEnv(t, Config{})
+	gotJA := ja.toolErr(writerA.ID, "cms_save_draft", map[string]any{"content_markdown": "x"})
+	expectContains(t, gotJA, "新規作成では title が必須です")
 }

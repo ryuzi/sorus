@@ -44,7 +44,7 @@ const (
 	maxPendingArticles = 200
 	// defaultPublishedLimit は fetch_published で limit を省略したときの既定件数。
 	defaultPublishedLimit = 50
-	// maxSettingRunes はサイト基本設定（解析タグ以外）の各項目の最大文字数。
+	// maxSettingRunes は基本設定（解析タグ以外）の各項目の最大文字数。
 	maxSettingRunes = 1000
 	// maxAnalyticsTagRunes は解析タグの最大文字数。
 	maxAnalyticsTagRunes = 10000
@@ -79,10 +79,10 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionScheduleArticle:   auth.CanPublish,
 	SyncActionUnscheduleArticle: auth.CanPublish,
 	SyncActionUnpublishArticle:  auth.CanPublish,
-	// 公開サーバー自身の閲覧制限（Basic 認証）の確認と変更は、サイト設定と同じく管理者だけ。
+	// 公開サーバー自身の閲覧制限（Basic 認証）の確認と変更は、基本設定と同じく管理者だけ。
 	SyncActionGetSiteAccess: auth.CanSyncSettings,
 	SyncActionSetSiteAccess: auth.CanSyncSettings,
-	// 公開サーバーのメンテナンス表示の確認と切り替えも、サイト設定と同じく管理者だけ。
+	// 公開サーバーのメンテナンス表示の確認と切り替えも、基本設定と同じく管理者だけ。
 	SyncActionGetMaintenance: auth.CanSyncSettings,
 	SyncActionSetMaintenance: auth.CanSyncSettings,
 	// フォトギャラリーに使う画像の記録の追加・更新（handlers_sync_media.go）は公開サイトをすぐに変えるため、公開と同じ立場に限る。
@@ -419,10 +419,6 @@ func (s *Server) verifySyncToken(c echo.Context, pubKey ed25519.PublicKey) (*aut
 		return nil, syncUnauthorized(c, "invalid_token", remoteCodeUnauthorized, "トークンが無効です")
 	case err != nil:
 		return nil, fmt.Errorf("server: sync api: verify token: %w", err)
-	}
-	if claims.ID == "" {
-		return nil, syncUnauthorized(c, "invalid_token", "token_unusable",
-			"この招待コードは現在使えません。サイト管理者に新しい招待コードを発行してもらい、もう一度参加してください")
 	}
 	if err := s.checkSyncTokenRecord(c, claims); err != nil {
 		return nil, err
@@ -1499,8 +1495,8 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 	return c.JSON(http.StatusOK, SyncPublishResponse{Action: SyncActionUnpublishArticle, Article: ref})
 }
 
-// syncSettings はサイト基本設定のうち指定された項目を検査して保存し、サーバーのメモリ上の設定にも反映する。
-// 管理画面の「サイト基本設定」と同じ settings のキーを使う。サイト構成（メニュー・トップページ・カード）は
+// syncSettings は基本設定のうち指定された項目を検査して保存し、サーバーのメモリ上の設定にも反映する。
+// 管理画面の「基本設定」と同じ settings のキーを使う。サイト構成（メニュー・トップページ・カード）は
 // 指定された項目だけを保存済みの値に重ね、管理画面の「サイト構成」と同じ検査をしてから保存する。
 // どれかの項目が不正なら、何も保存せずに 422 を返す。
 //
@@ -1572,7 +1568,7 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		updates = append(updates, update{settingMultilingualEnabled, flag})
 	}
 	if in.ShowAuthor != nil {
-		// 管理画面のサイト基本設定の保存と同じ形（"1" / "0"）で保存する。
+		// 管理画面の基本設定の保存と同じ形（"1" / "0"）で保存する。
 		updates = append(updates, update{settingShowAuthor, formatShowAuthor(*in.ShowAuthor)})
 	}
 	// AI 機能の ON/OFF（handlers_ai_switch.go）も、基本設定の保存と同じ形で保存する。環境変数 SORUS_AI=off は保存した値より
@@ -1922,21 +1918,17 @@ func syncActorName(claims *auth.Claims) string {
 
 // checkSyncCheckout は、記事 a にほかの PC の有効な編集中の印があれば 409 を返す。force なら確かめない。
 // 印を付けた PC は識別子（clientID、SyncRequest.ClientID）で見分ける。同じ人・同じトークンでも、別の PC の印なら断る。
-//   - 要求が識別子を送ったとき: 印にも識別子があり、それが同じときだけ通す。
-//   - 識別子を送らない古い PC: 印にも識別子が無く、印を付けた人が actor のときだけ通す（従来どおり名前で見分ける）。
+// 識別子が同じときだけ通す。識別子の無い要求は、印のある記事を通さない。
 func checkSyncCheckout(a *article.Article, actor, clientID string, force bool, now time.Time) error {
 	if force || !a.IsCheckedOut(now) {
 		return nil
 	}
 	clientID = strings.TrimSpace(clientID)
-	if clientID != "" && a.CheckedOutClient != "" && a.CheckedOutClient == clientID {
-		return nil
-	}
-	if clientID == "" && a.CheckedOutClient == "" && a.CheckedOutBy == actor {
+	if clientID != "" && a.CheckedOutClient == clientID {
 		return nil
 	}
 	msg := a.CheckedOutBy + "さんが PC で編集中のため変更できません"
-	if a.CheckedOutBy == actor && a.CheckedOutClient != clientID {
+	if a.CheckedOutBy == actor {
 		msg = a.CheckedOutBy + "さんが別の PC で編集中のため変更できません"
 	}
 	// PC が「引き継ぐ」（force）を出せるよう、理由の種類（code）と編集中の人を添える。
@@ -2054,6 +2046,9 @@ func (s *Server) syncCheckout(c echo.Context, claims *auth.Claims, req *SyncRequ
 		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
 	} else if err != nil {
 		return err
+	}
+	if strings.TrimSpace(req.ClientID) == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "client_id を指定してください")
 	}
 	now := s.now().UTC()
 	if err := checkSyncCheckout(a, actor, req.ClientID, req.Force, now); err != nil {
