@@ -91,7 +91,7 @@ func TestPublishMethodSwitchAndStandby(t *testing.T) {
 	remotePage = c.get("/admin/settings/remote")
 	status = between(t, remotePage.Body, `<div id="publish-method-status"`, `</form>`)
 	expectContains(t, status, `data-publish-method="static"`, "いまは「ファイルを送って公開」で公開しています（「みんなで書く公開サーバー」は使っていません）",
-		`<input type="hidden" name="method" value="remote">`, `id="publish-method-switch-remote" class="btn btn-secondary btn-sm">「みんなで書く公開サーバー」に切り替える</button>`)
+		`<input type="hidden" name="method" value="remote">`, `id="publish-method-switch-remote" class="btn btn-secondary btn-sm">公開サーバーへ送る</button>`)
 	expectContains(t, between(t, remotePage.Body, `<nav id="publish-method-tabs"`, `</nav>`),
 		`みんなで書く公開サーバー<span class="badge badge-standby">未使用</span>`, `ファイルを送って公開<span class="badge badge-static">使用中</span>`)
 	expectNotContains(t, c.get("/admin/publish").Body, `id="publish-method-switch-`)

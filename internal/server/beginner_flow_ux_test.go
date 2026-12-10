@@ -116,11 +116,11 @@ func TestArticleEditPublishedActions(t *testing.T) {
 		t.Error("the unpublish action should be placed below the editor")
 	}
 
-	// 下書きの記事では今までどおり「下書き保存」を上に並べ、下のバーにも出す。公開をやめる欄は出さない。
+	// 下書きの記事では「保存」（下書きのまま保存）を上に並べ、下のバーにも出す。公開をやめる欄は出さない。
 	draft := ed.createArticle("下書きの記事", "本文")
 	dbody := ed.get("/admin/articles/" + draft + "/edit").Body
 	expectContains(t, tagWithID(t, dbody, "save-button"), `value="draft"`)
-	expectContains(t, dbody, `data-proxy-for="save-button"`, "下書き保存")
+	expectContains(t, dbody, `data-proxy-for="save-button"`)
 	expectNotContains(t, dbody, `id="unpublish-section"`)
 
 	form.Set("action", "draft")
@@ -171,7 +171,7 @@ func TestArticleEditStatusBarOnlyWhenNeeded(t *testing.T) {
 	expectContains(t, tagWithID(t, body, "edit-status-draft"), " hidden")
 	expectNotContains(t, body, `id="edit-status-save"`, `id="edit-status-lock"`, `id="edit-status-remote"`)
 
-	if err := env.server.articles.SetCheckout(t.Context(), id, "鈴木", "", time.Now()); err != nil {
+	if err := env.server.articles.SetCheckout(t.Context(), id, "鈴木", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	locked := ed.get("/admin/articles/" + id + "/edit").Body
@@ -385,7 +385,8 @@ func TestWriterSubmitIsTheOnlyPrimaryAction(t *testing.T) {
 		Status: article.StatusDraft, AuthorID: studentA.ID})
 	draft := w.get("/admin/articles/" + draftID + "/edit").Body
 	expectContains(t, tagWithID(t, draft, "remote-submit-button"), `data-remote-submit="`+draftID+`"`, "btn btn-primary btn-md")
-	expectContains(t, draft, "公開サーバーへ提出", ">下書き保存", `id="remote-conflict-modal"`)
+	expectContains(t, draft, "公開サーバーへ提出", `id="remote-conflict-modal"`)
+	expectContains(t, tagWithID(t, draft, "save-button"), `name="action" value="draft"`)
 	expectNotContains(t, draft, `id="publish-button"`, `id="review-note"`, `formaction="/admin/articles/`+draftID+`/submit-review"`)
 
 	// 公開サーバーに参加していない書き手には、今まで通りこの PC の「校閲を申請」を出す。

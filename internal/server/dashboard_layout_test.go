@@ -234,7 +234,7 @@ func TestDashboardDesktopUpdateAppearsOnlyWhenAvailable(t *testing.T) {
 	withRunningVersion(t, "v1.0.0")
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
-	expectContains(t, c.get("/admin").Body, `id="update-banner" class="empty:hidden" data-desktop-part="/admin/update/banner"`)
+	expectContains(t, c.get("/admin").Body, `id="update-banner" class="mb-6 empty:hidden" data-desktop-part="/admin/update/banner"`)
 	if body := c.get(updateBannerPath).Body; body != "" {
 		t.Fatalf("banner without a newer release = %q, want empty", body)
 	}

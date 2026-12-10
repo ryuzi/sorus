@@ -54,7 +54,9 @@ func TestSchedulePublishFromArticleForm(t *testing.T) {
 	if got := env.revisionComments(id); got[len(got)-1] != "予約公開" {
 		t.Fatalf("revision comments = %v, want the last to be 予約公開", got)
 	}
-	expectContains(t, ed.get(edit+"/edit").Body, `id="schedule-banner"`, "保存（予約を維持）")
+	scheduled := ed.get(edit + "/edit").Body
+	expectContains(t, scheduled, `id="schedule-banner"`)
+	expectContains(t, tagWithID(t, scheduled, "save-button"), `name="action" value="save"`)
 	expectStatus(t, reader.get("/articles/"+a.Slug), http.StatusNotFound)
 	// 検索インデックスには予約した日時とともに入れ、検索は公開日時を迎えるまで出さない。
 	if n := docs(); n != indexed+1 {

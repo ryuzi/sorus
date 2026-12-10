@@ -33,6 +33,7 @@ import (
 	"sorus/internal/ai"
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 	"sorus/internal/lock"
 	"sorus/internal/rag"
 	"sorus/internal/revision"
@@ -91,6 +92,8 @@ type TokenStore interface {
 type Config struct {
 	// DB は database.Migrate 適用済み（mcp_tokens を含む）の接続。
 	DB *sqlx.DB
+	// Lang はツール応答の文言の言語（"ja" か "en"）。省略すると日本語。
+	Lang string
 	// Site metadata is returned by cms_get_site_context.
 	SiteName        string
 	SiteDescription string
@@ -358,6 +361,14 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.tools = s.newTools()
 	return s, nil
+}
+
+// lang はツール応答の文言の言語を返す。
+func (s *Server) lang() string {
+	if s.cfg.Lang != "" {
+		return string(i18n.Normalize(s.cfg.Lang))
+	}
+	return "ja"
 }
 
 // MaxRequestBytes は1回の POST で受け付ける本文の上限（記事の本文の分に、画像・添付資料・テーマの Zip の Base64 の分を足した値）。

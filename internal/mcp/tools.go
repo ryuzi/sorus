@@ -22,6 +22,7 @@ import (
 	"sorus/internal/ai"
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 	"sorus/internal/markdown"
 	"sorus/internal/rag"
 	"sorus/internal/revision"
@@ -75,11 +76,29 @@ type tool struct {
 }
 
 // toolError はツールの実行時エラー。メッセージはそのまま AI エージェントに返す（内部の詳細を含めないこと）。
-type toolError struct{ msg string }
+// key と args があるときは、文言を辞書（internal/i18n）から引いたもので、表示言語で出し直せる。
+type toolError struct {
+	msg  string
+	key  string
+	args []any
+}
 
 func (e *toolError) Error() string { return e.msg }
 
-func toolErrorf(format string, a ...any) error { return &toolError{fmt.Sprintf(format, a...)} }
+// text は lang の文言を返す。辞書のキーが無いものは作成時の文言のまま。
+func (e *toolError) text(lang string) string {
+	if e.key != "" {
+		return i18n.Translate(lang, e.key, e.args...)
+	}
+	return e.msg
+}
+
+func toolErrorf(format string, a ...any) error { return &toolError{msg: fmt.Sprintf(format, a...)} }
+
+// toolErrKey は辞書の key から利用者向けの誤りを作る。作成時は日本語で組み立て、返すときに表示言語へ直す。
+func toolErrKey(key string, a ...any) error {
+	return &toolError{msg: i18n.Translate("ja", key, a...), key: key, args: a}
+}
 
 // NewToolError marks a safe, user-facing tool failure. The message is returned
 // to the MCP client without being replaced by the generic internal-error text.
@@ -364,7 +383,7 @@ func (s *Server) callTool(ctx context.Context, user *auth.User, p callToolParams
 		return nil, newError(CodeInvalidParams, "unknown tool: "+p.Name)
 	}
 	if !offered(t.info.Name, s.enabledReaderActions(ctx)) {
-		return toolErrorResult(s.errReaderActionOff(t.info.Name)), nil
+		return toolErrorResult(s.errReaderActionOff(t.info.Name), s.lang()), nil
 	}
 	args := bytes.TrimSpace(p.Arguments)
 	if len(args) == 0 || string(args) == "null" {
@@ -376,9 +395,9 @@ func (s *Server) callTool(ctx context.Context, user *auth.User, p callToolParams
 		var te *toolError
 		if !errors.As(err, &te) {
 			s.logger.Printf("mcp: tool %s (user %s): %v", p.Name, user.ID, err)
-			te = &toolError{"内部エラーが発生しました。時間をおいて再試行してください"}
+			te = toolErrKey("mcp_internal_error").(*toolError)
 		}
-		return toolErrorResult(te), nil
+		return toolErrorResult(te, s.lang()), nil
 	}
 	text, err := marshalJSON(result, true)
 	if err != nil {
@@ -391,9 +410,14 @@ func (s *Server) callTool(ctx context.Context, user *auth.User, p callToolParams
 	return callToolResult{Content: []content{{Type: "text", Text: string(text)}}, StructuredContent: result}, nil
 }
 
-// toolErrorResult はツールの実行時エラー err（toolError）を isError の結果にする。
-func toolErrorResult(err error) callToolResult {
-	return callToolResult{Content: []content{{Type: "text", Text: err.Error()}}, IsError: true}
+// toolErrorResult はツールの実行時エラー err（toolError）を isError の結果にする。文言は lang で出す。
+func toolErrorResult(err error, lang string) callToolResult {
+	text := err.Error()
+	var te *toolError
+	if errors.As(err, &te) {
+		text = te.text(lang)
+	}
+	return callToolResult{Content: []content{{Type: "text", Text: text}}, IsError: true}
 }
 
 // logWrite は成功した書き込みのツールの呼び出しを1行記録する。記事の本文・トークン・変更案の中身は残さない。
@@ -407,12 +431,12 @@ func (s *Server) logWrite(ctx context.Context, name string, user *auth.User, art
 // decodeArgs はツールの引数を v に読み込む。未知の引数や型の違いはツールの実行時エラーにする。
 func decodeArgs(args json.RawMessage, v any) error {
 	if args[0] != '{' {
-		return toolErrorf("引数（arguments）は JSON オブジェクトで指定してください")
+		return toolErrKey("mcp_err_029")
 	}
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		return toolErrorf("引数が正しくありません: %v", err)
+		return toolErrKey("mcp_err_030", err)
 	}
 	return nil
 }
@@ -438,7 +462,7 @@ func (s *Server) visibilityCond(user *auth.User) (string, []any) {
 }
 
 func errArticleNotFound(id string) error {
-	return toolErrorf("記事 %q が見つからないか、閲覧する権限がありません", id)
+	return toolErrKey("mcp_err_031", id)
 }
 
 // loadArticle は user が閲覧できる記事を返す。存在しない・閲覧できない記事は区別せずに toolError を返す。
@@ -453,7 +477,7 @@ func (s *Server) loadArticle(user *auth.User, id, slug string) (*article.Article
 		key = slug
 		a, err = s.articles.GetBySlug(slug)
 	default:
-		return nil, toolErrorf("article_id か slug を指定してください")
+		return nil, toolErrKey("mcp_err_032")
 	}
 	if errors.Is(err, article.ErrNotFound) || (err == nil && !s.visible(user, a)) {
 		return nil, errArticleNotFound(key)
@@ -582,7 +606,7 @@ func (s *Server) resolveCategory(ctx context.Context, id int64, name string) (in
 	if id != 0 {
 		key = strconv.FormatInt(id, 10)
 	}
-	return 0, toolErrorf("カテゴリ %q が見つかりません。選べるカテゴリ: %s", key, strings.Join(choices, "、"))
+	return 0, toolErrKey("mcp_err_033", key, strings.Join(choices, "、"))
 }
 
 type listArticlesArgs struct {
@@ -616,7 +640,7 @@ func (s *Server) toolListArticles(ctx context.Context, user *auth.User, raw json
 		args.Limit = defaultListLimit
 	}
 	if args.Limit < 1 || args.Limit > maxListLimit || args.Offset < 0 {
-		return nil, toolErrorf("limit は 1〜%d、offset は 0 以上で指定してください", maxListLimit)
+		return nil, toolErrKey("mcp_err_016", maxListLimit)
 	}
 
 	var conds []string
@@ -629,14 +653,14 @@ func (s *Server) toolListArticles(ctx context.Context, user *auth.User, raw json
 		cond, a := article.StatusCondition(st, s.now().UTC())
 		conds, condArgs = append(conds, cond), append(condArgs, a...)
 	default:
-		return nil, toolErrorf("status %q は不正です（all, draft, review, scheduled, published, deleted のいずれか）", args.Status)
+		return nil, toolErrKey("mcp_err_034", args.Status)
 	}
 	switch k := article.Kind(args.Kind); k {
 	case "", "all":
 	case article.KindPost, article.KindPage:
 		conds, condArgs = append(conds, "a.kind = ?"), append(condArgs, k)
 	default:
-		return nil, toolErrorf("kind %q は不正です（all, post, page のいずれか）", args.Kind)
+		return nil, toolErrKey("mcp_err_035", args.Kind)
 	}
 	if cond, a := s.visibilityCond(user); cond != "" {
 		conds, condArgs = append(conds, cond), append(condArgs, a...)
@@ -875,10 +899,10 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 	}
 	args.Kind = strings.TrimSpace(args.Kind)
 	if args.Kind != "" && !article.Kind(args.Kind).Valid() {
-		return nil, toolErrorf("kind %q は不正です（post か page）", args.Kind)
+		return nil, toolErrKey("mcp_err_036", args.Kind)
 	}
 	if args.SortOrder != nil && *args.SortOrder < 0 {
-		return nil, toolErrorf("sort_order は 0 以上の整数で指定してください")
+		return nil, toolErrKey("mcp_err_037")
 	}
 	catID, err := s.resolveCategory(ctx, args.CategoryID, args.Category)
 	if err != nil {
@@ -897,7 +921,7 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 	var a *article.Article
 	if created {
 		if args.Title == nil {
-			return nil, toolErrorf("新規作成では title が必須です")
+			return nil, toolErrKey("mcp_err_038")
 		}
 		if err := checkHierarchy(nil, args); err != nil {
 			return nil, err
@@ -941,8 +965,7 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 			return nil, err
 		}
 		if a.Status != article.StatusDraft {
-			return nil, toolErrorf("記事の状態が変わったため保存できませんでした（現在: %s）。cms_get_article で今の状態を確かめてから、もう一度送ってください",
-				article.ViewStatus(a, s.now()))
+			return nil, toolErrKey("mcp_err_039", article.ViewStatus(a, s.now()))
 		}
 		if err := s.checkWritable(user, a, checkEditable); err != nil {
 			return nil, err
@@ -1081,7 +1104,7 @@ func optionalString(v string) *string {
 // （存在・種類・循環）は article.Service.Save が行う。
 func (s *Server) resolveParent(user *auth.User, id, slug *string) (*string, error) {
 	if id != nil && slug != nil {
-		return nil, toolErrorf("parent_id と parent_slug はどちらか一方だけを指定してください")
+		return nil, toolErrKey("mcp_err_040")
 	}
 	if id != nil {
 		v := strings.TrimSpace(*id)
@@ -1097,7 +1120,7 @@ func (s *Server) resolveParent(user *auth.User, id, slug *string) (*string, erro
 	p, err := s.articles.GetBySlug(key)
 	if errors.Is(err, article.ErrNotFound) ||
 		(err == nil && (p.Kind != article.KindPage || p.Status == article.StatusDeleted || !s.visible(user, p))) {
-		return nil, toolErrorf("親にする固定ページ %q が見つかりません。parent_slug には固定ページ（kind=page）のスラッグを指定してください", key)
+		return nil, toolErrKey("mcp_err_041", key)
 	}
 	if err != nil {
 		return nil, err
@@ -1119,8 +1142,7 @@ func checkHierarchy(a *article.Article, args saveDraftArgs) error {
 		parent = *args.ParentID
 	}
 	if parent != "" && kind != article.KindPage {
-		return toolErrorf("親ページ（parent_id・parent_slug）を持てるのは固定ページ（kind=page）だけです。" +
-			"固定ページにするなら kind に page を、記事（post）にするなら parent_id に空文字を指定して親から外してください")
+		return toolErrKey("mcp_err_042")
 	}
 	return nil
 }
@@ -1135,13 +1157,12 @@ func (s *Server) proposeEdit(ctx context.Context, user *auth.User, a *article.Ar
 	state := article.ViewStatus(a, s.now())
 	changes := draftChanges(a, args, catID)
 	if fields := fixedFields(a, args, changes); len(fields) > 0 {
-		return nil, toolErrorf("%sの記事では %s を変えられません（URL や置き場所が変わり、読者に影響するため）。"+
-			"変えられるのはタイトル・本文・抜粋・アイキャッチ画像だけで、変更案として預かります", stateLabel(state), strings.Join(fields, "・"))
+		return nil, toolErrKey("mcp_err_043", stateLabel(state), strings.Join(fields, "・"))
 	}
 	if changes.FeaturedImage != nil {
 		if s.cfg.PublicOnly {
 			// 公開サーバーの変更案は PC の「届いた原稿」で文章の差分だけを確かめるため、画像の変更は預からない。
-			return nil, toolErrorf("公開サーバーでは、%sの記事のアイキャッチ画像は変えられません。PC の SORUS で人が変更してください", stateLabel(state))
+			return nil, toolErrKey("mcp_err_044", stateLabel(state))
 		}
 		if err := s.checkFeaturedImage(ctx, *changes.FeaturedImage); err != nil {
 			return nil, err
@@ -1249,7 +1270,7 @@ func (s *Server) toolGetSiteContext(ctx context.Context, _ *auth.User, _ json.Ra
 func validateTitle(raw string) (string, error) {
 	title := strings.TrimSpace(raw)
 	if title == "" {
-		return "", toolErrorf("title を空にはできません")
+		return "", toolErrKey("mcp_err_045")
 	}
 	return title, nil
 }
@@ -1337,8 +1358,7 @@ var ErrArticleChanged = errors.New("mcp: the article changed since it was read")
 
 // errChangedMeanwhile は、確かめた後に記事が変わったため action（「保存」など）をしなかったときの案内。
 func errChangedMeanwhile(action string) error {
-	return toolErrorf("確かめた後に管理画面などで記事が変わった（公開された・別の内容が保存されたなど）ため、%sしませんでした。"+
-		"cms_get_article で今の状態を確かめてから、もう一度送ってください", action)
+	return toolErrKey("mcp_err_046", action)
 }
 
 // saveError は記事 a の保存のエラー err を、AI アプリに返す文にする（err が nil なら nil）。
@@ -1349,18 +1369,16 @@ func (s *Server) saveError(a *article.Article, err error) error {
 		if strings.TrimSpace(slug) == "" {
 			slug = a.Title
 		}
-		return toolErrorf("スラッグ %q は固定ページには使えません（サイトの決まった URL と重なります）。slug に別のスラッグを指定してください", article.NormalizeSlug(slug))
+		return toolErrKey("mcp_err_047", article.NormalizeSlug(slug))
 	}
 	if errors.Is(err, article.ErrInvalidParent) {
-		return toolErrorf("親ページ %q には指定できません。親にできるのはゴミ箱にない固定ページ（kind=page）だけで、"+
-			"自分自身や自分の子孫のページは親にできません", a.ParentID)
+		return toolErrKey("mcp_err_048", a.ParentID)
 	}
 	if errors.Is(err, article.ErrHasChildPages) {
-		return toolErrorf("子ページのある固定ページは記事（post）に変えられません。先に子ページを別の親へ移すか、親から外してください" +
-			"（子ページは cms_list_articles の parent_id で一覧できます）")
+		return toolErrKey("mcp_err_049")
 	}
 	if errors.Is(err, article.ErrInvalid) {
-		return toolErrorf("記事を保存できませんでした。入力内容を確認してください")
+		return toolErrKey("mcp_err_050")
 	}
 	return err
 }
@@ -1370,7 +1388,7 @@ func (s *Server) defaultCategory(ctx context.Context) (int64, error) {
 	var id int64
 	err := s.db.GetContext(ctx, &id, `SELECT id FROM categories ORDER BY id LIMIT 1`)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, toolErrorf("カテゴリが1件もありません。管理画面でカテゴリを作成してください")
+		return 0, toolErrKey("mcp_err_051")
 	}
 	if err != nil {
 		return 0, fmt.Errorf("find default category: %w", err)
@@ -1417,11 +1435,11 @@ func (s *Server) toolSubmitForReview(ctx context.Context, user *auth.User, raw j
 	}
 	id := strings.TrimSpace(args.ArticleID)
 	if id == "" {
-		return nil, toolErrorf("article_id を指定してください")
+		return nil, toolErrKey("mcp_err_018")
 	}
 	note := strings.TrimSpace(normalizeNewlines(args.Note))
 	if utf8.RuneCountInString(note) > maxNoteRunes {
-		return nil, toolErrorf("note は%d文字以内で指定してください", maxNoteRunes)
+		return nil, toolErrKey("mcp_err_052", maxNoteRunes)
 	}
 	a, err := s.loadArticle(user, id, "")
 	if err != nil {
@@ -1443,7 +1461,7 @@ func (s *Server) toolSubmitForReview(ctx context.Context, user *auth.User, raw j
 	if n, err := res.RowsAffected(); err != nil {
 		return nil, fmt.Errorf("submit for review: %w", err)
 	} else if n == 0 {
-		return nil, toolErrorf("記事の状態が変わったため校閲を申請できませんでした。cms_get_article で現在の状態を確認してください")
+		return nil, toolErrKey("mcp_err_053")
 	}
 	submitted = true
 
@@ -1521,7 +1539,7 @@ func (s *Server) toolProofread(ctx context.Context, user *auth.User, raw json.Ra
 	switch mode {
 	case modeProofread, modeStyleCheck, modeSimplify, modeAbstract, modeSummary, modeTranslate:
 	default:
-		return nil, toolErrorf("mode %q は不正です（proofread, style-check, simplify, abstract, summary, translate のいずれか）", args.Mode)
+		return nil, toolErrKey("mcp_err_054", args.Mode)
 	}
 	articleID := strings.TrimSpace(args.ArticleID)
 	text := normalizeNewlines(args.Text)
@@ -1535,14 +1553,14 @@ func (s *Server) toolProofread(ctx context.Context, user *auth.User, raw json.Ra
 		}
 	}
 	if strings.TrimSpace(text) == "" {
-		return nil, toolErrorf("text か、本文のある記事の article_id を指定してください")
+		return nil, toolErrKey("mcp_err_055")
 	}
 	if utf8.RuneCountInString(text) > maxAITextRunes {
-		return nil, toolErrorf("文章が長すぎます（%d文字まで）。段落ごとに分けて実行してください", maxAITextRunes)
+		return nil, toolErrKey("mcp_err_056", maxAITextRunes)
 	}
 	provider := s.aiProvider()
 	if !ai.IsConfigured(provider) {
-		return nil, toolErrorf("AI アシスタントが設定されていません。%s", setupGuide(provider))
+		return nil, toolErrKey("mcp_err_057", setupGuide(provider))
 	}
 
 	res := proofreadResult{Mode: mode, Provider: provider.Name()}
@@ -1554,7 +1572,7 @@ func (s *Server) toolProofread(ctx context.Context, user *auth.User, raw json.Ra
 		chunks, err := ai.RetrieveRAGContext(ctx, s.cfg.RAG, text, exclude...)
 		if err != nil {
 			s.logger.Printf("mcp: rag: retrieve context: %v", err)
-			return nil, toolErrorf("過去記事の検索に失敗しました。use_rag を外すか、時間をおいて再試行してください")
+			return nil, toolErrKey("mcp_err_058")
 		}
 		for _, c := range chunks {
 			res.References = append(res.References, c.ArticleTitle)
@@ -1572,7 +1590,7 @@ func (s *Server) toolProofread(ctx context.Context, user *auth.User, raw json.Ra
 	default:
 		assistant, ok := provider.(ai.AcademicAssistant)
 		if !ok {
-			return nil, toolErrorf("AI プロバイダー %s は mode %q に対応していません", provider.Name(), mode)
+			return nil, toolErrKey("mcp_err_059", provider.Name(), mode)
 		}
 		switch mode {
 		case modeStyleCheck:
@@ -1654,7 +1672,7 @@ func (s *Server) aiProviderFor(name string) (ai.Provider, error) {
 	cfg.Kind = ai.NormalizeKind(name)
 	prov, err := ai.NewProvider(cfg)
 	if err != nil {
-		return nil, toolErrorf("AI プロバイダー %q の初期化に失敗しました: %v", name, err)
+		return nil, toolErrKey("mcp_err_060", name, err)
 	}
 	return prov, nil
 }
@@ -1670,34 +1688,34 @@ func setupGuide(p ai.Provider) string {
 // aiError は AI の呼び出しの失敗を、利用者に分かる文言の toolError にする。詳細はログにだけ残す。
 func (s *Server) aiError(p ai.Provider, err error) error {
 	if errors.Is(err, ai.ErrNotConfigured) {
-		return toolErrorf("AI アシスタントが設定されていません。%s", setupGuide(p))
+		return toolErrKey("mcp_err_057", setupGuide(p))
 	}
 	if errors.Is(err, ai.ErrUnsupportedLanguage) {
-		return toolErrorf("翻訳できるのは日本語と英語だけです（target_lang は ja・en・auto のいずれか）")
+		return toolErrKey("mcp_err_061")
 	}
 	s.logger.Printf("mcp: ai: %s: %v", p.Name(), err)
 	if errors.Is(err, ai.ErrTruncated) {
-		return toolErrorf("AIの応答が途中で切れたため、保存していません。記事を短く分けてもう一度試してください")
+		return toolErrKey("mcp_err_062")
 	}
 	if errors.Is(err, ai.ErrProtectedContentMissing) {
-		return toolErrorf("翻訳でコードや画像の一部が失われたため、保存していません。もう一度試してください")
+		return toolErrKey("mcp_err_063")
 	}
 	var apiErr *ai.APIError
 	var timeout interface{ Timeout() bool }
 	switch {
 	case errors.Is(err, context.Canceled):
-		return toolErrorf("リクエストが中断されました")
+		return toolErrKey("mcp_err_064")
 	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()):
-		return toolErrorf("AI の応答に時間がかかりすぎました。文章を短くするか、時間をおいて再試行してください")
+		return toolErrKey("mcp_err_065")
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusTooManyRequests:
-		return toolErrorf("AI の利用上限に達しました。しばらく時間をおいてから再試行してください")
+		return toolErrKey("mcp_err_066")
 	case ai.IsAuthError(err):
 		// Gemini は無効・未認可のキーに 400（API_KEY_INVALID・FAILED_PRECONDITION）を返すため、ai.IsAuthError で判定する。
-		return toolErrorf("AI の API キーが無効または未認可です。管理者に「設定」→「AI」で確認してもらってください")
+		return toolErrKey("mcp_err_067")
 	case errors.Is(err, ai.ErrEmptyResponse):
-		return toolErrorf("AI から有効な応答がありませんでした。もう一度お試しください")
+		return toolErrKey("mcp_err_068")
 	}
-	return toolErrorf("AI の応答を取得できませんでした。時間をおいて再試行してください")
+	return toolErrKey("mcp_err_069")
 }
 
 type searchArgs struct {
@@ -1741,26 +1759,26 @@ func (s *Server) toolSearch(ctx context.Context, _ *auth.User, raw json.RawMessa
 	}
 	query := strings.TrimSpace(args.Query)
 	if query == "" {
-		return nil, toolErrorf("query を指定してください")
+		return nil, toolErrKey("mcp_err_070")
 	}
 	if utf8.RuneCountInString(query) > maxQueryRunes {
-		return nil, toolErrorf("query は%d文字以内で指定してください", maxQueryRunes)
+		return nil, toolErrKey("mcp_err_071", maxQueryRunes)
 	}
 	if args.Page < 0 || args.Limit < 0 {
-		return nil, toolErrorf("page と limit は 1 以上で指定してください")
+		return nil, toolErrKey("mcp_err_072")
 	}
 
 	switch args.Mode {
 	case "", searchKeyword:
 		if s.cfg.Search == nil {
-			return nil, toolErrorf("全文検索が設定されていません")
+			return nil, toolErrKey("mcp_err_073")
 		}
 		limit := args.Limit
 		if limit == 0 {
 			limit = search.DefaultPageSize
 		}
 		if limit > maxSearchLimit {
-			return nil, toolErrorf("keyword 検索の limit は %d 以下で指定してください", maxSearchLimit)
+			return nil, toolErrKey("mcp_err_074", maxSearchLimit)
 		}
 		res, err := s.cfg.Search.SearchContext(ctx, query, max(args.Page, 1), limit)
 		if err != nil {
@@ -1779,26 +1797,26 @@ func (s *Server) toolSearch(ctx context.Context, _ *auth.User, raw json.RawMessa
 		return out, nil
 	case searchSemantic:
 		if s.cfg.RAG == nil || !s.cfg.RAG.Enabled() {
-			return nil, toolErrorf("意味検索（RAG）が設定されていません。埋め込み API のキーを設定するか、mode=keyword を使ってください")
+			return nil, toolErrKey("mcp_err_075")
 		}
 		limit := args.Limit
 		if limit == 0 {
 			limit = rag.DefaultSearchLimit
 		}
 		if limit > rag.MaxSearchLimit {
-			return nil, toolErrorf("semantic 検索の limit は %d 以下で指定してください", rag.MaxSearchLimit)
+			return nil, toolErrKey("mcp_err_076", rag.MaxSearchLimit)
 		}
 		results, err := s.cfg.RAG.Search(ctx, query, limit, 0)
 		if err != nil {
 			s.logger.Printf("mcp: rag: search: %v", err)
-			return nil, toolErrorf("意味検索に失敗しました。時間をおいて再試行するか、mode=keyword を使ってください")
+			return nil, toolErrKey("mcp_err_077")
 		}
 		if results == nil {
 			results = []rag.SearchResult{}
 		}
 		return semanticSearchResult{Mode: searchSemantic, Query: query, Results: results}, nil
 	}
-	return nil, toolErrorf("mode %q は不正です（keyword か semantic）", args.Mode)
+	return nil, toolErrKey("mcp_err_078", args.Mode)
 }
 
 // plainSnippet は検索結果のスニペット（<mark> 付きのエスケープ済み HTML）を、一致箇所を **…** で囲んだテキストにする。

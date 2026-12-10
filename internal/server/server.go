@@ -267,10 +267,10 @@ type Server struct {
 	remoteBulk remoteBulkState
 	// imports は WordPress の取り込み（handlers_import.go）の排他と、確認したファイルの預かり。
 	imports importState
-	// basicAuth はサイト閲覧制限（Basic 認証）の設定（basic_auth.go）。「サイト設定」で保存すると差し替えるため、
+	// basicAuth はサイト閲覧制限（Basic 認証）の設定（basic_auth.go）。「基本設定」で保存すると差し替えるため、
 	// 要求の処理と競合しないよう atomic に読み書きする。デスクトップモードでは読み込んでも働かない（basicAuthApplies）。
 	basicAuth atomic.Pointer[basicAuthGate]
-	// basicAuthMu は閲覧制限の設定の書き込み（サイト設定の保存・同期 API の set_site_access・復元後の読み直し）を排他し、
+	// basicAuthMu は閲覧制限の設定の書き込み（基本設定の保存・同期 API の set_site_access・復元後の読み直し）を排他し、
 	// DB への保存とメモリ（basicAuth）への反映を同じ順序にする。
 	basicAuthMu sync.Mutex
 	// maintenance は公開サーバーのメンテナンス表示をしているか（maintenance.go）。同期 API の set_maintenance で切り替え、
@@ -965,7 +965,7 @@ func (s *Server) routes() {
 	authorOnly := auth.RequireRole(auth.RoleEditor, auth.RoleWriter)
 	// 記事の承認・差し戻しは編集者（と管理者）。ライターは不可。
 	editorOnly := auth.RequireRole(auth.RoleEditor)
-	// サイト設定・ユーザー管理は管理者専用。
+	// 基本設定・ユーザー管理は管理者専用。
 	adminOnly := auth.RequireRole(auth.RoleAdmin)
 
 	authed.GET("/articles", s.handleArticleList)
@@ -1056,7 +1056,7 @@ func (s *Server) routes() {
 	authed.GET("/settings/structure", s.handleStructureSettings, adminOnly)
 	authed.POST("/settings/structure", s.handleStructureSettingsSave, adminOnly)
 
-	// 管理者専用: サイト基本設定
+	// 管理者専用: 基本設定
 	authed.GET("/settings/general", s.handleGeneralSettings, adminOnly)
 	authed.POST("/settings/general", s.handleGeneralSettingsSave, adminOnly)
 	// 管理者専用: AI 執筆アシスタントの設定と接続テスト
@@ -1212,11 +1212,14 @@ func init() {
 
 // accessDeniedData は管理画面の「この操作を行う権限がありません」のページ（templates/admin/access_denied.html）に渡すデータ。
 type accessDeniedData struct {
+	// Title と Desc は案内ページの見出しと説明（表示言語で引いた文言）。Desc は空なら出さない。
+	Title, Desc string
 	// Detail はハンドラーが付けた理由。Echo の既定の文言（"Forbidden" など）なら空。
 	Detail string
 }
 
-// httpErrorHandler は公開サイトの 404 を読者向けのページで返す。管理画面の 403・401 は adminDenied で返す。
+// httpErrorHandler は公開サイトの 404 を読者向けのページで返す。管理画面の 4xx/5xx は adminError で返す
+// （HTML を求める通常リクエストには案内ページ、fetch/HTMX には JSON）。
 // それ以外は Echo の既定の処理に任せる。
 // 公開専用モードでは /admin への GET・HEAD も、存在しないページと見分けがつかないよう同じページで返す。
 func (s *Server) httpErrorHandler(err error, c echo.Context) {
@@ -1232,10 +1235,18 @@ func (s *Server) httpErrorHandler(err error, c echo.Context) {
 			he, err = &localized, &localized
 		}
 	}
-	if !c.Response().Committed && errors.As(err, &he) && (he.Code == http.StatusForbidden || he.Code == http.StatusUnauthorized) &&
-		isAdminPath(r.URL.Path) {
-		s.adminDenied(he, c)
-		return
+	hidden := s.cfg.PublicOnly && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		(isAdminPath(r.URL.Path) || isAdminPath(r.URL.RawPath))
+	if !c.Response().Committed && isAdminPath(r.URL.Path) && !hidden {
+		// ハンドラーが HTTPError でない誤りを返したときは 500 として扱う（中身は利用者に見せず、ログに残す）。
+		if !errors.As(err, &he) {
+			c.Logger().Errorf("admin: %s %s: %v", r.Method, r.URL.Path, err)
+			he = echo.NewHTTPError(http.StatusInternalServerError).SetInternal(err)
+		}
+		if he.Code >= 400 {
+			s.adminError(he, c)
+			return
+		}
 	}
 	// 同期 API の失敗には理由の種類（code）を付ける。PC は文言（サーバーの表示言語）では
 	// なく code から自らの表示言語で文を作るため、本文の有無にかかわらず code を添える。
@@ -1243,8 +1254,6 @@ func (s *Server) httpErrorHandler(err error, c echo.Context) {
 		s.syncErrorHandler(he, c)
 		return
 	}
-	hidden := s.cfg.PublicOnly && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
-		(isAdminPath(r.URL.Path) || isAdminPath(r.URL.RawPath))
 	if c.Response().Committed || !errors.As(err, &he) || he.Code != http.StatusNotFound || !(s.isPublicPath(r) || hidden) {
 		s.echo.DefaultHTTPErrorHandler(err, c)
 		return
@@ -1266,25 +1275,38 @@ func (s *Server) httpErrorHandler(err error, c echo.Context) {
 	}
 }
 
-// adminDenied は管理画面で権限が無い（403）・ログインしていない（401）ときに応答する。ブラウザの画面遷移（HTML を求める
-// GET・HEAD。HTMX を除く）には管理画面の見た目の案内ページを返し、画面内の fetch・HTMX にはこれまでどおり JSON を返す。
+// adminError は管理画面の 4xx/5xx に応答する。ブラウザの画面遷移（HTML を求める要求。HTMX を除く）には
+// 管理画面の見た目の案内ページを返し、画面内の fetch・HTMX には JSON を返す。
 // どちらも、ハンドラーが理由を付けていなければ、Echo の既定の英語（"Forbidden" など）ではなく表示言語の文言にする。
-func (s *Server) adminDenied(he *echo.HTTPError, c echo.Context) {
+// 401・403 は役割（権限）の案内、404 は「見つからない」、それ以外は汎用の見出しで案内する。
+func (s *Server) adminError(he *echo.HTTPError, c echo.Context) {
 	r := c.Request()
 	detail, _ := he.Message.(string)
 	if strings.EqualFold(detail, http.StatusText(he.Code)) {
 		detail = ""
 	}
-	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("HX-Request") != "true" &&
-		strings.Contains(r.Header.Get(echo.HeaderAccept), echo.MIMETextHTML) {
-		data := accessDeniedData{Detail: detail}
-		if err := s.render(c, he.Code, "access_denied", localizedMessage(c, "access_denied_title"), data); err == nil {
+	titleKey, descKey := "admin_error_title", "admin_error_desc"
+	switch he.Code {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		titleKey, descKey = "access_denied_title", "access_denied_desc"
+	case http.StatusNotFound:
+		// 開き直しても見つからないため、「もう一度」の案内は出さない。
+		titleKey, descKey = "not_found", ""
+	}
+	if r.Header.Get("HX-Request") != "true" &&
+		strings.Contains(r.Header.Get(echo.HeaderAccept), echo.MIMETextHTML) &&
+		!strings.Contains(r.Header.Get(echo.HeaderAccept), echo.MIMEApplicationJSON) {
+		data := accessDeniedData{Title: localizedMessage(c, titleKey), Detail: detail}
+		if descKey != "" {
+			data.Desc = localizedMessage(c, descKey)
+		}
+		if err := s.render(c, he.Code, "access_denied", data.Title, data); err == nil {
 			return
 		}
 	}
 	msg := detail
 	if msg == "" {
-		key := "access_denied_title"
+		key := titleKey
 		if he.Code == http.StatusUnauthorized {
 			key = "login_required"
 		}
@@ -1363,7 +1385,7 @@ func currentUser(c echo.Context) *auth.User {
 	return user
 }
 
-// applySavedSiteSettings は管理画面の「サイト基本設定」で保存した値を cfg に反映する。
+// applySavedSiteSettings は管理画面の「基本設定」で保存した値を cfg に反映する。
 // 保存済みの値は環境変数由来の値より優先し、再起動後や sorus export でも同じ設定を使う。
 func applySavedSiteSettings(cfg *Config) {
 	var rows []struct{ Key, Value string }

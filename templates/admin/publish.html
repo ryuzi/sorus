@@ -331,7 +331,7 @@
   <legend class="mb-2 text-sm font-semibold text-neutral-800">{{$.T "publish_page_choose_a_destination_type"}}</legend>
   <div class="grid gap-3 sm:grid-cols-3">
     {{if not $d.Configured}}<label class="flex cursor-pointer flex-col gap-1 rounded-xl border border-neutral-200 bg-white p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-      <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value=""{{if not $d.Kind}} checked{{end}}>{{$.T "publish_method_none"}}</span>
+      <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value=""{{if not $d.Kind}} checked{{end}}>{{$.T "publish_decide_later"}}</span>
     </label>{{end}}
     <label class="flex cursor-pointer flex-col gap-1 rounded-xl border border-neutral-200 bg-white p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
       <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="folder"{{if eq $d.Kind "folder"}} checked{{end}}>{{$.T "publish_page_kind_export_to_a_folder"}}</span>
@@ -343,7 +343,7 @@
     </label>
   </div>
   <details id="publish-more-kinds" class="mt-3"{{if $more}} open{{end}}>
-    <summary class="cursor-pointer text-sm font-medium text-neutral-600">{{$.T "settings_hub_advanced"}}</summary>
+    <summary class="cursor-pointer text-sm font-medium text-neutral-600">{{$.T "publish_other_methods"}}</summary>
     <div class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       <label class="flex cursor-pointer flex-col gap-1 rounded-xl border border-neutral-200 bg-white p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
       <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="s3"{{if eq $d.Kind "s3"}} checked{{end}}>{{$.T "publish_s3_kind"}}</span>

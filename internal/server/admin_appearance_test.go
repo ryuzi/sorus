@@ -58,7 +58,7 @@ func userMenu(t *testing.T, body string) string {
 	return menu
 }
 
-// 上部メニューには、ふだん使う項目と「設定」だけを並べる。公開サーバー未接続時は「届いた原稿」を表示せず、
+// 上部メニューには、ふだん使う項目と「設定」だけを並べる（管理者には公開先の入口「公開」も出す）。公開サーバー未接続時は「届いた原稿」を表示せず、
 // 設定の画面は「設定」の入口にまとめる。名前・言語・ログアウト（デスクトップモードでは終了も）はアカウントのメニューに入れる。
 func TestAdminNavAppearance(t *testing.T) {
 	t.Parallel()
@@ -71,8 +71,8 @@ func TestAdminNavAppearance(t *testing.T) {
 		targets []string
 	}{
 		{"server admin", env.loggedIn(admin),
-			[]string{"/admin ダッシュボード *", "/admin/articles 記事", "/admin/media メディア", "/admin/settings 設定"},
-			[]string{"/admin", "/admin", "/admin/articles", "/admin/media", "/admin/settings",
+			[]string{"/admin ダッシュボード *", "/admin/articles 記事", "/admin/media メディア", "/admin/publish 公開", "/admin/settings 設定"},
+			[]string{"/admin", "/admin", "/admin/articles", "/admin/media", "/admin/publish", "/admin/settings",
 				"/admin/set-lang", "/admin/set-lang", "/admin/logout"}},
 		{"server editor", env.loggedIn(chief),
 			[]string{"/admin ダッシュボード *", "/admin/articles 記事", "/admin/media メディア", "/admin/settings 設定"},
@@ -83,8 +83,8 @@ func TestAdminNavAppearance(t *testing.T) {
 			[]string{"/admin", "/admin", "/admin/articles", "/admin/media", "/admin/settings",
 				"/admin/set-lang", "/admin/set-lang", "/admin/logout"}},
 		{"desktop user", desktopEnv.completeSetup(),
-			[]string{"/admin ダッシュボード *", "/admin/articles 記事", "/admin/media メディア", "/admin/settings 設定"},
-			[]string{"/admin", "/admin", "/admin/articles", "/admin/media", "/admin/settings",
+			[]string{"/admin ダッシュボード *", "/admin/articles 記事", "/admin/media メディア", "/admin/publish 公開", "/admin/settings 設定"},
+			[]string{"/admin", "/admin", "/admin/articles", "/admin/media", "/admin/publish", "/admin/settings",
 				"/admin/set-lang", "/admin/set-lang", "/admin/logout", "/admin/desktop/quit"}},
 	} {
 		body := tc.c.get("/admin").Body
@@ -97,8 +97,8 @@ func TestAdminNavAppearance(t *testing.T) {
 	}
 }
 
-// 設定の入口から開く画面（公開先・外観・ユーザー管理など）にいる間は、上部メニューの「設定」を現在地にする。
-// ほかの項目も、その画面と配下の画面で現在地になる。現在地は常に1つだけ。
+// 設定の入口から開く画面（外観・ユーザー管理など）にいる間は、上部メニューの「設定」を現在地にする。公開先の画面
+// （公開サーバーの画面を含む）では「公開」を現在地にする。ほかの項目も、その画面と配下の画面で現在地になる。現在地は常に1つだけ。
 func TestAdminNavCurrentItem(t *testing.T) {
 	t.Parallel()
 	env := newPagesEnv(t, Config{})
@@ -116,16 +116,18 @@ func TestAdminNavCurrentItem(t *testing.T) {
 	}
 	adm := env.loggedIn(admin)
 	for _, path := range []string{"/admin/settings", "/admin/settings/general", "/admin/settings/theme", "/admin/settings/structure",
-		"/admin/settings/structure?flash=structure_saved", "/admin/settings/backup", "/admin/settings/mcp", "/admin/settings/remote",
-		"/admin/publish", "/admin/users", "/admin/settings/ai", "/admin/settings/operations"} {
+		"/admin/settings/structure?flash=structure_saved", "/admin/settings/backup", "/admin/settings/mcp",
+		"/admin/users", "/admin/settings/ai", "/admin/settings/operations"} {
 		if got := current(adm, path); len(got) != 1 || got[0] != "/admin/settings 設定 *" {
 			t.Errorf("%s: current nav items = %v, want only 設定", path, got)
 		}
 	}
 	for path, want := range map[string]string{
-		"/admin":          "/admin ダッシュボード *",
-		"/admin/articles": "/admin/articles 記事 *",
-		"/admin/media":    "/admin/media メディア *",
+		"/admin":                 "/admin ダッシュボード *",
+		"/admin/articles":        "/admin/articles 記事 *",
+		"/admin/media":           "/admin/media メディア *",
+		"/admin/publish":         "/admin/publish 公開 *",
+		"/admin/settings/remote": "/admin/publish 公開 *",
 	} {
 		if got := current(adm, path); len(got) != 1 || got[0] != want {
 			t.Errorf("%s: current nav items = %v, want %s", path, got, want)
@@ -264,7 +266,7 @@ func TestSettingsHubCardsFollowRoles(t *testing.T) {
 	}
 	expectContains(t, res.Body, "connect external tools such as ChatGPT or Claude via MCP")
 	expectNotContains(t, res.Body, ">Advanced</h2>")
-	if nav := strings.Join(adminNavLinks(t, res.Body), ", "); nav != "/admin Dashboard, /admin/articles Articles, /admin/media Media, /admin/settings Settings *" {
+	if nav := strings.Join(adminNavLinks(t, res.Body), ", "); nav != "/admin Dashboard, /admin/articles Articles, /admin/media Media, /admin/publish Publish, /admin/settings Settings *" {
 		t.Errorf("english nav = %s", nav)
 	}
 }

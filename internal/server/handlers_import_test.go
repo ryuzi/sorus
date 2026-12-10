@@ -221,7 +221,9 @@ func TestImportSourceTooltipSwitchesWithSource(t *testing.T) {
 			expectStatus(t, wordpress, http.StatusOK)
 			expectContains(t, wordpress.Body,
 				`id="import-wordpress-help">`+wordpressHelp,
-				`id="import-markdown-help" hidden>`+tc.markdownHelp,
+				`id="import-markdown-help" hidden>`+tc.markdownHelp, "/static/js/settings_import.js")
+			// 説明の切り替えは static/js/settings_import.js が行う。
+			expectContains(t, c.get("/static/js/settings_import.js").Body,
 				`source.addEventListener('change', syncSource)`,
 				`document.getElementById('import-wordpress-help').hidden = markdown`,
 				`document.getElementById('import-markdown-help').hidden = !markdown`)

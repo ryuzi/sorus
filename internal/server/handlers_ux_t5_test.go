@@ -67,7 +67,7 @@ func TestT5CheckoutBannerStatusBarAndBaseVersion(t *testing.T) {
 	env := newTestEnv(t)
 	id := seedArticle(t, env.db, article.Article{Title: "別PCで編集中", ContentMarkdown: "本文",
 		Status: article.StatusDraft, AuthorID: studentA.ID})
-	if err := env.server.articles.SetCheckout(t.Context(), id, "鈴木", "", time.Now()); err != nil {
+	if err := env.server.articles.SetCheckout(t.Context(), id, "鈴木", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -81,7 +81,7 @@ func TestT5CheckoutBannerStatusBarAndBaseVersion(t *testing.T) {
 	// 書き手（自分の記事）にはバナーは出るが、引き継ぎ導線は出ない。
 	mine := seedArticle(t, env.db, article.Article{Title: "自分の記事", ContentMarkdown: "本文",
 		Status: article.StatusDraft, AuthorID: studentA.ID})
-	if err := env.server.articles.SetCheckout(t.Context(), mine, "鈴木", "", time.Now()); err != nil {
+	if err := env.server.articles.SetCheckout(t.Context(), mine, "鈴木", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	wbody := env.loggedIn(studentA).get("/admin/articles/" + mine + "/edit").Body
@@ -97,7 +97,7 @@ func TestT5ManuscriptsPublishedTabAndReleaseButton(t *testing.T) {
 	ed := e.local.loggedIn(chief)
 	review := seedArticle(t, e.remote.db, article.Article{Title: "校閲してほしい記事", Slug: "please-review",
 		ContentMarkdown: "本文", Status: article.StatusReview, AuthorID: studentA.ID})
-	if err := e.remote.server.articles.SetCheckout(t.Context(), review, "鈴木", "", time.Now()); err != nil {
+	if err := e.remote.server.articles.SetCheckout(t.Context(), review, "鈴木", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 

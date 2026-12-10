@@ -561,7 +561,9 @@ func TestRemoteSchedulePartials(t *testing.T) {
 	}
 	expectContains(t, buf.String(), "公開サーバーで公開する", "日時を決めて予約", `type="datetime-local"`, `name="publish_at"`,
 		"data-remote-schedule-template", `id="remote-sync-modal-schedule"`, "data-remote-scheduled-list", "公開サーバーで予約中の記事",
-		`data-unschedule-label="予約を取り消す"`, "data-remote-schedule-note")
+		`data-unschedule-label="予約を取り消す"`)
+	// 予約の説明の差し込み先（data-remote-schedule-note）は、どのスクリプトも使わないため置かない。
+	expectNotContains(t, buf.String(), "data-remote-schedule-note")
 
 	buf.Reset()
 	if err := env.server.echo.Renderer.Render(&buf, "remote_pending_panel", page{Translator: i18n.Translator{Lang: "en"}}, nil); err != nil {

@@ -18,7 +18,7 @@
       <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
       <input type="hidden" name="method" value="{{.Tab}}">
       <input type="hidden" name="return" value="{{.Tab}}">
-      <button type="submit" id="publish-method-switch-{{.Tab}}" class="btn btn-secondary btn-sm">{{$.T (printf "publish_method_switch_to_%s" .Tab)}}</button>
+      <button type="submit" id="publish-method-switch-{{.Tab}}" class="btn btn-secondary btn-sm">{{if eq .Tab "remote"}}{{$.T "publish_send_to_server"}}{{else}}{{$.T (printf "publish_method_switch_to_%s" .Tab)}}{{end}}</button>
     </form>
     {{end}}
   </div>

@@ -86,7 +86,7 @@ func init() {
 
 // registerRemoteRoutes は「公開サーバー」の画面と API を、ログイン済み・CSRF 保護済みの /admin グループに登録する。
 func (s *Server) registerRemoteRoutes(authed *echo.Group) {
-	// 提出は記事を書く人（ライター・編集者）、校閲待ちの取得・取り込み・公開は編集者、サイト設定の反映は管理者。
+	// 提出は記事を書く人（ライター・編集者）、校閲待ちの取得・取り込み・公開は編集者、基本設定の反映は管理者。
 	// ローカルの権限マトリクス（server.go の routes）と同じ分担にする。接続先の URL とトークンはサイトで1つのため、
 	// 設定の画面・保存・招待での参加・接続テストも管理者だけにする（管理者は編集者・ライターの役割も持つ）。
 	authorOnly := auth.RequireRole(auth.RoleEditor, auth.RoleWriter)
@@ -223,7 +223,6 @@ func permissionsFor(role auth.Role) remotePermissions {
 }
 
 var errRemoteTokenFormat = newLocalizedError("remote_token_format")
-var errRemoteTokenNeedsRenewal = newLocalizedError("remote_token_needs_renewal")
 
 // localizedError は利用者に見せる入力の誤り。文言はコードに書かず、辞書（internal/i18n）の key から画面の表示言語で引く
 // （errorText）。Error は既定の言語（日本語）の文言を返す（ログやコマンドの出力など、表示言語の無い呼び出し側のため）。
@@ -280,9 +279,6 @@ func parseRemoteToken(token string, now time.Time) (*remoteTokenInfo, error) {
 	var claims auth.Claims
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return nil, errRemoteTokenFormat
-	}
-	if claims.ID == "" {
-		return nil, errRemoteTokenNeedsRenewal
 	}
 	switch claims.Role {
 	case auth.RoleWriter, auth.RoleEditor, auth.RoleAdmin:
@@ -932,7 +928,7 @@ type remoteSettingsData struct {
 	Token        *remoteTokenInfo
 	TokenError   string
 	Permissions  remotePermissions
-	// CanPushSettings はサイト基本設定を公開サーバーへ反映できるか（ローカルの管理者で、トークンが admin）。
+	// CanPushSettings は基本設定を公開サーバーへ反映できるか（ローカルの管理者で、トークンが admin）。
 	CanPushSettings bool
 	// PushConfirm は「公開サーバーへ反映する」の確認文（remotePushConfirm。外観テーマ・サイト構成の画面でも使う）。
 	PushConfirm string
@@ -951,8 +947,8 @@ type remoteSettingsData struct {
 	CanManageMaintenance bool
 	// MaintenancePage はこの PC のこのサイトで選んでいるメンテナンス画面（公開サーバーの状態とは別）。
 	MaintenancePage *maintenancePageView
-	// LocalBasicAuth はこの sorus の「サイト設定」に閲覧制限があるか（デスクトップモードでないか。basicAuthApplies）。
-	// 公開サーバーの閲覧制限との関係の案内を切り替える（デスクトップモードには、案内する「サイト設定」の閲覧制限が無い）。
+	// LocalBasicAuth はこの sorus の「基本設定」に閲覧制限があるか（デスクトップモードでないか。basicAuthApplies）。
+	// 公開サーバーの閲覧制限との関係の案内を切り替える（デスクトップモードには、案内する「基本設定」の閲覧制限が無い）。
 	LocalBasicAuth bool
 	// JoinCode は参加に失敗したときに、貼り付けた招待コードを入力欄に残すための値。
 	JoinCode string
@@ -1108,7 +1104,7 @@ const (
 	// remoteSettingDirty は公開サーバーへ未反映の設定の種類（remoteDirtyGeneral など）を保存する settings のキー。
 	remoteSettingDirty = "remote_dirty_settings"
 
-	// remoteDirtyGeneral はサイト基本設定（サイト名・説明・公開サイトの URL・著作権表示・アクセス解析タグ）。
+	// remoteDirtyGeneral は基本設定（サイト名・説明・公開サイトの URL・著作権表示・アクセス解析タグ）。
 	remoteDirtyGeneral = "general"
 	// remoteDirtyTheme は外観のテーマ（独自テーマのファイルを含む）と公開カードの画像表示。
 	remoteDirtyTheme = "theme"
@@ -2540,9 +2536,9 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 	})
 }
 
-// --- サイト基本設定の反映 ---
+// --- 基本設定の反映 ---
 
-// handleRemoteSettingsPush はローカルのサイト基本設定・テーマ・サイト構成（メニュー・トップページ・カード）を
+// handleRemoteSettingsPush はローカルの基本設定・テーマ・サイト構成（メニュー・トップページ・カード）を
 // 公開サーバーへ反映する。ローカルの BaseURL が未設定またはこの PC 内（localhost）を指す場合は、公開サーバーの
 // BaseURL を変えない。PC と公開サーバーは同じ版で動かすため、応答に必要な項目が無いときは部分成功にせず、
 // エラーとして止める。
@@ -2614,7 +2610,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 		var local *remoteThemeError
 		if errors.As(err, &local) {
 			return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true,
-				Message: joinPushNote(lang, local.message, i18n.Translate(lang, "remote_push_not_sent"))})
+				Message: joinPushNote(lang, local.text(lang), i18n.Translate(lang, "remote_push_not_sent"))})
 		} else if err != nil {
 			return err
 		}

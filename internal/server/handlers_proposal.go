@@ -349,7 +349,7 @@ func (s *Server) handleProposalDiscard(c echo.Context) (err error) {
 		return s.workflowError(c, id, http.StatusConflict, stale)
 	}
 	if !mcp.CanDiscardProposal(user, a, p) {
-		return echo.NewHTTPError(http.StatusForbidden, "この変更案を破棄できるのは、案を出した人か、記事を保存できる人（公開中・予約中の記事は編集長・管理者）だけです")
+		return echo.NewHTTPError(http.StatusForbidden, "この変更案を破棄できるのは、案を出した人か、記事を保存できる人（公開中・予約中の記事は編集者・管理者）だけです")
 	}
 	if p.ID != strings.TrimSpace(c.FormValue(proposalIDField)) {
 		return s.workflowError(c, id, http.StatusConflict, stale)

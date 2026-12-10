@@ -50,7 +50,7 @@ func TestRemoteImportDraftChecksOut(t *testing.T) {
 	remoteUpdated := e.remote.getArticle(id).UpdatedAt
 
 	// ほかの人が PC で編集中なら、何も取り込まずに 409 で引き継ぐかを尋ねる。
-	if err := e.remote.server.articles.SetCheckout(t.Context(), id, "鈴木", "", time.Now()); err != nil {
+	if err := e.remote.server.articles.SetCheckout(t.Context(), id, "鈴木", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	res := ed.postJSON("/admin/remote/pending/"+id+"/import", nil, nil)
@@ -315,7 +315,7 @@ func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 		Status: article.StatusDraft, AuthorID: studentA.ID})
 	taken := seedArticle(t, e.remote.db, article.Article{Title: "鈴木さんの下書き", Slug: "suzuki-draft", ContentMarkdown: "途中",
 		Status: article.StatusDraft, AuthorID: studentA.ID})
-	if err := e.remote.server.articles.SetCheckout(t.Context(), taken, "鈴木", "", time.Now()); err != nil {
+	if err := e.remote.server.articles.SetCheckout(t.Context(), taken, "鈴木", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 

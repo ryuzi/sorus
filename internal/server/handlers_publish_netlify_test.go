@@ -28,7 +28,7 @@ func TestPublishNetlifySaveAndRenderKeepsTokenSecret(t *testing.T) {
 		t.Fatalf("saved config = %+v", cfg)
 	}
 	page := c.get("/admin/publish").Body
-	for _, want := range []string{`value="netlify" checked`, `value="site-123"`, `Personal Access Token`, `Site details`} {
+	for _, want := range []string{`value="netlify" checked`, `value="site-123"`, `Personal Access Token`, `id="publish-netlify-site-id"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("publish page missing %q", want)
 		}
@@ -165,12 +165,11 @@ func TestPublishNetlifyPanelEnglish(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := c.get("/admin/publish").Body
-	for _, key := range []string{"publish_netlify_guide", "publish_netlify_site_help", "publish_netlify_token_help", "publish_netlify_kind_desc", "publish_github_token_saved"} {
-		want := template.HTMLEscapeString(i18n.Translate("en", key))
-		if !strings.Contains(page, want) {
-			t.Errorf("English publish page missing %s: %q", key, want)
-		}
-	}
+	// ベンダーの手順（ガイド・ヘルプ文）は出さず、入力欄だけを出す。保存済みトークンの印は共通の文で出す。
+	expectContains(t, page, `id="publish-netlify-site-id"`, `value="site-123"`, `id="publish-netlify-token"`,
+		template.HTMLEscapeString(i18n.Translate("en", "publish_github_token_saved")))
+	expectNotContains(t, page, "Find your Netlify Site ID and token", "Site details", "Personal access tokens",
+		"Send your static site to an existing Netlify site.")
 	expectNotContains(t, page, "Site ID とトークンを確認する", "nfp-secret")
 }
 

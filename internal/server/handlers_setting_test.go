@@ -51,7 +51,8 @@ func TestGeneralSettingsSave(t *testing.T) {
 
 	res := adm.get("/admin/settings/general")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "サイト基本設定", `name="site_name"`, `name="copyright"`, `name="analytics_tag"`)
+	expectContains(t, res.Body, "<title>基本設定 | ", `name="site_name"`, `name="copyright"`, `name="analytics_tag"`)
+	expectNotContains(t, res.Body, "サイト基本設定", "サイト設定")
 
 	res = adm.postForm("/admin/settings/general", generalSettingsForm())
 	loc := expectRedirect(t, res, "/admin/settings/general?flash=settings_saved")

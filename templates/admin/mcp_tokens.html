@@ -67,7 +67,8 @@
   <div id="mcp-endpoint-local" class="mt-5 flex items-start gap-3">
     {{template "mcp_step_badge" "2"}}
     <div class="min-w-0 flex-1">
-      <label for="mcp-endpoint" class="text-sm font-semibold text-neutral-800">{{if $d.EndpointLocal}}{{$.T "mcp_tokens_url_for_this_pc_only_local"}}{{else}}{{$.T "mcp_tokens_connection_url"}}{{end}}</label>
+      <h3 class="text-sm font-semibold text-neutral-900">{{$.T "mcp_connect"}}</h3>
+      <label for="mcp-endpoint" class="mt-2 block text-sm text-neutral-700">{{if $d.EndpointLocal}}{{$.T "mcp_tokens_url_for_this_pc_only_local"}}{{else}}{{$.T "mcp_tokens_connection_url"}}{{end}}</label>
       <div class="mt-1.5 flex flex-col gap-2 sm:flex-row">
         <input id="mcp-endpoint" type="text" readonly value="{{$d.Endpoint}}" spellcheck="false"
                class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 font-mono text-sm text-neutral-800">
@@ -81,10 +82,13 @@
 {{define "mcp_oauth_links"}}
   <div id="mcp-step-app" class="mt-1 flex items-start gap-3">
     {{template "mcp_step_badge" "1"}}
-    <div class="grid min-w-0 flex-1 gap-3 sm:grid-cols-3">
-      <a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer" id="mcp-link-chatgpt" class="block rounded-xl border border-neutral-200 bg-white px-4 py-3 text-center text-sm font-semibold text-neutral-900 hover:border-neutral-400 hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400">{{$.T "mcp_tokens_open_chatgpt"}}<span class="sr-only"> {{$.T "mcp_tokens_new_tab"}}</span></a>
-      <a href="https://claude.ai/" target="_blank" rel="noopener noreferrer" id="mcp-link-claude" class="block rounded-xl border border-neutral-200 bg-white px-4 py-3 text-center text-sm font-semibold text-neutral-900 hover:border-neutral-400 hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400">{{$.T "mcp_tokens_open_claude"}}<span class="sr-only"> {{$.T "mcp_tokens_new_tab"}}</span></a>
-      <a href="#mcp-endpoint-local" id="mcp-link-other" class="block rounded-xl border border-neutral-200 bg-white px-4 py-3 text-center text-sm font-semibold text-neutral-900 hover:border-neutral-400 hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400">{{$.T "analytics_referrer_other"}}</a>
+    <div class="min-w-0 flex-1">
+      <h3 class="text-sm font-semibold text-neutral-900">{{$.T "mcp_choose_app"}}</h3>
+      <div class="mt-2 grid gap-3 sm:grid-cols-3">
+        <a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer" id="mcp-link-chatgpt" class="block rounded-xl border border-neutral-200 bg-white px-4 py-3 text-center text-sm font-semibold text-neutral-900 hover:border-neutral-400 hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400">{{$.T "mcp_tokens_open_chatgpt"}}<span class="sr-only"> {{$.T "mcp_tokens_new_tab"}}</span></a>
+        <a href="https://claude.ai/" target="_blank" rel="noopener noreferrer" id="mcp-link-claude" class="block rounded-xl border border-neutral-200 bg-white px-4 py-3 text-center text-sm font-semibold text-neutral-900 hover:border-neutral-400 hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400">{{$.T "mcp_tokens_open_claude"}}<span class="sr-only"> {{$.T "mcp_tokens_new_tab"}}</span></a>
+        <a href="#mcp-endpoint-local" id="mcp-link-other" class="block rounded-xl border border-neutral-200 bg-white px-4 py-3 text-center text-sm font-semibold text-neutral-900 hover:border-neutral-400 hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400">{{$.T "analytics_referrer_other"}}</a>
+      </div>
     </div>
   </div>
 {{end}}

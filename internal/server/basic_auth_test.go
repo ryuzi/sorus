@@ -960,18 +960,18 @@ func TestRemoteSiteAccessNoteMatchesMode(t *testing.T) {
 		expectStatus(t, en, http.StatusOK)
 		expectContains(t, en.Body, "data-remote-site-access", "it changes only when you save it here")
 		if tc.name == "server" {
-			expectContains(t, ja.Body, "この SORUS の「サイト設定」の閲覧制限とは別の、独立した設定です。どちらかを変えても、もう一方は変わりません。")
-			expectContains(t, en.Body, "independent of this SORUS&#39;s access restriction under Site settings: changing one does not change the other.")
+			expectContains(t, ja.Body, "この SORUS の「基本設定」の閲覧制限とは別の、独立した設定です。どちらかを変えても、もう一方は変わりません。")
+			expectContains(t, en.Body, "independent of this SORUS&#39;s access restriction under General settings: changing one does not change the other.")
 			continue
 		}
 		expectContains(t, ja.Body, "公開サーバーに保存される設定で、この PC には保存しません。")
 		expectContains(t, en.Body, "This setting is stored on the publish server, not on this PC.")
-		for _, s := range []string{"「サイト設定」の閲覧制限", "サイト閲覧制限"} {
+		for _, s := range []string{"「基本設定」の閲覧制限", "「サイト設定」の閲覧制限", "サイト閲覧制限"} {
 			if strings.Contains(ja.Body, s) {
 				t.Errorf("desktop: the Japanese public server page mentions %q", s)
 			}
 		}
-		for _, s := range []string{"access restriction under site settings", "this pc&#39;s access restriction"} {
+		for _, s := range []string{"access restriction under general settings", "access restriction under site settings", "this pc&#39;s access restriction"} {
 			if strings.Contains(strings.ToLower(en.Body), s) {
 				t.Errorf("desktop: the English public server page mentions %q", s)
 			}

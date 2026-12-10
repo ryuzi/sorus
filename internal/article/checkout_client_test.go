@@ -25,18 +25,21 @@ func TestSetCheckoutStoresClientID(t *testing.T) {
 		t.Errorf("SetCheckout changed updated_at: %v -> %v", updated, got.UpdatedAt)
 	}
 
-	// 同じ人が別の PC で付け直すと、識別子もその PC のものになる。識別子を送らない古い PC なら空になる。
+	// 同じ人が別の PC で付け直すと、識別子もその PC のものになる。識別子が無ければ付けられない。
 	if err := s.SetCheckout(t.Context(), a.ID, "佐藤", "pc-b", at); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustGet(t, s, a.ID); got.CheckedOutClient != "pc-b" {
 		t.Errorf("client after re-checkout = %q, want pc-b", got.CheckedOutClient)
 	}
-	if err := s.SetCheckout(t.Context(), a.ID, "佐藤", "", at); err != nil {
-		t.Fatal(err)
+	if err := s.SetCheckout(t.Context(), a.ID, "佐藤", "", at); !errors.Is(err, ErrInvalid) {
+		t.Errorf("SetCheckout without client ID = %v, want ErrInvalid", err)
 	}
-	if got := mustGet(t, s, a.ID); got.CheckedOutClient != "" || got.CheckedOutBy != "佐藤" {
-		t.Errorf("legacy checkout = by %q client %q, want 佐藤 and empty client", got.CheckedOutBy, got.CheckedOutClient)
+	if err := s.SetCheckout(t.Context(), a.ID, "佐藤", "  ", at); !errors.Is(err, ErrInvalid) {
+		t.Errorf("SetCheckout with blank client ID = %v, want ErrInvalid", err)
+	}
+	if got := mustGet(t, s, a.ID); got.CheckedOutClient != "pc-b" || got.CheckedOutBy != "佐藤" {
+		t.Errorf("checkout after rejected empty client = by %q client %q, want 佐藤 and pc-b", got.CheckedOutBy, got.CheckedOutClient)
 	}
 
 	if err := s.SetCheckout(t.Context(), a.ID, "佐藤", "pc-a", at); err != nil {

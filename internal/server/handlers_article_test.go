@@ -553,7 +553,7 @@ func TestArticleTranslatePartialAndFull(t *testing.T) {
 		res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(reqBody))
 		// DeepL の API キーが空なので 400 Bad Request
 		expectStatus(t, res, http.StatusBadRequest)
-		expectContains(t, res.Body, "翻訳AIのAPIキーが未設定です")
+		expectContains(t, res.Body, "API キーが未設定です")
 	})
 
 	// 5. エディタ画面でのUI要素レンダリング確認
@@ -660,19 +660,18 @@ func TestArticleTranslateDiffMissingAbortsReplacement(t *testing.T) {
 		t.Errorf("translation diff = %+v, want changed with title/body HTML", out.Diff)
 	}
 
-	// 2. 編集画面の script は差分欠落を空差分で補わず、辞書キー経由のエラーで置き換えを中止する。
+	// 2. 編集画面のスクリプト（static/js/editor_translate.js）は差分欠落を空差分で補わず、辞書キー経由のエラーで置き換えを中止する。
+	// 文言は画面の window.sorusT（表示言語の辞書）から引く。
 	edit := c.get("/admin/articles/" + srcID + "/edit")
 	expectStatus(t, edit, http.StatusOK)
-	expectContains(t, edit.Body,
-		"AI翻訳の応答を読み取れませんでした",
-		`typeof data.diff.changed !== 'boolean'`,
-	)
-	expectNotContains(t, edit.Body, `data.diff = { title_html`)
+	expectContains(t, edit.Body, "AI翻訳の応答を読み取れませんでした", "/static/js/editor_translate.js")
+	js := c.get("/static/js/editor_translate.js").Body
+	expectContains(t, js, `typeof data.diff.changed !== 'boolean'`, `T('translate_diff_unreadable')`)
+	expectNotContains(t, js, `data.diff = { title_html`)
 	c.useEnglish()
 	en := c.get("/admin/articles/" + srcID + "/edit")
 	expectStatus(t, en, http.StatusOK)
 	expectContains(t, en.Body, "Could not read the AI translation response")
-	expectNotContains(t, en.Body, `data.diff = { title_html`)
 }
 
 // 空の編集欄でも、AI翻訳の応答に必須の差分が無ければ置き換えに進まない。編集画面の script は
@@ -683,11 +682,13 @@ func TestArticleTranslateEmptyEditorDiffMissingAbortsApply(t *testing.T) {
 	c := env.loggedIn(studentA)
 	srcID := c.createArticle("日本語タイトル", "# 日本語本文")
 
+	// 応答の処理は static/js/editor_translate.js にあり、文言は辞書のキー（translate_diff_unreadable）で引く。
+	js := c.get("/static/js/editor_translate.js").Body
 	assertOrder := func(body, unreadable string) {
 		t.Helper()
-		start := strings.Index(body, "fetch('/admin/articles/translate',")
+		start := strings.Index(body, "sorus.postJSON('/admin/articles/translate',")
 		if start < 0 {
-			t.Fatal("translate fetch not found in edit page")
+			t.Fatal("translate request not found in editor_translate.js")
 		}
 		script := body[start:]
 		// doTranslate の応答処理だけを見る（部分翻訳の fetch は data.translated_text を読む別の処理）。
@@ -707,13 +708,14 @@ func TestArticleTranslateEmptyEditorDiffMissingAbortsApply(t *testing.T) {
 		}
 	}
 
+	assertOrder(js, "T('translate_diff_unreadable')")
 	ja := c.get("/admin/articles/" + srcID + "/edit")
 	expectStatus(t, ja, http.StatusOK)
-	assertOrder(ja.Body, "AI翻訳の応答を読み取れませんでした")
+	expectContains(t, ja.Body, "AI翻訳の応答を読み取れませんでした")
 	c.useEnglish()
 	en := c.get("/admin/articles/" + srcID + "/edit")
 	expectStatus(t, en, http.StatusOK)
-	assertOrder(en.Body, "Could not read the AI translation response")
+	expectContains(t, en.Body, "Could not read the AI translation response")
 }
 
 // 記事編集画面の UX（desktop_quit_and_editor_ux_spec.md §1.3）: 装飾ツールバーと「? 書き方ガイド」、
@@ -821,7 +823,9 @@ func TestArticleEditorTranslationModeLayout(t *testing.T) {
 		t.Helper()
 		banner := body[strings.Index(body, `id="source-article-banner"`):]
 		banner = banner[:strings.Index(banner, `id="title"`)]
-		expectContains(t, banner, `原文の記事`, `下の「全文をAI翻訳」から始めると`)
+		expectContains(t, banner, `原文の記事`)
+		// 始め方は文で説明せず、AI ツールバーの先頭の主ボタン「全文をAI翻訳」で示す。
+		expectNotContains(t, banner, `下の「全文をAI翻訳」から始めると`)
 		// 「全文をAI翻訳」と表示の2択は原文バーに埋もれさせず、AI ツールバーの先頭に置く（ux_security_docs_final_polish_spec.md §1.3）。
 		expectNotContains(t, banner, `id="translate-article-btn"`, `id="translation-view-toggle"`)
 		expectNotContains(t, body, `id="toggle-split-btn"`, `partial-translate-open-btn`)
@@ -944,8 +948,10 @@ func TestEditorScriptTranslationViewAndPartialEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectContains(t, string(tmpl), "window.sorusOpenPartialTranslate = function (origin)")
-	expectNotContains(t, string(tmpl), "toggle-split-btn", "partial-translate-open-btn")
+	// 部分翻訳のモーダルを開く処理は static/js/editor_translate.js にあり、編集画面はそれを読み込む。
+	expectContains(t, string(tmpl), `js/editor_translate.js`)
+	expectContains(t, read("editor_translate.js"), "window.sorusOpenPartialTranslate = function (origin)")
+	expectNotContains(t, string(tmpl), "toggle-split-btn", "partial-translate-open-btn", "<script>")
 }
 
 // editor.js のハイライトは本文を HTML エスケープしてから描き、スクロール・大きさ・IME の確定・value の書き換えに追従する。
@@ -1127,14 +1133,15 @@ func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 	expectNotContains(t, body, `id="publish-button"`, `id="schedule-box"`, "確認公開", "Preview on this PC", "校閲を申請")
 	submit := tagWithID(t, body, "remote-submit-button")
 	expectContains(t, submit, `data-remote-submit="`+draftID+`"`, "btn btn-primary btn-md", `aria-describedby="publish-scope-note"`)
-	expectContains(t, body, ">下書き保存", "公開サーバーへ提出", `data-proxy-for="remote-submit-button"`,
+	expectContains(t, tagWithID(t, body, "save-button"), `name="action" value="draft"`)
+	expectContains(t, body, "公開サーバーへ提出", `data-proxy-for="remote-submit-button"`,
 		"「公開サーバーへ提出」で送ると、公開サーバーの編集者が確かめてから公開します。", "仕上がりは「公開デザインで確認」で見られます。")
 	expectContains(t, tagWithID(t, body, "publish-scope-note"), `class="-mt-2 mb-4 text-right text-xs text-neutral-500"`)
 
 	// 公開中の記事も、この PC への保存と「公開サーバーへ提出」だけを出す（「この PC で更新して確認公開」は出さない）。
 	pub := c.get("/admin/articles/" + pubID + "/edit").Body
 	expectContains(t, tagWithID(t, pub, "save-button"), `name="action" value="save"`)
-	expectContains(t, pub, ">この PC に保存", `data-remote-submit="`+pubID+`"`)
+	expectContains(t, pub, `data-remote-submit="`+pubID+`"`)
 	expectNotContains(t, pub, `id="publish-button"`, "確認公開")
 
 	// 新しい記事は「保存して提出」1回で、下書きとして保存してから提出する（remote_sync.js・editor.js の sorusCreateDraft）。

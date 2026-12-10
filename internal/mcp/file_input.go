@@ -55,7 +55,7 @@ func (s *Server) tryFileSlot(ctx context.Context) (context.Context, func(), bool
 
 // errFileBusy は受け取りの枠が空いていないときの案内。
 func errFileBusy() error {
-	return toolErrorf("いま別の画像・資料を受け取っています（同時に %d 件まで）。少し待ってからもう一度送ってください", maxFileCalls)
+	return toolErrKey("mcp_err_000", maxFileCalls)
 }
 
 // FileUpload は AI アプリから受け取ったファイル。Filename は利用者に見せる元のファイル名。
@@ -103,10 +103,10 @@ func readFile(ctx context.Context, args fileArgs, maxBytes int64, what string) (
 	filename := strings.TrimSpace(args.Filename)
 	switch {
 	case b64 != "" && rawURL != "":
-		return FileUpload{}, toolErrorf("data_base64 と url はどちらか一方だけを指定してください")
+		return FileUpload{}, toolErrKey("mcp_err_001")
 	case b64 != "":
 		if filename == "" {
-			return FileUpload{}, toolErrorf("data_base64 で送るときは filename（拡張子を含むファイル名）を指定してください")
+			return FileUpload{}, toolErrKey("mcp_err_002")
 		}
 		data, err := decodeBase64(b64, maxBytes, what)
 		if err != nil {
@@ -123,11 +123,11 @@ func readFile(ctx context.Context, args fileArgs, maxBytes int64, what string) (
 		}
 		return FileUpload{Filename: filename, Data: data}, nil
 	}
-	return FileUpload{}, toolErrorf("%sの中身を data_base64（Base64）か url（https の URL）で指定してください", what)
+	return FileUpload{}, toolErrKey("mcp_err_003", what)
 }
 
 func errTooLarge(what string, maxBytes int64) error {
-	return toolErrorf("%sのサイズが大きすぎます（%s まで。管理画面のアップロードと同じ上限です）", what, formatMB(maxBytes))
+	return toolErrKey("mcp_err_004", what, formatMB(maxBytes))
 }
 
 // decodeBase64 は Base64（data: URL の形や、空白・タブ・改行を含んでもよい）を読む。上限を超える長さは読む前に断る。
@@ -148,7 +148,7 @@ func decodeBase64(s string, maxBytes int64, what string) ([]byte, error) {
 		return nil, errTooLarge(what, maxBytes)
 	}
 	if n == 0 {
-		return nil, toolErrorf("%sの中身が空です", what)
+		return nil, toolErrKey("mcp_err_005", what)
 	}
 	enc := base64.StdEncoding
 	if last != '=' && n%4 != 0 {
@@ -166,14 +166,14 @@ func decodeBase64(s string, maxBytes int64, what string) ([]byte, error) {
 			break
 		}
 		if err != nil {
-			return nil, toolErrorf("data_base64 を Base64 として読めませんでした")
+			return nil, toolErrKey("mcp_err_006")
 		}
 	}
 	if int64(got) > maxBytes {
 		return nil, errTooLarge(what, maxBytes)
 	}
 	if got == 0 {
-		return nil, toolErrorf("%sの中身が空です", what)
+		return nil, toolErrKey("mcp_err_005", what)
 	}
 	return buf[:got:got], nil
 }
@@ -213,11 +213,11 @@ func checkFetchURL(u *url.URL, redirect bool) error {
 	switch {
 	case !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "":
 		if redirect {
-			return toolErrorf("%sが https ではないため取り込めません。https のまま届く URL を指定するか、data_base64 で送ってください", where)
+			return toolErrKey("mcp_err_007", where)
 		}
-		return toolErrorf("url には https:// で始まる URL を指定してください")
+		return toolErrKey("mcp_err_008")
 	case u.User != nil:
-		return toolErrorf("%sにユーザー名・パスワードを含めないでください", where)
+		return toolErrKey("mcp_err_009", where)
 	case checkFetchHost(u.Hostname()) != nil:
 		return errBlockedAddress()
 	}
@@ -229,7 +229,7 @@ func checkFetchURL(u *url.URL, redirect bool) error {
 func fetchFile(ctx context.Context, rawURL string, maxBytes int64, what string) ([]byte, string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, "", toolErrorf("url には https:// で始まる URL を指定してください")
+		return nil, "", toolErrKey("mcp_err_008")
 	}
 	if err := checkFetchURL(u, false); err != nil {
 		return nil, "", err
@@ -238,7 +238,7 @@ func fetchFile(ctx context.Context, rawURL string, maxBytes int64, what string) 
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, "", toolErrorf("url には https:// で始まる URL を指定してください")
+		return nil, "", toolErrKey("mcp_err_008")
 	}
 	req.Header.Set("User-Agent", "sorus-mcp/1.0")
 	client := *fetchClient()
@@ -264,24 +264,24 @@ func fetchFile(ctx context.Context, rawURL string, maxBytes int64, what string) 
 		if errors.Is(err, ai.ErrPrivateAddress) {
 			return nil, "", errBlockedAddress()
 		}
-		return nil, "", toolErrorf("url から%sを取り込めませんでした（接続できない・時間切れ）。URL を確かめるか、data_base64 で送ってください", what)
+		return nil, "", toolErrKey("mcp_err_010", what)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", toolErrorf("url から%sを取り込めませんでした（HTTP %d）。URL を確かめるか、data_base64 で送ってください", what, resp.StatusCode)
+		return nil, "", toolErrKey("mcp_err_011", what, resp.StatusCode)
 	}
 	if resp.ContentLength > maxBytes {
 		return nil, "", errTooLarge(what, maxBytes)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, "", toolErrorf("url から%sを取り込めませんでした（読み込みが途中で止まりました）", what)
+		return nil, "", toolErrKey("mcp_err_012", what)
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, "", errTooLarge(what, maxBytes)
 	}
 	if len(data) == 0 {
-		return nil, "", toolErrorf("url の%sの中身が空です", what)
+		return nil, "", toolErrKey("mcp_err_013", what)
 	}
 	// リダイレクトされても、利用者が指定した URL のファイル名を使う。
 	name := path.Base(u.Path)
@@ -295,6 +295,5 @@ func fetchFile(ctx context.Context, rawURL string, maxBytes int64, what string) 
 }
 
 func errBlockedAddress() error {
-	return toolErrorf("この url からは取り込めません（社内・ローカルなど、インターネットに公開されていないアドレスは安全のため使えません）。" +
-		"インターネットに公開された URL を指定するか、data_base64 で送ってください")
+	return toolErrKey("mcp_err_014")
 }

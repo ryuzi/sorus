@@ -38,7 +38,7 @@ var jst = time.FixedZone("JST", 9*60*60)
 
 func publisherOnly(user *auth.User, message string) error {
 	if user == nil || !user.HasRole(auth.RoleEditor, auth.RoleAdmin) {
-		return toolErrorf("%s", message)
+		return toolErrKey("mcp_err_086", message)
 	}
 	return nil
 }
@@ -53,11 +53,11 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 	}
 	args.ArticleID = strings.TrimSpace(args.ArticleID)
 	if args.ArticleID == "" {
-		return nil, toolErrorf("article_id を指定してください")
+		return nil, toolErrKey("mcp_err_018")
 	}
 	comment := strings.TrimSpace(normalizeNewlines(args.Comment))
 	if utf8.RuneCountInString(comment) > maxNoteRunes {
-		return nil, toolErrorf("comment は%d文字以内で指定してください", maxNoteRunes)
+		return nil, toolErrKey("mcp_err_087", maxNoteRunes)
 	}
 	now := s.now().UTC()
 	var at time.Time
@@ -67,7 +67,7 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 	} else {
 		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(args.PublishAt))
 		if err != nil {
-			return nil, toolErrorf("publish_at は RFC3339 形式で指定してください")
+			return nil, toolErrKey("mcp_err_088")
 		}
 		at = parsed.UTC()
 	}
@@ -83,13 +83,13 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 	}
 	reserved = strings.TrimSpace(args.PublishAt) != ""
 	if reserved && at.Before(now.Add(minScheduleLead)) {
-		return nil, toolErrorf("予約公開日時には現在から1分以上先の日時を指定してください")
+		return nil, toolErrKey("mcp_err_089")
 	}
 	if reserved && a.PublishedAt != nil && !a.PublishedAt.After(now) {
-		return nil, toolErrorf("一度公開した記事は予約公開に変更できません")
+		return nil, toolErrKey("mcp_err_090")
 	}
 	if a.Kind == article.KindPage && s.articles.IsReservedPageSlug(a.Slug) {
-		return nil, toolErrorf("予約語のスラッグを持つページは公開できません")
+		return nil, toolErrKey("mcp_err_091")
 	}
 	release, err := s.lockForWrite(ctx, user, a.ID)
 	if err != nil {
@@ -112,7 +112,7 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 	if n, err := res.RowsAffected(); err != nil {
 		return nil, fmt.Errorf("approve article: %w", err)
 	} else if n == 0 {
-		return nil, toolErrorf("記事の状態が変わったため承認できませんでした。現在の状態を確認してください")
+		return nil, toolErrKey("mcp_err_092")
 	}
 	if updated, err := s.articles.GetByID(a.ID); err == nil {
 		s.snapshot(ctx, updated, user, "承認して公開")
@@ -166,10 +166,10 @@ func (s *Server) toolPublishSite(ctx context.Context, user *auth.User, raw json.
 		waitSeconds = *args.WaitSeconds
 	}
 	if waitSeconds < 0 || waitSeconds > 30 {
-		return nil, toolErrorf("wait_seconds は 0〜30 の範囲で指定してください")
+		return nil, toolErrKey("mcp_err_093")
 	}
 	if s.cfg.PublishSite == nil {
-		return nil, toolErrorf("公開サイトの反映機能を利用できません")
+		return nil, toolErrKey("mcp_err_094")
 	}
 	return s.cfg.PublishSite(ctx, purge, time.Duration(waitSeconds)*time.Second)
 }
@@ -179,7 +179,7 @@ func (s *Server) toolGetPublishStatus(_ context.Context, user *auth.User, _ json
 		return nil, err
 	}
 	if s.cfg.GetPublishStatus == nil {
-		return nil, toolErrorf("公開サイトの反映状態を確認できません")
+		return nil, toolErrKey("mcp_err_095")
 	}
 	return s.cfg.GetPublishStatus(), nil
 }
@@ -189,7 +189,7 @@ func (s *Server) toolCheckPublishHealth(ctx context.Context, user *auth.User, _ 
 		return nil, err
 	}
 	if s.cfg.CheckPublishHealth == nil {
-		return nil, toolErrorf("公開サイトの健全性診断を利用できません")
+		return nil, toolErrKey("mcp_err_096")
 	}
 	return s.cfg.CheckPublishHealth(ctx), nil
 }
@@ -234,7 +234,7 @@ var (
 func (s *Server) autonomousArticle(user *auth.User, args *autonomousArticleArgs) error {
 	if strings.TrimSpace(args.ArticleID) == "" {
 		if args.Title == "" && args.ContentMarkdown == "" {
-			return toolErrorf("article_id または title/content_markdown を指定してください")
+			return toolErrKey("mcp_err_097")
 		}
 		return nil
 	}
@@ -430,7 +430,7 @@ func (s *Server) toolSuggestTaxonomy(ctx context.Context, user *auth.User, raw j
 			return nil, err
 		}
 	} else if strings.TrimSpace(args.Title) == "" && strings.TrimSpace(args.ContentMarkdown) == "" {
-		return nil, toolErrorf("article_id または title/content_markdown を指定してください")
+		return nil, toolErrKey("mcp_err_097")
 	}
 	keywords := extractKeywords(args.Title+" "+args.ContentMarkdown, 8)
 	var cats []taxonomyCategory

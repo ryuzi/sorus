@@ -42,7 +42,7 @@ func (s *Server) handleAIAcademic(c echo.Context) error {
 	switch strings.TrimSpace(c.FormValue("action")) {
 	case ai.ActionSimplify, ai.ActionAbstract, ai.ActionTranslate, ai.ActionStyleCheck:
 	default:
-		return echo.NewHTTPError(http.StatusBadRequest, "推敲の操作を選択してください")
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("ai_err_select_action"))
 	}
 	return s.handlePhase7AI(c, func(ctx context.Context, p ai.Provider, text string) (phase7AIResponse, error) {
 		assistant, ok := p.(ai.AcademicAssistant)
@@ -81,7 +81,7 @@ func (s *Server) handleAIAcademic(c echo.Context) error {
 		case ai.ActionStyleCheck:
 			res.ProofreadResult, err = assistant.StyleCheck(ctx, text, c.FormValue("style_guide"))
 		default:
-			return phase7AIResponse{}, echo.NewHTTPError(http.StatusBadRequest, "推敲の操作を選択してください")
+			return phase7AIResponse{}, echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("ai_err_select_action"))
 		}
 		if res.ProofreadResult != nil {
 			res.DiffHTML = ai.RenderDiffHTML(res.Diffs)
@@ -103,17 +103,17 @@ func (s *Server) handlePhase7AI(c echo.Context, run func(context.Context, ai.Pro
 	}
 	text := normalizeNewlines(c.FormValue("text"))
 	if strings.TrimSpace(text) == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "本文を入力してから実行してください")
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("ai_err_enter_text"))
 	}
 	if utf8.RuneCountInString(text) > maxAITextRunes {
-		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "本文が長すぎます（2万字まで）")
+		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, newLocalizedError("ai_err_text_too_long"))
 	}
 	ctx := c.Request().Context()
 	if strings.EqualFold(c.FormValue("use_rag"), "true") {
 		chunks, err := ai.RetrieveRAGContext(ctx, s.ragService.Load(), text, c.FormValue("article_id"))
 		if err != nil {
 			c.Logger().Warnf("rag: retrieve context: %v", err)
-			return echo.NewHTTPError(http.StatusBadGateway, "過去記事の検索に失敗しました。時間をおいて再試行してください")
+			return echo.NewHTTPError(http.StatusBadGateway, newLocalizedError("ai_err_rag_failed"))
 		}
 		ctx = ai.WithRAGContext(ctx, chunks)
 	}
