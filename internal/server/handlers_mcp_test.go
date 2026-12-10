@@ -51,6 +51,7 @@ func (e *testEnv) mcpCall(token, method string, params any) (*http.Response, map
 }
 
 func TestMCPTokenLifecycle(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, nil)
 	writer := env.loggedIn(studentA)
 
@@ -145,6 +146,7 @@ func TestMCPTokenLifecycle(t *testing.T) {
 }
 
 func TestMCPTokenValidationAndPermissions(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writerA := env.loggedIn(studentA)
 	writerB := env.loggedIn(studentB)

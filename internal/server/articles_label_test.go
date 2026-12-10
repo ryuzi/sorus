@@ -15,6 +15,7 @@ import (
 // articlesLabels は site_menu の articles 項目の表示名から一覧・戻る・すべてへの文言を作り、
 // 表示名が無ければ「記事一覧」・"Articles" にし、「一覧」を重ねない。
 func TestArticlesLabels(t *testing.T) {
+	t.Parallel()
 	menu := func(items ...MenuItem) SiteStructure { return SiteStructure{Menu: items} }
 	beyondMax := SiteStructure{}
 	for i := 0; i < maxMenuItems; i++ {
@@ -91,6 +92,7 @@ func newArticlesLabelEnv(t *testing.T) *testEnv {
 // site_menu の articles 項目の表示名（「ニュース」・"News"）が、/articles のタイトル・見出し・パンくず、
 // 記事ページの戻るリンク、トップの一覧へのリンクに通る。
 func TestPublicArticlesLabelFromSiteMenu(t *testing.T) {
+	t.Parallel()
 	env := newArticlesLabelEnv(t)
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{
 		Menu:      []MenuItem{{Type: MenuItemArticles, Label: "ニュース", LabelEn: "News"}},
@@ -134,6 +136,7 @@ func TestPublicArticlesLabelFromSiteMenu(t *testing.T) {
 
 // site_menu に articles 項目が無い・表示名が空なら「記事一覧」・"Articles" に戻り、「記事一覧一覧」とは出さない。
 func TestPublicArticlesLabelFallback(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		menu []MenuItem

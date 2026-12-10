@@ -58,6 +58,7 @@ func (e *testEnv) rawRequest(method, path, contentType, body string, header map[
 
 // SORUS_AI の off・false・0（大文字・小文字・前後の空白は問わない）だけが強制 OFF。それ以外（未設定を含む）は強制しない。
 func TestAIEnvForcedOffValue(t *testing.T) {
+	t.Parallel()
 	for _, v := range []string{"off", "OFF", "Off", "false", "FALSE", "0", " off "} {
 		if !aiEnvForcedOffValue(v) {
 			t.Errorf("SORUS_AI=%q should force AI off", v)
@@ -347,7 +348,7 @@ func TestAIDisabledStopsEmbeddingsAndKeepsStoredOnes(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	}))
-	t.Cleanup(api.Close)
+	onCleanup(t, api.Close)
 
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	emb, err := rag.NewEmbedder(rag.EmbedderConfig{Kind: rag.KindOpenAI, APIKey: "test-key", Model: "test-embed", BaseURL: api.URL})

@@ -2,11 +2,9 @@ package server
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -157,25 +155,12 @@ func newDesktopEnvLogging(t *testing.T, logs *lockedBuffer) *testEnv {
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	onCleanup(t, func() { db.Close() })
 	if err := database.Migrate(db); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	s, err := New(Config{DB: db, UploadDir: filepath.Join(dir, "uploads"), AttachmentDir: filepath.Join(dir, "attachments"),
-		Desktop: true, DisableScheduler: true, LogOutput: logs})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	srv := httptest.NewServer(s.Handler())
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := s.Shutdown(ctx); err != nil {
-			t.Errorf("Shutdown: %v", err)
-		}
-	})
-	return &testEnv{t: t, db: db, srv: srv, server: s, uploadDir: filepath.Join(dir, "uploads"), attachmentDir: filepath.Join(dir, "attachments")}
+	return serveTestEnv(t, Config{DB: db, UploadDir: filepath.Join(dir, "uploads"), AttachmentDir: filepath.Join(dir, "attachments"),
+		Desktop: true, LogOutput: logs}, envOptions{noScheduler: true})
 }
 
 // デスクトップモードは自分の PC の中だけで使うため、アクセスログを書かない。
@@ -339,6 +324,7 @@ func TestPreviewTokenRoutesAreDesktopOnly(t *testing.T) {
 }
 
 func TestPreviewTokenStore(t *testing.T) {
+	t.Parallel()
 	var st previewTokenStore
 	now := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 	a, err := st.issue("article-a", now)
@@ -388,6 +374,7 @@ func TestPreviewTokenStore(t *testing.T) {
 }
 
 func TestDesktopPreviewOrigin(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ scheme, host, want string }{
 		{"http", "127.0.0.1:8780", "http://127.0.0.1:8780"},
 		{"http", "localhost:8780", "http://localhost:8780"},

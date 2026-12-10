@@ -101,6 +101,7 @@ func newMultilingualExportEnv(t *testing.T) *testEnv {
 // 多言語のサイトを書き出したとき、どのページのリンク（ナビゲーションのカテゴリ・言語の切り替え・hreflang・記事の一覧の
 // 絞り込み）も書き出したファイルを指し、カテゴリページはその言語の公開記事があるものだけを書き出す。
 func TestServerExport_MultilingualLinksResolve(t *testing.T) {
+	t.Parallel()
 	env := newMultilingualExportEnv(t)
 	outDir := filepath.Join(t.TempDir(), "dist")
 	rep, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir})
@@ -148,6 +149,7 @@ func TestServerExport_MultilingualLinksResolve(t *testing.T) {
 // カテゴリページの言語の切り替えと hreflang は、そのカテゴリにその言語の公開記事があるときだけ相手の言語のページを指す
 // （静的エクスポートが書き出すカテゴリページと同じ条件）。ナビゲーションのカテゴリも表示言語の公開記事があるものだけ。
 func TestPublicCategoryLanguageAlternatesFollowPosts(t *testing.T) {
+	t.Parallel()
 	env := newMultilingualExportEnv(t)
 	c := env.newClient()
 
@@ -180,6 +182,7 @@ func TestPublicCategoryLanguageAlternatesFollowPosts(t *testing.T) {
 // トップの固定ページと同じ翻訳グループに英語の「記事」があっても、英語のトップは固定ページの英語版が無いものとして
 // 新着記事を出し、静的エクスポートは英語のトップのページ送り（/en/page/N）を転送（302）なしに書き出せる。
 func TestServerExport_EnglishFrontIgnoresPostInFrontGroup(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL, SiteName: "トップの書き出し"}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedPage(t, db, article.Article{Title: "ようこそ", Slug: "welcome", Lang: "ja", TranslationGroupID: "g-front",
@@ -216,6 +219,7 @@ func TestServerExport_EnglishFrontIgnoresPostInFrontGroup(t *testing.T) {
 // 書き出しの途中で公開日時を迎えた予約投稿は、書き出しを始めた時刻で決めたとおり、どのページにも載せない
 // （一覧だけに載って、書き出していない記事ページへのリンクにならない）。
 func TestServerExport_UsesStartTimeForAllPages(t *testing.T) {
+	t.Parallel()
 	start := time.Now().UTC().Truncate(time.Second)
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL, SiteName: "時刻の書き出し"}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
@@ -229,7 +233,7 @@ func TestServerExport_UsesStartTimeForAllPages(t *testing.T) {
 	// 書き出しを始めた時刻を start に決め、サーバーの時計は予約投稿の公開日時を過ぎた時刻にする（書き出しの途中で
 	// 公開日時を迎えた状態）。書き出しを始めた時刻ではなく、その時々の時計で記事を選ぶページがあれば、予約投稿が載る。
 	env.server.setNow(func() time.Time { return start.Add(time.Hour) })
-	t.Cleanup(func() { env.server.setNow(nil) })
+	onCleanup(t, func() { env.server.setNow(nil) })
 
 	outDir := filepath.Join(t.TempDir(), "dist")
 	ctx := context.WithValue(context.Background(), exportNowKey{}, start)
@@ -267,6 +271,7 @@ func TestServerExport_UsesStartTimeForAllPages(t *testing.T) {
 // 静的ホスティング向けの _headers は、公開サーバーと同じく、カスタムテーマのファイルとアップロードした画像を直接
 // 開いたときに sandbox の CSP を付ける。
 func TestServerExport_HeadersSandboxAssets(t *testing.T) {
+	t.Parallel()
 	env := newPagedExportEnv(t, testBaseURL)
 	outDir := filepath.Join(t.TempDir(), "dist")
 	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir}); err != nil {
@@ -286,6 +291,7 @@ func TestServerExport_HeadersSandboxAssets(t *testing.T) {
 // publicCategoriesByLang）、言語の候補（hreflang）もある言語のカテゴリページだけを指す。書き出したサイトマップの
 // URL は、どれも書き出したファイルで開ける。多言語対応が OFF なら英語のカテゴリページを載せない。
 func TestSitemapCategoryPagesMatchExport(t *testing.T) {
+	t.Parallel()
 	env := newMultilingualExportEnv(t)
 	outDir := filepath.Join(t.TempDir(), "dist")
 	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir}); err != nil {

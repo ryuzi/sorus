@@ -27,10 +27,10 @@ func newFakeCloudflareAPI(t *testing.T) *fakeCloudflareAPI {
 	t.Helper()
 	f := &fakeCloudflareAPI{live: map[string]bool{}, deployments: map[string]int{}}
 	srv := httptest.NewServer(f)
-	t.Cleanup(srv.Close)
+	onCleanup(t, srv.Close)
 	old := publishCloudflareAPI
 	publishCloudflareAPI = srv.URL
-	t.Cleanup(func() { publishCloudflareAPI = old })
+	onCleanup(t, func() { publishCloudflareAPI = old })
 	return f
 }
 
@@ -178,6 +178,7 @@ func TestPublishCloudflareKeepsConfiguredCustomDomain(t *testing.T) {
 }
 
 func TestPublishReplaceSiteAdminOnly(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, u := range []testUser{studentA, chief} {
 		if res := env.loggedIn(u).postJSONAccept("/admin/publish/replace-site"); res.StatusCode != http.StatusForbidden {

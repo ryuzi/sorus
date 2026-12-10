@@ -40,6 +40,7 @@ func autoBackups(t *testing.T, folder string) []string {
 }
 
 func TestDesktopAutoBackupChooseFolderAndRun(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	env.writeUpload("2026/10/photo.webp", "photo")
@@ -101,6 +102,7 @@ func TestDesktopAutoBackupChooseFolderAndRun(t *testing.T) {
 }
 
 func TestDesktopAutoBackupUsesSiteKey(t *testing.T) {
+	t.Parallel()
 	folder := filepath.Join(t.TempDir(), "OneDrive", backup.FolderName)
 	runForSite := func(key string) {
 		t.Helper()
@@ -139,6 +141,7 @@ func TestDesktopAutoBackupUsesSiteKey(t *testing.T) {
 }
 
 func TestDesktopAutoBackupFailureIsShownPlainly(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	folder := filepath.Join(t.TempDir(), "Dropbox", backup.FolderName)
@@ -159,6 +162,7 @@ func TestDesktopAutoBackupFailureIsShownPlainly(t *testing.T) {
 }
 
 func TestAutoBackupIsDesktopOnly(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	expectStatus(t, c.get(backupStatusPath), http.StatusNotFound)
@@ -173,6 +177,7 @@ func TestAutoBackupIsDesktopOnly(t *testing.T) {
 }
 
 func TestBackupDownloadIncludesAttachments(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.writeAttachment("ab/paper.pdf", "%PDF paper")
 	zipPath := env.loggedIn(admin).downloadBackup()
@@ -224,6 +229,7 @@ func movingBackup(t *testing.T) []byte {
 }
 
 func TestSetupRestoreStartsFromBackup(t *testing.T) {
+	t.Parallel()
 	data := movingBackup(t)
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
@@ -258,6 +264,7 @@ func TestSetupRestoreStartsFromBackup(t *testing.T) {
 }
 
 func TestSetupRestoreRefusedAfterSetup(t *testing.T) {
+	t.Parallel()
 	data := movingBackup(t)
 	env, _ := newDesktopEnv(t)
 	env.completeSetup()
@@ -275,6 +282,7 @@ func TestSetupRestoreRefusedAfterSetup(t *testing.T) {
 }
 
 func TestSetupRestoreRequiresCSRFHeaderAndValidArchive(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
 	c.setupCSRF()
@@ -293,6 +301,7 @@ func TestSetupRestoreRequiresCSRFHeaderAndValidArchive(t *testing.T) {
 }
 
 func TestSetupRestoreNotFoundInServerMode(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) {
 		if _, err := db.Exec(`DELETE FROM users`); err != nil {
 			t.Fatal(err)
@@ -303,6 +312,7 @@ func TestSetupRestoreNotFoundInServerMode(t *testing.T) {
 }
 
 func TestSetupRestoreNotFoundForServerAdmin(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	expectStatus(t, env.loggedIn(admin).postRestoreTo(setupRestorePath, []byte("x")), http.StatusNotFound)
 }

@@ -190,6 +190,7 @@ func publishRequest(id string) SyncRequest {
 func strPtr(s string) *string { return &s }
 
 func TestSyncUnpublishArticle(t *testing.T) {
+	t.Parallel()
 	e := newSyncEnv(t)
 	id := seedArticle(t, e.db, article.Article{Title: "取り下げ", Slug: "unpublish-sync", Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
 	request := SyncRequest{Action: SyncActionUnpublishArticle, ArticleID: id}
@@ -221,7 +222,7 @@ func TestSyncUnpublishArticle(t *testing.T) {
 		if _, err := e.server.locker.Acquire(context.Background(), lockedID, studentB.ID); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = e.server.locker.Release(context.Background(), lockedID, studentB.ID) })
+		onCleanup(t, func() { _ = e.server.locker.Release(context.Background(), lockedID, studentB.ID) })
 		rec := e.call(e.token("editor5", auth.RoleEditor), e.latest(SyncRequest{Action: SyncActionUnpublishArticle, ArticleID: lockedID}))
 		expectSyncStatus(t, rec, http.StatusConflict)
 		if st := e.mustGetArticle(lockedID).Status; st != article.StatusPublished {
@@ -232,6 +233,7 @@ func TestSyncUnpublishArticle(t *testing.T) {
 }
 
 func TestSyncUnpublishClearsScheduledPublishedAt(t *testing.T) {
+	t.Parallel()
 	e := newSyncEnv(t)
 	future := time.Now().UTC().Add(time.Hour)
 	id := seedArticle(t, e.db, article.Article{Title: "予約取り下げ", Slug: "unpublish-scheduled", Status: article.StatusPublished, PublishedAt: &future})
@@ -296,6 +298,7 @@ func (e *syncEnv) uploadedFiles() []string {
 }
 
 func TestNewSyncAPIPath(t *testing.T) {
+	t.Parallel()
 	pattern := regexp.MustCompile(`^/api/sync-[0-9a-f]{32}$`)
 	seen := map[string]bool{}
 	for range 20 {
@@ -314,6 +317,7 @@ func TestNewSyncAPIPath(t *testing.T) {
 }
 
 func TestNormalizeSyncAPIPath(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"/api/sync":                            "/api/sync",
 		"/api/sync-0123456789abcdef":           "/api/sync-0123456789abcdef",
@@ -346,17 +350,17 @@ func TestNormalizeSyncAPIPath(t *testing.T) {
 }
 
 func TestNewValidatesSyncAPIPath(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
-	newServer := func(p string) (*Server, error) {
+	newWithPath := func(p string) (*Server, error) {
 		pub, _, err := auth.GenerateKeyPair()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return New(Config{DB: env.db, UploadDir: t.TempDir(), AttachmentDir: t.TempDir(), DisableScheduler: true,
-			SyncPublicKey: pub, SyncAPIPath: p})
+		return New(Config{DB: env.db, UploadDir: t.TempDir(), AttachmentDir: t.TempDir(), SyncPublicKey: pub, SyncAPIPath: p})
 	}
 	for in, want := range map[string]string{"": DefaultSyncAPIPath, " api/sync-abc/ ": "/api/sync-abc"} {
-		srv, err := newServer(in)
+		srv, err := newWithPath(in)
 		if err != nil {
 			t.Fatalf("New(SyncAPIPath=%q): %v", in, err)
 		}
@@ -366,7 +370,7 @@ func TestNewValidatesSyncAPIPath(t *testing.T) {
 		srv.Shutdown(context.Background())
 	}
 	for _, in := range []string{"/admin/sync", "/api/:id", "/api/../sync"} {
-		if _, err := newServer(in); !errors.Is(err, ErrInvalidSyncAPIPath) {
+		if _, err := newWithPath(in); !errors.Is(err, ErrInvalidSyncAPIPath) {
 			t.Errorf("New(SyncAPIPath=%q) err = %v, want ErrInvalidSyncAPIPath", in, err)
 		}
 	}
@@ -375,6 +379,7 @@ func TestNewValidatesSyncAPIPath(t *testing.T) {
 // 秘匿パスを設定すると、同期 API はそのパスだけで応じ、固定の /api/sync は存在しないパスと同じ 404 になる。
 // 正しいトークンを付けても固定のパスでは受け付けず、トークンが無くても 401 ではなく 404 を返して API の存在を悟らせない。
 func TestSyncAPISecretPath(t *testing.T) {
+	t.Parallel()
 	for name, publicOnly := range map[string]bool{"normal": false, "public-only": true} {
 		t.Run(name, func(t *testing.T) {
 			secret := newSecretSyncAPIPath(t)
@@ -418,6 +423,7 @@ func TestSyncAPISecretPath(t *testing.T) {
 // 同期 API のパスは公開ページ用のキャッシュ（Cache-Control: s-maxage・ETag）の対象にしない。
 // /api の外に置いた秘匿パスでも、CDN に応答を残させない。
 func TestSyncAPIPathIsNotCached(t *testing.T) {
+	t.Parallel()
 	const secret = "/hidden-sync-0123456789abcdef"
 	for _, p := range []string{secret, secret + "/x", DefaultSyncAPIPath, "/api/sync-0123"} {
 		if isPublicHTMLCachePath(p, secret) {
@@ -444,6 +450,7 @@ func TestSyncAPIPathIsNotCached(t *testing.T) {
 }
 
 func TestSyncAPIRegisterRejectsInvalidKey(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if err := env.server.RegisterSyncAPI(ed25519.PublicKey("short")); err == nil {
 		t.Fatal("RegisterSyncAPI accepted a malformed public key")
@@ -451,6 +458,7 @@ func TestSyncAPIRegisterRejectsInvalidKey(t *testing.T) {
 }
 
 func TestSyncAPIAuthentication(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	_, otherPriv, err := auth.GenerateKeyPair()
 	if err != nil {
@@ -511,6 +519,7 @@ func TestSyncAPIAuthentication(t *testing.T) {
 }
 
 func TestSyncAPIPermissions(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	allowed := map[auth.Role]map[string]bool{
 		auth.RoleWriter: {SyncActionSubmitDraft: true},
@@ -559,6 +568,7 @@ func TestSyncAPIPermissions(t *testing.T) {
 }
 
 func TestSyncAPIRequestValidation(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	admin := env.token("chief-admin", auth.RoleAdmin)
 	draftID := seedArticle(t, env.db, article.Article{Title: "下書き", Status: article.StatusDraft})
@@ -623,6 +633,7 @@ func TestSyncAPIRequestValidation(t *testing.T) {
 }
 
 func TestSyncAPISubmitDraft(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	catID := seedCategory(t, env.db, "研究", "research", "")
 	writer := env.token("tanaka", auth.RoleWriter)
@@ -716,7 +727,7 @@ func TestSyncAPISubmitDraft(t *testing.T) {
 		if _, err := env.server.locker.Acquire(context.Background(), id, chief.ID); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = env.server.locker.Release(context.Background(), id, chief.ID) })
+		onCleanup(t, func() { _ = env.server.locker.Release(context.Background(), id, chief.ID) })
 		rec := env.call(writer, submitRequest(SyncArticle{ID: id, Title: "編集中に提出"}))
 		expectSyncStatus(t, rec, http.StatusConflict)
 		if !strings.Contains(syncErrorMessage(t, rec), chief.DisplayName) {
@@ -762,6 +773,7 @@ func TestSyncAPISubmitDraft(t *testing.T) {
 // 複数の執筆者が同じ新しい記事 ID で同時に提出しても、作成できるのは最初の1件だけで、
 // 後から来た提出が存在確認と保存の間に作成された記事を作成で上書きしない（作成済みの記事への提出は更新になる）。
 func TestSyncAPISubmitDraftConcurrentSameNewID(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	const id = "fedcba9876543210fedcba9876543210"
 	const writers = 8
@@ -825,6 +837,7 @@ func TestSyncAPISubmitDraftConcurrentSameNewID(t *testing.T) {
 }
 
 func TestSyncAPISubmitDraftImages(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	writer := env.token("tanaka", auth.RoleWriter)
 	images := localImages(t, 64, 48)
@@ -933,6 +946,7 @@ func TestSyncAPISubmitDraftImages(t *testing.T) {
 }
 
 func TestSyncAPIFetchPending(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	editor := env.token("desk", auth.RoleEditor)
 
@@ -976,6 +990,7 @@ func TestSyncAPIFetchPending(t *testing.T) {
 }
 
 func TestSyncAPIPublishArticle(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	searchCount := func(q string) string {
 		t.Helper()
@@ -1044,6 +1059,7 @@ func TestSyncAPIPublishArticle(t *testing.T) {
 }
 
 func TestSyncAPISyncSettings(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
 
@@ -1135,6 +1151,7 @@ func TestSyncAPISyncSettings(t *testing.T) {
 // sync_settings の show_author（記事や一覧に執筆者名を表示する）は、管理画面のサイト基本設定と同じ形で保存し、
 // 公開サイトの表示（メモリ上の設定）にもすぐ反映する。送らなければ変えない。
 func TestSyncAPISyncSettingsShowAuthor(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
 	show := true
@@ -1169,6 +1186,7 @@ func TestSyncAPISyncSettingsShowAuthor(t *testing.T) {
 // 同期 API は、1つの IP アドレスからの認証の失敗が続くと、期間が明けるまで正しいトークンの要求も 429 で断る。
 // ほかの IP アドレスからの要求は断らない。
 func TestSyncAPIRateLimitsAuthFailures(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	good := env.token("chief-admin", auth.RoleAdmin)
 	body := []byte(`{"action":"fetch_pending"}`)
@@ -1195,6 +1213,7 @@ func TestSyncAPIRateLimitsAuthFailures(t *testing.T) {
 
 // syncRateLimiter は期間の中の回数だけを数え、期間が明けたら数え直す。
 func TestSyncRateLimiterWindow(t *testing.T) {
+	t.Parallel()
 	l := newSyncRateLimiter(2, time.Minute)
 	start := time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)
 	if l.hit("a", start) != 0 || l.hit("a", start.Add(time.Second)) != 0 {
@@ -1217,6 +1236,7 @@ func TestSyncRateLimiterWindow(t *testing.T) {
 // PC で「記事や一覧に執筆者名を表示する」を変えて「公開サーバーへ反映する」を押すと、公開サーバーにも保存され、
 // 公開サーバーの表示（メモリ上の設定）も切り替わる。
 func TestRemoteSettingsPushShowAuthor(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
 	adm := env.local.loggedIn(admin)
@@ -1249,6 +1269,7 @@ func TestRemoteSettingsPushShowAuthor(t *testing.T) {
 // 記事・固定ページのアイキャッチ画像の URL を公開サーバーに保存する。項目が無い（古いローカル CMS）更新では今の値を保ち、
 // 空文字なら外す。/ で始まるパスか http(s) の URL 以外は断る。
 func TestSyncAPIFeaturedImageURL(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	editor := env.token("desk", auth.RoleEditor)
 	const (

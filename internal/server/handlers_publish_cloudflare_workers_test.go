@@ -36,10 +36,10 @@ func newFakeWorkersAPI(t *testing.T) *fakeWorkersAPI {
 	t.Helper()
 	f := &fakeWorkersAPI{exists: map[string]bool{}, deployments: map[string]int{}, workersDev: map[string]bool{}}
 	srv := httptest.NewServer(f)
-	t.Cleanup(srv.Close)
+	onCleanup(t, srv.Close)
 	old := publishCloudflareAPI
 	publishCloudflareAPI = srv.URL
-	t.Cleanup(func() { publishCloudflareAPI = old })
+	onCleanup(t, func() { publishCloudflareAPI = old })
 	return f
 }
 
@@ -144,6 +144,7 @@ func saveWorkersDestination(t *testing.T, c *client, script string) {
 
 // 公開先の画面に Cloudflare Workers を選べる欄があり、保存すると API トークンを画面に出さずに残す。
 func TestPublishCloudflareWorkersSettings(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	page := c.get("/admin/publish").Body
@@ -219,6 +220,7 @@ func TestPublishCloudflareWorkersSettings(t *testing.T) {
 
 // Cloudflare Pages の設定があれば、Workers の欄にも同じアカウント ID を入れておく（トークンは引き継がない）。
 func TestPublishCloudflareWorkersPrefillsAccountFromPages(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	saveCloudflareDestination(t, c, "pages-site")

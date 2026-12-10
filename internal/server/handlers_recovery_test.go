@@ -150,6 +150,7 @@ func TestDesktopPasswordRecoveryThenLogin(t *testing.T) {
 // ログイン画面の ?username= は、ユーザー名に使える形式のときだけ欄に入れる。日本語入力のまま打った全角の
 // ユーザー名でもログインできる。
 func TestLoginPageUsernamePrefill(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 	expectContains(t, c.get("/admin/login?username=hanako").Body, `value="hanako"`)
@@ -173,7 +174,7 @@ func useRecoveryClock(t *testing.T, now *time.Time) {
 	t.Helper()
 	old := recoveryClock
 	recoveryClock = func() time.Time { return *now }
-	t.Cleanup(func() { recoveryClock = old })
+	onCleanup(t, func() { recoveryClock = old })
 }
 
 func TestDesktopPasswordRecoveryLocksAfterFiveWrongCodes(t *testing.T) {
@@ -228,6 +229,7 @@ func TestDesktopPasswordRecoveryLocksAfterFiveWrongCodes(t *testing.T) {
 
 // 間違えた回数はコードを作り直しても戻らない。作り直しながら4回ずつ試すことはできない。
 func TestRecoveryAttemptBudgetSurvivesReissue(t *testing.T) {
+	t.Parallel()
 	r := newRecoveryState(t.TempDir())
 	now := time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)
 	r.now = func() time.Time { return now }
@@ -294,6 +296,7 @@ func TestDesktopPasswordRecoveryWithSeveralUsers(t *testing.T) {
 }
 
 func TestPasswordRecoveryNotFoundInServerMode(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 	login := c.get("/admin/login").Body
@@ -307,6 +310,7 @@ func TestPasswordRecoveryNotFoundInServerMode(t *testing.T) {
 }
 
 func TestRecoveryCodeExpires(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	stale := filepath.Join(dir, RecoveryFileName)
 	if err := os.WriteFile(stale, []byte("1111-2222"), 0o600); err != nil {
@@ -359,6 +363,7 @@ func TestRecoveryCodeExpires(t *testing.T) {
 }
 
 func TestNormalizeRecoveryCode(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{"1234-5678": "12345678", " 1234 5678 ": "12345678", "１２３４－５６７８": "12345678", "abc": ""} {
 		if got := normalizeRecoveryCode(in); got != want {
 			t.Errorf("normalizeRecoveryCode(%q) = %q, want %q", in, got, want)

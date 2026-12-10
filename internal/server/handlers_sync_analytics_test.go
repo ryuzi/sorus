@@ -63,6 +63,7 @@ func seedReferrer(t *testing.T, env *testEnv, daysAgo int, host string, views in
 // analytics_report は編集者・管理者の招待だけが使える（ライターは 403、閲覧者のトークンはそもそも認められない）。
 // PC も同じ判定（syncPermissions）で、送る前に読めない招待かを確かめる。
 func TestSyncAnalyticsReportPermissions(t *testing.T) {
+	t.Parallel()
 	env, _ := newAnalyticsPublicServer(t)
 	for _, tc := range []struct {
 		role auth.Role
@@ -109,6 +110,7 @@ func TestSyncAnalyticsReportPermissions(t *testing.T) {
 
 // 期間は 1〜45 日に収める。省略（0）なら管理画面と同じ30日。Daily はちょうどその日数分。
 func TestSyncAnalyticsReportDays(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[int]int{-5: 1, 0: analyticsDays, 1: 1, 30: 30, 45: 45, 46: 45, 100000: 45} {
 		if got := syncAnalyticsDays(in); got != want {
 			t.Errorf("syncAnalyticsDays(%d) = %d, want %d", in, got, want)
@@ -127,6 +129,7 @@ func TestSyncAnalyticsReportDays(t *testing.T) {
 // 応答は管理画面に出す範囲（合計・推移・よく読まれているページ・流入元）と記事ごとの閲覧数だけ。記事には公開サーバーの
 // 記事 ID・スラッグ・公開 URL のパスを付ける。ゴミ箱の記事は外し、期間の外の閲覧は数えない。読み取りだけで何も変えない。
 func TestSyncAnalyticsReportShape(t *testing.T) {
+	t.Parallel()
 	env, ids := newAnalyticsPublicServer(t)
 	if err := env.server.saveSiteStructure(t.Context(), SiteStructure{FrontPage: "about"}); err != nil {
 		t.Fatal(err)
@@ -210,6 +213,7 @@ func TestSyncAnalyticsReportShape(t *testing.T) {
 }
 
 func TestSyncAnalyticsTopPagesExcludeNonPublicBeforeRanking(t *testing.T) {
+	t.Parallel()
 	env, ids := newAnalyticsPublicServer(t)
 	for i := range analytics.TopLimit {
 		slug := fmt.Sprintf("deleted-%d", i)
@@ -230,6 +234,7 @@ func TestSyncAnalyticsTopPagesExcludeNonPublicBeforeRanking(t *testing.T) {
 }
 
 func TestSyncAnalyticsSnapshotDuringFlush(t *testing.T) {
+	t.Parallel()
 	now, advance := advancingClock(analyticsClockBase())
 	env, ids := newAnalyticsPublicServer(t)
 	env.setClockFunc(now)
@@ -285,7 +290,7 @@ func TestSyncAnalyticsReportHandlerUsesOneSnapshot(t *testing.T) {
 		}
 		wrote = true
 	}
-	t.Cleanup(func() { syncAnalyticsBetweenReads = prev })
+	onCleanup(t, func() { syncAnalyticsBetweenReads = prev })
 
 	res := decodeSync[SyncAnalyticsReportResponse](t, env.call(env.token("editor", auth.RoleEditor), SyncRequest{Action: SyncActionAnalyticsReport}))
 	if !wrote {
@@ -318,6 +323,7 @@ func TestSyncAnalyticsReportHandlerUsesOneSnapshot(t *testing.T) {
 // analytics_report は、集計に使った公開サーバーの日（サイトのタイムゾーン）の残り秒数を day_ends_in で返す（1秒未満は
 // 切り捨て。残りが1秒未満なら明示的な 0 = PC は覚えない）。日別の最後の日付はその日。
 func TestSyncAnalyticsReportDayEndsIn(t *testing.T) {
+	t.Parallel()
 	today := time.Now().In(jst)
 	for _, tc := range []struct {
 		at   time.Duration // 当日の 23:59:00 からの経過
@@ -390,6 +396,7 @@ func noMidnightNoon(t *testing.T) time.Time {
 // 26時間の日の始まりには、残り 26 時間（93,600 秒）を返す。午前0時が無い日の正午には、翌日の午前0時までの残り
 // （12 時間）を返す（日付の始まりが前日の 23 時に正規化されても、期限を過去にしない）。
 func TestSyncAnalyticsReportDayEndsInUnusualDays(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   time.Time
@@ -414,6 +421,7 @@ func TestSyncAnalyticsReportDayEndsInUnusualDays(t *testing.T) {
 
 // nextDayStart は、翌日の日付になる最初の時刻を返す。午前0時が無い日の翌日の始まりは、時計が飛ぶ切り替えの時刻。
 func TestNextDayStart(t *testing.T) {
+	t.Parallel()
 	troll := longDayStart(t)
 	if got := nextDayStart(troll.Year(), troll.Month(), troll.Day(), troll.Location()); got.Sub(troll) != 26*time.Hour {
 		t.Errorf("Troll: next day starts %v after the day start, want 26h", got.Sub(troll))

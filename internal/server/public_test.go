@@ -116,6 +116,7 @@ func metaContent(body, key string) string {
 }
 
 func TestPublicIndex(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	c := env.newClient()
 
@@ -157,6 +158,7 @@ func TestPublicIndex(t *testing.T) {
 }
 
 func TestPublicIndexPagination(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		for i := 1; i <= publicPerPage+3; i++ {
@@ -187,6 +189,7 @@ func TestPublicIndexPagination(t *testing.T) {
 }
 
 func TestPublicArticlesYearArchive(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		for i, year := range []int{2026, 2007, 2007, 2025} {
@@ -221,6 +224,7 @@ func TestPublicArticlesYearArchive(t *testing.T) {
 }
 
 func TestPublicArticleCardsRenderPlaceholderMedia(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	res := env.newClient().get("/articles")
 	expectStatus(t, res, http.StatusOK)
@@ -228,6 +232,7 @@ func TestPublicArticleCardsRenderPlaceholderMedia(t *testing.T) {
 }
 
 func TestPublicFrontCardsRenderPlaceholderMedia(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t)
 	// トップのページカードの画像は既定で出さないため、表示する設定にして確かめる。
 	env.setCardImageSetting(settingShowFrontCardImages, "true")
@@ -240,6 +245,7 @@ func TestPublicFrontCardsRenderPlaceholderMedia(t *testing.T) {
 }
 
 func TestPublicArticle(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	c := env.newClient()
 
@@ -331,6 +337,7 @@ func TestPublicArticle(t *testing.T) {
 }
 
 func TestPublicArticleFeaturedImage(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	editor := env.loggedIn(chief) // 公開できるのは編集者・管理者。
 	res := editor.upload("campus.png", pngBytes(t, 1000, 1000), "キャンパス")
@@ -378,6 +385,7 @@ func TestPublicArticleFeaturedImage(t *testing.T) {
 // 本文に写真が1枚でもあるときは、タイトル直下の .hero を出さず本文の配置に任せる（同じ写真が別の URL で上下に
 // 2回出たり、一覧用の小さなサムネイルが引き伸ばされたりしないようにする）。本文に画像の無い記事だけ .hero に出す。
 func TestPublicArticleHeroSkipsEyecatchInContent(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	c := env.newClient()
 	set := func(slug, featured, md string) {
@@ -423,6 +431,7 @@ func TestPublicArticleHeroSkipsEyecatchInContent(t *testing.T) {
 // 目次が出る（見出しが2つ以上の）記事でも、アイキャッチは本文の列の先頭に置き、目次の列まで全幅に広げない。
 // 本文の後ろ（添付ファイル・関連記事の前）には記事一覧へ戻る導線を出す。
 func TestPublicArticleHeroInProseColumnAndBackNav(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	if _, err := env.db.Exec(`UPDATE articles SET featured_image_url = '/uploads/live-photo.jpg',
 		content_markdown = ?, content_html = '' WHERE slug = 'keion-live'`, "## 当日\n\n満員だった。\n\n## 次回\n\n来月も開く。"); err != nil {
@@ -455,6 +464,7 @@ func TestPublicArticleHeroInProseColumnAndBackNav(t *testing.T) {
 
 // 記事末尾の関連記事は、候補が多くてもデスクトップの3列×1行に揃う3件（rag.DefaultRelatedLimit）に絞る。
 func TestPublicRelatedArticlesShowThree(t *testing.T) {
+	t.Parallel()
 	ids := map[string]string{}
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) {
 		cat := seedCategory(t, db, "研究", "research", "")
@@ -477,6 +487,7 @@ func TestPublicRelatedArticlesShowThree(t *testing.T) {
 
 // 固定ページはアイキャッチ（カード用のサムネイル）をタイトル上の .hero に出さない。図は本文の中で見切れずに見せる。
 func TestPublicPageOmitsHero(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	seedArticle(t, env.db, article.Article{
 		Title: "研究紹介", Slug: "research", Kind: article.KindPage,
@@ -497,6 +508,7 @@ func TestPublicPageOmitsHero(t *testing.T) {
 }
 
 func TestContentHasImage(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		content string
 		want    bool
@@ -519,6 +531,7 @@ func TestContentHasImage(t *testing.T) {
 }
 
 func TestEyecatchInContent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		src, content string
 		want         bool
@@ -544,6 +557,7 @@ func TestEyecatchInContent(t *testing.T) {
 }
 
 func TestPublicCategory(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	c := env.newClient()
 
@@ -570,6 +584,7 @@ func TestPublicCategory(t *testing.T) {
 }
 
 func TestPublicSearch(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	c := env.newClient()
 
@@ -617,6 +632,7 @@ func TestPublicSearch(t *testing.T) {
 
 // 管理画面での公開・下書き戻し・削除が、検索インデックスへ即時に反映される。
 func TestPublishingUpdatesSearchIndex(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	editor := env.loggedIn(chief) // 公開できるのは編集者・管理者。
 	reader := env.newClient()
@@ -660,6 +676,7 @@ func TestPublishingUpdatesSearchIndex(t *testing.T) {
 }
 
 func TestFeed(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	res := env.newClient().get("/feed.xml")
 	expectStatus(t, res, http.StatusOK)
@@ -712,6 +729,7 @@ func TestFeed(t *testing.T) {
 }
 
 func TestSitemapAndRobots(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	c := env.newClient()
 
@@ -752,6 +770,7 @@ func TestSitemapAndRobots(t *testing.T) {
 }
 
 func TestRedirectMiddleware(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) {
 		for _, r := range []struct {
 			from, to string

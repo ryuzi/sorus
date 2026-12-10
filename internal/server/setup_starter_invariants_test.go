@@ -4,6 +4,7 @@ import "testing"
 
 // 「はじめに」のスターターが直接 INSERT する固定ページも、lang を ja にし、translation_group_id を記事 id にする。
 func TestDesktopSetupStarterPagesSetLangAndTranslationGroup(t *testing.T) {
+	t.Parallel()
 	for _, starter := range []string{"docs", "site"} {
 		t.Run(starter, func(t *testing.T) {
 			env, _ := newDesktopEnv(t)

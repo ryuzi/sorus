@@ -13,6 +13,7 @@ import (
 // 記事に貼った画像）は変わらない。タグは管理画面で付ける。説明（alt・キャプション）は、タグが無く、公開中・予約中の記事に
 // 使われていない画像だけ MCP で変えられる。登録したばかりの画像は、記事に使うまで一覧やフォトギャラリーに出ないため、登録時の説明は付けられる。
 func TestMCPMediaChangesDoNotReachReaders(t *testing.T) {
+	t.Parallel()
 	future := time.Now().Add(48 * time.Hour)
 	env := galleryEnv(t, map[string]string{"album": "# アルバム\n\n:::gallery tag=\"album\"\n:::\n"}, "")
 	insertGalleryMedia(env, "album", 2, 1200, 1200)

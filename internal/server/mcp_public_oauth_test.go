@@ -117,6 +117,7 @@ func issueOAuthAccessToken(t *testing.T, store *mcp.OAuthStore, userID string) (
 }
 
 func TestNormalizeMCPAPIPath(t *testing.T) {
+	t.Parallel()
 	p, err := NewMCPAPIPath()
 	if err != nil {
 		t.Fatal(err)
@@ -143,6 +144,7 @@ func TestNormalizeMCPAPIPath(t *testing.T) {
 }
 
 func TestResolveMCPAPIPath(t *testing.T) {
+	t.Parallel()
 	if p, err := resolveMCPAPIPath("", false, DefaultSyncAPIPath); err != nil || p != mcp.DefaultBasePath {
 		t.Errorf("server mode default = %q, %v", p, err)
 	}
@@ -175,6 +177,7 @@ func TestResolveMCPAPIPath(t *testing.T) {
 }
 
 func TestProtectedResourceMetadataPathFor(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"": mcp.ProtectedResourceMetadataPath, "/api/mcp": mcp.ProtectedResourceMetadataPath, "/api/mcp/": mcp.ProtectedResourceMetadataPath,
 		"/api/mcp-abc": mcp.ProtectedResourceMetadataPath + "/api/mcp-abc",
@@ -189,6 +192,7 @@ func TestProtectedResourceMetadataPathFor(t *testing.T) {
 // メタデータ（秘匿パスを載せることになる）は存在しないページと同じ 404 で、401 の WWW-Authenticate だけが秘匿パス専用の
 // メタデータを案内する。
 func TestPublicOnlyMCPSecretPath(t *testing.T) {
+	t.Parallel()
 	env := newPublicMCPEnv(t)
 	secret := env.server.cfg.MCPAPIPath
 	origin := env.srv.URL
@@ -236,6 +240,7 @@ func toJSON(t *testing.T, v any) string {
 
 // サーバーモードでも MCP_API_PATH（Config.MCPAPIPath）でパスを変えられる。変えたら /api/mcp は 404。
 func TestServerModeCustomMCPPath(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{MCPAPIPath: "/api/mcp-lan"}, nil)
 	if res, _ := env.mcpCallAt(mcp.DefaultBasePath, "", "ping", map[string]any{}); res.StatusCode != http.StatusNotFound {
 		t.Errorf("POST /api/mcp: status %d, want 404", res.StatusCode)
@@ -255,6 +260,7 @@ func TestServerModeCustomMCPPath(t *testing.T) {
 // ユーザーとロールで AI アプリに許可する。発行したアクセストークンは秘匿パスの MCP サーバーで、招待のロールの権限で使え、
 // 招待を取り消すと使えなくなる。
 func TestPublicOnlyOAuthWithConfirmationCode(t *testing.T) {
+	t.Parallel()
 	env := newPublicMCPEnv(t)
 	secret := env.server.cfg.MCPAPIPath
 	writerTok := env.token("山田（外部ライター）", auth.RoleWriter)
@@ -374,6 +380,7 @@ func TestPublicOnlyOAuthWithConfirmationCode(t *testing.T) {
 
 // 確認コードを発行した後に招待を取り消したら、そのコードでは本人を確かめられない。
 func TestPublicOnlyOAuthCodeOfRevokedInvite(t *testing.T) {
+	t.Parallel()
 	env := newPublicMCPEnv(t)
 	writerTok := env.token("取り消される人", auth.RoleWriter)
 	lc := decodeSync[SyncMCPLoginCodeResponse](t, env.call(writerTok, SyncRequest{Action: SyncActionMCPIssueLoginCode}))
@@ -388,6 +395,7 @@ func TestPublicOnlyOAuthCodeOfRevokedInvite(t *testing.T) {
 // 同期 API の MCP 連携の操作: パス・URL と一覧の取得、API トークンの発行・失効、許可した連携の取り消し。一覧・失効・
 // 取り消しは自分の分だけ（admin の招待は全員の分）。
 func TestSyncMCPTokenManagement(t *testing.T) {
+	t.Parallel()
 	env := newPublicMCPEnv(t)
 	secret := env.server.cfg.MCPAPIPath
 	writerA := env.token("ライターA", auth.RoleWriter)
@@ -467,6 +475,7 @@ func TestSyncMCPTokenManagement(t *testing.T) {
 
 // PC の sorus の「MCP連携」から、接続中の公開サーバーの MCP の URL・API トークン・確認コードを扱える（ローカルの管理者だけ）。
 func TestRemoteMCPFromPC(t *testing.T) {
+	t.Parallel()
 	remote := newPublicMCPEnv(t)
 	env := &remoteEnv{local: newTestEnv(t), remote: remote}
 	adm := env.local.loggedIn(admin)
@@ -564,6 +573,7 @@ func TestRemoteMCPFromPC(t *testing.T) {
 // （mcp_tokens 画面を no-store で描画）で応え、JSON をそのまま見せない。JSON を期待する fetch は従来どおり
 // 201 の JSON を返す。
 func TestRemoteMCPTokenCreateHTMLFallback(t *testing.T) {
+	t.Parallel()
 	remote := newPublicMCPEnv(t)
 	env := &remoteEnv{local: newTestEnv(t), remote: remote}
 	adm := env.local.loggedIn(admin)
@@ -623,6 +633,7 @@ func TestRemoteMCPTokenCreateHTMLFallback(t *testing.T) {
 }
 
 func TestRemoteMCPFailureMessage(t *testing.T) {
+	t.Parallel()
 	// 公開サーバーの日本語の文言は、どちらの言語でも画面に出さない。結果コードから PC の言葉に訳す。
 	// 未対応の action の 400 も、通常のエラーとして止める。
 	denied := &remoteError{Status: http.StatusBadRequest, Code: remoteCodeInvalidRequest, Message: `未対応の action です: "mcp_info"`}
@@ -672,6 +683,7 @@ func TestRemoteMCPFailureMessage(t *testing.T) {
 // 閲覧制限を有効にした公開専用モードのサーバーでも、AI アプリのサーバーは閲覧用のパスワード無しで秘匿パスの MCP サーバーと
 // OAuth 2.1 のエンドポイントを使える。同意画面は本人を確かめる前にサイト名を出さない。
 func TestPublicOnlyMCPBehindSiteAccess(t *testing.T) {
+	t.Parallel()
 	const siteName = "準備中のメディア"
 	remote := newPublicOnlyTLSEnv(t, func(db *sqlx.DB) { setSettingForTest(t, db, "site_name", siteName) })
 	enableSiteAccess(t, remote, testBasicAuthUser, testBasicAuthPass)
@@ -703,6 +715,7 @@ func TestPublicOnlyMCPBehindSiteAccess(t *testing.T) {
 }
 
 func TestRateLimiter(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	l := newRateLimiter(2, time.Minute, nil)
 	l.now = func() time.Time { return now }
@@ -735,6 +748,7 @@ func TestRateLimiter(t *testing.T) {
 
 // OAuth 2.1 のクライアント登録・トークン・同意画面は回数を制限し、超えたら 429（Retry-After 付き）を返す。
 func TestOAuthEndpointsRateLimited(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.server.oauthLimits.register.setLimit(2)
 	env.registerOAuthClient("A", oauthTestRedirect)
@@ -763,6 +777,7 @@ func TestOAuthEndpointsRateLimited(t *testing.T) {
 
 // 確認コードの誤りが上限に達したら、区切りが変わるまで正しいコードでも受け付けない（総当たりの防止）。
 func TestPublicOnlyOAuthLoginCodeBruteForce(t *testing.T) {
+	t.Parallel()
 	env := newPublicMCPEnv(t)
 	env.server.oauthLimits.loginFail.setLimit(2)
 	clientID := env.registerOAuthClient("Claude", oauthTestRedirect)
@@ -788,6 +803,7 @@ func TestPublicOnlyOAuthLoginCodeBruteForce(t *testing.T) {
 }
 
 func TestOAuthLoginStore(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	l := newOAuthLoginStore()
 	l.now = func() time.Time { return now }
@@ -836,6 +852,7 @@ func TestOAuthLoginStore(t *testing.T) {
 
 // パスワードを変えたら、その人が OAuth 2.1 で許可した AI アプリの連携も取り消す（Task 1 の残件）。
 func TestPasswordChangeRevokesOAuthTokens(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	access, _ := issueOAuthAccessToken(t, env.server.oauth, studentA.ID)
 	other, _ := issueOAuthAccessToken(t, env.server.oauth, studentB.ID)
@@ -858,6 +875,7 @@ func TestPasswordChangeRevokesOAuthTokens(t *testing.T) {
 
 // 多言語対応の ON/OFF も公開サーバーへ反映し、公開サーバーの英語ページ（/en 以下）を PC の設定に揃える（Task 1 の残件）。
 func TestRemoteSettingsPushSendsMultilingual(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
 	adm := env.local.loggedIn(admin)
@@ -885,6 +903,7 @@ func TestRemoteSettingsPushSendsMultilingual(t *testing.T) {
 
 // sync_settings の multilingual_enabled だけを送っても反映でき、省略したら変えない。
 func TestSyncSettingsMultilingual(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	owner := env.token("owner", auth.RoleAdmin)
 	rec := env.call(owner, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{MultilingualEnabled: boolPtr(true)}})
@@ -908,6 +927,7 @@ func TestSyncSettingsMultilingual(t *testing.T) {
 
 // MCP の API トークンの誤りの案内は表示言語（英語）でも出す。
 func TestMCPTokenErrorsLocalized(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	writer.get("/admin/set-lang?lang=en")
@@ -923,6 +943,7 @@ func TestMCPTokenErrorsLocalized(t *testing.T) {
 // PC の「MCP連携」の公開サーバーの欄の API は、管理画面を英語で表示しているときはエラーも英語で返す
 // （admin_ux_and_desktop_polish_spec.md §1-4。Phase 2 の残課題）。日本語の表示では今までどおり日本語。
 func TestRemoteMCPErrorsFollowDisplayLanguage(t *testing.T) {
+	t.Parallel()
 	remote := newPublicMCPEnv(t)
 	env := &remoteEnv{local: newTestEnv(t), remote: remote}
 	ja := env.local.loggedIn(admin)
@@ -1000,6 +1021,7 @@ func TestRemoteMCPErrorsFollowDisplayLanguage(t *testing.T) {
 
 // 公開サーバー未接続の PC では、ローカル接続とアプリごとの手順へのリンクを案内する。
 func TestMCPPageWithoutPublicServer(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	res := adm.get(MCPSettingsPath)
@@ -1021,6 +1043,7 @@ func TestMCPPageWithoutPublicServer(t *testing.T) {
 }
 
 func TestMCPServerPagePrioritizesOAuth(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	adm.useEnglish()
@@ -1037,6 +1060,7 @@ func TestMCPServerPagePrioritizesOAuth(t *testing.T) {
 }
 
 func TestMCPIssuedTokenDialogAndFallback(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	res := adm.postForm(MCPSettingsPath, url.Values{"name": {"CLI"}, "expires": {"90"}})

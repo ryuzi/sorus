@@ -16,12 +16,14 @@ import (
 )
 
 func TestClassifyOpenErrorNil(t *testing.T) {
+	t.Parallel()
 	if got := ClassifyOpenError(nil); got != "" {
 		t.Errorf("nil = %q, want empty", got)
 	}
 }
 
 func TestClassifyOpenErrorDamaged(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "database.db")
 	if err := os.WriteFile(path, []byte("this is not a database"), 0o600); err != nil {
@@ -46,6 +48,7 @@ func TestClassifyOpenErrorDamaged(t *testing.T) {
 }
 
 func TestClassifyOpenErrorMissing(t *testing.T) {
+	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "gone", "database.db")
 	_, err := database.Connect(missing)
 	if err == nil {
@@ -64,6 +67,7 @@ func TestClassifyOpenErrorMissing(t *testing.T) {
 }
 
 func TestClassifyOpenErrorPermission(t *testing.T) {
+	t.Parallel()
 	err := fmt.Errorf("connect database: %w", os.ErrPermission)
 	if got := ClassifyOpenError(err); got != OpenFailurePermission {
 		t.Errorf("ErrPermission classified as %q", got)
@@ -79,6 +83,7 @@ func TestClassifyOpenErrorPermission(t *testing.T) {
 }
 
 func TestClassifyOpenErrorAddress(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +104,7 @@ func TestClassifyOpenErrorAddress(t *testing.T) {
 }
 
 func TestClassifyOpenErrorUnknown(t *testing.T) {
+	t.Parallel()
 	err := errors.New("initialize server: boom")
 	if got := ClassifyOpenError(err); got != OpenFailureUnknown {
 		t.Errorf("unknown error classified as %q", got)
@@ -109,12 +115,13 @@ func TestClassifyOpenErrorUnknown(t *testing.T) {
 // 無いパスは Connect が SQLite に届く前に os.ErrNotExist を返す。ディレクトリをデータベースとして
 // 開くと、実在するのに SQLITE_CANTOPEN (14) になる。それを「見つからない」にしてはいけない。
 func TestClassifyOpenErrorCantOpenIsUnknown(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, err := sql.Open(database.DriverName, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	onCleanup(t, func() { db.Close() })
 	err = db.Ping()
 	if err == nil {
 		t.Fatal("Ping opened a directory as a database")

@@ -45,7 +45,7 @@ func (e *remoteEnv) useMediaProxy(sub string, role auth.Role, old bool) *mediaPr
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		e.remote.server.Handler().ServeHTTP(w, r)
 	}))
-	e.local.t.Cleanup(p.srv.Close)
+	onCleanup(e.local.t, p.srv.Close)
 	cfg := remoteConfig{URL: p.srv.URL, SyncPath: e.remote.server.cfg.SyncAPIPath, Token: e.remote.token(sub, role)}
 	if err := e.local.server.saveRemoteConfig(cfg); err != nil {
 		e.local.t.Fatal(err)
@@ -72,6 +72,7 @@ func mediaCreatedAt(t *testing.T, e *testEnv, id string) string {
 }
 
 func TestGalleryTagsIn(t *testing.T) {
+	t.Parallel()
 	text := ":::gallery tag=\"学校\"\n:::\n\n" +
 		"```\n:::gallery tag=\"コード\"\n:::\n```\n\n" +
 		"本文の :::gallery tag=\"文中\" は記法ではない。\n\n" +
@@ -87,6 +88,7 @@ func TestGalleryTagsIn(t *testing.T) {
 }
 
 func TestRemoteGalleryTagsIncludesAllFrontGalleries(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	seedArticle(t, env.db, article.Article{
 		Title: "写真付きの記事", Slug: "gallery-article", Status: article.StatusPublished, PublishedAt: ago(time.Hour),
@@ -111,6 +113,7 @@ func TestRemoteGalleryTagsIncludesAllFrontGalleries(t *testing.T) {
 // 「公開サーバーへ反映する」は、トップページのフォトギャラリーのタグの画像の記録とファイルも送る。以前は記事の添付画像しか
 // 送らなかったため、公開サーバーの media が空のままでギャラリーが出なかった（再現: 反映前の公開トップにギャラリーが無い）。
 func TestRemoteSettingsPushSyncsTopGalleryMedia(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
 	adm := env.local.loggedIn(admin)
@@ -181,6 +184,7 @@ func TestRemoteSettingsPushSyncsTopGalleryMedia(t *testing.T) {
 
 // 画像が多いときは、1回の要求のファイル数（maxSyncImages）を超えないように分けて送る。
 func TestRemotePushMediaInBatches(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	proxy := env.useMediaProxy("root", auth.RoleAdmin, false)
 	adm := env.local.loggedIn(admin)
@@ -209,6 +213,7 @@ func TestRemotePushMediaInBatches(t *testing.T) {
 }
 
 func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
 	adm := env.local.loggedIn(admin)
@@ -295,6 +300,7 @@ func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
 }
 
 func TestRemoteBulkSyncReportsGalleryProgress(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	writer := env.local.loggedIn(studentA)
 	id := writer.createArticle("写真付きの記事", ":::gallery tag=\"行事\"\n:::\n")
@@ -349,7 +355,7 @@ func TestRemoteBulkSyncReportsGalleryProgress(t *testing.T) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		env.remote.server.Handler().ServeHTTP(w, r)
 	}))
-	t.Cleanup(proxy.Close)
+	onCleanup(t, proxy.Close)
 	cfg := remoteConfig{URL: proxy.URL, SyncPath: env.remote.server.cfg.SyncAPIPath, Token: env.remote.token("root", auth.RoleAdmin)}
 	if err := env.local.server.saveRemoteConfig(cfg); err != nil {
 		t.Fatal(err)
@@ -368,6 +374,7 @@ func TestRemoteBulkSyncReportsGalleryProgress(t *testing.T) {
 // 送れなかったことを失敗としてはっきり知らせる。「フォトギャラリー／メディア」だけを未反映のまま残し、
 // もう一度押せるようにする（サイト構成は反映できているため未反映にしない）。
 func TestRemoteSettingsPushGalleryMediaRefused(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	proxy := env.useMediaProxy("root", auth.RoleAdmin, true)
 	adm := env.local.loggedIn(admin)
@@ -400,6 +407,7 @@ func TestRemoteSettingsPushGalleryMediaRefused(t *testing.T) {
 // 記事の直接公開では、本文の :::gallery のタグの画像を、記事より先に公開サーバーへ送る。送れなかったときは
 // 記事の公開ごと失敗として止める（記事だけを公開して済ませない）。
 func TestRemoteDirectPublishSyncsArticleGalleryMedia(t *testing.T) {
+	t.Parallel()
 	for _, refused := range []bool{false, true} {
 		t.Run(fmt.Sprintf("refused=%v", refused), func(t *testing.T) {
 			env := newRemoteEnv(t)

@@ -79,6 +79,7 @@ func nestedFooter() []MenuItem {
 }
 
 func TestValidateNestedMenu(t *testing.T) {
+	t.Parallel()
 	children := func(n int) []MenuItem {
 		m := make([]MenuItem, n)
 		for i := range m {
@@ -137,6 +138,7 @@ func TestValidateNestedMenu(t *testing.T) {
 
 // 子項目・フッターのサイトマップのエラーは、どの項目のどの子項目かを日本語と英語で示す。
 func TestNestedMenuErrorMessages(t *testing.T) {
+	t.Parallel()
 	bad := MenuItem{Label: "x", Type: MenuItemURL, Target: "javascript:x"}
 	for _, tc := range []struct {
 		st     SiteStructure
@@ -164,6 +166,7 @@ func TestNestedMenuErrorMessages(t *testing.T) {
 
 // 子項目の無いメニューは、子項目を導入する前と同じ JSON で保存し、子項目のある項目だけ "children" を持つ。
 func TestNestedMenuJSONBackwardCompatible(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	ctx := context.Background()
 	flat := `[{"label":"ホーム","type":"url","target":"/"},{"label":"","type":"page","target":"research"}]`
@@ -228,6 +231,7 @@ func footerLinks(body string) []string {
 }
 
 func TestNestedMenuSavedFromFormAndRendered(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	adm := env.loggedIn(admin)
 	f := structureForm(nil, "")
@@ -303,6 +307,7 @@ func TestNestedMenuSavedFromFormAndRendered(t *testing.T) {
 }
 
 func TestNestedMenuRowOperationsWithoutJavaScript(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	adm := env.loggedIn(admin)
 	labels := func(body, prefix string) []string {
@@ -397,6 +402,7 @@ func TestNestedMenuRowOperationsWithoutJavaScript(t *testing.T) {
 }
 
 func TestNestedMenuSaveRejectsInvalidInput(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	adm := env.loggedIn(admin)
 	for _, tc := range []struct {
@@ -434,6 +440,7 @@ func TestNestedMenuSaveRejectsInvalidInput(t *testing.T) {
 
 // 改ざんされた保存値（孫項目・子の見出しのみ・javascript: の子項目・参照切れ）は公開側に出さない。
 func TestNestedMenuTamperedValuesNotRendered(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	for k, v := range map[string]string{
 		"site_menu": `[{"label":"G","type":"group","children":[` +
@@ -469,6 +476,7 @@ func TestNestedMenuTamperedValuesNotRendered(t *testing.T) {
 
 // 静的な書き出しにも、ドロップダウンとフッターのサイトマップを出す。
 func TestExportWritesNestedMenuAndFooterSitemap(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t)
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{Menu: nestedMenu(), FooterMenu: nestedFooter()}); err != nil {
 		t.Fatal(err)
@@ -486,6 +494,7 @@ func TestExportWritesNestedMenuAndFooterSitemap(t *testing.T) {
 }
 
 func TestSyncAPISyncSettingsNestedMenu(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
 	menu, footer := nestedMenu(), nestedFooter()
@@ -543,6 +552,7 @@ func TestSyncAPISyncSettingsNestedMenu(t *testing.T) {
 
 // PC のドロップダウンとフッターのサイトマップを公開サーバーへ反映する。古い公開サーバーには更新を促す。
 func TestRemoteSettingsPushNestedMenu(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	local := SiteStructure{Menu: nestedMenu(), FooterMenu: nestedFooter()}
 	if err := env.local.server.saveSiteStructure(t.Context(), local); err != nil {

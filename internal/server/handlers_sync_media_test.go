@@ -51,6 +51,7 @@ func (e *syncEnv) mediaRow(id string) (syncMediaRow, bool) {
 // Missing で返し、ファイルとともに送り直された記録を同じ ID で保存（追加・更新）する。保存した画像はトップページの
 // ギャラリーに出る。
 func TestSyncAPISyncMedia(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	tok := env.token("chief", auth.RoleEditor)
 	images := localImages(t, 64, 48)
@@ -130,6 +131,7 @@ func TestSyncAPISyncMedia(t *testing.T) {
 }
 
 func TestSyncAPISyncMediaAdminRemovesUnlistedTagsAcrossUploaders(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	const tag = "実験風景"
 	const restoredID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
@@ -168,6 +170,7 @@ func TestSyncAPISyncMediaAdminRemovesUnlistedTagsAcrossUploaders(t *testing.T) {
 }
 
 func TestSyncAPISyncMediaTakenAt(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	tok := env.token("chief", auth.RoleEditor)
 	images := localImages(t, 64, 48)
@@ -204,6 +207,7 @@ func TestSyncAPISyncMediaTakenAt(t *testing.T) {
 }
 
 func TestNormalizeSyncMediaTakenAt(t *testing.T) {
+	t.Parallel()
 	zeroTime := time.Time{}
 	zero := SyncMedia{
 		ID:           "0123456789abcdef0123456789abcdef",
@@ -233,6 +237,7 @@ func TestNormalizeSyncMediaTakenAt(t *testing.T) {
 }
 
 func TestSyncMediaGallerySortByTakenAt(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("chief", auth.RoleEditor)
 	adm := env.local.loggedIn(admin)
@@ -302,6 +307,7 @@ func TestSyncMediaGallerySortByTakenAt(t *testing.T) {
 }
 
 func TestSyncAPISyncMediaValidation(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	tok := env.token("chief", auth.RoleEditor)
 	images := localImages(t, 40, 30)

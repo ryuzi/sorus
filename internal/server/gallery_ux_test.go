@@ -49,6 +49,7 @@ func bulkTags(t *testing.T, c *client, body string) *response {
 // なる（以前は記録されず、共通バナーが出なかったため反映のボタンが分からなかった）。タグの無い画像の変更・アップロードは
 // どのギャラリーにも出ないため記録しない。
 func TestMediaChangesMarkRemoteDirtyMedia(t *testing.T) {
+	t.Parallel()
 	fake := &fakeVisionAI{result: &ai.ImageAnalysis{Alt: "AIの代替テキスト", Caption: "AIの説明", Tags: []string{"学校"}}}
 	env := &remoteEnv{local: newTestEnvWith(t, Config{AI: fake}, nil), remote: newSyncEnv(t)}
 	env.configure("root", auth.RoleAdmin)
@@ -126,6 +127,7 @@ func TestMediaChangesMarkRemoteDirtyMedia(t *testing.T) {
 
 // 公開サーバーに接続していなければ、メディアの変更を未反映として記録しない。
 func TestMediaChangesWithoutRemoteDoNotMarkDirty(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	m := adm.mustUpload("gate.png", "正門", "")
@@ -143,6 +145,7 @@ func TestMediaChangesWithoutRemoteDoNotMarkDirty(t *testing.T) {
 // メディアライブラリの画面では、未反映が無くても共通バナーを隠して置き（タグを変えたら media.js が出す）、ほかの画面には
 // 未反映が無ければ出さない。
 func TestMediaLibraryKeepsHiddenRemoteBanner(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
 	adm := env.local.loggedIn(admin)
@@ -161,6 +164,7 @@ func TestMediaLibraryKeepsHiddenRemoteBanner(t *testing.T) {
 // P1: 「公開サーバーへ反映する」でフォトギャラリーの画像を送れたら「フォトギャラリー／メディア」の未反映を消す。画像を送れ
 // なかったときは、反映できたサイト基本設定・サイト構成の未反映は消し、「フォトギャラリー／メディア」だけを残す。
 func TestRemoteSettingsPushClearsMediaDirty(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		t.Run("fail="+strconv.FormatBool(fail), func(t *testing.T) {
 			env := newRemoteEnv(t)
@@ -177,7 +181,7 @@ func TestRemoteSettingsPushClearsMediaDirty(t *testing.T) {
 					r.Body = io.NopCloser(bytes.NewReader(body))
 					env.remote.server.Handler().ServeHTTP(w, r)
 				}))
-				t.Cleanup(proxy.Close)
+				onCleanup(t, proxy.Close)
 				cfg := remoteConfig{URL: proxy.URL, SyncPath: env.remote.server.cfg.SyncAPIPath, Token: env.remote.token("root", auth.RoleAdmin)}
 				if err := env.local.server.saveRemoteConfig(cfg); err != nil {
 					t.Fatal(err)
@@ -225,6 +229,7 @@ func TestRemoteSettingsPushClearsMediaDirty(t *testing.T) {
 // からタグだけを外す。画像の記録とファイルは消さず、ほかの招待（ほかの PC）が送った画像と公開サーバーで直接登録した画像には
 // 触れない。記録の無い（タグを外すだけの）要求も受け付ける。
 func TestSyncAPISyncMediaRemovesUnlistedTags(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	tokA := env.token("chief", auth.RoleEditor)
 	tokB := env.token("other-pc", auth.RoleEditor)
@@ -297,6 +302,7 @@ func TestSyncAPISyncMediaRemovesUnlistedTags(t *testing.T) {
 }
 
 func TestSyncAPISyncMediaTagListValidation(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	tok := env.token("chief", auth.RoleEditor)
 	tooMany := map[string][]string{}
@@ -327,6 +333,7 @@ func TestSyncAPISyncMediaTagListValidation(t *testing.T) {
 // 公開サイトのトップページのギャラリーに出なくなる（以前は UPSERT だけのため、外した写真がトップに残り続けた）。
 // 公開中の記事の :::gallery のタグも同じ反映で送る。
 func TestRemotePushRemovesUntaggedAndDeletedGalleryMedia(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
 	adm := env.local.loggedIn(admin)
@@ -391,6 +398,7 @@ func TestRemotePushRemovesUntaggedAndDeletedGalleryMedia(t *testing.T) {
 
 // P3: 表示枚数の選択肢の最大はサーバーの上限（maxTopGalleryLimit）と同じで、画面で選べる枚数はすべて保存できる。
 func TestTopGalleryLimitOptionsMatchServerLimit(t *testing.T) {
+	t.Parallel()
 	if !slices.IsSorted(topGalleryLimitOptions) || topGalleryLimitOptions[len(topGalleryLimitOptions)-1] != maxTopGalleryLimit {
 		t.Fatalf("topGalleryLimitOptions = %v, want sorted and ending with %d", topGalleryLimitOptions, maxTopGalleryLimit)
 	}
@@ -418,6 +426,7 @@ func TestTopGalleryLimitOptionsMatchServerLimit(t *testing.T) {
 // P3: サイト構成のフォトギャラリーの欄に、メディアで使っているタグの候補のボタンと、選んだタグの写真の枚数を出す。写真の
 // 無いタグ（打ち間違いなど）を保存したら警告する。
 func TestStructureGalleryTagSuggestionsAndWarning(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	// タグの付いた写真が無いときは、メディアライブラリでタグを付けるよう案内する。
@@ -449,6 +458,7 @@ func TestStructureGalleryTagSuggestionsAndWarning(t *testing.T) {
 // メディアライブラリには、トップページのフォトギャラリーのタグの説明や「トップページ」の印を出さない（初心者が迷う
 // ため、タグの絞り込みに一本化した）。トップページにタグを設定していても同じで、タグでの絞り込みはそのまま使える。
 func TestMediaLibraryShowsTopGalleryTag(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	env.insertMedia("0000000000000000000000000000b001", "school.webp", "学校の写真", "", "学校")

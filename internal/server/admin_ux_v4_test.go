@@ -91,6 +91,7 @@ func TestV4ArticleListSearchBar(t *testing.T) {
 
 // アイキャッチは、本文で使っている画像をピッカーの先頭に出し、未設定なら「本文の最初の画像を使う」で1回で設定できる。
 func TestV4FeaturedImageFromBody(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	body := env.loggedIn(admin).get("/admin/articles/new").Body
 	expectContains(t, body,
@@ -117,6 +118,7 @@ func TestV4FeaturedImageFromBody(t *testing.T) {
 
 // AI 設定は左メニューの「AI」から開き、タブで切り替える。スイッチは管理者だけ。
 func TestV4AISectionTabs(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	current := func(body, id string) bool {
@@ -153,6 +155,7 @@ func TestV4AISectionTabs(t *testing.T) {
 
 // 使用中の記事は、公開中なら公開ページの URL、それ以外は編集画面のプレビューで開く。
 func TestV4MediaUsagePublicURL(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	// 記事を保存した時刻（公開日時）より後の時計で確かめる。予約は1時間後なので、まだ読者に見えない。
 	now := time.Now()

@@ -63,6 +63,7 @@ func doRequest(e *echo.Echo, method, target string, headers map[string]string) *
 }
 
 func TestCacheStaticAssetsImmutable(t *testing.T) {
+	t.Parallel()
 	e := newCacheTestEcho(StaticCacheMiddleware())
 	for _, target := range []string{"/static/app.css", "/uploads/photo.webp"} {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
@@ -78,6 +79,7 @@ func TestCacheStaticAssetsImmutable(t *testing.T) {
 }
 
 func TestCacheStaticAssetsSkipsFailuresAndOtherPaths(t *testing.T) {
+	t.Parallel()
 	e := newCacheTestEcho(StaticCacheMiddleware())
 	cases := []struct {
 		method, target string
@@ -101,6 +103,7 @@ func TestCacheStaticAssetsSkipsFailuresAndOtherPaths(t *testing.T) {
 }
 
 func TestCachePublicHTMLHeadersAndETag(t *testing.T) {
+	t.Parallel()
 	e := newCacheTestEcho(PublicHTMLCacheMiddleware())
 	rec := doRequest(e, http.MethodGet, "/articles/hello", nil)
 	if rec.Code != http.StatusOK {
@@ -137,6 +140,7 @@ func TestCachePublicHTMLHeadersAndETag(t *testing.T) {
 }
 
 func TestCachePublicHTMLNotModified(t *testing.T) {
+	t.Parallel()
 	e := newCacheTestEcho(PublicHTMLCacheMiddleware())
 	etag := doRequest(e, http.MethodGet, "/", nil).Header().Get("ETag")
 	if etag == "" {
@@ -166,6 +170,7 @@ func TestCachePublicHTMLNotModified(t *testing.T) {
 }
 
 func TestCachePublicHTMLSkipsAdminAPIAndNonGET(t *testing.T) {
+	t.Parallel()
 	e := newCacheTestEcho(PublicHTMLCacheMiddleware())
 	cases := []struct{ method, target string }{
 		{http.MethodGet, "/admin"},
@@ -189,6 +194,7 @@ func TestCachePublicHTMLSkipsAdminAPIAndNonGET(t *testing.T) {
 }
 
 func TestCachePublicHTMLRespectsHandlerDecisions(t *testing.T) {
+	t.Parallel()
 	e := newCacheTestEcho(PublicHTMLCacheMiddleware())
 
 	// ハンドラーが決めた Cache-Control は上書きしないが、ETag による再検証には応じる。
@@ -231,6 +237,7 @@ func TestCachePublicHTMLRespectsHandlerDecisions(t *testing.T) {
 }
 
 func TestCachePublicHTMLWithGzip(t *testing.T) {
+	t.Parallel()
 	// 実サーバーと同じく Gzip の内側に置いても、圧縮された本文と ETag・304 が正しく扱われる。
 	e := newCacheTestEcho(middleware.Gzip(), StaticCacheMiddleware(), PublicHTMLCacheMiddleware())
 	rec := doRequest(e, http.MethodGet, "/", map[string]string{"Accept-Encoding": "gzip"})
@@ -268,6 +275,7 @@ func newGuardTestEcho(publicOnly bool) *echo.Echo {
 }
 
 func TestPublicGuardBlocksAdminWhenPublicOnly(t *testing.T) {
+	t.Parallel()
 	e := newGuardTestEcho(true)
 	for _, target := range []string{"/admin", "/admin/", "/admin/login", "/admin/articles/1/edit",
 		"/admin/x/../login", "//admin", "/%61dmin/login"} {
@@ -284,6 +292,7 @@ func TestPublicGuardBlocksAdminWhenPublicOnly(t *testing.T) {
 }
 
 func TestPublicGuardAllowsPublicAndAPIWhenPublicOnly(t *testing.T) {
+	t.Parallel()
 	e := newGuardTestEcho(true)
 	cases := []struct {
 		method, target, want string
@@ -307,6 +316,7 @@ func TestPublicGuardAllowsPublicAndAPIWhenPublicOnly(t *testing.T) {
 }
 
 func TestPublicGuardDisabledAllowsAdmin(t *testing.T) {
+	t.Parallel()
 	e := newGuardTestEcho(false)
 	for target, want := range map[string]string{"/admin": "dashboard", "/admin/login": "login", "/api/sync": "sync"} {
 		rec := doRequest(e, http.MethodGet, target, nil)

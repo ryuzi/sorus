@@ -11,6 +11,7 @@ import (
 // コマンド名・フォルダ名・Cookie 名などの識別子は小文字のまま（ここでは画面の文言だけを確かめる）。
 
 func TestDefaultSiteNameIsProductName(t *testing.T) {
+	t.Parallel()
 	if DefaultSiteName != "SORUS" {
 		t.Fatalf("DefaultSiteName = %q, want SORUS", DefaultSiteName)
 	}
@@ -23,6 +24,7 @@ func TestDefaultSiteNameIsProductName(t *testing.T) {
 }
 
 func TestAdminHeaderAndFooterShowProductName(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	env.server.setSiteInfo("", "")
@@ -32,6 +34,7 @@ func TestAdminHeaderAndFooterShowProductName(t *testing.T) {
 }
 
 func TestEnglishOAuthConsentHeadingShowsProductName(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	clientID := env.registerOAuthClient("Example App", oauthTestRedirect)
 	c := env.loggedIn(chief)
@@ -42,6 +45,7 @@ func TestEnglishOAuthConsentHeadingShowsProductName(t *testing.T) {
 
 // 「はじめに」は既定のサイト名を初期値に入れない。以前の既定値（小文字の sorus）が残っていても同じ。
 func TestSetupDoesNotPrefillDefaultSiteName(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"SORUS", "sorus"} {
 		env, _ := newDesktopEnv(t)
 		env.server.setSiteInfo(name, "")
@@ -58,6 +62,7 @@ func TestSetupDoesNotPrefillDefaultSiteName(t *testing.T) {
 
 // Cloudflare の API トークンの作り方は、いまの Cloudflare の画面の辿り方で案内する。
 func TestPublishCloudflareTokenPathMatchesDashboard(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	ja := c.get("/admin/publish").Body

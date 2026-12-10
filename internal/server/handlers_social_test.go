@@ -39,6 +39,7 @@ func (c *client) head(path string) *response {
 }
 
 func TestOGImageEndpoint(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	c := env.newClient()
 
@@ -117,6 +118,7 @@ func TestOGImageEndpoint(t *testing.T) {
 }
 
 func TestPublicArticleUsesGeneratedOGImage(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	c := env.newClient()
 
@@ -175,6 +177,7 @@ func postSocial(c *client, values url.Values) (*response, socialPostResponse) {
 }
 
 func TestSocialPostTemplateWithoutAI(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	anon := env.newClient()
 	expectStatus(t, anon.postAPI("/admin/ai/social-post", "application/x-www-form-urlencoded", strings.NewReader("title=x")), http.StatusUnauthorized)
@@ -250,6 +253,7 @@ func TestSocialPostTemplateWithoutAI(t *testing.T) {
 }
 
 func TestSocialPostPreviewImageIsServedLocally(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	c := env.loggedIn(studentA)
 	id := env.articleIDBySlug("keion-live")
@@ -285,6 +289,7 @@ func TestSocialPostPreviewImageIsServedLocally(t *testing.T) {
 }
 
 func TestSocialPostWithAI(t *testing.T) {
+	t.Parallel()
 	fake := &socialTestAI{posts: &ai.SocialPosts{
 		XThread:   []string{"新歓ライブの熱気をレポート！ #軽音", strings.Repeat("長い投稿", 100)},
 		Instagram: "新歓ライブ https://example.com を見てね",
@@ -341,6 +346,7 @@ func TestSocialPostWithAI(t *testing.T) {
 }
 
 func TestEtagMatches(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		header string
 		want   bool
@@ -360,6 +366,7 @@ func TestEtagMatches(t *testing.T) {
 }
 
 func TestMarkdownSummary(t *testing.T) {
+	t.Parallel()
 	got := markdownSummary("# 見出し\n\n**太字**と[リンク](https://example.com)。<script>x</script>", 100)
 	if got != "見出し 太字とリンク。" {
 		t.Errorf("summary = %q", got)

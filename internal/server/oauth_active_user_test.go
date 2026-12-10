@@ -24,6 +24,7 @@ func setUserActive(t *testing.T, env *testEnv, userID string, active bool) {
 
 // 確認コードを発行した後や、確認コードで本人を確かめた後にユーザーが無効化されたら、同意画面を先へ進めない。
 func TestPublicOnlyOAuthRequiresActiveUser(t *testing.T) {
+	t.Parallel()
 	env := newPublicMCPEnv(t)
 	writerTok := env.token("無効化される人", auth.RoleWriter)
 	userID := syncUserIDPrefix + "tok-" + env.claimsOf(writerTok).ID
@@ -58,6 +59,7 @@ func TestPublicOnlyOAuthRequiresActiveUser(t *testing.T) {
 
 // 有効なうちに発行した API トークン・OAuth 2.1 のアクセストークンも、ユーザーが無効化されたら MCP サーバーで使えない。
 func TestPublicOnlyMCPTokensRequireActiveUser(t *testing.T) {
+	t.Parallel()
 	env := newPublicMCPEnv(t)
 	secret := env.server.cfg.MCPAPIPath
 	writerTok := env.token("無効化される人", auth.RoleWriter)
@@ -81,6 +83,7 @@ func TestPublicOnlyMCPTokensRequireActiveUser(t *testing.T) {
 
 // 同期 API の mcp_issue_token は、無効化されたユーザーの API トークンを発行しない。
 func TestSyncMCPIssueTokenRequiresActiveUser(t *testing.T) {
+	t.Parallel()
 	env := newPublicMCPEnv(t)
 	writerTok := env.token("無効化される人", auth.RoleWriter)
 	userID := syncUserIDPrefix + "tok-" + env.claimsOf(writerTok).ID
@@ -104,6 +107,7 @@ func TestSyncMCPIssueTokenRequiresActiveUser(t *testing.T) {
 // syncUserUsableQ は、管理画面のユーザーでも同期 API の招待のユーザーでも、無効化された・存在しないユーザーを
 // 使えないとする。
 func TestSyncUserUsableRequiresActiveUser(t *testing.T) {
+	t.Parallel()
 	env := newPublicMCPEnv(t)
 	ctx := context.Background()
 	writerTok := env.token("招待の人", auth.RoleWriter)

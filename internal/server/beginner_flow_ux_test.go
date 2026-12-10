@@ -18,6 +18,7 @@ import (
 // TestArticleListOpensFirstTabWithArticles は、状態を指定せずに記事一覧を開くと、下書き・公開中などに決め打ちせず、
 // 記事のある最初のタブ（ゴミ箱は選ばない）を開くことを確かめる。どのタブにも無ければ下書きで、書き始め方を案内する。
 func TestArticleListOpensFirstTabWithArticles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 
@@ -44,6 +45,7 @@ func TestArticleListOpensFirstTabWithArticles(t *testing.T) {
 // TestArticleListEmptyTabLinksOtherTabs は、開いたタブが空でほかのタブに記事があるとき、「まだ記事がありません」と言わずに、
 // 記事のあるタブを件数とリンクで案内することを確かめる（英語の画面でも）。
 func TestArticleListEmptyTabLinksOtherTabs(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	publishedArticle(t, env, "公開記事1", "pub-1")
@@ -66,6 +68,7 @@ func TestArticleListEmptyTabLinksOtherTabs(t *testing.T) {
 // TestArticleListAndEditHaveNoInlineHandlers は、記事一覧・編集画面のテンプレートにインラインのイベント属性（onclick= など）が
 // 無く、並び順の自動送信・ロック喪失の読み直し・通知を閉じる操作が data-* で配線されていることを確かめる。
 func TestArticleListAndEditHaveNoInlineHandlers(t *testing.T) {
+	t.Parallel()
 	inline := regexp.MustCompile(`\son[a-z]+="`)
 	for _, name := range []string{"article_list.html", "article_edit.html", "dashboard.html", "partials/article_rows.html"} {
 		b, err := os.ReadFile(filepath.Join("..", "..", "templates", "admin", name))
@@ -95,6 +98,7 @@ func TestArticleListAndEditHaveNoInlineHandlers(t *testing.T) {
 // 上の操作から外して画面の下に赤いボタン（確認付き）として分け、スマートフォンの下のバーにも出さないことを確かめる。
 // 押したときは今までどおり下書きに戻る。
 func TestArticleEditPublishedActions(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("公開中の記事", "本文")
@@ -129,6 +133,7 @@ func TestArticleEditPublishedActions(t *testing.T) {
 // TestArticleEditLabelsAndURLPreview は、タイトル・抜粋・URL の末尾（スラッグ）に見える見出しがあり、URL の末尾の下に
 // 公開 URL の見本を出すことを確かめる（入力欄では「スラッグ」という言葉を使わない）。
 func TestArticleEditLabelsAndURLPreview(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("見出しの記事", "本文")
@@ -154,6 +159,7 @@ func TestArticleEditLabelsAndURLPreview(t *testing.T) {
 // TestArticleEditStatusBarOnlyWhenNeeded は、編集画面のステータスバーを、ふだん（ほかの人の編集中でも公開サーバーにつないでも
 // いない）は隠し、ほかの人が編集中のときは出すことを確かめる。書きかけ下書きの項目は offline_draft.js が下書きのあるときだけ出す。
 func TestArticleEditStatusBarOnlyWhenNeeded(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("ステータスの記事", "本文")
@@ -182,8 +188,9 @@ func TestArticleEditStatusBarOnlyWhenNeeded(t *testing.T) {
 // TestArticleEditScheduleUsesSiteTimeZone は、予約の入力欄の見出し・最小値・予約の表示と、送った日時の解釈が、日本時間の
 // 決め打ちではなくサイトのタイムゾーン（Config.Location）でそろうことを確かめる。
 func TestArticleEditScheduleUsesSiteTimeZone(t *testing.T) {
+	t.Parallel()
 	pst := time.FixedZone("PST", -8*60*60)
-	env := newTestEnvWith(t, Config{Location: pst, DisableScheduler: true}, nil)
+	env := newTestEnvWithoutScheduler(t, Config{Location: pst})
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("予約の記事", "本文")
 
@@ -213,6 +220,7 @@ func TestArticleEditScheduleUsesSiteTimeZone(t *testing.T) {
 // TestDashboardOnboardingSteps は、新しいサイトのダッシュボードの最上段に「1. 記事を書く → 2. 公開先を選ぶ → 3. サイトに反映」
 // を管理者にだけ出し、次にするステップだけを主ボタンにし、3つとも済むと消えることを確かめる。
 func TestDashboardOnboardingSteps(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{Desktop: true}, nil)
 	c := env.loggedIn(admin)
 	step := func(body, n, done string) {
@@ -260,6 +268,7 @@ func TestDashboardOnboardingSteps(t *testing.T) {
 // TestLogoutConfirmsBeforeDeletingBrowserDrafts は、ログアウトで書きかけ下書きを黙って消さず、下書きがあれば件数を示して
 // 確かめてから消す配線になっていることを確かめる（英語の画面の文も）。
 func TestLogoutConfirmsBeforeDeletingBrowserDrafts(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	body := c.get("/admin").Body
@@ -273,6 +282,7 @@ func TestLogoutConfirmsBeforeDeletingBrowserDrafts(t *testing.T) {
 // TestWriterRevisionScriptsSendInputWithoutSaving は、改訂案の提出（data-remote-revision）が、保存（sorusEnsureSaved）を
 // 通さずに編集欄の入力を revision=1 で送り、提出できたらこのブラウザの下書きを消す配線を確かめる。
 func TestWriterRevisionScriptsSendInputWithoutSaving(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		b, err := os.ReadFile(filepath.Join("..", "..", "static", "js", name))
 		if err != nil {
@@ -292,6 +302,7 @@ func TestWriterRevisionScriptsSendInputWithoutSaving(t *testing.T) {
 // この PC の公開記事の行（版・更新日時を含む）も公開サーバーの公開記事も変わらず、変更案だけが届くこと、
 // 検証エラーは 422、改訂案にできない場合（公開の権限がある人・公開中でない記事）は 409 で、どれも何も送らないことを確かめる。
 func TestWriterRevisionSubmitOverHTTP(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "花子", auth.RoleWriter)
 	pubID := seedArticle(t, e.remote.db, article.Article{
 		Title: "公開元記事", Slug: "revision-http-pub", ContentMarkdown: "公開本文",
@@ -361,6 +372,7 @@ func TestWriterRevisionSubmitOverHTTP(t *testing.T) {
 // この PC の中だけの「校閲を申請」とメモの欄を出さず、主ボタンを「公開サーバーへ提出」（新しい記事は「保存して提出」）の1つに
 // することを確かめる。スマートフォンの下の操作バーの主ボタンも同じボタンを押す。
 func TestWriterSubmitIsTheOnlyPrimaryAction(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "花子", auth.RoleWriter)
 	w := e.local.loggedIn(studentA)
 
@@ -388,6 +400,7 @@ func TestWriterSubmitIsTheOnlyPrimaryAction(t *testing.T) {
 // TestWriterSaveAndSubmitNewArticle は、新しい記事の「保存して提出」の配線（editor.js が下書きとして裏で保存し、remote_sync.js が
 // 続けて提出してから保存した記事の編集画面を開く）と、それが頼るサーバーの応答（作成後に移る編集画面の URL）を確かめる。
 func TestWriterSaveAndSubmitNewArticle(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		b, err := os.ReadFile(filepath.Join("..", "..", "static", "js", name))
 		if err != nil {
@@ -436,6 +449,7 @@ func TestWriterSaveAndSubmitNewArticle(t *testing.T) {
 // TestAdminDatesUseSiteTimeZone は、管理画面の JS が出す日時（sorus.fmtDate）が Asia/Tokyo 決め打ちではなく、ページの
 // data-time-zone（無ければ Asia/Tokyo）で表し、このブラウザの書きかけ下書きの保存日時も同じ書式・タイムゾーンで出すことを確かめる。
 func TestAdminDatesUseSiteTimeZone(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		b, err := os.ReadFile(filepath.Join("..", "..", "static", "js", name))
 		if err != nil {

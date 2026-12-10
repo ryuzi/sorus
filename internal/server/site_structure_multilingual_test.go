@@ -15,6 +15,7 @@ import (
 )
 
 func TestSettingsGeneral_SiteNameEn(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -86,6 +87,7 @@ func TestSettingsGeneral_SiteNameEn(t *testing.T) {
 }
 
 func TestSettingsGeneral_SiteNameEn_ThreadSafety(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	var wg sync.WaitGroup
 	for i := 0; i < 50; i++ {
@@ -110,6 +112,7 @@ func TestSettingsGeneral_SiteNameEn_ThreadSafety(t *testing.T) {
 }
 
 func TestSiteStructure_SaveAndLoadMultilingualMenu(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	if err := env.server.putSetting(settingMultilingualEnabled, "1"); err != nil {
@@ -150,6 +153,7 @@ func TestSiteStructure_SaveAndLoadMultilingualMenu(t *testing.T) {
 }
 
 func TestSiteStructure_MultilingualMenuResolution(t *testing.T) {
+	t.Parallel()
 	published := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
 	env := newTestEnvWith(t, Config{
 		SiteName: "日本語研究所",
@@ -299,6 +303,7 @@ func TestSiteStructure_MultilingualMenuResolution(t *testing.T) {
 }
 
 func TestSiteStructure_MenuItemURL_RewriteScope(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	st := SiteStructure{
 		Menu: []MenuItem{
@@ -347,6 +352,7 @@ func TestSiteStructure_MenuItemURL_RewriteScope(t *testing.T) {
 }
 
 func TestMultilingual_PublicSiteNameAndNavRendering(t *testing.T) {
+	t.Parallel()
 	published := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
 	env := newTestEnvWith(t, Config{
 		SiteName: "先端メディア研究室",
@@ -420,6 +426,7 @@ func TestMultilingual_PublicSiteNameAndNavRendering(t *testing.T) {
 // 多言語対応が OFF のあいだは「表示名（英語）」の欄を出さない。保存済みの英語の表示名は hidden で送り直すため、
 // 何も触らずに保存しても消えない。ON に戻すと欄が現れ、値も残っている。
 func TestSiteStructure_EnglishLabelColumnFollowsMultilingual(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	if err := env.server.putSetting(settingMultilingualEnabled, "1"); err != nil {

@@ -13,6 +13,7 @@ import (
 // 管理画面の日時（formatTime・formatTimePtr）は、予約の入力欄（page.TimeZone）と同じサイトのタイムゾーン
 // （Config.Location）で出す。指定しないサイトは日本時間。
 func TestAdminFormatTimeUsesSiteTimeZone(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 3, 1, 3, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name      string
@@ -23,7 +24,7 @@ func TestAdminFormatTimeUsesSiteTimeZone(t *testing.T) {
 		{"default JST", nil, "2026/03/01 12:00", "2026/02/28 22:00"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env := newTestEnvWith(t, Config{Location: tc.loc, DisableScheduler: true}, nil)
+			env := newTestEnvWithoutScheduler(t, Config{Location: tc.loc})
 			ed := env.loggedIn(chief)
 			id := ed.createArticle("時刻の記事", "本文")
 			if _, err := env.db.Exec(`UPDATE articles SET updated_at = ? WHERE id = ?`, at, id); err != nil {
@@ -52,6 +53,7 @@ func TestAdminFormatTimeUsesSiteTimeZone(t *testing.T) {
 // 通知（?flash=）の文言は辞書（internal/i18n）から表示言語で引き、英語の画面に日本語を出さない。日本語の既定の文言も
 // 辞書の文言で、コードに直書きした文言と食い違わない。
 func TestEnglishFlashesComeFromCatalog(t *testing.T) {
+	t.Parallel()
 	for key, target := range flashKeys {
 		if !i18n.Has(target) {
 			t.Errorf("flash %q: catalog key %q is missing", key, target)
@@ -73,6 +75,7 @@ func TestEnglishFlashesComeFromCatalog(t *testing.T) {
 
 // カテゴリの追加・保存・削除の通知は、英語の画面では英語、日本語の画面では日本語で出す。
 func TestCategoryFlashesFollowDisplayLanguage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	flashOf := func(body string) string {

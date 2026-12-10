@@ -21,6 +21,7 @@ import (
 // 版は前後の空白を除いた文字列が完全に一致するときだけ同じとみなす。開発中のビルド（dev）同士は同じ、
 // 開発中のビルドとリリースのビルドは違う版、版の無い要求はどの版とも違う。
 func TestSyncVersionsMatch(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		pc, server string
 		want       bool
@@ -127,6 +128,7 @@ func TestSyncAPIRefusesOtherVersions(t *testing.T) {
 
 // 機能ごとに対応を問い合わせる server_info は無い（版の確かめに一本化した）。同じ版の PC が送っても未対応の action として断る。
 func TestSyncAPIHasNoServerInfo(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	rec := env.call(env.token("佐藤", auth.RoleEditor), SyncRequest{Action: "server_info"})
 	expectSyncStatus(t, rec, http.StatusBadRequest)
@@ -152,7 +154,7 @@ func TestRemoteVersionMismatchIsExplained(t *testing.T) {
 		w.WriteHeader(http.StatusPreconditionFailed)
 		_, _ = w.Write([]byte(`{"code":"version_mismatch","message":"PC の SORUS（\"v2.0.0\"）と公開サーバーの SORUS（\"v1.9.0\"）の版が違います"}`))
 	}))
-	t.Cleanup(other.Close)
+	onCleanup(t, other.Close)
 	local := newTestEnv(t)
 	_, priv, err := auth.GenerateKeyPair()
 	if err != nil {
@@ -200,6 +202,7 @@ func TestRemoteVersionMismatchIsExplained(t *testing.T) {
 
 // 版が違うと分かったら、一括同期は残りの記事を送らずにやめる（招待が認められないときと同じ。どれも同じく断られる）。
 func TestRemoteBulkStopsOnVersionMismatch(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		err  error
 		want bool

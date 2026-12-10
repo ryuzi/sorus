@@ -12,6 +12,7 @@ import (
 )
 
 func TestPublicArticleMathAndScholarlyMetadata(t *testing.T) {
+	t.Parallel()
 	var paperID string
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
@@ -84,6 +85,7 @@ func TestPublicArticleMathAndScholarlyMetadata(t *testing.T) {
 }
 
 func TestAcademicMetadataForm(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	id := c.createArticle("論文記事", "本文")
@@ -108,6 +110,7 @@ func TestAcademicMetadataForm(t *testing.T) {
 }
 
 func TestEditorPreviewLoadsKaTeX(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	id := c.createArticle("数式", "$a_1 + b_1$")

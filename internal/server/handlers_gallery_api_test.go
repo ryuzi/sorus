@@ -78,6 +78,7 @@ func getGalleryAPI(t *testing.T, c *client, query string) galleryAPIResponse {
 // limit を書かない :::gallery は最初の 24 枚だけを出し、総数・続きの API・「もっと見る（残り N 件）」を出す。
 // 続きの API は残りを重ならずに返し、合わせるとタグの写真がすべてそろう。
 func TestPublicGalleryDefaultLimitAndMoreAPI(t *testing.T) {
+	t.Parallel()
 	env := galleryEnv(t, map[string]string{"album": "# アルバム\n\n:::gallery tag=\"album\"\n:::\n"}, "")
 	insertGalleryMedia(env, "album", 30, 1200, 1200)
 	c := env.newClient()
@@ -117,6 +118,7 @@ func TestPublicGalleryDefaultLimitAndMoreAPI(t *testing.T) {
 
 // min_width を書くと、元画像の幅がそれ以上の写真だけにする（ページの本文・続きの API の両方）。
 func TestPublicGalleryMinWidth(t *testing.T) {
+	t.Parallel()
 	env := galleryEnv(t, map[string]string{"wide": ":::gallery tag=\"mixed\" min_width=\"600\"\n:::\n"}, "")
 	insertGalleryMedia(env, "mixed", 60, 1200, 400) // 偶数番は 1200px、奇数番は WordPress の縮小サムネイルのような 400px
 	c := env.newClient()
@@ -143,6 +145,7 @@ func TestPublicGalleryMinWidth(t *testing.T) {
 
 // limit="all" と明示した limit は今までどおり尊重し、「もっと見る」にしない（後方互換）。
 func TestPublicGalleryExplicitLimitBackwardCompatible(t *testing.T) {
+	t.Parallel()
 	env := galleryEnv(t, map[string]string{
 		"all":   ":::gallery tag=\"many\" limit=\"all\"\n:::\n",
 		"six":   ":::gallery tag=\"many\" limit=\"6\" sort=\"oldest\"\n:::\n",
@@ -172,6 +175,7 @@ func TestPublicGalleryExplicitLimitBackwardCompatible(t *testing.T) {
 
 // 並び順 random の続きは、本文と同じ種の並べ替えで読み、重ならずにすべてそろう。
 func TestPublicGalleryRandomMoreIsStable(t *testing.T) {
+	t.Parallel()
 	env := galleryEnv(t, map[string]string{"shuffle": ":::gallery tag=\"rnd\" sort=\"random\"\n:::\n"}, "")
 	insertGalleryMedia(env, "rnd", 50, 1200, 1200)
 	c := env.newClient()
@@ -205,6 +209,7 @@ func TestPublicGalleryRandomMoreIsStable(t *testing.T) {
 
 // 続きの API は公開中の記事・ページの :::gallery が使うタグだけを返し、不正な値は断る。
 func TestPublicGalleryAPIRejectsUnknownTagsAndBadParams(t *testing.T) {
+	t.Parallel()
 	env := galleryEnv(t, map[string]string{"album": ":::gallery tag=\"album\"\n:::\n"}, ":::gallery tag=\"secret\"\n:::\n")
 	insertGalleryMedia(env, "album", 3, 1200, 1200)
 	insertGalleryMedia(env, "secret", 3, 1200, 1200)
@@ -236,6 +241,7 @@ func TestPublicGalleryAPIRejectsUnknownTagsAndBadParams(t *testing.T) {
 // 静的な書き出しには続きの API が無いため、写真をすべて出力して 25 枚目から hidden にし、ボタンで順に見せる。
 // 隠した写真の画像も書き出しに含める。
 func TestExportGalleryRendersAllWithHiddenRest(t *testing.T) {
+	t.Parallel()
 	env := galleryEnv(t, map[string]string{"album": ":::gallery tag=\"album\"\n:::\n"}, "")
 	insertGalleryMedia(env, "album", 30, 1200, 1200)
 	out := filepath.Join(t.TempDir(), "dist")
@@ -279,6 +285,7 @@ func insertYearGalleryMedia(env *testEnv) {
 // year_filter="true" のギャラリーは、最初の 24 枚に無い年（2023年）もタグの写真すべてから集めてピルにし、
 // 続きの API は year=<YYYY年> でその年の写真だけを、重ならずに返す。
 func TestPublicGalleryYearFilter(t *testing.T) {
+	t.Parallel()
 	env := galleryEnv(t, map[string]string{"album": "# アルバム\n\n:::gallery tag=\"album\" year_filter=\"true\"\n:::\n"}, "")
 	insertYearGalleryMedia(env)
 	c := env.newClient()
@@ -317,6 +324,7 @@ func TestPublicGalleryYearFilter(t *testing.T) {
 
 // year_filter を書かないギャラリーには、ピルも写真の年も出さない（今までの出力のまま）。
 func TestPublicGalleryWithoutYearFilterUnchanged(t *testing.T) {
+	t.Parallel()
 	env := galleryEnv(t, map[string]string{"album": ":::gallery tag=\"album\"\n:::\n"}, "")
 	insertYearGalleryMedia(env)
 	res := env.newClient().get("/articles/album")
@@ -329,6 +337,7 @@ func TestPublicGalleryWithoutYearFilterUnchanged(t *testing.T) {
 // 静的な書き出しは続きの API が無いため、すべての写真に年（data-gallery-years）を付けて出し、ピルは出した写真の年から作る
 // （justified_gallery.js がブラウザ側で絞り込む）。
 func TestExportGalleryYearFilterUsesItemYears(t *testing.T) {
+	t.Parallel()
 	env := galleryEnv(t, map[string]string{"album": ":::gallery tag=\"album\" year_filter=\"true\"\n:::\n"}, "")
 	insertYearGalleryMedia(env)
 	out := filepath.Join(t.TempDir(), "dist")

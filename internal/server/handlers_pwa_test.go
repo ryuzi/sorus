@@ -6,6 +6,7 @@ import (
 )
 
 func TestPWAOfflinePage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	res := env.newClient().get("/admin/offline")
 	expectStatus(t, res, http.StatusOK)

@@ -19,6 +19,7 @@ import (
 // TestT5UserReassignAndToggleActiveRoutes は、ユーザーの引き継ぎ・有効化のルートが
 // 管理者だけに開かれ、引き継ぎで記事の作成者が移り、無効化で一覧に「無効」と出ることを確かめる。
 func TestT5UserReassignAndToggleActiveRoutes(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	writer := env.loggedIn(studentA)
@@ -62,6 +63,7 @@ func TestT5UserReassignAndToggleActiveRoutes(t *testing.T) {
 // 引き継ぎバナー・統合ステータスバー・base_version・ロック喪失バナーが出て、
 // ライターには引き継ぎ導線が出ないことを確かめる。
 func TestT5CheckoutBannerStatusBarAndBaseVersion(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	id := seedArticle(t, env.db, article.Article{Title: "別PCで編集中", ContentMarkdown: "本文",
 		Status: article.StatusDraft, AuthorID: studentA.ID})
@@ -90,6 +92,7 @@ func TestT5CheckoutBannerStatusBarAndBaseVersion(t *testing.T) {
 // TestT5ManuscriptsPublishedTabAndReleaseButton は、「届いた原稿」に公開済みタブと
 // 編集中の印を返すボタン、一覧の更新日時が出ることを確かめる。
 func TestT5ManuscriptsPublishedTabAndReleaseButton(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	review := seedArticle(t, e.remote.db, article.Article{Title: "校閲してほしい記事", Slug: "please-review",
@@ -141,6 +144,7 @@ func TestT5ManuscriptsPublishedTabAndReleaseButton(t *testing.T) {
 // TestT5EditorScriptsHaveTakeoverAutosaveAndPublishedFlow は、編集画面・届いた原稿の
 // スクリプトに引き継ぎ・自動保存・公開済みタブの配線があることを確かめる。
 func TestT5EditorScriptsHaveTakeoverAutosaveAndPublishedFlow(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		b, err := os.ReadFile(filepath.Join("..", "..", "static", "js", name))
 		if err != nil {
@@ -180,6 +184,7 @@ func TestT5EditorScriptsHaveTakeoverAutosaveAndPublishedFlow(t *testing.T) {
 }
 
 func TestT5EditorPublishAutosaveUsesArticleFormAction(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("公開前の固定ページ", "本文")
@@ -222,6 +227,7 @@ func TestT5EditorPublishAutosaveUsesArticleFormAction(t *testing.T) {
 }
 
 func TestT5EditorDirtyStateIgnoresBrowserDraftToken(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	editor := ed.get("/static/js/editor.js")
@@ -241,6 +247,7 @@ func TestT5EditorDirtyStateIgnoresBrowserDraftToken(t *testing.T) {
 // 入らない）ことを確かめる。編集画面は改訂案の画面（入力は直せるが、この PC に保存するボタンは無く「改訂案を提出」だけ）になり、
 // 直した入力（タイトル・抜粋・本文）は、この PC の記事も公開中の記事も変えずに、改訂案として公開サーバーに届く。
 func TestWriterCannotOverwritePublishedArticle(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "花子", auth.RoleWriter)
 	pubID := seedArticle(t, e.remote.db, article.Article{
 		Title: "公開元記事", Slug: "writer-revise-pub", ContentMarkdown: "公開本文",
@@ -359,6 +366,7 @@ func TestWriterCannotOverwritePublishedArticle(t *testing.T) {
 }
 
 func TestPublishedTabReimportOverwriteConfirm(t *testing.T) {
+	t.Parallel()
 	rawJS, err := os.ReadFile(filepath.Join("..", "..", "static", "js", "manuscript.js"))
 	if err != nil {
 		t.Fatalf("read manuscript.js: %v", err)
@@ -441,6 +449,7 @@ func TestPublishedTabReimportOverwriteConfirm(t *testing.T) {
 }
 
 func TestFlashUserReassignedDisplayed(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -455,6 +464,7 @@ func TestFlashUserReassignedDisplayed(t *testing.T) {
 }
 
 func TestUserDisplayNameUpdatePreservesHTTPSession(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	writer := env.loggedIn(studentA)
@@ -477,6 +487,7 @@ func TestUserDisplayNameUpdatePreservesHTTPSession(t *testing.T) {
 }
 
 func TestRemoteUnpublishSendsBaseAndRejectsStaleOrMissingBaseline(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 
@@ -520,6 +531,7 @@ func TestRemoteUnpublishSendsBaseAndRejectsStaleOrMissingBaseline(t *testing.T) 
 }
 
 func TestManuscriptInboxHasMoreNoticeAndLockBannerTakeoverCopy(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	wr := e.local.loggedIn(studentA)
@@ -600,6 +612,7 @@ func extractHTMLTagAttr(t *testing.T, body, marker, attr string) string {
 // 「届いた原稿」HTML から抽出した data-server-updated-at（RFC3339Nano）をそのまま POST して
 // 公開・予約・予約取り消しがすべて 200 で成功し、秒精度へ切り捨てると 409 になることを確かめる。
 func TestManuscriptsHTMLRoundTripWithNanosecondTimestamps(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	now := time.Now().UTC().Add(time.Minute).Truncate(time.Second).Add(987654321 * time.Nanosecond)
 	e.local.setClock(now)

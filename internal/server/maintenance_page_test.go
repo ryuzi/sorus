@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/labstack/echo/v4"
@@ -103,6 +102,7 @@ func (c *client) postMaintenanceHTML(filename string, data []byte, extra url.Val
 // 独自 HTML で始めると訪問者にその HTML を 503 で返し、表示中に別の HTML を画面だけ更新でき、終えると元に戻る。
 // 画面だけの更新では ON/OFF は変わらない。
 func TestSyncMaintenanceCustomPageLifecycle(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	remote.insertPublished("m-html-1", "見せない記事", "hidden-html")
 	owner := remote.token("owner", auth.RoleAdmin)
@@ -155,6 +155,7 @@ func TestSyncMaintenanceCustomPageLifecycle(t *testing.T) {
 
 // 画面だけの要求は表示中でなければ断り、ON/OFF は変えない。
 func TestSyncMaintenanceApplyPageDoesNotChangeMode(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	html1 := customMaintHTML(customMaintMarker)
@@ -175,6 +176,7 @@ func TestSyncMaintenanceApplyPageDoesNotChangeMode(t *testing.T) {
 
 // サイズ・UTF-8・空・危険なファイル名・NUL は断り、何も変えない。
 func TestSyncMaintenanceCustomPageValidation(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	okHTML := customMaintHTML(customMaintMarker)
@@ -212,21 +214,14 @@ func TestSyncMaintenanceCustomPageValidation(t *testing.T) {
 
 // 再起動しても独自画面と ON を続ける。
 func TestSyncMaintenanceCustomPagePersistsAcrossRestart(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	html1 := customMaintHTML(customMaintMarker)
 	on := remote.setMaintenanceWithPage(owner, true, customMaintPage("keep.html", html1))
 
-	restarted, err := New(Config{DB: remote.db, UploadDir: remote.uploadDir, AttachmentDir: remote.attachmentDir, PublicOnly: true,
-		SyncPublicKey: remote.server.cfg.SyncPublicKey, SyncAPIPath: remote.server.cfg.SyncAPIPath, DisableScheduler: true})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = restarted.Shutdown(ctx)
-	})
+	restarted := newTestServer(t, Config{DB: remote.db, UploadDir: remote.uploadDir, AttachmentDir: remote.attachmentDir, PublicOnly: true,
+		SyncPublicKey: remote.server.cfg.SyncPublicKey, SyncAPIPath: remote.server.cfg.SyncAPIPath})
 	rec := httptest.NewRecorder()
 	restarted.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), customMaintMarker) ||
@@ -248,6 +243,7 @@ func TestSyncMaintenanceCustomPagePersistsAcrossRestart(t *testing.T) {
 
 // 通常の反映と閲覧制限の変更は、独自画面も ON/OFF も変えない。Page なしでオンにするときは標準画面になる。
 func TestSyncSettingsDoesNotChangeMaintenancePage(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyTLSEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	html1 := customMaintHTML(customMaintMarker)
@@ -272,6 +268,7 @@ func TestSyncSettingsDoesNotChangeMaintenancePage(t *testing.T) {
 
 // 復元すると、ON/OFF と独自画面の両方を復元したデータに揃える。
 func TestSyncMaintenanceCustomPageRestore(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	remote.insertPublished("m-html-r", "復元後の記事", "restored-article")
 	owner := remote.token("owner", auth.RoleAdmin)
@@ -301,6 +298,7 @@ func TestSyncMaintenanceCustomPageRestore(t *testing.T) {
 
 // PC に HTML を保存しても公開サーバーは変わらない。開始で保存済み画面を送り、表示中は「画面を反映」で更新する。
 func TestRemoteMaintenanceLocalPageAndApply(t *testing.T) {
+	t.Parallel()
 	env, adm := newRemoteMaintenanceEnv(t)
 	env.remote.insertPublished("m-html-pc", "公開の記事", "remote-html")
 	anon := env.remote.newClient()
@@ -360,6 +358,7 @@ func TestRemoteMaintenanceLocalPageAndApply(t *testing.T) {
 
 // 不正なファイルは PC に保存せず、公開サーバーにも送らない。
 func TestRemoteMaintenanceLocalPageValidation(t *testing.T) {
+	t.Parallel()
 	env, adm := newRemoteMaintenanceEnv(t)
 	ok := []byte(customMaintHTML(customMaintMarker))
 	for _, tc := range []struct {
@@ -391,6 +390,7 @@ func TestRemoteMaintenanceLocalPageValidation(t *testing.T) {
 
 // 応答に必要な page が無いときは読み取れない（結果不明）。独自画面の成功とは見せない。
 func TestRemoteMaintenanceMissingPageIsUnreadable(t *testing.T) {
+	t.Parallel()
 	local := newTestEnv(t)
 	adm := local.loggedIn(admin)
 	html1 := customMaintHTML(customMaintMarker)
@@ -464,6 +464,7 @@ func TestRemoteMaintenanceMissingPageIsUnreadable(t *testing.T) {
 // 画面の反映（apply）で送信後に切断・5xx・読めない応答のときは結果不明とし、自動ではやり直さない。
 // v0.2.8 の未対応 action は切り替わっていない（結果不明ではない）。
 func TestRemoteMaintenanceApplyFailuresAreNeverSuccess(t *testing.T) {
+	t.Parallel()
 	local := newTestEnv(t)
 	adm := local.loggedIn(admin)
 	placeholder := newFakeRemote(t, func(SyncRequest) (int, string) {
@@ -531,6 +532,7 @@ func TestRemoteMaintenanceApplyFailuresAreNeverSuccess(t *testing.T) {
 
 // ほかの PC が先に独自画面を出していても、開始（すでにオン）では上書きせず、明示的な反映だけが更新する。
 func TestRemoteMaintenanceDoesNotOverwriteOnAlreadyOn(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	htmlA := customMaintHTML("from-pc-a")
 	htmlB := customMaintHTML("from-pc-b")
@@ -560,6 +562,7 @@ func TestRemoteMaintenanceDoesNotOverwriteOnAlreadyOn(t *testing.T) {
 // 管理付きサーバー（自分もメンテ ON）で、この PC の HTML 選択は訪問者向け画面を変えない。逆に公開側への反映も選択を変えない。
 // 再起動・復元でも二つの設定は独立する。
 func TestManagedServerLocalPageDoesNotChangePublicPage(t *testing.T) {
+	t.Parallel()
 	managed := newSyncEnv(t)
 	other := newPublicOnlyEnv(t, nil)
 	if err := managed.server.saveRemoteConfig(remoteConfig{URL: other.srv.URL, SyncPath: other.server.cfg.SyncAPIPath,
@@ -599,16 +602,7 @@ func TestManagedServerLocalPageDoesNotChangePublicPage(t *testing.T) {
 		t.Fatalf("remote apply changed local selection: %+v", st.LocalPage)
 	}
 
-	restarted, err := New(Config{DB: managed.db, UploadDir: managed.uploadDir, AttachmentDir: managed.attachmentDir,
-		DisableScheduler: true})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = restarted.Shutdown(ctx)
-	})
+	restarted := newTestServer(t, Config{DB: managed.db, UploadDir: managed.uploadDir, AttachmentDir: managed.attachmentDir})
 	rec := httptest.NewRecorder()
 	restarted.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "from-other-pc") ||
@@ -657,6 +651,7 @@ func TestManagedServerLocalPageDoesNotChangePublicPage(t *testing.T) {
 
 // 同じ内容の別名は、保存直後も「状態を確かめる」後も一致と扱う。
 func TestRemoteMaintenanceSameContentDifferentNameMatchesLocal(t *testing.T) {
+	t.Parallel()
 	_, adm := newRemoteMaintenanceEnv(t)
 	html := customMaintHTML("same-bytes")
 	expectOK(t, adm.postMaintenanceHTML("a.html", []byte(html), nil))
@@ -685,6 +680,7 @@ func TestRemoteMaintenanceSameContentDifferentNameMatchesLocal(t *testing.T) {
 }
 
 func TestParseMaintenanceHTMLRejectsNonUTF8(t *testing.T) {
+	t.Parallel()
 	if utf8.Valid([]byte{0xff, 0xfe}) {
 		t.Fatal("fixture is utf-8")
 	}

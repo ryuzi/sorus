@@ -15,6 +15,7 @@ import (
 )
 
 func TestAdminSetLanguage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 
@@ -83,6 +84,7 @@ func TestAdminSetLanguage(t *testing.T) {
 }
 
 func TestPublicThemes(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	admin := env.loggedIn(admin)
 	page := admin.get("/admin/settings/theme")
@@ -129,6 +131,7 @@ func TestPublicThemes(t *testing.T) {
 // TestStoredThemeOutsideCatalogFallsBack は、カタログに無い ID が保存されていても（マイグレーション前に
 // 書き込まれた値など）、公開ページと設定画面が Default で表示されることを確かめる。
 func TestStoredThemeOutsideCatalogFallsBack(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if _, err := env.db.Exec(`UPDATE settings SET value = 'mono' WHERE key = 'theme'`); err != nil {
 		t.Fatal(err)
@@ -151,6 +154,7 @@ var versionedStaticPattern = regexp.MustCompile(`^/static/[a-z0-9_./-]+\?v=[0-9a
 // TestLayoutStaticAssetsAreVersioned は、管理画面・公開サイトの HTML が出す /static/ の参照が
 // すべて ?v=<hash> 付きで、その URL が実在し、不変キャッシュで配信されることを確かめる。
 func TestLayoutStaticAssetsAreVersioned(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedArticle(t, db, article.Article{Title: "版付き URL", Slug: "versioned", ContentMarkdown: "本文 $x^2$",
@@ -209,6 +213,7 @@ func TestLayoutStaticAssetsAreVersioned(t *testing.T) {
 }
 
 func TestThemeSettingsRequireAdmin(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, user := range []testUser{studentA, chief} {
 		c := env.loggedIn(user)
@@ -225,6 +230,7 @@ func TestThemeSettingsRequireAdmin(t *testing.T) {
 }
 
 func TestThemeSettingsRejectInvalidTheme(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	admin := env.loggedIn(admin)
 	// 廃止した mono なども、同期 API・エクスポートと同じくカタログで拒否する。

@@ -17,6 +17,7 @@ import (
 
 // F8 3-2: 基準なしで同内容を全文送信したら競合にならず基準ができる。内容が違えば 409。
 func TestF8BaselessIdenticalFullSendCreatesBaseline(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	const id = "live-baseless"
 	newLivePair(t, e, id, "公開中の記事", "同じ本文")
@@ -50,6 +51,7 @@ func TestF8BaselessIdenticalFullSendCreatesBaseline(t *testing.T) {
 
 // F8: 予約の取り消しも基準と同じときだけ丸ごと取り込む。
 func TestF8UnschedulePullsBaselineWhenClean(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	at := time.Now().UTC().Add(48 * time.Hour)
@@ -79,6 +81,7 @@ func TestF8UnschedulePullsBaselineWhenClean(t *testing.T) {
 
 // F8 3-5: 受理後の PC 側の記録失敗は 409 の plain メッセージ。
 func TestF8AcceptSendConflictMessage(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	const id = "live-accept"
 	newLivePair(t, e, id, "公開中", "本文")
@@ -129,6 +132,7 @@ func httpErrorOf(err error) *echo.HTTPError {
 
 // F8 2-1: 「届いた原稿」の上書きプレビューは変わる wire 項目を汎用に出し、表示した版を送る。変わっていれば最新の差分に戻す。
 func TestF8OverwriteImportShowsFieldsAndStaleBase(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	id := e.remote.seedReview("サーバー題", "server-slug")
@@ -211,6 +215,7 @@ func TestF8OverwriteImportShowsFieldsAndStaleBase(t *testing.T) {
 
 // F8: 分けて送る全文送信でスラッグと基準が各回で一致する。
 func TestF8SplitFullSendKeepsSlugAndBaseline(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	seedArticle(t, e.remote.db, article.Article{Title: "先にある記事", Slug: "taken", ContentMarkdown: "x", Status: article.StatusPublished})
 	ed := e.local.loggedIn(chief)
@@ -250,6 +255,7 @@ func TestF8SplitFullSendKeepsSlugAndBaseline(t *testing.T) {
 
 // F8 3-6/3-7: 予約語と欠けたカテゴリーの案内。
 func TestF8ReservedSlugAndMissingCategoryMessages(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	id := e.remote.seedReview("予約語", "reserved-test")
@@ -279,6 +285,7 @@ func TestF8ReservedSlugAndMissingCategoryMessages(t *testing.T) {
 
 // F8 3-8: 公開済みを未来日時で予約に戻さない（サーバー全文送信だけ）。
 func TestF8PublishedToScheduledRefused(t *testing.T) {
+	t.Parallel()
 	e := newSyncEnv(t)
 	token := e.token("desk", auth.RoleEditor)
 	id := e.seedReview("公開中", "live-pub")

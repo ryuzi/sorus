@@ -90,6 +90,7 @@ func (e *syncEnv) tokenRow(jti string) SyncTokenRecord {
 }
 
 func TestNewValidatesSyncSigningKey(t *testing.T) {
+	t.Parallel()
 	pub, _, err := auth.GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +121,7 @@ func TestNewValidatesSyncSigningKey(t *testing.T) {
 
 // 招待の発行・一覧・取り消しは admin のトークンだけが使える。
 func TestSyncInvitePermissions(t *testing.T) {
+	t.Parallel()
 	env := newInviteSyncEnv(t)
 	_, claims := env.recordedToken("old-writer", auth.RoleWriter)
 	for _, role := range []auth.Role{auth.RoleWriter, auth.RoleEditor} {
@@ -257,6 +259,7 @@ func TestSyncIssueInvite(t *testing.T) {
 // 署名鍵を渡されていない公開サーバーは、招待の発行だけを分かる言葉で断る。原因は設定（署名鍵が無い）であって版の
 // 違いではないため、SORUS の更新は案内しない。
 func TestSyncIssueInviteWithoutSigningKey(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	tok := env.token("admin", auth.RoleAdmin)
 	rec := env.call(tok, issueInviteRequest(auth.RoleWriter, "x", 30))
@@ -270,6 +273,7 @@ func TestSyncIssueInviteWithoutSigningKey(t *testing.T) {
 }
 
 func TestSyncIssueInviteRateLimit(t *testing.T) {
+	t.Parallel()
 	env := newInviteSyncEnv(t)
 	adminTok, _ := env.recordedToken("admin", auth.RoleAdmin)
 	now := time.Now().UTC()
@@ -298,6 +302,7 @@ func TestSyncIssueInviteRateLimit(t *testing.T) {
 
 // 同時に多数の招待を発行しても、1時間の上限を超えて発行されない（数えてから記録するまでの間に他の発行が入らない）。
 func TestSyncIssueInviteRateLimitConcurrent(t *testing.T) {
+	t.Parallel()
 	// 平文の httptest の要求を https として扱わせるため、接続元（192.0.2.1）を信頼するリバースプロキシにする。
 	env := newInviteSyncEnvWith(t, Config{TrustedProxies: []string{"192.0.2.0/24"}})
 	adminTok, _ := env.recordedToken("admin", auth.RoleAdmin)
@@ -333,6 +338,7 @@ func TestSyncIssueInviteRateLimitConcurrent(t *testing.T) {
 }
 
 func TestSyncRevokeToken(t *testing.T) {
+	t.Parallel()
 	env := newInviteSyncEnv(t)
 	adminTok, adminClaims := env.recordedToken("管理者A", auth.RoleAdmin)
 	writerTok, writerClaims := env.recordedToken("山田", auth.RoleWriter)
@@ -412,6 +418,7 @@ func TestSyncRevokeToken(t *testing.T) {
 
 // 同時に2人のサイト管理者が互いを取り消しても、サイト管理者が1人もいなくなることはない。
 func TestSyncRevokeTokenConcurrentAdmins(t *testing.T) {
+	t.Parallel()
 	env := newInviteSyncEnv(t)
 	tokA, claimsA := env.recordedToken("A", auth.RoleAdmin)
 	tokB, claimsB := env.recordedToken("B", auth.RoleAdmin)
@@ -436,6 +443,7 @@ func TestSyncRevokeTokenConcurrentAdmins(t *testing.T) {
 
 // ID の無い招待トークンは、署名が正しくても公開サーバーで拒否する。
 func TestSyncTokenWithoutIDRejected(t *testing.T) {
+	t.Parallel()
 	env := newInviteSyncEnv(t)
 	exp := time.Now().Add(time.Hour).Unix()
 	legacy := func(sub string, role auth.Role) string {
@@ -451,6 +459,7 @@ func TestSyncTokenWithoutIDRejected(t *testing.T) {
 
 // 記録の無いトークン（公開サーバーの DB の無い場所で発行したものなど）は、初めて使われたときに記録され、取り消せる。
 func TestSyncTokenRecordedOnFirstUse(t *testing.T) {
+	t.Parallel()
 	env := newInviteSyncEnv(t)
 	adminTok, _ := env.recordedToken("admin", auth.RoleAdmin)
 	tok, claims, err := auth.IssueTokenClaims(env.priv, "どこかで発行", string(auth.RoleEditor), time.Hour)
@@ -470,6 +479,7 @@ func TestSyncTokenRecordedOnFirstUse(t *testing.T) {
 
 // sorus token create は公開サーバーの稼働中に別の接続から記録する。同期 API の要求と並行しても書き込め、一覧に出る。
 func TestRecordIssuedTokenWhileServerRunning(t *testing.T) {
+	t.Parallel()
 	env := newInviteSyncEnv(t)
 	adminTok, _ := env.recordedToken("admin", auth.RoleAdmin)
 	var dbFile string

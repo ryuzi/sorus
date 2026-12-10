@@ -103,7 +103,7 @@ func newSyncProxy(t *testing.T, remote *syncEnv) *syncProxy {
 		r.Header.Del("Accept-Encoding")
 		forward.ServeHTTP(w, r)
 	}))
-	t.Cleanup(p.srv.Close)
+	onCleanup(t, p.srv.Close)
 	return p
 }
 
@@ -147,7 +147,7 @@ func recordRemoteRetrySleeps(t *testing.T) func() []time.Duration {
 		mu.Unlock()
 		return ctx.Err()
 	}
-	t.Cleanup(func() { remoteRetrySleep = orig })
+	onCleanup(t, func() { remoteRetrySleep = orig })
 	return func() []time.Duration {
 		mu.Lock()
 		defer mu.Unlock()
@@ -158,6 +158,7 @@ func recordRemoteRetrySleeps(t *testing.T) func() []time.Duration {
 // 一括同期は、PC にも公開サーバーにも添付資料が無い記事には sync_attachments を送らない（数百件の一括同期で要求の数が
 // 倍になり、公開サーバーの受付上限に当たらないように）。添付資料のある記事には今までどおり送る。
 func TestRemoteBulkSyncSkipsAttachmentsWhenNone(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	ed := env.local.loggedIn(chief)
 	adm := env.local.loggedIn(admin)
@@ -308,7 +309,7 @@ func TestCallRemoteRetryLimits(t *testing.T) {
 		w.Header().Set("Retry-After", retryAfter)
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
-	t.Cleanup(srv.Close)
+	onCleanup(t, srv.Close)
 	waits := recordRemoteRetrySleeps(t)
 	cfg := remoteConfig{URL: srv.URL, Token: "token"}
 
@@ -344,6 +345,7 @@ func TestCallRemoteRetryLimits(t *testing.T) {
 
 // Retry-After は秒数と HTTP の日時の両方を読み、無い・読めないときは倍々に延ばす。
 func TestRemoteRetryAfter(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	h := func(v string) http.Header { return http.Header{"Retry-After": {v}} }
 	for _, tc := range []struct {

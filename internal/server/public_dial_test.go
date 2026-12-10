@@ -19,6 +19,7 @@ import (
 // publicDialer は名前を接続ごとに1回だけ解決し、確かめたアドレスにだけ接続する。解決し直した結果が私有アドレスに
 // 変わっても（DNS リバインディング）、そこへは接続しない。
 func TestPublicDialerPinsResolvedAddress(t *testing.T) {
+	t.Parallel()
 	var lookups atomic.Int32
 	var mu sync.Mutex
 	var dialed []string
@@ -80,17 +81,18 @@ func TestPublicDialerPinsResolvedAddress(t *testing.T) {
 // 公開サーバーが返したサイトの URL が公開されたアドレスでも、そこからの転送（リダイレクト）は追わない。転送先が
 // この PC 内でも接続せず、確かめられなかったと示す。
 func TestSiteAccessProbeDoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
 	env, adm := newRemoteSiteAccessEnv(t)
 	var internalHits atomic.Int32
 	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		internalHits.Add(1)
 		_, _ = io.WriteString(w, "internal")
 	}))
-	t.Cleanup(internal.Close)
+	onCleanup(t, internal.Close)
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, internal.URL+"/secret", http.StatusFound)
 	}))
-	t.Cleanup(site.Close)
+	onCleanup(t, site.Close)
 	siteAddr := strings.TrimPrefix(site.URL, "http://")
 
 	// www.example.test は公開されたアドレスに解決されたことにし、実際には試験のサーバーへつなぐ。
@@ -142,6 +144,7 @@ func TestSiteAccessProbeDoesNotFollowRedirects(t *testing.T) {
 // サイトの URL は設定した公開サーバーと同じオリジンでなければ公開されたアドレスだけに接続し、ほかのホストを指す
 // パスや形式の正しくない URL は開かない。
 func TestSiteAccessTargets(t *testing.T) {
+	t.Parallel()
 	cfg := remoteConfig{URL: "https://media.example.jp"}
 	paths := []string{"/feed.xml", "//evil.example/x", "http://evil.example/", "/a/../b", "/x?y=1", "/sp ace", `/back\slash`,
 		"/articles/%E3%81%82", "/feed.xml", "/uploads/0123456789abcdef0123456789abcdef-800.webp", "/fourth"}

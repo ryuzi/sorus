@@ -37,6 +37,7 @@ func setSiteAccessOverTLS(t *testing.T, e *syncEnv, token string, upd SyncSiteAc
 // 上流の 127.0.0.1:PORT へ接続し、Host を上流のアドレスにして、転送ヘッダーを付けない。sorus から見ると、接続元・
 // 接続先・Host がすべてこの PC 内で、直接の要求と見分けられない（sorus を 127.0.0.1 だけで待ち受けても同じ）。
 func TestReproSiteAccessRefusesPlainRelayThroughLoopback(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil) // SORUS は 127.0.0.1 の平文の http で待ち受ける
 	owner := remote.token("owner", auth.RoleAdmin)
 	body := mustJSON(t, SyncRequest{Action: SyncActionSetSiteAccess, SiteAccess: &SyncSiteAccessUpdate{
@@ -77,7 +78,7 @@ func TestReproSiteAccessRefusesPlainRelayThroughLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	front := httptest.NewTLSServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(upstream) }})
-	t.Cleanup(front.Close)
+	onCleanup(t, front.Close)
 	status, resBody := post(front.Client(), front.URL, "")
 	expectRefused("relayed by a same-machine reverse proxy", status, resBody)
 
@@ -90,7 +91,7 @@ func TestReproSiteAccessRefusesPlainRelayThroughLoopback(t *testing.T) {
 
 	// sorus が TLS を直接受けた要求（本番の AUTOCERT_DOMAIN と同じ）は受け付ける。
 	direct := httptest.NewTLSServer(remote.server.Handler())
-	t.Cleanup(direct.Close)
+	onCleanup(t, direct.Close)
 	if status, resBody := post(direct.Client(), direct.URL, ""); status != http.StatusOK {
 		t.Fatalf("direct TLS: status %d, want 200\nbody: %.500s", status, resBody)
 	}
@@ -103,6 +104,7 @@ func TestReproSiteAccessRefusesPlainRelayThroughLoopback(t *testing.T) {
 // 平文で送ってしまう。この PC 内の http も、間にプロキシやトンネルがあれば暗号化されない。公開サーバーも平文では
 // 受け付けないため、PC は https の公開サーバーにだけ送る。
 func TestReproRemoteSiteAccessKeepsPasswordOffPlainHTTP(t *testing.T) {
+	t.Parallel()
 	local := newTestEnv(t)
 	adm := local.loggedIn(admin)
 	f := newPlainFakeRemote(t, func(req SyncRequest) (int, string) {
@@ -125,6 +127,7 @@ func TestReproRemoteSiteAccessKeepsPasswordOffPlainHTTP(t *testing.T) {
 // （publicIP）が、テーマの取り込みの SSRF の判定（internal/theme/ssrf.go）より広い。NAT64 に埋め込んだループバック・
 // メタデータ・私有の IPv4、6to4、0.0.0.0/8 などに解決される名前へ、ピン留めしたまま接続してしまう。
 func TestReproPublicAddressRulesMatchThemeSSRF(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var dialed []string
 	d := publicDialer{dial: func(_ context.Context, _, address string) (net.Conn, error) {
@@ -173,6 +176,7 @@ func TestReproPublicAddressRulesMatchThemeSSRF(t *testing.T) {
 // 同期 API に送ったトークンは初めて使われたときに記録して取り消せるようにするのに、画像の取得だけに使ったトークンは
 // 一覧に出ず、取り消せない。記録できないとき（DB の失敗）も画像を返してしまう。
 func TestReproUploadTokenIsRecordedAndRevocable(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	const name = "0123456789abcdef0123456789abcdef-640.webp"
 	remote.writeUpload(name, "image")

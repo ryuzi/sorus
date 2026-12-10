@@ -21,6 +21,7 @@ import (
 // 公開サーバーの接続の入力（URL・トークン・招待コード）の誤りは、辞書の文言を画面の表示言語で出す。英語の画面に日本語の
 // 文を混ぜない。Error() は既定の日本語のまま（ログ・コマンド向け）で、入れ子の誤り（招待コードの中の URL）も同じ言語にそろえる。
 func TestRemoteConnectionErrorsInEnglish(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -70,6 +71,7 @@ func TestRemoteConnectionErrorsInEnglish(t *testing.T) {
 
 // 公開サーバーへ送る画像の検査（表示言語を知らない深い処理）の誤りも、要求の表示言語の文言で返す（httpErrorHandler）。
 func TestRemoteImageLimitErrorInEnglish(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("yamada", auth.RoleWriter)
 	if err := os.MkdirAll(env.local.uploadDir, 0o755); err != nil {
@@ -96,6 +98,7 @@ func TestRemoteImageLimitErrorInEnglish(t *testing.T) {
 
 // 反映・接続テストの失敗の説明（describePublishError）は辞書の文言で、英語では日本語を混ぜない。
 func TestDescribePublishErrorEnglish(t *testing.T) {
+	t.Parallel()
 	for _, err := range []error{
 		publish.ErrGitHubFileTooLarge, publish.ErrFileTooLarge, publish.ErrTooManyFiles, publish.ErrAuth,
 		publish.ErrFTPNoEncryption, publish.ErrUnsafeRoot, &publish.NetlifyError{Status: http.StatusTooManyRequests},
@@ -113,6 +116,7 @@ func TestDescribePublishErrorEnglish(t *testing.T) {
 
 // 公開サーバーの設定画面の「できること」は、接続テスト（remote_sync.js）と同じ辞書の文言で出す（英語で Push と書かない）。
 func TestRemoteSettingsPermissionsUseCatalogInEnglish(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "admin", auth.RoleAdmin)
 	adm := e.local.loggedIn(admin)
 	adm.useEnglish()

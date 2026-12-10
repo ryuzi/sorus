@@ -23,6 +23,7 @@ func (e *testEnv) setCardImageSetting(key, value string) {
 }
 
 func TestCardImageSettingsDefaults(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	want := cardImageSettings{Front: false, Article: true, Related: true}
 	if got := env.server.cardImageSettings(); got != want {
@@ -44,6 +45,7 @@ func TestCardImageSettingsDefaults(t *testing.T) {
 }
 
 func TestCardImageSettingsSaveFromThemePage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -100,6 +102,7 @@ func expectCheckbox(t *testing.T, body, id string, checked bool) {
 }
 
 func TestPublicFrontCardImagesToggle(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t)
 	if _, err := env.db.Exec(`UPDATE articles SET featured_image_url = '/uploads/access.webp' WHERE slug = 'access'`); err != nil {
 		t.Fatal(err)
@@ -124,6 +127,7 @@ func TestPublicFrontCardImagesToggle(t *testing.T) {
 }
 
 func TestPublicArticleCardImagesToggle(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	if err := env.server.saveSiteStructure(t.Context(), SiteStructure{}); err != nil {
 		t.Fatal(err)
@@ -151,6 +155,7 @@ func TestPublicArticleCardImagesToggle(t *testing.T) {
 }
 
 func TestPublicArticleCardImagesOffOnFrontNews(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t)
 	if err := env.server.saveSiteStructure(t.Context(), SiteStructure{FrontPage: "research"}); err != nil {
 		t.Fatal(err)
@@ -164,6 +169,7 @@ func TestPublicArticleCardImagesOffOnFrontNews(t *testing.T) {
 }
 
 func TestPublicRelatedCardImagesToggle(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.server.setRAGService(rag.NewService(env.db, nil))
 	targetID := seedArticle(t, env.db, article.Article{Title: "研究の対象", Slug: "rag-target", ContentMarkdown: "対象の本文。",
@@ -185,6 +191,7 @@ func TestPublicRelatedCardImagesToggle(t *testing.T) {
 }
 
 func TestSyncSettingsCardImages(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
 	on, off := true, false

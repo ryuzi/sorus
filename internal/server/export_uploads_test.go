@@ -69,6 +69,7 @@ func imageWarnings(rep *ExportReport) []string {
 // トップのギャラリー、本文のタグのギャラリー、Favicon）が実際に使うものだけ。下書き・校閲中・ゴミ箱・予約中の記事だけが
 // 使う画像、どこにも使われない画像、ほかのサイトの同じ名前の URL は書き出さない。元のファイルは保存先に残る。
 func TestServerExport_OnlyPublicImages(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL, SiteName: "画像の書き出し"}, nil)
 	env.setClock(now)
@@ -145,7 +146,7 @@ func TestServerExport_OnlyPublicImages(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ExportToTemp: %v", err)
 			}
-			t.Cleanup(func() { os.RemoveAll(dir) })
+			onCleanup(t, func() { os.RemoveAll(dir) })
 			return dir, rep
 		}},
 	} {
@@ -175,6 +176,7 @@ func TestServerExport_OnlyPublicImages(t *testing.T) {
 // 文字参照の中の参照、自分のサイトの絶対 URL（http・https・// の形）を拾い、ほかのサイトの URL・ほかのパスの一部
 // （/static/uploads/ など）・保存先の外や隠しファイルを指す名前は拾わない。
 func TestUploadRefsScan(t *testing.T) {
+	t.Parallel()
 	refs := newUploadRefs(testBaseURL)
 	refs.scan([]byte(`<img src="/uploads/a-800.webp" srcset="/uploads/a-400.webp 400w, /uploads/a-800.webp 800w,/uploads/a-1200.webp 1200w">` +
 		`<meta property="og:image" content="` + testBaseURL + `/uploads/og-1200.webp">` +
@@ -207,6 +209,7 @@ func TestUploadRefsScan(t *testing.T) {
 // 通常のファイルでないもの（シンボリックリンク・フォルダ）は書き出さず、書き出しは止めずに注意に出す。sorus が管理して
 // いない名前で、ファイルも無いもの（本文の説明の中の例など）は注意に出さない。
 func TestServerExport_MissingOrInvalidPublicImagesWarn(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, nil)
 	seedImage(t, env, "gone", "PUBLIC gone", "")
 	os.Remove(filepath.Join(env.uploadDir, "gone-1200.webp"))
@@ -253,7 +256,7 @@ func TestServerExport_ImageSourceSwappedToSymlink(t *testing.T) {
 		ContentMarkdown: "![公開](/uploads/pub-800.webp)"})
 	target := filepath.Join(env.uploadDir, "pub-800.webp")
 	orig := beforeUploadOpen
-	t.Cleanup(func() { beforeUploadOpen = orig })
+	onCleanup(t, func() { beforeUploadOpen = orig })
 	beforeUploadOpen = func(name string) {
 		if name != "pub-800.webp" {
 			return
@@ -280,6 +283,7 @@ func TestServerExport_ImageSourceSwappedToSymlink(t *testing.T) {
 // 前回の書き出し先にもう一度（Clean でなく）書き出すとき、uploads/ に前からあるファイル（前回の書き出しで出した、今は
 // 公開ページが使わない画像かもしれない）は消さずに残し、残っていることを注意に出す。Clean の書き出しなら残らない。
 func TestServerExport_ReportsLeftoverImages(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, nil)
 	seedImage(t, env, "pub", "PUBLIC image", "")
 	seedArticle(t, env.db, article.Article{Title: "公開記事", Slug: "public-post", Status: article.StatusPublished, PublishedAt: ago(time.Hour),
@@ -328,6 +332,7 @@ func TestServerExport_ReportsLeftoverImages(t *testing.T) {
 // 公開ページが使う画像を書き出せなかったとき（書き出し先の uploads がファイル・シンボリックリンクなど）は、書き出しを
 // 失敗にし、リンク先（書き出し先の外）を書き換えない。
 func TestServerExport_ImageCopyErrorFailsExport(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, nil)
 	seedImage(t, env, "pub", "PUBLIC image", "")
 	seedArticle(t, env.db, article.Article{Title: "公開記事", Slug: "public-post", Status: article.StatusPublished, PublishedAt: ago(time.Hour),
@@ -362,6 +367,7 @@ func TestServerExport_ImageCopyErrorFailsExport(t *testing.T) {
 // sorus が保存先の画像をすべて送ったものを含む）は、公開ページが使わなくなった次の反映で公開先から消え、公開先に
 // もともとある利用者のファイル（前回の一覧に無いもの）は消さない。
 func TestPublishFolderReflectSendsOnlyPublicImages(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	seedImage(t, env, "pub", "PUBLIC image", "")
 	seedImage(t, env, "draft", "SECRET-IMAGE draft", "")
@@ -410,6 +416,7 @@ func TestPublishFolderReflectSendsOnlyPublicImages(t *testing.T) {
 // 初めて反映する公開先（前回の一覧が無い）にもともとあるファイルは消さず、残したことと、以前に送った古い画像などが
 // あれば公開先で消すことを知らせる。
 func TestPublishFolderFirstReflectExplainsKeptFiles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "記事", "post")
 	out := filepath.Join(t.TempDir(), "site")

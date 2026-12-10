@@ -49,6 +49,7 @@ func expectLoginLocked(t *testing.T, res *response) {
 // 同じユーザー名でパスワードを続けて間違えると、上限に達した後は正しいパスワードでも 429 で断る（区切りが変わるまで）。
 // 他のユーザー名のログインは止めない。区切りが変わればログインできる。
 func TestAdminLoginLocksUserAfterFailures(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	now := time.Now()
 	env.server.oauthLimits.adminLoginUser.setClock(func() time.Time { return now })
@@ -70,6 +71,7 @@ func TestAdminLoginLocksUserAfterFailures(t *testing.T) {
 
 // 正しいパスワードでログインできたら、そのユーザー名の誤りの数を数え直す。
 func TestAdminLoginSuccessResetsUserCounter(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 	for range adminLoginFailPerUser - 1 {
@@ -85,6 +87,7 @@ func TestAdminLoginSuccessResetsUserCounter(t *testing.T) {
 // 登録されていないユーザー名も同じ上限で止める（止まり方からユーザー名の有無が分からない）。ユーザー名に使えない
 // 形式の入力はまとめて数える。
 func TestAdminLoginLocksUnknownUsernames(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 	for range adminLoginFailPerUser {
@@ -137,6 +140,7 @@ func TestAdminLoginBehindTrustedProxy(t *testing.T) {
 // 無効化されたユーザー（is_active = 0）は正しいパスワードでも通常の認証失敗（401）として拒否され、
 // 有効化（is_active = 1）すると再びログインできる。
 func TestAdminLoginRejectsInactiveUser(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	expectStatus(t, c.get("/admin/articles"), http.StatusOK)

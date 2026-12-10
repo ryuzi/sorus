@@ -90,6 +90,7 @@ func futureLocal(d time.Duration) string {
 }
 
 func TestReviewWorkflowSubmitRejectApprove(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	ed := env.loggedIn(chief)
@@ -198,6 +199,7 @@ func TestReviewWorkflowSubmitRejectApprove(t *testing.T) {
 }
 
 func TestSubmitReviewFromNewArticle(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	res := writer.postForm("/admin/articles/new", url.Values{
@@ -218,6 +220,7 @@ func TestSubmitReviewFromNewArticle(t *testing.T) {
 }
 
 func TestWriterEditsDuringReview(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("申請中の記事", "初稿")
@@ -243,6 +246,7 @@ func TestWriterEditsDuringReview(t *testing.T) {
 }
 
 func TestWriterCannotChangePublishedArticle(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	writer := env.loggedIn(studentA)
@@ -267,6 +271,7 @@ func TestWriterCannotChangePublishedArticle(t *testing.T) {
 }
 
 func TestEditorUnpublishAndDirectPublish(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("編集者の記事", "本文")
@@ -281,6 +286,7 @@ func TestEditorUnpublishAndDirectPublish(t *testing.T) {
 }
 
 func TestApproveWithScheduleIsPublishedByScheduler(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{SchedulerInterval: 20 * time.Millisecond}, nil)
 	writer := env.loggedIn(studentA)
 	ed := env.loggedIn(chief)
@@ -350,6 +356,7 @@ func (e *testEnv) arriveScheduled(id string) {
 }
 
 func TestKeepScheduleWhileEditing(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("予約記事", "本文")
@@ -373,6 +380,7 @@ func TestKeepScheduleWhileEditing(t *testing.T) {
 
 // 同じミリ秒に書かれたコメントも、書いた順に並ぶ（julianday はミリ秒単位で、ID はランダム）。
 func TestCommentsSameInstantKeepInsertOrder(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("同時のコメント", "本文")
@@ -390,6 +398,7 @@ func TestCommentsSameInstantKeepInsertOrder(t *testing.T) {
 }
 
 func TestComments(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	ed := env.loggedIn(chief)
@@ -442,6 +451,7 @@ func TestComments(t *testing.T) {
 }
 
 func TestWorkflowAsyncResponses(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	ed := env.loggedIn(chief)
@@ -467,9 +477,9 @@ func TestWorkflowAsyncResponses(t *testing.T) {
 // 「承認して公開」で今すぐ公開したときも、記事公開時の自動反映の設定に従って反映し、その旨を知らせる（フォームの送信は
 // 通知のキー、fetch には文言）。日時を決めて承認した予約投稿では、自動の反映を予約しない。
 func TestApprovePublishAutoReflects(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
-	const debounce = 100 * time.Millisecond
-	out := configureFolderReflect(t, env, debounce)
+	out := configureFolderReflect(t, env)
 	writer := env.loggedIn(studentA)
 	ed := env.loggedIn(chief)
 	submit := func(title, slug string) string {
@@ -512,10 +522,7 @@ func TestApprovePublishAutoReflects(t *testing.T) {
 	id = submit("承認して予約", "approved-later")
 	expectFlash(t, expectRedirect(t, ed.postForm("/admin/articles/"+id+"/approve-publish", url.Values{"publish_at": {futureLocal(2 * time.Hour)}}),
 		"/admin/articles/"+id+"/edit"), "scheduled")
-	time.Sleep(3 * debounce)
-	if reflects, pending := reflectState(env.server); reflects != 2 || pending {
-		t.Errorf("after approving a schedule: reflects = %d (timer pending %v), want no automatic reflect", reflects, pending)
-	}
+	expectReflectsAfterWait(t, env, "after approving a schedule", 2)
 
 	// 自動反映を切っていれば、承認しても反映せず、「サイトに反映」を押すよう知らせる。
 	if err := upsertSetting(env.db, publishSettingAutoReflect, "0"); err != nil {
@@ -524,8 +531,5 @@ func TestApprovePublishAutoReflects(t *testing.T) {
 	id = submit("自動で送らない承認", "approved-manual")
 	expectFlash(t, expectRedirect(t, ed.postForm("/admin/articles/"+id+"/approve-publish", nil), "/admin/articles/"+id+"/edit"),
 		flashPublishedManual)
-	time.Sleep(3 * debounce)
-	if reflects, pending := reflectState(env.server); reflects != 2 || pending {
-		t.Errorf("with the automatic reflect off: reflects = %d (timer pending %v), want no reflect", reflects, pending)
-	}
+	expectReflectsAfterWait(t, env, "with the automatic reflect off", 2)
 }

@@ -177,7 +177,8 @@ func (s *Server) ResumeBackground() {
 		return
 	}
 	s.bgStopped = false
-	if !s.cfg.DisableScheduler {
+	// 止める前に動いていたワーカーだけを動かし直す（New で作ったサーバーでは必ず動いている）。
+	if s.scheduler != nil {
 		s.startScheduler()
 	}
 	if s.startCare != nil {
@@ -185,7 +186,7 @@ func (s *Server) ResumeBackground() {
 	}
 	if s.reflectPending {
 		s.reflectPending = false
-		s.publishState().scheduleReflect(func() { s.startReflect(publishTriggerSchedule) })
+		s.scheduleReflect(func() { s.startReflect(publishTriggerSchedule) })
 	}
 }
 

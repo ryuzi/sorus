@@ -18,6 +18,7 @@ import (
 )
 
 func TestPublishNetlifySaveAndRenderKeepsTokenSecret(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	form := url.Values{"kind": {"netlify"}, "netlify_site_id": {"site-123"}, "netlify_token": {"nfp-super-secret"}}
@@ -128,6 +129,7 @@ func TestPublishNetlifyConnectionTestUsesEnteredOrSavedToken(t *testing.T) {
 }
 
 func TestPublishNetlifyInvalidConfigIsNotSaved(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	expectStatus(t, c.postForm("/admin/publish", url.Values{"kind": {"netlify"}, "netlify_site_id": {"../bad"}, "netlify_token": {"token"}}), http.StatusUnprocessableEntity)
@@ -137,6 +139,7 @@ func TestPublishNetlifyInvalidConfigIsNotSaved(t *testing.T) {
 }
 
 func TestPublishNetlifySaveAndTestRejectMissingCSRF(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	form := url.Values{"kind": {"netlify"}, "netlify_site_id": {"site-123"}, "netlify_token": {"nfp-attacker"}}
@@ -154,6 +157,7 @@ func TestPublishNetlifySaveAndTestRejectMissingCSRF(t *testing.T) {
 }
 
 func TestPublishNetlifyPanelEnglish(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	c.get("/admin/set-lang?lang=en&return=/admin")
@@ -171,6 +175,7 @@ func TestPublishNetlifyPanelEnglish(t *testing.T) {
 }
 
 func TestDescribePublishErrorNetlify(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		err  error
 		want string
@@ -188,6 +193,7 @@ func TestDescribePublishErrorNetlify(t *testing.T) {
 }
 
 func TestPublishNetlifyAdminAuthorizationOnly(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	paths := []string{"/admin/publish", "/admin/publish/test", "/admin/publish/run", "/admin/publish/replace-site"}
 

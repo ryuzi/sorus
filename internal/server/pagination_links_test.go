@@ -33,6 +33,7 @@ func pageLinksString(links []pageLink) string {
 }
 
 func TestPageLinksWindow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		current, total int
 		want           string
@@ -68,6 +69,7 @@ var paginationNav = regexp.MustCompile(`(?s)<nav class="pagination".*?</nav>`)
 // /articles のページ送りは「前へ」・ページ番号（先頭・末尾・現在の前後2ページ、離れた所は …）・「次へ」・現在位置を出し、
 // 現在のページは aria-current="page" の番号（リンクにしない）にする。
 func TestArticlesPaginationNumberedWindow(t *testing.T) {
+	t.Parallel()
 	const pages = 12
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
@@ -127,6 +129,7 @@ func TestArticlesPaginationNumberedWindow(t *testing.T) {
 
 // 英語のページのページ送りは英語の文言・ラベルにする。
 func TestPaginationPartialEnglishLabels(t *testing.T) {
+	t.Parallel()
 	tmpl, err := htmltemplate.ParseFS(templates.FS, "public/partials/pagination.html")
 	if err != nil {
 		t.Fatal(err)

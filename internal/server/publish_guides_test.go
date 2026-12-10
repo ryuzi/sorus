@@ -7,6 +7,7 @@ import (
 )
 
 func TestSettingsHubShowsBalancedCategoryCards(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	c := env.loggedIn(admin)
 	res := c.get(settingsHubPath)
@@ -45,6 +46,7 @@ func TestSettingsHubShowsBalancedCategoryCards(t *testing.T) {
 }
 
 func TestUnifiedSettingsSubnavigation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	pages := []struct {
@@ -105,6 +107,7 @@ func TestUnifiedSettingsSubnavigation(t *testing.T) {
 
 // 初回設定では公開先の種類を先に選び、入力欄と保存へ進める。
 func TestPublishPageFirstSetupFlow(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	res := c.get("/admin/publish")
@@ -136,6 +139,7 @@ func TestPublishPageFirstSetupFlow(t *testing.T) {
 
 // 未設定のまま上部のタブから静的サイト（?view=static）を開いても、方式の2択は出さず、タブと設定フォームだけを見せる。英語でも同じ。
 func TestPublishStaticViewUnconfiguredIsSimple(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	res := c.get("/admin/publish?view=static")
@@ -155,6 +159,7 @@ func TestPublishStaticViewUnconfiguredIsSimple(t *testing.T) {
 
 // 公開先を設定済みなら、現在の方式とその入力欄だけを出し、ほかの方式への切り替えは閉じた折りたたみに収める。
 func TestPublishPageShowsCurrentTargetOnly(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	dir := t.TempDir()
@@ -191,6 +196,7 @@ func TestPublishPageShowsCurrentTargetOnly(t *testing.T) {
 // 公開サーバーの画面（/admin/settings/remote）も見出しは「公開先」にそろえ、公開サーバーへ送る画面であることを案内する。
 // 先頭の「公開サーバー｜静的サイト」のタブで、静的サイトの設定へ移れる（主ボタンではない）。どちらも未設定なら、そう案内する。
 func TestRemotePageGuide(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	res := c.get("/admin/settings/remote")
@@ -229,6 +235,7 @@ func TestRemotePageGuide(t *testing.T) {
 // 閉じた「接続・設定の管理」に収める。静的サイトの設定（?view=static）を開いたときも、タブで公開サーバーが動作中であることを示し、
 // 未設定の静的サイトの画面には公開サーバーのカードを重ねない。
 func TestPublishMethodStatusWhenRemoteConnected(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	if err := env.server.saveRemoteConfig(remoteConfig{URL: "https://media.example.jp/api/sync", Token: "configured-token"}); err != nil {
@@ -267,6 +274,7 @@ func TestPublishMethodStatusWhenRemoteConnected(t *testing.T) {
 // 静的サイトを設定済みで公開サーバーに未接続なら、公開サーバーのタブの画面では、静的サイトのタブに「動作中」を出すだけにし、
 // 参加のフォーム（主な操作）を最初に見せる。静的サイトのカード・設定の削除は重ねて出さない。
 func TestRemotePageShowsStaticMethod(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	saveFolderDestination(t, c, t.TempDir())
@@ -279,6 +287,7 @@ func TestRemotePageShowsStaticMethod(t *testing.T) {
 }
 
 func TestPublishPageRedirectsToConfiguredRemoteServer(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	if err := env.server.saveRemoteConfig(remoteConfig{URL: "https://media.example.jp", Token: "configured-token"}); err != nil {

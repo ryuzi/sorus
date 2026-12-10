@@ -16,6 +16,7 @@ import (
 )
 
 func TestAIErrorStatusExplainsTruncationAndLostProtectedContent(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		err  error
 		want string
@@ -116,6 +117,7 @@ func (c *client) postAI(action, text string) (*response, aiResult) {
 }
 
 func TestAIEndpointsRequireAuthAndCSRF(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	for _, action := range []string{"proofread", "suggest-titles", "summarize"} {
 		anon := env.newClient()
@@ -129,6 +131,7 @@ func TestAIEndpointsRequireAuthAndCSRF(t *testing.T) {
 }
 
 func TestAINotConfiguredReturnsGuide(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t) // Config.AI 省略時は ai.Dummy。
 	c := env.loggedIn(studentA)
 	for _, action := range []string{"proofread", "suggest-titles", "summarize"} {
@@ -159,6 +162,7 @@ func TestAINotConfiguredReturnsGuide(t *testing.T) {
 // AI ツールバーは「AI で下書き」「文章を整える ▾」「仕上げ・告知 ▾」の3つにまとめ、各ボタンの data-ai-action と
 // #social-open-button はそのまま残す（desktop_quit_and_editor_ux_spec.md §1.3 (4)）。
 func TestAIToolbarGroupsActions(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	c := env.loggedIn(studentA)
 	id := c.createArticle("AIツールバー", "本文")
@@ -251,6 +255,7 @@ func TestAIToolbarGroupsActions(t *testing.T) {
 }
 
 func TestAIProofread(t *testing.T) {
+	t.Parallel()
 	fake := &fakeAI{}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
@@ -289,6 +294,7 @@ func TestAIProofread(t *testing.T) {
 }
 
 func TestAISuggestTitlesAndSummarize(t *testing.T) {
+	t.Parallel()
 	fake := &fakeAI{}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
@@ -307,6 +313,7 @@ func TestAISuggestTitlesAndSummarize(t *testing.T) {
 }
 
 func TestAIInputValidation(t *testing.T) {
+	t.Parallel()
 	fake := &fakeAI{}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
@@ -328,6 +335,7 @@ func TestAIInputValidation(t *testing.T) {
 }
 
 func TestAIProviderErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		err  error
@@ -363,6 +371,7 @@ func TestAIProviderErrors(t *testing.T) {
 
 // TestAIGeminiEndToEnd は実際の Gemini クライアントをモック API に向け、管理画面 API から推敲できることを確かめる。
 func TestAIGeminiEndToEnd(t *testing.T) {
+	t.Parallel()
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Goog-Api-Key") != "test-key" {
 			w.WriteHeader(http.StatusForbidden)
@@ -371,7 +380,7 @@ func TestAIGeminiEndToEnd(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"candidates":[{"content":{"parts":[{"text":"新入生歓迎会が開かれました。"}]}}]}`)
 	}))
-	t.Cleanup(mock.Close)
+	onCleanup(t, mock.Close)
 	p, err := ai.NewProvider(ai.Config{Kind: ai.KindGemini, APIKey: "test-key", BaseURL: mock.URL})
 	if err != nil {
 		t.Fatal(err)
@@ -390,6 +399,7 @@ func TestAIGeminiEndToEnd(t *testing.T) {
 }
 
 func TestAIToolbarHiddenInReadOnlyMode(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	a := env.loggedIn(studentA)
 	b := env.loggedIn(chief)

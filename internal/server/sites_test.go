@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -35,31 +34,19 @@ func newDesktopSiteEnvWith(t *testing.T, cfg Config) *testEnv {
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	onCleanup(t, func() { db.Close() })
 	if err := database.Migrate(db); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 	cfg.DB, cfg.Desktop = db, true
 	cfg.UploadDir, cfg.AttachmentDir = filepath.Join(dir, "uploads"), filepath.Join(dir, "attachments")
-	s, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	srv := httptest.NewServer(s.Handler())
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := s.Shutdown(ctx); err != nil {
-			t.Errorf("Shutdown: %v", err)
-		}
-	})
-	return &testEnv{t: t, db: db, srv: srv, server: s, uploadDir: cfg.UploadDir, attachmentDir: cfg.AttachmentDir}
+	return serveTestEnv(t, cfg, envOptions{})
 }
 
 // 同じブラウザ（1つの Cookie の入れ物）で2つのサイトを使っても、片方のログイン・ログアウト・言語の切り替えが、
 // もう片方のログインと CSRF・言語の Cookie を上書きしたり消したりしない。ブラウザは Cookie をポートで分けないため。
 func TestTwoSitesKeepSeparateCookies(t *testing.T) {
+	t.Parallel()
 	a := newDesktopSiteEnv(t, "")
 	b := newDesktopSiteEnv(t, "abc")
 	jar, err := cookiejar.New(nil)
@@ -114,6 +101,7 @@ func TestTwoSitesKeepSeparateCookies(t *testing.T) {
 }
 
 func TestNewRejectsInvalidSiteKey(t *testing.T) {
+	t.Parallel()
 	db, err := database.Connect(filepath.Join(t.TempDir(), "database.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -130,6 +118,7 @@ func TestNewRejectsInvalidSiteKey(t *testing.T) {
 }
 
 func TestSiteNameOf(t *testing.T) {
+	t.Parallel()
 	env := newDesktopSiteEnv(t, "abc")
 	if name, err := SiteNameOf(env.db); err != nil || name != "" {
 		t.Errorf("before setup: %q, %v; want empty", name, err)
@@ -147,6 +136,7 @@ func TestSiteNameOf(t *testing.T) {
 // StopBackground は予約投稿のワーカー・待っている自動の反映・自動バックアップ・新しい版の確認を止め、画面は応答し続ける。
 // 2回呼んでも、そのあと Shutdown しても問題ない。
 func TestStopBackground(t *testing.T) {
+	t.Parallel()
 	upd := NewUpdateCheck()
 	env := newDesktopSiteEnvWith(t, Config{UpdateCheck: upd})
 	s := env.server
@@ -158,8 +148,7 @@ func TestStopBackground(t *testing.T) {
 	}
 	var reflected atomic.Bool
 	st := s.publishState()
-	st.debounce = 50 * time.Millisecond
-	st.scheduleReflect(func() { reflected.Store(true) })
+	s.scheduleReflect(func() { reflected.Store(true) })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -173,7 +162,7 @@ func TestStopBackground(t *testing.T) {
 			t.Errorf("%s still running after StopBackground", name)
 		}
 	}
-	time.Sleep(4 * st.debounce)
+	fireReflectTimers(s)
 	if reflected.Load() {
 		t.Error("a waiting scheduled reflect ran after StopBackground")
 	}
@@ -228,6 +217,7 @@ func TestStopBackground(t *testing.T) {
 // Shutdown が処理中の要求を返し終えるのを待っているあいだに ResumeBackground を呼んでも（削除をやめたのと、アプリの
 // 終了が重なったとき）、バックグラウンドの仕事と新しい版の確認を動かし直さない。
 func TestResumeBackgroundDuringShutdown(t *testing.T) {
+	t.Parallel()
 	upd := NewUpdateCheck()
 	env := newDesktopSiteEnvWith(t, Config{UpdateCheck: upd})
 	s := env.server
@@ -296,6 +286,7 @@ func TestResumeBackgroundDuringShutdown(t *testing.T) {
 }
 
 func TestBackupBeforeDelete(t *testing.T) {
+	t.Parallel()
 	env := newDesktopSiteEnv(t, "abc")
 	s := env.server
 	writeFile := func(path string) {

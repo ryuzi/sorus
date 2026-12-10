@@ -80,6 +80,7 @@ func saveStructure(t *testing.T, adm *client, label string) {
 // 公開サーバーに接続しているとき、基本設定・外観・サイト構成を保存すると未反映として記録し、共通のバナーのデータ
 // （page.RemoteDirty・RemoteCanPushSettings・RemotePushConfirm）に出す。「公開サーバーへ反映する」が成功したら消す。
 func TestRemoteDirtyRecordedAndClearedByPush(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	local := env.local
 	adm := local.loggedIn(admin)
@@ -152,6 +153,7 @@ func TestRemoteDirtyRecordedAndClearedByPush(t *testing.T) {
 // サイト基本設定の保存は、公開サーバーへ送る項目（サイト名・説明・公開サイトの URL・著作権表示・アクセス解析タグ）が
 // 変わったときだけ未反映にする。この sorus 自身の閲覧制限（basic_auth_*）だけの変更は未反映にしない。
 func TestRemoteDirtyGeneralIgnoresBasicAuthOnly(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	local := env.local
 	adm := local.loggedIn(admin)
@@ -182,6 +184,7 @@ func TestRemoteDirtyGeneralIgnoresBasicAuthOnly(t *testing.T) {
 
 // 外観のテーマの取り込み（Zip）・削除も、外観の未反映として記録する。
 func TestRemoteDirtyThemeInstallAndUninstall(t *testing.T) {
+	t.Parallel()
 	env, _ := newCustomThemeEnv(t, nil)
 	if err := env.server.saveRemoteConfig(remoteConfig{URL: "https://pub.example.jp", Token: "configured-token"}); err != nil {
 		t.Fatal(err)
@@ -211,6 +214,7 @@ func TestRemoteDirtyThemeInstallAndUninstall(t *testing.T) {
 
 // 必須項目の足りない応答で反映が止まったときは、未反映の記録を消さずに残す（一般・サイト構成の両方）。
 func TestRemoteDirtyFailureKeepsUnreflected(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	adm := env.local.loggedIn(admin)
 	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -233,6 +237,7 @@ func TestRemoteDirtyFailureKeepsUnreflected(t *testing.T) {
 
 // 反映の途中で別の保存が記録されたら、その反映の完了では消さない（送っていない変更を反映済みと見せない）。
 func TestRemoteDirtyKeepsChangesMadeDuringPush(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	s := env.server
 	if err := s.saveRemoteConfig(remoteConfig{URL: "https://pub.example.jp", Token: "configured-token"}); err != nil {
@@ -268,6 +273,7 @@ func TestRemoteDirtyKeepsChangesMadeDuringPush(t *testing.T) {
 }
 
 func TestParseRemoteDirty(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]string{
 		"":                                 "",
 		`["structure","general"]`:          "general,structure",

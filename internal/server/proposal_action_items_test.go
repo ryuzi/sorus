@@ -8,6 +8,7 @@ import (
 // AI アプリ（MCP）の cms_get_action_items のサイト反映待ち（publish_pending）は、ダッシュボードの「まだサイトに反映していない
 // 変更があります」と同じ判定（publishAttention。Config.PublishPending に mcpPublishPending を渡す）で、管理者にだけ返す。
 func TestProposalInboxActionItemsPublishPendingMatchesDashboard(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{Desktop: true}, nil)
 	c := env.loggedIn(admin)
 	adminToken := issueMCPToken(c, "action-items-admin", "30")

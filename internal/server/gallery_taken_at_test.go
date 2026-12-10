@@ -10,6 +10,7 @@ import (
 )
 
 func TestGallerySortByTakenAt(t *testing.T) {
+	t.Parallel()
 	env := galleryEnv(t, map[string]string{
 		"latest": ":::gallery tag=\"album\" sort=\"latest\"\n:::\n",
 		"oldest": ":::gallery tag=\"album\" sort=\"oldest\"\n:::\n",

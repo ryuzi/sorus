@@ -30,6 +30,7 @@ func (e *testEnv) expectMCPStatus(token string, want int, step string) {
 // 管理者がパスワードを再設定すると、その人はログアウトされ、AI アプリの接続（API トークン）も解除される。
 // 結果の通知は、トークンを発行し直す必要があることを伝える。
 func TestAdminPasswordResetDisconnectsAIApps(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	adm := env.loggedIn(admin)
 	w := env.loggedIn(studentA)
@@ -49,6 +50,7 @@ func TestAdminPasswordResetDisconnectsAIApps(t *testing.T) {
 
 // パスワードの再設定が途中で失敗したら、何も変えずにエラーを出す（成功とは表示しない）。
 func TestAdminPasswordResetFailureChangesNothing(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	adm := env.loggedIn(admin)
 	w := env.loggedIn(studentA)

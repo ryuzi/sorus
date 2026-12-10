@@ -15,6 +15,7 @@ import (
 )
 
 func TestRunPublishHealthCheck(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, contentType  string
 		status, sitemap    int
@@ -44,6 +45,7 @@ func TestRunPublishHealthCheck(t *testing.T) {
 }
 
 func TestRunPublishHealthCheckReportsDNSFailure(t *testing.T) {
+	t.Parallel()
 	got := runPublishHealthCheck(context.Background(), "https://sorus-review.invalid", nil)
 	if got.State != "error" || got.MessageKey != "publish_health_dns_error" {
 		t.Fatalf("DNS failure result = %+v", got)
@@ -51,6 +53,7 @@ func TestRunPublishHealthCheckReportsDNSFailure(t *testing.T) {
 }
 
 func TestHealthCheckRedirectAllowsAnotherHost(t *testing.T) {
+	t.Parallel()
 	first, _ := http.NewRequest(http.MethodGet, "https://example.com", nil)
 	redirect, _ := http.NewRequest(http.MethodGet, "https://www.example.com", nil)
 	if err := healthCheckRedirect(redirect, []*http.Request{first}); err != nil {
@@ -59,6 +62,7 @@ func TestHealthCheckRedirectAllowsAnotherHost(t *testing.T) {
 }
 
 func TestPublishHealthCheckHandlerPersistsResult(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	form := url.Values{"kind": {publishKindFolder}, "folder_path": {filepath.Join(t.TempDir(), "site")}, "folder_site_url": {testBaseURL}}
@@ -77,6 +81,7 @@ func TestPublishHealthCheckHandlerPersistsResult(t *testing.T) {
 }
 
 func TestRunPublishHealthCheckRejectsInvalidURL(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{"", "file:///tmp/site", "http://user:pass@example.com", "http://example.com/?x=1"} {
 		if got := runPublishHealthCheck(context.Background(), raw, nil); got.State != "error" || got.MessageKey != "publish_health_unconfigured" {
 			t.Errorf("runPublishHealthCheck(%q) = %+v", raw, got)
@@ -85,6 +90,7 @@ func TestRunPublishHealthCheckRejectsInvalidURL(t *testing.T) {
 }
 
 func TestRunPublishHealthCheckTimeout(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { <-r.Context().Done(); return nil, r.Context().Err() })}
@@ -95,6 +101,7 @@ func TestRunPublishHealthCheckTimeout(t *testing.T) {
 }
 
 func TestRunPublishHealthCheckTLS(t *testing.T) {
+	t.Parallel()
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/html"}},
 			Body: io.NopCloser(strings.NewReader("ok")), TLS: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{NotAfter: time.Now().Add(10 * 24 * time.Hour)}}}, Request: r}, nil
@@ -113,6 +120,7 @@ func TestRunPublishHealthCheckTLS(t *testing.T) {
 }
 
 func TestRunPublishHealthCheckKeepsTLSWarningWithMissingSitemap(t *testing.T) {
+	t.Parallel()
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		status := http.StatusOK
 		if r.URL.Path == "/sitemap.xml" {
