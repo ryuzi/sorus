@@ -43,7 +43,7 @@ const (
 var recoveryClock = time.Now
 
 func init() {
-	flashMessages["password_reset"] = "パスワードを変更しました。新しいパスワードでログインしてください。AIアプリはトークンの発行し直しが必要です"
+	registerFlash("password_reset")
 }
 
 var (

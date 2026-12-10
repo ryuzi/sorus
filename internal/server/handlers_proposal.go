@@ -46,8 +46,7 @@ const (
 )
 
 func init() {
-	flashMessages["proposal_discarded"] = "AIアプリからの変更案を破棄しました（記事は変わっていません）"
-	registerFlash("proposals_discarded_bulk")
+	registerFlash("proposal_discarded", "proposals_discarded_bulk")
 }
 
 // checkProposalSource は翻訳の案 p が訳した原文と、記事 cur の今の原文とを比べる（mcp.CheckProposalSource。AI アプリの
@@ -188,7 +187,7 @@ func (s *Server) proposalViewFor(c echo.Context, id string) (*proposalView, erro
 		return nil, err
 	}
 	if ps := s.checkProposalSource(c, p, cur); ps != nil {
-		v.SourceStatus, v.SourceNote, v.SourceSeen = ps.Status, ps.Note, ps.Seen
+		v.SourceStatus, v.SourceNote, v.SourceSeen = ps.Status, ps.Note(string(language(c))), ps.Seen
 		if ps.Source != nil {
 			v.SourceTitle, v.SourceUpdatedAt = ps.Source.Title, ps.Source.UpdatedAt
 		}
@@ -349,7 +348,7 @@ func (s *Server) handleProposalDiscard(c echo.Context) (err error) {
 		return s.workflowError(c, id, http.StatusConflict, stale)
 	}
 	if !mcp.CanDiscardProposal(user, a, p) {
-		return echo.NewHTTPError(http.StatusForbidden, "この変更案を破棄できるのは、案を出した人か、記事を保存できる人（公開中・予約中の記事は編集者・管理者）だけです")
+		return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("proposal_err_discard_forbidden"))
 	}
 	if p.ID != strings.TrimSpace(c.FormValue(proposalIDField)) {
 		return s.workflowError(c, id, http.StatusConflict, stale)

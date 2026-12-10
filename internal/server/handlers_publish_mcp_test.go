@@ -179,7 +179,7 @@ func TestMCPCheckPublishHealth(t *testing.T) {
 		defer site.Close()
 
 		// Supplying a client skips the public-address restriction for this local test server.
-		status := runPublishHealthCheck(context.Background(), site.URL, site.Client())
+		status := runPublishHealthCheck(context.Background(), site.URL, site.Client(), publicDialer{})
 		if status.State != "ok" || status.HTTPStatus != http.StatusOK || strings.Contains(status.Message, "サイトマップ") {
 			t.Fatalf("runPublishHealthCheck for healthy test site = %+v", status)
 		}
@@ -189,7 +189,7 @@ func TestMCPCheckPublishHealth(t *testing.T) {
 		site := httptest.NewServer(http.NotFoundHandler())
 		defer site.Close()
 
-		status := runPublishHealthCheck(context.Background(), site.URL, site.Client())
+		status := runPublishHealthCheck(context.Background(), site.URL, site.Client(), publicDialer{})
 		if status.State != "error" || status.HTTPStatus != http.StatusNotFound {
 			t.Fatalf("runPublishHealthCheck for 404 test site = %+v, want error and 404", status)
 		}

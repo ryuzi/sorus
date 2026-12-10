@@ -71,12 +71,18 @@ func newSyncEnvWith(t *testing.T, cfg Config, seed func(db *sqlx.DB)) *syncEnv {
 // startSyncEnv は newSyncEnvWith と同じサーバーを起動する。useTLS なら sorus が TLS を直接受ける（startTestEnv）。
 func startSyncEnv(t *testing.T, cfg Config, seed func(db *sqlx.DB), useTLS bool) *syncEnv {
 	t.Helper()
+	return launchSyncEnv(t, cfg, envOptions{seed: seed, tls: useTLS})
+}
+
+// launchSyncEnv は newSyncEnvWith と同じサーバーを、opts（予約投稿のワーカーを動かさないなど）で起動する。
+func launchSyncEnv(t *testing.T, cfg Config, opts envOptions) *syncEnv {
+	t.Helper()
 	pub, priv, err := auth.GenerateKeyPair()
 	if err != nil {
 		t.Fatalf("GenerateKeyPair: %v", err)
 	}
 	cfg.SyncPublicKey = pub
-	return &syncEnv{testEnv: startTestEnv(t, cfg, seed, useTLS), priv: priv}
+	return &syncEnv{testEnv: launchTestEnv(t, cfg, opts), priv: priv}
 }
 
 // newSecretSyncAPIPath は NewSyncAPIPath で推測できない同期 API のパスを生成する。

@@ -51,9 +51,9 @@ func (s *Server) handleMediaUpload(c echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("media_err_select_file"))
 	}
-	meta, msg := readMediaMeta(c)
-	if msg != "" {
-		return echo.NewHTTPError(http.StatusBadRequest, msg)
+	meta, invalid := readMediaMeta(c)
+	if invalid != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, invalid)
 	}
 	if fh.Size > s.cfg.MaxUploadSize {
 		return uploadError(image.ErrFileTooLarge)

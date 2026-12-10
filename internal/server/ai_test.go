@@ -26,8 +26,11 @@ func TestAIErrorStatusExplainsTruncationAndLostProtectedContent(t *testing.T) {
 	}
 	for _, tc := range tests {
 		status, message := aiErrorStatus(tc.err)
-		if status != http.StatusBadGateway || message != tc.want {
-			t.Errorf("aiErrorStatus(%v) = (%d, %q), want (%d, %q)", tc.err, status, message, http.StatusBadGateway, tc.want)
+		if status != http.StatusBadGateway || message.text("ja") != tc.want {
+			t.Errorf("aiErrorStatus(%v) = (%d, %q), want (%d, %q)", tc.err, status, message.text("ja"), http.StatusBadGateway, tc.want)
+		}
+		if en := message.text("en"); en == "" || en == tc.want || strings.ContainsAny(en, "。、") {
+			t.Errorf("aiErrorStatus(%v) in English = %q", tc.err, en)
 		}
 	}
 	if errors.Is(ai.ErrTruncated, ai.ErrProtectedContentMissing) {
@@ -343,7 +346,7 @@ func TestAIProviderErrors(t *testing.T) {
 		msg  string
 	}{
 		{"rate limited", &ai.APIError{Provider: "Fake", StatusCode: 429, Message: "quota"}, http.StatusServiceUnavailable, "利用上限"},
-		{"bad key", &ai.APIError{Provider: "Fake", StatusCode: 401, Message: "invalid key sk-xxx"}, http.StatusBadGateway, "APIキーが無効"},
+		{"bad key", &ai.APIError{Provider: "Fake", StatusCode: 401, Message: "invalid key sk-xxx"}, http.StatusBadGateway, "API キーが無効"},
 		{"upstream 500", &ai.APIError{Provider: "Fake", StatusCode: 500, Message: "internal"}, http.StatusBadGateway, "再試行"},
 		{"empty", ai.ErrEmptyResponse, http.StatusBadGateway, "有効な応答"},
 		{"timeout", fmt.Errorf("wrapped: %w", context.DeadlineExceeded), http.StatusGatewayTimeout, "時間がかかりすぎ"},

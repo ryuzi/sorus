@@ -104,17 +104,15 @@ func (s *Server) historyURL(id string) string {
 	return url + "#revisions"
 }
 
-const restoreNote = "版に戻すのは、SORUS の編集画面の「版の履歴」（history_url）で人が差分を確かめて行います。"
-
-func (s *Server) restoreMessage() string {
+func (s *Server) restoreMessage(ctx context.Context) string {
 	if s.cfg.PublicOnly {
-		return "版に戻すのは、PC の SORUS で人が行います。"
+		return tr(ctx, "mcp_msg_restore_on_pc")
 	}
-	return restoreNote
+	return tr(ctx, "mcp_msg_restore_on_editor")
 }
 
 func (s *Server) toolListRevisions(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := teamOnly(user, "版の履歴を見る権限がありません（執筆者・編集者・管理者のみ）"); err != nil {
+	if err := teamOnly(user, "mcp_err_179"); err != nil {
 		return nil, err
 	}
 	var args listRevisionsArgs
@@ -141,15 +139,15 @@ func (s *Server) toolListRevisions(ctx context.Context, user *auth.User, raw jso
 			IsCurrent: r.Title == a.Title && r.ContentMarkdown == a.ContentMarkdown,
 		})
 	}
-	msg := s.restoreMessage()
+	msg := s.restoreMessage(ctx)
 	if len(rows) == 0 {
-		msg = "この記事にはまだ版がありません。" + msg
+		msg = tr(ctx, "mcp_msg_no_revisions", msg)
 	}
 	return listRevisionsResult{ArticleID: a.ID, Revisions: rows, HistoryURL: s.historyURL(a.ID), Message: msg}, nil
 }
 
 func (s *Server) toolGetRevision(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := teamOnly(user, "版の履歴を見る権限がありません（執筆者・編集者・管理者のみ）"); err != nil {
+	if err := teamOnly(user, "mcp_err_179"); err != nil {
 		return nil, err
 	}
 	var args getRevisionArgs
@@ -178,7 +176,7 @@ func (s *Server) toolGetRevision(ctx context.Context, user *auth.User, raw json.
 		ArticleID: a.ID, RevisionNum: r.RevisionNum, CreatedAt: r.CreatedAt, Author: names[r.AuthorID], Comment: r.Comment,
 		Title: r.Title, ContentMarkdown: r.ContentMarkdown,
 		IsCurrent:  r.Title == a.Title && r.ContentMarkdown == a.ContentMarkdown,
-		HistoryURL: s.historyURL(a.ID), Message: s.restoreMessage(),
+		HistoryURL: s.historyURL(a.ID), Message: s.restoreMessage(ctx),
 	}, nil
 }
 
@@ -193,7 +191,7 @@ func (s *Server) userNamesByID(ctx context.Context, revs []*revision.Revision) (
 		if err := s.db.SelectContext(ctx, &found, `SELECT COALESCE(NULLIF(display_name, ''), username, '') FROM users WHERE id = ?`, r.AuthorID); err != nil {
 			return nil, fmt.Errorf("revision authors: %w", err)
 		}
-		names[r.AuthorID] = "不明"
+		names[r.AuthorID] = tr(ctx, "mcp_term_unknown_person")
 		if len(found) > 0 && found[0] != "" {
 			names[r.AuthorID] = found[0]
 		}

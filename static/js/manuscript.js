@@ -301,7 +301,7 @@
           else previewRemote(list, id, btn, { force: force });
         };
         if (!force) { go(); return; }
-        window.sorusConfirm({ message: btn.getAttribute('data-confirm-message') }).then(function (ok) { if (ok) go(); });
+        window.sorusConfirmFor(btn).then(function (ok) { if (ok) go(); });
       });
     });
     var m = /^#remote-([A-Za-z0-9_-]+)$/.exec(location.hash);
@@ -310,7 +310,7 @@
       btn.addEventListener('click', function () {
         if (btn.disabled) return;
         // 確認は管理画面共通の確認モーダル（window.sorusConfirm）で行う。
-        window.sorusConfirm({ message: btn.getAttribute('data-confirm-message') }).then(function (ok) {
+        window.sorusConfirmFor(btn).then(function (ok) {
           if (!ok || btn.disabled) return;
           publishRemote(list, btn, btn.getAttribute('data-remote-inbox-publish'), false);
         });
@@ -353,7 +353,7 @@
     document.querySelectorAll('[data-remote-release-checkout]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         if (btn.disabled) return;
-        window.sorusConfirm({ message: btn.getAttribute('data-confirm-message') }).then(function (ok) {
+        window.sorusConfirmFor(btn).then(function (ok) {
           if (!ok || btn.disabled) return;
           btn.disabled = true;
           post('/admin/remote/articles/' + encodeURIComponent(btn.getAttribute('data-remote-release-checkout')) + '/release-checkout',

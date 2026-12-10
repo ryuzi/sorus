@@ -507,7 +507,7 @@ func TestRemoteScheduleFromDesktop(t *testing.T) {
 	inbox = editor.get("/admin/manuscripts")
 	expectStatus(t, inbox, http.StatusOK)
 	expectContains(t, inbox.Body, "公開サーバーで予約中の記事", "予約: 11月3日 9:00", "合唱部の冬の演奏会", "予約を取り消す",
-		`data-remote-unschedule="`+id+`"`, `data-confirm-message="「合唱部の冬の演奏会」の予約を取り消し、校閲待ちに戻します。よろしいですか？"`)
+		`data-remote-unschedule="`+id+`"`, `data-confirm="「合唱部の冬の演奏会」の予約を取り消し、校閲待ちに戻します。よろしいですか？"`)
 
 	unschedule := "/admin/remote/scheduled/" + id + "/unschedule"
 	t.Run("unschedule requires csrf", func(t *testing.T) {

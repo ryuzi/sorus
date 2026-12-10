@@ -512,7 +512,7 @@ func (s *Server) handleCommentCreate(c echo.Context) error {
 	}
 	content := strings.TrimSpace(normalizeNewlines(c.FormValue("content")))
 	if content == "" {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "コメントを入力してください")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, newLocalizedError("workflow_err_comment_required"))
 	}
 	if utf8.RuneCountInString(content) > maxCommentRunes {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("コメントは%d文字以内で入力してください", maxCommentRunes))

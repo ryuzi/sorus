@@ -177,15 +177,15 @@ func (s *Server) toolListThemes(ctx context.Context, _ *auth.User, raw json.RawM
 	return out, nil
 }
 
-func adminOnly(user *auth.User, message string) error {
+func adminOnly(user *auth.User, key string) error {
 	if user == nil || !user.HasRole(auth.RoleAdmin) {
-		return toolErrKey("mcp_err_086", message)
+		return toolErrKey(key)
 	}
 	return nil
 }
 
 func (s *Server) toolInstallTheme(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := adminOnly(user, "テーマを取り込む権限がありません（管理者のみ）"); err != nil {
+	if err := adminOnly(user, "mcp_err_169"); err != nil {
 		return nil, err
 	}
 	var args installThemeArgs
@@ -269,7 +269,7 @@ func (s *Server) toolInstallTheme(ctx context.Context, user *auth.User, raw json
 	return installThemeResult{
 		Status:  "installed",
 		Theme:   info,
-		Message: fmt.Sprintf("テーマ「%s」（%s）を取り込みました。公開サイトに適用するには cms_activate_theme を使ってください。", info.Name, info.ID),
+		Message: tr(ctx, "mcp_msg_theme_installed", info.Name, info.ID),
 	}, nil
 }
 
@@ -323,7 +323,7 @@ func (s *Server) themeInstallError(err error, fromURL bool) error {
 }
 
 func (s *Server) toolActivateTheme(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := adminOnly(user, "テーマを切り替える権限がありません（管理者のみ）"); err != nil {
+	if err := adminOnly(user, "mcp_err_170"); err != nil {
 		return nil, err
 	}
 	var args themeIDArgs
@@ -351,12 +351,12 @@ func (s *Server) toolActivateTheme(ctx context.Context, user *auth.User, raw jso
 	return themeIDResult{
 		Status:  "activated",
 		ThemeID: t.ID,
-		Message: fmt.Sprintf("公開サイトのテーマを「%s」（%s）に切り替えました。", t.Label("ja"), t.ID),
+		Message: tr(ctx, "mcp_msg_theme_activated", t.Label(RequestLang(ctx)), t.ID),
 	}, nil
 }
 
 func (s *Server) toolUninstallTheme(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := adminOnly(user, "テーマを削除する権限がありません（管理者のみ）"); err != nil {
+	if err := adminOnly(user, "mcp_err_171"); err != nil {
 		return nil, err
 	}
 	var args themeIDArgs
@@ -377,7 +377,7 @@ func (s *Server) toolUninstallTheme(ctx context.Context, user *auth.User, raw js
 	return themeIDResult{
 		Status:  "uninstalled",
 		ThemeID: id,
-		Message: fmt.Sprintf("独自テーマ %s を削除しました。", id),
+		Message: tr(ctx, "mcp_msg_theme_deleted", id),
 	}, nil
 }
 

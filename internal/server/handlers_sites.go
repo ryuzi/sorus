@@ -27,9 +27,9 @@ func init() {
 			pageNames = append(pageNames, name)
 		}
 	}
-	flashMessages["site_deleted"] = "サイトを削除しました"
-	flashKeys["site_deleted"] = "site_deleted"
-	flashMessages["site_forgotten"] = "一覧から外しました。フォルダとその中のデータは、そのまま残しています。"
+	registerFlash("site_deleted")
+	// 一覧から外したときの通知は短い文にする（詳しくは「サイト」画面の上の案内 site_forgotten が伝える）。
+	flashMessages["site_forgotten"] = i18n.Translate(string(i18n.JA), "site_forgotten_short")
 	flashKeys["site_forgotten"] = "site_forgotten_short"
 }
 

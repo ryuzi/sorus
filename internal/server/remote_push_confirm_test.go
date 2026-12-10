@@ -12,7 +12,7 @@ import (
 )
 
 // pushConfirmPattern は「公開サーバーへ反映する」のボタンの確認文の属性。
-var pushConfirmPattern = regexp.MustCompile(`id="remote-push-settings" data-confirm-message="([^"]*)"`)
+var pushConfirmPattern = regexp.MustCompile(`id="remote-push-settings" data-confirm="([^"]*)"`)
 
 // pushConfirm は path の画面を開き、「公開サーバーへ反映する」の確認文を返す。
 func pushConfirm(t *testing.T, c *client, path string) string {

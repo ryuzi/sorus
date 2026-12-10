@@ -80,5 +80,5 @@ func (s *Server) toolCreateCategory(ctx context.Context, user *auth.User, raw js
 	if err != nil {
 		return nil, err
 	}
-	return createCategoryResult{Category: c, Message: "カテゴリを作成しました。記事に付けるには cms_save_draft の category_id に id を指定してください"}, nil
+	return createCategoryResult{Category: c, Message: tr(ctx, "mcp_msg_category_created")}, nil
 }

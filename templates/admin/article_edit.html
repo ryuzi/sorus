@@ -230,7 +230,7 @@
         {{/* 改訂案の提出: 保存せずに、編集欄の入力（タイトル・抜粋・本文・アイキャッチ画像）を変更案として公開サーバーへ送る
              （remote_sync.js。POST /admin/remote/articles/:id/submit に revision=1）。この PC の記事も公開中の記事もすぐには変わらない。 */}}
         <button type="button" id="remote-submit-button" data-remote-submit="{{$d.Form.ID}}" data-remote-revision
-                data-confirm-message="{{$.T "article_edit_submit_your_changes_title_excerpt_body"}}"
+                data-confirm="{{$.T "article_edit_submit_your_changes_title_excerpt_body"}}"
                 class="btn btn-primary btn-md">{{$.T "article_edit_submit_revision"}}</button>
         {{template "remote_conflict_dialog" $d.RemoteSubmitButton}}
         {{else if $localOnly}}{{template "remote_sync_submit_button" $d.RemoteSubmitButton}}{{end}}

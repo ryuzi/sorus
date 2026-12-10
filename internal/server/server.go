@@ -237,7 +237,8 @@ type Server struct {
 	// stopScheduler は scheduler を止める。schedulerDone は scheduler の Run が返ると閉じる。
 	stopScheduler context.CancelFunc
 	schedulerDone chan struct{}
-	// startedAt はサーバーの起動時刻。ヘルスチェックの稼働時間に使う。
+	// startedAt はサーバーを作った時刻（サーバーの時計: Config.Now）。デスクトップモードで、起動する前に予約時刻を
+	// 過ぎた記事を見分けるのに使う（loadOverdue）。予約の公開日時と同じ時計で比べる。
 	startedAt time.Time
 
 	// analytics は公開記事の PV 集計。ownsAnalytics は New が作成し、Shutdown で閉じるか。
@@ -285,6 +286,10 @@ type Server struct {
 	// siteAccessDialer は「公開サーバーの閲覧制限」で、公開サーバーが返したサイトの URL を外から開いて確かめるときの
 	// 接続（handlers_remote_site_access.go）。公開されたアドレスにだけ接続する。零値で使い、試験だけが差し替える。
 	siteAccessDialer publicDialer
+	// publishHealthDialer は公開サイトの確認（checkPublishHealth）の接続。接続の前にも同じ resolve で、ホストが公開された
+	// アドレスだけに解決されるかを確かめる（私有アドレスなどは publish_health_private_target として案内する）。
+	// 零値で使い、試験だけが差し替える。
+	publishHealthDialer publicDialer
 	// syncKey は同期 API のトークンを検証する公開鍵（Config.SyncPublicKey または RegisterSyncAPI で渡した鍵）。
 	// 閲覧制限を有効にした公開サーバーで、PC がトークンで画像を取得するときにも使う（syncTokenReadsUpload）。
 	syncKey atomic.Pointer[ed25519.PublicKey]
@@ -312,6 +317,10 @@ type Server struct {
 	// publishHealthWG is registered under bgMu so StopBackground and Shutdown can
 	// prevent new checks before waiting for current checks to finish.
 	publishHealthWG sync.WaitGroup
+	// healthCtx は自動の公開サイトの確認（runAutoPublishHealth）の親の context。StopBackground・Shutdown が stopHealth で
+	// 取り消し、ネットワークの応答（最長 10 秒）を待たずに確認を終わらせる。ResumeBackground で作り直す。どちらも bgMu で守る。
+	healthCtx  context.Context
+	stopHealth context.CancelFunc
 	// previewTokens はデスクトップモードで下書きを既定のブラウザで開く、使い捨てのプレビューのトークン（desktop.go）。
 	previewTokens previewTokenStore
 	// accessLogMu はアクセスログ（accessLogMiddleware）の1行ずつの書き込みを、同時に処理している要求のあいだで排他する。
@@ -545,13 +554,14 @@ func newServer(cfg Config) (*Server, error) {
 		redirects:  newRedirectCache(cfg.DB, redirectCacheTTL),
 		themes:     themes,
 		ragIndexer: newRAGIndexer(),
-		startedAt:  time.Now(),
+		startedAt:  cfg.Now(),
 		ogp:        ogp,
 		cookies:    auth.CookieNamesFor(cfg.SiteKey),
 
 		allowedHosts: allowedHosts,
 		proxies:      proxies,
 	}
+	s.healthCtx, s.stopHealth = context.WithCancel(context.Background())
 	// 記事・編集ロック・リビジョン・検索・回数の制限・MCP は、どれもサーバーの時計（s.now）で今の時刻を決める。実時間
 	// （time.Now）が混ざると、時計を差し替えたとき（予約の公開・ロックの失効・トークンの期限）に画面と保存の判定が食い違う。
 	s.articles = article.NewService(cfg.DB, article.WithReservedSlugs(reservedSlugs...), article.WithNow(s.now))
@@ -666,16 +676,22 @@ func permissionsPolicyMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	}
 }
 
-// startScheduler は予約投稿の自動公開ワーカーをバックグラウンドで起動する。Shutdown で停止する。
-func (s *Server) startScheduler() {
-	s.scheduler = scheduler.New(s.db, s.search, s.cfg.SchedulerInterval)
-	s.scheduler.SetNow(s.now)
-	s.scheduler.SetOnPublished(s.onScheduledPublished)
+// newScheduler は予約投稿の自動公開ワーカーを、このサーバーの時計と知らせる先につないで作る。動かすのは startScheduler。
+func (s *Server) newScheduler() *scheduler.Scheduler {
+	sch := scheduler.New(s.db, s.search, s.cfg.SchedulerInterval)
+	sch.SetNow(s.now)
+	sch.SetOnPublished(s.onScheduledPublished)
 	// ゴミ箱に入れてから30日たった記事は、スケジューラが1日ごとに完全削除する。添付資料のファイルと
 	// 検索インデックスの後片付けは、管理画面からの完全削除と同じく afterPurge で行う。
-	s.scheduler.SetOnTrashPurged(func(res article.PurgeResult) { s.afterPurge(s.echo.Logger, res) })
+	sch.SetOnTrashPurged(func(res article.PurgeResult) { s.afterPurge(s.echo.Logger, res) })
 	// 閲覧数の日別の詳細は90日だけ残し、古い日は月別にまとめる（起動直後と1日ごと。どのモードでも同じ）。
-	s.scheduler.SetOnDaily(s.analytics.Maintain)
+	sch.SetOnDaily(s.analytics.Maintain)
+	return sch
+}
+
+// startScheduler は予約投稿の自動公開ワーカーをバックグラウンドで起動する。Shutdown で停止する。
+func (s *Server) startScheduler() {
+	s.scheduler = s.newScheduler()
 	ctx, cancel := context.WithCancel(context.Background())
 	s.stopScheduler = cancel
 	s.schedulerDone = make(chan struct{})
@@ -711,6 +727,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.bgMu.Lock()
 	// 止め始めたら、処理中の要求を待っているあいだも、ResumeBackground で動かし直さない。
 	s.shutDown = true
+	s.stopHealth()
 	stopScheduler, schedulerDone := s.stopScheduler, s.schedulerDone
 	s.bgMu.Unlock()
 	s.leaveUpdateCheck()

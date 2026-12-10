@@ -287,7 +287,7 @@ func TestEditorUnpublishAndDirectPublish(t *testing.T) {
 
 func TestApproveWithScheduleIsPublishedByScheduler(t *testing.T) {
 	t.Parallel()
-	env := newTestEnvWith(t, Config{SchedulerInterval: 20 * time.Millisecond}, nil)
+	env := newTestEnvWithoutScheduler(t, Config{})
 	writer := env.loggedIn(studentA)
 	ed := env.loggedIn(chief)
 	reader := env.newClient()
@@ -314,17 +314,13 @@ func TestApproveWithScheduleIsPublishedByScheduler(t *testing.T) {
 
 	// 予約日時が今来たことにすると、読者に見え始め、スケジューラーが知らせて検索にも出す。
 	env.arriveScheduled(id)
-	deadline := time.Now().Add(5 * time.Second)
-	for !article.IsVisible(env.mustGetArticle(id), time.Now()) {
-		if time.Now().After(deadline) {
-			t.Fatal("article did not become visible")
-		}
-		time.Sleep(20 * time.Millisecond)
+	if n := env.runScheduler(); n != 1 {
+		t.Fatalf("the scheduler notified %d articles, want 1", n)
+	}
+	if !article.IsVisible(env.mustGetArticle(id), time.Now()) {
+		t.Fatal("article did not become visible")
 	}
 	expectStatus(t, reader.get("/articles/"+a.Slug), http.StatusOK)
-	for time.Now().Before(deadline) && !strings.Contains(reader.get("/search?q="+url.QueryEscape("合同説明会")).Body, "予約される記事") {
-		time.Sleep(20 * time.Millisecond)
-	}
 	expectContains(t, reader.get("/search?q="+url.QueryEscape("合同説明会")).Body, "予約される記事")
 }
 

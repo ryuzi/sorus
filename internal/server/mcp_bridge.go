@@ -61,7 +61,7 @@ func (s *Server) mcpUpdateSiteStructure(ctx context.Context, upd mcp.SiteStructu
 	if err := s.saveSiteStructure(ctx, st); err != nil {
 		var se *siteStructureError
 		if errors.As(err, &se) {
-			return mcp.SiteStructure{}, nil, mcp.NewToolError(se.Error())
+			return mcp.SiteStructure{}, nil, mcp.NewToolError(se.localize(mcp.RequestLang(ctx)))
 		}
 		return mcp.SiteStructure{}, nil, err
 	}
@@ -187,11 +187,14 @@ func toMCPMediaItem(r mediaRecord) mcp.MediaItem {
 	}
 }
 
-// httpErrorText は管理画面のハンドラ向けの echo.HTTPError（uploadError・attachmentError）の利用者向けの文を返す。
-func httpErrorText(err error) (string, bool) {
+// httpErrorText は管理画面のハンドラ向けの echo.HTTPError（uploadError・attachmentError）の利用者向けの文を、lang の文言で返す。
+func httpErrorText(lang string, err error) (string, bool) {
 	var he *echo.HTTPError
 	if !errors.As(err, &he) {
 		return "", false
+	}
+	if le, ok := he.Message.(*localizedError); ok {
+		return le.text(lang), true
 	}
 	return fmt.Sprint(he.Message), true
 }
@@ -201,14 +204,15 @@ func httpErrorText(err error) (string, bool) {
 // タグは付けない（タグの画像は公開中の :::gallery にすぐ出るため、管理画面で人が付ける。E1）。タグの無い新しい画像は、
 // 管理画面でアップロードした画像と同じく URL で配信される（URL を知っていれば開ける）が、使う記事を公開するまで記事・一覧・
 // フォトギャラリーには出ず、公開サーバーへの未反映の記録も要らない。
-func (s *Server) mcpUploadMedia(_ context.Context, user *auth.User, up mcp.MediaUpload) (mcp.MediaItem, error) {
-	meta, msg := newMediaMeta(up.Alt, up.Caption, "")
-	if msg != "" {
-		return mcp.MediaItem{}, mcp.NewToolError(msg)
+func (s *Server) mcpUploadMedia(ctx context.Context, user *auth.User, up mcp.MediaUpload) (mcp.MediaItem, error) {
+	lang := mcp.RequestLang(ctx)
+	meta, invalid := newMediaMeta(up.Alt, up.Caption, "")
+	if invalid != nil {
+		return mcp.MediaItem{}, mcp.NewToolError(invalid.text(lang))
 	}
 	id, _, err := s.storeMedia(bytes.NewReader(up.Data), up.Filename, user.ID, meta)
 	if err != nil {
-		if text, ok := httpErrorText(uploadError(err)); ok {
+		if text, ok := httpErrorText(lang, uploadError(err)); ok {
 			return mcp.MediaItem{}, mcp.NewToolError(text)
 		}
 		return mcp.MediaItem{}, err
@@ -244,9 +248,9 @@ func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpd
 	if upd.Caption != nil {
 		caption = *upd.Caption
 	}
-	meta, msg := newMediaMeta(alt, caption, "")
-	if msg != "" {
-		return mcp.MediaItem{}, mcp.NewToolError(msg)
+	meta, invalid := newMediaMeta(alt, caption, "")
+	if invalid != nil {
+		return mcp.MediaItem{}, mcp.NewToolError(invalid.text(mcp.RequestLang(ctx)))
 	}
 	beforeMCPMediaUpdate()
 	query := `UPDATE media SET alt = ?, caption = ? WHERE id = ? AND TRIM(ai_tags) = ''`
@@ -346,14 +350,14 @@ func (s *Server) mcpListAttachments(ctx context.Context, articleID string) ([]mc
 // mcpAddAttachment は MCP の cms_add_attachment の資料を、管理画面のアップロード（storeAttachment）と同じ検査で添付する。
 // 記事の状態・権限・ロックは mcp パッケージが確かめてから呼ぶ。記事が確かめた版 base でなくなっていたら（同じ利用者が管理画面で
 // 公開したなど）、登録と同じトランザクションで気づいて添付せずに mcp.ErrArticleChanged を返す。
-func (s *Server) mcpAddAttachment(_ context.Context, user *auth.User, articleID string, base mcp.ArticleVersion, file mcp.FileUpload) (mcp.Attachment, error) {
+func (s *Server) mcpAddAttachment(ctx context.Context, user *auth.User, articleID string, base mcp.ArticleVersion, file mcp.FileUpload) (mcp.Attachment, error) {
 	beforeMCPAttachmentWrite(articleID)
 	att, err := s.storeAttachment(file.Filename, bytes.NewReader(file.Data), int64(len(file.Data)), articleID, user.ID, fromMCPVersion(base))
 	if errors.Is(err, errArticleChanged) {
 		return mcp.Attachment{}, mcp.ErrArticleChanged
 	}
 	if err != nil {
-		if text, ok := httpErrorText(attachmentError(err, s.cfg.MaxAttachmentSize)); ok {
+		if text, ok := httpErrorText(mcp.RequestLang(ctx), attachmentError(err, s.cfg.MaxAttachmentSize)); ok {
 			return mcp.Attachment{}, mcp.NewToolError(text)
 		}
 		return mcp.Attachment{}, err
@@ -377,7 +381,7 @@ func fromMCPVersion(v mcp.ArticleVersion) *articleVersion {
 }
 
 // mcpCreateCategory は MCP の cms_create_category のカテゴリを、管理画面のカテゴリ設定（createCategory）と同じ検査で追加する。
-// 入力の誤りは管理画面と同じ文（日本語）で返す。
+// 入力の誤りは管理画面と同じ文を、MCP の要求の表示言語で返す。
 func (s *Server) mcpCreateCategory(ctx context.Context, c mcp.NewCategory) (mcp.Category, error) {
 	form := categoryForm{Name: c.Name, Slug: c.Slug, Description: c.Description}
 	id, errs, _, err := s.createCategory(ctx, form)
@@ -385,11 +389,16 @@ func (s *Server) mcpCreateCategory(ctx context.Context, c mcp.NewCategory) (mcp.
 		return mcp.Category{}, err
 	}
 	if len(errs) > 0 {
+		lang := mcp.RequestLang(ctx)
 		msgs := make([]string, 0, len(errs))
 		for _, key := range errs {
-			msgs = append(msgs, i18n.Translate(string(i18n.JA), key))
+			msgs = append(msgs, i18n.Translate(lang, key))
 		}
-		return mcp.Category{}, mcp.NewToolError(strings.Join(msgs, ""))
+		sep := "" // 日本語の文は「。」で終わるため、そのままつなぐ。
+		if lang == string(i18n.EN) {
+			sep = " "
+		}
+		return mcp.Category{}, mcp.NewToolError(strings.Join(msgs, sep))
 	}
 	return mcp.Category{ID: id, Name: form.Name, Slug: form.Slug, Description: form.Description}, nil
 }

@@ -218,11 +218,11 @@ func (s *Server) requireImportAdmin(next echo.HandlerFunc) echo.HandlerFunc {
 		}
 		cookie, err := c.Cookie(s.cookies.Session)
 		if err != nil {
-			return echo.NewHTTPError(http.StatusForbidden, "管理者としてログインしてから、もう一度やり直してください")
+			return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("import_err_admin_login"))
 		}
 		u, err := auth.ValidateSession(s.db, cookie.Value)
 		if err != nil || !u.HasRole(auth.RoleAdmin) {
-			return echo.NewHTTPError(http.StatusForbidden, "管理者としてログインしてから、もう一度やり直してください")
+			return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("import_err_admin_login"))
 		}
 		extendDeadlines(c)
 		return next(c)

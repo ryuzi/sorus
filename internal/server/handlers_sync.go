@@ -2011,7 +2011,7 @@ func (s *Server) syncProposalSummary(c echo.Context, cur *article.Article) (*Syn
 	}
 	// 翻訳の案は、差分の画面で原文の状態（変わった・確かめられない）を見せ、その印を記事の版に含める。
 	if ps := s.checkProposalSource(c, p, cur); ps != nil {
-		out.SourceStatus, out.SourceNote, out.sourceSeen = ps.Status, ps.Note, ps.Seen
+		out.SourceStatus, out.SourceNote, out.sourceSeen = ps.Status, ps.Note(string(language(c))), ps.Seen
 		if ps.Source != nil {
 			out.SourceTitle = ps.Source.Title
 		}

@@ -59,7 +59,7 @@ func TestMultilingual_AISettings(t *testing.T) {
 	if testRes.StatusCode != http.StatusOK {
 		t.Fatalf("POST /admin/settings/ai/test returned %d", testRes.StatusCode)
 	}
-	if !strings.Contains(testRes.Body, "APIキー") {
+	if !strings.Contains(testRes.Body, "API キー") {
 		t.Errorf("expected API key error message, got %s", testRes.Body)
 	}
 }

@@ -72,11 +72,14 @@ func TestUsersRoleChangeNeedsExplicitButton(t *testing.T) {
 		`data-dialog-open="password-modal-`+studentA.ID+`"`,
 		`aria-label="`+studentA.Username+` の権限"`,
 		`aria-label="`+studentA.Username+` の権限を変更"`,
-		`data-confirm-enter="「`+studentA.Username+`」を管理者にします。`,
-		`data-confirm-leave="「`+admin.Username+`」を管理者から外します。`)
-	// 管理者から外す確認は、いま管理者のユーザー（admin）の行だけが持つ（ライター・編集者の2つの選択肢に付く）。
-	if got := strings.Count(res.Body, `data-confirm-leave=`); got != 2 {
-		t.Errorf("data-confirm-leave appears %d times, want 2 (the admin row only)", got)
+		`<option value="admin" data-confirm="「`+studentA.Username+`」を管理者にします。`)
+	// 再現テスト: 確認は選び直した先の <option> の data-confirm で行う（static/js/admin.js）。管理者から外す確認は、
+	// いま管理者のユーザー（admin）の行のライター・編集者の選択肢だけが持つ（以前はもとの <option> の文を探していたため、
+	// 選択肢に付いた「外します」の確認が出なかった）。
+	remove := `data-confirm="「` + admin.Username + `」を管理者から外します。`
+	expectContains(t, res.Body, `<option value="writer" `+remove, `<option value="editor" `+remove)
+	if got := strings.Count(res.Body, remove); got != 2 {
+		t.Errorf("the remove-admin confirmation appears %d times, want 2 (the admin row only)", got)
 	}
 	for _, bad := range []string{"onchange=", "onclick=", "onsubmit=", "this.form.submit()"} {
 		if strings.Contains(res.Body, bad) {

@@ -210,8 +210,8 @@
       setMaintenance(false);
       return;
     }
-    var confirmMsg = localKind === 'custom' ? text.confirmStart
-      : (localSourceKind === 'theme' ? text.confirmStartTheme : text.confirmStartDefault);
+    var confirmMsg = localKind === 'custom' ? text.askStart
+      : (localSourceKind === 'theme' ? text.askStartTheme : text.askStartDefault);
     window.sorusConfirm({ message: confirmMsg }).then(function (ok) {
       if (ok && current && !busy && !current.enabled) setMaintenance(true);
     });
@@ -251,7 +251,7 @@
 
   applyBtn.addEventListener('click', function () {
     if (!current || busy || !current.enabled) return;
-    window.sorusConfirm({ message: text.confirmApply }).then(function (ok) {
+    window.sorusConfirm({ message: text.askApply }).then(function (ok) {
       if (ok && current && !busy && current.enabled) applyMaintenance();
     });
   });
@@ -315,7 +315,7 @@
 
   localClear.addEventListener('click', function () {
     if (busy) return;
-    window.sorusConfirm({ message: localTheme ? text.confirmClearTheme : text.confirmClear }).then(function (ok) {
+    window.sorusConfirm({ message: localTheme ? text.askClearTheme : text.askClear }).then(function (ok) {
       if (ok && !busy) clearLocalPage();
     });
   });

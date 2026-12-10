@@ -97,8 +97,8 @@ func formatMB(n int64) string {
 	return fmt.Sprintf("%dB", n)
 }
 
-// readFile は args の Base64 か URL から、最大 maxBytes バイトのファイルを読む。what は案内に使う名前（「画像」など）。
-func readFile(ctx context.Context, args fileArgs, maxBytes int64, what string) (FileUpload, error) {
+// readFile は args の Base64 か URL から、最大 maxBytes バイトのファイルを読む。what は案内に使う名前（辞書の「画像」などの語）。
+func readFile(ctx context.Context, args fileArgs, maxBytes int64, what msgKey) (FileUpload, error) {
 	b64, rawURL := strings.TrimSpace(args.DataBase64), strings.TrimSpace(args.URL)
 	filename := strings.TrimSpace(args.Filename)
 	switch {
@@ -126,14 +126,14 @@ func readFile(ctx context.Context, args fileArgs, maxBytes int64, what string) (
 	return FileUpload{}, toolErrKey("mcp_err_003", what)
 }
 
-func errTooLarge(what string, maxBytes int64) error {
+func errTooLarge(what msgKey, maxBytes int64) error {
 	return toolErrKey("mcp_err_004", what, formatMB(maxBytes))
 }
 
 // decodeBase64 は Base64（data: URL の形や、空白・タブ・改行を含んでもよい）を読む。上限を超える長さは読む前に断る。
 // 数十 MB の資料でも本文の何倍もメモリを使わないよう、空白を除いた写しは作らず、base64.NewDecoder で読み進めて、
 // 受け取った中身の分（上限まで）だけを確保する。
-func decodeBase64(s string, maxBytes int64, what string) ([]byte, error) {
+func decodeBase64(s string, maxBytes int64, what msgKey) ([]byte, error) {
 	if i := strings.Index(s, ";base64,"); strings.HasPrefix(s, "data:") && i >= 0 {
 		s = s[i+len(";base64,"):]
 	}
@@ -206,9 +206,9 @@ const maxFetchRedirects = 10
 // 確かめる。最初の URL（redirect = false）にもリダイレクトの転送先（redirect = true）にも同じ規則を使う。名前で指定された
 // ホストの接続先のアドレスは、接続のたびに fetchClient が確かめる。
 func checkFetchURL(u *url.URL, redirect bool) error {
-	where := "url"
+	var where any = "url"
 	if redirect {
-		where = "url の転送先（リダイレクト先）"
+		where = msgKey("mcp_term_redirect_target")
 	}
 	switch {
 	case !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "":
@@ -226,7 +226,7 @@ func checkFetchURL(u *url.URL, redirect bool) error {
 
 // fetchFile は https の rawURL から最大 maxBytes バイトを取り込み、中身と URL のパスから決めたファイル名を返す。
 // リダイレクトの転送先も、たどる前に checkFetchURL で確かめる。
-func fetchFile(ctx context.Context, rawURL string, maxBytes int64, what string) ([]byte, string, error) {
+func fetchFile(ctx context.Context, rawURL string, maxBytes int64, what msgKey) ([]byte, string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, "", toolErrKey("mcp_err_008")

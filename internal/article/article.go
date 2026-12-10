@@ -18,6 +18,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	"golang.org/x/text/unicode/norm"
 
+	"sorus/internal/database"
 	"sorus/internal/markdown"
 )
 
@@ -466,15 +467,11 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 	}
 	defer conn.Close()
 
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	tx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-		}
-	}()
+	defer tx.Rollback()
 
 	var stored struct {
 		Version     int64      `db:"version"`
@@ -577,10 +574,9 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 		}
 	}
 
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
-	committed = true
 	return nil
 }
 

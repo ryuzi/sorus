@@ -1061,7 +1061,7 @@
   }
   if (takeoverButton && articleId) {
     takeoverButton.addEventListener('click', function () {
-      window.sorusConfirm({ message: takeoverButton.getAttribute('data-confirm-message') }).then(function (ok) {
+      window.sorusConfirmFor(takeoverButton).then(function (ok) {
         if (!ok || takeoverButton.disabled) return;
         takeoverButton.disabled = true;
         quietSave({ force: '1' }).then(function (saved) {

@@ -285,37 +285,44 @@ func seedDesktopUserAndTarget(t *testing.T, env *testEnv, out, siteURL string) {
 
 // アプリを起動している間に公開日時を迎え、予約投稿による反映が失敗して保存し直した記事は、起動し直してもまだ反映して
 // いない予約として数え、次の起動で1回だけ「予約時刻を過ぎた記事」として尋ねる。その次の起動では尋ね直さない。
+//
+// 時計は試験が決める（起動した時刻 startedAt も、その時計で決まる）。予約投稿のワーカーは周期では動かさず、時計を
+// 進めてから1回ずつ動かす（runScheduler）。実時間で予約の時刻が来るのを待たない。
 func TestDesktopFailedScheduledReflectIsAskedOnceAfterRestart(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "site-export")
-	first := newDesktopEnvWith(t, func(env *testEnv) {
-		seedDesktopUserAndTarget(t, env, out, "")
-	})
+	started := time.Now().UTC().Truncate(time.Second)
+	at := started.Add(time.Hour)
+	first := launchDesktopEnv(t, func(env *testEnv) { seedDesktopUserAndTarget(t, env, out, "") },
+		Config{Now: func() time.Time { return started }}, envOptions{noScheduler: true})
 	st := first.server.publishState()
-	// サーバーの起動後に予約を入れる。保存が終わるまで時計を止め、スケジューラが公開日時を先に通り過ぎないようにする。
-	first.setClock(time.Now())
-	at := time.Now().UTC().Add(1500 * time.Millisecond)
+	// サーバーの起動後に予約を入れ、公開日時を迎えたことにしてワーカーを動かす。
 	id := seedScheduled(t, first.db, article.Article{AuthorID: "w", Title: "起動中に迎えた予約", Slug: "while-running",
 		ContentMarkdown: "本文"}, at)
-	first.setClockFunc(time.Now)
-	waitForCond(t, "the scheduled reflect to fail", func() bool {
-		fireReflectTimers(first.server)
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return st.last != nil && !st.last.OK && st.last.Trigger == publishTriggerSchedule
-	})
+	first.setClock(at.Add(time.Second))
+	if n := first.runScheduler(); n != 1 {
+		t.Fatalf("the scheduler notified %d articles, want 1", n)
+	}
+	if got := waitReflectDone(t, first.server); got.OK || got.Trigger != publishTriggerSchedule {
+		t.Fatalf("reflect = %+v, want a failed scheduled reflect (no site URL)", got)
+	}
 	if n := st.overdueCount(); n != 0 {
 		t.Fatalf("overdue = %d, want 0 (the article came due while SORUS was running)", n)
 	}
 	expectPendingOn(t, first.server, "after the failed reflect", 1, at)
+	// 公開日時より後に保存し直す（更新日時が公開日時を超える）。
 	a := first.mustGetArticle(id)
 	a.ContentMarkdown = "直した本文"
-	if err := article.NewService(first.db).Save(a); err != nil {
+	if err := first.server.articles.Save(a); err != nil {
 		t.Fatal(err)
+	}
+	if a := first.mustGetArticle(id); !a.UpdatedAt.After(at) {
+		t.Fatalf("updated_at = %v, want after the publish time %v", a.UpdatedAt, at)
 	}
 	expectPendingOn(t, first.server, "saved after the failed reflect", 1, at)
 
-	restart := func(prev *testEnv) *testEnv {
+	// prev のバックグラウンドの仕事を止め、同じ DB で、時計が now のサーバーを起動し直す。
+	restart := func(prev *testEnv, now time.Time) *testEnv {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -323,11 +330,11 @@ func TestDesktopFailedScheduledReflectIsAskedOnceAfterRestart(t *testing.T) {
 			t.Fatalf("StopBackground: %v", err)
 		}
 		return serveTestEnv(t, Config{DB: first.db, UploadDir: first.uploadDir, AttachmentDir: first.attachmentDir, Desktop: true,
-			SchedulerInterval: 20 * time.Millisecond, LogOutput: io.Discard}, envOptions{})
+			Now: func() time.Time { return now }, LogOutput: io.Discard}, envOptions{noScheduler: true})
 	}
 	user := testUser{ID: "w", Username: "writer0"}
 
-	second := restart(first)
+	second := restart(first, at.Add(time.Hour))
 	expectPendingOn(t, second.server, "after a restart", 1, at)
 	c := second.loggedIn(user)
 	expectContains(t, c.get("/admin/publish/panel").Body, "予約時刻を過ぎた記事が 1 件あります。サイトに反映しますか？")
@@ -335,7 +342,7 @@ func TestDesktopFailedScheduledReflectIsAskedOnceAfterRestart(t *testing.T) {
 		t.Error("overdue question shown twice in one run")
 	}
 
-	third := restart(second)
+	third := restart(second, at.Add(2*time.Hour))
 	expectPendingOn(t, third.server, "after another restart", 1, at)
 	if body := third.loggedIn(user).get("/admin/publish/panel").Body; strings.Contains(body, overdueQuestion) {
 		t.Error("overdue question asked again after another restart")
@@ -431,10 +438,10 @@ func TestScheduledSetForgetsDeletedAndUnscheduledArticles(t *testing.T) {
 // （scheduler が公開日時を迎えたことを知らせる）、読者に見え始めて知らせ終えたら外す（反映しないため残さない）。
 func TestPublicServerForgetsScheduledArticleOnceVisible(t *testing.T) {
 	t.Parallel()
-	env := newSyncEnvWith(t, Config{PublicOnly: true, SyncAPIPath: newSecretSyncAPIPath(t), BaseURL: testBaseURL + "/",
-		SchedulerInterval: 20 * time.Millisecond}, nil)
-	// 予約を受け付けたあとで、サーバーとスケジューラが共有する時計を公開日時まで進める。
-	publishAt := time.Now().UTC().Add(1500 * time.Millisecond)
+	env := launchSyncEnv(t, Config{PublicOnly: true, SyncAPIPath: newSecretSyncAPIPath(t), BaseURL: testBaseURL + "/"},
+		envOptions{noScheduler: true})
+	// 予約を受け付けたあとで、サーバーとスケジューラが共有する時計を公開日時まで進め、スケジューラを動かす。
+	publishAt := time.Now().UTC().Add(time.Hour)
 	env.setClock(publishAt.Add(-time.Hour))
 	id := env.seedReview("公開サーバーで予約", "public-scheduled")
 	expectSyncStatus(t, env.call(env.token("desk", auth.RoleEditor), env.latest(scheduleRequest(id, publishAt))), http.StatusOK)
@@ -442,8 +449,10 @@ func TestPublicServerForgetsScheduledArticleOnceVisible(t *testing.T) {
 		t.Fatalf("scheduled set[%s] = %v (%v), want %v", id, got, ok, publishAt)
 	}
 	env.setClock(publishAt)
-	waitForCond(t, "the visible article to leave the scheduled set", func() bool {
-		_, ok := scheduledSetIn(t, env.testEnv)[id]
-		return !ok
-	})
+	if n := env.runScheduler(); n != 1 {
+		t.Fatalf("the scheduler notified %d articles, want 1", n)
+	}
+	if _, ok := scheduledSetIn(t, env.testEnv)[id]; ok {
+		t.Error("the visible article is still in the scheduled set")
+	}
 }
