@@ -65,6 +65,7 @@ func TestMultilingual_AISettings(t *testing.T) {
 
 // TestMultilingual_ArticleList_FilteringAndBadges は記事一覧の言語タブとバッジ表示を検証する。
 func TestMultilingual_ArticleList_FilteringAndBadges(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{
 		BaseURL:  "http://example.com",
 		SiteName: "Multilingual CMS",
@@ -222,6 +223,7 @@ func TestMultilingual_TranslateEndpoint(t *testing.T) {
 
 // TestMultilingual_NewTranslationWorkflow は新規翻訳画面の初期値とスプリットビュー構成を検証する。
 func TestMultilingual_NewTranslationWorkflow(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{
 		BaseURL: "http://example.com",
 	}, func(db *sqlx.DB) {
@@ -278,6 +280,7 @@ func TestMultilingual_NewTranslationWorkflow(t *testing.T) {
 
 // TestMultilingual_OutdatedTrackingAndClearing は原文更新時の要更新フラグ付与と翻訳保存時のクリアを検証する。
 func TestMultilingual_OutdatedTrackingAndClearing(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	enableMultilingual(t, env.db)
 	ed := env.loggedIn(chief)

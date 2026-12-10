@@ -26,7 +26,7 @@ func fakeReleases(t *testing.T, tag *atomic.Value) (*httptest.Server, *atomic.In
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"tag_name":"` + v + `","html_url":"https://github.com/ryuzi/sorus/releases/tag/` + v + `"}`))
 	}))
-	t.Cleanup(srv.Close)
+	onCleanup(t, srv.Close)
 	return srv, hits
 }
 
@@ -35,7 +35,7 @@ func withRunningVersion(t *testing.T, v string) {
 	t.Helper()
 	prev := runningVersion
 	runningVersion = func() string { return v }
-	t.Cleanup(func() { runningVersion = prev })
+	onCleanup(t, func() { runningVersion = prev })
 }
 
 func TestUpdateNoticeShowsNewerReleaseOnce(t *testing.T) {
@@ -158,6 +158,7 @@ func TestUpdateCheckDisabledForDevAndByEnv(t *testing.T) {
 }
 
 func TestUpdateRoutesAreDesktopOnly(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	expectStatus(t, c.get(updateBannerPath), http.StatusNotFound)
@@ -254,6 +255,7 @@ func TestSharedUpdateCheckSavesNewerCheckToEarlierSites(t *testing.T) {
 // 止めたときの古い ctx の後始末が、動かし直したあとに遅れて動いても、サーバーは新しい版の確認の保存先から外れない。
 // StopBackground が ctx を終わらせてから、ResumeBackground で加わり直したあとに、前の後始末が動いた順にする。
 func TestUpdateCheckKeepsResumedServer(t *testing.T) {
+	t.Parallel()
 	upd := NewUpdateCheck()
 	env := newDesktopSiteEnvWith(t, Config{UpdateCheck: upd})
 	s := env.server

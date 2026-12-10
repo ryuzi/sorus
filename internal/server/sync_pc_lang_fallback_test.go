@@ -22,6 +22,7 @@ func pushFailureFake(t *testing.T, status int, body string) *fakeRemote {
 }
 
 func TestPushFailureSpeaksPCLanguage(t *testing.T) {
+	t.Parallel()
 	for _, lang := range []string{"ja", "en"} {
 		t.Run(lang, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -80,6 +81,7 @@ func TestPushFailureSpeaksPCLanguage(t *testing.T) {
 }
 
 func TestPushGalleryFailureSpeaksPCLanguage(t *testing.T) {
+	t.Parallel()
 	for _, lang := range []string{"ja", "en"} {
 		t.Run(lang, func(t *testing.T) {
 			local := newTestEnv(t)
@@ -124,6 +126,7 @@ func TestPushGalleryFailureSpeaksPCLanguage(t *testing.T) {
 }
 
 func TestRemoteMCPInfoFailureSpeaksPCLanguage(t *testing.T) {
+	t.Parallel()
 	for _, lang := range []string{"ja", "en"} {
 		t.Run(lang, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -176,6 +179,7 @@ func TestRemoteMCPInfoFailureSpeaksPCLanguage(t *testing.T) {
 }
 
 func TestRemoteJoinPingFailureSpeaksPCLanguage(t *testing.T) {
+	t.Parallel()
 	_, priv, err := auth.GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)

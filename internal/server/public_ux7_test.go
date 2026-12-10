@@ -18,6 +18,7 @@ import (
 // 新着記事とページのカード・関連記事）の画像には is-contain を付けず、枠いっぱいに cover で表示させる。
 // 記事ページのアイキャッチ（.hero）には従来どおり付け、図の全体を収める。
 func TestCardImagesAreNeverContainFit(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.insertMedia("diagram", "diagram.png", "図", "", "")
 	const src = "/uploads/diagram-1200.webp"
@@ -57,6 +58,7 @@ func TestCardImagesAreNeverContainFit(t *testing.T) {
 // 「記事や一覧に執筆者名を表示する」が OFF のとき、トップに固定ページを出しているサイトの「新着記事」のカードにも
 // 執筆者名を出さない。ON に戻せば出る。
 func TestFrontNewsHidesAuthorWhenShowAuthorOff(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t) // ShowAuthor: false（既定）
 	if err := env.server.saveSiteStructure(t.Context(), SiteStructure{FrontPage: "research"}); err != nil {
 		t.Fatal(err)
@@ -87,6 +89,7 @@ func TestFrontNewsHidesAuthorWhenShowAuthorOff(t *testing.T) {
 // 記事一覧のフィルタバーは2列のグリッド（左: カテゴリのピル、右: 年のセレクト。上端で揃える）。長いカテゴリ名で
 // ピルが折り返しても、年のセレクトが縦中央に浮いたりピルの並びに割り込んだりしない。狭い画面では1列に積む。
 func TestArticlesFilterBarGridLayout(t *testing.T) {
+	t.Parallel()
 	data, err := fs.ReadFile(static.FS, "css/public.css")
 	if err != nil {
 		t.Fatal(err)
@@ -167,6 +170,7 @@ func TestArticlesFilterBarGridLayout(t *testing.T) {
 // （違いは保存先と作るタイミングだけ）ことを、自動バックアップのあるデスクトップモードで補足する。
 // MCP 連携画面の説明文は幅を絞らずに1行で流し、「?」は文末に並べる。
 func TestUX7AdminBackupAndMCPCopy(t *testing.T) {
+	t.Parallel()
 	server := newTestEnv(t).loggedIn(admin)
 	body := server.get("/admin/settings/backup").Body
 	expectContains(t, body, `<h2 id="backup-create-title"`, "手動でバックアップをダウンロード",

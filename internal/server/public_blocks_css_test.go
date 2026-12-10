@@ -33,6 +33,7 @@ func cssRuleBody(css, selector string) (string, bool) {
 // 確かめる（再現: 横スクロールの枠 overflow-x: auto は overflow-y も auto にし、タブの margin-bottom: -1px で中身が
 // 1px はみ出すと縦のスクロールバーが出ていた）。
 func TestDocTabListHasNoVerticalScrollbar(t *testing.T) {
+	t.Parallel()
 	css := publicCSS(t)
 	list, ok := cssRuleBody(css, ".doc-tab-list")
 	if !ok {
@@ -57,6 +58,7 @@ func TestDocTabListHasNoVerticalScrollbar(t *testing.T) {
 // TestCodeCopyButtonContrast は、コードのコピーボタンがコードの背景と同じ色に溶けず、明るい・暗い配色のどちらでも
 // 背景・枠をコードの文字色と背景色を混ぜて作ることを確かめる。
 func TestCodeCopyButtonContrast(t *testing.T) {
+	t.Parallel()
 	css := publicCSS(t)
 	btn, ok := cssRuleBody(css, ".code-copy")
 	if !ok {
@@ -84,6 +86,7 @@ func TestCodeCopyButtonContrast(t *testing.T) {
 // TestSectionBlockStyles は、汎用のセクション（:::cards・:::cta・:::faq）の見た目が public.css のレイヤー sorus-base
 // の中にあり、色・角丸・影をテーマのトークンだけで描き、行動の呼びかけの最初のリンクを主のボタンにすることを確かめる。
 func TestSectionBlockStyles(t *testing.T) {
+	t.Parallel()
 	css := publicCSS(t)
 	depths := cssLayerDepths(css)
 	for _, sel := range []string{

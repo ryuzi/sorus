@@ -26,6 +26,7 @@ func editBaseUpdatedAt(t *testing.T, body string) string {
 // F9 3-1: 提出で置き換わった後は、同じ画面のまま保存すると 409 になる。提出の応答は置き換わったことを
 // 伝え、編集画面を開き直せば（新しい版で）保存できる。
 func TestRemoteSubmitReplacesEditorPage(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	c := e.local.loggedIn(studentA)
 	id := c.createArticle("提出する記事", "本文")
@@ -83,6 +84,7 @@ func staleFormFor(t *testing.T, a *article.Article) url.Values {
 
 // F9 3-2: 提出は送られた翻訳の要更新の印を公開サーバーに残し、取り込みでこの PC にも戻る。
 func TestSyncSubmitDraftKeepsOutdatedMark(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	c := e.local.loggedIn(studentA)
 	id := c.createArticle("翻訳記事", "English body")
@@ -153,6 +155,7 @@ func TestRemoteSubmitDuringSendKeepsPCCopy(t *testing.T) {
 // F9 2-1: 上書き取り込みは表示した版（更新日時と指紋の両方）が要る。無ければ 400 で開き直してもらう。
 // 指紋だけが違う（更新日時が同じ）ときは 409 で最新の差分に戻し、何も変えない。
 func TestRemoteImportRequiresDisplayedVersion(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	id := e.remote.seedReview("サーバーの題", "versioned")
@@ -214,6 +217,7 @@ func TestRemoteImportRequiresDisplayedVersion(t *testing.T) {
 
 // F9 3-4: 「届いた原稿」の項目表に列見出し（項目・この PC・届いた原稿）が出る。
 func TestRemoteManuscriptFieldTableHeaders(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	js := ed.get("/static/js/manuscript.js").Body
@@ -222,6 +226,7 @@ func TestRemoteManuscriptFieldTableHeaders(t *testing.T) {
 
 // F9 §4: 取り込みは取得した編集ロックの列を巻き戻さない。
 func TestRemoteImportKeepsEditLock(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	id := e.remote.seedReview("ロックの記事", "lock-keep")
@@ -288,6 +293,7 @@ func TestSyncAcceptSendFailureNextSendConflicts(t *testing.T) {
 
 // F9 §4: 一括同期の二度目の送信も、基準が合って通る。
 func TestRemoteBulkSyncSecondSend(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	ed := env.local.loggedIn(chief)
 	adm := env.local.loggedIn(admin)
@@ -313,6 +319,7 @@ func TestRemoteBulkSyncSecondSend(t *testing.T) {
 
 // F9 §4: 書き手のトークンでは公開サーバーの記事の承認・予約は 403。
 func TestRemoteWriterApproveScheduleForbidden(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	c := e.local.loggedIn(studentA)
 	id := c.createArticle("書き手の記事", "本文")

@@ -35,7 +35,7 @@ func useAnalyticsCandidates(t *testing.T, cands ...analyticsCandidate) {
 	t.Helper()
 	prev := extraAnalyticsCandidates
 	extraAnalyticsCandidates = func(*Server) []analyticsCandidate { return cands }
-	t.Cleanup(func() { extraAnalyticsCandidates = prev })
+	onCleanup(t, func() { extraAnalyticsCandidates = prev })
 }
 
 // externalReport は外部の出どころが返す30日分の数字。今日が 11 PV、直近30日が 300 PV（前の30日は 200 PV）。
@@ -162,7 +162,7 @@ func TestAnalyticsViewSelectsSource(t *testing.T) {
 
 	// デスクトップ版は内蔵の集計で数えられない。外部も取得できなければ測れない（理由は出さず、案内だけ）。
 	env.server.cfg.Desktop = true
-	t.Cleanup(func() { env.server.cfg.Desktop = false })
+	onCleanup(t, func() { env.server.cfg.Desktop = false })
 	useAnalyticsCandidates(t)
 	if v = view(); v.State != analyticsUnmeasurable || v.Measurable() || v.Notice != "" {
 		t.Fatalf("desktop view = %+v", v)
@@ -307,6 +307,7 @@ func TestDashboardFallsBackToBuiltin(t *testing.T) {
 
 // 編集画面: 公開中の記事にだけ、直近30日の閲覧数と出どころを1行で出す（下書き・予約は出さない）。
 func TestArticleEditShowsRecentViews(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	keion, draft := env.articleIDBySlug("keion-live"), env.articleIDBySlug("secret-draft")
 	seedViews(t, env, keion, 0, 1000, 10)
@@ -326,6 +327,7 @@ func TestArticleEditShowsRecentViews(t *testing.T) {
 // 公開ページの閲覧の流入元は、Referer のホスト名だけを日ごとに数える。自分のサイト（要求のホスト名・公開サイトの URL）・
 // 空・解析できない Referer は直接。Bot・ログイン中の編集部員・先読みは数えない。パス・クエリ・IP は保存しない。
 func TestPublicPageViewsRecordReferrerHost(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	reader := env.newClient()
 	view := func(ua, referer string, extra map[string]string) {
@@ -384,6 +386,7 @@ func TestPublicPageViewsRecordReferrerHost(t *testing.T) {
 
 // 基本設定の「アクセス解析」は1か所にまとまり、計測タグ・詳細なアクセス解析の URL（任意）と、内蔵の集計が使える条件の説明を持つ。
 func TestGeneralSettingsAnalyticsSection(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	body := adm.get("/admin/settings/general").Body
@@ -404,6 +407,7 @@ func TestGeneralSettingsAnalyticsSection(t *testing.T) {
 }
 
 func TestComparePeriods(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		cur, prev int64
 		want      periodChange
@@ -422,6 +426,7 @@ func TestComparePeriods(t *testing.T) {
 }
 
 func TestParsePublicPath(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		path, front, kind, slug, lang string
 		ok                            bool
@@ -463,6 +468,7 @@ func TestParsePublicPath(t *testing.T) {
 // よく読まれているページの /en/ は、英語のトップのページ（同じ翻訳のまとまりの英語のページ）のタイトルと記事 ID を付け、
 // 開く先を /en/ にする（日本語のトップのページのスラッグで照合して、英語のトップが照合できなかった不具合の再現）。
 func TestTopPagesEnglishFrontPage(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	ja := seedArticle(t, env.db, article.Article{Title: "ようこそ", Slug: "welcome", Kind: article.KindPage, ContentMarkdown: "本文",
 		Status: article.StatusPublished, PublishedAt: ago(time.Hour), Lang: "ja", TranslationGroupID: "grp-front"})
@@ -502,6 +508,7 @@ func TestTopPagesEnglishFrontPage(t *testing.T) {
 // トップのページ（/・/en/）と同じでも照合せず、出どころのタイトルとパスのまま出す（この sorus のトップのページの数字に足さず、
 // 編集の対象にしない）。照合済みでないパスは今までどおりトップのページと照合する。
 func TestTopPagesUnmatchedPagesAreNotPathMatched(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	ja := seedArticle(t, env.db, article.Article{Title: "ようこそ", Slug: "welcome", Kind: article.KindPage, ContentMarkdown: "本文",
 		Status: article.StatusPublished, PublishedAt: ago(time.Hour), Lang: "ja", TranslationGroupID: "grp-front"})
@@ -570,6 +577,7 @@ func TestDashboardTopPagesUseSourceTitle(t *testing.T) {
 }
 
 func TestReferrerRows(t *testing.T) {
+	t.Parallel()
 	rows := referrerRows([]analytics.ReferrerViews{{Host: "a.example", Views: 30}, {Host: "", Views: 10}, {Host: "b.example", Views: 0}}, "ja")
 	if len(rows) != 3 || rows[0].Bar != 100 || rows[1].Bar != 33.3 || rows[2].Bar != 0 || rows[1].Host != "" {
 		t.Errorf("rows = %+v", rows)

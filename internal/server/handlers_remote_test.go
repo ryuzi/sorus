@@ -87,6 +87,7 @@ func jsonMessage(t *testing.T, res *response) string {
 
 // URL にパスがあれば同期 API のパスとして分け、無ければ同期 API のパスは空（既定の /api/sync）にする。
 func TestNormalizeRemoteURL(t *testing.T) {
+	t.Parallel()
 	const secret = "/api/sync-0123456789abcdef0123456789abcdef"
 	for _, tc := range []struct {
 		in, wantBase, wantPath string
@@ -120,6 +121,7 @@ func TestNormalizeRemoteURL(t *testing.T) {
 }
 
 func TestRemoteConfigEndpoint(t *testing.T) {
+	t.Parallel()
 	const secret = "/api/sync-0123456789abcdef0123456789abcdef"
 	for _, tc := range []struct {
 		cfg                  remoteConfig
@@ -141,6 +143,7 @@ func TestRemoteConfigEndpoint(t *testing.T) {
 }
 
 func TestParseRemoteToken(t *testing.T) {
+	t.Parallel()
 	_, priv, err := auth.GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +175,7 @@ func TestParseRemoteToken(t *testing.T) {
 }
 
 func TestRemoteSettingsPage(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	c := env.local.loggedIn(admin)
 
@@ -276,6 +280,7 @@ func TestRemoteSettingsPage(t *testing.T) {
 }
 
 func TestRemoteConnectionTest(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	c := env.local.loggedIn(admin)
 
@@ -324,7 +329,7 @@ func TestRemoteConnectionTest(t *testing.T) {
 
 	t.Run("redirect is not followed", func(t *testing.T) {
 		redirect := httptest.NewServer(http.RedirectHandler(env.remote.srv.URL+DefaultSyncAPIPath, http.StatusMovedPermanently))
-		t.Cleanup(redirect.Close)
+		onCleanup(t, redirect.Close)
 		var res remoteTestResult
 		c.postJSON("/admin/remote/test", url.Values{"remote_url": {redirect.URL}, "remote_token": {tok}}, &res)
 		if res.OK || res.RemoteStatus != http.StatusMovedPermanently || !strings.Contains(res.Message, "転送") {
@@ -369,6 +374,7 @@ func TestRemoteConnectionTest(t *testing.T) {
 }
 
 func TestRemoteSubmit(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	c := env.local.loggedIn(studentA)
 	id := c.createArticle("写真部の展示会", "")
@@ -462,6 +468,7 @@ func TestRemoteSubmit(t *testing.T) {
 }
 
 func TestCollectRemoteImagesLimit(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if err := os.MkdirAll(env.uploadDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -485,6 +492,7 @@ func TestCollectRemoteImagesLimit(t *testing.T) {
 }
 
 func TestRemotePendingImportPublish(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	editor := env.local.loggedIn(chief)
 
@@ -661,6 +669,7 @@ func TestRemotePendingImportPublish(t *testing.T) {
 // 取り込みは画像のダウンロードに時間がかかる。その間に同じ ID のローカルの記事が編集され始めたり、
 // 作成されたりしても、取り込みはその記事を上書きせず 409 を返す。
 func TestRemoteImportRaceDuringImageDownload(t *testing.T) {
+	t.Parallel()
 	newEnv := func(t *testing.T, onImage func(id string)) (*remoteEnv, *client, string) {
 		t.Helper()
 		env := newRemoteEnv(t)
@@ -678,7 +687,7 @@ func TestRemoteImportRaceDuringImageDownload(t *testing.T) {
 			}
 			env.remote.srv.Config.Handler.ServeHTTP(w, r)
 		}))
-		t.Cleanup(proxy.Close)
+		onCleanup(t, proxy.Close)
 		if err := env.local.server.saveRemoteConfig(remoteConfig{URL: proxy.URL, Token: env.remote.token("sato", auth.RoleEditor)}); err != nil {
 			t.Fatal(err)
 		}
@@ -752,6 +761,7 @@ func TestRemoteImportRaceDuringImageDownload(t *testing.T) {
 // （kind を post に補わない）。4つの一覧（articles・scheduled・drafts・proposals）は空でも [] で送られ、
 // フィールドの欠落（・null）は応答エラーになる。
 func TestRemotePendingRejectsMalformedResponses(t *testing.T) {
+	t.Parallel()
 	pendingBody := ""
 	fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
 		if req.Action == SyncActionFetchPending {
@@ -811,6 +821,7 @@ func TestRemotePendingRejectsMalformedResponses(t *testing.T) {
 }
 
 func TestRemoteSettingsPush(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	adm := env.local.loggedIn(admin)
 	res := adm.postForm("/admin/settings/general", url.Values{
@@ -861,6 +872,7 @@ func TestRemoteSettingsPush(t *testing.T) {
 }
 
 func TestRemoteSyncView(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	writer := &auth.User{ID: studentA.ID, Role: auth.RoleWriter}
 	editor := &auth.User{ID: chief.ID, Role: auth.RoleEditor}
@@ -890,6 +902,7 @@ func TestRemoteSyncView(t *testing.T) {
 }
 
 func TestRemoteDirectPublishFromArticleEditor(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("editor", auth.RoleEditor)
 	ed := env.local.loggedIn(chief)
@@ -922,6 +935,7 @@ func TestRemoteDirectPublishFromArticleEditor(t *testing.T) {
 }
 
 func TestRemoteUnpublishFromArticleEditor(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("editor", auth.RoleEditor)
 	ed := env.local.loggedIn(chief)
@@ -941,6 +955,7 @@ func TestRemoteUnpublishFromArticleEditor(t *testing.T) {
 }
 
 func TestRemoteUnpublishOnDelete(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("editor", auth.RoleEditor)
 	ed := env.local.loggedIn(chief)
@@ -954,6 +969,7 @@ func TestRemoteUnpublishOnDelete(t *testing.T) {
 }
 
 func TestRemoteUnpublishOnDeleteScheduled(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("editor", auth.RoleEditor)
 	ed := env.local.loggedIn(chief)
@@ -982,6 +998,7 @@ func TestRemoteUnpublishOnDeleteScheduled(t *testing.T) {
 }
 
 func TestRemoteUnpublishMissingArticleAndOldServer(t *testing.T) {
+	t.Parallel()
 	t.Run("missing article is already unpublished", func(t *testing.T) {
 		env := newRemoteEnv(t)
 		env.configure("editor", auth.RoleEditor)
@@ -1022,6 +1039,7 @@ func TestRemoteUnpublishMissingArticleAndOldServer(t *testing.T) {
 }
 
 func TestRemoteSyncPartials(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	r := env.server.echo.Renderer
 	var buf bytes.Buffer
@@ -1071,6 +1089,7 @@ func TestRemoteSyncPartials(t *testing.T) {
 // デスクトップ版の利用者はすべての役割を持つが、編集者以上のトークンで参加しているときは「公開する」で直接公開するため、
 // 外部ライター向けの下書き提出ボタンは出さない（提出ボタンは執筆者トークンのときだけ）。
 func TestRemoteSyncViewDesktopEditorTokenPublishesDirectly(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
 	c.setupCSRF()
@@ -1101,6 +1120,7 @@ func TestRemoteSyncViewDesktopEditorTokenPublishesDirectly(t *testing.T) {
 }
 
 func TestRemoteImport_MultilingualMetadata(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	editor := env.local.loggedIn(chief)
 	env.configure(chief.Username, chief.Role)
@@ -1157,6 +1177,7 @@ func TestRemoteImport_MultilingualMetadata(t *testing.T) {
 // 公開サーバーに接続中でも、静的サイトの設定（/admin/publish?view=static）で保存・鍵の信頼をしたら、静的サイトの
 // 設定画面に留まり（view=static を付けて戻す）、保存完了のフラッシュが出る。未接続なら従来どおり ?flash= だけで戻す。
 func TestPublishStaticViewRedirectKeepsViewWhileRemoteConnected(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	saveFolderDestination(t, c, t.TempDir())
@@ -1204,6 +1225,7 @@ func TestPublishStaticViewRedirectKeepsViewWhileRemoteConnected(t *testing.T) {
 // 招待コードが壊れていても（読み取れない）、いまの接続（#remote-connection）に接続先のホスト名と、参加し直す案内を出し、
 // 「接続・設定の管理」を開いて見せる。
 func TestRemoteCurrentMethodShowsHostWithBrokenToken(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	if err := env.server.saveRemoteConfig(remoteConfig{URL: "https://media.example.jp/api/sync", Token: "broken-token"}); err != nil {
@@ -1218,6 +1240,7 @@ func TestRemoteCurrentMethodShowsHostWithBrokenToken(t *testing.T) {
 
 // ファイルを送る公開（静的サイト）を設定済みなら、公開サーバーの画面のタブは英語でも「使用中」を訳して出す（日本語を混ぜない）。
 func TestRemoteCurrentMethodStaticBannerEnglish(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	saveFolderDestination(t, c, t.TempDir())
@@ -1233,6 +1256,7 @@ func TestRemoteCurrentMethodStaticBannerEnglish(t *testing.T) {
 // PC の記事のアイキャッチ画像は、提出・直接公開のどちらでも画像ファイルと URL の両方が公開サーバーへ届き、
 // PC で外すと公開サーバーでも外れる（以前は画像ファイルだけを送り、URL が同期されていなかった）。
 func TestRemoteSyncsFeaturedImageURL(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	c := env.local.loggedIn(chief)
 	id := c.createArticle("アイキャッチ付きの記事", "")

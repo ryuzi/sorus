@@ -39,6 +39,7 @@ func savePageForm(a *article.Article, parentID, sortOrder string) url.Values {
 // TestAdminPageHierarchyFields は、固定ページの編集画面にだけ「親ページ」「並び順」の欄を出し、候補を階層の順に並べ、
 // 自分自身と自分の子孫を除くことを確かめる。
 func TestAdminPageHierarchyFields(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	h := seedHierarchy(t, env)
 	ed := env.loggedIn(chief)
@@ -80,6 +81,7 @@ func TestAdminPageHierarchyFields(t *testing.T) {
 // TestAdminPageHierarchySave は、編集画面の「親ページ」「並び順」を保存し、不正な親・並び順を断り、欄の無い送信では
 // 保存済みの階層を変えないことを確かめる。
 func TestAdminPageHierarchySave(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	h := seedHierarchy(t, env)
 	ed := env.loggedIn(chief)
@@ -198,6 +200,7 @@ func TestAdminPageHierarchySave(t *testing.T) {
 // TestSyncPageHierarchyReceive は、公開サーバーが同期 API で届いた固定ページの親・並び順を保存し、古い PC（項目なし）
 // では今の値を保ち、まだ届いていない親では保存を止めないことを確かめる。
 func TestSyncPageHierarchyReceive(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	writer := env.token("yamada", auth.RoleWriter)
 	str := func(s string) *string { return &s }
@@ -271,6 +274,7 @@ func TestSyncPageHierarchyReceive(t *testing.T) {
 // TestRemotePageHierarchyRoundTrip は、PC から公開サーバーへの直接公開・提出で親・並び順が届き、子ページを親より先に
 // 送っても親を送った後の送り直しで親の下に入ること、公開サーバーの記事を取り込むと親・並び順が PC に入ることを確かめる。
 func TestRemotePageHierarchyRoundTrip(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("editor", auth.RoleEditor)
 	svc := env.local.server.articles
@@ -350,6 +354,7 @@ func TestRemotePageHierarchyRoundTrip(t *testing.T) {
 
 // TestParentsFirst は、一括同期の送る順で、同じ一覧にある親ページを子ページより先にし、ほかの順を保つことを確かめる。
 func TestParentsFirst(t *testing.T) {
+	t.Parallel()
 	rows := []syncDependency{
 		{ID: "post-1"},
 		{ID: "grandchild", ParentID: "child"},

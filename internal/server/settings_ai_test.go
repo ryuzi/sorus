@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/labstack/gommon/log"
 
@@ -50,7 +48,7 @@ func newCompatMock(t *testing.T, reply string) *compatMock {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": reply}}}})
 	}))
-	t.Cleanup(m.Close)
+	onCleanup(t, m.Close)
 	return m
 }
 
@@ -74,7 +72,7 @@ func geminiMock(t *testing.T, status int, body string, keys *[]string) *httptest
 		w.WriteHeader(status)
 		fmt.Fprint(w, body)
 	}))
-	t.Cleanup(srv.Close)
+	onCleanup(t, srv.Close)
 	return srv
 }
 
@@ -248,16 +246,8 @@ func TestAISettingsBlankKeyKeepsEnvKey(t *testing.T) {
 	}
 
 	// 再起動（同じ DB で New）しても、保存した設定と環境変数のキーで動く。
-	s2, err := New(Config{DB: env.db, UploadDir: filepath.Join(t.TempDir(), "u"), AttachmentDir: filepath.Join(t.TempDir(), "a"),
-		DisableScheduler: true, AI: ai.NewDummy("")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		s2.Shutdown(ctx)
-	})
+	s2 := newTestServer(t, Config{DB: env.db, UploadDir: filepath.Join(t.TempDir(), "u"), AttachmentDir: filepath.Join(t.TempDir(), "a"),
+		AI: ai.NewDummy("")})
 	if p := s2.aiProvider(); !ai.IsConfigured(p) || p.Name() != "Gemini (gemini-3.5-flash-lite)" {
 		t.Errorf("after restart provider = %q", p.Name())
 	}
@@ -322,6 +312,7 @@ func TestAISettingsKeyIsNotSentToAnotherDestination(t *testing.T) {
 }
 
 func TestResolveAIConfigPriority(t *testing.T) {
+	t.Parallel()
 	env := ai.Config{Kind: ai.KindGemini, APIKey: "env-key", Model: "env-model", BaseURL: "http://proxy.example"}
 	getenv := func(k string) string {
 		return map[string]string{"GEMINI_API_KEY": "env-key", "OPENAI_API_KEY": "openai-env"}[k]
@@ -406,6 +397,7 @@ func TestAISettingsConnectionTest(t *testing.T) {
 // 再現テスト: Gemini が 400（API_KEY_INVALID・FAILED_PRECONDITION）を返したとき、記事エディタの AI は
 // 「キーが無効または未認可」と表示し、Google の生のメッセージは画面に出さずログ（sorus.log）に残す。
 func TestAIGemini400ShowsKeyErrorAndLogs(t *testing.T) {
+	t.Parallel()
 	for _, body := range []string{
 		geminiKeyInvalidBody,
 		`{"error":{"code":400,"message":"The API key is not bound to a service account yet.","status":"FAILED_PRECONDITION"}}`,

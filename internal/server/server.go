@@ -136,9 +136,6 @@ type Config struct {
 	MaxRestoreSize int64
 	// SchedulerInterval は予約投稿を確認する周期。既定は scheduler.DefaultInterval。
 	SchedulerInterval time.Duration
-	// DisableScheduler は予約投稿の自動公開ワーカーを起動しないか。複数プロセスで同じ DB を使い、
-	// ワーカーを1つに絞るときに使う。
-	DisableScheduler bool
 
 	// Analytics は公開記事の PV を集計するサービス。省略すると New が作成し、Shutdown で未保存の集計を書き出して閉じる。
 	// 渡したサービスは呼び出し側が Close する。
@@ -209,6 +206,11 @@ type Server struct {
 	cfg  Config
 	// nowOverride はハンドラーとバックグラウンド処理が並行して動く試験で時計を差し替えるために使う。
 	nowOverride atomic.Pointer[func() time.Time]
+	// timers は自動の反映を待つタイマー（scheduleReflect）を試験で差し替えるために使う（afterFunc）。nil なら実時間の
+	// time.AfterFunc。
+	timers atomic.Pointer[timerFactory]
+	// publish は「サイトに反映」の状態（handlers_publish_run.go）。
+	publish publishState
 	// siteMu は s.cfg.BaseURL, SiteName, SiteDescription の動的更新と並行した読み出しを排他する。
 	siteMu   sync.RWMutex
 	articles *article.Service
@@ -230,7 +232,7 @@ type Server struct {
 	ragIndexer *ragIndexer
 	related    *relatedCache
 
-	// scheduler は予約投稿の自動公開ワーカー。Config.DisableScheduler なら nil。
+	// scheduler は予約投稿の自動公開ワーカー。New が起動する（startScheduler）。
 	scheduler *scheduler.Scheduler
 	// stopScheduler は scheduler を止める。schedulerDone は scheduler の Run が返ると閉じる。
 	stopScheduler context.CancelFunc
@@ -334,6 +336,15 @@ func (s *Server) setNow(fn func() time.Time) {
 	s.nowOverride.Store(&fn)
 }
 
+// setTimers は自動の反映を待つタイマー（afterFunc）を f で作るようにする。nil なら実時間の time.AfterFunc に戻す。
+func (s *Server) setTimers(f timerFactory) {
+	if f == nil {
+		s.timers.Store(nil)
+		return
+	}
+	s.timers.Store(&f)
+}
+
 func (s *Server) setRAGService(service *rag.Service) {
 	if service != nil {
 		service.SetNow(s.now)
@@ -341,9 +352,20 @@ func (s *Server) setRAGService(service *rag.Service) {
 	s.ragService.Store(service)
 }
 
-// New は cfg に従ってルーティングとミドルウェアを設定した Server を返す。
+// New は cfg に従ってルーティングとミドルウェアを設定した Server を返し、予約投稿の自動公開ワーカーを起動する。
 // カテゴリが1件も無ければ、記事を作成できるよう既定のカテゴリ「未分類」を登録する。
 func New(cfg Config) (*Server, error) {
+	s, err := newServer(cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.startScheduler()
+	return s, nil
+}
+
+// newServer は New のうち、予約投稿の自動公開ワーカーを起動する前までを行う。試験はこれで作り、時計やタイマーを
+// 差し替えてからワーカーを起動する（または起動しない）。
+func newServer(cfg Config) (*Server, error) {
 	if cfg.DB == nil {
 		return nil, errors.New("server: nil DB")
 	}
@@ -626,9 +648,6 @@ func New(cfg Config) (*Server, error) {
 			analytics.WithLocation(s.timeLocation()), analytics.WithClock(s.now)), true
 	}
 	s.routes()
-	if !cfg.DisableScheduler {
-		s.startScheduler()
-	}
 	return s, nil
 }
 
@@ -1287,7 +1306,6 @@ func (s *Server) isPublicPath(r *http.Request) bool {
 }
 
 // reindexArticle は記事 id の現在の状態を検索インデックスに反映する。公開中でなければインデックスから外す。
-// 一時的なロック競合等で失敗した場合はバックグラウンドで最大3回リトライする。
 // RAG の埋め込みは外部 API を呼ぶため、保存の応答を待たせないようバックグラウンドで更新する（scheduleRAGIndex）。
 // 記事の変更は他の記事の関連記事にも影響するため、検索インデックスを更新したら関連記事のキャッシュをすべて捨てる。
 func (s *Server) reindexArticle(c echo.Context, id string) {
@@ -1296,6 +1314,10 @@ func (s *Server) reindexArticle(c echo.Context, id string) {
 
 // reindex は reindexArticle の本体。リクエストの外（MCP で保存した記事）からも呼ぶため、ログの出力先を受け取る。
 // AI 機能が OFF なら、埋め込みは作り直さない（scheduleRAGIndex が外部の Embeddings API を呼ばずに戻る）。
+//
+// 失敗したら記録だけして、やり直さない。DB の読み取りは WAL と busy_timeout でロックの競合を待つため、ここで失敗するのは
+// DB・インデックスを閉じたあとや書き込めないディスクなど、待っても直らないとき。インデックスは次の起動で DB にそろえ直す
+// （search.Index.SyncFromDB）。
 func (s *Server) reindex(logger echo.Logger, id string) {
 	defer s.related.invalidate()
 	s.scheduleRAGIndex(id)
@@ -1303,39 +1325,30 @@ func (s *Server) reindex(logger echo.Logger, id string) {
 	if s.search == nil {
 		return
 	}
-	doIndex := func() error {
-		a, err := s.articles.GetByID(id)
-		if errors.Is(err, article.ErrNotFound) {
-			return s.search.DeleteArticle(id)
-		} else if err != nil {
-			return err
-		}
-		var names struct {
-			Author   string `db:"author_name"`
-			Category string `db:"category_name"`
-		}
-		err = s.db.Get(&names, `SELECT
-			COALESCE((SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?), '') AS author_name,
-			COALESCE((SELECT name FROM categories WHERE id = ?), '') AS category_name`, a.AuthorID, a.CategoryID)
-		if err != nil {
-			return err
-		}
-		return s.search.IndexArticle(a, names.Author, names.Category)
+	if err := s.indexArticle(id); err != nil {
+		logger.Errorf("search: reindex article %s: %v", id, err)
 	}
+}
 
-	if err := doIndex(); err != nil {
-		logger.Warnf("search: reindex article %s failed (will retry): %v", id, err)
-		go func() {
-			for attempt := 1; attempt <= 3; attempt++ {
-				time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
-				if err := doIndex(); err == nil {
-					s.related.invalidate()
-					return
-				}
-			}
-			logger.Errorf("search: reindex article %s failed after retries", id)
-		}()
+// indexArticle は記事 id を検索インデックスに登録し直す（記事が無ければインデックスから外す）。
+func (s *Server) indexArticle(id string) error {
+	a, err := s.articles.GetByID(id)
+	if errors.Is(err, article.ErrNotFound) {
+		return s.search.DeleteArticle(id)
+	} else if err != nil {
+		return err
 	}
+	var names struct {
+		Author   string `db:"author_name"`
+		Category string `db:"category_name"`
+	}
+	err = s.db.Get(&names, `SELECT
+		COALESCE((SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?), '') AS author_name,
+		COALESCE((SELECT name FROM categories WHERE id = ?), '') AS category_name`, a.AuthorID, a.CategoryID)
+	if err != nil {
+		return err
+	}
+	return s.search.IndexArticle(a, names.Author, names.Category)
 }
 
 // csrfToken は現在のリクエストの CSRF トークンを返す。

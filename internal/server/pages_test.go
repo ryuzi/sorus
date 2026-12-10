@@ -67,6 +67,7 @@ func expectNotContainsAny(t *testing.T, label, body string, unwanted ...string) 
 }
 
 func TestPublicPageServedAtSlug(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	c := env.newClient()
 
@@ -124,6 +125,7 @@ func TestPublicPageServedAtSlug(t *testing.T) {
 }
 
 func TestPublicPageRedirectsAndNotFound(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	c := env.newClient()
 
@@ -151,6 +153,7 @@ func TestPublicPageRedirectsAndNotFound(t *testing.T) {
 }
 
 func TestPagesAreNotInTimeOrderedLists(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	env.server.setRAGService(rag.NewService(env.db, nil))
 	// すべて同じ埋め込みにして、ページが関連記事の候補に入る状況を作る。
@@ -193,6 +196,7 @@ func TestPagesAreNotInTimeOrderedLists(t *testing.T) {
 }
 
 func TestPagesAreDiscoverable(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	c := env.newClient()
 
@@ -223,6 +227,7 @@ func TestPagesAreDiscoverable(t *testing.T) {
 }
 
 func TestPageViewsAreCounted(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	reader := env.newClient()
 	expectStatus(t, reader.getAs("/research", browserUA, nil), http.StatusOK)
@@ -243,6 +248,7 @@ func TestPageViewsAreCounted(t *testing.T) {
 // 週間人気記事の公開ページ: 公開サイトの URL（ループバック以外）か公開サーバーの URL があれば本番の URL、
 // どちらも無ければこの PC の相対パスで開く。
 func TestPopularArticlesPublicURL(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	env.server.setBaseURL("") // 起動時の公開サイトの URL も無いことにして、保存した設定だけで決まるようにする
 	reader := env.newClient()
@@ -281,6 +287,7 @@ func TestPopularArticlesPublicURL(t *testing.T) {
 }
 
 func TestArticlesListPagination(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		for i := 1; i <= publicPerPage+1; i++ {
@@ -325,6 +332,7 @@ func pageForm(title, slug, action string) url.Values {
 }
 
 func TestPublishingExistingFrontPageKeepsSlugAndHTMLClasses(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	id := seedPage(t, env.db, article.Article{Title: "トップページ", Slug: "front-page",
 		ContentMarkdown: "旧本文", Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
@@ -350,6 +358,7 @@ func TestPublishingExistingFrontPageKeepsSlugAndHTMLClasses(t *testing.T) {
 }
 
 func TestPageReservedSlugIsRejected(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{SyncAPIPath: "/sync-secret/endpoint"}, nil)
 	writer := env.loggedIn(studentA)
 
@@ -398,6 +407,7 @@ var (
 )
 
 func TestAdminArticleListKindSwitch(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	writer := env.loggedIn(studentA)
 
@@ -438,6 +448,7 @@ func TestAdminArticleListKindSwitch(t *testing.T) {
 }
 
 func TestPageWritingFlowFollowsRoles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) {
 		seedCategory(t, db, "ニュース", "news", "")
 		seedCategory(t, db, "未分類", "uncategorized", "")
@@ -528,6 +539,7 @@ func TestPageWritingFlowFollowsRoles(t *testing.T) {
 }
 
 func TestPageTrashRedirectKeepsKind(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	loc := expectRedirect(t, writer.postForm("/admin/articles/new", pageForm("消すページ", "to-trash", "draft")), "/admin/articles/")
@@ -536,6 +548,7 @@ func TestPageTrashRedirectKeepsKind(t *testing.T) {
 }
 
 func TestRedirectsKeepWorkingWithPages(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	// WordPress から取り込んだ固定ページは、旧パーマリンク（/research/）と /?page_id= から /articles/<slug> へ転送している。
 	if _, err := env.db.Exec(`INSERT INTO redirects (old_path, new_path) VALUES
@@ -559,6 +572,7 @@ func TestRedirectsKeepWorkingWithPages(t *testing.T) {
 }
 
 func TestThemePreviewUsesNewestPost(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	res := env.loggedIn(admin).get("/admin/settings/theme/preview?theme=tech&page=article")
 	expectStatus(t, res, http.StatusOK)
@@ -568,6 +582,7 @@ func TestThemePreviewUsesNewestPost(t *testing.T) {
 }
 
 func TestExportWritesPagesAndArticlesList(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	out := filepath.Join(t.TempDir(), "dist")
 	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: out}); err != nil {
@@ -595,6 +610,7 @@ func TestExportWritesPagesAndArticlesList(t *testing.T) {
 }
 
 func TestSocialPostUsesPageURL(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	res := env.loggedIn(studentA).postForm("/admin/ai/social-post", url.Values{"article_id": {env.articleIDBySlug("research")}})
 	expectStatus(t, res, http.StatusOK)
@@ -602,6 +618,7 @@ func TestSocialPostUsesPageURL(t *testing.T) {
 }
 
 func TestAdminArticleReadOnlyViewPermissions(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	id := seedArticle(t, env.db, article.Article{
 		ID: "view-private-draft", Title: "確認用の下書き", Slug: "private-draft", ContentMarkdown: "本文を表示する",
@@ -619,6 +636,7 @@ func TestAdminArticleReadOnlyViewPermissions(t *testing.T) {
 }
 
 func TestAdminSettingsPagesIncludeSubnav(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adminClient := env.loggedIn(admin)
 	for _, path := range []string{"/admin/settings/mcp", "/admin/users"} {

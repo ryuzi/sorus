@@ -38,6 +38,7 @@ func (c *client) getAs(path, userAgent string, header map[string]string) *respon
 const browserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36"
 
 func TestPublicArticleRecordsPageViews(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	reader := env.newClient()
 	expectStatus(t, reader.getAs("/articles/keion-live", browserUA, nil), http.StatusOK)
@@ -92,6 +93,7 @@ func TestPublicArticleRecordsPageViews(t *testing.T) {
 }
 
 func TestCountStaffViews(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{CountStaffViews: true}, nil)
 	c := env.loggedIn(chief)
 	id := c.createArticle("編集部の記事", "本文")
@@ -130,6 +132,7 @@ func seedViewsOn(t *testing.T, env *testEnv, articleID, date string, views, uniq
 }
 
 func TestDashboard(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	c := env.loggedIn(studentA)
 
@@ -211,6 +214,7 @@ func TestDashboard(t *testing.T) {
 // ダッシュボードの「本日」・推移の日付は UTC ではなくサイトのタイムゾーン（JST）の暦日で区切る。
 // 2026-10-20 01:30 JST は UTC ではまだ 10/19 なので、UTC で区切ると「本日」が 1 日ずれる。
 func TestDashboardUsesLocalDates(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	env.setClock(time.Date(2026, 10, 19, 16, 30, 0, 0, time.UTC))
 	seedViewsOn(t, env, "", "2026-10-20", 50, 40)   // JST の今日
@@ -238,6 +242,7 @@ func TestDashboardUsesLocalDates(t *testing.T) {
 
 // 外部の詳細なアクセス解析へのリンク: 設定してあればダッシュボードに出し、未設定なら管理者に設定への入口を出す。
 func TestDashboardExternalAnalyticsLink(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	adm, writer := env.loggedIn(admin), env.loggedIn(studentA)
 
@@ -273,6 +278,7 @@ func TestDashboardExternalAnalyticsLink(t *testing.T) {
 
 // 外部解析の URL は http(s) の URL だけを受け付ける。不正な値は何も保存せず、入力を保ったままフォームを出し直す。
 func TestGeneralSettingsRejectsInvalidAnalyticsDashboardURL(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	for _, bad := range []string{"javascript:alert(1)", "dash.cloudflare.com/abc", "ftp://example.com/x", "https://"} {
@@ -296,6 +302,7 @@ func TestGeneralSettingsRejectsInvalidAnalyticsDashboardURL(t *testing.T) {
 
 // 記事一覧の閲覧数の列は、選んだ出どころの直近30日の数字。列名に期間、表の下に出どころを出す。
 func TestArticleListShowsRecentViews(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	keion := env.articleIDBySlug("keion-live")
 	seedViews(t, env, keion, 0, 1000, 10)
@@ -328,6 +335,7 @@ func TestArticleListShowsRecentViews(t *testing.T) {
 
 // 推移グラフは日ごとの点を古い順に並べ、最後の点を今日にする。
 func TestBuildTrendChart(t *testing.T) {
+	t.Parallel()
 	points := make([]analytics.DailyPoint, 30)
 	start := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
 	for i := range points {
@@ -370,6 +378,7 @@ func TestBuildTrendChart(t *testing.T) {
 }
 
 func TestNiceCeilAndFormatCount(t *testing.T) {
+	t.Parallel()
 	for v, want := range map[int64]int64{0: 10, 7: 10, 11: 20, 30: 30, 35: 40, 45: 50, 55: 60, 70: 80, 99: 100, 101: 200, 210: 300, 1234: 2000, 4500: 5000} {
 		if got := niceCeil(v); got != want {
 			t.Errorf("niceCeil(%d) = %d, want %d", v, got, want)
@@ -383,6 +392,7 @@ func TestNiceCeilAndFormatCount(t *testing.T) {
 }
 
 func TestIsPrefetch(t *testing.T) {
+	t.Parallel()
 	for _, h := range [][2]string{{"Sec-Purpose", "prefetch"}, {"Purpose", "prefetch"}, {"X-Moz", "prefetch"}, {"Sec-Purpose", "prefetch;prerender"}} {
 		r, _ := http.NewRequest(http.MethodGet, "/", nil)
 		r.Header.Set(h[0], h[1])
@@ -398,12 +408,13 @@ func TestIsPrefetch(t *testing.T) {
 
 // 静的な書き出し（「サイトに反映」）で全ページを描画しても、読者の閲覧として数えない。
 func TestStaticExportDoesNotRecordPageViews(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	dir, _, err := env.server.ExportToTemp(context.Background(), ExportOptions{})
 	if err != nil {
 		t.Fatalf("ExportToTemp: %v", err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	onCleanup(t, func() { os.RemoveAll(dir) })
 	env.flushAnalytics()
 	today := env.server.now().In(env.server.timeLocation()).Format(analyticsDate)
 	if n := env.countRows(`SELECT COALESCE(SUM(views), 0) FROM site_views_daily WHERE date = ?`, today); n != 0 {

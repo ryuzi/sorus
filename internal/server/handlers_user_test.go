@@ -44,6 +44,7 @@ func (e *testEnv) userIDByName(username string) string {
 }
 
 func TestUsersListShowsAllUsers(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -62,6 +63,7 @@ func TestUsersListShowsAllUsers(t *testing.T) {
 // 権限の <select> は選んだだけでは送らない。行ごとの「変更」ボタンで送り、管理者にする・外すときだけ確認の文を持つ。
 // 画面の操作は onclick= / onchange= ではなく data 属性（static/js/admin.js が委譲）で行う。
 func TestUsersRoleChangeNeedsExplicitButton(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	res := env.loggedIn(admin).get("/admin/users")
 	expectStatus(t, res, http.StatusOK)
@@ -84,6 +86,7 @@ func TestUsersRoleChangeNeedsExplicitButton(t *testing.T) {
 }
 
 func TestUserCreate(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -135,6 +138,7 @@ func TestUserCreate(t *testing.T) {
 }
 
 func TestUserRoleUpdate(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -172,6 +176,7 @@ func TestUserRoleUpdate(t *testing.T) {
 }
 
 func TestUserLastAdminProtection(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -213,6 +218,7 @@ func TestUserLastAdminProtection(t *testing.T) {
 }
 
 func TestUserPasswordChange(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	a := env.loggedIn(studentA)
@@ -239,6 +245,7 @@ func TestUserPasswordChange(t *testing.T) {
 }
 
 func TestUserDeleteSelfRejected(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	// 管理者が2人いても自分自身は削除できない（最後の管理者保護とは別の理由で拒否される）。
 	if _, err := env.db.Exec(`UPDATE users SET role = 'admin' WHERE id = ?`, chief.ID); err != nil {
@@ -256,6 +263,7 @@ func TestUserDeleteSelfRejected(t *testing.T) {
 }
 
 func TestUserDeleteWithArticlesRejected(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.loggedIn(studentA).createArticle("山田の記事", "本文")
 	adm := env.loggedIn(admin)
@@ -281,6 +289,7 @@ func TestUserDeleteWithArticlesRejected(t *testing.T) {
 }
 
 func TestUserManagementForbiddenForNonAdmins(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, u := range []testUser{studentA, chief} {
 		t.Run(string(u.Role), func(t *testing.T) {
@@ -326,6 +335,7 @@ func (e *testEnv) callUserHandler(fn func(echo.Context) error, actor *auth.User,
 }
 
 func TestUserReassignHandler(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	admUser, err := auth.GetUserByID(env.db, admin.ID)
 	if err != nil {
@@ -379,6 +389,7 @@ func TestUserReassignHandler(t *testing.T) {
 }
 
 func TestUserToggleActiveHandler(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	admUser, err := auth.GetUserByID(env.db, admin.ID)
 	if err != nil {

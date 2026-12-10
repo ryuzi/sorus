@@ -16,6 +16,7 @@ import (
 // この PC で編集中（ロック）のあいだは、編集画面は閲覧専用で改訂案を出さず、提出も 409 で断って何も送らない。
 // ロックが外れたら、画面に出し、提出も受け付ける。
 func TestWriterRevisionFollowsEditorState(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "花子", auth.RoleWriter)
 	pubID := seedArticle(t, e.remote.db, article.Article{
 		Title: "公開元記事", Slug: "revision-state-pub", ContentMarkdown: "公開本文",
@@ -50,6 +51,7 @@ func TestWriterRevisionFollowsEditorState(t *testing.T) {
 // 公開記事が別の PC（PC アプリ）で編集中（IsCheckedOut）のあいだも、編集画面は閲覧専用で改訂案の導線を隠し、提出も 409 で
 // 断って何も送らない。編集中の印が期限（CheckoutTTL）を過ぎれば、画面に出し、提出も受け付ける。
 func TestWriterRevisionHiddenWhileCheckedOutElsewhere(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "花子", auth.RoleWriter)
 	pubID := seedArticle(t, e.remote.db, article.Article{
 		Title: "公開元記事", Slug: "revision-checkout-pub", ContentMarkdown: "公開本文",

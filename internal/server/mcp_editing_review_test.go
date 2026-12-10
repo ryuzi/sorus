@@ -17,6 +17,7 @@ import (
 // WordPress から取り込んだ下書き（記事だけが INSERT され、版が無い）を AI アプリが初めて直接保存しても、編集画面の版の履歴から
 // 取り込んだときのタイトル・本文に戻せる（ai-editing.md E2）。
 func TestMCPFirstDirectSaveCanBeRestoredToImportedText(t *testing.T) {
+	t.Parallel()
 	var id string
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
@@ -59,7 +60,7 @@ func TestMCPMediaUpdateRechecksPublishedUseAtWrite(t *testing.T) {
 			token := issueMCPToken(env.loggedIn(studentA), "agent", "30")
 
 			orig := beforeMCPMediaUpdate
-			t.Cleanup(func() { beforeMCPMediaUpdate = orig })
+			onCleanup(t, func() { beforeMCPMediaUpdate = orig })
 			beforeMCPMediaUpdate = func() { seedArticle(t, env.db, tc.use) }
 
 			mcpErr(t, env, token, "cms_update_media", map[string]any{"id": tc.media, "alt": "AI の説明"}, "管理画面")
@@ -76,6 +77,7 @@ func TestMCPMediaUpdateRechecksPublishedUseAtWrite(t *testing.T) {
 
 // MCP 設定画面と OAuth の同意画面のページタイトルは、AI 設定の「外部ツール連携（MCP）」タブと同じ名前にする。
 func TestMCPPagesUseAISettingsName(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	clientID := env.registerOAuthClient("Claude", oauthTestRedirect)
 	for _, tc := range []struct{ lang, want, old string }{
@@ -127,7 +129,7 @@ func TestMCPAttachmentsDoNotChangeArticlePublishedMeanwhile(t *testing.T) {
 		return len(entries)
 	}
 	orig := beforeMCPAttachmentWrite
-	t.Cleanup(func() { beforeMCPAttachmentWrite = orig })
+	onCleanup(t, func() { beforeMCPAttachmentWrite = orig })
 
 	// 追加: 下書きを確かめた後、ファイルを登録する前に公開された。
 	addID := desk.createArticle("添付を足す下書き", "本文")

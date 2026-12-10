@@ -70,6 +70,7 @@ func filterBar(t *testing.T, body string) string {
 }
 
 func TestPublicArticlesFilterBar(t *testing.T) {
+	t.Parallel()
 	env := newArticlesFilterEnv(t)
 	c := env.newClient()
 
@@ -99,6 +100,7 @@ func TestPublicArticlesFilterBar(t *testing.T) {
 }
 
 func TestPublicArticlesCategoryAndYearFilter(t *testing.T) {
+	t.Parallel()
 	env := newArticlesFilterEnv(t)
 	c := env.newClient()
 
@@ -143,6 +145,7 @@ func TestPublicArticlesCategoryAndYearFilter(t *testing.T) {
 }
 
 func TestPublicArticlesFilterPagination(t *testing.T) {
+	t.Parallel()
 	env := newArticlesFilterEnv(t)
 	c := env.newClient()
 
@@ -165,6 +168,7 @@ func TestPublicArticlesFilterPagination(t *testing.T) {
 }
 
 func TestPublicArticlesFilterEnglish(t *testing.T) {
+	t.Parallel()
 	env := newArticlesFilterEnv(t)
 	c := env.newClient()
 

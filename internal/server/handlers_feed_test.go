@@ -12,6 +12,7 @@ import (
 )
 
 func TestFeedShowAuthor(t *testing.T) {
+	t.Parallel()
 	// show_author=false の場合、RSS フィードに <dc:creator> を出力せず、執筆者名が漏洩しないこと
 	t.Run("show_author=false suppresses dc:creator", func(t *testing.T) {
 		env := newTestEnvWith(t, Config{BaseURL: testBaseURL, ShowAuthor: false}, func(db *sqlx.DB) {

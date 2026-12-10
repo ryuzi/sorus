@@ -129,6 +129,7 @@ func tamperSignature(t *testing.T, token string) string {
 
 // §6.1 公開専用モード: /admin 以下は存在しないページと同じ 404 になり、公開ページは通常どおり配信される。
 func TestE2EPublicOnlyModeHidesAdmin(t *testing.T) {
+	t.Parallel()
 	env := newPublicOnlyEnv(t, func(db *sqlx.DB) {
 		seedArticle(t, db, article.Article{Title: "公開済みの記事", Slug: "hello", ContentMarkdown: "公開中の本文",
 			CategoryID: seedCategory(t, db, "ニュース", "news", ""), Status: article.StatusPublished, PublishedAt: ago(0)})
@@ -174,6 +175,7 @@ func TestE2EPublicOnlyModeHidesAdmin(t *testing.T) {
 
 // 公開専用モードでなければ、管理画面は従来どおり使え、同期 API は鍵を渡したときだけ登録される。
 func TestE2ENormalModeKeepsAdmin(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 	expectStatus(t, c.get("/admin/login"), http.StatusOK)
@@ -191,6 +193,7 @@ func TestE2ENormalModeKeepsAdmin(t *testing.T) {
 }
 
 func TestNewRejectsInvalidSyncPublicKey(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if _, err := New(Config{DB: env.db, UploadDir: t.TempDir(), AttachmentDir: t.TempDir(), SyncPublicKey: []byte("short")}); err == nil {
 		t.Fatal("New accepted a malformed sync public key")
@@ -200,6 +203,7 @@ func TestNewRejectsInvalidSyncPublicKey(t *testing.T) {
 // 秘匿同期エンドポイント: 公開サーバーの同期 API は推測できないパスだけで応じる。固定の /api/sync への要求は
 // 正しいトークンを付けても、存在しないパスと同じ 404 で門前払いし、API の存在自体を見せない。
 func TestE2EPublicOnlySecretSyncPath(t *testing.T) {
+	t.Parallel()
 	env := newPublicOnlyEnv(t, nil)
 	c := env.newClient()
 	secret := env.server.cfg.SyncAPIPath
@@ -246,6 +250,7 @@ func TestE2EPublicOnlySecretSyncPath(t *testing.T) {
 
 // §6.2・§6.3 トークン検証と、ライターの提出から編集者の承認公開までの流れ。
 func TestE2EPublicOnlySyncFlow(t *testing.T) {
+	t.Parallel()
 	env := newPublicOnlyEnv(t, nil)
 	c := env.newClient()
 	writer := env.token("yamada", auth.RoleWriter)
@@ -327,6 +332,7 @@ func TestE2EPublicOnlySyncFlow(t *testing.T) {
 
 // §6.4 キャッシュヘッダー: curl -sI（HEAD）でも静的アセットに immutable、公開ページに s-maxage と ETag が付く。
 func TestE2EPublicOnlyCacheHeaders(t *testing.T) {
+	t.Parallel()
 	env := newPublicOnlyEnv(t, func(db *sqlx.DB) {
 		seedArticle(t, db, article.Article{Title: "キャッシュの記事", Slug: "cached", ContentMarkdown: "本文",
 			CategoryID: seedCategory(t, db, "ニュース", "news", ""), Status: article.StatusPublished, PublishedAt: ago(0)})
@@ -380,6 +386,7 @@ func TestE2EPublicOnlyCacheHeaders(t *testing.T) {
 // §6.3 をローカル CMS の管理画面から行う: ライターが「公開サーバーへ提出」し、編集者がダッシュボードの
 // 校閲待ち一覧から「公開サーバーで公開する」で公開する。公開サーバーは公開専用モードで、秘匿パスに同期 API を置く。
 func TestE2ELocalAdminToPublicOnlyServer(t *testing.T) {
+	t.Parallel()
 	env := &remoteEnv{local: newTestEnv(t), remote: newPublicOnlyEnv(t, nil)}
 	id := seedArticle(t, env.local.db, article.Article{Title: "ローカルで書いた記事", Slug: "local-post",
 		ContentMarkdown: "ローカルの本文", AuthorID: studentA.ID, Status: article.StatusDraft})
@@ -456,6 +463,7 @@ func TestE2ELocalAdminToPublicOnlyServer(t *testing.T) {
 // 管理画面のテンプレート配線: 連携画面へのナビゲーションは管理者にだけ出し、提出ボタンと校閲待ちの一覧は
 // 設定済みのトークンとローカルのロールで許される人にだけ出す。
 func TestAdminTemplatesRemoteSyncWiring(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	id := seedArticle(t, env.local.db, article.Article{Title: "配線確認の記事", Slug: "wiring", ContentMarkdown: "本文",
 		AuthorID: studentA.ID, Status: article.StatusDraft})

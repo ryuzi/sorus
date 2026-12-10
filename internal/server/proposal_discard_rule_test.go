@@ -16,6 +16,7 @@ import (
 // 同じ規則（mcp.CanDiscardProposal）にする。編集者・管理者はすべて、執筆者は自分が出した案（どの経路でも）と自分の下書き・
 // 校閲待ちの記事の案だけ。ゴミ箱の記事の案は誰も破棄しない。
 func TestProposalDiscardRuleIsSharedByAllEntryPoints(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	clients := map[string]*client{}
 	tokens := map[string]string{}
@@ -92,6 +93,7 @@ func TestProposalDiscardRuleIsSharedByAllEntryPoints(t *testing.T) {
 // お知らせ（ProposalBulkError）付きで描き直す。非同期の要求には JSON のエラーを返す。どちらも1件も破棄しない。
 // 一度に選べるのは1ページの行数（articlesPerPage）まで。
 func TestProposalBulkDiscardErrorsRerenderList(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	own := seedArticle(t, env.db, article.Article{Title: "山田の下書き", Slug: "own-draft", ContentMarkdown: "本文", Status: article.StatusDraft, AuthorID: studentA.ID})
@@ -153,6 +155,7 @@ func TestProposalBulkDiscardErrorsRerenderList(t *testing.T) {
 // 一部だけ破棄できるときは、選べない行の理由を出す。「最初の変更案の差分を見る」は、自分で差分を確かめて反映・破棄できる
 // （記事を保存できる）案を指す。
 func TestProposalListWriterUX(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	now := time.Now().UTC().Truncate(time.Second)

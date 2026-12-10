@@ -14,6 +14,7 @@ import (
 // 閲覧数の日別の詳細を90日に収める処理（analytics.Service.Maintain）は、サーバー版・デスクトップ版・公開専用サーバーの
 // どれでも、起動直後に定期処理（scheduler の1日1回の枠）から動く。古い日は月別の表へ移り、直近の日は残る。
 func TestAnalyticsRetentionRunsOnStartInEveryMode(t *testing.T) {
+	t.Parallel()
 	for name, cfg := range map[string]Config{
 		"server":      {},
 		"desktop":     {Desktop: true},
@@ -43,6 +44,7 @@ func TestAnalyticsRetentionRunsOnStartInEveryMode(t *testing.T) {
 
 // 1日の上位に入らなかった流入元をまとめた行（analytics.OtherHost）は、ダッシュボードの流入元に「その他」と出る。
 func TestDashboardShowsMergedReferrersAsOther(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	env.setClock(time.Date(2026, 11, 28, 3, 0, 0, 0, time.UTC))
 	if _, err := env.db.Exec(`INSERT INTO referrer_views_daily (date, host, views) VALUES

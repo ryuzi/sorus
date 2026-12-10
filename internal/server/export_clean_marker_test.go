@@ -12,6 +12,7 @@ import (
 // Clean の書き出しは、空のフォルダか前回の書き出しの印（.sorus-export）があるフォルダだけを入れ替える。
 // 書類フォルダのような、中身があって印の無い既存のフォルダは、何も消さずに断る。
 func TestServerExport_CleanRequiresEmptyOrMarkedDir(t *testing.T) {
+	t.Parallel()
 	env := newPagedExportEnv(t, testBaseURL)
 	base := t.TempDir()
 
@@ -97,6 +98,7 @@ func TestServerExport_CleanRequiresEmptyOrMarkedDir(t *testing.T) {
 }
 
 func TestExportMarkerPreservesLinkedFile(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name    string
 		link    func(string, string) error
@@ -128,7 +130,7 @@ func TestExportCleanRechecksBackupBeforeRemoval(t *testing.T) {
 	}
 	_, old := cleanExportSiblings(target)
 	rename := exportRename
-	t.Cleanup(func() { exportRename = rename })
+	onCleanup(t, func() { exportRename = rename })
 	exportRename = func(from, to string) error {
 		if err := rename(from, to); err != nil {
 			return err
@@ -153,6 +155,7 @@ func TestExportCleanRechecksBackupBeforeRemoval(t *testing.T) {
 
 // 公開先へ送るための一時フォルダの書き出し（ExportToTemp）には、印のファイルを置かない（公開しない）。
 func TestServerExportToTempHasNoMarker(t *testing.T) {
+	t.Parallel()
 	env := newPagedExportEnv(t, testBaseURL)
 	dir, _, err := env.server.ExportToTemp(context.Background(), ExportOptions{})
 	if err != nil {

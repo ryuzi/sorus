@@ -101,6 +101,7 @@ func htmlUnescape(s string) string {
 }
 
 func TestOAuthDiscoveryMetadata(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	origin := env.srv.URL
 
@@ -176,6 +177,7 @@ func anyStrings(v any) []string {
 }
 
 func TestOAuthDynamicClientRegistrationValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	id := env.registerOAuthClient("Claude\x00 Desktop", oauthTestRedirect, "http://127.0.0.1:33418/callback", "http://localhost:6274/cb")
 	var stored struct {
@@ -215,6 +217,7 @@ func TestOAuthDynamicClientRegistrationValidation(t *testing.T) {
 // TestOAuthAuthorizationCodeFlowEndToEnd は登録 → 認可（未ログインならログイン画面を経由）→ 同意 → トークン →
 // MCP の利用 → リフレッシュ → 管理画面での取り消し、までの全体を確かめる。
 func TestOAuthAuthorizationCodeFlowEndToEnd(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	clientID := env.registerOAuthClient("Claude", oauthTestRedirect)
 	browser := env.newClient()
@@ -382,6 +385,7 @@ func TestOAuthAuthorizationCodeFlowEndToEnd(t *testing.T) {
 // TestOAuthAuthorizeRequestValidation は認可要求の検証を確かめる。未登録の AI アプリ・登録と違うリダイレクト先は、
 // リダイレクトせずにこの sorus の画面で断り、それ以外の不備はリダイレクト先へ error で返す。
 func TestOAuthAuthorizeRequestValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	clientID := env.registerOAuthClient("Claude", oauthTestRedirect)
 	browser := env.loggedIn(chief)
@@ -431,6 +435,7 @@ func TestOAuthAuthorizeRequestValidation(t *testing.T) {
 }
 
 func TestSafeLoginNext(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		next string
 		ok   bool
@@ -459,6 +464,7 @@ func TestSafeLoginNext(t *testing.T) {
 // TestLoginNextIgnoresUnsafeTarget はログイン画面の ?next= に別サイトの URL を渡しても、ログイン後はいつもの画面へ
 // 進むことを確かめる（開いたリダイレクトにしない）。
 func TestLoginNextIgnoresUnsafeTarget(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 	expectStatus(t, c.get("/admin/login?next="+url.QueryEscape("https://evil.example/")), http.StatusOK)
@@ -468,6 +474,7 @@ func TestLoginNextIgnoresUnsafeTarget(t *testing.T) {
 // TestMCPDNSRebindingOnServer は組み込みの MCP サーバーの Host・Origin の検査を確かめる。サーバーモードでは社内 LAN の
 // アドレスでも使え、デスクトップモードではこの PC を指す Host だけを受け付ける。
 func TestMCPDNSRebindingOnServer(t *testing.T) {
+	t.Parallel()
 	send := func(env *testEnv, token, host, origin string) int {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodPost, env.srv.URL+mcp.DefaultBasePath,
@@ -505,7 +512,7 @@ func TestMCPDNSRebindingOnServer(t *testing.T) {
 		}
 	}
 
-	desktop := startTestEnv(t, Config{Desktop: true, DisableScheduler: true, MCPAllowedOrigins: []string{"https://editor.example.jp"}}, nil, false)
+	desktop := newTestEnvWithoutScheduler(t, Config{Desktop: true, MCPAllowedOrigins: []string{"https://editor.example.jp"}})
 	dtoken := issueMCPToken(desktop.loggedIn(studentA), "PC", "30")
 	for _, tt := range []struct {
 		name, host, origin string
@@ -527,6 +534,7 @@ func TestMCPDNSRebindingOnServer(t *testing.T) {
 // TestOAuthEndpointsBypassSiteAccessGate は閲覧制限（Basic 認証）を有効にしたサーバーでも、AI アプリのサーバーが
 // OAuth のメタデータ・登録・トークンのエンドポイントを使えることを確かめる（サイトの内容は含まない）。
 func TestOAuthEndpointsBypassSiteAccessGate(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	enableBasicAuth(t, env.loggedIn(admin), "viewer", "viewer-pass-123")
 	expectBasicAuthChallenge(t, env.newClient().get("/"))
@@ -547,6 +555,7 @@ func TestOAuthEndpointsBypassSiteAccessGate(t *testing.T) {
 // （詳しい流れは mcp_public_oauth_test.go）。MCP サーバーのパスを渡さなければ、
 // この起動のあいだだけの秘匿パスに置き、固定の /api/mcp は 404 にする。
 func TestOAuthInPublicOnlyModeUsesConfirmationCode(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{PublicOnly: true}, nil)
 	if p := env.server.cfg.MCPAPIPath; !strings.HasPrefix(p, "/api/mcp-") {
 		t.Fatalf("MCPAPIPath in public-only mode = %q, want a secret path", p)

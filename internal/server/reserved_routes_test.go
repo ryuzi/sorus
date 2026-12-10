@@ -55,6 +55,7 @@ func unreservedRouteSegments(routes []*echo.Route, skip ...string) []string {
 // で失敗する（下の「足し忘れの例」はこの失敗を偽のルートで確かめる）。同期 API のパス（Config.SyncAPIPath）は
 // 秘匿パスにでき、サーバーが別に検査するためここでは除く。
 func TestRegisteredRoutesAreReservedPageSlugs(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	routes := env.server.echo.Routes()
 	if len(routes) < 20 {

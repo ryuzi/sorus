@@ -61,6 +61,7 @@ func userMenu(t *testing.T, body string) string {
 // 上部メニューには、ふだん使う項目と「設定」だけを並べる。公開サーバー未接続時は「届いた原稿」を表示せず、
 // 設定の画面は「設定」の入口にまとめる。名前・言語・ログアウト（デスクトップモードでは終了も）はアカウントのメニューに入れる。
 func TestAdminNavAppearance(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	desktopEnv, _ := newDesktopEnv(t)
 	for _, tc := range []struct {
@@ -99,6 +100,7 @@ func TestAdminNavAppearance(t *testing.T) {
 // 設定の入口から開く画面（公開先・外観・ユーザー管理など）にいる間は、上部メニューの「設定」を現在地にする。
 // ほかの項目も、その画面と配下の画面で現在地になる。現在地は常に1つだけ。
 func TestAdminNavCurrentItem(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	current := func(c *client, path string) []string {
 		t.Helper()
@@ -168,6 +170,7 @@ func settingsHubCards(t *testing.T, body string) (cards, advanced []string) {
 }
 
 func TestAdminPageDisplaysVersion(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	res := env.loggedIn(admin).get("/admin/settings")
 	if res.StatusCode != http.StatusOK {
@@ -185,6 +188,7 @@ func TestAdminPageDisplaysVersion(t *testing.T) {
 // AI 設定は「AI」1枚にまとめる。表示名は左のメニューと同じキーで出す。並べた画面は
 // どれもその人が開ける。「スマートフォンで書く」は出さない。
 func TestSettingsHubCardsFollowRoles(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	desktopEnv, _ := newDesktopEnv(t)
 	// 表示名は翻訳カタログ（別の作業で文言を見直す）から引く。カタログに無いキーは既定の文言（translateOr）。
@@ -267,6 +271,7 @@ func TestSettingsHubCardsFollowRoles(t *testing.T) {
 
 // デスクトップモードの「sorus を終了」は、アカウントのメニューの中から使える。サーバーモードでは出さない。
 func TestDesktopQuitInUserMenu(t *testing.T) {
+	t.Parallel()
 	desktopEnv, quits := newDesktopEnv(t)
 	c := desktopEnv.completeSetup()
 	menu := userMenu(t, c.get("/admin").Body)
@@ -284,6 +289,7 @@ func TestDesktopQuitInUserMenu(t *testing.T) {
 
 // 外観の2つの画面は共通の設定ナビを出し、外観の項目を現在地にする。
 func TestAppearanceSettingsNavigation(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	adm := env.loggedIn(admin)
 	for _, path := range []string{
@@ -301,6 +307,7 @@ func TestAppearanceSettingsNavigation(t *testing.T) {
 
 // メニューの編集欄は説明を一覧の上に1回だけ出し、各行の欄はそれを参照する。欄のラベルは行ごとに残す。
 func TestStructureMenuEditorCompact(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	adm := env.loggedIn(admin)
 	rows := [][3]string{{"page", "research", "研究"}, {"articles", "", "記事"}, {"url", "/search", "検索"}}
@@ -331,6 +338,7 @@ func TestStructureMenuEditorCompact(t *testing.T) {
 // 「サイト運用」（閲覧制限・メンテナンス表示）は公開サーバーにだけ効くため、接続していないあいだは設定の入口にも
 // 左のメニューにも出さない。接続すると両方に現れる。この画面そのものは、開いているあいだ左のメニューに残る。
 func TestSettingsOperationsOnlyWhenRemoteConnected(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	adm := env.local.loggedIn(admin)
 	const link = `href="/admin/settings/operations"`

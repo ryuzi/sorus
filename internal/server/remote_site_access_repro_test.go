@@ -11,6 +11,7 @@ import (
 // 再現: 公開サーバーの閲覧制限を、接続した管理者が同期 API で確認・変更できない（get_site_access・set_site_access が
 // 未対応の action として 400 になる）。PC の「公開サーバー」画面にも、公開サーバーの閲覧制限を扱う API が無い。
 func TestReproRemoteSiteAccessUnavailable(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyTLSEnv(t, nil)
 	adminToken := remote.token("owner", auth.RoleAdmin)
 	rec := remote.call(adminToken, map[string]any{"action": "get_site_access"})

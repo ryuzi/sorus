@@ -8,6 +8,7 @@ import (
 )
 
 func TestMobilePWAAndOfflineIntegration(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	public := env.newClient()
 	publicHome := public.get("/")

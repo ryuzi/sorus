@@ -15,12 +15,13 @@ import (
 // v12（taken_at の無い media）の DB を最新へ移行すると、taken_at が足され、既存の行は登録日時で埋まる。
 // 列が先に（手作業などで）足されている DB でも移行は失敗せず、入っている撮影日時は変えない。
 func TestMediaTakenAtMigrationBackfill(t *testing.T) {
+	t.Parallel()
 	for _, preAdded := range []bool{false, true} {
 		db, err := database.Connect(filepath.Join(t.TempDir(), "v12.db"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { db.Close() })
+		onCleanup(t, func() { db.Close() })
 		if err := database.MigrateTo(db, 12); err != nil {
 			t.Fatalf("MigrateTo(12): %v", err)
 		}
@@ -93,6 +94,7 @@ func seedSortMedia(env *testEnv) {
 }
 
 func TestMediaSortOrders(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	seedSortMedia(env)
 	c := env.loggedIn(studentA)
@@ -155,6 +157,7 @@ func TestMediaSortOrders(t *testing.T) {
 
 // 一覧の画面は並び順の選択肢を出し、選んだ並び順をページ送り・タグの絞り込みのリンクに残す。
 func TestMediaSortSelectorPage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	seedSortMedia(env)
 	for i := range mediaPerPage {
@@ -189,6 +192,7 @@ func TestMediaSortSelectorPage(t *testing.T) {
 
 // アップロードした画像には撮影日時が入る。EXIF の撮影日時が無い PNG はアップロードした時刻（UTC）。
 func TestMediaUploadSetsTakenAt(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	before := time.Now().UTC().Add(-time.Second)

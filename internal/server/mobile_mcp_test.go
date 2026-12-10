@@ -28,6 +28,7 @@ func (c *client) getWithHost(path, host string) *response {
 // 再現テスト（Issue #2）: 公開サイトの URL（BaseURL）を設定していても、MCP 連携の画面に出す接続先は、
 // 管理画面を開いているこの sorus（要求が届いたホスト・ポート）にする。
 func TestMCPEndpointUsesRequestOrigin(t *testing.T) {
+	t.Parallel()
 	const public = "https://media.example.jp"
 	env := newTestEnvWith(t, Config{BaseURL: public}, nil)
 	c := env.loggedIn(studentA)
@@ -47,6 +48,7 @@ func TestMCPEndpointUsesRequestOrigin(t *testing.T) {
 // MCP の接続先のスキームは、TLS か、信頼したリバースプロキシ（Config.TrustedProxies）が付けた X-Forwarded-Proto だけで
 // 決める。信頼していない接続元（httptest.NewRequest の 192.0.2.1）が書いた X-Forwarded-Proto は信じない。
 func TestMCPEndpointURL(t *testing.T) {
+	t.Parallel()
 	e := echo.New()
 	srv := &Server{cfg: Config{MCPAPIPath: "/api/mcp"}}
 	proxied := &Server{cfg: Config{MCPAPIPath: "/api/mcp"}, proxies: testProxies(t, "192.0.2.1")}
@@ -80,6 +82,7 @@ func TestMCPEndpointURL(t *testing.T) {
 // Issue #4: スマートフォン向けの記事エディタ（編集・プレビューのタブ、音声入力向けの本文欄、横にスワイプできる
 // AI ツールバー、画面下の操作バー）。
 func TestEditorMobileLayout(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	c := env.loggedIn(studentA)
 	id := c.createArticle("スマホで書く", "本文")
@@ -132,6 +135,7 @@ func TestEditorMobileLayout(t *testing.T) {
 // 「選択範囲を英語に翻訳・推敲」→「文章を整える」→「仕上げ・告知」の順。原文の枠は狭い画面でも編集欄と同じ高さで、
 // 文字は 16px（iOS で拡大されない大きさ）。編集・プレビューのタブはそのまま使える。
 func TestEditorMobileTranslationLayout(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, func(db *sqlx.DB) {
 		catID := seedCategory(t, db, "スマホ", "mobile", "")
 		seedArticle(t, db, article.Article{ID: "art-ja-mobile", Title: "スマホの原文", Slug: "mobile-ja", CategoryID: catID,

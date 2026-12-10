@@ -17,6 +17,7 @@ import (
 // （メニュー・トップページ・カード）が同期 API で公開サーバーへ届くことを確かめる。
 
 func TestSyncAPISubmitKind(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnvWith(t, Config{SyncAPIPath: "/hooks/sync"}, nil)
 	writer := env.token("yamada", auth.RoleWriter)
 
@@ -101,6 +102,7 @@ func TestSyncAPISubmitKind(t *testing.T) {
 // ローカル CMS で書いたページを公開専用の公開サーバーへ提出し、承認すると /<slug> で配信される。
 // 公開サーバーの校閲待ちのページをローカルへ取り込んでも種類を保つ。
 func TestE2ELocalPageToPublicOnlyServer(t *testing.T) {
+	t.Parallel()
 	env := &remoteEnv{local: newTestEnv(t), remote: newPublicOnlyEnv(t, nil)}
 	id := seedArticle(t, env.local.db, article.Article{Title: "アクセス", Slug: "access", Kind: article.KindPage,
 		ContentMarkdown: "駅から徒歩5分", AuthorID: studentA.ID, Status: article.StatusDraft})
@@ -158,6 +160,7 @@ func TestE2ELocalPageToPublicOnlyServer(t *testing.T) {
 }
 
 func TestSyncAPISyncSettingsStructure(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
 	menu := []MenuItem{
@@ -261,6 +264,7 @@ func TestSyncAPISyncSettingsStructure(t *testing.T) {
 
 // ローカルのサイト構成を公開サーバーへ反映すると、公開サーバーのメニュー・トップページが同じになる。
 func TestRemoteSettingsPushStructure(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	seedPage(t, env.remote.db, article.Article{Title: "研究紹介", Slug: "research", ContentMarkdown: "量子計算を研究しています。",
 		Status: article.StatusPublished, PublishedAt: ago(time.Minute)})

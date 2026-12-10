@@ -63,6 +63,7 @@ const (
 // ダッシュボード: 変更案があれば件数と、記事ごとのタイトル（編集画面の差分への入口）・誰の案か・どの接続か・いつかを、
 // 新しい順に出す。ゴミ箱の記事の案は数えない。案が無ければ何も出さない。AI 機能が OFF でも出さない。
 func TestDashboardShowsAIProposals(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	expectNotContains(t, ed.get("/admin").Body, `id="ai-proposals"`, "AI からの変更案が")
@@ -107,6 +108,7 @@ func TestDashboardShowsAIProposals(t *testing.T) {
 // 記事一覧: 変更案がある記事に印（編集画面の差分への入口）を付け、「変更案あり」で案がある記事だけに絞る。
 // 絞り込みは状態のタブ・件数にも効き、タブを指定しなければ案がある最初のタブを開く。もう一度押すと外れる。
 func TestArticleListProposalMarkerAndFilter(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	withProposal := seedArticle(t, env.db, article.Article{Title: "案のある公開記事", Slug: "with-proposal", ContentMarkdown: "本文", Status: article.StatusPublished})
@@ -201,6 +203,7 @@ func newLivePairWith(t *testing.T, e *remoteEnv, a article.Article) {
 // 案は概要（誰の・どの接続の・どの項目を変える案か）だけで、案の中身と proposals の記事の本文は返さない。中身と記事の版は
 // fetch_proposal で1件ずつ返す。
 func TestSyncFetchPendingReturnsLiveProposals(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	newLivePair(t, e, "live-1", "公開中の記事", "一\n二\n三")
 	seedArticle(t, e.remote.db, article.Article{ID: "live-plain", Title: "案の無い記事", Slug: "live-plain", ContentMarkdown: "本文",
@@ -257,6 +260,7 @@ func TestSyncFetchPendingReturnsLiveProposals(t *testing.T) {
 // 権限: 公開中の記事の案を、書き手は反映・破棄できず、編集画面は「確認を待っています」を出す。編集者は差分を確かめて反映・
 // 破棄できる。公開サーバーの案を受け取れるのは、校閲待ちを読める招待（編集者・管理者）だけ。
 func TestLiveProposalPermissions(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	id := seedArticle(t, env.db, article.Article{Title: "公開中の記事", Slug: "live", ContentMarkdown: "本文", Status: article.StatusPublished,
 		AuthorID: studentB.ID})

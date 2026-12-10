@@ -53,6 +53,7 @@ type storedRevision struct {
 
 // 記事の版は保存のたびに変わる。同じ時刻（秒未満まで同じ）に2回保存されても、中身が違えば違う版になる。
 func TestSyncArticleVersionChangesOnEverySave(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	v1 := syncArticleVersion(at, "題", "", "本文", "")
 	if v1 != syncArticleVersion(at, "題", "", "本文", "") {
@@ -75,6 +76,7 @@ func TestSyncArticleVersionChangesOnEverySave(t *testing.T) {
 // 保存でも）、案を残したまま 409（code: conflict。今の記事の内容つき）を返し、何も変えない。今の版なら、案で変える項目だけを
 // 書き換え、案を消し、反映する前と後の版を残す（後の版のメモに AI 接続の名前、記録者は反映した人）。
 func TestSyncResolveProposalChecksExactVersion(t *testing.T) {
+	t.Parallel()
 	r := newSyncEnv(t)
 	id := seedArticle(t, r.db, article.Article{Title: "公開中", Slug: "live", ContentMarkdown: "最初の本文", Status: article.StatusPublished})
 	r.seedFullProposal(mcp.Proposal{ID: "rp1", ArticleID: id, Kind: mcp.ProposalEdit, ProposedBy: studentA.ID, Connection: "Claude（山田）",
@@ -133,6 +135,7 @@ func TestSyncResolveProposalChecksExactVersion(t *testing.T) {
 // 同じ招待（同じ人の2台の PC、2回押したボタン）から同じ案の取り込みが同時に届いても、反映されるのは1回だけ。ほかは何も変えずに
 // 404（もう無い）か 409 を返す。
 func TestSyncResolveProposalSameInviteRace(t *testing.T) {
+	t.Parallel()
 	r := newSyncEnv(t)
 	id := seedArticle(t, r.db, article.Article{Title: "公開中", Slug: "live", ContentMarkdown: "本文", Status: article.StatusPublished})
 	r.seedFullProposal(mcp.Proposal{ID: "rp1", ArticleID: id, Kind: mcp.ProposalEdit, ProposedBy: studentA.ID, Connection: "Claude（山田）",
@@ -179,6 +182,7 @@ func TestSyncResolveProposalSameInviteRace(t *testing.T) {
 // 先に反映・破棄された案はもう無いため 404、新しい案に置き換わっていれば 409 を返し、どちらも記事と今の案を変えない
 // （「反映しました」とは答えない）。
 func TestSyncResolveProposalAlreadyResolved(t *testing.T) {
+	t.Parallel()
 	r := newSyncEnv(t)
 	id := seedArticle(t, r.db, article.Article{Title: "公開中", Slug: "live", ContentMarkdown: "本文", Status: article.StatusPublished})
 	r.seedProposal(id, "rp1", mcp.ProposalChanges{Title: newTitle("AI の題")})
@@ -213,6 +217,7 @@ func TestSyncResolveProposalAlreadyResolved(t *testing.T) {
 
 // 予約中の記事に案を取り込んでも、予約の日時と状態はそのまま。
 func TestSyncResolveProposalKeepsSchedule(t *testing.T) {
+	t.Parallel()
 	r := newSyncEnv(t)
 	at := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
 	id := seedArticle(t, r.db, article.Article{Title: "予約中", Slug: "sched", ContentMarkdown: "本文", Status: article.StatusPublished, PublishedAt: &at})
@@ -230,6 +235,7 @@ func TestSyncResolveProposalKeepsSchedule(t *testing.T) {
 // 確かめた案の ID と（取り込みでは）記事の版は必須。無ければ何も変えずに、「要求が正しくない」（400 の invalid_request）
 // として欠けた項目を伝える。版の違いではない（同期 API が版を確かめる）ため、PC の SORUS の更新は案内しない。
 func TestSyncResolveProposalRequiresProposalAndVersion(t *testing.T) {
+	t.Parallel()
 	r := newSyncEnv(t)
 	id := seedArticle(t, r.db, article.Article{Title: "公開中", Slug: "live", ContentMarkdown: "本文", Status: article.StatusPublished})
 	r.seedProposal(id, "rp1", mcp.ProposalChanges{Title: newTitle("AI の題")})

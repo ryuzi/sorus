@@ -17,6 +17,7 @@ import (
 )
 
 func TestMultilingual_PublicRoutingAndSEO(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{
 		BaseURL:         "http://example.com",
 		SiteName:        "Multilingual News",
@@ -262,6 +263,7 @@ func TestMultilingual_PublicRoutingAndSEO(t *testing.T) {
 }
 
 func TestMultilingual_StaticExport(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	db, err := database.Connect(filepath.Join(tempDir, "test.db"))
 	if err != nil {
@@ -371,6 +373,7 @@ func TestMultilingual_StaticExport(t *testing.T) {
 }
 
 func TestMultilingual_SwitcherHiddenWithoutEnglishContent(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{
 		BaseURL:         "http://example.com",
 		SiteName:        "Single Lang CMS",
@@ -436,6 +439,7 @@ func TestMultilingual_SwitcherHiddenWithoutEnglishContent(t *testing.T) {
 }
 
 func TestMultilingual_SearchAndFrontRedirectAndSitemap(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{
 		BaseURL:  "http://example.com",
 		SiteName: "Multilingual Lab",
@@ -596,6 +600,7 @@ func TestMultilingual_SearchAndFrontRedirectAndSitemap(t *testing.T) {
 }
 
 func TestMultilingual_StaticExportFrontPageNoEnTranslation(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	db, err := database.Connect(filepath.Join(tempDir, "test.db"))
 	if err != nil {
@@ -686,6 +691,7 @@ func TestMultilingual_StaticExportFrontPageNoEnTranslation(t *testing.T) {
 }
 
 func TestPublicNoExternalResources(t *testing.T) {
+	t.Parallel()
 	// 1. 公開テンプレート内に外部リソース (cdn, external js/css) の読み込みが無いこと
 	pubTmplDir := filepath.Join("..", "..", "templates", "public")
 	err := filepath.Walk(pubTmplDir, func(path string, info os.FileInfo, err error) error {
@@ -741,6 +747,7 @@ func TestPublicNoExternalResources(t *testing.T) {
 }
 
 func TestPublicContentSecurityPolicy(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	// 英語のページ（/en/）の CSP も確かめるため、多言語対応を ON にする（英語の記事の無い新しいサイトの既定は OFF で、/en は 404）。
 	if err := upsertSetting(env.db, settingMultilingualEnabled, "1"); err != nil {
@@ -827,6 +834,7 @@ func TestPublicContentSecurityPolicy(t *testing.T) {
 }
 
 func TestPublicMultilingualEditorialCompleteness(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{
 		BaseURL:  "http://example.com",
 		SiteName: "Academic Review",

@@ -234,6 +234,7 @@ func TestBackupDownloadCreatesCompleteArchive(t *testing.T) {
 }
 
 func TestBackupDownloadForbiddenForNonAdmins(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, u := range []testUser{studentA, chief} {
 		res := env.loggedIn(u).postForm(backupDownloadPath, nil)
@@ -249,6 +250,7 @@ func TestBackupDownloadForbiddenForNonAdmins(t *testing.T) {
 }
 
 func TestBackupRestoreRoundTrip(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	// バックアップ時点の状態: サイト名「バックアップ時点」、画像 kept.webp、公開記事「残る記事」。
@@ -320,6 +322,7 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 }
 
 func TestBackupDownloadExcludesLoginSessions(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	session := c.cookie(auth.SessionCookieName)
@@ -350,6 +353,7 @@ func TestBackupDownloadExcludesLoginSessions(t *testing.T) {
 }
 
 func TestBackupRestoreRejectsZipSlip(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	zipPath := c.downloadBackup()
@@ -396,6 +400,7 @@ func TestBackupRestoreRejectsZipSlip(t *testing.T) {
 }
 
 func TestBackupRestoreRejectsCorruptedZip(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	valid := readFile(t, c.downloadBackup())
@@ -415,6 +420,7 @@ func TestBackupRestoreRejectsCorruptedZip(t *testing.T) {
 }
 
 func TestBackupRestoreRequiresCSRFHeader(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	valid := readFile(t, c.downloadBackup())
@@ -426,6 +432,7 @@ func TestBackupRestoreRequiresCSRFHeader(t *testing.T) {
 }
 
 func TestBackupRestoreForbiddenForNonAdmins(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	valid := readFile(t, env.loggedIn(admin).downloadBackup())
 	env.markCurrent()
@@ -438,6 +445,7 @@ func TestBackupRestoreForbiddenForNonAdmins(t *testing.T) {
 }
 
 func TestBackupRestoreRequestErrors(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{MaxRestoreSize: 64 << 10}, nil)
 	env.markCurrent()
 	c := env.loggedIn(admin)

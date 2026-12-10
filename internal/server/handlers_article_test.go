@@ -35,14 +35,6 @@ func (r *captureRenderer) Render(w io.Writer, name string, data any, c echo.Cont
 
 // 記事公開時の自動反映（reflectAfterPublish）: 記事を今すぐ公開したときに、公開先へ自動で反映するか・利用者に何を知らせるか。
 
-// shortenReflectDebounce は自動の反映（記事公開時・予約投稿）を始めるまでの待ち時間を d にする。
-func shortenReflectDebounce(s *Server, d time.Duration) {
-	st := s.publishState()
-	st.mu.Lock()
-	st.debounce = d
-	st.mu.Unlock()
-}
-
 // reflectState は始めた反映の数と、自動の反映を始めるのを待っているか（タイマーがあるか）を返す。
 func reflectState(s *Server) (reflects int, pending bool) {
 	st := s.publishState()
@@ -51,13 +43,12 @@ func reflectState(s *Server) (reflects int, pending bool) {
 	return st.reflects, st.timer != nil
 }
 
-// configureFolderReflect はフォルダの公開先を保存し、自動の反映を始めるまでの待ち時間を debounce にして、
-// 書き出し先のフォルダを返す。
-func configureFolderReflect(t *testing.T, env *testEnv, debounce time.Duration) string {
+// configureFolderReflect はフォルダの公開先を保存し、書き出し先のフォルダを返す。自動の反映は、待ち時間を過ぎたことに
+// すると（waitReflectDone・fireReflectTimers）始まる。
+func configureFolderReflect(t *testing.T, env *testEnv) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "site-export")
 	saveFolderDestination(t, env.loggedIn(admin), out)
-	shortenReflectDebounce(env.server, debounce)
 	return out
 }
 
@@ -68,6 +59,7 @@ func articleFormFor(title, slug, action string) url.Values {
 }
 
 func TestArticleUpdateConflictDetection(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("競合検出", "conflict-detection", "draft")), "/admin/articles/")
@@ -102,16 +94,24 @@ func expectFlash(t *testing.T, loc, want string) {
 }
 
 // expectNoReflect は待ち時間を過ぎても、反映を始めず・待ってもいないことを確かめる。
-func expectNoReflect(t *testing.T, env *testEnv, step string, debounce time.Duration) {
+func expectNoReflect(t *testing.T, env *testEnv, step string) {
 	t.Helper()
-	time.Sleep(3 * debounce)
-	if reflects, pending := reflectState(env.server); reflects != 0 || pending {
-		t.Fatalf("%s: reflects = %d (timer pending %v), want no reflect", step, reflects, pending)
+	expectReflectsAfterWait(t, env, step, 0)
+}
+
+// expectReflectsAfterWait は自動の反映の待ち時間を過ぎたことにしても（待っているタイマーを鳴らしても）、始めた反映が
+// want 回のままで、待ってもいないことを確かめる。
+func expectReflectsAfterWait(t *testing.T, env *testEnv, step string, want int) {
+	t.Helper()
+	fireReflectTimers(env.server)
+	if reflects, pending := reflectState(env.server); reflects != want || pending {
+		t.Fatalf("%s: reflects = %d (timer pending %v), want %d and no automatic reflect", step, reflects, pending, want)
 	}
 }
 
 // 新規作成・編集画面が、端末内下書きの判定に必要な更新日時と復元 UI を含めて返す。
 func TestArticleEditorIncludesOfflineDraftSupport(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 
@@ -132,6 +132,7 @@ func TestArticleEditorIncludesOfflineDraftSupport(t *testing.T) {
 // 未保存の下書きのバナーに「差分を確認」ボタンと差分の表示枠があり、差分の文言が表示言語の辞書から
 // data-* 属性で渡される（offline_draft.js が textContent で組み立てる）。
 func TestArticleEditorOfflineDraftDiffUI(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("差分表示テスト", "offline-draft-diff", "draft")), "/admin/articles/")
@@ -164,6 +165,7 @@ func TestArticleEditorOfflineDraftDiffUI(t *testing.T) {
 
 // offline_draft.js は差分を DOM API と textContent で組み立て、端末の下書きを innerHTML に流し込まない。
 func TestOfflineDraftScriptBuildsDiffWithTextContent(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "..", "static", "js", "offline_draft.js"))
 	if err != nil {
 		t.Fatal(err)
@@ -182,6 +184,7 @@ func TestOfflineDraftScriptBuildsDiffWithTextContent(t *testing.T) {
 }
 
 func TestArticleCreateAndSaveWithDraftToken(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	form := articleFormFor("Token test", "", "draft")
@@ -220,6 +223,7 @@ func TestArticleCreateAndSaveWithDraftToken(t *testing.T) {
 }
 
 func TestArticleCreateReviewAndSchedulePreserveDraftToken(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 
@@ -250,8 +254,9 @@ func TestArticleCreateReviewAndSchedulePreserveDraftToken(t *testing.T) {
 // 公開先を決めてあれば、作成と同時の公開・下書きからの公開・公開中の記事の更新のたびに、少し待ってから自動で反映する。
 // 待っているあいだも反映中として出し、予約投稿にしたときは自動の反映を予約しない。
 func TestArticlePublishAutoReflects(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
-	out := configureFolderReflect(t, env, 300*time.Millisecond)
+	out := configureFolderReflect(t, env)
 	ed := env.loggedIn(chief)
 	adm := env.loggedIn(admin)
 
@@ -310,17 +315,14 @@ func TestArticlePublishAutoReflects(t *testing.T) {
 	form := articleFormFor("予約した記事", "scheduled-later", "publish")
 	form.Set("publish_at", futureLocal(2*time.Hour))
 	expectFlash(t, expectRedirect(t, ed.postForm("/admin/articles/new", form), "/admin/articles/"), "scheduled")
-	time.Sleep(3 * 300 * time.Millisecond)
-	if reflects, pending := reflectState(env.server); reflects != 3 || pending {
-		t.Errorf("after scheduling: reflects = %d (timer pending %v), want no automatic reflect", reflects, pending)
-	}
+	expectReflectsAfterWait(t, env, "after scheduling", 3)
 }
 
 // 「記事公開時に自動でサイトに反映する」を外していれば、公開しても反映せず、「サイトに反映」を押すよう知らせる。
 func TestArticlePublishWithoutAutoReflect(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
-	const debounce = 50 * time.Millisecond
-	out := configureFolderReflect(t, env, debounce)
+	out := configureFolderReflect(t, env)
 	if err := upsertSetting(env.db, publishSettingAutoReflect, "0"); err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +334,7 @@ func TestArticlePublishWithoutAutoReflect(t *testing.T) {
 	id := editPathPattern.FindStringSubmatch(loc)[1]
 	expectFlash(t, expectRedirect(t, ed.postForm("/admin/articles/"+id, articleFormFor("自動で送らない記事", "no-auto", "save")),
 		"/admin/articles/"+id+"/edit"), flashPublishedManual)
-	expectNoReflect(t, env, "auto reflect off", debounce)
+	expectNoReflect(t, env, "auto reflect off")
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Errorf("export folder written with the automatic reflect off: %v", err)
 	}
@@ -340,9 +342,9 @@ func TestArticlePublishWithoutAutoReflect(t *testing.T) {
 
 // 公開中の記事を下書きに戻すかゴミ箱へ移したら、自動反映で公開先から取り下げる。
 func TestArticleUnpublishAutoReflects(t *testing.T) {
-	const debounce = 40 * time.Millisecond
+	t.Parallel()
 	env := newTestEnv(t)
-	out := configureFolderReflect(t, env, debounce)
+	out := configureFolderReflect(t, env)
 	ed := env.loggedIn(chief)
 
 	for _, action := range []string{"draft", "trash"} {
@@ -376,21 +378,19 @@ func TestArticleUnpublishAutoReflects(t *testing.T) {
 // 公開先が決まっていなければ反映しない。デスクトップモードでは公開先を決めるよう知らせ、サーバーモード（sorus が
 // 公開サイトそのもの）では、いつもの通知のままにする。以前の版の「はじめに」で保存した立場（desktop_intent）は読まない。
 func TestArticlePublishWithoutDestination(t *testing.T) {
-	const debounce = 50 * time.Millisecond
+	t.Parallel()
 	t.Run("server", func(t *testing.T) {
 		env := newTestEnv(t)
-		shortenReflectDebounce(env.server, debounce)
 		ed := env.loggedIn(chief)
 		loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("公開先なし", "no-target", "publish")), "/admin/articles/")
 		expectFlash(t, loc, "created")
 		id := editPathPattern.FindStringSubmatch(loc)[1]
 		expectFlash(t, expectRedirect(t, ed.postForm("/admin/articles/"+id, articleFormFor("公開先なし", "no-target", "save")),
 			"/admin/articles/"+id+"/edit"), "published")
-		expectNoReflect(t, env, "server without a destination", debounce)
+		expectNoReflect(t, env, "server without a destination")
 	})
 	t.Run("desktop", func(t *testing.T) {
 		env, _ := newDesktopEnv(t)
-		shortenReflectDebounce(env.server, debounce)
 		c := env.completeSetup()
 		loc := expectRedirect(t, c.postForm("/admin/articles/new", articleFormFor("公開先なし", "no-target", "publish")), "/admin/articles/")
 		expectFlash(t, loc, flashPublishedNoTarget)
@@ -402,17 +402,16 @@ func TestArticlePublishWithoutDestination(t *testing.T) {
 		id := editPathPattern.FindStringSubmatch(loc)[1]
 		expectFlash(t, expectRedirect(t, c.postForm("/admin/articles/"+id, articleFormFor("公開先なし", "no-target", "save")),
 			"/admin/articles/"+id+"/edit"), flashPublishedNoTarget)
-		expectNoReflect(t, env, "desktop without a destination", debounce)
+		expectNoReflect(t, env, "desktop without a destination")
 	})
 }
 
 // デスクトップモードで、起動する前に予約時刻を過ぎた記事について尋ねているあいだは、記事を公開しても自動では
 // 反映しない（尋ねた記事が一緒に送られるため）。「サイトに反映」を押すよう知らせる。
 func TestDesktopOverdueSkipsArticlePublishReflect(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "site-export")
 	env := newDesktopEnvWith(t, func(env *testEnv) { seedOverdueDesktop(t, env, out) })
-	const debounce = 50 * time.Millisecond
-	shortenReflectDebounce(env.server, debounce)
 	st := env.server.publishState()
 	waitForCond(t, "overdue article counted", func() bool {
 		st.mu.Lock()
@@ -422,13 +421,14 @@ func TestDesktopOverdueSkipsArticlePublishReflect(t *testing.T) {
 	c := env.loggedIn(testUser{ID: "w", Username: "writer0"})
 	loc := expectRedirect(t, c.postForm("/admin/articles/new", articleFormFor("尋ねているあいだに公開", "while-asking", "publish")), "/admin/articles/")
 	expectFlash(t, loc, flashPublishedManual)
-	expectNoReflect(t, env, "overdue articles awaiting an answer", debounce)
+	expectNoReflect(t, env, "overdue articles awaiting an answer")
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Errorf("export folder written while asking about overdue articles: %v", err)
 	}
 }
 
 func TestArticleTranslatePartialAndFull(t *testing.T) {
+	t.Parallel()
 	fake := &fakeAI{}
 	env := newTestEnvWith(t, Config{
 		AI:              fake,
@@ -585,6 +585,7 @@ func (f *failOnTranslateAI) Translate(_ context.Context, text string, _, _ strin
 }
 
 func TestArticleTranslateDoesNotReturnRawAIError(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, request, prefix string
 		failAt                int
@@ -629,6 +630,7 @@ func TestArticleTranslateDoesNotReturnRawAIError(t *testing.T) {
 // サーバーは編集欄の内容が送られたら必ず差分（changed 付き）を付けること、編集画面の script は差分欠落を
 // 空差分で補わないこと（辞書キー経由の JA/EN エラーで置き換えを中止する）を確かめる。
 func TestArticleTranslateDiffMissingAbortsReplacement(t *testing.T) {
+	t.Parallel()
 	fake := &fakeAI{}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
@@ -676,6 +678,7 @@ func TestArticleTranslateDiffMissingAbortsReplacement(t *testing.T) {
 // 空の編集欄でも、AI翻訳の応答に必須の差分が無ければ置き換えに進まない。編集画面の script は
 // hasContent 分岐より前で差分欠落を検出し、辞書の JA/EN エラーで applyTranslation を呼ばずに止める。
 func TestArticleTranslateEmptyEditorDiffMissingAbortsApply(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	c := env.loggedIn(studentA)
 	srcID := c.createArticle("日本語タイトル", "# 日本語本文")
@@ -716,6 +719,7 @@ func TestArticleTranslateEmptyEditorDiffMissingAbortsApply(t *testing.T) {
 // 記事編集画面の UX（desktop_quit_and_editor_ux_spec.md §1.3）: 装飾ツールバーと「? 書き方ガイド」、
 // シンタックスハイライトのミラー層、メディアバー、カテゴリ管理リンクの見た目を表示言語ごとに確かめる。
 func TestArticleEditorFormattingToolbarAndGuide(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 
@@ -762,6 +766,7 @@ func TestArticleEditorFormattingToolbarAndGuide(t *testing.T) {
 // 予約中は公開テーマで保存済みの内容を表示する /admin/articles/{id}/preview を、公開中は公開 URL を別タブで開く。
 // 未保存の新規記事だけは、下書き保存すると確かめられることを案内する。
 func TestArticleEditorPublicDesignLink(t *testing.T) {
+	t.Parallel()
 	future := time.Now().Add(48 * time.Hour)
 	var reviewID, scheduledID string
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) {
@@ -803,6 +808,7 @@ func TestArticleEditorPublicDesignLink(t *testing.T) {
 // 保存済みなら「公開デザインで確認 ↗」を置く。AI ツールバーは翻訳・推敲・仕上げに絞り、左右のペインの上に1本だけ出す。
 // 原文ペインの操作行と本文の枠は、右の装飾ツールバーと編集欄に高さ・余白をそろえる。
 func TestArticleEditorTranslationModeLayout(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, func(db *sqlx.DB) {
 		catID := seedCategory(t, db, "翻訳", "translation", "")
 		seedArticle(t, db, article.Article{ID: "art-ja-src", Title: "原文の記事", Slug: "source-ja", CategoryID: catID, Excerpt: "原文の抜粋",
@@ -912,6 +918,7 @@ func TestArticleEditorTranslationModeLayout(t *testing.T) {
 
 // 翻訳の表示切り替え・スクロール連動（editor.js）と、選択範囲の AI 推敲を「文章を整える ▾」から直接開く導線（ai.js）。
 func TestEditorScriptTranslationViewAndPartialEntry(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		data, err := os.ReadFile(filepath.Join("..", "..", "static", "js", name))
 		if err != nil {
@@ -943,6 +950,7 @@ func TestEditorScriptTranslationViewAndPartialEntry(t *testing.T) {
 
 // editor.js のハイライトは本文を HTML エスケープしてから描き、スクロール・大きさ・IME の確定・value の書き換えに追従する。
 func TestEditorScriptHighlightAndToolbar(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "..", "static", "js", "editor.js"))
 	if err != nil {
 		t.Fatal(err)
@@ -984,6 +992,7 @@ func TestEditorScriptHighlightAndToolbar(t *testing.T) {
 // 「使う AI」（#ai-toolbar-side）を同じ枠・同じ高さで出す（ux_security_docs_final_polish_spec.md §1.3）。
 // 閲覧専用（他の人が編集中）の翻訳編集では、ツールバーを出さない代わりに表示の2択を原文バーに出す。
 func TestAIToolbarSamePlaceInNormalAndTranslationMode(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, func(db *sqlx.DB) {
 		catID := seedCategory(t, db, "位置", "position", "")
 		seedArticle(t, db, article.Article{ID: "art-ja-pos", Title: "位置の原文", Slug: "pos-ja", CategoryID: catID,
@@ -1038,6 +1047,7 @@ func TestAIToolbarSamePlaceInNormalAndTranslationMode(t *testing.T) {
 // （POST /admin/articles/{id}/preview-open）を付け、デスクトップ版では admin.js が OS の既定のブラウザで開かせる
 // （ux_security_docs_final_polish_spec.md §1.2）。公開中の記事は公開ページそのものを開くため付けない。
 func TestArticleEditorDesktopPreviewLink(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
 	c.setupCSRF()
@@ -1086,6 +1096,7 @@ func TestArticleEditorDesktopPreviewLink(t *testing.T) {
 // 「公開デザインで確認」に一本化する。編集者として参加しているときは、「公開する」で公開サーバーにも反映すると添える
 // （ux_security_docs_final_polish_spec.md §1.3）。
 func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
 	c.setupCSRF()
@@ -1175,6 +1186,7 @@ func articleExists(t *testing.T, env *testEnv, id string) bool {
 // ゴミ箱のタブ: 執筆者は「元に戻す」で下書きに戻せる。「完全に削除」「ゴミ箱を空にする」は編集者・管理者だけが行え、
 // 確認モーダル（data-confirm）で確かめてから送る。完全に削除すると添付資料のファイルも消える。
 func TestTrashRestoreAndPurge(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	id, file := trashedArticle(t, env, writer, "ゴミ箱の記事")
@@ -1231,6 +1243,7 @@ func TestTrashRestoreAndPurge(t *testing.T) {
 }
 
 func TestTrashEmpty(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	a, fileA := trashedArticle(t, env, writer, "ゴミ1")
@@ -1262,6 +1275,7 @@ func TestTrashEmpty(t *testing.T) {
 
 // スケジューラの自動削除: ゴミ箱に入れてから30日たった記事だけを消し、添付資料のファイルも消す。
 func TestTrashAutoPurgeAfter30Days(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if env.server.scheduler == nil {
 		t.Fatal("scheduler is not running")
@@ -1296,6 +1310,7 @@ func TestTrashAutoPurgeAfter30Days(t *testing.T) {
 }
 
 func TestArticleSaveAndWorkflowVersionConflictAndLastEditedBy(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	ed := env.loggedIn(chief)
@@ -1374,6 +1389,7 @@ func TestArticleSaveAndWorkflowVersionConflictAndLastEditedBy(t *testing.T) {
 }
 
 func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("チェックアウト記事", "第1版")
@@ -1483,6 +1499,7 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 }
 
 func TestWriterOwnershipEnforcedAcrossWebHandlers(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	a := env.loggedIn(studentA)
 	b := env.loggedIn(studentB)

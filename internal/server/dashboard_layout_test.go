@@ -25,6 +25,7 @@ func indexOf(t *testing.T, body, s string) int {
 
 // 上部ナビの入口とダッシュボードの見出しは同じ名前（JA=ダッシュボード / EN=Dashboard）。
 func TestDashboardNavMatchesHeading(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	c := env.loggedIn(admin)
 	body := c.get("/admin").Body
@@ -41,6 +42,7 @@ func TestDashboardNavMatchesHeading(t *testing.T) {
 // よく読まれているページ: 公開中の記事は公開ページ（新しいタブ。公開サイトの URL があれば本番の URL）、未公開の記事は編集画面へ。各行の右に「編集」を置く
 // （記事を編集できるライター・編集者・管理者だけ）。
 func TestDashboardPopularLinks(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	keion := env.articleIDBySlug("keion-live")
 	draft := seedArticle(t, env.db, article.Article{Title: "まだ下書きの記事", Slug: "still-draft", ContentMarkdown: "本文",
@@ -71,6 +73,7 @@ func TestDashboardPopularLinks(t *testing.T) {
 }
 
 func TestDashboardShowsOnlyArticleStatusesWithWork(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(chief)
 	c.useEnglish()
@@ -102,6 +105,7 @@ func TestDashboardShowsOnlyArticleStatusesWithWork(t *testing.T) {
 }
 
 func TestDashboardDailyTable(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	env.setClock(time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC))
 	seedViews(t, env, "", 0, 8, 3)
@@ -140,6 +144,7 @@ func TestDashboardDailyTable(t *testing.T) {
 }
 
 func TestDashboardPublishPanelPlacement(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{Desktop: true}, nil)
 	c := env.loggedIn(admin)
 	const panel = `data-publish-panel="/admin/publish/panel"`
@@ -198,6 +203,7 @@ func TestDashboardPublishPanelPlacement(t *testing.T) {
 }
 
 func TestDashboardBackupStatusPlacement(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	const panel = `data-desktop-part="/admin/backup/status"`

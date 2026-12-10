@@ -16,6 +16,7 @@ import (
 // TestAudit_H1_SiteInfoDataRace は s.cfg のアクセサメソッドの並行呼び出しで
 // データレースが発生しないことを検証する。
 func TestAudit_H1_SiteInfoDataRace(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	var wg sync.WaitGroup
 	const workers = 8
@@ -45,6 +46,7 @@ func TestAudit_H1_SiteInfoDataRace(t *testing.T) {
 // 招待作成時のプレフィックス・既存ユーザー重複拒絶と、
 // jti ベースの本人識別（なりすまし防止）を検証する。
 func TestAudit_H2_SyncTokenIdentityAndInviteValidation(t *testing.T) {
+	t.Parallel()
 	env := newInviteSyncEnv(t)
 	adminTok := env.token("admin-user", auth.RoleAdmin)
 
@@ -106,6 +108,7 @@ func TestAudit_H2_SyncTokenIdentityAndInviteValidation(t *testing.T) {
 
 // TestAudit_M1_RemoteTokenLeakPrevention は接続先 URL 変更時のトークン送信・保存遮断を検証する。
 func TestAudit_M1_RemoteTokenLeakPrevention(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 	c.login("admin", testPassword)
@@ -198,6 +201,7 @@ func TestAudit_M1_RemoteTokenLeakPrevention(t *testing.T) {
 
 // TestAudit_M2_SyncMultilingualFieldValidation は多言語関連フィールドの形式検証を検証する。
 func TestAudit_M2_SyncMultilingualFieldValidation(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	writerTok := env.token("writer-user", auth.RoleWriter)
 
@@ -226,6 +230,7 @@ func TestAudit_M2_SyncMultilingualFieldValidation(t *testing.T) {
 
 // TestAudit_M3_SyncSettingsAtomicTransaction は sync_settings のトランザクションアトミック性を検証する。
 func TestAudit_M3_SyncSettingsAtomicTransaction(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	adminTok := env.token("admin-user", auth.RoleAdmin)
 
@@ -256,6 +261,7 @@ func TestAudit_M3_SyncSettingsAtomicTransaction(t *testing.T) {
 // TestAudit_M4_AIBaseURLPlainHTTPRestriction はカスタム AI の baseURL における
 // 平文 HTTP の制限を検証する。
 func TestAudit_M4_AIBaseURLPlainHTTPRestriction(t *testing.T) {
+	t.Parallel()
 	// 許可されるべき URL (localhost, 127.0.0.1, private IP)
 	allowedURLs := []string{
 		"http://localhost:11434/v1",
@@ -295,6 +301,7 @@ func TestAudit_M4_AIBaseURLPlainHTTPRestriction(t *testing.T) {
 // TestAudit_L1_TranslationProviderValidation は翻訳 API および設定での
 // プロバイダー許可リスト検証を検証する。
 func TestAudit_L1_TranslationProviderValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	adm := env.loggedIn(admin)
@@ -320,6 +327,7 @@ func TestAudit_L1_TranslationProviderValidation(t *testing.T) {
 
 // TestAudit_L2_AIKeyMasking は AI API キーの末尾4文字のみを残す安全なマスキングを検証する。
 func TestAudit_L2_AIKeyMasking(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		input string
 		want  string
@@ -341,6 +349,7 @@ func TestAudit_L2_AIKeyMasking(t *testing.T) {
 // TestAudit_L3_SyncThemeMuLock は同期 API でテーマを更新する際に
 // themeMu による排他制御が行われていることを検証する。
 func TestAudit_L3_SyncThemeMuLock(t *testing.T) {
+	t.Parallel()
 	env := newInviteSyncEnv(t)
 	adminTok := env.token("admin-user", auth.RoleAdmin)
 

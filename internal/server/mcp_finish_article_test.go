@@ -47,6 +47,7 @@ func mediaCount(t *testing.T, env *testEnv) int {
 
 // cms_upload_media は管理画面のアップロードと同じ検査・WebP 変換・登録を通し、形式・拡張子の食い違い・上限は同じ文で断る。
 func TestMCPUploadMediaUsesAdminPipeline(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	token := issueMCPToken(env.loggedIn(studentA), "山田のエージェント", "30")
 
@@ -112,6 +113,7 @@ func TestMCPUploadMediaUsesAdminPipeline(t *testing.T) {
 
 // 上限は管理画面のアップロードと同じ値（Config.MaxUploadSize・MaxAttachmentSize）を使う。
 func TestMCPUploadLimitsFollowAdminConfig(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{MaxUploadSize: 2 << 10, MaxAttachmentSize: 1 << 10}, nil)
 	token := issueMCPToken(env.loggedIn(studentA), "agent", "30")
 	mcpErr(t, env, token, "cms_upload_media", map[string]any{"filename": "a.png", "data_base64": b64(bytes.Repeat([]byte("x"), 3<<10))}, "大きすぎます（2KB まで")
@@ -121,6 +123,7 @@ func TestMCPUploadLimitsFollowAdminConfig(t *testing.T) {
 
 // 公開中の記事のアイキャッチ画像は変更案になり、編集画面で今の画像と案の画像を見比べて、反映して保存したときにだけ変わる。
 func TestMCPFeaturedImageProposalConfirmedInEditor(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	token := issueMCPToken(env.loggedIn(studentA), "山田のエージェント", "30")
 	up := mcpOK(t, env, token, "cms_upload_media", map[string]any{"filename": "new.png", "data_base64": b64(pngBytes(t, 16, 16)), "alt": "新しい画像"})
@@ -156,6 +159,7 @@ func TestMCPFeaturedImageProposalConfirmedInEditor(t *testing.T) {
 
 // 添付資料は下書きにだけ、管理画面と同じ形式・中身の検査で付け外しでき、公開中の記事は管理画面へ案内する。
 func TestMCPAttachmentsUseAdminValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	token := issueMCPToken(env.loggedIn(studentA), "agent", "30")
 	id := env.loggedIn(studentB).createArticle("鈴木の下書き", "本文")
@@ -200,6 +204,7 @@ func TestMCPAttachmentsUseAdminValidation(t *testing.T) {
 
 // カテゴリの作成は管理画面と同じく編集者・管理者だけで、同じ検査を通す。作ったカテゴリは記事に付けられる。
 func TestMCPCreateCategoryUsesAdminValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := issueMCPToken(env.loggedIn(studentA), "writer", "30")
 	editorToken := issueMCPToken(env.loggedIn(chief), "editor", "30")
@@ -223,6 +228,7 @@ func TestMCPCreateCategoryUsesAdminValidation(t *testing.T) {
 
 // 版の履歴には、どの AI 接続（API トークンの名前）が変えたかが残り、版の本文も読める。
 func TestMCPRevisionsShowConnectionName(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	token := issueMCPToken(env.loggedIn(studentA), "山田のエージェント", "30")
 	res := mcpOK(t, env, token, "cms_save_draft", map[string]any{"title": "版の記事", "content_markdown": "最初の本文"})

@@ -16,6 +16,7 @@ import (
 // サーバーの時計（Config.Now・試験の setClock）は、記事・リビジョン・編集ロック・検索・回数の制限・MCP のすべてに届く。
 // どこかに実時間（time.Now）が残ると、時計を進めて予約の公開やロックの失効を確かめたとき、その部分だけ判定が食い違う。
 func TestServerClockReachesArticlesRevisionsLocksSearchRateLimitsAndMCP(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	s := env.server
 	ctx := context.Background()

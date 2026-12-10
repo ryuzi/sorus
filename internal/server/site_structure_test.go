@@ -53,6 +53,7 @@ func setGalleryFormField(form url.Values, field, value string) {
 }
 
 func TestValidateSiteStructure(t *testing.T) {
+	t.Parallel()
 	items := func(n int) []MenuItem {
 		m := make([]MenuItem, n)
 		for i := range m {
@@ -179,6 +180,7 @@ func structureForm(rows [][3]string, front string, cards ...string) url.Values {
 }
 
 func TestStructureSettingsForbiddenForNonAdmins(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	form := structureForm([][3]string{{"page", "research", ""}}, "research")
 	for _, u := range []testUser{studentA, chief} {
@@ -228,6 +230,7 @@ func expectMenu(t *testing.T, label, body string, want ...string) {
 }
 
 func TestStructureMenuSavedInOrderAndRendered(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	adm := env.loggedIn(admin)
 
@@ -304,6 +307,7 @@ func TestStructureMenuSavedInOrderAndRendered(t *testing.T) {
 }
 
 func TestStructureRowOperationsWithoutJavaScript(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	adm := env.loggedIn(admin)
 	rows := [][3]string{{"page", "research", "研究"}, {"articles", "", "記事"}, {"url", "/search", "検索"}}
@@ -370,6 +374,7 @@ func TestStructureRowOperationsWithoutJavaScript(t *testing.T) {
 }
 
 func TestStructureSaveRejectsInvalidInput(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	adm := env.loggedIn(admin)
 	for _, tc := range []struct {
@@ -407,6 +412,7 @@ func TestStructureSaveRejectsInvalidInput(t *testing.T) {
 }
 
 func TestStructureSettingsScreenEnglish(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	adm := env.loggedIn(admin)
 	adm.useEnglish()
@@ -427,6 +433,7 @@ func TestStructureSettingsScreenEnglish(t *testing.T) {
 }
 
 func TestLoadSiteStructureToleratesBrokenSettings(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	for k, v := range map[string]string{
 		"site_menu": `{"not": "an array"`, "front_page": " research ", "front_cards": `"research"`,
@@ -469,6 +476,7 @@ func newFrontEnv(t *testing.T) *testEnv {
 }
 
 func TestFrontPageComposition(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t)
 	adm := env.loggedIn(admin)
 	member := "メンバー"
@@ -549,6 +557,7 @@ func TestFrontPageComposition(t *testing.T) {
 }
 
 func TestTopGallerySettingsPersistAndRenderOnFrontPage(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t)
 	env.insertMedia("gallery-one", "gallery-one.webp", "校舎", "春の校舎", "学校, 景色")
 	env.insertMedia("gallery-two", "gallery-two.webp", "図書館", "図書館の入口", "学校")
@@ -580,6 +589,7 @@ func TestTopGallerySettingsPersistAndRenderOnFrontPage(t *testing.T) {
 }
 
 func TestTopGalleryRendersOnDefaultIndex(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.insertMedia("index-gallery", "index-gallery.webp", "校舎", "春の校舎", "学校")
 	if err := env.server.saveSiteStructure(t.Context(), SiteStructure{FrontSections: []FrontSection{{Type: FrontSectionArticleList}, {Type: FrontSectionGallery, Tag: "学校", Title: "学校の写真", Limit: 4}}}); err != nil {
@@ -596,6 +606,7 @@ func TestTopGalleryRendersOnDefaultIndex(t *testing.T) {
 }
 
 func TestIndexArticleTagFiltersCategoryAndLanguage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	categoryID := seedCategory(t, env.db, "ニュース", "news", "")
 	for _, a := range []article.Article{
@@ -619,6 +630,7 @@ func TestIndexArticleTagFiltersCategoryAndLanguage(t *testing.T) {
 }
 
 func TestFrontPageArticleTagFiltersLanguage(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	categoryID := seedCategory(t, env.db, "ニュース", "news", "")
 	group := "front-translation"
@@ -648,6 +660,7 @@ func TestFrontPageArticleTagFiltersLanguage(t *testing.T) {
 }
 
 func TestIndexArticleTagPaginationUsesFilteredCount(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	tagged := seedCategory(t, env.db, "ニュース", "news", "")
 	for i := 0; i < 1; i++ {
@@ -665,6 +678,7 @@ func TestIndexArticleTagPaginationUsesFilteredCount(t *testing.T) {
 }
 
 func TestFrontPageMustBePage(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	// 記事のスラッグをトップに選んでも（同期や手入力の保存値）、ページではないため今までのトップを出す。
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{FrontPage: "keion-live"}); err != nil {
@@ -677,6 +691,7 @@ func TestFrontPageMustBePage(t *testing.T) {
 
 // 未設定のサイトは、サイト構成の画面で空のまま保存しても、トップとナビの HTML が導入前と同じ。
 func TestEmptyStructureKeepsHomeAndNav(t *testing.T) {
+	t.Parallel()
 	env := newNoPagesEnv(t)
 	compare := func(stage string) {
 		t.Helper()
@@ -703,6 +718,7 @@ func TestEmptyStructureKeepsHomeAndNav(t *testing.T) {
 }
 
 func TestExportWritesFrontPageAndMenu(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t)
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{
 		Menu:      []MenuItem{{Type: MenuItemPage, Target: "research"}, {Type: MenuItemArticles}},
@@ -741,6 +757,7 @@ func TestExportWritesFrontPageAndMenu(t *testing.T) {
 }
 
 func TestThemePreviewShowsConfiguredStructure(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t)
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{
 		Menu: []MenuItem{{Label: "研究", Type: MenuItemPage, Target: "research"}}, FrontPage: "access",
@@ -757,6 +774,7 @@ func TestThemePreviewShowsConfiguredStructure(t *testing.T) {
 }
 
 func TestSitemapListsArticlesOnlyWithPages(t *testing.T) {
+	t.Parallel()
 	expectContains(t, newPagesEnv(t, Config{}).newClient().get("/sitemap.xml").Body, "<loc>https://media.example.ac.jp/articles</loc>")
 	expectNotContainsAny(t, "no-pages sitemap", newNoPagesEnv(t).newClient().get("/sitemap.xml").Body, "/articles</loc>")
 }
@@ -764,6 +782,7 @@ func TestSitemapListsArticlesOnlyWithPages(t *testing.T) {
 // トップに出したページの URL は / だけ（同じ内容を2つの URL で配信しない）。/<slug> は / へ 302 で転送し、
 // メニュー・カード・サイトマップ・llms.txt も / を指す。PV は / の閲覧でそのページに数える。
 func TestFrontPageHasOneURL(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t)
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{
 		Menu:          []MenuItem{{Type: MenuItemPage, Target: "research"}, {Type: MenuItemPage, Target: "access"}, {Type: MenuItemArticles}},
@@ -837,6 +856,7 @@ func TestFrontPageHasOneURL(t *testing.T) {
 // / の閲覧はトップに出したページの PV に数える（/<slug> で開いたときと同じ）。プレビュー・HEAD・先読みと、
 // / へ転送する /<slug> の要求は数えない。
 func TestFrontPageViewsAreCounted(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t)
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{FrontPage: "research"}); err != nil {
 		t.Fatal(err)
@@ -873,6 +893,7 @@ func TestFrontPageViewsAreCounted(t *testing.T) {
 }
 
 func TestSiteStructureSectionEditorUIAndI18n(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	env.insertMedia("sec-photo", "sec-photo.webp", "校舎", "", "学校")
 	adm := env.loggedIn(admin)
@@ -975,6 +996,7 @@ func TestSiteStructureSectionEditorUIAndI18n(t *testing.T) {
 }
 
 func TestSiteStructureFormSaveClearsUnusedFieldsOnNonGallerySections(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	adm := env.loggedIn(admin)
 
@@ -1049,6 +1071,7 @@ func TestSiteStructureFormSaveClearsUnusedFieldsOnNonGallerySections(t *testing.
 }
 
 func TestFrontHeroCTAValidationSaveAndRender(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		section FrontSection

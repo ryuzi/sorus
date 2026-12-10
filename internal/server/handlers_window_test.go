@@ -61,29 +61,20 @@ func newWindowSite(t *testing.T, tune func(*http.Server)) *windowSite {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	onCleanup(t, func() { db.Close() })
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
 	logs := &lockedBuffer{}
-	s, err := New(Config{DB: db, UploadDir: filepath.Join(dir, "uploads"), AttachmentDir: filepath.Join(dir, "attachments"),
-		Desktop: true, DisableScheduler: true, LogOutput: logs})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, _ := buildTestServer(t, Config{DB: db, UploadDir: filepath.Join(dir, "uploads"), AttachmentDir: filepath.Join(dir, "attachments"),
+		Desktop: true, LogOutput: logs})
 	srv := httptest.NewUnstartedServer(s.Handler())
 	if tune != nil {
 		tune(srv.Config)
 	}
 	srv.Start()
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := s.Shutdown(ctx); err != nil {
-			t.Errorf("Shutdown: %v", err)
-		}
-	})
+	onCleanup(t, srv.Close)
+	shutdownOnCleanup(t, s)
 	return &windowSite{server: s, srv: srv, log: logs}
 }
 
@@ -110,7 +101,7 @@ func (w *windowSite) openWindowQuery(t *testing.T, query string) *websocket.Conn
 	if err != nil {
 		t.Fatalf("dial %s?%s: %v", WindowPath, query, err)
 	}
-	t.Cleanup(func() { conn.Close() })
+	onCleanup(t, func() { conn.Close() })
 	return conn
 }
 
@@ -128,7 +119,7 @@ func setWindowTimings(t *testing.T, keepalive, readWait time.Duration) {
 	t.Helper()
 	prevKeepalive, prevReadWait := windowKeepalive, windowReadWait
 	windowKeepalive, windowReadWait = keepalive, readWait
-	t.Cleanup(func() { windowKeepalive, windowReadWait = prevKeepalive, prevReadWait })
+	onCleanup(t, func() { windowKeepalive, windowReadWait = prevKeepalive, prevReadWait })
 }
 
 // rawUpgrade は WebSocket の接続の要求を、Origin を指定し、合言葉を付けて送り、応答を返す。
@@ -159,7 +150,7 @@ func (w *windowSite) rawUpgradeQuery(t *testing.T, origin, query string) *http.R
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { res.Body.Close() })
+	onCleanup(t, func() { res.Body.Close() })
 	return res
 }
 
@@ -180,6 +171,7 @@ func waitClosed(t *testing.T, conn *websocket.Conn, what string) {
 
 // 画面が WebSocket でつながると数が増え、切れると減る。数の変化は動作の記録に残る。
 func TestWindowCountRisesAndFalls(t *testing.T) {
+	t.Parallel()
 	w := newWindowSite(t, nil)
 	if n := w.server.OpenWindows(); n != 0 {
 		t.Fatalf("OpenWindows before any window = %d, want 0", n)
@@ -237,6 +229,7 @@ func TestWindowSurvivesServerTimeouts(t *testing.T) {
 
 // ほかのサイト（別の Origin）のページからの接続は 403 で断り、数えない。Origin の無い要求も断る。
 func TestWindowRefusesCrossOrigin(t *testing.T) {
+	t.Parallel()
 	w := newWindowSite(t, nil)
 	for _, origin := range []string{"http://evil.example", "http://127.0.0.1:1", ""} {
 		res := w.rawUpgrade(t, origin)
@@ -260,6 +253,7 @@ func TestWindowRefusesCrossOrigin(t *testing.T) {
 // 合言葉（?t=）が無い・違う（前に起動した sorus のページ、ほかのサイトの合言葉）接続は、同じ Origin でも 403 で断り、
 // 数えず、接続したと記録しない。
 func TestWindowRefusesWrongToken(t *testing.T) {
+	t.Parallel()
 	w := newWindowSite(t, nil)
 	other := newWindowSite(t, nil)
 	if w.token() == other.token() {
@@ -299,6 +293,7 @@ func TestWindowRefusesWrongToken(t *testing.T) {
 
 // Shutdown が始まると、開いたままの接続を終わらせる（終わらない接続を Shutdown が待ち続けない）。始まった後の接続は断る。
 func TestWindowStreamEndsOnShutdown(t *testing.T) {
+	t.Parallel()
 	w := newWindowSite(t, nil)
 	c1, c2 := w.openWindow(t), w.openWindow(t)
 	waitForCond(t, "two windows open", func() bool { return w.server.OpenWindows() == 2 })
@@ -322,6 +317,7 @@ const testWindowToken = "0123456789abcdef0123456789abcdef"
 // 埋め込むスクリプトは WebSocket でつなぎ、閉じたら windowRetry ミリ秒後につなぎ直す。SSE（EventSource）は使わない
 // （ブラウザの同じホストへの接続の上限 6 本を、開いている画面が使い切らないように）。接続の URL に合言葉を付ける。
 func TestWindowScriptUsesWebSocket(t *testing.T) {
+	t.Parallel()
 	script := string(windowScriptWith(testWindowToken))
 	for _, want := range []string{"new WebSocket(", "location.host + '" + WindowPath + "'", "'wss://'", "'ws://'",
 		"onclose", "setTimeout(connect, wait)", "window.top !== window", "!window.WebSocket",
@@ -338,6 +334,7 @@ func TestWindowScriptUsesWebSocket(t *testing.T) {
 // つながる前に切れる（合言葉が違って断られた・sorus がいない）ことが続くと、つなぎ直すまでの待ちを倍にしていき、
 // windowRetryMax で止める。sorus が規約違反（1008）で閉じたらつなぎ直さない。一度つながれば待ちは windowRetry に戻る。
 func TestWindowScriptBacksOffAfterRefusals(t *testing.T) {
+	t.Parallel()
 	script := string(windowScriptWith(testWindowToken))
 	retry := strconv.Itoa(windowRetry)
 	for _, want := range []string{
@@ -362,6 +359,7 @@ func TestWindowScriptBacksOffAfterRefusals(t *testing.T) {
 // 応答を待つ上限は、pong の遅れ1回では切らないよう ping の間隔より長く、アプリの猶予時間（5 秒）と合わせて
 // 1 分を十分に下回る。つなぎ直しの待ちは猶予時間より短い。
 func TestWindowTimingQuitsWithinAMinute(t *testing.T) {
+	t.Parallel()
 	if windowKeepalive != 10*time.Second || windowReadWait != 25*time.Second {
 		t.Errorf("windowKeepalive, windowReadWait = %s, %s, want 10s, 25s", windowKeepalive, windowReadWait)
 	}
@@ -381,6 +379,7 @@ func TestWindowTimingQuitsWithinAMinute(t *testing.T) {
 // 戻る・進むでページがそのまま戻ったとき（pageshow の persisted）と、beforeunload の後もページが残ったとき（ダウンロード
 // のリンクなど）は、つなぎ直す。古い接続の onclose や予約したつなぎ直しで、接続が2本にならない。
 func TestWindowScriptClosesOnUnload(t *testing.T) {
+	t.Parallel()
 	script := string(windowScriptWith(testWindowToken))
 	retry := strconv.Itoa(windowRetry)
 	for _, want := range []string{
@@ -411,6 +410,7 @@ func TestWindowScriptClosesOnUnload(t *testing.T) {
 // 開いている画面として数えるのは、管理画面（ログイン・はじめに・終了の確認を含む）・OAuth の同意画面だけ。公開ページは
 // 数えない。パスの先頭が同じでも、区切り（/）で終わらないものは別のページ。
 func TestIsAppWindowPage(t *testing.T) {
+	t.Parallel()
 	e := echo.New()
 	for path, want := range map[string]bool{
 		"/admin": true, "/admin/": true, "/admin/login": true, "/admin/articles/1/edit": true, SetupPath: true,
@@ -443,6 +443,7 @@ func TestIsAppWindowPage(t *testing.T) {
 // 公開ページが、開いている画面として数えられないように）。サーバーモード・公開専用モードでは窓口が 404 で、
 // スクリプトも出ない。静的な書き出しにも出さない。
 func TestWindowEndpointAndScriptOnlyInDesktopMode(t *testing.T) {
+	t.Parallel()
 	desktopEnv, _ := newDesktopEnv(t)
 	guest := desktopEnv.newClient()
 	setup := guest.get(SetupPath)
@@ -518,6 +519,7 @@ func TestWindowEndpointAndScriptOnlyInDesktopMode(t *testing.T) {
 
 // ページが close のフレームを送ったら（接続そのものはまだ閉じていなくても）、すぐに数から外し、理由を残す。
 func TestWindowCloseFrameUncountsAtOnce(t *testing.T) {
+	t.Parallel()
 	w := newWindowSite(t, nil)
 	conn := w.openWindowQuery(t, "page="+url.QueryEscape("/admin/articles"))
 	waitForCond(t, "window open", func() bool { return w.server.OpenWindows() == 1 })
@@ -552,6 +554,7 @@ func TestWindowDropsUnresponsivePage(t *testing.T) {
 
 // 動作の記録に残すページのパスは、/ で始まるものだけ。表示できない文字（改行など）は ? に置き換え、長すぎれば切る。
 func TestWindowPageForLog(t *testing.T) {
+	t.Parallel()
 	long := "/" + strings.Repeat("a", windowPageMax+50)
 	for raw, want := range map[string]string{
 		"":                          "",
@@ -572,6 +575,7 @@ func TestWindowPageForLog(t *testing.T) {
 
 // 接続のパスの先頭部分は、固定ページのスラッグに使えない。
 func TestWindowPathIsReservedSlug(t *testing.T) {
+	t.Parallel()
 	if got := article.PathReservedSlug(WindowPath); !article.IsReservedPageSlug(got) {
 		t.Fatalf("%q (from %s) is not a reserved page slug", got, WindowPath)
 	}
@@ -597,7 +601,7 @@ func newPendingSite(t *testing.T) *pendingSite {
 	t.Helper()
 	p := &pendingSite{t: t, dir: t.TempDir()}
 	p.start()
-	t.Cleanup(p.stop)
+	onCleanup(t, p.stop)
 	if _, err := p.db.Exec(`INSERT INTO users (id, username, display_name, password_hash, role) VALUES ('w', 'writer0', 'w', 'x', 'admin')`); err != nil {
 		t.Fatal(err)
 	}
@@ -613,11 +617,8 @@ func (p *pendingSite) start() {
 	if err := database.Migrate(db); err != nil {
 		p.t.Fatal(err)
 	}
-	s, err := New(Config{DB: db, UploadDir: filepath.Join(p.dir, "uploads"), AttachmentDir: filepath.Join(p.dir, "attachments"),
-		Desktop: true, DisableScheduler: true, LogOutput: io.Discard, Now: p.now})
-	if err != nil {
-		p.t.Fatal(err)
-	}
+	s, _ := buildTestServer(p.t, Config{DB: db, UploadDir: filepath.Join(p.dir, "uploads"), AttachmentDir: filepath.Join(p.dir, "attachments"),
+		Desktop: true, LogOutput: io.Discard, Now: p.now})
 	p.db, p.server = db, s
 }
 
@@ -682,6 +683,7 @@ func (p *pendingSite) reflect() publishOutcome {
 
 // 公開先が決まっていなければ、予約があっても 0 とゼロ時刻を返す。
 func TestPendingScheduledReflectsWithoutTarget(t *testing.T) {
+	t.Parallel()
 	p := newPendingSite(t)
 	seedScheduled(t, p.db, article.Article{AuthorID: "w", Title: "予約", Slug: "future", ContentMarkdown: "本文"},
 		time.Now().UTC().Add(time.Hour).Truncate(time.Second))
@@ -691,6 +693,7 @@ func TestPendingScheduledReflectsWithoutTarget(t *testing.T) {
 // 予約中の記事を数え、最も遅い公開日時を返す。公開日時を迎えた予約だった記事は、反映に成功するまで数えたままにし、
 // 成功したら数えない。起動し直しても同じ答えになる。すぐに公開した記事は数えない。
 func TestPendingScheduledReflectsUntilReflectSucceeds(t *testing.T) {
+	t.Parallel()
 	p := newPendingSite(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	p.setClock(now)
@@ -736,6 +739,7 @@ func TestPendingScheduledReflectsUntilReflectSucceeds(t *testing.T) {
 
 // 最後に成功した反映を始めた時刻を保存する前の版で反映していたときは、最後の反映が成功していればその終わった時刻を使う。
 func TestPendingScheduledReflectsFallsBackToLastOutcome(t *testing.T) {
+	t.Parallel()
 	p := newPendingSite(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	p.setClock(now)
@@ -755,6 +759,7 @@ func TestPendingScheduledReflectsFallsBackToLastOutcome(t *testing.T) {
 
 // Busy は反映かバックアップが動いている間 true。
 func TestBusyDuringReflectOrBackup(t *testing.T) {
+	t.Parallel()
 	p := newPendingSite(t)
 	s := p.server
 	if s.Busy() {
@@ -788,6 +793,7 @@ func TestBusyDuringReflectOrBackup(t *testing.T) {
 
 // 本物の反映（フォルダへの書き出し）の間も Busy は true。
 func TestBusyDuringRealReflect(t *testing.T) {
+	t.Parallel()
 	p := newPendingSite(t)
 	p.useFolderTarget(testBaseURL)
 	// 書き出しはバックアップの読み取りロックの中で行うため、書き込みを持って反映を書き出しの手前で待たせる。
@@ -831,6 +837,7 @@ func seedPendingDesktop(t *testing.T, env *testEnv) time.Time {
 // 「sorus を終了」は、まだ反映していない予約が無ければ今のまま（その場の確認と POST）。予約があれば、終わらせ方を選ぶ
 // 確認の画面を開く。
 func TestDesktopQuitMenuDependsOnPendingReflects(t *testing.T) {
+	t.Parallel()
 	env, quits, finishes := newDesktopEnvQuits(t)
 	c := env.completeSetup()
 	menu := userMenu(t, c.get("/admin").Body)
@@ -883,6 +890,7 @@ func TestDesktopQuitMenuDependsOnPendingReflects(t *testing.T) {
 
 // 英語の表示では、確認の画面も英語で出す。
 func TestDesktopQuitConfirmInEnglish(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	seedPendingDesktop(t, env)
@@ -898,6 +906,7 @@ func TestDesktopQuitConfirmInEnglish(t *testing.T) {
 
 // 確認の画面は、予約が無くなっていれば「今すぐ終了する」と「やめる」だけを出す。サーバーモードには無い。
 func TestDesktopQuitConfirmWithoutPending(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	page := c.get(DesktopQuitPath)
@@ -911,6 +920,7 @@ func TestDesktopQuitConfirmWithoutPending(t *testing.T) {
 
 // 「新しいサイトを作る」は同じウィンドウで開く（target を付けない）。
 func TestSiteCreateFormOpensInSameWindow(t *testing.T) {
+	t.Parallel()
 	sites := &fakeSites{sites: []SiteInfo{{ID: "", Name: "学生新聞", AdminURL: "http://127.0.0.1:8780/admin", Current: true}}}
 	_, c := newSitesDesktopClient(t, sites, "")
 	body := c.get(sitesPagePath).Body

@@ -24,6 +24,7 @@ import (
 )
 
 func TestServerExport_Integration(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	db, err := database.Connect(filepath.Join(tempDir, "test.db"))
 	if err != nil {
@@ -221,6 +222,7 @@ func TestServerExport_Integration(t *testing.T) {
 }
 
 func TestServerExport_PathTraversalPrevention(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	db, err := database.Connect(filepath.Join(tempDir, "test.db"))
 	if err != nil {
@@ -309,6 +311,7 @@ func exportedFile(outDir, urlPath string) string {
 }
 
 func TestServerExport_AllListPages(t *testing.T) {
+	t.Parallel()
 	env := newPagedExportEnv(t, testBaseURL)
 	outDir := filepath.Join(t.TempDir(), "dist")
 	rep, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir})
@@ -379,6 +382,7 @@ func TestServerExport_AllListPages(t *testing.T) {
 }
 
 func TestServerExport_StaticSearch(t *testing.T) {
+	t.Parallel()
 	env := newPagedExportEnv(t, testBaseURL)
 	outDir := filepath.Join(t.TempDir(), "dist")
 	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir}); err != nil {
@@ -448,6 +452,7 @@ func TestServerExport_StaticSearch(t *testing.T) {
 }
 
 func TestServerExport_SearchIndexTruncatesText(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("あ", searchTextRunes+500)
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
@@ -477,6 +482,7 @@ func TestServerExport_SearchIndexTruncatesText(t *testing.T) {
 }
 
 func TestServerExport_CleanRemovesStaleFiles(t *testing.T) {
+	t.Parallel()
 	env := newPagedExportEnv(t, testBaseURL)
 	parent := t.TempDir()
 	outDir := filepath.Join(parent, "dist")
@@ -541,6 +547,7 @@ func TestServerExport_CleanRemovesStaleFiles(t *testing.T) {
 }
 
 func TestServerExport_CleanRefusesUnsafeDirs(t *testing.T) {
+	t.Parallel()
 	env := newPagedExportEnv(t, testBaseURL)
 	wd, err := os.Getwd()
 	if err != nil {
@@ -639,6 +646,7 @@ func writeTestFile(t *testing.T, p, s string) {
 // Clean の書き出しの入れ替えの途中（前回の書き出しを退避し、新しい書き出しを置く前）でプロセスが止まると、
 // 書き出し先が無くなる。次の Clean の書き出しは、最初に退避先から前回の書き出しを戻し、書きかけの一時フォルダを消す。
 func TestServerExport_CleanRecoversInterruptedSwap(t *testing.T) {
+	t.Parallel()
 	env := newPagedExportEnv(t, testBaseURL)
 	parent := t.TempDir()
 	outDir := filepath.Join(parent, "dist")
@@ -699,6 +707,7 @@ func TestServerExport_CleanRecoversInterruptedSwap(t *testing.T) {
 // 入れ替えの途中で止まったあと、書き出し先に空のフォルダが作られていても（利用者が作り直したなど）、退避先の前回の
 // 書き出しを捨てずに書き出し先へ戻す。空でない書き出し先は退避先の消し損ねとして扱い、退避先を消す。
 func TestServerExport_CleanRestoresIntoEmptyOutDir(t *testing.T) {
+	t.Parallel()
 	env := newPagedExportEnv(t, testBaseURL)
 	parent := t.TempDir()
 	outDir := filepath.Join(parent, "dist")
@@ -772,7 +781,7 @@ func TestServerExport_CleanRollsBackFailedSwap(t *testing.T) {
 		}
 		return orig(from, to)
 	}
-	t.Cleanup(func() { exportRename = orig })
+	onCleanup(t, func() { exportRename = orig })
 
 	failing[[2]string{tmp, outDir}] = true
 	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir, Clean: true}); err == nil {
@@ -808,6 +817,7 @@ func TestServerExport_CleanRollsBackFailedSwap(t *testing.T) {
 // Clean の書き出しが片付けるのは、書き出し先の名前から決まる sorus の一時フォルダと退避先だけ。
 // 名前の似たフォルダや、退避先の名前のショートカット（とその先のフォルダ）には触れない。
 func TestServerExport_CleanLeavesUnrelatedSiblings(t *testing.T) {
+	t.Parallel()
 	env := newPagedExportEnv(t, testBaseURL)
 	parent := t.TempDir()
 	outDir := filepath.Join(parent, "dist")
@@ -852,7 +862,7 @@ func TestServerExportToTemp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportToTemp: %v", err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	onCleanup(t, func() { os.RemoveAll(dir) })
 	if dir == "" || rep == nil || rep.OutDir != dir {
 		t.Fatalf("dir = %q, rep = %+v", dir, rep)
 	}
@@ -883,6 +893,7 @@ func TestServerExportToTemp(t *testing.T) {
 }
 
 func TestServerExport_BaseURLWarnings(t *testing.T) {
+	t.Parallel()
 	for _, base := range []string{"", "http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]", "http://0.0.0.0", "http://sorus.localhost"} {
 		env := newPagedExportEnv(t, base)
 		_, rep, err := env.server.ExportToTemp(context.Background(), ExportOptions{})
@@ -904,6 +915,7 @@ func TestServerExport_BaseURLWarnings(t *testing.T) {
 // TestExportWithCustomTheme は、カスタムテーマを使うサイトの書き出しで、テーマの CSS とアセットが公開サーバーと
 // 同じ URL（/custom-themes/<id>/）に書き出され、HTML の CSS のリンクから読めることを確かめる。
 func TestExportWithCustomTheme(t *testing.T) {
+	t.Parallel()
 	env, _ := newCustomThemeEnv(t, func(dir string) {
 		root := writeTestTheme(t, dir, "acme", "アクメ")
 		if err := os.WriteFile(filepath.Join(root, ".secret.css"), []byte("SECRET"), 0o644); err != nil {

@@ -36,6 +36,7 @@ func seedScheduled(t *testing.T, db *sqlx.DB, a article.Article, at time.Time) s
 }
 
 func TestServerNowConcurrentOverride(t *testing.T) {
+	t.Parallel()
 	before := time.Unix(1, 0)
 	after := before.Add(time.Second)
 	cfg := Config{Now: func() time.Time { return before }}
@@ -71,6 +72,7 @@ func (e *testEnv) expectNoStoredScheduled(step string) {
 // 予約投稿は読者向けのどの出口（記事・ページ・一覧・カテゴリ・RSS・サイトマップ・llms.txt・添付資料・告知文・静的書き出し）
 // にも公開日時を迎えるまで出ず、迎えたら記事を保存し直さなくても出る。
 func TestReadersShowScheduledArticleFromPublishTime(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	at := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 	var circle int64
@@ -153,6 +155,7 @@ func TestReadersShowScheduledArticleFromPublishTime(t *testing.T) {
 
 // 関連記事欄は、関連する記事が公開日時を迎えるまでその記事を出さない。
 func TestRelatedArticlesWaitForPublishTime(t *testing.T) {
+	t.Parallel()
 	relatedAt := time.Now().UTC().Add(time.Hour)
 	// 公開日時を迎えたあとの読み出しでは、前の推薦結果も失効している。
 	env := newTestEnvWith(t, Config{Now: func() time.Time { return relatedAt.Add(-relatedCacheTTL) }}, nil)
@@ -186,6 +189,7 @@ func TestRelatedArticlesWaitForPublishTime(t *testing.T) {
 // 公開日時が未来の記事は予約投稿タブとダッシュボードの対応項目に出る。公開日時を迎えると公開中タブへ移る。
 // 予約中の記事を変更・ゴミ箱へ移せるのは編集者だけ。
 func TestAdminListsAndCountsScheduledArticles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	at := time.Now().UTC().Add(2 * time.Hour)
 	id := seedScheduled(t, env.db, article.Article{Title: "予約中の記事", Slug: "sched", ContentMarkdown: "本文"}, at)
@@ -236,6 +240,7 @@ func TestAdminListsAndCountsScheduledArticles(t *testing.T) {
 // 予約・予約を保ったままの保存・ゴミ箱・戻す・今すぐ公開・下書きに戻す・承認し直す、のどの操作でも状態 scheduled を
 // 保存しない。一度公開した記事は予約投稿にできず、承認し直すと最初の公開日時のまま公開する。
 func TestAdminActionsNeverStoreScheduledStatus(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("予約の流れ", "本文")
@@ -313,6 +318,7 @@ func TestAdminActionsNeverStoreScheduledStatus(t *testing.T) {
 // アプリを閉じている間に予約時刻を過ぎた記事は、起動したときに1回だけ反映するかを尋ね、もう一度起動しても尋ね直さない
 // （どこまで知らせたかをデータベースに残す）。
 func TestDesktopOverdueIsNotAskedAgainAfterRestart(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "site-export")
 	var overdueID string
 	first := newDesktopEnvWith(t, func(env *testEnv) { overdueID = seedOverdueDesktop(t, env, out) })
@@ -336,8 +342,8 @@ func TestDesktopOverdueIsNotAskedAgainAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(s.Handler())
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() {
+	onCleanup(t, srv.Close)
+	onCleanup(t, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := s.Shutdown(ctx); err != nil {

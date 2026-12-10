@@ -26,6 +26,7 @@ func (e *testEnv) mcpSaveDraft(token string, args map[string]any) (isError bool,
 }
 
 func TestSyncPathPrefixIsReservedOnEveryWritePath(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnvWith(t, Config{SyncAPIPath: "/hooks/sync"}, nil)
 	token := issueMCPToken(env.loggedIn(studentA), "エージェント", "30")
 	// 設定を変える前に保存したページ（スラッグ hooks・校閲待ち）は、下の承認・同期のどちらでも公開しない。
@@ -79,6 +80,7 @@ func TestSyncPathPrefixIsReservedOnEveryWritePath(t *testing.T) {
 
 // 既定の同期 API のパス（/api/sync）では hooks は予約語ではなく、これまでどおり保存・公開できる。
 func TestSyncPathPrefixDefaultConfigAllowsHooks(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	token := issueMCPToken(env.loggedIn(studentA), "エージェント", "30")
 	if isErr, res := env.mcpSaveDraft(token, map[string]any{"title": "連携", "slug": "hooks", "kind": "page"}); isErr {

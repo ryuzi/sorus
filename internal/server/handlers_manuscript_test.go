@@ -43,6 +43,7 @@ var manuscriptFileWords = []string{"原稿ファイル", "manuscript file", `acc
 // 原稿ファイル（.sorus）のやり取りは無い。書き出し（記事の画面のボタン）も、ファイルの読み込み（「届いた原稿」の
 // プレビュー・受け取り）も、どの役割でも 404 になり、何も保存しない。画面・スクリプトにも入口や案内を出さない。
 func TestManuscriptFileExchangeRemoved(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	id := seedArticle(t, env.db, article.Article{Title: "山田の記事", ContentMarkdown: "本文", Status: article.StatusDraft, AuthorID: studentA.ID})
 	for _, u := range []testUser{studentA, chief, admin} {
@@ -85,6 +86,7 @@ func TestManuscriptFileExchangeRemoved(t *testing.T) {
 
 // 「届いた原稿」の画面は編集者（と管理者）だけが開ける。ナビの入口は公開サーバーに接続しているときだけ出す。
 func TestManuscriptPermissions(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	writer := env.loggedIn(studentA)
 	expectStatus(t, writer.get("/admin/manuscripts"), http.StatusForbidden)
@@ -118,6 +120,7 @@ func TestManuscriptPermissions(t *testing.T) {
 // 確かめてから取り込める（今までどおり）。ダッシュボードは校閲待ち・公開待ちのパネル1つだけを出し、そこに
 // 「届いた原稿」への入口を置く（以前の「届いた原稿」の部分と「公開サーバーの校閲待ち記事」の重複を解消）。
 func TestManuscriptInboxListsServerPending(t *testing.T) {
+	t.Parallel()
 	e := &remoteEnv{local: newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil),
 		remote: newSyncEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)}
 	e.configure("sato", auth.RoleEditor)
@@ -202,6 +205,7 @@ func TestManuscriptInboxListsServerPending(t *testing.T) {
 }
 
 func TestLineDiff(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		old, new string
 		want     []diffRow
@@ -225,6 +229,7 @@ func TestLineDiff(t *testing.T) {
 }
 
 func TestPullPublishedRemoteCreatesNewAndSetsLastEditedBy(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	past := time.Now().UTC().Add(-time.Hour)
@@ -242,6 +247,7 @@ func TestPullPublishedRemoteCreatesNewAndSetsLastEditedBy(t *testing.T) {
 }
 
 func TestManuscriptInboxItemsExposeServerBaseAndHasMore(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	for i := 0; i < maxPendingArticles+1; i++ {

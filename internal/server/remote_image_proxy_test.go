@@ -40,6 +40,7 @@ func expectNoImage(t *testing.T, what string, res *response, status int, data []
 // 公開サーバーの画像を PC を通して見られるのは、PC にログインした編集者が、校閲待ちを読めるトークン（editor・admin）を
 // 設定しているときだけ。ログインしていない人・ライターには返さない。公開サーバーの閲覧制限の有無にかかわらず見られる。
 func TestRemoteUploadProxyAuthorization(t *testing.T) {
+	t.Parallel()
 	env := &remoteEnv{local: newTestEnv(t), remote: newPublicOnlyTLSEnv(t, nil)}
 	images := localImages(t, 320, 200)
 	if err := os.MkdirAll(env.remote.uploadDir, 0o755); err != nil {
@@ -104,7 +105,7 @@ func newImageUpstream(t *testing.T, handle http.HandlerFunc) *imageUpstream {
 			handle(w, r)
 		}
 	}))
-	t.Cleanup(u.srv.Close)
+	onCleanup(t, u.srv.Close)
 	return u
 }
 
@@ -134,6 +135,7 @@ func configureUpstream(t *testing.T, local *testEnv, u *imageUpstream, role auth
 // 同期の画像の形式のファイル名だけを、設定した公開サーバーの /uploads/ から取得する。ほかのパス・名前では公開サーバーに
 // 問い合わせない。
 func TestRemoteUploadProxyRejectsOtherNames(t *testing.T) {
+	t.Parallel()
 	local := newTestEnv(t)
 	up := newImageUpstream(t, nil)
 	configureUpstream(t, local, up, auth.RoleEditor)
@@ -170,7 +172,7 @@ func TestRemoteUploadProxyUpstreamResponses(t *testing.T) {
 	local.server.echo.Logger.SetOutput(logs)
 	local.server.echo.Logger.SetLevel(glog.DEBUG)
 	log.SetOutput(logs)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	onCleanup(t, func() { log.SetOutput(os.Stderr) })
 
 	images := localImages(t, 320, 200)
 	if len(images[0].Data) >= limit {
@@ -241,6 +243,7 @@ func TestRemoteUploadProxyUpstreamResponses(t *testing.T) {
 // プレビューの HTML は、同期の画像の形式の参照だけを PC を通すパスにする。それ以外の /uploads/ は公開サーバーを指し、
 // ほかのサイトの URL は変えない。
 func TestRemotePreviewHTML(t *testing.T) {
+	t.Parallel()
 	hash := strings.Repeat("0f", 16)
 	cfg := remoteConfig{URL: "https://public.example"}
 	in := `<p><img src="/uploads/` + hash + `-1200.webp" alt="a"></p>` +

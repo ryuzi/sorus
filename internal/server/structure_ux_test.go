@@ -12,6 +12,7 @@ import (
 )
 
 func TestStructureUXTabsAndSaveBar(t *testing.T) {
+	t.Parallel()
 	adm := newTestEnv(t).loggedIn(admin)
 	res := adm.get("/admin/settings/structure")
 	expectStatus(t, res, http.StatusOK)
@@ -77,6 +78,7 @@ func structureUXHasAttr(node *html.Node, key string, value ...string) bool {
 }
 
 func TestStructureUXMultipartOperationKeepsAllPanels(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	adm := env.loggedIn(admin)
 	var body bytes.Buffer

@@ -22,6 +22,7 @@ import (
 // get_site_access・set_site_access の応答は、この接続を sorus が TLS で直接受けたかを insecure_transport で返す。転送
 // ヘッダー（X-Forwarded-Proto）は使わない。PC はこれを見て、平文で中継される公開サーバーには閲覧用のパスワードを送らない。
 func TestSyncSiteAccessReportsInsecureTransport(t *testing.T) {
+	t.Parallel()
 	plain := newPublicOnlyEnv(t, nil)
 	if st := plain.getSiteAccess(plain.token("owner", auth.RoleAdmin)); !st.InsecureTransport {
 		t.Errorf("get_site_access over plain http: %+v, want insecure_transport", st)
@@ -56,6 +57,7 @@ func TestSyncSiteAccessReportsInsecureTransport(t *testing.T) {
 // 状態の確認では答えなかったのに、変更を公開サーバーが site_access_insecure で断ったとき（確認と変更の間に構成が
 // 変わったなど）も、何も変わっていないと伝え、保存のフォームを使えなくする。
 func TestRemoteSiteAccessBlockedWhenServerIsProxied(t *testing.T) {
+	t.Parallel()
 	local := newTestEnv(t)
 	adm := local.loggedIn(admin)
 	proxied := strings.Replace(fakeOnState, `"site_url":""`, `"site_url":"","insecure_transport":true`, 1)
@@ -104,6 +106,7 @@ func TestRemoteSiteAccessBlockedWhenServerIsProxied(t *testing.T) {
 // など）では、PC から閲覧制限を変更できない。PC は状態を表示し、保存のフォームを使えなくして理由を出す。閲覧用の
 // パスワードはプロキシにも送らず、公開サーバーの閲覧制限は変わらない。
 func TestRemoteSiteAccessBehindTLSTerminatingProxy(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil) // SORUS は 127.0.0.1 の平文の http で待ち受ける
 	upstream, err := url.Parse(remote.srv.URL)
 	if err != nil {
@@ -120,7 +123,7 @@ func TestRemoteSiteAccessBehindTLSTerminatingProxy(t *testing.T) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		proxy.ServeHTTP(w, r)
 	}))
-	t.Cleanup(front.Close)
+	onCleanup(t, front.Close)
 	local := newTestEnv(t)
 	cfg := remoteConfig{URL: front.URL, SyncPath: remote.server.cfg.SyncAPIPath, Token: remote.token("owner", auth.RoleAdmin)}
 	if err := local.server.saveRemoteConfig(cfg); err != nil {

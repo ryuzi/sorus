@@ -40,7 +40,7 @@ func oauthMetadataAt(t *testing.T, s *Server, host string, headers map[string]st
 // 届いたオリジン。デスクトップモードでは BaseURL を使わない。
 func TestOAuthMetadataPrefersMatchingBaseURL(t *testing.T) {
 	t.Setenv(mcp.TrustedProxiesEnv, "")
-	env := newTestEnvWith(t, Config{BaseURL: "https://cms.example.jp", DisableScheduler: true}, nil)
+	env := newTestEnvWithoutScheduler(t, Config{BaseURL: "https://cms.example.jp"})
 	for _, tc := range []struct {
 		name, host string
 		headers    map[string]string
@@ -64,7 +64,7 @@ func TestOAuthMetadataPrefersMatchingBaseURL(t *testing.T) {
 		t.Errorf("static base url: issuer = %q", got)
 	}
 
-	desktop := newTestEnvWith(t, Config{Desktop: true, DisableScheduler: true, BaseURL: "https://cms.example.jp"}, nil)
+	desktop := newTestEnvWithoutScheduler(t, Config{Desktop: true, BaseURL: "https://cms.example.jp"})
 	if got := oauthMetadataAt(t, desktop.server, "cms.example.jp", nil); got != "http://cms.example.jp" {
 		t.Errorf("desktop: issuer = %q, want the request origin", got)
 	}
@@ -73,7 +73,7 @@ func TestOAuthMetadataPrefersMatchingBaseURL(t *testing.T) {
 // MCP の 401 の resource_metadata も同じ規則（BaseURL のホスト名が同じならそのスキーム）。
 func TestMCPUnauthorizedPrefersMatchingBaseURL(t *testing.T) {
 	t.Setenv(mcp.TrustedProxiesEnv, "")
-	env := newTestEnvWith(t, Config{BaseURL: "https://cms.example.jp", DisableScheduler: true}, nil)
+	env := newTestEnvWithoutScheduler(t, Config{BaseURL: "https://cms.example.jp"})
 	req := httptest.NewRequest(http.MethodPost, env.server.cfg.MCPAPIPath, nil)
 	req.Host = "cms.example.jp"
 	req.Header.Set("Content-Type", "application/json")
@@ -122,8 +122,8 @@ func mcpUnauthorizedAt(t *testing.T, s *Server, host string, headers map[string]
 // ALLOWED_HOSTS（Config.AllowedHosts）を指定したサイトでは、一覧に無い（偽の）Host で届いた要求にも、その Host を
 // OAuth のメタデータに載せない。BaseURL のホストが一覧にあれば BaseURL、無ければ一覧の先頭のホストを使う。
 func TestOAuthMetadataAllowedHosts(t *testing.T) {
-	env := newTestEnvWith(t, Config{BaseURL: "https://cms.example.jp", AllowedHosts: []string{"cms.example.jp", "admin.example.jp"},
-		DisableScheduler: true}, nil)
+	t.Parallel()
+	env := newTestEnvWithoutScheduler(t, Config{BaseURL: "https://cms.example.jp", AllowedHosts: []string{"cms.example.jp", "admin.example.jp"}})
 	for _, tc := range []struct{ host, want string }{
 		{"cms.example.jp", "https://cms.example.jp"},
 		{"admin.example.jp", "http://admin.example.jp"},
@@ -143,7 +143,7 @@ func TestOAuthMetadataAllowedHosts(t *testing.T) {
 	}
 
 	// BaseURL が無くても、ポート付きの値はポートまで使う。
-	noBase := newTestEnvWith(t, Config{AllowedHosts: []string{"CMS.example.jp:8443"}, DisableScheduler: true}, nil)
+	noBase := newTestEnvWithoutScheduler(t, Config{AllowedHosts: []string{"CMS.example.jp:8443"}})
 	if got := oauthMetadataAt(t, noBase.server, "evil.example", nil); got != "http://cms.example.jp:8443" {
 		t.Errorf("no base url, spoofed host: issuer = %q", got)
 	}
@@ -152,7 +152,7 @@ func TestOAuthMetadataAllowedHosts(t *testing.T) {
 	}
 
 	// ALLOWED_HOSTS が無ければ、今までどおり要求の Host を使う。
-	open := newTestEnvWith(t, Config{DisableScheduler: true}, nil)
+	open := newTestEnvWithoutScheduler(t, Config{})
 	if got := oauthMetadataAt(t, open.server, "sorus.local:8080", nil); got != "http://sorus.local:8080" {
 		t.Errorf("no allowed hosts: issuer = %q", got)
 	}
@@ -161,7 +161,8 @@ func TestOAuthMetadataAllowedHosts(t *testing.T) {
 // ALLOWED_HOSTS を指定したサーバーモードでは、MCP エンドポイントも一覧に無い Host の要求を認証より前に 403 で断る。
 // 指定しなければ、社内 LAN のアドレス・ホスト名でも使えるよう、書式の正しい Host はすべて受け付ける。
 func TestMCPRejectsHostsOutsideAllowedHosts(t *testing.T) {
-	env := newTestEnvWith(t, Config{BaseURL: "https://cms.example.jp", AllowedHosts: []string{"cms.example.jp"}, DisableScheduler: true}, nil)
+	t.Parallel()
+	env := newTestEnvWithoutScheduler(t, Config{BaseURL: "https://cms.example.jp", AllowedHosts: []string{"cms.example.jp"}})
 	for host, want := range map[string]int{
 		"cms.example.jp":      http.StatusUnauthorized,
 		"cms.example.jp:8080": http.StatusUnauthorized,
@@ -173,14 +174,14 @@ func TestMCPRejectsHostsOutsideAllowedHosts(t *testing.T) {
 			t.Errorf("host %s: status %d, want %d: %s", host, rec.Code, want, rec.Body)
 		}
 	}
-	open := newTestEnvWith(t, Config{DisableScheduler: true}, nil)
+	open := newTestEnvWithoutScheduler(t, Config{})
 	for _, host := range []string{"evil.example", "192.168.1.20:8080", "sorus.local:8080"} {
 		if rec := mcpUnauthorizedAt(t, open.server, host, nil); rec.Code != http.StatusUnauthorized {
 			t.Errorf("no allowed hosts, host %s: status %d, want 401", host, rec.Code)
 		}
 	}
 	// デスクトップモードは今までどおり、この PC 自身を指す Host だけを受け付ける（ALLOWED_HOSTS とは無関係）。
-	desktop := newTestEnvWith(t, Config{Desktop: true, DisableScheduler: true}, nil)
+	desktop := newTestEnvWithoutScheduler(t, Config{Desktop: true})
 	if rec := mcpUnauthorizedAt(t, desktop.server, "127.0.0.1:8080", nil); rec.Code != http.StatusUnauthorized {
 		t.Errorf("desktop loopback: status %d, want 401", rec.Code)
 	}
@@ -226,7 +227,7 @@ func TestServerSharesConfiguredTrustedProxies(t *testing.T) {
 
 	// Config で信頼したプロキシの転送ヘッダーは、環境変数が空でも使う。
 	t.Setenv(mcp.TrustedProxiesEnv, "")
-	trusted := newTestEnvWith(t, Config{TrustedProxies: []string{"192.0.2.0/24"}, DisableScheduler: true}, nil)
+	trusted := newTestEnvWithoutScheduler(t, Config{TrustedProxies: []string{"192.0.2.0/24"}})
 	if got := oauthMetadataAt(t, trusted.server, "admin.example.jp", https); got != "https://admin.example.jp" {
 		t.Errorf("configured proxy: issuer = %q", got)
 	}
@@ -239,7 +240,7 @@ func TestServerSharesConfiguredTrustedProxies(t *testing.T) {
 
 	// Config で信頼していなければ、環境変数が接続元を信頼していても転送ヘッダーを使わない。
 	t.Setenv(mcp.TrustedProxiesEnv, "192.0.2.0/24")
-	untrusted := newTestEnvWith(t, Config{DisableScheduler: true}, nil)
+	untrusted := newTestEnvWithoutScheduler(t, Config{})
 	if got := oauthMetadataAt(t, untrusted.server, "admin.example.jp", https); got != "http://admin.example.jp" {
 		t.Errorf("env only: issuer = %q", got)
 	}

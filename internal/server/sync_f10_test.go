@@ -18,6 +18,7 @@ import (
 // 受け取りは置き換えず、この PC の行も基準も変えない。送信中の保存を見る既存の試験は
 // 更新日時が進むため旧実装でも止まるが、この試験は新しい照合（保存済みの行の指紋）だけが効く。
 func TestRemoteReceiveRefusesStoredRowChange(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	c := e.local.loggedIn(studentA)
 	id := c.createArticle("指紋の記事", "最初の本文")
@@ -70,7 +71,7 @@ func TestRemoteSubmitAfterResponseChangeKeepsPCCopy(t *testing.T) {
 
 	// 提出と取り込みの間に公開サーバーが変わったことにする（pull の直前で直接更新）。
 	orig := remoteHTTPClient
-	t.Cleanup(func() { remoteHTTPClient = orig })
+	onCleanup(t, func() { remoteHTTPClient = orig })
 	fallback := orig.Transport
 	if fallback == nil {
 		fallback = http.DefaultTransport
@@ -127,6 +128,7 @@ func TestRemoteSubmitAfterResponseChangeKeepsPCCopy(t *testing.T) {
 // F10 §4-4: 下書きに残った過去の公開日時は、提出の取り込みで公開サーバーの値（なし）に
 // 置き換わる（R3・R4 の丸ごと反映。ナビゲーターの決定を固定する）。
 func TestRemoteSubmitReplacesPastPublishDate(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	c := e.local.loggedIn(studentA)
 	id := c.createArticle("公開日時つき下書き", "本文")

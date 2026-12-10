@@ -31,6 +31,7 @@ func pcCode(t *testing.T, res *response) (string, string) {
 }
 
 func TestSyncResultsFollowPCLanguage(t *testing.T) {
+	t.Parallel()
 	newENPair := func(t *testing.T) (*remoteEnv, *client, *client) {
 		e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 		ja := e.local.loggedIn(chief)

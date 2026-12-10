@@ -46,6 +46,7 @@ func expectHealthBody(t *testing.T, res *response, want string) {
 // 認証なしの /healthz は status だけを返し、ディスクの空き容量・稼働時間・検索インデックスや予約投稿の状態を出さない。
 // データベースに接続できなければ 503 の {"status":"error"}。
 func TestHealthz(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	waitSchedulerRunning(t, env.server)
 	c := env.newClient() // 認証不要。
@@ -82,11 +83,12 @@ func TestHealthz(t *testing.T) {
 
 // 検索インデックスの異常も、記事の配信はできるため 200 の ok のまま（異常はログに残し、応答には出さない）。
 func TestHealthzSearchIndexAndDisabledScheduler(t *testing.T) {
+	t.Parallel()
 	idx, err := search.NewMemIndex()
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := newTestEnvWith(t, Config{Search: idx, DisableScheduler: true}, nil)
+	env := newTestEnvWithoutScheduler(t, Config{Search: idx})
 	c := env.newClient()
 	res, _ := c.health()
 	expectStatus(t, res, http.StatusOK)

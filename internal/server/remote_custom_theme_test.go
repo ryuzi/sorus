@@ -68,6 +68,7 @@ func pushRemoteSettings(t *testing.T, adm *client, wantStatus int) string {
 // PC で Zip から取り込んで適用した独自テーマが、反映でファイルごと公開サーバーへ送られ、公開サーバーは再起動なしに
 // HTML・CSS・画像を配信する。同じ ID のテーマを PC で更新して反映し直すと、公開サーバーのテーマも新しい内容になる。
 func TestRemotePushTransfersCustomTheme(t *testing.T) {
+	t.Parallel()
 	env, _, vpsThemes := newRemoteThemeEnv(t, false)
 	adm := env.local.loggedIn(admin)
 	reader := env.remote.newClient()
@@ -187,6 +188,7 @@ func rawThemeZip(t *testing.T, files map[string]string, extra ...zip.FileHeader)
 // 標準テーマを適用しているときは、従来どおりテーマの ID だけを送り、テーマのファイルは送らない
 // （公開サーバーの対応状況の問い合わせもしない）。
 func TestRemotePushBuiltinThemeSendsNoFiles(t *testing.T) {
+	t.Parallel()
 	env, _, vpsThemes := newRemoteThemeEnv(t, false)
 	adm := env.local.loggedIn(admin)
 	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"news"}}), "/admin/settings/theme")
@@ -216,6 +218,7 @@ func TestRemotePushBuiltinThemeSendsNoFiles(t *testing.T) {
 
 // 独自テーマのファイルを受け取れるのは、サイト設定を反映できる管理者のトークンだけ。PC でも管理者だけが反映できる。
 func TestRemotePushCustomThemeRequiresAdmin(t *testing.T) {
+	t.Parallel()
 	env, pcThemes, vpsThemes := newRemoteThemeEnv(t, false)
 	writeTestTheme(t, pcThemes, "paper", "ペーパー")
 	if err := env.local.server.themeCatalog().Reload(static.FS); err != nil {
@@ -263,6 +266,7 @@ func optionalSetting(t *testing.T, e *syncEnv, key string) string {
 // 公開サーバーは、壊れた・上限を超えた・危険な・形式の正しくないテーマのファイルを、何も置かずに 422 で断る。
 // 断ったときは設定も変えず、すでに公開中のテーマ（同じ ID の以前の版を含む）はそのまま使い続ける。
 func TestSyncSettingsRejectsBadThemePackages(t *testing.T) {
+	t.Parallel()
 	vpsThemes := filepath.Join(t.TempDir(), "vps-themes")
 	remote := startSyncEnv(t, Config{PublicOnly: true, SyncAPIPath: newSecretSyncAPIPath(t), ThemesDir: vpsThemes}, nil, false)
 	owner := remote.token("owner", auth.RoleAdmin)
@@ -368,6 +372,7 @@ func decodeRecorder[T any](t *testing.T, rec interface{ Result() *http.Response 
 
 // 公開サーバーでテーマを配置できなかったときは、設定もテーマも変えずに理由を返す。PC はその理由を伝える。
 func TestSyncSettingsThemeInstallFailureKeepsSettings(t *testing.T) {
+	t.Parallel()
 	env, pcThemes, vpsThemes := newRemoteThemeEnv(t, false)
 	writeTestTheme(t, pcThemes, "paper", "ペーパー")
 	if err := env.local.server.themeCatalog().Reload(static.FS); err != nil {
@@ -400,6 +405,7 @@ func TestSyncSettingsThemeInstallFailureKeepsSettings(t *testing.T) {
 // 同じ ID のテーマの反映が同時に届いても、1つずつ処理し、公開サーバーにはどれか1つの版がそのまま残る
 // （版の違うファイルが混ざらない）。反映の途中に公開ページが読んでも、混ざった版は返さない。
 func TestSyncSettingsConcurrentThemePushes(t *testing.T) {
+	t.Parallel()
 	vpsThemes := filepath.Join(t.TempDir(), "vps-themes")
 	remote := startSyncEnv(t, Config{PublicOnly: true, SyncAPIPath: newSecretSyncAPIPath(t), ThemesDir: vpsThemes}, nil, false)
 	owner := remote.token("owner", auth.RoleAdmin)
@@ -474,6 +480,7 @@ func TestSyncSettingsConcurrentThemePushes(t *testing.T) {
 
 // PC は独自テーマのファイルを読む間、同じ ID の取り込み直し・削除と重ならないようにする（themeMu を待つ）。
 func TestRemotePushWaitsForThemeOperations(t *testing.T) {
+	t.Parallel()
 	env, pcThemes, _ := newRemoteThemeEnv(t, false)
 	writeTestTheme(t, pcThemes, "paper", "ペーパー")
 	if err := env.local.server.themeCatalog().Reload(static.FS); err != nil {
@@ -500,6 +507,7 @@ func TestRemotePushWaitsForThemeOperations(t *testing.T) {
 
 // PC で送る前に分かる問題（上限を超えるテーマ・取り込んだ後に壊れたテーマ）は、公開サーバーに何も送らずに伝える。
 func TestRemotePushRejectsUnsendableThemeLocally(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		setup func(t *testing.T, root string)
@@ -559,6 +567,7 @@ func TestRemotePushRejectsUnsendableThemeLocally(t *testing.T) {
 // 独自テーマを送るときも、受け取れるかを先に問い合わせず、sync_settings を1回だけ送る。公開サーバーの SORUS の版が
 // PC と違えば（同期 API が version_mismatch で断る）、何も変わっていないことと、両方の更新を伝える。英語でも同じ。
 func TestRemotePushCustomThemeVersionMismatch(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		lang string
 		want []string
@@ -601,6 +610,7 @@ func TestRemotePushCustomThemeVersionMismatch(t *testing.T) {
 // 通信に失敗したときは、何も変わっていないのか、反映されたかどうか分からないのかを伝える。分からないときは
 // やり直しを案内する（同じ内容で上書きし直すだけなので安全）。
 func TestRemotePushCustomThemeFailures(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		settings   func(req SyncRequest) (int, string)
@@ -680,6 +690,7 @@ func TestRemotePushCustomThemeFailures(t *testing.T) {
 // 公開サーバーの閲覧制限（Basic 認証）が有効でも、PC はトークンで独自テーマを反映できる。反映しても閲覧制限は
 // 変わらず、テーマのファイルもパスワードを知る人にだけ、共有キャッシュに残さない形で配信される。
 func TestRemotePushCustomThemeUnderSiteAccess(t *testing.T) {
+	t.Parallel()
 	env, _, _ := newRemoteThemeEnv(t, true)
 	adm := env.local.loggedIn(admin)
 	owner := env.remote.token("owner2", auth.RoleAdmin)
@@ -727,7 +738,7 @@ func TestRemotePushTransfersURLInstalledTheme(t *testing.T) {
 		return &theme.DownloadedArchive{Data: testThemeZip(t, "fancy-main", testThemeFiles("fancy", "ファンシー")),
 			Hint: "fancy", SourceURL: rawURL}, nil
 	}
-	t.Cleanup(func() { themeDownloadArchive = orig })
+	onCleanup(t, func() { themeDownloadArchive = orig })
 	expectThemeFlash(t, adm, adm.postForm("/admin/settings/theme/install-url", url.Values{"theme_url": {source}}),
 		"installed", "fancy", "テーマ「ファンシー」を取り込みました")
 	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"fancy"}}), "/admin/settings/theme")
@@ -746,6 +757,7 @@ func intPtr(v int) *int { return &v }
 // 「公開サーバーへ反映する」は、未反映の設定があるときに管理画面の共通バナーへ1つだけ出す（SPEC §2-3）。どの画面でも
 // 同じ操作（同じ API）を使い、結果をトーストが消えた後も読めるようバナーに残す。未反映が無ければ出さない。
 func TestRemotePushButtonsShareTheFlow(t *testing.T) {
+	t.Parallel()
 	env, _, _ := newRemoteThemeEnv(t, false)
 	adm := env.local.loggedIn(admin)
 	paths := []string{"/admin", "/admin/settings/theme", "/admin/settings/structure", "/admin/settings/remote", "/admin/settings/general"}

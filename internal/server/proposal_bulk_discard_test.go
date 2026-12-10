@@ -16,6 +16,7 @@ import (
 )
 
 func TestProposalBulkDiscardUIAndFlow(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 
@@ -116,6 +117,7 @@ func stripKnownNonEN(body string) string {
 }
 
 func TestProposalBulkDiscardEnglishRendering(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	ed.useEnglish()
@@ -165,6 +167,7 @@ func TestProposalBulkDiscardEnglishRendering(t *testing.T) {
 }
 
 func TestProposalBulkDiscardValidationAndSafety(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 
@@ -251,6 +254,7 @@ func TestProposalBulkDiscardValidationAndSafety(t *testing.T) {
 }
 
 func TestProposalBulkDiscardPermissions(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	ownDraft := seedArticle(t, env.db, article.Article{Title: "山田の下書き", Slug: "yamada-draft", ContentMarkdown: "本文", Status: article.StatusDraft, AuthorID: studentA.ID})

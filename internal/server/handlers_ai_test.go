@@ -34,6 +34,7 @@ func (*phase7TestAI) StyleCheck(_ context.Context, text, _ string) (*ai.Proofrea
 }
 
 func TestAIPhase7Endpoints(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &phase7TestAI{}}, nil)
 	c := env.loggedIn(studentA)
 	post := func(path string, values url.Values) *response {
@@ -64,6 +65,7 @@ func TestAIPhase7Endpoints(t *testing.T) {
 }
 
 func TestAIDraftEndpoint(t *testing.T) {
+	t.Parallel()
 	// AI 未設定時は guide を返すこと
 	unconfiguredEnv := newTestEnv(t)
 	anon := unconfiguredEnv.loggedIn(studentA)
@@ -117,6 +119,7 @@ func TestAIDraftEndpoint(t *testing.T) {
 }
 
 func TestRAGSearchEndpointUnavailableWithoutConfiguration(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	anon := env.newClient()
 	expectStatus(t, anon.get("/admin/api/rag/search?q=article"), http.StatusSeeOther)

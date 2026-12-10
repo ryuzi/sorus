@@ -21,7 +21,7 @@ import (
 func interleave(t *testing.T, before, after func()) {
 	t.Helper()
 	oldBefore, oldAfter := beforeProposalWrite, afterProposalWrite
-	t.Cleanup(func() { beforeProposalWrite, afterProposalWrite = oldBefore, oldAfter })
+	onCleanup(t, func() { beforeProposalWrite, afterProposalWrite = oldBefore, oldAfter })
 	beforeProposalWrite = func(string) {
 		if before != nil {
 			before()
@@ -149,6 +149,7 @@ func TestSyncResolveProposalReplacedDuringAccept(t *testing.T) {
 
 // ゴミ箱の記事の案は、反映も破棄もしない（何も変えずに 404）。記事を戻せば案も残っている。
 func TestSyncResolveProposalRefusesTrashedArticle(t *testing.T) {
+	t.Parallel()
 	r := newSyncEnv(t)
 	id := seedArticle(t, r.db, article.Article{Title: "公開中", Slug: "live", ContentMarkdown: "本文", Status: article.StatusPublished})
 	r.seedProposal(id, "rp1", mcp.ProposalChanges{Title: newTitle("AI の題")})
@@ -172,6 +173,7 @@ func TestSyncResolveProposalRefusesTrashedArticle(t *testing.T) {
 
 // 抜粋だけの案でも、反映した版を接続名つきで版の履歴に残す（題・本文が前の版と同じでも省かない）。
 func TestSyncResolveExcerptOnlyProposalRecordsConnection(t *testing.T) {
+	t.Parallel()
 	r := newSyncEnv(t)
 	id := seedArticle(t, r.db, article.Article{Title: "公開中", Slug: "live", ContentMarkdown: "本文", Excerpt: "元の抜粋", Status: article.StatusPublished})
 	r.seedFullProposal(mcp.Proposal{ID: "rp1", ArticleID: id, Kind: mcp.ProposalEdit, ProposedBy: studentA.ID, Connection: "Claude（山田）",
@@ -219,6 +221,7 @@ func TestSyncResolveSourceProposalMarksTranslationsInTransaction(t *testing.T) {
 // 古い原文に基づく訳を反映せず（409）、最新の差分では原文が変わったことを見せる。そのまま反映すると要更新の印は残る。
 // 原文が変わっていなければ、反映すると印を外す。
 func TestSyncTranslationProposalShowsAndRechecksSource(t *testing.T) {
+	t.Parallel()
 	r := newSyncEnv(t)
 	ja, en := seedTranslationPair(t, r, true)
 	src := r.getArticle(ja)
@@ -268,6 +271,7 @@ func TestSyncTranslationProposalShowsAndRechecksSource(t *testing.T) {
 // 書き手の招待は、未公開の案を読めない。fetch_proposal は 403 で、記事の本文も案の中身も返さない。下書き・校閲待ちを読む
 // pull_article も、案の中身を添えない。
 func TestWriterCannotReadProposals(t *testing.T) {
+	t.Parallel()
 	r := newSyncEnv(t)
 	id := seedArticle(t, r.db, article.Article{Title: "校閲待ち", Slug: "review", ContentMarkdown: "記事の本文", Status: article.StatusReview})
 	r.seedProposal(id, "rp1", mcp.ProposalChanges{ContentMarkdown: newTitle("AI の秘密の案")})

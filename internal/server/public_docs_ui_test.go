@@ -20,6 +20,7 @@ import (
 // TestBuildDocNav は、解決済みのメニューから表示中のページのセクションを選び、サイドバーの一覧と前後のページ送りを
 // 作る決まりを確かめる。
 func TestBuildDocNav(t *testing.T) {
+	t.Parallel()
 	link := func(label, u string, current bool) publicMenuItem {
 		return publicMenuItem{Label: label, URL: u, Current: current}
 	}
@@ -188,6 +189,7 @@ func newDocNavPagesEnv(t *testing.T) *testEnv {
 // layout を書かないテーマ・doc_nav: false）では、ヘッダーのメニューに子項目（ドロップダウン）があっても、固定ページに
 // 親子関係があっても出さず、パンくずリスト（祖先つき）と右の目次は今までどおり出す。
 func TestDocNavFollowsThemeLayout(t *testing.T) {
+	t.Parallel()
 	themesDir := t.TempDir()
 	writeLayoutTheme(t, themesDir, "plain", "")
 	writeLayoutTheme(t, themesDir, "plain-explicit", `{"doc_nav": false, "front_sidebar": false}`)
@@ -236,6 +238,7 @@ func TestDocNavFollowsThemeLayout(t *testing.T) {
 // TestDocLayoutForPagesInMenuSection は、ドキュメント表示を出すテーマで、メニューのセクションに入っている固定ページ・
 // 記事に左のサイドバーと前後のページ送りを出し、メニューに無いページ・記事は1列の見た目のままにすることを確かめる。
 func TestDocLayoutForPagesInMenuSection(t *testing.T) {
+	t.Parallel()
 	env := newDocNavPagesEnv(t)
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{Menu: docsMenu()}); err != nil {
 		t.Fatal(err)
@@ -293,6 +296,7 @@ func TestDocLayoutForPagesInMenuSection(t *testing.T) {
 // TestDocLayoutLinkedParent は、リンクのある親の項目のページではセクションの見出しを現在地にし、次のページを最初の
 // 子項目にすることを確かめる（ドキュメント表示を出すテーマ）。
 func TestDocLayoutLinkedParent(t *testing.T) {
+	t.Parallel()
 	env := newDocNavPagesEnv(t)
 	st := SiteStructure{Menu: []MenuItem{{Type: MenuItemPage, Target: "access", Children: []MenuItem{
 		{Type: MenuItemPage, Target: "research"},
@@ -316,6 +320,7 @@ func TestDocLayoutLinkedParent(t *testing.T) {
 // TestQuickSearchModalMarkup は、どの公開ページにも Cmd+K の検索の <dialog> を出し、公開サーバーでは /search を、
 // 静的エクスポートでは検索用インデックスと static-search.js を使う目印を付けることを確かめる。
 func TestQuickSearchModalMarkup(t *testing.T) {
+	t.Parallel()
 	env := newDocNavPagesEnv(t)
 	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{Menu: docsMenu()}); err != nil {
 		t.Fatal(err)
@@ -391,6 +396,7 @@ func cssLayerDepths(css string) []int {
 // TestPublicDocsStyles は、ドキュメント表示・注意書き・タブ・コードブロック・Cmd+K の検索の見た目が public.css の
 // レイヤー sorus-base の中にあり（テーマの CSS が優先される）、色はテーマのトークンを使うことを確かめる。
 func TestPublicDocsStyles(t *testing.T) {
+	t.Parallel()
 	data, err := fs.ReadFile(static.FS, "css/public.css")
 	if err != nil {
 		t.Fatal(err)
@@ -463,6 +469,7 @@ func TestPublicDocsStyles(t *testing.T) {
 // TestPublicDocsScript は、public.js がテンプレートと T1 の Markdown の出力（注意書き・タブ）に合わせて、タブの切り替え・
 // コードのコピー・サイドバーの開閉・Cmd+K の検索を受け持つことを確かめる。動きそのものは実ブラウザで確認する。
 func TestPublicDocsScript(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		data, err := fs.ReadFile(static.FS, name)
 		if err != nil {
@@ -524,6 +531,7 @@ func TestPublicDocsScript(t *testing.T) {
 // TestBuildFrontPageHierarchyNav は、トップページ向けの全体固定ページ階層サイドバー構築で、
 // front ページ自身の除外・トップレベルと子ページの入れ子（.Children）・空のときの nil を確かめる。
 func TestBuildFrontPageHierarchyNav(t *testing.T) {
+	t.Parallel()
 	urlOf := func(p pageNavNode) string { return "/" + p.Slug }
 	isFront := func(p pageNavNode) bool { return p.Slug == "home" }
 
@@ -605,6 +613,7 @@ func TestBuildFrontPageHierarchyNav(t *testing.T) {
 // 正しく切り替わること（別章グループには open が付かないこと）、非公開ページや別言語ページが混入しないこと、
 // また front_sidebar が false（既定）の一般テーマではドキュメント表示を出さないことを確かめる。
 func TestFrontPageDocSidebarLayout(t *testing.T) {
+	t.Parallel()
 	themesDir := t.TempDir()
 	docThemeDir := filepath.Join(themesDir, "docs-theme")
 	if err := os.MkdirAll(docThemeDir, 0o755); err != nil {

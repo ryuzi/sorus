@@ -21,6 +21,7 @@ func operationsData(t *testing.T, pages *pageRecorder, c *client) (page, remoteS
 // 「サイト運用」（/admin/settings/operations）は管理者だけが開け、公開サーバーの閲覧制限・メンテナンス表示を扱えるかを
 // 「公開サーバー」画面と同じ条件（remoteSettingsData）で渡す。確認・切り替えの API はそのまま残す。
 func TestOperationsPage(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	local := env.local
 	pages := recordPages(local)
@@ -70,6 +71,7 @@ func TestOperationsPage(t *testing.T) {
 // デスクトップモードでも「サイト運用」を開ける（デスクトップの sorus は公開サーバーへ接続する母艦）。デスクトップには
 // この sorus 自身の閲覧制限が無いことを渡す。
 func TestOperationsPageDesktop(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	pages := recordPages(env)
 	c := env.completeSetup()
@@ -81,6 +83,7 @@ func TestOperationsPageDesktop(t *testing.T) {
 
 // 「スマートフォンで書く」（/admin/settings/mobile）は削除した。
 func TestMobileConnectRemoved(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, u := range []testUser{admin, studentA} {
 		expectStatus(t, env.loggedIn(u).get("/admin/settings/mobile"), http.StatusNotFound)

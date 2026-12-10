@@ -41,6 +41,7 @@ func newHiddenAuthorSearchEnv(t *testing.T) (env *testEnv, normalID, paperID, to
 // 執筆者名を表示しない設定では、公開サイトの検索で通常の記事を著者名だけで一致させない（件数にも数えない）。
 // タイトル・本文の一致、著者を書誌情報として公開する論文記事の著者名での一致、設定の即時反映は保つ。
 func TestPublicSearchDoesNotMatchHiddenAuthor(t *testing.T) {
+	t.Parallel()
 	env, _, _, _ := newHiddenAuthorSearchEnv(t)
 	c := env.newClient()
 	search := func(q string, htmx bool) *response {
@@ -80,6 +81,7 @@ func TestPublicSearchDoesNotMatchHiddenAuthor(t *testing.T) {
 
 // 管理画面での保存（再索引）を経ても、執筆者名を表示しない設定では著者名で一致させない。論文記事にすれば一致する。
 func TestPublicSearchHiddenAuthorAfterReindex(t *testing.T) {
+	t.Parallel()
 	env, normalID, _, _ := newHiddenAuthorSearchEnv(t)
 	reader := env.newClient()
 	count := func(q string) string {
@@ -118,6 +120,7 @@ func TestPublicSearchHiddenAuthorAfterReindex(t *testing.T) {
 
 // 関連記事の全文検索のスコアも、執筆者名を表示しない間は著者名で一致させない。
 func TestRelatedKeywordScoresIgnoreHiddenAuthor(t *testing.T) {
+	t.Parallel()
 	env, normalID, paperID, townID := newHiddenAuthorSearchEnv(t)
 	src := publicArticle{ID: "src", Title: "山田"}
 
@@ -140,6 +143,7 @@ func TestRelatedKeywordScoresIgnoreHiddenAuthor(t *testing.T) {
 
 // 執筆者名の表示を切り替えたら、関連記事の推薦結果のキャッシュを捨てて新しい設定で求め直す。
 func TestSetShowAuthorInvalidatesRelatedCache(t *testing.T) {
+	t.Parallel()
 	env, _, _, _ := newHiddenAuthorSearchEnv(t)
 	put := func() {
 		t.Helper()

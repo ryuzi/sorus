@@ -83,7 +83,7 @@ func useFakeCloudflareAnalytics(t *testing.T, env *testEnv) *fakeCFAnalytics {
 	}))
 	prev := cloudflareAnalyticsEndpoint
 	cloudflareAnalyticsEndpoint = f.srv.URL
-	t.Cleanup(func() {
+	onCleanup(t, func() {
 		cloudflareAnalyticsEndpoint = prev
 		f.srv.Close()
 	})
@@ -215,6 +215,7 @@ func generalFormWithCloudflare(token, account string) url.Values {
 // 基本設定で API トークンとアカウント ID を保存する。トークンは画面に出さず、空欄で保存すれば保存済みのものを使い続け、
 // 「接続を解除」で消す。アカウント ID は 32 桁の16進数だけを受け付ける。公開サーバーへ送る設定は変わらない。
 func TestCloudflareAnalyticsSettingsSave(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	logs := captureLogs(env)
 	adm := env.loggedIn(admin)
@@ -306,6 +307,7 @@ func TestCloudflareAnalyticsSettingsSave(t *testing.T) {
 // 計測タグを貼るようには求めない（未接続の案内）。
 // Enter キーで送ったときに「保存して接続テスト」が既定のボタンにならないよう、先頭に「設定を保存する」を置く。
 func TestCloudflareAnalyticsSettingsSection(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	if err := upsertSetting(env.db, "analytics_tag", gaTestTag); err != nil {
@@ -334,6 +336,7 @@ func TestCloudflareAnalyticsSettingsSection(t *testing.T) {
 // どのサイトの数字かは「公開サイトURL」のホスト名で決める。計測タグが Cloudflare のものでなくても（無くても）接続済みに
 // なり、公開サイトの URL が空・この PC なら、その欄に入れるよう案内する（Cloudflare の数字は出さない）。
 func TestCloudflareAnalyticsNeedsSiteURL(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	configureCloudflareAnalytics(t, env)
@@ -366,6 +369,7 @@ func TestCloudflareAnalyticsNeedsSiteURL(t *testing.T) {
 // アカウント ID が空なら、公開先（Cloudflare Pages・Workers）のアカウント ID を使う。詳しい画面はそのアカウントの
 // Web Analytics（基本設定の URL があればそちら）。
 func TestCloudflareAnalyticsAccountFromPublish(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	configureCloudflareAnalytics(t, env)
@@ -848,7 +852,7 @@ func TestDesktopExternalFailureKeepsNotice(t *testing.T) {
 	t.Run("selection", func(t *testing.T) {
 		env := newPublicEnv(t)
 		env.server.cfg.Desktop = true
-		t.Cleanup(func() { env.server.cfg.Desktop = false })
+		onCleanup(t, func() { env.server.cfg.Desktop = false })
 		view := func() analyticsView {
 			t.Helper()
 			v, err := env.server.analyticsView(ctx, analyticsDays)
@@ -899,6 +903,7 @@ func TestDesktopExternalFailureKeepsNotice(t *testing.T) {
 
 // Cloudflare の誤りの種類は、画面の1行の i18n キーになる。
 func TestCloudflareNoticeKeys(t *testing.T) {
+	t.Parallel()
 	for kind, want := range map[analytics.CloudflareErrorKind]string{
 		analytics.CloudflareAuth:        "analytics_notice_cf_auth",
 		analytics.CloudflareUnavailable: "analytics_notice_cf_failed",

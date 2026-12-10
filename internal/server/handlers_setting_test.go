@@ -45,6 +45,7 @@ func (e *testEnv) setting(key string) string {
 }
 
 func TestGeneralSettingsSave(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -84,6 +85,7 @@ func TestGeneralSettingsSave(t *testing.T) {
 }
 
 func TestGeneralSettingsAppliedToPublicPages(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedArticle(t, db, article.Article{
@@ -119,6 +121,7 @@ func TestGeneralSettingsAppliedToPublicPages(t *testing.T) {
 }
 
 func TestGeneralSettingsAppliedToExport(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedArticle(t, db, article.Article{
@@ -146,6 +149,7 @@ func TestGeneralSettingsAppliedToExport(t *testing.T) {
 }
 
 func TestGeneralSettingsForbiddenForNonAdmins(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, u := range []testUser{studentA, chief} {
 		t.Run(string(u.Role), func(t *testing.T) {
@@ -162,6 +166,7 @@ func TestGeneralSettingsForbiddenForNonAdmins(t *testing.T) {
 
 // サイト基本設定は DB に保存され、再起動後のサーバーや別プロセスの sorus export にも引き継がれる。
 func TestGeneralSettingsPersistAcrossRestart(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedArticle(t, db, article.Article{
@@ -181,7 +186,7 @@ func TestGeneralSettingsPersistAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	t.Cleanup(func() {
+	onCleanup(t, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := restarted.Shutdown(ctx); err != nil {
@@ -281,6 +286,7 @@ func expectFaviconLinks(t *testing.T, body, href, mimeType string) {
 }
 
 func TestGeneralSettingsFaviconUploadPreviewAndReset(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedArticle(t, db, article.Article{
@@ -372,6 +378,7 @@ func TestGeneralSettingsFaviconUploadPreviewAndReset(t *testing.T) {
 }
 
 func TestGeneralSettingsFaviconAcceptedTypes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, filename, contentType, ext, mimeType string
 		data                                       []byte
@@ -404,6 +411,7 @@ func TestGeneralSettingsFaviconAcceptedTypes(t *testing.T) {
 const unsafeSVGMsg = "安全でない内容を含む SVG"
 
 func TestGeneralSettingsFaviconValidation(t *testing.T) {
+	t.Parallel()
 	jpeg := append([]byte("\xff\xd8\xff\xe0\x00\x10JFIF\x00"), make([]byte, 64)...)
 	tooLarge := append(pngBytes(t, 8, 8), make([]byte, MaxFaviconSize)...)
 	cases := []struct {
@@ -504,6 +512,7 @@ func TestGeneralSettingsFaviconValidation(t *testing.T) {
 }
 
 func TestGeneralSettingsFaviconForbiddenForNonAdmins(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, u := range []testUser{studentA, chief} {
 		res := env.loggedIn(u).postSettingsWithFavicon(generalSettingsForm(), "icon.svg", "image/svg+xml", []byte(testFaviconSVG))
@@ -519,6 +528,7 @@ func TestGeneralSettingsFaviconForbiddenForNonAdmins(t *testing.T) {
 
 // TestThemeSettingsCustomThemeUI は独自テーマのバッジ・取り込み元リンク・削除ボタンと、取り込みフォームの描画を確かめる。
 func TestThemeSettingsCustomThemeUI(t *testing.T) {
+	t.Parallel()
 	env, _ := newCustomThemeEnv(t, func(dir string) {
 		writeTestTheme(t, dir, "acme", "アクメ")
 		writeTestTheme(t, dir, "beta", "ベータ")
@@ -583,6 +593,7 @@ func TestThemeSettingsCustomThemeUI(t *testing.T) {
 }
 
 func TestGeneralSettingsBaseURLValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -634,6 +645,7 @@ func TestGeneralSettingsBaseURLValidation(t *testing.T) {
 // バックアップの復元や外部テーマの ID の違いで、保存済みの独自テーマがカタログから外れたときも、テーマ設定に
 // 既定のテーマで表示していることを警告する（Resolve の黙ったフォールバックに気づけるように）。
 func TestThemeSettingsWarnsWhenCustomThemeIsUnavailable(t *testing.T) {
+	t.Parallel()
 	env, themesDir := newCustomThemeEnv(t, func(dir string) {
 		writeTestTheme(t, dir, "acme", "アクメ")
 		// theme.css が無い独自テーマは検証を通らず、カタログから外れる（Skipped）。
@@ -687,6 +699,7 @@ func TestThemeSettingsWarnsWhenCustomThemeIsUnavailable(t *testing.T) {
 
 // 保存値は利用者が直接 DB に入れた値でもありうるため、警告の中ではエスケープして出す。前後の空白は同じテーマとして扱い、警告しない。
 func TestThemeSettingsMissingWarningEdgeCases(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	adm := env.loggedIn(admin)
 
@@ -706,6 +719,7 @@ func TestThemeSettingsMissingWarningEdgeCases(t *testing.T) {
 // 基本設定で公開サイトの多言語対応（multilingual_enabled）だけを切り替えて保存しても、公開サーバーへ未反映（general）
 // として記録し、「公開サーバーへ反映する」で公開サーバーの multilingual_enabled に反映する。OFF に戻したときも同じ。
 func TestGeneralSettingsMultilingualToggleMarksRemoteDirtyAndPushes(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	local := env.local
 	adm := local.loggedIn(admin)

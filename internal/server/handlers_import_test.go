@@ -133,6 +133,7 @@ func (e *testEnv) importCounts() importCounts {
 var importTokenPattern = regexp.MustCompile(`name="token" value="([0-9a-f]+)"`)
 
 func TestImportRequiresAdmin(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, u := range []testUser{studentA, chief} {
 		c := env.loggedIn(u)
@@ -187,6 +188,7 @@ func TestImportPageShowsFormAndBackupNotice(t *testing.T) {
 }
 
 func TestImportMarkdownSourceAndFileExtension(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	markdown := "---\ntitle: Markdown Article\nslug: markdown-article\nstatus: publish\n---\nContent from Markdown."
@@ -203,6 +205,7 @@ func TestImportMarkdownSourceAndFileExtension(t *testing.T) {
 }
 
 func TestImportSourceTooltipSwitchesWithSource(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	for _, tc := range []struct{ lang, markdownHelp string }{
@@ -251,6 +254,7 @@ func TestImportBackupNoticeWarnsAboutSecretsAndSharingAlternatives(t *testing.T)
 }
 
 func TestDesktopImportPageOffersAuthorChoices(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{Desktop: true}, nil)
 	c := env.loggedIn(admin)
 	res := c.get(importPagePath)
@@ -263,6 +267,7 @@ func TestDesktopImportPageOffersAuthorChoices(t *testing.T) {
 }
 
 func TestImportRejectsInvalidFiles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	before := env.importCounts()
@@ -291,6 +296,7 @@ func TestImportRejectsInvalidFiles(t *testing.T) {
 }
 
 func TestImportPreviewDoesNotChangeDatabase(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	before := env.importCounts()
@@ -334,6 +340,7 @@ func TestImportPreviewDoesNotChangeDatabase(t *testing.T) {
 }
 
 func TestMarkdownImportPreview(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	res := c.postImport(importPreviewPath, importDefaults, "welcome.md", "# Welcome\n\nMarkdown body")
@@ -345,6 +352,7 @@ func TestMarkdownImportPreview(t *testing.T) {
 }
 
 func TestImportMarkdownZipErrorsAndLang(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 
@@ -395,6 +403,7 @@ func TestImportMarkdownZipErrorsAndLang(t *testing.T) {
 }
 
 func TestImportRunFromPreview(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	// 取り込む前に旧 URL を開き、転送のキャッシュを読み込ませておく（取り込み後に読み直すことを確かめる）。
@@ -463,6 +472,7 @@ func TestImportRunFromPreview(t *testing.T) {
 }
 
 func TestImportRunDirectlyWithAuthorsAndSkipPages(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	before := env.importCounts()
@@ -496,6 +506,7 @@ func TestImportRunDirectlyWithAuthorsAndSkipPages(t *testing.T) {
 
 // 設定の入口の「データの取り込み」は、取り込み元を選ぶ画面（/admin/settings/migration）を開く。管理者だけに出す。
 func TestSettingsHubShowsMigrationCard(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	res := env.loggedIn(admin).get(settingsHubPath)
 	expectStatus(t, res, http.StatusOK)
@@ -510,6 +521,7 @@ func TestSettingsHubShowsMigrationCard(t *testing.T) {
 }
 
 func TestImportStageExpires(t *testing.T) {
+	t.Parallel()
 	var st importState
 	dir := t.TempDir()
 	f, err := os.CreateTemp(dir, "stage-*.xml")
@@ -532,6 +544,7 @@ func TestImportStageExpires(t *testing.T) {
 
 // 確認をやり直すと、同じ人が前に確認したファイルは消し、最新の1つだけを預かる（ほかの人の分は残す）。
 func TestImportStageKeepsLatestPerUser(t *testing.T) {
+	t.Parallel()
 	var st importState
 	dir := t.TempDir()
 	stage := func(user string) (string, string) {
@@ -570,6 +583,7 @@ func TestImportStageKeepsLatestPerUser(t *testing.T) {
 // 取り込み元は、画面で選んだものがあればそれ、無ければ拡張子から決め（.md・.zip は Markdown、それ以外は WordPress）、
 // 決めた取り込み元とファイルの種類が合わなければ断る。
 func TestImportSourceMatchesFile(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		selected, filename, source string
 		ok                         bool

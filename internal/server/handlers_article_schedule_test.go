@@ -21,7 +21,8 @@ func scheduleForm(title, body, publishAt string) url.Values {
 // 下書きを「公開する」→「日時を決めて予約」で予約すると、編集した内容を保存して予約投稿（公開＋未来の公開日時）にし、
 // 予約した日時まで読者には見えない。予約だった記事の集合に入り、時刻が来れば記事を保存し直さなくても読者と検索に出る。
 func TestSchedulePublishFromArticleForm(t *testing.T) {
-	env := newTestEnvWith(t, Config{DisableScheduler: true}, nil)
+	t.Parallel()
+	env := newTestEnvWithoutScheduler(t, Config{})
 	ed := env.loggedIn(chief)
 	reader := env.newClient()
 	id := ed.createArticle("予約する記事", "初稿")
@@ -67,7 +68,8 @@ func TestSchedulePublishFromArticleForm(t *testing.T) {
 
 // 新しい記事は、作成と同じ1回の送信で予約できる。
 func TestSchedulePublishNewArticle(t *testing.T) {
-	env := newTestEnvWith(t, Config{DisableScheduler: true}, nil)
+	t.Parallel()
+	env := newTestEnvWithoutScheduler(t, Config{})
 	ed := env.loggedIn(chief)
 	reader := env.newClient()
 
@@ -93,6 +95,7 @@ func TestSchedulePublishNewArticle(t *testing.T) {
 
 // 予約日時が空なら、今と同じくすぐに公開する。
 func TestPublishWithEmptyPublishAtIsImmediate(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("すぐに公開", "本文")
@@ -112,6 +115,7 @@ func TestPublishWithEmptyPublishAtIsImmediate(t *testing.T) {
 
 // 過去・近すぎる・形式の正しくない予約日時は、わかる言葉で断り、記事を保存も公開もしない（入力した内容は画面に残す）。
 func TestSchedulePublishRejectsBadTimes(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("予約に失敗する記事", "保存済みの本文")
@@ -154,6 +158,7 @@ func TestSchedulePublishRejectsBadTimes(t *testing.T) {
 
 // 読者に見えたことのある記事は、日時を付けた「公開する」を断り、最初の公開日時と内容を保つ（D9）。
 func TestSchedulePublishRefusesPublishedArticle(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("公開済みの記事", "公開した本文")
@@ -182,6 +187,7 @@ func TestSchedulePublishRefusesPublishedArticle(t *testing.T) {
 
 // 公開の権限の無い執筆者は、予約もできない。
 func TestWriterCannotSchedulePublish(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("執筆者の記事", "本文")
@@ -198,7 +204,8 @@ func TestWriterCannotSchedulePublish(t *testing.T) {
 
 // 「公開する」から予約した記事は、公開先を設定していれば、まだ反映していない予約として数える。
 func TestSchedulePublishIsPendingScheduledReflect(t *testing.T) {
-	env := newTestEnvWith(t, Config{DisableScheduler: true}, nil)
+	t.Parallel()
+	env := newTestEnvWithoutScheduler(t, Config{})
 	ed := env.loggedIn(chief)
 	saveFolderDestination(t, env.loggedIn(admin), filepath.Join(t.TempDir(), "site"))
 	id := ed.createArticle("反映を待つ予約", "本文")
@@ -210,6 +217,7 @@ func TestSchedulePublishIsPendingScheduledReflect(t *testing.T) {
 // 「日時を決めて予約」は、公開できる人が一度も公開していない記事（新規・下書き）を書くときだけ出し、公開中・予約中の
 // 記事と、執筆者の画面には出さない。
 func TestScheduleControlOnArticleEdit(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	writer := env.loggedIn(studentA)
@@ -247,6 +255,7 @@ func TestScheduleControlOnArticleEdit(t *testing.T) {
 
 // デスクトップの利用者（すべての役割を持つ1人）は、新しい記事の画面から予約できる。
 func TestScheduleControlForDesktopUser(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	res := c.get("/admin/articles/new")
@@ -274,7 +283,8 @@ func scheduledFlash(at time.Time) string {
 // 「日時を決めて予約」のあとは「保存しました」ではなく、予約した日時を書いた通知を出す（下書きからでも、新しい記事の
 // 作成と同時でも）。すぐに公開したとき・予約を保ったまま保存したときは、これまでの通知のまま。
 func TestSchedulePublishFlashNamesTheTime(t *testing.T) {
-	env := newTestEnvWith(t, Config{DisableScheduler: true}, nil)
+	t.Parallel()
+	env := newTestEnvWithoutScheduler(t, Config{})
 	ed := env.loggedIn(chief)
 
 	id := ed.createArticle("予約を知らせる記事", "本文")
@@ -319,7 +329,8 @@ func TestSchedulePublishFlashNamesTheTime(t *testing.T) {
 // 校閲の承認で予約したときも、予約した日時を知らせる（画面の遷移でも fetch の応答でも）。すぐに承認して公開したときは、
 // これまでの「承認して公開しました」のまま。
 func TestApproveScheduleFlashNamesTheTime(t *testing.T) {
-	env := newTestEnvWith(t, Config{DisableScheduler: true}, nil)
+	t.Parallel()
+	env := newTestEnvWithoutScheduler(t, Config{})
 	writer := env.loggedIn(studentA)
 	ed := env.loggedIn(chief)
 	review := func(title string) string {

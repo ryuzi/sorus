@@ -20,6 +20,7 @@ const deniedJA = "この操作を行う権限がありません"
 
 // 管理画面で権限の無い画面をブラウザで開くと、英語の JSON ではなく、管理画面の見た目の案内ページ（ホームへ戻るリンク付き）を出す。
 func TestAdminAccessDeniedPage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 
 	// ライターが管理者専用の画面を開いたとき。
@@ -47,6 +48,7 @@ func TestAdminAccessDeniedPage(t *testing.T) {
 
 // 画面内の fetch・HTMX（JSON を期待する要求）には、これまでどおり JSON で、日本語（英語の表示では英語）の文言を返す。
 func TestAdminAccessDeniedJSON(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	w := env.loggedIn(studentA)
 
@@ -96,6 +98,7 @@ func TestAdminAccessDeniedJSON(t *testing.T) {
 
 // 未ログインの 401 も、管理画面の GET の画面遷移なら案内ページで返す（ログイン画面へ送れない経路の保険）。
 func TestAdminUnauthorizedPage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/admin/articles", nil)
@@ -110,6 +113,7 @@ func TestAdminUnauthorizedPage(t *testing.T) {
 
 // 版履歴・AI・SNS のモーダルの閉じるボタンには、見える文字（英語の表示では Close）がある。
 func TestModalCloseButtonsHaveLabel(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	closeButton := func(attr, label string) *regexp.Regexp {
 		return regexp.MustCompile(`<button type="button" ` + attr + `[^>]*>` + label + `</button>`)
@@ -141,6 +145,7 @@ func TestModalCloseButtonsHaveLabel(t *testing.T) {
 // 執筆チーム内では非公開の記事を共有する。ライターは他の人の記事でも、見るだけの画面・
 // SNS 告知文の生成・メディアの使用記事一覧を使える（公開中・予約中の記事の変更を編集者・管理者に限る制限は別）。
 func TestWritersShareUnpublishedArticles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	const file = "shared_photo.webp"
 	if _, err := env.db.Exec(`INSERT INTO media (id, filename, path_original, mime_type, width, height, uploaded_by)
@@ -178,6 +183,7 @@ func TestWritersShareUnpublishedArticles(t *testing.T) {
 
 // 起動時に、読者に見えていない記事（下書き・校閲待ち・予約前・ゴミ箱）の AI 検索用の埋め込みを消す。公開中の記事の埋め込みは残す。
 func TestStartupRemovesUnpublishedEmbeddings(t *testing.T) {
+	t.Parallel()
 	ids := map[string]string{}
 	seed := func(db *sqlx.DB) {
 		// ensureDefaultCategory より前に入れるため、未分類（id=1）もここで作る。

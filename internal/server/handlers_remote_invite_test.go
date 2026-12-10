@@ -36,6 +36,7 @@ func rawInvite(v any) string {
 }
 
 func TestInviteCodeRoundTrip(t *testing.T) {
+	t.Parallel()
 	_, priv, err := auth.GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +84,7 @@ func TestInviteCodeRoundTrip(t *testing.T) {
 }
 
 func TestInviteCodeRejects(t *testing.T) {
+	t.Parallel()
 	_, priv, err := auth.GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -144,6 +146,7 @@ func TestInviteCodeRejects(t *testing.T) {
 }
 
 func TestRemoteJoinWithInviteCode(t *testing.T) {
+	t.Parallel()
 	env := newInviteRemoteEnv(t)
 	c := env.local.loggedIn(admin)
 
@@ -243,6 +246,7 @@ func TestRemoteJoinWithInviteCode(t *testing.T) {
 }
 
 func TestRemoteInviteAndRevokeFromLocalApp(t *testing.T) {
+	t.Parallel()
 	env := newInviteRemoteEnv(t)
 	c := env.local.loggedIn(admin)
 	code, adminClaims := env.inviteFor("編集長", auth.RoleAdmin)
@@ -364,6 +368,7 @@ func TestRemoteInviteAndRevokeFromLocalApp(t *testing.T) {
 
 // 招待の管理はローカルの管理者だけが、admin のトークンで行える。
 func TestRemoteInvitePermissions(t *testing.T) {
+	t.Parallel()
 	env := newInviteRemoteEnv(t)
 	code, _ := env.inviteFor("編集長", auth.RoleAdmin)
 	adminClient := env.local.loggedIn(admin)
@@ -385,6 +390,7 @@ func TestRemoteInvitePermissions(t *testing.T) {
 
 // ID の無い招待トークンは、PC 側でも受け付けない。
 func TestParseRemoteTokenRequiresID(t *testing.T) {
+	t.Parallel()
 	_, priv, err := auth.GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -397,6 +403,7 @@ func TestParseRemoteTokenRequiresID(t *testing.T) {
 }
 
 func TestExpiryText(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 28, 3, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		exp  time.Time
@@ -417,6 +424,7 @@ func TestExpiryText(t *testing.T) {
 // 設定の画面・保存・招待での参加・接続テストのどれも 403 になり、管理者が保存した設定は変わらない。
 // 編集者は、管理者が設定した連携で「届いた原稿」から公開サーバーの校閲待ちを受け取れる。
 func TestRemoteSettingsAdminOnly(t *testing.T) {
+	t.Parallel()
 	env := newInviteRemoteEnv(t)
 	code, _ := env.inviteFor("編集長", auth.RoleAdmin)
 	expectRedirect(t, env.local.loggedIn(admin).postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}}), "/admin/settings/remote")

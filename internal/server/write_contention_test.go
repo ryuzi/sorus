@@ -14,6 +14,7 @@ import (
 // SQLITE_BUSY で待たずに失敗した（読み取りから始めたトランザクションは、ほかの接続の書き込みと重なると
 // busy_timeout を待たずに失敗する）。
 func TestAttachmentUploadsSurviveConcurrentAnalyticsCompact(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	ids := []string{writer.createArticle("資料つきの記事1", "本文"), writer.createArticle("資料つきの記事2", "本文")}

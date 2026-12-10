@@ -110,6 +110,7 @@ func revisionCommentsOf(t *testing.T, db *sqlx.DB, id string) []string {
 // 他の執筆者の記事への AI アプリからの本文の変更は案として預かり、編集画面で「誰が保存した何を、誰の案でどう変えるか」を
 // 差分で見せる。ふだんの保存は確認なしで保存でき、案は残る。案を反映した保存で記事に入り、案は消える。
 func TestProposalIsConfirmedInEditorBeforeReplacingContent(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	suzuki := env.loggedIn(studentB)
 	id := suzuki.createArticle("鈴木の調査メモ", "一行目\n春の調査結果")
@@ -165,6 +166,7 @@ func TestProposalIsConfirmedInEditorBeforeReplacingContent(t *testing.T) {
 // 差分を確かめた後に記事が変わったら（同じ秒の変更でも）、案を反映した保存は受け付けずにもう一度確かめてもらう。
 // 確かめた後に新しい案が届いたときも保存せず、新しい案は消さない。
 func TestProposalConfirmationIsNotReusedAfterChanges(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	suzuki := env.loggedIn(studentB)
 	id := suzuki.createArticle("確認後の変更", "元の本文")
@@ -231,6 +233,7 @@ func TestProposalConfirmationIsNotReusedAfterChanges(t *testing.T) {
 // 既存のロックを保つ: 他の人が編集中の記事には MCP から案を送れず、確かめた人が保存するときも他の人がロックを
 // 持っていれば保存しない（強制解除の後に他の人が保存した場合など）。
 func TestProposalKeepsExistingLocks(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	suzuki := env.loggedIn(studentB)
 	id := suzuki.createArticle("ロックの確認", "元の本文")
@@ -267,6 +270,7 @@ func TestProposalKeepsExistingLocks(t *testing.T) {
 
 // 「案を破棄」は記事を変えずに案だけを消す。確かめた後に新しい案が届いていたら消さない。他の人が編集中なら破棄しない。
 func TestProposalDiscard(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	suzuki := env.loggedIn(studentB)
 	id := suzuki.createArticle("破棄の確認", "元の本文")
@@ -316,6 +320,7 @@ func TestProposalDiscard(t *testing.T) {
 // 公開中の翻訳への再翻訳の案（編集長の force）は、公開の権限を持つ人だけが確かめて反映できる。執筆者の画面には
 // 案があることだけを出す。反映すると公開中のまま更新され、要更新の印が外れる。保存した人が分からなければ「不明」と出す。
 func TestPublishedTranslationProposalNeedsPublisher(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	jaID := seedArticle(t, env.db, article.Article{Title: "原文", Slug: "source", ContentMarkdown: "原文の本文", Status: article.StatusPublished, Lang: "ja"})
 	enID := seedArticle(t, env.db, article.Article{Title: "Published", Slug: "published-en", ContentMarkdown: "Published body",
@@ -393,9 +398,10 @@ func TestArticleTranslateReturnsReplaceDiff(t *testing.T) {
 
 // 変更案には公開前の本文が入るが、公開サイト・静的サイトの出力には出さない。
 func TestProposalContentDoesNotLeakToPublicOutput(t *testing.T) {
+	t.Parallel()
 	const secret = "SECRET-PROPOSAL-7f3a"
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
-	out := configureFolderReflect(t, env, 10*time.Millisecond)
+	out := configureFolderReflect(t, env)
 	id := seedArticle(t, env.db, article.Article{Title: "公開中の記事", Slug: "public-article", ContentMarkdown: "公開中の本文",
 		Status: article.StatusPublished})
 	token := issueMCPToken(env.loggedIn(studentA), "エージェント", "30")
@@ -440,6 +446,7 @@ func TestProposalContentDoesNotLeakToPublicOutput(t *testing.T) {
 
 // MCP の API トークンは AI アプリのためのもので、編集画面の保存（人の確認）には使えない。
 func TestMCPTokenCannotConfirmProposal(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	suzuki := env.loggedIn(studentB)
 	id := suzuki.createArticle("トークンの確認", "元の本文")
@@ -509,6 +516,7 @@ func seedServerTranslationPair(t *testing.T, env *testEnv) (jaID, enID string) {
 // 翻訳の案を作った後に原文が変わったら、反映する前に警告し、反映するかは利用者に任せる。反映して保存しても、
 // 古い原文の翻訳を最新として扱わない（要更新のまま）。差分を確かめた後に原文が変わったら、保存せずにもう一度確かめてもらう。
 func TestTranslationProposalWarnsWhenSourceChanged(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	enableMultilingual(t, env.db)
 	jaID, enID := seedServerTranslationPair(t, env)
@@ -575,6 +583,7 @@ func TestTranslationProposalWarnsWhenSourceChanged(t *testing.T) {
 
 // 原文が変わっていない翻訳の案を反映すると、これまでどおり要更新の印が外れる。
 func TestTranslationProposalFromCurrentSourceClearsOutdated(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	_, enID := seedServerTranslationPair(t, env)
 	if _, err := env.db.Exec(`UPDATE articles SET is_outdated = 1 WHERE id = ?`, enID); err != nil {
@@ -596,6 +605,7 @@ func TestTranslationProposalFromCurrentSourceClearsOutdated(t *testing.T) {
 // 案がどの原文から作られたかを確かめられないとき（記録が無い・原文が見つからない）は、変わっていないとは扱わない。
 // 警告して判断を任せ、反映しても要更新にする。
 func TestTranslationProposalWithUnknownSourceIsNotTreatedAsCurrent(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, edit, want string
 	}{
@@ -627,6 +637,7 @@ func TestTranslationProposalWithUnknownSourceIsNotTreatedAsCurrent(t *testing.T)
 
 // 差分の追加・削除は、色（緑・赤）と形（下線・取り消し線）の両方で見分けられる（灰色だけにしない）。
 func TestDiffStylesDistinguishAdditionsAndDeletions(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	css := env.loggedIn(studentA).get("/static/css/admin.css").Body
 	rule := func(selector string) string {
@@ -643,6 +654,7 @@ func TestDiffStylesDistinguishAdditionsAndDeletions(t *testing.T) {
 
 // 校閲申請で翻訳の案を反映したときも同じく、原文を確かめられない案なら要更新にする（最新の翻訳として申請しない）。
 func TestTranslationProposalSubmitReviewKeepsOutdated(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	_, enID := seedServerTranslationPair(t, env)
 	suzuki := env.loggedIn(studentB)
@@ -664,6 +676,7 @@ func TestTranslationProposalSubmitReviewKeepsOutdated(t *testing.T) {
 
 // 今の原文から作られた翻訳の案を「校閲を申請」で反映したときも、通常の保存と同じく要更新の印を外す。
 func TestTranslationProposalFromCurrentSourceSubmitReviewClearsOutdated(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	_, enID := seedServerTranslationPair(t, env)
 	if _, err := env.db.Exec(`UPDATE articles SET is_outdated = 1 WHERE id = ?`, enID); err != nil {
@@ -686,6 +699,7 @@ func TestTranslationProposalFromCurrentSourceSubmitReviewClearsOutdated(t *testi
 
 // 原文の言語だけが変わっても（訳す元の言語が違う）、原文が変わったと扱う。
 func TestTranslationProposalDetectsSourceLanguageChange(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	jaID, enID := seedServerTranslationPair(t, env)
 	suzuki := env.loggedIn(studentB)
@@ -707,6 +721,7 @@ func TestTranslationProposalDetectsSourceLanguageChange(t *testing.T) {
 
 // 原文の言語を記録していない（この修正より前に作られた）翻訳の案は、原文の版が同じに見えても変わっていないとは扱わない。
 func TestTranslationProposalWithoutSourceLanguageIsUnknown(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	jaID, enID := seedServerTranslationPair(t, env)
 	suzuki := env.loggedIn(studentB)

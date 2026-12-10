@@ -44,6 +44,7 @@ func (e *testEnv) mcpToolJSON(token, name string, args map[string]any, out any) 
 
 // MCP の cms_get_site_context・cms_update_site_structure は、管理画面の「サイト構成」と同じ設定を読み書きし、同じ検査を通す。
 func TestMCPSiteStructureUsesAdminValidationAndStorage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.allowMCPReaderActions("cms_update_site_structure")
 	seedArticle(t, env.db, article.Article{Title: "研究室について", Slug: "about", Kind: article.KindPage, Status: article.StatusPublished})
@@ -174,6 +175,7 @@ func TestMCPSiteStructureUsesAdminValidationAndStorage(t *testing.T) {
 
 // 公開サーバー（--public-only）では、PC から反映するサイト構成を MCP で変えさせない。
 func TestMCPSiteStructureReadOnlyOnPublicServer(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{PublicOnly: true}, nil)
 	tok, _, err := mcp.IssueToken(context.Background(), env.db, admin.ID, "public", nil, time.Now())
 	if err != nil {
@@ -198,6 +200,7 @@ func TestMCPSiteStructureReadOnlyOnPublicServer(t *testing.T) {
 
 // MCP でサイト構成を保存したら、管理画面で保存したときと同じく、公開サーバーへ未反映として記録する。
 func TestMCPSiteStructureMarksRemoteDirty(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
 	resetRemoteDirty(t, env.local)
@@ -213,6 +216,7 @@ func TestMCPSiteStructureMarksRemoteDirty(t *testing.T) {
 
 // cms_list_media はメディアライブラリと同じ検索・URL・貼り付け用の Markdown を返す。
 func TestMCPListMediaUsesLibrary(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.insertMedia("m-gate", "gate.jpg", "正門", "春の正門", "風景, 2026年")
 	env.insertMedia("m-lab", "lab.png", "", "", "")
@@ -271,9 +275,10 @@ func TestMCPListMediaUsesLibrary(t *testing.T) {
 // MCP で公開中の記事を下書きに戻したら、管理画面で戻したときと同じく静的サイトへ反映し、記事のページを消す。
 // 下書きに戻した記事はゴミ箱へ移せる。
 func TestMCPUnpublishReflectsAndDeleteMovesToTrash(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.allowMCPReaderActions("cms_approve_and_publish", "cms_unpublish_article")
-	out := configureFolderReflect(t, env, 10*time.Millisecond)
+	out := configureFolderReflect(t, env)
 	id := seedArticle(t, env.db, article.Article{Title: "MCP取り下げ", Slug: "mcp-unpublish", ContentMarkdown: "取り下げる本文",
 		AuthorID: studentA.ID, Status: article.StatusReview})
 	token := issueMCPToken(env.loggedIn(chief), "editor", "30")
@@ -298,17 +303,12 @@ func TestMCPUnpublishReflectsAndDeleteMovesToTrash(t *testing.T) {
 	if res.PreviousStatus != "published" || res.Warning != "" || env.mustGetArticle(id).Status != article.StatusDraft {
 		t.Fatalf("unpublish result = %+v, status %s", res, env.mustGetArticle(id).Status)
 	}
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if _, err := os.Stat(page); os.IsNotExist(err) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("unpublished page is still on the static site")
-		}
-		time.Sleep(20 * time.Millisecond)
+	if r := waitReflectDone(t, env.server); !r.OK {
+		t.Fatalf("reflect after unpublish = %+v", r)
 	}
-	waitReflectDone(t, env.server)
+	if _, err := os.Stat(page); !os.IsNotExist(err) {
+		t.Fatalf("unpublished page is still on the static site (stat error %v)", err)
+	}
 
 	if isErr, text := env.mcpToolJSON(token, "cms_delete_article", map[string]any{"article_id": id}, nil); isErr {
 		t.Fatalf("delete: %s", text)
@@ -320,6 +320,7 @@ func TestMCPUnpublishReflectsAndDeleteMovesToTrash(t *testing.T) {
 
 // 公開サーバーに直接公開できる PC では、MCP で下書きに戻した記事を公開サーバーからも取り下げる（管理画面と同じ）。
 func TestMCPUnpublishWithdrawsFromPublicServer(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("editor", auth.RoleEditor)
 	ed := env.local.loggedIn(chief)
@@ -346,7 +347,7 @@ func TestMCPUnpublishWithdrawsFromPublicServer(t *testing.T) {
 func TestMCPInitializeReturnsReleaseVersion(t *testing.T) {
 	prev := version.Version
 	version.Version = "v9.8.7-test"
-	t.Cleanup(func() { version.Version = prev })
+	onCleanup(t, func() { version.Version = prev })
 
 	env := newTestEnv(t)
 	tok, _, err := mcp.IssueToken(context.Background(), env.db, admin.ID, "version", nil, time.Now())

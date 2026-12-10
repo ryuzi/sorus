@@ -15,9 +15,10 @@ import (
 )
 
 func TestMCPPublishSite(t *testing.T) {
+	t.Parallel()
 	t.Run("returns immediately and finishes in background", func(t *testing.T) {
 		env := newTestEnv(t)
-		out := configureFolderReflect(t, env, 10*time.Millisecond)
+		out := configureFolderReflect(t, env)
 
 		result, err := env.server.mcpPublishSite(context.Background(), true, 0)
 		if err != nil {
@@ -42,7 +43,7 @@ func TestMCPPublishSite(t *testing.T) {
 
 	t.Run("waits for a successful reflect", func(t *testing.T) {
 		env := newTestEnv(t)
-		out := configureFolderReflect(t, env, 10*time.Millisecond)
+		out := configureFolderReflect(t, env)
 
 		result, err := env.server.mcpPublishSite(context.Background(), true, 2*time.Second)
 		if err != nil {
@@ -61,7 +62,7 @@ func TestMCPPublishSite(t *testing.T) {
 
 	t.Run("returns in progress after wait timeout", func(t *testing.T) {
 		env := newTestEnv(t)
-		configureFolderReflect(t, env, 10*time.Millisecond)
+		configureFolderReflect(t, env)
 		result, err := env.server.mcpPublishSite(context.Background(), false, time.Nanosecond)
 		if err != nil || result.Status != "in_progress" || !strings.Contains(result.Message, "cms_get_publish_status") {
 			t.Fatalf("mcpPublishSite with short wait = %+v, err = %v", result, err)
@@ -73,7 +74,7 @@ func TestMCPPublishSite(t *testing.T) {
 
 	t.Run("returns in progress when request is canceled", func(t *testing.T) {
 		env := newTestEnv(t)
-		configureFolderReflect(t, env, 10*time.Millisecond)
+		configureFolderReflect(t, env)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		result, err := env.server.mcpPublishSite(ctx, false, time.Second)
@@ -113,6 +114,7 @@ func TestMCPPublishSite(t *testing.T) {
 }
 
 func TestMCPPublishSiteFailureReturnsReason(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.allowMCPReaderActions("cms_publish_site")
 	// Editor は拒絶される（[M-2] Admin 認可徹底）
@@ -132,9 +134,10 @@ func TestMCPPublishSiteFailureReturnsReason(t *testing.T) {
 }
 
 func TestMCPPublishStatusHTTPReportsBackgroundCompletion(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.allowMCPReaderActions("cms_publish_site")
-	configureFolderReflect(t, env, 10*time.Millisecond)
+	configureFolderReflect(t, env)
 	token := issueMCPToken(env.loggedIn(admin), "publish status", "30")
 	_, publishResponse := env.mcpCall(token, "tools/call", map[string]any{"name": "cms_publish_site", "arguments": map[string]any{"wait_seconds": 0}})
 	if !strings.Contains(fmt.Sprint(publishResponse["result"]), "cms_get_publish_status") {
@@ -154,6 +157,7 @@ func TestMCPPublishStatusHTTPReportsBackgroundCompletion(t *testing.T) {
 }
 
 func TestMCPCheckPublishHealth(t *testing.T) {
+	t.Parallel()
 	t.Run("reports an unset public URL", func(t *testing.T) {
 		env := newTestEnv(t)
 		result := env.server.mcpCheckPublishHealth(context.Background())
@@ -193,6 +197,7 @@ func TestMCPCheckPublishHealth(t *testing.T) {
 }
 
 func TestMapPublishHealthResult(t *testing.T) {
+	t.Parallel()
 	t.Run("healthy with sitemap and TLS", func(t *testing.T) {
 		checked := time.Now().UTC()
 		result := mapPublishHealthResult(publishHealthStatus{State: "ok", CheckedAt: checked, HTTPStatus: http.StatusOK,
@@ -211,9 +216,10 @@ func TestMapPublishHealthResult(t *testing.T) {
 }
 
 func TestMCPApproveAndPublishReflectsArticle(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.allowMCPReaderActions("cms_approve_and_publish")
-	out := configureFolderReflect(t, env, 10*time.Millisecond)
+	out := configureFolderReflect(t, env)
 
 	articleID := seedArticle(t, env.db, article.Article{Title: "MCP承認公開", Slug: "mcp-approval-publish",
 		ContentMarkdown: "承認後に公開される本文", AuthorID: studentA.ID, Status: article.StatusReview})
@@ -238,6 +244,7 @@ func TestMCPApproveAndPublishReflectsArticle(t *testing.T) {
 }
 
 func TestMCPApproveAndPublishWithoutDestinationLeavesNoReflectRecord(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.allowMCPReaderActions("cms_approve_and_publish")
 	articleID := seedArticle(t, env.db, article.Article{Title: "公開先なし", Slug: "no-destination",
@@ -266,14 +273,14 @@ func TestMCPPublishSitePurgeCDNFalseSkipsPurge(t *testing.T) {
 	}{{false, 0}, {true, 1}} {
 		t.Run(fmt.Sprintf("purge=%v", tc.purge), func(t *testing.T) {
 			env := newTestEnv(t)
-			configureFolderReflect(t, env, 10*time.Millisecond)
+			configureFolderReflect(t, env)
 			for key, value := range map[string]string{"cdn_purge_enabled": "true", "cdn_cf_zone_id": "zone-123", "cdn_cf_api_token": "token-secret"} {
 				if err := upsertSetting(env.db, key, value); err != nil {
 					t.Fatal(err)
 				}
 			}
 			oldPurge := purgeCDNCache
-			t.Cleanup(func() { purgeCDNCache = oldPurge })
+			onCleanup(t, func() { purgeCDNCache = oldPurge })
 			calls := 0
 			purgeCDNCache = func(context.Context, *http.Client, string, string, []string) error {
 				calls++

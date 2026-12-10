@@ -60,6 +60,7 @@ func TestUpdateBannerFollowsDisplayLanguage(t *testing.T) {
 }
 
 func TestUpdateBannerUsesPowerShellOnWindows(t *testing.T) {
+	t.Parallel()
 	d := newUpdateBannerData("en", "v2.0.0", "windows")
 	if !strings.Contains(d.Body, "open PowerShell,") {
 		t.Errorf("windows body = %q", d.Body)
@@ -70,6 +71,7 @@ func TestUpdateBannerUsesPowerShellOnWindows(t *testing.T) {
 }
 
 func TestBackupStatusFollowsDisplayLanguage(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	c.useEnglish()
@@ -132,6 +134,7 @@ func (c *client) useJapanese() {
 }
 
 func TestAutoBackupStatusKeepsLegacyMessages(t *testing.T) {
+	t.Parallel()
 	st := autoBackupStatus{Message: "保存先に書き込めませんでした", Warning: "古い警告"}
 	if got := st.MessageFor("en"); got != st.Message {
 		t.Errorf("legacy message = %q", got)
@@ -149,6 +152,7 @@ func TestAutoBackupStatusKeepsLegacyMessages(t *testing.T) {
 }
 
 func TestGeneralSettingsErrorsFollowDisplayLanguage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	c.useEnglish()
@@ -168,6 +172,7 @@ func TestGeneralSettingsErrorsFollowDisplayLanguage(t *testing.T) {
 }
 
 func TestSettingsHubCardsAreTranslated(t *testing.T) {
+	t.Parallel()
 	for _, role := range []auth.Role{auth.RoleAdmin, auth.RoleEditor, auth.RoleWriter} {
 		u := &auth.User{Role: role}
 		for _, lang := range []string{"ja", "en"} {
@@ -192,6 +197,7 @@ func TestSettingsHubCardsAreTranslated(t *testing.T) {
 
 // 多言語対応が OFF のときは、記事一覧に言語のバッジ（JA・EN）と「+ EN」を出さない。
 func TestArticleRowsHideLanguageBadgesWhenMultilingualOff(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedBilingualPairInto(t, db)
 		seedArticle(t, db, article.Article{ID: "ja-only", Title: "翻訳のない記事", Slug: "ja-only", ContentMarkdown: "本文",
@@ -229,6 +235,7 @@ func (c *client) postFormInLanguage(path, acceptLanguage string, form url.Values
 
 // 「はじめに」の入力の誤りは、ブラウザの言語が英語なら英語だけで返す（日本語を混ぜない）。日本語・言語の指定なしは日本語。
 func TestSetupValidationErrorsFollowAcceptLanguage(t *testing.T) {
+	t.Parallel()
 	const en = "en-US,en;q=0.9"
 	long := func(n int) string { return strings.Repeat("a", n) }
 	for _, tc := range []struct {
@@ -271,6 +278,7 @@ func TestSetupValidationErrorsFollowAcceptLanguage(t *testing.T) {
 
 // 「バックアップから始める」を断る理由も、表示言語で返す。
 func TestSetupRestoreRefusalFollowsAcceptLanguage(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	res := c.request(http.MethodPost, setupRestorePath, nil, map[string]string{"Accept-Language": "en"})
@@ -285,6 +293,7 @@ func TestSetupRestoreRefusalFollowsAcceptLanguage(t *testing.T) {
 
 // 公開先の入力の誤り・接続テストの結果・公開先の名前は、表示言語で返す。
 func TestPublishFormErrorsFollowDisplayLanguage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	c.useEnglish()
@@ -362,6 +371,7 @@ func test2(t *testing.T, c *client, form url.Values) publishTestResult {
 }
 
 func TestPublishLabelsFollowDisplayLanguage(t *testing.T) {
+	t.Parallel()
 	cfg := publishConfig{
 		Server:            publishServerConfig{Protocol: "sftp", Host: "sv1.example.jp", Root: "/public_html"},
 		Cloudflare:        publishCloudflareConfig{Project: "my-site"},
@@ -392,6 +402,7 @@ func TestPublishLabelsFollowDisplayLanguage(t *testing.T) {
 
 // 公開サーバーの招待まわりの言葉（ロール・期限・状態・案内）は、辞書から表示言語で返す。
 func TestRemoteInviteWordsFollowDisplayLanguage(t *testing.T) {
+	t.Parallel()
 	if got := i18n.Translate("ja", "invite_join_hint"); got != InviteJoinHint {
 		t.Errorf("invite_join_hint (ja) = %q, want InviteJoinHint %q", got, InviteJoinHint)
 	}
@@ -439,6 +450,7 @@ func TestRemoteInviteWordsFollowDisplayLanguage(t *testing.T) {
 
 // 同期 API の失敗の文言は、要求の Accept-Language の言語で返す（指定なしは日本語）。
 func TestSyncProposalErrorsFollowAcceptLanguage(t *testing.T) {
+	t.Parallel()
 	newContext := func(acceptLanguage string) echo.Context {
 		req := httptest.NewRequest(http.MethodPost, "/api/sync", nil)
 		if acceptLanguage != "" {

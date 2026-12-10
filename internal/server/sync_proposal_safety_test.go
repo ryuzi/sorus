@@ -34,6 +34,7 @@ func (e *syncEnv) proposalBase(id string) SyncRequest {
 // 書き手の変更案は、タイトル・抜粋・本文・アイキャッチだけを案にする。差分の画面に出ない slug・kind・lang・
 // translation_group_id・source_article_id が送られても案に入れず、承認しても公開記事のそれらは変わらない。
 func TestSyncProposalKeepsOnlyVisibleFields(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	writer := env.token("山田", auth.RoleWriter)
 	editor := env.token("佐藤", auth.RoleEditor)
@@ -76,6 +77,7 @@ func TestSyncProposalKeepsOnlyVisibleFields(t *testing.T) {
 
 // 古い案や外から置かれた案に画面外の列が入っていても、Apply は公開記事のそれらを書き換えない。
 func TestProposalChangesApplyIgnoresHiddenFields(t *testing.T) {
+	t.Parallel()
 	str := func(s string) *string { return &s }
 	kind := article.KindPage
 	a := article.Article{ID: "a1", Title: "題", Slug: "keep", Kind: article.KindPost, Lang: "ja", TranslationGroupID: "a1", ContentMarkdown: "本文"}
@@ -94,6 +96,7 @@ func TestProposalChangesApplyIgnoresHiddenFields(t *testing.T) {
 // ほかのユーザーや AI アプリの未処理の変更案があれば、黙って置き換えずに 409 を返し、先の案はそのまま残る。
 // 同じ人が出し直した案は置き換える。
 func TestSyncProposalDoesNotOverwriteOthersProposal(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	writer := env.token("山田", auth.RoleWriter)
 	other := env.token("鈴木", auth.RoleWriter)
@@ -131,6 +134,7 @@ func TestSyncProposalDoesNotOverwriteOthersProposal(t *testing.T) {
 }
 
 func TestSyncProposalPreservesSameUsersOtherChannels(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	writer := env.token("山田", auth.RoleWriter)
 	id, req := env.seedPublishedForProposal("channel")
@@ -159,6 +163,7 @@ func TestSyncProposalPreservesSameUsersOtherChannels(t *testing.T) {
 }
 
 func TestSyncAcceptLegacyProposalChangesOnlyFourFields(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	editor := env.token("佐藤", auth.RoleEditor)
 	id, _ := env.seedPublishedForProposal("legacy")
@@ -184,6 +189,7 @@ func TestSyncAcceptLegacyProposalChangesOnlyFourFields(t *testing.T) {
 
 // 変更案の提出は公開記事の編集中の印を要求せず、外しもしない。
 func TestSyncProposalIgnoresCheckout(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	writer := env.token("山田", auth.RoleWriter)
 	id, req := env.seedPublishedForProposal("live-checkout")
@@ -200,6 +206,7 @@ func TestSyncProposalIgnoresCheckout(t *testing.T) {
 
 // 別の PC の編集中の印を引き継ぐ（force）のは公開できる立場だけ。書き手が force を付けても 409 のまま。
 func TestSyncForceCheckoutRequiresPublishRole(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	writer := env.token("山田", auth.RoleWriter)
 	editor := env.token("佐藤", auth.RoleEditor)
@@ -226,6 +233,7 @@ func TestSyncForceCheckoutRequiresPublishRole(t *testing.T) {
 
 // 無効にされたユーザー（is_active = 0）の同期 API の利用は 403 で断る。
 func TestSyncRejectsDeactivatedUser(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	tok := env.token("山田", auth.RoleWriter)
 	body := SyncRequest{Action: SyncActionSubmitDraft, Article: &SyncArticle{Title: "下書き", ContentMarkdown: "本文"}}
@@ -244,6 +252,7 @@ func TestSyncRejectsDeactivatedUser(t *testing.T) {
 
 // 公開の取り下げは、ゴミ箱の記事を下書きに戻さない。
 func TestSyncUnpublishDoesNotRestoreTrashedArticle(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	editor := env.token("佐藤", auth.RoleEditor)
 	past := time.Now().UTC().Add(-time.Hour)

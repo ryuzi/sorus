@@ -65,6 +65,7 @@ func findPending(list []SyncPendingArticle, id string) *SyncPendingArticle {
 }
 
 func TestSyncFetchPendingDraftsCheckoutAndProposal(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	editor := env.token("desk", auth.RoleEditor)
 
@@ -111,6 +112,7 @@ func TestSyncFetchPendingDraftsCheckoutAndProposal(t *testing.T) {
 }
 
 func TestSyncCheckoutReleaseAndForce(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	sato := env.token("佐藤", auth.RoleEditor)
 	suzuki := env.token("鈴木", auth.RoleEditor)
@@ -191,6 +193,7 @@ func TestSyncCheckoutReleaseAndForce(t *testing.T) {
 }
 
 func TestSyncSubmitClearsCheckout(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	sato := env.token("佐藤", auth.RoleEditor)
 	id := env.seedReview("記事", "a")
@@ -216,6 +219,7 @@ func TestSyncSubmitClearsCheckout(t *testing.T) {
 }
 
 func TestSyncSubmitConflictOnStaleBase(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	editor := env.token("desk", auth.RoleEditor)
 	id := seedArticle(t, env.db, article.Article{Title: "サーバーの題", ContentMarkdown: "サーバーの本文",
@@ -259,6 +263,7 @@ func TestSyncSubmitConflictOnStaleBase(t *testing.T) {
 }
 
 func TestSyncResolveProposal(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	editor := env.token("desk", auth.RoleEditor)
 	writer := env.token("田中", auth.RoleWriter)
@@ -337,6 +342,7 @@ func timePtr(t time.Time) *time.Time { return &t }
 // pull_article は writer のトークンでも、下書き・校閲待ちの記事1件を本文・印・公開サーバーにある参照画像とともに返す。
 // 公開中・予約中・削除済みの記事は返さない。
 func TestSyncPullArticle(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	writer := env.token("田中", auth.RoleWriter)
 
@@ -410,6 +416,7 @@ func TestSyncPullArticle(t *testing.T) {
 // checkSyncCheckout は編集中の印を PC の識別子（client_id）で見分ける。同じ人・同じトークンでも別の PC なら断り、
 // 識別子を送らない古い PC は、印にも識別子が無いときだけ名前で見分ける。
 func TestCheckSyncCheckoutClientID(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	at := now.Add(-time.Minute)
 	mark := func(by, client string) *article.Article {
@@ -458,6 +465,7 @@ func TestCheckSyncCheckoutClientID(t *testing.T) {
 // 同じ人・同じトークンを2台の PC（client_id が違う）で同時に使っても、編集中の印はそれを付けた PC のものになり、
 // もう1台の PC からの提出・公開・予約・変更案の操作・印の外し・付け直しは、引き継ぐ（force）まで 409 で断る。
 func TestSyncCheckoutSameTokenTwoClients(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	tok := env.token("佐藤", auth.RoleEditor)
 	id := env.seedReview("記事", "two-pcs")
@@ -618,10 +626,11 @@ func setSyncWriteHook(t *testing.T, f func(id string)) {
 		syncBeforeArticleWrite = nil
 		f(id)
 	}
-	t.Cleanup(func() { syncBeforeArticleWrite = nil })
+	onCleanup(t, func() { syncBeforeArticleWrite = nil })
 }
 
 func TestSyncFetchPublishedAndPendingHasMore(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	writer := env.token("田中", auth.RoleWriter)
 	editor := env.token("佐藤", auth.RoleEditor)
@@ -708,6 +717,7 @@ func TestSyncFetchPublishedAndPendingHasMore(t *testing.T) {
 }
 
 func TestSyncWriterProposalOnLiveAndScheduled(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	writer := env.token("田中", auth.RoleWriter)
 	editor := env.token("佐藤", auth.RoleEditor)
@@ -835,6 +845,7 @@ func TestSyncWriterProposalOnLiveAndScheduled(t *testing.T) {
 }
 
 func TestSyncUnpublishAndUnscheduleGuards(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	sato := env.token("佐藤", auth.RoleEditor)
 	suzuki := env.token("鈴木", auth.RoleEditor)
@@ -977,6 +988,7 @@ func TestSyncBaseFingerprintAndLastEditedByStrictness(t *testing.T) {
 }
 
 func TestSyncPartialPreconditionsRequireBaseUpdatedAt(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	sato := env.token("佐藤", auth.RoleEditor)
 

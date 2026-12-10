@@ -77,7 +77,7 @@ func newSyncActionCounter(t *testing.T, handler http.Handler) *syncActionCounter
 		w.WriteHeader(rec.Code)
 		_, _ = w.Write(rec.Body.Bytes())
 	}))
-	t.Cleanup(c.srv.Close)
+	onCleanup(t, c.srv.Close)
 	return c
 }
 
@@ -162,6 +162,7 @@ func todayViews(t *testing.T, body string) string {
 // 出す（出どころの1行は「公開サーバーが数えた数字です」）。記事はスラッグで PC の記事と照合し（記事 ID は違う）、PC に
 // 無い記事は公開サーバーでのタイトルとパスで出す。
 func TestRemoteAnalyticsOnDesktopDashboard(t *testing.T) {
+	t.Parallel()
 	base := analyticsClockBase()
 	e := newAnalyticsRemoteEnv(t, func() time.Time { return base })
 	if e.remoteIDs["keion-live"] == e.localIDs["keion-live"] {
@@ -207,6 +208,7 @@ func TestRemoteAnalyticsOnDesktopDashboard(t *testing.T) {
 
 // 読んだ数字は 10 分覚え、そのあいだは公開サーバーに問い合わせない。接続先を変える（参加し直す）と覚えた数字は使わない。
 func TestRemoteAnalyticsCache(t *testing.T) {
+	t.Parallel()
 	now, advance := advancingClock(analyticsClockBase())
 	e := newAnalyticsRemoteEnv(t, now)
 	if got := todayViews(t, e.pc.get("/admin").Body); got != "50" {
@@ -278,6 +280,7 @@ func connectDesktopTo(t *testing.T, url string, role auth.Role) (*testEnv, *clie
 // 公開サーバーの SORUS の版が PC と違う（同期 API が version_mismatch で断る）ときは、無通知で切り替えず、両方の更新を
 // 案内する1行を出す（接続できない、とは言わない）。英語でも同じ。
 func TestRemoteAnalyticsVersionMismatch(t *testing.T) {
+	t.Parallel()
 	other := fakeSyncServer(t, func(string) (int, string) {
 		return http.StatusPreconditionFailed, `{"code":"version_mismatch","message":"版が違います"}`
 	})
@@ -301,6 +304,7 @@ func TestRemoteAnalyticsVersionMismatch(t *testing.T) {
 // 公開サーバーに接続できないときも、ダッシュボード・記事一覧は開け、理由を1行で出す。取得できなかったことは 2 分覚え、
 // そのあいだは画面を開くたびに公開サーバーを待たない。
 func TestRemoteAnalyticsUnreachable(t *testing.T) {
+	t.Parallel()
 	now, advance := advancingClock(analyticsClockBase())
 	down := fakeSyncServer(t, func(string) (int, string) { return http.StatusServiceUnavailable, `{"message":"maintenance"}` })
 	local, pc := connectDesktopTo(t, down.srv.URL, auth.RoleEditor)
@@ -337,6 +341,7 @@ func TestRemoteAnalyticsUnreachable(t *testing.T) {
 // ライターの招待では数字を読めないため、送らずに理由（編集者か管理者の招待が要る）を出す。公開サーバーが招待を認めない
 // （取り消し・別のサーバーの招待など）ときは、新しい招待コードを案内する。
 func TestRemoteAnalyticsInviteProblems(t *testing.T) {
+	t.Parallel()
 	base := analyticsClockBase()
 	e := newAnalyticsRemoteEnv(t, func() time.Time { return base })
 	e.connect(e.remote.token("pc-writer", auth.RoleWriter))
@@ -425,7 +430,7 @@ func TestRemoteAnalyticsNotAskedWhenCloudflareSucceeds(t *testing.T) {
 		case <-r.Context().Done():
 		}
 	}))
-	t.Cleanup(func() { close(release) }) // 中継を閉じる前に、待たせている要求を終わらせる
+	onCleanup(t, func() { close(release) }) // 中継を閉じる前に、待たせている要求を終わらせる
 	local, pc := connectDesktopTo(t, hung.srv.URL, auth.RoleEditor)
 	useFakeCloudflareAnalytics(t, local)
 	configureCloudflareAnalytics(t, local)
@@ -457,6 +462,7 @@ func TestRemoteAnalyticsNotAskedWhenCloudflareSucceeds(t *testing.T) {
 // 公開サーバーにだけある記事・ページは、パスがこの PC のトップのページ（/ や /en/）と同じでも、この PC の記事として
 // 出さない（編集ボタンを出さず、PC の記事の数字に足さない）。公開サーバーでのタイトルとパスで出す。
 func TestRemoteAnalyticsServerOnlyFrontPage(t *testing.T) {
+	t.Parallel()
 	base := analyticsClockBase()
 	e := newAnalyticsRemoteEnv(t, func() time.Time { return base })
 	ctx := t.Context()
@@ -489,6 +495,7 @@ func TestRemoteAnalyticsServerOnlyFrontPage(t *testing.T) {
 }
 
 func TestRemoteAnalyticsCacheAtMidnight(t *testing.T) {
+	t.Parallel()
 	today := time.Now().In(jst)
 	now, advance := advancingClock(time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst))
 	e := newAnalyticsRemoteEnv(t, now)
@@ -529,6 +536,7 @@ func withDayEndsIn(body, value string) string {
 // 合計（本日・昨日・期間・前の期間）と一覧、公開サーバーの日の残り（day_ends_in）があることを求める。違えば 0 と出さず、
 // 取得できなかったとして公開サーバーの SORUS の更新を勧める（数字として 10 分覚えない）。
 func TestRemoteAnalyticsResponseValidation(t *testing.T) {
+	t.Parallel()
 	valid1 := remoteReportJSON([]string{"2026-11-29"})
 	for _, tc := range []struct {
 		name, body string
@@ -612,6 +620,7 @@ func remoteDashboardReportJSON(now time.Time) string {
 // 勧める（PC の日付で区切って使うことはしない）。応答は正常な30日分と day_ends_in だけが違い、日数などで弾かれて通る
 // ことがない。数字としては覚えず、公開サーバーを更新すれば、失敗を覚える時間が過ぎてから同じ画面に数字が出る。
 func TestRemoteAnalyticsReplyWithoutDayEndsIn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, value string }{{"absent", ""}, {"null", "null"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			now, advance := advancingClock(analyticsClockBase())
@@ -658,6 +667,7 @@ func TestRemoteAnalyticsReplyWithoutDayEndsIn(t *testing.T) {
 // とき、公開サーバーの 23:59 と翌 0:01 は PC では同じ日）。公開サーバーは自分の日の残り（day_ends_in）を返し、PC は
 // 読んだ数字をそれより長く覚えない。
 func TestRemoteAnalyticsCacheAtServerMidnight(t *testing.T) {
+	t.Parallel()
 	today := time.Now().In(jst)
 	now, advance := advancingClock(time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, jst))
 	e := newAnalyticsRemoteEnv(t, now)
@@ -685,6 +695,7 @@ func TestRemoteAnalyticsCacheAtServerMidnight(t *testing.T) {
 // 時計が進んでいて PC ではもう翌日でも、公開サーバーがまだ前日の数字を返したら、公開サーバーの日が終わるまでしか使わない）。
 // 残りが長くても、覚えるのは最長 10 分。
 func TestRemoteAnalyticsCacheUsesServerDayEnd(t *testing.T) {
+	t.Parallel()
 	today := time.Now().In(jst)
 	base := time.Date(today.Year(), today.Month(), today.Day(), 12, 0, 0, 0, jst)
 	date := today.Format(time.DateOnly)
@@ -762,6 +773,7 @@ func TestRemoteAnalyticsCloudflareNoticeOnArticleScreens(t *testing.T) {
 // 決め、受け取った時点で過ぎていれば覚えない）。受け取った直後に開き直すと、新しい日の数字を取り直す。公開サーバーは
 // 残り秒数（切り捨て。1秒未満なら 0）を返す。
 func TestRemoteAnalyticsReplyHeldPastMidnight(t *testing.T) {
+	t.Parallel()
 	today := time.Now().In(jst)
 	at := func(sec, nsec int) time.Time {
 		return time.Date(today.Year(), today.Month(), today.Day(), 23, 59, sec, nsec, jst)
@@ -799,6 +811,7 @@ func TestRemoteAnalyticsReplyHeldPastMidnight(t *testing.T) {
 // 公開サーバーのサイトのタイムゾーンで、26時間の日（Antarctica/Troll）や午前0時が無い日（America/Santiago）でも、
 // 実際の公開サーバーの応答を PC が正しく読んで出し、同じ日のうちは 10 分覚える（長い日を拒まない・期限を過去にしない）。
 func TestRemoteAnalyticsUnusualServerDays(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   time.Time
@@ -832,6 +845,7 @@ func TestRemoteAnalyticsUnusualServerDays(t *testing.T) {
 // 覚えるのは、受け取った時点でまだ期限が来ていない結果だけ。同じ鍵に、後から始まった要求の結果がすでにあれば、先に始まった
 // 要求の結果で上書きしない（遅れて届いた古い返信が新しい日の数字を消さない）。
 func TestRememberRemoteAnalyticsKeepsNewerEntry(t *testing.T) {
+	t.Parallel()
 	var cache remoteAnalyticsCache
 	now := time.Unix(1_000, 0)
 	key, expired := "newer", "expired"

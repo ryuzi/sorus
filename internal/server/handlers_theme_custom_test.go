@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"sorus/internal/theme"
 )
@@ -159,6 +158,7 @@ func expectUnauthorized(t *testing.T, res *response) {
 }
 
 func TestCustomThemeAssetHandler(t *testing.T) {
+	t.Parallel()
 	var themeRoot string
 	env, themesDir := newCustomThemeEnv(t, func(dir string) {
 		themeRoot = writeTestTheme(t, dir, "acme", "アクメ")
@@ -252,7 +252,7 @@ func TestInstallThemeFromURL(t *testing.T) {
 		w.Header().Set("Content-Type", "application/zip")
 		w.Write(zipData)
 	}))
-	t.Cleanup(zipball.Close)
+	onCleanup(t, zipball.Close)
 
 	env, _ := newCustomThemeEnv(t, nil)
 	adm := env.loggedIn(admin)
@@ -287,7 +287,7 @@ func TestInstallThemeFromURL(t *testing.T) {
 				SourceURL: rawURL,
 			}, nil
 		}
-		t.Cleanup(func() { themeDownloadArchive = orig })
+		onCleanup(t, func() { themeDownloadArchive = orig })
 
 		res := adm.postForm("/admin/settings/theme/install-url", url.Values{"theme_url": {"  " + zipball.URL + "/fancy-main.zip "}})
 		expectThemeFlash(t, adm, res, "installed", "fancy", "テーマ「ファンシー」を取り込みました")
@@ -350,6 +350,7 @@ func TestInstallThemeFromURL(t *testing.T) {
 }
 
 func TestInstallThemeFromZip(t *testing.T) {
+	t.Parallel()
 	env, themesDir := newCustomThemeEnv(t, nil)
 	adm := env.loggedIn(admin)
 
@@ -422,6 +423,7 @@ func TestInstallThemeFromZip(t *testing.T) {
 }
 
 func TestUninstallCustomTheme(t *testing.T) {
+	t.Parallel()
 	env, themesDir := newCustomThemeEnv(t, func(dir string) {
 		writeTestTheme(t, dir, "acme", "アクメ")
 		writeTestTheme(t, dir, "beta", "ベータ")
@@ -486,6 +488,7 @@ func TestUninstallCustomTheme(t *testing.T) {
 
 // TestThemeFlashDoesNotReflectInput は ?theme_flash= の通知が、URL の文字列をそのまま画面に出さないことを確かめる。
 func TestThemeFlashDoesNotReflectInput(t *testing.T) {
+	t.Parallel()
 	env, _ := newCustomThemeEnv(t, nil)
 	adm := env.loggedIn(admin)
 	res := adm.get(themeSettingsPath + "?theme_flash=uninstalled&theme_id=" + url.QueryEscape("<b>悪意</b>"))
@@ -502,10 +505,10 @@ func TestThemeFlashDoesNotReflectInput(t *testing.T) {
 
 // テーマの切り替えと、適用中のテーマの更新は静的サイトへ自動で反映する。適用していないテーマの取り込みは反映しない。
 func TestThemeChangesReflectToStaticSite(t *testing.T) {
+	t.Parallel()
 	env, _ := newCustomThemeEnv(t, nil)
 	adm := env.loggedIn(admin)
-	const debounce = 20 * time.Millisecond
-	out := configureFolderReflect(t, env, debounce)
+	out := configureFolderReflect(t, env)
 	exportedCSS := func(t *testing.T) string {
 		t.Helper()
 		css, err := os.ReadFile(filepath.Join(out, "custom-themes", "paper", "theme.css"))
@@ -518,7 +521,7 @@ func TestThemeChangesReflectToStaticSite(t *testing.T) {
 	files := testThemeFiles("paper", "ペーパー")
 	files["theme.css"] = "body { color: #111111; }\n"
 	expectThemeFlash(t, adm, adm.postThemeZip("paper.zip", testThemeZip(t, "paper", files)), "installed", "paper", "")
-	expectNoReflect(t, env, "install of an inactive theme", debounce)
+	expectNoReflect(t, env, "install of an inactive theme")
 
 	expectRedirect(t, adm.postForm(themeSettingsPath, url.Values{"theme": {"paper"}}), themeSettingsPath)
 	if got := waitReflectDone(t, env.server); !got.OK {
@@ -543,6 +546,7 @@ func TestThemeChangesReflectToStaticSite(t *testing.T) {
 // TestInstallThemeRejectsBypassCSS は WHATWG URL パーサの挙動を突いた CSS 外部リソース読み込み（M-1）が
 // テーマ取り込み時に確実に拒絶されることを確かめる。
 func TestInstallThemeRejectsBypassCSS(t *testing.T) {
+	t.Parallel()
 	env, _ := newCustomThemeEnv(t, nil)
 	adm := env.loggedIn(admin)
 
@@ -571,6 +575,7 @@ func TestInstallThemeRejectsBypassCSS(t *testing.T) {
 // TestCustomThemeConcurrentOperations は複数のテーマ取り込み・削除・設定変更・閲覧が並行して走っても
 // データ破壊やパニックが発生せず、カタログが常に健全な状態を保つことを確かめる。
 func TestCustomThemeConcurrentOperations(t *testing.T) {
+	t.Parallel()
 	env, themesDir := newCustomThemeEnv(t, func(dir string) {
 		writeTestTheme(t, dir, "base-a", "ベースA")
 		writeTestTheme(t, dir, "base-b", "ベースB")
