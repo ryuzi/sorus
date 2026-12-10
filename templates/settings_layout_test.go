@@ -354,8 +354,12 @@ func TestAISettingsPerProvider(t *testing.T) {
 	expectAll(t, "settings_ai.html", ai,
 		`range $d.ProviderConfigs`,
 		`name="api_key_{{$key}}"`, `name="model_{{$key}}"`, `name="base_url_{{$key}}"`, `name="clear_key_{{$key}}"`,
-		`name="provider"`, `name="translation_provider"`, `data-ai-test="{{$key}}"`, `test_provider`,
+		`name="provider"`, `name="translation_provider"`, `data-ai-test="{{$key}}"`,
 	)
+	expectAll(t, "settings_ai.js", readTemplate(t, "..", "static", "js", "settings_ai.js"), `test_provider`)
+	// 環境変数の案内は、環境変数で設定しているときだけ出す（未設定のときに例外の案内を前面に出さない）。
+	expectAll(t, "settings_ai.html", ai, `{{if and (not $d.HasSaved) $d.EnvKeys}}`)
+	expectNone(t, "ai_modal.html", readTemplate(t, "admin", "partials", "ai_modal.html"), `AI_PROVIDER=`, `GEMINI_API_KEY=`)
 	expectNone(t, "settings_ai.html", ai, `name="api_key"`, `name="deepl_api_key"`, `HasSavedDeepLKey`)
 
 	modal := readTemplate(t, "admin", "partials", "ai_modal.html")
@@ -364,23 +368,27 @@ func TestAISettingsPerProvider(t *testing.T) {
 	expectAll(t, "editor.js", editor, `getElementById('ai-provider-select')`, `body.set('provider'`)
 }
 
-// MCP 連携では環境ごとの接続案内、トークン操作、外部のアプリ別手順へのリンクを表示する。
+// MCP 連携は「1. 使いたいアプリを選ぶ → 2. 接続する」の2ステップを前面に出し、API トークン・127.0.0.1 などの
+// 開発者向けの詳細は「PC のツール・CLI での接続」の折り畳みに収める。
 func TestMCPPageLayers(t *testing.T) {
 	mcp := readTemplate(t, "admin", "mcp_tokens.html")
 	expectAll(t, "mcp_tokens.html", mcp,
 		`id="mcp-intro"`, `id="mcp-connect-oauth"`, `id="mcp-connect-local"`,
 		`{{$.T "mcp_tokens_connect_to_the_desktop_app_local"}}`, `{{$.T "mcp_tokens_connect_via_the_web_or_a"}}`,
-		`{{$.T "mcp_tokens_connect_web_and_mobile_ai_apps"}}`,
-		`{{$.THtml "mcp_tokens_see_sorus_docs_for_setup_instructions" "https://sorus.app/ops-mcp"}}`,
-		`{{$.T "mcp_tokens_connecting_chatgpt_claude_gemini_perplexity_or"}}`,
+		// ステップ1: アプリのカード（ChatGPT・Claude・その他）、ステップ2: 接続URL。
+		`id="mcp-step-app"`, `{{template "mcp_step_badge" "1"}}`, `{{template "mcp_step_badge" "2"}}`, `id="mcp-link-other"`,
 		`href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer"`,
 		`href="https://claude.ai/" target="_blank" rel="noopener noreferrer"`,
 		`id="oauth-apps"`, `{{range $d.OAuthApps}}`, `{{.ClientName}}`, `action="/admin/settings/mcp/oauth/{{.ID}}/revoke"`,
-		`class="help-tip"`, `data-copy-target="#mcp-endpoint"`,
-		`<details id="mcp-local-settings"`, `<section id="new-token"`, `<dialog id="new-token-dialog"`, `<dialog id="remote-new-token"`,
+		`data-copy-target="#mcp-endpoint"`,
+		`<details id="mcp-local-settings"`, `{{define "mcp_advanced"}}`, `{{$.T "mcp_tokens_connect_from_pc_tools_or_the"}}`,
+		`<section id="new-token"`, `<dialog id="new-token-dialog"`, `<dialog id="remote-new-token"`,
 		`{{define "scripts"}}<script src="{{asset "js/mcp_tokens.js"}}"></script>`,
 	)
-	expectNone(t, "mcp_tokens.html", mcp, "開発者・エンジニア向け設定", "Settings for developers and engineers", "Skywork")
+	// 手順の長文・「?」ヘルプ・開発者向けの用語（OAuth 2.1 など）は前面に出さない。
+	expectNone(t, "mcp_tokens.html", mcp, "開発者・エンジニア向け設定", "Settings for developers and engineers", "Skywork", `class="help-tip"`,
+		`mcp_tokens_connect_web_and_mobile_ai_apps`, `mcp_tokens_connecting_chatgpt_claude_gemini_perplexity_or`,
+		`mcp_tokens_see_sorus_docs_for_setup_instructions`, `<ol `)
 	expectAll(t, "mcp_tokens.html", mcp,
 		`{{$.T "mcp_tokens_url_for_this_pc_only_local"}}`, `{{$.T "mcp_tokens_url_that_works_from_anywhere_public"}}`,
 		`id="mcp-endpoint-remote"`,
@@ -388,33 +396,22 @@ func TestMCPPageLayers(t *testing.T) {
 	// 画面の文言は辞書の値で確かめる（テンプレートには日本語・英語の文言を直接書かない）。
 	for lang, wants := range map[string]map[string]string{
 		"ja": {
-			"mcp_tokens_connect_to_the_desktop_app_local":               "アプリ版（ローカル）での接続",
-			"mcp_tokens_connect_via_the_web_or_a":                       "Web・公開サーバーでの接続",
-			"mcp_tokens_connect_web_and_mobile_ai_apps":                 "OAuth 2.1",
-			"mcp_tokens_connecting_chatgpt_claude_gemini_perplexity_or": "ChatGPT / Claude / Gemini / Perplexity",
-			"mcp_tokens_url_for_this_pc_only_local":                     "この PC 専用の接続URL（ローカル）",
-			"mcp_tokens_url_that_works_from_anywhere_public":            "どこからでも使える接続URL（公開サーバー）",
-			"mcp_tokens_see_sorus_docs_for_setup_instructions":          "SORUS Docs",
+			"mcp_tokens_connect_to_the_desktop_app_local":    "アプリ版（ローカル）での接続",
+			"mcp_tokens_connect_via_the_web_or_a":            "Web・公開サーバーでの接続",
+			"mcp_tokens_url_for_this_pc_only_local":          "この PC 専用の接続URL（ローカル）",
+			"mcp_tokens_url_that_works_from_anywhere_public": "どこからでも使える接続URL（公開サーバー）",
 		},
 		"en": {
-			"mcp_tokens_connect_to_the_desktop_app_local":               "Connect to the desktop app (local)",
-			"mcp_tokens_connect_via_the_web_or_a":                       "Connect via the web or a publish server",
-			"mcp_tokens_connect_web_and_mobile_ai_apps":                 "OAuth 2.1",
-			"mcp_tokens_connecting_chatgpt_claude_gemini_perplexity_or": "ChatGPT / Claude / Gemini / Perplexity",
-			"mcp_tokens_url_for_this_pc_only_local":                     "URL for this PC only (local)",
-			"mcp_tokens_url_that_works_from_anywhere_public":            "URL that works from anywhere (publish server)",
-			"mcp_tokens_see_sorus_docs_for_setup_instructions":          "SORUS Docs",
+			"mcp_tokens_connect_to_the_desktop_app_local":    "Connect to the desktop app (local)",
+			"mcp_tokens_connect_via_the_web_or_a":            "Connect via the web or a publish server",
+			"mcp_tokens_url_for_this_pc_only_local":          "URL for this PC only (local)",
+			"mcp_tokens_url_that_works_from_anywhere_public": "URL that works from anywhere (publish server)",
 		},
 	} {
 		for key, want := range wants {
 			if got := string(i18n.TranslateHTML(lang, key, "https://sorus.app/ops-mcp")); !strings.Contains(got, want) {
 				t.Errorf("%s %q = %q, want it to contain %q", lang, key, got, want)
 			}
-		}
-	}
-	for _, lang := range []string{"ja", "en"} {
-		if got := string(i18n.TranslateHTML(lang, "mcp_tokens_see_sorus_docs_for_setup_instructions", "https://sorus.app/ops-mcp")); !strings.Contains(got, `href="https://sorus.app/ops-mcp"`) {
-			t.Errorf("%s SORUS Docs link must point to https://sorus.app/ops-mcp: %q", lang, got)
 		}
 	}
 	expectNone(t, "mcp_tokens.html", mcp, `href="#mcp-developer"`, `id="mcp-setup"`, `id="snippet-codex"`, `data-mcp-url-switch`, "<script>", "onclick=")
@@ -445,8 +442,8 @@ var (
 func TestSettingsPagesUseHelpTips(t *testing.T) {
 	pages := []string{
 		"settings_general.html", "settings_ai.html", "settings_theme.html", "settings_structure.html", "settings_remote.html",
-		"settings_operations.html", "publish.html", "settings_backup.html", "settings_import.html", "settings_categories.html",
-		"users.html", "mcp_tokens.html", "settings_sites.html",
+		"settings_operations.html", "settings_backup.html", "settings_import.html", "settings_categories.html",
+		"users.html", "settings_sites.html",
 	}
 	for _, name := range pages {
 		content := readTemplate(t, "admin", name)
@@ -467,9 +464,8 @@ func TestSettingsPagesUseHelpTips(t *testing.T) {
 				t.Errorf("%s: popover must start hidden: %s", name, pop)
 			}
 		}
-		// 「?」の名前（$help）を、その画面で表示言語に合わせて用意している。
-		if !strings.Contains(content, `{{$help := "Show help"}}{{if $ja}}{{$help = "説明を表示"}}{{end}}`) &&
-			!strings.Contains(content, `{{$help := $.T "help_show"}}`) {
+		// 「?」の名前（$help）を、その画面で辞書から用意している。
+		if !strings.Contains(content, `{{$help := $.T "help_show"}}`) {
 			t.Errorf("%s does not prepare the language-aware $help name", name)
 		}
 	}
@@ -478,13 +474,17 @@ func TestSettingsPagesUseHelpTips(t *testing.T) {
 	for name, unwanted := range map[string][]string{
 		"settings_general.html":    {`<p class="text-xs text-neutral-500">`, `<p class="mt-1 text-xs text-neutral-500">`},
 		"settings_ai.html":         {`<p class="mt-0.5 text-xs text-neutral-500">`, `<p class="text-xs text-neutral-500 mb-1.5">`},
-		"publish.html":             {`<p class="mt-1 text-xs text-neutral-500">{{if $ja}}`, `<p class="mt-1 pl-6 text-xs text-neutral-500">`},
 		"settings_remote.html":     {"<p class=\"text-xs text-neutral-500\">\n"},
 		"settings_operations.html": {`id="remote-site-access-cache-note"`, `id="remote-maintenance-cache-note"`},
 		"settings_import.html":     {`id="import-how-title"`},
 		"mcp_tokens.html":          {`border-amber-200 bg-amber-50`},
 	} {
 		expectNone(t, name, readTemplate(t, "admin", name), unwanted...)
+	}
+
+	// 初心者向けの画面は「?」で説明せず、段階化・選択肢の絞り込みで迷わせない。公開先と AI/MCP 連携には「?」を置かない。
+	for _, name := range []string{"publish.html", "mcp_tokens.html"} {
+		expectNone(t, name, readTemplate(t, "admin", name), `class="help-tip"`, `help-tip-btn`)
 	}
 }
 
@@ -495,10 +495,10 @@ func TestMultilingualToggleUI(t *testing.T) {
 	expectAll(t, "settings_general.html", general,
 		`name="multilingual_enabled" value="1" {{if $.MultilingualEnabled}}checked{{end}}`,
 		`<div id="site-name-en-field"{{if not $.MultilingualEnabled}} hidden{{end}}>`,
-		"enField.hidden = !multi.checked",
 		// 公開サイトの多言語対応と管理画面の表示言語は別の設定であることを、ラベルと「?」で伝える（admin_ux_and_desktop_polish_spec.md §1-3）。
 		`{{$.T "settings_general_multilingual_public_site_use_english_pages"}}`, `{{$.T "settings_general_this_does_not_change_the_language"}}`,
 	)
+	expectAll(t, "settings_general.js", readTemplate(t, "..", "static", "js", "settings_general.js"), "enField.hidden = !multi.checked")
 	for lang, wants := range map[string][]string{
 		"ja": {"公開サイトの多言語対応（英語ページ /en/ を使う）", "右上のアカウントメニュー"},
 		"en": {"Multilingual public site (use English pages at /en/)", "account menu in the top right"},
@@ -633,4 +633,129 @@ func TestSettingsStructureSectionEditorConventions(t *testing.T) {
 		`>Link URL`,
 		`>Link label`,
 	)
+}
+
+// 上部メニューに「公開」を置き、公開先の画面にいる間はそこを現在地にする（設定は現在地にしない）。
+func TestTopNavHasPublishItem(t *testing.T) {
+	layout := readTemplate(t, "admin", "layout.html")
+	expectAll(t, "layout.html", layout,
+		`href="/admin/publish" id="nav-publish"`, `{{$.T "btn_publish"}}`,
+		`{{$atPublish := .AtPath "/admin/publish" "/admin/settings/remote"}}`,
+		`{{if and (eq $section "settings") (not $atPublish)}} aria-current="page"{{end}}`,
+	)
+	if strings.Index(layout, `id="nav-media"`) > strings.Index(layout, `id="nav-publish"`) || strings.Index(layout, `id="nav-publish"`) > strings.Index(layout, `id="nav-settings"`) {
+		t.Errorf("the publish item must sit between media and settings in the top menu")
+	}
+}
+
+// 公開先は、はじめは「まだ決まっていません」「フォルダに書き出す」「レンタルサーバー」の3択のカードにする。S3・Cloudflare・GitHub・Netlify は
+// 「上級者向け」の折り畳みの中に置き、フォルダに書き出すときは公開サイトの URL をその場で必須にする。
+func TestPublishPageIsStaged(t *testing.T) {
+	publish := readTemplate(t, "admin", "publish.html")
+	expectAll(t, "publish.html", publish,
+		`{{template "publish_kind_cards" $}}`, `{{define "publish_kind_cards"}}`, `id="publish-more-kinds"`,
+		`value="folder"`, `value="server"`, `{{$.T "publish_method_none"}}`,
+		`data-publish-actions`, `data-required-when-visible`,
+	)
+	cards := publish[strings.Index(publish, `{{define "publish_kind_cards"}}`):]
+	cards = cards[:strings.Index(cards, `{{define "scripts"}}`)]
+	more := cards[strings.Index(cards, `id="publish-more-kinds"`):]
+	front := cards[:strings.Index(cards, `id="publish-more-kinds"`)]
+	for _, kind := range []string{"s3", "cloudflare_workers", "cloudflare", "github", "netlify"} {
+		if !strings.Contains(more, `value="`+kind+`"`) {
+			t.Errorf("%q must be inside the collapsed advanced list", kind)
+		}
+		if strings.Contains(front, `value="`+kind+`"`) {
+			t.Errorf("%q must not be among the first-level cards", kind)
+		}
+	}
+	// 他社サービスの画面の手順を文章で案内しない（画面が変わると古くなる）。
+	expectNone(t, "publish.html", publish, "publish_page_log_in_to_cloudflare_and_open", "publish_page_open_workers_pages_in_the_left",
+		"publish_page_open_the_profile_icon_top_right", "publish_netlify_step1", `publish-hints`)
+	js := readTemplate(t, "..", "static", "js", "reflect.js")
+	expectAll(t, "reflect.js", js, "data-required-when-visible", "data-publish-actions", "input.required = !p.hidden")
+}
+
+// はじめにの画面は、たたき台を見本つきのカード（4択）にし、導入文の数と見出しの項目数をずらさない。
+func TestSetupStarterCards(t *testing.T) {
+	setup := readTemplate(t, "admin", "setup.html")
+	for _, v := range []string{"blog", "docs", "site", "empty"} {
+		expectAll(t, "setup.html", setup, `name="site_starter" value="`+v+`"`)
+	}
+	expectAll(t, "setup.html", setup, "has-[:checked]", "<svg", `{{.T "setup_starter_blog"}}`, `{{.T "setup_starter_empty"}}`,
+		`<script src="{{asset "js/setup_restore.js"}}"></script>`)
+	expectNone(t, "setup.html", setup, `setup_decide_two_things_to_get`, `setup_you_can_change_it_later`, "<script>", "XMLHttpRequest")
+	expectAll(t, "setup_restore.js", readTemplate(t, "..", "static", "js", "setup_restore.js"), "sorus.postJSON", "window.sorusT")
+}
+
+// ダッシュボードは CSS の :has() で後から隠さず、テンプレートの条件で出し分ける。記事の無い管理者にはアクセス解析を畳む。
+func TestDashboardUsesTemplateConditions(t *testing.T) {
+	dash := readTemplate(t, "admin", "dashboard.html")
+	expectNone(t, "dashboard.html", dash, ":has(", "<style>")
+	expectAll(t, "dashboard.html", dash,
+		`{{if or $d.Drafts $d.Reviews $d.Scheduled $d.Proposals.Total $d.PublishAttention $d.BackupAttention}}`,
+		`{{$quiet := and $d.Onboarding.Show (not $d.Onboarding.Wrote)}}`, `id="analytics-quiet"`)
+	remote := readTemplate(t, "admin", "partials", "remote_sync_modal.html")
+	expectAll(t, "remote_sync_modal.html", remote, `data-remote-pending hidden`)
+	expectAll(t, "remote_sync.js", readTemplate(t, "..", "static", "js", "remote_sync.js"), "panel.hidden = !articles.length && !scheduled.length")
+}
+
+// 設定の入口に常に空の「上級者向け」の枠を置かない。T3 で廃止した予約メモ（schedule note）の死んだフックも残さない。
+func TestNoDeadHooks(t *testing.T) {
+	expectNone(t, "settings_hub.html", readTemplate(t, "admin", "settings_hub.html"), "Advanced", "settings_hub_advanced")
+	expectNone(t, "remote_sync_modal.html", readTemplate(t, "admin", "partials", "remote_sync_modal.html"), "data-remote-schedule-note")
+	expectNone(t, "remote_sync.js", readTemplate(t, "..", "static", "js", "remote_sync.js"), "scheduleNote", "schedule-note", "schedule.note")
+}
+
+// 記事の編集画面は、保存（副）と主ボタンの2つに絞る。インラインの <script> を持たず、通信は sorus.postJSON、文言は window.sorusT で引く。
+func TestArticleEditUsesExternalScripts(t *testing.T) {
+	edit := readTemplate(t, "admin", "article_edit.html")
+	expectNone(t, "article_edit.html", edit, "<script>", "XMLHttpRequest", "fetch(", "⟦T⟧", `{{$.T "btn_save_draft"}}`, `id="keep-schedule-button"`,
+		`writer_published_save_local`, `article_edit_publishes_on_this_pc_and_also`)
+	expectAll(t, "article_edit.html", edit, `js/editor_schedule.js`, `js/editor_translate.js`, `{{$.T "category_save_action"}}`,
+		`id="revert-button"`, `id="withdraw-button"`)
+	// 何も失わない操作（変更案の破棄）には確認を付けない。
+	expectNone(t, "article_edit.html", edit, `data-confirm="{{$.T "article_edit_discard_this_proposal_the_article_will"}}"`)
+	// 画面ごとに状態名で変わっていた保存ボタンの名前は1つにする。
+	if n := strings.Count(edit, `id="save-button"`); n != 2 {
+		t.Errorf("article_edit.html has %d save buttons, want 2 (published without publish rights, and the other states)", n)
+	}
+
+	translate := readTemplate(t, "..", "static", "js", "editor_translate.js")
+	expectAll(t, "editor_translate.js", translate, "sorus.postJSON('/admin/articles/translate'", "window.sorusT", "signal: abort.signal")
+	expectNone(t, "editor_translate.js", translate, "fetch(", "XMLHttpRequest")
+	common := readTemplate(t, "..", "static", "js", "sorus_common.js")
+	expectAll(t, "sorus_common.js", common, "isPlainObject(body)", "'Content-Type'", "signal: opts && opts.signal")
+}
+
+// 端末へ退避する記事の入力には、アイキャッチ画像・親ページ・並び順も含める（復元しても残りの項目が戻る）。
+func TestOfflineDraftKeepsAllFields(t *testing.T) {
+	js := readTemplate(t, "..", "static", "js", "offline_draft.js")
+	expectAll(t, "offline_draft.js", js, `'featured_image_url', 'parent_id', 'sort_order'`, "cms:set-featured-image")
+	edit := readTemplate(t, "admin", "article_edit.html")
+	expectAll(t, "article_edit.html", edit, `data-label-featured-image-url=`, `data-label-parent-id=`, `data-label-sort-order=`)
+}
+
+// 管理画面のテンプレートに、スクリプト本体を直書きしない（共通の layout.html の小さな部品を除く）。画面ごとのスクリプトは static/js へ置く。
+func TestAdminTemplatesHaveNoInlineScripts(t *testing.T) {
+	var files []string
+	err := filepath.WalkDir("admin", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".html") {
+			files = append(files, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inline := regexp.MustCompile(`<script>`)
+	for _, f := range files {
+		switch filepath.ToSlash(f) {
+		case "admin/layout.html", "admin/partials/js_i18n.html": // 全画面で共通の小さな部品と、辞書の埋め込み。
+			continue
+		}
+		if inline.MatchString(readTemplate(t, f)) {
+			t.Errorf("%s has an inline <script>; move it to static/js and use window.sorusT / sorus.postJSON", f)
+		}
+	}
 }

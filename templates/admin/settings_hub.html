@@ -12,13 +12,6 @@
       <ul id="settings-hub" class="grid gap-3 sm:grid-cols-2">
         {{range $d.Cards}}<li>{{template "settings_hub_card" .}}</li>{{end}}
       </ul>
-
-      {{with $d.Advanced}}
-      <h2 id="settings-hub-advanced" class="mb-2 mt-8 text-xs font-semibold text-neutral-500">{{$.T "settings_hub_advanced"}}</h2>
-      <ul class="grid gap-3 sm:grid-cols-2" aria-labelledby="settings-hub-advanced">
-        {{range .}}<li>{{template "settings_hub_card" .}}</li>{{end}}
-      </ul>
-      {{end}}
     </div>
   </div>
 </div>

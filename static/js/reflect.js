@@ -174,7 +174,11 @@
     var checked = document.querySelector('input[name="kind"]:checked');
     document.querySelectorAll('[data-kind-panel]').forEach(function (p) {
       p.hidden = !checked || p.getAttribute('data-kind-panel') !== checked.value;
+      // 見えている方式の「必須」の欄だけを必須にする（隠れた欄が保存を止めないように）。
+      p.querySelectorAll('[data-required-when-visible]').forEach(function (input) { input.required = !p.hidden; });
     });
+    // 「まだ決まっていません」を選んでいるあいだは、保存・接続テストの行を出さない。
+    document.querySelectorAll('[data-publish-actions]').forEach(function (row) { row.hidden = !checked || !checked.value; });
   }
 
   function syncProtocol() {
