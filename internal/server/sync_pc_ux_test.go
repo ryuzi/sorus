@@ -42,6 +42,7 @@ func sameInstant(a *time.Time, b time.Time) bool {
 // 公開サーバーの作成中の下書きは、この PC に下書きのまま取り込み、公開サーバーに「編集中」の印を付け、
 // 取り込んだ版の更新日時を残す。ほかの人が編集中なら 409（引き継ぐ案内）で、force=1 なら引き継ぐ。
 func TestRemoteImportDraftChecksOut(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	id := seedArticle(t, e.remote.db, article.Article{Title: "書きかけ", Slug: "wip", ContentMarkdown: "途中まで",
@@ -49,7 +50,7 @@ func TestRemoteImportDraftChecksOut(t *testing.T) {
 	remoteUpdated := e.remote.getArticle(id).UpdatedAt
 
 	// ほかの人が PC で編集中なら、何も取り込まずに 409 で引き継ぐかを尋ねる。
-	if err := e.remote.server.articles.SetCheckout(t.Context(), id, "鈴木", "", time.Now()); err != nil {
+	if err := e.remote.server.articles.SetCheckout(t.Context(), id, "鈴木", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	res := ed.postJSON("/admin/remote/pending/"+id+"/import", nil, nil)
@@ -92,6 +93,7 @@ func TestRemoteImportDraftChecksOut(t *testing.T) {
 // その後に公開サーバーで変わっていれば差分付きの 409 を返す。差分を見て上書きを選ぶ（base_updated_at に公開サーバーの
 // 今の更新日時を付ける）と提出できる。続けて提出しても食い違いにならない。
 func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	seedArticle(t, e.remote.db, article.Article{Title: "先にある記事", Slug: "exhibit", ContentMarkdown: "x", Status: article.StatusPublished})
 	c := e.local.loggedIn(studentA)
@@ -183,6 +185,7 @@ func TestRemoteSubmitSlugAdoptionAndConflict(t *testing.T) {
 // 承認（公開）も、取り込んだ後に公開サーバーで変わっていれば差分付きの 409 を返す。「サーバー版を取り込む」
 // （pull-latest）で公開サーバーの今の内容をこの PC に取り込むと、そのまま承認できる。
 func TestRemotePublishConflictAndPullLatest(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	id := e.remote.seedReview("届いた記事", "arrived")
@@ -225,6 +228,7 @@ func TestRemotePublishConflictAndPullLatest(t *testing.T) {
 
 // 予約も同じく、取り込んだ後に公開サーバーで変わっていれば 409 にし、上書きを選べば予約できる。
 func TestRemoteScheduleConflict(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	id := e.remote.seedReview("予約する記事", "to-schedule")
@@ -248,6 +252,7 @@ func TestRemoteScheduleConflict(t *testing.T) {
 // 新しい案に置き換わっていれば今の案の差分の画面へ戻す。反映すると公開サーバーとこの PC の記事の両方に写し、この PC には
 // 反映した後の版を残す（その後の提出は食い違いにならない）。
 func TestRemoteResolveProposal(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	id := seedArticle(t, e.remote.db, article.Article{Title: "元の題", Slug: "orig", ContentMarkdown: "一\n二\n三",
@@ -302,6 +307,7 @@ func TestRemoteResolveProposal(t *testing.T) {
 
 // 「届いた原稿」は校閲待ちと作成中の下書きを分けて並べ、状態を短いピルで、操作を短いボタンで示す。
 func TestManuscriptInboxDraftsAndPills(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	review := e.remote.seedReview("校閲してほしい記事", "please-review")
@@ -309,7 +315,7 @@ func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 		Status: article.StatusDraft, AuthorID: studentA.ID})
 	taken := seedArticle(t, e.remote.db, article.Article{Title: "鈴木さんの下書き", Slug: "suzuki-draft", ContentMarkdown: "途中",
 		Status: article.StatusDraft, AuthorID: studentA.ID})
-	if err := e.remote.server.articles.SetCheckout(t.Context(), taken, "鈴木", "", time.Now()); err != nil {
+	if err := e.remote.server.articles.SetCheckout(t.Context(), taken, "鈴木", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -340,6 +346,7 @@ func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 
 // 記事の編集画面は、提出の食い違い（409）で開く違いの画面（編集者の送り直しと同じ部品）を持ち、スクリプトがそれを動かす。
 func TestRemoteSubmitConflictDialogMarkup(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	c := e.local.loggedIn(studentA)
 	id := c.createArticle("差分の画面", "")
@@ -360,6 +367,7 @@ func TestRemoteSubmitConflictDialogMarkup(t *testing.T) {
 // 項目として並べる。この PC がカテゴリーだけを変え、公開サーバーで抜粋だけの案を反映したときは、タイトル・本文は同じ
 // （text_changed が false）で、抜粋とカテゴリーが違う項目として出る。
 func TestRemoteConflictListsOtherFields(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	const id = "live-1"
@@ -407,6 +415,7 @@ func itemHTML(t *testing.T, body, id string) string {
 // この PC に取り込める。記事1件の取得（pull_article）で読み、状態（校閲待ち）・スラッグ・更新日時を写す。編集者だけの
 // 「編集中」の印は付けない。取り込んだ後の提出は食い違いにならない。公開中の記事は取り込まない。
 func TestRemotePullLatestByWriter(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	c := e.local.loggedIn(studentA)
 	id := c.createArticle("書き手の記事", "")
@@ -462,6 +471,7 @@ func TestRemotePullLatestByWriter(t *testing.T) {
 // サイト共通の接続が編集者の招待でも、この PC に書き手としてログインした人は、公開中・予約中の記事をこの PC に取り込めない
 // （公開・予約の内容でこの PC の公開中の記事を置き換えない）。編集者なら取り込める。
 func TestRemotePullLatestPublishedNeedsLocalEditor(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	writer := e.local.loggedIn(studentA)
 	const id = "live-1"
@@ -479,6 +489,7 @@ func TestRemotePullLatestPublishedNeedsLocalEditor(t *testing.T) {
 
 // 直接公開（publish_article）で公開サーバーがスラッグを付け直したら、この PC の記事もそれに合わせる。
 func TestRemoteSendArticleAdoptsSlug(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	seedArticle(t, e.remote.db, article.Article{Title: "先にある記事", Slug: "taken", ContentMarkdown: "x", Status: article.StatusPublished})
 	ed := e.local.loggedIn(chief)
@@ -504,6 +515,7 @@ func TestRemoteSendArticleAdoptsSlug(t *testing.T) {
 // スクリプトは、ほかの人が編集中の記事の引き継ぎ（force=1）と、公開・予約の食い違いの扱いを持つ。食い違いの画面の
 // 日時は管理画面と同じ形（YYYY/MM/DD HH:MM）にする。
 func TestRemoteScriptsTakeoverAndConflict(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	js := ed.get("/static/js/remote_sync.js").Body
@@ -518,6 +530,7 @@ func TestRemoteScriptsTakeoverAndConflict(t *testing.T) {
 
 // remoteClientID は PC ごとに一度だけ 16バイトの乱数（32桁の16進数）を作って settings に保存し、以後は同じ値を返す。
 func TestRemoteClientIDIsPersistentPerPC(t *testing.T) {
+	t.Parallel()
 	a := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	b := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	idA := a.server.remoteClientID(t.Context())
@@ -539,6 +552,7 @@ func TestRemoteClientIDIsPersistentPerPC(t *testing.T) {
 // 取り込んだ PC には「この PC で編集中」、もう1台には「別PCで編集中」と「引き継ぐ」を出し、もう1台からの取り込みは
 // 引き継ぐ（force=1）まで 409 で断る。引き継いだ後は、元の PC からの提出が断られる。
 func TestManuscriptInboxSameTokenTwoPCs(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	pcB := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	if err := pcB.server.saveRemoteConfig(e.local.server.loadRemoteConfig()); err != nil {
@@ -608,6 +622,7 @@ func TestManuscriptInboxSameTokenTwoPCs(t *testing.T) {
 }
 
 func TestRemotePublishedListImportAndWriterProposalE2E(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
 	writerClient := e.local.loggedIn(studentA)
 
@@ -724,6 +739,7 @@ func TestRemotePublishedListImportAndWriterProposalE2E(t *testing.T) {
 }
 
 func TestRemoteReleaseCheckoutEndpoint(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	wr := e.local.loggedIn(studentA)
@@ -760,6 +776,7 @@ func TestRemoteReleaseCheckoutEndpoint(t *testing.T) {
 }
 
 func TestRemotePublishAcceptsBaseUpdatedAt(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	id := e.remote.seedReview("承認競合テスト", "approve-base")

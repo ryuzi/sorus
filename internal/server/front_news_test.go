@@ -12,6 +12,7 @@ import (
 )
 
 func TestShowFrontNews(t *testing.T) {
+	t.Parallel()
 	news := []publicArticle{{Title: "お知らせ"}}
 	for _, c := range []struct {
 		name string
@@ -35,6 +36,7 @@ func TestShowFrontNews(t *testing.T) {
 // トップに固定ページを出すドキュメントサイト（記事が無い）では、メニューに記事の一覧が無ければ空の「新着記事」の欄を出さない。
 // メニューに記事の一覧を足したとき・記事を公開したときは、今までどおり出す。
 func TestFrontNewsHiddenOnSitesWithoutArticles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL, SiteName: "ドキュメント"}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedPage(t, db, article.Article{Title: "はじめに", Slug: "intro", ContentMarkdown: "製品の使い方。",

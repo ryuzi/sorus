@@ -1050,7 +1050,7 @@
     form.dataset.readOnly = 'false';
     form.querySelectorAll('input[readonly], textarea[readonly]').forEach(function (el) { el.removeAttribute('readonly'); });
     form.querySelectorAll('select:disabled').forEach(function (el) { el.disabled = false; });
-    ['save-button', 'publish-button', 'withdraw-button', 'keep-schedule-button', 'schedule-button', 'unpublish-button'].forEach(function (id) {
+    ['save-button', 'publish-button', 'withdraw-button', 'revert-button', 'schedule-button', 'unpublish-button'].forEach(function (id) {
       var b = document.getElementById(id);
       if (b) b.disabled = false;
     });
@@ -1061,7 +1061,7 @@
   }
   if (takeoverButton && articleId) {
     takeoverButton.addEventListener('click', function () {
-      window.sorusConfirm({ message: takeoverButton.getAttribute('data-confirm-message') }).then(function (ok) {
+      window.sorusConfirmFor(takeoverButton).then(function (ok) {
         if (!ok || takeoverButton.disabled) return;
         takeoverButton.disabled = true;
         quietSave({ force: '1' }).then(function (saved) {

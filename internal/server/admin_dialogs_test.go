@@ -29,6 +29,7 @@ func nativeDialogLines(name, src string) []string {
 }
 
 func TestNativeDialogPattern(t *testing.T) {
+	t.Parallel()
 	for _, src := range []string{
 		`if (!window.confirm(msg)) return;`,
 		`onsubmit="return confirm('削除しますか？')"`,
@@ -60,6 +61,7 @@ func TestNativeDialogPattern(t *testing.T) {
 // #confirm-modal と static/js/admin.js の window.sorusConfirm・window.sorusPrompt）で確かめる。
 // 管理画面のテンプレート・管理画面の JavaScript・Go の中に埋め込んだ JavaScript（internal/server の非テストの .go）を調べる。
 func TestAdminNoNativeDialogs(t *testing.T) {
+	t.Parallel()
 	var found []string
 	scanFS := func(fsys fs.FS, root, ext string) {
 		t.Helper()
@@ -112,6 +114,7 @@ func TestAdminNoNativeDialogs(t *testing.T) {
 
 // 確認は data-confirm（admin.js が共通の確認モーダルで確かめる）の1本にし、管理画面の独自の <dialog> も ai-modal の見た目に揃える。
 func TestAdminDialogsUseSharedModal(t *testing.T) {
+	t.Parallel()
 	dialogTag := regexp.MustCompile(`<dialog\b[^>]*>`)
 	err := fs.WalkDir(templates.FS, "admin", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".html") {
@@ -165,6 +168,7 @@ func TestAdminDialogsUseSharedModal(t *testing.T) {
 
 // 削除などの確認は、描いた画面でも data-confirm で共通の確認モーダルに任せ、ブラウザ標準のダイアログを使わない。
 func TestAdminConfirmFormsRender(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{ThemesDir: t.TempDir()})
 	adm := env.loggedIn(admin)
 

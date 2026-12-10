@@ -9,6 +9,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"sorus/internal/article"
+	"sorus/internal/database"
 )
 
 // 予約だった記事の集合。予約投稿（状態が公開で公開日時が未来の記事）として保存した記事の ID と、予約した公開日時を
@@ -179,15 +180,11 @@ func updateScheduled(ctx context.Context, db *sqlx.DB, fn func(conn *sqlx.Conn, 
 		return fmt.Errorf("scheduler: scheduled articles: acquire conn: %w", err)
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	tx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
 		return fmt.Errorf("scheduler: scheduled articles: begin: %w", err)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-		}
-	}()
+	defer tx.Rollback()
 	set, created, err := loadScheduled(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("scheduler: scheduled articles: %w", err)
@@ -201,10 +198,9 @@ func updateScheduled(ctx context.Context, db *sqlx.DB, fn func(conn *sqlx.Conn, 
 			return fmt.Errorf("scheduler: scheduled articles: %w", err)
 		}
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("scheduler: scheduled articles: commit: %w", err)
 	}
-	committed = true
 	return nil
 }
 

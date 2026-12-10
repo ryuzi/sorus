@@ -21,6 +21,7 @@ import (
 	"sorus/internal/ai"
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/database"
 	"sorus/internal/i18n"
 	"sorus/internal/lock"
 	"sorus/internal/markdown"
@@ -241,33 +242,27 @@ func listOrder(status article.Status, sort string) string {
 // setRowDates は各行の「日付」の列の文を、画面の言語 lang（"en" なら英語）で入れる。日時はサイトのタイムゾーン loc
 // （Server.timeLocation。予約の入力欄と同じ）で出す。
 func setRowDates(rows []articleRow, lang string, loc *time.Location) {
-	en := lang == "en"
-	label := func(ja, enLabel string) string {
-		if en {
-			return enLabel
-		}
-		return ja
-	}
+	label := func(key string) string { return i18n.Translate(lang, key) }
 	for i := range rows {
 		r := &rows[i]
 		r.DatePrimary, r.DateNote = "", ""
 		switch r.Status {
 		case article.StatusPublished, article.StatusScheduled:
 			if r.PublishedAt == nil || r.PublishedAt.IsZero() {
-				r.DatePrimary = label("更新 ", "Updated ") + r.UpdatedAt.In(loc).Format(displayTimeLayout)
+				r.DatePrimary = label("article_list_updated") + r.UpdatedAt.In(loc).Format(displayTimeLayout)
 				continue
 			}
 			if r.Status == article.StatusScheduled {
-				r.DatePrimary = label("公開予定 ", "Scheduled ") + r.PublishedAt.In(loc).Format(displayTimeLayout)
+				r.DatePrimary = label("article_list_scheduled") + r.PublishedAt.In(loc).Format(displayTimeLayout)
 				continue
 			}
-			r.DatePrimary = label("公開 ", "Published ") + r.PublishedAt.In(loc).Format(displayTimeLayout)
+			r.DatePrimary = label("article_list_published") + r.PublishedAt.In(loc).Format(displayTimeLayout)
 			if r.UpdatedAt.Sub(*r.PublishedAt) > 24*time.Hour {
-				r.DateNote = label("更新 ", "Updated ") + r.UpdatedAt.In(loc).Format("2006/01/02")
+				r.DateNote = label("article_list_updated") + r.UpdatedAt.In(loc).Format("2006/01/02")
 			}
 		default:
 			if !r.UpdatedAt.IsZero() {
-				r.DatePrimary = label("更新 ", "Updated ") + r.UpdatedAt.In(loc).Format(displayTimeLayout)
+				r.DatePrimary = label("article_list_updated") + r.UpdatedAt.In(loc).Format(displayTimeLayout)
 			}
 		}
 	}
@@ -453,7 +448,8 @@ func writerRevision(user *auth.User, st article.Status, rs remoteSyncView, readO
 }
 
 // remoteSubmitButton は partials/remote_sync_modal.html の "remote_sync_submit_button"・"remote_resend_box"・
-// "remote_conflict_dialog" に渡すデータ。ArticleID が空（保存前の新しい記事）のときはボタンを出さない。
+// "remote_conflict_dialog" に渡すデータ。ArticleID が空（保存前の新しい記事）のときは、提出ボタンを「保存して提出」
+// （下書きとして保存してから提出する）にし、再送の欄と競合のダイアログは出さない。
 type remoteSubmitButton struct {
 	ArticleID string
 	// Translator は管理画面の表示言語（Lang）と {{.T}}・{{.THtml}}。
@@ -802,7 +798,7 @@ func (s *Server) handleArticleCreate(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, articleEditRedirect(a.ID, flash, token))
 }
 
-// requireArticleAccess は記事の変更・編集権限を確かめる。編集長・管理者は全員の記事を操作でき、
+// requireArticleAccess は記事の変更・編集権限を確かめる。編集者・管理者は全員の記事を操作でき、
 // 執筆者は自分の下書き・校閲待ちのみ操作可能。公開中・予約中の記事は GET の編集画面のみ閲覧専用で許可し、
 // 更新系の操作は 403 で拒否する（作成者本人でも、公開の権限が無ければ読者に見える記事を直接書き換えない。
 // 校閲を経ない内容が公開記事に入らないようにするため）。
@@ -814,10 +810,10 @@ func requireArticleAccess(user *auth.User, a *article.Article, allowPublishedRea
 		if allowPublishedReadOnly {
 			return nil
 		}
-		return echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事を変更できるのは編集長・管理者だけです")
+		return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("article_err_edit_published_only"))
 	}
 	if a.AuthorID != user.ID {
-		return echo.NewHTTPError(http.StatusForbidden, "他の執筆者の記事を編集・操作する権限がありません")
+		return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("article_err_edit_other_writer"))
 	}
 	return nil
 }
@@ -840,8 +836,21 @@ func (s *Server) checkoutView(a *article.Article) (checkedOut bool, by, at strin
 	return true, a.CheckedOutBy, at
 }
 
-func checkedOutErrorMessage(by, op string) string {
-	return by + "さんがPCアプリで編集中のため" + op + "できません"
+func checkedOutErrorMessage(by, op string) *localizedError {
+	key := "article_err_checked_out_save"
+	switch op {
+	case "削除":
+		key = "article_err_checked_out_delete"
+	case "復元":
+		key = "article_err_checked_out_restore"
+	case "校閲申請":
+		key = "article_err_checked_out_submit"
+	case "差し戻し":
+		key = "article_err_checked_out_reject"
+	case "承認":
+		key = "article_err_checked_out_approve"
+	}
+	return newLocalizedError(key, by)
 }
 
 // baseVersionMatches は、送られた base_version（編集画面を開いたときの記事の版）が保存済みの記事 a の版と同じかを返す。
@@ -910,15 +919,11 @@ func (s *Server) softDeleteIfUnchanged(ctx context.Context, read *article.Articl
 		return fmt.Errorf("server: soft delete: acquire conn: %w", err)
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	tx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
 		return fmt.Errorf("server: soft delete: begin: %w", err)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-		}
-	}()
+	defer tx.Rollback()
 	cur, err := article.GetByIDIn(ctx, conn, read.ID)
 	if errors.Is(err, article.ErrNotFound) {
 		return article.ErrChanged
@@ -940,18 +945,18 @@ func (s *Server) softDeleteIfUnchanged(ctx context.Context, read *article.Articl
 		WHERE id = ?`, article.StatusDeleted, now, now, read.ID); err != nil {
 		return fmt.Errorf("server: soft delete: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("server: soft delete: commit: %w", err)
 	}
-	committed = true
 	return nil
 }
 
-// lockLostMessage は、書き込むトランザクションの中で編集ロックを保持していなかった（失効した・解除された・他の人が獲得した）ときの文。
-const lockLostMessage = "編集ロックが失効または解除されたため保存できませんでした"
+// lockLostKey は、書き込むトランザクションの中で編集ロックを保持していなかった（失効した・解除された・他の人が獲得した）ときの
+// 文の辞書のキー。
+const lockLostKey = "article_err_lock_lost_save"
 
-// changedMessage は、編集画面を開いた後にほかの人・端末が記事を更新していたため保存しなかったときの文。
-const changedMessage = "他の端末またはユーザーによって記事が更新されています"
+// changedKey は、編集画面を開いた後にほかの人・端末が記事を更新していたため保存しなかったときの文の辞書のキー。
+const changedKey = "article_err_changed_elsewhere"
 
 // conflictData は、編集画面を開いた後にほかの人・端末が記事を更新していた（保存の競合）ときに、送った入力 form を保存済みの
 // 最新の記事 latest の状態・版で出し直す編集画面のデータ。表示中の本文は保存されていないため、保存済みの最新版に対して行う
@@ -1057,7 +1062,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 			CheckedOut:   true,
 			CheckedOutBy: by,
 			CheckedOutAt: at,
-		}, checkedOutErrorMessage(by, "保存"))
+		}, checkedOutErrorMessage(by, "保存").text(string(language(c))))
 	}
 
 	info, err := s.locker.Acquire(ctx, id, user.ID)
@@ -1067,7 +1072,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	if errors.Is(err, lock.ErrAlreadyLocked) {
 		// 入力内容を失わないよう、送信された値を閲覧専用で表示し直す。
 		return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, a, s.now()), Lock: info},
-			info.UserName+"さんが編集中のため保存できませんでした")
+			i18n.Translate(string(language(c)), "article_err_editing_save_failed", info.UserName))
 	}
 	if err != nil {
 		return err
@@ -1090,14 +1095,14 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 			CheckedOut:   true,
 			CheckedOutBy: by,
 			CheckedOutAt: at,
-		}, checkedOutErrorMessage(by, "保存"))
+		}, checkedOutErrorMessage(by, "保存").text(string(language(c))))
 	}
 	read := *a
 	if !baseVersionMatches(c, &read) {
-		return s.renderFormError(c, http.StatusConflict, s.conflictData(form, &read), changedMessage)
+		return s.renderFormError(c, http.StatusConflict, s.conflictData(form, &read), localizedMessage(c, changedKey))
 	}
 	if base, parseErr := strconv.ParseInt(c.FormValue("base_updated_at"), 10, 64); parseErr == nil && base != 0 && base != read.UpdatedAt.Unix() {
-		return s.renderFormError(c, http.StatusConflict, s.conflictData(form, &read), changedMessage)
+		return s.renderFormError(c, http.StatusConflict, s.conflictData(form, &read), localizedMessage(c, changedKey))
 	}
 	// AI アプリの変更案を編集欄に反映して保存するときは、確かめた案と記事の内容が変わっていないかを確かめる。
 	// AI 機能が OFF なら変更案は扱わず、ふだんの保存にする（案は確定も削除もしない）。
@@ -1152,16 +1157,16 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 			if getErr != nil {
 				return getErr
 			}
-			return s.renderFormError(c, http.StatusConflict, s.conflictData(form, latest), changedMessage)
+			return s.renderFormError(c, http.StatusConflict, s.conflictData(form, latest), localizedMessage(c, changedKey))
 		case errors.Is(err, lock.ErrNotLockHolder):
 			return s.renderFormError(c, http.StatusConflict,
-				editData{Form: withStoredState(form, &read, s.now()), Lock: s.othersLock(ctx, id, user.ID)}, lockLostMessage)
+				editData{Form: withStoredState(form, &read, s.now()), Lock: s.othersLock(ctx, id, user.ID)}, localizedMessage(c, lockLostKey))
 		case errors.As(err, &co):
 			return s.renderFormError(c, http.StatusConflict, editData{
 				Form:         withStoredState(form, &read, s.now()),
 				CheckedOut:   true,
 				CheckedOutBy: co.by,
-			}, checkedOutErrorMessage(co.by, "保存"))
+			}, checkedOutErrorMessage(co.by, "保存").text(string(language(c))))
 		}
 		return s.saveError(c, editData{Form: withStoredState(form, &read, s.now())}, err)
 	}
@@ -1288,7 +1293,7 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 		return err
 	}
 	if requiresPublisher(a.Status) && !canPublish(user) {
-		return echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事をゴミ箱に移せるのは編集長・管理者だけです")
+		return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("article_err_trash_published_only"))
 	}
 	if err := requireArticleAccess(user, a, false); err != nil {
 		return err
@@ -1303,7 +1308,7 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 		return echo.ErrNotFound
 	}
 	if errors.Is(err, lock.ErrAlreadyLocked) {
-		return echo.NewHTTPError(http.StatusConflict, info.UserName+"さんが編集中のため削除できません")
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(string(language(c)), "article_err_editing_delete_failed", info.UserName))
 	}
 	if err != nil {
 		return err
@@ -1321,7 +1326,7 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 		return err
 	}
 	if requiresPublisher(a.Status) && !canPublish(user) {
-		return echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事をゴミ箱に移せるのは編集長・管理者だけです")
+		return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("article_err_trash_published_only"))
 	}
 	if err := requireArticleAccess(user, a, false); err != nil {
 		return err
@@ -1336,9 +1341,9 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 		var co *checkedOutError
 		switch {
 		case errors.Is(err, article.ErrChanged):
-			return echo.NewHTTPError(http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため削除できません。画面を開き直して内容を確かめてください")
+			return echo.NewHTTPError(http.StatusConflict, newLocalizedError("article_err_delete_changed"))
 		case errors.Is(err, lock.ErrNotLockHolder):
-			return echo.NewHTTPError(http.StatusConflict, "編集ロックが失効または解除されたため削除できませんでした")
+			return echo.NewHTTPError(http.StatusConflict, newLocalizedError("article_err_delete_lock_lost"))
 		case errors.As(err, &co):
 			return echo.NewHTTPError(http.StatusConflict, checkedOutErrorMessage(co.by, "削除"))
 		}
@@ -1424,7 +1429,7 @@ func (s *Server) handleArticlePurge(c echo.Context) error {
 		return err
 	}
 	if info.IsLocked && !info.IsOwnLock {
-		return echo.NewHTTPError(http.StatusConflict, info.UserName+"さんが編集中のため削除できません")
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(string(language(c)), "article_err_editing_delete_failed", info.UserName))
 	}
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
@@ -1604,17 +1609,13 @@ func (s *Server) saveError(c echo.Context, data editData, err error) error {
 		return s.renderFormError(c, http.StatusUnprocessableEntity, data, reservedSlugMessage(c, data.Form))
 	}
 	if errors.Is(err, article.ErrInvalidParent) {
-		return s.renderFormError(c, http.StatusUnprocessableEntity, data, adminText(c,
-			"この親ページは選べません。自分自身・自分の子ページ・ゴミ箱のページは親ページにできません",
-			"This parent page cannot be used. A page cannot be placed under itself, its own child pages, or a page in the trash"))
+		return s.renderFormError(c, http.StatusUnprocessableEntity, data, localizedMessage(c, "article_err_invalid_parent"))
 	}
 	if errors.Is(err, article.ErrHasChildPages) {
-		return s.renderFormError(c, http.StatusUnprocessableEntity, data, adminText(c,
-			"子ページのある固定ページは記事に変えられません。先に子ページの親ページを変えてください",
-			"A page with child pages cannot become a post. Move its child pages to another parent first"))
+		return s.renderFormError(c, http.StatusUnprocessableEntity, data, localizedMessage(c, "article_err_has_child_pages"))
 	}
 	if errors.Is(err, article.ErrInvalid) {
-		return s.renderFormError(c, http.StatusUnprocessableEntity, data, "入力内容を確認してください")
+		return s.renderFormError(c, http.StatusUnprocessableEntity, data, localizedMessage(c, "article_err_form_check_input"))
 	}
 	return err
 }
@@ -1637,11 +1638,11 @@ func (s *Server) applyForm(c echo.Context, a *article.Article, form articleForm,
 			return msg, nil
 		}
 		if refusesSchedule(a, scheduledAt, now) {
-			return "一度公開した記事は予約投稿にできません。日時を決めずに公開してください（最初の公開日時のまま公開します）", nil
+			return localizedMessage(c, "article_err_schedule_once_published"), nil
 		}
 	}
 	if strings.TrimSpace(form.Title) == "" {
-		return "タイトルを入力してください", nil
+		return localizedMessage(c, "article_err_title_required"), nil
 	}
 	kind := a.Kind
 	if form.Kind != "" {
@@ -1656,27 +1657,26 @@ func (s *Server) applyForm(c echo.Context, a *article.Article, form articleForm,
 	if kind == article.KindPage && s.articles.IsReservedPageSlug(pageSlugOf(form)) {
 		return reservedSlugMessage(c, form), nil
 	}
-	if msg := validateAcademicMeta(&form); msg != "" {
+	if msg := validateAcademicMeta(c, &form); msg != "" {
 		return msg, nil
 	}
 	// 変更していない既存の値（取り込んだ記事など）は検査しない。
 	if form.HasFeaturedImage && form.FeaturedImage != a.FeaturedImage && !validFeaturedImageURL(form.FeaturedImage) {
-		return "アイキャッチ画像の URL が正しくありません（メディアライブラリから選択してください）", nil
+		return localizedMessage(c, "article_err_featured_image_invalid"), nil
 	}
 	sortOrder := a.SortOrder
 	if kind == article.KindPage && form.HasHierarchy {
 		if v := strings.TrimSpace(form.SortOrder); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil || n < -maxSortOrder || n > maxSortOrder {
-				return adminText(c, "並び順は -"+strconv.Itoa(maxSortOrder)+" から "+strconv.Itoa(maxSortOrder)+" までの整数で入力してください",
-					"Enter the order as a whole number from -"+strconv.Itoa(maxSortOrder)+" to "+strconv.Itoa(maxSortOrder)), nil
+				return i18n.Translate(string(language(c)), "article_err_sort_order", maxSortOrder, maxSortOrder), nil
 			}
 			sortOrder = n
 		} else {
 			sortOrder = 0
 		}
 		if form.ParentID != "" && form.ParentID == a.ID {
-			return adminText(c, "自分自身を親ページにはできません", "A page cannot be its own parent"), nil
+			return localizedMessage(c, "article_err_self_parent"), nil
 		}
 	}
 	ok, err := s.categoryExists(form.CategoryID)
@@ -1691,7 +1691,7 @@ func (s *Server) applyForm(c echo.Context, a *article.Article, form articleForm,
 		ok = form.CategoryID != 0
 	}
 	if !ok {
-		return "カテゴリを選択してください", nil
+		return localizedMessage(c, "article_err_category_required"), nil
 	}
 	a.Kind = kind
 	// 親を持てるのは固定ページだけ。記事に変えるときは親から外す（子ページを持つページは article.Service.Save が断る）。
@@ -1766,9 +1766,9 @@ func nextStatus(cur article.Status, action string, user *auth.User) (article.Sta
 	if action == actionPublish || requiresPublisher(cur) {
 		if !canPublish(user) {
 			if action == actionPublish {
-				return "", echo.NewHTTPError(http.StatusForbidden, "公開できるのは編集長・管理者だけです。「校閲を申請」から依頼してください")
+				return "", echo.NewHTTPError(http.StatusForbidden, newLocalizedError("article_err_publish_only"))
 			}
-			return "", echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事を変更できるのは編集長・管理者だけです")
+			return "", echo.NewHTTPError(http.StatusForbidden, newLocalizedError("article_err_edit_published_only"))
 		}
 	}
 	switch action {
@@ -1798,10 +1798,10 @@ func requiresPublisher(st article.Status) bool {
 }
 
 // validateAcademicMeta は学術メタデータを検証・正規化する。DOI は https://doi.org/ などの前置きを除いて保存する。
-func validateAcademicMeta(f *articleForm) string {
+func validateAcademicMeta(c echo.Context, f *articleForm) string {
 	for _, v := range []string{f.DOI, f.JournalName, f.ConferenceName, f.CoAuthors} {
 		if len([]rune(v)) > maxMetaRunes {
-			return "学術情報の各項目は" + strconv.Itoa(maxMetaRunes) + "文字以内で入力してください"
+			return i18n.Translate(string(language(c)), "article_err_academic_meta_long", maxMetaRunes)
 		}
 	}
 	for _, prefix := range []string{"https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "http://dx.doi.org/", "doi:"} {
@@ -1811,7 +1811,7 @@ func validateAcademicMeta(f *articleForm) string {
 		}
 	}
 	if f.DOI != "" && !doiPattern.MatchString(f.DOI) {
-		return "DOI は「10.1234/abcd」の形式で入力してください"
+		return i18n.Translate(string(language(c)), "article_err_doi_format")
 	}
 	return ""
 }
@@ -2152,7 +2152,7 @@ func (s *Server) handleArticleTranslate(c echo.Context) error {
 		req.TargetLang = "en"
 	}
 	if req.Provider != "" && !isTranslationKind(req.Provider) {
-		return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": "無効な翻訳プロバイダーです: " + req.Provider})
+		return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_invalid_provider", req.Provider)})
 	}
 
 	// 1. 部分テキストの意図指定型翻訳・推敲
@@ -2161,7 +2161,7 @@ func (s *Server) handleArticleTranslate(c echo.Context) error {
 		if trimmedText == "" {
 			return c.JSON(http.StatusBadRequest, map[string]any{
 				"ok":    false,
-				"error": "翻訳するテキストを入力してください",
+				"error": i18n.Translate(string(language(c)), "translate_err_enter_text"),
 			})
 		}
 
@@ -2186,17 +2186,17 @@ func (s *Server) handleArticleTranslate(c echo.Context) error {
 				}
 				if !routed {
 					providerName = ai.KindDeepL
-					warningMsg = "DeepLでは追加指示は反映されません"
+					warningMsg = i18n.Translate(string(language(c)), "translate_warn_deepl_instruction")
 				}
 			}
 		}
 
 		p, err := s.buildTranslationProvider(providerName)
 		if err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]any{"ok": false, "error": "翻訳プロバイダーの初期化に失敗しました: " + err.Error()})
+			return c.JSON(http.StatusInternalServerError, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_provider_init", err.Error())})
 		}
 		if !ai.IsConfigured(p) {
-			return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": "翻訳AIのAPIキーが未設定です。「設定」→「AI」でAPIキーを設定してください"})
+			return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_api_key")})
 		}
 
 		// サイトコンテキストの自動生成
@@ -2235,7 +2235,7 @@ func (s *Server) handleArticleTranslate(c echo.Context) error {
 		if err != nil {
 			c.Logger().Warnf("partial translate error: %v", err)
 			_, message := aiErrorStatus(err)
-			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": "翻訳処理に失敗しました: " + message})
+			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": localizedMessagef(c, "translate_err_failed", message.text(string(language(c))))})
 		}
 
 		res := map[string]any{
@@ -2250,20 +2250,20 @@ func (s *Server) handleArticleTranslate(c echo.Context) error {
 
 	// 2. 記事全体の一括翻訳（従来フロー・後方互換）
 	if req.SourceArticleID == "" {
-		return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": "原文記事のID（source_article_id）または翻訳テキスト（text）が指定されていません"})
+		return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_missing_source")})
 	}
 
 	src, err := s.articles.GetByID(req.SourceArticleID)
 	if err != nil {
-		return c.JSON(http.StatusNotFound, map[string]any{"ok": false, "error": "原文記事が見つかりませんでした"})
+		return c.JSON(http.StatusNotFound, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_source_not_found")})
 	}
 
 	p, err := s.buildTranslationProvider(req.Provider)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]any{"ok": false, "error": "翻訳プロバイダーの初期化に失敗しました: " + err.Error()})
+		return c.JSON(http.StatusInternalServerError, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_provider_init", err.Error())})
 	}
 	if !ai.IsConfigured(p) {
-		return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": "翻訳AIのAPIキーが未設定です。「設定」→「AI」でAPIキーを設定してください"})
+		return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_api_key")})
 	}
 
 	saved, _ := s.loadAIConfig()
@@ -2300,7 +2300,7 @@ func (s *Server) handleArticleTranslate(c echo.Context) error {
 	if err != nil {
 		c.Logger().Warnf("translate: title: %v", err)
 		_, message := aiErrorStatus(err)
-		return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": "タイトルの翻訳に失敗しました: " + message})
+		return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": localizedMessagef(c, "translate_err_title_failed", message.text(string(language(c))))})
 	}
 
 	var excerptTrans string
@@ -2309,7 +2309,7 @@ func (s *Server) handleArticleTranslate(c echo.Context) error {
 		if err != nil {
 			c.Logger().Warnf("translate: excerpt: %v", err)
 			_, message := aiErrorStatus(err)
-			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": "抜粋の翻訳に失敗しました: " + message})
+			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": localizedMessagef(c, "translate_err_excerpt_failed", message.text(string(language(c))))})
 		}
 	}
 
@@ -2319,7 +2319,7 @@ func (s *Server) handleArticleTranslate(c echo.Context) error {
 		if err != nil {
 			c.Logger().Warnf("translate: markdown: %v", err)
 			_, message := aiErrorStatus(err)
-			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": "本文の翻訳に失敗しました: " + message})
+			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": localizedMessagef(c, "translate_err_body_failed", message.text(string(language(c))))})
 		}
 	}
 

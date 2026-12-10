@@ -85,6 +85,7 @@ func (e *testEnv) publish(id, slug string) {
 }
 
 func TestAttachmentUploadAndDownload(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("論文の紹介", "本文")
@@ -175,6 +176,7 @@ func TestAttachmentUploadAndDownload(t *testing.T) {
 }
 
 func TestAttachmentRejectsDangerousFiles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{MaxAttachmentSize: 4 << 10}, nil)
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("危険なファイル", "本文")
@@ -230,6 +232,7 @@ func TestAttachmentRejectsDangerousFiles(t *testing.T) {
 }
 
 func TestAttachmentPermissionsAndDelete(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	other := env.loggedIn(admin)
@@ -275,6 +278,7 @@ func TestAttachmentPermissionsAndDelete(t *testing.T) {
 }
 
 func TestAttachmentDownloadRejectsTraversal(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("改ざん", "本文")
@@ -299,6 +303,7 @@ func TestAttachmentDownloadRejectsTraversal(t *testing.T) {
 }
 
 func TestContentDisposition(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"report.pdf":           `attachment; filename="report.pdf"; filename*=UTF-8''report.pdf`,
 		`a"b\c.pdf`:            `attachment; filename="a_b_c.pdf"; filename*=UTF-8''a%22b%5Cc.pdf`,
@@ -312,6 +317,7 @@ func TestContentDisposition(t *testing.T) {
 }
 
 func TestAttachmentBodyLimitIsRaisedOnlyForUploads(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{MaxAttachmentSize: 25 << 20}, nil)
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("大きな資料", "本文")

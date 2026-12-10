@@ -8,12 +8,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"sorus/internal/ai"
 )
 
 func TestMediaAnalyzeKeepsWrittenDescriptionsUntilSaved(t *testing.T) {
+	t.Parallel()
 	fake := &fakeVisionAI{result: &ai.ImageAnalysis{Alt: "AIの代替テキスト", Caption: "AIの説明", Tags: []string{"AIタグ"}}}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
@@ -37,6 +37,7 @@ func TestMediaAnalyzeKeepsWrittenDescriptionsUntilSaved(t *testing.T) {
 }
 
 func TestMediaAnalyzeFillsBlankDescriptions(t *testing.T) {
+	t.Parallel()
 	fake := &fakeVisionAI{result: &ai.ImageAnalysis{Alt: "AIの代替テキスト", Caption: "AIの説明"}}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
@@ -49,8 +50,9 @@ func TestMediaAnalyzeFillsBlankDescriptions(t *testing.T) {
 }
 
 func TestRevisionRestoreAutoReflectsPublishedArticle(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
-	out := configureFolderReflect(t, env, 30*time.Millisecond)
+	out := configureFolderReflect(t, env)
 	ed := env.loggedIn(chief)
 	loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("復元記事", "restore-reflect", "publish")), "/admin/articles/")
 	id := editPathPattern.FindStringSubmatch(loc)[1]
@@ -78,8 +80,9 @@ func TestRevisionRestoreAutoReflectsPublishedArticle(t *testing.T) {
 }
 
 func TestRevisionRestoreWithAutoReflectOffDoesNotStartReflect(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
-	configureFolderReflect(t, env, 30*time.Millisecond)
+	configureFolderReflect(t, env)
 	if err := upsertSetting(env.db, publishSettingAutoReflect, "0"); err != nil {
 		t.Fatal(err)
 	}
@@ -89,12 +92,13 @@ func TestRevisionRestoreWithAutoReflectOffDoesNotStartReflect(t *testing.T) {
 	form := articleFormFor("更新記事", "restore-manual", "save")
 	expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
 	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id)), "/admin/articles/"+id+"/edit?flash=restored_manual")
-	expectNoReflect(t, env, "restore with automatic reflect off", 30*time.Millisecond)
+	expectNoReflect(t, env, "restore with automatic reflect off")
 }
 
 func TestCategoryChangesAutoReflectPublishedArticles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
-	out := configureFolderReflect(t, env, 30*time.Millisecond)
+	out := configureFolderReflect(t, env)
 	ed := env.loggedIn(chief)
 	_, err := env.db.Exec(`INSERT INTO categories (name, slug, description) VALUES ('お知らせ', 'news', '')`)
 	if err != nil {
@@ -135,8 +139,9 @@ func TestCategoryChangesAutoReflectPublishedArticles(t *testing.T) {
 }
 
 func TestCategoryChangeWithAutoReflectOffDoesNotStartReflect(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
-	configureFolderReflect(t, env, 30*time.Millisecond)
+	configureFolderReflect(t, env)
 	if err := upsertSetting(env.db, publishSettingAutoReflect, "0"); err != nil {
 		t.Fatal(err)
 	}
@@ -158,5 +163,5 @@ func TestCategoryChangeWithAutoReflectOffDoesNotStartReflect(t *testing.T) {
 	}
 	loc = expectRedirect(t, ed.postForm(categorySettingsPath+"/"+strconv.FormatInt(catID, 10)+"/edit", categoryValues("更新", "news-updated", "")), categorySettingsPath)
 	expectFlash(t, loc, "category_saved_manual")
-	expectNoReflect(t, env, "category change with automatic reflect off", 30*time.Millisecond)
+	expectNoReflect(t, env, "category change with automatic reflect off")
 }

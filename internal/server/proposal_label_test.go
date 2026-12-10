@@ -10,6 +10,7 @@ import (
 
 // 変更案の種類の名前は画面の言語で出す。英語の画面に日本語を出さない。
 func TestProposalKindLabelFollowsLanguage(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"", mcp.ProposalTranslation, mcp.ProposalTranslationSync} {
 		en := proposalKindLabel("en", kind)
 		ja := proposalKindLabel("ja", kind)
@@ -26,6 +27,7 @@ func TestProposalKindLabelFollowsLanguage(t *testing.T) {
 
 // 保存した人が分からない（SavedBy が空）ときは「分かる」と判定しない。
 func TestSavedByKnown(t *testing.T) {
+	t.Parallel()
 	if (editData{}).SavedByKnown() || (proposalView{}).SavedByKnown() {
 		t.Error("empty SavedBy must be unknown")
 	}

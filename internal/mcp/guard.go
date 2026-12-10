@@ -32,28 +32,24 @@ func checkEditable(user *auth.User, a *article.Article, now time.Time) error {
 		return errNoEditPermission()
 	}
 	if a.Status != article.StatusDraft {
-		return toolErrorf("変更できるのは下書き（draft）の記事だけです（現在: %s）。校閲待ちの記事は差し戻されると下書きに戻ります",
-			article.ViewStatus(a, now))
+		return toolErrKey("mcp_err_156", article.ViewStatus(a, now))
 	}
 	return nil
 }
 
-// checkProposable は user が記事 a に cms_save_draft の変更案（タイトル・本文・抜粋）を預けられるかを確かめる editCheck を返す。
+// checkProposable は user が記事 a に cms_save_draft の変更案（タイトル・本文・抜粋）を預けられるかを確かめる editCheck。
 // 公開中・予約中・校閲待ちの記事には、執筆チームの誰でも案を預けられる（反映は SORUS の編集画面で、その記事を保存できる人が
 // 確かめて行う。公開中・予約中は編集者・管理者）。管理画面の無い公開サーバーでも同じで、公開中の記事の案は同期 API の
 // fetch_pending（proposals）で PC の SORUS に届き、PC の「届いた原稿」と編集画面で確かめる（internal/server）。
-// 引数は呼び出し側（tools.go）との互換のために残しており、使わない。
-func checkProposable(_ bool) editCheck {
-	return func(user *auth.User, a *article.Article, now time.Time) error {
-		if !inTeam(user) {
-			return errNoEditPermission()
-		}
-		switch article.ViewStatus(a, now) {
-		case article.StatusPublished, article.StatusScheduled, article.StatusReview, article.StatusDraft:
-			return nil
-		}
-		return toolErrorf("ゴミ箱の記事は変更できません（現在: %s）", a.Status)
+func checkProposable(user *auth.User, a *article.Article, now time.Time) error {
+	if !inTeam(user) {
+		return errNoEditPermission()
 	}
+	switch article.ViewStatus(a, now) {
+	case article.StatusPublished, article.StatusScheduled, article.StatusReview, article.StatusDraft:
+		return nil
+	}
+	return toolErrKey("mcp_err_157", a.Status)
 }
 
 // checkSyncable は user が翻訳の記事 a の再翻訳を依頼できるかを確かめる editCheck を返す。下書きは checkEditable と同じく
@@ -67,10 +63,10 @@ func checkSyncable(force bool) editCheck {
 			return errNoEditPermission()
 		}
 		if !canSeeAll(user) {
-			return toolErrorf("公開中の記事を変更する権限がありません（編集者または管理者の force: true が必要です）")
+			return toolErrKey("mcp_err_158")
 		}
 		if !force {
-			return toolErrorf("公開中の記事を変更するには force: true を指定してください（SORUS の画面で確認して保存するまで公開中の内容は変わりません）")
+			return toolErrKey("mcp_err_159")
 		}
 		return nil
 	}
@@ -79,13 +75,13 @@ func checkSyncable(force bool) editCheck {
 // checkApprovable は記事 a が承認して公開できる（校閲待ちの）記事かを確かめる。承認の権限は道具の側で確かめる。
 func checkApprovable(_ *auth.User, a *article.Article, _ time.Time) error {
 	if a.Status != article.StatusReview {
-		return toolErrorf("校閲待ち（review）の記事だけを承認できます（現在: %s）", a.Status)
+		return toolErrKey("mcp_err_160", a.Status)
 	}
 	return nil
 }
 
 func errNoEditPermission() error {
-	return toolErrorf("記事を変更する権限がありません")
+	return toolErrKey("mcp_err_161")
 }
 
 // checkWritable は読み込んだ記事 a について、check（権限と状態）→ PC で編集中でないか、の順に、サーバーの時計の
@@ -141,7 +137,7 @@ func checkNotCheckedOut(a *article.Article, now time.Time) error {
 }
 
 func errCheckedOut(by string) error {
-	return toolErrorf("%sさんが PC で編集中のため、そちらの作業が終わるまで変更できません", by)
+	return toolErrKey("mcp_err_162", by)
 }
 
 // recheckNotCheckedOut は記事 id のチェックアウトの印だけを読み直し（本文は読まない）、PC の sorus で編集中なら toolError を返す。
@@ -157,7 +153,7 @@ func (s *Server) recheckNotCheckedOut(ctx context.Context, id string) error {
 }
 
 func errLockedByOther(name string) error {
-	return toolErrorf("%sさんが管理画面で編集中のため変更できません。編集が終わってから再試行してください", name)
+	return toolErrKey("mcp_err_163", name)
 }
 
 // acquireLock は記事の編集ロックを獲得し、操作の後に呼ぶ release を返す。他のユーザーが管理画面で編集中なら

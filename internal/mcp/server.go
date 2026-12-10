@@ -33,6 +33,7 @@ import (
 	"sorus/internal/ai"
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 	"sorus/internal/lock"
 	"sorus/internal/rag"
 	"sorus/internal/revision"
@@ -360,6 +361,19 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
+// langKey は要求の表示言語（RequestLang）を context に入れるキー。
+type langKey struct{}
+
+// RequestLang は MCP の要求の表示言語（"ja" か "en"）を返す。ツール応答の文言（誤り・案内）はこの言語で返す。
+// 表示言語は要求の Accept-Language で決める（i18n.FromAcceptLanguage。管理画面で表示言語を選んでいないときと同じ規則）。
+// MCP の要求の外で呼ばれたら日本語。
+func RequestLang(ctx context.Context) string {
+	if l, ok := ctx.Value(langKey{}).(i18n.Lang); ok {
+		return string(l)
+	}
+	return string(i18n.JA)
+}
+
 // MaxRequestBytes は1回の POST で受け付ける本文の上限（記事の本文の分に、画像・添付資料・テーマの Zip の Base64 の分を足した値）。
 // 前に置くリバースプロキシやミドルウェアの本文の上限を、これに合わせる。通常の上限（記事の本文の分）を超える本文は、
 // ファイルを受け取る道具（bodyLimits）を呼ぶ1件の要求だけに認め、同時に maxFileCalls 件までしか読まない（readBody）。
@@ -429,6 +443,7 @@ func (s *Server) Close() {
 // ServeHTTP は BasePath への POST を Streamable HTTP として、BasePath+"/sse" への GET と
 // BasePath+"/messages" への POST を旧仕様の HTTP+SSE として処理する。
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(context.WithValue(r.Context(), langKey{}, i18n.FromAcceptLanguage(r.Header.Get("Accept-Language"))))
 	// DNS リバインディング対策: 認証やパスの判定より前に、宛先（Host）と送り元のページ（Origin）を確かめる。
 	if !s.hostAllowed(r) {
 		writeHTTPError(w, http.StatusForbidden, "forbidden: host not allowed")

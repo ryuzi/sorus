@@ -174,7 +174,7 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 		}
 	}
 	if title == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "タイトルを入力してから実行してください")
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("social_err_title_required"))
 	}
 	if utf8.RuneCountInString(text) > maxAITextRunes {
 		// 告知文には記事の前半で足りる。長い記事も AI の上限に収まるよう切り詰める。

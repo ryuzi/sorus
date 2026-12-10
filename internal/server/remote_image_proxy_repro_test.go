@@ -44,6 +44,7 @@ func (c *client) browserLoad(src string) *response {
 // 公開サーバーの閲覧制限（Basic 認証）が有効でも、PC の編集者は校閲待ちの一覧とプレビューで本文の画像を見られる。
 // ブラウザは公開サーバーの閲覧用のパスワードを持たないため、<img> は PC の管理画面のログインで読めなければならない。
 func TestReproRemotePreviewImagesUnderSiteAccess(t *testing.T) {
+	t.Parallel()
 	env := &remoteEnv{local: newTestEnv(t), remote: newPublicOnlyTLSEnv(t, nil)}
 	images := localImages(t, 1300, 700)
 	submitted := decodeSync[SyncSubmitResponse](t, env.remote.call(env.remote.token("tanaka", auth.RoleWriter), submitRequest(SyncArticle{

@@ -12,7 +12,7 @@ import (
 )
 
 // pushConfirmPattern は「公開サーバーへ反映する」のボタンの確認文の属性。
-var pushConfirmPattern = regexp.MustCompile(`id="remote-push-settings" data-confirm-message="([^"]*)"`)
+var pushConfirmPattern = regexp.MustCompile(`id="remote-push-settings" data-confirm="([^"]*)"`)
 
 // pushConfirm は path の画面を開き、「公開サーバーへ反映する」の確認文を返す。
 func pushConfirm(t *testing.T, c *client, path string) string {
@@ -29,6 +29,7 @@ func pushConfirm(t *testing.T, c *client, path string) string {
 // 「公開サーバーへ反映する」（共通バナー）の確認は、外観テーマ・サイト構成・公開サーバーの3画面とも、適用中が独自テーマなら
 // そのファイルもこの PC の内容で上書きすることをテーマの名前とともに伝える（日本語・英語）。標準テーマなら従来の文のまま。
 func TestRemotePushConfirmMentionsCustomTheme(t *testing.T) {
+	t.Parallel()
 	env, pcThemes, _ := newRemoteThemeEnv(t, false)
 	writeTestTheme(t, pcThemes, "paper", "ペーパー")
 	if err := env.local.server.themeCatalog().Reload(static.FS); err != nil {

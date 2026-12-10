@@ -16,6 +16,7 @@ import (
 )
 
 func TestAIErrorStatusExplainsTruncationAndLostProtectedContent(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		err  error
 		want string
@@ -25,8 +26,11 @@ func TestAIErrorStatusExplainsTruncationAndLostProtectedContent(t *testing.T) {
 	}
 	for _, tc := range tests {
 		status, message := aiErrorStatus(tc.err)
-		if status != http.StatusBadGateway || message != tc.want {
-			t.Errorf("aiErrorStatus(%v) = (%d, %q), want (%d, %q)", tc.err, status, message, http.StatusBadGateway, tc.want)
+		if status != http.StatusBadGateway || message.text("ja") != tc.want {
+			t.Errorf("aiErrorStatus(%v) = (%d, %q), want (%d, %q)", tc.err, status, message.text("ja"), http.StatusBadGateway, tc.want)
+		}
+		if en := message.text("en"); en == "" || en == tc.want || strings.ContainsAny(en, "。、") {
+			t.Errorf("aiErrorStatus(%v) in English = %q", tc.err, en)
 		}
 	}
 	if errors.Is(ai.ErrTruncated, ai.ErrProtectedContentMissing) {
@@ -116,6 +120,7 @@ func (c *client) postAI(action, text string) (*response, aiResult) {
 }
 
 func TestAIEndpointsRequireAuthAndCSRF(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	for _, action := range []string{"proofread", "suggest-titles", "summarize"} {
 		anon := env.newClient()
@@ -129,6 +134,7 @@ func TestAIEndpointsRequireAuthAndCSRF(t *testing.T) {
 }
 
 func TestAINotConfiguredReturnsGuide(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t) // Config.AI 省略時は ai.Dummy。
 	c := env.loggedIn(studentA)
 	for _, action := range []string{"proofread", "suggest-titles", "summarize"} {
@@ -159,6 +165,7 @@ func TestAINotConfiguredReturnsGuide(t *testing.T) {
 // AI ツールバーは「AI で下書き」「文章を整える ▾」「仕上げ・告知 ▾」の3つにまとめ、各ボタンの data-ai-action と
 // #social-open-button はそのまま残す（desktop_quit_and_editor_ux_spec.md §1.3 (4)）。
 func TestAIToolbarGroupsActions(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	c := env.loggedIn(studentA)
 	id := c.createArticle("AIツールバー", "本文")
@@ -251,6 +258,7 @@ func TestAIToolbarGroupsActions(t *testing.T) {
 }
 
 func TestAIProofread(t *testing.T) {
+	t.Parallel()
 	fake := &fakeAI{}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
@@ -289,6 +297,7 @@ func TestAIProofread(t *testing.T) {
 }
 
 func TestAISuggestTitlesAndSummarize(t *testing.T) {
+	t.Parallel()
 	fake := &fakeAI{}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
@@ -307,6 +316,7 @@ func TestAISuggestTitlesAndSummarize(t *testing.T) {
 }
 
 func TestAIInputValidation(t *testing.T) {
+	t.Parallel()
 	fake := &fakeAI{}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
@@ -328,6 +338,7 @@ func TestAIInputValidation(t *testing.T) {
 }
 
 func TestAIProviderErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		err  error
@@ -335,7 +346,7 @@ func TestAIProviderErrors(t *testing.T) {
 		msg  string
 	}{
 		{"rate limited", &ai.APIError{Provider: "Fake", StatusCode: 429, Message: "quota"}, http.StatusServiceUnavailable, "利用上限"},
-		{"bad key", &ai.APIError{Provider: "Fake", StatusCode: 401, Message: "invalid key sk-xxx"}, http.StatusBadGateway, "APIキーが無効"},
+		{"bad key", &ai.APIError{Provider: "Fake", StatusCode: 401, Message: "invalid key sk-xxx"}, http.StatusBadGateway, "API キーが無効"},
 		{"upstream 500", &ai.APIError{Provider: "Fake", StatusCode: 500, Message: "internal"}, http.StatusBadGateway, "再試行"},
 		{"empty", ai.ErrEmptyResponse, http.StatusBadGateway, "有効な応答"},
 		{"timeout", fmt.Errorf("wrapped: %w", context.DeadlineExceeded), http.StatusGatewayTimeout, "時間がかかりすぎ"},
@@ -363,6 +374,7 @@ func TestAIProviderErrors(t *testing.T) {
 
 // TestAIGeminiEndToEnd は実際の Gemini クライアントをモック API に向け、管理画面 API から推敲できることを確かめる。
 func TestAIGeminiEndToEnd(t *testing.T) {
+	t.Parallel()
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Goog-Api-Key") != "test-key" {
 			w.WriteHeader(http.StatusForbidden)
@@ -371,7 +383,7 @@ func TestAIGeminiEndToEnd(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"candidates":[{"content":{"parts":[{"text":"新入生歓迎会が開かれました。"}]}}]}`)
 	}))
-	t.Cleanup(mock.Close)
+	onCleanup(t, mock.Close)
 	p, err := ai.NewProvider(ai.Config{Kind: ai.KindGemini, APIKey: "test-key", BaseURL: mock.URL})
 	if err != nil {
 		t.Fatal(err)
@@ -390,6 +402,7 @@ func TestAIGeminiEndToEnd(t *testing.T) {
 }
 
 func TestAIToolbarHiddenInReadOnlyMode(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	a := env.loggedIn(studentA)
 	b := env.loggedIn(chief)
@@ -467,7 +480,9 @@ func TestAISettingsGlossaryErrorRedactsForNonAdmin(t *testing.T) {
 	bad := url.Values{"glossary": {"AI=人工知能\x00"}}
 	res := env.loggedIn(admin).postForm(aiSettingsPath, bad)
 	expectStatus(t, res, http.StatusUnprocessableEntity)
-	expectContains(t, res.Body, `id="ai-env-keys"`, "GEMINI_API_KEY")
+	// 管理者にはローカル LLM の送り先が見える。画面で保存した設定があるときは、環境変数の案内は出さない。
+	expectContains(t, res.Body, mock.URL)
+	expectNotContains(t, res.Body, `id="ai-env-keys"`)
 
 	for _, u := range []testUser{chief, studentA} {
 		res := env.loggedIn(u).postForm(aiSettingsPath, bad)

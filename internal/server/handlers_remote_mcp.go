@@ -79,18 +79,9 @@ func (s *Server) registerRemoteMCPRoutes(authed *echo.Group, guard echo.Middlewa
 	authed.POST("/settings/mcp/remote/login-code", s.handleRemoteMCPLoginCode, guard)
 }
 
-// remoteMCPText は lang が英語なら en、それ以外なら ja を返す。
-func remoteMCPText(lang i18n.Lang, ja, en string) string {
-	if i18n.Normalize(string(lang)) == i18n.EN {
-		return en
-	}
-	return ja
-}
-
 // remoteMCPUnreadable は公開サーバーの応答が読めないときの文。
 func remoteMCPUnreadable(lang i18n.Lang) string {
-	return remoteMCPText(lang, "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください",
-		"Could not read the public server's response. Please update SORUS on the public server.")
+	return i18n.Translate(string(lang), "remote_mcp_unreadable")
 }
 
 // remoteMCPConfig は公開サーバーの MCP 連携に使う接続の設定を返す（requireRemote。どのロールの招待でもよい）。
@@ -104,17 +95,16 @@ func (s *Server) remoteMCPConfig(lang i18n.Lang) (remoteConfig, error) {
 	if !errors.As(err, &he) {
 		return cfg, err
 	}
-	const joinHint = "open Settings → Publishing → Connect to a publish server in SORUS and paste the invite code."
 	msg := ""
 	switch info, perr := parseRemoteToken(cfg.Token, time.Now()); {
 	case cfg.URL == "" || cfg.Token == "":
-		msg = "No public server is set up. To connect, " + joinHint
+		msg = i18n.Translate(string(lang), "remote_mcp_no_server")
 	case perr != nil:
-		msg = "The saved token cannot be read. Ask the site administrator for a new invite code, then " + joinHint
+		msg = i18n.Translate(string(lang), "remote_mcp_token_unreadable_saved")
 	case info.Expired:
-		msg = "The invite has expired. Ask the site administrator for a new invite code, then " + joinHint
+		msg = i18n.Translate(string(lang), "remote_mcp_invite_expired")
 	default:
-		msg = fmt.Sprintf("The current token (%s) cannot use MCP integration.", info.Role)
+		msg = i18n.Translate(string(lang), "remote_mcp_token_cannot_use", info.Role)
 	}
 	return cfg, echo.NewHTTPError(he.Code, msg)
 }
@@ -125,8 +115,7 @@ func (s *Server) remoteMCPConfig(lang i18n.Lang) (remoteConfig, error) {
 func remoteMCPFailureMessage(err error, lang i18n.Lang) string {
 	var re *remoteError
 	if !errors.As(err, &re) {
-		return remoteMCPText(lang, "公開サーバーの MCP 連携の情報を取得できませんでした",
-			"Could not get the MCP integration information from the public server.")
+		return i18n.Translate(string(lang), "remote_mcp_fetch_failed")
 	}
 	return remoteErrorText(string(lang), re.Status, syncResultCode(re.Status, re.Code))
 }
@@ -213,7 +202,7 @@ func (s *Server) handleRemoteMCPInfo(c echo.Context) error {
 
 // remoteMCPWantsJSON は公開サーバーの MCP 連携の操作を JSON で応えるか（JS の fetch からか）を返す。
 // JS（static/js/mcp_tokens.js）は Accept: application/json を送る。通常のブラウザフォーム POST
-//（Accept: text/html）は HTML の画面を返す（JS 無効でも発行したトークンを一度だけ受け取れる）。
+// （Accept: text/html）は HTML の画面を返す（JS 無効でも発行したトークンを一度だけ受け取れる）。
 func remoteMCPWantsJSON(c echo.Context) bool {
 	h := c.Request().Header
 	if strings.Contains(h.Get(echo.HeaderAccept), echo.MIMEApplicationJSON) {
@@ -225,7 +214,7 @@ func remoteMCPWantsJSON(c echo.Context) bool {
 // handleRemoteMCPTokenCreate は公開サーバーで API トークンを発行し、トークンと公開サーバーの MCP の URL を返す。
 // トークンはこの応答でしか受け取れない（公開サーバーはハッシュだけを保存する）。
 // JS の fetch（Accept: application/json）には従来どおり 201 の JSON で応え、JS 無効の通常フォーム POST
-//（HTML を期待する場合）には発行したトークンを一度だけ表示する HTML（mcp_tokens 画面を no-store で描画）で
+// （HTML を期待する場合）には発行したトークンを一度だけ表示する HTML（mcp_tokens 画面を no-store で描画）で
 // 応える。どちらも同じトークンを一度だけ発行し、再発行はしない。
 func (s *Server) handleRemoteMCPTokenCreate(c echo.Context) error {
 	lang := language(c)
@@ -257,7 +246,7 @@ func (s *Server) handleRemoteMCPTokenCreate(c echo.Context) error {
 		}
 	}
 	if !ok {
-		return fail(http.StatusUnprocessableEntity, remoteMCPText(lang, "有効期限を選択してください", "Choose when the token expires."))
+		return fail(http.StatusUnprocessableEntity, i18n.Translate(string(lang), "remote_mcp_token_expires_required"))
 	}
 	ctx := c.Request().Context()
 	var out SyncMCPIssueTokenResponse

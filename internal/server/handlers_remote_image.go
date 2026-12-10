@@ -85,7 +85,7 @@ func (s *Server) fetchRemoteImage(ctx context.Context, cfg remoteConfig, name st
 func (s *Server) handleRemoteUpload(c echo.Context) error {
 	name := c.Param("name")
 	if !syncImageNamePattern.MatchString(name) {
-		return echo.NewHTTPError(http.StatusNotFound, "画像が見つかりません")
+		return echo.NewHTTPError(http.StatusNotFound, newLocalizedError("remote_image_err_not_found"))
 	}
 	cfg, err := s.requireRemote(string(language(c)), auth.CanFetchPending, "remote_action_fetch")
 	if err != nil {
@@ -93,11 +93,11 @@ func (s *Server) handleRemoteUpload(c echo.Context) error {
 	}
 	data, err := s.fetchRemoteImage(c.Request().Context(), cfg, name)
 	if errors.Is(err, errRemoteImageNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "公開サーバーにこの画像がありません")
+		return echo.NewHTTPError(http.StatusNotFound, newLocalizedError("remote_image_err_not_on_server"))
 	}
 	if err != nil {
 		c.Logger().Warnf("server: %v", err)
-		return echo.NewHTTPError(http.StatusBadGateway, "公開サーバーから画像を取得できませんでした")
+		return echo.NewHTTPError(http.StatusBadGateway, newLocalizedError("remote_image_err_fetch"))
 	}
 	h := c.Response().Header()
 	// 管理画面のログインで見せる画像のため、共有のキャッシュにも、ブラウザのキャッシュにも残さない。

@@ -44,6 +44,7 @@ func (e *testEnv) userIDByName(username string) string {
 }
 
 func TestUsersListShowsAllUsers(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -62,6 +63,7 @@ func TestUsersListShowsAllUsers(t *testing.T) {
 // 権限の <select> は選んだだけでは送らない。行ごとの「変更」ボタンで送り、管理者にする・外すときだけ確認の文を持つ。
 // 画面の操作は onclick= / onchange= ではなく data 属性（static/js/admin.js が委譲）で行う。
 func TestUsersRoleChangeNeedsExplicitButton(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	res := env.loggedIn(admin).get("/admin/users")
 	expectStatus(t, res, http.StatusOK)
@@ -70,11 +72,14 @@ func TestUsersRoleChangeNeedsExplicitButton(t *testing.T) {
 		`data-dialog-open="password-modal-`+studentA.ID+`"`,
 		`aria-label="`+studentA.Username+` の権限"`,
 		`aria-label="`+studentA.Username+` の権限を変更"`,
-		`data-confirm-enter="「`+studentA.Username+`」を管理者にします。`,
-		`data-confirm-leave="「`+admin.Username+`」を管理者から外します。`)
-	// 管理者から外す確認は、いま管理者のユーザー（admin）の行だけが持つ（ライター・編集者の2つの選択肢に付く）。
-	if got := strings.Count(res.Body, `data-confirm-leave=`); got != 2 {
-		t.Errorf("data-confirm-leave appears %d times, want 2 (the admin row only)", got)
+		`<option value="admin" data-confirm="「`+studentA.Username+`」を管理者にします。`)
+	// 再現テスト: 確認は選び直した先の <option> の data-confirm で行う（static/js/admin.js）。管理者から外す確認は、
+	// いま管理者のユーザー（admin）の行のライター・編集者の選択肢だけが持つ（以前はもとの <option> の文を探していたため、
+	// 選択肢に付いた「外します」の確認が出なかった）。
+	remove := `data-confirm="「` + admin.Username + `」を管理者から外します。`
+	expectContains(t, res.Body, `<option value="writer" `+remove, `<option value="editor" `+remove)
+	if got := strings.Count(res.Body, remove); got != 2 {
+		t.Errorf("the remove-admin confirmation appears %d times, want 2 (the admin row only)", got)
 	}
 	for _, bad := range []string{"onchange=", "onclick=", "onsubmit=", "this.form.submit()"} {
 		if strings.Contains(res.Body, bad) {
@@ -84,6 +89,7 @@ func TestUsersRoleChangeNeedsExplicitButton(t *testing.T) {
 }
 
 func TestUserCreate(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -135,6 +141,7 @@ func TestUserCreate(t *testing.T) {
 }
 
 func TestUserRoleUpdate(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -172,6 +179,7 @@ func TestUserRoleUpdate(t *testing.T) {
 }
 
 func TestUserLastAdminProtection(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -213,6 +221,7 @@ func TestUserLastAdminProtection(t *testing.T) {
 }
 
 func TestUserPasswordChange(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	a := env.loggedIn(studentA)
@@ -239,6 +248,7 @@ func TestUserPasswordChange(t *testing.T) {
 }
 
 func TestUserDeleteSelfRejected(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	// 管理者が2人いても自分自身は削除できない（最後の管理者保護とは別の理由で拒否される）。
 	if _, err := env.db.Exec(`UPDATE users SET role = 'admin' WHERE id = ?`, chief.ID); err != nil {
@@ -256,6 +266,7 @@ func TestUserDeleteSelfRejected(t *testing.T) {
 }
 
 func TestUserDeleteWithArticlesRejected(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.loggedIn(studentA).createArticle("山田の記事", "本文")
 	adm := env.loggedIn(admin)
@@ -281,6 +292,7 @@ func TestUserDeleteWithArticlesRejected(t *testing.T) {
 }
 
 func TestUserManagementForbiddenForNonAdmins(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, u := range []testUser{studentA, chief} {
 		t.Run(string(u.Role), func(t *testing.T) {
@@ -326,6 +338,7 @@ func (e *testEnv) callUserHandler(fn func(echo.Context) error, actor *auth.User,
 }
 
 func TestUserReassignHandler(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	admUser, err := auth.GetUserByID(env.db, admin.ID)
 	if err != nil {
@@ -379,6 +392,7 @@ func TestUserReassignHandler(t *testing.T) {
 }
 
 func TestUserToggleActiveHandler(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	admUser, err := auth.GetUserByID(env.db, admin.ID)
 	if err != nil {

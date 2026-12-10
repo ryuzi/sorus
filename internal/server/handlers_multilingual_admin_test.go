@@ -10,6 +10,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"sorus/internal/article"
+	"sorus/internal/i18n"
 )
 
 // TestMultilingual_AISettings はAI設定画面でのDeepLおよび翻訳専用設定の保存・読み込みを検証する。
@@ -58,13 +59,14 @@ func TestMultilingual_AISettings(t *testing.T) {
 	if testRes.StatusCode != http.StatusOK {
 		t.Fatalf("POST /admin/settings/ai/test returned %d", testRes.StatusCode)
 	}
-	if !strings.Contains(testRes.Body, "APIキー") {
+	if !strings.Contains(testRes.Body, "API キー") {
 		t.Errorf("expected API key error message, got %s", testRes.Body)
 	}
 }
 
 // TestMultilingual_ArticleList_FilteringAndBadges は記事一覧の言語タブとバッジ表示を検証する。
 func TestMultilingual_ArticleList_FilteringAndBadges(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{
 		BaseURL:  "http://example.com",
 		SiteName: "Multilingual CMS",
@@ -215,13 +217,14 @@ func TestMultilingual_TranslateEndpoint(t *testing.T) {
 	if resValid.StatusCode != http.StatusBadRequest {
 		t.Errorf("expected 400 when AI key is missing, got %d", resValid.StatusCode)
 	}
-	if !strings.Contains(resValid.Body, "APIキー") {
+	if !strings.Contains(resValid.Body, i18n.Translate("ja", "translate_err_api_key")) {
 		t.Errorf("expected API key error message, got %s", resValid.Body)
 	}
 }
 
 // TestMultilingual_NewTranslationWorkflow は新規翻訳画面の初期値とスプリットビュー構成を検証する。
 func TestMultilingual_NewTranslationWorkflow(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{
 		BaseURL: "http://example.com",
 	}, func(db *sqlx.DB) {
@@ -278,6 +281,7 @@ func TestMultilingual_NewTranslationWorkflow(t *testing.T) {
 
 // TestMultilingual_OutdatedTrackingAndClearing は原文更新時の要更新フラグ付与と翻訳保存時のクリアを検証する。
 func TestMultilingual_OutdatedTrackingAndClearing(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	enableMultilingual(t, env.db)
 	ed := env.loggedIn(chief)

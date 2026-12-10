@@ -14,6 +14,7 @@ import (
 // フォトギャラリーの写真は、一覧に軽いサムネイル（-800 → -400）、拡大に高解像度（-1200 → 原寸）を使い、元画像の寸法を持つ。
 // 無いサイズは今までの表示の画像（URL）で埋める。
 func TestNewGalleryImageResolvesThumbFullAndSize(t *testing.T) {
+	t.Parallel()
 	dir := "/var/sorus/uploads/"
 	for _, tc := range []struct {
 		name             string
@@ -56,6 +57,7 @@ func TestNewGalleryImageResolvesThumbFullAndSize(t *testing.T) {
 
 // タグのギャラリーの解決（:::gallery とトップページのギャラリーが使う）も、サムネイル・高解像度・寸法を返す。
 func TestResolveGalleryReturnsThumbFullAndSize(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.insertMedia("sized-photo", "sized.webp", "校舎", "", "学校")
 	images, err := env.server.resolveGallery(markdown.GalleryQuery{Tag: "学校", Sort: "latest"})
@@ -70,6 +72,7 @@ func TestResolveGalleryReturnsThumbFullAndSize(t *testing.T) {
 }
 
 func TestValidateTopGalleryLayoutAndLink(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		st      SiteStructure
@@ -114,6 +117,7 @@ func TestValidateTopGalleryLayoutAndLink(t *testing.T) {
 
 // 外観の画面で並べ方と「すべて見る」リンクを保存すると、トップページのギャラリーがその並べ方とリンクで出る。
 func TestTopGalleryLayoutAndLinkSaveAndRender(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t)
 	env.insertMedia("layout-one", "layout-one.webp", "校舎", "春の校舎", "学校")
 	adm := env.loggedIn(admin)
@@ -189,6 +193,7 @@ func TestTopGalleryLayoutAndLinkSaveAndRender(t *testing.T) {
 
 // 保存値が改ざんされていても（知らない並べ方・javascript: のリンク・長すぎる文言）、公開側には出さない。
 func TestTopGalleryTamperedSettingsAreIgnored(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.insertMedia("tamper-photo", "tamper.webp", "校舎", "", "学校")
 	if err := env.server.saveSiteStructure(t.Context(), SiteStructure{FrontSections: []FrontSection{{Type: FrontSectionGallery, Tag: "学校", Limit: 4}}}); err != nil {
@@ -206,6 +211,7 @@ func TestTopGalleryTamperedSettingsAreIgnored(t *testing.T) {
 
 // 英語のトップページでは、既定の見出し・リンクの文言・読み上げ文を英語で出す。
 func TestTopGalleryEnglishDefaults(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	enableMultilingual(t, env.db)
 	env.insertMedia("en-photo", "en.webp", "Campus", "", "campus")
@@ -220,6 +226,7 @@ func TestTopGalleryEnglishDefaults(t *testing.T) {
 
 // 公開サーバーの同期 API（sync_settings）でも並べ方と「すべて見る」リンクを受け取り、検証してから保存する。
 func TestSyncAPISyncSettingsGalleryLayoutAndLink(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
 	layout, linkURL, linkLabel := "masonry", "/highlights", "もっと見る"
@@ -262,6 +269,7 @@ func TestSyncAPISyncSettingsGalleryLayoutAndLink(t *testing.T) {
 // 「公開サーバーへ反映する」で並べ方と「すべて見る」リンクも送り、公開サイトのトップページが同じ表示になる。
 // 項目を知らない古い公開サーバーには、反映されていないことを伝える。
 func TestRemoteSettingsPushGalleryLayoutAndLink(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	adm := env.local.loggedIn(admin)
 	photo := adm.mustUpload("school.png", "校舎", "")

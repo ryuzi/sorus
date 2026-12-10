@@ -1,21 +1,21 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/labstack/gommon/log"
 
 	"sorus/internal/ai"
+	"sorus/internal/i18n"
 )
 
 // clearAIEnv は AI の環境変数を空にする（開発者の PC の GEMINI_API_KEY などに結果を左右されないようにする）。
@@ -50,7 +50,7 @@ func newCompatMock(t *testing.T, reply string) *compatMock {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": reply}}}})
 	}))
-	t.Cleanup(m.Close)
+	onCleanup(t, m.Close)
 	return m
 }
 
@@ -74,7 +74,7 @@ func geminiMock(t *testing.T, status int, body string, keys *[]string) *httptest
 		w.WriteHeader(status)
 		fmt.Fprint(w, body)
 	}))
-	t.Cleanup(srv.Close)
+	onCleanup(t, srv.Close)
 	return srv
 }
 
@@ -104,8 +104,9 @@ func TestAISettingsRolePermissions(t *testing.T) {
 		`data-ai-test="gemini"`, `data-ai-test="deepl"`, "の接続テスト",
 		ai.DefaultGeminiModel, "gemini-4-argon", "未設定（AIの機能は使えません）")
 	// 結果は textContent で表示し、innerHTML は使わない（AI の応答やエラーの文を HTML として解釈しない）。
-	_, script, ok := strings.Cut(res.Body, "getElementById('ai-test-result')")
-	script, _, _ = strings.Cut(script, "</script>")
+	// 接続テストのスクリプトは static/js/settings_ai.js にあり、画面はそれを読み込む。
+	expectContains(t, res.Body, "/static/js/settings_ai.js")
+	_, script, ok := strings.Cut(env.loggedIn(admin).get("/static/js/settings_ai.js").Body, "getElementById('ai-test-result')")
 	if !ok || !strings.Contains(script, "statusEl.textContent") || !strings.Contains(script, "messageEl.textContent") ||
 		!strings.Contains(script, "li.textContent") || strings.Contains(script, "innerHTML") {
 		t.Errorf("connection test result must be rendered with textContent only")
@@ -205,7 +206,7 @@ func TestAISettingsValidation(t *testing.T) {
 		{url.Values{"provider": {"gemini"}, "api_key_gemini": {"k"}, "model_gemini": {"bad model"}}, "モデル名は半角の英数字"},
 		{url.Values{"provider": {"gemini"}, "api_key_gemini": {"two words"}}, "空白や改行"},
 		// キーがどこにも無い設定は保存しない（保存すると AI が使えなくなる）。
-		{url.Values{"provider": {"openai"}}, "APIキーを入力してください"},
+		{url.Values{"provider": {"openai"}}, "API キーを入力してください"},
 	} {
 		res := adm.postForm(aiSettingsPath, tc.form)
 		expectStatus(t, res, http.StatusUnprocessableEntity)
@@ -248,16 +249,8 @@ func TestAISettingsBlankKeyKeepsEnvKey(t *testing.T) {
 	}
 
 	// 再起動（同じ DB で New）しても、保存した設定と環境変数のキーで動く。
-	s2, err := New(Config{DB: env.db, UploadDir: filepath.Join(t.TempDir(), "u"), AttachmentDir: filepath.Join(t.TempDir(), "a"),
-		DisableScheduler: true, AI: ai.NewDummy("")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		s2.Shutdown(ctx)
-	})
+	s2 := newTestServer(t, Config{DB: env.db, UploadDir: filepath.Join(t.TempDir(), "u"), AttachmentDir: filepath.Join(t.TempDir(), "a"),
+		AI: ai.NewDummy("")})
 	if p := s2.aiProvider(); !ai.IsConfigured(p) || p.Name() != "Gemini (gemini-3.5-flash-lite)" {
 		t.Errorf("after restart provider = %q", p.Name())
 	}
@@ -322,6 +315,7 @@ func TestAISettingsKeyIsNotSentToAnotherDestination(t *testing.T) {
 }
 
 func TestResolveAIConfigPriority(t *testing.T) {
+	t.Parallel()
 	env := ai.Config{Kind: ai.KindGemini, APIKey: "env-key", Model: "env-model", BaseURL: "http://proxy.example"}
 	getenv := func(k string) string {
 		return map[string]string{"GEMINI_API_KEY": "env-key", "OPENAI_API_KEY": "openai-env"}[k]
@@ -388,14 +382,14 @@ func TestAISettingsConnectionTest(t *testing.T) {
 	t.Setenv("AI_PROVIDER", "gemini")
 	t.Setenv("AI_BASE_URL", bad.URL)
 	out = post(url.Values{"provider": {"gemini"}, "api_key_gemini": {"AQ.invalid-key"}})
-	if out.OK || out.Message != aiAuthErrorMessage {
+	if out.OK || out.Message != i18n.Translate("ja", "ai_err_auth") {
 		t.Fatalf("invalid key test = %+v", out)
 	}
 	if l := logs.String(); !strings.Contains(l, "API_KEY_INVALID") || !strings.Contains(l, "API key not valid") || strings.Contains(l, "AQ.invalid-key") {
 		t.Errorf("log must keep the raw error without the key:\n%s", l)
 	}
 
-	if out := post(url.Values{"provider": {"claude"}}); out.OK || out.Message != "APIキーを入力してください" {
+	if out := post(url.Values{"provider": {"claude"}}); out.OK || out.Message != "API キーを入力してください" {
 		t.Errorf("no key test = %+v", out)
 	}
 	if out := post(url.Values{"provider": {"custom"}}); out.OK || !strings.Contains(out.Message, "ベースURL") {
@@ -406,6 +400,7 @@ func TestAISettingsConnectionTest(t *testing.T) {
 // 再現テスト: Gemini が 400（API_KEY_INVALID・FAILED_PRECONDITION）を返したとき、記事エディタの AI は
 // 「キーが無効または未認可」と表示し、Google の生のメッセージは画面に出さずログ（sorus.log）に残す。
 func TestAIGemini400ShowsKeyErrorAndLogs(t *testing.T) {
+	t.Parallel()
 	for _, body := range []string{
 		geminiKeyInvalidBody,
 		`{"error":{"code":400,"message":"The API key is not bound to a service account yet.","status":"FAILED_PRECONDITION"}}`,
@@ -419,7 +414,7 @@ func TestAIGemini400ShowsKeyErrorAndLogs(t *testing.T) {
 		c := env.loggedIn(studentA)
 		res, out := c.postAI("proofread", "本文")
 		expectStatus(t, res, http.StatusBadGateway)
-		if out.Message != aiAuthErrorMessage {
+		if out.Message != i18n.Translate("ja", "ai_err_auth") {
 			t.Errorf("message = %q", out.Message)
 		}
 		if strings.Contains(res.Body, "API key") || strings.Contains(res.Body, "service account") {
@@ -539,5 +534,51 @@ func TestSettingsAI_WritingStylePresetsAndGlossary(t *testing.T) {
 	loaded, ok := env.server.loadAIConfig()
 	if !ok || loaded.WritingStyle != "standard" {
 		t.Fatalf("loaded JSON without writing_style want standard, got %+v", loaded)
+	}
+}
+
+// flashAttrRE は画面のトースト通知の文（data-flash）を取り出す。
+var flashAttrRE = regexp.MustCompile(`data-flash="([^"]*)"`)
+
+// 管理画面を英語で表示しているときは、AI の設定の入力の誤り（ほかのプロバイダーの欄の誤りの頭に付ける名前を含む）、
+// プロバイダーの名前・キーの見分け方・キーの出どころ、接続テストの案内を英語だけで返す。
+func TestAISettingsErrorsFollowDisplayLanguage(t *testing.T) {
+	clearAIEnv(t)
+	env := newTestEnv(t)
+	adm := env.loggedIn(admin)
+	adm.useEnglish()
+
+	page := adm.get(aiSettingsPath).Body
+	expectContains(t, page, "Local LLM / other compatible APIs (Ollama, LM Studio, etc.)", "Paste a key issued by OpenAI", ">None<")
+	expectNotContains(t, page, "ローカルLLM・その他の互換API", "この画面で保存したキー")
+
+	for _, tc := range []struct {
+		form url.Values
+		msg  string
+	}{
+		{url.Values{"provider": {"unknown"}, "api_key_gemini": {"k"}}, "Choose which AI to use."},
+		{url.Values{"provider": {"custom"}}, "For a local LLM or other compatible API, enter the base URL"},
+		{url.Values{"provider": {"gemini"}, "api_key_gemini": {"k"}, "model_gemini": {"bad model"}}, "Enter the model name using only letters"},
+		{url.Values{"provider": {"gemini"}, "api_key_gemini": {"k"}, "api_key_claude": {"two words"}}, "Claude: The API key contains spaces or line breaks."},
+		{url.Values{"provider": {"openai"}}, "Enter an API key (the environment variable OPENAI_API_KEY is not set either)."},
+		{url.Values{"provider": {"gemini"}, "api_key_gemini": {"k"}, "glossary": {strings.Repeat("a", maxAIGlossaryRunes+1)}}, "The glossary is too long"},
+	} {
+		res := adm.postForm(aiSettingsPath, tc.form)
+		expectStatus(t, res, http.StatusUnprocessableEntity)
+		expectContains(t, res.Body, tc.msg)
+		flash := flashAttrRE.FindStringSubmatch(res.Body)
+		if flash == nil {
+			t.Fatalf("%v: no flash: %s", tc.form, res.Body)
+		}
+		expectNoJapanese(t, fmt.Sprintf("flash for %v", tc.form), flash[1])
+	}
+
+	res := adm.postAPI(aiSettingsTestPath, "application/x-www-form-urlencoded", strings.NewReader(url.Values{"provider": {"claude"}}.Encode()))
+	var out aiTestResponse
+	if err := json.Unmarshal([]byte(res.Body), &out); err != nil {
+		t.Fatalf("not JSON: %s", res.Body)
+	}
+	if out.OK || out.Message != "Enter an API key." {
+		t.Errorf("connection test in English = %+v", out)
 	}
 }

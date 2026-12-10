@@ -35,17 +35,8 @@ const (
 )
 
 func init() {
-	for key, msg := range map[string]string{
-		"ai_integrations_saved_on":  "AI機能を使う設定にしました",
-		"ai_integrations_saved_off": "AI機能を止めました",
-		"ai_integrations_revoked":   "AI機能を止め、許可済みのAIアプリの連携とAPIトークンを解除しました",
-		"ai_integrations_forced":    "AI機能はサーバーの環境変数で止められているため、変えられません",
-		"remote_joined_ai_off":      "公開サーバーに参加しました。AI機能がOFFのため、公開サーバーの外部AI連携も止めました",
-		"remote_joined_ai_failed":   "公開サーバーに参加しました",
-	} {
-		flashMessages[key] = msg
-		flashKeys[key] = key
-	}
+	registerFlash("ai_integrations_saved_on", "ai_integrations_saved_off", "ai_integrations_revoked", "ai_integrations_forced",
+		"remote_joined_ai_off", "remote_joined_ai_failed")
 }
 
 // remoteAIState は最後に公開サーバーへ反映したときの、公開サーバーの AI 機能の状態。PC と公開サーバーは

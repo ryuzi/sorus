@@ -16,6 +16,7 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 	"sorus/internal/lock"
 )
 
@@ -34,6 +35,7 @@ func formBaseVersion(t *testing.T, body, id string) string {
 // 最新版）と違う。承認・差し戻しのボタンと入力欄は無効で、フォームをそのまま送っても版が空のため 409 になり、見ていない最新版を
 // 承認・差し戻ししない。最新版を開き直せば承認できる。
 func TestArticleReviewConflictBlocksDecisionsUntilReload(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := seedArticle(t, env.db, article.Article{Title: "校閲待ち", ContentMarkdown: "第1稿", Status: article.StatusReview})
@@ -76,6 +78,7 @@ func TestArticleReviewConflictBlocksDecisionsUntilReload(t *testing.T) {
 // 公開中の記事を開いた、公開の権限の無い執筆者の画面は閲覧専用で、開いても・ハートビートを送っても編集ロックを獲得しない（403）。
 // 編集画面を開いた後に記事が公開されたときも、次のハートビートでロックを延長せずに手放す。どちらでも編集者は保存できる。
 func TestWriterPublishedArticleHeartbeatLeavesEditorFreeToSave(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	ed := env.loggedIn(chief)
@@ -119,7 +122,7 @@ func TestWriterPublishedArticleHeartbeatLeavesEditorFreeToSave(t *testing.T) {
 	}
 	res := writer.postAPI(draftPath+"/lock", "", nil)
 	expectStatus(t, res, http.StatusForbidden)
-	expectContains(t, res.Body, "公開中・予約中の記事を変更できるのは編集長・管理者だけです")
+	expectContains(t, res.Body, "公開中・予約中の記事を変更できるのは編集者・管理者だけです")
 	if a := env.mustGetArticle(draft); a.LockedBy != nil {
 		t.Fatalf("heartbeat after publication kept the writer's lock: locked_by = %v", a.LockedBy)
 	}
@@ -136,6 +139,7 @@ func TestWriterPublishedArticleHeartbeatLeavesEditorFreeToSave(t *testing.T) {
 
 // 編集画面の 403 のハートビートは、ハートビートを止めて閲覧専用にする（サーバーはロックを手放している）。
 func TestEditorHeartbeatForbiddenTurnsReadOnly(t *testing.T) {
+	t.Parallel()
 	js := readEditorJS(t)
 	beat := jsBetween(t, js, "function heartbeat() {", "var heartbeatTimer")
 	forbidden := jsBetween(t, beat, "if (res.status === 403) {", "if (res.status === 401)")
@@ -150,6 +154,7 @@ func TestEditorHeartbeatForbiddenTurnsReadOnly(t *testing.T) {
 // 続けて公開・提出しない。409 の画面は送った入力を保存済みの最新版の版（base_version）で出し直したもので、写すと次の保存が
 // 見ていない最新版を上書きしてしまう。通知の文はサーバーの data-flash から読む。
 func TestQuietSaveConflictKeepsBaseVersionAndDraft(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("裏保存", "第1稿")
@@ -166,8 +171,8 @@ func TestQuietSaveConflictKeepsBaseVersionAndDraft(t *testing.T) {
 	form.Set("content_markdown", "第1稿からの未保存の編集")
 	res := ed.postForm(path, form)
 	expectStatus(t, res, http.StatusConflict)
-	if got := extractHTMLTagAttr(t, res.Body, `data-flash="`, "data-flash"); got != changedMessage {
-		t.Errorf("conflict data-flash = %q, want %q", got, changedMessage)
+	if got, want := extractHTMLTagAttr(t, res.Body, `data-flash="`, "data-flash"), i18n.Translate("ja", changedKey); got != want {
+		t.Errorf("conflict data-flash = %q, want %q", got, want)
 	}
 	if got := formBaseVersion(t, res.Body, "article-form"); got != strconv.FormatInt(latest.Version, 10) {
 		t.Fatalf("conflict page base_version = %s, want the latest version %d", got, latest.Version)
@@ -200,6 +205,7 @@ func TestQuietSaveConflictKeepsBaseVersionAndDraft(t *testing.T) {
 // 削除は、読んでからゴミ箱へ移すまでの間に編集ロックを失った（強制解除されてほかの人が獲得した）ら、ゴミ箱へ移すのと同じ
 // トランザクションで気づいて 409 にし、記事・版・ほかの人のロックを変えない。版・状態が変わっていたときも何も変えない。
 func TestArticleDeleteRechecksLockAndVersionInTransaction(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := seedArticle(t, env.db, article.Article{Title: "消す記事", ContentMarkdown: "残す本文", AuthorID: studentA.ID, Status: article.StatusDraft})
@@ -283,6 +289,7 @@ func jsBetween(t *testing.T, src, start, end string) string {
 
 // 管理画面の保存と校閲申請は base_version を必須にする。送らない（空の）・古い版の要求は 409 で、記事を変えない。
 func TestArticleSaveRequiresBaseVersion(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("版の確認", "最初の本文")
@@ -322,6 +329,7 @@ func TestArticleSaveRequiresBaseVersion(t *testing.T) {
 // writeGuard は記事を書き込むトランザクションの中で、編集ロックとチェックアウトを確かめ直す。読んだ後にロックを失った・
 // ほかの PC が編集中にしたときは、古い読み取りのまま書き込まない。引き継げる人の force なら印を外して書き込む。
 func TestArticleWriteGuardRechecksLockAndCheckoutInTransaction(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	s := env.server
 	ctx := t.Context()
@@ -386,6 +394,7 @@ func TestArticleWriteGuardRechecksLockAndCheckoutInTransaction(t *testing.T) {
 // 承認・差し戻しは編集画面で確かめた版（base_version）だけに行い、ほかの PC が編集中なら断り（編集者の force で引き継ぐ）、
 // 書き込むたびに版を1つ進める。
 func TestWorkflowReviewDecisionChecksVersionAndCheckout(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := t.Context()
 	writer := env.loggedIn(studentA)
@@ -422,7 +431,7 @@ func TestWorkflowReviewDecisionChecksVersionAndCheckout(t *testing.T) {
 	}
 	res := ed.postForm("/admin/articles/"+id+"/approve-publish", url.Values{"base_version": {approveVersion}})
 	expectStatus(t, res, http.StatusConflict)
-	expectContains(t, res.Body, checkedOutErrorMessage("佐藤", "承認"))
+	expectContains(t, res.Body, checkedOutErrorMessage("佐藤", "承認").text("ja"))
 	expectStatus(t, ed.postForm("/admin/articles/"+id+"/reject-review", url.Values{"base_version": {approveVersion}, "reason": {"直してください"}}), http.StatusConflict)
 	if got := env.mustGetArticle(id); got.Status != article.StatusReview {
 		t.Fatalf("decision while checked out changed status to %q", got.Status)
@@ -454,6 +463,7 @@ func TestWorkflowReviewDecisionChecksVersionAndCheckout(t *testing.T) {
 // 公開サーバーへの提出で、公開の権限の無いライターが force=1 を送っても、ほかの人の編集中の印を引き継がない
 // （管理画面の引き継ぎと同じ canTakeoverCheckout）。公開サーバーは編集中の印を理由に断り、記事は変わらない。
 func TestCheckoutForceTakeoverNeedsPublishPermissionOnRemote(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "花子", auth.RoleWriter)
 	w := e.local.loggedIn(studentA)
 	id := w.createArticle("提出する記事", "最初の本文")

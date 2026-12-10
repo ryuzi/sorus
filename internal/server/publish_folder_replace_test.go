@@ -73,6 +73,7 @@ func expectFolderUntouched(t *testing.T, env *testEnv, dir string, before []stri
 // 初めて書き出すフォルダにトップページ（index.html）があれば、何も書き換えずに置き換えるかを尋ね、「置き換える」を
 // 押したときだけ1回反映する。2回目からは尋ねずに、いつもどおり上書きし、sorus が前に書いたファイルだけを消す。
 func TestPublishFolderAsksBeforeReplacingExistingTopPage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "記事", "post-1")
 	c := env.loggedIn(admin)
@@ -153,6 +154,7 @@ const folderReplacedNote = "トップページ（index.html）など、SORUS の
 // 出さずに、同じ名前のファイルは上書きし、それ以外は残したことを案内する。ほかのファイルはこれまでどおり残す。
 // トップページの無いフォルダへの初めての反映では、これまでどおり件数を出す。
 func TestPublishFolderReplaceNoteWithoutKeptCount(t *testing.T) {
+	t.Parallel()
 	for name, files := range map[string]map[string]string{
 		"top page only": {"index.html": oldFolderTopPage},
 		"top page and other files": {
@@ -212,6 +214,7 @@ func TestPublishFolderReplaceNoteWithoutKeptCount(t *testing.T) {
 // 置き換えるかを尋ねている結果（まだ何も書き出していない）にも、状態の API はフォルダの場所を付ける。画面のスクリプトは、
 // 反映できたときだけ「書き出したフォルダ」と出し、確認待ちや失敗では「書き出すフォルダ」と出す（書き出し済みと誤解させない）。
 func TestPublishFolderConfirmDoesNotSayWritten(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "記事", "post-1")
 	c := env.loggedIn(admin)
@@ -251,6 +254,7 @@ func TestPublishFolderConfirmDoesNotSayWritten(t *testing.T) {
 
 // 「置き換える」は、尋ねたフォルダへの次の1回の反映だけに使う。公開先を変えたあとは、前の確認では書き換えない。
 func TestPublishFolderReplaceApprovalOnlyForAskedFolder(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "記事", "post-1")
 	c := env.loggedIn(admin)
@@ -293,6 +297,7 @@ func TestPublishFolderReplaceApprovalOnlyForAskedFolder(t *testing.T) {
 
 // トップページの無いフォルダ（まだ無いフォルダ・空のフォルダ）には、尋ねずに書き出す。2回目も尋ねない。
 func TestPublishFolderWithoutTopPageDoesNotAsk(t *testing.T) {
+	t.Parallel()
 	for name, mk := range map[string]func(t *testing.T) string{
 		"missing": func(t *testing.T) string { return filepath.Join(t.TempDir(), "new-site") },
 		"empty": func(t *testing.T) string {
@@ -326,6 +331,7 @@ func TestPublishFolderWithoutTopPageDoesNotAsk(t *testing.T) {
 
 // index.html という名前のフォルダがあるときは、置き換えられないため、何も書かずに止めて理由を出す。
 func TestPublishFolderTopPageFolderStopsBeforeWriting(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "記事", "post-1")
 	c := env.loggedIn(admin)
@@ -347,6 +353,7 @@ func TestPublishFolderTopPageFolderStopsBeforeWriting(t *testing.T) {
 // 初めての反映が途中で失敗したら一覧を保存しない。トップページがあったフォルダでは、「置き換える」は使い切りのため
 // やり直しでもう一度尋ね、トップページの無いフォルダでは、やり直しでも尋ねない。
 func TestPublishFolderFirstReflectFailureAndRetry(t *testing.T) {
+	t.Parallel()
 	t.Run("with top page", func(t *testing.T) {
 		env := newTestEnv(t)
 		publishedArticle(t, env, "記事", "post-1")
@@ -406,6 +413,7 @@ func TestPublishFolderFirstReflectFailureAndRetry(t *testing.T) {
 
 // フォルダ以外の公開先（レンタルサーバー）の初めての反映は、これまでどおり尋ねずに送る。
 func TestPublishFTPFirstReflectDoesNotAskAboutTopPage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "記事", "post-1")
 	root := t.TempDir()

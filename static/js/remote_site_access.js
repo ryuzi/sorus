@@ -161,7 +161,7 @@
       save();
       return;
     }
-    window.sorusConfirm({ message: text.confirmDisable, danger: true }).then(function (ok) {
+    window.sorusConfirm({ message: text.askDisable, danger: true }).then(function (ok) {
       if (ok && current && current.can_save !== false && !fields.disabled) save();
     });
   });

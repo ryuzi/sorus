@@ -75,7 +75,7 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 		return err
 	}
 	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
-		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "校閲申請"))
+		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "校閲申請").text(string(language(c))))
 	}
 
 	info, release, err := s.lockForAction(c, id)
@@ -97,7 +97,7 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 		return err
 	}
 	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
-		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "校閲申請"))
+		return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, "校閲申請").text(string(language(c))))
 	}
 	if a.Status != article.StatusDraft {
 		return s.workflowError(c, id, http.StatusConflict, "校閲を申請できるのは下書きの記事だけです（現在: "+statusLabel(a.Status)+"）")
@@ -114,7 +114,7 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 		if !isAsync(c) && hasForm {
 			errData := editData{Form: withStoredState(form, &read, s.now())}
 			errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(&read)
-			return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
+			return s.renderFormError(c, http.StatusConflict, errData, localizedMessage(c, changedKey))
 		}
 		return s.workflowError(c, id, http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため校閲を申請できません")
 	}
@@ -168,17 +168,17 @@ func (s *Server) handleSubmitReview(c echo.Context) (err error) {
 				}
 				errData := editData{Form: withStoredState(form, latest, s.now())}
 				errData.CheckedOut, errData.CheckedOutBy, errData.CheckedOutAt = s.checkoutView(latest)
-				return s.renderFormError(c, http.StatusConflict, errData, "他の端末またはユーザーによって記事が更新されています")
+				return s.renderFormError(c, http.StatusConflict, errData, localizedMessage(c, changedKey))
 			}
 			return s.workflowError(c, id, http.StatusConflict, "他の端末またはユーザーによって記事が更新されているため校閲を申請できません")
 		case errors.Is(err, lock.ErrNotLockHolder):
 			if !isAsync(c) && hasForm {
 				return s.renderFormError(c, http.StatusConflict,
-					editData{Form: withStoredState(form, &read, s.now()), Lock: s.othersLock(ctx, id, user.ID)}, lockLostMessage)
+					editData{Form: withStoredState(form, &read, s.now()), Lock: s.othersLock(ctx, id, user.ID)}, localizedMessage(c, lockLostKey))
 			}
 			return s.workflowError(c, id, http.StatusConflict, "編集ロックが失効または解除されたため校閲を申請できませんでした")
 		case errors.As(err, &co):
-			return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(co.by, "校閲申請"))
+			return s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(co.by, "校閲申請").text(string(language(c))))
 		case errors.Is(err, article.ErrInvalid):
 			return s.workflowError(c, id, http.StatusUnprocessableEntity, "入力内容を確認してください")
 		}
@@ -391,7 +391,7 @@ func (s *Server) decideReview(c echo.Context, id, op string, precheck func(*arti
 		return nil, false, s.workflowError(c, id, http.StatusConflict, "校閲待ちの記事ではありません（現在: "+statusLabel(a.Status)+"）")
 	}
 	if checkedOut, by, _ := s.checkoutView(a); checkedOut && !force {
-		return nil, false, s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, op))
+		return nil, false, s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(by, op).text(string(language(c))))
 	}
 	changedMsg := "他の端末またはユーザーによって記事が更新されているため" + op + "できません。画面を開き直して内容を確かめてください"
 	read := *a
@@ -412,7 +412,7 @@ func (s *Server) decideReview(c echo.Context, id, op string, precheck func(*arti
 		case errors.Is(err, lock.ErrNotLockHolder):
 			return nil, false, s.workflowError(c, id, http.StatusConflict, "編集ロックが失効または解除されたため"+op+"できませんでした")
 		case errors.As(err, &co):
-			return nil, false, s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(co.by, op))
+			return nil, false, s.workflowError(c, id, http.StatusConflict, checkedOutErrorMessage(co.by, op).text(string(language(c))))
 		case errors.Is(err, article.ErrReservedSlug):
 			return nil, false, s.workflowError(c, id, http.StatusUnprocessableEntity, i18n.Translate(string(language(c)), "reserved_page_slug", a.Slug))
 		case errors.Is(err, article.ErrInvalid):
@@ -512,7 +512,7 @@ func (s *Server) handleCommentCreate(c echo.Context) error {
 	}
 	content := strings.TrimSpace(normalizeNewlines(c.FormValue("content")))
 	if content == "" {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "コメントを入力してください")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, newLocalizedError("workflow_err_comment_required"))
 	}
 	if utf8.RuneCountInString(content) > maxCommentRunes {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("コメントは%d文字以内で入力してください", maxCommentRunes))

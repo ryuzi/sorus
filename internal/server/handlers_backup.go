@@ -217,7 +217,7 @@ func (s *Server) restoreUploadedBackup(c echo.Context, zipPath string) error {
 				"SORUS のバックアップファイルとして読み取れませんでした。ファイルが壊れていないか、正しいファイルを選んだか確認してください。現在のデータは変更していません")
 		}
 		c.Logger().Errorf("backup: restore: %v", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "復元に失敗しました。サーバーのログを確認してください")
+		return echo.NewHTTPError(http.StatusInternalServerError, newLocalizedError("backup_err_restore_failed"))
 	}
 	if err := s.reloadAfterRestore(c.Request().Context()); err != nil {
 		c.Logger().Errorf("backup: reload after restore: %v", err)
@@ -279,7 +279,7 @@ func uploadReadError(err error) error {
 	if errors.As(err, &he) {
 		return he
 	}
-	return echo.NewHTTPError(http.StatusBadRequest, "バックアップファイルを受け取れませんでした。もう一度やり直してください")
+	return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("backup_err_upload"))
 }
 
 // sessionValid は id のログインセッションが（復元後の）DB で有効かを返す。

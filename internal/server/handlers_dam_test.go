@@ -72,6 +72,7 @@ func (e *testEnv) insertMedia(id, filename, alt, caption, tags string) {
 func countCards(body string) int { return strings.Count(body, `class="media-card `) }
 
 func TestMediaUploadStoresAltAndCaption(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 
@@ -110,6 +111,7 @@ func TestMediaUploadStoresAltAndCaption(t *testing.T) {
 }
 
 func TestMediaBulkTags(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	env.insertMedia("bulk-a", "a.webp", "", "", "existing, remove")
@@ -160,6 +162,7 @@ func TestMediaBulkTags(t *testing.T) {
 }
 
 func TestMediaLibraryListAndSearch(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	campus := c.mustUpload("campus.png", "春の校舎", "正門から見た本館")
@@ -220,6 +223,7 @@ func TestMediaLibraryListAndSearch(t *testing.T) {
 }
 
 func TestMediaTagAPIAndExactTagFilter(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	env.insertMedia("tag-land", "land.webp", "", "", "land, landscape")
@@ -247,6 +251,7 @@ func TestMediaTagAPIAndExactTagFilter(t *testing.T) {
 }
 
 func TestGalleryResolverReflectsNewMediaTag(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	resolver := env.server.galleryResolver()
 	images, err := resolver("fresh")
@@ -267,6 +272,7 @@ func TestGalleryResolverReflectsNewMediaTag(t *testing.T) {
 }
 
 func TestGalleryQueryResolverAppliesLimitAndSort(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, id := range []string{"first", "second", "third"} {
 		env.insertMedia(id, id+".webp", id, "", "options")
@@ -289,6 +295,7 @@ func TestGalleryQueryResolverAppliesLimitAndSort(t *testing.T) {
 }
 
 func TestMediaLibraryPagination(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for i := 0; i < mediaPerPage+5; i++ {
 		env.insertMedia(fmt.Sprintf("m%02d", i), fmt.Sprintf("photo-%02d.webp", i), "", "", "")
@@ -331,6 +338,7 @@ func TestMediaLibraryPagination(t *testing.T) {
 }
 
 func TestMediaPickerAPI(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	campus := c.mustUpload("campus.png", "春の校舎", "正門から見た本館")
@@ -382,6 +390,7 @@ func TestMediaPickerAPI(t *testing.T) {
 }
 
 func TestMediaUpdateMetadata(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	m := c.mustUpload("campus.png", "", "")
@@ -430,6 +439,7 @@ func TestMediaUpdateMetadata(t *testing.T) {
 }
 
 func TestMediaDeleteByAdmin(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	target := writer.mustUpload("campus.png", "春の校舎", "")
@@ -473,6 +483,7 @@ func TestMediaDeleteByAdmin(t *testing.T) {
 }
 
 func TestMediaDeleteRemovesOnlyFilesInsideUploadDir(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if err := os.MkdirAll(env.uploadDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -518,6 +529,7 @@ func TestMediaDeleteRemovesOnlyFilesInsideUploadDir(t *testing.T) {
 }
 
 func TestMediaDeleteForbiddenForNonAdmins(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	m := writer.mustUpload("campus.png", "春の校舎", "")
@@ -538,6 +550,7 @@ func TestMediaDeleteForbiddenForNonAdmins(t *testing.T) {
 }
 
 func TestMediaCSRFProtection(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	m := env.loggedIn(studentA).mustUpload("campus.png", "春の校舎", "")
 	a := env.loggedIn(admin)
@@ -562,6 +575,7 @@ func TestMediaCSRFProtection(t *testing.T) {
 }
 
 func TestArticleEditorMediaPickerAndFeaturedImage(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	m := c.mustUpload("campus.png", "春の校舎", "")
@@ -649,6 +663,7 @@ func (f *fakeVisionAI) calls() int {
 func analyzePath(id string) string { return "/admin/api/media/" + id + "/analyze" }
 
 func TestMediaAnalyzeWithAI(t *testing.T) {
+	t.Parallel()
 	fake := &fakeVisionAI{result: &ai.ImageAnalysis{
 		Alt:     "満開の桜[正門]",
 		Caption: "入学式の朝\r\n正門前の桜並木",
@@ -697,6 +712,7 @@ func TestMediaAnalyzeWithAI(t *testing.T) {
 }
 
 func TestMediaAnalyzeTruncatesLongAIOutput(t *testing.T) {
+	t.Parallel()
 	var tags []string
 	for i := 0; i < 60; i++ {
 		tags = append(tags, fmt.Sprintf("タグ%02d", i))
@@ -731,6 +747,7 @@ func TestMediaAnalyzeTruncatesLongAIOutput(t *testing.T) {
 }
 
 func TestMediaAnalyzeUnconfiguredAI(t *testing.T) {
+	t.Parallel()
 	// AI 未設定（Dummy）では AI を呼ばず、設定方法を添えたエラーを返す。保存済みの値は変えない。
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
@@ -767,6 +784,7 @@ func TestMediaAnalyzeUnconfiguredAI(t *testing.T) {
 }
 
 func TestMediaAnalyzeErrors(t *testing.T) {
+	t.Parallel()
 	fake := &fakeVisionAI{result: &ai.ImageAnalysis{Alt: "x"}}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
@@ -822,6 +840,7 @@ func TestMediaAnalyzeErrors(t *testing.T) {
 }
 
 func TestMediaAnalyzeRequiresLoginAndCSRF(t *testing.T) {
+	t.Parallel()
 	fake := &fakeVisionAI{result: &ai.ImageAnalysis{Alt: "改ざん"}}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)

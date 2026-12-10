@@ -31,6 +31,7 @@ func waitRemoteBulk(t *testing.T, c *client) remoteBulkStatus {
 // 「公開中の記事・添付ファイルを公開サーバーへ一括同期する」は、この PC で公開中の記事をすべて（画像・添付ファイル・
 // フォトギャラリーの写真とともに）公開サーバーへ送る。下書きは送らず、公開日時は PC と同じにする。
 func TestRemoteBulkSync(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	ed := env.local.loggedIn(chief)
 	adm := env.local.loggedIn(admin)
@@ -116,6 +117,7 @@ func TestRemoteBulkSync(t *testing.T) {
 
 // 記事を直接公開できない招待（writer）では、一括同期を出さず、始められない。
 func TestRemoteBulkSyncNeedsPublishRole(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("writer", auth.RoleWriter)
 	adm := env.local.loggedIn(admin)

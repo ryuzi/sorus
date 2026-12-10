@@ -477,7 +477,7 @@ func TestSettingsNavLabels(t *testing.T) {
 			t.Errorf("EN %q = %q, want %q", key, got, w[1])
 		}
 	}
-	for _, key := range []string{"hub_remote_desc", "hub_operations_desc", "operations_title"} {
+	for _, key := range []string{"hub_operations_desc", "operations_title"} {
 		for _, lang := range []Lang{JA, EN} {
 			if catalog[lang][key] == "" {
 				t.Errorf("%s catalog is missing %q", lang, key)

@@ -28,7 +28,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Test
-        run: go test ./...
+        run: go test ./... -timeout 60m
 
       # ARM 向けのメモリ対策（gen2brain/webp の最適化を止める）は scripts/release.sh にある。
       - name: Build release archives

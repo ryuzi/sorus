@@ -42,6 +42,7 @@ func (e *testEnv) mcpToolNames(token string) []string {
 // 管理者は「設定 → AI → 外部の AI アプリとつなぐ」で、読者に見える状態を変える7つの操作を1つずつ AI アプリに任せられる。
 // 既定ではすべてオフ。保存は再起動なしで MCP のツール一覧と実行に効く。管理者以外には出さず、保存もできない。
 func TestMCPReaderActionsSettings(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{}, nil)
 	adminC := env.loggedIn(admin)
 	token := issueMCPToken(adminC, "管理者の Claude", "30")
@@ -119,6 +120,7 @@ func TestMCPReaderActionsSettings(t *testing.T) {
 
 // 画面に出す操作の名前と危険の説明は、道具ごとに日本語・英語の両方を用意する（T2 で道具を足すときも同じ）。
 func TestMCPReaderActionLabelsExistInBothLanguages(t *testing.T) {
+	t.Parallel()
 	for _, name := range mcp.ReaderActions() {
 		for _, key := range []string{"mcp_action_" + name, "mcp_action_" + name + "_risk"} {
 			ja, en := i18n.Translate("ja", key), i18n.Translate("en", key)
@@ -132,6 +134,7 @@ func TestMCPReaderActionLabelsExistInBothLanguages(t *testing.T) {
 // AI アプリから公開中の記事の本文を変えても、変更案として預かるだけで、公開ページは変わらない。
 // 下書きの変更はそのまま保存し、版のコメントに API トークンの名前を残す。
 func TestMCPEditsKeepPublicPageAndNameTheConnection(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{}, nil)
 	env.insertPublished("live-1", "公開中の記事", "live-article")
 	token := issueMCPToken(env.loggedIn(studentA), "研究室の Claude", "30")

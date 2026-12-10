@@ -9,6 +9,7 @@ import (
 )
 
 func TestPublishGitHubSaveAndRenderKeepsTokenSecret(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	form := url.Values{"kind": {"github"}, "github_owner": {"example-team"}, "github_repository": {"website"}, "github_branch": {"gh-pages"}, "github_directory": {"docs"}, "github_token": {"ghp-a-secret-token"}}
@@ -39,6 +40,7 @@ func TestPublishGitHubSaveAndRenderKeepsTokenSecret(t *testing.T) {
 }
 
 func TestPublishGitHubValidationAndTokenRetention(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	expectStatus(t, c.postForm("/admin/publish", url.Values{"kind": {"github"}, "github_owner": {"bad/owner"}, "github_repository": {"site"}, "github_token": {"token"}}), http.StatusUnprocessableEntity)
@@ -53,6 +55,7 @@ func TestPublishGitHubValidationAndTokenRetention(t *testing.T) {
 }
 
 func TestPublishGitHubPreservesCustomDomain(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const customDomain = "https://www.example.com"
 	if err := env.server.saveBaseURL(customDomain); err != nil {
@@ -67,6 +70,7 @@ func TestPublishGitHubPreservesCustomDomain(t *testing.T) {
 }
 
 func TestPublishGitHubReplacesPlatformDomain(t *testing.T) {
+	t.Parallel()
 	for _, oldURL := range []string{"https://project.pages.dev", "https://team.github.io/site"} {
 		t.Run(oldURL, func(t *testing.T) {
 			env := newTestEnv(t)

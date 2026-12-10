@@ -31,6 +31,7 @@ func pcCode(t *testing.T, res *response) (string, string) {
 }
 
 func TestSyncResultsFollowPCLanguage(t *testing.T) {
+	t.Parallel()
 	newENPair := func(t *testing.T) (*remoteEnv, *client, *client) {
 		e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 		ja := e.local.loggedIn(chief)
@@ -137,7 +138,7 @@ func TestSyncResultsFollowPCLanguage(t *testing.T) {
 				name = "Suzuki"
 			}
 			id := e.remote.seedReview("編集中の記事", "editing-"+lang+"-x")
-			if err := e.remote.server.articles.SetCheckout(t.Context(), id, name, "", time.Now()); err != nil {
+			if err := e.remote.server.articles.SetCheckout(t.Context(), id, name, "pc-other", time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			res := c.postJSON("/admin/remote/pending/"+id+"/import", nil, nil)

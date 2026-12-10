@@ -50,6 +50,7 @@ func newNoPagesEnv(t *testing.T) *testEnv {
 }
 
 func TestNoPagesSiteUnchanged(t *testing.T) {
+	t.Parallel()
 	env := newNoPagesEnv(t)
 	c := env.newClient()
 	for name, path := range map[string]string{

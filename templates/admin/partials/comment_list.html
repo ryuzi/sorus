@@ -4,7 +4,7 @@
   <li class="comment {{commentKind .Content}}{{if .IsMine}} is-mine{{end}}" data-comment-id="{{.ID}}">
     <div class="flex flex-wrap items-center gap-2 text-xs text-neutral-500">
       <span class="font-semibold text-neutral-700">{{.UserName}}</span>
-      <span class="rounded bg-neutral-100 px-1.5 py-0.5 text-[11px] text-neutral-600">{{roleLabel .UserRole}}</span>
+      <span class="rounded bg-neutral-100 px-1.5 py-0.5 text-[11px] text-neutral-600">{{roleLabelFor .UserRole $.Lang}}</span>
       <time datetime="{{.CreatedAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{formatTime .CreatedAt}}</time>
     </div>
     <p class="mt-1 whitespace-pre-wrap break-words text-sm text-neutral-800">{{.Content}}</p>

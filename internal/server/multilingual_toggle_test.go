@@ -41,6 +41,7 @@ func saveMultilingual(t *testing.T, adm *client, on bool) {
 }
 
 func TestMultilingualDefaultOffForNewSite(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		catID := seedCategory(t, db, "未分類", "uncategorized", "")
 		seedArticle(t, db, article.Article{ID: "ja-only", Title: "日本語だけ", Slug: "ja-only", ContentMarkdown: "本文",
@@ -77,6 +78,7 @@ func TestMultilingualDefaultOffForNewSite(t *testing.T) {
 }
 
 func TestMultilingualAutoOnForExistingSiteAndToggle(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, seedBilingualPair(t))
 	reader := env.newClient()
 
@@ -130,6 +132,7 @@ func TestMultilingualAutoOnForExistingSiteAndToggle(t *testing.T) {
 // TestMultilingualFlagInAdminData は管理画面の共通データ（page）と、基本設定・記事一覧・記事編集・AI 設定のデータに
 // MultilingualEnabled を渡していることを確かめる（テンプレートはこれで翻訳まわりの表示を切り替える）。
 func TestMultilingualFlagInAdminData(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	pages := recordPages(env)
 	adm := env.loggedIn(admin)
@@ -164,6 +167,7 @@ func TestMultilingualFlagInAdminData(t *testing.T) {
 // TestMultilingualOffKeepsHiddenFields は多言語対応が OFF の画面で隠した欄（英語のサイト名・翻訳に使う AI）が
 // 送られてこなくても、保存済みの値を空欄で上書きしないことを確かめる。
 func TestMultilingualOffKeepsHiddenFields(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	form := generalSettingsForm()
@@ -203,6 +207,7 @@ func TestMultilingualOffKeepsHiddenFields(t *testing.T) {
 // TestExportSkipsEnglishWhenMultilingualOff は多言語対応が OFF なら、静的サイトの書き出しで /en 以下を書き出さず
 // （書き出しも失敗しない）、ON なら書き出すことを確かめる。
 func TestExportSkipsEnglishWhenMultilingualOff(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, seedBilingualPair(t))
 	adm := env.loggedIn(admin)
 

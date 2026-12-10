@@ -142,9 +142,7 @@ func (s *Server) handleRemoteMaintenanceSave(c echo.Context) error {
 	}
 	msg := maintenanceSaveMessage(l, want, localPage, out)
 	if want && out.Changed && !localPage.isCustom() && localView != nil && localView.Source == maintenanceSourceTheme {
-		msg = maintText(l,
-			"メンテナンス表示を始めました。公開サイトの訪問者には、テーマ同梱のメンテナンス画面（公開サーバーで適用中のテーマに無ければ標準の画面）を表示しています。CDN（Cloudflare など）を使っている場合、CDN に保存済みのページは表示され続けることがあります。",
-			"Maintenance started. Visitors to the public site now see the theme's bundled maintenance page (or the standard page if the theme on the public server has none). If you use a CDN (such as Cloudflare), pages already cached by the CDN may still be shown.")
+		msg = i18n.Translate(l, "remote_maint_started_theme_page")
 	}
 	return c.JSON(http.StatusOK, map[string]any{"message": msg, "changed": out.Changed, "page_changed": out.PageChanged, "state": view})
 }
@@ -220,9 +218,7 @@ func (s *Server) handleRemoteMaintenanceApply(c echo.Context) error {
 	case localPage.isCustom():
 		msg = i18n.Translate(l, "remote_maint_page_applied", localPage.Name)
 	case localView != nil && localView.Source == maintenanceSourceTheme:
-		msg = maintText(l,
-			"公開サーバーの画面を、テーマ同梱の画面（公開サーバーで適用中のテーマに無ければ標準の画面）に更新しました。メンテナンス表示の ON/OFF は変えていません。",
-			"Updated the public server's page to the theme's bundled page (or the standard page if the theme on the public server has none). Maintenance on/off was not changed.")
+		msg = i18n.Translate(l, "remote_maint_page_updated_theme")
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"message": msg, "changed": false, "page_changed": out.PageChanged, "state": view})
@@ -239,7 +235,7 @@ func readUploadedMaintenancePage(c echo.Context) (maintenancePage, error) {
 	}
 	if fh.Size > maxMaintenancePageBytes {
 		return maintenancePage{}, echo.NewHTTPError(http.StatusRequestEntityTooLarge,
-			fmt.Sprintf("HTML ファイルが大きすぎます（上限 %s）", formatByteSize(maxMaintenancePageBytes)))
+			i18n.Translate(string(language(c)), "remote_maint_page_too_large", formatByteSize(maxMaintenancePageBytes)))
 	}
 	f, err := fh.Open()
 	if err != nil {
@@ -278,7 +274,7 @@ func remoteMaintenanceFail(c echo.Context, lang i18n.Lang, err error, rs remoteS
 		return err
 	}
 	fail := remoteMaintenanceFailure{remoteSettingFailure: rs.failure(lang, re, phase), LocalPage: local}
-	if rs == maintenancePageRemote && (re.Code == maintenanceCodePageNotActive || strings.Contains(re.Message, "メンテナンス表示中ではない")) {
+	if rs == maintenancePageRemote && re.Code == maintenanceCodePageNotActive {
 		l := string(lang)
 		fail.Message = remoteJoin(l, i18n.Translate(l, "remote_maint_page_not_on"), rs.rejected)
 		fail.OutcomeUnknown = false
@@ -320,26 +316,13 @@ func (s *Server) buildLocalMaintenancePageView(lang i18n.Lang, page maintenanceP
 	}
 	v.ThemeName = t.Label(l)
 	if page.isCustom() {
-		v.SourceNote = maintText(l,
-			fmt.Sprintf("適用中のテーマ「%s」にもメンテナンス画面（maintenance.html）がありますが、ここで選んだ独自の HTML を優先します。", v.ThemeName),
-			fmt.Sprintf("The applied theme “%s” also bundles a maintenance page (maintenance.html), but the custom HTML selected here takes priority.", v.ThemeName))
+		v.SourceNote = i18n.Translate(l, "remote_maint_theme_custom_priority", v.ThemeName)
 		return v
 	}
 	v.Source = maintenanceSourceTheme
-	v.Label = maintText(l, fmt.Sprintf("テーマ「%s」の画面（maintenance.html）", v.ThemeName),
-		fmt.Sprintf("Page bundled with the theme “%s” (maintenance.html)", v.ThemeName))
-	v.SourceNote = maintText(l,
-		"適用中のテーマにメンテナンス画面が同梱されているため、独自の HTML を選ばなければこの画面を表示します（公開サーバーでも同じテーマを適用しているとき）。",
-		"The applied theme bundles a maintenance page, so it is shown unless you select a custom HTML file (when the public server uses the same theme).")
+	v.Label = i18n.Translate(l, "remote_maint_theme_label", v.ThemeName)
+	v.SourceNote = i18n.Translate(l, "remote_maint_theme_note")
 	return v
-}
-
-// maintText は表示言語 l に合わせて ja か en を返す（テーマ同梱の画面に関する文言）。
-func maintText(l, ja, en string) string {
-	if l == string(i18n.EN) {
-		return en
-	}
-	return ja
 }
 
 // handleRemoteMaintenancePageDownload は、いまこの PC で有効なメンテナンス画面（① この PC で選んだ独自 HTML、
@@ -415,7 +398,7 @@ func buildMaintenanceView(lang i18n.Lang, st SyncMaintenanceResponse, local *mai
 		if v.Page.Kind == SyncMaintenancePageDefault && local != nil && local.ThemeName != "" {
 			// 独自 HTML を送っていない公開サーバーは、適用中のテーマに同梱した画面を出す（公開サーバーのテーマに無ければ
 			// 標準画面）。PC で独自 HTML を選んでいても、公開サーバーが表示しているのはテーマの画面。
-			v.Page.Label = maintText(l, "テーマ同梱の画面（無ければ標準の画面）", "The theme's bundled page (or the standard page)")
+			v.Page.Label = i18n.Translate(l, "remote_maint_theme_bundled_label")
 		}
 		if !st.Enabled {
 			v.Page.Label = i18n.Translate(l, "remote_maint_page_not_showing")

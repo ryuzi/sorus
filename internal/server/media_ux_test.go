@@ -23,6 +23,7 @@ func hrefAttr(u string) string { return `href="` + strings.ReplaceAll(u, "&", "&
 // ?untagged=1 はタグの無い画像（空白だけのタグも含む）だけに絞る。?tag= と同時に指定したら untagged を優先し、
 // 検索語（q）とは組み合わせられる。一覧の画面とメディアピッカー API で同じ条件を使う。
 func TestMediaUntaggedFilter(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	env.insertMedia("untagged-empty", "empty.webp", "空のタグ", "", "")
@@ -80,6 +81,7 @@ func TestMediaUntaggedFilter(t *testing.T) {
 
 // ページ送りの URL は、タグ未設定の絞り込みと検索語を引き継ぐ。
 func TestMediaUntaggedPagination(t *testing.T) {
+	t.Parallel()
 	if got, want := mediaPageURL("桜", "art", true, 2), "/admin/media?page=2&q=%E6%A1%9C&untagged=1"; got != want {
 		t.Errorf("mediaPageURL(untagged) = %q, want %q", got, want)
 	}
@@ -111,6 +113,7 @@ func TestMediaUntaggedPagination(t *testing.T) {
 // GET /admin/api/media/tags は以前からの tags（タグ名の順）に加え、同じ順のタグごとの枚数（counts）と、タグの無い
 // 画像の数（untagged）を返す。1 枚に同じタグが重なっていても 1 枚と数える。
 func TestMediaTagsAPICountsAndUntagged(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	env.insertMedia("m1", "1.webp", "", "", "桜, 春")
@@ -142,6 +145,7 @@ func TestMediaTagsAPICountsAndUntagged(t *testing.T) {
 // 強さ付き）を並べ、選んでいるものに aria-current を付け、どのリンクも検索語を残す。一覧の上には「このページを
 // すべて選択」を置く。
 func TestMediaLibraryTagCloud(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	for i := 0; i < 5; i++ {
@@ -182,6 +186,7 @@ func TestMediaLibraryTagCloud(t *testing.T) {
 
 // タグが多いときは mediaTagCloudLimit 個までを並べ、残りは「ほかのタグ」に畳む。選んでいるタグが畳んだ中にあれば最初から開く。
 func TestMediaLibraryTagCloudMore(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	for i := 0; i < mediaTagCloudLimit+2; i++ {
@@ -199,6 +204,7 @@ func TestMediaLibraryTagCloudMore(t *testing.T) {
 
 // 画像の数に応じた表示の強さ: いちばん少ないタグは 1、いちばん多いタグは 3、どのタグも同じ枚数なら 2。
 func TestMediaTagChipLevels(t *testing.T) {
+	t.Parallel()
 	chips := mediaTagChips([]mediaTagCount{{"a", 1}, {"b", 5}, {"c", 10}, {"d", 2}}, mediaQuery{Tag: "b"})
 	got := map[string]int{}
 	var order []string
@@ -228,6 +234,7 @@ func TestMediaTagChipLevels(t *testing.T) {
 // AI の自動生成は今のタグ（トップページ用など）を消さず、AI のタグのうち新しいものだけを後ろに足す。AI には
 // サイトでよく使うタグを、よく使う順に渡す。
 func TestMediaAnalyzeKeepsExistingTags(t *testing.T) {
+	t.Parallel()
 	fake := &fakeVisionAI{result: &ai.ImageAnalysis{Alt: "実験をする学生", Caption: "", Tags: []string{"実験", "トップ", "白衣"}}}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
@@ -265,6 +272,7 @@ func TestMediaAnalyzeKeepsExistingTags(t *testing.T) {
 }
 
 func TestMergeMediaTags(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("長", maxMediaTagsRunes)
 	for _, tc := range []struct{ existing, added, want string }{
 		{"", "桜, 春", "桜, 春"},

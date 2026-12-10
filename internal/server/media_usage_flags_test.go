@@ -8,6 +8,7 @@ import (
 
 // 使用中の記事は、アイキャッチ・本文のどちらで使っているかを返し、ゴミ箱の記事は一覧にも件数にも含めない。
 func TestMediaUsageFlagsAndCountExcludeDeleted(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	file := "usage_flags_photo.webp"
 	if _, err := env.db.Exec(`INSERT INTO media (id, filename, path_original, path_large, path_medium, path_small,
@@ -79,6 +80,7 @@ func TestMediaUsageFlagsAndCountExcludeDeleted(t *testing.T) {
 // 一覧の 1 ページ分をまとめて数える mediaUsageCounts は、画像ごとの mediaUsageCount・mediaUsageArticles と同じ数を返す
 // （アイキャッチだけ・本文だけ・両方・サイズ違いのファイル・ゴミ箱の記事だけ・どこにも使っていない画像）。
 func TestMediaUsageCountsMatchesPerMedia(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	insert := func(id, original, medium string) mediaRecord {
 		t.Helper()

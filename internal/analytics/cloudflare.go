@@ -7,7 +7,7 @@ package analytics
 // Cloudflare の画面の siteTag とは別の値だった（2026-11-29、実アカウントで確認）ため使わない。計測タグを貼らなくても
 // Cloudflare が自動で測れるため、この機能は計測タグに頼らない。
 //
-// 未確認（docs/specs/analytics-unify.md §2）: Web Analytics のデータセット名 rumPageloadEventsAdaptiveGroups・項目名・
+// 未確認: Web Analytics のデータセット名 rumPageloadEventsAdaptiveGroups・項目名・
 // ホスト名で絞る項目名（cfHostFilterField）・1回の問い合わせで取れる期間は、公式文書では確かめきれていない。既知の形で
 // 実装し、模擬サーバーで試験している。利用者が自分のアカウントで「接続テスト」を押して確かめ、違っていたらここを直す
 // （項目名が違えば GraphQL の誤り（CloudflareRejected）として理由を出し、0 とは出さない）。

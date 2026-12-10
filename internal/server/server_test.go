@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,6 +55,93 @@ type testEnv struct {
 	server        *Server
 	uploadDir     string
 	attachmentDir string
+	// timers は自動の反映を待つタイマー。実時間では鳴らず、試験が進める（fireReflectTimers・waitReflectDone）。
+	timers *manualTimers
+}
+
+// manualTimers は Server の自動の反映を待つタイマー（scheduleReflect）を、実時間ではなく試験が進める timerFactory。
+// 待ち時間は見ず、fire で待っているタイマーをすべて鳴らす。
+type manualTimers struct {
+	mu      sync.Mutex
+	pending []*manualTimer
+	// created は作ったタイマーの数（自動の反映を待ち始めた・待ち直した回数）。
+	created int
+}
+
+type manualTimer struct {
+	owner *manualTimers
+	f     func()
+	// done は止めたか鳴らしたか。
+	done bool
+}
+
+func (m *manualTimers) AfterFunc(_ time.Duration, f func()) reflectTimer {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := &manualTimer{owner: m, f: f}
+	m.pending = append(m.pending, t)
+	m.created++
+	return t
+}
+
+// scheduled は今までに作ったタイマーの数を返す。
+func (m *manualTimers) scheduled() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.created
+}
+
+func (t *manualTimer) Stop() bool {
+	t.owner.mu.Lock()
+	defer t.owner.mu.Unlock()
+	if t.done {
+		return false
+	}
+	t.done = true
+	return true
+}
+
+// fire は待っているタイマーを、待ち時間が過ぎたものとしてすべて鳴らし、それぞれの関数が戻るまで待つ。鳴らした数を返す。
+func (m *manualTimers) fire() int {
+	m.mu.Lock()
+	var due []*manualTimer
+	for _, t := range m.pending {
+		if !t.done {
+			t.done = true
+			due = append(due, t)
+		}
+	}
+	m.pending = nil
+	m.mu.Unlock()
+	for _, t := range due {
+		t.f()
+	}
+	return len(due)
+}
+
+// fireReflectTimers は s の自動の反映の待ち時間が過ぎたことにする（s のタイマーが manualTimers のとき）。鳴らした数を返す。
+func fireReflectTimers(s *Server) int {
+	p := s.timers.Load()
+	if p == nil {
+		return 0
+	}
+	m, ok := (*p).(*manualTimers)
+	if !ok {
+		return 0
+	}
+	return m.fire()
+}
+
+// runScheduler は予約投稿の自動公開ワーカーの1回分（公開日時を迎えた記事を探して知らせる）を、今のサーバーの時計で
+// 終わるまで行い、知らせた記事の数を返す。ワーカーの周期（実時間）を待たずに、時計を進めた直後の振る舞いを確かめる。
+// 周期で動くワーカーと重ならないよう、newTestEnvWithoutScheduler（envOptions.noScheduler）の環境で使う。
+func (e *testEnv) runScheduler() int {
+	e.t.Helper()
+	n, err := e.server.newScheduler().NotifyDueArticles(context.Background())
+	if err != nil {
+		e.t.Fatalf("scheduler: %v", err)
+	}
+	return n
 }
 
 func (e *testEnv) setClock(now time.Time) {
@@ -64,7 +153,7 @@ func (e *testEnv) setClockFunc(fn func() time.Time) {
 	s := e.server
 	prev := s.nowOverride.Load()
 	s.setNow(fn)
-	e.t.Cleanup(func() { s.nowOverride.Store(prev) })
+	onCleanup(e.t, func() { s.nowOverride.Store(prev) })
 }
 
 // newTestEnv はファイルDB・一時アップロード先・テストユーザーを用意してサーバーを起動する。
@@ -77,7 +166,15 @@ func newTestEnv(t *testing.T) *testEnv {
 // （起動時の検索インデックス同期の対象にしたいデータを入れる）。
 func newTestEnvWith(t *testing.T, cfg Config, seed func(db *sqlx.DB)) *testEnv {
 	t.Helper()
-	return startTestEnv(t, cfg, seed, false)
+	return launchTestEnv(t, cfg, envOptions{seed: seed})
+}
+
+// newTestEnvWithoutScheduler は newTestEnvWith と同じくサーバーを起動するが、予約投稿の自動公開ワーカーを動かさない。
+// 時計を進めて予約の画面・保存・数え方を確かめる試験で、ワーカーに先に公開日時を迎えさせない（迎えたときの振る舞いは
+// ワーカーを動かす試験で確かめる）。
+func newTestEnvWithoutScheduler(t *testing.T, cfg Config) *testEnv {
+	t.Helper()
+	return launchTestEnv(t, cfg, envOptions{noScheduler: true})
 }
 
 // startTestEnv は newTestEnvWith と同じくサーバーを起動する。useTLS なら、本番の公開サーバー（AUTOCERT_DOMAIN）と
@@ -85,12 +182,108 @@ func newTestEnvWith(t *testing.T, cfg Config, seed func(db *sqlx.DB)) *testEnv {
 // 閲覧制限の変更（set_site_access）は TLS で直接届いた接続でしか受け付けないため、それを使う試験で使う。
 func startTestEnv(t *testing.T, cfg Config, seed func(db *sqlx.DB), useTLS bool) *testEnv {
 	t.Helper()
+	return launchTestEnv(t, cfg, envOptions{seed: seed, tls: useTLS})
+}
+
+// envOptions は試験の環境の、Config では決めない選び方。
+type envOptions struct {
+	// seed はサーバーを起動する前に呼ぶ。
+	seed func(db *sqlx.DB)
+	// tls なら sorus が TLS を直接受けるサーバーで起動する（startTestEnv）。
+	tls bool
+	// noScheduler なら予約投稿の自動公開ワーカーを起動しない（newTestEnvWithoutScheduler）。
+	noScheduler bool
+}
+
+// newTestServer は cfg で Server を作り（buildTestServer）、試験の終わりに Shutdown する（shutdownOnCleanup）。
+// 同じ DB で起動し直したサーバー（設定が残るかの確認）に使い、1つの DB でワーカーを2つ動かさない。DB を閉じる
+// t.Cleanup より後に呼ぶこと（t.Cleanup は登録の逆順に動く）。
+func newTestServer(t *testing.T, cfg Config) *Server {
+	t.Helper()
+	s, _ := buildTestServer(t, cfg)
+	shutdownOnCleanup(t, s)
+	return s
+}
+
+// buildTestServer は cfg で Server を作る。New と同じだが、予約投稿の自動公開ワーカーは起動せず（必要なら呼び出し側が
+// startScheduler を呼ぶ）、自動の反映を待つタイマーは試験が進める manualTimers にする。
+func buildTestServer(t *testing.T, cfg Config) (*Server, *manualTimers) {
+	t.Helper()
+	s, err := newServer(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	timers := &manualTimers{}
+	s.setTimers(timers)
+	// 公開サイトの確認（反映に成功したあとの自動の確認を含む）は、試験の公開サイトURL（testBaseURL など）の名前を実際の
+	// DNS に問い合わせず、見つからない名前として扱う（IP アドレスはそのまま返す）。外のネットワークの速さで、試験の結果や
+	// 終わるまでの時間が変わらないようにする。
+	s.publishHealthDialer.lookup = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		if ip := net.ParseIP(host); ip != nil {
+			return []net.IPAddr{{IP: ip}}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	return s, timers
+}
+
+// onCleanup は t.Cleanup(fn) と同じだが、fn を呼んだあとは fn を手放す。このパッケージの試験は t.Cleanup ではなくこれを
+// 使う（TestCleanupsUseOnCleanup）。testing は終えた並列の試験（t.Parallel）の *T をパッケージのすべての試験が終わるまで
+// 持ち、t.Cleanup に渡した関数も呼んだあとまで手放さない。サーバーを掴む関数（Shutdown・httptest の Close・時計の戻し）を
+// そのまま渡すと、終えた試験のサーバー（テンプレート・検索インデックスなど1台で約 10MB）がすべてメモリに残る。
+func onCleanup(t testing.TB, fn func()) {
+	t.Helper()
+	held := &fn
+	release := func() {
+		f := *held
+		*held = nil
+		f()
+	}
+	t.Cleanup(release) // onCleanup の中だけで t.Cleanup を呼ぶ。
+}
+
+// このパッケージの試験は t.Cleanup ではなく onCleanup を使う。t.Cleanup に渡した関数は、並列の試験では終えたあとも
+// 残り、掴んだサーバーをパッケージの試験が終わるまでメモリに残す（onCleanup）。
+func TestCleanupsUseOnCleanup(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("*_test.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("test files: %v %v", files, err)
+	}
+	direct := regexp.MustCompile(`\.Cleanup\(`)
+	for _, name := range files {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(b), "\n") {
+			if direct.MatchString(line) && !strings.Contains(line, "onCleanup") {
+				t.Errorf("%s:%d calls Cleanup directly; use onCleanup: %s", name, i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+}
+
+// shutdownOnCleanup は試験の終わりに s を Shutdown する（予約投稿ワーカー・MCP のストリームなどを止める）。
+func shutdownOnCleanup(t *testing.T, s *Server) {
+	onCleanup(t, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+	})
+}
+
+// launchTestEnv は一時フォルダの DB にマイグレーションとテスト用のユーザー（と opts.seed）を入れ、serveTestEnv で起動する。
+func launchTestEnv(t *testing.T, cfg Config, opts envOptions) *testEnv {
+	t.Helper()
 	dir := t.TempDir()
 	db, err := database.Connect(filepath.Join(dir, "test.db"))
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	onCleanup(t, func() { db.Close() })
 	if err := database.Migrate(db); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
@@ -106,35 +299,36 @@ func startTestEnv(t *testing.T, cfg Config, seed func(db *sqlx.DB), useTLS bool)
 		}
 	}
 
-	if seed != nil {
-		seed(db)
+	if opts.seed != nil {
+		opts.seed(db)
 	}
 
-	uploadDir := filepath.Join(dir, "uploads")
-	cfg.DB, cfg.UploadDir = db, uploadDir
+	cfg.DB, cfg.UploadDir = db, filepath.Join(dir, "uploads")
 	if cfg.AttachmentDir == "" {
 		cfg.AttachmentDir = filepath.Join(dir, "attachments")
 	}
-	s, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New: %v", err)
+	return serveTestEnv(t, cfg, opts)
+}
+
+// serveTestEnv は cfg（DB を含む）の Server を buildTestServer で作り、予約投稿の自動公開ワーカー（opts.noScheduler でなければ）と
+// HTTP サーバーを起動して testEnv にする。opts.seed は使わない。cfg.DB を閉じる t.Cleanup より後に呼ぶこと。
+func serveTestEnv(t *testing.T, cfg Config, opts envOptions) *testEnv {
+	t.Helper()
+	s, timers := buildTestServer(t, cfg)
+	if !opts.noScheduler {
+		s.startScheduler()
 	}
 	var srv *httptest.Server
-	if useTLS {
+	if opts.tls {
 		srv = httptest.NewTLSServer(s.Handler())
 	} else {
 		srv = httptest.NewServer(s.Handler())
 	}
-	t.Cleanup(srv.Close)
-	// DB を閉じる前に予約投稿ワーカーを止める（Cleanup は登録の逆順に実行される）。
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := s.Shutdown(ctx); err != nil {
-			t.Errorf("Shutdown: %v", err)
-		}
-	})
-	return &testEnv{t: t, db: db, srv: srv, server: s, uploadDir: uploadDir, attachmentDir: cfg.AttachmentDir}
+	onCleanup(t, srv.Close)
+	// DB を閉じる前に予約投稿ワーカーを止め、終わらない MCP のストリームを閉じてから srv を閉じる（Cleanup は登録の
+	// 逆順に実行される）。
+	shutdownOnCleanup(t, s)
+	return &testEnv{t: t, db: cfg.DB, srv: srv, server: s, uploadDir: cfg.UploadDir, attachmentDir: cfg.AttachmentDir, timers: timers}
 }
 
 // client はリダイレクトを追わず Cookie を保持する、1人のブラウザに相当する HTTP クライアント。
@@ -356,6 +550,7 @@ func (c *client) createArticle(title, body string) string {
 }
 
 func TestUnauthenticatedRedirectsToLogin(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 	for _, path := range []string{"/admin/articles", "/admin/articles/new", "/admin"} {
@@ -368,6 +563,7 @@ func TestUnauthenticatedRedirectsToLogin(t *testing.T) {
 }
 
 func TestLoginLogoutFlow(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 
@@ -410,6 +606,7 @@ func TestLoginLogoutFlow(t *testing.T) {
 }
 
 func TestCSRFProtection(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	form := url.Values{"title": {"CSRF"}, "category_id": {"1"}, "content_markdown": {"x"}}
@@ -441,6 +638,7 @@ func TestCSRFProtection(t *testing.T) {
 }
 
 func TestArticleCRUD(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 
@@ -542,6 +740,7 @@ func buttonDisabled(t *testing.T, body string, pattern *regexp.Regexp) bool {
 }
 
 func TestEditLockWarningForOtherUser(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	a := env.loggedIn(chief)
 	b := env.loggedIn(studentB)
@@ -638,6 +837,7 @@ func TestEditLockWarningForOtherUser(t *testing.T) {
 
 // 管理者は編集者・ライターの役割も持つため、記事の作成・他の人の記事の編集・削除ができる。
 func TestAdminCanAuthorAndEditArticles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	a := env.loggedIn(studentA)
 	id := a.createArticle("ライターの記事", "本文")
@@ -663,6 +863,7 @@ func TestAdminCanAuthorAndEditArticles(t *testing.T) {
 
 // 管理者は編集者の役割も持つため、校閲待ちの記事を開いて、差し戻し・承認ができる。
 func TestAdminCanReviewArticles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("校閲待ちの記事", "本文")
@@ -693,6 +894,7 @@ func TestAdminCanReviewArticles(t *testing.T) {
 }
 
 func TestEditorCanManageArticlesButNotSite(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("ライターの下書き", "本文")
@@ -722,6 +924,7 @@ func TestEditorCanManageArticlesButNotSite(t *testing.T) {
 }
 
 func TestAdminForceUnlock(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	a := env.loggedIn(studentA)
 	adm := env.loggedIn(admin)
@@ -744,6 +947,7 @@ func TestAdminForceUnlock(t *testing.T) {
 }
 
 func TestEditorForceUnlock(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	a := env.loggedIn(studentA)
 	ed := env.loggedIn(chief)
@@ -767,6 +971,7 @@ func TestEditorForceUnlock(t *testing.T) {
 }
 
 func TestPreviewSanitizesMarkdown(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	form := url.Values{"content_markdown": {"## 目次の見出し\n\n**太字**<script>alert('xss')</script><img src=x onerror=alert(1)>"}}
@@ -812,6 +1017,7 @@ func (c *client) upload(filename string, data []byte, alt string) *response {
 }
 
 func TestMediaUpload(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 
@@ -871,6 +1077,7 @@ func TestMediaUpload(t *testing.T) {
 }
 
 func TestStaticAssetsAreEmbedded(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 	for _, p := range []string{"/static/js/editor.js", "/static/js/admin.js", "/static/css/admin.css"} {
@@ -885,6 +1092,7 @@ func TestStaticAssetsAreEmbedded(t *testing.T) {
 
 // /favicon.ico は GET・HEAD とも現在の Favicon へ 302 でリダイレクトする。
 func TestFaviconICORedirect(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	pub := env.newClient()
 

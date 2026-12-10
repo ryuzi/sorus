@@ -51,14 +51,16 @@ func (e *testEnv) mcpCall(token, method string, params any) (*http.Response, map
 }
 
 func TestMCPTokenLifecycle(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, nil)
 	writer := env.loggedIn(studentA)
 
 	res := writer.get("/admin/settings/mcp")
 	expectStatus(t, res, http.StatusOK)
 	// 接続先は公開サイトの URL（BaseURL）ではなく、管理画面を開いているこの sorus（mcpEndpointURL）。
-	expectContains(t, res.Body, "まだ API トークンがありません", env.srv.URL+"/api/mcp", "ライター",
-		`href="https://sorus.app/ops-mcp"`, "SORUS Docs")
+	// 前面は「1. アプリを選ぶ → 2. つなぐ」の2ステップだけにし、手順の長文・ドキュメントへの誘導・「?」の補足は出さない。
+	expectContains(t, res.Body, "まだ API トークンがありません", env.srv.URL+"/api/mcp", ">アプリを選ぶ</h3>", ">つなぐ</h3>")
+	expectNotContains(t, res.Body, `href="https://sorus.app/ops-mcp"`, `class="help-tip"`)
 	expectNotContains(t, res.Body, testBaseURL+"/api/mcp", "claude mcp add", "~/.copilot/mcp-config.json")
 
 	res = writer.postForm("/admin/settings/mcp", url.Values{"name": {"研究室PCの Claude Code"}, "expires": {"30"}})
@@ -145,6 +147,7 @@ func TestMCPTokenLifecycle(t *testing.T) {
 }
 
 func TestMCPTokenValidationAndPermissions(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writerA := env.loggedIn(studentA)
 	writerB := env.loggedIn(studentB)

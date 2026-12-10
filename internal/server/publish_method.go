@@ -27,16 +27,8 @@ const (
 )
 
 func init() {
-	flashMessages["publish_method_switched_remote"] = "公開方式を「公開サーバー」に切り替えました。静的サイトへの自動反映は止まります（設定は残っています）"
-	flashMessages["publish_method_switched_static"] = "公開方式を「静的サイト」に切り替えました。公開サーバーへは記事を送りません（接続は残っています）"
-	flashMessages["publish_method_cleared_remote"] = "公開サーバーとの接続を解除しました"
-	flashMessages["publish_method_cleared_static"] = "静的サイトの公開先の設定を削除しました"
-	flashMessages["publish_method_unavailable"] = "その公開方式はまだ設定されていません。先に設定してください"
-	flashMessages["publish_static_standby"] = "静的サイトは待機中のため反映していません。使う方式を「静的サイト」に切り替えてから反映してください"
-	for _, key := range []string{"publish_method_switched_remote", "publish_method_switched_static", "publish_method_cleared_remote",
-		"publish_method_cleared_static", "publish_method_unavailable", "publish_static_standby"} {
-		flashKeys[key] = key
-	}
+	registerFlash("publish_method_switched_remote", "publish_method_switched_static", "publish_method_cleared_remote",
+		"publish_method_cleared_static", "publish_method_unavailable", "publish_static_standby")
 }
 
 // storedPublishMethod は保存した公開方式（publishMethodRemote・publishMethodStatic）を返す。未保存・不明な値なら空。
@@ -168,7 +160,7 @@ func (s *Server) handlePublishMethodSwitch(c echo.Context) error {
 	case publishMethodStatic:
 		ok = s.loadPublishConfig().configured()
 	default:
-		return echo.NewHTTPError(http.StatusBadRequest, "method には remote か static を指定してください")
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("publish_method_err_invalid"))
 	}
 	if !ok {
 		return c.Redirect(http.StatusSeeOther, publishMethodReturnURL(tab, "publish_method_unavailable"))
@@ -199,7 +191,7 @@ func (s *Server) handlePublishMethodClear(c echo.Context) error {
 			return err
 		}
 	default:
-		return echo.NewHTTPError(http.StatusBadRequest, "method には remote か static を指定してください")
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("publish_method_err_invalid"))
 	}
 	// 保存した方式が解除した方式なら、残っている方式を保存し直す（どちらも無ければ消す）。
 	if s.storedPublishMethod() == method {

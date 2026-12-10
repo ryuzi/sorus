@@ -19,6 +19,7 @@ import (
 // remoteSetting の宣言だけで決まり、段階（確認・送る前・送った後）と公開サーバーの応答で、結果が分からないか・何も
 // 変わっていないかを伝える。
 func TestRemoteSettingFailure(t *testing.T) {
+	t.Parallel()
 	tr := func(key string) string { return i18n.Translate(string(i18n.EN), key) }
 	join := func(a, b string) string { return a + " " + tr(b) }
 	unreadable := &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable}
@@ -67,6 +68,7 @@ func TestRemoteSettingFailure(t *testing.T) {
 // 公開サーバーへの1回の要求: 送った action の応答でなければ（別のサーバーなど）読み取れない応答とする。
 // 未対応の action の 400 も、通常のエラーとしてそのまま返す。
 func TestCallRemoteSetting(t *testing.T) {
+	t.Parallel()
 	f := newFakeRemote(t, func(req SyncRequest) (int, string) {
 		switch req.Action {
 		case SyncActionGetSiteAccess:
@@ -101,6 +103,7 @@ func TestCallRemoteSetting(t *testing.T) {
 
 // 公開サーバー側の設定の保存: 更新日時を指定して保存し、同じ値と日時を読み戻せる。無いキーは空の値と nil。
 func TestSaveSettingAtRoundTrip(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	if v, at, err := loadSettingRow(ctx, env.server.db, "remote_setting_test"); err != nil || v != "" || at != nil {
@@ -121,6 +124,7 @@ func TestSaveSettingAtRoundTrip(t *testing.T) {
 
 // 訪問者に出す案内の画面（閲覧制限の 401・標準のメンテナンス画面）は同じ形で、タイトルだけが違う。
 func TestSiteNoticeHTML(t *testing.T) {
+	t.Parallel()
 	c := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/?lang=en", nil), httptest.NewRecorder())
 	heading := html.EscapeString(i18n.Translate("en", "maintenance_page_title"))
 	page := defaultMaintenanceHTML(c)

@@ -90,7 +90,7 @@ func geminiHandler(t *testing.T, notFound map[string]bool) func(w http.ResponseW
 func TestGeminiEmbedder(t *testing.T) {
 	srv, requests := mockServer(t, geminiHandler(t, nil))
 	e := mustEmbedder(t, EmbedderConfig{Kind: KindGemini, APIKey: "secret-key", BaseURL: srv.URL + "/"})
-	if got, want := e.Name(), "Gemini (text-embedding-004)"; got != want {
+	if got, want := e.Name(), "Gemini (gemini-embedding-001)"; got != want {
 		t.Errorf("Name = %q, want %q", got, want)
 	}
 	if got := e.Model(); got != DefaultGeminiEmbeddingModel {
@@ -113,7 +113,7 @@ func TestGeminiEmbedder(t *testing.T) {
 		t.Fatalf("got %d requests, want 1", len(reqs))
 	}
 	r := reqs[0]
-	if r.Method != http.MethodPost || r.Path != "/models/text-embedding-004:batchEmbedContents" {
+	if r.Method != http.MethodPost || r.Path != "/models/gemini-embedding-001:batchEmbedContents" {
 		t.Errorf("request = %s %s", r.Method, r.Path)
 	}
 	if got := r.Header.Get("X-Goog-Api-Key"); got != "secret-key" {
@@ -123,7 +123,7 @@ func TestGeminiEmbedder(t *testing.T) {
 		t.Errorf("API key leaked into the query string: %q", r.Query)
 	}
 	first := r.Body["requests"].([]any)[0].(map[string]any)
-	if first["model"] != "models/text-embedding-004" || first["taskType"] != "RETRIEVAL_DOCUMENT" || first["outputDimensionality"] != float64(768) {
+	if first["model"] != "models/gemini-embedding-001" || first["taskType"] != "RETRIEVAL_DOCUMENT" || first["outputDimensionality"] != float64(768) {
 		t.Errorf("request entry = %v, want model, RETRIEVAL_DOCUMENT and outputDimensionality 768", first)
 	}
 
@@ -164,48 +164,39 @@ func TestGeminiEmbedderBatches(t *testing.T) {
 	}
 }
 
-func TestGeminiEmbedderFallsBackWhenModelNotFound(t *testing.T) {
-	srv, requests := mockServer(t, geminiHandler(t, map[string]bool{DefaultGeminiEmbeddingModel: true}))
-	e := mustEmbedder(t, EmbedderConfig{Kind: KindGemini, APIKey: "k", BaseURL: srv.URL})
-	res, err := e.Embed(context.Background(), []string{"本文"}, TaskDocument)
-	if err != nil {
-		t.Fatalf("Embed: %v", err)
-	}
-	if res.Model != DefaultGeminiEmbeddingFallbackModel {
-		t.Errorf("Model = %q, want fallback %q", res.Model, DefaultGeminiEmbeddingFallbackModel)
-	}
-	reqs := requests()
-	if len(reqs) != 2 || !strings.Contains(reqs[1].Path, DefaultGeminiEmbeddingFallbackModel) {
-		t.Fatalf("requests = %+v, want default model then fallback", reqs)
-	}
-	if got := e.Model(); got != DefaultGeminiEmbeddingFallbackModel {
-		t.Errorf("Model() after fallback = %q, want %q", got, DefaultGeminiEmbeddingFallbackModel)
-	}
-	// 以降は見つからなかったモデルを試さず、後継モデルから始める。
-	if res, err := e.Embed(context.Background(), []string{"次"}, TaskQuery); err != nil || res.Model != DefaultGeminiEmbeddingFallbackModel {
-		t.Fatalf("second Embed = %+v, %v", res, err)
-	}
-	if n := len(requests()); n != 3 {
-		t.Errorf("got %d requests in total, want 3 (no retry of the missing model)", n)
-	}
-	// 後継モデルでも次元数を揃える。
-	if d := reqs[1].Body["requests"].([]any)[0].(map[string]any)["outputDimensionality"]; d != float64(768) {
-		t.Errorf("fallback outputDimensionality = %v, want 768", d)
-	}
-
-	// モデルを明示したときは、見つからなくても別のモデルに切り替えない。
-	srv2, requests2 := mockServer(t, geminiHandler(t, map[string]bool{"my-model": true}))
-	e = mustEmbedder(t, EmbedderConfig{Kind: KindGemini, APIKey: "k", BaseURL: srv2.URL, Model: "my-model", Dimensions: 256})
-	_, err = e.Embed(context.Background(), []string{"本文"}, TaskDocument)
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound || !strings.Contains(apiErr.Message, "not found") {
-		t.Errorf("Embed with missing explicit model: err = %v, want *APIError 404", err)
-	}
-	if n := len(requests2()); n != 1 {
-		t.Errorf("got %d requests, want 1 (no fallback)", n)
-	}
-	if d := requests2()[0].Body["requests"].([]any)[0].(map[string]any)["outputDimensionality"]; d != float64(256) {
-		t.Errorf("outputDimensionality = %v, want configured 256", d)
+// モデルが見つからない（404）ときは、既定のモデルでも指定したモデルでも別のモデルへ切り替えず、誤りを返す。
+func TestGeminiEmbedderModelNotFoundIsAnError(t *testing.T) {
+	for _, tc := range []struct {
+		name, model string
+		dims        int
+		wantDims    float64
+	}{
+		{"default model", "", 0, DefaultGeminiDimensions},
+		{"configured model", "my-model", 256, 256},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := tc.model
+			if want == "" {
+				want = DefaultGeminiEmbeddingModel
+			}
+			srv, requests := mockServer(t, geminiHandler(t, map[string]bool{want: true}))
+			e := mustEmbedder(t, EmbedderConfig{Kind: KindGemini, APIKey: "k", BaseURL: srv.URL, Model: tc.model, Dimensions: tc.dims})
+			_, err := e.Embed(context.Background(), []string{"本文"}, TaskDocument)
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound || !strings.Contains(apiErr.Message, "not found") {
+				t.Errorf("Embed: err = %v, want *APIError 404", err)
+			}
+			reqs := requests()
+			if len(reqs) != 1 || !strings.Contains(reqs[0].Path, want) {
+				t.Fatalf("requests = %+v, want one request to %s", reqs, want)
+			}
+			if d := reqs[0].Body["requests"].([]any)[0].(map[string]any)["outputDimensionality"]; d != tc.wantDims {
+				t.Errorf("outputDimensionality = %v, want %v", d, tc.wantDims)
+			}
+			if got := e.Model(); got != want {
+				t.Errorf("Model() = %q, want %q", got, want)
+			}
+		})
 	}
 }
 

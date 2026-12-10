@@ -9,11 +9,9 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
-	"weak"
 
 	"github.com/jmoiron/sqlx"
 
@@ -25,13 +23,13 @@ import (
 
 func (s *Server) mcpPublishSite(ctx context.Context, purge bool, wait time.Duration) (mcp.PublishResult, error) {
 	if s.cfg.PublicOnly {
-		return mcp.PublishResult{}, mcp.ToolErrorf("このサーバーでは公開先への反映を実行できません")
+		return mcp.PublishResult{}, mcp.NewToolError(i18n.Translate(mcp.RequestLang(ctx), "publish_mcp_err_public_only"))
 	}
 	st := s.publishState()
 	st.mu.Lock()
 	if st.running {
 		st.mu.Unlock()
-		return mcp.PublishResult{}, mcp.ToolErrorf("サイトへの反映が進行中です。進捗や完了結果は cms_get_publish_status で確認できます")
+		return mcp.PublishResult{}, mcp.NewToolError(i18n.Translate(mcp.RequestLang(ctx), "publish_mcp_err_running"))
 	}
 	st.running, st.phase, st.progress, st.startedAt = true, publishPhaseConnect, publish.Progress{}, s.now()
 	st.mu.Unlock()
@@ -82,17 +80,18 @@ func (s *Server) mcpPublishSite(ctx context.Context, purge bool, wait time.Durat
 		wait = 30 * time.Second
 	}
 	var result completed
+	inProgress := mcp.PublishResult{Status: "in_progress", Message: i18n.Translate(mcp.RequestLang(ctx), "publish_mcp_in_progress")}
 	if wait == 0 {
-		return mcp.PublishResult{Status: "in_progress", Message: "反映処理をバックグラウンドで継続しています。進捗や完了結果は cms_get_publish_status で確認できます"}, nil
+		return inProgress, nil
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case result = <-done:
 	case <-timer.C:
-		return mcp.PublishResult{Status: "in_progress", Message: "反映処理をバックグラウンドで継続しています。進捗や完了結果は cms_get_publish_status で確認できます"}, nil
+		return inProgress, nil
 	case <-ctx.Done():
-		return mcp.PublishResult{Status: "in_progress", Message: "反映処理をバックグラウンドで継続しています。進捗や完了結果は cms_get_publish_status で確認できます"}, nil
+		return inProgress, nil
 	}
 	out := result.out
 	cfg := s.loadPublishConfig()
@@ -112,7 +111,7 @@ func (s *Server) mcpPublishSite(ctx context.Context, purge bool, wait time.Durat
 		status = "success"
 	}
 	if !out.OK {
-		return mcp.PublishResult{}, mcp.ToolErrorf("サイトへの反映に失敗しました: %s", firstNonEmpty(out.Error, out.Message))
+		return mcp.PublishResult{}, mcp.NewToolError(i18n.Translate(mcp.RequestLang(ctx), "publish_mcp_failed", firstNonEmpty(out.Error, out.Message)))
 	}
 	return mcp.PublishResult{Status: status, DestinationType: destination, Uploaded: out.Uploaded, Deleted: out.Deleted, Unchanged: out.Unchanged,
 		DurationMS: duration.Milliseconds(), CDNPurged: cdnPurged, Message: out.Message, Details: out.Details}, nil
@@ -191,7 +190,7 @@ var publishPhaseLabels = map[publishPhase]string{
 	publishPhaseUpload:  "公開先へ送っています",
 }
 
-// publishState は Server ごとの反映の状態。
+// publishState は Server ごとの反映の状態（Server.publish）。
 type publishState struct {
 	mu        sync.Mutex
 	running   bool
@@ -203,9 +202,8 @@ type publishState struct {
 	// rerun は反映中に予約投稿が公開されたか。終わったらもう1回反映する。rerunManual なら、そのもう1回を手動の反映
 	// （「予約をすべて反映してから終了する」: ReflectDueNow）にする（予約時刻を過ぎた記事を尋ねているあいだも断られない）。
 	rerun, rerunManual bool
-	// timer は予約投稿の公開を待ってから反映を始めるタイマー。debounce はその待ち時間（試験で短くする）。
-	timer    *time.Timer
-	debounce time.Duration
+	// timer は自動の反映を始めるまで publishDebounce だけ待つタイマー（scheduleReflect）。待っていなければ nil。
+	timer reflectTimer
 	// overdue はデスクトップモードで、起動する前に予約時刻を過ぎていて、まだ公開先へ送っていない記事の数（記事は
 	// overdueIDs）。起動したあとに初めて要るときに数え（loadOverdue）、起動直後に知らされた記事も加える。
 	// ダッシュボードで1回だけ「反映しますか？」と尋ね（overdueAsked）、利用者が押した反映に成功したら 0 に戻す。
@@ -231,20 +229,27 @@ type pendingHostKey struct {
 	Addr, Known, Got string
 }
 
-// publishStates は Server ごとの publishState。Server の構造体にフィールドを足さずに持つため、Server を弱い参照の
-// キーにし、Server が回収されたら消す（試験で作る多数の Server を残さない）。
-var publishStates sync.Map // weak.Pointer[Server] -> *publishState
+// publishState は s の反映の状態を返す。
+func (s *Server) publishState() *publishState { return &s.publish }
 
-func (s *Server) publishState() *publishState {
-	key := weak.Make(s)
-	if v, ok := publishStates.Load(key); ok {
-		return v.(*publishState)
+// reflectTimer は自動の反映を始めるまで待つタイマー。*time.Timer か、試験で差し替えたもの（Server.timers）。
+type reflectTimer interface {
+	// Stop はまだ待っていれば止めて true を返す。鳴った・止めたあとなら false を返す。
+	Stop() bool
+}
+
+// timerFactory は d の後に f を呼ぶ reflectTimer を作る。試験は Server.timers で差し替え、実時間を待たずに
+// 待ち時間を過ぎたことにする。
+type timerFactory interface {
+	AfterFunc(d time.Duration, f func()) reflectTimer
+}
+
+// afterFunc は d の後に f を呼ぶタイマーを返す。試験で差し替えていなければ time.AfterFunc。
+func (s *Server) afterFunc(d time.Duration, f func()) reflectTimer {
+	if p := s.timers.Load(); p != nil {
+		return (*p).AfterFunc(d, f)
 	}
-	v, loaded := publishStates.LoadOrStore(key, &publishState{debounce: publishDebounce})
-	if !loaded {
-		runtime.AddCleanup(s, func(k weak.Pointer[Server]) { publishStates.Delete(k) }, key)
-	}
-	return v.(*publishState)
+	return time.AfterFunc(d, f)
 }
 
 // publishOutcome は1回の反映の結果。画面（publish.html・ダッシュボード）と状態の API にそのまま出す。
@@ -882,7 +887,7 @@ func (s *Server) onScheduledPublished(ids []string) {
 	if !s.loadPublishConfig().configured() {
 		return
 	}
-	st.scheduleReflect(func() { s.startReflect(publishTriggerSchedule) })
+	s.scheduleReflect(func() { s.startReflect(publishTriggerSchedule) })
 }
 
 // 記事を今すぐ公開したあとの通知（?flash=）のキー。公開先と記事公開時の自動反映の設定に応じて、静的サイトへ
@@ -938,23 +943,24 @@ func (s *Server) reflectAfterPublish() string {
 	if waiting {
 		return flashPublishedManual
 	}
-	st.scheduleReflect(func() { s.startReflect(publishTriggerArticlePublish) })
+	s.scheduleReflect(func() { s.startReflect(publishTriggerArticlePublish) })
 	return flashPublishedReflecting
 }
 
-// scheduleReflect は debounce の後に start を呼ぶ。待っている間にもう一度呼ばれたら、そこから待ち直す。
+// scheduleReflect は publishDebounce の後に start を呼ぶ。待っている間にもう一度呼ばれたら、そこから待ち直す。
 // timer は start を呼び終えるまで残す。start（beginReflect）は反映を始めるときに running を立てるため、
 // 先に timer を消すと「終わった」（running でも待ちでもなく、last は古い結果）という瞬間が生まれ、
 // 待ち（waitReflectDone）や状態の API がまだ始まってもいない反映の前の結果を返してしまう。高負荷時に
 // timer の goroutine が止められるとこの隙が広がり、自動反映の完了確認が古い結果で通ってしまう。
-func (st *publishState) scheduleReflect(start func()) {
+func (s *Server) scheduleReflect(start func()) {
+	st := s.publishState()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.timer != nil {
 		st.timer.Stop()
 	}
-	var t *time.Timer
-	t = time.AfterFunc(st.debounce, func() {
+	var t reflectTimer
+	t = s.afterFunc(publishDebounce, func() {
 		start()
 		st.mu.Lock()
 		defer st.mu.Unlock()

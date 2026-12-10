@@ -189,7 +189,7 @@ func TestRemoteSettingsPushFailsWithoutAIState(t *testing.T) {
 		w.WriteHeader(rec.Code)
 		_, _ = w.Write(body)
 	}))
-	t.Cleanup(proxy.Close)
+	onCleanup(t, proxy.Close)
 	cfg := remoteConfig{URL: proxy.URL, SyncPath: env.remote.server.cfg.SyncAPIPath, Token: env.remote.token("管理者", auth.RoleAdmin)}
 	if err := env.local.server.saveRemoteConfig(cfg); err != nil {
 		t.Fatal(err)
@@ -211,6 +211,7 @@ func TestRemoteSettingsPushFailsWithoutAIState(t *testing.T) {
 // 応答から足す文: 公開サーバーの環境変数での強制 OFF・取り消した件数。応答に AIEnabled が無いときは
 // 何も足さず、何も記録しない（呼び出し側がエラーとして止める）。
 func TestRemoteAIResultNote(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	s := env.server
 	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
@@ -287,7 +288,7 @@ func TestRemoteJoinSyncsAISwitch(t *testing.T) {
 			r.Body = io.NopCloser(strings.NewReader(string(body)))
 			env.remote.server.Handler().ServeHTTP(w, r)
 		}))
-		t.Cleanup(proxy.Close)
+		onCleanup(t, proxy.Close)
 		tok, _ := env.remote.recordedToken("編集長", auth.RoleAdmin)
 		code, err := EncodeInviteCode(proxy.URL+env.remote.server.cfg.SyncAPIPath, tok)
 		if err != nil {

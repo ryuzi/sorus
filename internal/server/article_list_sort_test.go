@@ -14,6 +14,7 @@ import (
 
 // listOrder はタブごとの既定の並び順と、選んだ並び順の ORDER BY を返す。既定の公開中の並びは公開サイトと同じ公開日の新しい順。
 func TestListOrderDefaultsPerTabAndExplicitSorts(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		status article.Status
 		sort   string
@@ -38,6 +39,7 @@ func TestListOrderDefaultsPerTabAndExplicitSorts(t *testing.T) {
 
 // 並び順のクエリは選択肢に無い値を既定（""）に戻す（SQL に任意の文字列を入れない）。
 func TestValidSortWhitelist(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{"", "published_desc", "updated_desc", "updated_asc", "title_asc"} {
 		if got := validSort(s); got != s {
 			t.Errorf("validSort(%q) = %q, want unchanged", s, got)
@@ -53,6 +55,7 @@ func TestValidSortWhitelist(t *testing.T) {
 // 「日付」の列: 公開中は公開日時（公開から1日を超えて直したときは更新日を添える）、予約中は公開予定日時、
 // 下書き・校閲待ち・ゴミ箱は更新日時。日時は JST。
 func TestSetRowDates(t *testing.T) {
+	t.Parallel()
 	pub := time.Date(2026, 11, 1, 1, 30, 0, 0, time.UTC) // JST 2026/11/01 10:30
 	at := func(d time.Duration) *time.Time { v := pub.Add(d); return &v }
 	rows := []articleRow{

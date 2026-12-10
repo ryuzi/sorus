@@ -111,6 +111,7 @@ func expectNotMaintenance(t *testing.T, what string, res *response) {
 
 // 機能を使っていない公開サーバーは、今までどおり公開サイトを配信する。状態の確認だけでは何も変わらない。
 func TestMaintenanceOffByDefault(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	remote.insertPublished("m-0", "ふだんの記事", "usual-article")
 	owner := remote.token("owner", auth.RoleAdmin)
@@ -133,6 +134,7 @@ func TestMaintenanceOffByDefault(t *testing.T) {
 // 管理者のトークンでメンテナンス表示を始めると、公開サイトのどのパス・メソッドにもテーマに依存しない 503 を返し、
 // キャッシュさせない。同期 API・組み込みの共通アセット・稼働の監視は今までどおり使える。終えると元に戻る。
 func TestSyncMaintenanceLifecycle(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, func(db *sqlx.DB) {
 		if _, err := db.Exec(`INSERT INTO settings (key, value) VALUES ('site_name', 'メンテ試験メディア')`); err != nil {
 			t.Fatal(err)
@@ -191,7 +193,7 @@ func TestSyncMaintenanceLifecycle(t *testing.T) {
 	}
 	expectNotContains(t, anon.get("/manifest.json").Body, siteName)
 	// 同期 API に POST してもトークンが無ければ今までどおり 401（メンテナンス画面ではない）。
-	expectStatus(t, anon.syncHTTP("", SyncRequest{Action: SyncActionServerInfo}), http.StatusUnauthorized)
+	expectStatus(t, anon.syncHTTP("", SyncRequest{Action: SyncActionFetchPending}), http.StatusUnauthorized)
 
 	// 同期 API はトークンで今までどおり使える（記事の提出・校閲待ちの取得）。
 	editor := remote.token("desk", auth.RoleEditor)
@@ -227,6 +229,7 @@ func TestSyncMaintenanceLifecycle(t *testing.T) {
 
 // 確認・切り替えは管理者のトークンだけ。権限が無い・トークンが無い要求は何も返さず、何も変えない。
 func TestSyncMaintenancePermissions(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	for _, role := range []auth.Role{auth.RoleWriter, auth.RoleEditor} {
@@ -247,6 +250,7 @@ func TestSyncMaintenancePermissions(t *testing.T) {
 
 // 切り替え先が無い要求は 400 で断り、何も変えない（既定値で始めたり終えたりしない）。
 func TestSyncMaintenanceValidation(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	remote.setMaintenance(owner, true)
@@ -266,20 +270,13 @@ func TestSyncMaintenanceValidation(t *testing.T) {
 
 // 公開サーバーを再起動しても、メンテナンス表示を続ける。
 func TestSyncMaintenancePersistsAcrossRestart(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	on := remote.setMaintenance(owner, true)
 
-	restarted, err := New(Config{DB: remote.db, UploadDir: remote.uploadDir, AttachmentDir: remote.attachmentDir, PublicOnly: true,
-		SyncPublicKey: remote.server.cfg.SyncPublicKey, SyncAPIPath: remote.server.cfg.SyncAPIPath, DisableScheduler: true})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = restarted.Shutdown(ctx)
-	})
+	restarted := newTestServer(t, Config{DB: remote.db, UploadDir: remote.uploadDir, AttachmentDir: remote.attachmentDir, PublicOnly: true,
+		SyncPublicKey: remote.server.cfg.SyncPublicKey, SyncAPIPath: remote.server.cfg.SyncAPIPath})
 	serve := func(req *http.Request) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		restarted.Handler().ServeHTTP(rec, req)
@@ -292,6 +289,7 @@ func TestSyncMaintenancePersistsAcrossRestart(t *testing.T) {
 	b, _ := json.Marshal(SyncRequest{Action: SyncActionGetMaintenance})
 	req := httptest.NewRequest(http.MethodPost, remote.server.cfg.SyncAPIPath, bytes.NewReader(b))
 	req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+	setSyncAppVersion(req.Header)
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec = serve(req)
 	expectSyncStatus(t, rec, http.StatusOK)
@@ -303,6 +301,7 @@ func TestSyncMaintenancePersistsAcrossRestart(t *testing.T) {
 // 通常の反映（sync_settings。独自テーマのファイルを含む）と閲覧制限の変更は、メンテナンス表示を切り替えない。
 // メンテナンス表示の切り替えも、閲覧制限を変えない。
 func TestSyncSettingsAndSiteAccessDoNotChangeMaintenance(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyTLSEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	on := remote.setMaintenance(owner, true)
@@ -338,6 +337,7 @@ func TestSyncSettingsAndSiteAccessDoNotChangeMaintenance(t *testing.T) {
 
 // PC から独自テーマを反映しても、メンテナンス表示は続き、テーマのファイルも訪問者には見せない。
 func TestRemoteThemePushKeepsMaintenance(t *testing.T) {
+	t.Parallel()
 	env, _, _ := newRemoteThemeEnv(t, false)
 	adm := env.local.loggedIn(admin)
 	owner := env.remote.token("owner2", auth.RoleAdmin)
@@ -362,6 +362,7 @@ func TestRemoteThemePushKeepsMaintenance(t *testing.T) {
 // 閲覧制限とメンテナンス表示を両方使うときは、閲覧制限を先に判定する。パスワードを知らない人には今までどおり 401 だけを
 // 返し（メンテナンス中であることも見せない）、パスワードを入れた人にメンテナンス画面を返す。
 func TestMaintenanceAfterBasicAuth(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyTLSEnv(t, nil)
 	remote.insertPublished("m-2", "限定公開の記事", "limited")
 	owner := remote.token("owner", auth.RoleAdmin)
@@ -379,6 +380,7 @@ func TestMaintenanceAfterBasicAuth(t *testing.T) {
 // メンテナンス表示中も、PC は校閲待ちの記事の画像を同期 API のトークン（編集者以上）で取得できる。その応答は共有の
 // キャッシュに残させない。トークンが無い・足りない要求には画像を返さない。
 func TestMaintenanceAllowsSyncTokenUploads(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	remote.writeUpload(maintImage, "image-bytes")
 	owner := remote.token("owner", auth.RoleAdmin)
@@ -404,6 +406,7 @@ func TestMaintenanceAllowsSyncTokenUploads(t *testing.T) {
 // 秘匿した同期 API のパスを /api の外に置いた公開サーバーでも、POST 以外ではほかのパスと同じメンテナンス画面にし、
 // パスの有無を見せない。同期 API はトークンで使える。
 func TestMaintenanceHidesCustomSyncPath(t *testing.T) {
+	t.Parallel()
 	remote := newSyncEnvWith(t, Config{PublicOnly: true, SyncAPIPath: "/hooks/sync"}, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	remote.setMaintenance(owner, true)
@@ -427,6 +430,7 @@ func TestMaintenanceHidesCustomSyncPath(t *testing.T) {
 // 似せた要求は、ルートが合わずに公開サイトの 404 ページ（サイト名・メニュー）になるため、ほかのパスと同じメンテナンス
 // 画面にする（秘匿した同期 API のパスの有無も見せない）。閲覧制限の有無・サーバーモードのどれでも同じ。
 func TestMaintenanceExemptsOnlyRoutedPaths(t *testing.T) {
+	t.Parallel()
 	const siteName = "免除試験メディア"
 	seed := func(db *sqlx.DB) {
 		if _, err := db.Exec(`INSERT INTO settings (key, value) VALUES ('site_name', ?)`, siteName); err != nil {
@@ -526,6 +530,7 @@ func TestMaintenanceExemptsOnlyRoutedPaths(t *testing.T) {
 // （管理画面に出す画像を含む）を今までどおり開ける。その応答は共有のキャッシュに残させない。訪問者にはメンテナンス画面。
 // 復元したデータのメンテナンス表示の設定にも揃える。
 func TestMaintenanceOnServerMode(t *testing.T) {
+	t.Parallel()
 	remote := newSyncEnv(t)
 	remote.insertPublished("m-3", "サーバーモードの記事", "server-article")
 	remote.writeUpload(maintImage, "image-bytes")
@@ -577,6 +582,7 @@ func TestMaintenanceOnServerMode(t *testing.T) {
 // デスクトップモードには同期 API が無く、メンテナンス表示は働かない（復元などで設定が DB に残っていても、自分の PC の
 // 公開サイトを止めない）。
 func TestMaintenanceIgnoredOnDesktop(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{Desktop: true}, func(db *sqlx.DB) {
 		if _, err := db.Exec(`INSERT INTO settings (key, value) VALUES (?, '1')`, maintenanceSetting); err != nil {
 			t.Fatal(err)
@@ -622,6 +628,7 @@ func newRemoteMaintenanceEnv(t *testing.T) (*remoteEnv, *client) {
 // PC の管理者は、「サイト運用」の画面で公開サーバーのメンテナンス表示の状態を見て、始める・終えることができる。結果は公開サーバーが返した
 // 状態で表示する。PC 自身の公開サイトと設定は変わらない。
 func TestRemoteMaintenanceFlow(t *testing.T) {
+	t.Parallel()
 	env, adm := newRemoteMaintenanceEnv(t)
 	env.remote.insertPublished("m-5", "公開サーバーの記事", "remote-article")
 	anonRemote := env.remote.newClient()
@@ -639,7 +646,7 @@ func TestRemoteMaintenanceFlow(t *testing.T) {
 	script := adm.get(static.URL("js/remote_maintenance.js"))
 	expectStatus(t, script, http.StatusOK)
 	expectContains(t, script.Body, "/admin/remote/maintenance", "/admin/remote/maintenance/page", "/admin/remote/maintenance/apply",
-		"textContent", "outcome", "confirmStart", "confirmStartDefault")
+		"textContent", "outcome", "askStart", "askStartDefault")
 	expectNotContains(t, script.Body, "innerHTML", "setInterval", "setTimeout")
 
 	res := adm.getJSON("/admin/remote/maintenance", nil)
@@ -687,6 +694,7 @@ func TestRemoteMaintenanceFlow(t *testing.T) {
 // メンテナンス表示の画面と API は、ローカルの管理者が管理者のトークンで接続しているときだけ使える。CSRF トークンの無い
 // 切り替えは断る。
 func TestRemoteMaintenancePermissions(t *testing.T) {
+	t.Parallel()
 	env, adm := newRemoteMaintenanceEnv(t)
 	owner := env.remote.token("check", auth.RoleAdmin)
 	for _, u := range []testUser{studentA, chief} {
@@ -727,6 +735,7 @@ func TestRemoteMaintenancePermissions(t *testing.T) {
 
 // デスクトップ版の PC（利用者はすべての役割を持つ）でも、管理者のトークンで接続していれば確認・切り替えできる。
 func TestRemoteMaintenanceFromDesktop(t *testing.T) {
+	t.Parallel()
 	env := &remoteEnv{local: newTestEnvWith(t, Config{Desktop: true}, nil), remote: newPublicOnlyEnv(t, nil)}
 	env.configure("owner", auth.RoleAdmin)
 	pc := env.local.loggedIn(admin)
@@ -742,6 +751,7 @@ func TestRemoteMaintenanceFromDesktop(t *testing.T) {
 
 // メンテナンス表示中も、PC は校閲待ちの記事の画像を公開サーバーから取り込める（同期 API のトークンで取得する）。
 func TestRemoteImportDuringMaintenance(t *testing.T) {
+	t.Parallel()
 	env, _ := newRemoteMaintenanceEnv(t)
 	images := localImages(t, 320, 200)
 	for _, img := range images {
@@ -760,6 +770,7 @@ func TestRemoteImportDuringMaintenance(t *testing.T) {
 
 // 切り替え先が無い・形式が違う要求は、公開サーバーに送らずに断る。
 func TestRemoteMaintenanceValidation(t *testing.T) {
+	t.Parallel()
 	local := newTestEnv(t)
 	adm := local.loggedIn(admin)
 	f := newPlainFakeRemote(t, func(SyncRequest) (int, string) { return http.StatusOK, `{"action":"set_maintenance","enabled":true}` })
@@ -779,6 +790,7 @@ func TestRemoteMaintenanceValidation(t *testing.T) {
 // 公開サーバーに問い合わせられない・古い・読めない応答のときは「分からない」と返し、成功とは見せない。切り替えを送った後に
 // 応答が無い・読めない・サーバーのエラーのときは、反映されたかどうか分からないと伝え、状態の確認を促す（自動でやり直さない）。
 func TestRemoteMaintenanceFailuresAreNeverSuccess(t *testing.T) {
+	t.Parallel()
 	local := newTestEnv(t)
 	adm := local.loggedIn(admin)
 	expectUnknown := func(what string, res *response, wantMsg string, outcomeUnknown bool) maintenanceReply {
@@ -931,6 +943,7 @@ func expectDownloadedMaintenance(t *testing.T, res *response, source string, wan
 // 独自 HTML を選んでいないメンテナンス表示で訪問者に出る。独自 HTML を送るとそちらを優先し、標準に戻すとテーマの画面に戻る。
 // maintenance.html は /custom-themes/ の下からは配信しない。
 func TestMaintenanceUsesThemeBundledPage(t *testing.T) {
+	t.Parallel()
 	env, pcThemes, vpsThemes := newRemoteThemeEnv(t, false)
 	adm := env.local.loggedIn(admin)
 	env.remote.insertPublished("m-theme", "公開の記事", "theme-article")
@@ -994,6 +1007,7 @@ func TestMaintenanceUsesThemeBundledPage(t *testing.T) {
 
 // 不正な maintenance.html（UTF-8 でない・1 MiB を超える）を同梱したテーマは取り込まず、理由を通知する。
 func TestThemeImportRejectsInvalidMaintenanceHTML(t *testing.T) {
+	t.Parallel()
 	env, pcThemes, _ := newRemoteThemeEnv(t, false)
 	adm := env.local.loggedIn(admin)
 	for name, body := range map[string]string{
@@ -1015,6 +1029,7 @@ func TestThemeImportRejectsInvalidMaintenanceHTML(t *testing.T) {
 // 「現在のメンテナンス画面をダウンロード」は、この PC で有効な画面（独自 HTML → 適用中のテーマの maintenance.html → 標準画面）を
 // maintenance.html として返す。公開サーバーは変えない。サイト運用の画面には、ダウンロードの導線とテーマ同梱の説明を出す。
 func TestRemoteMaintenancePageDownload(t *testing.T) {
+	t.Parallel()
 	env, _, _ := newRemoteThemeEnv(t, false)
 	adm := env.local.loggedIn(admin)
 	const download = "/admin/remote/maintenance/page/download"
@@ -1057,6 +1072,7 @@ func TestRemoteMaintenancePageDownload(t *testing.T) {
 
 // ダウンロードも、メンテナンス表示のほかの操作と同じく、ローカルの管理者が管理者のトークンで接続しているときだけ。
 func TestRemoteMaintenancePageDownloadPermissions(t *testing.T) {
+	t.Parallel()
 	env, adm := newRemoteMaintenanceEnv(t)
 	const download = "/admin/remote/maintenance/page/download"
 	for _, u := range []testUser{studentA, chief} {

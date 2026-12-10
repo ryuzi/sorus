@@ -17,6 +17,7 @@ import (
 )
 
 func TestHeadlessExport_SitePagesArticlesAndPrivacyFilter(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 
 	var (
@@ -354,6 +355,7 @@ func TestHeadlessExport_SitePagesArticlesAndPrivacyFilter(t *testing.T) {
 }
 
 func TestHeadlessExport_PageHierarchyAndAttachmentLinkRewrite(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL, SiteName: "階層と添付のテスト"}, nil)
 	env.setClock(now)
@@ -482,6 +484,7 @@ func TestHeadlessExport_PageHierarchyAndAttachmentLinkRewrite(t *testing.T) {
 }
 
 func TestHeadlessExport_ReservedSlugAPIData(t *testing.T) {
+	t.Parallel()
 	for _, slug := range []string{"api-data", "API-DATA", " api-data "} {
 		if !article.IsReservedPageSlug(slug) {
 			t.Errorf("IsReservedPageSlug(%q) = false, want true", slug)

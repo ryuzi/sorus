@@ -22,6 +22,7 @@ func (e *testEnv) restoreForm(id string, extra ...string) url.Values {
 }
 
 func TestRevisionHistoryDiffAndRestore(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("リビジョンの記事", "1行目\n2行目")
@@ -99,6 +100,7 @@ func TestRevisionHistoryDiffAndRestore(t *testing.T) {
 }
 
 func TestRevisionRestoreRequiresPublisherForPublishedArticle(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	writer := env.loggedIn(studentA)
@@ -125,6 +127,7 @@ func TestRevisionRestoreRequiresPublisherForPublishedArticle(t *testing.T) {
 }
 
 func TestRevisionRestoreKeepsUnsnapshottedContent(t *testing.T) {
+	t.Parallel()
 	// Phase 6 より前に作られた記事（リビジョンが無い）でも、復元前の内容を版として残す。
 	var id string
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) {
@@ -146,6 +149,7 @@ func TestRevisionRestoreKeepsUnsnapshottedContent(t *testing.T) {
 // 履歴からの復元は、読んでから書き込むまでの間に編集ロックを失った（強制解除されてほかの人が獲得した）ら、書き込みと同じ
 // トランザクションで気づいて 409 にし、記事・版・版の履歴（復元前の自動保存）・ほかの人のロックを変えない。
 func TestRevisionRestoreRechecksLockInTransaction(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("復元する記事", "第1版の本文")
@@ -190,6 +194,7 @@ func TestRevisionRestoreRechecksLockInTransaction(t *testing.T) {
 // 履歴の復元は、ほかの書き込みと同じく base_version が必須。無い・形式が正しくない・古いときは 409 で記事も版の履歴も変えず、
 // 差分の画面のフォームは現在の版を送る。
 func TestRevisionRestoreRequiresBaseVersion(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("版必須の記事", "第1版の本文")

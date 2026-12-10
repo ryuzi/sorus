@@ -3,9 +3,11 @@
 //   sorus.csrf()                       CSRF トークン
 //   sorus.el(tag, cls, text)           要素を作る（text は textContent で入れ、HTML として解釈しない）
 //   sorus.toast(message, kind)         画面右下の通知（admin.js の cmsToast）。message が空なら出さない
-//   sorus.requestJSON(method, url, body) CSRF トークン付きでローカルの API を呼び、Promise<{ok, status, data}> を返す
-//                                     （HTTP のエラーでも resolve し、つながらなかったときだけ reject する）
-//   sorus.postJSON(url, body)          requestJSON('POST', url, body)
+//   sorus.requestJSON(method, url, body, opts) CSRF トークン付きでローカルの API を呼び、Promise<{ok, status, data}> を返す
+//                                     （HTTP のエラーでも resolve し、つながらなかったときだけ reject する）。
+//                                     body が普通のオブジェクトなら JSON として送る（FormData・URLSearchParams・文字列はそのまま）。
+//                                     opts.signal に AbortController の signal を渡すと中断できる
+//   sorus.postJSON(url, body, opts)    requestJSON('POST', url, body, opts)
 //   sorus.fmtDate(v)                   日時を管理画面の表示（サイトのタイムゾーンの YYYY/MM/DD HH:MM。サーバーの formatTime と同じ）にする
 //   sorus.diffTable(rows, opts)        左右に並べた差分の表（変わった行の前後 2 行より離れた同じ行はまとめる）
 //   sorus.confirmTakeover(message)     ほかの人が PC で編集中の記事を引き継ぐか確かめる（Promise<boolean>）
@@ -33,12 +35,22 @@
     if (message && typeof window.cmsToast === 'function') window.cmsToast(message, kind);
   }
 
-  function requestJSON(method, url, body) {
+  function isPlainObject(v) {
+    return v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
+  }
+
+  function requestJSON(method, url, body, opts) {
+    var headers = { 'X-CSRF-Token': csrf(), 'Accept': 'application/json' };
+    if (isPlainObject(body)) {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(body);
+    }
     return fetch(url, {
       method: method,
       credentials: 'same-origin',
-      headers: { 'X-CSRF-Token': csrf(), 'Accept': 'application/json' },
-      body: body
+      headers: headers,
+      body: body,
+      signal: opts && opts.signal
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         return { ok: res.ok, status: res.status, data: data || {} };
@@ -46,8 +58,8 @@
     });
   }
 
-  function postJSON(url, body) {
-    return requestJSON('POST', url, body);
+  function postJSON(url, body, opts) {
+    return requestJSON('POST', url, body, opts);
   }
 
   // defaultTimeZone はサイトのタイムゾーンが分からないときに使う、サーバーの既定（Server.timeLocation）と同じタイムゾーン。

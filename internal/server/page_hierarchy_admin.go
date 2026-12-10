@@ -5,22 +5,12 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/labstack/echo/v4"
-
 	"sorus/internal/article"
 )
 
 // maxSortOrder は管理画面で入力できる固定ページの並び順（sort_order）の絶対値の上限。SQLite の INTEGER には収まるが、
 // 誤って桁の多い数を入れたときに気付けるよう、ふつうの使い方（数十〜数千）に十分な幅に絞る。
 const maxSortOrder = 1000000
-
-// adminText は管理画面の案内を、表示言語（日本語・英語）で返す。
-func adminText(c echo.Context, ja, en string) string {
-	if language(c) == "en" {
-		return en
-	}
-	return ja
-}
 
 // parentPageRow は「親ページ」の欄の候補を作るために読む固定ページ1件。
 type parentPageRow struct {

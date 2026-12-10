@@ -218,11 +218,11 @@ func (s *Server) requireImportAdmin(next echo.HandlerFunc) echo.HandlerFunc {
 		}
 		cookie, err := c.Cookie(s.cookies.Session)
 		if err != nil {
-			return echo.NewHTTPError(http.StatusForbidden, "管理者としてログインしてから、もう一度やり直してください")
+			return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("import_err_admin_login"))
 		}
 		u, err := auth.ValidateSession(s.db, cookie.Value)
 		if err != nil || !u.HasRole(auth.RoleAdmin) {
-			return echo.NewHTTPError(http.StatusForbidden, "管理者としてログインしてから、もう一度やり直してください")
+			return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("import_err_admin_login"))
 		}
 		extendDeadlines(c)
 		return next(c)
@@ -355,22 +355,18 @@ func (s *Server) handleImportRun(c echo.Context) error {
 	return s.render(c, http.StatusOK, "settings_import_result", importTitle(c), s.importResult(exp, sum, form, filename, indexFailed))
 }
 
-// validateImportSource rejects a selected source that does not match the uploaded file.
-// An omitted source is treated as WordPress for compatibility with existing callers.
+// validateImportSource は、取り込み元 source（importSourceForFile で決めた markdown か wordpress）が送られたファイルの
+// 種類と合うかを確かめる。Markdown は .md・.zip、WordPress は .xml だけを受け付け、合わなければ errImportSourceMismatch を返す。
 func validateImportSource(source, filename string) error {
 	ext := strings.ToLower(filepath.Ext(filename))
-	if source == "markdown" && (ext == ".md" || ext == ".zip") {
+	if source == "markdown" && (ext == ".md" || ext == ".zip") || source == "wordpress" && ext == ".xml" {
 		return nil
-	}
-	if source == "wordpress" && ext == ".xml" {
-		return nil
-	}
-	if source == "markdown" || source == "wordpress" {
-		return errImportSourceMismatch
 	}
 	return errImportSourceMismatch
 }
 
+// importSourceForFile は取り込み元を決める。画面で選んだ source があればそれを、無ければファイルの拡張子から決める
+// （.md・.zip は markdown、それ以外は wordpress）。
 func importSourceForFile(source, filename string) string {
 	if source != "" {
 		return source

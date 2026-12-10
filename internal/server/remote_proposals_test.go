@@ -77,6 +77,7 @@ func localRevisions(t *testing.T, e *remoteEnv, id string) []storedRevision {
 // JavaScript を使わなくても、「届いた原稿」の一覧（案の概要だけ）から差分の画面を開き、CSRF トークン付きのフォームで公開サーバーの
 // 記事に反映・破棄できる。CSRF トークンが無い要求は断る。この PC に無い記事は、この PC には何も作らない。
 func TestRemoteProposalNoJSFormRoundTrip(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	const id = "remote-only"
@@ -128,6 +129,7 @@ func TestRemoteProposalNoJSFormRoundTrip(t *testing.T) {
 // この PC にも同じ記事があり、公開サーバーへ送っていない変更が無ければ、反映した後の公開サーバーの記事全体（抜粋・カテゴリーも）で
 // この PC の記事を置き換え、公開サーバーとそろった版として残す（版のメモに AI 接続の名前、記録者は反映した人）。
 func TestRemoteProposalUpdatesUnchangedPCCopy(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	const id = "live-1"
@@ -163,6 +165,7 @@ func TestRemoteProposalUpdatesUnchangedPCCopy(t *testing.T) {
 // 言葉で伝える。次にこの記事を送るとき（1件の保存でも一括同期でも）は食い違いの 409 になり、公開サーバーで反映した変更を
 // 黙って上書きしない。違いの画面の「この PC の内容で上書き」「サーバー版を取り込む」で、どちらを残すかを選べる。
 func TestRemoteProposalKeepsEditedPCCopy(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	adm := e.local.loggedIn(admin)
@@ -246,6 +249,7 @@ func TestRemoteProposalKeepsEditedPCCopy(t *testing.T) {
 // 違いの画面の「この PC の内容で上書き」は、見せた公開サーバーの更新日時を base_updated_at に付けて送り直し、公開サーバーを
 // この PC の内容にする。見せた後に公開サーバーがまた変わっていれば、もう一度 409 にする。
 func TestRemoteResendOverwritesAfterConflict(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	const id = "live-1"
@@ -277,6 +281,7 @@ func TestRemoteResendOverwritesAfterConflict(t *testing.T) {
 // 日本語の原文への案を公開サーバーで反映し、この PC の記事を置き換えたら、この PC の同じグループの訳にも、この PC で原文を
 // 直したときと同じく要更新の印を付ける。
 func TestRemoteProposalMarksPCTranslations(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	newLivePairWith(t, e, article.Article{ID: "ja-1", Title: "原文", Slug: "ja-1", ContentMarkdown: "一", Status: article.StatusPublished,
@@ -301,6 +306,7 @@ func TestRemoteProposalMarksPCTranslations(t *testing.T) {
 // 差分を見せた後に公開サーバーの記事が変わっていれば（同じ時刻のままの2回目の保存でも）、どちらも変えずに差分の画面へ戻し、
 // 最新の差分を見せる。案がもう無ければ（ほかの PC で反映・破棄された）「届いた原稿」へ戻して知らせる。
 func TestRemoteProposalStaleOrGoneShowsLatest(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	const id = "live-1"
@@ -340,6 +346,7 @@ func TestRemoteProposalStaleOrGoneShowsLatest(t *testing.T) {
 // 一覧・差分の画面・ダッシュボード・公開サーバーの一覧の読み直し（どれも GET）は、どちらの記事も案も変えない。一覧を読み直す
 // POST は無い。
 func TestRemoteProposalGETsAreReadOnly(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	newLivePair(t, e, "live-1", "公開中の記事", "本文")
@@ -387,6 +394,7 @@ func TestRemoteProposalGETsAreReadOnly(t *testing.T) {
 // ダッシュボードの「AI からの変更案」: 最初はこの PC の案だけを出し、公開サーバーの一覧を読んだら（ai_proposals_html）、いま
 // つないでいる公開サーバーの案を加える。同じ記事の同じ案は1件に数える。つなぐ先を変えたら、前の公開サーバーの案は数えない。
 func TestDashboardProposalCountPerConnection(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	newLivePair(t, e, "both", "両方にある記事", "本文")
@@ -432,6 +440,7 @@ func TestDashboardProposalCountPerConnection(t *testing.T) {
 // ダッシュボードに並べきれなかった公開サーバーの案は、記事一覧の絞り込み（この PC の案だけ）には出ないため、「届いた原稿」へ
 // 件数つきで案内する。並べきれなかったのがこの PC の案だけなら出さない。
 func TestDashboardRemoteProposalsBeyondLimitLinkToManuscripts(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	for i := range maxDashboardProposals + 2 {
@@ -463,6 +472,7 @@ func TestDashboardRemoteProposalsBeyondLimitLinkToManuscripts(t *testing.T) {
 // AI 機能が OFF の PC では、公開サーバーの AI アプリの変更案を「届いた原稿」に出さず、差分の画面も反映・破棄も 404 にする
 // （公開サーバーの記事と案は変えない）。
 func TestRemoteProposalsHiddenWhenAIOff(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	const id = "live-1"
@@ -489,6 +499,7 @@ func TestRemoteProposalsHiddenWhenAIOff(t *testing.T) {
 
 // 翻訳の案の差分の画面は、どの原文から作られたかと、案を作った後に原文が変わったかを、反映する前に見せる。
 func TestRemoteTranslationProposalShowsSource(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	ja, en := seedTranslationPair(t, e.remote, true)
@@ -509,6 +520,7 @@ func TestRemoteTranslationProposalShowsSource(t *testing.T) {
 // 公開サーバーが fetch_proposal を断る（必須の応答が無い）ときは、別の方法に切り替えず、通常のエラーとして止める。
 // 何も変えない。
 func TestRemoteProposalFailsWhenFetchRefused(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	const id = "live-1"
@@ -552,7 +564,7 @@ func newRefusingProposalServer(t *testing.T, remote *syncEnv) *httptest.Server {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		remote.server.Handler().ServeHTTP(w, r)
 	}))
-	t.Cleanup(srv.Close)
+	onCleanup(t, srv.Close)
 	return srv
 }
 
@@ -562,6 +574,7 @@ func newRefusingProposalServer(t *testing.T, remote *syncEnv) *httptest.Server {
 //   - この PC が何も変えていなければ、ほかの PC が公開サーバーだけを書き換えていても置き換える。
 //   - 送った・受け取った記録が無い記事は、送っていない変更があるとみなす。
 func TestRemoteProposalUsesLastSyncedFingerprint(t *testing.T) {
+	t.Parallel()
 	accept := func(t *testing.T, e *remoteEnv, ed *client, id string) string {
 		t.Helper()
 		seedRemoteLiveProposal(t, e, id, proposalA, mcp.ProposalChanges{Title: newTitle("AI の題")})

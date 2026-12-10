@@ -46,18 +46,5 @@
 {{end}}
 
 {{define "scripts"}}
-<script>
-(function () {
-  'use strict';
-  var input = document.getElementById('site-delete-name');
-  var submit = document.getElementById('site-delete-submit');
-  if (!input || !submit) return;
-  var expected = input.getAttribute('data-expected-name') || '';
-  function check() {
-    submit.disabled = input.value !== expected;
-  }
-  check();
-  input.addEventListener('input', check);
-})();
-</script>
+<script src="{{asset "js/settings_sites_delete.js"}}"></script>
 {{end}}

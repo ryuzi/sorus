@@ -1,10 +1,8 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -36,12 +34,12 @@ func newDesktopEnvQuits(t *testing.T) (env *testEnv, quits, finishes *atomic.Int
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	onCleanup(t, func() { db.Close() })
 	if err := database.Migrate(db); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 	quits, finishes = new(atomic.Int32), new(atomic.Int32)
-	s, err := New(Config{
+	env = serveTestEnv(t, Config{
 		DB:                db,
 		UploadDir:         filepath.Join(dir, "uploads"),
 		AttachmentDir:     filepath.Join(dir, "attachments"),
@@ -53,20 +51,8 @@ func newDesktopEnvQuits(t *testing.T) (env *testEnv, quits, finishes *atomic.Int
 				finishes.Add(1)
 			}
 		},
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	srv := httptest.NewServer(s.Handler())
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := s.Shutdown(ctx); err != nil {
-			t.Errorf("Shutdown: %v", err)
-		}
-	})
-	return &testEnv{t: t, db: db, srv: srv, server: s, uploadDir: filepath.Join(dir, "uploads"), attachmentDir: filepath.Join(dir, "attachments")}, quits, finishes
+	}, envOptions{})
+	return env, quits, finishes
 }
 
 // setupForm は「はじめに」画面の正しい入力。
@@ -99,6 +85,7 @@ func (e *testEnv) completeSetup() *client {
 }
 
 func TestDesktopRedirectsToSetupWhenNoUsers(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
 	for _, path := range []string{"/admin", "/admin/", "/admin/login", "/admin/articles", "/admin/settings/general", "/admin/no-such-page"} {
@@ -120,6 +107,7 @@ func TestDesktopRedirectsToSetupWhenNoUsers(t *testing.T) {
 }
 
 func TestDesktopSetupSuggestedUsernameMustBeValid(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	env.server.cfg.SuggestedUsername = "Hanako Yamada"
 	res := env.newClient().get(SetupPath)
@@ -130,6 +118,7 @@ func TestDesktopSetupSuggestedUsernameMustBeValid(t *testing.T) {
 }
 
 func TestDesktopSetupCreatesUserAndLogsIn(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	if c.cookie(auth.SessionCookieName) == "" {
@@ -167,6 +156,7 @@ func TestDesktopSetupCreatesUserAndLogsIn(t *testing.T) {
 }
 
 func TestDesktopSetupStarterChoices(t *testing.T) {
+	t.Parallel()
 	for _, starter := range []string{"blog", "docs", "site", "empty"} {
 		t.Run(starter, func(t *testing.T) {
 			env, _ := newDesktopEnv(t)
@@ -221,12 +211,15 @@ func TestDesktopSetupStarterChoices(t *testing.T) {
 
 // 「はじめに」では立場（自分で公開する／原稿を書いて渡す）を尋ねない。名前・パスワードとサイト名だけで始められる。
 func TestDesktopSetupHasNoIntentQuestion(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
 	c.setupCSRF()
 	page := c.get(SetupPath).Body
 	expectNotContainsAny(t, "setup page", page, `name="intent"`, "あなたの立場", "自分で公開する", "原稿を書いて誰かに渡す")
-	expectContains(t, page, "2つのことを決めると")
+	// 前置きの説明文は置かず、入力欄（名前・パスワード・サイト名）だけを並べる。
+	expectContains(t, page, `name="username"`, `name="password"`, `name="site_name"`)
+	expectNotContains(t, page, "2つのことを決めると")
 
 	expectRedirect(t, c.postForm(SetupPath, setupForm()), "/admin")
 	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = 'desktop_intent'`); n != 0 {
@@ -235,6 +228,7 @@ func TestDesktopSetupHasNoIntentQuestion(t *testing.T) {
 }
 
 func TestDesktopSetupValidation(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
 	c.setupCSRF()
@@ -267,6 +261,7 @@ func TestDesktopSetupValidation(t *testing.T) {
 }
 
 func TestDesktopSetupRequiresCSRF(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
 	c.setupCSRF()
@@ -281,6 +276,7 @@ func TestDesktopSetupRequiresCSRF(t *testing.T) {
 
 // ユーザーがいれば「はじめに」をやり直して別の管理者を作ることはできない。
 func TestDesktopSetupRejectedWhenUserExists(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	env.completeSetup()
 
@@ -303,64 +299,9 @@ func TestDesktopSetupRejectedWhenUserExists(t *testing.T) {
 	expectRedirect(t, attacker.get(SetupPath), "/admin")
 }
 
-// 古い版の取り込みで著者のユーザー（ログインできないライター）だけが作られ、管理者がいないデスクトップでも、
-// 「はじめに」を出して利用者のアカウント（管理者）を作れる。作ったあとは、ほかの人が2人目の管理者を作れない。
-func TestDesktopSetupWhenOnlyNonAdminUsersExist(t *testing.T) {
-	env, _ := newDesktopEnv(t)
-	for _, name := range []string{"taro", "admin"} {
-		if _, err := env.db.Exec(`INSERT INTO users (id, username, display_name, password_hash, role) VALUES (?, ?, ?, '', 'writer')`,
-			"w-"+name, name, name); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	c := env.newClient()
-	for _, path := range []string{"/admin", "/admin/login", "/admin/articles"} {
-		expectRedirect(t, c.get(path), SetupPath)
-	}
-	c.setupCSRF()
-
-	// 取り込みで作られたユーザーと同じユーザー名は、分かる言葉で断る。
-	form := setupForm()
-	form.Set("username", "admin")
-	res := c.postForm(SetupPath, form)
-	expectStatus(t, res, http.StatusUnprocessableEntity)
-	expectContains(t, res.Body, `id="setup-errors"`, "このユーザー名はすでに使われています")
-	if n := env.countRows(`SELECT COUNT(*) FROM users WHERE role = 'admin'`); n != 0 {
-		t.Errorf("admins = %d after a refused setup, want 0", n)
-	}
-
-	expectRedirect(t, c.postForm(SetupPath, setupForm()), "/admin")
-	if c.cookie(auth.SessionCookieName) == "" {
-		t.Fatal("setup did not log the user in")
-	}
-	if n := env.countRows(`SELECT COUNT(*) FROM users WHERE username = 'hanako' AND role = 'admin'`); n != 1 {
-		t.Errorf("admin hanako rows = %d, want 1", n)
-	}
-	expectRedirect(t, c.get(SetupPath), "/admin")
-	expectStatus(t, c.get("/admin/articles"), http.StatusOK)
-
-	// 管理者ができたあとは、ログインしていない人が「はじめに」から2人目の管理者を作れない。
-	attacker := env.newClient()
-	expectStatus(t, attacker.get("/admin/login"), http.StatusOK)
-	form = setupForm()
-	form.Set("username", "mallory")
-	res = attacker.postForm(SetupPath, form)
-	expectStatus(t, res, http.StatusForbidden)
-	expectContains(t, res.Body, "すでに済んでいます")
-	if attacker.cookie(auth.SessionCookieName) != "" {
-		t.Error("a rejected setup issued a session")
-	}
-	if n := env.countRows(`SELECT COUNT(*) FROM users WHERE role = 'admin'`); n != 1 {
-		t.Errorf("admins = %d, want 1", n)
-	}
-	if n := env.countRows(`SELECT COUNT(*) FROM users`); n != 3 {
-		t.Errorf("users = %d, want 3 (2 writers and the account)", n)
-	}
-}
-
 // デスクトップモードの1人の利用者は、保存上の役割が admin のまま、記事を書いて校閲なしで公開できる。
 func TestDesktopUserCanWriteAndPublish(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 
@@ -394,6 +335,7 @@ func TestDesktopUserCanWriteAndPublish(t *testing.T) {
 // サーバーモードの管理者も、編集者・ライターと同じく記事を書いて、編集し、公開できる。
 // 編集者・ライターの権限は変わらない（管理者の画面は使えず、ライターは承認できない）。
 func TestServerAdminCanWriteAndPublish(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	c := env.loggedIn(admin)
 	expectStatus(t, c.get("/admin/articles/new"), http.StatusOK)
@@ -427,6 +369,7 @@ func TestServerAdminCanWriteAndPublish(t *testing.T) {
 
 // デスクトップモードでも、役割は保存上の役割で判定する。ライターのユーザーはライターの権限だけを持つ。
 func TestDesktopWriterHasOnlyWriterRole(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	owner := env.completeSetup()
 	id := owner.createArticle("管理者の記事", "本文です。")
@@ -457,6 +400,7 @@ func TestDesktopWriterHasOnlyWriterRole(t *testing.T) {
 }
 
 func TestDesktopQuit(t *testing.T) {
+	t.Parallel()
 	env, quits := newDesktopEnv(t)
 	c := env.completeSetup()
 
@@ -484,7 +428,7 @@ func stubDesktopOpenBrowser(t *testing.T, err error) *[]string {
 		opened = append(opened, u)
 		return err
 	}
-	t.Cleanup(func() { desktopOpenBrowser = orig })
+	onCleanup(t, func() { desktopOpenBrowser = orig })
 	return &opened
 }
 
@@ -553,6 +497,7 @@ func TestDesktopOpenExternalBrowserFailure(t *testing.T) {
 }
 
 func TestDesktopLayoutMarksOpenExternal(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	res := c.get("/admin")
@@ -568,6 +513,7 @@ func TestDesktopLayoutMarksOpenExternal(t *testing.T) {
 // アプリのウィンドウの中で開く（admin_ux_phase5_spec.md 1.1）。メニューのリンクに data-no-external-intercept を付け、
 // admin.js はその印のリンクと、ホスト名が同じ /admin のリンクを open-external に送らない。
 func TestDesktopSiteSwitchStaysInAppWindow(t *testing.T) {
+	t.Parallel()
 	createdAt := time.Date(2026, 11, 19, 10, 0, 0, 0, time.Local)
 	_, c := newSitesDesktopClient(t, &fakeSites{sites: []SiteInfo{
 		{ID: "site1", Name: "学生新聞", AdminURL: "http://127.0.0.1:8780/admin", Created: createdAt, Current: true},
@@ -614,6 +560,7 @@ func TestDesktopRoutesAbsentInServerMode(t *testing.T) {
 }
 
 func TestDesktopSessionIsLongLived(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	if env.server.cfg.SessionDuration != DesktopSessionDuration {
 		t.Errorf("SessionDuration = %v, want %v", env.server.cfg.SessionDuration, DesktopSessionDuration)

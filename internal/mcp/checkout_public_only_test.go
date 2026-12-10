@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
@@ -17,7 +18,7 @@ const checkedOutMessage = "山田さんが PC で編集中のため、そちら�
 // checkout は記事 id に、at から 山田 さんが PC で編集中の印を付ける。
 func (e *testEnv) checkout(id string, at time.Time) {
 	e.t.Helper()
-	if err := article.NewService(e.db).SetCheckout(context.Background(), id, "山田", "", at); err != nil {
+	if err := article.NewService(e.db).SetCheckout(context.Background(), id, "山田", "pc-test", at); err != nil {
 		e.t.Fatalf("SetCheckout(%s): %v", id, err)
 	}
 }
@@ -402,4 +403,78 @@ func TestProposalToolDescriptionsPointToManuscriptsOnPublicServer(t *testing.T) 
 			t.Errorf("PC %s: %s", name, d)
 		}
 	}
+}
+
+// ツール応答の文言は辞書（internal/i18n）から引き、要求の Accept-Language が英語なら英語で、それ以外は日本語で返す。
+func TestToolErrorsFollowRequestLanguage(t *testing.T) {
+	env := newTestEnv(t, Config{})
+	args := map[string]any{"content_markdown": "x"}
+	expectContains(t, env.toolErr(writerA.ID, "cms_save_draft", args), "新規作成では title が必須です")
+	env.acceptLanguage = "en-US,en;q=0.9"
+	expectContains(t, env.toolErr(writerA.ID, "cms_save_draft", args), "title is required")
+	env.acceptLanguage = "ja,en;q=0.8"
+	expectContains(t, env.toolErr(writerA.ID, "cms_save_draft", args), "新規作成では title が必須です")
+}
+
+// Accept-Language が英語の要求には、断る理由（状態・権限・PC での編集中・ロック）、文言に埋め込む語（状態の名前など）、
+// 成功の案内、記事の診断の説明まで、日本語を混ぜずに英語で返す。
+func TestToolResponsesAreEnglishForEnglishRequests(t *testing.T) {
+	env := newTestEnv(t, Config{BaseURL: "https://lab.example.jp"})
+	env.acceptLanguage = "en"
+	noJapanese := func(what, s string) {
+		t.Helper()
+		for _, r := range s {
+			if unicode.In(r, unicode.Hiragana, unicode.Katakana, unicode.Han) || (r >= 0x3000 && r <= 0x303f) || (r >= 0xff01 && r <= 0xff60) {
+				t.Errorf("%s contains Japanese: %q", what, s)
+				return
+			}
+		}
+	}
+	errEN := func(userID, name string, args map[string]any, want string) {
+		t.Helper()
+		got := env.toolErr(userID, name, args)
+		expectContains(t, got, want)
+		noJapanese(name+" error", got)
+	}
+
+	review := env.seed(article.Article{Title: "Review", ContentMarkdown: "body", AuthorID: writerA.ID, Status: article.StatusReview})
+	errEN(writerA.ID, "cms_submit_for_review", map[string]any{"article_id": review}, "Only draft articles can be changed (current: review)")
+	env.allowReaderActions("cms_approve_and_publish")
+	errEN(writerA.ID, "cms_approve_and_publish", map[string]any{"article_id": review}, "You do not have permission to approve and publish articles.")
+	var revs listRevisionsResult
+	env.toolOK(writerA.ID, "cms_list_revisions", map[string]any{"article_id": review}, &revs)
+	if revs.Message != "This article has no versions yet. Restoring a version is done by a person who checks the differences in “Version history” (history_url) on the SORUS editing screen." {
+		t.Errorf("revisions message = %q", revs.Message)
+	}
+
+	published := env.seed(article.Article{Title: "Published", ContentMarkdown: "body", AuthorID: writerA.ID, Status: article.StatusPublished})
+	errEN(writerA.ID, "cms_save_draft", map[string]any{"article_id": published, "slug": "moved"}, "For published articles, you cannot change slug")
+
+	draft := env.seed(article.Article{Title: "Draft", ContentMarkdown: "body", AuthorID: writerA.ID, Status: article.StatusDraft})
+	env.checkout(draft, time.Now().Add(-time.Hour))
+	// 名前（山田）は利用者のデータのため、そのまま埋め込む。
+	expectContains(t, env.toolErr(writerB.ID, "cms_save_draft", map[string]any{"article_id": draft, "content_markdown": "x"}),
+		"山田 is editing this article on their PC, so it cannot be changed until they finish.")
+
+	var saved saveDraftResult
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"title": "New", "content_markdown": "body"}, &saved)
+	if saved.Message != "Created the draft." {
+		t.Errorf("save message = %q", saved.Message)
+	}
+	var proposed saveDraftResult
+	env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": published, "content_markdown": "new body"}, &proposed)
+	expectContains(t, proposed.Message, "The article is published, so neither the article nor what readers see has been changed yet.",
+		"confirm_url", "Only editors and administrators can apply change proposals to published or scheduled articles.")
+	noJapanese("proposal message", proposed.Message)
+
+	var d diagnosisResult
+	env.toolOK(writerA.ID, "cms_diagnose_article", map[string]any{"title": "t", "content_markdown": "# Title\n\n[missing](/articles/missing)"}, &d)
+	if len(d.Issues) == 0 || len(d.Suggestions) != len(d.Issues) {
+		t.Fatalf("diagnosis = %+v", d)
+	}
+	for i, issue := range d.Issues {
+		noJapanese("issue "+issue.Code, issue.Message)
+		noJapanese("suggestion for "+issue.Code, d.Suggestions[i])
+	}
+	expectContains(t, d.Issues[0].Message, "The body has an H1 heading.")
 }

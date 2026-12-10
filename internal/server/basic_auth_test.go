@@ -76,6 +76,7 @@ func expectNotBasicAuthChallenge(t *testing.T, res *response, what string) {
 
 // 閲覧制限を設定していなければ、公開ページは今までどおり誰でも開ける。
 func TestBasicAuthDisabledAllowsPublicPages(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.insertPublished("ba-1", "公開記事", "open-article")
 	anon := env.newClient()
@@ -98,6 +99,7 @@ func TestBasicAuthDisabledAllowsPublicPages(t *testing.T) {
 }
 
 func TestBasicAuthProtectsPublicSite(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.insertPublished("ba-1", "準備中の記事", "secret-article")
 	env.writeUpload("photo.webp", "image")
@@ -199,6 +201,7 @@ func TestBasicAuthProtectsPublicSite(t *testing.T) {
 
 // 対象外のパス（/admin・/api・/static）に見せかけた表記では、閲覧制限を通り抜けられない。
 func TestBasicAuthCannotBeBypassedWithPathTricks(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.insertPublished("ba-1", "準備中の記事", "secret-article")
 	enableBasicAuth(t, env.loggedIn(admin), testBasicAuthUser, testBasicAuthPass)
@@ -220,6 +223,7 @@ func TestBasicAuthCannotBeBypassedWithPathTricks(t *testing.T) {
 }
 
 func TestBasicAuthSettingsValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -279,6 +283,7 @@ func TestBasicAuthSettingsValidation(t *testing.T) {
 
 // 閲覧制限を有効にしても、「サイトに反映」（静的エクスポート）は公開ページを書き出せる。
 func TestBasicAuthDoesNotBlockStaticExport(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.insertPublished("ba-1", "準備中の記事", "secret-article")
 	enableBasicAuth(t, env.loggedIn(admin), testBasicAuthUser, testBasicAuthPass)
@@ -298,6 +303,7 @@ func TestBasicAuthDoesNotBlockStaticExport(t *testing.T) {
 
 // バックアップから復元すると、閲覧制限の設定も復元した内容になる。
 func TestBasicAuthReloadedAfterRestore(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	enableBasicAuth(t, adm, testBasicAuthUser, testBasicAuthPass)
@@ -315,6 +321,7 @@ func TestBasicAuthReloadedAfterRestore(t *testing.T) {
 }
 
 func TestValidateBasicAuthInput(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		enabled       bool
 		user, pass    string
@@ -344,6 +351,7 @@ func TestValidateBasicAuthInput(t *testing.T) {
 // siteGateExemptPath（閲覧制限・メンテナンス表示の対象外）は、ルーティングで実際に対象外の処理に届く要求だけを対象外にする。
 // 管理画面はサーバーモードだけ、MCP サーバーと保護されたリソースのメタデータは設定されたパス（公開専用モードでは秘匿パス）だけ。
 func TestSiteGateExemptPath(t *testing.T) {
+	t.Parallel()
 	const sync = "/api/sync-0123abcd"
 	const mcpSecret = "/api/mcp-0123abcd"
 	type key struct{ method, path string }
@@ -408,6 +416,7 @@ func TestSiteGateExemptPath(t *testing.T) {
 // ルートが合わずに公開サイトの 404 ページ（サイト名・メニュー）になるため、パスワードを求める（秘匿した同期 API の
 // パスの有無も見せない）。管理画面にログイン中の編集部員と、同期 API のトークンで画像を読む PC は今までどおり通す。
 func TestBasicAuthExemptsOnlyRoutedPaths(t *testing.T) {
+	t.Parallel()
 	const siteName = "閲覧制限の試験メディア"
 	seed := func(db *sqlx.DB) {
 		if _, err := db.Exec(`INSERT INTO settings (key, value) VALUES ('site_name', ?)`, siteName); err != nil {
@@ -512,6 +521,7 @@ func TestBasicAuthExemptsOnlyRoutedPaths(t *testing.T) {
 // 閲覧制限を有効にした公開サーバーに、同期 API のパスを含めずに公開サーバーの URL だけで接続テストをしても、同期 API が
 // 見つからない（URL のパスを確かめる）案内を出す。閲覧制限の 401 を、トークンが認められなかったとは案内しない。
 func TestRemoteTestWithoutSyncPathBehindBasicAuth(t *testing.T) {
+	t.Parallel()
 	env := &remoteEnv{local: newTestEnv(t), remote: newPublicOnlyTLSEnv(t, nil)}
 	enableSiteAccess(t, env.remote, testBasicAuthUser, testBasicAuthPass)
 	adm := env.local.loggedIn(admin)
@@ -603,6 +613,7 @@ func expectNoBasicAuthForm(t *testing.T, what, page string) {
 
 // デスクトップモードの「サイト設定」には、閲覧制限（Basic 認証）の項目が無い（日本語・英語とも）。
 func TestDesktopSiteSettingsHasNoBasicAuth(t *testing.T) {
+	t.Parallel()
 	for _, legacy := range []bool{false, true} {
 		env := newDesktopBasicAuthEnv(t, legacy)
 		adm := env.loggedIn(admin)
@@ -620,6 +631,7 @@ func TestDesktopSiteSettingsHasNoBasicAuth(t *testing.T) {
 // v0.2.8 の「サイト設定」で閲覧制限を有効にしたデスクトップモードの PC でも、更新後は公開サイトにパスワードを求めない
 // （保存済みの設定は残っていても働かせない）。
 func TestDesktopIgnoresLegacyBasicAuth(t *testing.T) {
+	t.Parallel()
 	env := newDesktopBasicAuthEnv(t, true)
 	env.insertPublished("ba-1", "準備中の記事", "secret-article")
 	env.writeUpload("photo.webp", "image")
@@ -653,6 +665,7 @@ func TestDesktopIgnoresLegacyBasicAuth(t *testing.T) {
 // ユーザー名、パスワード、古い版、誤った値）が送られてきても無視し、保存済みの閲覧制限の設定を書き換えず（消しもせず）、
 // 版の食い違い（409）や入力の誤り（422）で保存を止めない。
 func TestDesktopSiteSettingsSaveIgnoresBasicAuth(t *testing.T) {
+	t.Parallel()
 	legacyForms := []map[string]string{
 		{},
 		{"basic_auth_revision": ""},
@@ -696,6 +709,7 @@ func TestDesktopSiteSettingsSaveIgnoresBasicAuth(t *testing.T) {
 // v0.2.8 の「サイト設定」で閲覧制限を有効にした管理画面つきのサーバー版（同期 API なし）は、更新後も同じ設定で公開サイトを
 // 守り続け、「サイト設定」で今までどおり確認・変更・解除でき、版の食い違いを 409 で防ぐ。
 func TestServerModeKeepsSavedBasicAuthAfterUpdate(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) { seedBasicAuth(t, db, testBasicAuthUser, testBasicAuthPass) })
 	env.insertPublished("ba-1", "準備中の記事", "secret-article")
 	anon := env.newClient()
@@ -757,6 +771,7 @@ func TestServerModeKeepsSavedBasicAuthAfterUpdate(t *testing.T) {
 // v0.2.8 の公開サーバー（公開専用モード・同期 API を持つ管理画面つきのサーバー）で有効にした閲覧制限は、更新後も同じ
 // 設定で働き続け、同期 API で同じ版のまま確認・変更できる。
 func TestPublicServerKeepsSavedBasicAuthAfterUpdate(t *testing.T) {
+	t.Parallel()
 	seed := func(db *sqlx.DB) { seedBasicAuth(t, db, testBasicAuthUser, testBasicAuthPass) }
 	envs := map[string]*syncEnv{
 		"public-only":      newPublicOnlyTLSEnv(t, seed),
@@ -795,6 +810,7 @@ func TestPublicServerKeepsSavedBasicAuthAfterUpdate(t *testing.T) {
 // パスワードを求め、正しい資格情報なら CDN に保存させずに開ける。同期 API・共通の静的アセット・ヘルスチェックは対象外で、
 // 対象外のパスに見せかけた表記では通り抜けられない。
 func TestPublicOnlyServerBasicAuthProtectsSite(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyTLSEnv(t, nil)
 	remote.insertPublished("ba-1", "準備中の記事", "secret-article")
 	remote.writeUpload("photo.webp", "image")
@@ -858,6 +874,7 @@ func TestPublicOnlyServerBasicAuthProtectsSite(t *testing.T) {
 // デスクトップモードの PC で「サイト設定」を保存して「公開サーバーへ反映する」を押しても、公開サーバーの閲覧制限は
 // 変わらず、PC に残った v0.2.8 の閲覧制限は PC でも働かない。公開サーバーの閲覧制限は「公開サーバー」画面で変えられる。
 func TestDesktopRemoteSettingsPushKeepsSiteAccess(t *testing.T) {
+	t.Parallel()
 	env := &remoteEnv{local: newDesktopBasicAuthEnv(t, true), remote: newPublicOnlyTLSEnv(t, nil)}
 	env.configure("owner", auth.RoleAdmin)
 	adm := env.local.loggedIn(admin)
@@ -886,6 +903,7 @@ func TestDesktopRemoteSettingsPushKeepsSiteAccess(t *testing.T) {
 // 「サイト設定」の導入文は、モードに合わせて閲覧制限に触れる。デスクトップモードでは存在しない閲覧制限を挙げず、
 // サーバーモードでは挙げる（日本語・英語とも）。
 func TestSiteSettingsIntroMatchesMode(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		env        *testEnv
@@ -922,6 +940,7 @@ func TestSiteSettingsIntroMatchesMode(t *testing.T) {
 // 案内せず、公開サーバーに保存される設定だと示す。サーバーモードでは、この sorus の「サイト設定」の閲覧制限と互いに
 // 独立していることを示す（日本語・英語とも）。
 func TestRemoteSiteAccessNoteMatchesMode(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		local *testEnv
@@ -941,18 +960,18 @@ func TestRemoteSiteAccessNoteMatchesMode(t *testing.T) {
 		expectStatus(t, en, http.StatusOK)
 		expectContains(t, en.Body, "data-remote-site-access", "it changes only when you save it here")
 		if tc.name == "server" {
-			expectContains(t, ja.Body, "この SORUS の「サイト設定」の閲覧制限とは別の、独立した設定です。どちらかを変えても、もう一方は変わりません。")
-			expectContains(t, en.Body, "independent of this SORUS&#39;s access restriction under Site settings: changing one does not change the other.")
+			expectContains(t, ja.Body, "この SORUS の「基本設定」の閲覧制限とは別の、独立した設定です。どちらかを変えても、もう一方は変わりません。")
+			expectContains(t, en.Body, "independent of this SORUS&#39;s access restriction under General settings: changing one does not change the other.")
 			continue
 		}
 		expectContains(t, ja.Body, "公開サーバーに保存される設定で、この PC には保存しません。")
 		expectContains(t, en.Body, "This setting is stored on the publish server, not on this PC.")
-		for _, s := range []string{"「サイト設定」の閲覧制限", "サイト閲覧制限"} {
+		for _, s := range []string{"「基本設定」の閲覧制限", "「サイト設定」の閲覧制限", "サイト閲覧制限"} {
 			if strings.Contains(ja.Body, s) {
 				t.Errorf("desktop: the Japanese public server page mentions %q", s)
 			}
 		}
-		for _, s := range []string{"access restriction under site settings", "this pc&#39;s access restriction"} {
+		for _, s := range []string{"access restriction under general settings", "access restriction under site settings", "this pc&#39;s access restriction"} {
 			if strings.Contains(strings.ToLower(en.Body), s) {
 				t.Errorf("desktop: the English public server page mentions %q", s)
 			}
@@ -963,6 +982,7 @@ func TestRemoteSiteAccessNoteMatchesMode(t *testing.T) {
 // サーバーモードの「サイト設定」の閲覧制限の欄は、招待コードでつないだ公開サーバーの閲覧制限と互いに独立していることを
 // 両方向で示す（日本語・英語とも）。
 func TestServerSiteSettingsExplainsIndependentRemoteAccess(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	ja := adm.get("/admin/settings/general")

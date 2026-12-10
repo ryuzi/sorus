@@ -163,15 +163,15 @@ type updateSiteStructureResult struct {
 
 func (s *Server) toolUpdateSiteStructure(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
 	// 管理画面の「サイト構成」と同じく管理者だけ（サイト全体の見た目と案内を変えるため）。
-	if err := adminOnly(user, "サイト構成を変更する権限がありません（管理者のみ）"); err != nil {
+	if err := adminOnly(user, "mcp_err_164"); err != nil {
 		return nil, err
 	}
 	if s.cfg.PublicOnly {
 		// 公開サーバーのサイト構成は PC の sorus から反映する（同期 API の設定の反映で上書きされる）。
-		return nil, toolErrorf("公開サーバーではサイト構成を変更できません。PC の SORUS の「サイト構成」で変更し、公開サーバーへ反映してください")
+		return nil, toolErrKey("mcp_err_127")
 	}
 	if s.cfg.UpdateSiteStructure == nil {
-		return nil, toolErrorf("サイト構成の変更を利用できません")
+		return nil, toolErrKey("mcp_err_128")
 	}
 	var args updateSiteStructureArgs
 	if err := decodeArgs(raw, &args); err != nil {
@@ -189,7 +189,7 @@ func (s *Server) toolUpdateSiteStructure(ctx context.Context, user *auth.User, r
 		updated = append(updated, "front_sections")
 	}
 	if len(updated) == 0 {
-		return nil, toolErrorf("site_menu・site_footer_menu・front_sections のうち、変更する項目を指定してください")
+		return nil, toolErrKey("mcp_err_129")
 	}
 	saved, warnings, err := s.cfg.UpdateSiteStructure(ctx, upd)
 	if err != nil {
@@ -197,7 +197,7 @@ func (s *Server) toolUpdateSiteStructure(ctx context.Context, user *auth.User, r
 	}
 	return updateSiteStructureResult{
 		SiteStructure: saved, Updated: updated, Warnings: warnings,
-		Message: "サイト構成を保存しました（" + strings.Join(updated, "・") + "）",
+		Message: tr(ctx, "mcp_msg_site_structure_saved", strings.Join(updated, ", ")),
 	}, nil
 }
 
@@ -225,17 +225,17 @@ func (s *Server) toolListMedia(ctx context.Context, _ *auth.User, raw json.RawMe
 		args.Limit = defaultListLimit
 	}
 	if args.Limit < 1 || args.Limit > maxListLimit || args.Offset < 0 {
-		return nil, toolErrorf("limit は 1〜%d、offset は 0 以上で指定してください", maxListLimit)
+		return nil, toolErrKey("mcp_err_016", maxListLimit)
 	}
 	q, tag := strings.TrimSpace(args.Q), strings.TrimSpace(args.Tag)
 	if utf8.RuneCountInString(q) > maxQueryRunes {
-		return nil, toolErrorf("q は%d文字以内で指定してください", maxQueryRunes)
+		return nil, toolErrKey("mcp_err_130", maxQueryRunes)
 	}
 	if utf8.RuneCountInString(tag) > maxMediaTagRunes {
-		return nil, toolErrorf("tag は%d文字以内で指定してください", maxMediaTagRunes)
+		return nil, toolErrKey("mcp_err_131", maxMediaTagRunes)
 	}
 	if s.cfg.ListMedia == nil {
-		return nil, toolErrorf("メディアライブラリを利用できません")
+		return nil, toolErrKey("mcp_err_132")
 	}
 	list, err := s.cfg.ListMedia(ctx, MediaQuery{Query: q, Tag: tag, Limit: args.Limit, Offset: args.Offset})
 	if err != nil {

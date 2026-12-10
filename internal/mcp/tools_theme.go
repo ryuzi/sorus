@@ -177,15 +177,15 @@ func (s *Server) toolListThemes(ctx context.Context, _ *auth.User, raw json.RawM
 	return out, nil
 }
 
-func adminOnly(user *auth.User, message string) error {
+func adminOnly(user *auth.User, key string) error {
 	if user == nil || !user.HasRole(auth.RoleAdmin) {
-		return toolErrorf("%s", message)
+		return toolErrKey(key)
 	}
 	return nil
 }
 
 func (s *Server) toolInstallTheme(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := adminOnly(user, "テーマを取り込む権限がありません（管理者のみ）"); err != nil {
+	if err := adminOnly(user, "mcp_err_169"); err != nil {
 		return nil, err
 	}
 	var args installThemeArgs
@@ -195,11 +195,11 @@ func (s *Server) toolInstallTheme(ctx context.Context, user *auth.User, raw json
 	rawURL := strings.TrimSpace(args.URL)
 	encoded := strings.TrimSpace(args.ZipBase64)
 	if (rawURL == "") == (encoded == "") {
-		return nil, toolErrorf("url と zip_base64 のどちらか一方を指定してください")
+		return nil, toolErrKey("mcp_err_136")
 	}
 	dir := s.themesDir()
 	if dir == "" {
-		return nil, toolErrorf("独自テーマの保存先が設定されていないため、テーマを取り込めません")
+		return nil, toolErrKey("mcp_err_137")
 	}
 	var install func() (*theme.Theme, error)
 	// data・hint は取り込む Zip とテーマ ID の候補（適用中のテーマを置き換えるかの確認に使う）。
@@ -218,17 +218,17 @@ func (s *Server) toolInstallTheme(ctx context.Context, user *auth.User, raw json
 		}
 	} else {
 		if base64.StdEncoding.DecodedLen(len(encoded)) > theme.MaxArchiveSize+3 {
-			return nil, toolErrorf("Zip が大きすぎます（上限 %dMB）", theme.MaxArchiveSize>>20)
+			return nil, toolErrKey("mcp_err_138", theme.MaxArchiveSize>>20)
 		}
 		b, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {
-			return nil, toolErrorf("zip_base64 を Base64 として読めません")
+			return nil, toolErrKey("mcp_err_139")
 		}
 		if len(b) == 0 {
-			return nil, toolErrorf("zip_base64 が空です")
+			return nil, toolErrKey("mcp_err_140")
 		}
 		if len(b) > theme.MaxArchiveSize {
-			return nil, toolErrorf("Zip が大きすぎます（上限 %dMB）", theme.MaxArchiveSize>>20)
+			return nil, toolErrKey("mcp_err_138", theme.MaxArchiveSize>>20)
 		}
 		data = b
 		install = func() (*theme.Theme, error) {
@@ -269,7 +269,7 @@ func (s *Server) toolInstallTheme(ctx context.Context, user *auth.User, raw json
 	return installThemeResult{
 		Status:  "installed",
 		Theme:   info,
-		Message: fmt.Sprintf("テーマ「%s」（%s）を取り込みました。公開サイトに適用するには cms_activate_theme を使ってください。", info.Name, info.ID),
+		Message: tr(ctx, "mcp_msg_theme_installed", info.Name, info.ID),
 	}, nil
 }
 
@@ -291,9 +291,7 @@ func (s *Server) checkThemeReplacement(ctx context.Context, data []byte, hint st
 	if id != active || s.enabledReaderActions(ctx)["cms_activate_theme"] {
 		return nil
 	}
-	return toolErrorf("テーマ %q は公開サイトに適用中です。取り込むとファイルが置き換わり、公開サイトの見た目がすぐ変わるため、"+
-		"テーマの適用（cms_activate_theme）もオンのときだけ取り込めます。SORUS の管理画面で人が取り込むか、管理者が管理画面の"+
-		"「設定 → AI → 外部の AI アプリとつなぐ」の「AI アプリに任せる操作」で、テーマの適用もオンにしてください", id)
+	return toolErrKey("mcp_err_141", id)
 }
 
 // themeInstallError は取り込みの失敗を、AI エージェントに返せるメッセージにする（内部のパスは含めない）。
@@ -301,31 +299,31 @@ func (s *Server) themeInstallError(err error, fromURL bool) error {
 	switch {
 	case errors.Is(err, theme.ErrNotRestored):
 		s.logger.Printf("mcp: theme install: %v", err)
-		return toolErrorf("テーマを置き換えられず、前の版も元の場所に戻せませんでした。このテーマはいま使えません。前の版のファイルは消さずに、テーマのフォルダの中の作業用フォルダに残しています（自動では戻りません）。もう一度取り込むと、このテーマを使えるようになります")
+		return toolErrKey("mcp_err_142")
 	case errors.Is(err, theme.ErrBuiltinTheme):
-		return toolErrorf("ビルトインテーマと同じ ID のテーマは取り込めません。Zip の最上位フォルダ名か theme.json の name.en を変えてください")
+		return toolErrKey("mcp_err_143")
 	case errors.Is(err, theme.ErrArchiveTooLarge):
-		return toolErrorf("Zip が上限（%dMB、展開後 %dMB、%d ファイル）を超えています", theme.MaxArchiveSize>>20, theme.MaxExtractedSize>>20, theme.MaxArchiveFiles)
+		return toolErrKey("mcp_err_144", theme.MaxArchiveSize>>20, theme.MaxExtractedSize>>20, theme.MaxArchiveFiles)
 	case errors.Is(err, theme.ErrUnsafeArchive):
-		return toolErrorf("Zip に安全でないエントリ（親フォルダへの脱出・絶対パス・シンボリックリンクなど）が含まれているため取り込めません")
+		return toolErrKey("mcp_err_145")
 	case errors.Is(err, theme.ErrInvalidTheme):
 		// 検証の理由（Zip でない・theme.json の不備・CSS の外部参照など）はテーマを直すのに要るため返す。
 		// 理由はアーカイブ内の相対パスとテーマ ID だけで、サーバーのパスは含まない。
-		return toolErrorf("テーマの内容が正しくありません（Zip 形式・theme.json・theme.css を確認してください）: %v", err)
+		return toolErrKey("mcp_err_146", err)
 	case errors.Is(err, theme.ErrUnsupportedURL), errors.Is(err, theme.ErrBlockedURL):
-		return toolErrorf("この URL からは取り込めません。GitHub・GitLab のリポジトリ URL か、https の .zip の URL を指定してください（内部ネットワークの URL は使えません）")
+		return toolErrKey("mcp_err_147")
 	case errors.Is(err, context.DeadlineExceeded):
-		return toolErrorf("テーマのダウンロードが時間内に終わりませんでした")
+		return toolErrKey("mcp_err_148")
 	}
 	s.logger.Printf("mcp: theme install: %v", err)
 	if fromURL {
-		return toolErrorf("URL からテーマを取得できませんでした。URL が公開されているか確認してください")
+		return toolErrKey("mcp_err_149")
 	}
-	return toolErrorf("Zip ファイルを取り込めませんでした")
+	return toolErrKey("mcp_err_150")
 }
 
 func (s *Server) toolActivateTheme(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := adminOnly(user, "テーマを切り替える権限がありません（管理者のみ）"); err != nil {
+	if err := adminOnly(user, "mcp_err_170"); err != nil {
 		return nil, err
 	}
 	var args themeIDArgs
@@ -334,14 +332,14 @@ func (s *Server) toolActivateTheme(ctx context.Context, user *auth.User, raw jso
 	}
 	id := strings.TrimSpace(args.ThemeID)
 	if id == "" {
-		return nil, toolErrorf("theme_id を指定してください")
+		return nil, toolErrKey("mcp_err_151")
 	}
 	// 取り込み・削除と同じ排他の中で、カタログにあることの確認と保存を行う（削除中のテーマを適用しない）。
 	s.themeMu.Lock()
 	t, ok := s.themes.Get(id)
 	if !ok {
 		s.themeMu.Unlock()
-		return nil, toolErrorf("テーマ %q はありません。cms_list_themes で ID を確認してください", id)
+		return nil, toolErrKey("mcp_err_152", id)
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ('theme', ?, CURRENT_TIMESTAMP)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, t.ID)
@@ -353,12 +351,12 @@ func (s *Server) toolActivateTheme(ctx context.Context, user *auth.User, raw jso
 	return themeIDResult{
 		Status:  "activated",
 		ThemeID: t.ID,
-		Message: fmt.Sprintf("公開サイトのテーマを「%s」（%s）に切り替えました。", t.Label("ja"), t.ID),
+		Message: tr(ctx, "mcp_msg_theme_activated", t.Label(RequestLang(ctx)), t.ID),
 	}, nil
 }
 
 func (s *Server) toolUninstallTheme(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := adminOnly(user, "テーマを削除する権限がありません（管理者のみ）"); err != nil {
+	if err := adminOnly(user, "mcp_err_171"); err != nil {
 		return nil, err
 	}
 	var args themeIDArgs
@@ -367,7 +365,7 @@ func (s *Server) toolUninstallTheme(ctx context.Context, user *auth.User, raw js
 	}
 	id := strings.TrimSpace(args.ThemeID)
 	if id == "" {
-		return nil, toolErrorf("theme_id を指定してください")
+		return nil, toolErrKey("mcp_err_151")
 	}
 	s.themeMu.Lock()
 	err := s.uninstallThemeLocked(ctx, id)
@@ -379,7 +377,7 @@ func (s *Server) toolUninstallTheme(ctx context.Context, user *auth.User, raw js
 	return themeIDResult{
 		Status:  "uninstalled",
 		ThemeID: id,
-		Message: fmt.Sprintf("独自テーマ %s を削除しました。", id),
+		Message: tr(ctx, "mcp_msg_theme_deleted", id),
 	}, nil
 }
 
@@ -387,24 +385,24 @@ func (s *Server) toolUninstallTheme(ctx context.Context, user *auth.User, raw js
 func (s *Server) uninstallThemeLocked(ctx context.Context, id string) error {
 	t, ok := s.themes.Get(id)
 	if !ok {
-		return toolErrorf("テーマ %q はありません。cms_list_themes で ID を確認してください", id)
+		return toolErrKey("mcp_err_152", id)
 	}
 	if !t.IsCustom {
-		return toolErrorf("ビルトインテーマ %q は削除できません", t.ID)
+		return toolErrKey("mcp_err_153", t.ID)
 	}
 	stored, err := s.storedThemeID(ctx)
 	if err != nil {
 		return err
 	}
 	if stored == t.ID {
-		return toolErrorf("テーマ %q は公開サイトに適用中のため削除できません。先に cms_activate_theme で別のテーマに切り替えてください", t.ID)
+		return toolErrKey("mcp_err_154", t.ID)
 	}
 	if err := theme.UninstallCustomTheme(s.themesDir(), t.ID); err != nil {
 		switch {
 		case errors.Is(err, theme.ErrBuiltinTheme):
-			return toolErrorf("ビルトインテーマ %q は削除できません", t.ID)
+			return toolErrKey("mcp_err_153", t.ID)
 		case errors.Is(err, theme.ErrThemeNotFound):
-			return toolErrorf("独自テーマ %q が見つかりません", t.ID)
+			return toolErrKey("mcp_err_155", t.ID)
 		}
 		return fmt.Errorf("uninstall theme %s: %w", t.ID, err)
 	}

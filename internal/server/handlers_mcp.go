@@ -28,8 +28,7 @@ const (
 )
 
 func init() {
-	flashMessages["mcp_actions_saved"] = "AI アプリに任せる操作を保存しました"
-	flashKeys["mcp_actions_saved"] = "mcp_actions_saved"
+	registerFlash("mcp_actions_saved")
 }
 
 // mcpReaderActionRow は「AI アプリに任せる操作」の1行（読者に見える状態を変える MCP の道具1つ）。

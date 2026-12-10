@@ -138,13 +138,13 @@ const (
 	KindDeepL  = "deepl"
 )
 
-// 各プロバイダーの既定のモデル。AI_MODEL（または管理画面の「設定」→「AI」）で上書きできる。
-// Gemini は既定のモデルが見つからない（404）ときだけ、軽量なフォールバックのモデルで再試行する。
+// 各プロバイダーの既定のモデル。既定のモデルを決めるのはここだけで、提供が終わったモデルはここを書き換えて更新する。
+// AI_MODEL（または管理画面の「設定」→「AI」）で上書きできる。モデルが見つからない（404）ときも別のモデルへ黙って
+// 切り替えず、誤り（*APIError）として返す（画面はモデル名の確認を案内する）。
 const (
-	DefaultGeminiModel         = "gemini-3.8-flash"
-	DefaultGeminiFallbackModel = "gemini-3.5-flash-lite"
-	DefaultOpenAIModel         = "gpt-4o-mini"
-	DefaultClaudeModel         = "claude-3-5-haiku-20241022"
+	DefaultGeminiModel = "gemini-3.8-flash"
+	DefaultOpenAIModel = "gpt-4o-mini"
+	DefaultClaudeModel = "claude-3-5-haiku-20241022"
 )
 
 // TitleCount は SuggestTitles が提案するタイトルの件数。

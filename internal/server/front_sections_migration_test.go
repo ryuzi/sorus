@@ -12,6 +12,7 @@ import (
 // hero, cards, gallery, then news.  The legacy settings are translated by the one-off CLI into
 // this ordered model; this test locks the resulting public HTML landmarks and their order.
 func TestFrontSectionsMigrationGolden(t *testing.T) {
+	t.Parallel()
 	env := newFrontEnv(t)
 	env.insertMedia("migration-gallery", "migration-gallery.webp", "研究棟", "春の研究棟", "学校")
 	legacySettings := map[string]string{

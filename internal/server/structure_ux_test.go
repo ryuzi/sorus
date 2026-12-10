@@ -12,6 +12,7 @@ import (
 )
 
 func TestStructureUXTabsAndSaveBar(t *testing.T) {
+	t.Parallel()
 	adm := newTestEnv(t).loggedIn(admin)
 	res := adm.get("/admin/settings/structure")
 	expectStatus(t, res, http.StatusOK)
@@ -63,7 +64,9 @@ func TestStructureUXTabsAndSaveBar(t *testing.T) {
 	if !structureUXHasAttr(find(bar, "structure-unsaved-save"), "hidden") {
 		t.Error("the unsaved notice must start hidden on a clean form")
 	}
-	expectContains(t, res.Body, "new FormData(form)", "form.getAttribute('action')", "new DOMParser()",
+	// 保存・未保存の表示は static/js/settings_structure.js が行い、画面はそれを読み込む。
+	expectContains(t, res.Body, "/static/js/settings_structure.js")
+	expectContains(t, adm.get("/static/js/settings_structure.js").Body, "new FormData(form)", "form.getAttribute('action')", "new DOMParser()",
 		"window.sorusConfirm", "beforeunload", "scrollIntoView({ block: 'nearest' })")
 }
 
@@ -77,6 +80,7 @@ func structureUXHasAttr(node *html.Node, key string, value ...string) bool {
 }
 
 func TestStructureUXMultipartOperationKeepsAllPanels(t *testing.T) {
+	t.Parallel()
 	env := newPagesEnv(t, Config{})
 	adm := env.loggedIn(admin)
 	var body bytes.Buffer

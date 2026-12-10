@@ -25,6 +25,7 @@ func (e *testEnv) embeddingChunks(id string) int {
 // AI 検索（RAG）の埋め込みは公開中の記事だけに作る。下書き・校閲待ちの本文は外部の埋め込み API に送らず、
 // 公開したときに作り、下書きに戻す・ゴミ箱に移すと消す。
 func TestRAGEmbedsOnlyPublishedArticles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
 	emb := env.useFakeEmbedder()
 	ed := env.loggedIn(chief)
@@ -75,7 +76,8 @@ func TestRAGEmbedsOnlyPublishedArticles(t *testing.T) {
 
 // 予約投稿は、予約した日時が来て公開されたときに埋め込みを作る。それまでは本文を送らない。
 func TestRAGEmbedsScheduledArticleWhenPublished(t *testing.T) {
-	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir(), SchedulerInterval: 20 * time.Millisecond}, nil)
+	t.Parallel()
+	env := newTestEnvWithoutScheduler(t, Config{ThemesDir: t.TempDir()})
 	emb := env.useFakeEmbedder()
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("予約のRAG", "初稿")
@@ -87,14 +89,13 @@ func TestRAGEmbedsScheduledArticleWhenPublished(t *testing.T) {
 	}
 
 	env.arriveScheduled(id)
-	deadline := time.Now().Add(5 * time.Second)
-	for env.embeddingChunks(id) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("no embeddings were made after the scheduled article was published")
-		}
-		time.Sleep(20 * time.Millisecond)
+	if n := env.runScheduler(); n != 1 {
+		t.Fatalf("the scheduler notified %d articles, want 1", n)
 	}
 	env.server.waitRAGIndex()
+	if env.embeddingChunks(id) == 0 {
+		t.Fatal("no embeddings were made after the scheduled article was published")
+	}
 	if got := fmt.Sprint(emb.recorded()); !strings.Contains(got, "予約した本文") {
 		t.Errorf("embedded texts = %q, want the scheduled body", got)
 	}

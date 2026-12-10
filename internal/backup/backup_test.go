@@ -229,8 +229,8 @@ func TestCreateWritesCompleteArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadManifest: %v", err)
 	}
-	// 添付資料を含めない Create は、以前の sorus でも復元できる形式のバージョン1で作る。
-	if m.Format != FormatName || m.FormatVersion != formatVersionNoAttachments || m.Attachments != nil ||
+	// 添付資料を含めない Create も最新の形式で作り、manifest.json に attachments を書かない。
+	if m.Format != FormatName || m.FormatVersion != FormatVersion || m.Attachments != nil ||
 		m.SchemaVersion != database.SchemaVersion() {
 		t.Errorf("manifest = %+v", m)
 	}

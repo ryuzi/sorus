@@ -15,18 +15,14 @@ import (
 // 失敗はすべて結果コードからこの PC の言葉に訳す。サーバー側の日本語文面（XYZ の目印付き）が
 // 応答に混ざらないことと、英語モードの応答に日本語が混ざらないことを EN/JA 両方で確かめる。
 
-// pushFailureFake は server_info に応え、sync_settings を status・body で失敗させる公開サーバーの代わり。
+// pushFailureFake は sync_settings を status・body で失敗させる公開サーバーの代わり。
 func pushFailureFake(t *testing.T, status int, body string) *fakeRemote {
 	t.Helper()
-	return newFakeRemote(t, func(req SyncRequest) (int, string) {
-		if req.Action == SyncActionServerInfo {
-			return http.StatusOK, `{"action":"server_info","schedule":true,"custom_themes":true}`
-		}
-		return status, body
-	})
+	return newFakeRemote(t, func(SyncRequest) (int, string) { return status, body })
 }
 
 func TestPushFailureSpeaksPCLanguage(t *testing.T) {
+	t.Parallel()
 	for _, lang := range []string{"ja", "en"} {
 		t.Run(lang, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -85,13 +81,12 @@ func TestPushFailureSpeaksPCLanguage(t *testing.T) {
 }
 
 func TestPushGalleryFailureSpeaksPCLanguage(t *testing.T) {
+	t.Parallel()
 	for _, lang := range []string{"ja", "en"} {
 		t.Run(lang, func(t *testing.T) {
 			local := newTestEnv(t)
 			fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
 				switch req.Action {
-				case SyncActionServerInfo:
-					return http.StatusOK, `{"action":"server_info","schedule":true,"custom_themes":true}`
 				case SyncActionSyncSettings:
 					return http.StatusOK, `{"action":"sync_settings","settings":{"site_menu":[],"site_footer_menu":[],"front_sections":[],"show_author":false,"ai_enabled":true}}`
 				default:
@@ -131,6 +126,7 @@ func TestPushGalleryFailureSpeaksPCLanguage(t *testing.T) {
 }
 
 func TestRemoteMCPInfoFailureSpeaksPCLanguage(t *testing.T) {
+	t.Parallel()
 	for _, lang := range []string{"ja", "en"} {
 		t.Run(lang, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -183,6 +179,7 @@ func TestRemoteMCPInfoFailureSpeaksPCLanguage(t *testing.T) {
 }
 
 func TestRemoteJoinPingFailureSpeaksPCLanguage(t *testing.T) {
+	t.Parallel()
 	_, priv, err := auth.GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)

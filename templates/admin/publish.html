@@ -39,7 +39,7 @@
 
   {{if $d.Configured}}
   <section id="publish-reflect-section" class="mb-6 rounded-xl border border-neutral-200 bg-white p-6 shadow-sm" aria-labelledby="publish-reflect-title">
-    <h2 id="publish-reflect-title" class="flex items-center text-base font-semibold text-neutral-900">{{$.T "publish_page_update_site"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "publish_page_sends_published_and_changed_articles_to"}}</span>{{if $d.AutoReflect}}<span>{{$.T "publish_page_publishing_an_article_updates_the_site"}}</span>{{end}}<span>{{$.T "publish_page_scheduled_posts_are_published_and_sent"}}</span></span></span></h2>
+    <h2 id="publish-reflect-title" class="text-base font-semibold text-neutral-900">{{$.T "publish_page_update_site"}}</h2>
     <p class="mt-1 break-all text-sm text-neutral-600">{{$.T "publish_page_destination" $d.Label}}</p>
     {{if $d.PlainFTP}}<p id="publish-plain-ftp-warning" class="notice notice-warn mt-3" role="alert">{{$.T "publish_page_this_destination_is_set_to_send"}}</p>{{end}}
     {{if $d.StaticActive}}
@@ -48,7 +48,6 @@
       <button type="submit" id="publish-reflect-button" data-publish-reflect{{if $d.Status.Running}} disabled{{end}}
               class="btn btn-primary btn-md">{{$.T "publish_page_update_site"}}</button>
     </form>
-    <p class="mt-2 text-sm text-neutral-600">{{$.T "publish_page_after_saving_the_destination_settings_below"}}</p>
     {{else}}
     {{/* 公開サーバーを使っているあいだ（静的サイトは待機中）は、静的サイトへ送らない。切り替えは上の1行の状態から。 */}}
     <div class="mt-4 flex flex-wrap items-center gap-3">
@@ -103,7 +102,7 @@
   <form id="publish-form" method="post" action="/admin/publish" autocomplete="off"
         class="rounded-xl border border-neutral-200 bg-white p-6 shadow-sm" aria-labelledby="publish-form-title">
     <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-    <h2 id="publish-form-title" class="flex items-center text-base font-semibold text-neutral-900"><span>{{$.T "dashboard_choose_a_destination"}}</span><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" id="publish-rules" hidden><strong class="block font-semibold">{{$.T "publish_page_how_updates_work"}}</strong><span>{{$.T "publish_page_files_that_sorus_sent_before_and"}}</span><span>{{$.T "publish_page_the_first_update_never_deletes_files"}}</span><span>{{$.T "publish_page_when_exporting_to_a_folder_for"}}</span><span>{{$.T "publish_page_on_a_rental_server_only_the"}}</span><span>{{$.T "publish_page_cloudflare_pages_cloudflare_workers_and_netlify"}}</span></span></span></h2>
+    <h2 id="publish-form-title" class="text-base font-semibold text-neutral-900">{{$.T "dashboard_choose_a_destination"}}</h2>
     {{if $d.Configured}}<section class="mt-3 rounded-lg border border-neutral-200 bg-neutral-50 p-4" aria-live="polite">
       <p class="text-xs font-medium text-neutral-500">{{$.T "publish_page_current_destination"}}</p>
       {{if $d.Configured}}
@@ -119,52 +118,12 @@
     </section>{{end}}
 
     {{if not $d.Configured}}
-    <fieldset class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="{{$.T "publish_page_destination_type"}}">
-      <legend class="mb-2 text-sm font-semibold text-neutral-800">{{$.T "publish_page_choose_a_destination_type"}}</legend>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="server"{{if eq $d.Kind "server"}} checked{{end}}>{{$.T "publish_page_rental_server"}}</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_page_sends_files_to_hosting_services_such"}}</span>
-      </label>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="s3"{{if eq $d.Kind "s3"}} checked{{end}}>{{$.T "publish_s3_kind"}}</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_s3_kind_desc"}}</span>
-      </label>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="cloudflare_workers"{{if eq $d.Kind "cloudflare_workers"}} checked{{end}}>Cloudflare Workers</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_page_create_one_api_token_in_your"}}</span>
-      </label>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="cloudflare"{{if eq $d.Kind "cloudflare"}} checked{{end}}>Cloudflare Pages</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_page_a_free_publishing_service_create_one"}}</span>
-      </label>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="github"{{if eq $d.Kind "github"}} checked{{end}}>{{$.T "publish_github_kind"}}</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_github_kind_desc"}}</span>
-      </label>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="netlify"{{if eq $d.Kind "netlify"}} checked{{end}}>Netlify</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_netlify_kind_desc"}}</span>
-      </label>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="folder"{{if eq $d.Kind "folder"}} checked{{end}}>{{$.T "publish_page_export_to_a_folder_only"}}</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_page_builds_the_site_in_a_folder"}}</span>
-      </label>
-    </fieldset>
+    {{/* はじめは3択のカード。S3・Cloudflare・GitHub・Netlify などは「上級者向け」に畳む（選んだ方式の入力欄だけが下に出る）。 */}}
+    {{template "publish_kind_cards" $}}
     {{end}}
 
     {{$sv := $d.Server}}
     <div data-kind-panel="server" class="mt-6 space-y-4"{{if ne $d.Kind "server"}} hidden{{end}}>
-      <details id="publish-hints-server" class="publish-hints rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-2 text-sm text-neutral-700">
-        <summary class="cursor-pointer select-none font-medium text-neutral-800">{{$.T "publish_page_tips_for_these_fields"}}</summary>
-        <dl class="mt-2 space-y-2">
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_page_connection_type"}}</dt><dd class="text-neutral-600">{{$.T "publish_page_choose_sftp_if_your_hosting_company"}}</dd></div>
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_page_port"}}</dt><dd class="text-neutral-600">{{$.T "publish_page_enter_only_if_specified_default_22"}}</dd></div>
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_page_ssh_private_key_only_when_using"}}</dt><dd class="text-neutral-600">{{$.T "publish_page_if_your_key_has_a_passphrase"}}</dd></div>
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_page_unencrypted_ftp"}}</dt><dd class="text-neutral-600">{{$.T "publish_page_choose_this_only_if_the_server"}}</dd></div>
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_page_upload_folder"}}</dt><dd class="text-neutral-600">{{$.T "publish_page_the_folder_for_your_website_given"}}</dd></div>
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_page_public_site_url"}}</dt><dd class="text-neutral-600">{{$.T "publish_page_the_address_readers_use_to_open_2"}}</dd></div>
-        </dl>
-      </details>
       <div>
         <label for="publish-protocol" class="block text-sm font-medium">{{$.T "publish_page_connection_type"}}</label>
         <select id="publish-protocol" name="protocol" class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 sm:w-auto">
@@ -221,14 +180,6 @@
 
     {{$gh := $d.GitHub}}
     <div data-kind-panel="github" class="mt-6 space-y-4"{{if ne $d.Kind "github"}} hidden{{end}}>
-      <details id="publish-hints-github" class="publish-hints rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-2 text-sm text-neutral-700">
-        <summary class="cursor-pointer select-none font-medium text-neutral-800">{{$.T "publish_page_tips_for_these_fields"}}</summary>
-        <dl class="mt-2 space-y-2">
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_github_directory"}}</dt><dd class="text-neutral-600">{{$.T "publish_github_directory_help"}}</dd></div>
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_github_token"}}</dt><dd class="text-neutral-600">{{$.T "publish_github_token_help"}}</dd></div>
-        </dl>
-      </details>
-      <p class="text-sm text-neutral-600">{{$.T "publish_github_intro"}}</p>
       <div class="grid gap-4 sm:grid-cols-2">
         <div><label for="publish-github-owner" class="block text-sm font-medium">{{$.T "publish_github_owner"}}</label><input id="publish-github-owner" name="github_owner" type="text" value="{{$gh.Owner}}" autocapitalize="off" spellcheck="false" class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2"></div>
         <div><label for="publish-github-repository" class="block text-sm font-medium">{{$.T "publish_github_repository"}}</label><input id="publish-github-repository" name="github_repository" type="text" value="{{$gh.Repository}}" autocapitalize="off" spellcheck="false" class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2"></div>
@@ -240,18 +191,6 @@
 
     {{$nl := $d.Netlify}}
     <div data-kind-panel="netlify" class="mt-6 space-y-4"{{if ne $d.Kind "netlify"}} hidden{{end}}>
-      <details id="publish-hints-netlify" class="publish-hints rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-2 text-sm text-neutral-700">
-        <summary class="cursor-pointer select-none font-medium text-neutral-800">{{$.T "publish_netlify_guide"}}</summary>
-        <ol class="mt-2 list-decimal space-y-1 pl-5">
-          <li>{{$.T "publish_netlify_step1"}}</li>
-          <li>{{$.T "publish_netlify_step2"}}</li>
-          <li>{{$.T "publish_netlify_step3"}}</li>
-        </ol>
-        <dl class="mt-2 space-y-2">
-          <div><dt class="font-medium text-neutral-800">Site ID</dt><dd class="text-neutral-600">{{$.T "publish_netlify_site_help"}}</dd></div>
-          <div><dt class="font-medium text-neutral-800">Personal Access Token</dt><dd class="text-neutral-600">{{$.T "publish_netlify_token_help"}}</dd></div>
-        </dl>
-      </details>
       <div>
         <label for="publish-netlify-site-id" class="block text-sm font-medium">Site ID</label>
         <input id="publish-netlify-site-id" name="netlify_site_id" type="text" value="{{$nl.SiteID}}" autocapitalize="off" spellcheck="false" class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 font-mono text-sm">
@@ -264,18 +203,6 @@
 
     {{$cf := $d.Cloudflare}}
     <div data-kind-panel="cloudflare" class="mt-6 space-y-4"{{if ne $d.Kind "cloudflare"}} hidden{{end}}>
-      <details id="publish-hints-cloudflare" class="publish-hints rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-2 text-sm text-neutral-700">
-        <summary class="cursor-pointer select-none font-medium text-neutral-800">{{$.T "publish_page_what_to_prepare_in_cloudflare_first"}}</summary>
-        <ol class="mt-2 list-decimal space-y-1 pl-5">
-          <li>{{$.T "publish_page_log_in_to_cloudflare_and_open"}}</li>
-          <li>{{$.T "publish_page_open_the_profile_icon_top_right_2"}}</li>
-          <li>{{$.T "publish_page_copy_the_token_shown_and_paste"}}</li>
-        </ol>
-        <p class="mt-2">{{$.T "publish_page_if_the_project_does_not_exist"}}</p>
-        <dl class="mt-2 space-y-2">
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_page_project_name"}}</dt><dd class="text-neutral-600">{{$.T "publish_page_use_lowercase_letters_digits_and_hyphens_2"}}</dd></div>
-        </dl>
-      </details>
       <div>
         <label for="publish-cf-account" class="block text-sm font-medium">{{$.T "cf_analytics_account_label"}}</label>
         <input id="publish-cf-account" name="cf_account_id" type="text" value="{{$cf.AccountID}}" autocapitalize="off" spellcheck="false"
@@ -314,19 +241,6 @@
 
     {{$cfw := $d.CloudflareWorkers}}
     <div data-kind-panel="cloudflare_workers" class="mt-6 space-y-4"{{if ne $d.Kind "cloudflare_workers"}} hidden{{end}}>
-      <details id="publish-hints-cloudflare-workers" class="publish-hints rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-2 text-sm text-neutral-700">
-        <summary class="cursor-pointer select-none font-medium text-neutral-800">{{$.T "publish_page_what_to_prepare_in_cloudflare_first"}}</summary>
-        <ol class="mt-2 list-decimal space-y-1 pl-5">
-          <li>{{$.T "publish_page_log_in_to_cloudflare_and_open"}}</li>
-          <li>{{$.T "publish_page_open_workers_pages_in_the_left"}}</li>
-          <li>{{$.T "publish_page_open_the_profile_icon_top_right"}}</li>
-          <li>{{$.T "publish_page_copy_the_token_shown_and_paste"}}</li>
-        </ol>
-        <p class="mt-2">{{$.T "publish_page_if_the_worker_does_not_exist"}}</p>
-        <dl class="mt-2 space-y-2">
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_page_worker_name"}}</dt><dd class="text-neutral-600">{{$.T "publish_page_use_lowercase_letters_digits_and_hyphens"}}</dd></div>
-        </dl>
-      </details>
       <div>
         <label for="publish-cfw-account" class="block text-sm font-medium">{{$.T "cf_analytics_account_label"}}</label>
         <input id="publish-cfw-account" name="cfw_account_id" type="text" value="{{$cfw.AccountID}}" autocapitalize="off" spellcheck="false"
@@ -347,14 +261,6 @@
 
     {{$s3 := $d.S3}}
     <div data-kind-panel="s3" class="mt-6 space-y-4"{{if ne $d.Kind "s3"}} hidden{{end}}>
-      <details id="publish-hints-s3" class="publish-hints rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-2 text-sm text-neutral-700">
-        <summary class="cursor-pointer select-none font-medium text-neutral-800">{{$.T "publish_page_tips_for_these_fields"}}</summary>
-        <dl class="mt-2 space-y-2">
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_s3_region"}}</dt><dd class="text-neutral-600">{{$.T "publish_s3_region_help"}}</dd></div>
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_s3_site_url"}}</dt><dd class="text-neutral-600">{{$.T "publish_s3_site_url_help"}}</dd></div>
-        </dl>
-      </details>
-      <p class="text-sm text-neutral-600">{{$.T "publish_s3_intro"}}</p>
       <div>
         <label for="publish-s3-endpoint" class="block text-sm font-medium">{{$.T "publish_s3_endpoint"}}</label>
         <input id="publish-s3-endpoint" name="s3_endpoint" type="url" value="{{$s3.Endpoint}}" placeholder="{{$.T "publish_page_e_g_https_account_r2_cloudflarestorage"}}" autocapitalize="off" spellcheck="false" class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2">
@@ -369,13 +275,6 @@
     </div>
 
     <div data-kind-panel="folder" class="mt-6 space-y-4"{{if ne $d.Kind "folder"}} hidden{{end}}>
-      <details id="publish-hints-folder" class="publish-hints rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-2 text-sm text-neutral-700">
-        <summary class="cursor-pointer select-none font-medium text-neutral-800">{{$.T "publish_page_tips_for_these_fields"}}</summary>
-        <dl class="mt-2 space-y-2">
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_page_export_folder"}}</dt><dd class="text-neutral-600">{{$.T "publish_page_the_full_set_of_site_files"}}</dd></div>
-          <div><dt class="font-medium text-neutral-800">{{$.T "publish_page_public_site_url"}}</dt><dd class="text-neutral-600">{{$.T "publish_page_the_address_readers_use_to_open"}}</dd></div>
-        </dl>
-      </details>
       <div>
         <label for="publish-folder" class="block text-sm font-medium">{{$.T "publish_page_export_folder"}}</label>
         <input id="publish-folder" name="folder_path" type="text" value="{{$d.FolderPath}}" spellcheck="false"
@@ -383,8 +282,10 @@
       </div>
       <div>
         <label for="publish-folder-site-url" class="block text-sm font-medium">{{$.T "publish_page_public_site_url"}}</label>
-        <input id="publish-folder-site-url" name="folder_site_url" type="url" value="{{$d.SiteURL}}" placeholder="{{$.T "publish_page_e_g_https_media_example_jp"}}"
+        {{/* 公開サイトのURLが空だと書き出さないため、フォルダを選んでいるあいだは必須にして、保存の前にその場で入力してもらう（reflect.js）。 */}}
+        <input id="publish-folder-site-url" name="folder_site_url" type="url" value="{{$d.SiteURL}}" placeholder="{{$.T "publish_page_e_g_https_media_example_jp"}}" data-required-when-visible
                class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2">
+        <p class="mt-1 text-xs text-neutral-500">{{$.T "publish_page_the_address_readers_use_to_open"}}</p>
       </div>
       <p class="text-sm"><a href="/admin/publish/zip" id="publish-zip" class="font-medium text-zinc-700 underline hover:text-zinc-900">{{$.T "publish_page_download_the_current_site_as_a"}}</a>
         <span class="text-xs text-neutral-500">{{$.T "publish_page_get_it_as_a_single_file"}}</span></p>
@@ -394,52 +295,20 @@
 
     <div class="mt-6 border-t border-neutral-100 pt-5">
       <input type="hidden" name="auto_reflect_on_publish" value="0">
-      <div class="flex items-start"><label class="flex items-start gap-2 text-sm font-medium text-neutral-900"><input type="checkbox" id="publish-auto-reflect" name="auto_reflect_on_publish" value="1" class="mt-1"{{if $d.AutoReflect}} checked{{end}}>{{$.T "publish_page_update_the_site_automatically_when_an"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "publish_page_when_an_article_is_published_with"}}</span></span></div>
+      <div class="flex items-start"><label class="flex items-start gap-2 text-sm font-medium text-neutral-900"><input type="checkbox" id="publish-auto-reflect" name="auto_reflect_on_publish" value="1" class="mt-1"{{if $d.AutoReflect}} checked{{end}}>{{$.T "publish_page_update_the_site_automatically_when_an"}}</label></div>
     </div>
 
-    <div class="mt-5 flex flex-wrap items-center gap-3">
+    <div class="mt-5 flex flex-wrap items-center gap-3" data-publish-actions{{if not $d.Kind}} hidden{{end}}>
       <button type="button" data-publish-test id="publish-test"
               class="btn btn-secondary btn-md">{{$.T "js_connection_test"}}</button>
       <button type="submit" id="publish-save" class="btn btn-primary btn-md">{{$.T "publish_page_save_destination"}}</button>
-      <span class="flex items-center text-xs text-neutral-500">{{$.T "publish_page_about_passwords"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "publish_page_passwords_and_api_tokens_are_stored"}}</span></span></span>
+      <span class="text-xs text-neutral-500">{{$.T "publish_page_passwords_and_api_tokens_are_stored"}}</span>
     </div>
-    <p class="mt-2 text-sm text-neutral-600">{{$.T "publish_page_after_saving_the_destination_press_update"}}</p>
     <div data-publish-test-result aria-live="polite"></div>
 
     {{if $d.Configured}}<details id="publish-target-switch" class="mt-6 border-t border-neutral-100 pt-5">
       <summary class="cursor-pointer text-sm font-semibold text-neutral-700">{{$.T "publish_page_switch_to_another_destination"}}</summary>
-      <p class="mt-2 text-sm text-neutral-600">{{$.T "publish_page_choose_the_new_destination_enter_the"}}</p>
-    <fieldset class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <legend class="sr-only">{{$.T "publish_page_destination_type"}}</legend>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="server"{{if eq $d.Kind "server"}} checked{{end}}>{{$.T "publish_page_rental_server"}}</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_page_sends_files_to_hosting_services_such"}}</span>
-      </label>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="s3"{{if eq $d.Kind "s3"}} checked{{end}}>{{$.T "publish_s3_kind"}}</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_s3_kind_desc"}}</span>
-      </label>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="cloudflare_workers"{{if eq $d.Kind "cloudflare_workers"}} checked{{end}}>Cloudflare Workers</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_page_create_one_api_token_in_your"}}</span>
-      </label>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="cloudflare"{{if eq $d.Kind "cloudflare"}} checked{{end}}>Cloudflare Pages</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_page_a_free_publishing_service_create_one"}}</span>
-      </label>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="github"{{if eq $d.Kind "github"}} checked{{end}}>{{$.T "publish_github_kind"}}</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_github_kind_desc"}}</span>
-      </label>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="netlify"{{if eq $d.Kind "netlify"}} checked{{end}}>Netlify</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_netlify_kind_desc"}}</span>
-      </label>
-      <label class="flex cursor-pointer flex-col gap-1 rounded-lg border border-neutral-200 p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
-        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="folder"{{if eq $d.Kind "folder"}} checked{{end}}>{{$.T "publish_page_export_to_a_folder_only"}}</span>
-        <span class="text-xs text-neutral-600">{{$.T "publish_page_builds_the_site_in_a_folder"}}</span>
-      </label>
-    </fieldset>
+    {{template "publish_kind_cards" $}}
     </details>{{end}}
   </form>
 
@@ -454,5 +323,45 @@
   </div>
 </div>
 {{end}}
+
+{{/* 公開先の種類を選ぶカード。初めて（公開先がまだ無い）ときは「まだ決まっていません」「フォルダに書き出す」「レンタルサーバー」の3択。
+     ほかの方式は <details> に畳み、いま選んでいる方式がその中にあるときは開いておく。 */}}
+{{define "publish_kind_cards"}}{{$d := .Data}}{{$more := or (eq $d.Kind "s3") (eq $d.Kind "cloudflare") (eq $d.Kind "cloudflare_workers") (eq $d.Kind "github") (eq $d.Kind "netlify")}}
+<fieldset class="mt-4" aria-label="{{$.T "publish_page_destination_type"}}">
+  <legend class="mb-2 text-sm font-semibold text-neutral-800">{{$.T "publish_page_choose_a_destination_type"}}</legend>
+  <div class="grid gap-3 sm:grid-cols-3">
+    {{if not $d.Configured}}<label class="flex cursor-pointer flex-col gap-1 rounded-xl border border-neutral-200 bg-white p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
+      <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value=""{{if not $d.Kind}} checked{{end}}>{{$.T "publish_decide_later"}}</span>
+    </label>{{end}}
+    <label class="flex cursor-pointer flex-col gap-1 rounded-xl border border-neutral-200 bg-white p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
+      <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="folder"{{if eq $d.Kind "folder"}} checked{{end}}>{{$.T "publish_page_kind_export_to_a_folder"}}</span>
+      <span class="text-xs text-neutral-600">{{$.T "publish_page_builds_the_site_in_a_folder"}}</span>
+    </label>
+    <label class="flex cursor-pointer flex-col gap-1 rounded-xl border border-neutral-200 bg-white p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
+      <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="server"{{if eq $d.Kind "server"}} checked{{end}}>{{$.T "publish_page_rental_server"}}</span>
+      <span class="text-xs text-neutral-600">{{$.T "publish_page_sends_files_to_hosting_services_such"}}</span>
+    </label>
+  </div>
+  <details id="publish-more-kinds" class="mt-3"{{if $more}} open{{end}}>
+    <summary class="cursor-pointer text-sm font-medium text-neutral-600">{{$.T "publish_other_methods"}}</summary>
+    <div class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <label class="flex cursor-pointer flex-col gap-1 rounded-xl border border-neutral-200 bg-white p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
+      <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="s3"{{if eq $d.Kind "s3"}} checked{{end}}>{{$.T "publish_s3_kind"}}</span>
+    </label>
+      <label class="flex cursor-pointer flex-col gap-1 rounded-xl border border-neutral-200 bg-white p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
+      <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="cloudflare_workers"{{if eq $d.Kind "cloudflare_workers"}} checked{{end}}>Cloudflare Workers</span>
+    </label>
+      <label class="flex cursor-pointer flex-col gap-1 rounded-xl border border-neutral-200 bg-white p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
+      <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="cloudflare"{{if eq $d.Kind "cloudflare"}} checked{{end}}>Cloudflare Pages</span>
+    </label>
+      <label class="flex cursor-pointer flex-col gap-1 rounded-xl border border-neutral-200 bg-white p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
+      <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="github"{{if eq $d.Kind "github"}} checked{{end}}>{{$.T "publish_github_kind"}}</span>
+    </label>
+      <label class="flex cursor-pointer flex-col gap-1 rounded-xl border border-neutral-200 bg-white p-4 hover:bg-neutral-50 has-[:checked]:border-zinc-900 has-[:checked]:ring-1 has-[:checked]:ring-zinc-900">
+      <span class="flex items-center gap-2 text-sm font-semibold text-neutral-900"><input type="radio" name="kind" value="netlify"{{if eq $d.Kind "netlify"}} checked{{end}}>Netlify</span>
+    </label>
+    </div>
+  </details>
+</fieldset>{{end}}
 
 {{define "scripts"}}<script src="{{asset "js/reflect.js"}}"></script>{{end}}

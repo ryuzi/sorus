@@ -13,6 +13,7 @@ import (
 // 無効にされた同期ユーザー（is_active = 0）は、記事を書き換える操作だけでなく、読み取り（fetch_pending など）や
 // 管理（set_site_access・list_tokens など）を含むすべての action を、処理に入る前に 403 で断る。
 func TestSyncDeactivatedUserRejectedForEveryAction(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	tok := env.token("管理者", auth.RoleAdmin)
 	// 初めての書き込みで同期ユーザーが作られる。無効にする前は読み取りもできる。
@@ -35,6 +36,7 @@ func TestSyncDeactivatedUserRejectedForEveryAction(t *testing.T) {
 
 // まだ同期ユーザーが作られていない（初めて使う）有効なトークンは、無効の確認で断らない。
 func TestSyncActiveCheckAllowsFirstUse(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	tok := env.token("編集者", auth.RoleEditor)
 	expectSyncStatus(t, env.call(tok, SyncRequest{Action: SyncActionFetchPending}), http.StatusOK)

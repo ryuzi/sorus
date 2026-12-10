@@ -19,16 +19,16 @@ func geminiError(code int, status, reason, message string) map[string]any {
 	}}
 }
 
+// モデルを指定しなければ既定のモデル（DefaultGeminiModel）だけを使い、指定すればそのモデルだけを使う。
 func TestGeminiDefaultModels(t *testing.T) {
-	if DefaultGeminiModel != "gemini-3.8-flash" || DefaultGeminiFallbackModel != "gemini-3.5-flash-lite" {
-		t.Fatalf("default models = %q / %q", DefaultGeminiModel, DefaultGeminiFallbackModel)
+	if DefaultGeminiModel != "gemini-3.8-flash" {
+		t.Fatalf("DefaultGeminiModel = %q", DefaultGeminiModel)
 	}
-	g := NewGemini(Config{APIKey: "k"})
-	if len(g.models) != 2 || g.models[0] != DefaultGeminiModel || g.models[1] != DefaultGeminiFallbackModel {
-		t.Errorf("models = %v", g.models)
+	if g := NewGemini(Config{APIKey: "k"}); g.model != DefaultGeminiModel || g.Name() != "Gemini (gemini-3.8-flash)" {
+		t.Errorf("default: model = %q, Name = %q", g.model, g.Name())
 	}
-	if g.Name() != "Gemini (gemini-3.8-flash)" {
-		t.Errorf("Name = %q", g.Name())
+	if g := NewGemini(Config{APIKey: "k", Model: "gemini-x"}); g.model != "gemini-x" || g.Name() != "Gemini (gemini-x)" {
+		t.Errorf("configured: model = %q, Name = %q", g.model, g.Name())
 	}
 }
 

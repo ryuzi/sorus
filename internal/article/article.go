@@ -18,6 +18,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	"golang.org/x/text/unicode/norm"
 
+	"sorus/internal/database"
 	"sorus/internal/markdown"
 )
 
@@ -207,7 +208,7 @@ type Article struct {
 	CheckedOutBy string     `db:"checked_out_by" json:"checked_out_by,omitempty"`
 	CheckedOutAt *time.Time `db:"checked_out_at" json:"checked_out_at,omitempty"`
 	// CheckedOutClient は編集中の印を付けた PC の sorus の識別子（remote_client_id）。同じ人・同じトークンを
-	// 別の PC で使っていても、どの PC で編集中かを見分ける。識別子を送らない古い PC の印では空。
+	// 別の PC で使っていても、どの PC で編集中かを見分ける。
 	CheckedOutClient string `db:"checked_out_client" json:"checked_out_client,omitempty"`
 
 	// 固定ページの階層。ParentID は親の固定ページの ID で、最上位のページと記事（post）では空
@@ -466,15 +467,11 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 	}
 	defer conn.Close()
 
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	tx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-		}
-	}()
+	defer tx.Rollback()
 
 	var stored struct {
 		Version     int64      `db:"version"`
@@ -577,10 +574,9 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 		}
 	}
 
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
-	committed = true
 	return nil
 }
 
@@ -1009,11 +1005,14 @@ func (s *Service) ClearOutdated(ctx context.Context, id string) error {
 }
 
 // SetCheckout は記事に PC の sorus で編集中の印（by が PC clientID の sorus で at から編集中）を付ける。
-// clientID は空でもよい（識別子を送らない古い PC）。updated_at は変えない。記事が存在しない場合は ErrNotFound を返す。
+// clientID は必須とする。updated_at は変えない。記事が存在しない場合は ErrNotFound を返す。
 func (s *Service) SetCheckout(ctx context.Context, id, by, clientID string, at time.Time) error {
 	by = strings.TrimSpace(by)
 	if by == "" {
 		return fmt.Errorf("article: set checkout: %w: empty checked_out_by", ErrInvalid)
+	}
+	if strings.TrimSpace(clientID) == "" {
+		return fmt.Errorf("article: set checkout: %w: empty checked_out_client", ErrInvalid)
 	}
 	return s.updateSyncState(ctx, "set checkout",
 		`UPDATE articles SET checked_out_by = ?, checked_out_client = ?, checked_out_at = ? WHERE id = ?`,

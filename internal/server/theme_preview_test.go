@@ -36,6 +36,7 @@ func (c *client) useEnglish() {
 }
 
 func TestThemeSettingsPageListsCatalog(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if _, err := env.db.Exec(`UPDATE settings SET value = 'tech' WHERE key = 'theme'`); err != nil {
 		t.Fatal(err)
@@ -80,6 +81,7 @@ func TestThemeSettingsPageListsCatalog(t *testing.T) {
 }
 
 func TestThemeSettingsSavedFlash(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	loc := expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"news"}}), "/admin/settings/theme")
@@ -91,6 +93,7 @@ func TestThemeSettingsSavedFlash(t *testing.T) {
 
 // 保存値がカタログに無ければ、Default で表示していることを警告し、どのカードにも「適用中」を出さない。
 func TestThemeSettingsWarnsAboutMissingTheme(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if _, err := env.db.Exec(`UPDATE settings SET value = 'retired-theme' WHERE key = 'theme'`); err != nil {
 		t.Fatal(err)
@@ -113,6 +116,7 @@ func TestThemeSettingsWarnsAboutMissingTheme(t *testing.T) {
 // テーマを保存すると、公開サーバーへ未反映として共通バナーに「公開サーバーへ反映する」を出す。設定を反映できない
 // トークンでは出さない。ボタンが呼ぶ既存の反映 API で、テーマが公開サーバーへ届き、バナーは消える。
 func TestThemeSettingsOffersRemotePush(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	adm := env.local.loggedIn(admin)
 
@@ -126,7 +130,7 @@ func TestThemeSettingsOffersRemotePush(t *testing.T) {
 	res := adm.get("/admin/settings/theme")
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, `id="remote-dirty-banner"`, `data-remote-dirty-item="theme"`, `id="remote-push-settings"`,
-		`data-confirm-message="公開サーバーのサイト基本設定を、この PC の設定で上書きします。よろしいですか？"`,
+		`data-confirm="公開サーバーの基本設定を、この PC の設定で上書きします。よろしいですか？"`,
 		"公開サーバーへ反映する", "/static/js/remote_sync.js?v=")
 
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
@@ -137,6 +141,7 @@ func TestThemeSettingsOffersRemotePush(t *testing.T) {
 }
 
 func TestThemePreview(t *testing.T) {
+	t.Parallel()
 	env := newThemePreviewEnv(t)
 	if _, err := env.db.Exec(`INSERT INTO settings (key, value) VALUES ('analytics_tag', '<script id="site-analytics"></script>')
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
@@ -226,6 +231,7 @@ func TestThemePreview(t *testing.T) {
 }
 
 func TestThemePreviewWithoutArticles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	res := env.loggedIn(admin).get("/admin/settings/theme/preview?theme=tech&page=article")
 	expectStatus(t, res, http.StatusOK)
@@ -237,6 +243,7 @@ func TestThemePreviewWithoutArticles(t *testing.T) {
 }
 
 func TestThemePreviewDoesNotCountViews(t *testing.T) {
+	t.Parallel()
 	env := newThemePreviewEnv(t)
 	adm := env.loggedIn(admin)
 	reader := env.newClient()
@@ -255,6 +262,7 @@ func TestThemePreviewDoesNotCountViews(t *testing.T) {
 }
 
 func TestThemePreviewRequiresAdmin(t *testing.T) {
+	t.Parallel()
 	env := newThemePreviewEnv(t)
 	for _, u := range []testUser{studentA, chief} {
 		if res := env.loggedIn(u).get("/admin/settings/theme/preview?theme=tech"); res.StatusCode != http.StatusForbidden {
@@ -266,6 +274,7 @@ func TestThemePreviewRequiresAdmin(t *testing.T) {
 }
 
 func TestThemePreviewRejectsUnknownTheme(t *testing.T) {
+	t.Parallel()
 	env := newThemePreviewEnv(t)
 	adm := env.loggedIn(admin)
 	for _, bad := range []string{"unknown-theme", "mono", "../news", "News", ""} {
@@ -278,6 +287,7 @@ func TestThemePreviewRejectsUnknownTheme(t *testing.T) {
 
 // 公開専用モードでは /admin を登録しないため、プレビューも存在しないページになる。
 func TestThemePreviewHiddenInPublicOnlyMode(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{PublicOnly: true}, nil)
 	pub := env.newClient()
 	for _, p := range []string{"/admin/settings/theme/preview?theme=tech", "/admin/settings/theme/preview?theme=tech&frame=1"} {
@@ -292,6 +302,7 @@ func TestThemePreviewHiddenInPublicOnlyMode(t *testing.T) {
 // TestThemeDeclarativeLayoutPublicRendering は、カスタムテーマの theme.json の layout 設定が
 // 公開 HTML の修飾クラスに反映され、既定テーマ時は従来と変わらない HTML が出力されることを確かめる。
 func TestThemeDeclarativeLayoutPublicRendering(t *testing.T) {
+	t.Parallel()
 	env, themesDir := newCustomThemeEnv(t, func(dir string) {
 		writeTestTheme(t, dir, "editorial", "エディトリアル")
 		manifest := `{"name":{"ja":"エディトリアル","en":"Editorial"},"description":{"ja":"説明","en":"Desc"},"color_scheme":"light","order":100,"layout":{"header_style":"centered","hero_layout":"split","article_list":"magazine"}}`

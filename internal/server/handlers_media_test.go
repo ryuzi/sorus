@@ -14,6 +14,7 @@ import (
 
 // TestMedia_UsageArticlesAPI は画像詳細・使用中記事一覧 API（/admin/api/media/:id/articles）の動作を検証する。
 func TestMedia_UsageArticlesAPI(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -179,6 +180,7 @@ func TestMedia_UsageArticlesAPI(t *testing.T) {
 
 // TestMedia_InspectorUIElements はメディア管理画面に使用中記事コンテナやリンク設定が存在することを検証する。
 func TestMedia_InspectorUIElements(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 
@@ -210,6 +212,7 @@ func TestMedia_InspectorUIElements(t *testing.T) {
 
 // 絵文字が含まれていないことのテスト
 func TestMedia_NoEmojisInTemplates(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		"sample text without emoji",
 	} {

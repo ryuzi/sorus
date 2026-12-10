@@ -27,13 +27,13 @@ import (
 //
 // 動作モードごとの扱い（basicAuthApplies は Config.Desktop だけで決める）:
 //   - サーバーモード（管理画面つき。sorus --server。同じ LAN・VPN のメンバーが1台のパソコン・サーバーの sorus を共有して
-//     静的サイト公開を使う形が主で、Docker・systemd での運用、手元の make dev・go run . も含む）: 「設定」→「サイト設定」で
+//     静的サイト公開を使う形が主で、Docker・systemd での運用、手元の make dev・go run . も含む）: 「設定」→「基本設定」で
 //     管理者が有効にする。同期 API を有効にしたサーバーでは、接続した PC の set_site_access でも変わる（同じキー・同じ版）。
 //   - 公開専用モード（--public-only の公開サーバー）: 管理画面が無いため、接続した PC の管理者が「設定」→「公開サーバー」
-//     から同期 API の get_site_access・set_site_access で確認・変更する（handlers_sync_site_access.go）。サイト基本設定の
+//     から同期 API の get_site_access・set_site_access で確認・変更する（handlers_sync_site_access.go）。基本設定の
 //     反映（sync_settings）では変わらない。
-//   - デスクトップモード（公開サイトをインターネットに直接配信しない）: 閲覧制限は無い。「サイト設定」に項目を出さず、保存も閲覧制限の
-//     キーを読み書きしない。v0.2.8 の「サイト設定」で保存した設定が DB に残っていても、公開サイトにパスワードを求めない
+//   - デスクトップモード（公開サイトをインターネットに直接配信しない）: 閲覧制限は無い。「基本設定」に項目を出さず、保存も閲覧制限の
+//     キーを読み書きしない。v0.2.8 の「基本設定」で保存した設定が DB に残っていても、公開サイトにパスワードを求めない
 //     （設定は消さずに残す）。公開サーバーの閲覧制限は「設定」→「公開サーバー」で扱う。
 //
 // 管理画面（サーバーモードの /admin 以下、ログインを含む）は管理画面のログインで、MCP サーバー（Config.MCPAPIPath。
@@ -200,8 +200,8 @@ func (s *Server) setBasicAuth(b basicAuthSettings) {
 }
 
 // basicAuthApplies は、このサーバーで閲覧制限を扱うか（デスクトップモードでないか）を返す。サーバーモード（管理画面
-// つき・同期 API の有無を問わない）と公開専用モードなら true。デスクトップモードでは false で、「サイト設定」に項目を
-// 出さず、保存済みの設定（v0.2.8 の「サイト設定」で保存したものを含む）があっても働かせない。
+// つき・同期 API の有無を問わない）と公開専用モードなら true。デスクトップモードでは false で、「基本設定」に項目を
+// 出さず、保存済みの設定（v0.2.8 の「基本設定」で保存したものを含む）があっても働かせない。
 func (s *Server) basicAuthApplies() bool {
 	return !s.cfg.Desktop
 }
@@ -389,7 +389,7 @@ var (
 	errBasicAuthPassLong     = errors.New("basic_auth_err_pass_long")
 )
 
-// validateBasicAuthInput はサーバーモードの「サイト設定」と公開サーバーの閲覧制限（set_site_access）で入力された設定を
+// validateBasicAuthInput はサーバーモードの「基本設定」と公開サーバーの閲覧制限（set_site_access）で入力された設定を
 // 検査する。pass が空なら保存済みのパスワードを使い続ける（hasStoredPass はそれがあるか）。有効にするときは、ユーザー名と
 // パスワードのどちらも要る。
 // ユーザー名に ":" は使えない（Basic 認証はユーザー名とパスワードを ":" で区切って送る）。

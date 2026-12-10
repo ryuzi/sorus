@@ -40,7 +40,9 @@
         {{/* 役割は auth.User.HasRole で判定する（管理者は編集者・ライターのすべての役割を持つ）。 */}}
         {{if and .RemoteConnected (.User.HasRole "editor")}}<a href="/admin/manuscripts" id="nav-manuscripts" class="rounded-md px-2 py-1.5 hover:bg-neutral-100"{{if eq $section "manuscripts"}} aria-current="page"{{end}}>{{$.T "nav_manuscripts"}}</a>{{end}}
         <a href="/admin/media" id="nav-media" class="rounded-md px-2 py-1.5 hover:bg-neutral-100"{{if eq $section "media"}} aria-current="page"{{end}}>{{$.T "media"}}</a>
-        {{/* 公開先・外観・バックアップなどは設定の入口から開く。その画面にいる間は「設定」を現在地にする。 */}}
+        {{/* 「公開」は公開先の画面への入口。その画面にいる間は「公開」を現在地にする（adminNavSection が publish を返す）。 */}}
+        {{if .User.HasRole "admin"}}<a href="/admin/publish" id="nav-publish" class="rounded-md px-2 py-1.5 hover:bg-neutral-100"{{if eq $section "publish"}} aria-current="page"{{end}}>{{$.T "nav_publish"}}</a>{{end}}
+        {{/* 外観・バックアップなどは設定の入口から開く。その画面にいる間は「設定」を現在地にする。 */}}
         <a href="/admin/settings" id="nav-settings" class="rounded-md px-2 py-1.5 hover:bg-neutral-100"{{if eq $section "settings"}} aria-current="page"{{end}}>{{$.T "settings"}}</a>
       </div>
       {{/* アカウントのメニュー。JavaScript なしでも開閉できるよう details を使う（summary は Tab で移り、Enter・Space で開く）。 */}}
@@ -91,7 +93,7 @@
         </p>
         <p id="remote-push-result" class="text-sm" aria-live="polite" hidden></p>
       </div>
-      <button type="button" id="remote-push-settings" data-confirm-message="{{.RemotePushConfirm}}" data-running-label="{{$.T "remote_push_running"}}"
+      <button type="button" id="remote-push-settings" data-confirm="{{.RemotePushConfirm}}" data-confirm-ok="{{$.T "remote_push_settings"}}" data-running-label="{{$.T "remote_push_running"}}"
               class="btn btn-primary btn-sm shrink-0">{{$.T "remote_push_settings"}}</button>
     </div>
   </div>

@@ -31,6 +31,7 @@ func cspDirectives(csp string) map[string]string {
 }
 
 func TestReferrerPolicyAndBasicHeadersOnEveryResponse(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 	for _, path := range []string{"/", "/admin/login", "/healthz", "/robots.txt", "/no-such-page", "/static/js/admin.js"} {
@@ -60,6 +61,7 @@ func TestReferrerPolicyAndBasicHeadersOnEveryResponse(t *testing.T) {
 }
 
 func TestHSTSOnlyWhenServingHTTPS(t *testing.T) {
+	t.Parallel()
 	const want = "max-age=31536000"
 	for _, tc := range []struct {
 		name   string
@@ -87,6 +89,7 @@ func TestHSTSOnlyWhenServingHTTPS(t *testing.T) {
 }
 
 func TestAdminCSPOnAdminPages(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	staff := env.loggedIn(admin)
 	for _, path := range []string{"/admin/login", "/admin", "/admin/articles", "/admin/no-such-page"} {
@@ -125,6 +128,7 @@ func TestAdminCSPOnAdminPages(t *testing.T) {
 }
 
 func TestAdminCSPOnOAuthConsentAllowsRedirectTargets(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	clientID := env.registerOAuthClient("Claude", oauthTestRedirect)
 	res := env.loggedIn(admin).get(authorizeQuery(clientID, nil))
@@ -147,6 +151,7 @@ func TestAdminCSPOnOAuthConsentAllowsRedirectTargets(t *testing.T) {
 }
 
 func TestAdminCSPFormAction(t *testing.T) {
+	t.Parallel()
 	srv := &Server{}
 	desktop := &Server{cfg: Config{Desktop: true}}
 	formAction := func(s *Server, target string) (string, bool) {
@@ -186,6 +191,7 @@ func TestAdminCSPFormAction(t *testing.T) {
 }
 
 func TestAdminCSPKeepsHandlerCSP(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	e := echo.New()
 	e.Use(s.adminCSPMiddleware())
@@ -213,6 +219,7 @@ func TestAdminCSPKeepsHandlerCSP(t *testing.T) {
 }
 
 func TestDesktopAdminCSP(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	res := env.newClient().get(SetupPath)
 	expectStatus(t, res, http.StatusOK)
@@ -226,6 +233,7 @@ func TestDesktopAdminCSP(t *testing.T) {
 }
 
 func TestIsAdminCSPPath(t *testing.T) {
+	t.Parallel()
 	for p, want := range map[string]bool{
 		"/admin": true, "/admin/": true, "/admin/setup": true, "/setup": true, "/setup/a": true,
 		"/oauth/authorize": true, "/oauth": true, "/oauthx": false, "/": false, "/articles/x": false,
@@ -238,6 +246,7 @@ func TestIsAdminCSPPath(t *testing.T) {
 }
 
 func TestUploadsCSPSandboxesFiles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.writeUpload("2026/11/evil.svg", `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(document.cookie)</script></svg>`)
 	env.writeUpload("2026/11/photo.webp", "RIFF0000WEBP")
@@ -271,6 +280,7 @@ func TestUploadsCSPSandboxesFiles(t *testing.T) {
 }
 
 func TestPublicCSPHardened(t *testing.T) {
+	t.Parallel()
 	tag := `<script defer src="https://static.cloudflareinsights.com/beacon.min.js"></script>`
 	for name, csp := range map[string]string{"default": DefaultPublicCSP, "analytics": buildPublicCSP(tag)} {
 		d := cspDirectives(csp)
@@ -297,6 +307,7 @@ func TestPublicCSPHardened(t *testing.T) {
 }
 
 func TestParseTrustedProxies(t *testing.T) {
+	t.Parallel()
 	got, err := ParseTrustedProxies([]string{" 127.0.0.1 ", "", "10.1.2.3/8", "::1", "::ffff:192.0.2.9", "2001:db8::/32"})
 	if err != nil {
 		t.Fatal(err)
@@ -316,6 +327,7 @@ func TestParseTrustedProxies(t *testing.T) {
 }
 
 func TestIPExtractorIgnoresForwardedHeadersByDefault(t *testing.T) {
+	t.Parallel()
 	req := func(remote string, header map[string]string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.RemoteAddr = remote
@@ -355,6 +367,7 @@ func TestIPExtractorIgnoresForwardedHeadersByDefault(t *testing.T) {
 }
 
 func TestServerRealIPUsesConfiguredExtractor(t *testing.T) {
+	t.Parallel()
 	realIP := func(env *testEnv, remote, xff string) string {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.RemoteAddr = remote
@@ -374,12 +387,13 @@ func TestServerRealIPUsesConfiguredExtractor(t *testing.T) {
 }
 
 func TestNewRejectsInvalidHostAndProxyConfig(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, err := database.Connect(filepath.Join(dir, "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	onCleanup(t, func() { db.Close() })
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
@@ -397,6 +411,7 @@ func TestNewRejectsInvalidHostAndProxyConfig(t *testing.T) {
 }
 
 func TestNormalizeAllowedHosts(t *testing.T) {
+	t.Parallel()
 	got, err := normalizeAllowedHosts([]string{" Media.Example.JP ", "", "https://www.example.jp/", "example.jp:8443", "[::1]:8080", "[::1]", "media.example.jp.", "media.example.jp"})
 	if err != nil {
 		t.Fatal(err)
@@ -413,6 +428,7 @@ func TestNormalizeAllowedHosts(t *testing.T) {
 }
 
 func TestHostAllowed(t *testing.T) {
+	t.Parallel()
 	allowed := []string{"media.example.jp", "www.example.jp:8443", "[::1]"}
 	for host, want := range map[string]bool{
 		"media.example.jp": true, "MEDIA.example.jp:8080": true, "media.example.jp.": true,
@@ -446,6 +462,7 @@ func robotsSitemap(t *testing.T, env *testEnv, host string, header map[string]st
 }
 
 func TestBaseURLValidatesHostAgainstAllowedHosts(t *testing.T) {
+	t.Parallel()
 	// ALLOWED_HOSTS も BASE_URL も無ければ、従来どおり Host から組み立てる（そのぶん Host ごとにキャッシュを分ける）。
 	open := newTestEnv(t)
 	if got, _ := robotsSitemap(t, open, "lan.example:8080", nil); got != "http://lan.example:8080/sitemap.xml" {
@@ -474,6 +491,7 @@ func TestBaseURLValidatesHostAgainstAllowedHosts(t *testing.T) {
 }
 
 func TestBaseURLSchemeTrustsOnlyConfiguredProxies(t *testing.T) {
+	t.Parallel()
 	https := map[string]string{"X-Forwarded-Proto": "https"}
 	// 信頼したプロキシが無ければ、誰でも書ける X-Forwarded-Proto でスキームを変えさせない。
 	env := newTestEnv(t)
@@ -496,6 +514,7 @@ func TestBaseURLSchemeTrustsOnlyConfiguredProxies(t *testing.T) {
 }
 
 func TestPublicHTMLCacheVaryHostWithoutBaseURL(t *testing.T) {
+	t.Parallel()
 	hasHost := func(vary []string) bool {
 		for _, v := range vary {
 			for _, f := range strings.Split(v, ",") {
@@ -539,6 +558,7 @@ func TestPublicHTMLCacheVaryHostWithoutBaseURL(t *testing.T) {
 }
 
 func TestPublicHTMLCacheMiddlewareVaryHostConfig(t *testing.T) {
+	t.Parallel()
 	vary := true
 	e := newCacheTestEcho(PublicHTMLCacheMiddlewareWithConfig(PublicHTMLCacheConfig{VaryHost: func() bool { return vary }}))
 	e.GET("/hx", func(c echo.Context) error {
@@ -580,6 +600,7 @@ func TestPublicHTMLCacheMiddlewareVaryHostConfig(t *testing.T) {
 // すべての応答（公開サイト・管理画面・ログイン画面・公開専用モードの /admin の 404）に、カメラ・マイク・位置情報を
 // 使わせない Permissions-Policy を付ける。
 func TestPermissionsPolicyOnEveryResponse(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 	for _, path := range []string{"/", "/admin/login", "/no-such-page", "/static/js/admin.js"} {

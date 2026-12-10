@@ -15,6 +15,7 @@ import (
 // 公開サーバーの記事にほかの人や AI アプリの確認待ちの変更案があって提出を断られた（409 proposal_pending）ときは、通信の
 // 失敗（502）にせず、案が片付くまで送れないことをこの PC の表示言語の文で 409 のまま伝える。どちらの記事も先の案も変えない。
 func TestRemoteSubmitProposalPendingStaysConflict(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "花子", auth.RoleWriter)
 	id := seedArticle(t, e.remote.db, article.Article{Title: "公開元記事", Slug: "pending-proposal", ContentMarkdown: "公開本文",
 		Status: article.StatusPublished, PublishedAt: ago(time.Hour), AuthorID: studentA.ID})

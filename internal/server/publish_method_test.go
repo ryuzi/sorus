@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
-	"time"
 
 	"sorus/internal/auth"
 )
@@ -12,6 +11,7 @@ import (
 // 保存した公開方式が無いときは、今までと同じく公開サーバー（接続済みなら）→静的サイトの順に決める。保存した方式は、
 // その方式が設定済みのときだけ使う。
 func TestResolvePublishMethod(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		stored         string
 		remote, static bool
@@ -37,6 +37,7 @@ func TestResolvePublishMethod(t *testing.T) {
 // 公開サーバーと静的サイトの両方を設定済みなら、使うのは1つだけ（既定は公開サーバー）。待機中の静的サイトへは「サイトに反映」
 // も記事の状態のパネルも動かさない。方式バナーの「この方式に切り替える」で切り替えると、もう一方が待機中になる。
 func TestPublishMethodSwitchAndStandby(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	saveFolderDestination(t, c, t.TempDir())
@@ -90,7 +91,7 @@ func TestPublishMethodSwitchAndStandby(t *testing.T) {
 	remotePage = c.get("/admin/settings/remote")
 	status = between(t, remotePage.Body, `<div id="publish-method-status"`, `</form>`)
 	expectContains(t, status, `data-publish-method="static"`, "いまは「ファイルを送って公開」で公開しています（「みんなで書く公開サーバー」は使っていません）",
-		`<input type="hidden" name="method" value="remote">`, `id="publish-method-switch-remote" class="btn btn-secondary btn-sm">「みんなで書く公開サーバー」に切り替える</button>`)
+		`<input type="hidden" name="method" value="remote">`, `id="publish-method-switch-remote" class="btn btn-secondary btn-sm">公開サーバーへ送る</button>`)
 	expectContains(t, between(t, remotePage.Body, `<nav id="publish-method-tabs"`, `</nav>`),
 		`みんなで書く公開サーバー<span class="badge badge-standby">未使用</span>`, `ファイルを送って公開<span class="badge badge-static">使用中</span>`)
 	expectNotContains(t, c.get("/admin/publish").Body, `id="publish-method-switch-`)
@@ -129,6 +130,7 @@ func TestPublishMethodSwitchAndStandby(t *testing.T) {
 // 「設定解除」は、静的サイトなら公開先の設定（パスワードなど）を消し、公開サーバーなら接続を切る。保存した方式が解除した方式なら、
 // 残っている方式へ移る。
 func TestPublishMethodClear(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	saveFolderDestination(t, c, t.TempDir())
@@ -165,13 +167,13 @@ func TestPublishMethodClear(t *testing.T) {
 
 // 両方を設定していても、記事を公開したときに送るのは「動作中」の方式だけ（公開サーバーと静的サイトへ二重に公開しない）。
 func TestArticlePublishGoesOnlyToActiveMethod(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	adm := env.local.loggedIn(admin)
 	saveFolderDestination(t, adm, t.TempDir())
 	env.configure("editor", auth.RoleEditor)
 	ed := env.local.loggedIn(chief)
-	// 静的サイトへの反映は待ち時間のあとに始まる。この試験のあいだは始めず、予約したか（タイマー）だけを見る。
-	shortenReflectDebounce(env.local.server, time.Hour)
+	// 静的サイトへの反映は待ち時間のあとに始まる。この試験では待ち時間を過ぎたことにせず、予約したか（タイマー）だけを見る。
 
 	// 既定（公開サーバー）: 公開サーバーへ送り、静的サイトへの反映は予約しない。
 	loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("公開サーバーへ", "to-remote", "publish")), "/admin/articles/")

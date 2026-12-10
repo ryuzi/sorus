@@ -401,20 +401,34 @@ func TestRestoreLiveWithReplacesAttachments(t *testing.T) {
 	}
 }
 
-func TestRestoreWithOldArchiveKeepsAttachments(t *testing.T) {
-	zipPath := newSource(t) // Create（添付資料なし・形式のバージョン1）。以前の SORUS が作ったバックアップと同じ形。
-	tg := newTarget(t)
-	attach := filepath.Join(tg.dir, "attachments")
-	writeFiles(t, attach, map[string]string{"zz/keep.pdf": "keep"})
-	if err := RestoreWith(zipPath, RestoreTargets{DBPath: tg.db, UploadDir: tg.uploads, AttachmentDir: attach}); err != nil {
-		t.Fatalf("RestoreWith: %v", err)
+// 添付資料を含まないアーカイブ（添付資料なしで作ったもの・以前に作られた形式のバージョン1）を復元しても、
+// 添付資料はそのまま残す。
+func TestRestoreWithoutAttachmentsKeepsAttachments(t *testing.T) {
+	cases := map[string]func(t *testing.T, zipPath string) string{
+		"current format": func(t *testing.T, zipPath string) string { return zipPath },
+		"format version 1": func(t *testing.T, zipPath string) string {
+			old := filepath.Join(t.TempDir(), "v1.zip")
+			writeEntries(t, old, editManifest(t, readEntries(t, zipPath), func(m *Manifest) { m.FormatVersion = 1 }))
+			return old
+		},
 	}
-	if got := queryValue(t, tg.db, "SELECT username FROM users"); got != "alice" {
-		t.Errorf("restored users = %q, want alice", got)
-	}
-	assertTree(t, attach, map[string]string{"zz/keep.pdf": "keep"})
-	if prev, _ := filepath.Glob(filepath.Join(tg.dir, "attachments"+PreRestoreInfix+"*")); len(prev) != 0 {
-		t.Errorf("attachments were moved aside: %v", prev)
+	for name, archive := range cases {
+		t.Run(name, func(t *testing.T) {
+			zipPath := archive(t, newSource(t)) // Create（添付資料なし）
+			tg := newTarget(t)
+			attach := filepath.Join(tg.dir, "attachments")
+			writeFiles(t, attach, map[string]string{"zz/keep.pdf": "keep"})
+			if err := RestoreWith(zipPath, RestoreTargets{DBPath: tg.db, UploadDir: tg.uploads, AttachmentDir: attach}); err != nil {
+				t.Fatalf("RestoreWith: %v", err)
+			}
+			if got := queryValue(t, tg.db, "SELECT username FROM users"); got != "alice" {
+				t.Errorf("restored users = %q, want alice", got)
+			}
+			assertTree(t, attach, map[string]string{"zz/keep.pdf": "keep"})
+			if prev, _ := filepath.Glob(filepath.Join(tg.dir, "attachments"+PreRestoreInfix+"*")); len(prev) != 0 {
+				t.Errorf("attachments were moved aside: %v", prev)
+			}
+		})
 	}
 }
 

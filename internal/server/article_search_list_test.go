@@ -8,6 +8,7 @@ import (
 )
 
 func TestAdminArticleListSearchAndDefaultLang(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	// 言語の絞り込みは多言語対応を ON にしたサイトだけに出す（新しいサイトの既定は OFF）。
 	enableMultilingual(t, env.db)

@@ -44,7 +44,7 @@ const (
 	maxPendingArticles = 200
 	// defaultPublishedLimit は fetch_published で limit を省略したときの既定件数。
 	defaultPublishedLimit = 50
-	// maxSettingRunes はサイト基本設定（解析タグ以外）の各項目の最大文字数。
+	// maxSettingRunes は基本設定（解析タグ以外）の各項目の最大文字数。
 	maxSettingRunes = 1000
 	// maxAnalyticsTagRunes は解析タグの最大文字数。
 	maxAnalyticsTagRunes = 10000
@@ -79,12 +79,10 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionScheduleArticle:   auth.CanPublish,
 	SyncActionUnscheduleArticle: auth.CanPublish,
 	SyncActionUnpublishArticle:  auth.CanPublish,
-	// 対応している機能の問い合わせは、有効なトークンならどのロールでもできる（記事の内容は返さない）。
-	SyncActionServerInfo: func(auth.Role) bool { return true },
-	// 公開サーバー自身の閲覧制限（Basic 認証）の確認と変更は、サイト設定と同じく管理者だけ。
+	// 公開サーバー自身の閲覧制限（Basic 認証）の確認と変更は、基本設定と同じく管理者だけ。
 	SyncActionGetSiteAccess: auth.CanSyncSettings,
 	SyncActionSetSiteAccess: auth.CanSyncSettings,
-	// 公開サーバーのメンテナンス表示の確認と切り替えも、サイト設定と同じく管理者だけ。
+	// 公開サーバーのメンテナンス表示の確認と切り替えも、基本設定と同じく管理者だけ。
 	SyncActionGetMaintenance: auth.CanSyncSettings,
 	SyncActionSetMaintenance: auth.CanSyncSettings,
 	// フォトギャラリーに使う画像の記録の追加・更新（handlers_sync_media.go）は公開サイトをすぐに変えるため、公開と同じ立場に限る。
@@ -140,13 +138,8 @@ func (s *Server) syncPublicKey() ed25519.PublicKey {
 	return nil
 }
 
-// syncHandler は同期 API のハンドラを返す。トークンが無い・無効・期限切れ・取り消し済みなら 401、
-// ロールにアクションの権限が無ければ 403 を返す。トークンの検証はボディを読む前に行う。
-//
-// 大量の試行を抑えるため、接続元の IP アドレスごとに要求の数（syncRequestLimit）と認証の失敗の数
-// （syncAuthFailureLimit）を数え、超えたら期間が明けるまで 429 と Retry-After を返す（トークンの検証より前に判定する）。
 // syncErrorHandler は同期 API の失敗を、理由の種類（code）を付けた JSON で返す。
-// PC と公開サーバーは同じ版のため、PC は応答の文言（このサーバーの表示言語）を見せず、
+// PC と公開サーバーは同じ版のため（syncHandler が確かめる）、PC は応答の文言（このサーバーの表示言語）を見せず、
 // code から自らの表示言語で文を作る。code の無い応答にはステータスから決めた値を付ける。
 func (s *Server) syncErrorHandler(he *echo.HTTPError, c echo.Context) error {
 	if m, ok := he.Message.(map[string]any); ok {
@@ -166,6 +159,12 @@ func (s *Server) syncErrorHandler(he *echo.HTTPError, c echo.Context) error {
 	return c.JSON(he.Code, map[string]any{"message": msg, "code": syncResultCode(he.Code, "")})
 }
 
+// syncHandler は同期 API のハンドラを返す。トークンが無い・無効・期限切れ・取り消し済みなら 401、
+// PC の SORUS の版がこの公開サーバーと違えば 412（SyncVersionMismatchCode）、ロールにアクションの権限が無ければ 403 を返す。
+// トークンと版の確かめはボディを読む前に行う。
+//
+// 大量の試行を抑えるため、接続元の IP アドレスごとに要求の数（syncRequestLimit）と認証の失敗の数
+// （syncAuthFailureLimit）を数え、超えたら期間が明けるまで 429 と Retry-After を返す（トークンの検証より前に判定する）。
 func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 	requests := newSyncRateLimiter(syncRequestLimit, syncRequestWindow)
 	failures := newSyncRateLimiter(syncAuthFailureLimit, syncAuthFailureWindow)
@@ -186,6 +185,10 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			if errors.As(err, &he) && he.Code == http.StatusUnauthorized {
 				failures.hit(ip, now)
 			}
+			return err
+		}
+		// 版はトークンを確かめた後に比べ、この公開サーバーの版は認証できた相手にだけ知らせる。
+		if err := checkSyncVersion(c); err != nil {
 			return err
 		}
 		// 無効にされた同期ユーザーは、読み取り・管理を含むすべての action を処理に入る前に断る。
@@ -222,10 +225,6 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			return s.syncUnscheduleArticle(c, claims, req)
 		case SyncActionUnpublishArticle:
 			return s.syncUnpublishArticle(c, claims, req)
-		case SyncActionServerInfo:
-			return c.JSON(http.StatusOK, SyncServerInfoResponse{Action: SyncActionServerInfo, Schedule: true,
-				CustomThemes: true, MaxThemePackageBytes: theme.MaxArchiveSize,
-				Attachments: true, MaxAttachmentBytes: s.cfg.MaxAttachmentSize, AISwitch: true, Analytics: s.analytics != nil})
 		case SyncActionIssueInvite:
 			return s.syncIssueInvite(c, claims, req)
 		case SyncActionListTokens:
@@ -266,6 +265,32 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			return s.syncSettings(c, req)
 		}
 	}
+}
+
+// syncVersionsMatch は PC の SORUS の版 pc と、公開サーバーの版 server が同じ版かを返す。版は前後の空白を除いた文字列が
+// 完全に一致するときだけ同じとみなし、新しい・古いの大小や互換の範囲は考えない。
+//   - リリースのビルド（タグ名。例: v1.2.3）同士は、タグ名が同じときだけ同じ（v1.2.3 と v1.2.4 は違う版）。
+//   - 開発中のビルド（go run や通常の go build。"dev"）同士は同じとみなす（手元の開発・試験で PC と公開サーバーを動かす）。
+//   - 開発中のビルドとリリースのビルドは違う版。
+//   - 版の無い要求（版を送らない古い PC）は、どの版とも違う。
+func syncVersionsMatch(pc, server string) bool {
+	pc = strings.TrimSpace(pc)
+	return pc != "" && pc == strings.TrimSpace(server)
+}
+
+// checkSyncVersion は要求に付いた PC の SORUS の版（SyncAppVersionHeader）を、この公開サーバーの版と比べる。応答には
+// この公開サーバーの版を付ける。違えば何もせずに 412 と SyncVersionMismatchCode を返す（PC は code から更新を案内する）。
+func checkSyncVersion(c echo.Context) error {
+	server := runningVersion()
+	c.Response().Header().Set(SyncAppVersionHeader, server)
+	pc := c.Request().Header.Get(SyncAppVersionHeader)
+	if syncVersionsMatch(pc, server) {
+		return nil
+	}
+	return echo.NewHTTPError(http.StatusPreconditionFailed, map[string]any{
+		"code":    SyncVersionMismatchCode,
+		"message": fmt.Sprintf("PC の SORUS（%q）と公開サーバーの SORUS（%q）の版が違います。両方を最新版に更新してください", pc, server),
+	})
 }
 
 // 同期 API のレート制限。PC の sorus は操作のたびに数回ずつ呼ぶだけのため、通常の利用では届かない値にする。
@@ -394,10 +419,6 @@ func (s *Server) verifySyncToken(c echo.Context, pubKey ed25519.PublicKey) (*aut
 		return nil, syncUnauthorized(c, "invalid_token", remoteCodeUnauthorized, "トークンが無効です")
 	case err != nil:
 		return nil, fmt.Errorf("server: sync api: verify token: %w", err)
-	}
-	if claims.ID == "" {
-		return nil, syncUnauthorized(c, "invalid_token", "token_unusable",
-			"この招待コードは現在使えません。サイト管理者に新しい招待コードを発行してもらい、もう一度参加してください")
 	}
 	if err := s.checkSyncTokenRecord(c, claims); err != nil {
 		return nil, err
@@ -1474,8 +1495,8 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 	return c.JSON(http.StatusOK, SyncPublishResponse{Action: SyncActionUnpublishArticle, Article: ref})
 }
 
-// syncSettings はサイト基本設定のうち指定された項目を検査して保存し、サーバーのメモリ上の設定にも反映する。
-// 管理画面の「サイト基本設定」と同じ settings のキーを使う。サイト構成（メニュー・トップページ・カード）は
+// syncSettings は基本設定のうち指定された項目を検査して保存し、サーバーのメモリ上の設定にも反映する。
+// 管理画面の「基本設定」と同じ settings のキーを使う。サイト構成（メニュー・トップページ・カード）は
 // 指定された項目だけを保存済みの値に重ね、管理画面の「サイト構成」と同じ検査をしてから保存する。
 // どれかの項目が不正なら、何も保存せずに 422 を返す。
 //
@@ -1547,7 +1568,7 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		updates = append(updates, update{settingMultilingualEnabled, flag})
 	}
 	if in.ShowAuthor != nil {
-		// 管理画面のサイト基本設定の保存と同じ形（"1" / "0"）で保存する。
+		// 管理画面の基本設定の保存と同じ形（"1" / "0"）で保存する。
 		updates = append(updates, update{settingShowAuthor, formatShowAuthor(*in.ShowAuthor)})
 	}
 	// AI 機能の ON/OFF（handlers_ai_switch.go）も、基本設定の保存と同じ形で保存する。環境変数 SORUS_AI=off は保存した値より
@@ -1897,21 +1918,17 @@ func syncActorName(claims *auth.Claims) string {
 
 // checkSyncCheckout は、記事 a にほかの PC の有効な編集中の印があれば 409 を返す。force なら確かめない。
 // 印を付けた PC は識別子（clientID、SyncRequest.ClientID）で見分ける。同じ人・同じトークンでも、別の PC の印なら断る。
-//   - 要求が識別子を送ったとき: 印にも識別子があり、それが同じときだけ通す。
-//   - 識別子を送らない古い PC: 印にも識別子が無く、印を付けた人が actor のときだけ通す（従来どおり名前で見分ける）。
+// 識別子が同じときだけ通す。識別子の無い要求は、印のある記事を通さない。
 func checkSyncCheckout(a *article.Article, actor, clientID string, force bool, now time.Time) error {
 	if force || !a.IsCheckedOut(now) {
 		return nil
 	}
 	clientID = strings.TrimSpace(clientID)
-	if clientID != "" && a.CheckedOutClient != "" && a.CheckedOutClient == clientID {
-		return nil
-	}
-	if clientID == "" && a.CheckedOutClient == "" && a.CheckedOutBy == actor {
+	if clientID != "" && a.CheckedOutClient == clientID {
 		return nil
 	}
 	msg := a.CheckedOutBy + "さんが PC で編集中のため変更できません"
-	if a.CheckedOutBy == actor && a.CheckedOutClient != clientID {
+	if a.CheckedOutBy == actor {
 		msg = a.CheckedOutBy + "さんが別の PC で編集中のため変更できません"
 	}
 	// PC が「引き継ぐ」（force）を出せるよう、理由の種類（code）と編集中の人を添える。
@@ -1994,7 +2011,7 @@ func (s *Server) syncProposalSummary(c echo.Context, cur *article.Article) (*Syn
 	}
 	// 翻訳の案は、差分の画面で原文の状態（変わった・確かめられない）を見せ、その印を記事の版に含める。
 	if ps := s.checkProposalSource(c, p, cur); ps != nil {
-		out.SourceStatus, out.SourceNote, out.sourceSeen = ps.Status, ps.Note, ps.Seen
+		out.SourceStatus, out.SourceNote, out.sourceSeen = ps.Status, ps.Note(string(language(c))), ps.Seen
 		if ps.Source != nil {
 			out.SourceTitle = ps.Source.Title
 		}
@@ -2029,6 +2046,9 @@ func (s *Server) syncCheckout(c echo.Context, claims *auth.Claims, req *SyncRequ
 		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
 	} else if err != nil {
 		return err
+	}
+	if strings.TrimSpace(req.ClientID) == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "client_id を指定してください")
 	}
 	now := s.now().UTC()
 	if err := checkSyncCheckout(a, actor, req.ClientID, req.Force, now); err != nil {

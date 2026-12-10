@@ -10,6 +10,7 @@ import (
 	"sorus/internal/ai"
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 // multilingualTools は多言語化・翻訳クラスタ運用のツールを返す。
@@ -79,14 +80,14 @@ type getTranslationStatusResult struct {
 func (s *Server) createTranslationDescription(applyOn bool) string {
 	return "原文記事から AI 翻訳を実行し、同一翻訳クラスタに属する翻訳ドラフト（下書き）を作成・保存します。" +
 		"タイトルや本文を省略した場合は AI が自動翻訳します。すでに同一言語の翻訳記事がある場合は、その記事を置き換えずに" +
-		"「変更案」として預かります（needs_confirmation: true）。" + s.proposalReviewNote(applyOn) +
+		"「変更案」として預かります（needs_confirmation: true）。" + s.proposalReviewNote(string(i18n.JA), applyOn) +
 		"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります。"
 }
 
 // syncTranslationDescription は cms_sync_translation の説明（applyOn は proposalReviewNote と同じ）。
 func (s *Server) syncTranslationDescription(applyOn bool) string {
 	return "原文が更新された翻訳記事（is_outdated=1）を最新の原文に合わせて再翻訳します。翻訳は既存の内容を丸ごと置き換えるため、" +
-		"記事はすぐには変えずに「変更案」として預かり（needs_confirmation: true）、人が確かめて取り込むと要更新の印も外れます。" + s.proposalReviewNote(applyOn) +
+		"記事はすぐには変えずに「変更案」として預かり（needs_confirmation: true）、人が確かめて取り込むと要更新の印も外れます。" + s.proposalReviewNote(string(i18n.JA), applyOn) +
 		"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります。"
 }
 
@@ -97,14 +98,14 @@ func (s *Server) toolGetTranslationStatus(ctx context.Context, user *auth.User, 
 	}
 	targetLang := strings.TrimSpace(args.TargetLang)
 	if targetLang == "" {
-		return nil, toolErrorf("target_lang は必須です")
+		return nil, toolErrKey("mcp_err_117")
 	}
 	limit := args.Limit
 	if limit <= 0 {
 		limit = defaultListLimit
 	}
 	if limit > maxListLimit {
-		return nil, toolErrorf("limit は 1〜%d で指定してください", maxListLimit)
+		return nil, toolErrKey("mcp_err_118", maxListLimit)
 	}
 
 	var baseConds []string
@@ -179,7 +180,7 @@ type createTranslationResult struct {
 
 func (s *Server) toolCreateTranslation(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
 	if user.Role == auth.RoleReader {
-		return nil, toolErrorf("閲覧者は翻訳記事を作成・編集できません")
+		return nil, toolErrKey("mcp_err_119")
 	}
 
 	var args createTranslationArgs
@@ -188,11 +189,11 @@ func (s *Server) toolCreateTranslation(ctx context.Context, user *auth.User, raw
 	}
 	srcID := strings.TrimSpace(args.SourceArticleID)
 	if srcID == "" {
-		return nil, toolErrorf("source_article_id は必須です")
+		return nil, toolErrKey("mcp_err_120")
 	}
 	targetLang := strings.TrimSpace(args.TargetLang)
 	if targetLang == "" {
-		return nil, toolErrorf("target_lang は必須です")
+		return nil, toolErrKey("mcp_err_117")
 	}
 
 	srcArticle, err := s.loadArticle(user, srcID, "")
@@ -200,7 +201,7 @@ func (s *Server) toolCreateTranslation(ctx context.Context, user *auth.User, raw
 		return nil, err
 	}
 	if srcArticle.Lang == targetLang {
-		return nil, toolErrorf("原文と同じ言語 %q への翻訳は作成できません", targetLang)
+		return nil, toolErrKey("mcp_err_121", targetLang)
 	}
 
 	groupID := srcArticle.TranslationGroupID
@@ -236,7 +237,7 @@ func (s *Server) toolCreateTranslation(ctx context.Context, user *auth.User, raw
 			return nil, err
 		}
 		if !ai.IsConfigured(aiProv) {
-			return nil, toolErrorf("AI アシスタントが設定されていません。%s", setupGuide(aiProv))
+			return nil, toolErrKey("mcp_err_057", setupGuide(aiProv))
 		}
 
 		if finalTitle == "" {
@@ -280,7 +281,7 @@ func (s *Server) toolCreateTranslation(ctx context.Context, user *auth.User, raw
 	}
 	if err := s.saveArticle(target); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "constraint failed") {
-			return nil, toolErrorf("同一言語の翻訳記事が並行して作成されました。再実行してください")
+			return nil, toolErrKey("mcp_err_122")
 		}
 		return nil, err
 	}
@@ -297,7 +298,7 @@ func (s *Server) toolCreateTranslation(ctx context.Context, user *auth.User, raw
 		Created:  true,
 		EditPath: editPath,
 		EditURL:  editURL,
-		Message:  "翻訳下書きを作成しました",
+		Message:  tr(ctx, "mcp_msg_translation_created"),
 	}, nil
 }
 
@@ -327,7 +328,7 @@ func (s *Server) proposeTranslation(ctx context.Context, user *auth.User, target
 	}
 	editPath, editURL := s.editLinks(latest.ID)
 	if !changes.ReplacesContent() {
-		msg := "既存の翻訳と同じ内容のため、変更はありません"
+		msg := tr(ctx, "mcp_msg_translation_unchanged")
 		if kind == ProposalTranslationSync {
 			return syncTranslationResult{Article: row, EditPath: editPath, EditURL: editURL, Message: msg}, nil
 		}
@@ -337,7 +338,7 @@ func (s *Server) proposeTranslation(ctx context.Context, user *auth.User, target
 	if err != nil {
 		return nil, err
 	}
-	msg := s.proposalMessage(ctx, replacingLead, summary)
+	msg := s.proposalMessage(ctx, tr(ctx, "mcp_msg_proposal_lead_replacing"), summary)
 	if kind == ProposalTranslationSync {
 		return syncTranslationResult{Article: row, EditPath: editPath, EditURL: editURL, Message: msg, NeedsConfirmation: true, Proposal: summary}, nil
 	}
@@ -368,7 +369,7 @@ func (s *Server) toolSyncTranslation(ctx context.Context, user *auth.User, raw j
 	}
 	id := strings.TrimSpace(args.ArticleID)
 	if id == "" {
-		return nil, toolErrorf("article_id は必須です")
+		return nil, toolErrKey("mcp_err_123")
 	}
 
 	targetArticle, err := s.loadArticle(user, id, "")
@@ -401,7 +402,7 @@ func (s *Server) toolSyncTranslation(ctx context.Context, user *auth.User, raw j
 		}
 	}
 	if sourceID == "" {
-		return nil, toolErrorf("記事 %s の原文記事を特定できませんでした", id)
+		return nil, toolErrKey("mcp_err_124", id)
 	}
 
 	srcArticle, err := s.loadArticle(user, sourceID, "")
@@ -414,7 +415,7 @@ func (s *Server) toolSyncTranslation(ctx context.Context, user *auth.User, raw j
 		return nil, err
 	}
 	if !ai.IsConfigured(aiProv) {
-		return nil, toolErrorf("AI アシスタントが設定されていません。%s", setupGuide(aiProv))
+		return nil, toolErrKey("mcp_err_057", setupGuide(aiProv))
 	}
 
 	translatedTitle, err := aiProv.Translate(ctx, srcArticle.Title, srcArticle.Lang, targetArticle.Lang, ai.TranslateOptions{WritingStyle: ai.WritingStyleAcademic})

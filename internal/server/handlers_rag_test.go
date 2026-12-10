@@ -20,6 +20,7 @@ import (
 )
 
 func TestPublicArticleShowsRelatedRAGCards(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.server.setRAGService(rag.NewService(env.db, nil))
 	targetID := seedArticle(t, env.db, article.Article{Title: "研究の対象", Slug: "rag-target", ContentMarkdown: "対象の本文。",
@@ -80,6 +81,7 @@ func (e *testEnv) echoContext() echo.Context {
 }
 
 func TestPublicRelatedArticlesAreHybridAndCached(t *testing.T) {
+	t.Parallel()
 	var targetID, semanticID, keywordID string
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) {
 		// 起動時の検索インデックスの同期に含めるため、サーバーの起動前に保存する。
@@ -118,6 +120,7 @@ func TestPublicRelatedArticlesAreHybridAndCached(t *testing.T) {
 }
 
 func TestRelatedCache(t *testing.T) {
+	t.Parallel()
 	rc := newRelatedCache(time.Hour, time.Now)
 	if _, _, ok := rc.get("a"); ok {
 		t.Fatal("empty cache returned an entry")
@@ -153,6 +156,7 @@ func TestRelatedCache(t *testing.T) {
 }
 
 func TestRelatedKeywords(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		texts []string
 		want  string
@@ -175,11 +179,12 @@ func TestRelatedKeywords(t *testing.T) {
 }
 
 func TestReindexArticleWithRAGOnly(t *testing.T) {
+	t.Parallel()
 	// 検索インデックスが無く RAG だけを設定した構成でも、記事が見つからない経路で panic しない。
 	env := newTestEnv(t)
 	idx := env.server.search
 	env.server.search = nil
-	t.Cleanup(func() { env.server.search = idx }) // Shutdown の前に戻す（New が作ったインデックスを閉じる）。
+	onCleanup(t, func() { env.server.search = idx }) // Shutdown の前に戻す（New が作ったインデックスを閉じる）。
 	env.server.setRAGService(rag.NewService(env.db, nil))
 	id := seedArticle(t, env.db, article.Article{Title: "RAG だけの構成", Slug: "rag-only", ContentMarkdown: "本文。",
 		Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
@@ -240,6 +245,7 @@ func (e *fakeEmbedder) recorded() [][]string {
 }
 
 func TestArticleSaveDoesNotWaitForRAGIndexing(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	emb := &fakeEmbedder{release: make(chan struct{}), started: make(chan struct{}, 10)}
 	env.server.setRAGService(rag.NewService(env.db, emb))
@@ -295,6 +301,7 @@ func TestArticleSaveDoesNotWaitForRAGIndexing(t *testing.T) {
 }
 
 func TestRAGIndexingRetriesInBackground(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	emb := &fakeEmbedder{failures: 2, started: make(chan struct{}, 10)}
 	env.server.setRAGService(rag.NewService(env.db, emb))

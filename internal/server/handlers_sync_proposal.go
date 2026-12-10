@@ -115,7 +115,7 @@ func syncProposalReplaced(c echo.Context) error {
 // （accept）か、記事を変えずに破棄する（discard）。取り込みは acceptSyncProposal、破棄は案の ID と「記事がゴミ箱に無い」ことを
 // 条件にした1回の削除で行う（破棄は記事を変えないため、記事の版は確かめない）。
 //
-// proposal_action が不正なら 400、proposal_id（取り込みでは base_version も）が無ければ 400（PC の更新を案内する）、記事が無いか
+// proposal_action が不正なら 400、proposal_id（取り込みでは base_version も）が無ければ 400（要求が正しくない）、記事が無いか
 // ゴミ箱にあれば 404、案が無ければ（先に反映・破棄されていても）404、proposal_id の案が新しい案に置き換わっていれば 409、
 // base_version の後に記事（翻訳の案では原文も）が変わっていれば 409（SyncConflictCode。今の記事を添える）、ほかの PC の編集中の
 // 印・編集ロックがあれば 409 を返し、どれも何も変えない。応答の Article は、取り込みではそのトランザクションで書いた記事、破棄では
@@ -132,8 +132,11 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 	}
 	base := strings.TrimSpace(req.BaseVersion)
 	want := strings.TrimSpace(req.ProposalID)
-	if want == "" || (action == SyncProposalAccept && base == "") {
-		return echo.NewHTTPError(http.StatusBadRequest, localizedMessage(c, "sync_proposal_client_old"))
+	if want == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "proposal_id を指定してください")
+	}
+	if action == SyncProposalAccept && base == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "取り込むときは base_version を指定してください")
 	}
 	ctx := c.Request().Context()
 	userID, err := s.syncUser(ctx, claims)

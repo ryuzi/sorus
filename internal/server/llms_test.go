@@ -7,6 +7,7 @@ import (
 )
 
 func TestLLMSTxtEndpoints(t *testing.T) {
+	t.Parallel()
 	env := newPublicEnv(t)
 	anon := env.newClient()
 
@@ -56,6 +57,7 @@ func TestLLMSTxtEndpoints(t *testing.T) {
 }
 
 func TestLLMSTxtEmpty(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{SiteName: "Empty Site"}, nil)
 	anon := env.newClient()
 

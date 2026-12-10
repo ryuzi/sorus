@@ -22,7 +22,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -87,7 +86,7 @@ func init() {
 
 // registerRemoteRoutes は「公開サーバー」の画面と API を、ログイン済み・CSRF 保護済みの /admin グループに登録する。
 func (s *Server) registerRemoteRoutes(authed *echo.Group) {
-	// 提出は記事を書く人（ライター・編集者）、校閲待ちの取得・取り込み・公開は編集者、サイト設定の反映は管理者。
+	// 提出は記事を書く人（ライター・編集者）、校閲待ちの取得・取り込み・公開は編集者、基本設定の反映は管理者。
 	// ローカルの権限マトリクス（server.go の routes）と同じ分担にする。接続先の URL とトークンはサイトで1つのため、
 	// 設定の画面・保存・招待での参加・接続テストも管理者だけにする（管理者は編集者・ライターの役割も持つ）。
 	authorOnly := auth.RequireRole(auth.RoleEditor, auth.RoleWriter)
@@ -224,7 +223,6 @@ func permissionsFor(role auth.Role) remotePermissions {
 }
 
 var errRemoteTokenFormat = newLocalizedError("remote_token_format")
-var errRemoteTokenNeedsRenewal = newLocalizedError("remote_token_needs_renewal")
 
 // localizedError は利用者に見せる入力の誤り。文言はコードに書かず、辞書（internal/i18n）の key から画面の表示言語で引く
 // （errorText）。Error は既定の言語（日本語）の文言を返す（ログやコマンドの出力など、表示言語の無い呼び出し側のため）。
@@ -281,9 +279,6 @@ func parseRemoteToken(token string, now time.Time) (*remoteTokenInfo, error) {
 	var claims auth.Claims
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return nil, errRemoteTokenFormat
-	}
-	if claims.ID == "" {
-		return nil, errRemoteTokenNeedsRenewal
 	}
 	switch claims.Role {
 	case auth.RoleWriter, auth.RoleEditor, auth.RoleAdmin:
@@ -558,6 +553,12 @@ func callRemoteWith(ctx context.Context, client *http.Client, cfg remoteConfig, 
 	}
 }
 
+// setSyncAppVersion は同期 API の要求のヘッダー h に、この PC の SORUS の版を付ける。公開サーバーは版が違えば何もせずに
+// 断る（checkSyncVersion）。
+func setSyncAppVersion(h http.Header) {
+	h.Set(SyncAppVersionHeader, runningVersion())
+}
+
 // sendRemoteOnce は JSON の本文 body を公開サーバーの同期 API に1回送り、200 の応答を out に読み込む。
 func sendRemoteOnce(ctx context.Context, client *http.Client, cfg remoteConfig, body []byte, out any) error {
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.endpoint(), bytes.NewReader(body))
@@ -568,6 +569,7 @@ func sendRemoteOnce(ctx context.Context, client *http.Client, cfg remoteConfig, 
 	hreq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	hreq.Header.Set(echo.HeaderAccept, echo.MIMEApplicationJSON)
 	hreq.Header.Set("User-Agent", "sorus-remote-sync")
+	setSyncAppVersion(hreq.Header)
 	res, err := client.Do(hreq)
 	if err != nil {
 		return &remoteError{Code: remoteCodeUnreachable, Message: "公開サーバーに接続できませんでした。URL とインターネット接続を確認してください", cause: err}
@@ -926,7 +928,7 @@ type remoteSettingsData struct {
 	Token        *remoteTokenInfo
 	TokenError   string
 	Permissions  remotePermissions
-	// CanPushSettings はサイト基本設定を公開サーバーへ反映できるか（ローカルの管理者で、トークンが admin）。
+	// CanPushSettings は基本設定を公開サーバーへ反映できるか（ローカルの管理者で、トークンが admin）。
 	CanPushSettings bool
 	// PushConfirm は「公開サーバーへ反映する」の確認文（remotePushConfirm。外観テーマ・サイト構成の画面でも使う）。
 	PushConfirm string
@@ -945,8 +947,8 @@ type remoteSettingsData struct {
 	CanManageMaintenance bool
 	// MaintenancePage はこの PC のこのサイトで選んでいるメンテナンス画面（公開サーバーの状態とは別）。
 	MaintenancePage *maintenancePageView
-	// LocalBasicAuth はこの sorus の「サイト設定」に閲覧制限があるか（デスクトップモードでないか。basicAuthApplies）。
-	// 公開サーバーの閲覧制限との関係の案内を切り替える（デスクトップモードには、案内する「サイト設定」の閲覧制限が無い）。
+	// LocalBasicAuth はこの sorus の「基本設定」に閲覧制限があるか（デスクトップモードでないか。basicAuthApplies）。
+	// 公開サーバーの閲覧制限との関係の案内を切り替える（デスクトップモードには、案内する「基本設定」の閲覧制限が無い）。
 	LocalBasicAuth bool
 	// JoinCode は参加に失敗したときに、貼り付けた招待コードを入力欄に残すための値。
 	JoinCode string
@@ -1102,7 +1104,7 @@ const (
 	// remoteSettingDirty は公開サーバーへ未反映の設定の種類（remoteDirtyGeneral など）を保存する settings のキー。
 	remoteSettingDirty = "remote_dirty_settings"
 
-	// remoteDirtyGeneral はサイト基本設定（サイト名・説明・公開サイトの URL・著作権表示・アクセス解析タグ）。
+	// remoteDirtyGeneral は基本設定（サイト名・説明・公開サイトの URL・著作権表示・アクセス解析タグ）。
 	remoteDirtyGeneral = "general"
 	// remoteDirtyTheme は外観のテーマ（独自テーマのファイルを含む）と公開カードの画像表示。
 	remoteDirtyTheme = "theme"
@@ -1555,7 +1557,7 @@ func (s *Server) handleRemotePending(c echo.Context) error {
 		"has_more":   queue.HasMore,
 		"remote_url": cfg.URL,
 		"scheduled":  s.remoteScheduledItems(lang, queue.Scheduled),
-		"schedule":   s.remoteScheduleViewFor(ctx, cfg),
+		"schedule":   s.remoteScheduleViewFor(cfg),
 	}
 	if s.aiEnabled() {
 		d, err := s.proposalDashboardFor(c, remoteProposalNotices(queue))
@@ -2325,90 +2327,33 @@ func (s *Server) handleRemotePublish(c echo.Context) error {
 // 公開サーバーで予約した記事は、公開サーバーに状態「公開」と未来の公開日時として保存され、その時刻から読者に見え始める。
 // 公開サーバーは読者が来るたびに時刻で絞るため、この PC の sorus を閉じていても予定どおり公開される。
 //
-// 予約できるかどうかは、同期 API の server_info で確かめる（remoteCanSchedule）。PC と公開サーバーは
-// 同じ版で動かすため、予約に対応していない・確かめられないときは選択肢を出さず、予約の要求は通常の
-// エラーとして止める。どの場合も即時公開（publish_article）に切り替えない。
+// PC と公開サーバーは同じ版で動かす（同期 API が版を確かめる。checkSyncVersion）ため、予約に対応しているかは
+// 問い合わせない。予約の要求が断られたときは通常のエラーとして止め、即時公開（publish_article）に切り替えない。
 
-const (
-	// remoteScheduleRecheck は、公開サーバーが予約に対応していないと分かった結果を覚えておく時間。
-	// 対応しているという結果は、接続先（URL・トークン）を変えるまでこの起動の間ずっと覚えておく。
-	// 対応していない結果は、案内に従って公開サーバーを更新した後に画面を開き直せば予約できるよう、この時間で確かめ直す。
-	remoteScheduleRecheck = 5 * time.Minute
-	// remoteScheduleProbeTimeout は予約に対応しているかを確かめる要求の制限時間。画面の表示を長く待たせない。
-	remoteScheduleProbeTimeout = 10 * time.Second
-	// remoteScheduleDefaultMargin は日時の入力欄の初期値（次の正時）を、今からこれより近くにしない間隔。
-	remoteScheduleDefaultMargin = 5 * time.Minute
-)
+// remoteScheduleDefaultMargin は日時の入力欄の初期値（次の正時）を、今からこれより近くにしない間隔。
+const remoteScheduleDefaultMargin = 5 * time.Minute
 
-// remoteScheduleProbes は接続先ごと（remoteProbeKey）に、公開サーバーが予約に対応しているかを確かめた結果。
-// 接続先を変えると鍵が変わるため、別の公開サーバーやトークンの結果を使い回さない。
-var remoteScheduleProbes = struct {
-	sync.Mutex
-	m map[string]remoteScheduleProbe
-}{m: map[string]remoteScheduleProbe{}}
-
-type remoteScheduleProbe struct {
-	supported bool
-	checkedAt time.Time
-}
-
-// remoteProbeKey は接続先（同期 API の URL とトークン）を表す鍵。トークンをそのまま鍵にしないようハッシュにする。
-func remoteProbeKey(cfg remoteConfig) string {
+// remoteConnectionKey は接続先（同期 API の URL とトークン）を表す鍵。接続先ごとに覚える結果（公開サーバーの読者の数字。
+// analytics_remote.go）を、別の公開サーバーやトークンで使い回さないために使う。トークンをそのまま鍵にしないようハッシュにする。
+func remoteConnectionKey(cfg remoteConfig) string {
 	sum := sha256.Sum256([]byte(cfg.endpoint() + "\n" + cfg.Token))
 	return hex.EncodeToString(sum[:])
 }
 
-// rememberRemoteSchedule は接続先 cfg が予約に対応しているかを覚える。
-func rememberRemoteSchedule(cfg remoteConfig, supported bool) {
-	remoteScheduleProbes.Lock()
-	defer remoteScheduleProbes.Unlock()
-	remoteScheduleProbes.m[remoteProbeKey(cfg)] = remoteScheduleProbe{supported: supported, checkedAt: time.Now()}
-}
-
-// remoteCanSchedule は公開サーバーが予約（schedule_article・unschedule_article）に対応しているかを返す。
-// 同期 API に server_info を送り、200 で schedule が true なら対応と判断し、結果を接続先ごとに覚える
-// （remoteScheduleRecheck）。PC と公開サーバーは同じ版で動かすため、応答が読めない・断られたときは
-// 対応していないと決めつけず、エラーを返して予約の選択肢を出さない。
-func remoteCanSchedule(ctx context.Context, cfg remoteConfig) (bool, error) {
-	key := remoteProbeKey(cfg)
-	remoteScheduleProbes.Lock()
-	p, ok := remoteScheduleProbes.m[key]
-	remoteScheduleProbes.Unlock()
-	if ok && (p.supported || time.Since(p.checkedAt) < remoteScheduleRecheck) {
-		return p.supported, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, remoteScheduleProbeTimeout)
-	defer cancel()
-	var out SyncServerInfoResponse
-	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionServerInfo}, &out); err != nil {
-		return false, err
-	}
-	rememberRemoteSchedule(cfg, out.Schedule)
-	return out.Schedule, nil
-}
-
 // remoteScheduleView は「日時を決めて予約」の選択肢を出すかと、日時の入力欄の値。
 type remoteScheduleView struct {
-	// Available は予約の選択肢を出すか（トークンに公開の権限があり、公開サーバーが予約に対応している）。
+	// Available は予約の選択肢を出すか（トークンに公開の権限がある）。
 	Available bool `json:"available"`
-	// Note は選択肢を出さない理由の案内（今は使わない。空のまま置く）。
-	Note string `json:"note,omitempty"`
 	// Default・Min は日時の入力欄（datetime-local、サイトのタイムゾーン Server.timeLocation）の初期値と最小値。初期値は次の正時。
 	Default string `json:"default,omitempty"`
 	Min     string `json:"min,omitempty"`
 }
 
-// remoteScheduleViewFor は接続先 cfg で予約の選択肢を出すかを決める。トークンに公開の権限が無ければ何も出さない。
-// 公開サーバーが予約に対応していない・確かめられなかったときは、選択肢も案内も出さない（一覧の読み込みの
-// 失敗として別に伝わる）。PC と公開サーバーは同じ版で動かすため、版差の案内は出さない。日時の入力欄の値は、記事の予約と
-// 同じくサイトのタイムゾーン（timeLocation）で出す。
-func (s *Server) remoteScheduleViewFor(ctx context.Context, cfg remoteConfig) remoteScheduleView {
+// remoteScheduleViewFor は接続先 cfg で予約の選択肢を出すかを決める。トークンが読めない・期限切れ・公開の権限が無ければ
+// 何も出さない。日時の入力欄の値は、記事の予約と同じくサイトのタイムゾーン（timeLocation）で出す。
+func (s *Server) remoteScheduleViewFor(cfg remoteConfig) remoteScheduleView {
 	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil || info.Expired || !auth.CanPublish(info.Role) {
-		return remoteScheduleView{}
-	}
-	supported, err := remoteCanSchedule(ctx, cfg)
-	if err != nil || !supported {
 		return remoteScheduleView{}
 	}
 	now, loc := s.now(), s.timeLocation()
@@ -2515,8 +2460,7 @@ func (s *Server) remoteScheduledItems(lang i18n.Lang, scheduled []SyncPendingArt
 }
 
 // handleRemoteSchedule は公開サーバーの校閲待ちの記事を承認し、publish_at（datetime-local、サイトのタイムゾーン）に公開する予約にする。
-// 日時は UTC にして schedule_article で送る。PC と公開サーバーは同じ版で動かすため、予約に対応していない・
-// 断られたときは即時公開（publish_article）に切り替えず、通常のエラーとして止める。
+// 日時は UTC にして schedule_article で送る。断られたときは即時公開（publish_article）に切り替えず、通常のエラーとして止める。
 func (s *Server) handleRemoteSchedule(c echo.Context) error {
 	id, err := remotePendingID(c)
 	if err != nil {
@@ -2540,14 +2484,6 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 	}
 	if publishAt.Before(s.now().Add(MinScheduleLead)) {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(lang, "remote_schedule_time_past"))
-	}
-	ctx := c.Request().Context()
-	supported, err := remoteCanSchedule(ctx, cfg)
-	if err != nil {
-		return remoteFailure(c, err)
-	}
-	if !supported {
-		return remoteFailure(c, &remoteError{Status: http.StatusBadGateway, Code: remoteCodeUnreadable, Message: "公開サーバーの応答を読み取れませんでした"})
 	}
 	local, err := s.localArticle(id)
 	if err != nil {
@@ -2600,9 +2536,9 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 	})
 }
 
-// --- サイト基本設定の反映 ---
+// --- 基本設定の反映 ---
 
-// handleRemoteSettingsPush はローカルのサイト基本設定・テーマ・サイト構成（メニュー・トップページ・カード）を
+// handleRemoteSettingsPush はローカルの基本設定・テーマ・サイト構成（メニュー・トップページ・カード）を
 // 公開サーバーへ反映する。ローカルの BaseURL が未設定またはこの PC 内（localhost）を指す場合は、公開サーバーの
 // BaseURL を変えない。PC と公開サーバーは同じ版で動かすため、応答に必要な項目が無いときは部分成功にせず、
 // エラーとして止める。
@@ -2674,19 +2610,15 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 		var local *remoteThemeError
 		if errors.As(err, &local) {
 			return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true,
-				Message: joinPushNote(lang, local.message, i18n.Translate(lang, "remote_push_not_sent"))})
+				Message: joinPushNote(lang, local.text(lang), i18n.Translate(lang, "remote_push_not_sent"))})
 		} else if err != nil {
 			return err
 		}
 	}
 	if pkg != nil {
-		// 独自テーマのファイルを送ると、server_info と大きな要求を待つため、応答の書き込みの期限を延ばす。
+		// 独自テーマのファイルを送ると大きな要求を待つため、応答の書き込みの期限を延ばす。
 		if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteThemePushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
-		}
-		if fail := checkRemoteThemeSupport(ctx, cfg, pkg, themeLabel, lang); fail != nil {
-			logRemoteFailure(c, fail)
-			return sendSettingsPushResult(c, fail)
 		}
 		settings.ThemePackage = pkg
 		client = remoteThemeHTTPClient()
@@ -2769,9 +2701,4 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 		"settings":      out.Settings,
 		"theme_package": out.ThemePackage,
 	})
-}
-
-// logRemoteFailure は公開サーバーとの通信の失敗をログに残す（利用者には r.Message だけを見せる）。
-func logRemoteFailure(c echo.Context, r *settingsPushResult) {
-	c.Logger().Warnf("remote settings push: %s (remote status %d)", r.Message, r.RemoteStatus)
 }

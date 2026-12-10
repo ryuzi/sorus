@@ -136,9 +136,6 @@ type Config struct {
 	MaxRestoreSize int64
 	// SchedulerInterval は予約投稿を確認する周期。既定は scheduler.DefaultInterval。
 	SchedulerInterval time.Duration
-	// DisableScheduler は予約投稿の自動公開ワーカーを起動しないか。複数プロセスで同じ DB を使い、
-	// ワーカーを1つに絞るときに使う。
-	DisableScheduler bool
 
 	// Analytics は公開記事の PV を集計するサービス。省略すると New が作成し、Shutdown で未保存の集計を書き出して閉じる。
 	// 渡したサービスは呼び出し側が Close する。
@@ -209,6 +206,11 @@ type Server struct {
 	cfg  Config
 	// nowOverride はハンドラーとバックグラウンド処理が並行して動く試験で時計を差し替えるために使う。
 	nowOverride atomic.Pointer[func() time.Time]
+	// timers は自動の反映を待つタイマー（scheduleReflect）を試験で差し替えるために使う（afterFunc）。nil なら実時間の
+	// time.AfterFunc。
+	timers atomic.Pointer[timerFactory]
+	// publish は「サイトに反映」の状態（handlers_publish_run.go）。
+	publish publishState
 	// siteMu は s.cfg.BaseURL, SiteName, SiteDescription の動的更新と並行した読み出しを排他する。
 	siteMu   sync.RWMutex
 	articles *article.Service
@@ -230,12 +232,13 @@ type Server struct {
 	ragIndexer *ragIndexer
 	related    *relatedCache
 
-	// scheduler は予約投稿の自動公開ワーカー。Config.DisableScheduler なら nil。
+	// scheduler は予約投稿の自動公開ワーカー。New が起動する（startScheduler）。
 	scheduler *scheduler.Scheduler
 	// stopScheduler は scheduler を止める。schedulerDone は scheduler の Run が返ると閉じる。
 	stopScheduler context.CancelFunc
 	schedulerDone chan struct{}
-	// startedAt はサーバーの起動時刻。ヘルスチェックの稼働時間に使う。
+	// startedAt はサーバーを作った時刻（サーバーの時計: Config.Now）。デスクトップモードで、起動する前に予約時刻を
+	// 過ぎた記事を見分けるのに使う（loadOverdue）。予約の公開日時と同じ時計で比べる。
 	startedAt time.Time
 
 	// analytics は公開記事の PV 集計。ownsAnalytics は New が作成し、Shutdown で閉じるか。
@@ -265,10 +268,10 @@ type Server struct {
 	remoteBulk remoteBulkState
 	// imports は WordPress の取り込み（handlers_import.go）の排他と、確認したファイルの預かり。
 	imports importState
-	// basicAuth はサイト閲覧制限（Basic 認証）の設定（basic_auth.go）。「サイト設定」で保存すると差し替えるため、
+	// basicAuth はサイト閲覧制限（Basic 認証）の設定（basic_auth.go）。「基本設定」で保存すると差し替えるため、
 	// 要求の処理と競合しないよう atomic に読み書きする。デスクトップモードでは読み込んでも働かない（basicAuthApplies）。
 	basicAuth atomic.Pointer[basicAuthGate]
-	// basicAuthMu は閲覧制限の設定の書き込み（サイト設定の保存・同期 API の set_site_access・復元後の読み直し）を排他し、
+	// basicAuthMu は閲覧制限の設定の書き込み（基本設定の保存・同期 API の set_site_access・復元後の読み直し）を排他し、
 	// DB への保存とメモリ（basicAuth）への反映を同じ順序にする。
 	basicAuthMu sync.Mutex
 	// maintenance は公開サーバーのメンテナンス表示をしているか（maintenance.go）。同期 API の set_maintenance で切り替え、
@@ -283,6 +286,10 @@ type Server struct {
 	// siteAccessDialer は「公開サーバーの閲覧制限」で、公開サーバーが返したサイトの URL を外から開いて確かめるときの
 	// 接続（handlers_remote_site_access.go）。公開されたアドレスにだけ接続する。零値で使い、試験だけが差し替える。
 	siteAccessDialer publicDialer
+	// publishHealthDialer は公開サイトの確認（checkPublishHealth）の接続。接続の前にも同じ resolve で、ホストが公開された
+	// アドレスだけに解決されるかを確かめる（私有アドレスなどは publish_health_private_target として案内する）。
+	// 零値で使い、試験だけが差し替える。
+	publishHealthDialer publicDialer
 	// syncKey は同期 API のトークンを検証する公開鍵（Config.SyncPublicKey または RegisterSyncAPI で渡した鍵）。
 	// 閲覧制限を有効にした公開サーバーで、PC がトークンで画像を取得するときにも使う（syncTokenReadsUpload）。
 	syncKey atomic.Pointer[ed25519.PublicKey]
@@ -310,6 +317,10 @@ type Server struct {
 	// publishHealthWG is registered under bgMu so StopBackground and Shutdown can
 	// prevent new checks before waiting for current checks to finish.
 	publishHealthWG sync.WaitGroup
+	// healthCtx は自動の公開サイトの確認（runAutoPublishHealth）の親の context。StopBackground・Shutdown が stopHealth で
+	// 取り消し、ネットワークの応答（最長 10 秒）を待たずに確認を終わらせる。ResumeBackground で作り直す。どちらも bgMu で守る。
+	healthCtx  context.Context
+	stopHealth context.CancelFunc
 	// previewTokens はデスクトップモードで下書きを既定のブラウザで開く、使い捨てのプレビューのトークン（desktop.go）。
 	previewTokens previewTokenStore
 	// accessLogMu はアクセスログ（accessLogMiddleware）の1行ずつの書き込みを、同時に処理している要求のあいだで排他する。
@@ -334,6 +345,15 @@ func (s *Server) setNow(fn func() time.Time) {
 	s.nowOverride.Store(&fn)
 }
 
+// setTimers は自動の反映を待つタイマー（afterFunc）を f で作るようにする。nil なら実時間の time.AfterFunc に戻す。
+func (s *Server) setTimers(f timerFactory) {
+	if f == nil {
+		s.timers.Store(nil)
+		return
+	}
+	s.timers.Store(&f)
+}
+
 func (s *Server) setRAGService(service *rag.Service) {
 	if service != nil {
 		service.SetNow(s.now)
@@ -341,9 +361,20 @@ func (s *Server) setRAGService(service *rag.Service) {
 	s.ragService.Store(service)
 }
 
-// New は cfg に従ってルーティングとミドルウェアを設定した Server を返す。
+// New は cfg に従ってルーティングとミドルウェアを設定した Server を返し、予約投稿の自動公開ワーカーを起動する。
 // カテゴリが1件も無ければ、記事を作成できるよう既定のカテゴリ「未分類」を登録する。
 func New(cfg Config) (*Server, error) {
+	s, err := newServer(cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.startScheduler()
+	return s, nil
+}
+
+// newServer は New のうち、予約投稿の自動公開ワーカーを起動する前までを行う。試験はこれで作り、時計やタイマーを
+// 差し替えてからワーカーを起動する（または起動しない）。
+func newServer(cfg Config) (*Server, error) {
 	if cfg.DB == nil {
 		return nil, errors.New("server: nil DB")
 	}
@@ -523,13 +554,14 @@ func New(cfg Config) (*Server, error) {
 		redirects:  newRedirectCache(cfg.DB, redirectCacheTTL),
 		themes:     themes,
 		ragIndexer: newRAGIndexer(),
-		startedAt:  time.Now(),
+		startedAt:  cfg.Now(),
 		ogp:        ogp,
 		cookies:    auth.CookieNamesFor(cfg.SiteKey),
 
 		allowedHosts: allowedHosts,
 		proxies:      proxies,
 	}
+	s.healthCtx, s.stopHealth = context.WithCancel(context.Background())
 	// 記事・編集ロック・リビジョン・検索・回数の制限・MCP は、どれもサーバーの時計（s.now）で今の時刻を決める。実時間
 	// （time.Now）が混ざると、時計を差し替えたとき（予約の公開・ロックの失効・トークンの期限）に画面と保存の判定が食い違う。
 	s.articles = article.NewService(cfg.DB, article.WithReservedSlugs(reservedSlugs...), article.WithNow(s.now))
@@ -626,9 +658,6 @@ func New(cfg Config) (*Server, error) {
 			analytics.WithLocation(s.timeLocation()), analytics.WithClock(s.now)), true
 	}
 	s.routes()
-	if !cfg.DisableScheduler {
-		s.startScheduler()
-	}
 	return s, nil
 }
 
@@ -647,16 +676,22 @@ func permissionsPolicyMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	}
 }
 
-// startScheduler は予約投稿の自動公開ワーカーをバックグラウンドで起動する。Shutdown で停止する。
-func (s *Server) startScheduler() {
-	s.scheduler = scheduler.New(s.db, s.search, s.cfg.SchedulerInterval)
-	s.scheduler.SetNow(s.now)
-	s.scheduler.SetOnPublished(s.onScheduledPublished)
+// newScheduler は予約投稿の自動公開ワーカーを、このサーバーの時計と知らせる先につないで作る。動かすのは startScheduler。
+func (s *Server) newScheduler() *scheduler.Scheduler {
+	sch := scheduler.New(s.db, s.search, s.cfg.SchedulerInterval)
+	sch.SetNow(s.now)
+	sch.SetOnPublished(s.onScheduledPublished)
 	// ゴミ箱に入れてから30日たった記事は、スケジューラが1日ごとに完全削除する。添付資料のファイルと
 	// 検索インデックスの後片付けは、管理画面からの完全削除と同じく afterPurge で行う。
-	s.scheduler.SetOnTrashPurged(func(res article.PurgeResult) { s.afterPurge(s.echo.Logger, res) })
+	sch.SetOnTrashPurged(func(res article.PurgeResult) { s.afterPurge(s.echo.Logger, res) })
 	// 閲覧数の日別の詳細は90日だけ残し、古い日は月別にまとめる（起動直後と1日ごと。どのモードでも同じ）。
-	s.scheduler.SetOnDaily(s.analytics.Maintain)
+	sch.SetOnDaily(s.analytics.Maintain)
+	return sch
+}
+
+// startScheduler は予約投稿の自動公開ワーカーをバックグラウンドで起動する。Shutdown で停止する。
+func (s *Server) startScheduler() {
+	s.scheduler = s.newScheduler()
 	ctx, cancel := context.WithCancel(context.Background())
 	s.stopScheduler = cancel
 	s.schedulerDone = make(chan struct{})
@@ -692,6 +727,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.bgMu.Lock()
 	// 止め始めたら、処理中の要求を待っているあいだも、ResumeBackground で動かし直さない。
 	s.shutDown = true
+	s.stopHealth()
 	stopScheduler, schedulerDone := s.stopScheduler, s.schedulerDone
 	s.bgMu.Unlock()
 	s.leaveUpdateCheck()
@@ -946,7 +982,7 @@ func (s *Server) routes() {
 	authorOnly := auth.RequireRole(auth.RoleEditor, auth.RoleWriter)
 	// 記事の承認・差し戻しは編集者（と管理者）。ライターは不可。
 	editorOnly := auth.RequireRole(auth.RoleEditor)
-	// サイト設定・ユーザー管理は管理者専用。
+	// 基本設定・ユーザー管理は管理者専用。
 	adminOnly := auth.RequireRole(auth.RoleAdmin)
 
 	authed.GET("/articles", s.handleArticleList)
@@ -1037,7 +1073,7 @@ func (s *Server) routes() {
 	authed.GET("/settings/structure", s.handleStructureSettings, adminOnly)
 	authed.POST("/settings/structure", s.handleStructureSettingsSave, adminOnly)
 
-	// 管理者専用: サイト基本設定
+	// 管理者専用: 基本設定
 	authed.GET("/settings/general", s.handleGeneralSettings, adminOnly)
 	authed.POST("/settings/general", s.handleGeneralSettingsSave, adminOnly)
 	// 管理者専用: AI 執筆アシスタントの設定と接続テスト
@@ -1193,11 +1229,14 @@ func init() {
 
 // accessDeniedData は管理画面の「この操作を行う権限がありません」のページ（templates/admin/access_denied.html）に渡すデータ。
 type accessDeniedData struct {
+	// Title と Desc は案内ページの見出しと説明（表示言語で引いた文言）。Desc は空なら出さない。
+	Title, Desc string
 	// Detail はハンドラーが付けた理由。Echo の既定の文言（"Forbidden" など）なら空。
 	Detail string
 }
 
-// httpErrorHandler は公開サイトの 404 を読者向けのページで返す。管理画面の 403・401 は adminDenied で返す。
+// httpErrorHandler は公開サイトの 404 を読者向けのページで返す。管理画面の 4xx/5xx は adminError で返す
+// （HTML を求める通常リクエストには案内ページ、fetch/HTMX には JSON）。
 // それ以外は Echo の既定の処理に任せる。
 // 公開専用モードでは /admin への GET・HEAD も、存在しないページと見分けがつかないよう同じページで返す。
 func (s *Server) httpErrorHandler(err error, c echo.Context) {
@@ -1213,10 +1252,18 @@ func (s *Server) httpErrorHandler(err error, c echo.Context) {
 			he, err = &localized, &localized
 		}
 	}
-	if !c.Response().Committed && errors.As(err, &he) && (he.Code == http.StatusForbidden || he.Code == http.StatusUnauthorized) &&
-		isAdminPath(r.URL.Path) {
-		s.adminDenied(he, c)
-		return
+	hidden := s.cfg.PublicOnly && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		(isAdminPath(r.URL.Path) || isAdminPath(r.URL.RawPath))
+	if !c.Response().Committed && isAdminPath(r.URL.Path) && !hidden {
+		// ハンドラーが HTTPError でない誤りを返したときは 500 として扱う（中身は利用者に見せず、ログに残す）。
+		if !errors.As(err, &he) {
+			c.Logger().Errorf("admin: %s %s: %v", r.Method, r.URL.Path, err)
+			he = echo.NewHTTPError(http.StatusInternalServerError).SetInternal(err)
+		}
+		if he.Code >= 400 {
+			s.adminError(he, c)
+			return
+		}
 	}
 	// 同期 API の失敗には理由の種類（code）を付ける。PC は文言（サーバーの表示言語）では
 	// なく code から自らの表示言語で文を作るため、本文の有無にかかわらず code を添える。
@@ -1224,8 +1271,6 @@ func (s *Server) httpErrorHandler(err error, c echo.Context) {
 		s.syncErrorHandler(he, c)
 		return
 	}
-	hidden := s.cfg.PublicOnly && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
-		(isAdminPath(r.URL.Path) || isAdminPath(r.URL.RawPath))
 	if c.Response().Committed || !errors.As(err, &he) || he.Code != http.StatusNotFound || !(s.isPublicPath(r) || hidden) {
 		s.echo.DefaultHTTPErrorHandler(err, c)
 		return
@@ -1247,25 +1292,38 @@ func (s *Server) httpErrorHandler(err error, c echo.Context) {
 	}
 }
 
-// adminDenied は管理画面で権限が無い（403）・ログインしていない（401）ときに応答する。ブラウザの画面遷移（HTML を求める
-// GET・HEAD。HTMX を除く）には管理画面の見た目の案内ページを返し、画面内の fetch・HTMX にはこれまでどおり JSON を返す。
+// adminError は管理画面の 4xx/5xx に応答する。ブラウザの画面遷移（HTML を求める要求。HTMX を除く）には
+// 管理画面の見た目の案内ページを返し、画面内の fetch・HTMX には JSON を返す。
 // どちらも、ハンドラーが理由を付けていなければ、Echo の既定の英語（"Forbidden" など）ではなく表示言語の文言にする。
-func (s *Server) adminDenied(he *echo.HTTPError, c echo.Context) {
+// 401・403 は役割（権限）の案内、404 は「見つからない」、それ以外は汎用の見出しで案内する。
+func (s *Server) adminError(he *echo.HTTPError, c echo.Context) {
 	r := c.Request()
 	detail, _ := he.Message.(string)
 	if strings.EqualFold(detail, http.StatusText(he.Code)) {
 		detail = ""
 	}
-	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("HX-Request") != "true" &&
-		strings.Contains(r.Header.Get(echo.HeaderAccept), echo.MIMETextHTML) {
-		data := accessDeniedData{Detail: detail}
-		if err := s.render(c, he.Code, "access_denied", localizedMessage(c, "access_denied_title"), data); err == nil {
+	titleKey, descKey := "admin_error_title", "admin_error_desc"
+	switch he.Code {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		titleKey, descKey = "access_denied_title", "access_denied_desc"
+	case http.StatusNotFound:
+		// 開き直しても見つからないため、「もう一度」の案内は出さない。
+		titleKey, descKey = "not_found", ""
+	}
+	if r.Header.Get("HX-Request") != "true" &&
+		strings.Contains(r.Header.Get(echo.HeaderAccept), echo.MIMETextHTML) &&
+		!strings.Contains(r.Header.Get(echo.HeaderAccept), echo.MIMEApplicationJSON) {
+		data := accessDeniedData{Title: localizedMessage(c, titleKey), Detail: detail}
+		if descKey != "" {
+			data.Desc = localizedMessage(c, descKey)
+		}
+		if err := s.render(c, he.Code, "access_denied", data.Title, data); err == nil {
 			return
 		}
 	}
 	msg := detail
 	if msg == "" {
-		key := "access_denied_title"
+		key := titleKey
 		if he.Code == http.StatusUnauthorized {
 			key = "login_required"
 		}
@@ -1287,7 +1345,6 @@ func (s *Server) isPublicPath(r *http.Request) bool {
 }
 
 // reindexArticle は記事 id の現在の状態を検索インデックスに反映する。公開中でなければインデックスから外す。
-// 一時的なロック競合等で失敗した場合はバックグラウンドで最大3回リトライする。
 // RAG の埋め込みは外部 API を呼ぶため、保存の応答を待たせないようバックグラウンドで更新する（scheduleRAGIndex）。
 // 記事の変更は他の記事の関連記事にも影響するため、検索インデックスを更新したら関連記事のキャッシュをすべて捨てる。
 func (s *Server) reindexArticle(c echo.Context, id string) {
@@ -1296,6 +1353,10 @@ func (s *Server) reindexArticle(c echo.Context, id string) {
 
 // reindex は reindexArticle の本体。リクエストの外（MCP で保存した記事）からも呼ぶため、ログの出力先を受け取る。
 // AI 機能が OFF なら、埋め込みは作り直さない（scheduleRAGIndex が外部の Embeddings API を呼ばずに戻る）。
+//
+// 失敗したら記録だけして、やり直さない。DB の読み取りは WAL と busy_timeout でロックの競合を待つため、ここで失敗するのは
+// DB・インデックスを閉じたあとや書き込めないディスクなど、待っても直らないとき。インデックスは次の起動で DB にそろえ直す
+// （search.Index.SyncFromDB）。
 func (s *Server) reindex(logger echo.Logger, id string) {
 	defer s.related.invalidate()
 	s.scheduleRAGIndex(id)
@@ -1303,39 +1364,30 @@ func (s *Server) reindex(logger echo.Logger, id string) {
 	if s.search == nil {
 		return
 	}
-	doIndex := func() error {
-		a, err := s.articles.GetByID(id)
-		if errors.Is(err, article.ErrNotFound) {
-			return s.search.DeleteArticle(id)
-		} else if err != nil {
-			return err
-		}
-		var names struct {
-			Author   string `db:"author_name"`
-			Category string `db:"category_name"`
-		}
-		err = s.db.Get(&names, `SELECT
-			COALESCE((SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?), '') AS author_name,
-			COALESCE((SELECT name FROM categories WHERE id = ?), '') AS category_name`, a.AuthorID, a.CategoryID)
-		if err != nil {
-			return err
-		}
-		return s.search.IndexArticle(a, names.Author, names.Category)
+	if err := s.indexArticle(id); err != nil {
+		logger.Errorf("search: reindex article %s: %v", id, err)
 	}
+}
 
-	if err := doIndex(); err != nil {
-		logger.Warnf("search: reindex article %s failed (will retry): %v", id, err)
-		go func() {
-			for attempt := 1; attempt <= 3; attempt++ {
-				time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
-				if err := doIndex(); err == nil {
-					s.related.invalidate()
-					return
-				}
-			}
-			logger.Errorf("search: reindex article %s failed after retries", id)
-		}()
+// indexArticle は記事 id を検索インデックスに登録し直す（記事が無ければインデックスから外す）。
+func (s *Server) indexArticle(id string) error {
+	a, err := s.articles.GetByID(id)
+	if errors.Is(err, article.ErrNotFound) {
+		return s.search.DeleteArticle(id)
+	} else if err != nil {
+		return err
 	}
+	var names struct {
+		Author   string `db:"author_name"`
+		Category string `db:"category_name"`
+	}
+	err = s.db.Get(&names, `SELECT
+		COALESCE((SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?), '') AS author_name,
+		COALESCE((SELECT name FROM categories WHERE id = ?), '') AS category_name`, a.AuthorID, a.CategoryID)
+	if err != nil {
+		return err
+	}
+	return s.search.IndexArticle(a, names.Author, names.Category)
 }
 
 // csrfToken は現在のリクエストの CSRF トークンを返す。
@@ -1350,7 +1402,7 @@ func currentUser(c echo.Context) *auth.User {
 	return user
 }
 
-// applySavedSiteSettings は管理画面の「サイト基本設定」で保存した値を cfg に反映する。
+// applySavedSiteSettings は管理画面の「基本設定」で保存した値を cfg に反映する。
 // 保存済みの値は環境変数由来の値より優先し、再起動後や sorus export でも同じ設定を使う。
 func applySavedSiteSettings(cfg *Config) {
 	var rows []struct{ Key, Value string }

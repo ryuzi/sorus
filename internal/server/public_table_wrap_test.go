@@ -13,6 +13,7 @@ import (
 // セルの最小幅が1文字になり、短い列（年の「2024」など）が1文字ずつ縦に折り返される。セルでは通常の折り返しに戻し、
 // 幅の足りない表は .prose table の横スクロールで見せる。セルの中のリンク（長い URL）とコードは途中で折ってよい。
 func TestProseTableCellsDoNotBreakAnywhere(t *testing.T) {
+	t.Parallel()
 	data, err := fs.ReadFile(static.FS, "css/public.css")
 	if err != nil {
 		t.Fatal(err)

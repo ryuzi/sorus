@@ -110,7 +110,7 @@ func (s *Server) toolListAttachments(ctx context.Context, user *auth.User, raw j
 		return nil, err
 	}
 	if s.cfg.ListAttachments == nil {
-		return nil, toolErrorf("添付資料を利用できません")
+		return nil, toolErrKey("mcp_err_079")
 	}
 	a, err := s.loadArticle(user, strings.TrimSpace(args.ArticleID), "")
 	if err != nil {
@@ -155,16 +155,15 @@ func (s *Server) checkAttachmentEditable(user *auth.User, a *article.Article) er
 		return nil
 	}
 	if s.cfg.PublicOnly {
-		return toolErrorf("%sの記事の添付資料は、読者がダウンロードできるファイルのため AI アプリからは変えられません。PC の SORUS で人が変更してください", stateLabel(state))
+		return toolErrKey("mcp_err_080", stateLabel(state))
 	}
 	_, editURL := s.editLinks(a.ID)
-	return toolErrorf("%sの記事の添付資料は、読者がダウンロードできるファイルのため AI アプリからは変えられません。"+
-		"SORUS の編集画面（%s#attachments）で人が追加・削除するよう、利用者に伝えてください", stateLabel(state), editURL)
+	return toolErrKey("mcp_err_081", stateLabel(state), editURL)
 }
 
 func (s *Server) toolAddAttachment(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
 	if s.cfg.AddAttachment == nil || s.cfg.MaxAttachmentBytes <= 0 {
-		return nil, toolErrorf("資料の添付を利用できません")
+		return nil, toolErrKey("mcp_err_082")
 	}
 	ctx, release, ok := s.tryFileSlot(ctx)
 	if !ok {
@@ -186,22 +185,22 @@ func (s *Server) toolAddAttachment(ctx context.Context, user *auth.User, raw jso
 	if err := s.checkWritable(user, a, checkEditable); err != nil {
 		return nil, err
 	}
-	file, err := readFile(ctx, args.fileArgs, s.cfg.MaxAttachmentBytes, "資料")
+	file, err := readFile(ctx, args.fileArgs, s.cfg.MaxAttachmentBytes, "mcp_term_file")
 	if err != nil {
 		return nil, err
 	}
-	att, err := withDraftLock(ctx, s, user, a.ID, "資料を添付", func(base ArticleVersion) (Attachment, error) {
+	att, err := withDraftLock(ctx, s, user, a.ID, "mcp_term_attach_file", func(base ArticleVersion) (Attachment, error) {
 		return s.cfg.AddAttachment(ctx, user, a.ID, base, file)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return addAttachmentResult{Attachment: att, Message: "資料を添付しました。本文からリンクするときは markdown をそのまま書いてください（記事が公開されると読者がダウンロードできます）"}, nil
+	return addAttachmentResult{Attachment: att, Message: tr(ctx, "mcp_msg_attachment_added")}, nil
 }
 
 func (s *Server) toolRemoveAttachment(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
 	if s.cfg.RemoveAttachment == nil {
-		return nil, toolErrorf("添付資料の削除を利用できません")
+		return nil, toolErrKey("mcp_err_083")
 	}
 	var args removeAttachmentArgs
 	if err := decodeArgs(raw, &args); err != nil {
@@ -209,7 +208,7 @@ func (s *Server) toolRemoveAttachment(ctx context.Context, user *auth.User, raw 
 	}
 	attID := strings.TrimSpace(args.AttachmentID)
 	if attID == "" {
-		return nil, toolErrorf("attachment_id（削除する添付資料の ID）を指定してください")
+		return nil, toolErrKey("mcp_err_084")
 	}
 	a, err := s.loadArticle(user, strings.TrimSpace(args.ArticleID), "")
 	if err != nil {
@@ -218,23 +217,23 @@ func (s *Server) toolRemoveAttachment(ctx context.Context, user *auth.User, raw 
 	if err := s.checkAttachmentEditable(user, a); err != nil {
 		return nil, err
 	}
-	removed, err := withDraftLock(ctx, s, user, a.ID, "添付資料を削除", func(base ArticleVersion) (bool, error) {
+	removed, err := withDraftLock(ctx, s, user, a.ID, "mcp_term_remove_attachment", func(base ArticleVersion) (bool, error) {
 		return s.cfg.RemoveAttachment(ctx, a.ID, base, attID)
 	})
 	if err != nil {
 		return nil, err
 	}
 	if !removed {
-		return nil, toolErrorf("この記事に添付資料 %q はありません。ID は cms_list_attachments で確かめてください", attID)
+		return nil, toolErrKey("mcp_err_085", attID)
 	}
-	return removeAttachmentResult{Removed: attID, Message: "添付資料を削除しました。本文にリンクを貼っていたら、cms_save_draft で外してください"}, nil
+	return removeAttachmentResult{Removed: attID, Message: tr(ctx, "mcp_msg_attachment_removed")}, nil
 }
 
 // withDraftLock は下書き id の編集ロックを獲得し、ロックの獲得までに下書きでなくなっていないかを読み直して確かめてから、
 // 読み直した版（base）を渡して fn を行う。権限・PC での編集中・他の人の編集中は guardWrite と同じ順で確かめる。
 // 編集ロックは利用者ごとで、同じ利用者の管理画面での公開は間にも通るため、fn は書き込みと同じトランザクションの中で記事が
 // まだ base の版かを確かめる。違っていたら（ErrArticleChanged）、action をしなかったことと読み直すよう伝える。
-func withDraftLock[T any](ctx context.Context, s *Server, user *auth.User, id, action string, fn func(base ArticleVersion) (T, error)) (T, error) {
+func withDraftLock[T any](ctx context.Context, s *Server, user *auth.User, id string, action msgKey, fn func(base ArticleVersion) (T, error)) (T, error) {
 	var zero T
 	a, err := s.loadArticle(user, id, "")
 	if err != nil {

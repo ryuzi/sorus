@@ -18,6 +18,7 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 	"sorus/internal/revision"
 )
 
@@ -329,7 +330,7 @@ func (s *Server) resolveUserNames(ctx context.Context, userIDs []string) (map[st
 			continue
 		}
 		if _, ok := out[id]; !ok {
-			out[id] = "不明"
+			out[id] = tr(ctx, "mcp_term_unknown_person")
 			unique = append(unique, id)
 		}
 	}
@@ -499,7 +500,7 @@ func (s *Server) summarize(ctx context.Context, p *Proposal) (*proposalSummary, 
 	}
 	name := names[p.ProposedBy]
 	if name == "" {
-		name = "不明"
+		name = tr(ctx, "mcp_term_unknown_person")
 	}
 	summary := &proposalSummary{
 		ID: p.ID, Kind: p.Kind, ProposedBy: name, CreatedAt: p.CreatedAt, ChangedFields: p.Changes.Fields(),
@@ -537,8 +538,7 @@ func (s *Server) stageProposal(ctx context.Context, user *auth.User, a *article.
 	}
 	replaced, err := saveProposal(ctx, s.db, p)
 	if errors.Is(err, ErrProposalPending) {
-		return nil, toolErrorf("この記事には、ほかの人の、または PC の SORUS から同期で出した確認待ちの変更案があるため、この案は預かっていません。" +
-			"編集者がその案を確かめて反映・破棄した後に、もう一度送ってください")
+		return nil, toolErrKey("mcp_err_015")
 	}
 	if err != nil {
 		return nil, err
@@ -552,20 +552,24 @@ func (s *Server) stageProposal(ctx context.Context, user *auth.User, a *article.
 	return summary, nil
 }
 
-// replacingLead は既存の翻訳を置き換える変更案（cms_create_translation・cms_sync_translation）の説明の書き出し。
-const replacingLead = "既存の記事の内容を置き換える変更のため、記事はまだ変えていません。変更案として預かりました。"
-
 // proposalMessage は変更案を預かったときに AI エージェントへ返す説明。lead はなぜ案にしたかの書き出し。
 // 管理画面の無い公開サーバー（PublicOnly）では confirm_url を返さないため、PC の sorus の「届いた原稿」へ案内する。
 // 管理者が cms_apply_proposal をオンにしていれば、利用者が確かめた上で AI アプリから反映できることも伝える（proposalReviewNote と同じ）。
 func (s *Server) proposalMessage(ctx context.Context, lead string, p *proposalSummary) string {
-	msg := lead + s.proposalReviewNote(s.applyProposalOffered(ctx))
+	replace := "mcp_msg_proposal_will_be_replaced"
 	if p.ReplacedPrevious {
-		msg += "この記事にあった、同じ人が AI アプリから出した前の変更案は、この案に置き換えました。"
-	} else {
-		msg += "同じ人が AI アプリから同じ記事に新しい案を送ると、この案は置き換わります。"
+		replace = "mcp_msg_proposal_replaced_previous"
 	}
-	return msg
+	lang := RequestLang(ctx)
+	return sentences(lang, lead, s.proposalReviewNote(lang, s.applyProposalOffered(ctx)), i18n.Translate(lang, replace))
+}
+
+// sentences は lang の文をつなぐ（日本語はそのまま、英語は空白を挟む）。
+func sentences(lang string, parts ...string) string {
+	if lang == string(i18n.EN) {
+		return strings.Join(parts, " ")
+	}
+	return strings.Join(parts, "")
 }
 
 // applyProposalOffered は cms_apply_proposal（読者に見える状態を変える道具）を AI アプリに出しているかを返す。
@@ -586,14 +590,24 @@ const (
 // ProposalSource は翻訳の変更案が訳した原文と、今の原文との関係。
 type ProposalSource struct {
 	Status string
-	// Note は変わった・確かめられない理由（利用者に見せる）。今の原文と同じなら空。
-	Note string
+	// noteKey・noteArgs は変わった・確かめられない理由（利用者に見せる。Note で表示言語の文にする）の辞書のキーと埋め込む値。
+	// 今の原文と同じなら空。
+	noteKey  string
+	noteArgs []any
 	// SourceArticleID は案の原文の記事 ID（案に記録が無ければ、今の翻訳の原文）。
 	SourceArticleID string
 	// Source は今の原文の記事。読めなければ nil。
 	Source *article.Article
 	// Seen は今の原文の印（SourceFingerprint）。原文を読めなければ空。
 	Seen string
+}
+
+// Note は変わった・確かめられない理由を lang（"ja" か "en"）の文で返す。今の原文と同じなら空。
+func (ps *ProposalSource) Note(lang string) string {
+	if ps.noteKey == "" {
+		return ""
+	}
+	return i18n.Translate(lang, ps.noteKey, ps.noteArgs...)
 }
 
 // CheckProposalSource は翻訳の変更案 p が訳した原文と、記事 cur の今の原文とを比べる。管理画面の編集画面と AI アプリ（MCP）の
@@ -608,32 +622,32 @@ func CheckProposalSource(get func(id string) (*article.Article, error), p *Propo
 	if sourceID == "" && cur.SourceArticleID.Valid {
 		sourceID = cur.SourceArticleID.String
 	}
-	unknown := func(note string) *ProposalSource {
-		return &ProposalSource{Status: ProposalSourceUnknown, Note: note, SourceArticleID: sourceID}
+	unknown := func(noteKey string) *ProposalSource {
+		return &ProposalSource{Status: ProposalSourceUnknown, noteKey: noteKey, SourceArticleID: sourceID}
 	}
 	if p.SourceArticleID == "" {
-		return unknown("この案がどの原文から作られたかの記録がありません"), nil
+		return unknown("mcp_source_no_record"), nil
 	}
 	src, err := get(p.SourceArticleID)
 	if errors.Is(err, article.ErrNotFound) {
-		return unknown("原文の記事が見つかりません"), nil
+		return unknown("mcp_source_not_found"), nil
 	}
 	if err != nil {
-		return unknown("原文の記事を読み込めませんでした"), fmt.Errorf("mcp: load source of article %s: %w", cur.ID, err)
+		return unknown("mcp_source_unreadable"), fmt.Errorf("mcp: load source of article %s: %w", cur.ID, err)
 	}
 	ps = &ProposalSource{Status: ProposalSourceCurrent, SourceArticleID: sourceID, Source: src, Seen: SourceFingerprint(src)}
 	switch {
 	case cur.SourceArticleID.Valid && cur.SourceArticleID.String != "" && cur.SourceArticleID.String != src.ID:
-		ps.Status, ps.Note = ProposalSourceChanged, "この案は、今この翻訳の原文になっている記事とは別の記事「"+src.Title+"」から作られています"
+		ps.Status, ps.noteKey, ps.noteArgs = ProposalSourceChanged, "mcp_source_other_article", []any{src.Title}
 	case p.SourceBase == "":
-		ps.Status, ps.Note = ProposalSourceUnknown, "案を作ったときの原文の版の記録がありません"
+		ps.Status, ps.noteKey = ProposalSourceUnknown, "mcp_source_no_version"
 	case p.SourceLang == "":
 		// 言語を含めずに印を作っていた古い案。言語が変わったかを確かめられない。
-		ps.Status, ps.Note = ProposalSourceUnknown, "案を作ったときの原文の言語の記録がありません"
+		ps.Status, ps.noteKey = ProposalSourceUnknown, "mcp_source_no_lang"
 	case p.SourceLang != src.Lang:
-		ps.Status, ps.Note = ProposalSourceChanged, "この案を作った後に、原文「"+src.Title+"」の言語が変更されています（"+p.SourceLang+" → "+src.Lang+"）"
+		ps.Status, ps.noteKey, ps.noteArgs = ProposalSourceChanged, "mcp_source_lang_changed", []any{src.Title, p.SourceLang, src.Lang}
 	case p.SourceBase != ps.Seen:
-		ps.Status, ps.Note = ProposalSourceChanged, "この案を作った後に、原文「"+src.Title+"」が変更されています"
+		ps.Status, ps.noteKey, ps.noteArgs = ProposalSourceChanged, "mcp_source_changed", []any{src.Title}
 	}
 	return ps, nil
 }
@@ -746,7 +760,7 @@ type actionItemsResult struct {
 // 下書き・校閲待ち・予約投稿は記事と固定ページを合わせ、日本語の記事にまとめる英語の翻訳を除いて数える
 // （article.FoldedTranslationCondition。管理画面の countByStatus と同じ）。
 func (s *Server) toolGetActionItems(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := teamOnly(user, "確認・対応が必要な項目を見る権限がありません（執筆者・編集者・管理者のみ）"); err != nil {
+	if err := teamOnly(user, "mcp_err_174"); err != nil {
 		return nil, err
 	}
 	var args struct{}
@@ -827,7 +841,7 @@ type listProposalsResult struct {
 }
 
 func (s *Server) toolListProposals(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := teamOnly(user, "確認待ちの変更案を一覧する権限がありません（執筆者・編集者・管理者のみ）"); err != nil {
+	if err := teamOnly(user, "mcp_err_175"); err != nil {
 		return nil, err
 	}
 	var args listProposalsArgs
@@ -838,7 +852,7 @@ func (s *Server) toolListProposals(ctx context.Context, user *auth.User, raw jso
 		args.Limit = defaultListLimit
 	}
 	if args.Limit < 1 || args.Limit > maxListLimit || args.Offset < 0 {
-		return nil, toolErrorf("limit は 1〜%d、offset は 0 以上で指定してください", maxListLimit)
+		return nil, toolErrKey("mcp_err_016", maxListLimit)
 	}
 	records, err := ListLiveProposals(ctx, s.db, s.now())
 	if err != nil {
@@ -868,7 +882,7 @@ func (s *Server) toolListProposals(ctx context.Context, user *auth.User, raw jso
 		p := rec.Proposal
 		author := names[p.ProposedBy]
 		if author == "" {
-			author = "不明"
+			author = tr(ctx, "mcp_term_unknown_person")
 		}
 		var confirmURL string
 		if _, url := s.editLinks(rec.ArticleID); url != "" {
@@ -929,12 +943,12 @@ type getProposalResult struct {
 
 // errTrashedProposal は、ゴミ箱の記事の変更案を扱おうとしたときに返す案内。ゴミ箱の記事の案は、記事を戻したときに確かめられるよう
 // 残す（DeleteLiveProposal・cms_list_proposals・管理画面のまとめての破棄と同じ扱い）。
-func errTrashedProposal(action string) error {
-	return toolErrorf("ゴミ箱の記事の変更案は%sできません。記事をゴミ箱から戻してから確かめてください", action)
+func errTrashedProposal(action msgKey) error {
+	return toolErrKey("mcp_err_017", action)
 }
 
 func (s *Server) toolGetProposal(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := teamOnly(user, "変更案の内容を見る権限がありません（執筆者・編集者・管理者のみ）"); err != nil {
+	if err := teamOnly(user, "mcp_err_176"); err != nil {
 		return nil, err
 	}
 	var args getProposalArgs
@@ -943,21 +957,21 @@ func (s *Server) toolGetProposal(ctx context.Context, user *auth.User, raw json.
 	}
 	id := strings.TrimSpace(args.ArticleID)
 	if id == "" {
-		return nil, toolErrorf("article_id を指定してください")
+		return nil, toolErrKey("mcp_err_018")
 	}
 	a, err := s.loadArticle(user, id, "")
 	if err != nil {
 		return nil, err
 	}
 	if a.Status == article.StatusDeleted {
-		return nil, errTrashedProposal("表示")
+		return nil, errTrashedProposal("mcp_term_view")
 	}
 	p, err := LoadProposal(ctx, s.db, a.ID)
 	if err != nil {
 		return nil, err
 	}
 	if p == nil {
-		return nil, toolErrorf("記事 %q に確認待ちの変更案はありません", a.ID)
+		return nil, toolErrKey("mcp_err_019", a.ID)
 	}
 	names, err := s.resolveUserNames(ctx, []string{p.ProposedBy})
 	if err != nil {
@@ -965,7 +979,7 @@ func (s *Server) toolGetProposal(ctx context.Context, user *auth.User, raw json.
 	}
 	author := names[p.ProposedBy]
 	if author == "" {
-		author = "不明"
+		author = tr(ctx, "mcp_term_unknown_person")
 	}
 	changedFields := p.Changes.Fields()
 	if changedFields == nil {
@@ -993,7 +1007,7 @@ func (s *Server) toolGetProposal(ctx context.Context, user *auth.User, raw json.
 	if ps := s.checkProposalSource(p, a); ps != nil {
 		res.SourceArticleID = ps.SourceArticleID
 		res.SourceStatus = ps.Status
-		res.SourceNote = ps.Note
+		res.SourceNote = ps.Note(RequestLang(ctx))
 	} else if a.SourceArticleID.Valid {
 		res.SourceArticleID = a.SourceArticleID.String
 	}
@@ -1017,18 +1031,18 @@ func readProposalActionArgs(raw json.RawMessage) (articleID, proposalID string, 
 	}
 	articleID = strings.TrimSpace(args.ArticleID)
 	if articleID == "" {
-		return "", "", toolErrorf("article_id を指定してください")
+		return "", "", toolErrKey("mcp_err_018")
 	}
 	proposalID = strings.TrimSpace(args.ProposalID)
 	if proposalID == "" {
-		return "", "", toolErrorf("proposal_id を指定してください（cms_get_proposal か cms_list_proposals で確かめた変更案の ID）")
+		return "", "", toolErrKey("mcp_err_020")
 	}
 	return articleID, proposalID, nil
 }
 
 // errStaleProposal は、確かめた案（proposal_id）が今の案と違うときに返す案内。
 func errStaleProposal(wantID string) error {
-	return toolErrorf("指定された変更案（proposal_id: %s）は、新しい案に置き換わったか、すでに破棄されています。cms_get_proposal で最新の案を確認してください", wantID)
+	return toolErrKey("mcp_err_021", wantID)
 }
 
 type discardProposalResult struct {
@@ -1038,7 +1052,7 @@ type discardProposalResult struct {
 }
 
 func (s *Server) toolDiscardProposal(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := teamOnly(user, "変更案を破棄する権限がありません"); err != nil {
+	if err := teamOnly(user, "mcp_err_177"); err != nil {
 		return nil, err
 	}
 	id, wantID, err := readProposalActionArgs(raw)
@@ -1050,7 +1064,7 @@ func (s *Server) toolDiscardProposal(ctx context.Context, user *auth.User, raw j
 		return nil, err
 	}
 	if a.Status == article.StatusDeleted {
-		return nil, errTrashedProposal("破棄")
+		return nil, errTrashedProposal("mcp_term_discard")
 	}
 	release, err := s.lockForWrite(ctx, user, a.ID)
 	if err != nil {
@@ -1063,17 +1077,17 @@ func (s *Server) toolDiscardProposal(ctx context.Context, user *auth.User, raw j
 		return nil, err
 	}
 	if a.Status == article.StatusDeleted {
-		return nil, errTrashedProposal("破棄")
+		return nil, errTrashedProposal("mcp_term_discard")
 	}
 	p, err := LoadProposal(ctx, s.db, a.ID)
 	if err != nil {
 		return nil, err
 	}
 	if p == nil {
-		return nil, toolErrorf("記事 %q に確認待ちの変更案はありません", a.ID)
+		return nil, toolErrKey("mcp_err_019", a.ID)
 	}
 	if !CanDiscardProposal(user, a, p) {
-		return nil, toolErrorf("この変更案を破棄する権限がありません。執筆者が破棄できるのは、自分が出した変更案と、自分の下書き・校閲待ちの記事の変更案だけです（ほかは編集者・管理者が破棄します）")
+		return nil, toolErrKey("mcp_err_022")
 	}
 	if p.ID != wantID {
 		return nil, errStaleProposal(wantID)
@@ -1083,13 +1097,13 @@ func (s *Server) toolDiscardProposal(ctx context.Context, user *auth.User, raw j
 		return nil, err
 	}
 	if !ok {
-		return nil, toolErrorf("変更案が更新または破棄されたため処理できませんでした。cms_get_proposal で最新の案を確認してください")
+		return nil, toolErrKey("mcp_err_023")
 	}
 	noteArticle(ctx, a.ID)
 	return discardProposalResult{
 		ArticleID:  a.ID,
 		ProposalID: p.ID,
-		Message:    "変更案を破棄しました（記事の内容は変わっていません）",
+		Message:    tr(ctx, "mcp_msg_proposal_discarded"),
 	}, nil
 }
 
@@ -1112,7 +1126,7 @@ func applyProposalComment(ctx context.Context, p *Proposal) string {
 }
 
 func (s *Server) toolApplyProposal(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := publisherOnly(user, "変更案を記事に反映する権限がありません（編集者・管理者のみ）"); err != nil {
+	if err := publisherOnly(user, "mcp_err_178"); err != nil {
 		return nil, err
 	}
 	id, wantID, err := readProposalActionArgs(raw)
@@ -1124,7 +1138,7 @@ func (s *Server) toolApplyProposal(ctx context.Context, user *auth.User, raw jso
 		return nil, err
 	}
 	if a.Status == article.StatusDeleted {
-		return nil, toolErrorf("ゴミ箱の記事には変更案を反映できません")
+		return nil, toolErrKey("mcp_err_024")
 	}
 	release, err := s.lockForWrite(ctx, user, a.ID)
 	if err != nil {
@@ -1137,14 +1151,14 @@ func (s *Server) toolApplyProposal(ctx context.Context, user *auth.User, raw jso
 		return nil, err
 	}
 	if a.Status == article.StatusDeleted {
-		return nil, toolErrorf("ゴミ箱の記事には変更案を反映できません")
+		return nil, toolErrKey("mcp_err_024")
 	}
 	p, err := LoadProposal(ctx, s.db, a.ID)
 	if err != nil {
 		return nil, err
 	}
 	if p == nil {
-		return nil, toolErrorf("記事 %q に確認待ちの変更案はありません", a.ID)
+		return nil, toolErrKey("mcp_err_019", a.ID)
 	}
 	if p.ID != wantID {
 		return nil, errStaleProposal(wantID)
@@ -1152,9 +1166,7 @@ func (s *Server) toolApplyProposal(ctx context.Context, user *auth.User, raw jso
 	// 文章以外の項目（スラッグ・カテゴリなど）は Apply で重ねないため、黙って落とさずに断り、人が編集画面で確かめるよう案内する。
 	if fields := p.Changes.NonContentFields(); len(fields) > 0 {
 		_, url := s.editLinks(a.ID)
-		return nil, toolErrorf("この変更案には、AI アプリから反映できない項目（%s）が含まれているため、反映しませんでした。"+
-			"反映できるのはタイトル・本文・抜粋・アイキャッチ画像だけです。利用者に、SORUS の編集画面（%s）で差分を確かめてもらってください",
-			strings.Join(fields, "・"), url+proposalAnchor)
+		return nil, toolErrKey("mcp_err_025", strings.Join(fields, "・"), url+proposalAnchor)
 	}
 
 	before := *a
@@ -1187,7 +1199,7 @@ func (s *Server) toolApplyProposal(ctx context.Context, user *auth.User, raw jso
 	switch {
 	case ps != nil && ps.Status != ProposalSourceCurrent:
 		next.IsOutdated = true
-		sourceWarning = ps.Note
+		sourceWarning = ps.Note(RequestLang(ctx))
 	case p.IsTranslation():
 		next.IsOutdated = false
 	case before.Title != next.Title || before.ContentMarkdown != next.ContentMarkdown:
@@ -1214,9 +1226,9 @@ func (s *Server) toolApplyProposal(ctx context.Context, user *auth.User, raw jso
 		return nil
 	}
 
-	if err := s.saveArticleIfUnchanged(&next, &before, inTx, "変更案を反映"); err != nil {
+	if err := s.saveArticleIfUnchanged(&next, &before, inTx, "mcp_term_apply_proposal"); err != nil {
 		if errors.Is(err, errProposalChanged) {
-			return nil, toolErrorf("変更案が更新または破棄されたため反映しませんでした。cms_get_proposal で最新の案を確認してください")
+			return nil, toolErrKey("mcp_err_026")
 		}
 		return nil, err
 	}
@@ -1230,9 +1242,9 @@ func (s *Server) toolApplyProposal(ctx context.Context, user *auth.User, raw jso
 		return nil, err
 	}
 	editPath, editURL := s.editLinks(next.ID)
-	msg := "変更案を記事に反映しました"
+	msg := tr(ctx, "mcp_msg_proposal_applied")
 	if sourceWarning != "" {
-		msg += "（注意: " + sourceWarning + "）"
+		msg = tr(ctx, "mcp_msg_proposal_applied_with_warning", sourceWarning)
 	}
 	return applyProposalResult{
 		Article:       row,

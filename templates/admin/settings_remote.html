@@ -44,7 +44,7 @@
     {{if not $d.BulkActive}}<p id="remote-bulk-standby" class="notice notice-warn mt-3">{{$.T "remote_bulk_standby"}}</p>{{end}}
     <div class="mt-4 flex flex-wrap items-center gap-3">
       <button type="button" id="remote-bulk-start" class="btn btn-primary btn-md"{{if or $b.Running (not $d.BulkActive)}} disabled{{end}}
-              data-confirm-message="{{$.T "remote_bulk_confirm" $d.BulkPlan.Articles $d.BulkPlan.Attachments}}" data-confirm-title="{{$.T "remote_bulk_title"}}"
+              data-confirm="{{$.T "remote_bulk_confirm" $d.BulkPlan.Articles $d.BulkPlan.Attachments}}" data-confirm-title="{{$.T "remote_bulk_title"}}"
               data-confirm-ok="{{$.T "remote_bulk_start"}}">{{$.T "remote_bulk_start"}}</button>
     </div>
     <div id="remote-bulk-progress" class="mt-4"{{if not $b.Running}} hidden{{end}} aria-live="polite">

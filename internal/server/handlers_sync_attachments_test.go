@@ -28,6 +28,7 @@ func syncAttachmentOf(id, filename string, data []byte, withData bool) SyncAttac
 // あれば保存し、無ければ Missing として返す（PC は Missing だけ中身を付けて送り直す）。保存した添付資料は公開サイトの
 // /attachments/<ID>/download から落とせる。一覧に無い添付資料は PruneAttachments で消す。
 func TestSyncAttachmentsStoresAndPrunes(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	ed := env.loggedIn(chief)
 	articleID := ed.createArticle("研究発表", "資料を添付します。")
@@ -103,6 +104,7 @@ func TestSyncAttachmentsStoresAndPrunes(t *testing.T) {
 
 // 送られた添付資料は、管理画面での添付と同じく検査する（形式・中身・大きさ・ID）。記事が無い・権限が無いときは断る。
 func TestSyncAttachmentsRejectsBadInput(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	ed := env.loggedIn(chief)
 	articleID := ed.createArticle("検査", "本文")
@@ -147,17 +149,12 @@ func TestSyncAttachmentsRejectsBadInput(t *testing.T) {
 	if rec := call(editor, articleID, syncAttachmentOf(attID, "a.pdf", pdfData, true)); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("too large: status %d, want 413", rec.Code)
 	}
-
-	rec := env.call(editor, SyncRequest{Action: SyncActionServerInfo})
-	expectSyncStatus(t, rec, http.StatusOK)
-	if info := decodeSync[SyncServerInfoResponse](t, rec); !info.Attachments || !info.AISwitch || info.MaxAttachmentBytes != env.server.cfg.MaxAttachmentSize {
-		t.Errorf("server_info = %+v, want attachments and the AI switch", info)
-	}
 }
 
 // PC で記事を公開すると、添付資料（PDF）も公開サーバーへ送り、公開サーバーの /attachments/<ID>/download から落とせる。
 // 添付資料を外して公開し直すと、公開サーバーからも消える。
 func TestRemotePublishSendsAttachments(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("editor", auth.RoleEditor)
 	writer := env.local.loggedIn(studentA)
@@ -196,6 +193,7 @@ func TestRemotePublishSendsAttachments(t *testing.T) {
 
 // 添付資料の同期を断る公開サーバーには、記事だけを公開し、添付資料を送れなかったことを失敗としてはっきり知らせる。
 func TestRemotePublishAttachmentsRefused(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -208,7 +206,7 @@ func TestRemotePublishAttachmentsRefused(t *testing.T) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		env.remote.server.Handler().ServeHTTP(w, r)
 	}))
-	t.Cleanup(proxy.Close)
+	onCleanup(t, proxy.Close)
 	if err := env.local.server.saveRemoteConfig(remoteConfig{URL: proxy.URL, SyncPath: env.remote.server.cfg.SyncAPIPath,
 		Token: env.remote.token("editor", auth.RoleEditor)}); err != nil {
 		t.Fatal(err)

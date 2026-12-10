@@ -55,6 +55,7 @@ func expectThemeJSON(t *testing.T, dir, want string) {
 // ディレクトリに残り（消さない）、配置先へ自動では戻らない（そのテーマはカタログに無い）。PC の取り込みで、
 // 前の版の唯一の写しを起動時の掃除が消すことはない。
 func TestServerStartupKeepsAnInterruptedThemeReplace(t *testing.T) {
+	t.Parallel()
 	var staging string
 	env, themesDir := newCustomThemeEnv(t, func(themesDir string) {
 		staging = interruptedReplace(t, themesDir, "paper", "前の版", "新しい版")
@@ -76,6 +77,7 @@ func TestServerStartupKeepsAnInterruptedThemeReplace(t *testing.T) {
 // 反映する」を押せば、設定とテーマが PC の内容で揃い、公開ページがそのテーマに戻る。公開サーバーを起動し
 // 直しても、残った作業ディレクトリは消さずに残し、反映し直したテーマはそのまま使う。
 func TestRemotePushAgainRepairsAnInterruptedThemeReplace(t *testing.T) {
+	t.Parallel()
 	env, pcThemes, vpsThemes := newRemoteThemeEnv(t, false)
 	writeTestTheme(t, pcThemes, "paper", "ペーパー")
 	if err := env.local.server.themeCatalog().Reload(static.FS); err != nil {
@@ -118,6 +120,7 @@ func TestRemotePushAgainRepairsAnInterruptedThemeReplace(t *testing.T) {
 // とも自動で戻すとも言わない。PC の取り込みは、前の版を消さずに残したこと・自動では戻らないこと・もう一度
 // 取り込めば使えることを伝え、再起動で戻るとは言わない。
 func TestThemeNotRestoredMessages(t *testing.T) {
+	t.Parallel()
 	err := fmt.Errorf("%w (themes/paper): injected", theme.ErrNotRestored)
 	if got := themeInstallErrorKey(err); got != "replace_failed" {
 		t.Errorf("themeInstallErrorKey = %q, want replace_failed", got)

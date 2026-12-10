@@ -22,6 +22,7 @@ import (
 )
 
 func TestSyncReceiveChecksCurrentLockAndCheckout(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"released", "another holder", "checked out", "held"} {
 		t.Run(state, func(t *testing.T) {
 			env := newTestEnv(t)
@@ -69,6 +70,7 @@ func TestSyncReceiveChecksCurrentLockAndCheckout(t *testing.T) {
 }
 
 func TestRemotePartialOperationAndNextFullSend(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"publish", "schedule"} {
 		for _, state := range []string{"clean", "edited", "unrecorded"} {
 			t.Run(action+"/"+state, func(t *testing.T) {
@@ -139,6 +141,7 @@ func TestSyncConflictKeepsImageSharedBySuccessfulSave(t *testing.T) {
 }
 
 func TestRemotePullChecksDisplayedVersion(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	id := "live"
 	newLivePair(t, e, id, "A", "original")
@@ -152,11 +155,12 @@ func TestRemotePullChecksDisplayedVersion(t *testing.T) {
 }
 
 func TestRemoteMigratedArticleFirstTransfer(t *testing.T) {
+	t.Parallel()
 	db, err := database.Connect(filepath.Join(t.TempDir(), "pc.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	onCleanup(t, func() { db.Close() })
 	if err := database.MigrateTo(db, 17); err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +225,7 @@ func TestRemoteMigratedArticleFirstTransfer(t *testing.T) {
 }
 
 func TestRemoteBulkTransfersOutdatedMark(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	newLivePairWith(t, e, article.Article{ID: "source", Title: "原文", Slug: "source", Status: article.StatusPublished, AuthorID: studentA.ID})
 	newLivePairWith(t, e, article.Article{ID: "translation", Title: "Translation", Slug: "translation", Lang: "en", TranslationGroupID: "source", Status: article.StatusPublished, AuthorID: studentA.ID})
@@ -240,6 +245,7 @@ func TestRemoteBulkTransfersOutdatedMark(t *testing.T) {
 }
 
 func TestRemoteReceiveRollback(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	newLivePair(t, e, "receive", "original", "PC")
 	old := e.local.mustGetArticle("receive")
@@ -275,6 +281,7 @@ func TestRemoteReceiveRollback(t *testing.T) {
 }
 
 func TestRemoteScheduledPullNeedsLocalEditor(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	at := time.Now().UTC().Add(48 * time.Hour)
 	newLivePairWith(t, e, article.Article{ID: "scheduled", Title: "予約", Slug: "scheduled", ContentMarkdown: "PC", AuthorID: chief.ID, Status: article.StatusPublished, PublishedAt: &at})
@@ -287,6 +294,7 @@ func TestRemoteScheduledPullNeedsLocalEditor(t *testing.T) {
 }
 
 func TestRemotePullDraftOverPublishedCopy(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	newLivePair(t, e, "withdrawn", "Published", "PC")
 	r := e.remote.getArticle("withdrawn")
@@ -305,6 +313,7 @@ func TestRemotePullDraftOverPublishedCopy(t *testing.T) {
 }
 
 func TestRemoteBulkFirstTransferOfTranslation(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	source := article.Article{ID: "z-source", Slug: "original", Title: "原文", AuthorID: chief.ID, Status: article.StatusPublished, PublishedAt: &past}
@@ -326,6 +335,7 @@ func TestRemoteBulkFirstTransferOfTranslation(t *testing.T) {
 }
 
 func TestRemoteCategoryRenameKeepsPCProposalEdits(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	newLivePair(t, e, "renamed", "Original", "text")
 	old := e.local.mustGetArticle("renamed")
@@ -348,6 +358,7 @@ func TestRemoteCategoryRenameKeepsPCProposalEdits(t *testing.T) {
 }
 
 func TestRemoteDiffAndFingerprintCoverWireFields(t *testing.T) {
+	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	newLivePair(t, e, "fields", "Title", "text")
 	local := e.local.mustGetArticle("fields")
@@ -416,6 +427,7 @@ func TestRemoteDiffAndFingerprintCoverWireFields(t *testing.T) {
 // 送った後に公開サーバーが付け直したスラッグを取り込むと記事の版が進み、取り込む前に読んだ記事での保存（SaveIfUnchanged）は
 // 古い保存として断る（付け直したスラッグを古いスラッグへ戻す上書きをしない）。呼び出し側の記事も保存済みの版にそろう。
 func TestSyncBaselineAcceptSendSlugBumpsVersion(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	a := &article.Article{Title: "送る記事", Slug: "pc-slug", ContentMarkdown: "本文", Status: article.StatusPublished, AuthorID: chief.ID, CategoryID: 1}

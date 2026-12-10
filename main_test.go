@@ -37,6 +37,7 @@ import (
 	"sorus/internal/search"
 	"sorus/internal/server"
 	"sorus/internal/theme"
+	"sorus/internal/version"
 
 	"golang.org/x/net/websocket"
 )
@@ -607,8 +608,8 @@ func TestRunBackupRestore_Attachments(t *testing.T) {
 	}
 }
 
-// 添付資料を含まない以前の形式（バージョン1）のバックアップも sorus restore で戻せる。添付資料のディレクトリには触れない。
-func TestRunRestore_FormatV1(t *testing.T) {
+// 添付資料を含まないバックアップも sorus restore で戻せる。添付資料のディレクトリには触れない。
+func TestRunRestore_WithoutAttachments(t *testing.T) {
 	dbPath := setupBackupSource(t)
 	dir := filepath.Dir(dbPath)
 	uploadDir := filepath.Join(dir, "uploads")
@@ -616,7 +617,7 @@ func TestRunRestore_FormatV1(t *testing.T) {
 	t.Setenv("UPLOAD_DIR", uploadDir)
 	writeTestFile(t, filepath.Join(uploadDir, "photo.webp"), "photo")
 	writeTestFile(t, filepath.Join(attachDir, "paper.pdf"), "paper")
-	zipPath := filepath.Join(t.TempDir(), "v1.zip")
+	zipPath := filepath.Join(t.TempDir(), "no-attachments.zip")
 	db, err := database.Connect(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -626,8 +627,8 @@ func TestRunRestore_FormatV1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backup.Create: %v", err)
 	}
-	if m, err := backup.ReadManifest(zipPath); err != nil || m.FormatVersion != 1 {
-		t.Fatalf("manifest = %+v (%v), want format v1", m, err)
+	if m, err := backup.ReadManifest(zipPath); err != nil || m.FormatVersion != backup.FormatVersion || m.Attachments != nil {
+		t.Fatalf("manifest = %+v (%v), want the current format without attachments", m, err)
 	}
 	os.Remove(filepath.Join(uploadDir, "photo.webp"))
 
@@ -642,7 +643,7 @@ func TestRunRestore_FormatV1(t *testing.T) {
 		t.Errorf("paper.pdf = %q (%v), want untouched", data, err)
 	}
 	if prev, _ := filepath.Glob(attachDir + backup.PreRestoreInfix + "*"); len(prev) != 0 {
-		t.Errorf("attachment dir was swapped for a v1 backup: %v", prev)
+		t.Errorf("attachment dir was swapped for a backup without attachments: %v", prev)
 	}
 }
 
@@ -1614,7 +1615,7 @@ func TestSecretSyncPathServerAndTokenAgree(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv, err := server.New(server.Config{DB: db, UploadDir: filepath.Join(dir, "uploads"), AttachmentDir: filepath.Join(dir, "attachments"),
-		DisableScheduler: true, PublicOnly: true, SyncPublicKey: pub, SyncAPIPath: p})
+		PublicOnly: true, SyncPublicKey: pub, SyncAPIPath: p})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1643,6 +1644,8 @@ func TestSecretSyncPathServerAndTokenAgree(t *testing.T) {
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
+		// PC の SORUS と同じく、自分の版を付ける（公開サーバーは版が違えば断る）。
+		req.Header.Set(server.SyncAppVersionHeader, version.Version)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -3041,7 +3044,8 @@ func TestDesktopDeleteDoesNotWaitForInFlightRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := net.JoinHostPort(desktop.ListenHost, strconv.Itoa(loadSites(t, p).Sites[1].Port))
+	port := loadSites(t, p).Sites[1].Port
+	addr := net.JoinHostPort(desktop.ListenHost, strconv.Itoa(port))
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
@@ -3063,14 +3067,24 @@ func TestDesktopDeleteDoesNotWaitForInFlightRequest(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Delete waited for the request in flight")
 	}
-	// 処理中の要求があるあいだは、フォルダを消さない。
-	time.Sleep(300 * time.Millisecond)
+	// 処理中の要求があるあいだは、フォルダを消さない。削除はサイトを止め始め（待ち受けを閉じ）、要求を返し終えるのを
+	// 待ったまま終わらない。
+	finished := make(chan struct{})
+	go func() { app.deletions.Wait(); close(finished) }()
+	for deadline := time.Now().Add(10 * time.Second); siteHealthy(port); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the site being deleted kept answering")
+		}
+	}
+	select {
+	case <-finished:
+		t.Error("the deletion finished while a request was in flight")
+	default:
+	}
 	if _, err := os.Stat(filepath.Join(p.Dir, "sites", created.ID)); err != nil {
 		t.Errorf("site folder removed while a request was in flight: %v", err)
 	}
 	conn.Close()
-	finished := make(chan struct{})
-	go func() { app.deletions.Wait(); close(finished) }()
 	select {
 	case <-finished:
 	case <-time.After(15 * time.Second):

@@ -63,16 +63,16 @@ func checkUnpublishable(user *auth.User, a *article.Article, now time.Time) erro
 	switch article.ViewStatus(a, now) {
 	case article.StatusPublished, article.StatusScheduled:
 		if !canSeeAll(user) {
-			return toolErrorf("公開中・予約中の記事を下書きに戻せるのは編集者・管理者だけです")
+			return toolErrKey("mcp_err_098")
 		}
 	case article.StatusReview:
 		if !canSeeAll(user) && a.AuthorID != user.ID {
-			return toolErrorf("他の人の校閲待ちの記事を下書きに戻せるのは編集者・管理者だけです")
+			return toolErrKey("mcp_err_099")
 		}
 	case article.StatusDraft:
-		return toolErrorf("この記事はすでに下書き（draft）です")
+		return toolErrKey("mcp_err_100")
 	default:
-		return toolErrorf("ゴミ箱の記事は下書きに戻せません（現在: %s）", a.Status)
+		return toolErrKey("mcp_err_101", a.Status)
 	}
 	return nil
 }
@@ -85,17 +85,17 @@ func checkTrashable(user *auth.User, a *article.Article, now time.Time) error {
 	}
 	switch article.ViewStatus(a, now) {
 	case article.StatusPublished, article.StatusScheduled:
-		return toolErrorf("公開中・予約中の記事はゴミ箱へ移せません。先に下書きに戻してください（編集者・管理者が管理画面で。管理者がオンにしていれば cms_unpublish_article でも戻せます）")
+		return toolErrKey("mcp_err_102")
 	case article.StatusReview:
 		if !canSeeAll(user) {
-			return toolErrorf("校閲待ちの記事をゴミ箱へ移せるのは編集者・管理者だけです")
+			return toolErrKey("mcp_err_103")
 		}
 	case article.StatusDraft:
 		if !canSeeAll(user) && a.AuthorID != user.ID {
-			return toolErrorf("他の人の下書きをゴミ箱へ移せるのは編集者・管理者だけです")
+			return toolErrKey("mcp_err_104")
 		}
 	default:
-		return toolErrorf("この記事はすでにゴミ箱にあります")
+		return toolErrKey("mcp_err_105")
 	}
 	return nil
 }
@@ -122,11 +122,11 @@ func readStateArgs(raw json.RawMessage) (id, note string, err error) {
 	}
 	id = strings.TrimSpace(args.ArticleID)
 	if id == "" {
-		return "", "", toolErrorf("article_id を指定してください")
+		return "", "", toolErrKey("mcp_err_018")
 	}
 	note = strings.TrimSpace(normalizeNewlines(args.Note))
 	if utf8.RuneCountInString(note) > maxNoteRunes {
-		return "", "", toolErrorf("note は%d文字以内で指定してください", maxNoteRunes)
+		return "", "", toolErrKey("mcp_err_052", maxNoteRunes)
 	}
 	return id, note, nil
 }
@@ -177,7 +177,7 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 	if n, err := res.RowsAffected(); err != nil {
 		return nil, fmt.Errorf("unpublish article: %w", err)
 	} else if n == 0 {
-		return nil, toolErrorf("記事の状態が変わったため下書きに戻せませんでした。cms_get_article で現在の状態を確認してください")
+		return nil, toolErrKey("mcp_err_106")
 	}
 	if updated, err := s.articles.GetByID(id); err == nil {
 		s.snapshot(ctx, updated, user, "下書きに戻す")
@@ -196,11 +196,11 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 	out := articleStateResult{PreviousStatus: prev}
 	switch prev {
 	case article.StatusPublished:
-		out.Message = "公開を取り下げ、下書きに戻しました"
+		out.Message = tr(ctx, "mcp_msg_unpublished_to_draft")
 	case article.StatusScheduled:
-		out.Message = "予約を取り消し、下書きに戻しました"
+		out.Message = tr(ctx, "mcp_msg_unscheduled_to_draft")
 	default:
-		out.Message = "校閲申請を取り下げ、下書きに戻しました"
+		out.Message = tr(ctx, "mcp_msg_review_withdrawn_to_draft")
 	}
 	// 読者に見えていた（見える予定だった）記事は、管理画面と同じく公開先からも取り下げる。
 	if (prev == article.StatusPublished || prev == article.StatusScheduled) && s.cfg.OnArticleUnpublished != nil {
@@ -208,7 +208,7 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 			var te *toolError
 			if !errors.As(err, &te) {
 				s.logger.Printf("mcp: unpublish article %s from destinations: %v", id, err)
-				err = toolErrorf("公開サーバーから記事を取り下げられませんでした。PC の SORUS の管理画面で公開先の状態を確認してください")
+				err = toolErrKey("mcp_err_107")
 			}
 			out.Warning = err.Error()
 		}
@@ -246,9 +246,9 @@ func (s *Server) toolDeleteArticle(ctx context.Context, user *auth.User, raw jso
 	}
 	s.changed(ctx, id)
 
-	msg := "記事をゴミ箱へ移しました。ゴミ箱の記事は30日後に自動で完全に削除されます"
-	if !s.cfg.PublicOnly {
-		msg += "（それまでは SORUS の管理画面のゴミ箱から元に戻せます）"
+	msg := tr(ctx, "mcp_msg_trashed_restorable")
+	if s.cfg.PublicOnly {
+		msg = tr(ctx, "mcp_msg_trashed")
 	}
 	out := articleStateResult{PreviousStatus: prev, Message: msg}
 	if out.Article, err = s.articleRowByID(ctx, user, id); err != nil {

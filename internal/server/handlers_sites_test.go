@@ -66,6 +66,7 @@ func newSitesDesktopClient(t *testing.T, sites Sites, siteKey string) (*testEnv,
 }
 
 func TestSitesSettingsHubCardVisibility(t *testing.T) {
+	t.Parallel()
 	// Config.Sites が nil のとき: カードは出ず、ルートは 404 になる。
 	nilSitesEnv := newTestEnv(t)
 	nilAdmin := nilSitesEnv.loggedIn(admin)
@@ -114,6 +115,7 @@ func TestSitesSettingsHubCardVisibility(t *testing.T) {
 }
 
 func TestSitesPageSingleSiteAndMultiSiteList(t *testing.T) {
+	t.Parallel()
 	createdAt := time.Date(2026, 10, 29, 10, 0, 0, 0, time.Local)
 
 	// 1サイトだけのとき: 削除ボタンは一切出さない。
@@ -189,6 +191,7 @@ func TestSitesPageSingleSiteAndMultiSiteList(t *testing.T) {
 }
 
 func TestSiteCreateRedirectAndError(t *testing.T) {
+	t.Parallel()
 	fake := &fakeSites{
 		sites: []SiteInfo{
 			{ID: "site1", Name: "学生新聞", AdminURL: "http://127.0.0.1:8780/admin", Current: true},
@@ -216,6 +219,7 @@ func TestSiteCreateRedirectAndError(t *testing.T) {
 }
 
 func TestSiteDeleteCurrentAndUnnamedAndCSRF(t *testing.T) {
+	t.Parallel()
 	createdAt := time.Date(2026, 10, 29, 10, 0, 0, 0, time.Local)
 	fake := &fakeSites{
 		sites: []SiteInfo{
@@ -341,6 +345,7 @@ func TestSiteDeleteCurrentAndUnnamedAndCSRF(t *testing.T) {
 }
 
 func TestHeaderSiteMenuAndQuitConfirmText(t *testing.T) {
+	t.Parallel()
 	createdAt := time.Date(2026, 10, 29, 10, 0, 0, 0, time.Local)
 
 	// 1サイトのとき: ヘッダーのサイト名はメニューにならず、Config.Sites == nil のときとバイト単位で同じ描画になる。
@@ -410,6 +415,7 @@ func TestHeaderSiteMenuAndQuitConfirmText(t *testing.T) {
 }
 
 func TestUnnamedDeleteRefusesNameReadError(t *testing.T) {
+	t.Parallel()
 	createdAt := time.Date(2026, 10, 29, 10, 0, 0, 0, time.Local)
 	fake := &fakeSites{
 		sites: []SiteInfo{
@@ -444,6 +450,7 @@ func TestUnnamedDeleteRefusesNameReadError(t *testing.T) {
 }
 
 func TestForgetFailedSiteKeepsTheFolder(t *testing.T) {
+	t.Parallel()
 	createdAt := time.Date(2026, 10, 29, 10, 0, 0, 0, time.Local)
 	const folder = "/data/sites/site3"
 	fake := &fakeSites{
@@ -519,6 +526,7 @@ func TestForgetFailedSiteKeepsTheFolder(t *testing.T) {
 }
 
 func TestForgetFlashIgnoresFolderQuery(t *testing.T) {
+	t.Parallel()
 	createdAt := time.Date(2026, 10, 29, 10, 0, 0, 0, time.Local)
 	const evil = "INJECTED_BANNER_TEXT"
 	fake := &fakeSites{

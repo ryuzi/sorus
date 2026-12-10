@@ -57,6 +57,7 @@ func TestOAuthClientKey(t *testing.T) {
 // 送り元ごとの数は、OAuth 2.1 のエンドポイントでも管理画面のログインでも、IPv6 を /64 にまとめる（アドレスを変えて
 // 上限を逃れられない）。信頼するプロキシの X-Forwarded-For から決めた送り元も同じようにまとめる。
 func TestOAuthClientKeyAggregatesIPv6(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		trusted, remote, xff, want string
 	}{
@@ -81,6 +82,7 @@ func TestOAuthClientKeyAggregatesIPv6(t *testing.T) {
 
 // 同じ /64 の中でアドレスを変えても、OAuth 2.1 のエンドポイントの送り元ごとの上限を逃れられない。
 func TestOAuthRateLimitIPv6SameNetworkSharesLimit(t *testing.T) {
+	t.Parallel()
 	l := newOAuthRateLimits(mcp.TrustedProxies{}, nil)
 	l.token.setLimit(2)
 	req := func(remote string) *http.Request {
@@ -104,6 +106,7 @@ func TestOAuthRateLimitIPv6SameNetworkSharesLimit(t *testing.T) {
 // 送り元ごとの上限で断った要求は全体の回数に数えない。1つの送り元が断られる要求を送り続けても、全体の上限を使い切って
 // ほかの送り元を締め出せない（登録・トークン・同意画面のどれも）。
 func TestOAuthRateLimitRefusedRequestsDoNotConsumeGlobal(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		pick  func(l *oauthRateLimits) (perClient, global *rateLimiter)
@@ -152,6 +155,7 @@ func TestOAuthRateLimitRefusedRequestsDoNotConsumeGlobal(t *testing.T) {
 
 // 記録の数が上限に達したら、区切りの過ぎた記録を先に消し、全部は消さない。
 func TestRateLimiterEvictsExpiredFirst(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 	l := newRateLimiter(1, time.Minute, nil)
 	l.maxKeys = 4
@@ -184,6 +188,7 @@ func TestRateLimiterEvictsExpiredFirst(t *testing.T) {
 // 区切りの過ぎた記録が無くても上限に達したら、数の少ない（同じなら古い）記録から消し、上限に達した記録は残す。
 // 新しい送り元を大量に作っても、止められている送り元の記録は押し出せない。
 func TestRateLimiterEvictsLowestCountFirst(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 	l := newRateLimiter(3, 10*time.Minute, nil)
 	l.maxKeys = 20
@@ -219,6 +224,7 @@ func TestRateLimiterEvictsLowestCountFirst(t *testing.T) {
 }
 
 func TestRateLimiterReset(t *testing.T) {
+	t.Parallel()
 	l := newRateLimiter(1, time.Minute, nil)
 	l.hit("a")
 	l.hit("a")
@@ -233,6 +239,7 @@ func TestRateLimiterReset(t *testing.T) {
 
 // 同意画面は送り元ごとに加えて全体の回数も制限する（多数の送り元からの総当たりを抑える）。
 func TestAllowAuthorizeGlobalLimit(t *testing.T) {
+	t.Parallel()
 	l := newOAuthRateLimits(mcp.TrustedProxies{}, nil)
 	l.authorizeGlobal.setLimit(2)
 	req := func(remote string) *http.Request {

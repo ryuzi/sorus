@@ -14,6 +14,7 @@ import (
 // TestArticleEditorGalleryModal は、記事編集画面（新規・既存）にフォトギャラリーの作成・挿入モーダルと、
 // それを開くボタン・スクリプトが出ることを確かめる。
 func TestArticleEditorGalleryModal(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	id := c.createArticle("ギャラリーの記事", "本文")
@@ -59,6 +60,7 @@ func TestArticleEditorGalleryModal(t *testing.T) {
 
 // TestArticleEditorGalleryModalEnglish は、表示言語が英語のときモーダルの文言が英語になることを確かめる。
 func TestArticleEditorGalleryModalEnglish(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	c.get("/admin/set-lang?lang=en&return=/admin")
@@ -79,6 +81,7 @@ func TestArticleEditorGalleryModalEnglish(t *testing.T) {
 
 // TestArticleEditorGalleryModalHiddenInReadOnlyMode は、閲覧専用（他の人が編集中）の画面にモーダルと起動ボタンを出さないことを確かめる。
 func TestArticleEditorGalleryModalHiddenInReadOnlyMode(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	a := env.loggedIn(studentA)
 	b := env.loggedIn(chief)
@@ -93,6 +96,7 @@ func TestArticleEditorGalleryModalHiddenInReadOnlyMode(t *testing.T) {
 
 // TestGalleryModalAssets は、モーダルのスクリプトと、エディタのプレビューでギャラリーを段組みする CSS が配信されることを確かめる。
 func TestGalleryModalAssets(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.newClient()
 
@@ -124,6 +128,7 @@ func TestGalleryModalAssets(t *testing.T) {
 // TestGalleryModalFlowsEndToEnd は、モーダルが使う API（アップロード・タグの一覧・タグでの絞り込み）と、
 // モーダルが本文に挿入する記述（個別指定・動的・固定）がプレビューで写真のギャラリーになることを通しで確かめる。
 func TestGalleryModalFlowsEndToEnd(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 

@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -132,6 +133,7 @@ func (e *testEnv) importCounts() importCounts {
 var importTokenPattern = regexp.MustCompile(`name="token" value="([0-9a-f]+)"`)
 
 func TestImportRequiresAdmin(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, u := range []testUser{studentA, chief} {
 		c := env.loggedIn(u)
@@ -186,6 +188,7 @@ func TestImportPageShowsFormAndBackupNotice(t *testing.T) {
 }
 
 func TestImportMarkdownSourceAndFileExtension(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	markdown := "---\ntitle: Markdown Article\nslug: markdown-article\nstatus: publish\n---\nContent from Markdown."
@@ -202,6 +205,7 @@ func TestImportMarkdownSourceAndFileExtension(t *testing.T) {
 }
 
 func TestImportSourceTooltipSwitchesWithSource(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	for _, tc := range []struct{ lang, markdownHelp string }{
@@ -217,7 +221,9 @@ func TestImportSourceTooltipSwitchesWithSource(t *testing.T) {
 			expectStatus(t, wordpress, http.StatusOK)
 			expectContains(t, wordpress.Body,
 				`id="import-wordpress-help">`+wordpressHelp,
-				`id="import-markdown-help" hidden>`+tc.markdownHelp,
+				`id="import-markdown-help" hidden>`+tc.markdownHelp, "/static/js/settings_import.js")
+			// 説明の切り替えは static/js/settings_import.js が行う。
+			expectContains(t, c.get("/static/js/settings_import.js").Body,
 				`source.addEventListener('change', syncSource)`,
 				`document.getElementById('import-wordpress-help').hidden = markdown`,
 				`document.getElementById('import-markdown-help').hidden = !markdown`)
@@ -250,6 +256,7 @@ func TestImportBackupNoticeWarnsAboutSecretsAndSharingAlternatives(t *testing.T)
 }
 
 func TestDesktopImportPageOffersAuthorChoices(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{Desktop: true}, nil)
 	c := env.loggedIn(admin)
 	res := c.get(importPagePath)
@@ -262,6 +269,7 @@ func TestDesktopImportPageOffersAuthorChoices(t *testing.T) {
 }
 
 func TestImportRejectsInvalidFiles(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	before := env.importCounts()
@@ -290,6 +298,7 @@ func TestImportRejectsInvalidFiles(t *testing.T) {
 }
 
 func TestImportPreviewDoesNotChangeDatabase(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	before := env.importCounts()
@@ -333,6 +342,7 @@ func TestImportPreviewDoesNotChangeDatabase(t *testing.T) {
 }
 
 func TestMarkdownImportPreview(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	res := c.postImport(importPreviewPath, importDefaults, "welcome.md", "# Welcome\n\nMarkdown body")
@@ -344,6 +354,7 @@ func TestMarkdownImportPreview(t *testing.T) {
 }
 
 func TestImportMarkdownZipErrorsAndLang(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 
@@ -394,6 +405,7 @@ func TestImportMarkdownZipErrorsAndLang(t *testing.T) {
 }
 
 func TestImportRunFromPreview(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	// 取り込む前に旧 URL を開き、転送のキャッシュを読み込ませておく（取り込み後に読み直すことを確かめる）。
@@ -462,6 +474,7 @@ func TestImportRunFromPreview(t *testing.T) {
 }
 
 func TestImportRunDirectlyWithAuthorsAndSkipPages(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	before := env.importCounts()
@@ -495,6 +508,7 @@ func TestImportRunDirectlyWithAuthorsAndSkipPages(t *testing.T) {
 
 // 設定の入口の「データの取り込み」は、取り込み元を選ぶ画面（/admin/settings/migration）を開く。管理者だけに出す。
 func TestSettingsHubShowsMigrationCard(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	res := env.loggedIn(admin).get(settingsHubPath)
 	expectStatus(t, res, http.StatusOK)
@@ -509,6 +523,7 @@ func TestSettingsHubShowsMigrationCard(t *testing.T) {
 }
 
 func TestImportStageExpires(t *testing.T) {
+	t.Parallel()
 	var st importState
 	dir := t.TempDir()
 	f, err := os.CreateTemp(dir, "stage-*.xml")
@@ -531,6 +546,7 @@ func TestImportStageExpires(t *testing.T) {
 
 // 確認をやり直すと、同じ人が前に確認したファイルは消し、最新の1つだけを預かる（ほかの人の分は残す）。
 func TestImportStageKeepsLatestPerUser(t *testing.T) {
+	t.Parallel()
 	var st importState
 	dir := t.TempDir()
 	stage := func(user string) (string, string) {
@@ -563,5 +579,35 @@ func TestImportStageKeepsLatestPerUser(t *testing.T) {
 	st.clear()
 	if _, ok := st.get(second, "u1"); ok {
 		t.Error("clear left a stage")
+	}
+}
+
+// 取り込み元は、画面で選んだものがあればそれ、無ければ拡張子から決め（.md・.zip は Markdown、それ以外は WordPress）、
+// 決めた取り込み元とファイルの種類が合わなければ断る。
+func TestImportSourceMatchesFile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		selected, filename, source string
+		ok                         bool
+	}{
+		{"", "article.md", "markdown", true},
+		{"", "ARCHIVE.ZIP", "markdown", true},
+		{"", "export.xml", "wordpress", true},
+		{"", "notes.txt", "wordpress", false},
+		{"markdown", "article.md", "markdown", true},
+		{"markdown", "pages.zip", "markdown", true},
+		{"markdown", "export.xml", "markdown", false},
+		{"wordpress", "export.XML", "wordpress", true},
+		{"wordpress", "article.md", "wordpress", false},
+		{"wordpress", "pages.zip", "wordpress", false},
+	} {
+		source := importSourceForFile(tc.selected, tc.filename)
+		if source != tc.source {
+			t.Errorf("importSourceForFile(%q, %q) = %q, want %q", tc.selected, tc.filename, source, tc.source)
+		}
+		err := validateImportSource(source, tc.filename)
+		if tc.ok && err != nil || !tc.ok && !errors.Is(err, errImportSourceMismatch) {
+			t.Errorf("validateImportSource(%q, %q) = %v, want ok=%v", source, tc.filename, err, tc.ok)
+		}
 	}
 }

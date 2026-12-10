@@ -16,6 +16,7 @@ func categoryValues(name, slug, description string) url.Values {
 }
 
 func TestCategoryManagementCreateEditAndDelete(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	list := ed.get(categorySettingsPath)
@@ -59,6 +60,7 @@ func TestCategoryManagementCreateEditAndDelete(t *testing.T) {
 }
 
 func TestCategoryManagementValidationAndDefaultProtection(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	adminClient := env.loggedIn(admin)
 	categoryID, err := insertTestCategory(t, env, "既存", "existing")
@@ -110,6 +112,7 @@ func insertTestCategory(t *testing.T, env *testEnv, name, slug string) (int64, e
 // カテゴリを削除して記事を未分類へ移すと記事の版が進み、削除の前に読んだ記事での保存（SaveIfUnchanged）は古い保存として断る
 // （消えたカテゴリへ戻す上書きをしない）。
 func TestCategoryDeleteBumpsArticleVersion(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id, err := insertTestCategory(t, env, "お知らせ", "news")

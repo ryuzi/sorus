@@ -40,6 +40,7 @@ func autoBackups(t *testing.T, folder string) []string {
 }
 
 func TestDesktopAutoBackupChooseFolderAndRun(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	env.writeUpload("2026/10/photo.webp", "photo")
@@ -101,6 +102,7 @@ func TestDesktopAutoBackupChooseFolderAndRun(t *testing.T) {
 }
 
 func TestDesktopAutoBackupUsesSiteKey(t *testing.T) {
+	t.Parallel()
 	folder := filepath.Join(t.TempDir(), "OneDrive", backup.FolderName)
 	runForSite := func(key string) {
 		t.Helper()
@@ -139,6 +141,7 @@ func TestDesktopAutoBackupUsesSiteKey(t *testing.T) {
 }
 
 func TestDesktopAutoBackupFailureIsShownPlainly(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	folder := filepath.Join(t.TempDir(), "Dropbox", backup.FolderName)
@@ -159,6 +162,7 @@ func TestDesktopAutoBackupFailureIsShownPlainly(t *testing.T) {
 }
 
 func TestAutoBackupIsDesktopOnly(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	expectStatus(t, c.get(backupStatusPath), http.StatusNotFound)
@@ -173,6 +177,7 @@ func TestAutoBackupIsDesktopOnly(t *testing.T) {
 }
 
 func TestBackupDownloadIncludesAttachments(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.writeAttachment("ab/paper.pdf", "%PDF paper")
 	zipPath := env.loggedIn(admin).downloadBackup()
@@ -224,6 +229,7 @@ func movingBackup(t *testing.T) []byte {
 }
 
 func TestSetupRestoreStartsFromBackup(t *testing.T) {
+	t.Parallel()
 	data := movingBackup(t)
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
@@ -258,6 +264,7 @@ func TestSetupRestoreStartsFromBackup(t *testing.T) {
 }
 
 func TestSetupRestoreRefusedAfterSetup(t *testing.T) {
+	t.Parallel()
 	data := movingBackup(t)
 	env, _ := newDesktopEnv(t)
 	env.completeSetup()
@@ -274,44 +281,8 @@ func TestSetupRestoreRefusedAfterSetup(t *testing.T) {
 	}
 }
 
-// 古い版の取り込みで著者のユーザーだけがある（管理者がいない）デスクトップでは、「はじめに」は出すが、
-// 「バックアップから始める」は出さず、送られても断る（取り込んだデータを確かめないまま置き換えない）。
-func TestSetupRestoreRefusedWhenNonAdminUsersExist(t *testing.T) {
-	data := movingBackup(t)
-	env, _ := newDesktopEnv(t)
-	if _, err := env.db.Exec(`INSERT INTO users (id, username, display_name, password_hash, role) VALUES ('w1', 'taro', '太郎', '', 'writer')`); err != nil {
-		t.Fatal(err)
-	}
-	c := env.newClient()
-	c.setupCSRF()
-	body := c.get(SetupPath).Body
-	expectContains(t, body, `id="setup-form"`)
-	for _, hidden := range []string{"バックアップから始める", `action="/admin/setup/restore"`, `href="#setup-restore"`} {
-		if strings.Contains(body, hidden) {
-			t.Errorf("setup page offers the restore (%q) although users exist", hidden)
-		}
-	}
-	// 入力の誤りで出し直した画面にも出さない。
-	form := setupForm()
-	form.Set("password_confirm", "different")
-	res := c.postForm(SetupPath, form)
-	expectStatus(t, res, http.StatusUnprocessableEntity)
-	if strings.Contains(res.Body, `action="/admin/setup/restore"`) {
-		t.Error("setup page with errors offers the restore although users exist")
-	}
-
-	res = c.postRestoreTo(setupRestorePath, data)
-	expectStatus(t, res, http.StatusForbidden)
-	expectContains(t, res.Body, "先に「はじめに」を済ませて")
-	if n := env.countRows(`SELECT COUNT(*) FROM users WHERE id = 'w1'`); n != 1 {
-		t.Error("data changed by a refused restore")
-	}
-	if n := env.countRows(`SELECT COUNT(*) FROM articles WHERE id = 'moved-1'`); n != 0 {
-		t.Error("backup was restored over existing users")
-	}
-}
-
 func TestSetupRestoreRequiresCSRFHeaderAndValidArchive(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
 	c.setupCSRF()
@@ -330,6 +301,7 @@ func TestSetupRestoreRequiresCSRFHeaderAndValidArchive(t *testing.T) {
 }
 
 func TestSetupRestoreNotFoundInServerMode(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) {
 		if _, err := db.Exec(`DELETE FROM users`); err != nil {
 			t.Fatal(err)
@@ -340,6 +312,7 @@ func TestSetupRestoreNotFoundInServerMode(t *testing.T) {
 }
 
 func TestSetupRestoreNotFoundForServerAdmin(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	expectStatus(t, env.loggedIn(admin).postRestoreTo(setupRestorePath, []byte("x")), http.StatusNotFound)
 }

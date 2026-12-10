@@ -45,11 +45,13 @@ func (c *client) reflectAndWait() publishOutcome {
 	return waitReflectDone(c.t, c.env.server)
 }
 
-// waitReflectDone は反映が終わるまで待ち、最後の結果を返す。
+// waitReflectDone は反映が終わるまで待ち、最後の結果を返す。自動の反映を待っているなら、待ち時間が過ぎたことにして
+// 始める（fireReflectTimers）。
 func waitReflectDone(t *testing.T, s *Server) publishOutcome {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for {
+		fireReflectTimers(s)
 		st := s.publishState()
 		st.mu.Lock()
 		running, last, pending := st.running, st.last, st.timer != nil
@@ -105,6 +107,7 @@ func filesIn(t *testing.T, dir string) []string {
 }
 
 func TestPublishFolderReflect(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "残る記事", "keep-me")
 	gone := publishedArticle(t, env, "非公開にする記事", "unpublish-me")
@@ -176,6 +179,7 @@ func TestPublishFolderReflect(t *testing.T) {
 }
 
 func TestPublishFTPReflectDeletesOnlyUnpublishedArticle(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "残る記事", "keep-me")
 	gone := publishedArticle(t, env, "非公開にする記事", "unpublish-me")
@@ -237,6 +241,7 @@ func TestPublishFTPReflectDeletesOnlyUnpublishedArticle(t *testing.T) {
 }
 
 func TestPublishFailedUploadKeepsManifest(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "記事", "post-1")
 	root := t.TempDir()
@@ -269,6 +274,7 @@ func TestPublishFailedUploadKeepsManifest(t *testing.T) {
 }
 
 func TestPublishSFTPChangedHostKeyBlocksReflect(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "記事", "post-1")
 	root := t.TempDir()
@@ -316,6 +322,7 @@ func TestPublishSFTPChangedHostKeyBlocksReflect(t *testing.T) {
 }
 
 func TestPublishSaveValidatesAndHidesSecrets(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	base := url.Values{"kind": {"server"}, "protocol": {"sftp"}, "host": {"sv1.example.jp"}, "user": {"u"},
@@ -369,6 +376,7 @@ func TestPublishSaveValidatesAndHidesSecrets(t *testing.T) {
 }
 
 func TestPublishS3ValidatesRegionAndTestsWriteDelete(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	var methods []string
@@ -419,6 +427,7 @@ func TestPublishS3ValidatesRegionAndTestsWriteDelete(t *testing.T) {
 }
 
 func TestPublishS3SettingsSecretAndValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if err := env.server.saveBaseURL("https://old.example.test"); err != nil {
 		t.Fatal(err)
@@ -479,6 +488,7 @@ func TestPublishS3SettingsSecretAndValidation(t *testing.T) {
 }
 
 func TestOpenPublishRemoteS3(t *testing.T) {
+	t.Parallel()
 	var gotQuery string
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotQuery = r.URL.RawQuery
@@ -530,7 +540,7 @@ func TestPublishS3ReflectSavesManifestAndPurgesCDN(t *testing.T) {
 		}
 	}
 	oldPurge := purgeCDNCache
-	t.Cleanup(func() { purgeCDNCache = oldPurge })
+	onCleanup(t, func() { purgeCDNCache = oldPurge })
 	purgeCalls := 0
 	purgeCDNCache = func(_ context.Context, _ *http.Client, token, zone string, _ []string) error {
 		purgeCalls++
@@ -558,6 +568,7 @@ func TestPublishS3ReflectSavesManifestAndPurgesCDN(t *testing.T) {
 }
 
 func TestS3MissingSiteURLLinksToS3Field(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	out := env.server.siteURLMissing(publishOutcome{}, publishConfig{Kind: publishKindS3})
 	if out.FixSiteURL != "/admin/publish#publish-s3-site-url" {
@@ -566,6 +577,7 @@ func TestS3MissingSiteURLLinksToS3Field(t *testing.T) {
 }
 
 func TestPublishCloudflareFillsBaseURL(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: "http://localhost:8080"}, nil)
 	c := env.loggedIn(admin)
 	expectRedirect(t, c.postForm("/admin/publish", url.Values{"kind": {"cloudflare"},
@@ -579,6 +591,7 @@ func TestPublishCloudflareFillsBaseURL(t *testing.T) {
 }
 
 func TestPublishAdminOnly(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, u := range []testUser{studentA, chief} {
 		c := env.loggedIn(u)
@@ -606,6 +619,7 @@ func TestPublishAdminOnly(t *testing.T) {
 }
 
 func TestPublishZipDownload(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "記事", "post-1")
 	c := env.loggedIn(admin)
@@ -627,6 +641,7 @@ func TestPublishZipDownload(t *testing.T) {
 }
 
 func TestPublishTestConnection(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	root := t.TempDir()
 	srv := publishtest.NewFTPServer(t, root)
@@ -659,21 +674,36 @@ func TestPublishTestConnection(t *testing.T) {
 }
 
 func TestScheduledPublishTriggersOneDebouncedReflect(t *testing.T) {
-	env := newTestEnvWith(t, Config{SchedulerInterval: 20 * time.Millisecond}, nil)
+	t.Parallel()
+	// 予約投稿のワーカーは周期では動かさず、試験が時計を進めてから1回ずつ動かす（runScheduler）。
+	env := newTestEnvWithoutScheduler(t, Config{})
 	st := env.server.publishState()
-	st.mu.Lock()
-	st.debounce = 300 * time.Millisecond
-	st.mu.Unlock()
 	c := env.loggedIn(admin)
 	out := filepath.Join(t.TempDir(), "site-export")
 	saveFolderDestination(t, c, out)
 
-	// 続けて予定日時を迎える3件。別々の周期で公開されても、反映は1回にまとめる。
-	now := time.Now()
+	// 続けて予定日時を迎える3件。別々の回に知らされても、反映は1回にまとめる。時計を1件ずつ進めてワーカーを動かし、
+	// 知らせた記事で自動の反映を待ち直すのを確かめてから次へ進む（待ち時間はまだ過ぎない）。
+	base := time.Now()
+	env.setClock(base)
+	ats := make([]time.Time, 3)
 	for i, slug := range []string{"sched-1", "sched-2", "sched-3"} {
-		at := now.Add(time.Duration(50+40*i) * time.Millisecond)
+		ats[i] = base.Add(time.Duration(i+1) * time.Minute)
 		seedArticle(t, env.db, article.Article{Title: "予約" + slug, Slug: slug, ContentMarkdown: "予約投稿",
-			Status: article.StatusPublished, PublishedAt: &at})
+			Status: article.StatusPublished, PublishedAt: &ats[i]})
+	}
+	for i, at := range ats {
+		before := env.timers.scheduled()
+		env.setClock(at.Add(time.Second))
+		if n := env.runScheduler(); n != 1 {
+			t.Fatalf("sched-%d: the scheduler notified %d articles, want 1", i+1, n)
+		}
+		if got := env.timers.scheduled(); got != before+1 {
+			t.Fatalf("sched-%d: reflect timers = %d, want %d (the debounce restarted once)", i+1, got, before+1)
+		}
+		if reflects, pending := reflectState(env.server); reflects != 0 || !pending {
+			t.Fatalf("after sched-%d: reflects = %d (timer pending %v), want waiting without a reflect", i+1, reflects, pending)
+		}
 	}
 	got := waitReflectDone(t, env.server)
 	if !got.OK || got.Trigger != publishTriggerSchedule {
@@ -685,7 +715,7 @@ func TestScheduledPublishTriggersOneDebouncedReflect(t *testing.T) {
 		}
 	}
 	// 待ち時間を過ぎても、2回目の反映は起きない。
-	time.Sleep(2 * st.debounce)
+	fireReflectTimers(env.server)
 	st.mu.Lock()
 	reflects := st.reflects
 	st.mu.Unlock()
@@ -695,6 +725,7 @@ func TestScheduledPublishTriggersOneDebouncedReflect(t *testing.T) {
 }
 
 func TestScheduledPublishWithoutDestinationDoesNotReflect(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	st := env.server.publishState()
 	env.server.onScheduledPublished([]string{"a", "b"})
@@ -705,36 +736,42 @@ func TestScheduledPublishWithoutDestinationDoesNotReflect(t *testing.T) {
 	}
 }
 
-// newDesktopEnvWith はデスクトップモードのサーバーを、seed で DB を用意してから起動する。
+// newDesktopEnvWith はデスクトップモードのサーバーを、seed で DB を用意してから起動する。予約投稿の自動公開ワーカーは
+// 動かさず、試験が runScheduler で確かめさせる（起動したときの1回目の確認も、試験が runScheduler で行う）。
 func newDesktopEnvWith(t *testing.T, seed func(env *testEnv)) *testEnv {
+	t.Helper()
+	return launchDesktopEnv(t, seed, Config{}, envOptions{noScheduler: true})
+}
+
+// expectOverdueOnStart は、起動したときの1回目の確認（runScheduler）で、アプリを閉じている間に予約時刻を過ぎた記事を
+// 1件だけ知らせ、反映するかを尋ねる記事として数えることを確かめる。
+func expectOverdueOnStart(t *testing.T, env *testEnv) {
+	t.Helper()
+	if n := env.runScheduler(); n != 1 {
+		t.Fatalf("the first check notified %d articles, want 1 (the overdue one)", n)
+	}
+	if n := env.server.publishState().overdueCount(); n != 1 {
+		t.Fatalf("overdue = %d, want 1", n)
+	}
+}
+
+// launchDesktopEnv は newDesktopEnvWith と同じく seed で DB を用意してから、cfg（DB・保存先・Desktop・LogOutput は
+// ここで決める）と opts でデスクトップモードのサーバーを起動する。
+func launchDesktopEnv(t *testing.T, seed func(env *testEnv), cfg Config, opts envOptions) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
 	db, err := database.Connect(filepath.Join(dir, "desktop.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	onCleanup(t, func() { db.Close() })
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
 	env := &testEnv{t: t, db: db, uploadDir: filepath.Join(dir, "uploads"), attachmentDir: filepath.Join(dir, "attachments")}
 	seed(env)
-	s, err := New(Config{DB: db, UploadDir: env.uploadDir, AttachmentDir: env.attachmentDir, Desktop: true,
-		SchedulerInterval: 20 * time.Millisecond, LogOutput: io.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	env.server = s
-	env.srv = httptest.NewServer(s.Handler())
-	t.Cleanup(env.srv.Close)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := s.Shutdown(ctx); err != nil {
-			t.Errorf("Shutdown: %v", err)
-		}
-	})
-	return env
+	cfg.DB, cfg.UploadDir, cfg.AttachmentDir, cfg.Desktop, cfg.LogOutput = db, env.uploadDir, env.attachmentDir, true, io.Discard
+	return serveTestEnv(t, cfg, opts)
 }
 
 // seedOverdueDesktop は、管理者 w（writer0）・フォルダの公開先 out・公開サイトURLと、アプリを閉じている間に予約時刻を
@@ -764,18 +801,15 @@ func seedOverdueDesktop(t *testing.T, env *testEnv, out string) string {
 }
 
 func TestDesktopOverdueScheduledArticlesAskOnce(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "site-export")
 	var overdueID string
 	env := newDesktopEnvWith(t, func(env *testEnv) { overdueID = seedOverdueDesktop(t, env, out) })
-	waitForCond(t, "overdue article published on start", func() bool {
-		return article.IsVisible(env.mustGetArticle(overdueID), time.Now())
-	})
+	expectOverdueOnStart(t, env)
+	if !article.IsVisible(env.mustGetArticle(overdueID), time.Now()) {
+		t.Fatal("overdue article is not published on start")
+	}
 	st := env.server.publishState()
-	waitForCond(t, "overdue article counted", func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return st.overdue == 1
-	})
 
 	c := env.loggedIn(testUser{ID: "w", Username: "writer0"})
 	panel := c.get("/admin/publish/panel")
@@ -797,6 +831,7 @@ func TestDesktopOverdueScheduledArticlesAskOnce(t *testing.T) {
 
 // 公開サイトURLが未設定、またはこのパソコンの中だけのアドレスのままなら、書き出さずに断り、入力欄へ案内する。
 func TestReflectRequiresPublicSiteURL(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "記事", "post-1")
 	c := env.loggedIn(admin)
@@ -829,30 +864,27 @@ func TestReflectRequiresPublicSiteURL(t *testing.T) {
 
 // 尋ねたあと「反映」を押さないうちに別の予約投稿の時刻が来ても、自動では送らない。押して反映できたら、また自動で送る。
 func TestDesktopOverdueBlocksLaterScheduledReflect(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "site-export")
-	var overdueID, laterID string
+	var overdueID string
+	var later time.Time
 	env := newDesktopEnvWith(t, func(env *testEnv) {
 		overdueID = seedOverdueDesktop(t, env, out)
-		later := time.Now().UTC().Add(1500 * time.Millisecond)
-		laterID = seedScheduled(t, env.db, article.Article{AuthorID: "w", Title: "起動したあとの予約", Slug: "after-start",
+		later = time.Now().UTC().Add(time.Hour)
+		seedScheduled(t, env.db, article.Article{AuthorID: "w", Title: "起動したあとの予約", Slug: "after-start",
 			ContentMarkdown: "本文"}, later)
 	})
 	st := env.server.publishState()
-	st.mu.Lock()
-	st.debounce = 20 * time.Millisecond
-	st.mu.Unlock()
-	waitForCond(t, "overdue article counted", func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return st.overdue == 1
-	})
+	expectOverdueOnStart(t, env)
 	c := env.loggedIn(testUser{ID: "w", Username: "writer0"})
 	expectContains(t, c.get("/admin/publish/panel").Body, "予約時刻を過ぎた記事が 1 件あります。サイトに反映しますか？")
 
-	waitForCond(t, "later article published", func() bool {
-		return article.IsVisible(env.mustGetArticle(laterID), time.Now())
-	})
-	time.Sleep(300 * time.Millisecond)
+	// 起動したあとの予約の公開日時を迎えたことにしてワーカーに知らせさせ、待ち時間を過ぎたことにする。
+	env.setClock(later.Add(time.Second))
+	if n := env.runScheduler(); n != 1 {
+		t.Fatalf("the scheduler notified %d articles, want 1 (the later one)", n)
+	}
+	fireReflectTimers(env.server)
 	st.mu.Lock()
 	reflects, pending := st.reflects, st.timer != nil
 	st.mu.Unlock()
@@ -882,6 +914,7 @@ func TestDesktopOverdueBlocksLaterScheduledReflect(t *testing.T) {
 
 // 以前の版の「はじめに」で保存した立場（desktop_intent）にかかわらず、公開先の設定状況に応じた案内を出す。
 func TestDesktopPublishPanelIgnoresStoredIntent(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	if err := upsertSetting(env.db, "desktop_intent", "writer"); err != nil {
@@ -893,6 +926,7 @@ func TestDesktopPublishPanelIgnoresStoredIntent(t *testing.T) {
 }
 
 func TestPublishPanelGuidesAdminWithoutDestination(t *testing.T) {
+	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 	expectSetup := func(title string) {
@@ -941,6 +975,7 @@ func waitForCond(t *testing.T, what string, cond func() bool) {
 
 // 暗号化に対応していない FTP のサーバーには、「暗号化しないで送る」を選ぶまで送らない。選んだら、反映の欄に注意を出し続ける。
 func TestPublishFTPWithoutEncryptionNeedsOptIn(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	publishedArticle(t, env, "記事", "post-1")
 	root := t.TempDir()
@@ -1005,6 +1040,7 @@ func TestPublishFTPWithoutEncryptionNeedsOptIn(t *testing.T) {
 
 // この設定が無かったころに保存した FTP の公開先は、暗号化しないで送らない。
 func TestPublishSavedFTPWithoutOptInFieldStaysEncryptedOnly(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if err := upsertSetting(env.db, publishSettingServer,
 		`{"protocol":"ftp","host":"sv1.example.jp","user":"u","password":"p","root":"/www"}`); err != nil {
@@ -1018,6 +1054,7 @@ func TestPublishSavedFTPWithoutOptInFieldStaysEncryptedOnly(t *testing.T) {
 // 「記事公開時に自動でサイトに反映する」は既定でチェックが入り、公開先と一緒に保存・読み込みできる。欄の無い送信では
 // 保存済みの値を変えず、入力の誤りで表示し直すときは、送った値を残して保存しない。
 func TestPublishAutoReflectSetting(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	checked := regexp.MustCompile(`<input type="checkbox" id="publish-auto-reflect"[^>]*\bchecked\b`)
@@ -1103,7 +1140,7 @@ func TestPublishCDNPurgeSettingsAndTestAPIValidation(t *testing.T) {
 		t.Fatal("invalid CDN settings unexpectedly accepted")
 	}
 	oldPurge := purgeCDNCache
-	t.Cleanup(func() { purgeCDNCache = oldPurge })
+	onCleanup(t, func() { purgeCDNCache = oldPurge })
 	called := false
 	purgeCDNCache = func(_ context.Context, _ *http.Client, token, zone string, files []string) error {
 		called = true
@@ -1134,6 +1171,7 @@ func TestPublishCDNPurgeSettingsAndTestAPIValidation(t *testing.T) {
 }
 
 func TestPublishValidationPreservesInputsAndCDNSettings(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(admin)
 	for key, value := range map[string]string{"cdn_purge_enabled": "true", "cdn_cf_zone_id": "saved-zone", "cdn_cf_api_token": "saved-token"} {
@@ -1184,7 +1222,7 @@ func TestPublishReflectPurgesCDNAfterSuccessfulExport(t *testing.T) {
 		}
 	}
 	oldPurge := purgeCDNCache
-	t.Cleanup(func() { purgeCDNCache = oldPurge })
+	onCleanup(t, func() { purgeCDNCache = oldPurge })
 	called := false
 	purgeCDNCache = func(_ context.Context, _ *http.Client, token, zone string, files []string) error {
 		called = true
@@ -1213,7 +1251,7 @@ func TestPublishReflectSkipsCDNPurgeWhenNothingChanged(t *testing.T) {
 		}
 	}
 	oldPurge := purgeCDNCache
-	t.Cleanup(func() { purgeCDNCache = oldPurge })
+	onCleanup(t, func() { purgeCDNCache = oldPurge })
 	called := 0
 	purgeCDNCache = func(_ context.Context, _ *http.Client, _, _ string, _ []string) error {
 		called++

@@ -34,7 +34,6 @@
     {{else}}
     <p id="manuscript-inbox-empty" class="py-8 text-center text-sm text-neutral-400">{{$.T "manuscripts_no_manuscripts_are_awaiting_review"}}</p>
     {{end}}
-    {{with $d.Schedule.Note}}<p id="manuscript-schedule-note" class="mt-3 text-xs text-neutral-500" data-remote-schedule-note>{{.}}</p>{{end}}
   </section>
 
   {{if $d.Proposals}}
@@ -74,7 +73,7 @@
           {{with .AuthorName}}<p class="mt-1 text-xs text-neutral-500">{{$.T "ai_proposals_by" .}}</p>{{end}}
         </div>
         {{if $d.CanRemotePublish}}
-        <button type="button" data-remote-unschedule="{{.ID}}"{{if .ServerUpdatedAt}} data-server-updated-at="{{.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-reload data-confirm-message="{{.UnscheduleConfirm}}"
+        <button type="button" data-remote-unschedule="{{.ID}}"{{if .ServerUpdatedAt}} data-server-updated-at="{{.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-reload data-confirm="{{.UnscheduleConfirm}}"
                 class="btn btn-secondary btn-sm">{{$.T "remote_unschedule"}}</button>
         {{end}}
       </li>
@@ -130,7 +129,7 @@
       {{if or (not $it.LocalStatus) (eq $it.LocalStatus "draft") (eq $it.LocalStatus "review")}}
       {{if $it.CheckedOutElsewhere}}
       <button type="button" data-remote-inbox-import="{{$it.ID}}" data-force="1"{{if $it.IsDraft}} data-draft{{end}}
-              data-confirm-message="{{if $it.CheckedOutBySelf}}{{$p.T "manuscripts_take_over_the_editing_on"}}{{else}}{{$p.T "manuscripts_take_over_from" $it.CheckedOutBy}}{{end}} {{$p.T "js_takeover_overwrite_warn"}}"
+              data-confirm="{{if $it.CheckedOutBySelf}}{{$p.T "manuscripts_take_over_the_editing_on"}}{{else}}{{$p.T "manuscripts_take_over_from" $it.CheckedOutBy}}{{end}} {{$p.T "js_takeover_overwrite_warn"}}"
               class="btn btn-secondary btn-sm">{{$p.T "manuscripts_take_over"}}</button>
       {{else if not $it.EditURL}}
       <button type="button" data-remote-inbox-import="{{$it.ID}}"{{if $it.IsDraft}} data-draft{{end}} class="btn btn-primary btn-sm">{{if $it.IsDraft}}{{$p.T "js_ms_continue"}}{{else}}{{$p.T "js_import_local"}}{{end}}</button>
@@ -139,11 +138,11 @@
       {{end}}
       {{end}}
       {{if $it.CheckedOutElsewhere}}
-      <button type="button" data-remote-release-checkout="{{$it.ID}}" data-confirm-message="{{$p.T "manuscript_release_confirm"}}"
+      <button type="button" data-remote-release-checkout="{{$it.ID}}" data-confirm="{{$p.T "manuscript_release_confirm"}}"
               class="btn btn-secondary btn-sm">{{$p.T "manuscript_release_checkout"}}</button>
       {{end}}
       {{if and $d.CanRemotePublish (not $it.IsDraft)}}
-      <button type="button" data-remote-inbox-publish="{{$it.ID}}"{{if not $it.ServerUpdatedAt.IsZero}} data-server-updated-at="{{$it.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-confirm-message="{{$p.T "manuscripts_publish_confirm" $it.Title}}"
+      <button type="button" data-remote-inbox-publish="{{$it.ID}}"{{if not $it.ServerUpdatedAt.IsZero}} data-server-updated-at="{{$it.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-confirm="{{$p.T "manuscripts_publish_confirm" $it.Title}}"
               class="btn btn-secondary btn-sm">{{$p.T "js_approve_publish_live"}}</button>
       {{if $d.Schedule.Available}}{{template "remote_schedule_picker" ($p.SchedulePicker $it.ID $it.Title $d.Schedule.Default $d.Schedule.Min true $it.ServerUpdatedAt)}}{{end}}
       {{end}}

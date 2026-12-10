@@ -81,7 +81,11 @@ func (s *Server) loadPublishHealth() *publishHealthStatus {
 
 func (s *Server) checkPublishHealth(ctx context.Context) publishHealthStatus {
 	base := strings.TrimSpace(s.getSetting("base_url", s.getBaseURL()))
-	status := runPublishHealthCheck(ctx, base, nil)
+	status := runPublishHealthCheck(ctx, base, nil, s.publishHealthDialer)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		// 止めた（StopBackground・Shutdown）・要求が切れたため確かめられなかった結果は保存せず、前の結果を残す。
+		return status
+	}
 	status.CheckedAt = time.Now()
 	status.CheckedText = status.CheckedAt.In(jst).Format("2006/01/02 15:04")
 	b, err := json.Marshal(status)
@@ -93,21 +97,25 @@ func (s *Server) checkPublishHealth(ctx context.Context) publishHealthStatus {
 	return status
 }
 
+// runAutoPublishHealth は反映に成功したあとに、公開サイトを自動で確かめる。StopBackground・Shutdown は、確認の終わりを
+// 待つ前に取り消す（healthCtx）。止めたあとは始めない。
 func (s *Server) runAutoPublishHealth() {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	s.bgMu.Lock()
 	if s.shutDown || s.bgStopped {
 		s.bgMu.Unlock()
 		return
 	}
+	parent := s.healthCtx
 	s.publishHealthWG.Add(1)
 	s.bgMu.Unlock()
 	defer s.publishHealthWG.Done()
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
 	s.checkPublishHealth(ctx)
 }
 
-func runPublishHealthCheck(ctx context.Context, base string, client *http.Client) publishHealthStatus {
+// runPublishHealthCheck は公開サイト base を確かめる。client が nil なら、dialer で公開されたアドレスにだけ接続する。
+func runPublishHealthCheck(ctx context.Context, base string, client *http.Client, dialer publicDialer) publishHealthStatus {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	result := publishHealthStatus{State: "error"}
@@ -118,7 +126,7 @@ func runPublishHealthCheck(ctx context.Context, base string, client *http.Client
 		return result
 	}
 	if client == nil {
-		if err := publicHealthTarget(ctx, u); errors.Is(err, errNonPublicTarget) {
+		if _, err := dialer.resolve(ctx, u.Hostname()); errors.Is(err, errNonPublicTarget) {
 			result.Message = "公開サイトのURLは、インターネットから見られるアドレスを設定してください。"
 			result.MessageKey = "publish_health_private_target"
 			return result
@@ -128,7 +136,8 @@ func runPublishHealthCheck(ctx context.Context, base string, client *http.Client
 			return result
 		}
 		// 接続のたびに名前を1回だけ解決し、公開されたアドレスにだけ接続する（DNS リバインディングを防ぐ）。
-		transport := &http.Transport{Proxy: nil, DisableKeepAlives: true, DialContext: publicDialer{timeout: 10 * time.Second}.DialContext}
+		dialer.timeout = 10 * time.Second
+		transport := &http.Transport{Proxy: nil, DisableKeepAlives: true, DialContext: dialer.DialContext}
 		client = &http.Client{Timeout: 10 * time.Second, Transport: transport, CheckRedirect: healthCheckRedirect}
 	}
 	started := time.Now()
@@ -224,14 +233,6 @@ func requestHealthURL(ctx context.Context, client *http.Client, raw string) (*pu
 	_, _ = io.CopyN(io.Discard, resp.Body, 64<<10)
 	tlsState := resp.TLS
 	return &publishHealthResponse{StatusCode: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"), TLS: tlsState, Close: func() { _ = resp.Body.Close() }}, nil
-}
-
-// publicHealthTarget は公開サイトの URL のホストが、インターネットに公開されたアドレスだけに解決されるかを確かめる
-// （接続の前に、私有アドレスなどを publish_health_private_target として案内するため）。判定は接続のときと同じ
-// publicDialer の resolve で、接続のときにも解決したアドレスを確かめ直す（DNS リバインディング対策）。
-func publicHealthTarget(ctx context.Context, u *url.URL) error {
-	_, err := publicDialer{}.resolve(ctx, u.Hostname())
-	return err
 }
 
 func waitPublishHealth(ctx context.Context, wg *sync.WaitGroup) error {

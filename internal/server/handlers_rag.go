@@ -51,20 +51,20 @@ func (s *Server) handleRAGSearch(c echo.Context) error {
 		query = strings.TrimSpace(c.QueryParam("text"))
 	}
 	if query == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "検索語を入力してください")
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("rag_err_query_required"))
 	}
 	limit := rag.DefaultSearchLimit
 	if value := c.QueryParam("limit"); value != "" {
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 1 || n > rag.MaxSearchLimit {
-			return echo.NewHTTPError(http.StatusBadRequest, "検索件数が正しくありません")
+			return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("rag_err_limit_invalid"))
 		}
 		limit = n
 	}
 	results, err := ragService.Search(c.Request().Context(), query, limit, 0)
 	if err != nil {
 		c.Logger().Warnf("rag: search: %v", err)
-		return echo.NewHTTPError(http.StatusBadGateway, "類似記事を検索できませんでした")
+		return echo.NewHTTPError(http.StatusBadGateway, newLocalizedError("rag_err_search_failed"))
 	}
 	return c.JSON(http.StatusOK, map[string]any{"configured": true, "results": results})
 }

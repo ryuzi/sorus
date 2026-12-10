@@ -81,6 +81,7 @@ func expectNoSecrets(t *testing.T, what, body string, secrets ...string) {
 // 公開サーバーの閲覧制限を、管理者のトークンで有効化・変更・無効化できる。公開サイト（ページ・フィード・画像）は
 // 閲覧用の資格情報が無ければ 401、同期 API はトークンだけで使い続けられる。
 func TestSyncSiteAccessLifecycle(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyTLSEnv(t, nil)
 	remote.insertPublished("sa-1", "限定公開の記事", "limited-article")
 	remote.writeUpload("0123456789abcdef0123456789abcdef-original.webp", "image")
@@ -181,6 +182,7 @@ func expectOK(t *testing.T, res *response) *response {
 
 // 閲覧制限の確認・変更は管理者のトークンだけ。権限が無ければ何も返さず、何も変えない。
 func TestSyncSiteAccessPermissions(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyTLSEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	on := decodeResponse[SyncSiteAccessResponse](t, expectOK(t, remote.setSiteAccess(owner,
@@ -206,6 +208,7 @@ func TestSyncSiteAccessPermissions(t *testing.T) {
 
 // 入力は「サイト設定」と同じ規則で検査し、誤りがあれば何も変えない。
 func TestSyncSiteAccessValidation(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyTLSEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	expectSiteAccessCode(t, remote.siteAccessHTTP(owner, SyncRequest{Action: SyncActionSetSiteAccess}), http.StatusBadRequest, siteAccessCodeMissing)
@@ -236,6 +239,7 @@ func TestSyncSiteAccessValidation(t *testing.T) {
 // 閲覧用のパスワードは TLS で直接届いた要求でだけ受け取る。クライアントが付けた X-Forwarded-Proto は信頼しない
 // （転送ヘッダー・Host の偽装は TestReproSiteAccessIgnoresSpoofedHTTPS）。
 func TestSyncSiteAccessRequiresHTTPS(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	body, _ := json.Marshal(SyncRequest{Action: SyncActionSetSiteAccess, SiteAccess: &SyncSiteAccessUpdate{
@@ -243,6 +247,7 @@ func TestSyncSiteAccessRequiresHTTPS(t *testing.T) {
 	send := func(target, proto string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, target+remote.server.cfg.SyncAPIPath, bytes.NewReader(body))
 		req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+		setSyncAppVersion(req.Header)
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		if proto != "" {
 			req.Header.Set(echo.HeaderXForwardedProto, proto)
@@ -266,6 +271,7 @@ func TestSyncSiteAccessRequiresHTTPS(t *testing.T) {
 // 複数の PC が同じ版から変更すると、先に保存した方だけが通り、後の方は 409 で何も変えない。同時に送っても、
 // 通るのは1つだけで、DB とメモリの設定は一致する。
 func TestSyncSiteAccessConflict(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyTLSEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	pcA, pcB := remote.getSiteAccess(owner), remote.getSiteAccess(owner)
@@ -293,6 +299,7 @@ func TestSyncSiteAccessConflict(t *testing.T) {
 			// https の URL の要求は TLS で直接届いた要求として扱われる。
 			req := httptest.NewRequest(http.MethodPost, "https://media.example.jp"+remote.server.cfg.SyncAPIPath, bytes.NewReader(body(i)))
 			req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+			setSyncAppVersion(req.Header)
 			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 			rec := httptest.NewRecorder()
 			remote.server.Handler().ServeHTTP(rec, req)
@@ -325,6 +332,7 @@ func TestSyncSiteAccessConflict(t *testing.T) {
 
 // 公開サーバーを再起動しても、保存した閲覧制限で公開サイトを守り続ける。
 func TestSyncSiteAccessPersistsAcrossRestart(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyTLSEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	on := decodeResponse[SyncSiteAccessResponse](t, expectOK(t, remote.setSiteAccess(owner,
@@ -335,7 +343,7 @@ func TestSyncSiteAccessPersistsAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	t.Cleanup(func() {
+	onCleanup(t, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = restarted.Shutdown(ctx)
@@ -356,6 +364,7 @@ func TestSyncSiteAccessPersistsAcrossRestart(t *testing.T) {
 	b, _ := json.Marshal(SyncRequest{Action: SyncActionGetSiteAccess})
 	req = httptest.NewRequest(http.MethodPost, remote.server.cfg.SyncAPIPath, bytes.NewReader(b))
 	req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+	setSyncAppVersion(req.Header)
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := serve(req)
 	expectSyncStatus(t, rec, http.StatusOK)
@@ -366,6 +375,7 @@ func TestSyncSiteAccessPersistsAcrossRestart(t *testing.T) {
 
 // サイト基本設定の反映（sync_settings）は、閲覧制限の項目を送っても公開サーバーの閲覧制限を変えない。
 func TestSyncSettingsDoesNotChangeSiteAccess(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyTLSEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	on := decodeResponse[SyncSiteAccessResponse](t, expectOK(t, remote.setSiteAccess(owner,
@@ -396,6 +406,7 @@ func TestSyncSettingsDoesNotChangeSiteAccess(t *testing.T) {
 // 閲覧制限を有効にした公開サーバーでも、PC は校閲待ちの記事の画像を同期 API のトークンで取得できる（取り込みのため）。
 // 認めるのは編集者以上の有効なトークンで、画像（/uploads/）の GET・HEAD だけ。
 func TestSyncTokenReadsUploadsUnderSiteAccess(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyTLSEnv(t, nil)
 	const name = "0123456789abcdef0123456789abcdef-640.webp"
 	remote.writeUpload(name, "image")
@@ -445,6 +456,7 @@ func TestSyncTokenReadsUploadsUnderSiteAccess(t *testing.T) {
 // 同期 API を持つ通常モードのサーバーでは、「サイト設定」の保存と set_site_access が同じ版で食い違いを防ぐ。
 // パスワード欄が空の保存は、同期 API で変わったパスワードを古い値で上書きしない。
 func TestGeneralSettingsSaveSharesSiteAccessRevision(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnvTLS(t)
 	owner := env.token("owner", auth.RoleAdmin)
 	adm := env.loggedIn(admin)
@@ -483,6 +495,7 @@ func TestGeneralSettingsSaveSharesSiteAccessRevision(t *testing.T) {
 // 表示し直した画面は最新の閲覧制限と版を出し、ほかの入力は残す。そこから保存し直せば通る。閲覧制限の内容が今の設定と
 // 同じなら、版が古くても上書きにならないため、ほかの設定の保存を妨げない。
 func TestGeneralSettingsStaleSiteAccessConflict(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnvTLS(t)
 	owner := env.token("owner", auth.RoleAdmin)
 	adm := env.loggedIn(admin)
@@ -592,6 +605,7 @@ func checkResults(v remoteSiteAccessView) []string {
 // PC の管理者は、「サイト運用」の画面で公開サーバーの閲覧制限の状態を見て、有効化・変更・無効化できる。保存した後は公開サイトを外から開き、
 // パスワードを求められることを確かめた結果を見せる。PC 自身の閲覧制限は変わらない。
 func TestRemoteSiteAccessFlow(t *testing.T) {
+	t.Parallel()
 	env, adm := newRemoteSiteAccessEnv(t)
 	anonRemote := env.remote.newClient()
 
@@ -599,7 +613,7 @@ func TestRemoteSiteAccessFlow(t *testing.T) {
 	expectStatus(t, page, http.StatusOK)
 	expectContains(t, page.Body, "data-remote-site-access", "公開サーバーの閲覧制限（Basic 認証）", `src="/static/js/remote_site_access.js?v=`,
 		`for="remote_access_user"`, `for="remote_access_pass"`, `type="password" autocomplete="new-password"`,
-		"この SORUS の「サイト設定」の閲覧制限とは別の、独立した設定です", "CDN のキャッシュを削除（パージ）")
+		"この SORUS の「基本設定」の閲覧制限とは別の、独立した設定です", "CDN のキャッシュを削除（パージ）")
 	expectNotContains(t, page.Body, "onpaste", "readonly id=\"remote_access_pass\"")
 	// 閲覧制限は「サイト運用」へ移し、「公開サーバー」（接続・参加・招待）の画面には出さない（SPEC §2-6）。
 	expectNotContains(t, adm.get("/admin/settings/remote").Body, "data-remote-site-access", "js/remote_site_access.js")
@@ -681,6 +695,7 @@ func TestRemoteSiteAccessFlow(t *testing.T) {
 
 // 閲覧制限の画面と API は、ローカルの管理者が管理者のトークンで接続しているときだけ使える。
 func TestRemoteSiteAccessPermissions(t *testing.T) {
+	t.Parallel()
 	env, adm := newRemoteSiteAccessEnv(t)
 	for _, u := range []testUser{studentA, chief} {
 		c := env.local.loggedIn(u)
@@ -712,6 +727,7 @@ func TestRemoteSiteAccessPermissions(t *testing.T) {
 
 // 別々の PC が同じ状態から変更すると、後から保存した PC には 409 と最新の状態を返し、公開サーバーは先の変更のまま。
 func TestRemoteSiteAccessConflictBetweenPCs(t *testing.T) {
+	t.Parallel()
 	env, pcA := newRemoteSiteAccessEnv(t)
 	other := &remoteEnv{local: newTestEnv(t), remote: env.remote}
 	other.configure("owner-2", auth.RoleAdmin)
@@ -789,7 +805,7 @@ func startFakeRemote(t *testing.T, handle func(req SyncRequest) (int, string), u
 	} else {
 		f.srv.Start()
 	}
-	t.Cleanup(f.srv.Close)
+	onCleanup(t, f.srv.Close)
 	return f
 }
 
@@ -834,6 +850,7 @@ func fakeStateThen(status int, body string) func(SyncRequest) (int, string) {
 // 公開サーバーが 200 で壊れた JSON を返したときも、閲覧制限の確認は（メンテナンス表示と同じく）英語の画面では英語の
 // 「応答を読み取れませんでした」を出す。通信が返した生の文は出さない。
 func TestRemoteSiteAccessBrokenJSONMessageIsTranslated(t *testing.T) {
+	t.Parallel()
 	local := newTestEnv(t)
 	adm := local.loggedIn(admin)
 	expectStatus(t, adm.get("/admin/set-lang?lang=en"), http.StatusSeeOther)
@@ -853,6 +870,7 @@ func TestRemoteSiteAccessBrokenJSONMessageIsTranslated(t *testing.T) {
 // 変更を送った後に失敗したときは、反映されたかどうか分からないと伝える。PC は変更を送る前に状態を確かめ、そこで
 // 失敗したときは変更を送っていない（何も変わっていない）と伝える。
 func TestRemoteSiteAccessUnknownIsNeverProtected(t *testing.T) {
+	t.Parallel()
 	local := newTestEnv(t)
 	adm := local.loggedIn(admin)
 	expectUnknown := func(what string, res *response, wantMsg string) siteAccessReply {
@@ -898,7 +916,7 @@ func TestRemoteSiteAccessUnknownIsNeverProtected(t *testing.T) {
 	}
 
 	// 200 でも閲覧制限の応答でない（別のサーバー・壊れた応答）。
-	for _, body := range []string{`{"action":"server_info","schedule":true}`, `<html>ok</html>`, `{}`} {
+	for _, body := range []string{`{"action":"fetch_pending","articles":[]}`, `<html>ok</html>`, `{}`} {
 		weird := newFakeRemote(t, func(SyncRequest) (int, string) { return http.StatusOK, body })
 		configureFake(t, local, weird)
 		expectUnknown("unreadable get "+body, adm.getJSON("/admin/remote/site-access", nil), "読み取れませんでした")
@@ -957,12 +975,13 @@ func TestRemoteSiteAccessUnknownIsNeverProtected(t *testing.T) {
 // CDN を通したサイトの URL（公開サーバーの BaseURL）も外から確かめ、キャッシュからパスワードなしで見えるなら
 // 保護の完了と言わずに警告する。
 func TestRemoteSiteAccessDetectsCachedCopies(t *testing.T) {
+	t.Parallel()
 	env, adm := newRemoteSiteAccessEnv(t)
 	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_, _ = io.WriteString(w, "cached page")
 	}))
-	t.Cleanup(cdn.Close)
+	onCleanup(t, cdn.Close)
 	if _, err := env.remote.db.Exec(`INSERT INTO settings (key, value) VALUES ('base_url', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, cdn.URL); err != nil {
 		t.Fatal(err)
 	}
@@ -994,6 +1013,7 @@ func TestRemoteSiteAccessDetectsCachedCopies(t *testing.T) {
 // 閲覧用のパスワードは暗号化されない接続の公開サーバーには送らない。この PC 内の http://127.0.0.1 も同じ。画面は状態を
 // 表示したうえで、変更できない理由を出し、保存のフォームを使えなくする（can_save が false）。
 func TestRemoteSiteAccessRequiresHTTPS(t *testing.T) {
+	t.Parallel()
 	local := newTestEnv(t)
 	adm := local.loggedIn(admin)
 	f := newFakeRemote(t, func(SyncRequest) (int, string) { return http.StatusOK, `{}` })
@@ -1040,6 +1060,7 @@ func TestRemoteSiteAccessRequiresHTTPS(t *testing.T) {
 
 // PC の入力の誤りは公開サーバーに送る前に断り、公開サーバーが断った入力の誤りは表示言語の文言で返す。
 func TestRemoteSiteAccessValidation(t *testing.T) {
+	t.Parallel()
 	env, adm := newRemoteSiteAccessEnv(t)
 	st := decodeSiteAccessReply(t, expectOK(t, adm.getJSON("/admin/remote/site-access", nil)))
 	for _, tc := range []struct {
@@ -1077,7 +1098,7 @@ func TestRemoteSiteAccessDoesNotLeakSecrets(t *testing.T) {
 		s.echo.Logger.SetLevel(glog.DEBUG)
 	}
 	log.SetOutput(logs)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	onCleanup(t, func() { log.SetOutput(os.Stderr) })
 
 	st := decodeSiteAccessReply(t, expectOK(t, adm.getJSON("/admin/remote/site-access", nil)))
 	var bodies []string
@@ -1130,6 +1151,7 @@ func TestRemoteSiteAccessDoesNotLeakSecrets(t *testing.T) {
 // 「公開サーバーへ反映する」（サイト基本設定の反映）は、PC の閲覧制限を公開サーバーに送らず、公開サーバーの閲覧制限を
 // 変えない。
 func TestRemoteSettingsPushKeepsSiteAccess(t *testing.T) {
+	t.Parallel()
 	env, adm := newRemoteSiteAccessEnv(t)
 	enableBasicAuth(t, adm, "local-only", "local-pass-123")
 	expectOK(t, adm.postJSON("/admin/remote/settings/push", nil, nil))
@@ -1157,6 +1179,7 @@ func TestRemoteSettingsPushKeepsSiteAccess(t *testing.T) {
 
 // 公開サーバーが閲覧制限を有効にしていても、PC は校閲待ちの記事を画像ごと取り込める（トークンで画像を取得する）。
 func TestRemoteImportUnderSiteAccess(t *testing.T) {
+	t.Parallel()
 	env, _ := newRemoteSiteAccessEnv(t)
 	images := localImages(t, 320, 200)
 	for _, img := range images {

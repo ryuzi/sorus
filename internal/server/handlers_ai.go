@@ -42,11 +42,11 @@ type aiResponse struct {
 func (s *Server) requestedAIProvider(c echo.Context) (ai.Provider, error) {
 	p, err := s.aiProviderFor(c.FormValue("provider"))
 	if errors.Is(err, errUnknownAIProvider) {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		return nil, echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("ai_err_unknown_provider"))
 	}
 	if err != nil {
 		c.Logger().Warnf("ai: build requested provider: %v", err)
-		return nil, echo.NewHTTPError(http.StatusBadGateway, "AIの設定を読み込めませんでした。管理者に「設定」→「AI」を確認してもらってください")
+		return nil, echo.NewHTTPError(http.StatusBadGateway, newLocalizedError("ai_err_settings_unreadable"))
 	}
 	return p, nil
 }
@@ -68,7 +68,7 @@ func (s *Server) handleAIDraft(c echo.Context) error {
 	notes := strings.TrimSpace(normalizeNewlines(c.FormValue("notes")))
 	extraContext := strings.TrimSpace(normalizeNewlines(c.FormValue("context")))
 	if topic == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "テーマを入力してください")
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("ai_err_topic_required"))
 	}
 	combinedNotes := notes
 	if extraContext != "" {
@@ -79,7 +79,7 @@ func (s *Server) handleAIDraft(c echo.Context) error {
 		}
 	}
 	if utf8.RuneCountInString(topic)+utf8.RuneCountInString(combinedNotes) > maxAITextRunes {
-		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "テーマと対話メモが長すぎます（合計2万字まで）")
+		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, newLocalizedError("ai_err_draft_input_too_long"))
 	}
 	draft, err := generator.GenerateDraft(c.Request().Context(), topic, combinedNotes)
 	if err != nil {
@@ -134,7 +134,7 @@ func (s *Server) handleAI(c echo.Context, run func(ctx context.Context, p ai.Pro
 	}
 	text := normalizeNewlines(c.FormValue("text"))
 	if strings.TrimSpace(text) == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "本文を入力してから実行してください")
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("ai_err_body_required"))
 	}
 	if utf8.RuneCountInString(text) > maxAITextRunes {
 		return echo.NewHTTPError(http.StatusRequestEntityTooLarge,
@@ -159,34 +159,31 @@ func aiSetupGuideFor(p ai.Provider) string {
 	return ai.NewDummy("").SetupGuide()
 }
 
-// aiAuthErrorMessage は API キーが無効・未認可のときに画面に出す文。Google が 400 で返す API_KEY_INVALID・
-// FAILED_PRECONDITION などもここに含める（ai.IsAuthError）。
-const aiAuthErrorMessage = "AIのAPIキーが無効または未認可です。管理者に「設定」→「AI」でAPIキーとモデルを確認してもらってください"
-
-// aiErrorStatus は AI の呼び出しの失敗を、応答の HTTP ステータスと書き手に分かる文言にする。API の生のエラー
-// （Google のメッセージなど）は含めない。呼び出し側がログにだけ残す。
-func aiErrorStatus(err error) (int, string) {
+// aiErrorStatus は AI の呼び出しの失敗を、応答の HTTP ステータスと書き手に分かる文言（辞書のキー）にする。API の生のエラー
+// （Google のメッセージなど）は含めない。呼び出し側がログにだけ残す。API キーが無効・未認可のとき（ai.IsAuthError）は、
+// Google が 400 で返す API_KEY_INVALID・FAILED_PRECONDITION なども含めて ai_err_auth にする。
+func aiErrorStatus(err error) (int, *localizedError) {
 	var apiErr *ai.APIError
 	switch {
 	case errors.Is(err, context.Canceled):
 		// ブラウザが閉じられた等。応答は誰にも届かない。
-		return http.StatusServiceUnavailable, "リクエストが中断されました"
+		return http.StatusServiceUnavailable, newLocalizedError("ai_err_canceled")
 	case errors.Is(err, context.DeadlineExceeded) || isTimeout(err):
-		return http.StatusGatewayTimeout, "AIの応答に時間がかかりすぎました。本文を短くするか、時間をおいて再試行してください"
+		return http.StatusGatewayTimeout, newLocalizedError("ai_err_timeout")
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusTooManyRequests:
-		return http.StatusServiceUnavailable, "AIの利用上限に達しました。しばらく時間をおいてから再試行してください"
+		return http.StatusServiceUnavailable, newLocalizedError("ai_err_rate_limited")
 	case ai.IsAuthError(err):
-		return http.StatusBadGateway, aiAuthErrorMessage
+		return http.StatusBadGateway, newLocalizedError("ai_err_auth")
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound:
-		return http.StatusBadGateway, "指定したAIのモデルが見つかりませんでした。管理者に「設定」→「AI」でモデル名を確認してもらってください"
+		return http.StatusBadGateway, newLocalizedError("ai_err_model_not_found")
 	case errors.Is(err, ai.ErrEmptyResponse):
-		return http.StatusBadGateway, "AIから有効な応答がありませんでした。もう一度お試しください"
+		return http.StatusBadGateway, newLocalizedError("ai_err_empty_response")
 	case errors.Is(err, ai.ErrTruncated):
-		return http.StatusBadGateway, "AIの応答が途中で切れたため、保存していません。記事を短く分けてもう一度試してください"
+		return http.StatusBadGateway, newLocalizedError("ai_err_truncated")
 	case errors.Is(err, ai.ErrProtectedContentMissing):
-		return http.StatusBadGateway, "翻訳でコードや画像の一部が失われたため、保存していません。もう一度試してください"
+		return http.StatusBadGateway, newLocalizedError("ai_err_protected_missing")
 	}
-	return http.StatusBadGateway, "AIの応答を取得できませんでした。時間をおいて再試行してください"
+	return http.StatusBadGateway, newLocalizedError("ai_err_failed")
 }
 
 // aiError は AI の呼び出しの失敗を、書き手に分かる文言の HTTP エラーにする。詳細（API の生のエラー）は

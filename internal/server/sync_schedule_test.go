@@ -22,8 +22,8 @@ import (
 )
 
 // 公開サーバー連携での予約公開の試験。公開サーバー側は同期 API の
-// schedule_article・unschedule_article・server_info と fetch_pending の予約中の記事、ローカル CMS 側は
-// 予約の選択肢・予約中の記事の表示・取り消しと、予約を知らない古い公開サーバーでの振る舞いを確かめる。
+// schedule_article・unschedule_article と fetch_pending の予約中の記事、ローカル CMS 側は
+// 予約の選択肢・予約中の記事の表示・取り消しと、公開サーバーが予約を断ったときの振る舞いを確かめる。
 
 func scheduleRequest(id string, at time.Time) SyncRequest {
 	return SyncRequest{Action: SyncActionScheduleArticle, ArticleID: id, PublishAt: &at}
@@ -48,9 +48,9 @@ func syncSearchCount(t *testing.T, env *syncEnv, q string) string {
 // 予約した記事は、公開専用モードの公開サーバーで、公開日時まで読者向けのどこ（記事・トップ・一覧・RSS・サイトマップ・
 // 検索）にも出ず、公開日時を過ぎると記事を保存し直さなくても出る。公開サーバーで時刻のために動く処理は無い。
 func TestSyncAPIScheduleArticleIsShownFromPublishTime(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnvWith(t, Config{PublicOnly: true, SyncAPIPath: newSecretSyncAPIPath(t), BaseURL: testBaseURL + "/"}, nil)
-	// 予約の受け付けと読者向けのページは差し替えた時計で、検索は実際の時刻で絞る。検索でも公開日時の
-	// 前後を確かめられるよう、実際の時刻の数秒後を公開日時にし、時計はその1時間前にしておく。
+	// 予約の受け付け・読者向けのページ・検索は、どれもサーバーの時計で絞る。時計を公開日時の前後に動かして確かめる。
 	publishAt := time.Now().UTC().Add(4 * time.Second).Truncate(time.Second)
 	env.setClock(publishAt.Add(-time.Hour))
 
@@ -72,6 +72,7 @@ func TestSyncAPIScheduleArticleIsShownFromPublishTime(t *testing.T) {
 	}
 	env.expectNoStoredScheduled("schedule_article")
 
+	// 索引は予約のときに作ったまま、公開日時を迎えても作り直さない（検索は時計で絞る）。
 	shown := func() map[string]bool {
 		t.Helper()
 		got := map[string]bool{}
@@ -80,15 +81,10 @@ func TestSyncAPIScheduleArticleIsShownFromPublishTime(t *testing.T) {
 		got["list"] = strings.Contains(env.get(articlesListPath).Body.String(), "文化祭の模擬店レポート")
 		got["rss"] = strings.Contains(env.get("/feed.xml").Body.String(), "文化祭の模擬店レポート")
 		got["sitemap"] = strings.Contains(env.get("/sitemap.xml").Body.String(), testBaseURL+"/articles/festival-report")
+		got["search"] = syncSearchCount(t, env, "焼きそば") == "1"
 		return got
 	}
 
-	if n := syncSearchCount(t, env, "焼きそば"); n != "0" {
-		t.Errorf("before publish time: search hits = %s", n)
-	}
-	if !time.Now().Before(publishAt) {
-		t.Fatal("the search before the publish time ran after it; the check is not valid")
-	}
 	for _, at := range []time.Time{publishAt.Add(-time.Hour), publishAt.Add(-time.Second)} {
 		env.setClock(at)
 		for name, ok := range shown() {
@@ -105,18 +101,8 @@ func TestSyncAPIScheduleArticleIsShownFromPublishTime(t *testing.T) {
 			t.Errorf("after publish time: not shown in %s", name)
 		}
 	}
-	if len(got) != 5 {
+	if len(got) != 6 {
 		t.Errorf("checked %d readers: %v", len(got), got)
-	}
-	// 検索は実際の時刻で絞るため、公開日時を過ぎるのを待つ。索引は予約のときに作ったまま、作り直さない。
-	// 負荷の高い環境では索引への反映（server.reindex の再試行）が遅れることがあるため、期限つきで待つ。
-	time.Sleep(time.Until(publishAt) + 100*time.Millisecond)
-	n := syncSearchCount(t, env, "焼きそば")
-	for deadline := time.Now().Add(10 * time.Second); n != "1" && time.Now().Before(deadline); n = syncSearchCount(t, env, "焼きそば") {
-		time.Sleep(200 * time.Millisecond)
-	}
-	if n != "1" {
-		t.Errorf("after publish time: search hits = %s, want 1", n)
 	}
 	// 公開日時を迎えても記事は保存し直さない（状態・更新日時はそのまま）。
 	if a := env.mustGetArticle(id); a.Status != article.StatusPublished || !a.UpdatedAt.Equal(stored.UpdatedAt) {
@@ -127,6 +113,7 @@ func TestSyncAPIScheduleArticleIsShownFromPublishTime(t *testing.T) {
 // 予約できるのは公開と同じ立場（editor・admin）で、校閲待ちの記事だけ。読者に見えている記事や一度公開した記事は
 // 見えなくなる事故を防ぐため 422、今から1分以上先でない日時も 422 で断り、断ったときは記事を変えない。
 func TestSyncAPIScheduleArticlePreconditions(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	now := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC)
 	env.setClock(now)
@@ -217,6 +204,7 @@ func sameTimePtr(a, b *time.Time) bool {
 // unschedule_article は予約中の記事だけを校閲待ちに戻し、公開日時を消す。戻した記事は fetch_pending の校閲待ちに戻り、
 // もう一度予約できる。公開日時を過ぎて読者に見えた記事や、予約中でない記事は 409 で断る。
 func TestSyncAPIUnscheduleArticle(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	now := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC)
 	env.setClock(now)
@@ -272,6 +260,7 @@ func TestSyncAPIUnscheduleArticle(t *testing.T) {
 // fetch_pending は予約中の記事を、校閲待ち（articles）とは別の scheduled に公開日時つきで返す。予約を知らない古い
 // ローカル CMS は、今までの形のまま校閲待ちだけを読み、予約中の記事を校閲待ちとして扱わない。
 func TestSyncAPIFetchPendingScheduled(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	now := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC)
 	env.setClock(now)
@@ -340,23 +329,10 @@ func TestSyncAPIFetchPendingScheduled(t *testing.T) {
 	})
 }
 
-// server_info は、有効なトークンならどのロールにも、予約に対応していることを返す。トークンが無ければ 401。
-func TestSyncAPIServerInfo(t *testing.T) {
-	env := newSyncEnv(t)
-	for _, role := range []auth.Role{auth.RoleWriter, auth.RoleEditor, auth.RoleAdmin} {
-		rec := env.call(env.token("someone", role), SyncRequest{Action: SyncActionServerInfo})
-		expectSyncStatus(t, rec, http.StatusOK)
-		if res := decodeSync[SyncServerInfoResponse](t, rec); res.Action != SyncActionServerInfo || !res.Schedule {
-			t.Errorf("%s: server_info = %+v", role, res)
-		}
-	}
-	body, _ := json.Marshal(SyncRequest{Action: SyncActionServerInfo})
-	expectSyncStatus(t, env.callRaw("", "application/json", body), http.StatusUnauthorized)
-}
-
 // --- ローカル CMS（デスクトップ） ---
 
 func TestScheduleTimeText(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 1, 10, 0, 0, 0, jst)
 	for _, tc := range []struct {
 		at   time.Time
@@ -396,6 +372,7 @@ func TestScheduleTimeText(t *testing.T) {
 // 公開サーバーの予約は、記事の予約と同じくサイトのタイムゾーン（Config.Location）で選び、表示する。日本時間に固定すると、
 // 日本以外のタイムゾーンのサイトでは、入力欄の見出し・初期値と、実際に予約される日時が食い違う。
 func TestRemoteScheduleFollowsSiteTimeZone(t *testing.T) {
+	t.Parallel()
 	est := time.FixedZone("EST", -5*60*60)
 	env := &remoteEnv{local: newTestEnvWith(t, Config{Location: est}, nil), remote: newSyncEnv(t)}
 	now := time.Date(2026, 11, 1, 10, 0, 0, 0, est)
@@ -450,6 +427,7 @@ type remotePendingList struct {
 // （既定は日本時間）で選んだ日時を UTC にして予約する。予約中の記事は「予約: 11月3日 9:00」と「予約を取り消す」つきで並び、取り消すと校閲待ちに戻る。
 // 予約と取り消しは CSRF トークンの無い要求を断る。
 func TestRemoteScheduleFromDesktop(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	now := time.Date(2026, 11, 1, 10, 0, 0, 0, jst)
 	env.local.setClock(now)
@@ -529,7 +507,7 @@ func TestRemoteScheduleFromDesktop(t *testing.T) {
 	inbox = editor.get("/admin/manuscripts")
 	expectStatus(t, inbox, http.StatusOK)
 	expectContains(t, inbox.Body, "公開サーバーで予約中の記事", "予約: 11月3日 9:00", "合唱部の冬の演奏会", "予約を取り消す",
-		`data-remote-unschedule="`+id+`"`, `data-confirm-message="「合唱部の冬の演奏会」の予約を取り消し、校閲待ちに戻します。よろしいですか？"`)
+		`data-remote-unschedule="`+id+`"`, `data-confirm="「合唱部の冬の演奏会」の予約を取り消し、校閲待ちに戻します。よろしいですか？"`)
 
 	unschedule := "/admin/remote/scheduled/" + id + "/unschedule"
 	t.Run("unschedule requires csrf", func(t *testing.T) {
@@ -575,6 +553,7 @@ func TestRemoteScheduleFromDesktop(t *testing.T) {
 // 一覧の部品（ダッシュボードと「公開サーバー」の画面）は、「承認して本番公開」の横に「日時を決めて予約」の入力欄と、
 // 予約中の記事の一覧を置く。ブラウザのスクリプトは予約・取り消しの API を CSRF トークン付きで呼ぶ。
 func TestRemoteSchedulePartials(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	var buf bytes.Buffer
 	if err := env.server.echo.Renderer.Render(&buf, "remote_pending_panel", page{Translator: i18n.Translator{Lang: "ja"}}, nil); err != nil {
@@ -582,7 +561,9 @@ func TestRemoteSchedulePartials(t *testing.T) {
 	}
 	expectContains(t, buf.String(), "公開サーバーで公開する", "日時を決めて予約", `type="datetime-local"`, `name="publish_at"`,
 		"data-remote-schedule-template", `id="remote-sync-modal-schedule"`, "data-remote-scheduled-list", "公開サーバーで予約中の記事",
-		`data-unschedule-label="予約を取り消す"`, "data-remote-schedule-note")
+		`data-unschedule-label="予約を取り消す"`)
+	// 予約の説明の差し込み先（data-remote-schedule-note）は、どのスクリプトも使わないため置かない。
+	expectNotContains(t, buf.String(), "data-remote-schedule-note")
 
 	buf.Reset()
 	if err := env.server.echo.Renderer.Render(&buf, "remote_pending_panel", page{Translator: i18n.Translator{Lang: "en"}}, nil); err != nil {
@@ -597,17 +578,17 @@ func TestRemoteSchedulePartials(t *testing.T) {
 	expectContains(t, env.newClient().get("/static/js/sorus_common.js").Body, "X-CSRF-Token")
 }
 
-// oldSyncServer は server_info・schedule_article・unschedule_article の要求を 400 で断る公開サーバーを模す。
+// refusingScheduleServer は schedule_article・unschedule_article の要求を 400 で断る公開サーバーを模す。
 // 同期 API へのそのほかの要求は本物の公開サーバー（remote）に中継する。届いた action を記録する。
-type oldSyncServer struct {
+type refusingScheduleServer struct {
 	srv     *httptest.Server
 	mu      sync.Mutex
 	actions []string
 }
 
-func newOldSyncServer(t *testing.T, remote *syncEnv) *oldSyncServer {
+func newRefusingScheduleServer(t *testing.T, remote *syncEnv) *refusingScheduleServer {
 	t.Helper()
-	o := &oldSyncServer{}
+	o := &refusingScheduleServer{}
 	o.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -623,7 +604,7 @@ func newOldSyncServer(t *testing.T, remote *syncEnv) *oldSyncServer {
 		o.mu.Unlock()
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		switch req.Action {
-		case SyncActionServerInfo, SyncActionScheduleArticle, SyncActionUnscheduleArticle:
+		case SyncActionScheduleArticle, SyncActionUnscheduleArticle:
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			fmt.Fprintf(w, `{"message":%q}`, fmt.Sprintf("未対応の action です: %q", req.Action))
@@ -631,25 +612,26 @@ func newOldSyncServer(t *testing.T, remote *syncEnv) *oldSyncServer {
 			remote.server.Handler().ServeHTTP(w, r)
 		}
 	}))
-	t.Cleanup(o.srv.Close)
+	onCleanup(t, o.srv.Close)
 	return o
 }
 
-func (o *oldSyncServer) called(action string) bool {
+func (o *refusingScheduleServer) called(action string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return slices.Contains(o.actions, action)
 }
 
-// 予約の確認（server_info）を断る公開サーバーでは、予約の選択肢を出さない。直接予約しようとしても
-// 通常のエラーとして止め、即時公開（publish_article）には切り替えない。
-func TestRemoteScheduleAgainstOldServer(t *testing.T) {
+// 予約に対応しているかは問い合わせず、公開の権限がある招待なら予約の選択肢を出す。公開サーバーが予約・予約の取り消しを
+// 断ったときは通常のエラーとして止め、即時公開（publish_article）には切り替えない。
+func TestRemoteScheduleRefusedByServer(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	now := time.Date(2026, 11, 1, 10, 0, 0, 0, jst)
 	env.local.setClock(now)
 	env.remote.setClock(now)
-	old := newOldSyncServer(t, env.remote)
-	cfg := remoteConfig{URL: old.srv.URL, SyncPath: env.remote.server.cfg.SyncAPIPath, Token: env.remote.token("sato", auth.RoleEditor)}
+	refusing := newRefusingScheduleServer(t, env.remote)
+	cfg := remoteConfig{URL: refusing.srv.URL, SyncPath: env.remote.server.cfg.SyncAPIPath, Token: env.remote.token("sato", auth.RoleEditor)}
 	if err := env.local.server.saveRemoteConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -661,53 +643,35 @@ func TestRemoteScheduleAgainstOldServer(t *testing.T) {
 
 	var list remotePendingList
 	expectStatus(t, editor.getJSON("/admin/remote/pending", &list), http.StatusOK)
-	if list.Schedule != (remoteScheduleView{}) || len(list.Scheduled) != 0 || list.Count != 1 {
-		t.Errorf("pending from a refusing server = %+v", list)
+	if want := (remoteScheduleView{Available: true, Default: "2026-11-01T11:00", Min: "2026-11-01T10:01"}); list.Schedule != want || list.Count != 1 {
+		t.Errorf("pending = %+v, want the schedule option %+v", list, want)
 	}
-	if !old.called(SyncActionServerInfo) {
-		t.Error("the desktop did not ask the server whether it supports scheduling")
-	}
-
-	inbox := editor.get("/admin/manuscripts")
-	expectStatus(t, inbox, http.StatusOK)
-	expectContains(t, inbox.Body, "公開サーバーで公開する")
-	for _, hidden := range []string{"日時を決めて予約", `type="datetime-local"`, "data-remote-schedule-form"} {
-		if strings.Contains(inbox.Body, hidden) {
-			t.Errorf("inbox for a refusing server shows %q", hidden)
-		}
+	refusing.mu.Lock()
+	got := slices.Clone(refusing.actions)
+	refusing.mu.Unlock()
+	if !slices.Equal(got, []string{SyncActionFetchPending}) {
+		t.Errorf("actions = %v, want only fetch_pending (no capability check)", got)
 	}
 
 	expectRefused := func(t *testing.T) {
 		t.Helper()
 		res := editor.postJSON("/admin/remote/pending/"+id+"/schedule", url.Values{"publish_at": {"2026-11-03T09:00"}}, nil)
 		expectStatus(t, res, http.StatusBadGateway)
-		if msg := jsonMessage(t, res); msg == "" || strings.Contains(msg, "更新") {
+		if msg := jsonMessage(t, res); !strings.Contains(msg, "要求が正しくありません") || strings.Contains(msg, "更新") {
 			t.Errorf("schedule against a refusing server = %s", res.Body)
 		}
-		if old.called(SyncActionPublishArticle) {
+		if !refusing.called(SyncActionScheduleArticle) {
+			t.Error("schedule_article was not sent")
+		}
+		if refusing.called(SyncActionPublishArticle) {
 			t.Fatal("the desktop fell back to publish_article")
 		}
 		if a := env.remote.mustGetArticle(id); a.Status != article.StatusReview || a.PublishedAt != nil {
 			t.Fatalf("remote article changed: %s %v", a.Status, a.PublishedAt)
 		}
 	}
-	t.Run("direct schedule attempt", func(t *testing.T) {
-		expectRefused(t)
-		if old.called(SyncActionScheduleArticle) {
-			t.Error("schedule_article was sent although the server refused server_info")
-		}
-	})
-	t.Run("second attempt also fails", func(t *testing.T) {
-		expectRefused(t)
-		if old.called(SyncActionScheduleArticle) {
-			t.Error("schedule_article was sent although the server refused server_info")
-		}
-		list = remotePendingList{}
-		expectStatus(t, editor.getJSON("/admin/remote/pending", &list), http.StatusOK)
-		if list.Schedule.Available || list.Schedule.Note != "" {
-			t.Errorf("schedule view after refusal = %+v", list.Schedule)
-		}
-	})
+	t.Run("schedule attempt", expectRefused)
+	t.Run("second attempt also fails", expectRefused)
 	t.Run("unschedule against a refusing server", func(t *testing.T) {
 		res := editor.postJSON("/admin/remote/scheduled/"+id+"/unschedule", nil, nil)
 		expectStatus(t, res, http.StatusBadGateway)
@@ -717,79 +681,10 @@ func TestRemoteScheduleAgainstOldServer(t *testing.T) {
 	})
 }
 
-// 予約できるかは、接続先（URL・トークン）ごとに一度だけ確かめて覚える。確かめられなかったときはエラーを返して
-// 覚えず、開き直すたびに確かめ直す。接続できないときも覚えない。
-func TestRemoteCanScheduleCachesPerConfig(t *testing.T) {
-	var mu sync.Mutex
-	calls := 0
-	refused := true
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		calls++
-		w.Header().Set("Content-Type", "application/json")
-		if refused {
-			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprint(w, `{"message":"未対応の action です: \"server_info\""}`)
-			return
-		}
-		fmt.Fprint(w, `{"action":"server_info","schedule":true}`)
-	}))
-	t.Cleanup(srv.Close)
-	count := func() int { mu.Lock(); defer mu.Unlock(); return calls }
-	ctx := context.Background()
-	cfg := remoteConfig{URL: srv.URL, Token: "token-a"}
-
-	// 断られたときはエラーを返し、覚えない（確かめ直すたびに問い合わせる）。
-	for range 3 {
-		if ok, err := remoteCanSchedule(ctx, cfg); ok || err == nil {
-			t.Fatalf("refusing server: %v, %v", ok, err)
-		}
-	}
-	if n := count(); n != 3 {
-		t.Errorf("probes = %d, want 3 (not cached)", n)
-	}
-	remoteScheduleProbes.Lock()
-	_, cached := remoteScheduleProbes.m[remoteProbeKey(cfg)]
-	remoteScheduleProbes.Unlock()
-	if cached {
-		t.Error("a refusing server was cached")
-	}
-	// 公開サーバーが応えるようになったら、対応していると覚え、次からは問い合わせない。
-	mu.Lock()
-	refused = false
-	mu.Unlock()
-	for range 3 {
-		if ok, err := remoteCanSchedule(ctx, cfg); !ok || err != nil {
-			t.Fatalf("updated server: %v, %v", ok, err)
-		}
-	}
-	if n := count(); n != 4 {
-		t.Errorf("probes = %d, want 4", n)
-	}
-	// トークンを変えると、別の接続先として確かめ直す。
-	if ok, err := remoteCanSchedule(ctx, remoteConfig{URL: srv.URL, Token: "token-b"}); !ok || err != nil {
-		t.Fatalf("other token: %v, %v", ok, err)
-	}
-	if n := count(); n != 5 {
-		t.Errorf("probes = %d, want 5", n)
-	}
-	// 接続できなければエラーを返し、覚えない。
-	down := remoteConfig{URL: "http://127.0.0.1:1", Token: "token-a"}
-	if _, err := remoteCanSchedule(ctx, down); err == nil {
-		t.Error("unreachable server: want an error")
-	}
-	remoteScheduleProbes.Lock()
-	_, cached = remoteScheduleProbes.m[remoteProbeKey(down)]
-	remoteScheduleProbes.Unlock()
-	if cached {
-		t.Error("an unreachable server was cached")
-	}
-}
-
 // TestRemoteScheduleManuscriptsHTMLRoundTrip は、「届いた原稿」HTML に描画された
 // data-server-updated-at（ナノ秒保持）をそのまま使って未取得原稿の予約・予約取り消しを往復できることを確かめる。
 func TestRemoteScheduleManuscriptsHTMLRoundTrip(t *testing.T) {
+	t.Parallel()
 	env := newRemoteEnv(t)
 	now := time.Date(2026, 11, 1, 10, 0, 0, 345678912, jst)
 	env.local.setClock(now)

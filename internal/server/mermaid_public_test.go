@@ -34,6 +34,7 @@ func expectNoExternalMermaid(t *testing.T, label, body string) {
 
 // 図のある記事・固定ページ・トップに出したページだけが、同梱の Mermaid を読み込む。
 func TestPublicPagesLoadMermaidOnlyWithDiagrams(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedArticle(t, db, article.Article{Title: "申請の流れ", Slug: "flow", ContentMarkdown: mermaidDiagramMarkdown,
@@ -81,6 +82,7 @@ func TestPublicPagesLoadMermaidOnlyWithDiagrams(t *testing.T) {
 // 公開ページの CSP は、同梱の Mermaid（自分のサーバーのスクリプト）と、Mermaid が SVG に入れる <style>・data: の画像を
 // 妨げない。外部の配信元・eval は許さないまま。
 func TestPublicCSPAllowsOfflineMermaid(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedArticle(t, db, article.Article{Title: "申請の流れ", Slug: "flow", ContentMarkdown: mermaidDiagramMarkdown,
@@ -101,6 +103,7 @@ func TestPublicCSPAllowsOfflineMermaid(t *testing.T) {
 
 // 静的サイトの書き出しは、図のあるページが参照する同梱の Mermaid を書き出し、_headers の CSP もそれを妨げない。
 func TestExportWritesMermaidVendor(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedArticle(t, db, article.Article{Title: "申請の流れ", Slug: "flow", ContentMarkdown: mermaidDiagramMarkdown,
@@ -145,6 +148,7 @@ func TestExportWritesMermaidVendor(t *testing.T) {
 
 // 記事の編集画面のプレビューも Mermaid の図を描く（本体は図があるときだけ mermaid.js が読み込む）。
 func TestEditorPreviewLoadsMermaid(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	c := env.loggedIn(studentA)
 	id := c.createArticle("図", mermaidDiagramMarkdown)

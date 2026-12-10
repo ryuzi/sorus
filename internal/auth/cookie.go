@@ -23,8 +23,8 @@ type CookieNames struct {
 // ここだけで、読む・書く・消すところはすべてここで決めた名前を使う。
 //
 // ブラウザは Cookie をポートで分けないため、同じ PC で同時に動くサイト（デスクトップモード）の名前が同じだと、
-// 片方のログインがもう片方のログインを上書きして消す。siteKey が空（1つ目のサイトとサーバーモード）なら今までの
-// 名前のまま（ログイン中の人をログアウトさせない）、空でなければそれぞれの末尾に _<siteKey> を付ける。
+// 片方のログインがもう片方のログインを上書きして消す。そこで2つ目以降のサイトは、それぞれの名前の末尾に
+// _<siteKey> を付けて見分ける。siteKey が空（サーバーモードと、デスクトップモードの1つ目のサイト）は基本の名前を使う。
 // siteKey は英小文字と数字だけにすること（Cookie の名前に使える文字）。
 func CookieNamesFor(siteKey string) CookieNames {
 	n := CookieNames{Session: SessionCookieName, CSRF: CSRFCookieName, Lang: LangCookieName}

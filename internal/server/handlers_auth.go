@@ -3,7 +3,6 @@ package server
 import (
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"path"
@@ -192,11 +191,7 @@ func (s *Server) handleLogin(c echo.Context) error {
 func (s *Server) renderLoginTooManyRequests(c echo.Context, retry time.Duration, username string) error {
 	setRetryAfter(c, retry)
 	minutes := int((retry + time.Minute - 1) / time.Minute)
-	msg := fmt.Sprintf("ログインの失敗が続いたため、しばらく受け付けを止めています。%d分ほど待ってから、もう一度お試しください。", minutes)
-	if language(c) == "en" {
-		msg = fmt.Sprintf("Too many failed sign-in attempts. Please wait about %d minute(s), then try again.", minutes)
-	}
-	return s.renderError(c, http.StatusTooManyRequests, "login", pageTitle(c, "login"), msg,
+	return s.renderError(c, http.StatusTooManyRequests, "login", pageTitle(c, "login"), localizedMessagef(c, "login_err_too_many", minutes),
 		loginData{Username: username, Desktop: s.cfg.Desktop})
 }
 

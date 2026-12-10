@@ -102,6 +102,7 @@ func expectExportedAttachments(t *testing.T, dir string, want map[string]string)
 // （handleAttachmentDownload と同じ条件・同じ時刻）だけ。下書き・校閲中・ゴミ箱・予約中の記事の資料、記事が無い資料、
 // どの記事の資料でもないファイルは書き出さない。
 func TestServerExport_OnlyPublicArticleAttachments(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	env := newTestEnv(t)
 	env.setClock(now)
@@ -148,7 +149,7 @@ func TestServerExport_OnlyPublicArticleAttachments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportToTemp: %v", err)
 	}
-	t.Cleanup(func() { os.RemoveAll(tmp) })
+	onCleanup(t, func() { os.RemoveAll(tmp) })
 	expectExportedAttachments(t, tmp, want)
 
 	// 書き出したファイルの数（FilesCount はページ以外のファイル）は、書き出し先にあるファイルの数と合う。
@@ -182,6 +183,7 @@ func TestServerExport_OnlyPublicArticleAttachments(t *testing.T) {
 // 保存ファイル名が保存先の外を指す資料（DB の改ざんを想定）、通常のファイルでないもの（シンボリックリンク・フォルダ）、
 // ファイルが無いものは書き出さず、書き出しは止めずに件数を注意に出す。書き出し先の外には何も書かない。
 func TestServerExport_AttachmentPathSafety(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	id := publishedArticle(t, env, "改ざんされた記事", "tampered")
 	secret := filepath.Join(filepath.Dir(env.attachmentDir), "secret.txt")
@@ -232,6 +234,7 @@ func TestServerExport_AttachmentPathSafety(t *testing.T) {
 // 前回の書き出し先にもう一度（Clean でなく）書き出すとき、attachments/ に前からあるファイル（その後に非公開にした
 // 記事の資料かもしれない）は消さずに残し、残っていることを注意に出す。Clean の書き出しなら残らない。
 func TestServerExport_ReportsLeftoverAttachments(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	id := publishedArticle(t, env, "公開記事", "public-post")
 	seedAttachmentRow(t, env, id, "att-public", "att-public.pdf", []byte("PUBLIC current"))
@@ -276,6 +279,7 @@ func TestServerExport_ReportsLeftoverAttachments(t *testing.T) {
 
 // 公開記事の資料を書き出せなかったとき（書き出し先の attachments がファイルなど）は、書き出しを失敗にする。
 func TestServerExport_AttachmentCopyErrorFailsExport(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	id := publishedArticle(t, env, "公開記事", "public-post")
 	seedAttachmentRow(t, env, id, "att-public", "att-public.pdf", []byte("PUBLIC current"))
@@ -289,6 +293,7 @@ func TestServerExport_AttachmentCopyErrorFailsExport(t *testing.T) {
 // 「サイトに反映」（フォルダへの書き出し）でも、送る添付資料は公開記事のものだけ。前回送った資料は記事を非公開にした
 // 次の反映で消え、公開先にもともとある利用者のファイルは消さない。
 func TestPublishFolderReflectSendsOnlyPublicAttachments(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	pub := publishedArticle(t, env, "資料つきの記事", "with-attachment")
 	draft := seedArticle(t, env.db, article.Article{Title: "下書き", Slug: "draft-post", ContentMarkdown: "下書き", Status: article.StatusDraft})
@@ -326,6 +331,7 @@ var staticAttachmentRefRe = regexp.MustCompile(`/attachments/([A-Za-z0-9_-]+\.[a
 // 形式が決まる）。同じ保存ファイルを指す資料は1つのファイルを共有し、公開していない資料・形式や名前が正しくない資料の
 // リンクは書き換えない。
 func TestServerExport_AttachmentLinksResolveOnStaticHost(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL, SiteName: "書き出しテスト"}, nil)
 	draft := seedArticle(t, env.db, article.Article{Title: "下書き", Slug: "draft-post", ContentMarkdown: "下書き", Status: article.StatusDraft})
 	body := "資料: [論文](/attachments/att-paper/download)、[絶対 URL](" + testBaseURL + "/attachments/att-paper/download)、" +
@@ -425,6 +431,7 @@ func TestServerExport_AttachmentLinksResolveOnStaticHost(t *testing.T) {
 // 書き出し先（前回の書き出し先）の attachments や資料のファイルがシンボリックリンクなら書き出しを失敗にし、リンク先
 // （書き出し先の外）を書き換えない。ハードリンクのファイルは、リンク先を書き換えずに新しいファイルに置き換える。
 func TestServerExport_AttachmentDestinationLinksDoNotWriteOutside(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T) (*testEnv, string, string) {
 		env := newTestEnv(t)
 		id := publishedArticle(t, env, "公開記事", "public-post")
@@ -499,7 +506,7 @@ func TestServerExport_AttachmentSourceSwappedToSymlink(t *testing.T) {
 	seedAttachmentRow(t, env, draft, "att-draft", "att-draft.pdf", []byte("SECRET draft attachment"))
 	src := filepath.Join(env.attachmentDir, "att-public.pdf")
 	prev := beforeAttachmentOpen
-	t.Cleanup(func() { beforeAttachmentOpen = prev })
+	onCleanup(t, func() { beforeAttachmentOpen = prev })
 	beforeAttachmentOpen = func(name string) {
 		if name != "att-public.pdf" {
 			return
@@ -533,7 +540,7 @@ func TestServerExport_AttachmentOfArticleUnpublishedDuringExport(t *testing.T) {
 	id := publishedArticle(t, env, "途中で取り下げる記事", "withdrawn")
 	seedAttachmentRow(t, env, id, "att-withdrawn", "att-withdrawn.pdf", []byte("SECRET withdrawn attachment"))
 	prev := beforeAttachmentCopy
-	t.Cleanup(func() { beforeAttachmentCopy = prev })
+	onCleanup(t, func() { beforeAttachmentCopy = prev })
 	beforeAttachmentCopy = func() { unpublish(t, env, id) }
 	outDir := filepath.Join(t.TempDir(), "dist")
 	rep, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir})
@@ -555,6 +562,7 @@ func TestServerExport_AttachmentOfArticleUnpublishedDuringExport(t *testing.T) {
 // 公開記事の資料のファイルが無いとき、前回の書き出しに残っている古いコピーへはリンクせず（消しもしない）、
 // ファイルが無いことと、前回の残りがあることの両方を注意に出す。
 func TestServerExport_MissingAttachmentDoesNotLinkOldCopy(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	id := seedArticle(t, env.db, article.Article{Title: "資料が消えた記事", Slug: "gone", ContentMarkdown: "[資料](/attachments/att-gone/download)",
 		Status: article.StatusPublished, PublishedAt: ago(time.Hour)})

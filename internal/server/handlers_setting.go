@@ -34,7 +34,7 @@ type themeSettingsData struct {
 	// Missing は保存値がカタログに無いときの、その保存値。Fallback は代わりに表示しているテーマ。
 	Missing  string
 	Fallback theme.Theme
-	// CanPushSettings は公開サーバーを設定済みで、テーマを含むサイト設定を公開サーバーへ反映できるか
+	// CanPushSettings は公開サーバーを設定済みで、テーマを含む基本設定を公開サーバーへ反映できるか
 	// （連携設定画面の「公開サーバーへ反映する」と同じ条件）。PushConfirm はその確認文。
 	CanPushSettings bool
 	PushConfirm     string
@@ -94,7 +94,7 @@ func (s *Server) handleThemeSettingsSave(c echo.Context) error {
 }
 
 // settingShowAuthor は「記事や一覧に執筆者名を表示する」の settings のキー。値は "1" / "0"
-// （読み込みでは "true" も表示とみなす）。サイト基本設定の保存と、同期 API の sync_settings で書き込む。
+// （読み込みでは "true" も表示とみなす）。基本設定の保存と、同期 API の sync_settings で書き込む。
 const settingShowAuthor = "show_author"
 
 // formatShowAuthor は「記事や一覧に執筆者名を表示する」を settings に保存する値にする。
@@ -274,7 +274,7 @@ type generalSettingsData struct {
 	FaviconCustom bool
 	// ShowAuthor は記事や一覧に執筆者名を表示するか。
 	ShowAuthor bool
-	// BasicAuth は「サイト設定」で閲覧制限（Basic 認証）を扱うか（デスクトップモードでないか。basicAuthApplies）。
+	// BasicAuth は「基本設定」で閲覧制限（Basic 認証）を扱うか（デスクトップモードでないか。basicAuthApplies）。
 	// false なら閲覧制限の項目を出さない。
 	BasicAuth bool
 	// BasicAuthEnabled・BasicAuthUser はサイト閲覧制限（Basic 認証）の有効・無効と閲覧用のユーザー名。
@@ -348,7 +348,7 @@ func (s *Server) handleGeneralSettings(c echo.Context) error {
 	return s.render(c, http.StatusOK, "settings_general", pageTitle(c, "general_settings_title"), s.generalSettings())
 }
 
-// generalSettings は保存済みのサイト基本設定を返す。閲覧制限は版と食い違わないよう、1回の問い合わせで読む
+// generalSettings は保存済みの基本設定を返す。閲覧制限は版と食い違わないよう、1回の問い合わせで読む
 // （読めなければ未設定として出す。その画面から保存しても、保存済みの版と違うため上書きしない）。デスクトップモードでは
 // 閲覧制限を扱わないため読まない。
 func (s *Server) generalSettings() generalSettingsData {
@@ -386,7 +386,7 @@ func (s *Server) generalSettings() generalSettingsData {
 // errAnalyticsDashboardURL は外部解析ダッシュボードの URL が http(s) の URL でないときのエラー。
 var errAnalyticsDashboardURL = errors.New("詳細なアクセス解析の URL は https:// で始まる URL を入力してください")
 
-// generalSettingsErrorKeys は、サイト基本設定の保存で画面に出すエラーと、その文言の辞書（internal/i18n）のキー。
+// generalSettingsErrorKeys は、基本設定の保存で画面に出すエラーと、その文言の辞書（internal/i18n）のキー。
 var generalSettingsErrorKeys = map[error]string{
 	errFaviconTooLarge:       "favicon_err_too_large",
 	errFaviconBadType:        "favicon_err_bad_type",
@@ -428,7 +428,7 @@ func (s *Server) analyticsDashboardURL() string {
 	return u
 }
 
-// handleGeneralSettingsSave はサイト基本設定を保存する。フォームは multipart/form-data で、favicon フィールドの
+// handleGeneralSettingsSave は基本設定を保存する。フォームは multipart/form-data で、favicon フィールドの
 // 画像をカスタム Favicon として保存し、favicon_reset=1 なら既定の Favicon に戻す。
 //
 // 閲覧制限（Basic 認証）はデスクトップモードでは扱わない（basicAuthApplies）。v0.2.8 の古い画面から basic_auth_* が
@@ -557,7 +557,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, localizedMessage(c, "favicon_err_upload"))
 	}
 
-	// 公開サーバーへ送るサイト基本設定が変わったかを、保存の前後で比べる（閲覧制限だけの変更は未反映にしない）。
+	// 公開サーバーへ送る基本設定が変わったかを、保存の前後で比べる（閲覧制限だけの変更は未反映にしない）。
 	pushedBefore := s.remoteGeneralSettings()
 
 	// 閲覧制限は同期 API（set_site_access）からも変わりうるため、書き込みからメモリへの反映までを basicAuthMu で排他する。
@@ -662,7 +662,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/general?flash="+flash)
 }
 
-// remoteGeneralSettingsValues は「公開サーバーへ反映する」（handleRemoteSettingsPush）で送るサイト基本設定の値。
+// remoteGeneralSettingsValues は「公開サーバーへ反映する」（handleRemoteSettingsPush）で送る基本設定の値。
 type remoteGeneralSettingsValues struct {
 	SiteName, SiteDescription, Copyright, AnalyticsTag string
 	// BaseURL は公開サーバーへ送る公開サイトの URL。未設定またはこの PC 内（localhost）を指すなら送らないため空。
@@ -675,8 +675,8 @@ type remoteGeneralSettingsValues struct {
 	AIEnabled bool
 }
 
-// remoteGeneralSettings は公開サーバーへ送るサイト基本設定の値を、handleRemoteSettingsPush と同じ規則で読む。
-// サイト基本設定の保存で、公開サーバーへ未反映になる変更があったか（閲覧制限・Favicon など送らない設定だけの
+// remoteGeneralSettings は公開サーバーへ送る基本設定の値を、handleRemoteSettingsPush と同じ規則で読む。
+// 基本設定の保存で、公開サーバーへ未反映になる変更があったか（閲覧制限・Favicon など送らない設定だけの
 // 変更ではないか）を確かめるのに使う。
 func (s *Server) remoteGeneralSettings() remoteGeneralSettingsValues {
 	v := remoteGeneralSettingsValues{

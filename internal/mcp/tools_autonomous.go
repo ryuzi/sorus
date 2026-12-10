@@ -36,15 +36,15 @@ const minScheduleLead = time.Minute
 // jst は予約公開コメントの表示用タイムゾーン。
 var jst = time.FixedZone("JST", 9*60*60)
 
-func publisherOnly(user *auth.User, message string) error {
+func publisherOnly(user *auth.User, key string) error {
 	if user == nil || !user.HasRole(auth.RoleEditor, auth.RoleAdmin) {
-		return toolErrorf("%s", message)
+		return toolErrKey(key)
 	}
 	return nil
 }
 
 func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := publisherOnly(user, "記事を承認・公開する権限がありません"); err != nil {
+	if err := publisherOnly(user, "mcp_err_165"); err != nil {
 		return nil, err
 	}
 	var args approvePublishArgs
@@ -53,11 +53,11 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 	}
 	args.ArticleID = strings.TrimSpace(args.ArticleID)
 	if args.ArticleID == "" {
-		return nil, toolErrorf("article_id を指定してください")
+		return nil, toolErrKey("mcp_err_018")
 	}
 	comment := strings.TrimSpace(normalizeNewlines(args.Comment))
 	if utf8.RuneCountInString(comment) > maxNoteRunes {
-		return nil, toolErrorf("comment は%d文字以内で指定してください", maxNoteRunes)
+		return nil, toolErrKey("mcp_err_087", maxNoteRunes)
 	}
 	now := s.now().UTC()
 	var at time.Time
@@ -67,7 +67,7 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 	} else {
 		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(args.PublishAt))
 		if err != nil {
-			return nil, toolErrorf("publish_at は RFC3339 形式で指定してください")
+			return nil, toolErrKey("mcp_err_088")
 		}
 		at = parsed.UTC()
 	}
@@ -83,13 +83,13 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 	}
 	reserved = strings.TrimSpace(args.PublishAt) != ""
 	if reserved && at.Before(now.Add(minScheduleLead)) {
-		return nil, toolErrorf("予約公開日時には現在から1分以上先の日時を指定してください")
+		return nil, toolErrKey("mcp_err_089")
 	}
 	if reserved && a.PublishedAt != nil && !a.PublishedAt.After(now) {
-		return nil, toolErrorf("一度公開した記事は予約公開に変更できません")
+		return nil, toolErrKey("mcp_err_090")
 	}
 	if a.Kind == article.KindPage && s.articles.IsReservedPageSlug(a.Slug) {
-		return nil, toolErrorf("予約語のスラッグを持つページは公開できません")
+		return nil, toolErrKey("mcp_err_091")
 	}
 	release, err := s.lockForWrite(ctx, user, a.ID)
 	if err != nil {
@@ -112,7 +112,7 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 	if n, err := res.RowsAffected(); err != nil {
 		return nil, fmt.Errorf("approve article: %w", err)
 	} else if n == 0 {
-		return nil, toolErrorf("記事の状態が変わったため承認できませんでした。現在の状態を確認してください")
+		return nil, toolErrKey("mcp_err_092")
 	}
 	if updated, err := s.articles.GetByID(a.ID); err == nil {
 		s.snapshot(ctx, updated, user, "承認して公開")
@@ -138,9 +138,9 @@ func (s *Server) toolApproveAndPublish(ctx context.Context, user *auth.User, raw
 			s.logger.Printf("mcp: track scheduled article %s: %v", a.ID, err)
 		}
 	}
-	status, message := "published", "記事を公開しました"
+	status, message := "published", tr(ctx, "mcp_msg_article_published")
 	if at.After(now) {
-		status, message = "scheduled", "記事の公開を予約しました"
+		status, message = "scheduled", tr(ctx, "mcp_msg_article_scheduled")
 	} else if s.cfg.OnArticlePublished != nil {
 		s.cfg.OnArticlePublished()
 	}
@@ -153,7 +153,7 @@ type publishSiteArgs struct {
 }
 
 func (s *Server) toolPublishSite(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := adminOnly(user, "静的サイトを反映する権限がありません（管理者のみ）"); err != nil {
+	if err := adminOnly(user, "mcp_err_166"); err != nil {
 		return nil, err
 	}
 	var args publishSiteArgs
@@ -166,30 +166,30 @@ func (s *Server) toolPublishSite(ctx context.Context, user *auth.User, raw json.
 		waitSeconds = *args.WaitSeconds
 	}
 	if waitSeconds < 0 || waitSeconds > 30 {
-		return nil, toolErrorf("wait_seconds は 0〜30 の範囲で指定してください")
+		return nil, toolErrKey("mcp_err_093")
 	}
 	if s.cfg.PublishSite == nil {
-		return nil, toolErrorf("公開サイトの反映機能を利用できません")
+		return nil, toolErrKey("mcp_err_094")
 	}
 	return s.cfg.PublishSite(ctx, purge, time.Duration(waitSeconds)*time.Second)
 }
 
 func (s *Server) toolGetPublishStatus(_ context.Context, user *auth.User, _ json.RawMessage) (any, error) {
-	if err := publisherOnly(user, "静的サイトの反映状態を確認する権限がありません"); err != nil {
+	if err := publisherOnly(user, "mcp_err_167"); err != nil {
 		return nil, err
 	}
 	if s.cfg.GetPublishStatus == nil {
-		return nil, toolErrorf("公開サイトの反映状態を確認できません")
+		return nil, toolErrKey("mcp_err_095")
 	}
 	return s.cfg.GetPublishStatus(), nil
 }
 
 func (s *Server) toolCheckPublishHealth(ctx context.Context, user *auth.User, _ json.RawMessage) (any, error) {
-	if err := publisherOnly(user, "公開サイトの状態を確認する権限がありません"); err != nil {
+	if err := publisherOnly(user, "mcp_err_168"); err != nil {
 		return nil, err
 	}
 	if s.cfg.CheckPublishHealth == nil {
-		return nil, toolErrorf("公開サイトの健全性診断を利用できません")
+		return nil, toolErrKey("mcp_err_096")
 	}
 	return s.cfg.CheckPublishHealth(ctx), nil
 }
@@ -234,7 +234,7 @@ var (
 func (s *Server) autonomousArticle(user *auth.User, args *autonomousArticleArgs) error {
 	if strings.TrimSpace(args.ArticleID) == "" {
 		if args.Title == "" && args.ContentMarkdown == "" {
-			return toolErrorf("article_id または title/content_markdown を指定してください")
+			return toolErrKey("mcp_err_097")
 		}
 		return nil
 	}
@@ -261,7 +261,7 @@ type diagnosisResult struct {
 	InternalLinks []internalLinkIssue `json:"internal_link_issues"`
 }
 
-func (s *Server) toolDiagnoseArticle(_ context.Context, user *auth.User, raw json.RawMessage) (any, error) {
+func (s *Server) toolDiagnoseArticle(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
 	var args autonomousArticleArgs
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
@@ -319,22 +319,22 @@ func (s *Server) toolDiagnoseArticle(_ context.Context, user *auth.User, raw jso
 			continue
 		}
 		if level == 1 {
-			add("h1_in_body", "本文に H1 見出しがあります。", "本文の最初の見出しを H2 から始めてください。", 10)
+			add("h1_in_body", tr(ctx, "mcp_diag_h1_in_body"), tr(ctx, "mcp_diag_h1_in_body_fix"), 10)
 		}
 		if lastHeading > 0 && level > lastHeading+1 {
-			add("heading_level_skip", "見出し階層が飛んでいます。", "見出しレベルを順番に使ってください。", 8)
+			add("heading_level_skip", tr(ctx, "mcp_diag_heading_level_skip"), tr(ctx, "mcp_diag_heading_level_skip_fix"), 8)
 		}
 		lastHeading = level
 	}
 	for _, m := range mdImageRE.FindAllStringSubmatch(md, -1) {
 		if strings.TrimSpace(m[1]) == "" {
-			add("empty_image_alt", "画像の代替テキストがありません。", "画像の内容を説明する Alt テキストを追加してください。", 8)
+			add("empty_image_alt", tr(ctx, "mcp_diag_empty_image_alt"), tr(ctx, "mcp_diag_empty_image_alt_fix"), 8)
 		}
 	}
 	for _, tag := range htmlImgRE.FindAllString(md, -1) {
 		m := altRE.FindStringSubmatch(tag)
 		if len(m) < 3 || strings.TrimSpace(m[1]+m[2]) == "" {
-			add("empty_image_alt", "HTML 画像の代替テキストがありません。", "画像の内容を説明する Alt テキストを追加してください。", 8)
+			add("empty_image_alt", tr(ctx, "mcp_diag_empty_html_image_alt"), tr(ctx, "mcp_diag_empty_image_alt_fix"), 8)
 		}
 	}
 	links, err := s.checkInternalLinks(user, md)
@@ -345,27 +345,27 @@ func (s *Server) toolDiagnoseArticle(_ context.Context, user *auth.User, raw jso
 		links = []internalLinkIssue{}
 	}
 	for _, l := range links {
-		code, message, suggestion := linkIssueMessage(l)
+		code, message, suggestion := linkIssueMessage(RequestLang(ctx), l)
 		add(code, message, suggestion, 5)
 	}
 	linksText := mdImageRE.ReplaceAllString(md, "$1")
 	for _, m := range mdLinkRE.FindAllStringSubmatch(linksText, -1) {
 		if strings.TrimSpace(m[1]) == "" {
-			add("empty_link_text", "リンクテキストがありません。", "リンク先が分かるテキストを設定してください。", 5)
+			add("empty_link_text", tr(ctx, "mcp_diag_empty_link_text"), tr(ctx, "mcp_diag_empty_link_text_fix"), 5)
 		}
 	}
 	for _, p := range strings.Split(md, "\n\n") {
 		p = strings.TrimSpace(p)
 		if p != "" && utf8.RuneCountInString(p) > 300 {
-			add("long_paragraph", "300文字を超える段落があります。", "長い段落を複数に分けてください。", 5)
+			add("long_paragraph", tr(ctx, "mcp_diag_long_paragraph"), tr(ctx, "mcp_diag_long_paragraph_fix"), 5)
 		}
 	}
 	if strings.TrimSpace(args.Excerpt) == "" {
-		add("missing_excerpt", "抜粋がありません。", "記事の要点をまとめた抜粋を追加してください。", 10)
+		add("missing_excerpt", tr(ctx, "mcp_diag_missing_excerpt"), tr(ctx, "mcp_diag_missing_excerpt_fix"), 10)
 	} else {
 		n := utf8.RuneCountInString(strings.TrimSpace(args.Excerpt))
 		if n < 50 || n > 160 {
-			add("excerpt_length", "抜粋は50〜160文字が目安です。", "抜粋の長さを50〜160文字に調整してください。", 5)
+			add("excerpt_length", tr(ctx, "mcp_diag_excerpt_length"), tr(ctx, "mcp_diag_excerpt_length_fix"), 5)
 		}
 	}
 	plain := stripMarkdown(md)
@@ -430,7 +430,7 @@ func (s *Server) toolSuggestTaxonomy(ctx context.Context, user *auth.User, raw j
 			return nil, err
 		}
 	} else if strings.TrimSpace(args.Title) == "" && strings.TrimSpace(args.ContentMarkdown) == "" {
-		return nil, toolErrorf("article_id または title/content_markdown を指定してください")
+		return nil, toolErrKey("mcp_err_097")
 	}
 	keywords := extractKeywords(args.Title+" "+args.ContentMarkdown, 8)
 	var cats []taxonomyCategory

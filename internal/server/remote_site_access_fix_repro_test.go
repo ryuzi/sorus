@@ -32,6 +32,7 @@ import (
 // 再現（中1）: 平文 HTTP で届いた set_site_access を、クライアントが付けた転送ヘッダー（X-Forwarded-Proto など）や
 // Host: localhost だけで https・この PC 内の要求とみなし、閲覧用のパスワードを受け取ってしまう。
 func TestReproSiteAccessIgnoresSpoofedHTTPS(t *testing.T) {
+	t.Parallel()
 	remote := newPublicOnlyEnv(t, nil)
 	owner := remote.token("owner", auth.RoleAdmin)
 	body, _ := json.Marshal(SyncRequest{Action: SyncActionSetSiteAccess, SiteAccess: &SyncSiteAccessUpdate{
@@ -39,6 +40,7 @@ func TestReproSiteAccessIgnoresSpoofedHTTPS(t *testing.T) {
 	newReq := func(target string, header map[string]string) *http.Request {
 		req := httptest.NewRequest(http.MethodPost, target+remote.server.cfg.SyncAPIPath, bytes.NewReader(body))
 		req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+		setSyncAppVersion(req.Header)
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		for k, v := range header {
 			req.Header.Set(k, v)
@@ -82,6 +84,7 @@ func TestReproSiteAccessIgnoresSpoofedHTTPS(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set(echo.HeaderAuthorization, "Bearer "+owner)
+		setSyncAppVersion(req.Header)
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		for k, v := range header {
 			req.Header.Set(k, v)
@@ -106,13 +109,14 @@ func TestReproSiteAccessIgnoresSpoofedHTTPS(t *testing.T) {
 // 再現（中2）: 公開サーバーが返したサイトの URL（site_url）が、この PC 内・私有アドレスを指していても、PC が
 // そこへ接続してしまう（SSRF）。
 func TestReproSiteAccessProbeStaysOnPublicAddresses(t *testing.T) {
+	t.Parallel()
 	env, adm := newRemoteSiteAccessEnv(t)
 	var hits atomic.Int32
 	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		_, _ = io.WriteString(w, "internal service")
 	}))
-	t.Cleanup(internal.Close)
+	onCleanup(t, internal.Close)
 	internalTLS := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 	}))
@@ -122,7 +126,7 @@ func TestReproSiteAccessProbeStaysOnPublicAddresses(t *testing.T) {
 		}
 	}
 	internalTLS.StartTLS()
-	t.Cleanup(internalTLS.Close)
+	onCleanup(t, internalTLS.Close)
 	_, plainPort, _ := net.SplitHostPort(strings.TrimPrefix(internal.URL, "http://"))
 	_, tlsPort, _ := net.SplitHostPort(strings.TrimPrefix(internalTLS.URL, "https://"))
 
@@ -158,6 +162,7 @@ func TestReproSiteAccessProbeStaysOnPublicAddresses(t *testing.T) {
 // 再現（中3）: トップページだけが 401 なら「保護されています」になり、CDN にキャッシュされたままの記事・フィード・
 // 画像を見ていない。すべて 401 でも、確かめていない URL のキャッシュが無いとは言えない。
 func TestReproSiteAccessTopPageOnlyIsNotProtection(t *testing.T) {
+	t.Parallel()
 	const img = "0123456789abcdef0123456789abcdef-800.webp"
 	remote := newPublicOnlyTLSEnv(t, func(db *sqlx.DB) {
 		seedArticle(t, db, article.Article{Title: "キャッシュされた記事", Slug: "cached-news", ContentMarkdown: "本文",
@@ -187,7 +192,7 @@ func TestReproSiteAccessTopPageOnlyIsNotProtection(t *testing.T) {
 		}
 		proxy.ServeHTTP(w, r)
 	}))
-	t.Cleanup(cdn.Close)
+	onCleanup(t, cdn.Close)
 	local := newTestEnv(t)
 	if err := local.server.saveRemoteConfig(remoteConfig{URL: cdn.URL, SyncPath: remote.server.cfg.SyncAPIPath, Token: owner}); err != nil {
 		t.Fatal(err)
@@ -250,6 +255,7 @@ func TestReproSiteAccessTopPageOnlyIsNotProtection(t *testing.T) {
 // 再現（低5）: 「サイト設定」を開いたあとに、ほかの PC が set_site_access で閲覧制限を変えても、古い画面のユーザー名と
 // 有効フラグで上書きしてしまう。
 func TestReproGeneralSettingsDoesNotRevertSiteAccess(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnvTLS(t)
 	owner := env.token("owner", auth.RoleAdmin)
 	adm := env.loggedIn(admin)

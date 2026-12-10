@@ -10,6 +10,7 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 // 本文のリンクと画像を読む。cms_diagnose_article はサイト内のリンク（/articles/<slug>・/<slug>・/en/...、サイトの公開 URL を
@@ -244,18 +245,18 @@ func (s *Server) checkInternalLinks(user *auth.User, md string) ([]internalLinkI
 }
 
 // linkIssueMessage は cms_diagnose_article の issues に載せる、サイト内のリンクの問題の説明と改善の提案を返す。
-func linkIssueMessage(l internalLinkIssue) (code, message, suggestion string) {
+// 説明と提案は lang の文言（辞書の mcp_diag_<code> と mcp_diag_<code>_fix）。
+func linkIssueMessage(lang string, l internalLinkIssue) (code, message, suggestion string) {
 	switch l.Status {
 	case linkDraft:
-		return "internal_link_draft", fmt.Sprintf("リンク先 %s は下書きの記事です（公開するまで読者には開けません）。", l.URL),
-			"リンク先の記事を先に公開するか、公開するまでリンクを外してください。"
+		code = "internal_link_draft"
 	case linkUnpublished:
-		return "internal_link_unpublished", fmt.Sprintf("リンク先 %s はまだ公開されていない記事です（校閲待ち・予約中など）。", l.URL),
-			"リンク先の記事が公開されるまで、この記事の公開を待つかリンクを外してください。"
+		code = "internal_link_unpublished"
 	case linkWrongPath:
-		return "internal_link_wrong_path", fmt.Sprintf("リンク先 %s の URL の形が違います（正しくは %s）。", l.URL, l.CorrectPath),
-			fmt.Sprintf("リンクを %s に直してください。", l.CorrectPath)
+		return "internal_link_wrong_path", i18n.Translate(lang, "mcp_diag_internal_link_wrong_path", l.URL, l.CorrectPath),
+			i18n.Translate(lang, "mcp_diag_internal_link_wrong_path_fix", l.CorrectPath)
+	default:
+		code = "internal_link_missing"
 	}
-	return "internal_link_missing", fmt.Sprintf("リンク先 %s の記事が見つかりません（リンク切れ）。", l.URL),
-		"正しいスラッグを cms_list_articles で確かめて、リンクを直すか外してください。"
+	return code, i18n.Translate(lang, "mcp_diag_"+code, l.URL), i18n.Translate(lang, "mcp_diag_"+code+"_fix")
 }

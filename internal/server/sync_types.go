@@ -83,7 +83,7 @@ const (
 	SyncActionFetchPending = "fetch_pending"
 	// SyncActionPublishArticle は校閲待ちの記事を公開する（editor, admin）。Article・Images を付けると記事更新と公開を一度に行う。
 	SyncActionPublishArticle = "publish_article"
-	// SyncActionSyncSettings はサイト基本設定を更新する（admin のみ）。
+	// SyncActionSyncSettings は基本設定を更新する（admin のみ）。
 	SyncActionSyncSettings = "sync_settings"
 	// SyncActionIssueInvite は新しいトークンを発行し、招待コードにして返す（admin のみ）。
 	SyncActionIssueInvite = "issue_invite"
@@ -93,52 +93,46 @@ const (
 	SyncActionRevokeToken = "revoke_token"
 	// SyncActionScheduleArticle は校閲待ちの記事を、公開日時（PublishAt）を決めて予約する（editor, admin）。
 	// 予約した記事は状態を公開、公開日時を PublishAt として保存し、その時刻から読者に見え始める（article.IsScheduled）。
-	// 予約を知らない古い公開サーバーは未対応の action として 400 で断るため、即時公開になる事故は起きない。
 	SyncActionScheduleArticle = "schedule_article"
 	// SyncActionUnscheduleArticle は予約中の記事を校閲待ちに戻す（editor, admin）。日時を変えるときは、
 	// 取り消してから予約し直す。
 	SyncActionUnscheduleArticle = "unschedule_article"
 	// SyncActionUnpublishArticle は公開中・予約中の記事を下書きに戻す（editor, admin）。
 	SyncActionUnpublishArticle = "unpublish_article"
-	// SyncActionServerInfo は公開サーバーが対応している機能を返す（writer, editor, admin）。ローカル CMS は
-	// 予約の選択肢を出す前にこれで確かめる。知らない古い公開サーバーは 400 で断り、予約に対応していないと分かる。
-	SyncActionServerInfo = "server_info"
 	// SyncActionGetSiteAccess は公開サーバー自身の閲覧制限（Basic 認証）の状態を返す（admin のみ）。
 	// パスワードとそのハッシュは返さず、設定済みかだけを返す。
 	SyncActionGetSiteAccess = "get_site_access"
 	// SyncActionSetSiteAccess は公開サーバー自身の閲覧制限を変更する（admin のみ）。SiteAccess を指定する。
-	// PC の閲覧制限とは別の設定で、sync_settings（サイト基本設定の反映）では変わらない。
+	// PC の閲覧制限とは別の設定で、sync_settings（基本設定の反映）では変わらない。
 	SyncActionSetSiteAccess = "set_site_access"
 	// SyncActionGetMaintenance は公開サーバーのメンテナンス表示の状態を返す（admin のみ）。
 	SyncActionGetMaintenance = "get_maintenance"
 	// SyncActionSetMaintenance は公開サーバーのメンテナンス表示を始める・終える（admin のみ）。Maintenance を指定する。
 	// 始めるときは選択中の画面（Maintenance.Page）もいっしょに送り、ON と画面を一体で反映する。画面だけを送ると、
-	// 表示中の画面を更新し、ON/OFF は変えない。sync_settings（テーマを含むサイト基本設定の反映）や set_site_access
-	// では変わらない。知らない古い公開サーバーは未対応の action として 400 で断る（何も変わらない）。応答に page が
-	// 無ければ読み取れない（結果不明）として扱う。
+	// 表示中の画面を更新し、ON/OFF は変えない。sync_settings（テーマを含む基本設定の反映）や set_site_access
+	// では変わらない。応答に page が無ければ読み取れない（結果不明）として扱う。
 	SyncActionSetMaintenance = "set_maintenance"
 	// SyncActionSyncMedia はメディアライブラリの画像の記録（media の行）と画像ファイルを受け取り、同じ ID で保存する
 	// （追加・更新。editor, admin）。公開サイトのフォトギャラリー（トップページのギャラリー・本文の :::gallery）は
 	// タグで media を引くため、記事の添付画像の転送だけでは表示されない。Media を指定し、公開サーバーに無い画像
-	// ファイルだけを Images に付ける（応答の Missing を見て送り直す）。知らない古い公開サーバーは未対応の action
-	// として 400 で断る（何も変わらない）。
+	// ファイルだけを Images に付ける（応答の Missing を見て送り直す）。
 	SyncActionSyncMedia = "sync_media"
 	// SyncActionSyncAttachments は記事の添付資料（PDF など）の記録（attachments の行）とファイルを受け取り、同じ ID で
 	// 保存する（追加・更新。editor, admin。handlers_sync_attachments.go）。ArticleID の記事が公開サーバーに無ければ 404。
 	// Attachments にはその記事の添付資料をすべて並べ、ファイルの中身（Data）は公開サーバーに無いものだけを付ける（応答の
 	// Missing を見て1件ずつ送り直す）。PruneAttachments を付けると、一覧に無い添付資料を公開サーバーから消す（PC で削除した
-	// 資料を公開サイトから取り下げる）。知らない古い公開サーバーは未対応の action として 400 で断る（何も変わらない）。
+	// 資料を公開サイトから取り下げる）。
 	SyncActionSyncAttachments = "sync_attachments"
 	// SyncActionCheckout は記事 ArticleID に、PC の sorus で編集中の印（チェックアウト）を付ける（editor, admin）。
 	// 印は article.CheckoutTTL の間有効で、その間はほかの人の提出・公開・予約を 409 で断る（Force で上書きできる）。
-	// ほかの人の有効な印があれば、Force を付けない限り 409 を返す。知らない古い公開サーバーは未対応の action として 400 で断る。
+	// ほかの人の有効な印があれば、Force を付けない限り 409 を返す。
 	SyncActionCheckout = "checkout"
 	// SyncActionReleaseCheckout は記事 ArticleID の編集中の印を外す（editor, admin）。
 	SyncActionReleaseCheckout = "release_checkout"
 	// SyncActionResolveProposal は記事 ArticleID に届いている AI アプリからの変更案（mcp.Proposal）を、ProposalAction
 	// （SyncProposalAccept・SyncProposalDiscard）に従って記事に取り込むか破棄する（editor, admin）。ProposalID（確かめた案）は
 	// 必須で、案が新しい案に置き換わっていれば 409 で断る。取り込みは BaseVersion（差分を見せたときの記事の版）も必須で、
-	// その後に記事が変わっていれば何も変えずに 409（SyncConflictCode）で断る。どちらかが無ければ 400（PC の更新を案内する）。
+	// その後に記事が変わっていれば何も変えずに 409（SyncConflictCode）で断る。どちらかが無ければ 400（要求が正しくない）。
 	SyncActionResolveProposal = "resolve_proposal"
 	// SyncActionFetchProposal は記事 ArticleID 1件を、届いている変更案の中身（PendingProposal）と記事の版（Version）とともに
 	// 返す（editor, admin）。読むだけで、何も変えない。PC はこれで差分を作り、反映するときに Version を BaseVersion に付ける。
@@ -155,7 +149,7 @@ const (
 	SyncActionSubmitProposal = "submit_proposal"
 	// SyncActionAnalyticsReport は公開サーバーが数えた読者の数字（直近 Days 日の analytics.Report と記事ごとの閲覧数）を
 	// 返す（editor, admin。handlers_sync_analytics.go）。読み取りだけで、何も変えない。訪問者ごとの記録は返さない。
-	// PC の sorus は server_info の Analytics で対応を確かめてから呼ぶ（知らない古い公開サーバーは未対応の action として 400 で断る）。
+	// 公開サーバーが読者の数字を数えていなければ 503 を返す。
 	SyncActionAnalyticsReport = "analytics_report"
 )
 
@@ -173,6 +167,18 @@ const SyncConflictCode = "conflict"
 // SyncCheckedOutCode は、ほかの人の編集中の印（チェックアウト）があるため断った 409 の応答の code。応答の checked_out_by に
 // 編集中の人を入れる。PC は Force を付けて送り直せば引き継げる。
 const SyncCheckedOutCode = "checked_out"
+
+// 同期 API の版の確かめ。PC と公開サーバーは同じ版の SORUS で動かすため、機能ごとに対応を確かめる問い合わせや
+// 古い版向けの分岐は持たず、版をこの1か所で確かめる。PC はすべての要求に自分の版を SyncAppVersionHeader で付け、
+// 公開サーバーはトークンを確かめた直後に自分の版と比べ（syncVersionsMatch）、違えば何もせずに 412 と
+// SyncVersionMismatchCode で断る。公開サーバーは認証できた要求への応答に、自分の版を同じヘッダーで付ける。
+const (
+	// SyncAppVersionHeader は同期 API の要求・応答に付ける、送った側の SORUS の版（internal/version.Version）のヘッダー。
+	SyncAppVersionHeader = "Sorus-App-Version"
+	// SyncVersionMismatchCode は PC と公開サーバーの版が違うため断った 412 の応答の code。PC はこの code から
+	// 「両方を最新版に更新して」と案内する（remote_error_version_mismatch）。
+	SyncVersionMismatchCode = "version_mismatch"
+)
 
 // MinScheduleLead は予約の公開日時に指定できる、今からの最短の間隔。これより近い日時の予約は断る。
 const MinScheduleLead = time.Minute
@@ -192,7 +198,7 @@ type SyncRequest struct {
 	// PublishAt は schedule_article で予約する公開日時（RFC 3339、ローカル CMS は UTC で送る）。
 	// 今から MinScheduleLead 以上先でなければならない。
 	PublishAt *time.Time `json:"publish_at,omitempty"`
-	// Settings は sync_settings で更新するサイト基本設定。
+	// Settings は sync_settings で更新する基本設定。
 	Settings *SyncSettings `json:"settings,omitempty"`
 	// Role・Subject・TTLDays は issue_invite で発行するトークンのロール・名前（sub）・有効日数（1〜3650、0 なら90日）。
 	Role    string `json:"role,omitempty"`
@@ -232,8 +238,7 @@ type SyncRequest struct {
 	Force bool `json:"force,omitempty"`
 	// ClientID は要求を出した PC の sorus の識別子（PC ごとに一度だけ作って保存する remote_client_id）。同じ人・同じ
 	// トークンを複数の PC で使っていても、checkout で付けた編集中の印がどの PC のものかを見分ける。checkout・
-	// release_checkout・submit_draft・publish_article・schedule_article・resolve_proposal で送る。省略すると（古い PC）
-	// 名前（sub）だけで見分ける。
+	// release_checkout・submit_draft・publish_article・schedule_article・resolve_proposal で送る。checkout では必須とする。
 	ClientID string `json:"client_id,omitempty"`
 	// ProposalAction は resolve_proposal で行う操作（SyncProposalAccept・SyncProposalDiscard）。
 	ProposalAction string `json:"proposal_action,omitempty"`
@@ -386,7 +391,7 @@ type SyncMaintenanceResponse struct {
 }
 
 // SyncSiteAccessUpdate は set_site_access で保存する、公開サーバー自身の閲覧制限（Basic 認証）の設定。
-// 検査の規則は管理画面の「サイト設定」と同じ（validateBasicAuthInput）。
+// 検査の規則は管理画面の「基本設定」と同じ（validateBasicAuthInput）。
 type SyncSiteAccessUpdate struct {
 	// Enabled は閲覧制限を有効にするか。有効にするときは User と、Password または保存済みのパスワードが要る。
 	Enabled bool `json:"enabled"`
@@ -429,7 +434,7 @@ type SyncImage struct {
 	Data []byte `json:"data"`
 }
 
-// SyncSettings は sync_settings で更新するサイト基本設定とサイト構成。nil の項目は変更しない
+// SyncSettings は sync_settings で更新する基本設定とサイト構成。nil の項目は変更しない
 // （サイト構成を知らない古いローカル CMS が反映しても、公開サーバーのメニュー・トップページは消えない）。
 type SyncSettings struct {
 	SiteName        *string `json:"site_name,omitempty"`
@@ -456,7 +461,7 @@ type SyncSettings struct {
 	// MultilingualEnabled は多言語対応（/en 以下の英語ページ・言語切り替え・hreflang）を有効にするか（基本設定の
 	// multilingual_enabled）。知らない古い公開サーバーはこの項目を無視する（応答の Settings.MultilingualEnabled が nil）。
 	MultilingualEnabled *bool `json:"multilingual_enabled,omitempty"`
-	// ShowAuthor は記事や一覧に執筆者名を表示するか（サイト基本設定の「記事や一覧に執筆者名を表示する」）。
+	// ShowAuthor は記事や一覧に執筆者名を表示するか（基本設定の「記事や一覧に執筆者名を表示する」）。
 	// 知らない古い公開サーバーはこの項目を無視する（応答の SyncSettingsValues.ShowAuthor が nil になる）。
 	ShowAuthor *bool `json:"show_author,omitempty"`
 	// AIEnabled は AI 機能を使うか（PC の基本設定・「AI・外部連携」の ai_enabled）。公開サーバーは自分の settings の
@@ -469,7 +474,7 @@ type SyncSettings struct {
 	RevokeAllMCP bool `json:"revoke_all_mcp,omitempty"`
 	// ThemePackage は Theme に指定した独自テーマのファイル。付けると公開サーバーはテーマを受け取って配置し
 	// （同じ ID のテーマは置き換える）、設定とともに適用する。ID は Theme と同じでなければならない。
-	// 知らない古い公開サーバーはこの項目を無視するため、ローカル CMS は先に server_info の CustomThemes で確かめる。
+	// 公開サーバーは受け取ったテーマを応答の ThemePackage で返し、PC はそれで受け取られたことを確かめる。
 	ThemePackage *SyncThemePackage `json:"theme_package,omitempty"`
 }
 
@@ -485,8 +490,8 @@ type SyncThemePackage struct {
 	SHA256 string `json:"sha256"`
 }
 
-// SyncThemePackageResult は sync_settings で受け取って配置した独自テーマ。ThemePackage を知らない古い公開サーバーの
-// 応答には無い（読んだ側では nil になる）。
+// SyncThemePackageResult は sync_settings で受け取って配置した独自テーマ。ThemePackage を送らなかった要求の応答には無い
+// （読んだ側では nil になる）。
 type SyncThemePackageResult struct {
 	ID     string `json:"id"`
 	SHA256 string `json:"sha256"`
@@ -532,7 +537,7 @@ type SyncPendingArticle struct {
 	// CheckedOutBy・CheckedOutAt は PC の sorus でこの記事を編集中の人と、その開始日時（有効な印があるときだけ）。
 	CheckedOutBy string     `db:"checked_out_by" json:"checked_out_by,omitempty"`
 	CheckedOutAt *time.Time `db:"checked_out_at" json:"checked_out_at,omitempty"`
-	// CheckedOutClient は編集中の印を付けた PC の sorus の識別子（SyncRequest.ClientID。古い PC の印では無い）。
+	// CheckedOutClient は編集中の印を付けた PC の sorus の識別子（SyncRequest.ClientID）。
 	// PC は自分の識別子と比べ、「この PC で編集中」と「別の PC で編集中」を見分ける。
 	CheckedOutClient string `db:"checked_out_client" json:"checked_out_client,omitempty"`
 	// PendingProposal はこの記事に届いている、AI アプリからの確認待ちの変更案（無ければ無い）。
@@ -642,25 +647,6 @@ type SyncPublishResponse struct {
 	Article SyncArticleRef `json:"article"`
 }
 
-// SyncServerInfoResponse は server_info の応答。公開サーバーが対応している機能を表す。
-type SyncServerInfoResponse struct {
-	Action string `json:"action"`
-	// Schedule は schedule_article・unschedule_article と、fetch_pending の Scheduled に対応しているか。
-	Schedule bool `json:"schedule"`
-	// CustomThemes は sync_settings の ThemePackage（独自テーマのファイルの受け取り）に対応しているか。
-	CustomThemes bool `json:"custom_themes,omitempty"`
-	// MaxThemePackageBytes は ThemePackage の Archive として受け付ける最大バイト数。
-	MaxThemePackageBytes int64 `json:"max_theme_package_bytes,omitempty"`
-	// Attachments は sync_attachments（記事の添付資料の受け取り）に対応しているか。MaxAttachmentBytes は1件の添付資料
-	// として受け付ける最大バイト数。
-	Attachments        bool  `json:"attachments,omitempty"`
-	MaxAttachmentBytes int64 `json:"max_attachment_bytes,omitempty"`
-	// AISwitch は sync_settings の AIEnabled・RevokeAllMCP（AI 機能の ON/OFF の同期）に対応しているか。
-	AISwitch bool `json:"ai_switch,omitempty"`
-	// Analytics は analytics_report（公開サーバーが数えた読者の数字の読み出し）に対応しているか。
-	Analytics bool `json:"analytics,omitempty"`
-}
-
 // MaxSyncAnalyticsDays は analytics_report で読める期間（日）の上限。日別の詳細は90日だけ残し、レポートは前の期間も
 // 含めて days*2 日さかのぼって読むため、その半分にする。
 const MaxSyncAnalyticsDays = 45
@@ -749,7 +735,7 @@ type SyncSiteAccessResponse struct {
 	InsecureTransport bool `json:"insecure_transport,omitempty"`
 }
 
-// SyncSettingsValues は更新後のサイト基本設定とサイト構成。
+// SyncSettingsValues は更新後の基本設定とサイト構成。
 type SyncSettingsValues struct {
 	SiteName        string `json:"site_name"`
 	SiteDescription string `json:"site_description"`

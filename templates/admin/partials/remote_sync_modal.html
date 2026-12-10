@@ -5,7 +5,7 @@
      保存してから提出する（1回押すだけで済む）。 */}}
 {{define "remote_sync_submit_button"}}
 <button type="button" id="remote-submit-button" data-remote-submit="{{.ArticleID}}" aria-describedby="publish-scope-note"
-        data-confirm-message="{{if .ArticleID}}{{$.T "remote_sync_modal_submit_the_article_to_the_publish"}}{{else}}{{$.T "remote_sync_modal_save_the_article_as_a_draft"}}{{end}}"
+        data-confirm="{{if .ArticleID}}{{$.T "remote_sync_modal_submit_the_article_to_the_publish"}}{{else}}{{$.T "remote_sync_modal_save_the_article_as_a_draft"}}{{end}}"
         class="btn btn-primary btn-md">
   {{if .ArticleID}}{{$.T "remote_sync_modal_submit_to_the_publish_server"}}{{else}}{{$.T "remote_sync_modal_save_and_submit"}}{{end}}
 </button>
@@ -69,8 +69,8 @@
      一覧で、ここで中身を確かめて承認・公開・予約でき、差分を見てこの PC に受け取る「届いた原稿」の画面への入口も持つ。
      公開サーバーで予約中の記事も、公開日時と「予約を取り消す」ボタンつきで並べる。引数はページ（page）。 */}}
 {{define "remote_pending_panel"}}
-<section id="remote-pending" data-remote-pending class="rounded-xl border border-neutral-200 bg-white p-4" aria-labelledby="remote-pending-title"
-         data-schedule-confirm="{{.T "remote_schedule_confirm"}}" data-unschedule-label="{{.T "remote_unschedule"}}">
+<section id="remote-pending" data-remote-pending hidden class="rounded-xl border border-neutral-200 bg-white p-4" aria-labelledby="remote-pending-title"
+         data-unschedule-label="{{.T "remote_unschedule"}}">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div class="min-w-0">
       <h3 id="remote-pending-title" class="text-sm font-semibold text-neutral-800">
@@ -85,7 +85,6 @@
   </div>
   <p data-remote-pending-status class="mt-2 text-xs text-neutral-500 empty:hidden" role="status"></p>
   <ul data-remote-pending-list class="flex flex-col divide-y divide-neutral-100"></ul>
-  <p data-remote-schedule-note class="mt-2 text-xs text-neutral-500" hidden></p>
   <div data-remote-scheduled class="mt-2 border-t border-neutral-100 pt-2" hidden>
     <h4 class="text-sm font-semibold text-neutral-800">{{$.THtml "remote_sync_modal_scheduled_heading_count" ($.T "remote_scheduled_heading")}}</h4>
     <ul data-remote-scheduled-list class="mt-1 flex flex-col divide-y divide-neutral-100"></ul>
@@ -103,7 +102,7 @@
 <details class="relative" data-remote-schedule-box>
   <summary class="btn btn-secondary btn-sm">{{.Page.T "remote_schedule"}}</summary>
   <form class="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-neutral-200 bg-white p-3 shadow-sm" data-remote-schedule-form="{{.ID}}"{{if .Reload}} data-reload{{end}}{{if .ServerUpdatedAt}} data-server-updated-at="{{.ServerUpdatedAt}}"{{end}}
-        data-confirm-message="{{if .Title}}{{.Page.T "remote_schedule_confirm" .Title}}{{end}}">
+        {{if .Title}}data-confirm="{{.Page.T "remote_schedule_confirm" .Title}}"{{else}}data-confirm-template="{{.Page.T "remote_schedule_confirm"}}"{{end}}>
     <label class="flex flex-col gap-1 text-xs font-medium text-neutral-600">{{.Page.T "remote_schedule_at" .Page.TimeZone}}
       <input type="datetime-local" name="publish_at" value="{{.Default}}" min="{{.Min}}" required
              class="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm text-neutral-900 focus:border-zinc-500 focus:outline-none">
