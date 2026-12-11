@@ -53,11 +53,17 @@
 
   {{if $d.CanUpload}}
   <label id="media-dropzone" for="media-upload-input"
-         class="dropzone mb-5 flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-neutral-300 bg-white px-4 py-6 text-sm text-neutral-500 hover:border-zinc-400 hover:text-zinc-600">
-    <span id="media-dropzone-label" class="font-medium">{{$.T "media_drag_and_drop_images_here_or"}}</span>
-    <span class="text-xs text-neutral-400">{{$.T "media_jpeg_png_or_webp_up_to"}}</span>
+         class="dropzone mb-5 flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-neutral-300 bg-white px-4 py-6 text-center text-sm text-neutral-700 hover:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-500">
+    <svg class="mb-1 h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m-4 4 4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+    <span id="media-dropzone-label" class="font-medium" aria-live="polite">{{$.T "media_drop_or_select"}}</span>
+    <span id="media-upload-formats" class="flex flex-wrap justify-center gap-x-3 text-xs text-neutral-600">
+      <span>{{$.T "media_image_upload_formats" $d.MaxImageMB}}</span>
+      <span>{{$.T "media_video_upload_formats" $d.MaxVideoMB}}</span>
+      {{if $d.HasFFmpeg}}<span class="basis-full">{{$.T "media_video_upload_conversion"}}</span>{{end}}
+    </span>
+    <input id="media-upload-input" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.mov,.m4v,.mkv,.avi" class="sr-only" multiple
+           aria-labelledby="media-dropzone-label" aria-describedby="media-upload-formats">
   </label>
-  <input id="media-upload-input" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" multiple>
   <noscript><p class="notice notice-warn mb-5" role="note">{{$.T "media_uploading_images_needs_javascript_turn_javascript"}}</p></noscript>
   {{end}}
 
@@ -84,13 +90,21 @@
               data-url="{{.URL}}" data-original="{{.OriginalURL}}" data-large="{{.LargeURL}}" data-medium="{{.MediumURL}}" data-small="{{.SmallURL}}"
               data-width="{{.Width}}" data-height="{{.Height}}" data-mime="{{.MimeType}}" data-created="{{formatTime .CreatedAt}}"
               data-uploader="{{.UploaderName}}" data-usage="{{.UsageCount}}" data-markdown="{{.Markdown}}">
-        <span class="block aspect-square bg-neutral-100">
+        <span class="relative block aspect-square bg-neutral-100">
+          {{if .IsVideo}}
+          <video src="{{.ThumbnailURL}}#t=0.001" preload="metadata" muted playsinline aria-hidden="true" class="h-full w-full object-cover"></video>
+          <span class="absolute bottom-2 right-2 rounded-full bg-black/75 p-1.5 text-white">
+            <svg class="h-4 w-4" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 2.5v11L13 8z"/></svg>
+            <span class="sr-only">{{$.T "media_video"}}</span>
+          </span>
+          {{else}}
           <img src="{{.ThumbnailURL}}" alt="{{.Alt}}" loading="lazy" decoding="async" class="h-full w-full object-cover">
+          {{end}}
         </span>
         <span class="block px-2.5 py-2">
           <span class="block truncate text-xs font-medium text-neutral-800" title="{{.Filename}}">{{.Filename}}</span>
           <span class="mt-0.5 flex items-center justify-between gap-1 text-[11px] text-neutral-500">
-            <span>{{.Width}} x {{.Height}}</span>
+            {{if not .IsVideo}}<span>{{.Width}} x {{.Height}}</span>{{end}}
             {{if gt .UsageCount 0}}<span class="rounded-full bg-neutral-100 px-1.5 text-neutral-600">{{$.T "media_in_use" .UsageCount}}</span>{{end}}
           </span>
           {{if not .Alt}}<span class="mt-0.5 block text-[11px] text-amber-700">{{$.T "media_no_alt_text"}}</span>{{end}}
@@ -132,9 +146,10 @@
   </div>
   <div class="grid max-h-[80vh] overflow-y-auto md:grid-cols-[1fr_22rem]">
     <div class="flex flex-col gap-3 border-b border-neutral-200 bg-neutral-50 p-4 md:border-b-0 md:border-r">
-      <img id="media-inspector-image" src="" alt="" class="mx-auto max-h-[50vh] w-auto max-w-full rounded-lg object-contain">
+      <img id="media-inspector-image" alt="" hidden class="mx-auto max-h-[50vh] w-auto max-w-full rounded-lg object-contain">
+      <video id="media-inspector-video" preload="metadata" muted playsinline controls hidden class="mx-auto max-h-[50vh] w-full rounded-lg bg-black"></video>
       <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs text-neutral-600">
-        <dt class="text-neutral-400">{{$.T "media_dimensions"}}</dt><dd id="media-inspector-size"></dd>
+        <dt id="media-inspector-size-label" class="text-neutral-400">{{$.T "media_dimensions"}}</dt><dd id="media-inspector-size"></dd>
         <dt class="text-neutral-400">{{$.T "media_type"}}</dt><dd id="media-inspector-mime"></dd>
         <dt class="text-neutral-400">{{$.T "media_uploaded_2"}}</dt><dd id="media-inspector-created"></dd>
         <dt class="text-neutral-400">{{$.T "media_uploaded_by"}}</dt><dd id="media-inspector-uploader"></dd>
@@ -161,13 +176,13 @@
           </div>
         </div>
         <div>
-          <label for="media-url-large" class="text-xs font-medium text-neutral-600">{{$.T "media_image_url_large_1200px"}}</label>
+          <label for="media-url-large" class="text-xs font-medium text-neutral-600"><span id="media-url-image-label">{{$.T "media_image_url_large_1200px"}}</span><span id="media-url-video-label" hidden>{{$.T "media_video_url"}}</span></label>
           <div class="mt-1 flex gap-2">
             <input id="media-url-large" type="text" readonly class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-2 py-1.5 font-mono text-xs">
             <button type="button" data-copy-target="#media-url-large" class="btn btn-secondary btn-sm">{{$.T "copy"}}</button>
           </div>
         </div>
-        <details class="text-xs text-neutral-600">
+        <details id="media-url-other-sizes" class="text-xs text-neutral-600">
           <summary class="cursor-pointer select-none">{{$.T "media_other_sizes"}}</summary>
           <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 break-all font-mono">
             <dt class="font-sans text-neutral-400">{{$.T "media_original"}}</dt><dd id="media-url-original"></dd>
@@ -286,7 +301,8 @@
      {{if $.AIEnabled}}data-analyze-error="{{$.T "media_ai_generation_failed"}}"{{end}}
      data-uploading="{{$.T "media_uploading_n_left"}}"
      data-upload-error="{{$.T "media_upload_failed"}}"
-     data-upload-type="{{$.T "gallery_upload_type"}}"
+     data-upload-type="{{$.T "media_err_media_types"}}"
+     data-video-processing="{{$.T "media_video_processing"}}"
      data-upload-partial="{{$.T "media_n_image_s_uploaded_reload_the"}}"
      data-bulk-selected="{{$.T "media_bulk_selected"}}"
      data-bulk-title-add="{{$.T "media_bulk_add_tag"}}"

@@ -29,6 +29,10 @@ button { transition: background-color .12s ease, border-color .12s ease, color .
 .prose-preview pre { background: #0f172a; color: #e2e8f0; border-radius: .5rem; padding: 1em; overflow-x: auto; }
 .prose-preview pre code { background: none; padding: 0; }
 .prose-preview img { max-width: 100%; height: auto; border-radius: .5rem; }
+.prose-preview .video-figure { margin: 0 0 1em; }
+.prose-preview .video-figure video { width: 100%; height: auto; border-radius: .5rem; background: #18181b; }
+.prose-preview .video-figure figcaption { margin-top: .4em; color: var(--admin-muted); font-size: .85rem; text-align: center; }
+.prose-preview iframe { width: min(100%, 35rem); height: auto; aspect-ratio: 16 / 9; }
 .prose-preview table { border-collapse: collapse; }
 .prose-preview th, .prose-preview td { border: 1px solid #e2e8f0; padding: .4em .8em; }
 .preview-toc ul { list-style: none; padding: 0; margin: 0; }

@@ -621,6 +621,42 @@ func TestAdminScriptKeysAreEmbedded(t *testing.T) {
 	}
 }
 
+func TestVideoMediaMessages(t *testing.T) {
+	partial, err := os.ReadFile(filepath.Join(adminTemplateDir, "partials", "js_i18n.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		key  string
+		args []any
+		want []string
+	}{
+		{key: "media_err_media_types", want: []string{"JPEG", "MP4", "WebM", "MOV"}},
+		{key: "media_err_video_too_large", args: []any{100}, want: []string{"100 MB"}},
+		{key: "media_err_video_corrupt"},
+		{key: "media_err_video_needs_mp4", want: []string{"MP4", "QuickTime Player", "Clipchamp"}},
+		{key: "media_err_video_transcode_failed", want: []string{"MP4"}},
+		{key: "remote_video_too_large", args: []any{200}, want: []string{"200 MB"}},
+		{key: "publish_warn_cloudflare_large_upload", args: []any{"clip.mp4", "26 MB", 25, "Test Article"}, want: []string{"clip.mp4", "26 MB", "25 MB", "Test Article"}},
+	}
+	for _, tt := range cases {
+		if !strings.Contains(string(partial), `"`+tt.key+`": {{.T "`+tt.key+`"}}`) {
+			t.Errorf("%s is missing from the browser dictionary", tt.key)
+		}
+		for _, lang := range []Lang{JA, EN} {
+			got := Translate(string(lang), tt.key, tt.args...)
+			if catalog[lang][tt.key] == "" || strings.Contains(got, "%!") {
+				t.Errorf("%s %s = %q", lang, tt.key, got)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("%s %s = %q, missing %q", lang, tt.key, got, want)
+				}
+			}
+		}
+	}
+}
+
 // TestJSStringLiterals は、JavaScript の文字列の取り出しが、コメントと正規表現を文字列と取り違えないことを確かめる。
 func TestJSStringLiterals(t *testing.T) {
 	src := "var a = '保存'; // 'コメント'\n/* \"コメント\" */ var r = s.replace(/[,，、']/g, \"x\");\nreturn /'/.test(b) ? `テンプレート` : 1 / 2 / 3;"

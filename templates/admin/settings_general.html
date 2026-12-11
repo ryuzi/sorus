@@ -78,6 +78,24 @@
       </div>
 
       <div>
+        <label for="site_og_image" class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_site_og_image"}}</label>
+        <p id="site-og-image-help" class="mt-1 text-xs text-neutral-600">{{$.T "settings_general_site_og_image_help"}}</p>
+        <div class="mt-2 flex flex-wrap items-center gap-4">
+          <img id="site-og-image-preview" src="{{$d.SiteOGImageURL}}" alt="{{$.T "settings_general_site_og_image_preview"}}" width="1200" height="630"
+               class="aspect-[1200/630] w-56 max-w-full rounded-lg border border-neutral-200 bg-neutral-50 object-contain">
+          <div class="flex min-w-0 flex-col gap-1 text-xs text-neutral-600">
+            <span id="site-og-image-formats">{{$.T "settings_general_site_og_image_formats"}}</span>
+            <input id="site_og_image" name="site_og_image" type="file" accept="image/jpeg,image/png,image/webp"
+                   aria-describedby="site-og-image-help site-og-image-formats"
+                   class="max-w-full text-sm text-neutral-700 file:mr-3 file:rounded-md file:border-0 file:bg-neutral-100 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-neutral-800 hover:file:bg-neutral-200">
+          </div>
+          {{if $d.SiteOGImageCustom}}
+          <button type="submit" name="site_og_image_reset" value="1" formnovalidate class="btn btn-secondary btn-sm">{{$.T "settings_general_site_og_image_reset"}}</button>
+          {{end}}
+        </div>
+      </div>
+
+      <div>
         <div class="flex items-center"><label for="copyright" class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_copyright_notice"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "settings_general_the_copyright_notice_shown_at_the"}}</span></span></div>
         <input id="copyright" name="copyright" type="text" value="{{$d.Copyright}}" placeholder="{{$.T "settings_general_e_g_2026_example_media"}}"
                class="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
