@@ -1442,9 +1442,9 @@ func uploadRefName(raw string) (string, bool) {
 	return name, true
 }
 
-// copyReferencedUploads は、ページを書き出したあとで、書き出したページが使うアップロード画像（refs）だけを保存先から
-// outDir/uploads/ にコピーする。下書き・校閲中・ゴミ箱・予約中の記事だけが使う画像、どこにも使われない画像は出さない
-// （保存先の元のファイルはそのまま）。保存先で通常のファイルでないもの（シンボリックリンク・フォルダ。途中のフォルダが
+// copyReferencedUploads は、ページを書き出したあとで、書き出したページが使うアップロード画像・動画（refs。<img> の src・
+// srcset、<video> の src などの /uploads/ の参照で、ファイルの種類は問わない）だけを保存先から outDir/uploads/ にコピーする。
+// 下書き・校閲中・ゴミ箱・予約中の記事だけが使う画像・動画、どこにも使われない画像・動画は出さない（保存先の元のファイルはそのまま）。保存先で通常のファイルでないもの（シンボリックリンク・フォルダ。途中のフォルダが
 // そうなものや、調べたあとに差し替えられたものを含む）と、sorus が管理する画像（メディアの行・Favicon の設定）でファイルが
 // 無いものは書き出さず、注意に出す。sorus が管理していない名前でファイルも無いもの（本文の説明の中の例など）は黙って
 // 除く。書き出し先の uploads/ に前からあるほかのファイルは消さず、残っている件数を注意に出す（Clean の書き出し・
@@ -1531,7 +1531,7 @@ func (s *Server) copyReferencedUploads(ctx context.Context, outDir string, refs 
 			if len(skipped) > 3 {
 				names += " など"
 			}
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("公開中のページが使う画像のうち %d 件（%s）は、ファイルが見つからないか、通常のファイルでないため書き出しませんでした。そのページの画像を入れ直してください（Favicon・SNS 共有用サムネイルは「サイト基本設定」で設定し直します）。", len(skipped), names))
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("公開中のページが使う画像・動画のうち %d 件（%s）は、ファイルが見つからないか、通常のファイルでないため書き出しませんでした。そのページの画像・動画を入れ直してください（Favicon・SNS 共有用サムネイルは「サイト基本設定」で設定し直します）。", len(skipped), names))
 		}
 	}
 	leftover, err := countLeftoverFiles(out, staticUploadDir, exported)
@@ -1539,7 +1539,7 @@ func (s *Server) copyReferencedUploads(ctx context.Context, outDir string, refs 
 		return err
 	}
 	if leftover > 0 {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("書き出し先の「%s」フォルダに、今回は書き出さなかったファイルが %d 件残っています（公開中のページで使わなくなった画像かもしれません）。公開しないファイルなら削除するか、前回の書き出しの残りを消す書き出し（--clean）で書き出し直してください。", filepath.Join(outDir, staticUploadDir), leftover))
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("書き出し先の「%s」フォルダに、今回は書き出さなかったファイルが %d 件残っています（公開中のページで使わなくなった画像・動画かもしれません）。公開しないファイルなら削除するか、前回の書き出しの残りを消す書き出し（--clean）で書き出し直してください。", filepath.Join(outDir, staticUploadDir), leftover))
 	}
 	return nil
 }

@@ -18,6 +18,7 @@ import (
 
 	"sorus/internal/ai"
 	"sorus/internal/markdown"
+	"sorus/internal/video"
 )
 
 // uploadWithMeta は代替テキスト・キャプション付きで画像をアップロードし、レスポンスを返す。
@@ -866,5 +867,78 @@ func TestMediaAnalyzeRequiresLoginAndCSRF(t *testing.T) {
 	}
 	if n := env.countRows(`SELECT COUNT(*) FROM media WHERE id = ? AND alt = '春の校舎'`, m.ID); n != 1 {
 		t.Error("media changed by requests without a valid session or CSRF token")
+	}
+}
+
+// メディアライブラリは動画（mime_type が video/）も画像と同じ一覧・検索・タグ・使用中の記事・削除で扱う。動画は1つの
+// ファイルなので各サイズの URL は同じ動画の URL になる。フォトギャラリー（:::gallery）は <img> で並べるため、同じタグの
+// 動画は選ばない。AI の解析は画像だけで、動画のファイルは AI に送らない。
+func TestDamVideoInLibrary(t *testing.T) {
+	t.Parallel()
+	fake := &fakeVisionAI{result: &ai.ImageAnalysis{Alt: "x"}}
+	env := newTestEnvWith(t, Config{AI: fake}, nil)
+	c := env.loggedIn(studentA)
+	v := decodeMedia(t, c.upload("hike.mp4", testMP4, "山歩き"))
+	img := c.mustUpload("summit.png", "山頂", "")
+
+	var list mediaListResponse
+	res := c.get("/admin/api/media?q=hike")
+	expectStatus(t, res, http.StatusOK)
+	if err := json.Unmarshal([]byte(res.Body), &list); err != nil {
+		t.Fatalf("decode %s: %v", res.Body, err)
+	}
+	if list.Total != 1 || len(list.Items) != 1 {
+		t.Fatalf("search by filename = %+v", list)
+	}
+	item := list.Items[0]
+	if item.ID != v.ID || item.MimeType != video.MimeMP4 || !item.IsVideo() || item.URL != v.URL || item.ThumbnailURL != v.URL ||
+		item.OriginalURL != v.URL || item.SmallURL != v.URL || item.Width != 0 || item.Markdown != "![山歩き]("+v.URL+")" {
+		t.Errorf("video item = %+v", item)
+	}
+	expectStatus(t, c.get("/admin/media"), http.StatusOK)
+
+	// タグで絞り込むと動画も出るが、同じタグのフォトギャラリーには画像だけが並ぶ（数・年のピルにも動画を数えない）。
+	bulk := `{"media_ids":["` + v.ID + `","` + img.ID + `"],"add_tags":["山"]}`
+	expectStatus(t, c.postAPI("/admin/api/media/bulk-tags", "application/json", strings.NewReader(bulk)), http.StatusOK)
+	expectStatus(t, c.postAPI("/admin/api/media/bulk-tags", "application/json",
+		strings.NewReader(`{"media_ids":["`+v.ID+`"],"add_tags":["2025年"]}`)), http.StatusOK)
+	res = c.get("/admin/api/media?tag=" + url.QueryEscape("山"))
+	if err := json.Unmarshal([]byte(res.Body), &list); err != nil || list.Total != 2 {
+		t.Errorf("tag search = %+v (%v)", list, err)
+	}
+	page, err := env.server.resolveGalleryPage(markdown.GalleryQuery{Tag: "山", Sort: "latest"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 1 || len(page.Images) != 1 || page.Images[0].URL != img.LargeURL {
+		t.Errorf("gallery = %+v, want only the image", page)
+	}
+	if years, err := env.server.galleryYears(markdown.GalleryQuery{Tag: "山"}); err != nil || len(years) != 0 {
+		t.Errorf("gallery years = %q (%v), want none from the video", years, err)
+	}
+
+	// 本文で使っている記事を数える。
+	c.createArticle("山歩きの記録", "本文\n\n"+v.Markdown)
+	var usage MediaUsageResponse
+	res = c.get("/admin/api/media/" + v.ID + "/articles")
+	if err := json.Unmarshal([]byte(res.Body), &usage); err != nil || usage.Count != 1 {
+		t.Errorf("usage = %+v (%v)", usage, err)
+	}
+
+	// AI の解析は断り、動画を送らない。
+	expectStatus(t, c.postAPI(analyzePath(v.ID), "", nil), http.StatusUnprocessableEntity)
+	if fake.calls() != 0 {
+		t.Errorf("analyzer called %d times for a video", fake.calls())
+	}
+
+	// 削除すると記録と動画のファイルが消える。
+	file := filepath.Join(env.uploadDir, strings.TrimPrefix(v.URL, UploadURLPrefix))
+	res = env.loggedIn(admin).postAPI("/admin/media/"+v.ID+"/delete", "", nil)
+	expectStatus(t, res, http.StatusOK)
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("video file after delete: %v", err)
+	}
+	if n := env.countRows(`SELECT COUNT(*) FROM media WHERE id = ?`, v.ID); n != 0 {
+		t.Errorf("video rows after delete = %d", n)
 	}
 }

@@ -11,8 +11,9 @@ import (
 
 // galleryTagWhere はタグのギャラリーの写真を選ぶ media の WHERE 句と引数を返す。タグ query.Tag が付いた写真のうち、
 // MinWidth が正なら元画像の幅がそれ以上のもの、Year が空でなければ AI タグにその年も付いたものに絞る。
+// フォトギャラリーは <img> で並べるため、同じタグの付いた動画（mime_type が video/）は選ばない。
 func galleryTagWhere(query markdown.GalleryQuery) (string, []any) {
-	where := mediaTagMatchSQL
+	where := mediaTagMatchSQL + ` AND mime_type NOT LIKE 'video/%'`
 	args := []any{mediaTagMatchArg(query.Tag)}
 	if query.MinWidth > 0 {
 		where += ` AND width >= ?`

@@ -35,10 +35,12 @@ import (
 	"sorus/internal/mcp"
 	"sorus/internal/revision"
 	"sorus/internal/theme"
+	"sorus/internal/video"
 )
 
 const (
-	// maxSyncImages は submit_draft の1回の要求で受け付ける画像の数。1枚の画像は原寸と3サイズの4ファイルになる。
+	// maxSyncImages は submit_draft の1回の要求で受け付ける画像・動画のファイルの数。1枚の画像は原寸と3サイズの4ファイル、
+	// 1つの動画は1ファイルになる。
 	maxSyncImages = 64
 	// maxPendingArticles は fetch_pending / fetch_published が1回に返す記事数の上限。
 	maxPendingArticles = 200
@@ -62,6 +64,9 @@ var (
 	// syncImageNamePattern は転送を受け付ける画像のファイル名。image.Process が生成する
 	// <32桁の16進数>-original.webp と <32桁の16進数>-<横幅>.webp だけを許し、パスの区切りや別の拡張子を拒否する。
 	syncImageNamePattern = regexp.MustCompile(`^[0-9a-f]{32}-(?:original|[0-9]{1,5})\.webp$`)
+	// syncVideoNamePattern は転送を受け付ける動画のファイル名。video.Process が生成する <26文字の小文字の base32>.mp4・.webm
+	// だけを許す。
+	syncVideoNamePattern = regexp.MustCompile(`^[a-z2-7]{26}\.(?:mp4|webm)$`)
 	// syncSiteOGImageNamePattern は sync_settings で受け付ける SNS 共有用サムネイルのファイル名（siteOGImageName）。
 	syncSiteOGImageNamePattern = regexp.MustCompile(`^site-og-[0-9a-f]{16}\.webp$`)
 	// syncArticleIDPattern は提出で指定できる記事 ID。
@@ -805,24 +810,54 @@ func checkSyncEditable(a *article.Article, publish bool) error {
 	return nil
 }
 
-// validateSyncImages は転送された画像を保存する前にすべて検査する。ファイル名は image.Process が生成する形式、
-// 中身は寸法の上限内の WebP でなければならない。
+// validateSyncImages は転送された画像・動画を保存する前にすべて検査する。画像のファイル名は image.Process が生成する形式で、
+// 中身は寸法の上限内の WebP でなければならない。動画のファイル名は video.Process が生成する形式（syncVideoNamePattern）で、
+// 中身は拡張子と同じ形式の MP4・WebM でなければならない（validateSyncVideo）。
 func (s *Server) validateSyncImages(images []SyncImage) error {
 	if len(images) > maxSyncImages {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("画像は1回に%d件まで転送できます", maxSyncImages))
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("画像・動画は1回に%d件まで転送できます", maxSyncImages))
 	}
 	seen := make(map[string]bool, len(images))
 	for _, img := range images {
-		if !syncImageNamePattern.MatchString(img.Name) {
-			return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("画像のファイル名が正しくありません: %q", img.Name))
+		isVideo := syncVideoNamePattern.MatchString(img.Name)
+		if !isVideo && !syncImageNamePattern.MatchString(img.Name) {
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("画像・動画のファイル名が正しくありません: %q", img.Name))
 		}
 		if seen[img.Name] {
-			return echo.NewHTTPError(http.StatusUnprocessableEntity, "同じ名前の画像が重複しています: "+img.Name)
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "同じ名前の画像・動画が重複しています: "+img.Name)
 		}
 		seen[img.Name] = true
-		if err := s.validateSyncWebP(img.Name, img.Data); err != nil {
+		validate := s.validateSyncWebP
+		if isVideo {
+			validate = s.validateSyncVideo
+		}
+		if err := validate(img.Name, img.Data); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// validateSyncVideo は転送された動画 name の中身 data が、上限（Config.MaxVideoUploadSize）以下で、拡張子と同じ形式の
+// 壊れていない MP4・WebM か、管理画面のアップロードと同じ検査（video.Process）で確かめる。検査に使った写しは残さない。
+func (s *Server) validateSyncVideo(name string, data []byte) error {
+	if int64(len(data)) > s.cfg.MaxVideoUploadSize {
+		return s.mediaUploadError(video.ErrFileTooLarge)
+	}
+	dir, err := os.MkdirTemp("", "sorus-sync-video-*")
+	if err != nil {
+		return fmt.Errorf("server: sync video: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	if _, err := video.Process(bytes.NewReader(data), name, video.ProcessOptions{
+		MaxUploadSize: s.cfg.MaxVideoUploadSize,
+		OutputDir:     dir,
+	}); err != nil {
+		var he *echo.HTTPError
+		if errors.As(s.mediaUploadError(err), &he) {
+			return he
+		}
+		return fmt.Errorf("server: sync video %s: %w", name, err)
 	}
 	return nil
 }

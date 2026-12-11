@@ -2,7 +2,9 @@ package server
 
 import (
 	"database/sql"
+	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,8 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/labstack/echo/v4"
+
+	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/markdown"
+	"sorus/internal/video"
 )
 
 // syncMediaFor は localImages の4ファイル（原寸・大・中・小）を参照する sync_media の記録を作る。
@@ -379,4 +385,191 @@ func TestSyncAPISyncMediaValidation(t *testing.T) {
 	if files := env.uploadedFiles(); len(files) != 0 {
 		t.Errorf("uploaded files = %v, want none", files)
 	}
+}
+
+// testSyncVideoName は video.Process が生成する形の動画のファイル名（syncVideoNamePattern）。
+const testSyncVideoName = "abcdefghijklmnopqrstuvwxyz.mp4"
+
+// sync_media は動画（MP4・WebM）の記録とファイルも、管理画面のアップロードと同じ検査（コンテナの形式・拡張子との一致・
+// 上限）で受け取り、公開サーバーのアップロード先のパスで保存する。記録の MIME タイプとファイル名の形が合わないものや、
+// 検査を通らないファイルは何も保存せずに断る。
+func TestSyncMediaAcceptsVideo(t *testing.T) {
+	t.Parallel()
+	env := newSyncEnvWith(t, Config{MaxVideoUploadSize: 1024}, nil)
+	tok := env.token("chief", auth.RoleEditor)
+	const id = "0123456789abcdef0123456789abcdef"
+	created := time.Date(2025, 5, 1, 10, 0, 0, 0, time.UTC)
+	record := func(name, mime string) SyncMedia {
+		return SyncMedia{ID: id, Filename: "hike.mov", PathOriginal: name, PathLarge: name, PathMedium: name, PathSmall: name,
+			MimeType: mime, Alt: "山歩き", AITags: "山", CreatedAt: created}
+	}
+	webm := strings.Replace(testSyncVideoName, ".mp4", ".webm", 1)
+
+	for _, tc := range []struct {
+		name  string
+		media SyncMedia
+		file  SyncImage
+		want  int
+	}{
+		{"video record with an image file name", record("0123456789abcdef0123456789abcdef-1200.webp", video.MimeMP4),
+			SyncImage{Name: "0123456789abcdef0123456789abcdef-1200.webp", Data: testMP4}, http.StatusUnprocessableEntity},
+		{"image record with a video file name", record(testSyncVideoName, "image/jpeg"),
+			SyncImage{Name: testSyncVideoName, Data: testMP4}, http.StatusUnprocessableEntity},
+		{"unsupported video type", record(testSyncVideoName, "video/quicktime"),
+			SyncImage{Name: testSyncVideoName, Data: testMP4}, http.StatusUnprocessableEntity},
+		{"not a video", record(testSyncVideoName, video.MimeMP4),
+			SyncImage{Name: testSyncVideoName, Data: pngBytes(t, 8, 8)}, http.StatusUnsupportedMediaType},
+		{"webm content named mp4", record(testSyncVideoName, video.MimeMP4),
+			SyncImage{Name: testSyncVideoName, Data: testWebM()}, http.StatusUnsupportedMediaType},
+		{"too large", record(testSyncVideoName, video.MimeMP4),
+			SyncImage{Name: testSyncVideoName, Data: append(slices.Clone(testMP4), make([]byte, 1025-len(testMP4))...)}, http.StatusRequestEntityTooLarge},
+		{"uppercase name", record(strings.ToUpper(testSyncVideoName), video.MimeMP4),
+			SyncImage{Name: strings.ToUpper(testSyncVideoName), Data: testMP4}, http.StatusUnprocessableEntity},
+	} {
+		rec := env.call(tok, SyncRequest{Action: SyncActionSyncMedia, Media: []SyncMedia{tc.media}, Images: []SyncImage{tc.file}})
+		if rec.Code != tc.want {
+			t.Errorf("%s: status %d, want %d (%s)", tc.name, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+	if entries, _ := os.ReadDir(env.uploadDir); len(entries) != 0 {
+		t.Errorf("rejected videos left %d files", len(entries))
+	}
+	if _, ok := env.mediaRow(id); ok {
+		t.Fatal("a rejected video record was saved")
+	}
+
+	// 記録だけなら無いファイルを返し、ファイルを付けて送り直すと保存する。
+	m := record(testSyncVideoName, video.MimeMP4)
+	out := decodeSync[SyncMediaResponse](t, env.call(tok, SyncRequest{Action: SyncActionSyncMedia, Media: []SyncMedia{m}}))
+	if len(out.Saved) != 0 || !slices.Equal(out.Missing, []string{testSyncVideoName}) {
+		t.Fatalf("records only: %+v", out)
+	}
+	rec := env.call(tok, SyncRequest{Action: SyncActionSyncMedia, Media: []SyncMedia{m}, Images: []SyncImage{{Name: testSyncVideoName, Data: testMP4}}})
+	expectSyncStatus(t, rec, http.StatusOK)
+	if out = decodeSync[SyncMediaResponse](t, rec); !slices.Equal(out.Saved, []string{id}) {
+		t.Fatalf("with file: %+v", out)
+	}
+	row, ok := env.mediaRow(id)
+	if !ok || row.MimeType != video.MimeMP4 || row.PathLarge != filepath.ToSlash(filepath.Join(env.uploadDir, testSyncVideoName)) || row.AITags != "山" {
+		t.Errorf("saved video row = %+v (%v)", row, ok)
+	}
+	got := env.get(UploadURLPrefix + testSyncVideoName)
+	expectSyncStatus(t, got, http.StatusOK)
+	if got.Header().Get("Content-Type") != video.MimeMP4 || got.Body.String() != string(testMP4) {
+		t.Errorf("served video: %q %q", got.Header().Get("Content-Type"), got.Body.String())
+	}
+
+	// WebM の記録とファイルも受け取る。
+	w := record(webm, video.MimeWebM)
+	w.ID = strings.Repeat("ab", 16)
+	rec = env.call(tok, SyncRequest{Action: SyncActionSyncMedia, Media: []SyncMedia{w}, Images: []SyncImage{{Name: webm, Data: testWebM()}}})
+	expectSyncStatus(t, rec, http.StatusOK)
+	if out = decodeSync[SyncMediaResponse](t, rec); !slices.Equal(out.Saved, []string{w.ID}) {
+		t.Fatalf("webm: %+v", out)
+	}
+}
+
+// 記事の本文の動画は、PC で公開すると（publish_article）画像とは別の要求で1つずつ、書き手の提出（submit_draft）では
+// 記事と同じ要求で公開サーバーへ送られ、公開サーバーの公開ページで再生できる。
+func TestSyncMediaArticleVideoReachesPublishServer(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	writer := env.local.loggedIn(studentA)
+	img := writer.mustUpload("summit.png", "山頂", "")
+	v := decodeMedia(t, writer.upload("hike.mp4", testMP4, "山歩き"))
+	name := strings.TrimPrefix(v.URL, UploadURLPrefix)
+
+	// 送る組: 画像の4ファイルの組の後に、動画だけの組。
+	a := &article.Article{ContentMarkdown: img.Markdown + "\n\n" + v.Markdown + "\n\n" + v.Markdown}
+	batches, err := env.local.server.collectRemoteImageBatches(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) != 2 || len(batches[0]) != 4 || len(batches[1]) != 1 || batches[1][0].Name != name || hasSyncVideo(batches[0]) {
+		t.Fatalf("batches = %d groups: %v", len(batches), batchNames(batches))
+	}
+	// 提出は1回の要求で、画像と動画をまとめて送る。
+	images, err := env.local.server.collectRemoteImages(a)
+	if err != nil || len(images) != 5 || images[4].Name != name {
+		t.Fatalf("submit images = %v (%v)", batchNames([][]SyncImage{images}), err)
+	}
+
+	// 書き手の提出。
+	env.configure("yamada", auth.RoleWriter)
+	id := writer.createArticle("山歩きの記録", "朝の山道\n\n"+v.Markdown)
+	expectStatus(t, writer.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil), http.StatusOK)
+	got := env.remote.get(v.URL)
+	expectSyncStatus(t, got, http.StatusOK)
+	if got.Body.String() != string(testMP4) {
+		t.Errorf("submitted video on the publish server = %q", got.Body.String())
+	}
+
+	// 編集者の公開。動画のファイルを公開サーバーから消しておき、公開で送り直されることを確かめる。
+	if err := os.Remove(filepath.Join(env.remote.uploadDir, name)); err != nil {
+		t.Fatal(err)
+	}
+	env.configure("editor", auth.RoleEditor)
+	expectStatus(t, writer.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
+	ed := env.local.loggedIn(chief)
+	a = env.local.mustGetArticle(id)
+	form := url.Values{"title": {a.Title}, "slug": {"hike-record"}, "category_id": {"1"},
+		"content_markdown": {a.ContentMarkdown}, "action": {"publish"}}
+	loc := expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
+	expectFlash(t, loc, "remote_published")
+	if got := env.remote.get(v.URL); got.Code != http.StatusOK || got.Body.String() != string(testMP4) {
+		t.Errorf("published video on the publish server: status %d", got.Code)
+	}
+	page := env.remote.get("/articles/hike-record")
+	expectSyncStatus(t, page, http.StatusOK)
+	expectContains(t, page.Body.String(), `<figure class="video-figure"><video `, `src="`+v.URL+`"`)
+}
+
+// 動画を含む要求の大きさの上限: 1つの動画が maxRemoteVideoBytes を超えると、公開の組を作る前に 413 で断る。
+// ローカルに無い動画は公開サーバーにあるものとして送らない。
+func TestSyncMediaRemoteVideoLimits(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	if err := os.MkdirAll(env.uploadDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	big := filepath.Join(env.uploadDir, testSyncVideoName)
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(int64(maxRemoteVideoBytes) + 1); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	a := &article.Article{ContentMarkdown: "![動画](" + UploadURLPrefix + testSyncVideoName + ")"}
+	for name, collect := range map[string]func(*article.Article) ([][]SyncImage, error){
+		"publish": env.server.collectRemoteImageBatches,
+		"submit": func(a *article.Article) ([][]SyncImage, error) {
+			images, err := env.server.collectRemoteImages(a)
+			return [][]SyncImage{images}, err
+		},
+	} {
+		if _, err := collect(a); !isHTTPStatus(err, http.StatusRequestEntityTooLarge) {
+			t.Errorf("%s: err = %v, want 413", name, err)
+		}
+	}
+	missing := &article.Article{ContentMarkdown: "![動画](" + UploadURLPrefix + "bcdefghijklmnopqrstuvwxyza.webm)"}
+	if batches, err := env.server.collectRemoteImageBatches(missing); err != nil || len(batches) != 0 {
+		t.Errorf("missing video batches = %v (%v)", batchNames(batches), err)
+	}
+}
+
+func batchNames(batches [][]SyncImage) [][]string {
+	out := make([][]string, len(batches))
+	for i, b := range batches {
+		for _, img := range b {
+			out[i] = append(out[i], img.Name)
+		}
+	}
+	return out
+}
+
+func isHTTPStatus(err error, code int) bool {
+	var he *echo.HTTPError
+	return errors.As(err, &he) && he.Code == code
 }

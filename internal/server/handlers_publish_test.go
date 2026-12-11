@@ -23,6 +23,7 @@ import (
 	"sorus/internal/article"
 	"sorus/internal/database"
 	"sorus/internal/publish/publishtest"
+	"sorus/internal/video"
 )
 
 // postJSONAccept は fetch と同じく、Accept: application/json と CSRF ヘッダーを付けて path に POST する。
@@ -1270,5 +1271,88 @@ func TestPublishReflectSkipsCDNPurgeWhenNothingChanged(t *testing.T) {
 	result := c.reflectAndWait()
 	if !result.OK || result.Uploaded != 0 || result.Deleted != 0 || called != 1 {
 		t.Fatalf("unchanged reflect = %+v, purge calls = %d; want no second purge", result, called)
+	}
+}
+
+// seedVideoFile は大きさ size の動画のファイル（中身は 0 の疎なファイル）と、そのメディアの行を用意し、配信 URL を返す。
+func seedVideoFile(t *testing.T, env *testEnv, id, name, filename string, size int64) string {
+	t.Helper()
+	if err := os.MkdirAll(env.uploadDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(env.uploadDir, name)
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	path := filepath.ToSlash(p)
+	if _, err := env.db.Exec(`INSERT INTO media (id, filename, path_original, path_large, path_medium, path_small,
+			width, height, mime_type, uploaded_by, alt, caption, ai_tags)
+		VALUES (?, ?, ?, ?, ?, ?, 0, 0, 'video/mp4', ?, '', '', '')`, id, filename, path, path, path, path, studentA.ID); err != nil {
+		t.Fatal(err)
+	}
+	return UploadURLPrefix + name
+}
+
+// 公開先が Cloudflare（Pages・Workers）のとき、公開中の記事が使う動画が1ファイルの上限（25MiB）を超えていれば、反映する前の
+// 公開先の画面のデータ（Warnings）と反映の結果の注意で、ファイルと記事を知らせる。上限ちょうどの動画、下書きの記事だけが使う
+// 動画、ほかの公開先では知らせない。
+func TestPublishCloudflareWarnsLargeUploads(t *testing.T) {
+	cf := newFakeCloudflareAPI(t)
+	env := newTestEnv(t)
+	limit := video.CloudflareMaxFileSize
+	large := seedVideoFile(t, env, "large", "largelargelargelargelarge2.mp4", "長い旅行.mov", limit+1)
+	exact := seedVideoFile(t, env, "exact", "exactexactexactexactexact2.mp4", "ちょうど.mp4", limit)
+	draft := seedVideoFile(t, env, "draft", "draftdraftdraftdraftdraft2.mp4", "下書きだけ.mp4", limit+1)
+	seedArticle(t, env.db, article.Article{Title: "旅行の動画", Slug: "trip-video",
+		ContentMarkdown: "![旅行](" + large + ")\n\n![ちょうど](" + exact + ")", Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+	seedArticle(t, env.db, article.Article{Title: "下書きの動画", Slug: "draft-video",
+		ContentMarkdown: "![下書き](" + draft + ")", Status: article.StatusDraft})
+	ctx := context.Background()
+
+	for _, kind := range []string{publishKindCloudflare, publishKindCloudflareWorkers} {
+		warnings, err := env.server.cloudflareUploadWarnings(ctx, kind, "ja")
+		if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], "長い旅行.mov") || !strings.Contains(warnings[0], "「旅行の動画」") {
+			t.Errorf("%s warnings = %q (%v), want one for 長い旅行.mov used by 旅行の動画", kind, warnings, err)
+		}
+	}
+	for _, kind := range []string{publishKindFolder, publishKindServer, publishKindNetlify, publishKindGitHub, publishKindS3} {
+		if warnings, err := env.server.cloudflareUploadWarnings(ctx, kind, "ja"); err != nil || warnings != nil {
+			t.Errorf("%s warnings = %q (%v), want none", kind, warnings, err)
+		}
+	}
+
+	// 公開先の画面のデータ。
+	c := env.loggedIn(admin)
+	saveCloudflareDestination(t, c, "video-site")
+	pageCtx := env.server.echo.NewContext(httptest.NewRequest(http.MethodGet, "/admin/publish", nil), httptest.NewRecorder())
+	if d := env.server.publishPageData(pageCtx, env.server.loadPublishConfig()); len(d.Warnings) != 1 || !strings.Contains(d.Warnings[0], "長い旅行.mov") {
+		t.Errorf("publish page warnings = %q", d.Warnings)
+	}
+
+	// 反映は Cloudflare が受け取れないため失敗し、結果の注意にどのファイルをどの記事が使っているかを入れる。
+	out := c.reflectAndWait()
+	if out.OK || cf.deployed("video-site") != 0 {
+		t.Fatalf("reflect with a large video = %+v, deployed %d", out, cf.deployed("video-site"))
+	}
+	if !slices.ContainsFunc(out.Warnings, func(w string) bool {
+		return strings.Contains(w, "長い旅行.mov") && strings.Contains(w, "「旅行の動画」")
+	}) {
+		t.Errorf("reflect warnings = %q", out.Warnings)
+	}
+
+	// 動画を使う記事を下書きに戻せば、知らせずに反映する。
+	if _, err := env.db.Exec(`UPDATE articles SET status = 'draft' WHERE slug = 'trip-video'`); err != nil {
+		t.Fatal(err)
+	}
+	if d := env.server.publishPageData(pageCtx, env.server.loadPublishConfig()); len(d.Warnings) != 0 {
+		t.Errorf("publish page warnings after unpublishing = %q", d.Warnings)
+	}
+	if out := c.reflectAndWait(); !out.OK || cf.deployed("video-site") != 1 {
+		t.Fatalf("reflect without large videos = %+v, deployed %d", out, cf.deployed("video-site"))
 	}
 }

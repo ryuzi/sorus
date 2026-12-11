@@ -33,6 +33,7 @@ import (
 	"sorus/internal/image"
 	"sorus/internal/markdown"
 	"sorus/internal/theme"
+	"sorus/internal/video"
 )
 
 // ローカル CMS の管理画面から公開サーバーの同期 API を呼ぶ「公開サーバー」の画面と API。
@@ -57,6 +58,9 @@ const (
 	// maxRemoteImageBytes は1回の提出で送る画像の合計バイト数。Base64 で 4/3 倍になっても
 	// 公開サーバーのリクエストボディの上限（bodyLimit = 20MB）に収まるようにする。
 	maxRemoteImageBytes = 14 << 20
+	// maxRemoteVideoBytes は動画を含む1回の要求で送るファイルの合計バイト数（動画1つの上限と同じ）。公開サーバーは同期 API の
+	// 本文をこの 4/3 倍（Base64）に JSON の分を足した大きさまで受け取る（server.go の syncLimit）。
+	maxRemoteVideoBytes = int(video.DefaultMaxVideoSize)
 	// maxRemoteTokenLength は保存を受け付けるトークンの長さ。正規のトークンは数百バイトに収まる。
 	maxRemoteTokenLength = 4096
 	// remotePingAction は接続テストで送る、公開サーバーに無い action。公開サーバーはトークンを検証してから
@@ -67,6 +71,9 @@ const (
 var (
 	// remoteImageRefPattern は記事の本文・アイキャッチから参照されているアップロード画像（/uploads/<ハッシュ>-<サイズ>.webp）。
 	remoteImageRefPattern = regexp.MustCompile(`/uploads/([0-9a-f]{32})-(?:original|[0-9]{1,5})\.webp`)
+	// remoteVideoRefPattern は記事の本文から参照されているアップロード動画（/uploads/<26文字の base32>.mp4・.webm。
+	// syncVideoNamePattern の形）。
+	remoteVideoRefPattern = regexp.MustCompile(`/uploads/([a-z2-7]{26}\.(?:mp4|webm))\b`)
 	// remoteImageVariants は image.Process が1枚の画像から生成するファイルのサイズ名。
 	remoteImageVariants = []string{"original", fmt.Sprint(image.WidthLarge), fmt.Sprint(image.WidthMedium), fmt.Sprint(image.WidthSmall)}
 
@@ -777,7 +784,7 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 	for _, images := range batches {
 		req := SyncRequest{Action: SyncActionPublishArticle, ArticleID: a.ID, Article: &syncArticle, Images: images,
 			BaseUpdatedAt: base, BaseFingerprint: fingerprint, Force: opts.Force, ClientID: s.remoteClientID(ctx)}
-		if err := callRemote(ctx, cfg, req, &res); err != nil {
+		if err := callRemoteWith(ctx, remoteClientFor(images), cfg, req, &res); err != nil {
 			return out, err
 		}
 		next := res.Article.UpdatedAt.UTC()
@@ -834,7 +841,8 @@ func (s *Server) remotePublishFlash(c echo.Context, a *article.Article) string {
 
 // collectRemoteImageBatches は記事が参照する画像（サイズ違いを含む）を、1回の要求に収まる組（maxSyncImages ファイル・
 // 合計 maxRemoteImageBytes まで）に分けて返す。1つの画像のファイル（4サイズ）は同じ組に入れる。1つの画像だけで上限を
-// 超えるときは 413 を返す。ローカルに無い画像は送らない（collectRemoteImages と同じ）。
+// 超えるときは 413 を返す。記事が参照する動画は、画像の組の後に1つずつ別の組にする（1つの動画は maxRemoteVideoBytes まで）。
+// ローカルに無い画像・動画は送らない（collectRemoteImages と同じ）。
 func (s *Server) collectRemoteImageBatches(a *article.Article) ([][]SyncImage, error) {
 	var batches [][]SyncImage
 	var cur []SyncImage
@@ -871,7 +879,60 @@ func (s *Server) collectRemoteImageBatches(a *article.Article) ([][]SyncImage, e
 	if len(cur) > 0 {
 		batches = append(batches, cur)
 	}
+	videos, err := s.collectRemoteVideos(a)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range videos {
+		batches = append(batches, []SyncImage{v})
+	}
 	return batches, nil
+}
+
+// referencedVideoNames は text が参照するアップロード動画のファイル名を、出現順・重複なしで返す。
+func referencedVideoNames(text string) []string {
+	var names []string
+	for _, m := range remoteVideoRefPattern.FindAllStringSubmatch(text, -1) {
+		if !slices.Contains(names, m[1]) {
+			names = append(names, m[1])
+		}
+	}
+	return names
+}
+
+// collectRemoteVideos は記事の本文が参照する動画を UploadDir から読む。ローカルに無い動画（公開サーバーから取り込んだ記事の
+// 動画など）は公開サーバーに既にあるものとして送らない。1つの動画が maxRemoteVideoBytes を超えるときは 413 を返す。
+func (s *Server) collectRemoteVideos(a *article.Article) ([]SyncImage, error) {
+	var videos []SyncImage
+	for _, name := range referencedVideoNames(a.ContentMarkdown + "\n" + a.FeaturedImage) {
+		data, err := os.ReadFile(filepath.Join(s.cfg.UploadDir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("server: remote publish: read video: %w", err)
+		}
+		if len(data) > maxRemoteVideoBytes {
+			return nil, echo.NewHTTPError(http.StatusRequestEntityTooLarge,
+				newLocalizedError("remote_video_too_large", maxRemoteVideoBytes>>20))
+		}
+		videos = append(videos, SyncImage{Name: name, Data: data})
+	}
+	return videos, nil
+}
+
+// hasSyncVideo は images に動画のファイルがあるかを返す。
+func hasSyncVideo(images []SyncImage) bool {
+	return slices.ContainsFunc(images, func(img SyncImage) bool { return syncVideoNamePattern.MatchString(img.Name) })
+}
+
+// remoteClientFor は images を送る要求の HTTP クライアントを返す。動画を含む要求は大きいため、添付資料と同じく
+// 制限時間を延ばしたクライアント（remoteAttachmentHTTPClient）で送る。
+func remoteClientFor(images []SyncImage) *http.Client {
+	if hasSyncVideo(images) {
+		return remoteAttachmentHTTPClient()
+	}
+	return remoteHTTPClient
 }
 
 // unpublishRemoteArticle はローカルで非公開にした記事を公開サーバーでも下書きに戻す。
@@ -1447,7 +1508,13 @@ func (s *Server) remoteArticleCall(c echo.Context, cfg remoteConfig, local *arti
 	}
 	req.BaseFingerprint = fp
 	req.BaseUpdatedAt, req.Force, req.ClientID = base, canTakeoverCheckout(c, currentUser(c)), s.remoteClientID(ctx)
-	return callRemote(ctx, cfg, req, out)
+	if hasSyncVideo(req.Images) {
+		// 動画を送る提出は時間がかかるため、ブラウザへの応答の期限も記事の公開と同じだけ延ばす。
+		if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remotePublishDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			c.Logger().Warnf("remote submit: extend write deadline: %v", err)
+		}
+	}
+	return callRemoteWith(ctx, remoteClientFor(req.Images), cfg, req, out)
 }
 
 // referencedImageHashes は text が参照するアップロード画像のハッシュを、出現順・重複なしで返す。
@@ -1461,8 +1528,9 @@ func referencedImageHashes(text string) []string {
 	return hashes
 }
 
-// collectRemoteImages は記事が参照する画像を、サイズ違いのファイルも含めて UploadDir から読む。
-// ローカルに無い画像（公開サーバーから取り込んだ記事の画像など）は公開サーバーに既にあるものとして送らない。
+// collectRemoteImages は記事が参照する画像を、サイズ違いのファイルも含めて UploadDir から読み、記事が参照する動画も加える
+// （提出は1回の要求で送る）。ローカルに無い画像・動画（公開サーバーから取り込んだ記事のものなど）は公開サーバーに既にある
+// ものとして送らない。合計は画像だけなら maxRemoteImageBytes、動画を含むなら maxRemoteVideoBytes まで。
 func (s *Server) collectRemoteImages(a *article.Article) ([]SyncImage, error) {
 	var images []SyncImage
 	total := 0
@@ -1485,7 +1553,18 @@ func (s *Server) collectRemoteImages(a *article.Article) ([]SyncImage, error) {
 			images = append(images, SyncImage{Name: name, Data: data})
 		}
 	}
-	return images, nil
+	videos, err := s.collectRemoteVideos(a)
+	if err != nil || len(videos) == 0 {
+		return images, err
+	}
+	for _, v := range videos {
+		total += len(v.Data)
+	}
+	if len(images)+len(videos) > maxSyncImages || total > maxRemoteVideoBytes {
+		return nil, echo.NewHTTPError(http.StatusRequestEntityTooLarge,
+			newLocalizedError("remote_images_too_many", maxSyncImages, maxRemoteVideoBytes>>20))
+	}
+	return append(images, videos...), nil
 }
 
 // --- 校閲待ちの記事 ---

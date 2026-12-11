@@ -16,13 +16,15 @@ import (
 
 	"sorus/internal/auth"
 	"sorus/internal/image"
+	"sorus/internal/video"
 )
 
 // 公開サーバーが受け取るメディアライブラリの記録（sync_media）。公開サイトのフォトギャラリーは media の行を
 // タグで引くため、PC はギャラリーに使う画像の記録とファイルをこの action で送る（handlers_remote_media.go）。
+// 動画（MP4・WebM）の記録とファイルも、アップロードと同じ検査（validateSyncImages）で受け取る。
 
 const (
-	// maxSyncMediaItems は sync_media の1回の要求で受け付ける記録の数。画像ファイルは別に maxSyncImages まで。
+	// maxSyncMediaItems は sync_media の1回の要求で受け付ける記録の数。画像・動画のファイルは別に maxSyncImages まで。
 	maxSyncMediaItems = 200
 	// maxSyncMediaFilenameRunes は記録の元のファイル名の最大文字数。
 	maxSyncMediaFilenameRunes = 255
@@ -229,6 +231,14 @@ func normalizeSyncTagMediaIDs(in map[string][]string) (map[string][]string, erro
 	return out, nil
 }
 
+// validSyncMediaMIME は sync_media の記録の MIME タイプとして受け付けるか（画像の image/…、動画の video/mp4・video/webm）。
+func validSyncMediaMIME(mime string) bool {
+	if mime == video.MimeMP4 || mime == video.MimeWebM {
+		return true
+	}
+	return strings.HasPrefix(mime, "image/") && utf8.RuneCountInString(mime) <= maxSyncMediaMIMERunes && !hasControl(mime)
+}
+
 // normalizeSyncMedia は sync_media の記録を検査し、前後の空白を除き、タグと撮影日時を整える。
 // 不正な記録が1件でもあれば、何も保存せずに 422 を返す（400 は古い公開サーバーの「未対応の action」と区別するため使わない）。
 // allowEmpty なら記録が無くてもよい（タグを外すだけの要求）。
@@ -256,9 +266,15 @@ func normalizeSyncMedia(in []SyncMedia, allowEmpty bool) ([]SyncMedia, error) {
 			return nil, invalid("同じ ID の画像の記録が重複しています: %s", m.ID)
 		}
 		seen[m.ID] = true
+		m.MimeType = strings.TrimSpace(m.MimeType)
+		// 動画の記録は video.Process が生成する名前の1つのファイル、画像の記録は image.Process が生成する名前のファイルを指す。
+		namePattern := syncImageNamePattern
+		if isVideoMIME(m.MimeType) {
+			namePattern = syncVideoNamePattern
+		}
 		for _, p := range []*string{&m.PathOriginal, &m.PathLarge, &m.PathMedium, &m.PathSmall} {
 			*p = strings.TrimSpace(*p)
-			if *p != "" && !syncImageNamePattern.MatchString(*p) {
+			if *p != "" && !namePattern.MatchString(*p) {
 				return nil, invalid("画像の記録 %s のファイル名が正しくありません: %q", m.ID, *p)
 			}
 		}
@@ -266,14 +282,13 @@ func normalizeSyncMedia(in []SyncMedia, allowEmpty bool) ([]SyncMedia, error) {
 			return nil, invalid("画像の記録 %s に画像のファイル名がありません", m.ID)
 		}
 		m.Filename = strings.TrimSpace(m.Filename)
-		m.MimeType = strings.TrimSpace(m.MimeType)
 		m.Alt = strings.TrimSpace(m.Alt)
 		m.Caption = strings.TrimSpace(normalizeNewlines(m.Caption))
 		m.AITags = normalizeMediaTags(m.AITags)
 		switch {
 		case utf8.RuneCountInString(m.Filename) > maxSyncMediaFilenameRunes || hasControl(m.Filename):
 			return nil, invalid("画像の記録 %s の元のファイル名が正しくありません", m.ID)
-		case !strings.HasPrefix(m.MimeType, "image/") || utf8.RuneCountInString(m.MimeType) > maxSyncMediaMIMERunes || hasControl(m.MimeType):
+		case !validSyncMediaMIME(m.MimeType):
 			return nil, invalid("画像の記録 %s の MIME タイプが正しくありません: %q", m.ID, m.MimeType)
 		case m.Width < 0 || m.Height < 0 || m.Width > maxSyncMediaDimension || m.Height > maxSyncMediaDimension:
 			return nil, invalid("画像の記録 %s の寸法が正しくありません", m.ID)
