@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"html"
+	stdimage "image"
+	"image/color"
+	"image/jpeg"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -15,10 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gen2brain/webp"
 	"github.com/jmoiron/sqlx"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/image"
 	"sorus/internal/theme"
 	"sorus/static"
 )
@@ -238,6 +243,12 @@ var faviconURLPattern = regexp.MustCompile(`^/uploads/favicon-[0-9a-f]{16}\.(svg
 // filename が空ならファイルを添付しない。contentType はファイルパートに申告する Content-Type。
 func (c *client) postSettingsWithFavicon(form url.Values, filename, contentType string, data []byte) *response {
 	c.t.Helper()
+	return c.postSettingsWithFile(form, "favicon", filename, contentType, data)
+}
+
+// postSettingsWithFile は postSettingsWithFavicon と同じく、ファイル欄 field に filename のファイルを添付して送る。
+func (c *client) postSettingsWithFile(form url.Values, field, filename, contentType string, data []byte) *response {
+	c.t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	if !form.Has(CSRFFormField) {
@@ -250,7 +261,7 @@ func (c *client) postSettingsWithFavicon(form url.Values, filename, contentType 
 	}
 	if filename != "" {
 		h := make(textproto.MIMEHeader)
-		h.Set("Content-Disposition", `form-data; name="favicon"; filename="`+filename+`"`)
+		h.Set("Content-Disposition", `form-data; name="`+field+`"; filename="`+filename+`"`)
 		h.Set("Content-Type", contentType)
 		fw, err := mw.CreatePart(h)
 		if err != nil {
@@ -410,6 +421,156 @@ func TestGeneralSettingsFaviconAcceptedTypes(t *testing.T) {
 
 // unsafeSVGMsg は安全でない SVG を拒否したときのエラーメッセージの一部。
 const unsafeSVGMsg = "安全でない内容を含む SVG"
+
+// jpegBytes は w×h の JPEG 画像を返す。
+func jpegBytes(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := stdimage.NewRGBA(stdimage.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{uint8(x), 64, uint8(y), 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+var siteOGImageURLPattern = regexp.MustCompile(`^/uploads/site-og-[0-9a-f]{16}\.webp$`)
+
+// 基本設定の「SNS 共有用サムネイル」は Favicon と同じフォームで保存する。未設定なら自動生成の /og-image/site.png
+// （サイト名・説明を変えるとすぐに描き直したものを見せる版付き）をプレビューに出し、画像をアップロードすると記事の画像と
+// 同じ検査・変換をした横幅 1200px の WebP を /uploads/site-og-*.webp に保存して公開ページの og:image に使う。
+// 差し替えると古いファイルを消し、「自動生成に戻す」（site_og_image_reset=1）で設定とファイルを消す。
+func TestGeneralSettingsSiteOGImageUploadAndReset(t *testing.T) {
+	t.Parallel()
+	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
+		seedCategory(t, db, "未分類", "uncategorized", "")
+	})
+	adm := env.loggedIn(admin)
+	pub := env.newClient()
+
+	d := env.server.generalSettings()
+	if d.SiteOGImageCustom || !strings.HasPrefix(d.SiteOGImageURL, "/og-image/site.png?v=") {
+		t.Fatalf("default preview = %q (custom %v), want the generated /og-image/site.png", d.SiteOGImageURL, d.SiteOGImageCustom)
+	}
+	res := adm.get(d.SiteOGImageURL)
+	expectStatus(t, res, http.StatusOK)
+	if res.Header.Get("Content-Type") != "image/png" {
+		t.Errorf("preview Content-Type = %q", res.Header.Get("Content-Type"))
+	}
+
+	// サイト名・説明を保存すると、プレビューの URL（版）も変わる。
+	expectRedirect(t, adm.postForm("/admin/settings/general", generalSettingsForm()), "/admin/settings/general?flash=settings_saved")
+	renamed := env.server.generalSettings().SiteOGImageURL
+	if renamed == d.SiteOGImageURL || !strings.HasPrefix(renamed, "/og-image/site.png?v=") {
+		t.Errorf("preview after renaming = %q, was %q", renamed, d.SiteOGImageURL)
+	}
+
+	// 横長の PNG をアップロードすると、横幅 1200px の WebP にして保存し、ほかの項目も同時に保存する。
+	form := generalSettingsForm()
+	form.Set("site_name", "OGP 画像のテスト")
+	expectRedirect(t, adm.postSettingsWithFile(form, "site_og_image", "banner.png", "image/png", pngBytes(t, 1600, 840)),
+		"/admin/settings/general?flash=settings_saved")
+	first := env.setting(settingSiteOGImage)
+	if !siteOGImageURLPattern.MatchString(first) {
+		t.Fatalf("site_og_image = %q", first)
+	}
+	if got := env.setting("site_name"); got != "OGP 画像のテスト" {
+		t.Errorf("site_name = %q", got)
+	}
+	data, err := os.ReadFile(filepath.Join(env.uploadDir, strings.TrimPrefix(first, UploadURLPrefix)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if image.DetectMIME(data) != image.MimeWebP {
+		t.Fatalf("saved site OGP image is not WebP")
+	}
+	if cfg, err := webp.DecodeConfig(bytes.NewReader(data)); err != nil || cfg.Width != 1200 || cfg.Height != 630 {
+		t.Errorf("saved size = %dx%d (%v), want 1200x630", cfg.Width, cfg.Height, err)
+	}
+	if res := pub.get(first); res.StatusCode != http.StatusOK || res.Body != string(data) {
+		t.Errorf("GET %s: status %d", first, res.StatusCode)
+	}
+	if d := env.server.generalSettings(); d.SiteOGImageURL != first || !d.SiteOGImageCustom {
+		t.Errorf("preview = %q (custom %v), want %q", d.SiteOGImageURL, d.SiteOGImageCustom, first)
+	}
+	// 公開サイト URL はフォームで保存した https://media.example.jp。
+	base := env.setting("base_url")
+	if got := metaContent(pub.get("/").Body, "og:image"); got != base+first {
+		t.Errorf("top og:image = %q, want %q", got, base+first)
+	}
+
+	// ファイルを添付しない保存では変えない。作業用のフォルダも残さない。
+	expectRedirect(t, adm.postSettingsWithFile(generalSettingsForm(), "site_og_image", "", "", nil), "/admin/settings/general?flash=settings_saved")
+	if got := env.setting(settingSiteOGImage); got != first {
+		t.Fatalf("site_og_image changed to %q by a save without a file", got)
+	}
+
+	// 別の画像（JPEG も受け付ける）に差し替えると、古いファイルを消す。
+	expectRedirect(t, adm.postSettingsWithFile(generalSettingsForm(), "site_og_image", "photo.jpg", "image/jpeg", jpegBytes(t, 800, 600)),
+		"/admin/settings/general?flash=settings_saved")
+	second := env.setting(settingSiteOGImage)
+	if !siteOGImageURLPattern.MatchString(second) || second == first {
+		t.Fatalf("site_og_image after replacing = %q (was %q)", second, first)
+	}
+	if _, err := os.Stat(filepath.Join(env.uploadDir, strings.TrimPrefix(first, UploadURLPrefix))); !os.IsNotExist(err) {
+		t.Errorf("old site OGP image still exists: %v", err)
+	}
+
+	// 「自動生成に戻す」で設定とファイルを消し、自動生成の画像に戻る（同時に選んだファイルは無視する）。
+	form = generalSettingsForm()
+	form.Set("site_og_image_reset", "1")
+	expectRedirect(t, adm.postSettingsWithFile(form, "site_og_image", "banner.png", "image/png", pngBytes(t, 64, 64)),
+		"/admin/settings/general?flash=settings_saved")
+	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingSiteOGImage); n != 0 {
+		t.Errorf("site_og_image remains after reset (%d rows)", n)
+	}
+	if entries, _ := filepath.Glob(filepath.Join(env.uploadDir, "*site-og-*")); len(entries) != 0 {
+		t.Errorf("site OGP image files left in upload dir: %v", entries)
+	}
+	if got := metaContent(pub.get("/").Body, "og:image"); got != base+"/og-image/site.png" {
+		t.Errorf("top og:image after reset = %q", got)
+	}
+	if d := env.server.generalSettings(); d.SiteOGImageCustom || !strings.HasPrefix(d.SiteOGImageURL, "/og-image/site.png?v=") {
+		t.Errorf("preview after reset = %q (custom %v)", d.SiteOGImageURL, d.SiteOGImageCustom)
+	}
+}
+
+// 画像として読めないファイルは、記事の画像のアップロードと同じ文言で断り、ほかの項目も含めて何も保存しない。
+func TestGeneralSettingsSiteOGImageValidation(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, filename, contentType, wantMsg string
+		data                                 []byte
+	}{
+		{"text declared as png", "banner.png", "image/png", "JPEG・PNG・WebP の画像をアップロードしてください", []byte("this is not an image")},
+		{"svg", "banner.svg", "image/svg+xml", "JPEG・PNG・WebP の画像をアップロードしてください", []byte(testFaviconSVG)},
+		{"extension mismatch", "banner.jpg", "image/jpeg", "ファイルの拡張子と中身の形式が一致しません", nil},
+		{"corrupt png", "banner.png", "image/png", "画像が壊れているため読み込めません", []byte("\x89PNG\r\n\x1a\nbroken")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			data := tc.data
+			if data == nil {
+				data = pngBytes(t, 32, 32)
+			}
+			res := env.loggedIn(admin).postSettingsWithFile(generalSettingsForm(), "site_og_image", tc.filename, tc.contentType, data)
+			expectStatus(t, res, http.StatusUnprocessableEntity)
+			expectContains(t, res.Body, html.EscapeString(tc.wantMsg))
+			if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key IN (?, 'copyright')`, settingSiteOGImage); n != 0 {
+				t.Errorf("saved %d settings despite the invalid image", n)
+			}
+			if entries, _ := filepath.Glob(filepath.Join(env.uploadDir, "*site-og-*")); len(entries) != 0 {
+				t.Errorf("files written: %v", entries)
+			}
+		})
+	}
+}
 
 func TestGeneralSettingsFaviconValidation(t *testing.T) {
 	t.Parallel()

@@ -988,3 +988,126 @@ func TestExportWithCustomTheme(t *testing.T) {
 		}
 	})
 }
+
+// ogImageMetaRe は書き出した HTML の og:image の URL を取り出す。
+var ogImageMetaRe = regexp.MustCompile(`<meta property="og:image" content="([^"]+)">`)
+
+// 静的エクスポートは、トップ・一覧などが使うサイト全体の OGP 画像（og-image/site.png）と、アイキャッチの無い記事・
+// 固定ページが使う動的 OGP 画像（og-image/<slug>.png。日本語のスラッグはエスケープを戻した名前）を PNG として書き出す。
+// 書き出したどのページの og:image も、書き出したファイルを指す（静的ホスティングで 404 にならない）。
+func TestExportWritesOGImages(t *testing.T) {
+	t.Parallel()
+	env := newPublicEnv(t)
+	seedArticle(t, env.db, article.Article{Title: "アイキャッチ付きの記事", Slug: "with-eyecatch", FeaturedImage: "/uploads/hero.webp",
+		ContentMarkdown: "本文", Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+	seedPage(t, env.db, article.Article{Title: "部室の案内", Slug: "部室", ContentMarkdown: "2階です。",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+	seedPage(t, env.db, article.Article{Title: "トップのページ", Slug: "home", ContentMarkdown: "ようこそ。",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+	expectRedirect(t, env.loggedIn(admin).postForm("/admin/settings/structure", structureForm(nil, "home")),
+		"/admin/settings/structure?flash=structure_saved")
+	outDir := filepath.Join(t.TempDir(), "dist")
+	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir}); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+
+	c := env.newClient()
+	for _, slug := range []string{"site", "keion-live", "library-room", "学園祭レポート", "部室"} {
+		data, err := os.ReadFile(filepath.Join(outDir, "og-image", slug+".png"))
+		if err != nil {
+			t.Errorf("og-image/%s.png: %v", slug, err)
+			continue
+		}
+		// 公開サーバーが同じ URL で返す画像と同じ。
+		if res := c.get(ogImagePath(slug)); res.StatusCode != http.StatusOK || res.Body != string(data) {
+			t.Errorf("og-image/%s.png differs from %s on the server (status %d)", slug, ogImagePath(slug), res.StatusCode)
+		}
+	}
+	// アイキャッチのある記事と、トップに出しているページ（転送用の HTML だけを置く）の画像は作らない。
+	for _, slug := range []string{"with-eyecatch", "home", "secret-draft", "scheduled"} {
+		if _, err := os.Stat(filepath.Join(outDir, "og-image", slug+".png")); !os.IsNotExist(err) {
+			t.Errorf("og-image/%s.png was exported: %v", slug, err)
+		}
+	}
+
+	// 書き出したページの og:image（このサイトの URL のもの）は、どれも書き出したファイルを指す。
+	checked := 0
+	err := filepath.WalkDir(outDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(p) != ".html" {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		for _, m := range ogImageMetaRe.FindAllStringSubmatch(string(data), -1) {
+			rest, ok := strings.CutPrefix(m[1], testBaseURL)
+			if !ok || strings.HasPrefix(rest, UploadURLPrefix+"hero") {
+				continue // アップロード先に無いアイキャッチ（テストの架空の画像）は書き出しの注意になる。
+			}
+			name, err := url.PathUnescape(rest)
+			if err != nil {
+				t.Errorf("%s: og:image %q: %v", p, m[1], err)
+				continue
+			}
+			checked++
+			if _, err := os.Stat(filepath.Join(outDir, filepath.FromSlash(strings.TrimPrefix(name, "/")))); err != nil {
+				t.Errorf("%s: og:image %s was not exported: %v", p, m[1], err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked < 8 {
+		t.Errorf("checked %d og:image URLs, want at least 8 (top, lists, categories, search, articles, pages)", checked)
+	}
+	top, err := os.ReadFile(filepath.Join(outDir, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := metaContent(string(top), "og:image"); got != testBaseURL+"/og-image/site.png" {
+		t.Errorf("top og:image = %q, want the site OGP image", got)
+	}
+}
+
+// SNS 共有用サムネイルを設定したサイトの書き出しは、その画像をトップ・一覧などの og:image にし、uploads/ にコピーする。
+func TestExportUsesCustomSiteOGImage(t *testing.T) {
+	t.Parallel()
+	env := newPublicEnv(t)
+	const name = "site-og-0123456789abcdef.webp"
+	if err := os.WriteFile(filepath.Join(env.uploadDir, name), testFaviconWebP, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?)`, settingSiteOGImage, UploadURLPrefix+name); err != nil {
+		t.Fatal(err)
+	}
+	outDir := filepath.Join(t.TempDir(), "dist")
+	rep, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir})
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	for _, p := range []string{"index.html", "articles/index.html", "categories/circle/index.html", "search/index.html"} {
+		data, err := os.ReadFile(filepath.Join(outDir, filepath.FromSlash(p)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := metaContent(string(data), "og:image"); got != testBaseURL+UploadURLPrefix+name {
+			t.Errorf("%s: og:image = %q", p, got)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(outDir, staticUploadDir, name)); err != nil || string(got) != string(testFaviconWebP) {
+		t.Errorf("custom site OGP image was not copied: %v", err)
+	}
+	// ファイルが無くなっていれば、書き出しの注意に、設定し直す場所とともに出す。
+	if err := os.Remove(filepath.Join(env.uploadDir, name)); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err = env.server.Export(context.Background(), ExportOptions{OutDir: filepath.Join(t.TempDir(), "dist")}); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	if w := strings.Join(rep.Warnings, "\n"); !strings.Contains(w, "SNS 共有用サムネイル") {
+		t.Errorf("Warnings = %q, want the missing site OGP image", rep.Warnings)
+	}
+}

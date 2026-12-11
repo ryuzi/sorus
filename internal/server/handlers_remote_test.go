@@ -871,6 +871,78 @@ func TestRemoteSettingsPush(t *testing.T) {
 	expectNotContains(t, adm.get("/admin/settings/remote").Body, `id="remote-dirty-banner"`, `id="remote-push-settings"`)
 }
 
+// 「公開サーバーへ反映する」は SNS 共有用サムネイルも画像のファイルといっしょに送る。設定を変えると未反映として記録し、
+// 消した（自動生成の画像に戻した）ときは公開サーバーの設定とファイルも消す。このPCに画像のファイルが無ければ何も送らない。
+func TestRemoteSettingsPushSiteOGImage(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("root", auth.RoleAdmin)
+	adm := env.local.loggedIn(admin)
+	form := url.Values{
+		"site_name": {"新聞部ウェブ"}, "site_description": {"学内ニュース"}, "base_url": {"http://localhost:8080"},
+		"copyright": {"(c) 新聞部"}, "analytics_tag": {""},
+	}
+	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general")
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	expectNotContains(t, adm.get("/admin/settings/remote").Body, `id="remote-dirty-banner"`)
+
+	// サムネイルを設定すると、基本設定が未反映になる。
+	expectRedirect(t, adm.postSettingsWithFile(form, "site_og_image", "banner.png", "image/png", pngBytes(t, 1600, 840)),
+		"/admin/settings/general")
+	expectContains(t, adm.get("/admin/settings/remote").Body, `data-remote-dirty-item="general"`)
+	localURL := env.local.setting(settingSiteOGImage)
+	localData, err := os.ReadFile(filepath.Join(env.local.uploadDir, strings.TrimPrefix(localURL, UploadURLPrefix)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out struct {
+		Settings SyncSettingsValues `json:"settings"`
+	}
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
+	if out.Settings.SiteOGImage != localURL {
+		t.Errorf("pushed site_og_image = %q, want %q", out.Settings.SiteOGImage, localURL)
+	}
+	if got := env.remote.setting(settingSiteOGImage); got != localURL {
+		t.Errorf("remote site_og_image = %q, want %q", got, localURL)
+	}
+	remoteFile := filepath.Join(env.remote.uploadDir, strings.TrimPrefix(localURL, UploadURLPrefix))
+	if got, err := os.ReadFile(remoteFile); err != nil || !bytes.Equal(got, localData) {
+		t.Fatalf("remote image: %v (equal %v)", err, bytes.Equal(got, localData))
+	}
+	expectNotContains(t, adm.get("/admin/settings/remote").Body, `id="remote-dirty-banner"`)
+
+	// このPCで自動生成の画像に戻して反映すると、公開サーバーの設定とファイルも消える。
+	reset := url.Values{}
+	for k, v := range form {
+		reset[k] = v
+	}
+	reset.Set("site_og_image_reset", "1")
+	expectRedirect(t, adm.postSettingsWithFile(reset, "site_og_image", "", "", nil), "/admin/settings/general")
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
+	if out.Settings.SiteOGImage != "" {
+		t.Errorf("pushed site_og_image after reset = %q", out.Settings.SiteOGImage)
+	}
+	if n := env.remote.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingSiteOGImage); n != 0 {
+		t.Errorf("remote site_og_image remains after reset (%d rows)", n)
+	}
+	if _, err := os.Stat(remoteFile); !os.IsNotExist(err) {
+		t.Errorf("remote image still exists after reset: %v", err)
+	}
+
+	// このPCの画像のファイルが無くなっていたら、何も送らずに伝える（公開サーバーの設定は変えない）。
+	if _, err := env.local.db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?)`, settingSiteOGImage, "/uploads/site-og-0123456789abcdef.webp"); err != nil {
+		t.Fatal(err)
+	}
+	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general")
+	res := adm.postJSON("/admin/remote/settings/push", nil, nil)
+	expectStatus(t, res, http.StatusUnprocessableEntity)
+	expectContains(t, res.Body, `"not_sent":true`)
+	if n := env.remote.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingSiteOGImage); n != 0 {
+		t.Errorf("remote site_og_image was set from a missing local file (%d rows)", n)
+	}
+}
+
 func TestRemoteSyncView(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)

@@ -62,6 +62,8 @@ var (
 	// syncImageNamePattern は転送を受け付ける画像のファイル名。image.Process が生成する
 	// <32桁の16進数>-original.webp と <32桁の16進数>-<横幅>.webp だけを許し、パスの区切りや別の拡張子を拒否する。
 	syncImageNamePattern = regexp.MustCompile(`^[0-9a-f]{32}-(?:original|[0-9]{1,5})\.webp$`)
+	// syncSiteOGImageNamePattern は sync_settings で受け付ける SNS 共有用サムネイルのファイル名（siteOGImageName）。
+	syncSiteOGImageNamePattern = regexp.MustCompile(`^site-og-[0-9a-f]{16}\.webp$`)
 	// syncArticleIDPattern は提出で指定できる記事 ID。
 	syncArticleIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
@@ -818,21 +820,73 @@ func (s *Server) validateSyncImages(images []SyncImage) error {
 			return echo.NewHTTPError(http.StatusUnprocessableEntity, "同じ名前の画像が重複しています: "+img.Name)
 		}
 		seen[img.Name] = true
-		if int64(len(img.Data)) > s.cfg.MaxUploadSize {
-			return uploadError(image.ErrFileTooLarge)
-		}
-		if image.DetectMIME(img.Data) != image.MimeWebP {
-			return echo.NewHTTPError(http.StatusUnsupportedMediaType, "WebP の画像だけを転送できます: "+img.Name)
-		}
-		cfg, err := webp.DecodeConfig(bytes.NewReader(img.Data))
-		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-			return echo.NewHTTPError(http.StatusUnprocessableEntity, "画像が壊れているため読み込めません: "+img.Name)
-		}
-		if int64(cfg.Width)*int64(cfg.Height) > image.MaxPixels {
-			return uploadError(image.ErrTooManyPixels)
+		if err := s.validateSyncWebP(img.Name, img.Data); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// validateSyncWebP は転送された画像 name の中身 data が、上限（Config.MaxUploadSize）以下の、壊れていない、画素数が上限
+// （image.MaxPixels）以下の WebP か確かめる。
+func (s *Server) validateSyncWebP(name string, data []byte) error {
+	if int64(len(data)) > s.cfg.MaxUploadSize {
+		return uploadError(image.ErrFileTooLarge)
+	}
+	if image.DetectMIME(data) != image.MimeWebP {
+		return echo.NewHTTPError(http.StatusUnsupportedMediaType, "WebP の画像だけを転送できます: "+name)
+	}
+	cfg, err := webp.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "画像が壊れているため読み込めません: "+name)
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > image.MaxPixels {
+		return uploadError(image.ErrTooManyPixels)
+	}
+	return nil
+}
+
+// validateSyncSiteOGImage は sync_settings の SNS 共有用サムネイル img を検査する。名前が空（設定を消す）なら中身を
+// 付けてはいけない。名前があれば siteOGImageName の形で、中身はその名前の元になった内容（SHA-256 が名前と合う）の
+// WebP でなければならない（別の画像で同じ名前のファイルを上書きさせない）。
+func (s *Server) validateSyncSiteOGImage(img *SyncSiteOGImage) error {
+	if img.Name == "" {
+		if len(img.Data) > 0 {
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "SNS 共有用サムネイルを消すときは画像を付けないでください")
+		}
+		return nil
+	}
+	if !syncSiteOGImageNamePattern.MatchString(img.Name) {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("SNS 共有用サムネイルのファイル名が正しくありません: %q", img.Name))
+	}
+	if err := s.validateSyncWebP(img.Name, img.Data); err != nil {
+		return err
+	}
+	if siteOGImageName(img.Data) != img.Name {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "SNS 共有用サムネイルのファイル名と内容が一致しません: "+img.Name)
+	}
+	return nil
+}
+
+// saveSyncSiteOGImage は検査済みの SNS 共有用サムネイル img を UploadDir に置き、この要求で新しく置いたファイルなら
+// その URL を返す（設定を確定できなかったときに消す）。同じ名前のファイルがあれば、内容が同じならそのまま使う。
+func (s *Server) saveSyncSiteOGImage(img *SyncSiteOGImage) (created string, err error) {
+	dst := filepath.Join(s.cfg.UploadDir, img.Name)
+	err = writeFileExclusive(dst, img.Data)
+	if errors.Is(err, fs.ErrExist) {
+		current, err := os.ReadFile(dst)
+		if err != nil {
+			return "", err
+		}
+		if !bytes.Equal(current, img.Data) {
+			return "", echo.NewHTTPError(http.StatusConflict, "同じ名前の別の画像が既に保存されています: "+img.Name)
+		}
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return UploadURLPrefix + img.Name, nil
 }
 
 // Published files are shared by articles and the media library. Once linked,
@@ -1576,8 +1630,13 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 	if in.AIEnabled != nil {
 		updates = append(updates, update{settingAIEnabled, formatAIEnabled(*in.AIEnabled)})
 	}
+	if in.SiteOGImage != nil {
+		if err := s.validateSyncSiteOGImage(in.SiteOGImage); err != nil {
+			return err
+		}
+	}
 	hasStructure := in.SiteMenu != nil || in.SiteFooterMenu != nil || in.FrontPage != nil || in.FrontSections != nil
-	if len(updates) == 0 && !hasStructure && in.Theme == nil && !in.RevokeAllMCP {
+	if len(updates) == 0 && !hasStructure && in.Theme == nil && !in.RevokeAllMCP && in.SiteOGImage == nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "更新する設定を指定してください")
 	}
 	var st SiteStructure
@@ -1634,6 +1693,23 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		}
 	}
 
+	// SNS 共有用サムネイルの画像は、設定を書き込む前に置く。設定を確定できなければ、この要求で置いたファイルを消す。
+	oldOGImage := s.getSetting(settingSiteOGImage, "")
+	var newOGImage, createdOGImage string
+	if in.SiteOGImage != nil && in.SiteOGImage.Name != "" {
+		newOGImage = UploadURLPrefix + in.SiteOGImage.Name
+		var err error
+		if createdOGImage, err = s.saveSyncSiteOGImage(in.SiteOGImage); err != nil {
+			return err
+		}
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			s.removeSiteOGImage(createdOGImage)
+		}
+	}()
+
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
@@ -1643,6 +1719,17 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
 			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, u.key, u.value); err != nil {
 			return fmt.Errorf("server: sync settings: %w", err)
+		}
+	}
+	if in.SiteOGImage != nil {
+		if newOGImage == "" {
+			_, err = tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, settingSiteOGImage)
+		} else {
+			_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+				ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, settingSiteOGImage, newOGImage)
+		}
+		if err != nil {
+			return fmt.Errorf("server: sync settings: site og image: %w", err)
 		}
 	}
 	if hasStructure {
@@ -1667,6 +1754,10 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 			return s.rollbackSyncTheme(c, staged)
 		}
 		return fmt.Errorf("server: sync settings: %w", err)
+	}
+	committed = true
+	if in.SiteOGImage != nil && oldOGImage != newOGImage {
+		s.removeSiteOGImage(oldOGImage)
 	}
 
 	// サーバーメモリ上の設定値も更新する（handleGeneralSettingsSave と同じく、空の BaseURL では上書きしない）。
@@ -1719,6 +1810,7 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 			Copyright:       s.getSetting("copyright", ""),
 			AnalyticsTag:    s.getSetting("analytics_tag", ""),
 			Theme:           s.themeCatalog().Resolve(s.getSetting("theme", theme.Default)).ID,
+			SiteOGImage:     s.getSetting(settingSiteOGImage, ""),
 			SiteMenu:        saved.Menu,
 			SiteFooterMenu:  &footer,
 			FrontPage:       saved.FrontPage,

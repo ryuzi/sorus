@@ -33,10 +33,11 @@ const (
 
 // Card の各項目の最大文字数。これより長い値は切り詰めてから描く。
 const (
-	maxTitleRunes    = 200
-	maxCategoryRunes = 30
-	maxSiteRunes     = 40
-	maxFooterRunes   = 40
+	maxTitleRunes       = 200
+	maxDescriptionRunes = 200
+	maxCategoryRunes    = 30
+	maxSiteRunes        = 40
+	maxFooterRunes      = 40
 )
 
 // fontGzip は日本語の描画に使う Noto Sans JP Bold のサブセット（fonts/README.md）。
@@ -76,8 +77,11 @@ func newFace(f *opentype.Font, size float64) (font.Face, error) {
 
 // Card は OGP 画像に描く内容。
 type Card struct {
-	// Title は記事タイトル。3行に収まる最大の文字サイズで、禁則処理をして折り返す。
+	// Title は記事タイトル。3行（Description があれば2行）に収まる最大の文字サイズで、禁則処理をして折り返す。
 	Title string
+	// Description はタイトルの下に添える説明文（サイト全体の OGP 画像のサイトの説明など）。空なら出さない。
+	// 2行に収まる最大の文字サイズで折り返し、収まらなければ省略記号で切る。
+	Description string
 	// Category はタイトルの上に出すカテゴリのバッジ。空ならバッジを出さない。背景の配色もカテゴリで決まる。
 	Category string
 	// SiteName は左下に出すメディア名。頭文字をロゴマークにする。
@@ -86,20 +90,27 @@ type Card struct {
 	Footer string
 }
 
+// SiteCard はサイト全体の OGP 画像（トップページ・一覧・カテゴリ・検索のページで使う）の Card を返す。
+// サイト名を大きく描き、その下にサイトの説明を添える。
+func SiteCard(siteName, description string) Card {
+	return Card{Title: siteName, Description: description, SiteName: siteName}
+}
+
 // normalized は空白を詰め、各項目を最大文字数で切り詰めた Card を返す。
 func (c Card) normalized() Card {
 	return Card{
-		Title:    clip(c.Title, maxTitleRunes),
-		Category: clip(c.Category, maxCategoryRunes),
-		SiteName: clip(c.SiteName, maxSiteRunes),
-		Footer:   clip(c.Footer, maxFooterRunes),
+		Title:       clip(c.Title, maxTitleRunes),
+		Description: clip(c.Description, maxDescriptionRunes),
+		Category:    clip(c.Category, maxCategoryRunes),
+		SiteName:    clip(c.SiteName, maxSiteRunes),
+		Footer:      clip(c.Footer, maxFooterRunes),
 	}
 }
 
 // key は Card の内容から決まるキャッシュキー。タイトルやカテゴリ名が変われば別の画像になる。
 func (c Card) key() string {
 	h := sha256.New()
-	for _, s := range []string{c.Title, c.Category, c.SiteName, c.Footer} {
+	for _, s := range []string{c.Title, c.Description, c.Category, c.SiteName, c.Footer} {
 		io.WriteString(h, s)
 		h.Write([]byte{0})
 	}
@@ -163,6 +174,12 @@ const (
 	titleMaxLine = 3
 	// titleLineHeight は行送り（文字サイズの倍率）。
 	titleLineHeight = 1.4
+	// descriptionMaxLine・descriptionLineHeight は説明文の行数の上限と行送り。descriptionGap はタイトルとの間隔（px）。
+	// 説明文があるときのタイトルは titleMaxLineWithDescription 行まで。
+	descriptionMaxLine          = 2
+	descriptionLineHeight       = 1.5
+	descriptionGap              = 28
+	titleMaxLineWithDescription = 2
 	// emTop・emCenter は和文の仮想ボディ（em ボックス）の上端・中心のベースラインからの高さ（文字サイズの倍率）。
 	emTop    = 0.88
 	emCenter = 0.38
@@ -170,6 +187,9 @@ const (
 
 // titleSizes はタイトルの文字サイズの候補（大きい順）。長いタイトルほど小さくして3行に収める。
 var titleSizes = []float64{72, 66, 60, 56, 52, 48, 44, 40}
+
+// descriptionSizes は説明文の文字サイズの候補（大きい順）。
+var descriptionSizes = []float64{32, 30, 28, 26, 24}
 
 var (
 	white     = color.RGBA{0xff, 0xff, 0xff, 0xff}
@@ -202,6 +222,7 @@ func Render(card Card) (*image.RGBA, error) {
 	}
 	defer probe.Close()
 	title := printable(probe, card.Title)
+	description := printable(probe, card.Description)
 	category := printable(probe, card.Category)
 	siteName := printable(probe, card.SiteName)
 	footer := printable(probe, card.Footer)
@@ -223,19 +244,42 @@ func Render(card Card) (*image.RGBA, error) {
 		top += badgeHeight + 28
 	}
 
-	// タイトル: 収まる最大の文字サイズで折り返し、残りの領域の上下中央に置く。
-	face, size, lines, err := fitLines(title, titleSizes, titleMaxLine, fixed.I(contentRight-contentLeft),
-		func(size float64) (font.Face, error) { return newFace(f, size) })
+	// タイトル（と説明文）: それぞれ収まる最大の文字サイズで折り返し、まとめて残りの領域の上下中央に置く。
+	textWidth := fixed.I(contentRight - contentLeft)
+	sized := func(size float64) (font.Face, error) { return newFace(f, size) }
+	maxLines := titleMaxLine
+	if description != "" {
+		maxLines = titleMaxLineWithDescription
+	}
+	face, size, lines, err := fitLines(title, titleSizes, maxLines, textWidth, sized)
 	if err != nil {
 		return nil, err
 	}
+	defer face.Close()
 	lineHeight := size * titleLineHeight
 	blockHeight := float64(len(lines)-1)*lineHeight + size
+	var (
+		descFace  font.Face
+		descSize  float64
+		descLines []string
+	)
+	if description != "" {
+		if descFace, descSize, descLines, err = fitLines(description, descriptionSizes, descriptionMaxLine, textWidth, sized); err != nil {
+			return nil, err
+		}
+		defer descFace.Close()
+	}
+	descTop := blockHeight + descriptionGap
+	if len(descLines) > 0 {
+		blockHeight = descTop + float64(len(descLines)-1)*descSize*descriptionLineHeight + descSize
+	}
 	y := float64(top) + (float64(titleBottom-top)-blockHeight)/2
 	for i, line := range lines {
 		drawString(img, face, contentLeft, int(y+emTop*size+float64(i)*lineHeight+0.5), line, titleInk)
 	}
-	face.Close()
+	for i, line := range descLines {
+		drawString(img, descFace, contentLeft, int(y+descTop+emTop*descSize+float64(i)*descSize*descriptionLineHeight+0.5), line, mutedInk)
+	}
 
 	fillRect(img, image.Rect(contentLeft, dividerY, contentRight, dividerY+2), ruleColor)
 

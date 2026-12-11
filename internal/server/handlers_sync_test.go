@@ -1154,6 +1154,104 @@ func TestSyncAPISyncSettings(t *testing.T) {
 	})
 }
 
+// sync_settings の SNS 共有用サムネイルは、検査した画像を uploads/ に置いて site_og_image にし、トップページなどの
+// og:image に使う。差し替え・Name が空の指示（自動生成の画像に戻す）では前の画像のファイルを消す。名前・内容が不正なら
+// 何も変えない。送らなければ変えない。
+func TestSyncAPISyncSettingsSiteOGImage(t *testing.T) {
+	t.Parallel()
+	env := newSyncEnv(t)
+	adminToken := env.token("chief-admin", auth.RoleAdmin)
+	sync := func(img *SyncSiteOGImage, other *SyncSettings) *httptest.ResponseRecorder {
+		t.Helper()
+		in := SyncSettings{}
+		if other != nil {
+			in = *other
+		}
+		in.SiteOGImage = img
+		return env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &in})
+	}
+	file := func(u string) string { return filepath.Join(env.uploadDir, strings.TrimPrefix(u, UploadURLPrefix)) }
+
+	first := localImages(t, 1200, 630)[1].Data
+	firstName := siteOGImageName(first)
+	rec := sync(&SyncSiteOGImage{Name: firstName, Data: first}, nil)
+	expectSyncStatus(t, rec, http.StatusOK)
+	firstURL := UploadURLPrefix + firstName
+	if got := decodeSync[SyncSettingsResponse](t, rec).Settings.SiteOGImage; got != firstURL {
+		t.Errorf("response site_og_image = %q, want %q", got, firstURL)
+	}
+	if got := env.setting(settingSiteOGImage); got != firstURL {
+		t.Errorf("site_og_image = %q, want %q", got, firstURL)
+	}
+	if got, err := os.ReadFile(file(firstURL)); err != nil || !bytes.Equal(got, first) {
+		t.Fatalf("stored image: %v (equal %v)", err, bytes.Equal(got, first))
+	}
+	if got := metaContent(env.get("/").Body.String(), "og:image"); !strings.HasSuffix(got, firstURL) {
+		t.Errorf("top og:image = %q, want the synced image", got)
+	}
+
+	// 同じ画像を送り直しても、ほかの設定だけを送っても変わらない。
+	expectSyncStatus(t, sync(&SyncSiteOGImage{Name: firstName, Data: first}, nil), http.StatusOK)
+	expectSyncStatus(t, sync(nil, &SyncSettings{Copyright: strPtr("(c) 2027")}), http.StatusOK)
+	if got := env.setting(settingSiteOGImage); got != firstURL {
+		t.Errorf("site_og_image = %q after a resend", got)
+	}
+
+	// 不正な画像は 422・415 で断り、何も変えない（ほかの項目も保存しない）。
+	png := pngBytes(t, 8, 8)
+	for name, tc := range map[string]struct {
+		img  SyncSiteOGImage
+		code int
+	}{
+		"article image name": {SyncSiteOGImage{Name: localImages(t, 8, 8)[0].Name, Data: first}, http.StatusUnprocessableEntity},
+		"path traversal":     {SyncSiteOGImage{Name: "../site-og-0123456789abcdef.webp", Data: first}, http.StatusUnprocessableEntity},
+		"name of other data": {SyncSiteOGImage{Name: "site-og-0123456789abcdef.webp", Data: first}, http.StatusUnprocessableEntity},
+		"not webp":           {SyncSiteOGImage{Name: siteOGImageName(png), Data: png}, http.StatusUnsupportedMediaType},
+		"reset with data":    {SyncSiteOGImage{Data: first}, http.StatusUnprocessableEntity},
+	} {
+		rec := sync(&tc.img, &SyncSettings{Copyright: strPtr("(c) 2030")})
+		if rec.Code != tc.code {
+			t.Errorf("%s: status %d, want %d: %s", name, rec.Code, tc.code, rec.Body.String())
+		}
+	}
+	if got := env.setting(settingSiteOGImage); got != firstURL {
+		t.Errorf("site_og_image = %q after rejected updates", got)
+	}
+	if got := env.setting("copyright"); got != "(c) 2027" {
+		t.Errorf("copyright = %q after rejected updates", got)
+	}
+	if entries, _ := filepath.Glob(filepath.Join(env.uploadDir, "*site-og-*")); len(entries) != 1 {
+		t.Errorf("site OGP image files = %v, want only the first image", entries)
+	}
+
+	// 差し替えると前の画像のファイルを消す。
+	second := localImages(t, 1000, 600)[1].Data
+	secondURL := UploadURLPrefix + siteOGImageName(second)
+	expectSyncStatus(t, sync(&SyncSiteOGImage{Name: siteOGImageName(second), Data: second}, nil), http.StatusOK)
+	if got := env.setting(settingSiteOGImage); got != secondURL {
+		t.Errorf("site_og_image = %q, want %q", got, secondURL)
+	}
+	if _, err := os.Stat(file(firstURL)); !os.IsNotExist(err) {
+		t.Errorf("previous image still exists: %v", err)
+	}
+
+	// Name が空なら設定とファイルを消し、自動生成の画像に戻す。
+	rec = sync(&SyncSiteOGImage{}, nil)
+	expectSyncStatus(t, rec, http.StatusOK)
+	if got := decodeSync[SyncSettingsResponse](t, rec).Settings.SiteOGImage; got != "" {
+		t.Errorf("response site_og_image after reset = %q", got)
+	}
+	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingSiteOGImage); n != 0 {
+		t.Errorf("site_og_image remains after reset (%d rows)", n)
+	}
+	if _, err := os.Stat(file(secondURL)); !os.IsNotExist(err) {
+		t.Errorf("image still exists after reset: %v", err)
+	}
+	if got := metaContent(env.get("/").Body.String(), "og:image"); !strings.HasSuffix(got, "/og-image/site.png") {
+		t.Errorf("top og:image after reset = %q", got)
+	}
+}
+
 // sync_settings の show_author（記事や一覧に執筆者名を表示する）は、管理画面のサイト基本設定と同じ形で保存し、
 // 公開サイトの表示（メモリ上の設定）にもすぐ反映する。送らなければ変えない。
 func TestSyncAPISyncSettingsShowAuthor(t *testing.T) {

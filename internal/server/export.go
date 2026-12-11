@@ -16,9 +16,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -606,10 +608,20 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 	if err != nil {
 		return fmt.Errorf("export: front article tag: %w", err)
 	}
+	// ogSlugs は書き出す動的 OGP 画像（/og-image/<slug>.png）。トップ・一覧・カテゴリ・検索のページが使うサイト全体の
+	// OGP 画像（siteOGImageURL。カスタム画像を設定していれば /uploads/ の画像として 9. でコピーする）は常に書き出す。
+	ogSlugs := []string{siteOGImageSlug}
 	for _, lang := range langs {
-		if err := s.exportLangPages(ctx, outDir, lang, fronts.forLang(lang), frontCategory, effectiveBaseURL, saveURL, rep); err != nil {
+		slugs, err := s.exportLangPages(ctx, outDir, lang, fronts.forLang(lang), frontCategory, effectiveBaseURL, saveURL, rep)
+		if err != nil {
 			return err
 		}
+		ogSlugs = append(ogSlugs, slugs...)
+	}
+
+	// 7. 動的 OGP 画像（og-image/）の書き出し。公開サーバーと同じ URL で開けるようにする。
+	if err := s.exportOGImages(ctx, outDir, ogSlugs, override, rep); err != nil {
+		return fmt.Errorf("export: og images: %w", err)
 	}
 
 	// 8. 公開中の記事の添付資料（attachments/）のコピー。保存先のフォルダごとはコピーしない。
@@ -627,8 +639,10 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 // ページ送り）を outDir に書き出す。英語は en/ の下に置く。front は lang のトップに出す固定ページのスラッグ（無ければ空で、
 // トップは frontCategory の新着記事の一覧）。一覧のページ数とカテゴリページを書き出す条件は、公開サーバーの一覧と同じ
 // publicListCondition で決める（publishedPostCountByLang・publicCategoriesByLang）。saveURL は内部要求の応答を書き出す。
+// ogSlugs は書き出したページのうち、アイキャッチが無く og:image に動的 OGP 画像（/og-image/<slug>.png。loadArticleBody）を
+// 使う記事・固定ページのスラッグ。トップに出しているページ（転送用の HTML を置く）は含めない。
 func (s *Server) exportLangPages(ctx context.Context, outDir, lang, front string, frontCategory int64, baseURL string,
-	saveURL func(urlPath, targetFile string) error, rep *ExportReport) error {
+	saveURL func(urlPath, targetFile string) error, rep *ExportReport) (ogSlugs []string, err error) {
 	prefix := langPathPrefix(lang)
 	var root []string
 	label := ""
@@ -678,82 +692,152 @@ func (s *Server) exportLangPages(ctx context.Context, outDir, lang, front string
 	if front != "" {
 		target, err := dest()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := saveURL(prefix+"/", target); err != nil {
-			return fmt.Errorf("export: %sindex.html: %w", label, err)
+			return nil, fmt.Errorf("export: %sindex.html: %w", label, err)
 		}
 	} else if err := savePages(prefix+"/", frontCategory); err != nil {
-		return fmt.Errorf("export: %sfront list pages: %w", label, err)
+		return nil, fmt.Errorf("export: %sfront list pages: %w", label, err)
 	}
 	// サイト内検索は、検索用インデックスをブラウザで絞り込むページにする（静的ホスティングでは /search が /search/ になる）。
 	target, err := dest("search")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := saveURL(prefix+"/search", target); err != nil {
-		return fmt.Errorf("export: %ssearch/index.html: %w", label, err)
+		return nil, fmt.Errorf("export: %ssearch/index.html: %w", label, err)
 	}
 	if err := savePages(prefix+articlesListPath, 0, "articles"); err != nil {
-		return fmt.Errorf("export: %sarticles list pages: %w", label, err)
+		return nil, fmt.Errorf("export: %sarticles list pages: %w", label, err)
 	}
 
 	// 公開中の記事・固定ページ。予約中の記事（公開日時が未来）は、公開サイトと同じく publishedCondition で除く。
 	// 予約語（articles・static など）は固定ページのスラッグに使えないため、記事・アセットの出力先とは重ならない。
 	var items []struct {
-		Slug string       `db:"slug"`
-		Kind article.Kind `db:"kind"`
+		Slug          string       `db:"slug"`
+		Kind          article.Kind `db:"kind"`
+		FeaturedImage string       `db:"featured_image_url"`
 	}
-	if err := s.db.SelectContext(ctx, &items, `SELECT a.slug, a.kind FROM articles a
+	if err := s.db.SelectContext(ctx, &items, `SELECT a.slug, a.kind, a.featured_image_url FROM articles a
 		WHERE a.kind IN (?, ?) AND `+pageNavLangCondition(lang)+` AND `+publishedCondition+`
 		ORDER BY julianday(a.published_at) DESC, a.id`, article.KindPost, article.KindPage, article.StatusPublished, s.nowFor(ctx)); err != nil {
-		return fmt.Errorf("export: list published %sarticles: %w", label, err)
+		return nil, fmt.Errorf("export: list published %sarticles: %w", label, err)
 	}
 	for _, it := range items {
 		if it.Kind == article.KindPost {
 			target, err := dest("articles", it.Slug)
 			if err != nil {
-				return fmt.Errorf("export: invalid %sarticle slug %q: %w", label, it.Slug, err)
+				return nil, fmt.Errorf("export: invalid %sarticle slug %q: %w", label, it.Slug, err)
 			}
 			if err := saveURL(prefix+articlePath(it.Slug), target); err != nil {
-				return fmt.Errorf("export: %sarticle %q: %w", label, it.Slug, err)
+				return nil, fmt.Errorf("export: %sarticle %q: %w", label, it.Slug, err)
 			}
 			rep.ArticlesCount++
+			if it.FeaturedImage == "" {
+				ogSlugs = append(ogSlugs, it.Slug)
+			}
 			continue
 		}
 		if article.IsReservedPageSlug(it.Slug) {
-			return fmt.Errorf("export: %spage slug %q is reserved", label, it.Slug)
+			return nil, fmt.Errorf("export: %spage slug %q is reserved", label, it.Slug)
 		}
 		target, err := dest(it.Slug)
 		if err != nil {
-			return fmt.Errorf("export: invalid %spage slug %q: %w", label, it.Slug, err)
+			return nil, fmt.Errorf("export: invalid %spage slug %q: %w", label, it.Slug, err)
 		}
 		// トップに出しているページは公開サーバーと同じくトップが唯一の URL。古いリンクをトップへ送る転送用の HTML を置く。
 		if it.Slug == front {
 			if err := saveStub(target); err != nil {
-				return fmt.Errorf("export: %spage %q: %w", label, it.Slug, err)
+				return nil, fmt.Errorf("export: %spage %q: %w", label, it.Slug, err)
 			}
 			continue
 		}
 		if err := saveURL(prefix+pagePath(it.Slug), target); err != nil {
-			return fmt.Errorf("export: %spage %q: %w", label, it.Slug, err)
+			return nil, fmt.Errorf("export: %spage %q: %w", label, it.Slug, err)
+		}
+		if it.FeaturedImage == "" {
+			ogSlugs = append(ogSlugs, it.Slug)
 		}
 	}
 
 	// その言語の公開記事があるカテゴリのページ（ナビゲーション・言語の切り替えが指すものと同じ）。
 	cats, err := s.publicCategoriesByLang(ctx, lang)
 	if err != nil {
-		return fmt.Errorf("export: list %scategories: %w", label, err)
+		return nil, fmt.Errorf("export: list %scategories: %w", label, err)
 	}
 	for _, cat := range cats {
 		if _, err := dest("categories", cat.Slug); err != nil {
-			return fmt.Errorf("export: invalid %scategory slug %q: %w", label, cat.Slug, err)
+			return nil, fmt.Errorf("export: invalid %scategory slug %q: %w", label, cat.Slug, err)
 		}
 		if err := savePages(cat.Path(lang), cat.ID, "categories", cat.Slug); err != nil {
-			return fmt.Errorf("export: %scategory %q: %w", label, cat.Slug, err)
+			return nil, fmt.Errorf("export: %scategory %q: %w", label, cat.Slug, err)
 		}
 	}
-	return nil
+	return ogSlugs, nil
+}
+
+// ogExportWorkers は静的エクスポートで動的 OGP 画像を並行に描く数の上限。1枚の描画と PNG の圧縮に 0.3 秒ほどかかるため、
+// アイキャッチの無い記事が多いサイトでも書き出し（公開の自動反映）を待たせないよう、CPU の数（この上限まで）だけ並行に描く。
+const ogExportWorkers = 4
+
+// exportOGImages は動的 OGP 画像 slugs（/og-image/<slug>.png）を公開サーバーと同じハンドラー（handleOGImage）への
+// 内部要求で描き、outDir/og-image/<slug>.png に書き出す。静的ホスティングは URL のエスケープ（%E3%81%82 など）を戻した
+// 名前のファイルを返すため、日本語のスラッグもそのままの名前で書き出す（記事のページの articles/<slug>/index.html と同じ）。
+func (s *Server) exportOGImages(ctx context.Context, outDir string, slugs []string, override *themeOverride, rep *ExportReport) error {
+	slices.Sort(slugs)
+	slugs = slices.Compact(slugs)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	jobs := make(chan string)
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		written int
+	)
+	for range min(runtime.NumCPU(), ogExportWorkers, len(slugs)) {
+		wg.Go(func() {
+			for slug := range jobs {
+				if err := s.exportOGImage(ctx, outDir, slug, override); err != nil {
+					cancel(err)
+					continue
+				}
+				mu.Lock()
+				written++
+				mu.Unlock()
+			}
+		})
+	}
+send:
+	for _, slug := range slugs {
+		select {
+		case jobs <- slug:
+		case <-ctx.Done():
+			break send
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	rep.FilesCount += written
+	return context.Cause(ctx)
+}
+
+// exportOGImage は動的 OGP 画像 slug を描いて outDir/og-image/<slug>.png に書き出す。
+func (s *Server) exportOGImage(ctx context.Context, outDir, slug string, override *themeOverride) error {
+	target, err := safeSubpath(outDir, strings.Trim(OGImageURLPrefix, "/"), slug+".png")
+	if err != nil {
+		return fmt.Errorf("invalid slug %q: %w", slug, err)
+	}
+	req := httptest.NewRequest(http.MethodGet, ogImagePath(slug), nil)
+	req = req.WithContext(context.WithValue(ctx, staticExportKey{}, true))
+	rec := s.serveInternal(req, override)
+	if rec.Code != http.StatusOK {
+		return fmt.Errorf("status %d for %s", rec.Code, ogImagePath(slug))
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(target, rec.Body.Bytes(), 0o644)
 }
 
 // searchIndexEntry は検索用インデックス（/search-index.json）の1件。static-search.js が読む。
@@ -1447,7 +1531,7 @@ func (s *Server) copyReferencedUploads(ctx context.Context, outDir string, refs 
 			if len(skipped) > 3 {
 				names += " など"
 			}
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("公開中のページが使う画像のうち %d 件（%s）は、ファイルが見つからないか、通常のファイルでないため書き出しませんでした。そのページの画像を入れ直してください（Favicon は「サイト基本設定」で設定し直します）。", len(skipped), names))
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("公開中のページが使う画像のうち %d 件（%s）は、ファイルが見つからないか、通常のファイルでないため書き出しませんでした。そのページの画像を入れ直してください（Favicon・SNS 共有用サムネイルは「サイト基本設定」で設定し直します）。", len(skipped), names))
 		}
 	}
 	leftover, err := countLeftoverFiles(out, staticUploadDir, exported)
@@ -1513,6 +1597,9 @@ func (s *Server) managedUploadNames(ctx context.Context) (map[string]string, err
 	}
 	if n, ok := strings.CutPrefix(s.getSetting("favicon_url", ""), UploadURLPrefix); ok && n != "" {
 		names[n] = "Favicon"
+	}
+	if n, ok := strings.CutPrefix(s.getSetting(settingSiteOGImage, ""), UploadURLPrefix); ok && n != "" {
+		names[n] = "SNS 共有用サムネイル"
 	}
 	return names, nil
 }

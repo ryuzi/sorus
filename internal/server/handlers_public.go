@@ -632,6 +632,7 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 	canonical := pagedURL(base+topPath, pageNum)
 	p := s.newPublicPage("", s.getSiteDescription(), canonical)
 	p.Lang = lang
+	p.OGImage = s.siteOGImageURL(base)
 	hasEn, err := s.hasPublishedEnContent(ctx)
 	if err != nil {
 		return err
@@ -769,6 +770,7 @@ func (s *Server) publicArticles(c echo.Context, pageNum int) error {
 	p := s.newPublicPage(title, desc, canonical)
 	p.structure = &st
 	p.Lang = lang
+	p.OGImage = s.siteOGImageURL(base)
 	hasEn, err := s.hasPublishedEnContent(ctx)
 	if err != nil {
 		return err
@@ -859,6 +861,7 @@ func (s *Server) handlePublicCategory(c echo.Context) error {
 	}
 	p := s.newPublicPage(cat.Name, desc, canonical)
 	p.Lang = lang
+	p.OGImage = s.siteOGImageURL(base)
 	if p.Translations, p.Hreflangs, err = s.categoryAlternates(ctx, base, cat); err != nil {
 		return err
 	}
@@ -1493,8 +1496,10 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 			title = "Search"
 			desc = "Search | " + s.siteNameFor(lang)
 		}
-		p := s.newPublicPage(title, desc, s.baseURL(c)+searchPath)
+		base := s.baseURL(c)
+		p := s.newPublicPage(title, desc, base+searchPath)
 		p.Lang = lang
+		p.OGImage = s.siteOGImageURL(base)
 		if err := s.setSearchTranslations(c, &p); err != nil {
 			return err
 		}
@@ -1556,8 +1561,10 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 	if lang == "en" {
 		desc = "Search | " + s.siteNameFor(lang)
 	}
-	p := s.newPublicPage(title, desc, s.baseURL(c)+searchPath)
+	base := s.baseURL(c)
+	p := s.newPublicPage(title, desc, base+searchPath)
 	p.Lang = lang
+	p.OGImage = s.siteOGImageURL(base)
 	if err := s.setSearchTranslations(c, &p); err != nil {
 		return err
 	}
@@ -1792,9 +1799,9 @@ func isLocalPath(u string) bool {
 }
 
 // publicCSPHead は公開ページの CSP のうち、アクセス解析タグに左右されない前半。<base> の差し替え・ほかのサイトへの
-// フォームの送信・プラグイン（<object>・<embed>）を禁じ、画像は自分と data: と https の外部画像だけを許す
-// （平文の http の画像は許さない）。YouTube の埋め込み（https://www.youtube-nocookie.com）は許す。
-const publicCSPHead = "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-src 'self' https://www.youtube-nocookie.com"
+// フォームの送信・プラグイン（<object>・<embed>）を禁じ、画像と動画（<video>）は自分と https の外部のもの（画像は
+// data: も）だけを許す（平文の http は許さない）。YouTube の埋め込み（https://www.youtube-nocookie.com）は許す。
+const publicCSPHead = "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; img-src 'self' data: https:; media-src 'self' https:; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-src 'self' https://www.youtube-nocookie.com"
 
 // DefaultPublicCSP はアクセス解析タグが無い場合の基本 Content-Security-Policy。
 // スクリプトや通信先は原則 self（およびインラインスクリプト/スタイル）に制限する。

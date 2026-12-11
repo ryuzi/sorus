@@ -472,10 +472,22 @@ type SyncSettings struct {
 	// RevokeAllMCP は公開サーバーで発行済みの MCP の API トークンと、OAuth 2.1 で許可した AI アプリの連携をすべて
 	// 取り消すか（「AI・外部連携」を OFF にするときの「許可済みの連携も解除する」）。AIEnabled といっしょに送る。
 	RevokeAllMCP bool `json:"revoke_all_mcp,omitempty"`
+	// SiteOGImage は SNS 共有用サムネイル（基本設定の site_og_image。トップページ・一覧などの og:image）。nil なら変えない。
+	// 公開サーバーは画像を検査して uploads/ に置き、設定を同じ URL（/uploads/<Name>）にする。Name が空なら設定を消して
+	// 自動生成の画像（/og-image/site.png）に戻す。前の画像のファイルは消す。
+	SiteOGImage *SyncSiteOGImage `json:"site_og_image,omitempty"`
 	// ThemePackage は Theme に指定した独自テーマのファイル。付けると公開サーバーはテーマを受け取って配置し
 	// （同じ ID のテーマは置き換える）、設定とともに適用する。ID は Theme と同じでなければならない。
 	// 公開サーバーは受け取ったテーマを応答の ThemePackage で返し、PC はそれで受け取られたことを確かめる。
 	ThemePackage *SyncThemePackage `json:"theme_package,omitempty"`
+}
+
+// SyncSiteOGImage は sync_settings で送る SNS 共有用サムネイル。
+type SyncSiteOGImage struct {
+	// Name は PC の uploads/ でのファイル名（site-og-<Data の SHA-256 の先頭8バイトの16進数>.webp）。空なら設定を消す。
+	Name string `json:"name"`
+	// Data は WebP ファイルの中身（JSON では標準の Base64 文字列）。Name が空なら付けない。
+	Data []byte `json:"data,omitempty"`
 }
 
 // SyncThemePackage は sync_settings で送る独自テーマ1つ。PC で取り込んだテーマのうち、公開サーバーが使うファイル
@@ -743,6 +755,8 @@ type SyncSettingsValues struct {
 	Copyright       string `json:"copyright"`
 	AnalyticsTag    string `json:"analytics_tag"`
 	Theme           string `json:"theme"`
+	// SiteOGImage は反映後の SNS 共有用サムネイルの URL（/uploads/site-og-*.webp）。未設定（自動生成の画像）なら空。
+	SiteOGImage string `json:"site_og_image"`
 	// SiteMenu は空でも空の配列で返す。
 	SiteMenu []MenuItem `json:"site_menu"`
 	// SiteFooterMenu は反映後のフッターのサイトマップ（空でも空の配列）。メニューの子項目とフッターのサイトマップを

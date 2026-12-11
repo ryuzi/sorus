@@ -190,6 +190,66 @@ func TestRenderOGPImage(t *testing.T) {
 	}
 }
 
+// countInk は画像の矩形 (x0, y0)-(x1, y1) のうち、色 ink に近い画素の数を返す。
+func countInk(t *testing.T, data []byte, x0, y0, x1, y1 int, ink color.RGBA) int {
+	t.Helper()
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	n := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			if near(color.RGBAModel.Convert(img.At(x, y)).(color.RGBA), ink, 16) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// サイト全体の OGP 画像は、サイト名の下にサイトの説明を淡い色で描く。説明が無ければ説明の色の文字は無い。
+func TestRenderSiteCardDrawsDescription(t *testing.T) {
+	const name = "学生メディア ふみづき"
+	withDesc, err := EncodePNG(SiteCard(name, "大学の今を、学生記者が伝えるキャンパスニュースサイト。研究・サークル・就活の話題を毎週お届けします。"))
+	if err != nil {
+		t.Fatalf("EncodePNG: %v", err)
+	}
+	withoutDesc, err := EncodePNG(SiteCard(name, ""))
+	if err != nil {
+		t.Fatalf("EncodePNG: %v", err)
+	}
+	if got := countInk(t, withDesc, contentLeft, contentTop, contentRight, titleBottom, mutedInk); got < 3000 {
+		t.Errorf("site card with a description has only %d muted pixels in the text area; description was not drawn", got)
+	}
+	if got := countInk(t, withoutDesc, contentLeft, contentTop, contentRight, titleBottom, mutedInk); got > 200 {
+		t.Errorf("site card without a description has %d muted pixels in the text area", got)
+	}
+	if got := countInk(t, withDesc, contentLeft, contentTop, contentRight, titleBottom, titleInk); got < 3000 {
+		t.Errorf("site card has only %d dark pixels in the text area; site name was not drawn", got)
+	}
+	// 説明文は画像の内容を変えるため、ETag（キャッシュキー）も変わる。
+	if ETag(SiteCard(name, "a")) == ETag(SiteCard(name, "b")) || ETag(SiteCard(name, "")) == ETag(Card{Title: name}) {
+		t.Error("ETag does not depend on the description or site name")
+	}
+}
+
+// 説明文が長くても2行に収め、タイトルも2行までにして、区切り線より上に収める。
+func TestRenderLongDescriptionStaysAboveDivider(t *testing.T) {
+	long := strings.Repeat("とても長いサイトの説明文です。", 20)
+	data, err := EncodePNG(Card{Title: strings.Repeat("長いサイト名", 10), Description: long, SiteName: "学生メディア"})
+	if err != nil {
+		t.Fatalf("EncodePNG: %v", err)
+	}
+	// 区切り線とフッターの間（区切り線の下からロゴの上まで）に文字が無い。
+	if got := countInk(t, data, contentLeft+2*logoRadius+300, dividerY+4, contentRight, footerCenter-logoRadius, titleInk); got > 0 {
+		t.Errorf("%d title pixels below the divider", got)
+	}
+	if got := countInk(t, data, contentLeft, dividerY+4, contentRight, footerCenter-logoRadius, mutedInk); got > 0 {
+		t.Errorf("%d description pixels below the divider", got)
+	}
+}
+
 func near(a, b color.RGBA, tol int) bool {
 	d := func(x, y uint8) bool { v := int(x) - int(y); return v <= tol && v >= -tol }
 	return d(a.R, b.R) && d(a.G, b.G) && d(a.B, b.B)
