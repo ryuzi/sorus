@@ -28,16 +28,37 @@ const (
 	socialSummaryRunes = 300
 )
 
+// siteOGImageSlug は動的 OGP 画像の URL（/og-image/<slug>.png）のうち、サイト全体の OGP 画像に使う名前。
+// 同じスラッグの記事があっても、サイト全体の OGP 画像を返す（記事にはアイキャッチを設定すれば使われる）。
+const siteOGImageSlug = "site"
+
+// siteOGImagePath はサイト全体の自動生成の OGP 画像のパス（/og-image/site.png）。
+var siteOGImagePath = ogImagePath(siteOGImageSlug)
+
 // ogImagePath は記事 slug の動的 OGP 画像のパス。
 func ogImagePath(slug string) string { return OGImageURLPrefix + url.PathEscape(slug) + ".png" }
 
+// siteOGImageURL はトップページ・記事の一覧・カテゴリ・検索のページの og:image（base からの絶対 URL）を返す。
+// 基本設定で SNS 共有用の画像（site_og_image）を設定していればそれを、無ければサイト名と説明を描いた
+// 自動生成の画像（/og-image/site.png）を使う。
+func (s *Server) siteOGImageURL(base string) string {
+	if custom := s.getSetting(settingSiteOGImage, ""); custom != "" {
+		return absoluteURL(base, custom)
+	}
+	return base + siteOGImagePath
+}
+
 // handleOGImage は公開中の記事のタイトル・カテゴリ・サイト名を描いた 1200×630 の PNG を返す。
-// 固定ページはカテゴリと日付を持たないため、タイトルとサイト名だけを描く。
+// 固定ページはカテゴリと日付を持たないため、タイトルとサイト名だけを描く。/og-image/site.png は記事ではなく、
+// サイト名とサイトの説明を描いたサイト全体の OGP 画像（social.SiteCard）を返す。
 // 描いた画像は内容ごとにメモリにキャッシュし（social.Generator）、ETag で条件付き GET に 304 を返す。
 func (s *Server) handleOGImage(c echo.Context) error {
 	slug, ok := strings.CutSuffix(pathParam(c, "file"), ".png")
 	if !ok || slug == "" {
 		return echo.ErrNotFound
+	}
+	if slug == siteOGImageSlug {
+		return s.serveOGImage(c, social.SiteCard(s.getSiteName(), s.getSiteDescription()))
 	}
 	var row struct {
 		Title       string       `db:"title"`
@@ -47,7 +68,7 @@ func (s *Server) handleOGImage(c echo.Context) error {
 	}
 	err := s.db.Get(&row, `SELECT a.title, COALESCE(c.name, '') AS category_name, a.published_at, a.kind
 		FROM articles a LEFT JOIN categories c ON c.id = a.category_id
-		WHERE a.slug = ? AND `+publishedCondition, slug, article.StatusPublished, s.now().UTC())
+		WHERE a.slug = ? AND `+publishedCondition, slug, article.StatusPublished, s.nowFor(c.Request().Context()))
 	if errors.Is(err, sql.ErrNoRows) {
 		return echo.ErrNotFound
 	}
@@ -63,6 +84,11 @@ func (s *Server) handleOGImage(c echo.Context) error {
 	if row.Kind == article.KindPage {
 		card.Category, card.Footer = "", ""
 	}
+	return s.serveOGImage(c, card)
+}
+
+// serveOGImage は card を描いた PNG を返す。条件付き GET（If-None-Match）は画像を描かずに ETag だけで 304 を返す。
+func (s *Server) serveOGImage(c echo.Context, card social.Card) error {
 	h := c.Response().Header()
 	h.Set("Cache-Control", "public, max-age="+strconv.Itoa(ogImageMaxAge))
 	// 再検証（If-None-Match）は画像を描かずに ETag だけで応じる。

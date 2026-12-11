@@ -2538,6 +2538,23 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 
 // --- 基本設定の反映 ---
 
+// remoteSiteOGImage は公開サーバーへ送る SNS 共有用サムネイル（u は site_og_image の URL）を返す。未設定なら設定を消す
+// 指示（Name が空）を返す。このPCの uploads/ に画像のファイルが無い・読めないときはエラーを返す。
+func (s *Server) remoteSiteOGImage(u string) (*SyncSiteOGImage, error) {
+	if u == "" {
+		return &SyncSiteOGImage{}, nil
+	}
+	name, ok := strings.CutPrefix(u, UploadURLPrefix)
+	if !ok || !syncSiteOGImageNamePattern.MatchString(name) {
+		return nil, fmt.Errorf("unexpected site_og_image %q", u)
+	}
+	data, err := os.ReadFile(filepath.Join(s.cfg.UploadDir, name))
+	if err != nil {
+		return nil, err
+	}
+	return &SyncSiteOGImage{Name: name, Data: data}, nil
+}
+
 // handleRemoteSettingsPush はローカルの基本設定・テーマ・サイト構成（メニュー・トップページ・カード）を
 // 公開サーバーへ反映する。ローカルの BaseURL が未設定またはこの PC 内（localhost）を指す場合は、公開サーバーの
 // BaseURL を変えない。PC と公開サーバーは同じ版で動かすため、応答に必要な項目が無いときは部分成功にせず、
@@ -2568,6 +2585,15 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	if t := s.getSetting("theme", ""); t != "" {
 		settings.Theme = str(t)
 	}
+	// SNS 共有用サムネイルは画像のファイルといっしょに送る（未設定なら公開サーバーの設定も消し、自動生成の画像に戻す）。
+	// このPCに画像のファイルが無ければ、何も送らずに伝える。
+	ogImage, err := s.remoteSiteOGImage(general.SiteOGImage)
+	if err != nil {
+		c.Logger().Warnf("remote settings push: site og image: %v", err)
+		return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true,
+			Message: joinPushNote(lang, i18n.Translate(lang, "remote_error_local"), i18n.Translate(lang, "remote_push_not_sent"))})
+	}
+	settings.SiteOGImage = ogImage
 	st := s.loadSiteStructure(c.Request().Context())
 	menu := st.Menu
 	if menu == nil {
@@ -2657,7 +2683,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	// エラーとして止める。
 	if out.Settings.SiteMenu == nil || out.Settings.ShowAuthor == nil ||
 		out.Settings.SiteFooterMenu == nil || out.Settings.FrontSections == nil ||
-		out.Settings.AIEnabled == nil {
+		out.Settings.AIEnabled == nil || out.Settings.SiteOGImage != general.SiteOGImage {
 		return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
 			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))})
 	}

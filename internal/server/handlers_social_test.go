@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"sorus/internal/ai"
+	"sorus/internal/article"
 	"sorus/internal/social"
 )
 
@@ -139,6 +140,94 @@ func TestPublicArticleUsesGeneratedOGImage(t *testing.T) {
 	res = c.get("/articles/" + url.PathEscape("学園祭レポート"))
 	if got := metaContent(res.Body, "og:image"); got != testBaseURL+"/og-image/"+url.PathEscape("学園祭レポート")+".png" {
 		t.Errorf("og:image for Japanese slug = %q", got)
+	}
+}
+
+// /og-image/site.png はサイト名とサイトの説明を描いたサイト全体の OGP 画像を返す。サイト名・説明を変えると別の画像
+// （別の ETag）になり、同じスラッグ site の記事があってもサイト全体の画像を返す。
+func TestOGImageSiteCard(t *testing.T) {
+	t.Parallel()
+	env := newPublicEnv(t)
+	seedArticle(t, env.db, article.Article{Title: "スラッグが site の記事", Slug: "site", ContentMarkdown: "本文",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+	c := env.newClient()
+
+	res := c.get("/og-image/site.png")
+	expectStatus(t, res, http.StatusOK)
+	if ct := res.Header.Get("Content-Type"); ct != "image/png" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	img, err := png.Decode(strings.NewReader(res.Body))
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	if b := img.Bounds(); b.Dx() != social.OGPWidth || b.Dy() != social.OGPHeight {
+		t.Errorf("image size = %v, want 1200x630", b)
+	}
+	want := social.ETag(social.SiteCard("テスト大学新聞", "学生が運営するメディア"))
+	if etag := res.Header.Get("ETag"); etag != want {
+		t.Errorf("ETag = %q, want the site card %s (not the article with the slug site)", etag, want)
+	}
+	if !strings.Contains(res.Header.Get("Cache-Control"), "max-age=") {
+		t.Errorf("Cache-Control = %q", res.Header.Get("Cache-Control"))
+	}
+	req, _ := http.NewRequest(http.MethodGet, env.srv.URL+"/og-image/site.png", nil)
+	req.Header.Set("If-None-Match", want)
+	expectStatus(t, c.do(req), http.StatusNotModified)
+
+	// サイトの説明を変えると描き直す。
+	env.server.setSiteDescription("新しいサイトの説明")
+	res = c.get("/og-image/site.png")
+	expectStatus(t, res, http.StatusOK)
+	if got, want := res.Header.Get("ETag"), social.ETag(social.SiteCard("テスト大学新聞", "新しいサイトの説明")); got != want {
+		t.Errorf("ETag after changing the description = %q, want %s", got, want)
+	}
+}
+
+// トップページ・記事の一覧・カテゴリ・検索のページは、サイト全体の OGP 画像を og:image にする（大きなカードで共有される）。
+// SNS 共有用サムネイルを設定していれば、その画像を使う。記事のページは従来どおり記事の画像を使う。
+func TestPublicListPagesUseSiteOGImage(t *testing.T) {
+	t.Parallel()
+	env := newPublicEnv(t)
+	c := env.newClient()
+	pages := []string{"/", "/articles", "/categories/circle", "/search?q=" + url.QueryEscape("ライブ"), "/search"}
+	check := func(want string) {
+		t.Helper()
+		for _, p := range pages {
+			res := c.get(p)
+			expectStatus(t, res, http.StatusOK)
+			if got := metaContent(res.Body, "og:image"); got != want {
+				t.Errorf("%s: og:image = %q, want %q", p, got, want)
+			}
+			if got := metaContent(res.Body, "twitter:card"); got != "summary_large_image" {
+				t.Errorf("%s: twitter:card = %q", p, got)
+			}
+		}
+	}
+	check(testBaseURL + "/og-image/site.png")
+	if got := metaContent(c.get("/articles/keion-live").Body, "og:image"); got != testBaseURL+"/og-image/keion-live.png" {
+		t.Errorf("article og:image = %q", got)
+	}
+
+	if _, err := env.db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?)`, settingSiteOGImage, "/uploads/site-og-0123456789abcdef.webp"); err != nil {
+		t.Fatal(err)
+	}
+	check(testBaseURL + "/uploads/site-og-0123456789abcdef.webp")
+}
+
+// 公開ページの CSP は、本文の動画（<video>）を自分と https の配信元から再生できるよう media-src を許す。
+func TestPublicCSPAllowsMedia(t *testing.T) {
+	t.Parallel()
+	env := newPublicEnv(t)
+	csp := env.newClient().get("/").Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "media-src 'self' https:;") {
+		t.Errorf("public CSP = %q, want media-src 'self' https:", csp)
+	}
+	if strings.Contains(csp, "media-src 'self' https: http:") || strings.Contains(csp, "media-src *") {
+		t.Errorf("public CSP allows insecure media: %q", csp)
+	}
+	if analytics := buildPublicCSP(testAnalyticsTag); !strings.Contains(analytics, "media-src 'self' https:;") {
+		t.Errorf("analytics CSP = %q, want media-src", analytics)
 	}
 }
 

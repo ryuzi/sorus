@@ -556,6 +556,24 @@ func TestFrontPageComposition(t *testing.T) {
 	expectContains(t, adm.get("/admin/settings/structure").Body, html.EscapeString("トップページに選んだページ「research」が見つからないか"))
 }
 
+// トップに出すページにアイキャッチが無ければ、og:image はサイト全体の OGP 画像（ページのタイトルを描いた画像ではない）。
+// アイキャッチがあればアイキャッチを使う（TestFrontPageComposition）。
+func TestSiteStructureFrontPageWithoutEyecatchUsesSiteOGImage(t *testing.T) {
+	t.Parallel()
+	env := newFrontEnv(t)
+	adm := env.loggedIn(admin)
+	expectRedirect(t, adm.postForm("/admin/settings/structure", structureForm(nil, "access")), "/admin/settings/structure?flash=structure_saved")
+	body := env.newClient().get("/").Body
+	expectContains(t, body, `<h1 id="front-hero-title" class="article-title">アクセス</h1>`)
+	if got, want := metaContent(body, "og:image"), testBaseURL+"/og-image/site.png"; got != want {
+		t.Errorf("og:image = %q, want %q", got, want)
+	}
+	// 記事のページ用の動的 OGP 画像のサイズの宣言（og:image:width など）は出さない。
+	if got := metaContent(body, "og:image:width"); got != "" {
+		t.Errorf("og:image:width = %q on the front page", got)
+	}
+}
+
 func TestTopGallerySettingsPersistAndRenderOnFrontPage(t *testing.T) {
 	t.Parallel()
 	env := newFrontEnv(t)

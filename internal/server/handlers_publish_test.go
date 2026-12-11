@@ -150,12 +150,13 @@ func TestPublishFolderReflect(t *testing.T) {
 			removed = append(removed, f)
 		}
 	}
-	// 消えたのは非公開にした記事のファイルだけで、利用者のファイルとほかの記事は残る。
+	// 消えたのは非公開にした記事のファイル（ページと、アイキャッチの無い記事の動的 OGP 画像）だけで、利用者のファイルと
+	// ほかの記事は残る。
 	if len(removed) != second.Deleted {
 		t.Errorf("removed %v but reported %d deleted", removed, second.Deleted)
 	}
 	for _, f := range removed {
-		if !strings.HasPrefix(f, "articles/unpublish-me/") {
+		if !isUnpublishedArticleFile(f) {
 			t.Errorf("removed unrelated file %s", f)
 		}
 	}
@@ -176,6 +177,12 @@ func TestPublishFolderReflect(t *testing.T) {
 		t.Errorf("status = %+v", st)
 	}
 	expectContains(t, c.get("/admin/publish").Body, "フォルダに書き出しました", "公開サイトを開く", "送ったファイル")
+}
+
+// isUnpublishedArticleFile は書き出しのファイル f が、非公開にした記事 unpublish-me のもの（記事のページと、アイキャッチの
+// 無い記事の動的 OGP 画像 og-image/unpublish-me.png）か返す。
+func isUnpublishedArticleFile(f string) bool {
+	return strings.HasPrefix(f, "articles/unpublish-me/") || f == "og-image/unpublish-me.png"
 }
 
 func TestPublishFTPReflectDeletesOnlyUnpublishedArticle(t *testing.T) {
@@ -228,7 +235,7 @@ func TestPublishFTPReflectDeletesOnlyUnpublishedArticle(t *testing.T) {
 		t.Fatalf("deleted %d, want %d (%v)", second.Deleted, len(wantGone), wantGone)
 	}
 	for _, p := range wantGone {
-		if !strings.HasPrefix(p, "articles/unpublish-me/") {
+		if !isUnpublishedArticleFile(p) {
 			t.Errorf("manifest dropped unrelated file %s", p)
 		}
 		if _, err := os.Stat(filepath.Join(remote, filepath.FromSlash(p))); !os.IsNotExist(err) {
