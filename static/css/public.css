@@ -465,6 +465,9 @@
   .prose pre { background: var(--code-bg); color: var(--code-fg); border-radius: var(--radius); padding: 1em; overflow-x: auto; }
   .prose pre code { background: none; color: inherit; padding: 0; }
   .prose img { border-radius: var(--radius); }
+  .prose .video-figure { max-width: 100%; margin: 0 0 1.2em; }
+  .prose .video-figure video { display: block; width: 100%; max-width: 100%; height: auto; border-radius: var(--radius); background: var(--surface); }
+  .prose .video-figure figcaption { margin-top: .5em; color: var(--muted); font-size: .85rem; line-height: 1.6; text-align: center; }
   .prose table { border-collapse: collapse; display: block; overflow-x: auto; }
   /* .prose の overflow-wrap: anywhere がセルに継がれると、セルの最小幅が1文字になり、短い列（年の「2024」など）が
      1文字ずつ折り返される。セルでは単語の途中で折らず、表が本文の幅を超えたら .prose table の横スクロールで見せる。
