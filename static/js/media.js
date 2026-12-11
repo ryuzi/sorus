@@ -155,8 +155,11 @@
 
   // --- 詳細ダイアログ ---------------------------------------------------------
   var inspector = document.getElementById('media-inspector');
+  var inspectorImage = document.getElementById('media-inspector-image');
+  var inspectorVideo = document.getElementById('media-inspector-video');
   var metaForm = document.getElementById('media-meta-form');
   var saveButton = document.getElementById('media-save');
+  var aiPanel = document.getElementById('media-ai-panel');
   var analyzeButton = document.getElementById('media-ai-analyze');
   var analyzeLabel = analyzeButton ? analyzeButton.textContent : '';
   var aiSuggestions = document.getElementById('media-ai-suggestions');
@@ -471,10 +474,22 @@
   function openInspector(card) {
     current = card;
     var d = card.dataset;
+    var isVideo = d.mime.startsWith('video/');
     setText('media-inspector-title', d.filename);
-    var img = document.getElementById('media-inspector-image');
-    img.src = d.url;
-    img.alt = d.alt;
+    inspectorImage.hidden = isVideo;
+    inspectorVideo.hidden = !isVideo;
+    if (isVideo) {
+      inspectorVideo.src = d.url;
+      inspectorVideo.setAttribute('aria-label', d.alt || d.filename);
+    } else {
+      inspectorImage.src = d.url;
+      inspectorImage.alt = d.alt;
+    }
+    if (aiPanel) aiPanel.hidden = isVideo;
+    ['media-inspector-size-label', 'media-inspector-size', 'media-url-image-label', 'media-url-other-sizes'].forEach(function (id) {
+      document.getElementById(id).hidden = isVideo;
+    });
+    document.getElementById('media-url-video-label').hidden = !isVideo;
     setText('media-inspector-size', d.width + ' x ' + d.height + ' px');
     setText('media-inspector-mime', d.mime);
     setText('media-inspector-created', d.created);
@@ -507,6 +522,7 @@
     if (thumb) thumb.alt = item.alt;
     // 応答を待つ間にダイアログで別の画像を開いていれば、入力欄はその画像のまま残す。
     if (current !== card) return;
+    if (d.mime.startsWith('video/')) inspectorVideo.setAttribute('aria-label', item.alt || d.filename);
     setValue('media-alt', item.alt);
     setValue('media-caption', item.caption);
     setValue('media-tags', item.ai_tags);
@@ -522,6 +538,13 @@
       b.addEventListener('click', function () { inspector.close(); });
     });
     inspector.addEventListener('click', function (e) { if (e.target === inspector) inspector.close(); });
+    inspector.addEventListener('close', function () {
+      if (!inspector.open && inspectorVideo.hasAttribute('src')) {
+        inspectorVideo.pause();
+        inspectorVideo.removeAttribute('src');
+        inspectorVideo.load();
+      }
+    });
 
     metaForm.addEventListener('submit', function (e) {
       e.preventDefault();
@@ -560,7 +583,7 @@
   // 解析中にダイアログで別の画像を開いた場合も、結果は解析を始めた画像のカードに反映する（update を参照）。
   if (inspector && analyzeButton) {
     analyzeButton.addEventListener('click', function () {
-      if (!current) return;
+      if (!current || aiPanel.hidden) return;
       var card = current;
       analyzeButton.disabled = true;
       saveButton.disabled = true;
@@ -665,10 +688,14 @@
   var fileInput = document.getElementById('media-upload-input');
   if (!dropzone || !fileInput) return;
   var defaultLabel = dropLabel.textContent;
+  var uploadQueue = Promise.resolve();
+  var pendingFiles = 0;
+  var uploaded = 0;
+  var failed = 0;
 
-  function uploadOne(file) {
+  function uploadOne(file, isVideo) {
     var data = new FormData();
-    data.append('file', file, file.name || 'image.png');
+    data.append('file', file, file.name || (isVideo ? 'video.mp4' : 'image.png'));
     return fetch('/admin/media/upload', {
       method: 'POST',
       headers: { 'X-CSRF-Token': csrf, 'Accept': 'application/json' },
@@ -682,34 +709,43 @@
     });
   }
 
-  // uploadAll は 1 枚ずつ順にアップロードする（大きな画像の変換でサーバーを詰まらせない）。
-  // すべて成功したら一覧を読み直し、失敗があれば理由を表示してその場に留まる。
+  // 動画の変換でサーバーを詰まらせないよう、追加で受け付けたファイルも順番に処理する。
   function uploadAll(files) {
-    var list = Array.prototype.filter.call(files || [], function (f) {
-      if (/^image\/(jpeg|png|webp)$/.test(f.type)) return true;
-      window.cmsToast((f.name ? f.name + ': ' : '') + msg('upload-type'), 'error');
-      return false;
+    var list = [];
+    var invalid = 0;
+    Array.prototype.forEach.call(files, function (file) {
+      var isVideo = /^video\/(mp4|webm|quicktime|x-m4v|x-matroska|x-msvideo|avi)$/i.test(file.type) ||
+        /\.(mov|m4v|mkv|avi|mp4|webm)$/i.test(file.name);
+      var isImage = /^image\/(jpeg|png|webp)$/i.test(file.type) || /\.(jpe?g|png|webp)$/i.test(file.name);
+      if (isVideo || isImage) {
+        list.push({ file: file, isVideo: isVideo });
+      } else {
+        invalid++;
+        window.cmsToast((file.name ? file.name + ': ' : '') + msg('upload-type'), 'error');
+      }
     });
-    if (list.length === 0) return;
-    var ok = 0;
-    var failed = 0;
-    var chain = Promise.resolve();
-    list.forEach(function (file, i) {
-      chain = chain.then(function () {
-        dropLabel.textContent = msg('uploading', list.length - i);
-        return uploadOne(file).then(function () { ok++; }, function (err) {
+    if (pendingFiles + list.length === 0) return;
+    failed += invalid;
+    pendingFiles += list.length;
+    list.forEach(function (entry) {
+      uploadQueue = uploadQueue.then(function () {
+        dropLabel.textContent = entry.isVideo ? msg('video-processing') : msg('uploading', pendingFiles);
+        return uploadOne(entry.file, entry.isVideo).then(function () { uploaded++; }, function (err) {
           failed++;
           window.cmsToast(err.message, 'error');
+        }).finally(function () {
+          pendingFiles--;
+          if (pendingFiles > 0) return;
+          dropLabel.textContent = defaultLabel;
+          if (failed === 0) {
+            window.location.href = '/admin/media?flash=media_uploaded';
+          } else if (uploaded > 0) {
+            window.cmsToast(msg('upload-partial', uploaded), 'success');
+          }
+          uploaded = 0;
+          failed = 0;
         });
       });
-    });
-    chain.then(function () {
-      dropLabel.textContent = defaultLabel;
-      if (failed === 0) {
-        window.location.href = '/admin/media?flash=media_uploaded';
-      } else if (ok > 0) {
-        window.cmsToast(msg('upload-partial', ok), 'success');
-      }
     });
   }
 

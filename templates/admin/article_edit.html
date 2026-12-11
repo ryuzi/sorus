@@ -457,19 +457,24 @@
                     placeholder="{{$.T "article_edit_heading_write_the_body_here"}}">{{$d.Form.ContentMarkdown}}</textarea>
         </div>
         {{if $editable}}
-        {{/* メディアバー: 画像のドロップ枠と、ギャラリー・メディアライブラリからの挿入を1行にまとめる。 */}}
+        {{/* メディアバー: ファイルのアップロードと、ライブラリや YouTube からの挿入。 */}}
         <div id="editor-media-bar" class="mt-2 flex flex-wrap items-stretch gap-2">
-          <label id="dropzone" for="image-input" title="{{$.T "article_edit_drag_and_drop_images_here_or"}}"
-                 class="dropzone flex min-w-[12rem] flex-1 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-neutral-300 px-3 py-1.5 text-xs text-neutral-500 hover:border-zinc-400 hover:text-zinc-600">
-            <span aria-hidden="true">+</span>
-            <span id="dropzone-label">{{$.T "article_edit_drop_or_paste_images_to_insert"}}</span>
+          <label id="dropzone" for="image-input"
+                 class="dropzone flex min-w-[12rem] flex-1 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-neutral-300 px-3 py-1.5 text-xs text-neutral-600 hover:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-500">
+            <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m-4 4 4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+            <span id="dropzone-label" aria-live="polite">{{$.T "media_drop_or_select"}}</span>
+            <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.mov,.m4v,.mkv,.avi" class="sr-only" multiple>
           </label>
-          <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" multiple>
           <div class="flex flex-wrap gap-2">
             <button type="button" id="gallery-modal-open" data-gallery-modal-open aria-haspopup="dialog"
                     class="btn btn-secondary btn-sm text-xs">{{.T "gallery_open"}}</button>
             <button type="button" id="media-picker-open" data-media-picker-open="insert"
                     class="btn btn-secondary btn-sm text-xs">{{$.T "article_edit_choose_from_media_library"}}</button>
+            <button type="button" id="youtube-embed-open" aria-haspopup="dialog" aria-controls="youtube-embed-dialog"
+                    class="btn btn-secondary btn-sm gap-1.5 text-xs">
+              <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.75" y="5.75" width="18.5" height="12.5" rx="3"/><path stroke-linejoin="round" d="m10 9 5 3-5 3z"/></svg>
+              {{$.T "article_edit_youtube_embed"}}
+            </button>
           </div>
         </div>
         {{end}}
@@ -506,6 +511,26 @@
     </div>
     {{end}}
   </form>
+
+  {{if $editable}}
+  <dialog id="youtube-embed-dialog" class="ai-modal w-[min(30rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="youtube-embed-title">
+    <form id="youtube-embed-form" class="flex flex-col gap-4 p-5" novalidate>
+      <h2 id="youtube-embed-title" class="font-semibold text-neutral-800">{{$.T "article_edit_youtube_embed"}}</h2>
+      <div>
+        <label for="youtube-embed-url" class="text-sm font-medium text-neutral-700">{{$.T "article_edit_youtube_url"}}</label>
+        <input type="url" id="youtube-embed-url" required autofocus spellcheck="false" autocomplete="off"
+               placeholder="https://www.youtube.com/watch?v=…"
+               class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none"
+               aria-describedby="youtube-embed-error">
+        <p id="youtube-embed-error" role="alert" hidden class="mt-2 text-sm text-rose-800"></p>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button type="button" id="youtube-embed-close" class="btn btn-secondary btn-sm">{{$.T "close"}}</button>
+        <button type="submit" class="btn btn-primary btn-sm">{{$.T "media_picker_modal_insert_into_article"}}</button>
+      </div>
+    </form>
+  </dialog>
+  {{end}}
 
   {{if not $d.ReadOnly}}{{template "media_picker_modal" .}}{{template "gallery_modal" .}}
   {{/* AI のモーダル（AI 執筆アシスタント・SNS 告知文・部分翻訳・翻訳の確認・変更案）は、AI 機能が OFF のサイトでは出さない。 */}}

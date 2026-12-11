@@ -37,6 +37,16 @@
   </section>
   {{end}}
 
+  {{with $d.Warnings}}
+  <div id="publish-upload-warnings" class="notice notice-warn mb-6 flex items-start gap-2" role="alert">
+    <svg class="mt-0.5 h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 4.7 2.9 18a1.5 1.5 0 0 0 1.3 2.2h15.6a1.5 1.5 0 0 0 1.3-2.2L13.3 4.7a1.7 1.7 0 0 0-3 0Z"/></svg>
+    <div class="min-w-0">
+      <p class="font-semibold">{{$.T "js_notices"}}</p>
+      <ul class="mt-1 list-disc space-y-1 break-words pl-5">{{range .}}<li>{{.}}</li>{{end}}</ul>
+    </div>
+  </div>
+  {{end}}
+
   {{if $d.Configured}}
   <section id="publish-reflect-section" class="mb-6 rounded-xl border border-neutral-200 bg-white p-6 shadow-sm" aria-labelledby="publish-reflect-title">
     <h2 id="publish-reflect-title" class="text-base font-semibold text-neutral-900">{{$.T "publish_page_update_site"}}</h2>

@@ -1,5 +1,5 @@
-// メディアピッカー: 記事編集画面からメディアライブラリの画像を選び、本文のカーソル位置に挿入するか、
-// アイキャッチ画像に設定する。data-media-picker-open を付けたボタンで開く。
+// メディアピッカー: メディアライブラリの画像や動画を本文に挿入し、画像をアイキャッチに設定する。
+// data-media-picker-open を付けたボタンで開く。
 (function () {
   'use strict';
 
@@ -12,10 +12,13 @@
   var searchForm = document.getElementById('media-picker-search');
   var queryInput = document.getElementById('media-picker-q');
   var selectedImg = document.getElementById('media-picker-selected');
+  var selectedVideo = document.getElementById('media-picker-selected-video');
+  var videoBadge = document.getElementById('media-picker-video-badge');
   var altInput = document.getElementById('media-picker-alt');
   var captionInput = document.getElementById('media-picker-caption');
   var insertButton = document.getElementById('media-picker-insert');
   var featuredButton = document.getElementById('media-picker-featured');
+  var featuredHelp = document.getElementById('media-picker-featured-help');
   var textarea = document.getElementById('content_markdown');
   var featuredInput = document.getElementById('featured_image_url');
   var usedSection = document.getElementById('media-picker-used');
@@ -74,6 +77,7 @@
   // usableImageURL はアイキャッチに設定できる URL か（/ で始まるパス、または http(s) の絶対 URL）。
   function usableImageURL(url) {
     if (!url || /[\s"'<>`]/.test(url)) return false;
+    if (/\.(mp4|webm)$/i.test(url.split(/[?#]/, 1)[0])) return false;
     if (url.charAt(0) === '/') return !/^\/[\/\\]/.test(url);
     return /^https?:\/\/[^\/\s]+/i.test(url);
   }
@@ -85,19 +89,39 @@
     return n === undefined ? text : text.replace('{n}', String(n));
   }
 
+  function isVideo(item) {
+    return item.mime_type && item.mime_type.startsWith('video/');
+  }
+
+  function clearVideoPreview() {
+    selectedVideo.hidden = true;
+    if (selectedVideo.hasAttribute('src')) {
+      selectedVideo.removeAttribute('src');
+      selectedVideo.load();
+    }
+  }
+
   function select(item, button) {
+    if (button.disabled) return;
     state.selected = item;
     grid.querySelectorAll('[aria-pressed="true"]').forEach(function (b) { b.setAttribute('aria-pressed', 'false'); });
     button.setAttribute('aria-pressed', 'true');
-    selectedImg.src = item.thumbnail_url;
-    selectedImg.alt = item.alt;
-    selectedImg.hidden = false;
+    if (isVideo(item)) {
+      selectedImg.hidden = true;
+      selectedVideo.src = item.thumbnail_url + '#t=0.001';
+      selectedVideo.hidden = false;
+    } else {
+      clearVideoPreview();
+      selectedImg.src = item.thumbnail_url;
+      selectedImg.alt = item.alt;
+      selectedImg.hidden = false;
+    }
     altInput.disabled = false;
     captionInput.disabled = false;
     altInput.value = item.alt || stem(item.filename);
     captionInput.value = item.caption || '';
     insertButton.disabled = !textarea || textarea.readOnly;
-    featuredButton.disabled = !featuredInput;
+    featuredButton.disabled = !featuredInput || isVideo(item);
     usedGrid.querySelectorAll('[aria-pressed="true"]').forEach(function (b) { b.setAttribute('aria-pressed', 'false'); });
   }
 
@@ -105,6 +129,7 @@
     state.selected = null;
     selectedImg.hidden = true;
     selectedImg.removeAttribute('src');
+    clearVideoPreview();
     altInput.value = '';
     captionInput.value = '';
     altInput.disabled = true;
@@ -125,14 +150,29 @@
     b.setAttribute('aria-pressed', 'false');
     b.setAttribute('data-media-id', item.id);
     b.title = item.filename;
+    var video = isVideo(item);
+    if (video && state.mode === 'featured') {
+      b.disabled = true;
+      b.classList.add('opacity-50', 'cursor-not-allowed');
+    }
     var frame = document.createElement('span');
-    frame.className = 'block aspect-square bg-neutral-100';
-    var img = document.createElement('img');
-    img.src = item.thumbnail_url;
-    img.alt = item.alt || '';
-    img.loading = 'lazy';
-    img.className = 'h-full w-full object-cover';
-    frame.appendChild(img);
+    frame.className = 'relative block aspect-square bg-neutral-100';
+    var thumb = document.createElement(video ? 'video' : 'img');
+    thumb.className = 'h-full w-full object-cover';
+    if (video) {
+      thumb.preload = 'metadata';
+      thumb.defaultMuted = true;
+      thumb.muted = true;
+      thumb.playsInline = true;
+      thumb.setAttribute('aria-hidden', 'true');
+      thumb.src = item.thumbnail_url + '#t=0.001';
+    } else {
+      thumb.src = item.thumbnail_url;
+      thumb.alt = item.alt || '';
+      thumb.loading = 'lazy';
+    }
+    frame.appendChild(thumb);
+    if (video) frame.appendChild(videoBadge.content.cloneNode(true));
     var label = document.createElement('span');
     label.className = 'block truncate px-1.5 py-1 text-[11px] text-neutral-600';
     label.textContent = item.alt || item.filename;
@@ -285,7 +325,7 @@
     window.cmsToast(msg('inserted'), 'success');
   });
   featuredButton.addEventListener('click', function () {
-    if (!state.selected) return;
+    if (!state.selected || isVideo(state.selected)) return;
     setFeatured(state.selected.url);
     dialog.close();
     window.cmsToast(msg('featured'), 'success');
@@ -321,12 +361,16 @@
     b.addEventListener('click', function () { dialog.close(); });
   });
   dialog.addEventListener('click', function (e) { if (e.target === dialog) dialog.close(); });
+  dialog.addEventListener('close', function () {
+    if (!dialog.open) clearVideoPreview();
+  });
 
   document.querySelectorAll('[data-media-picker-open]').forEach(function (b) {
     b.addEventListener('click', function () {
       // 開いた目的（本文への挿入・アイキャッチ）の操作を主ボタンにする。アイキャッチを選ぶときは「本文に挿入」を出さない。
       var featuredMode = b.getAttribute('data-media-picker-open') === 'featured';
       state.mode = featuredMode ? 'featured' : 'insert';
+      featuredHelp.hidden = !featuredMode;
       featuredButton.classList.toggle('btn-primary', featuredMode);
       featuredButton.classList.toggle('btn-secondary', !featuredMode);
       insertButton.hidden = featuredMode;

@@ -1,5 +1,5 @@
 // 記事編集画面のスクリプト: リアルタイムプレビュー（数式は KaTeX、図は Mermaid で描画）、AI 執筆アシスタント（推敲・タイトル提案・
-// リード文生成）、排他ロックのハートビートと離脱時の解放、画像のドラッグ＆ドロップ・貼り付けアップロード、
+// リード文生成）、排他ロックのハートビートと離脱時の解放、画像・動画のアップロードと YouTube の埋め込み、
 // 校閲・申し送りメモのスレッド、添付資料のアップロード、リビジョン履歴の差分表示と復元。
 (function () {
   'use strict';
@@ -1264,12 +1264,12 @@
     });
   }
 
-  // 新規作成画面と閲覧専用モードでは、ロックも画像アップロードも扱わない。
-  if (!articleId || readOnly) return;
+  if (readOnly) return;
+  setupMediaUpload();
+  setupYouTubeEmbed();
+  if (!articleId) return;
   // 改訂案の画面では、この PC の記事を書き換えないため編集ロックを取らない（サーバーも書き手の公開中の記事のロックを断る）。
-  // 画像はアップロードでき、提出のときに改訂案と一緒に送る。
   if (!revision) setupLock();
-  setupImageUpload();
 
   // --- 排他ロック ------------------------------------------------------------
   function setupLock() {
@@ -1278,7 +1278,7 @@
 
     function setReadOnly(message) {
       readOnly = true;
-      ['save-button', 'publish-button', 'unpublish-button'].forEach(function (id) {
+      ['save-button', 'publish-button', 'unpublish-button', 'image-input', 'youtube-embed-open'].forEach(function (id) {
         var b = document.getElementById(id);
         if (b) b.disabled = true;
       });
@@ -1348,58 +1348,128 @@
     });
   }
 
-  // --- 画像のドラッグ＆ドロップ・貼り付け ------------------------------------
-  function setupImageUpload() {
+  function insertMediaAtCursor(text) {
+    var start = textarea.selectionStart;
+    var before = textarea.value.slice(0, start);
+    var prefix = before && !before.endsWith('\n') ? '\n' : '';
+    textarea.setRangeText(prefix + text + '\n', start, textarea.selectionEnd, 'end');
+    textarea.focus();
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  // --- YouTube の埋め込み ---------------------------------------------------
+  function youtubeVideoID(input) {
+    var url;
+    try {
+      url = new URL(input.trim());
+    } catch (err) {
+      return '';
+    }
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+    var path = url.pathname;
+    var id;
+    if (url.hostname === 'youtu.be') {
+      id = path.slice(1);
+    } else if (url.hostname === 'www.youtube.com' || url.hostname === 'youtube.com' || url.hostname === 'm.youtube.com') {
+      if (path === '/watch') id = url.searchParams.get('v');
+      if (path.startsWith('/shorts/')) id = path.slice('/shorts/'.length);
+    } else if (url.hostname === 'www.youtube-nocookie.com' && path.startsWith('/embed/')) {
+      id = path.slice('/embed/'.length);
+    }
+    return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : '';
+  }
+
+  function setupYouTubeEmbed() {
+    var dialog = document.getElementById('youtube-embed-dialog');
+    var openButton = document.getElementById('youtube-embed-open');
+    if (!dialog || !openButton) return;
+    var embedForm = document.getElementById('youtube-embed-form');
+    var urlInput = document.getElementById('youtube-embed-url');
+    var error = document.getElementById('youtube-embed-error');
+    function clearError() {
+      error.hidden = true;
+      error.textContent = '';
+      urlInput.removeAttribute('aria-invalid');
+    }
+    openButton.addEventListener('click', function () {
+      if (textarea.readOnly) return;
+      embedForm.reset();
+      clearError();
+      dialog.showModal();
+    });
+    document.getElementById('youtube-embed-close').addEventListener('click', function () { dialog.close(); });
+    urlInput.addEventListener('input', clearError);
+    embedForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (textarea.readOnly) return;
+      var id = youtubeVideoID(urlInput.value);
+      if (!id) {
+        urlInput.setAttribute('aria-invalid', 'true');
+        error.hidden = false;
+        error.textContent = T('article_edit_youtube_invalid');
+        urlInput.focus();
+        return;
+      }
+      var frame = document.createElement('iframe');
+      frame.src = 'https://www.youtube-nocookie.com/embed/' + id;
+      frame.title = T('article_edit_youtube_title');
+      frame.setAttribute('loading', 'lazy');
+      frame.setAttribute('allowfullscreen', '');
+      frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+      dialog.close();
+      insertMediaAtCursor('\n' + frame.outerHTML + '\n');
+    });
+  }
+
+  // --- 画像・動画のドラッグ＆ドロップ・貼り付け --------------------------------
+  function setupMediaUpload() {
     var dropzone = document.getElementById('dropzone');
     var dropLabel = document.getElementById('dropzone-label');
     var fileInput = document.getElementById('image-input');
-    var defaultLabel = dropLabel ? dropLabel.textContent : '';
+    if (!dropzone || !fileInput) return;
+    var defaultLabel = dropLabel.textContent;
     var uploading = 0;
+    var processingVideos = 0;
 
-    function insertAtCursor(text) {
-      var start = textarea.selectionStart;
-      var end = textarea.selectionEnd;
-      var before = textarea.value.slice(0, start);
-      var prefix = before && !before.endsWith('\n') ? '\n' : '';
-      var insert = prefix + text + '\n';
-      textarea.setRangeText(insert, start, end, 'end');
-      textarea.focus();
-      textarea.dispatchEvent(new Event('input'));
-    }
-
-    function setUploading(delta) {
+    function setUploading(delta, isVideo) {
       uploading += delta;
-      if (dropLabel) dropLabel.textContent = uploading > 0 ? T('js_image_uploading', uploading) : defaultLabel;
+      if (isVideo) processingVideos += delta;
+      if (processingVideos > 0) dropLabel.textContent = T('media_video_processing');
+      else dropLabel.textContent = uploading > 0 ? T('js_media_uploading', uploading) : defaultLabel;
     }
 
     function upload(file) {
-      if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
-        window.cmsToast(T('js_image_type'), 'error');
+      var isVideo = /^video\/(mp4|webm|quicktime|x-m4v|x-matroska|x-msvideo|avi)$/i.test(file.type) ||
+        /\.(mov|m4v|mkv|avi|mp4|webm)$/i.test(file.name);
+      var isImage = /^image\/(jpeg|png|webp)$/i.test(file.type) || /\.(jpe?g|png|webp)$/i.test(file.name);
+      if (!isVideo && !isImage) {
+        window.cmsToast(T('media_err_media_types'), 'error');
         return;
       }
       var data = new FormData();
-      data.append('file', file, file.name || 'image.png');
-      setUploading(1);
+      data.append('file', file, file.name || (isVideo ? 'video.mp4' : 'image.png'));
+      setUploading(1, isVideo);
       fetch('/admin/media/upload', {
         method: 'POST',
         headers: { 'X-CSRF-Token': csrf, 'Accept': 'application/json' },
         body: data,
         credentials: 'same-origin'
       }).then(function (res) {
-        return res.json().then(function (json) {
-          if (!res.ok) throw new Error(json.message || T('js_image_upload_failed'));
+        return res.json().catch(function () { return {}; }).then(function (json) {
+          if (!res.ok || !json.markdown) throw new Error(json.message || T('js_media_upload_failed'));
           return json;
         });
       }).then(function (json) {
-        insertAtCursor(json.markdown);
-        window.cmsToast(T('js_image_inserted'), 'success');
+        if (textarea.readOnly) return;
+        insertMediaAtCursor(json.markdown);
+        window.cmsToast(T('js_media_inserted'), 'success');
       }).catch(function (err) {
-        window.cmsToast(err.message || T('js_image_upload_failed'), 'error');
-      }).finally(function () { setUploading(-1); });
+        window.cmsToast(err.message || T('js_media_upload_failed'), 'error');
+      }).finally(function () { setUploading(-1, isVideo); });
     }
 
     function uploadAll(files) {
-      Array.prototype.forEach.call(files || [], upload);
+      if (!textarea.readOnly) Array.prototype.forEach.call(files || [], upload);
     }
 
     [textarea, dropzone].forEach(function (el) {
@@ -1426,11 +1496,9 @@
         uploadAll(files);
       }
     });
-    if (fileInput) {
-      fileInput.addEventListener('change', function () {
-        uploadAll(fileInput.files);
-        fileInput.value = '';
-      });
-    }
+    fileInput.addEventListener('change', function () {
+      uploadAll(fileInput.files);
+      fileInput.value = '';
+    });
   }
 })();

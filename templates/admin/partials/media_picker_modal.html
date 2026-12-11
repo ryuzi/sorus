@@ -4,7 +4,7 @@
         data-msg-loading="{{$.T "gallery_loading"}}"
         data-msg-empty="{{$.T "media_picker_modal_no_images_found_upload_images_from"}}"
         data-msg-error="{{$.T "media_picker_modal_could_not_load_images"}}"
-        data-msg-inserted="{{$.T "js_image_inserted"}}"
+        data-msg-inserted="{{$.T "js_media_inserted"}}"
         data-msg-featured="{{$.T "media_picker_modal_featured_image_set"}}"
         data-msg-count="{{$.T "media_picker_modal_n_images"}}"
         data-msg-used="{{$.T "media_picker_modal_images_in_this_article_n"}}">
@@ -19,6 +19,7 @@
     <ul id="media-picker-used-grid" class="mt-2 flex gap-2 overflow-x-auto pb-1" aria-labelledby="media-picker-used-title"></ul>
   </section>
   <h3 id="media-picker-library-title" hidden class="px-5 pt-3 text-sm font-semibold text-neutral-800">{{$.T "media_library_title"}}</h3>
+  <p id="media-picker-featured-help" hidden class="px-5 pt-3 text-sm text-neutral-600">{{$.T "media_picker_featured_images_only"}}</p>
   <form id="media-picker-search" role="search" class="flex items-center gap-2 border-b border-neutral-200 px-5 py-3">
     <label for="media-picker-q" class="sr-only">{{$.T "media_picker_modal_search_images"}}</label>
     <input id="media-picker-q" type="search" maxlength="200" autocomplete="off"
@@ -29,13 +30,20 @@
   </form>
   <div class="max-h-[50vh] overflow-y-auto px-5 py-4">
     <ul id="media-picker-grid" class="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6" aria-label="{{$.T "media_picker_modal_images"}}"></ul>
+    <template id="media-picker-video-badge">
+      <span class="absolute bottom-1.5 right-1.5 rounded-full bg-black/75 p-1 text-white">
+        <svg class="h-3.5 w-3.5" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 2.5v11L13 8z"/></svg>
+        <span class="sr-only">{{$.T "media_video"}}</span>
+      </span>
+    </template>
     <p id="media-picker-status" class="py-6 text-center text-sm text-neutral-500" aria-live="polite"></p>
     <div class="text-center">
       <button type="button" id="media-picker-more" hidden class="btn btn-secondary btn-md">{{$.T "gallery_more"}}</button>
     </div>
   </div>
   <div id="media-picker-selection" class="flex flex-col gap-3 border-t border-neutral-200 bg-neutral-50 px-5 py-3 md:flex-row md:items-end">
-    <img id="media-picker-selected" src="" alt="" hidden class="h-16 w-16 flex-shrink-0 rounded-lg border border-neutral-200 bg-white object-cover">
+    <img id="media-picker-selected" alt="" hidden class="h-16 w-16 flex-shrink-0 rounded-lg border border-neutral-200 bg-white object-cover">
+    <video id="media-picker-selected-video" preload="metadata" muted playsinline hidden aria-hidden="true" class="h-16 w-16 flex-shrink-0 rounded-lg border border-neutral-200 bg-white object-cover"></video>
     <div class="grid min-w-0 flex-1 gap-2 sm:grid-cols-2">
       <div>
         <label for="media-picker-alt" class="text-xs font-medium text-neutral-600">{{$.T "gallery_alt"}}</label>
