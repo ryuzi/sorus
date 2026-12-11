@@ -13,8 +13,10 @@ import (
 	"github.com/microcosm-cc/bluemonday"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/renderer"
 	"github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 // RenderResult は Render の結果。HTML はサニタイズ済み。
@@ -40,11 +42,11 @@ var semanticClassElements = []string{
 	"div", "p", "figure", "figcaption", "img", "ul", "ol", "li", "table", "blockquote", "section", "span",
 }
 
-// reservedClassNames は sorus の生成物（数式・Mermaid の図・フォトギャラリー・タブ）と、それを描画するスクリプト・スタイルが目印に使うクラス。
+// reservedClassNames は sorus の生成物（数式・Mermaid の図・フォトギャラリー・動画・タブ）と、それを描画するスクリプト・スタイルが目印に使うクラス。
 // 生 HTML の汎用クラスには使えず、生成物と同じ要素・同じ値のとき（newPolicy の個別の許可）だけ残す。
 // 注意書き（callout.go）はスクリプトを使わず、生 HTML の callout クラスも今までどおり使えるよう、予約しない。
 var reservedClassNames = append(append([]string{MathInlineClass, MathDisplayClass, MermaidClass, GalleryItemClass, GalleryClass, GalleryMasonryGridClass,
-	GalleryMoreClass, GalleryCountClass, GalleryMoreButtonClass},
+	GalleryMoreClass, GalleryCountClass, GalleryMoreButtonClass, videoFigureClass},
 	galleryLayoutClassNames()...), tabsClassNames...)
 
 // galleryLayoutClassNames は並べ方のクラス（gallery-layout-justified など）の一覧を返す。
@@ -175,7 +177,7 @@ func newMarkdown(opts GalleryOptions, tabs *tabsState) goldmark.Markdown {
 		),
 		// 生 HTML は Goldmark で捨てずに出力し、Bluemonday で許可要素のみ残す。
 		// WordPress 由来の本文など、安全な生 HTML を含む記事を扱うため。
-		goldmark.WithRendererOptions(html.WithUnsafe()),
+		goldmark.WithRendererOptions(html.WithUnsafe(), renderer.WithNodeRenderers(util.Prioritized(videoRenderer{}, 500))),
 	)
 }
 
@@ -231,6 +233,16 @@ func newPolicy() *bluemonday.Policy {
 	p.AllowAttrs("loading").Matching(regexp.MustCompile(`^lazy$`)).OnElements("img")
 	p.AllowAttrs("decoding").Matching(regexp.MustCompile(`^async$`)).OnElements("img")
 	// img の width・height（元画像の寸法。CLS 防止と行揃えの縦横比）は UGCPolicy（AllowImages）が数値・百分率だけ許可している。
+	// 本文の動画（video.go）。自動再生は許可せず、動画とポスターの URL はアップロードか HTTP(S) に限る。
+	p.AllowElements("video", "source")
+	p.AllowAttrs("class").Matching(regexp.MustCompile(`^` + videoFigureClass + `$`)).OnElements("figure")
+	p.AllowAttrs("class").Matching(classListPattern).OnElements("video")
+	p.AllowAttrs("src").Matching(videoURLPattern).OnElements("video", "source")
+	p.AllowAttrs("poster").Matching(videoURLPattern).OnElements("video")
+	p.AllowAttrs("controls", "playsinline").OnElements("video")
+	p.AllowAttrs("preload").Matching(regexp.MustCompile(`^(?:none|metadata|auto)$`)).OnElements("video")
+	p.AllowAttrs("width", "height").Matching(regexp.MustCompile(`^[0-9]+$`)).OnElements("video")
+	p.AllowAttrs("type").Matching(regexp.MustCompile(`^video/(?:mp4|webm)$`)).OnElements("source")
 	// YouTube privacy-enhanced embeds. Only the youtube-nocookie host and a video ID are allowed.
 	p.AllowElements("iframe")
 	p.AllowAttrs("src").Matching(regexp.MustCompile(`^https://www\.youtube-nocookie\.com/embed/[A-Za-z0-9_-]{11}(\?.*)?$`)).OnElements("iframe")
@@ -273,6 +285,7 @@ func RenderWithGalleryOptions(mdText string, opts GalleryOptions) (*RenderResult
 	md := newMarkdown(opts, tabs)
 	doc := md.Parser().Parse(text.NewReader(src))
 	headings := annotateHeadings(doc, src)
+	replaceVideoImages(doc, src)
 
 	var buf bytes.Buffer
 	if err := md.Renderer().Render(&buf, src, doc); err != nil {
