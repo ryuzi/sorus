@@ -14,11 +14,11 @@
   var darkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   var seq = 0;
   var loading = null;
-  var configuredTheme = '';
+  var configuredScheme = '';
 
-  // themeName は図の配色（Mermaid のテーマ）を返す。ページが暗い配色を使えるか（<meta name="color-scheme"> の値。
+  // colorScheme は図の配色を返す。ページが暗い配色を使えるか（<meta name="color-scheme"> の値。
   // 公開サイトはテーマの color_scheme、管理画面は明るい配色だけで meta なし）と、OS の配色（prefers-color-scheme）で決める。
-  function themeName() {
+  function colorScheme() {
     var meta = document.querySelector('meta[name="color-scheme"]');
     var tokens = ((meta && meta.getAttribute('content')) || '').toLowerCase().split(/\s+/);
     var dark = tokens.indexOf('dark') >= 0;
@@ -28,19 +28,77 @@
     return 'default';
   }
 
+  // FONT_WAIT_MS は Web フォントの読み込みを待つ上限。遅いフォントで図の描画を止めない。
+  var FONT_WAIT_MS = 1500;
+  // Mermaid の色の解釈（khroma）は 16 進・rgb()・hsl()・色名しか読めない。
+  // oklch()・color-mix()・light-dark()・lab() などを渡すと initialize が例外を出し、図が描かれなくなる。
+  var COLOR_PATTERN = /^(#[0-9a-f]{3,8}|(rgb|hsl)a?\([0-9a-z\s.,%\/+-]+\)|[a-z]+)$/i;
+
+  function isSupportedColor(value) {
+    return COLOR_PATTERN.test(value);
+  }
+
+  // themeVariables は CSS 変数から Mermaid のテーマ変数を作る。Mermaid が読めない色が1つでもあれば null を返す。
+  function themeVariables(style, scheme) {
+    var background = style.getPropertyValue('--bg').trim() || '#ffffff';
+    var foreground = style.getPropertyValue('--fg').trim() || '#18181b';
+    var surface = style.getPropertyValue('--surface').trim() || '#fafafa';
+    var border = style.getPropertyValue('--border').trim() || '#e4e4e7';
+    var accent = style.getPropertyValue('--accent').trim() || '#52525b';
+    var colors = [background, foreground, surface, border, accent];
+    for (var i = 0; i < colors.length; i++) {
+      if (!isSupportedColor(colors[i])) return null;
+    }
+    return {
+      darkMode: scheme === 'dark',
+      background: background,
+      primaryColor: surface,
+      primaryBorderColor: border,
+      primaryTextColor: foreground,
+      textColor: foreground,
+      lineColor: accent,
+      arrowheadColor: accent,
+      edgeLabelBackground: background,
+      fontSize: '14px'
+    };
+  }
+
   function configure(mermaid) {
-    var theme = themeName();
-    if (theme === configuredTheme) return;
-    configuredTheme = theme;
-    mermaid.initialize({
+    var scheme = colorScheme();
+    if (scheme === configuredScheme) return;
+    var style = window.getComputedStyle(document.body);
+    var config = {
       startOnLoad: false,
       // 図の文字の HTML をサニタイズし、click による任意のスクリプト・リンクを許さない。
       securityLevel: 'strict',
-      theme: theme,
+      theme: 'base',
       // 定義の誤りは Mermaid のエラー図ではなく、定義のテキストをそのまま見せる（書きかけのプレビューも読める）。
       suppressErrorRendering: true,
-      fontFamily: window.getComputedStyle(document.body).fontFamily || undefined
-    });
+      fontFamily: style.fontFamily || undefined,
+      themeVariables: themeVariables(style, scheme),
+      // Mermaid が本文の外でラベルを計測するときも、表示時と同じ寸法にする。
+      // white-space: nowrap を壊さないよう、text-wrap-mode には触れず折り返しの調整（pretty など）だけ戻す。
+      themeCSS: 'foreignObject p, foreignObject span { margin: 0; text-wrap-style: auto; line-height: 1.4; }',
+      flowchart: {
+        curve: 'linear',
+        nodeSpacing: 45,
+        rankSpacing: 55,
+        padding: 14,
+        wrappingWidth: 260,
+        htmlLabels: true
+      }
+    };
+    try {
+      if (!config.themeVariables) throw new Error('mermaid: unsupported theme color');
+      mermaid.initialize(config);
+    } catch (err) {
+      // 色が読めないときは、テーマ変数なしの標準テーマ（暗い配色なら dark）で描く。
+      if (window.console && console.warn) console.warn('mermaid: falling back to the built-in theme:', err && err.message ? err.message : err);
+      delete config.themeVariables;
+      config.theme = scheme === 'dark' ? 'dark' : 'default';
+      mermaid.initialize(config);
+    }
+    configuredScheme = scheme;
   }
 
   // loadMermaid は Mermaid 本体を1回だけ読み込み、読み込めたら window.mermaid を渡す。
@@ -79,7 +137,7 @@
   function renderOne(mermaid, el) {
     // pre の中身は HTML エスケープした図の定義だけ（サーバーでサニタイズ済み）。textContent で元の定義に戻す。
     var src = el.textContent;
-    if (!src || !src.trim() || !el.parentNode) return Promise.resolve();
+    if (!src || !src.trim() || !el.parentNode || el.hasAttribute('aria-busy')) return Promise.resolve();
     var id = 'sorus-mermaid-' + (++seq);
     el.setAttribute('aria-busy', 'true');
     return mermaid.render(id, src).then(function (result) {
@@ -107,9 +165,18 @@
 
   function renderNodes(nodes) {
     if (!nodes.length) return Promise.resolve();
+    // Web フォントは寸法の計測に効くので待つが、遅いときは待ちきらず描く。
+    var fontsReady = Promise.race([
+      Promise.resolve(document.fonts && document.fonts.ready),
+      new Promise(function (resolve) { setTimeout(resolve, FONT_WAIT_MS); })
+    ]).catch(function () {});
     return loadMermaid().then(function (mermaid) {
+      // フォントを待つ間に Mermaid 本体が load イベントで自動描画しないよう、先に初期化する。
       configure(mermaid);
-      return Promise.all(nodes.map(function (el) { return renderOne(mermaid, el); }));
+      return fontsReady.then(function () {
+        configure(mermaid);
+        return Promise.all(nodes.map(function (el) { return renderOne(mermaid, el); }));
+      });
     }, function (err) {
       if (window.console && console.warn) console.warn(err && err.message ? err.message : err);
     });
@@ -132,7 +199,7 @@
 
   // OS の配色が変わったら、描いた図を新しい配色で描き直す。
   function onSchemeChange() {
-    if (!window.mermaid || themeName() === configuredTheme) return;
+    if (!window.mermaid || colorScheme() === configuredScheme) return;
     renderNodes(findIn(document).filter(function (el) { return el.classList.contains('is-rendered'); }));
   }
   if (darkQuery) {

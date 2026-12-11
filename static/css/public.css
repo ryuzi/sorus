@@ -509,6 +509,10 @@
   .prose pre.mermaid { background: var(--surface); color: var(--fg); border: 1px solid var(--border); }
   .prose pre.mermaid.is-rendered { display: none; }
   .prose .mermaid-diagram { margin: 0 0 1.2em; overflow-x: auto; text-align: center; line-height: 1.5; }
+  /* レイヤー外にあるテーマの本文スタイルから SVG 内の HTML ラベルを隔離する。
+     text-wrap（text-wrap-mode を含む）は Mermaid の white-space: nowrap を上書きするため使わず、折り返しの調整（pretty など）だけ戻す。 */
+  .mermaid-diagram foreignObject p,
+  .mermaid-diagram foreignObject span { margin: 0 !important; text-wrap-style: auto !important; line-height: 1.4 !important; }
   /* 添付ファイルのダウンロードカード */
   .attachments { margin-top: 40px; padding-top: 20px; border-top: 2px solid var(--border); }
   .attachments-title { font-size: 1.1rem; margin: 0 0 12px; }
