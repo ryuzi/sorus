@@ -42,6 +42,7 @@ import (
 	"sorus/internal/social"
 	"sorus/internal/theme"
 	"sorus/internal/version"
+	"sorus/internal/video"
 	"sorus/static"
 	"sorus/templates"
 )
@@ -96,6 +97,9 @@ type Config struct {
 	LockTTL time.Duration
 	// MaxUploadSize は画像アップロードの上限バイト数。既定は image.DefaultMaxUploadSize。
 	MaxUploadSize int64
+	// MaxVideoUploadSize は動画アップロードの上限バイト数（MOV などを MP4 に変換した後の大きさにも使う）。
+	// 既定は video.DefaultMaxVideoSize。
+	MaxVideoUploadSize int64
 
 	// SiteName は公開サイトのサイト名（<title>・og:site_name・フィード）。既定は DefaultSiteName。
 	SiteName string
@@ -430,6 +434,9 @@ func newServer(cfg Config) (*Server, error) {
 	}
 	if cfg.MaxUploadSize <= 0 {
 		cfg.MaxUploadSize = image.DefaultMaxUploadSize
+	}
+	if cfg.MaxVideoUploadSize <= 0 {
+		cfg.MaxVideoUploadSize = video.DefaultMaxVideoSize
 	}
 	applySavedSiteSettings(&cfg)
 	// 閲覧制限を有効にしたサイトを、設定を読めないまま守らずに配信しないよう、読めなければ起動しない。
@@ -795,21 +802,25 @@ func (s *Server) routes() {
 	e.Pre(PublicGuardMiddleware(s.cfg.PublicOnly))
 	e.Pre(s.redirectMiddleware())
 	e.Use(middleware.Recover())
-	// 添付資料のアップロード・バックアップからの復元・WordPress の取り込みだけは上限を引き上げる。CSRF ミドルウェアが
-	// フォームを読む前に制限するため、ルート単位ではなく全体のミドルウェアで振り分ける。
+	// メディア（画像・動画）と添付資料のアップロード・バックアップからの復元・WordPress の取り込みだけは上限を引き上げる。
+	// CSRF ミドルウェアがフォームを読む前に制限するため、ルート単位ではなく全体のミドルウェアで振り分ける。
+	mediaLimit := fmt.Sprintf("%dB", max(s.cfg.MaxUploadSize, s.cfg.MaxVideoUploadSize)+multipartOverhead)
 	attachmentLimit := fmt.Sprintf("%dB", s.cfg.MaxAttachmentSize+multipartOverhead)
 	restoreLimit := fmt.Sprintf("%dB", s.cfg.MaxRestoreSize+multipartOverhead)
 	importLimit := fmt.Sprintf("%dB", maxImportSize+multipartOverhead)
-	// 同期 API は記事の添付資料（sync_attachments）を Base64 で1件ずつ受け取るため、添付資料1件の上限の 4/3 倍に JSON の分を
-	// 足した値まで受け付ける（トークンを確かめてから本文を読む。syncHandler）。
-	syncLimit := fmt.Sprintf("%dB", max(int64(20<<20), s.cfg.MaxAttachmentSize/3*4+4*multipartOverhead))
+	// 同期 API は記事の添付資料（sync_attachments）と記事の動画（publish_article・submit_draft の images）を Base64 で
+	// 1件ずつ受け取るため、大きいほうの上限の 4/3 倍に JSON の分を足した値まで受け付ける（トークンを確かめてから本文を読む。
+	// syncHandler）。
+	syncLimit := fmt.Sprintf("%dB", max(int64(20<<20), max(s.cfg.MaxAttachmentSize, s.cfg.MaxVideoUploadSize)/3*4+4*multipartOverhead))
 	// MCP は画像・添付資料を Base64 で受け取るため、MCP サーバーの上限（MaxRequestBytes）まで受け付ける
 	// （Bearer トークンを確かめてから本文を読む）。
 	mcpLimit := fmt.Sprintf("%dB", max(int64(20<<20), s.mcp.MaxRequestBytes()))
 	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{Limit: bodyLimit,
 		Skipper: func(c echo.Context) bool {
-			return isAttachmentUpload(c) || isBackupRestore(c) || isImportUpload(c) || s.isSyncAPIRequest(c) || s.isMCPRequest(c)
+			return isMediaUpload(c) || isAttachmentUpload(c) || isBackupRestore(c) || isImportUpload(c) || s.isSyncAPIRequest(c) || s.isMCPRequest(c)
 		}}))
+	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{Limit: mediaLimit,
+		Skipper: func(c echo.Context) bool { return !isMediaUpload(c) }}))
 	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{Limit: mcpLimit,
 		Skipper: func(c echo.Context) bool { return !s.isMCPRequest(c) }}))
 	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{Limit: syncLimit,
@@ -1207,6 +1218,12 @@ func (s *Server) isMCPRequest(c echo.Context) bool {
 func (s *Server) isSyncAPIRequest(c echo.Context) bool {
 	r := c.Request()
 	return r.Method == http.MethodPost && s.syncPublicKey() != nil && r.URL.Path == s.cfg.SyncAPIPath
+}
+
+// isMediaUpload はメディアライブラリへの画像・動画のアップロード（POST /admin/media/upload）への要求かを返す。
+func isMediaUpload(c echo.Context) bool {
+	r := c.Request()
+	return r.Method == http.MethodPost && r.URL.Path == "/admin/media/upload"
 }
 
 // isAttachmentUpload は添付資料のアップロード（POST /admin/articles/:id/attachments）への要求かを返す。

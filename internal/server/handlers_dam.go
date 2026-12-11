@@ -24,6 +24,7 @@ import (
 	"sorus/internal/auth"
 	"sorus/internal/i18n"
 	"sorus/internal/markdown"
+	"sorus/internal/video"
 )
 
 const (
@@ -237,6 +238,10 @@ type mediaItem struct {
 	// UsageCount は画像を本文・アイキャッチに使っている記事の数（管理画面の一覧でだけ数える）。
 	UsageCount int `json:"usage_count"`
 }
+
+// IsVideo は動画（MimeType が video/mp4・video/webm）か。動画は URL・ThumbnailURL・各サイズの URL がどれも同じ動画の
+// ファイルで、Width・Height は 0。画面（media.html）は <img> の代わりに <video> で表示する。JSON では mime_type で見分ける。
+func (m mediaItem) IsVideo() bool { return isVideoMIME(m.MimeType) }
 
 func newMediaItem(m mediaRecord) mediaItem {
 	original, large, medium, small := mediaURL(m.PathOriginal), mediaURL(m.PathLarge), mediaURL(m.PathMedium), mediaURL(m.PathSmall)
@@ -571,6 +576,14 @@ type mediaLibraryData struct {
 	CanDelete bool
 	// AIAnalyze は画像の解析に対応した AI が設定済みか。false なら自動生成ボタンの横に設定の案内を出す。
 	AIAnalyze bool
+	// HasFFmpeg はこのパソコンに ffmpeg があり、MOV・M4V・MKV・AVI の動画を MP4 に変換して受け付けられるか。
+	// false なら MP4・WebM だけを受け付ける（ほかの形式は MP4 に書き出してから選ぶよう案内する）。
+	HasFFmpeg bool
+	// MaxImageMB・MaxVideoMB はアップロードできる画像・動画1つの上限（MB）。CloudflareMaxMB は Cloudflare（Pages・Workers）に
+	// 置ける1ファイルの上限（MB）で、これより大きい動画はそこへは公開できない。
+	MaxImageMB      int64
+	MaxVideoMB      int64
+	CloudflareMaxMB int64
 	// Error は直前の操作の失敗を伝えるメッセージ。
 	Error string
 	// Tag はタグで絞り込んでいるときのタグ（?tag=。完全一致）。Untagged はタグの無い画像に絞っているか（?untagged=1）。
@@ -678,22 +691,26 @@ func (s *Server) handleMediaLibrary(c echo.Context) error {
 	}
 	user := currentUser(c)
 	data := mediaLibraryData{
-		Items:         make([]mediaItem, 0, len(rows)),
-		Query:         q.Q,
-		Total:         total,
-		Page:          q.Page,
-		TotalPages:    (total + mediaPerPage - 1) / mediaPerPage,
-		CanUpload:     user.HasRole(auth.RoleEditor, auth.RoleWriter),
-		CanDelete:     user.HasRole(auth.RoleAdmin),
-		AIAnalyze:     s.canAnalyzeMedia(),
-		Error:         mediaErrorMessages[c.QueryParam("error")],
-		Tag:           q.Tag,
-		Untagged:      q.Untagged,
-		Sort:          cmp.Or(q.Sort, mediaSortTakenDesc),
-		FirstURL:      q.listURL(q.Tag, q.Untagged, 1),
-		AllURL:        q.listURL("", false, 1),
-		UntaggedURL:   q.listURL("", true, 1),
-		UntaggedCount: untaggedCount,
+		Items:           make([]mediaItem, 0, len(rows)),
+		Query:           q.Q,
+		Total:           total,
+		Page:            q.Page,
+		TotalPages:      (total + mediaPerPage - 1) / mediaPerPage,
+		CanUpload:       user.HasRole(auth.RoleEditor, auth.RoleWriter),
+		CanDelete:       user.HasRole(auth.RoleAdmin),
+		AIAnalyze:       s.canAnalyzeMedia(),
+		HasFFmpeg:       video.HasFFmpeg(),
+		MaxImageMB:      s.cfg.MaxUploadSize >> 20,
+		MaxVideoMB:      s.cfg.MaxVideoUploadSize >> 20,
+		CloudflareMaxMB: video.CloudflareMaxFileSize >> 20,
+		Error:           mediaErrorMessages[c.QueryParam("error")],
+		Tag:             q.Tag,
+		Untagged:        q.Untagged,
+		Sort:            cmp.Or(q.Sort, mediaSortTakenDesc),
+		FirstURL:        q.listURL(q.Tag, q.Untagged, 1),
+		AllURL:          q.listURL("", false, 1),
+		UntaggedURL:     q.listURL("", true, 1),
+		UntaggedCount:   untaggedCount,
 	}
 	chips := mediaTagChips(tagCounts, q)
 	if len(chips) > mediaTagCloudLimit {
@@ -1049,6 +1066,10 @@ func (s *Server) handleMediaAnalyze(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, mediaErrorMessages["not_found"])
 	} else if err != nil {
 		return err
+	}
+	// AI が解析できるのは画像だけ。動画のファイルは送らない。
+	if isVideoMIME(m.MimeType) {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, newLocalizedError("media_err_ai_unsupported"))
 	}
 	data, err := s.readMediaForAnalysis(m)
 	if err != nil {

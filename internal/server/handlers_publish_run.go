@@ -585,6 +585,14 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 	}
 	defer os.RemoveAll(dir)
 	out.Warnings = append(out.Warnings, rep.Warnings...)
+	// Cloudflare（Pages・Workers）に置けない大きさの動画などを公開中の記事が使っていれば、反映は失敗する（publish.ErrFileTooLarge）。
+	// どのファイルをどの記事が使っているかを、反映の前の画面と同じ文で結果の注意に入れる（ほかの結果の文と同じく日本語で保存する）。
+	largeUploads, err := s.cloudflareUploadWarnings(ctx, cfg.Kind, string(i18n.JA))
+	if err != nil {
+		// 注意を作れなくても反映は続ける（大きいファイルがあれば Cloudflare への反映が理由を付けて失敗する）。
+		s.echo.Logger.Warnf("publish: check large uploads: %v", err)
+	}
+	out.Warnings = append(out.Warnings, largeUploads...)
 	next, err := publish.BuildManifest(dir)
 	if err != nil {
 		return fail(err)

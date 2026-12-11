@@ -426,11 +426,12 @@ type SyncArticle struct {
 	IsOutdated         bool           `db:"is_outdated" json:"is_outdated" label:"outdated"`
 }
 
-// SyncImage は submit_draft で転送する添付画像1件。
+// SyncImage は submit_draft・publish_article・sync_media で転送する画像・動画のファイル1件。
 type SyncImage struct {
-	// Name はローカル CMS の uploads/ でのファイル名（例: <32桁の16進数>-1200.webp）。公開サーバーにも同じ名前で保存する。
+	// Name はローカル CMS の uploads/ でのファイル名（例: <32桁の16進数>-1200.webp、<26文字の base32>.mp4）。
+	// 公開サーバーにも同じ名前で保存する。
 	Name string `json:"name"`
-	// Data は WebP ファイルの中身。JSON では標準の Base64 文字列で表す。
+	// Data は WebP（画像）か MP4・WebM（動画）のファイルの中身。JSON では標準の Base64 文字列で表す。
 	Data []byte `json:"data"`
 }
 

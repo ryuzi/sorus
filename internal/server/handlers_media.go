@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -19,9 +21,35 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/image"
+	"sorus/internal/video"
 )
 
-// mediaResponse は画像アップロード API の JSON レスポンス。URL はサイトルートからのパス。
+// videoExtensions はメディアのアップロードで動画として扱う拡張子。MP4・WebM はそのまま保存し、ほかは ffmpeg で
+// MP4 に変換する（internal/video）。ほかの拡張子は画像として扱う（internal/image）。
+var videoExtensions = []string{".mp4", ".webm", ".mov", ".m4v", ".mkv", ".avi"}
+
+func init() {
+	// /uploads/ の動画を拡張子どおりの Content-Type で配信する（Go の既定の表には無く、OS の設定に頼らない）。
+	for ext, typ := range map[string]string{".mp4": video.MimeMP4, ".webm": video.MimeWebM} {
+		if err := mime.AddExtensionType(ext, typ); err != nil {
+			panic(err)
+		}
+	}
+}
+
+// isVideoFilename は name を動画としてアップロードするか（拡張子が videoExtensions のどれか）を返す。
+func isVideoFilename(name string) bool {
+	return slices.Contains(videoExtensions, strings.ToLower(filepath.Ext(name)))
+}
+
+// isVideoMIME は media の mime_type が動画（video/mp4・video/webm）かを返す。
+func isVideoMIME(mimeType string) bool {
+	return strings.HasPrefix(mimeType, "video/")
+}
+
+// mediaResponse は画像・動画のアップロード API の JSON レスポンス。URL はサイトルートからのパス。
+// 動画は1つのファイルだけなので、URL・OriginalURL・LargeURL・MediumURL・SmallURL はどれも同じ動画の URL で、
+// Width・Height は 0。
 type mediaResponse struct {
 	ID          string `json:"id"`
 	URL         string `json:"url"`
@@ -34,18 +62,24 @@ type mediaResponse struct {
 	MimeType    string `json:"mime_type"`
 	Alt         string `json:"alt"`
 	Caption     string `json:"caption"`
-	// Markdown はエディタのカーソル位置にそのまま挿入できる画像構文。
+	// Markdown はエディタのカーソル位置にそのまま挿入できる画像構文（動画も同じ構文で、公開ページでは <video> になる）。
 	Markdown string `json:"markdown"`
-	// HTML は srcset 付きのレスポンシブな <img> タグ。
+	// HTML は画像なら srcset 付きのレスポンシブな <img> タグ、動画なら公開ページと同じ <figure class="video-figure"> の
+	// <video>（代替テキストを <figcaption> にする）。
 	HTML string `json:"html"`
+	// Transcoded は MOV などの動画を MP4 に変換して保存したか（動画だけ）。
+	Transcoded bool `json:"transcoded,omitempty"`
+	// Size は保存した動画ファイルのバイト数（動画だけ）。Cloudflare（Pages・Workers）に置ける1ファイルの上限
+	// （video.CloudflareMaxFileSize）を超えるかを画面で知らせるのに使う。
+	Size int64 `json:"size,omitempty"`
 }
 
 // markdownAltReplacer は代替テキストから Markdown の画像構文を壊す文字を除く。
 var markdownAltReplacer = strings.NewReplacer("[", "", "]", "", "\\", "", "\r", "", "\n", " ")
 
-// handleMediaUpload は multipart の file フィールドの画像を検査・WebP 変換して保存し、
-// エディタに挿入する Markdown とレスポンシブ画像タグを返す。任意の alt・caption はメディアライブラリの
-// 代替テキスト・キャプションとして保存する。
+// handleMediaUpload は multipart の file フィールドの画像を検査・WebP 変換して（動画は検査して、MOV などは MP4 に
+// 変換して）保存し、エディタに挿入する Markdown と HTML を返す。任意の alt・caption はメディアライブラリの
+// 代替テキスト・キャプションとして保存する。上限は画像が Config.MaxUploadSize、動画が Config.MaxVideoUploadSize。
 func (s *Server) handleMediaUpload(c echo.Context) error {
 	fh, err := c.FormFile("file")
 	if err != nil {
@@ -55,8 +89,12 @@ func (s *Server) handleMediaUpload(c echo.Context) error {
 	if invalid != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, invalid)
 	}
-	if fh.Size > s.cfg.MaxUploadSize {
-		return uploadError(image.ErrFileTooLarge)
+	isVideo := isVideoFilename(fh.Filename)
+	switch {
+	case isVideo && fh.Size > s.cfg.MaxVideoUploadSize:
+		return s.mediaUploadError(video.ErrFileTooLarge)
+	case !isVideo && fh.Size > s.cfg.MaxUploadSize:
+		return s.mediaUploadError(image.ErrFileTooLarge)
 	}
 	f, err := fh.Open()
 	if err != nil {
@@ -64,9 +102,9 @@ func (s *Server) handleMediaUpload(c echo.Context) error {
 	}
 	defer f.Close()
 
-	id, img, err := s.storeMedia(f, fh.Filename, currentUser(c).ID, meta)
+	id, stored, err := s.storeMedia(f, fh.Filename, currentUser(c).ID, meta)
 	if err != nil {
-		return uploadError(err)
+		return s.mediaUploadError(err)
 	}
 	s.markMediaDirty(c, meta.AITags)
 
@@ -74,6 +112,25 @@ func (s *Server) handleMediaUpload(c echo.Context) error {
 	if alt == "" {
 		alt = strings.TrimSpace(markdownAltReplacer.Replace(strings.TrimSuffix(fh.Filename, filepath.Ext(fh.Filename))))
 	}
+	if v := stored.Video; v != nil {
+		u := uploadURL(v.Path)
+		return c.JSON(http.StatusOK, mediaResponse{
+			ID:          id,
+			URL:         u,
+			OriginalURL: u,
+			LargeURL:    u,
+			MediumURL:   u,
+			SmallURL:    u,
+			MimeType:    v.MimeType,
+			Alt:         alt,
+			Caption:     meta.Caption,
+			Markdown:    mediaMarkdown(alt, fh.Filename, meta.Caption, u),
+			HTML:        renderVideoFigure(u, alt),
+			Transcoded:  v.Transcoded,
+			Size:        v.Size,
+		})
+	}
+	img := stored.Image
 	// 保存先ディレクトリに依らず、配信 URL（/uploads/<ファイル名>）を返す。
 	public := &image.ProcessedImage{
 		OriginalPath: uploadURL(img.OriginalPath),
@@ -101,10 +158,41 @@ func (s *Server) handleMediaUpload(c echo.Context) error {
 	})
 }
 
-// storeMedia は r の画像を検査・WebP 変換してアップロード先に保存し、メディアライブラリに登録する。管理画面のアップロードと
-// MCP の cms_upload_media（mcp_bridge.go）が同じ検査・変換・登録を使う。上限は Config.MaxUploadSize。
-// 検査で断るときは image のエラー（uploadError で利用者向けの文にする）を返す。
-func (s *Server) storeMedia(r io.Reader, filename, userID string, meta mediaMeta) (string, *image.ProcessedImage, error) {
+// renderVideoFigure は動画 src を、公開ページで Markdown の動画（internal/markdown/video.go）が描くのと同じ
+// <figure class="video-figure"> にする。公開ページと同じく、代替テキスト alt を <figcaption> に入れる（空なら入れない）。
+func renderVideoFigure(src, alt string) string {
+	var b strings.Builder
+	b.WriteString(`<figure class="video-figure"><video controls playsinline preload="metadata" src="`)
+	b.WriteString(html.EscapeString(src))
+	b.WriteString(`"></video>`)
+	if alt = strings.TrimSpace(alt); alt != "" {
+		b.WriteString("<figcaption>" + html.EscapeString(alt) + "</figcaption>")
+	}
+	b.WriteString("</figure>")
+	return b.String()
+}
+
+// storedMedia は storeMedia が保存したメディア1件。画像なら Image、動画なら Video だけが入る。
+type storedMedia struct {
+	Image *image.ProcessedImage
+	Video *video.ProcessedVideo
+}
+
+// storeMedia は r のメディアを保存し、メディアライブラリに登録する。拡張子が動画（isVideoFilename）なら storeVideo、
+// それ以外は画像として検査・WebP 変換する。管理画面のアップロードと MCP の cms_upload_media（mcp_bridge.go）が
+// 同じ検査・変換・登録を使う。上限は画像が Config.MaxUploadSize、動画が Config.MaxVideoUploadSize。
+// 検査で断るときは image・video のエラー（uploadError で利用者向けの文にする）を返す。
+func (s *Server) storeMedia(r io.Reader, filename, userID string, meta mediaMeta) (string, storedMedia, error) {
+	if isVideoFilename(filename) {
+		id, v, err := s.storeVideo(r, filename, userID, meta)
+		return id, storedMedia{Video: v}, err
+	}
+	id, img, err := s.storeImage(r, filename, userID, meta)
+	return id, storedMedia{Image: img}, err
+}
+
+// storeImage は r の画像を検査・WebP 変換してアップロード先に保存し、メディアライブラリに登録する。
+func (s *Server) storeImage(r io.Reader, filename, userID string, meta mediaMeta) (string, *image.ProcessedImage, error) {
 	img, err := image.Process(r, filename, image.ProcessOptions{
 		MaxUploadSize: s.cfg.MaxUploadSize,
 		OutputDir:     s.cfg.UploadDir,
@@ -131,7 +219,48 @@ func (s *Server) storeMedia(r io.Reader, filename, userID string, meta mediaMeta
 	return id, img, nil
 }
 
-// uploadError は image.Process のエラーを利用者向けの HTTP エラーに変換する。
+// storeVideo は r の動画のコンテナを検査して（MOV・M4V・MKV・AVI は ffmpeg で MP4 に変換して）アップロード先に保存し、
+// メディアライブラリに登録する。動画は1つのファイルだけなので、原寸と各サイズのパスにはどれも同じファイルを入れ、
+// 寸法は 0 にする。撮影日時は読まず、登録した日時を使う。
+func (s *Server) storeVideo(r io.Reader, filename, userID string, meta mediaMeta) (string, *video.ProcessedVideo, error) {
+	v, err := video.Process(r, filename, video.ProcessOptions{
+		MaxUploadSize: s.cfg.MaxVideoUploadSize,
+		OutputDir:     s.cfg.UploadDir,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	id, err := newMediaID()
+	if err != nil {
+		os.Remove(filepath.FromSlash(v.Path))
+		return "", nil, err
+	}
+	_, err = s.db.Exec(`INSERT INTO media (id, filename, path_original, path_large, path_medium, path_small,
+			width, height, mime_type, uploaded_by, alt, caption, ai_tags, taken_at)
+		VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`,
+		id, filename, v.Path, v.Path, v.Path, v.Path, v.MimeType, userID, meta.Alt, meta.Caption, meta.AITags,
+		image.TakenAtValue(time.Time{}, time.Now()))
+	if err != nil {
+		os.Remove(filepath.FromSlash(v.Path))
+		return "", nil, fmt.Errorf("server: save media: %w", err)
+	}
+	return id, v, nil
+}
+
+// mediaUploadError はメディアのアップロード（handleMediaUpload）で断った理由を利用者向けの HTTP エラーにする。
+// 画像・動画のどちらでもない形式は両方の形式を案内し、動画の上限はこのサーバーの設定（Config.MaxVideoUploadSize）で示す。
+// ほかは uploadError と同じ。
+func (s *Server) mediaUploadError(err error) error {
+	switch {
+	case errors.Is(err, image.ErrUnsupportedType):
+		return echo.NewHTTPError(http.StatusUnsupportedMediaType, newLocalizedError("media_err_media_types"))
+	case errors.Is(err, video.ErrFileTooLarge):
+		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, newLocalizedError("media_err_video_too_large", s.cfg.MaxVideoUploadSize>>20))
+	}
+	return uploadError(err)
+}
+
+// uploadError は image.Process・video.Process のエラーを利用者向けの HTTP エラーに変換する。
 func uploadError(err error) error {
 	switch {
 	case errors.Is(err, image.ErrFileTooLarge):
@@ -144,6 +273,19 @@ func uploadError(err error) error {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, newLocalizedError("media_err_corrupt"))
 	case errors.Is(err, image.ErrTooManyPixels):
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, newLocalizedError("media_err_too_many_pixels"))
+	case errors.Is(err, video.ErrFileTooLarge):
+		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, newLocalizedError("media_err_video_too_large", video.DefaultMaxVideoSize>>20))
+	case errors.Is(err, video.ErrUnsupportedType):
+		return echo.NewHTTPError(http.StatusUnsupportedMediaType, newLocalizedError("media_err_media_types"))
+	case errors.Is(err, video.ErrMIMEMismatch):
+		return echo.NewHTTPError(http.StatusUnsupportedMediaType, newLocalizedError("media_err_mime_mismatch"))
+	case errors.Is(err, video.ErrCorruptVideo):
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, newLocalizedError("media_err_video_corrupt"))
+	case errors.Is(err, video.ErrFFmpegUnavailable):
+		// MP4・WebM 以外の動画は変換が要るが、このパソコンに ffmpeg が無い。利用者が自分で MP4 に書き出す方法を案内する。
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, newLocalizedError("media_err_video_needs_mp4"))
+	case errors.Is(err, video.ErrTranscodeFailed):
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, newLocalizedError("media_err_video_transcode_failed"))
 	}
 	return err
 }

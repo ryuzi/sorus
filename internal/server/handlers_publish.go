@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -25,6 +26,7 @@ import (
 	"sorus/internal/auth"
 	"sorus/internal/i18n"
 	"sorus/internal/publish"
+	"sorus/internal/video"
 	"sorus/templates"
 )
 
@@ -538,6 +540,9 @@ type publishPageData struct {
 	Health      *publishHealthStatus
 	HostKey     *pendingHostKey
 	Errors      []string
+	// Warnings は反映の前に知らせたい注意（表示言語の文）。公開先が Cloudflare（Pages・Workers）で、公開中の記事が使う動画などが
+	// 1ファイルの上限（video.CloudflareMaxFileSize）を超えているとき、そのファイルごとに1文（cloudflareUploadWarnings）。
+	Warnings []string
 	// RemoteConnected は公開サーバー（sorus 公開サーバー同期）に接続済みか。接続済みなら公開方式は公開サーバーで、
 	// この画面は ?view=static で静的サイトの設定を開いたときだけ表示する（handlePublishPage）。RemoteHost はその接続先。
 	RemoteConnected bool
@@ -623,7 +628,63 @@ func (s *Server) publishPageData(c echo.Context, cfg publishConfig) publishPageD
 		d.RemoteHost = remoteServerHost(remote.URL)
 	}
 	d.StaticActive = resolvePublishMethod(s.storedPublishMethod(), d.RemoteConnected, d.Configured) == publishMethodStatic
+	warnings, err := s.cloudflareUploadWarnings(c.Request().Context(), cfg.Kind, string(language(c)))
+	if err != nil {
+		c.Logger().Warnf("publish: check large uploads: %v", err)
+	}
+	d.Warnings = warnings
 	return d
+}
+
+// cloudflareUploadWarnings は、公開先 kind が Cloudflare（Pages・Workers）のとき、公開中の記事（読者に見えている記事）が使う
+// メディアのファイルのうち、Cloudflare に置ける1ファイルの上限（video.CloudflareMaxFileSize）を超えるものごとに、lang の
+// 注意の文を返す（メディアの登録順）。そのファイルがあると反映は失敗する（publish.ErrFileTooLarge）ため、反映する前の画面
+// （publishPageData）と、反映の結果（runReflectWithCDN）で知らせる。ほかの公開先では nil を返す。
+// 上限を超えうるのは動画だけ（画像は Config.MaxUploadSize までで、既定の 15MB は上限より小さい）なので、画像の上限が
+// Cloudflare の上限以下なら動画だけを調べる。
+func (s *Server) cloudflareUploadWarnings(ctx context.Context, kind, lang string) ([]string, error) {
+	if kind != publishKindCloudflare && kind != publishKindCloudflareWorkers {
+		return nil, nil
+	}
+	query := `SELECT id, filename, path_original, path_large, path_medium, path_small, mime_type FROM media`
+	if s.cfg.MaxUploadSize <= video.CloudflareMaxFileSize {
+		query += ` WHERE mime_type LIKE 'video/%'`
+	}
+	var rows []mediaRecord
+	if err := s.db.SelectContext(ctx, &rows, query+` ORDER BY rowid`); err != nil {
+		return nil, fmt.Errorf("server: list media for cloudflare size check: %w", err)
+	}
+	var warnings []string
+	for _, m := range rows {
+		for _, name := range m.fileNames() {
+			info, err := os.Stat(filepath.Join(s.cfg.UploadDir, name))
+			if err != nil || !info.Mode().IsRegular() || info.Size() <= video.CloudflareMaxFileSize {
+				continue
+			}
+			// 大きいファイルそのものを使っている記事だけを数える（画像のほかのサイズを使う記事は、このファイルを書き出さない）。
+			articles, err := s.mediaUsageArticles(mediaRecord{PathOriginal: name})
+			if err != nil {
+				return nil, err
+			}
+			var titles []string
+			for _, a := range articles {
+				if a.Published {
+					titles = append(titles, a.Title)
+				}
+			}
+			if len(titles) == 0 {
+				continue
+			}
+			list := "「" + strings.Join(titles[:min(len(titles), 3)], "」「") + "」"
+			if len(titles) > 3 {
+				list += fmt.Sprintf(" (+%d)", len(titles)-3)
+			}
+			// 名前は利用者がアップロードしたときの元のファイル名（無ければ保存したファイルの名前）。
+			warnings = append(warnings, i18n.Translate(lang, "publish_warn_cloudflare_large_upload",
+				cmp.Or(m.Filename, name), formatFileSize(info.Size()), video.CloudflareMaxFileSize>>20, list))
+		}
+	}
+	return warnings, nil
 }
 
 // handlePublishPage は左メニューの「公開先」の画面。公開方法は公開サーバーか静的サイトのどちらか1つなので、
