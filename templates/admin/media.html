@@ -59,10 +59,11 @@
     <span id="media-upload-formats" class="flex flex-wrap justify-center gap-x-3 text-xs text-neutral-600">
       <span>{{$.T "media_image_upload_formats" $d.MaxImageMB}}</span>
       <span>{{$.T "media_video_upload_formats" $d.MaxVideoMB}}</span>
-      {{if $d.HasFFmpeg}}<span class="basis-full">{{$.T "media_video_upload_conversion"}}</span>{{end}}
+      {{if $d.UploadPolicy.CanTranscode}}<span class="basis-full">{{$.T "media_video_upload_conversion"}}</span>{{else}}<span id="media-upload-needs-mp4" class="basis-full">{{$.T "media_video_upload_needs_mp4"}}</span>{{end}}
     </span>
+    {{/* data-needs-mp4・data-cloudflare-* は、選んだファイルを送る前に media.js が確かめる条件（mediaUploadPolicy）。 */}}
     <input id="media-upload-input" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.mov,.m4v,.mkv,.avi" class="sr-only" multiple
-           aria-labelledby="media-dropzone-label" aria-describedby="media-upload-formats">
+           aria-labelledby="media-dropzone-label" aria-describedby="media-upload-formats"{{with $d.UploadPolicy}}{{if not .CanTranscode}} data-needs-mp4="{{$.T "media_err_video_needs_mp4"}}"{{end}}{{if .CloudflareMaxBytes}} data-cloudflare-max-bytes="{{.CloudflareMaxBytes}}" data-cloudflare-warning="{{$.T "media_warn_cloudflare_too_large" .CloudflareMaxMB}}"{{end}}{{end}}>
   </label>
   <noscript><p class="notice notice-warn mb-5" role="note">{{$.T "media_uploading_images_needs_javascript_turn_javascript"}}</p></noscript>
   {{end}}

@@ -15,7 +15,7 @@
     <h1 class="article-title">{{.Article.Title}}</h1>
     <p class="meta">
       <time datetime="{{isoTime .Article.PublishedAt}}">{{formatDate .Article.PublishedAt $.Lang}}</time>
-      {{with .Article.AuthorName}}<span>・{{if eq $.Lang "en"}}By: {{else}}文: {{end}}<span class="author">{{.}}</span></span>{{end}}
+      {{if $.ShowsAuthor .Article}}{{with .Article.AuthorName}}<span>・{{if eq $.Lang "en"}}By: {{else}}文: {{end}}<span class="author">{{.}}</span></span>{{end}}{{end}}
     </p>
     {{if .Article.IsScholarly}}
     <dl class="scholarly-meta">

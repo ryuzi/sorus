@@ -32,6 +32,22 @@
     <button type="button" data-reload-page class="btn btn-primary btn-sm shrink-0">{{$.T "edit_lock_lost_reload"}}</button>
   </div>
 
+  {{/* 公開先がまだ無いまま記事を公開した直後（?flash=published_no_target）。記事は SORUS の中で公開状態になっただけで、まだ
+       読者には届いていない。公開の2段階（公開する → サイトに反映）の残りを、消えるトーストとは別にこの画面に残して示す。
+       「公開先」の画面は管理者だけが開ける（ほかの人には管理者に頼むよう伝える）。 */}}
+  {{if eq $.FlashKey "published_no_target"}}
+  <section id="publish-next-step" class="notice notice-info mb-4 p-4" role="status" aria-labelledby="publish-next-step-title">
+    <h2 id="publish-next-step-title" class="font-semibold">{{$.T "publish_next_step_title"}}</h2>
+    <p class="mt-1 text-sm">{{$.T "publish_next_step_desc"}}</p>
+    <ol class="mt-2 list-decimal space-y-0.5 pl-5 text-sm">
+      <li>{{$.T "publish_next_step_choose"}}</li>
+      <li>{{$.T "publish_next_step_reflect"}}</li>
+    </ol>
+    {{if $.User.HasRole "admin"}}<a id="publish-next-step-link" href="/admin/publish" class="btn btn-primary btn-sm mt-3">{{$.T "publish_next_step_open"}}</a>
+    {{else}}<p id="publish-next-step-ask-admin" class="mt-2 text-sm">{{$.T "publish_next_step_ask_admin"}}</p>{{end}}
+  </section>
+  {{end}}
+
   {{if and (not $d.IsNew) (eq $st "review")}}
   <section id="review-panel" class="mb-4 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-neutral-950">
     <p class="font-semibold"> {{$.T "article_edit_this_article_is_awaiting_review"}}</p>
@@ -463,7 +479,8 @@
                  class="dropzone flex min-w-[12rem] flex-1 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-neutral-300 px-3 py-1.5 text-xs text-neutral-600 hover:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-500">
             <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m-4 4 4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
             <span id="dropzone-label" aria-live="polite">{{$.T "media_drop_or_select"}}</span>
-            <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.mov,.m4v,.mkv,.avi" class="sr-only" multiple>
+            {{/* data-needs-mp4・data-cloudflare-* は、選んだファイルを送る前に editor.js が確かめる条件（mediaUploadPolicy）。 */}}
+            <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.mov,.m4v,.mkv,.avi" class="sr-only" multiple{{with $d.UploadPolicy}}{{if not .CanTranscode}} data-needs-mp4="{{$.T "media_err_video_needs_mp4"}}"{{end}}{{if .CloudflareMaxBytes}} data-cloudflare-max-bytes="{{.CloudflareMaxBytes}}" data-cloudflare-warning="{{$.T "media_warn_cloudflare_too_large" .CloudflareMaxMB}}"{{end}}{{end}}>
           </label>
           <div class="flex flex-wrap gap-2">
             <button type="button" id="gallery-modal-open" data-gallery-modal-open aria-haspopup="dialog"

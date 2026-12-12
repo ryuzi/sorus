@@ -83,7 +83,14 @@
         <p class="mt-2 text-xs opacity-75">{{$.T "publish_page_result_of_the_update_finished_at" .FinishedText}}</p>
       </div>
       {{with .Warnings}}<div class="notice notice-warn mt-3 p-4" data-publish-warnings><p class="font-semibold">{{$.T "js_notices"}}</p><ul class="mt-1 list-disc space-y-1 pl-5">{{range .}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
-      {{end}}{{end}}
+      {{else}}{{if $d.StaticActive}}
+      {{/* まだ一度も反映していない（公開先を設定した直後）: 公開の2段階の最後の一歩（サイトに反映）を、反映の状態の欄に示す。
+           反映を始めると、reflect.js がこの欄を進み具合と結果に描き替える。 */}}
+      <div id="publish-first-reflect" class="notice notice-info text-sm">
+        <p class="font-semibold">{{$.T "publish_first_reflect_title"}}</p>
+        <p class="mt-1">{{if $d.AutoReflect}}{{$.T "publish_first_reflect_auto"}}{{else}}{{$.T "publish_first_reflect_manual"}}{{end}}</p>
+      </div>
+      {{end}}{{end}}{{end}}
     </div>
   </section>
   {{end}}

@@ -693,6 +693,33 @@
   var uploaded = 0;
   var failed = 0;
 
+  // uploadNotice は、選んだファイルを送る前に、ファイルの欄の data-* に出した条件（mediaUploadPolicy）で確かめる
+  // （editor.js の uploadNotice と同じ規則）。MOV・M4V・MKV・AVI は、このパソコンで変換できなければ送らずに MP4 への変換を
+  // 案内する（refuse）。公開先の Cloudflare に置けない大きさの動画は、知らせたうえで送る（warn）。MOV などの変換した後の
+  // 大きさは、アップロードの結果（応答の warning）で知らせる。
+  function uploadNotice(file, isVideo) {
+    if (!isVideo) return null;
+    if (/\.(mov|m4v|mkv|avi)$/i.test(file.name || '')) {
+      var needsMP4 = fileInput.getAttribute('data-needs-mp4');
+      return needsMP4 ? { refuse: needsMP4 } : null;
+    }
+    var max = Number(fileInput.getAttribute('data-cloudflare-max-bytes')) || 0;
+    return max > 0 && file.size > max ? { warn: fileInput.getAttribute('data-cloudflare-warning') } : null;
+  }
+
+  // 注意（warn）は、すべて送り終えて一覧を読み直した後にも出し直す（読み直すと消えるため）。
+  var warningsKey = 'sorus-media-upload-warnings';
+  var warnings = [];
+  try {
+    var savedWarnings = JSON.parse(window.sessionStorage.getItem(warningsKey) || '[]');
+    window.sessionStorage.removeItem(warningsKey);
+    savedWarnings.forEach(function (text) { window.cmsToast(text, 'error'); });
+  } catch (e) { /* 保存できない環境では、読み直す前に出した注意だけになる */ }
+  function warn(text) {
+    warnings.push(text);
+    window.cmsToast(text, 'error');
+  }
+
   function uploadOne(file, isVideo) {
     var data = new FormData();
     data.append('file', file, file.name || (isVideo ? 'video.mp4' : 'image.png'));
@@ -717,8 +744,14 @@
       var isVideo = /^video\/(mp4|webm|quicktime|x-m4v|x-matroska|x-msvideo|avi)$/i.test(file.type) ||
         /\.(mov|m4v|mkv|avi|mp4|webm)$/i.test(file.name);
       var isImage = /^image\/(jpeg|png|webp)$/i.test(file.type) || /\.(jpe?g|png|webp)$/i.test(file.name);
-      if (isVideo || isImage) {
-        list.push({ file: file, isVideo: isVideo });
+      var label = file.name ? file.name + ': ' : '';
+      var notice = (isVideo || isImage) ? uploadNotice(file, isVideo) : null;
+      if (notice && notice.refuse) {
+        invalid++;
+        window.cmsToast(label + notice.refuse, 'error');
+      } else if (isVideo || isImage) {
+        if (notice) warn(label + notice.warn);
+        list.push({ file: file, isVideo: isVideo, warned: !!notice });
       } else {
         invalid++;
         window.cmsToast((file.name ? file.name + ': ' : '') + msg('upload-type'), 'error');
@@ -730,7 +763,10 @@
     list.forEach(function (entry) {
       uploadQueue = uploadQueue.then(function () {
         dropLabel.textContent = entry.isVideo ? msg('video-processing') : msg('uploading', pendingFiles);
-        return uploadOne(entry.file, entry.isVideo).then(function () { uploaded++; }, function (err) {
+        return uploadOne(entry.file, entry.isVideo).then(function (json) {
+          uploaded++;
+          if (json.warning && !entry.warned) warn((entry.file.name ? entry.file.name + ': ' : '') + json.warning);
+        }, function (err) {
           failed++;
           window.cmsToast(err.message, 'error');
         }).finally(function () {
@@ -738,12 +774,16 @@
           if (pendingFiles > 0) return;
           dropLabel.textContent = defaultLabel;
           if (failed === 0) {
+            if (warnings.length > 0) {
+              try { window.sessionStorage.setItem(warningsKey, JSON.stringify(warnings)); } catch (e) { /* 注意なしで読み直す */ }
+            }
             window.location.href = '/admin/media?flash=media_uploaded';
           } else if (uploaded > 0) {
             window.cmsToast(msg('upload-partial', uploaded), 'success');
           }
           uploaded = 0;
           failed = 0;
+          warnings = [];
         });
       });
     });

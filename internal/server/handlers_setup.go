@@ -172,20 +172,25 @@ func (s *Server) handleSetup(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, "/admin")
 }
 
-// applySetupStarter stores the selected starter's initial public structure and sample pages.
+// applySetupStarter は「はじめに」で選んだサイトのたたき台（blog・docs・site・empty）の公開サイトの構成・テーマ・見本の
+// ページを保存する。docs・site は同じ名前の標準テーマ（site は「ウェブサイト」）にする。blog・empty はテーマを書かない:
+// 未設定なら既定のテーマ（theme.Default）になり、はじめにの前に取り込んだ設定のテーマがあればそのまま使う。
 func applySetupStarter(tx *sqlx.Tx, userID, starter string) error {
 	sections := []FrontSection{{Type: FrontSectionArticleList}}
 	menu := []MenuItem{}
-	theme := "blog"
+	// themeID はたたき台のテーマ（空ならテーマの設定に触れない）。
+	themeID := ""
+	// frontPage はトップに出す固定ページのスラッグ（空ならトップは新着記事の一覧）。
+	frontPage := ""
 	var pages []struct{ title, slug, body, parent string }
 	switch starter {
 	case "docs":
-		theme = "docs"
+		themeID, frontPage = "docs", "guide"
 		pages = append(pages, struct{ title, slug, body, parent string }{"はじめに", "guide", "# はじめに\n\nこのサイトの使い方をまとめます。", ""}, struct{ title, slug, body, parent string }{"インストール", "installation", "# インストール\n\n導入手順をここに記載します。", "guide"})
 		sections = []FrontSection{{Type: FrontSectionHero, Pages: []string{"guide"}}, {Type: FrontSectionCards, Pages: []string{"guide", "installation"}}}
 		menu = []MenuItem{{Label: "ガイド", Type: MenuItemGroup, Children: []MenuItem{{Label: "はじめに", Type: MenuItemPage, Target: "guide"}, {Label: "インストール", Type: MenuItemPage, Target: "installation"}}}}
 	case "site":
-		theme = "site"
+		themeID, frontPage = "site", "about"
 		pages = append(pages, struct{ title, slug, body, parent string }{"紹介", "about", "# このサイトについて\n\n活動や作品をご紹介します。", ""}, struct{ title, slug, body, parent string }{"お問い合わせ", "contact", "# お問い合わせ\n\n連絡先をご案内します。", ""})
 		sections = []FrontSection{{Type: FrontSectionHero, Pages: []string{"about"}}, {Type: FrontSectionCards, Pages: []string{"about", "contact"}}, {Type: FrontSectionArticleList}}
 		menu = []MenuItem{{Label: "紹介", Type: MenuItemPage, Target: "about"}, {Label: "お問い合わせ", Type: MenuItemPage, Target: "contact"}}
@@ -212,9 +217,11 @@ func applySetupStarter(tx *sqlx.Tx, userID, starter string) error {
 	menuJSON, _ := json.Marshal(menu)
 	sectionsJSON, _ := json.Marshal(sections)
 	settings := map[string]string{settingSiteMenu: string(menuJSON), settingFrontSections: string(sectionsJSON)}
-	if starter == "docs" || starter == "site" {
-		settings["theme"] = theme
-		settings[settingFrontPage] = map[string]string{"docs": "guide", "site": "about"}[starter]
+	if themeID != "" {
+		settings["theme"] = themeID
+	}
+	if frontPage != "" {
+		settings[settingFrontPage] = frontPage
 	}
 	for key, value := range settings {
 		if _, err := tx.Exec(`INSERT INTO settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP`, key, value); err != nil {

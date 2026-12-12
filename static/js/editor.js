@@ -1438,6 +1438,20 @@
       else dropLabel.textContent = uploading > 0 ? T('js_media_uploading', uploading) : defaultLabel;
     }
 
+    // uploadNotice は、選んだファイルを送る前に、ファイルの欄の data-* に出した条件（mediaUploadPolicy）で確かめる
+    // （media.js の uploadNotice と同じ規則）。MOV・M4V・MKV・AVI は、このパソコンで変換できなければ送らずに MP4 への変換を
+    // 案内する（refuse）。公開先の Cloudflare に置けない大きさの動画は、知らせたうえで送る（warn）。MOV などの変換した後の
+    // 大きさは、アップロードの結果（応答の warning）で知らせる。
+    function uploadNotice(file, isVideo) {
+      if (!isVideo) return null;
+      if (/\.(mov|m4v|mkv|avi)$/i.test(file.name || '')) {
+        var needsMP4 = fileInput.getAttribute('data-needs-mp4');
+        return needsMP4 ? { refuse: needsMP4 } : null;
+      }
+      var max = Number(fileInput.getAttribute('data-cloudflare-max-bytes')) || 0;
+      return max > 0 && file.size > max ? { warn: fileInput.getAttribute('data-cloudflare-warning') } : null;
+    }
+
     function upload(file) {
       var isVideo = /^video\/(mp4|webm|quicktime|x-m4v|x-matroska|x-msvideo|avi)$/i.test(file.type) ||
         /\.(mov|m4v|mkv|avi|mp4|webm)$/i.test(file.name);
@@ -1446,6 +1460,13 @@
         window.cmsToast(T('media_err_media_types'), 'error');
         return;
       }
+      var label = file.name ? file.name + ': ' : '';
+      var notice = uploadNotice(file, isVideo);
+      if (notice && notice.refuse) {
+        window.cmsToast(label + notice.refuse, 'error');
+        return;
+      }
+      if (notice) window.cmsToast(label + notice.warn, 'error');
       var data = new FormData();
       data.append('file', file, file.name || (isVideo ? 'video.mp4' : 'image.png'));
       setUploading(1, isVideo);
@@ -1463,6 +1484,7 @@
         if (textarea.readOnly) return;
         insertMediaAtCursor(json.markdown);
         window.cmsToast(T('js_media_inserted'), 'success');
+        if (json.warning && !notice) window.cmsToast(label + json.warning, 'error');
       }).catch(function (err) {
         window.cmsToast(err.message || T('js_media_upload_failed'), 'error');
       }).finally(function () { setUploading(-1, isVideo); });
