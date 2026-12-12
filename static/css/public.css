@@ -117,6 +117,7 @@
   .site-header--centered .category-nav ul { justify-content: center; }
   @media (min-width: 768px) {
     .site-header--centered .header-inner { flex-direction: column; justify-content: center; gap: 10px; padding-top: 20px; padding-bottom: 16px; }
+    .site-header--centered .search-form { flex: none; }
     .site-header--centered .site-title { font-size: 1.6rem; }
     .site-header--centered .header-tools { justify-content: center; width: 100%; }
   }
