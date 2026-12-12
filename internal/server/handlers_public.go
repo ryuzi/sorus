@@ -173,6 +173,9 @@ type publicPage struct {
 	ShowFrontCardImages   bool
 	ShowArticleCardImages bool
 	ShowRelatedCardImages bool
+	// ShowAuthor は「記事や一覧に執筆者名を表示する」の設定。renderPublic が設定から埋める。著者名を出すかは記事ごとに
+	// ShowsAuthor で決める（論文記事は OFF でも出す）。
+	ShowAuthor bool
 	// ArticlesLabel は記事の一覧（/articles）の呼び名（site_menu の articles 項目の表示名。無ければ「記事一覧」・
 	// "Articles"）。ArticlesBackLabel は記事ページの「〜一覧へ戻る」、ArticlesAllLabel はトップの「〜一覧へ」の文言。
 	// renderPublic がサイト構成と表示言語から埋める（articlesLabels）。
@@ -262,9 +265,6 @@ type publicArticle struct {
 	ImageHTML template.HTML `db:"-"`
 	// Kind は記事の種類。ページ（page）は /<slug> で配信する。
 	Kind article.Kind `db:"kind"`
-	// HideCardMedia は記事カード（partials/article_card.html）で画像の枠を出さないか。
-	// 記事一覧のカードの画像表示を切ったとき renderPublic が立てる。既定（false）は画像を出す。
-	HideCardMedia bool `db:"-"`
 
 	// 多言語化・翻訳クラスタ
 	Lang               string `db:"lang"`
@@ -1218,7 +1218,7 @@ func (s *Server) renderArticleDetail(c echo.Context, a publicArticle, lang strin
 		"publisher":        map[string]any{"@type": "Organization", "name": s.siteNameFor(a.Lang), "url": topURL},
 	}
 	var authors []any
-	if (s.getShowAuthor() || a.IsScholarly()) && a.AuthorName != "" {
+	if authorShown(s.getShowAuthor(), a.IsScholarly()) && a.AuthorName != "" {
 		authors = append(authors, map[string]any{"@type": "Person", "name": a.AuthorName})
 	}
 	for _, name := range a.CoAuthorList() {
@@ -1513,9 +1513,14 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 	}
 	// 執筆者名を表示しない設定では、表示しない著者名で記事が一致したり件数・ページ数が変わったりしないよう、
 	// 検索クエリの段階で著者名を照合から外す（論文記事は書誌情報として著者を出すため除く）。
+	showAuthor := s.getShowAuthor()
 	res, err := s.search.SearchWithOptions(c.Request().Context(), q, pageNum, searchPerPage,
-		search.Options{Lang: lang, HideAuthor: !s.getShowAuthor()})
+		search.Options{Lang: lang, HideAuthor: !showAuthor})
 	if err != nil {
+		return err
+	}
+	// 全体のページと検索窓の部分更新（HX-Request）が同じ結果を描くよう、描き分ける前に著者名の表示を決める。
+	if err := s.hideUnshownSearchAuthors(c.Request().Context(), res, showAuthor); err != nil {
 		return err
 	}
 	data := searchData{Query: q, Result: res, Pagination: pagination{Page: res.Page, TotalPages: res.TotalPages, Lang: lang}, Lang: lang}
@@ -1537,14 +1542,7 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 	// 同じ URL でもヘッダーにより全体とパーシャルを返し分けるため、キャッシュを分けさせる。
 	c.Response().Header().Add(echo.HeaderVary, "HX-Request")
 	if c.Request().Header.Get("HX-Request") == "true" {
-		if c.Response().Header().Get("Content-Security-Policy") == "" {
-			c.Response().Header().Set("Content-Security-Policy", s.publicCSP())
-		}
-		if !s.getShowAuthor() && data.Result != nil {
-			for i := range data.Result.Hits {
-				data.Result.Hits[i].Author = ""
-			}
-		}
+		s.setPublicCSP(c)
 		return c.Render(http.StatusOK, "public/search_results", data)
 	}
 	title := "検索"
@@ -1882,22 +1880,27 @@ func (s *Server) publicCSP() string {
 	return buildPublicCSP(string(s.getAnalyticsTag()))
 }
 
-// renderPublic はナビゲーション（サイト構成のメニュー、無ければカテゴリの一覧）を読み込み、公開サイトのページ name を描画する。
-// 表示中のページを指す項目には aria-current="page" を付ける。
-func (s *Server) renderPublic(c echo.Context, code int, name string, p publicPage) error {
+// setPublicCSP は公開サイトの応答に Content-Security-Policy（publicCSP）を付ける。先に付けた CSP があればそのまま使う。
+// ページ（renderPublic）と検索結果の部分更新が共有する。
+func (s *Server) setPublicCSP(c echo.Context) {
 	if c.Response().Header().Get("Content-Security-Policy") == "" {
 		c.Response().Header().Set("Content-Security-Policy", s.publicCSP())
 	}
+}
+
+// renderPublic はナビゲーション（サイト構成のメニュー、無ければカテゴリの一覧）を読み込み、公開サイトのページ name を描画する。
+// 表示中のページを指す項目には aria-current="page" を付ける。
+func (s *Server) renderPublic(c echo.Context, code int, name string, p publicPage) error {
+	s.setPublicCSP(c)
 	p.GalleryResolver = s.galleryResolver()
 	p.GalleryQueryResolver = s.galleryQueryResolver()
+	// カードの画像・執筆者名の表示はページの設定として渡し、テンプレートが描くときに決める（ArticleCard・ShowsAuthor）。
+	// ページのデータ（記事）は書き換えない。
 	cardImages := s.cardImageSettings()
 	p.ShowFrontCardImages = cardImages.Front
 	p.ShowArticleCardImages = cardImages.Article
 	p.ShowRelatedCardImages = cardImages.Related
-	applyCardDisplaySettings(p.Data, !cardImages.Article, !s.getShowAuthor())
-	if !s.getShowAuthor() {
-		p.Data = hideArticleAuthor(p.Data)
-	}
+	p.ShowAuthor = s.getShowAuthor()
 	if p.Lang == "" {
 		p.Lang = currentLang(c)
 	}
@@ -1964,93 +1967,64 @@ func (s *Server) renderPublic(c echo.Context, code int, name string, p publicPag
 	return c.Render(code, "public/"+name, p)
 }
 
-// cardLists はページデータに含まれる記事カード（partials/article_card.html で描く一覧）をすべて返す。
-// カードを保持する場所が増えたら、ここにだけ足す。カードの表示設定の適用はここを唯一の経路にする。
-func cardLists(data any) [][]publicArticle {
-	var lists [][]publicArticle
-	var sections []renderedFrontSection
-	switch d := data.(type) {
-	case indexData:
-		lists = append(lists, d.Articles)
-		sections = d.Sections
-	case *indexData:
-		lists = append(lists, d.Articles)
-		sections = d.Sections
-	case articlesData:
-		lists = append(lists, d.Articles)
-	case *articlesData:
-		lists = append(lists, d.Articles)
-	case categoryData:
-		lists = append(lists, d.Articles)
-	case *categoryData:
-		lists = append(lists, d.Articles)
-	case frontData:
-		lists = append(lists, d.Cards, d.News)
-		sections = d.Sections
-	case *frontData:
-		lists = append(lists, d.Cards, d.News)
-		sections = d.Sections
-	}
-	for _, sec := range sections {
-		lists = append(lists, sec.Cards, sec.News, sec.IndexArticles)
-	}
-	return lists
+// authorShown は記事の著者名を公開サイトに出すかを返す。「記事や一覧に執筆者名を表示する」（showAuthor）が ON なら出す。
+// OFF でも、論文・学会発表の記事（scholarly。publicArticle.IsScholarly）の著者は書誌情報として出す。記事ページの署名・
+// 構造化データ・記事カード・検索結果はすべてこの規則に従う（検索も論文記事だけは著者名で一致させる: search.Options.HideAuthor）。
+func authorShown(showAuthor, scholarly bool) bool {
+	return showAuthor || scholarly
 }
 
-// applyCardDisplaySettings はサイト設定（カードの画像を出さない・著者を出さない）を、
-// ページ内のすべての記事カードへ適用する。スライスは元のデータと要素を共有するため、
-// 値で渡されたデータにもそのまま効く。
-func applyCardDisplaySettings(data any, hideMedia bool, hideAuthor bool) {
-	if !hideMedia && !hideAuthor {
-		return
-	}
-	for _, list := range cardLists(data) {
-		for i := range list {
-			if hideMedia {
-				list[i].HideCardMedia = true
-			}
-			if hideAuthor {
-				list[i].AuthorName = ""
-			}
-		}
-	}
+// ShowsAuthor は記事 a の著者名をこのページに出すか（authorShown）。記事ページの署名に使う。
+func (p publicPage) ShowsAuthor(a publicArticle) bool {
+	return authorShown(p.ShowAuthor, a.IsScholarly())
 }
 
-// hideArticleAuthor はカードではない著者表示（記事ページの署名、関連記事、検索結果）を消す。
-// カードの著者は applyCardDisplaySettings が扱う。値で渡されたデータは、書き換えた値を返す。
-func hideArticleAuthor(data any) any {
-	clearRelated := func(d *articleData) {
-		d.Article.AuthorName = ""
-		for i := range d.RelatedArticles {
-			d.RelatedArticles[i].AuthorName = ""
+// articleCard は partials/article_card.html に渡す記事カード1枚。表示の設定（画像の枠・著者名）は記事のデータとは別に持ち、
+// 記事（publicArticle）そのものは書き換えない。
+type articleCard struct {
+	publicArticle
+	// ShowMedia はアイキャッチの枠（アイキャッチが無ければプレースホルダ）を出すか。
+	ShowMedia bool
+	// ShowAuthor は著者名を出すか。
+	ShowAuthor bool
+}
+
+// ArticleCard は記事 a を、このページの記事カードの表示設定（記事一覧のカードの画像・執筆者名）で描くカードにする。
+// 記事カードはどの一覧（トップの新着記事・記事一覧・カテゴリ）でもこれを通して描く: {{template "article_card" ($.ArticleCard .)}}。
+// トップのページカード（front.html）と関連記事のカード（article.html）は、それぞれの設定（ShowFrontCardImages・
+// ShowRelatedCardImages）をテンプレートが直接読む。
+func (p publicPage) ArticleCard(a publicArticle) articleCard {
+	return articleCard{publicArticle: a, ShowMedia: p.ShowArticleCardImages, ShowAuthor: p.ShowsAuthor(a)}
+}
+
+// hideUnshownSearchAuthors は検索結果 res のうち、著者名を公開サイトに出さない記事（authorShown）の著者名を消す。
+// showAuthor が ON なら何もしない。OFF なら、論文記事の著者名だけを残す（検索でも著者名で一致させるため）。
+func (s *Server) hideUnshownSearchAuthors(ctx context.Context, res *search.SearchResult, showAuthor bool) error {
+	if showAuthor || res == nil || len(res.Hits) == 0 {
+		return nil
+	}
+	ids := make([]string, len(res.Hits))
+	for i, h := range res.Hits {
+		ids[i] = h.ID
+	}
+	q, args, err := sqlx.In(`SELECT a.id, a.doi, a.journal_name, a.conference_name, a.co_authors FROM articles a WHERE a.id IN (?)`, ids)
+	if err != nil {
+		return err
+	}
+	var rows []publicArticle
+	if err := s.db.SelectContext(ctx, &rows, q, args...); err != nil {
+		return err
+	}
+	scholarly := make(map[string]bool, len(rows))
+	for _, a := range rows {
+		scholarly[a.ID] = a.IsScholarly()
+	}
+	for i := range res.Hits {
+		if !authorShown(showAuthor, scholarly[res.Hits[i].ID]) {
+			res.Hits[i].Author = ""
 		}
 	}
-	switch d := data.(type) {
-	case articleData:
-		clearRelated(&d)
-		return d
-	case *articleData:
-		clearRelated(d)
-	case frontData:
-		clearRelated(&d.articleData)
-		return d
-	case *frontData:
-		clearRelated(&d.articleData)
-	case searchData:
-		if d.Result != nil {
-			for i := range d.Result.Hits {
-				d.Result.Hits[i].Author = ""
-			}
-		}
-		return d
-	case *searchData:
-		if d.Result != nil {
-			for i := range d.Result.Hits {
-				d.Result.Hits[i].Author = ""
-			}
-		}
-	}
-	return data
+	return nil
 }
 
 // isThemePreview は管理画面のテーマのプレビューとして描画している内部要求か返す。

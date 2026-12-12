@@ -32,6 +32,22 @@
     <button type="button" data-reload-page class="btn btn-primary btn-sm shrink-0">{{$.T "edit_lock_lost_reload"}}</button>
   </div>
 
+  {{/* 公開先がまだ無いまま記事を公開した直後（?flash=published_no_target）。記事は SORUS の中で公開状態になっただけで、まだ
+       読者には届いていない。公開の2段階（公開する → サイトに反映）の残りを、消えるトーストとは別にこの画面に残して示す。
+       「公開先」の画面は管理者だけが開ける（ほかの人には管理者に頼むよう伝える）。 */}}
+  {{if eq $.FlashKey "published_no_target"}}
+  <section id="publish-next-step" class="notice notice-info mb-4 p-4" role="status" aria-labelledby="publish-next-step-title">
+    <h2 id="publish-next-step-title" class="font-semibold">{{$.T "publish_next_step_title"}}</h2>
+    <p class="mt-1 text-sm">{{$.T "publish_next_step_desc"}}</p>
+    <ol class="mt-2 list-decimal space-y-0.5 pl-5 text-sm">
+      <li>{{$.T "publish_next_step_choose"}}</li>
+      <li>{{$.T "publish_next_step_reflect"}}</li>
+    </ol>
+    {{if $.User.HasRole "admin"}}<a id="publish-next-step-link" href="/admin/publish" class="btn btn-primary btn-sm mt-3">{{$.T "publish_next_step_open"}}</a>
+    {{else}}<p id="publish-next-step-ask-admin" class="mt-2 text-sm">{{$.T "publish_next_step_ask_admin"}}</p>{{end}}
+  </section>
+  {{end}}
+
   {{if and (not $d.IsNew) (eq $st "review")}}
   <section id="review-panel" class="mb-4 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-neutral-950">
     <p class="font-semibold"> {{$.T "article_edit_this_article_is_awaiting_review"}}</p>

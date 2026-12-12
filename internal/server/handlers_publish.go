@@ -88,7 +88,7 @@ func init() {
 		pageNames = append(pageNames, "publish")
 	}
 	// 通知の文言は辞書（internal/i18n）の同じ名前のキーから表示言語で引く（registerFlash）。
-	registerFlash("publish_saved", "publish_trusted",
+	registerFlash("publish_saved", "publish_saved_first", "publish_trusted",
 		flashPublishedReflecting, flashPublishedNoTarget, flashPublishedManual,
 		"restored_reflecting", "restored_manual", "restored_no_target",
 		"settings_saved_manual", "settings_saved_reflecting", "structure_saved_manual", "structure_saved_reflecting")
@@ -636,6 +636,12 @@ func (s *Server) publishPageData(c echo.Context, cfg publishConfig) publishPageD
 	return d
 }
 
+// isCloudflareKind は公開先の種類 kind が Cloudflare（Pages・Workers）か。Cloudflare には1ファイルの上限
+// （video.CloudflareMaxFileSize）があり、それより大きいファイルを含むと反映は失敗する。
+func isCloudflareKind(kind string) bool {
+	return kind == publishKindCloudflare || kind == publishKindCloudflareWorkers
+}
+
 // cloudflareUploadWarnings は、公開先 kind が Cloudflare（Pages・Workers）のとき、公開中の記事（読者に見えている記事）が使う
 // メディアのファイルのうち、Cloudflare に置ける1ファイルの上限（video.CloudflareMaxFileSize）を超えるものごとに、lang の
 // 注意の文を返す（メディアの登録順）。そのファイルがあると反映は失敗する（publish.ErrFileTooLarge）ため、反映する前の画面
@@ -643,7 +649,7 @@ func (s *Server) publishPageData(c echo.Context, cfg publishConfig) publishPageD
 // 上限を超えうるのは動画だけ（画像は Config.MaxUploadSize までで、既定の 15MB は上限より小さい）なので、画像の上限が
 // Cloudflare の上限以下なら動画だけを調べる。
 func (s *Server) cloudflareUploadWarnings(ctx context.Context, kind, lang string) ([]string, error) {
-	if kind != publishKindCloudflare && kind != publishKindCloudflareWorkers {
+	if !isCloudflareKind(kind) {
 		return nil, nil
 	}
 	query := `SELECT id, filename, path_original, path_large, path_medium, path_small, mime_type FROM media`
@@ -1044,7 +1050,13 @@ func (s *Server) handlePublishSave(c echo.Context) error {
 			return err
 		}
 	}
-	return c.Redirect(http.StatusSeeOther, s.publishPageURL("publish_saved"))
+	flash := "publish_saved"
+	// 初めて公開先を決めたときは、公開の2段階の最後の一歩（サイトに反映）を知らせる。公開サーバーを使っているあいだ
+	// （静的サイトは待機中）は静的サイトへ反映しないため、いつもの通知にする。
+	if !saved.configured() && s.staticPublishActive() {
+		flash = "publish_saved_first"
+	}
+	return c.Redirect(http.StatusSeeOther, s.publishPageURL(flash))
 }
 
 func isCustomDomain(urlStr string) bool {

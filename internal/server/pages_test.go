@@ -155,9 +155,6 @@ func TestPublicPageRedirectsAndNotFound(t *testing.T) {
 func TestPagesAreNotInTimeOrderedLists(t *testing.T) {
 	t.Parallel()
 	env := newPagesEnv(t, Config{})
-	// 一覧のマークアップはグリッド前提で固定しているため、グリッドの標準テーマを明示する
-	// （既定テーマ blog はリスト表示）。
-	env.setTheme("shop")
 	env.server.setRAGService(rag.NewService(env.db, nil))
 	// すべて同じ埋め込みにして、ページが関連記事の候補に入る状況を作る。
 	for _, slug := range []string{"keion-live", "library-room", "research", "access"} {
@@ -177,7 +174,8 @@ func TestPagesAreNotInTimeOrderedLists(t *testing.T) {
 	list := c.get("/articles")
 	expectStatus(t, list, http.StatusOK)
 	expectContains(t, list.Body, "<title>記事一覧 | テスト研究室</title>", `<h1 class="page-title">記事一覧</h1>`,
-		`<link rel="canonical" href="https://media.example.ac.jp/articles">`, `<div class="card-grid">`,
+		// 一覧の入れ物の修飾クラス（card-grid--list など）はテーマの並べ方の宣言で変わるため、どのテーマでも通るよう前方一致で見る。
+		`<link rel="canonical" href="https://media.example.ac.jp/articles">`, `<div class="card-grid`,
 		`href="/articles/keion-live"`, `href="/articles/library-room"`)
 	expectNotContainsAny(t, "/articles", list.Body, pages...)
 

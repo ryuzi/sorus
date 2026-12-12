@@ -130,7 +130,7 @@ var catalog = map[Lang]map[string]string{
 
 		// 記事を今すぐ公開したあと、静的サイト（公開先）への反映について知らせる（記事公開時の自動反映）。
 		"published_reflecting":        "記事を公開しました。公開先への反映を開始しました",
-		"published_no_target":         "記事を公開しました。（公開先が未設定のため、公開先設定画面から設定してください）",
+		"published_no_target":         "記事を公開しました。読者に届けるには、次に「公開先」を設定してください",
 		"published_manual":            "記事を公開しました。公開先へ反映するには『サイトに反映』を実行してください",
 		"restored_reflecting":         "過去のバージョンに復元しました。公開先への反映を開始しました",
 		"restored_manual":             "過去のバージョンに復元しました。公開先へ反映するには『サイトに反映』を実行してください",
@@ -141,6 +141,19 @@ var catalog = map[Lang]map[string]string{
 		"category_deleted_reflecting": "カテゴリを削除しました。公開サイトへの自動反映を開始しました",
 		"category_deleted_manual":     "カテゴリを削除しました。公開先へ反映するには『サイトに反映』を実行してください",
 		"category_deleted_no_target":  "カテゴリを削除しました。公開先設定画面で公開先を設定してください",
+
+		// 公開先がまだ無いまま記事を公開した直後に、記事の編集画面に残す「次にすること」（公開の2段階: 公開する → サイトに反映）。
+		"publish_next_step_title":     "次は「公開先」を設定します",
+		"publish_next_step_desc":      "記事は SORUS の中で公開状態になりましたが、まだインターネットには出ていません。公開先は最初に一度だけ設定します。",
+		"publish_next_step_choose":    "「公開先」の画面で、送り先（Cloudflare・レンタルサーバー・パソコンのフォルダなど）を選んで保存する",
+		"publish_next_step_reflect":   "同じ画面の「サイトに反映」を押す。公開中の記事がサイトとして読者に届きます",
+		"publish_next_step_open":      "公開先を設定する",
+		"publish_next_step_ask_admin": "公開先の設定は管理者が行います。管理者に設定を頼んでください。",
+		// 公開先を設定したが、まだ一度も「サイトに反映」していないときに、「公開先」の画面の「サイトに反映」に添える案内。
+		"publish_saved_first":          "公開先を保存しました。最後に「サイトに反映」を押すと、サイトが公開されます",
+		"publish_first_reflect_title":  "あと一歩です。「サイトに反映」を押してください",
+		"publish_first_reflect_auto":   "押すと、公開中の記事がこの公開先に届き、サイトが公開されます。次からは、記事を公開するたびに自動で反映されます。",
+		"publish_first_reflect_manual": "押すと、公開中の記事がこの公開先に届き、サイトが公開されます。次からも、記事を公開したらここで「サイトに反映」を押してください。",
 
 		"token_revoked": "API トークンを失効させました", "token_created": "API トークンを発行しました。この画面を閉じる前にコピーしてください",
 		"backup_restored": "バックアップから復元しました", "backup_relogin": "バックアップから復元しました。復元したデータのアカウントでもう一度ログインしてください",
@@ -888,7 +901,7 @@ var catalog = map[Lang]map[string]string{
 
 		// 管理画面のページの題名（<title>）。
 		"media_library_title": "メディアライブラリ", "setup_title": "はじめに", "forgot_password_title": "パスワードを忘れたとき",
-		"setup_starter": "サイトのたたき台", "setup_starter_blog": "ブログ", "setup_starter_docs": "ドキュメント", "setup_starter_portfolio": "Webサイト・ポートフォリオ", "setup_starter_blank": "空のサイト",
+		"setup_starter": "サイトのたたき台", "setup_starter_blog": "ブログ", "setup_starter_docs": "ドキュメント", "setup_starter_portfolio": "ウェブサイト", "setup_starter_blank": "空のサイト",
 		"general_settings_title": "基本設定", "ai_settings_title": "AIの設定",
 		// 管理画面のスクリプト（static/js の reflect.js・manuscript.js・remote_invite.js）が window.sorusT で引く文言。
 		"js_pub_enter_site_url":         "「公開サイトのURL」を入力する",
@@ -2503,6 +2516,8 @@ var catalog = map[Lang]map[string]string{
 		"media_image_upload_formats":             "画像は JPEG・PNG・WebP（最大 %d MB）",
 		"media_video_upload_formats":             "動画は MP4・WebM（最大 %d MB）",
 		"media_video_upload_conversion":          "MOV などの動画はアップロード時に自動で変換します。",
+		"media_video_upload_needs_mp4":           "MOV・M4V・MKV・AVI の動画は、MP4 に変換してからアップロードしてください。",
+		"media_warn_cloudflare_too_large":        "Cloudflare では %[1]d MB を超えるファイルは公開できません。「%[2]s」（%[3]s）は、短くするか画質を下げて %[1]d MB 以下にしてから使うか、YouTube に載せて埋め込んでください。",
 		"media_picker_featured_images_only":      "アイキャッチには画像を選んでください。",
 		"js_media_uploading":                     "アップロード中…（%s 件）",
 		"js_media_upload_failed":                 "ファイルをアップロードできませんでした。",
@@ -2985,7 +3000,7 @@ var catalog = map[Lang]map[string]string{
 		"remote_unpublish_failed": "Unpublished on this PC, but it could not be taken down from the publish server.",
 
 		"published_reflecting":        "Article published. Started sending it to your publishing destination.",
-		"published_no_target":         "Article published. (No publishing destination is set up yet. Set one up on the Publishing screen.)",
+		"published_no_target":         "Article published. To make it visible to readers, set up a publishing destination next.",
 		"published_manual":            "Article published. To send it to your publishing destination, run “Update site”.",
 		"restored_reflecting":         "Previous version restored. Started sending it to your publishing destination.",
 		"restored_manual":             "Previous version restored. To send it to your publishing destination, run “Update site”.",
@@ -2996,6 +3011,17 @@ var catalog = map[Lang]map[string]string{
 		"category_deleted_reflecting": "Category deleted. Started sending the update to your public site.",
 		"category_deleted_manual":     "Category deleted. To send the update to your publishing destination, run “Update site”.",
 		"category_deleted_no_target":  "Category deleted. Set up a publishing destination on the Publishing screen.",
+
+		"publish_next_step_title":      "Next: set up a publishing destination",
+		"publish_next_step_desc":       "The article is published inside SORUS, but it is not on the internet yet. You set up the destination only once.",
+		"publish_next_step_choose":     "On the “Publishing” screen, choose where to send your site (Cloudflare, a rental server, a folder on this PC, and so on) and save it.",
+		"publish_next_step_reflect":    "Press “Update site” on the same screen. Your published articles reach readers as a website.",
+		"publish_next_step_open":       "Set up a destination",
+		"publish_next_step_ask_admin":  "An administrator sets up the publishing destination. Ask an administrator to set it up.",
+		"publish_saved_first":          "Publishing destination saved. Press “Update site” to put your site online.",
+		"publish_first_reflect_title":  "One more step: press “Update site”",
+		"publish_first_reflect_auto":   "Your published articles are sent to this destination and your site goes online. From now on, publishing an article updates the site automatically.",
+		"publish_first_reflect_manual": "Your published articles are sent to this destination and your site goes online. From now on, press “Update site” here after you publish an article.",
 
 		"token_revoked": "API token revoked", "token_created": "API token created. Copy it before closing this page.",
 		"backup_restored": "Restored from the backup", "backup_relogin": "Restored from the backup. Sign in again with an account from the restored data.",
@@ -3733,7 +3759,7 @@ var catalog = map[Lang]map[string]string{
 
 		// 管理画面のページの題名（<title>）。
 		"media_library_title": "Media library", "setup_title": "Getting started", "forgot_password_title": "Forgot your password",
-		"setup_starter": "Starter site", "setup_starter_blog": "Blog", "setup_starter_docs": "Documentation", "setup_starter_portfolio": "Website / portfolio", "setup_starter_blank": "Empty site",
+		"setup_starter": "Starter site", "setup_starter_blog": "Blog", "setup_starter_docs": "Documentation", "setup_starter_portfolio": "Website", "setup_starter_blank": "Empty site",
 		"general_settings_title": "General Settings", "ai_settings_title": "AI Settings",
 		// 管理画面のスクリプト（static/js の reflect.js・manuscript.js・remote_invite.js）が window.sorusT で引く文言。
 		"js_pub_enter_site_url":         "Enter the \"Public site URL\"",
@@ -5345,6 +5371,8 @@ var catalog = map[Lang]map[string]string{
 		"media_image_upload_formats":             "Images: JPEG, PNG or WebP (up to %d MB)",
 		"media_video_upload_formats":             "Videos: MP4 or WebM (up to %d MB)",
 		"media_video_upload_conversion":          "MOV and other supported videos are converted automatically during upload.",
+		"media_video_upload_needs_mp4":           "Convert MOV, M4V, MKV and AVI videos to MP4 before uploading.",
+		"media_warn_cloudflare_too_large":        "Cloudflare cannot publish files larger than %[1]d MB. Make “%[2]s” (%[3]s) %[1]d MB or smaller by trimming it or lowering its quality, or upload it to YouTube and embed it.",
 		"media_picker_featured_images_only":      "Choose an image for the featured image.",
 		"js_media_uploading":                     "Uploading… (%s)",
 		"js_media_upload_failed":                 "Could not upload the file.",

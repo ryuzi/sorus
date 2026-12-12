@@ -59,7 +59,7 @@
     <span id="media-upload-formats" class="flex flex-wrap justify-center gap-x-3 text-xs text-neutral-600">
       <span>{{$.T "media_image_upload_formats" $d.MaxImageMB}}</span>
       <span>{{$.T "media_video_upload_formats" $d.MaxVideoMB}}</span>
-      {{if $d.HasFFmpeg}}<span class="basis-full">{{$.T "media_video_upload_conversion"}}</span>{{end}}
+      {{if $d.HasFFmpeg}}<span class="basis-full">{{$.T "media_video_upload_conversion"}}</span>{{else}}<span id="media-upload-needs-mp4" class="basis-full">{{$.T "media_video_upload_needs_mp4"}}</span>{{end}}
     </span>
     <input id="media-upload-input" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.mov,.m4v,.mkv,.avi" class="sr-only" multiple
            aria-labelledby="media-dropzone-label" aria-describedby="media-upload-formats">

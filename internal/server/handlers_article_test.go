@@ -394,7 +394,7 @@ func TestArticlePublishWithoutDestination(t *testing.T) {
 		c := env.completeSetup()
 		loc := expectRedirect(t, c.postForm("/admin/articles/new", articleFormFor("公開先なし", "no-target", "publish")), "/admin/articles/")
 		expectFlash(t, loc, flashPublishedNoTarget)
-		expectContains(t, c.get(loc).Body, "記事を公開しました。（公開先が未設定のため、公開先設定画面から設定してください）")
+		expectContains(t, c.get(loc).Body, "記事を公開しました。読者に届けるには、次に「公開先」を設定してください")
 
 		if err := upsertSetting(env.db, "desktop_intent", "writer"); err != nil {
 			t.Fatal(err)
