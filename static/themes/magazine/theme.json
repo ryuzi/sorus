@@ -1,0 +1,7 @@
+{
+  "name": { "ja": "マガジン", "en": "Magazine" },
+  "description": { "ja": "写真を大きく見せる、読み物のメディアや特集サイトのための設計", "en": "Large photography and editorial rhythm for media and magazine sites" },
+  "color_scheme": "light dark",
+  "order": 40,
+  "layout": { "header_style": "inline", "hero_layout": "split", "article_list": "magazine", "doc_nav": false, "front_sidebar": false }
+}

@@ -157,7 +157,7 @@ CREATE TABLE IF NOT EXISTS settings (
     value      TEXT NOT NULL,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'modern');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'blog');
 `
 
 // schemaV6 はメディアライブラリ（DAM）用に、画像の代替テキスト・キャプション・AI タグを media に追加する。
@@ -169,16 +169,11 @@ ALTER TABLE media ADD COLUMN caption TEXT NOT NULL DEFAULT '';
 ALTER TABLE media ADD COLUMN ai_tags TEXT NOT NULL DEFAULT '';
 `
 
-// schemaV7 は廃止した公開テーマ（minimal・editorial・mono）の保存値を、見た目の近い残ったテーマに置き換える
-// （theme system v2）。古いバックアップから復元した DB も、起動時にこの置き換えを受ける。
-const schemaV7 = `
-UPDATE settings SET value = CASE value
-    WHEN 'minimal'   THEN 'modern'
-    WHEN 'editorial' THEN 'news'
-    WHEN 'mono'      THEN 'tech'
-    ELSE value END
-WHERE key = 'theme';
-`
+// schemaV7 は当初、廃止した公開テーマ（minimal・editorial・mono）の保存値を別のテーマに
+// 置き換える移行だった。後方互換のためだけの置き換えはしないという方針により、その置き換えは
+// 取りやめた。版番号の並びを保つため、移行の枠だけを残す。保存値が存在しないテーマを指す場合は、
+// 実行時の解決で既定テーマにフォールバックする。
+const schemaV7 = `SELECT 1;`
 
 // schemaV8 は固定ページ（サイト構成）のため、記事に種類 kind（post: 記事 / page: ページ）を足す。
 // 既存の記事はすべて post になる。公開サイトの時系列の一覧は kind と状態・公開日時で絞るため、索引を作る。

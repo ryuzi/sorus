@@ -553,9 +553,9 @@ func TestMaintenanceOnServerMode(t *testing.T) {
 	expectStatus(t, anon.rawRequest(http.MethodPost, "/api/mcp", nil), http.StatusUnauthorized)
 
 	// サーバー内部の要求（テーマのプレビュー・「サイトに反映」の静的エクスポート）はメンテナンス画面にしない。
-	preview := staff.get("/admin/settings/theme/preview?theme=tech&page=article")
+	preview := staff.get("/admin/settings/theme/preview?theme=docs&page=article")
 	expectStatus(t, preview, http.StatusOK)
-	expectContains(t, preview.Body, `data-theme="tech"`)
+	expectContains(t, preview.Body, `data-theme="docs"`)
 	expectNotContains(t, preview.Body, maintenanceTitleJA)
 	out := filepath.Join(t.TempDir(), "dist")
 	if _, err := remote.server.Export(t.Context(), ExportOptions{OutDir: out}); err != nil {
@@ -1000,7 +1000,7 @@ func TestMaintenanceUsesThemeBundledPage(t *testing.T) {
 	expectCustomMaintenancePage(t, "theme again", reader.get("/"), themeMaintMarker, customMaintMarker)
 
 	// 標準テーマに戻して反映すると、標準画面に戻る。
-	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"modern"}}), "/admin/settings/theme")
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"blog"}}), "/admin/settings/theme")
 	pushRemoteSettings(t, adm, http.StatusOK)
 	expectMaintenancePage(t, "builtin theme", reader.get("/"), themeMaintMarker)
 }
@@ -1059,7 +1059,7 @@ func TestRemoteMaintenancePageDownload(t *testing.T) {
 
 	// 英語表示では標準画面も英語。
 	expectOK(t, adm.postJSON("/admin/remote/maintenance/page", url.Values{"clear": {"1"}}, nil))
-	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"modern"}}), "/admin/settings/theme")
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"blog"}}), "/admin/settings/theme")
 	adm.useEnglish()
 	expectDownloadedMaintenance(t, adm.get(download), maintenanceSourceDefault, `<html lang="en">`)
 	expectContains(t, adm.get(operationsPagePath).Body, "Download the current maintenance page", `download="maintenance.html"`)

@@ -204,7 +204,7 @@ func TestDesktopPreviewOpenUsesSingleUseToken(t *testing.T) {
 	t.Setenv("THEMES_DIR", t.TempDir())
 	opened := stubDesktopOpenBrowser(t, nil)
 	env, _ := newDesktopEnv(t)
-	if _, err := env.db.Exec(`INSERT INTO settings (key, value) VALUES ('theme', 'news'), ('analytics_tag', '<script id="site-analytics"></script>')
+	if _, err := env.db.Exec(`INSERT INTO settings (key, value) VALUES ('theme', 'magazine'), ('analytics_tag', '<script id="site-analytics"></script>')
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestDesktopPreviewOpenUsesSingleUseToken(t *testing.T) {
 			t.Errorf("%s = %q, want %q", header, got, want)
 		}
 	}
-	expectContains(t, res.Body, `data-theme="news"`, `<meta name="robots" content="noindex">`,
+	expectContains(t, res.Body, `data-theme="magazine"`, `<meta name="robots" content="noindex">`,
 		"<title>既定のブラウザで確かめる下書き | ", "本文の段落です。")
 	expectNotContainsAny(t, "token preview", res.Body, windowScriptMarker, `id="site-analytics"`)
 

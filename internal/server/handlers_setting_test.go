@@ -871,10 +871,10 @@ func TestThemeSettingsMissingWarningEdgeCases(t *testing.T) {
 	expectContains(t, res.Body, `id="theme-missing-warning"`, "「&lt;img src=x onerror=alert(1)&gt;」")
 	expectNotContains(t, res.Body, `<img src=x onerror=alert(1)>`)
 
-	env.setTheme("  tech\n")
+	env.setTheme("  docs\n")
 	res = adm.get(themeSettingsPath)
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `value="tech" required checked`, `id="theme-applied-tech"`)
+	expectContains(t, res.Body, `value="docs" required checked`, `id="theme-applied-docs"`)
 	expectNotContains(t, res.Body, `id="theme-missing-warning"`)
 }
 

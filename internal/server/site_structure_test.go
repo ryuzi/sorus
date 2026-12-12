@@ -551,7 +551,8 @@ func TestFrontPageComposition(t *testing.T) {
 		t.Fatal(err)
 	}
 	body = c.get("/").Body
-	expectContains(t, body, `<h1 class="page-title">新着記事</h1>`, `<div class="card-grid">`)
+	// 既定テーマ（blog）はリスト表示のため、一覧の入れ物は list の修飾クラスを伴う。
+	expectContains(t, body, `<h1 class="page-title">新着記事</h1>`, `<div class="card-grid card-grid--list">`)
 	expectNotContainsAny(t, "unresolved front", body, "front-hero", "front-cards")
 	expectContains(t, adm.get("/admin/settings/structure").Body, html.EscapeString("トップページに選んだページ「research」が見つからないか"))
 }
@@ -783,7 +784,7 @@ func TestThemePreviewShowsConfiguredStructure(t *testing.T) {
 		t.Fatal(err)
 	}
 	adm := env.loggedIn(admin)
-	for _, id := range []string{"modern", "tech", "news", "portal"} {
+	for _, id := range []string{"blog", "docs", "magazine", "site"} {
 		res := adm.get("/admin/settings/theme/preview?theme=" + id)
 		expectStatus(t, res, http.StatusOK)
 		expectContains(t, res.Body, `data-theme="`+id+`"`, `<h1 id="front-hero-title" class="article-title">アクセス</h1>`)

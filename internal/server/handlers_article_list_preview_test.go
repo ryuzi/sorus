@@ -125,7 +125,7 @@ func TestImportWordingIsGeneric(t *testing.T) {
 func TestArticleThemePreviewRendersUnpublishedArticlesWithCurrentTheme(t *testing.T) {
 	t.Setenv("THEMES_DIR", t.TempDir())
 	env := newTestEnvWith(t, Config{CountStaffViews: true}, nil)
-	if _, err := env.db.Exec(`INSERT INTO settings (key, value) VALUES ('theme', 'news'), ('analytics_tag', '<script id="site-analytics"></script>')
+	if _, err := env.db.Exec(`INSERT INTO settings (key, value) VALUES ('theme', 'magazine'), ('analytics_tag', '<script id="site-analytics"></script>')
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestArticleThemePreviewRendersUnpublishedArticlesWithCurrentTheme(t *testin
 			t.Errorf("%s = %q, want %q", header, got, want)
 		}
 	}
-	expectContains(t, res.Body, `data-theme="news"`, `/static/themes/news/theme.css?v=`, `<meta name="robots" content="noindex">`,
+	expectContains(t, res.Body, `data-theme="magazine"`, `/static/themes/magazine/theme.css?v=`, `<meta name="robots" content="noindex">`,
 		"<title>下書きの記事 | ", "本文の段落です。", "はじめに")
 	expectNotContainsAny(t, "draft preview", res.Body, `/static/themes/modern/`, `id="site-analytics"`, windowScriptMarker,
 		`class="theme-preview-bar"`)
@@ -161,7 +161,7 @@ func TestArticleThemePreviewRendersUnpublishedArticlesWithCurrentTheme(t *testin
 		for _, u := range []testUser{studentA, chief, admin} {
 			res := env.loggedIn(u).get("/admin/articles/" + other + "/preview")
 			expectStatus(t, res, http.StatusOK)
-			expectContains(t, res.Body, "鈴木さんの記事", `data-theme="news"`)
+			expectContains(t, res.Body, "鈴木さんの記事", `data-theme="magazine"`)
 		}
 	}
 	// プレビューは閲覧数に数えない（スタッフの閲覧も数える設定でも）。
@@ -179,7 +179,7 @@ func TestArticleThemePreviewRendersUnpublishedArticlesWithCurrentTheme(t *testin
 		}
 		page := writer.get("/admin/articles/" + m[1] + "/preview")
 		expectStatus(t, page, http.StatusOK)
-		expectContains(t, page.Body, "地図の説明", `data-theme="news"`)
+		expectContains(t, page.Body, "地図の説明", `data-theme="magazine"`)
 	})
 
 	t.Run("trashed and unknown articles are not found", func(t *testing.T) {

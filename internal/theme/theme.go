@@ -28,7 +28,7 @@ import (
 )
 
 // Default は保存値が無いとき・カタログに無いときに使うテーマ。カタログに必ず含まれる。
-const Default = "modern"
+const Default = "blog"
 
 // idPattern はテーマ ID（ディレクトリ名）として受け付ける形式。
 var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,40}$`)

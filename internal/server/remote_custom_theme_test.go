@@ -191,13 +191,13 @@ func TestRemotePushBuiltinThemeSendsNoFiles(t *testing.T) {
 	t.Parallel()
 	env, _, vpsThemes := newRemoteThemeEnv(t, false)
 	adm := env.local.loggedIn(admin)
-	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"news"}}), "/admin/settings/theme")
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"magazine"}}), "/admin/settings/theme")
 	msg := pushRemoteSettings(t, adm, http.StatusOK)
 	if msg != "基本設定とサイト構成を公開サーバーへ反映しました" {
 		t.Errorf("message = %q", msg)
 	}
-	if got := env.remote.setting("theme"); got != "news" {
-		t.Errorf("remote theme = %q, want news", got)
+	if got := env.remote.setting("theme"); got != "magazine" {
+		t.Errorf("remote theme = %q, want magazine", got)
 	}
 	if _, err := os.Stat(vpsThemes); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("pushing a built-in theme touched the public server's theme directory: %v", err)
@@ -302,7 +302,7 @@ func TestSyncSettingsRejectsBadThemePackages(t *testing.T) {
 		many[fmt.Sprintf("img/%d.png", i)] = "x"
 	}
 	oversized := make([]byte, theme.MaxArchiveSize+1)
-	builtinPkg := themePackage(t, "modern", testThemeFiles("modern", "偽"))
+	builtinPkg := themePackage(t, "blog", testThemeFiles("blog", "偽"))
 
 	for _, tc := range []struct {
 		name     string
@@ -319,7 +319,7 @@ func TestSyncSettingsRejectsBadThemePackages(t *testing.T) {
 		{"symlink", SyncSettings{Theme: strPtr("paper"), ThemePackage: evil(v2, symlink)}, "不正なファイルパス"},
 		{"missing theme.css", SyncSettings{Theme: strPtr("paper"), ThemePackage: themePackage(t, "paper", noCSS)}, "形式"},
 		{"external css", SyncSettings{Theme: strPtr("paper"), ThemePackage: themePackage(t, "paper", externalCSS)}, "形式"},
-		{"built-in id", SyncSettings{Theme: strPtr("modern"), ThemePackage: builtinPkg}, "標準テーマと同じ ID"},
+		{"built-in id", SyncSettings{Theme: strPtr("blog"), ThemePackage: builtinPkg}, "標準テーマと同じ ID"},
 		{"id differs from theme", SyncSettings{Theme: strPtr("other"), ThemePackage: themePackage(t, "paper", v2)}, "一致しません"},
 		{"package without theme", SyncSettings{SiteName: strPtr("変えない"), ThemePackage: themePackage(t, "paper", v2)}, "theme も指定"},
 		{"invalid structure", SyncSettings{Theme: strPtr("paper"), ThemePackage: themePackage(t, "paper", v2), FrontSections: &[]FrontSection{{Type: FrontSectionGallery, Limit: -1}}}, "サイト構成"},
@@ -343,9 +343,9 @@ func TestSyncSettingsRejectsBadThemePackages(t *testing.T) {
 			if got, _ := remote.server.themeCatalog().Get("paper"); got.Label("ja") != "ペーパー" {
 				t.Errorf("catalog paper = %+v, want the previous version", got)
 			}
-			if _, ok := remote.server.themeCatalog().Get("modern"); !ok {
+			if _, ok := remote.server.themeCatalog().Get("blog"); !ok {
 				t.Error("the built-in theme disappeared")
-			} else if m, _ := remote.server.themeCatalog().Get("modern"); m.IsCustom {
+			} else if m, _ := remote.server.themeCatalog().Get("blog"); m.IsCustom {
 				t.Error("the built-in theme was replaced")
 			}
 			if _, err := os.Stat(filepath.Join(filepath.Dir(vpsThemes), "escape.css")); err == nil {

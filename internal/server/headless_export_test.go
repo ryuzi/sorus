@@ -162,7 +162,7 @@ func TestHeadlessExport_SitePagesArticlesAndPrivacyFilter(t *testing.T) {
 		}
 	})
 
-	env.setTheme("tech")
+	env.setTheme("docs")
 	writeTestFile(t, filepath.Join(env.uploadDir, "first-hero.webp"), "RIFFfirstWEBP")
 	writeTestFile(t, filepath.Join(env.uploadDir, "second-hero.webp"), "RIFFsecondWEBP")
 	writeTestFile(t, filepath.Join(env.uploadDir, "about-hero.webp"), "RIFFaboutWEBP")
@@ -235,7 +235,7 @@ func TestHeadlessExport_SitePagesArticlesAndPrivacyFilter(t *testing.T) {
 	if site.SiteName != "Headless テストサイト" || site.SiteDescription != "Headless JSON 出力の検証" {
 		t.Errorf("site info = %+v", site)
 	}
-	if site.BaseURL != testBaseURL || site.Lang != "ja" || site.Theme != "tech" {
+	if site.BaseURL != testBaseURL || site.Lang != "ja" || site.Theme != "docs" {
 		t.Errorf("site base/lang/theme = %q / %q / %q", site.BaseURL, site.Lang, site.Theme)
 	}
 	if site.FrontPage != "about" {

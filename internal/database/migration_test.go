@@ -93,8 +93,8 @@ func TestMigrateUpgradesV1DatabaseWithoutDataLoss(t *testing.T) {
 	if err := db.Get(&defaultTheme, `SELECT value FROM settings WHERE key = 'theme'`); err != nil {
 		t.Fatalf("read default theme: %v", err)
 	}
-	if defaultTheme != "modern" {
-		t.Errorf("default theme = %q, want modern", defaultTheme)
+	if defaultTheme != "blog" {
+		t.Errorf("default theme = %q, want blog", defaultTheme)
 	}
 
 	if after := articleRows(t, db); !reflect.DeepEqual(before, after) {
@@ -688,11 +688,11 @@ func openV6DB(t *testing.T, path string) *sqlx.DB {
 	return db
 }
 
-func TestMigrateV7ReplacesLegacyThemes(t *testing.T) {
+func TestMigrateLeavesLegacyThemeValuesUntouched(t *testing.T) {
 	for _, tc := range []struct{ stored, want string }{
-		{"mono", "tech"},
-		{"minimal", "modern"},
-		{"editorial", "news"},
+		{"mono", "mono"},
+		{"minimal", "minimal"},
+		{"editorial", "editorial"},
 		{"news", "news"},
 		{"tech", "tech"},
 		{"my-custom", "my-custom"},
@@ -730,8 +730,8 @@ func TestMigrateV7ReplacesLegacyThemes(t *testing.T) {
 func TestFreshInstallStoresDefaultTheme(t *testing.T) {
 	forEachKind(t, func(t *testing.T, db *sqlx.DB) {
 		var theme string
-		if err := db.Get(&theme, "SELECT value FROM settings WHERE key = 'theme'"); err != nil || theme != "modern" {
-			t.Errorf("theme = %q (%v), want modern", theme, err)
+		if err := db.Get(&theme, "SELECT value FROM settings WHERE key = 'theme'"); err != nil || theme != "blog" {
+			t.Errorf("theme = %q (%v), want blog", theme, err)
 		}
 	})
 }

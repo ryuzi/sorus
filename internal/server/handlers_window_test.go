@@ -457,7 +457,7 @@ func TestWindowEndpointAndScriptOnlyInDesktopMode(t *testing.T) {
 	}
 	expectNotContainsAny(t, "rendered window script", setup.Body, "EventSource")
 	c := desktopEnv.completeSetup()
-	for _, path := range []string{"/admin", "/admin/articles", "/admin/settings/theme/preview?theme=tech",
+	for _, path := range []string{"/admin", "/admin/articles", "/admin/settings/theme/preview?theme=docs",
 		DesktopQuitPath} {
 		res := c.get(path)
 		expectStatus(t, res, http.StatusOK)

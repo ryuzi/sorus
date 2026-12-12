@@ -95,8 +95,8 @@ func TestPublicThemes(t *testing.T) {
 		t.Error("admin navigation does not show the theme settings link")
 	}
 	// 名前・説明はカタログ（theme.json）から出す。
-	expectContains(t, page.Body, "テーマ設定", `value="modern"`, `value="tech"`, `value="news"`,
-		"モダン", "テック", "ニュース", "明朝体の見出しと紙面のようなレイアウト")
+	expectContains(t, page.Body, "テーマ設定", `value="blog"`, `value="docs"`, `value="magazine"`,
+		"ブログ", "ドキュメント", "マガジン", "和紙の温もりと明朝の見出し")
 	for _, legacy := range []string{"minimal", "editorial", "mono"} {
 		if strings.Contains(page.Body, `value="`+legacy+`"`) {
 			t.Errorf("theme settings offers legacy theme %s", legacy)
@@ -104,7 +104,7 @@ func TestPublicThemes(t *testing.T) {
 	}
 
 	// 前後の空白は除いて保存する。
-	res := admin.postForm("/admin/settings/theme", url.Values{"theme": {" news "}})
+	res := admin.postForm("/admin/settings/theme", url.Values{"theme": {" magazine "}})
 	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("save theme status = %d, want 303", res.StatusCode)
 	}
@@ -112,16 +112,16 @@ func TestPublicThemes(t *testing.T) {
 	if err := env.db.Get(&selected, `SELECT value FROM settings WHERE key = 'theme'`); err != nil {
 		t.Fatal(err)
 	}
-	if selected != "news" {
-		t.Fatalf("stored theme = %q, want news", selected)
+	if selected != "magazine" {
+		t.Fatalf("stored theme = %q, want magazine", selected)
 	}
-	expectContains(t, admin.get("/admin/settings/theme").Body, `value="news" required checked`)
+	expectContains(t, admin.get("/admin/settings/theme").Body, `value="magazine" required checked`)
 
 	public := env.newClient()
-	res = public.get("/?theme=tech")
-	expectContains(t, res.Body, `data-theme="news"`, `/static/themes/news/theme.css?v=`, `/static/css/public.css?v=`,
+	res = public.get("/?theme=docs")
+	expectContains(t, res.Body, `data-theme="magazine"`, `/static/themes/magazine/theme.css?v=`, `/static/css/public.css?v=`,
 		`<meta name="color-scheme" content="light dark">`)
-	for _, unwanted := range []string{`sorus_theme`, `#0f172a`, `name="theme-color"`, `/static/themes/tech/`} {
+	for _, unwanted := range []string{`sorus_theme`, `#0f172a`, `name="theme-color"`, `/static/themes/docs/`} {
 		if strings.Contains(res.Body, unwanted) {
 			t.Errorf("public response contains %q", unwanted)
 		}
@@ -138,11 +138,11 @@ func TestStoredThemeOutsideCatalogFallsBack(t *testing.T) {
 	}
 	res := env.newClient().get("/")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `data-theme="modern"`, `/static/themes/modern/theme.css?v=`)
+	expectContains(t, res.Body, `data-theme="blog"`, `/static/themes/blog/theme.css?v=`)
 	if strings.Contains(res.Body, "mono") {
 		t.Error("public page references the unknown theme")
 	}
-	expectContains(t, env.loggedIn(admin).get("/admin/settings/theme").Body, `value="modern" required checked`)
+	expectContains(t, env.loggedIn(admin).get("/admin/settings/theme").Body, `value="blog" required checked`)
 }
 
 // staticRefPattern は HTML の src・href 属性にある /static/ の参照。
@@ -241,7 +241,7 @@ func TestThemeSettingsRejectInvalidTheme(t *testing.T) {
 		}
 	}
 	var stored string
-	if err := env.db.Get(&stored, `SELECT value FROM settings WHERE key = 'theme'`); err != nil || stored != "modern" {
-		t.Errorf("stored theme = %q (%v), want modern", stored, err)
+	if err := env.db.Get(&stored, `SELECT value FROM settings WHERE key = 'theme'`); err != nil || stored != "blog" {
+		t.Errorf("stored theme = %q (%v), want blog", stored, err)
 	}
 }

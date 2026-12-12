@@ -176,16 +176,16 @@ func (s *Server) handleSetup(c echo.Context) error {
 func applySetupStarter(tx *sqlx.Tx, userID, starter string) error {
 	sections := []FrontSection{{Type: FrontSectionArticleList}}
 	menu := []MenuItem{}
-	theme := "modern"
+	theme := "blog"
 	var pages []struct{ title, slug, body, parent string }
 	switch starter {
 	case "docs":
-		theme = "tech"
+		theme = "docs"
 		pages = append(pages, struct{ title, slug, body, parent string }{"はじめに", "guide", "# はじめに\n\nこのサイトの使い方をまとめます。", ""}, struct{ title, slug, body, parent string }{"インストール", "installation", "# インストール\n\n導入手順をここに記載します。", "guide"})
 		sections = []FrontSection{{Type: FrontSectionHero, Pages: []string{"guide"}}, {Type: FrontSectionCards, Pages: []string{"guide", "installation"}}}
 		menu = []MenuItem{{Label: "ガイド", Type: MenuItemGroup, Children: []MenuItem{{Label: "はじめに", Type: MenuItemPage, Target: "guide"}, {Label: "インストール", Type: MenuItemPage, Target: "installation"}}}}
 	case "site":
-		theme = "portal"
+		theme = "site"
 		pages = append(pages, struct{ title, slug, body, parent string }{"紹介", "about", "# このサイトについて\n\n活動や作品をご紹介します。", ""}, struct{ title, slug, body, parent string }{"お問い合わせ", "contact", "# お問い合わせ\n\n連絡先をご案内します。", ""})
 		sections = []FrontSection{{Type: FrontSectionHero, Pages: []string{"about"}}, {Type: FrontSectionCards, Pages: []string{"about", "contact"}}, {Type: FrontSectionArticleList}}
 		menu = []MenuItem{{Label: "紹介", Type: MenuItemPage, Target: "about"}, {Label: "お問い合わせ", Type: MenuItemPage, Target: "contact"}}

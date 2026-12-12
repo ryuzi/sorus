@@ -183,10 +183,10 @@ func TestDesktopSetupStarterChoices(t *testing.T) {
 			if starter == "empty" && sections != "[]" {
 				t.Errorf("empty front_sections = %s", sections)
 			}
-			if starter == "docs" && env.server.getSetting("theme", "") != "tech" {
+			if starter == "docs" && env.server.getSetting("theme", "") != "docs" {
 				t.Errorf("docs theme = %q", env.server.getSetting("theme", ""))
 			}
-			if starter == "site" && env.server.getSetting("theme", "") != "portal" {
+			if starter == "site" && env.server.getSetting("theme", "") != "site" {
 				t.Errorf("site theme = %q", env.server.getSetting("theme", ""))
 			}
 			if starter == "docs" || starter == "site" {

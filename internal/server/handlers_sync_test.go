@@ -1075,7 +1075,7 @@ func TestSyncAPISyncSettings(t *testing.T) {
 		BaseURL:         strPtr("https://media.example.ac.jp/"),
 		Copyright:       strPtr("(c) 2026 Example University"),
 		AnalyticsTag:    strPtr(`<script async src="https://analytics.example.com/a.js"></script>`),
-		Theme:           strPtr("news"),
+		Theme:           strPtr("magazine"),
 	}})
 	expectSyncStatus(t, rec, http.StatusOK)
 	res := decodeSync[SyncSettingsResponse](t, rec)
@@ -1085,7 +1085,7 @@ func TestSyncAPISyncSettings(t *testing.T) {
 		BaseURL:         "https://media.example.ac.jp",
 		Copyright:       "(c) 2026 Example University",
 		AnalyticsTag:    `<script async src="https://analytics.example.com/a.js"></script>`,
-		Theme:           "news",
+		Theme:           "magazine",
 		SiteMenu:        []MenuItem{},
 		// フッターのサイトマップは、知っていることを伝えるため空でも空の配列で返す。
 		SiteFooterMenu: &[]MenuItem{},

@@ -341,7 +341,7 @@ func TestInstallFromZipRejectsInvalidThemes(t *testing.T) {
 			{name: "corp/theme.json", body: `{"name": {"ja": "x"}}`},
 			{name: "corp/theme.css", body: validCSS},
 		}, ErrInvalidTheme, "description.ja"},
-		{"built-in id", validTheme("modern/"), ErrBuiltinTheme, "modern"},
+		{"built-in id", validTheme("blog/"), ErrBuiltinTheme, "blog"},
 		{"duplicate entry", append(validTheme("corp/"), zipFile{name: "corp/THEME.css", body: validCSS}), ErrUnsafeArchive, "duplicate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -394,7 +394,7 @@ func TestUninstallCustomThemeRejectsUnsafeIDs(t *testing.T) {
 	if err := os.Mkdir(outside, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := UninstallCustomTheme(dest, "modern"); !errors.Is(err, ErrBuiltinTheme) {
+	if err := UninstallCustomTheme(dest, "blog"); !errors.Is(err, ErrBuiltinTheme) {
 		t.Errorf("uninstall built-in = %v, want ErrBuiltinTheme", err)
 	}
 	for _, id := range []string{"../keep", "..", "", "keep/..", "/tmp", "Upper"} {

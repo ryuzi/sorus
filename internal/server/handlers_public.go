@@ -1894,86 +1894,9 @@ func (s *Server) renderPublic(c echo.Context, code int, name string, p publicPag
 	p.ShowFrontCardImages = cardImages.Front
 	p.ShowArticleCardImages = cardImages.Article
 	p.ShowRelatedCardImages = cardImages.Related
-	if !cardImages.Article {
-		hideArticleCardMedia(p.Data)
-	}
+	applyCardDisplaySettings(p.Data, !cardImages.Article, !s.getShowAuthor())
 	if !s.getShowAuthor() {
-		switch d := p.Data.(type) {
-		case articleData:
-			d.Article.AuthorName = ""
-			for i := range d.RelatedArticles {
-				d.RelatedArticles[i].AuthorName = ""
-			}
-			p.Data = d
-		case *articleData:
-			d.Article.AuthorName = ""
-			for i := range d.RelatedArticles {
-				d.RelatedArticles[i].AuthorName = ""
-			}
-		case frontData:
-			d.Article.AuthorName = ""
-			for i := range d.RelatedArticles {
-				d.RelatedArticles[i].AuthorName = ""
-			}
-			for i := range d.Cards {
-				d.Cards[i].AuthorName = ""
-			}
-			for i := range d.News {
-				d.News[i].AuthorName = ""
-			}
-			p.Data = d
-		case *frontData:
-			d.Article.AuthorName = ""
-			for i := range d.RelatedArticles {
-				d.RelatedArticles[i].AuthorName = ""
-			}
-			for i := range d.Cards {
-				d.Cards[i].AuthorName = ""
-			}
-			for i := range d.News {
-				d.News[i].AuthorName = ""
-			}
-		case indexData:
-			for i := range d.Articles {
-				d.Articles[i].AuthorName = ""
-			}
-			p.Data = d
-		case *indexData:
-			for i := range d.Articles {
-				d.Articles[i].AuthorName = ""
-			}
-		case articlesData:
-			for i := range d.Articles {
-				d.Articles[i].AuthorName = ""
-			}
-			p.Data = d
-		case *articlesData:
-			for i := range d.Articles {
-				d.Articles[i].AuthorName = ""
-			}
-		case categoryData:
-			for i := range d.Articles {
-				d.Articles[i].AuthorName = ""
-			}
-			p.Data = d
-		case *categoryData:
-			for i := range d.Articles {
-				d.Articles[i].AuthorName = ""
-			}
-		case searchData:
-			if d.Result != nil {
-				for i := range d.Result.Hits {
-					d.Result.Hits[i].Author = ""
-				}
-			}
-			p.Data = d
-		case *searchData:
-			if d.Result != nil {
-				for i := range d.Result.Hits {
-					d.Result.Hits[i].Author = ""
-				}
-			}
-		}
+		p.Data = hideArticleAuthor(p.Data)
 	}
 	if p.Lang == "" {
 		p.Lang = currentLang(c)
@@ -2041,15 +1964,18 @@ func (s *Server) renderPublic(c echo.Context, code int, name string, p publicPag
 	return c.Render(code, "public/"+name, p)
 }
 
-// hideArticleCardMedia はページのデータに含まれる記事カード（partials/article_card.html で描く一覧）の画像の枠を消す。
-// スライスは元のデータと要素を共有するため、値で渡されたデータもそのまま書き換わる。
-func hideArticleCardMedia(data any) {
+// cardLists はページデータに含まれる記事カード（partials/article_card.html で描く一覧）をすべて返す。
+// カードを保持する場所が増えたら、ここにだけ足す。カードの表示設定の適用はここを唯一の経路にする。
+func cardLists(data any) [][]publicArticle {
 	var lists [][]publicArticle
+	var sections []renderedFrontSection
 	switch d := data.(type) {
 	case indexData:
 		lists = append(lists, d.Articles)
+		sections = d.Sections
 	case *indexData:
 		lists = append(lists, d.Articles)
+		sections = d.Sections
 	case articlesData:
 		lists = append(lists, d.Articles)
 	case *articlesData:
@@ -2059,15 +1985,72 @@ func hideArticleCardMedia(data any) {
 	case *categoryData:
 		lists = append(lists, d.Articles)
 	case frontData:
-		lists = append(lists, d.News)
+		lists = append(lists, d.Cards, d.News)
+		sections = d.Sections
 	case *frontData:
-		lists = append(lists, d.News)
+		lists = append(lists, d.Cards, d.News)
+		sections = d.Sections
 	}
-	for _, list := range lists {
+	for _, sec := range sections {
+		lists = append(lists, sec.Cards, sec.News, sec.IndexArticles)
+	}
+	return lists
+}
+
+// applyCardDisplaySettings はサイト設定（カードの画像を出さない・著者を出さない）を、
+// ページ内のすべての記事カードへ適用する。スライスは元のデータと要素を共有するため、
+// 値で渡されたデータにもそのまま効く。
+func applyCardDisplaySettings(data any, hideMedia bool, hideAuthor bool) {
+	if !hideMedia && !hideAuthor {
+		return
+	}
+	for _, list := range cardLists(data) {
 		for i := range list {
-			list[i].HideCardMedia = true
+			if hideMedia {
+				list[i].HideCardMedia = true
+			}
+			if hideAuthor {
+				list[i].AuthorName = ""
+			}
 		}
 	}
+}
+
+// hideArticleAuthor はカードではない著者表示（記事ページの署名、関連記事、検索結果）を消す。
+// カードの著者は applyCardDisplaySettings が扱う。値で渡されたデータは、書き換えた値を返す。
+func hideArticleAuthor(data any) any {
+	clearRelated := func(d *articleData) {
+		d.Article.AuthorName = ""
+		for i := range d.RelatedArticles {
+			d.RelatedArticles[i].AuthorName = ""
+		}
+	}
+	switch d := data.(type) {
+	case articleData:
+		clearRelated(&d)
+		return d
+	case *articleData:
+		clearRelated(d)
+	case frontData:
+		clearRelated(&d.articleData)
+		return d
+	case *frontData:
+		clearRelated(&d.articleData)
+	case searchData:
+		if d.Result != nil {
+			for i := range d.Result.Hits {
+				d.Result.Hits[i].Author = ""
+			}
+		}
+		return d
+	case *searchData:
+		if d.Result != nil {
+			for i := range d.Result.Hits {
+				d.Result.Hits[i].Author = ""
+			}
+		}
+	}
+	return data
 }
 
 // isThemePreview は管理画面のテーマのプレビューとして描画している内部要求か返す。

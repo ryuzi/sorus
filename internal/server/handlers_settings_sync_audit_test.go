@@ -363,7 +363,7 @@ func TestAudit_L3_SyncThemeMuLock(t *testing.T) {
 		req := SyncRequest{
 			Action: SyncActionSyncSettings,
 			Settings: &SyncSettings{
-				Theme: strPtr("tech"),
+				Theme: strPtr("docs"),
 			},
 		}
 		rec := env.call(adminTok, req)
@@ -386,7 +386,7 @@ func TestAudit_L3_SyncThemeMuLock(t *testing.T) {
 		t.Fatal("syncSettings timed out after unlocking themeMu")
 	}
 
-	if got := env.setting("theme"); got != "tech" {
-		t.Errorf("saved theme = %q, want 'tech'", got)
+	if got := env.setting("theme"); got != "docs" {
+		t.Errorf("saved theme = %q, want 'docs'", got)
 	}
 }

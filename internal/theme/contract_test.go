@@ -831,3 +831,57 @@ func containsViolation(v []string, want string) bool {
 	}
 	return false
 }
+
+// TestSpecPublicClassesIncludeFrontHeroButtons は、トップページのヒーロー内ボタンが
+// 仕様書の公開クラスに含まれることを保証する。テンプレート（templates/public/front.html）は
+// .front-hero-actions / .front-hero-btn / .front-hero-btn--secondary を出力し、本体の
+// public.css も既定の見た目を持つ。公開クラスに入っていないと、テーマはボタンの見た目を
+// 変えられず、ヒーローの背景色と同化して見えなくなる事故が起きる。
+func TestSpecPublicClassesIncludeFrontHeroButtons(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "theme_development_spec.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := string(data)
+	for _, cls := range []string{".front-hero-actions", ".front-hero-btn", ".front-hero-btn--secondary"} {
+		if !strings.Contains(spec, cls) {
+			t.Errorf("docs/theme_development_spec.md does not list %s as a public class", cls)
+		}
+	}
+}
+
+// TestContractCheckerAcceptsDataURIFilter は、data: URL の SVG フィルタが公式の手段として
+// 契約違反にならないことを保証する（仕様 §4・§6）。紙やノイズの質感は同梱ファイルでは
+// 作れないため、テーマは filter: url("data:image/svg+xml,...") を使ってよい。
+func TestContractCheckerAcceptsDataURIFilter(t *testing.T) {
+	src := readContract(t, "valid.css") + `
+.hero img { filter: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter%20id='p'%3E%3CfeTurbulence%20type='fractalNoise'%20baseFrequency='0.04'/%3E%3C/filter%3E%3C/svg%3E#p"); }
+`
+	if v := checkThemeCSS(src, "light dark"); len(v) != 0 {
+		t.Errorf("data-URI SVG filter theme should pass the contract, got %v", v)
+	}
+}
+
+// TestSpecPublicClassesIncludeNavAndSitemap は、メニューのドロップダウンとフッターの
+// サイトマップのクラスが仕様書の公開クラスに含まれることを保証する。本体の public.css は
+// これらを「テーマが変えてよい公開クラス」とコメントで宣言し、テンプレートも出力している。
+// 仕様に無いと、キットの検証器が正当なテーマを弾き、ヘッダーとフッターの一部に
+// 設計システムを適用できない。
+func TestSpecPublicClassesIncludeNavAndSitemap(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "theme_development_spec.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := string(data)
+	for _, cls := range []string{
+		".nav-toggle", ".nav-toggle-icon", ".nav-toggle-label",
+		".has-submenu", ".is-current-parent",
+		".submenu-toggle", ".submenu-toggle-label", ".submenu-caret", ".site-submenu",
+		".footer-sitemap", ".footer-sitemap-inner", ".footer-sitemap-col",
+		".footer-sitemap-heading", ".footer-sitemap-links",
+	} {
+		if !strings.Contains(spec, cls) {
+			t.Errorf("docs/theme_development_spec.md does not list %s as a public class", cls)
+		}
+	}
+}

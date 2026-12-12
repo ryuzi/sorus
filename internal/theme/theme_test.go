@@ -45,7 +45,7 @@ func TestLoadFixture(t *testing.T) {
 		t.Fatalf("Load(testdata): %v", err)
 	}
 	// Order の昇順、同じ Order なら ID の順（classic と sample はどちらも 20）。
-	if got, want := c.IDs(), []string{"modern", "classic", "sample"}; !reflect.DeepEqual(got, want) {
+	if got, want := c.IDs(), []string{"blog", "classic", "sample"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("IDs() = %v, want %v", got, want)
 	}
 	all := c.All()
@@ -70,7 +70,7 @@ func TestLoadFixture(t *testing.T) {
 	}
 	// All は複製を返し、呼び出し元が並びを壊せない。
 	all[0] = Theme{}
-	if c.All()[0].ID != "modern" {
+	if c.All()[0].ID != "blog" {
 		t.Error("All() exposes the internal slice")
 	}
 }
@@ -115,8 +115,8 @@ func TestLoadRejectsInvalidThemes(t *testing.T) {
 			delete(m, sampleJSON)
 		}, "sample"},
 		{"missing default theme", func(m fstest.MapFS) {
-			delete(m, "themes/modern/theme.json")
-			delete(m, "themes/modern/theme.css")
+			delete(m, "themes/blog/theme.json")
+			delete(m, "themes/blog/theme.css")
 		}, Default},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -164,13 +164,13 @@ func TestBuiltinCatalog(t *testing.T) {
 		t.Fatalf("Builtin.IDs() = %v, want it to contain Default %q", ids, Default)
 	}
 	prev := -1
-	for _, id := range []string{"modern", "tech", "news", "portal", "portfolio"} {
+	for _, id := range []string{"blog", "site", "docs", "magazine", "portfolio", "shop"} {
 		i := slices.Index(ids, id)
 		if i < 0 {
 			t.Fatalf("Builtin.IDs() = %v, want it to contain %q", ids, id)
 		}
 		if i <= prev {
-			t.Fatalf("Builtin.IDs() = %v, want modern, tech, news, portal, portfolio in this relative order", ids)
+			t.Fatalf("Builtin.IDs() = %v, want blog, site, docs, magazine, portfolio, shop in this relative order", ids)
 		}
 		prev = i
 	}
@@ -190,9 +190,9 @@ func TestBuiltinCatalog(t *testing.T) {
 			t.Errorf("theme %s stylesheet: %v", th.ID, err)
 		}
 	}
-	news, _ := Builtin.Get("news")
-	if news.Label("ja") != "ニュース" || news.Label("en") != "News" || news.ColorScheme != "light dark" {
-		t.Errorf("news = %+v", news)
+	blog, _ := Builtin.Get("blog")
+	if blog.Label("ja") != "ブログ" || blog.Label("en") != "Blog" || blog.ColorScheme != "light dark" {
+		t.Errorf("blog = %+v", blog)
 	}
 	portfolio, ok := Builtin.Get("portfolio")
 	if !ok || portfolio.Label("ja") != "ポートフォリオ" || portfolio.Label("en") != "Portfolio" || portfolio.ColorScheme != "light dark" {
@@ -237,7 +237,7 @@ func TestLoadCompositeMergesCustomThemes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadComposite: %v", err)
 	}
-	if got, want := c.IDs(), []string{"zeta", "modern", "alpha", "sample", "classic"}; !reflect.DeepEqual(got, want) {
+	if got, want := c.IDs(), []string{"zeta", "blog", "alpha", "sample", "classic"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("IDs() = %v, want %v", got, want)
 	}
 	if c.CustomDir() != custom {
@@ -252,9 +252,9 @@ func TestLoadCompositeMergesCustomThemes(t *testing.T) {
 	if !classic.IsCustom || classic.Label("ja") != "over" {
 		t.Errorf("custom classic does not override the built-in: %+v", classic)
 	}
-	modern, _ := c.Get("modern")
-	if modern.IsCustom || modern.Dir != "" || modern.Stylesheet() != "themes/modern/theme.css" {
-		t.Errorf("modern = %+v", modern)
+	blog, _ := c.Get("blog")
+	if blog.IsCustom || blog.Dir != "" || blog.Stylesheet() != "themes/blog/theme.css" {
+		t.Errorf("blog = %+v", blog)
 	}
 	skipped := c.Skipped()
 	if len(skipped) != 2 || skipped["broken"] == nil || skipped["remote"] == nil {
@@ -271,7 +271,7 @@ func TestLoadCompositeWithoutCustomDir(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LoadComposite(%q): %v", dir, err)
 		}
-		if got, want := c.IDs(), []string{"modern", "classic", "sample"}; !reflect.DeepEqual(got, want) {
+		if got, want := c.IDs(), []string{"blog", "classic", "sample"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("LoadComposite(%q).IDs() = %v, want %v", dir, got, want)
 		}
 	}
@@ -283,12 +283,12 @@ func TestLoadCompositeWithoutCustomDir(t *testing.T) {
 	if _, err := LoadComposite(os.DirFS("testdata"), file); err == nil {
 		t.Error("LoadComposite with a file as customDir succeeded")
 	}
-	// ビルトインの Default が無ければ、カスタムがあってもエラー（カスタムの modern で代用しない）。
+	// ビルトインの Default が無ければ、カスタムがあってもエラー（カスタムの blog で代用しない）。
 	m := fixtureFS(t)
-	delete(m, "themes/modern/theme.json")
-	delete(m, "themes/modern/theme.css")
+	delete(m, "themes/blog/theme.json")
+	delete(m, "themes/blog/theme.css")
 	custom := t.TempDir()
-	writeCustomTheme(t, custom, "modern", customJSON("m", 1), validCSS)
+	writeCustomTheme(t, custom, "blog", customJSON("m", 1), validCSS)
 	if _, err := LoadComposite(m, custom); err == nil || !strings.Contains(err.Error(), Default) {
 		t.Errorf("LoadComposite without the built-in default = %v", err)
 	}

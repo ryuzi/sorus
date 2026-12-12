@@ -35,7 +35,7 @@ func TestServerExport_Integration(t *testing.T) {
 	if err := database.Migrate(db); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if _, err := db.Exec(`UPDATE settings SET value = 'tech' WHERE key = 'theme'`); err != nil {
+	if _, err := db.Exec(`UPDATE settings SET value = 'docs' WHERE key = 'theme'`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -118,11 +118,11 @@ func TestServerExport_Integration(t *testing.T) {
 	if strings.Contains(indexHTML, "下書き記事") {
 		t.Errorf("index.html contains draft article")
 	}
-	if !strings.Contains(indexHTML, `data-theme="tech"`) {
+	if !strings.Contains(indexHTML, `data-theme="docs"`) {
 		t.Errorf("index.html does not use the database theme")
 	}
 	// エクスポートの HTML も版付きの URL を出す（静的ホスティングはクエリを無視して配信する）。
-	for _, want := range []string{"/static/themes/tech/theme.css?v=", "/static/css/public.css?v="} {
+	for _, want := range []string{"/static/themes/docs/theme.css?v=", "/static/css/public.css?v="} {
 		if !strings.Contains(indexHTML, want) {
 			t.Errorf("index.html does not reference %s", want)
 		}
@@ -143,14 +143,14 @@ func TestServerExport_Integration(t *testing.T) {
 	}
 
 	overrideDir := filepath.Join(tempDir, "dist-news")
-	if _, err := srv.Export(context.Background(), ExportOptions{OutDir: overrideDir, Theme: "news"}); err != nil {
+	if _, err := srv.Export(context.Background(), ExportOptions{OutDir: overrideDir, Theme: "magazine"}); err != nil {
 		t.Fatalf("Export with theme override: %v", err)
 	}
 	override, err := os.ReadFile(filepath.Join(overrideDir, "index.html"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(override), `data-theme="news"`) || !strings.Contains(string(override), "/static/themes/news/theme.css?v=") {
+	if !strings.Contains(string(override), `data-theme="magazine"`) || !strings.Contains(string(override), "/static/themes/magazine/theme.css?v=") {
 		t.Error("export theme override was not applied")
 	}
 
@@ -205,7 +205,7 @@ func TestServerExport_Integration(t *testing.T) {
 	}
 
 	// 5. 静的アセットと画像
-	for _, f := range []string{"css/public.css", "themes/modern/theme.css", "themes/tech/theme.css", "themes/news/theme.css", "themes/news/theme.json"} {
+	for _, f := range []string{"css/public.css", "themes/blog/theme.css", "themes/docs/theme.css", "themes/magazine/theme.css", "themes/magazine/theme.json"} {
 		if _, err := os.Stat(filepath.Join(outDir, "static", filepath.FromSlash(f))); err != nil {
 			t.Errorf("static/%s missing: %v", f, err)
 		}
@@ -977,11 +977,11 @@ func TestExportWithCustomTheme(t *testing.T) {
 		}
 	})
 	t.Run("theme override", func(t *testing.T) {
-		env.setTheme("modern")
+		env.setTheme("blog")
 		expectCustomTheme(t, exportWith(t, ExportOptions{Theme: "beta"}), "beta")
 	})
 	t.Run("built-in theme exports no custom themes", func(t *testing.T) {
-		env.setTheme("tech")
+		env.setTheme("docs")
 		out := exportWith(t, ExportOptions{})
 		if _, err := os.Stat(filepath.Join(out, "custom-themes")); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("custom-themes was exported for a built-in theme: %v", err)

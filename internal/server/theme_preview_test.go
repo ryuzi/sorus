@@ -38,7 +38,7 @@ func (c *client) useEnglish() {
 func TestThemeSettingsPageListsCatalog(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
-	if _, err := env.db.Exec(`UPDATE settings SET value = 'tech' WHERE key = 'theme'`); err != nil {
+	if _, err := env.db.Exec(`UPDATE settings SET value = 'docs' WHERE key = 'theme'`); err != nil {
 		t.Fatal(err)
 	}
 	for _, lang := range []string{"ja", "en"} {
@@ -57,7 +57,7 @@ func TestThemeSettingsPageListsCatalog(t *testing.T) {
 					`href="/admin/settings/theme/preview?theme=`+th.ID+`" target="_blank"`)
 			}
 			// 適用中のバッジは保存済みのテーマにだけ出す。
-			expectContains(t, res.Body, `value="tech" required checked`, `id="theme-applied-tech"`)
+			expectContains(t, res.Body, `value="docs" required checked`, `id="theme-applied-docs"`)
 			if n := strings.Count(res.Body, `class="theme-applied-badge`); n != 1 {
 				t.Errorf("applied badges = %d, want 1", n)
 			}
@@ -84,9 +84,9 @@ func TestThemeSettingsSavedFlash(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
-	loc := expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"news"}}), "/admin/settings/theme")
+	loc := expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"magazine"}}), "/admin/settings/theme")
 	expectContains(t, adm.get(loc).Body,
-		"テーマを適用しました。CDN を使っている場合、公開サイトへの反映には最大1時間かかります", `value="news" required checked`)
+		"テーマを適用しました。CDN を使っている場合、公開サイトへの反映には最大1時間かかります", `value="magazine" required checked`)
 	adm.useEnglish()
 	expectContains(t, adm.get(loc).Body, "Theme applied. If you use a CDN, it can take up to an hour to reach the public site")
 }
@@ -121,7 +121,7 @@ func TestThemeSettingsOffersRemotePush(t *testing.T) {
 	adm := env.local.loggedIn(admin)
 
 	env.configure("sato", auth.RoleEditor)
-	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"tech"}}), "/admin/settings/theme")
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"docs"}}), "/admin/settings/theme")
 	if res := adm.get("/admin/settings/theme"); strings.Contains(res.Body, `id="remote-push-settings"`) {
 		t.Error("theme settings offers push with a token that cannot sync settings")
 	}
@@ -134,8 +134,8 @@ func TestThemeSettingsOffersRemotePush(t *testing.T) {
 		"公開サーバーへ反映する", "/static/js/remote_sync.js?v=")
 
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
-	if got := env.remote.setting("theme"); got != "tech" {
-		t.Errorf("remote theme = %q, want tech", got)
+	if got := env.remote.setting("theme"); got != "docs" {
+		t.Errorf("remote theme = %q, want docs", got)
 	}
 	expectNotContains(t, adm.get("/admin/settings/theme").Body, `id="remote-dirty-banner"`, `id="remote-push-settings"`)
 }
@@ -149,7 +149,7 @@ func TestThemePreview(t *testing.T) {
 	}
 	adm := env.loggedIn(admin)
 
-	res := adm.get("/admin/settings/theme/preview?theme=tech")
+	res := adm.get("/admin/settings/theme/preview?theme=docs")
 	expectStatus(t, res, http.StatusOK)
 	for header, want := range map[string]string{
 		"Cache-Control":   "no-store",
@@ -163,14 +163,14 @@ func TestThemePreview(t *testing.T) {
 	if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("Content-Type = %q", ct)
 	}
-	// 本物の公開トップページを、保存済みの modern ではなく tech で描画する。
-	expectContains(t, res.Body, `data-theme="tech"`, `/static/themes/tech/theme.css?v=`, `<meta name="robots" content="noindex">`,
+	// 本物の公開トップページを、保存済みの blog ではなく docs で描画する。
+	expectContains(t, res.Body, `data-theme="docs"`, `/static/themes/docs/theme.css?v=`, `<meta name="robots" content="noindex">`,
 		"最新の記事", "先週の記事",
-		`class="theme-preview-bar"`, "プレビュー中: テック", `/static/css/theme_preview.css?v=`,
-		`href="/admin/settings/theme/preview?theme=tech" aria-current="page"`,
-		`href="/admin/settings/theme/preview?page=article&amp;theme=tech"`,
+		`class="theme-preview-bar"`, "プレビュー中: ドキュメント", `/static/css/theme_preview.css?v=`,
+		`href="/admin/settings/theme/preview?theme=docs" aria-current="page"`,
+		`href="/admin/settings/theme/preview?page=article&amp;theme=docs"`,
 		`<form method="post" action="/admin/settings/theme">`,
-		`name="_csrf" value="`+adm.csrfToken()+`"`, `name="theme" value="tech"`,
+		`name="_csrf" value="`+adm.csrfToken()+`"`, `name="theme" value="docs"`,
 		`href="/admin/settings/theme">テーマ設定に戻る`)
 	for _, unwanted := range []string{`/static/themes/modern/`, `id="site-analytics"`} {
 		if strings.Contains(res.Body, unwanted) {
@@ -179,16 +179,16 @@ func TestThemePreview(t *testing.T) {
 	}
 
 	t.Run("article page shows the newest article", func(t *testing.T) {
-		res := adm.get("/admin/settings/theme/preview?theme=news&page=article")
+		res := adm.get("/admin/settings/theme/preview?theme=magazine&page=article")
 		expectStatus(t, res, http.StatusOK)
-		expectContains(t, res.Body, `data-theme="news"`, "<title>最新の記事 |", "新しい本文",
-			`href="/admin/settings/theme/preview?page=article&amp;theme=news" aria-current="page"`)
+		expectContains(t, res.Body, `data-theme="magazine"`, "<title>最新の記事 |", "新しい本文",
+			`href="/admin/settings/theme/preview?page=article&amp;theme=magazine" aria-current="page"`)
 	})
 
 	t.Run("frame has no bar", func(t *testing.T) {
-		res := adm.get("/admin/settings/theme/preview?theme=tech&frame=1")
+		res := adm.get("/admin/settings/theme/preview?theme=docs&frame=1")
 		expectStatus(t, res, http.StatusOK)
-		expectContains(t, res.Body, `data-theme="tech"`, `data-theme-preview="frame"`, `<meta name="robots" content="noindex">`)
+		expectContains(t, res.Body, `data-theme="docs"`, `data-theme-preview="frame"`, `<meta name="robots" content="noindex">`)
 		for _, unwanted := range []string{"theme-preview-bar", `action="/admin/settings/theme"`, "_csrf"} {
 			if strings.Contains(res.Body, unwanted) {
 				t.Errorf("framed preview contains %s", unwanted)
@@ -200,9 +200,9 @@ func TestThemePreview(t *testing.T) {
 	})
 
 	t.Run("applied theme has no apply button", func(t *testing.T) {
-		res := adm.get("/admin/settings/theme/preview?theme=modern")
+		res := adm.get("/admin/settings/theme/preview?theme=blog")
 		expectStatus(t, res, http.StatusOK)
-		expectContains(t, res.Body, "プレビュー中: モダン", `class="theme-preview-badge">適用中`)
+		expectContains(t, res.Body, "プレビュー中: ブログ", `class="theme-preview-badge">適用中`)
 		if strings.Contains(res.Body, `action="/admin/settings/theme"`) {
 			t.Error("preview of the applied theme offers to apply it again")
 		}
@@ -211,19 +211,19 @@ func TestThemePreview(t *testing.T) {
 	t.Run("bar follows the admin language", func(t *testing.T) {
 		en := env.loggedIn(admin)
 		en.useEnglish()
-		res := en.get("/admin/settings/theme/preview?theme=tech")
+		res := en.get("/admin/settings/theme/preview?theme=docs")
 		expectStatus(t, res, http.StatusOK)
-		expectContains(t, res.Body, "Previewing: Tech", "Apply this theme", "Back to theme settings")
+		expectContains(t, res.Body, "Previewing: Docs", "Apply this theme", "Back to theme settings")
 	})
 
 	// プレビューは保存しない。訪問者は ?theme= でテーマを変えられず、プレビューバーも見えない。
-	if got := env.server.getSetting("theme", ""); got != "modern" {
+	if got := env.server.getSetting("theme", ""); got != "blog" {
 		t.Errorf("stored theme after preview = %q, want modern", got)
 	}
-	pub := env.newClient().get("/?theme=tech")
+	pub := env.newClient().get("/?theme=docs")
 	expectStatus(t, pub, http.StatusOK)
-	expectContains(t, pub.Body, `data-theme="modern"`, `id="site-analytics"`)
-	for _, unwanted := range []string{`data-theme="tech"`, "theme-preview", `name="robots"`} {
+	expectContains(t, pub.Body, `data-theme="blog"`, `id="site-analytics"`)
+	for _, unwanted := range []string{`data-theme="docs"`, "theme-preview", `name="robots"`} {
 		if strings.Contains(pub.Body, unwanted) {
 			t.Errorf("public page contains %s", unwanted)
 		}
@@ -233,10 +233,10 @@ func TestThemePreview(t *testing.T) {
 func TestThemePreviewWithoutArticles(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
-	res := env.loggedIn(admin).get("/admin/settings/theme/preview?theme=tech&page=article")
+	res := env.loggedIn(admin).get("/admin/settings/theme/preview?theme=docs&page=article")
 	expectStatus(t, res, http.StatusOK)
 	// 公開記事が無ければトップを表示し、「記事」への切り替えは出さない。
-	expectContains(t, res.Body, `data-theme="tech"`, `href="/admin/settings/theme/preview?theme=tech" aria-current="page"`)
+	expectContains(t, res.Body, `data-theme="docs"`, `href="/admin/settings/theme/preview?theme=docs" aria-current="page"`)
 	if strings.Contains(res.Body, "page=article") {
 		t.Error("preview offers the article page without published articles")
 	}
@@ -248,7 +248,7 @@ func TestThemePreviewDoesNotCountViews(t *testing.T) {
 	adm := env.loggedIn(admin)
 	reader := env.newClient()
 	expectStatus(t, reader.getAs("/articles/newest", browserUA, nil), http.StatusOK)
-	for _, q := range []string{"theme=tech&page=article", "theme=news&page=article&frame=1"} {
+	for _, q := range []string{"theme=docs&page=article", "theme=magazine&page=article&frame=1"} {
 		expectStatus(t, adm.getAs("/admin/settings/theme/preview?"+q, browserUA, nil), http.StatusOK)
 	}
 	env.flushAnalytics()
@@ -265,11 +265,11 @@ func TestThemePreviewRequiresAdmin(t *testing.T) {
 	t.Parallel()
 	env := newThemePreviewEnv(t)
 	for _, u := range []testUser{studentA, chief} {
-		if res := env.loggedIn(u).get("/admin/settings/theme/preview?theme=tech"); res.StatusCode != http.StatusForbidden {
+		if res := env.loggedIn(u).get("/admin/settings/theme/preview?theme=docs"); res.StatusCode != http.StatusForbidden {
 			t.Errorf("preview as %s = %d, want 403", u.Role, res.StatusCode)
 		}
 	}
-	res := env.newClient().get("/admin/settings/theme/preview?theme=tech")
+	res := env.newClient().get("/admin/settings/theme/preview?theme=docs")
 	expectRedirect(t, res, "/admin/login")
 }
 
@@ -290,10 +290,10 @@ func TestThemePreviewHiddenInPublicOnlyMode(t *testing.T) {
 	t.Parallel()
 	env := newTestEnvWith(t, Config{PublicOnly: true}, nil)
 	pub := env.newClient()
-	for _, p := range []string{"/admin/settings/theme/preview?theme=tech", "/admin/settings/theme/preview?theme=tech&frame=1"} {
+	for _, p := range []string{"/admin/settings/theme/preview?theme=docs", "/admin/settings/theme/preview?theme=docs&frame=1"} {
 		res := pub.get(p)
 		expectStatus(t, res, http.StatusNotFound)
-		if strings.Contains(res.Body, `data-theme="tech"`) {
+		if strings.Contains(res.Body, `data-theme="docs"`) {
 			t.Errorf("%s rendered the preview in public-only mode", p)
 		}
 	}
@@ -329,11 +329,12 @@ func TestThemeDeclarativeLayoutPublicRendering(t *testing.T) {
 
 	pub := env.newClient()
 
-	// 1. 既定テーマ（modern）では修飾クラスが付かず、従来どおりのクラス名のみ出力される。
+	// 1. 既定テーマ（blog: inline / stacked / list）では、既定値の header と hero に修飾クラスは
+	// 付かず、記事一覧だけが list の修飾クラスを伴って出力される。
 	resDefaultIndex := pub.get("/")
 	expectStatus(t, resDefaultIndex, http.StatusOK)
-	expectContains(t, resDefaultIndex.Body, `<header class="site-header">`, `<div class="card-grid">`)
-	expectNotContains(t, resDefaultIndex.Body, "site-header--", "card-grid--")
+	expectContains(t, resDefaultIndex.Body, `<header class="site-header">`, `<div class="card-grid card-grid--list">`)
+	expectNotContains(t, resDefaultIndex.Body, "site-header--", "card-grid--grid", "card-grid--magazine")
 
 	// トップを固定ページ（front.html）に切り替える。
 	if _, err := env.db.Exec(`INSERT INTO settings (key, value) VALUES ('front_page', 'welcome') ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
@@ -341,8 +342,8 @@ func TestThemeDeclarativeLayoutPublicRendering(t *testing.T) {
 	}
 	resDefaultFront := pub.get("/")
 	expectStatus(t, resDefaultFront, http.StatusOK)
-	expectContains(t, resDefaultFront.Body, `<header class="site-header">`, `<section class="front-hero" aria-labelledby="front-hero-title">`, `<div class="card-grid">`)
-	expectNotContains(t, resDefaultFront.Body, "site-header--", "front-hero--", "card-grid--")
+	expectContains(t, resDefaultFront.Body, `<header class="site-header">`, `<section class="front-hero" aria-labelledby="front-hero-title">`, `<div class="card-grid card-grid--list">`)
+	expectNotContains(t, resDefaultFront.Body, "site-header--", "front-hero--", "card-grid--grid", "card-grid--magazine")
 
 	// 2. editorial（centered / split / magazine）を適用すると各修飾クラスが出力される。
 	env.setTheme("editorial")

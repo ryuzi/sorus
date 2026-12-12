@@ -211,9 +211,9 @@ func TestParseExportArgs(t *testing.T) {
 		{name: "other subcommand", args: []string{"import", "wp.xml"}, ok: false},
 		{name: "export default", args: []string{"export"}, ok: true, want: exportConfig{outDir: "dist"}},
 		{name: "export custom dir", args: []string{"export", "public_html"}, ok: true, want: exportConfig{outDir: "public_html"}},
-		{name: "export theme override", args: []string{"export", "--theme", "news", "public_html"}, ok: true, want: exportConfig{outDir: "public_html", theme: "news"}},
+		{name: "export theme override", args: []string{"export", "--theme", "magazine", "public_html"}, ok: true, want: exportConfig{outDir: "public_html", theme: "magazine"}},
 		{name: "export clean", args: []string{"export", "--clean", "public_html"}, ok: true, want: exportConfig{outDir: "public_html", clean: true}},
-		{name: "export clean off", args: []string{"export", "--clean=false", "--theme", "tech"}, ok: true, want: exportConfig{outDir: "dist", theme: "tech"}},
+		{name: "export clean off", args: []string{"export", "--clean=false", "--theme", "docs"}, ok: true, want: exportConfig{outDir: "dist", theme: "docs"}},
 		{name: "export too many args", args: []string{"export", "a", "b"}, ok: true, wantErr: true},
 		{name: "export legacy theme", args: []string{"export", "--theme", "mono"}, ok: true, wantErr: true},
 		{name: "export unknown theme", args: []string{"export", "--theme", "../news", "out"}, ok: true, wantErr: true},
@@ -234,21 +234,21 @@ func TestParseExportArgs(t *testing.T) {
 // TestParseExportArgsThemeChoices は、--theme の判定と選択肢の表示がテーマのカタログから作られることを確かめる。
 func TestParseExportArgsThemeChoices(t *testing.T) {
 	_, _, err := parseExportArgs([]string{"export", "--theme", "mono"})
-	if err == nil || !strings.Contains(err.Error(), `"mono"`) || !strings.Contains(err.Error(), "modern, tech, news") {
-		t.Errorf("error = %v, want unknown theme listing modern, tech, news", err)
+	if err == nil || !strings.Contains(err.Error(), `"mono"`) || !strings.Contains(err.Error(), "blog, site, docs") {
+		t.Errorf("error = %v, want unknown theme listing blog, site, docs", err)
 	}
 	// テーマはディレクトリを足すだけで増えるため、カタログと一致し、標準テーマを含むことを確かめる。
 	got := exportThemeChoices()
 	if want := strings.Join(theme.Builtin.IDs(), "|"); got != want {
 		t.Errorf("exportThemeChoices() = %q, want %q", got, want)
 	}
-	for _, id := range []string{"modern", "tech", "news"} {
+	for _, id := range []string{"blog", "site", "docs"} {
 		if !slices.Contains(strings.Split(got, "|"), id) {
 			t.Errorf("exportThemeChoices() = %q, want it to contain %q", got, id)
 		}
 	}
-	if cfg, _, err := parseExportArgs([]string{"export", "--theme", "tech"}); err != nil || cfg.theme != "tech" {
-		t.Errorf("--theme tech: cfg = %+v, err = %v", cfg, err)
+	if cfg, _, err := parseExportArgs([]string{"export", "--theme", "docs"}); err != nil || cfg.theme != "docs" {
+		t.Errorf("--theme docs: cfg = %+v, err = %v", cfg, err)
 	}
 }
 

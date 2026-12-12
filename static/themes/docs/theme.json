@@ -1,0 +1,19 @@
+{
+  "name": {
+    "ja": "ドキュメント",
+    "en": "Docs"
+  },
+  "description": {
+    "ja": "サイドナビと広い本文幅で、マニュアルやヘルプなどの文書サイトを読みやすく",
+    "en": "Side navigation and a wide measure for manuals, help centers and documentation"
+  },
+  "color_scheme": "light dark",
+  "order": 30,
+  "layout": {
+    "header_style": "inline",
+    "hero_layout": "stacked",
+    "article_list": "list",
+    "doc_nav": false,
+    "front_sidebar": false
+  }
+}

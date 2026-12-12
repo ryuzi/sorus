@@ -155,6 +155,9 @@ func TestPublicPageRedirectsAndNotFound(t *testing.T) {
 func TestPagesAreNotInTimeOrderedLists(t *testing.T) {
 	t.Parallel()
 	env := newPagesEnv(t, Config{})
+	// 一覧のマークアップはグリッド前提で固定しているため、グリッドの標準テーマを明示する
+	// （既定テーマ blog はリスト表示）。
+	env.setTheme("shop")
 	env.server.setRAGService(rag.NewService(env.db, nil))
 	// すべて同じ埋め込みにして、ページが関連記事の候補に入る状況を作る。
 	for _, slug := range []string{"keion-live", "library-room", "research", "access"} {
@@ -574,7 +577,7 @@ func TestRedirectsKeepWorkingWithPages(t *testing.T) {
 func TestThemePreviewUsesNewestPost(t *testing.T) {
 	t.Parallel()
 	env := newPagesEnv(t, Config{})
-	res := env.loggedIn(admin).get("/admin/settings/theme/preview?theme=tech&page=article")
+	res := env.loggedIn(admin).get("/admin/settings/theme/preview?theme=docs&page=article")
 	expectStatus(t, res, http.StatusOK)
 	// 最も新しく公開したのはページ（研究紹介）だが、プレビューの「記事」は最新の記事を出す。
 	expectContains(t, res.Body, `<article class="article">`, "図書館の新しい自習室")

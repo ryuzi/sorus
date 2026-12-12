@@ -1,6 +1,7 @@
 {
   "name": { "ja": "ポートフォリオ", "en": "Portfolio" },
-  "description": { "ja": "作品や写真、研究成果をゆったりと見せるショーケース向け", "en": "A spacious, visual-first showcase for creative work, photography, and research" },
+  "description": { "ja": "画廊の設計。細い線と字間の広いラベルで、作品や写真をゆったりと見せる", "en": "A gallery build: hairlines and letterspaced labels that give work room to breathe" },
   "color_scheme": "light dark",
-  "order": 50
+  "order": 50,
+  "layout": { "header_style": "minimal", "hero_layout": "split", "article_list": "grid", "doc_nav": false, "front_sidebar": false }
 }

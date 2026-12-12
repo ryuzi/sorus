@@ -67,15 +67,16 @@ my-theme/
 - color_scheme に dark を含むなら、最上位に @media (prefers-color-scheme: dark) { :root { ... } } を置き、色の11個を暗い配色で定義し直す。
 - CSS の color-scheme プロパティは書かない（theme.json の color_scheme が決める）。
 - 部品の見た目は、次の公開クラスとその子孫だけで変える。h1, h2, h3, a, code, pre, blockquote, body を単独のセレクタで選ばない（.prose h2 のように公開クラスの下に限る）。
-  .site-header .site-header--centered .site-header--minimal .header-inner .site-title .search-form .category-nav .site-menu .site-footer
+  .site-header .site-header--centered .site-header--minimal .header-inner .site-title .search-form .category-nav .site-menu .nav-toggle .nav-toggle-icon .nav-toggle-label .has-submenu .is-current-parent .submenu-toggle .submenu-toggle-label .submenu-caret .site-submenu .site-footer .footer-sitemap .footer-sitemap-inner .footer-sitemap-col .footer-sitemap-heading .footer-sitemap-links
   .page-title .lead .empty .meta .badge .breadcrumb
   .card-grid .card-grid--list .card-grid--magazine .card .card-media .card-body .card-title .card-excerpt .pagination .page-status
   .article .article-header .article-title .hero .toc .toc-title .prose .scholarly-meta
   .attachments .attachments-title .attachment-cards .attachment-card
   .related-articles .related-article-grid .related-article-card .related-article-media .related-article-body
-  .page .front-hero .front-hero--centered .front-hero--split .front-cards .front-card .front-card-media .front-card-body .front-card-title .front-card-excerpt
+  .page .front-hero .front-hero--centered .front-hero--split .front-hero-actions .front-hero-btn .front-hero-btn--secondary .front-cards .front-card .front-card-media .front-card-body .front-card-title .front-card-excerpt
   .front-news .front-news-more .front-gallery .photo-gallery .gallery-item
   .search-hits .search-hit .snippet .result-count .not-found
+- 本体が持つ任意の変数（定義しなくてよい）: `--site-nav-bg`（ドロップダウンの背景。既定は `--bg`）、`--site-submenu-shadow`（ドロップダウンの影）。
 - 色・角丸・幅は、部品の規則の中でもできるだけ var(--accent) などのトークンで書く。
 - 絵文字を使わない（theme.json・theme.css・README のすべて）。
 - 文字コードは UTF-8。
@@ -269,6 +270,21 @@ flowchart LR
 * 日本語フォントは1ファイルが数 MB になります。Zip の上限（10MB）に収まるよう、サブセット化した `woff2` を使うか、OS のフォントを並べてください。
 * 再配布が許されたフォント・画像だけを入れます。
 
+### SVG フィルタによる質感（data: URL）
+
+紙の質感やノイズ、輪郭のゆがみのような「質感」は、同梱ファイルでは作れません。SVG フィルタを `data:` URL で埋め込む方法が公式の手段です。
+
+```css
+/* 紙のように縁がゆらぐ写真 */
+.hero img {
+  filter: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter%20id='p'%3E%3CfeTurbulence%20type='fractalNoise'%20baseFrequency='0.04'%20numOctaves='3'%20result='n'/%3E%3CfeDisplacementMap%20in='SourceGraphic'%20in2='n'%20scale='7'/%3E%3C/filter%3E%3C/svg%3E#p");
+}
+```
+
+* SVG は自己完結させます（外部参照・スクリプトは不可）。`<` `>` `#` などは URL エンコードします。
+* フィルタ定義は短く保ちます。テーマ全体の上限（10MB）とは別に、`theme.css` が読みにくくなるほどの長さは避けます。
+* 質感以外の大きな画像は `assets/` に同梱します（上の節）。
+
 ---
 
 ## 5. HTML 構造と対象セレクタ
@@ -340,7 +356,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | ヘッダー | `.site-header` `.site-header--centered` `.site-header--minimal` `.header-inner` `.site-title` | `.site-title` はサイト名のリンク。`--centered`・`--minimal` は `layout.header_style` で付く |
 | 検索欄 | `.search-form` `.search-form input` `.search-form button` `.search-form-large` | `-large` は検索ページの大きい欄 |
-| ナビゲーション | `.category-nav` `.category-nav a` `.site-menu` `.category-nav a[aria-current="page"]` | 表示中の項目は `aria-current="page"` |
+| ナビゲーション | `.category-nav` `.category-nav a` `.site-menu` `.category-nav a[aria-current="page"]` `.nav-toggle` `.nav-toggle-icon` `.nav-toggle-label` `.has-submenu` `.is-current-parent` `.submenu-toggle` `.submenu-toggle-label` `.submenu-caret` `.site-submenu` | 表示中の項目は `aria-current="page"`、ドロップダウンの開閉は `aria-expanded`、表示中ページの親項目は `.is-current-parent` |
 | ページ見出し | `.page-title` `.lead` `.empty` | `.empty` は「記事がありません」 |
 | パンくず | `.breadcrumb` `.breadcrumb ol` `.breadcrumb a` | |
 | 記事一覧（カード） | `.card-grid` `.card-grid--list` `.card-grid--magazine` `.card` `.card-media` `.card-body` `.card-title` `.card-excerpt` `.meta` `.badge` | `.card-grid` は CSS Grid。`--list`・`--magazine` は `layout.article_list` で付く |
@@ -352,7 +368,7 @@ flowchart LR
 | 関連記事 | `.related-articles` `.related-article-grid` `.related-article-card` `.related-article-media` `.related-article-body` | |
 | 固定ページ | `.page` | |
 | ドキュメント表示 | `.doc-layout` `.doc-main` `.doc-sidebar` `.doc-sidebar-collapsible` `.doc-sidebar-summary` `.doc-sidebar-nav` `.doc-sidebar-title` `.doc-sidebar-links` `.doc-pager` `.doc-pager-link` `.doc-pager-prev` `.doc-pager-next` `.doc-pager-label` `.doc-pager-title` `layout.doc_nav`（か `front_sidebar`）を `true` にしたテーマで、ドキュメントとして並べたページだけに出る。表示中のページは `aria-current="page"`。`.doc-sidebar-collapsible` は `<details>` |
-| トップ（サイト構成） | `.front-hero` `.front-hero--centered` `.front-hero--split` `.front-cards` `.front-card` `.front-card-media` `.front-card-body` `.front-card-title` `.front-card-excerpt` `.front-news` `.front-news-more` | 固定ページをトップにしたときに出る。`--centered`・`--split` は `layout.hero_layout` で付く |
+| トップ（サイト構成） | `.front-hero` `.front-hero--centered` `.front-hero--split` `.front-hero-actions` `.front-hero-btn` `.front-hero-btn--secondary` `.front-cards` `.front-card` `.front-card-media` `.front-card-body` `.front-card-title` `.front-card-excerpt` `.front-news` `.front-news-more` | 固定ページをトップにしたときに出る。`--centered`・`--split` は `layout.hero_layout` で付く |
 | フォトギャラリー | `.front-gallery` `.photo-gallery` `.masonry-grid` `.gallery-item` `.gallery-item img` `.gallery-item figcaption` | |
 | 本文の注意書き | `.callout` `.callout-note` `.callout-tip` `.callout-important` `.callout-warning` `.callout-caution` `.callout-title` `.callout-body` | `> [!NOTE]` などから出る（`div.callout.callout-note > p.callout-title + div.callout-body`） |
 | 本文のタブ | `.doc-tabs` `.doc-tabs.is-ready` `.doc-tab-list` `.doc-tab` `.doc-tab[aria-selected="true"]` `.doc-tab-panel` `.doc-tab-title` | `:::tabs` から出る。JavaScript が無いときはすべての中身が名前（`.doc-tab-title`）付きで縦に並ぶ。切り替えに使う `hidden` 属性の要素を `display` で表示し直さないでください |
@@ -362,7 +378,7 @@ flowchart LR
 | 本文のよくある質問 | `.doc-faq` `.doc-faq-item` `.doc-faq-item[open]` `.doc-faq-q` `.doc-faq-a` | `:::faq` から出る（`div.doc-faq > details.doc-faq-item > summary.doc-faq-q + div.doc-faq-a`）。JavaScript を使わずに開閉する |
 | 検索結果 | `.result-count` `.search-hits` `.search-hit` `.snippet` `mark` | `mark` は `.snippet mark` のように範囲を絞る |
 | 404 | `.not-found` | |
-| フッター | `.site-footer` `.site-footer p` `.site-footer a` | |
+| フッター | `.site-footer` `.site-footer p` `.site-footer a` `.footer-sitemap` `.footer-sitemap-inner` `.footer-sitemap-col` `.footer-sitemap-heading` `.footer-sitemap-links` | |
 | 共通 | `.container` | 幅は `--content-width` で変える |
 
 上書きしないもの:
@@ -404,7 +420,7 @@ sorus は取り込むテーマを次の規則で検査し、1つでも違反が�
 | プロトコル相対 URL は使えない | `url(//cdn.example/bg.png)` `src: url("//...")` | 同上 |
 | `theme.css` が無い | | テーマのフォルダの直下に置く |
 
-`data:` URL（`url("data:image/svg+xml,...")`）は検査では拒否されませんが、ファイルが大きくなり読みにくくなるため、`assets/` のファイルを勧めます。
+`data:` URL は、SVG フィルタ（§4「SVG フィルタによる質感」）と小さな SVG 画像に限って公式の手段として使えます。検査でも拒否されません。大きな画像やフォントはファイルが膨らむため `assets/` に同梱してください。
 
 ### 配信の制限（取り込み後）
 
@@ -487,10 +503,20 @@ AI エージェントから操作する場合は、MCP ツール `cms_install_th
 * [ ] `color_scheme` に `dark` を含むなら、最上位の `@media (prefers-color-scheme: dark)` の `:root` に色の11個がある
 * [ ] `@import`・`@layer`・`color-scheme` プロパティを書いていない
 * [ ] `http:`・`https:`・`//` で始まる URL がコメント以外のどこにもない
-* [ ] `url()` はすべて `assets/...` の相対パスで、そのファイルが実際にある
+* [ ] `url()` は `assets/...` の相対パス（そのファイルが実際にある）か、SVG フィルタ等のための `data:` URL だけ
 * [ ] `h1`・`h2`・`a`・`code` などを公開クラスの外で選んでいない
 * [ ] アセットの拡張子が配信できるもの（6章）だけ
 * [ ] 絵文字を使っていない
 * [ ] Zip にして 10MB 未満、ファイルは 500 個以下
 * [ ] フォルダ名・リポジトリ名が `^[a-z0-9][a-z0-9_-]{0,40}$` に合い、`modern`・`tech`・`news`・`portal` ではない
 * [ ] 明るい配色・暗い配色の両方で、トップ・記事一覧・記事詳細（目次・コード・表・引用を含む）を sorus のプレビューで確かめた
+
+---
+
+## 9. テーマ API の安定性と仕様の同期
+
+テーマが依拠する公開インターフェースは、§4 のデザイントークンと §5 の公開クラスです（あわせて「テーマ API」と呼びます）。テーマ作者が安心して作り込めるよう、本体は次を約束します。
+
+* **互換性**: テーマ API は原則として削除・改名しません。やむを得ず変更する場合は、変更内容と理由をこの節に追記し、影響を受ける標準テーマを同じ変更で直します。
+* **同期**: 新しい公開要素（クラス・トークン・`layout` の選択肢）を追加するときは、同じ変更の中で (1) この仕様書、(2) 標準テーマ、(3) 契約テスト（`internal/theme/contract_test.go`）の3点を揃えます。どれかが欠けた状態をリリースしません。
+* **基本 CSS の振る舞い**: 本体の `public.css` は全体が `@layer sorus-base` に入り、トークンの既定値を持ちます（§4「カスケードの仕組み」）。テーマの規則はレイヤーの外にあるため、詳細度によらず本体より優先されます。この前提もテーマ API の一部として扱い、変える場合は互換性変更として扱います。

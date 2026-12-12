@@ -381,9 +381,9 @@ func TestInstallThemeFromZip(t *testing.T) {
 			t.Error("invalid theme was added to the catalog")
 		}
 
-		expectThemeFlash(t, adm, adm.postThemeZip("modern.zip", testThemeZip(t, "modern", testThemeFiles("modern", "偽"))),
+		expectThemeFlash(t, adm, adm.postThemeZip("blog.zip", testThemeZip(t, "blog", testThemeFiles("blog", "偽"))),
 			"builtin", "", "ビルトインテーマと同じ名前のテーマは取り込めません")
-		if got := env.server.themeCatalog().Resolve("modern"); got.IsCustom {
+		if got := env.server.themeCatalog().Resolve("blog"); got.IsCustom {
 			t.Error("built-in theme was replaced by an upload")
 		}
 
@@ -461,7 +461,7 @@ func TestUninstallCustomTheme(t *testing.T) {
 	})
 
 	t.Run("refuses built-in and malformed IDs", func(t *testing.T) {
-		expectThemeFlash(t, adm, uninstall("tech"), "builtin_delete", "", "ビルトインテーマは削除できません")
+		expectThemeFlash(t, adm, uninstall("docs"), "builtin_delete", "", "ビルトインテーマは削除できません")
 		for _, id := range []string{"../acme", "acme/..", ""} {
 			expectThemeFlash(t, adm, uninstall(id), "not_found", "", "削除するカスタムテーマが見つかりません")
 		}
@@ -613,7 +613,7 @@ func TestCustomThemeConcurrentOperations(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < iterations; i++ {
-			target := "modern"
+			target := "blog"
 			if i%2 == 0 {
 				target = "base-a"
 			}
