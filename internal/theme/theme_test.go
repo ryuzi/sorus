@@ -625,7 +625,7 @@ func TestValidateThemeDirLayout(t *testing.T) {
 }
 
 // TestThemeLayoutDocNavEnabled は、ドキュメント表示（.doc-sidebar・.doc-pager）を doc_nav か、それを含む front_sidebar を
-// 宣言したテーマだけが出し、既定（layout 未指定）の標準テーマは出さないことを確かめる。
+// 宣言したテーマだけが出し、標準テーマではドキュメント向けの docs だけが出すことを確かめる。
 func TestThemeLayoutDocNavEnabled(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -642,8 +642,8 @@ func TestThemeLayoutDocNavEnabled(t *testing.T) {
 		}
 	}
 	for _, th := range Builtin.All() {
-		if th.Layout.DocNavEnabled() {
-			t.Errorf("built-in theme %s shows the doc nav; general themes must leave layout.doc_nav unset", th.ID)
+		if got, want := th.Layout.DocNavEnabled(), th.ID == "docs"; got != want {
+			t.Errorf("built-in theme %s: DocNavEnabled() = %v, want %v (only the docs theme shows the doc nav)", th.ID, got, want)
 		}
 	}
 }

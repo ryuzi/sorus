@@ -4,8 +4,8 @@
     "en": "Blog"
   },
   "description": {
-    "ja": "日付と罫線で組む、静かな編集ブログ。日記やエッセイなど、文章を中心にした個人ブログの標準",
-    "en": "A quiet editorial blog composed with dates and rules — the standard for writing-first personal blogs"
+    "ja": "日記やエッセイなど、文章が中心の個人ブログに向いています。日付と細い線で記事を区切った、落ち着いた見た目です",
+    "en": "For personal blogs centered on writing, such as diaries and essays. Posts are separated by dates and thin lines for a calm look"
   },
   "color_scheme": "light dark",
   "order": 10,

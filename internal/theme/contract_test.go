@@ -4,12 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"sorus/static"
 )
@@ -709,6 +712,260 @@ func splitTopLevel(s string, sep byte) []string {
 
 func normalizeSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
 
+// 標準テーマと本体の CSS が率先して守る約束（docs/theme_development_spec.md の原則: テーマは見た目だけを変え、中身と
+// 言葉はテンプレートに任せ、本体の構造を再宣言しない）。取り込みの可否を決める checkThemeCSS とは分けて調べる。
+
+// styleRule は1つの規則の、外側（入れ子・@scope）を補った完全なセレクタ一覧と、その規則自身の宣言。
+type styleRule struct {
+	selectors []string
+	decls     []declaration
+}
+
+// styleRules は rules の中のすべての規則を、@media などや入れ子の規則・@scope の中も含めて styleRule にして返す。
+// parent と inScope は selectorViolations と同じ。
+func styleRules(rules []cssRule, parent string, inScope bool) []styleRule {
+	var out []styleRule
+	for _, r := range rules {
+		switch {
+		case !r.block:
+		case strings.HasPrefix(r.prelude, "@"):
+			if r.children == nil {
+				continue
+			}
+			if isScopeRule(r.prelude) {
+				out = append(out, styleRules(r.children, scopeRoots(r.prelude, parent), true)...)
+			} else {
+				out = append(out, styleRules(r.children, parent, inScope)...)
+			}
+		default:
+			prelude := r.prelude
+			if inScope {
+				prelude = scopePseudo.ReplaceAllString(prelude, "&")
+			}
+			sr := styleRule{selectors: nestSelectors(prelude, parent)}
+			parts := splitTopLevel(r.body, ';')
+			if r.children != nil {
+				parts = nil
+				for _, c := range r.children {
+					if !c.block {
+						parts = append(parts, c.prelude)
+					}
+				}
+				out = append(out, styleRules(r.children, strings.Join(sr.selectors, ", "), false)...)
+			}
+			for _, p := range parts {
+				if d, ok := parseDeclaration(p); ok {
+					sr.decls = append(sr.decls, d)
+				}
+			}
+			out = append(out, sr)
+		}
+	}
+	return out
+}
+
+// subject は sel の対象の要素（最後の複合セレクタ）を読み取る。
+func subject(sel string) (text string, info compoundInfo) {
+	cs := splitCompounds(sel)
+	if len(cs) == 0 {
+		return "", compoundInfo{}
+	}
+	text = cs[len(cs)-1].text
+	return text, parseCompound(text)
+}
+
+// hasClass は複合セレクタ（またはセレクタ）の文字列 s がクラス cls を持つか。.header-inner に対して .header-inner-x は数えない。
+func hasClass(s, cls string) bool {
+	for i := 0; ; {
+		j := strings.Index(s[i:], "."+cls)
+		if j < 0 {
+			return false
+		}
+		end := i + j + 1 + len(cls)
+		if identEnd(s, end) == end {
+			return true
+		}
+		i = end
+	}
+}
+
+// zeroLength は 0・0px・.0rem・0% のような長さ 0 の値。
+var zeroLength = regexp.MustCompile(`^[+-]?(0+(\.0*)?|\.0+)([a-z]+|%)?$`)
+
+// valueWords は宣言の値を、括弧と文字列の外の空白で区切った語にする（!important は除く）。
+func valueWords(v string) []string {
+	v = strings.TrimSpace(strings.ReplaceAll(strings.ToLower(v), "!important", ""))
+	var out []string
+	for _, w := range splitTopLevel(v, ' ') {
+		if w = strings.TrimSpace(w); w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// inlinePadding は padding 系の宣言のうち、左右（行の向き）の余白の値を返す。左右に効かない宣言なら nil。
+func inlinePadding(d declaration) []string {
+	v := valueWords(d.value)
+	if len(v) == 0 {
+		return nil
+	}
+	switch d.name {
+	case "padding":
+		switch len(v) {
+		case 1:
+			return v
+		case 2, 3:
+			return v[1:2]
+		default:
+			return []string{v[1], v[3]}
+		}
+	case "padding-left", "padding-right", "padding-inline-start", "padding-inline-end", "padding-inline":
+		return v
+	}
+	return nil
+}
+
+// headerPaddingViolations は、ヘッダーの中身（.header-inner）の左右の余白を 0 にする宣言を探す。.header-inner は本文と同じ
+// .container の枠で、その左右の余白が画面の端との間をとる。0 にすると、スマートフォンでサイト名と検索窓が画面の端に張り付く。
+func headerPaddingViolations(rules []styleRule) []string {
+	var v []string
+	for _, r := range rules {
+		hit := false
+		for _, sel := range r.selectors {
+			if text, _ := subject(sel); hasClass(text, "header-inner") {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			continue
+		}
+		for _, d := range r.decls {
+			for _, side := range inlinePadding(d) {
+				if zeroLength.MatchString(side) {
+					v = append(v, fmt.Sprintf("%s { %s: %s } removes the side padding of the header (it then touches the screen edge on phones): set only padding-top and padding-bottom", strings.Join(r.selectors, ", "), d.name, d.value))
+					break
+				}
+			}
+		}
+	}
+	return v
+}
+
+// cssStrings は値の中の文字列（"..."・'...'）を、エスケープを戻した中身にして返す。
+func cssStrings(v string) []string {
+	var out []string
+	for i := 0; i < len(v); i++ {
+		if v[i] != '"' && v[i] != '\'' {
+			continue
+		}
+		end, err := skipString(v, i)
+		if err != nil {
+			end = len(v)
+		}
+		out = append(out, cssUnescape(v[i+1:min(end, len(v))]))
+		i = end
+	}
+	return out
+}
+
+// cssUnescape は CSS のエスケープ（\2192・\00a0 のような16進の文字番号と、\" のような1文字）を戻す。
+func cssUnescape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		j := i + 1
+		for j < len(s) && j < i+7 && strings.IndexByte("0123456789abcdefABCDEF", s[j]) >= 0 {
+			j++
+		}
+		if j == i+1 { // 16進でなければ次の1文字そのもの（改行は行の継続）
+			if s[j] != '\n' {
+				b.WriteByte(s[j])
+			}
+			i = j
+			continue
+		}
+		if r, err := strconv.ParseUint(s[i+1:j], 16, 32); err == nil {
+			b.WriteRune(rune(r))
+		}
+		if j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n') {
+			j++ // 文字番号の後の空白1つは区切り
+		}
+		i = j - 1
+	}
+	return b.String()
+}
+
+// contentWordViolations は、content プロパティの文字列に語（文字）を差し込む宣言を探す。CSS の文字列は表示言語を切り替えても
+// 変わらず、読み上げにも出る。文言はテンプレートが閲覧者の言語で出すため、テーマが足してよいのは記号と数字（counter() の番号を含む）だけ。
+func contentWordViolations(rules []styleRule) []string {
+	var v []string
+	for _, r := range rules {
+		for _, d := range r.decls {
+			if d.name != "content" {
+				continue
+			}
+			for _, s := range cssStrings(d.value) {
+				if strings.IndexFunc(s, unicode.IsLetter) >= 0 {
+					v = append(v, fmt.Sprintf("%s { content: %s } puts words into the page: use only symbols and numbers (the template writes the text in the reader's language)", strings.Join(r.selectors, ", "), d.value))
+					break
+				}
+			}
+		}
+	}
+	return v
+}
+
+// searchFocusViolations は、検索窓の入力欄（.search-form の input）のフォーカスの輪（outline）を消す宣言を探す。キーボードで
+// 操作する人が入力する場所を見失う。代わりに下線の色を変えても、枠の無い入力欄では何も見えないことがある。
+func searchFocusViolations(rules []styleRule) []string {
+	var v []string
+	for _, r := range rules {
+		hit := false
+		for _, sel := range r.selectors {
+			if _, info := subject(sel); info.elem == "input" && (hasClass(sel, "search-form") || hasClass(sel, "search-form-large")) {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			continue
+		}
+		for _, d := range r.decls {
+			if d.name != "outline" && d.name != "outline-style" && d.name != "outline-width" {
+				continue
+			}
+			if w := valueWords(d.value); len(w) > 0 && (w[0] == "none" || w[0] == "hidden" || zeroLength.MatchString(w[0])) {
+				v = append(v, fmt.Sprintf("%s { %s: %s } hides the focus of the search field: keep the outline (the underline alone can be invisible)", strings.Join(r.selectors, ", "), d.name, d.value))
+			}
+		}
+	}
+	return v
+}
+
+// checkThemeConventions は CSS（テーマの theme.css か、本体の public.css の @layer の中身）が、標準テーマの約束を守っているかを調べる。
+func checkThemeConventions(src string) []string {
+	src, err := stripComments(src)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	rules, err := parseCSS(src)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	if len(rules) == 1 && rules[0].prelude == "@layer sorus-base" {
+		rules = rules[0].children
+	}
+	sr := styleRules(rules, "", false)
+	v := headerPaddingViolations(sr)
+	v = append(v, contentWordViolations(sr)...)
+	return append(v, searchFocusViolations(sr)...)
+}
+
 func TestBuiltinThemesHonorContract(t *testing.T) {
 	for _, th := range Builtin.All() {
 		data, err := fs.ReadFile(static.FS, th.Stylesheet())
@@ -716,6 +973,9 @@ func TestBuiltinThemesHonorContract(t *testing.T) {
 			t.Fatalf("theme %s: %v", th.ID, err)
 		}
 		for _, v := range checkThemeCSS(string(data), th.ColorScheme) {
+			t.Errorf("theme %s (%s): %s", th.ID, th.Stylesheet(), v)
+		}
+		for _, v := range checkThemeConventions(string(data)) {
 			t.Errorf("theme %s (%s): %s", th.ID, th.Stylesheet(), v)
 		}
 	}
@@ -728,6 +988,78 @@ func TestBaseStylesheetDefinesTokens(t *testing.T) {
 	}
 	for _, v := range checkBaseCSS(string(data)) {
 		t.Errorf("css/public.css: %s", v)
+	}
+	for _, v := range checkThemeConventions(string(data)) {
+		t.Errorf("css/public.css: %s", v)
+	}
+}
+
+// TestThemeConventionsChecker は、標準テーマの約束の検査が、ヘッダーの左右の余白を 0 にする指定・content に語を差し込む指定・
+// 検索窓のフォーカスの輪を消す指定を見つけ、正しい書き方は通すことを確かめる。
+func TestThemeConventionsChecker(t *testing.T) {
+	for _, tc := range []struct{ css, want string }{
+		{`.header-inner { padding: 24px 0 20px; }`, "padding: 24px 0 20px"},
+		{`.site-header--minimal .header-inner { max-width: 1280px; padding: 26px 0 22px; }`, "padding: 26px 0 22px"},
+		{`.header-inner { padding: 0; }`, "padding: 0"},
+		{`.header-inner { padding: 10px 16px 10px 0px; }`, "padding: 10px 16px 10px 0px"},
+		{`@media (max-width: 720px) { .site-header .header-inner { padding-left: 0 !important; } }`, "padding-left: 0 !important"},
+		{`.header-inner { padding-inline: 0; }`, "padding-inline: 0"},
+		{`.site-header { .header-inner { padding: 20px 0; } }`, "padding: 20px 0"},
+		{`.page-title::before { content: "Section " counter(sec, decimal-leading-zero); }`, `content: "Section "`},
+		{`.not-found .page-title::before { content: "404 Not Found"; }`, `content: "404 Not Found"`},
+		{`.page-title::before { content: "\7AE0"; }`, `content: "\7AE0"`},
+		{`.toc::before { content: "目次"; }`, `content: "目次"`},
+		{`.search-form input:focus { outline: none; border-bottom-color: red; }`, "outline: none"},
+		{`.search-form-large input:focus-visible { outline: 0; }`, "outline: 0"},
+		{`.site-header .search-form input { outline-style: none; }`, "outline-style: none"},
+	} {
+		if v := checkThemeConventions(tc.css); !containsViolation(v, tc.want) {
+			t.Errorf("%s: violations %q do not include %q", tc.css, v, tc.want)
+		}
+	}
+	for _, ok := range []string{
+		`.header-inner { padding-top: 24px; padding-bottom: 20px; }`,
+		`.header-inner { padding: 24px 16px; }`,
+		`.header-tools { padding: 0; } .header-inner-note { padding: 0; } .header-inner .site-title { padding: 0; }`,
+		`.prose h2::before { content: counter(sec, decimal-leading-zero) ". "; }`,
+		`.doc-pager-prev .doc-pager-label::before { content: "\2190\00a0"; content: "\2190\00a0" / ""; }`,
+		`.prose hr::after { content: "• • •"; } .site-title::before { content: ""; }`,
+		`.search-form input:focus { border-bottom-color: red; } .search-modal-input { outline: none; }`,
+		`.search-form input:focus-visible { outline: 2px solid var(--accent); }`,
+	} {
+		if v := checkThemeConventions(ok); len(v) != 0 {
+			t.Errorf("%s: unexpected violations %q", ok, v)
+		}
+	}
+}
+
+// TestBuiltinDocNavThemes は、標準テーマのうちドキュメント向けの docs がドキュメント表示（左のサイドバーと前後のページ送り）を
+// 出し、出さないテーマはその部品（.doc-layout・.doc-main・.doc-sidebar…・.doc-pager…）の見た目を書かない（使われない CSS を
+// 持たず、出すときは本体の既定に任せる）ことを確かめる。
+func TestBuiltinDocNavThemes(t *testing.T) {
+	docs, ok := Builtin.Get("docs")
+	if !ok {
+		t.Fatal("builtin theme docs is missing")
+	}
+	if !docs.Layout.DocNavEnabled() {
+		t.Error("builtin theme docs must enable the documentation view (layout.doc_nav)")
+	}
+	docView := regexp.MustCompile(`\.doc-(layout|main|sidebar|pager)\b`)
+	for _, th := range Builtin.All() {
+		if th.Layout.DocNavEnabled() {
+			continue
+		}
+		data, err := fs.ReadFile(static.FS, th.Stylesheet())
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := stripComments(string(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := docView.FindString(src); m != "" {
+			t.Errorf("theme %s does not show the documentation view (layout.doc_nav is false) but styles %s: remove the unused rules", th.ID, m)
+		}
 	}
 }
 
@@ -882,6 +1214,155 @@ func TestSpecPublicClassesIncludeNavAndSitemap(t *testing.T) {
 	} {
 		if !strings.Contains(spec, cls) {
 			t.Errorf("docs/theme_development_spec.md does not list %s as a public class", cls)
+		}
+	}
+}
+
+// darkRootDeclarations は rules の最上位のダークモードの :root の宣言をまとめて返す（後のものが勝つ）。
+func darkRootDeclarations(rules []cssRule) map[string]string {
+	out := map[string]string{}
+	for _, r := range rules {
+		if isDarkMedia(r.prelude) {
+			for k, v := range rootDeclarations(r.children) {
+				out[k] = v
+			}
+		}
+	}
+	return out
+}
+
+// varRef は var(--x) か var(--x, …) の参照。
+var varRef = regexp.MustCompile(`^var\(\s*(--[\w-]+)\s*(?:,.*)?\)$`)
+
+// resolveColor はトークン name の値を、var() をたどって最後の値（小文字）にする。
+func resolveColor(vars map[string]string, name string) string {
+	v := name
+	for range 10 {
+		if !strings.HasPrefix(v, "--") {
+			return v
+		}
+		v = strings.ToLower(strings.TrimSpace(vars[v]))
+		if m := varRef.FindStringSubmatch(v); m != nil {
+			v = m[1]
+		}
+	}
+	return v
+}
+
+// relativeLuminance は #rgb・#rrggbb の相対輝度（WCAG 2）を返す。読めない値なら ok は false。
+func relativeLuminance(hex string) (float64, bool) {
+	h := strings.TrimPrefix(hex, "#")
+	if len(h) == 3 {
+		h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2]})
+	}
+	if len(h) != 6 || !strings.HasPrefix(hex, "#") {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(h, 16, 32)
+	if err != nil {
+		return 0, false
+	}
+	lin := func(c uint64) float64 {
+		s := float64(c) / 255
+		if s <= 0.03928 {
+			return s / 12.92
+		}
+		return math.Pow((s+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(n>>16&0xff) + 0.7152*lin(n>>8&0xff) + 0.0722*lin(n&0xff), true
+}
+
+// TestBuiltinFooterBandIsReadable は、標準テーマのフッターの帯の上の文字（--site-footer-fg・--site-footer-muted）が、明るい配色・
+// 暗い配色のどちらでも帯の背景（--site-footer-bg。transparent ならページの背景 --bg）に対して WCAG AA の 4.5:1 以上で読め、
+// 帯の色を記事のコードの色（--code-bg・--code-fg）から借りないことを確かめる（再現: shop の帯は --code-bg を流用し、サイトマップの
+// 見出しが本文の色 --fg のまま濃い帯に溶けて見えなかった。site の帯ではフォーカスの輪がアクセント色のまま背景に溶けていた）。
+func TestBuiltinFooterBandIsReadable(t *testing.T) {
+	data, err := fs.ReadFile(static.FS, "css/public.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := stripComments(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseRules, err := parseCSS(src)
+	if err != nil || len(baseRules) != 1 {
+		t.Fatalf("parse public.css: %v", err)
+	}
+	baseLight, baseDark := rootDeclarations(baseRules[0].children), darkRootDeclarations(baseRules[0].children)
+	for _, tok := range []string{"--site-footer-bg", "--site-footer-fg", "--site-footer-muted", "--site-footer-border"} {
+		if baseLight[tok] == "" {
+			t.Errorf("public.css :root does not define %s", tok)
+		}
+	}
+	merge := func(maps ...map[string]string) map[string]string {
+		out := map[string]string{}
+		for _, m := range maps {
+			for k, v := range m {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	for _, th := range Builtin.All() {
+		data, err := fs.ReadFile(static.FS, th.Stylesheet())
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := stripComments(string(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, err := parseCSS(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		light, dark := rootDeclarations(rules), darkRootDeclarations(rules)
+		// テーマの指定はレイヤーの外にあり、本体の指定より常に勝つ（暗い配色ではテーマの暗い :root、テーマの :root、本体の順）。
+		schemes := map[string]map[string]string{"light": merge(baseLight, light)}
+		if strings.Contains(th.ColorScheme, "dark") {
+			schemes["dark"] = merge(baseLight, baseDark, light, dark)
+		}
+		for scheme, vars := range schemes {
+			for _, tok := range []string{"--site-footer-bg", "--site-footer-fg", "--site-footer-muted"} {
+				if strings.Contains(vars[tok], "--code-") {
+					t.Errorf("theme %s (%s): %s: %s borrows the code block colour: give the footer band its own colour", th.ID, scheme, tok, vars[tok])
+				}
+			}
+			bg := resolveColor(vars, "--site-footer-bg")
+			if bg == "transparent" {
+				bg = resolveColor(vars, "--bg")
+			}
+			lb, ok := relativeLuminance(bg)
+			if !ok {
+				t.Errorf("theme %s (%s): footer background %q is not a #rrggbb colour this test can check", th.ID, scheme, bg)
+				continue
+			}
+			for _, tok := range []string{"--site-footer-fg", "--site-footer-muted"} {
+				fg := resolveColor(vars, tok)
+				lf, ok := relativeLuminance(fg)
+				if !ok {
+					t.Errorf("theme %s (%s): %s %q is not a #rrggbb colour this test can check", th.ID, scheme, tok, fg)
+					continue
+				}
+				if ratio := (max(lb, lf) + 0.05) / (min(lb, lf) + 0.05); ratio < 4.5 {
+					t.Errorf("theme %s (%s): %s %s on the footer background %s has contrast %.2f:1, want at least 4.5:1", th.ID, scheme, tok, fg, bg, ratio)
+				}
+			}
+		}
+		// 帯の色は --site-footer-* で変える。フッターの部品に背景色・文字色を直接書くと、帯の上の見出しやリンクと食い違う。
+		for _, r := range styleRules(rules, "", false) {
+			for _, sel := range r.selectors {
+				text, _ := subject(sel)
+				if !hasClass(text, "site-footer") && !strings.Contains(text, ".footer-sitemap") {
+					continue
+				}
+				for _, d := range r.decls {
+					if (d.name == "background" || d.name == "background-color") || strings.Contains(d.value, "--code-") {
+						t.Errorf("theme %s: %s { %s: %s }: colour the footer band with --site-footer-bg / --site-footer-fg instead", th.ID, sel, d.name, d.value)
+					}
+				}
+			}
 		}
 	}
 }

@@ -55,14 +55,15 @@
   {{end}}{{end}}
   <header class="site-header{{if eq .Layout.HeaderStyle "centered"}} site-header--centered{{else if eq .Layout.HeaderStyle "minimal"}} site-header--minimal{{end}}">
     <div class="container header-inner">
-      <a href="{{if eq .Lang "en"}}/en/{{else}}/{{end}}" class="site-title">{{.SiteName}}</a>{{if .Translations}}
+      <a href="{{if eq .Lang "en"}}/en/{{else}}/{{end}}" class="site-title">{{.SiteName}}</a>
+      {{- /* サイト名の横の道具（検索窓と、多言語のサイトでは言語の切り替え）。どのサイトでも同じ形にし、並べ方は public.css が決める。 */}}
       <div class="header-tools">
         <form class="search-form" action="{{if eq .Lang "en"}}/en/search{{else}}/search{{end}}" method="get" role="search">
           <label class="visually-hidden" for="site-search">{{if eq .Lang "en"}}Search{{else}}サイト内検索{{end}}</label>
           <input id="site-search" type="search" name="q" value="{{.Query}}" placeholder="{{if eq .Lang "en"}}Search articles{{else}}記事を検索{{end}}" autocomplete="off"
                  data-live-search="#search-results">
           <button type="submit">{{if eq .Lang "en"}}Search{{else}}検索{{end}}</button>
-        </form>
+        </form>{{if .Translations}}
         <nav class="lang-switcher" aria-label="Language">
           {{range .Translations}}
             {{if eq .Lang $.Lang}}
@@ -73,14 +74,8 @@
               <span class="lang-switcher-disabled" title="Not available in {{upper .Lang}}">{{upper .Lang}}</span>
             {{end}}
           {{end}}
-        </nav>
-      </div>{{else}}
-      <form class="search-form" action="{{if eq .Lang "en"}}/en/search{{else}}/search{{end}}" method="get" role="search">
-        <label class="visually-hidden" for="site-search">{{if eq .Lang "en"}}Search{{else}}サイト内検索{{end}}</label>
-        <input id="site-search" type="search" name="q" value="{{.Query}}" placeholder="{{if eq .Lang "en"}}Search articles{{else}}記事を検索{{end}}" autocomplete="off"
-               data-live-search="#search-results">
-        <button type="submit">{{if eq .Lang "en"}}Search{{else}}検索{{end}}</button>
-      </form>{{end}}{{if .Menu}}
+        </nav>{{end}}
+      </div>{{if .Menu}}
       {{- /* スマートフォンでメニューと検索窓を開閉するボタン（static/js/public.js が hidden を外して使う。JavaScript なしでは
              今までどおりメニューと検索窓をそのまま出す）。 */}}
       <button type="button" class="nav-toggle" aria-expanded="false" hidden>
