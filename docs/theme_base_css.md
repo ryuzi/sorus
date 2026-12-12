@@ -238,7 +238,7 @@ centered では、768px 以上で `.search-form` が `flex: none` になるた�
 - `.card-grid` は grid、`repeat(auto-fill, minmax(280px, 1fr))`、gap 20px、行方向は stretch。
 - `.card` は flex の縦積み、高さ100%、罫、`--radius-lg`、overflow hidden、`--bg` 地、影。hover では罫の色だけが `--accent` に変わる。
 - 画像がある場合、`.card-media img` は block、幅100%、16:9、cover、上寄り25%。比率はアンカーではなく img 側にある。
-- 画像が無い場合のプレースホルダは、`.card-media.is-placeholder` の空アンカーで、block、幅100%、16:9、背景は固定値の線形グラデーション `linear-gradient(135deg, #eef2f7, #dbe4ef)`。トークンではない。
+- 画像が無い場合のプレースホルダは、`.card-media.is-placeholder` の空アンカーで、block、幅100%、16:9、背景は `--accent-soft`。テーマのトークンに追従するので、ダークテーマや独自配色でも浮かない。
 - `.card-body` は flex の縦積み、`flex: 1 1 auto`、padding 14px 16px 16px。
 - `.card-title` は1.1rem、行間1.5、上余白6px。行数制限はない。長いタイトルは切り取られず、カードが伸びる。
 - `.card-excerpt` は `--muted`、0.92rem、3行で切り取られる。
@@ -249,7 +249,7 @@ centered では、768px 以上で `.search-form` が `flex: none` になるた�
 - `.card` の `display: flex` や `flex-direction: column` を再宣言すると、list の横並び、magazine 先頭の grid、画像なし用の規則がまとめて壊れやすい。構造は基本 CSS に任せ、色・罫・影・余白を足すのが安全である。
 - `.card-body` が flex の縦積みであるため、直下の `.badge` は flex item として横幅いっぱいに伸びうる。ピルの自然な幅に戻すなら、テーマ側で `.card .badge { align-self: flex-start; }` が要る。
 - 比率は img 側にある。テーマが `.card-media` だけに aspect-ratio を付けると、list 形態の固定幅メディアや magazine 先頭の `height: 100%` と競合しうる。
-- プレースホルダの水色は `--accent-soft` では変わらない。メディア領域の背景を3種のカード（記事カード、フロントカード、関連記事）すべてで明示する。
+- プレースホルダの地色は `--accent-soft` で変わる。3種のカード（記事カード、フロントカード、関連記事）で同じ色になる。別の色にしたいときは `.card-media.is-placeholder`、`.front-card-media.is-placeholder`、`.related-article-media.is-placeholder` の `background` を指定する。
 
 ### 6.2 一覧3形態
 
@@ -431,7 +431,7 @@ magazine の先頭カードでも、画像表示がオフで `.card-media` 自�
 2. **レイヤーの優先順位と構造の再宣言。** テーマ規則は基本 CSS に詳細度なしで勝つ。`.card` の display や flex 方向、`.doc-layout` の grid、`.article-layout` の構造を再宣言すると、list / magazine / 画像なし / ドキュメント表示などの状態がまとめて壊れる。基本の構造を前提に、見た目だけを足す。
 3. **ドキュメント表示ではヘッダーの幅が変わる。** 通常ページの `.header-inner` は `--content-width` に従う。1024px 以上でドキュメント表示があると、`body:has(.doc-layout)` がヘッダーと main の幅・列構成を作り替える。
 4. **「画像なし」には3つの異なる状態がある。** 設定オフ（メディア要素自体が無く、非公開の `--no-media` が付く）、設定オン＋アイキャッチなし（`.is-placeholder` の空アンカーが出る）、設定オン＋画像あり。`:has()` の判定、magazine 先頭の2列化、要素の数え方は状態ごとに変わる。混同すると、画像なし用に書いた規則がプレースホルダにも、あるいはその逆にも効く。
-5. **プレースホルダの色は固定値。** `.is-placeholder` の背景は `#eef2f7` から `#dbe4ef` へのグラデーションで、トークンではない。記事カード、フロントカード、関連記事の3種すべてで地色を指定しないと、ダークテーマや独自配色の中に水色の穴が残る。画像がある場合は img が覆うので無害である。
+5. **プレースホルダの色は `--accent-soft`。** `.is-placeholder` の背景は `--accent-soft` に従う。画像がある場合は img が覆う。`--accent-soft` はピルやナビの現在地の地色と共通なので、プレースホルダだけ変えたいときは3種のカードのメディア領域に地色を指定する。
 6. **ピル既定が多い。** `.badge`、`.category-nav a`、言語スイッチャー、カテゴリフィルタ、年フィルタ、`.gallery-count`、`.gallery-more-button`、`.gallery-year-pill`、`.front-gallery-more a` が軒並み半径999px＋ `--accent-soft` 地である。四角いデザインでは、各部品の通常時・hover・現在地まで含めて半径と地色を殺す必要がある。
 7. **カード内のバッジが伸びる。** `.card-body` が flex の縦積みのため、`.card .badge` が横幅いっぱいに伸びうる。`align-self: flex-start` が要る。関連記事では body が flex ではないため同じ問題は起きない。
 8. **目次の出現条件と PC での強制展開。** 見出しが1件だけでは目次は出ない。1024px 以上では目次が右列 sticky になり、details の開閉は無効化される。`.toc` を本文中の箱としてだけ設計すると PC で外れる。
@@ -494,7 +494,7 @@ magazine の先頭カードでも、画像表示がオフで `.card-media` 自�
 | 状態 | 出る条件 | 付くクラス・属性 | 基本 CSS の振る舞い |
 |---|---|---|---|
 | 画像あり | サイト設定で記事カード画像を表示し、記事にアイキャッチがある | `<a class="card-media"><img></a>` | img が16:9、cover、上寄り25% |
-| 画像なし（プレースホルダ） | 画像を表示する設定で、記事にアイキャッチが無い | `.card-media.is-placeholder`（`.is-placeholder` は非公開）。中身のないアンカー | アンカーが16:9、固定グラデーション地 |
+| 画像なし（プレースホルダ） | 画像を表示する設定で、記事にアイキャッチが無い | `.card-media.is-placeholder`（`.is-placeholder` は非公開）。中身のないアンカー | アンカーが16:9、`--accent-soft` 地 |
 | 画像を表示しない | サイト設定で記事カード画像を表示しない | `.card.card--no-media`（`.card--no-media` は非公開）。`.card-media` 要素自体が出ない | カード地が `--surface`、body の padding が 18px 16px 16px、抜粋は5行 |
 | メディア要素なし（汎用規則） | 上記を含む、`.card-media` を持たないカード全般 | `.card:not(:has(.card-media))` で一致 | 地が `--surface`、body 上 padding 18px、タイトル1.18rem、抜粋5行・行間1.6 |
 | カテゴリあり | 記事にカテゴリがある | `.badge`（リンク） | ピル。ただし `.card-body` の flex item として横幅いっぱいに伸びうる |
@@ -521,7 +521,7 @@ magazine の先頭カードでも、画像表示がオフで `.card-media` 自�
 |---|---|---|---|
 | 節ごと出ない | 設定したページが1件も解決できない（未公開・不存在・トップページ自身のみ） | `.front-cards` 自体が出ない | 何も表示されない |
 | 画像あり | サイト設定でフロントカード画像を表示し、ページにアイキャッチがある | `.front-card-media` に img | img が16:9、cover、上寄り25% |
-| 画像なし（プレースホルダ） | 画像を表示する設定で、ページにアイキャッチが無い | `.front-card-media.is-placeholder`（`.is-placeholder` は非公開） | 16:9、固定グラデーション地 |
+| 画像なし（プレースホルダ） | 画像を表示する設定で、ページにアイキャッチが無い | `.front-card-media.is-placeholder`（`.is-placeholder` は非公開） | 16:9、`--accent-soft` 地 |
 | 画像を表示しない | サイト設定でフロントカード画像を表示しない | `.front-card.front-card--no-media`（`.front-card--no-media` は非公開）。メディア要素自体が出ない | カード上端に3pxの `--accent` 罫が付く |
 | 抜粋あり | ページに説明文が用意できる | `.front-card-excerpt` | `--muted`、3行で切り取り |
 | 抜粋なし | 説明文が空 | `.front-card-excerpt` 要素自体が出ない | body はタイトルだけになる |
@@ -597,7 +597,7 @@ magazine の先頭カードでも、画像表示がオフで `.card-media` 自�
 |---|---|---|---|
 | 関連記事なし | 関連記事が0件 | `.related-articles` 自体が出ない | 何も表示されない |
 | 画像あり | サイト設定で関連記事カード画像を表示し、記事にアイキャッチがある | `.related-article-media` に img | img が16:9、cover、上寄り25% |
-| 画像なし（プレースホルダ） | 画像を表示する設定で、アイキャッチが無い | `.related-article-media.is-placeholder`（`.is-placeholder` は非公開） | 16:9、固定グラデーション地 |
+| 画像なし（プレースホルダ） | 画像を表示する設定で、アイキャッチが無い | `.related-article-media.is-placeholder`（`.is-placeholder` は非公開） | 16:9、`--accent-soft` 地 |
 | 画像を表示しない | サイト設定で関連記事カード画像を表示しない | `.related-article-card--no-media`（非公開）。メディア要素自体が出ない | カード上端に3pxの `--accent` 罫 |
 | カテゴリあり | 関連記事にカテゴリがある | `.related-article-meta` 内に `.badge`（span、リンクではない） | ピル。body が flex ではないため伸びない |
 | 抜粋なし | 関連記事の抜粋が空 | `<p>` 要素自体は常に出力される（記事カードとの違い） | 空の段落になる。3行切り取りの規則は当たるが、見える文字はない |
