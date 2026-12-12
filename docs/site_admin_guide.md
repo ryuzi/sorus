@@ -285,7 +285,7 @@ Cloudflare Web Analytics で公開サイトを測っているときは、API ト
 
 標準の5つのテーマのほかに、ほかの人が作って公開しているテーマや、自分で作ったテーマ（独自テーマ）を取り込んで使えます。テーマの適用（切り替え）、取り込み、削除は、サイト管理者だけができます。
 
-独自テーマの作り方は [テーマ開発仕様書](theme_development_spec.md) にあります。仕様書の最初にある「ワンショットプロンプト」を AI エージェント（Cursor・Claude Code・GitHub Copilot など）に貼り付けると、テーマを一式作ってもらえます。
+独自テーマの作り方は [テーマ開発仕様書](theme_development_spec.md) にあります。AI エージェント（Cursor・Claude Code・GitHub Copilot など）に作らせる場合は、[テーマキット](https://github.com/ryuzi/sorus-theme-kit) の `ONE-SHOT.md` を貼り付けると、テーマを一式作ってもらえます。作例もキットにあります。
 
 **URL から取り込む（GitHub・GitLab）**
 

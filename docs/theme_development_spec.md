@@ -10,7 +10,7 @@
 
 ## 目次
 
-1. [AI エージェント向けワンショットプロンプト](#1-ai-エージェント向けワンショットプロンプト)
+1. [テーマを作るには](#1-テーマを作るには)
 2. [テーマの最小構成とディレクトリ構造](#2-テーマの最小構成とディレクトリ構造)
 3. [theme.json の完全スキーマ](#3-themejson-の完全スキーマ)
 4. [CSS 変数（デザイントークン）とデザインシステム](#4-css-変数デザイントークンとデザインシステム)
@@ -21,75 +21,11 @@
 
 ---
 
-## 1. AI エージェント向けワンショットプロンプト
+## 1. テーマを作るには
 
-次のブロックを、AI エージェントのプロンプト欄にそのまま貼り付けます。先頭の「作りたいテーマ」の3行だけを書き換えてください。エージェントがこの文書を読める場合は、あわせて `docs/theme_development_spec.md` を開くよう指示すると、より正確になります。
+テーマの生成に使うワンショットプロンプトは、[テーマキット](https://github.com/ryuzi/sorus-theme-kit) の `ONE-SHOT.md` が唯一の正本です。生成 AI にテーマを作らせる場合は、そちらを使ってください。作例もキットにあります。
 
-```text
-あなたは sorus（Go 製 CMS）の公開サイト用テーマを作ります。次の仕様を厳密に守り、テーマのリポジトリ一式を作ってください。
-
-# 作りたいテーマ
-- テーマ名（フォルダ名・リポジトリ名）: my-theme
-- 雰囲気: （例: 和紙のような落ち着いた配色、明朝体の見出し、角丸は小さめ）
-- 配色モード: light dark（明るい画面と暗い画面の両方に対応）
-
-# 作るファイル（これ以外は作らない。README.md と LICENSE は作ってよい）
-my-theme/
-  theme.json   必須
-  theme.css    必須
-  assets/      任意（画像・フォント。CSS から相対パスで参照するものだけ）
-
-# theme.json の規則
-- JSON オブジェクト1つだけ。書ける項目は name, description, color_scheme, order, layout の5つだけ。
-  それ以外の項目（version, author, license など）を1つでも書くと取り込みが拒否される。
-- source_url は sorus が取り込み時に自動で記録する項目なので、作者は書かない。
-- name: {"ja": "日本語の名前", "en": "English Name"}。ja は必須、en も必ず書く。
-- description: {"ja": "日本語の説明", "en": "English description"}。ja は必須、en も必ず書く。
-- color_scheme: "light"・"dark"・"light dark" のどれか。
-- order: 整数（任意）。管理画面での並び順。100 以上を使う（標準テーマは 10〜40）。
-- layout: オブジェクト（任意）。ヘッダー・トップのヒーロー・記事一覧・ドキュメント表示・トップの目次サイドバーの骨格を選ぶ。省略した項目は既定値になる。
-  - header_style: "inline"（既定）・"centered"・"minimal" のどれか。
-  - hero_layout: "stacked"（既定）・"centered"・"split" のどれか。
-  - article_list: "grid"（既定）・"list"・"magazine" のどれか。
-  - doc_nav: false（既定）・true のどちらか（true のとき、固定ページ・記事の左にサイドバー .doc-sidebar、本文の後に前後のページ送り .doc-pager を出す。ドキュメント向けのテーマだけが true にする）。
-  - front_sidebar: false（既定）・true のどちらか（true のとき、固定ページをトップにしたトップページの左に全体の階層目次サイドバー .doc-sidebar を出す。doc_nav: true も含む）。
-
-# theme.css の規則
-- 純粋な CSS だけ。@import を書かない。@layer で囲まない。
-- http:・https: を CSS のどこにも書かない（コメント以外は文字列の中でも拒否される）。// で始まる URL も書かない。
-- 画像・フォントは assets/ に入れ、url("assets/ファイル名") の相対パスで参照する。
-- 使える拡張子: .css .png .jpg .jpeg .gif .webp .avif .svg .ico .woff .woff2 .ttf .otf。これ以外のファイルは配信されない。
-- JavaScript・HTML は使えない（テーマは CSS だけ）。
-- :root で次の19個のトークンをすべて定義する:
-  色: --bg --surface --fg --muted --border --accent --accent-fg --accent-soft --mark --code-bg --code-fg
-  書体: --font-body --font-heading --font-mono
-  形・幅: --radius --radius-lg --content-width --prose-width --shadow
-- color_scheme に dark を含むなら、最上位に @media (prefers-color-scheme: dark) { :root { ... } } を置き、色の11個を暗い配色で定義し直す。
-- CSS の color-scheme プロパティは書かない（theme.json の color_scheme が決める）。
-- 部品の見た目は、次の公開クラスとその子孫だけで変える。h1, h2, h3, a, code, pre, blockquote, body を単独のセレクタで選ばない（.prose h2 のように公開クラスの下に限る）。
-  .site-header .site-header--centered .site-header--minimal .header-inner .site-title .search-form .category-nav .site-menu .nav-toggle .nav-toggle-icon .nav-toggle-label .has-submenu .is-current-parent .submenu-toggle .submenu-toggle-label .submenu-caret .site-submenu .site-footer .footer-sitemap .footer-sitemap-inner .footer-sitemap-col .footer-sitemap-heading .footer-sitemap-links
-  .page-title .lead .empty .meta .badge .breadcrumb
-  .card-grid .card-grid--list .card-grid--magazine .card .card-media .card-body .card-title .card-excerpt .pagination .page-status
-  .article .article-header .article-title .hero .toc .toc-title .prose .scholarly-meta
-  .attachments .attachments-title .attachment-cards .attachment-card
-  .related-articles .related-article-grid .related-article-card .related-article-media .related-article-body
-  .page .front-hero .front-hero--centered .front-hero--split .front-hero-actions .front-hero-btn .front-hero-btn--secondary .front-cards .front-card .front-card-media .front-card-body .front-card-title .front-card-excerpt
-  .front-news .front-news-more .front-gallery .photo-gallery .gallery-item
-  .search-hits .search-hit .snippet .result-count .not-found
-- 本体が持つ任意の変数（定義しなくてよい）: `--site-nav-bg`（ドロップダウンの背景。既定は `--bg`）、`--site-submenu-shadow`（ドロップダウンの影）。
-- 色・角丸・幅は、部品の規則の中でもできるだけ var(--accent) などのトークンで書く。
-- 絵文字を使わない（theme.json・theme.css・README のすべて）。
-- 文字コードは UTF-8。
-
-# 仕上げ
-- 文字と背景のコントラストは WCAG AA（本文 4.5:1 以上）を満たす。明るい配色と暗い配色の両方で確かめる。
-- フォントを同梱する場合は @font-face で url("assets/xxx.woff2") を指し、ライセンス上再配布できるものだけを使う。
-  同梱しない場合は OS のフォントを並べる（例: system-ui, "Hiragino Sans", "Noto Sans JP", Meiryo, sans-serif）。
-- README.md に、テーマの説明と「sorus の管理画面の 設定 > 外観 > テーマ > 独自テーマの追加 にこのリポジトリの URL を貼る」取り込み方を書く。
-- 全ファイルの合計は 10MB 未満（Zip にしたとき）にする。
-```
-
----
+この文書は、テーマが満たすべき仕様（規格）そのものです。キットのプロンプトと作例は、この仕様に準拠します。
 
 ## 2. テーマの最小構成とディレクトリ構造
 
