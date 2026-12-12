@@ -901,7 +901,7 @@ var catalog = map[Lang]map[string]string{
 
 		// 管理画面のページの題名（<title>）。
 		"media_library_title": "メディアライブラリ", "setup_title": "はじめに", "forgot_password_title": "パスワードを忘れたとき",
-		"setup_starter": "サイトのたたき台", "setup_starter_blog": "ブログ", "setup_starter_docs": "ドキュメント", "setup_starter_portfolio": "ウェブサイト", "setup_starter_blank": "空のサイト",
+		"setup_starter": "サイトのたたき台", "setup_starter_blog": "ブログ", "setup_starter_docs": "ドキュメント", "setup_starter_site": "ウェブサイト", "setup_starter_blank": "空のサイト",
 		"general_settings_title": "基本設定", "ai_settings_title": "AIの設定",
 		// 管理画面のスクリプト（static/js の reflect.js・manuscript.js・remote_invite.js）が window.sorusT で引く文言。
 		"js_pub_enter_site_url":         "「公開サイトのURL」を入力する",
@@ -2518,6 +2518,7 @@ var catalog = map[Lang]map[string]string{
 		"media_video_upload_conversion":          "MOV などの動画はアップロード時に自動で変換します。",
 		"media_video_upload_needs_mp4":           "MOV・M4V・MKV・AVI の動画は、MP4 に変換してからアップロードしてください。",
 		"media_warn_cloudflare_too_large":        "Cloudflare では %[1]d MB を超えるファイルは公開できません。この動画は、短くするか画質を下げて %[1]d MB 以下にしてから使うか、YouTube に載せて埋め込んでください。",
+		"media_warn_cloudflare_upload_complete":  "アップロードは完了しましたが、%s",
 		"media_picker_featured_images_only":      "アイキャッチには画像を選んでください。",
 		"js_media_uploading":                     "アップロード中…（%s 件）",
 		"js_media_upload_failed":                 "ファイルをアップロードできませんでした。",
@@ -3759,7 +3760,7 @@ var catalog = map[Lang]map[string]string{
 
 		// 管理画面のページの題名（<title>）。
 		"media_library_title": "Media library", "setup_title": "Getting started", "forgot_password_title": "Forgot your password",
-		"setup_starter": "Starter site", "setup_starter_blog": "Blog", "setup_starter_docs": "Documentation", "setup_starter_portfolio": "Website", "setup_starter_blank": "Empty site",
+		"setup_starter": "Starter site", "setup_starter_blog": "Blog", "setup_starter_docs": "Documentation", "setup_starter_site": "Website", "setup_starter_blank": "Empty site",
 		"general_settings_title": "General Settings", "ai_settings_title": "AI Settings",
 		// 管理画面のスクリプト（static/js の reflect.js・manuscript.js・remote_invite.js）が window.sorusT で引く文言。
 		"js_pub_enter_site_url":         "Enter the \"Public site URL\"",
@@ -5373,6 +5374,7 @@ var catalog = map[Lang]map[string]string{
 		"media_video_upload_conversion":          "MOV and other supported videos are converted automatically during upload.",
 		"media_video_upload_needs_mp4":           "Convert MOV, M4V, MKV and AVI videos to MP4 before uploading.",
 		"media_warn_cloudflare_too_large":        "Cloudflare cannot publish files larger than %[1]d MB. Trim this video or lower its quality to %[1]d MB or less before using it, or upload it to YouTube and embed it.",
+		"media_warn_cloudflare_upload_complete":  "Upload complete. %s",
 		"media_picker_featured_images_only":      "Choose an image for the featured image.",
 		"js_media_uploading":                     "Uploading… (%s)",
 		"js_media_upload_failed":                 "Could not upload the file.",

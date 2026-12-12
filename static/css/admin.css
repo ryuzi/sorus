@@ -42,6 +42,7 @@ button { transition: background-color .12s ease, border-color .12s ease, color .
 .dropzone.is-dragover { border-color: #52525b; background: #f4f4f5; color: #27272a; }
 .editor-input.is-dragover { border-color: #52525b; box-shadow: 0 0 0 3px #e4e4e7; }
 .toast { transition: opacity .3s, transform .3s; }
+.toast.toast-warn { background: #fef3c7; color: #78350f; border: 1px solid #fcd34d; }
 .toast.is-hidden { opacity: 0; transform: translateY(.5rem); }
 /* 差分（推敲・版の比較・AI 翻訳と変更案の確認）とモーダル。追加は緑の下線、削除は赤の取り消し線。
    色は管理画面の成功（emerald）・エラー（rose）の配色に合わせ、色が見分けにくくても線の形で分かるようにする。 */

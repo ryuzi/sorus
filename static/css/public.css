@@ -154,9 +154,9 @@
   /* カードの画像は縦長・正方形・極端な横長でも枠いっぱいに cover で切り抜き（余白を作らない）、上寄り 25% に合わせて
      人物の頭を切らない。is-contain（余白をとって全体を収める）は記事ページのアイキャッチ（.hero）にだけ付く。 */
   .card-media img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; object-position: center 25%; }
-  /* 画像の無いカードで写真の代わりに出す面。色はテーマが --placeholder-bg で変えてよい（既定は控えめな強調の背景色で、ダークモードにも追従する）。 */
-  .card-media.is-placeholder, .front-card-media.is-placeholder, .related-article-media.is-placeholder { display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--placeholder-bg, var(--accent-soft)); }
-  img.is-contain { object-fit: contain; object-position: center; padding: 12px; background-color: #f8fafc; }
+  /* 画像の無いカードで写真の代わりに出す面。 */
+  .card-media.is-placeholder, .front-card-media.is-placeholder, .related-article-media.is-placeholder { display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--accent-soft); }
+  img.is-contain { object-fit: contain; object-position: center; padding: 12px; background-color: var(--surface); }
   .card-body { display: flex; flex-direction: column; flex: 1 1 auto; padding: 14px 16px 16px; }
   .card-title { font-size: 1.1rem; line-height: 1.5; margin: 6px 0 0; }
   .card-title a { color: var(--fg); text-decoration: none; }

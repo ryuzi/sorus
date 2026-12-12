@@ -12,17 +12,20 @@
   };
   var T = window.sorusT;
 
-  // cmsToast は画面右下にトースト通知を表示する。kind は 'success' または 'error'。
-  // エラーと、操作（action）付き・opts.sticky のトーストは、自動では消えず「閉じる」ボタンを付ける。
+  // cmsToast は画面右下にトースト通知を表示する。kind は 'success'、'warn'、'error' のいずれか。
+  // 注意・エラーと、操作（action）付き・opts.sticky のトーストは、自動では消えず「閉じる」ボタンを付ける。
   // それ以外は3秒で消えるが、マウスを載せている間やフォーカスがある間は消えない。
   // 戻り値のトースト要素の sorusDismiss() で、通知の側から消せる（反映の進み具合の通知を終えるときに使う）。
   window.cmsToast = function (message, kind, action, opts) {
     var container = document.getElementById('toast-container');
     if (!container || !message) return null;
-    var sticky = !!(opts && opts.sticky) || kind === 'error' || !!(action && action.label);
+    var sticky = !!(opts && opts.sticky) || kind === 'error' || kind === 'warn' || !!(action && action.label);
+    var color = 'bg-emerald-600';
+    if (kind === 'error') color = 'bg-rose-600';
+    if (kind === 'warn') color = 'toast-warn';
     var el = document.createElement('div');
     el.className = 'toast is-hidden pointer-events-auto flex items-center gap-1 rounded-lg px-4 py-3 text-sm font-medium text-white shadow-lg ' +
-      (kind === 'error' ? 'bg-rose-600' : 'bg-emerald-600');
+      color;
     el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
     var text = document.createElement('span');
     text.textContent = message;

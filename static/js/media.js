@@ -713,11 +713,11 @@
   try {
     var savedWarnings = JSON.parse(window.sessionStorage.getItem(warningsKey) || '[]');
     window.sessionStorage.removeItem(warningsKey);
-    savedWarnings.forEach(function (text) { window.cmsToast(text, 'error'); });
+    savedWarnings.forEach(function (text) { window.cmsToast(text, 'warn'); });
   } catch (e) { /* 保存できない環境では、読み直す前に出した注意だけになる */ }
   function warn(text) {
     warnings.push(text);
-    window.cmsToast(text, 'error');
+    window.cmsToast(text, 'warn');
   }
 
   function uploadOne(file, isVideo) {
@@ -750,8 +750,7 @@
         invalid++;
         window.cmsToast(label + notice.refuse, 'error');
       } else if (isVideo || isImage) {
-        if (notice) warn(label + notice.warn);
-        list.push({ file: file, isVideo: isVideo, warned: !!notice });
+        list.push({ file: file, isVideo: isVideo, label: label, notice: notice });
       } else {
         invalid++;
         window.cmsToast((file.name ? file.name + ': ' : '') + msg('upload-type'), 'error');
@@ -763,13 +762,15 @@
     list.forEach(function (entry) {
       uploadQueue = uploadQueue.then(function () {
         dropLabel.textContent = entry.isVideo ? msg('video-processing') : msg('uploading', pendingFiles);
+        var preliminary = entry.notice && window.cmsToast(entry.label + entry.notice.warn, 'warn');
         return uploadOne(entry.file, entry.isVideo).then(function (json) {
           uploaded++;
-          if (json.warning && !entry.warned) warn((entry.file.name ? entry.file.name + ': ' : '') + json.warning);
+          if (json.warning) warn(entry.label + json.warning);
         }, function (err) {
           failed++;
           window.cmsToast(err.message, 'error');
         }).finally(function () {
+          if (preliminary) preliminary.sorusDismiss();
           pendingFiles--;
           if (pendingFiles > 0) return;
           dropLabel.textContent = defaultLabel;

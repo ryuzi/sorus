@@ -1466,7 +1466,7 @@
         window.cmsToast(label + notice.refuse, 'error');
         return;
       }
-      if (notice) window.cmsToast(label + notice.warn, 'error');
+      var preliminary = notice && window.cmsToast(label + notice.warn, 'warn');
       var data = new FormData();
       data.append('file', file, file.name || (isVideo ? 'video.mp4' : 'image.png'));
       setUploading(1, isVideo);
@@ -1481,13 +1481,17 @@
           return json;
         });
       }).then(function (json) {
-        if (textarea.readOnly) return;
-        insertMediaAtCursor(json.markdown);
-        window.cmsToast(T('js_media_inserted'), 'success');
-        if (json.warning && !notice) window.cmsToast(label + json.warning, 'error');
+        if (!textarea.readOnly) {
+          insertMediaAtCursor(json.markdown);
+          window.cmsToast(T('js_media_inserted'), 'success');
+        }
+        if (json.warning) window.cmsToast(label + json.warning, 'warn');
       }).catch(function (err) {
         window.cmsToast(err.message || T('js_media_upload_failed'), 'error');
-      }).finally(function () { setUploading(-1, isVideo); });
+      }).finally(function () {
+        if (preliminary) preliminary.sorusDismiss();
+        setUploading(-1, isVideo);
+      });
     }
 
     function uploadAll(files) {
