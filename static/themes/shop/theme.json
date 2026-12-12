@@ -1,7 +1,19 @@
 {
-  "name": { "ja": "お店", "en": "Shop" },
-  "description": { "ja": "温かい色と丸みのあるカードで、カフェやサロン、医院や宿など地域のお店のための設計", "en": "Warm colors and rounded cards for local shops — cafes, salons, clinics and inns" },
+  "name": {
+    "ja": "お店",
+    "en": "Shop"
+  },
+  "description": {
+    "ja": "カフェやサロン、医院、宿など、地域のお店のサイトに向いています。温かみのある色と角の丸いカードで、親しみやすく見せます",
+    "en": "For local businesses such as cafés, salons, clinics and inns. Warm colors and rounded cards give a friendly look"
+  },
   "color_scheme": "light dark",
   "order": 60,
-  "layout": { "header_style": "inline", "hero_layout": "centered", "article_list": "grid", "doc_nav": false, "front_sidebar": false }
+  "layout": {
+    "header_style": "inline",
+    "hero_layout": "centered",
+    "article_list": "grid",
+    "doc_nav": false,
+    "front_sidebar": false
+  }
 }

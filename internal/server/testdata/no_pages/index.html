@@ -34,12 +34,14 @@
   <header class="site-header">
     <div class="container header-inner">
       <a href="/" class="site-title">回帰テスト</a>
-      <form class="search-form" action="/search" method="get" role="search">
-        <label class="visually-hidden" for="site-search">サイト内検索</label>
-        <input id="site-search" type="search" name="q" value="" placeholder="記事を検索" autocomplete="off"
-               data-live-search="#search-results">
-        <button type="submit">検索</button>
-      </form>
+      <div class="header-tools">
+        <form class="search-form" action="/search" method="get" role="search">
+          <label class="visually-hidden" for="site-search">サイト内検索</label>
+          <input id="site-search" type="search" name="q" value="" placeholder="記事を検索" autocomplete="off"
+                 data-live-search="#search-results">
+          <button type="submit">検索</button>
+        </form>
+      </div>
     </div>
     
     <nav class="category-nav" aria-label="カテゴリ">

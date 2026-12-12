@@ -29,24 +29,21 @@
   }
 }
 
-/* 3. Focus: outlines on links and buttons, underline colour on inputs */
+/* 3. Focus: one outline for links, buttons and the search field; the underline also turns accent */
 .site-title:focus-visible, .category-nav a:focus-visible, .site-menu a:focus-visible,
 .card-title a:focus-visible, .front-card-title a:focus-visible, .front-hero-btn:focus-visible,
 .front-news-more a:focus-visible, .pagination a:focus-visible, .breadcrumb a:focus-visible,
-.toc a:focus-visible, .prose a:focus-visible, .doc-pager-link:focus-visible,
-.doc-sidebar-links a:focus-visible, .doc-cta-actions a:focus-visible,
+.toc a:focus-visible, .prose a:focus-visible, .doc-cta-actions a:focus-visible,
 .gallery-more-button:focus-visible, .search-form button:focus-visible,
-.search-form-large button:focus-visible, .doc-tab:focus-visible,
-.site-footer a:focus-visible, .footer-sitemap-links a:focus-visible {
+.search-form input:focus-visible, .doc-tab:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
-.search-form input:focus, .search-form-large input:focus {
-  outline: none; border-bottom-color: var(--accent);
-}
+.search-form input:focus { border-bottom-color: var(--accent); }
+.search-form-large:focus-within { border-bottom-color: var(--accent); }
 
 /* 4. Header and navigation ---------------------------------------- */
 .site-header { border-bottom: 2px solid var(--fg); }
-.header-inner { max-width: var(--content-width); margin: 0 auto; box-sizing: border-box; padding: 24px 0 20px; }
+.header-inner { padding-top: 24px; padding-bottom: 20px; }
 .site-title {
   font-family: var(--font-heading);
   font-size: 2rem; font-weight: 800; letter-spacing: .02em;
@@ -59,8 +56,7 @@
 .search-form input::placeholder { color: var(--muted); letter-spacing: .06em; }
 .search-form button {
   background: none; border: none; color: var(--fg);
-  font-size: .88rem; font-weight: 700; letter-spacing: .1em;
-  white-space: nowrap; flex: none; cursor: pointer; padding: 6px 2px;
+  font-size: .88rem; font-weight: 700; letter-spacing: .1em; padding: 6px 2px;
 }
 .category-nav { padding: 12px 0 14px; }
 .category-nav a {
@@ -74,7 +70,6 @@
   box-shadow: inset 0 -2px 0 var(--accent);
 }
 .category-nav .is-current-parent a { color: var(--fg); }
-.site-menu { list-style: none; }
 .site-menu a { color: var(--muted); font-size: .9rem; letter-spacing: .05em; text-decoration: none; }
 .site-menu a:hover { color: var(--fg); }
 .site-submenu {
@@ -113,7 +108,6 @@
 .front-card { background: none; border: none; box-shadow: none; }
 .front-card-media { border-radius: var(--radius-lg); }
 .front-card-media img { aspect-ratio: 16 / 9; object-fit: cover; width: 100%; border-radius: var(--radius-lg); }
-.front-card-media:not(:has(> img)) { background: var(--accent-soft); }
 .front-card-body { padding: 14px 0 0; }
 .front-card-title { font-size: 1.12rem; font-weight: 800; line-height: 1.55; letter-spacing: .01em; margin: 8px 0 4px; }
 .front-card-title a { color: var(--fg); text-decoration: none; }
@@ -125,7 +119,6 @@
 .front-gallery { gap: 14px; }
 
 /* 6. Article lists: ruled rows, dates as the ornament --------------- */
-.card-grid { counter-reset: jr; }
 .card-grid--list { gap: 0; }
 .card-grid--list .card {
   background: none; border: none; border-bottom: 1px solid var(--border);
@@ -133,16 +126,7 @@
   padding: 32px 0;
 }
 .card-media img { border-radius: var(--radius-lg); aspect-ratio: 16 / 9; object-fit: cover; width: 100%; }
-.card .card-media:not(:has(> img)) {
-  counter-increment: jr;
-  background: var(--accent-soft); border-radius: var(--radius-lg); position: relative;
-}
-.card .card-media:not(:has(> img))::after {
-  content: counter(jr, decimal-leading-zero);
-  position: absolute; right: 14px; bottom: 8px;
-  font-family: var(--font-mono); font-size: 1.6rem; font-variant-numeric: tabular-nums;
-  color: var(--muted); opacity: .6;
-}
+.card-media:not(:has(> img)) { border-radius: var(--radius-lg); }
 .card-body { padding: 14px 0 0; }
 .card-grid--list .card-body { padding: 0 0 0 28px; }
 .card .badge { align-self: flex-start; }
@@ -164,7 +148,7 @@
   color: var(--muted); font-size: .85rem; letter-spacing: .06em; margin: 12px 0 0;
 }
 .card-grid--list .meta { font-size: .95rem; }
-.pagination { display: flex; gap: 8px; align-items: center; margin: 48px 0 8px; }
+.pagination { margin: 48px 0 8px; }
 .pagination a, .pagination .disabled {
   min-width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid var(--border); border-radius: var(--radius);
@@ -333,34 +317,9 @@
 .related-article-card { background: none; border: none; box-shadow: none; text-decoration: none; }
 .related-article-media { border-radius: var(--radius-lg); }
 .related-article-media img { aspect-ratio: 16 / 9; object-fit: cover; width: 100%; border-radius: var(--radius-lg); }
-.related-article-media:not(:has(> img)) { background: var(--accent-soft); }
 .related-article-body { padding: 12px 0 0; font-size: .92rem; }
 
-/* 10. Documentation view (kept quiet, for sites that use it) ------------ */
-.doc-layout { gap: 40px; }
-.doc-main { min-width: 0; }
-.doc-sidebar { font-size: .92rem; }
-.doc-sidebar-collapsible { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); padding: 10px 16px; }
-.doc-sidebar-summary { font-weight: 700; letter-spacing: .05em; cursor: pointer; }
-.doc-sidebar-nav { line-height: 1.9; }
-.doc-sidebar-title {
-  font-family: var(--font-mono); font-size: .78rem; font-weight: 700;
-  letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin: 16px 0 8px;
-}
-.doc-sidebar-links { list-style: none; padding: 0; margin: 0; }
-.doc-sidebar-links a { display: block; color: var(--muted); text-decoration: none; padding: 5px 10px; border-left: 2px solid transparent; }
-.doc-sidebar-links a:hover { color: var(--fg); }
-.doc-sidebar-links a[aria-current="page"] { color: var(--accent); border-left-color: var(--accent); font-weight: 700; }
-.doc-pager { border-top: 1px solid var(--border); margin: 48px 0 8px; padding-top: 20px; }
-.doc-pager-link { color: var(--fg); text-decoration: none; }
-.doc-pager-label {
-  display: block; font-family: var(--font-mono); font-size: .78rem;
-  letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px;
-}
-.doc-pager-title { font-weight: 800; letter-spacing: .01em; }
-.doc-pager-link:hover .doc-pager-title { color: var(--accent); }
-
-/* 11. Search and 404 ------------------------------------------------------ */
+/* 10. Search and 404 ------------------------------------------------------ */
 .search-form-large { border-bottom: 2px solid var(--fg); padding-bottom: 10px; margin: 32px 0 8px; }
 .search-form-large input {
   background: none; border: none; border-radius: 0; color: var(--fg);
@@ -368,7 +327,7 @@
 }
 .search-form-large button {
   background: var(--fg); color: var(--bg); border: none; border-radius: var(--radius);
-  padding: 0 26px; font-weight: 700; letter-spacing: .08em; cursor: pointer; white-space: nowrap; flex: none;
+  padding: 0 26px; font-weight: 700; letter-spacing: .08em;
 }
 .result-count {
   font-family: var(--font-mono); font-variant-numeric: tabular-nums;
@@ -381,7 +340,7 @@
 .not-found { text-align: center; padding: 72px 0 88px; color: var(--muted); }
 .not-found .page-title { border-top: none; text-align: center; font-size: 3rem; margin-top: 0; }
 
-/* 12. Footer ---------------------------------------------------------------- */
+/* 11. Footer ---------------------------------------------------------------- */
 .site-footer {
   border-top: 2px solid var(--fg); margin-top: 72px;
   padding: 32px 0 40px; color: var(--muted); font-size: .88rem;
@@ -399,9 +358,9 @@
 .footer-sitemap-links a { color: var(--muted); font-size: .9rem; line-height: 2; text-decoration: none; }
 .footer-sitemap-links a:hover { color: var(--accent); }
 
-/* 13. Narrow screens ---------------------------------------------------------- */
+/* 12. Narrow screens ---------------------------------------------------------- */
 @media (max-width: 720px) {
-  .header-inner { padding: 18px 0 14px; }
+  .header-inner { padding-top: 18px; padding-bottom: 14px; }
   .site-title { font-size: 1.55rem; }
   .article-title, .front-hero .article-title { font-size: 1.8rem; }
   .page-title { font-size: 1.4rem; margin-top: 48px; }

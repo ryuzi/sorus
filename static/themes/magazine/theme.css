@@ -35,13 +35,13 @@
 
 /* 2. Masthead: title between rules, nav as mono labels in the band */
 .site-header { border-bottom: 3px solid var(--fg); }
-.header-inner { padding: 22px 0 18px; gap: 16px; }
+.header-inner { padding-top: 22px; padding-bottom: 18px; gap: 16px; }
 .site-title { font-family: var(--font-heading); font-size: 2rem; font-weight: 600; letter-spacing: .08em; color: var(--fg); text-decoration: none; }
 .search-form { gap: 10px; }
 .search-form input { background: none; border: none; border-bottom: 1px solid var(--muted); border-radius: 0; color: var(--fg); padding: 6px 2px; font-size: .92rem; }
 .search-form input::placeholder { color: var(--muted); }
-.search-form input:focus { outline: none; border-bottom-color: var(--accent); }
-.search-form button { background: var(--fg); color: var(--bg); border: none; border-radius: 0; padding: 7px 16px; font-family: var(--font-mono); font-size: .78rem; letter-spacing: .14em; white-space: nowrap; flex: none; cursor: pointer; }
+.search-form input:focus { border-bottom-color: var(--accent); }
+.search-form button { background: var(--fg); color: var(--bg); border: none; border-radius: 0; padding: 7px 16px; font-family: var(--font-mono); font-size: .78rem; letter-spacing: .14em; }
 .category-nav { border-bottom: 1px solid var(--fg); gap: 6px 28px; padding: 10px 0 12px; }
 .category-nav a { color: var(--muted); font-family: var(--font-mono); font-size: .78rem; letter-spacing: .14em; text-transform: uppercase; text-decoration: none; padding: 4px 0; border-radius: 0; background: none; }
 .category-nav a:hover { color: var(--fg); }
@@ -52,14 +52,12 @@
 .site-submenu { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: none; }
 .nav-toggle { background: none; border: 1px solid var(--fg); border-radius: 0; color: var(--fg); font-family: var(--font-mono); font-size: .78rem; letter-spacing: .14em; padding: 7px 14px; cursor: pointer; }
 
-/* Focus: underlines change colour on inputs; outlines belong to links and buttons */
+/* Focus: one outline for links, buttons and the search field; underlines also turn accent */
 .category-nav a:focus-visible, .site-menu a:focus-visible, .site-title:focus-visible,
 .card-title a:focus-visible, .front-card-title a:focus-visible, .pagination a:focus-visible,
-.breadcrumb a:focus-visible, .toc a:focus-visible, .doc-sidebar-links a:focus-visible,
-.doc-pager-link:focus-visible, .front-news-more a:focus-visible, .front-hero-btn:focus-visible,
+.breadcrumb a:focus-visible, .toc a:focus-visible, .front-news-more a:focus-visible, .front-hero-btn:focus-visible,
 .gallery-more-button:focus-visible, .doc-tab:focus-visible, .search-form button:focus-visible,
-.search-form-large button:focus-visible, .footer-sitemap-links a:focus-visible,
-.doc-cta-actions a:focus-visible, .badge:focus-visible {
+.search-form input:focus-visible, .doc-cta-actions a:focus-visible, .badge:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
 
@@ -131,7 +129,7 @@
 .breadcrumb ol { list-style: none; padding: 0; margin: 0; }
 .breadcrumb a { color: var(--muted); text-decoration: none; }
 .breadcrumb a:hover { color: var(--accent); }
-.pagination { display: flex; gap: 8px; justify-content: center; align-items: center; margin: 48px 0 8px; }
+.pagination { margin: 48px 0 8px; }
 .pagination a, .pagination .disabled { min-width: 42px; height: 42px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 0; color: var(--fg); font-family: var(--font-mono); font-size: .9rem; text-decoration: none; background: var(--surface); box-sizing: border-box; padding: 0 10px; }
 .pagination a:hover { border-color: var(--accent); color: var(--accent); }
 .pagination [aria-current="page"] { background: var(--fg); border-color: var(--fg); color: var(--bg); }
@@ -237,30 +235,11 @@
 .related-article-body { padding: 13px 0 0; }
 .related-article-body .card-title { font-size: 1.08rem; }
 
-/* 12. Documentation view */
-.doc-layout { gap: 44px; }
-.doc-main { min-width: 0; }
-.doc-sidebar { font-size: .92rem; border-right: 1px solid var(--border); padding-right: 28px; }
-.doc-sidebar-collapsible { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 10px 15px; }
-.doc-sidebar-summary { font-weight: 700; letter-spacing: .08em; padding: 6px 0; cursor: pointer; }
-.doc-sidebar-title { font-family: var(--font-mono); font-size: .78rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin: 16px 0 8px; }
-.doc-sidebar-nav { line-height: 1.9; }
-.doc-sidebar-links { list-style: none; padding: 0; margin: 0; }
-.doc-sidebar-links a { display: block; color: var(--muted); text-decoration: none; padding: 6px 12px; border-left: 2px solid transparent; }
-.doc-sidebar-links a:hover { color: var(--fg); }
-.doc-sidebar-links a[aria-current="page"] { color: var(--accent); border-left-color: var(--accent); font-weight: 700; }
-.doc-pager { border-top: 1px solid var(--border); margin-top: 48px; padding-top: 22px; }
-.doc-pager-label { display: block; font-family: var(--font-mono); font-size: .76rem; color: var(--muted); letter-spacing: .14em; text-transform: uppercase; }
-.doc-pager-title { font-family: var(--font-heading); font-weight: 600; color: var(--fg); }
-.doc-pager-link { color: var(--fg); text-decoration: none; }
-.doc-pager-link:hover .doc-pager-title { color: var(--accent); }
-.doc-pager-next { text-align: right; }
-
-/* 13. Search and 404 */
+/* 12. Search and 404 */
 .search-form-large { border-bottom: 2px solid var(--fg); padding-bottom: 10px; gap: 14px; margin: 30px 0; }
 .search-form-large input { background: none; border: none; border-radius: 0; color: var(--fg); font-family: var(--font-heading); font-size: 1.25rem; padding: 8px 2px; width: 100%; }
-.search-form-large input:focus { outline: none; border-bottom-color: var(--accent); }
-.search-form-large button { background: var(--fg); color: var(--bg); border: none; border-radius: 0; padding: 0 26px; font-family: var(--font-mono); font-size: .82rem; letter-spacing: .14em; font-weight: 700; cursor: pointer; white-space: nowrap; flex: none; }
+.search-form-large:focus-within { border-bottom-color: var(--accent); }
+.search-form-large button { background: var(--fg); color: var(--bg); border: none; border-radius: 0; padding: 0 26px; font-family: var(--font-mono); font-size: .82rem; letter-spacing: .14em; font-weight: 700; }
 .result-count { color: var(--muted); font-family: var(--font-mono); font-size: .85rem; letter-spacing: .06em; margin-bottom: 14px; }
 .search-hit { border-bottom: 1px solid var(--border); padding: 22px 0; }
 .search-hit .snippet { color: var(--muted); }
@@ -268,7 +247,7 @@
 .not-found { text-align: center; padding: 64px 0; color: var(--muted); }
 .not-found .page-title { text-align: center; border-top: none; font-family: var(--font-heading); font-size: 3rem; letter-spacing: .06em; text-transform: none; color: var(--fg); margin-top: 0; }
 
-/* 14. Footer: the closing rule of the page */
+/* 13. Footer: the closing rule of the page */
 .site-footer { border-top: 3px double var(--fg); margin-top: 64px; padding: 30px 0 40px; color: var(--muted); font-size: .87rem; }
 .site-footer p { margin: 3px 0; }
 .site-footer a { color: var(--muted); text-decoration: none; }
@@ -279,7 +258,7 @@
 .footer-sitemap-links a { color: var(--muted); text-decoration: none; }
 .footer-sitemap-links a:hover { color: var(--accent); }
 
-/* 15. Narrow screens */
+/* 14. Narrow screens */
 @media (max-width: 720px) {
   .site-title { font-size: 1.55rem; }
   .front-hero { margin: 32px auto 48px; padding-bottom: 36px; }
@@ -295,7 +274,4 @@
   .prose h2 { font-size: 1.45rem; }
   .prose blockquote { font-size: 1.15rem; padding: 22px 8px; }
   .article .prose > p:first-of-type::first-letter { font-size: 2.6em; }
-  .doc-sidebar { border-right: none; padding-right: 0; }
-  .doc-pager { flex-direction: column; }
-  .doc-pager-next { text-align: left; }
 }

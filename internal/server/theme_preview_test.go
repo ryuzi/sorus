@@ -218,7 +218,7 @@ func TestThemePreview(t *testing.T) {
 
 	// プレビューは保存しない。訪問者は ?theme= でテーマを変えられず、プレビューバーも見えない。
 	if got := env.server.getSetting("theme", ""); got != "blog" {
-		t.Errorf("stored theme after preview = %q, want modern", got)
+		t.Errorf("stored theme after preview = %q, want blog", got)
 	}
 	pub := env.newClient().get("/?theme=docs")
 	expectStatus(t, pub, http.StatusOK)
@@ -373,4 +373,30 @@ func TestThemeDeclarativeLayoutPublicRendering(t *testing.T) {
 		`<section class="front-hero front-hero--centered" aria-labelledby="front-hero-title">`,
 		`<div class="card-grid card-grid--list">`,
 	)
+}
+
+// TestDocsStarterShowsDocSidebar は、「はじめに」でドキュメントの雛形を選んだサイト（docs テーマ）で、章に入った固定ページに
+// 左のサイドバーと前後のページ送りが出ることを確かめる（docs テーマは theme.json で layout.doc_nav を宣言する）。
+// 一般のテーマ（既定の blog）では、同じページでも出さない。
+func TestDocsStarterShowsDocSidebar(t *testing.T) {
+	t.Parallel()
+	env, _ := newDesktopEnv(t)
+	c := env.newClient()
+	c.setupCSRF()
+	form := setupForm()
+	form.Set("site_starter", "docs")
+	expectRedirect(t, c.postForm(SetupPath, form), "/admin")
+	pub := env.newClient()
+
+	res := pub.get("/installation")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `data-theme="docs"`, `<div class="doc-layout">`, `<aside class="doc-sidebar">`, `<div class="doc-main">`,
+		`<a class="doc-pager-link doc-pager-prev" href="/" rel="prev"><span class="doc-pager-label">前のページ</span><span class="doc-pager-title">はじめに</span></a>`)
+	expectContains(t, docSidebar(res.Body), `<p class="doc-sidebar-title"><a href="/">はじめに</a></p>`,
+		`<li><a href="/installation" aria-current="page">インストール</a></li>`)
+
+	env.setTheme("blog")
+	res = pub.get("/installation")
+	expectStatus(t, res, http.StatusOK)
+	expectNotContainsAny(t, "blog /installation", res.Body, `class="doc-layout"`, `class="doc-sidebar"`, `class="doc-pager"`)
 }

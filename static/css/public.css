@@ -13,6 +13,10 @@
     --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
     --radius: 8px; --radius-lg: 12px; --content-width: 1080px; --prose-width: 760px;
     --shadow: 0 1px 3px rgb(15 23 42 / .08);
+    /* 19個のほかに、テーマが必要なときだけ上書きする差し替え点。既定値はほかのトークンから決まるため、ダークモードでも追従する。
+       フッターの帯（.site-footer）: 背景・文字・補助の文字・区切り線の色。帯に色を付けるテーマは背景と一緒に文字の色も変える
+       （帯の上の見出し・リンク・フォーカスの輪はこの文字の色で描くため、背景に溶けない）。 */
+    --site-footer-bg: transparent; --site-footer-fg: var(--fg); --site-footer-muted: var(--muted); --site-footer-border: var(--border);
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #0f172a; --surface: #1e293b; --fg: #e2e8f0; --muted: #94a3b8; --border: #334155;
@@ -31,12 +35,13 @@
   .skip-link:focus { left: 8px; top: 8px; background: var(--bg); padding: 4px 8px; z-index: 10; }
 
   .site-header { border-bottom: 1px solid var(--border); background: var(--bg); }
-  .header-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; max-width: 100%; padding-top: 14px; padding-bottom: 14px; }
+  .header-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding-top: 14px; padding-bottom: 14px; }
   .site-title { font-size: 1.35rem; font-weight: 800; color: var(--fg); text-decoration: none; }
   .header-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: flex-end; flex: 1 1 auto; min-width: 0; max-width: 100%; }
   .search-form { display: flex; gap: 6px; flex: 1 1 200px; max-width: 420px; }
   .search-form input { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--fg); font: inherit; }
-  .search-form button { padding: 8px 14px; border: 0; border-radius: var(--radius); background: var(--accent); color: var(--accent-fg); font: inherit; font-weight: 600; cursor: pointer; }
+  .search-form input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .search-form button { flex: none; padding: 8px 14px; border: 0; border-radius: var(--radius); background: var(--accent); color: var(--accent-fg); font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }
   .search-form-large { max-width: none; margin-bottom: 20px; }
   .lang-switcher { display: inline-flex; align-items: center; gap: 2px; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.05em; border: 1px solid var(--border); border-radius: 999px; padding: 2px; background: var(--surface); }
   .lang-switcher-current { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--accent); color: var(--accent-fg); line-height: 1.4; }
@@ -93,7 +98,9 @@
     .nav-toggle[aria-expanded="true"] .nav-toggle-icon::before { transform: translateY(6px) rotate(45deg); }
     .nav-toggle[aria-expanded="true"] .nav-toggle-icon::after { transform: translateY(-6px) rotate(-45deg); }
     .site-header.is-nav-ready:not(.is-nav-open) .header-inner .search-form, .site-header.is-nav-ready:not(.is-nav-open) .category-nav { display: none; }
-    .site-header.is-nav-open .header-inner > .search-form, .site-header.is-nav-open .header-tools { order: 3; flex: 1 1 100%; max-width: none; }
+    /* 閉じているあいだ、検索窓を隠すと空になる .header-tools（言語の切り替えが無いサイト）は、空の列の隙間を作らないよう隠す。 */
+    .site-header.is-nav-ready:not(.is-nav-open) .header-tools:not(:has(.lang-switcher)) { display: none; }
+    .site-header.is-nav-open .header-tools { order: 3; flex: 1 1 100%; max-width: none; }
     .site-header.is-nav-open .header-tools .search-form { flex: 1 1 100%; max-width: none; }
     /* ヘッダーを画面の上に固定するテーマ（.is-sticky）では、長いメニューを画面の中でスクロールできるようにする。 */
     .site-header.is-sticky.is-nav-open .category-nav { max-height: calc(100vh - 8rem); max-height: calc(100dvh - 8rem); overflow-y: auto; overscroll-behavior: contain; }
@@ -107,17 +114,18 @@
     .site-header.is-nav-ready .category-nav .site-submenu a { font-size: .95rem; font-weight: 500; }
   }
   @media (max-width: 640px) {
-    .site-header:not(.is-nav-ready) .header-inner > .search-form, .site-header:not(.is-nav-ready) .header-tools { flex: 1 1 100%; max-width: 100%; }
+    .site-header:not(.is-nav-ready) .header-tools { flex: 1 1 100%; max-width: 100%; }
     .site-header:not(.is-nav-ready) .search-form { max-width: none; width: 100%; }
   }
   @media (prefers-reduced-motion: reduce) { .submenu-caret, .nav-toggle-icon, .nav-toggle-icon::before, .nav-toggle-icon::after { transition: none; } }
 
-  /* テーマの宣言的ヘッダーレイアウト（theme.json の layout.header_style: "centered"・"minimal"）。 */
+  /* テーマの宣言的ヘッダーレイアウト（theme.json の layout.header_style: "centered"・"minimal"）。
+     ヘッダーの子はどのサイトでもサイト名と .header-tools（検索窓と、多言語のサイトでは言語の切り替え）の2つ。縦に積む centered でも
+     検索窓は横並びの .header-tools の中で幅を決めるため、縦に引き伸ばされない。 */
   .site-header--centered { text-align: center; }
   .site-header--centered .category-nav ul { justify-content: center; }
   @media (min-width: 768px) {
     .site-header--centered .header-inner { flex-direction: column; justify-content: center; gap: 10px; padding-top: 20px; padding-bottom: 16px; }
-    .site-header--centered .search-form { flex: none; }
     .site-header--centered .site-title { font-size: 1.6rem; }
     .site-header--centered .header-tools { justify-content: center; width: 100%; }
   }
@@ -146,7 +154,8 @@
   /* カードの画像は縦長・正方形・極端な横長でも枠いっぱいに cover で切り抜き（余白を作らない）、上寄り 25% に合わせて
      人物の頭を切らない。is-contain（余白をとって全体を収める）は記事ページのアイキャッチ（.hero）にだけ付く。 */
   .card-media img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; object-position: center 25%; }
-  .card-media.is-placeholder, .front-card-media.is-placeholder, .related-article-media.is-placeholder { display: block; width: 100%; aspect-ratio: 16 / 9; background: linear-gradient(135deg, #eef2f7, #dbe4ef); }
+  /* 画像の無いカードで写真の代わりに出す面。色はテーマが --placeholder-bg で変えてよい（既定は控えめな強調の背景色で、ダークモードにも追従する）。 */
+  .card-media.is-placeholder, .front-card-media.is-placeholder, .related-article-media.is-placeholder { display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--placeholder-bg, var(--accent-soft)); }
   img.is-contain { object-fit: contain; object-position: center; padding: 12px; background-color: #f8fafc; }
   .card-body { display: flex; flex-direction: column; flex: 1 1 auto; padding: 14px 16px 16px; }
   .card-title { font-size: 1.1rem; line-height: 1.5; margin: 6px 0 0; }
@@ -272,7 +281,6 @@
   .front-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(200px, calc((100% - 60px) / 4)), 1fr)); gap: 20px; list-style: none; margin: 0 0 40px; padding: 0; }
   .front-card { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: var(--surface); box-shadow: var(--shadow); }
   .front-card-media img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; object-position: center 25%; }
-  .front-card-media.is-placeholder { background: linear-gradient(135deg, #eef2f7, #dbe4ef); }
   .front-card-body { padding: 14px 16px 16px; }
   .front-card--no-media { border-top: 3px solid var(--accent); }
   .front-card-index { display: block; margin: 0 0 6px; color: var(--muted); font-family: var(--font-mono); font-size: .8rem; font-weight: 700; letter-spacing: .06em; }
@@ -484,21 +492,24 @@
   .search-results-loading { opacity: .55; transition: opacity .15s; }
 
   .not-found { text-align: center; padding: 48px 0; }
-  .site-footer { border-top: 1px solid var(--border); color: var(--muted); font-size: .85rem; }
+  /* フッターの帯。色は :root の --site-footer-bg・--site-footer-fg・--site-footer-muted・--site-footer-border で決め、帯の上の
+     文字・見出し・リンク・フォーカスの輪は帯の文字の色（--site-footer-fg）か補助の文字の色で描く（帯の背景に溶けない）。 */
+  .site-footer { border-top: 1px solid var(--site-footer-border); background: var(--site-footer-bg); color: var(--site-footer-muted); font-size: .85rem; }
   .site-footer .container { display: flex; justify-content: space-between; padding-top: 18px; padding-bottom: 18px; }
   .site-footer p { margin: 0; }
+  .site-footer a { color: var(--site-footer-fg); }
+  .site-footer a:focus-visible { outline: 2px solid var(--site-footer-fg); outline-offset: 2px; border-radius: 2px; }
   /* フッターのサイトマップ（サイト構成の site_footer_menu）。見出しごとの列にリンクを並べ、狭い画面では2列・1列に折り返す。
      テーマが変えてよい公開クラス: .footer-sitemap・.footer-sitemap-inner・.footer-sitemap-col・.footer-sitemap-heading・.footer-sitemap-links。 */
-  .footer-sitemap { border-bottom: 1px solid var(--border); }
+  .footer-sitemap { border-bottom: 1px solid var(--site-footer-border); }
   .footer-sitemap-inner { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr)); gap: 24px 32px; width: 100%; max-width: var(--content-width); margin: 0 auto; padding: 28px 16px; }
   .footer-sitemap-col { min-width: 0; }
-  .footer-sitemap-heading { margin: 0 0 10px; color: var(--fg); font-family: var(--font-heading); font-size: .82rem; font-weight: 700; letter-spacing: .06em; line-height: 1.5; }
+  .footer-sitemap-heading { margin: 0 0 10px; color: var(--site-footer-fg); font-family: var(--font-heading); font-size: .82rem; font-weight: 700; letter-spacing: .06em; line-height: 1.5; }
   .footer-sitemap-heading a { color: inherit; text-decoration: none; }
   .footer-sitemap-links { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-  .footer-sitemap a { color: var(--muted); text-decoration: none; overflow-wrap: anywhere; }
-  .footer-sitemap-heading a, .footer-sitemap a[aria-current="page"] { color: var(--fg); }
-  .footer-sitemap a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: .2em; }
-  .footer-sitemap a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+  .footer-sitemap a { color: var(--site-footer-muted); text-decoration: none; overflow-wrap: anywhere; }
+  .footer-sitemap-heading a, .footer-sitemap a[aria-current="page"] { color: var(--site-footer-fg); }
+  .footer-sitemap a:hover { color: var(--site-footer-fg); text-decoration: underline; text-underline-offset: .2em; }
 
   /* 論文・学会発表の書誌情報 */
   .scholarly-meta { display: grid; gap: 2px 16px; margin: 12px 0 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); font-size: .88rem; }
@@ -534,7 +545,6 @@
   .related-article-card > a:hover, .related-article-card > a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .related-article-media img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; object-position: center 25%; }
   .related-article-card--no-media { border-top: 3px solid var(--accent); }
-  .related-article-media.is-placeholder { background: linear-gradient(135deg, #eef2f7, #dbe4ef); }
   .related-article-body { padding: 12px 14px 14px; }
   .related-article-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
   .related-article-date { color: var(--muted); font-size: .75rem; font-family: var(--font-mono); }
@@ -701,18 +711,13 @@
     body:has(.doc-layout) .site-header > .header-inner > .site-title { grid-column: 1; justify-self: start; }
     body:has(.doc-layout) .site-header > .header-inner > .header-tools { grid-column: 2; justify-self: end; width: min(340px, 100%); }
     body:has(.doc-layout) .site-header > .header-inner > .header-tools .search-form { flex: 1 1 auto; width: 100%; }
-    body:has(.doc-layout) .site-header > .header-inner > .search-form { grid-column: 2; justify-self: end; width: min(340px, 100%); max-width: none; }
     body:has(.doc-layout) .site-header > .header-inner > .header-tools { justify-content: flex-end; flex-wrap: nowrap; }
     body:has(.doc-layout) .site-header:not(.site-header--minimal) > .header-inner > .header-tools .search-form { max-width: none; }
     body:has(.doc-layout) .site-header > .category-nav > .container { max-width: var(--doc-layout-width, max(var(--content-width), 1280px)); }
     body:has(.doc-layout) .site-header--centered > .header-inner { display: flex; flex-direction: column; justify-content: center; }
     body:has(.doc-layout) .site-header--centered > .header-inner > .site-title { justify-self: center; }
     body:has(.doc-layout) .site-header--centered > .header-inner > .header-tools { justify-self: center; justify-content: center; width: 100%; }
-    body:has(.doc-layout) .site-header.site-header--centered > .header-inner > .header-tools .search-form,
-    body:has(.doc-layout) .site-header--centered > .header-inner > .header-tools .search-form,
-    body:has(.doc-layout) .site-header--centered > .header-inner > .search-form { width: 100%; max-width: 420px; }
-    body:has(.doc-layout) .site-header--minimal > .header-inner > .header-tools .search-form,
-    body:has(.doc-layout) .site-header--minimal > .header-inner > .search-form { max-width: 260px; }
+    body:has(.doc-layout) .site-header.site-header--centered > .header-inner > .header-tools .search-form { width: 100%; max-width: 420px; }
     .doc-layout { display: grid; grid-template-columns: var(--doc-sidebar-width) minmax(0, 1fr); gap: clamp(28px, 3vw, 48px); align-items: start; }
     /* 長い一覧は画面の中でスクロールする。ヘッダーを画面の上に固定するテーマでは、その高さ（public.js の --site-header-sticky-h）の分だけ下げる。 */
     .doc-sidebar { position: sticky; top: calc(var(--site-header-sticky-h, 0px) + 24px); max-height: calc(100vh - var(--site-header-sticky-h, 0px) - 48px); margin: 0; padding: 2px 4px 2px 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }

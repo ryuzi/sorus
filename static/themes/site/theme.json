@@ -4,8 +4,8 @@
     "en": "Website"
   },
   "description": {
-    "ja": "青緑の帯と番号つきセクションで情報を束ねる、会社・団体・活動の公式サイトのための設計",
-    "en": "Deep teal bands and numbered sections for official company and organization sites"
+    "ja": "会社や団体、サークルなどの公式サイトに向いています。深い青緑を基調に、見出しに番号を付けて情報をきちんと整理して見せます",
+    "en": "For official sites of companies, organizations and clubs. Built on deep teal, with numbered headings that keep information neatly organized"
   },
   "color_scheme": "light dark",
   "order": 20,

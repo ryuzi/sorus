@@ -4,8 +4,8 @@
     "en": "Docs"
   },
   "description": {
-    "ja": "番号と等幅ラベルで組む、端正なリファレンス。本文幅を広く取り、マニュアルやヘルプなどの文書サイトを読みやすく",
-    "en": "A precise reference layout with numbered headings and mono labels, with a wide measure for manuals and help sites"
+    "ja": "マニュアルやヘルプなど、ページの多い説明のサイトに向いています。左側に同じ章のページの一覧を出し、本文を広くとって読みやすくします",
+    "en": "For manuals, guides and help sites with many pages. Shows the pages of the same chapter on the left and gives the text plenty of width"
   },
   "color_scheme": "light dark",
   "order": 30,
@@ -13,7 +13,7 @@
     "header_style": "inline",
     "hero_layout": "stacked",
     "article_list": "list",
-    "doc_nav": false,
+    "doc_nav": true,
     "front_sidebar": false
   }
 }

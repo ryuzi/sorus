@@ -38,13 +38,13 @@
 .site-title::before { content: ""; display: inline-block; width: 8px; height: 8px; background: var(--accent); margin-right: 10px; }
 .search-form { gap: 8px; }
 .search-form input { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg); font-size: .92rem; padding: 6px 10px; }
-.search-form input:focus { outline: none; border-color: var(--accent); }
-.search-form button { background: var(--accent); color: var(--accent-fg); border: none; border-radius: var(--radius); padding: 6px 16px; font-size: .92rem; font-weight: 700; white-space: nowrap; flex: none; cursor: pointer; }
+.search-form input:focus { border-color: var(--accent); }
+.search-form button { background: var(--accent); color: var(--accent-fg); border: none; border-radius: var(--radius); padding: 6px 16px; font-size: .92rem; font-weight: 700; }
 .category-nav { background: var(--surface); border-bottom: 1px solid var(--border); }
 .category-nav a { color: var(--muted); text-decoration: none; font-size: .92rem; padding: 10px 2px; margin-right: 24px; border-radius: 0; }
 .category-nav a:hover { color: var(--fg); }
 .category-nav a[aria-current="page"] { color: var(--accent); background: none; border-radius: 0; font-weight: 700; box-shadow: inset 0 -2px 0 var(--accent); }
-.site-menu { list-style: none; gap: 4px 24px; }
+.site-menu { gap: 4px 24px; }
 .site-menu a { color: var(--muted); font-size: .92rem; text-decoration: none; }
 .site-menu a:hover { color: var(--fg); }
 .site-submenu { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; }
@@ -52,7 +52,7 @@
 .site-submenu a:hover { background: var(--accent-soft); }
 .nav-toggle { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg); font-family: var(--font-mono); font-size: .8rem; letter-spacing: .1em; padding: 6px 12px; cursor: pointer; }
 .category-nav a:focus-visible, .site-menu a:focus-visible, .site-title:focus-visible,
-.search-form button:focus-visible, .nav-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.search-form button:focus-visible, .search-form input:focus-visible, .nav-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* 3. Front page */
 .page-title { font-family: var(--font-heading); font-size: 1.6rem; font-weight: 700; letter-spacing: .02em; margin: 32px 0 16px; padding-bottom: 8px; border-bottom: 2px solid var(--fg); }
@@ -70,7 +70,6 @@
 .front-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 .front-card-media { background: var(--accent-soft); }
 .front-card-media img { aspect-ratio: 16 / 9; object-fit: cover; width: 100%; display: block; }
-.front-card-media:not(:has(> img)) { background: var(--accent-soft); }
 .front-card-body { padding: 16px; }
 .front-card-title { font-size: 1.05rem; font-weight: 700; line-height: 1.55; margin: 0 0 8px; }
 .front-card-title a { color: var(--fg); text-decoration: none; }
@@ -87,7 +86,6 @@
 .card-grid--list .card { background: none; border: none; border-bottom: 1px solid var(--border); border-radius: 0; box-shadow: none; padding: 24px 0; }
 .card-media { display: block; background: var(--accent-soft); border-radius: var(--radius); }
 .card-media img { width: 100%; height: 100%; object-fit: cover; border-radius: var(--radius); display: block; }
-.card-media:not(:has(> img)) { background: var(--accent-soft); }
 .card-body { padding: 16px 0 0; }
 .card-grid--list .card-body { padding: 0 0 0 24px; }
 .card .badge { align-self: flex-start; }
@@ -101,7 +99,7 @@
 .card-grid:not(.card-grid--list) .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 .card-grid:not(.card-grid--list) .card-body { padding: 16px; }
 .card-grid--magazine .card-body { padding: 16px; }
-.pagination { display: flex; gap: 8px; align-items: center; margin: 32px 0 8px; font-family: var(--font-mono); font-size: .9rem; }
+.pagination { margin: 32px 0 8px; font-family: var(--font-mono); font-size: .9rem; }
 .pagination a { color: var(--accent); text-decoration: none; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 4px 12px; }
 .pagination a:hover { border-color: var(--accent); }
 .pagination a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -208,7 +206,6 @@
 .related-article-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 .related-article-media { background: var(--accent-soft); }
 .related-article-media img { aspect-ratio: 16 / 9; object-fit: cover; width: 100%; display: block; }
-.related-article-media:not(:has(> img)) { background: var(--accent-soft); }
 .related-article-body { padding: 12px 16px 16px; font-size: .92rem; }
 .related-article-body .card-title { font-size: 1.02rem; margin-top: 8px; }
 
@@ -237,8 +234,8 @@
 /* 9. Search and 404 */
 .search-form-large { margin: 32px 0 24px; border-bottom: 2px solid var(--fg); padding-bottom: 12px; }
 .search-form-large input { background: none; border: none; border-bottom: 2px solid var(--border); border-radius: 0; padding: 8px 2px; color: var(--fg); font-size: 1.15rem; }
-.search-form-large input:focus { outline: none; border-bottom-color: var(--accent); }
-.search-form-large button { background: var(--accent); color: var(--accent-fg); border: none; border-radius: var(--radius); padding: 8px 24px; font-weight: 700; white-space: nowrap; flex: none; cursor: pointer; }
+.search-form-large input:focus { border-bottom-color: var(--accent); }
+.search-form-large button { background: var(--accent); color: var(--accent-fg); border: none; border-radius: var(--radius); padding: 8px 24px; font-weight: 700; }
 .search-form-large button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .result-count { color: var(--muted); font-family: var(--font-mono); font-size: .85rem; letter-spacing: .06em; margin-bottom: 8px; }
 .search-hit { border-bottom: 1px solid var(--border); padding: 20px 0; }

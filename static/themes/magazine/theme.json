@@ -1,7 +1,19 @@
 {
-  "name": { "ja": "マガジン", "en": "Magazine" },
-  "description": { "ja": "写真を大きく見せる、読み物のメディアや特集サイトのための設計", "en": "Large photography and editorial rhythm for media and magazine sites" },
+  "name": {
+    "ja": "マガジン",
+    "en": "Magazine"
+  },
+  "description": {
+    "ja": "ニュースや特集など、写真の多い読み物のサイトに向いています。写真を大きく並べ、雑誌のように見出しを目立たせます",
+    "en": "For news and feature sites with lots of photos. Large photos and bold, magazine-style headlines"
+  },
   "color_scheme": "light dark",
   "order": 40,
-  "layout": { "header_style": "inline", "hero_layout": "split", "article_list": "magazine", "doc_nav": false, "front_sidebar": false }
+  "layout": {
+    "header_style": "inline",
+    "hero_layout": "split",
+    "article_list": "magazine",
+    "doc_nav": false,
+    "front_sidebar": false
+  }
 }

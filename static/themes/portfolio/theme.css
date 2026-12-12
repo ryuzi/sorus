@@ -34,12 +34,12 @@
 
 /* 2. Header (minimal): a title and a search field, nothing else */
 .site-header { border-bottom: 1px solid var(--border); }
-.site-header--minimal .header-inner { max-width: var(--content-width); margin: 0 auto; padding: 26px 0 22px; }
+.site-header--minimal .header-inner { padding-top: 26px; padding-bottom: 22px; }
 .site-title { font-family: var(--font-heading); font-size: 1.15rem; font-weight: 500; letter-spacing: .22em; color: var(--fg); text-decoration: none; }
 .search-form { gap: 12px; }
 .search-form input { background: none; border: none; border-bottom: 1px solid var(--border); border-radius: 0; color: var(--fg); padding: 6px 2px; font-family: var(--font-mono); font-size: .82rem; }
 .search-form input::placeholder { color: var(--muted); letter-spacing: .08em; }
-.search-form button { background: none; border: none; color: var(--fg); font-family: var(--font-mono); font-size: .8rem; letter-spacing: .18em; white-space: nowrap; flex: none; cursor: pointer; padding: 6px 2px; }
+.search-form button { background: none; border: none; color: var(--fg); font-family: var(--font-mono); font-size: .8rem; letter-spacing: .18em; padding: 6px 2px; }
 .category-nav { gap: 8px 30px; padding: 16px 0 18px; }
 .category-nav a { font-family: var(--font-mono); color: var(--muted); font-size: .78rem; letter-spacing: .16em; text-decoration: none; padding: 2px 0; border-radius: 0; }
 .category-nav a:hover { color: var(--fg); }
@@ -64,7 +64,6 @@
 .front-card { background: none; border: none; box-shadow: none; border-radius: 0; }
 .front-card-media { aspect-ratio: 4 / 3; border-bottom: 1px solid var(--fg); }
 .front-card-media img { width: 100%; height: 100%; object-fit: cover; }
-.front-card-media:not(:has(> img)) { background: var(--accent-soft); }
 .front-card-body { padding-top: 14px; }
 .front-card-title { font-family: var(--font-mono); font-size: .92rem; font-weight: 400; line-height: 1.7; margin: 0 0 4px; }
 .front-card-title a { color: var(--fg); text-decoration: none; }
@@ -82,7 +81,6 @@
 .card-grid .card-media { aspect-ratio: 4 / 3; border-bottom: 1px solid var(--fg); }
 .card-grid--magazine .card-media { aspect-ratio: 16 / 10; }
 .card-media img { width: 100%; height: 100%; object-fit: cover; }
-.card .card-media:not(:has(> img)) { background: var(--accent-soft); }
 .card-body { padding: 16px 0 30px; }
 .badge { align-self: flex-start; background: none; border: none; border-radius: 0; color: var(--muted); font-family: var(--font-mono); font-size: .72rem; letter-spacing: .18em; padding: 0; text-decoration: none; }
 .card-title { font-family: var(--font-mono); font-size: .95rem; font-weight: 400; line-height: 1.75; margin: 8px 0 6px; }
@@ -99,7 +97,7 @@
 .breadcrumb { font-family: var(--font-mono); font-size: .78rem; color: var(--muted); letter-spacing: .08em; margin: 26px 0 6px; }
 .breadcrumb a { color: var(--muted); text-decoration: none; }
 .breadcrumb a:hover { color: var(--fg); }
-.pagination { display: flex; gap: 8px; justify-content: center; align-items: center; margin: 56px 0 8px; }
+.pagination { margin: 56px 0 8px; }
 .pagination a, .pagination .disabled { min-width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 0; color: var(--fg); font-family: var(--font-mono); font-size: .85rem; text-decoration: none; background: none; box-sizing: border-box; padding: 0 10px; }
 .pagination a:hover { border-color: var(--fg); }
 .pagination [aria-current="page"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
@@ -187,30 +185,15 @@
 .related-article-card { text-decoration: none; }
 .related-article-media { aspect-ratio: 4 / 3; border-bottom: 1px solid var(--fg); }
 .related-article-media img { width: 100%; height: 100%; object-fit: cover; }
-.related-article-media:not(:has(> img)) { background: var(--accent-soft); }
 .related-article-body { padding-top: 14px; }
 .related-article-body .badge { font-size: .7rem; }
 .related-article-body .card-title { font-size: .9rem; margin-top: 6px; }
 
-/* 9. Documentation view */
-.doc-sidebar { border-right: 1px solid var(--border); padding-right: 28px; }
-.doc-sidebar-title { font-family: var(--font-mono); font-size: .76rem; font-weight: 400; letter-spacing: .26em; color: var(--muted); margin: 0 0 14px; }
-.doc-sidebar-links a { display: block; color: var(--muted); text-decoration: none; padding: 7px 12px; border-left: 1px solid transparent; line-height: 1.7; font-size: .92rem; }
-.doc-sidebar-links a:hover { color: var(--fg); }
-.doc-sidebar-links a[aria-current="page"] { color: var(--fg); border-left-color: var(--fg); }
-.doc-sidebar-nav a[aria-current="page"] { color: var(--fg); background: none; box-shadow: inset 1px 0 0 var(--fg); border-radius: 0; }
-.doc-sidebar-summary { font-weight: 500; letter-spacing: .1em; padding: 8px 0; cursor: pointer; }
-.doc-pager { border-top: 1px solid var(--border); margin-top: 56px; padding-top: 22px; }
-.doc-pager-label { font-family: var(--font-mono); font-size: .74rem; color: var(--muted); letter-spacing: .2em; }
-.doc-pager-title { font-family: var(--font-heading); font-weight: 500; }
-.doc-pager-link { color: var(--fg); text-decoration: none; }
-.doc-pager-link:hover .doc-pager-title { text-decoration: underline; text-underline-offset: 4px; }
-
-/* 10. Search and 404 */
+/* 9. Search and 404 */
 .search-form-large { border-bottom: 1px solid var(--fg); padding-bottom: 10px; gap: 14px; }
-.search-form-large:has(input:focus) { border-bottom-width: 2px; }
+.search-form-large:focus-within { border-bottom-width: 2px; }
 .search-form-large input { background: none; border: none; border-radius: 0; color: var(--fg); font-family: var(--font-heading); font-size: 1.3rem; font-weight: 500; padding: 8px 2px; }
-.search-form-large button { background: var(--accent); color: var(--accent-fg); border: none; border-radius: 0; padding: 0 28px; font-family: var(--font-mono); font-size: .82rem; letter-spacing: .2em; cursor: pointer; }
+.search-form-large button { background: var(--accent); color: var(--accent-fg); border: none; border-radius: 0; padding: 0 28px; font-family: var(--font-mono); font-size: .82rem; letter-spacing: .2em; }
 .result-count { font-family: var(--font-mono); color: var(--muted); font-size: .82rem; letter-spacing: .08em; margin: 26px 0 6px; }
 .search-hit { border-bottom: 1px solid var(--border); padding: 26px 0; }
 .search-hit .card-title { margin-top: 0; }
@@ -219,26 +202,24 @@
 .not-found .page-title { border-top: none; padding-top: 0; font-family: var(--font-heading); font-size: 2.2rem; font-weight: 500; letter-spacing: .02em; }
 .page-status { font-family: var(--font-mono); color: var(--muted); letter-spacing: .12em; font-size: .85rem; }
 
-/* 11. Footer */
+/* 10. Footer */
 .site-footer { border-top: 1px solid var(--border); margin-top: 88px; padding: 44px 0 52px; color: var(--muted); }
 .site-footer a { color: var(--muted); text-decoration: none; }
 .site-footer a:hover { color: var(--fg); }
 .footer-sitemap-heading { font-family: var(--font-mono); font-size: .76rem; font-weight: 400; letter-spacing: .24em; color: var(--fg); }
 .footer-sitemap-links a { font-size: .88rem; }
 
-/* 12. Focus: underlines change colour; outlines belong to links and buttons */
-.search-form input:focus { outline: none; border-bottom-color: var(--fg); }
-.search-form-large input:focus { outline: none; }
+/* 11. Focus: one thin ink outline for links, buttons and the search field; the underline also darkens */
+.search-form input:focus { border-bottom-color: var(--fg); }
 .site-title:focus-visible, .category-nav a:focus-visible, .site-menu a:focus-visible,
 .breadcrumb a:focus-visible, .card-title a:focus-visible, .front-card-title a:focus-visible,
 .front-news-more a:focus-visible, .front-hero-btn:focus-visible, .pagination a:focus-visible,
 .toc a:focus-visible, .doc-tab:focus-visible, .doc-cta-actions a:focus-visible,
-.doc-pager-link:focus-visible, .gallery-more-button:focus-visible,
-.search-form button:focus-visible, .search-form-large button:focus-visible {
+.gallery-more-button:focus-visible, .search-form button:focus-visible, .search-form input:focus-visible {
   outline: 1px solid var(--fg); outline-offset: 3px;
 }
 
-/* 13. Narrow screens */
+/* 12. Narrow screens */
 @media (max-width: 720px) {
   .site-title { font-size: 1.02rem; letter-spacing: .16em; }
   .front-hero { margin: 48px auto 56px; }
@@ -248,6 +229,5 @@
   .front-news, .front-gallery, .related-articles { margin-top: 56px; }
   .site-footer { margin-top: 56px; }
   .not-found { padding: 56px 0; }
-  .doc-sidebar { border-right: none; padding-right: 0; }
   .prose blockquote { padding-left: 16px; }
 }
