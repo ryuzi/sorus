@@ -1,7 +1,19 @@
 {
-  "name": { "ja": "ウェブサイト", "en": "Website" },
-  "description": { "ja": "濃紺の帯と白いカードで情報を束ねる、会社・団体・活動の公式サイトのための設計", "en": "Navy bands and white cards for official company and organization sites" },
+  "name": {
+    "ja": "ウェブサイト",
+    "en": "Website"
+  },
+  "description": {
+    "ja": "青緑の帯と番号つきセクションで情報を束ねる、会社・団体・活動の公式サイトのための設計",
+    "en": "Deep teal bands and numbered sections for official company and organization sites"
+  },
   "color_scheme": "light dark",
   "order": 20,
-  "layout": { "header_style": "inline", "hero_layout": "stacked", "article_list": "magazine", "doc_nav": false, "front_sidebar": false }
+  "layout": {
+    "header_style": "inline",
+    "hero_layout": "stacked",
+    "article_list": "magazine",
+    "doc_nav": false,
+    "front_sidebar": false
+  }
 }

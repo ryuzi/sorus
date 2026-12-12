@@ -4,8 +4,8 @@
     "en": "Docs"
   },
   "description": {
-    "ja": "サイドナビと広い本文幅で、マニュアルやヘルプなどの文書サイトを読みやすく",
-    "en": "Side navigation and a wide measure for manuals, help centers and documentation"
+    "ja": "番号と等幅ラベルで組む、端正なリファレンス。本文幅を広く取り、マニュアルやヘルプなどの文書サイトを読みやすく",
+    "en": "A precise reference layout with numbered headings and mono labels, with a wide measure for manuals and help sites"
   },
   "color_scheme": "light dark",
   "order": 30,

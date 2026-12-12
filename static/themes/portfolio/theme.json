@@ -1,7 +1,19 @@
 {
-  "name": { "ja": "ポートフォリオ", "en": "Portfolio" },
-  "description": { "ja": "画廊の設計。細い線と字間の広いラベルで、作品や写真をゆったりと見せる", "en": "A gallery build: hairlines and letterspaced labels that give work room to breathe" },
+  "name": {
+    "ja": "ポートフォリオ",
+    "en": "Portfolio"
+  },
+  "description": {
+    "ja": "白い壁と余白で作品を立てる画廊の設計。キャプションは等幅の小さい文字で静かに添える",
+    "en": "A white-cube gallery: walls of whitespace and quiet mono captions that let the work lead"
+  },
   "color_scheme": "light dark",
   "order": 50,
-  "layout": { "header_style": "minimal", "hero_layout": "split", "article_list": "grid", "doc_nav": false, "front_sidebar": false }
+  "layout": {
+    "header_style": "minimal",
+    "hero_layout": "split",
+    "article_list": "grid",
+    "doc_nav": false,
+    "front_sidebar": false
+  }
 }

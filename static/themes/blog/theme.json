@@ -1,7 +1,19 @@
 {
-  "name": { "ja": "ブログ", "en": "Blog" },
-  "description": { "ja": "和紙の温もりと明朝の見出し。日記やエッセイなど、文章を中心にした個人ブログの標準", "en": "Warm paper tones and serif headings — the standard for writing-first personal blogs" },
+  "name": {
+    "ja": "ブログ",
+    "en": "Blog"
+  },
+  "description": {
+    "ja": "日付と罫線で組む、静かな編集ブログ。日記やエッセイなど、文章を中心にした個人ブログの標準",
+    "en": "A quiet editorial blog composed with dates and rules — the standard for writing-first personal blogs"
+  },
   "color_scheme": "light dark",
   "order": 10,
-  "layout": { "header_style": "inline", "hero_layout": "stacked", "article_list": "list", "doc_nav": false, "front_sidebar": false }
+  "layout": {
+    "header_style": "inline",
+    "hero_layout": "stacked",
+    "article_list": "list",
+    "doc_nav": false,
+    "front_sidebar": false
+  }
 }

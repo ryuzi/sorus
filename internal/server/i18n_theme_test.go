@@ -96,7 +96,7 @@ func TestPublicThemes(t *testing.T) {
 	}
 	// 名前・説明はカタログ（theme.json）から出す。
 	expectContains(t, page.Body, "テーマ設定", `value="blog"`, `value="docs"`, `value="magazine"`,
-		"ブログ", "ドキュメント", "マガジン", "和紙の温もりと明朝の見出し")
+		"ブログ", "ドキュメント", "マガジン", "日付と罫線で組む、静かな編集ブログ")
 	for _, legacy := range []string{"minimal", "editorial", "mono"} {
 		if strings.Contains(page.Body, `value="`+legacy+`"`) {
 			t.Errorf("theme settings offers legacy theme %s", legacy)
