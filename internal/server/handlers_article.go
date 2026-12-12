@@ -342,6 +342,8 @@ type editData struct {
 	Form            articleForm
 	SavedDraftToken string
 	Categories      []category
+	// UploadPolicy は画像・動画の欄で、選んだその場で知らせる条件（mediaUploadPolicy。メディアライブラリと同じ）。
+	UploadPolicy mediaUploadPolicy
 	// Lock は他のユーザーが保持している有効なロック。nil なら自分が編集できる。
 	Lock *lock.LockInfo
 	// CanForceUnlock は Lock を強制解除できる（管理者である）か。
@@ -1532,6 +1534,7 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	data.CanPublish = canPublish(user)
 	data.MultilingualEnabled = s.isMultilingualEnabled()
 	data.RemoteSync = s.remoteSyncViewFor(user)
+	data.UploadPolicy = s.mediaUploadPolicy()
 	// 公開中・予約中の記事は、公開の権限が無ければ作成者本人でも保存させない（保存は requireArticleAccess が 403 で断る）。
 	// 公開サーバーへ提出できる書き手は、公開中の記事を改訂案として提出できる（Revision）。
 	data.Locked = !data.CanPublish && requiresPublisher(data.Form.Status)

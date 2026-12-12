@@ -2,6 +2,8 @@ package server
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +13,8 @@ import (
 
 // MOV・M4V・MKV・AVI の動画は、このパソコンに ffmpeg が無ければ、動画を読み込む前に断って MP4 に変換してから選ぶよう
 // 案内する（中身を確かめる前に断るため、読めないファイルでも同じ案内）。MP4・WebM はそのまま受け付ける。メディアライブラリには、
-// 選ぶ前にその旨を出す。PATH を変えるため並列にしない。
+// 選ぶ前にその旨を出し、メディアライブラリと記事の編集画面のファイルの欄には、送る前に同じ案内で断るための条件
+// （data-needs-mp4）を出す。PATH を変えるため並列にしない。
 func TestMediaUploadNeedsMP4WithoutFFmpeg(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if video.HasFFmpeg() {
@@ -39,10 +42,45 @@ func TestMediaUploadNeedsMP4WithoutFFmpeg(t *testing.T) {
 	formats, _, _ = strings.Cut(formats, `<input id="media-upload-input"`)
 	expectContains(t, formats, `id="media-upload-needs-mp4"`, "MOV・M4V・MKV・AVI の動画は、MP4 に変換してからアップロードしてください。")
 	expectNotContainsAny(t, "upload formats without ffmpeg", formats, "MOV などの動画はアップロード時に自動で変換します。")
+
+	needsMP4 := `data-needs-mp4="この形式の動画はそのまま再生できません。MP4 に変換してからアップロードしてください。`
+	expectContains(t, uploadInputTag(t, page.Body, "media-upload-input"), needsMP4)
+	editor := c.get("/admin/articles/new")
+	expectStatus(t, editor, http.StatusOK)
+	expectContains(t, uploadInputTag(t, editor.Body, "image-input"), needsMP4)
+}
+
+// ffmpeg があれば MOV なども受け付けるので、ファイルの欄に断る条件（data-needs-mp4）を出さない。ffmpeg の有無は PATH で
+// 見つかるかで決まる（video.HasFFmpeg）ため、PATH に ffmpeg という名前の実行ファイルだけを置いて確かめる（並列にしない）。
+func TestMediaUploadInputsAcceptMOVWithFFmpeg(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if !video.HasFFmpeg() {
+		t.Fatal("ffmpeg on PATH is not found")
+	}
+	env := newTestEnv(t)
+	c := env.loggedIn(studentA)
+	expectNotContainsAny(t, "media upload input", uploadInputTag(t, c.get("/admin/media").Body, "media-upload-input"), "data-needs-mp4")
+	expectNotContainsAny(t, "editor upload input", uploadInputTag(t, c.get("/admin/articles/new").Body, "image-input"), "data-needs-mp4")
+}
+
+// uploadInputTag は body から id のファイルの欄（<input ...>）のタグを返す。
+func uploadInputTag(t *testing.T, body, id string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(body, `<input id="`+id+`"`)
+	if !ok {
+		t.Fatalf("page has no #%s:\n%s", id, body)
+	}
+	tag, _, _ := strings.Cut(rest, ">")
+	return tag
 }
 
 // 公開先が Cloudflare（Pages・Workers）のとき、そこへ置ける1ファイルの上限（25MB）を超える動画をアップロードしたら、
-// 保存したうえで、公開できないことをその場で知らせる（レスポンスの warning）。ほかの公開先と、上限以下の動画では知らせない。
+// 保存したうえで、公開できないことを知らせる（レスポンスの warning）。メディアライブラリと記事の編集画面のファイルの欄には、
+// 選んだその場で同じ注意を出すための上限と文（data-cloudflare-*）を出す。ほかの公開先と、上限以下の動画では知らせない。
 func TestMediaUploadWarnsWhenCloudflareCannotPublishIt(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -55,6 +93,8 @@ func TestMediaUploadWarnsWhenCloudflareCannotPublishIt(t *testing.T) {
 	if m := decodeMedia(t, c.upload("big.mp4", big, "")); m.Warning != "" {
 		t.Errorf("warning for a folder destination = %q, want none", m.Warning)
 	}
+	expectNotContainsAny(t, "media upload input for a folder", uploadInputTag(t, c.get("/admin/media").Body, "media-upload-input"), "data-cloudflare")
+	expectNotContainsAny(t, "editor upload input for a folder", uploadInputTag(t, c.get("/admin/articles/new").Body, "image-input"), "data-cloudflare")
 
 	for _, kind := range []string{publishKindCloudflare, publishKindCloudflareWorkers} {
 		if err := env.server.savePublishConfig(publishConfig{Kind: kind,
@@ -64,9 +104,15 @@ func TestMediaUploadWarnsWhenCloudflareCannotPublishIt(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := decodeMedia(t, c.upload("大きな動画.mp4", big, ""))
-		want := "Cloudflare では 25 MB を超えるファイルは公開できません。「大きな動画.mp4」（" + formatFileSize(int64(len(big))) + "）"
+		const want = "Cloudflare では 25 MB を超えるファイルは公開できません。この動画は、"
 		if !strings.HasPrefix(m.Warning, want) {
 			t.Errorf("%s: warning = %q, want prefix %q", kind, m.Warning, want)
+		}
+		for _, input := range []string{
+			uploadInputTag(t, c.get("/admin/media").Body, "media-upload-input"),
+			uploadInputTag(t, c.get("/admin/articles/new").Body, "image-input"),
+		} {
+			expectContains(t, input, `data-cloudflare-max-bytes="26214400"`, `data-cloudflare-warning="`+m.Warning+`"`)
 		}
 		// 保存はする（ほかの公開先に切り替えれば使える）。
 		if n := env.countRows(`SELECT COUNT(*) FROM media WHERE id = ?`, m.ID); n != 1 {
@@ -94,10 +140,10 @@ func TestMediaUploadPolicyRules(t *testing.T) {
 	if p.CloudflareMaxBytes != video.CloudflareMaxFileSize || p.CanTranscode != video.HasFFmpeg() {
 		t.Errorf("policy = %+v", p)
 	}
-	if w := p.cloudflareWarning("ja", "a.mp4", video.CloudflareMaxFileSize); w != "" {
+	if w := p.cloudflareWarning("ja", video.CloudflareMaxFileSize); w != "" {
 		t.Errorf("warning at the limit = %q, want none", w)
 	}
-	if w := p.cloudflareWarning("en", "a.mp4", video.CloudflareMaxFileSize+1); !strings.HasPrefix(w, "Cloudflare cannot publish files larger than 25 MB.") {
+	if w := p.cloudflareWarning("en", video.CloudflareMaxFileSize+1); !strings.HasPrefix(w, "Cloudflare cannot publish files larger than 25 MB.") {
 		t.Errorf("English warning = %q", w)
 	}
 	for name, want := range map[string]bool{"a.mov": true, "a.MOV": true, "a.m4v": true, "a.mkv": true, "a.avi": true,
@@ -105,5 +151,19 @@ func TestMediaUploadPolicyRules(t *testing.T) {
 		if got := needsVideoTranscode(name); got != want {
 			t.Errorf("needsVideoTranscode(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// メディアライブラリ（media.js）と記事の編集画面（editor.js）は、選んだファイルをファイルの欄の条件で送る前に確かめ、
+// アップロードの結果の注意（warning）も出す。
+func TestMediaUploadScriptsCheckBeforeSending(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	c := env.loggedIn(studentA)
+	for _, path := range []string{"/static/js/media.js", "/static/js/editor.js"} {
+		js := c.get(path)
+		expectStatus(t, js, http.StatusOK)
+		expectContains(t, js.Body, "function uploadNotice(", "'data-needs-mp4'", "'data-cloudflare-max-bytes'",
+			"'data-cloudflare-warning'", "json.warning")
 	}
 }

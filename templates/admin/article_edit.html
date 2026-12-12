@@ -479,7 +479,8 @@
                  class="dropzone flex min-w-[12rem] flex-1 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-neutral-300 px-3 py-1.5 text-xs text-neutral-600 hover:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-500">
             <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m-4 4 4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
             <span id="dropzone-label" aria-live="polite">{{$.T "media_drop_or_select"}}</span>
-            <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.mov,.m4v,.mkv,.avi" class="sr-only" multiple>
+            {{/* data-needs-mp4・data-cloudflare-* は、選んだファイルを送る前に editor.js が確かめる条件（mediaUploadPolicy）。 */}}
+            <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.mov,.m4v,.mkv,.avi" class="sr-only" multiple{{with $d.UploadPolicy}}{{if not .CanTranscode}} data-needs-mp4="{{$.T "media_err_video_needs_mp4"}}"{{end}}{{if .CloudflareMaxBytes}} data-cloudflare-max-bytes="{{.CloudflareMaxBytes}}" data-cloudflare-warning="{{$.T "media_warn_cloudflare_too_large" .CloudflareMaxMB}}"{{end}}{{end}}>
           </label>
           <div class="flex flex-wrap gap-2">
             <button type="button" id="gallery-modal-open" data-gallery-modal-open aria-haspopup="dialog"

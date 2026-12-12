@@ -52,33 +52,38 @@ func needsVideoTranscode(name string) bool {
 	return isVideoFilename(name) && !slices.Contains(directVideoExtensions, strings.ToLower(filepath.Ext(name)))
 }
 
-// mediaUploadPolicy は、メディアのアップロードで、選んだその場で利用者に知らせる条件。管理画面のアップロード
+// mediaUploadPolicy は、メディアのアップロードで、選んだその場で（送る前に）利用者に知らせる条件。メディアライブラリと
+// 記事の編集画面のファイルの欄（media.html・article_edit.html の data-needs-mp4・data-cloudflare-max-bytes・
+// data-cloudflare-warning）に出し、media.js・editor.js が選んだファイルを送る前に確かめる。管理画面のアップロード
 // （handleMediaUpload）も同じ条件で確かめる。
 type mediaUploadPolicy struct {
 	// CanTranscode はこのパソコンに ffmpeg があり、MOV などの動画を MP4 に変換して受け付けられるか。false なら、
-	// MP4 に変換してから選ぶよう案内する（media_err_video_needs_mp4）。
-	CanTranscode bool `json:"can_transcode"`
+	// MP4 に変換してから選ぶよう案内し、送らない（media_err_video_needs_mp4）。
+	CanTranscode bool
 	// CloudflareMaxBytes は公開先が Cloudflare（Pages・Workers）のとき、そこへ置ける1ファイルの上限
-	// （video.CloudflareMaxFileSize）。ほかの公開先では 0。これより大きい動画は公開先へ送れないことを知らせる。
-	CloudflareMaxBytes int64 `json:"cloudflare_max_bytes,omitempty"`
+	// （video.CloudflareMaxFileSize）。ほかの公開先では 0。これより大きい動画は、公開できないことを知らせたうえで受け付ける。
+	CloudflareMaxBytes int64
 }
+
+// CloudflareMaxMB は CloudflareMaxBytes を MB で返す（注意の文に出す）。
+func (p mediaUploadPolicy) CloudflareMaxMB() int64 { return p.CloudflareMaxBytes >> 20 }
 
 // mediaUploadPolicy は今の環境（ffmpeg の有無）と公開先の設定から、アップロードで知らせる条件を返す。
 func (s *Server) mediaUploadPolicy() mediaUploadPolicy {
 	p := mediaUploadPolicy{CanTranscode: video.HasFFmpeg()}
-	if isCloudflareKind(s.loadPublishConfig().Kind) {
+	if isCloudflareKind(s.getSetting(publishSettingKind, "")) {
 		p.CloudflareMaxBytes = video.CloudflareMaxFileSize
 	}
 	return p
 }
 
-// cloudflareWarning は、保存した動画 name（size バイト）が公開先の Cloudflare に置けない大きさのとき、表示言語 lang の
-// 注意の文を返す。置けるとき・公開先が Cloudflare でないときは空。
-func (p mediaUploadPolicy) cloudflareWarning(lang, name string, size int64) string {
+// cloudflareWarning は、保存した動画（size バイト）が公開先の Cloudflare に置けない大きさのとき、表示言語 lang の注意の文
+// （画面と同じ media_warn_cloudflare_too_large）を返す。置けるとき・公開先が Cloudflare でないときは空。
+func (p mediaUploadPolicy) cloudflareWarning(lang string, size int64) string {
 	if p.CloudflareMaxBytes <= 0 || size <= p.CloudflareMaxBytes {
 		return ""
 	}
-	return i18n.Translate(lang, "media_warn_cloudflare_too_large", p.CloudflareMaxBytes>>20, name, formatFileSize(size))
+	return i18n.Translate(lang, "media_warn_cloudflare_too_large", p.CloudflareMaxMB())
 }
 
 // isVideoMIME は media の mime_type が動画（video/mp4・video/webm）かを返す。
@@ -111,7 +116,7 @@ type mediaResponse struct {
 	// Size は保存した動画ファイルのバイト数（動画だけ）。
 	Size int64 `json:"size,omitempty"`
 	// Warning は保存はしたが知らせておくこと（公開先の Cloudflare に置けない大きさの動画: mediaUploadPolicy.cloudflareWarning）。
-	// MOV などは変換した後の大きさで決めるため、選んだときには分からず、アップロードの結果で知らせる。
+	// MP4・WebM は画面が選んだときに知らせるが、MOV などは変換した後の大きさで決まるため、この結果で知らせる。
 	Warning string `json:"warning,omitempty"`
 }
 
@@ -173,7 +178,7 @@ func (s *Server) handleMediaUpload(c echo.Context) error {
 			HTML:        renderVideoFigure(u, alt),
 			Transcoded:  v.Transcoded,
 			Size:        v.Size,
-			Warning:     policy.cloudflareWarning(string(language(c)), fh.Filename, v.Size),
+			Warning:     policy.cloudflareWarning(string(language(c)), v.Size),
 		})
 	}
 	img := stored.Image
