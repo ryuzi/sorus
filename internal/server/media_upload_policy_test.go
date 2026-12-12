@@ -167,3 +167,22 @@ func TestMediaUploadScriptsCheckBeforeSending(t *testing.T) {
 			"'data-cloudflare-warning'", "json.warning")
 	}
 }
+
+// 画面に出す ffmpeg の有無（hasFFmpegCached）は少しのあいだ覚えておくが、PATH が変われば探し直す。PATH を変えるため
+// 並列にしない。
+func TestMediaUploadFFmpegCheckFollowsPATH(t *testing.T) {
+	withFFmpeg := t.TempDir()
+	if err := os.WriteFile(filepath.Join(withFFmpeg, "ffmpeg"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	without := t.TempDir()
+	for _, step := range []struct {
+		path string
+		want bool
+	}{{withFFmpeg, true}, {without, false}, {withFFmpeg, true}, {withFFmpeg, true}} {
+		t.Setenv("PATH", step.path)
+		if got := hasFFmpegCached(); got != step.want {
+			t.Errorf("PATH=%s: hasFFmpegCached() = %v, want %v", step.path, got, step.want)
+		}
+	}
+}

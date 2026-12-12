@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -68,9 +69,33 @@ type mediaUploadPolicy struct {
 // CloudflareMaxMB は CloudflareMaxBytes を MB で返す（注意の文に出す）。
 func (p mediaUploadPolicy) CloudflareMaxMB() int64 { return p.CloudflareMaxBytes >> 20 }
 
+// ffmpegCheck は video.HasFFmpeg の結果を PATH ごとに ffmpegCheckTTL のあいだ覚えておく（hasFFmpegCached）。
+var ffmpegCheck struct {
+	sync.Mutex
+	path    string
+	ok      bool
+	checked time.Time
+}
+
+// ffmpegCheckTTL は ffmpeg の有無を覚えておく長さ。ffmpeg を入れたあとは、これだけ待てば再起動しなくても画面に出る。
+const ffmpegCheckTTL = time.Minute
+
+// hasFFmpegCached は、このパソコンに ffmpeg があるかを、少しのあいだ覚えた結果で返す。編集画面・メディアライブラリを
+// 開くたびに PATH のフォルダを一つずつ探さない（Windows のフォルダを多く含む WSL の PATH などでは遅い）。PATH が
+// 変わったら探し直す。動画を変換するかどうかの判断（アップロード）は、覚えた結果でなく、その場で確かめる。
+func hasFFmpegCached() bool {
+	path := os.Getenv("PATH")
+	ffmpegCheck.Lock()
+	defer ffmpegCheck.Unlock()
+	if ffmpegCheck.checked.IsZero() || ffmpegCheck.path != path || time.Since(ffmpegCheck.checked) > ffmpegCheckTTL {
+		ffmpegCheck.path, ffmpegCheck.ok, ffmpegCheck.checked = path, video.HasFFmpeg(), time.Now()
+	}
+	return ffmpegCheck.ok
+}
+
 // mediaUploadPolicy は今の環境（ffmpeg の有無）と公開先の設定から、アップロードで知らせる条件を返す。
 func (s *Server) mediaUploadPolicy() mediaUploadPolicy {
-	p := mediaUploadPolicy{CanTranscode: video.HasFFmpeg()}
+	p := mediaUploadPolicy{CanTranscode: hasFFmpegCached()}
 	if isCloudflareKind(s.getSetting(publishSettingKind, "")) {
 		p.CloudflareMaxBytes = video.CloudflareMaxFileSize
 	}
@@ -136,14 +161,13 @@ func (s *Server) handleMediaUpload(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, invalid)
 	}
 	isVideo := isVideoFilename(fh.Filename)
-	policy := s.mediaUploadPolicy()
 	switch {
 	case isVideo && fh.Size > s.cfg.MaxVideoUploadSize:
 		return s.mediaUploadError(video.ErrFileTooLarge)
 	case !isVideo && fh.Size > s.cfg.MaxUploadSize:
 		return s.mediaUploadError(image.ErrFileTooLarge)
-	case needsVideoTranscode(fh.Filename) && !policy.CanTranscode:
-		// 変換に使う ffmpeg が無い。動画を読み込む前に、MP4 に変換してから選ぶよう案内する。
+	case needsVideoTranscode(fh.Filename) && !video.HasFFmpeg():
+		// 変換に使う ffmpeg が無い。動画を読み込む前に、MP4 に変換してから選ぶよう案内する（画面の案内と同じ文）。
 		return s.mediaUploadError(video.ErrFFmpegUnavailable)
 	}
 	f, err := fh.Open()
@@ -178,7 +202,7 @@ func (s *Server) handleMediaUpload(c echo.Context) error {
 			HTML:        renderVideoFigure(u, alt),
 			Transcoded:  v.Transcoded,
 			Size:        v.Size,
-			Warning:     policy.cloudflareWarning(string(language(c)), v.Size),
+			Warning:     s.mediaUploadPolicy().cloudflareWarning(string(language(c)), v.Size),
 		})
 	}
 	img := stored.Image
