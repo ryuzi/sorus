@@ -271,6 +271,13 @@ def main():
     guide_id = db.execute("SELECT id FROM articles WHERE slug='guide'").fetchone()[0]
     for i, slug in enumerate(("guide-start", "guide-settings", "guide-api"), start=1):
         db.execute("UPDATE articles SET parent_id=?, sort_order=? WHERE slug=?", (guide_id, i, slug))
+    # 並び順は作成順に任せず、写真のある記事が一覧の先頭に来るよう公開日を固定する。
+    for slug, day in (("real-dog", "2026-12-11"), ("real-breakfast", "2026-12-10"),
+                      ("real-station", "2026-12-09"), ("real-desk", "2026-12-08"),
+                      ("real-memo", "2026-12-07"), ("real-books", "2026-12-06"),
+                      ("en-sample", "2026-12-05"), ("format-sample", "2026-12-04")):
+        db.execute("UPDATE articles SET published_at=? WHERE slug=?",
+                   (day + " 08:00:00.000000000+00:00", slug))
     sections = [
         {"type": "hero", "link_url": "/articles", "link_label": "作品を見る",
          "secondary_url": "/guide", "secondary_label": "ガイドを読む"},
