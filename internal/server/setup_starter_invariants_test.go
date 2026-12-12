@@ -58,20 +58,33 @@ func TestSetupStarterThemesMatchTheirLabels(t *testing.T) {
 	expectContains(t, page.Body, `value="site"`, "<span>"+site.Label("ja")+"</span>")
 	expectNotContainsAny(t, "setup", page.Body, "ポートフォリオ")
 
-	for starter, want := range map[string]string{"blog": theme.Default, "docs": "docs", "site": "site", "empty": theme.Default} {
+	// たたき台ごとの公開サイトのテーマ。blog・empty はテーマを書かないので、未設定なら既定のテーマ、はじめにの前から
+	// 設定してあったテーマ（取り込んだ設定など）はそのまま。docs・site は同じ名前の標準テーマにする。
+	for starter, want := range map[string]struct{ fresh, kept string }{
+		"blog": {theme.Default, "magazine"}, "docs": {"docs", "docs"}, "site": {"site", "site"}, "empty": {theme.Default, "magazine"},
+	} {
 		t.Run(starter, func(t *testing.T) {
 			t.Parallel()
-			env, _ := newDesktopEnv(t)
-			c := env.newClient()
-			c.setupCSRF()
-			form := setupForm()
-			form.Set("site_starter", starter)
-			expectRedirect(t, c.postForm(SetupPath, form), "/admin")
-			if got := env.setting("theme"); got != want {
-				t.Errorf("theme = %q, want %q", got, want)
-			}
-			if _, ok := env.server.themeCatalog().Get(want); !ok {
-				t.Errorf("theme %q is not in the catalog", want)
+			for _, before := range []string{"", "magazine"} {
+				env, _ := newDesktopEnv(t)
+				if before != "" {
+					env.setTheme(before)
+				}
+				c := env.newClient()
+				c.setupCSRF()
+				form := setupForm()
+				form.Set("site_starter", starter)
+				expectRedirect(t, c.postForm(SetupPath, form), "/admin")
+				wantTheme := want.fresh
+				if before != "" {
+					wantTheme = want.kept
+				}
+				if got := env.server.getSetting("theme", theme.Default); got != wantTheme {
+					t.Errorf("theme before setup %q: theme = %q, want %q", before, got, wantTheme)
+				}
+				if _, ok := env.server.themeCatalog().Get(wantTheme); !ok {
+					t.Errorf("theme %q is not in the catalog", wantTheme)
+				}
 			}
 		})
 	}

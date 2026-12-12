@@ -43,7 +43,7 @@ func TestPublishWithoutDestinationShowsNextStepInEditor(t *testing.T) {
 	})
 }
 
-// 初めて公開先を保存したときは、最後の一歩（サイトに反映）を通知と画面の両方で示す。一度でも反映したあとや、2回目からの保存は
+// 初めて公開先を保存したときは、最後の一歩（サイトに反映）を通知と画面（反映の状態の欄）の両方で示す。一度でも反映したあとや、2回目からの保存は
 // いつもどおり。記事公開時の自動反映を切っていれば、次からも自分で押すよう伝える。
 func TestPublishFirstDestinationGuidesToUpdateSite(t *testing.T) {
 	t.Parallel()
@@ -66,9 +66,17 @@ func TestPublishFirstDestinationGuidesToUpdateSite(t *testing.T) {
 	body := page(loc)
 	expectContains(t, body, notice, "あと一歩です。「サイトに反映」を押してください", "次からは、記事を公開するたびに自動で反映されます。",
 		`data-flash-key="publish_saved_first"`, "公開先を保存しました。最後に「サイトに反映」を押すと、サイトが公開されます")
-	if n, b := strings.Index(body, notice), strings.Index(body, `id="publish-reflect-button"`); n < 0 || b < n {
-		t.Errorf("the guidance (%d) must come right before the Update site button (%d)", n, b)
+	// 案内は「サイトに反映」のボタンの下の反映の状態の欄（#publish-status）に出し、反映を始めると reflect.js が進み具合と
+	// 結果に描き替える。
+	_, status, ok := strings.Cut(body, `<div id="publish-status"`)
+	if !ok {
+		t.Fatalf("publish page has no #publish-status:\n%s", body)
 	}
+	if b := strings.Index(body, `id="publish-reflect-button"`); b < 0 || b > strings.Index(body, `<div id="publish-status"`) {
+		t.Errorf("the Update site button (%d) must come before the status area", b)
+	}
+	status, _, _ = strings.Cut(status, "</section>")
+	expectContains(t, status, notice)
 
 	form.Set("auto_reflect_on_publish", "0")
 	if loc := expectRedirect(t, c.postForm("/admin/publish", form), "/admin/publish"); loc != "/admin/publish?flash=publish_saved" {

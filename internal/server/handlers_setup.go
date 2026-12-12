@@ -17,7 +17,6 @@ import (
 	"sorus/internal/auth"
 	"sorus/internal/i18n"
 	"sorus/internal/markdown"
-	"sorus/internal/theme"
 )
 
 const (
@@ -174,11 +173,13 @@ func (s *Server) handleSetup(c echo.Context) error {
 }
 
 // applySetupStarter は「はじめに」で選んだサイトのたたき台（blog・docs・site・empty）の公開サイトの構成・テーマ・見本の
-// ページを保存する。たたき台 site のテーマは同じ名前の標準テーマ「ウェブサイト」（site）、blog と empty は theme.Default。
+// ページを保存する。docs・site は同じ名前の標準テーマ（site は「ウェブサイト」）にする。blog・empty はテーマを書かない:
+// 未設定なら既定のテーマ（theme.Default）になり、はじめにの前に取り込んだ設定のテーマがあればそのまま使う。
 func applySetupStarter(tx *sqlx.Tx, userID, starter string) error {
 	sections := []FrontSection{{Type: FrontSectionArticleList}}
 	menu := []MenuItem{}
-	themeID := theme.Default
+	// themeID はたたき台のテーマ（空ならテーマの設定に触れない）。
+	themeID := ""
 	// frontPage はトップに出す固定ページのスラッグ（空ならトップは新着記事の一覧）。
 	frontPage := ""
 	var pages []struct{ title, slug, body, parent string }
@@ -215,7 +216,10 @@ func applySetupStarter(tx *sqlx.Tx, userID, starter string) error {
 	}
 	menuJSON, _ := json.Marshal(menu)
 	sectionsJSON, _ := json.Marshal(sections)
-	settings := map[string]string{settingSiteMenu: string(menuJSON), settingFrontSections: string(sectionsJSON), "theme": themeID}
+	settings := map[string]string{settingSiteMenu: string(menuJSON), settingFrontSections: string(sectionsJSON)}
+	if themeID != "" {
+		settings["theme"] = themeID
+	}
 	if frontPage != "" {
 		settings[settingFrontPage] = frontPage
 	}

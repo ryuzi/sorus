@@ -53,13 +53,6 @@
     <p class="mt-1 break-all text-sm text-neutral-600">{{$.T "publish_page_destination" $d.Label}}</p>
     {{if $d.PlainFTP}}<p id="publish-plain-ftp-warning" class="notice notice-warn mt-3" role="alert">{{$.T "publish_page_this_destination_is_set_to_send"}}</p>{{end}}
     {{if $d.StaticActive}}
-    {{/* まだ一度も反映していない（公開先を設定した直後）: 公開の2段階の最後の一歩（サイトに反映）をこの場で示す。 */}}
-    {{if and (not $d.Status.Running) (not $d.Status.Last)}}
-    <div id="publish-first-reflect" class="notice notice-info mt-3 text-sm" role="status">
-      <p class="font-semibold">{{$.T "publish_first_reflect_title"}}</p>
-      <p class="mt-1">{{if $d.AutoReflect}}{{$.T "publish_first_reflect_auto"}}{{else}}{{$.T "publish_first_reflect_manual"}}{{end}}</p>
-    </div>
-    {{end}}
     <form method="post" action="/admin/publish/reflect" data-publish-reflect-form class="mt-4">
       <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
       <button type="submit" id="publish-reflect-button" data-publish-reflect{{if $d.Status.Running}} disabled{{end}}
@@ -90,7 +83,14 @@
         <p class="mt-2 text-xs opacity-75">{{$.T "publish_page_result_of_the_update_finished_at" .FinishedText}}</p>
       </div>
       {{with .Warnings}}<div class="notice notice-warn mt-3 p-4" data-publish-warnings><p class="font-semibold">{{$.T "js_notices"}}</p><ul class="mt-1 list-disc space-y-1 pl-5">{{range .}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
-      {{end}}{{end}}
+      {{else}}{{if $d.StaticActive}}
+      {{/* まだ一度も反映していない（公開先を設定した直後）: 公開の2段階の最後の一歩（サイトに反映）を、反映の状態の欄に示す。
+           反映を始めると、reflect.js がこの欄を進み具合と結果に描き替える。 */}}
+      <div id="publish-first-reflect" class="notice notice-info text-sm">
+        <p class="font-semibold">{{$.T "publish_first_reflect_title"}}</p>
+        <p class="mt-1">{{if $d.AutoReflect}}{{$.T "publish_first_reflect_auto"}}{{else}}{{$.T "publish_first_reflect_manual"}}{{end}}</p>
+      </div>
+      {{end}}{{end}}{{end}}
     </div>
   </section>
   {{end}}
@@ -381,11 +381,4 @@
   </details>
 </fieldset>{{end}}
 
-{{define "scripts"}}<script src="{{asset "js/reflect.js"}}"></script>
-<script>
-  // 「サイトに反映」を押したら、最初の反映を促す案内（#publish-first-reflect）を閉じる（結果は下の反映の状態に出る）。
-  document.addEventListener('submit', function (e) {
-    var note = document.getElementById('publish-first-reflect');
-    if (note && e.target.matches && e.target.matches('[data-publish-reflect-form]')) note.hidden = true;
-  });
-</script>{{end}}
+{{define "scripts"}}<script src="{{asset "js/reflect.js"}}"></script>{{end}}
