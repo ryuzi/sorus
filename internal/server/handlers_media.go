@@ -102,13 +102,14 @@ func (s *Server) mediaUploadPolicy() mediaUploadPolicy {
 	return p
 }
 
-// cloudflareWarning は、保存した動画（size バイト）が公開先の Cloudflare に置けない大きさのとき、表示言語 lang の注意の文
-// （画面と同じ media_warn_cloudflare_too_large）を返す。置けるとき・公開先が Cloudflare でないときは空。
+// cloudflareWarning は、保存した動画（size バイト）が公開先の Cloudflare に置けない大きさのとき、表示言語 lang で
+// アップロードの完了と公開時の制限を伝える。置けるとき・公開先が Cloudflare でないときは空。
 func (p mediaUploadPolicy) cloudflareWarning(lang string, size int64) string {
 	if p.CloudflareMaxBytes <= 0 || size <= p.CloudflareMaxBytes {
 		return ""
 	}
-	return i18n.Translate(lang, "media_warn_cloudflare_too_large", p.CloudflareMaxMB())
+	notice := i18n.Translate(lang, "media_warn_cloudflare_too_large", p.CloudflareMaxMB())
+	return i18n.Translate(lang, "media_warn_cloudflare_upload_complete", notice)
 }
 
 // isVideoMIME は media の mime_type が動画（video/mp4・video/webm）かを返す。

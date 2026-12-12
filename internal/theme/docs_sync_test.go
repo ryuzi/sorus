@@ -29,6 +29,7 @@ var syncedDocs = []string{
 	"docs/theme_base_css.md",
 	"docs/site_admin_guide.md",
 	"docs/developer_guide.md",
+	"docs/writing_guide.md",
 	"docs/static_site_guide.md",
 	"docs/operations_guide.md",
 	"docs/decoupled_sync_guide.md",
@@ -231,6 +232,16 @@ func TestDocsBaseCSSHasNoChangeHistory(t *testing.T) {
 	for i, line := range strings.Split(text, "\n") {
 		if m := history.FindString(line); m != "" {
 			t.Errorf("docs/theme_base_css.md:%d: 更新履歴の表現 %q が残っている: %s", i+1, m, line)
+		}
+	}
+}
+
+func TestDocsBaseCSSFooterTokens(t *testing.T) {
+	const doc = "docs/theme_base_css.md"
+	footer := sectionBetween(t, readRepoFile(t, doc), "## 12. フッター", "\n## 13.")
+	for _, token := range []string{"--site-footer-bg", "--site-footer-fg", "--site-footer-muted", "--site-footer-border"} {
+		if !strings.Contains(footer, "`"+token+"`") {
+			t.Errorf("%s のフッター節に %s が無い", doc, token)
 		}
 	}
 }

@@ -49,7 +49,7 @@ func TestSetupStarterThemesMatchTheirLabels(t *testing.T) {
 		t.Fatal("standard theme site is missing")
 	}
 	for _, lang := range []string{"ja", "en"} {
-		if got, want := i18n.Translate(lang, "setup_starter_portfolio"), site.Label(lang); got != want {
+		if got, want := i18n.Translate(lang, "setup_starter_site"), site.Label(lang); got != want {
 			t.Errorf("%s: starter label = %q, want the site theme's name %q", lang, got, want)
 		}
 	}

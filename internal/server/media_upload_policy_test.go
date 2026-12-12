@@ -4,9 +4,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"sorus/internal/video"
 )
@@ -80,7 +82,7 @@ func uploadInputTag(t *testing.T, body, id string) string {
 
 // 公開先が Cloudflare（Pages・Workers）のとき、そこへ置ける1ファイルの上限（25MB）を超える動画をアップロードしたら、
 // 保存したうえで、公開できないことを知らせる（レスポンスの warning）。メディアライブラリと記事の編集画面のファイルの欄には、
-// 選んだその場で同じ注意を出すための上限と文（data-cloudflare-*）を出す。ほかの公開先と、上限以下の動画では知らせない。
+// 選んだその場で注意を出すための上限と文（data-cloudflare-*）を出す。ほかの公開先と、上限以下の動画では知らせない。
 func TestMediaUploadWarnsWhenCloudflareCannotPublishIt(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -104,7 +106,8 @@ func TestMediaUploadWarnsWhenCloudflareCannotPublishIt(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := decodeMedia(t, c.upload("大きな動画.mp4", big, ""))
-		const want = "Cloudflare では 25 MB を超えるファイルは公開できません。この動画は、"
+		const notice = "Cloudflare では 25 MB を超えるファイルは公開できません。"
+		const want = "アップロードは完了しましたが、" + notice
 		if !strings.HasPrefix(m.Warning, want) {
 			t.Errorf("%s: warning = %q, want prefix %q", kind, m.Warning, want)
 		}
@@ -112,7 +115,7 @@ func TestMediaUploadWarnsWhenCloudflareCannotPublishIt(t *testing.T) {
 			uploadInputTag(t, c.get("/admin/media").Body, "media-upload-input"),
 			uploadInputTag(t, c.get("/admin/articles/new").Body, "image-input"),
 		} {
-			expectContains(t, input, `data-cloudflare-max-bytes="26214400"`, `data-cloudflare-warning="`+m.Warning+`"`)
+			expectContains(t, input, `data-cloudflare-max-bytes="26214400"`, `data-cloudflare-warning="`+notice)
 		}
 		// 保存はする（ほかの公開先に切り替えれば使える）。
 		if n := env.countRows(`SELECT COUNT(*) FROM media WHERE id = ?`, m.ID); n != 1 {
@@ -143,7 +146,7 @@ func TestMediaUploadPolicyRules(t *testing.T) {
 	if w := p.cloudflareWarning("ja", video.CloudflareMaxFileSize); w != "" {
 		t.Errorf("warning at the limit = %q, want none", w)
 	}
-	if w := p.cloudflareWarning("en", video.CloudflareMaxFileSize+1); !strings.HasPrefix(w, "Cloudflare cannot publish files larger than 25 MB.") {
+	if w := p.cloudflareWarning("en", video.CloudflareMaxFileSize+1); !strings.HasPrefix(w, "Upload complete. Cloudflare cannot publish files larger than 25 MB.") {
 		t.Errorf("English warning = %q", w)
 	}
 	for name, want := range map[string]bool{"a.mov": true, "a.MOV": true, "a.m4v": true, "a.mkv": true, "a.avi": true,
@@ -168,6 +171,18 @@ func TestMediaUploadScriptsCheckBeforeSending(t *testing.T) {
 	}
 }
 
+func TestMediaUploadScriptsShowCloudflareWarnings(t *testing.T) {
+	t.Parallel()
+	c := newTestEnv(t).loggedIn(studentA)
+	media := c.get("/static/js/media.js")
+	expectStatus(t, media, http.StatusOK)
+	expectContains(t, media.Body, "window.cmsToast(text, 'warn')", "warn(entry.label + json.warning)")
+	expectNotContainsAny(t, "media upload warnings", media.Body, "window.cmsToast(text, 'error')")
+	editor := c.get("/static/js/editor.js")
+	expectStatus(t, editor, http.StatusOK)
+	expectContains(t, editor.Body, "window.cmsToast(label + json.warning, 'warn')")
+}
+
 // 画面に出す ffmpeg の有無（hasFFmpegCached）は少しのあいだ覚えておくが、PATH が変われば探し直す。PATH を変えるため
 // 並列にしない。
 func TestMediaUploadFFmpegCheckFollowsPATH(t *testing.T) {
@@ -184,5 +199,30 @@ func TestMediaUploadFFmpegCheckFollowsPATH(t *testing.T) {
 		if got := hasFFmpegCached(); got != step.want {
 			t.Errorf("PATH=%s: hasFFmpegCached() = %v, want %v", step.path, got, step.want)
 		}
+	}
+}
+
+// PATH が同じでも、期限が切れたら新たにインストールされた ffmpeg を見つける。
+func TestMediaUploadFFmpegCheckExpires(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if hasFFmpegCached() {
+		t.Fatal("found ffmpeg in an empty PATH directory")
+	}
+	name := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if hasFFmpegCached() {
+		t.Fatal("did not reuse the cached miss before expiry")
+	}
+	ffmpegCheck.Lock()
+	ffmpegCheck.checked = time.Now().Add(-ffmpegCheckTTL - time.Second)
+	ffmpegCheck.Unlock()
+	if !hasFFmpegCached() {
+		t.Error("did not find ffmpeg after the cached miss expired")
 	}
 }
