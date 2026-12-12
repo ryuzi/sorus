@@ -35,6 +35,44 @@
 | 固定ページ | guide / guide-start / guide-settings / guide-api | 親子階層。ドキュメント表示の確認用 |
 | 固定ページ | about | 子を持たない通常の固定ページ |
 
+## 生成時の設定
+
+`seed.py` が書き込む設定の実値です。自分のサイトを構成するときの参考にできます。
+
+**トップページ**（設定キー `front_page` / `front_sections`）
+
+- `front_page`: `works-hero`（固定ページをトップにする）
+- `front_sections`:
+
+```json
+[
+  {"type": "hero", "link_url": "/articles", "link_label": "作品を見る",
+   "secondary_url": "/guide", "secondary_label": "ガイドを読む"},
+  {"type": "article_list", "title": "新着記事"}
+]
+```
+
+**公開日**（記事の並び順）
+
+作成順に任せず、写真のある記事が一覧の先頭に来るよう固定しています（いずれも 08:00 UTC）。
+
+| 公開日 | スラッグ |
+| :--- | :--- |
+| 2026-12-11 | real-dog |
+| 2026-12-10 | real-breakfast |
+| 2026-12-09 | real-station |
+| 2026-12-08 | real-desk |
+| 2026-12-07 | real-memo |
+| 2026-12-06 | real-books |
+| 2026-12-05 | en-sample |
+| 2026-12-04 | format-sample |
+
+**設定していないもの**
+
+- サイト名：サンプルデータはサイト名を設定しません。テーマキットのプレビュー画像に出ている「小さな記録」は、撮影した開発環境の `SITE_NAME` です。
+- テーマ：サンプルデータはテーマを選びません。プレビューは、各テーマを適用した状態を撮影したものです。
+- カード表示設定：初期値のままです。
+
 ## 投入方法
 
 ローカルの開発環境（`make dev` で `localhost:8080` 起動中）に対して実行します。
