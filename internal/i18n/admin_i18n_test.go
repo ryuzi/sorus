@@ -634,7 +634,7 @@ func TestVideoMediaMessages(t *testing.T) {
 		{key: "media_err_media_types", want: []string{"JPEG", "MP4", "WebM", "MOV"}},
 		{key: "media_err_video_too_large", args: []any{100}, want: []string{"100 MB"}},
 		{key: "media_err_video_corrupt"},
-		{key: "media_err_video_needs_mp4", want: []string{"MP4", "QuickTime Player", "Clipchamp"}},
+		{key: "media_err_video_needs_mp4", want: []string{"MP4", "iMovie", "Clipchamp"}},
 		{key: "media_err_video_transcode_failed", want: []string{"MP4"}},
 		{key: "remote_video_too_large", args: []any{200}, want: []string{"200 MB"}},
 		{key: "publish_warn_cloudflare_large_upload", args: []any{"clip.mp4", "26 MB", 25, "Test Article"}, want: []string{"clip.mp4", "26 MB", "25 MB", "Test Article"}},
