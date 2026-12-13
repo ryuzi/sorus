@@ -252,13 +252,20 @@ func TestDashboardOnboardingSteps(t *testing.T) {
 	step(body, "2", "true")
 	reflect := tagWithID(t, body, "onboarding-reflect")
 	expectContains(t, reflect, "btn-primary", `href="/admin/publish"`)
+	expectContains(t, body, reflect+"公開画面を開く</a>")
+	expectStatus(t, c.get("/admin/publish"), http.StatusOK)
+	step(c.get("/admin").Body, "3", "false")
+
+	c.useEnglish()
+	body = c.get("/admin").Body
+	reflect = tagWithID(t, body, "onboarding-reflect")
+	expectContains(t, body, reflect+"Open the publishing page</a>")
 
 	if out := c.reflectAndWait(); !out.OK {
 		t.Fatalf("reflect failed: %s", out.Error)
 	}
 	expectNotContains(t, c.get("/admin").Body, `id="dashboard-onboarding"`)
 
-	c.useEnglish()
 	fresh := newTestEnvWith(t, Config{Desktop: true}, nil).loggedIn(admin)
 	fresh.useEnglish()
 	expectContains(t, fresh.get("/admin").Body, "Three steps to publish your site", "Write an article", "Choose a destination")
