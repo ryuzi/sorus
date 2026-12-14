@@ -5,15 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/ai"
 )
-
-// maxAITextRunes は AI に送る本文の上限（文字数）。長すぎる本文で API の上限やタイムアウトに当たらないようにする。
-const maxAITextRunes = 20000
 
 // aiResponse は AI アシスタント API の JSON レスポンス。使う項目は操作ごとに異なる。
 type aiResponse struct {
@@ -21,55 +17,30 @@ type aiResponse struct {
 	Configured bool   `json:"configured"`
 	Provider   string `json:"provider,omitempty"`
 	Guide      string `json:"guide,omitempty"`
-
-	// 推敲（/admin/ai/proofread）
-	*ai.ProofreadResult
-	// DiffHTML は Diffs をエスケープ済みの HTML にしたもの。
-	DiffHTML string `json:"diff_html,omitempty"`
-	// Changed は推敲で変更があったか。
-	Changed bool `json:"changed,omitempty"`
+	// RAGUsed は過去記事を参照したか。
+	RAGUsed bool `json:"rag_used"`
 
 	// タイトル提案（/admin/ai/suggest-titles）
 	Titles []string `json:"titles,omitempty"`
 	// リード文生成（/admin/ai/summarize）
-	Summary string          `json:"summary,omitempty"`
-	Draft   *ai.DraftResult `json:"draft,omitempty"`
+	Summary string `json:"summary,omitempty"`
+	// 下書き（/admin/ai/draft）
+	Draft *ai.DraftResult `json:"draft,omitempty"`
 }
 
-// requestedAIProvider は要求のフォームの provider（gemini・openai・claude・custom・deepl。空ならメインのプロバイダー）で
-// 使うプロバイダーを決める。知らない種類なら 400 のエラーを返す。プロバイダーは要求ごとに1度だけ決め、処理の途中で
-// 設定が保存されても同じプロバイダーで最後まで行う。
-func (s *Server) requestedAIProvider(c echo.Context) (ai.Provider, error) {
-	p, err := s.aiProviderFor(c.FormValue("provider"))
-	if errors.Is(err, errUnknownAIProvider) {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("ai_err_unknown_provider"))
-	}
-	if err != nil {
-		c.Logger().Warnf("ai: build requested provider: %v", err)
-		return nil, echo.NewHTTPError(http.StatusBadGateway, newLocalizedError("ai_err_settings_unreadable"))
-	}
-	return p, nil
+// factCheckResponse は /admin/ai/fact-check の JSON レスポンス（判定の summary が aiResponse.Summary と重ならないよう分ける）。
+type factCheckResponse struct {
+	Configured bool   `json:"configured"`
+	Provider   string `json:"provider,omitempty"`
+	RAGUsed    bool   `json:"rag_used"`
+	*ai.FactCheckResult
 }
 
 // handleAIDraft converts a topic and interview notes into an editable article draft.
 func (s *Server) handleAIDraft(c echo.Context) error {
-	provider, err := s.requestedAIProvider(c)
-	if err != nil {
-		return err
-	}
-	if !ai.IsConfigured(provider) {
-		return c.JSON(http.StatusOK, aiResponse{Guide: aiSetupGuideFor(provider)})
-	}
-	generator, ok := provider.(ai.DraftGenerator)
-	if !ok {
-		return s.aiErrorFor(c, provider, ai.ErrNotConfigured)
-	}
 	topic := strings.TrimSpace(normalizeNewlines(c.FormValue("topic")))
 	notes := strings.TrimSpace(normalizeNewlines(c.FormValue("notes")))
 	extraContext := strings.TrimSpace(normalizeNewlines(c.FormValue("context")))
-	if topic == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("ai_err_topic_required"))
-	}
 	combinedNotes := notes
 	if extraContext != "" {
 		if combinedNotes != "" {
@@ -78,74 +49,72 @@ func (s *Server) handleAIDraft(c echo.Context) error {
 			combinedNotes = "補足・トーン指定:\n" + extraContext
 		}
 	}
-	if utf8.RuneCountInString(topic)+utf8.RuneCountInString(combinedNotes) > maxAITextRunes {
-		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, newLocalizedError("ai_err_draft_input_too_long"))
+	if topic == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("ai_err_topic_required"))
 	}
-	draft, err := generator.GenerateDraft(c.Request().Context(), topic, combinedNotes)
+	call, err := s.prepareAI(c, aiFormRequest(c, strings.TrimSpace(topic+"\n\n"+combinedNotes)))
+	if call == nil {
+		return err
+	}
+	defer call.Cancel()
+	generator, ok := call.Provider.(ai.DraftGenerator)
+	if !ok {
+		return s.aiErrorFor(c, call.Provider, ai.ErrNotConfigured)
+	}
+	draft, err := generator.GenerateDraft(call.Ctx, topic, combinedNotes)
 	if err != nil {
-		return s.aiErrorFor(c, provider, err)
+		return s.aiErrorFor(c, call.Provider, err)
 	}
-	return c.JSON(http.StatusOK, aiResponse{Configured: true, Provider: provider.Name(), Draft: draft})
-}
-
-// handleAIProofread はフォームの text を推敲し、推敲後のテキストと差分を返す。
-func (s *Server) handleAIProofread(c echo.Context) error {
-	return s.handleAI(c, func(ctx context.Context, p ai.Provider, text string, res *aiResponse) error {
-		r, err := p.Proofread(ctx, text)
-		if err != nil {
-			return err
-		}
-		res.ProofreadResult = r
-		res.DiffHTML = ai.RenderDiffHTML(r.Diffs)
-		res.Changed = ai.HasChanges(r.Diffs)
-		return nil
-	})
+	return c.JSON(http.StatusOK, aiResponse{Configured: true, Provider: call.Provider.Name(), RAGUsed: call.RAGUsed, Draft: draft})
 }
 
 // handleAISuggestTitles はフォームの text（記事本文）からタイトル候補を返す。
 func (s *Server) handleAISuggestTitles(c echo.Context) error {
-	return s.handleAI(c, func(ctx context.Context, p ai.Provider, text string, res *aiResponse) error {
-		titles, err := p.SuggestTitles(ctx, text)
-		res.Titles = titles
+	text := normalizeNewlines(c.FormValue("text"))
+	call, err := s.prepareAI(c, aiFormRequest(c, text))
+	if call == nil {
 		return err
-	})
+	}
+	defer call.Cancel()
+	titles, err := call.Provider.SuggestTitles(call.Ctx, text)
+	if err != nil {
+		return s.aiErrorFor(c, call.Provider, err)
+	}
+	return c.JSON(http.StatusOK, aiResponse{Configured: true, Provider: call.Provider.Name(), RAGUsed: call.RAGUsed, Titles: titles})
 }
 
 // handleAISummarize はフォームの text（記事本文）からリード文を返す。
 func (s *Server) handleAISummarize(c echo.Context) error {
-	return s.handleAI(c, func(ctx context.Context, p ai.Provider, text string, res *aiResponse) error {
-		summary, err := p.Summarize(ctx, text)
-		res.Summary = summary
+	text := normalizeNewlines(c.FormValue("text"))
+	call, err := s.prepareAI(c, aiFormRequest(c, text))
+	if call == nil {
 		return err
-	})
+	}
+	defer call.Cancel()
+	summary, err := call.Provider.Summarize(call.Ctx, text)
+	if err != nil {
+		return s.aiErrorFor(c, call.Provider, err)
+	}
+	return c.JSON(http.StatusOK, aiResponse{Configured: true, Provider: call.Provider.Name(), RAGUsed: call.RAGUsed, Summary: summary})
 }
 
-// handleAI は AI アシスタント API の共通処理。入力を検査して run を呼び、結果またはエラーを JSON で返す。
-// API キーが未設定なら、エラーではなく設定ガイドを 200 で返す（エディタは案内モーダルを表示する）。
-// 使うプロバイダーは要求ごとに1度だけ決め（requestedAIProvider。フォームの provider で保存済みのほかのプロバイダーも
-// 選べる）、処理の途中で設定が保存されても同じプロバイダーで最後まで行う。
-func (s *Server) handleAI(c echo.Context, run func(ctx context.Context, p ai.Provider, text string, res *aiResponse) error) error {
-	provider, err := s.requestedAIProvider(c)
-	if err != nil {
+// handleAIFactCheck は記事本文を検証し、判定と Google 検索の根拠を返す。
+func (s *Server) handleAIFactCheck(c echo.Context) error {
+	text := normalizeNewlines(c.FormValue("text"))
+	call, err := s.prepareAI(c, aiFormRequest(c, text))
+	if call == nil {
 		return err
 	}
-	if !ai.IsConfigured(provider) {
-		return c.JSON(http.StatusOK, aiResponse{Guide: aiSetupGuideFor(provider)})
+	defer call.Cancel()
+	checker, ok := call.Provider.(ai.FactChecker)
+	if !ok {
+		return s.aiErrorFor(c, call.Provider, ai.ErrNotConfigured)
 	}
-	text := normalizeNewlines(c.FormValue("text"))
-	if strings.TrimSpace(text) == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("ai_err_body_required"))
+	result, err := checker.FactCheck(call.Ctx, text)
+	if err != nil {
+		return s.aiErrorFor(c, call.Provider, err)
 	}
-	if utf8.RuneCountInString(text) > maxAITextRunes {
-		return echo.NewHTTPError(http.StatusRequestEntityTooLarge,
-			"本文が長すぎます（2万字まで）。推敲したい段落を選択してから実行してください")
-	}
-
-	res := aiResponse{Configured: true, Provider: provider.Name()}
-	if err := run(c.Request().Context(), provider, text, &res); err != nil {
-		return s.aiErrorFor(c, provider, err)
-	}
-	return c.JSON(http.StatusOK, res)
+	return c.JSON(http.StatusOK, factCheckResponse{Configured: true, Provider: call.Provider.Name(), RAGUsed: call.RAGUsed, FactCheckResult: result})
 }
 
 // aiSetupGuide は AI アシスタント（メインのプロバイダー）を有効にする方法の案内文を返す。

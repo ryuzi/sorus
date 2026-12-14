@@ -197,12 +197,13 @@ func TestProofreadWithAndWithoutRAGContext(t *testing.T) {
 	p := NewOpenAI(Config{APIKey: "k", BaseURL: srv.URL})
 	const text = "キュービットの研究をしています。"
 
-	// 注入なし: system プロンプトは従来の編集長プロンプトのまま。
+	// 注入なし: system プロンプトは推敲の基本プロンプト＋編集の共通規則だけ。
+	wantSystem := proofreadPrompt + "\n" + editCommonRules
 	plain, err := p.Proofread(context.Background(), text)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sys := openAISystem((*reqs)[0].Body); sys != proofreadPrompt {
+	if sys := openAISystem((*reqs)[0].Body); sys != wantSystem {
 		t.Errorf("system prompt without RAG = %q", sys)
 	}
 
@@ -212,7 +213,7 @@ func TestProofreadWithAndWithoutRAGContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	sys := openAISystem((*reqs)[1].Body)
-	if !strings.HasPrefix(sys, proofreadPrompt+"\n\n") || !strings.Contains(sys, "当サークルは2019年に「量子情報研究会」として発足した。") ||
+	if !strings.HasPrefix(sys, wantSystem+"\n\n") || !strings.Contains(sys, "当サークルは2019年に「量子情報研究会」として発足した。") ||
 		!strings.Contains(sys, "「量子ビット」は qubit の訳語として統一して用いる。") {
 		t.Errorf("system prompt with RAG = %q", sys)
 	}

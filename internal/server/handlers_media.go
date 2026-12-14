@@ -399,8 +399,12 @@ type MediaUsedArticle struct {
 	Published   bool       `json:"published" db:"-"`
 	PublishedAt *time.Time `json:"-" db:"published_at"`
 	// AsFeatured はアイキャッチに、InBody は本文に、この画像のファイルを使っているか（両方のこともある）。
-	AsFeatured bool `json:"as_featured" db:"as_featured"`
-	InBody     bool `json:"in_body" db:"in_body"`
+	AsFeatured bool   `json:"as_featured" db:"as_featured"`
+	InBody     bool   `json:"in_body" db:"in_body"`
+	AuthorID   string `json:"-" db:"author_id"`
+	// CanOpen は要求した利用者が編集画面（と「公開デザインで確認」）を開ける記事か（requireArticleAccess と同じ規則）。
+	// 開けない記事はタイトル・「編集」をリンクにしない（押して 403 にしない）。handleMediaArticlesAPI が埋める。
+	CanOpen bool `json:"can_open" db:"-"`
 }
 
 // MediaUsageResponse は画像詳細・使用中記事一覧 API のレスポンス。
@@ -421,7 +425,7 @@ func (s *Server) mediaUsageArticles(m mediaRecord) ([]MediaUsedArticle, error) {
 	featured, body, condArgs := mediaUsageCond(names)
 	args := slices.Concat(condArgs, condArgs, condArgs, condArgs)
 	var articles []MediaUsedArticle
-	err := s.db.Select(&articles, `SELECT id, title, slug, status, kind, COALESCE(NULLIF(lang, ''), 'ja') AS lang, published_at,
+	err := s.db.Select(&articles, `SELECT id, title, slug, status, kind, author_id, COALESCE(NULLIF(lang, ''), 'ja') AS lang, published_at,
 		`+featured+` AS as_featured, `+body+` AS in_body
 		FROM articles WHERE (`+featured+` OR `+body+`) AND status != 'deleted' ORDER BY updated_at DESC`, args...)
 	if err != nil {
@@ -456,6 +460,12 @@ func (s *Server) handleMediaArticlesAPI(c echo.Context) error {
 	articles, err := s.mediaUsageArticles(m)
 	if err != nil {
 		return err
+	}
+	if user := currentUser(c); user != nil {
+		for i := range articles {
+			a := &articles[i]
+			a.CanOpen = requireArticleAccess(user, &article.Article{Status: a.Status, AuthorID: a.AuthorID}, true) == nil
+		}
 	}
 	return c.JSON(http.StatusOK, MediaUsageResponse{
 		MediaID:  id,

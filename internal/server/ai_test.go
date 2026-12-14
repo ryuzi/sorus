@@ -22,7 +22,7 @@ func TestAIErrorStatusExplainsTruncationAndLostProtectedContent(t *testing.T) {
 		want string
 	}{
 		{ai.ErrTruncated, "AIの応答が途中で切れたため、保存していません。記事を短く分けてもう一度試してください"},
-		{ai.ErrProtectedContentMissing, "翻訳でコードや画像の一部が失われたため、保存していません。もう一度試してください"},
+		{ai.ErrProtectedContentMissing, "AIの応答でコードや数式・画像の一部が失われたため、反映していません。もう一度試してください"},
 	}
 	for _, tc := range tests {
 		status, message := aiErrorStatus(tc.err)
@@ -44,6 +44,9 @@ type fakeAI struct {
 	texts             []string
 	err               error
 	lastTranslateOpts ai.TranslateOptions
+	lastEditOpts      ai.EditOptions
+	// ragCalls は RAG の参考資料（ctx の過去記事）を受け取った呼び出しの数。
+	ragCalls int
 }
 
 func (f *fakeAI) Name() string { return "Fake (test-model)" }
@@ -53,6 +56,18 @@ func (f *fakeAI) record(text string) error {
 	defer f.mu.Unlock()
 	f.texts = append(f.texts, text)
 	return f.err
+}
+
+// Edit は「誤時」を「誤字」に直す（intent・自由指示は記録だけする）。
+func (f *fakeAI) Edit(_ context.Context, text string, opts ai.EditOptions) (*ai.ProofreadResult, error) {
+	f.mu.Lock()
+	f.lastEditOpts = opts
+	f.mu.Unlock()
+	if err := f.record(text); err != nil {
+		return nil, err
+	}
+	improved := strings.ReplaceAll(text, "誤時", "誤字")
+	return &ai.ProofreadResult{OriginalText: text, ImprovedText: improved, Diffs: ai.Diff(text, improved)}, nil
 }
 
 func (f *fakeAI) Proofread(_ context.Context, text string) (*ai.ProofreadResult, error) {
@@ -107,6 +122,10 @@ type aiResult struct {
 	Titles       []string           `json:"titles"`
 	Summary      string             `json:"summary"`
 	Message      string             `json:"message"`
+	// /admin/ai/edit
+	Text        string `json:"text"`
+	LangChanged bool   `json:"lang_changed"`
+	RAGUsed     bool   `json:"rag_used"`
 }
 
 func (c *client) postAI(action, text string) (*response, aiResult) {
@@ -119,10 +138,21 @@ func (c *client) postAI(action, text string) (*response, aiResult) {
 	return res, out
 }
 
+// postEdit は「AI で直す」（/admin/ai/edit）に form を送る。
+func (c *client) postEdit(form url.Values) (*response, aiResult) {
+	c.t.Helper()
+	res := c.postAPI("/admin/ai/edit", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
+	var out aiResult
+	if err := json.Unmarshal([]byte(res.Body), &out); err != nil {
+		c.t.Fatalf("POST /admin/ai/edit: response is not JSON (status %d): %v\n%s", res.StatusCode, err, res.Body)
+	}
+	return res, out
+}
+
 func TestAIEndpointsRequireAuthAndCSRF(t *testing.T) {
 	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
-	for _, action := range []string{"proofread", "suggest-titles", "summarize"} {
+	for _, action := range []string{"edit", "suggest-titles", "summarize"} {
 		anon := env.newClient()
 		res := anon.postAPI("/admin/ai/"+action, "application/x-www-form-urlencoded", strings.NewReader("text=x"))
 		expectStatus(t, res, http.StatusUnauthorized)
@@ -137,12 +167,17 @@ func TestAINotConfiguredReturnsGuide(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t) // Config.AI 省略時は ai.Dummy。
 	c := env.loggedIn(studentA)
-	for _, action := range []string{"proofread", "suggest-titles", "summarize"} {
+	for _, action := range []string{"suggest-titles", "summarize"} {
 		res, out := c.postAI(action, "本文")
 		expectStatus(t, res, http.StatusOK)
 		if out.Configured || !strings.Contains(out.Guide, "GEMINI_API_KEY") || !strings.Contains(out.Guide, ".env") {
 			t.Errorf("%s: response = %+v", action, out)
 		}
+	}
+	res, out := c.postEdit(url.Values{"text": {"本文"}, "intent": {"proofread"}})
+	expectStatus(t, res, http.StatusOK)
+	if out.Configured || !strings.Contains(out.Guide, "GEMINI_API_KEY") {
+		t.Errorf("edit: response = %+v", out)
 	}
 
 	// エディタ（既存記事・新規作成とも）はツールバーを未設定として描画し、設定ガイドのモーダルを含める。
@@ -150,7 +185,7 @@ func TestAINotConfiguredReturnsGuide(t *testing.T) {
 	for _, path := range []string{"/admin/articles/" + id + "/edit", "/admin/articles/new"} {
 		res := c.get(path)
 		expectStatus(t, res, http.StatusOK)
-		expectContains(t, res.Body, `id="ai-toolbar"`, `data-ai-configured="false"`, "自動で推敲する", "タイトルを提案", "リード文（抜粋）を作成",
+		expectContains(t, res.Body, `id="ai-toolbar"`, `data-ai-configured="false"`, "AI で直す", "タイトルを提案", "リード文（抜粋）を作成",
 			`id="ai-modal"`, "環境変数に `GEMINI_API_KEY` を設定してください")
 		// 未設定のときは「AI: 未設定」ではなく、控えめな設定リンクを出す。
 		if strings.Contains(res.Body, "AI: 未設定") {
@@ -162,8 +197,8 @@ func TestAINotConfiguredReturnsGuide(t *testing.T) {
 	}
 }
 
-// AI ツールバーは「AI で下書き」「文章を整える ▾」「仕上げ・告知 ▾」の3つにまとめ、各ボタンの data-ai-action と
-// #social-open-button はそのまま残す（desktop_quit_and_editor_ux_spec.md §1.3 (4)）。
+// AI ツールバーは「AI で下書き」「AI で直す」「仕上げ・告知 ▾」の3つにまとめる（browser-ai-editing.md §3.1）。
+// 本文を直す入口は「AI で直す」（data-ai-edit）1つで、事実関係の確認は本文を書き換えないので「仕上げ・告知 ▾」に入る。
 func TestAIToolbarGroupsActions(t *testing.T) {
 	t.Parallel()
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
@@ -179,60 +214,46 @@ func TestAIToolbarGroupsActions(t *testing.T) {
 	toolbar := res.Body[start:]
 	toolbar = toolbar[:strings.Index(toolbar, `src="/static/js/ai.js`)]
 
-	// メニューは2つ。それぞれの中に入る項目を確かめる。
+	// メニューは「仕上げ・告知 ▾」の1つだけ。
 	menus := strings.Split(toolbar, "<details")
-	if len(menus) != 3 {
-		t.Fatalf("toolbar has %d menus, want 2:\n%s", len(menus)-1, toolbar)
+	if len(menus) != 2 {
+		t.Fatalf("toolbar has %d menus, want 1:\n%s", len(menus)-1, toolbar)
 	}
-	head, polish, finish := menus[0], menus[1], menus[2]
+	head, finish := menus[0], menus[1]
 	if i := strings.Index(finish, "</details>"); i >= 0 {
 		finish = finish[:i]
 	}
-	expectContains(t, head, `data-ai-action="draft"`, "AI で下書き")
-	expectContains(t, polish, "data-ai-menu", "文章を整える", `data-ai-partial`,
-		`data-ai-action="proofread"`, `data-ai-action="simplify"`, `data-ai-action="fact-check"`, `data-ai-action="translate"`)
+	expectContains(t, head, `data-ai-action="draft"`, "AI で下書き", `id="ai-edit-open" data-ai-edit`, "AI で直す")
+	if i, j := strings.Index(head, `data-ai-action="draft"`), strings.Index(head, `data-ai-edit`); i > j {
+		t.Error("AI で直す should come right after AI で下書き")
+	}
 	expectContains(t, finish, "data-ai-menu", "仕上げ・告知",
-		`data-ai-action="suggest-titles"`, `data-ai-action="summarize"`,
+		`data-ai-action="suggest-titles"`, `data-ai-action="summarize"`, `data-ai-action="fact-check"`, "事実関係・裏取りを確認",
 		`id="social-open-button" data-social-open data-social-editor data-article-id="`+id+`"`)
-	for _, action := range []string{"draft", "proofread", "simplify", "fact-check", "translate", "suggest-titles", "summarize"} {
+	for _, action := range []string{"draft", "fact-check", "suggest-titles", "summarize"} {
 		if n := strings.Count(toolbar, `data-ai-action="`+action+`"`); n != 1 {
 			t.Errorf("data-ai-action=%q appears %d times, want 1", action, n)
 		}
 	}
+	// 本文を直す操作は「AI で直す」に1本化し、メニュー項目ごとの入口や旧ダイアログは残さない。
+	expectNotContains(t, res.Body, "文章を整える", `data-ai-partial`, `data-ai-action="proofread"`, `data-ai-action="simplify"`,
+		`data-ai-action="translate"`, `id="partial-translate-modal"`, `id="translate-confirm-modal"`,
+		`data-ai-pane="proofread"`, `data-ai-pane="academic-text"`, `id="ai-apply-proofread"`, `id="ai-apply-academic"`)
 	// 過去記事の参照と使う AI はメニューの外（右側）に残す。
 	if !strings.Contains(toolbar[strings.LastIndex(toolbar, "</details>"):], `id="ai-use-rag"`) {
 		t.Error("ai-use-rag must stay outside the menus")
 	}
 
-	// メニューを開閉するスクリプトを読み込み、配信できる。
+	// メニューを開閉し「AI で直す」を開くスクリプトを読み込み、配信できる。
 	if !strings.Contains(res.Body, `<script src="/static/js/ai.js`) {
 		t.Error("ai.js is not loaded")
 	}
 	js := c.get("/static/js/ai.js")
 	expectStatus(t, js, http.StatusOK)
-	// 「選択範囲をAI推敲」は「文章を整える ▾」の先頭の項目から、部分推敲の画面を直接開く（重複ボタンを押し直さない）。
-	expectContains(t, js.Body, "data-ai-menu", "Escape", "data-ai-partial", "partial-translate-modal", "window.sorusOpenPartialTranslate('editor')")
-	expectNotContains(t, js.Body, "partial-translate-open-btn")
+	expectContains(t, js.Body, "data-ai-menu", "Escape", "[data-ai-edit]", "window.sorusAIEdit.open('editor')")
+	expectNotContains(t, js.Body, "data-ai-partial", "partial-translate-modal", "sorusOpenPartialTranslate")
 	// 折り返しでメニューが画面の左右からはみ出さないよう、開いたときに寄せる向きを直す。
 	expectContains(t, js.Body, "function fitPanel(", "getBoundingClientRect()", "fitPanel(panel)")
-	if i, j := strings.Index(polish, `data-ai-partial`), strings.Index(polish, `data-ai-action="proofread"`); i < 0 || i > j {
-		t.Error("the selection polish item should be the first item of the polish menu")
-	}
-	expectNotContains(t, res.Body, `id="partial-translate-open-btn"`)
-
-	// 「文章を整える ▾」の項目は役割が重ならないよう、名前と一言の説明で分ける（ux_security_docs_final_polish_spec.md §1.3）。
-	// 「選択範囲をAI推敲…」と「文章を推敲する」のような、どちらも「推敲」で区別のつかない名前は使わない。
-	expectContains(t, polish,
-		"指示・トーンを指定して直す…", "好みのトーンや自由な指示で書き直し",
-		"自動で推敲する", "誤字脱字・文体・読みやすさをまとめて直す",
-		"平易な表現に書き直す", "事実関係・裏取りを確認", "書き換えず、正しいかどうかだけを確かめる",
-		"翻訳する", "本文を別の言語に翻訳")
-	expectNotContains(t, polish, "選択範囲をAI推敲", "選択範囲をAI翻訳・推敲", "文章を推敲する")
-	for _, item := range []string{"指示・トーンを指定して直す…", "自動で推敲する", "平易な表現に書き直す", "事実関係・裏取りを確認", "翻訳する"} {
-		if n := strings.Count(polish, item); n != 1 {
-			t.Errorf("polish menu item %q appears %d times, want 1", item, n)
-		}
-	}
 
 	// 過去記事の参照・使う AI は #ai-toolbar-side にまとめ、sm 以上では1段目の右端・同じ高さに固定する。
 	side := tagWithID(t, res.Body, "ai-toolbar-side")
@@ -253,27 +274,26 @@ func TestAIToolbarGroupsActions(t *testing.T) {
 	c.get("/admin/set-lang?lang=en&return=/admin")
 	en := c.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, en, http.StatusOK)
-	expectContains(t, en.Body, "AI draft", "Polish text", "Finish &amp; share", "Suggest titles", "Create social posts",
-		"Revise with your own instructions…", "Proofread automatically", "Rewrite in plain words", "Check facts and sources")
+	expectContains(t, en.Body, "AI draft", "Fix with AI", "Finish &amp; share", "Suggest titles", "Create social posts", "Check facts and sources")
 }
 
-func TestAIProofread(t *testing.T) {
+func TestAIEditProofread(t *testing.T) {
 	t.Parallel()
 	fake := &fakeAI{}
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
 
-	res, out := c.postAI("proofread", "誤時脱字<b>\r\nを直す")
+	res, out := c.postEdit(url.Values{"text": {"誤時脱字<b>\r\nを直す"}, "intent": {"proofread"}})
 	expectStatus(t, res, http.StatusOK)
-	if !out.Configured || out.Provider != "Fake (test-model)" || !out.Changed {
+	if !out.Configured || out.Provider != "Fake (test-model)" || !out.Changed || out.LangChanged {
 		t.Fatalf("response = %+v", out)
 	}
 	// CRLF は LF に揃えてから AI に渡す。
 	if got := fake.texts[0]; got != "誤時脱字<b>\nを直す" {
 		t.Errorf("text sent to provider = %q", got)
 	}
-	if out.ImprovedText != "誤字脱字<b>\nを直す" || len(out.Diffs) == 0 {
-		t.Errorf("improved = %q diffs = %+v", out.ImprovedText, out.Diffs)
+	if out.Text != "誤字脱字<b>\nを直す" {
+		t.Errorf("text = %q", out.Text)
 	}
 	// 差分の HTML は本文をエスケープし、追加・削除だけをタグで囲む。
 	want := `誤<del class="diff-del">時</del><ins class="diff-add">字</ins>脱字&lt;b&gt;` + "\n" + `を直す`
@@ -282,7 +302,7 @@ func TestAIProofread(t *testing.T) {
 	}
 
 	// 変更が無ければ changed は false。
-	_, out = c.postAI("proofread", "直すところの無い文章。")
+	_, out = c.postEdit(url.Values{"text": {"直すところの無い文章。"}, "intent": {"proofread"}})
 	if out.Changed {
 		t.Errorf("unchanged text reported as changed: %+v", out)
 	}
@@ -321,7 +341,7 @@ func TestAIInputValidation(t *testing.T) {
 	env := newTestEnvWith(t, Config{AI: fake}, nil)
 	c := env.loggedIn(studentA)
 
-	res, out := c.postAI("proofread", "  \n ")
+	res, out := c.postEdit(url.Values{"text": {"  \n "}, "intent": {"proofread"}})
 	expectStatus(t, res, http.StatusBadRequest)
 	if !strings.Contains(out.Message, "本文を入力") {
 		t.Errorf("message = %q", out.Message)
@@ -356,7 +376,7 @@ func TestAIProviderErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			env := newTestEnvWith(t, Config{AI: &fakeAI{err: tt.err}}, nil)
 			c := env.loggedIn(studentA)
-			res, out := c.postAI("proofread", "本文")
+			res, out := c.postEdit(url.Values{"text": {"本文"}, "intent": {"proofread"}})
 			expectStatus(t, res, tt.code)
 			if !strings.Contains(out.Message, tt.msg) {
 				t.Errorf("message = %q, want %q", out.Message, tt.msg)
@@ -391,9 +411,9 @@ func TestAIGeminiEndToEnd(t *testing.T) {
 	env := newTestEnvWith(t, Config{AI: p}, nil)
 	c := env.loggedIn(studentA)
 
-	res, out := c.postAI("proofread", "新入生歓迎会が開かれまた。")
+	res, out := c.postEdit(url.Values{"text": {"新入生歓迎会が開かれまた。"}, "intent": {"proofread"}})
 	expectStatus(t, res, http.StatusOK)
-	if out.ImprovedText != "新入生歓迎会が開かれました。" || !strings.Contains(out.DiffHTML, `<ins class="diff-add">し</ins>`) {
+	if out.Text != "新入生歓迎会が開かれました。" || !strings.Contains(out.DiffHTML, `<ins class="diff-add">し</ins>`) {
 		t.Errorf("response = %+v", out)
 	}
 	if !strings.Contains(out.Provider, "Gemini") {

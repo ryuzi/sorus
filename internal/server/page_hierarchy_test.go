@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -311,7 +312,7 @@ func TestPageHierarchyDraftPreview(t *testing.T) {
 	t.Parallel()
 	env := newDocNavPagesEnv(t)
 	h := seedHierarchy(t, env)
-	res := env.loggedIn(chief).get("/admin/articles/" + h.draft + "/preview")
+	res := previewForm(t, env.loggedIn(chief), url.Values{"article_id": {h.draft}})
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, docSidebar(res.Body), `<p class="doc-sidebar-title"><a href="/guide">ガイド</a></p>`,
 		`<a href="/guide-draft" aria-current="page">準備中の子ページ</a>`)

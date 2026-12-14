@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 )
 
 // 記事一覧の表で、タイトル以外の列（作成者・ステータス・更新日時・総PV・操作）は折り返さず、タイトルの列だけを
@@ -119,89 +118,4 @@ func TestImportWordingIsGeneric(t *testing.T) {
 	body = c.get("/admin/articles").Body
 	expectContains(t, body, ">Import from another service</a>")
 	expectNotContainsAny(t, "article list (en)", body, "Import from WordPress")
-}
-
-// 下書き・校閲待ち・予約中の記事も、適用中の公開テーマで公開ページと同じに描画して確かめられる。
-func TestArticleThemePreviewRendersUnpublishedArticlesWithCurrentTheme(t *testing.T) {
-	t.Setenv("THEMES_DIR", t.TempDir())
-	env := newTestEnvWith(t, Config{CountStaffViews: true}, nil)
-	if _, err := env.db.Exec(`INSERT INTO settings (key, value) VALUES ('theme', 'magazine'), ('analytics_tag', '<script id="site-analytics"></script>')
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
-		t.Fatal(err)
-	}
-	writer := env.loggedIn(studentA)
-	draft := writer.createArticle("下書きの記事", "## はじめに\n\n本文の段落です。\n\n$$E = mc^2$$")
-
-	res := writer.get("/admin/articles/" + draft + "/preview")
-	expectStatus(t, res, http.StatusOK)
-	for header, want := range map[string]string{"Cache-Control": "no-store", "X-Robots-Tag": "noindex"} {
-		if got := res.Header.Get(header); got != want {
-			t.Errorf("%s = %q, want %q", header, got, want)
-		}
-	}
-	expectContains(t, res.Body, `data-theme="magazine"`, `/static/themes/magazine/theme.css?v=`, `<meta name="robots" content="noindex">`,
-		"<title>下書きの記事 | ", "本文の段落です。", "はじめに")
-	expectNotContainsAny(t, "draft preview", res.Body, `/static/themes/modern/`, `id="site-analytics"`, windowScriptMarker,
-		`class="theme-preview-bar"`)
-
-	// ほかの人の下書き・校閲待ち・予約中・公開中の記事も、ライター・編集者・管理者なら開ける。
-	other := env.loggedIn(studentB).createArticle("鈴木さんの記事", "本文")
-	for _, st := range []struct{ status, publishedAt string }{
-		{"draft", ""}, {"review", ""},
-		{"published", time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)},
-		{"published", time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)},
-	} {
-		var pub any
-		if st.publishedAt != "" {
-			pub = st.publishedAt
-		}
-		if _, err := env.db.Exec(`UPDATE articles SET status = ?, published_at = ? WHERE id = ?`, st.status, pub, other); err != nil {
-			t.Fatal(err)
-		}
-		for _, u := range []testUser{studentA, chief, admin} {
-			res := env.loggedIn(u).get("/admin/articles/" + other + "/preview")
-			expectStatus(t, res, http.StatusOK)
-			expectContains(t, res.Body, "鈴木さんの記事", `data-theme="magazine"`)
-		}
-	}
-	// プレビューは閲覧数に数えない（スタッフの閲覧も数える設定でも）。
-	env.flushAnalytics()
-	if n := env.countRows(`SELECT COALESCE(SUM(views), 0) FROM article_views_daily`); n != 0 {
-		t.Errorf("previews counted %d views, want 0", n)
-	}
-
-	t.Run("pages use the page template", func(t *testing.T) {
-		res := writer.postForm("/admin/articles/new", url.Values{"title": {"アクセス"}, "kind": {"page"}, "category_id": {"1"},
-			"content_markdown": {"地図の説明"}, "action": {"draft"}})
-		m := editPathPattern.FindStringSubmatch(expectRedirect(t, res, "/admin/articles/"))
-		if m == nil {
-			t.Fatal("no page id")
-		}
-		page := writer.get("/admin/articles/" + m[1] + "/preview")
-		expectStatus(t, page, http.StatusOK)
-		expectContains(t, page.Body, "地図の説明", `data-theme="magazine"`)
-	})
-
-	t.Run("trashed and unknown articles are not found", func(t *testing.T) {
-		expectStatus(t, writer.postForm("/admin/articles/"+draft+"/delete", nil), http.StatusSeeOther)
-		expectStatus(t, writer.get("/admin/articles/"+draft+"/preview"), http.StatusNotFound)
-		expectStatus(t, writer.get("/admin/articles/no-such-id/preview"), http.StatusNotFound)
-	})
-
-	t.Run("requires login", func(t *testing.T) {
-		expectRedirect(t, env.newClient().get("/admin/articles/"+other+"/preview"), "/admin/login")
-	})
-}
-
-// デスクトップモードでも、下書きのプレビューには開いている画面として数える接続のスクリプトを入れない。
-func TestArticleThemePreviewOmitsDesktopWindowScript(t *testing.T) {
-	t.Setenv("THEMES_DIR", t.TempDir())
-	env, _ := newDesktopEnv(t)
-	c := env.completeSetup()
-	id := c.createArticle("デスクトップの下書き", "本文")
-	expectContains(t, c.get("/admin/articles").Body, windowScriptMarker)
-	res := c.get("/admin/articles/" + id + "/preview")
-	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "デスクトップの下書き")
-	expectNotContainsAny(t, "desktop draft preview", res.Body, windowScriptMarker)
 }

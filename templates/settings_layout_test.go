@@ -707,7 +707,7 @@ func TestNoDeadHooks(t *testing.T) {
 	expectNone(t, "remote_sync.js", readTemplate(t, "..", "static", "js", "remote_sync.js"), "scheduleNote", "schedule-note", "schedule.note")
 }
 
-// 記事の編集画面は、保存（副）と主ボタンの2つに絞る。インラインの <script> を持たず、通信は sorus.postJSON、文言は window.sorusT で引く。
+// 記事の編集画面は、保存（副）と主ボタンの2つに絞る。インラインの <script> を持たず、文言は window.sorusT で引く。
 func TestArticleEditUsesExternalScripts(t *testing.T) {
 	edit := readTemplate(t, "admin", "article_edit.html")
 	expectNone(t, "article_edit.html", edit, "<script>", "XMLHttpRequest", "fetch(", "⟦T⟧", `{{$.T "btn_save_draft"}}`, `id="keep-schedule-button"`,
@@ -721,9 +721,13 @@ func TestArticleEditUsesExternalScripts(t *testing.T) {
 		t.Errorf("article_edit.html has %d save buttons, want 2 (published without publish rights, and the other states)", n)
 	}
 
+	// 全文 AI 翻訳は、ほかの AI 操作と同じ要求（editor.js の window.sorusAI.request: 使う AI・過去記事の参照が付く）で送り、
+	// 確認は「AI で直す」の確認画面、本文への書き込みは window.sorusEditor.replaceRange で行う。
 	translate := readTemplate(t, "..", "static", "js", "editor_translate.js")
-	expectAll(t, "editor_translate.js", translate, "sorus.postJSON('/admin/articles/translate'", "window.sorusT", "signal: abort.signal")
-	expectNone(t, "editor_translate.js", translate, "fetch(", "XMLHttpRequest")
+	expectAll(t, "editor_translate.js", translate, "AI.request('/admin/articles/translate'", "window.sorusT",
+		"window.sorusAIEdit.openFields(", "window.sorusEditor.replaceRange(")
+	expectNone(t, "editor_translate.js", translate, "fetch(", "XMLHttpRequest", "insertOrReplaceInTextarea", "sorusOpenPartialTranslate",
+		"partial-translate-modal", "translate-confirm-modal", "setRangeText")
 	common := readTemplate(t, "..", "static", "js", "sorus_common.js")
 	expectAll(t, "sorus_common.js", common, "isPlainObject(body)", "'Content-Type'", "signal: opts && opts.signal")
 }

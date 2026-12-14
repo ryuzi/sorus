@@ -1,6 +1,7 @@
-// 記事の編集画面（templates/admin/article_edit.html）の AI 翻訳・部分翻訳・変更案の反映。
-// 通信は sorus.postJSON、文言は window.sorusT（partials/js_i18n.html）で引く。
-// 本文の入力・保存・プレビューは editor.js、端末の下書きは offline_draft.js が受け持つ。
+// 記事の編集画面（templates/admin/article_edit.html）の全文 AI 翻訳と、AI アプリ（MCP）からの変更案の反映。
+// 全文 AI 翻訳の要求は editor.js の window.sorusAI、確認（変更前と変更後・やり直し）は ai_edit.js の「AI で直す」と同じ確認画面
+// （window.sorusAIEdit.openFields）を使う。本文への書き込みは window.sorusEditor.replaceRange（Ctrl+Z で戻せる）。
+// 文言は window.sorusT（partials/js_i18n.html）で引く。本文の入力・保存・プレビューは editor.js、端末の下書きは offline_draft.js。
 (function () {
   'use strict';
   var T = window.sorusT || function (key) { return key; };
@@ -32,30 +33,11 @@
   // 編集欄の読み込み時の値。AI翻訳で置き換える前の確認で、保存していない変更があるかを示すために使う。
   var loadedValues = { title: fieldValue('title'), excerpt: fieldValue('excerpt'), content: fieldValue('content_markdown') };
 
-  function insertOrReplaceInTextarea(textarea, start, end, text) {
-    textarea.focus();
-    textarea.setSelectionRange(start, end);
-    var ok = false;
-    try {
-      ok = document.execCommand('insertText', false, text);
-    } catch (e) {
-      ok = false;
-    }
-    if (!ok) {
-      if (typeof textarea.setRangeText === 'function') {
-        textarea.setRangeText(text, start, end, 'end');
-      } else {
-        textarea.value = textarea.value.substring(0, start) + text + textarea.value.substring(end);
-      }
-    }
-    textarea.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
   function setField(id, value) {
     var el = document.getElementById(id);
     if (!el) return;
-    if (el.tagName === 'TEXTAREA') {
-      insertOrReplaceInTextarea(el, 0, el.value.length, value);
+    if (el.id === 'content_markdown') {
+      window.sorusEditor.replaceRange(0, el.value.length, value, false);
       return;
     }
     el.value = value;
@@ -80,90 +62,89 @@
     else dialog.removeAttribute('open');
   }
 
-  // --- 全文のAI翻訳（原文がある英語版） ---
-  function applyTranslation(data) {
-    var contentInput = document.getElementById('content_markdown');
-    if (data.title) setField('title', data.title);
-    if (data.excerpt !== undefined) setField('excerpt', data.excerpt);
-    if (contentInput && data.markdown) insertOrReplaceInTextarea(contentInput, 0, contentInput.value.length, data.markdown);
+  // --- 全文の AI 翻訳（原文がある翻訳版） ---
+  // applyTranslation は翻訳（欄ごとの値 { title, excerpt, body }）を編集欄に入れる。
+  // Ctrl+Z で戻せるのは本文だけ（タイトル・抜粋は通常の入力欄のため）なので、通知でもそう伝える。
+  function applyTranslation(values) {
+    setField('title', values.title || '');
+    setField('excerpt', values.excerpt || '');
+    setField('content_markdown', values.body || '');
     clearAppliedProposal();
-    showNotification(T('article_edit_ai_translation_applied_check_and_correct'), false);
+    showNotification(T('js_ai_translate_applied'), false);
   }
 
-  // すでにタイトル・本文が入っている編集欄を置き換える前に、誰が保存した何がどう変わるかを見せて確かめる。
-  var translateConfirm = document.getElementById('translate-confirm-modal');
-  var pendingTranslation = null;
-  function closeTranslateConfirm() {
-    pendingTranslation = null;
-    if (translateConfirm && translateConfirm.open) translateConfirm.close();
+  // editorSnapshot は全文翻訳を頼んだときの3欄。応答を待つ間に書いた内容を、翻訳で黙って上書きしないために比べる。
+  function editorSnapshot() {
+    return { title: fieldValue('title'), excerpt: fieldValue('excerpt'), content: fieldValue('content_markdown') };
   }
-  function confirmTranslation(data) {
-    if (!translateConfirm) {
-      window.sorusConfirm({ message: T('article_edit_replace_the_title_and_body_in') })
-        .then(function (ok) { if (ok) applyTranslation(data); });
-      return;
-    }
-    pendingTranslation = data;
+  function sameAsSnapshot(snap) {
+    var now = editorSnapshot();
+    return now.title === snap.title && now.excerpt === snap.excerpt && now.content === snap.content;
+  }
+
+  // replaceNotices は、すでに入っている編集欄を置き換える前に、誰がいつ保存した内容か・保存していない変更があるかを示す文。
+  function replaceNotices() {
     var savedBy = articleForm.dataset.savedBy;
     var who = (articleForm.dataset.savedByKnown === 'true' && savedBy)
       ? fillText(T('article_edit_content_saved_by'), { name: savedBy })
       : T('article_edit_saved_by_unknown');
     var savedAt = articleForm.dataset.savedAt || '';
-    document.getElementById('translate-confirm-saved').textContent = savedAt
+    var notices = [savedAt
       ? fillText(T('article_edit_editor_content_to_be_replaced_saved'), { who: who, time: savedAt })
-      : fillText(T('article_edit_editor_content_to_be_replaced_unsaved'), { who: who });
+      : fillText(T('article_edit_editor_content_to_be_replaced_unsaved'), { who: who })];
     var dirty = fieldValue('title') !== loadedValues.title || fieldValue('excerpt') !== loadedValues.excerpt ||
       fieldValue('content_markdown') !== loadedValues.content;
-    document.getElementById('translate-confirm-unsaved').hidden = !dirty;
-    // 差分の HTML はサーバーが ai.RenderDiffHTML でエスケープ済み（<ins>/<del> だけを含む）。
-    document.getElementById('translate-confirm-title-diff').innerHTML = data.diff.title_html || '';
-    document.getElementById('translate-confirm-excerpt-diff').innerHTML = data.diff.excerpt_html || '';
-    document.getElementById('translate-confirm-body-diff').innerHTML = data.diff.body_html || '';
-    translateConfirm.showModal();
-  }
-  if (translateConfirm) {
-    translateConfirm.querySelectorAll('[data-translate-confirm-cancel]').forEach(function (b) {
-      b.addEventListener('click', function () {
-        closeTranslateConfirm();
-        showNotification(T('article_edit_ai_translation_replacement_canceled_the_editor'), false);
-      });
-    });
-    translateConfirm.addEventListener('cancel', function () { pendingTranslation = null; });
-    document.getElementById('translate-confirm-apply').addEventListener('click', function () {
-      var data = pendingTranslation;
-      closeTranslateConfirm();
-      if (data) applyTranslation(data);
-    });
+    if (dirty) notices.push(T('article_edit_the_editor_contains_unsaved_changes_replacing'));
+    return notices;
   }
 
   function doTranslate(btn) {
     var sourceId = sourceIdInput ? sourceIdInput.value : '';
-    if (!sourceId) return;
+    if (!sourceId || !window.sorusAI || !window.sorusAIEdit) return;
+    var AI = window.sorusAI;
+    // 全文翻訳は設定の「翻訳に使う AI」を使うことがあるので、メインの AI の設定状態では止めない。
+    // 使う AI が未設定なら、サーバーがその AI の設定の案内（configured:false）を返す。
     var originalText = btn.textContent;
     btn.disabled = true;
     btn.textContent = T('article_edit_translating');
-    var title = fieldValue('title');
-    var content = fieldValue('content_markdown');
-    var hasContent = title.trim() !== '' || content.trim() !== '';
+    var snap = editorSnapshot();
+    var title = snap.title, excerpt = snap.excerpt, content = snap.content;
+    var hasContent = title.trim() !== '' || excerpt.trim() !== '' || content.trim() !== '';
 
-    sorus.postJSON('/admin/articles/translate', {
-      source_article_id: sourceId,
-      target_lang: 'en',
-      current_title: title,
-      current_excerpt: fieldValue('excerpt'),
-      current_markdown: content
-    }).then(function (res) {
-      if (!res.ok || !res.data.ok) throw new Error(res.data.error || T('article_edit_translation_failed'));
-      var data = res.data;
-      if (!data.diff || typeof data.diff.changed !== 'boolean') {
-        // 差分が無い応答は成功扱いせず、置き換えを中止して通常のエラーとして通知する。
+    var body = new URLSearchParams();
+    body.set('source_article_id', sourceId);
+    body.set('target_lang', fieldValue('article-lang') || 'en');
+    body.set('current_title', title);
+    body.set('current_excerpt', excerpt);
+    body.set('current_markdown', content);
+    AI.request('/admin/articles/translate', body).then(function (json) {
+      if (!json.configured) {
+        AI.notConfigured(json.guide);
+        return;
+      }
+      var fields = json.fields;
+      if (!Array.isArray(fields)) {
+        // 欄ごとの変更が無い応答は成功扱いせず、置き換えを中止して通常のエラーとして通知する。
         showNotification(T('translate_diff_unreadable'), true);
-      } else if (!hasContent) {
-        applyTranslation(data);
-      } else if (!data.diff.changed) {
+        return;
+      }
+      if (!sameAsSnapshot(snap)) {
+        // 応答を待つ間に編集欄が変わった。差分は頼んだときの内容と比べたものなので、見せも反映もしない。
+        showNotification(T('js_ai_translate_changed'), true);
+        return;
+      }
+      var values = {};
+      fields.forEach(function (f) { values[f.field] = f.after; });
+      if (!hasContent) {
+        // 失うものが無いので、確かめずに入れる。
+        applyTranslation(values);
+      } else if (!fields.some(function (f) { return f.changed; })) {
         showNotification(T('article_edit_the_ai_translation_is_the_same'), false);
       } else {
-        confirmTranslation(data);
+        window.sorusAIEdit.openFields({
+          fields: fields, provider: json.provider, rag_used: json.rag_used, snapshot: snap,
+          notices: replaceNotices(), onApply: applyTranslation
+        });
       }
     }).catch(function (err) {
       showNotification(err.message || T('article_edit_an_error_occurred_while_translating'), true);
@@ -218,150 +199,4 @@
     });
     if (location.hash === '#article-proposal') openDialog(proposalModal);
   }
-
-  // --- 部分翻訳・推敲 ---
-  // 本文側は AI ツールバーの「文章を整える ▾」（翻訳モードでは先頭のボタン）、原文側は「選択文を翻訳して挿入」から開く。
-  var partialModal = document.getElementById('partial-translate-modal');
-  if (!partialModal) return;
-  var partialInput = document.getElementById('partial-translate-input');
-  var partialInstruction = document.getElementById('partial-translate-instruction');
-  var partialStatus = document.getElementById('partial-translate-status');
-  var partialSubmit = document.getElementById('partial-translate-submit');
-  var editorTextarea = document.getElementById('content_markdown');
-  var articleLangInput = document.getElementById('article-lang');
-
-  var originPane = 'editor';
-  var selStart = 0;
-  var selEnd = 0;
-  var activeAbort = null;
-
-  function abortPending() {
-    if (activeAbort) {
-      activeAbort.abort();
-      activeAbort = null;
-    }
-  }
-
-  function showPartialStatus(text) {
-    partialStatus.textContent = text;
-    partialStatus.classList.remove('hidden');
-  }
-
-  function openPartialModal(origin) {
-    abortPending();
-    originPane = origin;
-    partialStatus.classList.add('hidden');
-    partialStatus.textContent = '';
-    partialInstruction.value = '';
-
-    var selectedText = '';
-    if (origin === 'editor' && editorTextarea) {
-      selStart = editorTextarea.selectionStart || 0;
-      selEnd = editorTextarea.selectionEnd || 0;
-      if (selStart !== selEnd) selectedText = editorTextarea.value.substring(selStart, selEnd);
-    } else if (origin === 'source') {
-      var sel = window.getSelection();
-      if (sel) selectedText = sel.toString();
-      if (editorTextarea) {
-        // カーソルが先頭のまま触っていない編集欄には、末尾に足す。
-        var start = editorTextarea.selectionStart;
-        var end = editorTextarea.selectionEnd;
-        var len = editorTextarea.value.length;
-        if (start === 0 && end === 0 && len > 0) {
-          selStart = selEnd = len;
-        } else {
-          selStart = typeof start === 'number' ? start : len;
-          selEnd = typeof end === 'number' ? end : len;
-        }
-      }
-    }
-
-    partialInput.value = selectedText;
-    var defaultRadio = partialModal.querySelector('input[name="partial-style"][value="natural"]');
-    if (defaultRadio) defaultRadio.checked = true;
-    openDialog(partialModal);
-  }
-
-  function closePartialModal() {
-    abortPending();
-    closeDialog(partialModal);
-  }
-
-  // AI ツールバーの「選択範囲を AI 推敲（翻訳・推敲）」（data-ai-partial）から static/js/ai.js が呼ぶ。
-  window.sorusOpenPartialTranslate = function (origin) {
-    openPartialModal(origin === 'source' ? 'source' : 'editor');
-  };
-  var sourcePartialBtn = document.getElementById('source-partial-translate-btn');
-  if (sourcePartialBtn) sourcePartialBtn.addEventListener('click', function () { openPartialModal('source'); });
-  ['partial-translate-close-x', 'partial-translate-cancel'].forEach(function (id) {
-    var btn = document.getElementById(id);
-    if (btn) btn.addEventListener('click', closePartialModal);
-  });
-  partialModal.addEventListener('cancel', abortPending);
-
-  // 原文側から挿入するときは、末尾なら空行を1つはさんで足す。
-  function insertionFor(translated) {
-    var start = selStart;
-    var end = selEnd;
-    var text = translated;
-    if (originPane === 'source') {
-      var value = editorTextarea.value;
-      if (start === 0 && end === 0 && value.length > 0) start = end = value.length;
-      if (start === value.length && value.length > 0 && !value.endsWith('\n\n')) {
-        text = (value.endsWith('\n') ? '\n' : '\n\n') + text;
-      }
-    }
-    return { start: start, end: end, text: text };
-  }
-
-  partialSubmit.addEventListener('click', function () {
-    var text = partialInput.value.trim();
-    if (!text) {
-      showPartialStatus(T('article_edit_enter_or_select_the_target_text'));
-      return;
-    }
-    var styleInput = partialModal.querySelector('input[name="partial-style"]:checked');
-    var beforeContext = '';
-    var afterContext = '';
-    if (editorTextarea && originPane === 'editor') {
-      beforeContext = editorTextarea.value.substring(Math.max(0, selStart - 200), selStart);
-      afterContext = editorTextarea.value.substring(selEnd, Math.min(editorTextarea.value.length, selEnd + 200));
-    }
-
-    var originalLabel = partialSubmit.textContent;
-    partialSubmit.disabled = true;
-    partialSubmit.textContent = T('article_edit_ai_translating_polishing');
-    partialStatus.classList.add('hidden');
-
-    abortPending();
-    var abort = activeAbort = new AbortController();
-
-    sorus.postJSON('/admin/articles/translate', {
-      text: text,
-      target_lang: (articleLangInput && articleLangInput.value) || 'en',
-      source_lang: originPane === 'source' ? 'ja' : '',
-      style: styleInput ? styleInput.value : 'natural',
-      instruction: partialInstruction.value.trim(),
-      source_article_id: sourceIdInput ? sourceIdInput.value : '',
-      before_context: beforeContext,
-      after_context: afterContext
-    }, { signal: abort.signal }).then(function (res) {
-      if (!res.ok || !res.data.ok) throw new Error(res.data.error || T('article_edit_processing_failed'));
-      if (editorTextarea) {
-        var at = insertionFor(res.data.translated_text || '');
-        insertOrReplaceInTextarea(editorTextarea, at.start, at.end, at.text);
-      }
-      closePartialModal();
-      showNotification(res.data.warning
-        ? fillText(T('article_edit_ai_translation_polishing_of_the_selection_warning'), { warning: res.data.warning })
-        : T('article_edit_ai_translation_polishing_of_the_selection'), false);
-    }).catch(function (err) {
-      if (err.name === 'AbortError') return;
-      showPartialStatus(err.message || T('article_edit_a_network_error_occurred'));
-    }).then(function () {
-      activeAbort = null;
-      partialSubmit.disabled = false;
-      partialSubmit.textContent = originalLabel;
-    });
-  });
 })();

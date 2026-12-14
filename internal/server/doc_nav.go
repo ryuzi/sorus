@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	"sorus/internal/article"
 )
@@ -116,6 +118,62 @@ type pageNavNode struct {
 	Lang               string `db:"lang"`
 	TranslationGroupID string `db:"translation_group_id"`
 	ParentID           string `db:"parent_id"`
+	// SortOrder・CreatedAt は article.PageOrder と同じ順に並べ直すための値（sortPageNavNodes）。
+	SortOrder int       `db:"sort_order"`
+	CreatedAt time.Time `db:"created_at"`
+}
+
+// pageNavNodeOf は表示中のページ a を階層ナビゲーションの1件にする。a が正本で、未保存の内容のプレビュー
+// （renderArticlePreview）でもタイトル・スラッグ・親・並び順がそのまま並びに入る。
+func pageNavNodeOf(a publicArticle) pageNavNode {
+	lang := a.Lang
+	if lang != "en" {
+		lang = "ja"
+	}
+	group := a.TranslationGroupID
+	if group == "" {
+		group = a.ID
+	}
+	return pageNavNode{ID: a.ID, Title: a.Title, Slug: a.Slug, Lang: lang, TranslationGroupID: group, ParentID: a.ParentID,
+		SortOrder: a.SortOrder, CreatedAt: a.CreatedAt}
+}
+
+// sortPageNavNodes は pages を article.PageOrder と同じ順（並び順・タイトル・作成日時・ID）に並べる。
+func sortPageNavNodes(pages []pageNavNode) {
+	sort.SliceStable(pages, func(i, j int) bool {
+		a, b := pages[i], pages[j]
+		if a.SortOrder != b.SortOrder {
+			return a.SortOrder < b.SortOrder
+		}
+		if a.Title != b.Title {
+			return a.Title < b.Title
+		}
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			return a.CreatedAt.Before(b.CreatedAt)
+		}
+		return a.ID < b.ID
+	})
+}
+
+// visiblePageNavNodes は言語 lang の読者に見える固定ページに、表示中のページ cur（引数が正本。DB の同じ ID の行は
+// 使わない）を足し、article.PageOrder の順で返す。cur が読者に見えない（下書き・未保存のプレビュー）ときも一覧に入れる。
+func (s *Server) visiblePageNavNodes(ctx context.Context, lang string, cur publicArticle) ([]pageNavNode, error) {
+	var pages []pageNavNode
+	err := s.db.SelectContext(ctx, &pages, `SELECT a.id, a.title, a.slug,
+			COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
+			COALESCE(NULLIF(a.translation_group_id, ''), a.id) AS translation_group_id,
+			COALESCE(a.parent_id, '') AS parent_id, a.sort_order, a.created_at
+		FROM articles a
+		WHERE a.kind = ? AND `+pageNavLangCondition(lang)+` AND `+publishedCondition+` AND a.id <> ?`,
+		article.KindPage, article.StatusPublished, s.nowFor(ctx), cur.ID)
+	if err != nil {
+		return nil, err
+	}
+	if cur.Kind == article.KindPage {
+		pages = append(pages, pageNavNodeOf(cur))
+	}
+	sortPageNavNodes(pages)
+	return pages, nil
 }
 
 // pageHierarchy は固定ページの階層から作った表示の部品。Nav はサイドバーとページ送り、Ancestors はパンくずリストに
@@ -249,14 +307,7 @@ func (s *Server) pageHierarchyFor(ctx context.Context, cur publicArticle, st Sit
 			return pageHierarchy{}, nil
 		}
 	}
-	var pages []pageNavNode
-	err := s.db.SelectContext(ctx, &pages, `SELECT a.id, a.title, a.slug,
-			COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
-			COALESCE(NULLIF(a.translation_group_id, ''), a.id) AS translation_group_id,
-			COALESCE(a.parent_id, '') AS parent_id
-		FROM articles a
-		WHERE a.kind = ? AND `+langCond+` AND (`+publishedCondition+` OR a.id = ?)
-		ORDER BY `+article.PageOrder, article.KindPage, article.StatusPublished, now, cur.ID)
+	pages, err := s.visiblePageNavNodes(ctx, lang, cur)
 	if err != nil {
 		return pageHierarchy{}, fmt.Errorf("server: page hierarchy: pages: %w", err)
 	}
@@ -338,7 +389,8 @@ func buildFullDocsHierarchyNav(pages []pageNavNode, frontID, curID, title, title
 			}
 			visited[p.ID] = true
 			sub, subActive := walk(children[p.ID], depth+1)
-			cur := curID != "" && p.ID == curID
+			// 未保存の新しいページのプレビューでは表示中のページの ID が空（ほかのページの ID は空にならない）。
+			cur := p.ID == curID
 			open := len(sub) > 0 && (cur || subActive)
 			if cur || subActive {
 				anyActive = true
@@ -370,12 +422,13 @@ func buildFullDocsHierarchyNav(pages []pageNavNode, frontID, curID, title, title
 // 表示言語 lang の公開済み固定ページだけを article.PageOrder（sort_order / id）順で取得し、front 自身を除いてツリー化する。
 // ほかの公開固定ページが存在しない場合は nil を返す。
 func (s *Server) frontPageHierarchyNav(ctx context.Context, front publicArticle, lang string, st SiteStructure) (*docNav, error) {
-	return s.fullDocsHierarchyNavWithFront(ctx, front, true, front.ID, lang, st)
+	return s.fullDocsHierarchyNavWithFront(ctx, front, true, front, lang, st)
 }
 
 // fullDocsHierarchyNav は layout.front_sidebar が有効なテーマで、トップページと配下の固定ページの両方に共通の
-// 全体階層目次サイドバーを作る。curID は現在表示中のページの ID（トップなら front.ID、配下ページなら a.ID）。
-func (s *Server) fullDocsHierarchyNav(ctx context.Context, curID, lang string, st SiteStructure) (*docNav, error) {
+// 全体階層目次サイドバーを作る。cur は表示中の固定ページで、タイトル・親・並び順は DB ではなく cur を正本にする
+// （未保存の内容のプレビューでも並びに反映する）。
+func (s *Server) fullDocsHierarchyNav(ctx context.Context, cur publicArticle, lang string, st SiteStructure) (*docNav, error) {
 	front, hasFront, err := s.frontPage(st)
 	if err != nil {
 		return nil, err
@@ -398,20 +451,14 @@ func (s *Server) fullDocsHierarchyNav(ctx context.Context, curID, lang string, s
 		front = publicArticle{}
 		hasFront = false
 	}
-	return s.fullDocsHierarchyNavWithFront(ctx, front, hasFront, curID, lang, st)
+	return s.fullDocsHierarchyNavWithFront(ctx, front, hasFront, cur, lang, st)
 }
 
-func (s *Server) fullDocsHierarchyNavWithFront(ctx context.Context, front publicArticle, hasFront bool, curID, lang string, st SiteStructure) (*docNav, error) {
-	now := s.nowFor(ctx)
-	langCond := pageNavLangCondition(lang)
-	var pages []pageNavNode
-	err := s.db.SelectContext(ctx, &pages, `SELECT a.id, a.title, a.slug,
-			COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
-			COALESCE(NULLIF(a.translation_group_id, ''), a.id) AS translation_group_id,
-			COALESCE(a.parent_id, '') AS parent_id
-		FROM articles a
-		WHERE a.kind = ? AND `+langCond+` AND (`+publishedCondition+` OR a.id = ?)
-		ORDER BY `+article.PageOrder, article.KindPage, article.StatusPublished, now, curID)
+// fullDocsHierarchyNavWithFront は全体階層目次サイドバーを、トップのページ front（hasFront が false なら無し）と
+// 表示中のページ cur から作る。
+func (s *Server) fullDocsHierarchyNavWithFront(ctx context.Context, front publicArticle, hasFront bool, cur publicArticle, lang string, st SiteStructure) (*docNav, error) {
+	curID := cur.ID
+	pages, err := s.visiblePageNavNodes(ctx, lang, cur)
 	if err != nil {
 		return nil, fmt.Errorf("server: front page hierarchy: pages: %w", err)
 	}

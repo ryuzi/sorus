@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -177,7 +178,7 @@ func TestTranslateIntentOptions(t *testing.T) {
 	if !strings.Contains(sys, "warm, friendly") {
 		t.Errorf("system prompt missing friendly style: %q", sys)
 	}
-	if !strings.Contains(sys, "<user_instruction>\n朝の空気感を意識して翻訳してください\n</user_instruction>") {
+	if !strings.Contains(sys, "<user_instruction>\n\"朝の空気感を意識して翻訳してください\"\n</user_instruction>") {
 		t.Errorf("system prompt missing user instruction tags: %q", sys)
 	}
 	if !strings.Contains(sys, "構文保護トークン") {
@@ -226,7 +227,10 @@ func TestTranslateInstructionSanitization(t *testing.T) {
 	if userInstStart == -1 || userInstEnd == -1 {
 		t.Fatalf("could not find user_instruction tags: %q", sys)
 	}
-	content := sys[userInstStart+len("<user_instruction>\n") : userInstEnd]
+	var content string
+	if err := json.Unmarshal([]byte(sys[userInstStart+len("<user_instruction>\n"):userInstEnd]), &content); err != nil {
+		t.Fatalf("user_instruction is not a JSON string: %v", err)
+	}
 	if len([]rune(content)) > 300 {
 		t.Errorf("user_instruction length is %d runes, want <= 300", len([]rune(content)))
 	}

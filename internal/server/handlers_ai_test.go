@@ -11,57 +11,48 @@ import (
 	"sorus/internal/ai"
 )
 
-type phase7TestAI struct{ fakeAI }
+// factCheckAI は fakeAI にファクトチェックを足した ai.Provider。
+type factCheckAI struct{ fakeAI }
 
-func (*phase7TestAI) FactCheck(_ context.Context, text string) (*ai.FactCheckResult, error) {
+func (f *factCheckAI) FactCheck(_ context.Context, text string) (*ai.FactCheckResult, error) {
+	if err := f.record(text); err != nil {
+		return nil, err
+	}
 	return &ai.FactCheckResult{Summary: "確認結果", Grounded: true, Claims: []ai.FactCheckClaim{{
 		Claim: text, Verdict: ai.VerdictInaccurate, Explanation: "出典と一致しません", Suggestion: "訂正文",
 		Sources: []ai.Source{{Title: "大学公式", URL: "https://example.edu/news"}},
 	}}, Sources: []ai.Source{{Title: "大学公式", URL: "https://example.edu/news"}}, SearchEntryPoint: "<div>Search</div>"}, nil
 }
 
-func (*phase7TestAI) Simplify(_ context.Context, text, _ string) (*ai.ProofreadResult, error) {
-	return &ai.ProofreadResult{OriginalText: text, ImprovedText: "やさしい文章", Diffs: ai.Diff(text, "やさしい文章")}, nil
-}
-func (*phase7TestAI) GenerateAbstract(_ context.Context, _ string) (string, error) {
-	return "要旨", nil
-}
-func (*phase7TestAI) Translate(_ context.Context, _ string, _, _ string, _ ai.TranslateOptions) (string, error) {
-	return "Translated", nil
-}
-func (*phase7TestAI) StyleCheck(_ context.Context, text, _ string) (*ai.ProofreadResult, error) {
-	return &ai.ProofreadResult{OriginalText: text, ImprovedText: text, Diffs: ai.Diff(text, text)}, nil
-}
-
-func TestAIPhase7Endpoints(t *testing.T) {
+func TestAIFactCheckAndEditEndpoints(t *testing.T) {
 	t.Parallel()
-	env := newTestEnvWith(t, Config{AI: &phase7TestAI{}}, nil)
+	env := newTestEnvWith(t, Config{AI: &factCheckAI{}}, nil)
 	c := env.loggedIn(studentA)
 	post := func(path string, values url.Values) *response {
 		t.Helper()
 		values.Set("text", "本文")
 		return c.postAPI(path, "application/x-www-form-urlencoded", strings.NewReader(values.Encode()))
 	}
-	for _, path := range []string{"/admin/ai/fact-check", "/admin/ai/academic"} {
+	for _, path := range []string{"/admin/ai/fact-check", "/admin/ai/edit"} {
 		anon := env.newClient()
-		res := anon.postAPI(path, "application/x-www-form-urlencoded", strings.NewReader("text=本文"))
+		res := anon.postAPI(path, "application/x-www-form-urlencoded", strings.NewReader("text=本文&intent=proofread"))
 		expectStatus(t, res, http.StatusUnauthorized)
 	}
 	res := post("/admin/ai/fact-check", url.Values{"use_rag": {"true"}})
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `"verdict":"inaccurate"`, `"suggestion":"訂正文"`, `"search_entry_point":"\u003cdiv\u003eSearch\u003c/div\u003e"`)
-	res = post("/admin/ai/academic", url.Values{"action": {"simplify"}})
+	// 判定の summary は応答の最上位に入る（ほかの項目と重ならない）。
+	expectContains(t, res.Body, `"summary":"確認結果"`, `"verdict":"inaccurate"`, `"suggestion":"訂正文"`,
+		`"search_entry_point":"\u003cdiv\u003eSearch\u003c/div\u003e"`)
+	res = post("/admin/ai/edit", url.Values{"intent": {ai.IntentSimplify}})
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `"improved_text":"やさしい文章"`, `"changed":true`)
-	res = post("/admin/ai/academic", url.Values{"action": {"translate"}, "target_lang": {"en"}})
+	expectContains(t, res.Body, `"text":"本文"`, `"changed":false`)
+	res = post("/admin/ai/edit", url.Values{"intent": {ai.IntentTranslate}, "target_lang": {"en"}})
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `"text":"Translated"`, `"target_lang":"en"`)
-	res = post("/admin/ai/academic", url.Values{"action": {"unknown"}})
-	expectStatus(t, res, http.StatusBadRequest)
+	expectContains(t, res.Body, `"text":"Translated: 本文"`, `"lang_changed":true`, `"diff_html":""`)
 	id := c.createArticle("AIツール", "本文")
 	res = c.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "裏取り", "わかりやすく", "翻訳", "自サイトの過去記事を参照する")
+	expectContains(t, res.Body, "裏取り", "自サイトの過去記事を参照する")
 }
 
 func TestAIDraftEndpoint(t *testing.T) {

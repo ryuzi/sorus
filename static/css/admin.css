@@ -52,10 +52,12 @@ del.diff-del { background: #ffe4e6; color: #9f1239; text-decoration: line-throug
 /* Tailwind の flex 等が hidden 属性の display: none を上書きしないようにする。 */
 .ai-modal [hidden] { display: none !important; }
 .ai-modal::backdrop { background: rgb(15 23 42 / .45); }
-/* 確認・入力のモーダル（layout.html の #confirm-modal）の候補のボタン。押すと入力欄に入り、入っているものは塗りで示す。 */
-.confirm-modal-chip { border: 1px solid #d4d4d8; background: #fff; color: #3f3f46; padding: .2rem .6rem; font-size: .75rem; line-height: 1.25rem; }
-.confirm-modal-chip:hover { background: #f4f4f5; }
-.confirm-modal-chip[aria-pressed="true"] { background: #27272a; border-color: #27272a; color: #fff; }
+/* 確認・入力のモーダル（layout.html の #confirm-modal）の候補のボタン。押すと入力欄に入り、入っているものは塗りで示す。
+   「AI で直す」（partials/ai_modal.html）の直すところ・直し方のチップも同じ見た目にし、選んでいるもの（aria-checked）を塗りで示す。 */
+.confirm-modal-chip, .ai-edit-chip { border: 1px solid #d4d4d8; background: #fff; color: #3f3f46; padding: .2rem .6rem; font-size: .75rem; line-height: 1.25rem; }
+.confirm-modal-chip:hover, .ai-edit-chip:hover { background: #f4f4f5; }
+.confirm-modal-chip[aria-pressed="true"], .ai-edit-chip[aria-checked="true"] { background: #27272a; border-color: #27272a; color: #fff; }
+.ai-edit-chip:disabled { opacity: .5; cursor: not-allowed; }
 /* タグの候補のボタン（サイト構成のフォトギャラリーのタグ・メディアの詳細ダイアログのタグ）。確認・入力のモーダルの候補と
    同じ見た目にし、選んでいる（タグ欄に入っている）ものは塗りで示す。 */
 .tag-chip { display: inline-flex; align-items: center; border: 1px solid #d4d4d8; border-radius: 4px; background: #fff; color: #3f3f46; padding: .2rem .6rem; font-size: .75rem; line-height: 1.25rem; text-decoration: none; }

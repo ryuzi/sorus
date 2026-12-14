@@ -819,27 +819,37 @@
   function label(name) { return container.getAttribute('data-label-' + name) || ''; }
 
   // articleRow は使用中の記事1件の行。タイトルは公開中なら公開ページ（/admin の外なので、デスクトップ版では admin.js が
-  // 既定のブラウザで開く）、それ以外はプレビュー（data-desktop-preview で既定のブラウザに渡す）。行末に小さく「編集」を残す。
+  // 既定のブラウザで開く）、それ以外は保存済みの内容の「公開デザインで確認」（data-design-preview。admin.js が送る）。
+  // 編集画面を開けない記事（can_open が false。ほかのライターの下書きなど）は、未公開ならタイトルをリンクにせず「編集」も出さない。
   function articleRow(a) {
     var li = document.createElement('li');
     li.className = 'flex items-baseline justify-between gap-2 py-1.5';
     li.setAttribute('data-article-id', a.id);
-    var title = document.createElement('a');
     var id = encodeURIComponent(a.id);
+    var text = a.title || a.slug || a.id;
+    var title;
     if (a.published && a.public_url) {
+      title = document.createElement('a');
       title.href = a.public_url;
-    } else {
-      title.href = '/admin/articles/' + id + '/preview';
-      title.setAttribute('data-desktop-preview', '/admin/articles/' + id + '/preview-open');
+      title.target = '_blank';
+      title.rel = 'noopener noreferrer';
+    } else if (a.can_open) {
+      title = document.createElement('button');
+      title.type = 'button';
+      title.setAttribute('data-design-preview', a.id);
     }
-    title.target = '_blank';
-    title.rel = 'noopener noreferrer';
-    title.className = 'media-used-title min-w-0 break-all font-medium text-zinc-800 underline hover:text-zinc-600';
-    title.textContent = a.title || a.slug || a.id;
-    var sr = document.createElement('span');
-    sr.className = 'sr-only';
-    sr.textContent = label('new-tab');
-    title.appendChild(sr);
+    if (title) {
+      title.className = 'media-used-title min-w-0 break-all text-left font-medium text-zinc-800 underline hover:text-zinc-600';
+      title.textContent = text;
+      var sr = document.createElement('span');
+      sr.className = 'sr-only';
+      sr.textContent = label('new-tab');
+      title.appendChild(sr);
+    } else {
+      title = document.createElement('span');
+      title.className = 'media-used-title min-w-0 break-all font-medium text-zinc-800';
+      title.textContent = text;
+    }
     var left = document.createElement('span');
     left.className = 'min-w-0';
     left.appendChild(title);
@@ -854,12 +864,14 @@
     if (a.as_featured) addBadge('featured', 'featured');
     if (a.in_body) addBadge('body', 'body');
     if (!a.published) addBadge('draft', 'draft');
-    var edit = document.createElement('a');
-    edit.href = '/admin/articles/' + id + '/edit';
-    edit.className = 'media-used-edit shrink-0 text-[11px] text-neutral-500 underline hover:text-neutral-800';
-    edit.textContent = label('edit');
     li.appendChild(left);
-    li.appendChild(edit);
+    if (a.can_open) {
+      var edit = document.createElement('a');
+      edit.href = '/admin/articles/' + id + '/edit';
+      edit.className = 'media-used-edit shrink-0 text-[11px] text-neutral-500 underline hover:text-neutral-800';
+      edit.textContent = label('edit');
+      li.appendChild(edit);
+    }
     return li;
   }
 

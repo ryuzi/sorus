@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"testing"
 
 	"sorus/internal/article"
@@ -75,6 +76,57 @@ func TestMediaUsageFlagsAndCountExcludeDeleted(t *testing.T) {
 	res := env.loggedIn(admin).get("/admin/api/media/usage-flags-media/articles")
 	expectStatus(t, res, 200)
 	expectContains(t, res.Body, `"as_featured":true`, `"in_body":true`, `"as_featured":false`, `"in_body":false`)
+}
+
+// 使用中の記事の can_open は、要求した人が編集画面（と「公開デザインで確認」）を開ける記事か（requireArticleAccess と同じ規則）。
+// ライターはほかのライターの下書き・校閲待ちを開けず、公開中・予約中は閲覧専用で開ける。編集者はすべて開ける
+// （live-theme-preview.md §3.7。開けない記事は media.js がリンクにしない）。
+func TestMediaUsageCanOpen(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	file := "can_open_photo.webp"
+	if _, err := env.db.Exec(`INSERT INTO media (id, filename, path_original, path_large, path_medium, path_small,
+			width, height, mime_type, uploaded_by, alt, caption) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"can-open-media", file, "uploads/"+file, "", "", "", 800, 600, "image/webp", admin.ID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	img := "/uploads/" + file
+	own := seedArticle(t, env.db, article.Article{Title: "自分の下書き", Slug: "co-own", FeaturedImage: img, Status: article.StatusDraft, AuthorID: studentA.ID})
+	otherDraft := seedArticle(t, env.db, article.Article{Title: "ほかの人の下書き", Slug: "co-other", FeaturedImage: img, Status: article.StatusDraft, AuthorID: studentB.ID})
+	otherReview := seedArticle(t, env.db, article.Article{Title: "ほかの人の校閲待ち", Slug: "co-review", FeaturedImage: img, Status: article.StatusReview, AuthorID: studentB.ID})
+	otherPub := seedArticle(t, env.db, article.Article{Title: "ほかの人の公開記事", Slug: "co-pub", FeaturedImage: img, Status: article.StatusPublished, AuthorID: studentB.ID})
+
+	canOpen := func(u testUser) map[string]bool {
+		t.Helper()
+		res := env.loggedIn(u).get("/admin/api/media/can-open-media/articles")
+		expectStatus(t, res, 200)
+		var data struct {
+			Articles []struct {
+				ID      string `json:"id"`
+				CanOpen bool   `json:"can_open"`
+			} `json:"articles"`
+		}
+		if err := json.Unmarshal([]byte(res.Body), &data); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, a := range data.Articles {
+			got[a.ID] = a.CanOpen
+		}
+		return got
+	}
+	want := map[string]bool{own: true, otherDraft: false, otherReview: false, otherPub: true}
+	if got := canOpen(studentA); len(got) != 4 || got[own] != want[own] || got[otherDraft] != want[otherDraft] ||
+		got[otherReview] != want[otherReview] || got[otherPub] != want[otherPub] {
+		t.Errorf("writer can_open = %v, want %v", got, want)
+	}
+	for id, ok := range canOpen(chief) {
+		if !ok {
+			t.Errorf("editor can_open[%s] = false, want true", id)
+		}
+	}
+	// 作者の ID は JSON に出さない。
+	expectNotContains(t, env.loggedIn(studentA).get("/admin/api/media/can-open-media/articles").Body, studentB.ID)
 }
 
 // 一覧の 1 ページ分をまとめて数える mediaUsageCounts は、画像ごとの mediaUsageCount・mediaUsageArticles と同じ数を返す

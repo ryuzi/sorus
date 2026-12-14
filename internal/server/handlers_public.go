@@ -23,6 +23,7 @@ import (
 	"github.com/microcosm-cc/bluemonday"
 
 	"sorus/internal/article"
+	"sorus/internal/i18n"
 	"sorus/internal/image"
 	"sorus/internal/markdown"
 	"sorus/internal/mcp"
@@ -165,6 +166,9 @@ type publicPage struct {
 	FaviconType string
 	// Preview は管理画面のテーマのプレビューとして描画しているときの情報（プレビューバー）。通常は nil。
 	Preview *themePreview
+	// ArticlePreview は「公開デザインで確認」（renderArticlePreview）で描いているときの、上部の帯の文言（管理画面の言語）。
+	// 通常は nil。
+	ArticlePreview *i18n.Translator
 	// WindowScript はデスクトップモードで、この画面を開いている画面として数えてもらう接続のスクリプト（WindowPath）。
 	// デスクトップモードでないときと静的な書き出しでは空。
 	WindowScript template.HTML
@@ -270,8 +274,10 @@ type publicArticle struct {
 	Lang               string `db:"lang"`
 	TranslationGroupID string `db:"translation_group_id"`
 	// ParentID は固定ページの親ページの ID（最上位のページと記事では空）。公開ページの階層ナビゲーション
-	// （pageHierarchyFor）に使う。
-	ParentID string `db:"parent_id"`
+	// （pageHierarchyFor）に使う。SortOrder・CreatedAt は同じ親の中の並び順（article.PageOrder）を決める値。
+	ParentID  string    `db:"parent_id"`
+	SortOrder int       `db:"sort_order"`
+	CreatedAt time.Time `db:"created_at"`
 }
 
 // URL は記事詳細ページ（ページなら /<slug>）のパス。英語記事は /en プレフィックスを付ける。
@@ -481,7 +487,7 @@ const publicArticleColumns = `a.id, a.title, a.slug, a.excerpt, a.featured_image
 	COALESCE(c.name, '') AS category_name, COALESCE(c.slug, '') AS category_slug, a.kind,
 	a.published_at, a.updated_at, a.doi, a.journal_name, a.conference_name, a.co_authors,
 	COALESCE(NULLIF(a.lang, ''), 'ja') AS lang, COALESCE(NULLIF(a.translation_group_id, ''), a.id) AS translation_group_id,
-	COALESCE(a.parent_id, '') AS parent_id`
+	COALESCE(a.parent_id, '') AS parent_id, a.sort_order, a.created_at`
 
 // publishedCondition は公開中で公開日時を迎えた（読者に見える）記事の WHERE 条件（article.VisibleCondition）。
 // プレースホルダは状態・現在時刻の順。
@@ -1172,12 +1178,13 @@ func (s *Server) handlePublicArticle(c echo.Context) error {
 	if a.Kind == article.KindPage {
 		return c.Redirect(http.StatusMovedPermanently, a.URL())
 	}
-	return s.renderArticleDetail(c, a, lang)
+	return s.renderArticleDetail(c, a, lang, a)
 }
 
 // renderArticleDetail は記事 a の詳細ページを公開テーマで描画する。公開記事（handlePublicArticle）と、
-// 管理画面の下書きプレビュー（handleArticleThemePreview）が使う。プレビューでは閲覧数を数えない。
-func (s *Server) renderArticleDetail(c echo.Context, a publicArticle, lang string) error {
+// 「公開デザインで確認」（renderArticlePreview）が使う。関連記事は relatedOf（公開記事なら a、プレビューなら保存済みの
+// 公開中の行。無ければ ID が空で出さない）から求める。プレビューでは閲覧数を数えない。
+func (s *Server) renderArticleDetail(c echo.Context, a publicArticle, lang string, relatedOf publicArticle) error {
 	base := s.baseURL(c)
 	canonical := base + a.URL()
 	p := s.newPublicPage(a.Title, "", canonical)
@@ -1191,7 +1198,7 @@ func (s *Server) renderArticleDetail(c echo.Context, a publicArticle, lang strin
 	if err != nil {
 		return err
 	}
-	data.RelatedArticles = s.relatedPublicArticles(c, a)
+	data.RelatedArticles = s.relatedPublicArticles(c, relatedOf)
 	desc := articleDescription(a, string(data.HTML))
 	p.Description = desc
 	p.OGType = "article"
@@ -1251,7 +1258,7 @@ func (s *Server) renderArticleDetail(c echo.Context, a publicArticle, lang strin
 	p.JSONLD = []any{news, breadcrumbList(crumbs...)}
 	p.Data = data
 	// 管理画面のテーマ・下書きのプレビューは読者の閲覧ではないため数えない。
-	if !isThemePreview(c) && !isDraftPreview(c) {
+	if !isThemePreview(c) && !isArticlePreview(c) {
 		s.recordView(c, a.ID)
 	}
 	return s.renderPublic(c, http.StatusOK, "article", p)
@@ -1302,8 +1309,8 @@ func (s *Server) handlePublicPage(c echo.Context) error {
 	return s.renderPageDetail(c, a, lang, s.loadSiteStructure(ctx))
 }
 
-// renderPageDetail はページ a を公開テーマで描画する。公開ページ（handlePublicPage）と、管理画面の
-// 下書きプレビュー（handleArticleThemePreview）が使う。プレビューでは閲覧数を数えない。
+// renderPageDetail はページ a を公開テーマで描画する。公開ページ（handlePublicPage）と、
+// 「公開デザインで確認」（renderArticlePreview）が使う。プレビューでは閲覧数を数えない。
 func (s *Server) renderPageDetail(c echo.Context, a publicArticle, lang string, st SiteStructure) error {
 	base := s.baseURL(c)
 	canonical := base + a.URL()
@@ -1347,7 +1354,7 @@ func (s *Server) renderPageDetail(c echo.Context, a publicArticle, lang string, 
 		p.DocNav = h.Nav
 	}
 	if layout.FrontSidebar {
-		docNav, err := s.fullDocsHierarchyNav(c.Request().Context(), a.ID, lang, st)
+		docNav, err := s.fullDocsHierarchyNav(c.Request().Context(), a, lang, st)
 		if err != nil {
 			return err
 		}
@@ -1372,7 +1379,7 @@ func (s *Server) renderPageDetail(c echo.Context, a publicArticle, lang string, 
 	p.JSONLD = []any{ld, breadcrumbList(crumbs...)}
 	p.Data = data
 	// 管理画面のテーマ・下書きのプレビューは読者の閲覧ではないため数えない。
-	if !isThemePreview(c) && !isDraftPreview(c) {
+	if !isThemePreview(c) && !isArticlePreview(c) {
 		s.recordView(c, a.ID)
 	}
 	return s.renderPublic(c, http.StatusOK, "page", p)
@@ -1382,7 +1389,7 @@ func (s *Server) renderPageDetail(c echo.Context, a publicArticle, lang string, 
 // キャッシュしたもの）を公開可能な記事カードに展開する。RAG が無効なら nil を返す。
 func (s *Server) relatedPublicArticles(c echo.Context, a publicArticle) []publicArticle {
 	ragService := s.ragService.Load()
-	if ragService == nil {
+	if ragService == nil || a.ID == "" {
 		return nil
 	}
 	articleID := a.ID
@@ -1958,11 +1965,12 @@ func (s *Server) renderPublic(c echo.Context, code int, name string, p publicPag
 		p.AnalyticsTag = ""
 	}
 	p.WindowScript = s.windowScriptFor(c)
-	if isDraftPreview(c) {
-		// 下書きのプレビューも検索エンジン・解析タグに渡さない。デスクトップの開いている画面としても数えない。
+	if isArticlePreview(c) {
+		// 「公開デザインで確認」も検索エンジン・解析タグに渡さない。デスクトップの開いている画面としても数えない。
 		p.NoIndex = true
 		p.AnalyticsTag = ""
 		p.WindowScript = ""
+		p.ArticlePreview = &i18n.Translator{Lang: string(language(c))}
 	}
 	return c.Render(code, "public/"+name, p)
 }
@@ -2275,78 +2283,4 @@ func baseName(p string) string { return path.Base(strings.ReplaceAll(p, `\`, "/"
 // escapeLike は LIKE のワイルドカードを ESCAPE '\' 用にエスケープする。
 func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
-}
-
-// draftPreviewContextKey は、下書きプレビュー（管理画面の handleArticleThemePreview と、デスクトップモードの既定の
-// ブラウザで開く handleTokenThemePreview）として公開テーマで描画している要求であることを echo.Context に入れるキー。
-const draftPreviewContextKey = "server.draftPreview"
-
-// isDraftPreview は管理画面の下書きプレビューとして描画している要求か返す。
-func isDraftPreview(c echo.Context) bool {
-	v, _ := c.Get(draftPreviewContextKey).(bool)
-	return v
-}
-
-// unpublishedArticleColumns は公開日時の無い（NULL の）記事を publicArticle に読む列。公開日時を更新日時で代える。
-// COALESCE では列の型（DATETIME）が失われて時刻として読めないため、列をそのまま差し替える。
-var unpublishedArticleColumns = strings.Replace(publicArticleColumns, "a.published_at,", "a.updated_at AS published_at,", 1)
-
-// handleArticleThemePreview は記事を、状態（下書き・校閲待ち・予約中・公開中）を問わず、いま適用中の公開テーマで
-// 公開ページと同じに描画して返す（GET /admin/articles/:id/preview。ライター・編集者・管理者）。ゴミ箱の記事は 404。
-// 読者の閲覧ではないため閲覧数を数えず、検索エンジン・キャッシュにも残させない（renderPublic の isDraftPreview）。
-func (s *Server) handleArticleThemePreview(c echo.Context) error {
-	return s.renderDraftPreview(c, c.Param("id"))
-}
-
-// handleTokenThemePreview は、デスクトップモードで管理画面が発行した使い捨てのトークン（handleDesktopPreviewOpen）で、
-// 記事を handleArticleThemePreview と同じに公開テーマで描画して返す（GET PreviewTokenPath/:token）。既定のブラウザには
-// ログインの Cookie が無いため、トークンをログインの代わりにする。トークンは最初の要求で消すため、2回目・期限切れ・
-// 知らないトークン・ゴミ箱の記事は、存在しないページと同じ 404 にする。閲覧数は数えず、検索エンジン・キャッシュにも
-// 残させず、開いている画面の接続のスクリプトも入れない（renderPublic の isDraftPreview）。
-func (s *Server) handleTokenThemePreview(c echo.Context) error {
-	if !s.cfg.Desktop {
-		return echo.ErrNotFound
-	}
-	id, ok := s.previewTokens.consume(c.Param("token"), s.now())
-	if !ok {
-		return echo.ErrNotFound
-	}
-	return s.renderDraftPreview(c, id)
-}
-
-// renderDraftPreview は記事 id を、状態を問わず適用中の公開テーマで公開ページと同じに描画する。ゴミ箱・存在しない記事は 404。
-func (s *Server) renderDraftPreview(c echo.Context, id string) error {
-	src, err := s.articles.GetByID(id)
-	if errors.Is(err, article.ErrNotFound) {
-		return echo.ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if src.Status == article.StatusDeleted {
-		return echo.ErrNotFound
-	}
-	columns := publicArticleColumns
-	if src.PublishedAt == nil {
-		columns = unpublishedArticleColumns
-	}
-	var a publicArticle
-	if err := s.db.Get(&a, `SELECT `+columns+publicArticleFrom+`WHERE a.id = ?`, src.ID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return echo.ErrNotFound
-		}
-		return err
-	}
-	c.Set(draftPreviewContextKey, true)
-	h := c.Response().Header()
-	h.Set("Cache-Control", "no-store")
-	h.Set("X-Robots-Tag", "noindex")
-	lang := a.Lang
-	if lang != "en" {
-		lang = "ja"
-	}
-	if a.Kind == article.KindPage {
-		return s.renderPageDetail(c, a, lang, s.loadSiteStructure(c.Request().Context()))
-	}
-	return s.renderArticleDetail(c, a, lang)
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 // TestAudit_H1_SiteInfoDataRace は s.cfg のアクセサメソッドの並行呼び出しで
@@ -307,13 +308,14 @@ func TestAudit_L1_TranslationProviderValidation(t *testing.T) {
 	adm := env.loggedIn(admin)
 
 	// 1. 翻訳 API で不正な provider を指定すると 400 Bad Request
-	res := ed.postForm("/admin/articles/translate", url.Values{
-		"text":        {"Hello world"},
-		"target_lang": {"ja"},
-		"provider":    {"malicious_provider"},
-	})
+	srcID := ed.createArticle("原文", "Hello world")
+	res := ed.postAPI("/admin/articles/translate", "application/x-www-form-urlencoded", strings.NewReader(url.Values{
+		"source_article_id": {srcID},
+		"target_lang":       {"ja"},
+		"provider":          {"malicious_provider"},
+	}.Encode()))
 	expectStatus(t, res, http.StatusBadRequest)
-	expectContains(t, res.Body, "無効な翻訳プロバイダーです")
+	expectContains(t, res.Body, i18n.Translate("ja", "ai_err_unknown_provider"))
 
 	// 2. AI 設定保存で不正な translation_provider を指定するとエラー
 	saveRes := adm.postForm("/admin/settings/ai", url.Values{

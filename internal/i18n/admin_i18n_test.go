@@ -488,7 +488,8 @@ func TestSettingsNavLabels(t *testing.T) {
 
 // adminScripts は管理画面で読み込む static/js のファイル。公開サイト用（public.js・static-search.js・lightbox.js・math.js）は含めない。
 var adminScripts = []string{
-	"admin.js", "sorus_common.js", "dashboard.js", "desktop_care.js", "editor.js", "gallery_modal.js", "manuscript.js", "media.js",
+	"admin.js", "ai.js", "ai_edit.js", "sorus_common.js", "dashboard.js", "desktop_care.js", "editor.js", "editor_translate.js",
+	"gallery_modal.js", "manuscript.js", "media.js",
 	"media_picker.js", "offline_draft.js", "reflect.js", "remote_invite.js", "remote_maintenance.js", "remote_site_access.js",
 	"remote_sync.js", "social.js",
 }
@@ -667,5 +668,38 @@ func TestJSStringLiterals(t *testing.T) {
 	want := []string{"保存", "x", "テンプレート"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// TestDesignPreviewMessages は「公開デザインで確認」（docs/specs/live-theme-preview.md §3.5・§3.7）の文言を確かめる。
+// 公開テーマの上の帯は「保存していない・公開ページは変わっていない」の1文と「閉じる」だけ。ボタンのツールチップと、新規の
+// 記事で出していた「下書き保存すると…」の案内は無い（説明文に頼らない。§10 R3）。
+func TestDesignPreviewMessages(t *testing.T) {
+	want := map[Lang]map[string]string{
+		JA: {
+			"article_preview_bar":              "公開デザインで確認",
+			"article_preview_notice":           "公開デザインでのプレビューです。公開ページは変わっていません。",
+			"close":                            "閉じる",
+			"article_edit_view_in_site_design": "公開デザインで確認 ↗",
+		},
+		EN: {
+			"article_preview_bar":              "View in site design",
+			"article_preview_notice":           "This is a preview in the site design. The published page has not changed.",
+			"close":                            "Close",
+			"article_edit_view_in_site_design": "View in site design ↗",
+		},
+	}
+	for lang, keys := range want {
+		for key, w := range keys {
+			if got := catalog[lang][key]; got != w {
+				t.Errorf("%s %s = %q, want %q", lang, key, got, w)
+			}
+		}
+		for _, gone := range []string{"article_edit_open_it_with_the_site_theme", "article_edit_open_it_with_the_site_theme_2",
+			"article_edit_save_a_draft_to_check_it"} {
+			if _, ok := catalog[lang][gone]; ok {
+				t.Errorf("%s %s should be removed", lang, gone)
+			}
+		}
 	}
 }

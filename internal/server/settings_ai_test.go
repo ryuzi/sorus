@@ -412,7 +412,7 @@ func TestAIGemini400ShowsKeyErrorAndLogs(t *testing.T) {
 			t.Fatalf("logger level = %v, want INFO", lvl)
 		}
 		c := env.loggedIn(studentA)
-		res, out := c.postAI("proofread", "本文")
+		res, out := c.postEdit(url.Values{"text": {"本文"}, "intent": {"proofread"}})
 		expectStatus(t, res, http.StatusBadGateway)
 		if out.Message != i18n.Translate("ja", "ai_err_auth") {
 			t.Errorf("message = %q", out.Message)

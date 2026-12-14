@@ -59,3 +59,7 @@ func (d *Dummy) StyleCheck(context.Context, string, string) (*ProofreadResult, e
 func (d *Dummy) GenerateDraft(context.Context, string, string) (*DraftResult, error) {
 	return nil, ErrNotConfigured
 }
+
+func (d *Dummy) Edit(context.Context, string, EditOptions) (*ProofreadResult, error) {
+	return nil, ErrNotConfigured
+}

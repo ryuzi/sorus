@@ -120,6 +120,7 @@ type fullProvider interface {
 	FactChecker
 	AcademicAssistant
 	DraftGenerator
+	Editor
 }
 
 var (
@@ -163,7 +164,7 @@ var (
 	ErrEmptyResponse = errors.New("ai: empty response")
 	// ErrTruncated は AI の応答が出力上限で途中までになったことを表す。
 	ErrTruncated = errors.New("ai: response was truncated")
-	// ErrProtectedContentMissing は翻訳応答から保護した記法が失われたことを表す。
+	// ErrProtectedContentMissing は翻訳・編集の応答から保護した記法（コード・数式・画像など）が失われたことを表す。
 	ErrProtectedContentMissing = errors.New("ai: protected content missing from translation")
 	// ErrNotSupported は指定された操作をこのプロバイダーがサポートしていないことを表す。
 	ErrNotSupported = errors.New("ai: operation not supported by this provider")
@@ -469,7 +470,7 @@ func (a *assistant) withWritingStyle(ctx context.Context, system string) string 
 }
 
 func (a *assistant) Proofread(ctx context.Context, text string) (*ProofreadResult, error) {
-	return a.rewrite(ctx, proofreadPrompt, text)
+	return a.Edit(ctx, text, EditOptions{Intent: IntentProofread})
 }
 
 func (a *assistant) SuggestTitles(ctx context.Context, text string) ([]string, error) {

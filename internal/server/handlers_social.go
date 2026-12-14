@@ -213,7 +213,7 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 	}
 	res.URL = in.URL
 
-	provider, err := s.requestedAIProvider(c)
+	provider, err := s.providerForAIRequest(c, aiRequest{Kind: c.FormValue("provider")})
 	if err != nil {
 		return err
 	}

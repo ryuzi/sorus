@@ -250,12 +250,12 @@ func TestAIRequestsUseRequestedProvider(t *testing.T) {
 	if out.Configured || !strings.Contains(out.Guide, "ANTHROPIC_API_KEY") {
 		t.Errorf("claude without a key = %+v", out)
 	}
-	res, _ = writer.postAIWith("proofread", "本文", "bogus")
+	res, _ = writer.postAIWith("summarize", "本文", "bogus")
 	expectStatus(t, res, http.StatusBadRequest)
-	// ファクトチェック・推敲（handlePhase7AI）とドラフトも provider を受け付ける。
-	for _, path := range []string{"/admin/ai/academic", "/admin/ai/draft", "/admin/ai/social-post"} {
+	// AI で直す・ファクトチェック・ドラフト・告知文・全文翻訳も provider を受け付ける。
+	for _, path := range []string{"/admin/ai/edit", "/admin/ai/fact-check", "/admin/ai/draft", "/admin/ai/social-post"} {
 		res := writer.postAPI(path, "application/x-www-form-urlencoded",
-			strings.NewReader(url.Values{"text": {"本文"}, "topic": {"テーマ"}, "action": {ai.ActionSimplify}, "title": {"題"}, "provider": {"bogus"}}.Encode()))
+			strings.NewReader(url.Values{"text": {"本文"}, "topic": {"テーマ"}, "intent": {ai.IntentSimplify}, "title": {"題"}, "provider": {"bogus"}}.Encode()))
 		expectStatus(t, res, http.StatusBadRequest)
 	}
 
@@ -275,44 +275,45 @@ func TestAIRequestsUseRequestedProvider(t *testing.T) {
 	}
 }
 
-// 翻訳は、要求で指定した種類・翻訳用 AI・メインの順に決め、保存済みのその種類の設定で作る。
-func TestBuildTranslationProviderUsesSavedProviders(t *testing.T) {
+// 翻訳（自由指示なし）は、設定の「翻訳に使う AI」が決まっていればそれを使い、要求の「使う AI」より優先する。
+// 自由指示のある翻訳は、指示を理解できる「使う AI」（指定が無ければメイン）で行う（browser-ai-editing.md §3.6）。
+func TestAIEditTranslateChoosesProvider(t *testing.T) {
 	clearAIEnv(t)
 	t.Setenv("DEEPL_API_KEY", "")
-	compat := newCompatMock(t, "訳")
+	gemini := geminiMock(t, http.StatusOK, `{"candidates":[{"content":{"parts":[{"text":"Hello from Gemini."}]}}]}`, nil)
+	t.Setenv("AI_PROVIDER", "gemini")
+	t.Setenv("AI_BASE_URL", gemini.URL)
+	compat := newCompatMock(t, "Hello from the local AI.")
 	env := newTestEnv(t)
 	adm := env.loggedIn(admin)
 	expectRedirect(t, adm.postForm(aiSettingsPath, url.Values{
-		"provider": {"claude"}, "api_key_claude": {"sk-ant-key"},
-		"base_url_custom": {compat.URL}, "api_key_deepl": {"deepl-key:fx"}, "translation_provider": {"deepl"},
+		"provider": {"custom"}, "base_url_custom": {compat.URL}, "model_custom": {"llama3.1"},
+		"api_key_gemini": {"AQ.saved-gemini"}, "translation_provider": {"gemini"},
 	}), aiSettingsPath+"?flash=ai_saved")
-	s := env.server
-	for requested, want := range map[string]string{
-		"":       "DeepL (Free)",
-		"deepl":  "DeepL (Free)",
-		"claude": s.aiProvider().Name(),
-		"custom": "",
-	} {
-		p, err := s.buildTranslationProvider(requested)
-		if err != nil || !ai.IsConfigured(p) {
-			t.Errorf("%q: provider %v, err %v", requested, p, err)
-			continue
+	writer := env.loggedIn(studentA)
+	translate := func(provider, instruction string) aiResult {
+		t.Helper()
+		res, out := writer.postEdit(url.Values{"text": {"こんにちは。"}, "intent": {ai.IntentTranslate}, "target_lang": {"en"},
+			"provider": {provider}, "instruction": {instruction}})
+		expectStatus(t, res, http.StatusOK)
+		if !out.Configured || !out.LangChanged || !out.Changed || out.DiffHTML != "" {
+			t.Errorf("translate(%q, %q) = %+v", provider, instruction, out)
 		}
-		if want != "" && p.Name() != want {
-			t.Errorf("%q: name = %q, want %q", requested, p.Name(), want)
-		}
+		return out
 	}
-	if _, err := s.buildTranslationProvider("bogus"); err == nil {
-		t.Error("an unknown translation provider must be rejected")
+	// 指示なし: 「使う AI」に custom を選んでいても、翻訳に使う AI（Gemini）で訳す。
+	if out := translate(ai.KindCustom, ""); !strings.Contains(out.Provider, "Gemini") || out.Text != "Hello from Gemini." {
+		t.Errorf("plain translation = %+v, want the translation AI (Gemini)", out)
 	}
-	if p, err := s.buildTranslationProvider("openai"); err != nil || ai.IsConfigured(p) {
-		t.Errorf("openai without a key = %v, %v", p, err)
+	// 指示あり: 「使う AI」で訳す。指定が無ければメイン（custom）。
+	if out := translate("", "ていねいに"); strings.Contains(out.Provider, "Gemini") || out.Text != "Hello from the local AI." {
+		t.Errorf("translation with an instruction = %+v, want the main AI", out)
 	}
-	// 部分翻訳の API もローカル LLM を受け付ける。
-	res := env.loggedIn(studentA).postAPI("/admin/articles/translate", "application/x-www-form-urlencoded",
-		strings.NewReader(url.Values{"text": {"こんにちは"}, "provider": {"custom"}, "target_lang": {"en"}}.Encode()))
-	if res.StatusCode == http.StatusBadRequest && strings.Contains(res.Body, "無効な翻訳プロバイダー") {
-		t.Errorf("custom translation provider rejected: %s", res.Body)
+	if out := translate(ai.KindGemini, "ていねいに"); !strings.Contains(out.Provider, "Gemini") {
+		t.Errorf("translation with an instruction and provider=gemini = %+v", out)
+	}
+	if len(compat.authorizations()) != 1 {
+		t.Errorf("local AI calls = %d, want 1", len(compat.authorizations()))
 	}
 }
 

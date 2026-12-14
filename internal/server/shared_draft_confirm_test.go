@@ -363,36 +363,34 @@ func TestPublishedTranslationProposalNeedsPublisher(t *testing.T) {
 	}
 }
 
-// 管理画面の「AI翻訳を実行」は、編集欄の内容が送られたら置き換え前の差分を返す（画面で確かめてから編集欄に入れる）。
-// 編集欄の内容を送らない古い呼び出しには差分を付けない。
+// 管理画面の「AI翻訳を実行」は、欄（タイトル・抜粋・本文）ごとに編集欄の今の内容と翻訳の差分を返す
+// （確認画面で確かめてから編集欄に入れる）。差分の HTML は本文をエスケープする。
 func TestArticleTranslateReturnsReplaceDiff(t *testing.T) {
 	clearAIEnv(t)
 	env := newTestEnvWith(t, Config{AI: &fakeAI{}}, nil)
 	src := seedArticle(t, env.db, article.Article{Title: "原文", ContentMarkdown: "原文の本文", Status: article.StatusDraft, Lang: "ja"})
 	c := env.loggedIn(studentA)
-	post := func(body map[string]any) map[string]any {
-		t.Helper()
-		b, _ := json.Marshal(body)
-		res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(string(b)))
-		expectStatus(t, res, http.StatusOK)
-		var out map[string]any
-		if err := json.Unmarshal([]byte(res.Body), &out); err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	out := post(map[string]any{"source_article_id": src, "target_lang": "en",
+	b, _ := json.Marshal(map[string]any{"source_article_id": src, "target_lang": "en",
 		"current_title": "Hand title", "current_excerpt": "", "current_markdown": "Hand <b>body</b>"})
-	diff, ok := out["diff"].(map[string]any)
-	if !ok || diff["changed"] != true {
-		t.Fatalf("translate with current content = %v", out)
+	res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(string(b)))
+	expectStatus(t, res, http.StatusOK)
+	var out translateResponse
+	if err := json.Unmarshal([]byte(res.Body), &out); err != nil {
+		t.Fatal(err)
 	}
-	if body := diff["body_html"].(string); !strings.Contains(body, `<del class="diff-del">&lt;b&gt;body&lt;/b&gt;</del><ins class="diff-add">原文の本文</ins>`) ||
-		strings.Contains(body, "<b>") {
-		t.Errorf("body diff = %q", body)
+	if !out.Configured || len(out.Fields) != 3 {
+		t.Fatalf("translate response = %s", res.Body)
 	}
-	if out := post(map[string]any{"source_article_id": src, "target_lang": "en"}); out["diff"] != nil {
-		t.Errorf("legacy translate call got a diff: %v", out)
+	title, excerpt, body := out.Fields[0], out.Fields[1], out.Fields[2]
+	if title.Field != "title" || title.Before != "Hand title" || title.After != "Translated: 原文" || !title.Changed {
+		t.Errorf("title = %+v", title)
+	}
+	if excerpt.Field != "excerpt" || excerpt.Before != "" || excerpt.After != "" || excerpt.Changed {
+		t.Errorf("excerpt = %+v", excerpt)
+	}
+	if body.Field != "body" || body.After != "Translated: 原文の本文" || !body.Changed ||
+		!strings.Contains(body.DiffHTML, `<del class="diff-del">&lt;b&gt;body&lt;/b&gt;</del><ins class="diff-add">原文の本文</ins>`) || strings.Contains(body.DiffHTML, "<b>") {
+		t.Errorf("body = %+v", body)
 	}
 }
 

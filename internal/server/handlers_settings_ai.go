@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -344,6 +343,14 @@ func (s *Server) aiProviderFor(kind string) (ai.Provider, error) {
 	}
 	p, _, err := s.buildAIProvider(savedAIFor(saved, kind))
 	return p, err
+}
+
+// aiTranslateConfigured は自由指示の無い翻訳に使う AI（providerForAIRequest と同じく、設定の「翻訳に使う AI」が
+// 決まっていればそれ、無ければメイン）が設定済みで使えるか。
+func (s *Server) aiTranslateConfigured() bool {
+	saved, _ := s.loadAIConfig()
+	p, err := s.aiProviderFor(saved.TranslationProvider)
+	return err == nil && ai.IsConfigured(p)
 }
 
 // aiProviderChoice は記事エディタで選べる AI の1つ。Value は /admin/ai/* の provider に送る値、Label は表示名。
@@ -975,24 +982,4 @@ func parseGlossary(text string) map[string]string {
 		}
 	}
 	return m
-}
-
-// buildTranslationProvider は翻訳実行時に使用する AI プロバイダーを返す。requested（翻訳の要求で指定された種類）、
-// 翻訳用 AI（TranslationProvider）、メインのプロバイダーの順に決め、保存済みのその種類の設定で作る（aiProviderFor）。
-func (s *Server) buildTranslationProvider(requested string) (ai.Provider, error) {
-	saved, _ := s.loadAIConfig()
-	providerKind := strings.TrimSpace(requested)
-	if providerKind != "" && !isTranslationKind(providerKind) {
-		return nil, fmt.Errorf("無効な翻訳プロバイダーです: %s", providerKind)
-	}
-	if providerKind == "" {
-		providerKind = saved.TranslationProvider
-	}
-	if providerKind == "" {
-		providerKind = saved.Provider
-	}
-	if providerKind == "" {
-		return s.aiProvider(), nil
-	}
-	return s.aiProviderFor(providerKind)
 }

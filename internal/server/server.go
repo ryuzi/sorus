@@ -325,8 +325,8 @@ type Server struct {
 	// 取り消し、ネットワークの応答（最長 10 秒）を待たずに確認を終わらせる。ResumeBackground で作り直す。どちらも bgMu で守る。
 	healthCtx  context.Context
 	stopHealth context.CancelFunc
-	// previewTokens はデスクトップモードで下書きを既定のブラウザで開く、使い捨てのプレビューのトークン（desktop.go）。
-	previewTokens previewTokenStore
+	// designPreviews は「公開デザインで確認」の写し（handlers_design_preview.go）。メモリにだけ置く。
+	designPreviews designPreviewStore
 	// accessLogMu はアクセスログ（accessLogMiddleware）の1行ずつの書き込みを、同時に処理している要求のあいだで排他する。
 	accessLogMu sync.Mutex
 }
@@ -892,9 +892,9 @@ func (s *Server) routes() {
 	// 開いている画面の接続は、デスクトップモードのときだけ登録する（それ以外は無いページと同じ 404）。
 	if s.cfg.Desktop && !s.cfg.PublicOnly {
 		s.registerWindowRoute()
-		// 下書きを OS の既定のブラウザで公開デザインのまま確かめる使い捨てのプレビュー（handlers_public.go）も、
+		// 「公開デザインで確認」を OS の既定のブラウザで開く使い捨てのプレビュー（handlers_design_preview.go）も、
 		// デスクトップモードのときだけ登録する。
-		e.GET(PreviewTokenPath+"/:token", s.handleTokenThemePreview)
+		e.GET(PreviewTokenPath+"/:token", s.handleTokenDesignPreview)
 	}
 	// 多言語対応（例: en）。基本設定で多言語対応を OFF にしたサイト（isMultilingualEnabled）では、英語のページは
 	// 存在しないページと同じ 404 にする（requireMultilingual）。
@@ -1006,12 +1006,11 @@ func (s *Server) routes() {
 	authed.GET("/articles/:id/edit", s.handleArticleEdit, authorOnly)
 	authed.POST("/articles/:id", s.handleArticleSave, authorOnly)
 	authed.POST("/articles/:id/delete", s.handleArticleDelete, authorOnly)
-	// 下書き・校閲待ち・予約中の記事も、適用中の公開テーマで確かめる（handlers_public.go）。
-	authed.GET("/articles/:id/preview", s.handleArticleThemePreview, authorOnly)
-	if s.cfg.Desktop {
-		// デスクトップモードでは、同じプレビューを使い捨てのトークンで OS の既定のブラウザ（Chrome など）に開かせる（desktop.go）。
-		authed.POST("/articles/:id/preview-open", s.handleDesktopPreviewOpen, authorOnly)
-	}
+	// 「公開デザインで確認」: いま入力している内容を保存せずに公開テーマで描く（handlers_design_preview.go）。
+	// /open はデスクトップモードで既定のブラウザに開かせる（サーバーモードでは 404）。
+	authed.POST("/design-preview", s.handleDesignPreviewCreate, authorOnly)
+	authed.POST("/design-preview/open", s.handleDesignPreviewOpen, authorOnly)
+	authed.GET("/design-preview/:token", s.handleDesignPreviewShow, authorOnly)
 	// ゴミ箱: 元に戻すのは執筆者も行える。完全削除・ゴミ箱を空にするのは取り消せないため編集者・管理者に限る。
 	authed.POST("/articles/:id/restore", s.handleArticleRestore, authorOnly)
 	authed.POST("/articles/:id/purge", s.handleArticlePurge, editorOnly)
@@ -1024,12 +1023,11 @@ func (s *Server) routes() {
 
 	authed.POST("/media/upload", s.handleMediaUpload, authorOnly)
 
-	authed.POST("/ai/proofread", s.handleAIProofread, aiOnly, authorOnly)
+	authed.POST("/ai/edit", s.handleAIEdit, aiOnly, authorOnly)
 	authed.POST("/ai/suggest-titles", s.handleAISuggestTitles, aiOnly, authorOnly)
 	authed.POST("/ai/summarize", s.handleAISummarize, aiOnly, authorOnly)
 	authed.POST("/ai/draft", s.handleAIDraft, aiOnly, authorOnly)
 	authed.POST("/ai/fact-check", s.handleAIFactCheck, aiOnly, authorOnly)
-	authed.POST("/ai/academic", s.handleAIAcademic, aiOnly, authorOnly)
 	authed.POST("/ai/social-post", s.handleSocialPost, aiOnly, authorOnly)
 	authed.GET("/api/rag/search", s.handleRAGSearch, aiOnly)
 

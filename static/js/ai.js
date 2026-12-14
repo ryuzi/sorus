@@ -1,21 +1,16 @@
-// 記事編集画面の AI ツールバー（templates/admin/partials/ai_modal.html の ai_toolbar）のメニュー。
-// 「文章を整える ▾」「仕上げ・告知 ▾」は <details data-ai-menu> で作り、ここでは開閉だけを扱う。
+// 記事編集画面の AI ツールバー（templates/admin/partials/ai_modal.html の ai_toolbar）。
+// 「AI で直す」（data-ai-edit）は static/js/ai_edit.js の「AI で直す」ダイアログを開く。本文の選択範囲は、ボタンを押して
+// フォーカスが移っても textarea に残っているため、そのまま「直すところ」に引き継がれる。
+// 「仕上げ・告知 ▾」は <details data-ai-menu> で作り、ここでは開閉だけを扱う。
 // 各項目の実際の処理は static/js/editor.js（data-ai-action）と social.js（#social-open-button）が受け持つ。
-// 「指示・トーンを指定して直す…」（翻訳モードでは「選択範囲を英語に翻訳・推敲」。data-ai-partial）だけはここで受け、
-// 記事編集画面の window.sorusOpenPartialTranslate（templates/admin/article_edit.html）で #partial-translate-modal を開く。
 (function () {
   'use strict';
   var toolbar = document.getElementById('ai-toolbar');
   if (!toolbar) return;
 
-  // 選択範囲の AI 推敲・翻訳の画面（#partial-translate-modal）が無い画面では項目を出さない。
-  // 本文の選択範囲は、メニューを開いてフォーカスが移っても textarea に残っているため、そのまま引き継がれる。
-  var partialModal = document.getElementById('partial-translate-modal');
-  toolbar.querySelectorAll('[data-ai-partial]').forEach(function (b) {
-    if (!partialModal) return;
-    b.hidden = false;
+  toolbar.querySelectorAll('[data-ai-edit]').forEach(function (b) {
     b.addEventListener('click', function () {
-      if (typeof window.sorusOpenPartialTranslate === 'function') window.sorusOpenPartialTranslate('editor');
+      if (window.sorusAIEdit) window.sorusAIEdit.open('editor');
     });
   });
 
@@ -38,7 +33,7 @@
   }
 
   // メニューの中身が画面の左右からはみ出さないよう、開いたときに寄せる向きを直す。ボタンは狭い画面では折り返すため、
-  // 右揃えで開く「仕上げ・告知」が行の左端に来ることも、左揃えの「文章を整える」が右端に来ることもある。
+  // 右揃えで開く「仕上げ・告知」が行の左端に来ることもある。
   var EDGE = 8;
   function fitPanel(panel) {
     panel.style.left = '';

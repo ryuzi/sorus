@@ -257,6 +257,14 @@
     textarea.setSelectionRange(start + selStart, start + selEnd);
   }
 
+  // 本文への書き込みはすべてこれを通す（browser-ai-editing.md §3.5）。AI の反映・事実確認の採用・リード文の挿入・全文翻訳・
+  // 原文からの挿入も、装飾ボタンと同じく Ctrl+Z で戻せる。select が真なら入れた範囲を選び、偽ならその末尾にカーソルを置く。
+  window.sorusEditor = {
+    replaceRange: function (start, end, text, select) {
+      replaceRange(start, end, text, select ? 0 : text.length, text.length);
+    }
+  };
+
   // 行の先頭に付ける記法（見出し・箇条書き・引用）。選んだ行がすべて付いていれば外す。
   var linePrefixes = {
     heading: { add: '## ', has: /^##\s/, strip: /^#{1,6}\s+/ },
@@ -458,10 +466,6 @@
     var loadingText = document.getElementById('ai-loading-text');
     var errorText = document.getElementById('ai-error-text');
     var guideText = document.getElementById('ai-guide-text');
-    var diffView = document.getElementById('ai-diff');
-    var noChange = document.getElementById('ai-proofread-nochange');
-    var scopeLabel = document.getElementById('ai-proofread-scope');
-    var applyButton = document.getElementById('ai-apply-proofread');
     var titleList = document.getElementById('ai-title-list');
     var summaryText = document.getElementById('ai-summary-text');
     var summaryCount = document.getElementById('ai-summary-count');
@@ -470,8 +474,6 @@
     var factSources = document.getElementById('ai-fact-sources');
     var factSourceList = document.getElementById('ai-fact-source-list');
     var searchEntryPoint = document.getElementById('ai-search-entry-point');
-    var academicText = document.getElementById('ai-academic-text');
-    var applyAcademicButton = document.getElementById('ai-apply-academic');
     var slugInput = document.getElementById('slug');
     var draftTopic = document.getElementById('ai-draft-topic');
     var draftNotes = document.getElementById('ai-draft-notes');
@@ -485,6 +487,8 @@
     var useRAG = document.getElementById('ai-use-rag');
     var buttons = toolbarAI.querySelectorAll('[data-ai-action]');
     var configured = toolbarAI.dataset.aiConfigured === 'true';
+    // 自由指示の無い翻訳に使う AI（設定の「翻訳に使う AI」）が使えるか。メインが未設定でも翻訳はできることがある。
+    var translateConfigured = toolbarAI.dataset.aiTranslateConfigured === 'true';
     // 使うAI（APIキーを登録したAIが2つ以上あるときだけ出る）。選んだAIは /admin/ai/* の要求に provider として付け、
     // 次に開いたときのためにこの端末に覚えておく（覚えられなくても、選んだ値はそのまま使える）。
     var providerSelect = document.getElementById('ai-provider-select');
@@ -499,27 +503,58 @@
         try { localStorage.setItem(providerStoreKey, providerSelect.value); } catch (_) {}
       });
     }
-    function setAIProvider(body) {
+    // 「過去記事を参照」も「使う AI」と同じく、この端末に覚えておく（browser-ai-editing.md §3.6）。
+    var ragStoreKey = 'sorus:ai-use-rag';
+    if (useRAG) {
+      try { useRAG.checked = localStorage.getItem(ragStoreKey) === 'true'; } catch (_) {}
+      useRAG.addEventListener('change', function () {
+        try { localStorage.setItem(ragStoreKey, useRAG.checked ? 'true' : 'false'); } catch (_) {}
+      });
+    }
+    // setAIOptions は AI への要求に、使う AI（provider）・過去記事の参照（use_rag）・この記事（article_id）を付ける。
+    function setAIOptions(body) {
       if (providerSelect && providerSelect.value) body.set('provider', providerSelect.value);
+      body.set('use_rag', useRAG && useRAG.checked ? 'true' : 'false');
+      if (articleId) body.set('article_id', articleId);
     }
 
+    // requestAI は AI の要求を送り、JSON を返す。失敗（HTTP のエラー）はサーバーの文言で Error にする。
+    function requestAI(url, body, signal) {
+      setAIOptions(body);
+      return fetch(url, {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrf, 'Accept': 'application/json' },
+        body: body,
+        credentials: 'same-origin',
+        signal: signal
+      }).then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (json) {
+          if (!res.ok) {
+            if (res.status === 401) throw new Error(T('js_session_expired'));
+            throw new Error(json.message || T('js_ai_failed_status', res.status));
+          }
+          return json;
+        });
+      });
+    }
+
+    // 本文を書き換えない操作（下書き・タイトル案・リード文・事実関係の確認）。本文を直す操作は ai_edit.js の「AI で直す」。
     var actions = {
       'draft': { title: T('js_ai_draft'), loading: T('js_ai_draft_loading') },
-      'proofread': { title: T('js_ai_proofread'), loading: T('js_ai_proofread_loading') },
       'suggest-titles': { title: T('js_ai_titles'), loading: T('js_ai_titles_loading') },
       'summarize': { title: T('js_ai_summary'), loading: T('js_ai_summary_loading') },
-      'fact-check': { title: T('js_ai_factcheck'), loading: T('js_ai_factcheck_loading'), endpoint: 'fact-check' },
-      'simplify': { title: T('js_ai_simplify'), loading: T('js_ai_simplify_loading'), endpoint: 'academic', academic: true },
-      'translate': { title: T('js_ai_translate'), loading: T('js_ai_translate_loading'), endpoint: 'academic', academic: true }
+      'fact-check': { title: T('js_ai_factcheck'), loading: T('js_ai_factcheck_loading') }
     };
     var controller = null;
-    // pending は反映待ちの推敲結果。反映時に本文が推敲前から変わっていないかを snapshot で確かめる。
-    var pending = null;
 
+    // showPane は name のペインと、そのペインのフッターの操作だけを出す。data-ai-off の付いた操作は（反映できる案が
+    // 無いときの「反映」など）、そのペインでも出さない。
     function showPane(name, title) {
       if (title) modalTitle.textContent = title;
       aiModal.querySelectorAll('[data-ai-pane]').forEach(function (el) { el.hidden = el.dataset.aiPane !== name; });
-      aiModal.querySelectorAll('[data-ai-footer]').forEach(function (el) { el.hidden = el.dataset.aiFooter !== name; });
+      aiModal.querySelectorAll('[data-ai-footer]').forEach(function (el) {
+        el.hidden = el.dataset.aiFooter !== name || el.hasAttribute('data-ai-off');
+      });
     }
 
     function openModal() {
@@ -536,7 +571,6 @@
     function onClose() {
       if (controller) controller.abort();
       controller = null;
-      pending = null;
       setBusy(false);
     }
 
@@ -554,6 +588,28 @@
       showPane('guide', T('js_ai_guide'));
       openModal();
     }
+
+    // AI のダイアログ（#ai-modal）を、「AI で直す」（ai_edit.js）と全文 AI 翻訳（editor_translate.js）からも使う。
+    window.sorusAI = {
+      readOnly: function () { return readOnly; },
+      configured: function () { return configured; },
+      translateConfigured: function () { return translateConfigured; },
+      useRAG: function () { return !!(useRAG && useRAG.checked); },
+      request: requestAI,
+      showPane: showPane,
+      showLoading: function (title, text) {
+        loadingText.textContent = text;
+        showPane('loading', title);
+        openModal();
+      },
+      open: openModal,
+      close: closeModal,
+      // notConfigured は要求に使った AI が未設定だと分かったときに、その AI の設定の案内を出す。
+      // 案内はその要求だけのもので、ほかの AI（メイン・翻訳に使う AI）の操作の可否（configured）は変えない。
+      notConfigured: function (guide) {
+        showGuide(guide || '');
+      }
+    };
 
     function run(action) {
       var meta = actions[action];
@@ -574,14 +630,9 @@
         if (draftTopic) draftTopic.focus();
         return;
       }
-      // 推敲は選択中の段落だけを対象にできる。タイトルとリード文は常に本文全体から作る。
-      var ctx = { snapshot: textarea.value, start: 0, end: textarea.value.length, selection: false };
-      if (action === 'proofread' && textarea.selectionStart !== textarea.selectionEnd) {
-        ctx.start = textarea.selectionStart;
-        ctx.end = textarea.selectionEnd;
-        ctx.selection = true;
-      }
-      var text = ctx.snapshot.slice(ctx.start, ctx.end);
+      // タイトル案・リード文・事実関係の確認は、いつも本文全体から作る。
+      var ctx = { snapshot: textarea.value };
+      var text = ctx.snapshot;
       if (!text.trim()) {
         window.cmsToast(T('js_ai_need_body'), 'error');
         return;
@@ -589,7 +640,6 @@
 
       if (controller) controller.abort();
       var current = controller = new AbortController();
-      pending = null;
       loadingText.textContent = meta.loading;
       showPane('loading', meta.title);
       openModal();
@@ -597,36 +647,14 @@
 
       var body = new URLSearchParams();
       body.set('text', text);
-      setAIProvider(body);
-      body.set('use_rag', useRAG && useRAG.checked ? 'true' : 'false');
-      if (articleId) body.set('article_id', articleId);
-      if (action === 'translate') { body.set('action', 'translate'); body.set('target_lang', 'en'); }
-      else if (action === 'simplify') body.set('action', 'simplify');
-      fetch('/admin/ai/' + (meta.endpoint || action), {
-        method: 'POST',
-        headers: { 'X-CSRF-Token': csrf, 'Accept': 'application/json' },
-        body: body,
-        credentials: 'same-origin',
-        signal: current.signal
-      }).then(function (res) {
-        return res.json().catch(function () { return {}; }).then(function (json) {
-          if (!res.ok) {
-            if (res.status === 401) throw new Error(T('js_session_expired'));
-            throw new Error(json.message || T('js_ai_failed_status', res.status));
-          }
-          return json;
-        });
-      }).then(function (json) {
+      requestAI('/admin/ai/' + action, body, current.signal).then(function (json) {
         if (current !== controller) return;
         if (!json.configured) {
-          configured = false;
+          // 選んだ AI だけが未設定。ほかの操作の可否（configured）は変えない。
           showGuide(json.guide);
           return;
         }
-        if (action === 'proofread') renderProofread(json, ctx);
-        else if (action === 'fact-check') renderFactCheck(json, ctx);
-        else if (action === 'simplify') renderProofread(json, ctx, meta.title);
-        else if (action === 'translate') renderAcademicText((json.text || (json.translation_result && json.translation_result.text) || ''), ctx, meta.title);
+        if (action === 'fact-check') renderFactCheck(json, ctx);
         else if (action === 'suggest-titles') renderTitles(json.titles || []);
         else renderSummary(json.summary || '');
       }).catch(function (err) {
@@ -636,23 +664,6 @@
       }).finally(function () {
         if (current === controller) setBusy(false);
       });
-    }
-
-    function renderProofread(json, ctx, title) {
-      // diff_html はサーバーでエスケープ済みの <ins>/<del> だけを含む。
-      diffView.innerHTML = json.diff_html || '';
-      noChange.hidden = !!json.changed;
-      scopeLabel.textContent = ctx.selection ? T('js_ai_scope_selection') : T('js_ai_scope_body');
-      pending = json.changed ? { text: json.improved_text, ctx: ctx } : null;
-      showPane('proofread', title || actions.proofread.title);
-      applyButton.hidden = !pending;
-    }
-
-    function renderAcademicText(text, ctx, title) {
-      academicText.value = text;
-      pending = text ? { text: text, ctx: ctx } : null;
-      showPane('academic-text', title);
-      applyAcademicButton.hidden = !pending;
     }
 
     function renderFactCheck(json, ctx) {
@@ -688,10 +699,8 @@
               window.cmsToast(T('js_fact_not_found'), 'error');
               return;
             }
-            textarea.setRangeText(claim.suggestion, offset, offset + claim.claim.length, 'select');
-            textarea.dispatchEvent(new Event('input', { bubbles: true }));
             closeModal();
-            textarea.focus();
+            window.sorusEditor.replaceRange(offset, offset + claim.claim.length, claim.suggestion, true);
             window.cmsToast(T('js_fact_applied'), 'success');
           });
           item.appendChild(adopt);
@@ -710,7 +719,6 @@
         searchEntryPoint.removeAttribute('srcdoc');
         searchEntryPoint.hidden = true;
       }
-      pending = null;
       showPane('fact-check', actions['fact-check'].title);
     }
 
@@ -756,31 +764,6 @@
       showPane('summary', actions.summarize.title);
     }
 
-    applyButton.addEventListener('click', function () {
-      if (!pending || readOnly) return;
-      if (textarea.value !== pending.ctx.snapshot) {
-        window.cmsToast(T('js_proofread_changed'), 'error');
-        return;
-      }
-      textarea.setRangeText(pending.text, pending.ctx.start, pending.ctx.end, pending.ctx.selection ? 'select' : 'start');
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
-      closeModal();
-      textarea.focus();
-      window.cmsToast(T('js_proofread_applied'), 'success');
-    });
-    applyAcademicButton.addEventListener('click', function () {
-      if (!pending || readOnly) return;
-      if (textarea.value !== pending.ctx.snapshot) {
-        window.cmsToast(T('js_generate_changed'), 'error');
-        return;
-      }
-      textarea.setRangeText(pending.text, pending.ctx.start, pending.ctx.end, 'select');
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
-      closeModal();
-      textarea.focus();
-      window.cmsToast(T('js_generate_applied'), 'success');
-    });
-
     if (draftGenerateBtn) {
       draftGenerateBtn.addEventListener('click', function () {
         if (readOnly) return;
@@ -798,30 +781,12 @@
 
         var body = new URLSearchParams();
         body.set('topic', topic);
-        setAIProvider(body);
         body.set('notes', draftNotes ? draftNotes.value : '');
         body.set('context', draftContext ? draftContext.value : '');
-        if (articleId) body.set('article_id', articleId);
-        body.set('use_rag', useRAG && useRAG.checked ? 'true' : 'false');
 
-        fetch('/admin/ai/draft', {
-          method: 'POST',
-          headers: { 'X-CSRF-Token': csrf, 'Accept': 'application/json' },
-          body: body,
-          credentials: 'same-origin',
-          signal: current.signal
-        }).then(function (res) {
-          return res.json().catch(function () { return {}; }).then(function (json) {
-            if (!res.ok) {
-              if (res.status === 401) throw new Error(T('js_session_expired'));
-              throw new Error(json.message || T('js_ai_failed_status', res.status));
-            }
-            return json;
-          });
-        }).then(function (json) {
+        requestAI('/admin/ai/draft', body, current.signal).then(function (json) {
           if (current !== controller) return;
           if (!json.configured) {
-            configured = false;
             showGuide(json.guide);
             return;
           }
@@ -866,10 +831,10 @@
         if (draftPreviewSummary && excerptInput && draftPreviewSummary.value.trim()) {
           changeField(excerptInput, draftPreviewSummary.value.trim());
         }
-        if (draftPreviewContent) {
-          changeField(textarea, draftPreviewContent.value);
-        }
         closeModal();
+        if (draftPreviewContent) {
+          window.sorusEditor.replaceRange(0, textarea.value.length, draftPreviewContent.value, false);
+        }
         textarea.focus();
         window.cmsToast(T('js_draft_applied'), 'success');
       }
@@ -886,9 +851,8 @@
     });
     document.getElementById('ai-summary-insert').addEventListener('click', function () {
       if (readOnly || !summaryText.value.trim()) return;
-      textarea.setRangeText(summaryText.value.trim() + '\n\n', 0, 0, 'start');
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
       closeModal();
+      window.sorusEditor.replaceRange(0, 0, summaryText.value.trim() + '\n\n', false);
       window.cmsToast(T('js_summary_inserted'), 'success');
     });
 
@@ -1286,7 +1250,7 @@
         proxy.disabled = true;
       });
       textarea.readOnly = true;
-      document.querySelectorAll('#ai-toolbar [data-ai-action], [data-ai-partial], #translate-article-btn, #source-partial-translate-btn').forEach(function (b) { b.disabled = true; });
+      document.querySelectorAll('#ai-toolbar [data-ai-action], [data-ai-edit], #translate-article-btn, #source-partial-translate-btn').forEach(function (b) { b.disabled = true; });
       window.cmsToast(message, 'error');
     }
 

@@ -117,12 +117,12 @@ func TestEditorMobileLayout(t *testing.T) {
 		if !strings.Contains(toolbar, "flex-wrap") || strings.Contains(toolbar, "overflow-x-auto") {
 			t.Errorf("toolbar must wrap without a scroll container: %s", toolbar)
 		}
-		// 「AI で下書き」→「文章を整える」→「仕上げ・告知」の順に並べる。
+		// 「AI で下書き」→「AI で直す」→「仕上げ・告知」の順に並べる。
 		draft := strings.Index(body, `data-ai-action="draft"`)
-		proof := strings.Index(body, `data-ai-action="proofread"`)
+		fix := strings.Index(body, `data-ai-edit`)
 		titles := strings.Index(body, `data-ai-action="suggest-titles"`)
-		if !(draft >= 0 && draft < proof && proof < titles) {
-			t.Errorf("toolbar order: draft=%d proofread=%d titles=%d", draft, proof, titles)
+		if !(draft >= 0 && draft < fix && fix < titles) {
+			t.Errorf("toolbar order: draft=%d fix=%d titles=%d", draft, fix, titles)
 		}
 		bar := tagWithID(t, body, "mobile-action-bar")
 		if !strings.Contains(bar, "fixed") || !strings.Contains(bar, "lg:hidden") {
@@ -132,7 +132,7 @@ func TestEditorMobileLayout(t *testing.T) {
 }
 
 // 翻訳編集画面（+EN）のスマートフォン表示（admin_ux_phase5_spec.md §1.5）: 原文バーと AI ツールバーは折り返し、
-// 「選択範囲を英語に翻訳・推敲」→「文章を整える」→「仕上げ・告知」の順。原文の枠は狭い画面でも編集欄と同じ高さで、
+// 「全文をAI翻訳」→「AI で直す」→「仕上げ・告知」の順。原文の枠は狭い画面でも編集欄と同じ高さで、
 // 文字は 16px（iOS で拡大されない大きさ）。編集・プレビューのタブはそのまま使える。
 func TestEditorMobileTranslationLayout(t *testing.T) {
 	t.Parallel()
@@ -152,11 +152,11 @@ func TestEditorMobileTranslationLayout(t *testing.T) {
 			t.Errorf("%s must wrap on small screens: %s", id, tag)
 		}
 	}
-	partial := strings.Index(body, `data-ai-partial`)
-	proof := strings.Index(body, `data-ai-action="proofread"`)
+	translate := strings.Index(body, `id="translate-article-btn"`)
+	fix := strings.Index(body, `data-ai-edit`)
 	titles := strings.Index(body, `data-ai-action="suggest-titles"`)
-	if !(partial >= 0 && partial < proof && proof < titles) {
-		t.Errorf("translation toolbar order: partial=%d proofread=%d titles=%d", partial, proof, titles)
+	if !(translate >= 0 && translate < fix && fix < titles) {
+		t.Errorf("translation toolbar order: translate=%d fix=%d titles=%d", translate, fix, titles)
 	}
 	src := tagWithID(t, body, "source-body-scroll")
 	for _, want := range []string{"h-[60vh]", "lg:h-[65vh]", "text-base", "lg:text-sm", "overflow-y-auto"} {

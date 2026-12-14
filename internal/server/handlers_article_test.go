@@ -422,7 +422,7 @@ func TestDesktopOverdueSkipsArticlePublishReflect(t *testing.T) {
 	}
 }
 
-func TestArticleTranslatePartialAndFull(t *testing.T) {
+func TestArticleTranslateFull(t *testing.T) {
 	t.Parallel()
 	fake := &fakeAI{}
 	env := newTestEnvWith(t, Config{
@@ -431,63 +431,23 @@ func TestArticleTranslatePartialAndFull(t *testing.T) {
 		SiteDescription: "先端研究の情報発信",
 	}, nil)
 	c := env.loggedIn(studentA)
-
-	// 1. 原文記事を作成
 	srcID := c.createArticle("日本語タイトル", "# 日本語本文\n\n段落です。")
 
-	// 2. 記事全体の一括翻訳（従来互換）
-	t.Run("full article translation backward compatibility", func(t *testing.T) {
-		reqBody := `{"source_article_id":"` + srcID + `","target_lang":"en"}`
+	t.Run("full article translation returns fields", func(t *testing.T) {
+		reqBody := `{"source_article_id":"` + srcID + `","target_lang":"en","instruction":"高校生向けにわかりやすく"}`
 		res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(reqBody))
 		expectStatus(t, res, http.StatusOK)
-
-		var out struct {
-			OK       bool   `json:"ok"`
-			Title    string `json:"title"`
-			Excerpt  string `json:"excerpt"`
-			Markdown string `json:"markdown"`
-			Error    string `json:"error"`
-		}
+		var out translateResponse
 		if err := json.Unmarshal([]byte(res.Body), &out); err != nil {
 			t.Fatalf("unmarshal json: %v\n%s", err, res.Body)
 		}
-		if !out.OK || out.Title != "Translated: 日本語タイトル" || out.Markdown != "Translated: # 日本語本文\n\n段落です。" {
-			t.Errorf("full translation result mismatch: %+v", out)
+		if !out.Configured || out.Provider != "Fake (test-model)" || len(out.Fields) != 3 ||
+			out.Fields[0].After != "Translated: 日本語タイトル" || out.Fields[2].After != "Translated: # 日本語本文\n\n段落です。" {
+			t.Errorf("full translation result mismatch: %s", res.Body)
 		}
-	})
-
-	// 3. 部分テキストの意図指定型翻訳・推敲
-	t.Run("partial intent-driven translation", func(t *testing.T) {
-		reqBody := `{
-			"text": "この部分は親しみやすく翻訳してください。",
-			"target_lang": "en",
-			"source_lang": "ja",
-			"style": "friendly",
-			"instruction": "高校生向けにわかりやすく",
-			"source_article_id": "` + srcID + `"
-		}`
-		res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(reqBody))
-		expectStatus(t, res, http.StatusOK)
-
-		var out struct {
-			OK             bool   `json:"ok"`
-			TranslatedText string `json:"translated_text"`
-			Error          string `json:"error"`
-		}
-		if err := json.Unmarshal([]byte(res.Body), &out); err != nil {
-			t.Fatalf("unmarshal json: %v\n%s", err, res.Body)
-		}
-		if !out.OK || out.TranslatedText != "Translated: この部分は親しみやすく翻訳してください。" {
-			t.Errorf("partial translation result mismatch: %+v", out)
-		}
-
 		fake.mu.Lock()
 		lastOpts := fake.lastTranslateOpts
 		fake.mu.Unlock()
-
-		if lastOpts.Style != "friendly" {
-			t.Errorf("opts.Style = %q, want friendly", lastOpts.Style)
-		}
 		if lastOpts.Instruction != "高校生向けにわかりやすく" {
 			t.Errorf("opts.Instruction = %q, want 高校生向けにわかりやすく", lastOpts.Instruction)
 		}
@@ -496,72 +456,16 @@ func TestArticleTranslatePartialAndFull(t *testing.T) {
 		}
 	})
 
-	// 4. パラメータ不足時のバリデーション
 	t.Run("validation on empty params", func(t *testing.T) {
-		reqBody := `{"target_lang":"en"}`
-		res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(reqBody))
+		res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(`{"target_lang":"en"}`))
 		expectStatus(t, res, http.StatusBadRequest)
 	})
 
-	// Critical 1: 空白テキスト送信時に全体翻訳へフォールスルーせず400を返す
-	t.Run("blank text validation blocks fallthrough", func(t *testing.T) {
-		reqBody := `{"text":"   \t\n  ","source_article_id":"` + srcID + `","target_lang":"en"}`
-		res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(reqBody))
-		expectStatus(t, res, http.StatusBadRequest)
-		expectContains(t, res.Body, "翻訳するテキストを入力してください")
-	})
-
-	// Major 7: 前後文脈の受け渡し確認
-	t.Run("surrounding context passed to translation options", func(t *testing.T) {
-		reqBody := `{
-			"text": "中心テキスト",
-			"target_lang": "en",
-			"before_context": "これは直前の文章です。",
-			"after_context": "これは直後の文章です。"
-		}`
-		res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(reqBody))
-		expectStatus(t, res, http.StatusOK)
-
-		fake.mu.Lock()
-		lastOpts := fake.lastTranslateOpts
-		fake.mu.Unlock()
-
-		if lastOpts.BeforeContext != "これは直前の文章です。" {
-			t.Errorf("opts.BeforeContext = %q, want これは直前の文章です。", lastOpts.BeforeContext)
-		}
-		if lastOpts.AfterContext != "これは直後の文章です。" {
-			t.Errorf("opts.AfterContext = %q, want これは直後の文章です。", lastOpts.AfterContext)
-		}
-	})
-
-	// Major 2 & 3: DeepL指定＋指示ありでLLM未設定の場合のスマートルーティングと警告
-	t.Run("deepl with instruction warning when llm unconfigured", func(t *testing.T) {
-		reqBody := `{
-			"text": "テキスト",
-			"target_lang": "en",
-			"provider": "deepl",
-			"instruction": "丁寧な口調で"
-		}`
-		// DeepL未設定（キーなし）の場合は APIキー未設定エラー (400) になるが、
-		// 構成済みプロバイダーであれば警告付きで 200 が返る。
-		// ここでは fakeAI ではなく deepl プロバイダーが初期化されるためキー未設定(400)を検証
-		res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(reqBody))
-		// DeepL の API キーが空なので 400 Bad Request
-		expectStatus(t, res, http.StatusBadRequest)
-		expectContains(t, res.Body, "API キーが未設定です")
-	})
-
-	// 5. エディタ画面でのUI要素レンダリング確認
-	t.Run("render partial translation UI elements in editor", func(t *testing.T) {
+	t.Run("editor uses the AI edit dialog instead of the partial translation dialog", func(t *testing.T) {
 		res := c.get("/admin/articles/" + srcID + "/edit")
 		expectStatus(t, res, http.StatusOK)
-		expectContains(t, res.Body,
-			`data-ai-partial`,
-			`id="partial-translate-modal"`,
-			`name="partial-style"`,
-			`id="partial-translate-instruction"`,
-			`id="partial-translate-submit"`,
-		)
+		expectContains(t, res.Body, `data-ai-edit`, `data-ai-pane="compose"`, `data-ai-pane="review"`, `id="ai-edit-instruction"`, `/static/js/ai_edit.js`)
+		expectNotContains(t, res.Body, `data-ai-partial`, `id="partial-translate-modal"`, `name="partial-style"`, `id="translate-confirm-modal"`)
 	})
 }
 
@@ -582,48 +486,40 @@ func (f *failOnTranslateAI) Translate(_ context.Context, text string, _, _ strin
 func TestArticleTranslateDoesNotReturnRawAIError(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, request, prefix string
-		failAt                int
+		name, prefix string
+		failAt       int
 	}{
-		{"partial", `{"text":"本文","target_lang":"en"}`, "翻訳処理に失敗しました: ", 1},
-		{"title", `{"source_article_id":"%s","target_lang":"en"}`, "タイトルの翻訳に失敗しました: ", 1},
-		{"excerpt", `{"source_article_id":"%s","target_lang":"en"}`, "抜粋の翻訳に失敗しました: ", 2},
-		{"body", `{"source_article_id":"%s","target_lang":"en"}`, "本文の翻訳に失敗しました: ", 3},
+		{"title", "タイトルの翻訳に失敗しました: ", 1},
+		{"excerpt", "抜粋の翻訳に失敗しました: ", 2},
+		{"body", "本文の翻訳に失敗しました: ", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &failOnTranslateAI{failAt: tc.failAt}
 			env := newTestEnvWith(t, Config{AI: fake}, nil)
 			c := env.loggedIn(studentA)
 			srcID := c.createArticle("日本語タイトル", "本文")
-			if tc.name != "partial" {
-				if _, err := env.db.Exec(`UPDATE articles SET excerpt = '抜粋' WHERE id = ?`, srcID); err != nil {
-					t.Fatal(err)
-				}
+			if _, err := env.db.Exec(`UPDATE articles SET excerpt = '抜粋' WHERE id = ?`, srcID); err != nil {
+				t.Fatal(err)
 			}
-			body := tc.request
-			if tc.name != "partial" {
-				body = fmt.Sprintf(body, srcID)
-			}
-			res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(body))
-			expectStatus(t, res, http.StatusOK)
+			res := c.postAPI("/admin/articles/translate", "application/json",
+				strings.NewReader(fmt.Sprintf(`{"source_article_id":"%s","target_lang":"en"}`, srcID)))
+			expectStatus(t, res, http.StatusBadGateway)
 			var out struct {
-				OK    bool   `json:"ok"`
-				Error string `json:"error"`
+				Message string `json:"message"`
 			}
 			if err := json.Unmarshal([]byte(res.Body), &out); err != nil {
 				t.Fatal(err)
 			}
 			want := tc.prefix + "AIの応答が途中で切れたため、保存していません。記事を短く分けてもう一度試してください"
-			if out.OK || out.Error != want || strings.Contains(out.Error, ai.ErrTruncated.Error()) {
+			if out.Message != want || strings.Contains(res.Body, ai.ErrTruncated.Error()) {
 				t.Errorf("translation error = %+v, want safe Japanese error %q", out, want)
 			}
 		})
 	}
 }
 
-// AI翻訳の応答に必須の差分が無いときは、確認ダイアログ・置き換えに進まず通常のエラーとして通知する。
-// サーバーは編集欄の内容が送られたら必ず差分（changed 付き）を付けること、編集画面の script は差分欠落を
-// 空差分で補わないこと（辞書キー経由の JA/EN エラーで置き換えを中止する）を確かめる。
+// AI翻訳の応答は欄ごとの変更（fields）を必ず持つ。編集画面の script は差分欠落を空差分で補わないこと
+// （辞書キー経由の JA/EN エラーで置き換えを中止する）を確かめる。
 func TestArticleTranslateDiffMissingAbortsReplacement(t *testing.T) {
 	t.Parallel()
 	fake := &fakeAI{}
@@ -631,38 +527,28 @@ func TestArticleTranslateDiffMissingAbortsReplacement(t *testing.T) {
 	c := env.loggedIn(studentA)
 	srcID := c.createArticle("日本語タイトル", "# 日本語本文")
 
-	// 1. 編集欄の内容を送ると、応答に必須の差分（changed 付き）が入る。
+	// 1. 編集欄の内容を送ると、応答の fields に欄ごとの差分（changed 付き）が入る。
 	reqBody := `{"source_article_id":"` + srcID + `","target_lang":"en",` +
 		`"current_title":"書きかけの題","current_excerpt":"","current_markdown":"書きかけの本文"}`
 	res := c.postAPI("/admin/articles/translate", "application/json", strings.NewReader(reqBody))
 	expectStatus(t, res, http.StatusOK)
-	var out struct {
-		OK    bool   `json:"ok"`
-		Title string `json:"title"`
-		Diff  *struct {
-			Changed   bool   `json:"changed"`
-			TitleHTML string `json:"title_html"`
-			BodyHTML  string `json:"body_html"`
-		} `json:"diff"`
-	}
+	var out translateResponse
 	if err := json.Unmarshal([]byte(res.Body), &out); err != nil {
 		t.Fatalf("unmarshal json: %v\n%s", err, res.Body)
 	}
-	if !out.OK || out.Diff == nil {
-		t.Fatalf("translation response has no diff: %s", res.Body)
-	}
-	if !out.Diff.Changed || out.Diff.TitleHTML == "" || out.Diff.BodyHTML == "" {
-		t.Errorf("translation diff = %+v, want changed with title/body HTML", out.Diff)
+	if len(out.Fields) != 3 || !out.Fields[0].Changed || out.Fields[0].DiffHTML == "" || !out.Fields[2].Changed || out.Fields[2].DiffHTML == "" {
+		t.Errorf("translation fields = %+v, want changed title/body with diff HTML", out.Fields)
 	}
 
-	// 2. 編集画面のスクリプト（static/js/editor_translate.js）は差分欠落を空差分で補わず、辞書キー経由のエラーで置き換えを中止する。
+	// 2. 編集画面のスクリプト（static/js/editor_translate.js）は fields の欠落を空の変更で補わず、辞書キー経由のエラーで
+	// 置き換えを中止する。確認は「AI で直す」と同じ確認画面（window.sorusAIEdit.openFields）で行う。
 	// 文言は画面の window.sorusT（表示言語の辞書）から引く。
 	edit := c.get("/admin/articles/" + srcID + "/edit")
 	expectStatus(t, edit, http.StatusOK)
 	expectContains(t, edit.Body, "AI翻訳の応答を読み取れませんでした", "/static/js/editor_translate.js")
 	js := c.get("/static/js/editor_translate.js").Body
-	expectContains(t, js, `typeof data.diff.changed !== 'boolean'`, `T('translate_diff_unreadable')`)
-	expectNotContains(t, js, `data.diff = { title_html`)
+	expectContains(t, js, `!Array.isArray(fields)`, `T('translate_diff_unreadable')`, `window.sorusAIEdit.openFields(`)
+	expectNotContains(t, js, `data.diff`, `res.data.ok`, `translate-confirm-modal`)
 	c.useEnglish()
 	en := c.get("/admin/articles/" + srcID + "/edit")
 	expectStatus(t, en, http.StatusOK)
@@ -681,16 +567,12 @@ func TestArticleTranslateEmptyEditorDiffMissingAbortsApply(t *testing.T) {
 	js := c.get("/static/js/editor_translate.js").Body
 	assertOrder := func(body, unreadable string) {
 		t.Helper()
-		start := strings.Index(body, "sorus.postJSON('/admin/articles/translate',")
+		start := strings.Index(body, "AI.request('/admin/articles/translate',")
 		if start < 0 {
 			t.Fatal("translate request not found in editor_translate.js")
 		}
 		script := body[start:]
-		// doTranslate の応答処理だけを見る（部分翻訳の fetch は data.translated_text を読む別の処理）。
-		if end := strings.Index(script, "data.translated_text"); end >= 0 {
-			script = script[:end]
-		}
-		diffCheck := strings.Index(script, "typeof data.diff.changed !== 'boolean'")
+		diffCheck := strings.Index(script, "!Array.isArray(fields)")
 		emptyBranch := strings.Index(script, "if (!hasContent)")
 		if diffCheck < 0 || emptyBranch < 0 {
 			t.Fatalf("translate handler shape changed: diffCheck=%d hasContent=%d", diffCheck, emptyBranch)
@@ -736,13 +618,13 @@ func TestArticleEditorFormattingToolbarAndGuide(t *testing.T) {
 		`id="editor-media-bar"`, `id="dropzone" for="image-input"`, `id="gallery-modal-open"`, `id="media-picker-open" data-media-picker-open="insert"`,
 		// カテゴリ管理は青い下線リンクではなく、控えめなボタン。
 		`id="category-manage-link" class="btn btn-ghost btn-sm`,
-		// プレビューは簡易表示と明示し、保存前は公開デザインで確かめられないことを案内する。
-		`内容のプレビュー（簡易表示）`, `id="public-design-hint"`, `下書き保存すると公開デザインで確認できます`)
-	// 「選択範囲をAI推敲」は「文章を整える ▾」の項目だけにし、装飾バーの重複ボタンは出さない（admin_ux_phase5_spec.md §1.4）。
-	expectNotContains(t, ja.Body, `text-blue-700 underline`, `<span>Markdown <span`, `id="public-design-link"`, `partial-translate-open-btn`)
+		// プレビューは簡易表示と明示し、新規でも「公開デザインで確認」で入力中の内容を確かめられる（live-theme-preview.md §3.7）。
+		`内容のプレビュー（簡易表示）`, `id="public-design-link" data-design-preview=""`)
+	// AI で本文を直す入口は AI ツールバーの「AI で直す」だけにし、装飾バーに重複ボタンは出さない（browser-ai-editing.md §3.1）。
+	expectNotContains(t, ja.Body, `text-blue-700 underline`, `<span>Markdown <span`, `id="public-design-hint"`, `partial-translate-open-btn`)
 	toolbar := ja.Body[strings.Index(ja.Body, `id="editor-format-toolbar"`):]
 	toolbar = toolbar[:strings.Index(toolbar, `id="editor-wrap"`)]
-	expectNotContains(t, toolbar, `AI推敲`, `AI翻訳`, `data-ai-partial`)
+	expectNotContains(t, toolbar, `AI推敲`, `AI翻訳`, `data-ai-edit`)
 	if strings.Index(ja.Body, `id="editor-format-toolbar"`) > strings.Index(ja.Body, `id="content_markdown"`) {
 		t.Error("formatting toolbar should be placed above the body textarea")
 	}
@@ -755,50 +637,87 @@ func TestArticleEditorFormattingToolbarAndGuide(t *testing.T) {
 	expectStatus(t, en, http.StatusOK)
 	expectContains(t, en.Body, `>Heading</button>`, `>Bold</button>`, `>Link</button>`, `>List</button>`, `>Quote</button>`,
 		`>Code</button>`, `>Math</button>`, `>? Writing guide</button>`, `For advanced users: Markdown syntax is supported.`,
-		`Content preview (quick view)`, `Save a draft to check it in the site design`)
+		`Content preview (quick view)`, `View in site design ↗`)
+	expectNotContains(t, en.Body, `Save a draft to check it in the site design`)
 	expectNotContains(t, en.Body, `見出し</button>`, `書き方ガイド`)
 }
 
-// 「公開デザインで確認 ↗」（admin_ux_phase5_spec.md §1.4）は、保存済みの記事ならステータスを問わず出す。下書き・校閲待ち・
-// 予約中は公開テーマで保存済みの内容を表示する /admin/articles/{id}/preview を、公開中は公開 URL を別タブで開く。
-// 未保存の新規記事だけは、下書き保存すると確かめられることを案内する。
+// expectOneDesignPreviewButton は編集画面の「公開デザインで確認 ↗」が、記事 ID id を送るボタン1つ（翻訳モードでは原文バーにも
+// もう1つ）で、記事フォームの外に送信用の隠しフォームがあり、古いリンク・案内・ツールチップが無いことを確かめる。
+func expectOneDesignPreviewButton(t *testing.T, body, id string, translation bool) {
+	t.Helper()
+	want := 1
+	if translation {
+		want = 2
+	}
+	if n := strings.Count(body, `data-design-preview="`); n != want {
+		t.Errorf("data-design-preview appears %d times, want %d", n, want)
+	}
+	expectContains(t, body,
+		`<button type="button" id="public-design-link" data-design-preview="`+id+`"`, `公開デザインで確認 ↗`,
+		`<form id="design-preview-form" method="post" action="/admin/design-preview" target="_blank" rel="noopener" hidden>`)
+	if translation {
+		expectContains(t, body, `<button type="button" id="translation-public-design-link" data-design-preview="`+id+`"`)
+	}
+	// 送信用のフォームは記事フォームの外（記事フォームを送ると保存用の処理が動くため）で、CSRF だけを持つ。
+	formAt, articleAt := strings.Index(body, `id="design-preview-form"`), strings.Index(body, `id="article-form"`)
+	if formAt < 0 || articleAt < 0 || formAt < articleAt+strings.Index(body[articleAt:], `</form>`) {
+		t.Error("design-preview-form should come after the article form")
+	}
+	pf := body[formAt:]
+	pf = pf[:strings.Index(pf, `</form>`)]
+	expectContains(t, pf, `name="_csrf"`)
+	if strings.Count(pf, `<input`) != 1 {
+		t.Errorf("design-preview-form should hold only the CSRF token: %s", pf)
+	}
+	expectNotContains(t, body, `id="public-design-hint"`, `下書き保存すると公開デザインで確認できます`, `data-desktop-preview`,
+		`/preview-open`, `/preview" target`, `公開テーマを当てた見た目を別タブで開きます`)
+	if tag := tagWithID(t, body, "public-design-link"); strings.Contains(tag, `title=`) || strings.Contains(tag, `href=`) {
+		t.Errorf("public-design-link should be a plain button without a tooltip or URL: %s", tag)
+	}
+}
+
+// 「公開デザインで確認 ↗」（live-theme-preview.md §3.7）は、新規・下書き・校閲待ち・予約中・公開中・閲覧専用のどれでも
+// 同じ位置・同じ文言のボタン1つで、いま入力している内容を隠しフォームで /admin/design-preview に送る（記事 ID は新規なら空）。
 func TestArticleEditorPublicDesignLink(t *testing.T) {
 	t.Parallel()
 	future := time.Now().Add(48 * time.Hour)
-	var reviewID, scheduledID string
+	var reviewID, scheduledID, otherPubID string
 	env := newTestEnvWith(t, Config{}, func(db *sqlx.DB) {
 		catID := seedCategory(t, db, "デザイン確認", "design-check", "")
 		reviewID = seedArticle(t, db, article.Article{Title: "校閲待ちの記事", Slug: "review-design", CategoryID: catID, ContentMarkdown: "本文", Status: article.StatusReview})
 		scheduledID = seedArticle(t, db, article.Article{Title: "予約中の記事", Slug: "scheduled-design", CategoryID: catID, ContentMarkdown: "本文", Status: article.StatusPublished, PublishedAt: &future})
+		otherPubID = seedArticle(t, db, article.Article{Title: "ほかの人の公開記事", Slug: "other-published", CategoryID: catID, ContentMarkdown: "本文",
+			Status: article.StatusPublished, AuthorID: chief.ID})
 	})
 	ed := env.loggedIn(chief)
 
 	newPage := ed.get("/admin/articles/new")
 	expectStatus(t, newPage, http.StatusOK)
-	expectContains(t, newPage.Body, `id="public-design-hint"`, `下書き保存すると公開デザインで確認できます`)
-	expectNotContains(t, newPage.Body, `id="public-design-link"`, `/preview"`)
+	expectOneDesignPreviewButton(t, newPage.Body, "", false)
 
 	draftLoc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("下書きの記事", "draft-design", "draft")), "/admin/articles/")
 	draftID := editPathPattern.FindStringSubmatch(draftLoc)[1]
-	for name, id := range map[string]string{"draft": draftID, "review": reviewID, "scheduled": scheduledID} {
-		res := ed.get("/admin/articles/" + id + "/edit")
-		expectStatus(t, res, http.StatusOK)
-		expectContains(t, res.Body, `id="public-design-link" href="/admin/articles/`+id+`/preview" target="_blank" rel="noopener"`, `公開デザインで確認 ↗`)
-		if strings.Contains(res.Body, `id="public-design-hint"`) {
-			t.Errorf("%s: saved article should not show the save hint", name)
-		}
-	}
-
 	pubLoc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("公開した記事", "published-design", "publish")), "/admin/articles/")
-	pub := ed.get("/admin/articles/" + editPathPattern.FindStringSubmatch(pubLoc)[1] + "/edit")
-	expectStatus(t, pub, http.StatusOK)
-	expectContains(t, pub.Body, `id="public-design-link" href="/articles/published-design" target="_blank" rel="noopener"`, `公開デザインで確認 ↗`)
-	expectNotContains(t, pub.Body, `id="public-design-hint"`)
+	pubID := editPathPattern.FindStringSubmatch(pubLoc)[1]
+	for name, id := range map[string]string{"draft": draftID, "review": reviewID, "scheduled": scheduledID, "published": pubID} {
+		t.Run(name, func(t *testing.T) {
+			res := ed.get("/admin/articles/" + id + "/edit")
+			expectStatus(t, res, http.StatusOK)
+			expectOneDesignPreviewButton(t, res.Body, id, false)
+		})
+	}
 	expectStatus(t, env.newClient().get("/articles/published-design"), http.StatusOK)
+
+	// 閲覧専用（公開の権限が無いライターが公開中の記事を開いた）でもボタンは出す。
+	ro := env.loggedIn(studentB).get("/admin/articles/" + otherPubID + "/edit")
+	expectStatus(t, ro, http.StatusOK)
+	expectOneDesignPreviewButton(t, ro.Body, otherPubID, false)
 
 	expectStatus(t, ed.get("/admin/set-lang?lang=en&return=/admin"), http.StatusSeeOther)
 	en := ed.get("/admin/articles/" + draftID + "/edit")
 	expectContains(t, en.Body, `View in site design ↗`)
+	expectNotContains(t, en.Body, `Save a draft to check it in the site design`, `Open it with the site theme applied`)
 }
 
 // 翻訳編集画面（+EN, admin_ux_phase5_spec.md §1.5）: 原文バーに「全文をAI翻訳」と表示の2択（原文と比較 / 仕上がりプレビュー）、
@@ -840,14 +759,14 @@ func TestArticleEditorTranslationModeLayout(t *testing.T) {
 		}
 		toolbar := body[toolbarAt:]
 		toolbar = toolbar[:strings.Index(toolbar, `src="/static/js/ai.js`)]
-		expectContains(t, toolbar, `data-ai-mode="translation"`, `data-ai-partial`, `選択範囲を英語に翻訳・推敲`,
+		expectContains(t, toolbar, `data-ai-mode="translation"`, `data-ai-edit`, `AI で直す`,
 			`id="translate-article-btn" class="btn btn-primary btn-sm`, `全文をAI翻訳`,
 			`id="translation-view-toggle" role="group"`, `data-view-mode="compare" aria-pressed="true"`, `data-view-mode="preview" aria-pressed="false"`,
 			`>原文と比較</button>`, `>仕上がりプレビュー</button>`,
-			`data-ai-action="proofread"`, `data-ai-action="suggest-titles"`, `data-ai-action="summarize"`, `id="social-open-button"`)
-		expectNotContains(t, toolbar, `data-ai-action="draft"`, `AI で下書き`, `data-ai-action="translate"`, `指示・トーンを指定して直す`)
-		// 並びは「全文をAI翻訳」（主導線・最上段の左端）→「選択範囲を英語に翻訳・推敲」→表示の2択→メニュー→右端の参照・使う AI。
-		order := []string{`id="translate-article-btn"`, `data-ai-partial`, `id="translation-view-toggle"`, `<details`, `id="ai-toolbar-side"`, `id="ai-use-rag"`}
+			`data-ai-action="fact-check"`, `data-ai-action="suggest-titles"`, `data-ai-action="summarize"`, `id="social-open-button"`)
+		expectNotContains(t, toolbar, `data-ai-action="draft"`, `AI で下書き`, `data-ai-action="translate"`, `data-ai-partial`, `選択範囲を英語に翻訳・推敲`)
+		// 並びは「全文をAI翻訳」（主導線・最上段の左端）→「AI で直す」→「仕上げ・告知 ▾」→表示の2択→右端の参照・使う AI。
+		order := []string{`id="translate-article-btn"`, `data-ai-edit`, `<details`, `id="translation-view-toggle"`, `id="ai-toolbar-side"`, `id="ai-use-rag"`}
 		for i := 1; i < len(order); i++ {
 			if a, b := strings.Index(toolbar, order[i-1]), strings.Index(toolbar, order[i]); a < 0 || b < 0 || a > b {
 				t.Errorf("translation toolbar: %s should come before %s", order[i-1], order[i])
@@ -872,9 +791,8 @@ func TestArticleEditorTranslationModeLayout(t *testing.T) {
 		res := ed.get("/admin/articles/new?source_article_id=art-ja-src&lang=en")
 		expectStatus(t, res, http.StatusOK)
 		check(t, res.Body)
-		// 未保存なので、公開デザインのリンクは出さず案内だけ。
-		expectNotContains(t, res.Body, `id="translation-public-design-link"`, `id="public-design-link"`)
-		expectContains(t, res.Body, `id="public-design-hint"`)
+		// 未保存でも、原文バーと本文のプレビューの上に同じ「公開デザインで確認 ↗」を出す（記事 ID は空）。
+		expectOneDesignPreviewButton(t, res.Body, "", true)
 	})
 
 	t.Run("saved translation", func(t *testing.T) {
@@ -887,7 +805,7 @@ func TestArticleEditorTranslationModeLayout(t *testing.T) {
 		res := ed.get("/admin/articles/" + id + "/edit")
 		expectStatus(t, res, http.StatusOK)
 		check(t, res.Body)
-		expectContains(t, res.Body, `id="translation-public-design-link" href="/admin/articles/`+id+`/preview" target="_blank" rel="noopener"`)
+		expectOneDesignPreviewButton(t, res.Body, id, true)
 	})
 
 	t.Run("english UI", func(t *testing.T) {
@@ -895,7 +813,7 @@ func TestArticleEditorTranslationModeLayout(t *testing.T) {
 		res := ed.get("/admin/articles/new?source_article_id=art-ja-src&lang=en")
 		expectStatus(t, res, http.StatusOK)
 		expectContains(t, res.Body, `Translate all with AI`, `>Compare with original</button>`, `>Result preview</button>`,
-			`Translate / polish selection`, `Translate selection and insert`, `Sync scrolling`)
+			`Fix with AI`, `Translate selection and insert`, `Sync scrolling`)
 	})
 
 	// 多言語対応を OFF にしたら、原文がある記事でも翻訳の画面にはせず、いつもの AI ツールバーを編集欄の上に出す。
@@ -904,7 +822,7 @@ func TestArticleEditorTranslationModeLayout(t *testing.T) {
 		res := ed.get("/admin/articles/new?source_article_id=art-ja-src&lang=en")
 		expectStatus(t, res, http.StatusOK)
 		expectNotContains(t, res.Body, `id="source-article-banner"`, `id="split-source-pane"`, `data-ai-mode="translation"`)
-		expectContains(t, res.Body, `data-ai-action="draft"`, `data-ai-action="translate"`, `Revise with your own instructions…`)
+		expectContains(t, res.Body, `data-ai-action="draft"`, `data-ai-edit`, `Fix with AI`)
 		// 通常の執筆でも翻訳編集と同じく、ツールバーは左右のペインの上に1本だけ置き、右端の参照・使う AI の位置をそろえる。
 		if n := strings.Count(res.Body, `id="ai-toolbar"`); n != 1 {
 			t.Fatalf("ai-toolbar appears %d times", n)
@@ -915,7 +833,7 @@ func TestArticleEditorTranslationModeLayout(t *testing.T) {
 	})
 }
 
-// 翻訳の表示切り替え・スクロール連動（editor.js）と、選択範囲の AI 推敲を「文章を整える ▾」から直接開く導線（ai.js）。
+// 翻訳の表示切り替え・スクロール連動（editor.js）と、「AI で直す」を開く導線（ai.js・ai_edit.js）。
 func TestEditorScriptTranslationViewAndPartialEntry(t *testing.T) {
 	t.Parallel()
 	read := func(name string) string {
@@ -929,23 +847,24 @@ func TestEditorScriptTranslationViewAndPartialEntry(t *testing.T) {
 	for _, want := range []string{
 		"getElementById('translation-view-toggle')", "function setViewMode(", "'aria-pressed'", "classList.toggle('hidden', !compare)",
 		"getElementById('source-body-scroll')", "getElementById('source-scroll-sync')", "function syncSourceScroll(", "scrollEcho",
-		"[data-ai-partial], #translate-article-btn, #source-partial-translate-btn",
+		"[data-ai-edit], #translate-article-btn, #source-partial-translate-btn",
 	} {
 		if !strings.Contains(editor, want) {
 			t.Errorf("editor.js should contain %q", want)
 		}
 	}
 	aiJS := read("ai.js")
-	expectContains(t, aiJS, "getElementById('partial-translate-modal')", "window.sorusOpenPartialTranslate('editor')", "[data-ai-partial]")
-	expectNotContains(t, aiJS, "partial-translate-open-btn", ".click()")
+	expectContains(t, aiJS, "[data-ai-edit]", "window.sorusAIEdit.open('editor')")
+	expectNotContains(t, aiJS, "partial-translate-open-btn", ".click()", "data-ai-partial", "sorusOpenPartialTranslate")
 
 	tmpl, err := os.ReadFile(filepath.Join("..", "..", "templates", "admin", "article_edit.html"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 部分翻訳のモーダルを開く処理は static/js/editor_translate.js にあり、編集画面はそれを読み込む。
-	expectContains(t, string(tmpl), `js/editor_translate.js`)
-	expectContains(t, read("editor_translate.js"), "window.sorusOpenPartialTranslate = function (origin)")
+	// 原文ペインの「選択文を翻訳して挿入」は「AI で直す」を原文から入れる状態で開く（ai_edit.js）。部分翻訳の処理は残さない。
+	expectContains(t, string(tmpl), `js/editor_translate.js`, `js/ai_edit.js`)
+	expectContains(t, read("ai_edit.js"), "getElementById('source-partial-translate-btn')", "open('source')")
+	expectNotContains(t, read("editor_translate.js"), "sorusOpenPartialTranslate", "insertOrReplaceInTextarea", "partial-translate-modal")
 	expectNotContains(t, string(tmpl), "toggle-split-btn", "partial-translate-open-btn", "<script>")
 }
 
@@ -1044,9 +963,9 @@ func TestAIToolbarSamePlaceInNormalAndTranslationMode(t *testing.T) {
 	}
 }
 
-// 「公開デザインで確認 ↗」は、/admin/articles/{id}/preview を開く未公開の保存済み記事にだけ data-desktop-preview
-// （POST /admin/articles/{id}/preview-open）を付け、デスクトップ版では admin.js が OS の既定のブラウザで開かせる
-// （ux_security_docs_final_polish_spec.md §1.2）。公開中の記事は公開ページそのものを開くため付けない。
+// デスクトップ版の「公開デザインで確認 ↗」（live-theme-preview.md §3.7）: サーバーモードと同じボタン1つ（状態で分岐しない）で、
+// admin.js が body の data-open-external を見て POST /admin/design-preview/open に入力中の値を送り、204 でなければ
+// 隠しフォームの送信（新しいタブ）に切り替える。外部リンクの処理より先に登録する。
 func TestArticleEditorDesktopPreviewLink(t *testing.T) {
 	t.Parallel()
 	env, _ := newDesktopEnv(t)
@@ -1058,36 +977,39 @@ func TestArticleEditorDesktopPreviewLink(t *testing.T) {
 	}
 	enableMultilingual(t, env.db)
 
+	newPage := c.get("/admin/articles/new")
+	expectStatus(t, newPage, http.StatusOK)
+	expectContains(t, newPage.Body, `data-open-external="/admin/desktop/open-external"`)
+	expectOneDesignPreviewButton(t, newPage.Body, "", false)
+
 	draftID := editPathPattern.FindStringSubmatch(expectRedirect(t, c.postForm("/admin/articles/new", articleFormFor("既定ブラウザ", "default-browser", "draft")), "/admin/articles/"))[1]
 	draft := c.get("/admin/articles/" + draftID + "/edit")
 	expectStatus(t, draft, http.StatusOK)
-	expectContains(t, draft.Body, `data-open-external="/admin/desktop/open-external"`,
-		`id="public-design-link" href="/admin/articles/`+draftID+`/preview" target="_blank" rel="noopener" data-desktop-preview="/admin/articles/`+draftID+`/preview-open"`)
-	expectNotContains(t, c.get("/admin/articles/new").Body, `data-desktop-preview`)
+	expectOneDesignPreviewButton(t, draft.Body, draftID, false)
 
-	// 翻訳編集画面の原文バーの「公開デザインで確認 ↗」にも付ける。
+	// 翻訳編集画面の原文バーにも同じボタンを置く。
 	form := articleFormFor("Default browser", "default-browser-en", "draft")
 	form.Set("lang", "en")
 	form.Set("source_article_id", draftID)
 	trID := editPathPattern.FindStringSubmatch(expectRedirect(t, c.postForm("/admin/articles/new", form), "/admin/articles/"))[1]
 	tr := c.get("/admin/articles/" + trID + "/edit")
 	expectStatus(t, tr, http.StatusOK)
-	expectContains(t, tr.Body, `id="source-article-banner"`,
-		`id="translation-public-design-link" href="/admin/articles/`+trID+`/preview" target="_blank" rel="noopener" data-desktop-preview="/admin/articles/`+trID+`/preview-open"`)
+	expectContains(t, tr.Body, `id="source-article-banner"`)
+	expectOneDesignPreviewButton(t, tr.Body, trID, true)
 
+	// 公開中の記事も同じ（公開ページそのものへのリンクにはしない）。
 	pubID := editPathPattern.FindStringSubmatch(expectRedirect(t, c.postForm("/admin/articles/new", articleFormFor("公開済み", "published-browser", "publish")), "/admin/articles/"))[1]
 	pub := c.get("/admin/articles/" + pubID + "/edit")
 	expectStatus(t, pub, http.StatusOK)
-	expectContains(t, pub.Body, `id="public-design-link" href="/articles/published-browser"`)
-	expectNotContains(t, pub.Body, `data-desktop-preview`)
+	expectOneDesignPreviewButton(t, pub.Body, pubID, false)
+	expectNotContains(t, pub.Body, `href="/articles/published-browser" target="_blank"`)
 
-	// admin.js: デスクトップモード（data-open-external）のときだけ、左クリックを横取りして CSRF トークン付きで POST し、
-	// 204 で開けなかったときだけ新しいタブで開く。外部リンクの処理より先に登録する。
 	js := c.get("/static/js/admin.js")
 	expectStatus(t, js, http.StatusOK)
-	expectContains(t, js.Body, "a[data-desktop-preview]", "getAttribute('data-desktop-preview')", "document.body.dataset.openExternal",
-		"'X-CSRF-Token': csrfToken()", "r.status !== 204", "window.open(href, '_blank', 'noopener')")
-	if strings.Index(js.Body, "a[data-desktop-preview]") > strings.Index(js.Body, "var link = externalLink(e);") {
+	expectContains(t, js.Body, "closest('[data-design-preview]')", "document.body.dataset.openExternal",
+		"fetch('/admin/design-preview/open', {", "'X-CSRF-Token': csrfToken()", "r.status !== 204", "submitDesignPreview(form, values);")
+	expectNotContains(t, js.Body, "data-desktop-preview", "/preview-open")
+	if strings.Index(js.Body, "closest('[data-design-preview]')") > strings.Index(js.Body, "var link = externalLink(e);") {
 		t.Error("the desktop preview handler should run before the external link handler")
 	}
 }

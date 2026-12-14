@@ -107,14 +107,13 @@ func TestAIDisabledRoutesReturnNotFound(t *testing.T) {
 		// onNot404 は、AI 機能が ON のときに 404 以外になることを確かめるか（存在しない ID を指定する要求は確かめない）。
 		onNot404 bool
 	}{
-		{http.MethodPost, "/admin/ai/proofread", text, true},
+		{http.MethodPost, "/admin/ai/edit", url.Values{"text": {"本文の文章です。"}, "intent": {"proofread"}}, true},
 		{http.MethodPost, "/admin/ai/suggest-titles", text, true},
 		{http.MethodPost, "/admin/ai/summarize", text, true},
 		{http.MethodPost, "/admin/ai/draft", url.Values{"topic": {"題名"}, "notes": {"メモ"}}, true},
 		{http.MethodPost, "/admin/ai/fact-check", text, true},
-		{http.MethodPost, "/admin/ai/academic", url.Values{"text": {"本文の文章です。"}, "action": {"simplify"}}, true},
 		{http.MethodPost, "/admin/ai/social-post", text, true},
-		{http.MethodPost, "/admin/articles/translate", url.Values{"article_id": {articleID}, "target_lang": {"en"}}, true},
+		{http.MethodPost, "/admin/articles/translate", url.Values{"source_article_id": {articleID}, "target_lang": {"en"}}, true},
 		{http.MethodPost, "/admin/api/media/m-ai-switch/analyze", nil, true},
 		{http.MethodGet, "/admin/api/rag/search?q=test", nil, true},
 		{http.MethodPost, "/admin/settings/ai", url.Values{"writing_style": {"standard"}}, true},
@@ -205,8 +204,8 @@ func TestAIDisabledRoutesReturnNotFound(t *testing.T) {
 }
 
 // aiEditorMarkers は記事エディタに AI の要素が出ているかを見分ける印。
-var aiEditorMarkers = []string{`id="ai-toolbar"`, `id="ai-modal"`, `id="social-modal"`, `id="partial-translate-modal"`,
-	`id="translate-confirm-modal"`, `data-ai-action`, `js/ai.js`, `href="/admin/settings/ai"`}
+var aiEditorMarkers = []string{`id="ai-toolbar"`, `id="ai-modal"`, `id="social-modal"`, `data-ai-edit`,
+	`data-ai-pane="compose"`, `data-ai-action`, `js/ai.js`, `js/ai_edit.js`, `href="/admin/settings/ai"`}
 
 // AI 機能を OFF にしたサイトでは、記事エディタ・記事一覧・メディアライブラリ・設定のナビと入口に、AI のボタン・メニュー・
 // モーダル・AI 設定と MCP 連携への導線を DOM ごと出さない。AI と関係のない機能（画像の挿入・タグの編集）は残す。
@@ -412,7 +411,7 @@ func TestAIEnvForcedOffOverridesSetting(t *testing.T) {
 	if env.server.aiEnabled() {
 		t.Fatal("SORUS_AI=off should turn AI off even when ai_enabled=1")
 	}
-	expectStatus(t, adm.postForm("/admin/ai/proofread", url.Values{"text": {"本文。"}}), http.StatusNotFound)
+	expectStatus(t, adm.postForm("/admin/ai/edit", url.Values{"text": {"本文。"}, "intent": {"proofread"}}), http.StatusNotFound)
 	expectStatus(t, adm.get("/admin/settings/mcp"), http.StatusNotFound)
 	if got := env.rawRequest(http.MethodGet, oauthAuthServerMetadataPath, "", "", nil); got != http.StatusNotFound {
 		t.Errorf("OAuth metadata = %d, want 404", got)

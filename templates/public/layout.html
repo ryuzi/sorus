@@ -22,7 +22,7 @@
   <link rel="alternate" type="application/rss+xml" title="{{.SiteName}}" href="/feed.xml">
   <link rel="stylesheet" href="{{asset "css/public.css"}}">
   <link rel="stylesheet" href="{{.ThemeStylesheet}}">
-  {{if .Preview}}<link rel="stylesheet" href="{{asset "css/theme_preview.css"}}">{{end}}
+  {{if or .Preview .ArticlePreview}}<link rel="stylesheet" href="{{asset "css/theme_preview.css"}}">{{end}}
   {{range .Meta}}<meta name="{{.Name}}" content="{{.Content}}">
   {{end}}
   {{range .JSONLD}}<script type="application/ld+json">{{.}}</script>
@@ -52,7 +52,16 @@
       </div>
     </div>
   </div>
-  {{end}}{{end}}
+  {{end}}{{end}}{{/* 「公開デザインで確認」（docs/specs/live-theme-preview.md §3.5）: 保存も公開もされていないことを伝える1行の帯と「閉じる」。
+       見た目はテーマのプレビューの帯と同じ（theme_preview.css）。「閉じる」はこのタブを閉じる（public.js）。 */}}{{with .ArticlePreview}}
+  <div class="theme-preview-bar article-preview-bar" role="region" aria-label="{{.T "article_preview_bar"}}" lang="{{.Lang}}">
+    <div class="theme-preview-inner">
+      <p class="theme-preview-title">{{.T "article_preview_notice"}}</p>
+      <div class="theme-preview-actions">
+        <button type="button" data-preview-close>{{.T "close"}}</button>
+      </div>
+    </div>
+  </div>{{end}}
   <header class="site-header{{if eq .Layout.HeaderStyle "centered"}} site-header--centered{{else if eq .Layout.HeaderStyle "minimal"}} site-header--minimal{{end}}">
     <div class="container header-inner">
       <a href="{{if eq .Lang "en"}}/en/{{else}}/{{end}}" class="site-title">{{.SiteName}}</a>

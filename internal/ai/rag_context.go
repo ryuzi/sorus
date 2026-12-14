@@ -127,6 +127,10 @@ func BuildSystemPrompt(system string, chunks []rag.SearchResult) string {
 	return system + "\n\n" + block
 }
 
+// HasRAGContext は chunks から参考資料を1件以上プロンプトに入れるかを返す（BuildSystemPrompt が節を足すか）。
+// 検索で見つからなかったときや、指示とみられる文しか無いチャンクだけのときは false。
+func HasRAGContext(chunks []rag.SearchResult) bool { return formatRAGContext(chunks) != "" }
+
 // ragChunkJSON は参考資料の1チャンクを JSON で書き出すときの形。
 type ragChunkJSON struct {
 	No      int    `json:"no"`

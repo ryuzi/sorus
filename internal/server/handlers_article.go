@@ -361,6 +361,9 @@ type editData struct {
 	HeartbeatSeconds int
 	// AIConfigured は AI 執筆アシスタントが使えるか。false ならツールバーのボタンは設定ガイドを表示する。
 	AIConfigured bool
+	// AITranslateConfigured は自由指示の無い翻訳に使う AI（設定の「翻訳に使う AI」、無ければメイン）が使えるか。メインが未設定でも
+	// 翻訳専用の AI（DeepL など）だけ設定してあれば、「AI で直す」の翻訳はできる。
+	AITranslateConfigured bool
 	// AIProvider は AI アシスタントのプロバイダー名。AIGuide は未設定のときの設定ガイド。
 	AIProvider, AIGuide string
 	// AIConfiguredProviders は AI モーダルで切り替えられる、使える AI（先頭がメインのプロバイダー）。選んだものの Value を
@@ -1579,6 +1582,7 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	provider := s.aiProvider()
 	data.AIProvider = provider.Name()
 	data.AIConfigured = ai.IsConfigured(provider)
+	data.AITranslateConfigured = s.aiTranslateConfigured()
 	if !data.AIConfigured {
 		data.AIGuide = s.aiSetupGuide()
 	}
@@ -1644,6 +1648,27 @@ func (s *Server) applyForm(c echo.Context, a *article.Article, form articleForm,
 			return localizedMessage(c, "article_err_schedule_once_published"), nil
 		}
 	}
+	if msg, err := s.applyFormFields(c, a, form); msg != "" || err != nil {
+		return msg, err
+	}
+	a.Status = next
+	switch {
+	case scheduledAt != nil:
+		// 「日時を決めて予約」: 状態は公開のまま、公開日時を予約した日時にする（予約投稿）。
+		a.PublishedAt = scheduledAt
+	case action == actionPublish && a.PublishedAt != nil && a.PublishedAt.After(now):
+		// 「今すぐ公開」: 予約中の記事を公開するときは、公開予定日時ではなく今を公開日時にする。予約を取り消した記事
+		// （下書き・校閲待ちに戻した記事）の未来の公開日時は article.Service.Save が消す。
+		a.PublishedAt = &now
+	}
+	return "", nil
+}
+
+// applyFormFields はフォームの欄（タイトル・種類・スラッグ・学術メタデータ・アイキャッチ・階層・カテゴリ・本文・言語・
+// 翻訳）を検査して a に書き写す。状態・公開日時には触れない。保存（applyForm）と「公開デザインで確認」
+// （handleDesignPreviewCreate）が同じ規則で使い、DB は読むだけ。入力に不備があれば a を変えずに利用者向けの
+// メッセージを返す。
+func (s *Server) applyFormFields(c echo.Context, a *article.Article, form articleForm) (string, error) {
 	if strings.TrimSpace(form.Title) == "" {
 		return localizedMessage(c, "article_err_title_required"), nil
 	}
@@ -1727,16 +1752,6 @@ func (s *Server) applyForm(c echo.Context, a *article.Article, form articleForm,
 	}
 	if form.SourceArticleID != "" {
 		a.SourceArticleID = sql.NullString{String: form.SourceArticleID, Valid: true}
-	}
-	a.Status = next
-	switch {
-	case scheduledAt != nil:
-		// 「日時を決めて予約」: 状態は公開のまま、公開日時を予約した日時にする（予約投稿）。
-		a.PublishedAt = scheduledAt
-	case action == actionPublish && a.PublishedAt != nil && a.PublishedAt.After(now):
-		// 「今すぐ公開」: 予約中の記事を公開するときは、公開予定日時ではなく今を公開日時にする。予約を取り消した記事
-		// （下書き・校閲待ちに戻した記事）の未来の公開日時は article.Service.Save が消す。
-		a.PublishedAt = &now
 	}
 	return "", nil
 }
@@ -2116,244 +2131,98 @@ func (s *Server) listArticles(kind article.Kind, status article.Status, now time
 	return rows, nil
 }
 
-// handleArticleTranslate は原文記事の一括翻訳または選択テキストの意図指定型部分翻訳・推敲を行い、結果を返す。
+// handleArticleTranslate は原文記事（タイトル・抜粋・本文）を全文翻訳し、確認画面に並べる欄ごとの変更（fields）を返す。
+// 本文の一部の翻訳・推敲は /admin/ai/edit で行う。
 func (s *Server) handleArticleTranslate(c echo.Context) error {
 	var req struct {
-		SourceArticleID string  `json:"source_article_id" form:"source_article_id"`
-		TargetLang      string  `json:"target_lang" form:"target_lang"`
-		SourceLang      string  `json:"source_lang" form:"source_lang"`
-		Provider        string  `json:"provider" form:"provider"`
-		Text            *string `json:"text" form:"text"`
-		Style           string  `json:"style" form:"style"`
-		Instruction     string  `json:"instruction" form:"instruction"`
-		BeforeContext   string  `json:"before_context" form:"before_context"`
-		AfterContext    string  `json:"after_context" form:"after_context"`
-		// Current* は記事全体の翻訳で、編集欄に今入っている内容。送られたら、翻訳で置き換える前に見せる差分を返す。
-		CurrentTitle    *string `json:"current_title" form:"current_title"`
-		CurrentExcerpt  *string `json:"current_excerpt" form:"current_excerpt"`
-		CurrentMarkdown *string `json:"current_markdown" form:"current_markdown"`
+		SourceArticleID string `json:"source_article_id" form:"source_article_id"`
+		TargetLang      string `json:"target_lang" form:"target_lang"`
+		Provider        string `json:"provider" form:"provider"`
+		Instruction     string `json:"instruction" form:"instruction"`
+		UseRAG          bool   `json:"use_rag" form:"use_rag"`
+		// Current* は翻訳先の編集欄に今入っている内容。確認画面の差分（fields[].before）にする。
+		CurrentTitle    string `json:"current_title" form:"current_title"`
+		CurrentExcerpt  string `json:"current_excerpt" form:"current_excerpt"`
+		CurrentMarkdown string `json:"current_markdown" form:"current_markdown"`
 	}
 	if err := c.Bind(&req); err != nil {
-		req.SourceArticleID = c.FormValue("source_article_id")
-		req.TargetLang = c.FormValue("target_lang")
-		req.SourceLang = c.FormValue("source_lang")
-		req.Provider = c.FormValue("provider")
-		if c.Request().Form.Has("text") {
-			tVal := c.FormValue("text")
-			req.Text = &tVal
-		}
-		req.Style = c.FormValue("style")
-		req.Instruction = c.FormValue("instruction")
-		req.BeforeContext = c.FormValue("before_context")
-		req.AfterContext = c.FormValue("after_context")
-	} else if req.Text == nil && c.Request().Form.Has("text") {
-		tVal := c.FormValue("text")
-		req.Text = &tVal
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("translate_err_missing_source"))
 	}
-
-	if req.TargetLang == "" {
-		req.TargetLang = "en"
-	}
-	if req.Provider != "" && !isTranslationKind(req.Provider) {
-		return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_invalid_provider", req.Provider)})
-	}
-
-	// 1. 部分テキストの意図指定型翻訳・推敲
-	if req.Text != nil {
-		trimmedText := strings.TrimSpace(*req.Text)
-		if trimmedText == "" {
-			return c.JSON(http.StatusBadRequest, map[string]any{
-				"ok":    false,
-				"error": i18n.Translate(string(language(c)), "translate_err_enter_text"),
-			})
-		}
-
-		providerName := req.Provider
-		saved, _ := s.loadAIConfig()
-		var warningMsg string
-
-		// DeepL が指定されていて自由指示（Instruction）がある場合、LLM プロバイダーが利用可能ならそちらにルーティング
-		if strings.TrimSpace(req.Instruction) != "" {
-			reqKind := strings.TrimSpace(req.Provider)
-			if reqKind == "" {
-				reqKind = saved.TranslationProvider
-			}
-			if reqKind == ai.KindDeepL {
-				routed := false
-				if saved.Provider != "" && saved.Provider != ai.KindDeepL {
-					candidate, err := s.buildTranslationProvider(saved.Provider)
-					if err == nil && ai.IsConfigured(candidate) {
-						providerName = saved.Provider
-						routed = true
-					}
-				}
-				if !routed {
-					providerName = ai.KindDeepL
-					warningMsg = i18n.Translate(string(language(c)), "translate_warn_deepl_instruction")
-				}
-			}
-		}
-
-		p, err := s.buildTranslationProvider(providerName)
-		if err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_provider_init", err.Error())})
-		}
-		if !ai.IsConfigured(p) {
-			return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_api_key")})
-		}
-
-		// サイトコンテキストの自動生成
-		siteName, siteDesc := s.getSiteInfo()
-		siteContext := ""
-		if siteName != "" || siteDesc != "" {
-			parts := make([]string, 0, 2)
-			if siteName != "" {
-				parts = append(parts, siteName)
-			}
-			if siteDesc != "" {
-				parts = append(parts, siteDesc)
-			}
-			siteContext = strings.Join(parts, " - ")
-		}
-
-		opts := ai.TranslateOptions{
-			Glossary:      parseGlossary(saved.Glossary),
-			WritingStyle:  saved.WritingStyle,
-			Style:         strings.TrimSpace(req.Style),
-			Instruction:   strings.TrimSpace(req.Instruction),
-			SiteContext:   siteContext,
-			BeforeContext: strings.TrimSpace(req.BeforeContext),
-			AfterContext:  strings.TrimSpace(req.AfterContext),
-		}
-
-		ctx, cancel := context.WithTimeout(c.Request().Context(), 2*time.Minute)
-		defer cancel()
-
-		srcLang := strings.TrimSpace(req.SourceLang)
-		if srcLang == "" {
-			srcLang = "ja"
-		}
-
-		translated, err := p.Translate(ctx, trimmedText, srcLang, req.TargetLang, opts)
-		if err != nil {
-			c.Logger().Warnf("partial translate error: %v", err)
-			_, message := aiErrorStatus(err)
-			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": localizedMessagef(c, "translate_err_failed", message.text(string(language(c))))})
-		}
-
-		res := map[string]any{
-			"ok":              true,
-			"translated_text": translated,
-		}
-		if warningMsg != "" {
-			res["warning"] = warningMsg
-		}
-		return c.JSON(http.StatusOK, res)
-	}
-
-	// 2. 記事全体の一括翻訳（従来フロー・後方互換）
 	if req.SourceArticleID == "" {
-		return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_missing_source")})
+		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("translate_err_missing_source"))
 	}
-
+	if req.TargetLang == "" {
+		req.TargetLang = ai.LangEnglish
+	}
 	src, err := s.articles.GetByID(req.SourceArticleID)
 	if err != nil {
-		return c.JSON(http.StatusNotFound, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_source_not_found")})
+		return echo.NewHTTPError(http.StatusNotFound, newLocalizedError("translate_err_source_not_found"))
 	}
 
-	p, err := s.buildTranslationProvider(req.Provider)
-	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_provider_init", err.Error())})
+	instruction := strings.TrimSpace(normalizeNewlines(req.Instruction))
+	body := normalizeNewlines(src.ContentMarkdown)
+	call, err := s.prepareAI(c, aiRequest{
+		Kind:           req.Provider,
+		PlainTranslate: instruction == "",
+		Text:           body,
+		AllowEmpty:     true,
+		UseRAG:         req.UseRAG,
+		ArticleID:      src.ID,
+	})
+	if call == nil {
+		return err
 	}
-	if !ai.IsConfigured(p) {
-		return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.Translate(string(language(c)), "translate_err_api_key")})
-	}
-
-	saved, _ := s.loadAIConfig()
-	siteName, siteDesc := s.getSiteInfo()
-	siteContext := ""
-	if siteName != "" || siteDesc != "" {
-		parts := make([]string, 0, 2)
-		if siteName != "" {
-			parts = append(parts, siteName)
-		}
-		if siteDesc != "" {
-			parts = append(parts, siteDesc)
-		}
-		siteContext = strings.Join(parts, " - ")
-	}
-
-	opts := ai.TranslateOptions{
-		Glossary:     parseGlossary(saved.Glossary),
-		WritingStyle: saved.WritingStyle,
-		Style:        strings.TrimSpace(req.Style),
-		Instruction:  strings.TrimSpace(req.Instruction),
-		SiteContext:  siteContext,
-	}
-
-	ctx, cancel := context.WithTimeout(c.Request().Context(), 2*time.Minute)
-	defer cancel()
+	defer call.Cancel()
 
 	srcLang := src.Lang
 	if srcLang == "" {
-		srcLang = "ja"
+		srcLang = ai.LangJapanese
 	}
-
-	titleTrans, err := p.Translate(ctx, src.Title, srcLang, req.TargetLang, opts)
-	if err != nil {
-		c.Logger().Warnf("translate: title: %v", err)
-		_, message := aiErrorStatus(err)
-		return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": localizedMessagef(c, "translate_err_title_failed", message.text(string(language(c))))})
-	}
-
-	var excerptTrans string
-	if src.Excerpt != "" {
-		excerptTrans, err = p.Translate(ctx, src.Excerpt, srcLang, req.TargetLang, opts)
-		if err != nil {
-			c.Logger().Warnf("translate: excerpt: %v", err)
-			_, message := aiErrorStatus(err)
-			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": localizedMessagef(c, "translate_err_excerpt_failed", message.text(string(language(c))))})
+	opts := s.translateOptions(instruction)
+	fields := make([]translateField, 0, 3)
+	for _, f := range []struct{ name, source, current, failKey string }{
+		{"title", src.Title, req.CurrentTitle, "translate_err_title_failed"},
+		{"excerpt", src.Excerpt, req.CurrentExcerpt, "translate_err_excerpt_failed"},
+		{"body", body, req.CurrentMarkdown, "translate_err_body_failed"},
+	} {
+		var after string
+		if f.source != "" {
+			after, err = call.Provider.Translate(call.Ctx, f.source, srcLang, req.TargetLang, opts)
+			if err != nil {
+				if errors.Is(err, ai.ErrNotConfigured) {
+					return s.aiErrorFor(c, call.Provider, err)
+				}
+				c.Logger().Warnf("translate: %s: %s: %v", f.name, call.Provider.Name(), err)
+				code, message := aiErrorStatus(err)
+				return echo.NewHTTPError(code, newLocalizedError(f.failKey, message))
+			}
 		}
+		fields = append(fields, newTranslateField(f.name, normalizeNewlines(f.current), normalizeNewlines(after)))
 	}
-
-	var markdownTrans string
-	if src.ContentMarkdown != "" {
-		markdownTrans, err = p.Translate(ctx, src.ContentMarkdown, srcLang, req.TargetLang, opts)
-		if err != nil {
-			c.Logger().Warnf("translate: markdown: %v", err)
-			_, message := aiErrorStatus(err)
-			return c.JSON(http.StatusOK, map[string]any{"ok": false, "error": localizedMessagef(c, "translate_err_body_failed", message.text(string(language(c))))})
-		}
-	}
-
-	res := map[string]any{
-		"ok":       true,
-		"title":    titleTrans,
-		"excerpt":  excerptTrans,
-		"markdown": markdownTrans,
-	}
-	// 編集欄の内容が送られたら、AI翻訳で置き換える前に本人に見せる差分を付ける（置き換えは画面で確かめてから）。
-	if req.CurrentTitle != nil || req.CurrentExcerpt != nil || req.CurrentMarkdown != nil {
-		res["diff"] = replaceDiff(deref(req.CurrentTitle), titleTrans, deref(req.CurrentExcerpt), excerptTrans,
-			normalizeNewlines(deref(req.CurrentMarkdown)), normalizeNewlines(markdownTrans))
-	}
-	return c.JSON(http.StatusOK, res)
+	return c.JSON(http.StatusOK, translateResponse{
+		Configured: true, Provider: call.Provider.Name(), RAGUsed: call.RAGUsed, Fields: fields,
+	})
 }
 
-func deref(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
+// translateResponse は全文翻訳（/admin/articles/translate）の JSON レスポンス。
+type translateResponse struct {
+	Configured bool             `json:"configured"`
+	Provider   string           `json:"provider"`
+	RAGUsed    bool             `json:"rag_used"`
+	Fields     []translateField `json:"fields"`
 }
 
-// replaceDiff は編集欄の内容（旧）を AI翻訳（新）で置き換えるときの差分を返す。HTML は ai.RenderDiffHTML でエスケープ済み。
-func replaceDiff(oldTitle, newTitle, oldExcerpt, newExcerpt, oldBody, newBody string) map[string]any {
-	title, excerpt, body := ai.Diff(oldTitle, newTitle), ai.Diff(oldExcerpt, newExcerpt), ai.Diff(oldBody, newBody)
-	return map[string]any{
-		"title_html":   ai.RenderDiffHTML(title),
-		"excerpt_html": ai.RenderDiffHTML(excerpt),
-		"body_html":    ai.RenderDiffHTML(body),
-		"changed":      ai.HasChanges(title) || ai.HasChanges(excerpt) || ai.HasChanges(body),
-	}
+// translateField は確認画面に並べる1欄（title・excerpt・body）の変更。Before は編集欄の今の内容、After は翻訳。
+// DiffHTML は ai.RenderDiffHTML でエスケープ済み。
+type translateField struct {
+	Field    string `json:"field"`
+	Before   string `json:"before"`
+	After    string `json:"after"`
+	DiffHTML string `json:"diff_html"`
+	Changed  bool   `json:"changed"`
+}
+
+func newTranslateField(name, before, after string) translateField {
+	diffs := ai.Diff(before, after)
+	return translateField{Field: name, Before: before, After: after, DiffHTML: ai.RenderDiffHTML(diffs), Changed: ai.HasChanges(diffs)}
 }

@@ -1,15 +1,11 @@
 {{define "content"}}{{$d := .Data}}{{$st := $d.Form.Status}}{{$noSave := or $d.ReadOnly $d.Locked}}{{$editable := $d.EditableFields}}{{$ml := $.MultilingualEnabled}}
 {{/* 多言語対応が無効なとき（$ml が false）は、翻訳・原文との並列表示・言語の表示を出さない（admin_ux_polish_and_mcp_spec.md §2-5）。 */}}
-{{/* 「公開デザインで確認 ↗」（admin_ux_phase5_spec.md §1.4）: 保存済みの記事なら下書き・校閲待ち・予約中でも、公開テーマを当てた
-     保存済みの内容を /admin/articles/{id}/preview で開ける。公開中の記事は実際の公開ページを開く。未保存の新規記事では案内だけを出す。
-     $tr は翻訳モード（原文がある英語版を、多言語対応が有効な状態で編集している）。 */}}
-{{$canDesign := and (not $d.IsNew) (ne $d.Form.ID "")}}{{$designURL := printf "/admin/articles/%s/preview" $d.Form.ID}}{{if and (eq $st "published") $d.Form.Slug}}{{$designURL = contentPath $d.Form.Kind $d.Form.Slug $d.Form.Lang}}{{end}}{{$tr := and $d.SourceArticle $ml}}
+{{/* $tr は翻訳モード（原文がある英語版を、多言語対応が有効な状態で編集している）。
+     $previewID は「公開デザインで確認 ↗」で送る記事 ID（新規は空。docs/specs/live-theme-preview.md §3.7）。 */}}
+{{$tr := and $d.SourceArticle $ml}}{{$previewID := ""}}{{if not $d.IsNew}}{{$previewID = $d.Form.ID}}{{end}}
 {{/* $localOnly: 公開サーバーに執筆者として参加中。この PC での公開・校閲の申請は公開サーバーに届かないため出さず、主ボタンは
      「公開サーバーへ提出」（新しい記事は「保存して提出」）の1つにする。$alsoRemote: 編集者以上で参加中（公開サーバーにも反映）。 */}}
 {{$localOnly := and $d.RemoteSync.CanSubmit (not $noSave)}}{{$alsoRemote := and $d.RemoteSync.CanPublish $d.CanPublish (not $noSave)}}
-{{/* $previewOpen: 公開デザインの確認が /admin/articles/{id}/preview（未公開の保存済み記事）のとき、デスクトップ版で OS の既定の
-     ブラウザ（Chrome など）に開かせる POST 先（ux_security_docs_final_polish_spec.md §1.2。static/js/admin.js が data-desktop-preview を使う）。 */}}
-{{$previewOpen := ""}}{{if and $canDesign (not (and (eq $st "published") $d.Form.Slug))}}{{$previewOpen = printf "/admin/articles/%s/preview-open" $d.Form.ID}}{{end}}
 <div class="mx-auto max-w-7xl px-4 py-6{{if not $noSave}} pb-28 lg:pb-6{{end}}">
   {{template "lock_banner" .}}
 
@@ -311,11 +307,8 @@
       <div class="flex flex-wrap items-center gap-2">
         {{/* 表示の2択は、AI ツールバーが無いとき（閲覧専用・AI 機能が OFF）だけここに出す。 */}}
         {{if or $d.ReadOnly (not $.AIEnabled)}}{{template "translation_view_toggle" $d}}{{end}}
-        {{if $canDesign}}
-        <a id="translation-public-design-link" href="{{$designURL}}" target="_blank" rel="noopener"{{if $previewOpen}} data-desktop-preview="{{$previewOpen}}"{{end}}
-           title="{{$.T "article_edit_open_it_with_the_site_theme"}}"
-           class="btn btn-ghost btn-sm px-2 text-xs text-neutral-600">{{$.T "article_edit_view_in_site_design"}}</a>
-        {{end}}
+        <button type="button" id="translation-public-design-link" data-design-preview="{{$previewID}}"
+                class="btn btn-ghost btn-sm px-2 text-xs text-neutral-600">{{$.T "article_edit_view_in_site_design"}}</button>
       </div>
     </div>
     {{end}}
@@ -413,7 +406,7 @@
     </div>
     <div class="grid gap-4 lg:grid-cols-2">
       {{if and $d.SourceArticle $ml}}
-      <section id="split-source-pane" class="{{if not $d.ShowSplitView}}hidden{{end}} flex min-w-0 flex-col" aria-label="{{$.T "article_edit_original"}}">
+      <section id="split-source-pane" data-source-lang="{{$d.SourceArticle.Lang}}" class="{{if not $d.ShowSplitView}}hidden{{end}} flex min-w-0 flex-col" aria-label="{{$.T "article_edit_original"}}">
         {{/* 原文（左）と翻訳の編集欄（右）は、上の操作行（右の装飾ツールバーと同じ枠・高さ）と本文の枠（同じ高さ・余白・
              文字の大きさ・行の高さ）をそろえ、見比べながら直せるようにする。スクロールは既定で連動する（editor.js）。 */}}
         <div id="source-pane-toolbar" class="mb-1.5 flex flex-wrap items-center gap-1 rounded-lg border border-neutral-200 bg-neutral-50 px-1 py-1">
@@ -497,17 +490,12 @@
         {{end}}
       </section>
       <section id="editor-pane-preview" data-editor-pane="preview" role="tabpanel" aria-labelledby="editor-tab-preview" class="flex min-w-0 flex-col {{if and $d.ShowSplitView $ml}}hidden{{else}}max-lg:hidden{{end}}">
-        {{/* プレビューは本文だけの簡易表示。公開テーマを当てた実際の見た目は「公開デザインで確認」で開く（保存済みの記事なら
-             ステータスを問わず開ける。開くのは保存済みの内容。リンク先は上の $designURL）。 */}}
+        {{/* プレビューは本文だけの簡易表示。公開テーマを当てた実際の見た目は「公開デザインで確認 ↗」で、いま入力している
+             内容を保存せずに別タブで開く（状態に依らず同じ。送信は static/js/admin.js が下の #design-preview-form で行う）。 */}}
         <div id="preview-header" class="mb-1.5 flex min-h-[2.625rem] flex-wrap items-center justify-between gap-2 text-xs text-neutral-500">
           <span>{{$.T "article_edit_content_preview_quick_view"}}</span>
-          {{if $canDesign}}
-          <a id="public-design-link" href="{{$designURL}}" target="_blank" rel="noopener"{{if $previewOpen}} data-desktop-preview="{{$previewOpen}}"{{end}}
-             title="{{$.T "article_edit_open_it_with_the_site_theme_2"}}"
-             class="btn btn-ghost btn-sm px-2 text-xs text-neutral-600">{{$.T "article_edit_view_in_site_design"}}</a>
-          {{else}}
-          <span id="public-design-hint" class="text-neutral-400">{{$.T "article_edit_save_a_draft_to_check_it"}}</span>
-          {{end}}
+          <button type="button" id="public-design-link" data-design-preview="{{$previewID}}"
+                  class="btn btn-ghost btn-sm px-2 text-xs text-neutral-600">{{$.T "article_edit_view_in_site_design"}}</button>
         </div>
         <div id="preview" class="h-[60vh] overflow-y-auto rounded-lg border border-neutral-200 bg-white p-4 lg:h-[65vh] lg:p-6" data-math-root>
           {{template "preview" $d.Preview}}
@@ -527,6 +515,12 @@
               class="btn btn-primary btn-md flex-1">{{if $localOnly}}{{$.T "remote_sync_modal_submit_to_the_publish_server"}}{{else}}{{$.T "btn_publish"}}{{end}}</button>
     </div>
     {{end}}
+  </form>
+
+  {{/* 「公開デザインで確認 ↗」の送信先。記事フォームを送ると保存用の処理（編集ロック・書きかけ下書き・ボタンの無効化）が動くため、
+       記事フォームの外のこのフォームに現在の値を写して送る（static/js/admin.js。docs/specs/live-theme-preview.md §3.7）。 */}}
+  <form id="design-preview-form" method="post" action="/admin/design-preview" target="_blank" rel="noopener" hidden>
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
   </form>
 
   {{if $editable}}
@@ -550,96 +544,9 @@
   {{end}}
 
   {{if not $d.ReadOnly}}{{template "media_picker_modal" .}}{{template "gallery_modal" .}}
-  {{/* AI のモーダル（AI 執筆アシスタント・SNS 告知文・部分翻訳・翻訳の確認・変更案）は、AI 機能が OFF のサイトでは出さない。 */}}
+  {{/* AI のモーダル（AI 執筆アシスタントと「AI で直す」・SNS 告知文・変更案）は、AI 機能が OFF のサイトでは出さない。
+       全文 AI 翻訳の確認も「AI で直す」の確認画面（#ai-modal）で行う。 */}}
   {{if $.AIEnabled}}{{template "ai_modal" $d}}{{template "social_modal" $d}}
-  <dialog id="partial-translate-modal" class="ai-modal w-[min(42rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="partial-translate-title">
-    <div class="flex items-center justify-between border-b border-neutral-200 px-5 py-3">
-      <h3 id="partial-translate-title" class="font-semibold text-neutral-800">{{$.T "article_edit_ai_translation_polishing_assistant"}}</h3>
-      <button type="button" id="partial-translate-close-x" class="btn btn-ghost btn-sm" aria-label="{{$.T "close"}}">{{$.T "close"}}</button>
-    </div>
-    <div class="p-5 flex flex-col gap-4">
-      <div>
-        <label for="partial-translate-input" class="mb-1 block text-xs font-semibold text-neutral-600">{{$.T "article_edit_target_text_type_it_directly_if"}}</label>
-        <textarea id="partial-translate-input" rows="4" class="w-full rounded-lg border border-neutral-300 p-2.5 font-mono text-sm leading-relaxed focus:border-zinc-500 focus:outline-none" placeholder="{{$.T "article_edit_enter_or_select_the_text_to"}}"></textarea>
-      </div>
-
-      <div>
-        <span class="mb-1.5 block text-xs font-semibold text-neutral-600">{{$.T "article_edit_tone_and_purpose"}}</span>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs" id="partial-translate-style-options">
-          <label class="flex items-center gap-2 rounded-lg border border-neutral-200 p-2.5 cursor-pointer hover:bg-neutral-50 has-[:checked]:border-zinc-800 has-[:checked]:bg-zinc-50">
-            <input type="radio" name="partial-style" value="natural" checked class="text-zinc-800 focus:ring-zinc-600">
-            <div>
-              <div class="font-medium text-neutral-800">{{$.T "article_edit_natural_polish"}}</div>
-              <div class="text-[11px] text-neutral-500">{{$.T "article_edit_refines_wording_naturally_while_keeping_the"}}</div>
-            </div>
-          </label>
-          <label class="flex items-center gap-2 rounded-lg border border-neutral-200 p-2.5 cursor-pointer hover:bg-neutral-50 has-[:checked]:border-zinc-800 has-[:checked]:bg-zinc-50">
-            <input type="radio" name="partial-style" value="professional" class="text-zinc-800 focus:ring-zinc-600">
-            <div>
-              <div class="font-medium text-neutral-800">{{$.T "article_edit_professional"}}</div>
-              <div class="text-[11px] text-neutral-500">{{$.T "article_edit_a_polished_tone_for_business_or"}}</div>
-            </div>
-          </label>
-          <label class="flex items-center gap-2 rounded-lg border border-neutral-200 p-2.5 cursor-pointer hover:bg-neutral-50 has-[:checked]:border-zinc-800 has-[:checked]:bg-zinc-50">
-            <input type="radio" name="partial-style" value="friendly" class="text-zinc-800 focus:ring-zinc-600">
-            <div>
-              <div class="font-medium text-neutral-800">{{$.T "article_edit_friendly"}}</div>
-              <div class="text-[11px] text-neutral-500">{{$.T "article_edit_an_approachable_tone_for_blogs_and"}}</div>
-            </div>
-          </label>
-          <label class="flex items-center gap-2 rounded-lg border border-neutral-200 p-2.5 cursor-pointer hover:bg-neutral-50 has-[:checked]:border-zinc-800 has-[:checked]:bg-zinc-50">
-            <input type="radio" name="partial-style" value="compelling" class="text-zinc-800 focus:ring-zinc-600">
-            <div>
-              <div class="font-medium text-neutral-800">{{$.T "article_edit_compelling"}}</div>
-              <div class="text-[11px] text-neutral-500">{{$.T "article_edit_brings_out_appeal_and_energy_to"}}</div>
-            </div>
-          </label>
-          <label class="flex items-center gap-2 rounded-lg border border-neutral-200 p-2.5 cursor-pointer hover:bg-neutral-50 has-[:checked]:border-zinc-800 has-[:checked]:bg-zinc-50 sm:col-span-2">
-            <input type="radio" name="partial-style" value="concise" class="text-zinc-800 focus:ring-zinc-600">
-            <div>
-              <div class="font-medium text-neutral-800">{{$.T "article_edit_concise"}}</div>
-              <div class="text-[11px] text-neutral-500">{{$.T "article_edit_cuts_unnecessary_words_and_states_the"}}</div>
-            </div>
-          </label>
-        </div>
-      </div>
-
-      <div>
-        <label for="partial-translate-instruction" class="mb-1 block text-xs font-semibold text-neutral-600">{{$.T "article_edit_additional_instructions_optional"}}</label>
-        <input type="text" id="partial-translate-instruction" class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-xs focus:border-zinc-500 focus:outline-none" placeholder="{{$.T "article_edit_e_g_convey_the_feel_of"}}">
-      </div>
-
-      <div id="partial-translate-status" class="text-xs text-neutral-600 hidden py-1" role="status"></div>
-    </div>
-    <div class="flex items-center justify-end gap-2 border-t border-neutral-200 px-5 py-3">
-      <button type="button" id="partial-translate-cancel" class="btn btn-secondary btn-sm">{{$.T "category_cancel_action"}}</button>
-      <button type="button" id="partial-translate-submit" class="btn btn-primary btn-sm">{{$.T "article_edit_replace_insert_with_these_settings"}}</button>
-    </div>
-  </dialog>
-
-  {{/* 「AI翻訳を実行」「AIで再翻訳」で、すでに入っているタイトル・本文を置き換える前に、差分を見せて確かめる。 */}}
-  <dialog id="translate-confirm-modal" class="ai-modal w-[min(64rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="translate-confirm-title">
-    <div class="flex items-center justify-between border-b border-neutral-200 px-5 py-3">
-      <h2 id="translate-confirm-title" class="font-semibold text-neutral-800">{{$.T "article_edit_replace_the_editor_content_with_the"}}</h2>
-      <button type="button" data-translate-confirm-cancel class="btn btn-ghost btn-sm" aria-label="{{$.T "close"}}">{{$.T "close"}}</button>
-    </div>
-    <div class="max-h-[70vh] overflow-y-auto px-5 py-4">
-      <p id="translate-confirm-saved" class="mb-1 text-xs text-neutral-600"></p>
-      <p id="translate-confirm-unsaved" class="mb-1 text-xs font-semibold text-neutral-800" hidden>{{$.T "article_edit_the_editor_contains_unsaved_changes_replacing"}}</p>
-      <p class="mb-3 text-xs text-neutral-500">{{$.THtml "article_edit_red_strikethrough_marks_text_removed_from"}}</p>
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "col_title"}}</div>
-      <div id="translate-confirm-title-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm"></div>
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "offline_draft_field_excerpt"}}</div>
-      <div id="translate-confirm-excerpt-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm"></div>
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "offline_draft_field_body"}}</div>
-      <div id="translate-confirm-body-diff" class="diff-view rounded-lg border border-neutral-200 bg-neutral-50 p-3 font-mono text-sm leading-relaxed"></div>
-    </div>
-    <div class="flex items-center justify-end gap-2 border-t border-neutral-200 px-5 py-3">
-      <button type="button" data-translate-confirm-cancel class="btn btn-secondary btn-sm">{{$.T "category_cancel_action"}}</button>
-      <button type="button" id="translate-confirm-apply" class="btn btn-primary btn-sm">{{$.T "article_edit_apply_to_editor"}}</button>
-    </div>
-  </dialog>
-
   {{with $d.Proposal}}
   <dialog id="proposal-modal" class="ai-modal w-[min(64rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="proposal-modal-title"
           data-proposal-id="{{.ID}}" data-proposal-base="{{.Base}}" data-proposal-source="{{.SourceSeen}}" data-source-status="{{.SourceStatus}}"
@@ -782,5 +689,5 @@
 </div>
 {{end}}
 
-{{define "scripts"}}{{template "katex_assets"}}{{template "mermaid_assets"}}<script src="{{asset "js/offline_draft.js"}}" defer></script><script src="{{asset "js/editor.js"}}"></script><script src="{{asset "js/social.js"}}"></script>{{if not .Data.ReadOnly}}<script src="{{asset "js/media_picker.js"}}"></script><script src="{{asset "js/gallery_modal.js"}}"></script>{{end}}{{if or .Data.RemoteSync.CanSubmit (and .Data.RemoteSync.CanPublish (eq .FlashKey "remote_publish_conflict"))}}{{template "remote_sync_assets"}}{{end}}
+{{define "scripts"}}{{template "katex_assets"}}{{template "mermaid_assets"}}<script src="{{asset "js/offline_draft.js"}}" defer></script><script src="{{asset "js/editor.js"}}"></script>{{if and (not .Data.ReadOnly) .AIEnabled}}<script src="{{asset "js/ai_edit.js"}}"></script>{{end}}<script src="{{asset "js/social.js"}}"></script>{{if not .Data.ReadOnly}}<script src="{{asset "js/media_picker.js"}}"></script><script src="{{asset "js/gallery_modal.js"}}"></script>{{end}}{{if or .Data.RemoteSync.CanSubmit (and .Data.RemoteSync.CanPublish (eq .FlashKey "remote_publish_conflict"))}}{{template "remote_sync_assets"}}{{end}}
 <script src="{{asset "js/editor_schedule.js"}}"></script><script src="{{asset "js/editor_translate.js"}}"></script>{{end}}

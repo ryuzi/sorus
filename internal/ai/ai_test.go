@@ -603,3 +603,30 @@ func TestTranslateRejectsMissingProtectedMask(t *testing.T) {
 		t.Fatalf("Translate error = %v, want ErrProtectedContentMissing", err)
 	}
 }
+
+// 推敲もすべての編集と同じく、コード・数式・画像を退避して AI に渡し、応答で失われたら失敗にする。
+func TestProofreadProtectsMarkdownOnProviders(t *testing.T) {
+	srv, reqs := mockAPI(t, func(w http.ResponseWriter, _ *http.Request, body map[string]any) {
+		user := body["messages"].([]any)[1].(map[string]any)["content"].(string)
+		writeJSON(w, http.StatusOK, openAIReply(strings.Replace(user, "使う事", "使うこと", 1)))
+	})
+	p := NewOpenAI(Config{APIKey: "test", BaseURL: srv.URL})
+	res, err := p.Proofread(context.Background(), "`go vet` を使う事。")
+	if err != nil {
+		t.Fatalf("Proofread: %v", err)
+	}
+	if res.ImprovedText != "`go vet` を使うこと。" {
+		t.Errorf("ImprovedText = %q", res.ImprovedText)
+	}
+	if user := (*reqs)[0].Body["messages"].([]any)[1].(map[string]any)["content"].(string); strings.Contains(user, "`go vet`") {
+		t.Errorf("code was sent unmasked: %q", user)
+	}
+
+	srv2, _ := mockAPI(t, func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		writeJSON(w, http.StatusOK, openAIReply("ツールを使うこと。"))
+	})
+	p2 := NewOpenAI(Config{APIKey: "test", BaseURL: srv2.URL})
+	if _, err := p2.Proofread(context.Background(), "`go vet` を使う事。"); !errors.Is(err, ErrProtectedContentMissing) {
+		t.Fatalf("Proofread error = %v, want ErrProtectedContentMissing", err)
+	}
+}

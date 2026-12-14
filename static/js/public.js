@@ -765,3 +765,15 @@
     if (select.value) window.location.href = select.value;
   });
 })();
+
+// 「公開デザインで確認」の帯の「閉じる」（templates/public/layout.html の [data-preview-close]）: プレビューのタブを閉じる。
+// プレビューは編集画面から新しいタブ（デスクトップ版は既定のブラウザ）で開いた、履歴が1つだけのタブなので閉じられる。
+(function () {
+  "use strict";
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest && e.target.closest("[data-preview-close]");
+    if (!btn) return;
+    e.preventDefault();
+    window.close();
+  });
+})();

@@ -205,14 +205,22 @@ func TestMedia_InspectorUIElements(t *testing.T) {
 	js := adm.get("/static/js/media.js")
 	expectStatus(t, js, http.StatusOK)
 	expectContains(t, js.Body,
-		// タイトルは公開中なら公開ページ、それ以外はプレビューを既定のブラウザで開き、編集画面へは行末の「編集」から行く。
+		// タイトルは公開中なら公開ページ、それ以外は開ける記事だけ保存済みの内容の「公開デザインで確認」（admin.js の
+		// data-design-preview の処理）にし、編集画面へは行末の「編集」から行く（live-theme-preview.md §3.7）。
 		`a.published && a.public_url`, `title.href = a.public_url;`,
-		`title.setAttribute('data-desktop-preview', '/admin/articles/' + id + '/preview-open');`,
-		`edit.href = '/admin/articles/' + id + '/edit';`,
+		`} else if (a.can_open) {`, `title.setAttribute('data-design-preview', a.id);`,
+		`if (a.can_open) {`, `edit.href = '/admin/articles/' + id + '/edit';`,
 		// 未反映のバナーは共通部品（sorus_common.js）で出す。
 		"window.sorus.remoteDirty.add('media')",
 	)
-	expectNotContains(t, js.Body, `aTag.href = '/admin/articles/' + encodeURIComponent(a.id) + '/edit';`)
+	expectNotContains(t, js.Body, `aTag.href = '/admin/articles/' + encodeURIComponent(a.id) + '/edit';`,
+		`data-desktop-preview`, `/preview-open`, `/preview';`)
+	// 送るのは admin.js の [data-design-preview] の処理1つ（古い a[data-desktop-preview] の処理は無い）。
+	admin := adm.get("/static/js/admin.js")
+	expectStatus(t, admin, http.StatusOK)
+	expectContains(t, admin.Body, `closest('[data-design-preview]')`, `fetch('/admin/design-preview/open'`,
+		`form.action = '/admin/design-preview';`, `if (r.status !== 204)`)
+	expectNotContains(t, admin.Body, `data-desktop-preview`, `/preview-open`)
 }
 
 // 絵文字が含まれていないことのテスト

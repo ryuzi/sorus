@@ -396,28 +396,96 @@
     return { endpoint: endpoint, a: a };
   }
 
-  // 「公開デザインで確認 ↗」（a[data-desktop-preview]。templates/admin/article_edit.html）は、デスクトップモードでは
-  // 下書きでも OS の既定のブラウザ（Chrome など）で開く（ux_security_docs_final_polish_spec.md §1.2）。管理画面の
-  // /admin/articles/{id}/preview はログインの Cookie が要るため、data-desktop-preview の URL へ POST し、サーバーが
-  // 使い捨てのプレビュー用 URL を作って既定のブラウザに開かせる（開けたのは 204 のときだけ）。頼めなかったときだけ、
-  // このウィンドウの新しいタブで href（保存済みの内容のプレビュー）を開く。修飾キー付き・中クリックはブラウザに任せる。
+  // 「公開デザインで確認 ↗」（[data-design-preview]。docs/specs/live-theme-preview.md §3.7）: いま入力している内容を、保存せずに
+  // 適用中の公開テーマで別タブ（デスクトップ版は OS の既定のブラウザ）に開く。値は data-design-preview の記事 ID（新規は空）。
+  // 記事フォーム（#article-form）の中のボタンは、その現在の値を記事フォームの外の #design-preview-form に写して送る。
+  // 記事フォームそのものは送らない（保存用の submit の処理＝編集ロック・書きかけ下書き・ボタンの無効化を動かさない）。
+  // 記事フォームの外（メディア画面）は記事 ID だけを送り、保存済みの内容を開く。
+  var DESIGN_PREVIEW_FIELDS = ['title', 'slug', 'kind', 'category_id', 'parent_id', 'sort_order', 'excerpt', 'featured_image_url',
+    'content_markdown', 'doi', 'journal_name', 'conference_name', 'co_authors', 'lang', 'translation_group_id', 'source_article_id'];
+
+  function designPreviewForm() {
+    var form = document.getElementById('design-preview-form');
+    if (!form) {
+      form = document.createElement('form');
+      form.id = 'design-preview-form';
+      form.method = 'post';
+      form.action = '/admin/design-preview';
+      form.target = '_blank';
+      form.setAttribute('rel', 'noopener');
+      form.hidden = true;
+      document.body.appendChild(form);
+    }
+    return form;
+  }
+
+  // designPreviewValues は送る値（[名前, 値] の並び）を返す。記事フォームのタイトルが入力されていなければ、ブラウザ標準の
+  // 入力チェックを出して null を返す（空のタブを開かない）。
+  function designPreviewValues(el) {
+    var values = [['article_id', el.getAttribute('data-design-preview') || '']];
+    var source = el.closest('form');
+    if (!source || source.id !== 'article-form') return values;
+    var title = source.elements.namedItem('title');
+    if (title && !title.disabled && !title.checkValidity()) {
+      title.reportValidity();
+      return null;
+    }
+    var data = new FormData(source);
+    DESIGN_PREVIEW_FIELDS.forEach(function (name) {
+      data.getAll(name).forEach(function (v) {
+        if (typeof v === 'string') values.push([name, v]);
+      });
+    });
+    return values;
+  }
+
+  function submitDesignPreview(form, values) {
+    Array.prototype.slice.call(form.querySelectorAll('input[data-design-preview-value]')).forEach(function (input) {
+      input.remove();
+    });
+    if (!form.querySelector('input[name="_csrf"]')) {
+      var csrf = document.createElement('input');
+      csrf.type = 'hidden';
+      csrf.name = '_csrf';
+      csrf.value = csrfToken();
+      form.appendChild(csrf);
+    }
+    values.forEach(function (kv) {
+      var input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = kv[0];
+      input.value = kv[1];
+      input.setAttribute('data-design-preview-value', '');
+      form.appendChild(input);
+    });
+    // form.submit() は submit イベントを起こさない。クリックの処理の中なのでポップアップとして止められない。
+    form.submit();
+  }
+
   document.addEventListener('click', function (e) {
-    if (!document.body || !document.body.dataset.openExternal) return;
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    var a = e.target.closest && e.target.closest('a[data-desktop-preview]');
-    if (!a) return;
-    var endpoint = a.getAttribute('data-desktop-preview');
-    if (!endpoint) return;
+    if (e.defaultPrevented || e.button !== 0) return;
+    var el = e.target.closest && e.target.closest('[data-design-preview]');
+    if (!el) return;
     e.preventDefault();
-    var href = a.href;
-    fetch(endpoint, {
-      method: 'POST', credentials: 'same-origin',
+    var values = designPreviewValues(el);
+    if (!values) return;
+    var form = designPreviewForm();
+    if (!document.body.dataset.openExternal) {
+      submitDesignPreview(form, values);
+      return;
+    }
+    // デスクトップ版: 管理画面のプレビューはログインの Cookie が要るため、サーバーに既定のブラウザで開かせる（開けたのは
+    // 204 のときだけ。ログインが切れているとログイン画面へ送られて 200 になる）。開けなかったときだけこのウィンドウの新しい
+    // タブで開く。
+    var body = new URLSearchParams();
+    values.forEach(function (kv) { body.append(kv[0], kv[1]); });
+    fetch('/admin/design-preview/open', {
+      method: 'POST', credentials: 'same-origin', body: body,
       headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken() }
     }).then(function (r) {
-      // ログインが切れていると、ログイン画面へ送られて 200 になる。開けたのは 204 のときだけ。
-      if (r.status !== 204) throw new Error('preview-open');
+      if (r.status !== 204) throw new Error('design-preview-open');
     }).catch(function () {
-      window.open(href, '_blank', 'noopener');
+      submitDesignPreview(form, values);
     });
   });
 

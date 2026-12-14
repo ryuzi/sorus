@@ -10,7 +10,6 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"sorus/internal/article"
-	"sorus/internal/i18n"
 )
 
 // TestMultilingual_AISettings はAI設定画面でのDeepLおよび翻訳専用設定の保存・読み込みを検証する。
@@ -209,17 +208,13 @@ func TestMultilingual_TranslateEndpoint(t *testing.T) {
 		t.Errorf("expected 404 for non-existent source_article_id, got %d", resNotFound.StatusCode)
 	}
 
-	// 3. 存在する記事でAIキー未設定 -> 400 Bad Request (APIキー未設定エラー)
+	// 3. 存在する記事で AI 未設定 -> ほかの AI 操作と同じく設定ガイド（configured:false）を返す
 	resValid := ed.postForm("/admin/articles/translate", url.Values{
 		"source_article_id": {"art-source-1"},
 		"target_lang":       {"en"},
 	})
-	if resValid.StatusCode != http.StatusBadRequest {
-		t.Errorf("expected 400 when AI key is missing, got %d", resValid.StatusCode)
-	}
-	if !strings.Contains(resValid.Body, i18n.Translate("ja", "translate_err_api_key")) {
-		t.Errorf("expected API key error message, got %s", resValid.Body)
-	}
+	expectStatus(t, resValid, http.StatusOK)
+	expectContains(t, resValid.Body, `"configured":false`, `"guide":`)
 }
 
 // TestMultilingual_NewTranslationWorkflow は新規翻訳画面の初期値とスプリットビュー構成を検証する。

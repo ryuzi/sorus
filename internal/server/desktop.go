@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -34,75 +31,11 @@ const DesktopOpenExternalPath = "/admin/desktop/open-external"
 // desktopOpenBrowser は URL を OS の既定のブラウザで開く。テストで差し替える。
 var desktopOpenBrowser = desktop.OpenBrowser
 
-// PreviewTokenPath は デスクトップモードで、下書きを OS の既定のブラウザ（Chrome など）で公開デザインのまま確かめる
+// PreviewTokenPath は デスクトップモードで、「公開デザインで確認」の写しを OS の既定のブラウザ（Chrome など）で開く
 // 使い捨てのプレビュー（GET PreviewTokenPath + "/<token>"）の置き場所。既定のブラウザにはアプリのウィンドウの
 // ログインの Cookie が無いため、ログインの代わりに、管理画面で発行した1回だけ・短い時間だけ使えるトークンで開く
-// （handleDesktopPreviewOpen・handleTokenThemePreview）。サーバーモードでは登録せず 404 になる。
+// （handleDesignPreviewOpen・handleTokenDesignPreview）。サーバーモードでは登録せず 404 になる。
 const PreviewTokenPath = "/_preview"
-
-// previewTokenTTL はプレビューのトークンを発行してから使えなくなるまでの時間。既定のブラウザが起動して開くまでの間だけ使える。
-const previewTokenTTL = 60 * time.Second
-
-// previewTokenEntry はプレビューのトークン1つで開ける記事と、使えなくなる時刻。
-type previewTokenEntry struct {
-	articleID string
-	expiresAt time.Time
-}
-
-// previewTokenStore は使い捨てのプレビューのトークンのメモリ上の置き場所。トークンは1回使うか期限が切れると消し、
-// 発行・使用のたびに期限の切れたものを掃除する。sorus を終了すると発行済みのトークンはすべて使えなくなる。零値で使う。
-type previewTokenStore struct {
-	mu     sync.Mutex
-	tokens map[string]previewTokenEntry
-}
-
-// issue は記事 articleID を開くトークン（128 ビットの乱数の 32 文字の16進数）を発行し、now から previewTokenTTL の
-// 間だけ使えるようにして返す。
-func (st *previewTokenStore) issue(articleID string, now time.Time) (string, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("server: generate preview token: %w", err)
-	}
-	token := hex.EncodeToString(b[:])
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.sweepLocked(now)
-	if st.tokens == nil {
-		st.tokens = make(map[string]previewTokenEntry)
-	}
-	st.tokens[token] = previewTokenEntry{articleID: articleID, expiresAt: now.Add(previewTokenTTL)}
-	return token, nil
-}
-
-// consume はトークンを使い、開ける記事の ID を返す。トークンは見つかれば期限にかかわらず消すため、2回目からは
-// 使えない。知らないトークン・期限の切れたトークンなら ok は false。
-func (st *previewTokenStore) consume(token string, now time.Time) (articleID string, ok bool) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	e, found := st.tokens[token]
-	delete(st.tokens, token)
-	st.sweepLocked(now)
-	if !found || !now.Before(e.expiresAt) {
-		return "", false
-	}
-	return e.articleID, true
-}
-
-// revoke はまだ使っていないトークンを消す（既定のブラウザを開けなかったとき）。
-func (st *previewTokenStore) revoke(token string) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	delete(st.tokens, token)
-}
-
-// sweepLocked は期限の切れたトークンを消す。st.mu を持って呼ぶ。
-func (st *previewTokenStore) sweepLocked(now time.Time) {
-	for token, e := range st.tokens {
-		if !now.Before(e.expiresAt) {
-			delete(st.tokens, token)
-		}
-	}
-}
 
 // publishSettingReflectStarted は、最後に成功した「サイトに反映」を始めた時刻（RFC 3339、UTC）を保存する settings のキー。
 // その時刻より後に公開日時を迎えた予約投稿は、まだ公開先へ送っていない（PendingScheduledReflects）。
@@ -221,38 +154,6 @@ func (s *Server) handleDesktopOpenExternal(c echo.Context) error {
 	}
 	if err := desktopOpenBrowser(target); err != nil {
 		c.Logger().Errorf("desktop: open external link: %v", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "could not open the browser")
-	}
-	return c.NoContent(http.StatusNoContent)
-}
-
-// handleDesktopPreviewOpen は記事 :id の下書きプレビュー（公開デザインでの確認）を OS の既定のブラウザで開き、204 を返す
-// （POST /admin/articles/:id/preview-open。デスクトップモードだけ。ログイン・CSRF・ライター以上の役割を確かめた後に呼ばれる）。
-// 使い捨てのトークンを発行し、いま届いた要求と同じこの PC のオリジン（http://127.0.0.1:<port>）の
-// PreviewTokenPath/<token> を開かせる。ゴミ箱・存在しない記事は 404、ブラウザを起動できなければ 500 を返す。
-func (s *Server) handleDesktopPreviewOpen(c echo.Context) error {
-	a, err := s.articles.GetByID(c.Param("id"))
-	if errors.Is(err, article.ErrNotFound) {
-		return echo.ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if a.Status == article.StatusDeleted {
-		return echo.ErrNotFound
-	}
-	origin, err := desktopPreviewOrigin(c.Scheme(), c.Request().Host)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
-	}
-	token, err := s.previewTokens.issue(a.ID, s.now())
-	if err != nil {
-		return err
-	}
-	if err := desktopOpenBrowser(origin + PreviewTokenPath + "/" + token); err != nil {
-		// 開けなかったトークンは使わせない（エラーの文に URL が含まれていても、ログからは開けない）。
-		s.previewTokens.revoke(token)
-		c.Logger().Errorf("desktop: open draft preview of article %s: %v", a.ID, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "could not open the browser")
 	}
 	return c.NoContent(http.StatusNoContent)
