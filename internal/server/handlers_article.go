@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
@@ -26,6 +27,7 @@ import (
 	"sorus/internal/lock"
 	"sorus/internal/markdown"
 	"sorus/internal/mcp"
+	"sorus/internal/revision"
 	"sorus/internal/scheduler"
 )
 
@@ -296,6 +298,7 @@ type articleForm struct {
 	CategoryID      int64
 	Excerpt         string
 	ContentMarkdown string
+	ReviewNote      string
 	// Status は画面に出す状態（article.ViewStatus）。予約中の記事は scheduled。
 	Status    article.Status
 	UpdatedAt time.Time
@@ -376,7 +379,7 @@ type editData struct {
 	// Locked は公開中・予約中（article.IsScheduled）の記事で、執筆者には保存できないか。
 	Locked bool
 	// Revision は、この PC に保存できない公開中の記事（Locked）を、公開サーバーへ提出できる書き手が開いた画面か
-	// （writerRevision）。タイトル・抜粋・本文・アイキャッチを直し、この PC の記事を書き換えずに改訂案として提出する。
+	// （writerRevision）。タイトル・抜粋・本文・アイキャッチを直し、この PC の記事を書き換えずに変更案として提出する。
 	Revision bool
 	// TimeZone は予約の入力欄の日時と、公開日時・公開予定日時の表示に使うタイムゾーンの略称（Server.timeLocation）。
 	// PublishedAtText は公開日時（予約中は公開予定日時）をそのタイムゾーンで表した文（無ければ空）。
@@ -439,14 +442,29 @@ type parentPageOption struct {
 // ReadOnly は他のユーザーまたは他 PC が編集中で、閲覧専用で表示するか。
 func (d editData) ReadOnly() bool { return d.Lock != nil || d.CheckedOut }
 
-// EditableFields はタイトル・抜粋・本文・アイキャッチの欄を直せるか。ほかの人・PC が編集中のときと、保存も改訂案の提出も
+// EditableFields はタイトル・抜粋・本文・アイキャッチの欄を直せるか。ほかの人・PC が編集中のときと、保存も変更案の提出も
 // できない公開中・予約中の記事（Locked で Revision でない）では直せない（直しても届け先が無いため）。
 func (d editData) EditableFields() bool { return !d.ReadOnly() && (!d.Locked || d.Revision) }
 
-// writerRevision は、公開の権限の無い書き手 user が、画面に出す状態 st の記事を、この PC に保存せずに改訂案として
+// CanReviewProposal は変更案の差分を見て反映・破棄できるか。ほかの人・PC が編集中のときと、保存できない公開中・予約中の
+// 記事（Locked）では、案があることだけを伝える（ProposalWaiting）。
+func (d editData) CanReviewProposal() bool { return !d.ReadOnly() && !d.Locked }
+
+// setAccess は、user がこの画面で公開できるか・保存できない記事か・変更案の画面か（CanPublish・RemoteSync・Locked・Revision）を
+// 決める。ReadOnly（Lock・CheckedOut）を入れたあとに呼ぶ。編集画面（renderEditPage）と候補の差分（editAccess）で同じ規則にする。
+func (d *editData) setAccess(user *auth.User, rs remoteSyncView) {
+	d.CanPublish = canPublish(user)
+	d.RemoteSync = rs
+	// 公開中・予約中の記事は、公開の権限が無ければ作成者本人でも保存させない（保存は requireArticleAccess が 403 で断る）。
+	// 公開サーバーへ提出できる書き手は、公開中の記事を変更案として提出できる（Revision）。
+	d.Locked = !d.CanPublish && requiresPublisher(d.Form.Status)
+	d.Revision = !d.IsNew && writerRevision(user, d.Form.Status, d.RemoteSync, d.ReadOnly())
+}
+
+// writerRevision は、公開の権限の無い書き手 user が、画面に出す状態 st の記事を、この PC に保存せずに変更案として
 // 公開サーバーへ提出するか（公開中の記事で、公開サーバーへ提出でき、ほかの人・PC が編集中でない（readOnly でない）とき）を
 // 返す。この PC の公開中の記事の行は、作成者本人でも公開の権限が無ければ書き換えない（requireArticleAccess）。予約中の記事は
-// 改訂案の対象にしない。編集画面の「改訂案として提出」（editData.Revision）と、その提出を受け付ける handleRemoteSubmit
+// 変更案の対象にしない。編集画面の「変更案として提出」（editData.Revision）と、その提出を受け付ける handleRemoteSubmit
 // （revisionArticle）は、どちらもこの基準で決める（画面に出した操作だけを受け付け、出さない操作は受け付けない）。
 func writerRevision(user *auth.User, st article.Status, rs remoteSyncView, readOnly bool) bool {
 	return !readOnly && !canPublish(user) && st == article.StatusPublished && rs.CanSubmit
@@ -779,12 +797,8 @@ func (s *Server) handleArticleCreate(c echo.Context) error {
 	}
 	s.snapshot(c, a, createComment)
 	if a.Status == article.StatusReview {
-		s.addSystemComment(c, a.ID, reviewRequestComment(strings.TrimSpace(normalizeNewlines(c.FormValue("note")))))
-		redirect := "/admin/articles?status=review" + kindQuery(a.Kind) + "&flash=submitted"
-		if token != "" {
-			redirect += "&saved_draft_token=" + url.QueryEscape(token)
-		}
-		return c.Redirect(http.StatusSeeOther, redirect)
+		s.addSystemComment(c, a.ID, reviewRequestComment(form.ReviewNote))
+		return c.Redirect(http.StatusSeeOther, reviewRedirect(a.Kind, token))
 	}
 	if action == actionPublish && article.IsScheduled(a, s.now()) {
 		return c.Redirect(http.StatusSeeOther, articleEditRedirect(a.ID, "scheduled", token))
@@ -1040,11 +1054,12 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 	return s.renderEdit(c, http.StatusOK, data)
 }
 
-// handleArticleSave は記事を保存する。action=publish なら公開、それ以外は下書きとして保存する。
+// handleArticleSave は記事を保存し、action に応じて公開や校閲申請も行う。
 // 保存前にロックを獲得（自分のロックなら延長）し、他のユーザーが編集中なら 409 で拒否する。
 func (s *Server) handleArticleSave(c echo.Context) error {
 	id := c.Param("id")
 	token := c.FormValue("draft_token")
+	action := c.FormValue("action")
 	user := currentUser(c)
 	ctx := c.Request().Context()
 	form := readArticleForm(c)
@@ -1058,8 +1073,14 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := requireArticleAccess(user, a, false); err != nil {
+	if err := requireArticleAccess(user, a, action == actionReview); err != nil {
 		return err
+	}
+	if action == actionReview {
+		// 申請できない状態の記事では、編集ロックを取る前に操作を断る。
+		if _, err := nextStatus(a.Status, action, user); err != nil {
+			return err
+		}
 	}
 	if checkedOut, by, at := s.checkoutView(a); checkedOut && !force {
 		return s.renderFormError(c, http.StatusConflict, editData{
@@ -1091,7 +1112,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := requireArticleAccess(user, a, false); err != nil {
+	if err := requireArticleAccess(user, a, action == actionReview); err != nil {
 		return err
 	}
 	if checkedOut, by, at := s.checkoutView(a); checkedOut && !force {
@@ -1122,9 +1143,6 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		}
 	}
 	wasPublished := article.ViewStatus(a, s.now()) == article.StatusPublished
-	action := c.FormValue("action")
-	oldTitle := a.Title
-	oldContent := a.ContentMarkdown
 	if msg, err := s.applyForm(c, a, form, action, user); err != nil {
 		return err
 	} else if msg != "" {
@@ -1141,19 +1159,24 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		a.IsOutdated = false
 	}
 
-	contentChanged := (oldTitle != a.Title || oldContent != a.ContentMarkdown)
-	var markOutdated article.TxHook
-	if a.Lang == "ja" && a.TranslationGroupID != "" && contentChanged {
-		markOutdated = func(txCtx context.Context, conn *sqlx.Conn, now time.Time) error {
-			return article.MarkTranslationsOutdatedIn(txCtx, conn, a.TranslationGroupID, a.ID)
-		}
-	}
-
 	// 編集ロック・チェックアウトは、書き込みと同じトランザクションで確かめ直す（writeGuard）。
 	clearedCheckout := false
-	if err := s.articles.SaveIfUnchanged(a, &read, s.writeGuard(id, user.ID, force, &clearedCheckout, markOutdated)); err != nil {
+	commit := func() error {
+		return s.articles.SaveIfUnchanged(a, &read, s.writeGuard(id, user.ID, force, &clearedCheckout, s.contentWriteHooks(&read, a, user)))
+	}
+	var takeDownFlash string
+	if wasPublished && article.ViewStatus(a, s.now()) != article.StatusPublished {
+		// 公開先との照合には、フォームを反映する前の記事を使う。
+		takeDownFlash, err = s.takeDown(ctx, string(language(c)), &read, commit)
+	} else {
+		err = commit()
+	}
+	if err != nil {
 		var co *checkedOutError
+		var td *takeDownRemoteError
 		switch {
+		case errors.As(err, &td):
+			return s.renderFormError(c, http.StatusBadGateway, editData{Form: withStoredState(form, &read, s.now())}, td.Message)
 		case errors.Is(err, article.ErrChanged):
 			latest, getErr := s.articles.GetByID(id)
 			if errors.Is(getErr, article.ErrNotFound) {
@@ -1181,22 +1204,27 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 
 	s.reindexArticle(c, a.ID)
 	s.trackScheduled(c, a.ID)
-	s.snapshot(c, a, proposalComment(revisionComment(a, action, "保存", s.now()), proposal.Proposal))
+	comment := revisionComment(a, action, "保存", s.now())
+	// 版番号はメモ用。元の版が残っているかどうかにかかわらず保存する。
+	if num, err := strconv.Atoi(c.FormValue("revision_from")); err == nil && num > 0 {
+		verb := "保存"
+		if action == actionPublish {
+			verb = "公開"
+		}
+		comment = fmt.Sprintf("第%d版をもとに%s", num, verb)
+	}
+	s.snapshot(c, a, proposalComment(comment, proposal.Proposal))
 	if s.aiEnabled() {
 		s.finishProposal(c, a.ID, proposal.ID)
 	}
-	remoteUnpublishFlash := ""
-	if wasPublished && article.ViewStatus(a, s.now()) != article.StatusPublished {
-		// 公開中の記事を下書きなどへ戻したら、公開先も最新の公開状態に同期する。
-		s.reflectAfterPublish()
-		if s.remoteSyncViewFor(user).CanPublish {
-			if err := s.unpublishRemoteArticle(c, a); err != nil {
-				c.Logger().Warnf("remote unpublish article %s: %v", a.ID, err)
-				remoteUnpublishFlash = "remote_unpublish_failed"
-			} else {
-				remoteUnpublishFlash = "remote_unpublished"
-			}
-		}
+	if action == actionReview {
+		s.addSystemComment(c, a.ID, reviewRequestComment(form.ReviewNote))
+		// 校閲者がすぐに開けるよう、申請が成功したらロックを解放する。
+		_ = s.locker.Release(context.WithoutCancel(ctx), a.ID, user.ID)
+		return c.Redirect(http.StatusSeeOther, reviewRedirect(a.Kind, token))
+	}
+	if takeDownFlash != "" {
+		return c.Redirect(http.StatusSeeOther, articleEditRedirect(a.ID, takeDownFlash, token))
 	}
 
 	flash := "saved"
@@ -1216,17 +1244,79 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		if action == actionPublish {
 			flash = "scheduled"
 		}
-	case article.StatusReview:
-		if action == actionReview {
-			s.addSystemComment(c, a.ID, reviewRequestComment(strings.TrimSpace(normalizeNewlines(c.FormValue("note")))))
-			flash = "submitted"
-		}
-	}
-	if remoteUnpublishFlash != "" {
-		// 校閲申請をした場合も、公開先への取り下げ結果を優先して伝える。
-		flash = remoteUnpublishFlash
 	}
 	return c.Redirect(http.StatusSeeOther, articleEditRedirect(a.ID, flash, token))
+}
+
+// takeDownRemoteError は、公開サーバーで記事を下書きに戻せなかったため、PC の記事を変えずに止めたこと。Message は利用者に見せる文
+// （記事が公開中のままであることと、その理由）。
+type takeDownRemoteError struct{ Message string }
+
+func (e *takeDownRemoteError) Error() string { return e.Message }
+
+// takeDown は記事 a の公開を、公開先から先にやめる。どの公開先を変えるかは、記事を公開するときと同じく、いま使う公開方式で決める
+// （publish_method.go）。公開サーバーへ公開している（remoteTakeDownRequired）なら、まず公開サーバーで下書きに戻し、できなければ
+// commit を呼ばずに takeDownRemoteError（文は lang の言葉）を返す。できたら commit で PC の記事を変える（下書き・ゴミ箱）。
+// 静的サイトなら commit のあとに公開したときと同じ規則でサイトへ反映し、その知らせのキーを返す。待機中の公開先には触れない。
+func (s *Server) takeDown(ctx context.Context, lang string, a *article.Article, commit func() error) (flash string, err error) {
+	if s.remoteTakeDownRequired() {
+		if err := s.unpublishRemoteArticleCtxWithLang(ctx, lang, a); err != nil {
+			s.echo.Logger.Warnf("remote unpublish article %s: %v", a.ID, err)
+			return "", &takeDownRemoteError{Message: i18n.Translate(lang, "article_err_take_down_remote", takeDownReason(lang, err))}
+		}
+		if err := commit(); err != nil {
+			return "", err
+		}
+		return "remote_unpublished", nil
+	}
+	if err := commit(); err != nil {
+		return "", err
+	}
+	switch s.reflectAfterPublish() {
+	case flashPublishedReflecting:
+		return "unpublished_reflecting", nil
+	case flashPublishedManual:
+		return "unpublished_manual", nil
+	}
+	return "unpublished", nil
+}
+
+// takeDownReason は公開サーバーで取り下げられなかった理由 err を、利用者が次にすること（接続・招待・URL の確かめ方）の分かる
+// lang の文にする。公開サーバーの応答は結果コードの訳（remoteErrorText）、送る前に断った理由（未設定・招待の期限切れ・読めない
+// 招待。requireRemote）はその文のままにする。
+func takeDownReason(lang string, err error) string {
+	var re *remoteError
+	if errors.As(err, &re) {
+		return remoteErrorText(lang, re.Status, syncResultCode(re.Status, re.Code))
+	}
+	var he *echo.HTTPError
+	if errors.As(err, &he) {
+		if msg, ok := he.Message.(string); ok && msg != "" {
+			return msg
+		}
+	}
+	return i18n.Translate(lang, "remote_error_unreachable")
+}
+
+// contentWriteHooks は保存前の版と翻訳の要更新の印を、記事と同じトランザクションで書く。
+func (s *Server) contentWriteHooks(read, next *article.Article, user *auth.User) article.TxHook {
+	return func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+		if _, _, err := revision.SnapshotIn(ctx, conn, now, read, user.ID, "保存前の自動保存"); err != nil {
+			return err
+		}
+		if article.SourceChanged(read, next) {
+			return article.MarkTranslationsOutdatedIn(ctx, conn, next.TranslationGroupID, next.ID)
+		}
+		return nil
+	}
+}
+
+func reviewRedirect(kind article.Kind, token string) string {
+	redirect := "/admin/articles?status=review" + kindQuery(kind) + "&flash=submitted"
+	if token != "" {
+		redirect += "&saved_draft_token=" + url.QueryEscape(token)
+	}
+	return redirect
 }
 
 // scheduledNotice は予約したあとの通知（「2026/11/03 09:00 に公開するよう予約しました」）。日時は予約の入力欄と同じ
@@ -1319,7 +1409,7 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 		return err
 	}
 	defer func() {
-		_ = s.locker.Release(ctx, id, user.ID)
+		_ = s.locker.Release(context.WithoutCancel(ctx), id, user.ID)
 	}()
 
 	// 公開中・予約中の記事をゴミ箱へ移すことは公開の取り下げにあたるため、編集者・管理者に限る。
@@ -1342,9 +1432,22 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 
 	// 編集ロック・チェックアウト・読んだときの版（状態）は、ゴミ箱へ移すのと同じトランザクションで確かめ直す。force なら
 	// ほかの PC の編集中の印も同じトランザクションで外す（writeGuard）。断ったときは記事を変えない。
-	if err := s.softDeleteIfUnchanged(ctx, a, s.writeGuard(id, user.ID, force, nil, nil)); err != nil {
+	commit := func() error {
+		return s.softDeleteIfUnchanged(ctx, a, s.writeGuard(id, user.ID, force, nil, nil))
+	}
+	flash := "deleted"
+	switch article.ViewStatus(a, s.now()) {
+	case article.StatusPublished, article.StatusScheduled:
+		flash, err = s.takeDown(ctx, string(language(c)), a, commit)
+	default:
+		err = commit()
+	}
+	if err != nil {
 		var co *checkedOutError
+		var td *takeDownRemoteError
 		switch {
+		case errors.As(err, &td):
+			return echo.NewHTTPError(http.StatusBadGateway, td.Message)
 		case errors.Is(err, article.ErrChanged):
 			return echo.NewHTTPError(http.StatusConflict, newLocalizedError("article_err_delete_changed"))
 		case errors.Is(err, lock.ErrNotLockHolder):
@@ -1356,20 +1459,6 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 	}
 	s.reindexArticle(c, id)
 	s.trackScheduled(c, id)
-	deletedPublic := article.ViewStatus(a, s.now()) == article.StatusPublished || article.IsScheduled(a, s.now())
-	flash := "deleted"
-	if deletedPublic {
-		// 公開・予約中の記事をゴミ箱へ移したら、公開先からも取り下げる。
-		s.reflectAfterPublish()
-		if s.remoteSyncViewFor(user).CanPublish {
-			if err := s.unpublishRemoteArticle(c, a); err != nil {
-				c.Logger().Warnf("remote unpublish deleted article %s: %v", a.ID, err)
-				flash = "remote_unpublish_failed"
-			} else {
-				flash = "remote_unpublished"
-			}
-		}
-	}
 	return c.Redirect(http.StatusSeeOther, articleDeleteReturnURL(c, a.Kind)+"&flash="+flash+"&deleted="+url.QueryEscape(a.ID))
 }
 
@@ -1534,14 +1623,9 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	data.Preview.Translator = data.Translator
 	user := currentUser(c)
 	data.CanForceUnlock = data.Lock != nil && user.HasRole(auth.RoleEditor, auth.RoleAdmin)
-	data.CanPublish = canPublish(user)
 	data.MultilingualEnabled = s.isMultilingualEnabled()
-	data.RemoteSync = s.remoteSyncViewFor(user)
 	data.UploadPolicy = s.mediaUploadPolicy()
-	// 公開中・予約中の記事は、公開の権限が無ければ作成者本人でも保存させない（保存は requireArticleAccess が 403 で断る）。
-	// 公開サーバーへ提出できる書き手は、公開中の記事を改訂案として提出できる（Revision）。
-	data.Locked = !data.CanPublish && requiresPublisher(data.Form.Status)
-	data.Revision = !data.IsNew && writerRevision(user, data.Form.Status, data.RemoteSync, data.ReadOnly())
+	data.setAccess(user, s.remoteSyncViewFor(user))
 	loc := s.timeLocation()
 	data.MinScheduleAt = minScheduleAt(s.now(), loc)
 	data.TimeZone = s.now().In(loc).Format("MST")
@@ -1636,6 +1720,9 @@ func (s *Server) applyForm(c echo.Context, a *article.Article, form articleForm,
 	next, err := nextStatus(a.Status, action, user)
 	if err != nil {
 		return "", err
+	}
+	if action == actionReview && utf8.RuneCountInString(form.ReviewNote) > maxCommentRunes {
+		return fmt.Sprintf("申請メモは%d文字以内で入力してください", maxCommentRunes), nil
 	}
 	now := s.now().UTC()
 	var scheduledAt *time.Time
@@ -1781,6 +1868,14 @@ func reservedSlugMessage(c echo.Context, form articleForm) string {
 // 執筆者は下書きの保存と校閲申請ができ、校閲待ちの記事は「保存」で校閲待ちのまま直すか、
 // 「下書き保存」で申請を取り下げられる。ゴミ箱の記事を保存すると下書きに戻る。
 func nextStatus(cur article.Status, action string, user *auth.User) (article.Status, error) {
+	if action == actionReview {
+		switch cur {
+		case "", article.StatusDraft, article.StatusDeleted:
+			return article.StatusReview, nil
+		default:
+			return "", echo.NewHTTPError(http.StatusConflict, "下書き・ゴミ箱の記事から校閲を申請できます。")
+		}
+	}
 	if action == actionPublish || requiresPublisher(cur) {
 		if !canPublish(user) {
 			if action == actionPublish {
@@ -1792,8 +1887,6 @@ func nextStatus(cur article.Status, action string, user *auth.User) (article.Sta
 	switch action {
 	case actionPublish:
 		return article.StatusPublished, nil
-	case actionReview:
-		return article.StatusReview, nil
 	case actionSave:
 		if cur == "" || cur == article.StatusDeleted {
 			return article.StatusDraft, nil
@@ -1851,6 +1944,7 @@ func readArticleForm(c echo.Context) articleForm {
 		CategoryID:         catID,
 		Excerpt:            strings.TrimSpace(c.FormValue("excerpt")),
 		ContentMarkdown:    normalizeNewlines(c.FormValue("content_markdown")),
+		ReviewNote:         strings.TrimSpace(normalizeNewlines(c.FormValue("note"))),
 		Status:             article.StatusDraft,
 		DOI:                strings.TrimSpace(c.FormValue("doi")),
 		JournalName:        strings.TrimSpace(c.FormValue("journal_name")),

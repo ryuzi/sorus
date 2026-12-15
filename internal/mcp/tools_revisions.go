@@ -13,9 +13,9 @@ import (
 	"sorus/internal/revision"
 )
 
-// 版の履歴（リビジョン）の閲覧。保存・校閲申請・公開のたびに記録したタイトル・本文の版を、管理画面の「版の履歴」と同じく
+// 版の履歴の閲覧。保存・校閲申請・公開のたびに記録したタイトル・本文の版を、管理画面の「版の履歴」と同じく
 // 執筆チーム（執筆者・編集者・管理者）が見られる。版のメモ（comment）には、AI アプリから変えた版なら「（MCP: 接続の名前）」が
-// 入っている。版への復元は読者の見え方を変えうるため MCP では行わず、SORUS の編集画面の「版の履歴」へ案内する。
+// 入っている。版への復元の道具は作らない（版を取り出して cms_save_draft で保存するのと同じため）。人が戻すときは編集画面の「版の履歴」→「編集欄に反映」へ案内する。
 
 type listRevisionsArgs struct {
 	ArticleID string `json:"article_id"`
@@ -70,7 +70,7 @@ func (s *Server) revisionTools() []*tool {
 				Title: "版の履歴",
 				Description: fmt.Sprintf("記事の版（保存・校閲申請・公開のたびに記録したタイトルと本文。最大 %d 版）を新しい順に一覧します。", revision.MaxRevisions) +
 					"各版の番号・日時・保存した人・メモ（AI アプリから変えた版は「（MCP: 接続の名前）」付き）・タイトル・本文の文字数を返します。" +
-					"版の本文は cms_get_revision で取得できます。版に戻すのは SORUS の編集画面の「版の履歴」で人が行います（history_url を利用者に伝えてください）。" +
+					"版の本文は cms_get_revision で取得できます。版に戻すには、cms_get_revision で取り出したタイトル・本文を cms_save_draft で保存します（下書きはそのまま保存、公開中・予約中・校閲待ちの記事は変更案になります）。人が戻すときは、編集画面の「版の履歴」で「編集欄に反映」して保存します（history_url を利用者に伝えてください）。" +
 					"記録されるのはタイトルと本文だけです（抜粋・スラッグ・カテゴリは含みません）。執筆者・編集者・管理者が使えます。",
 				InputSchema: objectSchema(map[string]any{"article_id": stringProp("記事の ID")}, "article_id"),
 				Annotations: &toolAnnotations{Title: "版の履歴", ReadOnlyHint: true, IdempotentHint: true},
@@ -82,8 +82,8 @@ func (s *Server) revisionTools() []*tool {
 				Name:  "cms_get_revision",
 				Title: "版の取得",
 				Description: "記事の版のタイトルと本文（Markdown）を取得します。版の番号は cms_list_revisions で分かります。" +
-					"前の版の文章を使いたいときは、必要な部分を cms_save_draft で保存してください（下書きはそのまま保存、公開中などの記事は変更案になります）。" +
-					"版をまるごと戻すのは SORUS の編集画面の「版の履歴」で人が行います。執筆者・編集者・管理者が使えます。",
+					"版に戻すには、ここで取り出したタイトル・本文を cms_save_draft で保存してください（下書きはそのまま保存、公開中・予約中・校閲待ちの記事は変更案になり、人が編集画面で差分を確かめて反映します）。" +
+					"人が戻すときは、編集画面の「版の履歴」で「編集欄に反映」して保存します。執筆者・編集者・管理者が使えます。",
 				InputSchema: objectSchema(map[string]any{
 					"article_id":   stringProp("記事の ID"),
 					"revision_num": integerProp("版の番号（1始まり）", 1, 0),

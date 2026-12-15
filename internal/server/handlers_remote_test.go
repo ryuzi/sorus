@@ -1018,6 +1018,9 @@ func TestRemoteUnpublishFromArticleEditor(t *testing.T) {
 	}
 	loc = expectRedirect(t, ed.postForm("/admin/articles/"+id, articleFormFor("取り下げ連携", "remote-unpublish", "draft")), "/admin/articles/"+id+"/edit")
 	expectFlash(t, loc, "remote_unpublished")
+	if a := env.local.mustGetArticle(id); a.Status != article.StatusDraft {
+		t.Fatalf("local status after unpublish = %q", a.Status)
+	}
 	if a := env.remote.mustGetArticle(id); a.Status != article.StatusDraft {
 		t.Fatalf("remote status after unpublish = %q", a.Status)
 	}
@@ -1035,6 +1038,9 @@ func TestRemoteUnpublishOnDelete(t *testing.T) {
 	id := editPathPattern.FindStringSubmatch(loc)[1]
 	loc = expectRedirect(t, ed.postForm("/admin/articles/"+id+"/delete", nil), "/admin/articles?status=deleted")
 	expectFlash(t, loc, "remote_unpublished")
+	if a := env.local.mustGetArticle(id); a.Status != article.StatusDeleted {
+		t.Fatalf("local status after delete = %q", a.Status)
+	}
 	if a := env.remote.mustGetArticle(id); a.Status != article.StatusDraft {
 		t.Fatalf("remote status after local delete = %q", a.Status)
 	}
@@ -1069,7 +1075,7 @@ func TestRemoteUnpublishOnDeleteScheduled(t *testing.T) {
 	}
 }
 
-func TestRemoteUnpublishMissingArticleAndOldServer(t *testing.T) {
+func TestRemoteUnpublishAlreadyPrivate(t *testing.T) {
 	t.Parallel()
 	t.Run("missing article is already unpublished", func(t *testing.T) {
 		env := newRemoteEnv(t)
@@ -1083,31 +1089,77 @@ func TestRemoteUnpublishMissingArticleAndOldServer(t *testing.T) {
 		}
 		loc = expectRedirect(t, ed.postForm("/admin/articles/"+id, articleFormFor("公開後に削除", "remote-unpublish-missing", "draft")), "/admin/articles/"+id+"/edit")
 		expectFlash(t, loc, "remote_unpublished")
+		if a := env.local.mustGetArticle(id); a.Status != article.StatusDraft {
+			t.Fatalf("local status = %q", a.Status)
+		}
 	})
-	t.Run("old server failure is visible", func(t *testing.T) {
+	t.Run("already a draft with an advanced remote version", func(t *testing.T) {
 		env := newRemoteEnv(t)
-		oldServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"message":"unknown action"}`))
-		}))
-		defer oldServer.Close()
-		tok := env.remote.token("editor", auth.RoleEditor)
-		if err := env.local.server.saveRemoteConfig(remoteConfig{URL: oldServer.URL, SyncPath: "/api/sync", Token: tok}); err != nil {
-			t.Fatal(err)
-		}
+		tok := env.configure("editor", auth.RoleEditor)
 		ed := env.local.loggedIn(chief)
-		loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("古い公開サーバー", "remote-unpublish-old", "draft")), "/admin/articles/")
+		loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("再試行する記事", "remote-unpublish-retry", "publish")), "/admin/articles/")
 		id := editPathPattern.FindStringSubmatch(loc)[1]
-		// Seed local as previously published, then return it to draft.
-		a := env.local.mustGetArticle(id)
-		a.Status = article.StatusPublished
-		a.PublishedAt = ago(time.Hour)
-		if err := env.local.server.articles.Save(a); err != nil {
-			t.Fatal(err)
+		base := env.local.mustGetArticle(id)
+		res := env.remote.call(tok, SyncRequest{Action: SyncActionUnpublishArticle, ArticleID: id,
+			BaseUpdatedAt: base.RemoteUpdatedAt, BaseFingerprint: base.RemoteFingerprint})
+		if res.Code != http.StatusOK {
+			t.Fatalf("initial remote unpublish: %d %s", res.Code, res.Body)
 		}
-		loc = expectRedirect(t, ed.postForm("/admin/articles/"+id, articleFormFor("古い公開サーバー", "remote-unpublish-old", "draft")), "/admin/articles/"+id+"/edit")
-		expectFlash(t, loc, "remote_unpublish_failed")
+		remoteDraft := env.remote.mustGetArticle(id)
+		loc = expectRedirect(t, ed.postForm("/admin/articles/"+id, articleFormFor("再試行する記事", "remote-unpublish-retry", "draft")), "/admin/articles/"+id+"/edit")
+		expectFlash(t, loc, "remote_unpublished")
+		if a := env.local.mustGetArticle(id); a.Status != article.StatusDraft {
+			t.Fatalf("local status = %q", a.Status)
+		}
+		if a := env.remote.mustGetArticle(id); a.Status != article.StatusDraft || a.Version != remoteDraft.Version {
+			t.Fatalf("remote draft changed on retry: status=%s version=%d, want draft version=%d", a.Status, a.Version, remoteDraft.Version)
+		}
 	})
+}
+
+func TestRemoteTakeDownFailureLeavesArticlesPublished(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"draft", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			env := newRemoteEnv(t)
+			tok := env.configure("editor", auth.RoleEditor)
+			ed := env.local.loggedIn(chief)
+			loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("公開中の記事", "remote-takedown", "publish")), "/admin/articles/")
+			id := editPathPattern.FindStringSubmatch(loc)[1]
+			before, remoteBefore := env.local.mustGetArticle(id), env.remote.mustGetArticle(id)
+			useUnavailablePublishServer(t, env.local, tok)
+			path := "/admin/articles/" + id
+			form := articleFormFor("まだ保存していない題", "remote-takedown", "draft")
+			if action == "delete" {
+				path += "/delete"
+				form = nil
+			}
+			res := ed.postForm(path, form)
+			if a := env.local.mustGetArticle(id); a.Status != article.StatusPublished || a.Version != before.Version || a.Title != before.Title || a.ContentMarkdown != before.ContentMarkdown {
+				t.Errorf("local article changed: status=%s version=%d title=%q content=%q", a.Status, a.Version, a.Title, a.ContentMarkdown)
+			}
+			if a := env.remote.mustGetArticle(id); a.Status != article.StatusPublished || a.Version != remoteBefore.Version {
+				t.Errorf("remote article changed: status=%s version=%d", a.Status, a.Version)
+			}
+			expectStatus(t, res, http.StatusBadGateway)
+			// 公開中のままであることと、その理由（公開サーバーの応答）を1つの文で知らせる。
+			expectContains(t, res.Body, "公開サーバーで公開をやめられなかったため、記事は公開中のままです。公開サーバーでエラーが発生しました（503）")
+			if action == "draft" {
+				expectContains(t, res.Body, form.Get("title"), form.Get("content_markdown"), `id="unpublish-button"`)
+			}
+		})
+	}
+}
+
+func useUnavailablePublishServer(t *testing.T, env *testEnv, token string) {
+	t.Helper()
+	unavailable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	onCleanup(t, unavailable.Close)
+	if err := env.server.saveRemoteConfig(remoteConfig{URL: unavailable.URL, Token: token}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRemoteSyncPartials(t *testing.T) {

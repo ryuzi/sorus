@@ -10,7 +10,7 @@
   {{template "lock_banner" .}}
 
   {{/* 統合ステータスバー: ふだんは出さず、知っておくことがあるときだけ1行で示す（ほかの人・PC が編集中、公開サーバーに接続中、
-       このブラウザに書きかけ下書きがある）。書きかけ下書きの項目は offline_draft.js が下書きのあるときだけ出し、出す項目が
+       このブラウザに保存していない入力がある）。保存していない入力の項目は offline_draft.js が下書きのあるときだけ出し、出す項目が
        1つも無ければバーごと隠す。 */}}
   {{$remoteOn := or $d.RemoteSync.CanSubmit $d.RemoteSync.CanPublish}}
   {{/* hidden 属性で隠す要素には display のクラス（flex など）を付けない（クラスが hidden 属性に勝って隠れなくなるため）。 */}}
@@ -100,7 +100,7 @@
 
   {{if $d.Revision}}
   {{/* 公開中の記事を、公開の権限の無い書き手が公開サーバーへ提出できるとき（editData.Revision）。この PC の記事は書き換えず、
-       直した内容を改訂案として提出する（remote_sync.js が data-remote-revision のボタンで入力をそのまま送る）。 */}}
+       直した内容を変更案として提出する（remote_sync.js が data-remote-revision のボタンで入力をそのまま送る）。 */}}
   <div id="publisher-only-banner" data-revision-banner class="mb-4 rounded-xl border border-neutral-200 bg-white px-4 py-3 text-sm text-neutral-700">
     {{$.T "article_edit_published_articles_are_not_changed_on"}}
   </div>
@@ -148,9 +148,9 @@
   </div>
   {{end}}{{end}}{{end}}
 
-  {{/* data-read-only は、入力欄を直せない画面（ほかの人・PC が編集中か、公開の権限の無い人が公開中・予約中の記事を開き、改訂案も
+  {{/* data-read-only は、入力欄を直せない画面（ほかの人・PC が編集中か、公開の権限の無い人が公開中・予約中の記事を開き、変更案も
        出せない。editData.EditableFields）で true にする。editor.js は編集ロックを延長（ハートビート）・解放せず、offline_draft.js は
-       書きかけ下書きを扱わない。data-revision は改訂案の画面（editor.js は記事のフォームを送らず、編集ロックも取らない）。 */}}
+       保存していない入力を扱わない。data-revision は変更案の画面（editor.js は記事のフォームを送らず、編集ロックも取らない）。 */}}
   <form id="article-form" method="post"
         action="{{if $d.IsNew}}/admin/articles/new{{else}}/admin/articles/{{$d.Form.ID}}{{end}}"
         data-article-id="{{$d.Form.ID}}"
@@ -167,10 +167,13 @@
     <input type="hidden" name="lang" id="article-lang" value="{{$d.Form.Lang}}">
     <input type="hidden" name="translation_group_id" value="{{$d.Form.TranslationGroupID}}">
     <input type="hidden" name="source_article_id" id="source-article-id" value="{{$d.Form.SourceArticleID}}">
-    {{/* 「編集欄に反映」した変更案と、差分を作ったときの記事の内容の印。保存のときに照らし合わせる（handlers_proposal.go）。 */}}
+    {{/* 「編集欄に反映」した変更案と、差分を作ったときの記事の内容の印。保存のときに照らし合わせる（handlers_proposal.go）。
+         revision_from は「編集欄に反映」した版の番号で、保存した版のメモ（「第N版をもとに保存」）にだけ使う。どちらを入れるかは
+         editor.js の window.sorusEditor.applyFields が決める（変更案と版の印は同時に入らない）。 */}}
     <input type="hidden" name="proposal_id" id="proposal-id" value="">
     <input type="hidden" name="proposal_base" id="proposal-base" value="">
     <input type="hidden" name="proposal_source" id="proposal-source" value="">
+    <input type="hidden" name="revision_from" id="revision-from" value="">
 
     <div id="translation-notification-banner" class="notice notice-success hidden mb-4 p-4" role="status">
       <div class="flex items-center justify-between gap-3">
@@ -188,7 +191,7 @@
         <span class="status-badge rounded-full px-3 py-1 text-sm font-semibold {{statusBadge $st}}">{{$.T (statusKey $st)}}</span>
         {{if eq $st "review"}}
         <button type="submit" id="withdraw-button" name="action" value="draft"{{if $noSave}} disabled{{end}} class="btn btn-ghost btn-sm">{{$.T "article_edit_withdraw_request"}}</button>
-        {{else if eq $st "scheduled"}}
+        {{else if and (eq $st "scheduled") (not $d.Locked)}}
         <button type="submit" id="revert-button" name="action" value="draft"{{if $noSave}} disabled{{end}} class="btn btn-ghost btn-sm">{{$.T "article_edit_back_to_draft"}}</button>
         {{end}}
         {{if not $d.Form.UpdatedAt.IsZero}}<span class="text-xs text-neutral-400">{{$.T "article_edit_last_updated" (formatTime $d.Form.UpdatedAt)}}</span>{{end}}
@@ -199,14 +202,15 @@
       <div class="flex flex-wrap items-center gap-2">
         {{if and (not $d.CanPublish) (not $noSave) (not $localOnly) (or $d.IsNew (eq $st "draft") (eq $st "deleted"))}}
         <label for="review-note" class="sr-only">{{$.T "article_edit_note_to_the_reviewer"}}</label>
-        <input id="review-note" name="note" type="text" maxlength="2000" placeholder="{{$.T "article_edit_note_to_the_reviewer_optional"}}"
+        <input id="review-note" name="note" type="text" maxlength="2000" value="{{$d.Form.ReviewNote}}" placeholder="{{$.T "article_edit_note_to_the_reviewer_optional"}}"
                class="w-56 rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none">
         {{end}}
-        {{/* 保存（状態は変えない）。公開できる人の公開中の記事には出さない（「更新して公開」が保存を兼ねる）。改訂案の画面にも出さない
-             （提出は「改訂案を提出」）。 */}}
-        {{if $d.Revision}}
+        {{/* 保存（状態は変えない）。公開中の記事では、公開サーバーに執筆者として参加している人（$localOnly。「更新して公開」が
+             出ない）にだけ出す（ほかの公開できる人は「更新して公開」が保存を兼ねる）。変更案の画面にも出さない（提出は「変更案を提出」）。
+             公開の権限の無い書き手が開いた公開中・予約中の記事（$d.Locked）は閲覧専用で、押せない保存は出さない（article-lifecycle-ux.md §3.5）。 */}}
+        {{if or $d.Revision $d.Locked}}
         {{else if eq $st "published"}}
-        {{if or (not $d.CanPublish) $localOnly}}<button type="submit" id="save-button" name="action" value="save"{{if $noSave}} disabled{{end}} class="btn btn-secondary btn-md">{{$.T "category_save_action"}}</button>{{end}}
+        {{if $localOnly}}<button type="submit" id="save-button" name="action" value="save" class="btn btn-secondary btn-md">{{$.T "category_save_action"}}</button>{{end}}
         {{else}}
         <button type="submit" id="save-button" name="action" value="{{if or (eq $st "review") (eq $st "scheduled")}}save{{else}}draft{{end}}"{{if $noSave}} disabled{{end}} class="btn btn-secondary btn-md">{{$.T "category_save_action"}}</button>
         {{end}}
@@ -233,13 +237,13 @@
         </details>
         {{end}}
         {{else if or $d.IsNew (eq $st "draft") (eq $st "deleted")}}
-        <button type="submit" id="publish-button" name="action" value="review"{{if not $d.IsNew}} formaction="/admin/articles/{{$d.Form.ID}}/submit-review"{{end}}{{if $noSave}} disabled{{end}}
+        <button type="submit" id="publish-button" name="action" value="review"{{if $noSave}} disabled{{end}}
                 class="btn btn-primary btn-md">
            {{$.T "article_edit_request_review"}}
         </button>
         {{end}}
         {{if $d.Revision}}
-        {{/* 改訂案の提出: 保存せずに、編集欄の入力（タイトル・抜粋・本文・アイキャッチ画像）を変更案として公開サーバーへ送る
+        {{/* 変更案の提出: 保存せずに、編集欄の入力（タイトル・抜粋・本文・アイキャッチ画像）を変更案として公開サーバーへ送る
              （remote_sync.js。POST /admin/remote/articles/:id/submit に revision=1）。この PC の記事も公開中の記事もすぐには変わらない。 */}}
         <button type="button" id="remote-submit-button" data-remote-submit="{{$d.Form.ID}}" data-remote-revision
                 data-confirm="{{$.T "article_edit_submit_your_changes_title_excerpt_body"}}"
@@ -321,7 +325,7 @@
       </div>
       <div>
         {{/* スラッグは「URL の末尾」と呼び、下に公開 URL の見本を出す（editor.js が入力・タイトル・種類に合わせて更新する。
-             空欄ならタイトルから作る。重なれば保存のときに番号が付く）。改訂案には含めないため、改訂案の画面でも直せない。 */}}
+             空欄ならタイトルから作る。重なれば保存のときに番号が付く）。変更案には含めないため、変更案の画面でも直せない。 */}}
         <label for="slug" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "article_edit_end_of_the_url"}}</label>
         <input id="slug" name="slug" type="text" placeholder="{{$.T "article_edit_leave_blank_to_use_the_title"}}" value="{{$d.Form.Slug}}"{{if $noSave}} readonly{{end}} aria-describedby="slug-preview"
                class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none read-only:cursor-not-allowed read-only:bg-neutral-100 read-only:text-neutral-500">
@@ -517,7 +521,7 @@
     {{end}}
   </form>
 
-  {{/* 「公開デザインで確認 ↗」の送信先。記事フォームを送ると保存用の処理（編集ロック・書きかけ下書き・ボタンの無効化）が動くため、
+  {{/* 「公開デザインで確認 ↗」の送信先。記事フォームを送ると保存用の処理（編集ロック・保存していない入力・ボタンの無効化）が動くため、
        記事フォームの外のこのフォームに現在の値を写して送る（static/js/admin.js。docs/specs/live-theme-preview.md §3.7）。 */}}
   <form id="design-preview-form" method="post" action="/admin/design-preview" target="_blank" rel="noopener" hidden>
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
@@ -550,7 +554,7 @@
   {{with $d.Proposal}}
   <dialog id="proposal-modal" class="ai-modal w-[min(64rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="proposal-modal-title"
           data-proposal-id="{{.ID}}" data-proposal-base="{{.Base}}" data-proposal-source="{{.SourceSeen}}" data-source-status="{{.SourceStatus}}"
-          data-has-title="{{.HasTitle}}" data-has-excerpt="{{.HasExcerpt}}" data-has-body="{{.HasBody}}"
+          data-diff-url="/admin/articles/{{$d.Form.ID}}/proposal/diff" data-has-text="{{.HasText}}"
           data-has-slug="{{.HasSlug}}" data-slug="{{.Slug}}" data-category-id="{{if .CategoryID}}{{.CategoryID}}{{end}}" data-kind="{{.Kind}}"
           data-lang="{{.Lang}}" data-translation-group-id="{{.TranslationGroupID}}" data-source-article-id="{{.SourceArticleID}}"
           data-has-featured-image="{{.HasFeaturedImage}}" data-featured-image="{{.FeaturedImage}}">
@@ -581,19 +585,11 @@
         {{end}}
       </div>
       {{end}}
-      {{/* 文字の差分がある案だけ、取り消し線・下線の見方を添える（アイキャッチ画像だけの案には差分の表示が無い）。 */}}
-      <p class="mb-3 text-xs text-neutral-500">{{if or .HasTitle .HasExcerpt .HasBody}}{{$.THtml "article_edit_proposal_diff_note_and_approval"}}{{else}}{{$.T "article_edit_approving_in_the_ai_app_does"}}{{end}}</p>
-      {{if .HasTitle}}
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "col_title"}}</div>
-      <div id="proposal-title-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm">{{.TitleDiff}}</div>
-      {{end}}
-      {{if .HasExcerpt}}
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "offline_draft_field_excerpt"}}</div>
-      <div id="proposal-excerpt-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm">{{.ExcerptDiff}}</div>
-      {{end}}
-      {{if .HasBody}}
-      <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "offline_draft_field_body"}}</div>
-      <div id="proposal-body-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 font-mono text-sm leading-relaxed">{{.BodyDiff}}</div>
+      {{/* タイトル・抜粋・本文の差分は、ダイアログを開くたびに編集欄の値を送って作り直す（editor_translate.js →
+           POST .../proposal/diff。partials/candidate_diff.html）。基準は開いた時点の編集欄で、版の履歴と同じ。 */}}
+      <p class="mb-3 text-xs text-neutral-500">{{$.T "article_edit_approving_in_the_ai_app_does"}}</p>
+      {{if .HasText}}
+      <div id="proposal-diff" aria-live="polite"><p class="mb-3 text-sm text-neutral-400">{{$.T "revision_modal_loading"}}</p></div>
       {{end}}
       {{if .HasFeaturedImage}}
       <div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T "proposal_featured_image"}}</div>
@@ -615,9 +611,6 @@
         {{range .Others}}<li><span class="font-semibold">{{.Label}}</span>: {{.From}} → {{.To}}</li>{{end}}
       </ul>
       {{end}}
-      <textarea id="proposal-title-value" hidden>{{.Title}}</textarea>
-      <textarea id="proposal-excerpt-value" hidden>{{.Excerpt}}</textarea>
-      <textarea id="proposal-content-value" hidden>{{.Content}}</textarea>
     </div>
     <div class="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200 px-5 py-3">
       <form id="proposal-discard-form" method="post" action="/admin/articles/{{$d.Form.ID}}/proposal/discard">

@@ -393,7 +393,7 @@ func TestPageReservedSlugIsRejected(t *testing.T) {
 	loc := expectRedirect(t, writer.postForm("/admin/articles/new?lang=ja", pageForm("研究", "research", "draft")), "/admin/articles/")
 	id := editPathPattern.FindStringSubmatch(loc)[1]
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"?lang=ja", pageForm("研究", "api", "draft")), http.StatusUnprocessableEntity)
-	expectStatus(t, writer.postForm("/admin/articles/"+id+"/submit-review?lang=ja", pageForm("研究", "static", "review")), http.StatusUnprocessableEntity)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"?lang=ja", pageForm("研究", "static", "review")), http.StatusUnprocessableEntity)
 	if a := env.mustGetArticle(id); a.Slug != "research" || a.Status != article.StatusDraft {
 		t.Errorf("page after rejected saves = %s / %s, want research / draft", a.Slug, a.Status)
 	}
@@ -497,7 +497,7 @@ func TestPageWritingFlowFollowsRoles(t *testing.T) {
 
 	// ライターは公開できず、校閲を申請する。
 	expectStatus(t, writer.postForm("/admin/articles/"+id, pageForm("研究室について", "about", "publish")), http.StatusForbidden)
-	expectRedirect(t, writer.postForm("/admin/articles/"+id+"/submit-review", pageForm("研究室について", "about", "review")),
+	expectRedirect(t, writer.postForm("/admin/articles/"+id, pageForm("研究室について", "about", "review")),
 		"/admin/articles?status=review&kind=page&flash=submitted")
 	if a := env.mustGetArticle(id); a.Status != article.StatusReview || a.Kind != article.KindPage {
 		t.Fatalf("after submit = %s / %s, want review / page", a.Status, a.Kind)

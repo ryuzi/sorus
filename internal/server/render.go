@@ -37,8 +37,9 @@ func init() { registerFlash(adminFlashKeys...) }
 // adminFlashKeys は記事・ユーザー・設定・メディアなどの画面が出す通知のキー。
 var adminFlashKeys = []string{
 	"saved", "published", "created", "deleted", "unlocked", "logged_out", "submitted", "rejected", "approved",
-	"scheduled", "restored", "token_revoked", "backup_restored", "backup_relogin", "settings_saved",
-	"remote_published", "remote_publish_failed", "remote_unpublished", "remote_unpublish_failed",
+	"scheduled", "token_revoked", "backup_restored", "backup_relogin", "settings_saved",
+	"remote_published", "remote_publish_failed", "remote_unpublished",
+	"unpublished", "unpublished_reflecting", "unpublished_manual",
 	"user_created", "user_updated", "user_password_updated", "user_deleted", "user_reassigned",
 	"media_saved", "media_deleted", "media_uploaded", "theme_saved", "structure_saved", "card_images_saved",
 }
@@ -394,7 +395,7 @@ func (s *Server) layoutFavicon() (url, mimeType string) {
 
 // flashErrorKeys はエラー（赤）として表示する通知のキー。
 var flashErrorKeys = map[string]bool{
-	"remote_publish_failed": true, "remote_unpublish_failed": true, "remote_published_attachments_failed": true,
+	"remote_publish_failed": true, "remote_published_attachments_failed": true,
 	"publish_method_unavailable": true,
 }
 

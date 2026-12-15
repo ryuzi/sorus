@@ -164,6 +164,11 @@ const (
 // SyncConflictCode は、記事が PC で最後に取得したときから公開サーバーで変わっていたため保存しなかった 409 の応答の Code。
 const SyncConflictCode = "conflict"
 
+// SyncArticleNotFoundCode は、要求の記事が公開サーバーに無い（またはゴミ箱にある）ときの 404 の応答の code。同期 API のパスの違い・
+// 前段のサーバーの設定違いなどの 404 にはこの code が付かないため、PC は「記事が無い」ことをこの code でだけ確かめる
+// （公開をやめるときに、記事が無ければ取り下げ済みとする）。
+const SyncArticleNotFoundCode = "article_not_found"
+
 // SyncCheckedOutCode は、ほかの人の編集中の印（チェックアウト）があるため断った 409 の応答の code。応答の checked_out_by に
 // 編集中の人を入れる。PC は Force を付けて送り直せば引き継げる。
 const SyncCheckedOutCode = "checked_out"
@@ -654,10 +659,13 @@ type SyncPublishedResponse struct {
 	HasMore  bool                 `json:"has_more"`
 }
 
-// SyncPublishResponse は publish_article・schedule_article・unschedule_article の応答。Article は操作した後の記事。
+// SyncPublishResponse は publish_article・schedule_article・unschedule_article・unpublish_article の応答。Article は操作した後の記事。
 type SyncPublishResponse struct {
 	Action  string         `json:"action"`
 	Article SyncArticleRef `json:"article"`
+	// Fingerprint は unpublish_article で下書きに戻した後の、同期する項目の印（SyncSubmitResponse.Fingerprint と同じもの）。
+	// PC は Article.UpdatedAt とともに、次に送るときの照合の基準にする（自分の取り下げを食い違いと見なさない）。
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // MaxSyncAnalyticsDays は analytics_report で読める期間（日）の上限。日別の詳細は90日だけ残し、レポートは前の期間も

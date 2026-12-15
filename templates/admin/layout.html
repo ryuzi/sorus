@@ -55,7 +55,7 @@
         <div class="absolute right-0 z-40 mt-1 w-60 rounded-lg border border-neutral-200 bg-white py-1 shadow-lg">
           <p class="truncate border-b border-neutral-100 px-3 py-2 font-medium text-neutral-800">{{$.T "user_menu_name" (userName .User)}}</p>
           <p class="language-switch px-3 py-2"><span>{{$.T "language"}}: </span><a href="/admin/set-lang?lang=ja&amp;return={{.CurrentPath}}" lang="ja"{{if eq .Lang "ja"}} aria-current="true" class="font-semibold"{{end}}>JA</a> | <a href="/admin/set-lang?lang=en&amp;return={{.CurrentPath}}" lang="en"{{if eq .Lang "en"}} aria-current="true" class="font-semibold"{{end}}>EN</a></p>
-          {{/* ログアウトすると、このブラウザに残った未送信の書きかけ下書きを消す（共用の PC で次の人に見せない）。下書きがあれば、
+          {{/* ログアウトすると、このブラウザに残った未送信の保存していない入力を消す（共用の PC で次の人に見せない）。下書きがあれば、
                消す前に件数を示して確かめる（下のスクリプト。%s は件数）。 */}}
           <form method="post" action="/admin/logout" id="logout-form"
                 data-drafts-confirm="{{$.T "logout_drafts_confirm"}}"
@@ -159,7 +159,7 @@
       }
     });
   })();
-  // ログアウトの前に、このブラウザの書きかけ下書き（sorus:draft:*）があれば確かめてから消す。やめれば画面に残って保存できる。
+  // ログアウトの前に、このブラウザの保存していない入力（sorus:draft:*）があれば確かめてから消す。やめれば画面に残って保存できる。
   (function() {
     var logout = document.getElementById('logout-form');
     if (!logout) return;

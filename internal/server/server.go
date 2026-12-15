@@ -621,10 +621,10 @@ func newServer(cfg Config) (*Server, error) {
 		CheckPublishHealth: func(ctx context.Context) mcp.PublishHealthResult { return s.mcpCheckPublishHealth(ctx) },
 		OnArticlePublished: func() { s.reflectAfterPublish() },
 		// MCP の記事の取り下げ・サイト構成・メディアライブラリも、管理画面と同じ検査・保存・後処理を使う（mcp_bridge.go）。
-		OnArticleUnpublished: s.mcpArticleUnpublished,
-		GetSiteStructure:     s.mcpSiteStructure,
-		UpdateSiteStructure:  s.mcpUpdateSiteStructure,
-		ListMedia:            s.mcpListMedia,
+		TakeDownArticle:     s.mcpTakeDownArticle,
+		GetSiteStructure:    s.mcpSiteStructure,
+		UpdateSiteStructure: s.mcpUpdateSiteStructure,
+		ListMedia:           s.mcpListMedia,
 		// 画像の登録・添付資料・カテゴリの作成も、管理画面と同じ検査・上限・保存を使う（mcp_bridge.go）。
 		UploadMedia:        s.mcpUploadMedia,
 		UpdateMedia:        s.mcpUpdateMedia,
@@ -1032,16 +1032,17 @@ func (s *Server) routes() {
 	authed.GET("/api/rag/search", s.handleRAGSearch, aiOnly)
 
 	// 共同編集ワークフロー
-	authed.POST("/articles/:id/submit-review", s.handleSubmitReview, authorOnly)
 	authed.POST("/articles/:id/reject-review", s.handleRejectReview, editorOnly)
 	authed.POST("/articles/:id/approve-publish", s.handleApprovePublish, editorOnly)
 	authed.GET("/articles/:id/comments", s.handleCommentList, authorOnly)
 	authed.POST("/articles/:id/comments", s.handleCommentCreate, authorOnly)
 
+	// 版の履歴と変更案は、記事の外にある候補。差分は送られた編集欄の値と比べて作り（POST）、「編集欄に反映」は編集欄に
+	// 入れるだけで、記事はいつもの保存で変わる（article-lifecycle-ux.md §5.2）。
 	authed.GET("/articles/:id/revisions", s.handleRevisionList, authorOnly)
-	authed.GET("/articles/:id/revisions/:num/diff", s.handleRevisionDiff, authorOnly)
-	authed.POST("/articles/:id/revisions/:num/restore", s.handleRevisionRestore, authorOnly)
-	// AI アプリ（MCP）から届いた変更案の破棄。反映は編集欄に入れてから、いつもの保存で行う（handlers_proposal.go）。
+	authed.POST("/articles/:id/revisions/:num/diff", s.handleRevisionDiff, authorOnly)
+	authed.POST("/articles/:id/proposal/diff", s.handleProposalDiff, aiOnly, authorOnly)
+	// AI アプリ（MCP）から届いた変更案の破棄（handlers_proposal.go）。
 	authed.POST("/articles/:id/proposal/discard", s.handleProposalDiscard, aiOnly, authorOnly)
 	authed.POST("/proposals/discard-bulk", s.handleProposalDiscardBulk, aiOnly, authorOnly)
 

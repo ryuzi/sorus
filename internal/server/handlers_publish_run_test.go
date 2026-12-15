@@ -370,14 +370,14 @@ func TestImmediatePublishesAreNeverPendingScheduledReflects(t *testing.T) {
 	expectRedirect(t, ed.postForm("/admin/articles/new", url.Values{"title": {"作成と同時に公開"}, "category_id": {"1"},
 		"content_markdown": {"本文"}, "action": {"publish"}}), "/admin/articles/")
 	approved := ed.createArticle("日時を決めずに承認", "本文")
-	expectRedirect(t, ed.postForm("/admin/articles/"+approved+"/submit-review", nil), "/admin/articles?status=review")
+	expectRedirect(t, ed.submitReview(approved, nil), "/admin/articles?status=review")
 	// 公開先を決めてあるため、記事公開時の自動反映（既定で有効）が始まったことを知らせる。
 	expectRedirect(t, ed.postForm("/admin/articles/"+approved+"/approve-publish", nil),
 		"/admin/articles/"+approved+"/edit?flash="+flashPublishedReflecting)
 	expectNone("published immediately")
 
 	sched := ed.createArticle("予約してから今すぐ公開", "本文")
-	expectRedirect(t, ed.postForm("/admin/articles/"+sched+"/submit-review", nil), "/admin/articles?status=review")
+	expectRedirect(t, ed.submitReview(sched, nil), "/admin/articles?status=review")
 	expectRedirect(t, ed.postForm("/admin/articles/"+sched+"/approve-publish", url.Values{"publish_at": {futureLocal(2 * time.Hour)}}),
 		"/admin/articles/"+sched+"/edit?flash=scheduled")
 	at := *env.mustGetArticle(sched).PublishedAt
@@ -401,7 +401,7 @@ func TestScheduledSetForgetsDeletedAndUnscheduledArticles(t *testing.T) {
 	schedule := func(title string) string {
 		t.Helper()
 		id := ed.createArticle(title, "本文")
-		expectRedirect(t, ed.postForm("/admin/articles/"+id+"/submit-review", nil), "/admin/articles?status=review")
+		expectRedirect(t, ed.submitReview(id, nil), "/admin/articles?status=review")
 		expectRedirect(t, ed.postForm("/admin/articles/"+id+"/approve-publish", url.Values{"publish_at": {futureLocal(2 * time.Hour)}}),
 			"/admin/articles/"+id+"/edit?flash=scheduled")
 		if _, ok := scheduledSetIn(t, env)[id]; !ok {

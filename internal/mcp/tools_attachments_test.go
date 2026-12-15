@@ -203,7 +203,25 @@ func TestRevisions(t *testing.T) {
 	if list.HistoryURL != "/admin/articles/"+id+"/edit#revisions" {
 		t.Errorf("history url = %q", list.HistoryURL)
 	}
-	expectContains(t, list.Message, "版の履歴")
+	// 版の案内は「cms_get_revision で取り出す → cms_save_draft で保存」と、人の「版の履歴」→「編集欄に反映」の流れを示す。
+	for _, want := range []string{"cms_get_revision", "cms_save_draft", "変更案", "版の履歴", "編集欄に反映"} {
+		expectContains(t, list.Message, want)
+	}
+	for _, name := range []string{"cms_list_revisions", "cms_get_revision"} {
+		var desc string
+		for _, tl := range env.server.revisionTools() {
+			if tl.info.Name == name {
+				desc = tl.info.Description
+			}
+		}
+		for _, want := range []string{"cms_save_draft", "版の履歴", "編集欄に反映"} {
+			expectContains(t, desc, want)
+		}
+		if name == "cms_list_revisions" {
+			expectContains(t, desc, "cms_get_revision")
+		}
+	}
+	expectContains(t, instructions, "編集欄に反映")
 
 	var rev getRevisionResult
 	env.toolOK(writerA.ID, "cms_get_revision", map[string]any{"article_id": id, "revision_num": 1}, &rev)

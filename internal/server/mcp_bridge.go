@@ -159,18 +159,19 @@ func (s *Server) mcpListMedia(ctx context.Context, q mcp.MediaQuery) (mcp.MediaL
 	return mcp.MediaList{Items: items, Total: total}, nil
 }
 
-// mcpArticleUnpublished は、公開中・予約中の記事を MCP で下書きに戻した後に、管理画面で下書きに戻したとき
-// （handleArticleSave）と同じく静的サイトへ反映し、公開サーバーに公開できるなら公開サーバーからも取り下げる。
-func (s *Server) mcpArticleUnpublished(ctx context.Context, user *auth.User, articleID string) error {
-	s.reflectAfterPublish()
-	if !s.remoteSyncViewFor(user).CanPublish {
-		return nil
-	}
+// mcpTakeDownArticle は MCP の取り下げを管理画面と同じ順・同じ公開先の選び方で処理する（takeDown）。公開サーバーで取り下げられ
+// なければ、記事を変えずにその理由をツールのエラーにする。
+func (s *Server) mcpTakeDownArticle(ctx context.Context, _ *auth.User, articleID string, commit func() error) error {
 	a, err := s.articles.GetByID(articleID)
 	if err != nil {
 		return err
 	}
-	return s.unpublishRemoteArticleCtx(ctx, a)
+	_, err = s.takeDown(ctx, mcp.RequestLang(ctx), a, commit)
+	var td *takeDownRemoteError
+	if errors.As(err, &td) {
+		return mcp.NewToolError(td.Message)
+	}
+	return err
 }
 
 // toMCPMediaItem は画像の記録を MCP の形にする。URL と貼り付け用の Markdown は管理画面のメディアピッカーと同じもの（newMediaItem）。

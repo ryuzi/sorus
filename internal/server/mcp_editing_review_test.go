@@ -15,7 +15,7 @@ import (
 )
 
 // WordPress から取り込んだ下書き（記事だけが INSERT され、版が無い）を AI アプリが初めて直接保存しても、編集画面の版の履歴から
-// 取り込んだときのタイトル・本文に戻せる（ai-editing.md E2）。
+// 取り込んだときのタイトル・本文を編集欄に反映して保存すれば戻せる（ai-editing.md E2、article-lifecycle-ux.md §3.2）。
 func TestMCPFirstDirectSaveCanBeRestoredToImportedText(t *testing.T) {
 	t.Parallel()
 	var id string
@@ -30,7 +30,9 @@ func TestMCPFirstDirectSaveCanBeRestoredToImportedText(t *testing.T) {
 	if got := env.revisionComments(id); !slices.Equal(got, []string{"AIアプリの保存前の自動保存", "下書き保存（MCP: agent）"}) {
 		t.Fatalf("revisions = %q", got)
 	}
-	expectRedirect(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id)), "/admin/articles/"+id+"/edit?flash=restored")
+	values := candidateValues(t, revisionDiff(writer, id, 1, url.Values{"title": {"AI の題"}, "content_markdown": {"AI が直した本文"}}).Body)
+	expectRedirect(t, writer.postForm("/admin/articles/"+id, url.Values{"title": {values["title"]}, "category_id": {"1"},
+		"content_markdown": {values["content_markdown"]}, "action": {"draft"}, "revision_from": {"1"}}), "/admin/articles/"+id+"/edit")
 	a, err := env.server.articles.GetByID(id)
 	if err != nil {
 		t.Fatal(err)

@@ -49,7 +49,9 @@ func TestMediaAnalyzeFillsBlankDescriptions(t *testing.T) {
 	}
 }
 
-func TestRevisionRestoreAutoReflectsPublishedArticle(t *testing.T) {
+// 版の履歴から前の版に戻すのも、いつもの「更新して公開」（保存の処理）で行うため、公開中の記事は記事公開時の自動反映の設定に
+// 従って公開先に反映される（版を編集欄に反映して保存する。article-lifecycle-ux.md §3.2）。
+func TestRevisionApplyAutoReflectsPublishedArticle(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	out := configureFolderReflect(t, env)
@@ -64,10 +66,14 @@ func TestRevisionRestoreAutoReflectsPublishedArticle(t *testing.T) {
 	if got := waitReflectDone(t, env.server); !got.OK {
 		t.Fatalf("reflect after edit: %+v", got)
 	}
-	loc = expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id)), "/admin/articles/"+id+"/edit")
-	expectFlash(t, loc, "restored_reflecting")
+	values := candidateValues(t, revisionDiff(ed, id, 1, url.Values{"title": {"更新記事"}, "content_markdown": {"更新記事の本文"}}).Body)
+	form = articleFormFor(values["title"], "restore-reflect", "publish")
+	form.Set("content_markdown", values["content_markdown"])
+	form.Set("revision_from", "1")
+	loc = expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
+	expectFlash(t, loc, flashPublishedReflecting)
 	if got := waitReflectDone(t, env.server); !got.OK || got.Trigger != publishTriggerArticlePublish {
-		t.Fatalf("reflect after restore: %+v", got)
+		t.Fatalf("reflect after applying the revision: %+v", got)
 	}
 	page, err := filepath.Glob(filepath.Join(out, "articles", "restore-reflect", "index.html"))
 	if err != nil || len(page) != 1 {
@@ -75,11 +81,11 @@ func TestRevisionRestoreAutoReflectsPublishedArticle(t *testing.T) {
 	}
 	body := env.newClient().get("/articles/restore-reflect").Body
 	if !strings.Contains(body, "復元記事の本文") {
-		t.Errorf("restored public content = %q", body)
+		t.Errorf("public content after applying the revision = %q", body)
 	}
 }
 
-func TestRevisionRestoreWithAutoReflectOffDoesNotStartReflect(t *testing.T) {
+func TestRevisionApplyWithAutoReflectOffDoesNotStartReflect(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	configureFolderReflect(t, env)
@@ -91,8 +97,12 @@ func TestRevisionRestoreWithAutoReflectOffDoesNotStartReflect(t *testing.T) {
 	id := editPathPattern.FindStringSubmatch(loc)[1]
 	form := articleFormFor("更新記事", "restore-manual", "save")
 	expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
-	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id)), "/admin/articles/"+id+"/edit?flash=restored_manual")
-	expectNoReflect(t, env, "restore with automatic reflect off")
+	values := candidateValues(t, revisionDiff(ed, id, 1, url.Values{"title": {"更新記事"}, "content_markdown": {"更新記事の本文"}}).Body)
+	form = articleFormFor(values["title"], "restore-manual", "publish")
+	form.Set("content_markdown", values["content_markdown"])
+	form.Set("revision_from", "1")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit?flash="+flashPublishedManual)
+	expectNoReflect(t, env, "applying a revision with automatic reflect off")
 }
 
 func TestCategoryChangesAutoReflectPublishedArticles(t *testing.T) {

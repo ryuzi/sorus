@@ -244,8 +244,8 @@ func TestT5EditorDirtyStateIgnoresBrowserDraftToken(t *testing.T) {
 
 // TestWriterCannotOverwritePublishedArticle は、公開の権限の無いライターが、公開サーバーへ提出できる環境でも、作成者本人でも、
 // この PC の公開中の記事の行を直接書き換えられない（保存・下書き・申請・公開・削除がすべて 403 で、未校閲の内容が公開記事に
-// 入らない）ことを確かめる。編集画面は改訂案の画面（入力は直せるが、この PC に保存するボタンは無く「改訂案を提出」だけ）になり、
-// 直した入力（タイトル・抜粋・本文）は、この PC の記事も公開中の記事も変えずに、改訂案として公開サーバーに届く。
+// 入らない）ことを確かめる。編集画面は変更案の画面（入力は直せるが、この PC に保存するボタンは無く「変更案を提出」だけ）になり、
+// 直した入力（タイトル・抜粋・本文）は、この PC の記事も公開中の記事も変えずに、変更案として公開サーバーに届く。
 func TestWriterCannotOverwritePublishedArticle(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "花子", auth.RoleWriter)
@@ -263,26 +263,26 @@ func TestWriterCannotOverwritePublishedArticle(t *testing.T) {
 
 	edit := w.get("/admin/articles/" + pubID + "/edit")
 	expectStatus(t, edit, http.StatusOK)
-	expectContains(t, edit.Body, `id="publisher-only-banner"`, `data-revision-banner`, "改訂案を提出",
+	expectContains(t, edit.Body, `id="publisher-only-banner"`, `data-revision-banner`, "変更案を提出",
 		`data-read-only="false"`, `data-revision="true"`)
 	submitTag := tagWithID(t, edit.Body, "remote-submit-button")
 	expectContains(t, submitTag, `data-remote-revision`, `data-remote-submit="`+pubID+`"`)
-	// 改訂案の画面では、この PC に保存・公開するボタンも、削除も出さない。タイトル・本文は直せ、URL の末尾は直せない。
+	// 変更案の画面では、この PC に保存・公開するボタンも、削除も出さない。タイトル・本文は直せ、URL の末尾は直せない。
 	expectNotContains(t, edit.Body, `id="save-button"`, `id="publish-button"`, `id="unpublish-button"`,
 		"ここでの保存はこの PC の中だけ", `action="/admin/articles/`+pubID+`/delete"`)
 	expectNotContains(t, tagWithID(t, edit.Body, "title"), "readonly")
 	expectNotContains(t, tagWithID(t, edit.Body, "content_markdown"), "readonly")
 	expectContains(t, tagWithID(t, edit.Body, "slug"), "readonly")
 
-	// 作成者本人でも、どのボタンの保存も 403 で、公開中の記事の行は変わらない。
-	for _, action := range []string{"save", "", "publish", "draft", "review"} {
+	// 作成者本人でも保存は 403、校閲申請は 409 で、公開中の記事の行は変わらない。
+	for _, action := range []string{"save", "", "publish", "draft"} {
 		expectStatus(t, w.postForm("/admin/articles/"+pubID, url.Values{
 			"title": {"未校閲のタイトル"}, "category_id": {"1"}, "content_markdown": {"未校閲の本文"}, "action": {action},
 		}), http.StatusForbidden)
 	}
-	expectStatus(t, w.postForm("/admin/articles/"+pubID+"/submit-review", url.Values{
-		"title": {"未校閲のタイトル"}, "category_id": {"1"}, "content_markdown": {"未校閲の本文"},
-	}), http.StatusForbidden)
+	expectStatus(t, w.postForm("/admin/articles/"+pubID, url.Values{
+		"title": {"未校閲のタイトル"}, "category_id": {"1"}, "content_markdown": {"未校閲の本文"}, "action": {"review"},
+	}), http.StatusConflict)
 	expectStatus(t, w.postForm("/admin/articles/"+pubID+"/delete", nil), http.StatusForbidden)
 
 	after := e.local.mustGetArticle(pubID)
@@ -291,7 +291,7 @@ func TestWriterCannotOverwritePublishedArticle(t *testing.T) {
 		t.Fatalf("writer changed the published article: before %+v, after %+v", before, after)
 	}
 
-	// 公開サーバーへの提出は、公開中の記事を変えずに改訂案として届く。
+	// 公開サーバーへの提出は、公開中の記事を変えずに変更案として届く。
 	var submitOut struct {
 		Code     string `json:"code"`
 		Proposed bool   `json:"proposed"`
@@ -307,7 +307,7 @@ func TestWriterCannotOverwritePublishedArticle(t *testing.T) {
 		t.Fatalf("remote proposal = (%+v, %v), want a staged proposal", prop, err)
 	}
 
-	// 改訂案（revision=1）は、保存せずに編集画面の入力をそのまま変更案として送る。この PC の記事も公開中の記事も変わらない。
+	// 変更案（revision=1）は、保存せずに編集画面の入力をそのまま変更案として送る。この PC の記事も公開中の記事も変わらない。
 	revision := url.Values{"revision": {"1"}, "title": {"改訂したタイトル"}, "excerpt": {"改訂した抜粋"},
 		"content_markdown": {"改訂した本文"}, "featured_image_url": {before.FeaturedImage}}
 	submitOut.Code, submitOut.Proposed = "", false
@@ -330,7 +330,7 @@ func TestWriterCannotOverwritePublishedArticle(t *testing.T) {
 		got.Version != before.Version || !got.UpdatedAt.Equal(before.UpdatedAt) {
 		t.Fatalf("revision submit changed the local article: before %+v, after %+v", before, got)
 	}
-	// タイトルの無い改訂案は 422、公開の権限のある人の改訂案は 409 で断る（どちらも何も送らない）。
+	// タイトルの無い変更案は 422、公開の権限のある人の変更案は 409 で断る（どちらも何も送らない）。
 	expectStatus(t, w.postJSON("/admin/remote/articles/"+pubID+"/submit",
 		url.Values{"revision": {"1"}, "title": {" "}, "content_markdown": {"本文"}}, nil), http.StatusUnprocessableEntity)
 	expectStatus(t, e.local.loggedIn(chief).postJSON("/admin/remote/articles/"+pubID+"/submit",
@@ -345,7 +345,8 @@ func TestWriterCannotOverwritePublishedArticle(t *testing.T) {
 	sched := w.get("/admin/articles/" + schedID + "/edit").Body
 	expectContains(t, sched, `id="publisher-only-banner"`, `data-read-only="true"`, `data-revision="false"`)
 	expectNotContains(t, sched, `data-revision-banner`, `data-remote-revision`)
-	expectContains(t, tagWithID(t, sched, "save-button"), "disabled")
+	// 公開の権限の無い書き手には閲覧専用で、上のバーに押せない「保存」「下書きに戻す」も出さない（article-lifecycle-ux.md §3.5）。
+	expectNotContains(t, sched, `id="save-button"`, `id="revert-button"`, `id="publish-button"`)
 	expectContains(t, tagWithID(t, sched, "content_markdown"), "readonly")
 	expectStatus(t, w.postForm("/admin/articles/"+schedID, url.Values{
 		"title": {"予約変更"}, "category_id": {"1"}, "content_markdown": {"本文"}, "action": {"save"},
@@ -359,7 +360,7 @@ func TestWriterCannotOverwritePublishedArticle(t *testing.T) {
 	plainWriter := plainEnv.loggedIn(studentA)
 	plain := plainWriter.get("/admin/articles/" + plainPubID + "/edit").Body
 	expectContains(t, plain, `id="publisher-only-banner"`, `data-read-only="true"`)
-	expectNotContains(t, plain, `data-revision-banner`, `id="remote-submit-button"`)
+	expectNotContains(t, plain, `data-revision-banner`, `id="remote-submit-button"`, `id="save-button"`, `id="publish-button"`)
 	expectStatus(t, plainWriter.postForm("/admin/articles/"+plainPubID, url.Values{
 		"title": {"変更"}, "category_id": {"1"}, "content_markdown": {"本文"}, "action": {"save"},
 	}), http.StatusForbidden)
@@ -491,7 +492,7 @@ func TestRemoteUnpublishSendsBaseAndRejectsStaleOrMissingBaseline(t *testing.T) 
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 
-	// 1) ローカルの remote baseline が古いときは、unpublishRemoteArticle が BaseUpdatedAt/BaseFingerprint を送り 409 で拒否される。
+	// 1) 公開先が古い版からの取り下げを拒否したら、両方の記事が公開中のまま残る。
 	staleID := seedArticle(t, e.remote.db, article.Article{
 		Title: "公開中1", Slug: "unpub-stale", ContentMarkdown: "本文1",
 		Status: article.StatusPublished, PublishedAt: ago(time.Hour), AuthorID: chief.ID,
@@ -499,10 +500,13 @@ func TestRemoteUnpublishSendsBaseAndRejectsStaleOrMissingBaseline(t *testing.T) 
 	expectStatus(t, ed.postJSON("/admin/remote/published/"+staleID+"/import", nil, nil), http.StatusOK)
 	bumpRemote(t, e, staleID, "公開先更新", "更新本文")
 
-	loc := expectRedirect(t, ed.postForm("/admin/articles/"+staleID, url.Values{
+	res := ed.postForm("/admin/articles/"+staleID, url.Values{
 		"title": {"下書き戻し"}, "category_id": {"1"}, "content_markdown": {"本文1"}, "action": {"draft"},
-	}), "/admin/articles/"+staleID+"/edit")
-	expectFlash(t, loc, "remote_unpublish_failed")
+	})
+	expectStatus(t, res, http.StatusBadGateway)
+	if local := e.local.mustGetArticle(staleID); local.Status != article.StatusPublished {
+		t.Fatalf("local status with stale baseline = %s", local.Status)
+	}
 	if rem := e.remote.getArticle(staleID); rem.Status != article.StatusPublished {
 		t.Fatalf("remote article unpublished despite stale baseline: %+v", rem)
 	}
@@ -521,10 +525,13 @@ func TestRemoteUnpublishSendsBaseAndRejectsStaleOrMissingBaseline(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	loc2 := expectRedirect(t, ed.postForm("/admin/articles/"+fixedID, url.Values{
+	res = ed.postForm("/admin/articles/"+fixedID, url.Values{
 		"title": {"下書き戻し"}, "category_id": {"1"}, "content_markdown": {"本文2"}, "action": {"draft"},
-	}), "/admin/articles/"+fixedID+"/edit")
-	expectFlash(t, loc2, "remote_unpublish_failed")
+	})
+	expectStatus(t, res, http.StatusBadGateway)
+	if local := e.local.mustGetArticle(fixedID); local.Status != article.StatusPublished {
+		t.Fatalf("local status with missing baseline = %s", local.Status)
+	}
 	if rem := e.remote.getArticle(fixedID); rem.Status != article.StatusPublished {
 		t.Fatalf("remote article unpublished without base_updated_at: %+v", rem)
 	}

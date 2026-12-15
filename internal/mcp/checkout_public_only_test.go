@@ -443,7 +443,7 @@ func TestToolResponsesAreEnglishForEnglishRequests(t *testing.T) {
 	errEN(writerA.ID, "cms_approve_and_publish", map[string]any{"article_id": review}, "You do not have permission to approve and publish articles.")
 	var revs listRevisionsResult
 	env.toolOK(writerA.ID, "cms_list_revisions", map[string]any{"article_id": review}, &revs)
-	if revs.Message != "This article has no versions yet. Restoring a version is done by a person who checks the differences in “Version history” (history_url) on the SORUS editing screen." {
+	if revs.Message != "This article has no versions yet. To go back to a version, save the title and body fetched with cms_get_revision using cms_save_draft. A draft is saved as is; a published, scheduled or in-review article becomes a proposal (a person checks the differences on the editing screen and applies it). A person goes back by choosing “Apply to editor” in “Version history” (history_url) on the editing screen and then saving." {
 		t.Errorf("revisions message = %q", revs.Message)
 	}
 

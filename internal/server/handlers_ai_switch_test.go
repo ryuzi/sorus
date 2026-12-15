@@ -633,7 +633,7 @@ func TestAIDisabledIgnoresArticleProposal(t *testing.T) {
 	}
 	// 校閲申請も同じ: 存在しない案の ID でも 409 にせず申請し、案は残す。
 	a = env.mustGetArticle(id)
-	expectRedirect(t, suzuki.postForm("/admin/articles/"+id+"/submit-review", proposalForm(a, a.Title, "申請する本文", "0123456789abcdef", base, "review")),
+	expectRedirect(t, suzuki.postForm("/admin/articles/"+id, proposalForm(a, a.Title, "申請する本文", "0123456789abcdef", base, "review")),
 		"/admin/articles?status=review")
 	if got := env.mustGetArticle(id); got.Status != article.StatusReview || got.ContentMarkdown != "申請する本文" {
 		t.Errorf("AI off: review submit with a stale proposal_id = %+v", got)

@@ -246,7 +246,7 @@ func TestAdminActionsNeverStoreScheduledStatus(t *testing.T) {
 	edit := "/admin/articles/" + id
 	submit := func() {
 		t.Helper()
-		expectRedirect(t, ed.postForm(edit+"/submit-review", nil), "/admin/articles?status=review")
+		expectRedirect(t, ed.submitReview(id, nil), "/admin/articles?status=review")
 	}
 	approveAt := func(d time.Duration) *response {
 		t.Helper()

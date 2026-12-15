@@ -182,7 +182,7 @@
   // 公開サーバーの記事が、この PC で最後に送った・取り込んだ後に変わっていたら（409・code: conflict）、違いの画面
   // （#remote-conflict-modal）で「サーバー版を取り込む」か「この PC の内容で上書き」（server_updated_at を base_updated_at に
   // 付けて同じ操作を送り直す）を選ぶ。ほかの人が PC で編集中（code: checked_out）なら、確かめてから force=1 で引き継ぐ。
-  // 改訂案（data-remote-revision の付いた提出ボタン）は、この PC に保存できない公開中の記事を直した書き手の提出で、
+  // 変更案（data-remote-revision の付いた提出ボタン）は、この PC に保存できない公開中の記事を直した書き手の提出で、
   // 保存せずに編集欄の入力（タイトル・抜粋・本文・アイキャッチ）をそのまま送る。送り直し（上書き・引き継ぎ）でも毎回付ける。
   var revisionFields = ['title', 'excerpt', 'content_markdown', 'featured_image_url'];
   function isRevision(button) { return !!(button && button.hasAttribute && button.hasAttribute('data-remote-revision')); }
@@ -207,7 +207,7 @@
     }
     return request('POST', '/admin/remote/articles/' + encodeURIComponent(id) + '/' + action, body).then(function (data) {
       if (revision) {
-        // 改訂案はこの PC の記事を変えない。送った入力を「保存済み」とみなし、このブラウザの書きかけ下書きを消す
+        // 変更案はこの PC の記事を変えない。送った入力を「保存済み」とみなし、このブラウザの保存していない入力を消す
         // （editor.js・offline_draft.js が受け取る）。
         document.dispatchEvent(new CustomEvent('sorus:revision-submitted'));
       }
@@ -319,7 +319,7 @@
       sendArticle(button, id, action, { base_updated_at: d.server_updated_at, base_fingerprint: d.server_fingerprint });
     });
     var pull = modal.querySelector('[data-remote-conflict-pull]');
-    // 改訂案では、公開中の記事をこの PC へ取り込めない（公開の権限が要る）ため、「サーバー版を取り込む」を出さない。
+    // 変更案では、公開中の記事をこの PC へ取り込めない（公開の権限が要る）ため、「サーバー版を取り込む」を出さない。
     // 公開サーバーの今の記事に対する案として出し直す（上書き）か、閉じるかを選ぶ。
     pull.hidden = isRevision(button);
     pull.addEventListener('click', function () {
@@ -353,7 +353,7 @@
         if (!ok || submit.disabled) return;
         // 新しい記事（記事 ID が空）は、下書きとして保存してから提出する。
         if (!submit.getAttribute('data-remote-submit')) { submitNew(submit); return; }
-        // 改訂案は保存せずに入力をそのまま送る（この PC の公開中の記事は書き換えない）。
+        // 変更案は保存せずに入力をそのまま送る（この PC の公開中の記事は書き換えない）。
         (isRevision(submit) ? Promise.resolve(true) : ensureSaved()).then(function (saved) {
           if (!saved || submit.disabled) return;
           sendArticle(submit, submit.getAttribute('data-remote-submit'), 'submit', {});

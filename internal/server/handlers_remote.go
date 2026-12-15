@@ -935,44 +935,54 @@ func remoteClientFor(images []SyncImage) *http.Client {
 	return remoteHTTPClient
 }
 
-// unpublishRemoteArticle はローカルで非公開にした記事を公開サーバーでも下書きに戻す。
-// 公開サーバーに記事が無い場合は、すでに非公開と同等として成功扱いにする。
-func (s *Server) unpublishRemoteArticle(c echo.Context, a *article.Article) error {
-	return s.unpublishRemoteArticleCtxWithLang(c.Request().Context(), string(language(c)), a)
-}
-
-// unpublishRemoteArticleCtx は unpublishRemoteArticleCtxWithLang の本体。要求の無い呼び出し
-// （MCP の cms_unpublish_article）から使う。利用者に見せる文言は日本語にする。
-func (s *Server) unpublishRemoteArticleCtx(ctx context.Context, a *article.Article) error {
-	return s.unpublishRemoteArticleCtxWithLang(ctx, string(i18n.JA), a)
-}
-
-// unpublishRemoteArticleCtxWithLang は unpublishRemoteArticle の本体。文言は lang の言葉にする。
+// unpublishRemoteArticleCtxWithLang は公開サーバーの記事を下書きに戻す。既に下書きか、記事が無ければ成功とする。記事が無いことは
+// 同期 API の応答の code（SyncArticleNotFoundCode）でだけ確かめ、同期 API のパスの違いなどの 404 は失敗にする。
+// 下書きに戻せたら、公開サーバーの応答を次に送るときの照合の基準にする（acceptUnpublish）。断るときの文は lang の言葉にする。
+// 200 の応答でも、取り下げの応答（action）で、この記事（ID）が下書きになったと書かれていなければ、取り下げたとはみなさず
+// 読み取れない応答（remoteCodeUnreadable）として失敗にする（空の {}・別の記事の応答を成功にしない）。
 func (s *Server) unpublishRemoteArticleCtxWithLang(ctx context.Context, lang string, a *article.Article) error {
 	cfg, err := s.requireRemote(lang, auth.CanPublish, "remote_action_unpublish")
 	if err != nil {
 		return err
 	}
 	var base *time.Time
-	var fp string
-	if a != nil {
-		if a.RemoteUpdatedAt != nil && !a.RemoteUpdatedAt.IsZero() {
-			t := a.RemoteUpdatedAt.UTC()
-			base = &t
-		}
-		fp = a.RemoteFingerprint
+	if a.RemoteUpdatedAt != nil && !a.RemoteUpdatedAt.IsZero() {
+		t := a.RemoteUpdatedAt.UTC()
+		base = &t
 	}
 	var out SyncPublishResponse
 	err = callRemote(ctx, cfg, SyncRequest{
 		Action:          SyncActionUnpublishArticle,
 		ArticleID:       a.ID,
 		BaseUpdatedAt:   base,
-		BaseFingerprint: fp,
+		BaseFingerprint: a.RemoteFingerprint,
 		ClientID:        s.remoteClientID(ctx),
 	}, &out)
-	var re *remoteError
-	if errors.As(err, &re) && re.Status == http.StatusNotFound {
+	if err == nil && (out.Action != SyncActionUnpublishArticle || out.Article.ID != a.ID || out.Article.Status != article.StatusDraft) {
+		return &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
+			Message: fmt.Sprintf("公開サーバーの取り下げの応答が記事 %s のものではありません（action=%q article=%q status=%q）",
+				a.ID, out.Action, out.Article.ID, out.Article.Status)}
+	}
+	if err == nil {
+		// 公開サーバーでは下書きに戻せた。基準を記録できなくても取り下げは済んでいるため、ログに残すだけにする（次に送ると食い違いになる）。
+		if berr := s.acceptUnpublish(ctx, a, out); berr != nil {
+			s.echo.Logger.Warnf("remote unpublish article %s: record baseline: %v", a.ID, berr)
+		}
 		return nil
+	}
+	var re *remoteError
+	if errors.As(err, &re) {
+		if re.Status == http.StatusNotFound && re.Code == SyncArticleNotFoundCode {
+			return nil
+		}
+		// 公開先が既に下書きで、版がこの PC の基準と違う（取り下げた後に基準を記録できなかった・ほかの人が下書きにした）。
+		// 目的の状態には達しているため成功とし、基準は進めない（ほかの人の変更は、次に送るときに食い違いとして見せる）。
+		if re.Status == http.StatusConflict && re.Code == SyncConflictCode {
+			var conflict SyncConflictResponse
+			if json.Unmarshal(re.body, &conflict) == nil && conflict.Article.ID == a.ID && conflict.Article.Status == article.StatusDraft {
+				return nil
+			}
+		}
 	}
 	return err
 }
@@ -1378,7 +1388,7 @@ func (s *Server) handleRemoteTest(c echo.Context) error {
 // handleRemoteSubmit は保存済みの記事と、本文・アイキャッチが参照する画像を公開サーバーへ提出する。
 // 公開サーバーでは校閲待ちとして保存され、編集者が承認するまで公開ページには出ない。
 // 執筆チーム内では非公開の記事を共有するため、誰の記事でも提出できる。
-// revision=1 は、この PC に保存できない公開中の記事を直した書き手の改訂案（writerRevision）で、送られた入力（タイトル・抜粋・
+// revision=1 は、この PC に保存できない公開中の記事を直した書き手の変更案（writerRevision）で、送られた入力（タイトル・抜粋・
 // 本文・アイキャッチ）を、この PC の記事を書き換えずに変更案（submit_proposal）として提出する（revisionArticle）。
 func (s *Server) handleRemoteSubmit(c echo.Context) error {
 	cfg, err := s.requireRemote(string(language(c)), auth.CanSubmitDraft, "remote_action_submit")
@@ -1419,7 +1429,7 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 		}
 	}
 	if revision {
-		// 改訂案は公開サーバーの公開中の記事を書き換えず、変更案として編集者に届ける。この PC の記事も書き換えない
+		// 書き手の変更案は公開サーバーの公開中の記事を書き換えず、編集者に届ける。この PC の記事も書き換えない
 		// （変更案の応答は、下の refreshAfterPartial の前に返す）。
 		action = SyncActionSubmitProposal
 	}
@@ -1465,9 +1475,9 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 	})
 }
 
-// revisionArticle は書き手の改訂案（handleRemoteSubmit の revision=1）として送る記事を返す。この PC の公開中の記事 a の写しに、
-// 編集画面の入力（タイトル・抜粋・本文・アイキャッチ。ほかの欄は改訂案の対象にしない）を重ねる。a は書き換えず、保存もしない。
-// 改訂案を出せるかは、編集画面が「改訂案として提出」を出すのと同じ基準（writerRevision。画面に出す状態・公開サーバーへの
+// revisionArticle は書き手の変更案（handleRemoteSubmit の revision=1）として送る記事を返す。この PC の公開中の記事 a の写しに、
+// 編集画面の入力（タイトル・抜粋・本文・アイキャッチ。ほかの欄は変更案の対象にしない）を重ねる。a は書き換えず、保存もしない。
+// 変更案を出せるかは、編集画面が「変更案として提出」を出すのと同じ基準（writerRevision。画面に出す状態・公開サーバーへの
 // 提出の可否・ほかの人や PC が編集中で閲覧専用か）で決め、出せなければ 409、入力の誤りは 422 で断る。
 func (s *Server) revisionArticle(c echo.Context, a *article.Article) (*article.Article, error) {
 	user := currentUser(c)

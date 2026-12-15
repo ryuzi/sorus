@@ -90,7 +90,6 @@ func init() {
 	// 通知の文言は辞書（internal/i18n）の同じ名前のキーから表示言語で引く（registerFlash）。
 	registerFlash("publish_saved", "publish_saved_first", "publish_trusted",
 		flashPublishedReflecting, flashPublishedNoTarget, flashPublishedManual,
-		"restored_reflecting", "restored_manual", "restored_no_target",
 		"settings_saved_manual", "settings_saved_reflecting", "structure_saved_manual", "structure_saved_reflecting")
 }
 

@@ -763,7 +763,7 @@ func TestSyncWriterProposalOnLiveAndScheduled(t *testing.T) {
 		BaseUpdatedAt:   &pubArt.UpdatedAt,
 		BaseFingerprint: pubStored.fingerprint(),
 		Article: &SyncArticle{
-			ID: pubID, Title: "改訂案タイトル", ContentMarkdown: "改訂 ![図](" + UploadURLPrefix + imgName + ")", Excerpt: "新しい抜粋",
+			ID: pubID, Title: "変更案タイトル", ContentMarkdown: "改訂 ![図](" + UploadURLPrefix + imgName + ")", Excerpt: "新しい抜粋",
 		},
 		Images: []SyncImage{imgs[0]},
 	})
@@ -782,7 +782,7 @@ func TestSyncWriterProposalOnLiveAndScheduled(t *testing.T) {
 	if err != nil || prop == nil || prop.ID != subRes.ProposalID {
 		t.Fatalf("LoadProposal = %v, %+v", err, prop)
 	}
-	if prop.Changes.Title == nil || *prop.Changes.Title != "改訂案タイトル" || prop.Changes.ContentMarkdown == nil {
+	if prop.Changes.Title == nil || *prop.Changes.Title != "変更案タイトル" || prop.Changes.ContentMarkdown == nil {
 		t.Fatalf("proposal changes = %+v", prop.Changes)
 	}
 
@@ -804,7 +804,7 @@ func TestSyncWriterProposalOnLiveAndScheduled(t *testing.T) {
 		BaseVersion:    fpRes.Article.Version,
 	})
 	expectSyncStatus(t, accRec, http.StatusOK)
-	if merged := env.getArticle(pubID); merged.Title != "改訂案タイトル" || !strings.Contains(merged.ContentMarkdown, imgName) || merged.Status != article.StatusPublished {
+	if merged := env.getArticle(pubID); merged.Title != "変更案タイトル" || !strings.Contains(merged.ContentMarkdown, imgName) || merged.Status != article.StatusPublished {
 		t.Fatalf("merged published article = %+v", merged)
 	}
 
@@ -815,7 +815,7 @@ func TestSyncWriterProposalOnLiveAndScheduled(t *testing.T) {
 		Action:          SyncActionSubmitProposal,
 		BaseUpdatedAt:   &schedArt.UpdatedAt,
 		BaseFingerprint: schedStored.fingerprint(),
-		Article:         &SyncArticle{ID: schedID, Title: "予約の改訂案", ContentMarkdown: "予約改訂本文"},
+		Article:         &SyncArticle{ID: schedID, Title: "予約の変更案", ContentMarkdown: "予約改訂本文"},
 	})
 	expectSyncStatus(t, recSched, http.StatusOK)
 	schedSub := decodeSync[SyncSubmitResponse](t, recSched)

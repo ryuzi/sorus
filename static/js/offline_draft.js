@@ -1,4 +1,5 @@
-// 記事フォームの入力をこのブラウザ内へ退避し、通信断や誤離脱のあとに復元できるようにする。
+// 記事フォームの入力をこのブラウザ内へ退避し、通信断や誤離脱のあとに編集欄へ戻せるようにする。差分は、サーバーにつながらない
+// ときにも見られるよう、ほかの候補と違ってこのブラウザの中で作る（article-lifecycle-ux.md §3.4）。
 (function () {
   'use strict';
   var T = window.sorusT || function (key) { return key; };
@@ -35,8 +36,8 @@
     if (mobileStatus) mobileStatus.textContent = message;
   }
 
-  // updateDraftIndicator は統合ステータスバーの書きかけ下書き（#edit-status-draft・#edit-status-draft-value）を、
-  // 下書きがあるときだけ出す。ステータスバーは、出す項目（ほかの人の編集中・公開サーバー・書きかけ下書き）が1つも無ければ隠す。
+  // updateDraftIndicator は統合ステータスバーの保存していない入力（#edit-status-draft・#edit-status-draft-value）を、
+  // 下書きがあるときだけ出す。ステータスバーは、出す項目（ほかの人の編集中・公開サーバー・保存していない入力）が1つも無ければ隠す。
   var statusBar = document.getElementById('edit-status-bar');
   var draftItem = document.getElementById('edit-status-draft');
   var draftValue = document.getElementById('edit-status-draft-value');
@@ -285,19 +286,6 @@
     setDiffOpen(diffToggle.getAttribute('aria-expanded') !== 'true');
   });
 
-  function setField(name, value) {
-    var field = form.elements.namedItem(name);
-    if (!field || typeof value !== 'string') return;
-    // アイキャッチ画像は、隠し欄の値だけでなくプレビューの表示も更新するため、media_picker.js の部品を通す。
-    if (name === 'featured_image_url') {
-      document.dispatchEvent(new CustomEvent('cms:set-featured-image', { detail: { url: value } }));
-      return;
-    }
-    field.value = value;
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-    field.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-
   var existingDraft = readDraft();
   var token = existingDraft && existingDraft.token ? existingDraft.token : ((window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : 'dt_' + Date.now() + '_' + Math.random().toString(36).slice(2));
   var tokenField = document.getElementById('draft-token');
@@ -329,7 +317,7 @@
 
   form.addEventListener('input', scheduleSave);
   form.addEventListener('change', scheduleSave);
-  // editor.js が下書きを消した（裏保存・改訂案の提出が済んだ）ら、今の入力を基準にし直し、表示を消す。
+  // editor.js が下書きを消した（裏保存・変更案の提出が済んだ）ら、今の入力を基準にし直し、表示を消す。
   document.addEventListener('sorus:browser-draft-cleared', function () {
     window.clearTimeout(timer);
     current = readFields();
@@ -343,10 +331,16 @@
   window.addEventListener('beforeunload', function () { if (!submitting) saveDraft(); });
   window.addEventListener('pagehide', function () { if (!submitting) saveDraft(); });
 
+  // 「編集欄に反映」: ほかの候補と同じ書き込み（editor.js の window.sorusEditor.applyFields）で入れる。本文は Ctrl+Z で戻せ、
+  // アイキャッチ画像はプレビューの表示も変わる。反映した変更案・版の印は外れる。
   var restoreButton = document.getElementById('offline-draft-restore-btn');
   if (restoreButton) restoreButton.addEventListener('click', function () {
-    if (!restoredDraft) return;
-    fields.forEach(function (name) { setField(name, restoredDraft[name]); });
+    if (!restoredDraft || !window.sorusEditor) return;
+    var values = {};
+    fields.forEach(function (name) {
+      if (typeof restoredDraft[name] === 'string') values[name] = restoredDraft[name];
+    });
+    window.sorusEditor.applyFields(values, { kind: 'local', label: T('candidate_local') });
     setDiffOpen(false);
     if (banner) banner.classList.add('hidden');
     pendingChoice = false;
@@ -368,7 +362,7 @@
   });
 
   form.addEventListener('submit', function (event) {
-    // 先に止められた送信（改訂案の画面の Enter キーなど。editor.js）は送らないため、下書きの保存を続ける。
+    // 先に止められた送信（変更案の画面の Enter キーなど。editor.js）は送らないため、下書きの保存を続ける。
     if (event.defaultPrevented) return;
     if (!navigator.onLine) {
       event.preventDefault();

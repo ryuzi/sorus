@@ -180,7 +180,7 @@ func TestSchedulePublishRefusesPublishedArticle(t *testing.T) {
 	// 下書きに戻した記事も、一度公開しているため予約にできない。
 	draft := scheduleForm("公開済みの記事", "公開した本文", "")
 	draft.Set("action", "draft")
-	expectRedirect(t, ed.postForm(edit, draft), edit+"/edit?flash=saved")
+	expectRedirect(t, ed.postForm(edit, draft), edit+"/edit?flash=unpublished")
 	expectStatus(t, ed.postForm(edit, scheduleForm("公開済みの記事", "直した本文", futureLocal(time.Hour))), http.StatusUnprocessableEntity)
 	if a := env.mustGetArticle(id); a.Status != article.StatusDraft || !a.PublishedAt.Equal(*first.PublishedAt) {
 		t.Fatalf("after refused schedule of an unpublished article: %+v", a)
@@ -338,7 +338,7 @@ func TestApproveScheduleFlashNamesTheTime(t *testing.T) {
 	review := func(title string) string {
 		t.Helper()
 		id := writer.createArticle(title, "本文")
-		expectRedirect(t, writer.postForm("/admin/articles/"+id+"/submit-review", nil), "/admin/articles?status=review")
+		expectRedirect(t, writer.submitReview(id, nil), "/admin/articles?status=review")
 		return id
 	}
 

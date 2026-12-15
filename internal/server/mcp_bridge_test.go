@@ -295,12 +295,11 @@ func TestMCPUnpublishReflectsAndDeleteMovesToTrash(t *testing.T) {
 
 	var res struct {
 		PreviousStatus string `json:"previous_status"`
-		Warning        string `json:"warning"`
 	}
 	if isErr, text := env.mcpToolJSON(token, "cms_unpublish_article", map[string]any{"article_id": id}, &res); isErr {
 		t.Fatalf("unpublish: %s", text)
 	}
-	if res.PreviousStatus != "published" || res.Warning != "" || env.mustGetArticle(id).Status != article.StatusDraft {
+	if res.PreviousStatus != "published" || env.mustGetArticle(id).Status != article.StatusDraft {
 		t.Fatalf("unpublish result = %+v, status %s", res, env.mustGetArticle(id).Status)
 	}
 	if r := waitReflectDone(t, env.server); !r.OK {
@@ -322,7 +321,7 @@ func TestMCPUnpublishReflectsAndDeleteMovesToTrash(t *testing.T) {
 func TestMCPUnpublishWithdrawsFromPublicServer(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
-	env.configure("editor", auth.RoleEditor)
+	remoteToken := env.configure("editor", auth.RoleEditor)
 	ed := env.local.loggedIn(chief)
 	loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("MCPで取り下げ", "mcp-remote-unpublish", "publish")), "/admin/articles/")
 	id := editPathPattern.FindStringSubmatch(loc)[1]
@@ -331,11 +330,21 @@ func TestMCPUnpublishWithdrawsFromPublicServer(t *testing.T) {
 	}
 	env.local.allowMCPReaderActions("cms_unpublish_article")
 	token := issueMCPToken(ed, "editor", "30")
-	var res struct {
-		Warning string `json:"warning"`
+	args := map[string]any{"article_id": id}
+	useUnavailablePublishServer(t, env.local, remoteToken)
+	before := env.local.mustGetArticle(id)
+	if isErr, text := env.local.mcpToolJSON(token, "cms_unpublish_article", args, nil); !isErr || !strings.Contains(text, "公開サーバーで公開をやめられなかったため、記事は公開中のままです。公開サーバーでエラーが発生しました（503）") {
+		t.Fatalf("unpublish with unavailable publish server = %v %q", isErr, text)
 	}
-	if isErr, text := env.local.mcpToolJSON(token, "cms_unpublish_article", map[string]any{"article_id": id}, &res); isErr || res.Warning != "" {
-		t.Fatalf("unpublish = %v %q warning %q", isErr, text, res.Warning)
+	if a := env.local.mustGetArticle(id); a.Status != article.StatusPublished || a.Version != before.Version {
+		t.Errorf("local article changed on failure: status=%s version=%d", a.Status, a.Version)
+	}
+	env.configure("editor", auth.RoleEditor)
+	if isErr, text := env.local.mcpToolJSON(token, "cms_unpublish_article", args, nil); isErr {
+		t.Fatalf("unpublish after retry = %q", text)
+	}
+	if a := env.local.mustGetArticle(id); a.Status != article.StatusDraft {
+		t.Fatalf("local status after MCP unpublish = %q", a.Status)
 	}
 	if a := env.remote.mustGetArticle(id); a.Status != article.StatusDraft {
 		t.Fatalf("remote status after MCP unpublish = %q", a.Status)

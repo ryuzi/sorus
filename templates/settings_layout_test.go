@@ -718,24 +718,26 @@ func TestArticleEditUsesExternalScripts(t *testing.T) {
 	expectNone(t, "article_edit.html", edit, `data-confirm="{{$.T "article_edit_discard_this_proposal_the_article_will"}}"`)
 	// 画面ごとに状態名で変わっていた保存ボタンの名前は1つにする。
 	if n := strings.Count(edit, `id="save-button"`); n != 2 {
-		t.Errorf("article_edit.html has %d save buttons, want 2 (published without publish rights, and the other states)", n)
+		t.Errorf("article_edit.html has %d save buttons, want 2 (published with a writer invite, and the other states)", n)
 	}
 
 	// 全文 AI 翻訳は、ほかの AI 操作と同じ要求（editor.js の window.sorusAI.request: 使う AI・過去記事の参照が付く）で送り、
-	// 確認は「AI で直す」の確認画面、本文への書き込みは window.sorusEditor.replaceRange で行う。
+	// 確認は「AI で直す」の確認画面、編集欄への書き込みはほかの候補と同じ window.sorusEditor.applyFields で行う。
 	translate := readTemplate(t, "..", "static", "js", "editor_translate.js")
 	expectAll(t, "editor_translate.js", translate, "AI.request('/admin/articles/translate'", "window.sorusT",
-		"window.sorusAIEdit.openFields(", "window.sorusEditor.replaceRange(")
+		"window.sorusAIEdit.openFields(", "var editor = window.sorusEditor;", "editor.applyFields(")
 	expectNone(t, "editor_translate.js", translate, "fetch(", "XMLHttpRequest", "insertOrReplaceInTextarea", "sorusOpenPartialTranslate",
 		"partial-translate-modal", "translate-confirm-modal", "setRangeText")
 	common := readTemplate(t, "..", "static", "js", "sorus_common.js")
 	expectAll(t, "sorus_common.js", common, "isPlainObject(body)", "'Content-Type'", "signal: opts && opts.signal")
 }
 
-// 端末へ退避する記事の入力には、アイキャッチ画像・親ページ・並び順も含める（復元しても残りの項目が戻る）。
+// 端末へ退避する記事の入力には、アイキャッチ画像・親ページ・並び順も含める（編集欄に反映しても残りの項目が戻る）。
+// 反映はほかの候補と同じ window.sorusEditor.applyFields で行い、アイキャッチ画像は media_picker.js の部品で表示も変える。
 func TestOfflineDraftKeepsAllFields(t *testing.T) {
 	js := readTemplate(t, "..", "static", "js", "offline_draft.js")
-	expectAll(t, "offline_draft.js", js, `'featured_image_url', 'parent_id', 'sort_order'`, "cms:set-featured-image")
+	expectAll(t, "offline_draft.js", js, `'featured_image_url', 'parent_id', 'sort_order'`, "window.sorusEditor.applyFields(values, { kind: 'local'")
+	expectAll(t, "editor.js", readTemplate(t, "..", "static", "js", "editor.js"), "if (name === 'featured_image_url') {", "'cms:set-featured-image'")
 	edit := readTemplate(t, "admin", "article_edit.html")
 	expectAll(t, "article_edit.html", edit, `data-label-featured-image-url=`, `data-label-parent-id=`, `data-label-sort-order=`)
 }

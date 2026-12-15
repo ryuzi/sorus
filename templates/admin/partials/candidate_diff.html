@@ -1,0 +1,18 @@
+{{define "candidate_diff"}}{{/* 候補（版の履歴・変更案）を編集欄に入れたときに、編集欄で変わる内容（docs/specs/article-lifecycle-ux.md §5.2）。
+     向きはいつも「今の編集欄 → 反映したあと」で、説明の1行も共通。差分は ai.RenderDiffHTML でエスケープ済み。
+     反映する値は隠しの欄（data-candidate-field）に入れ、editor.js の window.sorusEditor.applyFields で編集欄に入れる。
+     隠しの欄の開始タグの直後の改行は、値の先頭の改行が HTML の解析で消えないようにするためのもの。 */}}
+{{if .Fields}}
+{{if .Changed}}
+<p class="mb-3 text-xs text-neutral-500">{{$.THtml "candidate_diff_note"}}</p>
+{{range .Fields}}
+<div class="mb-1 text-xs font-semibold text-neutral-500">{{$.T .LabelKey}}</div>
+<div id="{{$.IDPrefix}}-{{.Name}}-diff" class="diff-view mb-4 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm{{if .Body}} candidate-diff-body font-mono leading-relaxed{{end}}">{{.Diff}}</div>
+{{end}}
+{{else}}
+<p class="mb-3 rounded-lg bg-neutral-50 p-4 text-sm text-neutral-500" data-candidate-same>{{$.T "candidate_diff_same"}}</p>
+{{end}}
+{{range .Fields}}<textarea hidden data-candidate-field="{{.Name}}">
+{{.Value}}</textarea>{{end}}
+{{end}}
+{{end}}

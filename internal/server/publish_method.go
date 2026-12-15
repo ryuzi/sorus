@@ -78,6 +78,18 @@ func (s *Server) canRemotePublish(user *auth.User) bool {
 	return s.remoteSyncViewFor(user).CanPublish && s.remotePublishActive()
 }
 
+// remoteTakeDownRequired は、記事の公開をやめるとき（takeDown）に、先に公開サーバーで下書きに戻す必要があるか。いまの方式が公開
+// サーバーで、保存した招待が公開できる立場（編集者以上）なら、この PC の公開は公開サーバーに届いているため true を返す。招待の期限が
+// 切れていても true にし、取り下げをそこで失敗させる（PC だけを下書きにしない）。読めない招待も確かめられないため true。執筆者の
+// 招待ではこの PC から公開サーバーへ公開しない（canRemotePublish）ため、静的サイトを使っているときと同じく false。
+func (s *Server) remoteTakeDownRequired() bool {
+	if !s.remotePublishActive() {
+		return false
+	}
+	info, err := parseRemoteToken(s.loadRemoteConfig().Token, s.now())
+	return err != nil || auth.CanPublish(info.Role)
+}
+
 // publishMethodView は「公開先」の2つの画面（/admin/publish・/admin/settings/remote）の先頭に出す、方式の切り替えの
 // タブと、両方を設定済みのときの1行の状態（partials/publish_method_banner.html）のデータ。
 type publishMethodView struct {

@@ -28,6 +28,67 @@ type captureRenderer struct {
 	last  any
 }
 
+func TestArticleSavePreservesContentWithoutRevision(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	writer := env.loggedIn(studentA)
+	a := &article.Article{AuthorID: studentA.ID, LastEditedBy: studentA.ID, CategoryID: 1, Title: "取り込んだ記事", ContentMarkdown: "取り込んだ本文", Status: article.StatusDraft}
+	if err := env.server.articles.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	path := "/admin/articles/" + a.ID
+	newForm := url.Values{"title": {"保存した記事"}, "category_id": {"1"}, "content_markdown": {"保存した本文"}, "action": {"draft"}}
+	expectRedirect(t, writer.postForm(path, newForm), path+"/edit")
+	old, err := env.server.revisions.GetRevision(context.Background(), a.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.Title != a.Title || old.ContentMarkdown != a.ContentMarkdown || old.Comment != "保存前の自動保存" {
+		t.Errorf("first revision = %+v, want imported content and autosave comment", old)
+	}
+	if got := env.revisionComments(a.ID); len(got) != 2 || got[1] != "下書き保存" {
+		t.Errorf("revision comments = %q, want autosave and draft save", got)
+	}
+}
+
+func TestArticleSaveDoesNotDuplicateLatestRevision(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	writer := env.loggedIn(studentA)
+	id := writer.createArticle("版のある記事", "保存済みの本文")
+	path := "/admin/articles/" + id
+	form := url.Values{"title": {"版のある記事"}, "category_id": {"1"}, "content_markdown": {"保存済みの本文"}, "action": {"draft"}}
+	expectRedirect(t, writer.postForm(path, form), path+"/edit")
+	if got := env.revisionComments(id); len(got) != 1 || got[0] != "作成" {
+		t.Errorf("revision comments = %q, want only the initial revision", got)
+	}
+}
+
+func TestArticleSaveRecordsRevisionFrom(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	ed := env.loggedIn(chief)
+	for _, tc := range []struct {
+		action string
+		want   string
+	}{
+		{"draft", "第3版をもとに保存"},
+		{"publish", "第3版をもとに公開"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			id := ed.createArticle("版をもとにする記事 "+tc.action, "初稿")
+			path := "/admin/articles/" + id
+			expectRedirect(t, ed.postForm(path, url.Values{
+				"title": {"版をもとにする記事 " + tc.action}, "category_id": {"1"}, "content_markdown": {"編集した本文"},
+				"action": {tc.action}, "revision_from": {"3"},
+			}), path+"/edit")
+			if got := env.revisionComments(id); len(got) != 2 || got[1] != tc.want {
+				t.Errorf("revision comments = %q, want %q as the second comment", got, tc.want)
+			}
+		})
+	}
+}
+
 func (r *captureRenderer) Render(w io.Writer, name string, data any, c echo.Context) error {
 	r.last = data
 	return r.inner.Render(w, name, data, c)
@@ -144,7 +205,7 @@ func TestArticleEditorOfflineDraftDiffUI(t *testing.T) {
 		`id="offline-draft-diff-toggle"`, `aria-controls="offline-draft-diff"`, `aria-expanded="false"`,
 		`id="offline-draft-diff" class="hidden`,
 		`data-msg-view-diff="差分を確認"`, `data-msg-hide-diff="差分を閉じる"`,
-		`data-msg-current="現在（サーバー）"`, `data-msg-local="このブラウザの書きかけ下書き"`,
+		`data-msg-current="現在（サーバー）"`, `data-msg-local="このブラウザの保存していない入力"`,
 		`data-msg-no-body-diff="本文に違いはありません。"`,
 		`data-label-title="タイトル"`, `data-label-content-markdown="本文"`, `data-label-category-id="カテゴリ"`)
 	// ギャラリーのタグ入力の例は、特定の業界・行事に寄らない汎用の言葉にする。
@@ -159,7 +220,7 @@ func TestArticleEditorOfflineDraftDiffUI(t *testing.T) {
 	expectContains(t, en.Body,
 		`id="offline-draft-diff-toggle"`, `>View changes</button>`,
 		`data-msg-view-diff="View changes"`, `data-msg-hide-diff="Hide changes"`,
-		`data-msg-current="Current (server)"`, `data-msg-local="Draft in this browser"`,
+		`data-msg-current="Current (server)"`, `data-msg-local="Unsaved input in this browser"`,
 		`data-label-title="Title"`, `data-label-content-markdown="Body"`, `placeholder="e.g. event"`)
 }
 
@@ -361,10 +422,11 @@ func TestArticleUnpublishAutoReflects(t *testing.T) {
 
 			if action == "draft" {
 				form := articleFormFor("取り下げる記事", "unpublish-"+action, action)
-				expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
+				loc = expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
 			} else {
-				expectRedirect(t, ed.postForm("/admin/articles/"+id+"/delete", nil), "/admin/articles?status=deleted")
+				loc = expectRedirect(t, ed.postForm("/admin/articles/"+id+"/delete", nil), "/admin/articles?status=deleted")
 			}
+			expectFlash(t, loc, "unpublished_reflecting")
 			if got := waitReflectDone(t, env.server); !got.OK {
 				t.Fatalf("reflect after %s = %+v", action, got)
 			}
@@ -373,6 +435,22 @@ func TestArticleUnpublishAutoReflects(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestArticleUnpublishWithoutAutoReflect(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	configureFolderReflect(t, env)
+	if err := upsertSetting(env.db, publishSettingAutoReflect, "0"); err != nil {
+		t.Fatal(err)
+	}
+	ed := env.loggedIn(chief)
+	loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("手動で取り下げる記事", "unpublish-manual", "publish")), "/admin/articles/")
+	id := editPathPattern.FindStringSubmatch(loc)[1]
+	loc = expectRedirect(t, ed.postForm("/admin/articles/"+id, articleFormFor("手動で取り下げる記事", "unpublish-manual", "draft")), "/admin/articles/"+id+"/edit")
+	expectFlash(t, loc, "unpublished_manual")
+	expectContains(t, ed.get(loc).Body, "公開先へ反映するには『サイトに反映』を実行してください")
+	expectNoReflect(t, env, "unpublish with auto reflect off")
 }
 
 // 公開先が決まっていなければ反映しない。デスクトップモードでは公開先を決めるよう知らせ、サーバーモード（sorus が
@@ -1286,26 +1364,28 @@ func TestArticleSaveAndWorkflowVersionConflictAndLastEditedBy(t *testing.T) {
 		}
 	}
 
-	// 古い base_version でのリビジョン復元・校閲申請も 409 Conflict。
-	expectStatus(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"base_version": {"1"}}), http.StatusConflict)
-	expectStatus(t, ed.postForm("/admin/articles/"+id+"/submit-review", url.Values{"base_version": {"1"}}), http.StatusConflict)
+	// 古い base_version での校閲申請も 409 Conflict。
+	expectStatus(t, ed.submitReview(id, url.Values{"base_version": {"1"}}), http.StatusConflict)
 	if cur := env.mustGetArticle(id); cur.Title != "版管理の記事（改）" || cur.Status != article.StatusDraft {
-		t.Fatalf("article changed by stale restore/submit: %+v", cur)
+		t.Fatalf("article changed by stale submit: %+v", cur)
 	}
 
-	// 正しい base_version=2 でのリビジョン復元は成功し、元の内容が復元されて Version が上がる。
-	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", url.Values{"base_version": {"2"}}), "/admin/articles/"+id+"/edit?flash=restored")
+	// 版の履歴の第1版を編集欄に反映して、正しい base_version=2 で保存すると、元の内容に戻って Version が上がる。
+	expectRedirect(t, ed.postForm("/admin/articles/"+id, url.Values{
+		"title": {"版管理の記事"}, "category_id": {"1"}, "content_markdown": {"初稿"},
+		"action": {"draft"}, "base_version": {"2"}, "revision_from": {"1"},
+	}), "/admin/articles/"+id+"/edit")
 	afterRestore := env.mustGetArticle(id)
 	if afterRestore.Version != 3 || afterRestore.Title != "版管理の記事" || afterRestore.AuthorID != studentA.ID || afterRestore.LastEditedBy != chief.ID {
 		t.Fatalf("afterRestore = %+v", afterRestore)
 	}
-	if comments := env.revisionComments(id); len(comments) < 3 || comments[len(comments)-1] != "第1版から復元" {
+	if comments := env.revisionComments(id); len(comments) < 3 || comments[len(comments)-1] != "第1版をもとに保存" {
 		t.Fatalf("revision comments = %q", comments)
 	}
 	expectStatus(t, ed.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
 
 	// 正しい base_version=3 での校閲申請も成功し、LastEditedBy が申請者に更新され AuthorID は保たれる。
-	expectRedirect(t, writer.postForm("/admin/articles/"+id+"/submit-review", url.Values{"base_version": {"3"}}), "/admin/articles?status=review")
+	expectRedirect(t, writer.submitReview(id, url.Values{"base_version": {"3"}}), "/admin/articles?status=review")
 	afterSubmit := env.mustGetArticle(id)
 	if afterSubmit.Version != 4 || afterSubmit.Status != article.StatusReview || afterSubmit.AuthorID != studentA.ID || afterSubmit.LastEditedBy != studentA.ID {
 		t.Fatalf("afterSubmit = %+v", afterSubmit)
@@ -1351,13 +1431,12 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 		t.Fatalf("editData = checkedOut:%v by:%q at:%q readOnly:%v version:%d", edData.CheckedOut, edData.CheckedOutBy, edData.CheckedOutAt, edData.ReadOnly(), edData.Form.Version)
 	}
 
-	// force=1 が無ければ保存・削除・復元・校閲申請のすべてが 409 Conflict。
+	// force=1 が無ければ保存・削除・校閲申請のすべてが 409 Conflict。
 	expectStatus(t, writer.postForm("/admin/articles/"+id, url.Values{
 		"title": {"上書き"}, "category_id": {"1"}, "content_markdown": {"上書き本文"}, "action": {"draft"},
 	}), http.StatusConflict)
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/delete", nil), http.StatusConflict)
-	expectStatus(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", nil), http.StatusConflict)
-	expectStatus(t, writer.postForm("/admin/articles/"+id+"/submit-review", nil), http.StatusConflict)
+	expectStatus(t, writer.submitReview(id, nil), http.StatusConflict)
 	if a := env.mustGetArticle(id); a.ContentMarkdown != "第2版" || a.Status != article.StatusDraft || !a.IsCheckedOut(env.server.now()) {
 		t.Fatalf("article modified without force=1: %+v", a)
 	}
@@ -1378,8 +1457,7 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 	expectStatus(t, writer.postForm("/admin/articles/"+id, url.Values{
 		"title": {"ライター引き継ぎ"}, "category_id": {"1"}, "content_markdown": {"ライター本文"}, "action": {"draft"}, "force": {"1"},
 	}), http.StatusConflict)
-	expectStatus(t, writer.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id, "force", "1")), http.StatusConflict)
-	expectStatus(t, writer.postForm("/admin/articles/"+id+"/submit-review", url.Values{"force": {"1"}}), http.StatusConflict)
+	expectStatus(t, writer.submitReview(id, url.Values{"force": {"1"}}), http.StatusConflict)
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/delete", url.Values{"force": {"1"}}), http.StatusConflict)
 	if a := env.mustGetArticle(id); !a.IsCheckedOut(env.server.now()) || a.ContentMarkdown == "ライター本文" {
 		t.Fatalf("writer force=1 modified checked-out article: %+v", a)
@@ -1394,22 +1472,13 @@ func TestWebHandlersRespectPCCheckoutAndForceTakeover(t *testing.T) {
 		t.Fatalf("save with force=1 did not clear checkout: %+v", a)
 	}
 
-	// 復元でも編集者の force=1 でチェックアウトが解除される。
-	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", env.server.now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/revisions/1/restore", env.restoreForm(id, "force", "1")), "/admin/articles/"+id+"/edit?flash=restored")
-	if a := env.mustGetArticle(id); a.ContentMarkdown != "第1版" || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
-		t.Fatalf("restore with force=1 did not clear checkout: %+v", a)
-	}
-
 	// 校閲申請でも編集者の force=1 でチェックアウトが解除される。
 	if err := env.server.articles.SetCheckout(ctx, id, "佐藤PC", "pc-1", env.server.now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/submit-review", url.Values{"force": {"1"}}), "/admin/articles?status=review")
+	expectRedirect(t, ed.submitReview(id, url.Values{"force": {"1"}}), "/admin/articles?status=review")
 	if a := env.mustGetArticle(id); a.Status != article.StatusReview || a.CheckedOutBy != "" || a.CheckedOutAt != nil {
-		t.Fatalf("submit-review with force=1 did not clear checkout: %+v", a)
+		t.Fatalf("review submission with force=1 did not clear checkout: %+v", a)
 	}
 
 	// 削除でも編集者の force=1 でチェックアウトが解除される。
@@ -1441,7 +1510,7 @@ func TestWriterOwnershipEnforcedAcrossWebHandlers(t *testing.T) {
 	expectRedirect(t, a.postForm("/admin/articles/"+reviewID, url.Values{
 		"title": {"Aの校閲待ち"}, "category_id": {"1"}, "content_markdown": {"校閲本文2"}, "action": {"draft"},
 	}), "/admin/articles/"+reviewID+"/edit")
-	expectRedirect(t, a.postForm("/admin/articles/"+reviewID+"/submit-review", nil), "/admin/articles?status=review")
+	expectRedirect(t, a.submitReview(reviewID, nil), "/admin/articles?status=review")
 
 	pubID := ed.createArticle("公開記事", "公開本文")
 	expectRedirect(t, ed.postForm("/admin/articles/"+pubID, url.Values{
@@ -1456,14 +1525,15 @@ func TestWriterOwnershipEnforcedAcrossWebHandlers(t *testing.T) {
 			"title": {"乗っ取り"}, "category_id": {"1"}, "content_markdown": {"不正本文"}, "action": {"draft"},
 		}), http.StatusForbidden)
 		expectStatus(t, b.postForm("/admin/articles/"+targetID+"/delete", nil), http.StatusForbidden)
-		expectStatus(t, b.postForm("/admin/articles/"+targetID+"/revisions/1/restore", nil), http.StatusForbidden)
-		expectStatus(t, b.postForm("/admin/articles/"+targetID+"/submit-review", nil), http.StatusForbidden)
+		expectStatus(t, b.postHX("/admin/articles/"+targetID+"/revisions/1/diff", nil), http.StatusForbidden)
+		expectStatus(t, b.submitReview(targetID, nil), http.StatusForbidden)
 	}
 	if cur := env.mustGetArticle(reviewID); cur.LockedBy != nil {
 		t.Fatalf("forbidden GET /edit on reviewID acquired lock: %v", *cur.LockedBy)
 	}
 
-	// 公開記事の GET /edit はライターでも閲覧専用（200 OK）で開き、POST は 403。
+	// 公開記事の GET /edit はライターでも閲覧専用（200 OK）で開く。保存・削除は 403、校閲申請は 409。版の差分は見られるが、
+	// 「編集欄に反映」は出ない。
 	pubEdit := b.get("/admin/articles/" + pubID + "/edit")
 	expectStatus(t, pubEdit, http.StatusOK)
 	expectContains(t, pubEdit.Body, `id="publisher-only-banner"`)
@@ -1471,8 +1541,10 @@ func TestWriterOwnershipEnforcedAcrossWebHandlers(t *testing.T) {
 		"title": {"改変"}, "category_id": {"1"}, "content_markdown": {"改変本文"}, "action": {"draft"},
 	}), http.StatusForbidden)
 	expectStatus(t, b.postForm("/admin/articles/"+pubID+"/delete", nil), http.StatusForbidden)
-	expectStatus(t, b.postForm("/admin/articles/"+pubID+"/revisions/1/restore", nil), http.StatusForbidden)
-	expectStatus(t, b.postForm("/admin/articles/"+pubID+"/submit-review", nil), http.StatusForbidden)
+	pubDiff := b.postHX("/admin/articles/"+pubID+"/revisions/1/diff", url.Values{"title": {"公開記事"}, "content_markdown": {"公開本文2"}})
+	expectStatus(t, pubDiff, http.StatusOK)
+	expectNotContains(t, pubDiff.Body, revisionApplyButton)
+	expectStatus(t, b.submitReview(pubID, nil), http.StatusConflict)
 
 	// 編集者・管理者は他人の下書き・校閲待ちも操作できる。
 	expectStatus(t, a.postAPI("/admin/articles/"+draftID+"/unlock", "", nil), http.StatusNoContent)

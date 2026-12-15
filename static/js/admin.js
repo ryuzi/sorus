@@ -399,7 +399,7 @@
   // 「公開デザインで確認 ↗」（[data-design-preview]。docs/specs/live-theme-preview.md §3.7）: いま入力している内容を、保存せずに
   // 適用中の公開テーマで別タブ（デスクトップ版は OS の既定のブラウザ）に開く。値は data-design-preview の記事 ID（新規は空）。
   // 記事フォーム（#article-form）の中のボタンは、その現在の値を記事フォームの外の #design-preview-form に写して送る。
-  // 記事フォームそのものは送らない（保存用の submit の処理＝編集ロック・書きかけ下書き・ボタンの無効化を動かさない）。
+  // 記事フォームそのものは送らない（保存用の submit の処理＝編集ロック・保存していない入力・ボタンの無効化を動かさない）。
   // 記事フォームの外（メディア画面）は記事 ID だけを送り、保存済みの内容を開く。
   var DESIGN_PREVIEW_FIELDS = ['title', 'slug', 'kind', 'category_id', 'parent_id', 'sort_order', 'excerpt', 'featured_image_url',
     'content_markdown', 'doi', 'journal_name', 'conference_name', 'co_authors', 'lang', 'translation_group_id', 'source_article_id'];

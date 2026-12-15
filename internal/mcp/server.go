@@ -131,10 +131,9 @@ type Config struct {
 	// PublishPending は、ダッシュボードと同じ判定で静的サイトへの未反映の変更があるかを返す（internal/server の
 	// mcpPublishPending）。cms_get_action_items の publish_pending に使う。nil なら（公開先を持たない構成）常に false。
 	PublishPending func(ctx context.Context) (bool, error)
-	// OnArticleUnpublished は、読者に見えていた（または予約中の）記事を cms_unpublish_article で下書きに戻した後に呼ばれる。
-	// 管理画面で公開中の記事を下書きに戻したときと同じく、静的サイトへの反映と公開サーバーからの取り下げに使う。
-	// 返したエラーは記事の変更を取り消さず、結果の warning として伝える（toolError ならその文言、それ以外は定型文）。
-	OnArticleUnpublished func(ctx context.Context, user *auth.User, articleID string) error
+	// TakeDownArticle は公開中・予約中の記事を公開サーバーから取り下げ、成功後に commit で下書きに戻す。
+	// commit が成功したら静的サイトへの反映を手配する。nil の場合はローカルへの commit だけを行う。
+	TakeDownArticle func(ctx context.Context, user *auth.User, articleID string, commit func() error) error
 	// GetSiteStructure は今のサイト構成（メニュー・フッターのサイトマップ・トップのカード）を返す。cms_get_site_context が
 	// site_structure として返す。nil なら返さない。
 	GetSiteStructure func(ctx context.Context) (SiteStructure, error)
@@ -772,7 +771,7 @@ func (s *Server) dispatch(ctx context.Context, user *auth.User, req *request) (a
 
 // instructions は initialize でクライアント（AI エージェント）に渡す、このサーバーの使い方。
 const instructions = "SORUS は、あなたのPCの中で動くローカルファーストの執筆・発信ツールです。" +
-	"記事の作成・推敲は cms_save_draft で行います。下書きはそのまま保存され、保存のたびに版（リビジョン）が記録されるため、人が版の履歴から戻せます。" +
+	"記事の作成・推敲は cms_save_draft で行います。下書きはそのまま保存され、保存のたびに版が記録されます。版に戻すには cms_get_revision で取り出したタイトル・本文を cms_save_draft で保存します（公開中などの記事は変更案になります）。人が戻すときは、編集画面の「版の履歴」で「編集欄に反映」して保存します。" +
 	"仕上がったら cms_submit_for_review で校閲を申請してください。" +
 	"公開中・予約中・校閲待ちの記事のタイトル・本文・抜粋・アイキャッチ画像を cms_save_draft で変えると、記事はすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
 	"SORUS の編集画面で人が差分を確かめて保存するまで、読者の見え方は変わりません。返された confirm_url を利用者に伝えてください。" +
@@ -789,7 +788,7 @@ const instructions = "SORUS は、あなたのPCの中で動くローカルフ�
 // 管理画面が無いため、変更案は PC の sorus の「届いた原稿」・ダッシュボードで確かめてもらう。公開中の記事の案も
 // 受け付ける（checkProposable）。案を受け取れない古い PC の SORUS には出ないため、更新を案内する。
 const publicOnlyInstructions = "SORUS の公開サーバーです。" +
-	"記事の作成・推敲は cms_save_draft で行います。下書きはそのまま保存され、保存のたびに版（リビジョン）が記録されます。" +
+	"記事の作成・推敲は cms_save_draft で行います。下書きはそのまま保存され、保存のたびに版が記録されます。" +
 	"仕上がったら cms_submit_for_review で校閲を申請してください。" +
 	"このサーバーには管理画面がありません。公開中・予約中・校閲待ちの記事のタイトル・本文・抜粋の変更と、既存の翻訳の置き換えは、記事をすぐには変えずに変更案として預かります（needs_confirmation: true）。" +
 	"利用者に、PC の SORUS の「届いた原稿」かダッシュボードで差分を確かめるよう伝えてください（人が確かめて取り込むまで、読者に見えている記事は変わりません）。" +

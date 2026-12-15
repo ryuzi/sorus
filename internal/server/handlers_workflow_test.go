@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -30,7 +31,7 @@ func (c *client) request(method, path string, body io.Reader, headers map[string
 	return c.do(req)
 }
 
-// postWorkflowAPI は fetch と同じく JSON を受け付ける形で、記事 id の校閲の操作 op（submit-review・approve-publish・reject-review）の
+// postWorkflowAPI は fetch と同じく JSON を受け付ける形で、記事 id の校閲の操作 op（approve-publish・reject-review）の
 // フォームを送る。編集画面のフォームと同じく base_version（記事の今の版）を付ける。base_version を送らない要求を試すときは、
 // form に空の base_version を入れる。
 func (c *client) postWorkflowAPI(id, op string, form url.Values) *response {
@@ -40,6 +41,18 @@ func (c *client) postWorkflowAPI(id, op string, form url.Values) *response {
 		form.Set("base_version", strconv.FormatInt(c.env.mustGetArticle(id).Version, 10))
 	}
 	return c.postAPI("/admin/articles/"+id+"/"+op, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
+}
+
+// submitReview は編集欄に表示された保存済みの内容を校閲に出す。overrides で送信する入力値を変更できる。
+func (c *client) submitReview(id string, overrides url.Values) *response {
+	c.t.Helper()
+	a := c.env.mustGetArticle(id)
+	form := url.Values{
+		"action": {"review"}, "title": {a.Title}, "slug": {a.Slug}, "excerpt": {a.Excerpt},
+		"category_id": {strconv.FormatInt(a.CategoryID, 10)}, "content_markdown": {a.ContentMarkdown},
+	}
+	maps.Copy(form, overrides)
+	return c.postForm("/admin/articles/"+id, form)
 }
 
 // postHX は HTMX と同じく HX-Request ヘッダー付きでフォームを POST する。
@@ -89,6 +102,77 @@ func futureLocal(d time.Duration) string {
 	return time.Now().Add(d).In(jst).Format(datetimeLocalLayout)
 }
 
+func TestArticleSaveReviewFromEdit(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	writer := env.loggedIn(studentA)
+	for _, tc := range []struct {
+		name   string
+		status article.Status
+	}{
+		{"original", article.StatusDraft},
+		{"trash", article.StatusDeleted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := &article.Article{AuthorID: studentA.ID, LastEditedBy: studentA.ID, CategoryID: 1, Title: "原文 " + tc.name, ContentMarkdown: "最初の本文", Lang: "ja", Status: tc.status}
+			if err := env.server.articles.Save(original); err != nil {
+				t.Fatal(err)
+			}
+			translation := &article.Article{AuthorID: studentA.ID, LastEditedBy: studentA.ID, CategoryID: 1, Title: "Translation " + tc.name, ContentMarkdown: "Original text", Lang: "en", TranslationGroupID: original.TranslationGroupID, Status: article.StatusDraft}
+			if err := env.server.articles.Save(translation); err != nil {
+				t.Fatal(err)
+			}
+			path := "/admin/articles/" + original.ID
+			page := writer.get(path + "/edit")
+			expectStatus(t, page, http.StatusOK)
+			button := tagWithID(t, page.Body, "publish-button")
+			expectContains(t, button, `name="action" value="review"`)
+			if _, target, ok := strings.Cut(button, `formaction="`); ok {
+				path, _, _ = strings.Cut(target, `"`)
+			}
+			expectRedirect(t, writer.postForm(path, url.Values{
+				"title": {original.Title}, "category_id": {"1"}, "content_markdown": {"直した本文"}, "action": {"review"},
+			}), "/admin/articles?status=review")
+			if got := env.mustGetArticle(original.ID); got.Status != article.StatusReview || got.ContentMarkdown != "直した本文" || got.LockedBy != nil {
+				t.Errorf("article after review submission = %+v", got)
+			}
+			if got := env.mustGetArticle(translation.ID); !got.IsOutdated {
+				t.Error("translation is missing the outdated flag after review submission")
+			}
+		})
+	}
+}
+
+func TestArticleSaveReviewRejectsPublishedAndScheduled(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	ed := env.loggedIn(chief)
+	for _, tc := range []struct {
+		name      string
+		publishAt string
+	}{
+		{"published", ""},
+		{"scheduled", futureLocal(24 * time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := ed.createArticle("公開記事 "+tc.name, "公開本文")
+			path := "/admin/articles/" + id
+			form := url.Values{"title": {"公開記事 " + tc.name}, "category_id": {"1"}, "content_markdown": {"公開本文"}, "action": {"publish"}, "publish_at": {tc.publishAt}}
+			expectRedirect(t, ed.postForm(path, form), path+"/edit")
+			before := env.mustGetArticle(id)
+			form.Set("action", "review")
+			form.Set("content_markdown", "差し替え本文")
+			res := ed.postForm(path, form)
+			if res.StatusCode != http.StatusConflict {
+				t.Errorf("review submission status = %d, want 409", res.StatusCode)
+			}
+			if got := env.mustGetArticle(id); got.Status != before.Status || got.ContentMarkdown != before.ContentMarkdown || got.Version != before.Version {
+				t.Errorf("article changed after review submission: %+v", got)
+			}
+		})
+	}
+}
+
 func TestReviewWorkflowSubmitRejectApprove(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -99,13 +183,16 @@ func TestReviewWorkflowSubmitRejectApprove(t *testing.T) {
 	// 執筆者の編集画面には「校閲を申請」があり、公開ボタンは無い。
 	res := writer.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `formaction="/admin/articles/`+id+`/submit-review"`, "校閲を申請", `name="note"`)
+	expectContains(t, res.Body, "校閲を申請", `name="note"`)
+	expectContains(t, tagWithID(t, res.Body, "article-form"), `action="/admin/articles/`+id+`"`)
+	expectNotContains(t, tagWithID(t, res.Body, "publish-button"), `formaction=`)
+	expectStatus(t, writer.postForm("/admin/articles/"+id+"/submit-review", nil), http.StatusNotFound)
 	if strings.Contains(res.Body, `value="publish"`) {
 		t.Error("writer sees a publish button")
 	}
 
 	// 編集画面から、入力中の内容を保存しつつ校閲を申請する。ロックは校閲者のために解放される。
-	res = writer.postForm("/admin/articles/"+id+"/submit-review", url.Values{
+	res = writer.postForm("/admin/articles/"+id, url.Values{
 		"title": {"校閲される記事（改稿）"}, "category_id": {"1"}, "content_markdown": {"第二稿"},
 		"action": {"review"}, "note": {"数字の確認をお願いします"}, "draft_token": {"workflow-token"},
 	})
@@ -134,7 +221,7 @@ func TestReviewWorkflowSubmitRejectApprove(t *testing.T) {
 	// 執筆者は差し戻し・承認ができず、校閲待ちの記事を再申請することもできない。
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/reject-review", url.Values{"reason": {"x"}}), http.StatusForbidden)
 	expectStatus(t, writer.postForm("/admin/articles/"+id+"/approve-publish", nil), http.StatusForbidden)
-	expectStatus(t, writer.postForm("/admin/articles/"+id+"/submit-review", nil), http.StatusConflict)
+	expectStatus(t, writer.submitReview(id, nil), http.StatusConflict)
 
 	// 編集者の編集画面には承認・差し戻しのパネルが出る。
 	res = ed.get("/admin/articles/" + id + "/edit")
@@ -166,10 +253,9 @@ func TestReviewWorkflowSubmitRejectApprove(t *testing.T) {
 	expectStatus(t, ed.postForm("/admin/articles/"+id+"/approve-publish", nil), http.StatusConflict)
 	expectStatus(t, ed.postForm("/admin/articles/nonexistent/approve-publish", nil), http.StatusNotFound)
 
-	// 編集者は編集画面を離れる。執筆者がフォームなしで（API として）再申請する。
+	// 編集者は編集画面を離れる。執筆者が保存済みの内容を再申請する。
 	expectStatus(t, ed.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
-	res = writer.postWorkflowAPI(id, "submit-review", nil)
-	expectStatus(t, res, http.StatusOK)
+	expectRedirect(t, writer.submitReview(id, nil), "/admin/articles?status=review")
 	if a := env.mustGetArticle(id); a.Status != article.StatusReview || a.ContentMarkdown != "第二稿" {
 		t.Fatalf("after resubmit: %+v", a)
 	}
@@ -224,7 +310,7 @@ func TestWriterEditsDuringReview(t *testing.T) {
 	env := newTestEnv(t)
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("申請中の記事", "初稿")
-	expectRedirect(t, writer.postForm("/admin/articles/"+id+"/submit-review", nil), "/admin/articles?status=review")
+	expectRedirect(t, writer.submitReview(id, nil), "/admin/articles?status=review")
 
 	// 校閲待ちの画面では「保存（校閲待ちのまま）」と「申請を取り下げる」を出す。
 	res := writer.get("/admin/articles/" + id + "/edit")
@@ -255,15 +341,17 @@ func TestWriterCannotChangePublishedArticle(t *testing.T) {
 	expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit?flash=published")
 	expectStatus(t, ed.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
 
-	// 執筆者の画面では保存ボタンが無効になり、案内が出る。
+	// 執筆者の画面は閲覧専用で、案内が出る。押せない保存ボタンは出さない（article-lifecycle-ux.md §3.5）。
 	res := writer.get("/admin/articles/" + id + "/edit")
 	expectContains(t, res.Body, `id="publisher-only-banner"`)
-	if !buttonDisabled(t, res.Body, saveButtonPattern) {
-		t.Error("save button is enabled for writer on a published article")
-	}
+	expectNotContains(t, res.Body, `id="save-button"`, `id="publish-button"`)
 	for _, action := range []string{"draft", "save", "publish", "review", ""} {
 		f := url.Values{"title": {"書き換え"}, "category_id": {"1"}, "content_markdown": {"改ざん"}, "action": {action}}
-		expectStatus(t, writer.postForm("/admin/articles/"+id, f), http.StatusForbidden)
+		want := http.StatusForbidden
+		if action == "review" {
+			want = http.StatusConflict
+		}
+		expectStatus(t, writer.postForm("/admin/articles/"+id, f), want)
 	}
 	if a := env.mustGetArticle(id); a.Status != article.StatusPublished || a.ContentMarkdown != "本文" {
 		t.Fatalf("published article modified by writer: %+v", a)
@@ -279,7 +367,8 @@ func TestEditorUnpublishAndDirectPublish(t *testing.T) {
 	expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit?flash=published")
 	expectContains(t, ed.get("/admin/articles/"+id+"/edit").Body, "下書きに戻す", "更新して公開")
 	form.Set("action", "draft")
-	expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit?flash=saved")
+	loc := expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
+	expectFlash(t, loc, "unpublished")
 	if a := env.mustGetArticle(id); a.Status != article.StatusDraft {
 		t.Fatalf("status after unpublish = %s", a.Status)
 	}
@@ -292,7 +381,7 @@ func TestApproveWithScheduleIsPublishedByScheduler(t *testing.T) {
 	ed := env.loggedIn(chief)
 	reader := env.newClient()
 	id := writer.createArticle("予約される記事", "合同説明会のお知らせ")
-	expectRedirect(t, writer.postForm("/admin/articles/"+id+"/submit-review", nil), "/admin/articles?status=review")
+	expectRedirect(t, writer.submitReview(id, nil), "/admin/articles?status=review")
 
 	when := futureLocal(2 * time.Hour)
 	res := ed.postForm("/admin/articles/"+id+"/approve-publish", url.Values{"publish_at": {when}})
@@ -359,7 +448,7 @@ func TestKeepScheduleWhileEditing(t *testing.T) {
 	env := newTestEnv(t)
 	ed := env.loggedIn(chief)
 	id := ed.createArticle("予約記事", "本文")
-	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/submit-review", nil), "/admin/articles?status=review")
+	expectRedirect(t, ed.submitReview(id, nil), "/admin/articles?status=review")
 	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/approve-publish", url.Values{"publish_at": {futureLocal(24 * time.Hour)}}), "/admin/articles/")
 	scheduled := env.mustGetArticle(id).PublishedAt
 
@@ -456,7 +545,7 @@ func TestWorkflowAsyncResponses(t *testing.T) {
 	writer := env.loggedIn(studentA)
 	ed := env.loggedIn(chief)
 	id := writer.createArticle("非同期", "本文")
-	expectStatus(t, writer.postWorkflowAPI(id, "submit-review", nil), http.StatusOK)
+	expectRedirect(t, writer.submitReview(id, nil), "/admin/articles?status=review")
 
 	res := ed.postWorkflowAPI(id, "reject-review", url.Values{"reason": {""}})
 	expectStatus(t, res, http.StatusUnprocessableEntity)
@@ -488,7 +577,7 @@ func TestApprovePublishAutoReflects(t *testing.T) {
 		if _, err := env.db.Exec(`UPDATE articles SET slug = ? WHERE id = ?`, slug, id); err != nil {
 			t.Fatal(err)
 		}
-		expectStatus(t, writer.postWorkflowAPI(id, "submit-review", nil), http.StatusOK)
+		expectRedirect(t, writer.submitReview(id, nil), "/admin/articles?status=review")
 		return id
 	}
 

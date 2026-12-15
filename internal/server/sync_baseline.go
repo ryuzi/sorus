@@ -153,6 +153,36 @@ func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncAr
 	return nil
 }
 
+// acceptUnpublish は、公開サーバーで記事 a を下書きに戻した応答 res（下書きにした後の更新日時と印）を、次に送るときの照合の基準に
+// する。公開サーバーの記事は取り下げる前の基準から状態だけが変わったものなので、直後に直して公開しても食い違いにならない（ほかの人が
+// その後に変えれば、今までどおり食い違いになる）。取り下げる前に読んだ基準（a）が保存したままのときだけ書き換え、その間に届いた
+// 新しい基準は上書きしない。PC の記事の書き込み（下書き・ゴミ箱）とは別に、公開サーバーの記事の状態として先に記録する。
+func (s *Server) acceptUnpublish(ctx context.Context, a *article.Article, res SyncPublishResponse) error {
+	if res.Article.ID != a.ID || res.Fingerprint == "" || res.Article.UpdatedAt.IsZero() {
+		return errors.New("server: remote unpublish: the response has no baseline")
+	}
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := checkReceipt(ctx, tx, a); err != nil {
+		if errors.Is(err, article.ErrChanged) {
+			return nil
+		}
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE articles SET remote_updated_at=?, remote_fingerprint=? WHERE id=?",
+		res.Article.UpdatedAt.UTC(), res.Fingerprint, a.ID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	a.RemoteUpdatedAt, a.RemoteFingerprint = &res.Article.UpdatedAt, res.Fingerprint
+	return nil
+}
+
 func (s *Server) applyWire(ctx context.Context, a *article.Article, w SyncArticle) error {
 	if w.FeaturedImageURL == nil || w.ParentID == nil || w.SortOrder == nil {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "記事の一部が届いていません。もう一度同期してください")

@@ -79,7 +79,7 @@ func (s *Server) syncFetchProposal(c echo.Context, req *SyncRequest) error {
 		return err
 	}
 	if p == nil {
-		return echo.NewHTTPError(http.StatusNotFound, localizedMessage(c, "sync_article_not_found"))
+		return syncArticleNotFound()
 	}
 	if p.PendingProposal == nil {
 		return syncNoProposal(c)
@@ -150,7 +150,7 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 	defer release()
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) || (err == nil && a.Status == article.StatusDeleted) {
-		return echo.NewHTTPError(http.StatusNotFound, localizedMessage(c, "sync_article_not_found"))
+		return syncArticleNotFound()
 	} else if err != nil {
 		return err
 	}
@@ -198,7 +198,7 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 			return err
 		}
 		if written == nil {
-			return echo.NewHTTPError(http.StatusNotFound, localizedMessage(c, "sync_article_not_found"))
+			return syncArticleNotFound()
 		}
 	}
 	return c.JSON(http.StatusOK, SyncResolveProposalResponse{Action: SyncActionResolveProposal, ProposalAction: action, Article: *written})

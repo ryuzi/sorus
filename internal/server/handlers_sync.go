@@ -107,7 +107,7 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionReleaseCheckout: auth.CanFetchPending,
 	SyncActionResolveProposal: auth.CanFetchPending,
 	SyncActionFetchProposal:   auth.CanFetchPending,
-	// 記事1件の取り込み・公開済み一覧・改訂案の提出は、提出できる立場（writer, editor, admin）ならできる。
+	// 記事1件の取り込み・公開済み一覧・変更案の提出は、提出できる立場（writer, editor, admin）ならできる。
 	// （予約中の記事の pull_article は編集者以上だけ。公開済み・予約中記事への writer の変更案は Proposal として保存する。）
 	SyncActionPullArticle:    auth.CanSubmitDraft,
 	SyncActionFetchPublished: auth.CanSubmitDraft,
@@ -431,6 +431,12 @@ func (s *Server) verifySyncToken(c echo.Context, pubKey ed25519.PublicKey) (*aut
 		return nil, err
 	}
 	return claims, nil
+}
+
+// syncArticleNotFound は、要求の記事が公開サーバーに無い（またはゴミ箱にある）ときの 404。応答の code（SyncArticleNotFoundCode）で、
+// 同期 API のパスの違いなどの 404 と区別できるようにする。
+func syncArticleNotFound() *echo.HTTPError {
+	return echo.NewHTTPError(http.StatusNotFound, map[string]any{"message": "記事が見つかりません", "code": SyncArticleNotFoundCode})
 }
 
 // syncUnauthorized は 401 を返す。challenge が空でなければ WWW-Authenticate に error 属性として載せる。
@@ -1105,7 +1111,7 @@ func (s *Server) syncFetchPublished(c echo.Context, req *SyncRequest) error {
 	})
 }
 
-// syncStageProposal は公開中・予約中（または校閲待ち）の記事に対する改訂案を mcp.Proposal として保存する。
+// syncStageProposal は公開中・予約中（または校閲待ち）の記事に対する変更案を mcp.Proposal として保存する。
 // 公開サーバーの本番記事は書き換えず、編集者が「変更案」一覧で差分を確認して採用・公開できるようにする。
 //
 // 案にできるのは、差分の画面に出るタイトル・抜粋・本文・アイキャッチ画像だけ（スラッグ・カテゴリ・種類・言語・翻訳グループ・
@@ -1136,7 +1142,7 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) || (err == nil && a.Status == article.StatusDeleted) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return syncArticleNotFound()
 	} else if err != nil {
 		return err
 	}
@@ -1257,7 +1263,7 @@ func (s *Server) syncPullArticle(c echo.Context, claims *auth.Claims, req *SyncR
 	var p SyncPendingArticle
 	err = s.db.GetContext(ctx, &p, syncPendingSelect+`WHERE a.id = ?`, id)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && p.Status == article.StatusDeleted) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return syncArticleNotFound()
 	} else if err != nil {
 		return fmt.Errorf("server: sync pull article: %w", err)
 	}
@@ -1410,7 +1416,7 @@ func (s *Server) syncScheduleArticle(c echo.Context, claims *auth.Claims, req *S
 
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return syncArticleNotFound()
 	} else if err != nil {
 		return err
 	}
@@ -1483,7 +1489,7 @@ func (s *Server) syncUnscheduleArticle(c echo.Context, claims *auth.Claims, req 
 
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return syncArticleNotFound()
 	} else if err != nil {
 		return err
 	}
@@ -1505,7 +1511,7 @@ func (s *Server) syncUnscheduleArticle(c echo.Context, claims *auth.Claims, req 
 	}
 	a, err = s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return syncArticleNotFound()
 	} else if err != nil {
 		return err
 	}
@@ -1546,7 +1552,7 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) || (err == nil && a.Status == article.StatusDeleted) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return syncArticleNotFound()
 	} else if err != nil {
 		return err
 	}
@@ -1566,11 +1572,11 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 	if n, err := res.RowsAffected(); err != nil {
 		return fmt.Errorf("server: sync unpublish: %w", err)
 	} else if n == 0 {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return syncArticleNotFound()
 	}
 	a, err = s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return syncArticleNotFound()
 	} else if err != nil {
 		return err
 	}
@@ -1581,7 +1587,12 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, SyncPublishResponse{Action: SyncActionUnpublishArticle, Article: ref})
+	// 下書きに戻した後の印を返し、PC が次に送るときの照合の基準にできるようにする（ロックを持ったまま読む）。
+	stored, err := storedSyncArticle(ctx, s.db, id)
+	if err != nil {
+		return fmt.Errorf("server: sync unpublish: %w", err)
+	}
+	return c.JSON(http.StatusOK, SyncPublishResponse{Action: SyncActionUnpublishArticle, Article: ref, Fingerprint: stored.fingerprint()})
 }
 
 // syncSettings は基本設定のうち指定された項目を検査して保存し、サーバーのメモリ上の設定にも反映する。
@@ -1992,7 +2003,7 @@ func (s *Server) lockForSync(ctx context.Context, id, userID string) (func(), er
 	info, err := s.locker.Acquire(ctx, id, userID)
 	switch {
 	case errors.Is(err, lock.ErrArticleNotFound):
-		return nil, echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return nil, syncArticleNotFound()
 	case errors.Is(err, lock.ErrAlreadyLocked):
 		return nil, echo.NewHTTPError(http.StatusConflict, info.UserName+"さんが編集中のため変更できません")
 	case err != nil:
@@ -2170,7 +2181,7 @@ func (s *Server) syncCheckout(c echo.Context, claims *auth.Claims, req *SyncRequ
 	defer release()
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return syncArticleNotFound()
 	} else if err != nil {
 		return err
 	}
@@ -2201,7 +2212,7 @@ func (s *Server) syncReleaseCheckout(c echo.Context, claims *auth.Claims, req *S
 	ctx := c.Request().Context()
 	a, err := s.articles.GetByID(id)
 	if errors.Is(err, article.ErrNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return syncArticleNotFound()
 	} else if err != nil {
 		return err
 	}
@@ -2209,7 +2220,7 @@ func (s *Server) syncReleaseCheckout(c echo.Context, claims *auth.Claims, req *S
 		return err
 	}
 	if err := s.articles.ClearCheckout(ctx, id); errors.Is(err, article.ErrNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "記事が見つかりません")
+		return syncArticleNotFound()
 	} else if err != nil {
 		return fmt.Errorf("server: sync release checkout: %w", err)
 	}

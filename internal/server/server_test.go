@@ -452,7 +452,7 @@ func (c *client) postForm(path string, form url.Values) *response {
 
 // articleVersionPath は base_version を必須とする、記事を書き込む管理画面のフォームの送信先（クエリを除いたパスから記事 ID を
 // 取り出す）。/admin/articles/new のように記事が無い ID には版を付けない。
-var articleVersionPath = regexp.MustCompile(`^/admin/articles/([^/]+)(?:/(?:submit-review|approve-publish|reject-review))?$`)
+var articleVersionPath = regexp.MustCompile(`^/admin/articles/([^/]+)(?:/(?:approve-publish|reject-review))?$`)
 
 // postRaw は form をそのまま送る（CSRF トークンを付けない）。
 func (c *client) postRaw(path string, form url.Values) *response {
@@ -868,7 +868,7 @@ func TestAdminCanReviewArticles(t *testing.T) {
 	writer := env.loggedIn(studentA)
 	id := writer.createArticle("校閲待ちの記事", "本文")
 	att := writer.mustAttach(id, "資料.pdf", pdfData)
-	expectRedirect(t, writer.postForm("/admin/articles/"+id+"/submit-review", url.Values{
+	expectRedirect(t, writer.postForm("/admin/articles/"+id, url.Values{
 		"title": {"校閲待ちの記事"}, "category_id": {"1"}, "content_markdown": {"本文"}, "action": {"review"},
 	}), "/admin/articles?status=review")
 
@@ -878,7 +878,7 @@ func TestAdminCanReviewArticles(t *testing.T) {
 	expectContains(t, res.Body, "校閲待ちの記事", `href="/admin/articles/new"`, `href="/admin/articles/`+id+`/edit"`)
 	expectStatus(t, adm.getHX("/admin/articles/"+id+"/comments"), http.StatusOK)
 	expectStatus(t, adm.getHX("/admin/articles/"+id+"/revisions"), http.StatusOK)
-	expectStatus(t, adm.getHX("/admin/articles/"+id+"/revisions/1/diff"), http.StatusOK)
+	expectStatus(t, adm.postHX("/admin/articles/"+id+"/revisions/1/diff", url.Values{"title": {"校閲待ちの記事"}, "content_markdown": {"本文"}}), http.StatusOK)
 	expectStatus(t, adm.get("/admin/attachments/"+att.ID+"/download"), http.StatusOK)
 
 	expectRedirect(t, adm.postForm("/admin/articles/"+id+"/reject-review", url.Values{"reason": {"出典を追記してください"}}),
@@ -886,7 +886,7 @@ func TestAdminCanReviewArticles(t *testing.T) {
 	if a := env.mustGetArticle(id); a.Status != article.StatusDraft {
 		t.Fatalf("status after admin reject = %s, want draft", a.Status)
 	}
-	expectStatus(t, writer.postWorkflowAPI(id, "submit-review", nil), http.StatusOK)
+	expectRedirect(t, writer.submitReview(id, nil), "/admin/articles?status=review")
 	expectRedirect(t, adm.postForm("/admin/articles/"+id+"/approve-publish", nil), "/admin/articles")
 	if a := env.mustGetArticle(id); a.Status != article.StatusPublished {
 		t.Fatalf("status after admin approve = %s, want published", a.Status)

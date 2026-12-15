@@ -11,6 +11,8 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/database"
+	"sorus/internal/lock"
 	"sorus/internal/scheduler"
 )
 
@@ -24,7 +26,7 @@ func (s *Server) lifecycleTools() []*tool {
 				Name:  "cms_unpublish_article",
 				Title: "記事を下書きに戻す",
 				Description: "公開中（published）・予約中（scheduled）・校閲待ち（review）の記事・固定ページを下書き（draft）に戻します。" +
-					"公開中の記事は公開を取り下げ（初回の公開日時は残ります）、予約中の記事は予約を取り消します。公開先（静的サイト・公開サーバー）も管理画面と同じく更新します。" +
+					"公開中の記事は公開を取り下げ（初回の公開日時は残ります）、予約中の記事は予約を取り消します。公開サーバーでは先に取り下げ、失敗したら記事を変えずにエラーを返します。静的サイトは下書きに戻した後、管理画面と同じ設定で反映します。" +
 					"公開中・予約中の記事は編集者・管理者だけ、校閲待ちの記事は編集者・管理者と記事の作成者が戻せます。" +
 					"PC の SORUS で編集中・他の人が管理画面で編集中の記事は戻せません。note は内部コメントとして残ります。" + readerActionNote,
 				InputSchema: objectSchema(map[string]any{
@@ -110,8 +112,6 @@ type articleStateResult struct {
 	Article        articleRow     `json:"article"`
 	PreviousStatus article.Status `json:"previous_status"`
 	Message        string         `json:"message"`
-	// Warning は記事の変更は済んだが、後続の処理（公開サーバーからの取り下げなど）に失敗したときの案内。
-	Warning string `json:"warning,omitempty"`
 }
 
 // readStateArgs は article_id と note を検査して返す。
@@ -152,6 +152,45 @@ func (s *Server) lockedArticle(ctx context.Context, user *auth.User, id string, 
 	return a, release, nil
 }
 
+// commitUnpublish は公開先の応答を待つ間にロック・記事の版・チェックアウトが変わっていないか確かめてから、下書きに戻す。
+func (s *Server) commitUnpublish(ctx context.Context, user *auth.User, read *article.Article) error {
+	conn, err := s.db.Connx(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	tx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.locker.RequireHeldIn(ctx, conn, read.ID, user.ID); err != nil {
+		if errors.Is(err, lock.ErrNotLockHolder) || errors.Is(err, lock.ErrArticleNotFound) {
+			return toolErrKey("mcp_err_106")
+		}
+		return err
+	}
+	cur, err := article.GetByIDIn(ctx, conn, read.ID)
+	if err != nil {
+		return err
+	}
+	if cur.Version != read.Version || cur.Status != read.Status {
+		return toolErrKey("mcp_err_106")
+	}
+	now := s.now().UTC()
+	if err := checkNotCheckedOut(cur, now); err != nil {
+		return err
+	}
+	// 初回の公開日時は残し、未来の公開日時（予約）だけを消す。
+	if _, err := conn.ExecContext(ctx, `UPDATE articles SET status = ?,
+			published_at = CASE WHEN published_at IS NOT NULL AND julianday(published_at) > julianday(?) THEN NULL ELSE published_at END,
+			scheduled_at = NULL, updated_at = ?, version = version + 1
+		WHERE id = ?`, article.StatusDraft, now, now, read.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
 	id, note, err := readStateArgs(raw)
 	if err != nil {
@@ -163,21 +202,15 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 	}
 	defer release(false)
 
-	now := s.now().UTC()
-	prev := article.ViewStatus(a, now)
-	// 同期 API の下書きに戻す操作（syncUnpublishArticle）と同じく、過去の公開日時は初回公開日時として残し、
-	// 未来の公開日時（予約）は消す。ロックの獲得後に読んだ状態のままのときだけ変える。
-	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?,
-			published_at = CASE WHEN published_at IS NOT NULL AND julianday(published_at) > julianday(?) THEN NULL ELSE published_at END,
-			scheduled_at = NULL, updated_at = ?, version = version + 1
-		WHERE id = ? AND status = ?`, article.StatusDraft, now, now, id, a.Status)
+	prev := article.ViewStatus(a, s.now())
+	commit := func() error { return s.commitUnpublish(ctx, user, a) }
+	if (prev == article.StatusPublished || prev == article.StatusScheduled) && s.cfg.TakeDownArticle != nil {
+		err = s.cfg.TakeDownArticle(ctx, user, id, commit)
+	} else {
+		err = commit()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("unpublish article: %w", err)
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return nil, fmt.Errorf("unpublish article: %w", err)
-	} else if n == 0 {
-		return nil, toolErrKey("mcp_err_106")
 	}
 	if updated, err := s.articles.GetByID(id); err == nil {
 		s.snapshot(ctx, updated, user, "下書きに戻す")
@@ -189,7 +222,7 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 		s.logger.Printf("mcp: comment: article %s: %v", id, err)
 	}
 	s.changed(ctx, id)
-	if err := scheduler.Track(ctx, s.db, now, id); err != nil {
+	if err := scheduler.Track(ctx, s.db, s.now().UTC(), id); err != nil {
 		s.logger.Printf("mcp: track scheduled article %s: %v", id, err)
 	}
 
@@ -201,17 +234,6 @@ func (s *Server) toolUnpublishArticle(ctx context.Context, user *auth.User, raw 
 		out.Message = tr(ctx, "mcp_msg_unscheduled_to_draft")
 	default:
 		out.Message = tr(ctx, "mcp_msg_review_withdrawn_to_draft")
-	}
-	// 読者に見えていた（見える予定だった）記事は、管理画面と同じく公開先からも取り下げる。
-	if (prev == article.StatusPublished || prev == article.StatusScheduled) && s.cfg.OnArticleUnpublished != nil {
-		if err := s.cfg.OnArticleUnpublished(ctx, user, id); err != nil {
-			var te *toolError
-			if !errors.As(err, &te) {
-				s.logger.Printf("mcp: unpublish article %s from destinations: %v", id, err)
-				err = toolErrKey("mcp_err_107")
-			}
-			out.Warning = err.Error()
-		}
 	}
 	if out.Article, err = s.articleRowByID(ctx, user, id); err != nil {
 		return nil, err

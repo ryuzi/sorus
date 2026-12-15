@@ -79,6 +79,19 @@ func openProposal(t *testing.T, c *client, id string) (body, proposalID, base st
 	return res.Body, m[1], m[2]
 }
 
+// proposalDiff は、変更案のダイアログを開いたときと同じく、編集欄の値 editor と案の ID を送って差分のパーシャルを受け取る。
+func proposalDiff(t *testing.T, c *client, id, proposalID string, editor url.Values) *response {
+	t.Helper()
+	form := cloneValues(editor)
+	form.Set("proposal_id", proposalID)
+	return c.postHX("/admin/articles/"+id+"/proposal/diff", form)
+}
+
+// savedEditor は、保存してある記事 a をそのまま開いた編集欄の値（差分の API に送る値）。
+func savedEditor(a *article.Article) url.Values {
+	return url.Values{"title": {a.Title}, "excerpt": {a.Excerpt}, "content_markdown": {a.ContentMarkdown}}
+}
+
 // proposalForm は編集欄に変更案を反映した後の保存のフォーム。
 func proposalForm(a *article.Article, title, body, proposalID, base, action string) url.Values {
 	return url.Values{
@@ -139,11 +152,25 @@ func TestProposalIsConfirmedInEditorBeforeReplacingContent(t *testing.T) {
 		t.Fatal("normal save removed the proposal")
 	}
 
-	// 編集画面: 案の作成者・今の内容を保存した人・差分を見せる。
+	// 編集画面: 案の作成者・今の内容を保存した人を見せる。差分はページを作るときには作らない。
 	body, pid, base := openProposal(t, suzuki, id)
 	expectContains(t, body, `id="article-proposal"`, "AIアプリからの変更案が届いています（記事はまだ変わっていません）",
-		"山田さんがAIアプリから作成", `id="proposal-saved-by">鈴木さんが保存`,
-		`<del class="diff-del">春の調査結果</del><ins class="diff-add">秋に見直した案</ins>`, `name="proposal_id" id="proposal-id" value=""`)
+		"山田さんがAIアプリから作成", `id="proposal-saved-by">鈴木さんが保存`, `<div id="proposal-diff" aria-live="polite">`,
+		`name="proposal_id" id="proposal-id" value=""`)
+	expectNotContains(t, body, "秋に見直した案")
+	// 差分はダイアログを開くたびに、開いた時点の編集欄と比べて作る（article-lifecycle-ux.md §3.3）。案の値は隠しの欄で返す。
+	a = env.mustGetArticle(id)
+	diff := proposalDiff(t, suzuki, id, pid, savedEditor(a))
+	expectStatus(t, diff, http.StatusOK)
+	expectContains(t, diff.Body, `<del class="diff-del">春の調査結果</del><ins class="diff-add">秋に見直した案</ins>`,
+		"赤の取り消し線</del> は編集欄から消える部分", `<textarea hidden data-candidate-field="content_markdown">`+"\n一行目\n秋に見直した案</textarea>")
+	expectNotContains(t, diff.Body, `data-candidate-field="title"`)
+	// 入力の途中なら、その入力も消える部分として出る。編集欄が案と同じなら「編集欄と同じです」。
+	editing := savedEditor(a)
+	editing.Set("content_markdown", "一行目\n編集中の行")
+	expectContains(t, proposalDiff(t, suzuki, id, pid, editing).Body, `<del class="diff-del">編集中の行</del><ins class="diff-add">秋に見直した案</ins>`)
+	editing.Set("content_markdown", "一行目\n秋に見直した案")
+	expectContains(t, proposalDiff(t, suzuki, id, pid, editing).Body, "編集欄と同じです")
 
 	// 案を編集欄に反映して保存すると記事に入り、案は消える。版のメモにも残る。
 	a = env.mustGetArticle(id)
@@ -190,8 +217,12 @@ func TestProposalConfirmationIsNotReusedAfterChanges(t *testing.T) {
 	if p := loadProposal(t, env.db, id); p == nil || p.ID != pid {
 		t.Errorf("proposal after stale confirmation = %+v", p)
 	}
-	// 出し直した画面では、今の記事との差分をもう一度確かめられる。
-	expectContains(t, res.Body, `<del class="diff-del">同じ秒に入った変更</del><ins class="diff-add">案1の本文</ins>`)
+	// 出し直した画面は今の記事の印で案を確かめ直せ、差分も今の記事（を開いた編集欄）と比べて出せる。
+	if m := proposalAttrPattern.FindStringSubmatch(res.Body); m == nil || m[1] != pid || m[2] != articleFingerprint(env.mustGetArticle(id)) {
+		t.Errorf("conflict page proposal attributes = %v, want the latest fingerprint", m)
+	}
+	expectContains(t, proposalDiff(t, suzuki, id, pid, savedEditor(env.mustGetArticle(id))).Body,
+		`<del class="diff-del">同じ秒に入った変更</del><ins class="diff-add">案1の本文</ins>`)
 
 	// 2. 差分を確かめた後に、新しい案が届いた場合（自分の AI アプリなら編集中でも案を送れる）。
 	_, pid, base = openProposal(t, suzuki, id)
@@ -211,8 +242,8 @@ func TestProposalConfirmationIsNotReusedAfterChanges(t *testing.T) {
 		t.Errorf("newer proposal was not kept: %+v", p)
 	}
 
-	// 3. 校閲申請（申請ボタンは submit-review へ送る）でも同じく確かめ直す。
-	res = suzuki.postForm("/admin/articles/"+id+"/submit-review", proposalForm(cur, cur.Title, "案1の本文", pid, base, "review"))
+	// 3. 校閲申請（action=review）でも同じく確かめ直す。
+	res = suzuki.postForm("/admin/articles/"+id, proposalForm(cur, cur.Title, "案1の本文", pid, base, "review"))
 	expectStatus(t, res, http.StatusConflict)
 	if got := env.mustGetArticle(id); got.Status != article.StatusDraft {
 		t.Errorf("status after stale review submit = %s", got.Status)
@@ -220,7 +251,7 @@ func TestProposalConfirmationIsNotReusedAfterChanges(t *testing.T) {
 	// 今の案を確かめ直して申請すると、案の内容で申請され、案は消える。
 	_, pid, base = openProposal(t, suzuki, id)
 	cur = env.mustGetArticle(id)
-	res = suzuki.postForm("/admin/articles/"+id+"/submit-review", proposalForm(cur, cur.Title, "案2の本文", pid, base, "review"))
+	res = suzuki.postForm("/admin/articles/"+id, proposalForm(cur, cur.Title, "案2の本文", pid, base, "review"))
 	expectRedirect(t, res, "/admin/articles?status=review")
 	if got := env.mustGetArticle(id); got.Status != article.StatusReview || got.ContentMarkdown != "案2の本文" {
 		t.Errorf("confirmed review submit = %+v", got)
@@ -349,8 +380,11 @@ func TestPublishedTranslationProposalNeedsPublisher(t *testing.T) {
 	// 版を残さずに作られた記事は、保存した人を推測せず「不明」と出す。
 	body, pid, base, source := openTranslationProposal(t, desk, enID)
 	expectContains(t, body, "AIアプリからの再翻訳案", `id="proposal-saved-by">保存した人: 不明`, "佐藤デスクさんがAIアプリから作成", "原文「原文」",
-		`<ins class="diff-add">Translated:</ins>`, `<ins class="diff-add">原文の本文</ins>`, `data-source-status="current"`)
+		`data-source-status="current"`)
 	a := env.mustGetArticle(enID)
+	expectContains(t, proposalDiff(t, desk, enID, pid, savedEditor(a)).Body, `<ins class="diff-add">Translated:</ins>`, `<ins class="diff-add">原文の本文</ins>`)
+	// 執筆者は差分も見られない（編集画面で案を確かめられる人だけ。editData.CanReviewProposal）。
+	expectStatus(t, proposalDiff(t, env.loggedIn(studentA), enID, pid, savedEditor(a)), http.StatusForbidden)
 	form := proposalForm(a, "Translated: 原文", "Translated: 原文の本文", pid, base, "publish")
 	form.Set("proposal_source", source)
 	expectRedirect(t, desk.postForm("/admin/articles/"+enID, form), "/admin/articles/"+enID+"/edit")
@@ -666,7 +700,7 @@ func TestTranslationProposalSubmitReviewKeepsOutdated(t *testing.T) {
 	en := env.mustGetArticle(enID)
 	form := proposalForm(en, "Translated: 原文", "Translated: 最初の原文", pid, base, "review")
 	form.Set("proposal_source", source)
-	expectRedirect(t, suzuki.postForm("/admin/articles/"+enID+"/submit-review", form), "/admin/articles?status=review")
+	expectRedirect(t, suzuki.postForm("/admin/articles/"+enID, form), "/admin/articles?status=review")
 	if got := env.mustGetArticle(enID); got.Status != article.StatusReview || got.ContentMarkdown != "Translated: 最初の原文" || !got.IsOutdated {
 		t.Errorf("review submit of an unverified translation proposal = %+v", got)
 	}
@@ -689,7 +723,7 @@ func TestTranslationProposalFromCurrentSourceSubmitReviewClearsOutdated(t *testi
 	en := env.mustGetArticle(enID)
 	form := proposalForm(en, "Translated: 原文", "Translated: 最初の原文", pid, base, "review")
 	form.Set("proposal_source", source)
-	expectRedirect(t, suzuki.postForm("/admin/articles/"+enID+"/submit-review", form), "/admin/articles?status=review")
+	expectRedirect(t, suzuki.postForm("/admin/articles/"+enID, form), "/admin/articles?status=review")
 	if got := env.mustGetArticle(enID); got.Status != article.StatusReview || got.ContentMarkdown != "Translated: 最初の原文" || got.IsOutdated {
 		t.Errorf("review submit of a translation proposal from the current source = %+v", got)
 	}

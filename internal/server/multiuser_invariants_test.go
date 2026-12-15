@@ -150,7 +150,7 @@ func TestEditorHeartbeatForbiddenTurnsReadOnly(t *testing.T) {
 	}
 }
 
-// 送信前の自動保存（editor.js の quietSave）が保存の競合（409）を受けたときは、応答の版を写さず、書きかけ下書きを消さず、
+// 送信前の自動保存（editor.js の quietSave）が保存の競合（409）を受けたときは、応答の版を写さず、保存していない入力を消さず、
 // 続けて公開・提出しない。409 の画面は送った入力を保存済みの最新版の版（base_version）で出し直したもので、写すと次の保存が
 // 見ていない最新版を上書きしてしまう。通知の文はサーバーの data-flash から読む。
 func TestQuietSaveConflictKeepsBaseVersionAndDraft(t *testing.T) {
@@ -195,10 +195,10 @@ func TestQuietSaveConflictKeepsBaseVersionAndDraft(t *testing.T) {
 	if !strings.Contains(js, "querySelector('[data-flash]')") {
 		t.Error("quietSaveError should read the server's data-flash message")
 	}
-	// 「公開する」の前の自動保存は、保存できなかったら送らない。
-	publish := jsBetween(t, js, "quietSave().then(function (saved) {", "requestSubmit")
-	if !strings.HasPrefix(strings.TrimSpace(publish), "if (!saved) return;") {
-		t.Errorf("publish after quietSave should stop when it fails:\n%s", publish)
+	// 「公開する」「校閲を申請」はフォームの送信そのものが保存する。前もって裏で保存（2回目の同じ保存）はしない。2回にすると、
+	// 反映した版のメモ（revision_from）が同じ内容の2回目の版として残らない（article-lifecycle-ux.md §3.2）。
+	if strings.Contains(js, "submitter.id === 'publish-button'") || strings.Count(js, "quietSave(") != 3 {
+		t.Errorf("only the checkout takeover and sorusEnsureSaved may call quietSave; the publish button must submit once")
 	}
 }
 
@@ -319,10 +319,9 @@ func TestArticleSaveRequiresBaseVersion(t *testing.T) {
 	// 校閲申請も版を送らなければ 409 で、下書きのまま。
 	writer := env.loggedIn(studentA)
 	draft := writer.createArticle("申請する記事", "本文")
-	expectStatus(t, writer.postForm("/admin/articles/"+draft+"/submit-review", url.Values{"base_version": {""}}), http.StatusConflict)
-	expectStatus(t, writer.postWorkflowAPI(draft, "submit-review", url.Values{"base_version": {""}}), http.StatusConflict)
+	expectStatus(t, writer.submitReview(draft, url.Values{"base_version": {""}}), http.StatusConflict)
 	if got := env.mustGetArticle(draft); got.Status != article.StatusDraft {
-		t.Fatalf("submit-review without base_version: status = %q, want draft", got.Status)
+		t.Fatalf("review submission without base_version: status = %q, want draft", got.Status)
 	}
 }
 
@@ -402,7 +401,7 @@ func TestWorkflowReviewDecisionChecksVersionAndCheckout(t *testing.T) {
 	submit := func(title string) string {
 		t.Helper()
 		id := writer.createArticle(title, title+"の本文")
-		expectRedirect(t, writer.postForm("/admin/articles/"+id+"/submit-review", nil), "/admin/articles?status=review")
+		expectRedirect(t, writer.submitReview(id, nil), "/admin/articles?status=review")
 		return id
 	}
 

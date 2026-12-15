@@ -1,6 +1,7 @@
 // 記事編集画面のスクリプト: リアルタイムプレビュー（数式は KaTeX、図は Mermaid で描画）、AI 執筆アシスタント（推敲・タイトル提案・
 // リード文生成）、排他ロックのハートビートと離脱時の解放、画像・動画のアップロードと YouTube の埋め込み、
-// 校閲・申し送りメモのスレッド、添付資料のアップロード、リビジョン履歴の差分表示と復元。
+// 校閲・申し送りメモのスレッド、添付資料のアップロード、版の履歴の差分表示と、候補（版・変更案・このブラウザに残った入力・AI）の
+// 編集欄への反映（window.sorusEditor.applyFields）。
 (function () {
   'use strict';
   var T = window.sorusT || function (key) { return key; };
@@ -10,7 +11,7 @@
 
   var articleId = form.dataset.articleId;
   var readOnly = form.dataset.readOnly === 'true';
-  // revision は、この PC に保存できない公開中の記事を、書き手が改訂案として公開サーバーへ提出する画面か（data-revision）。
+  // revision は、この PC に保存できない公開中の記事を、書き手が変更案として公開サーバーへ提出する画面か（data-revision）。
   // 入力欄は直せるが、この記事のフォームは送らない（保存は断られる）。提出は remote_sync.js が入力をそのまま送る。
   var revision = form.dataset.revision === 'true';
   var heartbeatMs = (parseInt(form.dataset.heartbeatSeconds, 10) || 30) * 1000;
@@ -34,7 +35,7 @@
   });
 
   if (revision) {
-    // 改訂案の画面では、記事のフォームを送らない（Enter キーでの送信も含む）。
+    // 変更案の画面では、記事のフォームを送らない（Enter キーでの送信も含む）。
     form.addEventListener('submit', function (e) { e.preventDefault(); }, true);
   }
 
@@ -257,12 +258,220 @@
     textarea.setSelectionRange(start + selStart, start + selEnd);
   }
 
-  // 本文への書き込みはすべてこれを通す（browser-ai-editing.md §3.5）。AI の反映・事実確認の採用・リード文の挿入・全文翻訳・
-  // 原文からの挿入も、装飾ボタンと同じく Ctrl+Z で戻せる。select が真なら入れた範囲を選び、偽ならその末尾にカーソルを置く。
+  // --- 編集画面の知らせ ----------------------------------------------------------
+  // 候補を編集欄に入れたあと・AI 翻訳の結果などを、フォームの上の知らせ（#translation-notification-banner）に出す。
+  var noticeBanner = document.getElementById('translation-notification-banner');
+  function notify(msg, isError) {
+    if (!noticeBanner) return;
+    var text = document.getElementById('translation-notification-text');
+    if (text) text.textContent = msg;
+    noticeBanner.className = 'notice ' + (isError ? 'notice-error' : 'notice-success') + ' mb-4 p-4';
+  }
+
+  // --- 候補を編集欄へ（article-lifecycle-ux.md §5.3） ------------------------------------
+  // 版の履歴・変更案・このブラウザに残った入力・AI の結果は、どれも編集欄に入れるだけで、記事はいつもの保存のボタンで変わる。
+  // applyFields は欄の name と値（values）を編集欄に入れる。本文は replaceRange（Ctrl+Z で戻せる）、アイキャッチは
+  // media_picker.js の部品（cms:set-featured-image）、ほかは値を入れて input・change を起こす（プレビュー・URL の見本・
+  // このブラウザへの退避が追いつく）。開いているダイアログは先に閉じてから呼ぶ（閉じる前は本文にフォーカスできない）。
+  // origin.kind は 'revision'（origin.num が版の番号）・'proposal'（origin.id・base・source が変更案の印）・'local'・'ai'。
+  // 保存のときに送る反映の印は、ここだけで決める: 変更案なら変更案の印、版なら revision_from だけを入れ、ほかは空にする
+  // （最後に入れた候補の印だけが残る）。origin.label があれば、共通の知らせ（candidate_applied）に origin.note を添えて出す。
+  //
+  // 印は「その候補が編集欄に残っている」ことを表す。Ctrl+Z などで、反映で変わった欄がすべて反映する前の値に戻ったら、その候補は
+  // 取り消されたものとして印を外し、知らせも閉じる（その前に反映した候補が残っていれば、その印と知らせに戻す）。取り消したあとに
+  // 書き足しても、候補は取り消したまま。やり直し（Ctrl+Shift+Z）で反映したあとの値にそろったら、また残っているものとする。
+  // 一部の欄だけを戻したときは、残った部分がその候補をもとにしているため印を残す。
+  // 入れても値の変わらなかった欄が、前に反映して残っている候補の入れた値のままなら、その欄はその候補の反映の前・後を引き継ぐ。
+  // 同じ候補（または同じ値の候補）を続けて反映しても、編集欄は1回分しか変わらないため、1回の Ctrl+Z で両方とも取り消される。
+  // appliedCandidates は反映した順の
+  // { before・after: 反映で変わった欄の反映する前・後の値, undone: 取り消したか, marks: 送る印, message: 知らせ }。
+  var markIds = ['proposal-id', 'proposal-base', 'proposal-source', 'revision-from'];
+  var appliedCandidates = [];
+  var shownCandidate = null;
+  var applyingCandidate = false;
+  function applyFields(values, origin) {
+    var before = {};
+    var after = {};
+    var unchanged = [];
+    // 反映する前に、いまの編集欄で取り消し・やり直しを決め直す（値の変わらない欄を、残っている候補から引き継ぐため）。
+    appliedCandidates.forEach(trackUndo);
+    applyingCandidate = true;
+    try {
+      Object.keys(values).forEach(function (name) {
+        var value = values[name];
+        if (typeof value !== 'string') return;
+        var field = form.elements.namedItem(name);
+        // 同じ name の欄が複数ある（RadioNodeList）ときは入れない（記事の欄はどれも1つ）。
+        if (!field || !field.dispatchEvent || typeof field.value !== 'string') return;
+        if (field.value === value) {
+          unchanged.push(name);
+          return;
+        }
+        before[name] = field.value;
+        if (name === 'featured_image_url') {
+          document.dispatchEvent(new CustomEvent('cms:set-featured-image', { detail: { url: value } }));
+          return;
+        }
+        if (field === textarea) {
+          replaceRange(0, textarea.value.length, value, 0, 0);
+          return;
+        }
+        field.value = value;
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      // 反映したあとの値は、欄が実際に持った値で覚える（本文の改行の正規化などをそろえる）。変わらなかった欄は外す。
+      Object.keys(before).forEach(function (name) {
+        var value = form.elements.namedItem(name).value;
+        if (value === before[name]) {
+          delete before[name];
+          unchanged.push(name);
+        } else {
+          after[name] = value;
+        }
+      });
+      // 値の変わらなかった欄は、その値を入れて残っているいちばん新しい候補の、反映の前・後を引き継ぐ。
+      unchanged.forEach(function (name) {
+        var value = form.elements.namedItem(name).value;
+        var source = latestRemaining(function (entry) { return entry.after[name] === value; });
+        if (!source) return;
+        before[name] = source.before[name];
+        after[name] = source.after[name];
+      });
+    } finally {
+      applyingCandidate = false;
+    }
+    var marks = { 'proposal-id': '', 'proposal-base': '', 'proposal-source': '', 'revision-from': '' };
+    if (origin.kind === 'proposal') {
+      marks['proposal-id'] = origin.id || '';
+      marks['proposal-base'] = origin.base || '';
+      marks['proposal-source'] = origin.source || '';
+    } else if (origin.kind === 'revision') {
+      marks['revision-from'] = String(origin.num || '');
+    }
+    var message = origin.label ? T('candidate_applied', origin.label) + (origin.note || '') : '';
+    var entry = { before: before, after: after, undone: false, marks: marks, message: message };
+    appliedCandidates.push(entry);
+    showCandidate(entry);
+  }
+  // fieldsMatch は、反映で変わった欄（values の name）が、今どれも values の値か。
+  function fieldsMatch(values) {
+    return Object.keys(values).every(function (name) {
+      var field = form.elements.namedItem(name);
+      return !!field && field.value === values[name];
+    });
+  }
+  // trackUndo は候補 entry が取り消されたか・やり直されたかを、今の編集欄から決める。編集欄と同じ値の候補（変わった欄も、
+  // 残っている候補から引き継いだ欄も無い）は、戻すものが無いため取り消されない。
+  function trackUndo(entry) {
+    if (!Object.keys(entry.before).length) return;
+    if (!entry.undone && fieldsMatch(entry.before)) entry.undone = true;
+    else if (entry.undone && fieldsMatch(entry.after)) entry.undone = false;
+  }
+  // showCandidate は entry（null なら候補なし）の印を保存のときに送る隠し欄に入れ、知らせを合わせる。entry に知らせが無いときは、
+  // 前の候補の知らせが出たままなら閉じる（ほかの知らせ（AI 翻訳など）は残す）。
+  function showCandidate(entry) {
+    var prev = shownCandidate;
+    shownCandidate = entry;
+    markIds.forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.value = entry ? entry.marks[id] : '';
+    });
+    if (entry && entry.message) {
+      notify(entry.message, false);
+      return;
+    }
+    var text = document.getElementById('translation-notification-text');
+    if (noticeBanner && prev && prev.message && text && text.textContent === prev.message) noticeBanner.classList.add('hidden');
+  }
+  // latestRemaining は、取り消していない候補のうち match を満たすいちばん新しいものを返す（無ければ null）。
+  function latestRemaining(match) {
+    for (var i = appliedCandidates.length - 1; i >= 0; i--) {
+      if (!appliedCandidates[i].undone && match(appliedCandidates[i])) return appliedCandidates[i];
+    }
+    return null;
+  }
+  // refreshCandidateMarks は、編集欄に残っているいちばん新しい候補に印と知らせを合わせる。入力のたび（Ctrl+Z を含む）と、送る直前に呼ぶ。
+  function refreshCandidateMarks() {
+    if (applyingCandidate || !appliedCandidates.length) return;
+    appliedCandidates.forEach(trackUndo);
+    var current = latestRemaining(function () { return true; });
+    if (current !== shownCandidate) showCandidate(current);
+  }
+  form.addEventListener('input', refreshCandidateMarks);
+  form.addEventListener('change', refreshCandidateMarks);
+  form.addEventListener('submit', refreshCandidateMarks, true);
+
+  // loadCandidateDiff は、編集欄の今の値（タイトル・抜粋・本文）と extra を差分の API（url）に送り、返ったパーシャル
+  // （partials/candidate_diff.html。差分はサーバーでエスケープ済み）を pane に入れる。入れられたら true を返す。
+  // 頼んだらすぐに前の候補の差分（と「編集欄に反映」）を読み込み中の表示に置き換え、前の要求は取りやめる。遅れて届いた古い応答で、
+  // あとから頼んだ差分を上書きしない（要求の番号で確かめる）。
+  function loadCandidateDiff(url, pane, extra) {
+    var seq = cancelCandidateDiff(pane);
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    pane.sorusDiffAbort = controller;
+    var loading = document.createElement('p');
+    loading.className = 'text-sm text-neutral-400';
+    loading.textContent = T('js_loading');
+    pane.replaceChildren(loading);
+    pane.setAttribute('aria-busy', 'true');
+    var body = new URLSearchParams();
+    ['title', 'excerpt', 'content_markdown'].forEach(function (name) {
+      var field = form.elements.namedItem(name);
+      if (field) body.set(name, field.value);
+    });
+    Object.keys(extra || {}).forEach(function (k) { body.set(k, extra[k]); });
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf, 'HX-Request': 'true' },
+      body: body,
+      credentials: 'same-origin',
+      signal: controller ? controller.signal : undefined
+    }).then(function (res) {
+      if (res.ok) return res.text();
+      return res.json().catch(function () { return {}; }).then(function (json) {
+        throw new Error(json.message || T('js_diff_failed_status', res.status));
+      });
+    }).then(function (html) {
+      if (pane.sorusDiffSeq !== seq) return false;
+      pane.removeAttribute('aria-busy');
+      pane.innerHTML = html; // サーバーでエスケープ済みのパーシャル。
+      return true;
+    }).catch(function (err) {
+      if (pane.sorusDiffSeq !== seq) return false;
+      pane.removeAttribute('aria-busy');
+      pane.textContent = err.message || T('js_diff_failed_status', '');
+      return false;
+    });
+  }
+  // cancelCandidateDiff は pane に頼んだ差分の要求を取りやめ、その応答を捨てる（新しい要求の番号を返す）。
+  function cancelCandidateDiff(pane) {
+    if (pane.sorusDiffAbort) pane.sorusDiffAbort.abort();
+    pane.sorusDiffAbort = null;
+    pane.removeAttribute('aria-busy');
+    pane.sorusDiffSeq = (pane.sorusDiffSeq || 0) + 1;
+    return pane.sorusDiffSeq;
+  }
+  // candidateValues は差分のパーシャルの隠しの欄（data-candidate-field）から、反映する値を欄の name ごとに読む。
+  function candidateValues(pane) {
+    var values = {};
+    pane.querySelectorAll('textarea[data-candidate-field]').forEach(function (el) {
+      values[el.getAttribute('data-candidate-field')] = el.value;
+    });
+    return values;
+  }
+
+  // 本文への書き込みはすべて replaceRange を通す（browser-ai-editing.md §3.5）。AI の反映・事実確認の採用・リード文の挿入・
+  // 全文翻訳・原文からの挿入・候補の反映も、装飾ボタンと同じく Ctrl+Z で戻せる。select が真なら入れた範囲を選び、偽ならその
+  // 末尾にカーソルを置く。
   window.sorusEditor = {
     replaceRange: function (start, end, text, select) {
       replaceRange(start, end, text, select ? 0 : text.length, text.length);
-    }
+    },
+    applyFields: applyFields,
+    loadCandidateDiff: loadCandidateDiff,
+    candidateValues: candidateValues,
+    notify: notify
   };
 
   // 行の先頭に付ける記法（見出し・箇条書き・引用）。選んだ行がすべて付いていれば外す。
@@ -866,7 +1075,7 @@
   }
 
   // --- 未保存の変更 ------------------------------------------------------------
-  // 承認・差し戻し・復元は保存済みの内容が対象のため、本文を編集中なら確認する。
+  // 承認・差し戻しは保存済みの内容が対象のため、本文を編集中なら確認する。
   var savedState = formState();
   function formState() {
     var values = new FormData(form);
@@ -925,14 +1134,14 @@
     }
     return true;
   }
-  // clearBrowserDraft はこのブラウザの書きかけ下書きを消し、offline_draft.js に知らせる（今の入力を基準にし直し、
-  // ステータスバーの書きかけ下書き #edit-status-draft-value の表示を消す）。
+  // clearBrowserDraft はこのブラウザの保存していない入力を消し、offline_draft.js に知らせる（今の入力を基準にし直し、
+  // ステータスバーの保存していない入力 #edit-status-draft-value の表示を消す）。
   function clearBrowserDraft() {
     if (!articleId) return;
     try { window.localStorage.removeItem('sorus:draft:' + articleId); } catch (_) {}
     document.dispatchEvent(new CustomEvent('sorus:browser-draft-cleared'));
   }
-  // 改訂案を提出できたら（remote_sync.js）、送った入力を「保存済み」とみなす。
+  // 変更案を提出できたら（remote_sync.js）、送った入力を「保存済み」とみなす。
   document.addEventListener('sorus:revision-submitted', function () {
     clearBrowserDraft();
     savedState = formState();
@@ -947,7 +1156,7 @@
     return (flash && flash.getAttribute('data-flash')) || T('edit_autosave_failed');
   }
   // quietSave は編集中の内容を裏でローカル保存（action=save。状態は変えない）する。成功すれば true を返す。
-  // 保存を断られたとき（res.ok でない。409 の競合など）は、応答の版を写さず、このブラウザの書きかけ下書きも消さずに false を返す。
+  // 保存を断られたとき（res.ok でない。409 の競合など）は、応答の版を写さず、このブラウザの保存していない入力も消さずに false を返す。
   // 呼び出し側は続けて公開・提出しない。応答の画面は送った入力を最新版の版で出し直したもので、写すと競合を上書きしてしまう。
   function quietSave(extra) {
     var body = collectAllValues();
@@ -1040,24 +1249,8 @@
     });
   }
 
-  // --- 送信前の自動保存 ------------------------------------------------------------
-  // 「公開する」を押したとき、未保存の変更があれば裏で自動的にローカル保存してから送る。
-  // 「保存し忘れで古い原稿を送る」事故を防ぐ。「公開サーバーへ提出」は remote_sync.js が sorusEnsureSaved で同じことをする。
-  var autoSaving = false;
-  form.addEventListener('submit', function (e) {
-    if (autoSaving) return;
-    var submitter = e.submitter;
-    if (submitter && submitter.id === 'publish-button' && articleId && isDirty()) {
-      e.preventDefault();
-      quietSave().then(function (saved) {
-        if (!saved) return;
-        autoSaving = true;
-        if (typeof form.requestSubmit === 'function') form.requestSubmit(submitter);
-        else submitter.click();
-        setTimeout(function () { autoSaving = false; }, 0);
-      });
-    }
-  }, true);
+  // 「公開する」「校閲を申請」は、フォームの送信そのものが今の入力を保存する（handleArticleSave）。前もって裏で保存すると、
+  // 同じ内容の2回目の保存になり、反映した版のメモ（revision_from の「第N版をもとに公開」）が版に残らないため、裏保存はしない。
 
   // --- 校閲・申し送りメモ ------------------------------------------------------
   var comments = document.getElementById('comments');
@@ -1115,7 +1308,9 @@
     });
   }
 
-  // --- リビジョン履歴 ----------------------------------------------------------
+  // --- 版の履歴 ----------------------------------------------------------------
+  // 一覧で版を選ぶと、編集欄の今の値を付けて差分を頼み（POST .../revisions/:num/diff）、「今の編集欄 → 第N版」の差分を右に出す。
+  // 「編集欄に反映」は版のタイトル・本文を編集欄に入れるだけ（確認は出さない。保存してある内容は変わらず、本文は Ctrl+Z で戻せる）。
   var revisionButton = document.getElementById('revision-button');
   var revisionModal = document.getElementById('revision-modal');
   if (revisionButton && revisionModal) setupRevisions();
@@ -1125,20 +1320,25 @@
     var diffPane = document.getElementById('revision-diff');
     var placeholder = diffPane.innerHTML;
 
-    function load(url, pane) {
-      return fetch(url, { headers: { 'HX-Request': 'true' }, credentials: 'same-origin' }).then(function (res) {
+    function closeRevisions() {
+      if (typeof revisionModal.close === 'function') revisionModal.close();
+      else revisionModal.removeAttribute('open');
+    }
+    function loadList() {
+      return fetch(revisionButton.dataset.revisionsUrl, { headers: { 'HX-Request': 'true' }, credentials: 'same-origin' }).then(function (res) {
         if (!res.ok) throw new Error(T('js_history_failed_status', res.status));
         return res.text();
       }).then(function (html) {
-        pane.innerHTML = html; // サーバーでエスケープ済みのパーシャル。
+        listPane.innerHTML = html; // サーバーでエスケープ済みのパーシャル。
       }).catch(function (err) {
-        pane.textContent = err.message;
+        listPane.textContent = err.message;
       });
     }
 
     revisionButton.addEventListener('click', function () {
+      cancelCandidateDiff(diffPane);
       diffPane.innerHTML = placeholder;
-      load(revisionButton.dataset.revisionsUrl, listPane);
+      loadList();
       if (typeof revisionModal.showModal === 'function') revisionModal.showModal();
       else revisionModal.setAttribute('open', '');
     });
@@ -1146,22 +1346,24 @@
       var item = e.target.closest('[data-revision-diff]');
       if (!item) return;
       listPane.querySelectorAll('.revision-item').forEach(function (el) { el.classList.toggle('is-active', el === item); });
-      load(item.dataset.revisionDiff, diffPane);
+      loadCandidateDiff(item.dataset.revisionDiff, diffPane);
     });
-    // 復元はフォーム送信で行い、復元後の編集画面を読み込み直す。未保存の変更は失われるため確認する。
-    diffPane.addEventListener('submit', function (e) {
-      if (e.target.id !== 'revision-restore-form') return;
-      if (!confirmUnsaved(e, 'js_unsaved_restore')) return;
-      submitting = true;
+    diffPane.addEventListener('click', function (e) {
+      if (e.target.closest('[data-revision-close]')) {
+        closeRevisions();
+        return;
+      }
+      var apply = e.target.closest('[data-revision-apply]');
+      if (!apply || readOnly) return;
+      var values = candidateValues(diffPane);
+      closeRevisions();
+      applyFields(values, { kind: 'revision', num: apply.getAttribute('data-revision-apply'), label: apply.getAttribute('data-candidate-label') });
     });
     revisionModal.querySelectorAll('[data-revision-close]').forEach(function (b) {
-      b.addEventListener('click', function () {
-        if (typeof revisionModal.close === 'function') revisionModal.close();
-        else revisionModal.removeAttribute('open');
-      });
+      b.addEventListener('click', closeRevisions);
     });
     revisionModal.addEventListener('click', function (e) {
-      if (e.target === revisionModal && typeof revisionModal.close === 'function') revisionModal.close();
+      if (e.target === revisionModal) closeRevisions();
     });
   }
 
@@ -1232,7 +1434,7 @@
   setupMediaUpload();
   setupYouTubeEmbed();
   if (!articleId) return;
-  // 改訂案の画面では、この PC の記事を書き換えないため編集ロックを取らない（サーバーも書き手の公開中の記事のロックを断る）。
+  // 変更案の画面では、この PC の記事を書き換えないため編集ロックを取らない（サーバーも書き手の公開中の記事のロックを断る）。
   if (!revision) setupLock();
 
   // --- 排他ロック ------------------------------------------------------------

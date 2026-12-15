@@ -124,7 +124,7 @@ func TestArticleEditPublishedActions(t *testing.T) {
 	expectNotContains(t, dbody, `id="unpublish-section"`)
 
 	form.Set("action", "draft")
-	expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit?flash=saved")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit?flash=unpublished")
 	if a := env.mustGetArticle(id); a.Status != article.StatusDraft {
 		t.Fatalf("status after unpublish = %s", a.Status)
 	}
@@ -157,7 +157,7 @@ func TestArticleEditLabelsAndURLPreview(t *testing.T) {
 }
 
 // TestArticleEditStatusBarOnlyWhenNeeded は、編集画面のステータスバーを、ふだん（ほかの人の編集中でも公開サーバーにつないでも
-// いない）は隠し、ほかの人が編集中のときは出すことを確かめる。書きかけ下書きの項目は offline_draft.js が下書きのあるときだけ出す。
+// いない）は隠し、ほかの人が編集中のときは出すことを確かめる。保存していない入力の項目は offline_draft.js が下書きのあるときだけ出す。
 func TestArticleEditStatusBarOnlyWhenNeeded(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -272,7 +272,7 @@ func TestDashboardOnboardingSteps(t *testing.T) {
 	expectStatus(t, fresh.get("/admin"), http.StatusOK)
 }
 
-// TestLogoutConfirmsBeforeDeletingBrowserDrafts は、ログアウトで書きかけ下書きを黙って消さず、下書きがあれば件数を示して
+// TestLogoutConfirmsBeforeDeletingBrowserDrafts は、ログアウトで保存していない入力を黙って消さず、下書きがあれば件数を示して
 // 確かめてから消す配線になっていることを確かめる（英語の画面の文も）。
 func TestLogoutConfirmsBeforeDeletingBrowserDrafts(t *testing.T) {
 	t.Parallel()
@@ -286,7 +286,7 @@ func TestLogoutConfirmsBeforeDeletingBrowserDrafts(t *testing.T) {
 	expectContains(t, tagWithID(t, c.get("/admin").Body, "logout-form"), "Logging out deletes them")
 }
 
-// TestWriterRevisionScriptsSendInputWithoutSaving は、改訂案の提出（data-remote-revision）が、保存（sorusEnsureSaved）を
+// TestWriterRevisionScriptsSendInputWithoutSaving は、変更案の提出（data-remote-revision）が、保存（sorusEnsureSaved）を
 // 通さずに編集欄の入力を revision=1 で送り、提出できたらこのブラウザの下書きを消す配線を確かめる。
 func TestWriterRevisionScriptsSendInputWithoutSaving(t *testing.T) {
 	t.Parallel()
@@ -305,9 +305,9 @@ func TestWriterRevisionScriptsSendInputWithoutSaving(t *testing.T) {
 	expectContains(t, editor, "form.dataset.revision === 'true'", "if (!revision) setupLock();", "sorus:revision-submitted")
 }
 
-// TestWriterRevisionSubmitOverHTTP は、公開の権限の無いライターが公開中の記事を改訂案（revision=1 の POST）として提出したとき、
+// TestWriterRevisionSubmitOverHTTP は、公開の権限の無いライターが公開中の記事を変更案（revision=1 の POST）として提出したとき、
 // この PC の公開記事の行（版・更新日時を含む）も公開サーバーの公開記事も変わらず、変更案だけが届くこと、
-// 検証エラーは 422、改訂案にできない場合（公開の権限がある人・公開中でない記事）は 409 で、どれも何も送らないことを確かめる。
+// 検証エラーは 422、変更案にできない場合（公開の権限がある人・公開中でない記事）は 409 で、どれも何も送らないことを確かめる。
 func TestWriterRevisionSubmitOverHTTP(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "花子", auth.RoleWriter)
@@ -354,7 +354,7 @@ func TestWriterRevisionSubmitOverHTTP(t *testing.T) {
 		t.Fatalf("rejected draft revision changed the local draft: %+v", got)
 	}
 
-	// 正しい改訂案は変更案として届き、この PC の公開記事の行も公開サーバーの公開記事も変わらない。
+	// 正しい変更案は変更案として届き、この PC の公開記事の行も公開サーバーの公開記事も変わらない。
 	var out struct {
 		Code     string `json:"code"`
 		Proposed bool   `json:"proposed"`
@@ -455,7 +455,7 @@ func TestWriterSaveAndSubmitNewArticle(t *testing.T) {
 }
 
 // TestAdminDatesUseSiteTimeZone は、管理画面の JS が出す日時（sorus.fmtDate）が Asia/Tokyo 決め打ちではなく、ページの
-// data-time-zone（無ければ Asia/Tokyo）で表し、このブラウザの書きかけ下書きの保存日時も同じ書式・タイムゾーンで出すことを確かめる。
+// data-time-zone（無ければ Asia/Tokyo）で表し、このブラウザの保存していない入力の保存日時も同じ書式・タイムゾーンで出すことを確かめる。
 func TestAdminDatesUseSiteTimeZone(t *testing.T) {
 	t.Parallel()
 	read := func(name string) string {

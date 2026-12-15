@@ -143,13 +143,18 @@ func TestCatalogTerminologyIsConsistent(t *testing.T) {
 		}
 	}
 	for key, ja := range catalog[JA] {
+		for _, bad := range []string{"リビジョン", "このバージョン", "過去のバージョン", "改訂案", "書きかけ下書き", "下書きを復元"} {
+			if strings.Contains(ja, bad) {
+				t.Errorf("ja %q uses the retired word %q (see docs/specs/article-lifecycle-ux.md §3.7): %q", key, bad, ja)
+			}
+		}
 		for _, bad := range []string{"APIトークン", "APIキー", "Basic認証"} {
 			if strings.Contains(ja, bad) {
 				t.Errorf("ja %q uses %q (write it with a space after the Latin letters): %q", key, bad, ja)
 			}
 		}
 	}
-	for _, key := range []string{"published_reflecting", "published_manual", "restored_reflecting", "restored_manual",
+	for _, key := range []string{"published_reflecting", "published_manual", "unpublished", "unpublished_reflecting", "unpublished_manual", "remote_unpublished",
 		"category_saved_manual", "category_deleted_manual"} {
 		if ja := catalog[JA][key]; strings.Contains(ja, "静的サイト") {
 			t.Errorf("ja %q uses the specialist term 静的サイト in a notification: %q", key, ja)

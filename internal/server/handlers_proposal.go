@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"html/template"
 	"net/http"
 	"net/url"
 	"slices"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/labstack/echo/v4"
 
-	"sorus/internal/ai"
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/i18n"
@@ -84,22 +82,23 @@ type proposalView struct {
 	SavedBy string
 	SavedAt time.Time
 
-	HasTitle, HasExcerpt, HasBody    bool
-	TitleDiff, ExcerptDiff, BodyDiff template.HTML
-	Others                           []proposalFieldChange
+	// HasText は、タイトル・抜粋・本文のどれかを変える案か。差分はダイアログを開くたびに、編集欄の値と比べて作る
+	// （handleProposalDiff）。
+	HasText bool
+	Others  []proposalFieldChange
 	// HasFeaturedImage はアイキャッチ画像を変える案か。FeaturedImageFrom は今の画像、FeaturedImage は案の画像（空なら外す）。
 	HasFeaturedImage                 bool
 	FeaturedImageFrom, FeaturedImage string
 
-	// 以下は「編集欄に反映」で編集欄に入れる値。Has* が false の欄は変えない。
-	Title, Excerpt, Content string
-	HasSlug                 bool
-	Slug                    string
-	CategoryID              int64
-	Kind                    string
-	Lang                    string
-	TranslationGroupID      string
-	SourceArticleID         string
+	// 以下は「編集欄に反映」で編集欄に入れる、タイトル・抜粋・本文のほかの値（タイトル・抜粋・本文の値は差分と一緒に返す）。
+	// Has* が false・値が空の欄は変えない。
+	HasSlug            bool
+	Slug               string
+	CategoryID         int64
+	Kind               string
+	Lang               string
+	TranslationGroupID string
+	SourceArticleID    string
 }
 
 // proposalKindLabel は変更案の種類を、画面の言語 lang で利用者に見せる名前にする。
@@ -155,7 +154,8 @@ func (s *Server) savedByName(c echo.Context, a *article.Article) (string, error)
 	return names[revs[0].AuthorID], nil
 }
 
-// proposalViewFor は記事 id の変更案を、保存済みの記事との差分にして返す。案が無ければ nil。
+// proposalViewFor は記事 id の変更案を、編集画面に出す形にして返す。案が無ければ nil。タイトル・抜粋・本文の差分は
+// ここでは作らず、ダイアログを開くたびに編集欄の値と比べて作る（handleProposalDiff）。
 func (s *Server) proposalViewFor(c echo.Context, id string) (*proposalView, error) {
 	ctx := c.Request().Context()
 	p, err := mcp.LoadProposal(ctx, s.db, id)
@@ -174,11 +174,7 @@ func (s *Server) proposalViewFor(c echo.Context, id string) (*proposalView, erro
 	v := &proposalView{
 		ID: p.ID, KindLabel: proposalKindLabel(string(language(c)), p.Kind), ProposedBy: names[p.ProposedBy], CreatedAt: p.CreatedAt,
 		Base: articleFingerprint(cur), SavedAt: cur.UpdatedAt,
-		HasTitle: p.Changes.Title != nil, HasExcerpt: p.Changes.Excerpt != nil, HasBody: p.Changes.ContentMarkdown != nil,
-		TitleDiff:   template.HTML(ai.RenderDiffHTML(ai.Diff(cur.Title, next.Title))),
-		ExcerptDiff: template.HTML(ai.RenderDiffHTML(ai.Diff(cur.Excerpt, next.Excerpt))),
-		BodyDiff:    template.HTML(ai.RenderDiffHTML(ai.Diff(cur.ContentMarkdown, next.ContentMarkdown))),
-		Title:       next.Title, Excerpt: next.Excerpt, Content: next.ContentMarkdown,
+		HasText: p.Changes.Title != nil || p.Changes.Excerpt != nil || p.Changes.ContentMarkdown != nil,
 	}
 	if v.ProposedBy == "" {
 		v.ProposedBy = unknownSaver
@@ -312,6 +308,54 @@ func proposalComment(comment string, p *mcp.Proposal) string {
 		return comment + "（AIアプリの変更案を反映: " + p.Connection + "）"
 	}
 	return comment + "（AIアプリの変更案を反映）"
+}
+
+// proposalTextFields は、変更案 p が変えるタイトル・抜粋・本文を、編集欄の値 form から案の値（記事 cur に当てた値）への
+// 候補の差分の欄にする。案が変えない欄は含めない。
+func proposalTextFields(p *mcp.Proposal, cur *article.Article, form articleForm) []candidateField {
+	next := p.Changes.Apply(*cur)
+	var fields []candidateField
+	if p.Changes.Title != nil {
+		fields = append(fields, candidateField{Name: "title", LabelKey: "col_title", From: form.Title, To: next.Title})
+	}
+	if p.Changes.Excerpt != nil {
+		fields = append(fields, candidateField{Name: "excerpt", LabelKey: "offline_draft_field_excerpt", From: form.Excerpt, To: next.Excerpt})
+	}
+	if p.Changes.ContentMarkdown != nil {
+		fields = append(fields, candidateField{Name: "content_markdown", LabelKey: "offline_draft_field_body",
+			From: form.ContentMarkdown, To: next.ContentMarkdown, Body: true})
+	}
+	return fields
+}
+
+// handleProposalDiff は、送られた編集欄のタイトル・抜粋・本文を今の変更案の値に変えたときの差分のパーシャルを返す
+// （article-lifecycle-ux.md §3.3）。案の値は隠しの欄に入れて返す。ダイアログを開くたびに呼ばれるため、差分はいつも
+// 開いた時点の編集欄と比べたものになる。差分を見られるのは、編集画面で案を確かめられる人だけ（editData.CanReviewProposal）。
+// ダイアログの案（proposal_id）が新しい案に置き換わった・破棄されたときは、違う案の値を返さずに 409 にする。
+func (s *Server) handleProposalDiff(c echo.Context) error {
+	id := c.Param("id")
+	a, err := s.articles.GetByID(id)
+	if errors.Is(err, article.ErrNotFound) {
+		return echo.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	user := currentUser(c)
+	if err := requireArticleAccess(user, a, true); err != nil {
+		return err
+	}
+	if !s.editAccess(c, user, a).CanReviewProposal() {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	p, err := mcp.LoadProposal(c.Request().Context(), s.db, id)
+	if err != nil {
+		return err
+	}
+	if p == nil || p.ID != strings.TrimSpace(c.FormValue(proposalIDField)) {
+		return echo.NewHTTPError(http.StatusConflict, newLocalizedError("proposal_diff_stale"))
+	}
+	return c.Render(http.StatusOK, "candidate_diff", renderCandidateDiff(c, "proposal", proposalTextFields(p, a, readArticleForm(c))))
 }
 
 // handleProposalDiscard は記事の変更案を破棄する。記事は変えない。他の人が編集中なら 409、破棄する権限が無ければ 403
@@ -571,7 +615,7 @@ func (s *Server) loadProposalState(c echo.Context, data *editData) error {
 	if data.SavedBy, err = s.savedByName(c, a); err != nil {
 		return err
 	}
-	if data.ReadOnly() || data.Locked {
+	if !data.CanReviewProposal() {
 		p, err := mcp.LoadProposal(c.Request().Context(), s.db, a.ID)
 		if err != nil {
 			return err

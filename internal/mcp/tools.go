@@ -355,7 +355,7 @@ func (s *Server) saveDraftDescription(applyOn bool) string {
 		"カテゴリを省略した新規作成は最初のカテゴリになります。kind に page を指定すると固定ページ（/スラッグ で公開し、新着一覧・RSS には出ない）になります。" +
 		"固定ページは parent_slug（または parent_id）で親の固定ページの下に置け、sort_order で同じ親の中での並び順（小さいほど先）を決められます。" +
 		"親を持てるのは固定ページだけで、自分自身や自分の子孫は親にできません。parent_id に空文字を指定すると親から外して最上位に戻します。" +
-		"下書き（draft）はタイトル・本文・抜粋も含めてそのまま保存します（管理画面と同じく、他の執筆者の下書きも対象）。保存のたびに版（リビジョン）が記録され、人が版の履歴から戻せます。" +
+		"下書き（draft）はタイトル・本文・抜粋も含めてそのまま保存します（管理画面と同じく、他の執筆者の下書きも対象）。保存のたびに版が記録されます（版に戻すには、cms_get_revision で取り出したタイトル・本文をこの道具で保存します）。" +
 		"公開中・予約中・校閲待ちの記事では、タイトル・本文・抜粋・アイキャッチ画像の変更を記事をすぐには変えずに「変更案」として預かり（needs_confirmation: true）、" +
 		s.proposalReviewNote(string(i18n.JA), applyOn) +
 		"別のユーザー・別の経路（PC からの同期など）の確認待ちの案がある記事には送れず断られます。同じユーザーが同じ経路（AI アプリ）から送った前の案だけが新しい案に置き換わります（変えたい項目はまとめて1回で送ってください）。" +
@@ -1409,13 +1409,13 @@ func (s *Server) defaultCategory(ctx context.Context) (int64, error) {
 	return id, nil
 }
 
-// snapshot は保存した記事のリビジョンを記録する。コメントは操作の名前 action に、どの AI 接続が変えたか
+// snapshot は保存した記事の版を記録する。コメントは操作の名前 action に、どの AI 接続が変えたか
 // （「（MCP: 接続の名前）」）を添える。保存自体は成功しているため、失敗してもログに残すだけにする。
 func (s *Server) snapshot(ctx context.Context, a *article.Article, user *auth.User, action string) {
 	s.snapshotAs(ctx, a, user, action+via(ctx))
 }
 
-// snapshotAs は記事 a のリビジョンを、コメント comment のまま（AI 接続の名前を添えずに）記録する。AI が変える前の状態のように、
+// snapshotAs は記事 a の版を、コメント comment のまま（AI 接続の名前を添えずに）記録する。AI が変える前の状態のように、
 // AI 接続が書いたのではない版に使う。失敗してもログに残すだけにする。
 func (s *Server) snapshotAs(ctx context.Context, a *article.Article, user *auth.User, comment string) {
 	if _, _, err := s.revisions.SaveSnapshot(ctx, a, user.ID, comment); err != nil {

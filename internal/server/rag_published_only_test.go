@@ -44,7 +44,7 @@ func TestRAGEmbedsOnlyPublishedArticles(t *testing.T) {
 		form := url.Values{"title": {"RAGの記事"}, "category_id": {"1"}, "content_markdown": {body}, "action": {action}}
 		expectRedirect(t, ed.postForm(edit, form), edit+"/edit")
 	}
-	save("review", "校閲待ちの本文。")
+	expectRedirect(t, ed.submitReview(id, url.Values{"content_markdown": {"校閲待ちの本文。"}}), "/admin/articles?status=review")
 	expectCalls("draft and review", 0)
 	if n := env.embeddingChunks(id); n != 0 {
 		t.Fatalf("stored %d chunk(s) for an unpublished article", n)

@@ -1,6 +1,7 @@
 // 記事の編集画面（templates/admin/article_edit.html）の全文 AI 翻訳と、AI アプリ（MCP）からの変更案の反映。
 // 全文 AI 翻訳の要求は editor.js の window.sorusAI、確認（変更前と変更後・やり直し）は ai_edit.js の「AI で直す」と同じ確認画面
-// （window.sorusAIEdit.openFields）を使う。本文への書き込みは window.sorusEditor.replaceRange（Ctrl+Z で戻せる）。
+// （window.sorusAIEdit.openFields）を使う。編集欄への書き込みは、ほかの候補と同じ window.sorusEditor.applyFields（本文は Ctrl+Z で
+// 戻せる）。変更案の差分は、ダイアログを開くたびに編集欄の値と比べて作る（window.sorusEditor.loadCandidateDiff）。
 // 文言は window.sorusT（partials/js_i18n.html）で引く。本文の入力・保存・プレビューは editor.js、端末の下書きは offline_draft.js。
 (function () {
   'use strict';
@@ -9,7 +10,7 @@
   if (!articleForm) return;
 
   var sourceIdInput = document.getElementById('source-article-id');
-  var notifBanner = document.getElementById('translation-notification-banner');
+  var editor = window.sorusEditor;
 
   // 文言の {name} を値に置き換える（置き換える値に $ が入っていてもそのまま入れる）。
   function fillText(text, vars) {
@@ -18,12 +19,7 @@
     });
   }
 
-  function showNotification(msg, isError) {
-    if (!notifBanner) return;
-    var text = document.getElementById('translation-notification-text');
-    if (text) text.textContent = msg;
-    notifBanner.className = 'notice ' + (isError ? 'notice-error' : 'notice-success') + ' mb-4 p-4';
-  }
+  var showNotification = editor.notify;
 
   function fieldValue(id) {
     var el = document.getElementById(id);
@@ -32,26 +28,6 @@
 
   // 編集欄の読み込み時の値。AI翻訳で置き換える前の確認で、保存していない変更があるかを示すために使う。
   var loadedValues = { title: fieldValue('title'), excerpt: fieldValue('excerpt'), content: fieldValue('content_markdown') };
-
-  function setField(id, value) {
-    var el = document.getElementById(id);
-    if (!el) return;
-    if (el.id === 'content_markdown') {
-      window.sorusEditor.replaceRange(0, el.value.length, value, false);
-      return;
-    }
-    el.value = value;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-
-  // 編集欄に反映した変更案を保存のフォームから外す（AI翻訳などで別の内容に置き換えたとき）。
-  function clearAppliedProposal() {
-    ['proposal-id', 'proposal-base', 'proposal-source'].forEach(function (id) {
-      var el = document.getElementById(id);
-      if (el) el.value = '';
-    });
-  }
 
   function openDialog(dialog) {
     if (typeof dialog.showModal === 'function') dialog.showModal();
@@ -63,13 +39,10 @@
   }
 
   // --- 全文の AI 翻訳（原文がある翻訳版） ---
-  // applyTranslation は翻訳（欄ごとの値 { title, excerpt, body }）を編集欄に入れる。
+  // applyTranslation は翻訳（欄ごとの値 { title, excerpt, body }）を編集欄に入れる（反映した変更案・版の印は外れる）。
   // Ctrl+Z で戻せるのは本文だけ（タイトル・抜粋は通常の入力欄のため）なので、通知でもそう伝える。
   function applyTranslation(values) {
-    setField('title', values.title || '');
-    setField('excerpt', values.excerpt || '');
-    setField('content_markdown', values.body || '');
-    clearAppliedProposal();
+    editor.applyFields({ title: values.title || '', excerpt: values.excerpt || '', content_markdown: values.body || '' }, { kind: 'ai' });
     showNotification(T('js_ai_translate_applied'), false);
   }
 
@@ -160,43 +133,54 @@
   });
 
   // --- AI アプリ（MCP）から届いた変更案 ---
-  // 差分を確かめ、「編集欄に反映」で編集欄に入れる。保存はいつもの保存ボタンで行い、そのときにサーバーが、
+  // ダイアログを開くたびに、編集欄の今の値を付けて差分を頼み（POST .../proposal/diff）、差分の部分を差し替える。差分の基準は
+  // 開いた時点の編集欄で、版の履歴と同じ。「編集欄に反映」で編集欄に入れ、保存はいつもの保存ボタンで行う。そのときにサーバーが、
   // 確かめた案（proposal_id）と記事の内容（proposal_base）が変わっていないかを確かめる。
   var proposalModal = document.getElementById('proposal-modal');
   if (proposalModal) {
+    var d = proposalModal.dataset;
+    var proposalDiff = document.getElementById('proposal-diff');
+    var applyProposalBtn = document.getElementById('proposal-apply-btn');
+    var proposalLoads = 0;
+    var openProposal = function () {
+      openDialog(proposalModal);
+      if (!proposalDiff) return;
+      // 差分（と反映する値）が届くまでは反映させない。開き直したときは、前に頼んだ差分の結果でボタンを変えない。
+      applyProposalBtn.disabled = true;
+      var load = ++proposalLoads;
+      editor.loadCandidateDiff(d.diffUrl, proposalDiff, { proposal_id: d.proposalId }).then(function (ok) {
+        if (load === proposalLoads) applyProposalBtn.disabled = !ok;
+      });
+    };
     var openProposalBtn = document.getElementById('proposal-open-btn');
-    if (openProposalBtn) openProposalBtn.addEventListener('click', function () { openDialog(proposalModal); });
+    if (openProposalBtn) openProposalBtn.addEventListener('click', openProposal);
     proposalModal.querySelectorAll('[data-proposal-close]').forEach(function (b) {
       b.addEventListener('click', function () { closeDialog(proposalModal); });
     });
-    document.getElementById('proposal-apply-btn').addEventListener('click', function () {
-      var d = proposalModal.dataset;
-      if (d.hasTitle === 'true') setField('title', document.getElementById('proposal-title-value').value);
-      if (d.hasExcerpt === 'true') setField('excerpt', document.getElementById('proposal-excerpt-value').value);
-      if (d.hasBody === 'true') setField('content_markdown', document.getElementById('proposal-content-value').value);
-      if (d.hasSlug === 'true') setField('slug', d.slug || '');
-      if (d.kind) setField('kind', d.kind);
-      if (d.categoryId) setField('category_id', d.categoryId);
-      if (d.lang) setField('article-lang', d.lang);
-      if (d.translationGroupId) {
-        var group = articleForm.querySelector('input[name="translation_group_id"]');
-        if (group) group.value = d.translationGroupId;
-      }
-      if (d.sourceArticleId) setField('source-article-id', d.sourceArticleId);
-      if (d.hasFeaturedImage === 'true') document.dispatchEvent(new CustomEvent('cms:set-featured-image', { detail: { url: d.featuredImage || '' } }));
-      document.getElementById('proposal-id').value = d.proposalId;
-      document.getElementById('proposal-base').value = d.proposalBase;
-      document.getElementById('proposal-source').value = d.proposalSource || '';
-      var message = T('article_edit_proposal_applied_to_the_editor_check');
+    applyProposalBtn.addEventListener('click', function () {
+      if (applyProposalBtn.disabled) return;
+      var values = proposalDiff ? editor.candidateValues(proposalDiff) : {};
+      if (d.hasSlug === 'true') values.slug = d.slug || '';
+      if (d.kind) values.kind = d.kind;
+      if (d.categoryId) values.category_id = d.categoryId;
+      if (d.lang) values.lang = d.lang;
+      if (d.translationGroupId) values.translation_group_id = d.translationGroupId;
+      if (d.sourceArticleId) values.source_article_id = d.sourceArticleId;
+      if (d.hasFeaturedImage === 'true') values.featured_image_url = d.featuredImage || '';
+      var note = '';
       if (d.sourceStatus === 'changed' || d.sourceStatus === 'unknown') {
         // 原文が変わる前の（または確かめられない）翻訳の案。保存しても要更新の印は外れない（handlers_proposal.go）。
-        message += d.sourceStatus === 'changed'
+        note = d.sourceStatus === 'changed'
           ? T('article_edit_the_original_changed_after_the_proposal')
           : T('article_edit_the_original_could_not_be_checked');
       }
+      // 開いたままのダイアログの外の本文にはフォーカスできないため、閉じてから入れる。
       closeDialog(proposalModal);
-      showNotification(message, false);
+      editor.applyFields(values, {
+        kind: 'proposal', id: d.proposalId, base: d.proposalBase, source: d.proposalSource,
+        label: T('candidate_proposal'), note: note
+      });
     });
-    if (location.hash === '#article-proposal') openDialog(proposalModal);
+    if (location.hash === '#article-proposal') openProposal();
   }
 })();

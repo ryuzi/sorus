@@ -15,7 +15,7 @@ import (
 	"sorus/internal/scheduler"
 )
 
-// unpublishHook は OnArticleUnpublished の代わり。呼ばれた記事 ID を覚え、err を返す。
+// unpublishHook は TakeDownArticle の代わり。呼び出しを覚え、公開先が成功したときだけ commit を呼ぶ。
 type unpublishHook struct {
 	mu    sync.Mutex
 	calls []string
@@ -24,12 +24,15 @@ type unpublishHook struct {
 }
 
 func (h *unpublishHook) config(_ *testEnv, cfg *Config) {
-	cfg.OnArticleUnpublished = func(_ context.Context, user *auth.User, id string) error {
+	cfg.TakeDownArticle = func(_ context.Context, user *auth.User, id string, commit func() error) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.calls = append(h.calls, id)
 		h.users = append(h.users, user.ID)
-		return h.err
+		if h.err != nil {
+			return h.err
+		}
+		return commit()
 	}
 }
 
@@ -74,7 +77,7 @@ func TestUnpublishPublishedArticle(t *testing.T) {
 
 	var res articleStateResult
 	env.toolOK(editor.ID, "cms_unpublish_article", map[string]any{"article_id": id, "note": "誤りがあるため取り下げ"}, &res)
-	if res.PreviousStatus != article.StatusPublished || res.Article.Status != article.StatusDraft || res.Warning != "" {
+	if res.PreviousStatus != article.StatusPublished || res.Article.Status != article.StatusDraft {
 		t.Fatalf("result = %+v", res)
 	}
 	expectContains(t, res.Message, "公開を取り下げ")
@@ -93,7 +96,7 @@ func TestUnpublishPublishedArticle(t *testing.T) {
 		t.Errorf("OnArticleChanged not called for %s", id)
 	}
 	if got := h.called(); !slices.Equal(got, []string{id}) || !slices.Equal(h.callers(), []string{editor.ID}) {
-		t.Errorf("OnArticleUnpublished calls = %v users %v", got, h.callers())
+		t.Errorf("TakeDownArticle calls = %v users %v", got, h.callers())
 	}
 	if by := lockedBy(t, env, id); by != "" {
 		t.Errorf("lock left by %q", by)
@@ -136,7 +139,7 @@ func TestUnpublishScheduledArticle(t *testing.T) {
 		t.Errorf("comments = %v", got)
 	}
 	if got := h.called(); !slices.Equal(got, []string{id}) {
-		t.Errorf("OnArticleUnpublished calls = %v", got)
+		t.Errorf("TakeDownArticle calls = %v", got)
 	}
 }
 
@@ -160,7 +163,7 @@ func TestUnpublishReviewArticle(t *testing.T) {
 	}
 	// 読者に見えていなかった記事では、公開先の取り下げを呼ばない。
 	if got := h.called(); len(got) != 0 {
-		t.Errorf("OnArticleUnpublished called for review articles: %v", got)
+		t.Errorf("TakeDownArticle called for review articles: %v", got)
 	}
 }
 
@@ -184,27 +187,49 @@ func TestUnpublishRejections(t *testing.T) {
 	}
 }
 
-func TestUnpublishHookFailureBecomesWarning(t *testing.T) {
+func TestUnpublishHookFailureLeavesPublishedArticleUnchanged(t *testing.T) {
 	h := &unpublishHook{err: errors.New("dial tcp: connection refused")}
 	env := newReaderActionTestEnv(t, Config{}, h.config)
 	id := env.seed(article.Article{Title: "公開中", AuthorID: writerA.ID, Status: article.StatusPublished})
+	before := env.article(id)
 
-	// 取り下げ自体は済ませ、公開先の失敗は内部の詳細を出さない warning で伝える。
-	var res articleStateResult
-	env.toolOK(editor.ID, "cms_unpublish_article", map[string]any{"article_id": id}, &res)
-	if res.Article.Status != article.StatusDraft || res.Warning == "" {
-		t.Fatalf("result = %+v", res)
+	got := env.callTool(editor.ID, "cms_unpublish_article", map[string]any{"article_id": id})
+	if a := env.article(id); a.Status != article.StatusPublished || a.Version != before.Version {
+		t.Errorf("article changed: status=%s version=%d", a.Status, a.Version)
 	}
-	expectContains(t, res.Warning, "公開サーバーから記事を取り下げられませんでした")
-	if strings.Contains(res.Warning, "dial") || strings.Contains(res.Warning, "refused") {
-		t.Errorf("internal error leaked: %q", res.Warning)
+	if !got.IsError || got.StructuredContent != nil {
+		t.Fatalf("expected a tool error, got %s", got.Content[0].Text)
+	}
+	message := got.Content[0].Text
+	expectContains(t, message, "内部エラーが発生しました")
+	if strings.Contains(message, "dial") || strings.Contains(message, "refused") {
+		t.Errorf("internal error leaked: %q", message)
+	}
+	if comments := articleComments(t, env, id); len(comments) != 0 {
+		t.Errorf("comments after failure = %q", comments)
 	}
 
 	h.setErr(NewToolError("公開サーバーのトークンの期限が切れています"))
-	id2 := env.seed(article.Article{Title: "公開中2", AuthorID: writerA.ID, Status: article.StatusPublished})
-	env.toolOK(editor.ID, "cms_unpublish_article", map[string]any{"article_id": id2}, &res)
-	if res.Warning != "公開サーバーのトークンの期限が切れています" {
-		t.Errorf("warning = %q", res.Warning)
+	message = env.toolErr(editor.ID, "cms_unpublish_article", map[string]any{"article_id": id})
+	if message != "公開サーバーのトークンの期限が切れています" {
+		t.Errorf("tool error = %q", message)
+	}
+}
+
+func TestUnpublishRechecksLockBeforeCommit(t *testing.T) {
+	env := newReaderActionTestEnv(t, Config{}, func(env *testEnv, cfg *Config) {
+		cfg.TakeDownArticle = func(ctx context.Context, user *auth.User, id string, commit func() error) error {
+			if err := lock.NewLocker(env.db, 0).Release(ctx, id, user.ID); err != nil {
+				return err
+			}
+			return commit()
+		}
+	})
+	id := env.seed(article.Article{Title: "公開中", AuthorID: writerA.ID, Status: article.StatusPublished})
+	before := env.article(id)
+	expectContains(t, env.toolErr(editor.ID, "cms_unpublish_article", map[string]any{"article_id": id}), "下書きに戻せませんでした")
+	if a := env.article(id); a.Status != article.StatusPublished || a.Version != before.Version {
+		t.Errorf("article changed after losing lock: status=%s version=%d", a.Status, a.Version)
 	}
 }
 
