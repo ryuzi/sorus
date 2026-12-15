@@ -303,3 +303,9 @@ summary.btn::-webkit-details-marker { display: none; }
   .publish-tabs { flex-wrap: nowrap; gap: 0; }
   .publish-tab { flex: 1 1 0; min-width: 0; justify-content: center; gap: .25rem; padding: .625rem .375rem; font-size: .8125rem; }
 }
+/* 記事編集画面の「記事の設定」: 閉じているときは1行の要約だけ。開くと右端のシェブロンが上向きに回る。 */
+.settings-chevron { transition: transform .15s ease; }
+details[open] > summary .settings-chevron { transform: rotate(180deg); }
+/* 要約の項目の区切り: 先に見えている項目があるときだけ、あとの見えている項目の前に「·」を出す（隠した項目の前後に残らない）。
+   サーバーの描画と editor.js の更新のどちらも同じ見た目になる。 */
+#article-settings-summary > [data-summary]:not([hidden]) ~ [data-summary]:not([hidden])::before { content: "\00b7"; margin-right: .5rem; color: #a1a1aa; }

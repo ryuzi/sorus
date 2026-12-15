@@ -76,6 +76,57 @@
     updateSlugPreview();
   }
 
+  // --- 「記事の設定」の1行サマリー ---------------------------------------------
+  // 閉じたパネルでも、種類・カテゴリ・URL・アイキャッチ・抜粋の今の設定が分かるよう、見出しの横に要約を出す。
+  // 文言は要約の要素の data-label-*（サーバーが表示言語で描く）から読み、このスクリプトに言葉は書かない。
+  var settingsSummary = document.getElementById('article-settings-summary');
+  if (settingsSummary) {
+    var summaryPart = function (name) { return settingsSummary.querySelector('[data-summary="' + name + '"]'); };
+    var kindEl = document.getElementById('kind');
+    var categoryEl = document.getElementById('category_id');
+    var featuredEl = document.getElementById('featured_image_url');
+    var excerptEl = document.getElementById('excerpt');
+    var updateSettingsSummary = function () {
+      var isPage = !!kindEl && kindEl.value === 'page';
+      var kindPart = summaryPart('kind');
+      var categoryPart = summaryPart('category');
+      var slugPart = settingsSummary.querySelector('[data-summary-slug-value]');
+      var imagePart = summaryPart('image');
+      var excerptPart = summaryPart('excerpt');
+      if (kindPart && kindEl) kindPart.textContent = settingsSummary.getAttribute(isPage ? 'data-label-kind-page' : 'data-label-kind-post') || '';
+      if (categoryPart) {
+        var option = categoryEl && categoryEl.selectedOptions && categoryEl.selectedOptions[0];
+        categoryPart.textContent = option ? option.textContent : '';
+        categoryPart.hidden = isPage || !option;
+      }
+      if (slugPart) {
+        var prefix = document.getElementById('slug-preview-prefix');
+        var value = document.getElementById('slug-preview-value');
+        if (prefix && value) slugPart.textContent = prefix.textContent + value.textContent;
+      }
+      if (imagePart && featuredEl) imagePart.textContent = settingsSummary.getAttribute(featuredEl.value ? 'data-label-image-set' : 'data-label-image-none') || '';
+      if (excerptPart && excerptEl) {
+        excerptPart.textContent = settingsSummary.getAttribute('data-label-excerpt-set') || '';
+        excerptPart.hidden = excerptEl.value.trim() === '';
+      }
+    };
+    // URL の見本（上の slug の処理）が先に更新されるよう、同じ入力への登録は見本のあとに行う。
+    ['title', 'slug', 'kind', 'category_id', 'featured_image_url', 'excerpt'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('input', updateSettingsSummary);
+      el.addEventListener('change', updateSettingsSummary);
+    });
+    updateSettingsSummary();
+  }
+
+  // 閉じた「記事の設定」の中の入力欄が検証に失敗しても、ブラウザは隠れた欄にフォーカスできず送信が黙って止まる。
+  // invalid は伝わらない（バブリングしない）ので、キャプチャで受けてパネルを開き、エラーの欄が見えるようにする。
+  var settingsPanel = document.getElementById('article-settings-panel');
+  if (settingsPanel) {
+    settingsPanel.addEventListener('invalid', function () { settingsPanel.open = true; }, { capture: true });
+  }
+
   // --- リアルタイムプレビュー ---------------------------------------------
   var previewTimer = null;
   var previewSeq = 0;

@@ -315,7 +315,8 @@
       {{/* 差分の中身は offline_draft.js が textContent で組み立てる（端末の下書きをそのまま HTML として扱わない）。 */}}
       <div id="offline-draft-diff" class="hidden mt-3 space-y-3 border-t border-amber-200 pt-3" aria-live="polite"></div>
     </div>
-    <div class="mb-4 flex justify-end"><span id="offline-save-status" class="text-xs text-neutral-500" aria-live="polite"></span></div>
+    {{/* 保存の状態の1行。文字が入るまでは高さ・余白を取らない（:empty のとき empty:hidden で隠れる。中身は offline_draft.js が書く）。 */}}
+    <span id="offline-save-status" class="mb-3 block text-right text-xs text-neutral-500 empty:hidden" aria-live="polite"></span>
 
     {{if and $d.SourceArticle $ml}}
     <div id="source-article-banner" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-800">
@@ -342,84 +343,114 @@
     </div>
     {{end}}
 
-    <div class="mb-4 grid gap-3 md:grid-cols-[1fr_14rem_8rem_minmax(16rem,auto)]">
-      <div>
-        <label for="title" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "col_title"}}</label>
-        <input id="title" name="title" type="text" required placeholder="{{$.T "article_edit_enter_a_title"}}" value="{{$d.Form.Title}}"{{if not $editable}} readonly{{end}}
-               class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-lg font-semibold focus:border-zinc-500 focus:outline-none">
-      </div>
-      <div>
-        {{/* スラッグは「URL の末尾」と呼び、下に公開 URL の見本を出す（editor.js が入力・タイトル・種類に合わせて更新する。
-             空欄ならタイトルから作る。重なれば保存のときに番号が付く）。変更案には含めないため、変更案の画面でも直せない。 */}}
-        <label for="slug" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "article_edit_end_of_the_url"}}</label>
-        <input id="slug" name="slug" type="text" placeholder="{{$.T "article_edit_leave_blank_to_use_the_title"}}" value="{{$d.Form.Slug}}"{{if $noSave}} readonly{{end}} aria-describedby="slug-preview"
-               class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none read-only:cursor-not-allowed read-only:bg-neutral-100 read-only:text-neutral-500">
-        <p id="slug-preview" class="mt-1 break-all text-xs text-neutral-500" data-prefix-post="{{$d.URLPrefixPost}}" data-prefix-page="{{$d.URLPrefixPage}}"><span id="slug-preview-prefix">{{if $d.Form.IsPage}}{{$d.URLPrefixPage}}{{else}}{{$d.URLPrefixPost}}{{end}}</span><span id="slug-preview-value" class="font-medium text-neutral-700">{{$d.Form.Slug}}</span></p>
-      </div>
-      <div>
-        <label for="kind" class="mb-1 block text-xs font-medium text-neutral-600">{{.T "kind_label"}}</label>
-        {{/* 種類の変更は他の変更と同じ権限に従う（公開中・予約中の記事は編集者だけが変えられる）。 */}}
-        <select id="kind" name="kind"{{if $noSave}} disabled{{end}}
-                class="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50">
-          <option value="post"{{if not $d.Form.IsPage}} selected{{end}}>{{.T "kind_post"}}</option>
-          <option value="page"{{if $d.Form.IsPage}} selected{{end}}>{{.T "kind_page"}}</option>
-        </select>
-      </div>
-      <div id="category-field"{{if $d.Form.IsPage}} hidden{{end}}>
-        <label for="category_id" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "label_category"}}</label>
-        <div class="flex items-center gap-2">
-          <select id="category_id" name="category_id"{{if $noSave}} disabled{{end}}
-                  class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50">
-            {{range $d.Categories}}<option value="{{.ID}}"{{if eq .ID $d.Form.CategoryID}} selected{{end}}>{{.Name}}</option>{{end}}
-          </select>
-          <a href="/admin/settings/categories" id="category-manage-link" class="btn btn-ghost btn-sm shrink-0 px-2 text-xs text-neutral-600">{{.T "category_manage"}}</a>
-        </div>
-      </div>
+    {{/* タイトルは執筆の主役。幅いっぱいの大きな入力欄にして、まずここに書けば良いと分かるようにする。 */}}
+    <div class="mb-3">
+      <label for="title" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "col_title"}}</label>
+      <input id="title" name="title" type="text" required placeholder="{{$.T "article_edit_enter_a_title"}}" value="{{$d.Form.Title}}"{{if not $editable}} readonly{{end}}
+             class="w-full rounded-xl border border-neutral-200 bg-white px-4 py-3 text-2xl font-bold leading-snug text-neutral-900 placeholder:font-semibold placeholder:text-neutral-400 focus:border-zinc-500 focus:outline-none read-only:bg-neutral-50">
     </div>
-    {{/* 固定ページの階層（親ページ・並び順）。固定ページの編集のときだけ出す。欄が無い送信（記事の編集・閲覧専用で
-         無効にした欄）では、保存済みの親・並び順を変えない（handlers_article.go の applyForm）。 */}}
-    {{if $d.Form.IsPage}}
-    <div id="page-hierarchy-field" class="mb-4 rounded-lg border border-neutral-200 bg-white px-3 py-3">
-      <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_9rem]">
-        <div>
-          <label for="parent_id" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "remote_conflict_field_parent"}}</label>
-          <select id="parent_id" name="parent_id"{{if $noSave}} disabled{{end}}
-                  class="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50">
-            <option value=""{{if not $d.Form.ParentID}} selected{{end}}>{{$.T "article_edit_none_top_level_page"}}</option>
-            {{- range $d.ParentPages}}
-            <option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{if .Missing}}{{if eq .Status "deleted"}}{{$.T "article_edit_page_label_in_trash" .Label}}{{else}}{{$.T "article_edit_page_label_another_language" .Label}}{{end}}{{else if eq .Status "draft"}}{{$.T "article_edit_page_label_draft" .Label}}{{else if eq .Status "review"}}{{$.T "article_edit_page_label_in_review" .Label}}{{else}}{{.Label}}{{end}}</option>
-            {{- end}}
-          </select>
-        </div>
-        <div>
-          <label for="sort_order" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "article_edit_order"}}</label>
-          <input id="sort_order" name="sort_order" type="number" inputmode="numeric" step="1" min="-1000000" max="1000000" value="{{$d.Form.SortOrder}}"{{if $noSave}} readonly{{end}}
-                 class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none">
-        </div>
+
+    {{/* 記事の設定: 種類・カテゴリ・URL の末尾・ページの階層・抜粋・アイキャッチ。ふだんは1行の要約だけ出し、開くと直せる。
+         入力欄はすべて記事のフォームの中にあり、閉じていても送られる（<details> は内容を隠すだけで無効にしない）。
+         要約の文言は data-label-*（サーバーが表示言語で描く）で、editor.js が入力に合わせて更新する。 */}}
+    {{$kindName := .T "kind_post"}}{{if $d.Form.IsPage}}{{$kindName = .T "kind_page"}}{{end}}
+    {{$catName := ""}}{{range $d.Categories}}{{if eq .ID $d.Form.CategoryID}}{{$catName = .Name}}{{end}}{{end}}
+    <details id="article-settings-panel" class="group mb-4 rounded-xl border border-neutral-200 bg-white">
+      <summary id="article-settings-bar" class="flex cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-2.5 text-sm text-neutral-700 hover:bg-neutral-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-zinc-400 [&::-webkit-details-marker]:hidden">
+        <svg class="h-4 w-4 shrink-0 text-neutral-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+        <span class="shrink-0 font-semibold text-neutral-800">{{$.T "article_settings_title"}}</span>
+        <span id="article-settings-summary" class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-neutral-500"
+              data-label-kind-post="{{$.T "kind_post"}}" data-label-kind-page="{{$.T "kind_page"}}"
+              data-label-image-set="{{$.T "article_settings_image_set"}}" data-label-image-none="{{$.T "article_settings_image_none"}}"
+              data-label-excerpt-set="{{$.T "article_settings_excerpt_set"}}">
+          <span data-summary="kind" class="font-medium text-neutral-700">{{$kindName}}</span>
+          <span data-summary="category"{{if $d.Form.IsPage}} hidden{{end}}>{{$catName}}</span>
+          <span data-summary="slug" class="max-w-[16rem] truncate"><span data-summary-slug-value>{{if $d.Form.IsPage}}{{$d.URLPrefixPage}}{{else}}{{$d.URLPrefixPost}}{{end}}{{$d.Form.Slug}}</span></span>
+          <span data-summary="image">{{if $d.Form.FeaturedImage}}{{$.T "article_settings_image_set"}}{{else}}{{$.T "article_settings_image_none"}}{{end}}</span>
+          <span data-summary="excerpt"{{if not $d.Form.Excerpt}} hidden{{end}}>{{$.T "article_settings_excerpt_set"}}</span>
+        </span>
+        <svg class="settings-chevron h-4 w-4 shrink-0 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
+      </summary>
+      <div class="grid gap-x-6 gap-y-5 border-t border-neutral-200 px-4 py-4 md:grid-cols-2">
+        <fieldset class="min-w-0 space-y-3">
+          <legend class="mb-2 text-xs font-semibold text-neutral-800">{{$.T "article_settings_group_basic"}}</legend>
+          <div>
+            <label for="kind" class="mb-1 block text-xs font-medium text-neutral-600">{{.T "kind_label"}}</label>
+            {{/* 種類の変更は他の変更と同じ権限に従う（公開中・予約中の記事は編集者だけが変えられる）。 */}}
+            <select id="kind" name="kind"{{if $noSave}} disabled{{end}}
+                    class="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50">
+              <option value="post"{{if not $d.Form.IsPage}} selected{{end}}>{{.T "kind_post"}}</option>
+              <option value="page"{{if $d.Form.IsPage}} selected{{end}}>{{.T "kind_page"}}</option>
+            </select>
+          </div>
+          <div id="category-field"{{if $d.Form.IsPage}} hidden{{end}}>
+            <label for="category_id" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "label_category"}}</label>
+            <div class="flex items-center gap-2">
+              <select id="category_id" name="category_id"{{if $noSave}} disabled{{end}}
+                      class="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50">
+                {{range $d.Categories}}<option value="{{.ID}}"{{if eq .ID $d.Form.CategoryID}} selected{{end}}>{{.Name}}</option>{{end}}
+              </select>
+              <a href="/admin/settings/categories" id="category-manage-link" class="btn btn-ghost btn-sm shrink-0 px-2 text-xs text-neutral-600">{{.T "category_manage"}}</a>
+            </div>
+          </div>
+          <div>
+            {{/* スラッグは「URL の末尾」と呼び、下に公開 URL の見本を出す（editor.js が入力・タイトル・種類に合わせて更新する。
+                 空欄ならタイトルから作る。重なれば保存のときに番号が付く）。変更案には含めないため、変更案の画面でも直せない。 */}}
+            <label for="slug" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "article_edit_end_of_the_url"}}</label>
+            <input id="slug" name="slug" type="text" placeholder="{{$.T "article_edit_leave_blank_to_use_the_title"}}" value="{{$d.Form.Slug}}"{{if $noSave}} readonly{{end}} aria-describedby="slug-preview"
+                   class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none read-only:cursor-not-allowed read-only:bg-neutral-100 read-only:text-neutral-500">
+            <p id="slug-preview" class="mt-1 break-all text-xs text-neutral-500" data-prefix-post="{{$d.URLPrefixPost}}" data-prefix-page="{{$d.URLPrefixPage}}"><span id="slug-preview-prefix">{{if $d.Form.IsPage}}{{$d.URLPrefixPage}}{{else}}{{$d.URLPrefixPost}}{{end}}</span><span id="slug-preview-value" class="font-medium text-neutral-700">{{$d.Form.Slug}}</span></p>
+          </div>
+          {{/* 固定ページの階層（親ページ・並び順）。固定ページの編集のときだけ出す。欄が無い送信（記事の編集・閲覧専用で
+               無効にした欄）では、保存済みの親・並び順を変えない（handlers_article.go の applyForm）。 */}}
+          {{if $d.Form.IsPage}}
+          <div id="page-hierarchy-field">
+            <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_9rem]">
+              <div>
+                <label for="parent_id" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "remote_conflict_field_parent"}}</label>
+                <select id="parent_id" name="parent_id"{{if $noSave}} disabled{{end}}
+                        class="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50">
+                  <option value=""{{if not $d.Form.ParentID}} selected{{end}}>{{$.T "article_edit_none_top_level_page"}}</option>
+                  {{- range $d.ParentPages}}
+                  <option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{if .Missing}}{{if eq .Status "deleted"}}{{$.T "article_edit_page_label_in_trash" .Label}}{{else}}{{$.T "article_edit_page_label_another_language" .Label}}{{end}}{{else if eq .Status "draft"}}{{$.T "article_edit_page_label_draft" .Label}}{{else if eq .Status "review"}}{{$.T "article_edit_page_label_in_review" .Label}}{{else}}{{.Label}}{{end}}</option>
+                  {{- end}}
+                </select>
+              </div>
+              <div>
+                <label for="sort_order" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "article_edit_order"}}</label>
+                <input id="sort_order" name="sort_order" type="number" inputmode="numeric" step="1" min="-1000000" max="1000000" value="{{$d.Form.SortOrder}}"{{if $noSave}} readonly{{end}}
+                       class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none">
+              </div>
+            </div>
+          </div>
+          {{end}}
+        </fieldset>
+        <fieldset class="min-w-0 space-y-3">
+          <legend class="mb-2 text-xs font-semibold text-neutral-800">{{$.T "article_settings_group_appearance"}}</legend>
+          <div>
+            <label for="excerpt" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "article_edit_excerpt_optional"}}</label>
+            <input id="excerpt" name="excerpt" type="text" placeholder="{{$.T "article_edit_summary_shown_in_lists_and_on"}}" value="{{$d.Form.Excerpt}}"{{if not $editable}} readonly{{end}}
+                   class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none">
+          </div>
+          <div id="featured-image-field" class="flex flex-wrap items-center gap-3 rounded-lg border border-neutral-200 bg-white px-3 py-2">
+            <input type="hidden" id="featured_image_url" name="featured_image_url" value="{{$d.Form.FeaturedImage}}">
+            <img id="featured-image-preview" alt=""{{with $d.Form.FeaturedImage}} src="{{.}}"{{else}} hidden{{end}} class="h-12 w-20 rounded object-cover">
+            <span class="text-sm font-medium text-neutral-700">{{$.T "proposal_featured_image"}}</span>
+            <span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$.T "article_edit_about_the_featured_image"}}">?</button><span class="help-tip-pop" hidden>{{$.T "article_edit_shown_in_article_lists_front_page"}}</span></span>
+            <span id="featured-image-label" data-empty="{{$.T "remote_access_password_unset"}}" class="min-w-0 flex-1 truncate text-xs text-neutral-500">{{with $d.Form.FeaturedImage}}{{.}}{{else}}{{$.T "remote_access_password_unset"}}{{end}}</span>
+            {{if $editable}}
+            {{/* 未設定で本文に画像があるときだけ media_picker.js が出す。モーダルを開かずに本文の最初の画像を使う。 */}}
+            <button type="button" id="featured-image-use-first" hidden
+                    class="btn btn-secondary btn-sm">{{$.T "article_edit_use_the_first_image_in_the"}}</button>
+            <button type="button" id="featured-image-select" data-media-picker-open="featured"
+                    class="btn btn-secondary btn-sm">{{$.T "article_edit_choose_from_media_library"}}</button>
+            <button type="button" id="featured-image-clear"{{if not $d.Form.FeaturedImage}} hidden{{end}}
+                    class="btn btn-ghost btn-sm">{{$.T "gallery_remove"}}</button>
+            {{end}}
+          </div>
+        </fieldset>
       </div>
-    </div>
-    {{end}}
-    <div class="mb-4">
-      <label for="excerpt" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "article_edit_excerpt_optional"}}</label>
-      <input id="excerpt" name="excerpt" type="text" placeholder="{{$.T "article_edit_summary_shown_in_lists_and_on"}}" value="{{$d.Form.Excerpt}}"{{if not $editable}} readonly{{end}}
-             class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none">
-    </div>
-    <div id="featured-image-field" class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-neutral-200 bg-white px-3 py-2">
-      <input type="hidden" id="featured_image_url" name="featured_image_url" value="{{$d.Form.FeaturedImage}}">
-      <img id="featured-image-preview" alt=""{{with $d.Form.FeaturedImage}} src="{{.}}"{{else}} hidden{{end}} class="h-12 w-20 rounded object-cover">
-      <span class="text-sm font-medium text-neutral-700">{{$.T "proposal_featured_image"}}</span>
-      <span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$.T "article_edit_about_the_featured_image"}}">?</button><span class="help-tip-pop" hidden>{{$.T "article_edit_shown_in_article_lists_front_page"}}</span></span>
-      <span id="featured-image-label" data-empty="{{$.T "remote_access_password_unset"}}" class="min-w-0 flex-1 truncate text-xs text-neutral-500">{{with $d.Form.FeaturedImage}}{{.}}{{else}}{{$.T "remote_access_password_unset"}}{{end}}</span>
-      {{if $editable}}
-      {{/* 未設定で本文に画像があるときだけ media_picker.js が出す。モーダルを開かずに本文の最初の画像を使う。 */}}
-      <button type="button" id="featured-image-use-first" hidden
-              class="btn btn-secondary btn-sm">{{$.T "article_edit_use_the_first_image_in_the"}}</button>
-      <button type="button" id="featured-image-select" data-media-picker-open="featured"
-              class="btn btn-secondary btn-sm">{{$.T "article_edit_choose_from_media_library"}}</button>
-      <button type="button" id="featured-image-clear"{{if not $d.Form.FeaturedImage}} hidden{{end}}
-              class="btn btn-ghost btn-sm">{{$.T "gallery_remove"}}</button>
-      {{end}}
-    </div>
+    </details>
 
     {{/* スマートフォン（lg 未満）では編集欄とプレビューを並べず、タブで切り替える。lg 以上ではタブを隠して両方を
          並べる（隠すのは max-lg:hidden なので、プレビューを選んだままウィンドウを広げても編集欄は消えない）。 */}}

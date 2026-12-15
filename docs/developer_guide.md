@@ -1174,6 +1174,7 @@ PC 上で使う配布版の動作モードです。管理画面は `127.0.0.1` �
 * **「届いた原稿」**（`/admin/manuscripts`、`editorOnly`）: 公開サーバーの校閲待ちを `fetchRemoteQueue`・`localStatuses` で読んで並べ、公開サーバーで予約中の記事も出す。公開サーバーに（校閲待ちを読める招待で）参加していないとき（`remoteSyncViewFor(user).CanReview` が偽）は、公開サーバーへの参加の案内だけを出す。
 * **受け取り**: 「この PC に受け取る」は `/admin/remote/pending/:id/preview` で中身と既存の記事との差分（`manuscriptPreview`・`existingView`・`lineDiff`）を見せ、`/admin/remote/pending/:id/import` で校閲待ちとして取り込む。既存の記事を上書きするときは `overwrite=1` に加えて表示した版（`base_updated_at`・`base_fingerprint`）を求め、違えば最新の差分に戻す。項目表には列見出し（`js_ms_field`・`js_ms_local_article`・`js_ms_received`）を付け、確認文はタイトル・本文が履歴に残ることと戻せない項目を食い違いの画面と同じ文言（`remote_overwrite_history`・`remote_overwrite_lost`）で伝える。上書き前のタイトル・本文はリビジョン履歴に残る。
 * **ダッシュボード**: `/admin/manuscripts/panel` は、公開サーバーの原稿を受け取れる編集者（と管理者）にだけ「届いた原稿」への入口を返し、それ以外は空を返す。
+* **公開サーバーへの記事の未反映**（`internal/server/remote_dirty_articles.go`）。記事・固定ページの公開・更新・取り下げや、公開サーバー上の記事の承認公開・予約・予約取り消しの失敗を、PC の `settings` の `remote_dirty_articles` に記事 ID をキーとする JSON で記録する。操作と失敗理由を保持し、再送に成功した記事の記録を消す。`layoutRemoteState` が共通バナー・記事一覧・編集画面に渡す。共通バナーの POST `/admin/remote/settings/push` は未反映設定の送信に加え、再送できる記事を処理する。競合（409 または `conflict`）と `local_changed` は再送から外し、公開方式が静的サイトの間は記録を保持したまま表示と再送を止める。
 
 ---
 
