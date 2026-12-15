@@ -202,6 +202,9 @@ func (s *Server) handleApprovePublish(c echo.Context) (err error) {
 		// 今すぐ公開した記事は、記事公開時の自動反映の設定に従ってサイトに反映し、その旨を知らせる。
 		flash = key
 	}
+	if scheduledAt == nil && s.canRemotePublish(user) {
+		flash = s.remotePublishFlash(c, a)
+	}
 	s.snapshot(c, a, snap)
 	if comment != "" {
 		record += "\n" + comment

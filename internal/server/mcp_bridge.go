@@ -166,7 +166,7 @@ func (s *Server) mcpTakeDownArticle(ctx context.Context, _ *auth.User, articleID
 	if err != nil {
 		return err
 	}
-	_, err = s.takeDown(ctx, mcp.RequestLang(ctx), a, commit)
+	_, err = s.takeDown(ctx, mcp.RequestLang(ctx), a, article.StatusDraft, commit)
 	var td *takeDownRemoteError
 	if errors.As(err, &td) {
 		return mcp.NewToolError(td.Message)

@@ -233,7 +233,7 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 			continue
 		}
 		s.remoteBulk.update(func(st *remoteBulkStatus) { st.Current = a.Title })
-		out, err := s.sendRemoteArticle(ctx, cfg, a, remoteSendOptions{SkipGallery: true}, logger.Warnf)
+		out, err := s.sendTrackedRemoteArticle(ctx, cfg, a, remoteSendOptions{SkipGallery: true}, logger.Warnf)
 		if err != nil {
 			logger.Warnf("remote bulk sync: article %s: %v", a.ID, err)
 		}

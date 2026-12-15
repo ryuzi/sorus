@@ -178,9 +178,13 @@ func addThemeFile(zw *zip.Writer, dir, rel string, budget int64) (int64, error) 
 // settingsPushResult は「公開サーバーへ反映する」の失敗の応答。Message は利用者に見せる文で、何が変わったか
 // （何も変わっていない・分からない）を含める。
 type settingsPushResult struct {
-	status       int
-	Message      string `json:"message"`
-	RemoteStatus int    `json:"remote_status"`
+	status        int
+	Message       string                    `json:"message"`
+	RemoteStatus  int                       `json:"remote_status"`
+	Settings      *SyncSettingsValues       `json:"settings,omitempty"`
+	ThemePackage  *SyncThemePackageResult   `json:"theme_package,omitempty"`
+	DirtySettings []string                  `json:"dirty_settings"`
+	DirtyArticles remoteDirtyArticleSummary `json:"dirty_articles"`
 	// NotSent は公開サーバーに何も送っていない、または公開サーバーが断ったため、何も変わっていないか。
 	NotSent bool `json:"not_sent,omitempty"`
 	// OutcomeUnknown は送った後に応答を確かめられず、反映されたかどうか分からないか。
@@ -256,11 +260,6 @@ func remoteNotDelivered(cause error) bool {
 	var record tls.RecordHeaderError
 	return errors.As(cause, &dns) || errors.As(cause, &unknownCA) || errors.As(cause, &hostname) ||
 		errors.As(cause, &invalid) || errors.As(cause, &verify) || errors.As(cause, &record)
-}
-
-// sendSettingsPushResult は失敗 r を JSON で返す。
-func sendSettingsPushResult(c echo.Context, r *settingsPushResult) error {
-	return c.JSON(r.status, r)
 }
 
 // remotePushConfirm は「公開サーバーへ反映する」（3画面で共通）の確認文を、表示言語で返す。適用中のテーマが

@@ -818,7 +818,7 @@ func (s *Server) publishRemoteArticle(c echo.Context, a *article.Article) (remot
 		c.Logger().Warnf("remote publish: extend write deadline: %v", err)
 	}
 	// 応答の期限を延ばしたため、公開サーバーの受付上限に当たっても期間が明けるまで待って送り直す。
-	return s.sendRemoteArticle(withRemotePatience(c.Request().Context(), nil), cfg, a, remoteSendOptions{}, c.Logger().Warnf)
+	return s.sendTrackedRemoteArticle(withRemotePatience(c.Request().Context(), nil), cfg, a, remoteSendOptions{}, c.Logger().Warnf)
 }
 
 // remotePublishFlash は記事を公開サーバーへ公開し、結果を知らせる通知のキーを返す（remote_published・
@@ -935,23 +935,19 @@ func remoteClientFor(images []SyncImage) *http.Client {
 	return remoteHTTPClient
 }
 
-// unpublishRemoteArticleCtxWithLang は公開サーバーの記事を下書きに戻す。既に下書きか、記事が無ければ成功とする。記事が無いことは
+// sendRemoteUnpublish は公開サーバーの記事を下書きに戻す。既に下書きか、記事が無ければ成功とする。記事が無いことは
 // 同期 API の応答の code（SyncArticleNotFoundCode）でだけ確かめ、同期 API のパスの違いなどの 404 は失敗にする。
-// 下書きに戻せたら、公開サーバーの応答を次に送るときの照合の基準にする（acceptUnpublish）。断るときの文は lang の言葉にする。
+// 下書きに戻せたら、公開サーバーの応答を次に送るときの照合の基準にする（acceptUnpublish）。
 // 200 の応答でも、取り下げの応答（action）で、この記事（ID）が下書きになったと書かれていなければ、取り下げたとはみなさず
 // 読み取れない応答（remoteCodeUnreadable）として失敗にする（空の {}・別の記事の応答を成功にしない）。
-func (s *Server) unpublishRemoteArticleCtxWithLang(ctx context.Context, lang string, a *article.Article) error {
-	cfg, err := s.requireRemote(lang, auth.CanPublish, "remote_action_unpublish")
-	if err != nil {
-		return err
-	}
+func (s *Server) sendRemoteUnpublish(ctx context.Context, cfg remoteConfig, a *article.Article) error {
 	var base *time.Time
 	if a.RemoteUpdatedAt != nil && !a.RemoteUpdatedAt.IsZero() {
 		t := a.RemoteUpdatedAt.UTC()
 		base = &t
 	}
 	var out SyncPublishResponse
-	err = callRemote(ctx, cfg, SyncRequest{
+	err := callRemote(ctx, cfg, SyncRequest{
 		Action:          SyncActionUnpublishArticle,
 		ArticleID:       a.ID,
 		BaseUpdatedAt:   base,
@@ -1142,19 +1138,20 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 }
 
 // saveRemoteConfig は接続の設定を保存する。接続先（URL）が変わったとき（接続をやめたときを含む）は、前の接続先に
-// 対して記録していた未反映の設定（remote_dirty_settings）も消す（新しい接続先の設定とは比べていないため）。
+// 対して記録していた未反映の設定・記事も消す。
 func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
+	changed := s.getSetting(remoteSettingURL, "") != cfg.URL
 	tx, err := s.db.Beginx()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	// 保存済みの URL が cfg.URL と違えば（無い場合を含む）消す。
-	if _, err := tx.Exec(`DELETE FROM settings WHERE key = ? AND NOT EXISTS (
-			SELECT 1 FROM settings WHERE key = ? AND value = ?)`, remoteSettingDirty, remoteSettingURL, cfg.URL); err != nil {
-		return err
+	if changed || cfg.URL == "" {
+		if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?, ?)`, remoteSettingDirty, remoteSettingDirtyArticles); err != nil {
+			return err
+		}
 	}
 	for _, kv := range [][2]string{{remoteSettingURL, cfg.URL}, {remoteSettingSyncPath, cfg.SyncPath}, {remoteSettingToken, cfg.Token}} {
 		if _, err := tx.Exec(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
@@ -1162,7 +1159,14 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if changed {
+		s.remoteDestinationRev++
+		s.remoteDirtyRev++
+	}
+	return nil
 }
 
 // --- 公開サーバーへ未反映の設定 ---
@@ -1288,18 +1292,27 @@ func (s *Server) clearRemoteDirty(c echo.Context, rev uint64, kinds ...string) {
 // （p.RemoteBannerStandby。static/js/media.js が出す）。公開サーバーに接続していなければ何も入れない。
 func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	cfg := s.loadRemoteConfig()
-	if p.User == nil || !cfg.connected() {
+	if p.User == nil || cfg.URL == "" {
 		return
 	}
 	p.RemoteDirty = s.remoteDirty()
+	p.RemoteDirtyArticles = s.activeRemoteDirtyArticles()
+	p.RemoteDirtyArticleSummary = summarizeRemoteDirtyArticles(p.Lang, p.RemoteDirtyArticles)
 	if !p.User.HasRole(auth.RoleAdmin) {
 		return
 	}
-	if info, err := parseRemoteToken(cfg.Token, s.now()); err == nil && auth.CanSyncSettings(info.Role) {
+	if info, err := parseRemoteToken(cfg.Token, s.now()); err == nil && !info.Expired && auth.CanSyncSettings(info.Role) {
 		p.RemoteCanPushSettings = true
 		p.RemoteBannerStandby = p.AtPath("/admin/media")
 		if len(p.RemoteDirty) > 0 || p.RemoteBannerStandby {
 			p.RemotePushConfirm = s.remotePushConfirm(c)
+		}
+		if len(p.RemoteDirtyArticles) > 0 {
+			note := p.T("remote_dirty_articles_confirm")
+			if p.RemotePushConfirm != "" {
+				note = p.RemotePushConfirm + "\n\n" + note
+			}
+			p.RemotePushConfirm = note
 		}
 	}
 }
@@ -1507,9 +1520,23 @@ func (s *Server) revisionArticle(c echo.Context, a *article.Article) (*article.A
 // 利用者が選んだ引き継ぎ（force。引き継げるのは公開の権限を持つ人だけ: canTakeoverCheckout）、この PC の ID を足す。送れなければそのエラー（base_updated_at の形式の誤りは 400 の
 // echo.HTTPError、ほかは公開サーバーとの通信の失敗）を返し、応答の作り方は呼び出し側が決める（ふつうは remoteSyncFailure）。
 func (s *Server) remoteArticleCall(c echo.Context, cfg remoteConfig, local *article.Article, req SyncRequest, out any) error {
-	base, err := remoteBaseUpdatedAt(c, local)
+	req, err := s.remoteArticleRequest(c, local, req)
 	if err != nil {
 		return err
+	}
+	if hasSyncVideo(req.Images) {
+		// 動画を送る提出は時間がかかるため、ブラウザへの応答の期限も記事の公開と同じだけ延ばす。
+		if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remotePublishDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			c.Logger().Warnf("remote submit: extend write deadline: %v", err)
+		}
+	}
+	return callRemoteWith(c.Request().Context(), remoteClientFor(req.Images), cfg, req, out)
+}
+
+func (s *Server) remoteArticleRequest(c echo.Context, local *article.Article, req SyncRequest) (SyncRequest, error) {
+	base, err := remoteBaseUpdatedAt(c, local)
+	if err != nil {
+		return req, err
 	}
 	ctx := c.Request().Context()
 	fp := remoteBaseFingerprint(c, local)
@@ -1518,13 +1545,7 @@ func (s *Server) remoteArticleCall(c echo.Context, cfg remoteConfig, local *arti
 	}
 	req.BaseFingerprint = fp
 	req.BaseUpdatedAt, req.Force, req.ClientID = base, canTakeoverCheckout(c, currentUser(c)), s.remoteClientID(ctx)
-	if hasSyncVideo(req.Images) {
-		// 動画を送る提出は時間がかかるため、ブラウザへの応答の期限も記事の公開と同じだけ延ばす。
-		if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remotePublishDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			c.Logger().Warnf("remote submit: extend write deadline: %v", err)
-		}
-	}
-	return callRemoteWith(ctx, remoteClientFor(req.Images), cfg, req, out)
+	return req, nil
 }
 
 // referencedImageHashes は text が参照するアップロード画像のハッシュを、出現順・重複なしで返す。
@@ -2393,7 +2414,7 @@ func (s *Server) handleRemotePublish(c echo.Context) error {
 	}
 	var out SyncPublishResponse
 	req := SyncRequest{Action: SyncActionPublishArticle, ArticleID: id}
-	if err := s.remoteArticleCall(c, cfg, local, req, &out); err != nil {
+	if err := s.sendTrackedRemoteArticleAction(c, cfg, local, req, &out); err != nil {
 		return s.remoteSyncFailure(c, err, local)
 	}
 	lang := string(language(c))
@@ -2579,7 +2600,7 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 		return err
 	}
 	var out SyncPublishResponse
-	err = s.remoteArticleCall(c, cfg, local, SyncRequest{Action: SyncActionScheduleArticle, ArticleID: id, PublishAt: &publishAt}, &out)
+	err = s.sendTrackedRemoteArticleAction(c, cfg, local, SyncRequest{Action: SyncActionScheduleArticle, ArticleID: id, PublishAt: &publishAt}, &out)
 	if err != nil {
 		return s.remoteSyncFailure(c, err, local)
 	}
@@ -2614,7 +2635,7 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 		return err
 	}
 	var out SyncPublishResponse
-	err = s.remoteArticleCall(c, cfg, local, SyncRequest{Action: SyncActionUnscheduleArticle, ArticleID: id}, &out)
+	err = s.sendTrackedRemoteArticleAction(c, cfg, local, SyncRequest{Action: SyncActionUnscheduleArticle, ArticleID: id}, &out)
 	if err != nil {
 		return s.remoteSyncFailure(c, err, local)
 	}
@@ -2658,6 +2679,35 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	items := s.activeRemoteDirtyArticles()
+	settings := s.remoteDirty()
+	result := &settingsPushResult{status: http.StatusOK}
+	if len(settings) > 0 || len(items) == 0 {
+		result, err = s.pushRemoteSettings(c, cfg)
+		if err != nil && len(items) == 0 {
+			return err
+		}
+		if err != nil {
+			c.Logger().Warnf("remote settings push: %v", err)
+			result = &settingsPushResult{status: http.StatusInternalServerError, Message: i18n.Translate(lang, "remote_error_local")}
+		}
+	}
+	s.retryRemoteDirtyArticles(c, cfg, items)
+	result.DirtySettings = s.remoteDirty()
+	result.DirtyArticles = summarizeRemoteDirtyArticles(lang, s.activeRemoteDirtyArticles())
+	if len(items) > 0 && s.remotePublishActive() {
+		note := i18n.Translate(lang, "remote_dirty_articles_done")
+		if result.DirtyArticles.Count > 0 {
+			note = i18n.Translate(lang, "remote_dirty_articles_pending", result.DirtyArticles.Count)
+		}
+		result.Message = joinPushNote(lang, result.Message, note)
+	}
+	return c.JSON(result.status, result)
+}
+
+func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settingsPushResult, error) {
+	lang := string(language(c))
+	var err error
 	// 送る設定を読む前に未反映の記録の版を読み、反映の途中で保存された変更を、完了したときに消さないようにする。
 	dirtyRev := s.remoteDirtyRevision()
 	str := func(v string) *string { return &v }
@@ -2679,8 +2729,8 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	ogImage, err := s.remoteSiteOGImage(general.SiteOGImage)
 	if err != nil {
 		c.Logger().Warnf("remote settings push: site og image: %v", err)
-		return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true,
-			Message: joinPushNote(lang, i18n.Translate(lang, "remote_error_local"), i18n.Translate(lang, "remote_push_not_sent"))})
+		return &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true,
+			Message: joinPushNote(lang, i18n.Translate(lang, "remote_error_local"), i18n.Translate(lang, "remote_push_not_sent"))}, nil
 	}
 	settings.SiteOGImage = ogImage
 	st := s.loadSiteStructure(c.Request().Context())
@@ -2724,10 +2774,10 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 		themeLabel = t.Label(lang)
 		var local *remoteThemeError
 		if errors.As(err, &local) {
-			return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true,
-				Message: joinPushNote(lang, local.text(lang), i18n.Translate(lang, "remote_push_not_sent"))})
+			return &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true,
+				Message: joinPushNote(lang, local.text(lang), i18n.Translate(lang, "remote_push_not_sent"))}, nil
 		} else if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if pkg != nil {
@@ -2742,7 +2792,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	if err := callRemoteWith(ctx, client, cfg, SyncRequest{Action: SyncActionSyncSettings, Settings: settings}, &out); err != nil {
 		fail := settingsPushFailure(lang, err, true)
 		if fail == nil {
-			return err
+			return nil, err
 		}
 		var re *remoteError
 		if errors.As(err, &re) {
@@ -2753,16 +2803,16 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 			fail.Message = joinPushNote(lang, i18n.Translate(lang, "remote_push_theme_too_large", themeLabel),
 				i18n.Translate(lang, "remote_push_rejected"))
 		}
-		return sendSettingsPushResult(c, fail)
+		return fail, nil
 	}
 	if out.Action != SyncActionSyncSettings {
-		return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
-			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))})
+		return &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
+			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))}, nil
 	}
 	if pkg != nil && (out.ThemePackage == nil || out.ThemePackage.ID != pkg.ID || !strings.EqualFold(out.ThemePackage.SHA256, pkg.SHA256)) {
 		// 設定は反映されたが、公開サーバーが送ったテーマのファイルを受け取ったことを確かめられない。
-		return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusBadGateway, Partial: true, RemoteStatus: http.StatusOK,
-			Message: i18n.Translate(lang, "remote_push_theme_unconfirmed", themeLabel)})
+		return &settingsPushResult{status: http.StatusBadGateway, Partial: true, RemoteStatus: http.StatusOK,
+			Message: i18n.Translate(lang, "remote_push_theme_unconfirmed", themeLabel)}, nil
 	}
 	msg := i18n.Translate(lang, "remote_push_done")
 	if pkg != nil {
@@ -2773,8 +2823,8 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	if out.Settings.SiteMenu == nil || out.Settings.ShowAuthor == nil ||
 		out.Settings.SiteFooterMenu == nil || out.Settings.FrontSections == nil ||
 		out.Settings.AIEnabled == nil || out.Settings.SiteOGImage != general.SiteOGImage {
-		return sendSettingsPushResult(c, &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
-			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))})
+		return &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
+			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))}, nil
 	}
 	msg += s.remoteAIResultNote(c, out, aiOn, revokeMCP)
 	{
@@ -2783,7 +2833,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 		// 送れなかったときは「フォトギャラリー／メディア」だけを未反映のまま残し、もう一度押せるようにする。
 		tags, err := s.remoteGalleryTags(ctx, frontSectionGalleryTags(st.FrontSections))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(tags) > 0 {
 			if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteMediaPushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
@@ -2807,13 +2857,9 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 			if re != nil {
 				fail.RemoteStatus = re.Status
 			}
-			return sendSettingsPushResult(c, fail)
+			return fail, nil
 		}
 	}
 	s.clearRemoteDirty(c, dirtyRev, remoteDirtyKinds...)
-	return c.JSON(http.StatusOK, map[string]any{
-		"message":       msg,
-		"settings":      out.Settings,
-		"theme_package": out.ThemePackage,
-	})
+	return &settingsPushResult{status: http.StatusOK, Message: msg, Settings: &out.Settings, ThemePackage: out.ThemePackage}, nil
 }

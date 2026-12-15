@@ -73,7 +73,7 @@
           {{with .AuthorName}}<p class="mt-1 text-xs text-neutral-500">{{$.T "ai_proposals_by" .}}</p>{{end}}
         </div>
         {{if $d.CanRemotePublish}}
-        <button type="button" data-remote-unschedule="{{.ID}}"{{if .ServerUpdatedAt}} data-server-updated-at="{{.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-reload data-confirm="{{.UnscheduleConfirm}}"
+        <button type="button" data-remote-unschedule="{{.ID}}" data-remote-article-title="{{.Title}}"{{if .ServerUpdatedAt}} data-server-updated-at="{{.ServerUpdatedAt.UTC.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{end}} data-reload data-confirm="{{.UnscheduleConfirm}}"
                 class="btn btn-secondary btn-sm">{{$.T "remote_unschedule"}}</button>
         {{end}}
       </li>

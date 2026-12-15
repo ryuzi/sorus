@@ -77,24 +77,33 @@
       </details>
     </nav>
   </header>
-  {{/* 公開サーバーへまだ反映していないサイト設定があるときだけ出す共通バナー（admin_ux_redesign_spec.md §2-3）。
+  {{/* 公開サーバーへまだ反映していないサイト設定・記事を出す共通バナー（admin_ux_redesign_spec.md §2-3）。
        ボタンは画面全体でここの1つだけ。押すと static/js/remote_sync.js が POST /admin/remote/settings/push を送る。
        メディアライブラリ（RemoteBannerStandby）では未反映が無くても隠して置き、タグを変えたら static/js/media.js が
        「フォトギャラリー／メディア」を足して出す（data-remote-dirty-label-media・data-remote-dirty-sep）。 */}}
-  {{$remoteBanner := and .RemoteCanPushSettings .RemoteBannerStandby}}{{if and .RemoteCanPushSettings (gt (len .RemoteDirty) 0)}}{{$remoteBanner = true}}{{end}}
-  {{if $remoteBanner}}
-  <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if not .RemoteDirty}} hidden{{end}}>
+  {{$articleSummary := .RemoteDirtyArticleSummary}}
+  {{if or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby}}
+  <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if not (or .RemoteDirty .RemoteDirtyArticles)}} hidden{{end}}>
     <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm text-amber-900">
       <div class="min-w-0">
         <p id="remote-dirty-items" data-remote-dirty="{{range $i, $k := .RemoteDirty}}{{if $i}},{{end}}{{$k}}{{end}}"
-           data-remote-dirty-label-media="{{$.T "admin_layout_photo_gallery_media"}}" data-remote-dirty-sep="{{$.T "remote_dirty_separator"}}">
+           data-remote-dirty-label-general="{{$.T "settings_nav_general"}}" data-remote-dirty-label-theme="{{$.T "settings_nav_appearance"}}"
+           data-remote-dirty-label-structure="{{$.T "structure"}}" data-remote-dirty-label-media="{{$.T "admin_layout_photo_gallery_media"}}"
+           data-remote-dirty-sep="{{$.T "remote_dirty_separator"}}"{{if not .RemoteDirty}} hidden{{end}}>
           <span class="font-semibold">{{$.T "admin_layout_some_settings_have_not_been"}}</span>
           {{range $i, $k := .RemoteDirty}}{{if $i}}{{$.T "remote_dirty_separator"}}{{end}}<span class="whitespace-nowrap" data-remote-dirty-item="{{$k}}">{{if eq $k "general"}}{{$.T "settings_nav_general"}}{{else if eq $k "theme"}}{{$.T "settings_nav_appearance"}}{{else if eq $k "structure"}}{{$.T "structure"}}{{else if eq $k "media"}}{{$.T "admin_layout_photo_gallery_media"}}{{else}}{{$k}}{{end}}</span>{{end}}
         </p>
+        <p id="remote-dirty-articles" class="[overflow-wrap:anywhere]"{{if not .RemoteDirtyArticles}} hidden{{end}}>
+          <a href="{{$articleSummary.Href}}" class="font-semibold underline">{{$articleSummary.Text}}</a>
+          <span>{{$articleSummary.Reason}}</span>
+        </p>
+        {{if not .RemoteCanPushSettings}}<p>{{$.T "remote_dirty_retry_ask_admin"}}</p>{{end}}
         <p id="remote-push-result" class="text-sm" aria-live="polite" hidden></p>
       </div>
+      {{if .RemoteCanPushSettings}}
       <button type="button" id="remote-push-settings" data-confirm="{{.RemotePushConfirm}}" data-confirm-ok="{{$.T "remote_push_settings"}}" data-running-label="{{$.T "remote_push_running"}}"
               class="btn btn-primary btn-sm shrink-0">{{$.T "remote_push_settings"}}</button>
+      {{end}}
     </div>
   </div>
   {{end}}
@@ -192,7 +201,7 @@
   </script>
   {{block "scripts" .}}{{end}}
   {{- /* 共通バナーのボタンを動かす。画面側でも読み込んでいるときは remote_sync.js が二重に動かないようにしている。 */ -}}
-  {{if .User}}{{if and .RemoteCanPushSettings (or (gt (len .RemoteDirty) 0) .RemoteBannerStandby)}}<script src="{{asset "js/remote_sync.js"}}"></script>{{end}}{{end}}
+  {{if and .User .RemoteCanPushSettings (or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby)}}<script src="{{asset "js/remote_sync.js"}}"></script>{{end}}
   {{- /* デスクトップモードでは、この画面を開いている画面として数えてもらう（ログイン・はじめにの画面も含む）。 */ -}}
   {{- .WindowScript}}
 </body>

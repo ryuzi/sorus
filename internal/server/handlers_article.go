@@ -1167,7 +1167,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 	var takeDownFlash string
 	if wasPublished && article.ViewStatus(a, s.now()) != article.StatusPublished {
 		// 公開先との照合には、フォームを反映する前の記事を使う。
-		takeDownFlash, err = s.takeDown(ctx, string(language(c)), &read, commit)
+		takeDownFlash, err = s.takeDown(ctx, string(language(c)), &read, a.Status, commit)
 	} else {
 		err = commit()
 	}
@@ -1258,13 +1258,35 @@ func (e *takeDownRemoteError) Error() string { return e.Message }
 // （publish_method.go）。公開サーバーへ公開している（remoteTakeDownRequired）なら、まず公開サーバーで下書きに戻し、できなければ
 // commit を呼ばずに takeDownRemoteError（文は lang の言葉）を返す。できたら commit で PC の記事を変える（下書き・ゴミ箱）。
 // 静的サイトなら commit のあとに公開したときと同じ規則でサイトへ反映し、その知らせのキーを返す。待機中の公開先には触れない。
-func (s *Server) takeDown(ctx context.Context, lang string, a *article.Article, commit func() error) (flash string, err error) {
+func (s *Server) takeDown(ctx context.Context, lang string, a *article.Article, target article.Status, commit func() error) (flash string, err error) {
 	if s.remoteTakeDownRequired() {
-		if err := s.unpublishRemoteArticleCtxWithLang(ctx, lang, a); err != nil {
+		defer s.lockRemoteArticle(a.ID)()
+		cfg, err := s.requireRemote(lang, auth.CanPublish, "remote_action_unpublish")
+		destination, track := s.remoteDestination(cfg)
+		item := remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticleUnpublish, TargetStatus: target, LocalVersion: a.Version}
+		if err == nil {
+			current, readErr := s.articles.GetByID(a.ID)
+			if readErr != nil {
+				return "", readErr
+			}
+			if current.Version != a.Version {
+				return "", article.ErrChanged
+			}
+			a.RemoteUpdatedAt, a.RemoteFingerprint = current.RemoteUpdatedAt, current.RemoteFingerprint
+			err = s.sendRemoteUnpublish(ctx, cfg, a)
+		}
+		if err != nil {
+			if track {
+				s.recordRemoteArticleResult(destination, item, err)
+			}
 			s.echo.Logger.Warnf("remote unpublish article %s: %v", a.ID, err)
 			return "", &takeDownRemoteError{Message: i18n.Translate(lang, "article_err_take_down_remote", takeDownReason(lang, err))}
 		}
-		if err := commit(); err != nil {
+		err = commit()
+		if track {
+			s.recordRemoteArticleResult(destination, item, err)
+		}
+		if err != nil {
 			return "", err
 		}
 		return "remote_unpublished", nil
@@ -1438,7 +1460,7 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 	flash := "deleted"
 	switch article.ViewStatus(a, s.now()) {
 	case article.StatusPublished, article.StatusScheduled:
-		flash, err = s.takeDown(ctx, string(language(c)), a, commit)
+		flash, err = s.takeDown(ctx, string(language(c)), a, article.StatusDeleted, commit)
 	default:
 		err = commit()
 	}

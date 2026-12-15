@@ -145,6 +145,7 @@
     pushResult.className = 'text-sm ' + (isError ? 'font-medium text-rose-700' : 'text-neutral-700');
     pushResult.setAttribute('role', isError ? 'alert' : 'status');
     pushResult.hidden = false;
+    document.getElementById('remote-dirty-banner').hidden = false;
   }
   if (pushButton) {
     var pushLabel = pushButton.textContent;
@@ -158,18 +159,55 @@
       });
     });
   }
+  function updateDirtyArticles(articles) {
+    if (!articles) return;
+    var items = document.getElementById('remote-dirty-articles');
+    if (items) {
+      items.hidden = !articles.count;
+      items.querySelector('a').textContent = articles.text;
+      items.querySelector('a').href = articles.href || '/admin';
+      items.querySelector('span').textContent = articles.reason;
+    }
+    document.querySelectorAll('[data-remote-article-badge]').forEach(function (badge) {
+      if (!articles.articles[badge.getAttribute('data-remote-article-badge')]) badge.remove();
+    });
+    var warning = document.getElementById('remote-article-warning');
+    if (warning) {
+      var article = articles.articles[warning.getAttribute('data-remote-article-warning')];
+      warning.hidden = !article;
+      if (article) {
+        warning.querySelector('[data-remote-article-reason]').textContent = article.reason;
+        warning.querySelector('[data-remote-retry-instructions]').hidden = !article.retryable;
+      }
+      document.querySelectorAll('[data-remote-retry-conflict], [data-remote-resend-panel], [data-remote-review-takedown]').forEach(function (item) {
+        item.hidden = !article || !article.conflict;
+      });
+    }
+    var settings = document.getElementById('remote-dirty-items');
+    if (pushButton) pushButton.hidden = !articles.count && (!settings || settings.hidden);
+    var banner = document.getElementById('remote-dirty-banner');
+    if (banner && (!pushResult || pushResult.hidden)) banner.hidden = !articles.count && (!settings || settings.hidden);
+  }
+  function updatePushState(data) {
+    if (data && 'dirty_settings' in data) {
+      sorus.remoteDirty.clear();
+      (data.dirty_settings || []).forEach(function (key) { sorus.remoteDirty.add(key); });
+    }
+    if (data) updateDirtyArticles(data.dirty_articles);
+  }
   function pushSettings() {
     pushButton.disabled = true;
     pushButton.textContent = pushButton.getAttribute('data-running-label') || pushLabel;
     if (pushResult) pushResult.hidden = true;
     request('POST', '/admin/remote/settings/push').then(function (data) {
       var done = data.message || T('js_pushed');
-      toast(done, 'success');
-      showPushResult(done, false);
-      // 共通バナーの「未反映」の一覧は反映が済んだので消し、結果の文だけを残す。
-      sorus.remoteDirty.clear();
+      var pending = data.dirty_articles && data.dirty_articles.count > 0;
+      updatePushState(data);
+      showPushResult(done, pending);
+      toast(done, pending ? 'error' : 'success');
     }).catch(function (err) {
       toast(err.message, 'error');
+      updatePushState(err.data);
       showPushResult(err.message, true);
     }).then(function () {
       pushButton.disabled = false;
@@ -226,6 +264,7 @@
       // 送り直せたら「公開サーバーへ送り直す」の案内は役目を終える。
       var box = button.closest && button.closest('[data-remote-resend-box]');
       if (box) box.remove();
+      updateDirtyArticles(data.dirty_articles);
     }).catch(function (err) {
       if (next) {
         leaving = true;
@@ -314,7 +353,9 @@
       b.replaceWith(fresh);
     });
     modal.querySelector('[data-remote-conflict-close]').addEventListener('click', close);
-    modal.querySelector('[data-remote-conflict-overwrite]').addEventListener('click', function () {
+    var overwrite = modal.querySelector('[data-remote-conflict-overwrite]');
+    overwrite.hidden = action === 'review-takedown';
+    overwrite.addEventListener('click', function () {
       close();
       sendArticle(button, id, action, { base_updated_at: d.server_updated_at, base_fingerprint: d.server_fingerprint });
     });
@@ -343,6 +384,21 @@
     });
     if (typeof modal.showModal === 'function') modal.showModal();
     else modal.setAttribute('open', '');
+  }
+
+  var reviewTakeDown = document.querySelector('[data-remote-review-takedown]');
+  if (reviewTakeDown) {
+    reviewTakeDown.addEventListener('click', function () {
+      var id = reviewTakeDown.getAttribute('data-remote-review-takedown');
+      reviewTakeDown.disabled = true;
+      // Without a baseline, pull-latest returns a comparison without changing the local article.
+      request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/pull-latest').then(function (data) {
+        toast(data.message || T('js_remote_no_differences'), 'success');
+      }).catch(function (err) {
+        if (err.data && err.data.code === 'conflict') showConflict(reviewTakeDown, id, 'review-takedown', err.data);
+        else toast(err.message, 'error');
+      }).then(function () { reviewTakeDown.disabled = false; });
+    });
   }
 
   document.addEventListener('click', function (e) {
@@ -393,11 +449,13 @@
     // 入力欄の日時は日本時間のまま送り、この PC の sorus が UTC にして公開サーバーへ送る。
     var publishAt = input.value;
     var base = form.getAttribute('data-server-updated-at');
+    var title = form.getAttribute('data-remote-article-title');
     if (button) button.disabled = true;
     takeover(function (force) {
       var body = new URLSearchParams();
       body.set('publish_at', publishAt);
       if (base) body.set('base_updated_at', base);
+      if (title) body.set('title', title);
       if (force) body.set('force', '1');
       return request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/schedule', body);
     }).then(function (data) {
@@ -420,10 +478,12 @@
     window.sorusConfirmFor(button).then(function (ok) {
       if (!ok || button.disabled) return;
       var base = button.getAttribute('data-server-updated-at');
+      var title = button.getAttribute('data-remote-article-title');
       button.disabled = true;
       takeover(function (force) {
         var body = new URLSearchParams();
         if (base) body.set('base_updated_at', base);
+        if (title) body.set('title', title);
         if (force) body.set('force', '1');
         return request('POST', '/admin/remote/scheduled/' + encodeURIComponent(id) + '/unschedule', body);
       }).then(function (data) {
@@ -592,6 +652,7 @@
     var form = root.querySelector('form[data-remote-schedule-form]');
     if (!form) return;
     form.setAttribute('data-remote-schedule-form', a.id);
+    form.setAttribute('data-remote-article-title', a.title || '');
     if (a.server_updated_at) form.setAttribute('data-server-updated-at', a.server_updated_at);
     else form.removeAttribute('data-server-updated-at');
     var confirmText = form.getAttribute('data-confirm-template') || '';
@@ -629,6 +690,7 @@
         panel.getAttribute('data-unschedule-label') || T('js_unschedule'));
       cancel.type = 'button';
       cancel.setAttribute('data-remote-unschedule', a.id);
+      cancel.setAttribute('data-remote-article-title', a.title || '');
       if (a.server_updated_at) cancel.setAttribute('data-server-updated-at', a.server_updated_at);
       cancel.setAttribute('data-confirm', a.unschedule_confirm || '');
       li.appendChild(info);
@@ -781,6 +843,7 @@
       takeover(function (force) {
         var body = new URLSearchParams();
         if (a.server_updated_at) body.set('base_updated_at', a.server_updated_at);
+        if (a.title) body.set('title', a.title);
         if (force) body.set('force', '1');
         return request('POST', '/admin/remote/pending/' + encodeURIComponent(a.id) + '/publish', body);
       }).then(function (data) {

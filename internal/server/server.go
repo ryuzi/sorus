@@ -266,8 +266,10 @@ type Server struct {
 	backupMu sync.RWMutex
 	// remoteDirtyMu は公開サーバーへ未反映の設定（remote_dirty_settings）の読み書きを排他する。remoteDirtyRev は
 	// 未反映として記録するたびに増え、反映の途中で記録された変更を、反映の完了で消さないために使う（handlers_remote.go）。
-	remoteDirtyMu  sync.Mutex
-	remoteDirtyRev uint64
+	remoteDirtyMu        sync.Mutex
+	remoteDirtyRev       uint64
+	remoteDestinationRev uint64
+	remoteArticleLocks   [32]sync.Mutex
 	// remoteBulk は公開サーバーへの一括同期（handlers_remote_bulk.go）の状態。
 	remoteBulk remoteBulkState
 	// imports は WordPress の取り込み（handlers_import.go）の排他と、確認したファイルの預かり。

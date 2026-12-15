@@ -41,6 +41,9 @@
       {{end}}
       {{end}}
       {{end}}
+      {{if (index $.RemoteDirtyArticles .ID).ID}}
+      <span data-remote-article-badge="{{.ID}}" class="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">{{$.T "remote_dirty_article_badge"}}</span>
+      {{end}}
     </div>
     <div class="text-xs text-neutral-400">/{{.Slug}}</div>
     {{with .LockedBy}}<div class="mt-1 text-xs text-neutral-700">{{$.T "lock_row_label" .}}</div>{{end}}

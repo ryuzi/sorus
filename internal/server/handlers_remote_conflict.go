@@ -103,7 +103,7 @@ func remoteParams(c echo.Context) map[string]string {
 			}
 		}
 	} else {
-		for _, k := range []string{"overwrite", "force", "base_fingerprint", "base_updated_at", "base_version", "proposal_action", "proposal_id", "publish_at"} {
+		for _, k := range []string{"overwrite", "force", "base_fingerprint", "base_updated_at", "base_version", "proposal_action", "proposal_id", "publish_at", "title"} {
 			if v := c.FormValue(k); v != "" {
 				out[k] = v
 			}
@@ -432,7 +432,10 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 		c.Logger().Warnf("remote publish: extend write deadline: %v", err)
 	}
 	ctx := withRemotePatience(c.Request().Context(), nil)
-	out, err := s.sendRemoteArticle(ctx, cfg, a, remoteSendOptions{Base: base, BaseFingerprint: remoteBaseFingerprint(c, a), Force: canTakeoverCheckout(c, currentUser(c))}, c.Logger().Warnf)
+	out, err := s.sendTrackedRemoteArticle(ctx, cfg, a, remoteSendOptions{Base: base, BaseFingerprint: remoteBaseFingerprint(c, a), Force: canTakeoverCheckout(c, currentUser(c))}, c.Logger().Warnf)
+	if errors.Is(err, article.ErrChanged) {
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_dirty_article_changed"))
+	}
 	if err != nil {
 		return s.remoteSyncFailure(c, err, a)
 	}
@@ -440,5 +443,8 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 	if out.AttachmentsErr != nil {
 		key = "remote_published_attachments_failed"
 	}
-	return c.JSON(http.StatusOK, map[string]any{"code": key, "message": i18n.Translate(lang, key)})
+	return c.JSON(http.StatusOK, map[string]any{
+		"code": key, "message": i18n.Translate(lang, key),
+		"dirty_articles": summarizeRemoteDirtyArticles(lang, s.activeRemoteDirtyArticles()),
+	})
 }

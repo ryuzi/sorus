@@ -691,9 +691,11 @@ func TestRemoteScheduleManuscriptsHTMLRoundTrip(t *testing.T) {
 	env.remote.setClock(now)
 	env.configure("sato", auth.RoleEditor)
 	editor := env.local.loggedIn(chief)
+	const title = "HTML往復予約テスト"
+	failSchedule, _ := remoteArticleFailureProxy(t, env, SyncActionScheduleArticle, http.StatusPreconditionFailed, "version_mismatch")
 
 	id := seedArticle(t, env.remote.db, article.Article{
-		Title: "HTML往復予約テスト", Slug: "html-roundtrip-sched", ContentMarkdown: "本文",
+		Title: title, Slug: "html-roundtrip-sched", ContentMarkdown: "本文",
 		Status: article.StatusReview, AuthorID: studentA.ID,
 	})
 	initialAt := time.Date(2026, 11, 1, 0, 15, 0, 654321987, time.UTC)
@@ -709,10 +711,19 @@ func TestRemoteScheduleManuscriptsHTMLRoundTrip(t *testing.T) {
 	}
 
 	future := now.In(jst).Add(48 * time.Hour).Format("2006-01-02T15:04")
-	expectStatus(t, editor.postJSON("/admin/remote/pending/"+id+"/schedule", url.Values{
+	schedulePath := "/admin/remote/pending/" + id + "/schedule"
+	scheduleForm := url.Values{
 		"publish_at":      {future},
 		"base_updated_at": {schedBase},
-	}, nil), http.StatusOK)
+		"title":           {extractHTMLTagAttr(t, inbox.Body, `data-remote-schedule-form="`+id+`"`, "data-remote-article-title")},
+	}
+	failSchedule.Store(true)
+	expectStatus(t, editor.postJSON(schedulePath, scheduleForm, nil), http.StatusBadGateway)
+	if got := env.local.server.remoteDirtyArticles()[id].Title; got != title {
+		t.Errorf("pending schedule title = %q, want %q", got, title)
+	}
+	failSchedule.Store(false)
+	expectStatus(t, editor.postJSON(schedulePath, scheduleForm, nil), http.StatusOK)
 
 	inbox = editor.get("/admin/manuscripts")
 	expectStatus(t, inbox, http.StatusOK)
@@ -721,9 +732,19 @@ func TestRemoteScheduleManuscriptsHTMLRoundTrip(t *testing.T) {
 		t.Fatalf("unschedule button data-server-updated-at = %q, want RFC3339Nano", unschedBase)
 	}
 
-	expectStatus(t, editor.postJSON("/admin/remote/scheduled/"+id+"/unschedule", url.Values{
+	failUnschedule, _ := remoteArticleFailureProxy(t, env, SyncActionUnscheduleArticle, http.StatusPreconditionFailed, "version_mismatch")
+	unschedulePath := "/admin/remote/scheduled/" + id + "/unschedule"
+	unscheduleForm := url.Values{
 		"base_updated_at": {unschedBase},
-	}, nil), http.StatusOK)
+		"title":           {extractHTMLTagAttr(t, inbox.Body, `data-remote-unschedule="`+id+`"`, "data-remote-article-title")},
+	}
+	failUnschedule.Store(true)
+	expectStatus(t, editor.postJSON(unschedulePath, unscheduleForm, nil), http.StatusBadGateway)
+	if got := env.local.server.remoteDirtyArticles()[id].Title; got != title {
+		t.Errorf("pending unschedule title = %q, want %q", got, title)
+	}
+	failUnschedule.Store(false)
+	expectStatus(t, editor.postJSON(unschedulePath, unscheduleForm, nil), http.StatusOK)
 	if a := env.remote.mustGetArticle(id); a.Status != article.StatusReview || a.PublishedAt != nil {
 		t.Fatalf("after unschedule = status:%s pub:%v", a.Status, a.PublishedAt)
 	}

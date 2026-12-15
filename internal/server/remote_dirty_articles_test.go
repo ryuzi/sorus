@@ -1,0 +1,375 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"sorus/internal/article"
+	"sorus/internal/auth"
+)
+
+func remoteArticleFailureProxy(t *testing.T, env *remoteEnv, action string, status int, code string) (*atomic.Bool, *atomic.Int32) {
+	t.Helper()
+	fail, calls := new(atomic.Bool), new(atomic.Int32)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if bytes.Contains(body, []byte(`"action":"`+action+`"`)) {
+			calls.Add(1)
+			if fail.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"code":"`+code+`","message":"raw proxy error"}`)
+				return
+			}
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		env.remote.server.Handler().ServeHTTP(w, r)
+	}))
+	onCleanup(t, proxy.Close)
+	cfg := env.local.server.loadRemoteConfig()
+	cfg.URL = proxy.URL
+	if err := env.local.server.saveRemoteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	return fail, calls
+}
+
+func TestRemoteDirtyArticleVersionMismatchAndRetry(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("root", auth.RoleAdmin)
+	fail, _ := remoteArticleFailureProxy(t, env, SyncActionPublishArticle, http.StatusPreconditionFailed, "version_mismatch")
+	fail.Store(true)
+	adm := env.local.loggedIn(admin)
+	saveStructure(t, adm, "記事と一緒に反映するメニュー")
+	form := articleFormFor("サーバーに届かなかった記事", "dirty-article", "publish")
+	loc := expectRedirect(t, adm.postForm("/admin/articles/new", form), "/admin/articles/")
+	expectFlash(t, loc, "remote_publish_failed")
+	id := editPathPattern.FindStringSubmatch(loc)[1]
+
+	if stored := env.local.server.getSetting(remoteSettingDirtyArticles, ""); !strings.Contains(stored, id) || !strings.Contains(stored, "version_mismatch") {
+		t.Fatalf("article failure was not persisted: %s", stored)
+	}
+	adm = env.local.loggedIn(admin)
+	dashboard := adm.get("/admin")
+	expectStatus(t, dashboard, http.StatusOK)
+	expectContains(t, dashboard.Body, `id="remote-dirty-banner"`, `id="remote-push-settings"`, "サーバーに届かなかった記事", "両方を最新版")
+	expectNotContains(t, dashboard.Body, "raw proxy error")
+	expectContains(t, adm.get("/admin/articles?status=published").Body, "サーバー未反映")
+	expectContains(t, adm.get("/admin/articles/"+id+"/edit").Body, `id="remote-article-warning"`, "両方を最新版")
+	editorPage := env.local.loggedIn(chief).get("/admin")
+	expectContains(t, editorPage.Body, `id="remote-dirty-banner"`, "管理者に公開サーバーへの反映を依頼してください。")
+	expectNotContains(t, editorPage.Body, `id="remote-push-settings"`)
+
+	fail.Store(false)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if got := env.remote.mustGetArticle(id); got.Status != article.StatusPublished {
+		t.Fatalf("remote status = %s", got.Status)
+	}
+	if stored := env.local.server.getSetting(remoteSettingDirtyArticles, ""); stored != "" {
+		t.Fatalf("failure remained after retry: %s", stored)
+	}
+	if dirty := env.local.remoteDirtyList(); dirty != "" {
+		t.Fatalf("settings remained after retry: %s", dirty)
+	}
+	expectNotContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`)
+	expectNotContains(t, adm.get("/admin/articles/"+id+"/edit").Body, `id="remote-article-warning"`)
+	expectNotContains(t, adm.get("/admin/articles?status=published").Body, "サーバー未反映")
+}
+
+func TestRemoteDirtyArticleConflictSkippedUntilManualResend(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("root", auth.RoleAdmin)
+	fail, calls := remoteArticleFailureProxy(t, env, SyncActionPublishArticle, http.StatusConflict, SyncConflictCode)
+	adm := env.local.loggedIn(admin)
+	id := publishForTakeDown(t, env, adm, "dirty-conflict")
+	fail.Store(true)
+	form := articleFormFor("変更した記事", "dirty-conflict", "publish")
+	loc := expectRedirect(t, adm.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
+	expectFlash(t, loc, "remote_publish_conflict")
+	page := adm.get("/admin/articles/" + id + "/edit")
+	expectContains(t, page.Body, `id="remote-article-warning"`, "公開サーバー側で変更", "公開サーバーへ送り直す",
+		`data-remote-retry-instructions hidden`)
+	before := calls.Load()
+	fail.Store(false)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if got := calls.Load(); got != before {
+		t.Fatalf("bulk push retried a conflict: calls = %d, want %d", got, before)
+	}
+	if got := env.remote.mustGetArticle(id).Title; got != "取り下げの確認" {
+		t.Fatalf("bulk push overwrote the remote article: %q", got)
+	}
+	expectContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, "公開サーバー側で変更")
+	expectStatus(t, adm.postJSON("/admin/remote/articles/"+id+"/publish", nil, nil), http.StatusOK)
+	expectNotContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`)
+}
+
+func TestRemoteDirtyArticleStandbyWithStaticPublishing(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	adm := env.local.loggedIn(admin)
+	saveFolderDestination(t, adm, t.TempDir())
+	env.configure("root", auth.RoleAdmin)
+	fail, calls := remoteArticleFailureProxy(t, env, SyncActionPublishArticle, http.StatusPreconditionFailed, "version_mismatch")
+	fail.Store(true)
+	loc := expectRedirect(t, adm.postForm("/admin/articles/new",
+		articleFormFor("未反映を保持する記事", "dirty-standby", "publish")), "/admin/articles/")
+	expectFlash(t, loc, "remote_publish_failed")
+	id := editPathPattern.FindStringSubmatch(loc)[1]
+	expectContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, "未反映を保持する記事")
+	expectRedirect(t, adm.postForm("/admin/publish/method", url.Values{"method": {"static"}}), "/admin/publish")
+	expectNotContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`)
+	expectNotContains(t, adm.get("/admin/articles?status=published").Body, `data-remote-article-badge="`+id+`"`)
+	expectNotContains(t, adm.get("/admin/articles/"+id+"/edit").Body, `id="remote-article-warning"`)
+
+	saveStructure(t, adm, "反映できるサイト構成")
+	before := calls.Load()
+	fail.Store(false)
+	var pushed settingsPushResult
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &pushed), http.StatusOK)
+	if got := calls.Load(); got != before || pushed.DirtyArticles.Count != 0 {
+		t.Errorf("standby article push calls = %d, want %d; pending displayed = %d", got, before, pushed.DirtyArticles.Count)
+	}
+	if got := env.local.remoteDirtyList(); got != "" {
+		t.Errorf("settings were not synced: %s", got)
+	}
+	if _, ok := env.local.server.remoteDirtyArticles()[id]; !ok {
+		t.Fatal("switching to static publishing lost the pending article")
+	}
+	expectRedirect(t, adm.postForm("/admin/publish/method", url.Values{"method": {"remote"}, "return": {"remote"}}), "/admin/settings/remote")
+	expectContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, "未反映を保持する記事")
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if got := env.remote.mustGetArticle(id).Status; got != article.StatusPublished {
+		t.Fatalf("article after selecting remote publishing = %s, want published", got)
+	}
+}
+
+func TestRemoteDirtyArticleChangedLocallyRequiresReview(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("root", auth.RoleAdmin)
+	fail, calls := remoteArticleFailureProxy(t, env, SyncActionUnpublishArticle, http.StatusPreconditionFailed, "version_mismatch")
+	adm := env.local.loggedIn(admin)
+	const slug = "dirty-takedown-local-change"
+	id := publishForTakeDown(t, env, adm, slug)
+	fail.Store(true)
+	expectStatus(t, takeDownVia(adm, "draft", id, slug), http.StatusBadGateway)
+	changed := env.local.mustGetArticle(id)
+	changed.Title = "取り下げの依頼後に修正した記事"
+	if err := env.local.server.articles.Save(changed); err != nil {
+		t.Fatal(err)
+	}
+
+	fail.Store(false)
+	before := calls.Load()
+	var pushed settingsPushResult
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &pushed), http.StatusOK)
+	shown := pushed.DirtyArticles.Articles[id]
+	if shown.Retryable || !strings.Contains(shown.Reason, "PC 側の記事の状態が変わりました") {
+		t.Errorf("display after detecting local change = %+v", shown)
+	}
+	expectContains(t, adm.get("/admin/articles/"+id+"/edit").Body, `id="remote-article-warning"`,
+		"PC 側の記事の状態が変わりました", `data-remote-retry-instructions hidden`)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if got := calls.Load(); got != before {
+		t.Errorf("bulk push retried a changed take-down: calls = %d, want %d", got, before)
+	}
+}
+
+func TestRemoteDirtyArticleRetryTakeDown(t *testing.T) {
+	t.Parallel()
+	for action, want := range map[string]article.Status{"draft": article.StatusDraft, "delete": article.StatusDeleted} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			env := newRemoteEnv(t)
+			env.configure("root", auth.RoleAdmin)
+			fail, _ := remoteArticleFailureProxy(t, env, SyncActionUnpublishArticle, http.StatusPreconditionFailed, "version_mismatch")
+			adm := env.local.loggedIn(admin)
+			slug := "dirty-takedown-" + action
+			id := publishForTakeDown(t, env, adm, slug)
+			fail.Store(true)
+			expectStatus(t, takeDownVia(adm, action, id, slug), http.StatusBadGateway)
+			if a := env.local.mustGetArticle(id); a.Status != article.StatusPublished {
+				t.Fatalf("local status after failed take-down = %s", a.Status)
+			}
+			expectContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, "両方を最新版")
+			fail.Store(false)
+			expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+			if a := env.local.mustGetArticle(id); a.Status != want {
+				t.Errorf("local status after retry = %s, want %s", a.Status, want)
+			}
+			if a := env.remote.mustGetArticle(id); a.Status != article.StatusDraft {
+				t.Errorf("remote status after retry = %s, want draft", a.Status)
+			}
+			expectNotContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`)
+		})
+	}
+}
+
+func TestRemoteDirtyArticleTakeDownConflictReview(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("root", auth.RoleAdmin)
+	adm := env.local.loggedIn(admin)
+	const slug = "dirty-takedown-conflict"
+	id := publishForTakeDown(t, env, adm, slug)
+	remote := env.remote.mustGetArticle(id)
+	remote.Title = "公開サーバーで修正した題"
+	if err := env.remote.server.articles.Save(remote); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, takeDownVia(adm, "draft", id, slug), http.StatusBadGateway)
+	expectContains(t, adm.get("/admin/articles/"+id+"/edit").Body, "公開サーバー側で変更", "公開サーバーとの違いを確認する")
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if got := env.remote.mustGetArticle(id); got.Status != article.StatusPublished || got.Title != remote.Title {
+		t.Fatalf("bulk push changed the remote version: status=%s title=%s", got.Status, got.Title)
+	}
+	var diff remoteConflictView
+	path := "/admin/remote/pending/" + id + "/pull-latest"
+	expectStatus(t, adm.postJSON(path, nil, &diff), http.StatusConflict)
+	if diff.ServerTitle != remote.Title {
+		t.Fatalf("server title in comparison = %q, want %q", diff.ServerTitle, remote.Title)
+	}
+	expectStatus(t, adm.postJSON(path, url.Values{
+		"base_updated_at": {diff.ServerUpdatedAt.Format(time.RFC3339Nano)}, "base_fingerprint": {diff.ServerFingerprint},
+	}, nil), http.StatusOK)
+	expectFlash(t, expectRedirect(t, adm.postForm("/admin/articles/"+id,
+		articleFormFor(remote.Title, slug, "draft")), "/admin/articles/"), "remote_unpublished")
+	expectNotContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`)
+}
+
+func TestRemoteDirtyArticleConnectionChange(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("root", auth.RoleAdmin)
+	fail, _ := remoteArticleFailureProxy(t, env, SyncActionPublishArticle, http.StatusPreconditionFailed, "version_mismatch")
+	fail.Store(true)
+	s := env.local.server
+	adm := env.local.loggedIn(admin)
+	cfg := s.loadRemoteConfig()
+	form := articleFormFor("失敗した固定ページ", "dirty-destination", "publish")
+	form.Set("kind", "page")
+	expectFlash(t, expectRedirect(t, adm.postForm("/admin/articles/new", form), "/admin/articles/"), "remote_publish_failed")
+	expectContains(t, adm.get("/admin/articles?kind=page&status=published").Body, "サーバー未反映")
+	before := env.local.server.getSetting(remoteSettingDirtyArticles, "")
+	if before == "" {
+		t.Fatal("no persisted failure")
+	}
+	cfg.Token = env.remote.token("second-admin", auth.RoleAdmin)
+	if err := s.saveRemoteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.local.server.getSetting(remoteSettingDirtyArticles, ""); got != before {
+		t.Fatalf("token change cleared failures: %s", got)
+	}
+	oldDestination, _ := s.remoteDestination(cfg)
+	items := s.remoteDirtyArticles()
+	cfg.URL = env.remote.srv.URL
+	if err := s.saveRemoteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		s.recordRemoteArticleResult(oldDestination, item, context.DeadlineExceeded)
+	}
+	if got := env.local.server.getSetting(remoteSettingDirtyArticles, ""); got != "" {
+		t.Fatalf("destination change kept failures: %s", got)
+	}
+	if err := upsertSetting(env.local.db, "remote_dirty_articles", before); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveRemoteConfig(remoteConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.local.server.getSetting(remoteSettingDirtyArticles, ""); got != "" {
+		t.Fatalf("disconnect kept failures: %s", got)
+	}
+}
+
+func TestRemoteDirtyArticlePendingApprovalRetry(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("root", auth.RoleAdmin)
+	fail, _ := remoteArticleFailureProxy(t, env, SyncActionPublishArticle, http.StatusPreconditionFailed, "version_mismatch")
+	fail.Store(true)
+	id := seedArticle(t, env.remote.db, article.Article{Title: "サーバーの校閲待ち", Status: article.StatusReview})
+	before := env.remote.mustGetArticle(id)
+	adm := env.local.loggedIn(admin)
+	expectStatus(t, adm.postJSON("/admin/remote/pending/"+id+"/publish", url.Values{
+		"base_updated_at": {before.UpdatedAt.Format(time.RFC3339Nano)}, "title": {before.Title},
+	}, nil), http.StatusBadGateway)
+	expectContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, before.Title)
+	fail.Store(false)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if got := env.remote.mustGetArticle(id).Status; got != article.StatusPublished {
+		t.Fatalf("remote status after approval retry = %s, want published", got)
+	}
+	expectNotContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`)
+}
+
+func TestRemoteDirtyArticleLocalApprovalPublish(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("root", auth.RoleAdmin)
+	fail, calls := remoteArticleFailureProxy(t, env, SyncActionPublishArticle, http.StatusPreconditionFailed, "version_mismatch")
+	adm := env.local.loggedIn(admin)
+
+	id := seedArticle(t, env.local.db, article.Article{Title: "PC で承認した記事", Status: article.StatusReview})
+	loc := expectRedirect(t, adm.postForm("/admin/articles/"+id+"/approve-publish", nil), "/admin/articles/"+id+"/edit")
+	expectFlash(t, loc, "remote_published")
+	if got := env.remote.mustGetArticle(id); got.Status != article.StatusPublished || got.Title != "PC で承認した記事" {
+		t.Fatalf("remote article after approval = %s (%q)", got.Status, got.Title)
+	}
+	expectNotContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`)
+
+	fail.Store(true)
+	id = seedArticle(t, env.local.db, article.Article{Title: "承認後に送信できなかった記事", Status: article.StatusReview})
+	loc = expectRedirect(t, adm.postForm("/admin/articles/"+id+"/approve-publish", nil), "/admin/articles/"+id+"/edit")
+	expectFlash(t, loc, "remote_publish_failed")
+	if got := env.local.mustGetArticle(id).Status; got != article.StatusPublished {
+		t.Fatalf("local status after approval = %s, want published", got)
+	}
+	if got := env.local.server.remoteDirtyArticles()[id]; got.Op != remoteArticlePublish || got.ErrorCode != "version_mismatch" {
+		t.Fatalf("approval failure not recorded: %+v", got)
+	}
+	expectContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, "承認後に送信できなかった記事")
+
+	fail.Store(false)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if got := env.remote.mustGetArticle(id).Status; got != article.StatusPublished || calls.Load() != 3 {
+		t.Fatalf("retry left remote status %s after %d sends", got, calls.Load())
+	}
+	expectNotContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`)
+}
+
+func TestRemoteDirtyArticleLocalizedReasons(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err  error
+		code string
+		en   string
+	}{
+		{context.DeadlineExceeded, "timeout", "did not respond in time"},
+		{&remoteError{Code: remoteCodeUnreachable, Message: "raw error"}, remoteCodeUnreachable, "Could not connect"},
+		{&remoteError{Status: http.StatusPreconditionFailed, Code: "version_mismatch"}, "version_mismatch", "different versions"},
+		{&remoteError{Status: http.StatusConflict, Code: SyncConflictCode}, SyncConflictCode, "newer version"},
+	} {
+		code, status := remoteArticleResultCode(tc.err)
+		item := remoteDirtyArticle{ErrorCode: code, RemoteStatus: status, Op: remoteArticlePublish}
+		if got := item.Reason("en"); code != tc.code || !strings.Contains(got, tc.en) || strings.Contains(got, "raw error") {
+			t.Errorf("localized reason for %v = (%q, %q), want (%q, %q)", tc.err, code, got, tc.code, tc.en)
+		}
+	}
+}

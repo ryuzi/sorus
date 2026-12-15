@@ -263,7 +263,8 @@ func TestAdminTemplatesUseButtonClasses(t *testing.T) {
 func TestRemotePushBannerInLayoutOnly(t *testing.T) {
 	layout := readTemplate(t, "admin", "layout.html")
 	expectAll(t, "layout.html", layout,
-		`{{if and .RemoteCanPushSettings (gt (len .RemoteDirty) 0)}}`,
+		`{{if or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby}}`,
+		`{{if .RemoteCanPushSettings}}`,
 		`id="remote-dirty-banner"`,
 		`id="remote-push-settings" data-confirm="{{.RemotePushConfirm}}" data-confirm-ok="{{$.T "remote_push_settings"}}"`,
 		`id="remote-push-result"`,

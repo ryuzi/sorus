@@ -282,10 +282,12 @@ type page struct {
 	// （ローカルの管理者で、トークンが設定を反映できる）。RemotePushConfirm はそのボタンの確認文。
 	// RemoteBannerStandby は未反映が無くてもバナーを隠して置く画面か（メディアライブラリ。タグを変えたら JS が出す）。
 	// 共通バナー（layout.html）が使う（handlers_remote.go の layoutRemoteState）。
-	RemoteDirty           []string
-	RemoteCanPushSettings bool
-	RemotePushConfirm     string
-	RemoteBannerStandby   bool
+	RemoteDirty               []string
+	RemoteDirtyArticles       map[string]remoteDirtyArticle
+	RemoteDirtyArticleSummary remoteDirtyArticleSummary
+	RemoteCanPushSettings     bool
+	RemotePushConfirm         string
+	RemoteBannerStandby       bool
 	// MultilingualEnabled は公開コンテンツの多言語対応を有効にしているか（isMultilingualEnabled）。OFF なら管理画面の
 	// 翻訳・英語版の作成・言語の絞り込みなどを出さない（テンプレートは $.MultilingualEnabled で参照する）。
 	MultilingualEnabled bool
