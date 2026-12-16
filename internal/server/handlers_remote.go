@@ -2757,6 +2757,7 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 	settings.MultilingualEnabled = &multilingual
 	showAuthor := s.getShowAuthor()
 	settings.ShowAuthor = &showAuthor
+	settings.OGImageDesign = &general.OGImageDesign
 	// AI 機能の ON/OFF も送り、PC で OFF にしたら公開サーバーの外部 AI 連携（MCP・OAuth）も止める。「AI・外部連携」で
 	// OFF にするときに「許可済みの連携も解除する」を選んでいたら、公開サーバーの連携も取り消してもらう。
 	aiOn := general.AIEnabled
@@ -2821,6 +2822,7 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 	// PC と公開サーバーは同じ版で動かすため、応答に必要な項目が無いときは部分成功にせず、結果不明の
 	// エラーとして止める。
 	if out.Settings.SiteMenu == nil || out.Settings.ShowAuthor == nil ||
+		out.Settings.OGImageDesign == nil || *out.Settings.OGImageDesign != general.OGImageDesign ||
 		out.Settings.SiteFooterMenu == nil || out.Settings.FrontSections == nil ||
 		out.Settings.AIEnabled == nil || out.Settings.SiteOGImage != general.SiteOGImage {
 		return &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,

@@ -1446,3 +1446,93 @@ func TestRemoteSyncsFeaturedImageURL(t *testing.T) {
 		t.Fatalf("remote featured_image_url after republish = %q, want %q", got, media.URL)
 	}
 }
+
+// 基本設定で選んだ OGP 画像のデザインは、未反映として記録し、「公開サーバーへ反映する」で公開サーバーにも保存する。
+func TestRemoteSettingsPushOGImageDesign(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("root", auth.RoleAdmin)
+	adm := env.local.loggedIn(admin)
+	form := url.Values{
+		"site_name": {"新聞部ウェブ"}, "site_description": {"学内ニュース"}, "base_url": {"http://localhost:8080"},
+		"copyright": {"(c) 新聞部"}, "analytics_tag": {""},
+	}
+	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general")
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	expectNotContains(t, adm.get("/admin/settings/remote").Body, `id="remote-dirty-banner"`)
+
+	form.Set("og_image_design", "rich")
+	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general")
+	expectContains(t, adm.get("/admin/settings/remote").Body, `data-remote-dirty-item="general"`)
+
+	var out struct {
+		Settings SyncSettingsValues `json:"settings"`
+	}
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
+	if out.Settings.OGImageDesign == nil || *out.Settings.OGImageDesign != "rich" {
+		t.Errorf("pushed og_image_design = %v", out.Settings.OGImageDesign)
+	}
+	if got := env.remote.setting(settingOGImageDesign); got != "rich" {
+		t.Errorf("remote og_image_design = %q", got)
+	}
+	expectNotContains(t, adm.get("/admin/settings/remote").Body, `id="remote-dirty-banner"`)
+}
+
+// og_image_design を知らない古い公開サーバー（応答に og_image_design が無い）には、互換の分岐を作らずに
+// 「結果不明」として止め、未反映のまま残す（PC と公開サーバーは同じ版で動かす。docs/decisions.md 2026-12-01）。
+func TestRemoteSettingsPushOldServerWithoutOGImageDesign(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("root", auth.RoleAdmin)
+	// 本物の公開サーバーへ中継し、応答から og_image_design だけを取り除いて古い版の応答にする。
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, env.remote.srv.URL+r.URL.RequestURI(), r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		req.Header = r.Header.Clone()
+		req.Header.Del("Accept-Encoding") // 応答を書き換えるため、圧縮しないで受け取る。
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer res.Body.Close()
+		var body map[string]any
+		if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		if settings, ok := body["settings"].(map[string]any); ok {
+			if _, ok := settings["og_image_design"]; !ok {
+				t.Error("the current publish server's response has no og_image_design")
+			}
+			delete(settings, "og_image_design")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(res.StatusCode)
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	defer old.Close()
+	cfg := env.local.server.loadRemoteConfig()
+	cfg.URL = old.URL
+	if err := env.local.server.saveRemoteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	adm := env.local.loggedIn(admin)
+	form := url.Values{
+		"site_name": {"新聞部ウェブ"}, "site_description": {"学内ニュース"}, "base_url": {"http://localhost:8080"},
+		"copyright": {"(c) 新聞部"}, "analytics_tag": {""}, "og_image_design": {"rich"},
+	}
+	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general")
+	var out struct {
+		Message        string `json:"message"`
+		OutcomeUnknown bool   `json:"outcome_unknown"`
+	}
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusBadGateway)
+	if !out.OutcomeUnknown || !strings.Contains(out.Message, i18n.Translate("ja", "remote_push_unreadable")) {
+		t.Errorf("old publish server: %+v", out)
+	}
+	expectContains(t, adm.get("/admin/settings/remote").Body, `data-remote-dirty-item="general"`)
+}

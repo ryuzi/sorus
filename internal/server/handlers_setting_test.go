@@ -24,6 +24,7 @@ import (
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/image"
+	"sorus/internal/social"
 	"sorus/internal/theme"
 	"sorus/static"
 )
@@ -453,7 +454,7 @@ func TestGeneralSettingsSiteOGImageUploadAndReset(t *testing.T) {
 	pub := env.newClient()
 
 	d := env.server.generalSettings()
-	if d.SiteOGImageCustom || !strings.HasPrefix(d.SiteOGImageURL, "/og-image/site.png?v=") {
+	if d.SiteOGImageCustom || !strings.HasPrefix(d.SiteOGImageURL, "/og-image/site.png?design=clean&v=") {
 		t.Fatalf("default preview = %q (custom %v), want the generated /og-image/site.png", d.SiteOGImageURL, d.SiteOGImageCustom)
 	}
 	res := adm.get(d.SiteOGImageURL)
@@ -465,7 +466,7 @@ func TestGeneralSettingsSiteOGImageUploadAndReset(t *testing.T) {
 	// サイト名・説明を保存すると、プレビューの URL（版）も変わる。
 	expectRedirect(t, adm.postForm("/admin/settings/general", generalSettingsForm()), "/admin/settings/general?flash=settings_saved")
 	renamed := env.server.generalSettings().SiteOGImageURL
-	if renamed == d.SiteOGImageURL || !strings.HasPrefix(renamed, "/og-image/site.png?v=") {
+	if renamed == d.SiteOGImageURL || !strings.HasPrefix(renamed, "/og-image/site.png?design=clean&v=") {
 		t.Errorf("preview after renaming = %q, was %q", renamed, d.SiteOGImageURL)
 	}
 
@@ -534,7 +535,7 @@ func TestGeneralSettingsSiteOGImageUploadAndReset(t *testing.T) {
 	if got := metaContent(pub.get("/").Body, "og:image"); got != base+"/og-image/site.png" {
 		t.Errorf("top og:image after reset = %q", got)
 	}
-	if d := env.server.generalSettings(); d.SiteOGImageCustom || !strings.HasPrefix(d.SiteOGImageURL, "/og-image/site.png?v=") {
+	if d := env.server.generalSettings(); d.SiteOGImageCustom || !strings.HasPrefix(d.SiteOGImageURL, "/og-image/site.png?design=clean&v=") {
 		t.Errorf("preview after reset = %q (custom %v)", d.SiteOGImageURL, d.SiteOGImageCustom)
 	}
 }
@@ -910,4 +911,77 @@ func TestGeneralSettingsMultilingualToggleMarksRemoteDirtyAndPushes(t *testing.T
 			t.Errorf("multilingual=%v: remote multilingual_enabled = %q, want %q", on, got, want)
 		}
 	}
+}
+
+// 基本設定で自動生成の OGP 画像のデザインを選んで保存する。画面には3つのデザインの見本の画像を並べ、保存済みの
+// デザインを選んだ状態で出す。知らない値は clean として保存し、欄を送らなければ保存済みのものを使い続ける。
+func TestGeneralSettingsOGImageDesign(t *testing.T) {
+	t.Parallel()
+	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
+		seedCategory(t, db, "未分類", "uncategorized", "")
+	})
+	adm := env.loggedIn(admin)
+
+	d := env.server.generalSettings()
+	if d.OGImageDesign != social.DesignClean || len(d.OGImageDesigns) != len(social.Designs) {
+		t.Fatalf("default design = %q, options = %+v", d.OGImageDesign, d.OGImageDesigns)
+	}
+	for _, o := range d.OGImageDesigns {
+		if !strings.HasPrefix(o.PreviewURL, "/og-image/site.png?design="+o.Value+"&v=") {
+			t.Errorf("preview URL of %s = %q", o.Value, o.PreviewURL)
+		}
+		res := adm.get(o.PreviewURL)
+		expectStatus(t, res, http.StatusOK)
+		if v := strings.Trim(res.Header.Get("ETag"), `"`); !strings.HasSuffix(o.PreviewURL, "&v="+v) {
+			t.Errorf("preview URL %q does not carry the image's version %s", o.PreviewURL, v)
+		}
+	}
+	page := adm.get("/admin/settings/general")
+	expectStatus(t, page, http.StatusOK)
+	expectContains(t, page.Body, `name="og_image_design" value="clean"`, `name="og_image_design" value="editorial"`,
+		`name="og_image_design" value="rich"`, `/og-image/site.png?design=rich&amp;v=`)
+	expectNotContains(t, page.Body, `value="editorial" checked`)
+
+	form := generalSettingsForm()
+	form.Set("og_image_design", "editorial")
+	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general?flash=settings_saved")
+	if got := env.setting(settingOGImageDesign); got != "editorial" {
+		t.Errorf("og_image_design = %q", got)
+	}
+	d = env.server.generalSettings()
+	// 「現在の SNS 共有用サムネイル」は選んでいるデザインの見本と同じ URL（画面を開いたときに描き直さない）。
+	if d.OGImageDesign != social.DesignEditorial || d.SiteOGImageURL != d.OGImageDesigns[1].PreviewURL ||
+		d.OGImageDesigns[1].Value != social.DesignEditorial {
+		t.Errorf("after saving: design = %q, preview = %q, options = %+v", d.OGImageDesign, d.SiteOGImageURL, d.OGImageDesigns)
+	}
+	if v := strings.Trim(adm.get("/og-image/site.png").Header.Get("ETag"), `"`); !strings.HasSuffix(d.SiteOGImageURL, "&v="+v) {
+		t.Errorf("current thumbnail URL %q is not the saved design's image %s", d.SiteOGImageURL, v)
+	}
+	expectContains(t, adm.get("/admin/settings/general").Body, `value="editorial" checked`)
+
+	// 欄が無ければ変えない。知らない値は clean にする。
+	form.Del("og_image_design")
+	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general?flash=settings_saved")
+	if got := env.setting(settingOGImageDesign); got != "editorial" {
+		t.Errorf("og_image_design without the field = %q", got)
+	}
+	form.Set("og_image_design", "neon")
+	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general?flash=settings_saved")
+	if got := env.setting(settingOGImageDesign); got != "clean" {
+		t.Errorf("og_image_design for an unknown value = %q", got)
+	}
+
+	// 入力の誤りで表示し直すときは、選んだデザイン（保存前）と「現在の SNS 共有用サムネイル」の見本をそろえて出す。
+	form.Set("og_image_design", "rich")
+	form.Set("base_url", "ftp://example.com")
+	res := adm.postForm("/admin/settings/general", form)
+	expectStatus(t, res, http.StatusUnprocessableEntity)
+	expectContains(t, res.Body, `value="rich" checked`, `id="site-og-image-preview" src="/og-image/site.png?design=rich&amp;v=`)
+	if got := env.setting(settingOGImageDesign); got != "clean" {
+		t.Errorf("og_image_design after an input error = %q", got)
+	}
+	form.Set("og_image_design", "clean")
+	res = adm.postForm("/admin/settings/general", form)
+	expectStatus(t, res, http.StatusUnprocessableEntity)
+	expectContains(t, res.Body, `value="clean" checked`, `id="site-og-image-preview" src="/og-image/site.png?design=clean&amp;v=`)
 }

@@ -470,6 +470,10 @@ type SyncSettings struct {
 	// ShowAuthor は記事や一覧に執筆者名を表示するか（基本設定の「記事や一覧に執筆者名を表示する」）。
 	// 知らない古い公開サーバーはこの項目を無視する（応答の SyncSettingsValues.ShowAuthor が nil になる）。
 	ShowAuthor *bool `json:"show_author,omitempty"`
+	// OGImageDesign は自動生成の OGP 画像のデザイン（基本設定の og_image_design。"clean"・"editorial"・"rich"）。
+	// 知らない値は "clean" として保存する。知らない古い公開サーバーはこの項目を無視する（応答の
+	// SyncSettingsValues.OGImageDesign が nil になる）。
+	OGImageDesign *string `json:"og_image_design,omitempty"`
 	// AIEnabled は AI 機能を使うか（PC の基本設定・「AI・外部連携」の ai_enabled）。公開サーバーは自分の settings の
 	// ai_enabled に保存し、OFF なら外部の AI アプリとの連携（MCP・OAuth・同期 API の mcp_*）を無いものとして 404 にする。
 	// 公開サーバーの環境変数 SORUS_AI=off は、この値より優先する（応答の SyncSettingsValues.AIForcedOff）。知らない古い
@@ -778,6 +782,8 @@ type SyncSettingsValues struct {
 	// ShowAuthor は記事や一覧に執筆者名を表示するか。この項目を知らない古い公開サーバーの応答には無く、
 	// 読んだ側では nil になる。
 	ShowAuthor *bool `json:"show_author,omitempty"`
+	// OGImageDesign は反映後の自動生成の OGP 画像のデザイン。この項目を知らない古い公開サーバーの応答には無い（nil）。
+	OGImageDesign *string `json:"og_image_design,omitempty"`
 	// AIEnabled は反映後に公開サーバーで AI 機能（外部の AI アプリとの連携を含む）が使えるか（環境変数の強制 OFF を
 	// 含めた実際の状態）。AI 機能の同期を知らない古い公開サーバーの応答には無い（nil）。AIForcedOff は公開サーバーの
 	// 環境変数 SORUS_AI=off で OFF に固定されているか（PC で ON にしても公開サーバーでは OFF のまま）。

@@ -34,6 +34,7 @@ import (
 	"sorus/internal/lock"
 	"sorus/internal/mcp"
 	"sorus/internal/revision"
+	"sorus/internal/social"
 	"sorus/internal/theme"
 	"sorus/internal/video"
 )
@@ -1671,6 +1672,10 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		// 管理画面の基本設定の保存と同じ形（"1" / "0"）で保存する。
 		updates = append(updates, update{settingShowAuthor, formatShowAuthor(*in.ShowAuthor)})
 	}
+	if in.OGImageDesign != nil {
+		// 管理画面の基本設定の保存と同じく、知らない値は既定のデザインにして保存する。
+		updates = append(updates, update{settingOGImageDesign, social.NormalizeDesign(*in.OGImageDesign)})
+	}
 	// AI 機能の ON/OFF（handlers_ai_switch.go）も、基本設定の保存と同じ形で保存する。環境変数 SORUS_AI=off は保存した値より
 	// 優先するため、保存しても公開サーバーでは OFF のまま（応答の AIForcedOff で PC に伝える）。
 	if in.AIEnabled != nil {
@@ -1836,6 +1841,7 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 	}
 	multilingual := s.isMultilingualEnabled()
 	showAuthor := s.getShowAuthor()
+	ogDesign := s.ogImageDesign()
 	aiOn := s.aiEnabled()
 	if in.RevokeAllMCP {
 		c.Logger().Infof("sync api: revoked %d MCP tokens and %d OAuth app connections", revokedTokens, revokedApps)
@@ -1864,6 +1870,7 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 			// 多言語対応の ON/OFF は、保存した値（無ければ英語の記事の有無から決めた値）を返す。
 			MultilingualEnabled: &multilingual,
 			ShowAuthor:          &showAuthor,
+			OGImageDesign:       &ogDesign,
 			// AI 機能は、環境変数の強制 OFF を含めた公開サーバーの実際の状態を返す。
 			AIEnabled:   &aiOn,
 			AIForcedOff: s.aiEnvForcedOff(),

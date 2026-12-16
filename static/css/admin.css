@@ -309,3 +309,14 @@ details[open] > summary .settings-chevron { transform: rotate(180deg); }
 /* 要約の項目の区切り: 先に見えている項目があるときだけ、あとの見えている項目の前に「·」を出す（隠した項目の前後に残らない）。
    サーバーの描画と editor.js の更新のどちらも同じ見た目になる。 */
 #article-settings-summary > [data-summary]:not([hidden]) ~ [data-summary]:not([hidden])::before { content: "\00b7"; margin-right: .5rem; color: #a1a1aa; }
+/* 基本設定の「自動生成する画像のデザイン」: 見本の画像を押して選ぶカード。選んだカードは濃い枠とチェックで示す。 */
+.og-design-card { display: flex; flex-direction: column; gap: .375rem; cursor: pointer; border: 1px solid var(--admin-line); border-radius: .5rem; padding: .5rem; background: #fff; transition: border-color .12s ease, box-shadow .12s ease; }
+.og-design-card:hover { border-color: #a1a1aa; }
+.og-design-card:has(input:checked) { border-color: var(--admin-ink); box-shadow: 0 0 0 1px var(--admin-ink); }
+.og-design-card:has(input:focus-visible) { outline: 2px solid #0284c7; outline-offset: 2px; }
+.og-design-thumb { display: block; width: 100%; height: auto; aspect-ratio: 1200 / 630; border-radius: .375rem; border: 1px solid var(--admin-line); background: var(--admin-surface); object-fit: cover; }
+.og-design-name { display: flex; align-items: center; gap: .5rem; font-size: .875rem; font-weight: 600; color: var(--admin-ink); }
+.og-design-check { position: relative; flex: none; width: 1rem; height: 1rem; border: 1px solid #a1a1aa; border-radius: 9999px; background: #fff; }
+.og-design-card:has(input:checked) .og-design-check { border-color: var(--admin-ink); background: var(--admin-ink); }
+.og-design-card:has(input:checked) .og-design-check::after { content: ""; position: absolute; left: .3rem; top: .15rem; width: .3rem; height: .5rem; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.og-design-hint { font-size: .75rem; line-height: 1.4; color: var(--admin-muted); }

@@ -275,10 +275,14 @@ type generalSettingsData struct {
 	FaviconURL    string
 	FaviconCustom bool
 	// SiteOGImageURL は SNS 共有用サムネイル（トップページ・一覧などの og:image）のプレビューの URL。カスタム画像を
-	// 設定していればその /uploads/ の URL、無ければ自動生成の /og-image/site.png（サイト名・説明を変えたらすぐに
-	// 描き直したものを表示するよう ?v= を付ける）。SiteOGImageCustom はカスタム画像を設定済みか。
+	// 設定していればその /uploads/ の URL、無ければ選んでいるデザインの見本（siteOGImagePreviewURL。OGImageDesigns の
+	// PreviewURL と同じ URL）。SiteOGImageCustom はカスタム画像を設定済みか。
 	SiteOGImageURL    string
 	SiteOGImageCustom bool
+	// OGImageDesign は自動生成の OGP 画像のデザイン（og_image_design。social.DesignClean など）。
+	// OGImageDesigns は選べるデザインと、それぞれの見本の画像の URL（基本設定の画面に並べる）。
+	OGImageDesign  string
+	OGImageDesigns []ogImageDesignOption
 	// ShowAuthor は記事や一覧に執筆者名を表示するか。
 	ShowAuthor bool
 	// BasicAuth は「基本設定」で閲覧制限（Basic 認証）を扱うか（デスクトップモードでないか。basicAuthApplies）。
@@ -383,6 +387,8 @@ func (s *Server) generalSettings() generalSettingsData {
 		FaviconCustom:         favicon != DefaultFaviconURL,
 		SiteOGImageURL:        ogImage,
 		SiteOGImageCustom:     ogImageCustom,
+		OGImageDesign:         s.ogImageDesign(),
+		OGImageDesigns:        s.ogImageDesignOptions(),
 		ShowAuthor:            s.getShowAuthor(),
 		BasicAuth:             manageBasicAuth,
 		BasicAuthEnabled:      basicAuth.Enabled,
@@ -474,6 +480,11 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		basicAuthRevision = c.FormValue("basic_auth_revision")
 	}
 	showAuthor := c.FormValue("show_author") == "1"
+	// 自動生成の OGP 画像のデザイン。欄が送られてこなければ（古い画面など）保存済みのものを使い続ける。
+	ogDesign := s.ogImageDesign()
+	if formHas(c, settingOGImageDesign) {
+		ogDesign = social.NormalizeDesign(c.FormValue(settingOGImageDesign))
+	}
 	// Cloudflare Web Analytics の API トークン（空欄なら保存済みのもの）とアカウント ID（handlers_analytics_cloudflare.go）。
 	cfAnalytics, cfAccountInput, cfAnalyticsErr := s.cloudflareAnalyticsForm(c)
 	// withInput は保存済みの設定 data に、閲覧制限以外の入力内容を重ねる。
@@ -481,6 +492,11 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		data.SiteName, data.SiteNameEn, data.SiteDescription, data.BaseURL = siteName, siteNameEn, siteDescription, baseURL
 		data.Copyright, data.AnalyticsTag, data.AnalyticsDashboardURL = copyright, analyticsTag, rawDashboardURL
 		data.ShowAuthor = showAuthor
+		data.OGImageDesign = ogDesign
+		if !data.SiteOGImageCustom {
+			// 「現在の SNS 共有用サムネイル」も、選び直したデザイン（保存前）の見本にそろえる。
+			data.SiteOGImageURL = s.siteOGImagePreviewURL(ogDesign)
+		}
 		data.MultilingualEnabled = multilingual
 		data.CloudflareAnalytics.AccountID = cfAccountInput
 		return data
@@ -541,6 +557,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		"analytics_dashboard_url":  dashboardURL,
 		settingShowAuthor:          showAuthorFlag,
 		settingMultilingualEnabled: multilingualFlag,
+		settingOGImageDesign:       ogDesign,
 	}
 	for k, v := range cfAnalytics {
 		settings[k] = v
@@ -718,6 +735,8 @@ type remoteGeneralSettingsValues struct {
 	AIEnabled bool
 	// SiteOGImage は公開サーバーへ画像とともに送る SNS 共有用サムネイルの URL（site_og_image。未設定なら空）。
 	SiteOGImage string
+	// OGImageDesign は公開サーバーへ送る自動生成の OGP 画像のデザイン（og_image_design）。
+	OGImageDesign string
 }
 
 // remoteGeneralSettings は公開サーバーへ送る基本設定の値を、handleRemoteSettingsPush と同じ規則で読む。
@@ -733,6 +752,7 @@ func (s *Server) remoteGeneralSettings() remoteGeneralSettingsValues {
 		ShowAuthor:          s.getShowAuthor(),
 		AIEnabled:           s.aiEnabled(),
 		SiteOGImage:         s.getSetting(settingSiteOGImage, ""),
+		OGImageDesign:       s.ogImageDesign(),
 	}
 	if base := s.getSetting("base_url", s.getBaseURL()); base != "" {
 		if u, err := url.Parse(base); err == nil && !isLoopbackHost(u.Hostname()) {
@@ -955,8 +975,35 @@ func (s *Server) siteOGImagePreview() (url string, custom bool) {
 	if u := s.getSetting(settingSiteOGImage, ""); u != "" {
 		return u, true
 	}
-	etag := social.ETag(social.SiteCard(s.getSiteName(), s.getSiteDescription()))
-	return siteOGImagePath + "?v=" + strings.Trim(etag, `"`), false
+	return s.siteOGImagePreviewURL(s.ogImageDesign()), false
+}
+
+// siteOGImagePreviewURL はサイト全体の自動生成の OGP 画像を design で描いた見本の URL。保存していないデザインでも
+// 描けるよう ?design= を付け、ブラウザのキャッシュに前の画像が残らないよう、内容（サイト名・説明・デザイン・
+// ファビコン）から決まる版を ?v= に付ける。デザインの見本と「現在の SNS 共有用サムネイル」は同じ URL になる。
+func (s *Server) siteOGImagePreviewURL(design string) string {
+	v := strings.Trim(social.ETag(s.siteOGCard(design)), `"`)
+	return siteOGImagePath + "?design=" + url.QueryEscape(design) + "&v=" + v
+}
+
+// ogImageDesignOption は基本設定の画面で選べる OGP 画像のデザイン1つ。
+type ogImageDesignOption struct {
+	// Value は social.DesignClean などのデザインの名前。LabelKey・HintKey はその名前と短い説明の辞書（internal/i18n）のキー。
+	Value, LabelKey, HintKey string
+	// PreviewURL はこのデザインで描いたサイト全体の OGP 画像の URL（/og-image/site.png?design=...&v=...）。
+	PreviewURL string
+}
+
+// ogImageDesignOptions は選べるデザインを、見本の画像の URL とともに返す。
+func (s *Server) ogImageDesignOptions() []ogImageDesignOption {
+	opts := make([]ogImageDesignOption, 0, len(social.Designs))
+	for _, d := range social.Designs {
+		opts = append(opts, ogImageDesignOption{
+			Value: d, LabelKey: "og_design_" + d, HintKey: "og_design_" + d + "_hint",
+			PreviewURL: s.siteOGImagePreviewURL(d),
+		})
+	}
+	return opts
 }
 
 // saveSiteOGImage はアップロードされた SNS 共有用サムネイル（JPEG・PNG・WebP）を、記事の画像と同じ検査・変換

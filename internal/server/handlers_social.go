@@ -22,8 +22,10 @@ import (
 const (
 	// OGImageURLPrefix は動的 OGP 画像を配信する URL パス（/og-image/<slug>.png）。
 	OGImageURLPrefix = "/og-image/"
-	// ogImageMaxAge は動的 OGP 画像をブラウザ・CDN にキャッシュさせる秒数。記事を直したら ETag で再検証させる。
-	ogImageMaxAge = 3600
+	// ogImageCacheControl は動的 OGP 画像の Cache-Control。og:image の URL（/og-image/<slug>.png）は記事の題名や
+	// 基本設定のデザイン・ファビコンを変えても同じため、ブラウザ・CDN に毎回 ETag で確かめさせ、変えたらすぐに
+	// 新しい画像を返す。変わっていなければ画像を描かずに 304 を返すため、確かめる手間は小さい。
+	ogImageCacheControl = "public, max-age=0, must-revalidate"
 	// socialSummaryRunes は抜粋の無い記事で、本文の先頭から告知文の要約に使う文字数。
 	socialSummaryRunes = 300
 )
@@ -50,15 +52,22 @@ func (s *Server) siteOGImageURL(base string) string {
 
 // handleOGImage は公開中の記事のタイトル・カテゴリ・サイト名を描いた 1200×630 の PNG を返す。
 // 固定ページはカテゴリと日付を持たないため、タイトルとサイト名だけを描く。/og-image/site.png は記事ではなく、
-// サイト名とサイトの説明を描いたサイト全体の OGP 画像（social.SiteCard）を返す。
+// サイト名とサイトの説明を描いたサイト全体の OGP 画像（social.SiteCard）を返す。site.png は ?design=（clean・
+// editorial・rich）で、保存済みのデザインの代わりにそのデザインで描く（基本設定の画面の見本）。どの画像も基本設定の
+// デザイン（og_image_design）とファビコンで描く。
 // 描いた画像は内容ごとにメモリにキャッシュし（social.Generator）、ETag で条件付き GET に 304 を返す。
 func (s *Server) handleOGImage(c echo.Context) error {
 	slug, ok := strings.CutSuffix(pathParam(c, "file"), ".png")
 	if !ok || slug == "" {
 		return echo.ErrNotFound
 	}
+	design := s.ogImageDesign()
 	if slug == siteOGImageSlug {
-		return s.serveOGImage(c, social.SiteCard(s.getSiteName(), s.getSiteDescription()))
+		// 基本設定の画面は ?design= で、保存前のデザインの見本を表示する。
+		if q := c.QueryParam("design"); social.IsDesign(q) {
+			design = q
+		}
+		return s.serveOGImage(c, s.siteOGCard(design))
 	}
 	var row struct {
 		Title       string       `db:"title"`
@@ -84,13 +93,13 @@ func (s *Server) handleOGImage(c echo.Context) error {
 	if row.Kind == article.KindPage {
 		card.Category, card.Footer = "", ""
 	}
-	return s.serveOGImage(c, card)
+	return s.serveOGImage(c, s.ogCard(card, design))
 }
 
 // serveOGImage は card を描いた PNG を返す。条件付き GET（If-None-Match）は画像を描かずに ETag だけで 304 を返す。
 func (s *Server) serveOGImage(c echo.Context, card social.Card) error {
 	h := c.Response().Header()
-	h.Set("Cache-Control", "public, max-age="+strconv.Itoa(ogImageMaxAge))
+	h.Set("Cache-Control", ogImageCacheControl)
 	// 再検証（If-None-Match）は画像を描かずに ETag だけで応じる。
 	if etag := social.ETag(card); etagMatches(c.Request().Header.Get("If-None-Match"), etag) {
 		h.Set("ETag", etag)

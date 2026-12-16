@@ -12,6 +12,7 @@ import (
 	"hash/fnv"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"io"
 	"strings"
@@ -88,6 +89,45 @@ type Card struct {
 	SiteName string
 	// Footer は右下に添える補足（公開日など）。
 	Footer string
+	// Design は背景と配色のデザイン（DesignClean・DesignEditorial・DesignRich）。空や知らない値は DesignClean。
+	Design string
+	// Favicon はサイトのファビコン（PNG・JPEG・WebP をデコードしたもの）。ロゴマークや背景に使う。
+	// nil（未設定・SVG や ICO・読めないとき）ならメディア名の頭文字のロゴマークとカテゴリの配色だけで描く。
+	Favicon image.Image
+	// FaviconHash は Favicon の内容から決まる識別子（ファイルの SHA-256 など）。キャッシュキーと ETag に含め、
+	// ファビコンを替えたら別の画像になるようにする。Favicon が nil なら無視する。
+	FaviconHash string
+}
+
+// OGP 画像のデザイン。基本設定（og_image_design）で選ぶ。
+const (
+	// DesignClean はカテゴリの配色のグラデーションに白いカードを重ねた標準のデザイン（既定）。
+	DesignClean = "clean"
+	// DesignEditorial はオフホワイトの紙面に、カテゴリの色の縦の線を引いた雑誌風のデザイン。
+	DesignEditorial = "editorial"
+	// DesignRich はファビコン（無ければカテゴリの配色）をぼかした背景に、すりガラス風の暗いパネルを重ねたデザイン。
+	DesignRich = "rich"
+)
+
+// Designs は選べるデザインの一覧（管理画面に出す順）。
+var Designs = []string{DesignClean, DesignEditorial, DesignRich}
+
+// IsDesign は d が選べるデザインの名前かを返す。
+func IsDesign(d string) bool {
+	for _, v := range Designs {
+		if d == v {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeDesign は d を選べるデザインの名前にする。空や知らない値は DesignClean。
+func NormalizeDesign(d string) string {
+	if IsDesign(d) {
+		return d
+	}
+	return DesignClean
 }
 
 // SiteCard はサイト全体の OGP 画像（トップページ・一覧・カテゴリ・検索のページで使う）の Card を返す。
@@ -98,19 +138,27 @@ func SiteCard(siteName, description string) Card {
 
 // normalized は空白を詰め、各項目を最大文字数で切り詰めた Card を返す。
 func (c Card) normalized() Card {
-	return Card{
+	n := Card{
 		Title:       clip(c.Title, maxTitleRunes),
 		Description: clip(c.Description, maxDescriptionRunes),
 		Category:    clip(c.Category, maxCategoryRunes),
 		SiteName:    clip(c.SiteName, maxSiteRunes),
 		Footer:      clip(c.Footer, maxFooterRunes),
+		Design:      NormalizeDesign(c.Design),
+		Favicon:     c.Favicon,
+		FaviconHash: c.FaviconHash,
 	}
+	if n.Favicon == nil {
+		n.FaviconHash = ""
+	}
+	return n
 }
 
-// key は Card の内容から決まるキャッシュキー。タイトルやカテゴリ名が変われば別の画像になる。
+// key は Card の内容から決まるキャッシュキー。タイトルやカテゴリ名・デザイン・ファビコンが変われば別の画像になる。
+// normalized の後に呼ぶ（Favicon が nil なら FaviconHash は空になっている）。
 func (c Card) key() string {
 	h := sha256.New()
-	for _, s := range []string{c.Title, c.Description, c.Category, c.SiteName, c.Footer} {
+	for _, s := range []string{c.Title, c.Description, c.Category, c.SiteName, c.Footer, c.Design, c.FaviconHash} {
 		io.WriteString(h, s)
 		h.Write([]byte{0})
 	}
@@ -199,6 +247,8 @@ var (
 )
 
 // Render は card を 1200×630 の OGP 画像に描く。並行に呼んでよい。
+// 背景と配色は card.Design（clean・editorial・rich）で決まり、文字の並べ方（カテゴリ・タイトル・説明・区切り線・
+// ロゴとメディア名・公開日）はどのデザインでも同じ。
 func Render(card Card) (*image.RGBA, error) {
 	f, err := loadFont()
 	if err != nil {
@@ -208,17 +258,35 @@ func Render(card Card) (*image.RGBA, error) {
 	pal := paletteFor(card.Category)
 	img := image.NewRGBA(image.Rect(0, 0, OGPWidth, OGPHeight))
 
-	// 背景: 左上から右下への斜めのグラデーションに、半透明の円と輪を重ねる。
-	fillGradient(img, pal.from, pal.to)
-	fillCircle(img, 1110, 40, 250, color.NRGBA{0xff, 0xff, 0xff, 0x1c})
-	strokeCircle(img, 1110, 40, 330, 2, color.NRGBA{0xff, 0xff, 0xff, 0x30})
-	fillCircle(img, 70, 640, 170, color.NRGBA{0xff, 0xff, 0xff, 0x14})
-	fillRoundedRect(img, cardMargin, cardMargin, OGPWidth-cardMargin, OGPHeight-cardMargin, cardRadius, white)
+	var lay layout
+	switch card.Design {
+	case DesignEditorial:
+		lay = drawEditorial(img, pal, card.Favicon)
+	case DesignRich:
+		lay = drawRich(img, pal, card.Favicon)
+	default:
+		lay = drawClean(img, pal)
+	}
+	return img, drawContent(img, f, card, lay)
+}
 
+// layout はデザインごとの文字の位置（px）と配色。背景を描いた後、drawContent がこれに従って文字を並べる。
+type layout struct {
+	left, right, top, titleBottom, dividerY, footerCenter int
+	// ink はタイトル、muted は説明文と公開日、siteInk はメディア名、rule は区切り線の色。
+	ink, muted, siteInk, rule color.Color
+	// badgeBg・badgeInk はカテゴリのバッジの地と文字の色。logoBg は頭文字のロゴマークの地の色。
+	badgeBg, badgeInk, logoBg color.Color
+	// faviconPlate はファビコンの後ろに白い角丸の台を敷くか（暗い背景で、透過したファビコンを見失わないため）。
+	faviconPlate bool
+}
+
+// drawContent は lay に従って、カテゴリ・タイトル（と説明文）・区切り線・ロゴとメディア名・公開日を描く。
+func drawContent(img *image.RGBA, f *opentype.Font, card Card, lay layout) error {
 	// 描けない文字（絵文字など、フォントに無い字）は豆腐（□）にせず取り除く。
 	probe, err := newFace(f, siteSize)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer probe.Close()
 	title := printable(probe, card.Title)
@@ -230,22 +298,22 @@ func Render(card Card) (*image.RGBA, error) {
 		title = siteName
 	}
 
-	top := contentTop
+	top := lay.top
 	if category != "" {
 		face, err := newFace(f, badgeSize)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		category = fitWidth(face, category, fixed.I(contentRight-contentLeft-2*badgePadding))
+		category = fitWidth(face, category, fixed.I(lay.right-lay.left-2*badgePadding))
 		w := measure(face, category).Ceil() + 2*badgePadding
-		fillRoundedRect(img, contentLeft, top, contentLeft+w, top+badgeHeight, badgeHeight/2, pal.to)
-		drawString(img, face, contentLeft+badgePadding, baselineAt(top+badgeHeight/2, badgeSize), category, white)
+		fillRoundedRect(img, lay.left, top, lay.left+w, top+badgeHeight, badgeHeight/2, lay.badgeBg)
+		drawString(img, face, lay.left+badgePadding, baselineAt(top+badgeHeight/2, badgeSize), category, lay.badgeInk)
 		face.Close()
 		top += badgeHeight + 28
 	}
 
 	// タイトル（と説明文）: それぞれ収まる最大の文字サイズで折り返し、まとめて残りの領域の上下中央に置く。
-	textWidth := fixed.I(contentRight - contentLeft)
+	textWidth := fixed.I(lay.right - lay.left)
 	sized := func(size float64) (font.Face, error) { return newFace(f, size) }
 	maxLines := titleMaxLine
 	if description != "" {
@@ -253,7 +321,7 @@ func Render(card Card) (*image.RGBA, error) {
 	}
 	face, size, lines, err := fitLines(title, titleSizes, maxLines, textWidth, sized)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer face.Close()
 	lineHeight := size * titleLineHeight
@@ -265,7 +333,7 @@ func Render(card Card) (*image.RGBA, error) {
 	)
 	if description != "" {
 		if descFace, descSize, descLines, err = fitLines(description, descriptionSizes, descriptionMaxLine, textWidth, sized); err != nil {
-			return nil, err
+			return err
 		}
 		defer descFace.Close()
 	}
@@ -273,48 +341,53 @@ func Render(card Card) (*image.RGBA, error) {
 	if len(descLines) > 0 {
 		blockHeight = descTop + float64(len(descLines)-1)*descSize*descriptionLineHeight + descSize
 	}
-	y := float64(top) + (float64(titleBottom-top)-blockHeight)/2
+	y := float64(top) + (float64(lay.titleBottom-top)-blockHeight)/2
 	for i, line := range lines {
-		drawString(img, face, contentLeft, int(y+emTop*size+float64(i)*lineHeight+0.5), line, titleInk)
+		drawString(img, face, lay.left, int(y+emTop*size+float64(i)*lineHeight+0.5), line, lay.ink)
 	}
 	for i, line := range descLines {
-		drawString(img, descFace, contentLeft, int(y+descTop+emTop*descSize+float64(i)*descSize*descriptionLineHeight+0.5), line, mutedInk)
+		drawString(img, descFace, lay.left, int(y+descTop+emTop*descSize+float64(i)*descSize*descriptionLineHeight+0.5), line, lay.muted)
 	}
 
-	fillRect(img, image.Rect(contentLeft, dividerY, contentRight, dividerY+2), ruleColor)
+	fillRect(img, image.Rect(lay.left, lay.dividerY, lay.right, lay.dividerY+2), lay.rule)
 
-	// フッター: ロゴマーク（メディア名の頭文字）とメディア名、右端に公開日など。
+	// フッター: ロゴマーク（ファビコン、無ければメディア名の頭文字）とメディア名、右端に公開日など。
 	if siteName != "" {
-		fillCircle(img, contentLeft+logoRadius, footerCenter, logoRadius, pal.from)
-		initial, _ := utf8.DecodeRuneInString(siteName)
-		face, err := newFace(f, 24)
-		if err != nil {
-			return nil, err
+		logoX, logoY := lay.left, lay.footerCenter-logoRadius
+		if card.Favicon != nil {
+			drawFaviconLogo(img, card.Favicon, logoX, logoY, 2*logoRadius, lay.faviconPlate)
+		} else {
+			fillCircle(img, float64(logoX+logoRadius), float64(lay.footerCenter), logoRadius, lay.logoBg)
+			initial, _ := utf8.DecodeRuneInString(siteName)
+			face, err := newFace(f, 24)
+			if err != nil {
+				return err
+			}
+			iw := measure(face, string(initial)).Round()
+			drawString(img, face, logoX+logoRadius-iw/2, baselineAt(lay.footerCenter, 24), string(initial), white)
+			face.Close()
 		}
-		iw := measure(face, string(initial)).Round()
-		drawString(img, face, contentLeft+logoRadius-iw/2, baselineAt(footerCenter, 24), string(initial), white)
-		face.Close()
 
-		face, err = newFace(f, siteSize)
+		face, err := newFace(f, siteSize)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		// 右端の公開日などと重ならないよう、メディア名の幅を抑える。
-		nameLeft := contentLeft + 2*logoRadius + 16
-		name := fitWidth(face, siteName, fixed.I(contentRight-nameLeft-280))
-		drawString(img, face, nameLeft, baselineAt(footerCenter, siteSize), name, pal.from)
+		nameLeft := lay.left + 2*logoRadius + 16
+		name := fitWidth(face, siteName, fixed.I(lay.right-nameLeft-280))
+		drawString(img, face, nameLeft, baselineAt(lay.footerCenter, siteSize), name, lay.siteInk)
 		face.Close()
 	}
 	if footer != "" {
 		face, err := newFace(f, footerSize)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		w := measure(face, footer).Ceil()
-		drawString(img, face, contentRight-w, baselineAt(footerCenter, footerSize), footer, mutedInk)
+		drawString(img, face, lay.right-w, baselineAt(lay.footerCenter, footerSize), footer, lay.muted)
 		face.Close()
 	}
-	return img, nil
+	return nil
 }
 
 // EncodePNG は card を描いた PNG を返す。
@@ -381,13 +454,9 @@ func lerp8(a, b uint8, t float64) uint8 {
 	return uint8(float64(a) + (float64(b)-float64(a))*t + 0.5)
 }
 
-func fillRect(img *image.RGBA, r image.Rectangle, c color.RGBA) {
-	r = r.Intersect(img.Bounds())
-	for y := r.Min.Y; y < r.Max.Y; y++ {
-		for x := r.Min.X; x < r.Max.X; x++ {
-			img.SetRGBA(x, y, c)
-		}
-	}
+// fillRect は矩形 r を c で塗る（半透明の色は下に重ねる）。
+func fillRect(img *image.RGBA, r image.Rectangle, c color.Color) {
+	draw.Draw(img, r.Intersect(img.Bounds()), image.NewUniform(c), image.Point{}, draw.Over)
 }
 
 // fillPath は path で描いた図形を c で塗る（アンチエイリアス付き）。bounds は図形の外接矩形で、
@@ -448,18 +517,33 @@ func strokeCircle(img *image.RGBA, cx, cy, r, width float64, c color.Color) {
 
 // fillRoundedRect は角の半径 radius の角丸矩形を塗る。
 func fillRoundedRect(img *image.RGBA, x0, y0, x1, y1, radius int, c color.Color) {
-	fx0, fy0, fx1, fy1 := float64(x0), float64(y0), float64(x1), float64(y1)
-	r := min(float64(radius), (fx1-fx0)/2, (fy1-fy0)/2)
-	k := kappa * r
 	fillPath(img, image.Rect(x0, y0, x1, y1), c, func(z *vector.Rasterizer, pt func(x, y float64) (float32, float32)) {
-		move := func(x, y float64) { px, py := pt(x, y); z.MoveTo(px, py) }
-		line := func(x, y float64) { px, py := pt(x, y); z.LineTo(px, py) }
-		cubic := func(x1, y1, x2, y2, x3, y3 float64) {
-			ax, ay := pt(x1, y1)
-			bx, by := pt(x2, y2)
-			dx, dy := pt(x3, y3)
-			z.CubeTo(ax, ay, bx, by, dx, dy)
-		}
+		addRoundedRect(z, pt, float64(x0), float64(y0), float64(x1), float64(y1), float64(radius), true)
+	})
+}
+
+// strokeRoundedRect は角丸矩形の内側に沿った太さ width の枠線を描く。外周と逆向きの内周で中を抜く。
+func strokeRoundedRect(img *image.RGBA, x0, y0, x1, y1, radius int, width float64, c color.Color) {
+	fx0, fy0, fx1, fy1, r := float64(x0), float64(y0), float64(x1), float64(y1), float64(radius)
+	fillPath(img, image.Rect(x0, y0, x1, y1), c, func(z *vector.Rasterizer, pt func(x, y float64) (float32, float32)) {
+		addRoundedRect(z, pt, fx0, fy0, fx1, fy1, r, true)
+		addRoundedRect(z, pt, fx0+width, fy0+width, fx1-width, fy1-width, max(r-width, 0), false)
+	})
+}
+
+// addRoundedRect は角の半径 radius の角丸矩形をパスに加える。clockwise で向きを変える（枠の内側の穴に使う）。
+func addRoundedRect(z *vector.Rasterizer, pt func(x, y float64) (float32, float32), fx0, fy0, fx1, fy1, radius float64, clockwise bool) {
+	r := min(radius, (fx1-fx0)/2, (fy1-fy0)/2)
+	k := kappa * r
+	move := func(x, y float64) { px, py := pt(x, y); z.MoveTo(px, py) }
+	line := func(x, y float64) { px, py := pt(x, y); z.LineTo(px, py) }
+	cubic := func(x1, y1, x2, y2, x3, y3 float64) {
+		ax, ay := pt(x1, y1)
+		bx, by := pt(x2, y2)
+		dx, dy := pt(x3, y3)
+		z.CubeTo(ax, ay, bx, by, dx, dy)
+	}
+	if clockwise {
 		move(fx0+r, fy0)
 		line(fx1-r, fy0)
 		cubic(fx1-r+k, fy0, fx1, fy0+r-k, fx1, fy0+r)
@@ -469,6 +553,15 @@ func fillRoundedRect(img *image.RGBA, x0, y0, x1, y1, radius int, c color.Color)
 		cubic(fx0+r-k, fy1, fx0, fy1-r+k, fx0, fy1-r)
 		line(fx0, fy0+r)
 		cubic(fx0, fy0+r-k, fx0+r-k, fy0, fx0+r, fy0)
-		z.ClosePath()
-	})
+	} else {
+		move(fx0+r, fy0)
+		cubic(fx0+r-k, fy0, fx0, fy0+r-k, fx0, fy0+r)
+		line(fx0, fy1-r)
+		cubic(fx0, fy1-r+k, fx0+r-k, fy1, fx0+r, fy1)
+		line(fx1-r, fy1)
+		cubic(fx1-r+k, fy1, fx1, fy1-r+k, fx1, fy1-r)
+		line(fx1, fy0+r)
+		cubic(fx1, fy0+r-k, fx1-r+k, fy0, fx1-r, fy0)
+	}
+	z.ClosePath()
 }

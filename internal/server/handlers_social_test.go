@@ -57,7 +57,8 @@ func TestOGImageEndpoint(t *testing.T) {
 		t.Errorf("image size = %v, want 1200x630", b)
 	}
 	etag := res.Header.Get("ETag")
-	if etag == "" || !strings.Contains(res.Header.Get("Cache-Control"), "max-age=") {
+	// og:image の URL は変えても同じため、毎回 ETag で確かめさせる（題名・デザイン・ファビコンの変更をすぐに反映する）。
+	if etag == "" || res.Header.Get("Cache-Control") != "public, max-age=0, must-revalidate" {
 		t.Errorf("ETag = %q, Cache-Control = %q", etag, res.Header.Get("Cache-Control"))
 	}
 	if res.Header.Get("Content-Encoding") != "" {
@@ -168,8 +169,8 @@ func TestOGImageSiteCard(t *testing.T) {
 	if etag := res.Header.Get("ETag"); etag != want {
 		t.Errorf("ETag = %q, want the site card %s (not the article with the slug site)", etag, want)
 	}
-	if !strings.Contains(res.Header.Get("Cache-Control"), "max-age=") {
-		t.Errorf("Cache-Control = %q", res.Header.Get("Cache-Control"))
+	if got := res.Header.Get("Cache-Control"); got != "public, max-age=0, must-revalidate" {
+		t.Errorf("Cache-Control = %q", got)
 	}
 	req, _ := http.NewRequest(http.MethodGet, env.srv.URL+"/og-image/site.png", nil)
 	req.Header.Set("If-None-Match", want)
@@ -465,5 +466,132 @@ func TestMarkdownSummary(t *testing.T) {
 	}
 	if markdownSummary("  ", 5) != "" {
 		t.Error("blank markdown should give an empty summary")
+	}
+}
+
+// 自動生成の OGP 画像は基本設定のデザイン（og_image_design）で描く。/og-image/site.png?design= は保存済みの
+// デザインの代わりにそのデザインで描き（基本設定の画面の見本）、知らない値は無視する。記事の画像も保存済みの
+// デザインで描く。
+func TestOGImageDesign(t *testing.T) {
+	t.Parallel()
+	env := newPublicEnv(t)
+	seedArticle(t, env.db, article.Article{Title: "デザインの記事", Slug: "design-post", ContentMarkdown: "本文",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+	c := env.newClient()
+	site := func(design string) string {
+		return social.ETag(social.Card{Title: "テスト大学新聞", Description: "学生が運営するメディア", SiteName: "テスト大学新聞", Design: design})
+	}
+	etags := map[string]bool{}
+	for _, d := range social.Designs {
+		res := c.get("/og-image/site.png?design=" + d)
+		expectStatus(t, res, http.StatusOK)
+		if got := res.Header.Get("ETag"); got != site(d) {
+			t.Errorf("design %s: ETag = %q, want %s", d, got, site(d))
+		}
+		if _, err := png.Decode(strings.NewReader(res.Body)); err != nil {
+			t.Errorf("design %s: decode: %v", d, err)
+		}
+		etags[res.Header.Get("ETag")] = true
+	}
+	if len(etags) != len(social.Designs) {
+		t.Errorf("designs share ETags: %v", etags)
+	}
+	// 知らない値は無視して、保存済みのデザイン（未設定なら clean）で描く。
+	if got := c.get("/og-image/site.png?design=neon").Header.Get("ETag"); got != site(social.DesignClean) {
+		t.Errorf("unknown design ETag = %q, want clean", got)
+	}
+
+	articleETag := func() string {
+		res := c.get("/og-image/design-post.png")
+		expectStatus(t, res, http.StatusOK)
+		return res.Header.Get("ETag")
+	}
+	cleanArticle := articleETag()
+	if _, err := env.db.Exec(`INSERT INTO settings (key, value) VALUES (?, 'rich')`, settingOGImageDesign); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.get("/og-image/site.png").Header.Get("ETag"); got != site(social.DesignRich) {
+		t.Errorf("saved rich design: site ETag = %q, want %s", got, site(social.DesignRich))
+	}
+	if got := c.get("/og-image/site.png?design=editorial").Header.Get("ETag"); got != site(social.DesignEditorial) {
+		t.Errorf("preview overrides the saved design: ETag = %q", got)
+	}
+	if got := articleETag(); got == cleanArticle {
+		t.Error("article OGP image ignores the saved design")
+	}
+	// デザインを変える前の画像をキャッシュしたブラウザ・CDN の再検証（同じ URL）には、304 ではなく新しい画像を返す。
+	req, _ := http.NewRequest(http.MethodGet, env.srv.URL+"/og-image/design-post.png", nil)
+	req.Header.Set("If-None-Match", cleanArticle)
+	if res := c.do(req); res.StatusCode != http.StatusOK || res.Header.Get("ETag") == cleanArticle {
+		t.Errorf("revalidation after the design change: status %d etag %q, want 200 with a new ETag", res.StatusCode, res.Header.Get("ETag"))
+	}
+}
+
+// OGP 画像はラスタ画像（PNG・WebP）のファビコンをロゴに使い、ファビコンを替えると別の画像（ETag）になる。
+// SVG（既定のファビコン）・ファイルが無いときはファビコン無しで描く。
+func TestOGImageUsesFavicon(t *testing.T) {
+	t.Parallel()
+	env := newPublicEnv(t)
+	c := env.newClient()
+	plain := social.ETag(social.SiteCard("テスト大学新聞", "学生が運営するメディア"))
+	if img, hash := env.server.ogImageFavicon(); img != nil || hash != "" {
+		t.Fatalf("default SVG favicon decoded: %v %q", img, hash)
+	}
+	adm := env.loggedIn(admin)
+	form := url.Values{"site_name": {"テスト大学新聞"}, "site_description": {"学生が運営するメディア"}}
+	expectRedirect(t, adm.postSettingsWithFile(form, "favicon", "icon.png", "image/png", pngBytes(t, 64, 64)), "/admin/settings/general")
+	img, hash := env.server.ogImageFavicon()
+	if img == nil || hash == "" {
+		t.Fatal("uploaded PNG favicon was not decoded")
+	}
+	withFav := c.get("/og-image/site.png").Header.Get("ETag")
+	if withFav == plain {
+		t.Error("ETag does not change with the favicon")
+	}
+	// ファイルが無ければ（公開サーバーなど）ファビコン無しで描く。URL が同じでも、ファイルを消した・壊した・
+	// 戻したことはキャッシュを消さなくてもすぐに反映する。
+	file := filepath.Join(env.uploadDir, strings.TrimPrefix(env.setting("favicon_url"), UploadURLPrefix))
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.get("/og-image/site.png").Header.Get("ETag"); got != plain {
+		t.Errorf("missing favicon file: ETag = %q, want %s", got, plain)
+	}
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.get("/og-image/site.png").Header.Get("ETag"); got != withFav {
+		t.Errorf("restored favicon file: ETag = %q, want %s", got, withFav)
+	}
+	if err := os.WriteFile(file, []byte("broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.get("/og-image/site.png").Header.Get("ETag"); got != plain {
+		t.Errorf("broken favicon file: ETag = %q, want %s", got, plain)
+	}
+	// 同じ画像をもう一度アップロードすると（同じ URL のファイルを置き直す）、ファビコン付きに戻る。
+	expectRedirect(t, adm.postSettingsWithFile(form, "favicon", "icon.png", "image/png", data), "/admin/settings/general")
+	if got := c.get("/og-image/site.png").Header.Get("ETag"); got != withFav {
+		t.Errorf("re-uploaded favicon: ETag = %q, want %s", got, withFav)
+	}
+}
+
+func TestDecodeOGFavicon(t *testing.T) {
+	if _, ok := decodeOGFavicon(pngBytes(t, 16, 16)); !ok {
+		t.Error("PNG favicon not decoded")
+	}
+	for name, data := range map[string][]byte{
+		"svg":   []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`),
+		"ico":   {0, 0, 1, 0, 1, 0},
+		"empty": nil,
+		"huge":  pngBytes(t, ogFaviconMaxSide+1, 1),
+	} {
+		if img, ok := decodeOGFavicon(data); ok || img != nil {
+			t.Errorf("%s: decoded", name)
+		}
 	}
 }

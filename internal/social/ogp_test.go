@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -405,4 +407,138 @@ func BenchmarkRender(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// testFavicon は左半分が橙・右半分が水色の 64×64 のファビコン。
+func testFavicon() *image.RGBA {
+	fav := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			c := color.RGBA{0xf5, 0x9e, 0x0b, 0xff}
+			if x >= 32 {
+				c = color.RGBA{0x38, 0xbd, 0xf8, 0xff}
+			}
+			fav.SetRGBA(x, y, c)
+		}
+	}
+	return fav
+}
+
+// 3つのデザインすべてで、ファビコンの有無・長いタイトルにかかわらず 1200×630 の PNG を描き、デザインと
+// ファビコンの違いで画像と ETag が変わる。
+func TestRenderDesigns(t *testing.T) {
+	fav := testFavicon()
+	titles := map[string]string{
+		"short": "春の図書館",
+		"long":  strings.Repeat("学生記者が「春の図書館」で出会った一冊について長く語る記事のタイトル。", 6),
+	}
+	seenPNG := map[string]string{}
+	seenETag := map[string]string{}
+	for _, design := range Designs {
+		for _, withFav := range []bool{false, true} {
+			for name, title := range titles {
+				card := Card{Title: title, Category: "キャンパスライフ", SiteName: "学生メディア", Footer: "2026.10.20", Design: design}
+				if withFav {
+					card.Favicon, card.FaviconHash = fav, "fav1"
+				}
+				data, err := EncodePNG(card)
+				if err != nil {
+					t.Fatalf("%s/%v/%s: EncodePNG: %v", design, withFav, name, err)
+				}
+				img, err := png.Decode(bytes.NewReader(data))
+				if err != nil {
+					t.Fatalf("decode: %v", err)
+				}
+				if b := img.Bounds(); b.Dx() != OGPWidth || b.Dy() != OGPHeight {
+					t.Fatalf("%s: size = %v", design, b)
+				}
+				id := fmt.Sprintf("%s/%v/%s", design, withFav, name)
+				if prev, ok := seenPNG[string(data)]; ok {
+					t.Errorf("%s draws the same image as %s", id, prev)
+				}
+				seenPNG[string(data)] = id
+				etag := ETag(card)
+				if prev, ok := seenETag[etag]; ok {
+					t.Errorf("%s has the same ETag as %s", id, prev)
+				}
+				seenETag[etag] = id
+			}
+		}
+	}
+	// ファビコンを替えれば（ハッシュが変われば）ETag も変わる。ファビコンが無ければハッシュは無視する。
+	base := Card{Title: "a", Design: DesignRich, Favicon: fav, FaviconHash: "fav1"}
+	other := base
+	other.FaviconHash = "fav2"
+	if ETag(base) == ETag(other) {
+		t.Error("ETag does not depend on the favicon hash")
+	}
+	if ETag(Card{Title: "a", FaviconHash: "x"}) != ETag(Card{Title: "a"}) {
+		t.Error("FaviconHash without a favicon changes the ETag")
+	}
+	// 空や知らないデザインは clean と同じ。
+	if ETag(Card{Title: "a"}) != ETag(Card{Title: "a", Design: DesignClean}) ||
+		ETag(Card{Title: "a", Design: "neon"}) != ETag(Card{Title: "a", Design: DesignClean}) {
+		t.Error("empty or unknown design is not normalized to clean")
+	}
+}
+
+func TestNormalizeDesign(t *testing.T) {
+	for in, want := range map[string]string{"": DesignClean, "clean": DesignClean, "editorial": DesignEditorial, "rich": DesignRich, "Rich": DesignClean, "x": DesignClean} {
+		if got := NormalizeDesign(in); got != want {
+			t.Errorf("NormalizeDesign(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// 文字の下地: どのデザインでもタイトルは下地と高いコントラストで描く。リッチはファビコンが白一色でも、パネルの
+// 地は暗く、タイトルは白に近い色で描く。
+func TestRenderDesignsKeepTextReadable(t *testing.T) {
+	whiteFav := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	for i := range whiteFav.Pix {
+		whiteFav.Pix[i] = 0xff
+	}
+	cases := []struct {
+		design string
+		ink    color.RGBA
+		// bg は文字の無いパネル（カード・紙面）の地を調べる点。
+		bgX, bgY int
+	}{
+		{DesignClean, titleInk, OGPWidth / 2, 90},
+		{DesignEditorial, titleInk, OGPWidth / 2, 40},
+		{DesignRich, richInk, OGPWidth / 2, 90},
+	}
+	for _, tc := range cases {
+		card := Card{Title: "春の図書館で出会った一冊", SiteName: "学生メディア", Design: tc.design, Favicon: whiteFav, FaviconHash: "white"}
+		data, err := EncodePNG(card)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.design, err)
+		}
+		img, _ := png.Decode(bytes.NewReader(data))
+		bg := color.RGBAModel.Convert(img.At(tc.bgX, tc.bgY)).(color.RGBA)
+		if r := contrast(bg, tc.ink); r < 7 {
+			t.Errorf("%s: contrast between text %v and background %v = %.1f, want >= 7", tc.design, tc.ink, bg, r)
+		}
+		if got := countInk(t, data, contentLeft, 112, contentRight, titleBottom, tc.ink); got < 3000 {
+			t.Errorf("%s: only %d title pixels", tc.design, got)
+		}
+	}
+}
+
+// contrast は WCAG のコントラスト比を返す。
+func contrast(a, b color.RGBA) float64 {
+	lum := func(c color.RGBA) float64 {
+		ch := func(v uint8) float64 {
+			s := float64(v) / 255
+			if s <= 0.03928 {
+				return s / 12.92
+			}
+			return math.Pow((s+0.055)/1.055, 2.4)
+		}
+		return 0.2126*ch(c.R) + 0.7152*ch(c.G) + 0.0722*ch(c.B)
+	}
+	la, lb := lum(a), lum(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
 }

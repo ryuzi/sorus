@@ -1093,6 +1093,8 @@ func TestSyncAPISyncSettings(t *testing.T) {
 		// 多言語対応は送っていないため、英語の記事の無い新しいサイトの既定（OFF）のまま返す。
 		MultilingualEnabled: boolPtr(false),
 		ShowAuthor:          boolPtr(false),
+		// OGP 画像のデザインは送っていないため、既定（clean）のまま返す。
+		OGImageDesign: strPtr("clean"),
 		// AI 機能の ON/OFF は送っていないため、公開サーバーの既定（ON）のまま返す（受け取れる公開サーバーであることも伝わる）。
 		AIEnabled: boolPtr(true),
 	}
@@ -1451,4 +1453,36 @@ func TestSyncAPIFeaturedImageURL(t *testing.T) {
 			t.Errorf("rejected request changed featured_image_url to %q", got)
 		}
 	})
+}
+
+// sync_settings の og_image_design（自動生成の OGP 画像のデザイン）は基本設定と同じキーに保存し、応答で返す。
+// 知らない値は clean にし、送らなければ変えない。
+func TestSyncAPISyncSettingsOGImageDesign(t *testing.T) {
+	t.Parallel()
+	env := newSyncEnv(t)
+	adminToken := env.token("chief-admin", auth.RoleAdmin)
+	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{OGImageDesign: strPtr("rich")}})
+	expectSyncStatus(t, rec, http.StatusOK)
+	res := decodeSync[SyncSettingsResponse](t, rec)
+	if res.Settings.OGImageDesign == nil || *res.Settings.OGImageDesign != "rich" {
+		t.Errorf("response og_image_design = %v, want rich", res.Settings.OGImageDesign)
+	}
+	if got := env.setting(settingOGImageDesign); got != "rich" {
+		t.Errorf("settings[og_image_design] = %q", got)
+	}
+
+	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{Copyright: strPtr("(c) 2027")}})
+	expectSyncStatus(t, rec, http.StatusOK)
+	if got := env.setting(settingOGImageDesign); got != "rich" {
+		t.Errorf("og_image_design changed by an update without it: %q", got)
+	}
+
+	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{OGImageDesign: strPtr("neon")}})
+	expectSyncStatus(t, rec, http.StatusOK)
+	if res := decodeSync[SyncSettingsResponse](t, rec); res.Settings.OGImageDesign == nil || *res.Settings.OGImageDesign != "clean" {
+		t.Errorf("unknown design response = %v", res.Settings.OGImageDesign)
+	}
+	if got := env.setting(settingOGImageDesign); got != "clean" {
+		t.Errorf("unknown design saved as %q", got)
+	}
 }

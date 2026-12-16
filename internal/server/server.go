@@ -252,6 +252,8 @@ type Server struct {
 	remoteAnalyticsCache remoteAnalyticsCache
 	// ogp は動的 OGP 画像の生成とキャッシュ。
 	ogp *social.Generator
+	// ogFavicon は OGP 画像に描くファビコンを、デコードした結果ごと覚えておく（ogImageFavicon）。
+	ogFavicon ogFaviconCache
 	// mcp は外部の AI エージェント向けの MCP サーバー（/api/mcp）。
 	mcp *mcp.Server
 	// oauth は MCP の OAuth 2.1（PKCE + DCR）のクライアント・認可コード・トークンの保存（handlers_oauth.go）。
