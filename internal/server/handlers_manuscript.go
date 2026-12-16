@@ -103,13 +103,12 @@ type manuscriptExistingView struct {
 }
 
 // existingView は同じ ID のローカルの記事 a と、届いた原稿（タイトル title・本文 content）との差分を返す。
-// fields はタイトル・本文以外の wire 項目の差分（conflictView と同じ）。needConfirm・reason は、上書きの前に
-// 「この内容で上書きする」の確認が要るかとその理由。
-func existingView(a *article.Article, title, content string, fields []conflictField, needConfirm bool, reason string, now time.Time) *manuscriptExistingView {
-	rows := lineDiff(a.ContentMarkdown, content)
-	changed := a.Title != title || len(fields) > 0
-	for _, r := range rows {
-		changed = changed || r.Op != "same"
+func existingView(a *article.Article, title, content string, fields []conflictField, lang string, now time.Time) *manuscriptExistingView {
+	textChanged := a.Title != title || a.ContentMarkdown != content
+	changed := textChanged || len(fields) > 0
+	var reason string
+	if changed {
+		reason = overwriteConfirmReason(lang, textChanged, fields)
 	}
 	titleOp := "same"
 	if a.Title != title {
@@ -120,10 +119,10 @@ func existingView(a *article.Article, title, content string, fields []conflictFi
 		StatusLabel: statusLabel(article.ViewStatus(a, now)),
 		UpdatedAt:   a.UpdatedAt.In(jst).Format("2006/01/02 15:04"),
 		EditURL:     "/admin/articles/" + url.PathEscape(a.ID) + "/edit",
-		NeedConfirm: needConfirm,
+		NeedConfirm: changed,
 		Reason:      reason,
 		TitleRow:    diffRow{Op: titleOp, Left: a.Title, Right: title},
-		Rows:        rows,
+		Rows:        lineDiff(a.ContentMarkdown, content),
 		Fields:      fields,
 		Changed:     changed,
 	}
@@ -138,8 +137,6 @@ type inboxItem struct {
 	AuthorName string
 	// ArrivedAt は公開サーバーに提出（更新）された日時。
 	ArrivedAt time.Time
-	// EditURL はローカルで校閲する記事の編集画面。まだ受け取っていなければ空。
-	EditURL string
 	// LocalStatus はローカルに同じ記事があればその状態。
 	LocalStatus article.Status
 	// IsDraft は公開サーバーで作成中の下書きか（校閲待ちでないか）。
@@ -381,9 +378,6 @@ func (s *Server) inboxItemBuilder(ctx context.Context, cfg remoteConfig, list []
 			it.CheckedOutHere = checkedOutHere(p, me, mine)
 			it.CheckedOutElsewhere = !it.CheckedOutHere
 			it.CheckedOutBySelf = it.CheckedOutBy == me
-		}
-		if it.LocalStatus != "" {
-			it.EditURL = "/admin/articles/" + url.PathEscape(p.ID) + "/edit"
 		}
 		if it.Proposal != nil {
 			it.DiffURL = manuscriptProposalURL(p.ID)

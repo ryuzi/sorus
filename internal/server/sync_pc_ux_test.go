@@ -325,22 +325,61 @@ func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 	expectContains(t, body, "校閲を待っている記事（1件）", `id="manuscript-drafts"`, "作成中の下書き（2件）",
 		`data-id="`+review+`" data-status="review"`, `data-id="`+draft+`" data-status="draft"`, `data-pill="draft"`,
 		"鈴木さんが別PCで編集中", `data-pill="checked-out" data-checkout="elsewhere"`)
-	// 校閲待ちは「受け取る」、下書きは「この PC で続きを書く」、ほかの人が編集中なら「引き継ぐ」。
+	// 校閲待ち・下書きともに「受け取る」、ほかの人が編集中なら「引き継ぐ」。
 	expectContains(t, itemHTML(t, body, review), `data-remote-inbox-import="`+review+`"`, ">受け取る<", "data-remote-inbox-publish=")
 	d := itemHTML(t, body, draft)
-	expectContains(t, d, `data-remote-inbox-import="`+draft+`" data-draft`, "この PC で続きを書く")
+	expectContains(t, d, `data-remote-inbox-import="`+draft+`" data-draft`, ">受け取る<")
 	expectNotContainsAny(t, "draft item", d, "data-remote-inbox-publish=", `data-force="1"`, "変更案あり")
 	expectContains(t, itemHTML(t, body, taken), `data-force="1"`, "引き継ぐ", "鈴木さんの編集を引き継ぎます")
 
 	// この PC で編集中の記事には「引き継ぐ」を出さない。
-	expectStatus(t, ed.postJSON("/admin/remote/pending/"+draft+"/import", nil, nil), http.StatusOK)
+	path := "/admin/remote/pending/" + draft
+	editURL := "/admin/articles/" + draft + "/edit"
+	var received struct {
+		Created bool   `json:"created"`
+		EditURL string `json:"edit_url"`
+	}
+	expectStatus(t, ed.postJSON(path+"/import", nil, &received), http.StatusOK)
+	if !received.Created || received.EditURL != editURL {
+		t.Fatalf("first receive: %+v", received)
+	}
 	d = itemHTML(t, ed.get("/admin/manuscripts").Body, draft)
-	expectContains(t, d, "この PC で編集中", `data-checkout="here"`, `href="/admin/articles/`+draft+`/edit"`, "この PC で続きを書く")
-	expectNotContainsAny(t, "checked out here", d, `data-force="1"`, "別PCで編集中")
+	expectContains(t, d, "この PC で編集中", `data-checkout="here"`, `data-remote-inbox-import="`+draft+`" data-draft`, ">受け取る<")
+	expectNotContainsAny(t, "checked out here", d, `data-force="1"`, "別PCで編集中", "data-inbox-edit", editURL)
+
+	// 内容が同じなら、公開サーバーの更新日時が変わっていても、ローカルの版を増やさずに開ける。
+	before := e.local.mustGetArticle(draft)
+	remoteAt := bumpRemote(t, e, draft, before.Title, before.ContentMarkdown)
+	expectStatus(t, ed.postJSON(path+"/import", nil, &received), http.StatusOK)
+	if got := e.local.mustGetArticle(draft); received.Created || received.EditURL != editURL ||
+		got.Version != before.Version || !sameInstant(got.RemoteUpdatedAt, remoteAt) {
+		t.Fatalf("receive of identical draft = %+v, article = %+v", received, got)
+	}
+
+	bumpRemote(t, e, draft, "公開サーバーで更新した下書き", "新しい本文")
+	var confirm struct {
+		NeedConfirm bool `json:"need_confirm"`
+	}
+	expectStatus(t, ed.postJSON(path+"/import", nil, &confirm), http.StatusConflict)
+	if !confirm.NeedConfirm || e.local.mustGetArticle(draft).ContentMarkdown != "途中" {
+		t.Fatalf("receive before confirmation: %+v", confirm)
+	}
+	var preview manuscriptPreview
+	expectStatus(t, ed.postJSON(path+"/preview", nil, &preview), http.StatusOK)
+	if preview.Existing == nil || !preview.Existing.Changed {
+		t.Fatalf("draft preview: %+v", preview)
+	}
+	expectStatus(t, ed.postJSON(path+"/import", url.Values{
+		"overwrite": {"1"}, "base_updated_at": {preview.ServerUpdatedAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {preview.ServerFingerprint},
+	}, &received), http.StatusOK)
+	if received.Created || received.EditURL != editURL || e.local.mustGetArticle(draft).ContentMarkdown != "新しい本文" {
+		t.Fatalf("receive after confirmation: %+v", received)
+	}
 
 	// スクリプトは下書きの取り込み・引き継ぎを持つ（変更案は差分の画面のフォームで送る）。
 	js := ed.get("/static/js/manuscript.js").Body
-	expectContains(t, js, "continueDraft", "data-force")
+	expectContains(t, js, "receiveRemote", "data-force", "data-received")
 	expectNotContains(t, js, "data-proposal-template")
 }
 
@@ -361,6 +400,151 @@ func TestRemoteSubmitConflictDialogMarkup(t *testing.T) {
 	// 「履歴に残ります」は、版の履歴から戻せるタイトル・本文についてだけ言う（ほかの項目は戻せないと伝える）。
 	expectContains(t, edit.Body, "data-remote-conflict-fields", "今のタイトル・本文は履歴に残ります。", "%sは履歴から戻せません。")
 	expectNotContains(t, edit.Body, "今の内容は履歴に残ります")
+}
+
+func TestArticleEditChecksForRemoteUpdates(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	id := seedArticle(t, e.remote.db, article.Article{Title: "下書き", Slug: "draft-update", ContentMarkdown: "最初の本文",
+		Status: article.StatusDraft, AuthorID: studentA.ID})
+	path := "/admin/remote/pending/" + id
+	editURL := "/admin/articles/" + id + "/edit"
+	expectStatus(t, ed.postJSON(path+"/import", nil, nil), http.StatusOK)
+	expectContains(t, ed.get("/admin").Body, "書きかけの下書き")
+	expectContains(t, ed.get("/admin/articles?status=draft").Body, editURL)
+	edit := ed.get(editURL)
+	expectStatus(t, edit, http.StatusOK)
+	expectContains(t, edit.Body, `id="remote-update-banner" hidden`, `data-remote-check-update="`+id+`"`, "差分を確認して取り込む", "/static/js/remote_sync.js?v=")
+	if n := strings.Count(edit.Body, `id="remote-conflict-modal"`); n != 1 {
+		t.Errorf("edit page conflict dialogs = %d, want 1", n)
+	}
+	expectNotContains(t, ed.get("/admin/articles/new").Body, "data-remote-check-update")
+
+	check := url.Values{"check": {"1"}}
+	expectStatus(t, ed.postJSON(path+"/pull-latest", check, nil), http.StatusNoContent)
+	local := e.local.mustGetArticle(id)
+	local.ContentMarkdown = "この PC だけで編集した本文"
+	if err := e.local.server.articles.Save(local); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, ed.postJSON(path+"/pull-latest", check, nil), http.StatusNoContent)
+	expectStatus(t, e.local.loggedIn(studentA).postJSON(path+"/pull-latest", check, nil), http.StatusForbidden)
+
+	remoteAt := local.RemoteUpdatedAt.Add(-time.Minute)
+	if _, err := e.remote.db.Exec("UPDATE articles SET title=?, content_markdown=?, updated_at=? WHERE id=?",
+		"公開サーバーで更新した下書き", "新しい本文", remoteAt, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.remote.server.articles.SetCheckout(t.Context(), id, "鈴木", "other-pc", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	remoteBefore := e.remote.getArticle(id)
+	var diff struct {
+		remoteConflictView
+		LocalVersion string `json:"local_version"`
+	}
+	expectStatus(t, ed.postJSON(path+"/pull-latest", check, &diff), http.StatusConflict)
+	if diff.Code != SyncConflictCode || !diff.Changed || diff.ServerTitle != "公開サーバーで更新した下書き" ||
+		!diff.ServerUpdatedAt.Equal(remoteAt) || diff.ServerFingerprint == "" || diff.LocalVersion == "" {
+		t.Fatalf("remote update comparison: %+v", diff)
+	}
+	if got := e.local.mustGetArticle(id); got.ContentMarkdown != local.ContentMarkdown || got.Version != local.Version {
+		t.Fatalf("checking for updates changed the local draft: %+v", got)
+	}
+	if got := e.remote.getArticle(id); got.CheckedOutBy != remoteBefore.CheckedOutBy ||
+		got.CheckedOutClient != remoteBefore.CheckedOutClient || !equalSyncDate(got.CheckedOutAt, remoteBefore.CheckedOutAt) {
+		t.Fatalf("checking for updates changed the remote checkout: %+v", got)
+	}
+	base := url.Values{"base_updated_at": {diff.ServerUpdatedAt.Format(time.RFC3339Nano)},
+		"base_fingerprint": {diff.ServerFingerprint}, "base_local_version": {diff.LocalVersion}}
+	local.ContentMarkdown = "差分を開いたあとで保存した本文"
+	if err := e.local.server.articles.Save(local); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, ed.postJSON(path+"/pull-latest", base, &diff), http.StatusConflict)
+	if got := e.local.mustGetArticle(id).ContentMarkdown; got != local.ContentMarkdown {
+		t.Fatalf("stale confirmation overwrote the local draft: %q", got)
+	}
+	base.Set("base_local_version", diff.LocalVersion)
+	base.Set("force", "1")
+	expectStatus(t, ed.postJSON(path+"/pull-latest", base, nil), http.StatusOK)
+	if got := e.local.mustGetArticle(id).ContentMarkdown; got != "新しい本文" {
+		t.Fatalf("confirmed pull content: %q", got)
+	}
+	expectStatus(t, ed.postJSON(path+"/pull-latest", check, nil), http.StatusNoContent)
+
+	e.remote.srv.Close()
+	expectStatus(t, ed.get(editURL), http.StatusOK)
+	expectStatus(t, ed.postJSON(path+"/pull-latest", check, nil), http.StatusBadGateway)
+	if err := e.local.server.saveRemoteConfig(remoteConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	expectNotContains(t, ed.get(editURL).Body, "data-remote-check-update")
+}
+
+func TestRemoteUpdateCheckSkipsLocallyUnavailableArticles(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	for _, state := range []string{"checkout", "locked", "deleted"} {
+		t.Run(state, func(t *testing.T) {
+			id := ed.createArticle("下書き "+state, "")
+			switch state {
+			case "checkout":
+				if err := e.local.server.articles.SetCheckout(t.Context(), id, "鈴木", "other-pc", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			case "locked":
+				if _, err := e.local.server.locker.Acquire(t.Context(), id, studentA.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "deleted":
+				if err := e.local.server.articles.SoftDelete(id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// 公開サーバーには同じ ID の記事がないため、問い合わせた場合は 404 になる。
+			expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{"check": {"1"}}, nil), http.StatusNoContent)
+		})
+	}
+}
+
+func TestRemoteUpdateCheckDoesNotRetryRateLimit(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	proxy := newSyncProxy(t, e.remote)
+	proxy.block = func(action string, _ int) (string, bool) { return "0", action == SyncActionPullArticle }
+	proxy.configureVia(e, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	id := ed.createArticle("確認する下書き", "")
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/pull-latest", url.Values{"check": {"1"}}, nil), http.StatusBadGateway)
+	if n := proxy.count(SyncActionPullArticle, id); n != 1 {
+		t.Errorf("remote update check sent %d requests, want 1", n)
+	}
+}
+
+func TestArticleEditChecksForRemoteUpdatesAsWriter(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
+	w := e.local.loggedIn(studentA)
+	id := w.createArticle("書き手の下書き", "")
+	local := e.local.mustGetArticle(id)
+	mirror := *local
+	mirror.Title, mirror.ContentMarkdown = "公開サーバーにある下書き", "公開サーバー側の本文"
+	seedArticle(t, e.remote.db, mirror)
+	edit := w.get("/admin/articles/" + id + "/edit")
+	expectStatus(t, edit, http.StatusOK)
+	expectContains(t, edit.Body, `data-remote-check-update="`+id+`"`)
+	if n := strings.Count(edit.Body, `id="remote-conflict-modal"`); n != 1 {
+		t.Errorf("writer edit page conflict dialogs = %d, want 1", n)
+	}
+	path := "/admin/remote/pending/" + id + "/pull-latest"
+	var diff remoteConflictView
+	expectStatus(t, w.postJSON(path, url.Values{"check": {"1"}}, &diff), http.StatusConflict)
+	if !diff.Changed || diff.ServerTitle != mirror.Title {
+		t.Fatalf("draft with no baseline: %+v", diff)
+	}
 }
 
 // 違いの画面には、タイトル・本文のほかに違う項目（抜粋・カテゴリー・スラッグ・アイキャッチ・公開日時）も、選ぶと置き換わる
@@ -525,7 +709,8 @@ func TestRemoteScriptsTakeoverAndConflict(t *testing.T) {
 	expectContains(t, common, "function fmtDate", "Asia/Tokyo", "function confirmTakeover")
 	expectNotContains(t, common, "toLocaleString")
 	ms := ed.get("/static/js/manuscript.js").Body
-	expectContains(t, ms, "needForce", "confirmTakeover", "publishRemote", "data-inbox-edit", "js_ms_continue")
+	expectContains(t, ms, "needForce", "confirmTakeover", "publishRemote", "js_ms_overwrite", "js_ms_open_review")
+	expectNotContainsAny(t, "manuscript.js", ms, "data-inbox-edit", "js_ms_continue")
 }
 
 // remoteClientID は PC ごとに一度だけ 16バイトの乱数（32桁の16進数）を作って settings に保存し、以後は同じ値を返す。

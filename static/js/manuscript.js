@@ -1,10 +1,10 @@
 // 「届いた原稿」の画面（templates/admin/manuscripts.html）のスクリプト。
 //
 // 公開サーバーの原稿を「この PC に受け取る」で /admin/remote/pending/:id/preview から中身と差分を
-// 読んで見せ、確かめてから /admin/remote/pending/:id/import で取り込む（同じ記事がこの PC にあれば overwrite=1 を
+// 読んで見せ、確かめてから /admin/remote/pending/:id/import で取り込む（この PC の記事と内容が違えば overwrite=1 を
 // 付ける）。#remote-<記事 ID> で開くと、その原稿の中身を最初から見せる（ダッシュボードの一覧から来たとき）。
-// 公開サーバーで作成中の下書き（data-draft）は「この PC で続きを書く」でそのまま取り込んで編集画面を開き、この PC に同じ記事が
-// あるときだけ差分を見せる。ほかの人が編集中の記事は「引き継ぐ」（data-force）で、確かめてから force=1 を付けて取り込む。
+// 下書き（data-draft）と受け取り済みの原稿（data-received）は、内容が違うときに差分を見せる。ほかの人が編集中の記事は
+// 「引き継ぐ」（data-force）で、確かめてから force=1 を付けて取り込む。
 // AI アプリの変更案の「差分を見て反映」はただのリンクで、差分の画面（/admin/manuscripts/proposals/:id）のフォームで反映・破棄する。
 // サーバーから受け取った文は textContent で入れ、HTML として解釈しない（本文のプレビューだけは、サーバーが
 // markdown.Render でサニタイズした HTML を入れる）。共通の部品（CSRF・通知・要求・差分の表）は sorus_common.js の window.sorus を使う。
@@ -70,9 +70,8 @@
     card.appendChild(close);
   }
 
-  // renderPreview は届いた原稿の中身 p を card に描く。send(overwrite) は受け取りを送る関数（post の結果を返す）、
-  // done(data) は受け取れたときに呼ぶ関数（無くてもよい）。onStale(preview) は表示後に変わった上書きで最新の差分に戻す。
-  function renderPreview(card, p, send, done, draft, onStale) {
+  // refreshPreview は上書き確認が必要になったときに、現在の差分を描き直す。
+  function renderPreview(card, p, send, draft, refreshPreview) {
     card.textContent = '';
     card.setAttribute('data-manuscript-state', 'preview');
     card.className = 'rounded-xl border border-zinc-300 bg-white p-4 shadow-sm';
@@ -141,10 +140,10 @@
 
     var actions = el('div', 'mt-4 flex flex-wrap items-center gap-2');
     var overwrite = !!(ex && ex.need_confirm);
-    var accept = primaryButton(overwrite ? T('js_ms_overwrite') : (draft ? T('js_ms_continue') : (ex ? T('js_ms_accept_update') : T('js_ms_accept'))));
+    var accept = primaryButton(overwrite ? T('js_ms_overwrite') : T('js_import_local'));
     accept.type = 'button';
     accept.setAttribute('data-manuscript-accept', overwrite ? 'overwrite' : 'new');
-    accept.addEventListener('click', function () { acceptManuscript(card, send, done, overwrite, accept, draft, false, onStale); });
+    accept.addEventListener('click', function () { acceptManuscript(card, send, overwrite, accept, draft, false, refreshPreview); });
     var cancel = secondaryButton(T('js_ms_cancel'));
     cancel.type = 'button';
     cancel.addEventListener('click', function () { card.remove(); });
@@ -155,45 +154,30 @@
 
   // acceptManuscript は届いた原稿を受け取る。下書き（draft）は受け取れたらそのまま編集画面を開く。ほかの人が編集中なら、
   // 確かめてから force=1 で送り直す（引き継ぐ）。表示後に公開サーバーで変わった上書きは最新の差分に戻す。
-  function acceptManuscript(card, send, done, overwrite, btn, draft, force, onStale) {
+  function acceptManuscript(card, send, overwrite, btn, draft, force, refreshPreview) {
     btn.disabled = true;
     send(overwrite, force).then(function (res) {
       if (res.ok) {
-        if (done) done(res.data);
         toast(res.data.message, 'success');
         if (draft && res.data.edit_url) {
           location.href = res.data.edit_url;
           return;
         }
-        card.textContent = '';
-        card.setAttribute('data-manuscript-state', 'accepted');
-        card.className = 'notice notice-success';
-        card.appendChild(el('p', 'font-semibold', res.data.message));
-        if (!draft) card.appendChild(el('p', 'mt-1', T('js_ms_check_and_publish')));
-        var link = el('a', 'btn btn-primary btn-md mt-3', draft ? T('js_ms_continue') : T('js_ms_open_review'));
-        link.href = res.data.edit_url;
-        card.appendChild(link);
+        showReceipt(card, res.data);
         return;
       }
       btn.disabled = false;
       if (needForce(res) && !force) {
         confirmTakeover(res).then(function (ok) {
-          if (ok) acceptManuscript(card, send, done, overwrite, btn, draft, true, onStale);
+          if (ok) acceptManuscript(card, send, overwrite, btn, draft, true, refreshPreview);
         });
         return;
       }
-      if (res.status === 409 && res.data.preview && onStale) {
-        toast(failMessage(res), 'error');
-        onStale(res.data.preview);
+      if (res.status === 409 && res.data.need_confirm) {
+        btn.disabled = true;
+        if (res.data.code === 'remote_import_stale') toast(failMessage(res), 'error');
+        refreshPreview(res.data.preview);
         return;
-      }
-      if (res.status === 409 && res.data.need_confirm && !overwrite) {
-        // 確認の間に記事が変わったときは、上書きの確認に切り替える。
-        btn.textContent = T('js_ms_overwrite');
-        btn.setAttribute('data-manuscript-accept', 'overwrite');
-        var again = btn.cloneNode(true);
-        btn.replaceWith(again);
-        again.addEventListener('click', function () { acceptManuscript(card, send, done, true, again, draft, force, onStale); });
       }
       toast(failMessage(res), 'error');
     }).catch(function () {
@@ -209,18 +193,34 @@
     return card;
   }
 
-  // previewRemote は公開サーバーに届いた原稿 id の中身と差分を見せる。受け取れたら、一覧のボタン btn を
-  // 「開いて校閲する」（下書きは「この PC で続きを書く」）に変える。行に編集画面へのリンクが既にあれば、btn を外すだけにする。
-  // 上書きは表示した版を送り、変わっていれば最新の差分に戻す。
-  function previewRemote(list, id, btn, opts) {
-    opts = opts || {};
-    var base = '/admin/remote/pending/' + encodeURIComponent(id);
+  function newRemoteCard(list, id, text) {
     list.querySelectorAll('[data-remote-card]').forEach(function (c) {
       if (c.getAttribute('data-remote-card') === id) c.remove();
     });
-    var card = newCard(list, T('js_ms_loading'));
+    var card = newCard(list, text);
     card.setAttribute('data-remote-card', id);
     card.scrollIntoView({ block: 'nearest' });
+    return card;
+  }
+
+  function showReceipt(card, data) {
+    card.textContent = '';
+    card.setAttribute('data-manuscript-state', 'accepted');
+    card.className = 'notice notice-success';
+    card.appendChild(el('p', 'font-semibold', data.message));
+    card.appendChild(el('p', 'mt-1', T('js_ms_check_and_publish')));
+    var link = el('a', 'btn btn-primary btn-md mt-3', T('js_ms_open_review'));
+    link.href = data.edit_url;
+    card.appendChild(link);
+    var item = document.querySelector('[data-remote-inbox-import="' + card.getAttribute('data-remote-card') + '"]');
+    if (item) item.setAttribute('data-received', '');
+  }
+
+  // 受け取り後も一覧から差分の確認をやり直せる。上書き時は表示した版を送る。
+  function previewRemote(list, id, opts) {
+    opts = opts || {};
+    var base = '/admin/remote/pending/' + encodeURIComponent(id);
+    var card = newRemoteCard(list, id, T('js_ms_loading'));
     var current = null;
     function send(overwrite, force) {
       var body = new URLSearchParams();
@@ -232,50 +232,41 @@
       if (opts.force || force) body.append('force', '1');
       return post(base + '/import', body);
     }
-    function done(data) {
-      if (!btn || !btn.parentNode) return;
-      var row = btn.closest('[data-inbox-item]');
-      if (row && row.querySelector('a[data-inbox-edit][href]')) {
-        btn.remove();
-        return;
-      }
-      var link = el('a', 'btn btn-primary btn-sm', opts.draft ? T('js_ms_continue') : T('js_ms_open_review'));
-      link.href = data.edit_url;
-      btn.replaceWith(link);
-    }
-    function onStale(preview) {
+    function showPreview(preview) {
       current = preview;
-      renderPreview(card, preview, send, done, opts.draft, onStale);
+      renderPreview(card, preview, send, opts.draft, refreshPreview);
     }
-    post(base + '/preview', new URLSearchParams()).then(function (res) {
-      if (res.ok) {
-        current = res.data;
-        renderPreview(card, res.data, send, done, opts.draft, onStale);
-      } else showError(card, T('js_ms_server_manuscript'), failMessage(res));
-    }).catch(function () {
-      showError(card, T('js_ms_server_manuscript'), T('js_ms_load_failed'));
-    });
+    function refreshPreview(preview) {
+      if (preview) { showPreview(preview); return; }
+      post(base + '/preview', new URLSearchParams()).then(function (res) {
+        if (res.ok) showPreview(res.data);
+        else showError(card, T('js_ms_server_manuscript'), failMessage(res));
+      }).catch(function () {
+        showError(card, T('js_ms_server_manuscript'), T('js_ms_load_failed'));
+      });
+    }
+    refreshPreview();
   }
 
-  // continueDraft は公開サーバーの下書き id をこの PC に取り込み、編集画面を開く。この PC に同じ記事があれば
-  // （need_confirm）差分を見せる画面に切り替える。
-  function continueDraft(list, id, btn, force) {
+  // 下書きは受け取ったら編集画面へ、校閲待ちは受け取り完了カードへ進む。
+  function receiveRemote(list, id, btn, draft, force) {
     btn.disabled = true;
     var body = new URLSearchParams();
     if (force) body.append('force', '1');
     post('/admin/remote/pending/' + encodeURIComponent(id) + '/import', body).then(function (res) {
+      btn.disabled = false;
       if (res.ok) {
         toast(res.data.message, 'success');
-        if (res.data.edit_url) location.href = res.data.edit_url;
+        if (draft && res.data.edit_url) location.href = res.data.edit_url;
+        else showReceipt(newRemoteCard(list, id), res.data);
         return;
       }
-      btn.disabled = false;
       if (needForce(res) && !force) {
-        confirmTakeover(res).then(function (ok) { if (ok) continueDraft(list, id, btn, true); });
+        confirmTakeover(res).then(function (ok) { if (ok) receiveRemote(list, id, btn, draft, true); });
         return;
       }
       if (res.status === 409 && res.data.need_confirm) {
-        previewRemote(list, id, btn, { force: force, draft: true });
+        previewRemote(list, id, { force: force, draft: draft });
         return;
       }
       toast(failMessage(res), 'error');
@@ -288,7 +279,7 @@
   function initInbox() {
     var list = document.querySelector('[data-manuscript-previews]');
     if (!list) return;
-    // 公開サーバーに届いた原稿は、中身と差分を見せてから受け取る。下書きはそのまま取り込んで続きを書く。
+    // 初回の校閲待ちは中身を見せてから受け取る。下書きと受け取り済みの原稿は、差分があるときに確認を求める。
     // ほかの人が編集中の記事（data-force）は、確かめてから引き継ぐ。
     document.querySelectorAll('[data-remote-inbox-import]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -297,15 +288,18 @@
         var draft = btn.hasAttribute('data-draft');
         var force = btn.getAttribute('data-force') === '1';
         var go = function () {
-          if (draft) continueDraft(list, id, btn, force);
-          else previewRemote(list, id, btn, { force: force });
+          if (draft || btn.hasAttribute('data-received')) receiveRemote(list, id, btn, draft, force);
+          else previewRemote(list, id, { force: force });
         };
         if (!force) { go(); return; }
         window.sorusConfirmFor(btn).then(function (ok) { if (ok) go(); });
       });
     });
     var m = /^#remote-([A-Za-z0-9_-]+)$/.exec(location.hash);
-    if (m) previewRemote(list, m[1], document.querySelector('[data-remote-inbox-import="' + m[1] + '"]'));
+    if (m) {
+      var item = document.querySelector('[data-remote-inbox-import="' + m[1] + '"]');
+      previewRemote(list, m[1], { draft: item && item.hasAttribute('data-draft') });
+    }
     document.querySelectorAll('[data-remote-inbox-publish]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         if (btn.disabled) return;
@@ -341,7 +335,7 @@
       }
       toast(failMessage(res), 'error');
       if (res.status === 409 && res.data.code === 'conflict') {
-        previewRemote(list, id, document.querySelector('[data-remote-inbox-import="' + id + '"]'), { force: force });
+        previewRemote(list, id, { force: force });
       }
     }).catch(function () { btn.disabled = false; toast(T('js_ms_publish_failed'), 'error'); });
   }

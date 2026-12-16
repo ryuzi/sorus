@@ -622,6 +622,27 @@ func TestAdminScriptKeysAreEmbedded(t *testing.T) {
 	}
 }
 
+func TestManuscriptReceiveLabels(t *testing.T) {
+	for _, tt := range []struct {
+		lang                Lang
+		overwrite, viewDiff string
+	}{
+		{JA, "上書きして受け取る", "差分を確認して取り込む"},
+		{EN, "Overwrite and receive", "Review differences and import"},
+	} {
+		for key, want := range map[string]string{
+			"js_ms_overwrite": tt.overwrite, "remote_update_view_diff": tt.viewDiff,
+		} {
+			if got := Translate(string(tt.lang), key); got != want {
+				t.Errorf("%s %s = %q, want %q", tt.lang, key, got, want)
+			}
+		}
+		if _, exists := catalog[tt.lang]["js_ms_continue"]; exists {
+			t.Errorf("%s still contains js_ms_continue", tt.lang)
+		}
+	}
+}
+
 func TestVideoMediaMessages(t *testing.T) {
 	partial, err := os.ReadFile(filepath.Join(adminTemplateDir, "partials", "js_i18n.html"))
 	if err != nil {

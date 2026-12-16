@@ -64,6 +64,7 @@ type remoteConflictView struct {
 	ServerFingerprint     string    `json:"server_fingerprint"`
 	ServerAuthorName      string    `json:"server_author_name"`
 	LocalTitle            string    `json:"local_title"`
+	LocalVersion          int64     `json:"local_version,string,omitempty"`
 	TitleRow              diffRow   `json:"title_row"`
 	Rows                  []diffRow `json:"rows"`
 	// TextChanged はタイトルか本文が違うか（この PC の版の履歴から戻せるのはタイトル・本文だけ）。Fields はほかに違う項目で、
@@ -103,7 +104,7 @@ func remoteParams(c echo.Context) map[string]string {
 			}
 		}
 	} else {
-		for _, k := range []string{"overwrite", "force", "base_fingerprint", "base_updated_at", "base_version", "proposal_action", "proposal_id", "publish_at", "title"} {
+		for _, k := range []string{"overwrite", "force", "check", "base_fingerprint", "base_updated_at", "base_local_version", "base_version", "proposal_action", "proposal_id", "publish_at", "title"} {
 			if v := c.FormValue(k); v != "" {
 				out[k] = v
 			}
@@ -225,7 +226,9 @@ const syncProposalPendingCode = "proposal_pending"
 func (s *Server) conflictView(c echo.Context, sc SyncConflictResponse, local *article.Article) (remoteConflictView, error) {
 	lang := string(language(c))
 	var l SyncArticle
+	var localVersion int64
 	if local != nil {
+		localVersion = local.Version
 		var err error
 		l, err = s.remoteSyncArticle(c.Request().Context(), local)
 		if err != nil {
@@ -274,6 +277,7 @@ func (s *Server) conflictView(c echo.Context, sc SyncConflictResponse, local *ar
 		ServerAuthorName:      sc.ServerAuthorName,
 		ServerFingerprint:     r.fingerprint(),
 		LocalTitle:            l.Title,
+		LocalVersion:          localVersion,
 		TitleRow:              diffRow{Op: titleOp, Left: l.Title, Right: r.Title},
 		Rows:                  rows,
 		TextChanged:           textChanged,

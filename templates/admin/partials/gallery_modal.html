@@ -35,11 +35,11 @@
       <h2 id="gallery-modal-title" class="font-semibold text-neutral-800">{{.T "gallery_title"}}</h2>
       <button type="button" data-gallery-modal-close class="btn btn-ghost btn-sm">{{.T "gallery_close"}}</button>
     </div>
-    <div class="flex shrink-0 gap-1 border-b border-neutral-200 px-3 pt-2 sm:px-5" role="tablist" aria-label="{{.T "gallery_tabs_label"}}">
+    <div class="admin-tabs flex shrink-0 gap-1 border-b border-neutral-200 px-3 pt-2 sm:px-5" role="tablist" aria-label="{{.T "gallery_tabs_label"}}">
       <button type="button" role="tab" id="gallery-tab-pick" data-gallery-tab="pick" aria-controls="gallery-pane-pick" aria-selected="true" tabindex="0"
-              class="-mb-px rounded-t-md border-b-2 border-transparent px-3 py-2 text-sm font-medium text-neutral-500 hover:text-neutral-800 aria-selected:border-neutral-900 aria-selected:text-neutral-900">{{.T "gallery_tab_pick"}}</button>
+              class="-mb-px border-b-2 border-transparent px-3 py-2 text-sm font-medium text-neutral-500 hover:text-neutral-800 aria-selected:border-neutral-900 aria-selected:text-neutral-900">{{.T "gallery_tab_pick"}}</button>
       <button type="button" role="tab" id="gallery-tab-tag" data-gallery-tab="tag" aria-controls="gallery-pane-tag" aria-selected="false" tabindex="-1"
-              class="-mb-px rounded-t-md border-b-2 border-transparent px-3 py-2 text-sm font-medium text-neutral-500 hover:text-neutral-800 aria-selected:border-neutral-900 aria-selected:text-neutral-900">{{.T "gallery_tab_tag"}}</button>
+              class="-mb-px border-b-2 border-transparent px-3 py-2 text-sm font-medium text-neutral-500 hover:text-neutral-800 aria-selected:border-neutral-900 aria-selected:text-neutral-900">{{.T "gallery_tab_tag"}}</button>
     </div>
     {{/* 並べ方（2つのタブで共通。既定は行揃え）。挿入する :::gallery の layout="..." になる。本文の :::gallery ブロックの中に
          カーソルを置いて開いたときは、そのブロックの並べ方を読み戻す。文言は外観設定のトップページのギャラリーと同じ。

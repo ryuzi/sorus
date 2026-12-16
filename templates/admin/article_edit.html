@@ -29,9 +29,19 @@
     </p>
     {{if $reviewTakeDown}}
     <button type="button" class="btn btn-secondary btn-sm mt-2" data-remote-review-takedown="{{$d.Form.ID}}"{{if not $dirty.Conflict}} hidden{{end}}>{{$.T "remote_dirty_review_takedown"}}</button>
-    {{template "remote_conflict_dialog" $d.RemoteSubmitButton}}
     {{end}}
   </section>
+  {{end}}
+
+  {{if $d.CanCheckRemoteUpdate}}
+  <section id="remote-update-banner" hidden class="notice notice-warn mb-4">
+    <p class="font-semibold" role="status">{{$.T "remote_sync_modal_the_publish_server_has_a_newer"}}</p>
+    <button type="button" class="btn btn-secondary btn-sm mt-2" data-remote-check-update="{{$d.Form.ID}}">{{$.T "remote_update_view_diff"}}</button>
+  </section>
+  {{end}}
+  {{/* 提出・送り直しの部品は、それぞれ違いの画面も出す。 */}}
+  {{if and $d.Form.ID (not $localOnly) (not (and $remoteCanResend $alsoRemote)) (or $d.CanCheckRemoteUpdate $reviewTakeDown $d.Revision)}}
+    {{template "remote_conflict_dialog" $d.RemoteSubmitButton}}
   {{end}}
 
   {{/* 統合ステータスバー: ふだんは出さず、知っておくことがあるときだけ1行で示す（ほかの人・PC が編集中、公開サーバーに接続中、
@@ -273,7 +283,6 @@
         <button type="button" id="remote-submit-button" data-remote-submit="{{$d.Form.ID}}" data-remote-revision
                 data-confirm="{{$.T "article_edit_submit_your_changes_title_excerpt_body"}}"
                 class="btn btn-primary btn-md">{{$.T "article_edit_submit_revision"}}</button>
-        {{template "remote_conflict_dialog" $d.RemoteSubmitButton}}
         {{else if $localOnly}}{{template "remote_sync_submit_button" $d.RemoteSubmitButton}}{{end}}
       </div>
     </div>
@@ -738,5 +747,5 @@
 </div>
 {{end}}
 
-{{define "scripts"}}{{template "katex_assets"}}{{template "mermaid_assets"}}<script src="{{asset "js/offline_draft.js"}}" defer></script><script src="{{asset "js/editor.js"}}"></script>{{if and (not .Data.ReadOnly) .AIEnabled}}<script src="{{asset "js/ai_edit.js"}}"></script>{{end}}<script src="{{asset "js/social.js"}}"></script>{{if not .Data.ReadOnly}}<script src="{{asset "js/media_picker.js"}}"></script><script src="{{asset "js/gallery_modal.js"}}"></script>{{end}}{{if or .Data.RemoteSync.CanSubmit (and .Data.RemoteSync.CanPublish (or (eq .FlashKey "remote_publish_conflict") (index .RemoteDirtyArticles .Data.Form.ID).ID))}}{{template "remote_sync_assets"}}{{end}}
+{{define "scripts"}}{{template "katex_assets"}}{{template "mermaid_assets"}}<script src="{{asset "js/offline_draft.js"}}" defer></script><script src="{{asset "js/editor.js"}}"></script>{{if and (not .Data.ReadOnly) .AIEnabled}}<script src="{{asset "js/ai_edit.js"}}"></script>{{end}}<script src="{{asset "js/social.js"}}"></script>{{if not .Data.ReadOnly}}<script src="{{asset "js/media_picker.js"}}"></script><script src="{{asset "js/gallery_modal.js"}}"></script>{{end}}{{if or .Data.CanCheckRemoteUpdate .Data.RemoteSync.CanSubmit (and .Data.RemoteSync.CanPublish (or (eq .FlashKey "remote_publish_conflict") (index .RemoteDirtyArticles .Data.Form.ID).ID))}}{{template "remote_sync_assets"}}{{end}}
 <script src="{{asset "js/editor_schedule.js"}}"></script><script src="{{asset "js/editor_translate.js"}}"></script>{{end}}

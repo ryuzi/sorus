@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/html"
+
 	"sorus/internal/article"
 	"sorus/internal/auth"
 )
@@ -165,9 +167,16 @@ func TestManuscriptInboxListsServerPending(t *testing.T) {
 	if a := e.local.mustGetArticle(serverID); a.Status != article.StatusReview || a.Title != "サーバーに届いた原稿" {
 		t.Errorf("imported article = %+v", a)
 	}
-	expectContains(t, ed.get("/admin/manuscripts").Body, "この PC に取り込み済み（校閲待ち）", `href="/admin/articles/`+serverID+`/edit"`)
+	row := itemHTML(t, ed.get("/admin/manuscripts").Body, serverID)
+	expectContains(t, row, "この PC に取り込み済み（校閲待ち）", "data-received", ">受け取る<")
+	expectNotContainsAny(t, "imported review row", row, "data-inbox-edit", imported.EditURL)
+	before := e.local.mustGetArticle(serverID)
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+serverID+"/import", nil, &imported), http.StatusOK)
+	if imported.Created || imported.EditURL != "/admin/articles/"+serverID+"/edit" || e.local.mustGetArticle(serverID).Version != before.Version {
+		t.Fatalf("receive of identical review: %+v", imported)
+	}
 
-	// この PC の記事を変えていれば、差分を確かめて「この内容で上書きする」で受け取り直せる。
+	// この PC の記事を変えていれば、差分を確かめて「上書きして受け取る」で受け取り直せる。
 	if _, err := e.local.db.Exec(`UPDATE articles SET status = 'draft', content_markdown = 'この PC で直した本文' WHERE id = ?`, serverID); err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +234,64 @@ func TestLineDiff(t *testing.T) {
 	b, _ := json.Marshal(diffRow{Op: "add", Right: "x"})
 	if string(b) != `{"op":"add","left":"","right":"x"}` {
 		t.Errorf("diffRow json = %s", b)
+	}
+}
+
+func TestAdminTabUnderlines(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	adm := e.local.loggedIn(admin)
+	inbox := adm.get("/admin/manuscripts")
+	expectStatus(t, inbox, http.StatusOK)
+	expectContains(t, inbox.Body, `id="manuscript-tabs"`, `class="admin-tabs col-start-1 row-start-1`, "overflow-x-auto",
+		`class="col-start-1 row-start-1 border-b border-neutral-200" aria-hidden="true"`, "whitespace-nowrap border-b-2")
+	structure := adm.get("/admin/settings/structure")
+	expectStatus(t, structure, http.StatusOK)
+	expectContains(t, structure.Body, `id="structure-tab-menu"`, `class="admin-tabs flex`, "-mb-px whitespace-nowrap border-b-2")
+	css := adm.get("/static/css/admin.css").Body
+	expectContains(t, css, `.admin-tabs [role="tab"] { border-radius: 0 !important; }`)
+	expectNotContains(t, css, "\n"+`[role="tab"] { border-radius: 0 !important; }`)
+
+	id := adm.createArticle("タブの確認", "")
+	res := adm.get("/admin/articles/" + id + "/edit")
+	expectStatus(t, res, http.StatusOK)
+	doc, err := html.Parse(strings.NewReader(res.Body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tabScope := func(id string) (tabClasses string, underline bool) {
+		t.Helper()
+		for node := range doc.Descendants() {
+			for _, attr := range node.Attr {
+				if attr.Key != "id" || attr.Val != id {
+					continue
+				}
+				for current := node; current != nil; current = current.Parent {
+					for _, a := range current.Attr {
+						if a.Key == "class" {
+							if current == node {
+								tabClasses = a.Val
+							} else if strings.Contains(" "+a.Val+" ", " admin-tabs ") {
+								underline = true
+							}
+						}
+					}
+				}
+				return
+			}
+		}
+		t.Fatalf("missing tab %s", id)
+		return "", false
+	}
+	for _, id := range []string{"editor-tab-edit", "editor-tab-preview"} {
+		if classes, underline := tabScope(id); underline || !strings.Contains(classes, "rounded-md") {
+			t.Errorf("%s classes = %q, underline scope = %v", id, classes, underline)
+		}
+	}
+	for _, id := range []string{"gallery-tab-pick", "gallery-tab-tag"} {
+		if classes, underline := tabScope(id); !underline || strings.Contains(classes, "rounded-t-md") {
+			t.Errorf("%s classes = %q, underline scope = %v", id, classes, underline)
+		}
 	}
 }
 

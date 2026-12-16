@@ -6,6 +6,7 @@ html { scroll-padding-top: calc(var(--admin-header-h) + 0.5rem); }
 html { scrollbar-gutter: stable; }
 body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Noto Sans JP", sans-serif; letter-spacing: -.01em; }
 input, select, textarea, button { border-radius: 4px !important; }
+.admin-tabs [role="tab"] { border-radius: 0 !important; }
 button { transition: background-color .12s ease, border-color .12s ease, color .12s ease; }
 /* 管理画面ナビ: 項目名を途中で折り返さない。現在の画面（aria-current）は背景で示す。 */
 .admin-nav > *, .admin-nav button { white-space: nowrap; }

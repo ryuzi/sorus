@@ -446,6 +446,12 @@ func (d editData) ReadOnly() bool { return d.Lock != nil || d.CheckedOut }
 // できない公開中・予約中の記事（Locked で Revision でない）では直せない（直しても届け先が無いため）。
 func (d editData) EditableFields() bool { return !d.ReadOnly() && (!d.Locked || d.Revision) }
 
+// CanCheckRemoteUpdate は、開いている記事をこの PC で取り込める編集画面かを返す。
+func (d editData) CanCheckRemoteUpdate() bool {
+	return d.Form.ID != "" && d.Form.Status != article.StatusDeleted && !d.ReadOnly() && !d.Locked && !d.Conflict &&
+		(d.RemoteSync.CanSubmit || d.RemoteSync.CanPublish)
+}
+
 // CanReviewProposal は変更案の差分を見て反映・破棄できるか。ほかの人・PC が編集中のときと、保存できない公開中・予約中の
 // 記事（Locked）では、案があることだけを伝える（ProposalWaiting）。
 func (d editData) CanReviewProposal() bool { return !d.ReadOnly() && !d.Locked }

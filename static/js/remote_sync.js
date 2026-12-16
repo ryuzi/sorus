@@ -345,7 +345,11 @@
     }
     pullMessage += modal.getAttribute('data-pull-question') || '';
 
-    var close = function () { if (typeof modal.close === 'function') modal.close(); else modal.removeAttribute('open'); };
+    var close = function () {
+      setPullPrimary(false);
+      if (typeof modal.close === 'function') modal.close();
+      else modal.removeAttribute('open');
+    };
     // ボタンは開くたびに付け直す（前の衝突の server_updated_at を使わない）。
     ['[data-remote-conflict-close]', '[data-remote-conflict-pull]', '[data-remote-conflict-overwrite]'].forEach(function (sel) {
       var b = modal.querySelector(sel);
@@ -354,25 +358,43 @@
     });
     modal.querySelector('[data-remote-conflict-close]').addEventListener('click', close);
     var overwrite = modal.querySelector('[data-remote-conflict-overwrite]');
-    overwrite.hidden = action === 'review-takedown';
+    overwrite.hidden = action === 'review-takedown' || action === 'review-update';
     overwrite.addEventListener('click', function () {
       close();
       sendArticle(button, id, action, { base_updated_at: d.server_updated_at, base_fingerprint: d.server_fingerprint });
     });
     var pull = modal.querySelector('[data-remote-conflict-pull]');
+    function setPullPrimary(primary) {
+      pull.classList.toggle('btn-primary', primary);
+      pull.classList.toggle('btn-secondary', !primary);
+    }
+    setPullPrimary(action === 'review-update');
+    modal.onclose = function () {
+      if (!modal.open) setPullPrimary(false);
+    };
     // 変更案では、公開中の記事をこの PC へ取り込めない（公開の権限が要る）ため、「サーバー版を取り込む」を出さない。
     // 公開サーバーの今の記事に対する案として出し直す（上書き）か、閉じるかを選ぶ。
     pull.hidden = isRevision(button);
     pull.addEventListener('click', function () {
       window.sorusConfirm({ message: pullMessage }).then(function (ok) {
-        if (!ok) return;
+        if (!ok || pull.disabled) return;
         pull.disabled = true;
-        request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/pull-latest', new URLSearchParams({ base_updated_at: d.server_updated_at, base_fingerprint: d.server_fingerprint })).then(function (data) {
-          toast(data.message || T('js_imported'), 'success');
+        // 比較後に入力した変更も保存してから取り込む。ローカルの版が変わったら、保存後の差分をもう一度表示する。
+        var ready = action === 'review-update' ? ensureSaved() : Promise.resolve(true);
+        ready.then(function (saved) {
+          if (!saved) return;
+          return takeover(function (force) {
+            var body = new URLSearchParams({ base_updated_at: d.server_updated_at, base_fingerprint: d.server_fingerprint });
+            if (d.local_version) body.set('base_local_version', d.local_version);
+            if (force) body.set('force', '1');
+            return request('POST', pullLatestURL(id), body);
+          });
+        }).then(function (data) {
+          if (!data) return;
           close();
-          // 編集画面を開き直す（URL の通知は付けない。置き換えた内容を表示する）。
-          window.location.assign(data.edit_url || window.location.pathname);
+          reopenWith(data.message || T('js_imported'), 'success', data.edit_url);
         }).catch(function (err) {
+          if (err.cancelled) return;
           if (err.data && err.data.code === 'conflict') {
             close();
             showConflict(button, id, action, err.data);
@@ -386,13 +408,40 @@
     else modal.setAttribute('open', '');
   }
 
+  function pullLatestURL(id) { return '/admin/remote/pending/' + encodeURIComponent(id) + '/pull-latest'; }
+
+  var updateButton = document.querySelector('[data-remote-check-update]');
+  if (updateButton) {
+    var updateBanner = document.getElementById('remote-update-banner');
+    var updateID = updateButton.getAttribute('data-remote-check-update');
+    function checkRemoteUpdate(openDiff) {
+      updateButton.disabled = true;
+      request('POST', pullLatestURL(updateID), new URLSearchParams({ check: '1' })).then(function () {
+        updateBanner.hidden = true;
+        if (openDiff) toast(T('js_remote_no_differences'), 'success');
+      }).catch(function (err) {
+        var diff = err.data;
+        if (diff && diff.code === 'conflict' && diff.changed) {
+          updateBanner.hidden = false;
+          if (openDiff) showConflict(updateButton, updateID, 'review-update', diff);
+        } else if (openDiff) {
+          toast(err.message, 'error');
+        } else {
+          updateBanner.hidden = true;
+        }
+      }).then(function () { updateButton.disabled = false; });
+    }
+    updateButton.addEventListener('click', function () { checkRemoteUpdate(true); });
+    checkRemoteUpdate(false);
+  }
+
   var reviewTakeDown = document.querySelector('[data-remote-review-takedown]');
   if (reviewTakeDown) {
     reviewTakeDown.addEventListener('click', function () {
       var id = reviewTakeDown.getAttribute('data-remote-review-takedown');
       reviewTakeDown.disabled = true;
       // Without a baseline, pull-latest returns a comparison without changing the local article.
-      request('POST', '/admin/remote/pending/' + encodeURIComponent(id) + '/pull-latest').then(function (data) {
+      request('POST', pullLatestURL(id)).then(function (data) {
         toast(data.message || T('js_remote_no_differences'), 'success');
       }).catch(function (err) {
         if (err.data && err.data.code === 'conflict') showConflict(reviewTakeDown, id, 'review-takedown', err.data);

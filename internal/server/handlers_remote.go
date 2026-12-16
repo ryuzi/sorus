@@ -647,6 +647,10 @@ func remoteFailure(c echo.Context, err error) error {
 	} else {
 		c.Logger().Warnf("remote sync: status %d code %s: %s", re.Status, re.Code, re.Message)
 	}
+	return remoteGatewayFailure(c, re)
+}
+
+func remoteGatewayFailure(c echo.Context, re *remoteError) error {
 	lang := string(language(c))
 	code := syncResultCode(re.Status, re.Code)
 	return c.JSON(http.StatusBadGateway, map[string]any{
@@ -2054,9 +2058,7 @@ func (s *Server) buildManuscriptPreview(c echo.Context, cfg remoteConfig, p *Syn
 		if ferr != nil {
 			return manuscriptPreview{}, ferr
 		}
-		textChanged := existing.Title != p.Title || existing.ContentMarkdown != p.ContentMarkdown
-		pv.Existing = existingView(existing, p.Title, p.ContentMarkdown, fields, true,
-			overwriteConfirmReason(lang, textChanged, fields), s.now())
+		pv.Existing = existingView(existing, p.Title, p.ContentMarkdown, fields, lang, s.now())
 	}
 	return pv, nil
 }
@@ -2067,8 +2069,9 @@ func (s *Server) buildManuscriptPreview(c echo.Context, cfg remoteConfig, p *Syn
 // あれば何も変えずに 409（code: checked_out、need_force）を返す。force=1（「引き継ぐ」）ならその印を引き継ぐ。
 // 取り込んだ版の公開サーバーの更新日時は、次の提出の base_updated_at として記事に残す。
 //
-// ローカルに同じ記事があれば、下書き・校閲待ちで他の人が編集中でなく、プレビューで差分を見て overwrite=1
-// （「この内容で上書きする」）を送った場合に限り上書きする（変更前はリビジョンに残る）。overwrite=1 が無ければ
+// ローカルに同じ記事があれば、内容が一致する場合は同期の記録だけを更新して編集画面を返す。
+// 内容が違う場合は、下書き・校閲待ちで他の人が編集中でなく、プレビューで差分を見て overwrite=1
+// （「上書きして受け取る」）を送った場合に限り上書きする（変更前はリビジョンに残る）。overwrite=1 が無ければ
 // 何も変えずに 409 を返す。画像のダウンロードには時間がかかるため、その後に編集ロックを獲得してから記事の状態を
 // 確かめ直して保存する。ローカルに無かった記事は作成だけを行い、ダウンロードの間に同じ ID の記事が作成されていれば
 // 上書きせずに 409 を返す。
@@ -2076,8 +2079,9 @@ func (s *Server) handleRemoteImport(c echo.Context) error {
 	return s.importRemote(c, remoteFlag(c, "overwrite"))
 }
 
-// handleRemotePullLatest は、提出・公開したときの食い違いの画面で「サーバー版を取り込む」を選んだときに、公開サーバーの今の記事で
-// この PC の記事を置き換える（表示した版が変わっていれば最新の差分を返す）。書き手（writer のトークン）も使えるよう、記事1件の取得
+// handleRemotePullLatest は、違いの画面で「サーバー版を取り込む」を選んだときに、公開サーバーの今の記事で
+// この PC の記事を置き換える（表示した版が変わっていれば最新の差分を返す）。編集画面からの check=1 は比較だけを行う。
+// 書き手（writer のトークン）も使えるよう、記事1件の取得
 // （pull_article）で読む。下書き・校閲待ちは取り込みと同じ（overwrite=1 の importRemoteArticle）、公開中・予約中の記事は
 // （編集者以上の招待だけが読める）、この PC の記事を公開サーバーの記事全体で置き換える（replaceLocalWithRemote）。公開サーバーの「編集中」の印は編集者以上の操作のため、書き手のトークンでは付けない。
 func (s *Server) handleRemotePullLatest(c echo.Context) error {
@@ -2089,35 +2093,68 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	check := remoteFlag(c, "check")
+	user := currentUser(c)
+	ctx := c.Request().Context()
+	local, err := s.localArticle(id)
+	if err != nil {
+		return err
+	}
+	if check && (local == nil || local.Status == article.StatusDeleted || local.IsCheckedOut(s.now())) {
+		return c.NoContent(http.StatusNoContent)
+	}
+	if local != nil && !requiresPublisher(local.Status) {
+		if err := requireArticleAccess(user, local, false); err != nil {
+			return err
+		}
+	}
+	if check {
+		info, err := s.locker.Check(ctx, id, user.ID)
+		if err != nil {
+			return err
+		}
+		if info.IsLocked && !info.IsOwnLock {
+			return c.NoContent(http.StatusNoContent)
+		}
+		ctx = context.WithValue(ctx, remoteRetryKey{}, remoteRetryPolicy{Retries: 0})
+	}
 	var out SyncPullArticleResponse
-	err = callRemote(c.Request().Context(), cfg, SyncRequest{Action: SyncActionPullArticle, ArticleID: id}, &out)
+	err = callRemote(ctx, cfg, SyncRequest{Action: SyncActionPullArticle, ArticleID: id}, &out)
 	var re *remoteError
 	lang := string(language(c))
 	switch {
 	case errors.As(err, &re) && (re.Status == http.StatusNotFound || re.Status == http.StatusConflict):
 		return remoteStatusFailure(c, re)
+	case check && re != nil:
+		c.Logger().Debugf("remote update check: %v", re)
+		return remoteGatewayFailure(c, re)
 	case err != nil:
 		return remoteFailure(c, err)
 	case out.Article.ID != id:
 		return echo.NewHTTPError(http.StatusBadGateway, i18n.Translate(lang, "remote_error_unreadable"))
 	}
-	local, err := s.localArticle(id)
-	if err != nil {
-		return err
-	}
 	published := out.Article.Status == article.StatusPublished || local != nil && local.Status == article.StatusPublished
-	if published && !currentUser(c).HasRole(auth.RoleEditor) {
+	if published && !user.HasRole(auth.RoleEditor) {
 		return echo.NewHTTPError(http.StatusForbidden, i18n.Translate(lang, "remote_pull_needs_editor"))
+	}
+	remoteFingerprint := out.Article.fingerprint()
+	if check && local.RemoteFingerprint == remoteFingerprint {
+		return c.NoContent(http.StatusNoContent)
 	}
 	base, err := remoteBaseUpdatedAt(c, nil)
 	if err != nil {
 		return err
 	}
-	fingerprint := remoteParams(c)["base_fingerprint"]
-	if base == nil || !base.Equal(out.Article.UpdatedAt) || fingerprint != "" && fingerprint != out.Article.fingerprint() {
+	params := remoteParams(c)
+	fingerprint, localVersion := params["base_fingerprint"], params["base_local_version"]
+	if check || base == nil || !base.Equal(out.Article.UpdatedAt) || fingerprint != "" && fingerprint != remoteFingerprint ||
+		localVersion != "" && (local == nil || localVersion != strconv.FormatInt(local.Version, 10)) {
 		diff, err := s.conflictView(c, SyncConflictResponse{Article: out.Article.SyncArticle, ServerUpdatedAt: out.Article.UpdatedAt, ServerAuthorName: out.Article.AuthorName}, local)
 		if err != nil {
 			return err
+		}
+		if check && !diff.Changed {
+			return c.NoContent(http.StatusNoContent)
 		}
 		return c.JSON(http.StatusConflict, diff)
 	}
@@ -2128,7 +2165,7 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 	if info, err := parseRemoteToken(cfg.Token, s.now()); err == nil {
 		canFetch = auth.CanFetchPending(info.Role)
 	}
-	return s.importRemoteArticle(c, cfg, &out.Article, true, canFetch)
+	return s.importRemoteArticle(c, cfg, &out.Article, true, canFetch, local)
 }
 
 // pullPublishedRemote は、公開サーバーで公開中・予約中の記事 p で、この PC の同じ記事を置き換える（食い違いの画面の
@@ -2185,7 +2222,7 @@ func (s *Server) importRemote(c echo.Context, overwrite bool) error {
 	if err != nil {
 		return err
 	}
-	return s.importRemoteArticle(c, cfg, p, overwrite, true)
+	return s.importRemoteArticle(c, cfg, p, overwrite, true, nil)
 }
 
 // verifyRemoteImport は公開サーバーの記事 p をこの PC に取り込めるかを、画像をダウンロードする前に確かめる
@@ -2225,10 +2262,6 @@ func (s *Server) verifyRemoteImport(c echo.Context, p *SyncPendingArticle) (a *a
 	return a, false, nil
 }
 
-// importRemoteArticle は公開サーバーの記事 p をこの PC に取り込む（handleRemoteImport の本体）。checkout なら取り込む前に
-// 公開サーバーに「この PC で編集中」の印を付ける（編集者以上のトークンだけができる）。
-// 上書き（overwrite）は表示した版（base_updated_at・base_fingerprint）を送り、公開サーバーで変わっていれば
-// 何も変えずに最新の差分を返す。
 func (s *Server) remoteImportConfirmResponse(c echo.Context, a *article.Article, p *SyncPendingArticle) error {
 	fields, ferr := s.manuscriptDiffFields(c, a, &p.SyncArticle)
 	if ferr != nil {
@@ -2270,15 +2303,29 @@ func (s *Server) checkRemoteOverwriteBase(c echo.Context, cfg remoteConfig, p *S
 	return false, nil
 }
 
-func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, overwrite, checkout bool) error {
+// importRemoteArticle は公開サーバーの記事 p をこの PC に取り込む。checkout なら公開サーバーに編集中の印を付ける。
+// 上書きは表示した版（base_updated_at・base_fingerprint）を確かめ、公開サーバーで変わっていれば最新の差分を返す。
+func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, overwrite, checkout bool, compared *article.Article) error {
 	// 取り込めない記事なら、画像をダウンロードする前に断る。
 	a, created, err := s.verifyRemoteImport(c, p)
 	if err != nil {
 		return err
 	}
 	lang := string(language(c))
+	ctx := c.Request().Context()
+	identical := false
+	if compared != nil && (created || a.Version != compared.Version) {
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_changed"))
+	}
 	if !created && !overwrite {
-		return s.remoteImportConfirmResponse(c, a, p)
+		local, err := s.remoteSyncArticle(ctx, a)
+		if err != nil {
+			return err
+		}
+		identical = local.fingerprint() == p.fingerprint()
+		if !identical {
+			return s.remoteImportConfirmResponse(c, a, p)
+		}
 	}
 	if !created && overwrite {
 		if handled, oerr := s.checkRemoteOverwriteBase(c, cfg, p, a); oerr != nil || handled {
@@ -2286,7 +2333,6 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		}
 	}
 	id := p.ID
-	ctx := c.Request().Context()
 	user := currentUser(c)
 
 	// 公開サーバーに「この PC で編集中」の印を付ける。ほかの人が編集中なら、引き継ぐ（force=1。公開の権限を持つ人だけ）まで取り込まない。
@@ -2302,7 +2348,10 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		}()
 	}
 
-	saved, failed := s.downloadRemoteImages(ctx, cfg, p.ContentMarkdown+"\n"+p.imageURL())
+	var saved, failed int
+	if !identical {
+		saved, failed = s.downloadRemoteImages(ctx, cfg, p.ContentMarkdown+"\n"+p.imageURL())
+	}
 	if !created {
 		release, err := s.lockForSync(ctx, id, user.ID)
 		if err != nil {
@@ -2311,14 +2360,21 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		// 保存はロックの列を書き換えないため、取得したロックは古い値で巻き戻らない（article.Service.Save）。
 		defer release()
 	}
-	if err := s.receiveArticle(ctx, p, a, user.ID, "公開サーバーから取り込み", nil); err != nil {
+	if identical {
+		err = s.refreshMatchingRemoteReceipt(ctx, p, a, user.ID)
+	} else {
+		err = s.receiveArticle(ctx, p, a, user.ID, "公開サーバーから取り込み", nil)
+	}
+	if err != nil {
 		if errors.Is(err, article.ErrExists) || errors.Is(err, article.ErrChanged) {
 			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_changed"))
 		}
 		return err
 	}
-	s.reindexArticle(c, id)
-	s.trackScheduled(c, id)
+	if !identical {
+		s.reindexArticle(c, id)
+		s.trackScheduled(c, id)
+	}
 	imported = true
 
 	code := "remote_imported"

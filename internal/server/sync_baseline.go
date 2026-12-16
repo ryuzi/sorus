@@ -98,6 +98,33 @@ func checkReceipt(ctx context.Context, q sqlx.QueryerContext, a *article.Article
 	return nil
 }
 
+// 同じ内容の原稿を受け取るときは記事の版を増やさず、同期の記録だけを更新する。
+func (s *Server) refreshMatchingRemoteReceipt(ctx context.Context, p *SyncPendingArticle, local *article.Article, userID string) error {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.locker.RequireHeldIn(ctx, tx, local.ID, userID); err != nil {
+		return err
+	}
+	current, err := storedSyncArticle(ctx, tx, local.ID)
+	if err != nil {
+		return err
+	}
+	if (&article.Article{CheckedOutBy: current.CheckedOutBy, CheckedOutAt: current.CheckedOutAt}).IsCheckedOut(s.now()) ||
+		current.fingerprint() != p.fingerprint() {
+		return article.ErrChanged
+	}
+	if err := checkReceipt(ctx, tx, local); err != nil {
+		return err
+	}
+	if err := recordTransfer(ctx, tx, p.ID, p.fingerprint(), p.UpdatedAt); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func equalSyncDate(a, b *time.Time) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil

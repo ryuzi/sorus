@@ -1173,8 +1173,9 @@ PC 上で使う配布版の動作モードです。管理画面は `127.0.0.1` �
 
 複数人で書く方法は、公開サーバーとつなぐ（招待コード・同期 API）、同じネットワークのサーバー版を一緒に使う（`sorus --server` に各自がブラウザでログイン）、AI アプリ（MCP）の3つ。原稿ファイル（`.sorus`）のやり取りは v0.3.0 の後に廃止した（書き出し・読み込みのルートも形式のコードも無い）。
 
-* **「届いた原稿」**（`/admin/manuscripts`、`editorOnly`）: 公開サーバーの校閲待ちを `fetchRemoteQueue`・`localStatuses` で読んで並べ、公開サーバーで予約中の記事も出す。公開サーバーに（校閲待ちを読める招待で）参加していないとき（`remoteSyncViewFor(user).CanReview` が偽）は、公開サーバーへの参加の案内だけを出す。
-* **受け取り**: 「この PC に受け取る」は `/admin/remote/pending/:id/preview` で中身と既存の記事との差分（`manuscriptPreview`・`existingView`・`lineDiff`）を見せ、`/admin/remote/pending/:id/import` で校閲待ちとして取り込む。既存の記事を上書きするときは `overwrite=1` に加えて表示した版（`base_updated_at`・`base_fingerprint`）を求め、違えば最新の差分に戻す。項目表には列見出し（`js_ms_field`・`js_ms_local_article`・`js_ms_received`）を付け、確認文はタイトル・本文が履歴に残ることと戻せない項目を食い違いの画面と同じ文言（`remote_overwrite_history`・`remote_overwrite_lost`）で伝える。上書き前のタイトル・本文はリビジョン履歴に残る。
+* **「届いた原稿」**（`/admin/manuscripts`、`editorOnly`）: `fetchRemoteQueue`・`localStatuses` を使い、公開サーバーの校閲待ち・作成中の下書き・予約中の記事などを並べる。公開サーバーに（校閲待ちを読める招待で）参加していないとき（`remoteSyncViewFor(user).CanReview` が偽）は、公開サーバーへの参加の案内だけを出す。
+* **受け取り**: 校閲待ちと作成中の下書きは一覧の「受け取る」から `/admin/remote/pending/:id/import` で取り込む。初回の校閲待ちと既存記事に差分がある場合は `/admin/remote/pending/:id/preview` で内容を確認する。内容が同じ場合は同期の記録だけを更新する。下書きはそのまま編集画面を開き、校閲待ちは完了カードに「開いて校閲する」を出す。差分のある既存記事は「上書きして受け取る」で `overwrite=1` と表示した版（`base_updated_at`・`base_fingerprint`）を送り、公開サーバー側の版が変わっていれば最新の差分に戻す。差分にはタイトル・本文とほかの項目（`manuscriptPreview`・`existingView`・`lineDiff`）を出し、確認文（`remote_overwrite_history`・`remote_overwrite_lost`）で履歴から戻せる項目を伝える。
+* **編集画面での更新確認**: `CanCheckRemoteUpdate` を満たす記事を開くと、`remote_sync.js` が `/admin/remote/pending/:id/pull-latest` に `check=1` を送る。同期時の指紋と公開サーバーの指紋が一致する場合や、現在の PC の記事と差分がない場合は 204 を返す。取り込める差分がある場合は 409 と差分を返し、編集画面に通知を出す。「差分を確認して取り込む」で差分を読み直し、`remote_conflict_dialog` の「サーバー版を取り込む」で両方の版（`base_updated_at`・`base_fingerprint`・`base_local_version`）を送る。未保存の変更があれば先に保存し、比較した版から変わっていれば最新の差分を表示する。
 * **ダッシュボード**: `/admin/manuscripts/panel` は、公開サーバーの原稿を受け取れる編集者（と管理者）にだけ「届いた原稿」への入口を返し、それ以外は空を返す。
 * **公開サーバーへの記事の未反映**（`internal/server/remote_dirty_articles.go`）。記事・固定ページの公開・更新・取り下げや、公開サーバー上の記事の承認公開・予約・予約取り消しの失敗を、PC の `settings` の `remote_dirty_articles` に記事 ID をキーとする JSON で記録する。操作と失敗理由を保持し、再送に成功した記事の記録を消す。`layoutRemoteState` が共通バナー・記事一覧・編集画面に渡す。共通バナーの POST `/admin/remote/settings/push` は未反映設定の送信に加え、再送できる記事を処理する。競合（409 または `conflict`）と `local_changed` は再送から外し、公開方式が静的サイトの間は記録を保持したまま表示と再送を止める。
 
@@ -1183,6 +1184,7 @@ PC 上で使う配布版の動作モードです。管理画面は `127.0.0.1` �
 ## 22. 管理画面のナビゲーションと設定の入口 (`templates/admin/layout.html`, `internal/server/handlers_settings_hub.go`)
 
 * ヘッダーは1行で、左端のサイト名（デスクトップモードでサイトが2つ以上あるときだけ `layoutSites` により `<details id="site-menu">` の切り替えメニューになる）、続いて「ホーム」「記事」「届いた原稿」（編集者のみ）「メディア」「設定」と「＋ 新しい記事」、アカウントのメニュー（表示言語・ログアウト・デスクトップモードの「sorus を終了」）を並べる。
+* 「届いた原稿」とギャラリーの選択中のタブは、下辺に角のない下線を表示する。`.admin-tabs` 内の `role="tab"` は `admin.css` で角丸を外す。「届いた原稿」のタブ列は、固定の下罫線に横スクロールするタブを重ねる。
 * 「設定」（`/admin/settings`）は設定画面の入口で、公開先・公開サーバー・サイト設定・外観・サイト（デスクトップモードで `Config.Sites != nil` のときのみ）・バックアップ・ユーザー管理（サーバーモードのみ）をカードで並べ、「AI」のカードの中に「外部の AI アプリとつなぐ」タブを置く。カードは各画面のルートと同じ役割の条件で出し分ける。
 * 現在の画面に対応するナビの項目は `adminNavSection` が決める（`/admin/publish`・`/admin/users` は「設定」に含める）。新しい設定画面を足すときは、ルートの役割と `settingsHubFor` の条件を揃えること。
 
