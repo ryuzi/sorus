@@ -49,7 +49,7 @@ flowchart LR
   n5 --> n23["scheduler/<br/>予約投稿の公開日時が来たことを知らせるワーカー（Goroutine。状態は書き換えない）"]
   n5 --> n24["search/<br/>Bleve v2 + CJKバイグラムによる全文検索"]
   n5 --> n25["server/<br/>Echo ルーター、HTTPハンドラ、同期API・招待、静的エクスポート、公開先・届いた原稿・設定の入口の画面"]
-  n5 --> n26["social/<br/>純Go 1200x630 動的OGP画像生成（フォント埋め込み）"]
+  n5 --> n26["social/<br/>純Go 1200x630 動的OGP画像生成（フォント埋め込み・3デザイン clean / editorial / rich・ファビコンのロゴ／透かし／ぼかし背景）"]
   n5 --> n27["theme/<br/>公開テーマのカタログ（ビルトイン static/themes/#lt;id#gt;/ と独自テーマの合成・検証・既定テーマ）、独自テーマの Zip / URL 取り込み（Zip Slip・Zip ボム・SSRF 防御）"]
   n5 --> n28["version/<br/>版（リリース時に -ldflags で埋め込む。既定は dev）"]
   r0 --> n29["install/<br/>1行インストール用の install.sh / install.ps1 とリリースノートの雛形"]
@@ -760,9 +760,11 @@ MCP の本文の上限は 4 MiB です。ファイルを Base64 で受け取る�
 | `site_name`, `site_description`, `base_url` | `<title>`、OGP、フィード、canonical URL | 起動時に `New` が `Config` に上書きし、保存時にも更新する。環境変数（`SITE_NAME` 等）より DB の値を優先する。 |
 | `copyright` | 公開ページのフッター | 公開ページの描画ごとに DB から読む。 |
 | `analytics_tag` | 公開ページの `<head>` | 公開ページの描画ごとに DB から読み、エスケープせずに出力する（管理者だけが設定できる信頼済みの HTML として扱う）。 |
+| `site_og_image` | トップページ・一覧などの `og:image` | カスタム画像（JPEG・PNG・WebP）の `/uploads/` の URL。空なら自動生成の `/og-image/site.png` を使う。`site_og_image_reset=1` で空に戻す。 |
+| `og_image_design` | 自動生成の OGP 画像（`/og-image/<slug>.png`・`/og-image/site.png`）のデザイン | `social.NormalizeDesign` で `clean`・`editorial`・`rich` のどれかに揃える。ファビコンが PNG・JPEG・WebP ならデコードしてロゴ（editorial は透かし、rich はぼかし背景も）に使い、SVG・ICO・未設定なら頭文字のロゴマークで描く（`og_favicon.go`）。 |
 | `multilingual_enabled` | 英語のページ（`/en` 以下）・言語切り替え・hreflang、管理画面の翻訳機能 | `isMultilingualEnabled`。保存していなければ英語の記事（ゴミ箱以外）があるかで決める。OFF なら `/en` 以下は 404（`requireMultilingual`）、静的な書き出しも英語のページを出さない。 |
 
-公開サーバーへの反映（「公開サーバーへ反映する」、同期 API の `sync_settings`）では、`remoteGeneralSettings()` の値（サイト名・説明文・著作権表示・アクセス解析タグ・公開サイト URL（この PC の中を指すなら送らない）・`MultilingualEnabled`）を送る。基本設定の保存の前後で `remoteGeneralSettings()` が変わったときだけ「公開サーバーへ未反映」として案内する（閲覧制限・Favicon など送らない設定だけの変更では出さない）。`SyncSettings.MultilingualEnabled` は `*bool` で、この項目に対応していない公開サーバーは無視する（応答の `Settings.MultilingualEnabled` が nil）。
+公開サーバーへの反映（「公開サーバーへ反映する」、同期 API の `sync_settings`）では、`remoteGeneralSettings()` の値（サイト名・説明文・著作権表示・アクセス解析タグ・公開サイト URL（この PC の中を指すなら送らない）・`MultilingualEnabled`・SNS 共有用サムネイル（画像ごと）・`OGImageDesign` ほか）を送る。基本設定の保存の前後で `remoteGeneralSettings()` が変わったときだけ「公開サーバーへ未反映」として案内する（閲覧制限・Favicon など送らない設定だけの変更では出さない）。`SyncSettings.MultilingualEnabled` は `*bool` で、この項目に対応していない公開サーバーは無視する（応答の `Settings.MultilingualEnabled` が nil）。
 
 静的エクスポートは同じ描画パイプラインを通るため、これらはすべて `sorus export` の出力にも反映される。
 
