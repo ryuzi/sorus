@@ -92,10 +92,15 @@
 </tr>
 {{else}}
 {{/* 空のタブ: タブごとの文と、記事のあるほかのタブ（listData.OtherTabs）の件数とリンク。どのタブにも記事が無ければ
-     （KindTotal が 0。検索・変更案の絞り込みでは「一致するものが無い」）、書き始め方を案内する。 */}}
+     （KindTotal が 0。検索・変更案の絞り込みでは「一致するものが無い」）、書き始め方や記事のあるほかの種類を案内する。 */}}
 <tr><td colspan="{{if .Data.ShowViews}}6{{else}}5{{end}}" id="article-empty" class="px-4 py-10 text-center text-neutral-500">
   <p>{{if .Data.Query}}{{$.T "article_rows_no_match" .Data.Query}}{{else if .Data.ProposalsOnly}}{{$.T "article_rows_no_articles_with_proposals_in"}}{{else if eq .Data.Status "deleted"}}{{$.T "article_rows_the_trash_is_empty"}}{{else if eq .Data.Status "review"}}{{$.T "article_rows_no_articles_are_awaiting_review"}}{{else if eq .Data.Status "scheduled"}}{{$.T "article_rows_no_scheduled_articles"}}{{else if .Data.KindTotal}}{{if eq .Data.Status "published"}}{{$.T "article_rows_nothing_is_published_yet"}}{{else}}{{$.T "article_rows_no_drafts"}}{{end}}{{else if eq .Data.Kind "page"}}{{.T "no_pages"}}{{else}}{{$.T "article_rows_no_articles_yet_start_writing"}}{{if $.User.HasRole "admin"}} <a href="/admin/import" id="import-wordpress-link" class="text-zinc-600 underline">{{$.T "import_wordpress_title"}}</a>{{end}}{{end}}</p>
   {{with .Data.OtherTabs}}<p id="article-empty-other-tabs" class="mt-2 text-sm">{{$.T "article_rows_in_other_tabs"}} {{range $i, $t := .}}{{if $i}}{{$.T "js_list_separator"}}{{end}}<a href="/admin/articles?status={{$t.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" data-other-tab="{{$t.Status}}" class="font-medium text-zinc-700 underline hover:text-zinc-900">{{$.T (statusKey $t.Status)}}{{$.T "article_rows_tab_count" $t.Count}}</a>{{end}}</p>{{end}}
+  {{with .Data.OtherKind}}
+  <p class="mt-2 text-sm">
+    <a id="article-empty-other-kind" href="{{.URL}}" class="font-medium text-zinc-700 underline hover:text-zinc-900">{{$.T (printf "article_rows_other_kind_%s" .Kind) ($.T "article_rows_tab_count" .Count)}}</a>
+  </p>
+  {{end}}
 </td></tr>
 {{end}}
 {{end}}

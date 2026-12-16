@@ -125,6 +125,13 @@ type kindTab struct {
 	Active bool
 }
 
+// otherKindLink は空の一覧から、もう一方の種類の一覧へ件数付きで案内するリンク。
+type otherKindLink struct {
+	Kind  article.Kind
+	Count int
+	URL   string
+}
+
 // listData は article_list.html に渡すデータ。
 type listData struct {
 	// Kind は表示中の種類（記事 / ページ）。
@@ -166,9 +173,11 @@ type listData struct {
 	ProposalsOnly bool
 	ProposalTotal int
 	// OtherTabs は表示中のタブが空のときに案内する、記事のあるほかのタブ（ゴミ箱を除く。タブの並び順）。
-	// KindTotal は表示中の種類の、ゴミ箱以外の記事の数（0 なら「まだ記事がありません」と書き始め方を案内する）。
 	OtherTabs []listTab
+	// KindTotal は表示中の種類の、ゴミ箱以外の記事の数（0 なら「まだ記事がありません」と書き始め方を案内する）。
 	KindTotal int
+	// OtherKind は表示中の種類が空のときに案内する、記事やページがあるもう一方の種類。
+	OtherKind *otherKindLink
 	// ProposalRows は表示中の行のうち確認待ちの変更案がある行の数、ProposalBulkCount はそのうちログイン中のユーザーが
 	// 破棄できる（mcp.CanDiscardProposal）行の数。ShowProposalBulk は ?proposals=1 で、破棄できる行が1件以上あるか
 	// （まとめて破棄する欄と選択の欄を出す）。FirstProposalURL はログイン中のユーザーが編集画面で差分を確かめて反映・破棄できる
@@ -633,6 +642,7 @@ func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts) (listD
 		ViewsSource: av.SourceLabel,
 		ViewsNotice: av.Notice,
 		Kind:        kind,
+		KindTotal:   kindCounts[kind],
 		Status:      status,
 		Rows:        rows,
 		Page:        pageNum,
@@ -659,6 +669,26 @@ func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts) (listD
 	for _, k := range listKinds {
 		data.KindTabs = append(data.KindTabs, kindTab{Kind: k, Count: kindCounts[k], Active: k == kind})
 	}
+	if data.KindTotal == 0 && !proposalsOnly && status != article.StatusDeleted {
+		otherKind := article.KindPage
+		if kind == article.KindPage {
+			otherKind = article.KindPost
+		}
+		if count := kindCounts[otherKind]; count > 0 {
+			params := url.Values{"kind": {string(otherKind)}}
+			if currentLang != "" {
+				params.Set("lang", currentLang)
+			}
+			if searchQuery != "" {
+				params.Set("q", searchQuery)
+			}
+			if sort != "" {
+				params.Set("sort", sort)
+			}
+			dest := url.URL{Path: "/admin/articles", RawQuery: params.Encode()}
+			data.OtherKind = &otherKindLink{Kind: otherKind, Count: count, URL: dest.String()}
+		}
+	}
 	if len(rows) > articlesPerPage {
 		data.Rows = rows[:articlesPerPage]
 		data.NextPage = pageNum + 1
@@ -681,7 +711,6 @@ func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts) (listD
 			data.OtherTabs = append(data.OtherTabs, tab)
 		}
 	}
-	data.KindTotal = kindCounts[kind]
 	if status == article.StatusDeleted {
 		if err := s.db.Get(&data.TrashTotal, `SELECT COUNT(*) FROM articles WHERE status = ?`, article.StatusDeleted); err != nil {
 			return listData{}, err

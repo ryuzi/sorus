@@ -65,6 +65,109 @@ func TestArticleListEmptyTabLinksOtherTabs(t *testing.T) {
 	expectContains(t, en, "No articles are awaiting review.", "In other tabs:", "(2)")
 }
 
+func TestArticleListEmptyStatusWithArticlesLinksOnlyOtherStatuses(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	writer := env.loggedIn(studentA)
+	seedArticle(t, env.db, article.Article{Title: "書きかけの記事", Slug: "draft-post",
+		ContentMarkdown: "本文", Status: article.StatusDraft})
+	seedArticle(t, env.db, article.Article{Kind: article.KindPage, Title: "会社概要", Slug: "about",
+		ContentMarkdown: "本文", Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+
+	res := writer.get("/admin/articles?status=published")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `id="article-empty"`, `id="article-empty-other-tabs"`,
+		`href="/admin/articles?status=draft" data-other-tab="draft"`, "下書き（1件）")
+	expectNotContains(t, res.Body, `id="article-empty-other-kind"`)
+}
+
+func TestArticleListEmptyArticlesLinkToPages(t *testing.T) {
+	t.Setenv(AIEnvVar, "")
+	env := newTestEnv(t)
+	enableMultilingual(t, env.db)
+	writer := env.loggedIn(studentA)
+	const linkID = "article-empty-other-kind"
+
+	empty := writer.get("/admin/articles")
+	expectStatus(t, empty, http.StatusOK)
+	expectContains(t, empty.Body, `id="article-empty"`)
+	expectNotContains(t, empty.Body, `id="`+linkID+`"`)
+
+	seedArticle(t, env.db, article.Article{Kind: article.KindPage, Title: "ゴミ箱のページ", Slug: "trashed-page",
+		ContentMarkdown: "本文", Status: article.StatusDeleted})
+	expectNotContains(t, writer.get("/admin/articles").Body, `id="`+linkID+`"`)
+
+	pageID := seedArticle(t, env.db, article.Article{Kind: article.KindPage, Title: "会社概要", Slug: "about",
+		ContentMarkdown: "本文", Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+	res := writer.get("/admin/articles")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `href="/admin/articles?kind=post" aria-current="page"`, `id="new-article-button"`)
+	expectNotContains(t, res.Body, `id="new-page-button"`)
+	_, emptyCell, _ := strings.Cut(res.Body, `id="article-empty"`)
+	emptyCell, _, _ = strings.Cut(emptyCell, "</td>")
+	link := tagWithID(t, emptyCell, linkID)
+	expectContains(t, link, `href="/admin/articles?kind=page"`)
+	expectContains(t, emptyCell, link+"ページ（1件）を見る</a>")
+
+	pages := writer.get("/admin/articles?kind=page")
+	expectStatus(t, pages, http.StatusOK)
+	expectContains(t, pages.Body, "会社概要", `href="/admin/articles?status=published&kind=page" role="tab" aria-selected="true"`)
+	expectNotContains(t, pages.Body, `id="`+linkID+`"`)
+
+	seedProposalRow(t, env.db, mcp.Proposal{ID: proposalA, ArticleID: pageID, ProposedBy: studentA.ID,
+		CreatedAt: time.Now().UTC(), Changes: mcp.ProposalChanges{Title: newTitle("会社案内")}})
+	for _, path := range []string{
+		"/admin/articles?q=見つからない題名",
+		"/admin/articles?status=deleted",
+		"/admin/articles?lang=en",
+		"/admin/articles?kind=post&proposals=1",
+	} {
+		t.Run(path, func(t *testing.T) {
+			res := writer.get(path)
+			expectStatus(t, res, http.StatusOK)
+			expectContains(t, res.Body, `id="article-empty"`)
+			expectNotContains(t, res.Body, `id="`+linkID+`"`)
+		})
+	}
+
+	seedArticle(t, env.db, article.Article{Kind: article.KindPage, Title: "アクセス", Slug: "access",
+		ContentMarkdown: "本文", Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+	query := url.QueryEscape("会社概要")
+	filtered := writer.get("/admin/articles?lang=ja&q=" + query + "&sort=title_asc")
+	expectStatus(t, filtered, http.StatusOK)
+	link = tagWithID(t, filtered.Body, linkID)
+	expectContains(t, link, `href="/admin/articles?kind=page&amp;lang=ja&amp;q=`+query+`&amp;sort=title_asc"`)
+	expectContains(t, filtered.Body, link+"ページ（1件）を見る</a>")
+
+	matches := writer.get("/admin/articles?kind=page&lang=ja&q=" + query + "&sort=title_asc")
+	expectStatus(t, matches, http.StatusOK)
+	expectContains(t, matches.Body, "会社概要")
+	expectNotContains(t, matches.Body, "アクセス", `id="article-empty"`)
+}
+
+func TestArticleListEmptyPagesLinkToArticles(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	enableMultilingual(t, env.db)
+	writer := env.loggedIn(studentA)
+	seedArticle(t, env.db, article.Article{Title: "お知らせ", Slug: "news",
+		ContentMarkdown: "本文", Status: article.StatusDraft})
+
+	res := writer.get("/admin/articles?kind=page")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `href="/admin/articles?kind=page" aria-current="page"`, `id="new-page-button"`)
+	link := tagWithID(t, res.Body, "article-empty-other-kind")
+	expectContains(t, link, `href="/admin/articles?kind=post"`)
+	expectContains(t, res.Body, link+"記事（1件）を見る</a>")
+
+	writer.useEnglish()
+	en := writer.get("/admin/articles?kind=page&lang=ja&sort=title_asc")
+	expectStatus(t, en, http.StatusOK)
+	link = tagWithID(t, en.Body, "article-empty-other-kind")
+	expectContains(t, link, `href="/admin/articles?kind=post&amp;lang=ja&amp;sort=title_asc"`)
+	expectContains(t, en.Body, link+"View articles (1)</a>")
+}
+
 // TestArticleListAndEditHaveNoInlineHandlers は、記事一覧・編集画面のテンプレートにインラインのイベント属性（onclick= など）が
 // 無く、並び順の自動送信・ロック喪失の読み直し・通知を閉じる操作が data-* で配線されていることを確かめる。
 func TestArticleListAndEditHaveNoInlineHandlers(t *testing.T) {
