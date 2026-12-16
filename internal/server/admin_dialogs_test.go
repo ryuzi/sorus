@@ -57,6 +57,345 @@ func TestNativeDialogPattern(t *testing.T) {
 	}
 }
 
+// beforeunloadListener は beforeunload のリスナーの登録（addEventListener('beforeunload', ...)）に一致し、渡した関数の
+// 書き出し（関数式・アロー関数の始まり、または関数名）を 1 番目のグループに取る。
+var beforeunloadListener = regexp.MustCompile(`addEventListener\(\s*['"]beforeunload['"]\s*,\s*(function\b|\(|[\w$]+\s*=>|[\w$.]+)`)
+
+// onbeforeunloadAssign は window.onbeforeunload = ... や onbeforeunload="..." の代入に一致する（返す値でダイアログを出せるため、
+// 使わない）。onbeforeunload === null のような比較には一致しない。
+var onbeforeunloadAssign = regexp.MustCompile(`\bonbeforeunload\s*=(?:[^=]|$)`)
+
+// leaveDialogUse は、リスナーの中で離脱ダイアログを出す書き方（e.preventDefault() の呼び出し、e.returnValue への代入）に
+// 一致する。if (e.returnValue) のような読み取りや e.returnValue === ” の比較、preventDefault を呼ばない参照には一致しない。
+var leaveDialogUse = regexp.MustCompile(`\bpreventDefault\s*\(|\breturnValue\s*=(?:[^=]|$)`)
+
+// stripComments は src の // と /* */ のコメントを空白に置き換えて返す（改行と長さは残すため、位置と行番号は変わらない）。
+// 文字列・テンプレート文字列の中の // や /* はコメントとみなさない。' と " の文字列は改行で終わったものとみなし、
+// HTML の本文にある単独のアポストロフィで後ろ全体を文字列と取り違えないようにする。
+func stripComments(src string) string {
+	b := []byte(src)
+	blank := func(from, to int) {
+		for k := from; k < to; k++ {
+			if b[k] != '\n' {
+				b[k] = ' '
+			}
+		}
+	}
+	var quote byte
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if quote != 0 {
+			switch {
+			case c == '\\':
+				i++
+			case c == quote:
+				quote = 0
+			case c == '\n' && quote != '`':
+				quote = 0
+			}
+			continue
+		}
+		switch {
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+		case c == '/' && i+1 < len(b) && b[i+1] == '/':
+			end := strings.IndexByte(src[i:], '\n')
+			if end < 0 {
+				end = len(b) - i
+			}
+			blank(i, i+end)
+			i += end - 1
+		case c == '/' && i+1 < len(b) && b[i+1] == '*':
+			end := strings.Index(src[i+2:], "*/")
+			if end < 0 {
+				blank(i, len(b))
+				return string(b)
+			}
+			blank(i, i+2+end+2)
+			i += 2 + end + 1
+		}
+	}
+	return string(b)
+}
+
+// blockBody は src の from 以降で最初の { から、対応する } までを返す（文字列・テンプレート文字列の中の括弧は数えない）。
+// src はコメントを除いたもの（stripComments）を渡す。
+func blockBody(src string, from int) string {
+	start := strings.IndexByte(src[from:], '{')
+	if start < 0 {
+		return ""
+	}
+	start += from
+	depth := 0
+	var quote byte
+	for i := start; i < len(src); i++ {
+		c := src[i]
+		if quote != 0 {
+			if c == '\\' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"', '`':
+			quote = c
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return src[start : i+1]
+			}
+		}
+	}
+	return src[start:]
+}
+
+// expressionBody は src の先頭から 1 つの式を返す。括弧の外で ; か , に出会うか、対応しない閉じ括弧（呼び出しの引数の終わり）
+// に出会うか、式を書き始めたあとの改行で終わる。ただし JavaScript と同じく、行末の演算子（&& や ? など）や次の行の頭の
+// 演算子・括弧で式が続く改行では終わらない（lineContinues）。文字列・テンプレート文字列の中は数えない。
+func expressionBody(src string) string {
+	depth := 0
+	started := false
+	var quote byte
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		if quote != 0 {
+			if c == '\\' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"', '`':
+			quote = c
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth == 0 {
+				return src[:i]
+			}
+			depth--
+		case ';', ',':
+			if depth == 0 {
+				return src[:i]
+			}
+		case '\n':
+			if depth == 0 && started && !lineContinues(src[:i], src[i+1:]) {
+				return src[:i]
+			}
+		}
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			started = true
+		}
+	}
+	return src
+}
+
+// continuesAtEnd・continuesAtStart は、行の終わり・次の行の頭にあると、改行をまたいで式が続く演算子と括弧。
+const (
+	continuesAtEnd   = "&|?:+-*/%=<>!~^.,([{"
+	continuesAtStart = "&|?:+-*/%=<>^.,([`"
+)
+
+// continuesKeywords は、行の終わりにあると次の行まで式が続くキーワード。continuesStartKeywords は、次の行の頭にあると
+// 前の行から式が続く二項演算子のキーワード（in・instanceof。input などの名前の頭とは区別する）。
+var (
+	continuesKeywords      = regexp.MustCompile(`(?:^|[^\w$])(?:typeof|void|await|new|delete|instanceof|in)$`)
+	continuesStartKeywords = regexp.MustCompile(`^(?:instanceof|in)(?:[^\w$]|$)`)
+)
+
+// continuesAfterPostfix は、後置の ++ / -- で終わる行のあと、次の行の頭にあると式が続く二項演算子の頭の文字。
+// 後置の ++ / -- のあとには呼び出し・添え字・プロパティ（( [ . `）は続けられないため、JavaScript はそこで文を区切る。
+// = は ==・!= のときだけ続く（! と = は下で別に見る）。
+const continuesAfterPostfix = "&|?:+-*/%<>^,"
+
+// lineContinues は、before で終わる行と after で始まる残りのあいだの改行で、式が終わらずに続くかを返す。
+// before はコメントを除いたもの（stripComments）の一部で、空白の行は飛ばして次の行の頭を見る。
+// 次の行の頭の ++ / -- は前置の演算子として次の文を始める（JavaScript はその前で文を区切る）。
+func lineContinues(before, after string) bool {
+	end := strings.TrimRight(before, " \t\r\n")
+	if end == "" {
+		return true
+	}
+	start := strings.TrimLeft(after, " \t\r\n")
+	if start == "" || strings.HasPrefix(start, "++") || strings.HasPrefix(start, "--") {
+		return false
+	}
+	if continuesStartKeywords.MatchString(start) {
+		return true
+	}
+	if strings.HasSuffix(end, "++") || strings.HasSuffix(end, "--") {
+		return strings.ContainsRune(continuesAfterPostfix, rune(start[0])) || strings.HasPrefix(start, "==") || strings.HasPrefix(start, "!=")
+	}
+	if strings.ContainsRune(continuesAtEnd, rune(end[len(end)-1])) || continuesKeywords.MatchString(end) {
+		return true
+	}
+	return strings.ContainsRune(continuesAtStart, rune(start[0]))
+}
+
+// arrowBody は src の from 以降で最初のアロー関数の本体を返す。=> のあとの空白・改行を飛ばし、{ で始まればそのブロック、
+// そうでなければ式の終わりまで。src はコメントを除いたもの（stripComments）を渡す。
+func arrowBody(src string, from int) string {
+	arrow := strings.Index(src[from:], "=>")
+	if arrow < 0 {
+		return ""
+	}
+	rest := strings.TrimLeft(src[from+arrow+2:], " \t\r\n")
+	if strings.HasPrefix(rest, "{") {
+		return blockBody(rest, 0)
+	}
+	return expressionBody(rest)
+}
+
+// namedFunctionBody は src の中で name という関数（function name(...) {...}、name = function...、name = (...) => {...}）の
+// 本体を返す。見つからなければ ok は false。src はコメントを除いたもの（stripComments）を渡す。
+func namedFunctionBody(src, name string) (body string, ok bool) {
+	q := regexp.QuoteMeta(name)
+	def := regexp.MustCompile(`function\s+` + q + `\s*\(|\b` + q + `\s*=\s*(?:async\s+)?(function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)`)
+	loc := def.FindStringSubmatchIndex(src)
+	if loc == nil {
+		return "", false
+	}
+	if loc[2] >= 0 && src[loc[2]:loc[3]] != "function" {
+		return arrowBody(src, loc[2]), true
+	}
+	return blockBody(src, loc[1]), true
+}
+
+// nativeLeaveDialogLines は src の中で、ブラウザ標準の「このページを離れますか」のダイアログを出す beforeunload の使い方
+// （リスナーで preventDefault を呼ぶ・returnValue に代入する、onbeforeunload に代入する）を「名前:行番号: 行」の形で返す。
+// 下書きの保存・編集ロックの解除・接続を閉じるなど、ダイアログを出さない beforeunload のリスナーは返さない。
+// コメントの中の書き方は数えない。渡した関数の本体を見つけられないときは、確かめられないため返す。
+func nativeLeaveDialogLines(name, raw string) []string {
+	src := stripComments(raw)
+	lineOf := func(at int) string {
+		line := strings.Count(raw[:at], "\n") + 1
+		text := raw[strings.LastIndexByte(raw[:at], '\n')+1:]
+		if end := strings.IndexByte(text, '\n'); end >= 0 {
+			text = text[:end]
+		}
+		return name + ":" + strconv.Itoa(line) + ": " + strings.TrimSpace(text)
+	}
+	var found []string
+	for _, m := range beforeunloadListener.FindAllStringSubmatchIndex(src, -1) {
+		head := src[m[2]:m[3]]
+		var body string
+		if head == "function" {
+			body = blockBody(src, m[2])
+		} else if head == "(" || strings.HasSuffix(head, "=>") {
+			body = arrowBody(src, m[2])
+		} else {
+			fn := head[strings.LastIndexByte(head, '.')+1:]
+			var ok bool
+			if body, ok = namedFunctionBody(src, fn); !ok {
+				found = append(found, lineOf(m[0])+" (listener body not found)")
+				continue
+			}
+		}
+		if leaveDialogUse.MatchString(body) {
+			found = append(found, lineOf(m[0]))
+		}
+	}
+	for _, loc := range onbeforeunloadAssign.FindAllStringIndex(src, -1) {
+		found = append(found, lineOf(loc[0]))
+	}
+	return found
+}
+
+func TestNativeLeaveDialogPattern(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		// 以前の admin.js（data-dirty-guard）
+		"function dirtyBeforeUnload(e) {\n  if (!dirtyForms.length) return;\n  e.preventDefault();\n  e.returnValue = '';\n}\nwindow.addEventListener('beforeunload', dirtyBeforeUnload);",
+		// 以前の settings_structure.js
+		"function beforeUnload(event) {\n  if (saving) return;\n  event.preventDefault();\n}\nif (dirty) window.addEventListener('beforeunload', beforeUnload);",
+		"window.addEventListener('beforeunload', function (e) { e.returnValue = ''; });",
+		"window.addEventListener(\"beforeunload\", (e) => { if (dirty) { e.preventDefault(); } });",
+		"window.addEventListener('beforeunload', e => { e.returnValue = 'x'; });",
+		"window.addEventListener('beforeunload', e => e.preventDefault());",
+		"const guard = (e) => { e.preventDefault(); };\nwindow.addEventListener('beforeunload', guard);",
+		"window.onbeforeunload = function () { return ''; };",
+		"window.addEventListener('beforeunload', handlers.leave);",
+		// => のあとで改行したアロー関数
+		"window.addEventListener('beforeunload', (e) =>\n  e.preventDefault());",
+		"window.addEventListener('beforeunload', e =>\n\n  e.returnValue = '');",
+		"const guard = (e) =>\n  e.preventDefault();\nwindow.addEventListener('beforeunload', guard);",
+		// 行末の演算子・次の行の頭の演算子で、改行をまたいで続く式
+		"window.addEventListener('beforeunload', e => dirty &&\n  e.preventDefault());",
+		"window.addEventListener('beforeunload', e => dirty ||\n  e.preventDefault());",
+		"window.addEventListener('beforeunload', e => dirty ?\n  e.preventDefault() :\n  null);",
+		"window.addEventListener('beforeunload', e => saving ? null :\n  e.returnValue = '');",
+		"window.addEventListener('beforeunload', e => dirty\n  && e.preventDefault());",
+		"window.addEventListener('beforeunload', e => e\n  .preventDefault());",
+		"window.addEventListener('beforeunload', e => void\n  e.preventDefault());",
+		"const guard = e => dirty &&\n\n  e.preventDefault();\nwindow.addEventListener('beforeunload', guard);",
+		// 後置の ++ / -- のあとでも、次の行の頭の二項演算子（&& || in instanceof など）で式が続く
+		"window.addEventListener('beforeunload', e => count++\n  && e.preventDefault());",
+		"window.addEventListener('beforeunload', e => count--\n  || (e.returnValue = ''));",
+		"window.addEventListener('beforeunload', e => count++\n  in skip || e.preventDefault());",
+		"window.addEventListener('beforeunload', e => count++\n  instanceof Number || e.preventDefault());",
+		"window.addEventListener('beforeunload', e => count++\n  !== 0 && e.preventDefault());",
+		// 次の行の頭の in・instanceof で式が続く
+		"window.addEventListener('beforeunload', e => e\n  instanceof Event && e.preventDefault());",
+		"window.addEventListener('beforeunload', e => 'x'\n  in e && e.preventDefault());",
+		// コメントの中の } で本体を途中で切らない
+		"window.addEventListener('beforeunload', function (e) {\n  // 閉じ括弧 } を含むコメント\n  e.preventDefault();\n});",
+		"window.addEventListener('beforeunload', function (e) { /* } */ e.returnValue = ''; });",
+		"window.addEventListener('beforeunload', function (e) { e.returnValue='x'; });",
+		"window.onbeforeunload=null;",
+		"<body onbeforeunload=\"return ''\">",
+	} {
+		if len(nativeLeaveDialogLines("t", src)) == 0 {
+			t.Errorf("leave dialog not detected in %q", src)
+		}
+	}
+	for _, src := range []string{
+		// editor.js: 編集ロックを sendBeacon で外すだけ
+		"function releaseLock() {\n  if (released) return;\n  navigator.sendBeacon(url, body);\n}\nwindow.addEventListener('beforeunload', releaseLock);",
+		// offline_draft.js: 端末内に下書きを保存するだけ
+		"window.addEventListener('beforeunload', function () { if (!submitting) saveDraft(); });",
+		// handlers_window.go: WebSocket を自分から閉じるだけ
+		"window.addEventListener('beforeunload', function() {\n  suspend();\n  setTimeout(resume, 3000);\n});\nfunction other(e) { e.preventDefault(); }",
+		"window.addEventListener('beforeunload', () => { save('{'); });\ndocument.addEventListener('click', function (e) { e.preventDefault(); });",
+		"// beforeunload ではなく共通の確認モーダルで確かめる",
+		// コメントの中の書き方は数えない
+		"window.addEventListener('beforeunload', function () {\n  // e.preventDefault() や e.returnValue = '' は使わない\n  saveDraft();\n});",
+		"window.addEventListener('beforeunload', function () { /* returnValue = 'x' */ saveDraft(); });",
+		"// window.addEventListener('beforeunload', e => e.preventDefault());",
+		"/* window.onbeforeunload = function () { return ''; }; */",
+		// コメントの中の } で本体が途中で終わっても、後ろのほかのリスナーを本体に取り込まない
+		"window.addEventListener('beforeunload', function () { save(); /* { */ });\ndocument.addEventListener('click', function (e) { e.preventDefault(); });",
+		// 改行したアロー関数の式は、式の終わりまでで切る
+		"window.addEventListener('beforeunload', () =>\n  save());\ndocument.addEventListener('click', e => e.preventDefault());",
+		// 続かない改行（行末にも次の行の頭にも演算子が無い、++ / -- で区切る）では、次の文を式に取り込まない
+		"const guard = e => count++\nother(e) && e.preventDefault();\nwindow.addEventListener('beforeunload', guard);",
+		"const guard = e => saving && save()\nconst click = e => e.preventDefault();\nwindow.addEventListener('beforeunload', guard);",
+		"const guard = e => save(e)\n++count && e.preventDefault();\nwindow.addEventListener('beforeunload', guard);",
+		// 後置の ++ / -- のあとの呼び出し・添え字・プロパティ・名前（in で始まる名前も）は、次の文として区切る
+		"const guard = e => count++\n(other)(e) && e.preventDefault();\nwindow.addEventListener('beforeunload', guard);",
+		"const guard = e => count++\n[e].forEach(x => x.preventDefault());\nwindow.addEventListener('beforeunload', guard);",
+		"const guard = e => count--\ninput && e.preventDefault();\nwindow.addEventListener('beforeunload', guard);",
+		"const guard = e => save(e)\ninstanceCount && e.preventDefault();\nwindow.addEventListener('beforeunload', guard);",
+		// 読み取りと比較はダイアログを出さない
+		"window.addEventListener('beforeunload', function (e) { if (e.returnValue) log(e.returnValue); });",
+		"window.addEventListener('beforeunload', function (e) { if (e.returnValue === '') save(); });",
+		"window.addEventListener('beforeunload', function (e) { log(e.preventDefault, e.defaultPrevented); });",
+		"if (window.onbeforeunload === null) init();",
+		"if (window.onbeforeunload == null) init();",
+		// 文字列の中の // はコメントではない
+		"window.addEventListener('beforeunload', function () { send('https://example.com/x'); });",
+	} {
+		if found := nativeLeaveDialogLines("t", src); len(found) > 0 {
+			t.Errorf("leave dialog unexpectedly detected in %q: %v", src, found)
+		}
+	}
+}
+
 // 管理画面ではブラウザ標準の confirm()・prompt()・alert() を使わず、共通の確認・入力モーダル（layout.html の
 // #confirm-modal と static/js/admin.js の window.sorusConfirm・window.sorusPrompt）で確かめる。
 // 管理画面のテンプレート・管理画面の JavaScript・Go の中に埋め込んだ JavaScript（internal/server の非テストの .go）を調べる。
@@ -77,6 +416,7 @@ func TestAdminNoNativeDialogs(t *testing.T) {
 				return err
 			}
 			found = append(found, nativeDialogLines(path, string(data))...)
+			found = append(found, nativeLeaveDialogLines(path, string(data))...)
 			return nil
 		})
 		if err != nil {
@@ -102,12 +442,14 @@ func TestAdminNoNativeDialogs(t *testing.T) {
 		}
 		goFiles++
 		found = append(found, nativeDialogLines("internal/server/"+name, string(data))...)
+		found = append(found, nativeLeaveDialogLines("internal/server/"+name, string(data))...)
 	}
 	if goFiles == 0 {
 		t.Fatal("no Go source files scanned in internal/server")
 	}
 	if len(found) > 0 {
-		t.Errorf("browser-native dialogs are used in the admin UI; use window.sorusConfirm / window.sorusPrompt / data-confirm instead:\n%s",
+		t.Errorf("browser-native dialogs are used in the admin UI; use window.sorusConfirm / window.sorusPrompt / data-confirm "+
+			"(and window.sorusSetDirty instead of a beforeunload leave dialog):\n%s",
 			strings.Join(found, "\n"))
 	}
 }

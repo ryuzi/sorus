@@ -988,8 +988,9 @@ func (s *Server) siteOGImagePreviewURL(design string) string {
 
 // ogImageDesignOption は基本設定の画面で選べる OGP 画像のデザイン1つ。
 type ogImageDesignOption struct {
-	// Value は social.DesignClean などのデザインの名前。LabelKey・HintKey はその名前と短い説明の辞書（internal/i18n）のキー。
-	Value, LabelKey, HintKey string
+	// Value は social.DesignClean などのデザインの名前。LabelKey は画面に出す短い名前の辞書（internal/i18n）のキー。
+	// 違いは見本の画像で伝えるため、名前のほかに説明は添えない。
+	Value, LabelKey string
 	// PreviewURL はこのデザインで描いたサイト全体の OGP 画像の URL（/og-image/site.png?design=...&v=...）。
 	PreviewURL string
 }
@@ -999,7 +1000,7 @@ func (s *Server) ogImageDesignOptions() []ogImageDesignOption {
 	opts := make([]ogImageDesignOption, 0, len(social.Designs))
 	for _, d := range social.Designs {
 		opts = append(opts, ogImageDesignOption{
-			Value: d, LabelKey: "og_design_" + d, HintKey: "og_design_" + d + "_hint",
+			Value: d, LabelKey: "og_design_" + d,
 			PreviewURL: s.siteOGImagePreviewURL(d),
 		})
 	}

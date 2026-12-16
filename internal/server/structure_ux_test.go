@@ -67,7 +67,10 @@ func TestStructureUXTabsAndSaveBar(t *testing.T) {
 	// 保存・未保存の表示は static/js/settings_structure.js が行い、画面はそれを読み込む。
 	expectContains(t, res.Body, "/static/js/settings_structure.js")
 	expectContains(t, adm.get("/static/js/settings_structure.js").Body, "new FormData(form)", "form.getAttribute('action')", "new DOMParser()",
-		"window.sorusConfirm", "beforeunload", "scrollIntoView({ block: 'nearest' })")
+		"window.sorusConfirm", "window.sorusSetDirty(form, dirty)", "scrollIntoView({ block: 'nearest' })")
+	if !structureUXHasAttr(form, "data-dirty-guard") {
+		t.Error("the structure form must join the shared unsaved-changes guard (data-dirty-guard)")
+	}
 }
 
 func structureUXHasAttr(node *html.Node, key string, value ...string) bool {

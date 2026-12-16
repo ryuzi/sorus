@@ -22,7 +22,7 @@
   {{if $d.Unsaved}}<p id="structure-unsaved" class="notice notice-warn mt-4 px-4 py-3" role="status">{{$.T "structure_unsaved"}}</p>{{end}}
   </div>
 
-  <form method="post" action="/admin/settings/structure" class="mt-6 space-y-6" id="structure-form"
+  <form method="post" action="/admin/settings/structure" class="mt-6 space-y-6" id="structure-form" data-dirty-guard
         data-unsaved="{{$d.Unsaved}}" data-delete-confirm="{{$.T "structure_delete_confirm"}}" data-update-error="{{$.T "structure_update_error"}}">
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
     {{/* Enter キーで送信したときに行の「上へ」などではなく保存になるよう、最初の送信ボタンを保存にする。 */}}

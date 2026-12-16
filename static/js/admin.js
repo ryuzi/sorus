@@ -512,7 +512,7 @@
   //   data-dialog-close                   押すと、そのボタンを含むモーダルを閉じる。
   //   data-auto-submit                    <select> などを変えたら、そのフォームを送る（検索の並び順など、変えるだけで済むもの）。
   //   data-submit-lock                    フォームを送ったら、送信のボタンを押せなくして二重送信を防ぐ。
-  //   data-dirty-guard                    フォームを書き換えたまま画面を離れようとしたら、ブラウザの確認を出す（送信では出さない）。
+  //   data-dirty-guard                    フォームを書き換えたままリンク・別のフォームの送信で画面を離れようとしたら、共通の確認モーダルで確かめる（そのフォーム自身の送信では出さない）。
   //   data-history-back / data-reload     「戻る」「再読み込み」のリンク・ボタン（オフライン画面など）。
   document.addEventListener('click', function (e) {
     var t = e.target.closest && e.target.closest('[data-dialog-open],[data-dialog-close],[data-history-back],[data-reload]');
@@ -549,30 +549,75 @@
     }, 0);
   });
 
-  var dirtyForms = [];
-  function dirtyBeforeUnload(e) {
-    if (!dirtyForms.length) return;
-    e.preventDefault();
-    e.returnValue = '';
+  // 保存していない入力は、data-dirty-guard のフォーム自身に data-sorus-dirty="1" として持つ。DOM にあるフォームだけを
+  // 調べるため、画面のスクリプトが差し替えて外したフォームは自然に数えられなくなる。画面のスクリプトが自分で未保存を
+  // 決めるフォーム（サイト構成など）は window.sorusSetDirty で知らせる。
+  // 画面を離れる確認はブラウザ標準の離脱ダイアログではなく、共通の確認モーダル（sorusConfirm）で出す。
+  function setDirty(form, dirty) {
+    if (dirty) form.dataset.sorusDirty = '1';
+    else delete form.dataset.sorusDirty;
   }
-  function markDirty(form, dirty) {
-    var at = dirtyForms.indexOf(form);
-    if (dirty && at < 0) dirtyForms.push(form);
-    if (!dirty && at >= 0) dirtyForms.splice(at, 1);
+  window.sorusSetDirty = setDirty;
+  // confirmLeave は、保存していない入力を捨てて画面を移るかを共通の確認モーダルで確かめる（リンク・別のフォームの送信で共通）。
+  function confirmLeave() {
+    return window.sorusConfirm({ message: T('js_unsaved_leave_confirm'), okLabel: T('js_unsaved_leave_ok'), danger: false });
+  }
+  function isDirty() {
+    return document.querySelector('form[data-dirty-guard][data-sorus-dirty="1"]') !== null;
   }
   ['input', 'change'].forEach(function (type) {
     document.addEventListener(type, function (e) {
       var form = e.target && e.target.form;
-      if (form && form.hasAttribute('data-dirty-guard')) markDirty(form, true);
+      if (form && form.hasAttribute('data-dirty-guard')) setDirty(form, true);
     });
   });
-  document.addEventListener('submit', function (e) {
+  // 下の 2 つは window で受ける。document で受ける画面のスクリプト（reflect.js など、あとから読み込むもの）が止めて fetch で
+  // 送る送信まで済んでから、止められたか（defaultPrevented）を見るため。
+  //
+  // 1 画面に data-dirty-guard のフォームが複数あるとき（テーマの画面など）、別のフォームに保存していない入力があるまま
+  // 画面を移る送信をしたら、その入力は失われるため、共通の確認モーダルで確かめてから送る。data-confirm の確認は、先に
+  // （capture の処理で）済んでいる。続けるなら未保存を外してから sorusResubmit で送り直すため、2 回目はここで止まらない。
+  // やめたら、どのフォームの未保存もそのまま残す。別のタブ・ウィンドウへ送るもの、method="dialog" は確かめない。
+  window.addEventListener('submit', function (e) {
     var form = e.target;
-    if (!form || !form.hasAttribute || !form.hasAttribute('data-dirty-guard')) return;
-    // 送ろうとしている間は、画面を離れる確認を出さない。確認のモーダルで止められた送信は、ここまで届かない。
-    markDirty(form, false);
+    if (e.defaultPrevented || !form || !form.getAttribute || !document.getElementById('confirm-modal')) return;
+    var submitter = e.submitter || null;
+    var target = (submitter && submitter.getAttribute && submitter.getAttribute('formtarget')) || form.getAttribute('target');
+    if ((target && target !== '_self') || form.method === 'dialog') return;
+    var others = Array.prototype.filter.call(document.querySelectorAll('form[data-dirty-guard][data-sorus-dirty="1"]'), function (f) { return f !== form; });
+    if (!others.length) return;
+    e.preventDefault();
+    confirmLeave().then(function (ok) {
+      if (!ok) return;
+      others.forEach(function (f) { setDirty(f, false); });
+      window.sorusResubmit(form, submitter);
+    });
   });
-  window.addEventListener('beforeunload', dirtyBeforeUnload);
+  // 送信・取り消し（reset）では未保存を外す。止められたもの（defaultPrevented）は外さない。確認のモーダルで止めた送信や、
+  // 画面のスクリプトが止めて fetch で送る送信は画面に残り、保存できたら画面のスクリプトが外す。
+  ['submit', 'reset'].forEach(function (type) {
+    window.addEventListener(type, function (e) {
+      var form = e.target;
+      if (e.defaultPrevented || !form || !form.hasAttribute || !form.hasAttribute('data-dirty-guard')) return;
+      setDirty(form, false);
+    });
+  });
+  // 保存していない入力があるまま、リンクで別の画面へ移ろうとしたら、共通の確認モーダルで確かめてから移る。
+  // 修飾キー付き・中クリック、ダウンロード、別のタブ・ウィンドウで開くリンク、ページ内リンク、javascript: は確かめない。
+  // 外部リンクをデスクトップ版で既定のブラウザに渡す処理（上の externalLink）など、先に処理したクリックにも触れない。
+  document.addEventListener('click', function (e) {
+    if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if (!isDirty() || !document.getElementById('confirm-modal')) return;
+    var a = e.target.closest && e.target.closest('a[href]');
+    if (!a || a.hasAttribute('download') || (a.target && a.target !== '_self')) return;
+    var href = (a.getAttribute('href') || '').trim();
+    if (!href || href.charAt(0) === '#' || /^javascript:/i.test(href)) return;
+    if (a.hash && a.origin === window.location.origin && a.pathname === window.location.pathname && a.search === window.location.search) return;
+    e.preventDefault();
+    confirmLeave().then(function (ok) {
+      if (ok) window.location.assign(a.href);
+    });
+  });
 
   // 統一ヘルプポップオーバー（.help-tip）。「?」ボタンのクリックで説明の吹き出しを開閉する。
   // 同時に開くのは1つだけ。Esc・外側のクリックで閉じ、吹き出しは画面の端からはみ出さない位置に置く。

@@ -95,18 +95,18 @@
         </div>
 
         {{/* 自動生成の OGP 画像のデザイン（og_image_design）。説明を読まなくても選べるよう、3つのデザインで今のサイト名・
-             説明・ファビコンを描いた見本の画像を並べ、画像を押して選ぶ。上の「現在の SNS 共有用サムネイル」は、新しく
-             選んだ画像ファイル → 設定済みのカスタム画像 → 選んでいるデザインの見本の順に表示する（settings_general.js）。 */}}
+             説明・ファビコンを描いた見本の画像と短い名前だけを並べ、画像を押して選ぶ。使われる場面はほかの項目と同じ「?」の
+             吹き出しに収める。上の「現在の SNS 共有用サムネイル」は、新しく選んだ画像ファイル → 設定済みのカスタム画像 →
+             選んでいるデザインの見本の順に表示する（settings_general.js）。 */}}
         <fieldset id="og-design" class="mt-5">
-          <legend class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_og_design"}}</legend>
-          <p id="og-design-help" class="mt-1 text-xs text-neutral-600">{{$.T "settings_general_og_design_help"}}</p>
-          <div class="mt-3 grid gap-3 sm:grid-cols-3">
+          <legend class="sr-only">{{$.T "settings_general_og_design"}}</legend>
+          <div class="flex items-center"><span class="text-sm font-semibold text-neutral-800" aria-hidden="true">{{$.T "settings_general_og_design"}}</span><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "settings_general_og_design_help"}}</span></span></div>
+          <div class="mt-2 grid gap-3 sm:grid-cols-3">
             {{range $d.OGImageDesigns}}
             <label class="og-design-card">
-              <input type="radio" name="og_image_design" value="{{.Value}}"{{if eq .Value $d.OGImageDesign}} checked{{end}} class="sr-only" aria-describedby="og-design-help og-design-{{.Value}}-hint">
+              <input type="radio" name="og_image_design" value="{{.Value}}"{{if eq .Value $d.OGImageDesign}} checked{{end}} class="sr-only">
               <img src="{{.PreviewURL}}" alt="" width="1200" height="630" loading="lazy" class="og-design-thumb">
               <span class="og-design-name"><span class="og-design-check" aria-hidden="true"></span>{{$.T .LabelKey}}</span>
-              <span id="og-design-{{.Value}}-hint" class="og-design-hint">{{$.T .HintKey}}</span>
             </label>
             {{end}}
           </div>

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +45,36 @@ func TestAdminDelegatedAttributes(t *testing.T) {
 	expectAll(t, "login.html", readTemplate(t, "admin", "login.html"), "data-submit-lock")
 	expectAll(t, "offline.html", readTemplate(t, "admin", "offline.html"), "data-reload", "data-history-back")
 	expectAll(t, "settings_general.html", readTemplate(t, "admin", "settings_general.html"), "data-dirty-guard", `<details id="analytics-advanced"`)
+	// OGP のデザインは見本の画像と短い名前だけで選び、使われる場面はほかの項目と同じ「?」の吹き出しに収める。
+	general := readTemplate(t, "admin", "settings_general.html")
+	expectAll(t, "settings_general.html", general,
+		`<span class="help-tip-pop" hidden>{{$.T "settings_general_og_design_help"}}</span>`)
+	expectNone(t, "settings_general.html", general, `id="og-design-help"`, "og-design-hint", ".HintKey")
+	// 設定を保存するフォームは、どの設定画面でも同じ未保存ガードに乗る。削除・リセット・取り込みなどの単発の操作には付けない。
+	for _, c := range []struct {
+		name  string
+		forms []string // data-dirty-guard を付けるフォームの開始タグの一部。これ以外のフォームには付けない。
+	}{
+		{"settings_ai.html", []string{`<form id="ai-settings-form" method="post" action="/admin/settings/ai" `}},
+		{"settings_theme.html", []string{`<form method="post" action="/admin/settings/theme" `, `<form id="card-images-form" `}},
+		{"settings_remote.html", []string{`<form id="remote-settings-form" `}},
+		{"settings_category_edit.html", []string{`<form method="post" action="/admin/settings/categories/{{$d.Category.ID}}/edit" `}},
+	} {
+		html := readTemplate(t, "admin", c.name)
+		for _, head := range c.forms {
+			at := strings.Index(html, head)
+			if at < 0 {
+				t.Errorf("%s: form %q not found", c.name, head)
+				continue
+			}
+			if tag := html[at : at+strings.IndexByte(html[at:], '>')]; !strings.Contains(tag, "data-dirty-guard") {
+				t.Errorf("%s: settings form %q must have data-dirty-guard", c.name, head)
+			}
+		}
+		if n := strings.Count(html, "data-dirty-guard"); n != len(c.forms) {
+			t.Errorf("%s: want data-dirty-guard only on the %d settings form(s), got %d", c.name, len(c.forms), n)
+		}
+	}
 
 	public := readTemplate(t, "..", "static", "js", "public.js")
 	expectAll(t, "public.js", public, "data-nav-select")

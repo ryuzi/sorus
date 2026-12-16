@@ -175,7 +175,7 @@
   <details id="remote-advanced" class="rounded-xl border border-neutral-200 bg-white shadow-sm"{{if $d.AdvancedOpen}} open{{end}}>
     <summary class="cursor-pointer px-6 py-4 text-sm font-semibold text-neutral-700">{{$.T "settings_remote_advanced_enter_the_publish_server_url"}}</summary>
     <div class="border-t border-neutral-200 px-6 pb-6 pt-4">
-    <form id="remote-settings-form" method="post" action="/admin/settings/remote" class="flex flex-col gap-5" autocomplete="off">
+    <form id="remote-settings-form" method="post" action="/admin/settings/remote" class="flex flex-col gap-5" autocomplete="off" data-dirty-guard>
       <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
 
       <div>

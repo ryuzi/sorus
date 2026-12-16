@@ -3,7 +3,6 @@
   'use strict';
   let form = document.getElementById('structure-form');
   let pending = false;
-  let saving = false;
   const tabs = ['menu', 'footer', 'front'];
   const storageKey = 'sorus-structure-tab';
   const rowSelector = '[data-structure-row], [data-section-row]';
@@ -34,16 +33,11 @@
     }
   }
 
-  function beforeUnload(event) {
-    if (saving) return;
-    event.preventDefault();
-    event.returnValue = '';
-  }
-
+  // 保存していない状態は admin.js の共通の離脱確認（window.sorusSetDirty）に知らせる。保存の送信では admin.js が外し、
+  // 行の操作（fetch で送る）では画面に残るため、差し替えたフォームで改めて知らせる（bindForm）。
   function setDirty(dirty) {
     form.querySelector('#structure-unsaved-save').hidden = !dirty;
-    if (dirty) window.addEventListener('beforeunload', beforeUnload);
-    else window.removeEventListener('beforeunload', beforeUnload);
+    if (typeof window.sorusSetDirty === 'function') window.sorusSetDirty(form, dirty);
   }
 
   function syncGallery(row, type) {
@@ -259,10 +253,7 @@
       event.preventDefault();
       return;
     }
-    if (!button || !button.matches('button[type="submit"][name="op"]') || button.value === 'save') {
-      saving = true;
-      return;
-    }
+    if (!button || !button.matches('button[type="submit"][name="op"]') || button.value === 'save') return;
     event.preventDefault();
     pending = true;
     const previous = form;
@@ -301,7 +292,6 @@
     }
   }
 
-  window.addEventListener('pageshow', () => { saving = false; });
   window.addEventListener('hashchange', function () {
     const name = window.location.hash.slice(1);
     if (tabs.includes(name)) selectTab(name, true);
