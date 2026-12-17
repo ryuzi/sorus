@@ -97,6 +97,13 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionSyncMedia: auth.CanPublish,
 	// 記事の添付資料（PDF など）の受け取り（handlers_sync_attachments.go）も、公開サイトの記事をすぐに変えるため公開と同じ立場に限る。
 	SyncActionSyncAttachments: auth.CanPublish,
+	// メディアライブラリの記録と記事の添付資料の一覧の読み出し（PC への取り込み）は、提出できる立場ならできる。書き手が受け取れる
+	// のは、自分が登録した画像・自分の記事・読者に見えている記事に関わるものだけ（handlers_sync_media.go・
+	// handlers_sync_attachments.go が絞る）。
+	SyncActionFetchMedia:       auth.CanSubmitDraft,
+	SyncActionFetchAttachments: auth.CanSubmitDraft,
+	// 公開サーバーの画像の削除は、PC のメディアライブラリでの削除と同じく管理者だけ。
+	SyncActionDeleteMedia: canDeleteSyncMedia,
 	// 公開サーバーの MCP 連携（handlers_sync_mcp.go）は、有効な招待ならどのロールでも、招待のロールの権限で扱える。
 	SyncActionMCPInfo:           canUseSyncMCP,
 	SyncActionMCPIssueToken:     canUseSyncMCP,
@@ -255,6 +262,12 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			return s.syncMedia(c, claims, req)
 		case SyncActionSyncAttachments:
 			return s.syncAttachments(c, claims, req)
+		case SyncActionFetchMedia:
+			return s.syncFetchMedia(c, claims, req)
+		case SyncActionDeleteMedia:
+			return s.syncDeleteMedia(c, req)
+		case SyncActionFetchAttachments:
+			return s.syncFetchAttachments(c, claims, req)
 		case SyncActionMCPInfo, SyncActionMCPIssueToken, SyncActionMCPRevokeToken, SyncActionMCPRevokeOAuthApp, SyncActionMCPIssueLoginCode:
 			return s.syncMCP(c, claims, req)
 		case SyncActionCheckout:

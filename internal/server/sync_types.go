@@ -128,6 +128,21 @@ const (
 	// Missing を見て1件ずつ送り直す）。PruneAttachments を付けると、一覧に無い添付資料を公開サーバーから消す（PC で削除した
 	// 資料を公開サイトから取り下げる）。
 	SyncActionSyncAttachments = "sync_attachments"
+	// SyncActionFetchMedia は公開サーバーのメディアライブラリの画像・動画の記録（media の行）を Limit・Offset で1ページずつ
+	// 返す（writer, editor, admin。handlers_sync_media.go）。公開サーバーの AI アプリ（MCP）が登録した画像を PC のメディア
+	// ライブラリに取り込むために使う。編集者以上はすべての記録を、書き手は自分のトークンで登録した記録・読者に見えている記事の
+	// 本文かアイキャッチで使われている記録・タグの付いた記録（公開サイトのギャラリーに出る）だけを受け取る（ほかの人の公開前の
+	// 記事だけで使われている画像は返さない）。画像ファイルは /uploads/<名前> から取得する。
+	SyncActionFetchMedia = "fetch_media"
+	// SyncActionDeleteMedia は MediaIDs の画像・動画の記録を公開サーバーから消す（admin のみ。handlers_sync_media.go）。
+	// PC のメディアライブラリで消した画像を、公開サーバーからも消す。ファイルは、ほかの記録やゴミ箱にない記事が使っていなければ
+	// 消す。公開サーバーに無い ID は消し済みとして扱い、同じ要求を何度送っても結果は変わらない。
+	SyncActionDeleteMedia = "delete_media"
+	// SyncActionFetchAttachments は記事 ArticleID の添付資料（PDF など）の記録の一覧を返す（writer, editor, admin。
+	// handlers_sync_attachments.go）。ファイルの中身は返さず、PC は /attachments/<ID>/download を同期 API のトークン
+	// （Authorization: Bearer）で取得する。書き手が読めるのは自分の記事と読者に見えている記事の添付資料だけで、ほかの人の
+	// 公開前の記事は 403、記事が無ければ（ゴミ箱を含む）404 を返す。
+	SyncActionFetchAttachments = "fetch_attachments"
 	// SyncActionCheckout は記事 ArticleID に、PC の sorus で編集中の印（チェックアウト）を付ける（writer, editor, admin。
 	// 書き手は自分の記事と公開中の記事だけ）。印は article.CheckoutTTL の間有効で、その間はほかの人の提出・公開・予約を 409 で断る
 	// （Force で上書きできるのは editor, admin だけ）。ほかの人の有効な印があれば、Force を付けない限り 409 を返す。
@@ -203,7 +218,8 @@ type SyncRequest struct {
 	// 画像ファイルのうち、公開サーバーに無いもの。
 	Images []SyncImage `json:"images,omitempty"`
 	// ArticleID は publish_article で公開・更新する記事、schedule_article で予約する記事、
-	// unschedule_article で予約を取り消す記事の ID。fetch_pending では一覧を絞る記事の ID。
+	// unschedule_article で予約を取り消す記事の ID。fetch_pending では一覧を絞る記事の ID。fetch_attachments では
+	// 添付資料の一覧を読む記事の ID。
 	ArticleID string `json:"article_id,omitempty"`
 	// PublishAt は schedule_article で予約する公開日時（RFC 3339、ローカル CMS は UTC で送る）。
 	// 今から MinScheduleLead 以上先でなければならない。
@@ -232,6 +248,8 @@ type SyncRequest struct {
 	// Media と同じ要求で送るか、タグを外すだけなら Media を空にして送る。知らない古い公開サーバーは無視する
 	// （応答の Untagged が無い）。
 	TagMediaIDs map[string][]string `json:"tag_media_ids,omitempty"`
+	// MediaIDs は delete_media で消す画像・動画の記録の ID（maxSyncMediaItems 件まで）。
+	MediaIDs []string `json:"media_ids,omitempty"`
 	// Attachments は sync_attachments で保存する、ArticleID の記事の添付資料（maxAttachmentsPerArticle 件まで）。
 	Attachments []SyncAttachment `json:"attachments,omitempty"`
 	// PruneAttachments は sync_attachments で、Attachments をその記事の添付資料のすべてとして扱い、一覧に無い添付資料を
@@ -259,7 +277,7 @@ type SyncRequest struct {
 	BaseVersion string `json:"base_version,omitempty"`
 	// Days は analytics_report で読む期間（今日を含む直近の日数）。1〜MaxSyncAnalyticsDays に収め、省略（0）なら30日。
 	Days int `json:"days,omitempty"`
-	// Limit・Offset・Query は fetch_published のページングと検索語。
+	// Limit・Offset・Query は fetch_published のページングと検索語。Limit・Offset は fetch_media のページングにも使う。
 	Limit  int    `json:"limit,omitempty"`
 	Offset int    `json:"offset,omitempty"`
 	Query  string `json:"q,omitempty"`
@@ -267,9 +285,14 @@ type SyncRequest struct {
 
 // SyncAttachment は sync_attachments で送る添付資料1件の記録（attachments の行）。公開サーバーは同じ ID で保存し、
 // 保存するファイル名（ID + 拡張子）と MIME タイプは Filename の拡張子から自分で決める（PC の保存先のパスは送らない）。
+// fetch_attachments の応答でも、公開サーバーの添付資料1件をこの形で返す（保存先のパスは返さない）。
 type SyncAttachment struct {
 	// ID は PC の添付資料の ID（32桁の16進数）。公開サイトのダウンロード URL（/attachments/<ID>/download）にも使う。
 	ID string `json:"id"`
+	// ArticleID・MimeType は fetch_attachments の応答だけに入れる、添付先の記事の ID と、公開サーバーが拡張子から決めた
+	// MIME タイプ。sync_attachments では送らない（公開サーバーは要求の ArticleID と Filename の拡張子から決める）。
+	ArticleID string `json:"article_id,omitempty"`
+	MimeType  string `json:"mime_type,omitempty"`
 	// Filename はダウンロードさせるときのファイル名（表示用）。拡張子は添付を許可した形式でなければならない。
 	Filename string `json:"filename"`
 	// Size はファイルのバイト数、SHA256 はファイルの SHA-256（小文字の16進数）。公開サーバーは自分のファイルと比べ、
@@ -343,6 +366,32 @@ type SyncMediaResponse struct {
 	// Untagged は TagMediaIDs に従ってタグを外した画像の ID。無ければ空配列。TagMediaIDs を知らない古い公開サーバーの
 	// 応答には無い（nil）ため、PC はタグを外したことを反映できなかったと判断できる。
 	Untagged []string `json:"untagged"`
+}
+
+// SyncMediaListResponse は fetch_media の応答。Items は登録の古い順（公開サーバーに保存した順）の1ページ分で、ファイルの
+// 場所は sync_media と同じく uploads/ 直下のファイル名だけ（無ければ空配列）。Total はトークンの立場で受け取れる記録の
+// 総数、HasMore はこのページの後にも記録があるか（PC は Offset を Items の数だけ進めて続きを読む）。
+type SyncMediaListResponse struct {
+	Action  string      `json:"action"`
+	Items   []SyncMedia `json:"items"`
+	Total   int         `json:"total"`
+	HasMore bool        `json:"has_more"`
+}
+
+// SyncDeleteMediaResponse は delete_media の応答。Deleted はこの要求で消した記録の ID、NotFound は公開サーバーに
+// 無かった（消し済みの）ID。どちらも要求の順で、無ければ空配列。PC はどちらの ID も公開サーバーから消えたものとして扱う。
+type SyncDeleteMediaResponse struct {
+	Action   string   `json:"action"`
+	Deleted  []string `json:"deleted"`
+	NotFound []string `json:"not_found"`
+}
+
+// SyncAttachmentListResponse は fetch_attachments の応答。Attachments は記事 ArticleID の添付資料（添付した日時の古い順。
+// 無ければ空配列）で、ファイルの中身（Data）と SHA256 は付けない。
+type SyncAttachmentListResponse struct {
+	Action      string           `json:"action"`
+	ArticleID   string           `json:"article_id"`
+	Attachments []SyncAttachment `json:"attachments"`
 }
 
 // SyncMaintenanceUpdate は set_maintenance で指定する、公開サーバーのメンテナンス表示の状態。

@@ -243,43 +243,83 @@ func (s *Server) basicAuthMiddleware() echo.MiddlewareFunc {
 	}
 }
 
-// syncTokenReadsUpload は、校閲待ちの記事を取り込む PC が公開サーバーの画像（UploadURLPrefix 以下）を
-// 同期 API のトークン（Authorization: Bearer）で取得する要求かを返す。閲覧制限を有効にした公開サーバーでも、
-// 閲覧用のパスワードを知らない PC が今までどおり取り込めるようにする。同期 API と同じく署名・有効期限を確かめ、
-// 校閲待ちの記事を取得できるロール（editor, admin）だけを認める。画像のルートに届く GET・HEAD だけが対象（正規化しない
-// パスと正規化したパスのどちらも UploadURLPrefix の下。"//uploads/..." はルートが合わず公開サイトの 404 ページになる）。
-// 取り消しも同期 API と同じ記録で確かめ（syncTokenRevoked）、記録の無いトークンはここで記録して一覧に出し、
-// 取り消せるようにする。記録を読めない・書けないときは認めない（閲覧用のパスワードを求める 401 になる）。
+// syncTokenReadsUpload は、公開サーバーから記事・画像・添付資料を取り込む PC が、公開サーバーのファイルを同期 API の
+// トークン（Authorization: Bearer）で取得する要求かを返す。閲覧制限・メンテナンス表示を有効にした公開サーバーでも、
+// 閲覧用のパスワードを知らない PC が今までどおり取り込めるようにする。同期 API と同じく署名・有効期限・取り消しを確かめ
+// （syncBearerClaims）、ファイルの種類ごとに次の要求だけを認める。
+//   - 画像（UploadURLPrefix 以下）への GET・HEAD: 校閲待ちの記事を取得できるロール（editor, admin）。正規化しないパスと
+//     正規化したパスのどちらも UploadURLPrefix の下（"//uploads/..." はルートが合わず公開サイトの 404 ページになる）。
+//   - 添付資料のダウンロード（/attachments/<ID>/download。syncAttachmentDownloadPath）への GET: 提出できるロール
+//     （writer, editor, admin）。書き手がほかの人の公開前の記事の資料を読めないことは、届いた先の syncAttachmentDownload が
+//     fetch_attachments と同じ境界で確かめる。
 func (s *Server) syncTokenReadsUpload(c echo.Context) bool {
 	r := c.Request()
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	var allowed func(auth.Role) bool
+	switch {
+	case (r.Method == http.MethodGet || r.Method == http.MethodHead) && underUploadURL(r):
+		allowed = auth.CanFetchPending
+	case r.Method == http.MethodGet && syncAttachmentDownloadPath(r):
+		allowed = auth.CanSubmitDraft
+	default:
 		return false
 	}
-	underUploads := func(p string) bool {
+	claims := s.syncBearerClaims(c)
+	return claims != nil && allowed(claims.Role)
+}
+
+// underUploadURL は r のパスが画像の配信（UploadURLPrefix 以下）か、正規化しないパスと正規化したパスの両方で確かめる。
+func underUploadURL(r *http.Request) bool {
+	under := func(p string) bool {
 		return strings.HasPrefix(p, UploadURLPrefix) && strings.HasPrefix(path.Clean(p), UploadURLPrefix)
 	}
-	if !underUploads(r.URL.Path) || (r.URL.RawPath != "" && !underUploads(r.URL.RawPath)) {
+	return under(r.URL.Path) && (r.URL.RawPath == "" || under(r.URL.RawPath))
+}
+
+// syncAttachmentDownloadPath は r のパスが、ルートで添付資料のダウンロードに届く /attachments/<ID>/download（ID は
+// syncAttachmentIDPattern の形）そのものかを返す。符号化した表記や "." を含む表記は対象にしない。
+func syncAttachmentDownloadPath(r *http.Request) bool {
+	rest, ok := strings.CutPrefix(r.URL.Path, AttachmentURLPrefix)
+	if !ok || (r.URL.RawPath != "" && r.URL.RawPath != r.URL.Path) {
 		return false
 	}
+	id, ok := strings.CutSuffix(rest, "/download")
+	return ok && syncAttachmentIDPattern.MatchString(id)
+}
+
+// hasBearerAuthorization は r に Authorization: Bearer が付いているかを返す（トークンの正否は見ない）。
+func hasBearerAuthorization(r *http.Request) bool {
+	scheme, _, ok := strings.Cut(r.Header.Get(echo.HeaderAuthorization), " ")
+	return ok && strings.EqualFold(scheme, "Bearer")
+}
+
+// syncBearerClaims は要求の Authorization: Bearer の同期 API のトークンを確かめ、その Claims を返す。トークンが無い・
+// 無効・期限切れ・取り消し済みのとき、同期 API の鍵が無いときは nil を返す。取り消しは同期 API と同じ記録で確かめ
+// （syncTokenRevoked）、記録の無いトークンはここで記録して一覧に出し、取り消せるようにする。記録を読めない・書けない
+// ときも nil を返す（認めない）。
+func (s *Server) syncBearerClaims(c echo.Context) *auth.Claims {
+	r := c.Request()
 	scheme, token, ok := strings.Cut(r.Header.Get(echo.HeaderAuthorization), " ")
 	token = strings.TrimSpace(token)
 	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
-		return false
+		return nil
 	}
 	pub := s.syncPublicKey()
 	if pub == nil {
-		return false
+		return nil
 	}
 	claims, err := auth.VerifyToken(pub, token)
-	if err != nil || !auth.CanFetchPending(claims.Role) {
-		return false
+	if err != nil {
+		return nil
 	}
 	revoked, err := s.syncTokenRevoked(r.Context(), claims)
 	if err != nil {
-		c.Logger().Warnf("server: upload read with a sync token: %v", err)
-		return false
+		c.Logger().Warnf("server: file read with a sync token: %v", err)
+		return nil
 	}
-	return !revoked
+	if revoked {
+		return nil
+	}
+	return claims
 }
 
 // basicAuthChallenge は閲覧用のユーザー名とパスワードを求める 401 応答を返す。ブラウザの入力画面を閉じた人には、
