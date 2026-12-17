@@ -139,10 +139,13 @@ func (s *Server) handleMediaBulkTags(c echo.Context) error {
 				tags = append(tags, add)
 			}
 		}
-		if after := strings.Join(tags, ", "); after != before {
+		after := strings.Join(tags, ", ")
+		if after != before {
 			changed = true
 		}
-		if _, err := tx.Exec(`UPDATE media SET ai_tags = ? WHERE id = ?`, strings.Join(tags, ", "), id); err != nil {
+		// タグが変われば、公開サーバーへ送っていない説明の変更として印を付ける（公開サーバーからの取り込みで上書きしない）。
+		if _, err := tx.Exec(`UPDATE media SET ai_tags = ?,
+				local_dirty_meta = CASE WHEN ai_tags IS ? THEN local_dirty_meta ELSE 1 END WHERE id = ?`, after, after, id); err != nil {
 			return fmt.Errorf("server: update media tags: %w", err)
 		}
 		updated++
@@ -236,6 +239,9 @@ type mediaItem struct {
 	CreatedAt    time.Time `json:"created_at"`
 	// UsageCount は画像を本文・アイキャッチに使っている記事の数（管理画面の一覧でだけ数える）。
 	UsageCount int `json:"usage_count"`
+	// Syncing は、画像・動画のファイルがまだこの PC に無く、公開サーバーから取得している途中か（公開サーバーから取り込んだ
+	// 記録。mediaItemOf が埋める）。画面は壊れた画像の代わりに読み込み中の表示にし、少し後に読み直す。
+	Syncing bool `json:"syncing"`
 }
 
 // IsVideo は動画（MimeType が video/mp4・video/webm）か。動画は URL・ThumbnailURL・各サイズの URL がどれも同じ動画の
@@ -264,6 +270,13 @@ func newMediaItem(m mediaRecord) mediaItem {
 		UploaderName: m.UploaderName,
 		CreatedAt:    m.CreatedAt,
 	}
+}
+
+// mediaItemOf は m を画面と API に渡す画像1件にし、ファイルを公開サーバーから取得している途中か（Syncing）も入れる。
+func (s *Server) mediaItemOf(m mediaRecord) mediaItem {
+	item := newMediaItem(m)
+	item.Syncing = s.remoteFilesPending(m.fileNames())
+	return item
 }
 
 // mediaURL は保存パスを配信 URL に変換する。パスが空ならファイルが無いため空を返す。
@@ -599,6 +612,9 @@ type mediaLibraryData struct {
 	AllURL            string
 	UntaggedURL       string
 	UntaggedCount     int
+	// Syncing は、公開サーバーのメディアライブラリの取り込みがまだ続いているか、このページの画像のファイルを取得している途中か。
+	// 画面は少し後に一覧を読み直す（取り込み終えた画像が出る）。
+	Syncing bool
 }
 
 // mediaTagCount はタグ 1 つと、そのタグの付いた画像の数。
@@ -675,8 +691,10 @@ func mediaTagChips(counts []mediaTagCount, q mediaQuery) []mediaTagChip {
 	return chips
 }
 
-// handleMediaLibrary はメディアライブラリの一覧（新しい順・検索・ページ送り）を返す。
+// handleMediaLibrary はメディアライブラリの一覧（新しい順・検索・ページ送り）を返す。公開サーバーと同期していれば、先に
+// 公開サーバーの新しい画像を取り込む（refreshRemoteMedia。少しだけ待ち、オフラインでもこの PC の画像で描く）。
 func (s *Server) handleMediaLibrary(c echo.Context) error {
+	s.refreshRemoteMedia(c.Request().Context())
 	q := readMediaQuery(c, mediaPerPage)
 	rows, total, err := s.searchMedia(q)
 	if err != nil {
@@ -719,9 +737,11 @@ func (s *Server) handleMediaLibrary(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	data.Syncing = s.remoteMediaPulling()
 	for _, r := range rows {
-		item := newMediaItem(r)
+		item := s.mediaItemOf(r)
 		item.UsageCount = usage[r.ID]
+		data.Syncing = data.Syncing || item.Syncing
 		data.Items = append(data.Items, item)
 	}
 	if q.Page > 1 {
@@ -775,11 +795,16 @@ type mediaListResponse struct {
 	PerPage int         `json:"per_page"`
 	Total   int         `json:"total"`
 	HasNext bool        `json:"has_next"`
+	// Syncing は、公開サーバーのメディアライブラリの取り込みがまだ続いているか、返した画像のファイルを取得している途中か
+	// （mediaLibraryData.Syncing と同じ）。画面は少し後に読み直す。
+	Syncing bool `json:"syncing"`
 }
 
 // handleMediaAPI はメディアピッカー用に、検索語に合う画像を新しい順に JSON で返す。
-// per_page で 1 回の件数（既定 24、最大 60）を変えられる。
+// per_page で 1 回の件数（既定 24、最大 60）を変えられる。公開サーバーと同期していれば、先に公開サーバーの新しい画像を
+// 取り込む（refreshRemoteMedia）。
 func (s *Server) handleMediaAPI(c echo.Context) error {
+	s.refreshRemoteMedia(c.Request().Context())
 	perPage := mediaPerPage
 	if n, err := strconv.Atoi(c.QueryParam("per_page")); err == nil && n > 0 {
 		perPage = min(n, mediaAPIMaxPerPage)
@@ -790,9 +815,11 @@ func (s *Server) handleMediaAPI(c echo.Context) error {
 		return err
 	}
 	res := mediaListResponse{Items: make([]mediaItem, 0, len(rows)), Page: q.Page, PerPage: perPage, Total: total,
-		HasNext: q.Page*perPage < total}
+		HasNext: q.Page*perPage < total, Syncing: s.remoteMediaPulling()}
 	for _, r := range rows {
-		res.Items = append(res.Items, newMediaItem(r))
+		item := s.mediaItemOf(r)
+		res.Syncing = res.Syncing || item.Syncing
+		res.Items = append(res.Items, item)
 	}
 	return c.JSON(http.StatusOK, res)
 }
@@ -961,7 +988,7 @@ func (s *Server) handleMediaUpdate(c echo.Context) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("server: read media: %w", err)
 	}
-	res, err := s.db.Exec(`UPDATE media SET alt = ?, caption = ?, ai_tags = ? WHERE id = ?`, meta.Alt, meta.Caption, meta.AITags, id)
+	res, err := s.updateMediaMeta(id, meta)
 	if err != nil {
 		return fmt.Errorf("server: update media: %w", err)
 	}
@@ -979,7 +1006,7 @@ func (s *Server) handleMediaUpdate(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	item := newMediaItem(m)
+	item := s.mediaItemOf(m)
 	if item.UsageCount, err = s.mediaUsageCount(m); err != nil {
 		return err
 	}
@@ -989,9 +1016,19 @@ func (s *Server) handleMediaUpdate(c echo.Context) error {
 	}{mediaItem: item, RemoteDirty: dirty})
 }
 
+// updateMediaMeta は画像 id の代替テキスト・キャプション・タグを meta にする。値が変わるときは、公開サーバーへ送っていない
+// 説明の変更の印（local_dirty_meta）を付け、公開サーバーからの取り込みで上書きしない（送れたら pushRemoteMedia が外す）。
+func (s *Server) updateMediaMeta(id string, meta mediaMeta) (sql.Result, error) {
+	return s.db.Exec(`UPDATE media SET alt = ?, caption = ?, ai_tags = ?,
+			local_dirty_meta = CASE WHEN alt IS ? AND caption IS ? AND ai_tags IS ? THEN local_dirty_meta ELSE 1 END
+		WHERE id = ?`, meta.Alt, meta.Caption, meta.AITags, meta.Alt, meta.Caption, meta.AITags, id)
+}
+
 // handleMediaDelete は画像の記録を消し、アップロード先の画像ファイル（原寸・各サイズ）を削除する。
 // 消すファイルは記録のファイル名をアップロード先直下に限って解決するため、記録の値でほかの場所は消さない。
-// 記事で使用中の画像も削除できる（画面の確認ダイアログで使用中の記事数を警告する）。
+// 記事で使用中の画像も削除できる（画面の確認ダイアログで使用中の記事数を警告する）。消した画像の ID は墓標
+// （media_tombstones）に残し、公開サーバーから取り込み直さない（あとで公開サーバーに接続したときも同じ）。管理者の招待で
+// 公開サーバーと同期していれば、公開サーバーからも消す（startRemoteMediaDelete。送れなければ次の同期で送り直す）。
 func (s *Server) handleMediaDelete(c echo.Context) error {
 	id := c.Param("id")
 	m, err := s.getMedia(id)
@@ -1004,7 +1041,7 @@ func (s *Server) handleMediaDelete(c echo.Context) error {
 		return err
 	}
 	// 記録を先に消し、以後は公開ページが消えたファイルを参照しないようにする。
-	if _, err := s.db.Exec(`DELETE FROM media WHERE id = ?`, id); err != nil {
+	if err := s.deleteMediaRecord(c.Request().Context(), id); err != nil {
 		return fmt.Errorf("server: delete media: %w", err)
 	}
 	for _, name := range m.fileNames() {
@@ -1015,12 +1052,32 @@ func (s *Server) handleMediaDelete(c echo.Context) error {
 			c.Logger().Errorf("server: remove media file %s: %v", name, err)
 		}
 	}
+	s.startRemoteMediaDelete()
 	// タグの付いた画像を消したら、公開サイトのギャラリーからも外す必要がある（反映でそのタグを外す）。
 	dirty := s.markMediaDirty(c, m.AITags)
 	if acceptsJSON(c) {
 		return c.JSON(http.StatusOK, map[string]any{"deleted": id, "remote_dirty": dirty})
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/media?flash=media_deleted")
+}
+
+// deleteMediaRecord は画像 id の記録を消し、同じトランザクションで墓標（media_tombstones）を残す。公開サーバーからの
+// 取り込み（receiveRemoteMediaPage）は墓標と記録を同じ書き込みトランザクションで確かめるため、消している間に取り込んでも
+// 登録し直さない。もう一度消したとき（同じ ID の記録を戻して消した）は、公開サーバーへ送り直すよう確かめた日時を消す。
+func (s *Server) deleteMediaRecord(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM media WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO media_tombstones (media_id) VALUES (?)
+		ON CONFLICT(media_id) DO UPDATE SET deleted_at = CURRENT_TIMESTAMP, remote_deleted_at = NULL`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // mediaFileShared はほかの画像の記録も name のファイルを使っているかを返す（取り込みで同じファイルを
@@ -1111,7 +1168,7 @@ func (s *Server) handleMediaAnalyze(c echo.Context) error {
 		}
 	}
 	tags := mergeMediaTags(m.AITags, meta.AITags)
-	if _, err := s.db.Exec(`UPDATE media SET alt = ?, caption = ?, ai_tags = ? WHERE id = ?`, alt, caption, tags, id); err != nil {
+	if _, err := s.updateMediaMeta(id, mediaMeta{Alt: alt, Caption: caption, AITags: tags}); err != nil {
 		return fmt.Errorf("server: update media: %w", err)
 	}
 	before := mediaMeta{Alt: m.Alt, Caption: m.Caption, AITags: m.AITags}
@@ -1122,7 +1179,7 @@ func (s *Server) handleMediaAnalyze(c echo.Context) error {
 	} else if err != nil {
 		return err
 	}
-	item := newMediaItem(m)
+	item := s.mediaItemOf(m)
 	if item.UsageCount, err = s.mediaUsageCount(m); err != nil {
 		return err
 	}
