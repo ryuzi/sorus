@@ -532,6 +532,12 @@ func TestArticleEditChecksForRemoteUpdatesAsWriter(t *testing.T) {
 	local := e.local.mustGetArticle(id)
 	mirror := *local
 	mirror.Title, mirror.ContentMarkdown = "公開サーバーにある下書き", "公開サーバー側の本文"
+	// 公開サーバーにある書き手自身の下書き（執筆者はこの PC の招待の同期ユーザー。書き手が読めるのは自分の公開前の記事だけ）。
+	writerID, err := e.remote.server.syncUser(t.Context(), e.remote.claimsOf(e.local.server.loadRemoteConfig().Token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirror.AuthorID, mirror.LastEditedBy = writerID, writerID
 	seedArticle(t, e.remote.db, mirror)
 	edit := w.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, edit, http.StatusOK)

@@ -356,12 +356,12 @@ func TestSyncResolveProposal(t *testing.T) {
 
 func timePtr(t time.Time) *time.Time { return &t }
 
-// pull_article は writer のトークンでも、下書き・校閲待ちの記事1件を本文・印・公開サーバーにある参照画像とともに返す。
-// 公開中・予約中・削除済みの記事は返さない。
+// pull_article は writer のトークンでも、自分の下書き・校閲待ち・予約中の記事と公開中の記事1件を、本文・印・公開サーバーにある
+// 参照画像とともに返す。ほかの人の公開前の記事は 403、削除済みの記事は 404 で返さない。
 func TestSyncPullArticle(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
-	writer := env.token("田中", auth.RoleWriter)
+	writer, writerID := env.syncMember("田中", auth.RoleWriter)
 
 	const hash = "0123456789abcdef0123456789abcdef"
 	const featHash = "fedcba9876543210fedcba9876543210"
@@ -371,7 +371,7 @@ func TestSyncPullArticle(t *testing.T) {
 		}
 	}
 	src := seedArticle(t, env.db, article.Article{Title: "原文", Status: article.StatusDraft, Lang: "ja"})
-	draft := seedArticle(t, env.db, article.Article{
+	draft := seedArticle(t, env.db, article.Article{AuthorID: writerID,
 		Title: "英語の下書き", Slug: "en-draft", Excerpt: "抜粋", Kind: article.KindPage, Status: article.StatusDraft, Lang: "en",
 		ContentMarkdown:    "![図](/uploads/" + hash + "-1200.webp)\n![無い](/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-800.webp)",
 		FeaturedImage:      "/uploads/" + featHash + "-800.webp",
@@ -380,7 +380,7 @@ func TestSyncPullArticle(t *testing.T) {
 	if err := env.server.articles.SetCheckout(t.Context(), draft, "佐藤", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	review := env.seedReview("校閲待ち", "review")
+	review := seedArticle(t, env.db, article.Article{Title: "校閲待ち", Slug: "review", ContentMarkdown: "校閲待ちの本文", Status: article.StatusReview, AuthorID: writerID})
 
 	rec := env.call(writer, SyncRequest{Action: SyncActionPullArticle, ArticleID: draft})
 	expectSyncStatus(t, rec, http.StatusOK)
@@ -406,19 +406,32 @@ func TestSyncPullArticle(t *testing.T) {
 	}
 
 	published := seedArticle(t, env.db, article.Article{Title: "公開中", Status: article.StatusPublished})
-	scheduled := seedArticle(t, env.db, article.Article{Title: "予約中", Status: article.StatusPublished, PublishedAt: timePtr(time.Now().Add(time.Hour))})
-	// 公開済みの記事は書き手・編集者ともに読める。予約中（未公開）の記事は編集者以上だけが読める。
+	scheduled := seedArticle(t, env.db, article.Article{Title: "予約中", ContentMarkdown: "予約中の本文", Status: article.StatusPublished, PublishedAt: timePtr(time.Now().Add(time.Hour))})
+	ownScheduled := seedArticle(t, env.db, article.Article{Title: "自分の予約中", Status: article.StatusPublished, PublishedAt: timePtr(time.Now().Add(time.Hour)), AuthorID: writerID})
+	// 公開済みの記事は書き手・編集者ともに読める。予約中（未公開）の記事は、書き手は自分の記事だけ、編集者以上はどれでも読める。
 	editor := env.token("佐藤", auth.RoleEditor)
-	rec = env.call(writer, SyncRequest{Action: SyncActionPullArticle, ArticleID: published})
-	expectSyncStatus(t, rec, http.StatusOK)
-	if res := decodeSync[SyncPullArticleResponse](t, rec); res.Article.ID != published || res.Article.Status != article.StatusPublished {
-		t.Errorf("writer pull_article published = %+v", res)
-	}
-	expectSyncStatus(t, env.call(writer, SyncRequest{Action: SyncActionPullArticle, ArticleID: scheduled}), http.StatusConflict)
-	for _, id := range []string{published, scheduled} {
-		rec := env.call(editor, SyncRequest{Action: SyncActionPullArticle, ArticleID: id})
+	for _, id := range []string{published, ownScheduled} {
+		rec = env.call(writer, SyncRequest{Action: SyncActionPullArticle, ArticleID: id})
 		expectSyncStatus(t, rec, http.StatusOK)
 		if res := decodeSync[SyncPullArticleResponse](t, rec); res.Article.ID != id || res.Article.Status != article.StatusPublished {
+			t.Errorf("writer pull_article %s = %+v", id, res)
+		}
+	}
+	// ほかの人の下書き・校閲待ち・予約中の記事は、書き手には本文を渡さず 403 で断る。
+	othersDraft := seedArticle(t, env.db, article.Article{Title: "人の下書き", ContentMarkdown: "人の下書きの本文", Status: article.StatusDraft})
+	othersReview := env.seedReview("人の校閲待ち", "others-review")
+	for _, id := range []string{othersDraft, othersReview, scheduled} {
+		rec := env.call(writer, SyncRequest{Action: SyncActionPullArticle, ArticleID: id})
+		expectSyncStatus(t, rec, http.StatusForbidden)
+		if body := rec.Body.String(); strings.Contains(body, id) || strings.Contains(body, "の本文") {
+			t.Errorf("writer pull_article of another person's %s leaked: %s", id, body)
+		}
+	}
+	for id, want := range map[string]article.Status{published: article.StatusPublished, scheduled: article.StatusPublished,
+		othersDraft: article.StatusDraft, othersReview: article.StatusReview} {
+		rec := env.call(editor, SyncRequest{Action: SyncActionPullArticle, ArticleID: id})
+		expectSyncStatus(t, rec, http.StatusOK)
+		if res := decodeSync[SyncPullArticleResponse](t, rec); res.Article.ID != id || res.Article.Status != want {
 			t.Errorf("editor pull_article %s = %+v", id, res)
 		}
 	}
@@ -732,10 +745,12 @@ func TestSyncFetchPublishedAndPendingHasMore(t *testing.T) {
 	}
 }
 
+// 書き手が公開中の記事と自分の予約中の記事に送った変更は、記事を書き換えずに変更案（Proposal）になる。ほかの人の予約中・下書きの
+// 記事には、変更案も 403 で出せない。
 func TestSyncWriterProposalOnLiveAndScheduled(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
-	writer := env.token("田中", auth.RoleWriter)
+	writer, writerID := env.syncMember("田中", auth.RoleWriter)
 	editor := env.token("佐藤", auth.RoleEditor)
 
 	imgs := localImages(t, 12, 8)
@@ -746,13 +761,14 @@ func TestSyncWriterProposalOnLiveAndScheduled(t *testing.T) {
 		Status: article.StatusPublished, PublishedAt: &past, AuthorID: studentA.ID,
 	})
 	future := time.Now().UTC().Add(48 * time.Hour)
+	// 予約中・下書きの記事は書き手自身のもの（ほかの人の予約中・下書きは下の 4) で 403 になる）。
 	schedID := seedArticle(t, env.db, article.Article{
 		Title: "予約中タイトル", Slug: "sched-prop", ContentMarkdown: "予約本文",
-		Status: article.StatusPublished, PublishedAt: &future, AuthorID: studentA.ID,
+		Status: article.StatusPublished, PublishedAt: &future, AuthorID: writerID,
 	})
 	draftID := seedArticle(t, env.db, article.Article{
 		Title: "下書き", Slug: "draft-prop", ContentMarkdown: "下書き本文",
-		Status: article.StatusDraft, AuthorID: studentA.ID,
+		Status: article.StatusDraft, AuthorID: writerID,
 	})
 
 	// 1) writer が submit_draft で公開済み記事を更新しようとすると本番は上書きせず Proposal に保存する。
@@ -808,7 +824,7 @@ func TestSyncWriterProposalOnLiveAndScheduled(t *testing.T) {
 		t.Fatalf("merged published article = %+v", merged)
 	}
 
-	// 2) 予約中記事への writer の submit_draft / submit_proposal も同様に Proposal として保存され予約を壊さない。
+	// 2) 自分の予約中記事への writer の submit_draft / submit_proposal も同様に Proposal として保存され予約を壊さない。
 	schedArt := env.getArticle(schedID)
 	schedStored, _ := storedSyncArticle(t.Context(), env.db, schedID)
 	recSched := env.call(writer, SyncRequest{
@@ -857,6 +873,34 @@ func TestSyncWriterProposalOnLiveAndScheduled(t *testing.T) {
 	}), http.StatusOK)
 	if a := env.getArticle(pubID); a.CheckedOutBy != "鈴木" || a.CheckedOutClient != "other-pc" {
 		t.Errorf("proposal cleared the checkout: %+v", a)
+	}
+
+	// 4) ほかの人の予約中・下書きの記事には、書き手は変更案も出せない（403）。案は保存せず、記事の本文も返さない。
+	othersSched := seedArticle(t, env.db, article.Article{
+		Title: "人の予約", Slug: "others-sched", ContentMarkdown: "人の予約本文",
+		Status: article.StatusPublished, PublishedAt: &future, AuthorID: studentA.ID,
+	})
+	othersDraft := seedArticle(t, env.db, article.Article{
+		Title: "人の下書き", Slug: "others-draft", ContentMarkdown: "人の下書き本文", Status: article.StatusDraft, AuthorID: studentA.ID,
+	})
+	for _, id := range []string{othersSched, othersDraft} {
+		for _, action := range []string{SyncActionSubmitProposal, SyncActionSubmitDraft} {
+			a := env.getArticle(id)
+			rec := env.call(writer, SyncRequest{
+				Action: action, BaseUpdatedAt: &a.UpdatedAt,
+				Article: &SyncArticle{ID: id, Title: "人の記事への案", ContentMarkdown: "y"},
+			})
+			expectSyncStatus(t, rec, http.StatusForbidden)
+			if strings.Contains(rec.Body.String(), "本文") {
+				t.Errorf("%s on %s leaked the article: %s", action, id, rec.Body.String())
+			}
+			if p, err := mcp.LoadProposal(t.Context(), env.db, id); err != nil || p != nil {
+				t.Errorf("%s on %s saved a proposal: %+v (%v)", action, id, p, err)
+			}
+			if cur := env.getArticle(id); cur.Title != a.Title || !cur.UpdatedAt.Equal(a.UpdatedAt) || cur.LockedBy != nil {
+				t.Errorf("%s on %s changed the article: %+v", action, id, cur)
+			}
+		}
 	}
 }
 
