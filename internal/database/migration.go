@@ -361,3 +361,6 @@ const schemaV19 = `UPDATE articles SET remote_fingerprint = '' WHERE remote_fing
 
 // schemaV20 の列は addArticleVersionAndUserActivity が存在を確認してから追加する。
 const schemaV20 = `SELECT 1;`
+
+// schemaV21 keeps the original author of a received article on its publish server.
+const schemaV21 = `ALTER TABLE articles ADD COLUMN remote_author_id TEXT NOT NULL DEFAULT '';`

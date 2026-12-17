@@ -1628,8 +1628,14 @@ type remotePendingItem struct {
 // 記事の種類が無効なときは、欠落の一覧を空として扱わず、通常の応答エラー（remoteCodeUnreadable）として止める。
 // 空配列 [] は non-nil の空スライスとして読めるため正常に通る（欠落・null だけが nil になり拒否される）。
 func fetchRemoteQueue(ctx context.Context, cfg remoteConfig) (*SyncPendingResponse, error) {
+	return fetchRemoteQueueFor(ctx, cfg, "")
+}
+
+// fetchRemoteQueueFor は fetchRemoteQueue と同じ一覧を、articleID が空でなければその記事だけに絞って返す（その記事が無い・
+// この招待では読めない記事なら、どの一覧も空）。
+func fetchRemoteQueueFor(ctx context.Context, cfg remoteConfig, articleID string) (*SyncPendingResponse, error) {
 	var out SyncPendingResponse
-	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchPending}, &out); err != nil {
+	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchPending, ArticleID: articleID}, &out); err != nil {
 		return nil, err
 	}
 	if out.Action != SyncActionFetchPending ||
@@ -1644,6 +1650,38 @@ func fetchRemoteQueue(ctx context.Context, cfg remoteConfig) (*SyncPendingRespon
 		}
 	}
 	return &out, nil
+}
+
+// remoteOwnAuthorID は、招待 token で公開サーバーに書いた記事の執筆者 ID（公開サーバーの syncUserID。招待の jti から決まる）を
+// 返す。招待が読めなければ空。
+func remoteOwnAuthorID(token string, now time.Time) string {
+	info, err := parseRemoteToken(token, now)
+	if err != nil || info.ID == "" {
+		return ""
+	}
+	return syncUserID(&auth.Claims{ID: info.ID})
+}
+
+// fetchOwnRemoteArticles は、この PC の招待で公開サーバーに書いた自分の公開前の記事（下書き・校閲待ち・予約中）を、fetch_pending で
+// 読んで返す（下書き・校閲待ち・予約中の順）。書き手の招待でも使える（公開サーバーは書き手に自分の記事だけを返す）。編集者以上の
+// 招待ではほかの人の記事も返るため、執筆者が自分（remoteOwnAuthorID）の記事に絞る。別の PC や公開サーバーの AI アプリで書いた
+// 自分の記事を、この PC の記事一覧に並べるのに使う。
+func (s *Server) fetchOwnRemoteArticles(ctx context.Context, cfg remoteConfig) ([]SyncPendingArticle, error) {
+	me := remoteOwnAuthorID(cfg.Token, s.now())
+	if me == "" {
+		return nil, errRemoteTokenFormat
+	}
+	queue, err := fetchRemoteQueue(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	own := []SyncPendingArticle{}
+	for _, p := range slices.Concat(queue.Drafts, queue.Articles, queue.Scheduled) {
+		if p.AuthorID == me {
+			own = append(own, p)
+		}
+	}
+	return own, nil
 }
 
 // handleRemotePending は公開サーバーの校閲待ちの記事を一覧で返す。あわせて、公開サーバーで予約中の記事（scheduled）と、
@@ -1806,6 +1844,8 @@ func (s *Server) handleRemotePublishedImport(c echo.Context) error {
 		return remoteFailure(c, err)
 	case out.Article.ID != id:
 		return echo.NewHTTPError(http.StatusBadGateway, i18n.Translate(lang, "remote_error_unreadable"))
+	case !s.remoteReadableBy(currentUser(c), cfg, &out.Article):
+		return echo.NewHTTPError(http.StatusForbidden, i18n.Translate(lang, "article_err_edit_other_writer"))
 	case out.Article.Status != article.StatusPublished:
 		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_local_unimportable", i18n.Translate(lang, "status_"+string(out.Article.Status))))
 	}
@@ -2123,6 +2163,10 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 	var re *remoteError
 	lang := string(language(c))
 	switch {
+	case check && remoteNotReadable(err):
+		// 公開サーバーにこの PC が受け取れる記事が無い（この PC だけの記事、書き手には読めないほかの人の公開前の記事）。
+		// 確かめる更新は無いため、通信の失敗にせず静かに終える。
+		return c.NoContent(http.StatusNoContent)
 	case errors.As(err, &re) && (re.Status == http.StatusNotFound || re.Status == http.StatusConflict):
 		return remoteStatusFailure(c, re)
 	case check && re != nil:
@@ -2132,6 +2176,12 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 		return remoteFailure(c, err)
 	case out.Article.ID != id:
 		return echo.NewHTTPError(http.StatusBadGateway, i18n.Translate(lang, "remote_error_unreadable"))
+	case !s.remoteReadableBy(user, cfg, &out.Article):
+		// 招待が編集者以上でも、この PC の書き手には、公開サーバーが書き手の招待に断る記事（403）と同じに扱う。
+		if check {
+			return c.NoContent(http.StatusNoContent)
+		}
+		return echo.NewHTTPError(http.StatusForbidden, i18n.Translate(lang, "article_err_edit_other_writer"))
 	}
 	published := out.Article.Status == article.StatusPublished || local != nil && local.Status == article.StatusPublished
 	if published && !user.HasRole(auth.RoleEditor) {

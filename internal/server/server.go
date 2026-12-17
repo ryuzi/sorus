@@ -274,6 +274,8 @@ type Server struct {
 	remoteArticleLocks   [32]sync.Mutex
 	// remoteBulk は公開サーバーへの一括同期（handlers_remote_bulk.go）の状態。
 	remoteBulk remoteBulkState
+	// remoteSync は公開サーバーからの自動同期（公開済み記事の同期と画像のバックグラウンド取得。remote_sync_engine.go）の状態。
+	remoteSync remoteSyncState
 	// imports は WordPress の取り込み（handlers_import.go）の排他と、確認したファイルの預かり。
 	imports importState
 	// basicAuth はサイト閲覧制限（Basic 認証）の設定（basic_auth.go）。「基本設定」で保存すると差し替えるため、

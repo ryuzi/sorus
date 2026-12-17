@@ -75,11 +75,16 @@ func NormalizeSyncAPIPath(raw string) (string, error) {
 
 // 同期 API のアクション。SyncRequest.Action に指定する。
 const (
-	// SyncActionSubmitDraft は記事と添付画像を提出し、校閲待ちとして保存する（writer, editor, admin）。
+	// SyncActionSubmitDraft は記事と添付画像を提出し、校閲待ちとして保存する（writer, editor, admin）。書き手が更新できるのは
+	// 自分の記事だけで、公開中・予約中の記事に送ったものは変更案になる。
 	SyncActionSubmitDraft = "submit_draft"
-	// SyncActionFetchPending は校閲待ちの記事の一覧を本文とともに返す（editor, admin）。AI アプリからの確認待ちの
-	// 変更案がある公開中の記事も、SyncPendingResponse.Proposals で返す。変更案はどの一覧でも概要だけを添える（中身は
-	// SyncActionFetchProposal で1件ずつ返す）。
+	// SyncActionSaveDraft は記事と添付画像を送り、下書きとして保存する（writer, editor, admin）。PC の下書き保存を公開サーバーへ
+	// 自動で同期し、別の PC や公開サーバーの AI アプリでも続きを書けるようにする。状態のほかは SyncActionSubmitDraft と同じ。
+	SyncActionSaveDraft = "save_draft"
+	// SyncActionFetchPending は公開前の記事（校閲待ち・予約中・下書き）の一覧を本文とともに返す（writer, editor, admin）。
+	// AI アプリからの確認待ちの変更案がある公開中の記事も、SyncPendingResponse.Proposals で返す。変更案はどの一覧でも
+	// 概要だけを添える（中身は SyncActionFetchProposal で1件ずつ返す）。書き手には、どの一覧にも自分の記事だけを返す。
+	// ArticleID を付けると、どの一覧もその記事だけに絞る（PC が記事を開くときに、変更案の有無を1件だけ確かめる）。
 	SyncActionFetchPending = "fetch_pending"
 	// SyncActionPublishArticle は校閲待ちの記事を公開する（editor, admin）。Article・Images を付けると記事更新と公開を一度に行う。
 	SyncActionPublishArticle = "publish_article"
@@ -123,11 +128,11 @@ const (
 	// Missing を見て1件ずつ送り直す）。PruneAttachments を付けると、一覧に無い添付資料を公開サーバーから消す（PC で削除した
 	// 資料を公開サイトから取り下げる）。
 	SyncActionSyncAttachments = "sync_attachments"
-	// SyncActionCheckout は記事 ArticleID に、PC の sorus で編集中の印（チェックアウト）を付ける（editor, admin）。
-	// 印は article.CheckoutTTL の間有効で、その間はほかの人の提出・公開・予約を 409 で断る（Force で上書きできる）。
-	// ほかの人の有効な印があれば、Force を付けない限り 409 を返す。
+	// SyncActionCheckout は記事 ArticleID に、PC の sorus で編集中の印（チェックアウト）を付ける（writer, editor, admin。
+	// 書き手は自分の記事と公開中の記事だけ）。印は article.CheckoutTTL の間有効で、その間はほかの人の提出・公開・予約を 409 で断る
+	// （Force で上書きできるのは editor, admin だけ）。ほかの人の有効な印があれば、Force を付けない限り 409 を返す。
 	SyncActionCheckout = "checkout"
-	// SyncActionReleaseCheckout は記事 ArticleID の編集中の印を外す（editor, admin）。
+	// SyncActionReleaseCheckout は記事 ArticleID の編集中の印を外す（writer, editor, admin。書き手は自分の記事と公開中の記事だけ）。
 	SyncActionReleaseCheckout = "release_checkout"
 	// SyncActionResolveProposal は記事 ArticleID に届いている AI アプリからの変更案（mcp.Proposal）を、ProposalAction
 	// （SyncProposalAccept・SyncProposalDiscard）に従って記事に取り込むか破棄する（editor, admin）。ProposalID（確かめた案）は
@@ -139,8 +144,8 @@ const (
 	// 記事か案が無ければ 404 を返す。
 	SyncActionFetchProposal = "fetch_proposal"
 	// SyncActionPullArticle は記事 ArticleID 1件を本文と添付画像のファイル名とともに返す（writer, editor, admin）。
-	// PC の sorus で続きを書くために取り込む下書き・校閲待ち・公開済みの記事に限り、予約中の記事は編集者以上だけ、
-	// それ以外の状態（削除済みなど）は 404/409 を返す。
+	// PC の sorus で続きを書くために取り込む。編集者以上はどの記事も、書き手は自分の記事と公開中（予約中を除く）の記事だけを
+	// 読め、ほかの人の公開前の記事は 403、削除済みの記事は 404 を返す。
 	SyncActionPullArticle = "pull_article"
 	// SyncActionFetchPublished は公開済み記事の一覧を limit・offset・q で絞り込んで返す（writer, editor, admin）。
 	SyncActionFetchPublished = "fetch_published"
@@ -198,7 +203,7 @@ type SyncRequest struct {
 	// 画像ファイルのうち、公開サーバーに無いもの。
 	Images []SyncImage `json:"images,omitempty"`
 	// ArticleID は publish_article で公開・更新する記事、schedule_article で予約する記事、
-	// unschedule_article で予約を取り消す記事の ID。
+	// unschedule_article で予約を取り消す記事の ID。fetch_pending では一覧を絞る記事の ID。
 	ArticleID string `json:"article_id,omitempty"`
 	// PublishAt は schedule_article で予約する公開日時（RFC 3339、ローカル CMS は UTC で送る）。
 	// 今から MinScheduleLead 以上先でなければならない。
