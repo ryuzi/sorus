@@ -18,6 +18,8 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/database"
+	"sorus/internal/mcp"
 	"sorus/internal/scheduler"
 )
 
@@ -216,6 +218,7 @@ type RemotePublishedSyncResult struct {
 //     確かめ、その間に保存されていれば置き換えない。
 //   - 送っていない変更がある記事は決して置き換えない（Kept）。ゴミ箱の記事・この PC で開いている（編集ロック）・編集中の印がある
 //     記事も置き換えない。
+//   - 一覧を最後まで読めたら、一覧から消えたほかの執筆者の記事のうち、この PC に変更も編集ロックも無いミラーを削除する。
 //   - 記事のカテゴリーがこの PC に無ければ、同じスラッグ・名前で作る。翻訳元・親ページは先に写し、この PC に無いままなら写さない。
 //
 // 同期には編集ロックを操作の間だけ使い、公開サーバーに編集中の印は付けない。写した記事の画像は、この PC に無いものだけを
@@ -226,7 +229,7 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	if user == nil {
 		return res, errors.New("server: sync published: no user")
 	}
-	cfg, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
+	cfg, info, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
 	if !ok {
 		return res, nil
 	}
@@ -242,6 +245,9 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	}
 	res.Listed = len(listed)
 	res.articles, res.fetched = listed, true
+	if err := s.removeWithdrawnMirrors(ctx, cfg, syncUserID(&auth.Claims{ID: info.ID}), listed); err != nil {
+		return res, fmt.Errorf("server: sync published: remove withdrawn mirrors: %w", err)
+	}
 	if err := s.recordRemoteAuthors(ctx, listed); err != nil {
 		return res, err
 	}
@@ -301,6 +307,101 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	return res, nil
 }
 
+// removeWithdrawnMirrors は、一覧から消えたミラーの後片付けをする。再公開されたときに取り込めるよう、記事は物理削除する。
+func (s *Server) removeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, remoteUserID string, listed []*SyncPendingArticle) error {
+	purged, err := s.purgeWithdrawnMirrors(ctx, cfg, remoteUserID, listed)
+	if err != nil || len(purged.IDs) == 0 {
+		return err
+	}
+	s.afterPurge(s.echo.Logger, purged)
+	if err := scheduler.Track(context.WithoutCancel(ctx), s.db, s.now(), purged.IDs...); err != nil {
+		s.echo.Logger.Warnf("scheduler: untrack withdrawn mirrors: %v", err)
+	}
+	return nil
+}
+
+// purgeWithdrawnMirrors は編集ロック、未送信の変更、同期の記録を記事の削除と同じ書き込みトランザクションで読む。
+func (s *Server) purgeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, remoteUserID string, listed []*SyncPendingArticle) (article.PurgeResult, error) {
+	var purged article.PurgeResult
+	listedIDs := make([]string, 0, len(listed))
+	for _, p := range listed {
+		listedIDs = append(listedIDs, p.ID)
+	}
+	rawListed, err := json.Marshal(listedIDs)
+	if err != nil {
+		return purged, err
+	}
+	conn, err := s.db.Connx(ctx)
+	if err != nil {
+		return purged, err
+	}
+	defer conn.Close()
+	tx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
+		return purged, err
+	}
+	defer tx.Rollback()
+	// 一覧を読んでいる間に接続先や招待が変わった場合は、以前の一覧で消さない。
+	var sameConfig bool
+	err = conn.GetContext(ctx, &sameConfig, `SELECT
+		COALESCE((SELECT value FROM settings WHERE key = ?), '') = ? AND
+		COALESCE((SELECT value FROM settings WHERE key = ?), '') = ? AND
+		COALESCE((SELECT value FROM settings WHERE key = ?), '') = ?`,
+		remoteSettingURL, cfg.URL, remoteSettingSyncPath, cfg.SyncPath, remoteSettingToken, cfg.Token)
+	if err != nil {
+		return purged, err
+	}
+	if !sameConfig {
+		return purged, errors.New("remote connection changed during sync")
+	}
+	var candidates []article.Article
+	err = conn.SelectContext(ctx, &candidates, `SELECT a.id, a.remote_fingerprint, a.locked_by, a.locked_at, a.checked_out_by, a.checked_out_at
+		FROM articles a WHERE a.status = ? AND a.remote_author_id != '' AND a.remote_author_id != ?
+		AND a.remote_updated_at IS NOT NULL AND a.remote_fingerprint != ''
+		AND a.id NOT IN (SELECT value FROM json_each(?))
+		AND a.id NOT IN (SELECT key FROM json_each((SELECT value FROM settings WHERE key = ?)))
+		AND NOT `+mcp.ProposalExistsCond, article.StatusPublished, remoteUserID, string(rawListed), remoteSettingDirtyArticles, mcp.ProposalKeyPrefix)
+	if err != nil {
+		return purged, err
+	}
+	now := s.now()
+	for _, local := range candidates {
+		locked := local.LockedBy != nil && local.LockedAt != nil && now.Before(local.LockedAt.Add(s.cfg.LockTTL))
+		if locked || local.IsCheckedOut(now) {
+			continue
+		}
+		stored, err := storedSyncArticle(ctx, conn, local.ID)
+		if err != nil {
+			return purged, err
+		}
+		if stored.fingerprint() == local.RemoteFingerprint {
+			purged.IDs = append(purged.IDs, local.ID)
+		}
+	}
+	if len(purged.IDs) == 0 {
+		return purged, nil
+	}
+	rawPurged, err := json.Marshal(purged.IDs)
+	if err != nil {
+		return purged, err
+	}
+	const purgedIDs = `(SELECT value FROM json_each(?))`
+	if err := conn.SelectContext(ctx, &purged.AttachmentFiles, `SELECT file_path FROM attachments WHERE article_id IN `+purgedIDs, string(rawPurged)); err != nil {
+		return purged, err
+	}
+	// ゴミ箱からの完全削除と同様に、残る固定ページと翻訳記事の参照を外す。
+	for _, query := range []string{
+		`UPDATE articles SET parent_id = NULL, version = version + 1 WHERE parent_id IN ` + purgedIDs,
+		`UPDATE articles SET source_article_id = NULL, version = version + 1 WHERE source_article_id IN ` + purgedIDs,
+		`DELETE FROM articles WHERE id IN ` + purgedIDs,
+	} {
+		if _, err := conn.ExecContext(ctx, query, string(rawPurged)); err != nil {
+			return purged, err
+		}
+	}
+	return purged, tx.Commit()
+}
+
 // recordRemoteAuthors updates ownership independently of content so a kept or
 // already synchronized local copy also gains the server's author ID.
 func (s *Server) recordRemoteAuthors(ctx context.Context, articles []*SyncPendingArticle) error {
@@ -322,15 +423,27 @@ func (s *Server) recordRemoteAuthors(ctx context.Context, articles []*SyncPendin
 	return err
 }
 
-// listRemotePublished は公開サーバーの公開済み記事・固定ページを、一覧の終わりまで remotePublishedSyncPage 件ずつ読む。
-// 読んでいる間に公開された記事で同じ記事が2度載っても1度だけ返す（読み落とした記事は次の同期で写す）。
+// listRemotePublished は公開サーバーの公開済み記事・固定ページを、前ページの末尾と1件重ねて読む。一覧の取得中に
+// 記事の追加・取り下げなどでページの境目がずれたら、取り下げとページの読み落としを取り違えないよう次の同期を待つ。
 func (s *Server) listRemotePublished(ctx context.Context, cfg remoteConfig) ([]*SyncPendingArticle, error) {
 	var listed []*SyncPendingArticle
 	seen := make(map[string]bool)
-	for offset := 0; ; offset += remotePublishedSyncPage {
+	var boundary string
+	incomplete := &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
+		Message: "公開サーバーの記事一覧を最後まで読み取れませんでした。もう一度同期してください"}
+	for offset := 0; ; offset += remotePublishedSyncPage - 1 {
 		page, err := fetchRemotePublished(ctx, cfg, remotePublishedSyncPage, offset, "")
 		if err != nil {
 			return nil, err
+		}
+		if len(page.Articles) > remotePublishedSyncPage || (page.HasMore && len(page.Articles) < remotePublishedSyncPage) {
+			return nil, incomplete
+		}
+		if offset > 0 {
+			if len(page.Articles) == 0 || page.Articles[0].ID != boundary {
+				return nil, incomplete
+			}
+			page.Articles = page.Articles[1:]
 		}
 		for i := range page.Articles {
 			p := &page.Articles[i]
@@ -338,14 +451,16 @@ func (s *Server) listRemotePublished(ctx context.Context, cfg remoteConfig) ([]*
 				return nil, &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
 					Message: "公開サーバーの応答を読み取れませんでした（記事の ID の形式が正しくありません）"}
 			}
-			if !seen[p.ID] {
-				seen[p.ID] = true
-				listed = append(listed, p)
+			if seen[p.ID] {
+				return nil, incomplete
 			}
+			seen[p.ID] = true
+			listed = append(listed, p)
 		}
-		if !page.HasMore || len(page.Articles) == 0 {
+		if !page.HasMore {
 			return listed, nil
 		}
+		boundary = listed[len(listed)-1].ID
 	}
 }
 

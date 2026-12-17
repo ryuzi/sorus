@@ -1,20 +1,26 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/mcp"
+	"sorus/internal/scheduler"
 )
 
 // authUser は試験の利用者 u を、同期の操作に渡す利用者にする。
@@ -180,6 +186,201 @@ func TestRemoteSyncEnginePublishedSyncAndImages(t *testing.T) {
 		if got := e.local.mustGetArticle(id); got.Title == "公開サーバーで直した題" {
 			t.Fatalf("published sync replaced article %s that had to be kept", id)
 		}
+	}
+}
+
+func TestRemoteSyncEngineRemovesWithdrawnMirrors(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
+	s := e.local.server
+	ctx := t.Context()
+	user := authUser(studentA)
+	me := remoteAuthor(t, e)
+	publishedAt := ago(time.Hour)
+	seed := func(slug, author string) string {
+		return seedArticle(t, e.remote.db, article.Article{Title: slug, Slug: slug, ContentMarkdown: "公開記事の本文",
+			Status: article.StatusPublished, PublishedAt: publishedAt, AuthorID: author})
+	}
+	withdrawn := seed("withdrawnmirror", studentB.ID)
+	deleted := seed("deletedmirror", studentB.ID)
+	edited := seed("editedmirror", studentB.ID)
+	pending := seed("pendingmirror", studentB.ID)
+	proposed := seed("proposedmirror", studentB.ID)
+	locked := seed("lockedmirror", studentB.ID)
+	own := seed("ownmirror", me)
+	stillPublished := seed("publishedmirror", studentB.ID)
+	localOnly := seedArticle(t, e.local.db, article.Article{Title: "この PC の記事", Slug: "local-only",
+		Status: article.StatusPublished, PublishedAt: publishedAt})
+	if res, err := s.SyncPublishedFromRemote(ctx, user); err != nil || len(res.Received) != 8 {
+		t.Fatalf("initial sync = %+v, %v", res, err)
+	}
+	// この PC で予約記事として追跡した記録が、公開後の取り下げで消えることも確かめる。
+	if err := scheduler.Track(ctx, e.local.db, publishedAt.Add(-time.Minute), withdrawn); err != nil {
+		t.Fatal(err)
+	}
+	if got := scheduledSetIn(t, e.local); !got[withdrawn].Equal(*publishedAt) {
+		t.Fatalf("the mirror was not tracked: %v", got)
+	}
+	checkSearch := func(want uint64) {
+		t.Helper()
+		got, err := s.search.Search("withdrawnmirror", 1, 10)
+		if err != nil || got.Total != want {
+			t.Fatalf("withdrawn mirror search = %+v, %v; want %d hits", got, err, want)
+		}
+	}
+	checkSearch(1)
+	local := e.local.mustGetArticle(edited)
+	local.ContentMarkdown = "変更案にする未送信の本文"
+	if err := s.articles.Save(local); err != nil {
+		t.Fatal(err)
+	}
+	proposalBody := "この PC にだけある変更案"
+	proposal := &mcp.Proposal{ArticleID: proposed, Kind: mcp.ProposalEdit, ProposedBy: user.ID, CreatedAt: s.now(),
+		Channel: mcp.ProposalChannelMCP, Changes: mcp.ProposalChanges{ContentMarkdown: &proposalBody}}
+	if _, err := mcp.SaveProposalIn(ctx, e.local.db, proposal); err != nil {
+		t.Fatal(err)
+	}
+	destination, _ := s.remoteDestination(s.loadRemoteConfig())
+	s.recordRemoteArticleResult(destination, remoteDirtyArticle{ID: pending, Op: remoteArticlePublish},
+		&remoteError{Status: http.StatusServiceUnavailable, Code: remoteCodeServerError})
+	if _, err := s.locker.Acquire(ctx, locked, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{withdrawn, edited, pending, proposed, locked, own} {
+		a := e.remote.getArticle(id)
+		a.Status = article.StatusDraft
+		if err := e.remote.server.articles.Save(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.remote.server.articles.SoftDelete(deleted); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.SyncPublishedFromRemote(ctx, user); err != nil || res.Listed != 1 {
+		t.Fatalf("sync after withdrawal = %+v, %v", res, err)
+	}
+	for _, id := range []string{withdrawn, deleted} {
+		if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, id); n != 0 {
+			t.Errorf("withdrawn mirror %s still exists", id)
+		}
+	}
+	checkSearch(0)
+	if got := scheduledSetIn(t, e.local); !got[withdrawn].IsZero() {
+		t.Errorf("withdrawn mirror is still tracked: %v", got)
+	}
+	for _, id := range []string{edited, pending, proposed, locked, own, stillPublished, localOnly} {
+		if got := e.local.mustGetArticle(id); got.Status != article.StatusPublished {
+			t.Errorf("protected article %s has status %s", id, got.Status)
+		}
+	}
+	if got := e.local.mustGetArticle(edited); got.ContentMarkdown != local.ContentMarkdown {
+		t.Errorf("unsent body changed to %q", got.ContentMarkdown)
+	}
+	if got, err := mcp.LoadProposal(ctx, e.local.db, proposed); err != nil || got == nil || got.ID != proposal.ID {
+		t.Errorf("pending proposal = %+v, %v; want %s", got, err, proposal.ID)
+	}
+	if err := s.locker.Release(ctx, locked, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	a := e.remote.getArticle(withdrawn)
+	a.Status = article.StatusPublished
+	if err := e.remote.server.articles.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.SyncPublishedFromRemote(ctx, user); err != nil || !slices.Equal(res.Received, []string{withdrawn}) {
+		t.Fatalf("sync after republication = %+v, %v", res, err)
+	}
+	if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, locked); n != 0 {
+		t.Error("withdrawn mirror still exists after its edit lock was released")
+	}
+	checkSearch(1)
+	for _, id := range []string{withdrawn, stillPublished} {
+		if err := e.remote.server.articles.SoftDelete(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res, err := s.SyncPublishedFromRemote(ctx, user); err != nil || !res.fetched || res.Listed != 0 {
+		t.Fatalf("sync after withdrawing all published articles = %+v, %v", res, err)
+	}
+	if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id IN (?, ?)`, withdrawn, stillPublished); n != 0 {
+		t.Error("a clean mirror still exists after syncing the empty catalog")
+	}
+}
+
+func TestRemoteSyncEngineKeepsMirrorsWhenPublishedPaginationStops(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
+	s := e.local.server
+	user := authUser(studentA)
+	seed := func(slug string) string {
+		return seedArticle(t, e.remote.db, article.Article{Title: slug, Slug: slug, ContentMarkdown: "公開記事の本文",
+			Status: article.StatusPublished, PublishedAt: ago(time.Hour), AuthorID: studentB.ID})
+	}
+	withdrawn := seed("withdrawn")
+	if res, err := s.SyncPublishedFromRemote(t.Context(), user); err != nil || !slices.Equal(res.Received, []string{withdrawn}) {
+		t.Fatalf("initial sync = %+v, %v", res, err)
+	}
+	if err := e.remote.server.articles.SoftDelete(withdrawn); err != nil {
+		t.Fatal(err)
+	}
+	var newest string
+	for i := range remotePublishedSyncPage + 1 {
+		newest = seed(fmt.Sprintf("listed-%d", i))
+	}
+	for _, interrupted := range []struct {
+		name    string
+		respond http.HandlerFunc
+	}{
+		{"connection closed", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }},
+		{"empty page with more results", func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(SyncPublishedResponse{Action: SyncActionFetchPublished,
+				Articles: []SyncPendingArticle{}, HasMore: true})
+		}},
+		{"shifted page boundary", func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(SyncPublishedResponse{Action: SyncActionFetchPublished,
+				Articles: []SyncPendingArticle{{SyncArticle: SyncArticle{ID: newest, Kind: article.KindPost}}}})
+		}},
+	} {
+		t.Run(interrupted.name, func(t *testing.T) {
+			var firstPages, laterPages atomic.Int32
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				var req SyncRequest
+				if err != nil || json.Unmarshal(body, &req) != nil || req.Action != SyncActionFetchPublished {
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+					return
+				}
+				if req.Offset > 0 {
+					if laterPages.Add(1) > 1 {
+						http.Error(w, "unexpected extra page", http.StatusBadRequest)
+						return
+					}
+					interrupted.respond(w, r)
+					return
+				}
+				firstPages.Add(1)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				e.remote.server.Handler().ServeHTTP(w, r)
+			}))
+			onCleanup(t, proxy.Close)
+			cfg := s.loadRemoteConfig()
+			cfg.URL = proxy.URL
+			if err := s.saveRemoteConfig(cfg); err != nil {
+				t.Fatal(err)
+			}
+			if res, err := s.SyncPublishedFromRemote(t.Context(), user); err == nil || res.fetched {
+				t.Errorf("interrupted sync fetched=%t listed=%d err=%v; want an error before applying the catalog", res.fetched, res.Listed, err)
+			}
+			if first, later := firstPages.Load(), laterPages.Load(); first != 1 || later != 1 {
+				t.Errorf("requests for first/later pages = %d/%d; want 1/1", first, later)
+			}
+			if n := e.local.countRows(`SELECT COUNT(*) FROM articles`); n != 1 {
+				t.Errorf("local article count after interrupted sync = %d; want 1", n)
+			}
+			if got := e.local.mustGetArticle(withdrawn); got.Status != article.StatusPublished {
+				t.Errorf("mirror changed after interrupted sync: %s", got.Status)
+			}
+		})
 	}
 }
 
