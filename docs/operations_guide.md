@@ -128,6 +128,38 @@ flowchart LR
 
 公開サーバーのメンテナンス表示（訪問者にテーマに依存しない 503 の画面を返す）は、同期 API を有効にした公開サーバー（公開専用モード、または同期 API を有効にしたサーバー版）で、接続した PC の管理者が「設定」→「公開先」から手動で始め、手動で終えます。ON/OFF は公開サーバーの DB（settings の `maintenance_enabled`）に、訪問者に出す画面は `maintenance_page`（標準または独自 HTML）に保存され、再起動しても続きます。独自 HTML の選択は接続した PC のそのサイトの DB（`maintenance_page_local`）に保存し、選んだだけでは公開サーバーも、管理画面のあるサーバー版が自分で出している訪問者向け画面も変わりません。始めるときに選択中の画面を送ります。表示中の画面の更新は「画面を反映」（ON/OFF は変わりません）。テーマの反映や通常のサイト設定同期では変わりません。メンテナンス表示中も `/healthz` と同期 API は今までどおり応答します。サーバー版では、管理画面にログイン中の人には公開サイトが通常どおり表示されます。デスクトップ版では公開サイトへの 503 は働きません（PC から公開サーバーへは送れます）。PC が使えずに終えられないときは、公開サーバーで `sorus token create` でサイト管理者の招待を発行し、別の PC から参加して終えます（[サイト管理ガイド](site_admin_guide.md)）。バックアップは既存の完全バックアップのままです（settings に含まれる）。PC のバックアップにはそのサイトで選んだ HTML（`maintenance_page_local`）が、公開サーバーのバックアップには ON/OFF と保存した画面（`maintenance_page`）が入ります。
 
+### LAN・VPN の共有サーバー版（`sorus --server`）を立てる
+
+同じ事務所・研究室・サークルなどの LAN や VPN にいるメンバーで 1 台の sorus を共有し、各自がブラウザでログインして書く構成です。**GUI やローカルブラウザのない、ターミナルだけの Linux サーバーでもそのまま動きます**（Go の単一バイナリと SQLite のみで動作します）。
+
+1. **インストールする（公開サーバー用スクリプトは使わない）**
+   公開サーバー導入スクリプト（`deploy/install-server.sh`）は管理画面のない公開専用モード（`--public-only`）専用のため使いません。通常のインストールスクリプトに `SORUS_NO_LAUNCH=1` を付けて入れます（`SORUS_NO_LAUNCH=1` を付けると、インストール直後にデスクトップ版として自動起動しません）。
+
+   ```sh
+   curl -fsSL https://github.com/ryuzi/sorus/releases/latest/download/install.sh | SORUS_NO_LAUNCH=1 sh
+   ```
+
+   実行ファイルは `~/.local/bin/sorus` に置かれます。systemd で常駐させる場合などは、リリースの `sorus-server-<版>-linux-amd64.tar.gz`（ARM は `linux-arm64`）を `/usr/local/bin/sorus` に展開して配置することもできます。
+
+2. **データ用のフォルダを用意して起動する**
+   `sorus --server` は、環境変数や `.env` で保存先を変えない限り、起動したフォルダに `database.db`・`uploads/`・`search_index/`・`attachments/` を作ります。専用のフォルダを作ってから起動します。
+
+   ```sh
+   mkdir -p ~/sorus-data
+   cd ~/sorus-data
+   ~/.local/bin/sorus --server
+   ```
+
+   初回起動時にユーザー名 `admin` の初期管理者が作られ、**自動生成されたパスワードがターミナルに表示**されます（事前に環境変数 `ADMIN_PASSWORD` を設定した場合はその値が使われます）。
+
+3. **ブラウザからログインし、メンバーを追加する**
+   サーバーのファイアウォールで待ち受けポート（既定は TCP `8080`）を LAN / VPN に許可し、同じネットワーク上の PC やスマホのブラウザで `http://<サーバーのIPアドレス>:8080/admin/` を開きます。
+   `admin` と手順 2 のパスワードでログインしたら、**「設定」→「ユーザー管理」** でメンバーのアカウント（ライター・編集者・管理者）を追加し、ログイン URL・ユーザー名・初期パスワードを伝えます（[サイト管理者ガイドの「ユーザー管理」](site_admin_guide.md#ユーザー管理)）。
+
+4. **HTTP と HTTPS の扱い**
+   * 何も設定しない場合、サーバーは **HTTP（`:8080`）** で待ち受け、Cookie の `Secure` 属性も無効（`SECURE_COOKIE=false`）のため、VPN 等で通信経路が保護された環境ではそのまま `http://...` でログインして使えます。
+   * **HTTPS にしたい場合**: LAN・VPN 内のアドレスにはインターネットからの Let's Encrypt（HTTP-01）検証が届かないため、前段に Caddy / nginx / Tailscale Serve などのリバースプロキシを置いて TLS を終端し、sorus には `LISTEN_ADDR=127.0.0.1:8080`・`TRUSTED_PROXIES=127.0.0.1`・`ALLOWED_HOSTS=<ドメイン>`・`SECURE_COOKIE=true` を設定します（[F. リバースプロキシの後ろに置く](#f-リバースプロキシの後ろに置く)）。インターネットから 80/443 番に到達できる独自ドメインがある場合は、`AUTOCERT_DOMAIN` と `AUTOCERT_EMAIL` だけで sorus 本体の自動 HTTPS も使えます。
+
 ### デスクトップ版の複数サイトとコマンド（`sorus sites` / `--site`）
 
 デスクトップ版で複数のサイトを使っているときは、`sorus sites` でサイトの一覧と `id` を確かめ、`sorus backup`・`sorus restore`・`sorus export`・`sorus import` に `--site <id>` を付けて対象のサイトを指定します。
