@@ -1646,6 +1646,38 @@ func fetchRemoteQueue(ctx context.Context, cfg remoteConfig) (*SyncPendingRespon
 	return &out, nil
 }
 
+// remoteOwnAuthorID は、招待 token で公開サーバーに書いた記事の執筆者 ID（公開サーバーの syncUserID。招待の jti から決まる）を
+// 返す。招待が読めなければ空。
+func remoteOwnAuthorID(token string, now time.Time) string {
+	info, err := parseRemoteToken(token, now)
+	if err != nil || info.ID == "" {
+		return ""
+	}
+	return syncUserID(&auth.Claims{ID: info.ID})
+}
+
+// fetchOwnRemoteArticles は、この PC の招待で公開サーバーに書いた自分の公開前の記事（下書き・校閲待ち・予約中）を、fetch_pending で
+// 読んで返す（下書き・校閲待ち・予約中の順）。書き手の招待でも使える（公開サーバーは書き手に自分の記事だけを返す）。編集者以上の
+// 招待ではほかの人の記事も返るため、執筆者が自分（remoteOwnAuthorID）の記事に絞る。別の PC や公開サーバーの AI アプリで書いた
+// 自分の記事を、この PC の記事一覧に並べるのに使う。
+func (s *Server) fetchOwnRemoteArticles(ctx context.Context, cfg remoteConfig) ([]SyncPendingArticle, error) {
+	me := remoteOwnAuthorID(cfg.Token, s.now())
+	if me == "" {
+		return nil, errRemoteTokenFormat
+	}
+	queue, err := fetchRemoteQueue(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	own := []SyncPendingArticle{}
+	for _, p := range slices.Concat(queue.Drafts, queue.Articles, queue.Scheduled) {
+		if p.AuthorID == me {
+			own = append(own, p)
+		}
+	}
+	return own, nil
+}
+
 // handleRemotePending は公開サーバーの校閲待ちの記事を一覧で返す。あわせて、公開サーバーで予約中の記事（scheduled）と、
 // 「日時を決めて予約」の選択肢を出すか（schedule、remoteScheduleViewFor）を返す。AI 機能が ON なら、ダッシュボードの
 // 「AI からの変更案」の枠の中身を、この PC の案と、いま読んだ公開サーバーの案を合わせて描き直した HTML（ai_proposals_html）も
@@ -2123,6 +2155,10 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 	var re *remoteError
 	lang := string(language(c))
 	switch {
+	case check && remoteNotReadable(err):
+		// 公開サーバーにこの PC が受け取れる記事が無い（この PC だけの記事、書き手には読めないほかの人の公開前の記事）。
+		// 確かめる更新は無いため、通信の失敗にせず静かに終える。
+		return c.NoContent(http.StatusNoContent)
 	case errors.As(err, &re) && (re.Status == http.StatusNotFound || re.Status == http.StatusConflict):
 		return remoteStatusFailure(c, re)
 	case check && re != nil:
