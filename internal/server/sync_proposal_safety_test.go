@@ -208,9 +208,10 @@ func TestSyncProposalIgnoresCheckout(t *testing.T) {
 func TestSyncForceCheckoutRequiresPublishRole(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
-	writer := env.token("山田", auth.RoleWriter)
+	// 書き手が扱える自分の下書きで確かめる（ほかの人の下書きは force の前に 403。TestSyncWriterCannotTouchOthersUnpublished）。
+	writer, writerID := env.syncMember("山田", auth.RoleWriter)
 	editor := env.token("佐藤", auth.RoleEditor)
-	id := seedArticle(t, env.db, article.Article{Title: "下書き", Slug: "forced", ContentMarkdown: "本文", Status: article.StatusDraft, AuthorID: studentA.ID})
+	id := seedArticle(t, env.db, article.Article{Title: "下書き", Slug: "forced", ContentMarkdown: "本文", Status: article.StatusDraft, AuthorID: writerID})
 	if err := env.server.articles.SetCheckout(t.Context(), id, "鈴木", "pc-other", time.Now()); err != nil {
 		t.Fatal(err)
 	}

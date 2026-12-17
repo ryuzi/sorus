@@ -77,7 +77,7 @@ var (
 // syncPermissions はアクションごとに、実行できるロールかを判定する。
 var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionSubmitDraft:    auth.CanSubmitDraft,
-	SyncActionFetchPending:   auth.CanFetchPending,
+	SyncActionSaveDraft:      auth.CanSubmitDraft,
 	SyncActionPublishArticle: auth.CanPublish,
 	SyncActionSyncSettings:   auth.CanSyncSettings,
 	SyncActionIssueInvite:    auth.CanManageInvites,
@@ -103,16 +103,18 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionMCPRevokeToken:    canUseSyncMCP,
 	SyncActionMCPRevokeOAuthApp: canUseSyncMCP,
 	SyncActionMCPIssueLoginCode: canUseSyncMCP,
-	// 編集中の印と変更案の取り込みは、校閲待ちの記事を本文ごと受け取れる立場（editor, admin）に限る。
-	SyncActionCheckout:        auth.CanFetchPending,
-	SyncActionReleaseCheckout: auth.CanFetchPending,
+	// 変更案の中身の読み出しと取り込みは、ほかの人の公開前の記事も本文ごと受け取れる立場（editor, admin）に限る。
 	SyncActionResolveProposal: auth.CanFetchPending,
 	SyncActionFetchProposal:   auth.CanFetchPending,
-	// 記事1件の取り込み・公開済み一覧・変更案の提出は、提出できる立場（writer, editor, admin）ならできる。
-	// （予約中の記事の pull_article は編集者以上だけ。公開済み・予約中記事への writer の変更案は Proposal として保存する。）
-	SyncActionPullArticle:    auth.CanSubmitDraft,
-	SyncActionFetchPublished: auth.CanSubmitDraft,
-	SyncActionSubmitProposal: auth.CanSubmitDraft,
+	// 公開前の記事の一覧・記事1件の取り込み・編集中の印・公開済み一覧・変更案の提出は、提出できる立場（writer, editor, admin）なら
+	// できる。書き手が扱えるのは自分の記事と読者に見えている公開済みの記事だけ（checkSyncArticleAccess。fetch_pending は自分の
+	// 記事だけを返す）。公開済み・予約中記事への writer の変更は Proposal として保存する。
+	SyncActionFetchPending:    auth.CanSubmitDraft,
+	SyncActionCheckout:        auth.CanSubmitDraft,
+	SyncActionReleaseCheckout: auth.CanSubmitDraft,
+	SyncActionPullArticle:     auth.CanSubmitDraft,
+	SyncActionFetchPublished:  auth.CanSubmitDraft,
+	SyncActionSubmitProposal:  auth.CanSubmitDraft,
 	// 公開サーバーが数えた読者の数字の読み出し（handlers_sync_analytics.go）は、公開を決める立場（editor, admin）に限る。
 	// PC の sorus も同じ判定で、数字を読めない招待かを送る前に確かめる（analytics_remote.go）。
 	SyncActionAnalyticsReport: auth.CanPublish,
@@ -223,8 +225,10 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 		switch req.Action {
 		case SyncActionSubmitDraft:
 			return s.syncSubmitDraft(c, claims, req)
+		case SyncActionSaveDraft:
+			return s.syncSaveDraft(c, claims, req)
 		case SyncActionFetchPending:
-			return s.syncFetchPending(c)
+			return s.syncFetchPending(c, claims)
 		case SyncActionPublishArticle:
 			return s.syncPublishArticle(c, claims, req)
 		case SyncActionScheduleArticle:
@@ -440,6 +444,32 @@ func syncArticleNotFound() *echo.HTTPError {
 	return echo.NewHTTPError(http.StatusNotFound, map[string]any{"message": "記事が見つかりません", "code": SyncArticleNotFoundCode})
 }
 
+// checkSyncArticleAccess は、トークンの立場で記事 a を扱える（本文を読む・編集中の印を付ける・提出で更新する・変更案を出す）かを
+// 確かめる。ほかの人の公開前の記事も扱えるのは校閲する立場（editor, admin。auth.CanFetchPending）だけで、書き手（writer）が
+// 扱えるのは自分の記事（author_id がトークンの同期ユーザー。syncUser と同じ ID）と、読者に見えている公開済みの記事（予約中を除く）
+// だけ。ほかの人の下書き・校閲待ち・予約中の記事は、本文・編集中の印・編集ロック・食い違いの応答のどれにも触れさせず 403 で断る。
+func checkSyncArticleAccess(claims *auth.Claims, a *article.Article, now time.Time) error {
+	if auth.CanFetchPending(claims.Role) || a.AuthorID == syncUserID(claims) || article.IsVisible(a, now) {
+		return nil
+	}
+	return echo.NewHTTPError(http.StatusForbidden, "ほかの人の公開前の記事は扱えません")
+}
+
+// syncAccessibleArticle は記事 id を読み、トークンの立場で扱えるか（checkSyncArticleAccess）を確かめて返す。
+// 記事が無ければ 404、書き手がほかの人の公開前の記事を指せば 403 を返す。
+func (s *Server) syncAccessibleArticle(c echo.Context, claims *auth.Claims, id string) (*article.Article, error) {
+	a, err := s.articles.GetByID(id)
+	if errors.Is(err, article.ErrNotFound) {
+		return nil, syncArticleNotFound()
+	} else if err != nil {
+		return nil, err
+	}
+	if err := checkSyncArticleAccess(claims, a, s.now()); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
 // syncUnauthorized は 401 を返す。challenge が空でなければ WWW-Authenticate に error 属性として載せる。
 // 応答には理由の種類（resultCode）も付け、PC が自らの表示言語で文を作れるようにする。
 func syncUnauthorized(c echo.Context, challenge, resultCode, msg string) error {
@@ -479,15 +509,24 @@ func decodeSyncRequest(c echo.Context) (*SyncRequest, error) {
 }
 
 // syncSubmitDraft は記事と添付画像を受け取り、記事を校閲待ちとして保存する。公開ページには反映しない。
+// 送られた記事の状態（SyncArticle.Status。PC の記事の状態）は見ず、いつも校閲待ちにする（下書きのまま預けるのは save_draft）。
 //
 // 記事 ID を指定すると同じ ID で保存し、既存の記事なら更新する。更新できるのは下書き・校閲待ちの記事だけで
-// （公開中・予約中の記事を校閲待ちに戻すと公開の取り下げになるため）、執筆チーム内で共有するため誰が提出した記事でもよい。
+// （公開中・予約中の記事を校閲待ちに戻すと公開の取り下げになるため）、編集者以上は誰の記事でも、書き手は自分の記事だけを
+// 更新できる（ほかの人の公開前の記事は 403。checkSyncArticleAccess）。書き手が公開中・予約中の記事に送ったものは変更案になる。
 // 既存の記事は編集ロックを獲得してから更新する。新しい記事は作成だけを行い、存在の確認から作成までの間に
 // 同じ ID の記事が作成されていれば、その記事を上書きせずに 409 を返す。
 // 画像は記事より先に検査し、記事を保存できなかったときは、この要求で新しく保存した画像を削除する
 // （同時に作成された記事との競合で保存できなかった場合は、その記事が同じ画像を参照しうるため残す）。
 func (s *Server) syncSubmitDraft(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	return s.syncSaveRemoteArticle(c, claims, req, false, SyncActionSubmitDraft)
+}
+
+// syncSaveDraft は記事と添付画像を受け取り、記事を下書きとして保存する（PC の下書き保存の自動同期）。校閲は頼まず、公開ページにも
+// 反映しない。検査・権限・編集ロック・版の確かめ・変更案への切り替えは submit_draft と同じで、違うのは保存する状態だけ。
+// 校閲待ちの記事に送れば下書きに戻る（PC で下書きとして保存し直した）。
+func (s *Server) syncSaveDraft(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
+	return s.syncSaveRemoteArticle(c, claims, req, false, SyncActionSaveDraft)
 }
 
 type parsedSyncPayload struct {
@@ -560,6 +599,10 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 	var read *article.Article
 	expectedFP := req.BaseFingerprint
 	if existing != nil {
+		// 書き手がほかの人の公開前の記事を指したら、編集ロック・変更案・食い違いの応答（今の本文を返す）より前に断る。
+		if err := checkSyncArticleAccess(claims, existing, s.now()); err != nil {
+			return err
+		}
 		if !publish && existing.Status == article.StatusPublished && !auth.CanPublish(claims.Role) {
 			return s.syncStageProposal(c, claims, req, responseAction)
 		}
@@ -573,6 +616,9 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		defer release()
 		// ロックの獲得までに状態が変わっていないか、保存する locked_by・locked_at とともに読み直して確かめる。
 		if a, err = s.articles.GetByID(id); err != nil {
+			return err
+		}
+		if err := checkSyncArticleAccess(claims, a, s.now()); err != nil {
 			return err
 		}
 		if err := checkSyncEditable(a, publish); err != nil {
@@ -694,6 +740,9 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 				t := in.PublishedAt.UTC()
 				a.PublishedAt = &t
 			}
+		} else if responseAction == SyncActionSaveDraft {
+			// 下書きの同期（PC の下書き保存）は、校閲を頼まずに下書きのまま預ける。
+			a.Status = article.StatusDraft
 		} else {
 			a.Status = article.StatusReview
 		}
@@ -727,8 +776,11 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 	}
 	after := func(ctx context.Context, conn *sqlx.Conn, stored *article.Article) error {
 		comment := "同期で提出"
-		if publish {
+		switch {
+		case publish:
 			comment = "同期で直接公開"
+		case responseAction == SyncActionSaveDraft:
+			comment = "同期で下書きを保存"
 		}
 		if _, _, err := revision.SnapshotIn(ctx, conn, stored.UpdatedAt, stored, userID, comment); err != nil {
 			return err
@@ -1004,36 +1056,39 @@ const syncPendingSelect = `SELECT a.id, a.title, a.slug, a.content_markdown,
 // 下書きの記事は更新日時の古い順に Drafts で返す。どの記事にも、有効な編集中の印（チェックアウト）と AI アプリからの
 // 確認待ちの変更案の概要を添える（案の中身は fetch_proposal で1件ずつ）。変更案がある公開中の記事（予約中を除く）は
 // 更新日時の古い順に Proposals で返す（記事の本文も空にする）。
-func (s *Server) syncFetchPending(c echo.Context) error {
+//
+// 校閲する立場（editor, admin）にはすべての記事を返す。書き手（writer）には、4つの一覧のどれにも自分の記事（author_id が
+// トークンの同期ユーザー）だけを入れ、ほかの人の公開前の記事とほかの人の記事に届いた変更案は返さない（別の PC や公開サーバーの
+// AI アプリで書いた自分の下書き・提出した記事を、どの PC でも続きから書けるようにする）。
+func (s *Server) syncFetchPending(c echo.Context, claims *auth.Claims) error {
 	ctx := c.Request().Context()
+	now := s.now()
+	// selectPending は where・order の記事を上限より1件多く読む。書き手なら自分の記事に絞る。
+	selectPending := func(dst *[]SyncPendingArticle, where, order string, args ...any) error {
+		if !auth.CanFetchPending(claims.Role) {
+			where += ` AND a.author_id = ?`
+			args = append(args, syncUserID(claims))
+		}
+		return s.db.SelectContext(ctx, dst, syncPendingSelect+`WHERE `+where+`
+		ORDER BY `+order+`
+		LIMIT ?`, append(args, maxPendingArticles+1)...)
+	}
 	articles := []SyncPendingArticle{}
-	err := s.db.SelectContext(ctx, &articles, syncPendingSelect+`WHERE a.status = ?
-		ORDER BY julianday(a.updated_at), a.id
-		LIMIT ?`, article.StatusReview, maxPendingArticles+1)
-	if err != nil {
+	if err := selectPending(&articles, `a.status = ?`, `julianday(a.updated_at), a.id`, article.StatusReview); err != nil {
 		return fmt.Errorf("server: sync fetch pending: %w", err)
 	}
 	scheduled := []SyncPendingArticle{}
-	err = s.db.SelectContext(ctx, &scheduled, syncPendingSelect+`WHERE `+article.ScheduledCondition+`
-		ORDER BY julianday(a.published_at), a.id
-		LIMIT ?`, article.StatusPublished, s.now().UTC(), maxPendingArticles+1)
-	if err != nil {
+	if err := selectPending(&scheduled, article.ScheduledCondition, `julianday(a.published_at), a.id`, article.StatusPublished, now.UTC()); err != nil {
 		return fmt.Errorf("server: sync fetch pending: scheduled: %w", err)
 	}
 	drafts := []SyncPendingArticle{}
-	err = s.db.SelectContext(ctx, &drafts, syncPendingSelect+`WHERE a.status = ?
-		ORDER BY julianday(a.updated_at), a.id
-		LIMIT ?`, article.StatusDraft, maxPendingArticles+1)
-	if err != nil {
+	if err := selectPending(&drafts, `a.status = ?`, `julianday(a.updated_at), a.id`, article.StatusDraft); err != nil {
 		return fmt.Errorf("server: sync fetch pending: drafts: %w", err)
 	}
 	proposals := []SyncPendingArticle{}
-	liveCond, liveArgs := article.StatusCondition(article.StatusPublished, s.now().UTC())
-	err = s.db.SelectContext(ctx, &proposals, syncPendingSelect+`WHERE `+liveCond+`
-		AND EXISTS (SELECT 1 FROM settings st WHERE st.key = ? || a.id)
-		ORDER BY julianday(a.updated_at), a.id
-		LIMIT ?`, append(liveArgs, mcp.ProposalKeyPrefix, maxPendingArticles+1)...)
-	if err != nil {
+	liveCond, liveArgs := article.StatusCondition(article.StatusPublished, now.UTC())
+	if err := selectPending(&proposals, liveCond+` AND EXISTS (SELECT 1 FROM settings st WHERE st.key = ? || a.id)`,
+		`julianday(a.updated_at), a.id`, append(liveArgs, mcp.ProposalKeyPrefix)...); err != nil {
 		return fmt.Errorf("server: sync fetch pending: proposals: %w", err)
 	}
 	hasMore := false
@@ -1043,7 +1098,6 @@ func (s *Server) syncFetchPending(c echo.Context) error {
 			hasMore = true
 		}
 	}
-	now := s.now()
 	for _, list := range [][]SyncPendingArticle{articles, scheduled, drafts, proposals} {
 		for i := range list {
 			if err := s.decorateSyncPending(c, &list[i], now); err != nil {
@@ -1118,7 +1172,8 @@ func (s *Server) syncFetchPublished(c echo.Context, req *SyncRequest) error {
 // 案にできるのは、差分の画面に出るタイトル・抜粋・本文・アイキャッチ画像だけ（スラッグ・カテゴリ・種類・言語・翻訳グループ・
 // 原文の記事は、送られても案に入れない）。保存は AI アプリ（MCP）と共通の規則（mcp.SaveProposalIn）で、同じ人が同期で出した
 // 前の案だけを置き換え、ほかのユーザーの案や、同じ人でも AI アプリから出した案があれば、黙って置き換えずに 409 を返す。
-// 案の提出は編集中の印（チェックアウト）を確かめず、外しもしない。
+// 案の提出は編集中の印（チェックアウト）を確かめず、外しもしない。書き手がほかの人の公開前の記事（校閲待ち・予約中）に出せば、
+// 編集ロックを取る前に 403 で断る（checkSyncArticleAccess）。
 func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *SyncRequest, responseAction string) error {
 	p, err := s.parseSyncArticlePayload(req)
 	if err != nil {
@@ -1130,6 +1185,10 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 	}
 
 	ctx := c.Request().Context()
+	// 書き手がほかの人の公開前の記事を指したら、編集ロックを取る前に断る（ロックの後にも読み直して確かめる）。
+	if _, err := s.syncAccessibleArticle(c, claims, id); err != nil {
+		return err
+	}
 	userID, err := s.syncUser(ctx, claims)
 	if err != nil {
 		return err
@@ -1145,6 +1204,9 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 	if errors.Is(err, article.ErrNotFound) || (err == nil && a.Status == article.StatusDeleted) {
 		return syncArticleNotFound()
 	} else if err != nil {
+		return err
+	}
+	if err := checkSyncArticleAccess(claims, a, s.now()); err != nil {
 		return err
 	}
 	if a.Status != article.StatusPublished && a.Status != article.StatusReview {
@@ -1252,9 +1314,9 @@ func syncProposalPending() error {
 }
 
 // syncPullArticle は記事 article_id 1件を、本文と、公開サーバーにある参照画像のファイル名とともに返す（PC の食い違いの画面の
-// 「サーバー版を取り込む」）。下書き・校閲待ちはどの招待でも、公開中・予約中は公開できる招待（編集者以上）だけが読める。
-// 書き手の招待でも使うため、確認待ちの変更案は添えない（案は編集者以上が fetch_proposal で読む）。記事が無ければ（削除済みを
-// 含む）404、読めない状態なら 409 を返す。
+// 「サーバー版を取り込む」）。編集者以上はどの記事も、書き手は自分の記事と公開中（予約中を除く）の記事だけを読め、ほかの人の
+// 公開前の記事は 403 で断る（checkSyncArticleAccess）。書き手の招待でも使うため、確認待ちの変更案は添えない（案は編集者以上が
+// fetch_proposal で読む）。記事が無ければ（削除済みを含む）404 を返す。
 func (s *Server) syncPullArticle(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	id, err := syncArticleIDFrom(req)
 	if err != nil {
@@ -1269,9 +1331,8 @@ func (s *Server) syncPullArticle(c echo.Context, claims *auth.Claims, req *SyncR
 		return fmt.Errorf("server: sync pull article: %w", err)
 	}
 	now := s.now()
-	publishedVisible := p.Status == article.StatusPublished && !article.IsScheduled(&article.Article{Status: p.Status, PublishedAt: p.PublishedAt}, now)
-	if p.Status != article.StatusDraft && p.Status != article.StatusReview && !publishedVisible && !auth.CanPublish(claims.Role) {
-		return echo.NewHTTPError(http.StatusConflict, "下書き・校閲待ち・公開済みの記事だけを取り込めます")
+	if err := checkSyncArticleAccess(claims, &article.Article{Status: p.Status, PublishedAt: p.PublishedAt, AuthorID: p.AuthorID}, now); err != nil {
+		return err
 	}
 	if !(&article.Article{CheckedOutBy: p.CheckedOutBy, CheckedOutAt: p.CheckedOutAt}).IsCheckedOut(now) {
 		p.CheckedOutBy, p.CheckedOutClient, p.CheckedOutAt = "", "", nil
@@ -2165,7 +2226,8 @@ func (s *Server) syncProposalSummary(c echo.Context, cur *article.Article) (*Syn
 }
 
 // syncCheckout は記事 article_id に、要求を出した人が PC の sorus で編集中の印を付ける（付け直すと開始日時を今にする）。
-// 記事が無ければ 404、ほかの人の有効な印があれば force を付けない限り 409、ほかの人が編集ロックを持っていれば 409 を返す。
+// 記事が無ければ 404、書き手がほかの人の公開前の記事に付けようとすれば編集ロックを取る前に 403（checkSyncArticleAccess）、
+// ほかの人の有効な印があれば force を付けない限り 409、ほかの人が編集ロックを持っていれば 409 を返す。
 // 印を付けても記事の更新日時は変えない（PC は応答の updated_at を、次の提出の base_updated_at に使う）。
 func (s *Server) syncCheckout(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	id, err := syncArticleIDFrom(req)
@@ -2177,6 +2239,9 @@ func (s *Server) syncCheckout(c echo.Context, claims *auth.Claims, req *SyncRequ
 		return echo.NewHTTPError(http.StatusBadRequest, "このトークンには名前（sub）が無いため、編集中の印を付けられません")
 	}
 	ctx := c.Request().Context()
+	if _, err := s.syncAccessibleArticle(c, claims, id); err != nil {
+		return err
+	}
 	userID, err := s.syncUser(ctx, claims)
 	if err != nil {
 		return err
@@ -2186,10 +2251,9 @@ func (s *Server) syncCheckout(c echo.Context, claims *auth.Claims, req *SyncRequ
 		return err
 	}
 	defer release()
-	a, err := s.articles.GetByID(id)
-	if errors.Is(err, article.ErrNotFound) {
-		return syncArticleNotFound()
-	} else if err != nil {
+	// ロックの獲得までに状態が変わっていないか読み直して確かめる。
+	a, err := s.syncAccessibleArticle(c, claims, id)
+	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(req.ClientID) == "" {
@@ -2210,17 +2274,16 @@ func (s *Server) syncCheckout(c echo.Context, claims *auth.Claims, req *SyncRequ
 }
 
 // syncReleaseCheckout は記事 article_id の編集中の印を外す。印が無い・期限が切れていても成功とする。
-// 記事が無ければ 404、ほかの人の有効な印は force を付けない限り外さずに 409 を返す。
+// 記事が無ければ 404、書き手がほかの人の公開前の記事の印を外そうとすれば 403（checkSyncArticleAccess）、ほかの人の有効な印は
+// force を付けない限り外さずに 409 を返す。
 func (s *Server) syncReleaseCheckout(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	id, err := syncArticleIDFrom(req)
 	if err != nil {
 		return err
 	}
 	ctx := c.Request().Context()
-	a, err := s.articles.GetByID(id)
-	if errors.Is(err, article.ErrNotFound) {
-		return syncArticleNotFound()
-	} else if err != nil {
+	a, err := s.syncAccessibleArticle(c, claims, id)
+	if err != nil {
 		return err
 	}
 	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, s.now()); err != nil {

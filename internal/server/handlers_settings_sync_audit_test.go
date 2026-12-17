@@ -93,16 +93,17 @@ func TestAudit_H2_SyncTokenIdentityAndInviteValidation(t *testing.T) {
 			t.Errorf("userB ID %q must have prefix %q", userB, syncUserIDPrefix+"tok-"+claimsB.ID)
 		}
 
-		// 執筆チーム内では非公開の記事を共有するため、A が提出した記事を B も更新できる。ただし執筆者は A のまま
-		// （B の更新で A の同期ユーザーになりすましたり、執筆者が B に置き換わったりしない）。
+		// 名前（sub）が同じでも、B は A の同期ユーザーとして扱われない。書き手が扱えるのは自分の公開前の記事だけのため、
+		// A が提出した記事を B は更新できず（403）、執筆者は A のまま、内容も A のまま（B が A になりすましたり、執筆者が
+		// B に置き換わったりしない）。
 		recA := env.call(tokA, submitRequest(SyncArticle{Title: "Reporter A Article", ContentMarkdown: "Body A"}))
 		expectSyncStatus(t, recA, http.StatusOK)
 		resA := decodeSync[SyncSubmitResponse](t, recA)
 
 		recB := env.call(tokB, env.latest(submitRequest(SyncArticle{ID: resA.Article.ID, Title: "Reporter B Update", ContentMarkdown: "Body B"})))
-		expectSyncStatus(t, recB, http.StatusOK)
-		if a := env.mustGetArticle(resA.Article.ID); a.AuthorID != userA || a.Title != "Reporter B Update" {
-			t.Errorf("article after B's update: author %q, title %q; want author %q (A) and B's title", a.AuthorID, a.Title, userA)
+		expectSyncStatus(t, recB, http.StatusForbidden)
+		if a := env.mustGetArticle(resA.Article.ID); a.AuthorID != userA || a.LastEditedBy != userA || a.Title != "Reporter A Article" || a.ContentMarkdown != "Body A" {
+			t.Errorf("article after B's update: author %q, last edited by %q, title %q; want A (%q) and A's content unchanged", a.AuthorID, a.LastEditedBy, a.Title, userA)
 		}
 	})
 }
