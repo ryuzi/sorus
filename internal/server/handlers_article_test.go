@@ -28,6 +28,130 @@ type captureRenderer struct {
 	last  any
 }
 
+func TestArticleListCombinesOwnArticlesAndSeparatesSitePublications(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
+	proxy := newSyncProxy(t, e.remote)
+	proxy.configureVia(e, "yamada", auth.RoleWriter)
+	w := e.local.loggedIn(studentA)
+	s := e.local.server
+	local := w.createArticle("この PC の下書き", "手元の本文")
+	me := remoteAuthor(t, e)
+	remoteDraft := seedArticle(t, e.remote.db, article.Article{Title: "別の PC の下書き", Slug: "remote-draft", Status: article.StatusDraft, AuthorID: me})
+	remoteReview := seedArticle(t, e.remote.db, article.Article{Title: "自分の校閲待ち", Slug: "remote-review", Status: article.StatusReview, AuthorID: me})
+	myPublished := seedArticle(t, e.remote.db, article.Article{Title: "自分の公開記事", Slug: "my-public", Status: article.StatusPublished, PublishedAt: ago(time.Hour), AuthorID: me})
+	otherPublished := seedArticle(t, e.remote.db, article.Article{Title: "ほかの人の公開記事", Slug: "other-public", Status: article.StatusPublished, PublishedAt: ago(time.Hour), AuthorID: studentB.ID})
+	otherDraft := seedArticle(t, e.remote.db, article.Article{Title: "ほかの人の下書き", Slug: "other-draft", Status: article.StatusDraft, AuthorID: studentB.ID})
+	if err := e.remote.server.articles.SetCheckout(t.Context(), remoteDraft, "山田", "another-pc", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	res := w.get("/admin/articles")
+	expectStatus(t, res, http.StatusOK)
+	if got := proxy.count(SyncActionFetchPublished, ""); got != 1 {
+		t.Fatalf("article list requested the published catalog %d times, want 1", got)
+	}
+	expectContains(t, res.Body, "自分の記事", "公開済みの全記事", "別PCで編集中", `data-article-id="`+local+`"`, `/admin/articles/`+remoteDraft+`/edit`, remoteReview, myPublished)
+	expectNotContains(t, res.Body, otherDraft)
+	a := e.local.mustGetArticle(otherPublished)
+	var authorOnServer string
+	if err := e.local.db.Get(&authorOnServer, `SELECT remote_author_id FROM articles WHERE id = ?`, otherPublished); err != nil {
+		t.Fatal(err)
+	}
+	if a.AuthorID != studentA.ID || authorOnServer != studentB.ID {
+		t.Fatalf("local mirror authors = %q (local), %q (remote)", a.AuthorID, authorOnServer)
+	}
+	res = w.get("/admin/articles?status=review")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `/admin/articles/`+remoteReview+`/edit`)
+	if a, err := s.localArticle(remoteReview); err != nil || a != nil {
+		t.Fatalf("listing imported a review: %v, %v", a, err)
+	}
+	res = w.get("/admin/articles?status=published")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, myPublished, "同期済み")
+	expectNotContains(t, res.Body, otherPublished)
+	res = w.get("/admin/articles?scope=published")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, myPublished, otherPublished, "ほかの人の公開記事")
+	expectNotContains(t, res.Body, remoteDraft)
+	w.get("/admin/set-lang?lang=en&return=/admin/articles")
+	res = w.get("/admin/articles?scope=published")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, "My articles", "All published articles", "Synced")
+	e.remote.srv.Close()
+	res = w.get("/admin/articles?status=published")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, myPublished)
+	expectNotContains(t, res.Body, otherPublished)
+}
+
+func TestArticleEditReceivesLatestDraftAndProtectsConflicts(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
+	w := e.local.loggedIn(studentA)
+	id := seedArticle(t, e.remote.db, article.Article{Title: "別の PC の原稿", Slug: "remote-open", ContentMarkdown: "書きかけの本文", Status: article.StatusDraft, AuthorID: remoteAuthor(t, e)})
+	path := "/admin/articles/" + id + "/edit"
+	res := w.get(path)
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `id="article-form"`, `data-read-only="false"`, "書きかけの本文")
+	if got := e.remote.getArticle(id).CheckedOutClient; got != e.local.server.remoteClientID(t.Context()) {
+		t.Fatalf("remote checkout belongs to %q", got)
+	}
+	bumpRemote(t, e, id, "最新の原稿", "サーバーで書き足した本文")
+	res = w.get(path)
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, "サーバーで書き足した本文", `data-read-only="false"`)
+	a := e.local.mustGetArticle(id)
+	a.ContentMarkdown = "この PC で書き足した本文"
+	if err := e.local.server.articles.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	bumpRemote(t, e, id, "新しい題名", "別PCで書き足した本文")
+	res = w.get(path)
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `id="remote-open-conflict"`, `data-read-only="true"`, "この PC で書き足した本文", "別PCで書き足した本文")
+	if got := e.local.mustGetArticle(id).ContentMarkdown; got != a.ContentMarkdown {
+		t.Fatalf("conflicting local content was replaced: %q", got)
+	}
+}
+
+func TestArticleSaveSyncsDraftAndRetriesAfterOfflineSave(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
+	w := e.local.loggedIn(studentA)
+	s := e.local.server
+	id := w.createArticle("同期テスト初稿", "初稿の本文")
+	path := "/admin/articles/" + id
+	seedArticle(t, e.remote.db, article.Article{Title: "同じスラッグ", Slug: "taken-on-server", Status: article.StatusDraft})
+	dest := expectRedirect(t, w.postForm(path, articleFormFor("同期した下書き", "taken-on-server", "draft")), path+"/edit")
+	remote, local := e.remote.getArticle(id), e.local.mustGetArticle(id)
+	if local.Slug != remote.Slug || local.Slug == "taken-on-server" || remote.Title != "同期した下書き" {
+		t.Fatalf("saved draft local %q, remote %q (%s)", local.Slug, remote.Slug, remote.Title)
+	}
+	res := w.get(dest)
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `value="`+remote.Slug+`"`, "同期済み")
+	fail, _ := remoteArticleFailureProxy(t, e, SyncActionSaveDraft, http.StatusServiceUnavailable, "")
+	fail.Store(true)
+	dest = expectRedirect(t, w.postForm(path, articleFormFor("オフラインで保存", local.Slug, "draft")), path+"/edit")
+	res = w.get(dest)
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `id="draft-sync-notice"`, "この PC に保存しました", "接続後に自動で同期")
+	if got := e.local.mustGetArticle(id).Title; got != "オフラインで保存" {
+		t.Fatalf("local title = %q", got)
+	}
+	if item := s.remoteDirtyArticles()[id]; item.Op != remoteArticleSaveDraft || !item.Retryable() {
+		t.Fatalf("retry record = %+v", item)
+	}
+	fail.Store(false)
+	res = w.get("/admin/articles")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, "同期済み")
+	if got := e.remote.getArticle(id).Title; got != "オフラインで保存" {
+		t.Fatalf("retried remote title = %q", got)
+	}
+}
+
 func TestArticleSavePreservesContentWithoutRevision(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)

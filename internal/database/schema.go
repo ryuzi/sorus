@@ -33,6 +33,7 @@ var migrations = []string{
 	schemaV18,
 	schemaV19,
 	schemaV20,
+	schemaV21,
 }
 
 // migrationHooks は SQL だけでは書けないデータの移行。キーのバージョンの SQL を適用した直後に、

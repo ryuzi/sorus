@@ -187,6 +187,9 @@ func (s *Server) WaitForMediaSync(ctx context.Context) error {
 
 // RemotePublishedSyncResult は SyncPublishedFromRemote の結果。
 type RemotePublishedSyncResult struct {
+	// articles is the fetched catalog, also used to render the management list.
+	articles []*SyncPendingArticle
+	fetched  bool
 	// Listed は公開サーバーで公開中の記事・固定ページの数。
 	Listed int
 	// Received はこの PC に作った・公開サーバーの版で置き換えた記事の ID。
@@ -238,6 +241,10 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 		return res, err
 	}
 	res.Listed = len(listed)
+	res.articles, res.fetched = listed, true
+	if err := s.recordRemoteAuthors(ctx, listed); err != nil {
+		return res, err
+	}
 	if err := s.ensureRemoteCategories(ctx, listed); err != nil {
 		return res, err
 	}
@@ -292,6 +299,27 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 		work = later
 	}
 	return res, nil
+}
+
+// recordRemoteAuthors updates ownership independently of content so a kept or
+// already synchronized local copy also gains the server's author ID.
+func (s *Server) recordRemoteAuthors(ctx context.Context, articles []*SyncPendingArticle) error {
+	authors := make(map[string]string, len(articles))
+	for _, p := range articles {
+		if p.AuthorID != "" {
+			authors[p.ID] = p.AuthorID
+		}
+	}
+	if len(authors) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(authors)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE articles AS a SET remote_author_id = j.value
+		FROM json_each(?) j WHERE a.id = j.key AND a.remote_author_id != j.value`, string(raw))
+	return err
 }
 
 // listRemotePublished は公開サーバーの公開済み記事・固定ページを、一覧の終わりまで remotePublishedSyncPage 件ずつ読む。

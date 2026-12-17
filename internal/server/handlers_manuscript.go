@@ -57,8 +57,8 @@ const (
 )
 
 // registerManuscriptRoutes は「届いた原稿」（公開サーバーの校閲待ちの原稿を確かめて、この PC に受け取る画面）を、
-// ログイン済み・CSRF 保護済みの /admin グループに登録する。受け取りは編集者が行う。中身の確認と取り込みは
-// 公開サーバーの画面と同じ /admin/remote/pending/:id/preview・/import を使う（handlers_remote.go）。
+// ログイン済み・CSRF 保護済みの /admin グループに登録する。通常は編集画面を開くと受け取る。
+// 差分の確認や編集中の記事の引き継ぎには /admin/remote/pending/:id/preview・/import も使う。
 // AI アプリの変更案は /proposals/:id で差分を見せる（JavaScript を使わなくても反映・破棄できる。remote_proposals.go）。
 func (s *Server) registerManuscriptRoutes(authed *echo.Group) {
 	g := authed.Group("/manuscripts")
@@ -135,6 +135,7 @@ type inboxItem struct {
 	ID         string
 	Title      string
 	AuthorName string
+	EditURL    string
 	// ArrivedAt は公開サーバーに提出（更新）された日時。
 	ArrivedAt time.Time
 	// LocalStatus はローカルに同じ記事があればその状態。
@@ -374,6 +375,9 @@ func (s *Server) inboxItemBuilder(ctx context.Context, cfg remoteConfig, list []
 		it := inboxItem{ID: p.ID, Title: p.Title, AuthorName: p.AuthorName, ArrivedAt: p.UpdatedAt, LocalStatus: local[p.ID],
 			IsDraft: remotePendingIsDraft(&p), CheckedOutBy: p.CheckedOutBy, Proposal: inboxProposalSummary(p),
 			ServerUpdatedAt: p.UpdatedAt, ServerFingerprint: p.fingerprint()}
+		if syncArticleIDPattern.MatchString(p.ID) {
+			it.EditURL = "/admin/articles/" + p.ID + "/edit"
+		}
 		if it.CheckedOutBy != "" {
 			it.CheckedOutHere = checkedOutHere(p, me, mine)
 			it.CheckedOutElsewhere = !it.CheckedOutHere
