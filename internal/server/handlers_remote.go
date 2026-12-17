@@ -2221,7 +2221,8 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 // pullPublishedRemote は、公開サーバーで公開中・予約中の記事 p で、この PC の同じ記事を置き換える（食い違いの画面の
 // 「サーバー版を取り込む」）。公開中・予約中の記事をこの PC で書き換えるのは公開の操作のため、招待の役割（公開サーバーが
 // 確かめる）に加えて、この PC の利用者にも編集者以上を求め、書き手なら 403 を返す。この PC に記事が無ければ 404、ほかの人が
-// この PC で編集中・取り込む間に保存されたら 409 を返す。
+// この PC で編集中・取り込む間に保存されたら 409 を返す。取り込んだら、その記事の添付資料の取り込みをバックグラウンドで始める
+// （SyncAttachmentsFromRemote。続けて開く編集画面が終わりを待つ）。
 func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article) error {
 	lang := string(language(c))
 	if local != nil && local.Status == article.StatusDeleted {
@@ -2249,6 +2250,7 @@ func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPe
 			return err
 		}
 	}
+	s.startRemoteAttachments(cfg, p.ID, currentUser(c).ID, false)
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":     "remote_pulled",
 		"message":  i18n.Translate(lang, "remote_pulled"),
@@ -2355,6 +2357,7 @@ func (s *Server) checkRemoteOverwriteBase(c echo.Context, cfg remoteConfig, p *S
 
 // importRemoteArticle は公開サーバーの記事 p をこの PC に取り込む。checkout なら公開サーバーに編集中の印を付ける。
 // 上書きは表示した版（base_updated_at・base_fingerprint）を確かめ、公開サーバーで変わっていれば最新の差分を返す。
+// 取り込んだら、その記事の添付資料の取り込みをバックグラウンドで始める（SyncAttachmentsFromRemote）。
 func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, overwrite, checkout bool, compared *article.Article) error {
 	// 取り込めない記事なら、画像をダウンロードする前に断る。
 	a, created, err := s.verifyRemoteImport(c, p)
@@ -2426,6 +2429,7 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		s.trackScheduled(c, id)
 	}
 	imported = true
+	s.startRemoteAttachments(cfg, id, user.ID, false)
 
 	code := "remote_imported"
 	if p.Status == article.StatusDraft {

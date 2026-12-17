@@ -331,7 +331,8 @@ func TestSyncAPISyncMediaTagListValidation(t *testing.T) {
 
 // P2（送受信の結合）: このPCでタグを外した画像・削除した画像は、「公開サーバーへ反映する」で公開サーバーでもタグが外れ、
 // 公開サイトのトップページのギャラリーに出なくなる（以前は UPSERT だけのため、外した写真がトップに残り続けた）。
-// 公開中の記事の :::gallery のタグも同じ反映で送る。
+// 公開中の記事の :::gallery のタグも同じ反映で送る。削除した画像は、管理者の招待なら公開サーバーからも記録ごと消す
+// （delete_media。docs/specs/media-sync-ux.md §2.1）。
 func TestRemotePushRemovesUntaggedAndDeletedGalleryMedia(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
@@ -384,10 +385,16 @@ func TestRemotePushRemovesUntaggedAndDeletedGalleryMedia(t *testing.T) {
 	front = env.remote.get("/").Body.String()
 	expectContains(t, front, `data-gallery-tag="学校"`, `alt="残す写真"`)
 	expectNotContains(t, front, `alt="タグを外す写真"`, `alt="削除する写真"`)
-	for id, want := range map[string]string{keep.ID: "学校", untag.ID: "", gone.ID: "", event.ID: ""} {
+	if err := env.local.server.WaitForMediaSync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.remote.countRows(`SELECT COUNT(*) FROM media WHERE id = ?`, gone.ID); n != 0 {
+		t.Errorf("remote rows of the media deleted on the PC = %d, want 0 (deleted with an admin invitation)", n)
+	}
+	for id, want := range map[string]string{keep.ID: "学校", untag.ID: "", event.ID: ""} {
 		var tags string
 		if err := env.remote.db.Get(&tags, `SELECT ai_tags FROM media WHERE id = ?`, id); err != nil {
-			t.Fatalf("remote row %s: %v (rows are kept)", id, err)
+			t.Fatalf("remote row %s: %v (untagged rows are kept)", id, err)
 		}
 		if tags != want {
 			t.Errorf("remote tags of %s = %q, want %q", id, tags, want)

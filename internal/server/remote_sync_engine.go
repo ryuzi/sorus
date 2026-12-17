@@ -24,17 +24,20 @@ import (
 	"sorus/internal/scheduler"
 )
 
-// 公開サーバーからの自動同期（docs/specs/public-server-sync-ux.md §2.1・§2.2）。
+// 公開サーバーからの自動同期（docs/specs/public-server-sync-ux.md §2.1・§2.2、docs/specs/media-sync-ux.md §2.1）。
 //
 //   - SyncPublishedFromRemote は、公開サーバーで公開中の記事・固定ページを、この PC に写す。この PC に送っていない変更がある記事は
-//     決して置き換えない。写した記事の画像は、バックグラウンドで取得する（enqueueRemoteMedia・WaitForMediaSync）。
+//     決して置き換えない。写した記事の画像・添付資料と、メディアライブラリの記録は、バックグラウンドで取り込む（WaitForMediaSync）。
 //   - AutoReceiveForEdit は、記事を開く瞬間に、安全なときだけ確認なしで最新版を受け取り、下書き・校閲待ちなら編集中の印を付ける。
+//     その記事の添付資料も取り込み、開いた画面の一覧に出す。
+//   - メディアライブラリの取り込み（SyncMediaFromRemote）と削除の伝達は handlers_remote_media.go、添付資料の取り込み
+//     （SyncAttachmentsFromRemote）は handlers_remote_attachments.go にある。
 //   - 下書き保存の自動同期（SyncLocalDraftToRemote）と送れなかった分の再送は remote_dirty_articles.go にある。
 
 const (
 	// remotePublishedSyncPage は公開済み記事の一覧を1回に読む件数。
 	remotePublishedSyncPage = 50
-	// remoteMediaWorkers は画像を同時に取得する数の上限。
+	// remoteMediaWorkers はバックグラウンドの取り込み（画像・動画のファイル、記事の添付資料）を同時に動かす数の上限。
 	remoteMediaWorkers = 4
 	// remoteMediaTimeout は画像1ファイルの取得の制限時間。
 	remoteMediaTimeout = 2 * time.Minute
@@ -47,21 +50,132 @@ type remoteSyncState struct {
 	// run は SyncPublishedFromRemote を同時に1つだけ動かす。
 	run sync.Mutex
 
-	// mu は画像の取得の待ち行列（media・queued・workers・idle）を守る。
+	// mu はバックグラウンドの取り込み（jobs・inflight・workers・idle・mediaPullAt）を守る。
 	mu sync.Mutex
-	// media は取得を待つ画像。queued は待ち行列にあるか取得中のファイル名（同じファイルを二重に取得しない）。
-	media  []remoteMediaJob
-	queued map[string]struct{}
-	// workers は動いている取得の goroutine の数（remoteMediaWorkers まで）。
+	// jobs は順に動かす取り込みの待ち行列。remoteMediaWorkers 個までの goroutine が前から動かす。
+	jobs []remoteJob
+	// inflight は待ち行列にあるか動いている取り込みの名前（remoteJob.key）と、終わったときに閉じる channel。同じ取り込みを
+	// 二重に動かさず、終わりを待てるようにする。
+	inflight map[string]chan struct{}
+	// workers は待ち行列を動かしている goroutine の数（remoteMediaWorkers まで）。
 	workers int
-	// idle は待ち行列か取得中のファイルがある間だけあり、すべて終わると閉じる（WaitForMediaSync が待つ）。
+	// idle は取り込みがある間だけあり、すべて終わると閉じる（WaitForMediaSync が待つ）。
 	idle chan struct{}
+	// mediaPullAt は、画面を開いたときのメディアライブラリの取り込み（startRemoteMediaPull）を最後に始めた時刻。
+	mediaPullAt time.Time
+
+	// attachMu は、公開サーバーと共有している添付資料の記録（remoteSettingSharedAttachments）の読み書きを1つずつにする。
+	attachMu sync.Mutex
 }
 
-// remoteMediaJob は公開サーバー cfg から取得する画像ファイル name。
-type remoteMediaJob struct {
-	cfg  remoteConfig
-	name string
+// remoteJob はバックグラウンドの取り込み1つ。key は同じ取り込みを重ねないための名前（remoteFileJobKey など）。
+type remoteJob struct {
+	key string
+	run func()
+}
+
+// バックグラウンドの取り込みの名前（remoteJob.key）。
+const (
+	// remoteJobMediaPull はメディアライブラリの記録の取り込み（SyncMediaFromRemote）。
+	remoteJobMediaPull = "media-pull"
+	// remoteJobMediaDelete はこの PC で消した画像を公開サーバーからも消す送信（sendMediaTombstones）。
+	remoteJobMediaDelete = "media-delete"
+)
+
+// remoteFileJobKey は uploads/ のファイル name の取得の名前。
+func remoteFileJobKey(name string) string { return "file:" + name }
+
+// remoteAttachmentsJobKey は記事 articleID の添付資料の取り込みの名前。
+func remoteAttachmentsJobKey(articleID string) string { return "attachments:" + articleID }
+
+// startRemoteJob は key の取り込み run をバックグラウンドで始め、終わったときに閉じる channel を返す。同じ key の取り込みが
+// 待ち行列にあるか動いていれば、新しく始めずにその channel を返す（started は false）。pooled なら待ち行列に入れ、
+// remoteMediaWorkers 個までの goroutine で順に動かす。そうでなければ（開いた画面が終わりを待つ取り込み）、ほかの取り込みの
+// 後ろに並べず、すぐに専用の goroutine で動かす。取り込みは要求の外で動くため、run は自分で制限時間を決める。
+func (s *Server) startRemoteJob(key string, pooled bool, run func()) (done <-chan struct{}, started bool) {
+	st := &s.remoteSync
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if ch, ok := st.inflight[key]; ok {
+		return ch, false
+	}
+	if st.inflight == nil {
+		st.inflight = make(map[string]chan struct{})
+	}
+	ch := make(chan struct{})
+	st.inflight[key] = ch
+	if st.idle == nil {
+		st.idle = make(chan struct{})
+	}
+	job := remoteJob{key: key, run: run}
+	if !pooled {
+		go s.runRemoteJob(job)
+		return ch, true
+	}
+	st.jobs = append(st.jobs, job)
+	for st.workers < remoteMediaWorkers && st.workers < len(st.jobs) {
+		st.workers++
+		go s.runRemoteJobWorker()
+	}
+	return ch, true
+}
+
+// runRemoteJobWorker は待ち行列が空になるまで取り込みを1つずつ動かす。
+func (s *Server) runRemoteJobWorker() {
+	st := &s.remoteSync
+	for {
+		st.mu.Lock()
+		if len(st.jobs) == 0 {
+			st.workers--
+			st.mu.Unlock()
+			return
+		}
+		job := st.jobs[0]
+		st.jobs = st.jobs[1:]
+		st.mu.Unlock()
+		s.runRemoteJob(job)
+	}
+}
+
+// runRemoteJob は job を動かし、終わったら待っている人に知らせる。最後の取り込みが終わるとき idle を閉じる。
+func (s *Server) runRemoteJob(job remoteJob) {
+	defer func() {
+		st := &s.remoteSync
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		if ch, ok := st.inflight[job.key]; ok {
+			close(ch)
+			delete(st.inflight, job.key)
+		}
+		if len(st.inflight) == 0 && st.idle != nil {
+			close(st.idle)
+			st.idle = nil
+		}
+	}()
+	job.run()
+}
+
+// remoteJobRunning は key の取り込みが待ち行列にあるか動いているかを返す。
+func (s *Server) remoteJobRunning(key string) bool {
+	st := &s.remoteSync
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	_, ok := st.inflight[key]
+	return ok
+}
+
+// remoteFilesPending は uploads/ のファイル names のどれかを、公開サーバーから取得している（待ち行列にある・取得中）かを返す。
+func (s *Server) remoteFilesPending(names []string) bool {
+	st := &s.remoteSync
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.inflight) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(names, func(name string) bool {
+		_, ok := st.inflight[remoteFileJobKey(name)]
+		return ok
+	})
 }
 
 // remoteSyncConfig は、公開サーバーとの自動同期をしてよいときに、保存済みの設定と招待の内容を返す。いまの公開方式が公開サーバーで
@@ -92,84 +206,52 @@ func remoteImageFiles(text string) []string {
 }
 
 // enqueueRemoteMedia は記事 p の本文・アイキャッチが参照する画像のうち、この PC の UploadDir に無いものを、公開サーバー cfg から
-// バックグラウンドで取得する待ち行列に入れ、入れたファイルの数を返す。待ち行列にある・取得中のファイルは入れない。取得は
-// remoteMediaWorkers 個までの goroutine が並行して行い、待ち行列が空になると止まる（WaitForMediaSync で終わりを待てる）。
+// バックグラウンドで取得する待ち行列に入れ、入れたファイルの数を返す（enqueueRemoteFiles）。
 func (s *Server) enqueueRemoteMedia(cfg remoteConfig, p *SyncPendingArticle) int {
-	st := &s.remoteSync
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.queued == nil {
-		st.queued = make(map[string]struct{})
-	}
+	return s.enqueueRemoteFiles(cfg, remoteImageFiles(p.ContentMarkdown+"\n"+p.imageURL()))
+}
+
+// enqueueRemoteFiles は uploads/ のファイル names（同期の名前の形の画像・動画）のうち、この PC の UploadDir に無いものを、
+// 公開サーバー cfg からバックグラウンドで取得する待ち行列に names の順に入れ、入れたファイルの数を返す。待ち行列にある・
+// 取得中のファイルは入れない。取得は remoteMediaWorkers 個までの goroutine が並行して行う（WaitForMediaSync で終わりを待てる）。
+func (s *Server) enqueueRemoteFiles(cfg remoteConfig, names []string) int {
 	added := 0
-	for _, name := range remoteImageFiles(p.ContentMarkdown + "\n" + p.imageURL()) {
-		if _, dup := st.queued[name]; dup {
-			continue
-		}
+	for _, name := range names {
 		if _, err := os.Stat(filepath.Join(s.cfg.UploadDir, name)); err == nil {
 			continue
 		}
-		st.queued[name] = struct{}{}
-		st.media = append(st.media, remoteMediaJob{cfg: cfg, name: name})
-		added++
-	}
-	if added > 0 && st.idle == nil {
-		st.idle = make(chan struct{})
-	}
-	for st.workers < remoteMediaWorkers && st.workers < len(st.media) {
-		st.workers++
-		go s.runRemoteMediaWorker()
+		if _, started := s.startRemoteJob(remoteFileJobKey(name), true, func() { s.fetchRemoteMedia(cfg, name) }); started {
+			added++
+		}
 	}
 	return added
 }
 
-// runRemoteMediaWorker は待ち行列が空になるまで画像を1つずつ取得する。最後の goroutine が終わるとき idle を閉じる。
-func (s *Server) runRemoteMediaWorker() {
-	st := &s.remoteSync
-	for {
-		st.mu.Lock()
-		if len(st.media) == 0 {
-			st.workers--
-			if st.workers == 0 && st.idle != nil {
-				close(st.idle)
-				st.idle = nil
-			}
-			st.mu.Unlock()
-			return
-		}
-		job := st.media[0]
-		st.media = st.media[1:]
-		st.mu.Unlock()
-
-		s.fetchRemoteMedia(job)
-
-		st.mu.Lock()
-		delete(st.queued, job.name)
-		st.mu.Unlock()
-	}
-}
-
-// fetchRemoteMedia は画像ファイル job.name を公開サーバーから取得して UploadDir に保存する。要求の外で動くため、取得には
-// 要求の context ではなく制限時間だけを付ける。公開サーバーに無いサイズ違い（404）と、先に保存されたファイルは失敗としない。
-// ほかの失敗はログに残し、次の同期でもう一度取得する（ファイルが無いままなので、また待ち行列に入る）。
-func (s *Server) fetchRemoteMedia(job remoteMediaJob) {
-	dst := filepath.Join(s.cfg.UploadDir, job.name)
+// fetchRemoteMedia は画像・動画のファイル name を公開サーバーから取得して UploadDir に保存する。要求の外で動くため、取得には
+// 要求の context ではなく制限時間（動画は添付資料と同じ長さ）だけを付ける。公開サーバーに無いサイズ違い（404）と、先に保存
+// されたファイルは失敗としない。ほかの失敗はログに残し、次の同期でもう一度取得する（ファイルが無いままなので、また待ち行列に入る）。
+func (s *Server) fetchRemoteMedia(cfg remoteConfig, name string) {
+	dst := filepath.Join(s.cfg.UploadDir, name)
 	if _, err := os.Stat(dst); err == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), remoteMediaTimeout)
+	timeout, download := remoteMediaTimeout, s.downloadRemoteImage
+	if syncVideoNamePattern.MatchString(name) {
+		timeout, download = remoteAttachmentTimeout, s.downloadRemoteVideo
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	err := os.MkdirAll(s.cfg.UploadDir, 0o755)
 	if err == nil {
-		err = s.downloadRemoteImage(ctx, job.cfg, job.name, dst)
+		err = download(ctx, cfg, name, dst)
 	}
 	if err != nil && !errors.Is(err, fs.ErrExist) && !errors.Is(err, errRemoteImageNotFound) {
-		s.echo.Logger.Warnf("remote sync: fetch image %s: %v", job.name, err)
+		s.echo.Logger.Warnf("remote sync: fetch media file %s: %v", name, err)
 	}
 }
 
-// WaitForMediaSync は、バックグラウンドで取得している画像がすべて終わる（待ち行列が空になる）まで待つ。取得中のものが無ければ
-// すぐに nil を返し、先に ctx が終われば ctx.Err() を返す。
+// WaitForMediaSync は、バックグラウンドの取り込み（画像・動画のファイル、メディアライブラリの記録、記事の添付資料、消した画像の
+// 送信）がすべて終わるまで待つ。動いているものが無ければすぐに nil を返し、先に ctx が終われば ctx.Err() を返す。
 func (s *Server) WaitForMediaSync(ctx context.Context) error {
 	st := &s.remoteSync
 	st.mu.Lock()
@@ -206,6 +288,8 @@ type RemotePublishedSyncResult struct {
 	Failed []string
 	// Images はバックグラウンドの取得を始めた画像ファイルの数。
 	Images int
+	// Attachments は、添付資料の取り込みをバックグラウンドで始めた記事の数（Received の記事）。
+	Attachments int
 	// Busy は、ほかの同期が動いていたため、何もしなかったか。
 	Busy bool
 }
@@ -224,8 +308,10 @@ type RemotePublishedSyncResult struct {
 //   - 記事のカテゴリーがこの PC に無ければ、同じスラッグ・名前で作る。翻訳元・親ページは先に写し、この PC に無いままなら写さない。
 //
 // 同期には編集ロックを操作の間だけ使い、公開サーバーに編集中の印は付けない。写した記事の画像は、この PC に無いものだけを
-// バックグラウンドで取得する（WaitForMediaSync で終わりを待てる）。公開サーバーとの自動同期をしない設定（remoteSyncConfig）なら
-// 何もせずに空の結果を返す。ほかの同期が動いていれば待たずに Busy を返す。一覧を読めなければエラーを返し、何も変えない。
+// バックグラウンドで取得し、作った・置き換えた記事の添付資料も取り込む（SyncAttachmentsFromRemote）。一覧を読めたら、
+// メディアライブラリの記録も取り込む（startRemoteMediaPull。記事の画像をメディアピッカーで使えるようにする）。どれも
+// WaitForMediaSync で終わりを待てる。公開サーバーとの自動同期をしない設定（remoteSyncConfig）なら何もせずに空の結果を返す。
+// ほかの同期が動いていれば待たずに Busy を返す。一覧を読めなければエラーを返し、何も変えない。
 func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (RemotePublishedSyncResult, error) {
 	var res RemotePublishedSyncResult
 	if user == nil {
@@ -247,6 +333,8 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	}
 	res.Listed = len(listed)
 	res.articles, res.fetched = listed, true
+	// 記事を写す間に、メディアライブラリの記録をバックグラウンドで取り込む（間隔を空けずに開いた画面では読み直さない）。
+	s.startRemoteMediaPull()
 	if err := s.removeWithdrawnMirrors(ctx, cfg, syncUserID(&auth.Claims{ID: info.ID}), listed); err != nil {
 		return res, fmt.Errorf("server: sync published: remove withdrawn mirrors: %w", err)
 	}
@@ -288,6 +376,9 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 			case remoteSyncReceived:
 				res.Received = append(res.Received, p.ID)
 				res.Images += s.enqueueRemoteMedia(cfg, p)
+				if _, started := s.startRemoteAttachments(cfg, p.ID, user.ID, true); started {
+					res.Attachments++
+				}
 			case remoteSyncSame:
 				res.Unchanged++
 				res.Images += s.enqueueRemoteMedia(cfg, p)
@@ -768,6 +859,8 @@ type AutoReceiveResult struct {
 //
 // 受け取れるのは、この PC の利用者が読んでよい記事だけ（remoteReadableBy）。書き手は、招待が編集者以上でも、ほかの人の公開前の
 // 記事を受け取れない（AutoReceiveNotFound。本文も編集中の人も返さない）。
+// AutoReceiveOK のときは、公開サーバーでその記事に添えられた添付資料のうち、この PC に無いものも取り込む（SyncAttachmentsFromRemote。
+// ctx が終わるまで待つ）。
 // 満たさなければ、どちらの記事も変えずに理由（AutoReceiveConflict・AutoReceiveCheckedOut・AutoReceiveProposalPending）を返す。
 // 結果は nil にならない。エラーは、公開サーバーと通信できなかった（AutoReceiveOffline）か、この PC の読み書きに失敗したときに返す。
 // 呼び出し側はエラーをログに残し、この PC の記事をそのまま開く。画面を開く操作から呼ぶため、受付上限（429）でも送り直さない。
@@ -887,6 +980,14 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 	res.Status = AutoReceiveOK
 	res.CheckedOut = checkout
 	res.Unsent = state == localSyncUnsent
+	// 公開サーバーでこの記事に添えられた添付資料（AI アプリの cms_add_attachment など）も取り込み、開く画面の一覧に出す。
+	// ctx が終わるまで待ち、間に合わなければ取り込みはバックグラウンドで続ける（大きなファイルでも画面を待たせ続けない）。
+	if done, _ := s.startRemoteAttachments(cfg, articleID, user.ID, false); done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
 	return res, nil
 }
 
