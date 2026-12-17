@@ -364,3 +364,21 @@ const schemaV20 = `SELECT 1;`
 
 // schemaV21 keeps the original author of a received article on its publish server.
 const schemaV21 = `ALTER TABLE articles ADD COLUMN remote_author_id TEXT NOT NULL DEFAULT '';`
+
+// schemaV22 は公開サーバーとのメディアライブラリの同期（docs/specs/media-sync-ux.md）のための表と列。
+//
+//   - media_tombstones: この PC で消した画像・動画の記録の ID（墓標）。公開サーバーから記録を取り込むとき（fetch_media）、
+//     墓標のある ID は取り込まず、消した画像が戻ってこないようにする。remote_deleted_at は公開サーバーが消したことを
+//     確かめた日時（delete_media の成功）で、NULL の墓標はまだ公開サーバーで消せていない（送り直す）。
+//   - media.local_dirty_meta: この PC で代替テキスト・キャプション・タグを変え、まだ公開サーバーへ送っていない印（1 なら
+//     送っていない）。印のある記録は、公開サーバーから取り込むときに説明を上書きしない。列の有無を確かめてから足すため、
+//     列の追加は addMediaSyncState（migrationHooks）で行う。
+//
+// 既存の行は変えず（media の既存の行は送っていない変更なし）、表が先にあっても失敗しない。
+const schemaV22 = `
+CREATE TABLE IF NOT EXISTS media_tombstones (
+    media_id          TEXT PRIMARY KEY,
+    deleted_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    remote_deleted_at DATETIME
+);
+`
