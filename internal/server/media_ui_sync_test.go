@@ -57,6 +57,8 @@ func TestMediaUISyncPlaceholders(t *testing.T) {
 	expectContains(t, page.Body, `<img src="`+pending.ThumbnailURL+`"`)
 }
 
+// この PC の AI アプリ（MCP）で直したタグの無い画像の説明は、公開サーバーで直された説明で上書きせず、メディアライブラリの
+// 取り込みで公開サーバーへ送る（送れたら印を外す）。
 func TestMediaUIMCPEditSurvivesRemotePull(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "sato", auth.RoleEditor)
@@ -78,7 +80,10 @@ func TestMediaUIMCPEditSurvivesRemotePull(t *testing.T) {
 	if _, err := s.SyncMediaFromRemote(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if local, ok := localMedia(t, e, id); !ok || local.Dirty != 1 || local.Alt != alt || local.Caption != caption {
-		t.Fatalf("media after the remote pull = %+v, want the local alt and caption", local)
+	if local, ok := localMedia(t, e, id); !ok || local.Dirty != 0 || local.Alt != alt || local.Caption != caption {
+		t.Fatalf("media after the remote pull = %+v, want the local alt and caption sent", local)
+	}
+	if remote := remoteMedia(t, e, id); remote.Alt != alt || remote.Caption != caption {
+		t.Fatalf("publish server media after the pull = %+v, want the PC's alt and caption", remote)
 	}
 }

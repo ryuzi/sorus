@@ -737,7 +737,32 @@
     document.getElementById('media-empty-message').hidden = syncing;
   }
 
-  // 新しい画像で一覧の内容が変わったときは、権限・使用数・ページ送りを含むサーバーの表示を使う。
+  // 残すカード card を、読み直した一覧のカード fresh の値（説明・タグ・使用数などの data-* と、タグ・代替テキストの警告・
+  // 使用数の表示）にそろえる。プレビューは取得中かどうかが変わったときだけ差し替え、表示中の画像は読み直さない。
+  // 選択のチェックと詳細ダイアログで編集中の項目は保つ。
+  function refreshCard(card, fresh) {
+    var wasSyncing = card.dataset.syncing === 'true';
+    var nowSyncing = fresh.dataset.syncing === 'true';
+    Array.from(card.attributes).forEach(function (a) {
+      if (a.name.indexOf('data-') === 0 && !fresh.hasAttribute(a.name)) card.removeAttribute(a.name);
+    });
+    Array.from(fresh.attributes).forEach(function (a) {
+      if (a.name.indexOf('data-') === 0) card.setAttribute(a.name, a.value);
+    });
+    Array.from(card.children).forEach(function (el) {
+      if (wasSyncing !== nowSyncing || !el.hasAttribute('data-media-preview')) el.remove();
+    });
+    Array.from(fresh.children).forEach(function (el) {
+      if (el.hasAttribute('data-media-preview') && wasSyncing === nowSyncing) return;
+      card.appendChild(el);
+    });
+    var thumb = card.querySelector('[data-media-preview] img');
+    if (thumb) thumb.alt = card.dataset.alt;
+    if (wasSyncing !== nowSyncing && current === card && inspector && inspector.open) showInspectorPreview(card.dataset);
+  }
+
+  // 新しい画像で一覧の内容が変わったときは、権限・使用数・ページ送りを含むサーバーの表示を使う。一覧に残る画像は、選択と
+  // 詳細ダイアログを保つため同じ要素のまま、表示をサーバーの値にそろえる（refreshCard）。
   function refreshResults(url, cards) {
     return fetch(url, { cache: 'no-store', credentials: 'same-origin' }).then(function (res) {
       if (!res.ok) throw new Error('media');
@@ -748,8 +773,11 @@
       var fresh = parsed.content.querySelector('#media-results');
       if (!fresh) throw new Error('media');
       var rows = Array.from(fresh.querySelector('#media-grid').children).map(function (row) {
-        var card = cards.get(row.querySelector('.media-card').dataset.mediaId);
-        return card ? card.parentElement : row;
+        var freshCard = row.querySelector('.media-card');
+        var card = cards.get(freshCard.dataset.mediaId);
+        if (!card) return row;
+        refreshCard(card, freshCard);
+        return card.parentElement;
       });
       var retained = new Set(rows);
       var focus = document.activeElement;

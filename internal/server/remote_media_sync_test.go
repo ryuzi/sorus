@@ -21,6 +21,7 @@ import (
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/image"
+	"sorus/internal/mcp"
 )
 
 // 公開サーバーのメディアライブラリ・添付資料の PC への取り込み（docs/specs/media-sync-ux.md §2.1）。
@@ -34,6 +35,8 @@ type remoteGate struct {
 	mu    sync.Mutex
 	holds []remoteGateHold
 	calls map[string]int
+	// mediaFiles は公開サーバーのメディアライブラリの記録のファイルの取得（handleSyncMediaFile）のパスの、ID の前までの部分。
+	mediaFiles string
 }
 
 type remoteGateHold struct {
@@ -44,7 +47,7 @@ type remoteGateHold struct {
 // useRemoteGate はローカル CMS の接続先を、公開サーバーの前に置いた remoteGate にする（トークンは sub・role で発行する）。
 func useRemoteGate(e *remoteEnv, sub string, role auth.Role) *remoteGate {
 	e.local.t.Helper()
-	g := &remoteGate{calls: map[string]int{}}
+	g := &remoteGate{calls: map[string]int{}, mediaFiles: e.remote.server.cfg.SyncAPIPath + syncMediaFileSegment}
 	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if g.down.Load() {
@@ -120,9 +123,12 @@ func (g *remoteGate) callCount(action string) int {
 	return g.calls[action]
 }
 
-// holdUploads は公開サーバーの画像・動画のファイルの取得を待たせる。
+// holdUploads は公開サーバーの画像・動画のファイルの取得（記事の画像の /uploads/ と、メディアライブラリの記録のファイル）を
+// 待たせる。
 func (g *remoteGate) holdUploads() func() {
-	return g.hold(func(path, _ string) bool { return strings.HasPrefix(path, UploadURLPrefix) })
+	return g.hold(func(path, _ string) bool {
+		return strings.HasPrefix(path, UploadURLPrefix) || strings.HasPrefix(path, g.mediaFiles)
+	})
 }
 
 // holdAction は公開サーバーの同期 API の action の要求を待たせる。
@@ -466,6 +472,197 @@ func TestRemoteMediaSyncClearsDirtyAfterSendingDescriptions(t *testing.T) {
 	}
 }
 
+// remoteMediaState は公開サーバーのメディアライブラリの記録1件の値。
+type remoteMediaState struct {
+	Alt        string         `db:"alt"`
+	Caption    string         `db:"caption"`
+	AITags     string         `db:"ai_tags"`
+	Paths      string         `db:"paths"`
+	UploadedBy sql.NullString `db:"uploaded_by"`
+	Created    string         `db:"created"`
+	Size       string         `db:"size"`
+}
+
+// remoteMedia は公開サーバーの記録 id を読む。
+func remoteMedia(t *testing.T, e *remoteEnv, id string) remoteMediaState {
+	t.Helper()
+	var m remoteMediaState
+	if err := e.remote.db.Get(&m, `SELECT alt, caption, ai_tags, uploaded_by,
+			path_original || ' ' || path_large || ' ' || path_medium || ' ' || path_small AS paths,
+			strftime('%Y-%m-%d %H:%M:%S', created_at) AS created, width || 'x' || height || ' ' || mime_type AS size
+		FROM media WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// この PC で変えたタグの無い画像の代替テキスト・キャプション（管理画面・この PC の AI アプリ）は、メディアライブラリの取り込みで
+// 公開サーバーへ送り、保存されたら送っていない印を外す。公開サーバーの記録のファイルの場所・寸法・登録した人などは変えない。
+// 印を外した画像は、その後に公開サーバーで直された説明を取り込む。タグの付いた画像の説明と、この PC で付けたタグは読者に見える
+// （フォトギャラリーに出る）ため取り込みでは送らず（「サイトに反映」で送る）、印を残す。
+func TestRemoteMediaSyncSendsUntaggedDescriptions(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "sato", auth.RoleEditor)
+	gate := useRemoteGate(e, "sato", auth.RoleEditor)
+	s := e.local.server
+	ctx := t.Context()
+	plain, _ := seedRemoteMedia(t, e, "元の代替A", "元の説明A", "")
+	viaAI, _ := seedRemoteMedia(t, e, "元の代替B", "", "")
+	tagged, _ := seedRemoteMedia(t, e, "元の代替C", "", "春")
+	newTag, _ := seedRemoteMedia(t, e, "元の代替D", "", "")
+	if _, err := s.SyncMediaFromRemote(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitMedia(t, e)
+	before := map[string]remoteMediaState{}
+	for _, id := range []string{plain, viaAI, tagged, newTag} {
+		before[id] = remoteMedia(t, e, id)
+	}
+
+	ed := e.local.loggedIn(chief)
+	expectStatus(t, ed.postJSON("/admin/media/"+plain, url.Values{"alt": {"PC で直した代替"}, "caption": {"PC で直した説明"},
+		"ai_tags": {""}}, nil), http.StatusOK)
+	aiAlt := "PC の AI アプリが付けた代替"
+	if _, err := s.mcpUpdateMedia(ctx, viaAI, mcp.MediaUpdate{Alt: &aiAlt}); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, ed.postJSON("/admin/media/"+tagged, url.Values{"alt": {"PC で直した代替C"}, "caption": {""},
+		"ai_tags": {"春"}}, nil), http.StatusOK)
+	expectStatus(t, ed.postJSON("/admin/media/"+newTag, url.Values{"alt": {"元の代替D"}, "caption": {""},
+		"ai_tags": {"夏"}}, nil), http.StatusOK)
+	for _, id := range []string{plain, viaAI, tagged, newTag} {
+		if m, _ := localMedia(t, e, id); m.Dirty != 1 {
+			t.Fatalf("edited media %s = %+v, want local_dirty_meta 1", id, m)
+		}
+	}
+
+	res, err := s.SyncMediaFromRemote(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Sent != 2 || res.Updated != 0 || gate.callCount(SyncActionSyncMedia) != 1 {
+		t.Fatalf("media sync = %+v with %d sync_media requests, want the 2 untagged descriptions sent at once",
+			res, gate.callCount(SyncActionSyncMedia))
+	}
+	for id, want := range map[string][2]string{plain: {"PC で直した代替", "PC で直した説明"}, viaAI: {aiAlt, ""}} {
+		got := remoteMedia(t, e, id)
+		sent := before[id]
+		sent.Alt, sent.Caption = want[0], want[1]
+		if got != sent {
+			t.Errorf("publish server media %s = %+v, want %+v", id, got, sent)
+		}
+		if m, _ := localMedia(t, e, id); m.Dirty != 0 || m.Alt != want[0] || m.Caption != want[1] {
+			t.Errorf("PC media %s after sending = %+v, want local_dirty_meta 0", id, m)
+		}
+	}
+	for id, want := range map[string]string{tagged: "春", newTag: "夏"} {
+		if got := remoteMedia(t, e, id); got != before[id] {
+			t.Errorf("publish server media %s = %+v, want unchanged %+v", id, got, before[id])
+		}
+		if m, _ := localMedia(t, e, id); m.Dirty != 1 || m.AITags != want {
+			t.Errorf("PC media %s = %+v, want its unsent tags kept for the reflect", id, m)
+		}
+	}
+
+	// 公開サーバーで直された説明は、印を外した画像なら取り込む。送るものが無ければ sync_media を送らない。
+	if _, err := e.remote.db.Exec(`UPDATE media SET caption = 'サーバーで直した説明' WHERE id = ?`, plain); err != nil {
+		t.Fatal(err)
+	}
+	res, err = s.SyncMediaFromRemote(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Sent != 0 || res.Updated != 1 || gate.callCount(SyncActionSyncMedia) != 1 {
+		t.Fatalf("media sync after a remote edit = %+v with %d sync_media requests, want 1 updated and nothing sent",
+			res, gate.callCount(SyncActionSyncMedia))
+	}
+	if m, _ := localMedia(t, e, plain); m.Alt != "PC で直した代替" || m.Caption != "サーバーで直した説明" || m.Dirty != 0 {
+		t.Fatalf("PC media after a remote edit = %+v, want the publish server's caption", m)
+	}
+}
+
+// 取り込みの途中に一覧を読み直すとき（media.js の refreshResults）、残すカードも、読み直した一覧の説明・タグ・使用数
+// （data-*）と、タグ・代替テキストの警告・使用数の表示にそろえる（選択と詳細ダイアログを保つため要素は同じまま）。
+func TestRemoteMediaSyncRefreshUpdatesKeptCards(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	js := env.newClient().get("/static/js/media.js")
+	expectStatus(t, js, http.StatusOK)
+	expectContains(t, js.Body,
+		"function refreshCard(card, fresh) {",
+		"if (a.name.indexOf('data-') === 0) card.setAttribute(a.name, a.value);",
+		"if (wasSyncing !== nowSyncing || !el.hasAttribute('data-media-preview')) el.remove();",
+		"if (thumb) thumb.alt = card.dataset.alt;",
+		"refreshCard(card, freshCard);\n        return card.parentElement;",
+	)
+}
+
+// 送れなかった説明は印を残し、公開サーバーの説明で上書きしない（次の取り込みで送り直す）。書き手の招待は sync_media を使えない
+// ため送らず、この PC の説明を残す。
+func TestRemoteMediaSyncKeepsDescriptionsItCannotSend(t *testing.T) {
+	t.Parallel()
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+		e := newPCUXEnv(t, "sato", auth.RoleEditor)
+		proxy := e.useMediaProxy("sato", auth.RoleEditor, true)
+		s := e.local.server
+		ctx := t.Context()
+		id, _ := seedRemoteMedia(t, e, "元の代替", "", "")
+		if _, err := s.SyncMediaFromRemote(ctx); err != nil {
+			t.Fatal(err)
+		}
+		waitMedia(t, e)
+		expectStatus(t, e.local.loggedIn(chief).postJSON("/admin/media/"+id, url.Values{"alt": {"PC で直した代替"},
+			"caption": {""}, "ai_tags": {""}}, nil), http.StatusOK)
+		res, err := s.SyncMediaFromRemote(ctx)
+		if err != nil {
+			t.Fatalf("media sync with a refused sync_media = %v, want the library received", err)
+		}
+		if res.Sent != 0 || res.Listed != 1 || proxy.mediaCalls.Load() != 1 {
+			t.Fatalf("media sync = %+v with %d sync_media requests, want 1 refused request", res, proxy.mediaCalls.Load())
+		}
+		if m, _ := localMedia(t, e, id); m.Dirty != 1 || m.Alt != "PC で直した代替" {
+			t.Fatalf("PC media after a refused sync_media = %+v, want the unsent description kept", m)
+		}
+		if got := remoteMedia(t, e, id); got.Alt != "元の代替" {
+			t.Fatalf("publish server media = %+v, want unchanged", got)
+		}
+	})
+	t.Run("writer", func(t *testing.T) {
+		t.Parallel()
+		e := newPCUXEnv(t, "yamada", auth.RoleWriter)
+		gate := useRemoteGate(e, "yamada", auth.RoleWriter)
+		s := e.local.server
+		ctx := t.Context()
+		own, _ := seedRemoteMedia(t, e, "元の代替", "", "")
+		if _, err := e.remote.db.Exec(`UPDATE media SET uploaded_by = ? WHERE id = ?`, remoteAuthor(t, e), own); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SyncMediaFromRemote(ctx); err != nil {
+			t.Fatal(err)
+		}
+		waitMedia(t, e)
+		expectStatus(t, e.local.loggedIn(chief).postJSON("/admin/media/"+own, url.Values{"alt": {"PC で直した代替"},
+			"caption": {"PC で直した説明"}, "ai_tags": {""}}, nil), http.StatusOK)
+		if _, err := e.remote.db.Exec(`UPDATE media SET caption = 'サーバーで直した説明' WHERE id = ?`, own); err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.SyncMediaFromRemote(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Sent != 0 || res.Listed != 1 || gate.callCount(SyncActionSyncMedia) != 0 {
+			t.Fatalf("writer media sync = %+v with %d sync_media requests, want nothing sent", res, gate.callCount(SyncActionSyncMedia))
+		}
+		if m, _ := localMedia(t, e, own); m.Dirty != 1 || m.Alt != "PC で直した代替" || m.Caption != "PC で直した説明" {
+			t.Fatalf("writer PC media = %+v, want the unsent description kept", m)
+		}
+		if got := remoteMedia(t, e, own); got.Alt != "元の代替" || got.Caption != "サーバーで直した説明" {
+			t.Fatalf("publish server media = %+v, want unchanged by the writer", got)
+		}
+	})
+}
+
 // メディアライブラリ・メディアピッカーを開くと、公開サーバーの新しい画像を取り込んでから一覧を返す。画像のファイルを取得して
 // いる途中は syncing で知らせる。続けて開いた画面では取り込み直さない。
 func TestRemoteMediaSyncOnOpeningMediaLibrary(t *testing.T) {
@@ -547,6 +744,73 @@ func TestRemoteMediaSyncNeverBlocksMediaLibrary(t *testing.T) {
 			t.Fatalf("picker after the slow media library arrived = %+v, want the received photo", picker)
 		}
 	})
+}
+
+// 閲覧制限（Basic 認証）を有効にした公開サーバーでも、書き手の招待の PC は、自分の画像・公開されている画像の記録とファイルを
+// メディアライブラリに取り込み、メディアピッカーで「準備中」のまま残らない（ファイルは閲覧用のパスワードの代わりに招待の
+// トークンで、同期のメディアのファイルの取得から受け取る）。ほかの人の公開前の画像は記録もファイルも受け取らず、記録の ID を
+// 指してファイルを取得しようとしても公開サーバーが断る。
+func TestRemoteMediaSyncWriterThroughBasicAuth(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
+	s := e.local.server
+	ctx := t.Context()
+
+	own, ownImages := seedRemoteMedia(t, e, "自分の写真", "", "")
+	if _, err := e.remote.db.Exec(`UPDATE media SET uploaded_by = ? WHERE id = ?`, remoteAuthor(t, e), own); err != nil {
+		t.Fatal(err)
+	}
+	published, publishedImages := seedRemoteMedia(t, e, "公開記事の写真", "", "")
+	draft, draftImages := seedRemoteMedia(t, e, "人の下書きの写真", "", "")
+	seedArticle(t, e.remote.db, article.Article{Title: "公開記事", Slug: "published-photo", Status: article.StatusPublished,
+		PublishedAt: ago(time.Hour), AuthorID: chief.ID, ContentMarkdown: "![](/uploads/" + publishedImages[1].Name + ")"})
+	seedArticle(t, e.remote.db, article.Article{Title: "人の下書き", Slug: "draft-photo", Status: article.StatusDraft,
+		AuthorID: chief.ID, ContentMarkdown: "![](/uploads/" + draftImages[1].Name + ")"})
+	hash, err := auth.HashPassword(testBasicAuthPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.remote.server.setBasicAuth(basicAuthSettings{Enabled: true, User: testBasicAuthUser, PassHash: hash})
+	if !e.remote.server.basicAuthActive() {
+		t.Fatal("basic auth is not active on the publish server")
+	}
+
+	res, err := s.SyncMediaFromRemote(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Listed != 2 || res.Added != 2 || res.Files != len(ownImages)+len(publishedImages) {
+		t.Fatalf("media sync = %+v, want the writer's photo and the published photo with %d files", res, len(ownImages)+len(publishedImages))
+	}
+	waitMedia(t, e)
+	expectLocalUploads(t, e, ownImages)
+	expectLocalUploads(t, e, publishedImages)
+	for _, img := range ownImages {
+		if data, err := os.ReadFile(filepath.Join(e.local.uploadDir, img.Name)); err != nil || !bytes.Equal(data, img.Data) {
+			t.Errorf("file %s on the PC differs from the publish server (%v)", img.Name, err)
+		}
+	}
+	var picker pickerMedia
+	expectStatus(t, e.local.loggedIn(studentA).getJSON("/admin/api/media", &picker), http.StatusOK)
+	for _, id := range []string{own, published} {
+		if i, ok := picker.item(id); !ok || picker.Items[i].Syncing {
+			t.Fatalf("picker = %+v, want %s ready", picker, id)
+		}
+	}
+
+	if _, ok := localMedia(t, e, draft); ok {
+		t.Error("received the record of another person's unpublished photo")
+	}
+	dst := filepath.Join(e.local.uploadDir, draftImages[0].Name)
+	err = s.downloadRemoteMediaFile(ctx, s.loadRemoteConfig(), draft, draftImages[0].Name, dst)
+	if err == nil || !strings.Contains(err.Error(), "status 403") {
+		t.Fatalf("fetching another person's unpublished photo = %v, want 403", err)
+	}
+	for _, img := range draftImages {
+		if _, err := os.Stat(filepath.Join(e.local.uploadDir, img.Name)); !os.IsNotExist(err) {
+			t.Errorf("file %s of another person's unpublished photo is on the PC (%v)", img.Name, err)
+		}
+	}
 }
 
 // 公開済みの記事の同期（記事一覧を開いたとき）でも、メディアライブラリを取り込む。記事の画像もメディアピッカーで選べる。

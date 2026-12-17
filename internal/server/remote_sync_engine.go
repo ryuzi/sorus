@@ -208,29 +208,32 @@ func remoteImageFiles(text string) []string {
 // enqueueRemoteMedia は記事 p の本文・アイキャッチが参照する画像のうち、この PC の UploadDir に無いものを、公開サーバー cfg から
 // バックグラウンドで取得する待ち行列に入れ、入れたファイルの数を返す（enqueueRemoteFiles）。
 func (s *Server) enqueueRemoteMedia(cfg remoteConfig, p *SyncPendingArticle) int {
-	return s.enqueueRemoteFiles(cfg, remoteImageFiles(p.ContentMarkdown+"\n"+p.imageURL()))
+	return s.enqueueRemoteFiles(cfg, "", remoteImageFiles(p.ContentMarkdown+"\n"+p.imageURL()))
 }
 
 // enqueueRemoteFiles は uploads/ のファイル names（同期の名前の形の画像・動画）のうち、この PC の UploadDir に無いものを、
-// 公開サーバー cfg からバックグラウンドで取得する待ち行列に names の順に入れ、入れたファイルの数を返す。待ち行列にある・
-// 取得中のファイルは入れない。取得は remoteMediaWorkers 個までの goroutine が並行して行う（WaitForMediaSync で終わりを待てる）。
-func (s *Server) enqueueRemoteFiles(cfg remoteConfig, names []string) int {
+// 公開サーバー cfg からバックグラウンドで取得する待ち行列に names の順に入れ、入れたファイルの数を返す。mediaID は names を使う
+// メディアライブラリの記録の ID で、記事の画像なら空（fetchRemoteMedia が取得先を決める）。待ち行列にある・取得中のファイルは
+// 入れない。取得は remoteMediaWorkers 個までの goroutine が並行して行う（WaitForMediaSync で終わりを待てる）。
+func (s *Server) enqueueRemoteFiles(cfg remoteConfig, mediaID string, names []string) int {
 	added := 0
 	for _, name := range names {
 		if _, err := os.Stat(filepath.Join(s.cfg.UploadDir, name)); err == nil {
 			continue
 		}
-		if _, started := s.startRemoteJob(remoteFileJobKey(name), true, func() { s.fetchRemoteMedia(cfg, name) }); started {
+		if _, started := s.startRemoteJob(remoteFileJobKey(name), true, func() { s.fetchRemoteMedia(cfg, mediaID, name) }); started {
 			added++
 		}
 	}
 	return added
 }
 
-// fetchRemoteMedia は画像・動画のファイル name を公開サーバーから取得して UploadDir に保存する。要求の外で動くため、取得には
+// fetchRemoteMedia は画像・動画のファイル name を公開サーバーから取得して UploadDir に保存する。メディアライブラリの記録
+// mediaID のファイルは同期のメディアのファイルの取得（downloadRemoteMediaFile。閲覧制限のある公開サーバーでも書き手のトークンで
+// 取得できる）から、記事の画像（mediaID が空）は公開サーバーの /uploads/ から取得する。要求の外で動くため、取得には
 // 要求の context ではなく制限時間（動画は添付資料と同じ長さ）だけを付ける。公開サーバーに無いサイズ違い（404）と、先に保存
 // されたファイルは失敗としない。ほかの失敗はログに残し、次の同期でもう一度取得する（ファイルが無いままなので、また待ち行列に入る）。
-func (s *Server) fetchRemoteMedia(cfg remoteConfig, name string) {
+func (s *Server) fetchRemoteMedia(cfg remoteConfig, mediaID, name string) {
 	dst := filepath.Join(s.cfg.UploadDir, name)
 	if _, err := os.Stat(dst); err == nil {
 		return
@@ -238,6 +241,11 @@ func (s *Server) fetchRemoteMedia(cfg remoteConfig, name string) {
 	timeout, download := remoteMediaTimeout, s.downloadRemoteImage
 	if syncVideoNamePattern.MatchString(name) {
 		timeout, download = remoteAttachmentTimeout, s.downloadRemoteVideo
+	}
+	if mediaID != "" {
+		download = func(ctx context.Context, cfg remoteConfig, name, dst string) error {
+			return s.downloadRemoteMediaFile(ctx, cfg, mediaID, name, dst)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()

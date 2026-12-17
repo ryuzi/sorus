@@ -154,6 +154,39 @@ func TestFetchMediaPagesAllRecordsForEditors(t *testing.T) {
 func TestFetchMediaWriterSeesOnlyOwnOrPublic(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
+	f := newPullMediaFixture(t, env)
+
+	if got := fetchAllMediaIDs(t, env, f.writer, 2); !slices.Equal(got, f.writerSees) {
+		t.Fatalf("writer fetch_media = %v, want %v", got, f.writerSees)
+	}
+	rec := env.call(f.writer, SyncRequest{Action: SyncActionFetchMedia})
+	for _, leak := range append(slices.Clone(f.hidden), "代替5", "代替6", "代替7", "代替8", "代替9") {
+		if strings.Contains(rec.Body.String(), leak) {
+			t.Errorf("writer fetch_media leaked %q", leak)
+		}
+	}
+	// ほかの書き手は、自分の画像が無くても公開されている画像とタグの付いた画像は受け取る。
+	if got := fetchAllMediaIDs(t, env, env.token("太郎", auth.RoleWriter), 0); !slices.Equal(got, f.writerSees[1:]) {
+		t.Errorf("another writer fetch_media = %v", got)
+	}
+	editorIDs := fetchAllMediaIDs(t, env, env.token("編集長", auth.RoleEditor), 0)
+	if len(editorIDs) != 9 {
+		t.Errorf("editor fetch_media = %v, want all 9", editorIDs)
+	}
+}
+
+// pullMediaFixture は書き手と、画像 1〜9 の記録（ID は pullHash(n)）と、それを使う状態の違う記事を用意する。
+type pullMediaFixture struct {
+	// writer は書き手のトークン、writerID はその同期ユーザーの ID。
+	writer, writerID string
+	// writerSees は書き手が fetch_media で受け取れる記録（自分の画像1・公開記事の本文の画像2・公開記事のアイキャッチの画像3・
+	// タグの付いた画像4）、hidden は受け取れない記録（ほかの人の下書き5・校閲待ち6・予約7だけで使う画像、どこにも使わない
+	// ほかの人の画像8、ゴミ箱の記事だけで使う画像9）。
+	writerSees, hidden []string
+}
+
+func newPullMediaFixture(t *testing.T, env *syncEnv) pullMediaFixture {
+	t.Helper()
 	writer, writerID := env.syncMember("花子", auth.RoleWriter)
 	past, future := time.Now().UTC().Add(-time.Hour), time.Now().UTC().Add(time.Hour)
 
@@ -181,25 +214,207 @@ func TestFetchMediaWriterSeesOnlyOwnOrPublic(t *testing.T) {
 	if _, err := env.db.Exec(`UPDATE articles SET status = 'deleted' WHERE id = ?`, trashed); err != nil {
 		t.Fatal(err)
 	}
+	return pullMediaFixture{writer: writer, writerID: writerID, writerSees: []string{own, inBody, inFeatured, tagged},
+		hidden: []string{inDraft, inReview, inScheduled, unused, inTrash}}
+}
 
-	want := []string{own, inBody, inFeatured, tagged}
-	if got := fetchAllMediaIDs(t, env, writer, 2); !slices.Equal(got, want) {
-		t.Fatalf("writer fetch_media = %v, want %v", got, want)
+// getMediaFile は記録 id のファイル name の取得（handleSyncMediaFile）を、authorization（空なら付けない）を付けて GET する。
+func getMediaFile(env *syncEnv, id, name, authorization string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, syncMediaFileURLPath(env.server.cfg.SyncAPIPath, id, name), nil)
+	if authorization != "" {
+		req.Header.Set(echo.HeaderAuthorization, authorization)
 	}
-	rec := env.call(writer, SyncRequest{Action: SyncActionFetchMedia})
-	for _, leak := range []string{inDraft, inReview, inScheduled, unused, inTrash, "代替5", "代替6", "代替7", "代替8", "代替9"} {
-		if strings.Contains(rec.Body.String(), leak) {
-			t.Errorf("writer fetch_media leaked %q", leak)
+	return env.serve(req)
+}
+
+// expectMediaFile は rec が画像 name のファイル（seedPullMedia が置いた中身）を返したことを確かめる。
+func expectMediaFile(t *testing.T, rec *httptest.ResponseRecorder, name, what string) {
+	t.Helper()
+	if rec.Code != http.StatusOK || rec.Body.String() != "webp-"+name {
+		t.Errorf("%s: status %d, body %.200q, want the file %s", what, rec.Code, rec.Body.String(), name)
+	}
+}
+
+// 同期 API のトークンで、メディアライブラリの記録のファイルを取得できる（GET <同期 API のパス>/media/<ID>/<ファイル名>）。
+// 取得できるのは fetch_media と同じ境界の記録のファイルだけ: 書き手は fetch_media で受け取れる記録のファイルを取得でき、
+// ほかの人の公開前の画像・どこにも使われていないほかの人の画像は 403（中身を返さない）。編集者はすべてを取得できる。
+// 記録の無い ID・その記録のファイルでない名前・無いファイルは 404。応答は共有のキャッシュに残させない。
+func TestFetchMediaFileFollowsFetchMediaBoundary(t *testing.T) {
+	t.Parallel()
+	env := newSyncEnv(t)
+	f := newPullMediaFixture(t, env)
+	writer, editor := "Bearer "+f.writer, "Bearer "+env.token("編集長", auth.RoleEditor)
+	// 書き手が fetch_media で受け取る記録だけを、ファイルでも取得できる（一覧と同じ境界）。
+	listed := fetchAllMediaIDs(t, env, f.writer, 0)
+	for n := 1; n <= 9; n++ {
+		id := pullHash(n)
+		for _, name := range []string{pullImageNames(n)[0], pullImageNames(n)[3]} {
+			rec := getMediaFile(env, id, name, writer)
+			if slices.Contains(listed, id) {
+				expectMediaFile(t, rec, name, fmt.Sprintf("writer media %d", n))
+			} else {
+				if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "webp-") {
+					t.Errorf("writer media %d %s: status %d, body %.200q, want 403 without the file", n, name, rec.Code, rec.Body.String())
+				}
+			}
+			expectMediaFile(t, getMediaFile(env, id, name, editor), name, fmt.Sprintf("editor media %d", n))
 		}
 	}
-	// ほかの書き手は、自分の画像が無くても公開されている画像とタグの付いた画像は受け取る。
-	if got := fetchAllMediaIDs(t, env, env.token("太郎", auth.RoleWriter), 0); !slices.Equal(got, []string{inBody, inFeatured, tagged}) {
-		t.Errorf("another writer fetch_media = %v", got)
+	if !slices.Equal(listed, f.writerSees) {
+		t.Fatalf("writer fetch_media = %v, want %v", listed, f.writerSees)
 	}
-	editorIDs := fetchAllMediaIDs(t, env, env.token("編集長", auth.RoleEditor), 0)
-	if len(editorIDs) != 9 {
-		t.Errorf("editor fetch_media = %v, want all 9", editorIDs)
+
+	own, ownName := pullHash(1), pullImageNames(1)[2]
+	rec := getMediaFile(env, own, ownName, writer)
+	expectMediaFile(t, rec, ownName, "headers")
+	h := rec.Header()
+	if h.Get(echo.HeaderContentType) != "image/webp" || h.Get(echo.HeaderXContentTypeOptions) != "nosniff" ||
+		h.Get("Cache-Control") != "no-store" || !strings.Contains(h.Get(echo.HeaderContentSecurityPolicy), "sandbox") {
+		t.Errorf("media file headers = %v", h)
 	}
+
+	// 動画の記録は動画のファイルを返す。
+	const videoID, videoName = "clip-1", "abcdefghijklmnopqrstuvwxyz.mp4"
+	env.writeUpload(videoName, string(testMP4))
+	if _, err := env.db.Exec(`INSERT INTO media (id, filename, path_original, mime_type, uploaded_by)
+		VALUES (?, 'clip.mp4', ?, 'video/mp4', ?)`, videoID, filepath.ToSlash(filepath.Join(env.server.cfg.UploadDir, videoName)),
+		f.writerID); err != nil {
+		t.Fatal(err)
+	}
+	rec = getMediaFile(env, videoID, videoName, writer)
+	expectSyncStatus(t, rec, http.StatusOK)
+	if !bytes.Equal(rec.Body.Bytes(), testMP4) || rec.Header().Get(echo.HeaderContentType) != "video/mp4" {
+		t.Errorf("video file = %d bytes, Content-Type %q", rec.Body.Len(), rec.Header().Get(echo.HeaderContentType))
+	}
+
+	// 記録の無い ID・ほかの記録のファイル・名前の形の違うファイル・無いファイルは 404（JSON）。
+	if err := os.Remove(filepath.Join(env.uploadDir, pullImageNames(1)[3])); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ id, name string }{
+		{pullHash(99), pullImageNames(1)[0]},
+		{own, pullImageNames(2)[0]},
+		{own, "photo.png"},
+		{own, pullImageNames(1)[3]},
+	} {
+		rec := getMediaFile(env, c.id, c.name, editor)
+		expectSyncStatus(t, rec, http.StatusNotFound)
+		if ct := rec.Header().Get(echo.HeaderContentType); !strings.HasPrefix(ct, echo.MIMEApplicationJSON) {
+			t.Errorf("404 for %s/%s Content-Type = %q, want JSON", c.id, c.name, ct)
+		}
+	}
+
+	// トークンが無い・無効・取り消し済みは 401、無効にされた同期ユーザーは 403。
+	for _, authorization := range []string{"", "Bearer not-a-token"} {
+		rec := getMediaFile(env, own, ownName, authorization)
+		expectSyncStatus(t, rec, http.StatusUnauthorized)
+		if strings.Contains(rec.Body.String(), "webp-") {
+			t.Errorf("unauthorized request %q got the file", authorization)
+		}
+	}
+	revoked, claims, err := auth.IssueTokenClaims(env.priv, "取り消し", string(auth.RoleEditor), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectMediaFile(t, getMediaFile(env, own, ownName, "Bearer "+revoked), ownName, "before revoking")
+	if _, err := env.db.Exec(`UPDATE sync_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE jti = ?`, claims.ID); err != nil {
+		t.Fatal(err)
+	}
+	rec = getMediaFile(env, own, ownName, "Bearer "+revoked)
+	expectSyncStatus(t, rec, http.StatusUnauthorized)
+	if code := decodeSync[struct{ Code string }](t, rec).Code; code != "token_revoked" {
+		t.Errorf("revoked token code = %q", code)
+	}
+	if _, err := env.db.Exec(`UPDATE users SET is_active = 0 WHERE id = ?`, f.writerID); err != nil {
+		t.Fatal(err)
+	}
+	expectSyncStatus(t, getMediaFile(env, own, ownName, writer), http.StatusForbidden)
+}
+
+// 閲覧制限（Basic 認証）・メンテナンス表示を有効にした公開サーバーでも、書き手のトークンで、自分の画像・公開されている画像の
+// ファイルを同期のメディアのファイルの取得から受け取れる（PC のメディアライブラリの取り込み）。ほかの人の公開前の画像は
+// 403 で、中身を返さない。トークンの無い要求・無効なトークン、ルートそのものでないパスは今までどおり閲覧制限・メンテナンス
+// 表示の対象で、書き手のトークンで /uploads/ は開けないまま。
+func TestFetchMediaFileThroughBasicAuthAndMaintenance(t *testing.T) {
+	t.Parallel()
+	env := newSyncEnv(t)
+	f := newPullMediaFixture(t, env)
+	writer, editor := "Bearer "+f.writer, "Bearer "+env.token("編集長", auth.RoleEditor)
+	own, published, othersDraft := pullHash(1), pullHash(2), pullHash(5)
+	name := func(n int) string { return pullImageNames(n)[0] }
+	denied := func(rec *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "webp-") {
+			t.Errorf("%s: status %d, body %.200q, want 403 without the file", what, rec.Code, rec.Body.String())
+		}
+	}
+	uploadGet := func(authorization string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, UploadURLPrefix+name(1), nil)
+		req.Header.Set(echo.HeaderAuthorization, authorization)
+		return env.serve(req)
+	}
+	rawGet := func(p, authorization string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		if authorization != "" {
+			req.Header.Set(echo.HeaderAuthorization, authorization)
+		}
+		return env.serve(req)
+	}
+	ownPath := syncMediaFileURLPath(env.server.cfg.SyncAPIPath, own, name(1))
+	odd := []string{ownPath + "/", strings.Replace(ownPath, own, "x/../"+own, 1),
+		strings.Replace(ownPath, name(1), strings.Replace(name(1), "-", "%2D", 1), 1)}
+
+	hash, err := auth.HashPassword(testBasicAuthPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.server.setBasicAuth(basicAuthSettings{Enabled: true, User: testBasicAuthUser, PassHash: hash})
+	if !env.server.basicAuthActive() {
+		t.Fatal("basic auth is not active")
+	}
+	challenged := func(rec *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		if rec.Code != http.StatusUnauthorized || !isBasicChallenge(rec.Header()) {
+			t.Errorf("%s: status %d (WWW-Authenticate %q), want the Basic challenge", what, rec.Code, rec.Header().Get(echo.HeaderWWWAuthenticate))
+		}
+	}
+	for _, id := range []int{1, 2} {
+		rec := getMediaFile(env, pullHash(id), name(id), writer)
+		expectMediaFile(t, rec, name(id), fmt.Sprintf("writer media %d through basic auth", id))
+		if got := rec.Header().Get("Cache-Control"); got != basicAuthCacheControl {
+			t.Errorf("Cache-Control = %q, want %q", got, basicAuthCacheControl)
+		}
+	}
+	denied(getMediaFile(env, othersDraft, name(5), writer), "writer others' draft media through basic auth")
+	expectMediaFile(t, getMediaFile(env, othersDraft, name(5), editor), name(5), "editor through basic auth")
+	challenged(getMediaFile(env, own, name(1), ""), "no token")
+	challenged(getMediaFile(env, own, name(1), "Bearer not-a-token"), "invalid token")
+	for _, p := range odd {
+		challenged(rawGet(p, writer), "writer GET "+p)
+	}
+	challenged(uploadGet(writer), "writer upload")
+	expectSyncStatus(t, uploadGet(editor), http.StatusOK)
+
+	// メンテナンス表示の間も同じ。
+	env.server.setBasicAuth(basicAuthSettings{})
+	env.server.maintenance.Store(true)
+	if !env.server.maintenanceActive() {
+		t.Fatal("maintenance is not active")
+	}
+	inMaintenance := func(rec *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "webp-") {
+			t.Errorf("%s: status %d, want the maintenance page", what, rec.Code)
+		}
+	}
+	expectMediaFile(t, getMediaFile(env, own, name(1), writer), name(1), "writer own media in maintenance")
+	expectMediaFile(t, getMediaFile(env, published, name(2), writer), name(2), "writer published media in maintenance")
+	denied(getMediaFile(env, othersDraft, name(5), writer), "writer others' draft media in maintenance")
+	inMaintenance(getMediaFile(env, own, name(1), ""), "no token in maintenance")
+	for _, p := range odd {
+		inMaintenance(rawGet(p, writer), "writer GET "+p+" in maintenance")
+	}
+	inMaintenance(uploadGet(writer), "writer upload in maintenance")
 }
 
 // 管理者は delete_media で公開サーバーの画像の記録を消せる。ファイルは、ほかの記録もゴミ箱にない記事も使っていなければ

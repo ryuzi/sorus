@@ -29,6 +29,12 @@ import (
 //
 // 逆向きに、公開サーバーのメディアライブラリ（AI アプリが公開サーバーで登録した画像など）をこの PC に取り込み（fetch_media。
 // SyncMediaFromRemote）、この PC で消した画像を公開サーバーからも消す（delete_media。sendMediaTombstones）。
+//
+// この PC で変えた説明（代替テキスト・キャプション・タグ。local_dirty_meta）は、読者に見えるかで送り方を分ける:
+//   - タグの付いた画像はフォトギャラリーに出るため、「サイトに反映」と記事の直接公開のときに送る（pushRemoteMedia）。
+//   - タグの無い画像（この PC でも公開サーバーでも）は読者に見えないため、メディアライブラリの取り込みのときに送る
+//     （sendRemoteMediaMeta）。
+//
 // docs/specs/media-sync-ux.md §2.1。
 
 const (
@@ -354,6 +360,8 @@ type RemoteMediaSyncResult struct {
 	Files int
 	// Deleted は、この PC で消した画像のうち、公開サーバーでも消えたと確かめた数（sendMediaTombstones）。
 	Deleted int
+	// Sent は、この PC で変えたタグの無い画像の説明を送り、公開サーバーが保存した記録の数（sendRemoteMediaMeta）。
+	Sent int
 }
 
 // SyncMediaFromRemote は公開サーバーのメディアライブラリの記録（fetch_media）を maxSyncMediaItems 件ずつすべて読み、この PC の
@@ -362,6 +370,9 @@ type RemoteMediaSyncResult struct {
 //   - この PC に無い記録は登録する（登録した人は分からないため空）。この PC で消した画像（media_tombstones）は登録しない。
 //   - この PC にある記録は、この PC に公開サーバーへ送っていない説明の変更（local_dirty_meta）が無ければ、公開サーバーの
 //     代替テキスト・キャプション・タグにそろえる。送っていない変更があれば、この PC の説明を残す。ファイルの場所などは変えない。
+//   - 送っていない変更のある記録のうち、この PC でも公開サーバーでもタグの無いもの（フォトギャラリーに出ない）は、この PC の
+//     説明を公開サーバーへ送り、保存されたら印を外す（sendRemoteMediaMeta。sync_media を使える編集者・管理者の招待のときだけ）。
+//     タグの付いた画像の説明は読者に見えるため、「サイトに反映」で送る（pushRemoteMedia）。
 //   - 取り込んだ記録の画像・動画のファイルのうち、この PC に無いものはバックグラウンドで取得する（小さいサイズから。
 //     WaitForMediaSync で待てる）。
 //
@@ -374,6 +385,8 @@ func (s *Server) SyncMediaFromRemote(ctx context.Context) (RemoteMediaSyncResult
 	if !ok {
 		return res, nil
 	}
+	// 説明を送れるのは sync_media を使える立場（editor, admin）だけ。書き手の招待では、この PC の説明を残すだけにする。
+	sendMeta := syncPermissions[SyncActionSyncMedia](info.Role)
 	if canDeleteSyncMedia(info.Role) {
 		n, err := s.sendMediaTombstones(ctx, cfg)
 		res.Deleted = n
@@ -391,7 +404,7 @@ func (s *Server) SyncMediaFromRemote(ctx context.Context) (RemoteMediaSyncResult
 		if page.Action != SyncActionFetchMedia || len(page.Items) > maxSyncMediaItems || (page.HasMore && len(page.Items) == 0) {
 			return res, unreadable
 		}
-		if err := s.receiveRemoteMediaPage(ctx, cfg, page.Items, &res); err != nil {
+		if err := s.receiveRemoteMediaPage(ctx, cfg, page.Items, sendMeta, &res); err != nil {
 			return res, err
 		}
 		if !page.HasMore {
@@ -403,8 +416,10 @@ func (s *Server) SyncMediaFromRemote(ctx context.Context) (RemoteMediaSyncResult
 
 // receiveRemoteMediaPage は fetch_media の1ページ items をこの PC のメディアライブラリに取り込み、結果を res に足す
 // （SyncMediaFromRemote）。墓標・既にある記録の確かめと書き込みを1つの書き込みトランザクションで行い、その間に消された画像を
-// 登録し直さない。書き込んだ後に、記録の画像・動画のファイルのうちこの PC に無いものを取得の待ち行列に入れる。
-func (s *Server) receiveRemoteMediaPage(ctx context.Context, cfg remoteConfig, items []SyncMedia, res *RemoteMediaSyncResult) error {
+// 登録し直さない。書き込んだ後に、記録の画像・動画のファイルのうちこの PC に無いものを取得の待ち行列に入れる。sendMeta なら、
+// 送っていない説明の変更のある記録のうち、この PC でも公開サーバーでもタグの無いものの説明を公開サーバーへ送る
+// （sendRemoteMediaMeta）。
+func (s *Server) receiveRemoteMediaPage(ctx context.Context, cfg remoteConfig, items []SyncMedia, sendMeta bool, res *RemoteMediaSyncResult) error {
 	res.Listed += len(items)
 	valid := make([]SyncMedia, 0, len(items))
 	ids := make([]string, 0, len(items))
@@ -441,16 +456,27 @@ func (s *Server) receiveRemoteMediaPage(ctx context.Context, cfg remoteConfig, i
 		WHERE media_id IN (SELECT value FROM json_each(?))`, string(rawIDs)); err != nil {
 		return fmt.Errorf("server: remote media: tombstones: %w", err)
 	}
-	var rows []mediaRecord
-	if err := conn.SelectContext(ctx, &rows, `SELECT id, path_original, path_large, path_medium, path_small FROM media
-		WHERE id IN (SELECT value FROM json_each(?))`, string(rawIDs)); err != nil {
+	type localRecord struct {
+		mediaRecord
+		Dirty bool `db:"local_dirty_meta"`
+	}
+	var rows []localRecord
+	if err := conn.SelectContext(ctx, &rows, `SELECT id, path_original, path_large, path_medium, path_small, alt, caption, ai_tags,
+			local_dirty_meta FROM media WHERE id IN (SELECT value FROM json_each(?))`, string(rawIDs)); err != nil {
 		return fmt.Errorf("server: remote media: existing: %w", err)
 	}
-	existing := make(map[string]mediaRecord, len(rows))
+	existing := make(map[string]localRecord, len(rows))
 	for _, r := range rows {
 		existing[r.ID] = r
 	}
-	var files []string
+	// unsent は公開サーバーへ送る説明: 公開サーバーの記録（ファイルの場所などは公開サーバーのまま）に、この PC の説明を入れたもの。
+	var unsent []SyncMedia
+	// files は記録の ID ごとの、取得するファイル（同期のメディアのファイルの取得は記録の ID で境界を確かめる）。
+	type mediaFiles struct {
+		id    string
+		names []string
+	}
+	var files []mediaFiles
 	for _, m := range valid {
 		if slices.Contains(tombstoned, m.ID) {
 			// この PC で消した画像。公開サーバーから消せていなくても登録し直さない。
@@ -467,7 +493,15 @@ func (s *Server) receiveRemoteMediaPage(ctx context.Context, cfg remoteConfig, i
 			if n, _ := r.RowsAffected(); n > 0 {
 				res.Updated++
 			}
-			files = append(files, remoteMediaFetchOrder(local.fileNames())...)
+			// 送っていない説明は、どちらでもタグが無ければ（読者に見えなければ）送る。公開サーバーが受け取れない説明は送らない。
+			if sendMeta && local.Dirty && m.AITags == "" && strings.TrimSpace(local.AITags) == "" {
+				meta := m
+				meta.Alt, meta.Caption, meta.AITags = local.Alt, local.Caption, local.AITags
+				if _, err := normalizeSyncMedia([]SyncMedia{meta}, false); err == nil {
+					unsent = append(unsent, meta)
+				}
+			}
+			files = append(files, mediaFiles{m.ID, remoteMediaFetchOrder(local.fileNames())})
 			continue
 		}
 		path := func(name string) string {
@@ -488,13 +522,36 @@ func (s *Server) receiveRemoteMediaPage(ctx context.Context, cfg remoteConfig, i
 			return fmt.Errorf("server: remote media: add %s: %w", m.ID, err)
 		}
 		res.Added++
-		files = append(files, remoteMediaFetchOrder(m.files())...)
+		files = append(files, mediaFiles{m.ID, remoteMediaFetchOrder(m.files())})
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("server: remote media: %w", err)
 	}
-	res.Files += s.enqueueRemoteFiles(cfg, files)
+	for _, f := range files {
+		res.Files += s.enqueueRemoteFiles(cfg, f.id, f.names)
+	}
+	if len(unsent) > 0 {
+		res.Sent += s.sendRemoteMediaMeta(ctx, cfg, unsent)
+	}
 	return nil
+}
+
+// sendRemoteMediaMeta は、この PC で変えて公開サーバーへ送っていないタグの無い画像の説明を、記録 media（fetch_media が返した
+// 公開サーバーの記録に、この PC の代替テキスト・キャプションを入れたもの。maxSyncMediaItems 件まで）として sync_media で送り、
+// 公開サーバーが保存した記録から印を外して（clearMediaMetaDirty）、その数を返す。ファイルは送らない（公開サーバーにある記録の
+// ファイルをそのまま使い、そろっていない記録は保存されずに印が残る）。送れなければログに残して印を残す（次の取り込みで送り直す）。
+func (s *Server) sendRemoteMediaMeta(ctx context.Context, cfg remoteConfig, media []SyncMedia) int {
+	var out SyncMediaResponse
+	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionSyncMedia, Media: media}, &out)
+	if err == nil && out.Action != SyncActionSyncMedia {
+		err = errors.New("unreadable sync_media response")
+	}
+	if err != nil {
+		s.echo.Logger.Warnf("remote media: send descriptions: %v", err)
+		return 0
+	}
+	s.clearMediaMetaDirty(ctx, media, out.Saved)
+	return len(out.Saved)
 }
 
 // remoteMediaFetchOrder は記録のファイル names のうち公開サーバーから取得できる名前（同期の名前の形の画像・動画）を、
@@ -502,7 +559,7 @@ func (s *Server) receiveRemoteMediaPage(ctx context.Context, cfg remoteConfig, i
 func remoteMediaFetchOrder(names []string) []string {
 	var out []string
 	for _, name := range slices.Backward(names) {
-		if syncImageNamePattern.MatchString(name) || syncVideoNamePattern.MatchString(name) {
+		if syncMediaFileName(name) {
 			out = append(out, name)
 		}
 	}
@@ -652,13 +709,44 @@ func (s *Server) downloadRemoteVideo(ctx context.Context, cfg remoteConfig, name
 	return writeFileExclusive(dst, data)
 }
 
+// downloadRemoteMediaFile は公開サーバーのメディアライブラリの記録 mediaID のファイル name を、同期 API のトークンで
+// 同期のメディアのファイルの取得（<同期 API のパス>/media/<ID>/<ファイル名>。handleSyncMediaFile）から取得し、アップロードと
+// 同じ検査（画像は validateSyncImages、動画は validateSyncVideo）を通ったものだけを dst に保存する（先に保存されていれば
+// fs.ErrExist）。公開サーバーが閲覧制限・メンテナンス表示を有効にしていても、書き手のトークンで fetch_media が返した記録の
+// ファイルを取得できる（/uploads/ は校閲する立場のトークンでしか開けない）。公開サーバーに無ければ errRemoteImageNotFound を返す。
+func (s *Server) downloadRemoteMediaFile(ctx context.Context, cfg remoteConfig, mediaID, name, dst string) error {
+	isVideo := syncVideoNamePattern.MatchString(name)
+	if !syncArticleIDPattern.MatchString(mediaID) || !syncMediaFileName(name) {
+		return fmt.Errorf("remote media: invalid name: %w", errRemoteImageNotFound)
+	}
+	limit := s.cfg.MaxUploadSize
+	if isVideo {
+		limit = s.cfg.MaxVideoUploadSize
+	}
+	data, err := getRemoteURL(ctx, cfg, syncMediaFileURLPath(cfg.endpoint(), mediaID, name), limit)
+	if err == nil && isVideo {
+		err = s.validateSyncVideo(name, data)
+	} else if err == nil {
+		err = s.validateSyncImages([]SyncImage{{Name: name, Data: data}})
+	}
+	if err != nil {
+		return fmt.Errorf("remote media %s: %w", name, err)
+	}
+	return writeFileExclusive(dst, data)
+}
+
 // getRemoteFile は公開サーバーのファイル urlPath（/uploads/… や /attachments/<ID>/download）を同期 API のトークンで取得し、
-// 中身を返す。公開サーバーが閲覧制限を有効にしていても、閲覧用のパスワードの代わりにトークンで取得できる（syncTokenReadsUpload）。
-// max バイトを超えるものは断り、公開サーバーに無ければ（404）errRemoteImageNotFound を返す。リダイレクトは追わず（トークンを
-// 設定した公開サーバーにだけ送る）、大きなファイルのため制限時間を延ばした HTTP クライアントで取得する。エラーには URL・
-// トークンを入れない。
+// 中身を返す（getRemoteURL）。公開サーバーが閲覧制限を有効にしていても、閲覧用のパスワードの代わりにトークンで取得できる
+// （syncTokenReadsUpload）。
 func getRemoteFile(ctx context.Context, cfg remoteConfig, urlPath string, max int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.URL+urlPath, nil)
+	return getRemoteURL(ctx, cfg, cfg.URL+urlPath, max)
+}
+
+// getRemoteURL は公開サーバーの URL rawURL のファイルを同期 API のトークンで取得し、中身を返す。max バイトを超えるものは断り、
+// 公開サーバーに無ければ（404）errRemoteImageNotFound を返す。リダイレクトは追わず（トークンを設定した公開サーバーにだけ送る）、
+// 大きなファイルのため制限時間を延ばした HTTP クライアントで取得する。エラーには URL・トークンを入れない。
+func getRemoteURL(ctx context.Context, cfg remoteConfig, rawURL string, max int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, errors.New("invalid server URL")
 	}

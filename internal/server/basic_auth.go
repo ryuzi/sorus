@@ -252,6 +252,9 @@ func (s *Server) basicAuthMiddleware() echo.MiddlewareFunc {
 //   - 添付資料のダウンロード（/attachments/<ID>/download。syncAttachmentDownloadPath）への GET: 提出できるロール
 //     （writer, editor, admin）。書き手がほかの人の公開前の記事の資料を読めないことは、届いた先の syncAttachmentDownload が
 //     fetch_attachments と同じ境界で確かめる。
+//   - メディアライブラリの記録のファイルの取得（<同期 API のパス>/media/<ID>/<ファイル名>。syncMediaFilePath）への GET:
+//     fetch_media を使えるロール（writer, editor, admin）。書き手がほかの人の公開前の画像を読めないことは、届いた先の
+//     handleSyncMediaFile が fetch_media と同じ境界で確かめる。書き手のトークンで開けないのは /uploads/ のままにする。
 func (s *Server) syncTokenReadsUpload(c echo.Context) bool {
 	r := c.Request()
 	var allowed func(auth.Role) bool
@@ -260,6 +263,8 @@ func (s *Server) syncTokenReadsUpload(c echo.Context) bool {
 		allowed = auth.CanFetchPending
 	case r.Method == http.MethodGet && syncAttachmentDownloadPath(r):
 		allowed = auth.CanSubmitDraft
+	case r.Method == http.MethodGet && s.syncMediaFilePath(r):
+		allowed = syncPermissions[SyncActionFetchMedia]
 	default:
 		return false
 	}
@@ -284,6 +289,18 @@ func syncAttachmentDownloadPath(r *http.Request) bool {
 	}
 	id, ok := strings.CutSuffix(rest, "/download")
 	return ok && syncAttachmentIDPattern.MatchString(id)
+}
+
+// syncMediaFilePath は r のパスが、ルートでメディアライブラリの記録のファイルの取得（handleSyncMediaFile）に届く
+// <同期 API のパス>/media/<ID>/<ファイル名>（ID は syncArticleIDPattern、ファイル名は同期の画像・動画の名前の形）そのものかを
+// 返す。符号化した表記や "." を含む表記は対象にしない。
+func (s *Server) syncMediaFilePath(r *http.Request) bool {
+	rest, ok := strings.CutPrefix(r.URL.Path, s.cfg.SyncAPIPath+syncMediaFileSegment)
+	if !ok || (r.URL.RawPath != "" && r.URL.RawPath != r.URL.Path) {
+		return false
+	}
+	id, name, ok := strings.Cut(rest, "/")
+	return ok && syncArticleIDPattern.MatchString(id) && syncMediaFileName(name)
 }
 
 // hasBearerAuthorization は r に Authorization: Bearer が付いているかを返す（トークンの正否は見ない）。

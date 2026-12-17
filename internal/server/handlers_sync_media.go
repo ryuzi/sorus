@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -371,6 +372,8 @@ func (r fetchedMediaRow) syncMedia() SyncMedia {
 //   - このトークンで登録した画像（uploaded_by がトークンの同期ユーザー。syncUserID）
 //   - 読者に見えている記事（article.VisibleCondition）の本文かアイキャッチで使われている画像（visibleArticleMediaIDs）
 //   - タグの付いた画像（公開サイトのギャラリーはタグで画像を選ぶ）
+//
+// PC は返した行のファイルを、同じ境界で同期のメディアのファイルの取得（handleSyncMediaFile）から受け取る。
 func (s *Server) syncFetchMedia(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	limit := req.Limit
 	if limit <= 0 || limit > maxSyncMediaItems {
@@ -389,7 +392,7 @@ func (s *Server) syncFetchMedia(c echo.Context, claims *auth.Claims, req *SyncRe
 		if err != nil {
 			return fmt.Errorf("server: sync fetch media: %w", err)
 		}
-		where = ` WHERE m.uploaded_by = ? OR TRIM(m.ai_tags) != '' OR m.id IN (SELECT value FROM json_each(?))`
+		where = ` WHERE ` + syncWriterMediaSQL + ` OR m.id IN (SELECT value FROM json_each(?))`
 		args = append(args, syncUserID(claims), string(list))
 	}
 	var total int
@@ -408,6 +411,160 @@ func (s *Server) syncFetchMedia(c echo.Context, claims *auth.Claims, req *SyncRe
 	}
 	res.HasMore = offset+len(rows) < total
 	return c.JSON(http.StatusOK, res)
+}
+
+// syncWriterMediaSQL は、書き手が fetch_media で受け取れる media の行（別名 m）のうち、記事を読まずに決まるもの（このトークンで
+// 登録した画像・タグの付いた画像）の条件。引数は同期ユーザーの ID（syncUserID）。残りの「読者に見えている記事で使われている
+// 画像」は、一覧では visibleArticleMediaIDs、1つの記録では visibleArticlesUse で決める。
+const syncWriterMediaSQL = `(m.uploaded_by = ? OR TRIM(m.ai_tags) != '')`
+
+// syncMediaFileSegment は、同期 API のパスの下で、メディアライブラリの記録のファイルを返すルート（handleSyncMediaFile）の区間。
+const syncMediaFileSegment = "/media/"
+
+// syncMediaFileURLPath は、同期 API のパス syncPath の下で、記録 id のファイル name を返すパス
+// （<同期 API のパス>/media/<記録の ID>/<ファイル名>）を返す。PC は公開サーバーの同期 API の URL（remoteConfig.endpoint）を
+// syncPath に渡す。
+func syncMediaFileURLPath(syncPath, id, name string) string {
+	return syncPath + syncMediaFileSegment + id + "/" + name
+}
+
+// syncMediaFileName は name が同期の名前の形の画像・動画のファイル名かを返す（PC が公開サーバーから取得できるファイル）。
+func syncMediaFileName(name string) bool {
+	return syncImageNamePattern.MatchString(name) || syncVideoNamePattern.MatchString(name)
+}
+
+// handleSyncMediaFile は、PC がメディアライブラリを取り込むとき（SyncMediaFromRemote）に、記録 :id のファイル :name を同期 API の
+// トークン（Authorization: Bearer）で返す（GET <同期 API のパス>/media/:id/:name）。公開サイトの /uploads/ は閲覧制限・
+// メンテナンス表示の間、校閲する立場のトークンでしか開けないが、このルートは書き手のトークンでも開ける（syncTokenReadsUpload）。
+// 返すのは fetch_media と同じ境界のファイルだけ（serveSyncMediaFile）。同期 API の鍵の無いサーバーでは、無いページと同じ 404。
+// 失敗は同期 API と同じく、理由の種類（code）を付けた JSON で返す（syncErrorHandler）。
+func (s *Server) handleSyncMediaFile(c echo.Context) error {
+	pub := s.syncPublicKey()
+	if pub == nil {
+		return echo.ErrNotFound
+	}
+	err := s.serveSyncMediaFile(c, pub)
+	var he *echo.HTTPError
+	if err != nil && !c.Response().Committed && errors.As(err, &he) {
+		return s.syncErrorHandler(he, c)
+	}
+	return err
+}
+
+// serveSyncMediaFile は同期 API のトークンで、記録 :id のファイル :name（fetch_media がその記録について返すファイル名のどれか）を
+// 返す。トークンが無効・期限切れ・取り消し済みなら 401、fetch_media の権限の無いロール・無効にされた同期ユーザーなら 403、
+// 記録が無い・その記録のファイルでない・ファイルが無ければ 404。書き手が fetch_media で受け取れない記録（ほかの人の公開前の画像・
+// どこにも使われていないほかの人の画像）なら 403（syncFetchMedia と同じ境界）。応答は共有のキャッシュに残させない。
+func (s *Server) serveSyncMediaFile(c echo.Context, pub ed25519.PublicKey) error {
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+	claims, err := s.verifySyncToken(c, pub)
+	if err != nil {
+		return err
+	}
+	if !syncPermissions[SyncActionFetchMedia](claims.Role) {
+		return echo.NewHTTPError(http.StatusForbidden, fmt.Sprintf("このトークン（%s）には %s の権限がありません", claims.Role, SyncActionFetchMedia))
+	}
+	ctx := c.Request().Context()
+	if err := s.checkSyncUserActive(ctx, claims); err != nil {
+		return err
+	}
+	notFound := echo.NewHTTPError(http.StatusNotFound, "画像・動画のファイルが見つかりません")
+	id, name := c.Param("id"), c.Param("name")
+	if !syncArticleIDPattern.MatchString(id) || !syncMediaFileName(name) {
+		return notFound
+	}
+	var row struct {
+		fetchedMediaRow
+		Listed bool `db:"listed"`
+	}
+	err = s.db.GetContext(ctx, &row, `SELECT m.id, m.path_original, m.path_large, m.path_medium, m.path_small, m.mime_type,
+			COALESCE(`+syncWriterMediaSQL+`, 0) AS listed
+		FROM media m WHERE m.id = ?`, syncUserID(claims), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return notFound
+	}
+	if err != nil {
+		return fmt.Errorf("server: sync media file: %w", err)
+	}
+	if !slices.Contains(row.syncMedia().files(), name) {
+		return notFound
+	}
+	if !auth.CanFetchPending(claims.Role) && !row.Listed {
+		rec := mediaRecord{PathOriginal: row.PathOriginal, PathLarge: row.PathLarge, PathMedium: row.PathMedium, PathSmall: row.PathSmall}
+		used, err := s.visibleArticlesUse(ctx, rec.fileNames(), s.now())
+		if err != nil {
+			return err
+		}
+		if !used {
+			return echo.NewHTTPError(http.StatusForbidden, "ほかの人の公開前の画像・動画は取得できません")
+		}
+	}
+
+	f, err := os.Open(filepath.Join(s.cfg.UploadDir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return notFound
+	}
+	if err != nil {
+		return fmt.Errorf("server: sync media file: %w", err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("server: sync media file: %w", err)
+	}
+	if !st.Mode().IsRegular() {
+		return notFound
+	}
+	// 動画は数百 MB になるため、有効なトークンの要求に限り、応答を書き終えるまでの期限を延ばす（同期 API と同じ）。
+	extendSyncDeadlines(c)
+	h := c.Response().Header()
+	h.Set(echo.HeaderContentType, syncMediaFileType(name))
+	h.Set(echo.HeaderXContentTypeOptions, "nosniff")
+	// 万一ブラウザが表示しても、スクリプトの実行や外部への通信をさせない。
+	h.Set(echo.HeaderContentSecurityPolicy, "default-src 'none'; sandbox")
+	http.ServeContent(c.Response(), c.Request(), "", st.ModTime(), f)
+	return nil
+}
+
+// syncMediaFileType は同期の名前の形のファイル name の Content-Type を返す（画像は WebP、動画は MP4・WebM）。
+func syncMediaFileType(name string) string {
+	switch {
+	case strings.HasSuffix(name, ".mp4"):
+		return video.MimeMP4
+	case strings.HasSuffix(name, ".webm"):
+		return video.MimeWebM
+	}
+	return "image/webp"
+}
+
+// visibleArticlesUse は、読者に見えている記事（公開中で、公開日時が now 以前）のどれかが、uploads/ のファイル names のどれかを
+// 本文かアイキャッチで使っているかを返す（1つの記録について visibleArticleMediaIDs と同じ判定をする）。すべての記事の本文を
+// 読まないよう、画像のハッシュか動画のファイル名を含む記事だけを読む。
+func (s *Server) visibleArticlesUse(ctx context.Context, names []string, now time.Time) (bool, error) {
+	where, args := article.VisibleCondition, []any{article.StatusPublished, now.UTC()}
+	var keys []string
+	for _, name := range names {
+		key := name
+		switch {
+		case syncImageNamePattern.MatchString(name):
+			key = name[:32] // syncFileRefs.uses と同じく、画像はハッシュで照らし合わせる。
+		case !syncVideoNamePattern.MatchString(name):
+			continue
+		}
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+			args = append(args, key, key)
+		}
+	}
+	if len(keys) == 0 {
+		return false, nil
+	}
+	contains := `(instr(COALESCE(a.content_markdown, ''), ?) > 0 OR instr(COALESCE(a.featured_image_url, ''), ?) > 0)`
+	refs, err := s.articleFileRefs(ctx, where+` AND (`+strings.Repeat(contains+` OR `, len(keys)-1)+contains+`)`, args...)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(names, refs.uses), nil
 }
 
 // visibleArticleMediaIDs は読者に見えている記事（公開中で、公開日時が now 以前）の本文かアイキャッチで使われている画像・動画の
@@ -531,7 +688,7 @@ func (s *Server) syncDeleteMedia(c echo.Context, req *SyncRequest) error {
 			return c.JSON(http.StatusOK, res)
 		}
 		for _, name := range names {
-			if !syncImageNamePattern.MatchString(name) && !syncVideoNamePattern.MatchString(name) {
+			if !syncMediaFileName(name) {
 				continue
 			}
 			if refs.uses(name) || s.mediaFileShared(name) {

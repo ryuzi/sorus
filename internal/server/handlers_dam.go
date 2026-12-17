@@ -1017,7 +1017,8 @@ func (s *Server) handleMediaUpdate(c echo.Context) error {
 }
 
 // updateMediaMeta は画像 id の代替テキスト・キャプション・タグを meta にする。値が変わるときは、公開サーバーへ送っていない
-// 説明の変更の印（local_dirty_meta）を付け、公開サーバーからの取り込みで上書きしない（送れたら pushRemoteMedia が外す）。
+// 説明の変更の印（local_dirty_meta）を付け、公開サーバーからの取り込みで上書きしない。送れたら印を外す: タグの付いた画像は
+// 「サイトに反映」（pushRemoteMedia）、タグの無い画像はメディアライブラリの取り込み（SyncMediaFromRemote）で送る。
 func (s *Server) updateMediaMeta(id string, meta mediaMeta) (sql.Result, error) {
 	return s.db.Exec(`UPDATE media SET alt = ?, caption = ?, ai_tags = ?,
 			local_dirty_meta = CASE WHEN alt IS ? AND caption IS ? AND ai_tags IS ? THEN local_dirty_meta ELSE 1 END
