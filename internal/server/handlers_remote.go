@@ -1628,8 +1628,14 @@ type remotePendingItem struct {
 // 記事の種類が無効なときは、欠落の一覧を空として扱わず、通常の応答エラー（remoteCodeUnreadable）として止める。
 // 空配列 [] は non-nil の空スライスとして読めるため正常に通る（欠落・null だけが nil になり拒否される）。
 func fetchRemoteQueue(ctx context.Context, cfg remoteConfig) (*SyncPendingResponse, error) {
+	return fetchRemoteQueueFor(ctx, cfg, "")
+}
+
+// fetchRemoteQueueFor は fetchRemoteQueue と同じ一覧を、articleID が空でなければその記事だけに絞って返す（その記事が無い・
+// この招待では読めない記事なら、どの一覧も空）。
+func fetchRemoteQueueFor(ctx context.Context, cfg remoteConfig, articleID string) (*SyncPendingResponse, error) {
 	var out SyncPendingResponse
-	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchPending}, &out); err != nil {
+	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchPending, ArticleID: articleID}, &out); err != nil {
 		return nil, err
 	}
 	if out.Action != SyncActionFetchPending ||
@@ -1838,6 +1844,8 @@ func (s *Server) handleRemotePublishedImport(c echo.Context) error {
 		return remoteFailure(c, err)
 	case out.Article.ID != id:
 		return echo.NewHTTPError(http.StatusBadGateway, i18n.Translate(lang, "remote_error_unreadable"))
+	case !s.remoteReadableBy(currentUser(c), cfg, &out.Article):
+		return echo.NewHTTPError(http.StatusForbidden, i18n.Translate(lang, "article_err_edit_other_writer"))
 	case out.Article.Status != article.StatusPublished:
 		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_local_unimportable", i18n.Translate(lang, "status_"+string(out.Article.Status))))
 	}
@@ -2168,6 +2176,12 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 		return remoteFailure(c, err)
 	case out.Article.ID != id:
 		return echo.NewHTTPError(http.StatusBadGateway, i18n.Translate(lang, "remote_error_unreadable"))
+	case !s.remoteReadableBy(user, cfg, &out.Article):
+		// 招待が編集者以上でも、この PC の書き手には、公開サーバーが書き手の招待に断る記事（403）と同じに扱う。
+		if check {
+			return c.NoContent(http.StatusNoContent)
+		}
+		return echo.NewHTTPError(http.StatusForbidden, i18n.Translate(lang, "article_err_edit_other_writer"))
 	}
 	published := out.Article.Status == article.StatusPublished || local != nil && local.Status == article.StatusPublished
 	if published && !user.HasRole(auth.RoleEditor) {

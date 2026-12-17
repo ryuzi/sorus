@@ -1694,6 +1694,74 @@ func TestSyncWriterCannotTouchOthersUnpublished(t *testing.T) {
 	}
 }
 
+// release_checkout も checkout と同じく編集ロックを取ってから印を外す。ほかの人が管理画面で編集中（編集ロック）の間は、印を
+// 外さずに 409 を返す（ほかの操作が印を確かめてから書き込むまでの間に外さない）。外した後に編集ロックを残さない。
+func TestSyncReleaseCheckoutTakesEditLock(t *testing.T) {
+	t.Parallel()
+	env := newSyncEnv(t)
+	editor := env.token("編集長", auth.RoleEditor)
+	id := env.seedReview("校閲待ちの原稿", "release-lock")
+	release := SyncRequest{Action: SyncActionReleaseCheckout, ArticleID: id, ClientID: "pc-editor"}
+	expectSyncStatus(t, env.call(editor, SyncRequest{Action: SyncActionCheckout, ArticleID: id, ClientID: "pc-editor"}), http.StatusOK)
+	if _, err := env.server.locker.Acquire(t.Context(), id, chief.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectSyncStatus(t, env.call(editor, release), http.StatusConflict)
+	if a := env.getArticle(id); a.CheckedOutClient != "pc-editor" || a.LockedBy == nil || *a.LockedBy != chief.ID {
+		t.Fatalf("article after a release during another edit = %+v, want the checkout and the lock kept", a)
+	}
+	if err := env.server.locker.Release(t.Context(), id, chief.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectSyncStatus(t, env.call(editor, release), http.StatusOK)
+	if a := env.getArticle(id); a.CheckedOutBy != "" || a.CheckedOutAt != nil || a.LockedBy != nil {
+		t.Fatalf("article after the release = %+v, want no checkout and no lock", a)
+	}
+}
+
+// fetch_pending に article_id を付けると、4つの一覧をその記事だけに絞る（PC が記事を開くときに、変更案の有無を1件だけ確かめる）。
+// 書き手の絞り込み（自分の記事だけ）はそのままで、ほかの人の公開前の記事を指せば、どの一覧も空にする。
+func TestSyncFetchPendingForOneArticle(t *testing.T) {
+	t.Parallel()
+	env := newSyncEnv(t)
+	hanako, hanakoID := env.syncMember("花子", auth.RoleWriter)
+	editor := env.token("編集長", auth.RoleEditor)
+	const secret = "ほかの人の原稿の本文"
+	proposed := seedArticle(t, env.db, article.Article{Title: "花子の原稿", Slug: "hanako-review", ContentMarkdown: "元の本文",
+		Status: article.StatusReview, AuthorID: hanakoID})
+	env.seedProposal(proposed, "prop-one", mcp.ProposalChanges{ContentMarkdown: strPtr("AI が直した本文")})
+	seedArticle(t, env.db, article.Article{Title: "花子の下書き", Slug: "hanako-draft", ContentMarkdown: "別の本文", Status: article.StatusDraft, AuthorID: hanakoID})
+	others := seedArticle(t, env.db, article.Article{Title: "人の原稿", Slug: "others-review", ContentMarkdown: secret, Status: article.StatusReview})
+	fetch := func(token, id string) SyncPendingResponse {
+		t.Helper()
+		rec := env.call(token, SyncRequest{Action: SyncActionFetchPending, ArticleID: id})
+		expectSyncStatus(t, rec, http.StatusOK)
+		if strings.Contains(rec.Body.String(), "AI が直した本文") {
+			t.Errorf("fetch_pending for %s returned the proposal contents", id)
+		}
+		return decodeSync[SyncPendingResponse](t, rec)
+	}
+	for name, token := range map[string]string{"writer": hanako, "editor": editor} {
+		res := fetch(token, proposed)
+		if len(res.Articles) != 1 || res.Articles[0].ID != proposed || len(res.Drafts)+len(res.Scheduled)+len(res.Proposals) != 0 {
+			t.Fatalf("%s fetch_pending for one article = %+v", name, res)
+		}
+		if pp := res.Articles[0].PendingProposal; pp == nil || pp.ID != "prop-one" || pp.ContentMarkdown != "" {
+			t.Errorf("%s proposal summary = %+v", name, pp)
+		}
+	}
+	rec := env.call(hanako, SyncRequest{Action: SyncActionFetchPending, ArticleID: others})
+	expectSyncStatus(t, rec, http.StatusOK)
+	expectNotContains(t, rec.Body.String(), others, secret)
+	if res := decodeSync[SyncPendingResponse](t, rec); len(res.Articles)+len(res.Drafts)+len(res.Scheduled)+len(res.Proposals) != 0 {
+		t.Errorf("writer fetch_pending for the other writer's article = %+v", res)
+	}
+	if res := fetch(editor, others); len(res.Articles) != 1 || res.Articles[0].ContentMarkdown != secret {
+		t.Errorf("editor fetch_pending for the other writer's article = %+v", res)
+	}
+	expectSyncStatus(t, env.call(editor, SyncRequest{Action: SyncActionFetchPending, ArticleID: "../not an id"}), http.StatusBadRequest)
+}
+
 // save_draft（PC の下書き保存の自動同期）は、記事を下書きのまま公開サーバーへ預ける。校閲待ちにはせず、公開ページにも出さない。
 // submit_draft は、送られた記事の状態（PC の記事の状態。提出する原稿はふつう下書き）に関わらず、今までどおり校閲待ちにする。
 func TestSyncAPISaveDraft(t *testing.T) {

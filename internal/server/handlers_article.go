@@ -653,6 +653,11 @@ func (s *Server) refreshArticleList(ctx context.Context, user *auth.User, opts l
 	}()
 	go func() {
 		s.RetryRemoteDraftSyncs(ctx)
+		if opts.AllPublished {
+			// 「公開済みの全記事」は公開一覧だけで描く。自分の公開前の記事（本文をまとめて返す fetch_pending）は読まない。
+			ownCh <- pendingResult{}
+			return
+		}
 		own, err := s.fetchOwnRemoteArticles(ctx, cfg)
 		r := pendingResult{err: err}
 		for i := range own {
@@ -2474,13 +2479,18 @@ func makeArticleListSource(published, own []articleRemoteSummary, localUser, rem
 			r.lang, r.translation_group_id, r.source_article_id, r.is_outdated, r.remote_author_name
 		FROM remote_articles r LEFT JOIN articles l ON l.id = r.id`
 	args := []any{string(raw)}
+	// A local article's server author is the catalog's author, else the one recorded
+	// when it was received. Articles only sent from this PC have none recorded yet
+	// (receiving records it); those belong to their local author.
 	switch {
 	case allPublished && !publishedFetched:
+		// Offline, list the published articles known to be on the server: received
+		// ones and ones sent from this PC.
 		cte += ` UNION ALL
 		SELECT l.id, l.title, l.slug, l.status, l.kind, l.updated_at, l.published_at,
-			CASE WHEN l.remote_author_id = ? THEN l.author_id ELSE '' END, l.locked_by, l.locked_at,
+			CASE WHEN l.remote_author_id IN (?, '') THEN l.author_id ELSE '' END, l.locked_by, l.locked_at,
 			l.lang, l.translation_group_id, l.source_article_id, l.is_outdated, ''
-		FROM articles l WHERE l.status = 'published' AND l.remote_author_id != ''`
+		FROM articles l WHERE l.status = 'published' AND l.remote_updated_at IS NOT NULL`
 		args = append(args, remoteUser)
 	case !allPublished:
 		cte += ` WHERE r.remote_author_id = ? AND l.id IS NULL
@@ -2491,8 +2501,7 @@ func makeArticleListSource(published, own []articleRemoteSummary, localUser, rem
 		FROM articles l LEFT JOIN remote_articles r ON r.id = l.id
 		WHERE (l.author_id = ? OR l.status = 'published')
 			AND (COALESCE(NULLIF(r.remote_author_id, ''), l.remote_author_id) = ?
-				OR l.author_id = ? AND r.id IS NULL AND l.remote_author_id = ''
-				AND (l.status != 'published' OR l.remote_updated_at IS NULL))`
+				OR COALESCE(NULLIF(r.remote_author_id, ''), l.remote_author_id) = '' AND l.author_id = ?)`
 		args = append(args, remoteUser, localUser, remoteUser, localUser)
 	}
 	return articleListSource{cte: cte + `) `, table: "listed_articles", args: args}

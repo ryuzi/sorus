@@ -307,6 +307,82 @@ func TestRemoteSyncEngineRemovesWithdrawnMirrors(t *testing.T) {
 	}
 }
 
+// 公開一覧から消えたほかの人の記事は、公開サーバーで1件ずつ確かめてから消す。予約中になった（編集者の招待には見える）記事の
+// ミラーと、予約中のまま受け取った記事は、一覧に無いことを理由に消さない。書き手の招待には、ほかの人の予約中の記事は公開前の
+// 記事と区別できない（403）ため、取り下げた記事と同じに扱う。
+func TestRemoteSyncEngineKeepsMirrorsRescheduledOnServer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		role auth.Role
+		user testUser
+		// keep は、公開サーバーで予約中になった記事のミラーを残すか。
+		keep bool
+	}{{auth.RoleEditor, chief, true}, {auth.RoleWriter, studentA, false}} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			t.Parallel()
+			e := newPCUXEnv(t, "member", tc.role)
+			proxy := newSyncProxy(t, e.remote)
+			proxy.configureVia(e, "member", tc.role)
+			s := e.local.server
+			ctx := t.Context()
+			user := authUser(tc.user)
+			seed := func(slug string) string {
+				return seedArticle(t, e.remote.db, article.Article{Title: slug, Slug: slug, ContentMarkdown: "公開記事の本文",
+					Status: article.StatusPublished, PublishedAt: ago(time.Hour), AuthorID: studentB.ID})
+			}
+			rescheduled, withdrawn, deleted := seed("rescheduled"), seed("withdrawn"), seed("deleted")
+			if res, err := s.SyncPublishedFromRemote(ctx, user); err != nil || len(res.Received) != 3 {
+				t.Fatalf("initial sync = %+v, %v", res, err)
+			}
+			future := time.Now().Add(24 * time.Hour).UTC()
+			// 公開サーバーで、下書きに戻してから予約し直した・下書きに戻した・削除した。
+			if _, err := e.remote.db.Exec(`UPDATE articles SET published_at = ? WHERE id = ?`, future, rescheduled); err != nil {
+				t.Fatal(err)
+			}
+			a := e.remote.getArticle(withdrawn)
+			a.Status = article.StatusDraft
+			if err := e.remote.server.articles.Save(a); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.remote.server.articles.SoftDelete(deleted); err != nil {
+				t.Fatal(err)
+			}
+			if res, err := s.SyncPublishedFromRemote(ctx, user); err != nil || res.Listed != 0 {
+				t.Fatalf("sync after the changes = %+v, %v", res, err)
+			}
+			for _, id := range []string{withdrawn, deleted} {
+				if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, id); n != 0 {
+					t.Errorf("withdrawn mirror %s still exists", id)
+				}
+			}
+			n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ? AND status = ?`, rescheduled, article.StatusPublished)
+			if kept := n == 1; kept != tc.keep {
+				t.Errorf("mirror of the article scheduled on the server kept = %t, want %t", kept, tc.keep)
+			}
+			if !tc.keep {
+				return
+			}
+
+			// 編集者が開いて受け取った予約中の記事は、公開一覧に無くても消さず、公開サーバーに確かめにもいかない。
+			scheduled := seedArticle(t, e.remote.db, article.Article{Title: "人の予約記事", Slug: "scheduled", ContentMarkdown: "予約の本文",
+				Status: article.StatusPublished, PublishedAt: &future, AuthorID: studentB.ID})
+			if res, err := s.AutoReceiveForEdit(ctx, scheduled, user); err != nil || res.Status != AutoReceiveOK || !res.Received {
+				t.Fatalf("open a scheduled article = %+v, %v", res, err)
+			}
+			proxy.reset()
+			if _, err := s.SyncPublishedFromRemote(ctx, user); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.local.mustGetArticle(scheduled); got.Status != article.StatusPublished || got.PublishedAt == nil || !got.PublishedAt.After(time.Now()) {
+				t.Errorf("received scheduled article = %+v, want it kept as scheduled", got)
+			}
+			if got := proxy.count(SyncActionPullArticle, scheduled); got != 0 {
+				t.Errorf("published sync pulled the scheduled article %d times", got)
+			}
+		})
+	}
+}
+
 func TestRemoteSyncEngineKeepsMirrorsWhenPublishedPaginationStops(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
@@ -517,7 +593,117 @@ func TestRemoteSyncEngineAutoReceiveForEdit(t *testing.T) {
 	}
 }
 
-// 編集者の招待では、届いた原稿（校閲待ち）を開くと受け取って編集中の印を付け、確認待ちの変更案は fetch_proposal で確かめる。
+// 招待が編集者以上でも、この PC の利用者が書き手なら、開くときに受け取れるのは書き手の招待と同じ記事だけ（自分の招待で書いた
+// 記事と、読者に見えている公開中の記事）。ほかの人の下書き・校閲待ち・予約中の記事は、公開サーバーが書き手に断るとき（403）と
+// 同じに扱い、本文も編集中の人も返さず、この PC に写さず、編集中の印も付けない。
+func TestRemoteSyncEngineAutoReceiveLocalWriterWithEditorInvite(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	s := e.local.server
+	ctx := t.Context()
+	writer := authUser(studentA)
+	me := remoteAuthor(t, e)
+	clientID := s.remoteClientID(ctx)
+	const secret = "ほかの人の公開前の本文"
+	future := time.Now().Add(24 * time.Hour)
+	others := map[string]string{
+		"draft": seedArticle(t, e.remote.db, article.Article{Title: "人の下書き", Slug: "others-draft", ContentMarkdown: secret,
+			Status: article.StatusDraft, AuthorID: studentB.ID}),
+		"review": seedArticle(t, e.remote.db, article.Article{Title: "人の校閲待ち", Slug: "others-review", ContentMarkdown: secret,
+			Status: article.StatusReview, AuthorID: studentB.ID}),
+		"scheduled": seedArticle(t, e.remote.db, article.Article{Title: "人の予約", Slug: "others-scheduled", ContentMarkdown: secret,
+			Status: article.StatusPublished, PublishedAt: &future, AuthorID: studentB.ID}),
+		"checked out elsewhere": seedArticle(t, e.remote.db, article.Article{Title: "別の PC で編集中の人の下書き", Slug: "others-busy",
+			ContentMarkdown: secret, Status: article.StatusDraft, AuthorID: studentB.ID}),
+	}
+	if err := e.remote.server.articles.SetCheckout(ctx, others["checked out elsewhere"], "鈴木", "other-pc", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for state, id := range others {
+		res, err := s.AutoReceiveForEdit(ctx, id, writer)
+		if err != nil || res.Status != AutoReceiveNotFound || res.Server != nil || res.Received || res.CheckedOut || res.CheckedOutBy != "" {
+			t.Errorf("local writer opening %s = %+v, %v; want %s without the server article", state, res, err, AutoReceiveNotFound)
+		}
+		if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, id); n != 0 {
+			t.Errorf("local writer received the other writer's %s article", state)
+		}
+		if got := e.remote.getArticle(id); got.CheckedOutClient == clientID {
+			t.Errorf("local writer checked out the other writer's %s article", state)
+		}
+	}
+
+	// 自分の招待で書いた下書きと、ほかの人の公開中の記事は、今までどおり受け取れる。
+	own := seedArticle(t, e.remote.db, article.Article{Title: "別の PC で書いた下書き", Slug: "own-draft", ContentMarkdown: "自分の本文",
+		Status: article.StatusDraft, AuthorID: me})
+	if res, err := s.AutoReceiveForEdit(ctx, own, writer); err != nil || res.Status != AutoReceiveOK || !res.Received || !res.CheckedOut {
+		t.Fatalf("local writer opening an own draft = %+v, %v", res, err)
+	}
+	live := seedArticle(t, e.remote.db, article.Article{Title: "人の公開記事", Slug: "others-live", ContentMarkdown: "公開中の本文",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour), AuthorID: studentB.ID})
+	if res, err := s.AutoReceiveForEdit(ctx, live, writer); err != nil || res.Status != AutoReceiveOK || !res.Received {
+		t.Fatalf("local writer opening a published article = %+v, %v", res, err)
+	}
+
+	// 写した公開記事が、公開サーバーでほかの人の下書きに戻って書き直されても、書き手のこの PC には新しい本文を写さない。
+	withdrawn := e.remote.getArticle(live)
+	withdrawn.Status, withdrawn.ContentMarkdown = article.StatusDraft, secret
+	if err := e.remote.server.articles.Save(withdrawn); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.AutoReceiveForEdit(ctx, live, writer); err != nil || res.Status != AutoReceiveNotFound || res.Server != nil {
+		t.Fatalf("local writer reopening a withdrawn article = %+v, %v", res, err)
+	}
+	if got := e.local.mustGetArticle(live); got.ContentMarkdown != "公開中の本文" || got.Status != article.StatusPublished {
+		t.Fatalf("withdrawn article on the PC = %+v, want the published copy", got)
+	}
+
+	// 同じ招待でも、この PC の編集者は、ほかの人の公開前の記事を受け取れる。
+	if res, err := s.AutoReceiveForEdit(ctx, others["review"], authUser(chief)); err != nil || res.Status != AutoReceiveOK || !res.Received {
+		t.Fatalf("local editor opening a manuscript = %+v, %v", res, err)
+	}
+}
+
+// 開くときの変更案の確認は、招待の役割に関わらず、開く記事1件に絞った fetch_pending で行う。公開前の記事の本文をまとめて
+// 返す fetch_pending（絞り込み無し）も、fetch_proposal も重ねて呼ばない。
+func TestRemoteSyncEngineAutoReceiveChecksProposalsForOneArticle(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		role auth.Role
+		user testUser
+	}{{auth.RoleWriter, studentA}, {auth.RoleEditor, chief}} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			t.Parallel()
+			e := newPCUXEnv(t, "member", tc.role)
+			proxy := newSyncProxy(t, e.remote)
+			proxy.configureVia(e, "member", tc.role)
+			s := e.local.server
+			me := remoteAuthor(t, e)
+			proposed := seedArticle(t, e.remote.db, article.Article{Title: "変更案のある自分の記事", Slug: "proposed", ContentMarkdown: "本文",
+				Status: article.StatusReview, AuthorID: me})
+			e.remote.seedProposal(proposed, "prop-own", mcp.ProposalChanges{Title: strPtr("AI の題")})
+			plain := seedArticle(t, e.remote.db, article.Article{Title: "案の無い自分の記事", Slug: "plain", ContentMarkdown: "本文",
+				Status: article.StatusDraft, AuthorID: me})
+			if res, err := s.AutoReceiveForEdit(t.Context(), proposed, authUser(tc.user)); err != nil || res.Status != AutoReceiveProposalPending {
+				t.Fatalf("open an article with a proposal = %+v, %v", res, err)
+			}
+			if res, err := s.AutoReceiveForEdit(t.Context(), plain, authUser(tc.user)); err != nil || res.Status != AutoReceiveOK || !res.Received {
+				t.Fatalf("open an article without a proposal = %+v, %v", res, err)
+			}
+			for action, want := range map[string]int{SyncActionPullArticle: 2, SyncActionFetchPending: 2, SyncActionFetchProposal: 0} {
+				if got := proxy.count(action, ""); got != want {
+					t.Errorf("%s requests = %d, want %d", action, got, want)
+				}
+			}
+			for _, id := range []string{proposed, plain} {
+				if got := proxy.count(SyncActionFetchPending, id); got != 1 {
+					t.Errorf("fetch_pending requests for %s = %d, want 1 (only that article)", id, got)
+				}
+			}
+		})
+	}
+}
+
+// 編集者の招待では、届いた原稿（校閲待ち）を開くと受け取って編集中の印を付け、確認待ちの変更案があれば受け取らない。
 func TestRemoteSyncEngineAutoReceiveManuscriptAsEditor(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)

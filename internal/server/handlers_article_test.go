@@ -85,6 +85,106 @@ func TestArticleListCombinesOwnArticlesAndSeparatesSitePublications(t *testing.T
 	expectNotContains(t, res.Body, otherPublished)
 }
 
+// 「公開済みの全記事」のタブは公開一覧だけで描けるため、自分の公開前の記事（fetch_pending。本文をまとめて返す）を読まない。
+// 「自分の記事」のタブも、1回の表示で公開一覧と自分の記事をそれぞれ1回だけ読む。
+func TestArticleListReadsEachRemoteListOnce(t *testing.T) {
+	t.Parallel()
+	for _, role := range []auth.Role{auth.RoleWriter, auth.RoleEditor} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			e := newPCUXEnv(t, "member", role)
+			proxy := newSyncProxy(t, e.remote)
+			proxy.configureVia(e, "member", role)
+			me := remoteAuthor(t, e)
+			draft := seedArticle(t, e.remote.db, article.Article{Title: "別の PC の下書き", Slug: "remote-draft", Status: article.StatusDraft, AuthorID: me})
+			live := seedArticle(t, e.remote.db, article.Article{Title: "ほかの人の公開記事", Slug: "other-public", Status: article.StatusPublished,
+				PublishedAt: ago(time.Hour), AuthorID: studentB.ID})
+			c := e.local.loggedIn(studentA)
+			if role == auth.RoleEditor {
+				c = e.local.loggedIn(chief)
+			}
+			for _, tc := range []struct {
+				path    string
+				pending int
+				want    string
+			}{{"/admin/articles", 1, draft}, {"/admin/articles?scope=published", 0, live}} {
+				proxy.reset()
+				res := c.get(tc.path)
+				expectStatus(t, res, http.StatusOK)
+				expectContains(t, res.Body, tc.want)
+				if got := proxy.count(SyncActionFetchPending, ""); got != tc.pending {
+					t.Errorf("%s requested fetch_pending %d times, want %d", tc.path, got, tc.pending)
+				}
+				if got := proxy.count(SyncActionFetchPublished, ""); got != 1 {
+					t.Errorf("%s requested fetch_published %d times, want 1", tc.path, got)
+				}
+			}
+		})
+	}
+}
+
+// 公開サーバーへこの PC から公開した自分の記事は、公開サーバーでの執筆者（remote_author_id）をまだ記録していなくても、
+// 公開サーバーに届かないときの「自分の記事」（すべて・公開中）と「公開済みの全記事」に出る。
+func TestArticleListOfflineKeepsOwnPublishedWithoutRemoteAuthor(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("この PC から公開した記事", "pc-published", "publish")), "/admin/articles/")
+	id := editPathPattern.FindStringSubmatch(loc)[1]
+	if got := e.remote.getArticle(id); got.Status != article.StatusPublished {
+		t.Fatalf("article on the server = %+v, want published", got)
+	}
+	var recorded struct {
+		Author string     `db:"remote_author_id"`
+		At     *time.Time `db:"remote_updated_at"`
+	}
+	if err := e.local.db.Get(&recorded, `SELECT remote_author_id, remote_updated_at FROM articles WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if recorded.Author != "" || recorded.At == nil {
+		t.Fatalf("sync record after publishing = %+v, want a sent article without its server author", recorded)
+	}
+	e.remote.srv.Close()
+	for _, path := range []string{"/admin/articles", "/admin/articles?status=published", "/admin/articles?scope=published"} {
+		res := ed.get(path)
+		expectStatus(t, res, http.StatusOK)
+		expectContains(t, res.Body, `data-article-id="`+id+`"`)
+	}
+}
+
+// 招待が編集者以上でも、この PC の書き手は、ほかの人の公開前の記事を編集画面・違いの画面の「サーバー版を取り込む」・
+// 公開記事の受け取りのどれからも開けない（本文を見せず、この PC にも写さない）。この PC の編集者は今までどおり開ける。
+func TestArticleEditLocalWriterWithEditorInviteCannotOpenOthersUnpublished(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	w := e.local.loggedIn(studentA)
+	const secret = "ほかの人の公開前の本文"
+	future := time.Now().Add(24 * time.Hour)
+	draft := seedArticle(t, e.remote.db, article.Article{Title: "人の下書き", Slug: "others-draft", ContentMarkdown: secret,
+		Status: article.StatusDraft, AuthorID: studentB.ID})
+	scheduled := seedArticle(t, e.remote.db, article.Article{Title: "人の予約", Slug: "others-scheduled", ContentMarkdown: secret,
+		Status: article.StatusPublished, PublishedAt: &future, AuthorID: studentB.ID})
+	for _, id := range []string{draft, scheduled} {
+		res := w.get("/admin/articles/" + id + "/edit")
+		expectStatus(t, res, http.StatusNotFound)
+		expectNotContains(t, res.Body, secret)
+		for _, path := range []string{"/admin/remote/pending/" + id + "/pull-latest", "/admin/remote/published/" + id + "/import"} {
+			res := w.postJSON(path, nil, nil)
+			expectStatus(t, res, http.StatusForbidden)
+			expectNotContains(t, res.Body, secret)
+		}
+		if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, id); n != 0 {
+			t.Fatalf("local writer received the other writer's article %s", id)
+		}
+		if got := e.remote.getArticle(id); got.CheckedOutBy != "" {
+			t.Fatalf("local writer checked out the other writer's article %s", id)
+		}
+	}
+	res := e.local.loggedIn(chief).get("/admin/articles/" + draft + "/edit")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, secret)
+}
+
 func TestArticleEditReceivesLatestDraftAndProtectsConflicts(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -218,7 +219,8 @@ type RemotePublishedSyncResult struct {
 //     確かめ、その間に保存されていれば置き換えない。
 //   - 送っていない変更がある記事は決して置き換えない（Kept）。ゴミ箱の記事・この PC で開いている（編集ロック）・編集中の印がある
 //     記事も置き換えない。
-//   - 一覧を最後まで読めたら、一覧から消えたほかの執筆者の記事のうち、この PC に変更も編集ロックも無いミラーを削除する。
+//   - 一覧を最後まで読めたら、一覧から消えたほかの執筆者の記事のうち、この PC に変更も編集ロックも無いミラーを、公開サーバーで
+//     取り下げを確かめてから削除する（予約中になった記事・予約中のまま受け取った記事は消さない。removeWithdrawnMirrors）。
 //   - 記事のカテゴリーがこの PC に無ければ、同じスラッグ・名前で作る。翻訳元・親ページは先に写し、この PC に無いままなら写さない。
 //
 // 同期には編集ロックを操作の間だけ使い、公開サーバーに編集中の印は付けない。写した記事の画像は、この PC に無いものだけを
@@ -307,9 +309,26 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	return res, nil
 }
 
-// removeWithdrawnMirrors は、一覧から消えたミラーの後片付けをする。再公開されたときに取り込めるよう、記事は物理削除する。
+// removeWithdrawnMirrors は、公開一覧 listed から消えたほかの執筆者の記事のミラーの後片付けをする。一覧に無いことだけでは消さず、
+// 公開サーバーで1件ずつ確かめ（confirmWithdrawn）、取り下げられたと分かった記事だけを、再公開されたときに取り込めるよう物理削除する。
 func (s *Server) removeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, remoteUserID string, listed []*SyncPendingArticle) error {
-	purged, err := s.purgeWithdrawnMirrors(ctx, cfg, remoteUserID, listed)
+	listedIDs := make([]string, 0, len(listed))
+	for _, p := range listed {
+		listedIDs = append(listedIDs, p.ID)
+	}
+	rawListed, err := json.Marshal(listedIDs)
+	if err != nil {
+		return err
+	}
+	candidates, err := s.withdrawnMirrors(ctx, s.db, remoteUserID, string(rawListed), nil)
+	if err != nil || len(candidates) == 0 {
+		return err
+	}
+	confirmed := s.confirmWithdrawn(ctx, cfg, candidates)
+	if len(confirmed) == 0 {
+		return nil
+	}
+	purged, err := s.purgeWithdrawnMirrors(ctx, cfg, remoteUserID, string(rawListed), confirmed)
 	if err != nil || len(purged.IDs) == 0 {
 		return err
 	}
@@ -320,17 +339,76 @@ func (s *Server) removeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, r
 	return nil
 }
 
-// purgeWithdrawnMirrors は編集ロック、未送信の変更、同期の記録を記事の削除と同じ書き込みトランザクションで読む。
-func (s *Server) purgeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, remoteUserID string, listed []*SyncPendingArticle) (article.PurgeResult, error) {
+// withdrawnMirrors は、公開一覧（JSON の ID の配列 rawListed）に無いほかの執筆者の公開中の記事のうち、消してよいミラーの ID を返す。
+// 消してよいのは、この PC で予約中でなく（予約中の記事はもともと公開一覧に無い）、送っていない変更・送れていない操作・確認待ちの
+// 変更案・有効な編集ロック・編集中の印のどれも無い、最後に受け取った版のままの記事。only が nil でなければ、その ID だけを調べる。
+func (s *Server) withdrawnMirrors(ctx context.Context, q sqlx.QueryerContext, remoteUserID, rawListed string, only []string) ([]string, error) {
+	now := s.now()
+	live, liveArgs := article.StatusCondition(article.StatusPublished, now.UTC())
+	query := `SELECT a.id, a.remote_fingerprint, a.locked_by, a.locked_at, a.checked_out_by, a.checked_out_at
+		FROM articles a WHERE ` + live + ` AND a.remote_author_id != '' AND a.remote_author_id != ?
+		AND a.remote_updated_at IS NOT NULL AND a.remote_fingerprint != ''
+		AND a.id NOT IN (SELECT value FROM json_each(?))
+		AND a.id NOT IN (SELECT key FROM json_each((SELECT value FROM settings WHERE key = ?)))
+		AND NOT ` + mcp.ProposalExistsCond
+	args := append(liveArgs, remoteUserID, rawListed, remoteSettingDirtyArticles, mcp.ProposalKeyPrefix)
+	if only != nil {
+		rawOnly, err := json.Marshal(only)
+		if err != nil {
+			return nil, err
+		}
+		query += ` AND a.id IN (SELECT value FROM json_each(?))`
+		args = append(args, string(rawOnly))
+	}
+	var candidates []article.Article
+	if err := sqlx.SelectContext(ctx, q, &candidates, query, args...); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, local := range candidates {
+		locked := local.LockedBy != nil && local.LockedAt != nil && now.Before(local.LockedAt.Add(s.cfg.LockTTL))
+		if locked || local.IsCheckedOut(now) {
+			continue
+		}
+		stored, err := storedSyncArticle(ctx, q, local.ID)
+		if err != nil {
+			return nil, err
+		}
+		if stored.fingerprint() == local.RemoteFingerprint {
+			ids = append(ids, local.ID)
+		}
+	}
+	return ids, nil
+}
+
+// confirmWithdrawn は ids の記事を公開サーバーで1件ずつ pull_article で読み、取り下げられた（無い・この PC の招待では読めない・
+// 下書きや校閲待ちに戻った）と確かめられた記事の ID を返す。公開中・予約中の記事（一覧を読んだ後に公開された・予約し直された
+// 記事。予約中は編集者以上の招待にだけ見える）と、確かめられなかった記事は返さない（次の同期でもう一度確かめる）。
+func (s *Server) confirmWithdrawn(ctx context.Context, cfg remoteConfig, ids []string) []string {
+	var withdrawn []string
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		p, err := pullRemoteArticle(ctx, cfg, id)
+		var re *remoteError
+		switch {
+		case err == nil && p.Status == article.StatusPublished:
+			continue
+		case err == nil, errors.As(err, &re) && (re.Status == http.StatusForbidden ||
+			re.Status == http.StatusNotFound && re.Code == SyncArticleNotFoundCode):
+			withdrawn = append(withdrawn, id)
+		default:
+			s.echo.Logger.Warnf("remote sync: check withdrawn article %s: %v", id, err)
+		}
+	}
+	return withdrawn
+}
+
+// purgeWithdrawnMirrors は、公開サーバーで取り下げを確かめた記事 confirmed のうち、まだ消してよいミラー（withdrawnMirrors）を、
+// 編集ロック・未送信の変更・同期の記録を読むのと同じ書き込みトランザクションで削除する。
+func (s *Server) purgeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, remoteUserID, rawListed string, confirmed []string) (article.PurgeResult, error) {
 	var purged article.PurgeResult
-	listedIDs := make([]string, 0, len(listed))
-	for _, p := range listed {
-		listedIDs = append(listedIDs, p.ID)
-	}
-	rawListed, err := json.Marshal(listedIDs)
-	if err != nil {
-		return purged, err
-	}
 	conn, err := s.db.Connx(ctx)
 	if err != nil {
 		return purged, err
@@ -354,29 +432,8 @@ func (s *Server) purgeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, re
 	if !sameConfig {
 		return purged, errors.New("remote connection changed during sync")
 	}
-	var candidates []article.Article
-	err = conn.SelectContext(ctx, &candidates, `SELECT a.id, a.remote_fingerprint, a.locked_by, a.locked_at, a.checked_out_by, a.checked_out_at
-		FROM articles a WHERE a.status = ? AND a.remote_author_id != '' AND a.remote_author_id != ?
-		AND a.remote_updated_at IS NOT NULL AND a.remote_fingerprint != ''
-		AND a.id NOT IN (SELECT value FROM json_each(?))
-		AND a.id NOT IN (SELECT key FROM json_each((SELECT value FROM settings WHERE key = ?)))
-		AND NOT `+mcp.ProposalExistsCond, article.StatusPublished, remoteUserID, string(rawListed), remoteSettingDirtyArticles, mcp.ProposalKeyPrefix)
-	if err != nil {
+	if purged.IDs, err = s.withdrawnMirrors(ctx, conn, remoteUserID, rawListed, confirmed); err != nil {
 		return purged, err
-	}
-	now := s.now()
-	for _, local := range candidates {
-		locked := local.LockedBy != nil && local.LockedAt != nil && now.Before(local.LockedAt.Add(s.cfg.LockTTL))
-		if locked || local.IsCheckedOut(now) {
-			continue
-		}
-		stored, err := storedSyncArticle(ctx, conn, local.ID)
-		if err != nil {
-			return purged, err
-		}
-		if stored.fingerprint() == local.RemoteFingerprint {
-			purged.IDs = append(purged.IDs, local.ID)
-		}
 	}
 	if len(purged.IDs) == 0 {
 		return purged, nil
@@ -673,7 +730,7 @@ const (
 	// AutoReceiveProposalPending は、公開サーバーの記事に確認待ちの AI の変更案がある。どちらも変えていない。先に案を片付けてもらう。
 	AutoReceiveProposalPending AutoReceiveStatus = "proposal_pending"
 	// AutoReceiveNotFound は、公開サーバーにこの PC が受け取れる記事が無い（無い・削除済み・書き手には読めないほかの人の公開前の
-	// 記事）。この PC の記事をそのまま開く。
+	// 記事。招待が編集者以上でも、この PC の利用者が書き手なら同じ。remoteReadableBy）。この PC の記事をそのまま開く。
 	AutoReceiveNotFound AutoReceiveStatus = "not_found"
 	// AutoReceiveSkipped は、受け取りを試さなかった（公開サーバーと同期していない・この PC の記事がゴミ箱にある・この PC で
 	// ほかの人が開いている・利用者が扱えない記事）。この PC の記事をそのまま開く。
@@ -707,8 +764,10 @@ type AutoReceiveResult struct {
 //  1. この PC に記事が無いか、この PC の記事に公開サーバーへ送っていない変更が無い（送っていない変更があっても、公開サーバーが
 //     最後に送った・受け取った版のままなら受け取るものは無いので、そのまま OK にする）
 //  2. ほかの PC（ClientID が違う）が編集中の印を付けていない
-//  3. 公開サーバーの記事に確認待ちの AI の変更案が無い
+//  3. 公開サーバーの記事に確認待ちの AI の変更案が無い（その記事1件に絞った fetch_pending で確かめる）
 //
+// 受け取れるのは、この PC の利用者が読んでよい記事だけ（remoteReadableBy）。書き手は、招待が編集者以上でも、ほかの人の公開前の
+// 記事を受け取れない（AutoReceiveNotFound。本文も編集中の人も返さない）。
 // 満たさなければ、どちらの記事も変えずに理由（AutoReceiveConflict・AutoReceiveCheckedOut・AutoReceiveProposalPending）を返す。
 // 結果は nil にならない。エラーは、公開サーバーと通信できなかった（AutoReceiveOffline）か、この PC の読み書きに失敗したときに返す。
 // 呼び出し側はエラーをログに残し、この PC の記事をそのまま開く。画面を開く操作から呼ぶため、受付上限（429）でも送り直さない。
@@ -717,7 +776,7 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 	if user == nil || !syncArticleIDPattern.MatchString(articleID) {
 		return res, nil
 	}
-	cfg, info, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
+	cfg, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
 	if !ok {
 		return res, nil
 	}
@@ -745,13 +804,18 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 		res.Status = AutoReceiveOffline
 		return res, err
 	}
+	if !s.remoteReadableBy(user, cfg, p) {
+		// 書き手の招待なら公開サーバーが断る（403）記事。招待が編集者以上でも、この PC の書き手には同じに扱い、何も渡さない。
+		res.Status = AutoReceiveNotFound
+		return res, nil
+	}
 	res.Server = p
 	clientID := s.remoteClientID(ctx)
 	if p.CheckedOutBy != "" && p.CheckedOutClient != clientID {
 		res.Status, res.CheckedOutBy = AutoReceiveCheckedOut, p.CheckedOutBy
 		return res, nil
 	}
-	if pending, err := s.remoteProposalPending(ctx, cfg, info, p); err != nil {
+	if pending, err := s.remoteProposalPending(ctx, cfg, p.ID); err != nil {
 		res.Status = AutoReceiveOffline
 		return res, err
 	} else if pending {
@@ -875,37 +939,35 @@ func (s *Server) releaseRemoteArticle(ctx context.Context, cfg remoteConfig, id 
 	}
 }
 
-// remoteProposalPending は公開サーバーの記事 p に、確認待ちの AI の変更案があるかを返す。変更案を読める招待（編集者以上）は
-// fetch_proposal で1件だけ確かめる（案が無ければ 404）。書き手の招待は、自分の公開前の記事の一覧（fetch_pending。どの記事にも
-// 案の概要が付く）から探す（書き手には、ほかの人の記事の案は見えない）。
-func (s *Server) remoteProposalPending(ctx context.Context, cfg remoteConfig, info *remoteTokenInfo, p *SyncPendingArticle) (bool, error) {
-	if p.PendingProposal != nil {
-		return true, nil
-	}
-	if auth.CanFetchPending(info.Role) {
-		var out SyncProposalResponse
-		err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchProposal, ArticleID: p.ID}, &out)
-		var re *remoteError
-		switch {
-		case err == nil:
-			return out.Article.PendingProposal != nil, nil
-		case errors.As(err, &re) && re.Status == http.StatusNotFound:
-			return false, nil
-		}
-		return false, err
-	}
-	queue, err := fetchRemoteQueue(ctx, cfg)
+// remoteProposalPending は公開サーバーの記事 id に、確認待ちの AI の変更案があるかを返す。fetch_pending をその記事1件に絞って
+// 読み、添えられた案の概要で確かめる（ほかの記事の本文をまとめて読まない）。書き手の招待では、公開サーバーが書き手の記事だけを
+// 返すため、ほかの人の記事の案は見えない（無いものとする）。
+func (s *Server) remoteProposalPending(ctx context.Context, cfg remoteConfig, id string) (bool, error) {
+	queue, err := fetchRemoteQueueFor(ctx, cfg, id)
 	if err != nil {
 		return false, err
 	}
-	for _, list := range [][]SyncPendingArticle{queue.Articles, queue.Drafts, queue.Scheduled, queue.Proposals} {
-		for _, q := range list {
-			if q.ID == p.ID {
-				return q.PendingProposal != nil, nil
-			}
+	for _, q := range slices.Concat(queue.Articles, queue.Drafts, queue.Scheduled, queue.Proposals) {
+		if q.ID == id && q.PendingProposal != nil {
+			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// remoteReadableBy は、この PC の利用者 user が公開サーバーの記事 p を受け取ってよい（本文を見てよい）かを返す。公開サーバーは
+// 招待の役割で確かめる（checkSyncArticleAccess）が、招待はこの PC の利用者みんなで使うため、この PC でも利用者の役割で同じ規則を
+// 当てはめる。編集者以上はどの記事も、書き手は読者に見えている公開中の記事（予約中を除く）と、この PC の招待で書いた記事だけ。
+func (s *Server) remoteReadableBy(user *auth.User, cfg remoteConfig, p *SyncPendingArticle) bool {
+	if user.HasRole(auth.RoleEditor) {
+		return true
+	}
+	now := s.now()
+	if article.IsVisible(&article.Article{Status: p.Status, PublishedAt: p.PublishedAt}, now) {
+		return true
+	}
+	me := remoteOwnAuthorID(cfg.Token, now)
+	return me != "" && p.AuthorID == me
 }
 
 // --- この PC への書き込み ---

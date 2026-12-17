@@ -228,7 +228,7 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 		case SyncActionSaveDraft:
 			return s.syncSaveDraft(c, claims, req)
 		case SyncActionFetchPending:
-			return s.syncFetchPending(c, claims)
+			return s.syncFetchPending(c, claims, req)
 		case SyncActionPublishArticle:
 			return s.syncPublishArticle(c, claims, req)
 		case SyncActionScheduleArticle:
@@ -1074,14 +1074,29 @@ const syncPendingSelect = `SELECT a.id, a.title, a.slug, a.content_markdown,
 // 校閲する立場（editor, admin）にはすべての記事を返す。書き手（writer）には、4つの一覧のどれにも自分の記事（author_id が
 // トークンの同期ユーザー）だけを入れ、ほかの人の公開前の記事とほかの人の記事に届いた変更案は返さない（別の PC や公開サーバーの
 // AI アプリで書いた自分の下書き・提出した記事を、どの PC でも続きから書けるようにする）。
-func (s *Server) syncFetchPending(c echo.Context, claims *auth.Claims) error {
+//
+// article_id を付けると、4つの一覧をその記事だけに絞る（PC が記事を開くときに、その記事の変更案の有無だけを確かめる。ほかの
+// 記事の本文をまとめて返さない）。書き手の絞り込みはそのまま当てはめ、ほかの人の公開前の記事なら、どの一覧も空で返す。
+func (s *Server) syncFetchPending(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	ctx := c.Request().Context()
 	now := s.now()
-	// selectPending は where・order の記事を上限より1件多く読む。書き手なら自分の記事に絞る。
+	var only string
+	if req.ArticleID != "" {
+		id, err := syncArticleIDFrom(req)
+		if err != nil {
+			return err
+		}
+		only = id
+	}
+	// selectPending は where・order の記事を上限より1件多く読む。書き手なら自分の記事に、article_id があればその記事に絞る。
 	selectPending := func(dst *[]SyncPendingArticle, where, order string, args ...any) error {
 		if !auth.CanFetchPending(claims.Role) {
 			where += ` AND a.author_id = ?`
 			args = append(args, syncUserID(claims))
+		}
+		if only != "" {
+			where += ` AND a.id = ?`
+			args = append(args, only)
 		}
 		return s.db.SelectContext(ctx, dst, syncPendingSelect+`WHERE `+where+`
 		ORDER BY `+order+`
@@ -2288,14 +2303,28 @@ func (s *Server) syncCheckout(c echo.Context, claims *auth.Claims, req *SyncRequ
 }
 
 // syncReleaseCheckout は記事 article_id の編集中の印を外す。印が無い・期限が切れていても成功とする。
-// 記事が無ければ 404、書き手がほかの人の公開前の記事の印を外そうとすれば 403（checkSyncArticleAccess）、ほかの人の有効な印は
-// force を付けない限り外さずに 409 を返す。
+// 記事が無ければ 404、書き手がほかの人の公開前の記事の印を外そうとすれば編集ロックを取る前に 403（checkSyncArticleAccess）、
+// ほかの人が編集ロックを持っていれば 409、ほかの人の有効な印は force を付けない限り外さずに 409 を返す。印を確かめて外すのは
+// syncCheckout・提出・公開と同じく編集ロックの中で行い、ほかの操作が印を確かめてから書き込むまでの間に外さない。
 func (s *Server) syncReleaseCheckout(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	id, err := syncArticleIDFrom(req)
 	if err != nil {
 		return err
 	}
 	ctx := c.Request().Context()
+	if _, err := s.syncAccessibleArticle(c, claims, id); err != nil {
+		return err
+	}
+	userID, err := s.syncUser(ctx, claims)
+	if err != nil {
+		return err
+	}
+	release, err := s.lockForSync(ctx, id, userID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	// ロックの獲得までに印や状態が変わっていないか読み直して確かめる。
 	a, err := s.syncAccessibleArticle(c, claims, id)
 	if err != nil {
 		return err

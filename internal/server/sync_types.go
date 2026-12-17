@@ -84,6 +84,7 @@ const (
 	// SyncActionFetchPending は公開前の記事（校閲待ち・予約中・下書き）の一覧を本文とともに返す（writer, editor, admin）。
 	// AI アプリからの確認待ちの変更案がある公開中の記事も、SyncPendingResponse.Proposals で返す。変更案はどの一覧でも
 	// 概要だけを添える（中身は SyncActionFetchProposal で1件ずつ返す）。書き手には、どの一覧にも自分の記事だけを返す。
+	// ArticleID を付けると、どの一覧もその記事だけに絞る（PC が記事を開くときに、変更案の有無を1件だけ確かめる）。
 	SyncActionFetchPending = "fetch_pending"
 	// SyncActionPublishArticle は校閲待ちの記事を公開する（editor, admin）。Article・Images を付けると記事更新と公開を一度に行う。
 	SyncActionPublishArticle = "publish_article"
@@ -202,7 +203,7 @@ type SyncRequest struct {
 	// 画像ファイルのうち、公開サーバーに無いもの。
 	Images []SyncImage `json:"images,omitempty"`
 	// ArticleID は publish_article で公開・更新する記事、schedule_article で予約する記事、
-	// unschedule_article で予約を取り消す記事の ID。
+	// unschedule_article で予約を取り消す記事の ID。fetch_pending では一覧を絞る記事の ID。
 	ArticleID string `json:"article_id,omitempty"`
 	// PublishAt は schedule_article で予約する公開日時（RFC 3339、ローカル CMS は UTC で送る）。
 	// 今から MinScheduleLead 以上先でなければならない。
