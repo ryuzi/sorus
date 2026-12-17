@@ -523,8 +523,9 @@ func (s *Server) syncSubmitDraft(c echo.Context, claims *auth.Claims, req *SyncR
 }
 
 // syncSaveDraft は記事と添付画像を受け取り、記事を下書きとして保存する（PC の下書き保存の自動同期）。校閲は頼まず、公開ページにも
-// 反映しない。検査・権限・編集ロック・版の確かめ・変更案への切り替えは submit_draft と同じで、違うのは保存する状態だけ。
-// 校閲待ちの記事に送れば下書きに戻る（PC で下書きとして保存し直した）。
+// 反映しない。検査・権限・編集ロック・版の確かめ・変更案への切り替えは submit_draft と同じで、違うのは保存する状態と、次の2つ。
+// 応答の Fingerprint に保存した記事の印を入れる（PC は応答の更新日時とともに、次に送るときの照合の基準にする）。送った PC の
+// 編集中の印（チェックアウト）は外さない（PC では書き続けている）。校閲待ちの記事に送れば下書きに戻る（PC で下書きとして保存し直した）。
 func (s *Server) syncSaveDraft(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	return s.syncSaveRemoteArticle(c, claims, req, false, SyncActionSaveDraft)
 }
@@ -785,7 +786,8 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if _, _, err := revision.SnapshotIn(ctx, conn, stored.UpdatedAt, stored, userID, comment); err != nil {
 			return err
 		}
-		if full {
+		switch {
+		case full:
 			p, err := storedSyncArticle(ctx, conn, stored.ID)
 			if err != nil {
 				return err
@@ -796,6 +798,14 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 			if fingerprint == "" || fingerprint != expected.fingerprint() {
 				return echo.NewHTTPError(http.StatusUnprocessableEntity, "記事を同じ内容で保存できませんでした。カテゴリーや公開日時を確認してください")
 			}
+		case responseAction == SyncActionSaveDraft:
+			// 下書きの同期は、保存した記事の印を返し、PC が次に送るときの照合の基準にする（送った内容と違えば、公開サーバーが
+			// 保存できなかった項目がある。PC は記事を書き換えず、基準だけをこの版にする）。
+			p, err := storedSyncArticle(ctx, conn, stored.ID)
+			if err != nil {
+				return err
+			}
+			fingerprint = p.fingerprint()
 		}
 		return nil
 	}
@@ -832,7 +842,11 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		return err
 	}
 	s.reindexArticle(c, a.ID)
-	s.clearSyncCheckout(c, a)
+	// 提出・公開で PC での編集は終わるため、編集中の印を外す。下書きの同期は PC で書き続けている途中のため、印を残す
+	// （外すと、書いている間にほかの PC が開いて編集を始められてしまう）。
+	if responseAction != SyncActionSaveDraft {
+		s.clearSyncCheckout(c, a)
+	}
 	if publish {
 		s.trackScheduled(c, a.ID)
 	}

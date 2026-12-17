@@ -459,3 +459,51 @@ func TestSyncBaselineAcceptSendSlugBumpsVersion(t *testing.T) {
 		t.Fatalf("SaveIfUnchanged with the caller's article after acceptSend = %v, want nil", err)
 	}
 }
+
+// 下書きを送っている間にこの PC で保存されても、送った版を照合の基準にする（次の送信を自分の下書きとの食い違いにしない）。
+// 記事の内容は書き換えず、送った後に保存された記事には公開サーバーが付け直したスラッグも使わない。送っている間に別の受け取りが
+// 新しい基準を記録していたら、それを上書きしない。
+func TestSyncBaselineDraftSyncKeepsLaterLocalSave(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	s := env.server
+	ctx := t.Context()
+	id := seedArticle(t, env.db, article.Article{Title: "下書き", Slug: "draft-slug", ContentMarkdown: "送った本文", Status: article.StatusDraft})
+	read := env.mustGetArticle(id)
+	sent, err := s.remoteSyncArticle(ctx, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := env.mustGetArticle(id)
+	later.ContentMarkdown = "送っている間に書いた本文"
+	if err := s.articles.Save(later); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	res := SyncSubmitResponse{Action: SyncActionSaveDraft, Fingerprint: "server-fp",
+		Article: SyncArticleRef{ID: id, Slug: "draft-slug-2", UpdatedAt: at}}
+	first := *read
+	adopted, err := s.acceptDraftSync(ctx, &first, sent, res)
+	if err != nil || adopted {
+		t.Fatalf("acceptDraftSync = %v, %v", adopted, err)
+	}
+	got := env.mustGetArticle(id)
+	if got.ContentMarkdown != later.ContentMarkdown || got.Slug != "draft-slug" || got.Version != later.Version {
+		t.Fatalf("draft sync changed the later local save: %+v", got)
+	}
+	if got.RemoteFingerprint != "server-fp" || !sameInstant(got.RemoteUpdatedAt, at) {
+		t.Fatalf("baseline = %q %v, want the sent version", got.RemoteFingerprint, got.RemoteUpdatedAt)
+	}
+
+	stale := *read
+	res.Fingerprint, res.Article.UpdatedAt = "older-fp", at.Add(-time.Minute)
+	if adopted, err := s.acceptDraftSync(ctx, &stale, sent, res); err != nil || adopted {
+		t.Fatalf("acceptDraftSync with a stale receipt = %v, %v", adopted, err)
+	}
+	if got := env.mustGetArticle(id); got.RemoteFingerprint != "server-fp" {
+		t.Fatalf("a stale draft sync overwrote the newer baseline: %q", got.RemoteFingerprint)
+	}
+	if _, err := s.acceptDraftSync(ctx, &stale, sent, SyncSubmitResponse{Article: SyncArticleRef{ID: id, UpdatedAt: at}}); err == nil {
+		t.Fatal("accepted a response without a fingerprint")
+	}
+}
