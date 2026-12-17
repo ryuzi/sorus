@@ -301,7 +301,7 @@ type Server struct {
 	// 零値で使い、試験だけが差し替える。
 	publishHealthDialer publicDialer
 	// syncKey は同期 API のトークンを検証する公開鍵（Config.SyncPublicKey または RegisterSyncAPI で渡した鍵）。
-	// 閲覧制限を有効にした公開サーバーで、PC がトークンで画像を取得するときにも使う（syncTokenReadsUpload）。
+	// PC がトークンで画像・添付資料を取得するときにも使う（syncTokenReadsUpload・syncAttachmentDownload・handleSyncMediaFile）。
 	syncKey atomic.Pointer[ed25519.PublicKey]
 
 	// cookies はこのサイトの Cookie の名前（Config.SiteKey から決める）。
@@ -845,8 +845,10 @@ func (s *Server) routes() {
 		// WebP・PDF・ZIP などは圧縮済みのため再圧縮しない。添付資料は Range 要求にも応じる。
 		Skipper: func(c echo.Context) bool {
 			// OGP 画像（PNG）とバックアップの Zip も圧縮済み。MCP の SSE ストリームは逐次送るため圧縮でバッファさせない。
+			// 同期 API のトークンで返すメディアライブラリの画像・動画（handleSyncMediaFile）も圧縮済み。
 			p := c.Request().URL.Path
 			return strings.HasPrefix(p, UploadURLPrefix) || strings.HasPrefix(p, AttachmentURLPrefix) ||
+				strings.HasPrefix(p, s.cfg.SyncAPIPath+syncMediaFileSegment) ||
 				strings.HasPrefix(p, "/admin/attachments/") || strings.HasPrefix(p, OGImageURLPrefix) ||
 				s.isMCPPath(p) || isBackupTransferPath(p) || p == WindowPath
 		},
@@ -890,7 +892,12 @@ func (s *Server) routes() {
 	e.Match(getHead, "/favicon.ico", s.handleFavicon)
 	e.Match(getHead, "/llms.txt", s.handleLLMSTxt)
 	e.Match(getHead, "/llms-full.txt", s.handleLLMSFullTxt)
-	e.GET(AttachmentURLPrefix+":id/download", s.handleAttachmentDownload)
+	// 同期 API のトークン（Authorization: Bearer）の付いた要求は、PC の取り込みとして syncAttachmentDownload が応える
+	// （トークンの立場で読める記事の資料を、ダウンロード数を数えずに返す）。
+	e.GET(AttachmentURLPrefix+":id/download", s.handleAttachmentDownload, s.syncAttachmentDownload)
+	// PC がメディアライブラリを取り込むときに、記録のファイルを同期 API のトークンで返す（handleSyncMediaFile）。同期 API の
+	// パスの下に置き、同期 API を後から登録する（RegisterSyncAPI）サーバーでも使えるよう、鍵の有無は要求ごとに確かめる。
+	e.GET(syncMediaFileURLPath(s.cfg.SyncAPIPath, ":id", ":name"), s.handleSyncMediaFile)
 	e.GET("/healthz", s.handleHealth)
 	e.Match(getHead, "/manifest.json", s.handleManifest)
 	e.Match(getHead, "/sw.js", s.handleServiceWorker)

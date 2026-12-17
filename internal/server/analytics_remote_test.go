@@ -197,12 +197,19 @@ func TestRemoteAnalyticsOnDesktopDashboard(t *testing.T) {
 	expectContains(t, edit, `直近30日で 80 回読まれています<span class="text-neutral-400"> · 公開サーバーが数えた数字です</span>`)
 	expectContains(t, e.pc.get("/admin/articles/"+e.localIDs["library-room"]+"/edit").Body, "直近30日で 0 回読まれています")
 
-	// 閲覧数は1回だけ読む。記事一覧は公開済みと自分の原稿を1回ずつ取得し、各編集画面を開くと記事を1回ずつ取得する。
+	// 閲覧数は1回だけ読む。記事一覧は公開済みと自分の原稿を1回ずつ取得し（公開済みの同期でメディアライブラリも1回読む）、
+	// 各編集画面を開くと記事とその添付資料を1回ずつ取得する。
+	if err := e.local.server.WaitForMediaSync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if got := e.counter.count(SyncActionAnalyticsReport); got != 1 {
 		t.Errorf("analytics reports = %d, want 1", got)
 	}
-	if published, pending, pulls, total := e.counter.count(SyncActionFetchPublished), e.counter.count(SyncActionFetchPending), e.counter.count(SyncActionPullArticle), e.counter.total(); published != 1 || pending != 1 || pulls != 2 || total != 5 {
-		t.Errorf("requests = %d, published = %d, pending = %d, pulls = %d, want 5, 1, 1, 2", total, published, pending, pulls)
+	published, pending, pulls := e.counter.count(SyncActionFetchPublished), e.counter.count(SyncActionFetchPending), e.counter.count(SyncActionPullArticle)
+	media, attachments, total := e.counter.count(SyncActionFetchMedia), e.counter.count(SyncActionFetchAttachments), e.counter.total()
+	if published != 1 || pending != 1 || pulls != 2 || media != 1 || attachments != 2 || total != 8 {
+		t.Errorf("requests = %d, published = %d, pending = %d, pulls = %d, media = %d, attachments = %d, want 8, 1, 1, 2, 1, 2",
+			total, published, pending, pulls, media, attachments)
 	}
 
 	e.pc.useEnglish()

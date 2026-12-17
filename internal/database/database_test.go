@@ -15,7 +15,7 @@ import (
 )
 
 var expectedTables = []string{"users", "sessions", "categories", "articles", "media", "redirects",
-	"article_revisions", "article_comments", "attachments"}
+	"article_revisions", "article_comments", "attachments", "media_tombstones"}
 
 var expectedIndexes = map[string]string{
 	"idx_sessions_user_id":                  "sessions",
@@ -252,8 +252,9 @@ func TestMigrateCreatesColumns(t *testing.T) {
 			"parent_id", "sort_order", "remote_fingerprint", "version", "last_edited_by", "remote_author_id"},
 		"media": {"id", "filename", "path_original", "path_large", "path_medium", "path_small",
 			"width", "height", "mime_type", "uploaded_by", "created_at",
-			"alt", "caption", "ai_tags", "taken_at"},
-		"redirects": {"id", "old_path", "new_path", "status_code", "created_at"},
+			"alt", "caption", "ai_tags", "taken_at", "local_dirty_meta"},
+		"media_tombstones": {"media_id", "deleted_at", "remote_deleted_at"},
+		"redirects":        {"id", "old_path", "new_path", "status_code", "created_at"},
 		"article_revisions": {"id", "article_id", "revision_num", "title", "content_markdown",
 			"author_id", "comment", "created_at"},
 		"article_comments": {"id", "article_id", "user_id", "content", "created_at"},

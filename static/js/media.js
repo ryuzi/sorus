@@ -5,6 +5,9 @@
 
   var csrf = window.cmsCSRFToken();
   var messages = document.getElementById('media-messages');
+  var results = document.getElementById('media-results');
+  var grid = document.getElementById('media-grid');
+  var syncStatus = document.getElementById('media-sync-status');
   function msg(name, n) {
     var text = messages ? messages.getAttribute('data-' + name) || '' : '';
     return n === undefined ? text : text.replace('{n}', String(n));
@@ -42,31 +45,31 @@
   // --- 複数選択と一括のタグ操作 -------------------------------------------------
   // 「このページをすべて選択」（#media-select-all）は、選んだ数に合わせて、全部ならチェック、一部なら中間の表示にする。
   var bulkBar = document.getElementById('media-bulk-bar');
-  var bulkChecks = Array.prototype.slice.call(document.querySelectorAll('.media-select-checkbox'));
+  function bulkChecks() { return Array.from(grid.querySelectorAll('.media-select-checkbox')); }
   var bulkCount = document.getElementById('media-bulk-count');
   var selectAll = document.getElementById('media-select-all');
-  function selectedChecks() { return bulkChecks.filter(function (box) { return box.checked; }); }
+  function selectedChecks() { return bulkChecks().filter(function (box) { return box.checked; }); }
   function refreshBulkBar() {
     var selected = selectedChecks();
     if (selectAll) {
-      selectAll.checked = bulkChecks.length > 0 && selected.length === bulkChecks.length;
-      selectAll.indeterminate = selected.length > 0 && selected.length < bulkChecks.length;
+      var count = grid.children.length;
+      selectAll.checked = count > 0 && selected.length === count;
+      selectAll.indeterminate = selected.length > 0 && selected.length < count;
     }
     if (!bulkBar) return;
     bulkBar.classList.toggle('hidden', selected.length === 0);
     if (bulkCount) bulkCount.textContent = msg('bulk-selected', selected.length);
   }
-  bulkChecks.forEach(function (box) {
-    box.addEventListener('click', function (e) { e.stopPropagation(); });
-    box.addEventListener('change', refreshBulkBar);
+  grid.addEventListener('change', function (e) {
+    if (e.target.matches('.media-select-checkbox')) refreshBulkBar();
   });
   if (selectAll) selectAll.addEventListener('change', function () {
-    bulkChecks.forEach(function (box) { box.checked = selectAll.checked; });
+    bulkChecks().forEach(function (box) { box.checked = selectAll.checked; });
     refreshBulkBar();
   });
   var bulkClear = document.getElementById('media-bulk-clear');
   if (bulkClear) bulkClear.addEventListener('click', function () {
-    bulkChecks.forEach(function (box) { box.checked = false; });
+    bulkChecks().forEach(function (box) { box.checked = false; });
     refreshBulkBar();
   });
   function cardTags(card) {
@@ -157,6 +160,7 @@
   var inspector = document.getElementById('media-inspector');
   var inspectorImage = document.getElementById('media-inspector-image');
   var inspectorVideo = document.getElementById('media-inspector-video');
+  var inspectorPreviewStatus = document.getElementById('media-inspector-preview-status');
   var metaForm = document.getElementById('media-meta-form');
   var saveButton = document.getElementById('media-save');
   var aiPanel = document.getElementById('media-ai-panel');
@@ -471,20 +475,35 @@
     tagSearch.addEventListener('blur', function () { setTimeout(closeTagOptions, 150); });
   }
 
+  function showInspectorPreview(d) {
+    var pending = d.syncing === 'true';
+    var isVideo = d.mime.startsWith('video/');
+    inspectorPreviewStatus.textContent = msg('preview-pending');
+    inspectorPreviewStatus.hidden = !pending;
+    inspectorImage.hidden = pending || isVideo;
+    inspectorVideo.hidden = pending || !isVideo;
+    if (inspectorImage.hidden) inspectorImage.removeAttribute('src');
+    if (inspectorVideo.hidden && inspectorVideo.hasAttribute('src')) {
+      inspectorVideo.removeAttribute('src');
+      inspectorVideo.load();
+    }
+    if (!inspectorVideo.hidden) {
+      inspectorVideo.src = d.url;
+      inspectorVideo.setAttribute('aria-label', d.alt || d.filename);
+    }
+    if (!inspectorImage.hidden) {
+      inspectorImage.src = d.url;
+      inspectorImage.alt = d.alt;
+    }
+    if (analyzeButton && !analyzeButton.hasAttribute('aria-busy')) analyzeButton.disabled = pending;
+  }
+
   function openInspector(card) {
     current = card;
     var d = card.dataset;
     var isVideo = d.mime.startsWith('video/');
     setText('media-inspector-title', d.filename);
-    inspectorImage.hidden = isVideo;
-    inspectorVideo.hidden = !isVideo;
-    if (isVideo) {
-      inspectorVideo.src = d.url;
-      inspectorVideo.setAttribute('aria-label', d.alt || d.filename);
-    } else {
-      inspectorImage.src = d.url;
-      inspectorImage.alt = d.alt;
-    }
+    showInspectorPreview(d);
     if (aiPanel) aiPanel.hidden = isVideo;
     ['media-inspector-size-label', 'media-inspector-size', 'media-url-image-label', 'media-url-other-sizes'].forEach(function (id) {
       document.getElementById(id).hidden = isVideo;
@@ -531,8 +550,17 @@
   }
 
   if (inspector) {
-    document.querySelectorAll('.media-card').forEach(function (card) {
-      card.addEventListener('click', function () { openInspector(card); });
+    grid.addEventListener('click', function (e) {
+      var card = e.target.closest('.media-card');
+      if (card) openInspector(card);
+    });
+    [inspectorImage, inspectorVideo].forEach(function (preview) {
+      preview.addEventListener('error', function () {
+        if (preview.hidden) return;
+        preview.hidden = true;
+        inspectorPreviewStatus.textContent = msg('preview-unavailable');
+        inspectorPreviewStatus.hidden = false;
+      });
     });
     inspector.querySelectorAll('[data-media-close]').forEach(function (b) {
       b.addEventListener('click', function () { inspector.close(); });
@@ -611,7 +639,7 @@
       }).catch(function (err) {
         window.cmsToast(err.message || msg('analyze-error'), 'error');
       }).finally(function () {
-        analyzeButton.disabled = false;
+        analyzeButton.disabled = current && current.dataset.syncing === 'true';
         saveButton.disabled = false;
         analyzeButton.textContent = analyzeLabel;
         analyzeButton.removeAttribute('aria-busy');
@@ -680,6 +708,144 @@
     deleteDialog.querySelectorAll('[data-media-delete-cancel]').forEach(function (b) {
       b.addEventListener('click', function () { deleteDialog.close(); });
     });
+  }
+
+  // 取得中のカードはプレビューだけを差し替え、詳細画面で編集中の項目を保つ。
+  function showReadyThumbnail(card, item) {
+    var frame = card.querySelector('[data-media-preview]');
+    var ready = frame.querySelector('template').content.cloneNode(true);
+    var thumb = ready.querySelector('img, video');
+    if (thumb.tagName === 'IMG') thumb.alt = card.dataset.alt;
+    frame.replaceChildren(ready);
+    thumb.src = item.thumbnail_url + (thumb.tagName === 'VIDEO' ? '#t=0.001' : '');
+    delete card.dataset.syncing;
+    if (current === card && inspector.open) showInspectorPreview(card.dataset);
+  }
+
+  grid.addEventListener('error', function (e) {
+    var frame = e.target.closest('[data-media-preview]');
+    if (!frame || !e.target.matches('img, video')) return;
+    var fallback = document.createElement('span');
+    fallback.className = 'flex h-full items-center justify-center px-2 text-center text-xs text-neutral-600';
+    fallback.textContent = msg('preview-unavailable');
+    frame.replaceChildren(fallback);
+  }, true);
+
+  function setSyncStatus(syncing) {
+    syncStatus.hidden = !syncing;
+    document.getElementById('media-empty-pending').hidden = !syncing;
+    document.getElementById('media-empty-message').hidden = syncing;
+  }
+
+  // 残すカード card を、読み直した一覧のカード fresh の値（説明・タグ・使用数などの data-* と、タグ・代替テキストの警告・
+  // 使用数の表示）にそろえる。プレビューは取得中かどうかが変わったときだけ差し替え、表示中の画像は読み直さない。
+  // 選択のチェックと詳細ダイアログで編集中の項目は保つ。
+  function refreshCard(card, fresh) {
+    var wasSyncing = card.dataset.syncing === 'true';
+    var nowSyncing = fresh.dataset.syncing === 'true';
+    Array.from(card.attributes).forEach(function (a) {
+      if (a.name.indexOf('data-') === 0 && !fresh.hasAttribute(a.name)) card.removeAttribute(a.name);
+    });
+    Array.from(fresh.attributes).forEach(function (a) {
+      if (a.name.indexOf('data-') === 0) card.setAttribute(a.name, a.value);
+    });
+    Array.from(card.children).forEach(function (el) {
+      if (wasSyncing !== nowSyncing || !el.hasAttribute('data-media-preview')) el.remove();
+    });
+    Array.from(fresh.children).forEach(function (el) {
+      if (el.hasAttribute('data-media-preview') && wasSyncing === nowSyncing) return;
+      card.appendChild(el);
+    });
+    var thumb = card.querySelector('[data-media-preview] img');
+    if (thumb) thumb.alt = card.dataset.alt;
+    if (wasSyncing !== nowSyncing && current === card && inspector && inspector.open) showInspectorPreview(card.dataset);
+  }
+
+  // 新しい画像で一覧の内容が変わったときは、権限・使用数・ページ送りを含むサーバーの表示を使う。一覧に残る画像は、選択と
+  // 詳細ダイアログを保つため同じ要素のまま、表示をサーバーの値にそろえる（refreshCard）。
+  function refreshResults(url, cards) {
+    return fetch(url, { cache: 'no-store', credentials: 'same-origin' }).then(function (res) {
+      if (!res.ok) throw new Error('media');
+      return res.text();
+    }).then(function (html) {
+      var parsed = document.createElement('template');
+      parsed.innerHTML = html;
+      var fresh = parsed.content.querySelector('#media-results');
+      if (!fresh) throw new Error('media');
+      var rows = Array.from(fresh.querySelector('#media-grid').children).map(function (row) {
+        var freshCard = row.querySelector('.media-card');
+        var card = cards.get(freshCard.dataset.mediaId);
+        if (!card) return row;
+        refreshCard(card, freshCard);
+        return card.parentElement;
+      });
+      var retained = new Set(rows);
+      var focus = document.activeElement;
+      Array.from(grid.children).forEach(function (row) {
+        if (!retained.has(row)) row.remove();
+      });
+      rows.forEach(function (row, index) {
+        var at = grid.children[index];
+        if (row !== at) grid.insertBefore(row, at || null);
+      });
+      if (grid.contains(focus) && document.activeElement !== focus) focus.focus({ preventScroll: true });
+      ['media-count', 'media-empty', 'media-pagination'].forEach(function (id) {
+        document.getElementById(id).replaceWith(fresh.querySelector('#' + id));
+      });
+      var filters = document.getElementById('media-tag-filters');
+      var freshFilters = parsed.content.querySelector('#media-tag-filters');
+      var tags = filters.querySelector('details');
+      var freshTags = freshFilters.querySelector('details');
+      if (tags && freshTags) freshTags.open = tags.open;
+      filters.replaceWith(freshFilters);
+      results.dataset.total = fresh.dataset.total;
+      document.getElementById('media-select-controls').hidden = rows.length === 0;
+      knownTagsPromise = null;
+      refreshBulkBar();
+      return !fresh.querySelector('#media-sync-status').hidden;
+    });
+  }
+
+  if (!syncStatus.hidden) {
+    var params = new URLSearchParams();
+    var pageParams = new URLSearchParams(window.location.search);
+    ['q', 'tag', 'untagged', 'sort', 'page'].forEach(function (key) {
+      if (pageParams.has(key)) params.set(key, pageParams.get(key));
+    });
+    var query = '?' + params.toString();
+    var attempts = 0;
+    function pollMedia() {
+      fetch('/admin/api/media' + query, {
+        headers: { 'Accept': 'application/json' },
+        cache: 'no-store',
+        credentials: 'same-origin'
+      }).then(function (res) {
+        if (!res.ok) throw new Error('media');
+        return res.json();
+      }).then(function (json) {
+        var cards = new Map(Array.from(grid.querySelectorAll('.media-card'), function (card) {
+          return [card.dataset.mediaId, card];
+        }));
+        var cardIDs = Array.from(cards.keys());
+        json.items.forEach(function (item) {
+          var card = cards.get(item.id);
+          if (card && card.dataset.syncing === 'true' && item.syncing !== true) showReadyThumbnail(card, item);
+        });
+        var syncing = json.syncing === true || json.items.some(function (item) { return item.syncing === true; });
+        if (syncing) return true;
+        if (results.dataset.total !== String(json.total) ||
+            cardIDs.length !== json.items.length ||
+            json.items.some(function (item, i) { return item.id !== cardIDs[i]; })) {
+          return refreshResults('/admin/media' + query, cards);
+        }
+        return false;
+      }).catch(function () { return true; }).then(function (syncing) {
+        attempts++;
+        setSyncStatus(syncing && attempts < 80);
+        if (syncing && attempts < 80) setTimeout(pollMedia, 1500);
+      });
+    }
+    setTimeout(pollMedia, 1500);
   }
 
   // --- 一括アップロード ---------------------------------------------------------
@@ -901,15 +1067,15 @@
     });
   }
 
-  document.querySelectorAll('.media-card').forEach(function(card) {
-    card.addEventListener('click', function() {
-      var usage = parseInt(card.dataset.usage, 10) || 0;
-      if (usage > 0 && card.dataset.mediaId) {
-        loadArticles(card.dataset.mediaId);
-      } else {
-        container.hidden = true;
-        list.textContent = '';
-      }
-    });
+  document.getElementById('media-grid').addEventListener('click', function (e) {
+    var card = e.target.closest('.media-card');
+    if (!card) return;
+    var usage = parseInt(card.dataset.usage, 10) || 0;
+    if (usage > 0 && card.dataset.mediaId) {
+      loadArticles(card.dataset.mediaId);
+    } else {
+      container.hidden = true;
+      list.textContent = '';
+    }
   });
 })();

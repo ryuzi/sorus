@@ -34,6 +34,7 @@ var migrations = []string{
 	schemaV19,
 	schemaV20,
 	schemaV21,
+	schemaV22,
 }
 
 // migrationHooks は SQL だけでは書けないデータの移行。キーのバージョンの SQL を適用した直後に、
@@ -45,6 +46,7 @@ var migrationHooks = map[int]func(ctx context.Context, conn *sqlx.Conn) error{
 	14: addArticleSyncState,
 	15: addPageHierarchy,
 	20: addArticleVersionAndUserActivity,
+	22: addMediaSyncState,
 }
 
 // addMediaTakenAt は media に撮影日時 taken_at が無ければ足し、未設定の行を登録日時（created_at）で埋める。
@@ -139,6 +141,13 @@ func addArticleVersionAndUserActivity(ctx context.Context, conn *sqlx.Conn) erro
 		return err
 	}
 	return addMissingColumns(ctx, conn, "users", []columnDef{{"is_active", "INTEGER NOT NULL DEFAULT 1"}})
+}
+
+// addMediaSyncState は media に、この PC で変えた説明（代替テキスト・キャプション・タグ）をまだ公開サーバーへ送っていない
+// 印 local_dirty_meta が無ければ足す（schemaV22）。既存の行は 0（送っていない変更なし）になる。
+// 列が先に足されている DB でも失敗しないよう、pragma_table_info で有無を確かめてから足す。
+func addMediaSyncState(ctx context.Context, conn *sqlx.Conn) error {
+	return addMissingColumns(ctx, conn, "media", []columnDef{{"local_dirty_meta", "INTEGER NOT NULL DEFAULT 0"}})
 }
 
 // importedPagePrefix は WordPress の固定ページの旧 URL（/?page_id=<ID>）。
@@ -288,7 +297,7 @@ func SchemaVersion() int { return len(migrations) }
 // Migrate は最新のスキーマ（users, sessions, categories, articles, media, redirects,
 // article_revisions, article_comments, attachments, article_embeddings, mcp_tokens, article_views_daily, site_views_daily, settings,
 // oauth_clients, oauth_codes, oauth_tokens, sync_tokens, referrer_views_daily, article_views_monthly, site_views_monthly,
-// referrer_views_monthly）を自動適用する。
+// referrer_views_monthly, media_tombstones）を自動適用する。
 // SQL の後に migrationHooks のデータ移行があるバージョンは、その移行も同じトランザクションで行う。
 //
 // 未適用のマイグレーションだけを BEGIN IMMEDIATE のトランザクション内で実行するため、

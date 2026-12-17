@@ -3,10 +3,14 @@ package server
 // 記事の添付資料（PDF など）の受け取り（sync_attachments の受信側。送信側は handlers_remote_attachments.go）。
 // 公開サイトの記事は添付資料を attachments の行と AttachmentDir のファイルから出し、本文のリンクは
 // /attachments/<ID>/download を指すため、PC と同じ ID で行とファイルを保存する。
+//
+// 逆向きに、公開サーバーの AI アプリ（MCP）が記事に添付した資料を PC へ渡す fetch_attachments（記録の一覧）と、
+// 同期 API のトークンでの添付資料のファイルの取得（syncAttachmentDownload）もここで扱う。
 
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -256,4 +260,92 @@ func fileSHA256(p string) (string, int64, error) {
 		return "", 0, err
 	}
 	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+// syncFetchAttachments は fetch_attachments に応える。記事 ArticleID の添付資料の記録を、添付した日時の古い順に返す
+// （ファイルの中身は付けない。PC は /attachments/<ID>/download をトークンで取得する。syncAttachmentDownload）。
+// 記事が無ければ（ゴミ箱を含む）404、書き手がほかの人の公開前の記事を指せば 403 を返す（checkSyncArticleAccess。
+// pull_article と同じ境界）。
+func (s *Server) syncFetchAttachments(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
+	id, err := syncArticleIDFrom(req)
+	if err != nil {
+		return err
+	}
+	a, err := s.articles.GetByID(id)
+	if errors.Is(err, article.ErrNotFound) || (err == nil && a.Status == article.StatusDeleted) {
+		return syncArticleNotFound()
+	} else if err != nil {
+		return err
+	}
+	if err := checkSyncArticleAccess(claims, a, s.now()); err != nil {
+		return err
+	}
+	items, err := s.articleAttachments(c.Request().Context(), id)
+	if err != nil {
+		return err
+	}
+	out := SyncAttachmentListResponse{Action: SyncActionFetchAttachments, ArticleID: id, Attachments: make([]SyncAttachment, 0, len(items))}
+	for _, at := range items {
+		out.Attachments = append(out.Attachments, SyncAttachment{ID: at.ID, ArticleID: at.ArticleID, MimeType: at.MimeType,
+			Filename: at.Filename, Size: at.FileSize, CreatedAt: at.CreatedAt.UTC()})
+	}
+	return c.JSON(http.StatusOK, out)
+}
+
+// syncAttachmentDownload は公開サイトの添付資料のダウンロード（GET /attachments/:id/download）の前に置くミドルウェア。
+// 同期 API のトークン（Authorization: Bearer）の付いた要求は、公開サイトのダウンロードの代わりに serveSyncAttachment が
+// 応える（PC が記事の添付資料を取り込む。公開前の記事の資料も、トークンの立場で読めるものなら返す）。トークンの付いていない
+// 要求は今までどおり公開サイトのダウンロード（公開中の記事の資料だけ・ダウンロード数を数える）に渡す。同期 API の鍵の無い
+// サーバーでは何もしない。失敗は同期 API と同じく、理由の種類（code）を付けた JSON で返す（syncErrorHandler）。
+func (s *Server) syncAttachmentDownload(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		pub := s.syncPublicKey()
+		if pub == nil || !hasBearerAuthorization(c.Request()) {
+			return next(c)
+		}
+		err := s.serveSyncAttachment(c, pub)
+		var he *echo.HTTPError
+		if err != nil && !c.Response().Committed && errors.As(err, &he) {
+			return s.syncErrorHandler(he, c)
+		}
+		return err
+	}
+}
+
+// serveSyncAttachment は同期 API のトークンで添付資料 :id のファイルを返す。トークンが無効・期限切れ・取り消し済みなら 401、
+// 無効にされた同期ユーザーなら 403、資料か記事が無ければ（ゴミ箱の記事を含む）404、書き手がほかの人の公開前の記事の資料を
+// 指せば 403（fetch_attachments と同じ境界。checkSyncArticleAccess）。返すときはダウンロード数を数えない（PC の取り込みを
+// 読者のダウンロードに数えない）。
+func (s *Server) serveSyncAttachment(c echo.Context, pub ed25519.PublicKey) error {
+	claims, err := s.verifySyncToken(c, pub)
+	if err != nil {
+		return err
+	}
+	if !auth.CanSubmitDraft(claims.Role) {
+		return echo.NewHTTPError(http.StatusForbidden, fmt.Sprintf("このトークン（%s）では添付資料を取得できません", claims.Role))
+	}
+	ctx := c.Request().Context()
+	if err := s.checkSyncUserActive(ctx, claims); err != nil {
+		return err
+	}
+	var row struct {
+		attachmentView
+		AuthorID    string         `db:"author_id"`
+		Status      article.Status `db:"status"`
+		PublishedAt *time.Time     `db:"published_at"`
+	}
+	err = s.db.GetContext(ctx, &row, `SELECT at.id, at.article_id, at.filename, at.file_path, at.file_size, at.mime_type,
+			at.download_count, at.created_at, a.author_id, a.status, a.published_at
+		FROM attachments at JOIN articles a ON a.id = at.article_id WHERE at.id = ?`, c.Param("id"))
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && row.Status == article.StatusDeleted) {
+		return echo.NewHTTPError(http.StatusNotFound, "添付資料が見つかりません")
+	}
+	if err != nil {
+		return fmt.Errorf("server: sync attachment download: %w", err)
+	}
+	a := &article.Article{AuthorID: row.AuthorID, Status: row.Status, PublishedAt: row.PublishedAt}
+	if err := checkSyncArticleAccess(claims, a, s.now()); err != nil {
+		return err
+	}
+	return s.serveAttachment(c, row.attachmentView, false)
 }
