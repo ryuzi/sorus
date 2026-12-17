@@ -13,6 +13,8 @@
   var queryInput = document.getElementById('media-picker-q');
   var selectedImg = document.getElementById('media-picker-selected');
   var selectedVideo = document.getElementById('media-picker-selected-video');
+  var selectedPending = document.getElementById('media-picker-selected-pending');
+  var pendingThumb = document.getElementById('media-picker-preview-pending');
   var videoBadge = document.getElementById('media-picker-video-badge');
   var altInput = document.getElementById('media-picker-alt');
   var captionInput = document.getElementById('media-picker-caption');
@@ -28,7 +30,12 @@
   var useFirstButton = document.getElementById('featured-image-use-first');
 
   // mode は開いた目的（featured: アイキャッチを選ぶ、insert: 本文に挿入する）。
-  var state = { q: '', page: 0, hasNext: false, loading: false, selected: null, request: 0, mode: 'insert' };
+  var state = { q: '', page: 0, hasNext: false, loading: false, selected: null, syncing: false, mode: 'insert' };
+  var entries = new Map();
+  var activeRequest;
+  var syncTimer;
+  var syncLimit = 80;
+  var syncAttempts = 0;
 
   // collectBodyImages は本文（Markdown）で使っている画像を出現順・URL の重複なしで返す（[{url, alt, caption}]）。
   // Markdown の ![alt](url "caption") と HTML の <img src>（:::gallery の中も同じ記法）を拾い、コードブロック・
@@ -101,32 +108,52 @@
     }
   }
 
+  function showSelectedPreview(item) {
+    var pending = item.syncing === true;
+    var video = isVideo(item);
+    selectedPending.textContent = pendingThumb.content.textContent.trim();
+    selectedPending.hidden = !pending;
+    selectedImg.hidden = pending || video;
+    if (selectedImg.hidden) selectedImg.removeAttribute('src');
+    if (!pending && video) {
+      selectedVideo.src = item.thumbnail_url + '#t=0.001';
+      selectedVideo.hidden = false;
+    } else {
+      clearVideoPreview();
+    }
+    if (!selectedImg.hidden) {
+      selectedImg.src = item.thumbnail_url;
+      selectedImg.alt = item.alt || '';
+    }
+    insertButton.disabled = pending || !item.url || !textarea || textarea.readOnly;
+    featuredButton.disabled = pending || !item.url || !featuredInput || video;
+  }
+
+  [selectedImg, selectedVideo].forEach(function (preview) {
+    preview.addEventListener('error', function () {
+      if (preview.hidden) return;
+      preview.hidden = true;
+      selectedPending.textContent = msg('preview-unavailable');
+      selectedPending.hidden = false;
+    });
+  });
+
   function select(item, button) {
     if (button.disabled) return;
     state.selected = item;
     grid.querySelectorAll('[aria-pressed="true"]').forEach(function (b) { b.setAttribute('aria-pressed', 'false'); });
     button.setAttribute('aria-pressed', 'true');
-    if (isVideo(item)) {
-      selectedImg.hidden = true;
-      selectedVideo.src = item.thumbnail_url + '#t=0.001';
-      selectedVideo.hidden = false;
-    } else {
-      clearVideoPreview();
-      selectedImg.src = item.thumbnail_url;
-      selectedImg.alt = item.alt;
-      selectedImg.hidden = false;
-    }
+    showSelectedPreview(item);
     altInput.disabled = false;
     captionInput.disabled = false;
     altInput.value = item.alt || stem(item.filename);
     captionInput.value = item.caption || '';
-    insertButton.disabled = !textarea || textarea.readOnly;
-    featuredButton.disabled = !featuredInput || isVideo(item);
     usedGrid.querySelectorAll('[aria-pressed="true"]').forEach(function (b) { b.setAttribute('aria-pressed', 'false'); });
   }
 
   function clearSelection() {
     state.selected = null;
+    selectedPending.hidden = true;
     selectedImg.hidden = true;
     selectedImg.removeAttribute('src');
     clearVideoPreview();
@@ -142,23 +169,25 @@
     return String(name || '').replace(/\.[^.]*$/, '');
   }
 
-  function renderItem(item) {
-    var li = document.createElement('li');
-    var b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'media-picker-item block w-full overflow-hidden rounded-lg border border-neutral-200 bg-white text-left hover:border-zinc-400';
-    b.setAttribute('aria-pressed', 'false');
-    b.setAttribute('data-media-id', item.id);
-    b.title = item.filename;
-    var video = isVideo(item);
-    if (video && state.mode === 'featured') {
-      b.disabled = true;
-      b.classList.add('opacity-50', 'cursor-not-allowed');
+  function previewChanged(previous, item) {
+    return previous.syncing !== item.syncing || previous.thumbnail_url !== item.thumbnail_url ||
+      previous.mime_type !== item.mime_type || previous.alt !== item.alt;
+  }
+
+  function renderThumbnail(frame, item) {
+    if (item.syncing === true) {
+      frame.replaceChildren(pendingThumb.content.cloneNode(true));
+      return;
     }
-    var frame = document.createElement('span');
-    frame.className = 'relative block aspect-square bg-neutral-100';
+    var video = isVideo(item);
     var thumb = document.createElement(video ? 'video' : 'img');
     thumb.className = 'h-full w-full object-cover';
+    thumb.addEventListener('error', function () {
+      if (!frame.contains(thumb)) return;
+      var fallback = pendingThumb.content.firstElementChild.cloneNode(true);
+      fallback.textContent = msg('preview-unavailable');
+      frame.replaceChildren(fallback);
+    });
     if (video) {
       thumb.preload = 'metadata';
       thumb.defaultMuted = true;
@@ -167,26 +196,51 @@
       thumb.setAttribute('aria-hidden', 'true');
       thumb.src = item.thumbnail_url + '#t=0.001';
     } else {
-      thumb.src = item.thumbnail_url;
       thumb.alt = item.alt || '';
       thumb.loading = 'lazy';
+      thumb.decoding = 'async';
+      thumb.src = item.thumbnail_url;
     }
-    frame.appendChild(thumb);
+    frame.replaceChildren(thumb);
     if (video) frame.appendChild(videoBadge.content.cloneNode(true));
+  }
+
+  function updateEntry(entry, item) {
+    if (!entry.item || previewChanged(entry.item, item)) renderThumbnail(entry.frame, item);
+    entry.button.title = item.filename;
+    entry.button.setAttribute('aria-pressed', state.selected && state.selected.id === item.id ? 'true' : 'false');
+    entry.label.textContent = item.alt || item.filename;
+    entry.item = item;
+  }
+
+  function renderItem(item) {
+    var li = document.createElement('li');
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'media-picker-item block w-full overflow-hidden rounded-lg border border-neutral-200 bg-white text-left hover:border-zinc-400';
+    b.setAttribute('data-media-id', item.id);
+    var video = isVideo(item);
+    if (video && state.mode === 'featured') {
+      b.disabled = true;
+      b.classList.add('opacity-50', 'cursor-not-allowed');
+    }
+    var frame = document.createElement('span');
+    frame.className = 'relative block aspect-square bg-neutral-100';
     var label = document.createElement('span');
     label.className = 'block truncate px-1.5 py-1 text-[11px] text-neutral-600';
-    label.textContent = item.alt || item.filename;
     b.appendChild(frame);
     b.appendChild(label);
-    b.addEventListener('click', function () { select(item, b); });
+    var entry = { row: li, button: b, frame: frame, label: label, item: null };
+    updateEntry(entry, item);
+    b.addEventListener('click', function () { select(entry.item, b); });
     // ダブルクリックは開いた目的の操作（アイキャッチに設定・本文に挿入）をそのまま行う。
     b.addEventListener('dblclick', function () {
-      select(item, b);
+      select(entry.item, b);
       var primary = state.mode === 'featured' ? featuredButton : insertButton;
       if (!primary.disabled) primary.click();
     });
     li.appendChild(b);
-    return li;
+    return entry;
   }
 
   // renderUsedItem は「この記事で使っている画像」の1枚。押すとすぐアイキャッチに設定してモーダルを閉じる。
@@ -242,39 +296,126 @@
     updateUsedTitle();
   }
 
-  // load は検索語 state.q の次のページを読み、一覧の末尾に足す。reset なら一覧を作り直す。
-  function load(reset) {
-    if (reset) {
-      state.page = 0;
-      state.hasNext = false;
-      grid.textContent = '';
-      clearSelection();
-    }
-    var req = ++state.request;
-    state.loading = true;
-    moreButton.hidden = true;
-    statusEl.textContent = msg('loading');
-    var params = new URLSearchParams({ page: String(state.page + 1) });
+  function fetchPage(page, request) {
+    var params = new URLSearchParams({ page: String(page) });
     if (state.q) params.set('q', state.q);
-    fetch(dialog.getAttribute('data-api') + '?' + params.toString(), {
+    return fetch(dialog.getAttribute('data-api') + '?' + params.toString(), {
       headers: { 'Accept': 'application/json' },
-      credentials: 'same-origin'
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: request.signal
     }).then(function (res) {
       if (!res.ok) throw new Error(msg('error'));
       return res.json();
-    }).then(function (json) {
-      if (req !== state.request) return;
+    });
+  }
+
+  function beginRequest() {
+    clearTimeout(syncTimer);
+    if (activeRequest) activeRequest.abort();
+    activeRequest = new AbortController();
+    return activeRequest;
+  }
+
+  function isCurrent(request) { return dialog.open && request === activeRequest; }
+
+  function isSyncing(page) {
+    return page.syncing === true || page.items.some(function (item) { return item.syncing === true; });
+  }
+
+  function showListStatus() {
+    statusEl.textContent = state.syncing && syncAttempts < syncLimit ?
+      msg('preparing') : (entries.size === 0 ? msg('empty') : '');
+    moreButton.hidden = !state.hasNext;
+  }
+
+  function scheduleRefresh() {
+    if (state.syncing && syncAttempts < syncLimit) syncTimer = setTimeout(refreshPages, 1500);
+  }
+
+  // 表示済みのページを更新し、同じ画像のボタンや入力中の説明を残す。
+  function refreshPages() {
+    if (!dialog.open) return;
+    var request = beginRequest();
+    syncAttempts++;
+    var pages = Array.from({ length: state.page }, function (_, index) { return fetchPage(index + 1, request); });
+    Promise.all(pages).then(function (json) {
+      if (!isCurrent(request)) return;
+      var next = new Map();
+      json.forEach(function (page) {
+        page.items.forEach(function (item) {
+          if (next.has(item.id)) return;
+          var entry = entries.get(item.id);
+          if (entry) updateEntry(entry, item);
+          next.set(item.id, entry || renderItem(item));
+        });
+      });
+      var focus = document.activeElement;
+      entries.forEach(function (entry, id) { if (!next.has(id)) entry.row.remove(); });
+      var index = 0;
+      next.forEach(function (entry) {
+        var at = grid.children[index++];
+        if (entry.row !== at) grid.insertBefore(entry.row, at || null);
+      });
+      if (grid.contains(focus) && document.activeElement !== focus) focus.focus({ preventScroll: true });
+      entries = next;
+      var selected = state.selected && entries.get(state.selected.id);
+      if (selected) {
+        if (previewChanged(state.selected, selected.item) || state.selected.url !== selected.item.url) {
+          showSelectedPreview(selected.item);
+        }
+        state.selected = selected.item;
+      }
+      state.hasNext = json[json.length - 1].has_next;
+      state.syncing = json.some(isSyncing);
+      countEl.textContent = msg('count', json[0].total);
+    }).catch(function () {
+      request.abort();
+    }).finally(function () {
+      if (!isCurrent(request)) return;
+      activeRequest = null;
+      showListStatus();
+      scheduleRefresh();
+    });
+  }
+
+  // load は検索語 state.q の次のページを読み、一覧の末尾に足す。reset なら一覧を作り直す。
+  function load(reset) {
+    var request = beginRequest();
+    if (reset) {
+      state.page = 0;
+      state.hasNext = false;
+      state.syncing = false;
+      syncAttempts = 0;
+      entries.clear();
+      grid.textContent = '';
+      clearSelection();
+    }
+    state.loading = true;
+    moreButton.hidden = true;
+    statusEl.textContent = msg('loading');
+    fetchPage(state.page + 1, request).then(function (json) {
+      if (!isCurrent(request)) return;
       state.page = json.page;
       state.hasNext = json.has_next;
-      (json.items || []).forEach(function (item) { grid.appendChild(renderItem(item)); });
+      state.syncing = state.syncing || isSyncing(json);
+      json.items.forEach(function (item) {
+        if (entries.has(item.id)) return;
+        var entry = renderItem(item);
+        entries.set(item.id, entry);
+        grid.appendChild(entry.row);
+      });
       countEl.textContent = msg('count', json.total);
-      statusEl.textContent = grid.children.length === 0 ? msg('empty') : '';
+      showListStatus();
+    }).catch(function () {
+      if (!isCurrent(request)) return;
+      statusEl.textContent = msg('error');
       moreButton.hidden = !state.hasNext;
-    }).catch(function (err) {
-      if (req !== state.request) return;
-      statusEl.textContent = err.message || msg('error');
     }).finally(function () {
-      if (req === state.request) state.loading = false;
+      if (!isCurrent(request)) return;
+      activeRequest = null;
+      state.loading = false;
+      scheduleRefresh();
     });
   }
 
@@ -318,14 +459,14 @@
   }
 
   insertButton.addEventListener('click', function () {
-    if (!state.selected || !textarea) return;
+    if (insertButton.disabled || !state.selected || !textarea) return;
     var text = markdownFor(state.selected);
     dialog.close();
     insertAtCursor(text);
     window.cmsToast(msg('inserted'), 'success');
   });
   featuredButton.addEventListener('click', function () {
-    if (!state.selected || isVideo(state.selected)) return;
+    if (featuredButton.disabled || !state.selected || isVideo(state.selected)) return;
     setFeatured(state.selected.url);
     dialog.close();
     window.cmsToast(msg('featured'), 'success');
@@ -362,7 +503,11 @@
   });
   dialog.addEventListener('click', function (e) { if (e.target === dialog) dialog.close(); });
   dialog.addEventListener('close', function () {
-    if (!dialog.open) clearVideoPreview();
+    if (dialog.open) return;
+    clearTimeout(syncTimer);
+    if (activeRequest) activeRequest.abort();
+    activeRequest = null;
+    clearVideoPreview();
   });
 
   document.querySelectorAll('[data-media-picker-open]').forEach(function (b) {

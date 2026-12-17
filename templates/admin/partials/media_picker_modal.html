@@ -2,6 +2,8 @@
 <dialog id="media-picker" class="ai-modal w-[min(64rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="media-picker-title"
         data-api="/admin/api/media"
         data-msg-loading="{{$.T "gallery_loading"}}"
+        data-msg-preparing="{{$.T "media_preparing"}}"
+        data-msg-preview-unavailable="{{$.T "media_preview_unavailable"}}"
         data-msg-empty="{{$.T "media_picker_modal_no_images_found_upload_images_from"}}"
         data-msg-error="{{$.T "media_picker_modal_could_not_load_images"}}"
         data-msg-inserted="{{$.T "js_media_inserted"}}"
@@ -30,6 +32,9 @@
   </form>
   <div class="max-h-[50vh] overflow-y-auto px-5 py-4">
     <ul id="media-picker-grid" class="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6" aria-label="{{$.T "media_picker_modal_images"}}"></ul>
+    <template id="media-picker-preview-pending">
+      <span class="flex h-full items-center justify-center px-1 text-center text-xs text-neutral-600">{{$.T "media_preview_pending"}}</span>
+    </template>
     <template id="media-picker-video-badge">
       <span class="absolute bottom-1.5 right-1.5 rounded-full bg-black/75 p-1 text-white">
         <svg class="h-3.5 w-3.5" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 2.5v11L13 8z"/></svg>
@@ -42,6 +47,7 @@
     </div>
   </div>
   <div id="media-picker-selection" class="flex flex-col gap-3 border-t border-neutral-200 bg-neutral-50 px-5 py-3 md:flex-row md:items-end">
+    <p id="media-picker-selected-pending" class="text-xs text-neutral-600" role="status" hidden>{{$.T "media_preview_pending"}}</p>
     <img id="media-picker-selected" alt="" hidden class="h-16 w-16 flex-shrink-0 rounded-lg border border-neutral-200 bg-white object-cover">
     <video id="media-picker-selected-video" preload="metadata" muted playsinline hidden aria-hidden="true" class="h-16 w-16 flex-shrink-0 rounded-lg border border-neutral-200 bg-white object-cover"></video>
     <div class="grid min-w-0 flex-1 gap-2 sm:grid-cols-2">

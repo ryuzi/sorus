@@ -232,8 +232,7 @@ var beforeMCPMediaUpdate = func() {}
 // 同じ規則（newMediaMeta）で整えて保存する。読者に見えうる画像（タグがあり :::gallery のフォトギャラリーに出る、または公開中・予約中の
 // 記事の本文・アイキャッチに使われている）は変えずに mcp.ErrMediaReaderVisible を返す（E1）。使っている記事は管理画面の
 // 「使用中の記事」と同じ照合（mediaUsageCond）で求め、管理画面での公開と入れ違わないよう、タグとともに UPDATE 文の条件として
-// 更新と同じ書き込みの中で確かめる。変えられる画像はフォトギャラリーにも公開中・予約中の記事にも出ないため、公開サーバーへの
-// 未反映の記録も要らない。
+// 更新と同じ書き込みの中で確かめる。説明の変更は、公開サーバーからの取り込みで上書きされないように記録する。
 func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpdate) (mcp.MediaItem, error) {
 	m, err := s.getMedia(id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -254,7 +253,7 @@ func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpd
 		return mcp.MediaItem{}, mcp.NewToolError(invalid.text(mcp.RequestLang(ctx)))
 	}
 	beforeMCPMediaUpdate()
-	query := `UPDATE media SET alt = ?, caption = ? WHERE id = ? AND TRIM(ai_tags) = ''`
+	query := `UPDATE media SET alt = ?, caption = ?, local_dirty_meta = 1 WHERE id = ? AND TRIM(ai_tags) = ''`
 	args := []any{meta.Alt, meta.Caption, id}
 	if names := m.fileNames(); len(names) > 0 {
 		featured, body, condArgs := mediaUsageCond(names)
