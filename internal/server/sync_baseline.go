@@ -70,7 +70,7 @@ func storedSyncArticle(ctx context.Context, q sqlx.QueryerContext, id string) (*
 func recordTransfer(ctx context.Context, q interface {
 	sqlx.QueryerContext
 	sqlx.ExecerContext
-}, id, expected string, at time.Time) error {
+}, id, expected string, at time.Time, remoteAuthorID string) error {
 	p, err := storedSyncArticle(ctx, q, id)
 	if err != nil {
 		return err
@@ -78,7 +78,8 @@ func recordTransfer(ctx context.Context, q interface {
 	if expected == "" || at.IsZero() || p.fingerprint() != expected {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "記事の内容が一致しないため同期できませんでした。カテゴリーやスラッグ、公開日時を確認してください")
 	}
-	_, err = q.ExecContext(ctx, "UPDATE articles SET remote_updated_at=?, remote_fingerprint=? WHERE id=?", at.UTC(), expected, id)
+	_, err = q.ExecContext(ctx, `UPDATE articles SET remote_updated_at=?, remote_fingerprint=?,
+		remote_author_id=COALESCE(NULLIF(?, ''), remote_author_id) WHERE id=?`, at.UTC(), expected, remoteAuthorID, id)
 	return err
 }
 
@@ -119,7 +120,7 @@ func (s *Server) refreshMatchingRemoteReceipt(ctx context.Context, p *SyncPendin
 	if err := checkReceipt(ctx, tx, local); err != nil {
 		return err
 	}
-	if err := recordTransfer(ctx, tx, p.ID, p.fingerprint(), p.UpdatedAt); err != nil {
+	if err := recordTransfer(ctx, tx, p.ID, p.fingerprint(), p.UpdatedAt, p.AuthorID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -166,7 +167,7 @@ func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncAr
 			return err
 		}
 	}
-	if err := recordTransfer(ctx, tx, a.ID, res.Fingerprint, res.Article.UpdatedAt); err != nil {
+	if err := recordTransfer(ctx, tx, a.ID, res.Fingerprint, res.Article.UpdatedAt, ""); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -336,7 +337,7 @@ func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, loca
 		return err
 	}
 	after := func(ctx context.Context, conn *sqlx.Conn, saved *article.Article) error {
-		if err := recordTransfer(ctx, conn, p.ID, p.fingerprint(), p.UpdatedAt); err != nil {
+		if err := recordTransfer(ctx, conn, p.ID, p.fingerprint(), p.UpdatedAt, p.AuthorID); err != nil {
 			return err
 		}
 		if _, err := revision.RecordIn(ctx, conn, saved.UpdatedAt, saved, userID, comment); err != nil {

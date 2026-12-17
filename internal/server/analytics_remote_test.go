@@ -197,9 +197,12 @@ func TestRemoteAnalyticsOnDesktopDashboard(t *testing.T) {
 	expectContains(t, edit, `直近30日で 80 回読まれています<span class="text-neutral-400"> · 公開サーバーが数えた数字です</span>`)
 	expectContains(t, e.pc.get("/admin/articles/"+e.localIDs["library-room"]+"/edit").Body, "直近30日で 0 回読まれています")
 
-	// ダッシュボード・記事一覧・編集画面で、公開サーバーへの問い合わせは数字の読み出しの1回だけ（対応しているかは問い合わせない）。
-	if n, m := e.counter.total(), e.counter.count(SyncActionAnalyticsReport); n != 1 || m != 1 {
-		t.Errorf("requests = %d, analytics_report = %d; want only 1 analytics_report", n, m)
+	// 閲覧数は1回だけ読む。記事一覧は公開済みと自分の原稿を1回ずつ取得し、各編集画面を開くと記事を1回ずつ取得する。
+	if got := e.counter.count(SyncActionAnalyticsReport); got != 1 {
+		t.Errorf("analytics reports = %d, want 1", got)
+	}
+	if published, pending, pulls, total := e.counter.count(SyncActionFetchPublished), e.counter.count(SyncActionFetchPending), e.counter.count(SyncActionPullArticle), e.counter.total(); published != 1 || pending != 1 || pulls != 2 || total != 5 {
+		t.Errorf("requests = %d, published = %d, pending = %d, pulls = %d, want 5, 1, 1, 2", total, published, pending, pulls)
 	}
 
 	e.pc.useEnglish()
@@ -420,8 +423,8 @@ func (c *syncActionCounter) total() int {
 	return n
 }
 
-// Cloudflare Web Analytics から取得できれば、公開サーバーには何も問い合わせない。公開サーバーが応答しなくても、
-// ダッシュボード・記事一覧・編集画面は公開サーバーを待たない（出どころの候補を並べるときは、この PC の設定と招待だけで決める）。
+// Cloudflare Web Analytics から取得できれば、公開サーバーには閲覧数を問い合わせない。記事の問い合わせに応答が無くても、
+// ダッシュボード・記事一覧・編集画面は表示でき、同期のためにアクセス解析の待ち時間を超えない。
 func TestRemoteAnalyticsNotAskedWhenCloudflareSucceeds(t *testing.T) {
 	release := make(chan struct{})
 	hung := newSyncActionCounter(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -451,8 +454,11 @@ func TestRemoteAnalyticsNotAskedWhenCloudflareSucceeds(t *testing.T) {
 	edit := pc.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, edit, http.StatusOK)
 	expectContains(t, edit.Body, `id="article-views-line"`)
-	if n := hung.total(); n != 0 {
-		t.Errorf("the public server was asked %d times while Cloudflare Web Analytics answered", n)
+	if got := hung.count(SyncActionAnalyticsReport); got != 0 {
+		t.Errorf("analytics reports = %d while Cloudflare Web Analytics answered, want 0", got)
+	}
+	if published, pending, pulls, total := hung.count(SyncActionFetchPublished), hung.count(SyncActionFetchPending), hung.count(SyncActionPullArticle), hung.total(); published != 1 || pending != 1 || pulls != 1 || total != 3 {
+		t.Errorf("requests = %d, published = %d, pending = %d, pulls = %d, want 3, 1, 1, 1", total, published, pending, pulls)
 	}
 	if d := time.Since(start); d >= remoteAnalyticsTimeout {
 		t.Errorf("the screens took %v, waiting on the unresponsive public server", d)

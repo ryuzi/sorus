@@ -1,17 +1,25 @@
 {{define "content"}}
 <div class="mx-auto max-w-7xl px-4 py-6">
-  <!-- 最上位ナビゲーション: 記事 / 固定ページの切り替え（左）と新規作成ボタン（右端）。検索は下の絞り込み行に置き、
-       検索欄のすぐ隣に「新しい記事」が並んで押し間違えないように分ける。 -->
   <div class="mb-4 flex flex-wrap items-center justify-between gap-4 border-b border-neutral-200 pb-4">
-    <nav id="kind-switch" class="inline-flex rounded-xl bg-neutral-100 p-1 text-sm font-medium" aria-label="{{.T "kind_switch"}}">
+    <div class="flex flex-wrap items-center gap-3">
+  {{if .Data.RemoteConnected}}
+  <nav id="article-scope" class="inline-flex flex-wrap gap-1 rounded-xl bg-neutral-100 p-1 text-sm font-medium" aria-label="{{.T "article_list_scope"}}">
+    <a href="/admin/articles?kind={{.Data.Kind}}{{if .Data.Lang}}&lang={{.Data.Lang}}{{end}}{{if .Data.Query}}&q={{.Data.Query}}{{end}}{{if .Data.Sort}}&sort={{.Data.Sort}}{{end}}"{{if not .Data.AllPublished}} aria-current="page"{{end}}
+       class="rounded-lg px-4 py-2 {{if .Data.AllPublished}}text-neutral-600 hover:bg-neutral-200{{else}}bg-white font-semibold text-neutral-900 shadow-sm{{end}}">{{.T "article_list_mine"}}</a>
+    <a href="/admin/articles?scope=published&kind={{.Data.Kind}}{{if .Data.Lang}}&lang={{.Data.Lang}}{{end}}{{if .Data.Query}}&q={{.Data.Query}}{{end}}{{if .Data.Sort}}&sort={{.Data.Sort}}{{end}}"{{if .Data.AllPublished}} aria-current="page"{{end}}
+       class="rounded-lg px-4 py-2 {{if .Data.AllPublished}}bg-white font-semibold text-neutral-900 shadow-sm{{else}}text-neutral-600 hover:bg-neutral-200{{end}}">{{.T "article_list_all_published"}}</a>
+  </nav>
+  {{end}}
+    <nav id="kind-switch" class="inline-flex p-1 font-medium {{if .Data.RemoteConnected}}rounded-lg border border-neutral-200 bg-white text-xs{{else}}rounded-xl bg-neutral-100 text-sm{{end}}" aria-label="{{.T "kind_switch"}}">
       {{range .Data.KindTabs}}
-      <a href="/admin/articles?kind={{.Kind}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}"{{if .Active}} aria-current="page"{{end}}
+      <a href="/admin/articles?kind={{.Kind}}{{if $.Data.AllPublished}}&scope=published{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}"{{if .Active}} aria-current="page"{{end}}
          class="inline-flex items-center gap-2 rounded-lg px-4 py-2 transition-all {{if .Active}}bg-white font-bold text-neutral-900 shadow-sm{{else}}text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/60{{end}}">
         <span>{{$.T (printf "kind_%s" .Kind)}}</span>
         <span class="rounded-full px-2 py-0.5 text-xs {{if .Active}}bg-neutral-900 text-white{{else}}bg-neutral-200 text-neutral-600{{end}}">{{$.T "article_list_count" .Count}}</span>
       </a>
       {{end}}
     </nav>
+    </div>
 
     {{if .User.HasRole "editor" "writer"}}
       {{if eq .Data.Kind "page"}}
@@ -33,6 +41,7 @@
       <form id="article-search" method="get" action="/admin/articles" role="search" class="flex w-full items-center gap-2 sm:w-auto">
         <input type="hidden" name="kind" value="{{.Data.Kind}}">
         <input type="hidden" name="status" value="{{.Data.Status}}">
+        {{if .Data.AllPublished}}<input type="hidden" name="scope" value="published">{{end}}
         <input type="hidden" name="lang" value="{{.Data.Lang}}">
         {{with .Data.Sort}}<input type="hidden" name="sort" value="{{.}}">{{end}}
         {{if .Data.ProposalsOnly}}<input type="hidden" name="proposals" value="1">{{end}}
@@ -41,7 +50,7 @@
           <input type="search" name="q" id="article-search-input" value="{{.Data.Query}}" placeholder="{{$.T "article_list_search_articles_title_slug"}}" aria-label="{{$.T "search_article"}}"
                  class="h-[2.375rem] w-full rounded border border-neutral-300 bg-white pl-8 {{if .Data.Query}}pr-8{{else}}pr-3{{end}} text-sm text-neutral-900 placeholder-neutral-400 focus:border-zinc-500 focus:outline-none focus:ring-1 focus:ring-zinc-500 [&::-webkit-search-cancel-button]:appearance-none">
           {{if .Data.Query}}
-          <a href="/admin/articles?kind={{.Data.Kind}}&status={{.Data.Status}}&lang={{.Data.Lang}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" id="article-search-clear" aria-label="{{$.T "article_list_clear_search"}}" title="{{$.T "article_list_clear"}}"
+          <a href="/admin/articles?kind={{.Data.Kind}}&status={{.Data.Status}}&lang={{.Data.Lang}}{{if .Data.AllPublished}}&scope=published{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" id="article-search-clear" aria-label="{{$.T "article_list_clear_search"}}" title="{{$.T "article_list_clear"}}"
              class="absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-neutral-400 hover:bg-neutral-100 hover:text-neutral-800">
             <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"/></svg>
           </a>
@@ -53,7 +62,7 @@
       <div class="flex max-w-full flex-wrap items-center gap-2">
         {{/* 「変更案あり」: AI アプリからの確認待ちの変更案がある記事だけに絞る（AI 機能が ON で、案があるか絞っているときだけ出す）。
              押すと、案がある最初のタブを開く。もう一度押すと絞り込みを外す。 */}}
-        {{if and $.AIEnabled (or $.Data.ProposalsOnly $.Data.ProposalTotal)}}
+        {{if and $.AIEnabled (not .Data.AllPublished) (or $.Data.ProposalsOnly $.Data.ProposalTotal)}}
         <a id="proposal-filter" href="/admin/articles?kind={{$.Data.Kind}}{{if $.Data.ProposalsOnly}}&status={{$.Data.Status}}{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if not $.Data.ProposalsOnly}}&proposals=1{{end}}"
            {{if $.Data.ProposalsOnly}}aria-current="true" {{end}}title="{{$.T "proposal_filter_label"}}"
            class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {{if $.Data.ProposalsOnly}}border-neutral-900 bg-neutral-900 text-white{{else}}border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100{{end}}">
@@ -63,15 +72,16 @@
         {{if $.MultilingualEnabled}}
         <div id="lang-filter" class="inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-neutral-200 bg-white p-1 text-xs font-medium" aria-label="{{$.T "article_list_language_filter"}}">
           <span class="px-2 text-neutral-400">{{$.T "article_list_language"}}</span>
-          <a href="/admin/articles?status={{$.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" class="rounded-md px-2.5 py-1 transition {{if eq $.Data.Lang ""}}bg-neutral-900 font-semibold text-white{{else}}text-neutral-600 hover:bg-neutral-100{{end}}">{{$.T "gallery_limit_all"}}</a>
-          <a href="/admin/articles?status={{$.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}&lang=ja{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" class="rounded-md px-2.5 py-1 transition {{if eq $.Data.Lang "ja"}}bg-neutral-900 font-semibold text-white{{else}}text-neutral-600 hover:bg-neutral-100{{end}}">日本語 (JA)</a>
-          <a href="/admin/articles?status={{$.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}&lang=en{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" class="rounded-md px-2.5 py-1 transition {{if eq $.Data.Lang "en"}}bg-neutral-900 font-semibold text-white{{else}}text-neutral-600 hover:bg-neutral-100{{end}}">English (EN)</a>
+          <a href="/admin/articles?status={{$.Data.Status}}{{if $.Data.AllPublished}}&scope=published{{end}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" class="rounded-md px-2.5 py-1 transition {{if eq $.Data.Lang ""}}bg-neutral-900 font-semibold text-white{{else}}text-neutral-600 hover:bg-neutral-100{{end}}">{{$.T "gallery_limit_all"}}</a>
+          <a href="/admin/articles?status={{$.Data.Status}}{{if $.Data.AllPublished}}&scope=published{{end}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}&lang=ja{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" class="rounded-md px-2.5 py-1 transition {{if eq $.Data.Lang "ja"}}bg-neutral-900 font-semibold text-white{{else}}text-neutral-600 hover:bg-neutral-100{{end}}">日本語 (JA)</a>
+          <a href="/admin/articles?status={{$.Data.Status}}{{if $.Data.AllPublished}}&scope=published{{end}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}&lang=en{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" class="rounded-md px-2.5 py-1 transition {{if eq $.Data.Lang "en"}}bg-neutral-900 font-semibold text-white{{else}}text-neutral-600 hover:bg-neutral-100{{end}}">English (EN)</a>
         </div>
         {{end}}
         <!-- 並び順: 選ぶとすぐに一覧を開き直す（タブ・言語・検索語はそのまま）。 -->
         <form id="article-sort" method="get" action="/admin/articles" class="inline-flex items-center gap-1 whitespace-nowrap text-xs">
           <input type="hidden" name="kind" value="{{$.Data.Kind}}">
           <input type="hidden" name="status" value="{{$.Data.Status}}">
+          {{if .Data.AllPublished}}<input type="hidden" name="scope" value="published">{{end}}
           {{with $.Data.Lang}}<input type="hidden" name="lang" value="{{.}}">{{end}}
           {{with $.Data.Query}}<input type="hidden" name="q" value="{{.}}">{{end}}
           {{if $.Data.ProposalsOnly}}<input type="hidden" name="proposals" value="1">{{end}}
@@ -86,19 +96,23 @@
     </div>
 
     {{/* 基準線とスクロール領域を同じグリッドセルに重ね、タブの下線をスクロール領域内に収める。 */}}
+    {{if not .Data.AllPublished}}
     <div class="grid">
       <div class="col-start-1 row-start-1 border-b border-neutral-200" aria-hidden="true"></div>
       <div class="col-start-1 row-start-1 flex min-w-0 gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden" role="tablist" style="scrollbar-width: none; -ms-overflow-style: none;">
         {{range .Data.Tabs}}
         <a href="/admin/articles?status={{.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}" role="tab" aria-selected="{{.Active}}"
            class="shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm transition-colors {{if .Active}}border-neutral-900 font-bold text-neutral-900{{else}}border-transparent text-neutral-500 hover:text-neutral-800{{end}}">
-          {{$.T (statusKey .Status)}}
+          {{if .Status}}{{$.T (statusKey .Status)}}{{else}}{{$.T "gallery_limit_all"}}{{end}}
           <span class="ml-1.5 rounded-full px-2 py-0.5 text-xs font-semibold {{if .Active}}bg-neutral-900 text-white{{else if and (eq .Status "review") .Count}}bg-amber-100 text-amber-900{{else}}bg-neutral-100 text-neutral-600{{end}}">{{.Count}}</span>
         </a>
         {{end}}
       </div>
     </div>
+    {{end}}
   </div>
+
+  {{if .Data.RemoteListOffline}}<p id="article-list-offline" class="notice notice-neutral mb-4" role="status">{{.T "article_list_offline"}}</p>{{end}}
 
   {{with .Data.DeletedTitle}}
   <!-- 「ゴミ箱へ」で移した記事のお知らせ（元の一覧に戻したうえで、ゴミ箱への導線を出す） -->
@@ -187,8 +201,8 @@
   {{with .Data.ViewsNotice}}<p id="article-views-notice" role="status" class="notice notice-warn mt-2">{{$.T .}}</p>{{end}}{{end}}
   {{if or .Data.PrevPage .Data.NextPage}}
   <div class="mt-4 flex justify-between text-sm">
-    {{if .Data.PrevPage}}<a class="text-neutral-700 font-medium hover:underline" href="/admin/articles?status={{.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}&page={{.Data.PrevPage}}">{{$.T "article_list_previous"}}</a>{{else}}<span></span>{{end}}
-    {{if .Data.NextPage}}<a class="text-neutral-700 font-medium hover:underline" href="/admin/articles?status={{.Data.Status}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}&page={{.Data.NextPage}}">{{$.T "article_list_next"}}</a>{{end}}
+    {{if .Data.PrevPage}}<a class="text-neutral-700 font-medium hover:underline" href="/admin/articles?status={{.Data.Status}}{{if $.Data.AllPublished}}&scope=published{{end}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}&page={{.Data.PrevPage}}">{{$.T "article_list_previous"}}</a>{{else}}<span></span>{{end}}
+    {{if .Data.NextPage}}<a class="text-neutral-700 font-medium hover:underline" href="/admin/articles?status={{.Data.Status}}{{if $.Data.AllPublished}}&scope=published{{end}}{{if eq $.Data.Kind "page"}}&kind=page{{end}}{{if $.Data.Lang}}&lang={{$.Data.Lang}}{{end}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}{{if $.Data.Sort}}&sort={{$.Data.Sort}}{{end}}{{if $.Data.ProposalsOnly}}&proposals=1{{end}}&page={{.Data.NextPage}}">{{$.T "article_list_next"}}</a>{{end}}
   </div>
   {{end}}
 </div>

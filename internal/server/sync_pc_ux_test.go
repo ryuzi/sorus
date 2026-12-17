@@ -332,7 +332,7 @@ func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 	expectNotContainsAny(t, "draft item", d, "data-remote-inbox-publish=", `data-force="1"`, "変更案あり")
 	expectContains(t, itemHTML(t, body, taken), `data-force="1"`, "引き継ぐ", "鈴木さんの編集を引き継ぎます")
 
-	// この PC で編集中の記事には「引き継ぐ」を出さない。
+	// この PC で編集中の記事はタイトルからそのまま編集でき、引き継ぎは不要。
 	path := "/admin/remote/pending/" + draft
 	editURL := "/admin/articles/" + draft + "/edit"
 	var received struct {
@@ -344,8 +344,8 @@ func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 		t.Fatalf("first receive: %+v", received)
 	}
 	d = itemHTML(t, ed.get("/admin/manuscripts").Body, draft)
-	expectContains(t, d, "この PC で編集中", `data-checkout="here"`, `data-remote-inbox-import="`+draft+`" data-draft`, ">受け取る<")
-	expectNotContainsAny(t, "checked out here", d, `data-force="1"`, "別PCで編集中", "data-inbox-edit", editURL)
+	expectContains(t, d, "この PC で編集中", `data-checkout="here"`, `data-remote-inbox-import="`+draft+`" data-draft`, ">受け取る<", `href="`+editURL+`"`)
+	expectNotContainsAny(t, "checked out here", d, `data-force="1"`, "別PCで編集中", "data-inbox-edit")
 
 	// 内容が同じなら、公開サーバーの更新日時が変わっていても、ローカルの版を増やさずに開ける。
 	before := e.local.mustGetArticle(draft)
@@ -412,7 +412,8 @@ func TestArticleEditChecksForRemoteUpdates(t *testing.T) {
 	editURL := "/admin/articles/" + id + "/edit"
 	expectStatus(t, ed.postJSON(path+"/import", nil, nil), http.StatusOK)
 	expectContains(t, ed.get("/admin").Body, "書きかけの下書き")
-	expectContains(t, ed.get("/admin/articles?status=draft").Body, editURL)
+	expectNotContains(t, ed.get("/admin/articles?status=draft").Body, editURL)
+	expectContains(t, itemHTML(t, ed.get("/admin/manuscripts").Body, id), `href="`+editURL+`"`)
 	edit := ed.get(editURL)
 	expectStatus(t, edit, http.StatusOK)
 	expectContains(t, edit.Body, `id="remote-update-banner" hidden`, `data-remote-check-update="`+id+`"`, "差分を確認して取り込む", "/static/js/remote_sync.js?v=")

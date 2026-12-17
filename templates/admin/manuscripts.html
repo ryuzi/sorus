@@ -71,7 +71,7 @@
         <div class="min-w-0">
           <p class="flex flex-wrap items-center gap-2">
             <span class="status-scheduled rounded-full px-2 py-0.5 text-xs font-medium" data-remote-scheduled-label>{{.Label}}</span>
-            <span class="font-medium text-neutral-900">{{.Title}}</span>
+            <a href="/admin/articles/{{.ID}}/edit" class="font-medium text-neutral-900 hover:underline">{{.Title}}</a>
           </p>
           {{with .AuthorName}}<p class="mt-1 text-xs text-neutral-500">{{$.T "ai_proposals_by" .}}</p>{{end}}
         </div>
@@ -118,7 +118,7 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="min-w-0">
       <p class="flex flex-wrap items-center gap-1.5">
-        <span class="font-medium text-neutral-900">{{$it.Title}}</span>
+        {{if $it.EditURL}}<a href="{{$it.EditURL}}" class="font-medium text-neutral-900 hover:underline">{{$it.Title}}</a>{{else}}<span class="font-medium text-neutral-900">{{$it.Title}}</span>{{end}}
         {{if $it.IsDraft}}<span class="badge bg-neutral-100 text-neutral-700" data-pill="draft">{{$p.T "status_draft"}}</span>{{end}}
         {{if $it.CheckedOutHere}}<span class="badge bg-emerald-50 text-emerald-800" data-pill="checked-out" data-checkout="here">{{$p.T "manuscripts_editing_on_this_pc"}}</span>
         {{else if $it.CheckedOutElsewhere}}<span class="badge bg-amber-50 text-amber-800" data-pill="checked-out" data-checkout="elsewhere">{{if $it.CheckedOutBySelf}}{{$p.T "manuscripts_editing_on_another_pc"}}{{else}}{{$p.T "manuscripts_editing_on_another_pc_by" $it.CheckedOutBy}}{{end}}</span>{{end}}
@@ -134,7 +134,12 @@
               data-confirm="{{if $it.CheckedOutBySelf}}{{$p.T "manuscripts_take_over_the_editing_on"}}{{else}}{{$p.T "manuscripts_take_over_from" $it.CheckedOutBy}}{{end}} {{$p.T "js_takeover_overwrite_warn"}}"
               class="btn btn-secondary btn-sm">{{$p.T "manuscripts_take_over"}}</button>
       {{else}}
-      <button type="button" data-remote-inbox-import="{{$it.ID}}"{{if $it.IsDraft}} data-draft{{end}}{{if $it.LocalStatus}} data-received{{end}} class="btn btn-primary btn-sm">{{$p.T "js_import_local"}}</button>
+      <details class="relative">
+        <summary class="btn btn-secondary btn-sm cursor-pointer">{{$p.T "article_sync_receipt_options"}}</summary>
+        <div class="absolute right-0 z-10 mt-1 whitespace-nowrap rounded-lg border border-neutral-200 bg-white p-1 shadow-sm">
+          <button type="button" data-remote-inbox-import="{{$it.ID}}"{{if $it.IsDraft}} data-draft{{end}}{{if $it.LocalStatus}} data-received{{end}} class="btn btn-ghost btn-sm">{{$p.T "js_import_local"}}</button>
+        </div>
+      </details>
       {{end}}
       {{end}}
       {{if $it.CheckedOutElsewhere}}
@@ -158,7 +163,7 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="min-w-0">
       <p class="flex flex-wrap items-center gap-1.5">
-        <span class="font-medium text-neutral-900">{{$it.Title}}</span>
+        {{if $it.EditURL}}<a href="{{$it.EditURL}}" class="font-medium text-neutral-900 hover:underline">{{$it.Title}}</a>{{else}}<span class="font-medium text-neutral-900">{{$it.Title}}</span>{{end}}
         {{if $it.Scheduled}}<span class="badge status-scheduled" data-pill="scheduled">{{$p.T "manuscript_proposal_scheduled"}}</span>{{end}}
         <span class="badge bg-sky-50 text-sky-800" data-pill="proposal">{{$p.T "proposal_marker"}}</span>
       </p>
