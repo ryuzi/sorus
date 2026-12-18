@@ -581,6 +581,56 @@ func TestRemoteResolveProposal(t *testing.T) {
 	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil), http.StatusOK)
 }
 
+func TestSyncPCUXFeaturedImageProposal(t *testing.T) {
+	t.Parallel()
+	e := &remoteEnv{local: newTestEnv(t), remote: newPublicMCPEnv(t)}
+	e.configure("佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	const id = "featured-image-proposal"
+	newLivePair(t, e, id, "公開中の記事", "本文")
+	images := writeRemoteImages(t, e, 32, 24)
+	imageURL := UploadURLPrefix + images[1].Name
+	proxyURL := remoteUploadProxyPrefix + images[1].Name
+	seedRemoteLiveProposal(t, e, id, proposalA, mcp.ProposalChanges{FeaturedImage: &imageURL})
+
+	inbox := ed.get("/admin/manuscripts")
+	expectStatus(t, inbox, http.StatusOK)
+	expectContains(t, inbox.Body, `href="`+manuscriptProposalURL(id)+`"`)
+	expectNotContains(t, inbox.Body, images[1].Name)
+	body, action, form := openRemoteProposal(t, ed, id)
+	expectContains(t, body, "アイキャッチ画像", "今の画像", "変更案の画像", "border-dashed", ">なし</span>", `src="`+proxyURL+`"`)
+	preview := ed.get(proxyURL)
+	expectStatus(t, preview, http.StatusOK)
+	if preview.Body != string(images[1].Data) {
+		t.Fatal("preview returned different image bytes")
+	}
+	if _, err := os.Stat(filepath.Join(e.local.uploadDir, images[1].Name)); !os.IsNotExist(err) {
+		t.Fatalf("preview should leave the upload absent on the PC, stat error = %v", err)
+	}
+
+	expectRedirect(t, submitProposal(ed, action, form, SyncProposalAccept), "/admin/manuscripts?flash=remote_proposal_applied_local")
+	ra := e.remote.getArticle(id)
+	la := e.local.mustGetArticle(id)
+	if ra.FeaturedImage != imageURL || la.FeaturedImage != imageURL || e.remote.hasProposal(id) || !sameInstant(la.RemoteUpdatedAt, ra.UpdatedAt) {
+		t.Fatalf("accept left remote image %q, local image %q, proposal %v, remote timestamps %v and %v",
+			ra.FeaturedImage, la.FeaturedImage, e.remote.hasProposal(id), ra.UpdatedAt, la.RemoteUpdatedAt)
+	}
+	for _, img := range images {
+		got, err := os.ReadFile(filepath.Join(e.local.uploadDir, img.Name))
+		if err != nil || !bytes.Equal(got, img.Data) {
+			t.Errorf("synced image %s: read %d bytes, want %d (%v)", img.Name, len(got), len(img.Data), err)
+		}
+	}
+
+	seedRemoteLiveProposal(t, e, id, proposalB, mcp.ProposalChanges{FeaturedImage: strPtr("")})
+	body, action, form = openRemoteProposal(t, ed, id)
+	expectContains(t, body, `src="`+proxyURL+`"`, ">なし</span>")
+	expectRedirect(t, submitProposal(ed, action, form, SyncProposalDiscard), "/admin/manuscripts?flash=remote_proposal_discarded")
+	if ra, la := e.remote.getArticle(id), e.local.mustGetArticle(id); ra.FeaturedImage != imageURL || la.FeaturedImage != imageURL || e.remote.hasProposal(id) {
+		t.Errorf("discard left remote image %q, local image %q, proposal %v", ra.FeaturedImage, la.FeaturedImage, e.remote.hasProposal(id))
+	}
+}
+
 // 「届いた原稿」は校閲待ちと作成中の下書きを分けて並べ、状態を短いピルで、操作を短いボタンで示す。
 func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 	t.Parallel()
