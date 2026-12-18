@@ -80,6 +80,7 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionSaveDraft:      auth.CanSubmitDraft,
 	SyncActionPublishArticle: auth.CanPublish,
 	SyncActionSyncSettings:   auth.CanSyncSettings,
+	SyncActionFetchSettings:  auth.CanSubmitDraft,
 	SyncActionIssueInvite:    auth.CanManageInvites,
 	SyncActionListTokens:     auth.CanManageInvites,
 	SyncActionRevokeToken:    auth.CanManageInvites,
@@ -286,6 +287,8 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			return s.syncStageProposal(c, claims, req, SyncActionSubmitProposal)
 		case SyncActionAnalyticsReport:
 			return s.syncAnalyticsReport(c, req)
+		case SyncActionFetchSettings:
+			return s.syncFetchSettings(c)
 		default: // SyncActionSyncSettings（syncPermissions に無い action は上で拒否している）
 			return s.syncSettings(c, req)
 		}
@@ -1697,6 +1700,35 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 		return fmt.Errorf("server: sync unpublish: %w", err)
 	}
 	return c.JSON(http.StatusOK, SyncPublishResponse{Action: SyncActionUnpublishArticle, Article: ref, Fingerprint: stored.fingerprint()})
+}
+
+// syncFetchSettings は公開サイトの表示に使う基本設定を返す。
+func (s *Server) syncFetchSettings(c echo.Context) error {
+	siteName := s.getSetting("site_name", s.getSiteName())
+	siteNameEn := s.getSetting("site_name_en", s.getSiteNameEn())
+	siteDescription := s.getSetting("site_description", s.getSiteDescription())
+	siteDescriptionEn := s.getSetting("site_description_en", "")
+	copyright := s.getSetting("copyright", "")
+	analyticsTag := s.getSetting("analytics_tag", "")
+	baseURL := s.getSetting("base_url", s.getBaseURL())
+	multilingual := s.isMultilingualEnabled()
+	showAuthor := s.getShowAuthor()
+	ogDesign := s.ogImageDesign()
+	return c.JSON(http.StatusOK, SyncFetchSettingsResponse{
+		Action: SyncActionFetchSettings,
+		Settings: &SyncSettings{
+			SiteName:            &siteName,
+			SiteNameEn:          &siteNameEn,
+			SiteDescription:     &siteDescription,
+			SiteDescriptionEn:   &siteDescriptionEn,
+			Copyright:           &copyright,
+			AnalyticsTag:        &analyticsTag,
+			BaseURL:             &baseURL,
+			MultilingualEnabled: &multilingual,
+			ShowAuthor:          &showAuthor,
+			OGImageDesign:       &ogDesign,
+		},
+	})
 }
 
 // syncSettings は基本設定のうち指定された項目を検査して保存し、サーバーのメモリ上の設定にも反映する。

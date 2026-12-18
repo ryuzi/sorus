@@ -41,6 +41,8 @@ const (
 	remoteMediaWorkers = 4
 	// remoteMediaTimeout は画像1ファイルの取得の制限時間。
 	remoteMediaTimeout = 2 * time.Minute
+	// remoteBackgroundSyncTimeout は接続時に設定と公開済み記事を取り込む制限時間。
+	remoteBackgroundSyncTimeout = 5 * time.Minute
 	// remoteSyncComment は自動同期で写した記事の版に残すメモ。
 	remoteSyncComment = "公開サーバーから同期"
 )
@@ -80,6 +82,8 @@ const (
 	remoteJobMediaPull = "media-pull"
 	// remoteJobMediaDelete はこの PC で消した画像を公開サーバーからも消す送信（sendMediaTombstones）。
 	remoteJobMediaDelete = "media-delete"
+	// remoteJobBackgroundSync は接続時の基本設定と公開済み記事の取り込み。
+	remoteJobBackgroundSync = "background-sync"
 )
 
 // remoteFileJobKey は uploads/ のファイル name の取得の名前。
@@ -258,8 +262,8 @@ func (s *Server) fetchRemoteMedia(cfg remoteConfig, mediaID, name string) {
 	}
 }
 
-// WaitForMediaSync は、バックグラウンドの取り込み（画像・動画のファイル、メディアライブラリの記録、記事の添付資料、消した画像の
-// 送信）がすべて終わるまで待つ。動いているものが無ければすぐに nil を返し、先に ctx が終われば ctx.Err() を返す。
+// WaitForMediaSync は、接続時の同期を含むバックグラウンドの取り込みがすべて終わるまで待つ。
+// 動いているものが無ければすぐに nil を返し、先に ctx が終われば ctx.Err() を返す。
 func (s *Server) WaitForMediaSync(ctx context.Context) error {
 	st := &s.remoteSync
 	st.mu.Lock()
@@ -274,6 +278,137 @@ func (s *Server) WaitForMediaSync(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// StartRemoteBackgroundSync は接続時に、設定と公開済み記事の取り込みを待ち行列に入れる。
+func (s *Server) StartRemoteBackgroundSync(user *auth.User) {
+	if user == nil || !auth.CanSubmitDraft(user.Role) || s.cfg.PublicOnly {
+		return
+	}
+	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
+		return
+	}
+	s.startRemoteJob(remoteJobBackgroundSync, true, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), remoteBackgroundSyncTimeout)
+		defer cancel()
+		if err := s.FetchSettingsFromRemote(ctx); err != nil {
+			s.echo.Logger.Warnf("remote sync: fetch settings: %v", err)
+		}
+		if _, err := s.SyncPublishedFromRemote(ctx, user); err != nil {
+			s.echo.Logger.Warnf("remote sync: fetch published articles: %v", err)
+		}
+	})
+}
+
+type remoteGeneralSettingRow struct {
+	Key   string `db:"key"`
+	Value string `db:"value"`
+}
+
+// remoteGeneralSettingRows は、公開サーバーの応答を待つ間に PC の基本設定が変わっていないかを確かめるために読む。
+func remoteGeneralSettingRows(ctx context.Context, q sqlx.QueryerContext) ([]remoteGeneralSettingRow, error) {
+	var rows []remoteGeneralSettingRow
+	err := sqlx.SelectContext(ctx, q, &rows, `SELECT key, value FROM settings
+		WHERE key IN ('site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag', 'base_url', ?, ?, ?)
+		ORDER BY key`, settingMultilingualEnabled, settingShowAuthor, settingOGImageDesign)
+	return rows, err
+}
+
+// FetchSettingsFromRemote は公開サイトの基本設定を取り込む。未反映の基本設定や通信中のローカル変更は優先する。
+func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
+	cfg, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
+	if !ok || slices.Contains(s.remoteDirty(), remoteDirtyGeneral) {
+		return nil
+	}
+	before, err := remoteGeneralSettingRows(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	var out SyncFetchSettingsResponse
+	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchSettings}, &out); err != nil {
+		var remoteErr *remoteError
+		if errors.As(err, &remoteErr) && remoteErr.Status == http.StatusBadRequest {
+			return nil // fetch_settings に未対応の公開サーバー。
+		}
+		return err
+	}
+	if out.Action != SyncActionFetchSettings || out.Settings == nil {
+		return errors.New("server: fetch settings: unexpected response")
+	}
+	in := out.Settings
+	updates := make(map[string]string)
+	for key, value := range map[string]*string{
+		"site_name": in.SiteName, "site_name_en": in.SiteNameEn,
+		"site_description": in.SiteDescription, "site_description_en": in.SiteDescriptionEn,
+		"copyright": in.Copyright, "analytics_tag": in.AnalyticsTag, "base_url": in.BaseURL,
+		settingOGImageDesign: in.OGImageDesign,
+	} {
+		if value != nil && (key != "site_name" || strings.TrimSpace(*value) != "") {
+			updates[key] = *value
+		}
+	}
+	if in.MultilingualEnabled != nil {
+		flag := "0"
+		if *in.MultilingualEnabled {
+			flag = "1"
+		}
+		updates[settingMultilingualEnabled] = flag
+	}
+	if in.ShowAuthor != nil {
+		updates[settingShowAuthor] = formatShowAuthor(*in.ShowAuthor)
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+
+	s.remoteDirtyMu.Lock()
+	defer s.remoteDirtyMu.Unlock()
+	if s.loadRemoteConfig() != cfg || !s.remotePublishActive() {
+		return nil
+	}
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var dirty string
+	if err := tx.GetContext(ctx, &dirty, `SELECT COALESCE((SELECT value FROM settings WHERE key = ?), '')`, remoteSettingDirty); err != nil {
+		return err
+	}
+	if slices.Contains(parseRemoteDirty(dirty), remoteDirtyGeneral) {
+		return nil
+	}
+	current, err := remoteGeneralSettingRows(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(before, current) {
+		return nil
+	}
+	for key, value := range updates {
+		if err := upsertSetting(tx, key, value); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	for key, value := range updates {
+		switch key {
+		case "site_name":
+			s.setSiteName(value)
+		case "site_name_en":
+			s.setSiteNameEn(value)
+		case "site_description":
+			s.setSiteDescription(value)
+		case "base_url":
+			s.setBaseURL(value)
+		case settingShowAuthor:
+			s.setShowAuthor(value == "1")
+		}
+	}
+	return nil
 }
 
 // --- 公開済み記事の自動同期 ---
