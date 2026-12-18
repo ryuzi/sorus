@@ -15,9 +15,9 @@ package server
 //   - /api-data/pages/<slug>.json    公開中の固定ページ1件
 //
 // 出すのは読者に見えるもの（公開中で公開日時を迎えた記事・固定ページ。多言語対応が OFF なら英語のものを除く）だけで、
-// 下書き・校閲待ち・予約投稿・ゴミ箱、内部コメント、ユーザー ID、本文の Markdown は出さない。著者名は公開ページに出すとき
-// （authorShown）だけ、メールアドレスを含まない名前だけを出す（headlessAuthorName）。本文・画像・説明・OGP 画像・翻訳・添付資料は公開ページと同じ関数（renderContentBody・
-// uploadedImage・articleDescription・contentOGImage・buildTranslationsAndHreflangs など）で作る。
+// 下書き・校閲待ち・予約投稿・ゴミ箱、内部コメント、ユーザー ID、本文の Markdown は出さない。著者名は公開ページ（署名・
+// 構造化データ・フィード）と同じ規則（authorShown）で出す。本文・画像・説明・OGP 画像・翻訳・添付資料は公開ページと同じ関数
+// （renderContentBody・uploadedImage・articleDescription・contentOGImage・buildTranslationsAndHreflangs など）で作る。
 //
 // 決まり: どのファイルも schema（形の版）を持つ。日時は UTC の RFC 3339。リンクは path（サイト内のパス）と、公開サイト URL を
 // 設定しているときだけ url（絶対 URL。外部のリンクは url だけ）を出す。言語ごとに違うもの（記事・固定ページ・メニュー・
@@ -32,7 +32,6 @@ import (
 	"hash/fnv"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -151,7 +150,7 @@ type headlessBody struct {
 	SEO          headlessSEO           `json:"seo"`
 }
 
-// headlessAuthor は記事の著者（公開ページに著者名を出すときだけ）。
+// headlessAuthor は記事の著者（公開ページに著者名を出すときだけ。authorShown）。
 type headlessAuthor struct {
 	Name string `json:"name"`
 }
@@ -459,27 +458,14 @@ func (s *Server) headlessDetail(ctx context.Context, sc headlessScope, a publicA
 		return headlessPage{Schema: headlessSchema, headlessPageItem: s.headlessPageItemOf(sc, a, parent), headlessBody: body}, nil
 	}
 	out := headlessArticle{Schema: headlessSchema, headlessArticleItem: s.headlessArticleItemOf(sc, a), headlessBody: body}
-	if name := headlessAuthorName(a.AuthorName); name != "" && authorShown(s.getShowAuthor(), a.IsScholarly()) {
-		out.Author = &headlessAuthor{Name: name}
+	if a.AuthorName != "" && authorShown(s.getShowAuthor(), a.IsScholarly()) {
+		out.Author = &headlessAuthor{Name: a.AuthorName}
 	}
 	if a.IsScholarly() {
 		out.Scholarly = &headlessScholarly{DOI: a.DOI, DOIURL: a.DOIURL(), JournalName: a.JournalName,
 			ConferenceName: a.ConferenceName, CoAuthors: a.CoAuthorList()}
 	}
 	return out, nil
-}
-
-// emailAddressPattern はメールアドレスの形（空白・区切りの記号を含まないローカル部、@ か全角の ＠、. を含むドメイン）。
-var emailAddressPattern = regexp.MustCompile(`[^\s@＠<>()\[\],;:"']+[@＠][^\s@＠<>()\[\],;:"']+\.[^\s@＠<>()\[\],;:"']+`)
-
-// headlessAuthorName は著者の表示名 name を公開データに出す形にする。メールアドレスを含む名前（招待の名前にメールアドレスを
-// 使ったときの公開サーバーの表示名など）は、機械で集められるデータに載せないよう空にする（author を出さない）。
-func headlessAuthorName(name string) string {
-	name = strings.TrimSpace(name)
-	if emailAddressPattern.MatchString(name) {
-		return ""
-	}
-	return name
 }
 
 // headlessArticles は出す記事（kind = post）を新しい順に返す（公開ページの一覧と同じ順）。

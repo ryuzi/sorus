@@ -286,15 +286,10 @@ type publishOutcome struct {
 	// FixSiteURL は公開サイトURLが未設定・この PC 内のままで反映しなかったときの、「公開サイトのURL」の入力欄への
 	// リンク（/admin/publish#<入力欄の id>）。
 	FixSiteURL string `json:"fix_site_url,omitempty"`
-	// Notify は「公開したら知らせる URL」へ知らせた結果（知らせなかったら nil。notifyAfterReflect）。同じ文を Details
-	// （届いた）か Warnings（届かなかった）にも入れ、ダッシュボードの前回の反映の1文（publish_last）はここから出す。
-	Notify *publishNotify `json:"notify,omitempty"`
-}
-
-// publishNotify は「公開したら知らせる URL」へ知らせた結果。Message は結果の1文（届かなければ理由と次の1手）。
-type publishNotify struct {
-	OK      bool   `json:"ok"`
-	Message string `json:"message"`
+	// Notify は「公開したら知らせる URL」へ知らせた結果（知らせなかったら nil。notifyAfterReflect）。同じ内容の日本語の文を
+	// Details（届いた）か Warnings（届かなかった）にも入れる。ダッシュボードの前回の反映（publish_last）は、ここから表示言語の
+	// 1行を作る（deployHookResult.Text）。
+	Notify *deployHookResult `json:"notify,omitempty"`
 }
 
 // startReflect は反映をバックグラウンドで始める。すでに反映中なら始めずに false を返す（自動の反映: automaticTrigger

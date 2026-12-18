@@ -311,9 +311,8 @@ type remoteGeneralSettingRow struct {
 func remoteGeneralSettingRows(ctx context.Context, q sqlx.QueryerContext) ([]remoteGeneralSettingRow, error) {
 	var rows []remoteGeneralSettingRow
 	err := sqlx.SelectContext(ctx, q, &rows, `SELECT key, value FROM settings
-		WHERE key IN ('site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag', 'base_url', ?, ?, ?, ?, ?, ?)
-		ORDER BY key`, settingMultilingualEnabled, settingShowAuthor, settingOGImageDesign, settingDeployHookURL, settingDeployHookRemote,
-		settingExternalSiteURL)
+		WHERE key IN ('site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag', 'base_url', ?, ?, ?, ?, ?)
+		ORDER BY key`, settingMultilingualEnabled, settingShowAuthor, settingOGImageDesign, settingDeployHookURL, settingExternalSiteURL)
 	return rows, err
 }
 
@@ -361,10 +360,6 @@ func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
 	}
 	if in.ShowAuthor != nil {
 		updates[settingShowAuthor] = formatShowAuthor(*in.ShowAuthor)
-	}
-	if _, ok := updates[settingDeployHookURL]; ok {
-		// 受け取った知らせる URL は、この公開サーバーのもの（remoteDeployHook。ほかの公開サーバーへは送らない）。
-		updates[settingDeployHookRemote] = cfg.URL
 	}
 	if len(updates) == 0 {
 		return nil
