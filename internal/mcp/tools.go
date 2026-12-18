@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -455,7 +456,7 @@ func decodeArgs(args json.RawMessage, v any) error {
 	return nil
 }
 
-// canSeeAll は user が編集者・管理者であるかを返す（公開中の記事の再翻訳を依頼できるかなどに使う）。
+// canSeeAll は user が編集者・管理者であるかを返す。
 func canSeeAll(user *auth.User) bool { return roleRank(user.Role) >= roleRank(auth.RoleEditor) }
 
 // inTeam は user が執筆チーム（執筆者・編集者・管理者）の一員かを返す。管理画面と同じく、チームの人は
@@ -946,7 +947,7 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 			}
 		}
 		a = &article.Article{AuthorID: user.ID, Status: article.StatusDraft, CategoryID: catID}
-		if err := s.checkFeaturedImageChange(ctx, a, args); err != nil {
+		if args.FeaturedImageURL, err = s.checkFeaturedImageChange(ctx, a.FeaturedImage, args.FeaturedImageURL); err != nil {
 			return nil, err
 		}
 		applyDraft(a, args)
@@ -987,7 +988,7 @@ func (s *Server) toolSaveDraft(ctx context.Context, user *auth.User, raw json.Ra
 		if err := checkHierarchy(a, args); err != nil {
 			return nil, err
 		}
-		if err := s.checkFeaturedImageChange(ctx, a, args); err != nil {
+		if args.FeaturedImageURL, err = s.checkFeaturedImageChange(ctx, a.FeaturedImage, args.FeaturedImageURL); err != nil {
 			return nil, err
 		}
 		if catID != 0 {
@@ -1059,7 +1060,7 @@ func (s *Server) editLinks(id string) (path, url string) {
 }
 
 // draftChanges は cms_save_draft の引数のうち、記事 a の今の値と違う項目を変更案の形で返す。
-func draftChanges(a *article.Article, args saveDraftArgs, catID int64) ProposalChanges {
+func (s *Server) draftChanges(a *article.Article, args saveDraftArgs, catID int64) ProposalChanges {
 	var c ProposalChanges
 	if args.Title != nil && *args.Title != a.Title {
 		v := *args.Title
@@ -1097,10 +1098,7 @@ func draftChanges(a *article.Article, args saveDraftArgs, catID int64) ProposalC
 	if v := strings.TrimSpace(args.SourceArticleID); v != "" && (!a.SourceArticleID.Valid || v != a.SourceArticleID.String) {
 		c.SourceArticleID = &v
 	}
-	if args.FeaturedImageURL != nil && *args.FeaturedImageURL != a.FeaturedImage {
-		v := *args.FeaturedImageURL
-		c.FeaturedImage = &v
-	}
+	c.FeaturedImage = s.featuredImageChange(a.FeaturedImage, args.FeaturedImageURL)
 	return c
 }
 
@@ -1162,22 +1160,18 @@ func checkHierarchy(a *article.Article, args saveDraftArgs) error {
 }
 
 // proposeEdit は公開中・予約中・校閲待ちの記事 a への cms_save_draft を、記事を変えずに変更案として預かり、確認の画面を返す。
-// 案にできるのはタイトル・本文・抜粋だけで、URL や置き場所が変わる項目（スラッグ・カテゴリ・親・種類・並び順など）の変更は断る。
+// 案にできるのはタイトル・本文・抜粋・アイキャッチ画像。URL や置き場所が変わる項目（スラッグ・カテゴリ・親・種類・並び順など）の変更は断る。
 // 読者の見え方は、人が SORUS の編集画面で差分を確かめて保存するまで変わらない（反映できるのはその記事を保存できる人）。
 func (s *Server) proposeEdit(ctx context.Context, user *auth.User, a *article.Article, args saveDraftArgs, catID int64) (any, error) {
 	if err := s.checkWritable(user, a, checkProposable); err != nil {
 		return nil, err
 	}
 	state := article.ViewStatus(a, s.now())
-	changes := draftChanges(a, args, catID)
+	changes := s.draftChanges(a, args, catID)
 	if fields := fixedFields(a, args, changes); len(fields) > 0 {
 		return nil, toolErrKey("mcp_err_043", stateLabel(state), strings.Join(fields, "・"))
 	}
 	if changes.FeaturedImage != nil {
-		if s.cfg.PublicOnly {
-			// 公開サーバーの変更案は PC の「届いた原稿」で文章の差分だけを確かめるため、画像の変更は預からない。
-			return nil, toolErrKey("mcp_err_044", stateLabel(state))
-		}
 		if err := s.checkFeaturedImage(ctx, *changes.FeaturedImage); err != nil {
 			return nil, err
 		}
@@ -1330,13 +1324,47 @@ func applyDraft(a *article.Article, args saveDraftArgs) {
 	}
 }
 
-// checkFeaturedImageChange は cms_save_draft の featured_image_url が記事 a の今の値と違うときだけ、メディアライブラリの画像かを
-// 確かめる（管理画面と同じく、取り込んだ記事などの変えていない既存の値は検査しない）。
-func (s *Server) checkFeaturedImageChange(ctx context.Context, a *article.Article, args saveDraftArgs) error {
-	if args.FeaturedImageURL == nil || *args.FeaturedImageURL == a.FeaturedImage {
+// checkFeaturedImageChange は画像の変更（空文字による取り外しも含む）を検証して返す。同じ画像なら nil を返し、今の値を保つ。
+func (s *Server) checkFeaturedImageChange(ctx context.Context, current string, requested *string) (*string, error) {
+	change := s.featuredImageChange(current, requested)
+	if change == nil {
+		return nil, nil
+	}
+	return change, s.checkFeaturedImage(ctx, *change)
+}
+
+// featuredImageChange は同じ値か、同じサイト内の配信画像なら変更なしとみなす。
+func (s *Server) featuredImageChange(current string, requested *string) *string {
+	if requested == nil || *requested == current {
 		return nil
 	}
-	return s.checkFeaturedImage(ctx, *args.FeaturedImageURL)
+	if name := s.featuredUploadName(*requested); name != "" && name == s.featuredUploadName(current) {
+		return nil
+	}
+	return requested
+}
+
+// featuredUploadName は mcpMediaByURL と同じく、/uploads/ 直下のパスかサイト自身の HTTP(S) URL からファイル名を取り出す。
+func (s *Server) featuredUploadName(rawURL string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	u, err := url.Parse(rawURL)
+	if err != nil || strings.ContainsAny(rawURL, " \t\r\n\"'<>`") || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	if !strings.HasPrefix(rawURL, "/") || strings.HasPrefix(rawURL, "//") {
+		if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return ""
+		}
+		base, err := url.Parse(s.baseURL())
+		if err != nil || !strings.EqualFold(base.Host, u.Host) {
+			return ""
+		}
+	}
+	name, found := strings.CutPrefix(u.Path, "/uploads/")
+	if !found || strings.ContainsAny(name, `/\`) {
+		return ""
+	}
+	return name
 }
 
 func (s *Server) saveArticle(a *article.Article) error {

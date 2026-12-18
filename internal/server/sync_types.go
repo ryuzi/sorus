@@ -623,19 +623,21 @@ type SyncPendingArticle struct {
 }
 
 // SyncProposalSummary は fetch_pending・fetch_proposal で記事に添える、AI アプリからの確認待ちの変更案。Has* が false の項目は
-// 案で変えない。Title・Excerpt・ContentMarkdown は案を今の記事に重ねた後の値（fetch_pending では空にし、中身は fetch_proposal で
-// 1件ずつ返す）。
+// 案で変えない。Title・Excerpt・ContentMarkdown・FeaturedImage は案を今の記事に重ねた後の値（fetch_pending では空にし、
+// 中身は fetch_proposal で1件ずつ返す）。HasFeaturedImage が true で FeaturedImage が空なら画像を外す。
 type SyncProposalSummary struct {
-	ID              string    `json:"id"`
-	Kind            string    `json:"kind"`
-	ProposedBy      string    `json:"proposed_by"`
-	CreatedAt       time.Time `json:"created_at"`
-	Title           string    `json:"title,omitempty"`
-	Excerpt         string    `json:"excerpt,omitempty"`
-	ContentMarkdown string    `json:"content_markdown,omitempty"`
-	HasTitle        bool      `json:"has_title"`
-	HasExcerpt      bool      `json:"has_excerpt"`
-	HasContent      bool      `json:"has_content"`
+	ID               string    `json:"id"`
+	Kind             string    `json:"kind"`
+	ProposedBy       string    `json:"proposed_by"`
+	CreatedAt        time.Time `json:"created_at"`
+	Title            string    `json:"title,omitempty"`
+	Excerpt          string    `json:"excerpt,omitempty"`
+	ContentMarkdown  string    `json:"content_markdown,omitempty"`
+	HasTitle         bool      `json:"has_title"`
+	HasExcerpt       bool      `json:"has_excerpt"`
+	HasContent       bool      `json:"has_content"`
+	HasFeaturedImage bool      `json:"has_featured_image,omitempty"`
+	FeaturedImage    string    `json:"featured_image,omitempty"`
 	// Connection は案を出した AI 接続の名前（トークンの名前か OAuth で許可したアプリの名前）。分からなければ無い。
 	Connection string `json:"connection,omitempty"`
 	// SourceStatus・SourceNote・SourceTitle は翻訳の案が訳した原文と今の原文との関係（checkProposalSource。current・
