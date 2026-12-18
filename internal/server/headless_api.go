@@ -5,8 +5,8 @@ package server
 // ほかのサイトやアプリ（Next.js・Astro などで作った表示用のサイト）が、SORUS の公開中の記事・固定ページとサイト構成を
 // 読むための、読むだけの JSON。公開サーバー・公開専用モード・デスクトップ（127.0.0.1）のどれでも同じ URL で返し、静的な
 // 書き出し（Export）は同じ応答をそのまま api-data/ に保存する。出力は公開中の内容と設定だけで決まり（要求の Host や
-// 時刻を含めない）、ライブの応答と書き出したファイルはバイト単位で一致する（違うのは、ほかのページと同じく、添付資料の
-// リンクを静的ホスティングで開ける形に書き換えることだけ）。
+// 時刻・乱数を含めない）、ライブの応答と書き出したファイルはバイト単位で一致する（添付資料のリンクも、ライブ・静的の
+// どちらでも開ける同じ URL /attachments/<保存ファイル名> にする。staticAttachmentLinks）。
 //
 //   - /api-data/site.json            サイト情報・言語・メニュー・フッターのサイトマップ・トップ・カテゴリ
 //   - /api-data/articles.json        公開中の記事の一覧（新しい順。本文なし）
@@ -16,7 +16,7 @@ package server
 //
 // 出すのは読者に見えるもの（公開中で公開日時を迎えた記事・固定ページ。多言語対応が OFF なら英語のものを除く）だけで、
 // 下書き・校閲待ち・予約投稿・ゴミ箱、内部コメント、ユーザー ID、本文の Markdown は出さない。著者名は公開ページに出すとき
-// （authorShown）だけ出す。本文・画像・説明・OGP 画像・翻訳・添付資料は公開ページと同じ関数（renderContentBody・
+// （authorShown）だけ、メールアドレスを含まない名前だけを出す（headlessAuthorName）。本文・画像・説明・OGP 画像・翻訳・添付資料は公開ページと同じ関数（renderContentBody・
 // uploadedImage・articleDescription・contentOGImage・buildTranslationsAndHreflangs など）で作る。
 //
 // 決まり: どのファイルも schema（形の版）を持つ。日時は UTC の RFC 3339。リンクは path（サイト内のパス）と、公開サイト URL を
@@ -29,8 +29,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"hash/fnv"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -412,17 +414,9 @@ func (s *Server) handleHeadlessArticle(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	body, err := s.headlessBodyOf(ctx, sc, a)
+	out, err := s.headlessDetail(ctx, sc, a)
 	if err != nil {
 		return err
-	}
-	out := headlessArticle{Schema: headlessSchema, headlessArticleItem: s.headlessArticleItemOf(sc, a), headlessBody: body}
-	if authorShown(s.getShowAuthor(), a.IsScholarly()) && a.AuthorName != "" {
-		out.Author = &headlessAuthor{Name: a.AuthorName}
-	}
-	if a.IsScholarly() {
-		out.Scholarly = &headlessScholarly{DOI: a.DOI, DOIURL: a.DOIURL(), JournalName: a.JournalName,
-			ConferenceName: a.ConferenceName, CoAuthors: a.CoAuthorList()}
 	}
 	return writeHeadlessJSON(c, out)
 }
@@ -442,15 +436,50 @@ func (s *Server) handleHeadlessPage(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	parent, err := s.headlessParentSlug(ctx, sc, a)
+	out, err := s.headlessDetail(ctx, sc, a)
 	if err != nil {
 		return err
 	}
+	return writeHeadlessJSON(c, out)
+}
+
+// headlessDetail は記事・固定ページ a の1件のファイル（記事は headlessArticle、固定ページは headlessPage）の中身を作る。
+// /api-data/articles/<slug>.json・/api-data/pages/<slug>.json と、「確認に使うページ」に渡す下書きの JSON
+// （handleDesignPreviewJSON）が同じこの関数で作り、形と決まり（著者名・論文の情報・本文まわり）を1か所にする。
+func (s *Server) headlessDetail(ctx context.Context, sc headlessScope, a publicArticle) (any, error) {
 	body, err := s.headlessBodyOf(ctx, sc, a)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return writeHeadlessJSON(c, headlessPage{Schema: headlessSchema, headlessPageItem: s.headlessPageItemOf(sc, a, parent), headlessBody: body})
+	if a.Kind == article.KindPage {
+		parent, err := s.headlessParentSlug(ctx, sc, a)
+		if err != nil {
+			return nil, err
+		}
+		return headlessPage{Schema: headlessSchema, headlessPageItem: s.headlessPageItemOf(sc, a, parent), headlessBody: body}, nil
+	}
+	out := headlessArticle{Schema: headlessSchema, headlessArticleItem: s.headlessArticleItemOf(sc, a), headlessBody: body}
+	if name := headlessAuthorName(a.AuthorName); name != "" && authorShown(s.getShowAuthor(), a.IsScholarly()) {
+		out.Author = &headlessAuthor{Name: name}
+	}
+	if a.IsScholarly() {
+		out.Scholarly = &headlessScholarly{DOI: a.DOI, DOIURL: a.DOIURL(), JournalName: a.JournalName,
+			ConferenceName: a.ConferenceName, CoAuthors: a.CoAuthorList()}
+	}
+	return out, nil
+}
+
+// emailAddressPattern はメールアドレスの形（空白・区切りの記号を含まないローカル部、@ か全角の ＠、. を含むドメイン）。
+var emailAddressPattern = regexp.MustCompile(`[^\s@＠<>()\[\],;:"']+[@＠][^\s@＠<>()\[\],;:"']+\.[^\s@＠<>()\[\],;:"']+`)
+
+// headlessAuthorName は著者の表示名 name を公開データに出す形にする。メールアドレスを含む名前（招待の名前にメールアドレスを
+// 使ったときの公開サーバーの表示名など）は、機械で集められるデータに載せないよう空にする（author を出さない）。
+func headlessAuthorName(name string) string {
+	name = strings.TrimSpace(name)
+	if emailAddressPattern.MatchString(name) {
+		return ""
+	}
+	return name
 }
 
 // headlessArticles は出す記事（kind = post）を新しい順に返す（公開ページの一覧と同じ順）。
@@ -527,22 +556,35 @@ func (s *Server) headlessPageItemOf(sc headlessScope, a publicArticle, parent st
 
 // headlessBodyOf は記事・固定ページ a の本文まわりを、公開ページと同じ関数で作る。本文の :::gallery は、続きの API
 // （同じサイトの中だけで使う）に頼らず、静的な書き出しと同じく写真をすべて出す形で描く（ライブと書き出しを同じにし、
-// ほかのサイトからもそのまま表示できるようにする）。トップに出しているページの description・og:image はトップと同じ。
+// ほかのサイトからもそのまま表示できるようにする）。並び順 random のギャラリーは記事とタグから決めた種で並べる
+// （headlessGalleryResolver）。添付資料のリンク（本文・資料欄）は、ライブ・静的のどちらでも開ける /attachments/<保存ファイル名>
+// にする（staticAttachmentLinks）。トップに出しているページの description・og:image はトップと同じ。
 func (s *Server) headlessBodyOf(ctx context.Context, sc headlessScope, a publicArticle) (headlessBody, error) {
 	gallery := s.galleryRenderOptions(nil)
 	gallery.MoreURL = ""
+	gallery.Resolver = headlessGalleryResolver(gallery.Resolver, headlessGalleryKey(a))
 	body, err := s.renderContentBody(ctx, a, gallery)
 	if err != nil {
 		return headlessBody{}, err
 	}
+	html := string(body.HTML)
+	ids := attachmentDownloadIDs(html)
+	for _, at := range body.Attachments {
+		ids = append(ids, at.ID)
+	}
+	links, err := s.staticAttachmentLinks(ctx, ids, s.nowFor(ctx))
+	if err != nil {
+		return headlessBody{}, err
+	}
+	html = links.rewriteLinks(html)
 	front := sc.isFront(a)
-	desc := articleDescription(a, string(body.HTML))
+	desc := articleDescription(a, html)
 	if front {
 		desc = s.getSiteDescription()
 	}
 	ogImage, _ := s.contentOGImage(a, "", front)
 	out := headlessBody{
-		HTML:         string(body.HTML),
+		HTML:         html,
 		Headings:     body.Headings,
 		Needs:        headlessNeeds{Math: body.HasMath, Mermaid: body.HasMermaid},
 		Attachments:  make([]headlessAttachment, 0, len(body.Attachments)),
@@ -554,7 +596,7 @@ func (s *Server) headlessBodyOf(ctx context.Context, sc headlessScope, a publicA
 	}
 	for _, at := range body.Attachments {
 		out.Attachments = append(out.Attachments, headlessAttachment{Filename: at.Filename, MimeType: at.MimeType,
-			Size: at.FileSize, headlessLink: sc.link(at.URL())})
+			Size: at.FileSize, headlessLink: sc.link(links.rewriteLinks(at.URL()))})
 	}
 	trans, _, err := s.buildTranslationsAndHreflangs(ctx, "", a)
 	if err != nil {
@@ -568,6 +610,39 @@ func (s *Server) headlessBodyOf(ctx context.Context, sc headlessScope, a publicA
 			headlessLink: sc.link(sc.path(a.Kind, t.Slug, t.Lang))})
 	}
 	return out, nil
+}
+
+// headlessGalleryKey は記事・固定ページ a のギャラリーの並びを決める名前（保存済みなら ID、まだ保存していない下書きの写しは
+// 種類・言語・スラッグ）。下書きの JSON も、保存済みの記事なら公開データと同じ並びになる。
+func headlessGalleryKey(a publicArticle) string {
+	if a.ID != "" {
+		return a.ID
+	}
+	return string(a.Kind) + "/" + a.Lang + "/" + a.Slug
+}
+
+// headlessGalleryResolver は並び順 random のタグのギャラリーを、記事・固定ページの名前 key とタグから決めた種
+// （headlessGallerySeed）で並べる resolver にする。種の無い random（RANDOM()）のままでは、取得のたびに本文と ETag が変わり、
+// ライブの応答と静的な書き出しも一致しない。写真が増減しなければ並びは変わらない。
+func headlessGalleryResolver(next markdown.GalleryPageResolver, key string) markdown.GalleryPageResolver {
+	if next == nil {
+		return nil
+	}
+	return func(q markdown.GalleryQuery) (markdown.GalleryPage, error) {
+		if q.Sort == "random" && q.Seed == 0 {
+			q.Seed = headlessGallerySeed(key, q.Tag)
+		}
+		return next(q)
+	}
+}
+
+// headlessGallerySeed は key とタグ tag から決まる並び順 random の種。1 以上 2^30 以下で、markdown.ValidGallerySeed を満たす。
+func headlessGallerySeed(key, tag string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(key))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(tag))
+	return int64(h.Sum64()>>34) + 1
 }
 
 // headlessImageOf はアイキャッチ src の headlessImage を返す。アイキャッチが無い（使えない URL を含む）なら nil。

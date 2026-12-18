@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -682,7 +683,11 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 	if cfg.Kind == publishKindFolder {
 		out.Message = "フォルダに書き出しました。"
 	}
-	if res.Uploaded == 0 && res.Deleted == 0 {
+	// changed は読者に見える内容が変わったか。送った・消したファイルがあるときに加え、前回と今回の書き出しの要約
+	// （マニフェスト）が違うときも変わったとみなす。Cloudflare・Netlify などは前に送ったことのある中身を送り直さないため、
+	// 以前の版に戻すと、送った・消したファイルが 0 件でも公開中の内容は変わる。
+	changed := res.Uploaded > 0 || res.Deleted > 0 || !maps.Equal(prev, next)
+	if !changed {
 		out.Message += "変わったところはありませんでした。"
 	}
 	removed := "消したファイル"
@@ -704,7 +709,7 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 	if purgeOverride != nil {
 		purgeEnabled = *purgeOverride && purgeEnabled
 	}
-	if purgeEnabled && (res.Uploaded > 0 || res.Deleted > 0) {
+	if purgeEnabled && changed {
 		zoneID, token := s.getSetting("cdn_cf_zone_id", ""), s.getSetting("cdn_cf_api_token", "")
 		if err := purgeCDNCache(ctx, nil, token, zoneID, nil); err != nil {
 			s.echo.Logger.Warnf("publish: Cloudflare CDN purge failed: %v", err)
@@ -718,7 +723,7 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 	}
 	// 読者に見える内容が変わったときだけ、ほかのサイトに知らせる（CDN のキャッシュを消したあと。知らせを受けたサイトが
 	// 新しい記事データを読めるようにする）。
-	if res.Uploaded > 0 || res.Deleted > 0 {
+	if changed {
 		s.notifyAfterReflect(ctx, st, &out)
 	}
 	return out

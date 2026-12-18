@@ -16,6 +16,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 
+	"sorus/internal/article"
 	"sorus/internal/i18n"
 )
 
@@ -28,6 +29,8 @@ import (
 //     公開サーバー（この sorus が読者にサイトを見せている）では、公開・更新・取り下げ・予約時刻の到来・サイト構成の変更のあとに、
 //     少し待ってまとめてから1回（scheduleSiteChangedHook）。PC はこの URL を「公開サーバーへ反映する」（sync_settings）で
 //     公開サーバーに送り、参加したとき（fetch_settings）に受け取る。秘密の値として扱い、保存したあとは画面に出さない。
+//     どの公開サーバーの URL か（settingDeployHookRemote）も覚え、その公開サーバーにだけ送る（remoteDeployHook。ほかの公開サーバーに
+//     参加し直しても、前の公開サーバーの秘密の URL を送らない）。
 //   - 読者が見るサイト（settingExternalSiteURL。外部表示モード）: 入れると、SORUS は HTML のページ・フィード・サイトマップ・
 //     llms.txt・検索用インデックス・PWA のファイルを出さず、記事データ（/api-data/*）とファイル（uploads・attachments・
 //     og-image）だけを出す（静的な書き出しは export.go、ライブの配信は server.go の readerSite）。公開サーバーにも送る。
@@ -40,6 +43,9 @@ import (
 const (
 	// settingDeployHookURL は「公開したら知らせる URL」（https の URL）。
 	settingDeployHookURL = "deploy_hook_url"
+	// settingDeployHookRemote は「公開したら知らせる URL」を入れた・受け取ったときに接続していた公開サーバーの URL（remoteConfig.URL。
+	// 接続していなければ空）。この URL を公開サーバーへ送るのは、同じ公開サーバーに反映するときだけ（remoteDeployHook）。
+	settingDeployHookRemote = "deploy_hook_remote"
 	// settingExternalSiteURL は「読者が見るサイト」の URL。入っていれば外部表示モード。
 	settingExternalSiteURL = "external_site_url"
 	// settingExternalPreviewURL は「確認に使うページ」の URL。
@@ -130,6 +136,16 @@ func previewPageTarget(page, jsonURL string) (string, error) {
 	return u.String(), nil
 }
 
+// remoteDeployHook は公開サーバー remoteURL（remoteConfig.URL）へ送ってよい「公開したら知らせる URL」を返す。ok は送ってよいか
+// （URL がその公開サーバーのものか。settingDeployHookRemote）。ほかの公開サーバー・静的サイトのために入れた URL は送らず
+// （公開サーバーの値もそのまま残す）、その公開サーバーに接続して入れ直すまで待つ。
+func (s *Server) remoteDeployHook(remoteURL string) (hook string, ok bool) {
+	if remoteURL == "" || s.getSetting(settingDeployHookRemote, "") != remoteURL {
+		return "", false
+	}
+	return s.getSetting(settingDeployHookURL, ""), true
+}
+
 // externalSiteURL は「読者が見るサイト」の URL を返す（未設定なら空）。
 func (s *Server) externalSiteURL() string { return s.getSetting(settingExternalSiteURL, "") }
 
@@ -147,7 +163,8 @@ type headlessView struct {
 	// 記事データの URL（デスクトップモードだけ）。
 	SiteDataURL  string
 	LocalDataURL string
-	// HookSaved は「公開したら知らせる URL」を保存してあるか。
+	// HookSaved は「公開したら知らせる URL」を保存してあるか。公開サーバーの画面では、つないでいる公開サーバーの URL を保存して
+	// あるか（remoteDeployHook。ほかの公開サーバーのために入れた URL は送らないため、保存していないものとして見せる）。
 	HookSaved bool
 	// ExternalSiteURL・PreviewURL は「読者が見るサイト」「確認に使うページ」の欄の値。ExternalSaved は「読者が見るサイト」を
 	// 保存してあるか（空から入れて保存するときだけ確かめる）。
@@ -178,6 +195,10 @@ func (s *Server) headlessViewFor(c echo.Context, ret string) *headlessView {
 		Open: c.QueryParam("flash") == "headless_saved",
 	}
 	v.ExternalSaved = v.ExternalSiteURL != ""
+	if ret == headlessReturnRemote {
+		hook, ok := s.remoteDeployHook(s.loadRemoteConfig().URL)
+		v.HookSaved = ok && hook != ""
+	}
 	site := s.getBaseURL()
 	if ret == headlessReturnRemote && !publicSiteOrigin(site) {
 		// 公開サイトの URL が無ければ、つないでいる公開サーバー（記事データを出しているサーバー）の URL を使う。
@@ -203,7 +224,8 @@ func publicSiteOrigin(site string) bool {
 }
 
 // handleHeadlessSave は「ほかのサイトやアプリで使う」を保存する（POST /admin/publish/headless。return=static|remote で
-// 戻る画面を決める）。知らせる URL の欄が空なら保存済みの値を残し、clear_deploy_hook で消す。入力に誤りがあれば何も保存せず、
+// 戻る画面を決める）。知らせる URL の欄が空なら保存済みの値を残し、clear_deploy_hook で消す。知らせる URL を入れた・消したときは、
+// いま接続している公開サーバー（settingDeployHookRemote）の URL として覚える。入力に誤りがあれば何も保存せず、
 // 折りたたみを開いて誤りを出したその画面を表示し直す（知らせる URL は表示しない）。公開サーバーに接続していれば、公開サーバーへ
 // 送る設定（知らせる URL・読者が見るサイト）が変わったときに基本設定を未反映として記録する（「公開サーバーへ反映する」で送る）。
 func (s *Server) handleHeadlessSave(c echo.Context) error {
@@ -217,15 +239,19 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 		preview: strings.TrimSpace(c.FormValue("external_preview_url")),
 	}
 	var errs []string
-	hook := ""
+	hook, hookRemote := s.getSetting(settingDeployHookURL, ""), s.getSetting(settingDeployHookRemote, "")
+	if in.hook != "" || c.FormValue("clear_deploy_hook") != "" {
+		hook, hookRemote = "", ""
+		if cfg := s.loadRemoteConfig(); cfg.connected() {
+			hookRemote = cfg.URL
+		}
+	}
 	if in.hook != "" {
 		u, err := normalizeDeployHookURL(in.hook)
 		if err != nil {
 			errs = append(errs, localizedMessage(c, deployHookErrorKey(err)))
 		}
 		hook = u
-	} else if c.FormValue("clear_deploy_hook") == "" {
-		hook = s.getSetting(settingDeployHookURL, "")
 	}
 	site := ""
 	if in.site != "" {
@@ -252,13 +278,14 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 		v.ExternalSiteURL, v.PreviewURL, v.Open, v.Errors = in.site, in.preview, true, errs
 		return s.renderHeadlessError(c, ret, v)
 	}
-	before := [2]string{s.getSetting(settingDeployHookURL, ""), s.externalSiteURL()}
+	before := [3]string{s.getSetting(settingDeployHookURL, ""), s.getSetting(settingDeployHookRemote, ""), s.externalSiteURL()}
 	tx, err := s.db.Beginx()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for key, value := range map[string]string{settingDeployHookURL: hook, settingExternalSiteURL: site, settingExternalPreviewURL: preview} {
+	for key, value := range map[string]string{settingDeployHookURL: hook, settingDeployHookRemote: hookRemote,
+		settingExternalSiteURL: site, settingExternalPreviewURL: preview} {
 		if err := upsertSetting(tx, key, value); err != nil {
 			return err
 		}
@@ -266,7 +293,7 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if before != [2]string{hook, site} {
+	if before != [3]string{hook, hookRemote, site} {
 		s.markRemoteDirty(c, remoteDirtyGeneral)
 	}
 	if ret == headlessReturnRemote {
@@ -497,14 +524,31 @@ func (s *Server) scheduleSiteChangedHook() {
 	}
 	var t reflectTimer
 	t = s.afterFunc(publishDebounce, func() {
+		// 鳴ったのと同時に待ち直されていたら（Stop が間に合わず、このタイマーはもう今のものではない）、知らせは新しい
+		// タイマーに任せて何もしない（同じ変更を2回知らせない）。
 		s.hookMu.Lock()
-		if s.hookTimer == t {
-			s.hookTimer = nil
+		if s.hookTimer != t {
+			s.hookMu.Unlock()
+			return
 		}
+		s.hookTimer = nil
 		s.hookMu.Unlock()
 		s.runSiteChangedHook()
 	})
 	s.hookTimer = t
+}
+
+// scheduleSiteChangedHookFor は記事・固定ページ id が読者に見えている（公開中で公開日時を迎えた）ときだけ、
+// scheduleSiteChangedHook で知らせを待ち始める（添付資料の受け取りなど、記事に付くものが変わったとき）。
+func (s *Server) scheduleSiteChangedHookFor(id string) {
+	if !s.liveSiteServesReaders() || s.getSetting(settingDeployHookURL, "") == "" {
+		return
+	}
+	a, err := s.articles.GetByID(id)
+	if err != nil || !article.IsVisible(a, s.now()) {
+		return
+	}
+	s.scheduleSiteChangedHook()
 }
 
 // runSiteChangedHook は「公開したら知らせる URL」へ1回知らせる（scheduleSiteChangedHook の待ちのあと）。公開サイトの自動の確認

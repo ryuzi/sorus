@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -24,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
@@ -1152,6 +1155,86 @@ func staticAttachmentName(r attachmentExportRow) (string, bool) {
 		return "", false
 	}
 	return r.FilePath, true
+}
+
+// attachmentDownloadPattern は公開サイトの添付資料のダウンロード URL（/attachments/<id>/download）。<id> は
+// isSafeAttachmentToken と同じ形。
+var attachmentDownloadPattern = regexp.MustCompile(regexp.QuoteMeta(AttachmentURLPrefix) + `([A-Za-z0-9_-]{1,64})/download`)
+
+// attachmentDownloadIDs は s の中のダウンロード URL（attachmentDownloadPattern）が指す添付資料の ID を返す。
+func attachmentDownloadIDs(s string) []string {
+	var ids []string
+	for _, m := range attachmentDownloadPattern.FindAllStringSubmatch(s, -1) {
+		ids = append(ids, m[1])
+	}
+	return ids
+}
+
+// attachmentLinks は添付資料の ID → ライブ・静的のどちらでも開ける共通の URL（/attachments/<保存ファイル名>）。
+type attachmentLinks map[string]string
+
+// rewriteLinks は s の中の、links にある添付資料のダウンロード URL（/attachments/<id>/download。相対・絶対 URL のどちらも）を
+// 共通の URL に書き換える。
+func (links attachmentLinks) rewriteLinks(s string) string {
+	if len(links) == 0 {
+		return s
+	}
+	pairs := make([]string, 0, 2*len(links))
+	for _, id := range slices.Sorted(maps.Keys(links)) {
+		pairs = append(pairs, AttachmentURLPrefix+id+"/download", links[id])
+	}
+	return strings.NewReplacer(pairs...).Replace(s)
+}
+
+// staticAttachmentLinks は ids の添付資料のうち、時刻 now に公開中の記事の資料で、静的な書き出しに置ける名前
+// （staticAttachmentName）があるものの共通の URL を返す。Headless 向けの公開データ（headlessBodyOf）はこの URL で
+// 添付資料を指し、ライブの応答（handleAttachmentFile が同じ URL で返す）と静的な書き出し（planAttachmentExport が同じ名前で
+// 置く）が書き換えなしで一致する。公開中でない記事の資料（下書きの記事の資料を本文から指したものなど）は含めない。
+func (s *Server) staticAttachmentLinks(ctx context.Context, ids []string, now time.Time) (attachmentLinks, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	slices.Sort(ids)
+	q, args, err := sqlx.In(`SELECT at.id, at.file_path, at.filename, at.mime_type
+		FROM attachments at JOIN articles a ON a.id = at.article_id
+		WHERE at.id IN (?) AND `+publishedCondition, slices.Compact(ids), article.StatusPublished, now)
+	if err != nil {
+		return nil, err
+	}
+	var rows []attachmentExportRow
+	if err := s.db.SelectContext(ctx, &rows, s.db.Rebind(q), args...); err != nil {
+		return nil, fmt.Errorf("list public attachments: %w", err)
+	}
+	links := attachmentLinks{}
+	for _, r := range rows {
+		if name, ok := staticAttachmentName(r); ok {
+			links[r.ID] = AttachmentURLPrefix + name
+		}
+	}
+	return links, nil
+}
+
+// handleAttachmentFile は公開中の記事の添付資料を、静的な書き出しと同じ URL（/attachments/<保存ファイル名>）で返す
+// （GET だけ。ダウンロード数を数える）。Headless 向けの公開データの添付資料のリンク（staticAttachmentLinks）を、公開サーバー・
+// デスクトップでも開けるようにする。静的な書き出しに置かない資料（staticAttachmentName が断るもの）と、公開中でない記事の
+// 資料は、無いものとして 404。
+func (s *Server) handleAttachmentFile(c echo.Context) error {
+	ctx := c.Request().Context()
+	var att attachmentView
+	err := s.db.GetContext(ctx, &att, `SELECT at.id, at.article_id, at.filename, at.file_path, at.file_size,
+			at.mime_type, at.download_count, at.created_at
+		FROM attachments at JOIN articles a ON a.id = at.article_id
+		WHERE at.file_path = ? AND `+publishedCondition+` ORDER BY at.id LIMIT 1`, c.Param("file"), article.StatusPublished, s.nowFor(ctx))
+	if errors.Is(err, sql.ErrNoRows) {
+		return echo.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if _, ok := staticAttachmentName(attachmentExportRow{ID: att.ID, FilePath: att.FilePath, Filename: att.Filename, MimeType: att.MimeType}); !ok {
+		return echo.ErrNotFound
+	}
+	return s.serveAttachment(c, att, true)
 }
 
 // isSafeAttachmentToken は s が1〜64文字の英数字・-・_ だけか返す。

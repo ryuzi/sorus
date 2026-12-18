@@ -909,6 +909,9 @@ func (s *Server) routes() {
 	// 同期 API のトークン（Authorization: Bearer）の付いた要求は、PC の取り込みとして syncAttachmentDownload が応える
 	// （トークンの立場で読める記事の資料を、ダウンロード数を数えずに返す）。
 	e.GET(AttachmentURLPrefix+":id/download", s.handleAttachmentDownload, s.syncAttachmentDownload)
+	// Headless 向けの公開データが指す添付資料（/attachments/<保存ファイル名>）。静的な書き出しが資料を置く URL と同じで、
+	// ライブの応答と書き出しの JSON を書き換えなしで一致させる（staticAttachmentLinks）。
+	e.GET(AttachmentURLPrefix+":file", s.handleAttachmentFile)
 	// PC がメディアライブラリを取り込むときに、記録のファイルを同期 API のトークンで返す（handleSyncMediaFile）。同期 API の
 	// パスの下に置き、同期 API を後から登録する（RegisterSyncAPI）サーバーでも使えるよう、鍵の有無は要求ごとに確かめる。
 	e.GET(syncMediaFileURLPath(s.cfg.SyncAPIPath, ":id", ":name"), s.handleSyncMediaFile)
@@ -1353,10 +1356,11 @@ func (s *Server) httpErrorHandler(err error, c echo.Context) {
 // readerSite は読者向けのサイトのルート（HTML のページ・フィード・サイトマップ・llms.txt・PWA のファイルなど）に付ける。
 // 外部表示モード（「読者が見るサイト」を設定したとき。externalSite）では、無いページと同じ 404 を返す。読者には「読者が見る
 // サイト」が記事データ（/api-data/*）から作ったページを見せ、SORUS は同じ記事を別の URL で見せない（静的な書き出しも同じ。
-// exportInto）。設定は同期 API（sync_settings）でも変わるため、要求ごとに確かめる。
+// exportInto）。設定は同期 API（sync_settings）でも変わるため、要求ごとに確かめる。管理画面のテーマの見本
+// （renderThemePreview が公開ハンドラーへ流す内部の要求。isThemePreview）は読者への配信ではないため、そのまま描く。
 func (s *Server) readerSite(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		if s.externalSite() {
+		if s.externalSite() && !isThemePreview(c) {
 			return echo.ErrNotFound
 		}
 		return next(c)
