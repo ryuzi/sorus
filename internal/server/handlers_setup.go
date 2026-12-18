@@ -180,7 +180,7 @@ func (s *Server) handleSetup(c echo.Context) error {
 
 	redirect := "/admin"
 	if info != nil {
-		flash, err := s.completeInviteJoin(c, user, cfg, info)
+		flash, err := s.completeInviteJoin(c, user, cfg, info, true)
 		if err != nil {
 			return err
 		}

@@ -1704,7 +1704,7 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 
 // syncFetchSettings は公開サイトの表示に使う基本設定を返す。
 func (s *Server) syncFetchSettings(c echo.Context) error {
-	siteName := s.getSetting("site_name", s.getSiteName())
+	siteName := s.getSetting("site_name", "")
 	siteNameEn := s.getSetting("site_name_en", s.getSiteNameEn())
 	siteDescription := s.getSetting("site_description", s.getSiteDescription())
 	siteDescriptionEn := s.getSetting("site_description_en", "")

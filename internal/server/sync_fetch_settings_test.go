@@ -46,6 +46,20 @@ func TestSyncFetchSettingsRoles(t *testing.T) {
 	}
 }
 
+func TestSyncFetchSettingsWithoutSavedSiteName(t *testing.T) {
+	t.Parallel()
+	env := newSyncEnvWith(t, Config{PublicOnly: true}, nil)
+	rec := env.call(env.token("writer", auth.RoleWriter), SyncRequest{Action: SyncActionFetchSettings})
+	expectSyncStatus(t, rec, http.StatusOK)
+	got := decodeSync[SyncFetchSettingsResponse](t, rec)
+	if got.Settings == nil {
+		t.Fatalf("missing settings: %s", rec.Body.String())
+	}
+	if name := got.Settings.SiteName; name != nil && *name != "" {
+		t.Errorf("unsaved site name = %q, want empty or unset", *name)
+	}
+}
+
 func TestSyncFetchSettingsFromRemote(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
@@ -90,6 +104,50 @@ func TestSyncFetchSettingsFromRemote(t *testing.T) {
 	}
 	if got := env.local.setting("copyright"); got != want["copyright"] {
 		t.Errorf("dirty general settings should be preserved together: copyright = %q", got)
+	}
+}
+
+func TestSyncFetchSettingsKeepsLocalTextWhenRemoteIsEmpty(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("writer", auth.RoleWriter)
+	s := env.local.server
+	want := map[string]string{
+		"site_name": "My Blog", "site_name_en": "My English Blog",
+		"site_description": "ローカルサイトの説明", "site_description_en": "Local site description",
+		"copyright": "My Blog", "analytics_tag": `<script src="https://example.com/analytics.js"></script>`,
+		"base_url": "https://example.com", settingOGImageDesign: "editorial",
+	}
+	for key, value := range want {
+		if err := upsertSetting(env.local.db, key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		empty := ""
+		if err := json.NewEncoder(w).Encode(SyncFetchSettingsResponse{
+			Action: SyncActionFetchSettings,
+			Settings: &SyncSettings{
+				SiteName: &empty, SiteNameEn: &empty, SiteDescription: &empty, SiteDescriptionEn: &empty,
+				Copyright: &empty, AnalyticsTag: &empty, BaseURL: &empty, OGImageDesign: &empty,
+			},
+		}); err != nil {
+			t.Error(err)
+		}
+	}))
+	onCleanup(t, remote.Close)
+	cfg := s.loadRemoteConfig()
+	cfg.URL = remote.URL
+	if err := s.saveRemoteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FetchSettingsFromRemote(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range want {
+		if got := env.local.setting(key); got != value {
+			t.Errorf("local %s after fetching empty settings = %q, want %q", key, got, value)
+		}
 	}
 }
 
@@ -165,7 +223,7 @@ func TestSyncFetchSettingsBackgroundSync(t *testing.T) {
 		Title: "公開記事", Slug: "published", ContentMarkdown: "公開された本文",
 		Status: article.StatusPublished, PublishedAt: ago(time.Hour),
 	})
-	env.local.server.StartRemoteBackgroundSync(authUser(studentA))
+	env.local.server.StartRemoteBackgroundSync(authUser(studentA), true)
 	waitMedia(t, env)
 
 	if got := env.local.setting("site_name"); got != "公開サイト" {

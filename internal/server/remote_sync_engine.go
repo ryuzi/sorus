@@ -280,8 +280,8 @@ func (s *Server) WaitForMediaSync(ctx context.Context) error {
 	}
 }
 
-// StartRemoteBackgroundSync は接続時に、設定と公開済み記事の取り込みを待ち行列に入れる。
-func (s *Server) StartRemoteBackgroundSync(user *auth.User) {
+// StartRemoteBackgroundSync は接続時に公開済み記事を取り込み、fetchSettings が true なら先に基本設定を取り込む。
+func (s *Server) StartRemoteBackgroundSync(user *auth.User, fetchSettings bool) {
 	if user == nil || !auth.CanSubmitDraft(user.Role) || s.cfg.PublicOnly {
 		return
 	}
@@ -291,8 +291,10 @@ func (s *Server) StartRemoteBackgroundSync(user *auth.User) {
 	s.startRemoteJob(remoteJobBackgroundSync, true, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), remoteBackgroundSyncTimeout)
 		defer cancel()
-		if err := s.FetchSettingsFromRemote(ctx); err != nil {
-			s.echo.Logger.Warnf("remote sync: fetch settings: %v", err)
+		if fetchSettings {
+			if err := s.FetchSettingsFromRemote(ctx); err != nil {
+				s.echo.Logger.Warnf("remote sync: fetch settings: %v", err)
+			}
 		}
 		if _, err := s.SyncPublishedFromRemote(ctx, user); err != nil {
 			s.echo.Logger.Warnf("remote sync: fetch published articles: %v", err)
@@ -343,7 +345,7 @@ func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
 		"copyright": in.Copyright, "analytics_tag": in.AnalyticsTag, "base_url": in.BaseURL,
 		settingOGImageDesign: in.OGImageDesign,
 	} {
-		if value != nil && (key != "site_name" || strings.TrimSpace(*value) != "") {
+		if value != nil && strings.TrimSpace(*value) != "" {
 			updates[key] = *value
 		}
 	}

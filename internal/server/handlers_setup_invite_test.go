@@ -164,17 +164,37 @@ func TestSetupInviteErrorsKeepForm(t *testing.T) {
 func TestRemoteJoinFromSettingsStartsInitialSync(t *testing.T) {
 	t.Parallel()
 	env := newInviteRemoteEnv(t)
-	const siteName = "設定画面から参加したサイト"
-	if err := upsertSetting(env.remote.db, "site_name", siteName); err != nil {
-		t.Fatal(err)
+	want := map[string]string{
+		"site_name": "My Blog", "site_name_en": "My English Blog",
+		"site_description": "ローカルサイトの説明", "site_description_en": "Local site description",
+		"copyright": "My Blog", "analytics_tag": `<script src="https://example.com/analytics.js"></script>`,
+		settingMultilingualEnabled: "1", settingShowAuthor: "1", settingOGImageDesign: "editorial",
 	}
+	for key, value := range want {
+		if err := upsertSetting(env.local.db, key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.local.server.setSiteName(want["site_name"])
+	id := seedArticle(t, env.remote.db, article.Article{
+		Title: "公開記事", Slug: "from-public", ContentMarkdown: "公開された本文",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour),
+	})
 	code, _ := env.inviteFor("花子", auth.RoleEditor)
 	c := env.local.loggedIn(admin)
 	expectRedirect(t, c.postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}}),
 		"/admin/settings/remote?flash=remote_joined")
 	waitMedia(t, env)
-	if got := env.local.setting("site_name"); got != siteName {
-		t.Errorf("site name after joining from settings = %q, want %q", got, siteName)
+	for key, value := range want {
+		if got := env.local.setting(key); got != value {
+			t.Errorf("local %s after joining from settings = %q, want %q", key, got, value)
+		}
+	}
+	if got := env.local.server.getSiteName(); got != want["site_name"] {
+		t.Errorf("in-memory site name after joining from settings = %q, want %q", got, want["site_name"])
+	}
+	if got := env.local.mustGetArticle(id); got.Status != article.StatusPublished || got.ContentMarkdown != "公開された本文" {
+		t.Errorf("unexpected synced article: %+v", got)
 	}
 }
 
