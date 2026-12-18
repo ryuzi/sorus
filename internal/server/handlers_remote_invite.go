@@ -86,9 +86,59 @@ func pingRemote(ctx context.Context, cfg remoteConfig) (int, error) {
 	return 0, err
 }
 
-// handleRemoteJoin は招待コードを読み、公開サーバーに接続できることを確かめてから、同期 API の URL とトークンを
-// 保存する（接続テストと保存を1回の操作で行う）。接続できなければ何も保存せず、貼り付けた招待コードを残して
-// 画面を表示し直す。
+// prepareInviteJoin は招待コードの形式と有効期限を確かめ、接続設定と招待の情報を返す。
+func prepareInviteJoin(raw string, now time.Time) (remoteConfig, *remoteTokenInfo, error) {
+	if strings.TrimSpace(raw) == "" {
+		return remoteConfig{}, nil, newLocalizedError("remote_join_code_required")
+	}
+	inv, err := DecodeInviteCode(raw)
+	if err != nil {
+		return remoteConfig{}, nil, err
+	}
+	base, syncPath, err := normalizeRemoteURL(inv.URL)
+	if err != nil {
+		return remoteConfig{}, nil, err
+	}
+	cfg := remoteConfig{URL: base, SyncPath: syncPath, Token: normalizeRemoteToken(inv.Token)}
+	info, err := parseRemoteToken(cfg.Token, now)
+	if err != nil {
+		return remoteConfig{}, nil, err
+	}
+	if info.Expired {
+		return remoteConfig{}, nil, newLocalizedError("remote_join_code_expired")
+	}
+	return cfg, info, nil
+}
+
+// checkInviteConnection は接続を確かめ、失敗したときはこの PC の表示言語で理由を返す。
+func checkInviteConnection(c echo.Context, cfg remoteConfig) string {
+	ctx, cancel := context.WithTimeout(c.Request().Context(), remoteJoinTimeout)
+	defer cancel()
+	if _, err := pingRemote(ctx, cfg); err != nil {
+		// 公開サーバーの文言はログにだけ残し、利用者には結果コードに対応する PC 側の文言を出す。
+		c.Logger().Warnf("%v", err)
+		lang := string(language(c))
+		msg := i18n.Translate(lang, "remote_join_not_joined")
+		var re *remoteError
+		if errors.As(err, &re) {
+			msg += remoteErrorText(lang, re.Status, syncResultCode(re.Status, re.Code))
+		}
+		return msg
+	}
+	return ""
+}
+
+// completeInviteJoin は接続設定を保存し、AI 機能の設定を送り、公開サーバーからの取り込みを始める。
+func (s *Server) completeInviteJoin(c echo.Context, user *auth.User, cfg remoteConfig, info *remoteTokenInfo, fetchSettings bool) (string, error) {
+	if err := s.saveRemoteConfig(cfg); err != nil {
+		return "", err
+	}
+	flash := s.syncRemoteAIOnJoin(c, cfg, info.Role)
+	s.StartRemoteBackgroundSync(user, fetchSettings)
+	return flash, nil
+}
+
+// handleRemoteJoin は公開先の設定画面で招待を受け付ける。接続できなければ招待コードを残して画面を表示し直す。
 func (s *Server) handleRemoteJoin(c echo.Context) error {
 	raw := c.FormValue("invite_code")
 	fail := func(msg string) error {
@@ -96,45 +146,17 @@ func (s *Server) handleRemoteJoin(c echo.Context) error {
 		d.JoinCode = strings.TrimSpace(raw)
 		return s.renderError(c, http.StatusUnprocessableEntity, "settings_remote", pageTitle(c, "settings_nav_publish"), msg, d)
 	}
-	if strings.TrimSpace(raw) == "" {
-		return fail(localizedMessage(c, "remote_join_code_required"))
-	}
-	lang := string(language(c))
-	inv, err := DecodeInviteCode(raw)
+	cfg, info, err := prepareInviteJoin(raw, s.now())
 	if err != nil {
-		return fail(errorText(lang, err))
+		return fail(errorText(string(language(c)), err))
 	}
-	base, syncPath, err := normalizeRemoteURL(inv.URL)
+	if msg := checkInviteConnection(c, cfg); msg != "" {
+		return fail(msg)
+	}
+	flash, err := s.completeInviteJoin(c, currentUser(c), cfg, info, false)
 	if err != nil {
-		return fail(errorText(lang, err))
-	}
-	cfg := remoteConfig{URL: base, SyncPath: syncPath, Token: normalizeRemoteToken(inv.Token)}
-	info, err := parseRemoteToken(cfg.Token, s.now())
-	if err != nil {
-		return fail(errorText(lang, err))
-	}
-	if info.Expired {
-		return fail(localizedMessage(c, "remote_join_code_expired"))
-	}
-
-	ctx, cancel := context.WithTimeout(c.Request().Context(), remoteJoinTimeout)
-	defer cancel()
-	if _, err := pingRemote(ctx, cfg); err != nil {
-		var re *remoteError
-		if !errors.As(err, &re) {
-			return err
-		}
-		// 公開サーバーの応答の文言（re.Message）はログにだけ残す。利用者には、結果コードをこの PC の
-		// 言葉に訳した文と、まだ参加していないことの PC 側の文を見せる。
-		c.Logger().Warnf("%v", re)
-		lang := string(language(c))
-		return fail(i18n.Translate(lang, "remote_join_not_joined") + remoteErrorText(lang, re.Status, syncResultCode(re.Status, re.Code)))
-	}
-	if err := s.saveRemoteConfig(cfg); err != nil {
 		return err
 	}
-	// 参加した直後に、この PC の AI 機能の ON/OFF を公開サーバーへ送る（handlers_ai_integrations.go）。
-	flash := s.syncRemoteAIOnJoin(c, cfg, info.Role)
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/remote?flash="+flash)
 }
 

@@ -90,6 +90,8 @@ const (
 	SyncActionPublishArticle = "publish_article"
 	// SyncActionSyncSettings は基本設定を更新する（admin のみ）。
 	SyncActionSyncSettings = "sync_settings"
+	// SyncActionFetchSettings は公開サイトの基本設定を返す（writer, editor, admin）。
+	SyncActionFetchSettings = "fetch_settings"
 	// SyncActionIssueInvite は新しいトークンを発行し、招待コードにして返す（admin のみ）。
 	SyncActionIssueInvite = "issue_invite"
 	// SyncActionListTokens は公開サーバーが記録している発行済みのトークンの一覧を返す（admin のみ）。
@@ -499,10 +501,13 @@ type SyncImage struct {
 type SyncSettings struct {
 	SiteName        *string `json:"site_name,omitempty"`
 	SiteDescription *string `json:"site_description,omitempty"`
-	BaseURL         *string `json:"base_url,omitempty"`
-	Copyright       *string `json:"copyright,omitempty"`
-	AnalyticsTag    *string `json:"analytics_tag,omitempty"`
-	Theme           *string `json:"theme,omitempty"`
+	// SiteNameEn と SiteDescriptionEn は fetch_settings で返す英語のサイト名と説明。
+	SiteNameEn        *string `json:"site_name_en,omitempty"`
+	SiteDescriptionEn *string `json:"site_description_en,omitempty"`
+	BaseURL           *string `json:"base_url,omitempty"`
+	Copyright         *string `json:"copyright,omitempty"`
+	AnalyticsTag      *string `json:"analytics_tag,omitempty"`
+	Theme             *string `json:"theme,omitempty"`
 	// SiteMenu はナビゲーションメニュー。空の配列はメニューを空にする。項目の Children（ドロップダウンの子項目）と
 	// 種類 group（見出しのみ）も送る。子項目を知らない古い公開サーバーは Children を捨て、group は未知の種類として
 	// 断る（422）。
@@ -856,6 +861,12 @@ type SyncSettingsResponse struct {
 	RevokedOAuthApps int `json:"revoked_oauth_apps,omitempty"`
 	// ThemePackage は要求の ThemePackage を受け取って配置したテーマ。付けなかった要求の応答には無い。
 	ThemePackage *SyncThemePackageResult `json:"theme_package,omitempty"`
+}
+
+// SyncFetchSettingsResponse は fetch_settings の応答。Settings には公開サイトの基本設定だけを含める。
+type SyncFetchSettingsResponse struct {
+	Action   string        `json:"action"`
+	Settings *SyncSettings `json:"settings"`
 }
 
 // SyncIssueInviteResponse は issue_invite の応答。InviteCode は発行したトークンと同期 API の URL を束ねた招待コードで、
