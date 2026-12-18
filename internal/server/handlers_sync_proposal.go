@@ -193,6 +193,10 @@ func (s *Server) syncResolveProposal(c echo.Context, claims *auth.Claims, req *S
 	case err != nil:
 		return fmt.Errorf("server: sync resolve proposal: %w", err)
 	}
+	// 読者に見えている記事に変更案を取り込んだら、ほかのサイトに知らせる（下書き・予約中の記事では知らせない）。
+	if action == SyncProposalAccept && article.IsVisible(a, s.now()) {
+		s.scheduleSiteChangedHook()
+	}
 	if written == nil {
 		if written, err = s.syncProposalArticle(c, id); err != nil {
 			return err

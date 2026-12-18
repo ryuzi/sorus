@@ -311,8 +311,8 @@ type remoteGeneralSettingRow struct {
 func remoteGeneralSettingRows(ctx context.Context, q sqlx.QueryerContext) ([]remoteGeneralSettingRow, error) {
 	var rows []remoteGeneralSettingRow
 	err := sqlx.SelectContext(ctx, q, &rows, `SELECT key, value FROM settings
-		WHERE key IN ('site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag', 'base_url', ?, ?, ?)
-		ORDER BY key`, settingMultilingualEnabled, settingShowAuthor, settingOGImageDesign)
+		WHERE key IN ('site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag', 'base_url', ?, ?, ?, ?, ?)
+		ORDER BY key`, settingMultilingualEnabled, settingShowAuthor, settingOGImageDesign, settingDeployHookURL, settingExternalSiteURL)
 	return rows, err
 }
 
@@ -344,6 +344,8 @@ func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
 		"site_description": in.SiteDescription, "site_description_en": in.SiteDescriptionEn,
 		"copyright": in.Copyright, "analytics_tag": in.AnalyticsTag, "base_url": in.BaseURL,
 		settingOGImageDesign: in.OGImageDesign,
+		// 「ほかのサイトやアプリで使う」の設定（公開したら知らせる URL は管理者のトークンにだけ返る）。
+		settingDeployHookURL: in.DeployHookURL, settingExternalSiteURL: in.ExternalSiteURL,
 	} {
 		if value != nil && strings.TrimSpace(*value) != "" {
 			updates[key] = *value

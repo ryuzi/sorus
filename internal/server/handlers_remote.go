@@ -1036,6 +1036,9 @@ type remoteSettingsData struct {
 	BulkActive  bool
 	BulkPlan    remoteBulkPlan
 	BulkStatus  remoteBulkStatus
+	// Headless は「ほかのサイトやアプリで使う」（partials/headless_settings.html）。設定を公開サーバーへ反映できるとき
+	// （CanPushSettings）だけ出す（保存した設定は「公開サーバーへ反映する」で公開サーバーに送る）。
+	Headless *headlessView
 }
 
 func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSettingsData {
@@ -1061,6 +1064,7 @@ func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSett
 	d.CanPushSettings = user.HasRole(auth.RoleAdmin) && d.Permissions.SyncSettings
 	if d.CanPushSettings {
 		d.PushConfirm = s.remotePushConfirm(c)
+		d.Headless = s.headlessViewFor(c, headlessReturnRemote)
 	}
 	d.Role = roleWordsFor(info.Role, string(language(c)))
 	d.ExpiryText = expiryTextFor(info.ExpiresAt, s.now(), string(language(c)))
@@ -2874,6 +2878,10 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 	settings.AIEnabled = &aiOn
 	revokeMCP := s.remoteRevokeMCPPending()
 	settings.RevokeAllMCP = revokeMCP
+	// 「ほかのサイトやアプリで使う」の「公開したら知らせる URL」「読者が見るサイト」も送る（空なら公開サーバーでも消す）。
+	// 公開サーバーは、読者に見える内容が変わるたびにこの URL へ知らせ、「読者が見るサイト」があれば HTML のページを出さない。
+	hook, externalSite := s.getSetting(settingDeployHookURL, ""), s.externalSiteURL()
+	settings.DeployHookURL, settings.ExternalSiteURL = &hook, &externalSite
 
 	ctx := c.Request().Context()
 	client := remoteHTTPClient
@@ -2934,7 +2942,9 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 	if out.Settings.SiteMenu == nil || out.Settings.ShowAuthor == nil ||
 		out.Settings.OGImageDesign == nil || *out.Settings.OGImageDesign != general.OGImageDesign ||
 		out.Settings.SiteFooterMenu == nil || out.Settings.FrontSections == nil ||
-		out.Settings.AIEnabled == nil || out.Settings.SiteOGImage != general.SiteOGImage {
+		out.Settings.AIEnabled == nil || out.Settings.SiteOGImage != general.SiteOGImage ||
+		out.Settings.ExternalSiteURL == nil || *out.Settings.ExternalSiteURL != externalSite ||
+		out.Settings.DeployHookSet == nil || *out.Settings.DeployHookSet != (hook != "") {
 		return &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
 			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))}, nil
 	}

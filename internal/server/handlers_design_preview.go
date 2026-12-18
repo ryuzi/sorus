@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -23,7 +24,11 @@ import (
 //	                                   303 GET /admin/design-preview/<token>
 //	GET  /admin/design-preview/<token> 写しを公開テーマで描く（発行した本人だけ・30 分）
 //	POST /admin/design-preview/open    デスクトップモードだけ。同じ写しを OS の既定のブラウザに
-//	                                   PreviewTokenPath/<token>（60 秒・1回だけ）で開かせて 204
+//	                                   PreviewTokenPath/<token>（60 秒・1回だけ）で開かせて 204。「確認に使うページ」
+//	                                   （settingExternalPreviewURL）があれば、代わりにそのページを
+//	                                   ?sorus_preview=<この PC の PreviewTokenPath/<token>.json> で開かせる
+//	GET  PreviewTokenPath/<token>.json 写しを /api-data/articles/<slug>.json・/api-data/pages/<slug>.json と同じ形の
+//	                                   JSON で返す（30 分・何度でも。この PC のホストだけ。CORS のヘッダーは付けない）
 //
 // 写しはメモリにだけ置き、DB・公開キャッシュ・閲覧数・静的出力・検索インデックス・RAG・関連記事のキャッシュには書かない。
 
@@ -53,7 +58,10 @@ type designPreview struct {
 	expiresAt time.Time
 	// oneShot は既定のブラウザ用（PreviewTokenPath）の写しか。最初の GET で消す。
 	oneShot bool
-	seq     uint64
+	// jsonView は「確認に使うページ」に渡す JSON（PreviewTokenPath/<token>.json）の写しか。ログインの Cookie の無い
+	// ほかのサイトのサーバーが読むため、期限（designPreviewTTL）の間は何度でも読める（getJSON）。
+	jsonView bool
+	seq      uint64
 }
 
 // designPreviewStore は記事の写しとテーマのプレビューのメモリ上の置き場所。零値で使う。発行・使用のたびに期限の切れた
@@ -152,7 +160,19 @@ func (st *designPreviewStore) get(token, userID string, now time.Time) (designPr
 	defer st.mu.Unlock()
 	st.sweepLocked(now)
 	p, ok := st.items[token]
-	if !ok || p.oneShot || p.themeID != "" || p.userID != userID {
+	if !ok || p.oneShot || p.jsonView || p.themeID != "" || p.userID != userID {
+		return designPreview{}, false
+	}
+	return *p, true
+}
+
+// getJSON は「確認に使うページ」に渡す JSON の写し（jsonView）を返す。期限内なら何度でも使える。
+func (st *designPreviewStore) getJSON(token string, now time.Time) (designPreview, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.sweepLocked(now)
+	p, ok := st.items[token]
+	if !ok || !p.jsonView {
 		return designPreview{}, false
 	}
 	return *p, true
@@ -331,6 +351,8 @@ func (s *Server) handleDesignPreviewShow(c echo.Context) error {
 // handleDesignPreviewOpen はデスクトップモードで、写しを OS の既定のブラウザに開かせて 204 を返す
 // （POST /admin/design-preview/open）。既定のブラウザにはアプリのウィンドウのログインの Cookie が無いため、1回だけ・
 // 60 秒だけ使えるトークンの PreviewTokenPath/<token> を、いま届いた要求と同じこの PC のオリジンで開かせる。
+// 「確認に使うページ」（読者が見るサイトの下書きの確認用のページ）を設定していれば、写しの JSON（30 分だけ使える
+// PreviewTokenPath/<token>.json）の URL を ?sorus_preview= に付けて、そのページを開かせる。
 // サーバーモードでは 404、ブラウザを起動できなければ 500 にして写しを消す。
 func (s *Server) handleDesignPreviewOpen(c echo.Context) error {
 	if !s.cfg.Desktop {
@@ -344,17 +366,32 @@ func (s *Server) handleDesignPreviewOpen(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	p.oneShot = true
+	page := s.getSetting(settingExternalPreviewURL, "")
+	p.oneShot, p.jsonView = page == "", page != ""
 	token, err := s.issueDesignPreview(p)
 	if err != nil {
 		return err
 	}
-	return s.openDesktopPreview(c, origin, token, true)
+	if page == "" {
+		return s.openDesktopPreview(c, origin, token, true)
+	}
+	target, err := previewPageTarget(page, origin+PreviewTokenPath+"/"+token+".json")
+	if err != nil {
+		s.designPreviews.revoke(token)
+		return err
+	}
+	return s.openPreviewTarget(c, target, token, true)
 }
 
 // openDesktopPreview はトークンを OS の既定のブラウザで開く。新規発行したトークンは起動に失敗したら消す。
 func (s *Server) openDesktopPreview(c echo.Context, origin, token string, issued bool) error {
-	if err := desktopOpenBrowser(origin + PreviewTokenPath + "/" + token); err != nil {
+	return s.openPreviewTarget(c, origin+PreviewTokenPath+"/"+token, token, issued)
+}
+
+// openPreviewTarget はトークン token の写しを開く URL target を OS の既定のブラウザで開く。新規発行したトークンは起動に
+// 失敗したら消す。
+func (s *Server) openPreviewTarget(c echo.Context, target, token string, issued bool) error {
+	if err := desktopOpenBrowser(target); err != nil {
 		// 開けなかったトークンは使わせない（エラーの文に URL が含まれていても、ログからは開けない）。
 		if issued {
 			s.designPreviews.revoke(token)
@@ -366,12 +403,16 @@ func (s *Server) openDesktopPreview(c echo.Context, origin, token string, issued
 }
 
 // handleTokenDesignPreview は既定のブラウザで開くテーマのプレビューか記事の写しを描く（GET PreviewTokenPath/:token）。
-// 記事のトークンは1回限り、テーマは期限内なら何度でも開ける。期限切れ・知らないトークンは 404。
+// 記事のトークンは1回限り、テーマは期限内なら何度でも開ける。<token>.json は「確認に使うページ」に渡す写しの JSON
+// （handleDesignPreviewJSON）。期限切れ・知らないトークンは 404。
 func (s *Server) handleTokenDesignPreview(c echo.Context) error {
 	if !s.cfg.Desktop {
 		return echo.ErrNotFound
 	}
 	token, now := c.Param("token"), s.now()
+	if t, ok := strings.CutSuffix(token, ".json"); ok {
+		return s.handleDesignPreviewJSON(c, t)
+	}
 	if id, ok := s.designPreviews.getTheme(token, now); ok {
 		return s.renderThemePreview(c, id, c.QueryParam("page"), token)
 	}
@@ -396,6 +437,84 @@ func isArticlePreview(c echo.Context) bool {
 // 固定ページは renderPageDetail）。DB は読むだけ。
 func (s *Server) renderArticlePreview(c echo.Context, p designPreview) error {
 	ctx := c.Request().Context()
+	a, err := s.previewArticle(ctx, p)
+	if err != nil {
+		return err
+	}
+	// 関連記事は保存済みの行から求める（公開ページと同じ入力なので、関連記事のキャッシュを未保存の値で汚さない）。
+	var related publicArticle
+	if p.savedID != "" {
+		if err := s.db.GetContext(ctx, &related, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE a.id = ? AND `+
+			postKindCondition+` AND `+publishedCondition, p.savedID, article.StatusPublished, s.nowFor(ctx)); err != nil &&
+			!errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+
+	c.Set(articlePreviewContextKey, true)
+	setPreviewHeaders(c)
+	if a.Kind == article.KindPage {
+		return s.renderPageDetail(c, a, a.Lang, s.loadSiteStructure(ctx))
+	}
+	return s.renderArticleDetail(c, a, a.Lang, related)
+}
+
+// setPreviewHeaders は写しの応答に、保存させない・検索エンジンに載せない・ほかのサイトへ URL を渡さないヘッダーを付ける。
+func setPreviewHeaders(c echo.Context) {
+	h := c.Response().Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Robots-Tag", "noindex")
+	h.Set("Referrer-Policy", "same-origin")
+}
+
+// handleDesignPreviewJSON は「確認に使うページ」に渡す写しを、Headless 向けの公開データの記事1件
+// （/api-data/articles/<slug>.json）・固定ページ1件（/api-data/pages/<slug>.json）と同じ形の JSON で返す
+// （GET PreviewTokenPath/<token>.json）。この PC のホスト（localhost・127.0.0.1・[::1]）への要求だけに応え、CORS の
+// ヘッダーは付けない（ほかのサイトのブラウザからは読めず、この PC で動かしている確認用のサーバーが読む）。DB は読むだけ。
+func (s *Server) handleDesignPreviewJSON(c echo.Context, token string) error {
+	if _, err := desktopPreviewOrigin(c.Scheme(), c.Request().Host); err != nil {
+		return echo.ErrNotFound
+	}
+	p, ok := s.designPreviews.getJSON(token, s.now())
+	if !ok {
+		return echo.ErrNotFound
+	}
+	ctx := c.Request().Context()
+	a, err := s.previewArticle(ctx, p)
+	if err != nil {
+		return err
+	}
+	sc, err := s.headlessScope(ctx)
+	if err != nil {
+		return err
+	}
+	body, err := s.headlessBodyOf(ctx, sc, a)
+	if err != nil {
+		return err
+	}
+	setPreviewHeaders(c)
+	if a.Kind == article.KindPage {
+		parent, err := s.headlessParentSlug(ctx, sc, a)
+		if err != nil {
+			return err
+		}
+		return writeHeadlessJSON(c, headlessPage{Schema: headlessSchema, headlessPageItem: s.headlessPageItemOf(sc, a, parent), headlessBody: body})
+	}
+	// 執筆者・論文の情報は、公開データの記事1件（handleHeadlessArticle）と同じ決まりで付ける。
+	out := headlessArticle{Schema: headlessSchema, headlessArticleItem: s.headlessArticleItemOf(sc, a), headlessBody: body}
+	if authorShown(s.getShowAuthor(), a.IsScholarly()) && a.AuthorName != "" {
+		out.Author = &headlessAuthor{Name: a.AuthorName}
+	}
+	if a.IsScholarly() {
+		out.Scholarly = &headlessScholarly{DOI: a.DOI, DOIURL: a.DOIURL(), JournalName: a.JournalName,
+			ConferenceName: a.ConferenceName, CoAuthors: a.CoAuthorList()}
+	}
+	return writeHeadlessJSON(c, out)
+}
+
+// previewArticle は写し p を、公開ページ・公開データと同じ関数で描ける publicArticle にする（公開日時が無ければ今、
+// 執筆者名・カテゴリは保存済みの行から、翻訳グループは保存済みの値か既にある記事のもの）。DB は読むだけ。
+func (s *Server) previewArticle(ctx context.Context, p designPreview) (publicArticle, error) {
 	src := p.article
 	now := s.now().UTC()
 	a := publicArticle{
@@ -428,7 +547,7 @@ func (s *Server) renderArticlePreview(c echo.Context, p designPreview) error {
 	}
 	if err := s.db.GetContext(ctx, &a.AuthorName, `SELECT COALESCE(NULLIF(display_name, ''), username, '') FROM users WHERE id = ?`,
 		src.AuthorID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return publicArticle{}, err
 	}
 	var cat struct {
 		Name string `db:"name"`
@@ -438,43 +557,27 @@ func (s *Server) renderArticlePreview(c echo.Context, p designPreview) error {
 	case err == nil:
 		a.CategoryName, a.CategorySlug = cat.Name, cat.Slug
 	case !errors.Is(err, sql.ErrNoRows):
-		return err
+		return publicArticle{}, err
 	}
 	// 翻訳グループは保存済みの値（公開ページと同じく、空なら記事 ID）。新規の翻訳は、既にある記事の翻訳グループと
 	// 一致するときだけ使う（言語の切り替え・hreflang が公開中の翻訳を指す）。
-	var related publicArticle
 	if p.savedID != "" {
 		var saved struct {
 			Group string `db:"g"`
 		}
 		if err := s.db.GetContext(ctx, &saved, `SELECT COALESCE(NULLIF(translation_group_id, ''), id) AS g FROM articles WHERE id = ?`,
 			p.savedID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
+			return publicArticle{}, err
 		}
 		a.TranslationGroupID = saved.Group
-		// 関連記事は保存済みの行から求める（公開ページと同じ入力なので、関連記事のキャッシュを未保存の値で汚さない）。
-		if err := s.db.GetContext(ctx, &related, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE a.id = ? AND `+
-			postKindCondition+` AND `+publishedCondition, p.savedID, article.StatusPublished, s.nowFor(ctx)); err != nil &&
-			!errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
 	} else if g := strings.TrimSpace(src.TranslationGroupID); g != "" {
 		var n int
 		if err := s.db.GetContext(ctx, &n, `SELECT COUNT(*) FROM articles WHERE translation_group_id = ? OR id = ?`, g, g); err != nil {
-			return err
+			return publicArticle{}, err
 		}
 		if n > 0 {
 			a.TranslationGroupID = g
 		}
 	}
-
-	c.Set(articlePreviewContextKey, true)
-	h := c.Response().Header()
-	h.Set("Cache-Control", "no-store")
-	h.Set("X-Robots-Tag", "noindex")
-	h.Set("Referrer-Policy", "same-origin")
-	if a.Kind == article.KindPage {
-		return s.renderPageDetail(c, a, a.Lang, s.loadSiteStructure(ctx))
-	}
-	return s.renderArticleDetail(c, a, a.Lang, related)
+	return a, nil
 }

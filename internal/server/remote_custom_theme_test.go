@@ -206,7 +206,7 @@ func TestRemotePushBuiltinThemeSendsNoFiles(t *testing.T) {
 	local, _ := newCustomThemeEnv(t, nil)
 	local.setTheme("news")
 	fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
-		return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"news","site_menu":[],"site_footer_menu":[],"front_sections":[],"show_author":true,"og_image_design":"clean","ai_enabled":true}}`
+		return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"news","site_menu":[],"site_footer_menu":[],"front_sections":[],"show_author":true,"og_image_design":"clean","ai_enabled":true,"external_site_url":"","deploy_hook_set":false}}`
 	})
 	configureFake(t, local, fake)
 	pushRemoteSettings(t, local.loggedIn(admin), http.StatusOK)

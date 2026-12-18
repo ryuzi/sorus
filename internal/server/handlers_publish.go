@@ -116,6 +116,9 @@ func (s *Server) registerPublishRoutes(authed *echo.Group) {
 	// 公開方式（公開サーバー・静的サイト）の切り替えと解除（publish_method.go）。
 	g.POST("/method", s.handlePublishMethodSwitch)
 	g.POST("/method/clear", s.handlePublishMethodClear)
+	// 「ほかのサイトやアプリで使う」の保存と「試しに送る」（handlers_publish_hooks.go。公開先の2つの画面から送る）。
+	g.POST("/headless", s.handleHeadlessSave)
+	g.POST("/headless/test", s.handleDeployHookTest)
 }
 
 // --- 設定 ---
@@ -548,6 +551,8 @@ type publishPageData struct {
 	RemoteHost      string
 	// StaticActive はいまの公開方式が静的サイトか（待機中なら「サイトに反映」を押せない。publish_method.go）。
 	StaticActive bool
+	// Headless は「ほかのサイトやアプリで使う」（partials/headless_settings.html）。
+	Headless *headlessView
 }
 
 type publishServerView struct {
@@ -632,6 +637,7 @@ func (s *Server) publishPageData(c echo.Context, cfg publishConfig) publishPageD
 		c.Logger().Warnf("publish: check large uploads: %v", err)
 	}
 	d.Warnings = warnings
+	d.Headless = s.headlessViewFor(c, headlessReturnStatic)
 	return d
 }
 
