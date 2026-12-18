@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"sorus/internal/article"
+	"sorus/internal/auth"
 )
 
 // headlessSite は Headless 向けの公開データ（/api-data/*）のテストに使うサイトと、記事・固定ページのスラッグ → ID。
@@ -556,6 +557,59 @@ func TestHeadlessAPI_PrivacyBoundary(t *testing.T) {
 	expectStatus(t, apiGet(t, env, "/api-data/articles/secret-scheduled-post.json"), http.StatusOK)
 }
 
+// 招待時の名前が公開サーバーでの表示名になる。著者を表示する設定でも、メールアドレスを含む名前は公開データに載せない。
+func TestHeadlessAPI_OmitsAuthorWithEmail(t *testing.T) {
+	t.Parallel()
+	env := newSyncEnvWith(t, Config{ShowAuthor: true}, nil)
+	for _, tc := range []struct {
+		slug, name string
+		show       bool
+	}{
+		{"named", "共同研究者", true},
+		{"email", "writer@example.org", false},
+		{"embedded", "共同研究者 <writer+lab@example.org>", false},
+		{"fullwidth", "共同研究者（writer＠example.org）", false},
+	} {
+		_, userID := env.syncMember(tc.name, auth.RoleWriter)
+		seedArticle(t, env.db, article.Article{Title: "研究報告", Slug: tc.slug, AuthorID: userID,
+			Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+		res := apiGet(t, env.testEnv, "/api-data/articles/"+tc.slug+".json")
+		var post headlessArticle
+		decodeAPI(t, res, &post)
+		if tc.show {
+			if post.Author == nil || post.Author.Name != tc.name {
+				t.Errorf("%s: author = %+v, want %q", tc.slug, post.Author, tc.name)
+			}
+		} else {
+			expectNotContainsAny(t, tc.slug, res.Body, `"author":`, "example.org")
+		}
+	}
+}
+
+// sort=random の写真も、同じ記事データを読み直したときは並び順と ETag が変わらない。
+func TestHeadlessAPI_RandomGalleryStableHTMLAndETag(t *testing.T) {
+	t.Parallel()
+	env := galleryEnv(t, map[string]string{"shuffle": ":::gallery tag=\"album\" sort=\"random\"\n:::\n"}, "")
+	insertGalleryMedia(env, "album", 30, 1200, 1200)
+	const path = "/api-data/articles/shuffle.json"
+	first := apiGet(t, env, path)
+	var post headlessArticle
+	decodeAPI(t, first, &post)
+	etag := first.Header.Get("ETag")
+	if n := len(galleryAlts(post.HTML)); n != 30 || etag == "" {
+		t.Fatalf("gallery has %d photos, ETag = %q", n, etag)
+	}
+	for i := range 5 {
+		res := apiGet(t, env, path)
+		var again headlessArticle
+		decodeAPI(t, res, &again)
+		if again.HTML != post.HTML || res.Header.Get("ETag") != etag {
+			t.Fatalf("read %d: gallery = %v, ETag = %q, want %v, %q", i+2, galleryAlts(again.HTML), res.Header.Get("ETag"), galleryAlts(post.HTML), etag)
+		}
+	}
+	expectStatus(t, apiGet(t, env, path, "If-None-Match", etag), http.StatusNotModified)
+}
+
 // /api-data/* の応答は、ほかのサイトのブラウザから読め（Access-Control-Allow-Origin: *。資格情報は許さない）、検索結果に
 // 出ず（X-Robots-Tag: noindex）、公開ページと同じく CDN にキャッシュさせて ETag で再検証させる。公開サイト URL が未設定でも
 // Host から URL を組み立てないため Vary: Host を付けず、url の欄を出さない。CORS の事前確認（OPTIONS）には 204 で応える。
@@ -629,8 +683,8 @@ func TestHeadlessAPI_HeadersCORSCacheAndPreflight(t *testing.T) {
 	}
 }
 
-// 静的な書き出しの api-data/* は、ライブの応答の添付資料のリンクを静的ホスティングで開ける形に書き換えたもの（ほかのページと
-// 同じ saveURL）で、JSON だけが参照する画像（固定ページのアイキャッチの srcset）も書き出す。_headers は /api-data/* に
+// 添付資料のリンクはライブ・静的で共通で、書き出した JSON はライブの応答とバイト単位で一致する。
+// JSON だけが参照する画像（固定ページのアイキャッチの srcset）も書き出す。_headers は /api-data/* に
 // 公開サーバーと同じ Content-Type・CORS・検索除外を付ける。
 func TestHeadlessExport_AttachmentLinksUploadsAndHeaders(t *testing.T) {
 	t.Parallel()
@@ -647,20 +701,26 @@ func TestHeadlessExport_AttachmentLinksUploadsAndHeaders(t *testing.T) {
 	}
 	live := apiGet(t, env, "/api-data/articles/post-with-att.json")
 	expectStatus(t, live, http.StatusOK)
-	expectContains(t, live.Body, `href=\"/attachments/att-post/download\"`, `"path":"/attachments/att-post/download"`,
-		`"url":"`+testBaseURL+`/attachments/att-post/download"`, `"filename":"att-post.pdf"`, `"mime_type":"application/pdf"`, `"size":14`)
+	expectContains(t, live.Body, `href=\"/attachments/handout.pdf\"`, `"path":"/attachments/handout.pdf"`,
+		`"url":"`+testBaseURL+`/attachments/handout.pdf"`, `"filename":"att-post.pdf"`, `"mime_type":"application/pdf"`, `"size":14`)
+	expectNotContainsAny(t, "post-with-att.json", live.Body, "/attachments/att-post/download", "/attachments/secret.pdf")
 	exported, err := os.ReadFile(filepath.Join(outDir, "api-data", "articles", "post-with-att.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := strings.ReplaceAll(live.Body, "/attachments/att-post/download", "/attachments/handout.pdf"); string(exported) != want {
-		t.Errorf("exported post-with-att.json is not the live response with rewritten attachment links\nexported: %s\nwant:     %s", exported, want)
+	if string(exported) != live.Body {
+		t.Errorf("post-with-att.json differs from live response\nexported: %s\nlive:     %s", exported, live.Body)
 	}
-	// 下書きの記事の資料のリンクは書き換えない（書き出さない資料を指さない）。
+	c := env.newClient()
+	download := c.get("/attachments/handout.pdf")
+	expectStatus(t, download, http.StatusOK)
+	data, err := os.ReadFile(filepath.Join(outDir, "attachments", "handout.pdf"))
+	if err != nil || download.Body != "PUBLIC handout" || string(data) != download.Body {
+		t.Errorf("handout.pdf: live = %q, exported = %q, err = %v", download.Body, data, err)
+	}
+	// 下書きの記事の資料はリンクを書き換えず、ライブ・静的のどちらでも公開しない。
 	expectContains(t, string(exported), `href=\"/attachments/att-draft/download\"`)
-	if _, err := os.Stat(filepath.Join(outDir, "attachments", "handout.pdf")); err != nil {
-		t.Errorf("public attachment was not exported: %v", err)
-	}
+	expectStatus(t, c.get("/attachments/secret.pdf"), http.StatusNotFound)
 	if _, err := os.Stat(filepath.Join(outDir, "attachments", "secret.pdf")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("draft attachment was exported: %v", err)
 	}

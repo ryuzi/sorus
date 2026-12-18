@@ -488,27 +488,12 @@ func (s *Server) handleDesignPreviewJSON(c echo.Context, token string) error {
 	if err != nil {
 		return err
 	}
-	body, err := s.headlessBodyOf(ctx, sc, a)
+	// 形と決まり（執筆者・論文の情報・本文まわり）は、公開データの記事・固定ページ1件と同じ関数で作る。
+	out, err := s.headlessDetail(ctx, sc, a)
 	if err != nil {
 		return err
 	}
 	setPreviewHeaders(c)
-	if a.Kind == article.KindPage {
-		parent, err := s.headlessParentSlug(ctx, sc, a)
-		if err != nil {
-			return err
-		}
-		return writeHeadlessJSON(c, headlessPage{Schema: headlessSchema, headlessPageItem: s.headlessPageItemOf(sc, a, parent), headlessBody: body})
-	}
-	// 執筆者・論文の情報は、公開データの記事1件（handleHeadlessArticle）と同じ決まりで付ける。
-	out := headlessArticle{Schema: headlessSchema, headlessArticleItem: s.headlessArticleItemOf(sc, a), headlessBody: body}
-	if authorShown(s.getShowAuthor(), a.IsScholarly()) && a.AuthorName != "" {
-		out.Author = &headlessAuthor{Name: a.AuthorName}
-	}
-	if a.IsScholarly() {
-		out.Scholarly = &headlessScholarly{DOI: a.DOI, DOIURL: a.DOIURL(), JournalName: a.JournalName,
-			ConferenceName: a.ConferenceName, CoAuthors: a.CoAuthorList()}
-	}
 	return writeHeadlessJSON(c, out)
 }
 

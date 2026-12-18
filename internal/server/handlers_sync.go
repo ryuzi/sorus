@@ -262,7 +262,13 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 		case SyncActionSyncMedia:
 			return s.syncMedia(c, claims, req)
 		case SyncActionSyncAttachments:
-			return s.syncAttachments(c, claims, req)
+			if err := s.syncAttachments(c, claims, req); err != nil {
+				return err
+			}
+			// 添付資料は記事の公開（publish_article）のあとに送られてくる。送るのに時間がかかり、公開で待ち始めた知らせが
+			// 先に出ていても、読者に見える記事の資料が変わったことを知らせ直す（待っている知らせとは1回にまとめる）。
+			s.scheduleSiteChangedHookFor(req.ArticleID)
+			return nil
 		case SyncActionFetchMedia:
 			return s.syncFetchMedia(c, claims, req)
 		case SyncActionDeleteMedia:
