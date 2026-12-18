@@ -489,6 +489,23 @@
     });
   });
 
+  // テーマのカードから、閲覧専用のプレビューを OS の既定のブラウザで開く。
+  document.addEventListener('click', function (e) {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    var a = e.target.closest && e.target.closest('[data-theme-preview]');
+    if (!a || !document.body.dataset.openExternal) return;
+    e.preventDefault();
+    fetch('/admin/settings/theme/preview/open', {
+      method: 'POST', credentials: 'same-origin',
+      body: new URLSearchParams({ theme: a.dataset.themePreview }),
+      headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken() }
+    }).then(function (r) {
+      if (r.status !== 204) throw new Error('theme-preview-open');
+    }).catch(function () {
+      window.open(a.href, '_blank', 'noopener');
+    });
+  });
+
   document.addEventListener('click', function (e) {
     var link = externalLink(e);
     if (!link) return;

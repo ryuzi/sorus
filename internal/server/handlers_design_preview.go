@@ -30,7 +30,7 @@ import (
 const (
 	// designPreviewPath は「公開デザインで確認」の送信先（管理画面の CSRF・ログインの内側）。
 	designPreviewPath = "/admin/design-preview"
-	// designPreviewTTL は管理画面で開く写しを使える時間。同じタブで再読み込みできる。
+	// designPreviewTTL は管理画面で開く写しとテーマのプレビューを使える時間。同じタブで再読み込みできる。
 	designPreviewTTL = 30 * time.Minute
 	// designPreviewOneShotTTL は既定のブラウザで開く写し（PreviewTokenPath）を使える時間。ブラウザが起動して開くまでの間だけ。
 	designPreviewOneShotTTL = 60 * time.Second
@@ -40,9 +40,11 @@ const (
 	designPreviewMaxBytes = 32 << 20
 )
 
-// designPreview は「公開デザインで確認」で作った写し1つ。
+// designPreview は「公開デザインで確認」で作った写し、またはテーマのプレビュー1つ。
 type designPreview struct {
 	userID string
+	// themeID はテーマのプレビューで描くテーマ。記事の写しでは空。
+	themeID string
 	// article は保存したらこうなる記事の値（保存済みの記事のコピー、新規は空の記事に applyFormFields を当てたもの）。
 	article article.Article
 	// savedID は保存済みの記事の ID（新規は空）。関連記事を保存済みの行から求めるために使う。
@@ -54,14 +56,16 @@ type designPreview struct {
 	seq     uint64
 }
 
-// designPreviewStore は「公開デザインで確認」の写しのメモリ上の置き場所。零値で使う。発行・使用のたびに期限の切れた
-// ものを掃除し、1人 designPreviewPerUser 件・全体 designPreviewMaxBytes を超えたら古いものから消す。
-// sorus を終了するとすべて消える。
+// designPreviewStore は記事の写しとテーマのプレビューのメモリ上の置き場所。零値で使う。発行・使用のたびに期限の切れた
+// ものを掃除する。記事の写しは1人 designPreviewPerUser 件・全体 designPreviewMaxBytes を超えたら古いものから消す。
+// テーマは利用者とカタログで確認したテーマの組み合わせごとに1件を持つ。sorus を終了するとすべて消える。
 type designPreviewStore struct {
-	mu    sync.Mutex
-	items map[string]*designPreview
-	total int
-	seq   uint64
+	// themeOpenMu は発行からブラウザ起動までを直列化し、失敗した要求が別の要求で開いたトークンを消さないようにする。
+	themeOpenMu sync.Mutex
+	mu          sync.Mutex
+	items       map[string]*designPreview
+	total       int
+	seq         uint64
 }
 
 // designPreviewArticle は写しに置く記事の値（renderArticlePreview が使う欄だけ）。描くのに使わない欄（ContentHTML・
@@ -90,39 +94,56 @@ var errDesignPreviewTooLarge = errors.New("server: design preview too large")
 // issue は p を置き、推測できないトークン（128 ビットの乱数の 32 文字の16進数）を返す。期限は p.oneShot で決める。
 // 1つで designPreviewMaxBytes を超える写しは置かず（ほかの写しも消さず）errDesignPreviewTooLarge を返す。
 func (st *designPreviewStore) issue(p designPreview, now time.Time) (string, error) {
-	p.article = designPreviewArticle(&p.article)
-	p.size = designPreviewSize(&p)
-	if p.size > designPreviewMaxBytes {
-		return "", errDesignPreviewTooLarge
+	token, _, err := st.issueOrReuse(p, now)
+	return token, err
+}
+
+// issueOrReuse は同じ利用者・テーマの有効なトークンを、期限を延ばさずに返す。第2戻り値は新規発行したかを示す。
+func (st *designPreviewStore) issueOrReuse(p designPreview, now time.Time) (string, bool, error) {
+	if p.themeID == "" {
+		p.article = designPreviewArticle(&p.article)
+		p.size = designPreviewSize(&p)
+		if p.size > designPreviewMaxBytes {
+			return "", false, errDesignPreviewTooLarge
+		}
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.sweepLocked(now)
+	if p.themeID != "" {
+		for token, existing := range st.items {
+			if existing.userID == p.userID && existing.themeID == p.themeID {
+				return token, false, nil
+			}
+		}
 	}
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("server: generate design preview token: %w", err)
+		return "", false, fmt.Errorf("server: generate design preview token: %w", err)
 	}
 	token := hex.EncodeToString(b[:])
 	p.expiresAt = now.Add(designPreviewTTL)
 	if p.oneShot {
 		p.expiresAt = now.Add(designPreviewOneShotTTL)
 	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.sweepLocked(now)
 	if st.items == nil {
 		st.items = make(map[string]*designPreview)
 	}
 	st.seq++
 	p.seq = st.seq
-	// 1人の件数の上限: 自分の写しが上限に達していれば、自分の古いものから消す。
-	for st.countLocked(p.userID) >= designPreviewPerUser {
-		st.deleteLocked(st.oldestLocked(p.userID))
-	}
-	// 全体の容量の上限: 収まるまで全体の古いものから消す。
-	for len(st.items) > 0 && st.total+p.size > designPreviewMaxBytes {
-		st.deleteLocked(st.oldestLocked(""))
+	if p.themeID == "" {
+		// 自分の写しが件数の上限に達していれば、自分の古いものから消す。
+		for st.countLocked(p.userID) >= designPreviewPerUser {
+			st.deleteLocked(st.oldestLocked(p.userID))
+		}
+		// 全体の容量に収まるまで、全体で古い写しから消す。
+		for st.total+p.size > designPreviewMaxBytes {
+			st.deleteLocked(st.oldestLocked(""))
+		}
 	}
 	st.items[token] = &p
 	st.total += p.size
-	return token, nil
+	return token, true, nil
 }
 
 // get は管理画面で開く写し（oneShot でない）を、発行した本人 userID にだけ返す。期限内なら何度でも使える。
@@ -131,10 +152,22 @@ func (st *designPreviewStore) get(token, userID string, now time.Time) (designPr
 	defer st.mu.Unlock()
 	st.sweepLocked(now)
 	p, ok := st.items[token]
-	if !ok || p.oneShot || p.userID != userID {
+	if !ok || p.oneShot || p.themeID != "" || p.userID != userID {
 		return designPreview{}, false
 	}
 	return *p, true
+}
+
+// getTheme は既定のブラウザで開くテーマの ID を返す。期限内なら何度でも使える。
+func (st *designPreviewStore) getTheme(token string, now time.Time) (string, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.sweepLocked(now)
+	p, ok := st.items[token]
+	if !ok || p.themeID == "" {
+		return "", false
+	}
+	return p.themeID, true
 }
 
 // consume は既定のブラウザで開く写し（oneShot）を返して消す。見つかれば期限にかかわらず消すため、2回目からは使えない。
@@ -180,7 +213,7 @@ func (st *designPreviewStore) deleteLocked(token string) {
 func (st *designPreviewStore) countLocked(userID string) int {
 	n := 0
 	for _, p := range st.items {
-		if p.userID == userID {
+		if p.themeID == "" && p.userID == userID {
 			n++
 		}
 	}
@@ -194,7 +227,7 @@ func (st *designPreviewStore) oldestLocked(userID string) string {
 		seq    uint64
 	)
 	for token, p := range st.items {
-		if userID != "" && p.userID != userID {
+		if p.themeID != "" || (userID != "" && p.userID != userID) {
 			continue
 		}
 		if oldest == "" || p.seq < seq {
@@ -316,22 +349,33 @@ func (s *Server) handleDesignPreviewOpen(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	return s.openDesktopPreview(c, origin, token, true)
+}
+
+// openDesktopPreview はトークンを OS の既定のブラウザで開く。新規発行したトークンは起動に失敗したら消す。
+func (s *Server) openDesktopPreview(c echo.Context, origin, token string, issued bool) error {
 	if err := desktopOpenBrowser(origin + PreviewTokenPath + "/" + token); err != nil {
 		// 開けなかったトークンは使わせない（エラーの文に URL が含まれていても、ログからは開けない）。
-		s.designPreviews.revoke(token)
-		c.Logger().Errorf("desktop: open design preview: %v", err)
+		if issued {
+			s.designPreviews.revoke(token)
+		}
+		c.Logger().Errorf("desktop: open preview: %v", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "could not open the browser")
 	}
 	return c.NoContent(http.StatusNoContent)
 }
 
-// handleTokenDesignPreview は既定のブラウザで開く写しを描く（GET PreviewTokenPath/:token。デスクトップモードだけ登録）。
-// トークンは最初の要求で消すため、2回目・期限切れ・知らないトークンは存在しないページと同じ 404。
+// handleTokenDesignPreview は既定のブラウザで開くテーマのプレビューか記事の写しを描く（GET PreviewTokenPath/:token）。
+// 記事のトークンは1回限り、テーマは期限内なら何度でも開ける。期限切れ・知らないトークンは 404。
 func (s *Server) handleTokenDesignPreview(c echo.Context) error {
 	if !s.cfg.Desktop {
 		return echo.ErrNotFound
 	}
-	p, ok := s.designPreviews.consume(c.Param("token"), s.now())
+	token, now := c.Param("token"), s.now()
+	if id, ok := s.designPreviews.getTheme(token, now); ok {
+		return s.renderThemePreview(c, id, c.QueryParam("page"), token)
+	}
+	p, ok := s.designPreviews.consume(token, now)
 	if !ok {
 		return echo.ErrNotFound
 	}

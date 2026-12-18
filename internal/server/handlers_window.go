@@ -183,12 +183,9 @@ func (s *Server) windowScriptFor(c echo.Context) template.HTML {
 // と、MCP 連携の OAuth の同意画面。/setup は今は無いが、はじめにの画面として数える側に入れておく。
 var appWindowPrefixes = []string{"/admin", "/setup", "/oauth"}
 
-// isAppWindowPage は c のページを開いている画面として数えるか（アプリの画面か）を返す。管理画面のテーマのプレビュー
-// （/admin/settings/theme/preview）は、公開ページを内部の要求（/ や記事のパス）で描くため、パスではなく文脈で見る。
+// isAppWindowPage は c のページを開いている画面として数えるか（アプリの画面か）を返す。
+// テーマのプレビューは公開ページを内部の要求（/ や記事のパス）で描くため、数えない。
 func isAppWindowPage(c echo.Context) bool {
-	if isThemePreview(c) {
-		return true
-	}
 	p := c.Request().URL.Path
 	for _, prefix := range appWindowPrefixes {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {

@@ -331,7 +331,7 @@ type Server struct {
 	// 取り消し、ネットワークの応答（最長 10 秒）を待たずに確認を終わらせる。ResumeBackground で作り直す。どちらも bgMu で守る。
 	healthCtx  context.Context
 	stopHealth context.CancelFunc
-	// designPreviews は「公開デザインで確認」の写し（handlers_design_preview.go）。メモリにだけ置く。
+	// designPreviews は記事の写しとテーマのプレビュー（handlers_design_preview.go）。メモリにだけ置く。
 	designPreviews designPreviewStore
 	// accessLogMu はアクセスログ（accessLogMiddleware）の1行ずつの書き込みを、同時に処理している要求のあいだで排他する。
 	accessLogMu sync.Mutex
@@ -859,7 +859,7 @@ func (s *Server) routes() {
 	// 開いている画面の接続（WebSocket）は応答を乗っ取って双方向に送るため、本文を溜める対象から外す。
 	// BaseURL が無いサイトの公開ページは Host ヘッダーから絶対 URL を組み立てるため、Host ごとにキャッシュを分けさせる
 	// （偽の Host で作らせたページを、ほかの訪問者へ返させない）。
-	// 使い捨てのプレビュー（PreviewTokenPath）は1回しか開けず、キャッシュもさせないため対象外にする。
+	// トークンで開くプレビュー（PreviewTokenPath）はキャッシュさせないため対象外にする。
 	e.Use(PublicHTMLCacheMiddlewareWithConfig(PublicHTMLCacheConfig{
 		Excluded: []string{s.cfg.SyncAPIPath, WindowPath, PreviewTokenPath},
 		VaryHost: func() bool { return s.getBaseURL() == "" },
@@ -905,8 +905,7 @@ func (s *Server) routes() {
 	// 開いている画面の接続は、デスクトップモードのときだけ登録する（それ以外は無いページと同じ 404）。
 	if s.cfg.Desktop && !s.cfg.PublicOnly {
 		s.registerWindowRoute()
-		// 「公開デザインで確認」を OS の既定のブラウザで開く使い捨てのプレビュー（handlers_design_preview.go）も、
-		// デスクトップモードのときだけ登録する。
+		// 「公開デザインで確認」とテーマのプレビューを OS の既定のブラウザで開くルートも、デスクトップモードだけに登録する。
 		e.GET(PreviewTokenPath+"/:token", s.handleTokenDesignPreview)
 	}
 	// 多言語対応（例: en）。基本設定で多言語対応を OFF にしたサイト（isMultilingualEnabled）では、英語のページは
@@ -1089,6 +1088,9 @@ func (s *Server) routes() {
 	authed.POST("/settings/theme", s.handleThemeSettingsSave, adminOnly)
 	authed.POST("/settings/theme/card-images", s.handleCardImageSettingsSave, adminOnly)
 	authed.GET("/settings/theme/preview", s.handleThemePreview, adminOnly)
+	if s.cfg.Desktop {
+		authed.POST("/settings/theme/preview/open", s.handleThemePreviewOpen, adminOnly)
+	}
 	authed.POST("/settings/theme/install-url", s.handleThemeInstallURL, adminOnly)
 	authed.POST("/settings/theme/install-zip", s.handleThemeInstallZip, adminOnly)
 	authed.POST("/settings/theme/uninstall", s.handleThemeUninstall, adminOnly)

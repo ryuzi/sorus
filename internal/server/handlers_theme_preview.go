@@ -64,15 +64,24 @@ type themePreview struct {
 	Frame bool
 	// Applied はこのテーマが保存済み（適用中）か。
 	Applied bool
-	// CSRFToken はバーの「このテーマを適用」フォームに載せる管理画面の CSRF トークン。
-	CSRFToken string
+	// Token はデスクトップモードで既定のブラウザから開くときのトークン。
+	Token string
 }
 
 // Label は管理画面の言語でのテーマ名を返す。
 func (p *themePreview) Label() string { return p.Theme.Label(p.Lang) }
 
 // URL は同じテーマで page を表示するプレビューの URL を返す。
-func (p *themePreview) URL(page string) string { return themePreviewURL(p.Theme.ID, page, false) }
+func (p *themePreview) URL(page string) string {
+	if p.Token == "" {
+		return themePreviewURL(p.Theme.ID, page, false)
+	}
+	path := PreviewTokenPath + "/" + p.Token
+	if page == previewPageArticle {
+		path += "?page=article"
+	}
+	return path
+}
 
 // themePreviewURL はテーマ id の page をプレビューする URL を返す。frame なら設定画面のカード用（バーなし）。
 func themePreviewURL(id, page string, frame bool) string {
@@ -87,34 +96,68 @@ func themePreviewURL(id, page string, frame bool) string {
 }
 
 // handleThemePreview は公開ページ（トップ、または最新の公開記事）を、?theme= のテーマで描画して返す（管理者専用）。
+func (s *Server) handleThemePreview(c echo.Context) error {
+	return s.renderThemePreview(c, c.QueryParam("theme"), c.QueryParam("page"), "")
+}
+
+// handleThemePreviewOpen はデスクトップモードで、テーマのプレビューを OS の既定のブラウザに開かせる（管理者専用）。
+func (s *Server) handleThemePreviewOpen(c echo.Context) error {
+	var input struct {
+		Theme string `form:"theme" json:"theme"`
+	}
+	if err := c.Bind(&input); err != nil {
+		return err
+	}
+	t, ok := s.themeCatalog().Get(input.Theme)
+	if !ok {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "invalid theme")
+	}
+	origin, err := desktopPreviewOrigin(c.Scheme(), c.Request().Host)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+	s.designPreviews.themeOpenMu.Lock()
+	defer s.designPreviews.themeOpenMu.Unlock()
+	token, issued, err := s.designPreviews.issueOrReuse(designPreview{userID: currentUser(c).ID, themeID: t.ID}, s.now())
+	if err != nil {
+		return err
+	}
+	return s.openDesktopPreview(c, origin, token, issued)
+}
+
+// renderThemePreview は管理画面のリンク・カードと、既定のブラウザで開くテーマのプレビューを描く。
 // 公開ハンドラーへ内部リクエストを流して本物の HTML を作り、テーマは文脈で上書きする。PV は数えず、
 // 検索エンジンにもキャッシュにも残させない。iframe での表示は同じオリジンに限る。
-func (s *Server) handleThemePreview(c echo.Context) error {
-	t, ok := s.themeCatalog().Get(c.QueryParam("theme"))
+func (s *Server) renderThemePreview(c echo.Context, themeID, page, token string) error {
+	catalog := s.themeCatalog()
+	t, ok := catalog.Get(themeID)
 	if !ok {
+		if token != "" {
+			return echo.ErrNotFound
+		}
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "invalid theme")
 	}
 	slug, err := s.latestPublicSlug(c.Request().Context())
 	if err != nil {
 		return err
 	}
-	applied, ok := s.themeCatalog().Get(s.getSetting("theme", theme.Default))
+	applied, ok := catalog.Get(s.getSetting("theme", theme.Default))
 	pv := &themePreview{
 		Theme:      t,
 		Translator: i18n.Translator{Lang: string(language(c))},
 		Page:       previewPageHome,
 		HasArticle: slug != "",
-		Frame:      c.QueryParam("frame") == "1",
+		Frame:      token == "" && c.QueryParam("frame") == "1",
 		Applied:    ok && applied.ID == t.ID,
-		CSRFToken:  csrfToken(c),
+		Token:      token,
 	}
 	target := "/"
-	if c.QueryParam("page") == previewPageArticle && slug != "" {
+	if page == previewPageArticle && slug != "" {
 		pv.Page, target = previewPageArticle, articlePath(slug)
 	}
 
 	req := httptest.NewRequest(http.MethodGet, target, nil).WithContext(c.Request().Context())
-	// 絶対 URL（canonical など）を、管理者が開いているのと同じホストで組み立てさせる。
+	// 絶対 URL（canonical など）を、ブラウザで開いているのと同じホストで組み立てさせる。
 	req.Host = c.Request().Host
 	rec := s.serveInternal(req, &themeOverride{ID: t.ID, Preview: pv})
 
@@ -125,6 +168,7 @@ func (s *Server) handleThemePreview(c echo.Context) error {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Robots-Tag", "noindex")
 	h.Set(echo.HeaderXFrameOptions, "SAMEORIGIN")
+	h.Set("Referrer-Policy", "same-origin")
 	c.Response().WriteHeader(rec.Code)
 	_, err = c.Response().Write(rec.Body.Bytes())
 	return err

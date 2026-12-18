@@ -766,14 +766,21 @@
   });
 })();
 
-// 「公開デザインで確認」の帯の「閉じる」（templates/public/layout.html の [data-preview-close]）: プレビューのタブを閉じる。
-// プレビューは編集画面から新しいタブ（デスクトップ版は既定のブラウザ）で開いた、履歴が1つだけのタブなので閉じられる。
+// テーマのプレビューと「公開デザインで確認」の帯は、同じボタンでプレビューのタブを閉じる。
 (function () {
   "use strict";
   document.addEventListener("click", function (e) {
-    var btn = e.target.closest && e.target.closest("[data-preview-close]");
-    if (!btn) return;
+    if (e.defaultPrevented || !e.target.closest) return;
+    if (e.target.closest("[data-preview-close]")) {
+      e.preventDefault();
+      window.close();
+      return;
+    }
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    var page = e.target.closest(".theme-preview-pages a");
+    if (!page) return;
+    // OS から開いたタブも閉じられるように、表示を切り替えても履歴を1件に保つ。
     e.preventDefault();
-    window.close();
+    window.location.replace(page.href);
   });
 })();

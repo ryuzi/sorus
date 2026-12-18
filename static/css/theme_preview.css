@@ -1,4 +1,4 @@
-/* 管理画面のテーマのプレビュー（/admin/settings/theme/preview）でだけ読み込む。公開ページの上部に固定するバーと、
+/* テーマのプレビューと「公開デザインで確認」で読み込む。公開ページの上部に固定するバーと、
    設定画面のカードに縮小して出すとき（?frame=1）の調整。どのテーマでも同じに見えるよう、色・書体・大きさはテーマの
    トークンを使わずここで決める。 */
 .theme-preview-bar {
@@ -33,17 +33,16 @@
   font-size: 12px;
 }
 .theme-preview-bar .theme-preview-pages { display: flex; gap: 4px; }
-.theme-preview-bar a { color: #fafafa; text-decoration: underline; text-underline-offset: 3px; }
 .theme-preview-bar .theme-preview-pages a {
   padding: 3px 12px;
   border: 1px solid #52525b;
   border-radius: 4px;
+  color: #fafafa;
   text-decoration: none;
 }
 .theme-preview-bar .theme-preview-pages a:hover { border-color: #a1a1aa; }
 .theme-preview-bar .theme-preview-pages a[aria-current="page"] { background: #fafafa; border-color: #fafafa; color: #18181b; }
-.theme-preview-bar .theme-preview-actions { display: flex; align-items: center; gap: 16px; margin-left: auto; }
-.theme-preview-bar form { margin: 0; }
+.theme-preview-bar .theme-preview-actions { margin-left: auto; }
 .theme-preview-bar button {
   padding: 5px 14px;
   border: 0;

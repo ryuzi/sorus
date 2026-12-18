@@ -67,3 +67,45 @@ func TestDesignPreviewScripts(t *testing.T) {
 		t.Error("public.js should close the preview tab from the band's close button")
 	}
 }
+
+func TestThemePreviewScripts(t *testing.T) {
+	b, err := FS.ReadFile("js/admin.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, handler, found := strings.Cut(string(b), "e.target.closest('[data-theme-preview]')")
+	if !found {
+		t.Fatal("admin.js has no delegated theme preview handler")
+	}
+	handler, _, _ = strings.Cut(handler, "    var link = externalLink(e);")
+	for _, want := range []string{
+		`if (!a || !document.body.dataset.openExternal) return;`,
+		`e.preventDefault();`,
+		`new URLSearchParams({ theme: a.dataset.themePreview })`,
+		`fetch('/admin/settings/theme/preview/open', {`,
+		`method: 'POST', credentials: 'same-origin'`,
+		`'X-CSRF-Token': csrfToken()`,
+		`if (r.status !== 204) throw new Error('theme-preview-open');`,
+		`}).catch(function () {
+      window.open(a.href, '_blank', 'noopener');`,
+	} {
+		if !strings.Contains(handler, want) {
+			t.Errorf("theme preview handler is missing %s", want)
+		}
+	}
+
+	b, err = FS.ReadFile("js/public.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, handler, found = strings.Cut(string(b), `var page = e.target.closest(".theme-preview-pages a");`)
+	if !found {
+		t.Fatal("public.js has no theme preview page switch handler")
+	}
+	handler, _, _ = strings.Cut(handler, "  });")
+	for _, want := range []string{`e.preventDefault();`, `window.location.replace(page.href);`} {
+		if !strings.Contains(handler, want) {
+			t.Errorf("theme preview page switch handler is missing %s", want)
+		}
+	}
+}
