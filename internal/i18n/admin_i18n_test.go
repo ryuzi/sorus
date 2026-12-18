@@ -1,7 +1,9 @@
 package i18n
 
 import (
+	"bytes"
 	"fmt"
+	"html/template"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +12,8 @@ import (
 	"testing"
 	"text/template/parse"
 	"unicode"
+
+	"golang.org/x/net/html"
 )
 
 // 管理画面を英語（EN）で表示したときに、日本語が画面に出ないことを確かめるテスト群。
@@ -491,7 +495,85 @@ var adminScripts = []string{
 	"admin.js", "ai.js", "ai_edit.js", "sorus_common.js", "dashboard.js", "desktop_care.js", "editor.js", "editor_translate.js",
 	"gallery_modal.js", "manuscript.js", "media.js",
 	"media_picker.js", "offline_draft.js", "reflect.js", "remote_invite.js", "remote_maintenance.js", "remote_site_access.js",
-	"remote_sync.js", "social.js",
+	"remote_sync.js", "setup_invite.js", "social.js",
+}
+
+func TestSetupModeRendering(t *testing.T) {
+	page := template.Must(template.New("setup.html").Funcs(template.FuncMap{
+		"asset": func(name string) string { return "/static/" + name },
+	}).ParseFiles(filepath.Join(adminTemplateDir, "setup.html")))
+	type setupData struct {
+		Mode, InviteCode, DisplayName, Username, SiteName, Starter string
+		Errors                                                     []string
+		Done, CanRestore                                           bool
+		MaxRestoreBytes                                            int64
+		MaxRestoreSize                                             string
+	}
+	for _, tc := range []struct {
+		name string
+		lang Lang
+		data setupData
+	}{
+		{name: "first visit", lang: JA, data: setupData{CanRestore: true, MaxRestoreSize: "10 MB"}},
+		{name: "create retry", lang: JA, data: setupData{Mode: "create", Errors: []string{"input error"}}},
+		{name: "invite retry", lang: EN, data: setupData{Mode: "invite", InviteCode: "bad </textarea>", Errors: []string{"invite error"}}},
+		{name: "done", lang: EN, data: setupData{Done: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			if err := page.ExecuteTemplate(&output, "content", struct {
+				Translator
+				Data      setupData
+				CSRFToken string
+			}{Translator{Lang: string(tc.lang)}, tc.data, "setup-csrf"}); err != nil {
+				t.Fatal(err)
+			}
+			doc, err := html.Parse(&output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			byID := map[string]*html.Node{}
+			for node := range doc.Descendants() {
+				for _, attr := range node.Attr {
+					if attr.Key == "id" {
+						if byID[attr.Val] != nil {
+							t.Errorf("duplicate id %q", attr.Val)
+						}
+						byID[attr.Val] = node
+					}
+				}
+			}
+			for _, view := range []struct {
+				id, mode string
+			}{
+				{"setup-mode-picker", ""}, {"setup-form", "create"}, {"setup-invite-form", "invite"},
+			} {
+				node := byID[view.id]
+				if (node == nil) != tc.data.Done {
+					t.Fatalf("unexpected presence of %q for Done=%t", view.id, tc.data.Done)
+				}
+				if node == nil {
+					continue
+				}
+				hidden := false
+				for _, attr := range node.Attr {
+					hidden = hidden || attr.Key == "hidden"
+				}
+				if hidden != (tc.data.Mode != view.mode) {
+					t.Errorf("%q hidden = %t for mode %q", view.id, hidden, tc.data.Mode)
+				}
+			}
+			if (byID["setup-errors"] != nil) != (len(tc.data.Errors) != 0) {
+				t.Error("unexpected setup error block")
+			}
+			if tc.data.InviteCode != "" {
+				code := byID["setup-invite-code"]
+				if code == nil || code.FirstChild == nil || code.FirstChild.Data != tc.data.InviteCode {
+					t.Error("invite code was not preserved as textarea text")
+				}
+			}
+		})
+	}
 }
 
 // adminScriptSources は、管理画面の JavaScript（static/js）のソースを名前ごとに返す。

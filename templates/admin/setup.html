@@ -3,8 +3,6 @@
   <div class="w-full max-w-md">
     <div class="mb-6 text-center">
       <h1 class="text-2xl font-bold">{{$.T "setup_title"}}</h1>
-      {{if not $d.Done}}
-      {{if $d.CanRestore}}<p class="mt-2 text-sm"><a href="#setup-restore" class="text-neutral-600 underline hover:text-neutral-900">{{$.T "setup_if_you_have_a_backup"}}</a></p>{{end}}{{end}}
     </div>
     {{if $d.Done}}
     <div id="setup-done" class="space-y-4 rounded-2xl border border-neutral-200 bg-white p-6 text-center shadow-sm" role="alert">
@@ -12,21 +10,44 @@
       <a href="/admin/login" class="btn btn-primary btn-md">{{$.T "setup_go_to_login"}}</a>
     </div>
     {{else}}
-    <form id="setup-form" method="post" action="/admin/setup" class="space-y-6 rounded-2xl border border-neutral-200 bg-white p-6 shadow-sm"
-          data-submit-lock>
-      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-      {{with $d.Errors}}
-      <div id="setup-errors" class="rounded-lg border border-neutral-300 bg-neutral-50 px-4 py-3 text-sm text-neutral-800" role="alert">
-        <p class="font-medium">{{$.T "setup_please_check_your_input"}}</p>
-        <ul class="mt-1 list-disc space-y-0.5 pl-5">{{range .}}<li>{{.}}</li>{{end}}</ul>
+    {{$create := eq $d.Mode "create"}}{{$invite := eq $d.Mode "invite"}}
+    <noscript>
+      <style>
+        #setup-mode-picker { display: none; }
+        #setup-form[hidden], #setup-invite-form[hidden] { display: block !important; }
+        #setup-form, #setup-invite-form { max-width: 30rem; }
+        #setup-form svg { display: none; }
+        #setup-form label:has([type="radio"]) { display: block; }
+        #setup-invite-form { margin-top: 1rem; }
+      </style>
+    </noscript>
+    {{if not (or $create $invite)}}{{template "setup_errors" .}}{{end}}
+    <section id="setup-mode-picker" aria-labelledby="setup-choice-heading" {{if or $create $invite}}hidden{{end}}>
+      <h2 id="setup-choice-heading" class="mb-4 text-center text-sm font-medium text-neutral-600">{{$.T "setup_choose_heading"}}</h2>
+      <div class="space-y-3">
+        <button type="button" data-setup-choose="create" aria-controls="setup-form"
+                class="block w-full cursor-pointer rounded-xl border border-neutral-300 bg-white px-5 py-4 text-left shadow-sm hover:border-neutral-500 hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-600">
+          <span class="block text-base font-bold text-neutral-900">{{$.T "setup_mode_create_title"}}</span>
+          <span class="mt-1 block text-sm text-neutral-600">{{$.T "setup_mode_create_desc"}}</span>
+        </button>
+        <button type="button" data-setup-choose="invite" aria-controls="setup-invite-form"
+                class="block w-full cursor-pointer rounded-xl border border-neutral-300 bg-white px-5 py-4 text-left shadow-sm hover:border-neutral-500 hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-600">
+          <span class="block text-base font-bold text-neutral-900">{{$.T "setup_mode_invite_title"}}</span>
+          <span class="mt-1 block text-sm text-neutral-600">{{$.T "setup_mode_invite_desc"}}</span>
+        </button>
       </div>
-      {{end}}
+    </section>
+
+    <form id="setup-form" method="post" action="/admin/setup" class="space-y-6 rounded-2xl border border-neutral-200 bg-white p-6 shadow-sm"
+          data-submit-lock aria-labelledby="setup-create-heading" {{if not $create}}hidden{{end}}>
+      <h2 id="setup-create-heading" class="text-lg font-bold">{{$.T "setup_mode_create_title"}}</h2>
+      {{if $create}}{{template "setup_errors" .}}{{end}}
 
       <fieldset class="space-y-4">
         <legend class="text-sm font-bold text-neutral-900">{{$.T "setup_1_your_name_and_password"}}</legend>
         <div>
           <label for="display_name" class="block text-sm font-medium">{{$.T "setup_display_name"}}</label>
-          <input id="display_name" name="display_name" type="text" required maxlength="50" autocomplete="name" autofocus
+          <input id="display_name" name="display_name" type="text" required maxlength="50" autocomplete="name" {{if $create}}autofocus{{end}}
                  value="{{$d.DisplayName}}" placeholder="{{$.T "setup_display_name_example"}}"
                  class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-200">
           <p class="mt-1 text-xs text-neutral-500">{{$.T "setup_your_name_it_is_shown"}}</p>
@@ -84,14 +105,73 @@
         </div>
       </fieldset>
 
-      <button type="submit" class="btn btn-primary btn-md w-full">{{$.T "setup_get_started"}}</button>
+      <div class="flex flex-wrap justify-end gap-2">
+        <button type="button" class="btn btn-secondary btn-md" data-setup-back hidden>{{$.T "setup_back_to_choice"}}</button>
+        <button type="submit" class="btn btn-primary btn-md">{{$.T "setup_get_started"}}</button>
+      </div>
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="mode" value="create">
+    </form>
+
+    <form id="setup-invite-form" method="post" action="/admin/setup" class="space-y-6 rounded-2xl border border-neutral-200 bg-white p-6 shadow-sm"
+          data-submit-lock aria-labelledby="setup-invite-heading" {{if not $invite}}hidden{{end}}>
+      <h2 id="setup-invite-heading" class="text-lg font-bold">{{$.T "setup_mode_invite_title"}}</h2>
+      {{if $invite}}{{template "setup_errors" .}}{{end}}
+
+      <div>
+        <label for="setup-invite-code" class="block text-sm font-medium">{{$.T "settings_remote_invite_code"}}</label>
+        <textarea id="setup-invite-code" name="invite_code" rows="3" required placeholder="sorus-invite:..."
+                  autocomplete="off" autocapitalize="off" spellcheck="false" {{if $invite}}autofocus{{end}}
+                  class="mt-1 w-full break-all rounded-lg border border-neutral-300 px-3 py-2 font-mono text-sm focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-200">{{$d.InviteCode}}</textarea>
+        <div id="setup-invite-preview" role="status" aria-atomic="true"
+             data-invalid="{{$.T "setup_invite_preview_invalid"}}" data-expired="{{$.T "setup_invite_preview_expired"}}"
+             data-writer="{{$.T "remote_role_writer"}}" data-editor="{{$.T "remote_role_editor"}}" data-admin="{{$.T "remote_role_admin"}}">
+          <p class="notice notice-warn mt-2" hidden></p>
+          <div data-preview-details hidden>
+            <dl class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm">
+              <dt class="text-neutral-600">{{$.T "setup_invite_preview_server"}}</dt><dd class="break-all" data-preview-server></dd>
+              <dt class="text-neutral-600">{{$.T "setup_invite_preview_name"}}</dt><dd class="break-words" data-preview-name></dd>
+              <dt class="text-neutral-600">{{$.T "setup_invite_preview_role"}}</dt><dd data-preview-role></dd>
+            </dl>
+          </div>
+        </div>
+      </div>
+
+      <fieldset class="space-y-4">
+        <legend class="text-sm font-bold text-neutral-900">{{$.T "setup_invite_account_heading"}}</legend>
+        <div>
+          <label for="setup-invite-username" class="block text-sm font-medium">{{$.T "setup_username"}}</label>
+          <input id="setup-invite-username" name="username" type="text" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_\-]{3,32}"
+                 autocomplete="username" autocapitalize="off" spellcheck="false" value="{{$d.Username}}" placeholder="{{$.T "setup_username_example"}}"
+                 class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-200">
+          <p class="mt-1 text-xs text-neutral-500">{{$.T "setup_used_to_log_in_3"}}</p>
+        </div>
+        <div>
+          <label for="setup-invite-password" class="block text-sm font-medium">{{$.T "password"}}</label>
+          <input id="setup-invite-password" name="password" type="password" required minlength="8" autocomplete="new-password"
+                 class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-200">
+          <p class="mt-1 text-xs text-neutral-500">{{$.T "setup_8_or_more_characters_keep"}}</p>
+        </div>
+        <div>
+          <label for="setup-invite-password-confirm" class="block text-sm font-medium">{{$.T "setup_password_again_to_confirm"}}</label>
+          <input id="setup-invite-password-confirm" name="password_confirm" type="password" required minlength="8" autocomplete="new-password"
+                 class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-200">
+        </div>
+      </fieldset>
+
+      <div class="flex flex-wrap justify-end gap-2">
+        <button type="button" class="btn btn-secondary btn-md" data-setup-back hidden>{{$.T "setup_back_to_choice"}}</button>
+        <button type="submit" class="btn btn-primary btn-md">{{$.T "setup_invite_join_submit"}}</button>
+      </div>
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="mode" value="invite">
     </form>
 
     {{/* 別の PC からの引っ越し: アカウントを作る前にバックアップを復元する（handlers_setup.go の handleSetupRestore）。
          ユーザーが1人もいないときだけ出す（古い版の取り込みで作られたユーザーと記事を置き換えない）。 */}}
     {{if $d.CanRestore}}
-    <section id="setup-restore" class="mt-6 rounded-2xl border border-neutral-200 bg-white p-6 shadow-sm" aria-labelledby="setup-restore-title">
-      <h2 id="setup-restore-title" class="text-sm font-bold text-neutral-900">{{$.T "setup_start_from_a_backup"}}</h2>
+    <details id="setup-restore" class="mt-6 border-t border-neutral-200 pt-3">
+      <summary class="cursor-pointer text-sm font-medium text-neutral-600 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2">{{$.T "setup_start_from_a_backup"}}</summary>
       <p class="mt-1 text-sm text-neutral-600">{{$.T "setup_restore_desc" "sorus_backup_"}}</p>
       <noscript><p class="notice notice-warn mt-3" role="note">{{$.T "setup_starting_from_a_backup_needs"}}</p></noscript>
       <form id="setup-restore-form" method="post" action="/admin/setup/restore" enctype="multipart/form-data" class="mt-3" data-max-bytes="{{$d.MaxRestoreBytes}}">
@@ -104,11 +184,23 @@
         <p id="setup-restore-status" class="mt-2 text-sm text-neutral-600" aria-live="polite"></p>
         <button type="submit" id="setup-restore-submit" disabled class="btn btn-secondary btn-md mt-3 w-full">{{$.T "setup_start_from_this_backup"}}</button>
       </form>
-    </section>
+    </details>
     {{end}}
     {{end}}
   </div>
 </div>
 {{end}}
 
-{{define "scripts"}}{{if .Data.CanRestore}}<script src="{{asset "js/setup_restore.js"}}"></script>{{end}}{{end}}
+{{define "setup_errors"}}
+  {{with .Data.Errors}}
+  <div id="setup-errors" class="mb-4 rounded-lg border border-neutral-300 bg-neutral-50 px-4 py-3 text-sm text-neutral-800" role="alert">
+    <p class="font-medium">{{$.T "setup_please_check_your_input"}}</p>
+    <ul class="mt-1 list-disc space-y-0.5 pl-5">{{range .}}<li>{{.}}</li>{{end}}</ul>
+  </div>
+  {{end}}
+{{end}}
+
+{{define "scripts"}}
+  {{if not .Data.Done}}<script src="{{asset "js/setup_invite.js"}}"></script>{{end}}
+  {{if .Data.CanRestore}}<script src="{{asset "js/setup_restore.js"}}"></script>{{end}}
+{{end}}
