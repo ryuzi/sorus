@@ -302,18 +302,63 @@ sorus は HTTP ベースの Model Context Protocol (MCP) エンドポイント�
   * `cms_delete_article`: 下書き・校閲待ちの記事をゴミ箱へ移す（ソフトデリート。`article_id`・`note`）。編集者・管理者はどの下書き・校閲待ちも、執筆者は自分が作成した下書きだけ移せる。公開中・予約中は先に `cms_unpublish_article` で下書きに戻す。
   * `cms_approve_and_publish`（校閲待ちの記事を承認して公開・予約。編集者・管理者）、`cms_publish_site`（公開先へ反映。管理者）、`cms_get_publish_status`・`cms_check_publish_health`（編集者・管理者の読み取り）、`cms_diagnose_article`・`cms_optimize_seo`・`cms_suggest_taxonomy`（記事の診断と提案）、`cms_get_translation_status`・`cms_create_translation`・`cms_sync_translation`（翻訳）。`cms_approve_and_publish`・`cms_publish_site` も既定でオフ。
   * テーマのツールの詳細は「8. 公開サイトのテーマと国際化（i18n）」の「独自テーマ（カスタムテーマ）」を参照。
-* **記事を見られる範囲**: 管理画面と同じく、執筆チーム（ライター・編集者・管理者）は他の人の非公開の記事も一覧・取得でき、下書きなら更新・校閲申請できる（`inTeam`・`checkEditable`）。公開中・予約中・校閲待ちの記事は直接は変えず、変更案を預ける（`checkProposable`）。同期 API・原稿の書き出し・画像の使用箇所はそれぞれの権限仕様に従う。
 * **読者に見える状態を変える道具は既定でオフ**（`internal/mcp/reader_actions.go`）:
-  * 対象は `readerActions` の7つ（`cms_approve_and_publish`・`cms_unpublish_article`・`cms_publish_site`・`cms_update_site_structure`・`cms_install_theme`・`cms_activate_theme`・`cms_uninstall_theme`）。管理者が管理画面の「設定」→「AI」→「外部の AI アプリとつなぐ」の「AI アプリに任せる操作」（`templates/admin/partials/mcp_actions.html`、`POST /admin/settings/mcp/actions`）で、道具ごとにオンにする。
+  * `readerActions` の8ツールは、記事の承認・公開／予約、変更案の反映、下書きへの差し戻し、静的サイトへの反映、サイト構成の更新、テーマの取り込み・適用・削除。管理者が管理画面の「設定」→「AI」→「外部の AI アプリとつなぐ」の「AI アプリに任せる操作」（`templates/admin/partials/mcp_actions.html`、`POST /admin/settings/mcp/actions`）で個別にオンにする。
   * オンの一覧は settings の `mcp_reader_actions`（道具名の JSON 配列。`mcp.ReaderActionsKey`）に保存する。呼び出しのたびに読むため、再起動は要らない。読めないときはすべてオフとして扱う（安全側）。
   * オフの道具は `tools/list` に出さず、呼ばれても `errReaderActionOff` で断る。公開サーバー（`--public-only`）には管理画面が無く、設定は同期もされないため、オンにできない（常にオフ。断る文は PC の管理画面へ案内する）。
-  * オンにしても、道具ごとの役割の検査（編集者・管理者、`cms_update_site_structure` と `cms_publish_site` とテーマは管理者）は道具の側で今までどおり行う。
+  * オンにした操作にも、下表のロールと記事状態の条件が適用される。
   * 新しい道具を同じ扱いにするには、`readerActions` に名前を足し、`internal/i18n` に `mcp_action_<道具名>` と `mcp_action_<道具名>_risk` を日本語・英語で足す。
   * `instructions`（`server.go`）と道具の説明（`readerActionNote`）は、この既定を前提にそろえてある。
-* **下書きはそのまま保存、既存の公開物は変更案にする**（`internal/mcp/proposal.go`、`internal/server/handlers_proposal.go`）:
-  * `cms_save_draft` は、下書きならタイトル・本文・抜粋も含めてそのまま保存する（`guardWrite` と同じ順の検査・編集ロック・PC のチェックアウトの確認は行う）。公開中・予約中・校閲待ちの記事は `proposeEdit` で変更案にする。案にできるのはタイトル・本文・抜粋・アイキャッチ画像（`featured_image_url`）だけで、スラッグ・カテゴリ・親・種類・並び順・言語の変更は `fixedFields` で断る。既存の翻訳がある `cms_create_translation` と `cms_sync_translation` も変更案にする。
+
+#### MCP の操作可否
+
+1. **下書き（`draft`）** は、執筆チームが直接編集し、添付資料を追加・削除して、校閲を申請できる。他の執筆者の下書きも対象になる（`checkEditable`）。
+2. **公開中・予約中・校閲待ち（`published` / `scheduled` / `review`）** の内容編集は変更案として預かる。通常モードと `PublicOnly` のどちらでも、タイトル・本文・抜粋・アイキャッチ画像（`featured_image_url`）と翻訳の案を作成できる。URL や配置に関わる `slug`・`category`・`kind`・`parent_id`・`sort_order`・`lang` と、翻訳の関連付け（`translation_group_id`・`source_article_id`）の変更は `fixedFields` で拒否する。
+3. **読者に見える状態を変える8ツール（`readerActions`）** は、通常モードでは既定でオフ。管理者が有効にしたツールだけ呼び出せる。公開専用モード（`PublicOnly`）では常にオフ。
+
+状態欄は対象の記事・固定ページ（翻訳の変更案では翻訳先）を示す。○はロール・モード欄の条件で利用可、×は不可、—は記事状態による制限なし。「案」は変更案の作成を示す。`writer` 以上は `writer` / `editor` / `admin`、`editor` 以上は `editor` / `admin` を指す。MCP の接続には `writer` 以上の認証が必要で、記事の読み取りは他の人の記事も対象になる。
+
+| ツールと操作 | `draft` | `review` | `scheduled` | `published` | `deleted` | 必要なロール・条件 | 通常 | `PublicOnly` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 記事の閲覧 `cms_list_articles`・`cms_get_article` | ○ | ○ | ○ | ○ | ○ | `writer` 以上。ゴミ箱の一覧は `status: deleted` を指定 | 可 | 可 |
+| 公開記事の検索 `cms_search` | × | × | × | ○ | × | `writer` 以上 | 可 | 可 |
+| サイト情報 `cms_get_site_context` | — | — | — | — | — | `writer` 以上 | 可 | 可 |
+| 推敲・診断 `cms_proofread`・`cms_diagnose_article`・`cms_optimize_seo`・`cms_suggest_taxonomy` | ○ | ○ | ○ | ○ | ○ | `writer` 以上。未保存の原稿も入力可。推敲には AI の設定が必要 | 可 | 可 |
+| 版の閲覧 `cms_list_revisions`・`cms_get_revision` | ○ | ○ | ○ | ○ | ○ | `writer` 以上 | 可 | 可 |
+| 新規下書き `cms_save_draft`（`article_id` 省略） | — | — | — | — | — | `writer` 以上 | 可 | 可 |
+| 記事の更新 `cms_save_draft`（`article_id` 指定） | 直接保存 | 案 | 案 | 案 | × | `writer` 以上 | 可 | 可 |
+| 添付資料の閲覧 `cms_list_attachments` | ○ | ○ | ○ | ○ | ○ | `writer` 以上 | 可 | 可 |
+| 添付資料の変更 `cms_add_attachment`・`cms_remove_attachment` | ○ | × | × | × | × | `writer` 以上 | 可 | 可 |
+| 校閲申請 `cms_submit_for_review` | ○ | × | × | × | × | `writer` 以上 | 可 | 可 |
+| 承認・公開／予約 `cms_approve_and_publish` | × | ○ | × | × | × | `editor` 以上 | オンのとき | 不可 |
+| 下書きに戻す `cms_unpublish_article` | × | ○ | ○ | ○ | × | `editor` 以上。校閲待ちは記事を作成した `writer` も可 | オンのとき | 不可 |
+| ゴミ箱へ移動 `cms_delete_article` | ○ | ○ | × | × | × | `editor` 以上。下書きは記事を作成した `writer` も可 | 可 | 可 |
+| 要対応件数 `cms_get_action_items` | — | — | — | — | — | `writer` 以上。サイト反映待ちの判定は通常モードの `admin` のみ | 可 | 可 |
+| 変更案の閲覧 `cms_list_proposals`・`cms_get_proposal` | ○ | ○ | ○ | ○ | × | `writer` 以上 | 可 | 可 |
+| 変更案の破棄 `cms_discard_proposal` | ○ | ○ | ○ | ○ | × | `editor` 以上。`writer` は自分が出した案、または自分が作成した下書き・校閲待ちの記事の案のみ | 可 | 可 |
+| 変更案の反映 `cms_apply_proposal` | ○ | ○ | ○ | ○ | × | `editor` 以上。確認した案の ID を指定。反映対象はタイトル・本文・抜粋・アイキャッチ画像 | オンのとき | 不可 |
+| 翻訳状態の一覧 `cms_get_translation_status` | ○ | ○ | ○ | ○ | × | `writer` 以上 | 可 | 可 |
+| 翻訳の新規作成 `cms_create_translation`（既存翻訳なし） | — | — | — | — | — | `writer` 以上。原文を指定し、翻訳先を下書きとして作成 | 可 | 可 |
+| 既存翻訳の更新 `cms_create_translation`・`cms_sync_translation` | 案 | 案 | 案 | 案 | × | `writer` 以上。ここでの状態は既存の翻訳先。ゴミ箱の翻訳は新規作成時の既存翻訳に数えない | 可 | 可 |
+| メディアの閲覧 `cms_list_media` | — | — | — | — | — | `writer` 以上 | 可 | 可 |
+| 画像の登録・説明の編集 `cms_upload_media`・`cms_update_media` | — | — | — | — | — | `writer` 以上。タグ付き、または公開中・予約中の記事で使用中の画像は編集不可 | 可 | 可 |
+| カテゴリ作成 `cms_create_category` | — | — | — | — | — | `editor` 以上 | 可 | 実行不可（一覧には表示） |
+| 公開状況・公開サイトの診断 `cms_get_publish_status`・`cms_check_publish_health` | — | — | — | — | — | `editor` 以上 | 可 | 可 |
+| 静的サイトへの反映 `cms_publish_site` | — | — | — | — | — | `admin` | オンのとき | 不可 |
+| サイト構成の更新 `cms_update_site_structure` | — | — | — | — | — | `admin` | オンのとき | 不可 |
+| テーマの一覧 `cms_list_themes` | — | — | — | — | — | `writer` 以上 | 可 | 可 |
+| テーマの管理 `cms_install_theme`・`cms_activate_theme`・`cms_uninstall_theme` | — | — | — | — | — | `admin` | オンのとき | 不可 |
+
+記事への書き込みや変更案の操作には、操作ごとに編集ロック・PC のチェックアウト・記事の版・案の ID の検査も適用される。公開サーバーの案を PC の「届いた原稿」で反映・破棄するには、PC の利用者と同期 API の招待の両方に `editor` 以上の権限が必要。
+
+#### 変更案と同期 API
+
+* **下書きの直接保存と変更案の作成**（`internal/mcp/proposal.go`、`internal/server/handlers_proposal.go`）:
+  * `cms_save_draft` は下書きなら直接保存し、公開中・予約中・校閲待ちなら `proposeEdit` で変更案を預ける。アイキャッチ画像にはメディアライブラリの画像 URL を指定し、空文字で取り外す。同じ配信画像を指す相対 URL とサイト内の絶対 URL は同じ画像として扱う。
+  * 既存翻訳がある `cms_create_translation` と `cms_sync_translation` は、どちらも `checkProposable` で翻訳先を検査する。執筆チームは `draft`・`review`・`scheduled`・`published` の全4状態で翻訳の変更案を作成できる。`cms_sync_translation` の `force` は旧クライアントとの互換用で、案の受付条件には使わない。
   * 案は記事を変えず、settings の `article_proposal:<記事ID>` に（変える項目だけ）預け、`needs_confirmation` と確認用の `confirm_url`（編集画面の `#article-proposal`）を返す。公開サーバーでは `confirm_url` を返さず、PC の「届いた原稿」へ案内する。
-  * 新しい案は、案が無ければ置き、前の案があれば出した人（`ProposedBy`）と経路（`Channel`: `mcp`・`sync`）がどちらも同じときだけ置き換える。ほかのユーザー・別の経路・経路の記録が無い旧版の案は置き換えず、`ErrProposalPending` で断る（SaveProposalIn）。他の人が編集ロックを持っている間・PC でチェックアウト中は案を預からない（AI を呼ぶ前に断る）。MCP には案を反映する手段を置かない。AI エージェントの承認は人の確認の代わりにならないため。
+  * 新しい案は、案が無ければ置き、前の案があれば出した人（`ProposedBy`）と経路（`Channel`: `mcp`・`sync`）がどちらも同じときだけ置き換える。ほかのユーザー・別の経路・経路の記録が無い旧版の案は置き換えず、`ErrProposalPending` で断る（`SaveProposalIn`）。他の人が編集ロックを持っている間・PC でチェックアウト中は案を預からない（翻訳では AI を呼ぶ前に検査する）。
+  * 通常モードで管理者が `cms_apply_proposal` をオンにすると、利用者が差分を確認して反映を依頼した案を、編集者・管理者の MCP 接続から反映できる。対象はタイトル・本文・抜粋・アイキャッチ画像だけの案で、他の変更項目を含む案は編集画面で確認する。
   * 案には `Connection`（API トークンの名前か OAuth で許可したアプリの名前）を残す。
   * 編集画面は案の作成者・今の内容を保存した人（最新の版が今の内容と一致するときだけ。分からなければ「不明」）・差分（アイキャッチ画像は今の画像と案の画像を並べる）を出す。「編集欄に反映」は編集欄を埋めるだけで、反映は通常の保存（ロック・公開の権限・`base_updated_at`）で行う。保存時は `proposal_id`（案の ID）と `proposal_base`（差分を出したときの記事の SHA-256 の印）を照らし、案が置き換わった・破棄された・記事が変わった（同じ秒の変更も）ときは 409 で保存せず、もう一度確かめてもらう。反映した保存の後に案を消す（ID が一致するときだけ）。
   * 翻訳の案は、訳した原文の記事 ID・言語・印（`mcp.SourceFingerprint`: 記事 ID・言語・タイトル・本文の SHA-256）を `source_article_id`・`source_lang`・`source_base` に残す（`source_lang` の無い古い案は確かめられない＝unknown）。編集画面では今の原文と比べ、案を作った後に原文が変わった・別の原文から作られた（changed）、記録が無い・原文が見つからない・読めない（unknown）ときは反映する前に警告し、反映するかは利用者に任せる。changed・unknown の案を反映して保存（校閲申請も）すると要更新（`is_outdated`）の印を外さずに立て、今の原文から作られた案（current）なら外す。差分を出したときの原文の印を `proposal_source` で送り、保存までに原文が変わったら 409 で保存しない。
@@ -323,7 +368,8 @@ sorus は HTTP ベースの Model Context Protocol (MCP) エンドポイント�
   * 記事一覧: 案のある記事に「変更案あり」の印（`proposal_marker`）。`?proposals=1` で案のある記事だけに絞る（「変更案あり」のボタン。件数付き）。
   * 届いた原稿（`handlers_manuscript.go`）: 公開サーバーに届いた公開中・予約中の記事への案を「公開中・予約中の記事への変更案」に、校閲待ち・下書きへの案はその記事の行に、概要だけで並べる。
 * **公開サーバーの変更案**（`internal/server/remote_proposals.go`・`handlers_sync_proposal.go`）: 公開サーバーの MCP が預けた案は、PC の「届いた原稿」で公開サーバーの記事に直接反映・破棄する（PC に案を写さない）。
-  * `fetch_pending` はどの一覧でも案の概要だけを返し（案の中身と `proposals` の記事の本文は空）、`fetch_proposal` が記事1件・案の中身・記事の版（`version`。更新日時（秒未満を含む）・タイトル・抜粋・本文の SHA-256 の先頭16バイト。保存のたびに変わる）を返す。どちらも読むだけ。
+  * `fetch_pending` はどの一覧でも案の概要だけを返す（案の中身と `proposals` の記事の本文は空）。`fetch_proposal` は記事1件・案の中身・記事の版（`version`）を返す。`syncArticleVersion` は、更新日時（秒未満を含む）・タイトル・抜粋・本文・現在のアイキャッチ画像（`featured_image_url`）と、翻訳案では現在の原文の指紋を使い、SHA-256 の先頭16バイトを16進数で返す。差分を表示した後に画像が変わった場合も、この版で競合を検知する。
+  * `SyncProposalSummary` の `has_featured_image` はアイキャッチ画像を変更する案かを示し、`featured_image` は変更後の URL を持つ。フラグが true で URL が空（JSON では省略）なら画像の取り外しを表す。`handlers_manuscript.go` は現在の画像と提案された画像を差分画面に並べ、公開サーバーの同期対象画像は PC の `/admin/remote/uploads/...` プロキシ経由で表示する。
   * 差分の画面（`/admin/manuscripts/proposals/:id`）は CSRF トークン付きのフォームで、`proposal_id` と `base_version` を `/admin/remote/pending/:id/proposal` に送る（JavaScript 不要）。
   * `resolve_proposal` は `proposal_id` が必須、accept は `base_version` も必須（無ければ 400 で PC の更新を案内）。accept は `article.SaveTransfer` の1つの書き込みトランザクションで、記事が読んだ版のままか・案がその ID のままかを確かめ（`mcp.DeleteProposal`）、案で変える項目だけを書き換え、反映する前と後の版（後の版のメモに AI 接続の名前、記録者は反映した人）を残す。違えば何も変えずに 409（記事が変わった: `code: conflict`、案が置き換わった）か 404（案がもう無い）を返す。PC は案を残し、最新の差分を見せる。予約中の記事は公開日時を変えない。
   * accept の検査（記事の版・編集中の印・案の ID・翻訳の案の原文）はすべて書き込みのトランザクションの中で、保存済みの行から行う。ゴミ箱の記事の案は反映も破棄もしない（404）。案の削除が0件なら、置き換わった（409）かもう無い（404）かを確かめて返す。応答の記事は、そのトランザクションで書いた記事。日本語の原文が変わったら、同じトランザクションで翻訳に要更新の印を付ける（MCP の直接保存も同じ）。
@@ -676,7 +722,7 @@ AI アプリが画像・添付資料・カテゴリ・アイキャッチ画像�
 | --- | --- | --- | --- |
 | `cms_upload_media` | 執筆チーム | `filename`＋`data_base64`、または `url`（https。どちらか一方）、`alt`・`caption` | 管理画面のアップロードと同じ検査・変換（EXIF の除去・WebP 化）で登録し、`id`・`url`・大きさ・Markdown を返す。タグは付けられない（`tags` は受け付けない）。登録した画像は管理画面でアップロードした画像と同じく `/uploads/` で配信される（記事に使うまで一覧・フォトギャラリーには出ないが、URL を知っていれば誰でも開ける）。`url` はインターネットに公開されたアドレスだけ（名前解決後の接続先も確かめる。リダイレクトの転送先も https・ユーザー情報なし・公開されたアドレスだけ） |
 | `cms_update_media` | 執筆チーム | `id`、`alt`・`caption`（指定した項目だけ） | 説明だけを変える。タグは変えられず、変えられるのはタグが無く公開中・予約中の記事に使われていない画像だけ（それ以外は管理画面の「メディア」で人が変える）。削除はできない |
-| `cms_save_draft` の `featured_image_url` | 記事の保存と同じ | メディアライブラリの画像の URL（空で外す） | 下書きはそのまま保存。公開中・予約中・校閲待ちは変更案になり、編集画面の差分に今の画像と案の画像が並ぶ。公開サーバーの公開中・予約中・校閲待ちの記事では変えられない |
+| `cms_save_draft` の `featured_image_url` | 記事の保存と同じ | メディアライブラリの画像の URL（空で外す） | 下書きは直接保存。公開中・予約中・校閲待ちでは変更案として預かる。通常モードでは編集画面、公開サーバーの案は PC の「届いた原稿」の差分画面に現在の画像と案の画像が並ぶ |
 | `cms_add_attachment`・`cms_remove_attachment` | 執筆チーム | `article_id`、ファイル（`cms_upload_media` と同じ）／`attachment_id` | 下書きだけ。ファイルを受け取るツールは同時に2件まで（超えると「いま別の画像・資料を受け取っています」と返す）。公開中・予約中・校閲待ちは読者がダウンロードできるため断り、編集画面の添付資料へ案内する。編集ロックを尊重する |
 | `cms_list_attachments` | 執筆チーム | `article_id` | 添付資料の一覧（読み取り専用） |
 | `cms_create_category` | 編集者・管理者 | `name`・`slug`・`description` | 管理画面と同じ検査で作り、`id` を返す。編集・削除はできない。公開サーバーでは使えない |
