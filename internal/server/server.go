@@ -856,6 +856,8 @@ func (s *Server) routes() {
 	// CDN を前段に置けるよう、静的アセットには不変キャッシュ、公開ページには CDN 向けの Cache-Control と ETag を付ける。
 	// 公開ページの ETag は圧縮前の本文から作るため Gzip の内側に置く。
 	e.Use(StaticCacheMiddleware())
+	// Headless 向けの公開データ（/api-data/*）は、ほかのサイトのブラウザから読め、検索結果には出ないようにする。
+	e.Use(HeadlessDataHeadersMiddleware())
 	// 開いている画面の接続（WebSocket）は応答を乗っ取って双方向に送るため、本文を溜める対象から外す。
 	// BaseURL が無いサイトの公開ページは Host ヘッダーから絶対 URL を組み立てるため、Host ごとにキャッシュを分けさせる
 	// （偽の Host で作らせたページを、ほかの訪問者へ返させない）。
@@ -902,6 +904,14 @@ func (s *Server) routes() {
 	e.Match(getHead, "/manifest.json", s.handleManifest)
 	e.Match(getHead, "/sw.js", s.handleServiceWorker)
 	e.Match(getHead, OGImageURLPrefix+":file", s.handleOGImage)
+	// Headless 向けの公開データ（headless_api.go）。ほかのサイトのブラウザからも読めるよう、CORS の事前確認（OPTIONS）にも
+	// 応じる（CORS・検索除外のヘッダーは HeadlessDataHeadersMiddleware）。公開専用モード・デスクトップモードでも同じ URL。
+	headlessMethods := []string{http.MethodGet, http.MethodHead, http.MethodOptions}
+	e.Match(headlessMethods, headlessDataPrefix+"/site.json", headlessRoute(s.handleHeadlessSite))
+	e.Match(headlessMethods, headlessDataPrefix+"/articles.json", headlessRoute(s.handleHeadlessArticles))
+	e.Match(headlessMethods, headlessDataPrefix+"/articles/:file", headlessRoute(s.handleHeadlessArticle))
+	e.Match(headlessMethods, headlessDataPrefix+"/pages.json", headlessRoute(s.handleHeadlessPages))
+	e.Match(headlessMethods, headlessDataPrefix+"/pages/:file", headlessRoute(s.handleHeadlessPage))
 	// 開いている画面の接続は、デスクトップモードのときだけ登録する（それ以外は無いページと同じ 404）。
 	if s.cfg.Desktop && !s.cfg.PublicOnly {
 		s.registerWindowRoute()
@@ -1364,6 +1374,7 @@ func (s *Server) adminError(he *echo.HTTPError, c echo.Context) {
 }
 
 // isPublicPath は読者向けの HTML ページへの GET/HEAD か（管理画面・静的アセット・画像・API 以外か）を返す。
+// Headless 向けの公開データ（/api-data/*）は JSON の API のため、無いファイルも HTML の 404 ページにしない。
 func (s *Server) isPublicPath(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
@@ -1371,6 +1382,7 @@ func (s *Server) isPublicPath(r *http.Request) bool {
 	p := r.URL.Path
 	return !(p == "/admin" || strings.HasPrefix(p, "/admin/") || strings.HasPrefix(p, "/static/") ||
 		strings.HasPrefix(p, UploadURLPrefix) || strings.HasPrefix(p, OGImageURLPrefix) || s.isMCPPath(p) ||
+		isHeadlessDataPath(p) ||
 		strings.HasPrefix(p, CustomThemeURLPrefix) ||
 		p == "/healthz" || p == "/manifest.json" || p == "/sw.js")
 }
