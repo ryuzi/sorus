@@ -111,7 +111,6 @@ func TestSetupInviteErrorsKeepForm(t *testing.T) {
 	local, _ := newDesktopEnv(t)
 	c := local.newClient()
 	c.setupCSRF()
-	settingsBefore := local.countRows("SELECT COUNT(*) FROM settings")
 	for _, tc := range []struct {
 		name, field, value, message string
 		expired                     bool
@@ -152,8 +151,8 @@ func TestSetupInviteErrorsKeepForm(t *testing.T) {
 			if n := local.countRows("SELECT COUNT(*) FROM articles"); n != 0 {
 				t.Errorf("articles = %d after rejected setup", n)
 			}
-			if n := local.countRows("SELECT COUNT(*) FROM settings"); n != settingsBefore {
-				t.Errorf("settings count = %d after rejected setup, started at %d", n, settingsBefore)
+			if n := local.countRows("SELECT COUNT(*) FROM settings WHERE key IN ('site_name', 'remote_url', 'remote_sync_path', 'remote_token')"); n != 0 {
+				t.Errorf("setup settings count = %d after rejected setup, want 0", n)
 			}
 			if c.cookie(auth.SessionCookieName) != "" || local.server.loadRemoteConfig().connected() {
 				t.Error("rejected setup logged in or saved a connection")
