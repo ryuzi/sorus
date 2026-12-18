@@ -288,11 +288,11 @@ func TestEveryMutatingToolRejectsCheckedOutArticle(t *testing.T) {
 			id := env.seed(article.Article{Title: "校閲待ち", ContentMarkdown: "本文", AuthorID: writerA.ID, Status: article.StatusReview})
 			return id, map[string]any{"article_id": id}
 		}},
-		{"sync_translation published with force", editor.ID, "cms_sync_translation", func(env *testEnv) (string, map[string]any) {
+		{"sync_translation published", writerA.ID, "cms_sync_translation", func(env *testEnv) (string, map[string]any) {
 			_, enID := seedTranslationPair(env)
 			mustExec(t, env.db, `UPDATE articles SET status = ?, published_at = ?, is_outdated = 1 WHERE id = ?`,
 				article.StatusPublished, time.Now().Add(-time.Hour).UTC(), enID)
-			return enID, map[string]any{"article_id": enID, "force": true}
+			return enID, map[string]any{"article_id": enID}
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
