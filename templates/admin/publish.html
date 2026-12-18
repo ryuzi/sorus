@@ -329,6 +329,8 @@
     </details>{{end}}
   </form>
 
+  {{template "headless_settings" $}}
+
   {{if $d.Configured}}
   <details id="publish-manage" class="publish-manage">
     <summary>{{$.T "publish_manage_title"}}</summary>

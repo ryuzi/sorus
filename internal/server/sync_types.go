@@ -549,6 +549,13 @@ type SyncSettings struct {
 	// （同じ ID のテーマは置き換える）、設定とともに適用する。ID は Theme と同じでなければならない。
 	// 公開サーバーは受け取ったテーマを応答の ThemePackage で返し、PC はそれで受け取られたことを確かめる。
 	ThemePackage *SyncThemePackage `json:"theme_package,omitempty"`
+	// DeployHookURL は「公開したら知らせる URL」（https の URL。handlers_publish_hooks.go）。空文字は消す。公開サーバーは、
+	// 読者に見える内容が変わるたびにこの URL へ知らせる。秘密の値のため、fetch_settings では設定を反映できる立場（管理者）の
+	// トークンにだけ返し、sync_settings の応答には URL を返さない（SyncSettingsValues.DeployHookSet）。
+	DeployHookURL *string `json:"deploy_hook_url,omitempty"`
+	// ExternalSiteURL は「読者が見るサイト」の URL。空文字は消す。入っていれば、公開サーバーは HTML のページ・フィードなどを
+	// 出さず、記事データ（/api-data/*）とファイルだけを出す（外部表示モード。server.go の readerSite）。
+	ExternalSiteURL *string `json:"external_site_url,omitempty"`
 }
 
 // SyncSiteOGImage は sync_settings で送る SNS 共有用サムネイル。
@@ -850,6 +857,10 @@ type SyncSettingsValues struct {
 	// 環境変数 SORUS_AI=off で OFF に固定されているか（PC で ON にしても公開サーバーでは OFF のまま）。
 	AIEnabled   *bool `json:"ai_enabled,omitempty"`
 	AIForcedOff bool  `json:"ai_forced_off,omitempty"`
+	// ExternalSiteURL は反映後の「読者が見るサイト」（未設定なら空文字）。DeployHookSet は反映後に「公開したら知らせる URL」が
+	// 保存されているか（URL そのものは返さない）。PC はどちらも送った値と同じかを確かめる。
+	ExternalSiteURL *string `json:"external_site_url,omitempty"`
+	DeployHookSet   *bool   `json:"deploy_hook_set,omitempty"`
 }
 
 // SyncSettingsResponse は sync_settings の応答。

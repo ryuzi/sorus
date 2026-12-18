@@ -514,29 +514,36 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 	if err != nil {
 		return fmt.Errorf("export: plan attachments: %w", err)
 	}
+	// readerPages は読者向けのページ（HTML のページ・フィード・サイトマップ・llms.txt・検索用インデックス・PWA のファイルと、
+	// それらが使う静的アセット・カスタムテーマ）を書き出すか。外部表示モード（「読者が見るサイト」を設定している。
+	// externalSite）では書き出さず、記事データ（/api-data/*）・OGP 画像・添付資料・アップロード画像だけを書き出す（ライブの
+	// 配信の readerSite と同じ）。スラッグの検査と OGP 画像を書き出す記事の収集は、どちらでも行う（exportLangPages）。
+	readerPages := !s.externalSite()
 	// 1. 静的アセット（埋め込み static/）の書き出し
-	if err := fs.WalkDir(static.FS, ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
+	if readerPages {
+		if err := fs.WalkDir(static.FS, ".", func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			dest := filepath.Join(outDir, "static", p)
+			if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+				return err
+			}
+			data, err := static.FS.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(dest, data, 0644); err != nil {
+				return err
+			}
+			rep.FilesCount++
 			return nil
+		}); err != nil {
+			return fmt.Errorf("export: copy static assets: %w", err)
 		}
-		dest := filepath.Join(outDir, "static", p)
-		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
-			return err
-		}
-		data, err := static.FS.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(dest, data, 0644); err != nil {
-			return err
-		}
-		rep.FilesCount++
-		return nil
-	}); err != nil {
-		return fmt.Errorf("export: copy static assets: %w", err)
 	}
 
 	// 2. アップロード画像（uploads/）は、書き出すページが使うものだけを、ページを書き出したあとでコピーする（9.）。
@@ -544,8 +551,10 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 	uploads := newUploadRefs(effectiveBaseURL)
 
 	// 3.5 使うテーマがカスタムテーマなら、そのファイルを公開サーバーと同じ URL（/custom-themes/<id>/）に書き出す。
-	if err := s.exportCustomTheme(outDir, s.exportTheme(override), &rep.FilesCount); err != nil {
-		return fmt.Errorf("export: copy custom theme: %w", err)
+	if readerPages {
+		if err := s.exportCustomTheme(outDir, s.exportTheme(override), &rep.FilesCount); err != nil {
+			return fmt.Errorf("export: copy custom theme: %w", err)
+		}
 	}
 
 	// 4. URL を GET してファイルに書き出すヘルパー。静的エクスポートの内部要求として送る。
@@ -569,15 +578,17 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 	}
 
 	// 5. フィード・サイトマップなど、サイトに1つずつのファイルの書き出し
-	for _, f := range []string{"/feed.xml", "/sitemap.xml", "/llms.txt", "/llms-full.txt", "/robots.txt", "/manifest.json", "/sw.js"} {
-		if err := saveURL(f, filepath.Join(outDir, strings.TrimPrefix(f, "/"))); err != nil {
-			return fmt.Errorf("export: %s: %w", strings.TrimPrefix(f, "/"), err)
+	if readerPages {
+		for _, f := range []string{"/feed.xml", "/sitemap.xml", "/llms.txt", "/llms-full.txt", "/robots.txt", "/manifest.json", "/sw.js"} {
+			if err := saveURL(f, filepath.Join(outDir, strings.TrimPrefix(f, "/"))); err != nil {
+				return fmt.Errorf("export: %s: %w", strings.TrimPrefix(f, "/"), err)
+			}
 		}
+		if err := s.writeSearchIndex(ctx, filepath.Join(outDir, filepath.FromSlash(strings.TrimPrefix(searchIndexPath, "/")))); err != nil {
+			return fmt.Errorf("export: search index: %w", err)
+		}
+		rep.FilesCount++
 	}
-	if err := s.writeSearchIndex(ctx, filepath.Join(outDir, filepath.FromSlash(strings.TrimPrefix(searchIndexPath, "/")))); err != nil {
-		return fmt.Errorf("export: search index: %w", err)
-	}
-	rep.FilesCount++
 
 	// 5.8 静的ホスティング（Cloudflare Pages / Netlify 等）向けの _headers ファイル出力。カスタムテーマのファイルと
 	// アップロードした画像（SVG を含む）には、公開サーバー（handleCustomThemeAsset・uploadCSPMiddleware）と同じ sandbox の
@@ -608,7 +619,7 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 	// OGP 画像（siteOGImageURL。カスタム画像を設定していれば /uploads/ の画像として 9. でコピーする）は常に書き出す。
 	ogSlugs := []string{siteOGImageSlug}
 	for _, lang := range langs {
-		slugs, err := s.exportLangPages(ctx, outDir, lang, fronts.forLang(lang), frontCategory, effectiveBaseURL, saveURL, rep)
+		slugs, err := s.exportLangPages(ctx, outDir, lang, fronts.forLang(lang), frontCategory, effectiveBaseURL, readerPages, saveURL, rep)
 		if err != nil {
 			return err
 		}
@@ -642,9 +653,13 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 // トップは frontCategory の新着記事の一覧）。一覧のページ数とカテゴリページを書き出す条件は、公開サーバーの一覧と同じ
 // publicListCondition で決める（publishedPostCountByLang・publicCategoriesByLang）。saveURL は内部要求の応答を書き出す。
 // ogSlugs は書き出したページのうち、アイキャッチが無く og:image に動的 OGP 画像（/og-image/<slug>.png。loadArticleBody）を
-// 使う記事・固定ページのスラッグ。トップに出しているページ（転送用の HTML を置く）は含めない。
+// 使う記事・固定ページのスラッグ。トップに出しているページ（転送用の HTML を置く）は含めない。writeHTML が false（外部表示
+// モード）なら HTML を1つも書き出さず、スラッグの検査（予約語・使えない文字）と ogSlugs の収集だけを行う。
 func (s *Server) exportLangPages(ctx context.Context, outDir, lang, front string, frontCategory int64, baseURL string,
-	saveURL func(urlPath, targetFile string) error, rep *ExportReport) (ogSlugs []string, err error) {
+	writeHTML bool, saveURL func(urlPath, targetFile string) error, rep *ExportReport) (ogSlugs []string, err error) {
+	if !writeHTML {
+		saveURL = func(string, string) error { return nil }
+	}
 	prefix := langPathPrefix(lang)
 	var root []string
 	label := ""
@@ -680,6 +695,9 @@ func (s *Server) exportLangPages(ctx context.Context, outDir, lang, front string
 	// saveStub はトップに出しているページの target に、トップへ転送する HTML を置く。公開サーバーはそのページを
 	// トップへ転送（302）するが、静的ホスティングでは転送を設定できないため。
 	saveStub := func(target string) error {
+		if !writeHTML {
+			return nil
+		}
 		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 			return err
 		}

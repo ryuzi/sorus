@@ -182,12 +182,15 @@ const (
 	publishPhaseConnect publishPhase = "connect"
 	publishPhaseExport  publishPhase = "export"
 	publishPhaseUpload  publishPhase = "upload"
+	// publishPhaseNotify は送り終えたあとに「公開したら知らせる URL」へ知らせている段階（notifyAfterReflect）。
+	publishPhaseNotify publishPhase = "notify"
 )
 
 var publishPhaseLabels = map[publishPhase]string{
 	publishPhaseConnect: "公開先に接続しています",
 	publishPhaseExport:  "サイトを書き出しています",
 	publishPhaseUpload:  "公開先へ送っています",
+	publishPhaseNotify:  "公開したことを知らせています",
 }
 
 // publishState は Server ごとの反映の状態（Server.publish）。
@@ -282,6 +285,15 @@ type publishOutcome struct {
 	// FixSiteURL は公開サイトURLが未設定・この PC 内のままで反映しなかったときの、「公開サイトのURL」の入力欄への
 	// リンク（/admin/publish#<入力欄の id>）。
 	FixSiteURL string `json:"fix_site_url,omitempty"`
+	// Notify は「公開したら知らせる URL」へ知らせた結果（知らせなかったら nil。notifyAfterReflect）。同じ文を Details
+	// （届いた）か Warnings（届かなかった）にも入れ、ダッシュボードの前回の反映の1文（publish_last）はここから出す。
+	Notify *publishNotify `json:"notify,omitempty"`
+}
+
+// publishNotify は「公開したら知らせる URL」へ知らせた結果。Message は結果の1文（届かなければ理由と次の1手）。
+type publishNotify struct {
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
 }
 
 // startReflect は反映をバックグラウンドで始める。すでに反映中なら始めずに false を返す（自動の反映: automaticTrigger
@@ -704,6 +716,11 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 			out.Message += " CDN キャッシュをクリアしました。"
 		}
 	}
+	// 読者に見える内容が変わったときだけ、ほかのサイトに知らせる（CDN のキャッシュを消したあと。知らせを受けたサイトが
+	// 新しい記事データを読めるようにする）。
+	if res.Uploaded > 0 || res.Deleted > 0 {
+		s.notifyAfterReflect(ctx, st, &out)
+	}
 	return out
 }
 
@@ -863,6 +880,8 @@ func (s *Server) onScheduledPublished(ids []string) {
 	for _, id := range ids {
 		s.scheduleRAGIndex(id)
 	}
+	// この sorus が読者にサイトを見せているなら、予約した記事が見え始めたことをほかのサイトに知らせる。
+	s.scheduleSiteChangedHook()
 	if s.cfg.PublicOnly {
 		// 公開専用のサーバーは反映せず、読者に見え始めた予約は送り終えたのと同じ。知らせ終えた予約は、予約だった記事
 		// として覚えておく必要がない。
@@ -924,7 +943,11 @@ func (s *Server) autoReflectOnPublish() bool {
 //   - 自動反映を切っている: flashPublishedManual。
 //   - デスクトップモードで予約時刻を過ぎた記事について尋ねているあいだ（overdue）: 反映すると尋ねた記事も一緒に送られる
 //     ため自動では反映せず、flashPublishedManual（予約投稿による反映と同じ扱い）。
+//
+// サーバーモードで読者にサイトを見せているときは、「公開したら知らせる URL」への知らせも待ち始める（scheduleSiteChangedHook）。
 func (s *Server) reflectAfterPublish() string {
+	// この sorus が読者にサイトを見せている（公開サーバー）なら、内容が変わったことをほかのサイトに知らせる。
+	s.scheduleSiteChangedHook()
 	if s.cfg.PublicOnly {
 		return ""
 	}

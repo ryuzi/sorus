@@ -288,7 +288,7 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 		case SyncActionAnalyticsReport:
 			return s.syncAnalyticsReport(c, req)
 		case SyncActionFetchSettings:
-			return s.syncFetchSettings(c)
+			return s.syncFetchSettings(c, claims)
 		default: // SyncActionSyncSettings（syncPermissions に無い action は上で拒否している）
 			return s.syncSettings(c, req)
 		}
@@ -865,6 +865,9 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 	}
 	if publish {
 		s.trackScheduled(c, a.ID)
+		if article.IsVisible(a, s.now()) {
+			s.scheduleSiteChangedHook()
+		}
 	}
 
 	ref, err := s.syncArticleRef(ctx, a)
@@ -1449,6 +1452,9 @@ func (s *Server) syncPublishArticle(c echo.Context, claims *auth.Claims, req *Sy
 	s.trackScheduled(c, id)
 	s.clearSyncCheckout(c, a)
 	s.syncSnapshot(c, a, userID, "同期で承認・公開")
+	if article.IsVisible(a, s.now()) {
+		s.scheduleSiteChangedHook()
+	}
 
 	ref, err := s.syncArticleRef(ctx, a)
 	if err != nil {
@@ -1667,6 +1673,8 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 	if stop, err := s.verifySyncPartialPreconditions(c, claims, a, req, now); stop {
 		return err
 	}
+	// 読者に見えていた記事を下書きに戻したときだけ、ほかのサイトに知らせる（予約中の記事は見えていない）。
+	wasVisible := article.IsVisible(a, now)
 
 	// ゴミ箱の記事を下書きに戻さないよう、書き込みでも状態を確かめる（確かめた後にゴミ箱へ移された場合も含む）。
 	res, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?,
@@ -1690,6 +1698,9 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 	s.reindexArticle(c, id)
 	s.trackScheduled(c, id)
 	s.syncSnapshot(c, a, userID, "同期で下書きに戻す")
+	if wasVisible {
+		s.scheduleSiteChangedHook()
+	}
 	ref, err := s.syncArticleRef(ctx, a)
 	if err != nil {
 		return err
@@ -1703,7 +1714,10 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 }
 
 // syncFetchSettings は公開サイトの表示に使う基本設定を返す。
-func (s *Server) syncFetchSettings(c echo.Context) error {
+//
+// 「公開したら知らせる URL」は秘密の値のため、設定を反映できる立場（管理者）のトークンにだけ返す（管理者の PC が参加したときに
+// 取り込み、次の「公開サーバーへ反映する」で消してしまわないようにする）。
+func (s *Server) syncFetchSettings(c echo.Context, claims *auth.Claims) error {
 	siteName := s.getSetting("site_name", "")
 	siteNameEn := s.getSetting("site_name_en", s.getSiteNameEn())
 	siteDescription := s.getSetting("site_description", s.getSiteDescription())
@@ -1714,21 +1728,25 @@ func (s *Server) syncFetchSettings(c echo.Context) error {
 	multilingual := s.isMultilingualEnabled()
 	showAuthor := s.getShowAuthor()
 	ogDesign := s.ogImageDesign()
-	return c.JSON(http.StatusOK, SyncFetchSettingsResponse{
-		Action: SyncActionFetchSettings,
-		Settings: &SyncSettings{
-			SiteName:            &siteName,
-			SiteNameEn:          &siteNameEn,
-			SiteDescription:     &siteDescription,
-			SiteDescriptionEn:   &siteDescriptionEn,
-			Copyright:           &copyright,
-			AnalyticsTag:        &analyticsTag,
-			BaseURL:             &baseURL,
-			MultilingualEnabled: &multilingual,
-			ShowAuthor:          &showAuthor,
-			OGImageDesign:       &ogDesign,
-		},
-	})
+	externalSite := s.externalSiteURL()
+	settings := &SyncSettings{
+		SiteName:            &siteName,
+		SiteNameEn:          &siteNameEn,
+		SiteDescription:     &siteDescription,
+		SiteDescriptionEn:   &siteDescriptionEn,
+		Copyright:           &copyright,
+		AnalyticsTag:        &analyticsTag,
+		BaseURL:             &baseURL,
+		MultilingualEnabled: &multilingual,
+		ShowAuthor:          &showAuthor,
+		OGImageDesign:       &ogDesign,
+		ExternalSiteURL:     &externalSite,
+	}
+	if auth.CanSyncSettings(claims.Role) {
+		hook := s.getSetting(settingDeployHookURL, "")
+		settings.DeployHookURL = &hook
+	}
+	return c.JSON(http.StatusOK, SyncFetchSettingsResponse{Action: SyncActionFetchSettings, Settings: settings})
 }
 
 // syncSettings は基本設定のうち指定された項目を検査して保存し、サーバーのメモリ上の設定にも反映する。
@@ -1815,6 +1833,27 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 	// 優先するため、保存しても公開サーバーでは OFF のまま（応答の AIForcedOff で PC に伝える）。
 	if in.AIEnabled != nil {
 		updates = append(updates, update{settingAIEnabled, formatAIEnabled(*in.AIEnabled)})
+	}
+	// 「公開したら知らせる URL」「読者が見るサイト」は、PC の「ほかのサイトやアプリで使う」の保存と同じ検査をする（空は消す）。
+	if in.DeployHookURL != nil {
+		hook := ""
+		if strings.TrimSpace(*in.DeployHookURL) != "" {
+			var err error
+			if hook, err = normalizeDeployHookURL(*in.DeployHookURL); err != nil {
+				return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, deployHookErrorKey(err)))
+			}
+		}
+		updates = append(updates, update{settingDeployHookURL, hook})
+	}
+	if in.ExternalSiteURL != nil {
+		site := ""
+		if raw := strings.TrimSpace(*in.ExternalSiteURL); raw != "" {
+			var err error
+			if site, err = normalizeSiteURL(raw); err != nil || len(raw) > maxHeadlessURLLength {
+				return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "headless_err_site_url"))
+			}
+		}
+		updates = append(updates, update{settingExternalSiteURL, site})
 	}
 	if in.SiteOGImage != nil {
 		if err := s.validateSyncSiteOGImage(in.SiteOGImage); err != nil {
@@ -1985,6 +2024,10 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 	if staged != nil {
 		themeResult = &SyncThemePackageResult{ID: staged.Theme.ID, SHA256: syncThemeDigest(in.ThemePackage.Archive)}
 	}
+	externalSite := s.externalSiteURL()
+	hookSet := s.getSetting(settingDeployHookURL, "") != ""
+	// 公開サイトの表示（サイト名・テーマ・メニューなど）が変わったことを、ほかのサイトに知らせる。
+	s.scheduleSiteChangedHook()
 	return c.JSON(http.StatusOK, SyncSettingsResponse{
 		Action:           SyncActionSyncSettings,
 		ThemePackage:     themeResult,
@@ -2007,8 +2050,10 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 			ShowAuthor:          &showAuthor,
 			OGImageDesign:       &ogDesign,
 			// AI 機能は、環境変数の強制 OFF を含めた公開サーバーの実際の状態を返す。
-			AIEnabled:   &aiOn,
-			AIForcedOff: s.aiEnvForcedOff(),
+			AIEnabled:       &aiOn,
+			AIForcedOff:     s.aiEnvForcedOff(),
+			ExternalSiteURL: &externalSite,
+			DeployHookSet:   &hookSet,
 		},
 	})
 }

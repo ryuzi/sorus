@@ -21,21 +21,26 @@ func TestSyncFetchSettingsRoles(t *testing.T) {
 		"copyright": "Example Media", "analytics_tag": `<script src="https://example.com/analytics.js"></script>`,
 		"base_url": "https://example.com", settingMultilingualEnabled: "1",
 		settingShowAuthor: "1", settingOGImageDesign: "editorial",
+		settingExternalSiteURL: "https://www.example.com", settingDeployHookURL: "https://hooks.example.com/build",
 	} {
 		if err := upsertSetting(env.db, key, value); err != nil {
 			t.Fatal(err)
 		}
 	}
 	env.server.setShowAuthor(true)
-	want := &SyncSettings{
-		SiteName: strPtr("公開サイト"), SiteNameEn: strPtr("Public site"),
-		SiteDescription: strPtr("公開サイトの説明"), SiteDescriptionEn: strPtr("Public site description"),
-		Copyright: strPtr("Example Media"), AnalyticsTag: strPtr(`<script src="https://example.com/analytics.js"></script>`),
-		BaseURL: strPtr("https://example.com"), MultilingualEnabled: boolPtr(true),
-		ShowAuthor: boolPtr(true), OGImageDesign: strPtr("editorial"),
-	}
 	for _, role := range []auth.Role{auth.RoleWriter, auth.RoleEditor, auth.RoleAdmin} {
 		t.Run(string(role), func(t *testing.T) {
+			want := &SyncSettings{
+				SiteName: strPtr("公開サイト"), SiteNameEn: strPtr("Public site"),
+				SiteDescription: strPtr("公開サイトの説明"), SiteDescriptionEn: strPtr("Public site description"),
+				Copyright: strPtr("Example Media"), AnalyticsTag: strPtr(`<script src="https://example.com/analytics.js"></script>`),
+				BaseURL: strPtr("https://example.com"), MultilingualEnabled: boolPtr(true),
+				ShowAuthor: boolPtr(true), OGImageDesign: strPtr("editorial"), ExternalSiteURL: strPtr("https://www.example.com"),
+			}
+			// 「公開したら知らせる URL」は秘密の値のため、設定を反映できる管理者のトークンにだけ返す。
+			if role == auth.RoleAdmin {
+				want.DeployHookURL = strPtr("https://hooks.example.com/build")
+			}
 			rec := env.call(env.token(string(role), role), SyncRequest{Action: SyncActionFetchSettings})
 			expectSyncStatus(t, rec, http.StatusOK)
 			got := decodeSync[SyncFetchSettingsResponse](t, rec)
