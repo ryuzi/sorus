@@ -582,20 +582,16 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 	// 5.8 静的ホスティング（Cloudflare Pages / Netlify 等）向けの _headers ファイル出力。カスタムテーマのファイルと
 	// アップロードした画像（SVG を含む）には、公開サーバー（handleCustomThemeAsset・uploadCSPMiddleware）と同じ sandbox の
 	// CSP を付ける。ホスティングは当てはまる規則のヘッダーをすべて付ける（同じ名前は2つの方針になり、どちらも効く）。
+	// Headless 向けの公開データ（/api-data/*）には、公開サーバー（HeadlessDataHeadersMiddleware）と同じ CORS・検索除外を付ける。
 	csp := buildPublicCSP(string(s.getAnalyticsTag()))
 	headersContent := "/*\n  Content-Security-Policy: " + csp + "\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: SAMEORIGIN\n  Referrer-Policy: strict-origin-when-cross-origin\n" +
-		"/api-data/*.json\n  Content-Type: application/json; charset=utf-8\n" +
+		headlessDataPrefix + "/*\n  Content-Type: " + headlessContentType + "\n  Access-Control-Allow-Origin: *\n  X-Robots-Tag: noindex\n" +
 		CustomThemeURLPrefix + "*\n  Content-Security-Policy: " + customThemeAssetCSP + "\n" +
 		UploadURLPrefix + "*\n  Content-Security-Policy: " + uploadCSP + "\n"
 	if err := os.WriteFile(filepath.Join(outDir, "_headers"), []byte(headersContent), 0644); err != nil {
 		return fmt.Errorf("export: _headers: %w", err)
 	}
 	rep.FilesCount++
-
-	// 5.9 Headless フロントエンド向けの構造化 JSON データ（api-data/*.json）の書き出し
-	if err := s.writeHeadlessData(ctx, outDir, effectiveBaseURL, now, override, attachments, rep); err != nil {
-		return fmt.Errorf("export: headless data: %w", err)
-	}
 
 	// 6. 言語ごとのページ（日本語は /、英語は /en 以下）の書き出し。トップに出すページとトップの新着記事の絞り込みは、
 	// 公開サーバーのトップ・固定ページ（publicFrontPage・handlePublicPage）と同じ frontPageSlugs・frontListCategory で決め、
@@ -617,6 +613,12 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 			return err
 		}
 		ogSlugs = append(ogSlugs, slugs...)
+	}
+
+	// 6.5 Headless 向けの公開データ（/api-data/*）。公開サーバーの応答をそのまま保存する。記事・固定ページ・カテゴリの
+	// スラッグは 6. で検査済み（予約語・使えない文字）。
+	if err := s.exportHeadlessData(ctx, outDir, saveURL); err != nil {
+		return fmt.Errorf("export: headless data: %w", err)
 	}
 
 	// 7. 動的 OGP 画像（og-image/）の書き出し。公開サーバーと同じ URL で開けるようにする。
@@ -775,6 +777,42 @@ func (s *Server) exportLangPages(ctx context.Context, outDir, lang, front string
 		}
 	}
 	return ogSlugs, nil
+}
+
+// exportHeadlessData は Headless 向けの公開データ（/api-data/*。headless_api.go）を、公開サーバーへの内部要求の応答のまま
+// saveURL で outDir/api-data/ に保存する（ライブの応答と同じ内容。添付資料のリンクの書き換えと、使う画像の収集は、ほかの
+// ページと同じく saveURL が行う）。記事・固定ページ1件ずつのファイルは、一覧（articles.json・pages.json）に載るものと同じ
+// 記事・固定ページ（headlessArticles・headlessPages）について書き出す。
+func (s *Server) exportHeadlessData(ctx context.Context, outDir string, saveURL func(urlPath, targetFile string) error) error {
+	dir := strings.TrimPrefix(headlessDataPrefix, "/")
+	for _, name := range []string{"site.json", "articles.json", "pages.json"} {
+		if err := saveURL(headlessDataPrefix+"/"+name, filepath.Join(outDir, dir, name)); err != nil {
+			return err
+		}
+	}
+	sc, err := s.headlessScope(ctx)
+	if err != nil {
+		return err
+	}
+	for _, set := range []struct {
+		kind string
+		list func(context.Context, headlessScope) ([]publicArticle, error)
+	}{{"articles", s.headlessArticles}, {"pages", s.headlessPages}} {
+		items, err := set.list(ctx, sc)
+		if err != nil {
+			return err
+		}
+		for _, a := range items {
+			target, err := safeSubpath(outDir, dir, set.kind, a.Slug+".json")
+			if err != nil {
+				return fmt.Errorf("invalid slug %q: %w", a.Slug, err)
+			}
+			if err := saveURL(headlessItemPath(set.kind, a.Slug), target); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // ogExportWorkers は静的エクスポートで動的 OGP 画像を並行に描く数の上限。1枚の描画と PNG の圧縮に 0.3 秒ほどかかるため、

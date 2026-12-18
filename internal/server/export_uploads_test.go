@@ -122,7 +122,9 @@ func TestServerExport_OnlyPublicImages(t *testing.T) {
 		imageSizes("hero", "1200", "800", "400"), // アイキャッチは生成サイズを srcset に並べる。og:image は 1200
 		imageSizes("body", "800"),
 		imageSizes("abs", "1200"),
-		imageSizes("pagehero", "800"),       // 本文に画像があるページはアイキャッチを本文の上に出さず（ShowHero）、og:image だけが使う
+		// 本文に画像があるページはアイキャッチを本文の上に出さず（ShowHero）、og:image が使う。Headless 向けの公開データ
+		// （api-data/pages/<slug>.json の image）は公開ページの <img> と同じ srcset を持つため、その生成サイズも入る。
+		imageSizes("pagehero", "400", "800"),
 		imageSizes("top", "800", "1200"),    // トップのフォトギャラリーは一覧に -800、拡大（data-full）に -1200 を使う
 		imageSizes("inline", "800", "1200"), // 本文の :::gallery tag も同じく一覧に -800、拡大（data-full）に -1200 を使う
 		[]string{"favicon-0123456789abcdef.png", "legacy/old.png", "my photo.png"},
