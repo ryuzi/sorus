@@ -200,12 +200,13 @@ systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=4G \
 `sorus export [--clean] [--theme <id>] [out_dir]` と、管理画面の「サイトに反映」（`internal/server/handlers_publish*.go`）は、同じ書き出し処理（`internal/server/export.go`）を使います。Echo のルーティングと Go 標準の `net/http/httptest` を組み合わせて動作します。
 
 1. **コンテンツ走査**:
-   * SQLite から公開中の全記事（`status='published'` かつ `published_at <= NOW()`）およびカテゴリを取得。
+   * SQLite から公開中の記事・固定ページ（`publishedCondition` により公開日時を迎えたもの）およびカテゴリを取得。
 2. **内部リクエスト実行**:
-   * サーバー起動時と同一のレンダリングパイプラインを通り、`httptest.ResponseRecorder` 経由で完全な HTML/XML を取得。
+   * サーバー起動時と同一のレンダリングパイプラインを通り、`httptest.ResponseRecorder` 経由で応答を取得。
    * トップページ、各記事（`articles/<slug>/index.html`）、固定ページ（`<slug>/index.html`）、カテゴリ一覧、`feed.xml`、`sitemap.xml`、`robots.txt`、`llms.txt`、PWA 用の `manifest.json` と `sw.js` を出力。
    * 記事一覧・カテゴリ・トップの新着は、2ページ目以降も `<一覧のパス>/page/N/index.html` に書き出す。
    * サイト内検索は、検索用インデックス `search-index.json`（本文は先頭 2000 文字まで）をブラウザで絞り込む検索ページ（`/search/`、`static/js/static-search.js`）にする。
+   * `/api-data/*` は公開サーバーと共通のハンドラーの応答をそのまま `api-data/` に保存し、添付資料のリンクを書き換える。外部表示モードでは読者向け HTML やフィード、検索用インデックスなどの出力を止める。[ヘッドレス CMS](#24-ヘッドレス-cms) を参照。
    * 静的出力では閲覧数を記録しない。
    * 基本設定（サイト名・説明・公開 URL・著作権表記・アクセス解析タグ）は DB の `settings` テーブルから読むため、管理画面で保存した値がそのまま静的出力にも反映される。
 3. **静的アセット配置**:
@@ -1233,6 +1234,8 @@ PC 上で使う配布版の動作モードです。管理画面は `127.0.0.1` �
 * **予約投稿**: `internal/scheduler` が予約の公開日時が来たことを知らせたら（`SetOnPublished` → `onScheduledPublished`）、公開先が設定されていれば少し待ってまとめて自動で反映する。sorus が止まっている間に過ぎた予約は、ホームで反映するかを尋ねる。ホームの確認は1回だけ出し（`overdueAsked`）、「あとで」で閉じても、手動の反映が成功するまでは予約の時刻による自動の反映を止めたままにする（`st.overdue` は手動の成功でだけ戻る）。成功した反映を始めた時刻は `publish_last_success_started_at` に保存し、終了の判断（`PendingScheduledReflects`）に使う。予約の考え方は「23. 予約投稿の考え方」。
 * パスワードと API トークンは DB の設定に保存し、画面には表示しない。
 
+静的サイトと公開サーバーの両方で、「ほかのサイトやアプリで使う」から公開データの URL を確認し、Deploy Hook と外部表示を設定できます。設定の同期と通知の条件は [ヘッドレス CMS](#24-ヘッドレス-cms) を参照してください。
+
 ---
 
 ## 21. 「届いた原稿」と複数人で書く方法 (`internal/server/handlers_manuscript*.go`)
@@ -1289,3 +1292,24 @@ PC 上で使う配布版の動作モードです。管理画面は `127.0.0.1` �
 * **版の確かめ方**: PC と公開サーバーは同じ版で動かす前提とし、同期 API は要求ごとに PC の版（`SyncAppVersionHeader`）を公開サーバーの版と1回だけ比べる（`handlers_sync.go` の `checkSyncVersion`）。版が違えば何もせずに 412（`SyncVersionMismatchCode`）で断り、PC は code から更新を案内する。機能ごとの対応確認（プローブ）はしない。予約の要求が断られたときは通常のエラーとして止め、即時公開（`publish_article`）には切り替えない。
 * **画面**: 「届いた原稿」と「公開サーバーの校閲待ち記事」（ホーム・「設定」→「公開先」）に「日時を決めて予約」（`datetime-local`、日本時間、初期値は 5 分以上先の次の正時）と、「公開サーバーで予約中の記事」（「予約: 11月3日 9:00」と「予約を取り消す」）を出す。
 * 公開サーバーの前に配信サービス（CDN）がある場合、予約の時刻を過ぎてから見え始めるまで最大 1 時間ほど遅れることがある。キャッシュの消去はしない。
+
+---
+
+## 24. ヘッドレス CMS
+
+公開データの読み取り口は静的サイトと公開サーバーで共通です。`/api-data/site.json` にサイト情報と構成、`articles.json` と `pages.json` に一覧、`articles/<slug>.json` と `pages/<slug>.json` に1件ずつの詳細を出します。全ファイルが `schema: 1` を持ち、一覧は `{ "schema": 1, "items": [...] }` です。スキーマと操作は [ヘッドレス CMS の仕様](specs/headless-cms.md) を参照してください。
+
+| ファイル | 役割 |
+| :--- | :--- |
+| [`internal/server/headless_api.go`](../internal/server/headless_api.go) | JSON の型・読取ハンドラー・公開対象の判定。`publishedCondition` と公開言語で絞り、本文・翻訳・SEO などの生成には公開ページの処理を再利用する |
+| [`internal/server/server.go`](../internal/server/server.go)、[`internal/server/cache_middleware.go`](../internal/server/cache_middleware.go) | 読取ルートの登録、ライブ応答の CORS・`noindex`・弱い `ETag`、外部表示モードの `readerSite` |
+| [`internal/server/export.go`](../internal/server/export.go) | `exportHeadlessData` が内部 `GET` で受け取った応答を `api-data/` に保存。添付資料のリンク書き換え、参照画像の収集、`_headers` の生成、外部表示モードでの出力制御も担当する |
+| [`internal/server/handlers_publish_hooks.go`](../internal/server/handlers_publish_hooks.go) | 公開先の設定・保存・試験送信、Deploy Hook の URL 検証と送信。名前の解決と検証済み IP への接続は `public_dial.go` の `publicDialer` が担当する |
+| [`templates/admin/partials/headless_settings.html`](../templates/admin/partials/headless_settings.html) | 公開先2画面に共通の折りたたみ。確認と試験送信は `static/js/headless_settings.js`、文言は `internal/i18n/i18n.go` |
+| [`internal/server/handlers_design_preview.go`](../internal/server/handlers_design_preview.go) | デスクトップ版で、編集フォームの写しを `/_preview/<token>.json` に出し、その URL を `sorus_preview` クエリで確認用ページに渡す |
+
+- **設定の反映**。保存と試験送信は管理者専用の `POST /admin/publish/headless` と `POST /admin/publish/headless/test`。`deploy_hook_url` と `external_site_url` を変更すると基本設定を未反映として記録し、`sync_settings` で送る。`fetch_settings` では同期設定権限のあるトークンにだけ `deploy_hook_url` の値を返す。`external_preview_url` はデスクトップ版のローカル設定。
+- **Deploy Hook**。静的反映は成功し、ファイルのアップロードまたは削除があったときに `notifyAfterReflect` から送信。ライブ配信は `scheduleSiteChangedHook` が公開・更新・取り下げ・予約時刻到来・設定反映などを10秒間まとめてから送信する。ライブ送信の対象は `!cfg.Desktop && activePublishMethod() == ""` のインスタンス（公開専用モードを含む）。フックは公開アドレスの HTTPS に限定し、リダイレクトを追わない。
+- **配信元の扱い**。公開データの絶対リンクは設定された公開 URL（静的書き出しで上書き可）を使う。`/api-data/` は固定ページの予約語で、`api-data` を固定ページのスラッグに使えない。`readerSite` が外部表示モードで `404` にするのは読者向けのページやフィードなど。JSON、アップロード画像、添付資料、OGP 画像は配信を続ける。静的書き出しでは HTML、フィード、サイトマップ、`llms.txt`・`llms-full.txt`、`search-index.json` などの出力を止める。公開サーバーの閲覧制限とメンテナンス表示は `readerSite`・公開データのルートより先に判定する。
+- **プレビューの制約**。JSON は公開データの詳細と同じ型を使い、トークンの有効期間は30分。デスクトップ版のループバックホストだけに応答し、CORS と共有キャッシュの対象外。確認ページを配信するこの PC 上のサーバーが取得する。
+- **検証**。`headless_export_test.go` で JSON の型・公開対象・ヘッダー・ライブ配信と静的書き出しの一致を確認する。`headless_hooks_test.go` でフックの検証と送信、設定の同期、外部表示モード、下書きの JSON プレビューを確認する。

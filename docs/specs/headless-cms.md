@@ -1,0 +1,216 @@
+# ヘッドレス CMS の仕様
+
+## 公開データの位置づけ
+
+ヘッドレス CMS は、sorus で公開した記事・固定ページ・サイト構成を、ほかのサイトやアプリで使うための「データの出口」です。公開方式は「静的サイト」と「公開サーバー」の2つで、どちらも `/api-data/` に同じ形式の JSON を出します。通常は sorus の HTML ページと一緒に利用でき、表示を外部サイトに任せる場合は「読者が見るサイト」を設定します。読者向けのページの組み立ては外部サイト側で行います。
+
+公開サーバー（公開専用モードを含む）とデスクトップ版は、同じ URL に応答します。デスクトップ版の URL はこの PC 内で使えます。静的書き出しでは同じハンドラーの応答を、書き出し先の `api-data/` に保存します。同じ公開内容・設定・公開判定時刻なら JSON はライブ応答と同じで、書き出す添付資料のリンクは `/attachments/<id>/download` から `/attachments/<保存ファイル名>` に書き換えます。
+
+## 公開 JSON の URL とスキーマ
+
+| URL | 内容 |
+| :--- | :--- |
+| `/api-data/site.json` | サイトの基本情報、公開言語、メニュー、フッターのサイトマップ、トップの構成、カテゴリ |
+| `/api-data/articles.json` | 公開中の記事の一覧。公開日時の新しい順 |
+| `/api-data/articles/<slug>.json` | 公開中の記事1件。スラッグは URL の1セグメントとしてエンコードする |
+| `/api-data/pages.json` | 公開中の固定ページの一覧。`sort_order`、タイトル、作成日時、内部 ID の昇順（`article.PageOrder`） |
+| `/api-data/pages/<slug>.json` | 公開中の固定ページ1件。スラッグは URL の1セグメントとしてエンコードする |
+
+すべてのファイルの最上位に `schema: 1` が入ります。互換性のない形式変更でこの番号を上げます。一覧の形は `{ "schema": 1, "items": [...] }` で、0件なら `items` は `[]` です。本文は詳細だけに入り、一覧には抜粋 `excerpt` が入ります。一覧にページ送りはなく、公開中の全件を返します。
+
+対象は公開状態で公開日時を迎えた記事と固定ページです。下書き・校閲待ち・公開前の予約・ゴミ箱は一覧から除き、詳細への要求は `404` になります。日本語（`ja`）を出し、多言語対応が ON のときは英語（`en`）も同じ配列に入ります。言語を絞るときは各項目の `lang` を使います。詳細 URL には言語の接頭辞を付けません。内部コメント、ユーザー ID、記事の `tags`、原文の `markdown` は出力しません。`site.json` に `theme` はありません。
+
+以下は実際の JSON キーと型です。`?` は Go の `omitempty` によって省略できる項目です。`&` でつないだ型のキーは同じオブジェクトに並びます。日時は UTC の RFC 3339 文字列で、記事・固定ページの日時がゼロ値なら `""` です。
+
+### リンクと画像
+
+```ts
+type Link = {
+  path?: string
+  url?: string
+}
+
+type FeaturedImage = {
+  src: string
+  srcset?: string
+  sizes?: string
+  width?: number
+  height?: number
+  alt: string
+}
+```
+
+サイト内のリンクには `path` が入り、「公開サイトのURL」が設定されている場合は絶対 URL の `url` も入ります。静的書き出しで公開 URL を上書きすると、その値を使います。リクエストの `Host` は URL の生成に使いません。外部リンクは `url` だけを持ち、リンクなしの場合は両方を省略します。トップに割り当てた固定ページの `path` は `/` または `/en/` になります。これらのリンクは sorus の公開 URL を表すため、外部サイトで使う記事ページの URL は表示側で組み立てます。
+
+アイキャッチの `src` と `srcset` には `/uploads/` から始まるパスが入ることがあります。メディアライブラリの画像は公開ページと同じ画像候補・表示サイズ・寸法を使います。外部画像などは `src` と `alt` だけです。表示側は JSON の `html` に含まれる画像・添付資料も含め、サイト内のパスをデータ配信元に対して解決します。
+
+### `site.json`
+
+```ts
+type SiteData = {
+  schema: 1
+  site: {
+    name: string
+    description: string
+    base_url?: string
+    copyright?: string
+    image: Link
+  }
+  languages: ({ lang: string; name: string } & Link)[]
+  menu: MenuItem[]
+  footer_menu: MenuItem[]
+  front: {
+    pages: { lang: string; slug: string }[]
+    sections: FrontSection[]
+  }
+  categories: ({
+    lang: string
+    name: string
+    slug: string
+    description?: string
+  } & Link)[]
+  updated_at?: string
+}
+
+type MenuItem = {
+  lang?: string
+  label: string
+  children?: MenuItem[]
+} & Link
+
+type FrontSection = {
+  type: "hero" | "cards" | "gallery" | "article_list"
+  pages?: string[]
+  tag?: string
+  limit?: number
+  title?: string
+  layout?: string
+  link_url?: string
+  link_label?: string
+  secondary_url?: string
+  secondary_label?: string
+  article_tag?: string
+}
+```
+
+- `site.image` はサイト全体の OGP 画像です。`languages` の項目は言語別のサイト名とトップへのリンクです。
+- `menu` と `footer_menu` は公開時の表示名とリンクに解決したものです。最上位の項目に `lang` が入り、子項目は親の言語を使います。リンクがない項目は子項目をまとめる見出しです。
+- `front.pages` は言語別にトップに出す公開中の固定ページです。`front.sections` は保存したセクションの設定です。`cards` の `pages` は公開中の固定ページのスラッグに限り、重複を除いて最大6件です。`tag` と `article_tag` はセクションの設定項目です。
+- `categories` はその言語の公開記事があるカテゴリです。`updated_at` は対象の記事・固定ページの `updated_at` と `published_at` のうち最も新しい日時です。対象が無い場合は省略します。メニューなど JSON に反映されたサイト設定の変更も検知するには、応答の `ETag` を使います。
+
+### `articles.json` と `pages.json`
+
+```ts
+type List<T> = { schema: 1; items: T[] }
+
+type ContentItem = {
+  slug: string
+  lang: string
+  title: string
+  excerpt: string
+  image?: FeaturedImage
+  published_at: string
+  updated_at: string
+} & Link
+
+type ArticleItem = ContentItem & {
+  category?: { name: string; slug: string } & Link
+}
+
+type PageItem = ContentItem & {
+  parent_slug?: string
+  sort_order: number
+}
+
+type Articles = List<ArticleItem>
+type Pages = List<PageItem>
+```
+
+記事の `category` はカテゴリのスラッグがあるときに付き、記事と同じ言語のカテゴリページを指します。固定ページの一覧は平坦な配列です。親子関係は公開中の親を指す `parent_slug`、同じ親の中での順番は `sort_order` で表します。親が無い場合や親が一覧の公開対象外なら `parent_slug` は省略します。
+
+### `articles/<slug>.json` と `pages/<slug>.json`
+
+```ts
+type Body = {
+  html: string
+  headings: { level: number; text: string; id: string }[]
+  needs: { math: boolean; mermaid: boolean }
+  attachments: ({ filename: string; mime_type: string; size: number } & Link)[]
+  translations: ({ lang: string; slug: string; title: string } & Link)[]
+  seo: { description: string; image: Link }
+}
+
+type Article = { schema: 1 } & ArticleItem & Body & {
+  author?: { name: string }
+  scholarly?: {
+    doi?: string
+    doi_url?: string
+    journal_name?: string
+    conference_name?: string
+    co_authors?: string[]
+  }
+}
+
+type Page = { schema: 1 } & PageItem & Body
+```
+
+- `html` は公開ページと共通の処理で描画した本文です。本文のギャラリーは追加読み込みなしで全件を描画します。`headings` は本文中の順番で並び、`id` は本文に付けた見出しの ID です。`needs` は数式（KaTeX）と Mermaid の表示に必要な処理を示します。
+- `attachments` の `size` はバイト数です。`translations` は公開対象の別言語の翻訳です。`headings`・`attachments`・`translations` は該当項目が無ければ `[]` です。
+- `seo` は公開ページと同じメタ説明文と OGP 画像です。トップとして表示する固定ページには、トップの説明文と OGP 画像を使います。
+- `author` は著者の表示名があり、公開ページで名前を表示するときに付きます。論文・学会発表の記事は著者表示が OFF でも名前を出す対象で、`scholarly` に書誌情報が入ります。
+
+## 配信ヘッダーとキャッシュ
+
+ライブ配信は `GET`・`HEAD` と、事前確認用の `OPTIONS` に対応します。JSON の `Content-Type` は `application/json; charset=utf-8` です。`/api-data/` 以下のこれらの応答には `Access-Control-Allow-Origin: *` と `X-Robots-Tag: noindex` を付けます。資格情報なしの CORS に対応します。登録した URL の `OPTIONS` は本文なしの `204` を返し、許可メソッドは `GET, HEAD, OPTIONS`、許可ヘッダーは `*`、事前確認の有効期間は `86400` 秒です。公開側の閲覧制限やメンテナンス表示が有効なら、これらの処理より先に適用されます。
+
+ライブ配信の通常の `200` 応答には、圧縮前の本文から算出した弱い `ETag` と `Cache-Control: public, s-maxage=3600, stale-while-revalidate=60` が付きます。`If-None-Match` が一致すると本文なしの `304` を返し、CORS と検索除外のヘッダーは残ります。`ETag` は別オリジンの JavaScript に公開する応答ヘッダーには含めていません。JSON の生成に `Host` を使わないため、`Vary` に `Host` を追加しません。
+
+静的書き出し先を `exports/` とした場合、`exports/_headers` に次の規則が入ります。Cloudflare Pages や Netlify など、`_headers` に対応するホストは配信時に適用します。対応していないホストでブラウザから別オリジンの JSON を読む場合は、ホスト側で CORS を設定してください。検索への掲載を避けるためのヘッダーもホスト側で設定できます。静的配信の `ETag`、キャッシュ、`OPTIONS` の挙動はホストが決めます。
+
+```text
+/api-data/*
+  Content-Type: application/json; charset=utf-8
+  Access-Control-Allow-Origin: *
+  X-Robots-Tag: noindex
+```
+
+## 公開先画面での設定
+
+「設定」→「公開先」の下部にある **「ほかのサイトやアプリで使う」** を開きます。「静的サイト」タブと「公開サーバー」タブ（公開サーバーへ設定を反映できるサイト管理者）から使えます。普段は閉じており、保存後や入力に誤りがあった場合は開いた状態で表示します。
+
+1. **「記事データの URL」** で `/api-data/site.json` をコピーするか、「開く」で確かめます。「公開先」は公開サイト URL から作ります。公開サーバー連携で利用できる公開サイト URL が無い場合は、接続先のオリジンを使います。デスクトップ版では「このパソコン」の URL も表示します。
+2. 外部サイトに再ビルドを知らせる場合は **「公開したら知らせる URL」** に外部サービスの Deploy Hook URL を入れます。「試しに送る」で入力中の URL（空欄なら保存済みの URL）に1回送信し、その場で結果を確認できます。この操作では設定を保存しません。
+3. 読者向けの表示を外部サイトに任せる場合は **「表示をすべて自分のサイトで行う」** を開き、**「読者が見るサイト」** を入力します。デスクトップ版では **「確認に使うページ」** も指定できます。
+4. **「保存」** を押します。Deploy Hook URL は保存済みの表示に切り替わります。空欄で保存すると既存値を使い、消すときは空欄のまま「保存した URL を消す」にチェックを入れて保存します。公開サーバー連携では Deploy Hook URL と「読者が見るサイト」の変更が未反映として記録されます。「サイト基本設定の反映」から「公開サーバーへ反映する」を押して送ります。
+
+### Deploy Hook
+
+送信先は公開 IP アドレスに到達できる HTTPS の URL です。保存時に URL の形式（ホスト必須、最大 2048 バイト、制御文字・ユーザー情報・フラグメント不可）と、`localhost`・`.localhost`・非公開 IP の直接指定を検査します。SSRF 対策として送信前と接続時に名前を解決し、すべての IP アドレスが公開アドレスであることを検証します。接続時は検証済み IP に直接接続し、TLS 証明書は URL のホスト名で検証します。プロキシは使わず、リダイレクト先への転送も行いません。
+
+`Content-Type: application/json` の `POST` で `source`（`"sorus"`）、`event`（通常は `"site_updated"`、試しに送る場合は `"test"`）、`sent_at`（UTC の RFC 3339）だけを送ります。成功は HTTP `2xx` です。通常の通知は一時的な接続エラー・タイムアウト・`408`・`429`・`5xx` などで最大3回試行します。1回の HTTP 送信は最長10秒で、再試行の間隔は2秒、4秒です。
+
+| 公開方法 | 送信元とタイミング |
+| :--- | :--- |
+| 静的サイト | 「サイトに反映」でアップロードまたは削除があった場合に、反映と設定済みの CDN キャッシュ削除の試行を終えてから、反映を実行した sorus が通知する。結果は反映結果に表示し、通知の失敗は警告として記録する |
+| 公開サーバー | 公開データを配信している sorus が、公開・更新・取り下げ、予約時刻の到来、サイト構成の反映などで通知する。最後の変更から10秒待ち、続けて行われた変更をまとめて通知する。失敗はサーバーログに記録する |
+
+### 外部表示モード
+
+「読者が見るサイト」に HTTP または HTTPS の URL を保存すると有効になります。URL は最大 2048 バイトで、ユーザー情報・クエリ・フラグメントは指定できません。空欄から設定するときは確認が出ます。解除は空欄に戻して保存します。静的サイトでは次の書き出し・反映から、公開サーバー連携では設定を公開サーバーに反映すると適用されます。
+
+| 配信方法 | 停止するもの | 利用できるもの |
+| :--- | :--- | :--- |
+| 静的書き出し | HTML、フィード、サイトマップ、`llms.txt`・`llms-full.txt`、`robots.txt`、検索用の `search-index.json`、PWA 用ファイル、埋め込み静的アセットとカスタムテーマの出力 | `api-data/`、参照されるアップロード画像、公開添付資料、OGP 画像、`_headers` |
+| ライブ配信 | 読者向け HTML（トップ・記事・固定ページ・一覧・サイト内検索など）、フィード、サイトマップ、`llms.txt`・`llms-full.txt`、`robots.txt`、PWA 用ルート、ギャラリーの追加取得。対象ルートはテーマの HTML を描画せず `404` を返す。`search-index.json` は静的書き出し用 | `/api-data/`、`/uploads/`、`/attachments/`、`/og-image/`、管理画面とそのアセット（管理画面があるモード）、同期 API・MCP、稼働確認用の `/healthz` |
+
+`site.base_url` は「公開サイトのURL」を参照します。「読者が見るサイト」は外部表示モードの切り替えに使い、外部サイトへの転送設定は追加しません。静的サイトの差分反映で削除されるのは sorus が以前に反映したファイルです。コマンドで以前の出力を入れ替える場合は `sorus export --clean` を使います。
+
+### デスクトップ版で下書きを外部表示する
+
+「確認に使うページ」に、この PC で動く表示用サーバーのページ（例 `http://localhost:3000/preview`）を設定して保存します。HTTP と HTTPS を使え、クエリを保持できます。ユーザー情報とフラグメントは指定できません。この設定はこの PC に保存します。
+
+記事・固定ページの編集画面で **「公開デザインで確認」** を押すと、sorus はフォームの現在の値からメモリ上に写しを作り、設定したページを OS の既定のブラウザで開きます。確認用ページの `sorus_preview` クエリに、この PC の `http://127.0.0.1:<port>/_preview/<token>.json` のような URL が入ります。ページを配信する同じ PC 上のサーバーが、その URL を `GET` して表示します。JSON は公開データの詳細と同じ記事・固定ページのスキーマで、未保存の編集内容も確認できます。
+
+JSON のトークンは発行から30分の間、繰り返し読み取れます。期限切れや不明なトークンは `404` です。写しはメモリだけにあり、上限（利用者ごとに5件、全体で32 MiB）を超えると古い写しから消え、sorus の終了でも消えます。取得はデスクトップ版のループバックホストに限り、CORS ヘッダーを付けないため、別オリジンのブラウザからは直接取得できません。レスポンスには `Cache-Control: no-store`、`X-Robots-Tag: noindex`、`Referrer-Policy: same-origin` が付きます。写しは DB や静的書き出しに入りません。
+
+関連ガイドは [静的サイト公開](../static_site_guide.md#ほかのサイトやアプリで使う)、[公開サーバー連携](../decoupled_sync_guide.md#ほかのサイトやアプリで使う)、[開発者ガイド](../developer_guide.md#24-ヘッドレス-cms) を参照してください。
