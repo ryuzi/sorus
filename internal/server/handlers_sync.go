@@ -1853,9 +1853,9 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 	}
 	if in.ExternalSiteURL != nil {
 		site := ""
-		if raw := strings.TrimSpace(*in.ExternalSiteURL); raw != "" {
+		if strings.TrimSpace(*in.ExternalSiteURL) != "" {
 			var err error
-			if site, err = normalizeSiteURL(raw); err != nil || len(raw) > maxHeadlessURLLength {
+			if site, err = normalizeExternalSiteURL(*in.ExternalSiteURL); err != nil {
 				return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "headless_err_site_url"))
 			}
 		}

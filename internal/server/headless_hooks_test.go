@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -223,7 +222,7 @@ func TestHeadlessDeployHookSendSSRFRedirectAndRetry(t *testing.T) {
 		if redirects != 0 || h.count() != before+1 {
 			t.Errorf("followed the redirect (%d) or retried (%d sends)", redirects, h.count()-before)
 		}
-		if msg := res.message("ja"); !strings.Contains(msg, "転送") || !strings.Contains(msg, "「公開したら知らせる URL」を確かめてください") {
+		if msg := res.Text("ja"); !strings.Contains(msg, "転送") || !strings.Contains(msg, "「公開したら知らせる URL」を確かめてください") {
 			t.Errorf("message = %q, want the cause and the next step", msg)
 		}
 	})
@@ -243,7 +242,7 @@ func TestHeadlessDeployHookSendSSRFRedirectAndRetry(t *testing.T) {
 		if res.OK || res.Status != http.StatusInternalServerError || h.count()-before != deployHookAttempts {
 			t.Errorf("send = %+v after %d tries, want %d tries and a failure", res, h.count()-before, deployHookAttempts)
 		}
-		if msg := res.message("en"); !strings.Contains(msg, "HTTP 500") {
+		if msg := res.Text("en"); !strings.Contains(msg, "HTTP 500") {
 			t.Errorf("message = %q", msg)
 		}
 		before = h.count()
@@ -266,8 +265,10 @@ func TestPublishHeadlessSettingsSaveAndSecret(t *testing.T) {
 	expectStatus(t, page, http.StatusOK)
 	expectContains(t, page.Body, `<details id="headless" class="publish-manage">`, "ほかのサイトやアプリで使う", "記事データの URL",
 		testBaseURL+"/api-data/site.json", "公開したら知らせる URL", "表示をすべて自分のサイトで行う", "読者が見るサイト",
-		`data-external-saved="false"`)
-	expectNotContainsAny(t, "publish page", page.Body, "Webhook", "CORS", "ヘッドレス", "確認に使うページ", `id="headless-hook-clear"`)
+		`data-external-saved="false"`, `placeholder="例: https://www.example.jp"`)
+	expectNotContainsAny(t, "publish page", page.Body, "Webhook", "CORS", "ヘッドレス", "確認に使うページ", `id="headless-hook-clear"`,
+		`id="headless-external-on"`, "HTML ページ")
+	expectContains(t, page.Body, `data-external-confirm="次の反映から、SORUS は読者向けのページを出さなくなります。`)
 
 	hook := "https://hooks.example.com/build?token=SECRET-TOKEN"
 	expectRedirect(t, c.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {hook}, "external_site_url": {""}}),
@@ -286,7 +287,12 @@ func TestPublishHeadlessSettingsSaveAndSecret(t *testing.T) {
 	if got, site := s.getSetting(settingDeployHookURL, ""), s.externalSiteURL(); got != hook || site != "https://www.example.jp" {
 		t.Errorf("hook = %q, external site = %q after saving with an empty hook field", got, site)
 	}
-	expectContains(t, c.get("/admin/publish").Body, `data-external-saved="true"`, `value="https://www.example.jp"`)
+	// 外部表示モードのあいだは、閉じた見出しの横にもそのことを出す。
+	expectContains(t, c.get("/admin/publish").Body, `data-external-saved="true"`, `value="https://www.example.jp"`,
+		`<span id="headless-external-on" class="text-xs font-normal text-neutral-600">自分のサイトで表示中</span>`)
+	badSite := c.postForm("/admin/publish/headless", url.Values{"external_site_url": {"https://www.example.jp/?from=sorus"}})
+	expectStatus(t, badSite, http.StatusUnprocessableEntity)
+	expectContains(t, badSite.Body, "https://www.example.jp のようなサイトの URL を入れてください")
 
 	// 誤り: http の URL。何も変えず、開いた折りたたみに誤りを出す。入れた URL は表示し直さない。
 	bad := c.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {"http://hooks.example.com/PLAIN-SECRET"}, "external_site_url": {""}})
@@ -319,7 +325,8 @@ func TestPublishHeadlessSettingsSaveAndSecret(t *testing.T) {
 	}
 }
 
-// 「試しに送る」は欄の URL（空なら保存済みの URL）へ試しの知らせを1回送り、結果を1行で返す。保存はしない。
+// 「試しに送る」は欄の URL（空なら保存済みの URL）へ試しの知らせを1回送り、結果を1行で返す。保存はしない。形の誤りは保存と
+// 同じ文で伝え、入れた URL に届いたら保存という次の1手を添える。届かなければ「試し」の結果として理由を伝える。
 func TestPublishDeployHookTestButton(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -331,9 +338,25 @@ func TestPublishDeployHookTestButton(t *testing.T) {
 	if out.OK || out.Message != "「公開したら知らせる URL」を入れてください。" {
 		t.Errorf("empty test = %+v", out)
 	}
+	// 形の誤りは、保存したときと同じ文（送らない）。
+	for raw, want := range map[string]string{
+		"http://hooks.example.com/build": i18n.Translate("ja", "headless_err_hook_https"),
+		"https://192.168.1.20/build":     i18n.Translate("ja", "headless_err_hook_private"),
+	} {
+		expectStatus(t, c.postJSON("/admin/publish/headless/test", url.Values{"deploy_hook_url": {raw}}, &out), http.StatusOK)
+		if out.OK || out.Message != want {
+			t.Errorf("test(%q) = %+v, want the save message %q", raw, out, want)
+		}
+		bad := c.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {raw}})
+		expectStatus(t, bad, http.StatusUnprocessableEntity)
+		expectContains(t, bad.Body, want)
+	}
 	expectStatus(t, c.postJSON("/admin/publish/headless/test", url.Values{"deploy_hook_url": {h.url()}}, &out), http.StatusOK)
-	if !out.OK || out.Message != "試しの知らせが届きました。" || h.count() != 1 {
-		t.Errorf("test = %+v, received %d", out, h.count())
+	if !out.OK || out.Message != i18n.Translate("ja", "headless_hook_test_ok_unsaved") || h.count() != 1 {
+		t.Errorf("test = %+v, received %d, want delivered with the next step (save)", out, h.count())
+	}
+	if !strings.Contains(out.Message, "「保存」") {
+		t.Errorf("test message = %q, want the next step", out.Message)
 	}
 	if body, _ := h.last(t); body["event"] != deployHookEventTest {
 		t.Errorf("test event = %v", body["event"])
@@ -343,8 +366,18 @@ func TestPublishDeployHookTestButton(t *testing.T) {
 	}
 	h.respond(http.StatusNotFound)
 	expectStatus(t, c.postJSON("/admin/publish/headless/test", url.Values{"deploy_hook_url": {h.url()}}, &out), http.StatusOK)
-	if out.OK || !strings.Contains(out.Message, "HTTP 404") || !strings.Contains(out.Message, "確かめてください") {
-		t.Errorf("failed test = %+v", out)
+	if out.OK || !strings.HasPrefix(out.Message, "試しの知らせが届きませんでした") || !strings.Contains(out.Message, "HTTP 404") ||
+		strings.Contains(out.Message, "公開したこと") {
+		t.Errorf("failed test = %+v, want the test result with the cause", out)
+	}
+
+	// 保存した URL（欄は空）に届いたときは、保存を求めない。
+	if err := env.server.putSetting(settingDeployHookURL, h.url()); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, c.postJSON("/admin/publish/headless/test", url.Values{"deploy_hook_url": {""}}, &out), http.StatusOK)
+	if !out.OK || out.Message != "試しの知らせが届きました。" {
+		t.Errorf("test of the saved URL = %+v", out)
 	}
 }
 
@@ -393,6 +426,11 @@ func TestPublishDeployHookAfterReflect(t *testing.T) {
 		t.Errorf("warnings = %q", failed.Warnings)
 	}
 	expectContains(t, c.get("/admin/publish/panel").Body, `data-publish-notify="error"`)
+	// ダッシュボードの1行は表示言語で出す（反映の結果の文は日本語で残る）。
+	c.useEnglish()
+	en := c.get("/admin/publish/panel").Body
+	expectContains(t, en, `data-publish-notify="error"`, "Could not send the update notification", "HTTP 500")
+	expectNotContains(t, en, "公開したことを知らせられませんでした")
 }
 
 // Cloudflare Pages は過去の版のハッシュを覚えている。初版に戻すと送信も削除も 0 件だが、公開内容は変わる。
@@ -658,52 +696,34 @@ func TestSyncHeadlessSettingsPushAndValidate(t *testing.T) {
 	}
 }
 
-// A で設定した URL は B に送らず、B が設定済みの URL も消さない。ほかの設定は B に反映できる。
-func TestHeadlessDeployHookStaysWithOriginalRemote(t *testing.T) {
+// 「公開したら知らせる URL」は1つの設定で、ほかの基本設定と同じくこの PC の値を「公開サーバーへ反映する」で送る。公開サーバーに
+// つなぐ前に静的サイトの画面で保存した URL も、公開サーバーの画面に保存済みと出て、そのまま送られる（画面によって保存済みかどうかが
+// 変わらない）。
+func TestHeadlessDeployHookSameOnBothTabs(t *testing.T) {
 	t.Parallel()
-	a := newRemoteEnv(t)
-	a.configure("root", auth.RoleAdmin)
-	adm := a.local.loggedIn(admin)
-	const hookA = "https://hooks.example.org/build?token=SECRET-A"
-	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"return": {"remote"}, "deploy_hook_url": {hookA}}),
-		"/admin/settings/remote?flash=headless_saved")
-	if got := a.local.setting(settingDeployHookRemote); got != a.remote.srv.URL {
-		t.Fatalf("deploy_hook_remote = %q, want %q", got, a.remote.srv.URL)
+	env := newRemoteEnv(t)
+	adm := env.local.loggedIn(admin)
+	const hook = "https://hooks.example.org/build?token=STATIC-SECRET"
+	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {hook}}), "/admin/publish?flash=headless_saved")
+	saved := func(path string) {
+		t.Helper()
+		page := adm.get(path)
+		expectStatus(t, page, http.StatusOK)
+		expectContains(t, page.Body, `placeholder="保存済み（変更するときだけ入力）"`, `id="headless-hook-clear"`)
+		expectNotContains(t, page.Body, "STATIC-SECRET")
 	}
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
-	if got := a.remote.setting(settingDeployHookURL); got != hookA {
-		t.Fatal("server A did not receive its hook")
-	}
+	saved("/admin/publish")
 
-	b := newSyncEnv(t)
-	const hookB = "https://hooks.example.org/build?token=SECRET-B"
-	if err := b.server.putSetting(settingDeployHookURL, hookB); err != nil {
-		t.Fatal(err)
+	env.configure("root", auth.RoleAdmin)
+	saved("/admin/settings/remote")
+	var out struct {
+		Settings SyncSettingsValues `json:"settings"`
 	}
-	// B の保存結果だけでなく、届いた要求の中にも A の秘密が無いことを確かめる。
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if bytes.Contains(body, []byte("SECRET-A")) || bytes.Contains(body, []byte(`"deploy_hook_url"`)) {
-			t.Error("server B received a deploy hook field or server A's secret")
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		b.server.Handler().ServeHTTP(w, r)
-	}))
-	onCleanup(t, proxy.Close)
-	if err := a.local.server.saveRemoteConfig(remoteConfig{URL: proxy.URL, SyncPath: b.server.cfg.SyncAPIPath,
-		Token: b.token("root", auth.RoleAdmin)}); err != nil {
-		t.Fatal(err)
-	}
-	const site = "https://www.example.jp"
-	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"return": {"remote"}, "external_site_url": {site}}),
-		"/admin/settings/remote?flash=headless_saved")
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
-	if b.setting(settingDeployHookURL) != hookB || b.setting(settingExternalSiteURL) != site {
-		t.Error("server B should keep its own hook and receive the new external site URL")
+	res := adm.postJSON("/admin/remote/settings/push", nil, &out)
+	expectStatus(t, res, http.StatusOK)
+	expectNotContains(t, res.Body, "STATIC-SECRET")
+	if got := env.remote.setting(settingDeployHookURL); got != hook || out.Settings.DeployHookSet == nil || !*out.Settings.DeployHookSet {
+		t.Errorf("public server hook = %q (set %v), want the URL saved on this PC", got, out.Settings.DeployHookSet)
 	}
 }
 
@@ -724,9 +744,6 @@ func TestSyncFetchSettingsHeadlessFromRemote(t *testing.T) {
 	}
 	if got, site := s.getSetting(settingDeployHookURL, ""), s.externalSiteURL(); got != "https://hooks.example.com/build" || site != "https://www.example.jp" {
 		t.Errorf("fetched: hook = %q, external site = %q", got, site)
-	}
-	if got := env.local.setting(settingDeployHookRemote); got != env.remote.srv.URL {
-		t.Errorf("fetched deploy_hook_remote = %q, want %q", got, env.remote.srv.URL)
 	}
 }
 
@@ -862,8 +879,8 @@ func TestHeadlessExternalModePublishHealth(t *testing.T) {
 }
 
 // 外部表示モード（静的な書き出し）: HTML のページ・フィード・サイトマップ・llms.txt・検索用インデックス・PWA のファイル・
-// 静的アセットを書き出さず、記事データ（api-data/）・OGP 画像・添付資料・アップロード画像だけを書き出す。スラッグの検査は
-// 続ける。
+// 静的アセットを書き出さず、記事データ（api-data/）・OGP 画像・添付資料・アップロード画像だけを書き出す。HTML のファイル名と
+// 重なる予約語の検査は HTML を書き出すときだけで、記事データはライブの応答と同じものを書き出す。
 func TestExportExternalModeWritesOnlyData(t *testing.T) {
 	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, nil)
@@ -902,15 +919,36 @@ func TestExportExternalModeWritesOnlyData(t *testing.T) {
 		}
 	}
 
-	// 予約語のスラッグの固定ページは、外部表示モードでも書き出さずに止める。
+	// 記事の数は、HTML を書き出さなくても記事データの記事の数で数える。
+	if rep, err := env.server.Export(context.Background(), ExportOptions{OutDir: filepath.Join(t.TempDir(), "dist-count")}); err != nil ||
+		rep.ArticlesCount != 2 {
+		t.Errorf("Export in external mode = %+v, %v; want 2 articles", rep, err)
+	}
+
+	// HTML のファイル名（search/ など）と重なる予約語のスラッグの固定ページも、HTML を書き出さないため止めない。記事データは
+	// ライブの応答と同じ。HTML を書き出す通常の書き出しに戻すと、予約語として止める。
 	page := seedArticle(t, env.db, article.Article{Kind: article.KindPage, Title: "検索", Slug: "search-page", ContentMarkdown: "本文",
 		Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
 	if _, err := env.db.Exec(`UPDATE articles SET slug = 'search' WHERE id = ?`, page); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: filepath.Join(t.TempDir(), "dist2")}); err == nil ||
+	dist2 := filepath.Join(t.TempDir(), "dist2")
+	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: dist2}); err != nil {
+		t.Fatalf("Export in external mode with a reserved page slug: %v", err)
+	}
+	exported, err := os.ReadFile(filepath.Join(dist2, "api-data", "pages", "search.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live := apiGet(t, env, "/api-data/pages/search.json"); live.StatusCode != http.StatusOK || live.Body != string(exported) {
+		t.Errorf("exported pages/search.json differs from the live response (%d)", live.StatusCode)
+	}
+	if err := env.server.putSetting(settingExternalSiteURL, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: filepath.Join(t.TempDir(), "dist3")}); err == nil ||
 		!strings.Contains(err.Error(), "reserved") {
-		t.Errorf("Export with a reserved page slug = %v, want a reserved-slug error", err)
+		t.Errorf("Export of HTML with a reserved page slug = %v, want a reserved-slug error", err)
 	}
 }
 

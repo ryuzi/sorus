@@ -1,16 +1,17 @@
 {{define "headless_settings"}}{{with .Data.Headless}}{{$v := .}}
 {{/* 「ほかのサイトやアプリで使う」（handlers_publish_hooks.go）。公開先の2つの画面（publish.html・settings_remote.html）の
      下部、「接続・設定の管理」の直前に置く。. はページ、$v は headlessView。ふだんは閉じておき、保存したあと・保存に失敗した
-     ときだけ開く。
+     ときだけ開く。読者向けのページを出さない外部表示モードのときは、閉じていても見出しの横にそのことを出す。
      画面の説明の段落は置かず、上から順に「記事データの URL」→「公開したら知らせる URL」→（折りたたみ）「表示をすべて自分の
      サイトで行う」と、使う順に見せる。欄が空ならいままでどおりに動く。
        - 公開したら知らせる URL は秘密の値として扱い、保存したあとは表示しない（ほかの秘密の欄と同じく「保存済み」とだけ出す）。
-         空のまま保存すると保存済みの値を残し、「保存した URL を消す」で消す。「試しに送る」は欄の URL（空なら保存済みの URL）へ
-         試しの知らせを1回送り、結果を1行で出す（保存はしない）。
+         空のまま保存すると保存済みの値を残し、「保存した URL を消す」で消す。静的サイト・公開サーバーのどちらの画面でも同じ設定。
+         「試しに送る」は欄の URL（空なら保存済みの URL）へ試しの知らせを1回送り、結果を1行で出す（保存はしない。入れた URL に
+         届いたら「保存」を促す）。
        - 読者が見るサイトを空から入れて保存するときだけ、HTML のページを出さなくなることを確かめる（data-confirm）。
        - 確認に使うページはデスクトップモードだけ（下書きの JSON はこの PC でしか開けない）。 */}}
 <details id="headless" class="publish-manage"{{if $v.Open}} open{{end}}>
-  <summary>{{$.T "headless_title"}}</summary>
+  <summary>{{$.T "headless_title"}}{{if $v.ExternalSaved}}<span id="headless-external-on" class="text-xs font-normal text-neutral-600">{{$.T "headless_external_on"}}</span>{{end}}</summary>
   <div class="publish-manage-body">
     {{if $v.Errors}}
     <div id="headless-errors" class="notice notice-error" role="alert">
@@ -66,7 +67,7 @@
           <div>
             <label for="headless-external-site" class="block text-sm font-medium">{{$.T "headless_external_site"}}</label>
             <input id="headless-external-site" name="external_site_url" type="url" inputmode="url" value="{{$v.ExternalSiteURL}}" spellcheck="false"
-                   placeholder="{{$.T "publish_page_e_g_https_media_example_jp"}}" class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2">
+                   placeholder="{{$.T "headless_external_example"}}" class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2">
           </div>
           {{if $v.Preview}}
           <div>

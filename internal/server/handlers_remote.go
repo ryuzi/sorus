@@ -2878,16 +2878,11 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 	settings.AIEnabled = &aiOn
 	revokeMCP := s.remoteRevokeMCPPending()
 	settings.RevokeAllMCP = revokeMCP
-	// 「ほかのサイトやアプリで使う」の「公開したら知らせる URL」「読者が見るサイト」も送る（空なら公開サーバーでも消す）。
-	// 公開サーバーは、読者に見える内容が変わるたびにこの URL へ知らせ、「読者が見るサイト」があれば HTML のページを出さない。
-	// 知らせる URL は、この公開サーバーのために入れた・受け取ったものだけを送る（remoteDeployHook）。ほかの公開サーバー・静的サイトの
-	// ための秘密の URL は送らず、公開サーバーの値もそのまま残す。
-	hook, sendHook := s.remoteDeployHook(cfg.URL)
-	externalSite := s.externalSiteURL()
-	settings.ExternalSiteURL = &externalSite
-	if sendHook {
-		settings.DeployHookURL = &hook
-	}
+	// 「ほかのサイトやアプリで使う」の「公開したら知らせる URL」「読者が見るサイト」も、ほかの基本設定と同じく PC の値を送る
+	// （空なら公開サーバーでも消す）。公開サーバーは、読者に見える内容が変わるたびにこの URL へ知らせ、「読者が見るサイト」が
+	// あれば HTML のページを出さない。
+	hook, externalSite := s.getSetting(settingDeployHookURL, ""), s.externalSiteURL()
+	settings.DeployHookURL, settings.ExternalSiteURL = &hook, &externalSite
 
 	ctx := c.Request().Context()
 	client := remoteHTTPClient
@@ -2950,7 +2945,7 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 		out.Settings.SiteFooterMenu == nil || out.Settings.FrontSections == nil ||
 		out.Settings.AIEnabled == nil || out.Settings.SiteOGImage != general.SiteOGImage ||
 		out.Settings.ExternalSiteURL == nil || *out.Settings.ExternalSiteURL != externalSite ||
-		out.Settings.DeployHookSet == nil || (sendHook && *out.Settings.DeployHookSet != (hook != "")) {
+		out.Settings.DeployHookSet == nil || *out.Settings.DeployHookSet != (hook != "") {
 		return &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
 			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))}, nil
 	}

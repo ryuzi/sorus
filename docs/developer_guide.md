@@ -988,7 +988,7 @@ sorus はリバースプロキシを前提としない。1つのバイナリが�
 
 ### 参加時の基本設定と公開済み記事の取り込み (`handlers_sync.go`, `remote_sync_engine.go`)
 
-* 同期 API の `SyncActionFetchSettings`（`fetch_settings`）は `auth.CanSubmitDraft` を満たす `writer`・`editor`・`admin` の招待で呼べる。サイト名・説明文（日本語と英語）、著作権表示、アクセス解析タグ、公開サイト URL、多言語対応、著者名表示、OGP 画像デザインを返す。
+* 同期 API の `SyncActionFetchSettings`（`fetch_settings`）は `auth.CanSubmitDraft` を満たす `writer`・`editor`・`admin` の招待で呼べる。サイト名・説明文（日本語と英語）、著作権表示、アクセス解析タグ、公開サイト URL、多言語対応、著者名表示、OGP 画像デザイン、「読者が見るサイト」を返し、設定を反映できる管理者のトークンには「公開したら知らせる URL」も返す。
 * `syncFetchSettings` は DB にサイト名がなければ空を返し、表示用の既定サイト名で埋めない。英語のサイト名・日本語の説明文・公開サイト URL はメモリ上の設定にフォールバックする。多言語対応・著者名表示・OGP 画像デザインは公開サーバーで有効な値を返す。PC 側の `FetchSettingsFromRemote` は空または欠けている文字列を飛ばし、既定値で埋めずに PC の値を保つ。真偽値は項目があれば `false` も取り込む。未反映の基本設定や、通信中のローカル設定の変更があれば、その回の取り込みを見送る。
 * `StartRemoteBackgroundSync(user, fetchSettings)` は、初回招待参加だけ `fetchSettings=true` で呼び、基本設定の取得後に `SyncPublishedFromRemote` を実行する。基本設定の取得に失敗しても公開済み記事の取り込みは試す。設定画面からの招待参加は `fetchSettings=false` で呼び、PC の基本設定を保ったまま公開済み記事・メディアの取り込みを始める。
 
@@ -1229,7 +1229,7 @@ PC 上で使う配布版の動作モードです。管理画面は `127.0.0.1` �
   * **接続テスト**（`TestConnection`）: ブランチを読み取り（404・409 ならブランチ未作成または空のリポジトリとして続ける）、さらに `POST /git/blobs` でプローブ用の Blob（`sorus connection test`）を作り、`contents:write` があることを確かめる。Blob はどの Tree・参照にも入らないので、サイトには影響しない。
   * **設定の検証**（`GitHubPagesConfig.Validate`）: 持ち主・リポジトリ名は GitHub の命名規則の正規表現、ブランチは `git check-ref-format` 相当（`..`、`@{`、`.lock`、`.` で始まる要素などを拒否）、フォルダは空か `docs` のみ。API のエラーは `GitHubError.Code`（`auth`・`rate_limited`・`permission`・`not_found`・`conflict`・`validation`）に分類する。
   * **公開サイトの URL**: 保存時に `https://<owner>.github.io`（`<owner>.github.io` 以外のリポジトリなら `/<repo>` を付ける）を入れる。`base_url` がすでに独自ドメインなら上書きしない。
-* **Cloudflare CDN Cache Purge**: Zone ID と API Token を設定し、Cache Purge API を呼び出す。接続テストはサイト全体をパージする。自動パージは、反映でアップロードまたは削除が行われた後に実行する。失敗は反映結果の警告に記録する。
+* **Cloudflare CDN Cache Purge**: Zone ID と API Token を設定し、Cache Purge API を呼び出す。接続テストはサイト全体をパージする。自動パージは、読者に見える内容が変わった反映（アップロード・削除があったか、前回と今回の書き出しの要約が違う。`runReflectWithCDN` の `changed`）の後に実行する。失敗は反映結果の警告に記録する。
 * **公開サイトのヘルスチェック**: 反映成功後にバックグラウンドで実行し、設定した公開 URL のトップページ、HTTP ステータス、HTML Content-Type、TLS 証明書の残存期間、`sitemap.xml` を確認する。HTTP リクエストと DNS 解決を含め最大10秒で打ち切り、結果を `settings.publish_health_status` に保存して公開先画面に表示する。SSRF 対策として、検査先は公開 IP アドレスに限定し（`publicHealthTarget`。判定はテーマの取り込みと同じ `theme.CheckPublicAddr`）、リダイレクト先も検査する。名前は1度だけ解決して、全部の答えが公開アドレスであることを確かめ、確かめたアドレスに固定して接続する（`publicDialer`。DNS リバインディング対策。答えに1つでも公開されていないアドレスがあれば接続しない）。これは閲覧可能性の診断であり、認証が必要なサイトの検査には対応しない。
 * **予約投稿**: `internal/scheduler` が予約の公開日時が来たことを知らせたら（`SetOnPublished` → `onScheduledPublished`）、公開先が設定されていれば少し待ってまとめて自動で反映する。sorus が止まっている間に過ぎた予約は、ホームで反映するかを尋ねる。ホームの確認は1回だけ出し（`overdueAsked`）、「あとで」で閉じても、手動の反映が成功するまでは予約の時刻による自動の反映を止めたままにする（`st.overdue` は手動の成功でだけ戻る）。成功した反映を始めた時刻は `publish_last_success_started_at` に保存し、終了の判断（`PendingScheduledReflects`）に使う。予約の考え方は「23. 予約投稿の考え方」。
 * パスワードと API トークンは DB の設定に保存し、画面には表示しない。
@@ -1303,13 +1303,13 @@ PC 上で使う配布版の動作モードです。管理画面は `127.0.0.1` �
 | :--- | :--- |
 | [`internal/server/headless_api.go`](../internal/server/headless_api.go) | JSON の型・読取ハンドラー・公開対象の判定。`publishedCondition` と公開言語で絞り、本文・翻訳・SEO などの生成には公開ページの処理を再利用する |
 | [`internal/server/server.go`](../internal/server/server.go)、[`internal/server/cache_middleware.go`](../internal/server/cache_middleware.go) | 読取ルートの登録、ライブ応答の CORS・`noindex`・弱い `ETag`、外部表示モードの `readerSite` |
-| [`internal/server/export.go`](../internal/server/export.go) | `exportHeadlessData` が内部 `GET` で受け取った応答を `api-data/` に保存。添付資料のリンク書き換え、参照画像の収集、`_headers` の生成、外部表示モードでの出力制御も担当する |
+| [`internal/server/export.go`](../internal/server/export.go) | `exportHeadlessData` が内部 `GET` で受け取った応答を `api-data/` に保存し、記事の数と動的 OGP 画像のスラッグ（`contentOGImage`）を集める。HTML のページ（`exportLangPages`）は外部表示モードでは呼ばない。添付資料のリンク書き換え、参照画像の収集、`_headers` の生成も担当する |
 | [`internal/server/handlers_publish_hooks.go`](../internal/server/handlers_publish_hooks.go) | 公開先の設定・保存・試験送信、Deploy Hook の URL 検証と送信。名前の解決と検証済み IP への接続は `public_dial.go` の `publicDialer` が担当する |
 | [`templates/admin/partials/headless_settings.html`](../templates/admin/partials/headless_settings.html) | 公開先2画面に共通の折りたたみ。確認と試験送信は `static/js/headless_settings.js`、文言は `internal/i18n/i18n.go` |
 | [`internal/server/handlers_design_preview.go`](../internal/server/handlers_design_preview.go) | デスクトップ版で、編集フォームの写しを `/_preview/<token>.json` に出し、その URL を `sorus_preview` クエリで確認用ページに渡す |
 
-- **設定の反映**。保存と試験送信は管理者専用の `POST /admin/publish/headless` と `POST /admin/publish/headless/test`。`deploy_hook_url` と `external_site_url` を変更すると基本設定を未反映として記録し、`sync_settings` で送る。`fetch_settings` では同期設定権限のあるトークンにだけ `deploy_hook_url` の値を返す。`external_preview_url` はデスクトップ版のローカル設定。
-- **Deploy Hook**。静的反映は成功し、ファイルのアップロードまたは削除があったときに `notifyAfterReflect` から送信。ライブ配信は `scheduleSiteChangedHook` が公開・更新・取り下げ・予約時刻到来・設定反映などを10秒間まとめてから送信する。ライブ送信の対象は `!cfg.Desktop && activePublishMethod() == ""` のインスタンス（公開専用モードを含む）。フックは公開アドレスの HTTPS に限定し、リダイレクトを追わない。
+- **設定の反映**。保存と試験送信は管理者専用の `POST /admin/publish/headless` と `POST /admin/publish/headless/test`。`deploy_hook_url` と `external_site_url` はサイトに1つの基本設定で、変更すると未反映として記録し、ほかの基本設定と同じく `sync_settings` で PC の値を送る（どの公開サーバーで入れたかは覚えない）。`fetch_settings` では同期設定権限のあるトークンにだけ `deploy_hook_url` の値を返す。`external_preview_url` はデスクトップ版のローカル設定。URL の検査は `normalizeDeployHookURL`・`normalizeExternalSiteURL`・`normalizePreviewPageURL` に1つずつまとめ、PC の保存・試験送信・`sync_settings` で共有する。
+- **Deploy Hook**。静的反映は成功し、読者に見える内容が変わった（`changed`）ときに `notifyAfterReflect` から送信し、結果を `publishOutcome.Notify`（`deployHookResult`）に入れる。ダッシュボードの1行は `deployHookResult.Text` で表示言語にする。ライブ配信は `scheduleSiteChangedHook` が公開・更新・取り下げ・予約時刻到来・設定反映などを10秒間まとめてから送信する。ライブ送信の対象は `!cfg.Desktop && activePublishMethod() == ""` のインスタンス（公開専用モードを含む）。フックは公開アドレスの HTTPS に限定し、リダイレクトを追わない。
 - **配信元の扱い**。公開データの絶対リンクは設定された公開 URL（静的書き出しで上書き可）を使う。`/api-data/` は固定ページの予約語で、`api-data` を固定ページのスラッグに使えない。`readerSite` が外部表示モードで `404` にするのは読者向けのページやフィードなど。JSON、アップロード画像、添付資料、OGP 画像は配信を続ける。静的書き出しでは HTML、フィード、サイトマップ、`llms.txt`・`llms-full.txt`、`search-index.json` などの出力を止める。公開サーバーの閲覧制限とメンテナンス表示は `readerSite`・公開データのルートより先に判定する。
 - **プレビューの制約**。JSON は公開データの詳細と同じ型を使い、トークンの有効期間は30分。デスクトップ版のループバックホストだけに応答し、CORS と共有キャッシュの対象外。確認ページを配信するこの PC 上のサーバーが取得する。
 - **検証**。`headless_export_test.go` で JSON の型・公開対象・ヘッダー・ライブ配信と静的書き出しの一致を確認する。`headless_hooks_test.go` でフックの検証と送信、設定の同期、外部表示モード、下書きの JSON プレビューを確認する。

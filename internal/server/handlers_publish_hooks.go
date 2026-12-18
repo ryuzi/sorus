@@ -25,12 +25,11 @@ import (
 //
 //   - 記事データの URL: 公開先とこの PC の /api-data/site.json（headless_api.go）。
 //   - 公開したら知らせる URL（settingDeployHookURL）: 読者に見える内容が変わったら、ほかのサイトを作り直してもらうために POST で
-//     知らせる（sendDeployHook）。静的サイトへの反映では、変わったファイルを送り終えたあとに PC から1回（runReflectWithCDN）。
+//     知らせる（deployHookConfig.send）。静的サイトへの反映では、読者に見える内容が変わった反映のあとに PC から1回（runReflectWithCDN）。
 //     公開サーバー（この sorus が読者にサイトを見せている）では、公開・更新・取り下げ・予約時刻の到来・サイト構成の変更のあとに、
-//     少し待ってまとめてから1回（scheduleSiteChangedHook）。PC はこの URL を「公開サーバーへ反映する」（sync_settings）で
-//     公開サーバーに送り、参加したとき（fetch_settings）に受け取る。秘密の値として扱い、保存したあとは画面に出さない。
-//     どの公開サーバーの URL か（settingDeployHookRemote）も覚え、その公開サーバーにだけ送る（remoteDeployHook。ほかの公開サーバーに
-//     参加し直しても、前の公開サーバーの秘密の URL を送らない）。
+//     少し待ってまとめてから1回（scheduleSiteChangedHook）。PC はほかの基本設定と同じく「公開サーバーへ反映する」（sync_settings）で
+//     公開サーバーに送り、参加したとき（fetch_settings。管理者のトークンだけ）に受け取る。秘密の値として扱い、保存したあとは画面に
+//     出さない。
 //   - 読者が見るサイト（settingExternalSiteURL。外部表示モード）: 入れると、SORUS は HTML のページ・フィード・サイトマップ・
 //     llms.txt・検索用インデックス・PWA のファイルを出さず、記事データ（/api-data/*）とファイル（uploads・attachments・
 //     og-image）だけを出す（静的な書き出しは export.go、ライブの配信は server.go の readerSite）。公開サーバーにも送る。
@@ -43,9 +42,6 @@ import (
 const (
 	// settingDeployHookURL は「公開したら知らせる URL」（https の URL）。
 	settingDeployHookURL = "deploy_hook_url"
-	// settingDeployHookRemote は「公開したら知らせる URL」を入れた・受け取ったときに接続していた公開サーバーの URL（remoteConfig.URL。
-	// 接続していなければ空）。この URL を公開サーバーへ送るのは、同じ公開サーバーに反映するときだけ（remoteDeployHook）。
-	settingDeployHookRemote = "deploy_hook_remote"
 	// settingExternalSiteURL は「読者が見るサイト」の URL。入っていれば外部表示モード。
 	settingExternalSiteURL = "external_site_url"
 	// settingExternalPreviewURL は「確認に使うページ」の URL。
@@ -112,6 +108,17 @@ func deployHookErrorKey(err error) string {
 	return "headless_err_hook_url"
 }
 
+// normalizeExternalSiteURL は「読者が見るサイト」を確かめて返す。公開サイトの URL と同じ形（http・https で、ID・パスワード・
+// クエリ・フラグメントが無い。normalizeSiteURL）で、長さは maxHeadlessURLLength まで。PC の保存と公開サーバーの sync_settings が
+// 同じこの関数で確かめる。
+func normalizeExternalSiteURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) > maxHeadlessURLLength || hasControl(raw) {
+		return "", errHeadlessURL
+	}
+	return normalizeSiteURL(raw)
+}
+
 // normalizePreviewPageURL は「確認に使うページ」を確かめて返す。この PC で動かしている表示用のサイト（http://localhost:3000 など）
 // も使うため、http と https のどちらも許す。クエリは残し、ID・パスワードとフラグメントは断る。
 func normalizePreviewPageURL(raw string) (string, error) {
@@ -136,16 +143,6 @@ func previewPageTarget(page, jsonURL string) (string, error) {
 	return u.String(), nil
 }
 
-// remoteDeployHook は公開サーバー remoteURL（remoteConfig.URL）へ送ってよい「公開したら知らせる URL」を返す。ok は送ってよいか
-// （URL がその公開サーバーのものか。settingDeployHookRemote）。ほかの公開サーバー・静的サイトのために入れた URL は送らず
-// （公開サーバーの値もそのまま残す）、その公開サーバーに接続して入れ直すまで待つ。
-func (s *Server) remoteDeployHook(remoteURL string) (hook string, ok bool) {
-	if remoteURL == "" || s.getSetting(settingDeployHookRemote, "") != remoteURL {
-		return "", false
-	}
-	return s.getSetting(settingDeployHookURL, ""), true
-}
-
 // externalSiteURL は「読者が見るサイト」の URL を返す（未設定なら空）。
 func (s *Server) externalSiteURL() string { return s.getSetting(settingExternalSiteURL, "") }
 
@@ -163,8 +160,7 @@ type headlessView struct {
 	// 記事データの URL（デスクトップモードだけ）。
 	SiteDataURL  string
 	LocalDataURL string
-	// HookSaved は「公開したら知らせる URL」を保存してあるか。公開サーバーの画面では、つないでいる公開サーバーの URL を保存して
-	// あるか（remoteDeployHook。ほかの公開サーバーのために入れた URL は送らないため、保存していないものとして見せる）。
+	// HookSaved は「公開したら知らせる URL」を保存してあるか（静的サイト・公開サーバーのどちらの画面でも同じ値）。
 	HookSaved bool
 	// ExternalSiteURL・PreviewURL は「読者が見るサイト」「確認に使うページ」の欄の値。ExternalSaved は「読者が見るサイト」を
 	// 保存してあるか（空から入れて保存するときだけ確かめる）。
@@ -195,10 +191,6 @@ func (s *Server) headlessViewFor(c echo.Context, ret string) *headlessView {
 		Open: c.QueryParam("flash") == "headless_saved",
 	}
 	v.ExternalSaved = v.ExternalSiteURL != ""
-	if ret == headlessReturnRemote {
-		hook, ok := s.remoteDeployHook(s.loadRemoteConfig().URL)
-		v.HookSaved = ok && hook != ""
-	}
 	site := s.getBaseURL()
 	if ret == headlessReturnRemote && !publicSiteOrigin(site) {
 		// 公開サイトの URL が無ければ、つないでいる公開サーバー（記事データを出しているサーバー）の URL を使う。
@@ -224,8 +216,7 @@ func publicSiteOrigin(site string) bool {
 }
 
 // handleHeadlessSave は「ほかのサイトやアプリで使う」を保存する（POST /admin/publish/headless。return=static|remote で
-// 戻る画面を決める）。知らせる URL の欄が空なら保存済みの値を残し、clear_deploy_hook で消す。知らせる URL を入れた・消したときは、
-// いま接続している公開サーバー（settingDeployHookRemote）の URL として覚える。入力に誤りがあれば何も保存せず、
+// 戻る画面を決める）。知らせる URL の欄が空なら保存済みの値を残し、clear_deploy_hook で消す。入力に誤りがあれば何も保存せず、
 // 折りたたみを開いて誤りを出したその画面を表示し直す（知らせる URL は表示しない）。公開サーバーに接続していれば、公開サーバーへ
 // 送る設定（知らせる URL・読者が見るサイト）が変わったときに基本設定を未反映として記録する（「公開サーバーへ反映する」で送る）。
 func (s *Server) handleHeadlessSave(c echo.Context) error {
@@ -239,12 +230,9 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 		preview: strings.TrimSpace(c.FormValue("external_preview_url")),
 	}
 	var errs []string
-	hook, hookRemote := s.getSetting(settingDeployHookURL, ""), s.getSetting(settingDeployHookRemote, "")
-	if in.hook != "" || c.FormValue("clear_deploy_hook") != "" {
-		hook, hookRemote = "", ""
-		if cfg := s.loadRemoteConfig(); cfg.connected() {
-			hookRemote = cfg.URL
-		}
+	hook := s.getSetting(settingDeployHookURL, "")
+	if c.FormValue("clear_deploy_hook") != "" {
+		hook = ""
 	}
 	if in.hook != "" {
 		u, err := normalizeDeployHookURL(in.hook)
@@ -255,8 +243,8 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 	}
 	site := ""
 	if in.site != "" {
-		u, err := normalizeSiteURL(in.site)
-		if err != nil || len(in.site) > maxHeadlessURLLength {
+		u, err := normalizeExternalSiteURL(in.site)
+		if err != nil {
 			errs = append(errs, localizedMessage(c, "headless_err_site_url"))
 		}
 		site = u
@@ -278,14 +266,14 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 		v.ExternalSiteURL, v.PreviewURL, v.Open, v.Errors = in.site, in.preview, true, errs
 		return s.renderHeadlessError(c, ret, v)
 	}
-	before := [3]string{s.getSetting(settingDeployHookURL, ""), s.getSetting(settingDeployHookRemote, ""), s.externalSiteURL()}
+	before := [2]string{s.getSetting(settingDeployHookURL, ""), s.externalSiteURL()}
 	tx, err := s.db.Beginx()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for key, value := range map[string]string{settingDeployHookURL: hook, settingDeployHookRemote: hookRemote,
-		settingExternalSiteURL: site, settingExternalPreviewURL: preview} {
+	for key, value := range map[string]string{settingDeployHookURL: hook, settingExternalSiteURL: site,
+		settingExternalPreviewURL: preview} {
 		if err := upsertSetting(tx, key, value); err != nil {
 			return err
 		}
@@ -293,7 +281,7 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if before != [3]string{hook, hookRemote, site} {
+	if before != [2]string{hook, site} {
 		s.markRemoteDirty(c, remoteDirtyGeneral)
 	}
 	if ret == headlessReturnRemote {
@@ -316,23 +304,32 @@ func (s *Server) renderHeadlessError(c echo.Context, ret string, v *headlessView
 }
 
 // handleDeployHookTest は「試しに送る」。欄に入れた URL（空なら保存済みの URL）へ、試しの知らせを1回送り、結果を表示言語の
-// 1行で返す（常に 200）。保存はしない。
+// 1行で返す（常に 200）。保存はしない。入れた URL の形の誤りは、保存と同じ文で伝える（どちらのボタンでも言うことを揃える）。
+// 入れた URL に届いたときは、まだ保存していないことと次の1手（保存）を添える。
 func (s *Server) handleDeployHookTest(c echo.Context) error {
-	lang := string(language(c))
-	raw := strings.TrimSpace(c.FormValue("deploy_hook_url"))
+	typed := strings.TrimSpace(c.FormValue("deploy_hook_url"))
+	saved := s.getSetting(settingDeployHookURL, "")
+	raw := typed
 	if raw == "" {
-		raw = s.getSetting(settingDeployHookURL, "")
+		raw = saved
 	}
 	if raw == "" {
-		return c.JSON(http.StatusOK, publishTestResult{Message: i18n.Translate(lang, "headless_hook_test_empty")})
+		return c.JSON(http.StatusOK, publishTestResult{Message: localizedMessage(c, "headless_hook_test_empty")})
+	}
+	if _, err := normalizeDeployHookURL(raw); err != nil {
+		return c.JSON(http.StatusOK, publishTestResult{Message: localizedMessage(c, deployHookErrorKey(err))})
 	}
 	ctx, cancel := context.WithTimeout(c.Request().Context(), deployHookAttemptTimeout+5*time.Second)
 	defer cancel()
 	res := s.deployHook.send(ctx, raw, deployHookEventTest, 1)
-	if res.OK {
-		return c.JSON(http.StatusOK, publishTestResult{OK: true, Message: i18n.Translate(lang, "headless_hook_test_ok")})
+	lang := string(language(c))
+	switch {
+	case !res.OK:
+		return c.JSON(http.StatusOK, publishTestResult{Message: i18n.Translate(lang, "headless_hook_test_failed", res.reason(lang))})
+	case raw != saved:
+		return c.JSON(http.StatusOK, publishTestResult{OK: true, Message: i18n.Translate(lang, "headless_hook_test_ok_unsaved")})
 	}
-	return c.JSON(http.StatusOK, publishTestResult{Message: res.message(lang)})
+	return c.JSON(http.StatusOK, publishTestResult{OK: true, Message: i18n.Translate(lang, "headless_hook_test_ok")})
 }
 
 // --- 知らせる ---
@@ -354,37 +351,42 @@ type deployHookPayload struct {
 	SentAt string `json:"sent_at"`
 }
 
-// deployHookResult は1回の知らせの結果。
+// deployHookResult は1回の知らせの結果。静的サイトへの反映の結果（publishOutcome.Notify）にもそのまま入れ、文は表示するときに
+// 表示言語で作る（Text）。
 type deployHookResult struct {
-	OK bool
+	OK bool `json:"ok"`
 	// Status は最後の応答の HTTP ステータス（応答が無ければ 0）。
-	Status int
+	Status int `json:"status,omitempty"`
 	// Reason は失敗の理由（辞書のキー。成功なら空）。
-	Reason string
+	Reason string `json:"reason,omitempty"`
 	// retry は送り直せば届くかもしれない失敗か（つながらない・時間切れ・相手の一時的な失敗）。
 	retry bool
 }
 
-// message は結果 r を言語 lang の1行にする。失敗なら、理由と次の1手（URL を確かめる）を添える。
-func (r deployHookResult) message(lang string) string {
+// reason は失敗の理由 r.Reason を言語 lang の句にする（HTTP のステータスはその番号を入れる）。
+func (r deployHookResult) reason(lang string) string {
+	if r.Reason == "headless_hook_reason_status" {
+		return i18n.Translate(lang, r.Reason, r.Status)
+	}
+	return i18n.Translate(lang, r.Reason)
+}
+
+// Text は公開したことを知らせた結果 r を言語 lang の1行にする。届かなければ、理由と次の1手（URL を確かめる）を添える。
+// ダッシュボードの前回の反映（publish_panel.html の publish_last）と反映の結果の文が使う。
+func (r deployHookResult) Text(lang string) string {
 	if r.OK {
 		return i18n.Translate(lang, "headless_hook_sent")
 	}
-	reason := i18n.Translate(lang, r.Reason)
-	if r.Reason == "headless_hook_reason_status" {
-		reason = i18n.Translate(lang, r.Reason, r.Status)
-	}
-	return i18n.Translate(lang, "headless_hook_failed", reason)
+	return i18n.Translate(lang, "headless_hook_failed", r.reason(lang))
 }
 
 // send は rawURL へ event の知らせを POST で送る。https の URL だけに、名前を解決したアドレスがインターネットに公開されて
 // いるときだけ接続し（publicDialer。この PC・社内のサービスへ送らない）、転送（3xx）は追わない。つながらない・時間切れ・
 // 相手の一時的な失敗（408・429・5xx）なら、待ってから attempts 回まで送り直す。
 func (d deployHookConfig) send(ctx context.Context, rawURL, event string, attempts int) deployHookResult {
+	// 呼び出し側は確かめ済みの URL（保存した値・「試しに送る」で確かめた値）を渡すが、送る直前にも同じ確かめ方で断る。
 	target, err := normalizeDeployHookURL(rawURL)
 	switch {
-	case errors.Is(err, errDeployHookHTTPS):
-		return deployHookResult{Reason: "headless_hook_reason_https"}
 	case errors.Is(err, errDeployHookPrivate):
 		return deployHookResult{Reason: "headless_hook_reason_private"}
 	case err != nil:
@@ -483,9 +485,9 @@ func deployHookFailure(err error) deployHookResult {
 	return deployHookResult{Reason: "headless_hook_reason_connect", retry: true}
 }
 
-// notifyAfterReflect は静的サイトへの反映で、変わったファイルを送り終えたあとに呼ぶ。「公開したら知らせる URL」があれば
-// 1回知らせ、結果を反映の結果 out に1行で入れる（届けば Details、届かなければ理由と次の1手を Warnings。どちらも Notify にも）。
-// 反映の結果はほかの文と同じく日本語で保存する（runReflectWithCDN）。
+// notifyAfterReflect は静的サイトへの反映で、読者に見える内容が変わった反映のあとに呼ぶ。「公開したら知らせる URL」があれば
+// 1回知らせ、結果を反映の結果 out に入れる（Notify。ダッシュボードは表示言語の1行にする）。反映の結果のほかの文と同じく、
+// 日本語の1行も届けば Details、届かなければ理由と次の1手を Warnings に入れる（runReflectWithCDN）。
 func (s *Server) notifyAfterReflect(ctx context.Context, st *publishState, out *publishOutcome) {
 	hook := s.getSetting(settingDeployHookURL, "")
 	if hook == "" {
@@ -493,8 +495,8 @@ func (s *Server) notifyAfterReflect(ctx context.Context, st *publishState, out *
 	}
 	st.setPhase(publishPhaseNotify)
 	res := s.deployHook.send(ctx, hook, deployHookEventUpdated, deployHookAttempts)
-	line := res.message(string(i18n.JA))
-	out.Notify = &publishNotify{OK: res.OK, Message: line}
+	line := res.Text(string(i18n.JA))
+	out.Notify = &res
 	if res.OK {
 		out.Details = append(out.Details, line)
 		return

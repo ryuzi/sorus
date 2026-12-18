@@ -557,31 +557,27 @@ func TestHeadlessAPI_PrivacyBoundary(t *testing.T) {
 	expectStatus(t, apiGet(t, env, "/api-data/articles/secret-scheduled-post.json"), http.StatusOK)
 }
 
-// 招待時の名前が公開サーバーでの表示名になる。著者を表示する設定でも、メールアドレスを含む名前は公開データに載せない。
-func TestHeadlessAPI_OmitsAuthorWithEmail(t *testing.T) {
+// 著者名は、公開ページ（記事の署名）と同じ規則で同じ名前を出す（公開データだけの特別な扱いをしない）。招待の名前は公開サーバーでの
+// 表示名になる。どんな名前を公開するかは名前を決めるところで決まり、出し先ごとには変えない。
+func TestHeadlessAPI_AuthorMatchesPublicPage(t *testing.T) {
 	t.Parallel()
-	env := newSyncEnvWith(t, Config{ShowAuthor: true}, nil)
-	for _, tc := range []struct {
-		slug, name string
-		show       bool
-	}{
-		{"named", "共同研究者", true},
-		{"email", "writer@example.org", false},
-		{"embedded", "共同研究者 <writer+lab@example.org>", false},
-		{"fullwidth", "共同研究者（writer＠example.org）", false},
-	} {
-		_, userID := env.syncMember(tc.name, auth.RoleWriter)
-		seedArticle(t, env.db, article.Article{Title: "研究報告", Slug: tc.slug, AuthorID: userID,
-			Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
-		res := apiGet(t, env.testEnv, "/api-data/articles/"+tc.slug+".json")
-		var post headlessArticle
-		decodeAPI(t, res, &post)
-		if tc.show {
-			if post.Author == nil || post.Author.Name != tc.name {
-				t.Errorf("%s: author = %+v, want %q", tc.slug, post.Author, tc.name)
+	for _, show := range []bool{true, false} {
+		env := newSyncEnvWith(t, Config{ShowAuthor: show}, nil)
+		for slug, name := range map[string]string{"named": "共同研究者", "email": "writer@example.org"} {
+			_, userID := env.syncMember(name, auth.RoleWriter)
+			seedArticle(t, env.db, article.Article{Title: "研究報告", Slug: slug, AuthorID: userID,
+				Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
+			html := env.newClient().get("/articles/" + slug)
+			expectStatus(t, html, http.StatusOK)
+			shown := strings.Contains(html.Body, `<span class="author">`+name+`</span>`)
+			if shown != show {
+				t.Fatalf("show_author=%v %s: public page shows the author = %v", show, slug, shown)
 			}
-		} else {
-			expectNotContainsAny(t, tc.slug, res.Body, `"author":`, "example.org")
+			var post headlessArticle
+			decodeAPI(t, apiGet(t, env.testEnv, "/api-data/articles/"+slug+".json"), &post)
+			if got := post.Author != nil && post.Author.Name == name; got != shown {
+				t.Errorf("show_author=%v %s: data author = %+v, want shown=%v like the public page", show, slug, post.Author, shown)
+			}
 		}
 	}
 }
