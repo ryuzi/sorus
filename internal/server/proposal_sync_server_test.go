@@ -55,20 +55,74 @@ type storedRevision struct {
 func TestSyncArticleVersionChangesOnEverySave(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-	v1 := syncArticleVersion(at, "題", "", "本文", "")
-	if v1 != syncArticleVersion(at, "題", "", "本文", "") {
+	v1 := syncArticleVersion(at, "題", "", "本文", "", "")
+	if v1 != syncArticleVersion(at, "題", "", "本文", "", "") {
 		t.Error("same article gave different versions")
 	}
 	for _, v := range []string{
-		syncArticleVersion(at, "題", "", "本文を直した", ""),
-		syncArticleVersion(at, "題を直した", "", "本文", ""),
-		syncArticleVersion(at, "題", "抜粋", "本文", ""),
-		syncArticleVersion(at.Add(time.Millisecond), "題", "", "本文", ""),
-		syncArticleVersion(at, "題", "", "本文", "原文の印"),
+		syncArticleVersion(at, "題", "", "本文を直した", "", ""),
+		syncArticleVersion(at, "題を直した", "", "本文", "", ""),
+		syncArticleVersion(at, "題", "抜粋", "本文", "", ""),
+		syncArticleVersion(at, "題", "", "本文", "/uploads/image.webp", ""),
+		syncArticleVersion(at.Add(time.Millisecond), "題", "", "本文", "", ""),
+		syncArticleVersion(at, "題", "", "本文", "", "原文の印"),
 	} {
 		if v == v1 {
 			t.Errorf("version did not change: %s", v)
 		}
+	}
+}
+
+func TestSyncProposalFeaturedImageDetails(t *testing.T) {
+	t.Parallel()
+	r := newSyncEnv(t)
+	const current = "/uploads/current.webp"
+	id := seedArticle(t, r.db, article.Article{Title: "公開中", Slug: "live", FeaturedImage: current, Status: article.StatusPublished})
+	tok := r.token("佐藤", auth.RoleEditor)
+	for _, proposed := range []string{"/uploads/proposed.webp", ""} {
+		r.seedProposal(id, "image", mcp.ProposalChanges{FeaturedImage: strPtr(proposed)})
+		listed := r.call(tok, SyncRequest{Action: SyncActionFetchPending})
+		var pending SyncPendingResponse
+		if err := json.Unmarshal(listed.Body.Bytes(), &pending); listed.Code != http.StatusOK || err != nil {
+			t.Fatalf("fetch_pending = %d %s (%v)", listed.Code, listed.Body, err)
+		}
+		if p := findPending(pending.Proposals, id); p == nil || p.PendingProposal == nil || p.PendingProposal.ID != "image" {
+			t.Fatalf("fetch_pending missing proposal summary: %+v", p)
+		}
+		expectNotContains(t, listed.Body.String(), `"has_featured_image"`, `"featured_image"`, `"/uploads/proposed.webp"`)
+
+		fetched := r.call(tok, SyncRequest{Action: SyncActionFetchProposal, ArticleID: id})
+		if fetched.Code != http.StatusOK {
+			t.Fatalf("fetch_proposal = %d %s", fetched.Code, fetched.Body)
+		}
+		expectContains(t, fetched.Body.String(), `"featured_image_url":"`+current+`"`, `"has_featured_image":true`)
+		if proposed == "" {
+			expectNotContains(t, fetched.Body.String(), `"featured_image"`)
+		} else {
+			expectContains(t, fetched.Body.String(), `"featured_image":"`+proposed+`"`)
+		}
+	}
+}
+
+func TestSyncResolveProposalConflictsWhenOnlyFeaturedImageChanges(t *testing.T) {
+	t.Parallel()
+	r := newSyncEnv(t)
+	id := seedArticle(t, r.db, article.Article{Title: "公開中", Slug: "live", FeaturedImage: "/uploads/original.webp", Status: article.StatusPublished})
+	r.seedProposal(id, "image", mcp.ProposalChanges{FeaturedImage: strPtr("/uploads/proposed.webp")})
+	tok := r.token("佐藤", auth.RoleEditor)
+	shown := r.fetchProposal(tok, id)
+
+	const updated = "/uploads/updated.webp"
+	if _, err := r.db.Exec(`UPDATE articles SET featured_image_url = ? WHERE id = ?`, updated, id); err != nil {
+		t.Fatal(err)
+	}
+	code, body := r.resolve(tok, id, SyncProposalAccept, "image", shown.Version)
+	var conflict SyncConflictResponse
+	if err := json.Unmarshal([]byte(body), &conflict); code != http.StatusConflict || err != nil || conflict.Code != SyncConflictCode || conflict.Article.imageURL() != updated {
+		t.Fatalf("stale accept = %d %s (%v)", code, body, err)
+	}
+	if a := r.getArticle(id); a.FeaturedImage != updated || !r.hasProposal(id) {
+		t.Errorf("stale accept left image %q and proposal %v", a.FeaturedImage, r.hasProposal(id))
 	}
 }
 

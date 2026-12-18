@@ -174,6 +174,10 @@ type inboxProposal struct {
 	TitleRow   *diffRow
 	ExcerptRow *diffRow
 	Lines      []inboxDiffLine
+	// HasFeaturedImage はアイキャッチ画像に差分があるか。プレビュー URL が空なら画像は無い。
+	HasFeaturedImage  bool
+	FeaturedImageFrom string
+	FeaturedImage     string
 	// SourceStatus・SourceNote・SourceTitle は翻訳の案が訳した原文と今の原文との関係（current・changed・unknown と、その理由、
 	// 原文のタイトル。翻訳の案でなければ空）。差分の画面で、反映する前に見せる。
 	SourceStatus string
@@ -200,7 +204,7 @@ func inboxProposalSummary(p SyncPendingArticle) *inboxProposal {
 }
 
 // inboxProposalFor は公開サーバーの記事 p（本文と案の中身を含む）に届いている変更案を、今の記事との差分にする。案が無ければ nil。
-func inboxProposalFor(p SyncPendingArticle) *inboxProposal {
+func inboxProposalFor(p SyncPendingArticle, cfg remoteConfig) *inboxProposal {
 	out := inboxProposalSummary(p)
 	if out == nil {
 		return nil
@@ -216,7 +220,24 @@ func inboxProposalFor(p SyncPendingArticle) *inboxProposal {
 	if pp.HasContent {
 		out.Lines = compactDiff(lineDiff(p.ContentMarkdown, pp.ContentMarkdown), proposalDiffContext)
 	}
+	if current := p.imageURL(); pp.HasFeaturedImage && pp.FeaturedImage != current {
+		out.HasFeaturedImage = true
+		out.FeaturedImageFrom = manuscriptFeaturedImageURL(current, cfg.URL)
+		out.FeaturedImage = manuscriptFeaturedImageURL(pp.FeaturedImage, cfg.URL)
+	}
 	return out
+}
+
+// manuscriptFeaturedImageURL は公開サーバーの同期対象の画像を PC のプレビュー用プロキシに向ける。
+func manuscriptFeaturedImageURL(raw, remoteURL string) string {
+	name, uploaded := strings.CutPrefix(strings.TrimPrefix(raw, remoteURL), UploadURLPrefix)
+	if uploaded && syncImageNamePattern.MatchString(name) {
+		return remoteUploadProxyPrefix + name
+	}
+	if strings.HasPrefix(raw, "/") && validFeaturedImageURL(raw) {
+		return remoteURL + raw
+	}
+	return raw
 }
 
 // compactDiff は差分 rows のうち、変わった行とその前後 context 行だけを残し、離れた同じ行は数にまとめる。
@@ -455,7 +476,7 @@ func (s *Server) handleManuscriptProposal(c echo.Context) error {
 		return err
 	}
 	it := toItem(*p)
-	it.Proposal, it.BaseVersion = inboxProposalFor(*p), p.Version
+	it.Proposal, it.BaseVersion = inboxProposalFor(*p, cfg), p.Version
 	c.Response().Header().Set("Cache-Control", "no-store")
 	return s.render(c, http.StatusOK, "manuscript_proposal", pageTitle(c, "manuscript_proposal_page_title"),
 		manuscriptProposalData{Item: it})

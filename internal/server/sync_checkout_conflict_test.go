@@ -291,7 +291,7 @@ func TestSyncResolveProposal(t *testing.T) {
 		req := SyncRequest{Action: SyncActionResolveProposal, ArticleID: id, ProposalAction: action, ProposalID: proposalID}
 		if action == SyncProposalAccept {
 			a := env.getArticle(id)
-			req.BaseVersion = syncArticleVersion(a.UpdatedAt, a.Title, a.Excerpt, a.ContentMarkdown, "")
+			req.BaseVersion = syncArticleVersion(a.UpdatedAt, a.Title, a.Excerpt, a.ContentMarkdown, a.FeaturedImage, "")
 		}
 		return req
 	}

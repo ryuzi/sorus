@@ -2229,7 +2229,7 @@ func (s *Server) decorateSyncPending(c echo.Context, p *SyncPendingArticle, now 
 	return nil
 }
 
-// syncProposalSummary は記事 cur に届いている変更案を、cur に重ねた後のタイトル・抜粋・本文とともに返す。無ければ nil。
+// syncProposalSummary は記事 cur に届いている変更案を、cur に重ねた後のタイトル・抜粋・本文・アイキャッチ画像とともに返す。無ければ nil。
 func (s *Server) syncProposalSummary(c echo.Context, cur *article.Article) (*SyncProposalSummary, error) {
 	p, err := mcp.LoadProposal(c.Request().Context(), s.db, cur.ID)
 	if err != nil || p == nil {
@@ -2256,6 +2256,9 @@ func (s *Server) syncProposalSummary(c echo.Context, cur *article.Article) (*Syn
 	}
 	if out.HasContent {
 		out.ContentMarkdown = next.ContentMarkdown
+	}
+	if p.Changes.FeaturedImage != nil {
+		out.HasFeaturedImage, out.FeaturedImage = true, next.FeaturedImage
 	}
 	// 翻訳の案は、差分の画面で原文の状態（変わった・確かめられない）を見せ、その印を記事の版に含める。
 	if ps := s.checkProposalSource(c, p, cur); ps != nil {

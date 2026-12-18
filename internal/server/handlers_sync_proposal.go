@@ -33,12 +33,11 @@ import (
 // 新しい案に置き換わった、記事がゴミ箱に移った）ことを示す。
 var errProposalGone = errors.New("server: proposal already resolved")
 
-// syncArticleVersion は記事の版を返す。保存のたびに変わる更新日時（秒未満を含む）と、差分に出すタイトル・抜粋・本文、翻訳の案なら
-// 今の原文の印 source（mcp.SourceFingerprint。無ければ空）から作る（時計の粗い環境で同じ時刻に2回保存されても、中身が違えば
-// 違う版になる。差分を見せた後に原文が変わっても違う版になる）。PC は比べるだけで、中身は読まない。
-func syncArticleVersion(updatedAt time.Time, title, excerpt, content, source string) string {
+// syncArticleVersion は記事の版を返す。更新日時（秒未満を含む）と、差分に出すタイトル・抜粋・本文・アイキャッチ画像、翻訳の案なら
+// 今の原文の印 source（mcp.SourceFingerprint。無ければ空）から作る。更新日時が同じでも、記事の中身や原文の印が変われば版は変わる。
+func syncArticleVersion(updatedAt time.Time, title, excerpt, content, featuredImage, source string) string {
 	h := sha256.New()
-	for _, v := range []string{updatedAt.UTC().Format(time.RFC3339Nano), title, excerpt, content, source} {
+	for _, v := range []string{updatedAt.UTC().Format(time.RFC3339Nano), title, excerpt, content, featuredImage, source} {
 		h.Write([]byte(v))
 		h.Write([]byte{0})
 	}
@@ -64,7 +63,7 @@ func (s *Server) syncProposalArticle(c echo.Context, id string) (*SyncPendingArt
 	if p.PendingProposal != nil {
 		source = p.PendingProposal.sourceSeen
 	}
-	p.Version = syncArticleVersion(p.UpdatedAt, p.Title, p.Excerpt, p.ContentMarkdown, source)
+	p.Version = syncArticleVersion(p.UpdatedAt, p.Title, p.Excerpt, p.ContentMarkdown, p.imageURL(), source)
 	return p, nil
 }
 
@@ -87,10 +86,11 @@ func (s *Server) syncFetchProposal(c echo.Context, req *SyncRequest) error {
 	return c.JSON(http.StatusOK, SyncProposalResponse{Action: SyncActionFetchProposal, Article: *p})
 }
 
-// dropContents は一覧に添える変更案から中身（案を重ねた後のタイトル・抜粋・本文）を除き、概要だけにする。p が nil なら何もしない。
+// dropContents は一覧に添える変更案から差分画面用の値を除く。p が nil なら何もしない。
 func (p *SyncProposalSummary) dropContents() {
 	if p != nil {
 		p.Title, p.Excerpt, p.ContentMarkdown = "", "", ""
+		p.HasFeaturedImage, p.FeaturedImage = false, ""
 	}
 }
 
@@ -218,7 +218,7 @@ func (s *Server) acceptSyncProposal(c echo.Context, a *article.Article, p *mcp.P
 	if ps != nil {
 		seen = ps.Seen
 	}
-	if base != syncArticleVersion(a.UpdatedAt, a.Title, a.Excerpt, a.ContentMarkdown, seen) {
+	if base != syncArticleVersion(a.UpdatedAt, a.Title, a.Excerpt, a.ContentMarkdown, a.FeaturedImage, seen) {
 		return nil, article.ErrChanged
 	}
 	next := p.Changes.Apply(*a)
@@ -239,7 +239,7 @@ func (s *Server) acceptSyncProposal(c echo.Context, a *article.Article, p *mcp.P
 		if err != nil {
 			return err
 		}
-		if syncArticleVersion(cur.UpdatedAt, cur.Title, cur.Excerpt, cur.ContentMarkdown, curSeen) != base {
+		if syncArticleVersion(cur.UpdatedAt, cur.Title, cur.Excerpt, cur.ContentMarkdown, cur.FeaturedImage, curSeen) != base {
 			return article.ErrChanged
 		}
 		if err := checkout(cur, now); err != nil {
@@ -279,7 +279,7 @@ func (s *Server) acceptSyncProposal(c echo.Context, a *article.Article, p *mcp.P
 	if !(&article.Article{CheckedOutBy: written.CheckedOutBy, CheckedOutAt: written.CheckedOutAt}).IsCheckedOut(s.now()) {
 		written.CheckedOutBy, written.CheckedOutAt, written.CheckedOutClient = "", nil, ""
 	}
-	written.Version = syncArticleVersion(written.UpdatedAt, written.Title, written.Excerpt, written.ContentMarkdown, "")
+	written.Version = syncArticleVersion(written.UpdatedAt, written.Title, written.Excerpt, written.ContentMarkdown, written.imageURL(), "")
 	return written, nil
 }
 
