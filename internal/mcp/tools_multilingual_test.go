@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
+	"time"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
@@ -327,64 +329,81 @@ func TestMultilingualPermissions(t *testing.T) {
 	expectContains(t, rErr.Error(), "閲覧者は翻訳記事を作成・編集できません")
 }
 
-func TestSyncTranslation_ForceFlag(t *testing.T) {
-	fake := &fakeAI{}
-	env := newTestEnv(t, Config{AI: fake})
+func TestTranslationProposalsForAllArticleStates(t *testing.T) {
+	for _, state := range []article.Status{article.StatusDraft, article.StatusReview, article.StatusScheduled, article.StatusPublished} {
+		t.Run(string(state), func(t *testing.T) {
+			env := newTestEnv(t, Config{PublicOnly: true, AI: &fakeAI{}})
+			jaID, enID := seedTranslationPair(env)
+			status := state
+			var publishedAt *time.Time
+			switch state {
+			case article.StatusScheduled:
+				status = article.StatusPublished
+				at := time.Now().Add(time.Hour).UTC()
+				publishedAt = &at
+			case article.StatusPublished:
+				at := time.Now().Add(-time.Hour).UTC()
+				publishedAt = &at
+			}
+			mustExec(t, env.db, `UPDATE articles SET status = ?, published_at = ?, is_outdated = 1 WHERE id = ?`, status, publishedAt, enID)
+			before := env.article(enID)
+			assertProposal := func(summary *proposalSummary, kind, title, content string) {
+				t.Helper()
+				p, err := LoadProposal(t.Context(), env.db, enID)
+				if err != nil || p == nil || summary == nil || summary.ID != p.ID || p.Kind != kind || p.ProposedBy != writerA.ID ||
+					p.SourceArticleID != jaID || p.Changes.Title == nil || *p.Changes.Title != title ||
+					p.Changes.ContentMarkdown == nil || *p.Changes.ContentMarkdown != content {
+					t.Fatalf("proposal = %+v, %v (summary %+v)", p, err, summary)
+				}
+				after := env.article(enID)
+				if after.Title != before.Title || after.ContentMarkdown != before.ContentMarkdown || !after.IsOutdated ||
+					after.Status != before.Status || !timePtrEqual(after.PublishedAt, before.PublishedAt) || !after.UpdatedAt.Equal(before.UpdatedAt) {
+					t.Errorf("translation changed before confirmation: %+v", after)
+				}
+			}
 
-	// 1. 原文記事作成
-	var resJA saveDraftResult
-	env.toolOK(editor.ID, "cms_save_draft", map[string]any{
-		"title":            "日本語記事",
-		"content_markdown": "日本語本文",
-		"lang":             "ja",
-	}, &resJA)
-	jaID := resJA.Article.ID
+			var create createTranslationResult
+			env.toolOK(writerA.ID, "cms_create_translation", map[string]any{
+				"source_article_id": jaID, "target_lang": "en", "title": "Updated translation", "content_markdown": "Updated body",
+			}, &create)
+			if create.Created || !create.NeedsConfirmation || create.Article.Status != state {
+				t.Fatalf("create result = %+v", create)
+			}
+			assertProposal(create.Proposal, ProposalTranslation, "Updated translation", "Updated body")
 
-	// 2. 英語翻訳記事を作成
-	var resEN createTranslationResult
-	env.toolOK(editor.ID, "cms_create_translation", map[string]any{
-		"source_article_id": jaID,
-		"target_lang":       "en",
-	}, &resEN)
-	enID := resEN.Article.ID
-
-	// 英語記事の著者を writerA に設定し、直接公開状態にする
-	mustExec(t, env.db, `UPDATE articles SET author_id = ?, status = 'published', published_at = CURRENT_TIMESTAMP WHERE id = ?`, writerA.ID, enID)
-
-	// 原文を更新して翻訳を outdated にする（MCP からの本文の変更は案になるため、管理画面で保存したのと同じ状態を直接作る）
-	mustExec(t, env.db, `UPDATE articles SET title = '日本語記事更新版', content_markdown = '日本語本文更新版' WHERE id = ?`, jaID)
-	if err := env.server.articles.MarkTranslationsOutdated(context.Background(), jaID, jaID); err != nil {
-		t.Fatal(err)
+			args := map[string]any{"article_id": enID}
+			var sync syncTranslationResult
+			env.toolOK(writerA.ID, "cms_sync_translation", args, &sync)
+			if sync.Synced || !sync.NeedsConfirmation || sync.Article.Status != state {
+				t.Fatalf("sync result = %+v", sync)
+			}
+			assertProposal(sync.Proposal, ProposalTranslationSync, "Translated", "Translated")
+			if state == article.StatusPublished {
+				args["force"] = true
+				var legacy syncTranslationResult
+				env.toolOK(writerA.ID, "cms_sync_translation", args, &legacy)
+				if legacy.Synced || !legacy.NeedsConfirmation {
+					t.Fatalf("sync result with legacy force argument = %+v", legacy)
+				}
+				assertProposal(legacy.Proposal, ProposalTranslationSync, "Translated", "Translated")
+			}
+		})
 	}
-	mustExec(t, env.db, `UPDATE articles SET title = 'Published English', content_markdown = 'Published body' WHERE id = ?`, enID)
+}
 
-	var detailBefore articleDetail
-	env.toolOK(editor.ID, "cms_get_article", map[string]any{"article_id": enID}, &detailBefore)
-	if !detailBefore.IsOutdated {
-		t.Fatalf("expected en article to be outdated after source update")
+func TestSyncTranslationOffersOptionalForce(t *testing.T) {
+	for _, tool := range (&Server{}).multilingualTools() {
+		if tool.info.Name != "cms_sync_translation" {
+			continue
+		}
+		schema := tool.info.InputSchema
+		props, _ := schema["properties"].(map[string]any)
+		force, _ := props["force"].(map[string]any)
+		required, _ := schema["required"].([]string)
+		if force["type"] != "boolean" || slices.Contains(required, "force") {
+			t.Errorf("force schema = %v, required properties = %v", force, required)
+		}
+		return
 	}
-
-	// force: false（省略）での再同期 -> 公開中記事のサイレント下書き化を防止し、エラーを返すこと
-	expectContains(t, env.toolErr(editor.ID, "cms_sync_translation", map[string]any{
-		"article_id": enID,
-	}), "force: true を指定してください")
-
-	// 執筆者（writer）による force: true での公開中記事上書き -> 権限エラーで拒絶されること
-	expectContains(t, env.toolErr(writerA.ID, "cms_sync_translation", map[string]any{
-		"article_id": enID,
-		"force":      true,
-	}), "公開中の記事を変更する権限がありません")
-
-	// 編集者（editor）による force: true での再同期 -> 公開中の内容は変えずに再翻訳の案として預かること
-	var syncRes2 syncTranslationResult
-	env.toolOK(editor.ID, "cms_sync_translation", map[string]any{
-		"article_id": enID,
-		"force":      true,
-	}, &syncRes2)
-	if syncRes2.Article.Status != article.StatusPublished || !syncRes2.NeedsConfirmation || syncRes2.Synced {
-		t.Errorf("force sync result = %+v", syncRes2)
-	}
-	if a := env.article(enID); a.Title != "Published English" || a.ContentMarkdown != "Published body" || a.Status != article.StatusPublished || !a.IsOutdated {
-		t.Errorf("published translation changed before confirmation: %+v", a)
-	}
+	t.Fatal("cms_sync_translation is missing")
 }

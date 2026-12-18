@@ -124,6 +124,24 @@ func TestUploadMediaBase64AndLimits(t *testing.T) {
 	}
 }
 
+func TestUploadMediaMessageInEnglish(t *testing.T) {
+	media := newFakeMedia()
+	env := newTestEnv(t, Config{}, media.configure)
+	env.acceptLanguage = "en"
+	for _, alt := range []string{"", "The outside of the lab"} {
+		var out uploadMediaResult
+		env.toolOK(writerA.ID, "cms_upload_media", map[string]any{
+			"filename": "photo.png", "data_base64": b64("PNG"), "alt": alt,
+		}, &out)
+		expectContains(t, out.Message, "media library", "markdown", "featured_image_url")
+		if alt == "" {
+			expectContains(t, out.Message, "alt text", "cms_update_media")
+		} else if strings.Contains(out.Message, "cms_update_media") {
+			t.Errorf("message for image with alt text = %q", out.Message)
+		}
+	}
+}
+
 // formatMB の表記（上限の案内に使う）。
 func TestFormatMB(t *testing.T) {
 	for n, want := range map[int64]string{15 << 20: "15MB", 30 << 20: "30MB", 1536 << 10: "1.5MB", 64: "64B", 4096: "4KB"} {
@@ -289,15 +307,40 @@ func TestSaveDraftFeaturedImage(t *testing.T) {
 	}
 }
 
-// 公開サーバーの変更案は PC の「届いた原稿」で文章の差分だけを確かめるため、アイキャッチ画像の変更は預からない。
-func TestSaveDraftFeaturedImagePublicOnlyRefused(t *testing.T) {
+func TestSaveDraftFeaturedImageEquivalentURLs(t *testing.T) {
+	cfg := Config{GetBaseURL: func() string { return "https://example.jp" }}
+	const relative, absolute = "/uploads/old.webp", "https://example.jp/uploads/old.webp"
+	for _, tc := range []struct{ name, current, requested string }{
+		{"absolute request", relative, absolute},
+		{"relative request", absolute, relative},
+		{"encoded filename", relative, "https://EXAMPLE.JP/uploads/%6Fld.webp"},
+	} {
+		for _, status := range []article.Status{article.StatusDraft, article.StatusPublished} {
+			t.Run(string(status)+"/"+tc.name, func(t *testing.T) {
+				media := newFakeMedia()
+				env := newTestEnv(t, cfg, media.configure)
+				// ライブラリに登録されていない取り込み済みの画像でも、同じ配信パスなら検査し直さない。
+				id := env.seed(article.Article{Title: "記事", AuthorID: writerA.ID, Status: status, FeaturedImage: tc.current})
+				var out saveDraftResult
+				env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": id, "featured_image_url": tc.requested}, &out)
+				if out.NeedsConfirmation || out.Proposal != nil || env.article(id).FeaturedImage != tc.current {
+					t.Fatalf("equivalent URL changed the article or made a proposal: %+v", out)
+				}
+				if p, err := LoadProposal(t.Context(), env.db, id); err != nil || p != nil {
+					t.Errorf("proposal = %+v, %v", p, err)
+				}
+			})
+		}
+	}
+
 	media := newFakeMedia()
-	env := newTestEnv(t, Config{PublicOnly: true}, media.configure)
-	review := env.seed(article.Article{Title: "校閲待ち", Slug: "review-fi", AuthorID: writerA.ID, Status: article.StatusReview})
-	expectContains(t, env.toolErr(writerA.ID, "cms_save_draft", map[string]any{"article_id": review, "featured_image_url": "/uploads/known.webp"}),
-		"公開サーバーでは", "アイキャッチ画像")
-	if p, _ := LoadProposal(context.Background(), env.db, review); p != nil {
-		t.Errorf("proposal stored on public-only server: %+v", p)
+	env := newTestEnv(t, cfg, media.configure)
+	id := env.seed(article.Article{Title: "公開中", AuthorID: writerA.ID, Status: article.StatusPublished, FeaturedImage: relative})
+	for _, requested := range []string{
+		"https://other.example/uploads/old.webp", "//example.jp/uploads/old.webp", absolute + "?v=2", absolute + "#image",
+	} {
+		expectContains(t, env.toolErr(writerA.ID, "cms_save_draft", map[string]any{"article_id": id, "featured_image_url": requested}),
+			"メディアライブラリの画像ではありません")
 	}
 }
 

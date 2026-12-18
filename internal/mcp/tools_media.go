@@ -158,9 +158,9 @@ func (s *Server) toolUploadMedia(ctx context.Context, user *auth.User, raw json.
 		return nil, err
 	}
 	normalizeMediaItem(&item)
-	msg := "画像をメディアライブラリに登録しました。本文には markdown をそのまま書き、アイキャッチ画像にするなら cms_save_draft の featured_image_url に url を指定してください"
+	msg := tr(ctx, "mcp_msg_media_uploaded")
 	if strings.TrimSpace(item.Alt) == "" {
-		msg += "。代替テキスト（alt）が空です。画像の内容を説明する alt を cms_update_media で付けてください"
+		msg = sentences(RequestLang(ctx), msg, tr(ctx, "mcp_msg_media_missing_alt"))
 	}
 	return uploadMediaResult{MediaItem: item, Bytes: len(file.Data), Message: msg}, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -51,6 +52,44 @@ func TestPublicOnlyAcceptsProposalForPublishedArticle(t *testing.T) {
 	// スラッグの変更は公開サーバーでも断る（URL が変わる事故を防ぐ）。
 	if res := env.callTool(writerA.ID, "cms_save_draft", map[string]any{"article_id": id, "slug": "moved"}); !res.IsError {
 		t.Errorf("slug change on published article was accepted: %s", res.StructuredContent)
+	}
+}
+
+func TestPublicOnlyAcceptsFeaturedImageProposals(t *testing.T) {
+	for _, state := range []article.Status{article.StatusReview, article.StatusScheduled, article.StatusPublished} {
+		t.Run(string(state), func(t *testing.T) {
+			media := newFakeMedia()
+			env := newTestEnv(t, Config{PublicOnly: true, BaseURL: "https://example.jp"}, media.configure)
+			const current, replacement = "/uploads/old.webp", "/uploads/known.webp"
+			a := article.Article{Title: "確認する記事", AuthorID: writerB.ID, Status: state, FeaturedImage: current}
+			if state == article.StatusScheduled {
+				future := time.Now().Add(time.Hour).UTC()
+				a.Status, a.PublishedAt = article.StatusPublished, &future
+			}
+			id := env.seed(a)
+			var same saveDraftResult
+			env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": id, "featured_image_url": "https://example.jp" + current}, &same)
+			if same.NeedsConfirmation || same.Proposal != nil {
+				t.Fatalf("equivalent URL made a proposal: %+v", same)
+			}
+			expectContains(t, env.toolErr(writerA.ID, "cms_save_draft", map[string]any{"article_id": id, "featured_image_url": "/uploads/missing.webp"}),
+				"メディアライブラリの画像ではありません")
+			for _, proposed := range []string{replacement, ""} {
+				var out saveDraftResult
+				env.toolOK(writerA.ID, "cms_save_draft", map[string]any{"article_id": id, "featured_image_url": proposed}, &out)
+				if !out.NeedsConfirmation || out.Proposal == nil || out.Proposal.ConfirmURL != "" || out.Article.Status != state ||
+					!slices.Equal(out.Proposal.ChangedFields, []string{"featured_image_url"}) {
+					t.Fatalf("result = %+v / %+v", out, out.Proposal)
+				}
+				p, err := LoadProposal(t.Context(), env.db, id)
+				if err != nil || p == nil || p.Kind != ProposalEdit || p.Changes.FeaturedImage == nil || *p.Changes.FeaturedImage != proposed {
+					t.Fatalf("proposal = %+v, %v", p, err)
+				}
+				if got := env.article(id).FeaturedImage; got != current {
+					t.Errorf("featured image changed before confirmation: %q", got)
+				}
+			}
+		})
 	}
 }
 

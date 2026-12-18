@@ -55,7 +55,7 @@ func (s *Server) multilingualTools() []*tool {
 				InputSchema: objectSchema(map[string]any{
 					"article_id": stringProp("同期対象の翻訳記事 ID"),
 					"provider":   stringProp("翻訳に使用する AI プロバイダー名（省略時は既定）"),
-					"force":      boolProp("公開中の記事の再翻訳案を作る場合は true（編集者・管理者のみ。反映は SORUS の画面での確認後。下書きは force 不要）"),
+					"force":      boolProp("旧クライアントとの互換用（省略可）"),
 				}, "article_id"),
 				Annotations: &toolAnnotations{Title: "翻訳記事の再同期"},
 			},
@@ -214,7 +214,7 @@ func (s *Server) toolCreateTranslation(ctx context.Context, user *auth.User, raw
 	existing, err := s.articles.Translation(ctx, groupID, targetLang)
 	hasExisting := err == nil && existing != nil && existing.Status != article.StatusDeleted
 	if hasExisting {
-		if err := s.guardPropose(ctx, user, existing, checkEditable); err != nil {
+		if err := s.guardPropose(ctx, user, existing, checkProposable); err != nil {
 			return nil, err
 		}
 	}
@@ -261,11 +261,11 @@ func (s *Server) toolCreateTranslation(ctx context.Context, user *auth.User, raw
 	}
 
 	if hasExisting {
-		return s.proposeTranslation(ctx, user, existing.ID, srcArticle, ProposalTranslation, finalTitle, finalContent, checkEditable)
+		return s.proposeTranslation(ctx, user, existing.ID, srcArticle, ProposalTranslation, finalTitle, finalContent)
 	}
 	// AI の翻訳を待つ間に同じ言語の翻訳が作られていれば、それも置き換えずに変更案として預かる。
 	if existing2, err := s.articles.Translation(ctx, groupID, targetLang); err == nil && existing2 != nil && existing2.Status != article.StatusDeleted {
-		return s.proposeTranslation(ctx, user, existing2.ID, srcArticle, ProposalTranslation, finalTitle, finalContent, checkEditable)
+		return s.proposeTranslation(ctx, user, existing2.ID, srcArticle, ProposalTranslation, finalTitle, finalContent)
 	}
 
 	target := &article.Article{
@@ -303,16 +303,15 @@ func (s *Server) toolCreateTranslation(ctx context.Context, user *auth.User, raw
 }
 
 // proposeTranslation は翻訳の記事 targetID のタイトル・本文を title・content に置き換える案を、記事を変えずに預ける。
-// AI の翻訳を待つ間に記事が変わっていることがあるため、最新の記事を読み直し、check で変更できるかを確かめ直す。
+// AI の翻訳を待つ間に記事が変わっていることがあるため、最新の記事を読み直し、変更案を預けられるかを確かめ直す。
 // src は訳した原文（AI に渡した時点のもの）。案にはその印を残し、反映する前に原文が変わっていないかを確かめる。
 // 結果は cms_create_translation と cms_sync_translation で共通の形（createTranslationResult か syncTranslationResult）にする。
-func (s *Server) proposeTranslation(ctx context.Context, user *auth.User, targetID string, src *article.Article, kind, title, content string,
-	check editCheck) (any, error) {
+func (s *Server) proposeTranslation(ctx context.Context, user *auth.User, targetID string, src *article.Article, kind, title, content string) (any, error) {
 	latest, err := s.loadArticle(user, targetID, "")
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkWritable(user, latest, check); err != nil {
+	if err := s.checkWritable(user, latest, checkProposable); err != nil {
 		return nil, err
 	}
 	var changes ProposalChanges
@@ -348,7 +347,7 @@ func (s *Server) proposeTranslation(ctx context.Context, user *auth.User, target
 type syncTranslationArgs struct {
 	ArticleID string `json:"article_id"`
 	Provider  string `json:"provider"`
-	Force     bool   `json:"force"`
+	Force     bool   `json:"force"` // 旧クライアントとの互換用。案の受付には使わない。
 }
 
 type syncTranslationResult struct {
@@ -376,8 +375,7 @@ func (s *Server) toolSyncTranslation(ctx context.Context, user *auth.User, raw j
 	if err != nil {
 		return nil, err
 	}
-	check := checkSyncable(args.Force)
-	if err := s.guardPropose(ctx, user, targetArticle, check); err != nil {
+	if err := s.guardPropose(ctx, user, targetArticle, checkProposable); err != nil {
 		return nil, err
 	}
 
@@ -434,5 +432,5 @@ func (s *Server) toolSyncTranslation(ctx context.Context, user *auth.User, raw j
 
 	// 翻訳の記事は変えずに再翻訳の案として預ける。要更新（is_outdated）の印は、sorus の画面で案を確かめて保存したときに外れる
 	// （案を作った後に原文が変わっていた・確かめられなかったときは、保存しても要更新のまま）。
-	return s.proposeTranslation(ctx, user, targetArticle.ID, srcArticle, ProposalTranslationSync, title, translatedContent, check)
+	return s.proposeTranslation(ctx, user, targetArticle.ID, srcArticle, ProposalTranslationSync, title, translatedContent)
 }
