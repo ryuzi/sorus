@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,8 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
+	"sorus/internal/publish"
 )
 
 // hookReceiver は「公開したら知らせる URL」の受け手（https のサーバー）。名前 example.com（httptest の証明書の名前）で
@@ -72,6 +75,16 @@ func (h *hookReceiver) port() string {
 
 // url は知らせる URL（https://example.com:<port>/hooks/build）。
 func (h *hookReceiver) url() string { return "https://example.com:" + h.port() + "/hooks/build" }
+
+func installTestDeployHook(t *testing.T, s *Server) *hookReceiver {
+	t.Helper()
+	h := newHookReceiver(t)
+	s.deployHook = h.config()
+	if err := s.putSetting(settingDeployHookURL, h.url()); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
 
 // config は h へ届く接続。example.com をこのサーバー（127.0.0.1）に解決し、試験のためにこの PC のアドレスへの接続を
 // 許し、httptest の証明書を信じる。送り直す前の待ち時間は短くする。
@@ -382,6 +395,51 @@ func TestPublishDeployHookAfterReflect(t *testing.T) {
 	expectContains(t, c.get("/admin/publish/panel").Body, `data-publish-notify="error"`)
 }
 
+// Cloudflare Pages は過去の版のハッシュを覚えている。初版に戻すと送信も削除も 0 件だが、公開内容は変わる。
+func TestHeadlessDeployHookOnManifestRollback(t *testing.T) {
+	cf := newFakeCloudflareAPI(t)
+	env := newTestEnv(t)
+	s := env.server
+	h := installTestDeployHook(t, s)
+	if err := s.putSetting(settingExternalSiteURL, "https://www.example.jp"); err != nil {
+		t.Fatal(err)
+	}
+	saveCloudflareDestination(t, env.loggedIn(admin), "rollback")
+	dest := s.loadPublishConfig().destinationID()
+	id := publishedArticle(t, env, "研究報告", "report")
+	deploy := func(body string, wantCount int) (publish.Manifest, publishOutcome) {
+		t.Helper()
+		// 公開・更新日時はそのままにして、同じ本文なら同じ版になるようにする。
+		if _, err := env.db.Exec(`UPDATE articles SET content_markdown = ? WHERE id = ?`, body, id); err != nil {
+			t.Fatal(err)
+		}
+		got := s.runReflect(t.Context(), &publishState{}, publishTriggerManual)
+		if !got.OK || got.Notify == nil || !got.Notify.OK || h.count() != wantCount || cf.deployed("rollback") != wantCount {
+			t.Fatalf("deploy %d = %+v, received %d notifications", wantCount, got, h.count())
+		}
+		m, err := s.loadPublishManifest(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m, got
+	}
+	first, initial := deploy("初版", 1)
+	second, revised := deploy("新版", 2)
+	rollback, restored := deploy("初版", 3)
+	if initial.Uploaded == 0 || revised.Uploaded == 0 {
+		t.Fatalf("expected new hashes in both versions, uploaded %d and %d", initial.Uploaded, revised.Uploaded)
+	}
+	if maps.Equal(first, second) || !maps.Equal(first, rollback) {
+		t.Fatal("expected the manifest to change and then return to the first version")
+	}
+	if restored.Uploaded != 0 || restored.Deleted != 0 || strings.Contains(restored.Message, "変わったところはありません") {
+		t.Fatalf("rollback = %+v, want a changed site without uploads or deletions", restored)
+	}
+	if again := s.runReflect(t.Context(), &publishState{}, publishTriggerManual); !again.OK || again.Notify != nil || h.count() != 3 {
+		t.Errorf("unchanged deployment = %+v, received %d notifications", again, h.count())
+	}
+}
+
 // 予約投稿の自動の反映・MCP からの反映も、送り終えたあとに1回知らせる（どれも runReflectWithCDN を通る）。
 func TestPublishDeployHookAfterScheduledAndMCPReflect(t *testing.T) {
 	t.Parallel()
@@ -424,11 +482,7 @@ func TestPublishDeployHookAfterScheduledAndMCPReflect(t *testing.T) {
 func TestSyncDeployHookOnServerChanges(t *testing.T) {
 	t.Parallel()
 	e := newSyncEnv(t)
-	h := newHookReceiver(t)
-	e.server.deployHook = h.config()
-	if err := upsertSetting(e.db, settingDeployHookURL, h.url()); err != nil {
-		t.Fatal(err)
-	}
+	h := installTestDeployHook(t, e.server)
 	writer, editor, adm := e.token("writer", auth.RoleWriter), e.token("editor", auth.RoleEditor), e.token("root", auth.RoleAdmin)
 	fire := func() int { return fireReflectTimers(e.server) }
 
@@ -481,6 +535,67 @@ func TestSyncDeployHookOnServerChanges(t *testing.T) {
 	expectSyncStatus(t, e.call(editor, e.latest(publishRequest(id2))), http.StatusOK)
 	if got := e.timers.scheduled(); got != before || h.count() != 3 {
 		t.Errorf("without a hook: scheduled %d, received %d", got-before, h.count())
+	}
+}
+
+// 記事の公開時の通知が済んだあとでも、添付資料を追加・削除したらその都度知らせる。
+func TestHeadlessDeployHookOnAttachmentSync(t *testing.T) {
+	t.Parallel()
+	e := newSyncEnv(t)
+	h := installTestDeployHook(t, e.server)
+	editor := e.token("編集者", auth.RoleEditor)
+	id := publishedArticle(t, e.testEnv, "研究報告", "report")
+	att := syncAttachmentOf("0123456789abcdef0123456789abcdef", "資料.pdf", pdfData, true)
+	req := SyncRequest{Action: SyncActionSyncAttachments, ArticleID: id, Attachments: []SyncAttachment{att}}
+	added := e.call(editor, req)
+	expectSyncStatus(t, added, http.StatusOK)
+	if got := decodeSync[SyncAttachmentsResponse](t, added); !slices.Equal(got.Saved, []string{att.ID}) {
+		t.Fatalf("add = %+v", got)
+	}
+	if fired := e.timers.fire(); fired != 1 || h.count() != 1 {
+		t.Fatalf("add: fired %d timers, received %d notifications, want 1", fired, h.count())
+	}
+
+	removed := e.call(editor, SyncRequest{Action: SyncActionSyncAttachments, ArticleID: id, PruneAttachments: true})
+	expectSyncStatus(t, removed, http.StatusOK)
+	if got := decodeSync[SyncAttachmentsResponse](t, removed); !slices.Equal(got.Removed, []string{att.ID}) {
+		t.Fatalf("prune = %+v", got)
+	}
+	if fired := e.timers.fire(); fired != 1 || h.count() != 2 {
+		t.Fatalf("prune: fired %d timers, received %d notifications, want 2 total", fired, h.count())
+	}
+
+	// 公開中でも失敗した同期、または下書きへの添付なら知らせない。
+	bad := SyncRequest{Action: SyncActionSyncAttachments, ArticleID: id, Attachments: []SyncAttachment{{ID: "invalid"}}}
+	expectSyncStatus(t, e.call(editor, bad), http.StatusUnprocessableEntity)
+	unpublish(t, e.testEnv, id)
+	expectSyncStatus(t, e.call(editor, req), http.StatusOK)
+	if fired := e.timers.fire(); fired != 0 || h.count() != 2 {
+		t.Errorf("failed or draft sync: fired %d timers, received %d notifications", fired, h.count())
+	}
+}
+
+// 旧タイマーは発火済みだが、コールバックがロックを取る前に再予約が済んだ順序を再現する。
+func TestHeadlessDeployHookIgnoresSupersededTimer(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	s := env.server
+	h := installTestDeployHook(t, s)
+	s.scheduleSiteChangedHook()
+	s.hookMu.Lock()
+	old, ok := s.hookTimer.(*manualTimer)
+	s.hookMu.Unlock()
+	if !ok || !old.Stop() {
+		t.Fatal("expected a pending hook timer")
+	}
+	// done にしたので再予約時の Stop は false を返す。先に鳴った側のコールバックだけをここで進める。
+	s.scheduleSiteChangedHook()
+	old.f()
+	if got := h.count(); got != 0 {
+		t.Errorf("superseded timer sent %d notifications", got)
+	}
+	if fired := env.timers.fire(); fired != 1 || h.count() != 1 {
+		t.Errorf("replacement: fired %d timers, received %d notifications, want 1", fired, h.count())
 	}
 }
 
@@ -543,6 +658,55 @@ func TestSyncHeadlessSettingsPushAndValidate(t *testing.T) {
 	}
 }
 
+// A で設定した URL は B に送らず、B が設定済みの URL も消さない。ほかの設定は B に反映できる。
+func TestHeadlessDeployHookStaysWithOriginalRemote(t *testing.T) {
+	t.Parallel()
+	a := newRemoteEnv(t)
+	a.configure("root", auth.RoleAdmin)
+	adm := a.local.loggedIn(admin)
+	const hookA = "https://hooks.example.org/build?token=SECRET-A"
+	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"return": {"remote"}, "deploy_hook_url": {hookA}}),
+		"/admin/settings/remote?flash=headless_saved")
+	if got := a.local.setting(settingDeployHookRemote); got != a.remote.srv.URL {
+		t.Fatalf("deploy_hook_remote = %q, want %q", got, a.remote.srv.URL)
+	}
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if got := a.remote.setting(settingDeployHookURL); got != hookA {
+		t.Fatal("server A did not receive its hook")
+	}
+
+	b := newSyncEnv(t)
+	const hookB = "https://hooks.example.org/build?token=SECRET-B"
+	if err := b.server.putSetting(settingDeployHookURL, hookB); err != nil {
+		t.Fatal(err)
+	}
+	// B の保存結果だけでなく、届いた要求の中にも A の秘密が無いことを確かめる。
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if bytes.Contains(body, []byte("SECRET-A")) || bytes.Contains(body, []byte(`"deploy_hook_url"`)) {
+			t.Error("server B received a deploy hook field or server A's secret")
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		b.server.Handler().ServeHTTP(w, r)
+	}))
+	onCleanup(t, proxy.Close)
+	if err := a.local.server.saveRemoteConfig(remoteConfig{URL: proxy.URL, SyncPath: b.server.cfg.SyncAPIPath,
+		Token: b.token("root", auth.RoleAdmin)}); err != nil {
+		t.Fatal(err)
+	}
+	const site = "https://www.example.jp"
+	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"return": {"remote"}, "external_site_url": {site}}),
+		"/admin/settings/remote?flash=headless_saved")
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if b.setting(settingDeployHookURL) != hookB || b.setting(settingExternalSiteURL) != site {
+		t.Error("server B should keep its own hook and receive the new external site URL")
+	}
+}
+
 // 管理者の PC が参加したとき（fetch_settings）、「公開したら知らせる URL」「読者が見るサイト」も取り込む（次の反映で
 // 公開サーバーの値を消してしまわない）。
 func TestSyncFetchSettingsHeadlessFromRemote(t *testing.T) {
@@ -560,6 +724,31 @@ func TestSyncFetchSettingsHeadlessFromRemote(t *testing.T) {
 	}
 	if got, site := s.getSetting(settingDeployHookURL, ""), s.externalSiteURL(); got != "https://hooks.example.com/build" || site != "https://www.example.jp" {
 		t.Errorf("fetched: hook = %q, external site = %q", got, site)
+	}
+	if got := env.local.setting(settingDeployHookRemote); got != env.remote.srv.URL {
+		t.Errorf("fetched deploy_hook_remote = %q, want %q", got, env.remote.srv.URL)
+	}
+}
+
+// WordPress の旧パーマリンクと重なっても公開データを優先する。似た名前の通常のパスは引き続き転送する。
+func TestHeadlessAPIPrecedesWordPressRedirects(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	publishedArticle(t, env, "研究報告", "report")
+	if _, err := env.db.Exec(`INSERT INTO redirects (old_path, new_path, status_code) VALUES
+		('/api-data/site.json', '/articles/old', 301),
+		('/api-data/articles/report.json', '/articles/old', 301),
+		('/api-data-old', '/articles/old', 301)`); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, env.newClient().get("/api-data-old"), http.StatusMovedPermanently)
+	for _, path := range []string{"/api-data/site.json", "/api-data/articles/report.json"} {
+		var data struct{ Schema int }
+		decodeAPI(t, apiGet(t, env, path), &data)
+		if data.Schema != headlessSchema {
+			t.Errorf("%s: schema = %d", path, data.Schema)
+		}
+		expectStatus(t, apiDo(t, env, http.MethodHead, path), http.StatusOK)
 	}
 }
 
@@ -605,6 +794,71 @@ func TestHeadlessExternalModeLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectStatus(t, anon.get("/articles/live-post"), http.StatusOK)
+}
+
+// 読者向けの HTML が無いときも、管理画面からは実際のトップと記事を選択中のテーマで確認できる。
+func TestHeadlessExternalModeThemePreview(t *testing.T) {
+	t.Parallel()
+	env := newThemePreviewEnv(t)
+	if err := env.server.putSetting(settingExternalSiteURL, "https://www.example.jp"); err != nil {
+		t.Fatal(err)
+	}
+	adm := env.loggedIn(admin)
+	for _, tc := range []struct{ publicPath, previewQuery, content string }{
+		{"/", "theme=docs", "先週の記事"},
+		{"/articles/newest", "theme=docs&page=article", "新しい本文"},
+	} {
+		expectStatus(t, adm.get(tc.publicPath), http.StatusNotFound)
+		res := adm.get("/admin/settings/theme/preview?" + tc.previewQuery)
+		expectStatus(t, res, http.StatusOK)
+		expectContains(t, res.Body, `data-theme="docs"`, `class="theme-preview-bar"`, tc.content)
+	}
+}
+
+// 外部表示モードでは公開先の site.json の配信・形式を診断し、トップやサイトマップは要求しない。
+func TestHeadlessExternalModePublishHealth(t *testing.T) {
+	t.Parallel()
+	s := newTestEnv(t).server
+	if err := s.putSetting(settingExternalSiteURL, "https://www.example.jp"); err != nil {
+		t.Fatal(err)
+	}
+	s.publishHealthDialer.allow = net.IP.IsLoopback
+	const valid = `{"schema":1,"site":{"name":"研究室"}}`
+	for _, tc := range []struct {
+		name, contentType, body string
+		status                  int
+		wantState, wantKey      string
+	}{
+		{"valid", "application/json; charset=utf-8", valid, 200, "ok", "publish_health_data_ok"},
+		{"missing", "text/html", "not found", 404, "error", "publish_health_data_not_found"},
+		{"wrong content type", "text/html", valid, 200, "error", "publish_health_data_not_json"},
+		{"malformed", "application/json", `{"schema":1`, 200, "error", "publish_health_data_not_json"},
+		{"missing schema", "application/json", `{}`, 200, "error", "publish_health_data_not_json"},
+		{"wrong schema", "application/json", `{"schema":0}`, 200, "error", "publish_health_data_not_json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.RequestURI() != "/api-data/site.json" {
+					t.Errorf("unexpected health request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer site.Close()
+			if err := s.putSetting("base_url", site.URL); err != nil {
+				t.Fatal(err)
+			}
+			got := s.checkPublishHealth(t.Context())
+			if got.State != tc.wantState || got.HTTPStatus != tc.status || got.MessageKey != tc.wantKey {
+				t.Fatalf("health = %+v, want %s, HTTP %d, %s", got, tc.wantState, tc.status, tc.wantKey)
+			}
+			ja, en := i18n.Translate("ja", got.MessageKey), i18n.Translate("en", got.MessageKey)
+			if got.Message != ja || ja == en || !strings.Contains(en, "/api-data/site.json") {
+				t.Errorf("health message = %q, ja = %q, en = %q", got.Message, ja, en)
+			}
+		})
+	}
 }
 
 // 外部表示モード（静的な書き出し）: HTML のページ・フィード・サイトマップ・llms.txt・検索用インデックス・PWA のファイル・
