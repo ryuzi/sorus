@@ -54,6 +54,8 @@ type remoteSyncState struct {
 
 	// mu はバックグラウンドの取り込み（jobs・inflight・workers・idle・mediaPullAt）を守る。
 	mu sync.Mutex
+	// externalSiteKey は外部表示を確認した接続の鍵（mu で保護）。PC の設定とは別に保持する。
+	externalSiteKey string
 	// jobs は順に動かす取り込みの待ち行列。remoteMediaWorkers 個までの goroutine が前から動かす。
 	jobs []remoteJob
 	// inflight は待ち行列にあるか動いている取り込みの名前（remoteJob.key）と、終わったときに閉じる channel。同じ取り込みを
@@ -338,6 +340,9 @@ func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
 		return errors.New("server: fetch settings: unexpected response")
 	}
 	in := out.Settings
+	if in.ExternalSiteURL != nil {
+		s.rememberRemoteSite(cfg, *in.ExternalSiteURL != "")
+	}
 	updates := make(map[string]string)
 	for key, value := range map[string]*string{
 		"site_name": in.SiteName, "site_name_en": in.SiteNameEn,
@@ -628,7 +633,7 @@ func (s *Server) confirmWithdrawn(ctx context.Context, cfg remoteConfig, ids []s
 		if ctx.Err() != nil {
 			break
 		}
-		p, err := pullRemoteArticle(ctx, cfg, id)
+		p, err := s.pullRemoteArticle(ctx, cfg, id)
 		var re *remoteError
 		switch {
 		case err == nil && p.Status == article.StatusPublished:
@@ -753,6 +758,7 @@ func (s *Server) listRemotePublished(ctx context.Context, cfg remoteConfig) ([]*
 			listed = append(listed, p)
 		}
 		if !page.HasMore {
+			s.rememberRemoteSite(cfg, page.ExternalSite)
 			return listed, nil
 		}
 		boundary = listed[len(listed)-1].ID
@@ -1035,7 +1041,7 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 		}
 	}
 	ctx = context.WithValue(ctx, remoteRetryKey{}, remoteRetryPolicy{Retries: 0})
-	p, err := pullRemoteArticle(ctx, cfg, articleID)
+	p, err := s.pullRemoteArticle(ctx, cfg, articleID)
 	if err != nil {
 		if remoteNotReadable(err) {
 			res.Status = AutoReceiveNotFound
@@ -1139,7 +1145,7 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 }
 
 // pullRemoteArticle は公開サーバーの記事 id を pull_article で読む。応答が別の記事・種類の無い記事なら読み取れない応答とする。
-func pullRemoteArticle(ctx context.Context, cfg remoteConfig, id string) (*SyncPendingArticle, error) {
+func (s *Server) pullRemoteArticle(ctx context.Context, cfg remoteConfig, id string) (*SyncPendingArticle, error) {
 	var out SyncPullArticleResponse
 	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionPullArticle, ArticleID: id}, &out); err != nil {
 		return nil, err
@@ -1148,6 +1154,7 @@ func pullRemoteArticle(ctx context.Context, cfg remoteConfig, id string) (*SyncP
 		return nil, &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
 			Message: "公開サーバーの応答を読み取れませんでした。URL が SORUS の公開サーバーか確認してください"}
 	}
+	s.rememberRemoteSite(cfg, out.ExternalSite)
 	return &out.Article, nil
 }
 

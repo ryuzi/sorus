@@ -513,6 +513,22 @@ func normalizeSiteURL(raw string) (string, error) {
 	return raw, nil
 }
 
+// readerDestination は管理画面からサイト全体を開く先。外部表示では保存済みの
+// 「読者が見るサイト」だけを使い、値が壊れていてもデータ配信元には戻さない。
+type readerDestination struct {
+	External bool
+	URL      string
+}
+
+func (s *Server) readerDestination(fallback string) readerDestination {
+	raw := s.externalSiteURL()
+	if raw == "" {
+		return readerDestination{URL: fallback}
+	}
+	site, _ := normalizeExternalSiteURL(raw)
+	return readerDestination{External: true, URL: site}
+}
+
 // --- 画面 ---
 
 // publishPageData は publish.html に渡すデータ。パスワード・API トークン・秘密鍵そのものは入れない。

@@ -197,6 +197,7 @@ type listData struct {
 	RemoteConnected    bool
 	AllPublished       bool
 	RemoteListOffline  bool
+	ExternalSite       bool
 }
 
 // defaultListStatus は状態（?status=）を指定せずに記事一覧を開いたときのタブを返す。下書き・公開中などに決め打ちせず、
@@ -706,13 +707,6 @@ func (s *Server) setArticleSyncBadges(ctx context.Context, rows []articleRow, re
 		p, found := remote.articles[row.ID]
 		local, err := s.localArticle(row.ID)
 		row.RemoteOnly = err == nil && local == nil
-		if row.Status == article.StatusPublished {
-			publicPath := articlePublicPath(row.Kind, row.Slug, row.Lang)
-			row.PublicURL = publicPath
-			if found && p.Status == article.StatusPublished {
-				row.PublicURL = remote.url + articlePublicPath(p.Kind, p.Slug, p.Lang)
-			}
-		}
 		if row.Status == article.StatusDeleted {
 			continue
 		}
@@ -817,24 +811,35 @@ func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts, remote
 	if err != nil {
 		return listData{}, err
 	}
+	external := s.externalArticleSite()
 	for i := range rows {
-		rows[i].Views = views[rows[i].ID]
+		row := &rows[i]
+		row.Views = views[row.ID]
+		if row.Status != article.StatusPublished || external {
+			continue
+		}
+		if p, found := scope.articles[row.ID]; found && p.Status == article.StatusPublished {
+			row.PublicURL = scope.url + articlePublicPath(p.Kind, p.Slug, p.Lang)
+		} else {
+			row.PublicURL = articlePublicPath(row.Kind, row.Slug, row.Lang)
+		}
 	}
 
 	data := listData{
-		ShowViews:   av.Measurable(),
-		ViewsDays:   av.Days,
-		ViewsSource: av.SourceLabel,
-		ViewsNotice: av.Notice,
-		Kind:        kind,
-		KindTotal:   kindCounts[kind],
-		Status:      status,
-		Rows:        rows,
-		Page:        pageNum,
-		CanPublish:  canPublish(currentUser(c)),
-		Lang:        currentLang,
-		Query:       searchQuery,
-		Sort:        sort,
+		ExternalSite: external,
+		ShowViews:    av.Measurable(),
+		ViewsDays:    av.Days,
+		ViewsSource:  av.SourceLabel,
+		ViewsNotice:  av.Notice,
+		Kind:         kind,
+		KindTotal:    kindCounts[kind],
+		Status:       status,
+		Rows:         rows,
+		Page:         pageNum,
+		CanPublish:   canPublish(currentUser(c)),
+		Lang:         currentLang,
+		Query:        searchQuery,
+		Sort:         sort,
 
 		MultilingualEnabled: s.isMultilingualEnabled(),
 		ProposalsOnly:       proposalsOnly,
@@ -983,7 +988,7 @@ func (s *Server) handleArticleView(c echo.Context) error {
 	}
 	status := article.ViewStatus(a, s.now())
 	publicURL := ""
-	if status == article.StatusPublished {
+	if status == article.StatusPublished && !s.externalArticleSite() {
 		publicURL = a.URL()
 	}
 	data := articleViewData{
@@ -1979,9 +1984,6 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	if at := data.Form.PublishedAt; at != nil && !at.IsZero() {
 		data.PublishedAtText = at.In(loc).Format(displayTimeLayout)
 	}
-	origin := s.publicSiteOrigin()
-	data.URLPrefixPost = origin + strings.TrimSuffix(articlePublicPath(article.KindPost, "-", data.Form.Lang), "-")
-	data.URLPrefixPage = origin + strings.TrimSuffix(articlePublicPath(article.KindPage, "-", data.Form.Lang), "-")
 	if data.Form.IsPage() {
 		if data.ParentPages, err = s.parentPageOptions(c.Request().Context(), data.Form); err != nil {
 			return err
@@ -2009,6 +2011,12 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 				return err
 			}
 		}
+	}
+	// 外部サイトでの URL 規則は分からないため、識別名だけを見本にする。
+	if !s.externalArticleSite() {
+		origin := s.publicSiteOrigin()
+		data.URLPrefixPost = origin + strings.TrimSuffix(articlePublicPath(article.KindPost, "-", data.Form.Lang), "-")
+		data.URLPrefixPage = origin + strings.TrimSuffix(articlePublicPath(article.KindPage, "-", data.Form.Lang), "-")
 	}
 	provider := s.aiProvider()
 	data.AIProvider = provider.Name()

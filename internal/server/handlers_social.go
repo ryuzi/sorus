@@ -136,8 +136,9 @@ type socialPostResponse struct {
 	// XLengths は X の各投稿の文字数（全角を2と数える重み付き）、XLimit はその上限。
 	XLengths []int `json:"x_lengths"`
 	XLimit   int   `json:"x_limit"`
-	// URL は記事の公開 URL。未公開の記事なら空。
-	URL string `json:"url,omitempty"`
+	// URL は公開 URL が確定した記事だけに付ける。外部表示では公開後も URL を補わない。
+	URL          string `json:"url,omitempty"`
+	ExternalSite bool   `json:"external_site,omitempty"`
 	// OGImage は管理画面で表示する OGP プレビューの同一オリジンのパス。未公開の記事なら空。
 	OGImage string `json:"og_image,omitempty"`
 }
@@ -164,7 +165,7 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 	text := normalizeNewlines(c.FormValue("text"))
 	excerpt := strings.TrimSpace(c.FormValue("excerpt"))
 	in := social.PostInput{SiteName: s.getSiteName()}
-	res := socialPostResponse{XLimit: social.XMaxLength}
+	res := socialPostResponse{XLimit: social.XMaxLength, ExternalSite: s.externalArticleSite()}
 
 	if id := strings.TrimSpace(c.FormValue("article_id")); id != "" {
 		var a socialArticle
@@ -194,7 +195,9 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 		}
 		// 告知文の URL は、読者が開ける公開中の記事のときだけ付ける。
 		if visible {
-			in.URL = s.baseURL(c) + articlePublicPath(a.Kind, a.Slug, a.Lang)
+			if !res.ExternalSite {
+				in.URL = s.baseURL(c) + articlePublicPath(a.Kind, a.Slug, a.Lang)
+			}
 			res.OGImage = ogImagePath(a.Slug)
 			if strings.HasPrefix(a.FeaturedImage, UploadURLPrefix) {
 				res.OGImage = a.FeaturedImage

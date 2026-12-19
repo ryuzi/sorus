@@ -443,12 +443,12 @@
             </div>
           </div>
           <div>
-            {{/* スラッグは「URL の末尾」と呼び、下に公開 URL の見本を出す（editor.js が入力・タイトル・種類に合わせて更新する。
-                 空欄ならタイトルから作る。重なれば保存のときに番号が付く）。変更案には含めないため、変更案の画面でも直せない。 */}}
-            <label for="slug" class="mb-1 block text-xs font-medium text-neutral-600">{{$.T "article_edit_end_of_the_url"}}</label>
+            {{/* 公開 URL の見本（外部表示時は識別名だけ）を editor.js が入力・タイトル・種類に合わせて更新する。
+                 空欄ならタイトルから作る。重なれば保存のときに番号が付く。変更案には含めないため、変更案の画面でも直せない。 */}}
+            <label for="slug" class="mb-1 block text-xs font-medium text-neutral-600">{{if $d.URLPrefixPost}}{{$.T "article_edit_end_of_the_url"}}{{else}}{{$.T "article_slug_name"}}{{end}}</label>
             <input id="slug" name="slug" type="text" placeholder="{{$.T "article_edit_leave_blank_to_use_the_title"}}" value="{{$d.Form.Slug}}"{{if $noSave}} readonly{{end}} aria-describedby="slug-preview"
                    class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none read-only:cursor-not-allowed read-only:bg-neutral-100 read-only:text-neutral-500">
-            <p id="slug-preview" class="mt-1 break-all text-xs text-neutral-500" data-prefix-post="{{$d.URLPrefixPost}}" data-prefix-page="{{$d.URLPrefixPage}}"><span id="slug-preview-prefix">{{if $d.Form.IsPage}}{{$d.URLPrefixPage}}{{else}}{{$d.URLPrefixPost}}{{end}}</span><span id="slug-preview-value" class="font-medium text-neutral-700">{{$d.Form.Slug}}</span></p>
+            <p id="slug-preview" class="mt-1 break-all text-xs text-neutral-500"{{if $d.URLPrefixPost}} data-prefix-post="{{$d.URLPrefixPost}}" data-prefix-page="{{$d.URLPrefixPage}}"{{end}}>{{if $d.URLPrefixPost}}<span id="slug-preview-prefix">{{if $d.Form.IsPage}}{{$d.URLPrefixPage}}{{else}}{{$d.URLPrefixPost}}{{end}}</span>{{end}}<span id="slug-preview-value" class="font-medium text-neutral-700">{{$d.Form.Slug}}</span></p>
           </div>
           {{/* 固定ページの階層（親ページ・並び順）。固定ページの編集のときだけ出す。欄が無い送信（記事の編集・閲覧専用で
                無効にした欄）では、保存済みの親・並び順を変えない（handlers_article.go の applyForm）。 */}}

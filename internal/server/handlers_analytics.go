@@ -191,7 +191,8 @@ type popularRow struct {
 	Views       int64
 	// Path は照合できなかったページのパス（例: /tags/news）。ID があれば空。
 	Path string
-	// PublicURL は読者に見えている記事・ページの公開 URL（トップに出しているページは /）。
+	// 公開中でも、外部表示で行き先が分からなければ PublicURL は空。
+	Published bool
 	PublicURL string
 }
 
@@ -299,6 +300,7 @@ func (s *Server) topPageRows(ctx context.Context, pages []analytics.PageViews) (
 		}
 	}
 	now := s.now()
+	external := s.externalArticleSite()
 	origin := s.publicSiteOrigin()
 	index := map[string]int{} // 記事 ID または照合できなかったパス → out の位置
 	for i, p := range pages {
@@ -322,14 +324,18 @@ func (s *Server) topPageRows(ctx context.Context, pages []analytics.PageViews) (
 			if p.Path == "" {
 				continue
 			}
-			row = popularRow{Path: p.Path, Title: p.Title, PublicURL: origin + cleanPublicPath(p.Path)}
+			row = popularRow{Path: p.Path, Title: p.Title}
 			key = "path:" + cleanPublicPath(p.Path)
-		} else if p.ArticleID != "" && p.Path != "" {
-			// 公開サーバーの数字: 公開リンクは公開サーバーでのパス（PC とトップのページの設定が違っても同じページを開く）、
-			// 編集リンクはスラッグで照合した PC の記事。
-			row.PublicURL = origin + cleanPublicPath(p.Path)
-		} else if article.IsVisible(&article.Article{Status: row.Status, PublishedAt: row.PublishedAt}, now) {
-			row.PublicURL = origin + publicURLPath(row.Kind, row.Slug, fronts.forLang(row.Lang), row.Lang)
+		}
+		// 未照合のパスと公開サーバーで集計したページは、PC の記事の状態によらず公開ページとして扱う。
+		useSourcePath := !ok || (p.ArticleID != "" && p.Path != "")
+		row.Published = useSourcePath || article.IsVisible(&article.Article{Status: row.Status, PublishedAt: row.PublishedAt}, now)
+		if row.Published && !external {
+			if useSourcePath {
+				row.PublicURL = origin + cleanPublicPath(p.Path)
+			} else {
+				row.PublicURL = origin + publicURLPath(row.Kind, row.Slug, fronts.forLang(row.Lang), row.Lang)
+			}
 		}
 		if at, seen := index[key]; seen {
 			out[at].Views += p.Views

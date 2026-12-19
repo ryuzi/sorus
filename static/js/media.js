@@ -984,9 +984,7 @@
 
   function label(name) { return container.getAttribute('data-label-' + name) || ''; }
 
-  // articleRow は使用中の記事1件の行。タイトルは公開中なら公開ページ（/admin の外なので、デスクトップ版では admin.js が
-  // 既定のブラウザで開く）、それ以外は保存済みの内容の「公開デザインで確認」（data-design-preview。admin.js が送る）。
-  // 編集画面を開けない記事（can_open が false。ほかのライターの下書きなど）は、未公開ならタイトルをリンクにせず「編集」も出さない。
+  // 公開ページへのリンクが無ければ、開ける記事だけ保存済みの内容をプレビューする。
   function articleRow(a) {
     var li = document.createElement('li');
     li.className = 'flex items-baseline justify-between gap-2 py-1.5';
@@ -1003,6 +1001,7 @@
       title = document.createElement('button');
       title.type = 'button';
       title.setAttribute('data-design-preview', a.id);
+      if (a.published) title.title = label('preview');
     }
     if (title) {
       title.className = 'media-used-title min-w-0 break-all text-left font-medium text-zinc-800 underline hover:text-zinc-600';

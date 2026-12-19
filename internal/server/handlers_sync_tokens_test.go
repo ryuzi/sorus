@@ -140,6 +140,45 @@ func TestSyncInvitePermissions(t *testing.T) {
 	}
 }
 
+func TestInviteNameContainsEmail(t *testing.T) {
+	t.Parallel()
+	for _, delimiter := range []string{" ", "　", "\t", "\x00", "\u0080", "@", "＠", "<", ">", ","} {
+		for _, name := range []string{"a" + delimiter + "@b", "a@" + delimiter + "b"} {
+			if InviteNameContainsEmail(name) {
+				t.Errorf("unexpected email match in %q", name)
+			}
+		}
+	}
+	for _, name := range []string{"  花@編 ", "@hana <h＠編集部>", "送付先 a@b,c@d"} {
+		if !InviteNameContainsEmail(name) {
+			t.Errorf("missed email in %q", name)
+		}
+	}
+}
+
+func TestSyncIssueInviteEmailName(t *testing.T) {
+	t.Parallel()
+	env := newInviteSyncEnv(t)
+	c := env.newClient()
+	token := env.token("編集長", auth.RoleAdmin)
+	for _, name := range []string{" hana+news@example.jp ", "山田 <hana@example.jp>", "山田＠例え.日本", "hana@localhost", "花子@編集部", "@hana, x@y です"} {
+		res := c.syncHTTP("Bearer "+token, issueInviteRequest(auth.RoleWriter, name, 30))
+		expectStatus(t, res, http.StatusUnprocessableEntity)
+		expectContains(t, res.Body, "メールアドレスは使えません")
+		expectNotContains(t, res.Body, name, "invite_code")
+	}
+	if n := env.countRows("SELECT COUNT(*) FROM sync_tokens WHERE issued_via = ?", TokenIssuedViaAPI); n != 0 {
+		t.Fatalf("issued %d invites for rejected names", n)
+	}
+	for _, name := range []string{"@hanako", "＠花子", "花子 @ 編集部", "hana<@example", "hana@,example", "hana@@example"} {
+		res := c.syncHTTP("Bearer "+token, issueInviteRequest(auth.RoleWriter, name, 30))
+		expectStatus(t, res, http.StatusOK)
+		if got := decodeResponse[SyncIssueInviteResponse](t, res).Subject; got != name {
+			t.Errorf("issued name = %q, want %q", got, name)
+		}
+	}
+}
+
 func TestSyncIssueInvite(t *testing.T) {
 	env := newInviteSyncEnv(t)
 	adminTok, adminClaims := env.recordedToken("サイト管理者", auth.RoleAdmin)

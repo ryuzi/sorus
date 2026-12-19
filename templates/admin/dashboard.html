@@ -2,12 +2,17 @@
 <div class="mx-auto max-w-7xl px-4 py-6">
   <header class="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-neutral-200 pb-5">
     <h1 class="text-xl font-bold text-neutral-900">{{$.T "dashboard"}}</h1>
+    <div class="flex flex-wrap items-center gap-3">
+    {{if and .ReaderSite.External .ReaderSite.URL}}
+    <a href="{{.ReaderSite.URL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">{{$.T "open_reader_site"}}<span class="sr-only">{{$.T "theme_new_tab"}}</span></a>
+    {{end}}
     {{if $canEdit}}
     <a href="/admin/articles/new" id="dashboard-new-article" class="btn btn-primary btn-md gap-1.5">
       <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
       <span>{{$.T "new_article"}}</span>
     </a>
     {{end}}
+    </div>
   </header>
 
   {{with $d.Onboarding}}{{if .Show}}{{$next := .Next}}
@@ -238,12 +243,13 @@
           <li class="popular-row flex items-start gap-3 py-2.5">
             <span class="rank-badge rank-{{.Rank}}" aria-label="{{$.T "rank_unit" .Rank}}">{{.Rank}}</span>
             <div class="min-w-0 flex-1">
-              {{/* 公開中なら公開ページ（新しいタブ）、未公開なら編集画面（編集できなければ閲覧画面）へ。記事と照合できなかったページは、
-                   出どころ（公開サーバーなど）が付けたタイトルがあればそれ、無ければパスを出す（タイトルのときはパスを下に添える）。 */}}
-              {{if .PublicURL}}<a href="{{.PublicURL}}" target="_blank" rel="noopener" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600 [overflow-wrap:anywhere]">{{if or .ID .Title}}{{.Title}}{{else if eq .Path "/"}}{{$.T "analytics_home_page"}}{{else}}{{.Path}}{{end}}<span aria-hidden="true" class="ml-1 text-xs text-neutral-400">↗</span><span class="sr-only">{{$.T "dashboard_opens_the_public_page_in_a"}}</span></a>
-              {{else}}<a href="{{if $canEdit}}/admin/articles/{{.ID}}/edit{{else}}/admin/articles/{{.ID}}{{end}}" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600">{{.Title}}</a>{{end}}
+              {{/* 外部表示中の公開記事は閲覧画面へ。照合できない場合もタイトル・トップ名・パスの順で表示する。 */}}
+              {{$label := .Title}}{{if not (or .ID .Title)}}{{if eq .Path "/"}}{{$label = $.T "analytics_home_page"}}{{else}}{{$label = .Path}}{{end}}{{end}}
+              {{if .PublicURL}}<a href="{{.PublicURL}}" target="_blank" rel="noopener" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600 [overflow-wrap:anywhere]">{{$label}}<span aria-hidden="true" class="ml-1 text-xs text-neutral-400">↗</span><span class="sr-only">{{$.T "dashboard_opens_the_public_page_in_a"}}</span></a>
+              {{else if .ID}}<a href="/admin/articles/{{.ID}}{{if and $canEdit (not .Published)}}/edit{{end}}" class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 hover:text-zinc-600">{{$label}}</a>
+              {{else}}<span class="popular-title line-clamp-2 text-sm font-medium text-neutral-900 [overflow-wrap:anywhere]">{{$label}}</span>{{end}}
               <p class="mt-0.5 text-xs text-neutral-500 tabular-nums">
-                <span class="font-semibold text-neutral-700">{{formatCount .Views}}</span> PV{{if and .ID (not .PublicURL)}}{{$.T "dashboard_not_public"}}{{end}}{{if and (not .ID) .Title}}{{$.T "dashboard_title_path_separator"}}<span class="popular-path [overflow-wrap:anywhere]">{{.Path}}</span>{{end}}
+                <span class="font-semibold text-neutral-700">{{formatCount .Views}}</span> PV{{if and .ID (not .Published)}}{{$.T "dashboard_not_public"}}{{end}}{{if and (not .ID) .Title}}{{$.T "dashboard_title_path_separator"}}<span class="popular-path [overflow-wrap:anywhere]">{{.Path}}</span>{{end}}
               </p>
             </div>
             {{if and $canEdit .ID}}<a href="/admin/articles/{{.ID}}/edit" class="popular-edit btn btn-secondary btn-sm shrink-0" aria-label="{{$.T "dashboard_edit_title" .Title}}">{{$.T "category_edit_action"}}</a>{{end}}

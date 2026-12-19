@@ -172,11 +172,12 @@
       </dl>
       <p id="media-inspector-usage" class="notice notice-warn text-xs" hidden
          data-template="{{$.T "media_used_in_n_article_s"}}"></p>
-      {{/* 使用中の記事。タイトルは公開中なら公開ページ、それ以外は保存済みの内容の「公開デザインで確認」を、デスクトップ版では
+      {{/* 使用中の記事。タイトルは公開リンクがあれば公開ページ、それ以外は保存済みの内容の「公開デザインで確認」を、デスクトップ版では
            既定のブラウザで開く（admin.js が /admin 外の target=_blank と data-design-preview を処理する）。編集画面へは行末の
            「編集」から。編集画面を開けない記事はリンクにしない（media.js）。 */}}
       <div id="media-inspector-articles-container" class="rounded-lg border border-neutral-200 bg-white p-3 text-xs" hidden
            data-label-edit="{{$.T "category_edit_action"}}"
+           data-label-preview="{{$.T "article_preview_bar"}}"
            data-label-draft="{{$.T "media_not_published"}}"
            data-label-featured="{{$.T "media_featured"}}"
            data-label-body="{{$.T "offline_draft_field_body"}}"

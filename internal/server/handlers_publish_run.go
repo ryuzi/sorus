@@ -268,9 +268,11 @@ type publishOutcome struct {
 	Uploaded     int    `json:"uploaded"`
 	Deleted      int    `json:"deleted"`
 	Unchanged    int    `json:"unchanged"`
-	// SiteURL は公開サイトの URL。無ければ空。Folder はフォルダに書き出したときのフォルダ。
-	SiteURL string `json:"site_url,omitempty"`
-	Folder  string `json:"folder,omitempty"`
+	// SiteURL は保存時には反映先の URL。管理画面に渡すコピーだけ、現在の読者向けの URL に切り替える。
+	SiteURL      string `json:"site_url,omitempty"`
+	ExternalSite bool   `json:"external_site,omitempty"`
+	// Folder はフォルダに書き出したときのフォルダ。
+	Folder string `json:"folder,omitempty"`
 	// Message は結果の見出しの1文、Details は件数・かかった時間などの文。
 	Message string   `json:"message"`
 	Details []string `json:"details"`
@@ -1060,11 +1062,15 @@ func (s *Server) currentPublishStatus() publishStatus {
 	if out.Last == nil {
 		out.Last = s.loadLastOutcome()
 	}
-	// 「置き換える」は、今の公開先について尋ねているあいだだけ出す（公開先を変えたあとや、sorus を起動し直したあとは
-	// 出さず、もう一度「サイトに反映」を押して尋ね直してもらう）。
-	if out.Last != nil && out.Last.ReplaceSite && !awaitingReplace {
+	// 共有している結果や保存済みの履歴には、表示時に決めるリンクと確認ボタンの状態を書き戻さない。
+	if out.Last != nil {
 		last := *out.Last
-		last.ReplaceSite = false
+		if last.OK {
+			dest := s.readerDestination(last.SiteURL)
+			last.SiteURL, last.ExternalSite = dest.URL, dest.External
+		}
+		// 「置き換える」は今の公開先について尋ねているあいだだけ出す。
+		last.ReplaceSite = last.ReplaceSite && awaitingReplace
 		out.Last = &last
 	}
 	return out

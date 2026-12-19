@@ -248,8 +248,12 @@ func (s *Server) handleRemoteInvite(c echo.Context) error {
 		return err
 	}
 	name := strings.TrimSpace(c.FormValue("name"))
-	if name == "" {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "remote_invite_name_required"))
+	if name == "" || InviteNameContainsEmail(name) {
+		key := "remote_invite_name_required"
+		if name != "" {
+			key = "invite_name_email"
+		}
+		return c.JSON(http.StatusUnprocessableEntity, map[string]string{"field": "name", "message": localizedMessage(c, key)})
 	}
 	role := auth.Role(c.FormValue("role"))
 	if !slices.Contains(inviteRoles, role) {

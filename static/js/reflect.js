@@ -15,8 +15,6 @@
     return ul;
   }
 
-  function isWebURL(u) { return /^https?:\/\//.test(u || ''); }
-
   // renderOutcome は1回の反映の結果 o を box に描く。公開中のサイトを置き換えるかを尋ねているときは
   // 「置き換える」を出す（押すと「サイトに反映」と同じく反映を始める）。
   function renderOutcome(box, o) {
@@ -46,14 +44,15 @@
     }
     // 置き換えの確認待ちや失敗では、まだ書き出し終えていないため、書き出し済みのような言い方にしない。
     if (o.folder) wrap.appendChild(el('p', 'mt-2 break-all', o.ok ? T('js_pub_folder_done', o.folder) : T('js_pub_folder_pending', o.folder)));
-    if (o.ok && isWebURL(o.site_url)) {
+    var action = sorus.publishAction(o, 'js_pub_open_site');
+    if (action) {
       var p = el('p', 'mt-3');
-      var a = el('a', 'inline-block rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-medium text-emerald-900 hover:bg-emerald-100', T('js_pub_open_site'));
-      a.href = o.site_url;
+      var a = el('a', 'inline-block rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-medium text-emerald-900 hover:bg-emerald-100', action.label);
+      a.href = action.href;
       a.target = '_blank';
       a.rel = 'noopener';
       p.appendChild(a);
-      p.appendChild(el('span', 'ml-2 break-all text-xs', o.site_url));
+      p.appendChild(el('span', 'ml-2 break-all text-xs', action.href));
       wrap.appendChild(p);
     }
     if (o.host_key_changed && location.pathname !== '/admin/publish') {
