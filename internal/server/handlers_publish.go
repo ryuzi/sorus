@@ -26,6 +26,7 @@ import (
 	"sorus/internal/auth"
 	"sorus/internal/i18n"
 	"sorus/internal/publish"
+	"sorus/internal/theme"
 	"sorus/internal/video"
 	"sorus/templates"
 )
@@ -54,6 +55,8 @@ const (
 	publishSettingManifestPrefix = "publish_manifest:"
 	// publishSettingLast は最後に終わった反映の結果（JSON）。再起動しても画面に出す。
 	publishSettingLast = "publish_last_result"
+	// publishSettingLastSuccess は最後に成功した反映の終了時刻。次の反映が失敗しても残す。
+	publishSettingLastSuccess = "publish_last_success"
 	// publishSettingAutoReflect は記事を今すぐ公開したとき（「公開する」「承認して公開」）に、自動でサイトに反映するか
 	// （「記事公開時に自動でサイトに反映する」）。"1" なら反映し、"0" なら「サイトに反映」を押すまで反映しない。
 	// 未保存なら反映する（autoReflectOnPublish）。
@@ -116,7 +119,7 @@ func (s *Server) registerPublishRoutes(authed *echo.Group) {
 	// 公開方式（公開サーバー・静的サイト）の切り替えと解除（publish_method.go）。
 	g.POST("/method", s.handlePublishMethodSwitch)
 	g.POST("/method/clear", s.handlePublishMethodClear)
-	// 「ほかのサイトやアプリで使う」の保存と「試しに送る」（handlers_publish_hooks.go。公開先の2つの画面から送る）。
+	// 「ほかのサイトやアプリで使う」の保存と「試しに送る」（handlers_publish_hooks.go）。
 	g.POST("/headless", s.handleHeadlessSave)
 	g.POST("/headless/test", s.handleDeployHookTest)
 }
@@ -369,7 +372,20 @@ func (s *Server) saveLastOutcome(out publishOutcome) error {
 	if err != nil {
 		return err
 	}
-	return upsertSetting(s.db, publishSettingLast, string(b))
+	tx, err := s.db.Beginx()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := upsertSetting(tx, publishSettingLast, string(b)); err != nil {
+		return err
+	}
+	if out.OK && !out.FinishedAt.IsZero() {
+		if err := upsertSetting(tx, publishSettingLastSuccess, out.FinishedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Server) loadLastOutcome() *publishOutcome {
@@ -569,6 +585,7 @@ type publishPageData struct {
 	StaticActive bool
 	// Headless は「ほかのサイトやアプリで使う」（partials/headless_settings.html）。
 	Headless *headlessView
+	Summary  publishSummaryView
 }
 
 type publishServerView struct {
@@ -647,14 +664,101 @@ func (s *Server) publishPageData(c echo.Context, cfg publishConfig) publishPageD
 		d.RemoteConnected = true
 		d.RemoteHost = remoteServerHost(remote.URL)
 	}
-	d.StaticActive = resolvePublishMethod(s.storedPublishMethod(), d.RemoteConnected, d.Configured) == publishMethodStatic
+	method := resolvePublishMethod(s.storedPublishMethod(), d.RemoteConnected, d.Configured)
+	d.StaticActive = method == publishMethodStatic
 	warnings, err := s.cloudflareUploadWarnings(c.Request().Context(), cfg.Kind, string(language(c)))
 	if err != nil {
 		c.Logger().Warnf("publish: check large uploads: %v", err)
 	}
 	d.Warnings = warnings
 	d.Headless = s.headlessViewFor(c, headlessReturnStatic)
+	d.Summary = s.publishSummary(c.Request().Context(), method, d.Status)
 	return d
+}
+
+type publishSummaryView struct {
+	State, PreviewURL, ReaderURL, LastSuccess, Failure string
+	Manual                                             bool
+	OnPublishPage                                      bool
+	i18n.Translator
+}
+
+func (v publishSummaryView) Display(lang string, onPublishPage bool) publishSummaryView {
+	v.Lang, v.OnPublishPage = lang, onPublishPage
+	return v
+}
+
+func (s *Server) publishSummary(ctx context.Context, method string, status publishStatus) publishSummaryView {
+	var v publishSummaryView
+	base := s.getBaseURL()
+	if !publicSiteOrigin(base) {
+		base = ""
+	}
+	if method == publishMethodRemote && base == "" {
+		base = remoteSiteOrigin(s.loadRemoteConfig().URL)
+	}
+	reader := s.readerDestination(base)
+	v.ReaderURL = reader.URL
+	switch method {
+	case "":
+		if s.cfg.Desktop {
+			v.State = "local"
+			catalog := s.themeCatalog()
+			t, ok := catalog.Get(s.getSetting("theme", theme.Default))
+			if !ok {
+				t, _ = catalog.Get(theme.Default)
+			}
+			v.PreviewURL = themePreviewPath + "?theme=" + url.QueryEscape(t.ID)
+		} else if reader.External {
+			v.State = "external"
+		} else {
+			v.State = "live"
+			if v.ReaderURL == "" {
+				v.ReaderURL = "/"
+			}
+		}
+	case publishMethodRemote:
+		v.State = "remote"
+		if slices.Contains(s.remoteDirty(), remoteDirtyGeneral) {
+			v.State = "remote_pending"
+		} else if reader.External {
+			v.State = "external"
+		}
+	case publishMethodStatic:
+		v.Manual = !s.autoReflectOnPublish()
+		switch {
+		case status.Running:
+			v.State = "running"
+		case publishFailed(status):
+			v.State = "failed"
+			v.Failure = status.Last.Message
+			if v.Failure == "" {
+				v.Failure = status.Last.Error
+			}
+			at, _ := time.Parse(time.RFC3339Nano, s.getSetting(publishSettingLastSuccess, ""))
+			if at.IsZero() {
+				at = s.lastReflectStarted()
+			}
+			if !at.IsZero() {
+				v.LastSuccess = at.In(s.timeLocation()).Format("2006/01/02 15:04 MST")
+			}
+		default:
+			pending, err := s.staticChangesPending(ctx, s.now())
+			switch {
+			case status.Last == nil || pending:
+				v.State = "pending"
+			case err != nil:
+				v.State = "unknown"
+			case reader.External:
+				v.State = "external"
+			case s.loadPublishConfig().Kind == publishKindFolder:
+				v.State = "folder"
+			default:
+				v.State = "published"
+			}
+		}
+	}
+	return v
 }
 
 // isCloudflareKind は公開先の種類 kind が Cloudflare（Pages・Workers）か。Cloudflare には1ファイルの上限
@@ -716,9 +820,9 @@ func (s *Server) cloudflareUploadWarnings(ctx context.Context, kind, lang string
 
 // handlePublishPage は左メニューの「公開先」の画面。公開方法は公開サーバーか静的サイトのどちらか1つなので、
 // 公開サーバーに接続済みならその画面（/admin/settings/remote）へ送り、どちらも未設定なら公開方法を選ぶ2択を出す。
-// ?view=static は、公開サーバーに接続済みでも静的サイトの設定を開くときに使う。
+// ?view=static は静的サイトのタブ、?section=headless は方式共通の設定欄を直接開く。
 func (s *Server) handlePublishPage(c echo.Context) error {
-	if c.QueryParam("view") != "static" && s.remotePublishActive() {
+	if c.QueryParam("view") != "static" && c.QueryParam("section") != "headless" && s.remotePublishActive() {
 		return c.Redirect(http.StatusSeeOther, "/admin/settings/remote")
 	}
 	return s.render(c, http.StatusOK, "publish", pageTitle(c, "settings_nav_publish"), s.publishPageData(c, s.loadPublishConfig()))
@@ -1359,13 +1463,16 @@ func (s *Server) publishAttention(ctx context.Context, now time.Time) (attention
 	return pending, pending, nil
 }
 
-// staticChangesPending は、送信先が変わったか、前回の反映で取り込めなかった公開内容があるかを調べる。
+// staticChangesPending は、送信先・外部表示モードが変わったか、前回の反映で取り込めなかった公開内容があるかを調べる。
 func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool, error) {
 	var pending bool
 	destination := s.loadPublishConfig().destinationID()
 	since := s.lastReflectStarted().UTC()
 	err := s.db.GetContext(ctx, &pending, `SELECT
-		NOT EXISTS (SELECT 1 FROM settings WHERE key = ?)
+		NOT EXISTS (
+			SELECT 1 FROM settings WHERE key = ? AND CASE WHEN json_valid(value)
+			THEN (json_type(value, '$."index.html"') IS NULL) = ? ELSE false END
+		)
 		OR EXISTS (
 			SELECT 1 FROM articles WHERE published_at IS NOT NULL
 			AND julianday(published_at) <= julianday(?)
@@ -1377,7 +1484,7 @@ func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool,
 				'theme', 'favicon_url', 'show_author', 'show_front_card_images', 'show_article_card_images',
 				'show_related_card_images', 'site_menu', 'site_footer_menu', 'front_page', 'front_sections'
 			) AND julianday(updated_at) > julianday(?)
-		)`, publishSettingManifestPrefix+destination, now.UTC(), since, since, since)
+		)`, publishSettingManifestPrefix+destination, s.externalSite(), now.UTC(), since, since, since)
 	return pending, err
 }
 

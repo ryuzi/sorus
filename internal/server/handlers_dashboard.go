@@ -16,7 +16,8 @@ type onboardingView struct {
 	// Reflected は公開先へ一度でも反映できたか（静的サイトは前回の成功した反映、公開サーバーは送った公開中の記事があるか）。
 	Wrote, Destination, Reflected bool
 	// Remote は公開先が公開サーバーか。3. の案内を変える（公開サーバーには、記事を公開すると送られる）。
-	Remote bool
+	Remote  bool
+	Summary publishSummaryView
 }
 
 // Next は次にするステップの番号（1〜3）を返す。すべて済んでいれば 0。
@@ -40,6 +41,11 @@ func (s *Server) dashboardOnboarding(ctx context.Context, user *auth.User) (onbo
 		return o, nil
 	}
 	method := s.activePublishMethod()
+	var status publishStatus
+	if method == publishMethodStatic {
+		status = s.currentPublishStatus()
+	}
+	o.Summary = s.publishSummary(ctx, method, status)
 	o.Destination = method != ""
 	o.Remote = method == publishMethodRemote
 	if o.Remote {
