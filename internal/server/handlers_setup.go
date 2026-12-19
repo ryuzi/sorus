@@ -26,6 +26,8 @@ const (
 	// setupRestorePath は「はじめに」画面の「バックアップから始める」の送信先。
 	setupRestorePath = SetupPath + "/restore"
 
+	settingStarterPageIDs = "starter_page_ids"
+
 	// maxSetupDisplayName・maxSetupSiteName は表示名・サイト名の上限の文字数。
 	maxSetupDisplayName = 50
 	maxSetupSiteName    = 100
@@ -242,6 +244,7 @@ func applySetupStarter(tx *sqlx.Tx, userID, starter string) error {
 		sections = []FrontSection{}
 	}
 	pageIDs := map[string]string{}
+	starterIDs := make([]string, 0, len(pages))
 	for _, p := range pages {
 		idBytes := make([]byte, 16)
 		if _, err := rand.Read(idBytes); err != nil {
@@ -257,10 +260,15 @@ func applySetupStarter(tx *sqlx.Tx, userID, starter string) error {
 			VALUES (?,?,?,?,?,'ja',?,?,1,'published','page',NULLIF(?,''),CURRENT_TIMESTAMP)`, id, p.title, p.slug, p.body, rendered.HTML, id, userID, pageIDs[p.parent]); err != nil {
 			return err
 		}
+		starterIDs = append(starterIDs, id)
 	}
 	menuJSON, _ := json.Marshal(menu)
 	sectionsJSON, _ := json.Marshal(sections)
 	settings := map[string]string{settingSiteMenu: string(menuJSON), settingFrontSections: string(sectionsJSON)}
+	if len(starterIDs) > 0 {
+		starterJSON, _ := json.Marshal(starterIDs)
+		settings[settingStarterPageIDs] = string(starterJSON)
+	}
 	if themeID != "" {
 		settings["theme"] = themeID
 	}
