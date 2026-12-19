@@ -1202,7 +1202,9 @@ PC 上で使う配布版の動作モードです。管理画面は `127.0.0.1` �
 
 「設定」→「公開先」（`/admin/publish`、管理者のみ）で公開先を1つ保存し、「サイトに反映」（`POST /admin/publish/reflect`）で静的出力を送ります。反映はバックグラウンドで行い、画面は `/admin/publish/status` で進み具合を取得します。
 
-公開方法は「公開サーバー」（sorus 公開サーバー同期、`/admin/settings/remote`）か「静的サイト」（`/admin/publish`）のどちらか1つなので、左メニュー・設定の入口は「公開先」1項目にまとめ、両方の画面で選択中にします（`settings_subnav.html` の `.AtPath "/admin/publish" "/admin/settings/remote"`）。公開サーバーに接続済みなら `/admin/publish` は `/admin/settings/remote` へ送ります（`?view=static` で静的サイトの設定を開ける）。方式の選択・切り替えは、両方の画面の先頭に置く共通のタブ（`partials/publish_method_banner.html` の `#publish-method-tabs`、動作中・待機中はタブのバッジ）だけで行い、画面の中に方式の2択は重ねて出しません（どちらも未設定でも、`/admin/publish` は「静的サイト」タブとして導入文 `publish_static_intro` と設定フォーム `#publish-form`（見出しは「公開先を選ぶ」）だけを出し、`/admin/settings/remote` は導入文 `publish_remote_intro` と `#publish-method-none` の案内を出します）。両方を設定済みのときだけ、どちらが有効かの1行（`#publish-method-status`）と切り替えボタンを出します。回帰テストは `publish_guides_test.go`。
+公開先の入口は左メニューの「公開先」です。公開方法は「みんなで書く公開サーバー」（`/admin/settings/remote`）と「ファイルを送って公開」（`/admin/publish`）のタブで選び、使用する方式は1つです。公開サーバーに接続済みなら `/admin/publish` は `/admin/settings/remote` に転送します。`?view=static` で静的サイトの設定を直接開けます。
+
+両画面で共通のタブは `partials/publish_method_banner.html` の `#publish-method-tabs` で、「使用中」「未使用」のバッジを表示します。両方を設定済みの場合は `#publish-method-status` に現在の方式を示し、未使用のタブから方式を切り替えられます。未設定の静的サイト側には導入文 `publish_static_intro` と設定フォーム `#publish-form` が出ます。公開サーバー側は導入文 `publish_remote_intro` と `#publish-method-none` の案内を出します。回帰テストは `publish_guides_test.go` にあります。
 
 | 公開先 | 実装 | 主な扱い |
 | :--- | :--- | :--- |
@@ -1307,9 +1309,12 @@ PC 上で使う配布版の動作モードです。管理画面は `127.0.0.1` �
 | [`internal/server/handlers_publish_hooks.go`](../internal/server/handlers_publish_hooks.go) | 公開先の設定・保存・試験送信、Deploy Hook の URL 検証と送信。名前の解決と検証済み IP への接続は `public_dial.go` の `publicDialer` が担当する |
 | [`templates/admin/partials/headless_settings.html`](../templates/admin/partials/headless_settings.html) | 公開先2画面に共通の折りたたみ。確認と試験送信は `static/js/headless_settings.js`、文言は `internal/i18n/i18n.go` |
 | [`internal/server/handlers_design_preview.go`](../internal/server/handlers_design_preview.go) | デスクトップ版で、編集フォームの写しを `/_preview/<token>.json` に出し、その URL を `sorus_preview` クエリで確認用ページに渡す |
+| [`internal/server/handlers_remote.go`](../internal/server/handlers_remote.go) | `externalArticleSite` が PC の設定と、現在の接続先の同期応答で確認した外部表示状態を参照する。記事の公開リンクや SNS 告知文への URL 追加の制御に使う |
 
 - **設定の反映**。保存と試験送信は管理者専用の `POST /admin/publish/headless` と `POST /admin/publish/headless/test`。`deploy_hook_url` と `external_site_url` はサイトに1つの基本設定で、変更すると未反映として記録し、ほかの基本設定と同じく `sync_settings` で PC の値を送る（どの公開サーバーで入れたかは覚えない）。`fetch_settings` では同期設定権限のあるトークンにだけ `deploy_hook_url` の値を返す。`external_preview_url` はデスクトップ版のローカル設定。URL の検査は `normalizeDeployHookURL`・`normalizeExternalSiteURL`・`normalizePreviewPageURL` に1つずつまとめ、PC の保存・試験送信・`sync_settings` で共有する。
 - **Deploy Hook**。静的反映は成功し、読者に見える内容が変わった（`changed`）ときに `notifyAfterReflect` から送信し、結果を `publishOutcome.Notify`（`deployHookResult`）に入れる。ダッシュボードの1行は `deployHookResult.Text` で表示言語にする。ライブ配信は `scheduleSiteChangedHook` が公開・更新・取り下げ・予約時刻到来・設定反映などを10秒間まとめてから送信する。ライブ送信の対象は `!cfg.Desktop && activePublishMethod() == ""` のインスタンス（公開専用モードを含む）。フックは公開アドレスの HTTPS に限定し、リダイレクトを追わない。
 - **配信元の扱い**。公開データの絶対リンクは設定された公開 URL（静的書き出しで上書き可）を使う。`/api-data/` は固定ページの予約語で、`api-data` を固定ページのスラッグに使えない。`readerSite` が外部表示モードで `404` にするのは読者向けのページやフィードなど。JSON、アップロード画像、添付資料、OGP 画像は配信を続ける。静的書き出しでは HTML、フィード、サイトマップ、`llms.txt`・`llms-full.txt`、`search-index.json` などの出力を止める。公開サーバーの閲覧制限とメンテナンス表示は `readerSite`・公開データのルートより先に判定する。
+- **管理画面のリンク**。記事一覧・閲覧・執筆画面と SNS 告知文は `externalArticleSite` で公開 URL の生成を制御する。「読者のサイトを開く」と静的反映結果のリンクは、`readerDestination` が現在の保存値から組み立てる。
+- **招待の執筆者名**。新規発行時は PC の招待フォーム、同期 API の `issue_invite`、`sorus token create --sub` で共通の `InviteNameContainsEmail` を使う。公開 JSON の `author.name` は公開ページと共通の `authorShown` のルールに従う。[招待の執筆者名の仕様](specs/headless-cms.md#招待の執筆者名)
 - **プレビューの制約**。JSON は公開データの詳細と同じ型を使い、トークンの有効期間は30分。デスクトップ版のループバックホストだけに応答し、CORS と共有キャッシュの対象外。確認ページを配信するこの PC 上のサーバーが取得する。
-- **検証**。`headless_export_test.go` で JSON の型・公開対象・ヘッダー・ライブ配信と静的書き出しの一致を確認する。`headless_hooks_test.go` でフックの検証と送信、設定の同期、外部表示モード、下書きの JSON プレビューを確認する。
+- **検証**。`headless_export_test.go` で JSON の型・公開対象・ヘッダー・ライブ配信と静的書き出しの一致を確認する。`headless_hooks_test.go` でフックの検証と送信、設定の同期、外部表示モード、下書きの JSON プレビューを確認する。`headless_admin_links_test.go` で外部表示モードの管理画面と SNS 告知文のリンクを確認する。
