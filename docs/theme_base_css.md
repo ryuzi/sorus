@@ -283,6 +283,7 @@ magazine の先頭カードでも、画像表示がオフで `.card-media` 自�
 - 目次は、本文の見出しが2件以上ある場合だけ出る。見出しが0件または1件では `.article-layout` も `.toc` も出ず、prose が直接置かれる。
 - 目次ありの場合、DOM では目次が本文より前にあり、1024px 未満では `.article-layout` が flex の縦積みで、目次が上、本文が下になる。
 - `.toc` は余白、padding 14px 18px、罫、`--radius-lg`、`--surface` 地、0.92rem の箱である。`<details>` で開閉し、summary に矢印が付く。
+- 目次のリンクは `--fg` 色で下線なし、hover で `--accent` 色＋下線になる。公開側のスクリプトは、いま読んでいる見出しのリンクに `aria-current="location"` を付け、`.toc a[aria-current="location"]` は `--accent-soft` 地、`--accent` 文字、下線（`text-underline-offset: .2em`）になる。スクリプトが動かない環境では付かず、通常のリンクのまま。
 - 階層は `.toc-level-2` から `.toc-level-6` まで出うる。level 2 は太字とカウンタ「1. 」、level 3 は字下げ＋左罫＋「1.1 」、level 4 はさらに字下げ＋「1.1.1 」、level 5 と 6 は字下げのみで番号は付かない。
 - 1024px 以上では、目次を持つ `.article` / `.page` の最大幅が `--content-width` に広がり、`.article-layout` は本文 1fr＋目次 280px の grid になる。目次は右列に移り、sticky で内部スクロールする。prose 自体は最大幅 `--prose-width` に戻る。
 - 1024px 以上では、details の中身は閉じていても強制的に表示され、summary は操作できず矢印も消える。モバイル前提の開閉デザインは PC では効かない。
@@ -387,6 +388,7 @@ magazine の先頭カードでも、画像表示がオフで `.card-media` 自�
 - `.doc-cards` は grid、最小列幅210px、gap 16px。ちょうど4枚のときだけ、560px 以上で2列×2行になる特殊規則がある。
 - `.doc-card` は `--surface` 地の箱。リンクを含む場合だけ hover で浮く。最後の段落の最後のリンクには右向き矢印が付く。
 - `.doc-cta` は flex の横並びで `--accent-soft` 地。color-mix 対応環境ではグラデーション地に変わる。actions の最初のリンクだけが主ボタン（`--accent` 地）になり、残りは副ボタン（`--bg` 地＋罫）。560px 以下では actions が全幅になり、リンクも横幅いっぱいに伸びる。
+- ボタンの色は `.doc-cta-actions` のカスタムプロパティで変えられる。主ボタンは `--doc-cta-primary-bg`・`--doc-cta-primary-fg`・`--doc-cta-primary-border`（既定は `--accent`・`--accent-fg`・`--accent`）、副ボタンは `--doc-cta-secondary-bg`・`--doc-cta-secondary-fg`・`--doc-cta-secondary-border`（既定は `--bg`・`--fg`・`--border`）。主ボタンの hover の地色は、主の地色を `--fg` へ寄せた混色になる。
 - `.doc-faq` は罫と角丸を持つ箱で、項目間は上罫で区切る。質問は summary で最小高さ48px、矢印付き。開いた項目は質問が `--accent` 色になり矢印が回転する。
 - `.doc-tabs` は罫と角丸を持つ箱。タブ列は横スクロール可能で、下線は inset shadow で描く。選択中は `[aria-selected="true"]` で下罫と文字が `--accent`。
 - タブは JavaScript が無い状態では全パネルが `.doc-tab-title` 付きで縦に並ぶ。JavaScript が有効になると `.is-ready` が付き、パネル間の罫が消え、非選択パネルが `hidden` で隠れる。
@@ -584,6 +586,7 @@ magazine の先頭カードでも、画像表示がオフで `.card-media` 自�
 | 目次あり・1024px 未満 | 見出しが2件以上 | `.article-layout`、`.toc.toc-sidebar`、`.toc-collapsible`（`<details open>`） | 目次が本文の上の箱。開閉できる |
 | 目次あり・1024px 以上 | 同上 | 同上 | 外枠が `--content-width` に広がり、目次は右列 sticky。中身は強制表示、summary は操作不可 |
 | 目次の階層 | 見出しレベル2〜6 | `.toc-level-2`〜`.toc-level-6` | level 2〜4 はカウンタ番号付き、level 5・6 は番号なし。字下げはレベルごとに深くなる |
+| 目次の現在地 | スクロール位置の見出しに対応するリンクがある | `.toc a[aria-current="location"]`（スクリプトが付け外す） | `--accent-soft` 地、`--accent` 文字、下線。スクリプトが動かない環境では付かない |
 | リード文 | 記事テンプレートには無い | `.lead` は記事では出ない | 導入は prose の本文そのもの。`.lead` はカテゴリ説明専用に近い |
 | カテゴリあり（記事） | 記事にカテゴリがある | ヘッダーに `.badge`（リンク） | ピル。カード内と違い、flex item ではないため伸びない |
 | 著者あり（記事） | 著者名があり、著者表示設定が有効 | `.meta` 内に `.author` | 日付の後に「文: 著者名」／「By: 著者名」 |
@@ -660,7 +663,7 @@ magazine の先頭カードでも、画像表示がオフで `.card-media` 自�
 | ヒットあり | 検索語があり、1件以上一致 | `.result-count`（`data-total` 属性付き）、`.search-hits`、`.search-hit` | 件数見出しは `--muted`。各結果は上下 padding 16px＋下罫 |
 | ヒット内の強調 | タイトルや抜粋に一致箇所がある | `mark` | `--mark` 地 |
 | ヒット内の meta | 結果の種別が固定ページでない場合だけ出る | `.meta`、カテゴリは span の `.badge` | カテゴリ、日付、著者（著者名があり設定が有効な場合）の順 |
-| 0件 | 検索語があり、一致が0件 | `.result-count`（0件）と `.empty` | 「一致する記事は見つかりませんでした」のみ。ページネーションは出ない |
+| 0件 | 検索語があり、一致が0件 | `.result-count`（0件）と `.empty` | 「一致するページは見つかりませんでした」と別の言葉を試す案内のみ。ページネーションは出ない |
 | ページ送り | 結果が2ページ以上（1ページ10件） | `.pagination` | 一覧と同じ規則 |
 | 取得中 | ライブ検索の応答待ち | 結果領域に `.search-results-loading`（JS状態、非公開） | opacity 0.55 |
 
@@ -672,8 +675,8 @@ magazine の先頭カードでも、画像表示がオフで `.card-media` 自�
 | URL に検索語あり | `?q=` 付きで開く | JavaScript が入力欄へ検索語を補い、自動で検索する | 下記の検索中・結果の状態へ進む |
 | JavaScript なし | 同上 | `noscript` 内の `.empty` が追加で出る | 「JavaScript が必要です」の案内が出る |
 | 検索中 | 検索インデックスの読み込み中 | 結果領域に `.search-results-loading`（JS状態、非公開） | opacity 0.55 |
-| ヒットあり | JavaScript が検索インデックスを絞り込み、1件以上一致 | `.result-count`（`data-total` 属性は付かない）、`.search-hits`、`.search-hit`、`.card-title`、`.snippet` | サーバー検索と同じ基本スタイル。ただし snippet は最大1つ、meta は固定ページ以外でカテゴリと日付だけ（著者は出ない）、ページネーションは出ない |
-| 0件 | 一致が0件 | `.result-count`（0件）と `.empty` | 「一致する記事は見つかりませんでした」のみ |
+| ヒットあり | JavaScript が検索インデックスを絞り込み、1件以上一致 | `.result-count`（`data-total` 属性は付かない）、`.search-hits`、`.search-hit`、`.card-title`、`.snippet` | サーバー検索と同じ基本スタイル。結果のタイトルは、一致した見出しがあれば「タイトル › 見出し」の形になり、一致語は `mark` で強調される。ただし snippet は最大1つ、meta は固定ページ以外でカテゴリと日付だけ（著者は出ない）、ページネーションは出ない |
+| 0件 | 一致が0件 | `.result-count`（0件）と `.empty` | 「一致するページは見つかりませんでした」と別の言葉を試す案内のみ |
 | 読み込み失敗 | 検索インデックスを取得できない | `.empty` | 「検索の準備ができませんでした」の案内になる |
 
 ### 8.3 検索モーダル
