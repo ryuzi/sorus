@@ -21,9 +21,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -67,7 +67,7 @@ jobs:
       # dist-release/ には scripts/release.sh が install/install.sh・install/install.ps1・
       # deploy/install-server.sh をコピーしてあるので、1行インストールが参照する
       # latest/download/install* もここから載る。
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ github.ref_name }}
