@@ -1,0 +1,194 @@
+# 公開サーバーとの同期
+
+公開専用モード（`--public-only`）の公開サーバーと、各自の PC の sorus を結ぶ同期 API、招待コード、ケーパビリティトークン、公開サーバー自身の閲覧制限とメンテナンス表示、「届いた原稿」、予約公開の内部設計です。構築と招待の手順は公式サイトの [公開サーバー連携](https://sorus.app/ops-public-only-sync) と [公開サーバーを1行で導入する](https://sorus.app/ops-public-server-install) にあります。全体の目次は [開発者ガイド](../developer_guide.md) にあります。
+
+## 全体像
+
+```mermaid
+flowchart LR
+    subgraph PCS["各自の PC（自律作業）"]
+        A["sorus（デスクトップ版）<br/>完全な管理画面・ローカル DB"]
+    end
+    subgraph SRV["公開サーバー（要塞化）"]
+        P["sorus --public-only<br/>/admin は 404<br/>公開記事の配信・検索<br/>秘匿同期エンドポイント"]
+    end
+    A -->|"POST 秘匿パス（トークン付き）<br/>提出・校閲・公開・設定の反映・招待の発行"| P
+```
+
+* 公開サーバーに管理画面と認証 DB は無い（`/admin` は存在しないページと同じ 404。閲覧制限を有効にしているときは先にパスワードを求める）。
+* 同期 API は推測できないパス（`/api/sync-<hex>`）への `POST` だけに応じ、Ed25519 の署名付きトークンを持つ要求だけを受け付ける。
+* PC と公開サーバーは同じ版で動かす。同期 API は要求ごとに PC の版を公開サーバーの版と1回だけ比べ、違えば 412（`SyncVersionMismatchCode`）で断る（`handlers_sync.go` の `checkSyncVersion`）。機能ごとの対応確認はしない。
+
+## 公開専用モードと同期 (`internal/auth`, `internal/server`)
+
+「中央集権管理の完全排除」「ローカルファーストの自律作業」「公開サーバーの要塞化」を実現する同期アーキテクチャです。
+
+### 公開専用モード (`--public-only` / `PUBLIC_ONLY=true`)
+* 公開サーバー上では `/admin` 以下の全ルートを無効化（404 Not Found を返却）。インターネット上に管理画面やログインフォームを一切露出させません。
+* MCP サーバーは推測できない秘匿パス `/api/mcp-<32桁の16進数>`（`mcp_path.txt`）にだけ置き、OAuth 2.1 の同意は PC で発行した確認コードで行う（[AI 連携](ai.md)の「Model Context Protocol (MCP) サーバー」）。
+
+### 秘匿同期エンドポイント (Stealth Sync Endpoint)
+* 同期 API は固定の `/api/sync` ではなく、推測不可能なランダムハッシュパス（例: `/api/sync-<32文字hex>`）を `sync_path.txt` に永続化して稼働。
+* 固定パスへの外部からのスキャンや攻撃は 404 で門前払いされ、API の存在自体を隠蔽。
+
+### 暗号ケーパビリティトークン (`internal/auth/capability.go`)
+* 中央セッションではなく、Go 標準 `crypto/ed25519` による電子署名付きトークン（Base64URL 形式）を採用。
+* CLI コマンド `sorus token create --role <writer|editor|admin> --sub <名前>` により安全に発行。`--base-url` に `https://` の URL を渡すと招待コードも標準エラー出力に表示する。発行したトークンは公開サーバーの DB に記録し、取り消せるようにする。
+
+### 招待コードと招待の発行・取り消し (`internal/server/handlers_remote*.go`)
+* 招待コードは `sorus-invite:` ＋ Base64URL（パディングなし）の JSON `{"v":1,"url":"<同期 URL>","token":"<トークン>"}`。「はじめに」での参加は `POST /admin/setup` の `mode=invite`、設定済みのサイトからの参加は「設定」→「公開先」の `POST /admin/settings/remote/join` で受け付ける。URL とトークンを別々に入れる「詳細設定」もある。
+* `handlers_remote_invite.go` の `prepareInviteJoin` が招待コードの形式・期限を検査し、接続設定とトークン情報を返す。`checkInviteConnection` が同期 API の `ping` で接続を確かめ、失敗した場合は PC 側の表示言語でエラーを返す。`completeInviteJoin` が接続設定を保存し、`syncRemoteAIOnJoin` を呼び出してからバックグラウンド同期を始める。初回参加と設定画面からの参加は、この3つを共用する。
+* サイト管理者（admin のトークン）は、画面から招待の発行（同期 API の `issue_invite`）・一覧・取り消しができる。取り消したトークンは公開サーバーの失効リストで拒否する。最後の管理者の招待は取り消せない。
+* `issue_invite` による発行は1時間に30件（`maxInvitesPerHour`）まで。上限の確認と `sync_tokens` への記録は、条件付きの1つの `INSERT ... SELECT ... WHERE (SELECT COUNT(*) ...) < ?` で行う（`internal/server/handlers_sync_tokens.go` の `recordInvite`）。SQLite の書き込みの文は読む前に書き込みのロックを取るため、同時に多数の発行が来ても（別のプロセスからでも）上限を超えて記録しない。記録されなかった（上限に達した）ときは招待を渡さず 429 を返す。
+* 公開サーバーの接続設定は1つのサイト全体の設定なので、サーバーモードでは管理者だけが変更できる（`adminOnly`）。デスクトップモードでは実効的な役割で通る。
+* 公開サーバーの導入は `deploy/install-server.sh`（DNS の確認、サーバー版のダウンロードと SHA256 検証、`/etc/sorus/sorus.env`、systemd、ufw、管理者用の招待コードの発行）。
+
+### 参加時の基本設定と公開済み記事の取り込み (`handlers_sync.go`, `remote_sync_engine.go`)
+
+* 同期 API の `SyncActionFetchSettings`（`fetch_settings`）は `auth.CanSubmitDraft` を満たす `writer`・`editor`・`admin` の招待で呼べる。サイト名・説明文（日本語と英語）、著作権表示、アクセス解析タグ、公開サイト URL、多言語対応、著者名表示、OGP 画像デザイン、「読者が見るサイト」を返し、設定を反映できる管理者のトークンには「公開したら知らせる URL」も返す。
+* `syncFetchSettings` は DB にサイト名がなければ空を返し、表示用の既定サイト名で埋めない。英語のサイト名・日本語の説明文・公開サイト URL はメモリ上の設定にフォールバックする。多言語対応・著者名表示・OGP 画像デザインは公開サーバーで有効な値を返す。PC 側の `FetchSettingsFromRemote` は空または欠けている文字列を飛ばし、既定値で埋めずに PC の値を保つ。真偽値は項目があれば `false` も取り込む。未反映の基本設定や、通信中のローカル設定の変更があれば、その回の取り込みを見送る。
+* `StartRemoteBackgroundSync(user, fetchSettings)` は、初回招待参加だけ `fetchSettings=true` で呼び、基本設定の取得後に `SyncPublishedFromRemote` を実行する。基本設定の取得に失敗しても公開済み記事の取り込みは試す。設定画面からの招待参加は `fetchSettings=false` で呼び、PC の基本設定を保ったまま公開済み記事・メディアの取り込みを始める。
+
+### 公開サーバー自身の閲覧制限 (`internal/server/handlers_sync_site_access.go`, `handlers_remote_site_access*.go`)
+* 同期 API の `get_site_access`・`set_site_access`（admin のトークンのみ）で、公開サーバー自身の Basic 認証を確認・変更する。PC の「設定」→「サイト運用」（`/admin/remote/site-access`）がこれを呼ぶ。変更は `expected_revision` で競合を検出する。接続した側の「サイト設定」の閲覧制限とは別の設定。
+* **動作モードの区別は `Config.Desktop` だけで行う**（`internal/server/basic_auth.go` の `basicAuthApplies`）。
+  * デスクトップモード以外（サーバーモード＝管理画面つき。同期 API の有無を問わず、手元の `make dev`・`go run .` も含む。公開専用モード）: `basic_auth_*` の settings で公開サイトを守る。サーバーモードの「サイト設定」（`generalSettings`・`handleGeneralSettingsSave`）は閲覧制限の表示・有効化・変更・解除と、`basic_auth_revision` による版の食い違いの検出（409）を行う。同期 API を有効にしたサーバーでは `set_site_access` と同じキー・同じ版を共有する。
+  * デスクトップモード: 閲覧制限は無い。`basicAuthMiddleware`・`basicAuthActive` は働かせず、「サイト設定」は項目を出さず（`generalSettingsData.BasicAuth` が false）、保存は `basic_auth_*` のフォーム値と settings のキーを読み書きしない（送られてきても無視し、409・422 で止めない）。以前に保存した `basic_auth_*` は消さずに残すが働かない。
+  * 画面の案内もモードで切り替える。「サイト設定」の導入文は `general_settings_intro`（デスクトップ）・`general_settings_intro_access`（サーバーモード）。「公開サーバー」画面の閲覧制限の案内は `remoteSettingsData.LocalBasicAuth` で `remote_access_separate_note`（サーバーモード: この sorus の「サイト設定」の閲覧制限と互いに独立）と `remote_access_separate_note_desktop`（デスクトップ: 公開サーバーに保存される設定で、存在しない「サイト設定」の閲覧制限は案内しない）を選ぶ。日英とも `TestSiteSettingsIntroMatchesMode`・`TestRemoteSiteAccessNoteMatchesMode`・`TestServerSiteSettingsExplainsIndependentRemoteAccess` で確かめる。
+  * 試験: `basic_auth_test.go` の `TestDesktop*`（デスクトップ）、`TestServerModeKeepsSavedBasicAuthAfterUpdate`（更新前の設定を持つサーバーモード）、`TestPublicServerKeepsSavedBasicAuthAfterUpdate`・`TestPublicOnlyServerBasicAuthProtectsSite`（公開サーバー）。更新前の DB は `seedBasicAuth` で作る。
+* **閲覧用のパスワードは、sorus が TLS を直接受けた接続でだけ受け付ける**（`secureSyncRequest`: `r.TLS != nil && r.TLS.HandshakeComplete`）。それ以外は 403 `site_access_insecure` で、何も変えない。`X-Forwarded-Proto`・`Forwarded`・Host は送り手が決められるため使わない。この PC 内（ループバック）からの平文の接続も受け付けない。同じマシンのリバースプロキシ（nginx の `proxy_pass http://127.0.0.1:PORT;` は Host を上流のアドレスにし、転送ヘッダーを付けない）が中継した接続と見分けられないため（sorus を `127.0.0.1` だけで待ち受けても同じ）。本番は `AUTOCERT_DOMAIN` で sorus 自身が TLS を受ける（`deploy/install-server.sh` の構成。平文の `PORT` は `/healthz` のほかを https へ転送する。`newPlainHealthCheckHandler`）。
+* 応答の `insecure_transport` は、その接続を sorus が TLS で直接受けていないことを示す。PC は保存の前に `get_site_access` で確かめ、`insecure_transport` なら `set_site_access` を送らない。公開サーバーの URL が `https://` でないとき（`http://localhost` を含む）も送らない。どちらの場合も、画面の状態に `can_save: false` と理由（`save_blocked`）を入れ、画面は保存のフォームを使えなくする。保存を断ったときの応答は `blocked: true` の 422。
+* 失敗の案内は段階（`siteAccessPhase`）で分ける。送る前の確認で失敗したら「送っていません」と伝え、送った後に応答が無い・読めないときは「反映されたかどうか分かりません」（`outcome_unknown`）と伝える。
+* **閲覧制限・メンテナンス表示の対象外は共通の `siteGateExempt`（`basic_auth.go`）だけ**: 同期 API（`Config.SyncAPIPath` への POST）、管理画面と MCP サーバー（`/admin`・`/api/mcp`。**管理画面のあるサーバーモードだけ**）、`/static/`（GET/HEAD）・`/manifest.json`・`/sw.js`（GET/HEAD）・`/healthz`（GET）、静的エクスポートとテーマのプレビューの内部要求。対象外にするのはルーティングで実際にそれらの処理に届く要求だけ（`siteGateExemptPath`）: ルートが 1 つのパスは登録したメソッドで、正規化しないパスがそのまま一致するときだけ。`/static/`・`/admin`・`/api/mcp` は、正規化しないパス（ルーティングが見る）と `path.Clean` したパス（処理が見る）のどちらもその下のときだけ。`Path` と `RawPath`（ルーティングは `RawPath` があればそれで行う）のどちらも対象外のときだけ対象外。`/healthz/`・`//healthz`・`/./healthz`・`//static/...`・`/api` の下の存在しないパス・同期 API のパスへの GET や `/` をつけた POST・公開専用モードの `/admin`（`PublicGuardMiddleware` が公開サイトの 404 ページにする）・デスクトップモードにしか無い `WindowPath` のようにルートが合わない要求は、`/:slug` などに届いて公開サイトの 404 ページ（テーマ・サイト名・メニュー）になるため、パスワードを求める（秘匿パスの有無も見せない）。管理画面にログイン中の編集部員（`isStaff`）は今までどおり通す。試験は `TestSiteGateExemptPath`・`TestBasicAuthExemptsOnlyRoutedPaths`・`TestMaintenanceExemptsOnlyRoutedPaths`。
+* 閲覧制限中の `/uploads/` は、同期 API と同じ署名付きトークン（`Authorization: Bearer`）でも読める（PC のプレビューの画像の取得。`syncTokenReadsUpload`）。画像のルートに届く GET・HEAD（正規化しないパスと正規化したパスのどちらも `/uploads/` の下）だけで、`//uploads/...` などは公開サイトの 404 ページになるため認めない。PC の同期 API の呼び出しが閲覧制限の 401（`WWW-Authenticate: Basic`）を受けたら、同期 API に届いていない（URL のパスの誤り）として「同期 API が見つかりません」と案内する（`callRemoteWith`。`TestRemoteTestWithoutSyncPathBehindBasicAuth`）。初めて使われたトークンは同期 API と同じく `sync_tokens` に `issued_via = 'seen'` で記録する（`syncTokenRevoked`）。取り消したトークンと、記録できなかったトークン（DB の失敗）では読ませない。
+* 外からの確認（`probeSiteAccess`）は、公開サーバーが返したサイトの URL が接続先の公開サーバー自身でなければ、インターネットに公開されたアドレスにだけ接続する（`publicDialer`。判定は `theme.CheckPublicAddr`）。
+* 試験: `set_site_access` を受ける公開サーバーの試験は TLS で起動する（`newPublicOnlyTLSEnv`・`newSyncEnvTLS`。`startTestEnv` の `useTLS`）。httptest の TLS サーバーはすべて同じ試験用の証明書を使うため、`tls_env_test.go` の `init` で PC 側の `remoteHTTPClient`・`siteAccessProbeClient` にその証明書を信頼させる。平文の環境（`newPublicOnlyEnv`）は、平文の接続を断ることの試験に使う。
+
+### 公開サーバーのメンテナンス表示 (`internal/server/maintenance.go`, `handlers_remote_maintenance.go`)
+* 同期 API の `get_maintenance`・`set_maintenance`（admin のトークンのみ。`auth.CanSyncSettings`）で、公開サーバーのメンテナンス表示を確認し、手動で始める・終える。PC の「設定」→「サイト運用」（`templates/admin/settings_operations.html`。API は `/admin/remote/maintenance`。GET が状態、POST がフォーム `enabled=1|0`。管理者だけ・CSRF あり。画面の部品は `static/js/remote_maintenance.js`）がこれを呼ぶ。独自 HTML の選択はこの PC のこのサイトへ POST `/admin/remote/maintenance/page`（multipart の `file`、または `clear=1`）。表示中の画面の更新は POST `/admin/remote/maintenance/apply`（ON/OFF は変えない）。表示の権限は閲覧制限と同じ（`remoteSettingsData.CanManageMaintenance`）。
+* **画面の優先順位**（`resolveMaintenanceHTML`）: ① サイト運用で個別に選んだ独自 HTML（公開サーバーでは `maintenance_page`、PC では `maintenance_page_local`）→ ② 適用中のテーマ（サイトの設定の `theme`。プレビューでは変えない）に同梱した `maintenance.html`（`theme.Theme.MaintenanceHTML`。独自テーマは「公開サーバーへ反映する」でテーマといっしょに公開サーバーへ送られる）→ ③ sorus の標準画面。`set_maintenance` の `page.kind` が `default` のとき、公開サーバーは②か③を出す。同期 API の形式は変えていない（`page` は「独自 HTML か、それ以外か」だけを表す）。
+* **ダウンロード → 編集 → アップロード**: GET `/admin/remote/maintenance/page/download`（管理者だけ・権限は上と同じ）は、PC でいま有効な画面（上の優先順位）を `maintenance.html` として返す（`Content-Disposition: attachment`・`Content-Security-Policy: sandbox`・`no-store`。出どころを `X-Sorus-Maintenance-Source: custom|theme|default` で返す）。公開サーバーには問い合わせない。サイト運用の画面には「現在のメンテナンス画面をダウンロード」と手順を出し、編集したファイルを「この PC に保存」で選び直す。適用中のテーマが `maintenance.html` を同梱しているときは、この PC の画面の表示（`maintenancePageView` の `source`・`theme_name`・`source_note`）で「テーマ「名前」の画面」「独自 HTML を優先している」ことを示し、「標準の画面に戻す」は「テーマの画面に戻す」になる。
+* `set_maintenance` は `{"maintenance":{"enabled":true|false}}` で**状態を指定する**（反転ではない。冪等なので版は持たない）。オフからオンにするときは `maintenance.page`（`kind`: `custom` または `default`。custom なら `name` と UTF-8 の `html`。上限 1 MiB）をいっしょに送り、画面と ON を一体で反映する。`page` が無ければ標準画面。すでにオンのときに `enabled: true` を送っても画面は変えない。画面だけを送る（`enabled` なし）と、表示中なら画面を更新し、表示中でなければ 409 `maintenance_page_not_active`（ON/OFF は変えない）。`enabled` も `page` も無ければ 400 `maintenance_missing`。不正な画面は 400 `maintenance_page_invalid`。応答 `SyncMaintenanceResponse` は `enabled`・`changed_at`・`changed`（ON/OFF が変わったか）に加え、必ず `page`（`kind`・`name`・`sha256`。HTML 本文は返さない）と `page_changed` を付ける。PC は応答に `page` が無ければ読み取れない（結果不明）として扱う。未対応の action は 400（何も変わらない）。
+* 保存先は settings の `maintenance_enabled`（"1"/"0"）と `maintenance_page`（訪問者に出す画面の JSON。name・sha256・html。空なら標準）。この PC で選んでいる画面は `maintenance_page_local`（同じ JSON）に別保存し、選んだだけでは `maintenance_page` も `Server.maintenancePage` も変えない。`New` で公開側を読み（ON/OFF が読めなければ起動しない）、`Server.maintenance`（`atomic.Bool`）と `Server.maintenancePage` に持つ。書き込みは `Server.maintenanceMu` の中で DB に保存してから、公開側だけメモリに反映する。復元後は `reloadAfterRestore` が公開側を読み直す（選択は DB から都度読む）。`sync_settings`（独自テーマの `ThemePackage` を含む）と `set_site_access` は触らない。`SyncSettings` に maintenance の項目を加えないこと（`TestSyncSettingsAndSiteAccessDoNotChangeMaintenance`）。バックアップの形式は変えていない（settings に含まれる。PC 側の選択は `maintenance_page_local`、公開サーバー側の ON/OFF・画面は `maintenance_enabled` と `maintenance_page`）。
+* 判定は `maintenanceMiddleware`（`e.Pre`）。順序は `basicAuthMiddleware` → `maintenanceMiddleware` → `PublicGuardMiddleware`（公開専用モードの `/admin` は 404）→ `redirectMiddleware`。閲覧制限が先なので、公開サイトのページ・画像などを開いた、パスワードを知らない人には 401 だけを返し、メンテナンス中であることも見せない。転送ルールより前なので、リダイレクトも返さない。`PublicGuardMiddleware` を後ろに置くのは、公開専用モードの `/admin` もメンテナンス画面にするため（公開専用モードの `/admin` は閲覧制限の対象なので、閲覧制限を有効にしていればその前に 401 になる）。
+  * 対象外は閲覧制限と同じ `siteGateExempt`（上の「公開サーバー自身の閲覧制限」）。同期 API のパスへの POST 以外のメソッド・ルートが合わない表記は、ほかのパスと同じ 503 にし、公開サイトの 404 ページも秘匿パスの有無も見せない。
+  * 管理画面にログイン中の編集部員（`isStaff`。サーバーモード）と、同期 API のトークンで `/uploads/` を読む PC（`syncTokenReadsUpload`）は通す。どちらも `basicAuthGuardedKey` を記録し、`basicAuthPrivateCache` が `Cache-Control: private, no-cache` にする（CDN に残させない）。
+  * それ以外はメソッド・パスを問わず `serveMaintenancePage`: 上の優先順位で決めた HTML（独自 HTML → テーマ同梱の `maintenance.html` → 標準の HTML）をそのまま返す。503、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`。標準画面は `noindex`。サイト名などサイトの内容は標準画面には出さない。`e.Pre` で返すため、`e.Use` のキャッシュ・ETag・Gzip・CSP のミドルウェアは通らない。管理画面での HTML プレビューは設けない（同一オリジンでスクリプトを動かさない）。
+  * 働くのはデスクトップモード以外（`maintenanceApplies`）。デスクトップモードには同期 API が無く、DB に設定が残っていても止めない。独自 HTML の選択はデスクトップでも PC 側に保存でき、公開サーバーへ送れる。
+* PC 側は ON/OFF を保存せず、公開サーバーの応答だけを表示する。独自 HTML の選択だけをこのサイトの DB（`maintenance_page_local`）に保存する（選択・保存では公開サーバーも、このインスタンスの訪問者向け画面も変えない）。失敗はすべて 502 と `status: "unknown"` で返し、成功とは見せない（`remoteMaintenanceFail`）。未対応の action は「更新してください」、送った後の 0・5xx・読めない応答（必要な `page` が無い応答を含む）は `outcome_unknown`（「反映されたかどうか分かりません」）、送った後の 4xx は「切り替わっていません」。公開サーバーが指定と違う `enabled` を返したときは、その状態（`state`）つきの 502。始めたときに独自 HTML を送ったのに返った画面が一致しなければ 502（成功とは見せない）。PC の選択と公開側の一致は種類と SHA-256 で判定する（ファイル名は見ない）。画面の反映の失敗も同様に、独自画面の成功とは見せない。自動のやり直し・定期的な問い合わせはしない（画面の「状態を確かめる」で問い合わせ直す）。
+* 試験: `maintenance_test.go`・`maintenance_page_test.go`。テーマ同梱の画面（`TestMaintenanceUsesThemeBundledPage`: 反映で公開サーバーへ送られること・独自 HTML の優先・標準テーマに戻したときの標準画面・`/custom-themes/` から配信しないこと）とダウンロード（`TestRemoteMaintenancePageDownload`・`TestRemoteMaintenancePageDownloadPermissions`）。公開サーバー側（ルート・メソッド・対象外のパスに似せた要求（末尾の `/`・`//`・`.`・符号化・登録していないメソッド。閲覧制限あり・なし・サーバーモード）・503/キャッシュ・同期 API・閲覧制限との順序・トークンの画像・再起動・`sync_settings`・独自テーマの反映・サーバーモード・デスクトップモード・復元・独自 HTML の開始・更新・標準への戻し・検証・画面だけの更新がモードを変えないこと）と PC 側（画面・権限・CSRF・入力・接続失敗・メンテナンス表示に対応していない公開サーバー・結果不明・食い違い・デスクトップ版の PC・取り込み・PC への保存が公開サーバーを変えないこと・開始で画面を送ること・反映・複数 PC・選択と公開の分離・同内容の別名・apply の切断/5xx/読めない応答）。
+
+## 公開サーバーの変更案と原稿同期 API
+
+* **公開サーバーの変更案**（`internal/server/remote_proposals.go`・`handlers_sync_proposal.go`）: 公開サーバーの MCP が預けた案は、PC の「届いた原稿」で公開サーバーの記事に直接反映・破棄する（PC に案を写さない）。
+  * `fetch_pending` はどの一覧でも案の概要だけを返す（案の中身と `proposals` の記事の本文は空）。`fetch_proposal` は記事1件・案の中身・記事の版（`version`）を返す。`syncArticleVersion` は、更新日時（秒未満を含む）・タイトル・抜粋・本文・現在のアイキャッチ画像（`featured_image_url`）と、翻訳案では現在の原文の指紋を使い、SHA-256 の先頭16バイトを16進数で返す。差分を表示した後に画像が変わった場合も、この版で競合を検知する。
+  * `SyncProposalSummary` の `has_featured_image` はアイキャッチ画像を変更する案かを示し、`featured_image` は変更後の URL を持つ。フラグが true で URL が空（JSON では省略）なら画像の取り外しを表す。`handlers_manuscript.go` は現在の画像と提案された画像を差分画面に並べ、公開サーバーの同期対象画像は PC の `/admin/remote/uploads/...` プロキシ経由で表示する。
+  * 差分の画面（`/admin/manuscripts/proposals/:id`）は CSRF トークン付きのフォームで、`proposal_id` と `base_version` を `/admin/remote/pending/:id/proposal` に送る（JavaScript 不要）。
+  * `resolve_proposal` は `proposal_id` が必須、accept は `base_version` も必須（無ければ 400 で PC の更新を案内）。accept は `article.SaveTransfer` の1つの書き込みトランザクションで、記事が読んだ版のままか・案がその ID のままかを確かめ（`mcp.DeleteProposal`）、案で変える項目だけを書き換え、反映する前と後の版（後の版のメモに AI 接続の名前、記録者は反映した人）を残す。違えば何も変えずに 409（記事が変わった: `code: conflict`、案が置き換わった）か 404（案がもう無い）を返す。PC は案を残し、最新の差分を見せる。予約中の記事は公開日時を変えない。
+  * accept の検査（記事の版・編集中の印・案の ID・翻訳の案の原文）はすべて書き込みのトランザクションの中で、保存済みの行から行う。ゴミ箱の記事の案は反映も破棄もしない（404）。案の削除が0件なら、置き換わった（409）かもう無い（404）かを確かめて返す。応答の記事は、そのトランザクションで書いた記事。日本語の原文が変わったら、同じトランザクションで翻訳に要更新の印を付ける（MCP の直接保存も同じ）。
+  * PC の記事は項目ごとに混ぜない。反映できたら、PC に同じ記事があり、送る項目（`remoteSyncArticle` と同じ wire 形式: タイトル・スラッグ・抜粋・本文・アイキャッチ・カテゴリー・種類・言語・翻訳・親と並び順）がすべて反映する前の公開サーバーの記事と同じなら（`checkSynced`）、公開サーバーの記事全体で置き換える（`replaceLocalWithRemote`。置き換える前と後の版・`remote_updated_at`・`remote_fingerprint`・この PC の翻訳の要更新の印を1つのトランザクションで。この PC での状態は変えない）。違えば PC の記事は変えず、次に送るときに公開サーバーが 409（`code: conflict`）を返す。
+  * 同期の基準は送受信する形の指紋（`SyncArticle.fingerprint`。カテゴリーはスラッグ）と公開サーバーの更新日時（`remote_fingerprint`・`remote_updated_at`）。全文送信（`acceptSend`）、受け取り（`receiveArticle` の `recordTransfer`）、下書き同期（`acceptDraftSync`）ではトランザクション内で基準を記録する。承認・予約・提出では、PC の内容が取り込みの期待値と一致していれば公開サーバーの記事を丸ごと取り込む（`refreshAfterPartial`）。提出は送った形（`sent`）の指紋を期待値にして取り込み、期待値は保存と同じトランザクションの中で保存済みの行と比べる（送っている間の保存は `errLocalUnsent` で残す）。`publish_article` の全文送信で基準が無くても、送られた記事の指紋が保存済みと一致すれば受理して指紋を返し、PC が基準を作る。提出（`submit_draft`）は送られた翻訳の要更新の印（`is_outdated`）をそのまま保存する。提出の成功でこの PC の記事は置き換わるため、応答の `replaced` を見て `remote_sync.js` は編集画面を開き直す（古い `base_updated_at` の保存の 409 を防ぐ）。
+  * PC は公開サーバーにある記事の内容を送る要求（`submit_draft`・`publish_article`・`save_draft`）に、同期の基準を `base_updated_at` と `base_fingerprint` で添える。公開サーバーは更新日時と指定された指紋を照合し、版が食い違うと 409 を返す。PC は 409 を差分つきで返し、書き手の提出と編集者の送り直し（POST `/admin/remote/articles/:id/publish`）で同じ違いの画面（`remote_conflict_dialog`）を開く。「この PC の内容で上書き」は見せた `server_updated_at`・`server_fingerprint` を `base_updated_at`・`base_fingerprint` に付けて送り直し、「サーバー版を取り込む」（`/pull-latest`）は表示した版を送り、変わっていれば最新の差分を返して何も変えず、公開中の記事も `replaceLocalWithRemote` で置き換える。「届いた原稿」の上書き取り込みも表示した版（`base_updated_at` と `base_fingerprint` の両方が必須。無ければ 400 で画面の開き直しを案内）を送り、更新日時と指紋のどちらかが違えば最新の差分（タイトル・本文と `Fields` の全項目）を返して何も変えない。一括同期は食い違う記事を送らずに残し、その記事の編集画面（`flash=remote_publish_conflict`。「公開サーバーへ送り直す」を出す）へ案内する。
+  * PC と公開サーバーは同じ版で動かす。公開サーバーが `fetch_proposal` を知らなければ（400）、別の方法には切り替えず、公開サーバーの更新を案内する。
+* **公開サーバーの原稿同期 API**（`internal/server/handlers_sync.go`・`sync_types.go`）
+  * `save_draft`（`SyncActionSaveDraft`）は、記事と参照画像を受け取って下書きを保存する。ライター以上の招待で使える。既存記事の権限・版・編集ロック・チェックアウトを確かめ、校閲待ちの記事を保存すれば下書きに戻す。公開状態の記事にライターの招待で送ったときは変更案の経路に入る。下書き保存に成功すると、既存のチェックアウトを維持し、保存した記事の `fingerprint` と `article.updated_at` を返す。
+  * `fetch_pending`（`SyncActionFetchPending`）は、ライターの招待では `author_id = syncUserID(claims)` で校閲待ち・予約中・下書き・公開中の記事への変更案の4一覧を自分の記事に絞る。編集者・管理者の招待では全執筆者が対象になる。`article_id` を指定すると、どの役割でも権限を保ったまま4一覧すべてをその1件に絞る。
+  * `pull_article` は `checkSyncArticleAccess` で招待トークンの役割を確かめる。PC 側は `remoteReadableBy` でログイン中の利用者の役割も確かめる。両方の条件を満たす記事を受け取れるため、PC の利用者か招待のどちらかがライターなら、招待の執筆者 ID に一致する記事と読者に見えている公開記事に限られる。
+  * メディア・添付資料の取り込み。公開サーバーの AI アプリ（MCP）が登録した画像・添付した資料を PC に写すための読み取り・削除の action で、ファイルの中身は action では返さない。
+    * `fetch_media`（`SyncActionFetchMedia`。writer・editor・admin）: メディアライブラリの記録（`media` の行）を `limit`・`offset` で1ページずつ、登録の古い順に返す（`handlers_sync_media.go`）。editor・admin はすべての記録。writer は、このトークンで登録した記録（`uploaded_by = syncUserID(claims)`）、読者に見えている記事の本文・アイキャッチで使われている記録、タグの付いた記録（公開サイトのギャラリーに出る）だけで、ほかの人の公開前の記事だけで使う画像は返さない。
+    * `delete_media`（`SyncActionDeleteMedia`。admin のみ）: `media_ids` の記録を公開サーバーから消す。ファイルは、ほかの記録・ゴミ箱にない記事が使っていなければ消す。公開サーバーに無い ID は消し済みとして扱い、何度送っても結果は同じ。
+    * `fetch_attachments`（`SyncActionFetchAttachments`。writer・editor・admin）: `article_id` の記事の添付資料の記録の一覧を返す（`handlers_sync_attachments.go`）。writer が読めるのは自分の記事と読者に見えている記事の資料だけで、ほかの人の公開前の記事は 403、記事が無ければ（ゴミ箱を含む）404。
+    * **ファイルの取得**: 画像・動画は `GET <同期 API のパス>/media/<記録の ID>/<ファイル名>`（`handleSyncMediaFile`）、添付資料は `GET /attachments/<ID>/download` を、どちらも同期のトークン（`Authorization: Bearer`）で取る。閲覧制限・メンテナンス表示の公開サーバーでも、閲覧用のパスワードなしで取れる（`syncTokenReadsUpload`）。公開サイトの `/uploads/` は writer のトークンでは開けないため、画像は専用のルートを使う。どちらも `fetch_media`・`fetch_attachments` と同じ権限境界を届いた先で確かめ（`serveSyncMediaFile`・`syncAttachmentDownload`）、同期のトークンでの添付資料の取得はダウンロード数に数えない。応答は共有のキャッシュに残さない。
+
+## 「届いた原稿」と複数人で書く方法 (`internal/server/handlers_manuscript*.go`)
+
+複数人で書く方法は、公開サーバーとつなぐ（招待コード・同期 API）、同じネットワークのサーバー版を一緒に使う（`sorus --server` に各自がブラウザでログイン）、AI アプリ（MCP）の3つ。原稿ファイル（`.sorus`）のやり取りは廃止した（書き出し・読み込みのルートも形式のコードも無い）。
+
+* **「届いた原稿」**（`/admin/manuscripts`、`editorOnly`）: `fetchRemoteQueue`・`localStatuses` を使い、公開サーバーの校閲待ち・作成中の下書き・予約中の記事などを並べる。公開サーバーに（校閲待ちを読める招待で）参加していないとき（`remoteSyncViewFor(user).CanReview` が偽）は、公開サーバーへの参加の案内だけを出す。ダッシュボードでは `CanReview` を満たす利用者に `remote_pending_panel` を描画し、`remote_sync.js` が `/admin/remote/pending` から一覧を読む。
+* **記事一覧と公開済み記事の同期**（`internal/server/remote_sync_engine.go`）。「記事」を開くと `refreshArticleList` が `SyncPublishedFromRemote` を呼ぶ。`fetch_published` の全ページを読み、公開中の記事・固定ページを PC に作るか、最後の同期から変更が無ければ最新版を反映する。ゴミ箱の記事、編集中の記事、未送信の変更や操作がある記事は保つ。本文・アイキャッチが参照する画像は、未取得のファイル（サイズ違いを含む）を重複なくキューに積み、最大4並列でバックグラウンド取得する（`enqueueRemoteMedia`、`WaitForMediaSync`）。
+  * 公開一覧を最後まで読めたとき、一覧から消えた他の執筆者のミラーを `removeWithdrawnMirrors` が確認する。PC で公開中かつ最後の同期と同じ内容で、未送信の操作・確認待ちの変更案・有効な編集ロック・チェックアウトが無い記事が対象になる。`pull_article` で下書き・校閲待ちに戻った記事、アクセスを拒否された記事、見つからない記事（`SyncArticleNotFoundCode`）を、PC 側の条件と接続設定をトランザクション内で再確認して物理削除する。公開中・予約中と確認できた記事や、通信失敗などで確認できなかった記事は保つ。
+  * `articles.remote_author_id`（`internal/database/migration.go` の `schemaV21`）は受け取りや公開一覧の同期で公開サーバーの執筆者 ID を記録する。オフラインの「自分の記事」でも `remoteOwnAuthorID` が返す招待の執筆者 ID と比較して自他を区別する。公開側の執筆者 ID が未記録ならローカルの `author_id` で判定する。オンラインの「自分の記事」は `fetchOwnRemoteArticles` で同じ招待の公開前の記事も合わせる。
+* **メディアライブラリ・添付資料の自動取り込みと削除の伝達**（`remote_sync_engine.go`・`handlers_remote_media.go`・`handlers_remote_attachments.go`）。
+  * DB の v22（`schemaV22`。`internal/database/migration.go`）は、削除した画像の ID を残す `media_tombstones`（`media_id`・`deleted_at`・公開サーバーで消えたと確かめた日時 `remote_deleted_at`）と、`media.local_dirty_meta`（この PC で代替テキスト・キャプション・タグを変え、まだ公開サーバーへ送っていない印。列は `addMediaSyncState` が有無を確かめて足す）を足す。既存の行は変えない。
+  * `SyncMediaFromRemote` は `fetch_media` を全ページ読み、PC に無い記録を登録し（登録した人は空）、未取得のファイルを小さいサイズから `enqueueRemoteMedia` のキューでバックグラウンド取得する（`WaitForMediaSync` で待てる）。墓標のある ID は登録しない。PC にある記録は、`local_dirty_meta` が 0 のときだけ公開サーバーの説明に合わせ、1 なら PC の説明を残す。
+  * `SyncPublishedFromRemote` は公開一覧を取得した後に `startRemoteMediaPull` を呼ぶため、接続時にもメディアの取り込みが始まる。メディアライブラリ（`/admin/media`）やメディアピッカー（`/admin/api/media`）を開いたときも `refreshRemoteMedia` が取り込みを始める。間隔は `remoteMediaPullInterval`（10秒）で、終わりを `remoteMediaViewWait`（2秒）まで待ち、間に合わなければ PC にある画像で描いてバックグラウンドで続ける。オフライン・公開サーバーの失敗でも画面は失敗にしない。取り込み中は `syncing` を返し、ファイルが未取得の画像は画面が読み込み中の表示にして、終わったころに読み直す。
+  * 画像を消すと（`handleMediaDelete`）、`deleteMediaRecord` が記録を消すのと同じトランザクションで墓標を残す。管理者の招待なら `startRemoteMediaDelete` が `delete_media` を送り、成功すると `remote_deleted_at` を入れる。送れなかった墓標は次の取り込みの前に `sendMediaTombstones` が送り直す。公開サーバーに接続していなくても墓標は残り、あとで接続しても消した画像は戻らない。
+  * 説明（代替テキスト・キャプション・タグ）を PC で変えると `local_dirty_meta` を 1 にする（`handlers_dam.go`・`mcp_bridge.go`）。タグの付いた画像は読者に見えるため「サイトに反映」で送り（`pushRemoteMedia`）、タグの無い画像は取り込みのときに `sendRemoteMediaMeta` が送る（`sync_media` を使える editor・admin の招待のとき）。保存されたら印を外す。送っている間に PC で変えた説明の印は残す。
+  * `SyncAttachmentsFromRemote` は、記事を取り込むとき（`AutoReceiveForEdit`・公開済み記事の同期）に `startRemoteAttachments` がバックグラウンドで始め、`fetch_attachments` の一覧のうち PC に無い資料を同期のトークンで取得し、管理画面の添付と同じ検査で `attachments` と `ATTACHMENT_DIR` に保存する。続けて開く編集画面は終わりを待つ。PC で削除した資料は、公開サーバーへ消したことを送る前に取り込み直さない（`remote_shared_attachments`）。
+* **開くだけで受け取る**（`AutoReceiveForEdit`）。「届いた原稿」や記事一覧の記事名から `/admin/articles/:id/edit` を開くと、`handleArticleEdit` が公開サーバーの版を確かめる。`remoteReadableBy` を通り、次の3条件を満たせば、確認画面を挟まずに受け取る。下書き・校閲待ちの場合はこの PC のチェックアウトを確保する。
+  1. PC に記事が無い、または上書きで失う未送信の変更が無い。両側の内容が一致していれば同期の記録をそろえる。公開サーバーが最後に同期した内容のままなら、PC に未送信の変更があってもその内容で開ける。
+  2. 別の `ClientID` の有効なチェックアウトが無い。
+  3. 公開サーバーに確認待ちの変更案が無い。`article_id` で絞った `fetch_pending` で確かめる。
+
+  両側に変更がある場合は差分、別の PC で編集中の場合は閲覧専用の画面、変更案がある場合はその案内を出す。編集者・管理者による引き継ぎには `/admin/remote/pending/:id/preview` と `/admin/remote/pending/:id/import` を使う。
+* **編集画面での差分確認**。`CanCheckRemoteUpdate` を満たす画面では、`remote_sync.js` が `/admin/remote/pending/:id/pull-latest` に `check=1` を送り、差分があれば通知する。「差分を確認して取り込む」で差分を読み直し、`remote_conflict_dialog` の「サーバー版を取り込む」で両方の版（`base_updated_at`・`base_fingerprint`・`base_local_version`）を送る。未保存の変更があれば先に保存し、比較した版から変わっていれば最新の差分を表示する。
+* **下書きの自動送信**（`internal/server/remote_dirty_articles.go`）。公開方式が公開サーバーなら、編集画面で下書きを保存した後、`SyncLocalDraftToRemote` が `save_draft` を送る。`acceptDraftSync`（`internal/server/sync_baseline.go`）は応答の公開サーバーの版を照合の基準として記録し、送信中のローカル編集を保つ。公開サーバーがスラッグを付け直した場合は、送信後に PC の内容が変わっておらず、そのスラッグが使えるときに採用する。
+* **公開サーバーへの記事の未反映**。下書きの同期（`op: save_draft`）、公開・更新・取り下げ、承認公開・予約・予約取り消しの失敗を、PC の `settings` の `remote_dirty_articles` に記事 ID をキーとする JSON で記録する。オフラインなどで送れなかった下書きは、次の下書き保存や、記事一覧を開いたときの `RetryRemoteDraftSyncs` で再送する。共通バナーの POST `/admin/remote/settings/push` も再送できる記事を処理する。再送できた記事の記録は消える。自動再送は版の競合・チェックアウトによる 409 と `local_changed` を除く。公開方式が静的サイトの間は記録を保ち、表示と再送を止める。
+
+## 独自テーマの公開サーバーへの反映（`sync_settings` の `theme_package`）
+
+PC で適用中のテーマが独自テーマなら、`handleRemoteSettingsPush`（「外観」のテーマ・サイト構成と「公開サーバー」の画面のボタンが共通で呼ぶ `POST /admin/remote/settings/push`、管理者のみ）は、テーマのファイルを Zip にして `sync_settings` の `settings.theme_package`（`SyncThemePackage`: `id`・Base64 の `archive`・`sha256`）として送ります。公開サーバーが外部の URL へテーマを取りに行くことはありません。
+
+| 段階 | 実装 | 内容 |
+| --- | --- | --- |
+| PC: 詰める | `remoteThemePackage`・`packCustomTheme`（`handlers_remote_theme.go`） | `themeMu` の中で、`ValidateThemeDir` を通し直してから、`theme.json`・ルート直下の `maintenance.html`（あれば。公開サーバーのメンテナンス表示で使う）と配信するファイル（`customThemeFile` を通る通常のファイル。静的エクスポートと同じ判定）だけを Zip にする。隠しファイル・シンボリックリンク・README は入れない。パスの順に並べ、更新時刻を固定するため、同じ内容なら同じ Zip（同じ SHA-256）になる。取り込みと同じ上限（`MaxArchiveFiles`・`MaxExtractedSize`・`MaxArchiveSize`）を超えたら送らない |
+| PC: 確かめる | `checkSyncVersion`（同期 API） | 機能ごとの対応確認はせず、同期 API が要求ごとに版を1回だけ比べる。版が違えば `sync_settings` を含め何も送らずに止める |
+| PC: 送る | `callRemoteWith`（`remoteThemeHTTPClient`） | 制限時間は `remoteThemePushTimeout`（3分）。PC の応答の書き込み期限も延ばし、ブラウザに結果を返せるようにする |
+| 公開サーバー: 検査 | `stageSyncTheme`（`handlers_sync_theme.go`） | `id` と `theme` の一致、空・上限、`sha256` の一致を確かめ、`theme.StageZipAs` で `THEMES_DIR` の作業ディレクトリ（`.install-*`）に展開・検証する。ID は `id` に固定する（Zip の中の名前から決めない）。取り込みと同じく Zip Slip・シンボリックリンク・Zip ボム・ビルトインの ID・不正な `theme.css` を拒む。ほかの設定・サイト構成の検査が先で、どれかが不正なら展開しない。断るときは何も置かずに 422 |
+| 公開サーバー: 確定 | `commitSyncTheme`・`rollbackSyncTheme` | `themeMu` の中で、設定のトランザクションに書き込んだ後、`StagedTheme.Commit` で配置（同じ ID は置き換え、前の版は退避）し、`Catalog.Reload` で読み直して、カタログに入ったことを確かめてからトランザクションを確定する。配置・読み直し・確定のどれかに失敗したら前の版に戻して読み直し、「設定とテーマは変更していません」と理由を付けた 500 を返す。前の版を戻せなかったとき（`ErrNotRestored`）は、設定は変えていないこと・このテーマのファイルが無いか新しい版になっていること・もう一度反映すれば揃うことを返す（`syncThemeNotRestoredMessage`。「変更していません」とも、自動で戻すとも言わない） |
+| 公開サーバー: 応答 | `SyncSettingsResponse.theme_package` | 配置したテーマの `id` と `sha256` を返す。PC は送ったものと一致するかを確かめ、無い・違うときは「設定は反映したが、テーマの受け取りを確かめられない」と伝える |
+
+* 同期 API は、有効なトークンの要求に限り、本文の読み込みと応答の書き込みの期限を `syncTransferTimeout`（3分）まで延ばします（`extendSyncDeadlines`）。認証前の低速な接続の占有を防ぐ `ReadTimeout`・`WriteTimeout` は変えません。
+* 要求の大きさは、Zip（最大 10MB）を Base64 にした約 14MB と設定で、公開サーバーのリクエストボディの上限（`bodyLimit` = 20MB）に収まります。公開サーバーの前にプロキシを置く構成では、プロキシの上限（nginx の `client_max_body_size` など）も 20MB 以上にしてください。プロキシが 413 を返したときは、PC はその旨を案内します。
+* PC の失敗の応答（`settingsPushResult`）は、`not_sent`（送っていない・公開サーバーが 4xx で断った。何も変わっていない）、`outcome_unknown`（送った後に応答が無い・読めない・理由の無い 5xx。反映されたかどうか分からない）、`partial`（設定は反映したが、テーマの受け取りを確かめられない）のどれかを立て、文言の最後に公開サーバーの状態とすることを書きます。接続・名前解決・証明書の確認の失敗は送る前の失敗として扱います（`remoteNotDelivered`）。やり直しは同じ内容で上書きし直すだけなので安全です。
+* 標準テーマを適用しているときは ID だけを送ります。公開サーバーの閲覧制限（Basic 認証）は `sync_settings` では変わりません。
+
+既知の部分失敗（自動の復旧はしない。PC から反映し直して揃える）:
+
+* 公開サーバーのプロセスが、前の版を退避してから新しい版を置くまでの間（rename 2回の間）に強制終了すると、次に起動するまでそのテーマのディレクトリが無くなります（公開ページは `blog` で表示）。前の版は `.install-*/.old` に残り、自動では戻さず、消しもしません。PC からもう一度反映すれば揃います（前の節の「置き換えに失敗・中断したとき」）。
+* 配置してから設定のトランザクションを確定するまでの間に強制終了すると、テーマのファイルだけが新しい版になり、設定は前のままのことがあります。PC には応答が届かないため「反映されたかどうか分かりません」（`outcome_unknown`）と出て、もう一度反映すれば揃います。
+* 置き換えの一瞬に届いたテーマのファイルへの要求は 404 になることがあります（`no-store` のため CDN には残りません）。
+* 公開ページの HTML は CDN に最大1時間残るため（`PublicHTMLCacheControl`）、CDN を前に置いた構成では、古い HTML が古い `?v=` の CSS を読むことがあります。標準テーマの切り替えと同じ扱いです。
+
+### 公開サーバー連携の予約公開と版の確認
+
+* **公開サーバー連携の予約公開（同期 API）**（`internal/server/sync_types.go`・`handlers_sync.go`）:
+  * `schedule_article`（editor・admin）: 校閲待ちの記事を、`publish_at`（RFC 3339。今から `MinScheduleLead` = 1 分以上先）を公開日時にした公開記事にする。公開サーバーは公開日時を保存するだけで、時刻のための常駐処理は無い。公開中の記事・一度公開した記事は 422、校閲待ちでなければ 409。
+  * `unschedule_article`（editor・admin）: 予約中の記事を校閲待ちに戻し、公開日時を消す。公開日時を過ぎた記事は戻さない（409）。
+  * `server_info`（どのロールでも）: `{"schedule": true}` を返す。
+  * `fetch_pending` の応答に、予約中の記事を公開日時の早い順に `scheduled` として足す（校閲待ちの `articles` には入れない。予約を知らない古いローカル CMS に公開の操作を出さないため）。
+* **版の確かめ方**: PC と公開サーバーは同じ版で動かす前提とし、同期 API は要求ごとに PC の版（`SyncAppVersionHeader`）を公開サーバーの版と1回だけ比べる（`handlers_sync.go` の `checkSyncVersion`）。版が違えば何もせずに 412（`SyncVersionMismatchCode`）で断り、PC は code から更新を案内する。機能ごとの対応確認（プローブ）はしない。予約の要求が断られたときは通常のエラーとして止め、即時公開（`publish_article`）には切り替えない。
+* **画面**: 「届いた原稿」と「公開サーバーの校閲待ち記事」（ホーム・「設定」→「公開先」）に「日時を決めて予約」（`datetime-local`、日本時間、初期値は 5 分以上先の次の正時）と、「公開サーバーで予約中の記事」（「予約: 11月3日 9:00」と「予約を取り消す」）を出す。
+
+## 鍵と秘匿パスのファイル
+
+公開サーバーの初回起動時に、作業ディレクトリ（Compose では `/data`、systemd では `/var/lib/sorus`）へ次のファイルを作ります。
+
+| ファイル | 役割 | 失うと |
+| :--- | :--- | :--- |
+| `database.db` | 公開中の記事、発行した招待の記録など | 公開サイトの記事が消える |
+| `themes/`（`THEMES_DIR`） | PC から反映した独自テーマ。完全バックアップに入らない | 公開サイトが標準テーマ（`blog`）の見た目になる。PC から「公開サーバーへ反映する」で送り直す |
+| `capability.key`（`CAPABILITY_KEY_FILE`） | トークンの署名鍵 | 発行済みのトークンがすべて使えなくなる |
+| `sync_path.txt` | 同期 API の秘匿パス | 全員の接続が使えなくなる（再起動で新しいパスができる） |
+| `mcp_path.txt` | MCP の秘匿パス `/api/mcp-<32桁の16進数>` | 新しいパスになり、AI アプリの接続をやり直す |
+
+* 3つの鍵・パスのファイルは所有者だけが読み書きできる権限（`0600`）で作る。権限が緩い（グループ・その他が読み書きできる）と、Linux・macOS では起動とトークン発行を中止する。中身を壊すと起動を中止し、勝手に作り直さない。
+* `capability.key`・`sync_path.txt`・`mcp_path.txt` は完全バックアップの Zip に入らない。別に保管する。署名鍵が漏れた可能性があるときは `capability.key` を消して再起動し、招待をすべて発行し直す（同期の窓口のアドレスも変えるときは `sync_path.txt`、MCP は `mcp_path.txt` も消す）。
+* 秘匿パスは `SYNC_API_PATH`（または `--sync-path`）、`MCP_API_PATH` で自分で決められる。決めたときはそれぞれのファイルを使わない。同期 API のパスは英数字と `.` `_` `~` `-` だけの区間を `/` でつないだ形で、`/admin` などの既存の機能と重なるパスは使えない。公開専用モードで `/api/mcp` を指定すると起動を中止する。
+* `sorus token create --role writer|editor|admin --sub <名前> [--ttl 90d] [--key-file path] [--sync-path path] [--base-url url]` は公開サーバー上でトークンを作る。トークンだけを標準出力に、同期 URL と招待コード（`--base-url` が `https://` のとき）を標準エラー出力に出す。`--sub` は記事の署名として公開してよい名前で、メールアドレス形式は新規発行で拒否する（[招待の執筆者名](../contracts/headless-cms.md#招待の執筆者名)）。署名鍵を持つ公開専用モードでない sorus も、鍵ファイルがあれば同期 API を有効にする。
+* `deploy/install-server.sh` のオプション: `--domain`・`--email`（必須）、`--archive FILE`・`--sha256sums FILE`（ダウンロードせず手元のファイルを使う）、`--skip-dns-check`、`--new-admin-invite`（2回目以降も管理者の招待を新しく作る）、`--admin-name NAME`。設定は `/etc/sorus/sorus.env`（`PUBLIC_ONLY=true`・`AUTOCERT_DOMAIN`・`AUTOCERT_EMAIL`・`BASE_URL`・`SECURE_COOKIE=true`）に書き、スクリプトの区切り行より下に手で足した設定は再実行しても残る。
+
+## MCP の秘匿パスと OAuth 2.1 の契約
+
+* 秘匿パスのとき、共通の `/.well-known/oauth-protected-resource` と `/.well-known/oauth-protected-resource/api/mcp` は 404 にし、パスを含む `/.well-known/oauth-protected-resource/api/mcp-<hex>` だけを返す。秘匿パスは未認証の MCP 要求への 401 の `WWW-Authenticate` からだけ案内し、`/.well-known/oauth-authorization-server`（RFC 8414）には載せない。
+* AI アプリは動的クライアント登録（`POST /oauth/register`、RFC 7591）と PKCE（`S256` 必須）で接続する。公開専用モードにはログイン画面が無いため、同意画面は PC の「外部の AI アプリとつなぐ」で発行した確認コード（`XXXX-XXXX`、10分・1回限り。再発行で前のコードは無効）で本人を確かめる。誤りは送り元ごと 10 回・全体 100 回（10分あたり）で、超えると正しいコードでも受け付けない。
+* 権限は招待のロールをそのまま引き継ぐ。招待の取り消し・期限切れで、その招待で作った API トークン・OAuth のトークン・確認コードはすべて使えなくなる。
+* 閲覧制限（Basic 認証）やメンテナンス表示が有効でも、MCP の秘匿パスと OAuth のエンドポイントは AI アプリが使えるようにパスワードなしで通す。
+* 公開サーバーでは、読者に見える状態を変える MCP の操作（公開・予約・取り下げ・変更案の反映・サイトへの反映・サイト構成の変更・テーマの取り込み／適用／削除）は常にオフで、MCP のカテゴリ作成も使えない（[AI 連携](ai.md)の操作可否の表）。
+
+## 回帰試験の入口
+
+* `scripts/e2e_decoupled_sync.sh`: ビルドした実行ファイルを一時ディレクトリの公開専用モードで起動し、秘匿パスの生成と固定の `/api/sync` の 404、招待の発行・取り消し、提出から承認公開までの流れ、キャッシュヘッダーを `curl` で確かめる。
+* `internal/server/decoupled_e2e_test.go`: 同じ流れの結合試験。
+* `internal/server/tls_env_test.go`: `set_site_access` を受ける公開サーバーの試験は TLS で起動する。
+* 1台の PC で公開サーバー役と PC 役を同時に動かすには、別のフォルダで `PORT=8081 sorus --public-only` を動かし、`sorus token create --role admin --sub practice --ttl 1d --base-url http://localhost:8081` で招待を作り、PC 役を `SORUS_DATA_DIR=<別のフォルダ> go run . --desktop` で起動して「詳細設定」に URL とトークンを別々に入れる。暗号化されない `http://` は `localhost` のサーバーにだけ使え、この構成では閲覧制限は状態の確認だけができ、変更はできない。

@@ -1218,6 +1218,66 @@ func TestSpecPublicClassesIncludeNavAndSitemap(t *testing.T) {
 	}
 }
 
+// specCodeTokens は仕様書のバッククォートで囲んだ語（`.toc a[aria-current="location"]` など）を集める。
+// strings.Contains の部分一致では、`.toc-level-2` の中の `.toc` や `.doc-cta-actions` の中の `.doc-cta` を
+// 載っていると誤って数えるため、公開クラスの検査は語が丸ごと一致するかで行う。
+func specCodeTokens(t *testing.T) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "theme_development_spec.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := map[string]bool{}
+	for _, m := range regexp.MustCompile("`([^`\\n]+)`").FindAllStringSubmatch(string(data), -1) {
+		tokens[m[1]] = true
+	}
+	return tokens
+}
+
+// TestSpecPublicClassesIncludeTocAndCTA は、目次の現在地と行動の呼びかけのボタン色の変数が、
+// 仕様書・本体の CSS・公開側のスクリプトで食い違わないことを保証する。
+//   - 目次の現在地: 公開側のスクリプトが aria-current="location" を付け、public.css が見た目を持つ。
+//   - 行動の呼びかけ: .doc-cta-actions の --doc-cta-{primary,secondary}-{bg,fg,border} で主・副ボタンの色を変えられる。
+func TestSpecPublicClassesIncludeTocAndCTA(t *testing.T) {
+	tokens := specCodeTokens(t)
+	css, err := os.ReadFile(filepath.Join("..", "..", "static", "css", "public.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := os.ReadFile(filepath.Join("..", "..", "static", "js", "public.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const tocCurrent = `.toc a[aria-current="location"]`
+	if !tokens[tocCurrent] {
+		t.Errorf("docs/theme_development_spec.md does not list %s as a public class", tocCurrent)
+	}
+	if !strings.Contains(string(css), tocCurrent) {
+		t.Errorf("static/css/public.css has no rule for %s", tocCurrent)
+	}
+	if !regexp.MustCompile(`setAttribute\(\s*"aria-current"\s*,\s*"location"\s*\)`).Match(js) {
+		t.Error(`static/js/public.js does not set aria-current="location" on the active TOC link`)
+	}
+
+	for _, cls := range []string{".toc", ".toc-title", ".toc a", ".doc-cta", ".doc-cta-body", ".doc-cta-actions", ".doc-cta-actions a"} {
+		if !tokens[cls] {
+			t.Errorf("docs/theme_development_spec.md does not list %s as a public class", cls)
+		}
+	}
+	for _, role := range []string{"primary", "secondary"} {
+		for _, part := range []string{"bg", "fg", "border"} {
+			name := "--doc-cta-" + role + "-" + part
+			if !tokens[name] {
+				t.Errorf("docs/theme_development_spec.md does not document %s", name)
+			}
+			if !strings.Contains(string(css), "var("+name) {
+				t.Errorf("static/css/public.css does not read %s", name)
+			}
+		}
+	}
+}
+
 // darkRootDeclarations は rules の最上位のダークモードの :root の宣言をまとめて返す（後のものが勝つ）。
 func darkRootDeclarations(rules []cssRule) map[string]string {
 	out := map[string]string{}

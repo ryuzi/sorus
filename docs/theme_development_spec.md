@@ -2,8 +2,8 @@
 
 この文書は、sorus の公開サイトで使える独自テーマ（カスタムテーマ）を作るための仕様です。Cursor・Claude Code・GitHub Copilot・Windsurf などの AI エージェントにこの文書を渡すと、sorus がそのまま取り込めるテーマを作れるように書いています。人が読んで手で作る場合も、同じ仕様に従ってください。
 
-* 取り込みと適用の操作は [サイト管理者ガイド「独自テーマの追加と利用」](site_admin_guide.md#独自テーマの追加と利用) を参照してください。
-* sorus 側の実装（検証・配信・SSRF 防御など）は [開発者ガイド「独自テーマ（カスタムテーマ）」](developer_guide.md#独自テーマカスタムテーマ) を参照してください。
+* 取り込みと適用の操作は [公式サイトの「テーマの配布」](https://sorus.app/themes-distribution)と[外観の設定](https://sorus.app/guide-appearance) を参照してください。
+* sorus 側の実装（検証・配信・SSRF 防御など）は [コンテンツ・テーマ・検索「独自テーマ（カスタムテーマ）」](architecture/content.md#独自テーマカスタムテーマ) を参照してください。
 * この文書の内容は、`internal/theme/theme.go`（検証）・`internal/theme/importer.go`（取り込み）・`internal/server/handlers_theme_custom.go`（配信）・`static/css/public.css`（既定のトークン）・`templates/public/`（HTML の構造）・`internal/markdown/markdown.go`（本文の HTML のサニタイズ）に合わせています。食い違いがあればコードが正です。
 
 ---
@@ -298,7 +298,7 @@ flowchart LR
 | 記事一覧（カード） | `.card-grid` `.card-grid--list` `.card-grid--magazine` `.card` `.card-media` `.card-body` `.card-title` `.card-excerpt` `.meta` `.badge` | `.card-grid` は CSS Grid。`--list`・`--magazine` は `layout.article_list` で付く |
 | ページネーション | `.pagination` `.pagination a` `.pagination .disabled` `.page-status` | |
 | 記事詳細 | `.article` `.article-header` `.article-title` `.hero` `.meta` `.author` `.scholarly-meta` | `.scholarly-meta` は論文の書誌情報 |
-| 目次 | `.toc` `.toc-title` `.toc ul` `.toc li` `.toc-level-2`〜`.toc-level-6` | |
+| 目次 | `.toc` `.toc-title` `.toc ul` `.toc li` `.toc a` `.toc a[aria-current="location"]` `.toc-level-2`〜`.toc-level-6` | `.toc a[aria-current="location"]` は、いま読んでいる見出しのリンク。公開側のスクリプトが付け外しする（スクリプトが動かない環境では付かない）。基本 CSS は `--accent-soft` 地・`--accent` 文字・下線で示す |
 | 本文 | `.prose` `.prose h2` `.prose h3` `.prose h4` `.prose p` `.prose a` `.prose ul` `.prose ol` `.prose blockquote` `.prose pre` `.prose code` `.prose :not(pre) > code` `.prose table` `.prose th` `.prose td` `.prose img` | 本文の要素は必ず `.prose` の下で選ぶ |
 | 添付ファイル | `.attachments` `.attachments-title` `.attachment-cards` `.attachment-card` `.attachment-type` `.attachment-name` `.attachment-meta` | |
 | 関連記事 | `.related-articles` `.related-article-grid` `.related-article-card` `.related-article-media` `.related-article-body` | |
@@ -310,7 +310,7 @@ flowchart LR
 | 本文のタブ | `.doc-tabs` `.doc-tabs.is-ready` `.doc-tab-list` `.doc-tab` `.doc-tab[aria-selected="true"]` `.doc-tab-panel` `.doc-tab-title` | `:::tabs` から出る。JavaScript が無いときはすべての中身が名前（`.doc-tab-title`）付きで縦に並ぶ。切り替えに使う `hidden` 属性の要素を `display` で表示し直さないでください |
 | 本文の図・数式 | `.mermaid` `.mermaid-diagram` `.math-inline` `.math-display` | `pre.mermaid` は図の定義で、描いた図は直後の `.mermaid-diagram` に入る |
 | 本文のカード | `.doc-cards` `.doc-card` | `:::cards` から出る（`div.doc-cards > div.doc-card`）。カードの中は通常の本文（`h3`・`p`・`a` など）。`.doc-cards` を CSS Grid にする想定 |
-| 本文の行動の呼びかけ | `.doc-cta` `.doc-cta-body` `.doc-cta-actions` `.doc-cta-actions a` | `:::cta` から出る（`div.doc-cta > div.doc-cta-body + div.doc-cta-actions`）。どちらかの欄が空なら、その `div` は出ない。リンクは `.doc-cta-actions` の下の `p` か `ul` の中にある |
+| 本文の行動の呼びかけ | `.doc-cta` `.doc-cta-body` `.doc-cta-actions` `.doc-cta-actions a` | `:::cta` から出る（`div.doc-cta > div.doc-cta-body + div.doc-cta-actions`）。どちらかの欄が空なら、その `div` は出ない。リンクは `.doc-cta-actions` の下の `p` か `ul` の中にある。最初のリンクが主ボタン、残りが副ボタン。色は `.doc-cta-actions` に `--doc-cta-primary-bg` `--doc-cta-primary-fg` `--doc-cta-primary-border`（主）と `--doc-cta-secondary-bg` `--doc-cta-secondary-fg` `--doc-cta-secondary-border`（副）を設定して変える。未設定なら主は `--accent` と `--accent-fg`、副は `--bg`・`--fg`・`--border` |
 | 本文のよくある質問 | `.doc-faq` `.doc-faq-item` `.doc-faq-item[open]` `.doc-faq-q` `.doc-faq-a` | `:::faq` から出る（`div.doc-faq > details.doc-faq-item > summary.doc-faq-q + div.doc-faq-a`）。JavaScript を使わずに開閉する |
 | 検索結果 | `.result-count` `.search-hits` `.search-hit` `.snippet` `mark` | `mark` は `.snippet mark` のように範囲を絞る |
 | 404 | `.not-found` | |
@@ -420,7 +420,7 @@ GitLab でも同じです（`https://gitlab.com/owner/my-theme`）。
 3. テーマの一覧に「独自テーマ」の印が付いたカードが増えます。「プレビュー」を押すと、デスクトップ版では OS の既定のブラウザ、サーバー版では管理画面と同じブラウザの新しいタブに、取り込んだテーマを当てた公開ページが開きます。画面上部の「トップ」と「記事」で、トップと最新の公開記事の見た目を確かめます。公開記事が無いときは切り替え先に「記事」が出ません。
 4. 上部の「閉じる」でプレビューを閉じます。適用するには、元の「設定」→「外観」の「テーマ」タブで「このテーマを選ぶ」にチェックを入れ、「このテーマを適用」を押します。
 
-AI エージェントから操作する場合は、MCP ツール `cms_install_theme`（`url` に同じ URL を渡す）と `cms_activate_theme` を使います（[開発者ガイド](developer_guide.md#独自テーマカスタムテーマ)）。
+AI エージェントから操作する場合は、MCP ツール `cms_install_theme`（`url` に同じ URL を渡す）と `cms_activate_theme` を使います（[コンテンツ・テーマ・検索](architecture/content.md#独自テーマカスタムテーマ)）。
 
 ### 更新と版
 
