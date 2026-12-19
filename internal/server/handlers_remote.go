@@ -1036,13 +1036,17 @@ type remoteSettingsData struct {
 	BulkActive  bool
 	BulkPlan    remoteBulkPlan
 	BulkStatus  remoteBulkStatus
-	// Headless は「ほかのサイトやアプリで使う」（partials/headless_settings.html）。設定を公開サーバーへ反映できるとき
-	// （CanPushSettings）だけ出す（保存した設定は「公開サーバーへ反映する」で公開サーバーに送る）。
-	Headless *headlessView
+	Summary     publishSummaryView
 }
 
 func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSettingsData {
 	d := remoteSettingsData{Connected: cfg.connected(), URL: cfg.formURL(), HasToken: cfg.Token != "", LocalBasicAuth: s.basicAuthApplies()}
+	method := s.activePublishMethod()
+	var status publishStatus
+	if method == publishMethodStatic {
+		status = s.currentPublishStatus()
+	}
+	d.Summary = s.publishSummary(c.Request().Context(), method, status)
 	if pub := s.loadPublishConfig(); pub.configured() {
 		d.StaticConfigured, d.StaticLabel = true, pub.label()
 	}
@@ -1064,7 +1068,6 @@ func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSett
 	d.CanPushSettings = user.HasRole(auth.RoleAdmin) && d.Permissions.SyncSettings
 	if d.CanPushSettings {
 		d.PushConfirm = s.remotePushConfirm(c)
-		d.Headless = s.headlessViewFor(c, headlessReturnRemote)
 	}
 	d.Role = roleWordsFor(info.Role, string(language(c)))
 	d.ExpiryText = expiryTextFor(info.ExpiresAt, s.now(), string(language(c)))
@@ -1092,6 +1095,9 @@ func maskToken(token string) string {
 }
 
 func (s *Server) handleRemoteSettings(c echo.Context) error {
+	if c.QueryParam("flash") == "headless_saved" {
+		return c.Redirect(http.StatusSeeOther, "/admin/publish?section=headless&flash=headless_saved#headless-settings")
+	}
 	return s.render(c, http.StatusOK, "settings_remote", pageTitle(c, "settings_nav_publish"), s.remoteSettingsData(c, s.loadRemoteConfig()))
 }
 

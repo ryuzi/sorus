@@ -151,8 +151,8 @@ func (s *Server) externalSite() bool { return s.externalSiteURL() != "" }
 
 // --- 画面 ---
 
-// headlessView は「ほかのサイトやアプリで使う」（partials/headless_settings.html）に渡すデータ。publish.html と
-// settings_remote.html のデータ（publishPageData・remoteSettingsData）が Headless として持つ。知らせる URL そのものは入れない。
+// headlessView は「ほかのサイトやアプリで使う」（partials/headless_settings.html）に渡すデータ。
+// publishPageData が Headless として持つ。知らせる URL そのものは入れない。
 type headlessView struct {
 	// Return は保存のあとに戻る画面（headlessReturnStatic か headlessReturnRemote。フォームの return で送る）。
 	Return string
@@ -160,7 +160,7 @@ type headlessView struct {
 	// 記事データの URL（デスクトップモードだけ）。
 	SiteDataURL  string
 	LocalDataURL string
-	// HookSaved は「公開したら知らせる URL」を保存してあるか（静的サイト・公開サーバーのどちらの画面でも同じ値）。
+	// HookSaved は「公開したら知らせる URL」を保存してあるか。
 	HookSaved bool
 	// ExternalSiteURL・PreviewURL は「読者が見るサイト」「確認に使うページ」の欄の値。ExternalSaved は「読者が見るサイト」を
 	// 保存してあるか（空から入れて保存するときだけ確かめる）。
@@ -177,6 +177,7 @@ type headlessView struct {
 const (
 	headlessReturnStatic = "static"
 	headlessReturnRemote = "remote"
+	headlessSettingsURL  = "/admin/publish?section=headless#headless-settings"
 )
 
 // headlessViewFor は画面 ret（headlessReturnStatic・headlessReturnRemote）の「ほかのサイトやアプリで使う」のデータを作る。
@@ -188,15 +189,13 @@ func (s *Server) headlessViewFor(c echo.Context, ret string) *headlessView {
 		PreviewURL:      s.getSetting(settingExternalPreviewURL, ""),
 		Preview:         s.cfg.Desktop,
 		// 保存したあとは開いたまま見せ、保存した内容をその場で確かめられるようにする。
-		Open: c.QueryParam("flash") == "headless_saved",
+		Open: c.QueryParam("flash") == "headless_saved" || c.QueryParam("section") == "headless",
 	}
 	v.ExternalSaved = v.ExternalSiteURL != ""
 	site := s.getBaseURL()
-	if ret == headlessReturnRemote && !publicSiteOrigin(site) {
+	if !publicSiteOrigin(site) && (ret == headlessReturnRemote || s.remotePublishActive()) {
 		// 公開サイトの URL が無ければ、つないでいる公開サーバー（記事データを出しているサーバー）の URL を使う。
-		if u, err := url.Parse(s.loadRemoteConfig().URL); err == nil {
-			site = (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
-		}
+		site = remoteSiteOrigin(s.loadRemoteConfig().URL)
 	}
 	if publicSiteOrigin(site) {
 		v.SiteDataURL = strings.TrimRight(site, "/") + headlessDataPrefix + "/site.json"
@@ -207,6 +206,15 @@ func (s *Server) headlessViewFor(c echo.Context, ret string) *headlessView {
 		}
 	}
 	return v
+}
+
+func remoteSiteOrigin(rawURL string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if !publicSiteOrigin(rawURL) {
+		return ""
+	}
+	u, _ := url.Parse(rawURL)
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
 }
 
 // publicSiteOrigin は site が読者の開ける公開サイトの URL（http・https で、この PC の中ではない）か。
@@ -264,7 +272,7 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 	if len(errs) > 0 {
 		v := s.headlessViewFor(c, ret)
 		v.ExternalSiteURL, v.PreviewURL, v.Open, v.Errors = in.site, in.preview, true, errs
-		return s.renderHeadlessError(c, ret, v)
+		return s.renderHeadlessError(c, v)
 	}
 	before := [2]string{s.getSetting(settingDeployHookURL, ""), s.externalSiteURL()}
 	tx, err := s.db.Beginx()
@@ -287,17 +295,12 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 	if ret == headlessReturnRemote {
 		return c.Redirect(http.StatusSeeOther, "/admin/settings/remote?flash=headless_saved#headless")
 	}
-	return c.Redirect(http.StatusSeeOther, s.publishPageURL("headless_saved")+"#headless")
+	return c.Redirect(http.StatusSeeOther, s.publishPageURL("headless_saved")+"#headless-settings")
 }
 
-// renderHeadlessError は保存に失敗した「ほかのサイトやアプリで使う」v を、画面 ret のまま表示し直す。
-func (s *Server) renderHeadlessError(c echo.Context, ret string, v *headlessView) error {
+// renderHeadlessError は保存に失敗した「ほかのサイトやアプリで使う」v を共通の設定欄に表示する。
+func (s *Server) renderHeadlessError(c echo.Context, v *headlessView) error {
 	msg := localizedMessage(c, "publish_err_check_input")
-	if ret == headlessReturnRemote {
-		d := s.remoteSettingsData(c, s.loadRemoteConfig())
-		d.Headless = v
-		return s.renderError(c, http.StatusUnprocessableEntity, "settings_remote", pageTitle(c, "settings_nav_publish"), msg, d)
-	}
 	d := s.publishPageData(c, s.loadPublishConfig())
 	d.Headless = v
 	return s.renderError(c, http.StatusUnprocessableEntity, "publish", pageTitle(c, "settings_nav_publish"), msg, d)
