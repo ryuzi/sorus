@@ -28,6 +28,29 @@
 </div>
 {{end}}{{end}}
 
+{{define "publish_summary"}}{{if .State}}
+<section id="publish-summary" data-publish-state="{{.State}}" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white px-4 py-3" aria-labelledby="publish-summary-title">
+  <div class="min-w-0">
+    <h2 id="publish-summary-title" class="text-sm font-semibold {{if eq .State "failed"}}text-rose-800{{else}}text-neutral-900{{end}}">{{.T (printf "publish_summary_%s" .State)}}</h2>
+    {{if and .Manual (eq .State "pending")}}<p class="mt-1 text-xs text-neutral-600">{{.T "publish_summary_manual"}}</p>{{end}}
+    {{with .Failure}}<p class="mt-1 break-words text-sm text-neutral-700">{{.}}</p>{{end}}
+    {{if .LastSuccess}}<p class="mt-1 text-xs text-neutral-600">{{.T "publish_summary_last_success" .LastSuccess}}</p>{{end}}
+  </div>
+  <div class="flex flex-wrap gap-2">
+    {{if eq .State "local"}}
+    <a href="{{.PreviewURL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">{{.T "publish_summary_preview"}}<span class="sr-only">{{.T "theme_new_tab"}}</span></a>
+    {{if .OnPublishPage}}<a href="#publish-form-title" class="btn btn-secondary btn-sm">{{.T "dashboard_choose_a_destination"}}</a>{{end}}
+    {{else if or (eq .State "pending") (eq .State "failed")}}
+    <a href="{{if not .OnPublishPage}}/admin/publish{{end}}#publish-reflect-button" class="btn btn-secondary btn-sm">{{if eq .State "failed"}}{{.T "publish_summary_retry"}}{{else}}{{.T "publish_page_update_site"}}{{end}}</a>
+    {{else if eq .State "remote_pending"}}
+    <a href="/admin/settings/remote#remote-dirty-banner" class="btn btn-secondary btn-sm">{{.T "remote_push_settings"}}</a>
+    {{else if and .ReaderURL (or (eq .State "remote") (eq .State "live") (eq .State "published") (eq .State "external"))}}
+    <a href="{{.ReaderURL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">{{if eq .State "external"}}{{.T "open_reader_site"}}{{else}}{{.T "js_pub_open_site"}}{{end}}<span class="sr-only">{{.T "theme_new_tab"}}</span></a>
+    {{end}}
+  </div>
+</section>
+{{end}}{{end}}
+
 {{/* publish_method_danger は、表示中のタブの方式の接続の解除・設定の削除（「接続・設定の管理」の折りたたみの最後に置く）。
      その方式を設定していなければ何も出さない。. はページ。 */}}
 {{define "publish_method_danger"}}{{with .PublishMethod}}{{if .TabConfigured}}

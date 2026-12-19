@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,17 +25,31 @@ var standardThemeLabels = []string{"ブログ", "ウェブサイト", "ドキュ
 // removedThemeIDs は廃止した標準テーマの ID。
 var removedThemeIDs = []string{"modern", "tech", "news", "portal"}
 
-// 検査の対象にする文書（リポジトリルートからの相対パス）。
-var syncedDocs = []string{
+// 検査の対象にする文書（リポジトリルートからの相対パス）。利用手順は公式サイトが正本のため、
+// ここにあるのはテーマの仕様・基本 CSS・開発者向けの設計・サンプルデータの文書だけ。
+var fixedSyncedDocs = []string{
 	"docs/theme_development_spec.md",
 	"docs/theme_base_css.md",
-	"docs/site_admin_guide.md",
 	"docs/developer_guide.md",
-	"docs/writing_guide.md",
-	"docs/static_site_guide.md",
-	"docs/operations_guide.md",
-	"docs/decoupled_sync_guide.md",
 	"docs/theme_sample_data/README.md",
+}
+
+// syncedDocs は fixedSyncedDocs に docs/architecture/*.md を足した、検査の対象の一覧を返す。
+func syncedDocs(t *testing.T) []string {
+	t.Helper()
+	arch, err := filepath.Glob(filepath.Join("..", "..", "docs", "architecture", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(arch) == 0 {
+		t.Fatal("docs/architecture/*.md が見つからない")
+	}
+	docs := slices.Clone(fixedSyncedDocs)
+	for _, path := range arch {
+		docs = append(docs, "docs/architecture/"+filepath.Base(path))
+	}
+	sort.Strings(docs)
+	return docs
 }
 
 var (
@@ -142,7 +158,7 @@ func TestDocsLegacyThemePatterns(t *testing.T) {
 
 // 対象の文書に、廃止した標準テーマ（modern・tech・news・portal）の ID・表示名や古い件数が残っていない。
 func TestDocsNoRemovedThemes(t *testing.T) {
-	for _, rel := range syncedDocs {
+	for _, rel := range syncedDocs(t) {
 		text := readRepoFile(t, rel)
 		for i, line := range strings.Split(text, "\n") {
 			if m := removedThemeIDPattern.FindStringSubmatch(line); m != nil {
@@ -158,56 +174,100 @@ func TestDocsNoRemovedThemes(t *testing.T) {
 	}
 }
 
+var (
+	// 標準テーマの件数を言う語（「標準の6つのテーマ」「標準テーマは 6 種類」など）。
+	themeCountPattern = regexp.MustCompile(`標準(?:の|テーマは?)?[^\n]{0,12}?([0-9０-９一二三四五六七八九十]+)\s*(?:つ|種類|種)`)
+	orderRangePattern = regexp.MustCompile(`10〜60`)
+)
+
+// standardIDsIn は line のバッククォートで囲んだ ID のうち、標準テーマの ID だけを返す。
+func standardIDsIn(line string) []string {
+	var ids []string
+	for _, id := range backtickIDs(line) {
+		if slices.Contains(standardThemeIDs, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// standardLabelsIn は line に含まれる標準テーマの日本語名を、行に出てくる順で返す。
+func standardLabelsIn(line string) []string {
+	type hit struct {
+		pos   int
+		label string
+	}
+	var hits []hit
+	for _, label := range standardThemeLabels {
+		if i := strings.Index(line, label); i >= 0 {
+			hits = append(hits, hit{i, label})
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool { return hits[i].pos < hits[j].pos })
+	var out []string
+	for _, h := range hits {
+		out = append(out, h.label)
+	}
+	return out
+}
+
 // 標準テーマを数え上げる箇所が、6テーマすべてを過不足なく挙げている。
+// 特定の言い回しではなく、「標準テーマの ID（または表示名）が3つ以上並ぶ行は6つすべてを挙げる」を検査する。
 func TestDocsListStandardThemes(t *testing.T) {
+	const listMin = 3
+	lists := map[string]int{}
+	for _, rel := range syncedDocs(t) {
+		for i, line := range strings.Split(readRepoFile(t, rel), "\n") {
+			if ids := standardIDsIn(line); len(ids) >= listMin {
+				lists[rel]++
+				assertSameIDs(t, rel+":"+itoa(i+1), ids)
+			}
+			if labels := standardLabelsIn(line); len(labels) >= listMin {
+				if !slices.Equal(labels, standardThemeLabels) {
+					t.Errorf("%s:%d: 標準テーマの表示名の並びが %v（正: %v）", rel, i+1, labels, standardThemeLabels)
+				}
+			}
+			if m := themeCountPattern.FindStringSubmatch(line); m != nil && !slices.Contains([]string{"6", "６", "六"}, m[1]) {
+				t.Errorf("%s:%d: 標準テーマの件数が %s（正: 6）: %s", rel, i+1, m[1], line)
+			}
+		}
+	}
+	// 仕様書は、取り込めない ID の一覧と提出前チェックの2か所で標準テーマを挙げる。
+	if n := lists["docs/theme_development_spec.md"]; n < 2 {
+		t.Errorf("theme_development_spec が標準テーマの ID を挙げる行が %d 件（2件以上のはず）", n)
+	}
+
 	spec := readRepoFile(t, "docs/theme_development_spec.md")
-	assertSameIDs(t, "theme_development_spec 取り込めない ID",
-		backtickIDs(lineContaining(t, "theme_development_spec", spec, "標準テーマと同じ ID")))
-	assertSameIDs(t, "theme_development_spec 提出前チェック",
-		backtickIDs(lineContaining(t, "theme_development_spec", spec, "フォルダ名・リポジトリ名が `^")))
-	if !strings.Contains(lineContaining(t, "theme_development_spec", spec, "| `order` |"), "標準テーマは 10〜60 を使っている") {
+	if !orderRangePattern.MatchString(lineContaining(t, "theme_development_spec", spec, "| `order` |")) {
 		t.Error("theme_development_spec: order の説明が標準テーマの 10〜60 になっていない")
 	}
 
-	admin := readRepoFile(t, "docs/site_admin_guide.md")
-	assertSameIDs(t, "site_admin_guide 取り込めない名前",
-		backtickIDs(lineContaining(t, "site_admin_guide", admin, "標準のテーマと同じ名前")))
-	var labels []string
-	for _, m := range regexp.MustCompile(`(?m)^\* \*\*([^*]+)\*\*: `).FindAllStringSubmatch(sectionBetween(t, admin, "### 標準テーマ", "### 独自テーマの追加と利用"), -1) {
-		labels = append(labels, m[1])
-	}
-	if !slices.Equal(labels, standardThemeLabels) {
-		t.Errorf("site_admin_guide の標準テーマ一覧が %v（正: %v）", labels, standardThemeLabels)
-	}
-	for _, phrase := range []string{"標準の6つのテーマのほかに", "標準の6つのテーマは削除できません"} {
-		if !strings.Contains(admin, phrase) {
-			t.Errorf("site_admin_guide に %q が無い", phrase)
+	// 既定テーマ blog（Default）は必ずカタログに含まれる、という実装側の約束が書かれている。
+	content := readRepoFile(t, "docs/architecture/content.md")
+	var hasDefault, hasLabels bool
+	for _, line := range strings.Split(content, "\n") {
+		if strings.Contains(line, "`blog`") && strings.Contains(line, "`Default`") {
+			hasDefault = true
+		}
+		if len(standardLabelsIn(line)) == len(standardThemeLabels) {
+			hasLabels = true
 		}
 	}
-
-	static := readRepoFile(t, "docs/static_site_guide.md")
-	assertSameIDs(t, "static_site_guide --theme の選択肢",
-		backtickIDs(lineContaining(t, "static_site_guide", static, "テーマを一時的に変えるときは")))
-	if !strings.Contains(static, "標準の6つのテーマ") {
-		t.Error("static_site_guide に「標準の6つのテーマ」が無い")
+	if !hasDefault {
+		t.Error("architecture/content.md: 既定テーマ blog（Default）の記述が無い")
 	}
-
-	dev := readRepoFile(t, "docs/developer_guide.md")
-	assertSameIDs(t, "developer_guide 標準テーマ",
-		backtickIDs(lineContaining(t, "developer_guide", dev, "標準テーマは `blog`")))
-	if !strings.Contains(dev, "`blog`（`Default`）は必ずカタログに含まれている必要があります") {
-		t.Error("developer_guide: 既定テーマ blog（Default）の記述が無い")
+	if !hasLabels {
+		t.Error("architecture/content.md: 標準テーマ6つの表示名を挙げる行が無い")
 	}
+}
 
-	ops := readRepoFile(t, "docs/operations_guide.md")
-	want := "標準テーマは、" + strings.Join(standardThemeLabels, "・") + "の6種類です"
-	if !strings.Contains(ops, want) {
-		t.Errorf("operations_guide に %q が無い", want)
-	}
+func itoa(n int) string { return strconv.Itoa(n) }
 
-	sync := readRepoFile(t, "docs/decoupled_sync_guide.md")
-	if !strings.Contains(lineContaining(t, "decoupled_sync_guide", sync, "| `themes/` |"), "標準テーマ（`blog`）") {
-		t.Error("decoupled_sync_guide: themes/ を失ったときの表示が標準テーマ（blog）になっていない")
+// docs-contract が出す標準テーマは Builtin そのもの。文書の検査（TestDocsStandardThemeSet）と同じ実体を見ていることを確かめる。
+func TestDocsContractReadsBuiltinThemes(t *testing.T) {
+	src := readRepoFile(t, "cmd/docs-contract/main.go")
+	if !strings.Contains(src, "theme.Builtin") {
+		t.Error("cmd/docs-contract が標準テーマを theme.Builtin から読んでいない")
 	}
 }
 
@@ -236,9 +296,35 @@ func TestDocsBaseCSSHasNoChangeHistory(t *testing.T) {
 	}
 }
 
+// sectionByHeading は見出し（# の数は問わず、「12. 」のような章番号は無視する）が title の節を、
+// 同じ階層以上の次の見出しの手前まで返す。章番号が変わっても検査が壊れないようにするため。
+func sectionByHeading(t *testing.T, text, title string) string {
+	t.Helper()
+	heading := regexp.MustCompile(`^(#{1,6})\s+(?:\d+(?:\.\d+)*\.?\s+)?(.+?)\s*$`)
+	lines := strings.Split(text, "\n")
+	start, level := -1, 0
+	for i, line := range lines {
+		if m := heading.FindStringSubmatch(line); m != nil && strings.TrimSpace(m[2]) == title {
+			start, level = i, len(m[1])
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("見出し %q が見つからない", title)
+	}
+	end := len(lines)
+	for i := start + 1; i < len(lines); i++ {
+		if m := heading.FindStringSubmatch(lines[i]); m != nil && len(m[1]) <= level {
+			end = i
+			break
+		}
+	}
+	return strings.Join(lines[start:end], "\n")
+}
+
 func TestDocsBaseCSSFooterTokens(t *testing.T) {
 	const doc = "docs/theme_base_css.md"
-	footer := sectionBetween(t, readRepoFile(t, doc), "## 12. フッター", "\n## 13.")
+	footer := sectionByHeading(t, readRepoFile(t, doc), "フッター")
 	for _, token := range []string{"--site-footer-bg", "--site-footer-fg", "--site-footer-muted", "--site-footer-border"} {
 		if !strings.Contains(footer, "`"+token+"`") {
 			t.Errorf("%s のフッター節に %s が無い", doc, token)
@@ -248,18 +334,21 @@ func TestDocsBaseCSSFooterTokens(t *testing.T) {
 
 // ワンショットプロンプトの本文は sorus-theme-kit の ONE-SHOT.md が唯一の正本。文書側は案内だけを持つ。
 func TestDocsOneShotPromptLivesInKit(t *testing.T) {
-	for _, rel := range []string{"docs/theme_development_spec.md", "docs/site_admin_guide.md"} {
-		text := readRepoFile(t, rel)
-		if !strings.Contains(text, "https://github.com/ryuzi/sorus-theme-kit") || !strings.Contains(text, "ONE-SHOT.md") {
-			t.Errorf("%s: テーマキットの ONE-SHOT.md への案内が無い", rel)
+	spec := readRepoFile(t, "docs/theme_development_spec.md")
+	if !strings.Contains(spec, "https://github.com/ryuzi/sorus-theme-kit") || !strings.Contains(spec, "ONE-SHOT.md") {
+		t.Error("theme_development_spec: テーマキットの ONE-SHOT.md への案内が無い")
+	}
+	canonical := false
+	for _, line := range strings.Split(spec, "\n") {
+		if strings.Contains(line, "ONE-SHOT.md") && strings.Contains(line, "唯一") && strings.Contains(line, "正本") {
+			canonical = true
 		}
 	}
-	spec := readRepoFile(t, "docs/theme_development_spec.md")
-	if !strings.Contains(spec, "ONE-SHOT.md` が唯一の正本") {
+	if !canonical {
 		t.Error("theme_development_spec: ONE-SHOT.md が唯一の正本であることが書かれていない")
 	}
 	// プロンプトの本文を複製していない（コードブロック内にプロンプト風の指示文を置かない）。
-	for _, rel := range syncedDocs {
+	for _, rel := range syncedDocs(t) {
 		for i, line := range strings.Split(readRepoFile(t, rel), "\n") {
 			if strings.Contains(line, "あなたは") && strings.Contains(line, "テーマ") && strings.Contains(line, "作") {
 				t.Errorf("%s:%d: ワンショットプロンプトの本文らしい記述がある: %s", rel, i+1, line)

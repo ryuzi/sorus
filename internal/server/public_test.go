@@ -615,7 +615,7 @@ func TestPublicSearch(t *testing.T) {
 	for _, q := range []string{"下書き本文", "予約本文", "削除済み"} {
 		res := c.get("/search?q=" + url.QueryEscape(q))
 		expectStatus(t, res, http.StatusOK)
-		expectContains(t, res.Body, "の検索結果: 0件", "一致する記事は見つかりませんでした")
+		expectContains(t, res.Body, "の検索結果: 0件", "一致するページは見つかりませんでした")
 	}
 
 	// 検索語のエスケープ（XSS）。
@@ -627,7 +627,7 @@ func TestPublicSearch(t *testing.T) {
 
 	res = c.get("/search")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "キーワードを入力して記事を検索できます。")
+	expectContains(t, res.Body, "キーワードを入力してサイト内を検索できます。")
 }
 
 // 管理画面での公開・下書き戻し・削除が、検索インデックスへ即時に反映される。

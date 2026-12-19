@@ -28,6 +28,8 @@ import (
 
 	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
+	nethtml "golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 
 	"sorus/internal/article"
 	"sorus/internal/markdown"
@@ -96,7 +98,7 @@ var ErrUnsafeExportDir = errors.New("書き出し先のフォルダは、中身�
 // searchIndexPath は静的エクスポートに置く検索用インデックスのパス。static-search.js が読む。
 const searchIndexPath = "/search-index.json"
 
-// searchTextRunes は検索用インデックスに入れる本文の最大文字数。記事が多くてもファイルが大きくなりすぎないよう切り詰める。
+// searchTextRunes は検索用インデックスの本文サマリーの最大文字数。全文は Sections に入れる。
 const searchTextRunes = 2000
 
 // staticExportKey は静的エクスポートの内部要求であることを示す文脈のキー。検索ページはサーバーで検索せず、
@@ -561,12 +563,15 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 	}
 
 	// 4. URL を GET してファイルに書き出すヘルパー。静的エクスポートの内部要求として送る。
-	saveURL := func(urlPath, targetFile string) error {
+	saveResponse := func(urlPath, targetFile string, wantStatus int) error {
 		req := httptest.NewRequest(http.MethodGet, urlPath, nil)
 		req = req.WithContext(context.WithValue(ctx, staticExportKey{}, true))
 		rec := s.serveInternal(req, override)
-		if rec.Code != http.StatusOK {
+		if rec.Code != wantStatus {
 			return fmt.Errorf("status %d for %s", rec.Code, urlPath)
+		}
+		if wantStatus == http.StatusNotFound && !strings.HasPrefix(rec.Header().Get(echo.HeaderContentType), echo.MIMETextHTML) {
+			return fmt.Errorf("expected an HTML error page for %s", urlPath)
 		}
 		if err := os.MkdirAll(filepath.Dir(targetFile), 0755); err != nil {
 			return err
@@ -579,6 +584,9 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 		rep.PagesCount++
 		return nil
 	}
+	saveURL := func(urlPath, targetFile string) error {
+		return saveResponse(urlPath, targetFile, http.StatusOK)
+	}
 
 	// 5. フィード・サイトマップなど、サイトに1つずつのファイルの書き出し
 	if readerPages {
@@ -586,6 +594,9 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 			if err := saveURL(f, filepath.Join(outDir, strings.TrimPrefix(f, "/"))); err != nil {
 				return fmt.Errorf("export: %s: %w", strings.TrimPrefix(f, "/"), err)
 			}
+		}
+		if err := saveResponse("/404.html", filepath.Join(outDir, "404.html"), http.StatusNotFound); err != nil {
+			return fmt.Errorf("export: 404.html: %w", err)
 		}
 		if err := s.writeSearchIndex(ctx, filepath.Join(outDir, filepath.FromSlash(strings.TrimPrefix(searchIndexPath, "/")))); err != nil {
 			return fmt.Errorf("export: search index: %w", err)
@@ -906,7 +917,66 @@ type searchIndexEntry struct {
 	Published string `json:"published"`
 	Excerpt   string `json:"excerpt,omitempty"`
 	// Text は本文のテキスト（タグを除き、searchTextRunes 文字までに切り詰める）。
-	Text string `json:"text"`
+	Text     string          `json:"text"`
+	Sections []searchSection `json:"sections,omitempty"`
+}
+
+type searchSection struct {
+	ID      string `json:"id,omitempty"`
+	Heading string `json:"heading,omitempty"`
+	Text    string `json:"text,omitempty"`
+}
+
+// searchSections は公開本文の HTML を見出しで区切る。公開ページが描画する見出しの ID を使い、導入文や
+// 見出しのない本文も検索対象にする。ブロックの間は空白で区切り、インラインの装飾で単語を分断しない。
+func searchSections(body string) []searchSection {
+	var sections []searchSection
+	var section searchSection
+	var text strings.Builder
+	inHeading := false
+	finish := func() {
+		section.Text = strings.Join(strings.Fields(text.String()), " ")
+		if section.ID != "" || section.Heading != "" || section.Text != "" {
+			sections = append(sections, section)
+		}
+		text.Reset()
+	}
+	z := nethtml.NewTokenizer(strings.NewReader(body))
+	for {
+		switch z.Next() {
+		case nethtml.ErrorToken:
+			finish()
+			return sections
+		case nethtml.TextToken:
+			text.Write(z.Text())
+		case nethtml.StartTagToken, nethtml.EndTagToken, nethtml.SelfClosingTagToken:
+			tag := z.Token()
+			switch tag.DataAtom {
+			case atom.H1, atom.H2, atom.H3, atom.H4, atom.H5, atom.H6:
+				switch tag.Type {
+				case nethtml.StartTagToken:
+					finish()
+					section = searchSection{}
+					for _, attr := range tag.Attr {
+						if attr.Key == "id" {
+							section.ID = attr.Val
+							break
+						}
+					}
+					inHeading = true
+				case nethtml.EndTagToken:
+					if inHeading {
+						section.Heading = strings.Join(strings.Fields(text.String()), " ")
+						text.Reset()
+						inHeading = false
+					}
+				}
+			case atom.Br, atom.Div, atom.P, atom.Li, atom.Pre, atom.Td, atom.Th, atom.Hr, atom.Blockquote,
+				atom.Dd, atom.Dt, atom.Figcaption, atom.Summary:
+				text.WriteByte(' ')
+			}
+		}
+	}
 }
 
 // writeSearchIndex は公開中で公開日時を迎えた記事・ページの検索用インデックスを dest に書き出す。新しい順に並べる。
@@ -926,7 +996,8 @@ func (s *Server) writeSearchIndex(ctx context.Context, dest string) error {
 	}{Articles: make([]searchIndexEntry, 0, len(items))}
 	for _, a := range items {
 		body := a.ContentHTML
-		if body == "" {
+		// 公開ページと同様に、現在のレンダラーで保存済み Markdown を描き直す。
+		if a.Markdown != "" {
 			if res, err := markdown.Render(a.Markdown); err == nil {
 				body = res.HTML
 			}
@@ -948,6 +1019,7 @@ func (s *Server) writeSearchIndex(ctx context.Context, dest string) error {
 			Published: a.PublishedAt.In(jst).Format(time.RFC3339),
 			Excerpt:   a.Excerpt,
 			Text:      text,
+			Sections:  searchSections(body),
 		})
 	}
 	data, err := json.Marshal(index)

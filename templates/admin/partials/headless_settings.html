@@ -1,17 +1,18 @@
 {{define "headless_settings"}}{{with .Data.Headless}}{{$v := .}}
-{{/* 「ほかのサイトやアプリで使う」（handlers_publish_hooks.go）。公開先の2つの画面（publish.html・settings_remote.html）の
-     下部、「接続・設定の管理」の直前に置く。. はページ、$v は headlessView。ふだんは閉じておき、保存したあと・保存に失敗した
-     ときだけ開く。読者向けのページを出さない外部表示モードのときは、閉じていても見出しの横にそのことを出す。
+{{/* 「ほかのサイトやアプリで使う」（handlers_publish_hooks.go）。公開方式の切り替えタブの外に置く。
+     . はページ、$v は headlessView。直リンクで開いたとき、保存したあと、保存に失敗したときに開く。
+     外部表示モードのときは閉じていても見出しの横にそのことを出す。
      画面の説明の段落は置かず、上から順に「記事データの URL」→「公開したら知らせる URL」→（折りたたみ）「表示をすべて自分の
      サイトで行う」と、使う順に見せる。欄が空ならいままでどおりに動く。
        - 公開したら知らせる URL は秘密の値として扱い、保存したあとは表示しない（ほかの秘密の欄と同じく「保存済み」とだけ出す）。
-         空のまま保存すると保存済みの値を残し、「保存した URL を消す」で消す。静的サイト・公開サーバーのどちらの画面でも同じ設定。
+         空のまま保存すると保存済みの値を残し、「保存した URL を消す」で消す。
          「試しに送る」は欄の URL（空なら保存済みの URL）へ試しの知らせを1回送り、結果を1行で出す（保存はしない。入れた URL に
          届いたら「保存」を促す）。
        - 読者が見るサイトを空から入れて保存するときだけ、HTML のページを出さなくなることを確かめる（data-confirm）。
        - 確認に使うページはデスクトップモードだけ（下書きの JSON はこの PC でしか開けない）。 */}}
+<section id="headless-settings" class="mb-6 scroll-mt-24 rounded-xl border border-neutral-200 bg-white px-4 [&>.publish-manage]:mt-0 [&>.publish-manage]:border-0" aria-labelledby="headless-settings-title">
 <details id="headless" class="publish-manage"{{if $v.Open}} open{{end}}>
-  <summary>{{$.T "headless_title"}}{{if $v.ExternalSaved}}<span id="headless-external-on" class="text-xs font-normal text-neutral-600">{{$.T "headless_external_on"}}</span>{{end}}</summary>
+  <summary id="headless-settings-title">{{$.T "headless_title"}}{{if $v.ExternalSaved}}<span id="headless-external-on" class="text-xs font-normal text-neutral-600">{{$.T "headless_external_on"}}</span>{{end}}</summary>
   <div class="publish-manage-body">
     {{if $v.Errors}}
     <div id="headless-errors" class="notice notice-error" role="alert">
@@ -29,6 +30,8 @@
         <button type="button" data-copy-target="#headless-site-data" class="btn btn-secondary btn-md">{{$.T "copy"}}</button>
         <a href="{{$v.SiteDataURL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-md">{{$.T "headless_open"}}</a>
       </div>
+      {{else}}
+      <a href="/admin/settings/general#base_url" class="mt-2 inline-block text-sm font-medium text-neutral-700 underline underline-offset-2">{{$.T "headless_set_site_url"}}</a>
       {{end}}
       {{if $v.LocalDataURL}}
       <label for="headless-local-data" class="mt-3 block text-xs text-neutral-600">{{$.T "headless_data_url_local"}}</label>
@@ -39,7 +42,6 @@
         <a href="{{$v.LocalDataURL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-md">{{$.T "headless_open"}}</a>
       </div>
       {{end}}
-      {{if not (or $v.SiteDataURL $v.LocalDataURL)}}<p class="mt-2 text-xs text-neutral-500">{{$.T "headless_data_url_none"}}</p>{{end}}
     </section>
 
     <form id="headless-form" method="post" action="/admin/publish/headless" autocomplete="off" class="flex flex-col gap-5"
@@ -83,5 +85,6 @@
     </form>
   </div>
 </details>
+</section>
 <script src="{{asset "js/headless_settings.js"}}"></script>
 {{end}}{{end}}

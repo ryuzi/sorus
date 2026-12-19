@@ -12,6 +12,8 @@
   var DEBOUNCE_MS = 200;
   // SNIPPET_RUNES は結果に出す本文の抜き出しの最大文字数。
   var SNIPPET_RUNES = 120;
+  // 省略符は NFKC で長さが変わらない形にして、一致箇所を強調できるようにする。
+  var SNIPPET_ELLIPSIS = "...";
   // MAX_QUERY_RUNES は検索語の最大文字数（動的なサーバーの検索と同じ）。
   var MAX_QUERY_RUNES = 100;
 
@@ -34,7 +36,7 @@
     return normalize(q).split(/\s+/).filter(function (t) { return t !== ""; });
   }
 
-  // load は検索用インデックス（indexURL）を読み、各項目に照合用の文字列を付けて返す。2回目以降は同じ結果を使う。
+  // load は最初の検索時にインデックスを読み、ページと各セクションに照合用の文字列を付ける。
   function load(indexURL) {
     if (!loadings[indexURL]) {
       var loading = fetch(indexURL, { credentials: "same-origin" })
@@ -43,11 +45,18 @@
           return res.json();
         })
         .then(function (data) {
-          var items = Array.isArray(data.articles) ? data.articles : [];
+          if (!data || !Array.isArray(data.articles)) throw new Error("invalid search index");
+          var items = data.articles;
           items.forEach(function (it) {
             it._title = normalize(it.title);
             it._text = normalize(it.text);
             it._category = normalize(it.category);
+            // 以前の書き出しのインデックスでも先頭サマリーを検索できる。
+            it.sections = it.sections || [];
+            it.sections.forEach(function (section) {
+              section._heading = normalize(section.heading);
+              section._text = normalize(section.text);
+            });
           });
           return items;
         });
@@ -57,8 +66,8 @@
     return loadings[indexURL];
   }
 
-  // find は words をすべて含む項目を返す。タイトルに一致した項目を先に、それ以外はインデックスの順（新しい順）に並べる。
-  // 言語 lang（省略時はページの言語 pageLang）と一致する記事のみに絞り込む。
+  // find は、すべての語をサイト内の同じページに含む結果を、タイトルに一致したページから順に返す。
+  // セクションは最も多くの語を含むものを選び、同数なら見出しに多く一致するものを優先する。
   function find(items, words, lang) {
     var wantLang = lang || pageLang;
     var inTitle = [];
@@ -66,14 +75,41 @@
     items.forEach(function (it) {
       var itemLang = (it.lang || "ja").toLowerCase().split("-")[0];
       if (itemLang !== wantLang) return;
-      var titleHits = 0;
-      for (var i = 0; i < words.length; i++) {
-        var w = words[i];
-        var t = it._title.indexOf(w) >= 0;
-        if (!t && it._text.indexOf(w) < 0 && it._category.indexOf(w) < 0) return;
-        if (t) titleHits++;
+      var titleMatch = words.some(function (w) { return it._title.includes(w); });
+      var matched = words.map(function (w) {
+        return it._title.includes(w) || it._text.includes(w) || it._category.includes(w);
+      });
+      var best = null;
+      var bestCount = 0;
+      var bestHeadings = 0;
+      it.sections.forEach(function (section) {
+        var count = 0;
+        var headingCount = 0;
+        words.forEach(function (w, i) {
+          var inHeading = section._heading.includes(w);
+          if (inHeading || section._text.includes(w)) {
+            matched[i] = true;
+            count++;
+          }
+          if (inHeading) headingCount++;
+        });
+        if (count > bestCount || (count === bestCount && headingCount > bestHeadings)) {
+          best = section;
+          bestCount = count;
+          bestHeadings = headingCount;
+        }
+      });
+      if (!matched.every(Boolean)) return;
+      var hit = it;
+      if (best) {
+        hit = Object.assign({}, it, {
+          url: best.id ? it.url + "#" + encodeURIComponent(best.id) : it.url,
+          heading: best.heading,
+          text: best.text,
+          _text: best._text
+        });
       }
-      (titleHits > 0 ? inTitle : inBody).push(it);
+      (titleMatch ? inTitle : inBody).push(hit);
     });
     return inTitle.concat(inBody);
   }
@@ -119,12 +155,12 @@
       });
     }
     if (first < 0) {
-      var head = it.excerpt || text;
-      return head.length > SNIPPET_RUNES ? head.slice(0, SNIPPET_RUNES) + "…" : head;
+      var head = it.heading ? text : it.excerpt || text;
+      return head.length > SNIPPET_RUNES ? head.slice(0, SNIPPET_RUNES) + SNIPPET_ELLIPSIS : head;
     }
     var start = Math.max(0, first - Math.floor(SNIPPET_RUNES / 3));
     var end = Math.min(text.length, start + SNIPPET_RUNES);
-    return (start > 0 ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
+    return (start > 0 ? SNIPPET_ELLIPSIS : "") + text.slice(start, end) + (end < text.length ? SNIPPET_ELLIPSIS : "");
   }
 
   // formatDate は "2026-10-27T09:00:00+09:00" を "2026年10月27日"（英語ページは "Oct 27, 2026"）にする。
@@ -178,7 +214,7 @@
     var countMsg = pageLang === "en" ? (hits.length + " results for \u201c" + q + "\u201d") : ("「" + q + "」の検索結果: " + hits.length + "件");
     target.appendChild(el("p", "result-count", countMsg)).setAttribute("role", "status");
     if (hits.length === 0) {
-      var emptyMsg = pageLang === "en" ? "No matching articles found. Try searching with different keywords." : "一致する記事は見つかりませんでした。別の言葉で検索してみてください。";
+      var emptyMsg = pageLang === "en" ? "No matching pages found. Try different keywords." : "一致するページは見つかりませんでした。別の言葉で検索してみてください。";
       target.appendChild(el("p", "empty", emptyMsg));
       return;
     }
@@ -189,6 +225,7 @@
       var a = el("a");
       a.href = it.url;
       appendHighlighted(a, String(it.title || ""), words);
+      if (it.heading) appendHighlighted(a, " › " + it.heading, words);
       h.appendChild(a);
       li.appendChild(h);
       var sn = snippet(it, words);
@@ -225,7 +262,8 @@
     });
     var words = terms(q);
     if (words.length === 0) {
-      showMessage(pageLang === "en" ? "Enter keywords to search articles." : "キーワードを入力して記事を検索できます。");
+      target.classList.remove("search-results-loading");
+      showMessage(pageLang === "en" ? "Enter keywords to search this site." : "キーワードを入力してサイト内を検索できます。");
       return;
     }
     target.classList.add("search-results-loading");
@@ -234,7 +272,7 @@
         if (mine === seq) render(q, words, find(items, words));
       })
       .catch(function () {
-        if (mine === seq) showMessage(pageLang === "en" ? "Search could not be initialized. Please reload the page." : "検索の準備ができませんでした。ページを読み込み直してから、もう一度お試しください。");
+        if (mine === seq) showMessage(pageLang === "en" ? "Search failed. Please try again." : "検索できませんでした。もう一度お試しください。");
       })
       .then(function () {
         if (mine === seq) target.classList.remove("search-results-loading");

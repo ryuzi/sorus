@@ -868,12 +868,12 @@ func TestPublicMultilingualEditorialCompleteness(t *testing.T) {
 	expectContains(t, resSearch.Body,
 		`action="/en/search"`,
 		`placeholder="Enter keywords"`,
-		`Enter keywords to search articles.`,
+		`Enter keywords to search this site.`,
 	)
 	if strings.Contains(resSearch.Body, `action="/search"`) {
 		t.Errorf("English search form has Japanese action: %s", resSearch.Body)
 	}
-	if strings.Contains(resSearch.Body, "キーワードを入力して記事を検索できます。") {
+	if strings.Contains(resSearch.Body, "キーワードを入力してサイト内を検索できます。") {
 		t.Errorf("English search page has Japanese empty text: %s", resSearch.Body)
 	}
 

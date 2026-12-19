@@ -647,7 +647,11 @@ func TestSyncHeadlessSettingsPushAndValidate(t *testing.T) {
 
 	page := adm.get("/admin/settings/remote")
 	expectStatus(t, page, http.StatusOK)
-	expectContains(t, page.Body, `<details id="headless" class="publish-manage">`, `name="return" value="remote"`)
+	expectContains(t, page.Body, `href="`+headlessSettingsURL+`"`)
+	expectNotContains(t, page.Body, `id="headless-form"`)
+	page = adm.get(headlessSettingsURL)
+	expectStatus(t, page, http.StatusOK)
+	expectContains(t, page.Body, `<details id="headless" class="publish-manage" open>`, `id="headless-form"`)
 
 	hook := "https://hooks.example.com/build?token=PUSHED-SECRET"
 	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"return": {"remote"}, "deploy_hook_url": {hook},
@@ -697,9 +701,8 @@ func TestSyncHeadlessSettingsPushAndValidate(t *testing.T) {
 }
 
 // 「公開したら知らせる URL」は1つの設定で、ほかの基本設定と同じくこの PC の値を「公開サーバーへ反映する」で送る。公開サーバーに
-// つなぐ前に静的サイトの画面で保存した URL も、公開サーバーの画面に保存済みと出て、そのまま送られる（画面によって保存済みかどうかが
-// 変わらない）。
-func TestHeadlessDeployHookSameOnBothTabs(t *testing.T) {
+// つなぐ前に共通の設定欄で保存した URL は、つないだ後も保存済みと出て、そのまま送られる。
+func TestHeadlessDeployHookSavedAcrossPublishMethods(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
 	adm := env.local.loggedIn(admin)
@@ -715,7 +718,11 @@ func TestHeadlessDeployHookSameOnBothTabs(t *testing.T) {
 	saved("/admin/publish")
 
 	env.configure("root", auth.RoleAdmin)
-	saved("/admin/settings/remote")
+	remote := adm.get("/admin/settings/remote")
+	expectStatus(t, remote, http.StatusOK)
+	expectContains(t, remote.Body, `href="`+headlessSettingsURL+`"`)
+	expectNotContains(t, remote.Body, `id="headless-form"`, "STATIC-SECRET")
+	saved(headlessSettingsURL)
 	var out struct {
 		Settings SyncSettingsValues `json:"settings"`
 	}

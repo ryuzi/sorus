@@ -53,28 +53,25 @@ make dev
 * **AI ネイティブ執筆・MCP 連携**: Gemini・OpenAI・Claude・Ollama による記事作成支援に加え、`llms.txt` / `llms-full.txt` の標準出力と Model Context Protocol（OAuth 2.1 / API トークン）を搭載しています。
 * **メディア管理・日本語全文検索**: 画像アップロード時の EXIF 自動削除と WebP 変換、AI による Alt テキスト生成、外部 JS 不要の `:::gallery` 記法、Bleve v2（CJK バイグラム）による全文検索を備えています。
 * **チーム運用と無停止バックアップ**: 4段階のロール（読者・ライター・編集者・管理者）、排他編集ロック、招待コードによる公開サーバー同期、稼働中 SQLite の Zip バックアップと復元を行えます。
-* **テーマとサイト構成のカスタマイズ**: 5種類の標準テーマに加え、Git リポジトリや Zip から独自テーマを取り込み可能。固定ページやナビゲーションメニューも管理画面から編集できます。
+* **テーマとサイト構成のカスタマイズ**: 6種類の標準テーマに加え、Git リポジトリや Zip から独自テーマを取り込み可能。固定ページやナビゲーションメニューも管理画面から編集できます。
 
-詳細な仕様・CLI コマンド・環境変数については [ドキュメント一覧 (docs/README.md)](docs/README.md) を参照してください。
-
-SORUS の製品の核と設計方針は [製品原則](docs/principles.md) を参照してください。
+使い方（インストール、執筆、公開、運用、CLI コマンド、環境変数）は公式サイト [sorus.app](https://sorus.app) にまとめています。製品の核と設計方針は [製品原則](docs/principles.md) を参照してください。
 
 ## ドキュメント
 
-立場・目的に合わせて必要なガイドを参照できます。
+目的に合わせて入口を選べます。`docs/` は SORUS 本体を変える人のための資料で、利用手順の正本は公式サイトです。
 
-| 立場・目的 | ドキュメント | 主な内容 |
+| 目的 | 入口 | 主な内容 |
 | :--- | :--- | :--- |
-| **導入者** | [インストールガイド](docs/install_guide.md) | 1行インストール、セキュリティ警告の対処、更新・削除、データ保存先 |
-| **執筆者・編集者** | [執筆・編集ガイド](docs/writing_guide.md) | 記事作成、画像・ギャラリー、AI 執筆支援、校閲・承認フロー |
-| **サイト管理者** | [サイト管理ガイド](docs/site_admin_guide.md) | ユーザー・権限管理、サイト基本設定、外観・テーマ、バックアップ |
-| **サイト管理者（公開）** | [静的サイト公開ガイド](docs/static_site_guide.md) | レンタルサーバー・Cloudflare Pages・フォルダへの公開手順 |
-| **サイト管理者（同期）** | [公開サーバー連携ガイド](docs/decoupled_sync_guide.md) | 管理画面のない公開サーバーの導入、招待コード同期、MCP 連携 |
-| **サイト管理者（移行）** | [WordPress 移行ガイド](docs/wordpress_migration_guide.md) | WordPress（WXR XML）からの記事・画像・URL の移行手順 |
-| **運用・インフラ担当** | [運用保守ガイド](docs/operations_guide.md) | デプロイ構成比較、Docker / systemd 運用、監視、環境変数一覧 |
-| **テーマ制作者** | [テーマ開発仕様書](docs/theme_development_spec.md) | 独自テーマのディレクトリ構成、テンプレート仕様、配布方法 |
-| **開発者** | [開発者ガイド](docs/developer_guide.md) | アーキテクチャ、パッケージ構成、ビルド・テスト、セキュリティ機構 |
-| **全体目次** | [ドキュメントハブ](docs/README.md) | 全ガイド・設計仕様書の一覧と立場別ナビゲーション |
+| **使う** | [はじめる](https://sorus.app/guide) | SORUS とは、1行インストール、セキュリティ警告の対処、はじめての起動、更新と削除 |
+| **記事を書く** | [記事を書く・AI](https://sorus.app/writing) | 記事とページ、画像・ギャラリー、翻訳、AI 執筆支援 |
+| **公開する** | [公開する](https://sorus.app/publishing) | レンタルサーバー・Cloudflare・GitHub Pages・S3 互換ストレージ・フォルダへの公開、ほかのサイトやアプリで記事を使う |
+| **管理・移行する** | [サイト管理・移行](https://sorus.app/management) | 基本設定、外観、ユーザー・権限、バックアップ、WordPress からの移行 |
+| **運用する** | [運用・AI 連携](https://sorus.app/ops) | 公開サーバー、Docker・systemd、HTTPS、MCP |
+| **テーマを作る** | [テーマ開発仕様書](docs/theme_development_spec.md)、[テーマ開発（公式サイト）](https://sorus.app/themes) | 独自テーマのディレクトリ構成、トークン、公開クラス、配布方法 |
+| **本体を変える** | [開発者ガイド](docs/developer_guide.md) | 開発環境、パッケージ構成、ビルド・テスト、内部設計（`docs/architecture/`） |
+| **契約を調べる** | [ヘッドレス CMS の公開契約](docs/contracts/headless-cms.md) | 公開 JSON のスキーマ、配信ヘッダー、Deploy Hook |
+| **全体の入口** | [ドキュメントの入口](docs/README.md) | 原則・決定・契約・内部設計の一覧と、変更時の更新先 |
 
 ## ライセンス
 

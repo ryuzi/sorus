@@ -3,7 +3,7 @@
   <header class="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-neutral-200 pb-5">
     <h1 class="text-xl font-bold text-neutral-900">{{$.T "dashboard"}}</h1>
     <div class="flex flex-wrap items-center gap-3">
-    {{if and .ReaderSite.External .ReaderSite.URL}}
+    {{if and .ReaderSite.External .ReaderSite.URL (ne $d.Onboarding.Summary.State "external")}}
     <a href="{{.ReaderSite.URL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">{{$.T "open_reader_site"}}<span class="sr-only">{{$.T "theme_new_tab"}}</span></a>
     {{end}}
     {{if $canEdit}}
@@ -15,6 +15,8 @@
     </div>
   </header>
 
+  {{template "publish_summary" ($d.Onboarding.Summary.Display $.Lang false)}}
+
   {{with $d.Onboarding}}{{if .Show}}{{$next := .Next}}
   {{/* 新しいサイトの「はじめの3ステップ」（handlers_dashboard.go の onboardingView）。管理者にだけ、3つとも済むまで最上段に出す。
        次にするステップだけを主ボタンにし、済んだステップには「完了」を付ける。 */}}
@@ -24,14 +26,13 @@
       <li data-onboarding-step="1" data-done="{{.Wrote}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 1}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Wrote}} bg-neutral-50{{end}}"{{if eq $next 1}} aria-current="step"{{end}}>
         <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_1"}}{{if .Wrote}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{end}}</p>
         <p class="text-sm font-semibold text-neutral-900">{{$.T "dashboard_write_an_article"}}</p>
-        {{if not .Wrote}}<p class="text-xs text-neutral-600">{{$.T "dashboard_write_and_publish_your_first_article"}}</p>
+        {{if not .Wrote}}<p class="text-xs text-neutral-600">{{if eq .Summary.State "local"}}{{$.T "dashboard_preview_first_article"}}{{else}}{{$.T "dashboard_write_and_publish_your_first_article"}}{{end}}</p>
         <a href="/admin/articles/new" id="onboarding-write" class="btn {{if eq $next 1}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "dashboard_write_an_article"}}</a>{{end}}
       </li>
       <li data-onboarding-step="2" data-done="{{.Destination}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 2}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Destination}} bg-neutral-50{{end}}"{{if eq $next 2}} aria-current="step"{{end}}>
-        <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_2"}}{{if .Destination}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{end}}</p>
+        <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_2"}}{{if .Destination}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{else if eq .Summary.State "local"}} · {{$.T "dashboard_onboarding_later"}}{{end}}</p>
         <p class="text-sm font-semibold text-neutral-900">{{$.T "dashboard_choose_a_destination"}}</p>
-        {{if not .Destination}}<p class="text-xs text-neutral-600">{{$.T "dashboard_choose_one_place_to_publish_your"}}</p>
-        <a href="/admin/publish" id="onboarding-destination" class="btn {{if eq $next 2}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "dashboard_choose_a_destination"}}</a>{{end}}
+        {{if not .Destination}}<a href="/admin/publish" id="onboarding-destination" class="btn {{if eq $next 2}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "dashboard_choose_a_destination"}}</a>{{end}}
       </li>
       <li data-onboarding-step="3" data-done="{{.Reflected}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 3}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Reflected}} bg-neutral-50{{end}}"{{if eq $next 3}} aria-current="step"{{end}}>
         <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_3"}}{{if .Reflected}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{end}}</p>
