@@ -1120,6 +1120,9 @@ func TestSyncAPISyncSettings(t *testing.T) {
 		OGImageDesign: strPtr("clean"),
 		// AI 機能の ON/OFF は送っていないため、公開サーバーの既定（ON）のまま返す（受け取れる公開サーバーであることも伝わる）。
 		AIEnabled: boolPtr(true),
+		// 「読者が見るサイト」「公開したら知らせる URL」は送っていないため、未設定のまま返す（知らせる URL は有無だけ）。
+		ExternalSiteURL: strPtr(""),
+		DeployHookSet:   boolPtr(false),
 	}
 	if res.Action != SyncActionSyncSettings || !reflect.DeepEqual(res.Settings, want) {
 		t.Errorf("response = %+v, want %+v", res, want)

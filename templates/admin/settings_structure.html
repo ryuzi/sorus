@@ -6,7 +6,7 @@
   <div class="mb-5">
     <div class="flex flex-wrap items-baseline justify-between gap-3">
       <h1 class="text-xl font-bold text-neutral-900">{{$.T "settings_nav_appearance"}}</h1>
-      <a href="/" target="_blank" rel="noopener" class="text-sm font-medium text-neutral-700 underline underline-offset-2 hover:text-neutral-900">{{$.T "structure_open_site"}}<span class="sr-only">{{$.T "theme_new_tab"}}</span></a>
+      {{with .ReaderSite.URL}}<a href="{{.}}" target="_blank" rel="noopener" class="text-sm font-medium text-neutral-700 underline underline-offset-2 hover:text-neutral-900">{{if $.ReaderSite.External}}{{$.T "open_reader_site"}}{{else}}{{$.T "structure_open_site"}}{{end}}<span class="sr-only">{{$.T "theme_new_tab"}}</span></a>{{end}}
     </div>
   </div>
   {{template "appearance_tabs" $}}

@@ -10,7 +10,7 @@
       </div>
     </div>
     <div class="flex flex-wrap gap-2">
-      {{if $d.PublicURL}}<a href="{{$d.PublicURL}}" id="article-view-public" target="_blank" rel="noopener" class="btn btn-secondary btn-md">{{$.T "article_view_view_public_page"}}</a>{{end}}
+      {{with $d.PublicURL}}<a href="{{.}}" id="article-view-public" target="_blank" rel="noopener" class="btn btn-secondary btn-md">{{$.T "article_view_view_public_page"}}</a>{{end}}
       {{if $d.CanEdit}}<a href="/admin/articles/{{$a.ID}}/edit" id="article-view-edit" class="btn btn-primary btn-md">{{$.T "article_view_edit"}}</a>{{end}}
     </div>
   </div>

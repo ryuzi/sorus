@@ -108,8 +108,7 @@
           if (!status.running && finishedAt(status) !== baseline) {
             settle();
             var outcome = status.last || {};
-            var action = /^https?:\/\//.test(outcome.site_url || '')
-              ? { label: T('js_open_site'), href: outcome.site_url } : null;
+            var action = window.sorus.publishAction(outcome, 'js_open_site');
             window.cmsToast(outcome.message || T('js_reflect_done'), outcome.ok ? 'success' : 'error', action);
             return;
           }

@@ -217,6 +217,7 @@ func (p remoteAnalyticsProvider) fetch(ctx context.Context, days int) (*SyncAnal
 		}
 		return nil, err
 	}
+	p.s.rememberRemoteSite(p.cfg, out.ExternalSite)
 	p.s.remoteAnalyticsCache.remember(key, &out, nil, start, remoteReportExpires(&out, start), p.s.now())
 	return &out, nil
 }

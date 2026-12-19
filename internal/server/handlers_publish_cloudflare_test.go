@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,11 +22,12 @@ type fakeCloudflareAPI struct {
 	mu          sync.Mutex
 	live        map[string]bool
 	deployments map[string]int
+	hashes      map[string]bool // 過去の版で送った内容は check-missing で要求し直さない。
 }
 
 func newFakeCloudflareAPI(t *testing.T) *fakeCloudflareAPI {
 	t.Helper()
-	f := &fakeCloudflareAPI{live: map[string]bool{}, deployments: map[string]int{}}
+	f := &fakeCloudflareAPI{live: map[string]bool{}, deployments: map[string]int{}, hashes: map[string]bool{}}
 	srv := httptest.NewServer(f)
 	onCleanup(t, srv.Close)
 	old := publishCloudflareAPI
@@ -63,11 +65,21 @@ func (f *fakeCloudflareAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ok(map[string]any{"name": project, "subdomain": project + ".pages.dev", "production_branch": "main", "canonical_deployment": canonical})
 	case isProject && sub == "upload-token":
 		ok(map[string]any{"jwt": "jwt-1"})
-	case r.URL.Path == "/pages/assets/check-missing":
+	case r.URL.Path == "/pages/assets/check-missing", r.URL.Path == "/pages/assets/upsert-hashes":
 		var in struct{ Hashes []string }
-		_ = json.NewDecoder(r.Body).Decode(&in)
-		ok(in.Hashes)
-	case r.URL.Path == "/pages/assets/upload", r.URL.Path == "/pages/assets/upsert-hashes":
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path == "/pages/assets/check-missing" {
+			ok(slices.DeleteFunc(in.Hashes, func(hash string) bool { return f.hashes[hash] }))
+			return
+		}
+		for _, hash := range in.Hashes {
+			f.hashes[hash] = true
+		}
+		ok(nil)
+	case r.URL.Path == "/pages/assets/upload":
 		ok(nil)
 	case isProject && r.Method == http.MethodPost && sub == "deployments":
 		f.deployments[project]++

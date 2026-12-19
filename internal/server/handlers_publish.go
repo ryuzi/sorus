@@ -116,6 +116,9 @@ func (s *Server) registerPublishRoutes(authed *echo.Group) {
 	// 公開方式（公開サーバー・静的サイト）の切り替えと解除（publish_method.go）。
 	g.POST("/method", s.handlePublishMethodSwitch)
 	g.POST("/method/clear", s.handlePublishMethodClear)
+	// 「ほかのサイトやアプリで使う」の保存と「試しに送る」（handlers_publish_hooks.go。公開先の2つの画面から送る）。
+	g.POST("/headless", s.handleHeadlessSave)
+	g.POST("/headless/test", s.handleDeployHookTest)
 }
 
 // --- 設定 ---
@@ -510,6 +513,22 @@ func normalizeSiteURL(raw string) (string, error) {
 	return raw, nil
 }
 
+// readerDestination は管理画面からサイト全体を開く先。外部表示では保存済みの
+// 「読者が見るサイト」だけを使い、値が壊れていてもデータ配信元には戻さない。
+type readerDestination struct {
+	External bool
+	URL      string
+}
+
+func (s *Server) readerDestination(fallback string) readerDestination {
+	raw := s.externalSiteURL()
+	if raw == "" {
+		return readerDestination{URL: fallback}
+	}
+	site, _ := normalizeExternalSiteURL(raw)
+	return readerDestination{External: true, URL: site}
+}
+
 // --- 画面 ---
 
 // publishPageData は publish.html に渡すデータ。パスワード・API トークン・秘密鍵そのものは入れない。
@@ -548,6 +567,8 @@ type publishPageData struct {
 	RemoteHost      string
 	// StaticActive はいまの公開方式が静的サイトか（待機中なら「サイトに反映」を押せない。publish_method.go）。
 	StaticActive bool
+	// Headless は「ほかのサイトやアプリで使う」（partials/headless_settings.html）。
+	Headless *headlessView
 }
 
 type publishServerView struct {
@@ -632,6 +653,7 @@ func (s *Server) publishPageData(c echo.Context, cfg publishConfig) publishPageD
 		c.Logger().Warnf("publish: check large uploads: %v", err)
 	}
 	d.Warnings = warnings
+	d.Headless = s.headlessViewFor(c, headlessReturnStatic)
 	return d
 }
 

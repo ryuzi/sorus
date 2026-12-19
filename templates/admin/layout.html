@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-title" content="SORUS">
   <meta name="csrf-token" content="{{.CSRFToken}}">
   <title>{{.Title}} | {{if .SiteName}}{{.SiteName}}{{else}}SORUS{{end}}</title>
-  <link rel="manifest" href="/manifest.json">
+  {{if not .ReaderSite.External}}<link rel="manifest" href="/manifest.json">{{end}}
   <meta name="theme-color" content="#0f172a">
   <link rel="icon"{{with .FaviconType}} type="{{.}}"{{end}} href="{{.FaviconURL}}">
   <link rel="apple-touch-icon" href="{{.FaviconURL}}">
@@ -193,11 +193,13 @@
       });
     });
   })();
+  {{if not .ReaderSite.External}}
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', function() {
       navigator.serviceWorker.register('/sw.js').catch(function() {});
     });
   }
+  {{end}}
   </script>
   {{block "scripts" .}}{{end}}
   {{- /* 共通バナーのボタンを動かす。画面側でも読み込んでいるときは remote_sync.js が二重に動かないようにしている。 */ -}}

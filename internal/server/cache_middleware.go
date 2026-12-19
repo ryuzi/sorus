@@ -49,7 +49,38 @@ func StaticCacheMiddleware() echo.MiddlewareFunc {
 	}
 }
 
-// isPublicHTMLCachePath は公開ページのキャッシュ対象へのパスかを返す。
+// isHeadlessDataPath は Headless 向けの公開データ（/api-data/ 以下。headless_api.go）へのパスかを返す。
+func isHeadlessDataPath(p string) bool {
+	return strings.HasPrefix(p, headlessDataPrefix+"/")
+}
+
+// HeadlessDataHeadersMiddleware は Headless 向けの公開データ（/api-data/*）への GET・HEAD・OPTIONS の応答に、ほかのサイトの
+// ブラウザから読めるよう Access-Control-Allow-Origin: * を、検索結果に出さないよう X-Robots-Tag: noindex を付ける。
+// Cookie などの資格情報は送らせない（Access-Control-Allow-Credentials を付けない）。読み手が状態を読めるよう、404 などの
+// 失敗の応答にも付ける。CORS の事前確認（OPTIONS）には、許すメソッド・ヘッダーと、確認の結果を覚えてよい時間も付ける
+// （応答の本文と状態は headlessRoute が返す）。
+func HeadlessDataHeadersMiddleware() echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			r := c.Request()
+			if !isHeadlessDataPath(r.URL.Path) || (!isCacheableMethod(r.Method) && r.Method != http.MethodOptions) {
+				return next(c)
+			}
+			h := c.Response().Header()
+			h.Set(echo.HeaderAccessControlAllowOrigin, "*")
+			h.Set("X-Robots-Tag", "noindex")
+			if r.Method == http.MethodOptions {
+				h.Set(echo.HeaderAccessControlAllowMethods, "GET, HEAD, OPTIONS")
+				h.Set(echo.HeaderAccessControlAllowHeaders, "*")
+				h.Set(echo.HeaderAccessControlMaxAge, "86400")
+			}
+			return next(c)
+		}
+	}
+}
+
+// isPublicHTMLCachePath は公開ページのキャッシュ対象へのパスかを返す。Headless 向けの公開データ（/api-data/*）も対象にする
+// （内容だけで決まる JSON のため、CDN にキャッシュさせ、ETag で再検証させる）。
 // 管理画面・API は利用者ごとに内容が変わるため、静的アセットは StaticCacheMiddleware が扱うため、
 // ヘルスチェックは常に最新の状態を返すため、添付資料（最大 30MB）は本文をメモリに溜めないため対象外にする。
 // excluded のパス（とその下）も対象外にする。/api の外に置いた同期 API の秘匿パスを渡す。
@@ -72,7 +103,8 @@ type PublicHTMLCacheConfig struct {
 	Excluded []string
 	// VaryHost が true を返すあいだは、キャッシュさせる応答に Vary: Host を付ける。サイトの URL（BASE_URL）が無く、
 	// canonical・OGP などの絶対 URL を Host ヘッダーから組み立てるときに、Host ごとにキャッシュを分けさせ、偽の Host で
-	// 作らせたページをほかの訪問者へ返させない。nil なら付けない。
+	// 作らせたページをほかの訪問者へ返させない。nil なら付けない。Headless 向けの公開データ（/api-data/*）は Host から
+	// URL を組み立てない（設定した公開サイト URL だけを使う）ため付けない。
 	VaryHost func() bool
 }
 
@@ -112,7 +144,7 @@ func PublicHTMLCacheMiddlewareWithConfig(cfg PublicHTMLCacheConfig) echo.Middlew
 			h := orig.Header()
 			if status == http.StatusOK && h.Get("Set-Cookie") == "" {
 				// 304 にも同じ Vary を付ける（キャッシュが保存した応答と同じ選び方で再検証させる）。
-				if cfg.VaryHost != nil && cfg.VaryHost() {
+				if cfg.VaryHost != nil && cfg.VaryHost() && !isHeadlessDataPath(r.URL.Path) {
 					addVary(h, "Host")
 				}
 				if h.Get("Cache-Control") == "" {

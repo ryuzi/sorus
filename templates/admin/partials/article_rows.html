@@ -47,7 +47,7 @@
       <span data-remote-article-badge="{{.ID}}" class="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">{{$.T "remote_dirty_article_badge"}}</span>
       {{end}}
     </div>
-    <div class="text-xs text-neutral-400">/{{.Slug}}</div>
+    <div class="text-xs text-neutral-400">{{if not $.Data.ExternalSite}}/{{end}}{{.Slug}}</div>
     {{with .LockedBy}}<div class="mt-1 text-xs text-neutral-700">{{$.T "lock_row_label" .}}</div>{{end}}
   </td>
   <td class="whitespace-nowrap px-4 py-3 text-neutral-600">{{.AuthorName}}</td>
@@ -61,7 +61,7 @@
   {{if $.Data.ShowViews}}<td class="article-views whitespace-nowrap px-4 py-3 text-right tabular-nums text-neutral-600">{{formatCount .Views}}</td>{{end}}
   <td class="whitespace-nowrap px-4 py-3 text-right">
     {{if eq .Status "published"}}
-    <a href="{{if .PublicURL}}{{.PublicURL}}{{else}}{{contentPath .Kind .Slug .Lang}}{{end}}" target="_blank" class="mr-2 text-xs text-neutral-500 hover:underline">{{$.T "article_rows_view"}}</a>
+    {{with .PublicURL}}<a href="{{.}}" target="_blank" class="mr-2 text-xs text-neutral-500 hover:underline">{{$.T "article_rows_view"}}</a>{{end}}
     {{if and $.AIEnabled (not .RemoteOnly)}}<button type="button" data-social-open data-article-id="{{.ID}}" class="mb-1 text-xs text-zinc-600 hover:underline">{{$.T "btn_social"}}</button>{{end}}
     {{end}}
     {{if and (eq .Status "deleted") ($.User.HasRole "editor" "writer")}}

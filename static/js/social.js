@@ -15,6 +15,7 @@
   var errorText = document.getElementById('social-error-text');
   var templateNotice = document.getElementById('social-template-notice');
   var unpublishedNotice = document.getElementById('social-unpublished-notice');
+  var externalNotice = document.getElementById('social-external-notice');
   var ogFigure = document.getElementById('social-og-figure');
   var ogImage = document.getElementById('social-og-image');
   var provider = document.getElementById('social-provider');
@@ -101,7 +102,8 @@
   function render(data) {
     xLimit = data.x_limit || xLimit;
     templateNotice.hidden = data.source !== 'template' || data.configured;
-    unpublishedNotice.hidden = !!data.url;
+    unpublishedNotice.hidden = !!data.url || !!data.external_site;
+    externalNotice.hidden = !data.external_site;
     ogFigure.hidden = !data.og_image;
     if (data.og_image) ogImage.src = data.og_image;
     provider.textContent = data.source === 'ai' ? 'AI: ' + data.provider : T('js_social_template');

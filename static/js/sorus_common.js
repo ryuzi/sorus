@@ -211,7 +211,14 @@
     }
   };
 
+  // 反映結果の画面と通知で、同じ成功条件と表示時点の URL を使う。
+  function publishAction(outcome, labelKey) {
+    if (!outcome.ok || !/^https?:\/\//i.test(outcome.site_url || '')) return null;
+    return { label: T(outcome.external_site ? 'open_reader_site' : labelKey), href: outcome.site_url };
+  }
+
   window.sorus = {
+    publishAction: publishAction,
     csrf: csrf,
     el: el,
     toast: toast,

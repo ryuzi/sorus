@@ -21,6 +21,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
+	"sorus/internal/auth"
 	"sorus/internal/i18n"
 	"sorus/internal/image"
 	"sorus/internal/video"
@@ -386,7 +387,7 @@ func newMediaID() (string, error) {
 }
 
 // MediaUsedArticle は画像を使用している記事の情報。PublicURL は公開ページのパス（articlePublicPath。種類・言語に応じる）、
-// Status は記事の状態。メディアライブラリは公開中の記事なら PublicURL を既定のブラウザで開き、それ以外はプレビューを開く。
+// 外部表示中なら空。リンクが無いときは権限のある人だけ保存済みの記事をプレビューできる。
 type MediaUsedArticle struct {
 	ID        string         `json:"id" db:"id"`
 	Title     string         `json:"title" db:"title"`
@@ -436,9 +437,12 @@ func (s *Server) mediaUsageArticles(m mediaRecord) ([]MediaUsedArticle, error) {
 	}
 	// 読者に見えるか（予約中でないか）は、公開サイトと同じ時計（s.now）で決める。
 	now := s.now()
+	external := s.externalArticleSite()
 	for i := range articles {
 		a := &articles[i]
-		a.PublicURL = articlePublicPath(a.Kind, a.Slug, a.Lang)
+		if !external {
+			a.PublicURL = articlePublicPath(a.Kind, a.Slug, a.Lang)
+		}
 		a.Published = a.Status == article.StatusPublished && (a.PublishedAt == nil || !a.PublishedAt.After(now))
 	}
 	return articles, nil
@@ -461,7 +465,8 @@ func (s *Server) handleMediaArticlesAPI(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if user := currentUser(c); user != nil {
+	// 編集画面とプレビューは、記事ごとの権限に加えて authorOnly を通る必要がある。
+	if user := currentUser(c); user.HasRole(auth.RoleEditor, auth.RoleWriter) {
 		for i := range articles {
 			a := &articles[i]
 			a.CanOpen = requireArticleAccess(user, &article.Article{Status: a.Status, AuthorID: a.AuthorID}, true) == nil

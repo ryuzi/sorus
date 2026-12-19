@@ -201,7 +201,9 @@ type publicPage struct {
 
 // PublicTranslation は言語スイッチャー用の各言語リンク。
 type PublicTranslation struct {
-	Lang      string // "ja", "en"
+	Lang string // "ja", "en"
+	// Slug はその言語の記事・ページのスラッグ（翻訳が無ければ空）。
+	Slug      string
 	URL       string // "/articles/foo" または "/en/articles/foo"
 	Title     string
 	Available bool
@@ -451,17 +453,23 @@ type categoryData struct {
 	Pagination pagination
 }
 
-type articleData struct {
-	Article         publicArticle
-	RelatedArticles []publicArticle
-	HTML            template.HTML
-	Headings        []markdown.Heading
+// contentBody は記事・固定ページ1件の本文まわり（目次付きの本文・数式と図の有無・添付資料）。公開ページ（articleData）と
+// Headless 向けの公開データ（/api-data/*。headless_api.go）が renderContentBody で同じものを作る。
+type contentBody struct {
+	HTML     template.HTML
+	Headings []markdown.Heading
 	// HasMath は本文に数式があり、KaTeX を読み込むか。
 	HasMath bool
 	// HasMermaid は本文に Mermaid の図があり、Mermaid を読み込むか。
 	HasMermaid bool
 	// Attachments は記事末尾のダウンロード欄に出す添付資料。
 	Attachments []attachmentView
+}
+
+type articleData struct {
+	Article         publicArticle
+	RelatedArticles []publicArticle
+	contentBody
 	// GeneratedOGImage は og:image がアイキャッチではなく動的 OGP 画像（1200×630 の PNG）か。
 	GeneratedOGImage bool
 	// ShowHero はタイトル直下にアイキャッチ（.hero）を出すか。アイキャッチがあり、本文に画像が1枚も無いときだけ true。
@@ -1000,6 +1008,7 @@ func (s *Server) buildTranslationsAndHreflangs(ctx context.Context, base string,
 			u := item.URL()
 			trans = append(trans, PublicTranslation{
 				Lang:      l,
+				Slug:      item.Slug,
 				URL:       u,
 				Title:     item.Title,
 				Available: true,
@@ -1044,20 +1053,9 @@ func (s *Server) buildTranslationsAndHreflangs(ctx context.Context, base string,
 // OGP 画像は p に設定する（アイキャッチが無ければタイトルを描いた動的 OGP 画像）。
 // タグのギャラリーは、limit を書かなければ最初の一部だけを出して「もっと見る」で続きを読む（galleryRenderOptions）。
 func (s *Server) loadArticleBody(c echo.Context, a publicArticle, p *publicPage, base string) (articleData, error) {
-	// 目次の見出し ID と本文の ID を揃えるため、保存済み HTML ではなく Markdown から描画し直す。
-	data := articleData{Article: a}
-	if res, err := markdown.RenderWithGalleryOptions(a.Markdown, s.galleryRenderOptions(c)); err == nil {
-		data.HTML = template.HTML(res.HTML)
-		data.Headings = res.Headings
-	} else {
-		// 保存時に markdown.Render でサニタイズ済みの HTML。
-		data.HTML = template.HTML(a.ContentHTML)
-	}
-	data.HasMath = markdown.HasMath(string(data.HTML))
-	data.HasMermaid = markdown.HasMermaid(string(data.HTML))
-	data.Attachments = []attachmentView{}
-	if err := s.db.Select(&data.Attachments, `SELECT `+attachmentColumns+` FROM attachments
-		WHERE article_id = ? ORDER BY julianday(created_at), id`, a.ID); err != nil {
+	body, err := s.renderContentBody(c.Request().Context(), a, s.galleryRenderOptions(c))
+	data := articleData{Article: a, contentBody: body}
+	if err != nil {
 		return data, err
 	}
 	// 本文より上のアイキャッチは LCP 要素になるため、遅延読み込みせず優先して取得させる。
@@ -1065,14 +1063,45 @@ func (s *Server) loadArticleBody(c echo.Context, a publicArticle, p *publicPage,
 		string(s.responsiveImage(a.FeaturedImage, a.Title, containFitClass)), `loading="lazy"`, `fetchpriority="high"`, 1))
 	data.ShowHero = data.Article.ImageHTML != "" && !contentHasImage(string(data.HTML), a.ContentHTML) &&
 		!eyecatchInContent(a.FeaturedImage, string(data.HTML), a.ContentHTML)
-	if a.FeaturedImage != "" {
-		p.OGImage = absoluteURL(base, a.FeaturedImage)
-	} else {
-		// アイキャッチの無い記事も SNS で大きなカードになるよう、タイトルを描いた画像を使う。
-		p.OGImage = base + ogImagePath(a.Slug)
-		data.GeneratedOGImage = true
-	}
+	p.OGImage, data.GeneratedOGImage = s.contentOGImage(a, base, false)
 	return data, nil
+}
+
+// renderContentBody は記事・固定ページ a の本文（目次付き）・数式と図の有無・添付資料を作る。公開ページ（loadArticleBody）と
+// Headless 向けの公開データ（/api-data/*）が共有する。gallery は本文の :::gallery の描き方（galleryRenderOptions）。
+func (s *Server) renderContentBody(ctx context.Context, a publicArticle, gallery markdown.GalleryOptions) (contentBody, error) {
+	// 目次の見出し ID と本文の ID を揃えるため、保存済み HTML ではなく Markdown から描画し直す。
+	var body contentBody
+	if res, err := markdown.RenderWithGalleryOptions(a.Markdown, gallery); err == nil {
+		body.HTML = template.HTML(res.HTML)
+		body.Headings = res.Headings
+	} else {
+		// 保存時に markdown.Render でサニタイズ済みの HTML。
+		body.HTML = template.HTML(a.ContentHTML)
+	}
+	body.HasMath = markdown.HasMath(string(body.HTML))
+	body.HasMermaid = markdown.HasMermaid(string(body.HTML))
+	body.Attachments = []attachmentView{}
+	if err := s.db.SelectContext(ctx, &body.Attachments, `SELECT `+attachmentColumns+` FROM attachments
+		WHERE article_id = ? ORDER BY julianday(created_at), id`, a.ID); err != nil {
+		return body, err
+	}
+	return body, nil
+}
+
+// contentOGImage は記事・固定ページ a の og:image を、base からの URL（base が空ならサイト内のパス。アイキャッチが外部の
+// URL ならその URL）で返す。アイキャッチがあればそれを使う。無ければ、トップに出しているページ（front）はトップと同じ
+// サイト全体の OGP 画像（siteOGImageURL）、それ以外は SNS でも大きなカードになるよう、タイトルを描いた動的 OGP 画像
+// （generated。静的な書き出しもこのページの分を書き出す）。公開ページと Headless 向けの公開データ（seo.image）が共有する。
+func (s *Server) contentOGImage(a publicArticle, base string, front bool) (ogImage string, generated bool) {
+	switch {
+	case a.FeaturedImage != "":
+		return absoluteURL(base, a.FeaturedImage), false
+	case front:
+		return s.siteOGImageURL(base), false
+	default:
+		return base + ogImagePath(a.Slug), true
+	}
 }
 
 // imgTag は HTML の img 要素の開始タグに一致する（大文字小文字を問わない）。
@@ -1719,45 +1748,56 @@ func (s *Server) responsiveImage(src, alt, class string) template.HTML {
 	if src == "" {
 		return ""
 	}
-	if name, ok := strings.CutPrefix(src, UploadURLPrefix); ok && name != "" && !strings.Contains(name, "/") {
-		var m struct {
-			Original string `db:"path_original"`
-			Large    string `db:"path_large"`
-			Medium   string `db:"path_medium"`
-			Small    string `db:"path_small"`
-			Width    int    `db:"width"`
-			Height   int    `db:"height"`
+	if img, ok := s.uploadedImage(src); ok {
+		if class == containFitClass && img.Width > 0 && img.Height > 0 {
+			ratio := float64(img.Width) / float64(img.Height)
+			if ratio > 2.2 || ratio < 1.45 {
+				class = strings.TrimSpace(class + " is-contain")
+			}
 		}
-		// 保存パスはアップロード先ディレクトリを含むため、ファイル名（末尾）で照合する。
-		like := "%" + escapeLike(name)
-		err := s.db.Get(&m, `SELECT path_original, path_large, path_medium, path_small, width, height FROM media
-			WHERE path_large LIKE ? ESCAPE '\' OR path_medium LIKE ? ESCAPE '\'
-				OR path_small LIKE ? ESCAPE '\' OR path_original LIKE ? ESCAPE '\'
-			LIMIT 1`, like, like, like, like)
-		// LIKE の後方一致では別名のファイル（"xa.webp" と "a.webp"）も拾うため、ファイル名の一致を確かめる。
-		if err == nil && slices.Contains([]string{baseName(m.Original), baseName(m.Large), baseName(m.Medium), baseName(m.Small)}, name) {
-			img := &image.ProcessedImage{
-				OriginalPath: uploadURL(m.Original),
-				LargePath:    uploadURL(m.Large),
-				MediumPath:   uploadURL(m.Medium),
-				SmallPath:    uploadURL(m.Small),
-				Width:        m.Width,
-				Height:       m.Height,
-			}
-			if class == containFitClass && m.Width > 0 && m.Height > 0 {
-				ratio := float64(m.Width) / float64(m.Height)
-				if ratio > 2.2 || ratio < 1.45 {
-					class = strings.TrimSpace(class + " is-contain")
-				}
-			}
-			// RenderResponsiveImg は属性値をすべてエスケープする。
-			if tag := image.RenderResponsiveImg(img, alt, class); tag != "" {
-				return template.HTML(tag)
-			}
+		// RenderResponsiveImg は属性値をすべてエスケープする。
+		if tag := image.RenderResponsiveImg(img, alt, class); tag != "" {
+			return template.HTML(tag)
 		}
 	}
 	return template.HTML(fmt.Sprintf(`<img src="%s" alt="%s" class="%s" loading="lazy" decoding="async">`,
 		html.EscapeString(safeURL(src)), html.EscapeString(alt), html.EscapeString(class)))
+}
+
+// uploadedImage は画像の URL src がメディアライブラリに登録したアップロード画像（/uploads/<ファイル名>）なら、その生成サイズ
+// （1200/800/400px の WebP）の URL と元の寸法を返す。公開ページの <img>（responsiveImage）と Headless 向けの公開データの
+// 画像（headlessImageOf）が共有する。
+func (s *Server) uploadedImage(src string) (*image.ProcessedImage, bool) {
+	name, ok := strings.CutPrefix(src, UploadURLPrefix)
+	if !ok || name == "" || strings.Contains(name, "/") {
+		return nil, false
+	}
+	var m struct {
+		Original string `db:"path_original"`
+		Large    string `db:"path_large"`
+		Medium   string `db:"path_medium"`
+		Small    string `db:"path_small"`
+		Width    int    `db:"width"`
+		Height   int    `db:"height"`
+	}
+	// 保存パスはアップロード先ディレクトリを含むため、ファイル名（末尾）で照合する。
+	like := "%" + escapeLike(name)
+	err := s.db.Get(&m, `SELECT path_original, path_large, path_medium, path_small, width, height FROM media
+		WHERE path_large LIKE ? ESCAPE '\' OR path_medium LIKE ? ESCAPE '\'
+			OR path_small LIKE ? ESCAPE '\' OR path_original LIKE ? ESCAPE '\'
+		LIMIT 1`, like, like, like, like)
+	// LIKE の後方一致では別名のファイル（"xa.webp" と "a.webp"）も拾うため、ファイル名の一致を確かめる。
+	if err != nil || !slices.Contains([]string{baseName(m.Original), baseName(m.Large), baseName(m.Medium), baseName(m.Small)}, name) {
+		return nil, false
+	}
+	return &image.ProcessedImage{
+		OriginalPath: uploadURL(m.Original),
+		LargePath:    uploadURL(m.Large),
+		MediumPath:   uploadURL(m.Medium),
+		SmallPath:    uploadURL(m.Small),
+		Width:        m.Width,
+		Height:       m.Height,
+	}, true
 }
 
 // newPublicPage は全ページ共通の値（サイト名・ナビゲーションのカテゴリ）を埋めた publicPage を返す。

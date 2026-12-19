@@ -421,6 +421,16 @@ func TestSocialPostWithAI(t *testing.T) {
 		t.Errorf("hashtags = %q", out.Hashtags)
 	}
 
+	// 外部表示では AI への依頼にも仕上げにも自動で URL を入れず、OGP 画像は残す。
+	setReaderSite(t, env.server, testReaderSite)
+	res, out = postSocial(c, url.Values{"article_id": {id}})
+	expectStatus(t, res, http.StatusOK)
+	if fake.lastRequest().URL != "" || !out.ExternalSite || out.URL != "" || out.OGImage != ogImagePath("shinkan-live") {
+		t.Errorf("unexpected external site post: %+v", out)
+	}
+	expectNotContains(t, strings.Join(out.XThread, " ")+out.LINE, articleURL, testReaderSite)
+	setReaderSite(t, env.server, "")
+
 	// AI の失敗は学生記者に分かる文言のエラーにする。
 	fake.err = &ai.APIError{StatusCode: http.StatusTooManyRequests, Message: "quota"}
 	res, _ = postSocial(c, url.Values{"article_id": {id}})

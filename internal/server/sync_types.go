@@ -549,6 +549,13 @@ type SyncSettings struct {
 	// （同じ ID のテーマは置き換える）、設定とともに適用する。ID は Theme と同じでなければならない。
 	// 公開サーバーは受け取ったテーマを応答の ThemePackage で返し、PC はそれで受け取られたことを確かめる。
 	ThemePackage *SyncThemePackage `json:"theme_package,omitempty"`
+	// DeployHookURL は「公開したら知らせる URL」（https の URL。handlers_publish_hooks.go）。空文字は消す。公開サーバーは、
+	// 読者に見える内容が変わるたびにこの URL へ知らせる。秘密の値のため、fetch_settings では設定を反映できる立場（管理者）の
+	// トークンにだけ返し、sync_settings の応答には URL を返さない（SyncSettingsValues.DeployHookSet）。
+	DeployHookURL *string `json:"deploy_hook_url,omitempty"`
+	// ExternalSiteURL は「読者が見るサイト」の URL。空文字は消す。入っていれば、公開サーバーは HTML のページ・フィードなどを
+	// 出さず、記事データ（/api-data/*）とファイルだけを出す（外部表示モード。server.go の readerSite）。
+	ExternalSiteURL *string `json:"external_site_url,omitempty"`
 }
 
 // SyncSiteOGImage は sync_settings で送る SNS 共有用サムネイル。
@@ -693,9 +700,10 @@ type SyncProposalResponse struct {
 // Images は記事の本文・アイキャッチが参照する画像のうち、公開サーバーの uploads/ にあるファイル名（サイズ違いを含む。
 // 無ければ空配列）。PC は /uploads/<名前> から取得する。
 type SyncPullArticleResponse struct {
-	Action  string             `json:"action"`
-	Article SyncPendingArticle `json:"article"`
-	Images  []string           `json:"images"`
+	ExternalSite bool               `json:"external_site,omitempty"`
+	Action       string             `json:"action"`
+	Article      SyncPendingArticle `json:"article"`
+	Images       []string           `json:"images"`
 }
 
 // SyncPendingResponse は fetch_pending の応答。Articles は更新日時の古い順で、該当が無ければ空配列。
@@ -719,15 +727,19 @@ type SyncPendingResponse struct {
 
 // SyncPublishedResponse は fetch_published の応答。公開済み記事の一覧と次ページの有無を返す。
 type SyncPublishedResponse struct {
-	Action   string               `json:"action"`
-	Articles []SyncPendingArticle `json:"articles"`
-	HasMore  bool                 `json:"has_more"`
+	// ExternalSite は公開サーバーが読者向け HTML を配信しないことを知らせる。記事の同期内容には含めない。
+	ExternalSite bool                 `json:"external_site,omitempty"`
+	Action       string               `json:"action"`
+	Articles     []SyncPendingArticle `json:"articles"`
+	HasMore      bool                 `json:"has_more"`
 }
 
 // SyncPublishResponse は publish_article・schedule_article・unschedule_article・unpublish_article の応答。Article は操作した後の記事。
 type SyncPublishResponse struct {
-	Action  string         `json:"action"`
-	Article SyncArticleRef `json:"article"`
+	// ExternalSite は校閲承認時、Article.URL を読者向けのリンクに使えないことを知らせる。
+	ExternalSite bool           `json:"external_site,omitempty"`
+	Action       string         `json:"action"`
+	Article      SyncArticleRef `json:"article"`
 	// Fingerprint は unpublish_article で下書きに戻した後の、同期する項目の印（SyncSubmitResponse.Fingerprint と同じもの）。
 	// PC は Article.UpdatedAt とともに、次に送るときの照合の基準にする（自分の取り下げを食い違いと見なさない）。
 	Fingerprint string `json:"fingerprint,omitempty"`
@@ -779,16 +791,17 @@ type SyncAnalyticsArticle struct {
 // Daily はちょうど Days 日分（古い順）。TopPages・Referrers は閲覧数の多い順に最大 analytics.TopLimit 件。
 // Articles は直近 Days 日に読まれた記事（ゴミ箱の記事を除く。閲覧数の多い順）。
 type SyncAnalyticsReportResponse struct {
-	Action     string                  `json:"action"`
-	Days       int                     `json:"days"`
-	Today      SyncAnalyticsTotals     `json:"today"`
-	Yesterday  SyncAnalyticsTotals     `json:"yesterday"`
-	Period     SyncAnalyticsTotals     `json:"period"`
-	PrevPeriod SyncAnalyticsTotals     `json:"prev_period"`
-	Daily      []SyncAnalyticsDay      `json:"daily"`
-	TopPages   []SyncAnalyticsPage     `json:"top_pages"`
-	Referrers  []SyncAnalyticsReferrer `json:"referrers"`
-	Articles   []SyncAnalyticsArticle  `json:"articles"`
+	ExternalSite bool                    `json:"external_site,omitempty"`
+	Action       string                  `json:"action"`
+	Days         int                     `json:"days"`
+	Today        SyncAnalyticsTotals     `json:"today"`
+	Yesterday    SyncAnalyticsTotals     `json:"yesterday"`
+	Period       SyncAnalyticsTotals     `json:"period"`
+	PrevPeriod   SyncAnalyticsTotals     `json:"prev_period"`
+	Daily        []SyncAnalyticsDay      `json:"daily"`
+	TopPages     []SyncAnalyticsPage     `json:"top_pages"`
+	Referrers    []SyncAnalyticsReferrer `json:"referrers"`
+	Articles     []SyncAnalyticsArticle  `json:"articles"`
 	// DayEndsIn は集計に使った公開サーバーの日（サイトのタイムゾーンの今日。Daily の最後の日付）が終わるまでの秒数（1秒
 	// 未満は切り捨て）。PC は読んだ数字をこれより長く覚えない（公開サーバーの日付が変わったら読み直す）。0 なら覚えない。
 	// 公開サーバーはいつも返す（0 でも送る）。PC は無い・null の応答を読めない応答とする（ポインタはそれを見分けるため）。
@@ -850,6 +863,10 @@ type SyncSettingsValues struct {
 	// 環境変数 SORUS_AI=off で OFF に固定されているか（PC で ON にしても公開サーバーでは OFF のまま）。
 	AIEnabled   *bool `json:"ai_enabled,omitempty"`
 	AIForcedOff bool  `json:"ai_forced_off,omitempty"`
+	// ExternalSiteURL は反映後の「読者が見るサイト」（未設定なら空文字）。DeployHookSet は反映後に「公開したら知らせる URL」が
+	// 保存されているか（URL そのものは返さない）。PC はどちらも送った値と同じかを確かめる。
+	ExternalSiteURL *string `json:"external_site_url,omitempty"`
+	DeployHookSet   *bool   `json:"deploy_hook_set,omitempty"`
 }
 
 // SyncSettingsResponse は sync_settings の応答。

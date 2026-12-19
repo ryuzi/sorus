@@ -88,6 +88,21 @@ func (s *Server) checkSyncTokenRecord(c echo.Context, claims *auth.Claims) error
 	return nil
 }
 
+// InviteNameContainsEmail は新規招待で執筆者名にメールアドレスを貼り付けた形を検出する。
+// 先頭の @ はペンネームに使える。全角の ＠ は判定時だけ同一視し、署名に使う名前は変えない。
+func InviteNameContainsEmail(name string) bool {
+	addressChar := func(r rune) bool {
+		return !unicode.IsSpace(r) && !unicode.IsControl(r) && !strings.ContainsRune("@<>,", r)
+	}
+	runes := []rune(strings.ReplaceAll(strings.TrimSpace(name), "＠", "@"))
+	for i := 1; i+1 < len(runes); i++ {
+		if runes[i] == '@' && addressChar(runes[i-1]) && addressChar(runes[i+1]) {
+			return true
+		}
+	}
+	return false
+}
+
 // syncIssueInvite は新しいトークンを発行して記録し、この要求の宛先（同期 API の URL）と束ねた招待コードを返す。
 // 招待コードの URL は、管理者のアプリが実際に接続できた URL（要求のスキームとホスト）を使う。
 // トークンに署名する鍵（Config.SyncSigningKey）を設定していない公開サーバーは、招待を発行できないため 501 を返す。
@@ -110,6 +125,9 @@ func (s *Server) syncIssueInvite(c echo.Context, claims *auth.Claims, req *SyncR
 	}
 	if strings.HasPrefix(strings.ToLower(sub), "sync-") {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "sync_invite_name_reserved"))
+	}
+	if InviteNameContainsEmail(sub) {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "invite_name_email"))
 	}
 	var existingUserCount int
 	if err := s.db.GetContext(c.Request().Context(), &existingUserCount, `SELECT COUNT(*) FROM users WHERE username = ? OR id = ?`, sub, sub); err != nil {
