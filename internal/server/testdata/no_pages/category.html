@@ -36,8 +36,8 @@
       <a href="/" class="site-title">回帰テスト</a>
       <div class="header-tools">
         <form class="search-form" action="/search" method="get" role="search">
-          <label class="visually-hidden" for="site-search">サイト内検索</label>
-          <input id="site-search" type="search" name="q" value="" placeholder="記事を検索" autocomplete="off"
+          <label class="visually-hidden" for="site-search">サイト内を検索</label>
+          <input id="site-search" type="search" name="q" value="" placeholder="サイト内を検索" autocomplete="off"
                  data-live-search="#search-results">
           <button type="submit">検索</button>
         </form>
@@ -138,7 +138,7 @@
       </figure>
     </dialog>
     <dialog id="search-modal" class="search-modal" aria-label="すばやく検索"
-            data-msg-idle="キーワードを入力すると、一致するページがすぐに表示されます。"
+            data-msg-idle="キーワードを入力してサイト内を検索できます。"
             data-msg-loading="検索しています…"
             data-msg-count="{n}件"
             data-msg-none="一致するページは見つかりませんでした。別の言葉で検索してみてください。"
@@ -146,7 +146,7 @@
             data-msg-all="「{q}」のすべての検索結果を見る">
       <form class="search-modal-form" action="/search" method="get" role="search">
         <span class="search-modal-icon" aria-hidden="true"></span>
-        <label class="visually-hidden" for="search-modal-input">サイト内検索</label>
+        <label class="visually-hidden" for="search-modal-input">サイト内を検索</label>
         <input id="search-modal-input" class="search-modal-input" type="search" name="q" autocomplete="off" spellcheck="false" enterkeyhint="search"
                placeholder="サイト内を検索"
                role="combobox" aria-expanded="false" aria-controls="search-modal-results" aria-autocomplete="list">

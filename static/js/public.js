@@ -391,27 +391,112 @@
     });
     groups.push({ pairs: pairs, select: select });
   });
-  if (!groups.length) return;
+  // タブ内の見出しも含めて、公開ページの目次リンクと見出しを結び付ける。
+  var tocs = [];
+  document.querySelectorAll(".toc").forEach(function (toc) {
+    var entries = [];
+    toc.querySelectorAll('a[href^="#"]').forEach(function (link) {
+      var heading = hashTarget(link.hash);
+      if (heading) entries.push({ link: link, heading: heading });
+    });
+    if (entries.length) tocs.push({ entries: entries, active: null });
+  });
+  var anchor = null;
+  var anchorY = null;
+  var frame = 0;
 
-  function revealHash() {
+  function hashTarget(hash) {
     var id = "";
-    try { id = decodeURIComponent(location.hash.slice(1)); } catch (e) { return; }
-    var target = id && document.getElementById(id);
-    if (!target) return;
+    try { id = decodeURIComponent(hash.slice(1)); } catch (e) { return null; }
+    return id ? document.getElementById(id) : null;
+  }
+
+  function navigateHash() {
+    var target = hashTarget(location.hash);
+    anchor = target;
+    anchorY = null;
     var revealed = false;
     // 外側のタブから順に（文書の順に）選ぶため、入れ子のタブの中も開ける。
-    groups.forEach(function (g) {
-      g.pairs.forEach(function (p, i) {
-        if (p.panel.hidden && p.panel.contains(target)) {
-          g.select(i, false);
-          revealed = true;
-        }
+    if (target) {
+      groups.forEach(function (g) {
+        g.pairs.forEach(function (p, i) {
+          if (p.panel.hidden && p.panel.contains(target)) {
+            g.select(i, false);
+            revealed = true;
+          }
+        });
       });
-    });
+    }
     if (revealed) target.scrollIntoView();
+    scheduleTOC();
   }
-  revealHash();
-  window.addEventListener("hashchange", revealHash);
+
+  function scheduleTOC() {
+    if (tocs.length && !frame) frame = window.requestAnimationFrame(updateTOC);
+  }
+
+  function updateTOC() {
+    frame = 0;
+    var root = document.documentElement;
+    var sticky = parseFloat(window.getComputedStyle(root).getPropertyValue("--site-header-sticky-h")) || 0;
+    var line = sticky + 32;
+    var y = window.scrollY;
+    var bottom = window.innerHeight;
+    var atEnd = y > 0 && y + bottom >= document.scrollingElement.scrollHeight - 1;
+    if (anchor) {
+      // ページ末尾の短い節も、アンカー移動直後はその見出しを選ぶ。スクロールを再開したら表示位置に戻す。
+      if (anchorY === null) anchorY = y;
+      if (Math.abs(y - anchorY) > 1 || !anchor.getClientRects().length ||
+          anchor.getBoundingClientRect().top >= bottom || anchor.getBoundingClientRect().bottom <= 0) anchor = null;
+    }
+
+    tocs.forEach(function (toc) {
+      var active = null;
+      var upcoming = null;
+      for (var i = 0; i < toc.entries.length; i++) {
+        var entry = toc.entries[i];
+        if (!entry.heading.getClientRects().length) continue;
+        if (entry.heading === anchor) {
+          active = entry.link;
+          break;
+        }
+        var top = entry.heading.getBoundingClientRect().top;
+        if (top <= line || (atEnd && top < bottom)) active = entry.link;
+        else if (!upcoming && top < bottom) upcoming = entry.link;
+      }
+      active = active || upcoming;
+      if (active === toc.active) return;
+      if (toc.active) toc.active.removeAttribute("aria-current");
+      if (active) active.setAttribute("aria-current", "location");
+      toc.active = active;
+    });
+  }
+
+  if (groups.length || tocs.length) {
+    navigateHash();
+    window.addEventListener("hashchange", navigateHash);
+    // 同じ URL のアンカーを押し直したときは hashchange が起きない。
+    document.addEventListener("click", function (e) {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      var link = e.target.closest && e.target.closest('.toc a[href^="#"]');
+      if (link && hashTarget(link.hash) === hashTarget(location.hash)) navigateHash();
+    });
+  }
+  if (tocs.length) {
+    window.addEventListener("scroll", scheduleTOC, { passive: true });
+    window.addEventListener("resize", scheduleTOC);
+    window.addEventListener("pageshow", scheduleTOC);
+    window.addEventListener("load", scheduleTOC);
+    document.addEventListener("toggle", scheduleTOC, true);
+    if (typeof window.ResizeObserver === "function") {
+      var layoutObserver = new window.ResizeObserver(scheduleTOC);
+      document.querySelectorAll(".site-header, .article-layout .prose").forEach(function (el) { layoutObserver.observe(el); });
+    }
+    var tabObserver = new MutationObserver(scheduleTOC);
+    groups.forEach(function (group) {
+      group.pairs.forEach(function (pair) { tabObserver.observe(pair.panel, { attributeFilter: ["hidden"] }); });
+    });
+  }
 })();
 
 // ドキュメント表示の左のサイドバー（partials/doc_nav.html の .doc-sidebar）。サーバーは JavaScript が無くても読めるよう
@@ -691,6 +776,7 @@
           if (hits.length >= MAX_RESULTS || !isSiteLink(it.url)) return;
           var title = document.createDocumentFragment();
           s.appendHighlighted(title, String(it.title || ""), words);
+          if (it.heading) s.appendHighlighted(title, " › " + it.heading, words);
           var text = s.snippet(it, words);
           var snippet = null;
           if (text) {

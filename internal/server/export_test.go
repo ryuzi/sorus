@@ -451,9 +451,9 @@ func TestServerExport_StaticSearch(t *testing.T) {
 	}
 }
 
-func TestServerExport_SearchIndexTruncatesText(t *testing.T) {
+func TestServerExport_SearchIndexTruncatesOnlySummary(t *testing.T) {
 	t.Parallel()
-	long := strings.Repeat("あ", searchTextRunes+500)
+	long := strings.Repeat("あ", searchTextRunes+500) + "末尾の検索語"
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedArticle(t, db, article.Article{Title: "長い記事", Slug: "long", ContentMarkdown: long,
@@ -473,11 +473,18 @@ func TestServerExport_SearchIndexTruncatesText(t *testing.T) {
 	if err := json.Unmarshal(data, &index); err != nil {
 		t.Fatal(err)
 	}
-	if len(index.Articles) != 1 || utf8.RuneCountInString(index.Articles[0].Text) != searchTextRunes {
-		t.Errorf("text runes = %d, want %d", utf8.RuneCountInString(index.Articles[0].Text), searchTextRunes)
+	if len(index.Articles) != 1 {
+		t.Fatalf("index has %d articles, want 1", len(index.Articles))
 	}
-	if index.Articles[0].Lang != "ja" {
-		t.Errorf("article lang = %q, want 'ja'", index.Articles[0].Lang)
+	entry := index.Articles[0]
+	if got := utf8.RuneCountInString(entry.Text); got != searchTextRunes {
+		t.Errorf("summary runes = %d, want %d", got, searchTextRunes)
+	}
+	if len(entry.Sections) != 1 || entry.Sections[0].ID != "" || entry.Sections[0].Text != long {
+		t.Error("search index should contain the entire body of an article without headings")
+	}
+	if entry.Lang != "ja" {
+		t.Errorf("article lang = %q, want 'ja'", entry.Lang)
 	}
 }
 

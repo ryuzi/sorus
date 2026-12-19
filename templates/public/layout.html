@@ -61,8 +61,8 @@
       {{- /* サイト名の横の道具（検索窓と、多言語のサイトでは言語の切り替え）。どのサイトでも同じ形にし、並べ方は public.css が決める。 */}}
       <div class="header-tools">
         <form class="search-form" action="{{if eq .Lang "en"}}/en/search{{else}}/search{{end}}" method="get" role="search">
-          <label class="visually-hidden" for="site-search">{{if eq .Lang "en"}}Search{{else}}サイト内検索{{end}}</label>
-          <input id="site-search" type="search" name="q" value="{{.Query}}" placeholder="{{if eq .Lang "en"}}Search articles{{else}}記事を検索{{end}}" autocomplete="off"
+          <label class="visually-hidden" for="site-search">{{if eq .Lang "en"}}Search site{{else}}サイト内を検索{{end}}</label>
+          <input id="site-search" type="search" name="q" value="{{.Query}}" placeholder="{{if eq .Lang "en"}}Search site{{else}}サイト内を検索{{end}}" autocomplete="off"
                  data-live-search="#search-results">
           <button type="submit">{{if eq .Lang "en"}}Search{{else}}検索{{end}}</button>
         </form>{{if .Translations}}
@@ -141,7 +141,7 @@
            開かれず、ヘッダーの検索窓のフォーム送信（/search）がそのまま使える。結果の文言は data-msg-* から出す。 */}}
     <dialog id="search-modal" class="search-modal" aria-label="{{if eq .Lang "en"}}Quick search{{else}}すばやく検索{{end}}"
             {{- with .SearchIndexURL}} data-search-index="{{.}}" data-search-script="{{asset "js/static-search.js"}}"{{end}}
-            data-msg-idle="{{if eq .Lang "en"}}Type keywords to see matching pages instantly.{{else}}キーワードを入力すると、一致するページがすぐに表示されます。{{end}}"
+            data-msg-idle="{{if eq .Lang "en"}}Enter keywords to search this site.{{else}}キーワードを入力してサイト内を検索できます。{{end}}"
             data-msg-loading="{{if eq .Lang "en"}}Searching…{{else}}検索しています…{{end}}"
             data-msg-count="{{if eq .Lang "en"}}{n} results{{else}}{n}件{{end}}"
             data-msg-none="{{if eq .Lang "en"}}No matching pages found. Try different keywords.{{else}}一致するページは見つかりませんでした。別の言葉で検索してみてください。{{end}}"
@@ -149,9 +149,9 @@
             data-msg-all="{{if eq .Lang "en"}}See all results for “{q}”{{else}}「{q}」のすべての検索結果を見る{{end}}">
       <form class="search-modal-form" action="{{if eq .Lang "en"}}/en/search{{else}}/search{{end}}" method="get" role="search">
         <span class="search-modal-icon" aria-hidden="true"></span>
-        <label class="visually-hidden" for="search-modal-input">{{if eq .Lang "en"}}Search{{else}}サイト内検索{{end}}</label>
+        <label class="visually-hidden" for="search-modal-input">{{if eq .Lang "en"}}Search site{{else}}サイト内を検索{{end}}</label>
         <input id="search-modal-input" class="search-modal-input" type="search" name="q" autocomplete="off" spellcheck="false" enterkeyhint="search"
-               placeholder="{{if eq .Lang "en"}}Search this site{{else}}サイト内を検索{{end}}"
+               placeholder="{{if eq .Lang "en"}}Search site{{else}}サイト内を検索{{end}}"
                role="combobox" aria-expanded="false" aria-controls="search-modal-results" aria-autocomplete="list">
         <button type="button" class="search-modal-close" aria-label="{{if eq .Lang "en"}}Close{{else}}閉じる{{end}}"><kbd class="search-modal-close-key">Esc</kbd><span class="search-modal-close-icon" aria-hidden="true">&times;</span></button>
       </form>
