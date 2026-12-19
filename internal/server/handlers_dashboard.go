@@ -2,35 +2,45 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
+
+	"github.com/jmoiron/sqlx"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
 )
 
-// onboardingView はダッシュボードの最上段に出す、新しいサイトの「はじめの3ステップ」（1. 記事を書く → 2. 公開先を選ぶ →
-// 3. サイトに反映）。公開先を選べる管理者にだけ、3つとも済むまで出す（済んだステップには「完了」を付ける）。
+// onboardingView は公開先へ反映するまで管理者に出す「はじめの3ステップ」。
 type onboardingView struct {
 	Show bool
-	// Wrote は記事（固定ページを除く。ゴミ箱以外）が1件以上あるか。Destination は公開先を選んだか（activePublishMethod）。
+	// Wrote はゴミ箱以外に、未編集の見本ページを除く記事・固定ページがあるか。
+	Wrote bool
+	// EditPages はゴミ箱以外に見本ページがあるか。
+	EditPages bool
+	// Destination は公開先を選んだか（activePublishMethod）。
+	Destination bool
 	// Reflected は公開先へ一度でも反映できたか（静的サイトは前回の成功した反映、公開サーバーは送った公開中の記事があるか）。
-	Wrote, Destination, Reflected bool
+	Reflected bool
 	// Remote は公開先が公開サーバーか。3. の案内を変える（公開サーバーには、記事を公開すると送られる）。
 	Remote  bool
 	Summary publishSummaryView
 }
 
-// Next は次にするステップの番号（1〜3）を返す。すべて済んでいれば 0。
+// Next は次にするステップの番号（1〜3）を返す。公開先へ反映済みなら 0。
 func (o onboardingView) Next() int {
+	if o.Destination && o.Reflected {
+		return 0
+	}
 	switch {
 	case !o.Wrote:
 		return 1
 	case !o.Destination:
 		return 2
-	case !o.Reflected:
+	default:
 		return 3
 	}
-	return 0
 }
 
 // dashboardOnboarding は user に出す「はじめの3ステップ」を返す。公開先を選べない人（管理者でない）と、公開用のサーバー
@@ -54,8 +64,32 @@ func (s *Server) dashboardOnboarding(ctx context.Context, user *auth.User) (onbo
 			return o, nil
 		}
 	}
-	if err := s.db.GetContext(ctx, &o.Wrote, `SELECT EXISTS (SELECT 1 FROM articles WHERE kind = ? AND status != ?)`,
-		article.KindPost, article.StatusDeleted); err != nil {
+	var starterIDs []string
+	if value := s.getSetting(settingStarterPageIDs, ""); value != "" {
+		if err := json.Unmarshal([]byte(value), &starterIDs); err != nil {
+			starterIDs = nil
+		}
+	}
+	starterIDs = slices.DeleteFunc(starterIDs, func(id string) bool { return id == "" })
+
+	wroteQuery := `SELECT EXISTS (SELECT 1 FROM articles WHERE status != ?)`
+	wroteArgs := []any{article.StatusDeleted}
+	if len(starterIDs) > 0 {
+		editQuery, editArgs, err := sqlx.In(`SELECT EXISTS (SELECT 1 FROM articles WHERE status != ? AND id IN (?))`,
+			article.StatusDeleted, starterIDs)
+		if err != nil {
+			return o, fmt.Errorf("server: onboarding: build starter pages query: %w", err)
+		}
+		if err := s.db.GetContext(ctx, &o.EditPages, editQuery, editArgs...); err != nil {
+			return o, fmt.Errorf("server: onboarding: find starter pages: %w", err)
+		}
+		wroteQuery, wroteArgs, err = sqlx.In(`SELECT EXISTS (SELECT 1 FROM articles WHERE status != ? AND NOT (id IN (?) AND version = 1))`,
+			article.StatusDeleted, starterIDs)
+		if err != nil {
+			return o, fmt.Errorf("server: onboarding: build articles query: %w", err)
+		}
+	}
+	if err := s.db.GetContext(ctx, &o.Wrote, wroteQuery, wroteArgs...); err != nil {
 		return o, fmt.Errorf("server: onboarding: count articles: %w", err)
 	}
 	switch method {

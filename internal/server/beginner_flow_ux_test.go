@@ -375,6 +375,140 @@ func TestDashboardOnboardingSteps(t *testing.T) {
 	expectStatus(t, fresh.get("/admin"), http.StatusOK)
 }
 
+func setupOnboardingStarter(t *testing.T, starter string) (*testEnv, *client) {
+	t.Helper()
+	env, _ := newDesktopEnv(t)
+	c := env.newClient()
+	c.setupCSRF()
+	form := setupForm()
+	form.Set("site_starter", starter)
+	expectRedirect(t, c.postForm(SetupPath, form), "/admin")
+	return env, c
+}
+
+func TestDashboardOnboardingStarterPagesLink(t *testing.T) {
+	t.Parallel()
+	for _, starter := range []string{"docs", "site"} {
+		t.Run(starter, func(t *testing.T) {
+			_, c := setupOnboardingStarter(t, starter)
+			check := func(label, description string) {
+				t.Helper()
+				dashboard := c.get("/admin")
+				expectStatus(t, dashboard, http.StatusOK)
+				expectContains(t, dashboard.Body, `data-onboarding-step="1" data-done="false"`, label+"</p>", description)
+				link := tagWithID(t, dashboard.Body, "onboarding-write")
+				expectContains(t, link, "btn-primary", `href="/admin/articles?kind=page"`)
+				expectContains(t, dashboard.Body, link+label+"</a>")
+			}
+			check("ページを編集する", "見本のページを書き換えて、「公開デザインで確認」で見られます。")
+			c.useEnglish()
+			check("Edit pages", "Edit the starter pages and use View in site design to preview them.")
+			expectStatus(t, c.get("/admin/articles?kind=page"), http.StatusOK)
+		})
+	}
+}
+
+func TestDashboardOnboardingEditedStarterPage(t *testing.T) {
+	t.Parallel()
+	env, c := setupOnboardingStarter(t, "docs")
+	var id string
+	if err := env.db.Get(&id, `SELECT id FROM articles WHERE kind = ? AND slug = ?`, article.KindPage, "guide"); err != nil {
+		t.Fatal(err)
+	}
+	form := articleFormFor("編集したガイド", "guide", "publish")
+	form.Set("kind", string(article.KindPage))
+	expectRedirect(t, c.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit?flash=published")
+
+	dashboard := c.get("/admin")
+	expectStatus(t, dashboard, http.StatusOK)
+	expectContains(t, dashboard.Body, `data-onboarding-step="1" data-done="true"`, "ページを編集する</p>")
+	expectNotContains(t, dashboard.Body, `id="onboarding-write"`)
+	expectContains(t, tagWithID(t, dashboard.Body, "onboarding-destination"), "btn-primary")
+}
+
+func TestDashboardOnboardingNewPage(t *testing.T) {
+	t.Parallel()
+	for _, starter := range []string{"docs", "empty"} {
+		t.Run(starter, func(t *testing.T) {
+			env, c := setupOnboardingStarter(t, starter)
+			if starter == "empty" && env.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, "starter_page_ids") != 0 {
+				t.Fatal("empty setup saved starter page IDs")
+			}
+			form := articleFormFor("新しいページ", "new-page", "draft")
+			form.Set("kind", string(article.KindPage))
+			expectRedirect(t, c.postForm("/admin/articles/new", form), "/admin/articles/")
+			if env.countRows(`SELECT COUNT(*) FROM articles WHERE kind = ? AND slug = ?`, article.KindPage, "new-page") != 1 {
+				t.Fatal("the new article was not saved as a page")
+			}
+
+			dashboard := c.get("/admin")
+			expectStatus(t, dashboard, http.StatusOK)
+			expectContains(t, dashboard.Body, `data-onboarding-step="1" data-done="true"`)
+		})
+	}
+}
+
+func TestDashboardOnboardingReflectedStarterPages(t *testing.T) {
+	t.Parallel()
+	_, c := setupOnboardingStarter(t, "docs")
+	saveFolderDestination(t, c, filepath.Join(t.TempDir(), "out"))
+	dashboard := c.get("/admin")
+	expectStatus(t, dashboard, http.StatusOK)
+	expectContains(t, dashboard.Body, `data-onboarding-step="1" data-done="false"`, `data-onboarding-step="2" data-done="true"`,
+		"見本のページを書き換えるか、新しいページを作ります。")
+
+	if out := c.reflectAndWait(); !out.OK {
+		t.Fatalf("reflect failed: %s", out.Error)
+	}
+	dashboard = c.get("/admin")
+	expectStatus(t, dashboard, http.StatusOK)
+	expectNotContains(t, dashboard.Body, `id="dashboard-onboarding"`)
+}
+
+func TestDashboardOnboardingExistingPage(t *testing.T) {
+	t.Parallel()
+	env := newTestEnvWith(t, Config{Desktop: true}, nil)
+	c := env.loggedIn(admin)
+	id := seedArticle(t, env.db, article.Article{Title: "既存ページ", Slug: "existing-page", Kind: article.KindPage, Status: article.StatusDraft})
+
+	check := func() {
+		t.Helper()
+		dashboard := c.get("/admin")
+		expectStatus(t, dashboard, http.StatusOK)
+		expectContains(t, dashboard.Body, `data-onboarding-step="1" data-done="true"`, "記事を書く</p>")
+	}
+	check()
+
+	// 型の異なる要素があると、デコードに失敗しても先頭の ID は取り出される。
+	// 壊れた設定を部分的に適用すると、既存ページが未編集の見本と誤判定される。
+	if err := upsertSetting(env.db, "starter_page_ids", `["`+id+`",42]`); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
+func TestDashboardOnboardingTrashedStarterPages(t *testing.T) {
+	t.Parallel()
+	env, c := setupOnboardingStarter(t, "docs")
+	var ids []string
+	if err := env.db.Select(&ids, `SELECT id FROM articles WHERE kind = ?`, article.KindPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) == 0 {
+		t.Fatal("no starter pages")
+	}
+	for _, id := range ids {
+		expectRedirect(t, c.postForm("/admin/articles/"+id+"/delete", nil), "/admin/articles?status=deleted&kind=page")
+	}
+
+	dashboard := c.get("/admin")
+	expectStatus(t, dashboard, http.StatusOK)
+	expectContains(t, dashboard.Body, `data-onboarding-step="1" data-done="false"`, "記事を書く</p>")
+	link := tagWithID(t, dashboard.Body, "onboarding-write")
+	expectContains(t, link, "btn-primary", `href="/admin/articles/new"`)
+	expectContains(t, dashboard.Body, link+"記事を書く</a>")
+}
+
 // TestLogoutConfirmsBeforeDeletingBrowserDrafts は、ログアウトで保存していない入力を黙って消さず、下書きがあれば件数を示して
 // 確かめてから消す配線になっていることを確かめる（英語の画面の文も）。
 func TestLogoutConfirmsBeforeDeletingBrowserDrafts(t *testing.T) {

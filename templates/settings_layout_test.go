@@ -689,13 +689,12 @@ func TestSetupStarterCards(t *testing.T) {
 	expectAll(t, "setup_restore.js", readTemplate(t, "..", "static", "js", "setup_restore.js"), "sorus.postJSON", "window.sorusT")
 }
 
-// ダッシュボードは CSS の :has() で後から隠さず、テンプレートの条件で出し分ける。記事の無い管理者にはアクセス解析を畳む。
+// ダッシュボードの対応項目はテンプレートの条件で出し分け、アクセス解析は常に表示する。
 func TestDashboardUsesTemplateConditions(t *testing.T) {
 	dash := readTemplate(t, "admin", "dashboard.html")
-	expectNone(t, "dashboard.html", dash, ":has(", "<style>")
+	expectNone(t, "dashboard.html", dash, ":has(", "<style>", "analytics-quiet")
 	expectAll(t, "dashboard.html", dash,
-		`{{if or $d.Drafts $d.Reviews $d.Scheduled $d.Proposals.Total $d.PublishAttention $d.BackupAttention}}`,
-		`{{$quiet := and $d.Onboarding.Show (not $d.Onboarding.Wrote)}}`, `id="analytics-quiet"`)
+		`{{if or $d.Drafts $d.Reviews $d.Scheduled $d.Proposals.Total $d.PublishAttention $d.BackupAttention}}`)
 	remote := readTemplate(t, "admin", "partials", "remote_sync_modal.html")
 	expectAll(t, "remote_sync_modal.html", remote, `data-remote-pending hidden`)
 	expectAll(t, "remote_sync.js", readTemplate(t, "..", "static", "js", "remote_sync.js"), "panel.hidden = !articles.length && !scheduled.length")

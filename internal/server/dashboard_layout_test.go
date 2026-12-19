@@ -104,6 +104,28 @@ func TestDashboardShowsOnlyArticleStatusesWithWork(t *testing.T) {
 	expectNotContains(t, body[analytics:], `id="analytics-articles-link"`, `href="/admin/articles?status=published"`)
 }
 
+func TestDashboardAnalyticsVisibleOnDesktopOnboarding(t *testing.T) {
+	t.Parallel()
+	env := newTestEnvWith(t, Config{Desktop: true}, nil)
+	res := env.loggedIn(admin).get("/admin")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `id="dashboard-onboarding"`, `data-onboarding-step="1" data-done="false"`,
+		`<section id="analytics"`, `id="analytics-unmeasurable"`)
+	expectNotContains(t, res.Body, "analytics-quiet")
+}
+
+func TestDashboardDailyTableCollapsedWithoutViews(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	res := env.loggedIn(admin).get("/admin")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `data-onboarding-step="1" data-done="false"`, `<section id="analytics"`)
+	expectNotContains(t, res.Body, "analytics-quiet")
+	trend := between(t, res.Body, `id="pv-trend"`, "</section>")
+	expectContains(t, trend, `id="pv-trend-empty"`, `<details class="mt-3 text-sm">`)
+	expectNotContains(t, trend, `<details open `)
+}
+
 func TestDashboardDailyTable(t *testing.T) {
 	t.Parallel()
 	env := newPublicEnv(t)

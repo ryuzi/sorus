@@ -18,16 +18,23 @@
   {{template "publish_summary" ($d.Onboarding.Summary.Display $.Lang false)}}
 
   {{with $d.Onboarding}}{{if .Show}}{{$next := .Next}}
-  {{/* 新しいサイトの「はじめの3ステップ」（handlers_dashboard.go の onboardingView）。管理者にだけ、3つとも済むまで最上段に出す。
+  {{/* 新しいサイトの「はじめの3ステップ」（handlers_dashboard.go の onboardingView）。管理者に、公開先へ反映するまで出す。
        次にするステップだけを主ボタンにし、済んだステップには「完了」を付ける。 */}}
   <section id="dashboard-onboarding" class="mb-6 rounded-xl border border-zinc-300 bg-white p-4" aria-labelledby="dashboard-onboarding-title">
     <h2 id="dashboard-onboarding-title" class="text-base font-semibold text-neutral-900">{{$.T "dashboard_three_steps_to_publish_your_site"}}</h2>
     <ol class="mt-3 grid gap-2 sm:grid-cols-3">
       <li data-onboarding-step="1" data-done="{{.Wrote}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 1}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Wrote}} bg-neutral-50{{end}}"{{if eq $next 1}} aria-current="step"{{end}}>
         <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_1"}}{{if .Wrote}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{end}}</p>
-        <p class="text-sm font-semibold text-neutral-900">{{$.T "dashboard_write_an_article"}}</p>
-        {{if not .Wrote}}<p class="text-xs text-neutral-600">{{if eq .Summary.State "local"}}{{$.T "dashboard_preview_first_article"}}{{else}}{{$.T "dashboard_write_and_publish_your_first_article"}}{{end}}</p>
-        <a href="/admin/articles/new" id="onboarding-write" class="btn {{if eq $next 1}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "dashboard_write_an_article"}}</a>{{end}}
+        <p class="text-sm font-semibold text-neutral-900">{{if .EditPages}}{{$.T "dashboard_edit_pages"}}{{else}}{{$.T "dashboard_write_an_article"}}{{end}}</p>
+        {{if not .Wrote}}
+        <p class="text-xs text-neutral-600">
+          {{if .EditPages}}
+            {{if eq .Summary.State "local"}}{{$.T "dashboard_preview_starter_pages"}}{{else}}{{$.T "dashboard_edit_or_add_pages"}}{{end}}
+          {{else}}
+            {{if eq .Summary.State "local"}}{{$.T "dashboard_preview_first_article"}}{{else}}{{$.T "dashboard_write_and_publish_your_first_article"}}{{end}}
+          {{end}}
+        </p>
+        <a href="{{if .EditPages}}/admin/articles?kind=page{{else}}/admin/articles/new{{end}}" id="onboarding-write" class="btn {{if eq $next 1}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{if .EditPages}}{{$.T "dashboard_edit_pages"}}{{else}}{{$.T "dashboard_write_an_article"}}{{end}}</a>{{end}}
       </li>
       <li data-onboarding-step="2" data-done="{{.Destination}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 2}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Destination}} bg-neutral-50{{end}}"{{if eq $next 2}} aria-current="step"{{end}}>
         <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_2"}}{{if .Destination}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{else if eq .Summary.State "local"}} · {{$.T "dashboard_onboarding_later"}}{{end}}</p>
@@ -106,9 +113,6 @@
   {{/* 読者の数字（handlers_analytics.go・analytics_sources.go）。出どころは analyticsView が1つ選び、いつも1行で示す。
        この構成では読者の訪問を数えられず、外部の解析サービスもつないでいないときは、数字を出さずに理由と選べる道を出す。 */}}
   {{$a := $d.Analytics}}{{$r := $a.Report}}{{$days := $a.Days}}
-  {{/* 記事を1本も書いていない管理者には、まだ数字が無いアクセス解析を畳み、上の「はじめの3ステップ」に集中してもらう。 */}}
-  {{$quiet := and $d.Onboarding.Show (not $d.Onboarding.Wrote)}}
-  {{if $quiet}}<details id="analytics-quiet" class="rounded-xl border border-neutral-200 bg-white px-4 py-3"><summary class="cursor-pointer text-sm font-semibold text-neutral-700">{{$.T "analytics_title"}}</summary><div class="mt-4">{{end}}
   <section id="analytics" aria-labelledby="analytics-title">
     <div class="mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
       <div class="min-w-0">
@@ -183,7 +187,7 @@
         </p>
         {{end}}
       </div>
-      <details open class="mt-3 text-sm">
+      <details{{if not $t.Empty}} open{{end}} class="mt-3 text-sm">
         <summary class="cursor-pointer select-none text-xs text-neutral-500 hover:text-neutral-800">{{$.T "view_as_table"}}</summary>
         <div class="mt-2 max-h-64 overflow-y-auto">
           <table class="w-full text-left text-xs">
@@ -275,7 +279,6 @@
     </div>
     {{end}}
   </section>
-  {{if $quiet}}</div></details>{{end}}
 
 </div>
 {{end}}
