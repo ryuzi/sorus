@@ -817,11 +817,12 @@
   .doc-cta-actions li { margin: 0; }
   .doc-cta-actions a { display: inline-flex; align-items: center; justify-content: center; gap: .4em; min-height: 44px; max-width: 100%; padding: .55em 1.3em; border: 1px solid var(--doc-cta-secondary-border, var(--border)); border-radius: var(--radius); background: var(--doc-cta-secondary-bg, var(--bg)); color: var(--doc-cta-secondary-fg, var(--fg)); font-weight: 650; line-height: 1.4; text-align: center; text-decoration: none; overflow-wrap: anywhere; transition: color .15s ease, border-color .15s ease, background-color .15s ease, box-shadow .15s ease; }
   .doc-cta-actions a:hover { border-color: var(--accent); color: var(--accent); }
+  .doc-cta-actions > :first-child > a:first-child, .doc-cta-actions > :first-child > li:first-child > a { border-color: var(--accent); background: var(--accent); color: var(--accent-fg); box-shadow: var(--shadow); }
+  /* テーマが --doc-cta-primary-* を指定していれば、主のボタンの色をそれに差し替える（無ければ上の既定のまま）。 */
   .doc-cta-actions > :first-child > a:first-child, .doc-cta-actions > :first-child > li:first-child > a {
     border-color: var(--doc-cta-primary-border, var(--accent));
     background: var(--doc-cta-primary-bg, var(--accent));
     color: var(--doc-cta-primary-fg, var(--accent-fg));
-    box-shadow: var(--shadow);
   }
   .doc-cta-actions > :first-child > a:first-child:hover, .doc-cta-actions > :first-child > li:first-child > a:hover {
     border-color: var(--doc-cta-primary-border, var(--accent));
