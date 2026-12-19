@@ -502,7 +502,7 @@ A. 公開する人が1人でよければ、サーバーを持たない [静的�
 
 ### 1台の PC で練習する
 
-本番の前に、手元の PC で「公開サーバー役」と「PC の sorus 役」を同時に動かして流れを確かめられます（Go 1.25 以降、make、Git が必要です）。ソースコードは公開リポジトリ `ryuzi/sorus` から取得します。
+本番の前に、手元の PC で「公開サーバー役」と「PC の sorus 役」を同時に動かして流れを確かめられます（Go 1.26 以降、make、Git が必要です）。ソースコードは公開リポジトリ `ryuzi/sorus` から取得します。
 
 ```bash
 git clone https://github.com/ryuzi/sorus.git ~/sorus

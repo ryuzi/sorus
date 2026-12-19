@@ -372,6 +372,13 @@ type response struct {
 
 func (c *client) do(req *http.Request) *response {
 	c.t.Helper()
+	// Go 1.26 以降の net/http は req.Host が req.URL.Host と違うと Jar の Cookie を送らない。
+	// 別ホスト宛ての要求（Host を書き換えた要求）でも、ブラウザと同様にこのクライアントの Cookie を付ける。
+	if c.http.Jar != nil && req.Host != "" && req.Host != req.URL.Host && req.Header.Get("Cookie") == "" {
+		for _, ck := range c.http.Jar.Cookies(req.URL) {
+			req.AddCookie(ck)
+		}
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		c.t.Fatalf("%s %s: %v", req.Method, req.URL, err)

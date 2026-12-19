@@ -502,7 +502,7 @@ go mod download
 make dev
 ```
 
-* Go 1.25 以降と make が必要です（Windows では WSL2 の中で実行します）。
+* Go 1.26 以降と make が必要です（Windows では WSL2 の中で実行します）。
 * `make dev` は `scripts/dev.sh` を実行し、`deploy/environments/dev.env` を読み込んで `http://localhost:8080` で起動します（`dev.env` が無ければ `dev.env.example` から自動で作ります）。データはリポジトリ直下の `local_dev.db` です。
 * ログインは `admin` / `dev-admin-pass` です。開発用サーバーは従来のサーバー版として動くため、`admin` では記事を書けません。「設定」→「ユーザー管理」で編集者のアカウントを作り、ログインし直してください。
 * 配布版と同じデスクトップモードで動かすときは、`make dev` の代わりに `go run . --desktop` を使います。

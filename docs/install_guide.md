@@ -317,7 +317,7 @@ curl -fsSL https://github.com/ryuzi/sorus/releases/latest/download/install.sh | 
 
 ソースコードは公開リポジトリ `ryuzi/sorus` から取得します。ふつうは 2章・3章の1行か [リリースのページ](https://github.com/ryuzi/sorus/releases/latest) から入れてください。
 
-Go 1.25 以降が必要です。
+Go 1.26 以降が必要です。
 
 ```bash
 git clone https://github.com/ryuzi/sorus.git
