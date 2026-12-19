@@ -19,9 +19,9 @@
 </ol>
 {{template "pagination" .Pagination}}
 {{else}}
-<p class="empty">{{if eq .Lang "en"}}No matching articles found. Try different keywords.{{else}}一致する記事は見つかりませんでした。別の言葉で検索してみてください。{{end}}</p>
+<p class="empty">{{if eq .Lang "en"}}No matching pages found. Try different keywords.{{else}}一致するページは見つかりませんでした。別の言葉で検索してみてください。{{end}}</p>
 {{end}}
 {{else}}
-<p class="empty">{{if eq .Lang "en"}}Enter keywords to search articles.{{else}}キーワードを入力して記事を検索できます。{{end}}</p>
+<p class="empty">{{if eq .Lang "en"}}Enter keywords to search this site.{{else}}キーワードを入力してサイト内を検索できます。{{end}}</p>
 {{end}}
 {{end}}
