@@ -719,7 +719,7 @@ func (s *Server) publishSummary(ctx context.Context, method string, status publi
 		}
 	case publishMethodRemote:
 		v.State = "remote"
-		if slices.Contains(s.remoteDirty(), remoteDirtyGeneral) {
+		if len(s.remoteDirty()) > 0 {
 			v.State = "remote_pending"
 		} else if reader.External {
 			v.State = "external"
