@@ -8,7 +8,7 @@ cd "$(git rev-parse --show-toplevel)"
 step() { printf '\n==> %s\n' "$*"; }
 
 if ! command -v go >/dev/null 2>&1; then
-  echo "verify.sh: go command not found. Go 1.25+ is required." >&2
+  echo "verify.sh: go command not found. Go 1.26+ is required." >&2
   exit 1
 fi
 

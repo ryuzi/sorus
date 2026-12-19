@@ -8,7 +8,7 @@
 
 AIエージェントは以下の技術スタックのみを使用し、外部の重厚なミドルウェア（Node.js, Redis, PostgreSQL等）への依存を一切排除した**「シングルバイナリ」**で動作するシステムを構築せよ。`CGO_ENABLED=0` でビルドできること。
 
-*   **Language**: Go 1.25以上（`go.mod` の `go 1.25.0`。標準ライブラリ `net/http`, `embed`, `crypto` を最大限活用）
+*   **Language**: Go 1.26以上（`go.mod` の `go 1.26.0`。標準ライブラリ `net/http`, `embed`, `crypto` を最大限活用）
 *   **Web Framework**: `labstack/echo/v4`（ルーティングおよびミドルウェア用）
 *   **Database / ORM**: SQLite 3（純Go製の `modernc.org/sqlite`。CGO が要る `mattn/go-sqlite3` は使わない）＋ `jmoiron/sqlx`
 *   **SSR Rendering**: Go標準の `html/template`（テンプレートと静的アセットは `go:embed` でバイナリに埋め込む）

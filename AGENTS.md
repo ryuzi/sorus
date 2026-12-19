@@ -19,7 +19,7 @@ IT専門知識のないユーザーでも迷わず扱える、Node.js等の外�
 
 ## 規約
 
-- Go 1.25以上（`go.mod`）。標準ライブラリ（`net/http`, `embed`, `crypto` 等）を最大限活用。
+- Go 1.26以上（`go.mod`）。標準ライブラリ（`net/http`, `embed`, `crypto` 等）を最大限活用。
 - 外部の重厚なミドルウェア（Node.js, Redis, PostgreSQL等）への依存を排除し、シングルバイナリで動作すること。
 - SQLite は Pure Go の `modernc.org/sqlite` を使い、ポータビリティを確保（cgo なし）。
 - darwin/arm64 のビルドは CI だけで行う。WSL で Windows・macOS 向けを作るのは、WSL に 10GB 以上を割り当て、コンパイルにメモリ上限を付けたときだけ（それ以外は WSL ごと落ちる。手順は `docs/developer_guide.md` §4）。
