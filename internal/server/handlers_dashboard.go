@@ -39,13 +39,19 @@ func (s *Server) dashboardOnboarding(ctx context.Context, user *auth.User) (onbo
 	if s.cfg.PublicOnly || user == nil || !user.HasRole(auth.RoleAdmin) {
 		return o, nil
 	}
+	method := s.activePublishMethod()
+	o.Destination = method != ""
+	o.Remote = method == publishMethodRemote
+	if o.Remote {
+		info, err := parseRemoteToken(s.loadRemoteConfig().Token, s.now())
+		if err == nil && !auth.CanPublish(info.Role) {
+			return o, nil
+		}
+	}
 	if err := s.db.GetContext(ctx, &o.Wrote, `SELECT EXISTS (SELECT 1 FROM articles WHERE kind = ? AND status != ?)`,
 		article.KindPost, article.StatusDeleted); err != nil {
 		return o, fmt.Errorf("server: onboarding: count articles: %w", err)
 	}
-	method := s.activePublishMethod()
-	o.Destination = method != ""
-	o.Remote = method == publishMethodRemote
 	switch method {
 	case publishMethodStatic:
 		o.Reflected = !s.lastReflectStarted().IsZero()

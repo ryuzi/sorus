@@ -424,14 +424,16 @@ func TestIsAppWindowPage(t *testing.T) {
 			t.Errorf("isAppWindowPage(%q) = %v, want %v", path, got, want)
 		}
 	}
-	// テーマのプレビューは公開ページを内部の要求（/）で描くが、管理画面のページとして数える。
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req = req.WithContext(context.WithValue(req.Context(), themeOverrideKey{}, themeOverride{ID: "tech", Preview: &themePreview{}}))
-	if !isAppWindowPage(e.NewContext(req, httptest.NewRecorder())) {
-		t.Error("isAppWindowPage(theme preview) = false, want true")
+	// テーマのプレビューも、描画に使う公開ページの内部要求（/ や記事のパス）も数えない。
+	for _, path := range []string{"/", "/articles/hello", PreviewTokenPath + "/token"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req = req.WithContext(context.WithValue(req.Context(), themeOverrideKey{}, themeOverride{ID: "tech", Preview: &themePreview{}}))
+		if isAppWindowPage(e.NewContext(req, httptest.NewRecorder())) {
+			t.Errorf("isAppWindowPage(theme preview %q) = true, want false", path)
+		}
 	}
 	// エクスポートの --theme（プレビューではない上書き）は公開ページのまま。
-	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req = req.WithContext(context.WithValue(req.Context(), themeOverrideKey{}, themeOverride{ID: "tech"}))
 	if isAppWindowPage(e.NewContext(req, httptest.NewRecorder())) {
 		t.Error("isAppWindowPage(export theme override) = true, want false")
@@ -457,11 +459,15 @@ func TestWindowEndpointAndScriptOnlyInDesktopMode(t *testing.T) {
 	}
 	expectNotContainsAny(t, "rendered window script", setup.Body, "EventSource")
 	c := desktopEnv.completeSetup()
-	for _, path := range []string{"/admin", "/admin/articles", "/admin/settings/theme/preview?theme=docs",
-		DesktopQuitPath} {
+	for _, path := range []string{"/admin", "/admin/articles", DesktopQuitPath} {
 		res := c.get(path)
 		expectStatus(t, res, http.StatusOK)
 		expectContains(t, res.Body, windowScriptMarker)
+	}
+	for _, query := range []string{"theme=docs", "theme=docs&frame=1"} {
+		res := c.get(themePreviewPath + "?" + query)
+		expectStatus(t, res, http.StatusOK)
+		expectNotContains(t, res.Body, windowScriptMarker)
 	}
 	login := desktopEnv.newClient().get("/admin/login")
 	expectStatus(t, login, http.StatusOK)

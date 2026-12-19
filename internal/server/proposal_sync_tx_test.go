@@ -268,14 +268,14 @@ func TestSyncTranslationProposalShowsAndRechecksSource(t *testing.T) {
 	}
 }
 
-// 書き手の招待は、未公開の案を読めない。fetch_proposal は 403 で、記事の本文も案の中身も返さない。下書き・校閲待ちを読む
-// pull_article も、案の中身を添えない。
+// 書き手の招待は、未公開の案を読めない。fetch_proposal は 403 で、記事の本文も案の中身も返さない。自分の下書き・校閲待ちを読む
+// pull_article も、案の中身を添えない（ほかの人の公開前の記事の pull_article は 403。TestSyncPullArticle）。
 func TestWriterCannotReadProposals(t *testing.T) {
 	t.Parallel()
 	r := newSyncEnv(t)
-	id := seedArticle(t, r.db, article.Article{Title: "校閲待ち", Slug: "review", ContentMarkdown: "記事の本文", Status: article.StatusReview})
+	writer, writerID := r.syncMember("田中", auth.RoleWriter)
+	id := seedArticle(t, r.db, article.Article{Title: "校閲待ち", Slug: "review", ContentMarkdown: "記事の本文", Status: article.StatusReview, AuthorID: writerID})
 	r.seedProposal(id, "rp1", mcp.ProposalChanges{ContentMarkdown: newTitle("AI の秘密の案")})
-	writer := r.token("田中", auth.RoleWriter)
 
 	rec := r.call(writer, SyncRequest{Action: SyncActionFetchProposal, ArticleID: id})
 	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "AI の秘密の案") || strings.Contains(rec.Body.String(), "記事の本文") {

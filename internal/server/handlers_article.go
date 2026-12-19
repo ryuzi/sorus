@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -73,9 +74,11 @@ type articleRow struct {
 	// Status は画面に出す状態（article.ViewStatus）。予約中の記事は scheduled。
 	Status     article.Status `db:"status"`
 	AuthorName string         `db:"author_name"`
-	UpdatedAt  time.Time      `db:"updated_at"`
+	UpdatedAt  time.Time      `db:"-"`
 	// PublishedAt は公開日時。予約投稿では公開予定日時。
-	PublishedAt *time.Time `db:"published_at"`
+	PublishedAt     *time.Time      `db:"-"`
+	ListUpdatedAt   articleListDate `db:"updated_at"`
+	ListPublishedAt articleListDate `db:"published_at"`
 	// LockedBy は有効なロックの保持者の表示名。ロックが無ければ空。
 	LockedBy string `db:"locked_by_name"`
 	// Views は直近 analyticsDays 日の閲覧数（選んだ出どころの数字。listData.ShowViews が false なら使わない）。
@@ -100,6 +103,9 @@ type articleRow struct {
 	AuthorID           string `db:"author_id"`
 	ProposalID         string `db:"-"`
 	CanDiscardProposal bool   `db:"-"`
+	RemoteOnly         bool   `db:"-"`
+	RemoteStatusKey    string `db:"-"`
+	PublicURL          string `db:"-"`
 }
 
 type articleViewData struct {
@@ -188,6 +194,10 @@ type listData struct {
 	FirstProposalURL   string
 	ProposalBulkNotice string
 	ProposalBulkError  string
+	RemoteConnected    bool
+	AllPublished       bool
+	RemoteListOffline  bool
+	ExternalSite       bool
 }
 
 // defaultListStatus は状態（?status=）を指定せずに記事一覧を開いたときのタブを返す。下書き・公開中などに決め打ちせず、
@@ -403,7 +413,12 @@ type editData struct {
 	// MinScheduleAt は予約日時の入力欄の最小値（datetime-local 形式、サイトのタイムゾーン）。
 	MinScheduleAt string
 	// RemoteSync は公開サーバー連携で表示・実行できる操作。
-	RemoteSync remoteSyncView
+	RemoteSync        remoteSyncView
+	RemoteOpenStatus  AutoReceiveStatus
+	RemoteOpenDiff    *remoteConflictView
+	RemoteProposalURL string
+	RemoteTakeover    bool
+	DraftSyncNotice   string
 
 	// 多言語編集・左右スプリットビュー
 	SourceArticle *article.Article
@@ -449,7 +464,10 @@ type parentPageOption struct {
 }
 
 // ReadOnly は他のユーザーまたは他 PC が編集中で、閲覧専用で表示するか。
-func (d editData) ReadOnly() bool { return d.Lock != nil || d.CheckedOut }
+func (d editData) ReadOnly() bool {
+	return d.Lock != nil || d.CheckedOut || d.RemoteOpenStatus == AutoReceiveProposalPending ||
+		d.RemoteOpenStatus == AutoReceiveConflict || d.RemoteOpenStatus == AutoReceiveOffline
+}
 
 // EditableFields はタイトル・抜粋・本文・アイキャッチの欄を直せるか。ほかの人・PC が編集中のときと、保存も変更案の提出も
 // できない公開中・予約中の記事（Locked で Revision でない）では直せない（直しても届け先が無いため）。
@@ -457,6 +475,9 @@ func (d editData) EditableFields() bool { return !d.ReadOnly() && (!d.Locked || 
 
 // CanCheckRemoteUpdate は、開いている記事をこの PC で取り込める編集画面かを返す。
 func (d editData) CanCheckRemoteUpdate() bool {
+	if d.RemoteOpenStatus == AutoReceiveConflict {
+		return d.RemoteOpenDiff != nil && !d.Locked
+	}
 	return d.Form.ID != "" && d.Form.Status != article.StatusDeleted && !d.ReadOnly() && !d.Locked && !d.Conflict &&
 		(d.RemoteSync.CanSubmit || d.RemoteSync.CanPublish)
 }
@@ -515,6 +536,7 @@ type listQueryOpts struct {
 	Query         string
 	Sort          string
 	ProposalsOnly bool
+	AllPublished  bool
 }
 
 func listQueryOptsFromQuery(c echo.Context, aiEnabled bool) listQueryOpts {
@@ -534,6 +556,7 @@ func listQueryOptsFromQuery(c echo.Context, aiEnabled bool) listQueryOpts {
 		Query:         strings.TrimSpace(c.QueryParam("q")),
 		Sort:          validSort(c.QueryParam("sort")),
 		ProposalsOnly: aiEnabled && c.QueryParam("proposals") == "1",
+		AllPublished:  c.QueryParam("scope") == "published",
 	}
 }
 
@@ -557,7 +580,8 @@ func listQueryOptsFromReturnForm(c echo.Context, aiEnabled bool) listQueryOpts {
 // 記事のある最初のタブを開く（defaultListStatus）。開いたタブが空なら、記事のあるほかのタブを件数とリンクで案内する。
 func (s *Server) handleArticleList(c echo.Context) error {
 	uiLang := string(language(c))
-	data, err := s.buildArticleListData(c, listQueryOptsFromQuery(c, s.aiEnabled()))
+	opts := listQueryOptsFromQuery(c, s.aiEnabled())
+	data, err := s.buildArticleListData(c, opts, s.refreshArticleList(c.Request().Context(), currentUser(c), opts))
 	if err != nil {
 		return err
 	}
@@ -577,7 +601,152 @@ func (s *Server) handleArticleList(c echo.Context) error {
 	return s.render(c, http.StatusOK, "article_list", pageTitle(c, "articles"), data)
 }
 
-func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts) (listData, error) {
+const articleListSyncTimeout = 4 * time.Second
+
+// The public catalog keeps the server's author IDs alongside the summary fields.
+// A mirrored article's local author ID only identifies who received it.
+type articleRemoteSummary struct {
+	ID, Title, Slug, AuthorID, AuthorName, Lang, TranslationGroupID, SourceArticleID string
+	Kind                                                                             article.Kind
+	Status                                                                           article.Status
+	UpdatedAt                                                                        time.Time
+	PublishedAt                                                                      *time.Time
+	IsOutdated                                                                       bool
+	Fingerprint, CheckedOutBy, CheckedOutClient                                      string
+}
+
+func summarizeRemoteArticle(p *SyncPendingArticle) articleRemoteSummary {
+	return articleRemoteSummary{
+		ID: p.ID, Title: p.Title, Slug: p.Slug, Kind: p.Kind, Status: p.Status,
+		UpdatedAt: p.UpdatedAt, PublishedAt: p.PublishedAt, AuthorID: p.AuthorID, AuthorName: p.AuthorName,
+		Lang: p.Lang, TranslationGroupID: p.TranslationGroupID, SourceArticleID: p.SourceArticleID, IsOutdated: p.IsOutdated,
+		Fingerprint: p.fingerprint(), CheckedOutBy: p.CheckedOutBy, CheckedOutClient: p.CheckedOutClient,
+	}
+}
+
+type articleListRemote struct {
+	connected, offline bool
+	source             articleListSource
+	articles           map[string]articleRemoteSummary
+	clientID, url      string
+}
+
+func (s *Server) refreshArticleList(ctx context.Context, user *auth.User, opts listQueryOpts) *articleListRemote {
+	cfg, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
+	if !ok || !user.HasRole(auth.RoleWriter, auth.RoleEditor) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, articleListSyncTimeout)
+	defer cancel()
+	ctx = context.WithValue(ctx, remoteRetryKey{}, remoteRetryPolicy{Retries: 0})
+	type pendingResult struct {
+		articles []articleRemoteSummary
+		err      error
+	}
+	publishedCh := make(chan RemotePublishedSyncResult, 1)
+	ownCh := make(chan pendingResult, 1)
+	go func() {
+		published, err := s.SyncPublishedFromRemote(ctx, user)
+		if err != nil {
+			s.echo.Logger.Debugf("article list: mirror published articles: %v", err)
+		}
+		publishedCh <- published
+	}()
+	go func() {
+		s.RetryRemoteDraftSyncs(ctx)
+		if opts.AllPublished {
+			// 「公開済みの全記事」は公開一覧だけで描く。自分の公開前の記事（本文をまとめて返す fetch_pending）は読まない。
+			ownCh <- pendingResult{}
+			return
+		}
+		own, err := s.fetchOwnRemoteArticles(ctx, cfg)
+		r := pendingResult{err: err}
+		for i := range own {
+			if syncArticleIDPattern.MatchString(own[i].ID) {
+				r.articles = append(r.articles, summarizeRemoteArticle(&own[i]))
+			}
+		}
+		ownCh <- r
+	}()
+
+	var published RemotePublishedSyncResult
+	own := pendingResult{err: context.DeadlineExceeded}
+	for publishedCh != nil || ownCh != nil {
+		select {
+		case published = <-publishedCh:
+			publishedCh = nil
+		case own = <-ownCh:
+			ownCh = nil
+		case <-ctx.Done():
+			publishedCh, ownCh = nil, nil
+		}
+	}
+	if s.loadRemoteConfig() != cfg {
+		return nil
+	}
+	publishedArticles := make([]articleRemoteSummary, 0, len(published.articles))
+	for _, p := range published.articles {
+		publishedArticles = append(publishedArticles, summarizeRemoteArticle(p))
+	}
+	remote := &articleListRemote{
+		connected: true, offline: (!published.fetched && !published.Busy) || (!opts.AllPublished && own.err != nil),
+		articles: make(map[string]articleRemoteSummary), url: cfg.URL,
+		clientID: s.getSetting(remoteSettingClientID, ""),
+	}
+	remote.source = makeArticleListSource(publishedArticles, own.articles, user.ID, remoteOwnAuthorID(cfg.Token, s.now()), opts.AllPublished, published.fetched)
+	for _, p := range slices.Concat(own.articles, publishedArticles) {
+		remote.articles[p.ID] = p
+	}
+	return remote
+}
+
+func (s *Server) setArticleSyncBadges(ctx context.Context, rows []articleRow, remote articleListRemote) {
+	dirty := s.remoteDirtyArticles()
+	for i := range rows {
+		row := &rows[i]
+		p, found := remote.articles[row.ID]
+		local, err := s.localArticle(row.ID)
+		row.RemoteOnly = err == nil && local == nil
+		if row.Status == article.StatusDeleted {
+			continue
+		}
+		item := dirty[row.ID]
+		if item.ID != "" && item.Op != remoteArticleSaveDraft {
+			continue // Existing publication and withdrawal statuses have manual actions.
+		}
+		switch {
+		case p.CheckedOutBy != "" && (p.CheckedOutClient == "" || p.CheckedOutClient != remote.clientID), item.ErrorCode == SyncCheckedOutCode:
+			row.RemoteStatusKey = "article_sync_elsewhere"
+		case row.RemoteOnly:
+			row.RemoteStatusKey = "article_sync_on_server"
+		case item.Conflict(), local != nil && found && p.Fingerprint != local.RemoteFingerprint:
+			row.RemoteStatusKey = "article_sync_newer"
+		case item.ID != "", local != nil && local.RemoteFingerprint != "" && errors.Is(s.checkSynced(ctx, local), errLocalUnsent):
+			row.RemoteStatusKey = "article_sync_pending"
+		case local != nil && found && local.RemoteFingerprint != "" && !remote.offline:
+			row.RemoteStatusKey = "article_sync_current"
+		}
+	}
+}
+
+// Drafts waiting for an automatic retry have a status in the article list and
+// editor. The shared banner is for updates that can benefit from manual action.
+func (p page) ManualRemoteArticleSummary() remoteDirtyArticleSummary {
+	manual := make(map[string]remoteDirtyArticle)
+	for id, item := range p.RemoteDirtyArticles {
+		if item.Op != remoteArticleSaveDraft || !item.Retryable() {
+			manual[id] = item
+		}
+	}
+	return summarizeRemoteDirtyArticles(p.Lang, manual)
+}
+
+func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts, remote ...*articleListRemote) (listData, error) {
+	var scope articleListRemote
+	if len(remote) > 0 && remote[0] != nil {
+		scope = *remote[0]
+	}
+	allPublished := scope.connected && opts.AllPublished
 	kind := article.Kind(opts.RawKind)
 	if !kind.Valid() {
 		kind = article.KindPost
@@ -598,13 +767,16 @@ func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts) (listD
 	sort := opts.Sort
 	uiLang := string(language(c))
 	proposalsOnly := opts.ProposalsOnly
+	if allPublished {
+		status, rawStatus, proposalsOnly = article.StatusPublished, string(article.StatusPublished), false
+	}
 
 	now := s.now().UTC()
-	counts, err := s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly)
+	counts, err := s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly, scope.source)
 	if err != nil {
 		return listData{}, err
 	}
-	kindCounts, err := s.countByKind(now, currentLang, searchQuery, proposalsOnly)
+	kindCounts, err := s.countByKind(now, currentLang, searchQuery, proposalsOnly, scope.source)
 	if err != nil {
 		return listData{}, err
 	}
@@ -613,7 +785,7 @@ func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts) (listD
 		for _, k := range listKinds {
 			if kindCounts[k] > 0 {
 				kind = k
-				if counts, err = s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly); err != nil {
+				if counts, err = s.countByStatus(kind, now, currentLang, searchQuery, proposalsOnly, scope.source); err != nil {
 					return listData{}, err
 				}
 				break
@@ -621,38 +793,59 @@ func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts) (listD
 		}
 	}
 	if rawStatus == "" {
-		status = defaultListStatus(counts)
+		if scope.connected && !proposalsOnly {
+			status = ""
+		} else {
+			status = defaultListStatus(counts)
+		}
 	}
-	rows, err := s.listArticles(kind, status, now, articlesPerPage+1, (pageNum-1)*articlesPerPage, currentLang, searchQuery, sort, proposalsOnly)
+	rows, err := s.listArticles(kind, status, now, articlesPerPage+1, (pageNum-1)*articlesPerPage, currentLang, searchQuery, sort, proposalsOnly, scope.source)
 	if err != nil {
 		return listData{}, err
 	}
 	setRowDates(rows, uiLang, s.timeLocation())
+	if scope.connected {
+		s.setArticleSyncBadges(c.Request().Context(), rows, scope)
+	}
 	views, av, err := s.articleViews(c.Request().Context(), analyticsDays)
 	if err != nil {
 		return listData{}, err
 	}
+	external := s.externalArticleSite()
 	for i := range rows {
-		rows[i].Views = views[rows[i].ID]
+		row := &rows[i]
+		row.Views = views[row.ID]
+		if row.Status != article.StatusPublished || external {
+			continue
+		}
+		if p, found := scope.articles[row.ID]; found && p.Status == article.StatusPublished {
+			row.PublicURL = scope.url + articlePublicPath(p.Kind, p.Slug, p.Lang)
+		} else {
+			row.PublicURL = articlePublicPath(row.Kind, row.Slug, row.Lang)
+		}
 	}
 
 	data := listData{
-		ShowViews:   av.Measurable(),
-		ViewsDays:   av.Days,
-		ViewsSource: av.SourceLabel,
-		ViewsNotice: av.Notice,
-		Kind:        kind,
-		KindTotal:   kindCounts[kind],
-		Status:      status,
-		Rows:        rows,
-		Page:        pageNum,
-		CanPublish:  canPublish(currentUser(c)),
-		Lang:        currentLang,
-		Query:       searchQuery,
-		Sort:        sort,
+		ExternalSite: external,
+		ShowViews:    av.Measurable(),
+		ViewsDays:    av.Days,
+		ViewsSource:  av.SourceLabel,
+		ViewsNotice:  av.Notice,
+		Kind:         kind,
+		KindTotal:    kindCounts[kind],
+		Status:       status,
+		Rows:         rows,
+		Page:         pageNum,
+		CanPublish:   canPublish(currentUser(c)),
+		Lang:         currentLang,
+		Query:        searchQuery,
+		Sort:         sort,
 
 		MultilingualEnabled: s.isMultilingualEnabled(),
 		ProposalsOnly:       proposalsOnly,
+		RemoteConnected:     scope.connected,
+		AllPublished:        allPublished,
+		RemoteListOffline:   scope.offline,
 	}
 	if s.aiEnabled() {
 		if data.ProposalTotal, err = s.countProposals(c); err != nil {
@@ -676,6 +869,9 @@ func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts) (listD
 		}
 		if count := kindCounts[otherKind]; count > 0 {
 			params := url.Values{"kind": {string(otherKind)}}
+			if allPublished {
+				params.Set("scope", "published")
+			}
 			if currentLang != "" {
 				params.Set("lang", currentLang)
 			}
@@ -703,6 +899,9 @@ func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts) (listD
 		}
 		data.ProposalRows, data.ProposalBulkCount, data.FirstProposalURL = proposalRows, bulkCount, firstURL
 		data.ShowProposalBulk = proposalsOnly && bulkCount > 0
+	}
+	if scope.connected && !allPublished {
+		data.Tabs = append(data.Tabs, listTab{Count: data.KindTotal, Active: status == ""})
 	}
 	for _, st := range listTabs {
 		tab := listTab{Status: st, Label: statusLabel(st), Count: counts[st], Active: st == status}
@@ -789,7 +988,7 @@ func (s *Server) handleArticleView(c echo.Context) error {
 	}
 	status := article.ViewStatus(a, s.now())
 	publicURL := ""
-	if status == article.StatusPublished {
+	if status == article.StatusPublished && !s.externalArticleSite() {
 		publicURL = a.URL()
 	}
 	data := articleViewData{
@@ -1036,22 +1235,88 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 	user := currentUser(c)
 	ctx := c.Request().Context()
 
-	a, err := s.articles.GetByID(id)
-	if errors.Is(err, article.ErrNotFound) {
-		return echo.ErrNotFound
-	}
+	a, err := s.localArticle(id)
 	if err != nil {
 		return err
 	}
-	if err := requireArticleAccess(user, a, true); err != nil {
-		return err
+	if a != nil {
+		if err := requireArticleAccess(user, a, true); err != nil {
+			return err
+		}
 	}
 
-	data := editData{Form: formFromArticle(a, s.now()), SavedDraftToken: c.QueryParam("saved_draft_token")}
-	if checkedOut, by, at := s.checkoutView(a); checkedOut {
+	data := editData{SavedDraftToken: c.QueryParam("saved_draft_token")}
+	receiveTimeout := 12 * time.Second
+	if a != nil {
+		receiveTimeout = 4 * time.Second
+	}
+	receiveCtx, cancel := context.WithTimeout(ctx, receiveTimeout)
+	res, receiveErr := s.AutoReceiveForEdit(receiveCtx, id, user)
+	cancel()
+	if receiveErr != nil {
+		c.Logger().Warnf("article edit: receive %s: %v", id, receiveErr)
+	}
+	// Reload the stored article after receiving it, including a concurrent import.
+	if res.Status != AutoReceiveSkipped || res.Server != nil {
+		if a, err = s.localArticle(id); err != nil {
+			return err
+		}
+	}
+	if a == nil && res.Server == nil {
+		if receiveErr != nil {
+			return echo.NewHTTPError(http.StatusBadGateway, localizedMessage(c, "article_sync_open_failed"))
+		}
+		return echo.ErrNotFound
+	}
+	if a != nil {
+		if err := requireArticleAccess(user, a, true); err != nil {
+			return err
+		}
+		data.Form = formFromArticle(a, s.now())
+	} else {
+		p := res.Server
+		data.Form = articleForm{ID: p.ID, Title: p.Title, Slug: p.Slug, ContentMarkdown: p.ContentMarkdown, Excerpt: p.Excerpt,
+			Kind: p.Kind, Lang: p.Lang, PublishedAt: p.PublishedAt,
+			Status: article.ViewStatus(&article.Article{Status: p.Status, PublishedAt: p.PublishedAt}, s.now())}
+	}
+	switch res.Status {
+	case AutoReceiveConflict:
+		data.RemoteOpenStatus = res.Status
+		if a != nil && res.Server != nil {
+			p := res.Server
+			diff, err := s.conflictView(c, SyncConflictResponse{Article: p.SyncArticle, ServerUpdatedAt: p.UpdatedAt, ServerAuthorName: p.AuthorName}, a)
+			if err != nil {
+				return err
+			}
+			data.RemoteOpenDiff = &diff
+		}
+	case AutoReceiveCheckedOut:
+		data.RemoteOpenStatus = res.Status
+		data.CheckedOut, data.CheckedOutBy = true, res.CheckedOutBy
+		if p := res.Server; p != nil {
+			if p.CheckedOutAt != nil {
+				data.CheckedOutAt = p.CheckedOutAt.In(s.timeLocation()).Format(displayTimeLayout)
+			}
+			data.RemoteTakeover = s.remoteSyncViewFor(user).CanReview && !requiresPublisher(p.Status)
+		}
+	case AutoReceiveProposalPending:
+		data.RemoteOpenStatus = res.Status
+		if s.aiEnabled() && s.remoteSyncViewFor(user).CanReview {
+			data.RemoteProposalURL = manuscriptProposalURL(id)
+		}
+	}
+	if a == nil && !data.ReadOnly() {
+		data.RemoteOpenStatus = AutoReceiveOffline
+	}
+	if checkedOut, by, at := s.checkoutView(a); checkedOut && !data.CheckedOut {
 		data.CheckedOut = true
 		data.CheckedOutBy = by
 		data.CheckedOutAt = at
+	}
+	if a == nil {
+		return s.renderEdit(c, http.StatusOK, data)
+	}
+	if data.ReadOnly() {
 		data.Lock = s.othersLock(ctx, id, user.ID)
 	} else if requireArticleAccess(user, a, false) != nil {
 		// 書き込めない人（公開中・予約中の記事を開いた公開の権限の無い執筆者）は閲覧専用（renderEditPage の Locked）。
@@ -1068,6 +1333,13 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 		if info != nil && !info.IsOwnLock {
 			data.Lock = info
 		}
+	}
+	switch c.QueryParam("flash") {
+	case "article_sync_draft_sent", "article_sync_draft_local", "article_sync_draft_retry", "article_sync_draft_proposed":
+		data.DraftSyncNotice = c.QueryParam("flash")
+	}
+	if item := s.activeRemoteDirtyArticles()[id]; item.Op == remoteArticleSaveDraft && item.Retryable() {
+		data.DraftSyncNotice = "article_sync_draft_retry"
 	}
 
 	// 多言語編集（原文・スプリットビュー・要更新）の解決
@@ -1278,6 +1550,29 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		// 「日時を決めて予約」は予約した日時を知らせる。予約を保ったままの保存は「保存しました」のまま。
 		if action == actionPublish {
 			flash = "scheduled"
+		}
+	case article.StatusDraft:
+		if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); ok {
+			syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+			syncCtx = context.WithValue(syncCtx, remoteRetryKey{}, remoteRetryPolicy{Retries: 0})
+			res, err := s.SyncLocalDraftToRemote(syncCtx, id)
+			cancel()
+			switch {
+			case err != nil:
+				c.Logger().Warnf("article save: sync draft %s: %v", id, err)
+				flash = "article_sync_draft_local"
+				if item := s.remoteDirtyArticles()[id]; item.Op == remoteArticleSaveDraft && item.Retryable() {
+					flash = "article_sync_draft_retry"
+				}
+			case res.Proposed:
+				flash = "article_sync_draft_proposed"
+			case res.Sent:
+				flash = "article_sync_draft_sent"
+			}
+			if res.SlugAdopted {
+				// The edit URL uses the stable ID. The redirected editor reads the adopted slug and version.
+				s.reindexArticle(c, id)
+			}
 		}
 	}
 	return c.Redirect(http.StatusSeeOther, articleEditRedirect(a.ID, flash, token))
@@ -1689,9 +1984,6 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	if at := data.Form.PublishedAt; at != nil && !at.IsZero() {
 		data.PublishedAtText = at.In(loc).Format(displayTimeLayout)
 	}
-	origin := s.publicSiteOrigin()
-	data.URLPrefixPost = origin + strings.TrimSuffix(articlePublicPath(article.KindPost, "-", data.Form.Lang), "-")
-	data.URLPrefixPage = origin + strings.TrimSuffix(articlePublicPath(article.KindPage, "-", data.Form.Lang), "-")
 	if data.Form.IsPage() {
 		if data.ParentPages, err = s.parentPageOptions(c.Request().Context(), data.Form); err != nil {
 			return err
@@ -1719,6 +2011,12 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 				return err
 			}
 		}
+	}
+	// 外部サイトでの URL 規則は分からないため、識別名だけを見本にする。
+	if !s.externalArticleSite() {
+		origin := s.publicSiteOrigin()
+		data.URLPrefixPost = origin + strings.TrimSuffix(articlePublicPath(article.KindPost, "-", data.Form.Lang), "-")
+		data.URLPrefixPage = origin + strings.TrimSuffix(articlePublicPath(article.KindPage, "-", data.Form.Lang), "-")
 	}
 	provider := s.aiProvider()
 	data.AIProvider = provider.Name()
@@ -2109,28 +2407,21 @@ func (s *Server) categoryExists(id int64) (bool, error) {
 // countByStatus は種類 kind の記事の、画面に出す状態（article.ViewStatus）ごとの件数を返す。kind が空なら記事・ページを
 // 合わせて数える。予約中の記事は公開中ではなく予約投稿（article.StatusScheduled）に数える。
 // proposalsOnly なら AI アプリからの確認待ちの変更案がある記事だけを数える。
-func (s *Server) countByStatus(kind article.Kind, now time.Time, lang string, query string, proposalsOnly bool) (map[article.Status]int, error) {
+func (s *Server) countByStatus(kind article.Kind, now time.Time, lang string, query string, proposalsOnly bool, sources ...articleListSource) (map[article.Status]int, error) {
 	var rows []struct {
 		Status article.Status `db:"status"`
 		Count  int            `db:"n"`
 	}
-	langCond := ""
-	if lang == "" {
-		langCond = " AND NOT (" + article.FoldedTranslationCondition + ")"
-	}
-	if lang == "en" {
-		langCond = " AND a.lang = 'en'"
-	} else if lang == "ja" {
-		langCond = " AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL)"
-	}
+	source := getArticleListSource(sources)
+	langCond := articleListLangCond(source, lang)
 	qCond, qArgs := articleSearchCond(query)
 	pCond, pArgs := articleProposalCond(proposalsOnly)
 	args := []any{article.StatusPublished, now, article.StatusScheduled, kind, kind}
 	args = append(args, qArgs...)
 	args = append(args, pArgs...)
-	if err := s.db.Select(&rows, `SELECT CASE WHEN `+article.ScheduledCondition+` THEN ? ELSE a.status END AS status, COUNT(*) AS n
-		FROM articles a WHERE (? = '' OR a.kind = ?)`+langCond+qCond+pCond+` GROUP BY 1`,
-		args...); err != nil {
+	if err := s.db.Select(&rows, source.cte+`SELECT CASE WHEN `+article.ScheduledCondition+` THEN ? ELSE a.status END AS status, COUNT(*) AS n
+		FROM `+source.table+` a WHERE (? = '' OR a.kind = ?)`+langCond+qCond+pCond+` GROUP BY 1`,
+		slices.Concat(source.args, args)...); err != nil {
 		return nil, err
 	}
 	counts := make(map[article.Status]int, len(rows))
@@ -2138,6 +2429,102 @@ func (s *Server) countByStatus(kind article.Kind, now time.Time, lang string, qu
 		counts[r.Status] = r.Count
 	}
 	return counts, nil
+}
+
+// articleListSource supplies the same rows to the counts, filters and paginated
+// results. The connected view joins before pagination so a remote draft occupies
+// exactly one place in both the tab counts and the article list.
+type articleListSource struct {
+	cte, table string
+	args       []any
+}
+
+// Dates from stored articles are native SQLite dates. A connected list also
+// includes dates from the server catalog, which SQLite returns as text.
+type articleListDate struct{ sql.NullTime }
+
+func (d *articleListDate) Scan(value any) error {
+	if raw, ok := value.(string); ok {
+		at, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return err
+		}
+		value = at
+	}
+	return d.NullTime.Scan(value)
+}
+
+func getArticleListSource(sources []articleListSource) articleListSource {
+	if len(sources) > 0 && sources[0].table != "" {
+		return sources[0]
+	}
+	return articleListSource{table: "articles"}
+}
+
+func makeArticleListSource(published, own []articleRemoteSummary, localUser, remoteUser string, allPublished, publishedFetched bool) articleListSource {
+	articles := published
+	if !allPublished {
+		articles = slices.Concat(published, own)
+	}
+	// Each remote ID is unique in a snapshot. The article may move between the
+	// two queues during refresh. Prefer the current published listing in that case.
+	byID := make(map[string]articleRemoteSummary, len(articles))
+	for _, p := range slices.Backward(articles) {
+		byID[p.ID] = p
+	}
+	raw, _ := json.Marshal(byID) // article summaries contain only JSON values
+	cte := `WITH remote_articles AS MATERIALIZED (
+		SELECT key AS id, value ->> '$.Title' AS title, value ->> '$.Slug' AS slug,
+			value ->> '$.Status' AS status, value ->> '$.Kind' AS kind,
+			value ->> '$.UpdatedAt' AS updated_at, value ->> '$.PublishedAt' AS published_at,
+			value ->> '$.AuthorID' AS remote_author_id, value ->> '$.AuthorName' AS remote_author_name,
+			value ->> '$.Lang' AS lang, value ->> '$.TranslationGroupID' AS translation_group_id,
+			value ->> '$.SourceArticleID' AS source_article_id, value ->> '$.IsOutdated' AS is_outdated
+		FROM json_each(?)
+	), listed_articles AS (
+		SELECT r.id, r.title, r.slug, r.status, r.kind, r.updated_at, r.published_at,
+			COALESCE(l.author_id, '') AS author_id, l.locked_by, l.locked_at,
+			r.lang, r.translation_group_id, r.source_article_id, r.is_outdated, r.remote_author_name
+		FROM remote_articles r LEFT JOIN articles l ON l.id = r.id`
+	args := []any{string(raw)}
+	// A local article's server author is the catalog's author, else the one recorded
+	// when it was received. Articles only sent from this PC have none recorded yet
+	// (receiving records it); those belong to their local author.
+	switch {
+	case allPublished && !publishedFetched:
+		// Offline, list the published articles known to be on the server: received
+		// ones and ones sent from this PC.
+		cte += ` UNION ALL
+		SELECT l.id, l.title, l.slug, l.status, l.kind, l.updated_at, l.published_at,
+			CASE WHEN l.remote_author_id IN (?, '') THEN l.author_id ELSE '' END, l.locked_by, l.locked_at,
+			l.lang, l.translation_group_id, l.source_article_id, l.is_outdated, ''
+		FROM articles l WHERE l.status = 'published' AND l.remote_updated_at IS NOT NULL`
+		args = append(args, remoteUser)
+	case !allPublished:
+		cte += ` WHERE r.remote_author_id = ? AND l.id IS NULL
+		UNION ALL
+		SELECT l.id, l.title, l.slug, l.status, l.kind, l.updated_at, l.published_at,
+			l.author_id, l.locked_by, l.locked_at, l.lang, l.translation_group_id, l.source_article_id,
+			l.is_outdated, r.remote_author_name
+		FROM articles l LEFT JOIN remote_articles r ON r.id = l.id
+		WHERE (l.author_id = ? OR l.status = 'published')
+			AND (COALESCE(NULLIF(r.remote_author_id, ''), l.remote_author_id) = ?
+				OR COALESCE(NULLIF(r.remote_author_id, ''), l.remote_author_id) = '' AND l.author_id = ?)`
+		args = append(args, remoteUser, localUser, remoteUser, localUser)
+	}
+	return articleListSource{cte: cte + `) `, table: "listed_articles", args: args}
+}
+
+func articleListLangCond(source articleListSource, lang string) string {
+	switch lang {
+	case "en":
+		return " AND a.lang = 'en'"
+	case "ja":
+		return " AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL)"
+	default:
+		folded := strings.Replace(article.FoldedTranslationCondition, "FROM articles ja", "FROM "+source.table+" ja", 1)
+		return " AND NOT (" + folded + ")"
+	}
 }
 
 // articleSearchCond は記事一覧の検索語 query で、タイトルかスラッグに query を含む記事（articles a）に絞る
@@ -2160,25 +2547,18 @@ func articleProposalCond(proposalsOnly bool) (string, []any) {
 }
 
 // countByKind は記事の種類ごとの総件数を返す（ゴミ箱以外の総件数）。
-func (s *Server) countByKind(now time.Time, lang string, query string, proposalsOnly bool) (map[article.Kind]int, error) {
+func (s *Server) countByKind(now time.Time, lang string, query string, proposalsOnly bool, source articleListSource) (map[article.Kind]int, error) {
 	var rows []struct {
 		Kind  article.Kind `db:"kind"`
 		Count int          `db:"n"`
 	}
-	langCond := ""
-	if lang == "" {
-		langCond = " AND NOT (" + article.FoldedTranslationCondition + ")"
-	}
-	if lang == "en" {
-		langCond = " AND a.lang = 'en'"
-	} else if lang == "ja" {
-		langCond = " AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL)"
-	}
+	source = getArticleListSource([]articleListSource{source})
+	langCond := articleListLangCond(source, lang)
 	qCond, qArgs := articleSearchCond(query)
 	pCond, pArgs := articleProposalCond(proposalsOnly)
 	args := append([]any{article.StatusDeleted}, qArgs...)
 	args = append(args, pArgs...)
-	if err := s.db.Select(&rows, `SELECT a.kind, COUNT(*) AS n FROM articles a WHERE a.status != ?`+langCond+qCond+pCond+` GROUP BY a.kind`, args...); err != nil {
+	if err := s.db.Select(&rows, source.cte+`SELECT a.kind, COUNT(*) AS n FROM `+source.table+` a WHERE a.status != ?`+langCond+qCond+pCond+` GROUP BY a.kind`, slices.Concat(source.args, args)...); err != nil {
 		return nil, err
 	}
 	counts := make(map[article.Kind]int, len(rows))
@@ -2190,20 +2570,16 @@ func (s *Server) countByKind(now time.Time, lang string, query string, proposals
 
 // listArticles は種類 kind・画面に出す状態 status の記事を並び順 sort（listOrder）で返す。作成者名と、有効なロックの保持者名、
 // 確認待ちの変更案があるかを含む。proposalsOnly なら変更案がある記事だけを返す。
-func (s *Server) listArticles(kind article.Kind, status article.Status, now time.Time, limit, offset int, lang string, query string, sort string, proposalsOnly bool) ([]articleRow, error) {
+func (s *Server) listArticles(kind article.Kind, status article.Status, now time.Time, limit, offset int, lang string, query string, sort string, proposalsOnly bool, sources ...articleListSource) ([]articleRow, error) {
 	lockedSince := now.UTC().Add(-s.cfg.LockTTL)
 	rows := []articleRow{}
 	order := listOrder(status, sort)
 	cond, condArgs := article.StatusCondition(status, now)
-	langCond := ""
-	if lang == "" {
-		langCond = " AND NOT (" + article.FoldedTranslationCondition + ")"
+	if status == "" {
+		cond, condArgs = `a.status != ?`, []any{article.StatusDeleted}
 	}
-	if lang == "en" {
-		langCond = " AND a.lang = 'en'"
-	} else if lang == "ja" {
-		langCond = " AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL)"
-	}
+	source := getArticleListSource(sources)
+	langCond := articleListLangCond(source, lang)
 	qCond, qArgs := articleSearchCond(query)
 	pCond, pArgs := articleProposalCond(proposalsOnly)
 	args := append([]any{lockedSince, mcp.ProposalKeyPrefix}, condArgs...)
@@ -2211,25 +2587,37 @@ func (s *Server) listArticles(kind article.Kind, status article.Status, now time
 	args = append(args, qArgs...)
 	args = append(args, pArgs...)
 	args = append(args, limit, offset)
-	err := s.db.Select(&rows, `SELECT a.id, a.title, a.slug, a.status, a.kind, a.updated_at, a.published_at, a.author_id,
-			COALESCE(NULLIF(au.display_name, ''), au.username, '') AS author_name,
+	author := `COALESCE(NULLIF(au.display_name, ''), au.username, '')`
+	dates := `a.updated_at, a.published_at`
+	if source.cte != "" {
+		author = `COALESCE(NULLIF(a.remote_author_name, ''), NULLIF(au.display_name, ''), au.username, '')`
+		dates = `strftime('%Y-%m-%dT%H:%M:%fZ', a.updated_at) AS updated_at,
+			strftime('%Y-%m-%dT%H:%M:%fZ', a.published_at) AS published_at`
+	}
+	err := s.db.Select(&rows, source.cte+`SELECT a.id, a.title, a.slug, a.status, a.kind, `+dates+`, a.author_id,
+			`+author+` AS author_name,
 			CASE WHEN a.locked_at IS NOT NULL AND julianday(a.locked_at) > julianday(?)
 				THEN COALESCE(NULLIF(lu.display_name, ''), lu.username, '') ELSE '' END AS locked_by_name,
 			COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
 			COALESCE(NULLIF(a.translation_group_id, ''), a.id) AS translation_group_id,
 			COALESCE(a.source_article_id, '') AS source_article_id,
 			a.is_outdated, `+mcp.ProposalExistsCond+` AS has_proposal
-		FROM articles a
+		FROM `+source.table+` a
 		LEFT JOIN users au ON au.id = a.author_id
 		LEFT JOIN users lu ON lu.id = a.locked_by
 		WHERE `+cond+` AND a.kind = ?`+langCond+qCond+pCond+`
 		ORDER BY `+order+`
-		LIMIT ? OFFSET ?`, args...)
+		LIMIT ? OFFSET ?`, slices.Concat(source.args, args)...)
 	if err != nil {
 		return nil, err
 	}
 	for i := range rows {
-		rows[i].Status = article.ViewStatus(&article.Article{Status: rows[i].Status, PublishedAt: rows[i].PublishedAt}, now)
+		r := &rows[i]
+		r.UpdatedAt = r.ListUpdatedAt.Time
+		if r.ListPublishedAt.Valid {
+			r.PublishedAt = &r.ListPublishedAt.Time
+		}
+		r.Status = article.ViewStatus(&article.Article{Status: r.Status, PublishedAt: r.PublishedAt}, now)
 	}
 
 	if len(rows) > 0 {
@@ -2240,7 +2628,7 @@ func (s *Server) listArticles(kind article.Kind, status article.Status, now time
 			}
 		}
 		if len(groupIDs) > 0 {
-			query, qargs, err := sqlx.In(`SELECT id, lang, translation_group_id, is_outdated FROM articles WHERE translation_group_id IN (?) AND status != ?`, groupIDs, article.StatusDeleted)
+			query, qargs, err := sqlx.In(`SELECT id, lang, translation_group_id, is_outdated FROM `+source.table+` WHERE translation_group_id IN (?) AND status != ?`, groupIDs, article.StatusDeleted)
 			if err == nil {
 				var peers []struct {
 					ID                 string `db:"id"`
@@ -2248,7 +2636,7 @@ func (s *Server) listArticles(kind article.Kind, status article.Status, now time
 					TranslationGroupID string `db:"translation_group_id"`
 					IsOutdated         bool   `db:"is_outdated"`
 				}
-				if err := s.db.Select(&peers, query, qargs...); err == nil {
+				if err := s.db.Select(&peers, source.cte+query, slices.Concat(source.args, qargs)...); err == nil {
 					type peerInfo struct {
 						ID       string
 						Outdated bool

@@ -28,6 +28,7 @@
   </div>
 
   {{/* タグの絞り込み（タグクラウド）。押すとそのタグの写真だけを出す（検索語は残す）。文字の大きさ・濃さは写真の枚数を表す。 */}}
+  <div id="media-tag-filters">
   {{if or $d.TagCounts $d.UntaggedCount $d.Tag $d.Untagged}}
   <nav id="media-tag-cloud" class="media-tag-cloud mb-4 rounded-lg border border-neutral-200 bg-white px-4 py-3" aria-labelledby="media-tag-cloud-label">
     <p id="media-tag-cloud-label" class="mb-2 text-xs font-medium text-neutral-600">{{$.T "media_filter_by_tag_click_to_show"}}</p>
@@ -48,6 +49,7 @@
     {{end}}
   </nav>
   {{end}}
+  </div>
 
   {{with $d.Error}}<p id="media-error" role="alert" class="notice notice-error mb-4">{{.}}</p>{{end}}
 
@@ -68,20 +70,23 @@
   <noscript><p class="notice notice-warn mb-5" role="note">{{$.T "media_uploading_images_needs_javascript_turn_javascript"}}</p></noscript>
   {{end}}
 
+  <div id="media-results" data-total="{{$d.Total}}">
   <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-  <p class="text-sm text-neutral-500" id="media-count">
-    {{with $d.Tag}}<span id="media-tag-filter">{{$.T "media_photos_tagged" .}}</span> · {{end}}{{if $d.Untagged}}<span id="media-untagged-filter">{{$.T "media_photos_without_tags"}}</span> · {{end}}{{if $d.Query}}{{$.T "media_results_for" $d.Query $d.Total}}{{else}}{{$.T "media_images" $d.Total}}{{end}}
-    {{if gt $d.TotalPages 1}}<span class="text-neutral-400">({{$d.Page}} / {{$d.TotalPages}})</span>{{end}}
-  </p>
-  {{if $d.Items}}
-  <label class="inline-flex cursor-pointer items-center gap-2 text-sm text-neutral-700">
-    <input type="checkbox" id="media-select-all" class="h-4 w-4 rounded border-neutral-300">
-    {{$.T "media_select_all_on_this_page"}}
-  </label>
-  {{end}}
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <p class="text-sm text-neutral-500" id="media-count">
+        {{with $d.Tag}}<span id="media-tag-filter">{{$.T "media_photos_tagged" .}}</span> · {{end}}{{if $d.Untagged}}<span id="media-untagged-filter">{{$.T "media_photos_without_tags"}}</span> · {{end}}{{if $d.Query}}{{$.T "media_results_for" $d.Query $d.Total}}{{else}}{{$.T "media_images" $d.Total}}{{end}}
+        {{if gt $d.TotalPages 1}}<span class="text-neutral-400">({{$d.Page}} / {{$d.TotalPages}})</span>{{end}}
+      </p>
+      <p id="media-sync-status" role="status" class="text-xs text-neutral-600"{{if not $d.Syncing}} hidden{{end}}>{{$.T "media_preparing"}}</p>
+    </div>
+    <div id="media-select-controls"{{if not $d.Items}} hidden{{end}}>
+      <label class="inline-flex cursor-pointer items-center gap-2 text-sm text-neutral-700">
+        <input type="checkbox" id="media-select-all" class="h-4 w-4 rounded border-neutral-300">
+        {{$.T "media_select_all_on_this_page"}}
+      </label>
+    </div>
   </div>
 
-  {{if $d.Items}}
   <ul id="media-grid" class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
     {{range $d.Items}}
     <li class="relative">
@@ -90,17 +95,22 @@
               data-media-id="{{.ID}}" data-filename="{{.Filename}}" data-alt="{{.Alt}}" data-caption="{{.Caption}}" data-tags="{{.AITags}}"
               data-url="{{.URL}}" data-original="{{.OriginalURL}}" data-large="{{.LargeURL}}" data-medium="{{.MediumURL}}" data-small="{{.SmallURL}}"
               data-width="{{.Width}}" data-height="{{.Height}}" data-mime="{{.MimeType}}" data-created="{{formatTime .CreatedAt}}"
-              data-uploader="{{.UploaderName}}" data-usage="{{.UsageCount}}" data-markdown="{{.Markdown}}">
-        <span class="relative block aspect-square bg-neutral-100">
+              data-uploader="{{.UploaderName}}" data-usage="{{.UsageCount}}" data-markdown="{{.Markdown}}"{{if .Syncing}} data-syncing="true"{{end}}>
+        <span data-media-preview class="relative block aspect-square bg-neutral-100">
+          {{if .Syncing}}
+          <span class="flex h-full items-center justify-center px-2 text-center text-xs text-neutral-600">{{$.T "media_preview_pending"}}</span>
+          <template>
+          {{end}}
           {{if .IsVideo}}
-          <video src="{{.ThumbnailURL}}#t=0.001" preload="metadata" muted playsinline aria-hidden="true" class="h-full w-full object-cover"></video>
+          <video{{if not .Syncing}} src="{{.ThumbnailURL}}#t=0.001"{{end}} preload="metadata" muted playsinline aria-hidden="true" class="h-full w-full object-cover"></video>
           <span class="absolute bottom-2 right-2 rounded-full bg-black/75 p-1.5 text-white">
             <svg class="h-4 w-4" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 2.5v11L13 8z"/></svg>
             <span class="sr-only">{{$.T "media_video"}}</span>
           </span>
           {{else}}
-          <img src="{{.ThumbnailURL}}" alt="{{.Alt}}" loading="lazy" decoding="async" class="h-full w-full object-cover">
+          <img{{if not .Syncing}} src="{{.ThumbnailURL}}"{{end}} alt="{{.Alt}}" loading="lazy" decoding="async" class="h-full w-full object-cover">
           {{end}}
+          {{if .Syncing}}</template>{{end}}
         </span>
         <span class="block px-2.5 py-2">
           <span class="block truncate text-xs font-medium text-neutral-800" title="{{.Filename}}">{{.Filename}}</span>
@@ -115,18 +125,22 @@
     </li>
     {{end}}
   </ul>
-  {{else}}
-  <div id="media-empty" class="rounded-xl border border-neutral-200 bg-white shadow-sm px-6 py-12 text-center text-sm text-neutral-500">
-    {{if gt $d.Total 0}}{{$.T "media_there_are_no_images_on_this"}} <a href="{{$d.FirstURL}}" class="underline">{{$.T "media_go_to_the_first_page"}}</a>{{else if $d.Untagged}}{{$.T "media_every_photo_has_at_least_one"}}{{else if $d.Tag}}{{$.T "media_no_photos_have_this_tag_open"}}{{else if $d.Query}}{{$.T "media_no_images_match_your_search_try"}}{{else}}{{if $d.CanUpload}}{{$.T "media_no_images_yet_drag_and_drop_images_onto"}}{{else}}{{$.T "media_no_images_yet"}}{{end}}{{end}}
+  <div id="media-empty" class="rounded-xl border border-neutral-200 bg-white shadow-sm px-6 py-12 text-center text-sm text-neutral-500"{{if $d.Items}} hidden{{end}}>
+    <p id="media-empty-pending"{{if not $d.Syncing}} hidden{{end}}>{{$.T "media_preview_pending"}}</p>
+    <p id="media-empty-message"{{if $d.Syncing}} hidden{{end}}>
+      {{if gt $d.Total 0}}{{$.T "media_there_are_no_images_on_this"}} <a href="{{$d.FirstURL}}" class="underline">{{$.T "media_go_to_the_first_page"}}</a>{{else if $d.Untagged}}{{$.T "media_every_photo_has_at_least_one"}}{{else if $d.Tag}}{{$.T "media_no_photos_have_this_tag_open"}}{{else if $d.Query}}{{$.T "media_no_images_match_your_search_try"}}{{else}}{{if $d.CanUpload}}{{$.T "media_no_images_yet_drag_and_drop_images_onto"}}{{else}}{{$.T "media_no_images_yet"}}{{end}}{{end}}
+    </p>
   </div>
-  {{end}}
 
+  <div id="media-pagination">
   {{if or $d.PrevURL $d.NextURL}}
   <nav class="mt-6 flex items-center justify-between text-sm" aria-label="{{$.T "media_pagination"}}">
     {{if $d.PrevURL}}<a href="{{$d.PrevURL}}" id="media-prev" class="btn btn-secondary btn-md">{{$.T "media_previous"}}</a>{{else}}<span></span>{{end}}
     {{if $d.NextURL}}<a href="{{$d.NextURL}}" id="media-next" class="btn btn-secondary btn-md">{{$.T "media_next"}}</a>{{end}}
   </nav>
   {{end}}
+  </div>
+  </div>
 </div>
 
 <div id="media-bulk-bar" class="fixed inset-x-0 bottom-0 z-30 hidden border-t border-neutral-300 bg-white/95 px-4 py-3 shadow-lg backdrop-blur">
@@ -147,6 +161,7 @@
   </div>
   <div class="grid max-h-[80vh] overflow-y-auto md:grid-cols-[1fr_22rem]">
     <div class="flex flex-col gap-3 border-b border-neutral-200 bg-neutral-50 p-4 md:border-b-0 md:border-r">
+      <div id="media-inspector-preview-status" hidden class="rounded-lg bg-neutral-100 px-4 py-8 text-center text-sm text-neutral-600" role="status"></div>
       <img id="media-inspector-image" alt="" hidden class="mx-auto max-h-[50vh] w-auto max-w-full rounded-lg object-contain">
       <video id="media-inspector-video" preload="metadata" muted playsinline controls hidden class="mx-auto max-h-[50vh] w-full rounded-lg bg-black"></video>
       <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs text-neutral-600">
@@ -157,11 +172,12 @@
       </dl>
       <p id="media-inspector-usage" class="notice notice-warn text-xs" hidden
          data-template="{{$.T "media_used_in_n_article_s"}}"></p>
-      {{/* 使用中の記事。タイトルは公開中なら公開ページ、それ以外は保存済みの内容の「公開デザインで確認」を、デスクトップ版では
+      {{/* 使用中の記事。タイトルは公開リンクがあれば公開ページ、それ以外は保存済みの内容の「公開デザインで確認」を、デスクトップ版では
            既定のブラウザで開く（admin.js が /admin 外の target=_blank と data-design-preview を処理する）。編集画面へは行末の
            「編集」から。編集画面を開けない記事はリンクにしない（media.js）。 */}}
       <div id="media-inspector-articles-container" class="rounded-lg border border-neutral-200 bg-white p-3 text-xs" hidden
            data-label-edit="{{$.T "category_edit_action"}}"
+           data-label-preview="{{$.T "article_preview_bar"}}"
            data-label-draft="{{$.T "media_not_published"}}"
            data-label-featured="{{$.T "media_featured"}}"
            data-label-body="{{$.T "offline_draft_field_body"}}"
@@ -295,6 +311,8 @@
 </dialog>
 {{end}}
 <div id="media-messages" hidden
+     data-preview-pending="{{$.T "media_preview_pending"}}"
+     data-preview-unavailable="{{$.T "media_preview_unavailable"}}"
      data-saved="{{$.T "media_saved"}}"
      data-save-error="{{$.T "media_could_not_save"}}"
      {{if $.AIEnabled}}data-analyzing="{{$.T "media_analyzing_with_ai"}}"

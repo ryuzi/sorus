@@ -1,12 +1,14 @@
 package server
 
 import (
+	"errors"
 	"html"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,13 +22,17 @@ import (
 // newThemePreviewEnv は公開記事を2件（新しいほうが「最新の記事」）用意したサーバーを起動する。
 func newThemePreviewEnv(t *testing.T) *testEnv {
 	t.Helper()
-	return newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
+	return newTestEnvWith(t, Config{BaseURL: testBaseURL}, seedThemePreviewArticles(t))
+}
+
+func seedThemePreviewArticles(t *testing.T) func(*sqlx.DB) {
+	return func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedArticle(t, db, article.Article{Title: "先週の記事", Slug: "older", ContentMarkdown: "古い本文",
 			Status: article.StatusPublished, PublishedAt: ago(7 * 24 * time.Hour)})
 		seedArticle(t, db, article.Article{Title: "最新の記事", Slug: "newest", ContentMarkdown: "新しい本文",
 			Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
-	})
+	}
 }
 
 // useEnglish は管理画面の表示言語を英語にする。
@@ -54,7 +60,7 @@ func TestThemeSettingsPageListsCatalog(t *testing.T) {
 				expectContains(t, res.Body, html.EscapeString(th.Label(lang)), html.EscapeString(th.Summary(lang)),
 					`value="`+th.ID+`" required`,
 					`<iframe src="/admin/settings/theme/preview?frame=1&amp;theme=`+th.ID+`" loading="lazy" tabindex="-1" aria-hidden="true" title=""`,
-					`href="/admin/settings/theme/preview?theme=`+th.ID+`" target="_blank"`)
+					`href="/admin/settings/theme/preview?theme=`+th.ID+`" target="_blank" rel="noopener" data-theme-preview="`+th.ID+`"`)
 			}
 			// 適用中のバッジは保存済みのテーマにだけ出す。
 			expectContains(t, res.Body, `value="docs" required checked`, `id="theme-applied-docs"`)
@@ -169,14 +175,9 @@ func TestThemePreview(t *testing.T) {
 		`class="theme-preview-bar"`, "プレビュー中: ドキュメント", `/static/css/theme_preview.css?v=`,
 		`href="/admin/settings/theme/preview?theme=docs" aria-current="page"`,
 		`href="/admin/settings/theme/preview?page=article&amp;theme=docs"`,
-		`<form method="post" action="/admin/settings/theme">`,
-		`name="_csrf" value="`+adm.csrfToken()+`"`, `name="theme" value="docs"`,
-		`href="/admin/settings/theme">テーマ設定に戻る`)
-	for _, unwanted := range []string{`/static/themes/modern/`, `id="site-analytics"`} {
-		if strings.Contains(res.Body, unwanted) {
-			t.Errorf("preview contains %s", unwanted)
-		}
-	}
+		`<button type="button" data-preview-close>閉じる</button>`)
+	expectNotContains(t, res.Body, `/static/themes/modern/`, `id="site-analytics"`,
+		`action="/admin/settings/theme"`, `name="_csrf"`, `href="/admin/settings/theme"`)
 
 	t.Run("article page shows the newest article", func(t *testing.T) {
 		res := adm.get("/admin/settings/theme/preview?theme=magazine&page=article")
@@ -199,13 +200,10 @@ func TestThemePreview(t *testing.T) {
 		}
 	})
 
-	t.Run("applied theme has no apply button", func(t *testing.T) {
+	t.Run("applied theme has a badge", func(t *testing.T) {
 		res := adm.get("/admin/settings/theme/preview?theme=blog")
 		expectStatus(t, res, http.StatusOK)
 		expectContains(t, res.Body, "プレビュー中: ブログ", `class="theme-preview-badge">適用中`)
-		if strings.Contains(res.Body, `action="/admin/settings/theme"`) {
-			t.Error("preview of the applied theme offers to apply it again")
-		}
 	})
 
 	t.Run("bar follows the admin language", func(t *testing.T) {
@@ -213,7 +211,7 @@ func TestThemePreview(t *testing.T) {
 		en.useEnglish()
 		res := en.get("/admin/settings/theme/preview?theme=docs")
 		expectStatus(t, res, http.StatusOK)
-		expectContains(t, res.Body, "Previewing: Docs", "Apply this theme", "Back to theme settings")
+		expectContains(t, res.Body, "Previewing: Docs", `data-preview-close>Close</button>`)
 	})
 
 	// プレビューは保存しない。訪問者は ?theme= でテーマを変えられず、プレビューバーも見えない。
@@ -228,6 +226,162 @@ func TestThemePreview(t *testing.T) {
 			t.Errorf("public page contains %s", unwanted)
 		}
 	}
+}
+
+func TestThemePreviewDesktopOpensDefaultBrowser(t *testing.T) {
+	opened := stubDesktopOpenBrowser(t, nil)
+	env := newTestEnvWith(t, Config{Desktop: true}, seedThemePreviewArticles(t))
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
+	env.setClockFunc(func() time.Time { return time.Unix(0, now.Load()) })
+	adm := env.loggedIn(admin)
+	browser := env.newClient()
+	openPath := themePreviewPath + "/open"
+	form := url.Values{"theme": {"docs"}}
+
+	expectStatus(t, adm.postAPI(openPath, "application/x-www-form-urlencoded", strings.NewReader(form.Encode())), http.StatusNoContent)
+	if len(*opened) != 1 {
+		t.Fatalf("opened %q, want one URL", *opened)
+	}
+	token, ok := strings.CutPrefix((*opened)[0], env.srv.URL+PreviewTokenPath+"/")
+	if !ok || !designPreviewTokenPattern.MatchString(token) {
+		t.Fatalf("opened %q, want a loopback preview URL with a 32-digit hex token", *opened)
+	}
+	tokenPath := PreviewTokenPath + "/" + token
+
+	for range 2 {
+		home := browser.getAs(tokenPath, browserUA, nil)
+		expectStatus(t, home, http.StatusOK)
+		for header, want := range map[string]string{
+			"Cache-Control": "no-store", "X-Robots-Tag": "noindex", "X-Frame-Options": "SAMEORIGIN", "ETag": "",
+		} {
+			if got := home.Header.Get(header); got != want {
+				t.Errorf("%s = %q, want %q", header, got, want)
+			}
+		}
+		expectContains(t, home.Body, `data-theme="docs"`, `href="`+tokenPath+`" aria-current="page"`,
+			`href="`+tokenPath+`?page=article"`, `data-preview-close`)
+		expectNotContains(t, home.Body, windowScriptMarker, `action="/admin/settings/theme"`, `href="/admin/settings/theme"`)
+		detail := browser.getAs(tokenPath+"?page=article", browserUA, nil)
+		expectStatus(t, detail, http.StatusOK)
+		expectContains(t, detail.Body, `data-theme="docs"`, "新しい本文", `href="`+tokenPath+`?page=article" aria-current="page"`)
+		expectNotContains(t, detail.Body, windowScriptMarker)
+	}
+	expectStatus(t, adm.get(designPreviewPath+"/"+token), http.StatusNotFound)
+	expectStatus(t, browser.get(PreviewTokenPath+"/bogus"), http.StatusNotFound)
+	expectStatus(t, browser.get(PreviewTokenPath+"/"+strings.Repeat("0", 32)), http.StatusNotFound)
+
+	env.flushAnalytics()
+	if n := env.countRows(`SELECT COALESCE(SUM(views), 0) FROM article_views_daily`); n != 0 {
+		t.Errorf("token previews counted %d views, want 0", n)
+	}
+	if got := env.server.getSetting("theme", ""); got != "blog" {
+		t.Errorf("stored theme after token preview = %q, want blog", got)
+	}
+	now.Add(int64(30*time.Minute - time.Second))
+	expectStatus(t, browser.get(tokenPath), http.StatusOK)
+	now.Add(int64(time.Second))
+	expectStatus(t, browser.get(tokenPath+"?page=article"), http.StatusNotFound)
+
+	expectStatus(t, adm.postAPI(openPath, "application/json", strings.NewReader(`{"theme":"unknown"}`)), http.StatusUnprocessableEntity)
+	expectStatus(t, adm.postRaw(openPath, form), http.StatusForbidden)
+	expectStatus(t, env.loggedIn(chief).postForm(openPath, form), http.StatusForbidden)
+	expectStatus(t, browser.get("/admin/login"), http.StatusOK)
+	expectStatus(t, browser.postForm(openPath, form), http.StatusUnauthorized)
+	badHost, err := http.NewRequest(http.MethodPost, env.srv.URL+openPath, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badHost.Host = "example.invalid"
+	badHost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badHost.Header.Set(CSRFHeaderName, adm.csrfToken())
+	expectStatus(t, adm.do(badHost), http.StatusBadRequest)
+	if len(*opened) != 1 {
+		t.Errorf("invalid requests opened a browser: %q", *opened)
+	}
+
+	t.Run("browser failure revokes the token", func(t *testing.T) {
+		failed := stubDesktopOpenBrowser(t, errors.New("no browser"))
+		expectStatus(t, adm.postAPI(openPath, "application/json", strings.NewReader(`{"theme":"docs"}`)), http.StatusInternalServerError)
+		if len(*failed) != 1 {
+			t.Fatalf("tried to open %q, want one URL", *failed)
+		}
+		path, ok := strings.CutPrefix((*failed)[0], env.srv.URL)
+		if !ok || !strings.HasPrefix(path, PreviewTokenPath+"/") {
+			t.Fatalf("tried to open %q, want a preview URL", *failed)
+		}
+		expectStatus(t, browser.get(path), http.StatusNotFound)
+	})
+}
+
+func TestThemePreviewDesktopKeepsTokensAcrossThemes(t *testing.T) {
+	opened := stubDesktopOpenBrowser(t, nil)
+	env := newTestEnvWith(t, Config{Desktop: true}, seedThemePreviewArticles(t))
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
+	env.setClockFunc(func() time.Time { return time.Unix(0, now.Load()) })
+	adm := env.loggedIn(admin)
+	browser := env.newClient()
+	articleForm := articleFormValues("", "未保存の記事", "未保存の本文")
+	articlePath := expectRedirect(t, adm.postForm(designPreviewPath, articleForm), designPreviewPath+"/")
+
+	openTheme := func(id string) string {
+		t.Helper()
+		form := url.Values{"theme": {id}}
+		before := len(*opened)
+		expectStatus(t, adm.postAPI(themePreviewPath+"/open", "application/x-www-form-urlencoded", strings.NewReader(form.Encode())), http.StatusNoContent)
+		if len(*opened) != before+1 {
+			t.Fatalf("opening theme %q added %d browser URLs, want 1", id, len(*opened)-before)
+		}
+		path, ok := strings.CutPrefix((*opened)[before], env.srv.URL)
+		if !ok || !strings.HasPrefix(path, PreviewTokenPath+"/") {
+			t.Fatalf("opened %q, want a loopback preview URL", (*opened)[before])
+		}
+		return path
+	}
+
+	firstPath := openTheme("docs")
+	for _, id := range []string{"blog", "magazine", "portfolio", "shop", "site"} {
+		openTheme(id)
+	}
+	home := browser.get(firstPath)
+	expectStatus(t, home, http.StatusOK)
+	expectContains(t, home.Body, `data-theme="docs"`)
+	detail := browser.get(firstPath + "?page=article")
+	expectStatus(t, detail, http.StatusOK)
+	expectContains(t, detail.Body, `data-theme="docs"`, "新しい本文")
+	expectStatus(t, adm.get(articlePath), http.StatusOK)
+
+	for range designPreviewPerUser {
+		expectRedirect(t, adm.postForm(designPreviewPath, articleForm), designPreviewPath+"/")
+	}
+	expectStatus(t, adm.get(articlePath), http.StatusNotFound)
+	expectStatus(t, browser.get(firstPath), http.StatusOK)
+
+	now.Add(int64(designPreviewTTL - time.Second))
+	if got := openTheme("docs"); got != firstPath {
+		t.Errorf("reopened theme URL = %q, want %q", got, firstPath)
+	}
+	t.Run("reopening failure keeps the existing token", func(t *testing.T) {
+		stubDesktopOpenBrowser(t, errors.New("no browser"))
+		form := url.Values{"theme": {"docs"}}
+		expectStatus(t, adm.postAPI(themePreviewPath+"/open", "application/x-www-form-urlencoded", strings.NewReader(form.Encode())), http.StatusInternalServerError)
+		expectStatus(t, browser.get(firstPath), http.StatusOK)
+	})
+	now.Add(int64(time.Second))
+	expectStatus(t, browser.get(firstPath), http.StatusNotFound)
+	newPath := openTheme("docs")
+	if newPath == firstPath {
+		t.Fatal("an expired theme preview token was reused")
+	}
+	expectStatus(t, browser.get(newPath), http.StatusOK)
+}
+
+func TestThemePreviewOpenUnavailableInServerMode(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	expectStatus(t, env.loggedIn(admin).postForm(themePreviewPath+"/open", url.Values{"theme": {"docs"}}), http.StatusNotFound)
+	expectStatus(t, env.newClient().get(PreviewTokenPath+"/"+strings.Repeat("a", 32)), http.StatusNotFound)
 }
 
 func TestThemePreviewWithoutArticles(t *testing.T) {

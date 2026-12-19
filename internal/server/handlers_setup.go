@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -41,6 +42,8 @@ func init() {
 
 // setupData は setup.html に渡すデータ。パスワードは入力し直してもらうため持たない。
 type setupData struct {
+	Mode        string
+	InviteCode  string
 	DisplayName string
 	Username    string
 	SiteName    string
@@ -118,58 +121,99 @@ func (s *Server) handleSetupPage(c echo.Context) error {
 // handleSetup は最初のユーザーを管理者として登録し、サイト名を保存してログインさせる。
 // 管理者が1人でもいれば何も変えずに 403 を返す（あとから「はじめに」をやり直して管理者を乗っ取れない）。
 func (s *Server) handleSetup(c echo.Context) error {
-	d := setupData{
-		DisplayName: strings.TrimSpace(c.FormValue("display_name")),
-		Username:    strings.TrimSpace(c.FormValue("username")),
-		SiteName:    strings.TrimSpace(c.FormValue("site_name")),
-		Starter:     c.FormValue("site_starter"),
-	}
-	if d.Starter == "" {
-		d.Starter = "blog"
-	}
-	if !slices.Contains([]string{"blog", "docs", "site", "empty"}, d.Starter) {
-		d.Starter = "blog"
-	}
-	password := c.FormValue("password")
 	if done, err := s.setupDone(); err != nil {
 		return err
 	} else if done {
 		return s.renderSetupDone(c)
 	}
-	if d.Errors = validateSetup(string(language(c)), d, password, c.FormValue("password_confirm")); len(d.Errors) > 0 {
-		return s.renderSetupErrors(c, d)
+
+	mode := strings.TrimSpace(c.FormValue("mode"))
+	d := setupData{Username: strings.TrimSpace(c.FormValue("username"))}
+	password, confirm := c.FormValue("password"), c.FormValue("password_confirm")
+	lang := string(language(c))
+	var cfg remoteConfig
+	var info *remoteTokenInfo
+	if mode == "invite" {
+		d.Mode = "invite"
+		d.InviteCode = c.FormValue("invite_code")
+		d.Errors = validateSetupCredentials(lang, d.Username, password, confirm)
+		var err error
+		cfg, info, err = prepareInviteJoin(d.InviteCode, s.now())
+		if err != nil {
+			d.Errors = append(d.Errors, errorText(lang, err))
+		}
+		if len(d.Errors) > 0 {
+			return s.renderSetupErrors(c, d)
+		}
+		if msg := checkInviteConnection(c, cfg); msg != "" {
+			d.Errors = []string{msg}
+			return s.renderSetupErrors(c, d)
+		}
+		name := []rune(strings.TrimSpace(info.Subject))
+		d.DisplayName = string(name[:min(len(name), maxSetupDisplayName)])
+		d.Starter = "empty"
+		d.SiteName = DefaultSiteName
+		if u, err := url.Parse(cfg.URL); err == nil && u.Hostname() != "" {
+			d.SiteName = u.Hostname()
+		}
+	} else {
+		d.Mode = "create"
+		d.DisplayName = strings.TrimSpace(c.FormValue("display_name"))
+		d.SiteName = strings.TrimSpace(c.FormValue("site_name"))
+		d.Starter = c.FormValue("site_starter")
+		if !slices.Contains([]string{"blog", "docs", "site", "empty"}, d.Starter) {
+			d.Starter = "blog"
+		}
+		if d.Errors = validateSetup(lang, d, password, confirm); len(d.Errors) > 0 {
+			return s.renderSetupErrors(c, d)
+		}
 	}
 
-	tx, err := s.db.Beginx()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	user, err := auth.CreateFirstUser(tx, d.Username, d.DisplayName, password, auth.RoleAdmin)
+	user, err := s.createSetupUser(d, password)
 	if errors.Is(err, auth.ErrSetupDone) {
 		return s.renderSetupDone(c)
 	}
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO settings (key, value, updated_at) VALUES ('site_name', ?, CURRENT_TIMESTAMP)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, d.SiteName); err != nil {
-		return err
-	}
-	if err := applySetupStarter(tx, user.ID, d.Starter); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
 	s.setSiteName(d.SiteName)
 
+	redirect := "/admin"
+	if info != nil {
+		flash, err := s.completeInviteJoin(c, user, cfg, info, true)
+		if err != nil {
+			return err
+		}
+		redirect += "?flash=" + flash
+	}
 	session, err := auth.CreateSession(s.db, user.ID, s.cfg.SessionDuration)
 	if err != nil {
 		return err
 	}
 	auth.SetSessionCookie(c, s.cookies.Session, session, s.cfg.SecureCookie)
-	return c.Redirect(http.StatusSeeOther, "/admin")
+	return c.Redirect(http.StatusSeeOther, redirect)
+}
+
+func (s *Server) createSetupUser(d setupData, password string) (*auth.User, error) {
+	tx, err := s.db.Beginx()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	user, err := auth.CreateFirstUser(tx, d.Username, d.DisplayName, password, auth.RoleAdmin)
+	if err != nil {
+		return nil, err
+	}
+	if err := upsertSetting(tx, "site_name", d.SiteName); err != nil {
+		return nil, err
+	}
+	if err := applySetupStarter(tx, user.ID, d.Starter); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return user, nil
 }
 
 // applySetupStarter は「はじめに」で選んだサイトのたたき台（blog・docs・site・empty）の公開サイトの構成・テーマ・見本の
@@ -307,7 +351,20 @@ func validateSetup(lang string, d setupData, password, confirm string) []string 
 	case n > maxSetupDisplayName:
 		msg("setup_err_display_name_long", maxSetupDisplayName)
 	}
-	if !auth.ValidUsername(d.Username) {
+	errs = append(errs, validateSetupCredentials(lang, d.Username, password, confirm)...)
+	switch n := utf8.RuneCountInString(d.SiteName); {
+	case n == 0:
+		msg("setup_err_site_name_required")
+	case n > maxSetupSiteName:
+		msg("setup_err_site_name_long", maxSetupSiteName)
+	}
+	return errs
+}
+
+func validateSetupCredentials(lang, username, password, confirm string) []string {
+	var errs []string
+	msg := func(key string, args ...any) { errs = append(errs, i18n.Translate(lang, key, args...)) }
+	if !auth.ValidUsername(username) {
 		msg("setup_err_username_invalid")
 	}
 	switch {
@@ -317,12 +374,6 @@ func validateSetup(lang string, d setupData, password, confirm string) []string 
 		msg("setup_err_password_long", maxPasswordBytes)
 	case password != confirm:
 		msg("setup_err_password_mismatch")
-	}
-	switch n := utf8.RuneCountInString(d.SiteName); {
-	case n == 0:
-		msg("setup_err_site_name_required")
-	case n > maxSetupSiteName:
-		msg("setup_err_site_name_long", maxSetupSiteName)
 	}
 	return errs
 }

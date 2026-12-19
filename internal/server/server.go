@@ -274,6 +274,8 @@ type Server struct {
 	remoteArticleLocks   [32]sync.Mutex
 	// remoteBulk は公開サーバーへの一括同期（handlers_remote_bulk.go）の状態。
 	remoteBulk remoteBulkState
+	// remoteSync は公開サーバーからの自動同期（公開済み記事の同期と画像のバックグラウンド取得。remote_sync_engine.go）の状態。
+	remoteSync remoteSyncState
 	// imports は WordPress の取り込み（handlers_import.go）の排他と、確認したファイルの預かり。
 	imports importState
 	// basicAuth はサイト閲覧制限（Basic 認証）の設定（basic_auth.go）。「基本設定」で保存すると差し替えるため、
@@ -299,7 +301,7 @@ type Server struct {
 	// 零値で使い、試験だけが差し替える。
 	publishHealthDialer publicDialer
 	// syncKey は同期 API のトークンを検証する公開鍵（Config.SyncPublicKey または RegisterSyncAPI で渡した鍵）。
-	// 閲覧制限を有効にした公開サーバーで、PC がトークンで画像を取得するときにも使う（syncTokenReadsUpload）。
+	// PC がトークンで画像・添付資料を取得するときにも使う（syncTokenReadsUpload・syncAttachmentDownload・handleSyncMediaFile）。
 	syncKey atomic.Pointer[ed25519.PublicKey]
 
 	// cookies はこのサイトの Cookie の名前（Config.SiteKey から決める）。
@@ -323,13 +325,21 @@ type Server struct {
 	shutDown       bool
 	reflectPending bool
 	// publishHealthWG is registered under bgMu so StopBackground and Shutdown can
-	// prevent new checks before waiting for current checks to finish.
+	// prevent new checks before waiting for current checks to finish. 公開サーバーからの「公開したら知らせる URL」への
+	// 知らせ（runSiteChangedHook）も、同じく外へ送る後片付けの仕事としてここに数える。
 	publishHealthWG sync.WaitGroup
-	// healthCtx は自動の公開サイトの確認（runAutoPublishHealth）の親の context。StopBackground・Shutdown が stopHealth で
-	// 取り消し、ネットワークの応答（最長 10 秒）を待たずに確認を終わらせる。ResumeBackground で作り直す。どちらも bgMu で守る。
+	// healthCtx は自動の公開サイトの確認（runAutoPublishHealth）と、公開サーバーからの知らせ（runSiteChangedHook）の親の
+	// context。StopBackground・Shutdown が stopHealth で取り消し、ネットワークの応答を待たずに終わらせる。ResumeBackground で
+	// 作り直す。どちらも bgMu で守る。
 	healthCtx  context.Context
 	stopHealth context.CancelFunc
-	// designPreviews は「公開デザインで確認」の写し（handlers_design_preview.go）。メモリにだけ置く。
+	// deployHook は「公開したら知らせる URL」へ送るときの接続（handlers_publish_hooks.go）。零値で使い、試験だけが差し替える。
+	deployHook deployHookConfig
+	// hookMu は hookTimer を守る。hookTimer は公開サーバーで内容が変わってから知らせるまで待つタイマー
+	// （scheduleSiteChangedHook）。待っていなければ nil。
+	hookMu    sync.Mutex
+	hookTimer reflectTimer
+	// designPreviews は記事の写しとテーマのプレビュー（handlers_design_preview.go）。メモリにだけ置く。
 	designPreviews designPreviewStore
 	// accessLogMu はアクセスログ（accessLogMiddleware）の1行ずつの書き込みを、同時に処理している要求のあいだで排他する。
 	accessLogMu sync.Mutex
@@ -843,8 +853,10 @@ func (s *Server) routes() {
 		// WebP・PDF・ZIP などは圧縮済みのため再圧縮しない。添付資料は Range 要求にも応じる。
 		Skipper: func(c echo.Context) bool {
 			// OGP 画像（PNG）とバックアップの Zip も圧縮済み。MCP の SSE ストリームは逐次送るため圧縮でバッファさせない。
+			// 同期 API のトークンで返すメディアライブラリの画像・動画（handleSyncMediaFile）も圧縮済み。
 			p := c.Request().URL.Path
 			return strings.HasPrefix(p, UploadURLPrefix) || strings.HasPrefix(p, AttachmentURLPrefix) ||
+				strings.HasPrefix(p, s.cfg.SyncAPIPath+syncMediaFileSegment) ||
 				strings.HasPrefix(p, "/admin/attachments/") || strings.HasPrefix(p, OGImageURLPrefix) ||
 				s.isMCPPath(p) || isBackupTransferPath(p) || p == WindowPath
 		},
@@ -852,10 +864,12 @@ func (s *Server) routes() {
 	// CDN を前段に置けるよう、静的アセットには不変キャッシュ、公開ページには CDN 向けの Cache-Control と ETag を付ける。
 	// 公開ページの ETag は圧縮前の本文から作るため Gzip の内側に置く。
 	e.Use(StaticCacheMiddleware())
+	// Headless 向けの公開データ（/api-data/*）は、ほかのサイトのブラウザから読め、検索結果には出ないようにする。
+	e.Use(HeadlessDataHeadersMiddleware())
 	// 開いている画面の接続（WebSocket）は応答を乗っ取って双方向に送るため、本文を溜める対象から外す。
 	// BaseURL が無いサイトの公開ページは Host ヘッダーから絶対 URL を組み立てるため、Host ごとにキャッシュを分けさせる
 	// （偽の Host で作らせたページを、ほかの訪問者へ返させない）。
-	// 使い捨てのプレビュー（PreviewTokenPath）は1回しか開けず、キャッシュもさせないため対象外にする。
+	// トークンで開くプレビュー（PreviewTokenPath）はキャッシュさせないため対象外にする。
 	e.Use(PublicHTMLCacheMiddlewareWithConfig(PublicHTMLCacheConfig{
 		Excluded: []string{s.cfg.SyncAPIPath, WindowPath, PreviewTokenPath},
 		VaryHost: func() bool { return s.getBaseURL() == "" },
@@ -875,29 +889,50 @@ func (s *Server) routes() {
 	e.Match(getHead, UploadURLPrefix+"*", echo.StaticDirectoryHandler(os.DirFS(s.cfg.UploadDir), false), uploadCSPMiddleware)
 	e.Match(getHead, CustomThemeURLPrefix+":id/*", s.handleCustomThemeAsset)
 
-	e.Match(getHead, "/", s.handlePublicIndex)
-	e.Match(getHead, articlesListPath, s.handlePublicArticles)
-	e.Match(getHead, "/articles/:slug", s.handlePublicArticle)
-	e.Match(getHead, "/categories/:slug", s.handlePublicCategory)
-	e.Match(getHead, "/search", s.handlePublicSearch)
+	// 読者向けのサイト（HTML のページ・フィード・サイトマップ・llms.txt・PWA のファイルなど）は、外部表示モード（「読者が
+	// 見るサイト」を設定したとき）には無いページと同じ 404 にする（readerSite）。記事データ（/api-data/*）・画像・添付資料・
+	// OGP 画像・同期 API・MCP・/healthz・管理画面とその静的アセットはそのまま配信する。
+	rs := s.readerSite
+	e.Match(getHead, "/", s.handlePublicIndex, rs)
+	e.Match(getHead, articlesListPath, s.handlePublicArticles, rs)
+	e.Match(getHead, "/articles/:slug", s.handlePublicArticle, rs)
+	e.Match(getHead, "/categories/:slug", s.handlePublicCategory, rs)
+	e.Match(getHead, "/search", s.handlePublicSearch, rs)
 	// :::gallery の「もっと見る」の続きの写真（handlers_gallery_api.go）。
-	e.Match(getHead, galleryAPIPath, s.handlePublicGalleryAPI)
-	e.Match(getHead, "/feed.xml", s.handleFeed)
-	e.Match(getHead, "/sitemap.xml", s.handleSitemap)
-	e.Match(getHead, "/robots.txt", s.handleRobots)
+	e.Match(getHead, galleryAPIPath, s.handlePublicGalleryAPI, rs)
+	e.Match(getHead, "/feed.xml", s.handleFeed, rs)
+	e.Match(getHead, "/sitemap.xml", s.handleSitemap, rs)
+	e.Match(getHead, "/robots.txt", s.handleRobots, rs)
 	e.Match(getHead, "/favicon.ico", s.handleFavicon)
-	e.Match(getHead, "/llms.txt", s.handleLLMSTxt)
-	e.Match(getHead, "/llms-full.txt", s.handleLLMSFullTxt)
-	e.GET(AttachmentURLPrefix+":id/download", s.handleAttachmentDownload)
+	e.Match(getHead, "/llms.txt", s.handleLLMSTxt, rs)
+	e.Match(getHead, "/llms-full.txt", s.handleLLMSFullTxt, rs)
+	// 同期 API のトークン（Authorization: Bearer）の付いた要求は、PC の取り込みとして syncAttachmentDownload が応える
+	// （トークンの立場で読める記事の資料を、ダウンロード数を数えずに返す）。
+	e.GET(AttachmentURLPrefix+":id/download", s.handleAttachmentDownload, s.syncAttachmentDownload)
+	// Headless 向けの公開データが指す添付資料（/attachments/<保存ファイル名>）。静的な書き出しが資料を置く URL と同じで、
+	// ライブの応答と書き出しの JSON を書き換えなしで一致させる（staticAttachmentLinks）。
+	e.GET(AttachmentURLPrefix+":file", s.handleAttachmentFile)
+	// PC がメディアライブラリを取り込むときに、記録のファイルを同期 API のトークンで返す（handleSyncMediaFile）。同期 API の
+	// パスの下に置き、同期 API を後から登録する（RegisterSyncAPI）サーバーでも使えるよう、鍵の有無は要求ごとに確かめる。
+	e.GET(syncMediaFileURLPath(s.cfg.SyncAPIPath, ":id", ":name"), s.handleSyncMediaFile)
 	e.GET("/healthz", s.handleHealth)
-	e.Match(getHead, "/manifest.json", s.handleManifest)
-	e.Match(getHead, "/sw.js", s.handleServiceWorker)
+	e.Match(getHead, "/manifest.json", s.handleManifest, rs)
+	e.Match(getHead, "/sw.js", s.handleServiceWorker, rs)
 	e.Match(getHead, OGImageURLPrefix+":file", s.handleOGImage)
+	// Headless 向けの公開データ（headless_api.go）。ほかのサイトのブラウザからも読めるよう、CORS の事前確認（OPTIONS）にも
+	// 応じる（CORS・検索除外のヘッダーは HeadlessDataHeadersMiddleware）。公開専用モード・デスクトップモードでも同じ URL。
+	headlessMethods := []string{http.MethodGet, http.MethodHead, http.MethodOptions}
+	e.Match(headlessMethods, headlessDataPrefix+"/site.json", headlessRoute(s.handleHeadlessSite))
+	e.Match(headlessMethods, headlessDataPrefix+"/articles.json", headlessRoute(s.handleHeadlessArticles))
+	e.Match(headlessMethods, headlessDataPrefix+"/articles/:file", headlessRoute(s.handleHeadlessArticle))
+	e.Match(headlessMethods, headlessDataPrefix+"/pages.json", headlessRoute(s.handleHeadlessPages))
+	e.Match(headlessMethods, headlessDataPrefix+"/pages/:file", headlessRoute(s.handleHeadlessPage))
 	// 開いている画面の接続は、デスクトップモードのときだけ登録する（それ以外は無いページと同じ 404）。
 	if s.cfg.Desktop && !s.cfg.PublicOnly {
 		s.registerWindowRoute()
-		// 「公開デザインで確認」を OS の既定のブラウザで開く使い捨てのプレビュー（handlers_design_preview.go）も、
-		// デスクトップモードのときだけ登録する。
+		// 「公開デザインで確認」とテーマのプレビューを OS の既定のブラウザで開くルートも、デスクトップモードだけに登録する。
+		// PreviewTokenPath/<token>.json は「確認に使うページ」へ渡す下書きの JSON（handleDesignPreviewJSON。CORS なし・
+		// この PC のホストだけ・DB に書かない）。
 		e.GET(PreviewTokenPath+"/:token", s.handleTokenDesignPreview)
 	}
 	// 多言語対応（例: en）。基本設定で多言語対応を OFF にしたサイト（isMultilingualEnabled）では、英語のページは
@@ -905,18 +940,18 @@ func (s *Server) routes() {
 	for _, lang := range []string{"en"} {
 		prefix := "/" + lang
 		ml := s.requireMultilingual
-		e.Match(getHead, prefix, s.handlePublicIndex, ml)
-		e.Match(getHead, prefix+"/", s.handlePublicIndex, ml)
-		e.Match(getHead, prefix+articlesListPath, s.handlePublicArticles, ml)
-		e.Match(getHead, prefix+"/articles/:slug", s.handlePublicArticle, ml)
-		e.Match(getHead, prefix+"/categories/:slug", s.handlePublicCategory, ml)
-		e.Match(getHead, prefix+"/search", s.handlePublicSearch, ml)
+		e.Match(getHead, prefix, s.handlePublicIndex, rs, ml)
+		e.Match(getHead, prefix+"/", s.handlePublicIndex, rs, ml)
+		e.Match(getHead, prefix+articlesListPath, s.handlePublicArticles, rs, ml)
+		e.Match(getHead, prefix+"/articles/:slug", s.handlePublicArticle, rs, ml)
+		e.Match(getHead, prefix+"/categories/:slug", s.handlePublicCategory, rs, ml)
+		e.Match(getHead, prefix+"/search", s.handlePublicSearch, rs, ml)
 		e.Any(prefix+"/:slug", func(c echo.Context) error {
 			if m := c.Request().Method; m != http.MethodGet && m != http.MethodHead {
 				return echo.ErrNotFound
 			}
 			return s.handlePublicPage(c)
-		}, ml)
+		}, rs, ml)
 	}
 
 	// 固定ページ（/<slug>）は固定のパスをすべて登録した後に置く。Echo は固定のパスを優先するため、予約語
@@ -928,7 +963,7 @@ func (s *Server) routes() {
 			return echo.ErrNotFound
 		}
 		return s.handlePublicPage(c)
-	})
+	}, rs)
 
 	// 同期 API はケーパビリティ・トークンで認証・認可する API のため、管理画面の Cookie セッション・CSRF の外に置く。
 	// 登録するのは Config.SyncAPIPath だけで、秘匿パスを使うときは固定の /api/sync は存在しないページと同じ 404 になる。
@@ -1080,6 +1115,9 @@ func (s *Server) routes() {
 	authed.POST("/settings/theme", s.handleThemeSettingsSave, adminOnly)
 	authed.POST("/settings/theme/card-images", s.handleCardImageSettingsSave, adminOnly)
 	authed.GET("/settings/theme/preview", s.handleThemePreview, adminOnly)
+	if s.cfg.Desktop {
+		authed.POST("/settings/theme/preview/open", s.handleThemePreviewOpen, adminOnly)
+	}
 	authed.POST("/settings/theme/install-url", s.handleThemeInstallURL, adminOnly)
 	authed.POST("/settings/theme/install-zip", s.handleThemeInstallZip, adminOnly)
 	authed.POST("/settings/theme/uninstall", s.handleThemeUninstall, adminOnly)
@@ -1291,7 +1329,10 @@ func (s *Server) httpErrorHandler(err error, c echo.Context) {
 		s.syncErrorHandler(he, c)
 		return
 	}
-	if c.Response().Committed || !errors.As(err, &he) || he.Code != http.StatusNotFound || !(s.isPublicPath(r) || hidden) {
+	// 外部表示モード（readerSite）では、無いページにもテーマの 404 ページ（HTML）を出さず、既定の短い応答にする（隠した
+	// 管理画面の 404 も同じ応答にし、無いページと見分けられないようにする）。
+	if c.Response().Committed || !errors.As(err, &he) || he.Code != http.StatusNotFound || !(s.isPublicPath(r) || hidden) ||
+		s.externalSite() {
 		s.echo.DefaultHTTPErrorHandler(err, c)
 		return
 	}
@@ -1309,6 +1350,20 @@ func (s *Server) httpErrorHandler(err error, c echo.Context) {
 	p.NoIndex = true
 	if rerr := s.renderPublic(c, http.StatusNotFound, "not_found", p); rerr != nil {
 		s.echo.DefaultHTTPErrorHandler(err, c)
+	}
+}
+
+// readerSite は読者向けのサイトのルート（HTML のページ・フィード・サイトマップ・llms.txt・PWA のファイルなど）に付ける。
+// 外部表示モード（「読者が見るサイト」を設定したとき。externalSite）では、無いページと同じ 404 を返す。読者には「読者が見る
+// サイト」が記事データ（/api-data/*）から作ったページを見せ、SORUS は同じ記事を別の URL で見せない（静的な書き出しも同じ。
+// exportInto）。設定は同期 API（sync_settings）でも変わるため、要求ごとに確かめる。管理画面のテーマの見本
+// （renderThemePreview が公開ハンドラーへ流す内部の要求。isThemePreview）は読者への配信ではないため、そのまま描く。
+func (s *Server) readerSite(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		if s.externalSite() && !isThemePreview(c) {
+			return echo.ErrNotFound
+		}
+		return next(c)
 	}
 }
 
@@ -1353,6 +1408,7 @@ func (s *Server) adminError(he *echo.HTTPError, c echo.Context) {
 }
 
 // isPublicPath は読者向けの HTML ページへの GET/HEAD か（管理画面・静的アセット・画像・API 以外か）を返す。
+// Headless 向けの公開データ（/api-data/*）は JSON の API のため、無いファイルも HTML の 404 ページにしない。
 func (s *Server) isPublicPath(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
@@ -1360,6 +1416,7 @@ func (s *Server) isPublicPath(r *http.Request) bool {
 	p := r.URL.Path
 	return !(p == "/admin" || strings.HasPrefix(p, "/admin/") || strings.HasPrefix(p, "/static/") ||
 		strings.HasPrefix(p, UploadURLPrefix) || strings.HasPrefix(p, OGImageURLPrefix) || s.isMCPPath(p) ||
+		isHeadlessDataPath(p) ||
 		strings.HasPrefix(p, CustomThemeURLPrefix) ||
 		p == "/healthz" || p == "/manifest.json" || p == "/sw.js")
 }

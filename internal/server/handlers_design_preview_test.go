@@ -528,6 +528,10 @@ func TestDesignPreviewStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	themeToken, err := st.issue(designPreview{userID: "u1", themeID: "docs"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if a == b || !designPreviewTokenPattern.MatchString(a) || !designPreviewTokenPattern.MatchString(b) {
 		t.Fatalf("tokens %q and %q must be distinct 32-digit hex strings", a, b)
 	}
@@ -545,6 +549,20 @@ func TestDesignPreviewStore(t *testing.T) {
 	}
 	if _, ok := st.get(b, "u1", now); ok {
 		t.Error("a one-shot preview was served on the admin route")
+	}
+	for _, token := range []string{a, b} {
+		if _, ok := st.getTheme(token, now); ok {
+			t.Error("an article preview was served as a theme")
+		}
+	}
+	if _, ok := st.get(themeToken, "u1", now); ok {
+		t.Error("a theme preview was served as an article on the admin route")
+	}
+	if _, ok := st.consume(themeToken, now); ok {
+		t.Error("a theme preview was consumed as a one-shot article token")
+	}
+	if id, ok := st.getTheme(themeToken, now); !ok || id != "docs" {
+		t.Errorf("getTheme(themeToken) = %q, %v", id, ok)
 	}
 	// 既定のブラウザ用は1回だけ・60 秒。
 	if p, ok := st.consume(b, now.Add(designPreviewOneShotTTL-time.Nanosecond)); !ok || p.article.Title != "b" {

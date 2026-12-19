@@ -180,10 +180,10 @@ func TestPublishFolderReflect(t *testing.T) {
 	expectContains(t, c.get("/admin/publish").Body, "フォルダに書き出しました", "公開サイトを開く", "送ったファイル")
 }
 
-// isUnpublishedArticleFile は書き出しのファイル f が、非公開にした記事 unpublish-me のもの（記事のページと、アイキャッチの
-// 無い記事の動的 OGP 画像 og-image/unpublish-me.png）か返す。
+// isUnpublishedArticleFile は書き出しのファイル f が、非公開にした記事 unpublish-me のもの（記事のページ、アイキャッチの
+// 無い記事の動的 OGP 画像 og-image/unpublish-me.png、Headless 向けの公開データ api-data/articles/unpublish-me.json）か返す。
 func isUnpublishedArticleFile(f string) bool {
-	return strings.HasPrefix(f, "articles/unpublish-me/") || f == "og-image/unpublish-me.png"
+	return strings.HasPrefix(f, "articles/unpublish-me/") || f == "og-image/unpublish-me.png" || f == "api-data/articles/unpublish-me.json"
 }
 
 func TestPublishFTPReflectDeletesOnlyUnpublishedArticle(t *testing.T) {

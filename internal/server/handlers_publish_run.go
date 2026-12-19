@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -182,12 +183,15 @@ const (
 	publishPhaseConnect publishPhase = "connect"
 	publishPhaseExport  publishPhase = "export"
 	publishPhaseUpload  publishPhase = "upload"
+	// publishPhaseNotify は送り終えたあとに「公開したら知らせる URL」へ知らせている段階（notifyAfterReflect）。
+	publishPhaseNotify publishPhase = "notify"
 )
 
 var publishPhaseLabels = map[publishPhase]string{
 	publishPhaseConnect: "公開先に接続しています",
 	publishPhaseExport:  "サイトを書き出しています",
 	publishPhaseUpload:  "公開先へ送っています",
+	publishPhaseNotify:  "公開したことを知らせています",
 }
 
 // publishState は Server ごとの反映の状態（Server.publish）。
@@ -264,9 +268,11 @@ type publishOutcome struct {
 	Uploaded     int    `json:"uploaded"`
 	Deleted      int    `json:"deleted"`
 	Unchanged    int    `json:"unchanged"`
-	// SiteURL は公開サイトの URL。無ければ空。Folder はフォルダに書き出したときのフォルダ。
-	SiteURL string `json:"site_url,omitempty"`
-	Folder  string `json:"folder,omitempty"`
+	// SiteURL は保存時には反映先の URL。管理画面に渡すコピーだけ、現在の読者向けの URL に切り替える。
+	SiteURL      string `json:"site_url,omitempty"`
+	ExternalSite bool   `json:"external_site,omitempty"`
+	// Folder はフォルダに書き出したときのフォルダ。
+	Folder string `json:"folder,omitempty"`
 	// Message は結果の見出しの1文、Details は件数・かかった時間などの文。
 	Message string   `json:"message"`
 	Details []string `json:"details"`
@@ -282,6 +288,10 @@ type publishOutcome struct {
 	// FixSiteURL は公開サイトURLが未設定・この PC 内のままで反映しなかったときの、「公開サイトのURL」の入力欄への
 	// リンク（/admin/publish#<入力欄の id>）。
 	FixSiteURL string `json:"fix_site_url,omitempty"`
+	// Notify は「公開したら知らせる URL」へ知らせた結果（知らせなかったら nil。notifyAfterReflect）。同じ内容の日本語の文を
+	// Details（届いた）か Warnings（届かなかった）にも入れる。ダッシュボードの前回の反映（publish_last）は、ここから表示言語の
+	// 1行を作る（deployHookResult.Text）。
+	Notify *deployHookResult `json:"notify,omitempty"`
 }
 
 // startReflect は反映をバックグラウンドで始める。すでに反映中なら始めずに false を返す（自動の反映: automaticTrigger
@@ -670,7 +680,11 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 	if cfg.Kind == publishKindFolder {
 		out.Message = "フォルダに書き出しました。"
 	}
-	if res.Uploaded == 0 && res.Deleted == 0 {
+	// changed は読者に見える内容が変わったか。送った・消したファイルがあるときに加え、前回と今回の書き出しの要約
+	// （マニフェスト）が違うときも変わったとみなす。Cloudflare・Netlify などは前に送ったことのある中身を送り直さないため、
+	// 以前の版に戻すと、送った・消したファイルが 0 件でも公開中の内容は変わる。
+	changed := res.Uploaded > 0 || res.Deleted > 0 || !maps.Equal(prev, next)
+	if !changed {
 		out.Message += "変わったところはありませんでした。"
 	}
 	removed := "消したファイル"
@@ -692,7 +706,7 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 	if purgeOverride != nil {
 		purgeEnabled = *purgeOverride && purgeEnabled
 	}
-	if purgeEnabled && (res.Uploaded > 0 || res.Deleted > 0) {
+	if purgeEnabled && changed {
 		zoneID, token := s.getSetting("cdn_cf_zone_id", ""), s.getSetting("cdn_cf_api_token", "")
 		if err := purgeCDNCache(ctx, nil, token, zoneID, nil); err != nil {
 			s.echo.Logger.Warnf("publish: Cloudflare CDN purge failed: %v", err)
@@ -703,6 +717,11 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 			out.Details = append(out.Details, "Cloudflare CDN キャッシュをクリアしました。")
 			out.Message += " CDN キャッシュをクリアしました。"
 		}
+	}
+	// 読者に見える内容が変わったときだけ、ほかのサイトに知らせる（CDN のキャッシュを消したあと。知らせを受けたサイトが
+	// 新しい記事データを読めるようにする）。
+	if changed {
+		s.notifyAfterReflect(ctx, st, &out)
 	}
 	return out
 }
@@ -863,6 +882,8 @@ func (s *Server) onScheduledPublished(ids []string) {
 	for _, id := range ids {
 		s.scheduleRAGIndex(id)
 	}
+	// この sorus が読者にサイトを見せているなら、予約した記事が見え始めたことをほかのサイトに知らせる。
+	s.scheduleSiteChangedHook()
 	if s.cfg.PublicOnly {
 		// 公開専用のサーバーは反映せず、読者に見え始めた予約は送り終えたのと同じ。知らせ終えた予約は、予約だった記事
 		// として覚えておく必要がない。
@@ -924,7 +945,11 @@ func (s *Server) autoReflectOnPublish() bool {
 //   - 自動反映を切っている: flashPublishedManual。
 //   - デスクトップモードで予約時刻を過ぎた記事について尋ねているあいだ（overdue）: 反映すると尋ねた記事も一緒に送られる
 //     ため自動では反映せず、flashPublishedManual（予約投稿による反映と同じ扱い）。
+//
+// サーバーモードで読者にサイトを見せているときは、「公開したら知らせる URL」への知らせも待ち始める（scheduleSiteChangedHook）。
 func (s *Server) reflectAfterPublish() string {
+	// この sorus が読者にサイトを見せている（公開サーバー）なら、内容が変わったことをほかのサイトに知らせる。
+	s.scheduleSiteChangedHook()
 	if s.cfg.PublicOnly {
 		return ""
 	}
@@ -1037,11 +1062,15 @@ func (s *Server) currentPublishStatus() publishStatus {
 	if out.Last == nil {
 		out.Last = s.loadLastOutcome()
 	}
-	// 「置き換える」は、今の公開先について尋ねているあいだだけ出す（公開先を変えたあとや、sorus を起動し直したあとは
-	// 出さず、もう一度「サイトに反映」を押して尋ね直してもらう）。
-	if out.Last != nil && out.Last.ReplaceSite && !awaitingReplace {
+	// 共有している結果や保存済みの履歴には、表示時に決めるリンクと確認ボタンの状態を書き戻さない。
+	if out.Last != nil {
 		last := *out.Last
-		last.ReplaceSite = false
+		if last.OK {
+			dest := s.readerDestination(last.SiteURL)
+			last.SiteURL, last.ExternalSite = dest.URL, dest.External
+		}
+		// 「置き換える」は今の公開先について尋ねているあいだだけ出す。
+		last.ReplaceSite = last.ReplaceSite && awaitingReplace
 		out.Last = &last
 	}
 	return out

@@ -45,7 +45,7 @@
                 <button type="submit" id="theme-delete-{{.ID}}" form="delete-theme-form-{{.ID}}"
                         class="btn btn-danger btn-sm">{{$.T "theme_delete"}}</button>
                 {{end}}{{end}}
-                <a href="{{$d.ThemePreviewURL .ID false}}" target="_blank" rel="noopener" class="text-sm font-medium text-neutral-700 underline underline-offset-2 hover:text-neutral-900">{{$.T "theme_preview_link"}}<span class="sr-only">{{$.T "theme_new_tab"}}</span></a>
+                <a href="{{$d.ThemePreviewURL .ID false}}" target="_blank" rel="noopener" data-theme-preview="{{.ID}}" class="text-sm font-medium text-neutral-700 underline underline-offset-2 hover:text-neutral-900">{{$.T "theme_preview_link"}}<span class="sr-only">{{$.T "theme_new_tab"}}</span></a>
               </span>
             </span>
           </span>

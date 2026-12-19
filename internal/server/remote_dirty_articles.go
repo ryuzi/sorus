@@ -13,6 +13,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
+	"sorus/internal/auth"
 	"sorus/internal/i18n"
 	"sorus/internal/lock"
 )
@@ -21,6 +22,8 @@ const (
 	remoteSettingDirtyArticles = "remote_dirty_articles"
 	remoteArticlePublish       = "publish"
 	remoteArticleUnpublish     = "unpublish"
+	// remoteArticleSaveDraft は、この PC の下書き保存を公開サーバーへ下書きとして同期する（save_draft）操作。
+	remoteArticleSaveDraft = "save_draft"
 )
 
 type remoteDirtyArticle struct {
@@ -267,6 +270,8 @@ func (s *Server) retryRemoteDirtyArticle(ctx context.Context, c echo.Context, cf
 	a, err := s.localArticle(item.ID)
 	if err == nil {
 		switch {
+		case item.Op == remoteArticleSaveDraft:
+			err = s.retryRemoteDraft(ctx, cfg, a)
 		case item.RemoteAction != "":
 			err = s.retryRemoteArticleAction(ctx, c, cfg, a, item)
 		case item.Op == remoteArticleUnpublish:
@@ -373,4 +378,150 @@ func sendRemoteArticleAction(ctx context.Context, cfg remoteConfig, req SyncRequ
 		return &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable}
 	}
 	return nil
+}
+
+// --- 下書きの自動同期 ---
+
+// DraftSyncResult は SyncLocalDraftToRemote の結果。どれも false なら、同期する場面ではなかった（公開サーバーと同期していない・
+// 記事が下書きでない・ほかの操作の送り直しを待っている）。
+type DraftSyncResult struct {
+	// Sent は公開サーバーに下書きを保存できたか。
+	Sent bool
+	// Proposed は、公開サーバーでは公開中の記事だったため、下書きではなく変更案として届けたか（書き手の招待）。
+	Proposed bool
+	// SlugAdopted は、公開サーバーが付け直したスラッグをこの PC の記事にも使ったか（記事の版が進むため、編集画面を開き直す）。
+	SlugAdopted bool
+	// Pending は、送れなかったため remote_dirty_articles に記録したか（あとで送り直す。食い違い・ほかの PC の編集中は、
+	// 利用者が選ぶまで送り直さない）。
+	Pending bool
+}
+
+// SyncLocalDraftToRemote は、この PC で下書き保存した記事 articleID を、公開サーバーへ下書きとして同期する（save_draft）。
+// 公開サーバーとの自動同期をする設定（remoteSyncConfig）で、記事が下書きのときだけ送る。別の PC や公開サーバーの AI アプリでも、
+// 同じ人が続きを書けるようにする。
+//
+// 送れたら、公開サーバーの版をこの PC の記事の照合の基準にし（acceptDraftSync）、送れていない記録（remote_dirty_articles）を消す。
+// 送れなければ（オフライン・通信の失敗・食い違い・ほかの PC の編集中など）「下書きの同期」として記録してエラーを返す。記録は、
+// 次の下書き保存・RetryRemoteDraftSyncs・設定の反映（retryRemoteDirtyArticles）で送り直す。記事に、公開・取り下げなどほかの操作の
+// 送れていない記録があれば、そちらの送り直しを優先して何もしない。
+//
+// 公開サーバーがスラッグを付け直すと、この PC の記事の版が進む（SlugAdopted）。下書きを保存した要求の中で、編集画面を開き直す前に呼ぶ。
+func (s *Server) SyncLocalDraftToRemote(ctx context.Context, articleID string) (DraftSyncResult, error) {
+	var res DraftSyncResult
+	cfg, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
+	if !ok {
+		return res, nil
+	}
+	defer s.lockRemoteArticle(articleID)()
+	destination, ok := s.remoteDestination(cfg)
+	if !ok {
+		return res, nil
+	}
+	a, err := s.localArticle(articleID)
+	if err != nil || a == nil || a.Status != article.StatusDraft {
+		return res, err
+	}
+	if item, exists := s.remoteDirtyArticles()[articleID]; exists && item.Op != remoteArticleSaveDraft {
+		return res, nil
+	}
+	res, err = s.sendRemoteDraft(ctx, cfg, a)
+	s.recordRemoteArticleResult(destination, remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticleSaveDraft}, err)
+	res.Pending = err != nil
+	return res, err
+}
+
+// RetryRemoteDraftSyncs は、送れなかった下書きの同期（remote_dirty_articles の save_draft）のうち、送り直せるものを送り直し、
+// 送れた数を返す。書き手は設定の反映（retryRemoteDirtyArticles）を使えないため、画面の操作（記事一覧を開くなど）から呼ぶ。
+// 食い違い・ほかの PC の編集中は、利用者が選ぶまで送り直さない。
+func (s *Server) RetryRemoteDraftSyncs(ctx context.Context) int {
+	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
+		return 0
+	}
+	items := s.remoteDirtyArticles()
+	ids := make([]string, 0, len(items))
+	for id, item := range items {
+		if item.Op == remoteArticleSaveDraft && item.Retryable() {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	sent := 0
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		if s.retryTrackedDraft(ctx, items[id]) {
+			sent++
+		}
+	}
+	return sent
+}
+
+// retryTrackedDraft は送れなかった下書きの同期 item を1件送り直し、結果を記録する。記録が読んだ後に変わっていれば何もしない。
+func (s *Server) retryTrackedDraft(ctx context.Context, item remoteDirtyArticle) bool {
+	defer s.lockRemoteArticle(item.ID)()
+	cfg, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
+	if !ok {
+		return false
+	}
+	destination, ok := s.remoteDestination(cfg)
+	if !ok {
+		return false
+	}
+	if current, exists := s.remoteDirtyArticles()[item.ID]; !exists || current.Op != remoteArticleSaveDraft || !current.UpdatedAt.Equal(item.UpdatedAt) {
+		return false
+	}
+	a, err := s.localArticle(item.ID)
+	if err == nil {
+		err = s.retryRemoteDraft(ctx, cfg, a)
+	}
+	if err != nil {
+		s.echo.Logger.Warnf("remote retry draft %s: %v", item.ID, err)
+	}
+	s.recordRemoteArticleResult(destination, item, err)
+	return err == nil
+}
+
+// retryRemoteDraft は送れなかった下書きの同期を、この PC の今の記事 a で送り直す。記事が無くなった・下書きでなくなった（公開した・
+// 提出した・ゴミ箱に移した）なら、下書きとして送るものは無いため、送らずに成功とする（記録を消す）。
+func (s *Server) retryRemoteDraft(ctx context.Context, cfg remoteConfig, a *article.Article) error {
+	if a == nil || a.Status != article.StatusDraft {
+		return nil
+	}
+	_, err := s.sendRemoteDraft(ctx, cfg, a)
+	return err
+}
+
+// sendRemoteDraft は記事 a を、本文・アイキャッチが参照する画像とともに公開サーバーへ下書きとして送る（save_draft）。照合の基準
+// （最後に送った・受け取った版）があれば付け、その後に公開サーバーで変わっていれば食い違い（409）として返る。送れたら応答の版を
+// 照合の基準にする（acceptDraftSync）。呼び出し側は lockRemoteArticle で同じ記事の送信を排他しておく。
+func (s *Server) sendRemoteDraft(ctx context.Context, cfg remoteConfig, a *article.Article) (DraftSyncResult, error) {
+	var res DraftSyncResult
+	wire, err := s.remoteSyncArticle(ctx, a)
+	if err != nil {
+		return res, err
+	}
+	images, err := s.collectRemoteImages(a)
+	if err != nil {
+		return res, err
+	}
+	req := SyncRequest{Action: SyncActionSaveDraft, Article: &wire, Images: images, ClientID: s.remoteClientID(ctx)}
+	if a.RemoteFingerprint != "" && a.RemoteUpdatedAt != nil && !a.RemoteUpdatedAt.IsZero() {
+		base := a.RemoteUpdatedAt.UTC()
+		req.BaseUpdatedAt, req.BaseFingerprint = &base, a.RemoteFingerprint
+	}
+	var out SyncSubmitResponse
+	if err := callRemoteWith(ctx, remoteClientFor(images), cfg, req, &out); err != nil {
+		return res, err
+	}
+	if out.Action != SyncActionSaveDraft || out.Article.ID != a.ID {
+		return res, &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable}
+	}
+	res.Sent = true
+	if out.Proposed {
+		res.Proposed = true
+		return res, nil
+	}
+	res.SlugAdopted, err = s.acceptDraftSync(ctx, a, wire, out)
+	return res, err
 }

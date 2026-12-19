@@ -2442,6 +2442,9 @@ func parseTokenArgs(args []string) (cfg tokenConfig, ok bool, err error) {
 		fs.Usage()
 		return cfg, true, errors.New("missing --sub (the name of the person who receives the token)")
 	}
+	if server.InviteNameContainsEmail(cfg.sub) {
+		return cfg, true, errors.New("invalid --sub: enter an author name or pen name without an email address")
+	}
 	if cfg.ttl, err = parseTokenTTL(*ttl); err != nil {
 		return cfg, true, err
 	}

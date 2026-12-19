@@ -330,6 +330,108 @@ func TestE2EPublicOnlySyncFlow(t *testing.T) {
 	}
 }
 
+// 公開サーバー方式（PublicOnly）で、書き手が自分の公開前の記事をどの PC・公開サーバーの AI アプリからでも続けて書け、ほかの人の
+// 公開前の記事には触れられないことを HTTP で確かめる（docs/specs/public-server-sync-ux.md §5 のケース1・2・5）。
+func TestE2EPublicOnlyWriterOwnArticlesAcrossPCs(t *testing.T) {
+	t.Parallel()
+	env := newPublicMCPEnv(t)
+	c := env.newClient()
+	// 1人1招待: 花子は同じ招待を PC-A・PC-B（client_id が違う）と AI アプリで使う。
+	hanako := "Bearer " + env.token("花子", auth.RoleWriter)
+	taro := "Bearer " + env.token("太郎", auth.RoleWriter)
+	editor := "Bearer " + env.token("編集長", auth.RoleEditor)
+	const pcA, pcB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	// ケース2: PC-A の下書き保存（save_draft）は、公開サーバーに下書きとして届く。公開サイトには出ない。
+	res := c.syncHTTP(hanako, SyncRequest{Action: SyncActionSaveDraft, ClientID: pcA,
+		Article: &SyncArticle{Title: "PC-Aで書いた下書き", Slug: "pc-a-draft", ContentMarkdown: "PC-Aの本文"}})
+	expectStatus(t, res, http.StatusOK)
+	saved := decodeResponse[SyncSubmitResponse](t, res)
+	if saved.Article.Status != article.StatusDraft || saved.Article.ID == "" {
+		t.Fatalf("save_draft = %+v, want a draft", saved)
+	}
+	expectStatus(t, c.get("/articles/pc-a-draft"), http.StatusNotFound)
+
+	// ケース1: 公開サーバーの AI アプリ（MCP）で書いた下書きも、同じ招待の記事になる。
+	res = c.syncHTTP(hanako, SyncRequest{Action: SyncActionMCPIssueToken, MCP: &SyncMCPRequest{Name: "スマホのAIアプリ", ExpiresDays: 30}})
+	expectStatus(t, res, http.StatusOK)
+	mcpToken := decodeResponse[SyncMCPIssueTokenResponse](t, res).Token
+	if status, isErr, text := env.mcpToolAt(env.server.cfg.MCPAPIPath, mcpToken, "cms_save_draft",
+		map[string]any{"title": "スマホで書いた下書き", "content_markdown": "AIアプリの本文"}); status != http.StatusOK || isErr {
+		t.Fatalf("cms_save_draft: status %d, %s", status, text)
+	}
+
+	// PC-B（同じ招待）は fetch_pending で両方の下書きを本文ごと受け取り、1件ずつ取り込んで、編集中の印を付けて続きを書ける。
+	res = c.syncHTTP(hanako, SyncRequest{Action: SyncActionFetchPending, ClientID: pcB})
+	expectStatus(t, res, http.StatusOK)
+	pending := decodeResponse[SyncPendingResponse](t, res)
+	var pcADraft, mcpDraft *SyncPendingArticle
+	for i, d := range pending.Drafts {
+		switch d.Title {
+		case "PC-Aで書いた下書き":
+			pcADraft = &pending.Drafts[i]
+		case "スマホで書いた下書き":
+			mcpDraft = &pending.Drafts[i]
+		}
+	}
+	if len(pending.Drafts) != 2 || pcADraft == nil || mcpDraft == nil || pcADraft.ID != saved.Article.ID ||
+		pcADraft.ContentMarkdown != "PC-Aの本文" || mcpDraft.ContentMarkdown != "AIアプリの本文" {
+		t.Fatalf("fetch_pending drafts on PC-B = %+v", pending.Drafts)
+	}
+	res = c.syncHTTP(hanako, SyncRequest{Action: SyncActionPullArticle, ArticleID: mcpDraft.ID, ClientID: pcB})
+	expectStatus(t, res, http.StatusOK)
+	if pulled := decodeResponse[SyncPullArticleResponse](t, res); pulled.Article.ContentMarkdown != "AIアプリの本文" {
+		t.Errorf("pull_article of the MCP draft = %+v", pulled.Article)
+	}
+	expectStatus(t, c.syncHTTP(hanako, SyncRequest{Action: SyncActionCheckout, ArticleID: pcADraft.ID, ClientID: pcB}), http.StatusOK)
+
+	// PC-B が編集中のあいだ、PC-A からの保存は別の PC の編集中として断る（PC-B で書いている文章を黙って上書きしない）。
+	base := pcADraft.UpdatedAt
+	res = c.syncHTTP(hanako, SyncRequest{Action: SyncActionSaveDraft, ClientID: pcA, BaseUpdatedAt: &base,
+		Article: &SyncArticle{ID: pcADraft.ID, Title: "PC-Aの続き", ContentMarkdown: "PC-Aの続きの本文"}})
+	expectStatus(t, res, http.StatusConflict)
+	expectContains(t, res.Body, `"code":"`+SyncCheckedOutCode+`"`)
+
+	// PC-B は続きを提出して校閲を頼める。
+	res = c.syncHTTP(hanako, SyncRequest{Action: SyncActionSubmitDraft, ClientID: pcB, BaseUpdatedAt: &base,
+		Article: &SyncArticle{ID: pcADraft.ID, Title: "PC-Bで仕上げた記事", ContentMarkdown: "仕上げた本文"}})
+	expectStatus(t, res, http.StatusOK)
+	if got := decodeResponse[SyncSubmitResponse](t, res).Article.Status; got != article.StatusReview {
+		t.Errorf("submit from PC-B = %q, want review", got)
+	}
+
+	// ケース5: ほかの書き手は、花子の公開前の記事を一覧でも1件ずつでも受け取れず、編集中の印も付けられず、書き換えられない。
+	res = c.syncHTTP(taro, SyncRequest{Action: SyncActionFetchPending})
+	expectStatus(t, res, http.StatusOK)
+	expectNotContains(t, res.Body, pcADraft.ID, mcpDraft.ID, "仕上げた本文", "AIアプリの本文")
+	for _, id := range []string{pcADraft.ID, mcpDraft.ID} {
+		for _, req := range []SyncRequest{
+			{Action: SyncActionPullArticle, ArticleID: id},
+			{Action: SyncActionCheckout, ArticleID: id, ClientID: "pc-taro"},
+			{Action: SyncActionReleaseCheckout, ArticleID: id, ClientID: "pc-taro"},
+			{Action: SyncActionSubmitDraft, Article: &SyncArticle{ID: id, Title: "太郎の上書き", ContentMarkdown: "x"}},
+			{Action: SyncActionSaveDraft, Article: &SyncArticle{ID: id, Title: "太郎の上書き", ContentMarkdown: "x"}},
+		} {
+			res := c.syncHTTP(taro, req)
+			if res.StatusCode != http.StatusForbidden {
+				t.Errorf("taro %s on %s: status %d, want 403\nbody: %s", req.Action, id, res.StatusCode, res.Body)
+			}
+			expectNotContains(t, res.Body, "仕上げた本文", "AIアプリの本文")
+		}
+	}
+
+	// 編集者は、提出された記事を校閲待ちとして、AI アプリの下書きを下書きとして受け取る。
+	res = c.syncHTTP(editor, SyncRequest{Action: SyncActionFetchPending})
+	expectStatus(t, res, http.StatusOK)
+	all := decodeResponse[SyncPendingResponse](t, res)
+	if p := findPending(all.Articles, pcADraft.ID); p == nil || p.Title != "PC-Bで仕上げた記事" || p.CheckedOutBy != "" {
+		t.Errorf("editor review queue = %+v", all.Articles)
+	}
+	if findPending(all.Drafts, mcpDraft.ID) == nil {
+		t.Errorf("editor drafts = %+v", all.Drafts)
+	}
+}
+
 // §6.4 キャッシュヘッダー: curl -sI（HEAD）でも静的アセットに immutable、公開ページに s-maxage と ETag が付く。
 func TestE2EPublicOnlyCacheHeaders(t *testing.T) {
 	t.Parallel()

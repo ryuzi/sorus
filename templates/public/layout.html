@@ -41,14 +41,7 @@
         {{if .HasArticle}}<a href="{{.URL "article"}}"{{if eq .Page "article"}} aria-current="page"{{end}}>{{.T "theme_preview_article"}}</a>{{end}}
       </nav>
       <div class="theme-preview-actions">
-        {{if not .Applied}}
-        <form method="post" action="/admin/settings/theme">
-          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-          <input type="hidden" name="theme" value="{{.Theme.ID}}">
-          <button type="submit">{{.T "theme_apply"}}</button>
-        </form>
-        {{end}}
-        <a href="/admin/settings/theme">{{.T "theme_preview_back"}}</a>
+        <button type="button" data-preview-close>{{.T "close"}}</button>
       </div>
     </div>
   </div>

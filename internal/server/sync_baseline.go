@@ -70,7 +70,7 @@ func storedSyncArticle(ctx context.Context, q sqlx.QueryerContext, id string) (*
 func recordTransfer(ctx context.Context, q interface {
 	sqlx.QueryerContext
 	sqlx.ExecerContext
-}, id, expected string, at time.Time) error {
+}, id, expected string, at time.Time, remoteAuthorID string) error {
 	p, err := storedSyncArticle(ctx, q, id)
 	if err != nil {
 		return err
@@ -78,7 +78,8 @@ func recordTransfer(ctx context.Context, q interface {
 	if expected == "" || at.IsZero() || p.fingerprint() != expected {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "記事の内容が一致しないため同期できませんでした。カテゴリーやスラッグ、公開日時を確認してください")
 	}
-	_, err = q.ExecContext(ctx, "UPDATE articles SET remote_updated_at=?, remote_fingerprint=? WHERE id=?", at.UTC(), expected, id)
+	_, err = q.ExecContext(ctx, `UPDATE articles SET remote_updated_at=?, remote_fingerprint=?,
+		remote_author_id=COALESCE(NULLIF(?, ''), remote_author_id) WHERE id=?`, at.UTC(), expected, remoteAuthorID, id)
 	return err
 }
 
@@ -119,7 +120,7 @@ func (s *Server) refreshMatchingRemoteReceipt(ctx context.Context, p *SyncPendin
 	if err := checkReceipt(ctx, tx, local); err != nil {
 		return err
 	}
-	if err := recordTransfer(ctx, tx, p.ID, p.fingerprint(), p.UpdatedAt); err != nil {
+	if err := recordTransfer(ctx, tx, p.ID, p.fingerprint(), p.UpdatedAt, p.AuthorID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -166,7 +167,7 @@ func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncAr
 			return err
 		}
 	}
-	if err := recordTransfer(ctx, tx, a.ID, res.Fingerprint, res.Article.UpdatedAt); err != nil {
+	if err := recordTransfer(ctx, tx, a.ID, res.Fingerprint, res.Article.UpdatedAt, ""); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -178,6 +179,59 @@ func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncAr
 	a.Slug, a.Version = res.Article.Slug, version
 	a.RemoteUpdatedAt, a.RemoteFingerprint = &res.Article.UpdatedAt, res.Fingerprint
 	return nil
+}
+
+// acceptDraftSync は、記事 a を下書きとして公開サーバーへ送った（save_draft）応答 res の版（更新日時と印）を、次に送るときの照合の
+// 基準にする。公開サーバーの今の記事は、この送信で保存したものなので、送っている間にこの PC で保存されていても基準にする（その
+// 保存は、基準の上に重ねた送っていない変更として次に送る。基準を古いままにすると、次の送信が自分の下書きとの食い違いになる）。
+// 記事の内容は書き換えない。公開サーバーがスラッグを付け直したときだけ、送った後にこの PC で保存されていなければ、そのスラッグを
+// 使い（版も進め、付け直す前に開いた編集画面からの保存を古い保存として断る）、adopted を返す。公開サーバーが送った内容と違う形で
+// 保存した項目があれば、この PC の記事は基準と違う（送っていない変更がある）ままになり、次の下書きの同期で送り直す。
+// 送っている間に別の受け取り・送信が新しい基準を記録していたら、それを上書きしない（acceptUnpublish と同じ）。
+func (s *Server) acceptDraftSync(ctx context.Context, a *article.Article, sent SyncArticle, res SyncSubmitResponse) (adopted bool, err error) {
+	if res.Article.ID != a.ID || res.Fingerprint == "" || res.Article.UpdatedAt.IsZero() {
+		return false, errors.New("server: draft sync: the response has no baseline")
+	}
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := checkReceipt(ctx, tx, a); err != nil {
+		if errors.Is(err, article.ErrChanged) {
+			return false, nil
+		}
+		return false, err
+	}
+	cur, err := storedSyncArticle(ctx, tx, a.ID)
+	if err != nil {
+		return false, err
+	}
+	version := a.Version
+	if a.Slug != res.Article.Slug && cur.fingerprint() == sent.fingerprint() {
+		err := tx.GetContext(ctx, &version, "UPDATE articles SET slug=?, version = version + 1 WHERE id=? RETURNING version", res.Article.Slug, a.ID)
+		switch {
+		case err == nil:
+			adopted = true
+		case strings.Contains(err.Error(), "UNIQUE constraint failed"):
+			// この PC のほかの記事が同じスラッグを使っている。この PC のスラッグのまま次に送り直す。
+		default:
+			return false, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE articles SET remote_updated_at=?, remote_fingerprint=? WHERE id=?",
+		res.Article.UpdatedAt.UTC(), res.Fingerprint, a.ID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if adopted {
+		s.reindex(s.echo.Logger, a.ID)
+		a.Slug, a.Version = res.Article.Slug, version
+	}
+	a.RemoteUpdatedAt, a.RemoteFingerprint = &res.Article.UpdatedAt, res.Fingerprint
+	return adopted, nil
 }
 
 // acceptUnpublish は、公開サーバーで記事 a を下書きに戻した応答 res（下書きにした後の更新日時と印）を、次に送るときの照合の基準に
@@ -283,7 +337,7 @@ func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, loca
 		return err
 	}
 	after := func(ctx context.Context, conn *sqlx.Conn, saved *article.Article) error {
-		if err := recordTransfer(ctx, conn, p.ID, p.fingerprint(), p.UpdatedAt); err != nil {
+		if err := recordTransfer(ctx, conn, p.ID, p.fingerprint(), p.UpdatedAt, p.AuthorID); err != nil {
 			return err
 		}
 		if _, err := revision.RecordIn(ctx, conn, saved.UpdatedAt, saved, userID, comment); err != nil {

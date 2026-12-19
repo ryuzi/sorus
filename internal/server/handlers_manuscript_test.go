@@ -169,7 +169,7 @@ func TestManuscriptInboxListsServerPending(t *testing.T) {
 	}
 	row := itemHTML(t, ed.get("/admin/manuscripts").Body, serverID)
 	expectContains(t, row, "この PC に取り込み済み（校閲待ち）", "data-received", ">受け取る<")
-	expectNotContainsAny(t, "imported review row", row, "data-inbox-edit", imported.EditURL)
+	expectContains(t, row, `href="`+imported.EditURL+`"`)
 	before := e.local.mustGetArticle(serverID)
 	expectStatus(t, ed.postJSON("/admin/remote/pending/"+serverID+"/import", nil, &imported), http.StatusOK)
 	if imported.Created || imported.EditURL != "/admin/articles/"+serverID+"/edit" || e.local.mustGetArticle(serverID).Version != before.Version {
@@ -211,6 +211,42 @@ func TestManuscriptInboxListsServerPending(t *testing.T) {
 	res = ed.get("/admin/manuscripts")
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, `id="manuscript-remote-error"`)
+}
+
+func TestManuscriptInboxOpensAndChecksOutReviewInEditor(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "sato", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	id := e.remote.seedReview("開いて確認する原稿", "open-review")
+	path := "/admin/articles/" + id + "/edit"
+	res := ed.get("/admin/manuscripts")
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, itemHTML(t, res.Body, id), `href="`+path+`"`, "開いて確認する原稿")
+	if err := e.remote.server.articles.SetCheckout(t.Context(), id, "別の利用者", "other-pc", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	res = ed.get(path)
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, `id="checkout-banner"`, "別PCで編集中", "引き継いで編集する", `data-read-only="true"`)
+	expectNotContains(t, res.Body, `id="approve-form"`)
+	if got, err := e.local.server.localArticle(id); got != nil || err != nil {
+		t.Fatalf("checkout opened a writable local copy: %v, %v", got, err)
+	}
+	var received struct {
+		EditURL string `json:"edit_url"`
+	}
+	takeover := ed.postJSON("/admin/remote/pending/"+id+"/import", url.Values{"force": {"1"}}, &received)
+	expectStatus(t, takeover, http.StatusOK)
+	if received.EditURL != path {
+		t.Fatalf("takeover edit URL = %q", received.EditURL)
+	}
+	res = ed.get(received.EditURL)
+	expectStatus(t, res, http.StatusOK)
+	expectContains(t, res.Body, "開いて確認する原稿の本文", `data-read-only="false"`)
+	expectNotContains(t, res.Body, `id="checkout-banner"`)
+	if got := e.remote.getArticle(id).CheckedOutClient; got != e.local.server.remoteClientID(t.Context()) {
+		t.Fatalf("review checked out by %q", got)
+	}
 }
 
 func TestLineDiff(t *testing.T) {

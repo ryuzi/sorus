@@ -13,7 +13,11 @@
   // Error を投げる。
   function request(method, url, body) {
     return sorus.requestJSON(method, url, body).then(function (res) {
-      if (!res.ok) throw new Error(res.data.message || T('js_remote_failed_status', res.status));
+      if (!res.ok) {
+        var error = new Error(res.data.message || T('js_remote_failed_status', res.status));
+        error.field = res.data.field;
+        throw error;
+      }
       return res.data;
     }, function () {
       throw new Error(T('js_remote_local_unreachable'));
@@ -136,8 +140,17 @@
   }
 
   if (form) {
+    var authorName = document.getElementById('invite_name');
+    var nameError = document.getElementById('invite-name-error');
+    function clearNameError() {
+      nameError.hidden = true;
+      nameError.textContent = '';
+      authorName.removeAttribute('aria-invalid');
+    }
+    authorName.addEventListener('input', clearNameError);
     form.addEventListener('submit', function (e) {
       e.preventDefault();
+      clearNameError();
       var submit = form.querySelector('button[type="submit"]');
       submit.disabled = true;
       request('POST', '/admin/remote/invites', new URLSearchParams(new FormData(form))).then(function (data) {
@@ -149,6 +162,13 @@
         form.reset();
         load();
       }).catch(function (err) {
+        if (err.field === 'name') {
+          nameError.textContent = err.message;
+          nameError.hidden = false;
+          authorName.setAttribute('aria-invalid', 'true');
+          authorName.focus();
+          return;
+        }
         toast(err.message, 'error');
       }).then(function () { submit.disabled = false; });
     });

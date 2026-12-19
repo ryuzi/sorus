@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -14,6 +15,281 @@ import (
 	"sorus/internal/auth"
 	"sorus/internal/mcp"
 )
+
+func TestSyncPCUXWriterOpensMCPDraftAndSubmits(t *testing.T) {
+	t.Parallel()
+	e := &remoteEnv{local: newTestEnv(t), remote: newPublicMCPEnv(t)}
+	token := e.configure("山田", auth.RoleWriter)
+	writer := e.local.loggedIn(studentA)
+	public := e.remote.newClient()
+
+	issued := public.syncHTTP("Bearer "+token, SyncRequest{Action: SyncActionMCPIssueToken,
+		MCP: &SyncMCPRequest{Name: "スマホのAIアプリ", ExpiresDays: 30}})
+	expectStatus(t, issued, http.StatusOK)
+	mcpToken := decodeResponse[SyncMCPIssueTokenResponse](t, issued).Token
+	const title, body = "AI と作った取材メモ", "公開サーバーの MCP で書いた初稿"
+	status, isErr, raw := e.remote.mcpToolAt(e.remote.server.cfg.MCPAPIPath, mcpToken, "cms_save_draft", map[string]any{
+		"title": title, "content_markdown": body, "slug": "mcp-interview",
+	})
+	if status != http.StatusOK || isErr {
+		t.Fatalf("cms_save_draft: HTTP %d, %s", status, raw)
+	}
+	var draft struct {
+		Created bool `json:"created"`
+		Article struct {
+			ID string `json:"id"`
+		} `json:"article"`
+	}
+	if err := json.Unmarshal([]byte(raw), &draft); err != nil || !draft.Created || draft.Article.ID == "" {
+		t.Fatalf("cms_save_draft response: %s (%v)", raw, err)
+	}
+	id := draft.Article.ID
+	if a := e.remote.getArticle(id); a.AuthorID != remoteAuthor(t, e) || a.Status != article.StatusDraft {
+		t.Fatalf("MCP draft author/status = %q/%s", a.AuthorID, a.Status)
+	}
+
+	list := writer.get("/admin/articles")
+	expectStatus(t, list, http.StatusOK)
+	expectContains(t, list.Body, "自分の記事", "公開済みの全記事", `data-article-sync="article_sync_on_server"`)
+	path := "/admin/articles/" + id
+	editPath := path + "/edit"
+	expectContains(t, list.Body, `href="`+editPath+`"`, ">"+title+"</a>")
+	if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, id); n != 0 {
+		t.Fatal("listing imported the draft before the writer opened it")
+	}
+	edit := writer.get(editPath)
+	expectStatus(t, edit, http.StatusOK)
+	expectContains(t, edit.Body, `id="article-form"`, `data-read-only="false"`, body, `data-remote-submit="`+id+`"`)
+	expectNotContains(t, edit.Body, `id="remote-open-conflict"`, `id="checkout-banner"`)
+	if a := e.local.mustGetArticle(id); a.AuthorID != studentA.ID || a.ContentMarkdown != body || a.Status != article.StatusDraft {
+		t.Fatalf("draft received by the PC = %+v", a)
+	}
+
+	form := articleFormFor("取材メモの完成稿", "mcp-interview", actionSave)
+	const savedBody = "PC で取材結果を書き足した本文"
+	form.Set("content_markdown", savedBody)
+	expectFlash(t, expectRedirect(t, writer.postForm(path, form), editPath), "article_sync_draft_sent")
+	if a := e.remote.getArticle(id); a.Status != article.StatusDraft || a.ContentMarkdown != savedBody {
+		t.Fatalf("remote draft after PC save = %+v", a)
+	}
+	expectStatus(t, writer.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil), http.StatusOK)
+	if a := e.remote.getArticle(id); a.Status != article.StatusReview || a.ContentMarkdown != savedBody || a.CheckedOutClient != "" {
+		t.Fatalf("remote article after submit = %+v", a)
+	}
+	expectStatus(t, public.get("/articles/mcp-interview"), http.StatusNotFound)
+}
+
+func TestSyncPCUXDraftMovesBetweenPCsAndRespectsCheckout(t *testing.T) {
+	t.Parallel()
+	e := &remoteEnv{local: newTestEnv(t), remote: newPublicOnlyEnv(t, nil)}
+	token := e.configure("山田", auth.RoleWriter)
+	pcB := newTestEnv(t)
+	if err := pcB.server.saveRemoteConfig(e.local.server.loadRemoteConfig()); err != nil {
+		t.Fatal(err)
+	}
+	a, b := e.local.loggedIn(studentA), pcB.loggedIn(studentA)
+	public := e.remote.newClient()
+	const title, slug = "二台で続ける取材メモ", "two-pc-interview"
+	id := a.createArticle(title, "書き始めの本文")
+	path := "/admin/articles/" + id
+	editPath := path + "/edit"
+
+	const firstBody = "PC-A で保存した取材結果"
+	form := articleFormFor(title, slug, actionSave)
+	form.Set("content_markdown", firstBody)
+	expectFlash(t, expectRedirect(t, a.postForm(path, form), editPath), "article_sync_draft_sent")
+	if got := e.remote.getArticle(id); got.Status != article.StatusDraft || got.ContentMarkdown != firstBody {
+		t.Fatalf("PC-A save did not sync as a draft: %+v", got)
+	}
+	list := b.get("/admin/articles")
+	expectStatus(t, list, http.StatusOK)
+	expectContains(t, list.Body, "自分の記事", `href="`+editPath+`"`, ">"+title+"</a>")
+	if n := pcB.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, id); n != 0 {
+		t.Fatal("PC-B already had a copy before opening the draft")
+	}
+	edit := b.get(editPath)
+	expectStatus(t, edit, http.StatusOK)
+	expectContains(t, edit.Body, `id="article-form"`, `data-read-only="false"`, firstBody)
+	expectNotContains(t, edit.Body, `id="checkout-banner"`, `id="remote-open-conflict"`)
+	if got := pcB.mustGetArticle(id); got.Status != article.StatusDraft || got.ContentMarkdown != firstBody {
+		t.Fatalf("PC-B received draft = %+v", got)
+	}
+	clientB := pcB.server.remoteClientID(t.Context())
+	if got := e.remote.getArticle(id); got.CheckedOutClient != clientB || !got.IsCheckedOut(e.remote.server.now()) {
+		t.Fatalf("PC-B did not check out the draft: %+v", got)
+	}
+
+	const secondBody = "PC-B から書き足した取材結果"
+	form.Set("content_markdown", secondBody)
+	expectFlash(t, expectRedirect(t, b.postForm(path, form), editPath), "article_sync_draft_sent")
+	// PC-B が編集を返してから PC-A が開く。PC-A には PC-B の保存がそのまま届く。
+	expectStatus(t, b.postAPI(path+"/unlock", "", nil), http.StatusNoContent)
+	expectStatus(t, public.syncHTTP("Bearer "+token, SyncRequest{Action: SyncActionReleaseCheckout, ArticleID: id, ClientID: clientB}), http.StatusOK)
+	edit = a.get(editPath)
+	expectStatus(t, edit, http.StatusOK)
+	expectContains(t, edit.Body, `data-read-only="false"`, secondBody)
+	clientA := e.local.server.remoteClientID(t.Context())
+	if got := e.remote.getArticle(id); clientA == clientB || got.CheckedOutClient != clientA || !got.IsCheckedOut(e.remote.server.now()) {
+		t.Fatalf("expected an active checkout on PC-A (%q) distinct from PC-B (%q): %+v", clientA, clientB, got)
+	}
+
+	list = b.get("/admin/articles")
+	expectStatus(t, list, http.StatusOK)
+	expectContains(t, list.Body, `href="`+editPath+`"`, "別PCで編集中")
+	edit = b.get(editPath)
+	expectStatus(t, edit, http.StatusOK)
+	expectContains(t, edit.Body, `id="checkout-banner"`, "別PCで編集中です", `data-read-only="true"`,
+		`id="save-button" name="action" value="draft" disabled`, secondBody)
+	expectNotContains(t, edit.Body, `data-remote-submit="`+id+`"`)
+	blocked := b.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil)
+	expectStatus(t, blocked, http.StatusConflict)
+	expectContains(t, blocked.Body, SyncCheckedOutCode)
+	if got := e.remote.getArticle(id); got.CheckedOutClient != clientA || got.Status != article.StatusDraft || got.ContentMarkdown != secondBody {
+		t.Fatalf("PC-B changed a draft checked out by PC-A: %+v", got)
+	}
+}
+
+func TestSyncPCUXPublishedCatalogDownloadsImagesAndCleansUpWithdrawals(t *testing.T) {
+	t.Parallel()
+	e := &remoteEnv{local: newTestEnv(t), remote: newPublicOnlyEnv(t, nil)}
+	e.configure("山田", auth.RoleWriter)
+	writer := e.local.loggedIn(studentA)
+	localEditor := e.local.loggedIn(chief)
+	public := e.remote.newClient()
+	publisher := "Bearer " + e.remote.token("佐藤", auth.RoleEditor)
+
+	images := localImages(t, 32, 24)
+	featured := localImages(t, 28, 20)
+	allImages := append(images, featured...)
+	photoBody := "本文の写真 ![写真](" + UploadURLPrefix + images[1].Name + ")"
+	publish := func(a SyncArticle, uploads []SyncImage) string {
+		t.Helper()
+		res := public.syncHTTP(publisher, SyncRequest{Action: SyncActionPublishArticle, Article: &a, Images: uploads})
+		expectStatus(t, res, http.StatusOK)
+		ref := decodeResponse[SyncPublishResponse](t, res).Article
+		if ref.ID == "" || ref.Status != article.StatusPublished {
+			t.Fatalf("publish %q: %+v", a.Title, ref)
+		}
+		expectStatus(t, public.get("/articles/"+a.Slug), http.StatusOK)
+		return ref.ID
+	}
+	const cleanTitle, editedTitle = "会場の写真案内", "手元で追記する公開記事"
+	clean := publish(SyncArticle{Title: cleanTitle, Slug: "venue-photos", ContentMarkdown: photoBody,
+		FeaturedImageURL: strPtr(UploadURLPrefix + featured[0].Name)}, allImages)
+	edited := publish(SyncArticle{Title: editedTitle, Slug: "venue-notes", ContentMarkdown: "公開時の本文"}, nil)
+
+	const catalog = "/admin/articles?scope=published"
+	list := writer.get(catalog)
+	expectStatus(t, list, http.StatusOK)
+	expectContains(t, list.Body, "公開済みの全記事", `data-article-id="`+clean+`"`, cleanTitle, `data-article-id="`+edited+`"`, editedTitle)
+	if got := e.local.mustGetArticle(clean); got.Status != article.StatusPublished || got.ContentMarkdown != photoBody || got.FeaturedImage != UploadURLPrefix+featured[0].Name {
+		t.Fatalf("PC mirror = %+v", got)
+	}
+	waitMedia(t, e)
+	for _, img := range allImages {
+		got, err := os.ReadFile(filepath.Join(e.local.server.cfg.UploadDir, img.Name))
+		if err != nil || !bytes.Equal(got, img.Data) {
+			t.Errorf("image %s in UploadDir: read %d bytes, want %d (%v)", img.Name, len(got), len(img.Data), err)
+		}
+	}
+	mine := writer.get("/admin/articles")
+	expectStatus(t, mine, http.StatusOK)
+	expectContains(t, mine.Body, "自分の記事")
+	expectNotContains(t, mine.Body, clean, edited)
+
+	// PC の編集者が保存して閉じる。公開サーバーではライターの招待なので、この変更はこの PC にだけ残る。
+	path := "/admin/articles/" + edited
+	edit := localEditor.get(path + "/edit")
+	expectStatus(t, edit, http.StatusOK)
+	expectContains(t, edit.Body, `data-read-only="false"`, "公開時の本文")
+	const unsentBody = "この PC にだけ残した追記"
+	form := articleFormFor(editedTitle, "venue-notes", actionSave)
+	form.Set("content_markdown", unsentBody)
+	expectRedirect(t, localEditor.postForm(path, form), path+"/edit")
+	expectStatus(t, localEditor.postAPI(path+"/unlock", "", nil), http.StatusNoContent)
+	if a := e.remote.getArticle(edited); a.ContentMarkdown != "公開時の本文" {
+		t.Fatalf("the local edit unexpectedly reached the remote: %q", a.ContentMarkdown)
+	}
+	for _, id := range []string{clean, edited} {
+		res := public.syncHTTP(publisher, e.remote.latest(SyncRequest{Action: SyncActionUnpublishArticle, ArticleID: id}))
+		expectStatus(t, res, http.StatusOK)
+		if got := decodeResponse[SyncPublishResponse](t, res).Article.Status; got != article.StatusDraft {
+			t.Fatalf("withdraw %s: status %s, want draft", id, got)
+		}
+	}
+	expectStatus(t, public.get("/articles/venue-photos"), http.StatusNotFound)
+	expectStatus(t, public.get("/articles/venue-notes"), http.StatusNotFound)
+	list = writer.get(catalog)
+	expectStatus(t, list, http.StatusOK)
+	expectNotContains(t, list.Body, clean, editedTitle)
+	if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, clean); n != 0 {
+		t.Fatal("the next list load left a clean withdrawn mirror on the PC")
+	}
+	if got := e.local.mustGetArticle(edited); got.ContentMarkdown != unsentBody || got.Status != article.StatusPublished || got.LockedBy != nil {
+		t.Fatalf("withdrawal did not preserve the unlocked PC copy with unsent edits: %+v", got)
+	}
+}
+
+func TestSyncPCUXWriterCannotListOrOpenOthersUnpublished(t *testing.T) {
+	t.Parallel()
+	e := &remoteEnv{local: newTestEnv(t), remote: newPublicOnlyEnv(t, nil)}
+	writerToken := "Bearer " + e.configure("山田", auth.RoleWriter)
+	otherToken, otherID := e.remote.syncMember("鈴木", auth.RoleWriter)
+	writer := e.local.loggedIn(studentA)
+	public := e.remote.newClient()
+	unpublished := []article.Article{
+		{Title: "別の人の非公開下書き", Slug: "private-draft", ContentMarkdown: "下書き固有の秘密の本文", Status: article.StatusDraft},
+		{Title: "別の人の校閲待ち原稿", Slug: "private-review", ContentMarkdown: "校閲待ち固有の秘密の本文", Status: article.StatusReview},
+		{Title: "別の人の予約原稿", Slug: "private-scheduled", ContentMarkdown: "予約原稿固有の秘密の本文", Status: article.StatusPublished, PublishedAt: ago(-time.Hour)},
+	}
+	for i := range unpublished {
+		unpublished[i].AuthorID = otherID
+		unpublished[i].ID = seedArticle(t, e.remote.db, unpublished[i])
+	}
+	mine := public.syncHTTP(writerToken, SyncRequest{Action: SyncActionSaveDraft, Article: &SyncArticle{Title: "山田自身の下書き"}})
+	expectStatus(t, mine, http.StatusOK)
+	myID := decodeResponse[SyncSubmitResponse](t, mine).Article.ID
+	myArticles := writer.get("/admin/articles")
+	expectStatus(t, myArticles, http.StatusOK)
+	expectContains(t, myArticles.Body, `href="/admin/articles/`+myID+`/edit"`, "山田自身の下書き")
+	allPublished := writer.get("/admin/articles?scope=published")
+	expectStatus(t, allPublished, http.StatusOK)
+	list := public.syncHTTP(writerToken, SyncRequest{Action: SyncActionFetchPending})
+	expectStatus(t, list, http.StatusOK)
+	expectContains(t, list.Body, myID)
+	otherList := public.syncHTTP("Bearer "+otherToken, SyncRequest{Action: SyncActionFetchPending})
+	expectStatus(t, otherList, http.StatusOK)
+
+	for _, a := range unpublished {
+		t.Run(a.Slug, func(t *testing.T) {
+			expectContains(t, otherList.Body, a.ID, a.ContentMarkdown)
+			for _, body := range []string{myArticles.Body, allPublished.Body, list.Body} {
+				expectNotContains(t, body, a.ID, a.Title, a.ContentMarkdown)
+			}
+			edit := writer.get("/admin/articles/" + a.ID + "/edit")
+			expectStatus(t, edit, http.StatusNotFound)
+			expectNotContains(t, edit.Body, a.Title, a.ContentMarkdown)
+			pull := writer.postJSON("/admin/remote/pending/"+a.ID+"/pull-latest", nil, nil)
+			expectStatus(t, pull, http.StatusBadGateway)
+			denied := decodeResponse[struct {
+				Code         string `json:"code"`
+				RemoteStatus int    `json:"remote_status"`
+			}](t, pull)
+			if denied.Code != "forbidden" || denied.RemoteStatus != http.StatusForbidden {
+				t.Fatalf("PC did not report the public server's permission denial: %s", pull.Body)
+			}
+			expectNotContains(t, pull.Body, a.ID, a.Title, a.ContentMarkdown)
+			for _, action := range []string{SyncActionPullArticle, SyncActionCheckout} {
+				res := public.syncHTTP(writerToken, SyncRequest{Action: action, ArticleID: a.ID, ClientID: "writer-pc"})
+				expectStatus(t, res, http.StatusForbidden)
+				expectNotContains(t, res.Body, a.ID, a.Title, a.ContentMarkdown)
+			}
+			if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, a.ID); n != 0 {
+				t.Fatal("the other writer's unpublished article was imported")
+			}
+		})
+	}
+}
 
 // newPCUXEnv は「届いた原稿」の画面も描けるローカル CMS と、公開サーバーの組を起動し、sub のトークンで接続する。
 func newPCUXEnv(t *testing.T, sub string, role auth.Role) *remoteEnv {
@@ -305,6 +581,56 @@ func TestRemoteResolveProposal(t *testing.T) {
 	expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/submit", nil, nil), http.StatusOK)
 }
 
+func TestSyncPCUXFeaturedImageProposal(t *testing.T) {
+	t.Parallel()
+	e := &remoteEnv{local: newTestEnv(t), remote: newPublicMCPEnv(t)}
+	e.configure("佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	const id = "featured-image-proposal"
+	newLivePair(t, e, id, "公開中の記事", "本文")
+	images := writeRemoteImages(t, e, 32, 24)
+	imageURL := UploadURLPrefix + images[1].Name
+	proxyURL := remoteUploadProxyPrefix + images[1].Name
+	seedRemoteLiveProposal(t, e, id, proposalA, mcp.ProposalChanges{FeaturedImage: &imageURL})
+
+	inbox := ed.get("/admin/manuscripts")
+	expectStatus(t, inbox, http.StatusOK)
+	expectContains(t, inbox.Body, `href="`+manuscriptProposalURL(id)+`"`)
+	expectNotContains(t, inbox.Body, images[1].Name)
+	body, action, form := openRemoteProposal(t, ed, id)
+	expectContains(t, body, "アイキャッチ画像", "今の画像", "変更案の画像", "border-dashed", ">なし</span>", `src="`+proxyURL+`"`)
+	preview := ed.get(proxyURL)
+	expectStatus(t, preview, http.StatusOK)
+	if preview.Body != string(images[1].Data) {
+		t.Fatal("preview returned different image bytes")
+	}
+	if _, err := os.Stat(filepath.Join(e.local.uploadDir, images[1].Name)); !os.IsNotExist(err) {
+		t.Fatalf("preview should leave the upload absent on the PC, stat error = %v", err)
+	}
+
+	expectRedirect(t, submitProposal(ed, action, form, SyncProposalAccept), "/admin/manuscripts?flash=remote_proposal_applied_local")
+	ra := e.remote.getArticle(id)
+	la := e.local.mustGetArticle(id)
+	if ra.FeaturedImage != imageURL || la.FeaturedImage != imageURL || e.remote.hasProposal(id) || !sameInstant(la.RemoteUpdatedAt, ra.UpdatedAt) {
+		t.Fatalf("accept left remote image %q, local image %q, proposal %v, remote timestamps %v and %v",
+			ra.FeaturedImage, la.FeaturedImage, e.remote.hasProposal(id), ra.UpdatedAt, la.RemoteUpdatedAt)
+	}
+	for _, img := range images {
+		got, err := os.ReadFile(filepath.Join(e.local.uploadDir, img.Name))
+		if err != nil || !bytes.Equal(got, img.Data) {
+			t.Errorf("synced image %s: read %d bytes, want %d (%v)", img.Name, len(got), len(img.Data), err)
+		}
+	}
+
+	seedRemoteLiveProposal(t, e, id, proposalB, mcp.ProposalChanges{FeaturedImage: strPtr("")})
+	body, action, form = openRemoteProposal(t, ed, id)
+	expectContains(t, body, `src="`+proxyURL+`"`, ">なし</span>")
+	expectRedirect(t, submitProposal(ed, action, form, SyncProposalDiscard), "/admin/manuscripts?flash=remote_proposal_discarded")
+	if ra, la := e.remote.getArticle(id), e.local.mustGetArticle(id); ra.FeaturedImage != imageURL || la.FeaturedImage != imageURL || e.remote.hasProposal(id) {
+		t.Errorf("discard left remote image %q, local image %q, proposal %v", ra.FeaturedImage, la.FeaturedImage, e.remote.hasProposal(id))
+	}
+}
+
 // 「届いた原稿」は校閲待ちと作成中の下書きを分けて並べ、状態を短いピルで、操作を短いボタンで示す。
 func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 	t.Parallel()
@@ -332,7 +658,7 @@ func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 	expectNotContainsAny(t, "draft item", d, "data-remote-inbox-publish=", `data-force="1"`, "変更案あり")
 	expectContains(t, itemHTML(t, body, taken), `data-force="1"`, "引き継ぐ", "鈴木さんの編集を引き継ぎます")
 
-	// この PC で編集中の記事には「引き継ぐ」を出さない。
+	// この PC で編集中の記事はタイトルからそのまま編集でき、引き継ぎは不要。
 	path := "/admin/remote/pending/" + draft
 	editURL := "/admin/articles/" + draft + "/edit"
 	var received struct {
@@ -344,8 +670,8 @@ func TestManuscriptInboxDraftsAndPills(t *testing.T) {
 		t.Fatalf("first receive: %+v", received)
 	}
 	d = itemHTML(t, ed.get("/admin/manuscripts").Body, draft)
-	expectContains(t, d, "この PC で編集中", `data-checkout="here"`, `data-remote-inbox-import="`+draft+`" data-draft`, ">受け取る<")
-	expectNotContainsAny(t, "checked out here", d, `data-force="1"`, "別PCで編集中", "data-inbox-edit", editURL)
+	expectContains(t, d, "この PC で編集中", `data-checkout="here"`, `data-remote-inbox-import="`+draft+`" data-draft`, ">受け取る<", `href="`+editURL+`"`)
+	expectNotContainsAny(t, "checked out here", d, `data-force="1"`, "別PCで編集中", "data-inbox-edit")
 
 	// 内容が同じなら、公開サーバーの更新日時が変わっていても、ローカルの版を増やさずに開ける。
 	before := e.local.mustGetArticle(draft)
@@ -412,7 +738,8 @@ func TestArticleEditChecksForRemoteUpdates(t *testing.T) {
 	editURL := "/admin/articles/" + id + "/edit"
 	expectStatus(t, ed.postJSON(path+"/import", nil, nil), http.StatusOK)
 	expectContains(t, ed.get("/admin").Body, "書きかけの下書き")
-	expectContains(t, ed.get("/admin/articles?status=draft").Body, editURL)
+	expectNotContains(t, ed.get("/admin/articles?status=draft").Body, editURL)
+	expectContains(t, itemHTML(t, ed.get("/admin/manuscripts").Body, id), `href="`+editURL+`"`)
 	edit := ed.get(editURL)
 	expectStatus(t, edit, http.StatusOK)
 	expectContains(t, edit.Body, `id="remote-update-banner" hidden`, `data-remote-check-update="`+id+`"`, "差分を確認して取り込む", "/static/js/remote_sync.js?v=")
@@ -532,6 +859,12 @@ func TestArticleEditChecksForRemoteUpdatesAsWriter(t *testing.T) {
 	local := e.local.mustGetArticle(id)
 	mirror := *local
 	mirror.Title, mirror.ContentMarkdown = "公開サーバーにある下書き", "公開サーバー側の本文"
+	// 公開サーバーにある書き手自身の下書き（執筆者はこの PC の招待の同期ユーザー。書き手が読めるのは自分の公開前の記事だけ）。
+	writerID, err := e.remote.server.syncUser(t.Context(), e.remote.claimsOf(e.local.server.loadRemoteConfig().Token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirror.AuthorID, mirror.LastEditedBy = writerID, writerID
 	seedArticle(t, e.remote.db, mirror)
 	edit := w.get("/admin/articles/" + id + "/edit")
 	expectStatus(t, edit, http.StatusOK)

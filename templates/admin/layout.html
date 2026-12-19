@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-title" content="SORUS">
   <meta name="csrf-token" content="{{.CSRFToken}}">
   <title>{{.Title}} | {{if .SiteName}}{{.SiteName}}{{else}}SORUS{{end}}</title>
-  <link rel="manifest" href="/manifest.json">
+  {{if not .ReaderSite.External}}<link rel="manifest" href="/manifest.json">{{end}}
   <meta name="theme-color" content="#0f172a">
   <link rel="icon"{{with .FaviconType}} type="{{.}}"{{end}} href="{{.FaviconURL}}">
   <link rel="apple-touch-icon" href="{{.FaviconURL}}">
@@ -81,9 +81,9 @@
        ボタンは画面全体でここの1つだけ。押すと static/js/remote_sync.js が POST /admin/remote/settings/push を送る。
        メディアライブラリ（RemoteBannerStandby）では未反映が無くても隠して置き、タグを変えたら static/js/media.js が
        「フォトギャラリー／メディア」を足して出す（data-remote-dirty-label-media・data-remote-dirty-sep）。 */}}
-  {{$articleSummary := .RemoteDirtyArticleSummary}}
+  {{$articleSummary := .ManualRemoteArticleSummary}}
   {{if or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby}}
-  <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if not (or .RemoteDirty .RemoteDirtyArticles)}} hidden{{end}}>
+  <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if not (or .RemoteDirty $articleSummary.Count)}} hidden{{end}}>
     <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm text-amber-900">
       <div class="min-w-0">
         <p id="remote-dirty-items" data-remote-dirty="{{range $i, $k := .RemoteDirty}}{{if $i}},{{end}}{{$k}}{{end}}"
@@ -93,7 +93,7 @@
           <span class="font-semibold">{{$.T "admin_layout_some_settings_have_not_been"}}</span>
           {{range $i, $k := .RemoteDirty}}{{if $i}}{{$.T "remote_dirty_separator"}}{{end}}<span class="whitespace-nowrap" data-remote-dirty-item="{{$k}}">{{if eq $k "general"}}{{$.T "settings_nav_general"}}{{else if eq $k "theme"}}{{$.T "settings_nav_appearance"}}{{else if eq $k "structure"}}{{$.T "structure"}}{{else if eq $k "media"}}{{$.T "admin_layout_photo_gallery_media"}}{{else}}{{$k}}{{end}}</span>{{end}}
         </p>
-        <p id="remote-dirty-articles" class="[overflow-wrap:anywhere]"{{if not .RemoteDirtyArticles}} hidden{{end}}>
+        <p id="remote-dirty-articles" class="[overflow-wrap:anywhere]"{{if not $articleSummary.Count}} hidden{{end}}>
           <a href="{{$articleSummary.Href}}" class="font-semibold underline">{{$articleSummary.Text}}</a>
           <span>{{$articleSummary.Reason}}</span>
         </p>
@@ -193,11 +193,13 @@
       });
     });
   })();
+  {{if not .ReaderSite.External}}
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', function() {
       navigator.serviceWorker.register('/sw.js').catch(function() {});
     });
   }
+  {{end}}
   </script>
   {{block "scripts" .}}{{end}}
   {{- /* 共通バナーのボタンを動かす。画面側でも読み込んでいるときは remote_sync.js が二重に動かないようにしている。 */ -}}

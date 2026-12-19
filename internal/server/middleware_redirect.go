@@ -122,7 +122,8 @@ func normalizeRedirectPath(p string) string {
 
 // redirectMiddleware は redirects テーブルに登録された旧パスへの GET/HEAD を転送先へ転送する。
 // ルーティングより前（Echo#Pre）で動かし、存在しないパスでも転送できるようにする。
-// 管理画面と静的アセットは対象外。パスだけで一致した場合、元のクエリ文字列は転送先へ引き継ぐ。
+// 管理画面・静的アセット・アップロード画像・Headless 向けの公開データ（/api-data/*。取り込んだ旧パーマリンクと重なっても、
+// ライブの配信と静的な書き出しの内部の要求を転送で壊さない）は対象外。パスだけで一致した場合、元のクエリ文字列は転送先へ引き継ぐ。
 //
 // 公開中の固定ページ自身の URL（/<slug>）は転送しない。WordPress から取り込んだ固定ページは旧パーマリンク
 // （/<slug>/）から /articles/<slug> への転送を持つが、/articles/<slug> はページを /<slug> へ戻すため循環する。
@@ -135,7 +136,8 @@ func (s *Server) redirectMiddleware() echo.MiddlewareFunc {
 				return next(c)
 			}
 			p := req.URL.Path
-			if p == "/admin" || strings.HasPrefix(p, "/admin/") || strings.HasPrefix(p, "/static/") || strings.HasPrefix(p, UploadURLPrefix) {
+			if p == "/admin" || strings.HasPrefix(p, "/admin/") || strings.HasPrefix(p, "/static/") || strings.HasPrefix(p, UploadURLPrefix) ||
+				p == headlessDataPrefix || strings.HasPrefix(p, headlessDataPrefix+"/") {
 				return next(c)
 			}
 			// 英語トップ（/en, /en/）は予約パスであり、リダイレクトテーブルで横取りしない

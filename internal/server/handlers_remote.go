@@ -1036,6 +1036,9 @@ type remoteSettingsData struct {
 	BulkActive  bool
 	BulkPlan    remoteBulkPlan
 	BulkStatus  remoteBulkStatus
+	// Headless は「ほかのサイトやアプリで使う」（partials/headless_settings.html）。設定を公開サーバーへ反映できるとき
+	// （CanPushSettings）だけ出す（保存した設定は「公開サーバーへ反映する」で公開サーバーに送る）。
+	Headless *headlessView
 }
 
 func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSettingsData {
@@ -1061,6 +1064,7 @@ func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSett
 	d.CanPushSettings = user.HasRole(auth.RoleAdmin) && d.Permissions.SyncSettings
 	if d.CanPushSettings {
 		d.PushConfirm = s.remotePushConfirm(c)
+		d.Headless = s.headlessViewFor(c, headlessReturnRemote)
 	}
 	d.Role = roleWordsFor(info.Role, string(language(c)))
 	d.ExpiryText = expiryTextFor(info.ExpiresAt, s.now(), string(language(c)))
@@ -1628,8 +1632,14 @@ type remotePendingItem struct {
 // 記事の種類が無効なときは、欠落の一覧を空として扱わず、通常の応答エラー（remoteCodeUnreadable）として止める。
 // 空配列 [] は non-nil の空スライスとして読めるため正常に通る（欠落・null だけが nil になり拒否される）。
 func fetchRemoteQueue(ctx context.Context, cfg remoteConfig) (*SyncPendingResponse, error) {
+	return fetchRemoteQueueFor(ctx, cfg, "")
+}
+
+// fetchRemoteQueueFor は fetchRemoteQueue と同じ一覧を、articleID が空でなければその記事だけに絞って返す（その記事が無い・
+// この招待では読めない記事なら、どの一覧も空）。
+func fetchRemoteQueueFor(ctx context.Context, cfg remoteConfig, articleID string) (*SyncPendingResponse, error) {
 	var out SyncPendingResponse
-	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchPending}, &out); err != nil {
+	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchPending, ArticleID: articleID}, &out); err != nil {
 		return nil, err
 	}
 	if out.Action != SyncActionFetchPending ||
@@ -1644,6 +1654,38 @@ func fetchRemoteQueue(ctx context.Context, cfg remoteConfig) (*SyncPendingRespon
 		}
 	}
 	return &out, nil
+}
+
+// remoteOwnAuthorID は、招待 token で公開サーバーに書いた記事の執筆者 ID（公開サーバーの syncUserID。招待の jti から決まる）を
+// 返す。招待が読めなければ空。
+func remoteOwnAuthorID(token string, now time.Time) string {
+	info, err := parseRemoteToken(token, now)
+	if err != nil || info.ID == "" {
+		return ""
+	}
+	return syncUserID(&auth.Claims{ID: info.ID})
+}
+
+// fetchOwnRemoteArticles は、この PC の招待で公開サーバーに書いた自分の公開前の記事（下書き・校閲待ち・予約中）を、fetch_pending で
+// 読んで返す（下書き・校閲待ち・予約中の順）。書き手の招待でも使える（公開サーバーは書き手に自分の記事だけを返す）。編集者以上の
+// 招待ではほかの人の記事も返るため、執筆者が自分（remoteOwnAuthorID）の記事に絞る。別の PC や公開サーバーの AI アプリで書いた
+// 自分の記事を、この PC の記事一覧に並べるのに使う。
+func (s *Server) fetchOwnRemoteArticles(ctx context.Context, cfg remoteConfig) ([]SyncPendingArticle, error) {
+	me := remoteOwnAuthorID(cfg.Token, s.now())
+	if me == "" {
+		return nil, errRemoteTokenFormat
+	}
+	queue, err := fetchRemoteQueue(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	own := []SyncPendingArticle{}
+	for _, p := range slices.Concat(queue.Drafts, queue.Articles, queue.Scheduled) {
+		if p.AuthorID == me {
+			own = append(own, p)
+		}
+	}
+	return own, nil
 }
 
 // handleRemotePending は公開サーバーの校閲待ちの記事を一覧で返す。あわせて、公開サーバーで予約中の記事（scheduled）と、
@@ -1806,6 +1848,8 @@ func (s *Server) handleRemotePublishedImport(c echo.Context) error {
 		return remoteFailure(c, err)
 	case out.Article.ID != id:
 		return echo.NewHTTPError(http.StatusBadGateway, i18n.Translate(lang, "remote_error_unreadable"))
+	case !s.remoteReadableBy(currentUser(c), cfg, &out.Article):
+		return echo.NewHTTPError(http.StatusForbidden, i18n.Translate(lang, "article_err_edit_other_writer"))
 	case out.Article.Status != article.StatusPublished:
 		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_local_unimportable", i18n.Translate(lang, "status_"+string(out.Article.Status))))
 	}
@@ -2123,6 +2167,10 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 	var re *remoteError
 	lang := string(language(c))
 	switch {
+	case check && remoteNotReadable(err):
+		// 公開サーバーにこの PC が受け取れる記事が無い（この PC だけの記事、書き手には読めないほかの人の公開前の記事）。
+		// 確かめる更新は無いため、通信の失敗にせず静かに終える。
+		return c.NoContent(http.StatusNoContent)
 	case errors.As(err, &re) && (re.Status == http.StatusNotFound || re.Status == http.StatusConflict):
 		return remoteStatusFailure(c, re)
 	case check && re != nil:
@@ -2132,6 +2180,12 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 		return remoteFailure(c, err)
 	case out.Article.ID != id:
 		return echo.NewHTTPError(http.StatusBadGateway, i18n.Translate(lang, "remote_error_unreadable"))
+	case !s.remoteReadableBy(user, cfg, &out.Article):
+		// 招待が編集者以上でも、この PC の書き手には、公開サーバーが書き手の招待に断る記事（403）と同じに扱う。
+		if check {
+			return c.NoContent(http.StatusNoContent)
+		}
+		return echo.NewHTTPError(http.StatusForbidden, i18n.Translate(lang, "article_err_edit_other_writer"))
 	}
 	published := out.Article.Status == article.StatusPublished || local != nil && local.Status == article.StatusPublished
 	if published && !user.HasRole(auth.RoleEditor) {
@@ -2171,7 +2225,8 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 // pullPublishedRemote は、公開サーバーで公開中・予約中の記事 p で、この PC の同じ記事を置き換える（食い違いの画面の
 // 「サーバー版を取り込む」）。公開中・予約中の記事をこの PC で書き換えるのは公開の操作のため、招待の役割（公開サーバーが
 // 確かめる）に加えて、この PC の利用者にも編集者以上を求め、書き手なら 403 を返す。この PC に記事が無ければ 404、ほかの人が
-// この PC で編集中・取り込む間に保存されたら 409 を返す。
+// この PC で編集中・取り込む間に保存されたら 409 を返す。取り込んだら、その記事の添付資料の取り込みをバックグラウンドで始める
+// （SyncAttachmentsFromRemote。続けて開く編集画面が終わりを待つ）。
 func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article) error {
 	lang := string(language(c))
 	if local != nil && local.Status == article.StatusDeleted {
@@ -2199,6 +2254,7 @@ func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPe
 			return err
 		}
 	}
+	s.startRemoteAttachments(cfg, p.ID, currentUser(c).ID, false)
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":     "remote_pulled",
 		"message":  i18n.Translate(lang, "remote_pulled"),
@@ -2305,6 +2361,7 @@ func (s *Server) checkRemoteOverwriteBase(c echo.Context, cfg remoteConfig, p *S
 
 // importRemoteArticle は公開サーバーの記事 p をこの PC に取り込む。checkout なら公開サーバーに編集中の印を付ける。
 // 上書きは表示した版（base_updated_at・base_fingerprint）を確かめ、公開サーバーで変わっていれば最新の差分を返す。
+// 取り込んだら、その記事の添付資料の取り込みをバックグラウンドで始める（SyncAttachmentsFromRemote）。
 func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPendingArticle, overwrite, checkout bool, compared *article.Article) error {
 	// 取り込めない記事なら、画像をダウンロードする前に断る。
 	a, created, err := s.verifyRemoteImport(c, p)
@@ -2376,6 +2433,7 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		s.trackScheduled(c, id)
 	}
 	imported = true
+	s.startRemoteAttachments(cfg, id, user.ID, false)
 
 	code := "remote_imported"
 	if p.Status == article.StatusDraft {
@@ -2475,10 +2533,14 @@ func (s *Server) handleRemotePublish(c echo.Context) error {
 	}
 	lang := string(language(c))
 	note := s.refreshAfterPartial(c, cfg, local, out.Article, nil)
-	// 公開サーバーに BaseURL が無いと URL はサイトルートからのパスになるため、設定中の URL を補う。
-	publicURL := out.Article.URL
-	if strings.HasPrefix(publicURL, "/") {
-		publicURL = cfg.URL + publicURL
+	s.rememberRemoteSite(cfg, out.ExternalSite)
+	publicURL := ""
+	if !s.externalSite() && !out.ExternalSite {
+		// 公開サーバーに BaseURL が無いと URL はサイトルートからのパスになるため、設定中の URL を補う。
+		publicURL = out.Article.URL
+		if strings.HasPrefix(publicURL, "/") {
+			publicURL = cfg.URL + publicURL
+		}
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":    "remote_approved",
@@ -2504,6 +2566,31 @@ const remoteScheduleDefaultMargin = 5 * time.Minute
 func remoteConnectionKey(cfg remoteConfig) string {
 	sum := sha256.Sum256([]byte(cfg.endpoint() + "\n" + cfg.Token))
 	return hex.EncodeToString(sum[:])
+}
+
+// rememberRemoteSite は、同期応答で確認できた外部表示を記事リンクの抑止にだけ使う。
+// 未反映の設定を上書きしたり、ほかの接続で受け取った URL を使ったりしない。
+func (s *Server) rememberRemoteSite(cfg remoteConfig, external bool) {
+	key := remoteConnectionKey(cfg)
+	s.remoteSync.mu.Lock()
+	defer s.remoteSync.mu.Unlock()
+	if external {
+		s.remoteSync.externalSiteKey = key
+	} else if s.remoteSync.externalSiteKey == key {
+		s.remoteSync.externalSiteKey = ""
+	}
+}
+
+// externalArticleSite は PC と公開サーバーのどちらかが外部表示なら true。
+// 記事ごとの URL 規則は外部サイトが決めるため、SORUS のパスを案内しない。
+func (s *Server) externalArticleSite() bool {
+	if s.externalSite() {
+		return true
+	}
+	s.remoteSync.mu.Lock()
+	key := s.remoteSync.externalSiteKey
+	s.remoteSync.mu.Unlock()
+	return key != "" && s.remotePublishActive() && key == remoteConnectionKey(s.loadRemoteConfig())
 }
 
 // remoteScheduleView は「日時を決めて予約」の選択肢を出すかと、日時の入力欄の値。
@@ -2820,6 +2907,11 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 	settings.AIEnabled = &aiOn
 	revokeMCP := s.remoteRevokeMCPPending()
 	settings.RevokeAllMCP = revokeMCP
+	// 「ほかのサイトやアプリで使う」の「公開したら知らせる URL」「読者が見るサイト」も、ほかの基本設定と同じく PC の値を送る
+	// （空なら公開サーバーでも消す）。公開サーバーは、読者に見える内容が変わるたびにこの URL へ知らせ、「読者が見るサイト」が
+	// あれば HTML のページを出さない。
+	hook, externalSite := s.getSetting(settingDeployHookURL, ""), s.externalSiteURL()
+	settings.DeployHookURL, settings.ExternalSiteURL = &hook, &externalSite
 
 	ctx := c.Request().Context()
 	client := remoteHTTPClient
@@ -2880,10 +2972,13 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 	if out.Settings.SiteMenu == nil || out.Settings.ShowAuthor == nil ||
 		out.Settings.OGImageDesign == nil || *out.Settings.OGImageDesign != general.OGImageDesign ||
 		out.Settings.SiteFooterMenu == nil || out.Settings.FrontSections == nil ||
-		out.Settings.AIEnabled == nil || out.Settings.SiteOGImage != general.SiteOGImage {
+		out.Settings.AIEnabled == nil || out.Settings.SiteOGImage != general.SiteOGImage ||
+		out.Settings.ExternalSiteURL == nil || *out.Settings.ExternalSiteURL != externalSite ||
+		out.Settings.DeployHookSet == nil || *out.Settings.DeployHookSet != (hook != "") {
 		return &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
 			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))}, nil
 	}
+	s.rememberRemoteSite(cfg, externalSite != "")
 	msg += s.remoteAIResultNote(c, out, aiOn, revokeMCP)
 	{
 		// フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）は公開サーバーの media をタグで引くため、
