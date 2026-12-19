@@ -12,7 +12,7 @@ require (
 	github.com/microcosm-cc/bluemonday v1.0.27
 	github.com/pkg/sftp v1.13.10
 	github.com/yuin/goldmark v1.8.6
-	golang.org/x/crypto v0.51.0
+	golang.org/x/crypto v0.52.0
 	golang.org/x/image v0.29.0
 	golang.org/x/net v0.55.0
 	golang.org/x/sys v0.45.0
