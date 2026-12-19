@@ -11,8 +11,8 @@
 # バックアップ（稼働中でも可）:
 #   docker exec <container> /sorus backup /data/backups/manual.db
 
-# go.mod が go 1.25 を要求し、公式イメージは GOTOOLCHAIN=local のため 1.25 以上を使う。
-ARG GO_VERSION=1.25
+# go.mod が go 1.26 を要求し、公式イメージは GOTOOLCHAIN=local のため 1.26 以上を使う。
+ARG GO_VERSION=1.26
 
 FROM golang:${GO_VERSION}-alpine AS build
 RUN apk add --no-cache ca-certificates tzdata

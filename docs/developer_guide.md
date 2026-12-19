@@ -66,7 +66,7 @@ flowchart LR
 
 ### 前提要件
 * Linux / macOS / Windows WSL2
-* Go 1.25 以上
+* Go 1.26 以上
 
 ### 起動手順
 ```bash
@@ -168,7 +168,7 @@ make test
 
 **Windows（PowerShell）**
 
-1. Go（1.25 以上）を入れます。入れたら PowerShell を開き直します。
+1. Go（1.26 以上）を入れます。入れたら PowerShell を開き直します。
    ```powershell
    winget install GoLang.Go
    go version

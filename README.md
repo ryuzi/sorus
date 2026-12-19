@@ -28,7 +28,7 @@ curl -fsSL https://github.com/ryuzi/sorus/releases/latest/download/install.sh | 
 
 ### (b) ソースから動かして試す
 
-Go 1.25 以上が必要です。
+Go 1.26 以上が必要です。
 
 ```bash
 git clone https://github.com/ryuzi/sorus.git

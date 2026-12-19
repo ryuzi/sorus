@@ -19,7 +19,7 @@ import (
 // 引数（1行1個）・作業ディレクトリ・ENV_FILE を $FAKE_GO_LOG のディレクトリに記録する。
 const fakeGoScript = `#!/bin/sh
 if [ "$1" = env ]; then
-  echo go1.25.0
+  echo go1.26.0
   exit 0
 fi
 : > "$FAKE_GO_LOG/args"
