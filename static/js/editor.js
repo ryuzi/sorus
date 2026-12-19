@@ -65,7 +65,7 @@
     };
     var updateSlugPreview = function () {
       var page = kindSelect && kindSelect.value === 'page';
-      slugPrefix.textContent = slugPreview.getAttribute(page ? 'data-prefix-page' : 'data-prefix-post') || '';
+      if (slugPrefix) slugPrefix.textContent = slugPreview.getAttribute(page ? 'data-prefix-page' : 'data-prefix-post') || '';
       slugValue.textContent = slugify(slugInput.value) || slugify(titleInput ? titleInput.value : '') || 'article';
     };
     [slugInput, titleInput, kindSelect].forEach(function (el) {
@@ -99,11 +99,7 @@
         categoryPart.textContent = option ? option.textContent : '';
         categoryPart.hidden = isPage || !option;
       }
-      if (slugPart) {
-        var prefix = document.getElementById('slug-preview-prefix');
-        var value = document.getElementById('slug-preview-value');
-        if (prefix && value) slugPart.textContent = prefix.textContent + value.textContent;
-      }
+      if (slugPart && slugValue) slugPart.textContent = (slugPrefix ? slugPrefix.textContent : '') + slugValue.textContent;
       if (imagePart && featuredEl) imagePart.textContent = settingsSummary.getAttribute(featuredEl.value ? 'data-label-image-set' : 'data-label-image-none') || '';
       if (excerptPart && excerptEl) {
         excerptPart.textContent = settingsSummary.getAttribute('data-label-excerpt-set') || '';

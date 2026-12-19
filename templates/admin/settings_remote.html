@@ -71,11 +71,12 @@
   {{if $d.CanInvite}}
   <section class="mb-6 rounded-xl border border-neutral-200 bg-white p-6 shadow-sm" data-remote-invites aria-labelledby="remote-invite-title">
     <h2 id="remote-invite-title" class="flex items-center text-sm font-semibold text-neutral-800">{{$.T "settings_remote_invite"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "settings_remote_invite_people_who_will_send_articles"}}</span><span>{{$.T "settings_remote_they_can_join_by_opening_settings"}}</span></span></span></h2>
-    <form id="remote-invite-form" class="mt-4 grid gap-3 sm:grid-cols-[1fr_11rem_9rem_auto] sm:items-end" autocomplete="off">
+    <form id="remote-invite-form" class="mt-4 grid gap-3 lg:grid-cols-2 lg:items-start xl:grid-cols-[minmax(0,1fr)_14rem_9rem_auto]" autocomplete="off">
       <div>
-        <label for="invite_name" class="block text-xs font-semibold text-neutral-700">{{$.T "category_name"}}</label>
-        <input id="invite_name" name="name" type="text" required maxlength="100" placeholder="{{$.T "setup_display_name_example"}}"
+        <label for="invite_name" class="block text-xs font-semibold text-neutral-700">{{$.T "invite_author_name"}}</label>
+        <input id="invite_name" name="name" type="text" required maxlength="100" aria-describedby="invite-name-error" placeholder="{{$.T "setup_display_name_example"}}"
                class="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none">
+        <p id="invite-name-error" class="mt-1 text-xs text-rose-700" role="alert" hidden></p>
       </div>
       <div>
         <label for="invite_role" class="block text-xs font-semibold text-neutral-700">{{$.T "settings_remote_role"}}</label>
@@ -95,7 +96,7 @@
           <option value="1095">{{$.T "settings_remote_3_years"}}</option>
         </select>
       </div>
-      <button type="submit" class="btn btn-primary btn-md">{{$.T "settings_remote_create_invite_code"}}</button>
+      <button type="submit" class="btn btn-primary btn-md lg:mt-5">{{$.T "settings_remote_create_invite_code"}}</button>
     </form>
 
     <div id="remote-invite-result" class="notice notice-success mt-4" role="status" aria-live="polite" hidden>

@@ -700,9 +700,10 @@ type SyncProposalResponse struct {
 // Images は記事の本文・アイキャッチが参照する画像のうち、公開サーバーの uploads/ にあるファイル名（サイズ違いを含む。
 // 無ければ空配列）。PC は /uploads/<名前> から取得する。
 type SyncPullArticleResponse struct {
-	Action  string             `json:"action"`
-	Article SyncPendingArticle `json:"article"`
-	Images  []string           `json:"images"`
+	ExternalSite bool               `json:"external_site,omitempty"`
+	Action       string             `json:"action"`
+	Article      SyncPendingArticle `json:"article"`
+	Images       []string           `json:"images"`
 }
 
 // SyncPendingResponse は fetch_pending の応答。Articles は更新日時の古い順で、該当が無ければ空配列。
@@ -726,15 +727,19 @@ type SyncPendingResponse struct {
 
 // SyncPublishedResponse は fetch_published の応答。公開済み記事の一覧と次ページの有無を返す。
 type SyncPublishedResponse struct {
-	Action   string               `json:"action"`
-	Articles []SyncPendingArticle `json:"articles"`
-	HasMore  bool                 `json:"has_more"`
+	// ExternalSite は公開サーバーが読者向け HTML を配信しないことを知らせる。記事の同期内容には含めない。
+	ExternalSite bool                 `json:"external_site,omitempty"`
+	Action       string               `json:"action"`
+	Articles     []SyncPendingArticle `json:"articles"`
+	HasMore      bool                 `json:"has_more"`
 }
 
 // SyncPublishResponse は publish_article・schedule_article・unschedule_article・unpublish_article の応答。Article は操作した後の記事。
 type SyncPublishResponse struct {
-	Action  string         `json:"action"`
-	Article SyncArticleRef `json:"article"`
+	// ExternalSite は校閲承認時、Article.URL を読者向けのリンクに使えないことを知らせる。
+	ExternalSite bool           `json:"external_site,omitempty"`
+	Action       string         `json:"action"`
+	Article      SyncArticleRef `json:"article"`
 	// Fingerprint は unpublish_article で下書きに戻した後の、同期する項目の印（SyncSubmitResponse.Fingerprint と同じもの）。
 	// PC は Article.UpdatedAt とともに、次に送るときの照合の基準にする（自分の取り下げを食い違いと見なさない）。
 	Fingerprint string `json:"fingerprint,omitempty"`
@@ -786,16 +791,17 @@ type SyncAnalyticsArticle struct {
 // Daily はちょうど Days 日分（古い順）。TopPages・Referrers は閲覧数の多い順に最大 analytics.TopLimit 件。
 // Articles は直近 Days 日に読まれた記事（ゴミ箱の記事を除く。閲覧数の多い順）。
 type SyncAnalyticsReportResponse struct {
-	Action     string                  `json:"action"`
-	Days       int                     `json:"days"`
-	Today      SyncAnalyticsTotals     `json:"today"`
-	Yesterday  SyncAnalyticsTotals     `json:"yesterday"`
-	Period     SyncAnalyticsTotals     `json:"period"`
-	PrevPeriod SyncAnalyticsTotals     `json:"prev_period"`
-	Daily      []SyncAnalyticsDay      `json:"daily"`
-	TopPages   []SyncAnalyticsPage     `json:"top_pages"`
-	Referrers  []SyncAnalyticsReferrer `json:"referrers"`
-	Articles   []SyncAnalyticsArticle  `json:"articles"`
+	ExternalSite bool                    `json:"external_site,omitempty"`
+	Action       string                  `json:"action"`
+	Days         int                     `json:"days"`
+	Today        SyncAnalyticsTotals     `json:"today"`
+	Yesterday    SyncAnalyticsTotals     `json:"yesterday"`
+	Period       SyncAnalyticsTotals     `json:"period"`
+	PrevPeriod   SyncAnalyticsTotals     `json:"prev_period"`
+	Daily        []SyncAnalyticsDay      `json:"daily"`
+	TopPages     []SyncAnalyticsPage     `json:"top_pages"`
+	Referrers    []SyncAnalyticsReferrer `json:"referrers"`
+	Articles     []SyncAnalyticsArticle  `json:"articles"`
 	// DayEndsIn は集計に使った公開サーバーの日（サイトのタイムゾーンの今日。Daily の最後の日付）が終わるまでの秒数（1秒
 	// 未満は切り捨て）。PC は読んだ数字をこれより長く覚えない（公開サーバーの日付が変わったら読み直す）。0 なら覚えない。
 	// 公開サーバーはいつも返す（0 でも送る）。PC は無い・null の応答を読めない応答とする（ポインタはそれを見分けるため）。

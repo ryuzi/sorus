@@ -78,7 +78,7 @@
           <button type="submit" id="publish-replace-site" class="btn btn-primary btn-md">{{$.T "js_pub_replace"}}</button>
         </form>
         {{end}}
-        {{if and .OK .SiteURL}}<p class="mt-3"><a href="{{.SiteURL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">{{$.T "js_pub_open_site"}}</a> <span class="ml-2 break-all text-xs">{{.SiteURL}}</span></p>{{end}}
+        {{if and .OK .SiteURL}}<p class="mt-3"><a href="{{.SiteURL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">{{if .ExternalSite}}{{$.T "open_reader_site"}}{{else}}{{$.T "js_pub_open_site"}}{{end}}</a> <span class="ml-2 break-all text-xs">{{.SiteURL}}</span></p>{{end}}
         {{with .Error}}<details class="mt-2"><summary class="cursor-pointer text-xs">{{$.T "js_details"}}</summary><pre class="mt-1 whitespace-pre-wrap break-all text-xs">{{.}}</pre></details>{{end}}
         <p class="mt-2 text-xs opacity-75">{{$.T "publish_page_result_of_the_update_finished_at" .FinishedText}}</p>
       </div>

@@ -1214,9 +1214,10 @@ func (s *Server) syncFetchPublished(c echo.Context, req *SyncRequest) error {
 		articles[i].PendingProposal.dropContents()
 	}
 	return c.JSON(http.StatusOK, SyncPublishedResponse{
-		Action:   SyncActionFetchPublished,
-		Articles: articles,
-		HasMore:  hasMore,
+		ExternalSite: s.externalSite(),
+		Action:       SyncActionFetchPublished,
+		Articles:     articles,
+		HasMore:      hasMore,
 	})
 }
 
@@ -1400,7 +1401,7 @@ func (s *Server) syncPullArticle(c echo.Context, claims *auth.Claims, req *SyncR
 			}
 		}
 	}
-	return c.JSON(http.StatusOK, SyncPullArticleResponse{Action: SyncActionPullArticle, Article: p, Images: images})
+	return c.JSON(http.StatusOK, SyncPullArticleResponse{Action: SyncActionPullArticle, Article: p, Images: images, ExternalSite: s.externalSite()})
 }
 
 // syncPublishArticle は校閲待ちの記事を公開する。article と images がある場合は内容も更新してから直接公開する。
@@ -1466,7 +1467,7 @@ func (s *Server) syncPublishArticle(c echo.Context, claims *auth.Claims, req *Sy
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, SyncPublishResponse{Action: SyncActionPublishArticle, Article: ref})
+	return c.JSON(http.StatusOK, SyncPublishResponse{Action: SyncActionPublishArticle, Article: ref, ExternalSite: s.externalSite()})
 }
 
 // verifySyncPartialPreconditions checks active checkout, required BaseUpdatedAt, and optional BaseFingerprint.

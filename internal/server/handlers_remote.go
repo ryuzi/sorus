@@ -2533,10 +2533,14 @@ func (s *Server) handleRemotePublish(c echo.Context) error {
 	}
 	lang := string(language(c))
 	note := s.refreshAfterPartial(c, cfg, local, out.Article, nil)
-	// 公開サーバーに BaseURL が無いと URL はサイトルートからのパスになるため、設定中の URL を補う。
-	publicURL := out.Article.URL
-	if strings.HasPrefix(publicURL, "/") {
-		publicURL = cfg.URL + publicURL
+	s.rememberRemoteSite(cfg, out.ExternalSite)
+	publicURL := ""
+	if !s.externalSite() && !out.ExternalSite {
+		// 公開サーバーに BaseURL が無いと URL はサイトルートからのパスになるため、設定中の URL を補う。
+		publicURL = out.Article.URL
+		if strings.HasPrefix(publicURL, "/") {
+			publicURL = cfg.URL + publicURL
+		}
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":    "remote_approved",
@@ -2562,6 +2566,31 @@ const remoteScheduleDefaultMargin = 5 * time.Minute
 func remoteConnectionKey(cfg remoteConfig) string {
 	sum := sha256.Sum256([]byte(cfg.endpoint() + "\n" + cfg.Token))
 	return hex.EncodeToString(sum[:])
+}
+
+// rememberRemoteSite は、同期応答で確認できた外部表示を記事リンクの抑止にだけ使う。
+// 未反映の設定を上書きしたり、ほかの接続で受け取った URL を使ったりしない。
+func (s *Server) rememberRemoteSite(cfg remoteConfig, external bool) {
+	key := remoteConnectionKey(cfg)
+	s.remoteSync.mu.Lock()
+	defer s.remoteSync.mu.Unlock()
+	if external {
+		s.remoteSync.externalSiteKey = key
+	} else if s.remoteSync.externalSiteKey == key {
+		s.remoteSync.externalSiteKey = ""
+	}
+}
+
+// externalArticleSite は PC と公開サーバーのどちらかが外部表示なら true。
+// 記事ごとの URL 規則は外部サイトが決めるため、SORUS のパスを案内しない。
+func (s *Server) externalArticleSite() bool {
+	if s.externalSite() {
+		return true
+	}
+	s.remoteSync.mu.Lock()
+	key := s.remoteSync.externalSiteKey
+	s.remoteSync.mu.Unlock()
+	return key != "" && s.remotePublishActive() && key == remoteConnectionKey(s.loadRemoteConfig())
 }
 
 // remoteScheduleView は「日時を決めて予約」の選択肢を出すかと、日時の入力欄の値。
@@ -2949,6 +2978,7 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 		return &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
 			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))}, nil
 	}
+	s.rememberRemoteSite(cfg, externalSite != "")
 	msg += s.remoteAIResultNote(c, out, aiOn, revokeMCP)
 	{
 		// フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）は公開サーバーの media をタグで引くため、

@@ -245,6 +245,37 @@ func TestRemoteJoinWithInviteCode(t *testing.T) {
 	}
 }
 
+func TestRemoteInviteEmailName(t *testing.T) {
+	t.Parallel()
+	env := newInviteRemoteEnv(t)
+	env.configure("編集長", auth.RoleAdmin)
+	c := env.local.loggedIn(admin)
+	form := url.Values{"name": {"  花子＠編集部  "}, "role": {"editor"}, "ttl_days": {"30"}}
+	for i, tc := range []struct{ label, message string }{
+		{"執筆者名（ペンネーム可）", "記事に表示する名前を入力してください。メールアドレスは使えません。"},
+		{"Author name (pen names welcome)", "Enter a name to show on articles. Email addresses can’t be used."},
+	} {
+		if i == 1 {
+			c.useEnglish()
+		}
+		page := c.get("/admin/settings/remote")
+		expectContains(t, page.Body, tc.label, `aria-describedby="invite-name-error"`, `id="invite-name-error"`)
+		res := c.postJSON("/admin/remote/invites", form, nil)
+		expectStatus(t, res, http.StatusUnprocessableEntity)
+		expectContains(t, res.Body, tc.message, `"field":"name"`)
+		expectNotContains(t, res.Body, "花子", "invite_code")
+	}
+	// 未記録の管理者トークンもまだ使っていない。
+	if n := env.remote.countRows("SELECT COUNT(*) FROM sync_tokens"); n != 0 {
+		t.Fatalf("invalid request reached the public server (%d tokens)", n)
+	}
+	form.Set("name", " @hanako ")
+	expectStatus(t, c.postJSON("/admin/remote/invites", form, nil), http.StatusOK)
+	if n := env.remote.countRows("SELECT COUNT(*) FROM sync_tokens WHERE issued_via = ? AND subject = ?", TokenIssuedViaAPI, "@hanako"); n != 1 {
+		t.Fatalf("issued %d corrected invites", n)
+	}
+}
+
 func TestRemoteInviteAndRevokeFromLocalApp(t *testing.T) {
 	t.Parallel()
 	env := newInviteRemoteEnv(t)

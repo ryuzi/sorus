@@ -88,7 +88,8 @@ func (s *Server) syncAnalyticsReport(c echo.Context, req *SyncRequest) error {
 	}
 
 	res := SyncAnalyticsReportResponse{
-		Action: SyncActionAnalyticsReport, Days: days,
+		ExternalSite: s.externalSite(),
+		Action:       SyncActionAnalyticsReport, Days: days,
 		Today: syncAnalyticsTotals(r.Today), Yesterday: syncAnalyticsTotals(r.Yesterday),
 		Period: syncAnalyticsTotals(r.Period), PrevPeriod: syncAnalyticsTotals(r.PrevPeriod),
 		Daily:     make([]SyncAnalyticsDay, 0, len(r.Daily)),
