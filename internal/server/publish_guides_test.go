@@ -213,7 +213,7 @@ func TestRemotePageGuide(t *testing.T) {
 	join := between(t, res.Body, `<section id="remote-join"`, `</section>`)
 	expectContains(t, join, `id="remote-about"`, "仲間と記事を書き、インターネット上の自分たちのサーバーで公開するしくみです。",
 		`<span class="help-tip-pop" hidden>それぞれの PC の SORUS から記事を提出し、編集者が確かめてから公開します。`,
-		`<a id="remote-about-guide" href="https://github.com/ryuzi/sorus/blob/main/docs/decoupled_sync_guide.md" target="_blank" rel="noopener"`,
+		`<a id="remote-about-guide" href="https://sorus.app/ops-public-only-sync" target="_blank" rel="noopener"`,
 		"公開サーバーとは・用意のしかた（ガイド）")
 	if strings.Index(join, `id="remote-about"`) > strings.Index(join, `<form id="remote-join-form"`) {
 		t.Error("the publish server explanation must come before the join form")
