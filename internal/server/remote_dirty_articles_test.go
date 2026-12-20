@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,124 @@ import (
 	"sorus/internal/article"
 	"sorus/internal/auth"
 )
+
+// 共有の編集者招待で、書き手がオフラインで移した下書きを編集者が完全に削除しても、
+// 送り直すのは書き手が見た版・操作できた範囲だけ。別の PC の印も引き継がない。
+func TestRemoteDirtyWriterDeleteKeepsOriginalAuthority(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "共有の編集者", auth.RoleEditor)
+	s := e.local.server
+	writer, ed := e.local.loggedIn(studentA), e.local.loggedIn(chief)
+	var offline atomic.Bool
+	sent := make(chan SyncRequest, 8)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		var req SyncRequest
+		if json.Unmarshal(data, &req) == nil && req.Action == SyncActionDeleteArticle {
+			sent <- req
+			if offline.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		e.remote.server.Handler().ServeHTTP(w, r)
+	}))
+	onCleanup(t, proxy.Close)
+	cfg := s.loadRemoteConfig()
+	cfg.URL = proxy.URL
+	if err := s.saveRemoteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []string{"published", "checked-out"} {
+		id := syncedDraft(t, e, writer, "書き手の下書き", scenario, article.KindPost)
+		original := e.local.mustGetArticle(id)
+		offline.Store(true)
+		expectRedirect(t, writer.postForm("/admin/articles/"+id+"/delete", url.Values{"force": {"1"}}), "/admin/articles?status=deleted")
+		if scenario == "published" {
+			if _, err := e.remote.db.Exec("UPDATE articles SET status = 'published', published_at = ? WHERE id = ?", ago(time.Hour), id); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := e.remote.server.articles.SetCheckout(t.Context(), id, "他の編集者", "other-pc", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			expectRedirect(t, ed.postForm("/admin/articles/"+id+"/purge", nil), "/admin/articles?status=deleted")
+		}
+		offline.Store(false)
+		s.RetryRemoteDraftSyncs(t.Context())
+		if len(sent) < 2 {
+			t.Fatalf("%s: only %d delete requests", scenario, len(sent))
+		}
+		for len(sent) > 0 {
+			req := <-sent
+			if !req.UnpublishedOnly || req.Force || !equalSyncDate(req.BaseUpdatedAt, original.RemoteUpdatedAt) || req.BaseFingerprint != original.RemoteFingerprint {
+				t.Errorf("%s: unsafe delete: unpublishedOnly=%t force=%t base=%v fp=%q", scenario, req.UnpublishedOnly, req.Force, req.BaseUpdatedAt, req.BaseFingerprint)
+			}
+		}
+		if item := s.remoteDirtyArticles()[id]; !item.Conflict() || item.Retryable() {
+			t.Errorf("%s: missing conflict after retry: %+v", scenario, item)
+		}
+		got, err := e.remote.server.articles.GetByID(id)
+		if err != nil || scenario == "published" && got.Status != article.StatusPublished || scenario == "checked-out" && got.CheckedOutClient != "other-pc" {
+			t.Errorf("%s: server copy = %+v, %v", scenario, got, err)
+		}
+	}
+}
+
+func TestRemoteDirtyPurgeDoesNotRepeatDeliveredTrash(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	s := e.local.server
+	ed := e.local.loggedIn(chief)
+	proxy := newSyncProxy(t, e.remote)
+	proxy.configureVia(e, "佐藤", auth.RoleEditor)
+	proxy.mu.Lock()
+	proxy.block = func(action string, n int) (string, bool) {
+		return "", n == 1 && (action == SyncActionDeleteArticle || action == SyncActionPurgeArticle)
+	}
+	proxy.mu.Unlock()
+	id := syncedDraft(t, e, ed, "二段階の削除", "retry-purge", article.KindPost)
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/delete", nil), "/admin/articles?status=deleted")
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/purge", nil), "/admin/articles?status=deleted")
+	if got := e.remote.getArticle(id).Status; got != article.StatusDeleted {
+		t.Fatalf("trash did not arrive before purge: %v", got)
+	}
+	if err := e.remote.server.articles.RestoreFromTrash(id); err != nil {
+		t.Fatal(err)
+	}
+	s.RetryRemoteDraftSyncs(t.Context())
+	if proxy.count(SyncActionDeleteArticle, id) != 2 || proxy.count(SyncActionPurgeArticle, id) != 2 {
+		t.Error("retry after a delivered trash should only send purge_article")
+	}
+	if got, err := e.remote.server.articles.GetByID(id); err != nil || got.Status != article.StatusDraft {
+		t.Errorf("restored article after purge retry: %+v, %v", got, err)
+	}
+}
+
+func TestRemoteDirtyFailedLocalPurgeRestoresQueue(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	s := e.local.server
+	ed := e.local.loggedIn(chief)
+	fail, _ := remoteArticleFailureProxy(t, e, SyncActionDeleteArticle, http.StatusServiceUnavailable, "")
+	moved := syncedDraft(t, e, ed, "移動済み", "moved", article.KindPost)
+	pending := syncedDraft(t, e, ed, "移動待ち", "pending", article.KindPost)
+	expectRedirect(t, ed.postForm("/admin/articles/"+moved+"/delete", nil), "/admin/articles?status=deleted")
+	fail.Store(true)
+	expectRedirect(t, ed.postForm("/admin/articles/"+pending+"/delete", nil), "/admin/articles?status=deleted")
+	before := s.getSetting(remoteSettingDirtyArticles, "")
+	if _, err := e.local.db.Exec(`CREATE TRIGGER reject_purge BEFORE DELETE ON articles BEGIN SELECT RAISE(ABORT, 'purge failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, ed.postForm("/admin/articles/trash/empty", nil), http.StatusInternalServerError)
+	if after := s.getSetting(remoteSettingDirtyArticles, ""); before == "" || before != after {
+		t.Fatalf("queue after failed local purge = %s, want %s", after, before)
+	}
+	if e.remote.getArticle(moved).Status != article.StatusDeleted || e.remote.getArticle(pending).Status != article.StatusDraft {
+		t.Error("failed purge changed a server article")
+	}
+}
 
 func remoteArticleFailureProxy(t *testing.T, env *remoteEnv, action string, status int, code string) (*atomic.Bool, *atomic.Int32) {
 	t.Helper()
@@ -191,12 +310,20 @@ func TestRemoteDirtyArticleChangedLocallyRequiresReview(t *testing.T) {
 
 func TestRemoteDirtyArticleRetryTakeDown(t *testing.T) {
 	t.Parallel()
-	for action, want := range map[string]article.Status{"draft": article.StatusDraft, "delete": article.StatusDeleted} {
+	// 公開をやめるときは公開サーバーでも下書きに戻し、ゴミ箱へ移すときは公開サーバーでもゴミ箱へ移す。
+	for action, tc := range map[string]struct {
+		syncAction string
+		want       article.Status
+	}{
+		"draft":  {SyncActionUnpublishArticle, article.StatusDraft},
+		"delete": {SyncActionDeleteArticle, article.StatusDeleted},
+	} {
+		want := tc.want
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			env := newRemoteEnv(t)
 			env.configure("root", auth.RoleAdmin)
-			fail, _ := remoteArticleFailureProxy(t, env, SyncActionUnpublishArticle, http.StatusPreconditionFailed, "version_mismatch")
+			fail, _ := remoteArticleFailureProxy(t, env, tc.syncAction, http.StatusPreconditionFailed, "version_mismatch")
 			adm := env.local.loggedIn(admin)
 			slug := "dirty-takedown-" + action
 			id := publishForTakeDown(t, env, adm, slug)
@@ -211,8 +338,8 @@ func TestRemoteDirtyArticleRetryTakeDown(t *testing.T) {
 			if a := env.local.mustGetArticle(id); a.Status != want {
 				t.Errorf("local status after retry = %s, want %s", a.Status, want)
 			}
-			if a := env.remote.mustGetArticle(id); a.Status != article.StatusDraft {
-				t.Errorf("remote status after retry = %s, want draft", a.Status)
+			if a := env.remote.mustGetArticle(id); a.Status != want {
+				t.Errorf("remote status after retry = %s, want %s", a.Status, want)
 			}
 			expectNotContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`)
 		})

@@ -407,7 +407,15 @@
       li.setAttribute('data-published-item', a.id);
       var top = el('div', 'flex flex-wrap items-center justify-between gap-3');
       var info = el('div', 'min-w-0');
-      info.appendChild(el('p', 'font-medium text-neutral-900', a.title || T('js_untitled')));
+      var head = el('p', 'flex flex-wrap items-center gap-1.5');
+      head.appendChild(el('span', 'font-medium text-neutral-900', a.title || T('js_untitled')));
+      // 固定ページは「届いた原稿」のほかの一覧と同じ「ページ」の印で記事と見分ける（文言は画面の言葉で data 属性に入っている）。
+      if (a.kind === 'page') {
+        var pill = el('span', 'badge bg-neutral-100 text-neutral-700', r.section.getAttribute('data-kind-page-label') || '');
+        pill.setAttribute('data-pill', 'page');
+        head.appendChild(pill);
+      }
+      info.appendChild(head);
       var meta = [];
       if (a.author_name) meta.push(T('js_ms_author', a.author_name));
       if (a.updated_at) meta.push(T('manuscript_published_at', a.updated_at));
@@ -416,7 +424,7 @@
       var actions = el('div', 'flex flex-wrap items-center gap-2');
       var receive = primaryButton(T('manuscript_published_receive'));
       receive.type = 'button';
-      receive.addEventListener((function (item) {
+      receive.addEventListener('click', (function (item) {
         return function () { importPublished(item, receive); };
       })(a));
       actions.appendChild(receive);

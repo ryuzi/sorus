@@ -11,7 +11,7 @@ import (
 	"golang.org/x/net/html"
 )
 
-func TestStructureUXTabsAndSaveBar(t *testing.T) {
+func TestStructureUXSectionsAndSaveBar(t *testing.T) {
 	t.Parallel()
 	adm := newTestEnv(t).loggedIn(admin)
 	res := adm.get("/admin/settings/structure")
@@ -33,19 +33,17 @@ func TestStructureUXTabsAndSaveBar(t *testing.T) {
 		return nil
 	}
 	form := find(doc, "structure-form")
-	tabs := find(form, "structure-tabs")
-	if !structureUXHasAttr(tabs, "hidden") {
-		t.Error("the tabs must start hidden for the no-script form")
-	}
+	jumps := find(doc, "structure-jumps")
+	expectNotContains(t, res.Body, `id="structure-tabs"`, `role="tablist"`, `role="tabpanel"`)
 	for _, panel := range []string{"menu", "footer", "front"} {
-		tab := find(tabs, "structure-tab-"+panel)
+		link := find(jumps, "structure-jump-"+panel)
 		container := find(form, "structure-panel-"+panel)
 		fieldset := find(container, "structure-"+panel)
 		if fieldset.Data != "fieldset" || structureUXHasAttr(container, "hidden") || structureUXHasAttr(fieldset, "hidden") {
 			t.Errorf("%s must be a visible fieldset before JavaScript runs", panel)
 		}
-		if tab.Data != "button" || !structureUXHasAttr(tab, "aria-controls", "structure-panel-"+panel) {
-			t.Errorf("%s tab must control its fieldset", panel)
+		if link.Data != "a" || !structureUXHasAttr(link, "href", "#structure-panel-"+panel) {
+			t.Errorf("%s link must jump directly to its section", panel)
 		}
 	}
 	bar := find(form, "structure-save-bar")
@@ -66,7 +64,9 @@ func TestStructureUXTabsAndSaveBar(t *testing.T) {
 	}
 	// 保存・未保存の表示は static/js/settings_structure.js が行い、画面はそれを読み込む。
 	expectContains(t, res.Body, "/static/js/settings_structure.js")
-	expectContains(t, adm.get("/static/js/settings_structure.js").Body, "new FormData(form)", "form.getAttribute('action')", "new DOMParser()",
+	script := adm.get("/static/js/settings_structure.js").Body
+	expectNotContains(t, script, "sessionStorage", "selectTab", "tabpanel")
+	expectContains(t, script, "new FormData(form)", "form.getAttribute('action')", "new DOMParser()",
 		"window.sorusConfirm", "window.sorusSetDirty(form, dirty)", "scrollIntoView({ block: 'nearest' })")
 	if !structureUXHasAttr(form, "data-dirty-guard") {
 		t.Error("the structure form must join the shared unsaved-changes guard (data-dirty-guard)")

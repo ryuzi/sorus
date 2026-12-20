@@ -15,23 +15,37 @@ func TestPublishHeadlessSettingsSingleEntry(t *testing.T) {
 	t.Parallel()
 	env := newTestEnvWith(t, Config{Desktop: true}, nil)
 	c := env.loggedIn(admin)
-	const entry = "/admin/publish?section=headless#headless-settings"
-	for _, path := range []string{"/admin/publish", entry} {
-		res := c.get(path)
-		expectStatus(t, res, http.StatusOK)
-		if n := strings.Count(res.Body, `id="headless-form"`); n != 1 {
-			t.Fatalf("%s: got %d headless forms, want one", path, n)
-		}
-		settings := between(t, res.Body, `id="headless-settings"`, `id="publish-form"`)
-		expectContains(t, settings, `href="/admin/settings/general#base_url"`, "基本設定で公開サイトURLを設定する")
-		if path == entry {
-			expectContains(t, settings, `<details id="headless" class="publish-manage" open>`)
-		}
+	const entry = "/admin/publish/headless"
+	res := c.get("/admin/publish")
+	expectStatus(t, res, http.StatusOK)
+	tabs := between(t, res.Body, `id="publish-method-tabs"`, "</nav>")
+	expectNotContains(t, tabs, entry)
+	expectContains(t, res.Body, `id="headless-entry" href="`+entry+`"`)
+	expectNotContains(t, res.Body, `id="headless-form"`)
+
+	res = c.get("/admin/publish?section=headless")
+	if got := expectRedirect(t, res, entry); got != entry {
+		t.Errorf("legacy link redirects to %q, want %q", got, entry)
 	}
+	res = c.get(entry)
+	expectStatus(t, res, http.StatusOK)
+	if n := strings.Count(res.Body, `id="headless-form"`); n != 1 {
+		t.Fatalf("got %d headless forms, want one", n)
+	}
+	expectContains(t, res.Body, `id="headless-back" href="/admin/publish"`, `id="headless-data"`, `id="headless-external"`,
+		"いつでも利用可能", "オフ（SORUS で表示中）", `href="/admin/settings/general#base_url"`,
+		"基本設定で公開サイトURLを設定する", `id="headless-preview-url"`)
+	expectNotContains(t, res.Body, `id="publish-form"`, `id="publish-method-tabs"`)
+	nav := between(t, res.Body, `id="nav-publish"`, "</a>")
+	expectContains(t, nav, `aria-current="page"`)
+	settingsNav := between(t, res.Body, `<nav class="admin-settings-sidebar`, "</nav>")
+	publishLink := between(t, settingsNav, `href="/admin/publish"`, "</a>")
+	expectContains(t, publishLink, `aria-current="page"`)
+
 	expectContains(t, c.get("/admin/settings").Body, `href="`+entry+`"`, "ほかのサイトやアプリで使う")
 	for _, user := range []testUser{chief, studentA} {
 		member := env.loggedIn(user)
-		expectNotContains(t, member.get("/admin/settings").Body, "#headless-settings")
+		expectNotContains(t, member.get("/admin/settings").Body, entry)
 		expectStatus(t, member.get(entry), http.StatusForbidden)
 	}
 }
@@ -41,14 +55,35 @@ func TestHeadlessRemoteTabLinksToCommonSettings(t *testing.T) {
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
 	c := env.local.loggedIn(admin)
-	const entry = "/admin/publish?section=headless#headless-settings"
-	remote := c.get("/admin/settings/remote")
-	expectStatus(t, remote, http.StatusOK)
-	expectContains(t, remote.Body, `href="`+entry+`"`)
-	expectNotContains(t, remote.Body, `id="headless-form"`)
+	const entry = "/admin/publish/headless"
 	shared := c.get(entry)
 	expectStatus(t, shared, http.StatusOK)
-	expectContains(t, shared.Body, `id="headless-form"`, `<details id="headless" class="publish-manage" open>`)
+	expectContains(t, shared.Body, `id="headless-back" href="/admin/settings/remote"`, `id="headless-form"`,
+		`id="headless-data"`, `id="headless-external"`)
+	expectNotContains(t, shared.Body, `id="publish-form"`)
+
+	const saved = entry + "?flash=headless_saved"
+	res := c.postForm(entry, url.Values{"external_site_url": {testReaderSite}})
+	if got := expectRedirect(t, res, saved); got != saved {
+		t.Errorf("save redirects to %q, want %q", got, saved)
+	}
+	bad := c.postForm(entry, url.Values{"external_site_url": {"https://example.com/?query=1"}})
+	expectStatus(t, bad, http.StatusUnprocessableEntity)
+	expectContains(t, bad.Body, `id="headless-back" href="/admin/settings/remote"`, `id="headless-errors"`, `value="https://example.com/?query=1"`)
+	expectNotContains(t, bad.Body, `id="publish-form"`)
+
+	var card string
+	for _, path := range []string{"/admin/settings/remote", "/admin/publish?view=static"} {
+		res := c.get(path)
+		expectStatus(t, res, http.StatusOK)
+		markup := between(t, res.Body, `id="headless-entry"`, "</a>")
+		expectContains(t, markup, `href="`+entry+`"`, "外部サイトで表示中")
+		expectNotContains(t, res.Body, `id="headless-form"`)
+		if card != "" && card != markup {
+			t.Errorf("headless entry markup differs on %s", path)
+		}
+		card = markup
+	}
 }
 
 func TestDashboardAndPublishDeliverySummary(t *testing.T) {

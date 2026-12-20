@@ -1106,6 +1106,7 @@ func (s *Server) routes() {
 	// 公開サーバー（このローカル CMS から公開サーバーの同期 API を呼ぶ）。
 	s.registerRemoteRoutes(authed)
 	s.registerPublishRoutes(authed)
+	authed.GET("/publish/headless", s.handleHeadlessSettingsPage, adminOnly)
 	s.registerManuscriptRoutes(authed)
 	s.registerSettingsHubRoutes(authed)
 	s.registerCategoryRoutes(authed, auth.RequireRole(auth.RoleAdmin, auth.RoleEditor))
@@ -1282,7 +1283,7 @@ func isAttachmentUpload(c echo.Context) bool {
 }
 
 func init() {
-	pageNames = append(pageNames, "access_denied")
+	pageNames = append(pageNames, "access_denied", "publish_headless")
 }
 
 // accessDeniedData は管理画面の「この操作を行う権限がありません」のページ（templates/admin/access_denied.html）に渡すデータ。

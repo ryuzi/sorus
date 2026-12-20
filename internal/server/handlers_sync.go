@@ -88,6 +88,12 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionScheduleArticle:   auth.CanPublish,
 	SyncActionUnscheduleArticle: auth.CanPublish,
 	SyncActionUnpublishArticle:  auth.CanPublish,
+	// ゴミ箱への移動とゴミ箱からの復元は、提出できる立場（writer, editor, admin）ならできる。書き手が扱えるのは自分の公開前の
+	// 記事だけで、公開中・予約中の記事をゴミ箱へ移すには公開の権限が要る（checkSyncTrashAccess）。完全な削除は元に戻せないため、
+	// PC のゴミ箱の「完全に削除」と同じく公開の立場（editor, admin）に限る。
+	SyncActionDeleteArticle:  auth.CanSubmitDraft,
+	SyncActionRestoreArticle: auth.CanSubmitDraft,
+	SyncActionPurgeArticle:   auth.CanPublish,
 	// 公開サーバー自身の閲覧制限（Basic 認証）の確認と変更は、基本設定と同じく管理者だけ。
 	SyncActionGetSiteAccess: auth.CanSyncSettings,
 	SyncActionSetSiteAccess: auth.CanSyncSettings,
@@ -245,6 +251,12 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			return s.syncUnscheduleArticle(c, claims, req)
 		case SyncActionUnpublishArticle:
 			return s.syncUnpublishArticle(c, claims, req)
+		case SyncActionDeleteArticle:
+			return s.syncDeleteArticle(c, claims, req)
+		case SyncActionRestoreArticle:
+			return s.syncRestoreArticle(c, claims, req)
+		case SyncActionPurgeArticle:
+			return s.syncPurgeArticle(c, claims, req)
 		case SyncActionIssueInvite:
 			return s.syncIssueInvite(c, claims, req)
 		case SyncActionListTokens:
@@ -1720,6 +1732,224 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 	return c.JSON(http.StatusOK, SyncPublishResponse{Action: SyncActionUnpublishArticle, Article: ref, Fingerprint: stored.fingerprint()})
 }
 
+// checkSyncTrashAccess は、トークンの立場で記事 a をゴミ箱へ移せるかを確かめる。編集者以上はどの記事も、書き手は自分の公開前の
+// 記事だけを移せる（ほかの人の公開前の記事は 403）。公開中・予約中の記事は読者に見えている（見え始める）ため、公開の権限が
+// 要る（403）。
+func checkSyncTrashAccess(claims *auth.Claims, a *article.Article, now time.Time) error {
+	if err := checkSyncArticleAccess(claims, a, now); err != nil {
+		return err
+	}
+	if a.Status == article.StatusPublished && !auth.CanPublish(claims.Role) {
+		return echo.NewHTTPError(http.StatusForbidden, "公開中・予約中の記事をゴミ箱へ移すには、公開の権限が必要です")
+	}
+	return nil
+}
+
+// syncDeleteArticle は記事 article_id を公開サーバーのゴミ箱へ移す（SyncActionDeleteArticle）。予約中の未来の公開日時と
+// 編集中の印は消し（PC の article.SoftDelete と同じ）、検索・予約の記録を更新する。読者に見えていた記事なら、ほかのサイトに
+// 知らせる。記事が無い・すでにゴミ箱にあるときは何も変えずに成功を返す。
+func (s *Server) syncDeleteArticle(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
+	id, err := syncArticleIDFrom(req)
+	if err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	res := SyncTrashResponse{Action: SyncActionDeleteArticle, ArticleID: id}
+	a, done, err := s.syncDeleteTarget(ctx, s.db, claims, id)
+	if done || err != nil {
+		return syncTrashReply(c, res, a, err)
+	}
+	userID, err := s.syncUser(ctx, claims)
+	if err != nil {
+		return err
+	}
+	release, err := s.lockForSync(ctx, id, userID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if syncBeforeArticleWrite != nil {
+		syncBeforeArticleWrite(id)
+	}
+	// 同じ招待の別の PC も同じ編集ロックを持てる。書き込みと同じトランザクションで権限・印・版を確かめる。
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if a, done, err = s.syncDeleteTarget(ctx, tx, claims, id); done || err != nil {
+		return syncTrashReply(c, res, a, err)
+	}
+	if err := s.locker.RequireHeldIn(ctx, tx, id, userID); err != nil {
+		if errors.Is(err, lock.ErrNotLockHolder) {
+			return echo.NewHTTPError(http.StatusConflict, syncLockLostMessage)
+		}
+		return err
+	}
+	now := s.now().UTC()
+	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, now); err != nil {
+		return err
+	}
+	stored, err := storedSyncArticle(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if req.UnpublishedOnly && requiresPublisher(a.Status) || req.BaseUpdatedAt == nil || !stored.UpdatedAt.Equal(*req.BaseUpdatedAt) ||
+		req.BaseFingerprint == "" || req.BaseFingerprint != stored.fingerprint() {
+		_ = tx.Rollback()
+		return syncConflictReply(c, stored)
+	}
+	// 読者に見えていた記事をゴミ箱へ移したときだけ、ほかのサイトに知らせる（予約中の記事は見えていない）。
+	wasVisible := article.IsVisible(a, now)
+	if _, err := tx.ExecContext(ctx, `UPDATE articles SET status = ?,
+		published_at = CASE WHEN published_at IS NOT NULL AND julianday(published_at) > julianday(?) THEN NULL ELSE published_at END,
+		scheduled_at = NULL, checked_out_by = '', checked_out_client = '', checked_out_at = NULL,
+		updated_at = ?, last_edited_by = ?, version = version + 1 WHERE id = ? AND status <> ?`,
+		article.StatusDeleted, now, now, userID, id, article.StatusDeleted); err != nil {
+		return fmt.Errorf("server: sync delete article: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.reindexArticle(c, id)
+	s.trackScheduled(c, id)
+	if wasVisible {
+		s.scheduleSiteChangedHook()
+	}
+	res.Changed, res.Status = true, article.StatusDeleted
+	return c.JSON(http.StatusOK, res)
+}
+
+// syncRestoreArticle は公開サーバーのゴミ箱の記事 article_id を下書きに戻す（SyncActionRestoreArticle）。記事が無ければ 404、
+// 同じ翻訳グループの同じ言語の記事がゴミ箱の外にあれば 409（SyncRestoreConflictCode）を返す。ゴミ箱に無ければ何も変えずに
+// 今の状態を返す。どちらも、応答には記事の更新日時と同期する項目の印を添える。
+func (s *Server) syncRestoreArticle(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
+	id, err := syncArticleIDFrom(req)
+	if err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	a, err := s.articles.GetByID(id)
+	if errors.Is(err, article.ErrNotFound) {
+		return syncArticleNotFound()
+	} else if err != nil {
+		return err
+	}
+	// ゴミ箱の記事は読者に見えないため、書き手が戻せるのは自分の記事だけ（ゴミ箱に無い記事は今の状態を返すだけ）。
+	if err := checkSyncArticleAccess(claims, a, s.now()); err != nil {
+		return err
+	}
+	userID, err := s.syncUser(ctx, claims)
+	if err != nil {
+		return err
+	}
+	release, err := s.lockForSync(ctx, id, userID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	changed := false
+	err = s.articles.RestoreFromTrash(id)
+	switch {
+	case err == nil:
+		changed = true
+		if _, err := s.db.ExecContext(ctx, `UPDATE articles SET last_edited_by = ? WHERE id = ?`, userID, id); err != nil {
+			return fmt.Errorf("server: sync restore article: %w", err)
+		}
+		s.reindexArticle(c, id)
+	case errors.Is(err, article.ErrNotFound):
+		return syncArticleNotFound()
+	case errors.Is(err, article.ErrRestoreConflict):
+		return echo.NewHTTPError(http.StatusConflict, map[string]any{
+			"message": "同じ記事の同じ言語の版がゴミ箱の外にあるため、ゴミ箱から戻せません",
+			"code":    SyncRestoreConflictCode,
+		})
+	case !errors.Is(err, article.ErrNotInTrash):
+		return err
+	}
+	a, err = s.articles.GetByID(id)
+	if errors.Is(err, article.ErrNotFound) {
+		return syncArticleNotFound()
+	} else if err != nil {
+		return err
+	}
+	// 戻した後（ゴミ箱に無かったときは今）の印を返し、PC が次に送るときの照合の基準にできるようにする（ロックを持ったまま読む）。
+	stored, err := storedSyncArticle(ctx, s.db, id)
+	if err != nil {
+		return fmt.Errorf("server: sync restore article: %w", err)
+	}
+	return c.JSON(http.StatusOK, SyncTrashResponse{Action: SyncActionRestoreArticle, ArticleID: id, Changed: changed,
+		Status: a.Status, UpdatedAt: &a.UpdatedAt, Fingerprint: stored.fingerprint()})
+}
+
+// syncPurgeArticle は公開サーバーのゴミ箱の記事 article_id を完全に削除する（SyncActionPurgeArticle）。版の履歴・コメント・
+// 添付資料も消える（PC の「完全に削除」と同じ afterPurge）。記事が無ければ何も変えずに成功を返し、ゴミ箱に無ければ 409 で断る。
+// ほかの人が公開サーバーの管理画面で開いている（編集ロック）記事も 409 で断る（PC の「完全に削除」と同じ）。
+func (s *Server) syncPurgeArticle(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
+	id, err := syncArticleIDFrom(req)
+	if err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	res := SyncTrashResponse{Action: SyncActionPurgeArticle, ArticleID: id}
+	a, err := s.articles.GetByID(id)
+	switch {
+	case errors.Is(err, article.ErrNotFound):
+		return c.JSON(http.StatusOK, res)
+	case err != nil:
+		return err
+	case a.Status != article.StatusDeleted:
+		return echo.NewHTTPError(http.StatusConflict, "ゴミ箱に無い記事は完全に削除できません")
+	}
+	userID, err := s.syncUser(ctx, claims)
+	if err != nil {
+		return err
+	}
+	release, err := s.lockForSync(ctx, id, userID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	purged, err := s.articles.HardDelete(id)
+	switch {
+	case errors.Is(err, article.ErrNotFound):
+		return c.JSON(http.StatusOK, res)
+	case errors.Is(err, article.ErrNotInTrash):
+		return echo.NewHTTPError(http.StatusConflict, "ゴミ箱に無い記事は完全に削除できません")
+	case err != nil:
+		return err
+	}
+	s.afterPurge(c.Logger(), purged)
+	res.Changed = true
+	return c.JSON(http.StatusOK, res)
+}
+
+// syncDeleteTarget は delete_article の対象の記事 id を読み、トークンの立場で扱えるか（checkSyncTrashAccess）を確かめる。
+// 記事が無いか、すでにゴミ箱にあれば done を返す（何も変えずに成功を返す）。
+func (s *Server) syncDeleteTarget(ctx context.Context, q sqlx.QueryerContext, claims *auth.Claims, id string) (*article.Article, bool, error) {
+	a, err := article.GetByIDIn(ctx, q, id)
+	if errors.Is(err, article.ErrNotFound) {
+		return nil, true, nil
+	} else if err != nil {
+		return nil, true, err
+	}
+	if err := checkSyncTrashAccess(claims, a, s.now()); err != nil {
+		return nil, true, err
+	}
+	return a, a.Status == article.StatusDeleted, nil
+}
+
+// syncTrashReply は syncDeleteTarget で終わった要求に答える。err があればそれを、無ければ今の状態（記事 a が無ければ空）を返す。
+func syncTrashReply(c echo.Context, res SyncTrashResponse, a *article.Article, err error) error {
+	if err != nil {
+		return err
+	}
+	if a != nil {
+		res.Status = a.Status
+	}
+	return c.JSON(http.StatusOK, res)
+}
+
 // syncFetchSettings は公開サイトの表示に使う基本設定を返す。
 //
 // 「公開したら知らせる URL」は秘密の値のため、設定を反映できる立場（管理者）のトークンにだけ返す（管理者の PC が参加したときに
@@ -2271,7 +2501,7 @@ func checkSyncCheckout(a *article.Article, actor, clientID string, force bool, n
 	})
 }
 
-// syncBeforeArticleWrite はテストだけが設定する。同期の全文保存が版を確かめた後・記事を書き込む直前に呼ぶ。
+// syncBeforeArticleWrite はテストだけが設定する。同期で記事を読み、書き込みのトランザクションを始める直前に呼ぶ。
 var syncBeforeArticleWrite func(id string)
 
 // syncConflict returns the complete snapshot and its version in one read.
@@ -2280,6 +2510,10 @@ func (s *Server) syncConflict(c echo.Context, a *article.Article) error {
 	if err != nil {
 		return err
 	}
+	return syncConflictReply(c, p)
+}
+
+func syncConflictReply(c echo.Context, p *SyncPendingArticle) error {
 	return c.JSON(http.StatusConflict, SyncConflictResponse{
 		Code: SyncConflictCode, Message: "公開サーバーの記事が変わりました。内容を確認してください",
 		Article: p.SyncArticle, ServerUpdatedAt: p.UpdatedAt, ServerAuthorName: p.AuthorName,

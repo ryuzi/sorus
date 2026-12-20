@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v4"
 
@@ -272,7 +273,7 @@ func TestUserDeleteWithArticlesRejected(t *testing.T) {
 	adm := env.loggedIn(admin)
 
 	msg := userErrorRedirect(t, adm.postForm("/admin/users/"+studentA.ID+"/delete", nil))
-	if !strings.Contains(msg, "執筆した記事が存在する") {
+	if !strings.Contains(msg, "記事・ページがあるユーザーは削除できません") || !strings.Contains(msg, "引き継ぐ") {
 		t.Errorf("error = %q", msg)
 	}
 	if n := env.countRows(`SELECT COUNT(*) FROM users WHERE id = ?`, studentA.ID); n != 1 {
@@ -439,4 +440,78 @@ func TestUserToggleActiveHandler(t *testing.T) {
 		t.Fatalf("studentA after reactivate = %+v (%v)", u, err)
 	}
 	expectRedirect(t, env.newClient().login(studentA.Username, testPassword), "/admin/articles")
+}
+
+// 「引き継ぐ」は記事・ページ・ゴミ箱の記事と、その人の版の履歴・内部コメント・添付資料を引き継ぎ先に移す。引き継いだ後に
+// 元の人を削除しても、それらは1件も消えない。画面の文言も記事とページの両方を移すことを伝える。
+func TestUserReassignMovesArticlesPagesAndKeepsHistory(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	adm := env.loggedIn(admin)
+	post := seedArticle(t, env.db, article.Article{Title: "引き継ぐ記事", Slug: "handover-post", Status: article.StatusDraft, AuthorID: studentA.ID})
+	page := seedArticle(t, env.db, article.Article{Title: "引き継ぐページ", Slug: "handover-page", Kind: article.KindPage, Status: article.StatusPublished,
+		PublishedAt: ago(time.Hour), AuthorID: studentA.ID})
+	trash := seedArticle(t, env.db, article.Article{Title: "ゴミ箱の記事", Slug: "handover-trash", Status: article.StatusDeleted, AuthorID: studentA.ID})
+	others := seedArticle(t, env.db, article.Article{Title: "ほかの人の記事", Slug: "others", Status: article.StatusDraft, AuthorID: studentB.ID})
+	for _, id := range []string{post, page, trash, others} {
+		if _, err := env.db.Exec(`INSERT INTO article_revisions (id, article_id, revision_num, title, content_markdown, author_id)
+			VALUES (?, ?, 1, 't', '', ?)`, id+"-r", id, studentA.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.db.Exec(`INSERT INTO article_comments (id, article_id, user_id, content) VALUES (?, ?, ?, 'note')`, id+"-c", id, studentA.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.db.Exec(`INSERT INTO attachments (id, article_id, filename, file_path, file_size, mime_type, uploaded_by)
+			VALUES (?, ?, 'a.pdf', ?, 1, 'application/pdf', ?)`, id+"-f", id, id+".pdf", studentA.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := func() int {
+		return env.countRows(`SELECT (SELECT COUNT(*) FROM article_revisions) + (SELECT COUNT(*) FROM article_comments) + (SELECT COUNT(*) FROM attachments)`)
+	}
+	before := rows()
+
+	list := adm.get("/admin/users")
+	expectStatus(t, list, http.StatusOK)
+	expectContains(t, list.Body, "記事・ページを別の人へ引き継ぐ", "記事・ページ（ゴミ箱を含む）")
+	expectRedirect(t, adm.postForm("/admin/users/"+studentA.ID+"/reassign", url.Values{"to_user_id": {chief.ID}}), "/admin/users?flash=user_reassigned")
+	for _, id := range []string{post, page, trash} {
+		if got := env.mustGetArticle(id).AuthorID; got != chief.ID {
+			t.Errorf("author of %s = %q, want %q", id, got, chief.ID)
+		}
+	}
+	if got := env.mustGetArticle(others).AuthorID; got != studentB.ID {
+		t.Errorf("another user's article moved to %q", got)
+	}
+	if n := env.countRows(`SELECT (SELECT COUNT(*) FROM article_revisions WHERE author_id = ?) + (SELECT COUNT(*) FROM article_comments WHERE user_id = ?)
+		+ (SELECT COUNT(*) FROM attachments WHERE uploaded_by = ?)`, studentA.ID, studentA.ID, studentA.ID); n != 0 {
+		t.Errorf("%d history, comment or attachment rows still belong to the former user", n)
+	}
+	expectRedirect(t, adm.postForm("/admin/users/"+studentA.ID+"/delete", nil), "/admin/users?flash=user_deleted")
+	if got := rows(); got != before {
+		t.Errorf("history, comment and attachment rows after deleting the former user = %d, want %d", got, before)
+	}
+	// 引き継ぎ先の人は、引き継いだ記事・ページを自分の記事として編集できる。
+	expectStatus(t, env.loggedIn(chief).get("/admin/articles/"+post+"/edit"), http.StatusOK)
+}
+
+// 公開サーバーに接続した PC で、ある人が編集を引き継いでいた（この PC が編集中の印を持つ）記事・ページは、ユーザー管理の
+// 「引き継ぐ」で引き継ぎ先の人の「自分の記事」に移り、元の人を削除しても残る。
+func TestUserReassignMovesCheckoutsToTheNewUser(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	adm := e.local.loggedIn(admin)
+	page := seedArticle(t, e.remote.db, article.Article{Title: "引き継いだページ", Slug: "held-page", Kind: article.KindPage, ContentMarkdown: "本文",
+		Status: article.StatusDraft, AuthorID: studentB.ID})
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+page+"/import", nil, nil), http.StatusOK)
+	expectOwnList(t, e.local, ed, nil, []string{page})
+	expectOwnList(t, e.local, adm, nil, nil)
+
+	expectRedirect(t, adm.postForm("/admin/users/"+chief.ID+"/reassign", url.Values{"to_user_id": {admin.ID}}), "/admin/users?flash=user_reassigned")
+	expectRedirect(t, adm.postForm("/admin/users/"+chief.ID+"/delete", nil), "/admin/users?flash=user_deleted")
+	expectOwnList(t, e.local, adm, nil, []string{page})
+	if got := e.remote.getArticle(page).CheckedOutClient; got != e.local.server.remoteClientID(t.Context()) {
+		t.Errorf("server checkout after the reassignment belongs to %q", got)
+	}
 }

@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/auth"
@@ -114,7 +117,7 @@ func (s *Server) handleUserDelete(c echo.Context) error {
 		case errors.Is(err, auth.ErrCannotDeleteLastAdmin):
 			msg = "最後の管理者を削除することはできません"
 		case errors.Is(err, auth.ErrUserHasArticles):
-			msg = "執筆した記事が存在するユーザーは削除できません（先に記事の作成者を変更するか削除してください）"
+			msg = "記事・ページがあるユーザーは削除できません（先に「引き継ぐ」で別の人に移してください）"
 		default:
 			msg = "ユーザーの削除に失敗しました"
 		}
@@ -124,7 +127,10 @@ func (s *Server) handleUserDelete(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, "/admin/users?flash=user_deleted")
 }
 
-// handleUserReassign は対象ユーザー（:id）の記事の作成者（author_id）を別ユーザーへ引き継ぐ。
+// handleUserReassign は対象ユーザー（:id）の記事・ページ（ゴミ箱を含む）と、その人の版の履歴・内部コメント・添付資料を、
+// 別ユーザーへ1つのトランザクションで引き継ぐ（article.Service.ReassignAuthor）。公開サーバー接続中にその人がこの PC で
+// 編集を引き継いでいた記事（この PC の編集中の印の記録）も、同じトランザクションで引き継ぎ先の人の「自分の記事」に移す。
+// 引き継いだ後は、元の人を削除しても何も失わない。
 func (s *Server) handleUserReassign(c echo.Context) error {
 	fromID := c.Param("id")
 	toID := strings.TrimSpace(c.FormValue("to_user_id"))
@@ -144,8 +150,19 @@ func (s *Server) handleUserReassign(c echo.Context) error {
 	} else if err != nil {
 		return err
 	}
-	if err := s.articles.ReassignAuthor(c.Request().Context(), fromID, toID); err != nil {
-		return c.Redirect(http.StatusSeeOther, "/admin/users?error="+url.QueryEscape("記事の引き継ぎに失敗しました"))
+	moveCheckouts := func(ctx context.Context, conn *sqlx.Conn, _ time.Time) error {
+		return editRemoteCheckoutsIn(ctx, conn, func(items map[string]remoteCheckout) {
+			for id, co := range items {
+				if co.UserID == fromID {
+					co.UserID = toID
+					items[id] = co
+				}
+			}
+		})
+	}
+	if err := s.articles.ReassignAuthor(c.Request().Context(), fromID, toID, moveCheckouts); err != nil {
+		c.Logger().Warnf("users: reassign %s to %s: %v", fromID, toID, err)
+		return c.Redirect(http.StatusSeeOther, "/admin/users?error="+url.QueryEscape("記事・ページの引き継ぎに失敗しました"))
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/users?flash=user_reassigned")
 }

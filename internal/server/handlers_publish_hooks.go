@@ -20,7 +20,7 @@ import (
 	"sorus/internal/i18n"
 )
 
-// 「ほかのサイトやアプリで使う」（公開先の2つの画面の下部。partials/headless_settings.html）。SORUS の記事を、ほかのサイトや
+// 「ほかのサイトやアプリで使う」（publish_headless.html）。SORUS の記事を、ほかのサイトや
 // アプリ（Next.js・Astro などで作った表示用のサイト）から使うための設定と、その仕組み。
 //
 //   - 記事データの URL: 公開先とこの PC の /api-data/site.json（headless_api.go）。
@@ -151,51 +151,42 @@ func (s *Server) externalSite() bool { return s.externalSiteURL() != "" }
 
 // --- 画面 ---
 
-// headlessView は「ほかのサイトやアプリで使う」（partials/headless_settings.html）に渡すデータ。
-// publishPageData が Headless として持つ。知らせる URL そのものは入れない。
+// headlessView は「ほかのサイトやアプリで使う」の表示用データ。通知先 URL の値は含めない。
 type headlessView struct {
-	// Return は保存のあとに戻る画面（headlessReturnStatic か headlessReturnRemote。フォームの return で送る）。
-	Return string
-	// SiteDataURL は公開先の記事データの URL（公開サイトの URL が分からない・この PC の中なら空）。LocalDataURL はこの PC の
-	// 記事データの URL（デスクトップモードだけ）。
+	BackURL      string
 	SiteDataURL  string
 	LocalDataURL string
-	// HookSaved は「公開したら知らせる URL」を保存してあるか。
-	HookSaved bool
-	// ExternalSiteURL・PreviewURL は「読者が見るサイト」「確認に使うページ」の欄の値。ExternalSaved は「読者が見るサイト」を
-	// 保存してあるか（空から入れて保存するときだけ確かめる）。
+	HookSaved    bool
+	// ExternalSaved は保存済みの状態。ExternalSiteURL と PreviewURL は入力エラー時に入力値を残す。
+	ExternalSaved   bool
 	ExternalSiteURL string
 	PreviewURL      string
-	ExternalSaved   bool
-	// Preview は「確認に使うページ」を出すか（デスクトップモードだけ。下書きの JSON はこの PC でしか開けない）。
+	// Preview はデスクトップモードで確認に使うページを設定できるかを表す。
 	Preview bool
-	// Open は折りたたみを開いて表示するか（保存したあと・保存に失敗したとき）。Errors はその誤り（表示言語の文）。
-	Open   bool
-	Errors []string
+	Errors  []string
 }
 
-const (
-	headlessReturnStatic = "static"
-	headlessReturnRemote = "remote"
-	headlessSettingsURL  = "/admin/publish?section=headless#headless-settings"
-)
+const headlessSettingsURL = "/admin/publish/headless"
 
-// headlessViewFor は画面 ret（headlessReturnStatic・headlessReturnRemote）の「ほかのサイトやアプリで使う」のデータを作る。
-func (s *Server) headlessViewFor(c echo.Context, ret string) *headlessView {
-	v := &headlessView{
-		Return:          ret,
+func (s *Server) handleHeadlessSettingsPage(c echo.Context) error {
+	return s.render(c, http.StatusOK, "publish_headless", pageTitle(c, "headless_title"), s.headlessViewFor(c))
+}
+
+func (s *Server) headlessViewFor(c echo.Context) headlessView {
+	v := headlessView{
+		BackURL:         "/admin/publish",
 		HookSaved:       s.getSetting(settingDeployHookURL, "") != "",
 		ExternalSiteURL: s.externalSiteURL(),
 		PreviewURL:      s.getSetting(settingExternalPreviewURL, ""),
 		Preview:         s.cfg.Desktop,
-		// 保存したあとは開いたまま見せ、保存した内容をその場で確かめられるようにする。
-		Open: c.QueryParam("flash") == "headless_saved" || c.QueryParam("section") == "headless",
 	}
 	v.ExternalSaved = v.ExternalSiteURL != ""
 	site := s.getBaseURL()
-	if !publicSiteOrigin(site) && (ret == headlessReturnRemote || s.remotePublishActive()) {
-		// 公開サイトの URL が無ければ、つないでいる公開サーバー（記事データを出しているサーバー）の URL を使う。
-		site = remoteSiteOrigin(s.loadRemoteConfig().URL)
+	if s.remotePublishActive() {
+		v.BackURL = "/admin/settings/remote"
+		if !publicSiteOrigin(site) {
+			site = remoteSiteOrigin(s.loadRemoteConfig().URL)
+		}
 	}
 	if publicSiteOrigin(site) {
 		v.SiteDataURL = strings.TrimRight(site, "/") + headlessDataPrefix + "/site.json"
@@ -223,15 +214,10 @@ func publicSiteOrigin(site string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && !isLoopbackHost(u.Hostname())
 }
 
-// handleHeadlessSave は「ほかのサイトやアプリで使う」を保存する（POST /admin/publish/headless。return=static|remote で
-// 戻る画面を決める）。知らせる URL の欄が空なら保存済みの値を残し、clear_deploy_hook で消す。入力に誤りがあれば何も保存せず、
-// 折りたたみを開いて誤りを出したその画面を表示し直す（知らせる URL は表示しない）。公開サーバーに接続していれば、公開サーバーへ
-// 送る設定（知らせる URL・読者が見るサイト）が変わったときに基本設定を未反映として記録する（「公開サーバーへ反映する」で送る）。
+// handleHeadlessSave は「ほかのサイトやアプリで使う」を保存する（POST /admin/publish/headless）。
+// 通知先 URL が空なら保存済みの値を残し、clear_deploy_hook で消す。入力に誤りがあれば何も保存せず、
+// 専用画面に誤りを表示する。公開サーバーに接続中は、同期対象の設定が変わったときに基本設定を未反映として記録する。
 func (s *Server) handleHeadlessSave(c echo.Context) error {
-	ret := headlessReturnStatic
-	if c.FormValue("return") == headlessReturnRemote {
-		ret = headlessReturnRemote
-	}
 	in := struct{ hook, site, preview string }{
 		hook:    strings.TrimSpace(c.FormValue("deploy_hook_url")),
 		site:    strings.TrimSpace(c.FormValue("external_site_url")),
@@ -270,9 +256,10 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 		}
 	}
 	if len(errs) > 0 {
-		v := s.headlessViewFor(c, ret)
-		v.ExternalSiteURL, v.PreviewURL, v.Open, v.Errors = in.site, in.preview, true, errs
-		return s.renderHeadlessError(c, v)
+		v := s.headlessViewFor(c)
+		v.ExternalSiteURL, v.PreviewURL, v.Errors = in.site, in.preview, errs
+		return s.renderError(c, http.StatusUnprocessableEntity, "publish_headless", pageTitle(c, "headless_title"),
+			localizedMessage(c, "publish_err_check_input"), v)
 	}
 	before := [2]string{s.getSetting(settingDeployHookURL, ""), s.externalSiteURL()}
 	tx, err := s.db.Beginx()
@@ -292,18 +279,7 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 	if before != [2]string{hook, site} {
 		s.markRemoteDirty(c, remoteDirtyGeneral)
 	}
-	if ret == headlessReturnRemote {
-		return c.Redirect(http.StatusSeeOther, "/admin/settings/remote?flash=headless_saved#headless")
-	}
-	return c.Redirect(http.StatusSeeOther, s.publishPageURL("headless_saved")+"#headless-settings")
-}
-
-// renderHeadlessError は保存に失敗した「ほかのサイトやアプリで使う」v を共通の設定欄に表示する。
-func (s *Server) renderHeadlessError(c echo.Context, v *headlessView) error {
-	msg := localizedMessage(c, "publish_err_check_input")
-	d := s.publishPageData(c, s.loadPublishConfig())
-	d.Headless = v
-	return s.renderError(c, http.StatusUnprocessableEntity, "publish", pageTitle(c, "settings_nav_publish"), msg, d)
+	return c.Redirect(http.StatusSeeOther, headlessSettingsURL+"?flash=headless_saved")
 }
 
 // handleDeployHookTest は「試しに送る」。欄に入れた URL（空なら保存済みの URL）へ、試しの知らせを1回送り、結果を表示言語の

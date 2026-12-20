@@ -3,35 +3,7 @@
   'use strict';
   let form = document.getElementById('structure-form');
   let pending = false;
-  const tabs = ['menu', 'footer', 'front'];
-  const storageKey = 'sorus-structure-tab';
   const rowSelector = '[data-structure-row], [data-section-row]';
-
-  function initialTab() {
-    const hash = window.location.hash.slice(1);
-    if (tabs.includes(hash)) return hash;
-    try {
-      const stored = sessionStorage.getItem(storageKey);
-      if (tabs.includes(stored)) return stored;
-    } catch (_) {}
-    return 'menu';
-  }
-  let activeTab = initialTab();
-
-  function selectTab(name, remember) {
-    activeTab = name;
-    for (const tab of form.querySelectorAll('[role="tab"]')) {
-      const panel = document.getElementById(tab.getAttribute('aria-controls'));
-      const selected = panel.dataset.structurePanel === name;
-      tab.setAttribute('aria-selected', String(selected));
-      tab.tabIndex = selected ? 0 : -1;
-      panel.hidden = !selected;
-    }
-    if (remember) {
-      history.replaceState(history.state, '', '#' + name);
-      try { sessionStorage.setItem(storageKey, name); } catch (_) {}
-    }
-  }
 
   // 保存していない状態は admin.js の共通の離脱確認（window.sorusSetDirty）に知らせる。保存の送信では admin.js が外し、
   // 行の操作（fetch で送る）では画面に残るため、差し替えたフォームで改めて知らせる（bindForm）。
@@ -139,39 +111,6 @@
   }
 
   function bindForm() {
-    const tabBar = form.querySelector('#structure-tabs');
-    for (const tab of tabBar.querySelectorAll('[role="tab"]')) {
-      const panel = document.getElementById(tab.getAttribute('aria-controls'));
-      const name = panel.dataset.structurePanel;
-      panel.setAttribute('role', 'tabpanel');
-      panel.setAttribute('aria-labelledby', tab.id);
-      tab.addEventListener('click', () => selectTab(name, true));
-      tab.addEventListener('keydown', function (event) {
-        const i = tabs.indexOf(name);
-        let next;
-        switch (event.key) {
-          case 'ArrowRight': next = tabs[(i + 1) % tabs.length]; break;
-          case 'ArrowLeft': next = tabs[(i + tabs.length - 1) % tabs.length]; break;
-          case 'Home': next = tabs[0]; break;
-          case 'End': next = tabs[tabs.length - 1]; break;
-          default: return;
-        }
-        event.preventDefault();
-        selectTab(next, true);
-        document.getElementById('structure-tab-' + next).focus();
-      });
-    }
-    selectTab(activeTab, tabs.includes(window.location.hash.slice(1)));
-    tabBar.hidden = false;
-    let validating = false;
-    form.addEventListener('invalid', function (event) {
-      if (validating) return;
-      validating = true;
-      setTimeout(() => { validating = false; }, 0);
-      const panel = event.target.closest('[data-structure-panel]');
-      if (panel && panel.hidden) selectTab(panel.dataset.structurePanel, true);
-    }, true);
-
     for (const row of form.querySelectorAll('[data-structure-row]')) {
       const type = row.querySelector('[data-structure-type]');
       function sync() {
@@ -222,7 +161,6 @@
 
   function restoreFocus(target) {
     const panel = document.getElementById(target.panel);
-    if (panel.hidden) return;
     const rows = panel.querySelectorAll(rowSelector);
     const row = rows[Math.min(target.next, rows.length - 1)];
     let focus;
@@ -292,9 +230,5 @@
     }
   }
 
-  window.addEventListener('hashchange', function () {
-    const name = window.location.hash.slice(1);
-    if (tabs.includes(name)) selectTab(name, true);
-  });
   bindForm();
 })();

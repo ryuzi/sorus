@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -693,19 +694,41 @@ func (s *Service) getOne(query string, arg string) (*Article, error) {
 	return &a, nil
 }
 
-// ReassignAuthor はゴミ箱を含む fromUserID の全記事の作成者を一括で変更する。
-// 最終編集者と更新日時（ゴミ箱の保存期限の起点）は維持する。
-func (s *Service) ReassignAuthor(ctx context.Context, fromUserID, toUserID string) error {
-	tx, err := s.db.BeginTxx(ctx, nil)
+// ReassignAuthor は fromUserID の記事・ページ（ゴミ箱を含む）の作成者と、fromUserID が残した版の履歴・内部コメント・
+// 添付資料（ほかの人の記事に残したものも含む）を、1つの書き込みトランザクションで toUserID に移す。版の履歴・コメント・
+// 添付資料は利用者の削除で連鎖して消える（ON DELETE CASCADE）ため、引き継いだ後に fromUserID を削除しても失わないよう
+// すべて移す。記事の最終編集者と更新日時（ゴミ箱の保存期限の起点）は維持する。inTx（nil でもよい）は同じトランザクションの
+// 中で最後に呼び、エラーを返せば何も移さない。
+func (s *Service) ReassignAuthor(ctx context.Context, fromUserID, toUserID string, inTx TxHook) error {
+	conn, err := s.db.Connx(ctx)
 	if err != nil {
-		return fmt.Errorf("article: reassign author: %w", err)
+		return fmt.Errorf("article: reassign author: acquire conn: %w", err)
+	}
+	defer conn.Close()
+	tx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("article: reassign author: begin: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE articles SET author_id = ?, version = version + 1
-		WHERE author_id = ? AND author_id <> ?`, toUserID, fromUserID, toUserID); err != nil {
-		return fmt.Errorf("article: reassign author: %w", err)
+	for _, q := range []string{
+		`UPDATE articles SET author_id = ?, version = version + 1 WHERE author_id = ? AND author_id <> ?`,
+		`UPDATE article_revisions SET author_id = ? WHERE author_id = ? AND author_id <> ?`,
+		`UPDATE article_comments SET user_id = ? WHERE user_id = ? AND user_id <> ?`,
+		`UPDATE attachments SET uploaded_by = ? WHERE uploaded_by = ? AND uploaded_by <> ?`,
+	} {
+		if _, err := conn.ExecContext(ctx, q, toUserID, fromUserID, toUserID); err != nil {
+			return fmt.Errorf("article: reassign author: %w", err)
+		}
 	}
-	return tx.Commit()
+	if inTx != nil {
+		if err := inTx(ctx, conn, s.now().UTC()); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("article: reassign author: commit: %w", err)
+	}
+	return nil
 }
 
 // SoftDelete は記事を論理削除 (status = 'deleted') する。予約中の記事の未来の公開日時は、Save と同じく消す。
@@ -797,6 +820,23 @@ func (s *Service) HardDelete(id string) (PurgeResult, error) {
 // EmptyTrash はゴミ箱のすべての記事を HardDelete と同じく物理削除する。
 func (s *Service) EmptyTrash() (PurgeResult, error) {
 	res, err := s.purge(`1 = 1`)
+	if err != nil {
+		return PurgeResult{}, fmt.Errorf("article: empty trash: %w", err)
+	}
+	return res, nil
+}
+
+// EmptyTrashOf は ids の記事のうち、ゴミ箱にあるものを HardDelete と同じく1つの書き込みトランザクションで物理削除する
+// （ゴミ箱に無い記事・無い記事は消さない）。ゴミ箱の画面に並べた記事だけを消すため、呼び出し側が並べた記事の ID を渡す。
+func (s *Service) EmptyTrashOf(ids []string) (PurgeResult, error) {
+	if len(ids) == 0 {
+		return PurgeResult{}, nil
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return PurgeResult{}, fmt.Errorf("article: empty trash: %w", err)
+	}
+	res, err := s.purge(`id IN (SELECT value FROM json_each(?))`, string(raw))
 	if err != nil {
 		return PurgeResult{}, fmt.Errorf("article: empty trash: %w", err)
 	}

@@ -191,15 +191,16 @@ type Page = { schema: 1 } & PageItem & Body
 
 ## 設定項目と保存先
 
-画面の操作は公式サイトの [ほかのサイトやアプリで記事を使う](https://sorus.app/guide-publish-headless) にあります。ここでは保存される値の契約だけを定めます。
+管理者は公開先のどちらの方式からも専用画面（`GET /admin/publish/headless`）を開けます。記事データは SORUS の公開ページと併用できます。「読者が見るサイト」を設定すると外部表示モードになります。画面の操作は公式サイトの [ほかのサイトやアプリで記事を使う](https://sorus.app/guide-publish-headless) にあります。
 
 | 項目 | 保存先と範囲 | 検査 | 公開サーバーへの反映 |
 | :--- | :--- | :--- | :--- |
-| 公開したら知らせる URL（`deploy_hook_url`） | `settings`。サイトに1つ（静的サイトと公開サーバーのタブは同じ値を保存する） | `normalizeDeployHookURL` | 基本設定と同じく `sync_settings` で PC の値を送る。`fetch_settings` は同期設定権限のあるトークンにだけ値を返す |
+| 公開したら知らせる URL（`deploy_hook_url`） | `settings`。サイトに1つ（公開方式に共通） | `normalizeDeployHookURL` | 基本設定と同じく `sync_settings` で PC の値を送る。`fetch_settings` は同期設定権限のあるトークンにだけ値を返す |
 | 読者が見るサイト（`external_site_url`） | `settings`。サイトに1つ | `normalizeExternalSiteURL` | `sync_settings` で PC の値を送る（空欄なら公開サーバーでも消える） |
 | 確認に使うページ（`external_preview_url`） | デスクトップ版のローカル設定。この PC だけ | `normalizePreviewPageURL` | 送らない |
 
-* 保存と試験送信は管理者専用の `POST /admin/publish/headless` と `POST /admin/publish/headless/test` です。試験送信は入力中の URL（空欄なら保存済みの URL）に1回送るだけで、設定を保存しません。
+* 旧リンク `GET /admin/publish?section=headless` は専用画面へ 303 で転送します。設定の保存は管理者専用の `POST /admin/publish/headless` です。成功時は `/admin/publish/headless?flash=headless_saved` へ 303 で転送し、入力エラー時は専用画面を 422 で再描画します。
+* 試験送信は管理者専用の `POST /admin/publish/headless/test` です。入力中の URL（空欄なら保存済みの URL）に1回送るだけで、設定を保存しません。
 * Deploy Hook URL と「読者が見るサイト」を公開サーバー連携で変更すると、「未反映」として記録します。反映するまで公開サーバーの値は変わりません。どの公開サーバーで入れたかは覚えません。
 * Deploy Hook URL は保存後に表示しません。空欄で保存すると既存値を使い、消すときは明示の操作（「保存した URL を消す」）を要します。
 * `/api-data/` は固定ページの予約語です。`api-data` を固定ページのスラッグに使えません。
