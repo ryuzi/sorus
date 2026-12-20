@@ -423,7 +423,7 @@ func TestStructureSettingsScreenEnglish(t *testing.T) {
 	}
 	res := adm.get("/admin/settings/structure")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `<html lang="en">`, "Site structure", "Menu", "Front page", "Article list (default)", "Add row", "Save",
+	expectContains(t, res.Body, `<html lang="en">`, "Site structure", "Top menu", "Footer sitemap", "Front page", "Article list (default)", "Add row", "Save",
 		html.EscapeString(`The page "nope" of the menu item "1" is missing or unpublished`),
 		html.EscapeString(`The page "draft-page" chosen for the front page is missing or unpublished`),
 		`id="nav-settings" class="rounded-md px-2 py-1.5 hover:bg-neutral-100" aria-current="page">Settings</a>`,

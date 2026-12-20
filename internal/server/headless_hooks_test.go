@@ -254,50 +254,50 @@ func TestHeadlessDeployHookSendSSRFRedirectAndRetry(t *testing.T) {
 }
 
 // 「ほかのサイトやアプリで使う」の保存。知らせる URL は保存したあとは画面に出さず（保存済み）、空のまま保存すると残し、
-// 「保存した URL を消す」で消す。誤りは何も保存せず、折りたたみを開いて誤りを出す（入れた URL は表示し直さない）。
+// 「保存した URL を消す」で消す。誤りは何も保存せず、専用画面に誤りを出す（入れた URL は表示し直さない）。
 func TestPublishHeadlessSettingsSaveAndSecret(t *testing.T) {
 	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, nil)
 	c := env.loggedIn(admin)
 	s := env.server
 
-	page := c.get("/admin/publish")
+	page := c.get("/admin/publish/headless")
 	expectStatus(t, page, http.StatusOK)
-	expectContains(t, page.Body, `<details id="headless" class="publish-manage">`, "ほかのサイトやアプリで使う", "記事データの URL",
-		testBaseURL+"/api-data/site.json", "公開したら知らせる URL", "表示をすべて自分のサイトで行う", "読者が見るサイト",
+	expectContains(t, page.Body, `id="headless-form"`, "ほかのサイトやアプリで使う", "記事データの URL",
+		testBaseURL+"/api-data/site.json", "公開したら知らせる URL", "表示をすべて自分のサイトに任せる", "読者が見るサイト",
 		`data-external-saved="false"`, `placeholder="例: https://www.example.jp"`)
 	expectNotContainsAny(t, "publish page", page.Body, "Webhook", "CORS", "ヘッドレス", "確認に使うページ", `id="headless-hook-clear"`,
-		`id="headless-external-on"`, "HTML ページ")
+		"オン（SORUS のページを停止中）", "HTML ページ")
 	expectContains(t, page.Body, `data-external-confirm="次の反映から、SORUS は読者向けのページを出さなくなります。`)
 
 	hook := "https://hooks.example.com/build?token=SECRET-TOKEN"
 	expectRedirect(t, c.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {hook}, "external_site_url": {""}}),
-		"/admin/publish?flash=headless_saved")
+		"/admin/publish/headless?flash=headless_saved")
 	if got := s.getSetting(settingDeployHookURL, ""); got != hook {
 		t.Fatalf("saved hook = %q", got)
 	}
-	// 保存したあとは折りたたみを開いて見せる。
-	page = c.get("/admin/publish?flash=headless_saved")
-	expectContains(t, page.Body, `<details id="headless" class="publish-manage" open>`, `placeholder="保存済み（変更するときだけ入力）"`, `id="headless-hook-clear"`)
+	// 保存したあとは同じ画面に結果を出す。
+	page = c.get("/admin/publish/headless?flash=headless_saved")
+	expectContains(t, page.Body, `id="headless-form"`, `placeholder="保存済み（変更するときだけ入力）"`, `id="headless-hook-clear"`)
 	expectNotContains(t, page.Body, "SECRET-TOKEN")
 
 	// 空のまま保存すると残る。読者が見るサイトは保存する（空から入れたので、次からは確かめない）。
 	expectRedirect(t, c.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {""}, "external_site_url": {"https://www.example.jp/"}}),
-		"/admin/publish?flash=headless_saved")
+		"/admin/publish/headless?flash=headless_saved")
 	if got, site := s.getSetting(settingDeployHookURL, ""), s.externalSiteURL(); got != hook || site != "https://www.example.jp" {
 		t.Errorf("hook = %q, external site = %q after saving with an empty hook field", got, site)
 	}
-	// 外部表示モードのあいだは、閉じた見出しの横にもそのことを出す。
-	expectContains(t, c.get("/admin/publish").Body, `data-external-saved="true"`, `value="https://www.example.jp"`,
-		`<span id="headless-external-on" class="text-xs font-normal text-neutral-600">自分のサイトで表示中</span>`)
+	// 外部表示モードの状態はカードの見出しに出す。
+	expectContains(t, c.get("/admin/publish/headless").Body, `data-external-saved="true"`, `value="https://www.example.jp"`,
+		"オン（SORUS のページを停止中）")
 	badSite := c.postForm("/admin/publish/headless", url.Values{"external_site_url": {"https://www.example.jp/?from=sorus"}})
 	expectStatus(t, badSite, http.StatusUnprocessableEntity)
 	expectContains(t, badSite.Body, "https://www.example.jp のようなサイトの URL を入れてください")
 
-	// 誤り: http の URL。何も変えず、開いた折りたたみに誤りを出す。入れた URL は表示し直さない。
+	// 誤り: http の URL。何も変えず、専用画面に誤りを出す。入れた URL は表示し直さない。
 	bad := c.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {"http://hooks.example.com/PLAIN-SECRET"}, "external_site_url": {""}})
 	expectStatus(t, bad, http.StatusUnprocessableEntity)
-	expectContains(t, bad.Body, `<details id="headless" class="publish-manage" open>`, "https:// で始まる URL にしてください")
+	expectContains(t, bad.Body, `id="headless-errors"`, "https:// で始まる URL にしてください")
 	expectNotContains(t, bad.Body, "PLAIN-SECRET")
 	if got, site := s.getSetting(settingDeployHookURL, ""), s.externalSiteURL(); got != hook || site == "" {
 		t.Errorf("a failed save changed the settings: hook = %q, external site = %q", got, site)
@@ -308,7 +308,7 @@ func TestPublishHeadlessSettingsSaveAndSecret(t *testing.T) {
 
 	// 消す。
 	expectRedirect(t, c.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {""}, "clear_deploy_hook": {"1"}, "external_site_url": {""}}),
-		"/admin/publish?flash=headless_saved")
+		"/admin/publish/headless?flash=headless_saved")
 	if got, site := s.getSetting(settingDeployHookURL, ""), s.externalSiteURL(); got != "" || site != "" {
 		t.Errorf("after clearing: hook = %q, external site = %q", got, site)
 	}
@@ -397,7 +397,7 @@ func TestPublishDeployHookAfterReflect(t *testing.T) {
 	if first := c.reflectAndWait(); !first.OK || first.Notify != nil || h.count() != 0 {
 		t.Fatalf("reflect without a hook = %+v, received %d", first, h.count())
 	}
-	expectRedirect(t, c.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {h.url()}}), "/admin/publish?flash=headless_saved")
+	expectRedirect(t, c.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {h.url()}}), "/admin/publish/headless?flash=headless_saved")
 
 	publishedArticle(t, env, "2本目の記事", "second-post")
 	got := c.reflectAndWait()
@@ -651,11 +651,11 @@ func TestSyncHeadlessSettingsPushAndValidate(t *testing.T) {
 	expectNotContains(t, page.Body, `id="headless-form"`)
 	page = adm.get(headlessSettingsURL)
 	expectStatus(t, page, http.StatusOK)
-	expectContains(t, page.Body, `<details id="headless" class="publish-manage" open>`, `id="headless-form"`)
+	expectContains(t, page.Body, `id="headless-form"`, `id="headless-back" href="/admin/settings/remote"`)
 
 	hook := "https://hooks.example.com/build?token=PUSHED-SECRET"
 	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"return": {"remote"}, "deploy_hook_url": {hook},
-		"external_site_url": {"https://www.example.jp"}}), "/admin/settings/remote?flash=headless_saved")
+		"external_site_url": {"https://www.example.jp"}}), "/admin/publish/headless?flash=headless_saved")
 	if dirty := env.local.server.remoteDirty(); !slices.Contains(dirty, remoteDirtyGeneral) {
 		t.Errorf("unreflected settings = %v, want general", dirty)
 	}
@@ -679,7 +679,7 @@ func TestSyncHeadlessSettingsPushAndValidate(t *testing.T) {
 
 	// 消して反映すると、公開サーバーでも消える。
 	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"return": {"remote"}, "clear_deploy_hook": {"1"},
-		"external_site_url": {""}}), "/admin/settings/remote?flash=headless_saved")
+		"external_site_url": {""}}), "/admin/publish/headless?flash=headless_saved")
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
 	if got, site := env.remote.setting(settingDeployHookURL), env.remote.setting(settingExternalSiteURL); got != "" || site != "" {
 		t.Errorf("after clearing: public server hook = %q, external site = %q", got, site)
@@ -701,13 +701,13 @@ func TestSyncHeadlessSettingsPushAndValidate(t *testing.T) {
 }
 
 // 「公開したら知らせる URL」は1つの設定で、ほかの基本設定と同じくこの PC の値を「公開サーバーへ反映する」で送る。公開サーバーに
-// つなぐ前に共通の設定欄で保存した URL は、つないだ後も保存済みと出て、そのまま送られる。
+// つなぐ前に専用画面で保存した URL は、つないだ後も保存済みと出て、そのまま送られる。
 func TestHeadlessDeployHookSavedAcrossPublishMethods(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
 	adm := env.local.loggedIn(admin)
 	const hook = "https://hooks.example.org/build?token=STATIC-SECRET"
-	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {hook}}), "/admin/publish?flash=headless_saved")
+	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {hook}}), "/admin/publish/headless?flash=headless_saved")
 	saved := func(path string) {
 		t.Helper()
 		page := adm.get(path)
@@ -715,7 +715,7 @@ func TestHeadlessDeployHookSavedAcrossPublishMethods(t *testing.T) {
 		expectContains(t, page.Body, `placeholder="保存済み（変更するときだけ入力）"`, `id="headless-hook-clear"`)
 		expectNotContains(t, page.Body, "STATIC-SECRET")
 	}
-	saved("/admin/publish")
+	saved(headlessSettingsURL)
 
 	env.configure("root", auth.RoleAdmin)
 	remote := adm.get("/admin/settings/remote")
@@ -974,10 +974,10 @@ func TestPreviewDraftJSONDesktopOnly(t *testing.T) {
 	}
 	snapshot := articleSnapshot(t, env, id)
 
-	page := c.get("/admin/publish")
+	page := c.get("/admin/publish/headless")
 	expectContains(t, page.Body, "確認に使うページ", "このパソコン", env.srv.URL+"/api-data/site.json")
 	expectRedirect(t, c.postForm("/admin/publish/headless", url.Values{"external_preview_url": {"http://localhost:3000/preview?mode=draft"}}),
-		"/admin/publish?flash=headless_saved")
+		"/admin/publish/headless?flash=headless_saved")
 
 	form := articleFormValues(id, "入力中のタイトル", "## はじめに\n\n入力中の段落です。")
 	form.Set("slug", "preview-json")
@@ -1026,7 +1026,7 @@ func TestPreviewDraftJSONDesktopOnly(t *testing.T) {
 	}
 
 	// 「確認に使うページ」を消すと、いままでどおり /_preview/<token> を開く。
-	expectRedirect(t, c.postForm("/admin/publish/headless", url.Values{"external_preview_url": {""}}), "/admin/publish?flash=headless_saved")
+	expectRedirect(t, c.postForm("/admin/publish/headless", url.Values{"external_preview_url": {""}}), "/admin/publish/headless?flash=headless_saved")
 	openDesignPreview(t, env, c, opened, form)
 }
 

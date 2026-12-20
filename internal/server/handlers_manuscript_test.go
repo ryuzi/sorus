@@ -283,7 +283,9 @@ func TestAdminTabUnderlines(t *testing.T) {
 		`class="col-start-1 row-start-1 border-b border-neutral-200" aria-hidden="true"`, "whitespace-nowrap border-b-2")
 	structure := adm.get("/admin/settings/structure")
 	expectStatus(t, structure, http.StatusOK)
-	expectContains(t, structure.Body, `id="structure-tab-menu"`, `class="admin-tabs flex`, "-mb-px whitespace-nowrap border-b-2")
+	expectContains(t, structure.Body, `class="admin-tabs mb-6 flex`, `id="tab-theme"`)
+	appearanceTab := between(t, structure.Body, `id="tab-structure"`, "</a>")
+	expectContains(t, appearanceTab, "-mb-px whitespace-nowrap border-b-2", `aria-current="page"`)
 	css := adm.get("/static/css/admin.css").Body
 	expectContains(t, css, `.admin-tabs [role="tab"] { border-radius: 0 !important; }`)
 	expectNotContains(t, css, "\n"+`[role="tab"] { border-radius: 0 !important; }`)

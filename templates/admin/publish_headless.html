@@ -1,0 +1,118 @@
+{{define "content"}}{{$v := .Data}}{{$help := .T "help_show"}}
+<div class="mx-auto max-w-7xl px-4 py-6">
+  <div class="grid gap-6 md:grid-cols-[15rem_minmax(0,1fr)]">
+    {{template "settings_subnav" .}}
+    <div id="headless-settings" class="min-w-0 scroll-mt-20">
+      <a id="headless-back" href="{{$v.BackURL}}" class="mb-3 inline-flex items-center gap-2 text-sm font-medium text-neutral-700 hover:underline"><span aria-hidden="true">←</span>{{.T "headless_back"}}</a>
+      <h1 class="mb-5 text-xl font-bold text-neutral-900">{{.T "headless_title"}}</h1>
+
+      {{with $v.Errors}}
+      <div id="headless-errors" class="notice notice-error mb-4" role="alert">
+        <ul class="list-disc space-y-1 pl-5">{{range .}}<li>{{.}}</li>{{end}}</ul>
+      </div>
+      {{end}}
+
+      <form id="headless-form" method="post" action="/admin/publish/headless" autocomplete="off" class="space-y-4"
+            data-external-saved="{{$v.ExternalSaved}}" data-external-confirm="{{.T "headless_external_confirm"}}"
+            data-confirm-title="{{.T "headless_external_title"}}" data-confirm-ok="{{.T "headless_save"}}"
+            data-test-offline="{{.T "headless_hook_test_offline"}}">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+
+        <section id="headless-data" class="headless-card" aria-labelledby="headless-data-title">
+          <div class="headless-card-header">
+            <div>
+              <h2 id="headless-data-title" class="text-base font-semibold text-neutral-900">{{.T "headless_data_title"}}</h2>
+              <p class="mt-1 text-sm text-neutral-600">{{.T "headless_data_alongside"}}</p>
+            </div>
+            <span class="settings-status settings-status-available">{{.T "headless_data_available"}}</span>
+          </div>
+          <div class="space-y-3">
+            <h3 class="text-sm font-semibold text-neutral-900">{{.T "headless_data_url"}}</h3>
+            {{if $v.SiteDataURL}}
+            <div>
+              <label for="headless-site-data" class="block text-xs text-neutral-600">{{.T "headless_data_url_site"}}</label>
+              <div class="mt-1 flex flex-wrap gap-2">
+                <input id="headless-site-data" type="text" readonly value="{{$v.SiteDataURL}}" spellcheck="false"
+                       class="headless-url w-full bg-neutral-50 sm:w-auto sm:flex-1">
+                <button type="button" data-copy-target="#headless-site-data" class="btn btn-secondary btn-md" hidden>{{.T "copy"}}</button>
+                <a href="{{$v.SiteDataURL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-md">{{.T "headless_open"}}<span class="sr-only">{{.T "theme_new_tab"}}</span></a>
+              </div>
+            </div>
+            {{else}}
+            <a href="/admin/settings/general#base_url" class="inline-block text-sm font-medium text-neutral-700 underline underline-offset-2">{{.T "headless_set_site_url"}}</a>
+            {{end}}
+            {{if $v.LocalDataURL}}
+            <div>
+              <label for="headless-local-data" class="block text-xs text-neutral-600">{{.T "headless_data_url_local"}}</label>
+              <div class="mt-1 flex flex-wrap gap-2">
+                <input id="headless-local-data" type="text" readonly value="{{$v.LocalDataURL}}" spellcheck="false"
+                       class="headless-url w-full bg-neutral-50 sm:w-auto sm:flex-1">
+                <button type="button" data-copy-target="#headless-local-data" class="btn btn-secondary btn-md" hidden>{{.T "copy"}}</button>
+                <a href="{{$v.LocalDataURL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-md">{{.T "headless_open"}}<span class="sr-only">{{.T "theme_new_tab"}}</span></a>
+              </div>
+            </div>
+            {{end}}
+          </div>
+
+          <div id="headless-hook" class="mt-5 border-t border-neutral-200 pt-4">
+            <div class="flex items-center text-sm font-semibold text-neutral-900">
+              <label for="headless-hook-url">{{.T "headless_hook_url"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span id="headless-hook-help" class="help-tip-pop" hidden>{{.T "headless_hook_help"}}</span></span>
+            </div>
+            <div class="mt-1 flex flex-wrap gap-2">
+              <input id="headless-hook-url" name="deploy_hook_url" type="url" inputmode="url" spellcheck="false" aria-describedby="headless-hook-help"
+                     placeholder="{{if $v.HookSaved}}{{.T "publish_github_token_saved"}}{{else}}https://{{end}}" class="headless-url w-full sm:w-auto sm:flex-1">
+              <button type="button" id="headless-hook-test" data-headless-test class="btn btn-secondary btn-md" hidden>{{.T "headless_hook_test"}}</button>
+            </div>
+            {{if $v.HookSaved}}<label class="mt-2 flex items-center gap-2 text-sm text-neutral-700"><input type="checkbox" id="headless-hook-clear" name="clear_deploy_hook" value="1">{{.T "headless_hook_clear"}}</label>{{end}}
+            <p id="headless-hook-result" class="mt-2 text-sm" data-headless-test-result aria-live="polite"></p>
+          </div>
+        </section>
+
+        <section id="headless-external" class="headless-card{{if $v.ExternalSaved}} headless-card-external{{end}}" aria-labelledby="headless-external-title">
+          <div class="headless-card-header">
+            <div>
+              <h2 id="headless-external-title" class="text-base font-semibold text-neutral-900">{{.T "headless_external_title"}}</h2>
+              <p class="mt-1 text-sm text-neutral-600">{{.T "headless_external_mode"}}</p>
+            </div>
+            {{if $v.ExternalSaved}}
+            <span class="settings-status settings-status-external">{{.T "headless_external_status_on"}}</span>
+            {{else}}
+            <span class="settings-status">{{.T "headless_external_status_off"}}</span>
+            {{end}}
+          </div>
+          <div class="space-y-4">
+            <div>
+              <div class="flex items-center text-sm font-semibold text-neutral-900">
+                <label for="headless-external-site">{{.T "headless_external_site"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span id="headless-site-help" class="help-tip-pop" hidden>{{.T "headless_external_site_help"}}</span></span>
+              </div>
+              <input id="headless-external-site" name="external_site_url" type="url" inputmode="url" value="{{$v.ExternalSiteURL}}" spellcheck="false"
+                     aria-describedby="headless-site-help" placeholder="{{.T "headless_external_example"}}" class="headless-url mt-1 w-full">
+            </div>
+            {{if $v.Preview}}
+            <div>
+              <div class="flex items-center text-sm font-semibold text-neutral-900">
+                <label for="headless-preview-url">{{.T "headless_preview_url"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span id="headless-preview-help" class="help-tip-pop" hidden>{{.T "headless_preview_url_help"}}</span></span>
+              </div>
+              <input id="headless-preview-url" name="external_preview_url" type="url" inputmode="url" value="{{$v.PreviewURL}}" spellcheck="false"
+                     aria-describedby="headless-preview-help" placeholder="{{.T "headless_preview_url_example"}}" class="headless-url mt-1 w-full">
+            </div>
+            {{end}}
+          </div>
+          <dl class="headless-impact">
+            <dt>{{.T "headless_impact_paused"}}</dt>
+            <dd>{{.T "headless_impact_pages"}}</dd>
+            <dt>{{.T "headless_impact_available"}}</dt>
+            <dd>{{.T "headless_impact_data" "/api-data/*"}}</dd>
+          </dl>
+        </section>
+
+        <div class="flex justify-end">
+          <button type="submit" id="headless-save" class="btn btn-primary btn-md">{{.T "headless_save"}}</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{{end}}
+
+{{define "scripts"}}<script src="{{asset "js/headless_settings.js"}}"></script>{{end}}

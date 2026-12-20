@@ -42,6 +42,8 @@ type themeSettingsData struct {
 	PushConfirm     string
 	// JustSaved は保存した直後の表示か。
 	JustSaved bool
+	// ShowThemeInstall は独自テーマの操作結果を表示するときに追加欄を開く。
+	ShowThemeInstall bool
 	// CardImages は公開カード3種のアイキャッチ画像表示の設定。
 	CardImages cardImageSettings
 }
@@ -71,7 +73,11 @@ func (s *Server) handleThemeSettings(c echo.Context) error {
 	}
 	// カスタムテーマの取り込み・削除の結果（handlers_theme_custom.go）は、保存の通知と同じトーストで出す。
 	if msg, isErr := s.themeFlashMessage(c); msg != "" {
+		d.ShowThemeInstall = true
 		return s.renderPage(c, http.StatusOK, "settings_theme", localizedMessage(c, "theme_title"), d, msg, isErr)
+	}
+	if c.QueryParam("flash") == "theme_saved" && s.externalSite() {
+		return s.renderPage(c, http.StatusOK, "settings_theme", localizedMessage(c, "theme_title"), d, localizedMessage(c, "theme_external_saved"), false)
 	}
 	return s.render(c, http.StatusOK, "settings_theme", localizedMessage(c, "theme_title"), d)
 }
@@ -89,9 +95,10 @@ func (s *Server) handleThemeSettingsSave(c echo.Context) error {
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, selected.ID); err != nil {
 		return err
 	}
-	s.markRemoteDirty(c, remoteDirtyTheme)
-	// 切り替えたテーマを静的サイトにも反映する（記事の公開と同じ自動反映の設定に従う）。
-	s.reflectAfterPublish()
+	if !s.externalSite() {
+		s.markRemoteDirty(c, remoteDirtyTheme)
+		s.reflectAfterPublish()
+	}
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash=theme_saved")
 }
 
@@ -198,9 +205,10 @@ func (s *Server) handleCardImageSettingsSave(c echo.Context) error {
 	if err := s.saveCardImageSettings(cfg); err != nil {
 		return err
 	}
-	s.markRemoteDirty(c, remoteDirtyTheme)
-	// 静的サイトにも反映する（テーマの適用と同じ自動反映の設定に従う）。
-	s.reflectAfterPublish()
+	if !s.externalSite() {
+		s.markRemoteDirty(c, remoteDirtyTheme)
+		s.reflectAfterPublish()
+	}
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash=card_images_saved#card-images")
 }
 

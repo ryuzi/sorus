@@ -9,12 +9,12 @@
   </div>
 
   {{template "publish_summary" ($d.Summary.Display $.Lang true)}}
-  {{template "headless_settings" $}}
 
   {{/* 公開方法は「公開サーバー」か「静的サイト」のどちらか1つ。先頭に方式のタブを置く（動作中・待機中はタブのバッジで示す）。
        方式はこのタブだけで選ぶ（この画面はすでに「静的サイト」のタブなので、画面の中で方式の2択を重ねて出さない）。
        最初に目に入る位置には主な操作（サイトに反映）だけを置き、設定の削除は最下部の「接続・設定の管理」（#publish-manage）に収める。 */}}
   {{template "publish_method_banner" $}}
+  {{template "headless_entry" $}}
 
   {{with $d.Errors}}
   <div id="publish-errors" class="notice notice-error mb-6" role="alert">

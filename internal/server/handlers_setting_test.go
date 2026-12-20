@@ -985,3 +985,101 @@ func TestGeneralSettingsOGImageDesign(t *testing.T) {
 	expectStatus(t, res, http.StatusUnprocessableEntity)
 	expectContains(t, res.Body, `value="clean" checked`, `id="site-og-image-preview" src="/og-image/site.png?design=clean&amp;v=`)
 }
+
+func TestThemeAppearanceExternalDisplay(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	adm := env.loggedIn(admin)
+	res := adm.get("/admin/settings/theme")
+	expectStatus(t, res, http.StatusOK)
+	cards := between(t, res.Body, `id="card-images-form"`, "</form>")
+	for _, id := range []string{"front", "article", "related"} {
+		card := between(t, cards, `for="show-`+id+`-card-images"`, "</label>")
+		expectContains(t, card, "<svg", `aria-hidden="true"`, `id="show-`+id+`-card-images"`, `name="show_`+id+`_card_images"`)
+	}
+	expectContains(t, res.Body, `<details id="theme-install-details">`)
+
+	for _, path := range []string{"/admin/settings/theme/install-url", "/admin/settings/theme/install-zip"} {
+		redirect := expectRedirect(t, adm.postForm(path, nil), "/admin/settings/theme?theme_flash=")
+		expectContains(t, adm.get(redirect).Body, `<details id="theme-install-details" open>`)
+	}
+
+	setReaderSite(t, env.server, testReaderSite)
+	res = adm.get("/admin/settings/theme")
+	expectStatus(t, res, http.StatusOK)
+	status := between(t, res.Body, `id="theme-external-status"`, "</section>")
+	expectContains(t, status, "自分のサイトで表示中（外部表示）", testReaderSite,
+		`href="/admin/publish/headless"`, "外部表示の設定を開く")
+	settings := between(t, res.Body, `<details id="theme-sorus-settings"`, "</summary>")
+	expectContains(t, settings, "今は外部サイトで表示中のため使われていません")
+	expectContains(t, res.Body, `id="card-images-form"`, `id="theme-install-details"`)
+	saved := adm.get("/admin/settings/theme?flash=theme_saved")
+	expectContains(t, saved.Body, "テーマを保存しました")
+	expectNotContains(t, saved.Body, "テーマを適用しました")
+
+	res = adm.get("/admin/settings/structure")
+	expectStatus(t, res, http.StatusOK)
+	badge := between(t, res.Body, `id="structure-external-status"`, "</p>")
+	expectContains(t, badge, "外部サイト用データ", "/api-data/site.json", "に反映されます")
+}
+
+func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
+	t.Parallel()
+	remote := newRemoteEnv(t)
+	remote.configure("root", auth.RoleAdmin)
+	env := remote.local
+	s := env.server
+	setReaderSite(t, s, testReaderSite)
+	adm := env.loggedIn(admin)
+	cfg := publishConfig{Kind: publishKindFolder, Folder: publishFolderConfig{Path: t.TempDir()}}
+	if err := s.savePublishConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := upsertSetting(s.db, publishSettingManifestPrefix+cfg.destinationID(), `{"api-data/site.json":"x"}`); err != nil {
+		t.Fatal(err)
+	}
+	baseline := time.Now().Add(-time.Minute).UTC()
+	if _, err := s.db.Exec("UPDATE settings SET updated_at = ?", baseline); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveReflectSucceeded(baseline); err != nil {
+		t.Fatal(err)
+	}
+	assertPending := func(want bool) {
+		t.Helper()
+		got, err := s.staticChangesPending(context.Background(), time.Now())
+		if err != nil || got != want {
+			t.Errorf("staticChangesPending() = %t, %v, want %t", got, err, want)
+		}
+	}
+	assertPending(false)
+
+	for _, method := range []string{publishMethodRemote, publishMethodStatic} {
+		if err := s.putSetting(settingPublishActiveMethod, method); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.putSetting(publishSettingAutoReflect, "1"); err != nil {
+			t.Fatal(err)
+		}
+		before := env.timers.scheduled()
+		expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {theme.Default}}), "/admin/settings/theme?flash=theme_saved")
+		if got := env.setting("theme"); got != theme.Default {
+			t.Errorf("stored theme = %q, want %s", got, theme.Default)
+		}
+		expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {"1"}}),
+			"/admin/settings/theme?flash=card_images_saved#card-images")
+		if !s.cardImageSettings().Front {
+			t.Error("front card image setting was not saved")
+		}
+		if got := env.remoteDirtyList(); got != "" {
+			t.Errorf("%s: remote dirty settings = %q, want none", method, got)
+		}
+		if got := env.timers.scheduled(); got != before {
+			t.Errorf("%s: appearance saves scheduled %d reflection timers", method, got-before)
+		}
+		assertPending(false)
+	}
+
+	saveStructure(t, adm, "研究室")
+	assertPending(true)
+}

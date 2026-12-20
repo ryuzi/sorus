@@ -19,7 +19,7 @@ func TestSettingsHubShowsBalancedCategoryCards(t *testing.T) {
 		expectContains(t, res.Body, href)
 	}
 	expectContains(t, res.Body, `id="settings-hub"`, "多言語対応の ON/OFF、Favicon、アクセス解析",
-		"公開サイトのテーマ・色・メニュー・トップページの構成を整えます。",
+		"公開サイトのテーマ・メニュー・トップページの構成を整えます。",
 		"記事・画像・設定を1つの Zip にまとめて保存し、必要なときに復元します。",
 		"仲間と書いて自分たちの公開サーバーで公開する、またはファイルを Cloudflare Pages",
 		"外部サービス・ブログ（WordPress 等）から")
@@ -42,7 +42,8 @@ func TestSettingsHubShowsBalancedCategoryCards(t *testing.T) {
 	english := c.get(settingsHubPath)
 	expectContains(t, english.Body, `href="/admin/publish"`, ">Publishing</span>",
 		"write together and publish on your own publish server, or upload files to Cloudflare Pages",
-		"from external services and blogs (WordPress, etc.)")
+		"from external services and blogs (WordPress, etc.)", "Choose the public site’s theme, menu and home page layout.")
+	expectNotContains(t, english.Body, "theme, colors, menu")
 }
 
 func TestUnifiedSettingsSubnavigation(t *testing.T) {
