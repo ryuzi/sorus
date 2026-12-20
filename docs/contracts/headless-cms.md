@@ -252,5 +252,6 @@ JSON のトークンは発行から30分の間、繰り返し読み取れます�
 ## 関連資料
 
 * 画面の操作: [ほかのサイトやアプリで記事を使う](https://sorus.app/guide-publish-headless)、[外部サイトに表示を任せる](https://sorus.app/external-display)
+* [ヘッドレス制作キット (sorus-headless-kit)](https://github.com/ryuzi/sorus-headless-kit)（Astro スターター、TypeScript 型定義、下書きプレビュー作例、`ONE-SHOT.md`）
 * 実装の対応と試験: [公開の仕組み (architecture/publish.md)](../architecture/publish.md#ヘッドレス-cms)
 * 公開サーバーの同期と秘匿パス: [公開サーバーの同期 (architecture/sync.md)](../architecture/sync.md)

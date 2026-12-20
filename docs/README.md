@@ -48,6 +48,7 @@ flowchart TD
 外へ公開している約束です。変えるときは、文書・実装・試験を同じ変更で揃えます。
 
 * [ヘッドレス CMS の公開契約 (contracts/headless-cms.md)](contracts/headless-cms.md): 5つのエンドポイント、JSON スキーマ、公開判定、配信ヘッダー、Deploy Hook、外部表示モード、下書きプレビュー
+  * [ヘッドレス制作キット (sorus-headless-kit)](https://github.com/ryuzi/sorus-headless-kit)
 * [テーマ開発仕様書 (theme_development_spec.md)](theme_development_spec.md): `theme.json`、デザイントークン、公開クラス、検査ルール、テーマ API の安定性
 * [基本 CSS の振る舞い (theme_base_css.md)](theme_base_css.md): 基本 CSS の既定の振る舞いと出現状態
 * [テーマのサンプルデータ (theme_sample_data/README.md)](theme_sample_data/README.md): テーマの確認に使うサンプル記事と画像

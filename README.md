@@ -70,7 +70,7 @@ make dev
 | **運用する** | [運用・AI 連携](https://sorus.app/ops) | 公開サーバー、Docker・systemd、HTTPS、MCP |
 | **テーマを作る** | [テーマ開発仕様書](docs/theme_development_spec.md)、[テーマ開発（公式サイト）](https://sorus.app/themes) | 独自テーマのディレクトリ構成、トークン、公開クラス、配布方法 |
 | **本体を変える** | [開発者ガイド](docs/developer_guide.md) | 開発環境、パッケージ構成、ビルド・テスト、内部設計（`docs/architecture/`） |
-| **契約を調べる** | [ヘッドレス CMS の公開契約](docs/contracts/headless-cms.md) | 公開 JSON のスキーマ、配信ヘッダー、Deploy Hook |
+| **契約を調べる** | [ヘッドレス CMS の公開契約](docs/contracts/headless-cms.md)、[ヘッドレス制作キット](https://github.com/ryuzi/sorus-headless-kit) | 公開 JSON のスキーマ、配信ヘッダー、Deploy Hook |
 | **全体の入口** | [ドキュメントの入口](docs/README.md) | 原則・決定・契約・内部設計の一覧と、変更時の更新先 |
 
 ## ライセンス
