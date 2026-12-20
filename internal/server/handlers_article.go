@@ -1359,7 +1359,8 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 	case "article_sync_draft_sent", "article_sync_draft_local", "article_sync_draft_retry", "article_sync_draft_proposed":
 		data.DraftSyncNotice = c.QueryParam("flash")
 	}
-	if item := s.activeRemoteDirtyArticles()[id]; item.Op == remoteArticleSaveDraft && item.Retryable() {
+	// ゴミ箱の記事の送れなかった同期は、公開サーバーでもゴミ箱へ移すこと（保存の知らせは出さない）。
+	if item := s.activeRemoteDirtyArticles()[id]; item.Op == remoteArticleSaveDraft && item.Retryable() && a.Status != article.StatusDeleted {
 		data.DraftSyncNotice = "article_sync_draft_retry"
 	}
 
@@ -1558,6 +1559,10 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 
 	s.reindexArticle(c, a.ID)
 	s.trackScheduled(c, a.ID)
+	if read.Status == article.StatusDeleted {
+		// ゴミ箱の記事は保存するとゴミ箱から出る。公開サーバーの写しもゴミ箱から戻してから、下書きの同期・公開に進む。
+		s.restoreRemoteFromTrash(ctx, a.ID)
+	}
 	comment := revisionComment(a, action, "保存", s.now())
 	// 版番号はメモ用。元の版が残っているかどうかにかかわらず保存する。
 	if num, err := strconv.Atoi(c.FormValue("revision_from")); err == nil && num > 0 {
@@ -1600,8 +1605,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		}
 	case article.StatusDraft:
 		if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); ok {
-			syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
-			syncCtx = context.WithValue(syncCtx, remoteRetryKey{}, remoteRetryPolicy{Retries: 0})
+			syncCtx, cancel := remoteSyncContext(ctx, remoteQuickSyncTimeout)
 			res, err := s.SyncLocalDraftToRemote(syncCtx, id)
 			cancel()
 			switch {
@@ -1632,8 +1636,9 @@ type takeDownRemoteError struct{ Message string }
 func (e *takeDownRemoteError) Error() string { return e.Message }
 
 // takeDown は記事 a の公開を、公開先から先にやめる。どの公開先を変えるかは、記事を公開するときと同じく、いま使う公開方式で決める
-// （publish_method.go）。公開サーバーへ公開している（remoteTakeDownRequired）なら、まず公開サーバーで下書きに戻し、できなければ
-// commit を呼ばずに takeDownRemoteError（文は lang の言葉）を返す。できたら commit で PC の記事を変える（下書き・ゴミ箱）。
+// （publish_method.go）。公開サーバーへ公開している（remoteTakeDownRequired）なら、まず公開サーバーで下書きに戻し（target が
+// ゴミ箱ならゴミ箱へ移し）、できなければ commit を呼ばずに takeDownRemoteError（文は lang の言葉）を返す。できたら commit で PC の
+// 記事を変える（下書き・ゴミ箱）。
 // 静的サイトなら commit のあとに公開したときと同じ規則でサイトへ反映し、その知らせのキーを返す。待機中の公開先には触れない。
 func (s *Server) takeDown(ctx context.Context, lang string, a *article.Article, target article.Status, commit func() error) (flash string, err error) {
 	if s.remoteTakeDownRequired() {
@@ -1650,7 +1655,12 @@ func (s *Server) takeDown(ctx context.Context, lang string, a *article.Article, 
 				return "", article.ErrChanged
 			}
 			a.RemoteUpdatedAt, a.RemoteFingerprint = current.RemoteUpdatedAt, current.RemoteFingerprint
-			err = s.sendRemoteUnpublish(ctx, cfg, a)
+			if target == article.StatusDeleted {
+				// ゴミ箱へ移すときは、公開サーバーでもゴミ箱へ移す（下書きとして残さない）。
+				err = s.sendRemoteDelete(ctx, cfg, a.ID, false)
+			} else {
+				err = s.sendRemoteUnpublish(ctx, cfg, a)
+			}
 		}
 		if err != nil {
 			if track {
@@ -1772,7 +1782,8 @@ func (s *Server) snapshot(c echo.Context, a *article.Article, comment string) {
 	}
 }
 
-// handleArticleDelete は記事を論理削除（ゴミ箱へ移動）する。他のユーザーが編集中なら 409 で拒否する。
+// handleArticleDelete は記事を論理削除（ゴミ箱へ移動）する。他のユーザーが編集中なら 409 で拒否する。公開サーバーと同期して
+// いれば、公開サーバーでもゴミ箱へ移す（takeDown・trashRemoteDraft）。
 func (s *Server) handleArticleDelete(c echo.Context) error {
 	id := c.Param("id")
 	user := currentUser(c)
@@ -1834,19 +1845,24 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 	commit := func() error {
 		return s.softDeleteIfUnchanged(ctx, a, s.writeGuard(id, user.ID, force, nil, nil))
 	}
-	flash := "deleted"
+	// 公開サーバーと同期しているなら、公開サーバーでもゴミ箱へ移す（公開中・予約中は公開先から先に。下書き・校閲待ちは、
+	// つながらなければあとで送り直す）。
+	var flash string
 	switch article.ViewStatus(a, s.now()) {
 	case article.StatusPublished, article.StatusScheduled:
 		flash, err = s.takeDown(ctx, string(language(c)), a, article.StatusDeleted, commit)
 	default:
-		err = commit()
+		flash, err = s.trashRemoteDraft(ctx, a, force, commit)
 	}
 	if err != nil {
 		var co *checkedOutError
 		var td *takeDownRemoteError
+		var refused *trashRemoteRefusedError
 		switch {
 		case errors.As(err, &td):
 			return echo.NewHTTPError(http.StatusBadGateway, td.Message)
+		case errors.As(err, &refused):
+			return echo.NewHTTPError(http.StatusConflict, refused.message(string(language(c))))
 		case errors.Is(err, article.ErrChanged):
 			return echo.NewHTTPError(http.StatusConflict, newLocalizedError("article_err_delete_changed"))
 		case errors.Is(err, lock.ErrNotLockHolder):
@@ -1886,6 +1902,7 @@ func trashListURL(kind article.Kind, notice string) string {
 }
 
 // handleArticleRestore はゴミ箱の記事を下書きに戻す。下書きのため読者には見えず、公開し直すには編集画面から公開する。
+// 公開サーバーと同期していれば、公開サーバーでもゴミ箱から戻す（syncRestoredArticle）。
 func (s *Server) handleArticleRestore(c echo.Context) error {
 	id := c.Param("id")
 	a, err := s.articles.GetByID(id)
@@ -1906,7 +1923,35 @@ func (s *Server) handleArticleRestore(c echo.Context) error {
 		return err
 	}
 	s.reindexArticle(c, id)
+	s.syncRestoredArticle(c.Request().Context(), id)
 	return c.Redirect(http.StatusSeeOther, trashListURL(a.Kind, "restored"))
+}
+
+// syncRestoredArticle は、ゴミ箱から下書きに戻した記事 id を公開サーバーでもゴミ箱から戻し（restoreRemoteFromTrash）、この PC の
+// 下書きが公開サーバーの写しと違えば（写しが無ければ）下書きとして同期する。公開サーバーで戻せなければ、送れなかった記録に任せる
+// （内容も、写しを戻してから送り直す）。
+func (s *Server) syncRestoredArticle(ctx context.Context, id string) {
+	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
+		return
+	}
+	s.restoreRemoteFromTrash(ctx, id)
+	if _, pending := s.remoteDirtyArticles()[id]; pending {
+		return
+	}
+	a, err := s.localArticle(id)
+	if err != nil || a == nil || a.Status != article.StatusDraft {
+		return
+	}
+	if a.RemoteFingerprint != "" {
+		if w, err := s.remoteSyncArticle(ctx, a); err == nil && w.fingerprint() == a.RemoteFingerprint {
+			return
+		}
+	}
+	syncCtx, cancel := remoteSyncContext(ctx, remoteQuickSyncTimeout)
+	defer cancel()
+	if _, err := s.SyncLocalDraftToRemote(syncCtx, id); err != nil {
+		s.echo.Logger.Warnf("restore: sync draft %s: %v", id, err)
+	}
 }
 
 // handleArticlePurge はゴミ箱の記事を完全に削除する（版の履歴・コメント・添付資料も消え、元に戻せない）。
@@ -1941,6 +1986,7 @@ func (s *Server) handleArticlePurge(c echo.Context) error {
 		return err
 	}
 	s.afterPurge(c.Logger(), res)
+	s.discardRemoteCopies(c.Request().Context(), res.IDs, map[string]string{a.ID: a.Title})
 	return c.Redirect(http.StatusSeeOther, trashListURL(a.Kind, "purged"))
 }
 
@@ -1952,12 +1998,40 @@ func (s *Server) handleTrashEmpty(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	titles, err := s.articleTitles(ctx, ids)
+	if err != nil {
+		return err
+	}
 	res, err := s.articles.EmptyTrashOf(ids)
 	if err != nil {
 		return err
 	}
 	s.afterPurge(c.Logger(), res)
+	s.discardRemoteCopies(ctx, res.IDs, titles)
 	return c.Redirect(http.StatusSeeOther, trashListURL(article.Kind(c.FormValue("kind")), "emptied"))
+}
+
+// articleTitles は記事 ids の題を ID ごとに返す（無い記事は含めない）。
+func (s *Server) articleTitles(ctx context.Context, ids []string) (map[string]string, error) {
+	titles := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return titles, nil
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		ID    string `db:"id"`
+		Title string `db:"title"`
+	}
+	if err := s.db.SelectContext(ctx, &rows, `SELECT id, title FROM articles WHERE id IN (SELECT value FROM json_each(?))`, string(raw)); err != nil {
+		return nil, fmt.Errorf("server: article titles: %w", err)
+	}
+	for _, r := range rows {
+		titles[r.ID] = r.Title
+	}
+	return titles, nil
 }
 
 // afterPurge は完全に削除した記事の、DB の外の後片付けをする。添付資料のファイルを消し、検索インデックスから外す。

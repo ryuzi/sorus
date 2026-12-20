@@ -75,25 +75,46 @@ func TestRemoteTakeDownStopsOnUnrelated404(t *testing.T) {
 	}
 }
 
-// 取り下げの 200 の応答でも、この記事が下書きになったと書かれていなければ取り下げたとみなさない（空の {}・別の記事の応答・
-// 下書きでない応答）。PC も公開サーバーも公開中のまま止め、応答を読み取れなかったことを知らせる。
+// 取り下げの 200 の応答でも、この記事が下書きになった（ゴミ箱へ移すときはゴミ箱に入った）と書かれていなければ取り下げたとみなさない
+// （空の {}・別の記事の応答・取り下げていない応答・別の操作の応答）。PC も公開サーバーも公開中のまま止め、応答を読み取れなかったことを知らせる。
 func TestRemoteTakeDownRejectsMismatched200(t *testing.T) {
 	t.Parallel()
 	const otherID = "0123456789abcdef0123456789abcdef"
-	responses := map[string]func(id string) string{
-		"empty json": func(string) string { return `{}` },
-		"other article": func(string) string {
-			return `{"action":"unpublish_article","article":{"id":"` + otherID + `","status":"draft","updated_at":"2026-01-02T03:04:05Z"},"fingerprint":"x"}`
+	// 公開をやめる（draft）ときは unpublish_article、ゴミ箱へ移す（delete）ときは delete_article の応答を差し替える。
+	syncActions := map[string]string{"draft": SyncActionUnpublishArticle, "delete": SyncActionDeleteArticle}
+	responses := map[string]map[string]func(id string) string{
+		"empty json": {
+			"draft":  func(string) string { return `{}` },
+			"delete": func(string) string { return `{}` },
 		},
-		"not a draft": func(id string) string {
-			return `{"action":"unpublish_article","article":{"id":"` + id + `","status":"published","updated_at":"2026-01-02T03:04:05Z"},"fingerprint":"x"}`
+		"other article": {
+			"draft": func(string) string {
+				return `{"action":"unpublish_article","article":{"id":"` + otherID + `","status":"draft","updated_at":"2026-01-02T03:04:05Z"},"fingerprint":"x"}`
+			},
+			"delete": func(string) string {
+				return `{"action":"delete_article","article_id":"` + otherID + `","changed":true,"status":"deleted"}`
+			},
 		},
-		"other action": func(id string) string {
-			return `{"action":"publish_article","article":{"id":"` + id + `","status":"draft","updated_at":"2026-01-02T03:04:05Z"},"fingerprint":"x"}`
+		"not taken down": {
+			"draft": func(id string) string {
+				return `{"action":"unpublish_article","article":{"id":"` + id + `","status":"published","updated_at":"2026-01-02T03:04:05Z"},"fingerprint":"x"}`
+			},
+			"delete": func(id string) string {
+				return `{"action":"delete_article","article_id":"` + id + `","changed":false,"status":"published"}`
+			},
+		},
+		"other action": {
+			"draft": func(id string) string {
+				return `{"action":"publish_article","article":{"id":"` + id + `","status":"draft","updated_at":"2026-01-02T03:04:05Z"},"fingerprint":"x"}`
+			},
+			"delete": func(id string) string {
+				return `{"action":"restore_article","article_id":"` + id + `","changed":true,"status":"deleted"}`
+			},
 		},
 	}
-	for name, body := range responses {
+	for name, bodies := range responses {
 		for _, action := range []string{"draft", "delete"} {
+			body := bodies[action]
 			t.Run(name+"/"+action, func(t *testing.T) {
 				t.Parallel()
 				env := newRemoteEnv(t)
@@ -106,7 +127,7 @@ func TestRemoteTakeDownRejectsMismatched200(t *testing.T) {
 				var answered atomic.Int32
 				proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					req, _ := io.ReadAll(r.Body)
-					if bytes.Contains(req, []byte(`"action":"`+SyncActionUnpublishArticle+`"`)) {
+					if bytes.Contains(req, []byte(`"action":"`+syncActions[action]+`"`)) {
 						answered.Add(1)
 						w.Header().Set("Content-Type", "application/json")
 						_, _ = w.Write([]byte(body(id)))

@@ -169,6 +169,21 @@ const (
 	// SyncActionSubmitProposal は公開済み・予約中の記事（または校閲待ち）に対する変更案（mcp.Proposal）を登録する
 	// （writer, editor, admin）。公開サーバーの記事本体は書き換えず、編集者の変更案一覧へ追加する。
 	SyncActionSubmitProposal = "submit_proposal"
+	// SyncActionDeleteArticle は記事 ArticleID を公開サーバーのゴミ箱へ移す（状態を deleted にする。writer, editor, admin）。
+	// PC で記事・固定ページをゴミ箱へ移したことを公開サーバーにも反映し、読者・「届いた原稿」・公開済み一覧から外す。予約中の
+	// 未来の公開日時と編集中の印は消す。書き手が移せるのは自分の公開前の記事だけで、ほかの人の公開前の記事は 403、公開中・
+	// 予約中の記事は公開の権限が要る（403）。ほかの PC の有効な編集中の印があれば、Force（editor, admin）を付けない限り 409
+	// （SyncCheckedOutCode）で断る。記事が無い・すでにゴミ箱にあるときは何も変えずに成功を返す（SyncTrashResponse.Changed が
+	// false）。同じ要求を何度送っても結果は変わらない。
+	SyncActionDeleteArticle = "delete_article"
+	// SyncActionRestoreArticle は公開サーバーのゴミ箱の記事 ArticleID を下書きに戻す（writer, editor, admin。書き手は自分の記事
+	// だけ）。応答の UpdatedAt・Fingerprint を、PC は次に送るときの照合の基準にする。記事が無ければ 404（SyncArticleNotFoundCode）、
+	// 同じ翻訳グループの同じ言語の記事がゴミ箱の外にあれば 409（SyncRestoreConflictCode）を返す。ゴミ箱に無ければ何も変えずに
+	// 今の状態を返す（Changed が false）。
+	SyncActionRestoreArticle = "restore_article"
+	// SyncActionPurgeArticle は公開サーバーのゴミ箱の記事 ArticleID を完全に削除する（editor, admin）。記事が無ければ何も変えずに
+	// 成功を返し（Changed が false）、ゴミ箱に無ければ 409 で断る（公開中・下書きの記事を誤って消さない）。
+	SyncActionPurgeArticle = "purge_article"
 	// SyncActionAnalyticsReport は公開サーバーが数えた読者の数字（直近 Days 日の analytics.Report と記事ごとの閲覧数）を
 	// 返す（editor, admin。handlers_sync_analytics.go）。読み取りだけで、何も変えない。訪問者ごとの記録は返さない。
 	// 公開サーバーが読者の数字を数えていなければ 503 を返す。
@@ -190,6 +205,10 @@ const SyncConflictCode = "conflict"
 // 前段のサーバーの設定違いなどの 404 にはこの code が付かないため、PC は「記事が無い」ことをこの code でだけ確かめる
 // （公開をやめるときに、記事が無ければ取り下げ済みとする）。
 const SyncArticleNotFoundCode = "article_not_found"
+
+// SyncRestoreConflictCode は、同じ翻訳グループの同じ言語の記事がゴミ箱の外にあるため、restore_article でゴミ箱の記事を戻せなかった
+// 409 の応答の code。
+const SyncRestoreConflictCode = "restore_conflict"
 
 // SyncCheckedOutCode は、ほかの人の編集中の印（チェックアウト）があるため断った 409 の応答の code。応答の checked_out_by に
 // 編集中の人を入れる。PC は Force を付けて送り直せば引き継げる。
@@ -743,6 +762,21 @@ type SyncPublishResponse struct {
 	// Fingerprint は unpublish_article で下書きに戻した後の、同期する項目の印（SyncSubmitResponse.Fingerprint と同じもの）。
 	// PC は Article.UpdatedAt とともに、次に送るときの照合の基準にする（自分の取り下げを食い違いと見なさない）。
 	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+// SyncTrashResponse は delete_article・restore_article・purge_article の応答。
+type SyncTrashResponse struct {
+	Action    string `json:"action"`
+	ArticleID string `json:"article_id"`
+	// Changed は、この要求で公開サーバーの記事を変えたか。false は、記事がすでに求めた状態だった（ゴミ箱にあった・ゴミ箱に
+	// 無かった・記事が無かった）こと。
+	Changed bool `json:"changed"`
+	// Status は操作の後の記事の状態。記事が無い（完全に削除した）ときは空。
+	Status article.Status `json:"status,omitempty"`
+	// UpdatedAt と Fingerprint は、restore_article の後の記事の更新日時と同期する項目の印（SyncSubmitResponse.Fingerprint と
+	// 同じもの）。PC はこの PC の記事と印が同じときだけ、次に送るときの照合の基準にする。
+	UpdatedAt   *time.Time `json:"updated_at,omitempty"`
+	Fingerprint string     `json:"fingerprint,omitempty"`
 }
 
 // MaxSyncAnalyticsDays は analytics_report で読める期間（日）の上限。日別の詳細は90日だけ残し、レポートは前の期間も

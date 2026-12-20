@@ -673,7 +673,7 @@
   // 選択肢を出さない（即時公開に切り替えたりはしない）。
   var schedule = {};
   var current = null;
-  var localStatusLabels = { draft: T('js_local_draft'), review: T('js_local_review'), published: T('js_local_published'), scheduled: T('js_local_scheduled'), deleted: T('js_local_deleted') };
+  var localStatusLabels = { draft: T('js_local_draft'), review: T('js_local_review'), published: T('js_local_published'), scheduled: T('js_local_scheduled') };
 
   function setStatus(text, link) {
     statusEl.textContent = text || '';

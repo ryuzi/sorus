@@ -128,6 +128,8 @@ var catalog = map[Lang]map[string]string{
 		"remote_published":      "記事を公開し、公開サーバーへ反映しました",
 		"remote_publish_failed": "この PC で公開しましたが、公開サーバーへは反映できませんでした",
 		"remote_unpublished":    "記事を非公開にし、公開サーバーからも取り下げました",
+		// ゴミ箱へ移したが、公開サーバーにはつながらず、あとで自動で反映するときのお知らせ。
+		"deleted_sync_pending": "ゴミ箱に移動しました。公開サーバーには、つながったときに自動で反映します",
 
 		// 取り下げ後の反映の知らせと、公開サーバーで取り下げられなかったときのエラー。
 		"article_err_take_down_remote": "公開サーバーで公開をやめられなかったため、記事は公開中のままです。%s",
@@ -1276,6 +1278,7 @@ var catalog = map[Lang]map[string]string{
 		"remote_error_server":            "公開サーバーでエラーが発生しました（%d）",
 		"remote_error_conflict":          "公開サーバーで変わっていたため送れませんでした",
 		"remote_error_checked_out":       "ほかの PC で編集中のため送れませんでした",
+		"remote_error_restore_conflict":  "公開サーバーに同じ記事の同じ言語の版がゴミ箱の外にあるため、ゴミ箱から戻せませんでした",
 		"remote_error_local":             "この PC のデータを読み込めませんでした",
 		"remote_unconfigured":            "公開サーバーが未設定です。SORUS の「設定」→「公開先」で「公開サーバーに接続する」を開き、招待コードを貼り付けてください",
 		"remote_token_unreadable":        "保存されているトークンを読み取れません。サイト管理者に新しい招待コードを発行してもらい、SORUS の「設定」→「公開先」で「公開サーバーに接続する」を開き、招待コードを貼り付けてください",
@@ -3108,6 +3111,7 @@ var catalog = map[Lang]map[string]string{
 		"remote_published":      "Published the article and updated the publish server.",
 		"remote_publish_failed": "Published on this PC, but the publish server could not be updated.",
 		"remote_unpublished":    "Unpublished the article and took it down from the publish server too.",
+		"deleted_sync_pending":  "Moved to trash. It will be reflected on the publish server automatically when the connection is back.",
 
 		"article_err_take_down_remote": "The article could not be unpublished on the publish server, so it is still published. %s",
 		"unpublished":                  "Article unpublished.",
@@ -4239,6 +4243,7 @@ var catalog = map[Lang]map[string]string{
 		"remote_error_server":                     "The publish server returned an error (%d).",
 		"remote_error_conflict":                   "It was not sent because it changed on the publish server.",
 		"remote_error_checked_out":                "It could not be sent because another PC is editing it.",
+		"remote_error_restore_conflict":           "It could not be restored on the publish server because another version in the same language is outside the trash there.",
 		"remote_error_local":                      "Could not read this PC's data.",
 		"remote_unconfigured":                     "The publish server is not set up. Open “Connect to the publish server” under “Settings” → “Publishing” in SORUS and paste your invite code.",
 		"remote_token_unreadable":                 "The saved token could not be read. Ask the site administrator for a new invite code, then open “Connect to the publish server” under “Settings” → “Publishing” in SORUS and paste it.",

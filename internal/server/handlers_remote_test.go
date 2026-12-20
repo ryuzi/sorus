@@ -1041,8 +1041,9 @@ func TestRemoteUnpublishOnDelete(t *testing.T) {
 	if a := env.local.mustGetArticle(id); a.Status != article.StatusDeleted {
 		t.Fatalf("local status after delete = %q", a.Status)
 	}
-	if a := env.remote.mustGetArticle(id); a.Status != article.StatusDraft {
-		t.Fatalf("remote status after local delete = %q", a.Status)
+	// 公開サーバーでも下書きとして残さず、ゴミ箱へ移す。
+	if a := env.remote.mustGetArticle(id); a.Status != article.StatusDeleted {
+		t.Fatalf("remote status after local delete = %q, want deleted", a.Status)
 	}
 }
 
@@ -1070,8 +1071,8 @@ func TestRemoteUnpublishOnDeleteScheduled(t *testing.T) {
 	}
 	loc = expectRedirect(t, ed.postForm("/admin/articles/"+id+"/delete", nil), "/admin/articles?status=deleted")
 	expectFlash(t, loc, "remote_unpublished")
-	if a := env.remote.mustGetArticle(id); a.Status != article.StatusDraft || a.PublishedAt != nil {
-		t.Fatalf("remote scheduled article after local delete = %+v", a)
+	if a := env.remote.mustGetArticle(id); a.Status != article.StatusDeleted || a.PublishedAt != nil {
+		t.Fatalf("remote scheduled article after local delete = %+v, want deleted without the future published_at", a)
 	}
 }
 

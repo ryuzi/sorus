@@ -756,6 +756,9 @@ type remoteSendOptions struct {
 // 記事の公開に失敗したらエラーを返し、添付資料・ギャラリーの画像の失敗は結果（remotePublishOutcome）に入れる。
 func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *article.Article, opts remoteSendOptions, warnf func(string, ...any)) (remotePublishOutcome, error) {
 	var out remotePublishOutcome
+	if err := s.settleRemoteRestore(ctx, cfg, a); err != nil {
+		return out, err
+	}
 	syncArticle, err := s.remoteSyncArticle(ctx, a)
 	if err != nil {
 		return out, err
@@ -1536,6 +1539,15 @@ func (s *Server) revisionArticle(c echo.Context, a *article.Article) (*article.A
 // 利用者が選んだ引き継ぎ（force。引き継げるのは公開の権限を持つ人だけ: canTakeoverCheckout）、この PC の ID を足す。送れなければそのエラー（base_updated_at の形式の誤りは 400 の
 // echo.HTTPError、ほかは公開サーバーとの通信の失敗）を返し、応答の作り方は呼び出し側が決める（ふつうは remoteSyncFailure）。
 func (s *Server) remoteArticleCall(c echo.Context, cfg remoteConfig, local *article.Article, req SyncRequest, out any) error {
+	if local != nil {
+		// ゴミ箱から戻した記事の公開サーバーの写しがゴミ箱に残っていれば、提出の前に戻す（照合の基準が進むため、要求を作る前に）。
+		unlock := s.lockRemoteArticle(local.ID)
+		err := s.settleRemoteRestore(c.Request().Context(), cfg, local)
+		unlock()
+		if err != nil {
+			return err
+		}
+	}
 	req, err := s.remoteArticleRequest(c, local, req)
 	if err != nil {
 		return err
@@ -1857,7 +1869,7 @@ func (s *Server) reconcileRemoteCheckouts(ctx context.Context, queue *SyncPendin
 	}
 }
 
-// handleRemotePending は公開サーバーの校閲待ちの記事を一覧で返す。あわせて、公開サーバーで予約中の記事（scheduled）と、
+// handleRemotePending は公開サーバーの校閲待ちの記事を一覧で返す（この PC でゴミ箱へ移した記事は除く。dropLocalTrash）。あわせて、公開サーバーで予約中の記事（scheduled）と、
 // 「日時を決めて予約」の選択肢を出すか（schedule、remoteScheduleViewFor）を返す。AI 機能が ON なら、ダッシュボードの
 // 「AI からの変更案」の枠の中身を、この PC の案と、いま読んだ公開サーバーの案を合わせて描き直した HTML（ai_proposals_html）も
 // 返す（remote_sync.js が枠を差し替える）。読むだけで、どちらの記事も案も変えない。
@@ -1870,6 +1882,9 @@ func (s *Server) handleRemotePending(c echo.Context) error {
 	queue, err := fetchRemoteQueue(ctx, cfg)
 	if err != nil {
 		return remoteFailure(c, err)
+	}
+	if err := s.dropLocalTrash(ctx, &queue.Articles, &queue.Drafts, &queue.Scheduled, &queue.Proposals); err != nil {
+		return err
 	}
 	items, err := s.buildRemotePendingItems(ctx, cfg, queue.Articles, true)
 	if err != nil {
@@ -1952,7 +1967,7 @@ func fetchRemotePublished(ctx context.Context, cfg remoteConfig, limit, offset i
 	return &out, nil
 }
 
-// handleRemotePublished は公開サーバーの公開済み記事一覧を limit・offset・q で取得して返す。
+// handleRemotePublished は公開サーバーの公開済み記事一覧を limit・offset・q で取得して返す（この PC でゴミ箱へ移した記事は除く）。
 func (s *Server) handleRemotePublished(c echo.Context) error {
 	lang := string(language(c))
 	cfg, err := s.requireRemote(lang, auth.CanSubmitDraft, "remote_action_fetch")
@@ -1980,6 +1995,9 @@ func (s *Server) handleRemotePublished(c echo.Context) error {
 	res, err := fetchRemotePublished(ctx, cfg, limit, offset, q)
 	if err != nil {
 		return remoteFailure(c, err)
+	}
+	if err := s.dropLocalTrash(ctx, &res.Articles); err != nil {
+		return err
 	}
 	items, err := s.buildRemotePendingItems(ctx, cfg, res.Articles, true)
 	if err != nil {
@@ -2087,6 +2105,24 @@ func (s *Server) handleRemoteReleaseCheckout(c echo.Context) error {
 		"article_id": out.ArticleID,
 		"updated_at": out.UpdatedAt,
 	})
+}
+
+// dropLocalTrash は公開サーバーの一覧 lists から、この PC でゴミ箱へ移した記事を除く。公開サーバーではゴミ箱へ移した記事は
+// 一覧に出ないが、ゴミ箱へ移したことをまだ送れていない間（送り直しを待つ間）も、「届いた原稿」・ダッシュボード・公開済みの一覧・
+// 変更案の一覧に戻ってこないようにする（ゴミ箱の記事は、この PC のゴミ箱から戻す）。
+func (s *Server) dropLocalTrash(ctx context.Context, lists ...*[]SyncPendingArticle) error {
+	var all []SyncPendingArticle
+	for _, list := range lists {
+		all = append(all, *list...)
+	}
+	local, err := s.localStatuses(ctx, all)
+	if err != nil {
+		return err
+	}
+	for _, list := range lists {
+		*list = slices.DeleteFunc(*list, func(p SyncPendingArticle) bool { return local[p.ID] == article.StatusDeleted })
+	}
+	return nil
 }
 
 // localStatuses は pending と同じ ID のローカルの記事の状態を返す。
