@@ -67,7 +67,7 @@
 * **予約投稿**: `internal/scheduler` が予約の公開日時が来たことを知らせたら（`SetOnPublished` → `onScheduledPublished`）、公開先が設定されていれば少し待ってまとめて自動で反映する。sorus が止まっている間に過ぎた予約は、ホームで反映するかを尋ねる。ホームの確認は1回だけ出し（`overdueAsked`）、「あとで」で閉じても、手動の反映が成功するまでは予約の時刻による自動の反映を止めたままにする（`st.overdue` は手動の成功でだけ戻る）。成功した反映を始めた時刻は `publish_last_success_started_at` に保存し、終了の判断（`PendingScheduledReflects`）に使う。予約の考え方は [予約投稿の考え方](content.md#予約投稿の考え方)。
 * パスワードと API トークンは DB の設定に保存し、画面には表示しない。
 
-静的サイトと公開サーバーの両方で、「ほかのサイトやアプリで使う」から公開データの URL を確認し、Deploy Hook と外部表示を設定できます。設定の同期と通知の条件は [ヘッドレス CMS](#ヘッドレス-cms) を参照してください。
+静的サイトと公開サーバーの設定画面には、「ほかのサイトやアプリで使う」（`/admin/publish/headless`）への共通リンクがあります。専用画面では記事データの URL と Deploy Hook をまとめ、外部表示モードは別のカードで設定します。設定の同期と通知の条件は [ヘッドレス CMS](#ヘッドレス-cms) を参照してください。
 
 ## ヘッドレス CMS
 
@@ -79,13 +79,14 @@
 | [`internal/server/server.go`](../../internal/server/server.go)、[`internal/server/cache_middleware.go`](../../internal/server/cache_middleware.go) | 読取ルートの登録、ライブ応答の CORS・`noindex`・弱い `ETag`、外部表示モードの `readerSite` |
 | [`internal/server/export.go`](../../internal/server/export.go) | `exportHeadlessData` が内部 `GET` で受け取った応答を `api-data/` に保存し、記事の数と動的 OGP 画像のスラッグ（`contentOGImage`）を集める。HTML のページ（`exportLangPages`）は外部表示モードでは呼ばない。添付資料のリンク書き換え、参照画像の収集、`_headers` の生成も担当する |
 | [`internal/server/handlers_publish_hooks.go`](../../internal/server/handlers_publish_hooks.go) | 公開先の設定・保存・試験送信、Deploy Hook の URL 検証と送信。名前の解決と検証済み IP への接続は `public_dial.go` の `publicDialer` が担当する |
-| [`templates/admin/partials/headless_settings.html`](../../templates/admin/partials/headless_settings.html) | 公開先2画面に共通の折りたたみ。確認と試験送信は `static/js/headless_settings.js`、文言は `internal/i18n/i18n.go` |
+| [`templates/admin/publish_headless.html`](../../templates/admin/publish_headless.html)、[`templates/admin/partials/headless_settings.html`](../../templates/admin/partials/headless_settings.html) | 専用画面と公開先2画面の共通リンク。確認と試験送信は `static/js/headless_settings.js`、文言は `internal/i18n/i18n.go` |
 | [`internal/server/handlers_design_preview.go`](../../internal/server/handlers_design_preview.go) | デスクトップ版で、編集フォームの写しを `/_preview/<token>.json` に出し、その URL を `sorus_preview` クエリで確認用ページに渡す |
 | [`internal/server/handlers_remote.go`](../../internal/server/handlers_remote.go) | `externalArticleSite` が PC の設定と、現在の接続先の同期応答で確認した外部表示状態を参照する。記事の公開リンクや SNS 告知文への URL 追加の制御に使う |
 
 - **設定の反映**。保存と試験送信は管理者専用の `POST /admin/publish/headless` と `POST /admin/publish/headless/test`。`deploy_hook_url` と `external_site_url` はサイトに1つの基本設定で、変更すると未反映として記録し、ほかの基本設定と同じく `sync_settings` で PC の値を送る（どの公開サーバーで入れたかは覚えない）。`fetch_settings` では同期設定権限のあるトークンにだけ `deploy_hook_url` の値を返す。`external_preview_url` はデスクトップ版のローカル設定。URL の検査は `normalizeDeployHookURL`・`normalizeExternalSiteURL`・`normalizePreviewPageURL` に1つずつまとめ、PC の保存・試験送信・`sync_settings` で共有する。
 - **Deploy Hook**。静的反映は成功し、読者に見える内容が変わった（`changed`）ときに `notifyAfterReflect` から送信し、結果を `publishOutcome.Notify`（`deployHookResult`）に入れる。ダッシュボードの1行は `deployHookResult.Text` で表示言語にする。ライブ配信は `scheduleSiteChangedHook` が公開・更新・取り下げ・予約時刻到来・設定反映などを10秒間まとめてから送信する。ライブ送信の対象は `!cfg.Desktop && activePublishMethod() == ""` のインスタンス（公開専用モードを含む）。フックは公開アドレスの HTTPS に限定し、リダイレクトを追わない。
 - **配信元の扱い**。公開データの絶対リンクは設定された公開 URL（静的書き出しで上書き可）を使う。`/api-data/` は固定ページの予約語で、`api-data` を固定ページのスラッグに使えない。`readerSite` が外部表示モードで `404` にするのは読者向けのページやフィードなど。JSON、アップロード画像、添付資料、OGP 画像は配信を続ける。静的書き出しでは HTML、フィード、サイトマップ、`llms.txt`・`llms-full.txt`、`search-index.json` などの出力を止める。公開サーバーの閲覧制限とメンテナンス表示は `readerSite`・公開データのルートより先に判定する。
+- **外観の反映**。外部表示中にテーマや公開カードの画像表示を保存しても、自動反映や公開サーバーへの未反映を記録しない。静的サイトの反映待ち判定からもこれらの設定を除き、メニュー・フッター・トップページの構成は引き続き `/api-data/site.json` に反映する。
 - **管理画面のリンク**。記事一覧・閲覧・執筆画面と SNS 告知文は `externalArticleSite` で公開 URL の生成を制御する。「読者のサイトを開く」と静的反映結果のリンクは、`readerDestination` が現在の保存値から組み立てる。
 - **招待の執筆者名**。新規発行時は PC の招待フォーム、同期 API の `issue_invite`、`sorus token create --sub` で共通の `InviteNameContainsEmail` を使う。公開 JSON の `author.name` は公開ページと共通の `authorShown` のルールに従う。[招待の執筆者名の仕様](../contracts/headless-cms.md#招待の執筆者名)
 - **プレビューの制約**。JSON は公開データの詳細と同じ型を使い、トークンの有効期間は30分。デスクトップ版のループバックホストだけに応答し、CORS と共有キャッシュの対象外。確認ページを配信するこの PC 上のサーバーが取得する。

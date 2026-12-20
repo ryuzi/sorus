@@ -10,7 +10,17 @@
     </div>
   </div>
   {{template "appearance_tabs" $}}
-  <p class="-mt-2 mb-5 text-sm text-neutral-600">{{$.T "structure_description"}}</p>
+  <div class="mb-5">
+    <h2 class="text-lg font-semibold text-neutral-900">{{$.T "structure_title"}}</h2>
+    {{if $.ReaderSite.External}}
+    <p id="structure-external-status" class="settings-status settings-status-external mt-2">{{$.T "structure_external_status"}}</p>
+    {{end}}
+  </div>
+  <nav id="structure-jumps" class="structure-jumps" aria-label="{{$.T "structure_title"}}">
+    <a id="structure-jump-menu" href="#structure-panel-menu">{{$.T "structure_tab_menu"}}</a>
+    <a id="structure-jump-footer" href="#structure-panel-footer">{{$.T "structure_footer_title"}}</a>
+    <a id="structure-jump-front" href="#structure-panel-front">{{$.T "structure_front_title"}}</a>
+  </nav>
 
   <div id="structure-notices">
   {{with $d.Warnings}}
@@ -28,17 +38,9 @@
     {{/* Enter キーで送信したときに行の「上へ」などではなく保存になるよう、最初の送信ボタンを保存にする。 */}}
     <button type="submit" name="op" value="save" class="sr-only" tabindex="-1" aria-hidden="true">{{$.T "structure_save"}}</button>
 
-    <div id="structure-tabs" hidden>
-      <div role="tablist" aria-label="{{$.T "structure"}}" class="admin-tabs flex gap-1 border-b border-neutral-200 text-sm">
-        <button type="button" role="tab" id="structure-tab-menu" aria-controls="structure-panel-menu" class="-mb-px whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-neutral-600 hover:text-neutral-900 aria-selected:border-neutral-900 aria-selected:font-semibold aria-selected:text-neutral-900">{{$.T "structure_tab_menu"}}</button>
-        <button type="button" role="tab" id="structure-tab-footer" aria-controls="structure-panel-footer" class="-mb-px whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-neutral-600 hover:text-neutral-900 aria-selected:border-neutral-900 aria-selected:font-semibold aria-selected:text-neutral-900">{{$.T "structure_tab_footer"}}</button>
-        <button type="button" role="tab" id="structure-tab-front" aria-controls="structure-panel-front" class="-mb-px whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-neutral-600 hover:text-neutral-900 aria-selected:border-neutral-900 aria-selected:font-semibold aria-selected:text-neutral-900">{{$.T "structure_front_title"}}</button>
-      </div>
-    </div>
-
-    <div id="structure-panel-menu" data-structure-panel="menu">
-    <fieldset id="structure-menu" class="rounded-xl border border-neutral-200 bg-white p-6 shadow-sm">
-      <legend class="flex items-center px-1 text-base font-semibold text-neutral-900">{{$.T "structure_menu_title"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "structure_menu_desc" $d.MaxMenuItems}}</span><span id="structure-label-hint">{{$.T "structure_label_hint"}}</span><span id="structure-url-hint">{{$.T "structure_url_hint"}}</span></span></span></legend>
+    <section id="structure-panel-menu" class="scroll-mt-20" tabindex="-1" data-structure-panel aria-labelledby="structure-heading-menu">
+    <fieldset id="structure-menu" class="min-w-0 rounded-xl border border-neutral-200 bg-white p-4 sm:p-6">
+      <legend id="structure-heading-menu" class="flex items-center px-1 text-base font-semibold text-neutral-900">{{$.T "structure_tab_menu"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden><span>{{$.T "structure_menu_desc" $d.MaxMenuItems}}</span><span id="structure-label-hint">{{$.T "structure_label_hint"}}</span><span id="structure-url-hint">{{$.T "structure_url_hint"}}</span></span></span></legend>
       {{if not $d.Rows}}<p id="structure-menu-empty" class="mt-4 text-sm text-neutral-500">{{$.T "structure_menu_empty"}}</p>{{end}}
       {{/* 欄の説明は見出しの「?」に1回だけ入れ、各行の欄から aria-describedby（structure-label-hint・structure-url-hint）で参照する。 */}}
       {{template "structure_menu_editor" $d.Menu}}
@@ -51,12 +53,12 @@
       </div>
       <p class="mt-3 text-xs text-neutral-500">{{$.T "structure_children_hint" $d.MaxMenuChildren}}</p>
     </fieldset>
-    </div>
+    </section>
 
     {{/* フッターのサイトマップ: 最上位の行が列の見出し、その子項目が列のリンク。メニューと同じ部品で編集する。 */}}
-    <div id="structure-panel-footer" data-structure-panel="footer">
-    <fieldset id="structure-footer" class="rounded-xl border border-neutral-200 bg-white p-6 shadow-sm">
-      <legend class="flex items-center px-1 text-base font-semibold text-neutral-900">{{$.T "structure_footer_title"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "structure_footer_desc" $d.MaxFooterColumns $d.MaxMenuChildren}}</span></span></legend>
+    <section id="structure-panel-footer" class="scroll-mt-20" tabindex="-1" data-structure-panel aria-labelledby="structure-heading-footer">
+    <fieldset id="structure-footer" class="min-w-0 rounded-xl border border-neutral-200 bg-white p-4 sm:p-6">
+      <legend id="structure-heading-footer" class="flex items-center px-1 text-base font-semibold text-neutral-900">{{$.T "structure_footer_title"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "structure_footer_desc" $d.MaxFooterColumns $d.MaxMenuChildren}}</span></span></legend>
       {{if not $d.Footer.Rows}}<p id="structure-footer-empty" class="mt-4 text-sm text-neutral-500">{{$.T "structure_footer_empty"}}</p>{{end}}
       {{template "structure_menu_editor" $d.Footer}}
       <div class="mt-4">
@@ -67,11 +69,11 @@
         {{end}}
       </div>
     </fieldset>
-    </div>
+    </section>
 
-    <div id="structure-panel-front" data-structure-panel="front">
-    <fieldset id="structure-front" class="rounded-xl border border-neutral-200 bg-white p-6 shadow-sm">
-      <legend class="flex items-center px-1 text-base font-semibold text-neutral-900">{{$.T "structure_front_title"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "structure_front_desc"}}</span></span></legend>
+    <section id="structure-panel-front" class="scroll-mt-20" tabindex="-1" data-structure-panel aria-labelledby="structure-heading-front">
+    <fieldset id="structure-front" class="min-w-0 rounded-xl border border-neutral-200 bg-white p-4 sm:p-6">
+      <legend id="structure-heading-front" class="flex items-center px-1 text-base font-semibold text-neutral-900">{{$.T "structure_front_title"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "structure_front_desc"}}</span></span></legend>
       <label for="front-page" class="mt-4 block text-sm font-medium text-neutral-800">{{$.T "structure_front_page"}}</label>
       <select id="front-page" name="front_page" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm sm:w-2/3">
         <option value="">{{$.T "structure_front_default"}}</option>
@@ -174,7 +176,7 @@
       </ol>
       {{if lt (len $d.Sections) $d.MaxFrontSections}}<button type="submit" name="op" value="section-add" class="btn btn-secondary btn-sm mt-4">{{$.T "settings_structure_add_symbol"}} {{$.T "structure_section_add"}}</button>{{end}}
     </fieldset>
-    </div>
+    </section>
 
     <div id="structure-save-bar" class="sticky bottom-0 z-20 flex flex-wrap items-center justify-end gap-3 rounded-lg border border-neutral-200 bg-white p-3 shadow-sm">
       <p id="structure-unsaved-save" class="notice notice-warn mr-auto" role="status"{{if not $d.Unsaved}} hidden{{end}}>{{$.T "structure_unsaved_short"}}</p>

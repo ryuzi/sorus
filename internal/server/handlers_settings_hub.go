@@ -129,7 +129,8 @@ func (d settingsHubData) withoutAI() settingsHubData {
 
 // adminNavSection は表示中の画面の URL（クエリ付きでもよい）が、上部メニューのどの項目に属するかを返す
 // （home・articles・manuscripts・media・publish・settings。どれでもなければ空）。メニューの aria-current に使う。
-// 公開先（/admin/publish と公開サーバーの画面）は「公開」に属し、ユーザー管理など設定の入口から開く画面は「設定」に属する。
+// 公開先（/admin/publish 配下と公開サーバーの画面）は「公開」に属し、
+// ユーザー管理など設定の入口から開く画面は「設定」に属する。
 func adminNavSection(requestURI string) string {
 	p, _, _ := strings.Cut(requestURI, "?")
 	under := func(prefixes ...string) bool {

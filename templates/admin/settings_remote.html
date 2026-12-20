@@ -9,12 +9,12 @@
   </div>
 
   {{template "publish_summary" ($d.Summary.Display $.Lang false)}}
-  <a href="/admin/publish?section=headless#headless-settings" class="btn btn-secondary btn-sm mb-6">{{$.T "headless_title"}}</a>
 
   {{/* 公開方法は「公開サーバー」か「静的サイト」のどちらか1つ。先頭に方式のタブを置く（publish.html と同じ部品）。
        最初に目に入る位置には主な操作（いまの接続・一括同期・招待）だけを置き、参加し直す・URL とトークンの直接入力・接続の解除は
        最下部の「接続・設定の管理」（#remote-manage）に収める。未接続のときは、参加（招待コードの貼り付け）が主な操作になる。 */}}
   {{template "publish_method_banner" $}}
+  {{template "headless_entry" $}}
 
   {{if and $d.HasToken $d.ServerHost}}
   <section id="remote-connection" class="mb-6 rounded-xl border border-neutral-200 bg-white p-6 shadow-sm" aria-labelledby="remote-connection-title">

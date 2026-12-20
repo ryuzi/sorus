@@ -583,9 +583,7 @@ type publishPageData struct {
 	RemoteHost      string
 	// StaticActive はいまの公開方式が静的サイトか（待機中なら「サイトに反映」を押せない。publish_method.go）。
 	StaticActive bool
-	// Headless は「ほかのサイトやアプリで使う」（partials/headless_settings.html）。
-	Headless *headlessView
-	Summary  publishSummaryView
+	Summary      publishSummaryView
 }
 
 type publishServerView struct {
@@ -671,7 +669,6 @@ func (s *Server) publishPageData(c echo.Context, cfg publishConfig) publishPageD
 		c.Logger().Warnf("publish: check large uploads: %v", err)
 	}
 	d.Warnings = warnings
-	d.Headless = s.headlessViewFor(c, headlessReturnStatic)
 	d.Summary = s.publishSummary(c.Request().Context(), method, d.Status)
 	return d
 }
@@ -820,9 +817,12 @@ func (s *Server) cloudflareUploadWarnings(ctx context.Context, kind, lang string
 
 // handlePublishPage は左メニューの「公開先」の画面。公開方法は公開サーバーか静的サイトのどちらか1つなので、
 // 公開サーバーに接続済みならその画面（/admin/settings/remote）へ送り、どちらも未設定なら公開方法を選ぶ2択を出す。
-// ?view=static は静的サイトのタブ、?section=headless は方式共通の設定欄を直接開く。
+// ?view=static は静的サイトのタブ、旧 ?section=headless は専用画面に転送する。
 func (s *Server) handlePublishPage(c echo.Context) error {
-	if c.QueryParam("view") != "static" && c.QueryParam("section") != "headless" && s.remotePublishActive() {
+	if c.QueryParam("section") == "headless" {
+		return c.Redirect(http.StatusSeeOther, headlessSettingsURL)
+	}
+	if c.QueryParam("view") != "static" && s.remotePublishActive() {
 		return c.Redirect(http.StatusSeeOther, "/admin/settings/remote")
 	}
 	return s.render(c, http.StatusOK, "publish", pageTitle(c, "settings_nav_publish"), s.publishPageData(c, s.loadPublishConfig()))
@@ -1468,6 +1468,7 @@ func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool,
 	var pending bool
 	destination := s.loadPublishConfig().destinationID()
 	since := s.lastReflectStarted().UTC()
+	external := s.externalSite()
 	err := s.db.GetContext(ctx, &pending, `SELECT
 		NOT EXISTS (
 			SELECT 1 FROM settings WHERE key = ? AND CASE WHEN json_valid(value)
@@ -1479,12 +1480,15 @@ func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool,
 			AND (julianday(updated_at) > julianday(?) OR julianday(published_at) > julianday(?))
 		)
 		OR EXISTS (
-			SELECT 1 FROM settings WHERE key IN (
-				'site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag',
-				'theme', 'favicon_url', 'show_author', 'show_front_card_images', 'show_article_card_images',
-				'show_related_card_images', 'site_menu', 'site_footer_menu', 'front_page', 'front_sections'
-			) AND julianday(updated_at) > julianday(?)
-		)`, publishSettingManifestPrefix+destination, s.externalSite(), now.UTC(), since, since, since)
+			SELECT 1 FROM settings WHERE julianday(updated_at) > julianday(?) AND (
+				key IN (
+					'site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag',
+					'favicon_url', 'show_author', 'site_menu', 'site_footer_menu', 'front_page', 'front_sections'
+				) OR (NOT ? AND key IN (
+					'theme', 'show_front_card_images', 'show_article_card_images', 'show_related_card_images'
+				))
+			)
+		)`, publishSettingManifestPrefix+destination, external, now.UTC(), since, since, since, external)
 	return pending, err
 }
 

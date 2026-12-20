@@ -52,7 +52,7 @@ func TestCardImageSettingsSaveFromThemePage(t *testing.T) {
 	res := adm.get("/admin/settings/theme")
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, "公開カードのアイキャッチ画像表示", `action="/admin/settings/theme/card-images"`,
-		"トップページのページカードに画像を表示する", "記事一覧のカードに画像を表示する", "関連記事のカードに画像を表示する")
+		"トップページのページカード", "記事一覧のカード", "関連記事のカード")
 	// 未設定なら既定値（トップのカードは表示しない、記事一覧・関連記事は表示する）をチェック状態に出す。
 	expectCheckbox(t, res.Body, "show-front-card-images", false)
 	expectCheckbox(t, res.Body, "show-article-card-images", true)
