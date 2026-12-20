@@ -39,6 +39,98 @@ func syncBodyCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 	}](t, rec).Code
 }
 
+func trashRequest(t *testing.T, e *syncEnv, id, clientID string, force bool) SyncRequest {
+	t.Helper()
+	p, err := storedSyncArticle(t.Context(), e.db, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return SyncRequest{Action: SyncActionDeleteArticle, ArticleID: id, ClientID: clientID, Force: force,
+		BaseUpdatedAt: &p.UpdatedAt, BaseFingerprint: p.fingerprint()}
+}
+
+func TestSyncTrashRequiresReviewedVersion(t *testing.T) {
+	t.Parallel()
+	e := newSyncEnv(t)
+	editor := e.token("編集者", auth.RoleEditor)
+	for _, tc := range []string{"no time", "no fingerprint", "stale time", "changed content"} {
+		t.Run(tc, func(t *testing.T) {
+			id := trashTestArticle(t, e, "published", article.KindPost, "")
+			req := trashRequest(t, e, id, "pc", true)
+			switch tc {
+			case "no time":
+				req.BaseUpdatedAt = nil
+			case "no fingerprint":
+				req.BaseFingerprint = ""
+			case "stale time":
+				at := req.BaseUpdatedAt.Add(-time.Second)
+				req.BaseUpdatedAt = &at
+			case "changed content":
+				if _, err := e.db.Exec("UPDATE articles SET title = '同時刻の別の版' WHERE id = ?", id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := e.getArticle(id)
+			rec := e.call(editor, req)
+			expectSyncStatus(t, rec, http.StatusConflict)
+			conflict := decodeSync[SyncConflictResponse](t, rec)
+			if conflict.Code != SyncConflictCode || conflict.Article.Title != before.Title || !conflict.ServerUpdatedAt.Equal(before.UpdatedAt) {
+				t.Errorf("conflict = %+v", conflict)
+			}
+			if got := e.getArticle(id); got.Status != before.Status || got.Version != before.Version {
+				t.Errorf("stale forced delete changed the article: %+v", got)
+			}
+		})
+	}
+}
+
+func TestSyncTrashRechecksBeforeWrite(t *testing.T) {
+	e := newSyncEnv(t)
+	editor := e.token("編集者", auth.RoleEditor)
+	id := trashTestArticle(t, e, "draft", article.KindPost, "")
+	req := trashRequest(t, e, id, "pc", false)
+	setSyncWriteHook(t, func(id string) {
+		if _, err := e.db.Exec("UPDATE articles SET title = '別の PC で変更' WHERE id = ?", id); err != nil {
+			t.Fatal(err)
+		}
+	})
+	rec := e.call(editor, req)
+	expectSyncStatus(t, rec, http.StatusConflict)
+	if syncBodyCode(t, rec) != SyncConflictCode || e.getArticle(id).Status != article.StatusDraft {
+		t.Fatalf("delete after concurrent change = %s", rec.Body)
+	}
+	setSyncWriteHook(t, func(id string) {
+		if _, err := e.db.Exec("UPDATE articles SET locked_by = NULL, locked_at = NULL WHERE id = ?", id); err != nil {
+			t.Fatal(err)
+		}
+	})
+	rec = e.call(editor, trashRequest(t, e, id, "pc", false))
+	expectSyncStatus(t, rec, http.StatusConflict)
+	if e.getArticle(id).Status != article.StatusDraft {
+		t.Fatal("deleted after losing the write lock")
+	}
+}
+
+func TestSyncTrashUnpublishedOnlyWithEditorInvite(t *testing.T) {
+	t.Parallel()
+	e := newSyncEnv(t)
+	editor := e.token("共有の編集者", auth.RoleEditor)
+	for _, state := range []string{"published", "scheduled"} {
+		id := trashTestArticle(t, e, state, article.KindPage, "")
+		req := trashRequest(t, e, id, "pc", true)
+		rec := e.call(editor, map[string]any{
+			"action": req.Action, "article_id": id, "force": true, "unpublished_only": true,
+			"base_updated_at": req.BaseUpdatedAt, "base_fingerprint": req.BaseFingerprint,
+		})
+		if rec.Code != http.StatusForbidden && rec.Code != http.StatusConflict {
+			t.Errorf("%s: HTTP %d %s", state, rec.Code, rec.Body)
+		}
+		if got := e.getArticle(id); got.Status != article.StatusPublished || got.PublishedAt == nil {
+			t.Errorf("%s changed by unpublished_only: %+v", state, got)
+		}
+	}
+}
+
 func pendingAndPublishedIDs(t *testing.T, e *syncEnv, tok string) []string {
 	t.Helper()
 	rec := e.call(tok, SyncRequest{Action: SyncActionFetchPending})
@@ -71,7 +163,7 @@ func TestSyncDeleteArticle(t *testing.T) {
 					t.Fatal(err)
 				}
 				before := e.getArticle(id)
-				rec := e.call(editor, SyncRequest{Action: SyncActionDeleteArticle, ArticleID: id, ClientID: "pc-editor"})
+				rec := e.call(editor, trashRequest(t, e, id, "pc-editor", false))
 				expectSyncStatus(t, rec, http.StatusOK)
 				out := decodeSync[SyncTrashResponse](t, rec)
 				if out.Action != SyncActionDeleteArticle || out.ArticleID != id || !out.Changed || out.Status != article.StatusDeleted {
@@ -133,7 +225,7 @@ func TestSyncTrashPermissions(t *testing.T) {
 	t.Run("writer trashes and restores own unpublished articles", func(t *testing.T) {
 		for _, state := range []string{"draft", "review"} {
 			id := trashTestArticle(t, e, state, article.KindPost, hanakoID)
-			expectSyncStatus(t, e.call(hanako, SyncRequest{Action: SyncActionDeleteArticle, ArticleID: id}), http.StatusOK)
+			expectSyncStatus(t, e.call(hanako, trashRequest(t, e, id, "", false)), http.StatusOK)
 			if st := e.getArticle(id).Status; st != article.StatusDeleted {
 				t.Fatalf("%s after writer delete = %s", state, st)
 			}
@@ -154,7 +246,7 @@ func TestSyncTrashPermissions(t *testing.T) {
 		}
 		for name, id := range cases {
 			before := e.getArticle(id)
-			expectSyncStatus(t, e.call(hanako, SyncRequest{Action: SyncActionDeleteArticle, ArticleID: id}), http.StatusForbidden)
+			expectSyncStatus(t, e.call(hanako, trashRequest(t, e, id, "", false)), http.StatusForbidden)
 			if a := e.getArticle(id); a.Status != before.Status || !a.UpdatedAt.Equal(before.UpdatedAt) {
 				t.Errorf("%s changed by forbidden delete_article: %+v", name, a)
 			}
@@ -162,7 +254,7 @@ func TestSyncTrashPermissions(t *testing.T) {
 	})
 	t.Run("writer cannot restore others articles", func(t *testing.T) {
 		id := trashTestArticle(t, e, "draft", article.KindPost, "")
-		expectSyncStatus(t, e.call(editor, SyncRequest{Action: SyncActionDeleteArticle, ArticleID: id}), http.StatusOK)
+		expectSyncStatus(t, e.call(editor, trashRequest(t, e, id, "", false)), http.StatusOK)
 		expectSyncStatus(t, e.call(hanako, SyncRequest{Action: SyncActionRestoreArticle, ArticleID: id}), http.StatusForbidden)
 		if st := e.getArticle(id).Status; st != article.StatusDeleted {
 			t.Errorf("others article after forbidden restore = %s", st)
@@ -170,7 +262,7 @@ func TestSyncTrashPermissions(t *testing.T) {
 	})
 	t.Run("writer cannot purge", func(t *testing.T) {
 		id := trashTestArticle(t, e, "draft", article.KindPost, hanakoID)
-		expectSyncStatus(t, e.call(hanako, SyncRequest{Action: SyncActionDeleteArticle, ArticleID: id}), http.StatusOK)
+		expectSyncStatus(t, e.call(hanako, trashRequest(t, e, id, "", false)), http.StatusOK)
 		expectSyncStatus(t, e.call(hanako, SyncRequest{Action: SyncActionPurgeArticle, ArticleID: id}), http.StatusForbidden)
 		if st := e.getArticle(id).Status; st != article.StatusDeleted {
 			t.Errorf("own trashed article after forbidden purge = %s", st)
@@ -182,8 +274,8 @@ func TestSyncTrashPermissions(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, req := range map[string]SyncRequest{
-			"writer":            {Action: SyncActionDeleteArticle, ArticleID: id, ClientID: "pc-hanako"},
-			"writer with force": {Action: SyncActionDeleteArticle, ArticleID: id, ClientID: "pc-hanako", Force: true},
+			"writer":            trashRequest(t, e, id, "pc-hanako", false),
+			"writer with force": trashRequest(t, e, id, "pc-hanako", true),
 		} {
 			rec := e.call(hanako, req)
 			expectSyncStatus(t, rec, http.StatusConflict)
@@ -191,7 +283,7 @@ func TestSyncTrashPermissions(t *testing.T) {
 				t.Errorf("%s: code = %q, want %q", name, code, SyncCheckedOutCode)
 			}
 		}
-		rec := e.call(editor, SyncRequest{Action: SyncActionDeleteArticle, ArticleID: id, ClientID: "pc-editor"})
+		rec := e.call(editor, trashRequest(t, e, id, "pc-editor", false))
 		expectSyncStatus(t, rec, http.StatusConflict)
 		if code := syncBodyCode(t, rec); code != SyncCheckedOutCode {
 			t.Errorf("editor without force: code = %q, want %q", code, SyncCheckedOutCode)
@@ -200,13 +292,13 @@ func TestSyncTrashPermissions(t *testing.T) {
 			t.Fatalf("article after refused delete = %s", st)
 		}
 		// 印を付けた PC 自身はゴミ箱へ移せる。
-		expectSyncStatus(t, e.call(hanako, SyncRequest{Action: SyncActionDeleteArticle, ArticleID: id, ClientID: "pc-other"}), http.StatusOK)
+		expectSyncStatus(t, e.call(hanako, trashRequest(t, e, id, "pc-other", false)), http.StatusOK)
 		other := trashTestArticle(t, e, "review", article.KindPost, hanakoID)
 		if err := e.server.articles.SetCheckout(t.Context(), other, "花子", "pc-other", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		// 編集者は引き継いでゴミ箱へ移せる。
-		expectSyncStatus(t, e.call(editor, SyncRequest{Action: SyncActionDeleteArticle, ArticleID: other, ClientID: "pc-editor", Force: true}), http.StatusOK)
+		expectSyncStatus(t, e.call(editor, trashRequest(t, e, other, "pc-editor", true)), http.StatusOK)
 		if a := e.getArticle(other); a.Status != article.StatusDeleted || a.CheckedOutBy != "" {
 			t.Errorf("article after forced delete = %+v", a)
 		}
@@ -221,7 +313,7 @@ func TestSyncRestoreArticle(t *testing.T) {
 	e := newSyncEnv(t)
 	editor := e.token("編集長", auth.RoleEditor)
 	id := trashTestArticle(t, e, "published", article.KindPost, "")
-	expectSyncStatus(t, e.call(editor, SyncRequest{Action: SyncActionDeleteArticle, ArticleID: id}), http.StatusOK)
+	expectSyncStatus(t, e.call(editor, trashRequest(t, e, id, "", false)), http.StatusOK)
 
 	rec := e.call(editor, SyncRequest{Action: SyncActionRestoreArticle, ArticleID: id})
 	expectSyncStatus(t, rec, http.StatusOK)
@@ -255,7 +347,7 @@ func TestSyncRestoreArticle(t *testing.T) {
 
 	t.Run("translation conflict", func(t *testing.T) {
 		trashed := seedArticle(t, e.db, article.Article{Title: "古い版", Status: article.StatusDraft, TranslationGroupID: "grp-restore", Lang: "ja"})
-		expectSyncStatus(t, e.call(editor, SyncRequest{Action: SyncActionDeleteArticle, ArticleID: trashed}), http.StatusOK)
+		expectSyncStatus(t, e.call(editor, trashRequest(t, e, trashed, "", false)), http.StatusOK)
 		seedArticle(t, e.db, article.Article{Title: "新しい版", Status: article.StatusDraft, TranslationGroupID: "grp-restore", Lang: "ja"})
 		rec := e.call(editor, SyncRequest{Action: SyncActionRestoreArticle, ArticleID: trashed})
 		expectSyncStatus(t, rec, http.StatusConflict)
@@ -281,7 +373,7 @@ func TestSyncPurgeArticle(t *testing.T) {
 	if st := e.getArticle(live).Status; st != article.StatusPublished {
 		t.Fatalf("published article after refused purge = %s", st)
 	}
-	expectSyncStatus(t, e.call(editor, SyncRequest{Action: SyncActionDeleteArticle, ArticleID: id}), http.StatusOK)
+	expectSyncStatus(t, e.call(editor, trashRequest(t, e, id, "", false)), http.StatusOK)
 	rec := e.call(editor, SyncRequest{Action: SyncActionPurgeArticle, ArticleID: id})
 	expectSyncStatus(t, rec, http.StatusOK)
 	if out := decodeSync[SyncTrashResponse](t, rec); !out.Changed || out.ArticleID != id {
@@ -298,7 +390,7 @@ func TestSyncPurgeArticle(t *testing.T) {
 
 	// 公開サーバーの管理画面でほかの人が開いている記事は消さない。
 	opened := trashTestArticle(t, e, "draft", article.KindPost, "")
-	expectSyncStatus(t, e.call(editor, SyncRequest{Action: SyncActionDeleteArticle, ArticleID: opened}), http.StatusOK)
+	expectSyncStatus(t, e.call(editor, trashRequest(t, e, opened, "", false)), http.StatusOK)
 	if _, err := e.server.locker.Acquire(t.Context(), opened, studentB.ID); err != nil {
 		t.Fatal(err)
 	}

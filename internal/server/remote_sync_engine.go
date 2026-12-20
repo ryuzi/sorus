@@ -479,10 +479,16 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	}
 	defer s.remoteSync.run.Unlock()
 
+	// 一覧を読んでいる間に削除の送り直しが完了しても、古い応答から記事を作り直さない。
+	before := s.remoteDirtyArticles()
 	listed, err := s.listRemotePublished(withRemotePatience(ctx, nil), cfg)
 	if err != nil {
 		return res, err
 	}
+	dirty := s.remoteDirtyArticles()
+	listed = slices.DeleteFunc(listed, func(p *SyncPendingArticle) bool {
+		return before[p.ID].pendingRemoval() || dirty[p.ID].pendingRemoval()
+	})
 	res.Listed = len(listed)
 	res.articles, res.fetched = listed, true
 	// 記事を写す間に、メディアライブラリの記録をバックグラウンドで取り込む（間隔を空けずに開いた画面では読み直さない）。
@@ -500,8 +506,6 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	if err != nil {
 		return res, err
 	}
-	dirty := s.remoteDirtyArticles()
-
 	var work []*SyncPendingArticle
 	for _, p := range listed {
 		if fp, ok := baselines[p.ID]; ok && fp == p.fingerprint() {
@@ -876,6 +880,9 @@ func (s *Server) syncPublishedArticle(ctx context.Context, p *SyncPendingArticle
 		return logFailure(err)
 	}
 	if local == nil {
+		if s.remoteDirtyArticles()[p.ID].pendingRemoval() {
+			return remoteSyncKept
+		}
 		if err := s.mirrorRemoteArticle(ctx, p, nil, userID, remoteSyncComment); err != nil {
 			if errors.Is(err, article.ErrExists) {
 				return remoteSyncKept
@@ -1029,6 +1036,9 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 	local, err := s.localArticle(articleID)
 	if err != nil {
 		return res, err
+	}
+	if s.remoteDirtyArticles()[articleID].pendingRemoval() {
+		return res, nil
 	}
 	if local != nil {
 		if local.Status == article.StatusDeleted || local.IsCheckedOut(s.now()) || requireArticleAccess(user, local, true) != nil {

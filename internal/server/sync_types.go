@@ -174,7 +174,7 @@ const (
 	// 未来の公開日時と編集中の印は消す。書き手が移せるのは自分の公開前の記事だけで、ほかの人の公開前の記事は 403、公開中・
 	// 予約中の記事は公開の権限が要る（403）。ほかの PC の有効な編集中の印があれば、Force（editor, admin）を付けない限り 409
 	// （SyncCheckedOutCode）で断る。記事が無い・すでにゴミ箱にあるときは何も変えずに成功を返す（SyncTrashResponse.Changed が
-	// false）。同じ要求を何度送っても結果は変わらない。
+	// false）。ゴミ箱の外の既存記事は BaseUpdatedAt と BaseFingerprint が両方とも一致しなければ 409（SyncConflictCode）。
 	SyncActionDeleteArticle = "delete_article"
 	// SyncActionRestoreArticle は公開サーバーのゴミ箱の記事 ArticleID を下書きに戻す（writer, editor, admin。書き手は自分の記事
 	// だけ）。応答の UpdatedAt・Fingerprint を、PC は次に送るときの照合の基準にする。記事が無ければ 404（SyncArticleNotFoundCode）、
@@ -282,6 +282,9 @@ type SyncRequest struct {
 	// あるのに省略しても 409（PC が公開サーバーのこの記事を知らない）。省略は「公開サーバーにまだ無い記事」を送るときだけ。
 	BaseFingerprint string     `json:"base_fingerprint,omitempty"`
 	BaseUpdatedAt   *time.Time `json:"base_updated_at,omitempty"`
+	// UnpublishedOnly は delete_article を下書き・校閲待ちだけに限る。共有の編集者招待でも、PC の書き手による
+	// 削除やその送り直しで公開中・予約中の記事を取り下げない。
+	UnpublishedOnly bool `json:"unpublished_only,omitempty"`
 	// Force は、ほかの人の編集中の印（チェックアウト）があっても提出・公開・予約・チェックアウトを行うか。
 	// BaseUpdatedAt の食い違いは Force では無視しない（上書きするときは、食い違いの応答の今の更新日時を BaseUpdatedAt に送る）。
 	Force bool `json:"force,omitempty"`

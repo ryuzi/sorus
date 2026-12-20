@@ -1755,7 +1755,7 @@ func (s *Server) syncDeleteArticle(c echo.Context, claims *auth.Claims, req *Syn
 	}
 	ctx := c.Request().Context()
 	res := SyncTrashResponse{Action: SyncActionDeleteArticle, ArticleID: id}
-	a, done, err := s.syncDeleteTarget(claims, id)
+	a, done, err := s.syncDeleteTarget(ctx, s.db, claims, id)
 	if done || err != nil {
 		return syncTrashReply(c, res, a, err)
 	}
@@ -1768,22 +1768,48 @@ func (s *Server) syncDeleteArticle(c echo.Context, claims *auth.Claims, req *Syn
 		return err
 	}
 	defer release()
-	// ロックを取る前に変わっていないか、ロックを持って読み直して確かめる。
-	if a, done, err = s.syncDeleteTarget(claims, id); done || err != nil {
+	if syncBeforeArticleWrite != nil {
+		syncBeforeArticleWrite(id)
+	}
+	// 同じ招待の別の PC も同じ編集ロックを持てる。書き込みと同じトランザクションで権限・印・版を確かめる。
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if a, done, err = s.syncDeleteTarget(ctx, tx, claims, id); done || err != nil {
 		return syncTrashReply(c, res, a, err)
+	}
+	if err := s.locker.RequireHeldIn(ctx, tx, id, userID); err != nil {
+		if errors.Is(err, lock.ErrNotLockHolder) {
+			return echo.NewHTTPError(http.StatusConflict, syncLockLostMessage)
+		}
+		return err
 	}
 	now := s.now().UTC()
 	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, now); err != nil {
 		return err
 	}
+	stored, err := storedSyncArticle(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if req.UnpublishedOnly && requiresPublisher(a.Status) || req.BaseUpdatedAt == nil || !stored.UpdatedAt.Equal(*req.BaseUpdatedAt) ||
+		req.BaseFingerprint == "" || req.BaseFingerprint != stored.fingerprint() {
+		_ = tx.Rollback()
+		return syncConflictReply(c, stored)
+	}
 	// 読者に見えていた記事をゴミ箱へ移したときだけ、ほかのサイトに知らせる（予約中の記事は見えていない）。
 	wasVisible := article.IsVisible(a, now)
-	if _, err := s.db.ExecContext(ctx, `UPDATE articles SET status = ?,
+	if _, err := tx.ExecContext(ctx, `UPDATE articles SET status = ?,
 		published_at = CASE WHEN published_at IS NOT NULL AND julianday(published_at) > julianday(?) THEN NULL ELSE published_at END,
 		scheduled_at = NULL, checked_out_by = '', checked_out_client = '', checked_out_at = NULL,
 		updated_at = ?, last_edited_by = ?, version = version + 1 WHERE id = ? AND status <> ?`,
 		article.StatusDeleted, now, now, userID, id, article.StatusDeleted); err != nil {
 		return fmt.Errorf("server: sync delete article: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	s.reindexArticle(c, id)
 	s.trackScheduled(c, id)
@@ -1900,8 +1926,8 @@ func (s *Server) syncPurgeArticle(c echo.Context, claims *auth.Claims, req *Sync
 
 // syncDeleteTarget は delete_article の対象の記事 id を読み、トークンの立場で扱えるか（checkSyncTrashAccess）を確かめる。
 // 記事が無いか、すでにゴミ箱にあれば done を返す（何も変えずに成功を返す）。
-func (s *Server) syncDeleteTarget(claims *auth.Claims, id string) (*article.Article, bool, error) {
-	a, err := s.articles.GetByID(id)
+func (s *Server) syncDeleteTarget(ctx context.Context, q sqlx.QueryerContext, claims *auth.Claims, id string) (*article.Article, bool, error) {
+	a, err := article.GetByIDIn(ctx, q, id)
 	if errors.Is(err, article.ErrNotFound) {
 		return nil, true, nil
 	} else if err != nil {
@@ -2475,7 +2501,7 @@ func checkSyncCheckout(a *article.Article, actor, clientID string, force bool, n
 	})
 }
 
-// syncBeforeArticleWrite はテストだけが設定する。同期の全文保存が版を確かめた後・記事を書き込む直前に呼ぶ。
+// syncBeforeArticleWrite はテストだけが設定する。同期で記事を読み、書き込みのトランザクションを始める直前に呼ぶ。
 var syncBeforeArticleWrite func(id string)
 
 // syncConflict returns the complete snapshot and its version in one read.
@@ -2484,6 +2510,10 @@ func (s *Server) syncConflict(c echo.Context, a *article.Article) error {
 	if err != nil {
 		return err
 	}
+	return syncConflictReply(c, p)
+}
+
+func syncConflictReply(c echo.Context, p *SyncPendingArticle) error {
 	return c.JSON(http.StatusConflict, SyncConflictResponse{
 		Code: SyncConflictCode, Message: "公開サーバーの記事が変わりました。内容を確認してください",
 		Article: p.SyncArticle, ServerUpdatedAt: p.UpdatedAt, ServerAuthorName: p.AuthorName,
