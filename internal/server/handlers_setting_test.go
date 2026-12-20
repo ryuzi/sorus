@@ -24,6 +24,7 @@ import (
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/image"
+	"sorus/internal/publish"
 	"sorus/internal/social"
 	"sorus/internal/theme"
 	"sorus/static"
@@ -1025,8 +1026,7 @@ func TestThemeAppearanceExternalDisplay(t *testing.T) {
 
 func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 	t.Parallel()
-	remote := newRemoteEnv(t)
-	remote.configure("root", auth.RoleAdmin)
+	remote, _, _ := newRemoteThemeEnv(t, false)
 	env := remote.local
 	s := env.server
 	setReaderSite(t, s, testReaderSite)
@@ -1035,16 +1035,20 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 	if err := s.savePublishConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := upsertSetting(s.db, publishSettingManifestPrefix+cfg.destinationID(), `{"api-data/site.json":"x"}`); err != nil {
-		t.Fatal(err)
-	}
 	baseline := time.Now().Add(-time.Minute).UTC()
-	if _, err := s.db.Exec("UPDATE settings SET updated_at = ?", baseline); err != nil {
-		t.Fatal(err)
+	markReflected := func(entry string) {
+		t.Helper()
+		if err := s.savePublishManifest(cfg.destinationID(), publish.Manifest{entry: {}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec("UPDATE settings SET updated_at = ?", baseline); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.saveReflectSucceeded(baseline); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := s.saveReflectSucceeded(baseline); err != nil {
-		t.Fatal(err)
-	}
+	markReflected("api-data/site.json")
 	assertPending := func(want bool) {
 		t.Helper()
 		got, err := s.staticChangesPending(context.Background(), time.Now())
@@ -1080,6 +1084,42 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 		assertPending(false)
 	}
 
+	checkThemeChange := func(operation, redirect string, submit func() *response) {
+		t.Helper()
+		revision := s.remoteDirtyRevision()
+		before := env.timers.scheduled()
+		expectRedirect(t, submit(), "/admin/settings/theme?theme_flash="+redirect+"&theme_id=paper")
+		if got := s.remoteDirtyRevision(); got != revision {
+			t.Errorf("%s: remote dirty settings changed to %q", operation, env.remoteDirtyList())
+		}
+		if got := env.timers.scheduled(); got != before {
+			t.Errorf("%s: scheduled %d reflection timers", operation, got-before)
+		}
+		assertPending(false)
+	}
+	install := func() *response {
+		return adm.postThemeZip("paper.zip", testThemeZip(t, "paper", testThemeFiles("paper", "ペーパー")))
+	}
+	checkThemeChange("install", themeFlashInstalled, install)
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"paper"}}), "/admin/settings/theme?flash=theme_saved")
+	checkThemeChange("replace selected theme", themeFlashInstalled, install)
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {theme.Default}}), "/admin/settings/theme?flash=theme_saved")
+	checkThemeChange("uninstall", themeFlashUninstalled, func() *response {
+		return adm.postForm("/admin/settings/theme/uninstall", url.Values{"theme_id": {"paper"}})
+	})
+
 	saveStructure(t, adm, "研究室")
+	assertPending(true)
+
+	// SORUS 表示へ切り替えた分は反映済みにして、外観の保存だけで反映待ちになることを確かめる。
+	setReaderSite(t, s, "")
+	markReflected("index.html")
+	assertPending(false)
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {theme.Default}}), "/admin/settings/theme?flash=theme_saved")
+	assertPending(true)
+
+	markReflected("index.html")
+	assertPending(false)
+	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", nil), "/admin/settings/theme?flash=card_images_saved#card-images")
 	assertPending(true)
 }

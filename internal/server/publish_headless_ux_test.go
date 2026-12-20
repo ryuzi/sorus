@@ -38,6 +38,9 @@ func TestPublishHeadlessSettingsSingleEntry(t *testing.T) {
 	expectNotContains(t, res.Body, `id="publish-form"`, `id="publish-method-tabs"`)
 	nav := between(t, res.Body, `id="nav-publish"`, "</a>")
 	expectContains(t, nav, `aria-current="page"`)
+	settingsNav := between(t, res.Body, `<nav class="admin-settings-sidebar`, "</nav>")
+	publishLink := between(t, settingsNav, `href="/admin/publish"`, "</a>")
+	expectContains(t, publishLink, `aria-current="page"`)
 
 	expectContains(t, c.get("/admin/settings").Body, `href="`+entry+`"`, "ほかのサイトやアプリで使う")
 	for _, user := range []testUser{chief, studentA} {
