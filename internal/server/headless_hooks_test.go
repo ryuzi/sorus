@@ -654,7 +654,7 @@ func TestSyncHeadlessSettingsPushAndValidate(t *testing.T) {
 	expectContains(t, page.Body, `id="headless-form"`, `id="headless-back" href="/admin/settings/remote"`)
 
 	hook := "https://hooks.example.com/build?token=PUSHED-SECRET"
-	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"return": {"remote"}, "deploy_hook_url": {hook},
+	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {hook},
 		"external_site_url": {"https://www.example.jp"}}), "/admin/publish/headless?flash=headless_saved")
 	if dirty := env.local.server.remoteDirty(); !slices.Contains(dirty, remoteDirtyGeneral) {
 		t.Errorf("unreflected settings = %v, want general", dirty)
@@ -678,7 +678,7 @@ func TestSyncHeadlessSettingsPushAndValidate(t *testing.T) {
 	expectSyncStatus(t, env.remote.get("/api-data/site.json"), http.StatusOK)
 
 	// 消して反映すると、公開サーバーでも消える。
-	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"return": {"remote"}, "clear_deploy_hook": {"1"},
+	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"clear_deploy_hook": {"1"},
 		"external_site_url": {""}}), "/admin/publish/headless?flash=headless_saved")
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
 	if got, site := env.remote.setting(settingDeployHookURL), env.remote.setting(settingExternalSiteURL); got != "" || site != "" {
