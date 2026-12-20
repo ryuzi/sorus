@@ -1100,9 +1100,6 @@ func maskToken(token string) string {
 }
 
 func (s *Server) handleRemoteSettings(c echo.Context) error {
-	if c.QueryParam("flash") == "headless_saved" {
-		return c.Redirect(http.StatusSeeOther, "/admin/publish?section=headless&flash=headless_saved#headless-settings")
-	}
 	return s.render(c, http.StatusOK, "settings_remote", pageTitle(c, "settings_nav_publish"), s.remoteSettingsData(c, s.loadRemoteConfig()))
 }
 

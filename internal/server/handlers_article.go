@@ -651,6 +651,9 @@ func (s *Server) refreshArticleList(ctx context.Context, user *auth.User, opts l
 	if !ok || !user.HasRole(auth.RoleWriter, auth.RoleEditor) {
 		return nil
 	}
+	// 公開サーバーへの問い合わせだけを articleListSyncTimeout で打ち切る。この PC の DB を読む処理（heldRemoteCheckouts）には、
+	// 打ち切った後も使える親の parent を渡す。
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, articleListSyncTimeout)
 	defer cancel()
 	ctx = context.WithValue(ctx, remoteRetryKey{}, remoteRetryPolicy{Retries: 0})
@@ -709,7 +712,7 @@ func (s *Server) refreshArticleList(ctx context.Context, user *auth.User, opts l
 		clientID: s.getSetting(remoteSettingClientID, ""),
 	}
 	remote.source = makeArticleListSource(publishedArticles, own.articles, user.ID, remoteOwnAuthorID(cfg.Token, s.now()),
-		s.heldRemoteCheckouts(ctx, user.ID), opts.AllPublished, published.fetched)
+		s.heldRemoteCheckouts(parent, user.ID), opts.AllPublished, published.fetched)
 	for _, p := range slices.Concat(own.articles, publishedArticles) {
 		remote.articles[p.ID] = p
 	}
