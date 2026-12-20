@@ -581,7 +581,7 @@ func listQueryOptsFromReturnForm(c echo.Context, aiEnabled bool) listQueryOpts {
 func (s *Server) handleArticleList(c echo.Context) error {
 	uiLang := string(language(c))
 	opts := listQueryOptsFromQuery(c, s.aiEnabled())
-	data, err := s.buildArticleListData(c, opts, s.refreshArticleList(c.Request().Context(), currentUser(c), opts))
+	data, err := s.buildArticleListData(c, opts)
 	if err != nil {
 		return err
 	}
@@ -631,6 +631,21 @@ type articleListRemote struct {
 	clientID, url      string
 }
 
+// ownArticleSource は user の「自分の記事」の行の出どころを、公開サーバーに問い合わせずに返す。ダッシュボードの件数と
+// 「ゴミ箱を空にする」の対象を、記事一覧と同じ範囲（この PC の自分の記事と、この PC で自分が編集中の印を持つ記事）にするために
+// 使う。公開サーバーにだけある自分の記事（まだこの PC で受け取っていない下書き・校閲待ち・予約中）は含まない（公開サーバーに
+// つながらないときの記事一覧と同じ。ゴミ箱には並ばない）。公開サーバーに接続していなければ、記事一覧と同じくこの PC のすべての記事。
+func (s *Server) ownArticleSource(ctx context.Context, user *auth.User) articleListSource {
+	cfg, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
+	if !ok || !user.HasRole(auth.RoleWriter, auth.RoleEditor) {
+		return articleListSource{}
+	}
+	return makeArticleListSource(nil, nil, user.ID, remoteOwnAuthorID(cfg.Token, s.now()), s.heldRemoteCheckouts(ctx, user.ID), false, false)
+}
+
+// refreshArticleList は、公開サーバーに接続している書き手・編集者の記事一覧（opts）の行の出どころを、公開サーバーの今の一覧から
+// 作る（公開一覧はこの PC に写す）。「自分の記事」は、自分が書いた記事と、この PC で自分が編集中の印を持つ記事
+// （heldRemoteCheckouts。公開サーバーにつながらないときは最後に分かった印）。接続していなければ nil（この PC のすべての記事を並べる）。
 func (s *Server) refreshArticleList(ctx context.Context, user *auth.User, opts listQueryOpts) *articleListRemote {
 	cfg, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
 	if !ok || !user.HasRole(auth.RoleWriter, auth.RoleEditor) {
@@ -693,7 +708,8 @@ func (s *Server) refreshArticleList(ctx context.Context, user *auth.User, opts l
 		articles: make(map[string]articleRemoteSummary), url: cfg.URL,
 		clientID: s.getSetting(remoteSettingClientID, ""),
 	}
-	remote.source = makeArticleListSource(publishedArticles, own.articles, user.ID, remoteOwnAuthorID(cfg.Token, s.now()), opts.AllPublished, published.fetched)
+	remote.source = makeArticleListSource(publishedArticles, own.articles, user.ID, remoteOwnAuthorID(cfg.Token, s.now()),
+		s.heldRemoteCheckouts(ctx, user.ID), opts.AllPublished, published.fetched)
 	for _, p := range slices.Concat(own.articles, publishedArticles) {
 		remote.articles[p.ID] = p
 	}
@@ -741,10 +757,12 @@ func (p page) ManualRemoteArticleSummary() remoteDirtyArticleSummary {
 	return summarizeRemoteDirtyArticles(p.Lang, manual)
 }
 
-func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts, remote ...*articleListRemote) (listData, error) {
+// buildArticleListData は記事一覧の画面のデータを作る。公開サーバーに接続していれば、行・件数・ゴミ箱・変更案の数を、どれも
+// 同じ「自分の記事」（refreshArticleList）から数える。
+func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts) (listData, error) {
 	var scope articleListRemote
-	if len(remote) > 0 && remote[0] != nil {
-		scope = *remote[0]
+	if remote := s.refreshArticleList(c.Request().Context(), currentUser(c), opts); remote != nil {
+		scope = *remote
 	}
 	allPublished := scope.connected && opts.AllPublished
 	kind := article.Kind(opts.RawKind)
@@ -848,7 +866,7 @@ func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts, remote
 		RemoteListOffline:   scope.offline,
 	}
 	if s.aiEnabled() {
-		if data.ProposalTotal, err = s.countProposals(c); err != nil {
+		if data.ProposalTotal, err = s.countProposals(c, scope.source); err != nil {
 			return listData{}, err
 		}
 	}
@@ -911,9 +929,11 @@ func (s *Server) buildArticleListData(c echo.Context, opts listQueryOpts, remote
 		}
 	}
 	if status == article.StatusDeleted {
-		if err := s.db.Get(&data.TrashTotal, `SELECT COUNT(*) FROM articles WHERE status = ?`, article.StatusDeleted); err != nil {
+		trash, err := s.trashArticleIDs(c.Request().Context(), scope.source)
+		if err != nil {
 			return listData{}, err
 		}
+		data.TrashTotal = len(trash)
 		if key, ok := trashNotices[c.QueryParam("trash")]; ok {
 			data.TrashNotice = i18n.Translate(uiLang, key)
 		}
@@ -1256,6 +1276,7 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 	if receiveErr != nil {
 		c.Logger().Warnf("article edit: receive %s: %v", id, receiveErr)
 	}
+	s.noteEditCheckout(ctx, id, user, res)
 	// Reload the stored article after receiving it, including a concurrent import.
 	if res.Status != AutoReceiveSkipped || res.Server != nil {
 		if a, err = s.localArticle(id); err != nil {
@@ -1359,6 +1380,32 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 	}
 
 	return s.renderEdit(c, http.StatusOK, data)
+}
+
+// noteEditCheckout は、編集画面を開いたときの受け取り res で分かった公開サーバーの編集中の印を、この PC の記録（noteRemoteCheckout）
+// に写す。この PC がいま印を付けたなら、開いた利用者 user の「自分の記事」に並べる。この PC がもともと印を持っていた記事は、
+// 引き継いだ利用者の記事のまま（開いただけでは引き継がない）。ほかの PC の印か印が無ければ記録を消す。公開サーバーの記事を
+// 読めなかったときは何も変えない。
+func (s *Server) noteEditCheckout(ctx context.Context, id string, user *auth.User, res *AutoReceiveResult) {
+	if res == nil || res.Server == nil {
+		return
+	}
+	p, mine := res.Server, s.remoteClientID(ctx)
+	switch {
+	case res.Status == AutoReceiveOK && res.CheckedOut:
+		holder, at := user.ID, s.now()
+		if p.CheckedOutClient == mine && p.CheckedOutAt != nil {
+			at = *p.CheckedOutAt
+			if items, err := remoteCheckoutsIn(ctx, s.db); err == nil {
+				if cur, found := items[id]; found && cur.held(s.now()) {
+					holder = cur.UserID
+				}
+			}
+		}
+		s.noteRemoteCheckout(ctx, id, holder, true, at)
+	case p.CheckedOutClient != mine:
+		s.noteRemoteCheckout(ctx, id, "", false, time.Time{})
+	}
 }
 
 // handleArticleSave は記事を保存し、action に応じて公開や校閲申請も行う。
@@ -1897,9 +1944,15 @@ func (s *Server) handleArticlePurge(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, trashListURL(a.Kind, "purged"))
 }
 
-// handleTrashEmpty はゴミ箱のすべての記事とページを完全に削除する。
+// handleTrashEmpty はゴミ箱の記事とページ（ゴミ箱のタブに並ぶもの。公開サーバー接続中は「自分の記事」のゴミ箱）を完全に削除する。
+// 確認で見せた件数（TrashTotal）と同じ記事だけを消し、ゴミ箱のタブに並ばない記事は消さない。
 func (s *Server) handleTrashEmpty(c echo.Context) error {
-	res, err := s.articles.EmptyTrash()
+	ctx := c.Request().Context()
+	ids, err := s.trashArticleIDs(ctx, s.ownArticleSource(ctx, currentUser(c)))
+	if err != nil {
+		return err
+	}
+	res, err := s.articles.EmptyTrashOf(ids)
 	if err != nil {
 		return err
 	}
@@ -2461,7 +2514,9 @@ func getArticleListSource(sources []articleListSource) articleListSource {
 	return articleListSource{table: "articles"}
 }
 
-func makeArticleListSource(published, own []articleRemoteSummary, localUser, remoteUser string, allPublished, publishedFetched bool) articleListSource {
+// makeArticleListSource は公開サーバー接続中の記事一覧の行の出どころを作る。「自分の記事」は、公開サーバーでの執筆者が自分
+// （remoteUser）の記事と、この PC で自分（localUser）が編集中の印を持つ記事 held（ほかの人の記事・ページを引き継いだもの）。
+func makeArticleListSource(published, own []articleRemoteSummary, localUser, remoteUser string, held []string, allPublished, publishedFetched bool) articleListSource {
 	articles := published
 	if !allPublished {
 		articles = slices.Concat(published, own)
@@ -2489,7 +2544,8 @@ func makeArticleListSource(published, own []articleRemoteSummary, localUser, rem
 	args := []any{string(raw)}
 	// A local article's server author is the catalog's author, else the one recorded
 	// when it was received. Articles only sent from this PC have none recorded yet
-	// (receiving records it); those belong to their local author.
+	// (receiving records it); those belong to their local author. An article checked
+	// out here by the user is theirs while the checkout lasts, whoever wrote it.
 	switch {
 	case allPublished && !publishedFetched:
 		// Offline, list the published articles known to be on the server: received
@@ -2501,16 +2557,21 @@ func makeArticleListSource(published, own []articleRemoteSummary, localUser, rem
 		FROM articles l WHERE l.status = 'published' AND l.remote_updated_at IS NOT NULL`
 		args = append(args, remoteUser)
 	case !allPublished:
-		cte += ` WHERE r.remote_author_id = ? AND l.id IS NULL
+		if held == nil {
+			held = []string{}
+		}
+		rawHeld, _ := json.Marshal(held) // article IDs
+		cte += ` WHERE (r.remote_author_id = ? OR r.id IN (SELECT value FROM json_each(?))) AND l.id IS NULL
 		UNION ALL
 		SELECT l.id, l.title, l.slug, l.status, l.kind, l.updated_at, l.published_at,
 			l.author_id, l.locked_by, l.locked_at, l.lang, l.translation_group_id, l.source_article_id,
 			l.is_outdated, r.remote_author_name
 		FROM articles l LEFT JOIN remote_articles r ON r.id = l.id
-		WHERE (l.author_id = ? OR l.status = 'published')
+		WHERE l.id IN (SELECT value FROM json_each(?))
+			OR (l.author_id = ? OR l.status = 'published')
 			AND (COALESCE(NULLIF(r.remote_author_id, ''), l.remote_author_id) = ?
 				OR COALESCE(NULLIF(r.remote_author_id, ''), l.remote_author_id) = '' AND l.author_id = ?)`
-		args = append(args, remoteUser, localUser, remoteUser, localUser)
+		args = append(args, remoteUser, string(rawHeld), string(rawHeld), localUser, remoteUser, localUser)
 	}
 	return articleListSource{cte: cte + `) `, table: "listed_articles", args: args}
 }
@@ -2566,6 +2627,16 @@ func (s *Server) countByKind(now time.Time, lang string, query string, proposals
 		counts[r.Kind] = r.Count
 	}
 	return counts, nil
+}
+
+// trashArticleIDs は行の出どころ source（空ならこの PC のすべての記事）のゴミ箱の記事とページの ID を返す（言語・検索で絞らない）。
+// ゴミ箱のタブの件数（TrashTotal）と「ゴミ箱を空にする」の対象に使う。
+func (s *Server) trashArticleIDs(ctx context.Context, source articleListSource) ([]string, error) {
+	source = getArticleListSource([]articleListSource{source})
+	ids := []string{}
+	err := s.db.SelectContext(ctx, &ids, source.cte+`SELECT a.id FROM `+source.table+` a WHERE a.status = ? ORDER BY a.id`,
+		slices.Concat(source.args, []any{article.StatusDeleted})...)
+	return ids, err
 }
 
 // listArticles は種類 kind・画面に出す状態 status の記事を並び順 sort（listOrder）で返す。作成者名と、有効なロックの保持者名、

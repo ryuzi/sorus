@@ -225,8 +225,9 @@ func (s *Server) handleDashboard(c echo.Context) error {
 			return err
 		}
 	}
-	// ダッシュボードの件数は記事・ページを合わせて数える（校閲待ちのページも見落とさない）。
-	counts, err := s.countByStatus("", s.now().UTC(), "", "", false)
+	// ダッシュボードの件数は記事・ページを合わせて数える（校閲待ちのページも見落とさない）。件数のリンク先の記事一覧と同じ記事
+	// （公開サーバー接続中は「自分の記事」）を数える。
+	counts, err := s.countByStatus("", s.now().UTC(), "", "", false, s.ownArticleSource(ctx, user))
 	if err != nil {
 		return err
 	}

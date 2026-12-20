@@ -122,10 +122,12 @@ func (s *Server) renderProposalDashboard(c echo.Context, d proposalDashboard) (s
 	return b.String(), nil
 }
 
-// countProposals は確認待ちの変更案がある、ゴミ箱にない記事の数を返す（記事一覧の「変更案あり」に出す）。
-func (s *Server) countProposals(c echo.Context) (int, error) {
+// countProposals は行の出どころ source（記事一覧と同じ。公開サーバー接続中は「自分の記事」、空ならこの PC のすべての記事）のうち、
+// 確認待ちの変更案がある、ゴミ箱にない記事の数を返す（記事一覧の「変更案あり」に出す）。
+func (s *Server) countProposals(c echo.Context, source articleListSource) (int, error) {
+	source = getArticleListSource([]articleListSource{source})
 	var n int
-	err := s.db.GetContext(c.Request().Context(), &n, `SELECT COUNT(*) FROM articles a WHERE a.status != ? AND `+mcp.ProposalExistsCond,
-		article.StatusDeleted, mcp.ProposalKeyPrefix)
+	err := s.db.GetContext(c.Request().Context(), &n, source.cte+`SELECT COUNT(*) FROM `+source.table+` a WHERE a.status != ? AND `+mcp.ProposalExistsCond,
+		slices.Concat(source.args, []any{article.StatusDeleted, mcp.ProposalKeyPrefix})...)
 	return n, err
 }

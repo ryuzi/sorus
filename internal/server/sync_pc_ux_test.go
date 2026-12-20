@@ -738,7 +738,8 @@ func TestArticleEditChecksForRemoteUpdates(t *testing.T) {
 	editURL := "/admin/articles/" + id + "/edit"
 	expectStatus(t, ed.postJSON(path+"/import", nil, nil), http.StatusOK)
 	expectContains(t, ed.get("/admin").Body, "書きかけの下書き")
-	expectNotContains(t, ed.get("/admin/articles?status=draft").Body, editURL)
+	// 受け取って編集中の印を付けた（引き継いだ）ほかの人の下書きは、自分の下書きに並ぶ。
+	expectContains(t, ed.get("/admin/articles?status=draft").Body, editURL)
 	expectContains(t, itemHTML(t, ed.get("/admin/manuscripts").Body, id), `href="`+editURL+`"`)
 	edit := ed.get(editURL)
 	expectStatus(t, edit, http.StatusOK)

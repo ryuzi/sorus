@@ -132,8 +132,10 @@ func existingView(a *article.Article, title, content string, fields []conflictFi
 
 // inboxItem は「届いた原稿」の1件（公開サーバーの校閲待ちの記事か、作成中の下書き）。
 type inboxItem struct {
-	ID         string
-	Title      string
+	ID    string
+	Title string
+	// Kind は記事の種類（固定ページなら「ページ」の印を付けて記事と見分ける）。
+	Kind       article.Kind
 	AuthorName string
 	EditURL    string
 	// ArrivedAt は公開サーバーに提出（更新）された日時。
@@ -393,7 +395,7 @@ func (s *Server) inboxItemBuilder(ctx context.Context, cfg remoteConfig, list []
 	mine := s.remoteClientID(ctx)
 	now := s.now()
 	return func(p SyncPendingArticle) inboxItem {
-		it := inboxItem{ID: p.ID, Title: p.Title, AuthorName: p.AuthorName, ArrivedAt: p.UpdatedAt, LocalStatus: local[p.ID],
+		it := inboxItem{ID: p.ID, Title: p.Title, Kind: p.Kind, AuthorName: p.AuthorName, ArrivedAt: p.UpdatedAt, LocalStatus: local[p.ID],
 			IsDraft: remotePendingIsDraft(&p), CheckedOutBy: p.CheckedOutBy, Proposal: inboxProposalSummary(p),
 			ServerUpdatedAt: p.UpdatedAt, ServerFingerprint: p.fingerprint()}
 		if syncArticleIDPattern.MatchString(p.ID) {
