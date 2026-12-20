@@ -191,12 +191,20 @@ func TestRemoteDirtyArticleChangedLocallyRequiresReview(t *testing.T) {
 
 func TestRemoteDirtyArticleRetryTakeDown(t *testing.T) {
 	t.Parallel()
-	for action, want := range map[string]article.Status{"draft": article.StatusDraft, "delete": article.StatusDeleted} {
+	// 公開をやめるときは公開サーバーでも下書きに戻し、ゴミ箱へ移すときは公開サーバーでもゴミ箱へ移す。
+	for action, tc := range map[string]struct {
+		syncAction string
+		want       article.Status
+	}{
+		"draft":  {SyncActionUnpublishArticle, article.StatusDraft},
+		"delete": {SyncActionDeleteArticle, article.StatusDeleted},
+	} {
+		want := tc.want
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			env := newRemoteEnv(t)
 			env.configure("root", auth.RoleAdmin)
-			fail, _ := remoteArticleFailureProxy(t, env, SyncActionUnpublishArticle, http.StatusPreconditionFailed, "version_mismatch")
+			fail, _ := remoteArticleFailureProxy(t, env, tc.syncAction, http.StatusPreconditionFailed, "version_mismatch")
 			adm := env.local.loggedIn(admin)
 			slug := "dirty-takedown-" + action
 			id := publishForTakeDown(t, env, adm, slug)
@@ -211,8 +219,8 @@ func TestRemoteDirtyArticleRetryTakeDown(t *testing.T) {
 			if a := env.local.mustGetArticle(id); a.Status != want {
 				t.Errorf("local status after retry = %s, want %s", a.Status, want)
 			}
-			if a := env.remote.mustGetArticle(id); a.Status != article.StatusDraft {
-				t.Errorf("remote status after retry = %s, want draft", a.Status)
+			if a := env.remote.mustGetArticle(id); a.Status != want {
+				t.Errorf("remote status after retry = %s, want %s", a.Status, want)
 			}
 			expectNotContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`)
 		})

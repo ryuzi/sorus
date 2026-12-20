@@ -93,6 +93,7 @@ flowchart LR
 * **公開サーバーの原稿同期 API**（`internal/server/handlers_sync.go`・`sync_types.go`）
   * `save_draft`（`SyncActionSaveDraft`）は、記事と参照画像を受け取って下書きを保存する。ライター以上の招待で使える。既存記事の権限・版・編集ロック・チェックアウトを確かめ、校閲待ちの記事を保存すれば下書きに戻す。公開状態の記事にライターの招待で送ったときは変更案の経路に入る。下書き保存に成功すると、既存のチェックアウトを維持し、保存した記事の `fingerprint` と `article.updated_at` を返す。
   * `fetch_pending`（`SyncActionFetchPending`）は、ライターの招待では `author_id = syncUserID(claims)` で校閲待ち・予約中・下書き・公開中の記事への変更案の4一覧を自分の記事に絞る。編集者・管理者の招待では全執筆者が対象になる。`article_id` を指定すると、どの役割でも権限を保ったまま4一覧すべてをその1件に絞る。
+  * `delete_article`・`restore_article`・`purge_article` は PC のゴミ箱の操作を公開サーバーに反映する（次の「ゴミ箱の同期」）。
   * `pull_article` は `checkSyncArticleAccess` で招待トークンの役割を確かめる。PC 側は `remoteReadableBy` でログイン中の利用者の役割も確かめる。両方の条件を満たす記事を受け取れるため、PC の利用者か招待のどちらかがライターなら、招待の執筆者 ID に一致する記事と読者に見えている公開記事に限られる。
   * メディア・添付資料の取り込み。公開サーバーの AI アプリ（MCP）が登録した画像・添付した資料を PC に写すための読み取り・削除の action で、ファイルの中身は action では返さない。
     * `fetch_media`（`SyncActionFetchMedia`。writer・editor・admin）: メディアライブラリの記録（`media` の行）を `limit`・`offset` で1ページずつ、登録の古い順に返す（`handlers_sync_media.go`）。editor・admin はすべての記録。writer は、このトークンで登録した記録（`uploaded_by = syncUserID(claims)`）、読者に見えている記事の本文・アイキャッチで使われている記録、タグの付いた記録（公開サイトのギャラリーに出る）だけで、ほかの人の公開前の記事だけで使う画像は返さない。
@@ -123,7 +124,34 @@ flowchart LR
   両側に変更がある場合は差分、別の PC で編集中の場合は閲覧専用の画面、変更案がある場合はその案内を出す。編集者・管理者による引き継ぎには `/admin/remote/pending/:id/preview` と `/admin/remote/pending/:id/import` を使う。
 * **編集画面での差分確認**。`CanCheckRemoteUpdate` を満たす画面では、`remote_sync.js` が `/admin/remote/pending/:id/pull-latest` に `check=1` を送り、差分があれば通知する。「差分を確認して取り込む」で差分を読み直し、`remote_conflict_dialog` の「サーバー版を取り込む」で両方の版（`base_updated_at`・`base_fingerprint`・`base_local_version`）を送る。未保存の変更があれば先に保存し、比較した版から変わっていれば最新の差分を表示する。
 * **下書きの自動送信**（`internal/server/remote_dirty_articles.go`）。公開方式が公開サーバーなら、編集画面で下書きを保存した後、`SyncLocalDraftToRemote` が `save_draft` を送る。`acceptDraftSync`（`internal/server/sync_baseline.go`）は応答の公開サーバーの版を照合の基準として記録し、送信中のローカル編集を保つ。公開サーバーがスラッグを付け直した場合は、送信後に PC の内容が変わっておらず、そのスラッグが使えるときに採用する。
-* **公開サーバーへの記事の未反映**。下書きの同期（`op: save_draft`）、公開・更新・取り下げ、承認公開・予約・予約取り消しの失敗を、PC の `settings` の `remote_dirty_articles` に記事 ID をキーとする JSON で記録する。オフラインなどで送れなかった下書きは、次の下書き保存や、記事一覧を開いたときの `RetryRemoteDraftSyncs` で再送する。共通バナーの POST `/admin/remote/settings/push` も再送できる記事を処理する。再送できた記事の記録は消える。自動再送は版の競合・チェックアウトによる 409 と `local_changed` を除く。公開方式が静的サイトの間は記録を保ち、表示と再送を止める。
+* **公開サーバーへの記事の未反映**。下書きの同期（`op: save_draft`。公開前の記事の自動同期で、ゴミ箱への移動・ゴミ箱からの復元・完全な削除も含む。次の「ゴミ箱の同期」）、公開・更新・取り下げ、承認公開・予約・予約取り消しの失敗を、PC の `settings` の `remote_dirty_articles` に記事 ID をキーとする JSON で記録する。オフラインなどで送れなかった下書きは、次の下書き保存や、記事一覧を開いたときの `RetryRemoteDraftSyncs` で再送する。共通バナーの POST `/admin/remote/settings/push` も再送できる記事を処理する。再送できた記事の記録は消える。自動再送は版の競合・チェックアウトによる 409 と `local_changed` を除く。公開方式が静的サイトの間は記録を保ち、表示と再送を止める。
+
+## ゴミ箱の同期（`handlers_sync.go`・`handlers_article.go`・`remote_dirty_articles.go`）
+
+PC で記事・固定ページをゴミ箱へ移す・戻す・完全に削除すると、公開サーバーの写しも同じにする。画面で隠すだけにはせず、公開サーバーへの同期と、この PC のゴミ箱の記事を公開サーバーの一覧から除くことの両方で揃える。
+
+### 同期 API（公開サーバー）
+
+| action | ロール | 内容 | 冪等性・断る場合 |
+| --- | --- | --- | --- |
+| `delete_article` | writer・editor・admin（`CanSubmitDraft`） | 記事を `status = 'deleted'` にする。編集中の印（`checked_out_by`・`checked_out_client`・`checked_out_at`）と予約中の未来の公開日時・`scheduled_at` を消し、検索・予約の記録を更新する。読者に見えていた記事なら `scheduleSiteChangedHook` で知らせる | 記事が無い・すでにゴミ箱なら何も変えずに 200（`changed: false`）。書き手がほかの人の公開前の記事を指せば 403、公開中・予約中の記事は `CanPublish` が要る（書き手は 403。`checkSyncTrashAccess`）。ほかの PC の有効な編集中の印があれば、`force`（editor・admin だけ有効）が無い限り 409（`code: checked_out`）。公開サーバーで編集ロック中なら 409 |
+| `restore_article` | writer・editor・admin（`CanSubmitDraft`） | ゴミ箱の記事を下書きに戻し、戻した後の `updated_at` と `fingerprint` を返す | ゴミ箱に無ければ何も変えずに今の状態・版・印を返す（`changed: false`）。記事が無ければ 404（`code: article_not_found`）。同じ翻訳グループの同じ言語の記事がゴミ箱の外にあれば 409（`code: restore_conflict`）。書き手はほかの人の記事を戻せない（403） |
+| `purge_article` | editor・admin（`CanPublish`） | ゴミ箱の記事を完全に削除する（`HardDelete` と `afterPurge`。版の履歴・コメント・添付資料も消える） | 記事が無ければ何も変えずに 200（`changed: false`）。ゴミ箱に無ければ 409（公開中・下書きの記事を誤って消さない） |
+
+応答は `SyncTrashResponse`（`action`・`article_id`・`changed`・操作後の `status`、`restore_article` は `updated_at`・`fingerprint` も）。ゴミ箱の記事は `fetch_pending`・`fetch_published` に出ず、`pull_article` は 404、`save_draft`・`submit_draft`・`publish_article` は 409 で断る（ほかの PC の古い保存でゴミ箱の記事を生き返らせない）。
+
+### PC の操作
+
+* **ゴミ箱へ移す**（`handleArticleDelete`）。公開中・予約中の記事は、公開をやめるときと同じく公開先から先に変える（`takeDown`）。公開サーバーへ公開している（`remoteTakeDownRequired`）なら `delete_article` を送り、移せなければ PC の記事は公開中のまま 502 で止め、`op: unpublish`・`target_status: deleted` を記録する（送り直すと `retryRemoteTakeDown` が `delete_article` を送ってから PC の記事をゴミ箱へ移す）。下書き・校閲待ちは、公開サーバーと同期している（`remoteSyncConfig`）なら先に `delete_article` を送る（`trashRemoteDraft`。利用者が選んだ引き継ぎを `force` で添える）。ほかの PC・ほかの人が公開サーバーで編集中（409）なら、どちらの記事も変えずに 409 で理由（編集中の人）を知らせる。公開サーバーが扱わせない記事（403。ほかの人の記事）は PC の記事だけを移す。つながらない・公開サーバーが一時的に受け付けないときは PC の記事だけを移して `op: save_draft` を記録し、`flash=deleted_sync_pending` で「つながったときに自動で反映する」と知らせる。公開サーバーで移せたら、この PC の編集中の印の記録（`remote_checkouts`）も消す。
+* **ゴミ箱から戻す**（`handleArticleRestore`、ゴミ箱の記事の保存 `handleArticleSave`）。PC の記事を戻した後、`restore_article` を送る（`restoreRemoteFromTrash`）。戻した写しが、この PC の記事か最後に同期したときの写しと同じ内容なら、応答の `updated_at`・`fingerprint` を照合の基準にする（自分のゴミ箱への移動と復元を食い違いと見なさない。ほかの人がその後に変えていれば基準は進めず、次に送るときに食い違いとして見せる）。公開サーバーに写しが無ければ（404）照合の基準を消し、下書きとして作り直す。送れなければ `op: save_draft`・`restore: true` を記録し、次に内容を送るとき（`sendRemoteDraft`・`sendRemoteArticle`・提出の `remoteArticleCall`）と送り直すときに、先に `restore_article` を送る（`settleRemoteRestore`）。戻した下書きが公開サーバーの写しと違えば、続けて下書きとして同期する。
+* **完全に削除・ゴミ箱を空にする**（`handleArticlePurge`・`handleTrashEmpty`。ゴミ箱を空にするのは `EmptyTrashOf` で、ゴミ箱のタブに並んだ記事だけ）。PC の記事を消した後、消した記事ごとに `delete_article` を送り（ゴミ箱へ移したことをまだ送れていない記事も揃える）、公開の権限のある招待なら `purge_article` を送る（`discardRemoteCopies`）。完全に削除するのは編集者以上なので、ほかの PC の編集中の印は引き継ぐ。書き手の招待では公開サーバーのゴミ箱へ移すだけにし、公開サーバーの30日後の自動削除に任せる。公開サーバーが扱わせない（403）・公開サーバーで編集中（409）の写しは残す。`remote_checkouts` の記録は送れたかどうかにかかわらず消し、送れなかった記事は `op: save_draft` を記録する。
+* **送り直し**（`retryRemoteDraft`。`RetryRemoteDraftSyncs`・共通バナーの `retryRemoteDirtyArticles`・次の下書き保存）。`op: save_draft` の記録は、記事の今の状態で送るものを決める。下書きは（`restore: true` なら戻してから）`save_draft`、ゴミ箱の記事は `delete_article`、この PC に無い記事は `discardRemoteCopy`（ゴミ箱へ移し、公開の権限があれば完全に削除）、それ以外は戻すことだけを済ませて記録を消す。自動で送り直すため、送り直せる記録は共通バナーに出さない（食い違い・ほかの PC の編集中は今までどおり出す）。
+
+### この PC のゴミ箱の記事を公開サーバーの一覧に戻さない
+
+`dropLocalTrash`（`handlers_remote.go`）は、公開サーバーの一覧からこの PC でゴミ箱へ移した記事（`localStatuses` が `deleted`）を除く。「届いた原稿」（`remoteInboxItems` の校閲待ち・下書き・変更案・予約中と件数）、ダッシュボード（`handleRemotePending` の校閲待ち・予約中と、`remoteProposalNotices` に渡す変更案）、公開済みの一覧（`handleRemotePublished`）で使う。ゴミ箱へ移したことをまだ送れていない間も戻ってこない。ゴミ箱の記事はこの PC のゴミ箱から戻す。
+
+既知の制限: ほかの PC にある同じ記事の写しは、その PC ではゴミ箱へ移らない（その PC から保存すると、公開サーバーのゴミ箱の記事には 409 で届かない）。ほかの人の記事を引き継いで（`remote_checkouts`）ゴミ箱へ移すと、公開サーバーの編集中の印が外れるため、引き継いだ人の「自分の記事」（ゴミ箱のタブを含む）からは外れる。
 
 ## 独自テーマの公開サーバーへの反映（`sync_settings` の `theme_package`）
 
