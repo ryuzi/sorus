@@ -1697,6 +1697,9 @@ func (s *Server) fetchOwnRemoteArticles(ctx context.Context, cfg remoteConfig) (
 	if err != nil {
 		return nil, err
 	}
+	if err := s.dropLocalTrash(ctx, &queue.Drafts, &queue.Articles, &queue.Scheduled, &queue.Proposals); err != nil {
+		return nil, err
+	}
 	clientID := s.remoteClientID(ctx)
 	if s.loadRemoteConfig() == cfg {
 		s.reconcileRemoteCheckouts(ctx, queue, clientID)
@@ -1708,6 +1711,43 @@ func (s *Server) fetchOwnRemoteArticles(ctx context.Context, cfg remoteConfig) (
 		}
 	}
 	return own, nil
+}
+
+// recoverRemoteCheckouts は remote_checkouts を記録する前の版でこの PC が付けた印を補う。
+// 共有の招待でも利用者が読める記事に限り、同時にほかの利用者が引き継いだ印も上書きしない。
+func (s *Server) recoverRemoteCheckouts(ctx context.Context, cfg remoteConfig, user *auth.User, own []SyncPendingArticle) {
+	if len(own) == 0 || s.loadRemoteConfig() != cfg {
+		return
+	}
+	clientID := s.remoteClientID(ctx)
+	items, err := remoteCheckoutsIn(ctx, s.db)
+	if err != nil || clientID == "" {
+		return
+	}
+	missing := make(map[string]remoteCheckout)
+	for i := range own {
+		p := &own[i]
+		if p.CheckedOutClient != clientID || items[p.ID].UserID != "" || !s.remoteReadableBy(user, cfg, p) {
+			continue
+		}
+		at := s.now()
+		if p.CheckedOutAt != nil {
+			at = *p.CheckedOutAt
+		}
+		missing[p.ID] = remoteCheckout{UserID: user.ID, At: at.UTC()}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	if err := s.editRemoteCheckouts(ctx, func(items map[string]remoteCheckout) {
+		for id, co := range missing {
+			if items[id].UserID == "" {
+				items[id] = co
+			}
+		}
+	}); err != nil {
+		s.echo.Logger.Warnf("remote sync: recover checkouts: %v", err)
+	}
 }
 
 // --- この PC の編集中の印 ---
@@ -2116,8 +2156,12 @@ func (s *Server) dropLocalTrash(ctx context.Context, lists ...*[]SyncPendingArti
 	if err != nil {
 		return err
 	}
+	// 完全削除後はこの PC に記事の行が無いので、未送信の記録でも判定する。
+	dirty := s.remoteDirtyArticles()
 	for _, list := range lists {
-		*list = slices.DeleteFunc(*list, func(p SyncPendingArticle) bool { return local[p.ID] == article.StatusDeleted })
+		*list = slices.DeleteFunc(*list, func(p SyncPendingArticle) bool {
+			return local[p.ID] == article.StatusDeleted || dirty[p.ID].pendingRemoval()
+		})
 	}
 	return nil
 }

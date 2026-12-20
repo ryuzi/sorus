@@ -49,6 +49,37 @@ func expectStillPublished(t *testing.T, env *remoteEnv, id string, local, remote
 	}
 }
 
+func TestTakeDownRetryDeleteUsesOriginalBaseline(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "管理者", auth.RoleAdmin)
+	ed := e.local.loggedIn(admin)
+	fail, _ := remoteArticleFailureProxy(t, e, SyncActionDeleteArticle, http.StatusServiceUnavailable, "")
+	id := publishForTakeDown(t, e, ed, "delete-baseline")
+	local := e.local.mustGetArticle(id)
+	fail.Store(true)
+	expectStatus(t, ed.postForm("/admin/articles/"+id+"/delete", nil), http.StatusBadGateway)
+	item := e.local.server.remoteDirtyArticles()[id]
+	if !equalSyncDate(item.Base, local.RemoteUpdatedAt) || item.Fingerprint != local.RemoteFingerprint {
+		t.Errorf("pending take-down lost its baseline: %+v", item)
+	}
+	// 更新された写しの受領だけが先に記録されても、削除時に見た版は変わらない。
+	at := bumpRemote(t, e, id, "別端末の題", "別端末の本文")
+	p, err := storedSyncArticle(t.Context(), e.remote.db, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.local.db.Exec("UPDATE articles SET remote_updated_at = ?, remote_fingerprint = ? WHERE id = ?", at, p.fingerprint(), id); err != nil {
+		t.Fatal(err)
+	}
+	fail.Store(false)
+	remote := e.remote.getArticle(id)
+	expectStatus(t, ed.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	expectStillPublished(t, e, id, local, remote)
+	if !e.local.server.remoteDirtyArticles()[id].Conflict() {
+		t.Error("missing conflict for the original take-down")
+	}
+}
+
 // 同期 API のパス違い・公開サーバーの設定違いの 404 は「記事が無い（取り下げ済み）」ではない。PC も公開サーバーも公開中のまま止め、
 // 理由（同期 API が見つからない）を知らせる。
 func TestRemoteTakeDownStopsOnUnrelated404(t *testing.T) {

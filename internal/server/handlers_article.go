@@ -678,6 +678,7 @@ func (s *Server) refreshArticleList(ctx context.Context, user *auth.User, opts l
 			return
 		}
 		own, err := s.fetchOwnRemoteArticles(ctx, cfg)
+		s.recoverRemoteCheckouts(ctx, cfg, user, own)
 		r := pendingResult{err: err}
 		for i := range own {
 			if syncArticleIDPattern.MatchString(own[i].ID) {
@@ -753,7 +754,7 @@ func (s *Server) setArticleSyncBadges(ctx context.Context, rows []articleRow, re
 func (p page) ManualRemoteArticleSummary() remoteDirtyArticleSummary {
 	manual := make(map[string]remoteDirtyArticle)
 	for id, item := range p.RemoteDirtyArticles {
-		if item.Op != remoteArticleSaveDraft || !item.Retryable() {
+		if !item.automatic() || !item.Retryable() {
 			manual[id] = item
 		}
 	}
@@ -1648,7 +1649,8 @@ func (s *Server) takeDown(ctx context.Context, lang string, a *article.Article, 
 		defer s.lockRemoteArticle(a.ID)()
 		cfg, err := s.requireRemote(lang, auth.CanPublish, "remote_action_unpublish")
 		destination, track := s.remoteDestination(cfg)
-		item := remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticleUnpublish, TargetStatus: target, LocalVersion: a.Version}
+		item := remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticleUnpublish, TargetStatus: target, LocalVersion: a.Version,
+			Base: a.RemoteUpdatedAt, Fingerprint: a.RemoteFingerprint}
 		if err == nil {
 			current, readErr := s.articles.GetByID(a.ID)
 			if readErr != nil {
@@ -1660,7 +1662,8 @@ func (s *Server) takeDown(ctx context.Context, lang string, a *article.Article, 
 			a.RemoteUpdatedAt, a.RemoteFingerprint = current.RemoteUpdatedAt, current.RemoteFingerprint
 			if target == article.StatusDeleted {
 				// ゴミ箱へ移すときは、公開サーバーでもゴミ箱へ移す（下書きとして残さない）。
-				err = s.sendRemoteDelete(ctx, cfg, a.ID, false)
+				item.Base, item.Fingerprint = current.RemoteUpdatedAt, current.RemoteFingerprint
+				err = s.sendRemoteDelete(ctx, cfg, item, false)
 			} else {
 				err = s.sendRemoteUnpublish(ctx, cfg, a)
 			}
@@ -1855,7 +1858,7 @@ func (s *Server) handleArticleDelete(c echo.Context) error {
 	case article.StatusPublished, article.StatusScheduled:
 		flash, err = s.takeDown(ctx, string(language(c)), a, article.StatusDeleted, commit)
 	default:
-		flash, err = s.trashRemoteDraft(ctx, a, force, commit)
+		flash, err = s.trashRemoteDraft(ctx, a, force, !canPublish(user), commit)
 	}
 	if err != nil {
 		var co *checkedOutError
@@ -1915,6 +1918,9 @@ func (s *Server) handleArticleRestore(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := requireArticleAccess(currentUser(c), a, false); err != nil {
+		return err
+	}
 	switch err := s.articles.RestoreFromTrash(id); {
 	case errors.Is(err, article.ErrNotFound):
 		return echo.ErrNotFound
@@ -1926,17 +1932,18 @@ func (s *Server) handleArticleRestore(c echo.Context) error {
 		return err
 	}
 	s.reindexArticle(c, id)
-	s.syncRestoredArticle(c.Request().Context(), id)
+	s.syncRestoredArticle(c.Request().Context(), a)
 	return c.Redirect(http.StatusSeeOther, trashListURL(a.Kind, "restored"))
 }
 
-// syncRestoredArticle は、ゴミ箱から下書きに戻した記事 id を公開サーバーでもゴミ箱から戻し（restoreRemoteFromTrash）、この PC の
+// syncRestoredArticle は、ゴミ箱から下書きに戻した記事を公開サーバーでもゴミ箱から戻し（restoreRemoteFromTrash）、この PC の
 // 下書きが公開サーバーの写しと違えば（写しが無ければ）下書きとして同期する。公開サーバーで戻せなければ、送れなかった記録に任せる
 // （内容も、写しを戻してから送り直す）。
-func (s *Server) syncRestoredArticle(ctx context.Context, id string) {
-	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
+func (s *Server) syncRestoredArticle(ctx context.Context, trashed *article.Article) {
+	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok || !s.hasRemoteCopy(trashed) {
 		return
 	}
+	id := trashed.ID
 	s.restoreRemoteFromTrash(ctx, id)
 	if _, pending := s.remoteDirtyArticles()[id]; pending {
 		return
@@ -1979,7 +1986,9 @@ func (s *Server) handleArticlePurge(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	res, err := s.articles.HardDelete(id)
+	res, err := s.purgeLocalTrash(c.Request().Context(), []string{id}, func() (article.PurgeResult, error) {
+		return s.articles.HardDelete(id)
+	})
 	switch {
 	case errors.Is(err, article.ErrNotFound):
 		return echo.ErrNotFound
@@ -1989,7 +1998,7 @@ func (s *Server) handleArticlePurge(c echo.Context) error {
 		return err
 	}
 	s.afterPurge(c.Logger(), res)
-	s.discardRemoteCopies(c.Request().Context(), res.IDs, map[string]string{a.ID: a.Title})
+	s.discardRemoteCopies(c.Request().Context(), res.IDs)
 	return c.Redirect(http.StatusSeeOther, trashListURL(a.Kind, "purged"))
 }
 
@@ -2001,40 +2010,15 @@ func (s *Server) handleTrashEmpty(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	titles, err := s.articleTitles(ctx, ids)
-	if err != nil {
-		return err
-	}
-	res, err := s.articles.EmptyTrashOf(ids)
+	res, err := s.purgeLocalTrash(ctx, ids, func() (article.PurgeResult, error) {
+		return s.articles.EmptyTrashOf(ids)
+	})
 	if err != nil {
 		return err
 	}
 	s.afterPurge(c.Logger(), res)
-	s.discardRemoteCopies(ctx, res.IDs, titles)
+	s.discardRemoteCopies(ctx, res.IDs)
 	return c.Redirect(http.StatusSeeOther, trashListURL(article.Kind(c.FormValue("kind")), "emptied"))
-}
-
-// articleTitles は記事 ids の題を ID ごとに返す（無い記事は含めない）。
-func (s *Server) articleTitles(ctx context.Context, ids []string) (map[string]string, error) {
-	titles := make(map[string]string, len(ids))
-	if len(ids) == 0 {
-		return titles, nil
-	}
-	raw, err := json.Marshal(ids)
-	if err != nil {
-		return nil, err
-	}
-	var rows []struct {
-		ID    string `db:"id"`
-		Title string `db:"title"`
-	}
-	if err := s.db.SelectContext(ctx, &rows, `SELECT id, title FROM articles WHERE id IN (SELECT value FROM json_each(?))`, string(raw)); err != nil {
-		return nil, fmt.Errorf("server: article titles: %w", err)
-	}
-	for _, r := range rows {
-		titles[r.ID] = r.Title
-	}
-	return titles, nil
 }
 
 // afterPurge は完全に削除した記事の、DB の外の後片付けをする。添付資料のファイルを消し、検索インデックスから外す。

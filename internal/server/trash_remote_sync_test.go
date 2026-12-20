@@ -1,9 +1,12 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +15,182 @@ import (
 	"sorus/internal/i18n"
 	"sorus/internal/mcp"
 )
+
+func TestTrashRemoteRestoreRequiresLocalAccessAndSyncHistory(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "共有の編集者", auth.RoleEditor)
+	proxy := newSyncProxy(t, e.remote)
+	proxy.configureVia(e, "共有の編集者", auth.RoleEditor)
+	ed, writer := e.local.loggedIn(chief), e.local.loggedIn(studentA)
+	other := syncedDraft(t, e, ed, "編集者の下書き", "editors-draft", article.KindPost)
+	own := writer.createArticle("この PC 限りの下書き", "同期しない原稿")
+	expectRedirect(t, ed.postForm("/admin/articles/"+other+"/delete", nil), "/admin/articles?status=deleted")
+	expectRedirect(t, writer.postForm("/admin/articles/"+own+"/delete", nil), "/admin/articles?status=deleted")
+	proxy.reset()
+	if res := writer.postForm("/admin/articles/"+other+"/restore", nil); res.StatusCode != http.StatusForbidden {
+		t.Errorf("restoring another user's draft returned HTTP %d", res.StatusCode)
+	}
+	if e.local.mustGetArticle(other).Status != article.StatusDeleted || e.remote.getArticle(other).Status != article.StatusDeleted {
+		t.Error("writer restored another user's draft")
+	}
+	expectRedirect(t, writer.postForm("/admin/articles/"+own+"/restore", nil), "/admin/articles?status=deleted")
+	if e.local.mustGetArticle(own).Status != article.StatusDraft {
+		t.Error("local-only draft was not restored")
+	}
+	if _, err := e.remote.server.articles.GetByID(own); !errors.Is(err, article.ErrNotFound) {
+		t.Fatalf("local-only draft on server after restore: %v", err)
+	}
+	if proxy.count(SyncActionRestoreArticle, "") != 0 || proxy.count(SyncActionSaveDraft, "") != 0 {
+		t.Error("restore sent an unauthorized or local-only draft")
+	}
+}
+
+func TestTrashRemoteEmptyProtectsRestoredCopies(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	proxy := newSyncProxy(t, e.remote)
+	proxy.configureVia(e, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	live := syncedDraft(t, e, ed, "再公開した記事", "live-again", article.KindPost)
+	editing := syncedDraft(t, e, ed, "編集中のページ", "editing-again", article.KindPage)
+	local := ed.createArticle("この PC にしかない記事", "本文")
+	for _, id := range []string{live, editing, local} {
+		expectRedirect(t, ed.postForm("/admin/articles/"+id+"/delete", nil), "/admin/articles?status=deleted")
+		if id != local {
+			if err := e.remote.server.articles.RestoreFromTrash(id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := e.remote.db.Exec("UPDATE articles SET status = 'published', published_at = ? WHERE id = ?", ago(time.Hour), live); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.remote.server.articles.SetCheckout(t.Context(), editing, "鈴木", "another-pc", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	proxy.reset()
+	expectRedirect(t, ed.postForm("/admin/articles/trash/empty", nil), "/admin/articles?status=deleted")
+	if proxy.count(SyncActionDeleteArticle, "") != 0 || proxy.count(SyncActionPurgeArticle, "") != 2 || proxy.count(SyncActionPurgeArticle, local) != 0 {
+		t.Error("emptying old trash must only send purge_article for previously synced copies")
+	}
+	for _, id := range []string{live, editing} {
+		if item := e.local.server.remoteDirtyArticles()[id]; !item.Conflict() || item.Retryable() {
+			t.Errorf("unrecorded purge conflict: %+v", item)
+		}
+		got, err := e.remote.server.articles.GetByID(id)
+		if err != nil || id == live && got.Status != article.StatusPublished || id == editing && got.CheckedOutClient != "another-pc" {
+			t.Errorf("server copy was not protected: %+v, %v", got, err)
+		}
+	}
+}
+
+// 下書きの送り直しだけが残り、ゴミ箱への移動を同期しなかった場合は、移動の許可を推測しない。
+func TestTrashRemotePurgeDoesNotConvertDraftSaveToDelete(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	fail, _ := remoteArticleFailureProxy(t, e, SyncActionSaveDraft, http.StatusServiceUnavailable, "")
+	id := syncedDraft(t, e, ed, "未送信の保存", "pending-save", article.KindPost)
+	fail.Store(true)
+	s := e.local.server
+	if res, err := s.SyncLocalDraftToRemote(t.Context(), id); err == nil || !res.Pending {
+		t.Fatalf("expected a pending draft save: %+v, %v", res, err)
+	}
+	if err := s.articles.SoftDelete(id); err != nil {
+		t.Fatal(err)
+	}
+	expectRedirect(t, ed.postForm("/admin/articles/"+id+"/purge", nil), "/admin/articles?status=deleted")
+	if got, err := e.remote.server.articles.GetByID(id); err != nil || got.Status != article.StatusDraft {
+		t.Errorf("a queued save deleted the remote draft: %+v, %v", got, err)
+	}
+	if item := s.remoteDirtyArticles()[id]; !item.Conflict() || item.Op != "purge" {
+		t.Errorf("missing purge conflict: %+v", item)
+	}
+}
+
+func TestTrashRemoteOfflinePurgeHiddenUntilDelivered(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	e.local.setAIEnabled(true)
+	s := e.local.server
+	proxy := newSyncProxy(t, e.remote)
+	proxy.configureVia(e, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	draft := syncedDraft(t, e, ed, "オフライン削除", "offline-purge", article.KindPost)
+	page := syncedDraft(t, e, ed, "オフライン削除ページ", "offline-purge-page", article.KindPage)
+	trashed := syncedDraft(t, e, ed, "移動は送れた", "purge-only", article.KindPost)
+	expectRedirect(t, ed.postForm("/admin/articles/"+trashed+"/delete", nil), "/admin/articles?status=deleted")
+	var offline atomic.Bool
+	offline.Store(true)
+	proxy.mu.Lock()
+	proxy.block = func(action string, n int) (string, bool) {
+		if action == SyncActionPurgeArticle && n == 1 {
+			// 最初の送信を待っている間も、空にした全件を保護する。
+			items := s.remoteDirtyArticles()
+			for _, id := range []string{page, trashed} {
+				if items[id].Op != "purge" {
+					t.Errorf("purge for %s not queued before first send: %+v", id, items[id])
+				}
+			}
+		}
+		return "", offline.Load() && (action == SyncActionDeleteArticle || action == SyncActionPurgeArticle)
+	}
+	proxy.mu.Unlock()
+	for _, id := range []string{draft, page} {
+		expectRedirect(t, ed.postForm("/admin/articles/"+id+"/delete", nil), "/admin/articles?status=deleted")
+	}
+	expectRedirect(t, ed.postForm("/admin/articles/"+draft+"/purge", nil), "/admin/articles?status=deleted")
+	expectRedirect(t, ed.postForm("/admin/articles/trash/empty", nil), "/admin/articles?status=deleted")
+	for _, id := range []string{draft, page, trashed} {
+		if item := s.remoteDirtyArticles()[id]; item.Op != "purge" || !item.Retryable() {
+			t.Errorf("missing pending purge for %s: %+v", id, item)
+		}
+	}
+	// 読み取りだけが先に復旧し、別の PC がページを公開した。
+	if _, err := e.remote.db.Exec("UPDATE articles SET status = 'published', published_at = ? WHERE id = ?", ago(time.Hour), page); err != nil {
+		t.Fatal(err)
+	}
+	seedRemoteLiveProposal(t, e, page, proposalA, mcp.ProposalChanges{Title: newTitle("変更案")})
+	for _, id := range []string{draft, page} {
+		expectNotListedRemotely(t, ed, id)
+		if res, err := s.AutoReceiveForEdit(t.Context(), id, authUser(chief)); err != nil || res.Received || res.Server != nil || res.CheckedOut {
+			t.Errorf("auto-received %s during purge: %+v, %v", id, res, err)
+		}
+	}
+	if own, err := s.fetchOwnRemoteArticles(t.Context(), s.loadRemoteConfig()); err != nil || slices.Contains(pendingIDs(own), draft) {
+		t.Errorf("own drafts during purge: %v, %v", pendingIDs(own), err)
+	}
+	if res, err := s.SyncPublishedFromRemote(t.Context(), authUser(chief)); err != nil || len(res.articles) != 0 || len(res.Received) != 0 {
+		t.Errorf("published sync during purge: %+v, %v", res, err)
+	}
+	for _, path := range []string{"/admin/articles?status=draft", "/admin/articles?kind=page&scope=published"} {
+		if d := renderedPage[listData](t, e.local, ed, path); len(d.Rows) != 0 {
+			t.Errorf("purged rows reappeared at %s: %v", path, listRowIDs(d))
+		}
+	}
+	offline.Store(false)
+	s.RetryRemoteDraftSyncs(t.Context())
+	for _, id := range []string{draft, page, trashed} {
+		if _, err := s.articles.GetByID(id); !errors.Is(err, article.ErrNotFound) {
+			t.Errorf("purged article %s reappeared on this PC: %v", id, err)
+		}
+		if id == page {
+			if item := s.remoteDirtyArticles()[id]; !item.Conflict() || item.Retryable() {
+				t.Errorf("republished page conflict = %+v", item)
+			}
+			if a, err := e.remote.server.articles.GetByID(id); err != nil || a.Status != article.StatusPublished {
+				t.Errorf("republished page after retry = %+v, %v", a, err)
+			}
+			continue
+		}
+		if _, err := e.remote.server.articles.GetByID(id); !errors.Is(err, article.ErrNotFound) {
+			t.Errorf("purge of %s not delivered: %v", id, err)
+		}
+		if _, pending := s.remoteDirtyArticles()[id]; pending {
+			t.Errorf("purge of %s still pending after delivery", id)
+		}
+	}
+}
 
 // PC のゴミ箱と公開サーバーの同期（docs/architecture/sync.md「ゴミ箱の同期」）。PC で記事をゴミ箱へ移す・戻す・完全に削除すると
 // 公開サーバーの写しも同じにし、この PC のゴミ箱の記事は「届いた原稿」・ダッシュボード・公開済みの一覧・変更案の一覧に戻さない。

@@ -1,12 +1,15 @@
 package server
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +17,73 @@ import (
 	"sorus/internal/auth"
 	"sorus/internal/mcp"
 )
+
+func TestOwnArticlesRetainCheckoutsAfterListTimeout(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	ed := e.local.loggedIn(chief)
+	var stall atomic.Bool
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !stall.Load() {
+			e.remote.server.Handler().ServeHTTP(w, r)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	onCleanup(t, slow.Close)
+	cfg := e.local.server.loadRemoteConfig()
+	cfg.URL = slow.URL
+	if err := e.local.server.saveRemoteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[article.Kind]string{}
+	for _, kind := range []article.Kind{article.KindPost, article.KindPage} {
+		id := seedArticle(t, e.remote.db, article.Article{Title: "引き継いだ " + string(kind), Kind: kind,
+			Status: article.StatusDraft, ContentMarkdown: "本文", AuthorID: studentB.ID})
+		expectStatus(t, ed.postJSON("/admin/remote/pending/"+id+"/import", nil, nil), http.StatusOK)
+		ids[kind] = id
+	}
+	stall.Store(true)
+	for kind, id := range ids {
+		start := time.Now()
+		d := renderedPage[listData](t, e.local, ed, "/admin/articles?kind="+string(kind)+"&status=draft")
+		if !d.RemoteListOffline || time.Since(start) < articleListSyncTimeout {
+			t.Fatalf("expected the article list to time out after %v", articleListSyncTimeout)
+		}
+		if !slices.Equal(listRowIDs(d), []string{id}) || kindTabCount(d, article.KindPage) != 1 || kindTabCount(d, article.KindPost) != 1 {
+			t.Errorf("checked out %s after timeout = %v, want %s and one entry in each tab", kind, listRowIDs(d), id)
+		}
+	}
+}
+
+func TestOwnArticlesRecoverExistingCheckoutsForOneLocalUser(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
+	s := e.local.server
+	ed, boss := e.local.loggedIn(chief), e.local.loggedIn(admin)
+	checkout := func(slug string, kind article.Kind) string {
+		t.Helper()
+		id := seedArticle(t, e.remote.db, article.Article{Title: slug, Kind: kind,
+			Status: article.StatusDraft, ContentMarkdown: "本文", AuthorID: studentB.ID})
+		if err := e.remote.server.articles.SetCheckout(t.Context(), id, "佐藤", s.remoteClientID(t.Context()), s.now()); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	// 古い PC で受け取った下書きと、印だけあってまだこの PC に写していないページ。
+	post := checkout("legacy-post", article.KindPost)
+	expectStatus(t, ed.postJSON("/admin/remote/pending/"+post+"/import", nil, nil), http.StatusOK)
+	s.noteRemoteCheckout(t.Context(), post, "", false, time.Time{})
+	page := checkout("legacy-page", article.KindPage)
+	other := checkout("other-editor", article.KindPost)
+	s.noteRemoteCheckout(t.Context(), other, admin.ID, true, s.now())
+	expectOwnList(t, e.local, ed, []string{post}, []string{page})
+	expectOwnList(t, e.local, boss, []string{other}, nil)
+	if held := s.heldRemoteCheckouts(t.Context(), chief.ID); len(held) != 2 || !slices.Contains(held, post) || !slices.Contains(held, page) {
+		t.Errorf("recovered checkouts = %v, want %s and %s", held, post, page)
+	}
+}
 
 // 公開サーバー接続中の「自分の記事」の範囲（自分が書いた記事と、この PC で編集中の印を持つ記事）を、記事一覧・ダッシュボード・
 // ゴミ箱・変更案の件数でそろえる。
