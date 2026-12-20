@@ -171,7 +171,7 @@ var catalog = map[Lang]map[string]string{
 		"media_bulk_error_request":   "リクエストを読み取れませんでした。ページを再読み込みして、もう一度お試しください。",
 		"media_bulk_error_selection": "画像を1〜100枚選び、追加または削除するタグを入力してください。",
 		"media_bulk_error_tag":       "タグは空欄や100文字超にできません。また、引用符・カンマ・改行は使えません。",
-		"user_created":               "ユーザーを作成しました", "user_updated": "ユーザー情報を更新しました", "user_password_updated": "パスワードを変えました。その人はログアウトされ、AIアプリはトークンの発行し直しが必要です", "user_deleted": "ユーザーを削除しました", "user_reassigned": "記事・ページを引き継ぎました",
+		"user_created":               "ユーザーを作成しました", "user_updated": "ユーザー情報を更新しました", "user_password_updated": "パスワードを変えました。その人はログアウトされ、AIアプリはトークンの発行し直しが必要です", "user_deleted": "ユーザーを削除しました", "user_reassigned": "記事・ページの作成者を引き継ぎました",
 
 		// Status & Role Labels
 		"status_draft": "下書き", "status_published": "公開中", "status_deleted": "ゴミ箱",
@@ -3170,7 +3170,7 @@ var catalog = map[Lang]map[string]string{
 		"media_bulk_error_request":   "The request could not be read. Reload the page and try again.",
 		"media_bulk_error_selection": "Select 1 to 100 images and enter tags to add or remove.",
 		"media_bulk_error_tag":       "Tags cannot be empty or longer than 100 characters. Quotes, commas and line breaks are not allowed.",
-		"user_created":               "User created", "user_updated": "User updated", "user_password_updated": "Password changed. The user was signed out, and AI apps need a new token.", "user_deleted": "User deleted", "user_reassigned": "Handed over the articles and pages to the selected user",
+		"user_created":               "User created", "user_updated": "User updated", "user_password_updated": "Password changed. The user was signed out, and AI apps need a new token.", "user_deleted": "User deleted", "user_reassigned": "Handed over the authorship of posts and pages to the selected user",
 
 		// Status & Role Labels
 		"status_draft": "Draft", "status_published": "Published", "status_deleted": "Trash",
