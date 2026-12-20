@@ -72,6 +72,7 @@
           <p class="flex flex-wrap items-center gap-2">
             <span class="status-scheduled rounded-full px-2 py-0.5 text-xs font-medium" data-remote-scheduled-label>{{.Label}}</span>
             <a href="/admin/articles/{{.ID}}/edit" class="font-medium text-neutral-900 hover:underline">{{.Title}}</a>
+            {{if eq .Kind "page"}}<span class="badge bg-neutral-100 text-neutral-700" data-pill="page">{{$.T "kind_page"}}</span>{{end}}
           </p>
           {{with .AuthorName}}<p class="mt-1 text-xs text-neutral-500">{{$.T "ai_proposals_by" .}}</p>{{end}}
         </div>
@@ -87,7 +88,7 @@
   </div>
 
   {{/* 公開サーバーの公開済み記事。検索・ページ送り・この PC への受け取り・編集中の印の返却は manuscript.js が受け持つ。 */}}
-  <section id="manuscript-published" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4 hidden" role="tabpanel" aria-labelledby="manuscript-tab-published" data-manuscript-published hidden>
+  <section id="manuscript-published" class="rounded-xl border border-neutral-200 bg-white shadow-sm p-4 hidden" role="tabpanel" aria-labelledby="manuscript-tab-published" data-manuscript-published data-kind-page-label="{{$.T "kind_page"}}" hidden>
     <h2 id="manuscript-published-title" class="text-sm font-semibold text-neutral-800">{{$.T "manuscript_tab_published"}}</h2>
     <p class="mt-0.5 text-xs text-neutral-500">{{$.T "manuscripts_receive_published_articles_on_this"}}</p>
     <form id="manuscript-published-search-form" class="mt-3 flex gap-2" role="search">
@@ -112,13 +113,14 @@
 {{define "scripts"}}{{if .Data.RemoteConnected}}<script src="{{asset "js/manuscript.js"}}"></script>{{template "remote_sync_assets"}}{{end}}{{end}}
 
 {{/* manuscript_inbox_item は「届いた原稿」の1件（校閲待ち・下書き共通）。引数は manuscriptRow（page.ManuscriptRow）。
-     状態は短いピル（下書き・この PC で編集中／別PCで編集中・変更案あり）で示し、操作は1〜2語のボタンにする。 */}}
+     種類と状態は短いピル（ページ・下書き・この PC で編集中／別PCで編集中・変更案あり）で示し、操作は1〜2語のボタンにする。 */}}
 {{define "manuscript_inbox_item"}}{{$it := .Item}}{{$p := .Page}}{{$d := .Data}}{{$sep := $p.T "js_ms_meta_separator"}}
 <li class="flex flex-col gap-2 py-3" data-inbox-item data-id="{{$it.ID}}" data-status="{{if $it.IsDraft}}draft{{else}}review{{end}}">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="min-w-0">
       <p class="flex flex-wrap items-center gap-1.5">
         {{if $it.EditURL}}<a href="{{$it.EditURL}}" class="font-medium text-neutral-900 hover:underline">{{$it.Title}}</a>{{else}}<span class="font-medium text-neutral-900">{{$it.Title}}</span>{{end}}
+        {{if eq $it.Kind "page"}}<span class="badge bg-neutral-100 text-neutral-700" data-pill="page">{{$p.T "kind_page"}}</span>{{end}}
         {{if $it.IsDraft}}<span class="badge bg-neutral-100 text-neutral-700" data-pill="draft">{{$p.T "status_draft"}}</span>{{end}}
         {{if $it.CheckedOutHere}}<span class="badge bg-emerald-50 text-emerald-800" data-pill="checked-out" data-checkout="here">{{$p.T "manuscripts_editing_on_this_pc"}}</span>
         {{else if $it.CheckedOutElsewhere}}<span class="badge bg-amber-50 text-amber-800" data-pill="checked-out" data-checkout="elsewhere">{{if $it.CheckedOutBySelf}}{{$p.T "manuscripts_editing_on_another_pc"}}{{else}}{{$p.T "manuscripts_editing_on_another_pc_by" $it.CheckedOutBy}}{{end}}</span>{{end}}
@@ -164,6 +166,7 @@
     <div class="min-w-0">
       <p class="flex flex-wrap items-center gap-1.5">
         {{if $it.EditURL}}<a href="{{$it.EditURL}}" class="font-medium text-neutral-900 hover:underline">{{$it.Title}}</a>{{else}}<span class="font-medium text-neutral-900">{{$it.Title}}</span>{{end}}
+        {{if eq $it.Kind "page"}}<span class="badge bg-neutral-100 text-neutral-700" data-pill="page">{{$p.T "kind_page"}}</span>{{end}}
         {{if $it.Scheduled}}<span class="badge status-scheduled" data-pill="scheduled">{{$p.T "manuscript_proposal_scheduled"}}</span>{{end}}
         <span class="badge bg-sky-50 text-sky-800" data-pill="proposal">{{$p.T "proposal_marker"}}</span>
       </p>

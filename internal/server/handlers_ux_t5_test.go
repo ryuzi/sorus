@@ -456,12 +456,12 @@ func TestFlashUserReassignedDisplayed(t *testing.T) {
 
 	resJA := adm.get("/admin/users?flash=user_reassigned")
 	expectStatus(t, resJA, http.StatusOK)
-	expectContains(t, resJA.Body, "記事の作成者を引き継ぎました")
+	expectContains(t, resJA.Body, "記事・ページを引き継ぎました")
 
 	adm.useEnglish()
 	resEN := adm.get("/admin/users?flash=user_reassigned")
 	expectStatus(t, resEN, http.StatusOK)
-	expectContains(t, resEN.Body, "Reassigned articles to the selected user")
+	expectContains(t, resEN.Body, "Handed over the articles and pages to the selected user")
 }
 
 func TestUserDisplayNameUpdatePreservesHTTPSession(t *testing.T) {

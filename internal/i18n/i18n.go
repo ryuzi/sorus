@@ -169,7 +169,7 @@ var catalog = map[Lang]map[string]string{
 		"media_bulk_error_request":   "リクエストを読み取れませんでした。ページを再読み込みして、もう一度お試しください。",
 		"media_bulk_error_selection": "画像を1〜100枚選び、追加または削除するタグを入力してください。",
 		"media_bulk_error_tag":       "タグは空欄や100文字超にできません。また、引用符・カンマ・改行は使えません。",
-		"user_created":               "ユーザーを作成しました", "user_updated": "ユーザー情報を更新しました", "user_password_updated": "パスワードを変えました。その人はログアウトされ、AIアプリはトークンの発行し直しが必要です", "user_deleted": "ユーザーを削除しました", "user_reassigned": "記事の作成者を引き継ぎました",
+		"user_created":               "ユーザーを作成しました", "user_updated": "ユーザー情報を更新しました", "user_password_updated": "パスワードを変えました。その人はログアウトされ、AIアプリはトークンの発行し直しが必要です", "user_deleted": "ユーザーを削除しました", "user_reassigned": "記事・ページを引き継ぎました",
 
 		// Status & Role Labels
 		"status_draft": "下書き", "status_published": "公開中", "status_deleted": "ゴミ箱",
@@ -298,8 +298,8 @@ var catalog = map[Lang]map[string]string{
 		// 引き継ぎ（force=1）の確認に追加する注意書き。
 		"js_takeover_overwrite_warn": "相手が保存していない編集内容は上書きされる可能性があります。",
 		// ユーザー管理の引き継ぎ・有効化。
-		"user_reassign_title": "記事を別の人へ引き継ぐ", "user_reassign_label": "引き継ぎ先", "user_reassign_submit": "引き継ぐ",
-		"user_reassign_confirm": "この人の記事をすべて引き継ぎ先の人に移します。よろしいですか？",
+		"user_reassign_title": "記事・ページを別の人へ引き継ぐ", "user_reassign_label": "引き継ぎ先", "user_reassign_submit": "引き継ぐ",
+		"user_reassign_confirm": "この人の記事・ページ（ゴミ箱を含む）を、版の履歴・コメント・添付資料とともにすべて引き継ぎ先の人に移します。よろしいですか？",
 		"user_deactivate":       "無効化する", "user_activate": "有効にする", "user_inactive": "無効",
 		"user_confirm_deactivate": "「%s」を無効化しますか？ログインできなくなります。",
 
@@ -1955,7 +1955,7 @@ var catalog = map[Lang]map[string]string{
 		"settings_backup_restore":                                           "復元する",
 		"users_add_accounts_for_writers_editors_and":                        "ライター、編集者、管理者のアカウント追加・権限管理を行います。",
 		"users_add_user":                                                    "＋ 新規ユーザーを登録",
-		"users_adding_users_changing_passwords_and_reassigning":             "ユーザーの追加・パスワードの変更・記事の引き継ぎには JavaScript が必要です。ブラウザの設定で JavaScript を有効にしてから、この画面を開き直してください。",
+		"users_adding_users_changing_passwords_and_reassigning":             "ユーザーの追加・パスワードの変更・記事・ページの引き継ぎには JavaScript が必要です。ブラウザの設定で JavaScript を有効にしてから、この画面を開き直してください。",
 		"users_role":                           "役割",
 		"users_created":                        "作成日",
 		"users_you":                            "あなた",
@@ -3145,7 +3145,7 @@ var catalog = map[Lang]map[string]string{
 		"media_bulk_error_request":   "The request could not be read. Reload the page and try again.",
 		"media_bulk_error_selection": "Select 1 to 100 images and enter tags to add or remove.",
 		"media_bulk_error_tag":       "Tags cannot be empty or longer than 100 characters. Quotes, commas and line breaks are not allowed.",
-		"user_created":               "User created", "user_updated": "User updated", "user_password_updated": "Password changed. The user was signed out, and AI apps need a new token.", "user_deleted": "User deleted", "user_reassigned": "Reassigned articles to the selected user",
+		"user_created":               "User created", "user_updated": "User updated", "user_password_updated": "Password changed. The user was signed out, and AI apps need a new token.", "user_deleted": "User deleted", "user_reassigned": "Handed over the articles and pages to the selected user",
 
 		// Status & Role Labels
 		"status_draft": "Draft", "status_published": "Published", "status_deleted": "Trash",
@@ -3268,8 +3268,8 @@ var catalog = map[Lang]map[string]string{
 		"manuscript_release_checkout": "Release checkout",
 		"manuscript_release_confirm":  "Release the editing mark (on both the publish server and this PC)?",
 		"js_takeover_overwrite_warn":  "Unsaved changes by the other person may be overwritten.",
-		"user_reassign_title":         "Hand over articles to someone else", "user_reassign_label": "Hand over to", "user_reassign_submit": "Hand over",
-		"user_reassign_confirm": "Move all of this user's articles to the selected user?",
+		"user_reassign_title":         "Hand over articles and pages to someone else", "user_reassign_label": "Hand over to", "user_reassign_submit": "Hand over",
+		"user_reassign_confirm": "Move all of this user's articles and pages (including the trash), with their version history, comments and attachments, to the selected user?",
 		"user_deactivate":       "Deactivate", "user_activate": "Activate", "user_inactive": "Disabled",
 		"user_confirm_deactivate": "Deactivate \"%s\"? They will no longer be able to sign in.",
 
@@ -4918,7 +4918,7 @@ var catalog = map[Lang]map[string]string{
 		"settings_backup_restore":                                           "Restore",
 		"users_add_accounts_for_writers_editors_and":                        "Add accounts for writers, editors, and administrators, and manage their permissions.",
 		"users_add_user":                                                    "+ Add user",
-		"users_adding_users_changing_passwords_and_reassigning":             "Adding users, changing passwords and reassigning articles need JavaScript. Turn JavaScript on in your browser settings, then reload this page.",
+		"users_adding_users_changing_passwords_and_reassigning":             "Adding users, changing passwords and handing over articles and pages need JavaScript. Turn JavaScript on in your browser settings, then reload this page.",
 		"users_role":                           "Role",
 		"users_created":                        "Created",
 		"users_you":                            "You",
