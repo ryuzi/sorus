@@ -529,6 +529,18 @@ func normalizeSiteURL(raw string) (string, error) {
 	return raw, nil
 }
 
+// publicSourceURL は公開方式 method で読者に配信している公開元の URL を返す（無ければ空）。公開サイトの URL が読者の開けない
+// もの（未設定・この PC の中）なら、公開サーバーの方式では接続先を使う。
+func (s *Server) publicSourceURL(method string) string {
+	if site := s.getBaseURL(); publicSiteOrigin(site) {
+		return site
+	}
+	if method == publishMethodRemote {
+		return remoteSiteOrigin(s.loadRemoteConfig().URL)
+	}
+	return ""
+}
+
 // readerDestination は管理画面からサイト全体を開く先。外部表示では保存済みの
 // 「読者が見るサイト」だけを使い、値が壊れていてもデータ配信元には戻さない。
 type readerDestination struct {
@@ -685,16 +697,18 @@ func (v publishSummaryView) Display(lang string, onPublishPage bool) publishSumm
 	return v
 }
 
+// Reflected は、いまの設定と内容が公開元に届いているか。
+func (v publishSummaryView) Reflected() bool {
+	switch v.State {
+	case "live", "external", "remote", "published", "folder":
+		return true
+	}
+	return false
+}
+
 func (s *Server) publishSummary(ctx context.Context, method string, status publishStatus) publishSummaryView {
 	var v publishSummaryView
-	base := s.getBaseURL()
-	if !publicSiteOrigin(base) {
-		base = ""
-	}
-	if method == publishMethodRemote && base == "" {
-		base = remoteSiteOrigin(s.loadRemoteConfig().URL)
-	}
-	reader := s.readerDestination(base)
+	reader := s.readerDestination(s.publicSourceURL(method))
 	v.ReaderURL = reader.URL
 	switch method {
 	case "":

@@ -216,3 +216,123 @@ func TestPublishSummaryAllStates(t *testing.T) {
 		})
 	}
 }
+
+// 「読者が見るサイト」に SORUS 自身が読者に見せる URL を入れると、読者向けのページが消える。PC の保存でも公開サーバーの
+// sync_settings でも、理由を添えて断り、何も保存しない。
+func TestHeadlessExternalSiteRejectsOwnPublicURL(t *testing.T) {
+	t.Parallel()
+	const reason = "読者向けのページが見られなくなる"
+	reject := func(t *testing.T, s *Server, c *client, site string) {
+		t.Helper()
+		res := c.postForm(headlessSettingsURL, url.Values{"external_site_url": {site}})
+		expectStatus(t, res, http.StatusUnprocessableEntity)
+		expectContains(t, res.Body, `id="headless-errors"`, reason)
+		if got := s.externalSiteURL(); got != "" {
+			t.Errorf("saved the site's own URL %q", got)
+		}
+	}
+
+	t.Run("public site URL", func(t *testing.T) {
+		t.Parallel()
+		env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, nil)
+		c := env.loggedIn(admin)
+		for _, site := range []string{testBaseURL, testBaseURL + "/", "HTTPS://Media.Example.ac.jp", env.srv.URL} {
+			reject(t, env.server, c, site)
+		}
+		// 別の URL は、下の階層でも今までどおり保存できる。
+		expectRedirect(t, c.postForm(headlessSettingsURL, url.Values{"external_site_url": {testBaseURL + "/magazine"}}),
+			headlessSettingsURL+"?flash=headless_saved")
+	})
+
+	t.Run("connected server", func(t *testing.T) {
+		t.Parallel()
+		env := newRemoteEnv(t)
+		env.configure("root", auth.RoleAdmin)
+		reject(t, env.local.server, env.local.loggedIn(admin), env.remote.srv.URL)
+	})
+
+	t.Run("sync_settings", func(t *testing.T) {
+		t.Parallel()
+		env := newRemoteEnv(t)
+		root := env.remote.token("root", auth.RoleAdmin)
+		if err := env.remote.server.saveBaseURL(testBaseURL); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []*SyncSettings{
+			{ExternalSiteURL: strPtr(testBaseURL)},
+			{ExternalSiteURL: strPtr("http://example.com")}, // この要求を受けた場所（call の Host）。
+			{BaseURL: strPtr("https://data.example.jp"), ExternalSiteURL: strPtr("https://data.example.jp/")},
+		} {
+			res := env.remote.call(root, SyncRequest{Action: SyncActionSyncSettings, Settings: s})
+			expectSyncStatus(t, res, http.StatusUnprocessableEntity)
+		}
+		if got := env.remote.server.externalSiteURL(); got != "" {
+			t.Errorf("sync_settings saved the site's own URL %q", got)
+		}
+		// 公開サイトURLを同じ要求で移すなら、元の URL は読者が見るサイトにできる。
+		expectSyncStatus(t, env.remote.call(root, SyncRequest{Action: SyncActionSyncSettings,
+			Settings: &SyncSettings{BaseURL: strPtr("https://data.example.jp"), ExternalSiteURL: strPtr(testBaseURL)}}), http.StatusOK)
+	})
+}
+
+// 「ほかのサイトやアプリで使う」は、反映するまで外部表示が効いたとは言わず、公開先の画面と同じ状態の行を出す。公開先の
+// 記事データは反映済みのときだけ「開く」を出し、まだなら反映する場所へ案内する。
+func TestHeadlessPageShowsReflectState(t *testing.T) {
+	t.Parallel()
+	const (
+		dataURL = testBaseURL + "/api-data/site.json"
+		open    = `href="` + dataURL + `"`
+	)
+	page := func(t *testing.T, c *client, state string) (badge, data, body string) {
+		t.Helper()
+		res := c.get(headlessSettingsURL)
+		expectStatus(t, res, http.StatusOK)
+		expectContains(t, between(t, res.Body, `id="publish-summary"`, "</section>"), `data-publish-state="`+state+`"`)
+		return between(t, res.Body, `id="headless-external-status"`, "</span>"),
+			between(t, res.Body, `id="headless-data"`, `id="headless-hook"`), res.Body
+	}
+
+	t.Run("static", func(t *testing.T) {
+		t.Parallel()
+		env := newTestEnvWith(t, Config{Desktop: true}, nil)
+		c := env.loggedIn(admin)
+		form := url.Values{"kind": {"folder"}, "folder_path": {t.TempDir()}, "folder_site_url": {testBaseURL}, "auto_reflect_on_publish": {"0"}}
+		expectRedirect(t, c.postForm("/admin/publish", form), "/admin/publish")
+		setReaderSite(t, env.server, testReaderSite)
+
+		badge, data, _ := page(t, c, "pending")
+		expectContains(t, badge, "オン・サイトへの反映待ち")
+		expectNotContains(t, badge, "停止中")
+		expectContains(t, data, `value="`+dataURL+`"`, `href="/admin/publish#publish-reflect-button"`, "サイトに反映")
+		expectNotContains(t, data, open)
+
+		if out := c.reflectAndWait(); !out.OK {
+			t.Fatalf("reflect failed: %s", out.Error)
+		}
+		badge, data, _ = page(t, c, "external")
+		expectContains(t, badge, "オン（SORUS のページを停止中）")
+		expectContains(t, data, open)
+
+		// オフに戻しても、反映するまで SORUS で表示中とは言わない。
+		setReaderSite(t, env.server, "")
+		badge, _, _ = page(t, c, "pending")
+		expectContains(t, badge, "オフ・サイトへの反映待ち")
+		expectNotContains(t, badge, "表示中")
+	})
+
+	t.Run("remote", func(t *testing.T) {
+		t.Parallel()
+		env := newRemoteEnv(t)
+		env.configure("root", auth.RoleAdmin)
+		if err := env.local.server.saveBaseURL(testBaseURL); err != nil {
+			t.Fatal(err)
+		}
+		c := env.local.loggedIn(admin)
+		expectRedirect(t, c.postForm(headlessSettingsURL, url.Values{"external_site_url": {testReaderSite}}),
+			headlessSettingsURL+"?flash=headless_saved")
+		badge, data, _ := page(t, c, "remote_pending")
+		expectContains(t, badge, "オン・公開サーバーへの反映待ち")
+		expectContains(t, data, `href="/admin/settings/remote#remote-dirty-banner"`)
+		expectNotContains(t, data, open)
+	})
+}

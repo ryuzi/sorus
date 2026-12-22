@@ -12,6 +12,8 @@
       </div>
       {{end}}
 
+      {{template "publish_summary" ($v.Summary.Display $.Lang false)}}
+
       <form id="headless-form" method="post" action="/admin/publish/headless" autocomplete="off" class="space-y-4"
             data-external-saved="{{$v.ExternalSaved}}" data-external-confirm="{{.T "headless_external_confirm"}}"
             data-confirm-title="{{.T "headless_external_title"}}" data-confirm-ok="{{.T "headless_save"}}"
@@ -35,7 +37,15 @@
                 <input id="headless-site-data" type="text" readonly value="{{$v.SiteDataURL}}" spellcheck="false"
                        class="headless-url w-full bg-neutral-50 sm:w-auto sm:flex-1">
                 <button type="button" data-copy-target="#headless-site-data" class="btn btn-secondary btn-md" hidden>{{.T "copy"}}</button>
+                {{if $v.Summary.Reflected}}
                 <a href="{{$v.SiteDataURL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-md">{{.T "headless_open"}}<span class="sr-only">{{.T "theme_new_tab"}}</span></a>
+                {{else if eq $v.Summary.State "remote_pending"}}
+                <a href="/admin/settings/remote#remote-dirty-banner" class="btn btn-secondary btn-md">{{.T "remote_push_settings"}}</a>
+                {{else if eq $v.Summary.State "local"}}
+                <a href="/admin/publish" class="btn btn-secondary btn-md">{{.T "dashboard_choose_a_destination"}}</a>
+                {{else}}
+                <a href="/admin/publish#publish-reflect-button" class="btn btn-secondary btn-md">{{.T "publish_page_update_site"}}</a>
+                {{end}}
               </div>
             </div>
             {{else}}
@@ -74,11 +84,15 @@
               <h2 id="headless-external-title" class="text-base font-semibold text-neutral-900">{{.T "headless_external_title"}}</h2>
               <p class="mt-1 text-sm text-neutral-600">{{.T "headless_external_mode"}}</p>
             </div>
-            {{if $v.ExternalSaved}}
-            <span class="settings-status settings-status-external">{{.T "headless_external_status_on"}}</span>
-            {{else}}
-            <span class="settings-status">{{.T "headless_external_status_off"}}</span>
-            {{end}}
+            <span id="headless-external-status" class="settings-status{{if $v.ExternalSaved}} settings-status-external{{end}}">
+              {{- if $v.ExternalSaved -}}
+                {{- if $v.Summary.Reflected}}{{.T "headless_external_status_on"}}{{else}}{{.T "headless_external_on_state" (.T (printf "publish_summary_%s" $v.Summary.State))}}{{end -}}
+              {{- else if or $v.Summary.Reflected (eq $v.Summary.State "local") -}}
+                {{- .T "headless_external_status_off" -}}
+              {{- else -}}
+                {{- .T "headless_external_off_state" (.T (printf "publish_summary_%s" $v.Summary.State)) -}}
+              {{- end -}}
+            </span>
           </div>
           <div class="space-y-4">
             <div>
