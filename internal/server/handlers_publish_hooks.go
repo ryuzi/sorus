@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -123,22 +124,42 @@ func normalizeExternalSiteURL(raw string, publicURLs ...string) (string, error) 
 		return "", err
 	}
 	for _, public := range publicURLs {
-		if comparableSiteURL(site) == comparableSiteURL(public) {
+		if sameSiteURL(site, public) {
 			return "", errExternalSiteIsPublic
 		}
 	}
 	return site, nil
 }
 
-// comparableSiteURL は、同じ場所を指すかを比べる形（末尾の / なし。大文字と小文字を区別しないスキームとホストは小文字）にする。
-func comparableSiteURL(raw string) string {
-	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw
+// sameSiteURL は a と b が同じサイトを指すか。http と https、ホストの大文字小文字と先頭の www.、末尾の /、スキームの
+// 既定のポートの違いは区別しない。ほかのポート、パス（大文字小文字も）、www. 以外のサブドメインが違えば別のサイト。
+// http・https の URL でないもの（空を含む）は、何とも同じにしない。
+func sameSiteURL(a, b string) bool {
+	key := func(raw string) string {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			return ""
+		}
+		host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+		if port := u.Port(); port != "" && !(u.Scheme == "http" && port == "80") && !(u.Scheme == "https" && port == "443") {
+			host = net.JoinHostPort(host, port)
+		}
+		return host + strings.TrimRight(u.Path, "/")
 	}
-	u.Host = strings.ToLower(u.Host)
-	return u.String() // スキームは url.Parse が小文字にする。
+	k := key(a)
+	return k != "" && k == key(b)
+}
+
+// isReaderSite は urls のどれかが、保存済みの「読者が見るサイト」と同じサイトか。公開サイトの URL・公開先を変える操作は、
+// これが true なら断る（SORUS のページが停止し、読者向けのページが消えるため）。
+func (s *Server) isReaderSite(urls ...string) bool {
+	external := s.externalSiteURL()
+	return slices.ContainsFunc(urls, func(u string) bool { return sameSiteURL(external, u) })
+}
+
+// readerSiteMessage は isReaderSite で断るときの文を lang で返す。
+func (s *Server) readerSiteMessage(lang string) string {
+	return i18n.Translate(lang, "public_url_err_reader_site", s.externalSiteURL())
 }
 
 // checkExternalSiteURL は「読者が見るサイト」の入力 raw を確かめて返す。PC の保存と公開サーバーの sync_settings が同じこの関数を

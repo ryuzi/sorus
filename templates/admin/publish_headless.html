@@ -86,7 +86,7 @@
             </div>
             <span id="headless-external-status" class="settings-status{{if $v.ExternalSaved}} settings-status-external{{end}}">
               {{- if $v.ExternalSaved -}}
-                {{- if $v.Summary.Reflected}}{{.T "headless_external_status_on"}}{{else}}{{.T "headless_external_on_state" (.T (printf "publish_summary_%s" $v.Summary.State))}}{{end -}}
+                {{- ($v.Summary.Display $.Lang false).ExternalLabel "headless_external_status_on" -}}
               {{- else if or $v.Summary.Reflected (eq $v.Summary.State "local") -}}
                 {{- .T "headless_external_status_off" -}}
               {{- else -}}

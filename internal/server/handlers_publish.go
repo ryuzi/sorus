@@ -706,6 +706,14 @@ func (v publishSummaryView) Reflected() bool {
 	return false
 }
 
+// ExternalLabel は外部表示がオンのときの状態の言葉。反映が済んでいれば reflectedKey の文、まだなら「オン・反映の状態」。
+func (v publishSummaryView) ExternalLabel(reflectedKey string) string {
+	if v.Reflected() {
+		return v.T(reflectedKey)
+	}
+	return v.T("headless_external_on_state", v.T("publish_summary_"+v.State))
+}
+
 func (s *Server) publishSummary(ctx context.Context, method string, status publishStatus) publishSummaryView {
 	var v publishSummaryView
 	reader := s.readerDestination(s.publicSourceURL(method))
@@ -1000,11 +1008,7 @@ func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishCo
 				fail("publish_err_github_token")
 			}
 		}
-		u := "https://" + strings.ToLower(gc.Owner) + ".github.io"
-		if gc.Repository != "" && !strings.EqualFold(gc.Repository, gc.Owner+".github.io") {
-			u += "/" + gc.Repository
-		}
-		siteURL = u
+		siteURL = githubPagesURL(gc.Owner, gc.Repository)
 	case publishKindNetlify:
 		nc := publishNetlifyConfig{SiteID: strings.TrimSpace(c.FormValue("netlify_site_id"))}
 		keep := ""
@@ -1069,7 +1073,24 @@ func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishCo
 	default:
 		fail("publish_err_choose")
 	}
+	// この公開先の URL（保存や反映で公開サイトURLになる）が「読者が見るサイト」と同じなら、反映が読者のサイトを置き換える。
+	destination := siteURL
+	if cfg.Kind == publishKindCloudflare {
+		destination = "https://" + cfg.Cloudflare.Project + ".pages.dev"
+	}
+	if s.isReaderSite(destination) {
+		errs = append(errs, s.readerSiteMessage(string(language(c))))
+	}
 	return cfg, siteURL, errs
+}
+
+// githubPagesURL は GitHub Pages がリポジトリ repository を公開する URL。
+func githubPagesURL(owner, repository string) string {
+	u := "https://" + strings.ToLower(owner) + ".github.io"
+	if repository != "" && !strings.EqualFold(repository, owner+".github.io") {
+		u += "/" + repository
+	}
+	return u
 }
 
 // autoReflectForm は公開先のフォームの「記事公開時に自動でサイトに反映する」の値を返す。フォームは隠し欄の "0" と

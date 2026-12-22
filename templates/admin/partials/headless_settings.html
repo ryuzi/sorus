@@ -1,7 +1,7 @@
 {{define "headless_entry"}}
 <a id="headless-entry" href="/admin/publish/headless" class="headless-entry mb-6">
   <span class="font-semibold">{{.T "headless_title"}}</span>
-  {{if .ReaderSite.External}}<span class="settings-status settings-status-external">{{.T "headless_external_on"}}</span>{{end}}
+  {{if .ReaderSite.External}}<span class="settings-status settings-status-external">{{(.Data.Summary.Display .Lang false).ExternalLabel "headless_external_on"}}</span>{{end}}
   <span class="headless-entry-arrow" aria-hidden="true">›</span>
 </a>
 {{end}}

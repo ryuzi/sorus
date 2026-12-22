@@ -77,7 +77,7 @@ func TestHeadlessRemoteTabLinksToCommonSettings(t *testing.T) {
 		res := c.get(path)
 		expectStatus(t, res, http.StatusOK)
 		markup := between(t, res.Body, `id="headless-entry"`, "</a>")
-		expectContains(t, markup, `href="`+entry+`"`, "外部サイトで表示中")
+		expectContains(t, markup, `href="`+entry+`"`, "オン・公開サーバーへの反映待ち")
 		expectNotContains(t, res.Body, `id="headless-form"`)
 		if card != "" && card != markup {
 			t.Errorf("headless entry markup differs on %s", path)

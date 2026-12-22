@@ -2038,6 +2038,10 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		if err != nil {
 			return err
 		}
+		// 「読者が見るサイト」も送られた要求は、下で保存後の組み合わせを確かめる。
+		if in.ExternalSiteURL == nil && s.isReaderSite(baseURL) {
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, s.readerSiteMessage(string(language(c))))
+		}
 		publicURL = baseURL
 		updates = append(updates, update{"base_url", baseURL})
 	}
