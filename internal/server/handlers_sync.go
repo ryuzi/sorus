@@ -2031,11 +2031,18 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		}
 		updates = append(updates, update{t.key, value})
 	}
+	// publicURL は保存後の公開サイトの URL（「読者が見るサイト」の検査に使う）。
+	publicURL := s.getSetting("base_url", s.getBaseURL())
 	if in.BaseURL != nil {
 		baseURL, err := normalizeSyncBaseURL(*in.BaseURL)
 		if err != nil {
 			return err
 		}
+		// 「読者が見るサイト」も送られた要求は、下で保存後の組み合わせを確かめる。
+		if in.ExternalSiteURL == nil && s.isReaderSite(baseURL) {
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, s.readerSiteMessage(string(language(c))))
+		}
+		publicURL = baseURL
 		updates = append(updates, update{"base_url", baseURL})
 	}
 	for _, b := range []struct {
@@ -2086,8 +2093,8 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		site := ""
 		if strings.TrimSpace(*in.ExternalSiteURL) != "" {
 			var err error
-			if site, err = normalizeExternalSiteURL(*in.ExternalSiteURL); err != nil {
-				return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, "headless_err_site_url"))
+			if site, err = s.checkExternalSiteURL(c, *in.ExternalSiteURL, publicURL); err != nil {
+				return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, externalSiteErrorKey(err)))
 			}
 		}
 		updates = append(updates, update{settingExternalSiteURL, site})

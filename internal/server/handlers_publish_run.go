@@ -535,9 +535,6 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 			out.Warnings = append(out.Warnings, "Cloudflare Pages にプロジェクト「"+project.Name+"」を作りました。")
 		}
 		projectURL = project.URL()
-		if err := s.fillPagesBaseURL(cfg.Cloudflare.Project, projectURL); err != nil {
-			return fail(err)
-		}
 	} else if cfg.Kind == publishKindCloudflareWorkers {
 		client := cfg.CloudflareWorkers.client()
 		client.ReplaceLiveSite = replaceLive
@@ -556,6 +553,7 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 		}
 	} else if cfg.Kind == publishKindGitHub {
 		githubPages = publish.NewGitHubPages(cfg.GitHub.client())
+		projectURL = githubPagesURL(cfg.GitHub.Owner, cfg.GitHub.Repository)
 	} else if cfg.Kind == publishKindNetlify {
 		client := cfg.Netlify.client()
 		client.ReplaceLiveSite = replaceLive
@@ -576,6 +574,18 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 		}
 		defer r.Close()
 		remote = r
+	}
+
+	// 公開サイトURLか公開先の URL が「読者が見るサイト」と同じなら、書き出すと読者のサイトを記事データだけで置き換える。
+	// 公開先が教える URL を公開サイトURLに入れる前に、何も送らずに止める。
+	if s.isReaderSite(s.getBaseURL(), projectURL, netlifySiteURL) {
+		out.Message = s.readerSiteMessage(string(i18n.JA))
+		return out
+	}
+	if pages != nil {
+		if err := s.fillPagesBaseURL(cfg.Cloudflare.Project, projectURL); err != nil {
+			return fail(err)
+		}
 	}
 
 	st.setPhase(publishPhaseExport)
