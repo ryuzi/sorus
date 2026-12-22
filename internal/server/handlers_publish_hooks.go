@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 //   - 読者が見るサイト（settingExternalSiteURL。外部表示モード）: 入れると、SORUS は HTML のページ・フィード・サイトマップ・
 //     llms.txt・検索用インデックス・PWA のファイルを出さず、記事データ（/api-data/*）とファイル（uploads・attachments・
 //     og-image）だけを出す（静的な書き出しは export.go、ライブの配信は server.go の readerSite）。公開サーバーにも送る。
+//     SORUS 自身が読者に見せる URL（公開サイトの URL・公開サーバー）は、読者向けのページが消えるため入れられない。
 //   - 確認に使うページ（settingExternalPreviewURL）: 記事の編集画面の「公開デザインで確認」で、この PC の下書きの JSON
 //     （PreviewTokenPath/<token>.json）を ?sorus_preview= に付けて開くページ（handleDesignPreviewOpen）。デスクトップモードだけで
 //     使い、公開サーバーには送らない。
@@ -68,11 +70,12 @@ func init() {
 	registerFlash("headless_saved")
 }
 
-// errHeadlessURL・errDeployHookHTTPS・errDeployHookPrivate は URL の欄の誤り。
+// errHeadlessURL・errExternalSiteIsPublic・errDeployHookHTTPS・errDeployHookPrivate は URL の欄の誤り。
 var (
-	errHeadlessURL       = errors.New("invalid url")
-	errDeployHookHTTPS   = errors.New("deploy hook must use https")
-	errDeployHookPrivate = errors.New("deploy hook points to a non-public address")
+	errHeadlessURL          = errors.New("invalid url")
+	errExternalSiteIsPublic = errors.New("external site is the public site itself")
+	errDeployHookHTTPS      = errors.New("deploy hook must use https")
+	errDeployHookPrivate    = errors.New("deploy hook points to a non-public address")
 )
 
 // normalizeDeployHookURL は「公開したら知らせる URL」を確かめて返す。https で、ホストがあり、ID・パスワードとフラグメントが
@@ -109,14 +112,68 @@ func deployHookErrorKey(err error) string {
 }
 
 // normalizeExternalSiteURL は「読者が見るサイト」を確かめて返す。公開サイトの URL と同じ形（http・https で、ID・パスワード・
-// クエリ・フラグメントが無い。normalizeSiteURL）で、長さは maxHeadlessURLLength まで。PC の保存と公開サーバーの sync_settings が
-// 同じこの関数で確かめる。
-func normalizeExternalSiteURL(raw string) (string, error) {
+// クエリ・フラグメントが無い。normalizeSiteURL）で、長さは maxHeadlessURLLength まで。SORUS 自身が読者に見せる URL publicURLs と
+// 同じものは断る（errExternalSiteIsPublic）。
+func normalizeExternalSiteURL(raw string, publicURLs ...string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if len(raw) > maxHeadlessURLLength || hasControl(raw) {
 		return "", errHeadlessURL
 	}
-	return normalizeSiteURL(raw)
+	site, err := normalizeSiteURL(raw)
+	if err != nil {
+		return "", err
+	}
+	for _, public := range publicURLs {
+		if sameSiteURL(site, public) {
+			return "", errExternalSiteIsPublic
+		}
+	}
+	return site, nil
+}
+
+// sameSiteURL は a と b が同じサイトを指すか。http と https、ホストの大文字小文字と先頭の www.、末尾の /、スキームの
+// 既定のポートの違いは区別しない。ほかのポート、パス（大文字小文字も）、www. 以外のサブドメインが違えば別のサイト。
+// http・https の URL でないもの（空を含む）は、何とも同じにしない。
+func sameSiteURL(a, b string) bool {
+	key := func(raw string) string {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			return ""
+		}
+		host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+		if port := u.Port(); port != "" && !(u.Scheme == "http" && port == "80") && !(u.Scheme == "https" && port == "443") {
+			host = net.JoinHostPort(host, port)
+		}
+		return host + strings.TrimRight(u.Path, "/")
+	}
+	k := key(a)
+	return k != "" && k == key(b)
+}
+
+// isReaderSite は urls のどれかが、保存済みの「読者が見るサイト」と同じサイトか。公開サイトの URL・公開先を変える操作は、
+// これが true なら断る（SORUS のページが停止し、読者向けのページが消えるため）。
+func (s *Server) isReaderSite(urls ...string) bool {
+	external := s.externalSiteURL()
+	return slices.ContainsFunc(urls, func(u string) bool { return sameSiteURL(external, u) })
+}
+
+// readerSiteMessage は isReaderSite で断るときの文を lang で返す。
+func (s *Server) readerSiteMessage(lang string) string {
+	return i18n.Translate(lang, "public_url_err_reader_site", s.externalSiteURL())
+}
+
+// checkExternalSiteURL は「読者が見るサイト」の入力 raw を確かめて返す。PC の保存と公開サーバーの sync_settings が同じこの関数を
+// 使う。publicURL は保存後の公開サイトの URL。いま要求を受けている場所と、接続先の公開サーバーも読者に見せる URL として扱う。
+func (s *Server) checkExternalSiteURL(c echo.Context, raw, publicURL string) (string, error) {
+	return normalizeExternalSiteURL(raw, publicURL, s.requestOrigin(c), s.loadRemoteConfig().URL)
+}
+
+// externalSiteErrorKey は checkExternalSiteURL の誤り err を利用者に伝える文の辞書のキーにする。
+func externalSiteErrorKey(err error) string {
+	if errors.Is(err, errExternalSiteIsPublic) {
+		return "headless_err_site_url_public"
+	}
+	return "headless_err_site_url"
 }
 
 // normalizePreviewPageURL は「確認に使うページ」を確かめて返す。この PC で動かしている表示用のサイト（http://localhost:3000 など）
@@ -164,6 +221,8 @@ type headlessView struct {
 	// Preview はデスクトップモードで確認に使うページを設定できるかを表す。
 	Preview bool
 	Errors  []string
+	// Summary は公開先の画面と同じ状態の行。外部表示の切り替えが反映されたかもこれで決める。
+	Summary publishSummaryView
 }
 
 const headlessSettingsURL = "/admin/publish/headless"
@@ -181,14 +240,12 @@ func (s *Server) headlessViewFor(c echo.Context) headlessView {
 		Preview:         s.cfg.Desktop,
 	}
 	v.ExternalSaved = v.ExternalSiteURL != ""
-	site := s.getBaseURL()
-	if s.remotePublishActive() {
+	method := s.activePublishMethod()
+	if method == publishMethodRemote {
 		v.BackURL = "/admin/settings/remote"
-		if !publicSiteOrigin(site) {
-			site = remoteSiteOrigin(s.loadRemoteConfig().URL)
-		}
 	}
-	if publicSiteOrigin(site) {
+	v.Summary = s.publishSummary(c.Request().Context(), method, s.currentPublishStatus())
+	if site := s.publicSourceURL(method); site != "" {
 		v.SiteDataURL = strings.TrimRight(site, "/") + headlessDataPrefix + "/site.json"
 	}
 	if s.cfg.Desktop {
@@ -237,9 +294,9 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 	}
 	site := ""
 	if in.site != "" {
-		u, err := normalizeExternalSiteURL(in.site)
+		u, err := s.checkExternalSiteURL(c, in.site, s.getSetting("base_url", s.getBaseURL()))
 		if err != nil {
-			errs = append(errs, localizedMessage(c, "headless_err_site_url"))
+			errs = append(errs, localizedMessage(c, externalSiteErrorKey(err)))
 		}
 		site = u
 	}
