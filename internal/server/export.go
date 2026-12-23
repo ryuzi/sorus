@@ -590,7 +590,12 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 
 	// 5. フィード・サイトマップなど、サイトに1つずつのファイルの書き出し
 	if readerPages {
-		for _, f := range []string{"/feed.xml", "/sitemap.xml", "/llms.txt", "/llms-full.txt", "/robots.txt", "/manifest.json", "/sw.js"} {
+		files := []string{"/sitemap.xml", "/llms.txt", "/llms-full.txt", "/robots.txt", "/manifest.json", "/sw.js"}
+		// フィードは言語ごと。英語のフィードは、ほかの /en のページと同じく多言語対応が ON のときに書き出す。
+		for _, lang := range langs {
+			files = append(files, feedPath(lang))
+		}
+		for _, f := range files {
 			if err := saveURL(f, filepath.Join(outDir, strings.TrimPrefix(f, "/"))); err != nil {
 				return fmt.Errorf("export: %s: %w", strings.TrimPrefix(f, "/"), err)
 			}

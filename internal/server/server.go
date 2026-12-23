@@ -946,6 +946,7 @@ func (s *Server) routes() {
 		e.Match(getHead, prefix+"/articles/:slug", s.handlePublicArticle, rs, ml)
 		e.Match(getHead, prefix+"/categories/:slug", s.handlePublicCategory, rs, ml)
 		e.Match(getHead, prefix+"/search", s.handlePublicSearch, rs, ml)
+		e.Match(getHead, feedPath(lang), s.handleFeed, rs, ml)
 		e.Any(prefix+"/:slug", func(c echo.Context) error {
 			if m := c.Request().Method; m != http.MethodGet && m != http.MethodHead {
 				return echo.ErrNotFound

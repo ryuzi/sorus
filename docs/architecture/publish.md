@@ -10,7 +10,7 @@
    * SQLite から公開中の記事・固定ページ（`publishedCondition` により公開日時を迎えたもの）およびカテゴリを取得。
 2. **内部リクエスト実行**:
    * サーバー起動時と同一のレンダリングパイプラインを通り、`httptest.ResponseRecorder` 経由で応答を取得。
-   * トップページ、各記事（`articles/<slug>/index.html`）、固定ページ（`<slug>/index.html`）、カテゴリ一覧、`feed.xml`、`sitemap.xml`、`robots.txt`、`llms.txt`、PWA 用の `manifest.json` と `sw.js` を出力。
+   * トップページ、各記事（`articles/<slug>/index.html`）、固定ページ（`<slug>/index.html`）、カテゴリ一覧、`feed.xml`（多言語対応が ON なら英語の `en/feed.xml` も）、`sitemap.xml`、`robots.txt`、`llms.txt`、PWA 用の `manifest.json` と `sw.js` を出力。
    * 記事一覧・カテゴリ・トップの新着は、2ページ目以降も `<一覧のパス>/page/N/index.html` に書き出す。
    * サイト内検索は、検索用インデックス `search-index.json`（本文は先頭 2000 文字まで）をブラウザで絞り込む検索ページ（`/search/`、`static/js/static-search.js`）にする。
    * `/api-data/*` は公開サーバーと共通のハンドラーの応答をそのまま `api-data/` に保存し、添付資料のリンクを書き換える。外部表示モードでは読者向け HTML やフィード、検索用インデックスなどの出力を止める。[ヘッドレス CMS](#ヘッドレス-cms) を参照。

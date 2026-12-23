@@ -970,7 +970,7 @@ func (s *Server) hasPublishedEnContent(ctx context.Context) (bool, error) {
 }
 
 // enExcludedCondition は多言語対応が OFF のとき、英語の記事・ページ（/en 以下で配信するもの）を除く SQL の条件
-// （" AND ..."。articles の別名は a）を返す。ON なら空文字。フィード・サイトマップ・llms.txt に、OFF では開けない
+// （" AND ..."。articles の別名は a）を返す。ON なら空文字。サイトマップ・llms.txt に、OFF では開けない
 // /en の URL を載せないために使う。
 func (s *Server) enExcludedCondition() string {
 	if s.isMultilingualEnabled() {
@@ -2036,6 +2036,11 @@ func (s *Server) renderPublic(c echo.Context, code int, name string, p publicPag
 // 構造化データ・記事カード・検索結果はすべてこの規則に従う（検索も論文記事だけは著者名で一致させる: search.Options.HideAuthor）。
 func authorShown(showAuthor, scholarly bool) bool {
 	return showAuthor || scholarly
+}
+
+// FeedPath はこのページの言語の RSS フィードの URL のパス（head の alternate とフッターの RSS）。
+func (p publicPage) FeedPath() string {
+	return feedPath(p.Lang)
 }
 
 // ShowsAuthor は記事 a の著者名をこのページに出すか（authorShown）。記事ページの署名に使う。

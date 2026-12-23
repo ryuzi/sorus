@@ -143,23 +143,32 @@ func sitemapCategoryURLs(cats []sitemapCategory) int {
 	return n
 }
 
-// handleFeed は最新の公開記事の RSS 2.0 フィードを返す。固定ページは時系列の記事ではないため載せない。
+// feedPath は言語 lang の RSS フィードの URL のパス（日本語は /feed.xml、英語は /en/feed.xml）。
+func feedPath(lang string) string {
+	return langPathPrefix(lang) + "/feed.xml"
+}
+
+// handleFeed は表示言語の最新の公開記事の RSS 2.0 フィードを返す。載せる記事は、その言語の記事の一覧と同じ
+// publicListCondition で決める（固定ページは時系列の記事ではないため載せない）。
 func (s *Server) handleFeed(c echo.Context) error {
+	ctx := c.Request().Context()
+	lang := currentLang(c)
+	where, args := publicListCondition(lang, 0, "", s.nowFor(ctx))
 	articles := []publicArticle{}
-	err := s.db.Select(&articles, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+postKindCondition+` AND `+publishedCondition+
-		s.enExcludedCondition()+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`, article.StatusPublished, s.nowFor(c.Request().Context()), feedItems)
+	err := s.db.SelectContext(ctx, &articles, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+where+
+		` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`, append(args, feedItems)...)
 	if err != nil {
 		return err
 	}
 
 	base := s.baseURL(c)
-	siteName, siteDesc := s.getSiteInfo()
+	siteName := s.siteNameFor(lang)
 	ch := rssChannel{
 		Title:       siteName,
-		Link:        base + "/",
-		Description: siteDesc,
-		Language:    "ja",
-		AtomLink:    atomLink{Href: base + "/feed.xml", Rel: "self", Type: "application/rss+xml"},
+		Link:        base + langPathPrefix(lang) + "/",
+		Description: s.getSiteDescription(),
+		Language:    lang,
+		AtomLink:    atomLink{Href: base + feedPath(lang), Rel: "self", Type: "application/rss+xml"},
 		Items:       make([]rssItem, 0, len(articles)),
 	}
 	if ch.Description == "" {
