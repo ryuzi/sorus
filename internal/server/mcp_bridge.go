@@ -395,7 +395,7 @@ func fromMCPVersion(v mcp.ArticleVersion) *articleVersion {
 // mcpCreateCategory は MCP の cms_create_category のカテゴリを、管理画面のカテゴリ設定（createCategory）と同じ検査で追加する。
 // 入力の誤りは管理画面と同じ文を、MCP の要求の表示言語で返す。
 func (s *Server) mcpCreateCategory(ctx context.Context, c mcp.NewCategory) (mcp.Category, error) {
-	form := categoryForm{Name: c.Name, Slug: c.Slug, Description: c.Description}
+	form := categoryForm{Name: c.Name, Slug: c.Slug, Description: c.Description, NameEn: c.NameEn, DescriptionEn: c.DescriptionEn}
 	id, errs, _, err := s.createCategory(ctx, form)
 	if err != nil {
 		return mcp.Category{}, err
@@ -412,5 +412,6 @@ func (s *Server) mcpCreateCategory(ctx context.Context, c mcp.NewCategory) (mcp.
 		}
 		return mcp.Category{}, mcp.NewToolError(strings.Join(msgs, sep))
 	}
-	return mcp.Category{ID: id, Name: form.Name, Slug: form.Slug, Description: form.Description}, nil
+	return mcp.Category{ID: id, Name: form.Name, Slug: form.Slug, Description: form.Description,
+		NameEn: form.NameEn, DescriptionEn: form.DescriptionEn}, nil
 }

@@ -50,7 +50,7 @@
           items.forEach(function (it) {
             it._title = normalize(it.title);
             it._text = normalize(it.text);
-            it._category = normalize(it.category);
+            it._category = normalize(it.category_keyword || it.category);
             // 以前の書き出しのインデックスでも先頭サマリーを検索できる。
             it.sections = it.sections || [];
             it.sections.forEach(function (section) {

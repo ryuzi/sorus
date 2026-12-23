@@ -17,20 +17,27 @@ type NewCategory struct {
 	Name        string
 	Slug        string
 	Description string
+	// NameEn・DescriptionEn は英語ページに出す名前と説明（任意。空なら日本語の値を出す）。
+	NameEn        string
+	DescriptionEn string
 }
 
 // Category はカテゴリ1件。
 type Category struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Slug        string `json:"slug"`
-	Description string `json:"description,omitempty"`
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	Slug          string `json:"slug"`
+	Description   string `json:"description,omitempty"`
+	NameEn        string `json:"name_en,omitempty"`
+	DescriptionEn string `json:"description_en,omitempty"`
 }
 
 type createCategoryArgs struct {
-	Name        string `json:"name"`
-	Slug        string `json:"slug"`
-	Description string `json:"description"`
+	Name          string `json:"name"`
+	Slug          string `json:"slug"`
+	Description   string `json:"description"`
+	NameEn        string `json:"name_en"`
+	DescriptionEn string `json:"description_en"`
 }
 
 type createCategoryResult struct {
@@ -49,9 +56,11 @@ func (s *Server) taxonomyTools() []*tool {
 				"作ったカテゴリは cms_save_draft の category_id で記事に付けられます。管理画面と同じく編集者・管理者だけが使えます。" +
 				"カテゴリの名前の変更・削除はできません（管理画面で行います）。",
 			InputSchema: objectSchema(map[string]any{
-				"name":        stringProp("カテゴリの名前（100文字以内）"),
-				"slug":        stringProp("スラッグ（URL の一部。英小文字・数字・ハイフンが無難。/ と空白は使えない）"),
-				"description": stringProp("説明（任意、1000文字以内）"),
+				"name":           stringProp("カテゴリの名前（100文字以内）"),
+				"slug":           stringProp("スラッグ（URL の一部。英小文字・数字・ハイフンが無難。/ と空白は使えない）"),
+				"description":    stringProp("説明（任意、1000文字以内）"),
+				"name_en":        stringProp("英語ページに出す名前（任意、100文字以内。空なら name を出す）"),
+				"description_en": stringProp("英語ページに出す説明（任意、1000文字以内。空なら description を出す）"),
 			}, "name", "slug"),
 			Annotations: &toolAnnotations{Title: "カテゴリの作成"},
 		},
@@ -76,6 +85,7 @@ func (s *Server) toolCreateCategory(ctx context.Context, user *auth.User, raw js
 	}
 	c, err := s.cfg.CreateCategory(ctx, NewCategory{
 		Name: strings.TrimSpace(args.Name), Slug: strings.TrimSpace(args.Slug), Description: strings.TrimSpace(args.Description),
+		NameEn: strings.TrimSpace(args.NameEn), DescriptionEn: strings.TrimSpace(args.DescriptionEn),
 	})
 	if err != nil {
 		return nil, err

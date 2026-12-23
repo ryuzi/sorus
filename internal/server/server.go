@@ -1507,8 +1507,8 @@ func applySavedSiteSettings(cfg *Config) {
 
 // ensureDefaultCategory はカテゴリが1件も無いときに「未分類」を登録する。
 func ensureDefaultCategory(db *sqlx.DB) error {
-	_, err := db.Exec(`INSERT INTO categories (name, slug)
-		SELECT '未分類', 'uncategorized' WHERE NOT EXISTS (SELECT 1 FROM categories)`)
+	_, err := db.Exec(`INSERT INTO categories (name, slug, name_en)
+		SELECT '未分類', 'uncategorized', 'Uncategorized' WHERE NOT EXISTS (SELECT 1 FROM categories)`)
 	if err != nil {
 		return fmt.Errorf("ensure default category: %w", err)
 	}
@@ -1605,15 +1605,18 @@ func (s *Server) setShowAuthor(show bool) {
 	}
 }
 
-// siteNameFor は言語 lang に応じたサイト名を返す。lang が "en" で SiteNameEn が設定されていれば
-// それを優先使用し、未設定時は getSiteName() にフォールバックする。
-func (s *Server) siteNameFor(lang string) string {
-	if strings.ToLower(strings.TrimSpace(lang)) == "en" {
-		if en := s.getSiteNameEn(); en != "" {
-			return en
-		}
+// localized は言語 lang の公開ページ・出力に出す値を返す。英語では英語の値 en、空なら日本語の値 ja。日本語の欄と
+// 英語の欄を持つ値（サイト名・サイトの説明・カテゴリの名前と説明）は、すべてこの判定を通す。
+func localized(lang, ja, en string) string {
+	if strings.ToLower(strings.TrimSpace(lang)) == "en" && en != "" {
+		return en
 	}
-	return s.getSiteName()
+	return ja
+}
+
+// siteNameFor は言語 lang に応じたサイト名を返す。
+func (s *Server) siteNameFor(lang string) string {
+	return localized(lang, s.getSiteName(), s.getSiteNameEn())
 }
 
 // publicCSPMiddleware は公開ページのレスポンスヘッダーに多層防御となる基本 CSP を付与する。

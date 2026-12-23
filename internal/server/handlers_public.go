@@ -231,15 +231,33 @@ type galleryTemplateData struct {
 	Lang string
 }
 
+// CategoryName は記事の言語で表示するカテゴリ名。
+func (a publicArticle) CategoryName() string {
+	return localized(a.Lang, a.CategoryNameJa, a.CategoryNameEn)
+}
+
 // publicCategory はナビゲーションとカテゴリページに出すカテゴリ。
 type publicCategory struct {
 	ID          int64  `db:"id"`
 	Name        string `db:"name"`
 	Slug        string `db:"slug"`
 	Description string `db:"description"`
+	// NameEn・DescriptionEn は英語の名前と説明。表示するときは localize で Name・Description に反映する。
+	NameEn        string `db:"name_en"`
+	DescriptionEn string `db:"description_en"`
 	// Current はナビゲーションで、表示中のカテゴリページを指すか（aria-current="page"）。
 	Current bool `db:"-"`
 }
+
+// localize は言語 lang で表示する名前と説明を Name・Description に入れたカテゴリを返す。
+func (c publicCategory) localize(lang string) publicCategory {
+	c.Name = localized(lang, c.Name, c.NameEn)
+	c.Description = localized(lang, c.Description, c.DescriptionEn)
+	return c
+}
+
+// publicCategoryColumns は publicCategory を読む列。categories を c として使う。
+const publicCategoryColumns = `c.id, c.name, c.slug, c.description, c.name_en, c.description_en`
 
 // Path はカテゴリページの URL パスを返す。lang が "en" なら /en/categories/<slug>。
 func (c publicCategory) Path(lang ...string) string {
@@ -251,18 +269,20 @@ func (c publicCategory) Path(lang ...string) string {
 
 // publicArticle は公開記事の1件。著者名とカテゴリを結合して読む。
 type publicArticle struct {
-	ID            string    `db:"id"`
-	Title         string    `db:"title"`
-	Slug          string    `db:"slug"`
-	Excerpt       string    `db:"excerpt"`
-	FeaturedImage string    `db:"featured_image_url"`
-	Markdown      string    `db:"content_markdown"`
-	ContentHTML   string    `db:"content_html"`
-	AuthorName    string    `db:"author_name"`
-	CategoryName  string    `db:"category_name"`
-	CategorySlug  string    `db:"category_slug"`
-	PublishedAt   time.Time `db:"published_at"`
-	UpdatedAt     time.Time `db:"updated_at"`
+	ID            string `db:"id"`
+	Title         string `db:"title"`
+	Slug          string `db:"slug"`
+	Excerpt       string `db:"excerpt"`
+	FeaturedImage string `db:"featured_image_url"`
+	Markdown      string `db:"content_markdown"`
+	ContentHTML   string `db:"content_html"`
+	AuthorName    string `db:"author_name"`
+	// CategoryNameJa・CategoryNameEn はカテゴリの日本語と英語の名前。表示には CategoryName を使う。
+	CategoryNameJa string    `db:"category_name"`
+	CategoryNameEn string    `db:"category_name_en"`
+	CategorySlug   string    `db:"category_slug"`
+	PublishedAt    time.Time `db:"published_at"`
+	UpdatedAt      time.Time `db:"updated_at"`
 	// 学術メタデータ（論文・学会発表）。
 	DOI            string `db:"doi"`
 	JournalName    string `db:"journal_name"`
@@ -427,6 +447,7 @@ type archiveYear struct {
 // archiveCategory は記事の一覧のカテゴリの絞り込みの1項目。
 type archiveCategory struct {
 	Name    string `db:"name"`
+	NameEn  string `db:"name_en"`
 	Slug    string `db:"slug"`
 	Count   int    `db:"count"`
 	URL     string `db:"-"`
@@ -493,7 +514,8 @@ type searchData struct {
 // publicArticleColumns は publicArticle を読む SELECT 句。articles a / users u / categories c を結合して使う。
 const publicArticleColumns = `a.id, a.title, a.slug, a.excerpt, a.featured_image_url, a.content_markdown, a.content_html,
 	COALESCE(NULLIF(u.display_name, ''), u.username, '') AS author_name,
-	COALESCE(c.name, '') AS category_name, COALESCE(c.slug, '') AS category_slug, a.kind,
+	COALESCE(c.name, '') AS category_name, COALESCE(c.name_en, '') AS category_name_en,
+	COALESCE(c.slug, '') AS category_slug, a.kind,
 	a.published_at, a.updated_at, a.doi, a.journal_name, a.conference_name, a.co_authors,
 	COALESCE(NULLIF(a.lang, ''), 'ja') AS lang, COALESCE(NULLIF(a.translation_group_id, ''), a.id) AS translation_group_id,
 	COALESCE(a.parent_id, '') AS parent_id, a.sort_order, a.created_at`
@@ -768,13 +790,9 @@ func (s *Server) publicArticles(c echo.Context, pageNum int) error {
 		return echo.ErrNotFound
 	}
 	// ?category=<slug> は年と組み合わせて絞り込める。存在しないカテゴリは 404。
-	var cat struct {
-		ID   int64  `db:"id"`
-		Name string `db:"name"`
-		Slug string `db:"slug"`
-	}
+	var cat publicCategory
 	if slug := strings.TrimSpace(c.QueryParam("category")); slug != "" {
-		err := s.db.GetContext(ctx, &cat, `SELECT id, name, slug FROM categories WHERE slug = ?`, slug)
+		err := s.db.GetContext(ctx, &cat, `SELECT `+publicCategoryColumns+` FROM categories c WHERE c.slug = ?`, slug)
 		if errors.Is(err, sql.ErrNoRows) {
 			return echo.ErrNotFound
 		}
@@ -782,6 +800,7 @@ func (s *Server) publicArticles(c echo.Context, pageNum int) error {
 			return err
 		}
 	}
+	cat = cat.localize(lang)
 	listPath := articlesFilterURL(articlesPath, cat.Slug, year)
 	articles, pg, err := s.listPublic(c, cat.ID, year, pageNum, listPath)
 	if err != nil {
@@ -863,7 +882,7 @@ func (s *Server) handlePublicCategory(c echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	var cat publicCategory
-	err := s.db.GetContext(ctx, &cat, `SELECT id, name, slug, description FROM categories WHERE slug = ?`, slug)
+	err := s.db.GetContext(ctx, &cat, `SELECT `+publicCategoryColumns+` FROM categories c WHERE c.slug = ?`, slug)
 	if errors.Is(err, sql.ErrNoRows) {
 		return echo.ErrNotFound
 	}
@@ -871,6 +890,7 @@ func (s *Server) handlePublicCategory(c echo.Context) error {
 		return err
 	}
 	lang := currentLang(c)
+	cat = cat.localize(lang)
 	basePath := cat.Path(lang)
 	articles, pg, err := s.listPublic(c, cat.ID, "", pageNum, basePath)
 	if err != nil {
@@ -1288,8 +1308,8 @@ func (s *Server) renderArticleDetail(c echo.Context, a publicArticle, lang strin
 	if p.OGImage != "" {
 		news["image"] = []string{p.OGImage}
 	}
-	if a.CategoryName != "" {
-		news["articleSection"] = a.CategoryName
+	if name := a.CategoryName(); name != "" {
+		news["articleSection"] = name
 	}
 	crumbs := []crumb{{homeLabel, topURL}}
 	if a.CategorySlug != "" {
@@ -1297,7 +1317,7 @@ func (s *Server) renderArticleDetail(c echo.Context, a publicArticle, lang strin
 		if lang == "en" {
 			catURL = base + "/en" + categoryPath(a.CategorySlug)
 		}
-		crumbs = append(crumbs, crumb{a.CategoryName, catURL})
+		crumbs = append(crumbs, crumb{a.CategoryName(), catURL})
 	}
 	crumbs = append(crumbs, crumb{a.Title, canonical})
 	p.JSONLD = []any{news, breadcrumbList(crumbs...)}
@@ -1575,6 +1595,9 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 	if err := s.hideUnshownSearchAuthors(c.Request().Context(), res, showAuthor); err != nil {
 		return err
 	}
+	if err := s.localizeSearchCategories(c.Request().Context(), res, lang); err != nil {
+		return err
+	}
 	data := searchData{Query: q, Result: res, Pagination: pagination{Page: res.Page, TotalPages: res.TotalPages, Lang: lang}, Lang: lang}
 	pageURL := func(n int) string {
 		v := url.Values{"q": {q}}
@@ -1735,13 +1758,14 @@ func (s *Server) publicArchiveCategories(c echo.Context, basePath, selectedSlug,
 		return nil, 0, err
 	}
 	cats := []archiveCategory{}
-	if err := s.db.SelectContext(ctx, &cats, `SELECT c.name, c.slug, COUNT(*) AS count
+	if err := s.db.SelectContext(ctx, &cats, `SELECT c.name, c.name_en, c.slug, COUNT(*) AS count
 		FROM articles a JOIN categories c ON c.id = a.category_id WHERE `+where+`
 		GROUP BY c.id ORDER BY c.id`, args...); err != nil {
 		return nil, 0, err
 	}
 	found := selectedSlug == ""
 	for i := range cats {
+		cats[i].Name = localized(currentLang(c), cats[i].Name, cats[i].NameEn)
 		cats[i].URL = articlesFilterURL(basePath, cats[i].Slug, year)
 		cats[i].Current = cats[i].Slug == selectedSlug
 		found = found || cats[i].Current
@@ -2096,6 +2120,36 @@ func (s *Server) hideUnshownSearchAuthors(ctx context.Context, res *search.Searc
 	return nil
 }
 
+// localizeSearchCategories は検索結果のカテゴリ名を言語 lang の表示名にする。全文検索の索引は日本語の名前で
+// 照合するため、表示のときに置き換える。
+func (s *Server) localizeSearchCategories(ctx context.Context, res *search.SearchResult, lang string) error {
+	if res == nil || len(res.Hits) == 0 {
+		return nil
+	}
+	ids := make([]string, len(res.Hits))
+	for i, h := range res.Hits {
+		ids[i] = h.ID
+	}
+	q, args, err := sqlx.In(`SELECT `+publicArticleColumns+publicArticleFrom+`WHERE a.id IN (?)`, ids)
+	if err != nil {
+		return err
+	}
+	var rows []publicArticle
+	if err := s.db.SelectContext(ctx, &rows, q, args...); err != nil {
+		return err
+	}
+	names := make(map[string]string, len(rows))
+	for _, a := range rows {
+		names[a.ID] = localized(lang, a.CategoryNameJa, a.CategoryNameEn)
+	}
+	for i := range res.Hits {
+		if name := names[res.Hits[i].ID]; res.Hits[i].Category != "" && name != "" {
+			res.Hits[i].Category = name
+		}
+	}
+	return nil
+}
+
 // isThemePreview は管理画面のテーマのプレビューとして描画している内部要求か返す。
 func isThemePreview(c echo.Context) bool {
 	ov, ok := themeOverrideFrom(c)
@@ -2119,9 +2173,12 @@ func (s *Server) publicTheme(c echo.Context) theme.Theme {
 func (s *Server) publicCategoriesByLang(ctx context.Context, lang string) ([]publicCategory, error) {
 	where, args := publicListCondition(lang, 0, "", s.nowFor(ctx))
 	cats := []publicCategory{}
-	err := s.db.SelectContext(ctx, &cats, `SELECT c.id, c.name, c.slug, c.description FROM categories c
+	err := s.db.SelectContext(ctx, &cats, `SELECT `+publicCategoryColumns+` FROM categories c
 		WHERE EXISTS (SELECT 1 FROM articles a WHERE a.category_id = c.id AND `+where+`)
 		ORDER BY c.id`, args...)
+	for i := range cats {
+		cats[i] = cats[i].localize(lang)
+	}
 	return cats, err
 }
 
@@ -2138,7 +2195,8 @@ func (s *Server) categoryPagesByLang(ctx context.Context, lang string) ([]public
 	if err != nil || len(slugs) == 0 {
 		return cats, err
 	}
-	q, args, err := sqlx.In(`SELECT id, name, slug, description FROM categories WHERE slug IN (?)`, slugs)
+	// ここから足すのは日本語のページだけのため、日本語の値のまま使う。
+	q, args, err := sqlx.In(`SELECT `+publicCategoryColumns+` FROM categories c WHERE c.slug IN (?)`, slugs)
 	if err != nil {
 		return nil, err
 	}

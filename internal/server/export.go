@@ -916,8 +916,11 @@ type searchIndexEntry struct {
 	// Kind は記事の種類（post・page）。ページには日付・カテゴリを出さない。
 	Kind string `json:"kind"`
 	// Lang は記事の言語コード（ja, en）。static-search.js で言語ごとに絞り込む。
-	Lang     string `json:"lang"`
-	Category string `json:"category,omitempty"`
+	Lang string `json:"lang"`
+	// Category は表示するカテゴリ名（記事の言語のもの）。CategoryKeyword は検索語を照合する日本語の名前で、
+	// Category と違うときだけ入れる（公開サーバーの検索と同じく、日本語の名前で照合する）。
+	Category        string `json:"category,omitempty"`
+	CategoryKeyword string `json:"category_keyword,omitempty"`
 	// Published は公開日時（日本時間の RFC 3339）。
 	Published string `json:"published"`
 	Excerpt   string `json:"excerpt,omitempty"`
@@ -1015,12 +1018,16 @@ func (s *Server) writeSearchIndex(ctx context.Context, dest string) error {
 		if itemLang == "" {
 			itemLang = "ja"
 		}
+		category, keyword := a.CategoryName(), ""
+		if category != a.CategoryNameJa {
+			keyword = a.CategoryNameJa
+		}
 		index.Articles = append(index.Articles, searchIndexEntry{
-			Title:     a.Title,
-			URL:       publicURLPath(a.Kind, a.Slug, fronts.forLang(a.Lang), a.Lang),
-			Kind:      string(a.Kind),
-			Lang:      itemLang,
-			Category:  a.CategoryName,
+			Title:    a.Title,
+			URL:      publicURLPath(a.Kind, a.Slug, fronts.forLang(a.Lang), a.Lang),
+			Kind:     string(a.Kind),
+			Lang:     itemLang,
+			Category: category, CategoryKeyword: keyword,
 			Published: a.PublishedAt.In(jst).Format(time.RFC3339),
 			Excerpt:   a.Excerpt,
 			Text:      text,

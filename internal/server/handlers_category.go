@@ -42,14 +42,26 @@ var categoryFlashKeys = []string{
 }
 
 type managedCategory struct {
-	ID          int64  `db:"id"`
-	Name        string `db:"name"`
-	Slug        string `db:"slug"`
-	Description string `db:"description"`
+	ID            int64  `db:"id"`
+	Name          string `db:"name"`
+	Slug          string `db:"slug"`
+	Description   string `db:"description"`
+	NameEn        string `db:"name_en"`
+	DescriptionEn string `db:"description_en"`
 }
 
+// categoryForm はカテゴリの入力。NameEn・DescriptionEn は英語ページに出す値で、空なら日本語の値を出す（localized）。
 type categoryForm struct {
-	Name, Slug, Description string
+	Name, Slug, Description, NameEn, DescriptionEn string
+}
+
+// categoryFormValues は要求の入力を前後の空白を除いて読む。
+func categoryFormValues(c echo.Context) categoryForm {
+	return categoryForm{
+		Name: strings.TrimSpace(c.FormValue("name")), Slug: strings.TrimSpace(c.FormValue("slug")),
+		Description: strings.TrimSpace(c.FormValue("description")),
+		NameEn:      strings.TrimSpace(c.FormValue("name_en")), DescriptionEn: strings.TrimSpace(c.FormValue("description_en")),
+	}
 }
 
 type categorySettingsData struct {
@@ -75,7 +87,7 @@ func (s *Server) registerCategoryRoutes(authed *echo.Group, editorOrAdmin echo.M
 
 func (s *Server) handleCategories(c echo.Context) error {
 	var categories []managedCategory
-	if err := s.db.Select(&categories, `SELECT id, name, slug, description FROM categories ORDER BY id`); err != nil {
+	if err := s.db.Select(&categories, `SELECT id, name, slug, description, name_en, description_en FROM categories ORDER BY id`); err != nil {
 		return err
 	}
 	return s.render(c, http.StatusOK, "settings_categories", i18n.Translate(string(language(c)), "categories"), categorySettingsData{
@@ -84,10 +96,7 @@ func (s *Server) handleCategories(c echo.Context) error {
 }
 
 func (s *Server) handleCategoryCreate(c echo.Context) error {
-	form := categoryForm{
-		Name: strings.TrimSpace(c.FormValue("name")), Slug: strings.TrimSpace(c.FormValue("slug")),
-		Description: strings.TrimSpace(c.FormValue("description")),
-	}
+	form := categoryFormValues(c)
 	_, errs, conflict, err := s.createCategory(c.Request().Context(), form)
 	if err != nil {
 		return err
@@ -118,7 +127,8 @@ func (s *Server) createCategory(ctx context.Context, form categoryForm) (id int6
 		}
 		return 0, nil, false, err
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO categories (name, slug, description) VALUES (?, ?, ?)`, form.Name, form.Slug, form.Description)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO categories (name, slug, description, name_en, description_en) VALUES (?, ?, ?, ?, ?)`,
+		form.Name, form.Slug, form.Description, form.NameEn, form.DescriptionEn)
 	if err != nil {
 		return 0, nil, false, err
 	}
@@ -131,7 +141,7 @@ func (s *Server) handleCategoryEdit(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	form := categoryForm{cat.Name, cat.Slug, cat.Description}
+	form := categoryForm{Name: cat.Name, Slug: cat.Slug, Description: cat.Description, NameEn: cat.NameEn, DescriptionEn: cat.DescriptionEn}
 	return s.render(c, http.StatusOK, "settings_category_edit", i18n.Translate(string(language(c)), "category_edit"), categoryEditData{Category: cat, Form: form})
 }
 
@@ -140,9 +150,13 @@ func (s *Server) handleCategorySave(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	form := categoryForm{
-		Name: strings.TrimSpace(c.FormValue("name")), Slug: strings.TrimSpace(c.FormValue("slug")),
-		Description: strings.TrimSpace(c.FormValue("description")),
+	form := categoryFormValues(c)
+	// 多言語対応が OFF の画面では英語の欄を出さない。欄が送られてこなければ保存済みの値を残す。
+	if !formHas(c, "name_en") {
+		form.NameEn = cat.NameEn
+	}
+	if !formHas(c, "description_en") {
+		form.DescriptionEn = cat.DescriptionEn
 	}
 	errs := validateCategoryForm(form)
 	if len(errs) > 0 {
@@ -163,7 +177,8 @@ func (s *Server) handleCategorySave(c echo.Context) error {
 	if err := s.db.GetContext(c.Request().Context(), &publishedCount, `SELECT COUNT(*) FROM articles a WHERE a.category_id = ? AND `+visible, append([]any{cat.ID}, visibleArgs...)...); err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(c.Request().Context(), `UPDATE categories SET name = ?, slug = ?, description = ? WHERE id = ?`, form.Name, form.Slug, form.Description, cat.ID); err != nil {
+	if _, err := s.db.ExecContext(c.Request().Context(), `UPDATE categories SET name = ?, slug = ?, description = ?, name_en = ?, description_en = ? WHERE id = ?`,
+		form.Name, form.Slug, form.Description, form.NameEn, form.DescriptionEn, cat.ID); err != nil {
 		return err
 	}
 	flash := "category_saved"
@@ -238,7 +253,7 @@ func (s *Server) categoryByID(c echo.Context) (managedCategory, error) {
 		return managedCategory{}, echo.NewHTTPError(http.StatusNotFound)
 	}
 	var cat managedCategory
-	if err := s.db.GetContext(c.Request().Context(), &cat, `SELECT id, name, slug, description FROM categories WHERE id = ?`, id); err != nil {
+	if err := s.db.GetContext(c.Request().Context(), &cat, `SELECT id, name, slug, description, name_en, description_en FROM categories WHERE id = ?`, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return managedCategory{}, echo.NewHTTPError(http.StatusNotFound)
 		}
@@ -270,6 +285,12 @@ func validateCategoryForm(form categoryForm) []string {
 	}
 	if utf8.RuneCountInString(form.Description) > maxCategoryDescRunes {
 		errs = append(errs, "category_err_desc_long")
+	}
+	if utf8.RuneCountInString(form.NameEn) > maxCategoryNameRunes {
+		errs = append(errs, "category_err_name_en_long")
+	}
+	if utf8.RuneCountInString(form.DescriptionEn) > maxCategoryDescRunes {
+		errs = append(errs, "category_err_desc_en_long")
 	}
 	return errs
 }

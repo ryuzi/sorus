@@ -72,10 +72,13 @@ func (s *Server) handleOGImage(c echo.Context) error {
 	var row struct {
 		Title       string       `db:"title"`
 		Category    string       `db:"category_name"`
+		CategoryEn  string       `db:"category_name_en"`
 		PublishedAt time.Time    `db:"published_at"`
 		Kind        article.Kind `db:"kind"`
+		Lang        string       `db:"lang"`
 	}
-	err := s.db.Get(&row, `SELECT a.title, COALESCE(c.name, '') AS category_name, a.published_at, a.kind
+	err := s.db.Get(&row, `SELECT a.title, COALESCE(c.name, '') AS category_name, COALESCE(c.name_en, '') AS category_name_en,
+			a.published_at, a.kind, COALESCE(NULLIF(a.lang, ''), 'ja') AS lang
 		FROM articles a LEFT JOIN categories c ON c.id = a.category_id
 		WHERE a.slug = ? AND `+publishedCondition, slug, article.StatusPublished, s.nowFor(c.Request().Context()))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -86,12 +89,16 @@ func (s *Server) handleOGImage(c echo.Context) error {
 	}
 	card := social.Card{
 		Title:    row.Title,
-		Category: row.Category,
+		Category: localized(row.Lang, row.Category, row.CategoryEn),
 		SiteName: s.getSiteName(),
 		Footer:   row.PublishedAt.In(jst).Format("2006.01.02"),
 	}
+	// 配色は日本語の名前で決め、同じカテゴリの日本語版と英語版を同じ色にする。
+	if card.Category != row.Category {
+		card.ColorKey = row.Category
+	}
 	if row.Kind == article.KindPage {
-		card.Category, card.Footer = "", ""
+		card.Category, card.ColorKey, card.Footer = "", "", ""
 	}
 	return s.serveOGImage(c, s.ogCard(card, design))
 }

@@ -195,7 +195,7 @@ func (s *Server) handleFeed(c echo.Context) error {
 			GUID:        rssGUID{IsPermaLink: "true", Value: link},
 			PubDate:     a.PublishedAt.UTC().Format(time.RFC1123Z),
 			Creator:     creator,
-			Category:    a.CategoryName,
+			Category:    a.CategoryName(),
 			Description: articleDescription(a, a.ContentHTML),
 			// 保存時に markdown.Render でサニタイズ済み。本文中の "]]>" は encoding/xml が CDATA を分割して出力する。
 			Content: cdataStr{Value: a.ContentHTML},

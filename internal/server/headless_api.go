@@ -536,7 +536,7 @@ func (s *Server) headlessItemOf(sc headlessScope, a publicArticle) headlessItem 
 func (s *Server) headlessArticleItemOf(sc headlessScope, a publicArticle) headlessArticleItem {
 	it := headlessArticleItem{headlessItem: s.headlessItemOf(sc, a)}
 	if a.CategorySlug != "" {
-		it.Category = &headlessCategoryRef{Name: a.CategoryName, Slug: a.CategorySlug, headlessLink: sc.link(a.CategoryURL())}
+		it.Category = &headlessCategoryRef{Name: a.CategoryName(), Slug: a.CategorySlug, headlessLink: sc.link(a.CategoryURL())}
 	}
 	return it
 }

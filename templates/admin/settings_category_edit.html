@@ -10,15 +10,29 @@
       {{range $d.Errors}}<p role="alert" class="notice notice-error mb-3">{{.}}</p>{{end}}
       <form method="post" action="/admin/settings/categories/{{$d.Category.ID}}/edit" class="grid gap-4 rounded-xl border border-neutral-200 bg-white p-6 shadow-sm" data-dirty-guard>
         <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-        <label class="grid gap-1 text-sm">{{.T "category_name"}}
-          <input name="name" value="{{$d.Form.Name}}" required maxlength="100" class="rounded-lg border border-neutral-300 px-3 py-2">
-        </label>
+        <div{{if $.MultilingualEnabled}} class="grid gap-4 sm:grid-cols-2"{{end}}>
+          <label class="grid gap-1 text-sm">{{.T "category_name"}}
+            <input id="category-name" name="name" value="{{$d.Form.Name}}" required maxlength="100" class="rounded-lg border border-neutral-300 px-3 py-2">
+          </label>
+          {{if $.MultilingualEnabled}}
+          <label class="grid gap-1 text-sm">{{.T "category_name_en"}}
+            <input name="name_en" value="{{$d.Form.NameEn}}" placeholder="{{$d.Form.Name}}" data-placeholder-from="category-name" maxlength="100" class="rounded-lg border border-neutral-300 px-3 py-2">
+          </label>
+          {{end}}
+        </div>
         <label class="grid gap-1 text-sm">{{.T "category_slug"}}
           <input name="slug" value="{{$d.Form.Slug}}" required maxlength="200" class="rounded-lg border border-neutral-300 px-3 py-2">
         </label>
-        <label class="grid gap-1 text-sm">{{.T "category_description"}}
-          <textarea name="description" rows="4" maxlength="1000" class="rounded-lg border border-neutral-300 px-3 py-2">{{$d.Form.Description}}</textarea>
-        </label>
+        <div{{if $.MultilingualEnabled}} class="grid gap-4 sm:grid-cols-2"{{end}}>
+          <label class="grid gap-1 text-sm">{{.T "category_description"}}
+            <textarea id="category-description" name="description" rows="4" maxlength="1000" class="rounded-lg border border-neutral-300 px-3 py-2">{{$d.Form.Description}}</textarea>
+          </label>
+          {{if $.MultilingualEnabled}}
+          <label class="grid gap-1 text-sm">{{.T "category_description_en"}}
+            <textarea name="description_en" rows="4" maxlength="1000" placeholder="{{$d.Form.Description}}" data-placeholder-from="category-description" class="rounded-lg border border-neutral-300 px-3 py-2">{{$d.Form.DescriptionEn}}</textarea>
+          </label>
+          {{end}}
+        </div>
         <div class="flex gap-2">
           <button class="btn btn-primary btn-md">{{.T "category_save_action"}}</button>
           <a href="/admin/settings/categories" class="btn btn-secondary btn-md">{{.T "category_cancel_action"}}</a>

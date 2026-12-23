@@ -534,13 +534,10 @@ func (s *Server) previewArticle(ctx context.Context, p designPreview) (publicArt
 		src.AuthorID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return publicArticle{}, err
 	}
-	var cat struct {
-		Name string `db:"name"`
-		Slug string `db:"slug"`
-	}
-	switch err := s.db.GetContext(ctx, &cat, `SELECT name, slug FROM categories WHERE id = ?`, src.CategoryID); {
+	var cat publicCategory
+	switch err := s.db.GetContext(ctx, &cat, `SELECT `+publicCategoryColumns+` FROM categories c WHERE c.id = ?`, src.CategoryID); {
 	case err == nil:
-		a.CategoryName, a.CategorySlug = cat.Name, cat.Slug
+		a.CategoryNameJa, a.CategoryNameEn, a.CategorySlug = cat.Name, cat.NameEn, cat.Slug
 	case !errors.Is(err, sql.ErrNoRows):
 		return publicArticle{}, err
 	}

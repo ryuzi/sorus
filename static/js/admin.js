@@ -565,6 +565,15 @@
     }, 0);
   });
 
+  // 英語の欄（data-placeholder-from）は、空なら日本語の欄の値を使う。その値を placeholder に出し、日本語の欄の入力に合わせる。
+  document.addEventListener('input', function (e) {
+    var id = e.target && e.target.id;
+    if (!id) return;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-placeholder-from="' + id + '"]'), function (el) {
+      el.placeholder = e.target.value;
+    });
+  });
+
   // 保存していない入力は、data-dirty-guard のフォーム自身に data-sorus-dirty="1" として持つ。DOM にあるフォームだけを
   // 調べるため、画面のスクリプトが差し替えて外したフォームは自然に数えられなくなる。画面のスクリプトが自分で未保存を
   // 決めるフォーム（サイト構成など）は window.sorusSetDirty で知らせる。

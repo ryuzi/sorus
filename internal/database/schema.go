@@ -35,6 +35,7 @@ var migrations = []string{
 	schemaV20,
 	schemaV21,
 	schemaV22,
+	schemaV23,
 }
 
 // migrationHooks は SQL だけでは書けないデータの移行。キーのバージョンの SQL を適用した直後に、
@@ -47,6 +48,7 @@ var migrationHooks = map[int]func(ctx context.Context, conn *sqlx.Conn) error{
 	15: addPageHierarchy,
 	20: addArticleVersionAndUserActivity,
 	22: addMediaSyncState,
+	23: fillCategoryEnglishNames,
 }
 
 // addMediaTakenAt は media に撮影日時 taken_at が無ければ足し、未設定の行を登録日時（created_at）で埋める。
@@ -360,3 +362,10 @@ func MigrateTo(db *sqlx.DB, target int) error {
 	committed = true
 	return nil
 }
+
+// schemaV23 はカテゴリに英語の名前 name_en と説明 description_en を足す（空なら英語ページでも日本語の値を出す）。
+// それまで英語のメニューが出していた名前は fillCategoryEnglishNames（migrationHooks）で一度だけ移す。
+const schemaV23 = `
+ALTER TABLE categories ADD COLUMN name_en TEXT NOT NULL DEFAULT '';
+ALTER TABLE categories ADD COLUMN description_en TEXT NOT NULL DEFAULT '';
+`

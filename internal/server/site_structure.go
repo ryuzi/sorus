@@ -606,7 +606,7 @@ type structureContentRef struct {
 // structureRefs はサイト構成が参照する公開中のコンテンツとカテゴリを持つ。
 type structureRefs struct {
 	Pages           map[string]string
-	Categories      map[string]string
+	Categories      map[string]publicCategory
 	EnPages         map[string]structureContentRef
 	EnPosts         map[string]structureContentRef
 	EnCategoryPages map[string]int
@@ -680,21 +680,17 @@ func (s *Server) resolveStructureRefs(ctx context.Context, st SiteStructure, eng
 		return refs, err
 	}
 	if len(catSlugs) > 0 {
-		type row struct {
-			Slug string `db:"slug"`
-			Name string `db:"name"`
-		}
-		q, args, err := sqlx.In(`SELECT slug, name FROM categories WHERE slug IN (?)`, catSlugs)
+		q, args, err := sqlx.In(`SELECT `+publicCategoryColumns+` FROM categories c WHERE c.slug IN (?)`, catSlugs)
 		if err != nil {
 			return refs, err
 		}
-		var rows []row
+		var rows []publicCategory
 		if err := s.db.SelectContext(ctx, &rows, q, args...); err != nil {
 			return refs, err
 		}
-		refs.Categories = make(map[string]string, len(rows))
+		refs.Categories = make(map[string]publicCategory, len(rows))
 		for _, r := range rows {
-			refs.Categories[r.Slug] = r.Name
+			refs.Categories[r.Slug] = r
 		}
 	}
 	return refs, nil
@@ -778,53 +774,6 @@ func (s *Server) englishCategoryPages(ctx context.Context, requested map[string]
 		}
 	}
 	return pages, nil
-}
-
-// categoryEnglishName はカテゴリの英語名を解決する。既知の標準カテゴリの英語翻訳、
-// または ASCII 名、またはスラッグをベースとした英語表記を返す。
-func categoryEnglishName(slug, name string) string {
-	switch strings.ToLower(slug) {
-	case "uncategorized", "default":
-		return "Uncategorized"
-	case "news":
-		return "News"
-	case "notice", "notices":
-		return "Notice"
-	case "research":
-		return "Research"
-	case "publication", "publications":
-		return "Publications"
-	case "member", "members":
-		return "Members"
-	case "event", "events":
-		return "Events"
-	case "column", "columns":
-		return "Column"
-	case "blog", "blogs":
-		return "Blog"
-	case "press":
-		return "Press"
-	case "release", "releases":
-		return "Release"
-	case "circle", "circles":
-		return "Club Activity"
-	}
-	if isASCIIOnly(name) {
-		return name
-	}
-	if isASCIIOnly(slug) && slug != "" {
-		return strings.ToUpper(slug[:1]) + slug[1:]
-	}
-	return name
-}
-
-func isASCIIOnly(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return len(s) > 0
 }
 
 // localContentLinkURL はサイト内の相対 URL を解析する。
@@ -1099,14 +1048,15 @@ func (r menuResolver) item(it MenuItem) (publicMenuItem, bool) {
 		}
 		p = publicMenuItem{Label: title, URL: publicURLPath(article.KindPage, it.Target, front)}
 	case MenuItemCategory:
-		name, ok := refs.Categories[it.Target]
+		cat, ok := refs.Categories[it.Target]
 		if !ok {
 			return p, false
 		}
+		lang := "ja"
 		if isEn {
-			name = categoryEnglishName(it.Target, name)
+			lang = "en"
 		}
-		p = publicMenuItem{Label: name, URL: categoryPath(it.Target)}
+		p = publicMenuItem{Label: cat.localize(lang).Name, URL: categoryPath(it.Target)}
 	case MenuItemArticles:
 		p = publicMenuItem{Label: "記事一覧", URL: articlesListPath}
 		if isEn {
