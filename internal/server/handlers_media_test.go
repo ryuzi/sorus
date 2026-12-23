@@ -211,7 +211,7 @@ func TestMedia_InspectorUIElements(t *testing.T) {
 		`} else if (a.can_open) {`, `title.setAttribute('data-design-preview', a.id);`,
 		`if (a.can_open) {`, `edit.href = '/admin/articles/' + id + '/edit';`,
 		// 未反映のバナーは共通部品（sorus_common.js）で出す。
-		"window.sorus.remoteDirty[json.remote_dirty ? 'add' : 'remove']('media')",
+		"window.sorus.remoteDirty.add('media')", "window.sorus.remoteDirty.remove('media')",
 	)
 	expectNotContains(t, js.Body, `aTag.href = '/admin/articles/' + encodeURIComponent(a.id) + '/edit';`,
 		`data-desktop-preview`, `/preview-open`, `/preview';`)
