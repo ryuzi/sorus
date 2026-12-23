@@ -1060,7 +1060,8 @@ func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSett
 	if method == publishMethodStatic {
 		status = s.currentPublishStatus()
 	}
-	d.Summary = s.publishSummary(c.Request().Context(), method, status)
+	ctx := c.Request().Context()
+	d.Summary = s.publishSummary(ctx, method, status, s.staticPendingCheck(ctx, s.now()))
 	if pub := s.loadPublishConfig(); pub.configured() {
 		d.StaticConfigured, d.StaticLabel = true, pub.label()
 	}

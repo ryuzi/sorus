@@ -693,7 +693,8 @@ func (s *Server) publishPageData(c echo.Context, cfg publishConfig) publishPageD
 		c.Logger().Warnf("publish: check large uploads: %v", err)
 	}
 	d.Warnings = warnings
-	d.Summary = s.publishSummary(c.Request().Context(), method, d.Status)
+	ctx := c.Request().Context()
+	d.Summary = s.publishSummary(ctx, method, d.Status, s.staticPendingCheck(ctx, s.now()))
 	return d
 }
 
@@ -726,7 +727,8 @@ func (v publishSummaryView) ExternalLabel(reflectedKey string) string {
 	return v.T("headless_external_on_state", v.T("publish_summary_"+v.State))
 }
 
-func (s *Server) publishSummary(ctx context.Context, method string, status publishStatus) publishSummaryView {
+// publishSummary は、公開方式 method のいまの状態を返す。pending は静的サイトに反映していない変更があるか（staticPendingCheck）。
+func (s *Server) publishSummary(ctx context.Context, method string, status publishStatus, pending func() (bool, error)) publishSummaryView {
 	var v publishSummaryView
 	reader := s.readerDestination(s.publicSourceURL(method))
 	v.ReaderURL = reader.URL
@@ -774,9 +776,9 @@ func (s *Server) publishSummary(ctx context.Context, method string, status publi
 				v.LastSuccess = at.In(s.timeLocation()).Format("2006/01/02 15:04 MST")
 			}
 		default:
-			pending, err := s.staticChangesPending(ctx, s.now())
+			changed, err := pending()
 			switch {
-			case status.Last == nil || pending:
+			case status.Last == nil || changed:
 				v.State = "pending"
 			case err != nil:
 				v.State = "unknown"
@@ -1470,8 +1472,8 @@ func publishFailed(st publishStatus) bool {
 
 // dashboardPublishAttention は公開先の設定・失敗や、未反映の変更があるときに「サイトに反映」を出す（publishAttention）。
 // 未反映の変更を調べられなければ記録して、出さない。
-func (s *Server) dashboardPublishAttention(c echo.Context, now time.Time) (attention, pending bool) {
-	attention, pending, err := s.publishAttention(c.Request().Context(), now)
+func (s *Server) dashboardPublishAttention(c echo.Context, check func() (bool, error)) (attention, pending bool) {
+	attention, pending, err := s.publishAttention(check)
 	if err != nil {
 		c.Logger().Warnf("publish: check for unreflected changes: %v", err)
 	}
@@ -1480,8 +1482,9 @@ func (s *Server) dashboardPublishAttention(c echo.Context, now time.Time) (atten
 
 // publishAttention は、ダッシュボードに「サイトに反映」を出すか（attention）と、そのうち静的サイトへの未反映の変更があるためか
 // （pending）を返す。公開先が未設定・前回の反映の失敗・反映を逃した予約は attention だけ、公開サーバーへの方式と反映中は
-// どちらも出さない。ダッシュボードと AI アプリ（MCP）の cms_get_action_items（mcpPublishPending）で共通の判定。
-func (s *Server) publishAttention(ctx context.Context, now time.Time) (attention, pending bool, err error) {
+// どちらも出さない。ダッシュボードと AI アプリ（MCP）の cms_get_action_items（mcpPublishPending）で共通の判定。check は静的サイトに反映して
+// いない変更があるかを調べる（staticPendingCheck）。
+func (s *Server) publishAttention(check func() (bool, error)) (attention, pending bool, err error) {
 	if s.cfg.PublicOnly {
 		return false, false, nil
 	}
@@ -1503,11 +1506,8 @@ func (s *Server) publishAttention(ctx context.Context, now time.Time) (attention
 	if overdue || publishFailed(status) {
 		return true, false, nil
 	}
-	pending, err = s.staticChangesPending(ctx, now)
-	if err != nil {
-		return false, false, err
-	}
-	return pending, pending, nil
+	pending, err = check()
+	return pending, pending, err
 }
 
 // handlePublishZip は今のサイトを書き出して Zip でダウンロードさせる（公開先の設定は使わない）。

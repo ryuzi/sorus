@@ -67,55 +67,68 @@ func (s *Server) remoteGalleryTags(ctx context.Context) ([]string, error) {
 	return tags, nil
 }
 
+// galleryBodiesQuery は galleryArticleBodies が読む行。instr の条件は、ほかの記事の本文を読まないための索引（idx_articles_gallery。
+// schemaV27）と同じ形にする。
+const galleryBodiesQuery = `SELECT a.content_markdown FROM articles a WHERE ` + publishedCondition + `
+	AND instr(a.content_markdown, ':::gallery') > 0 ORDER BY a.published_at DESC, a.id`
+
 // galleryArticleBodies は、読者に見える記事・固定ページのうち、:::gallery を使うものの本文を返す。
 func (s *Server) galleryArticleBodies(ctx context.Context) ([]string, error) {
 	var bodies []string
-	if err := s.db.SelectContext(ctx, &bodies, `SELECT a.content_markdown FROM articles a WHERE `+publishedCondition+`
-			AND instr(a.content_markdown, ':::gallery') > 0 ORDER BY a.published_at DESC, a.id`,
-		article.StatusPublished, s.nowFor(ctx)); err != nil {
+	if err := s.db.SelectContext(ctx, &bodies, galleryBodiesQuery, article.StatusPublished, s.nowFor(ctx)); err != nil {
 		return nil, fmt.Errorf("server: list gallery articles: %w", err)
 	}
 	return bodies, nil
 }
 
-// galleryTagsIn は Markdown の本文が :::gallery で使うタグを、出現順・重複なしで返す。公開サイトと同じパーサーで
-// 読むため、コードブロックの中の記法などは含まない。
+// galleryTagsIn は Markdown の本文が :::gallery で使うタグを、出現順・重複なしで返す。
 func galleryTagsIn(text string) []string {
 	var tags []string
-	_, _ = markdown.RenderWithGalleryQuery(text, func(q markdown.GalleryQuery) ([]markdown.GalleryImage, error) {
-		if tag := strings.TrimSpace(q.Tag); tag != "" && !slices.Contains(tags, tag) {
-			tags = append(tags, tag)
+	for _, g := range markdown.TagGalleries(text) {
+		if !slices.Contains(tags, g.Tag) {
+			tags = append(tags, g.Tag)
 		}
-		return nil, nil
-	})
+	}
 	return tags
 }
 
 // taggedAny は、画像のタグ aiTags に tags のどれかがあるか。
 func taggedAny(aiTags string, tags []string) bool {
-	return slices.ContainsFunc(mediaTagList(aiTags), func(tag string) bool { return slices.Contains(tags, tag) })
+	return slices.ContainsFunc(tags, func(tag string) bool { return mediaTagged(aiTags, tag) })
 }
 
 // unsentGalleryMedia は、ギャラリーに要るのに公開サーバーに無い、この PC から送れる画像があるか（ほかの PC で消した画像は数えない）。
+// 管理画面を開くたびに調べるため、本文の解析は、書かれているタグの画像がまだ公開サーバーに無い記事だけにする。
 func (s *Server) unsentGalleryMedia(ctx context.Context) (bool, error) {
-	var rows []localMediaRow
-	if err := s.db.SelectContext(ctx, &rows, `SELECT `+localMediaColumns+` FROM media m
-		WHERE TRIM(ai_tags) != '' AND id NOT IN (SELECT media_id FROM remote_media)`); err != nil {
+	var unsent []*mediaRecord
+	if err := s.db.SelectContext(ctx, &unsent, `SELECT id, path_original, path_large, path_medium, path_small, ai_tags FROM media
+		WHERE ai_tags != '' AND id NOT IN (SELECT media_id FROM remote_media)`); err != nil {
 		return false, fmt.Errorf("server: remote media: list unsent: %w", err)
 	}
-	if len(rows) == 0 {
+	if len(unsent) == 0 {
 		return false, nil
 	}
-	tags, err := s.remoteGalleryTags(ctx)
+	byTag, known := indexMediaTags(unsent), make(map[string]bool)
+	sendable := func(tag string) bool {
+		found, ok := known[tag]
+		if !ok {
+			found = slices.ContainsFunc(byTag.with(tag), func(m *mediaRecord) bool {
+				_, files := s.sendableMedia(localMediaRow{mediaRecord: *m})
+				return len(files) > 0
+			})
+			known[tag] = found
+		}
+		return found
+	}
+	if slices.ContainsFunc(frontSectionGalleryTags(s.loadSiteStructure(ctx).FrontSections), sendable) {
+		return true, nil
+	}
+	bodies, err := s.galleryArticleBodies(ctx)
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(rows, func(m localMediaRow) bool {
-		if !taggedAny(m.AITags, tags) {
-			return false
-		}
-		_, files := s.sendableMedia(m)
-		return len(files) > 0
+	return slices.ContainsFunc(bodies, func(body string) bool {
+		return slices.ContainsFunc(markdown.WrittenGalleryTags(body), sendable) && slices.ContainsFunc(galleryTagsIn(body), sendable)
 	}), nil
 }
 

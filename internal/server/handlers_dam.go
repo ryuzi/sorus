@@ -453,6 +453,58 @@ func mediaTagMatchArg(tag string) string {
 	return "%," + escapeLike(tag) + ",%"
 }
 
+// mediaTagged は、画像のタグ aiTags に tag が付いているか。一致の決まりは mediaTagMatchSQL と同じ（英字の大小は区別しない）。
+func mediaTagged(aiTags, tag string) bool {
+	return strings.Contains(","+mediaTagKey(aiTags)+",", ","+lowerASCII(tag)+",")
+}
+
+// mediaByTag は、画像をタグごとに引けるようにまとめたもの。一致の決まりは mediaTagged と同じ。
+type mediaByTag struct {
+	all    []*mediaRecord
+	tagged map[string][]*mediaRecord
+}
+
+func indexMediaTags(list []*mediaRecord) mediaByTag {
+	m := mediaByTag{all: list, tagged: make(map[string][]*mediaRecord)}
+	for _, p := range list {
+		for tag := range strings.SplitSeq(mediaTagKey(p.AITags), ",") {
+			if same := m.tagged[tag]; len(same) == 0 || same[len(same)-1] != p {
+				m.tagged[tag] = append(same, p)
+			}
+		}
+	}
+	return m
+}
+
+// with は、tag の付いた画像を、渡された順のまま返す。
+func (m mediaByTag) with(tag string) []*mediaRecord {
+	key := mediaTagKey(tag)
+	if !strings.Contains(key, ",") {
+		return m.tagged[key]
+	}
+	var out []*mediaRecord // 続けて付いている2つ以上のタグ。
+	for _, p := range m.all {
+		if mediaTagged(p.AITags, tag) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// mediaTagKey は、比べるときの形にした画像のタグ。
+func mediaTagKey(aiTags string) string {
+	return lowerASCII(strings.ReplaceAll(aiTags, ", ", ","))
+}
+
+func lowerASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		return r
+	}, s)
+}
+
 // searchMedia は q の並び順（既定は撮影日の新しい順）で q に合う画像の 1 ページ分と、条件に合う総数を返す。
 func (s *Server) searchMedia(q mediaQuery) ([]mediaRecord, int, error) {
 	return s.searchMediaRange(context.Background(), q, q.PerPage, (q.Page-1)*q.PerPage)

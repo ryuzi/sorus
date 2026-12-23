@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"sorus/internal/article"
@@ -22,18 +24,23 @@ import (
 // publishSettingReflected は、最後に成功した「サイトに反映」で送った内容の印（readerContent）を保存する settings のキー。
 const publishSettingReflected = "publish_reflected_content"
 
-// readerArticle は書き出す記事・固定ページ1つ。Version は記事を保存するたびに増える番号。
-type readerArticle struct {
-	publicArticle
-	Version int64 `db:"version"`
-}
+// readerArticlesQuery は、読者に見える記事・固定ページを1つずつ表す行。引数は、著者名を出すか（authorShown の showAuthor）と
+// publishedCondition のもの。使う列は、記事の本文をたどらずに済むよう、すべて索引 idx_articles_reader（schemaV27）に入れる。
+const readerArticlesQuery = `SELECT json_array(a.id, a.version, a.published_at,
+		CASE WHEN ? OR a.doi != '' OR a.journal_name != '' OR a.conference_name != '' OR a.co_authors != ''
+			THEN COALESCE(NULLIF(u.display_name, ''), u.username) END)
+	FROM articles a LEFT JOIN users u ON u.id = a.author_id
+	WHERE ` + publishedCondition
 
 // readerContent は、公開先 destination に公開サイトの URL baseURL で書き出すサイトの、読者に見えるものの印を返す。
 //
 //   - 設定は siteSetting.shown の決まりどおり（ほかのサイトが表示するときは shownInPages を数えない）。
-//   - 記事・固定ページは、今、読者に見えるもの（予約の時刻を迎えたものを含む）。著者名は、出すときだけ数える。
+//   - 記事・固定ページは、今、読者に見えるもの（予約の時刻を迎えたものを含む）。中身は、保存するたびに増える番号（version）で見分ける。
+//     著者名は、出すとき（authorShown）だけ数える。
 //   - カテゴリは、ページのあるもの（categoryPagesByLang）。
 //   - 画像の説明・タグは、ギャラリーに出るもの（readerGalleries）。記事の本文の画像の説明は、記事が持っている。
+//
+// 管理画面を開くたびに求めるため、記事の本文は、ギャラリーのあるものだけを読む。
 func (s *Server) readerContent(ctx context.Context, destination, baseURL string) (string, error) {
 	external := s.externalSite()
 	settings, err := s.readSiteSettings(ctx, s.db)
@@ -48,19 +55,10 @@ func (s *Server) readerContent(ctx context.Context, destination, baseURL string)
 	}
 
 	now := s.nowFor(ctx)
-	var rows []readerArticle
-	if err := s.db.SelectContext(ctx, &rows, `SELECT a.id, a.version, a.published_at, a.doi, a.journal_name, a.conference_name, a.co_authors,
-			COALESCE(NULLIF(u.display_name, ''), u.username, '') AS author_name`+publicArticleFrom+
-		`WHERE `+publishedCondition+s.enExcludedCondition()+` ORDER BY a.id`, article.StatusPublished, now); err != nil {
+	var articles []string
+	if err := s.db.SelectContext(ctx, &articles, readerArticlesQuery+s.enExcludedCondition()+` ORDER BY a.published_at, a.id`,
+		s.getShowAuthor(), article.StatusPublished, now); err != nil {
 		return "", fmt.Errorf("server: reader content: list articles: %w", err)
-	}
-	showAuthor := s.getShowAuthor()
-	articles := make([][]any, len(rows))
-	for i, a := range rows {
-		if !authorShown(showAuthor, a.IsScholarly()) {
-			a.AuthorName = ""
-		}
-		articles[i] = []any{a.ID, a.Version, a.PublishedAt, a.AuthorName}
 	}
 	var attachments []struct {
 		ID, Filename string
@@ -86,11 +84,11 @@ func (s *Server) readerContent(ctx context.Context, destination, baseURL string)
 			categories = append(categories, []string{lang, c.Slug, c.Name, c.Description})
 		}
 	}
-	top, inArticles, err := s.readerGalleries(ctx, external)
+	galleries, err := s.readerGalleries(ctx, external)
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal([]any{destination, external, settings, articles, attachments, categories, top, inArticles})
+	raw, err := json.Marshal([]any{destination, external, settings, articles, attachments, categories, galleries})
 	if err != nil {
 		return "", err
 	}
@@ -98,53 +96,82 @@ func (s *Server) readerContent(ctx context.Context, destination, baseURL string)
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// readerGalleries は、公開サイトのギャラリー（トップページと、公開中の記事の本文の :::gallery）に出る画像を返す。記事のものは、書き出しと
-// 同じ描画の HTML にして、枚数・年別の絞り込みなどの指定のとおりに数える。
-func (s *Server) readerGalleries(ctx context.Context, external bool) (top [][]markdown.GalleryImage, inArticles []string, err error) {
+// readerGallery は公開サイトのギャラリー1つと、それに出る画像。
+type readerGallery struct {
+	markdown.TagGallery
+	Pictures [][]string
+}
+
+// readerGalleries は、公開サイトのギャラリー（トップページと、公開中の記事の本文の :::gallery）と、それに出る画像の説明を返す。画像は
+// resolveGalleryPage と同じ決まりで選ぶ。画像のファイルは ID ごとに決まっていて変わらないため、ID で見分ける。
+func (s *Server) readerGalleries(ctx context.Context, external bool) ([]readerGallery, error) {
+	var galleries []readerGallery
+	seen := make(map[markdown.TagGallery]bool) // 同じギャラリーを使う記事が多くても、1回だけ数える。
+	add := func(g markdown.TagGallery) {
+		if g.Sort == "random" { // 並びと、枚数を指定したときに選ぶ画像は、書き出すたびに変わる。出ることのある画像をすべて数える。
+			g.Sort, g.Limit = "latest", 0
+		}
+		if !seen[g] {
+			seen[g] = true
+			galleries = append(galleries, readerGallery{TagGallery: g})
+		}
+	}
 	if !external { // ほかのサイトに渡す記事データに、トップページのギャラリーは無い。
 		for _, section := range s.loadSiteStructure(ctx).FrontSections {
-			if section.Type != FrontSectionGallery || strings.TrimSpace(section.Tag) == "" {
-				continue
+			if section.Type == FrontSectionGallery && strings.TrimSpace(section.Tag) != "" {
+				add(markdown.TagGallery{GalleryQuery: markdown.GalleryQuery{Tag: section.Tag, Limit: section.galleryLimit()}})
 			}
-			images, err := s.resolveGallery(markdown.GalleryQuery{Tag: section.Tag, Limit: section.galleryLimit()})
-			if err != nil {
-				return nil, nil, err
-			}
-			for i := range images {
-				images[i].Years = "" // 年別の絞り込みは、記事のギャラリーだけにある。
-			}
-			top = append(top, images)
 		}
 	}
 	bodies, err := s.galleryArticleBodies(ctx)
 	if err != nil {
-		return nil, nil, err
-	}
-	pages := make(map[markdown.GalleryQuery]markdown.GalleryPage) // 同じギャラリーを使う記事が多くても、1回だけ読む。
-	resolve := func(q markdown.GalleryQuery) (markdown.GalleryPage, error) {
-		if q.Sort == "random" { // 並びと、枚数を指定したときに選ぶ画像は、書き出すたびに変わる。出ることのある画像をすべて数える。
-			q.Sort, q.Limit = "latest", 0
-		}
-		page, ok := pages[q]
-		if ok {
-			return page, nil
-		}
-		page, err := s.resolveGalleryPage(q, q.Limit > 0)
-		pages[q] = page
-		return page, err
+		return nil, err
 	}
 	for _, body := range bodies {
-		res, err := markdown.RenderWithGalleryOptions(body, markdown.GalleryOptions{Resolver: resolve})
-		if err != nil {
-			return nil, nil, err
+		for _, g := range markdown.TagGalleries(body) {
+			add(g)
 		}
-		inArticles = append(inArticles, res.HTML)
 	}
-	return top, inArticles, nil
+	if len(galleries) == 0 {
+		return nil, nil
+	}
+
+	var pictures []*mediaRecord // 新しい順。
+	if err := s.db.SelectContext(ctx, &pictures, `SELECT id, alt, caption, ai_tags, width FROM media m
+		WHERE ai_tags != '' AND mime_type NOT LIKE 'video/%' ORDER BY `+mediaSortOrders[mediaSortTakenDesc]); err != nil {
+		return nil, fmt.Errorf("server: reader content: list gallery pictures: %w", err)
+	}
+	byTag := indexMediaTags(pictures)
+	for i := range galleries {
+		g := &galleries[i]
+		candidates := byTag.with(g.Tag)
+		if g.Sort == "oldest" {
+			candidates = slices.Clone(candidates)
+			slices.Reverse(candidates)
+		}
+		for _, p := range candidates {
+			if p.Width < g.MinWidth {
+				continue
+			}
+			picture := []string{p.ID, p.Alt, p.Caption}
+			if g.Years {
+				picture = append(picture, markdown.GalleryYearList(p.AITags))
+			}
+			if g.Pictures = append(g.Pictures, picture); len(g.Pictures) == g.Limit {
+				break
+			}
+		}
+	}
+	return galleries, nil
 }
 
 // staticChangesPending は、公開先へまだ送っていない、読者に見える変更があるか。調べられなければ、あるとは言わずにエラーを返す。
 func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool, error) {
 	content, err := s.readerContent(context.WithValue(ctx, exportNowKey{}, now.UTC()), s.loadPublishConfig().destinationID(), s.getBaseURL())
 	return err == nil && content != s.getSetting(publishSettingReflected, ""), err
+}
+
+// staticPendingCheck は、staticChangesPending を、要るときに1回だけ調べる関数を返す（1つの画面のいくつかの場所で使う）。
+func (s *Server) staticPendingCheck(ctx context.Context, now time.Time) func() (bool, error) {
+	return sync.OnceValues(func() (bool, error) { return s.staticChangesPending(ctx, now) })
 }

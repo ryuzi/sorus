@@ -250,7 +250,8 @@ func (s *Server) headlessViewFor(c echo.Context) headlessView {
 	if method == publishMethodRemote {
 		v.BackURL = "/admin/settings/remote"
 	}
-	v.Summary = s.publishSummary(c.Request().Context(), method, s.currentPublishStatus())
+	ctx := c.Request().Context()
+	v.Summary = s.publishSummary(ctx, method, s.currentPublishStatus(), s.staticPendingCheck(ctx, s.now()))
 	if site := s.publicSourceURL(method); site != "" {
 		v.SiteDataURL = strings.TrimRight(site, "/") + headlessDataPrefix + "/site.json"
 	}

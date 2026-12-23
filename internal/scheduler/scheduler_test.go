@@ -403,8 +403,8 @@ func TestDueQueriesUseStatusIndex(t *testing.T) {
 		if err := db.Select(&plan, "EXPLAIN QUERY PLAN "+q.query, q.args...); err != nil {
 			t.Fatalf("explain %s: %v", name, err)
 		}
-		if len(plan) == 0 || !strings.Contains(plan[0].Detail, "USING INDEX idx_articles_status_published_at") {
-			t.Errorf("%s query plan %+v does not use idx_articles_status_published_at", name, plan)
+		if len(plan) == 0 || !strings.Contains(plan[0].Detail, "INDEX idx_articles_reader") {
+			t.Errorf("%s query plan %+v does not use idx_articles_reader", name, plan)
 		}
 	}
 }

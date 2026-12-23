@@ -160,8 +160,8 @@ var approvedYouTubeSrcPattern = regexp.MustCompile(`\bsrc="https://www\.youtube-
 // policy は生成後に状態を変更しないため、並行に使用してよい。
 var policy = newPolicy()
 
-func newMarkdown(opts GalleryOptions, tabs *tabsState) goldmark.Markdown {
-	return goldmark.New(
+func newMarkdown(opts GalleryOptions, tabs *tabsState, more ...goldmark.Option) goldmark.Markdown {
+	return goldmark.New(append(more,
 		goldmark.WithExtensions(
 			// extension.GFM 相当。表の揃えは UGCPolicy が style 属性を落とすため align 属性で出力する。
 			extension.NewTable(extension.WithTableCellAlignMethod(extension.TableCellAlignAttribute)),
@@ -178,7 +178,7 @@ func newMarkdown(opts GalleryOptions, tabs *tabsState) goldmark.Markdown {
 		// 生 HTML は Goldmark で捨てずに出力し、Bluemonday で許可要素のみ残す。
 		// WordPress 由来の本文など、安全な生 HTML を含む記事を扱うため。
 		goldmark.WithRendererOptions(html.WithUnsafe(), renderer.WithNodeRenderers(util.Prioritized(videoRenderer{}, 500))),
-	)
+	)...)
 }
 
 func newPolicy() *bluemonday.Policy {

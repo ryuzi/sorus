@@ -204,8 +204,9 @@ func (s *Server) handleDashboard(c echo.Context) error {
 	user := currentUser(c)
 	data := dashboardData{RemoteSync: s.remoteSyncViewFor(user), TimeZone: now.Format("MST"),
 		CanEditSettings: user.HasRole(auth.RoleAdmin)}
+	pending := s.staticPendingCheck(ctx, now)
 	if data.CanEditSettings {
-		data.PublishAttention, data.PublishPending = s.dashboardPublishAttention(c, now)
+		data.PublishAttention, data.PublishPending = s.dashboardPublishAttention(c, pending)
 		if s.cfg.Desktop {
 			data.BackupAttention = s.autoBackupView(false).needsAttention()
 		}
@@ -233,7 +234,7 @@ func (s *Server) handleDashboard(c echo.Context) error {
 	}
 	data.Drafts, data.Reviews = counts[article.StatusDraft], counts[article.StatusReview]
 	data.Scheduled = counts[article.StatusScheduled]
-	if data.Onboarding, err = s.dashboardOnboarding(ctx, user); err != nil {
+	if data.Onboarding, err = s.dashboardOnboarding(ctx, user, pending); err != nil {
 		return err
 	}
 	if data.Onboarding.Show && !data.Onboarding.Destination {

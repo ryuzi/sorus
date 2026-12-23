@@ -207,7 +207,7 @@ func TestPublishSummaryAllStates(t *testing.T) {
 			if tc.ctx != nil {
 				ctx = tc.ctx()
 			}
-			got := env.server.publishSummary(ctx, tc.method, tc.status)
+			got := env.server.publishSummary(ctx, tc.method, tc.status, env.server.staticPendingCheck(ctx, time.Now()))
 			if got.State != tc.want {
 				t.Fatalf("publishSummary state = %q, want %q", got.State, tc.want)
 			}
