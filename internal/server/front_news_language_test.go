@@ -14,7 +14,8 @@ import (
 	"sorus/internal/article"
 )
 
-var newsTitlePattern = regexp.MustCompile(`(?:ja|en|blank)-news-\d{2}`)
+// newsTitlePattern は記事のカード1枚につき1回、題名（.card-title のリンクの文字）を取り出す。
+var newsTitlePattern = regexp.MustCompile(`<h2 class="card-title"><a href="[^"]*">([^<]*)</a>`)
 
 // frontNewsTitles はトップの新着記事の欄に並ぶ記事のタイトルを、並んでいる順に返す。欄が無ければ空。
 func frontNewsTitles(body string) []string {
@@ -23,7 +24,11 @@ func frontNewsTitles(body string) []string {
 		return nil
 	}
 	news, _, _ = strings.Cut(news, "</section>")
-	return slices.Compact(newsTitlePattern.FindAllString(news, -1))
+	var titles []string
+	for _, card := range newsTitlePattern.FindAllStringSubmatch(news, -1) {
+		titles = append(titles, card[1])
+	}
+	return titles
 }
 
 // seedFrontNewsSite は固定ページをトップにした日英のサイトを作る。日本語と英語の記事は公開日時が交互に並び、
