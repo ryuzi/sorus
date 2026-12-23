@@ -757,7 +757,7 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 	return s.renderPublic(c, http.StatusOK, "index", p)
 }
 
-// articleTagCategoryID は、記事一覧の表示する記事 slug（article_tag。保存のときにスラッグへ直してある。saveSiteStructureTx）が
+// articleTagCategoryID は、記事一覧の表示する記事 slug（article_tag。保存のときにスラッグへ直してある。checkSiteStructure）が
 // 指すカテゴリの ID を返す。該当するカテゴリが無ければ -1（どの記事も当たらない）。
 func (s *Server) articleTagCategoryID(slug string) (int64, error) {
 	var id int64

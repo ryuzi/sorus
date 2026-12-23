@@ -522,7 +522,7 @@ magazine の先頭カードでも、画像表示がオフで `.card-media` 自�
 | magazine 先頭・メディアあり | magazine の先頭カードに `.card-media` がある（画像あり・プレースホルダのどちらも含む） | 先頭カードに `:has(.card-media)` が一致 | 768px 以上で全幅＋2列 grid。メディアは高さ100%・最小240px、本文は padding 24px・縦中央、抜粋4行、タイトル1.4rem |
 | magazine 先頭・メディアなし | magazine の先頭カードで画像表示がオフ | `.card--no-media`（非公開） | 768px 以上でも2列 grid にはならず、全幅の1列カード。タイトルだけ1.4rem、地は `--surface` |
 
-カテゴリを指定したフロント／通常トップの article_list 節のカードにも、`HideCardMedia`（画像を表示しない設定）と著者表示オフが効く。カード表示設定の適用は `applyCardDisplaySettings`（cardLists 経由）に一元化されていて、全セクションのカードへ同じ設定が届く（回帰テスト: TestApplyCardDisplaySettingsCoversFrontSections）。
+カテゴリを指定したフロント／通常トップの article_list 節のカードにも、記事カードの画像を表示しない設定（`show_article_card_images`）と著者表示オフが効く。記事カードは `publicPage.ArticleCard` が設定を付けて渡すため、全セクションのカードへ同じ設定が届く（回帰テスト: TestApplyCardDisplaySettingsOnArticleTagSections）。
 
 ## 3. フロントカード（固定ページのカード節）
 

@@ -47,7 +47,7 @@ var catalog = map[Lang]map[string]string{
 		"login_error": "ユーザー名またはパスワードが違います", "welcome": "ようこそ",
 		"search": "検索", "search_article": "記事を検索",
 		"not_found": "ページが見つかりません",
-		// 管理画面で権限が無い・ログインしていないとき（Server.adminDenied）と、モーダルの閉じるボタン
+		// 管理画面で権限が無い・ログインしていないとき（Server.adminError）と、モーダルの閉じるボタン
 		"admin_error_title": "完了できませんでした", "admin_error_desc": "しばらくしてから、もう一度お試しください。直らないときはサイト管理者に連絡してください。",
 		"access_denied_title": "この操作を行う権限がありません",
 		"access_denied_desc":  "できる操作は、ユーザーの役割（管理者・編集者・ライター）で決まります。必要なときは、サイトの管理者に役割の変更を頼んでください。",

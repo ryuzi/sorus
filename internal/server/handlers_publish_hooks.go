@@ -82,7 +82,7 @@ var (
 
 // normalizeDeployHookURL は「公開したら知らせる URL」を確かめて返す。https で、ホストがあり、ID・パスワードとフラグメントが
 // 無い URL だけを許す。この PC・社内を指す名前（localhost・私有の IP アドレスなど）は保存の時点で断る（名前の解決のあとの
-// 確認は送るたびに sendDeployHook が行う）。
+// 確認は送るたびに deployHookConfig.send が行う）。
 func normalizeDeployHookURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)

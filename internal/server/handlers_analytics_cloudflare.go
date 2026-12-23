@@ -7,7 +7,7 @@ package server
 // 問い合わせは internal/analytics/cloudflare.go に閉じ込め、ここでは設定の保存・接続テスト・記事との照合だけを行う。
 //
 // 秘密情報: API トークンは公開先の秘密情報と同じく settings に保存し、画面に出さない（空欄で保存すれば保存済みのものを
-// 使い続ける）。ログ・誤りの文・画面の1行に出さない。公開サーバーへは送らない（remoteGeneralSettings に含めない）。
+// 使い続ける）。ログ・誤りの文・画面の1行に出さない。公開サーバーへは送らない（siteSettings に含めない）。
 
 import (
 	"context"
