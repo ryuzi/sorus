@@ -126,7 +126,7 @@
               <div{{if $d.Multilingual}} class="grid gap-3 sm:grid-cols-2"{{end}}>
                 <div>
                   <label for="section-title-{{$section.Index}}" class="block text-sm font-medium text-neutral-800">{{$.T "structure_section_title"}}</label>
-                  <input id="section-title-{{$section.Index}}" name="section_title" value="{{$section.Title}}" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
+                  <input id="section-title-{{$section.Index}}" name="section_title" value="{{$section.Title}}" placeholder="{{if eq $section.Type "article_list"}}{{$d.Japanese.T "structure_section_article_title_default"}}{{else}}{{$d.Japanese.T "structure_section_gallery_title_default"}}{{end}}" data-article-placeholder="{{$d.Japanese.T "structure_section_article_title_default"}}" data-gallery-placeholder="{{$d.Japanese.T "structure_section_gallery_title_default"}}" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
                 </div>
                 {{if $d.Multilingual}}
                 <div>

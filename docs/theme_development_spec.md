@@ -252,7 +252,7 @@ flowchart LR
 ### 記事一覧（トップ・記事の一覧・カテゴリ）
 
 ```html
-<h1 class="page-title">新着記事</h1>
+<h1 class="page-title">新着記事</h1>              <!-- トップは「記事の一覧」のセクションに入れた見出し。空なら「新着記事」 -->
 <p class="lead">カテゴリの説明</p>                  <!-- カテゴリのページだけ -->
 <div class="card-grid">
   <article class="card">

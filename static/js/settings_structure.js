@@ -78,7 +78,7 @@
     const layout = row.querySelector('[name="section_layout"]');
     const linkLabel = row.querySelector('[data-hero-text]');
     const linkInputs = row.querySelectorAll('[data-hero-placeholder]');
-    const titleInputEn = row.querySelector('[data-article-placeholder]');
+    const titleInputs = row.querySelectorAll('[data-article-placeholder]');
     function sync() {
       const kind = type.value;
       const hero = kind === 'hero';
@@ -89,8 +89,8 @@
       for (const input of linkInputs) {
         input.placeholder = hero ? input.dataset.heroPlaceholder : input.dataset.galleryPlaceholder;
       }
-      if (titleInputEn) {
-        titleInputEn.placeholder = kind === 'article_list' ? titleInputEn.dataset.articlePlaceholder : titleInputEn.dataset.galleryPlaceholder;
+      for (const input of titleInputs) {
+        input.placeholder = kind === 'article_list' ? input.dataset.articlePlaceholder : input.dataset.galleryPlaceholder;
       }
       layout.value = kind === 'gallery' ? layout.value || 'justified' : '';
     }

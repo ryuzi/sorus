@@ -1504,6 +1504,7 @@ type structureSettingsData struct {
 	Sections          []frontSectionForm
 	FrontSectionTypes []FrontSectionType
 	Multilingual      bool
+	Japanese          i18n.Translator
 	English           i18n.Translator
 	Rows              []structureRow
 	FrontPage         structureSelect
@@ -1919,6 +1920,7 @@ func (s *Server) renderStructure(c echo.Context, code int, st SiteStructure, uns
 	d := structureSettingsData{
 		FrontSectionTypes: []FrontSectionType{FrontSectionHero, FrontSectionCards, FrontSectionGallery, FrontSectionArticleList},
 		Multilingual:      s.isMultilingualEnabled(),
+		Japanese:          i18n.Translator{Lang: "ja"},
 		English:           i18n.Translator{Lang: "en"},
 		Types:             menuItemTypes,
 		Unsaved:           unsaved,
