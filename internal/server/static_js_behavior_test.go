@@ -324,7 +324,7 @@ async function settingsConflictScenario() {
   assert.ok(!p.dialog.open);
   assert.strictEqual(p.result.textContent, "反映しました");
 
-  // 重なった項目だけを並べ、初めは「公開サーバーの内容」を選んでおく。
+  // 重なった項目だけを並べ、初めはどちらも選ばない（どちらかを選んでおくと、そのまま押したときに片方の人の変更が黙って消える）。
   p = conflictPage();
   const name = conflict("site_name", "サイト名", "A の名前", "B の名前");
   const image = conflict("site_og_image", "共有画像", "", "", { note: "細かな違い", icon: true, server: { text: "公開中", image: "data:a" }, local: { text: "この PC" } });
@@ -333,7 +333,17 @@ async function settingsConflictScenario() {
   assert.strictEqual(p.items().length, 2);
   assert.deepStrictEqual([p.text(0, "server"), p.text(0, "local")], ["A の名前", "B の名前"]);
   assert.strictEqual(p.items()[0].querySelector("[data-conflict-label]").textContent, "サイト名");
-  assert.ok(p.radio(0, "server").checked && !p.radio(0, "local").checked, "the server side must be chosen first");
+  const nothingChosen = () => {
+    p.items().forEach((item) => item.querySelectorAll('input[type="radio"]').forEach((r) => {
+      assert.ok(!r.checked, "nothing may be chosen in advance");
+      assert.strictEqual(r.getAttribute("required"), "", "the browser must ask for a choice in each item");
+    }));
+    const form = p.dialog.querySelector("form"), button = p.byID("settings-conflict-apply");
+    assert.ok(form.getAttribute("novalidate") === null && button.getAttribute("formnovalidate") === null, "the browser must check the choices");
+    assert.ok(button.getAttribute("type") === "submit" && button.getAttribute("disabled") === null);
+    assert.strictEqual(p.byID("settings-conflict-cancel").getAttribute("type"), "button", "leaving must not ask for the choices");
+  };
+  nothingChosen();
   assert.notStrictEqual(p.radio(0, "server").name, p.radio(1, "server").name, "each item is its own group");
   assert.strictEqual(p.radio(0, "server").name, p.radio(0, "local").name);
   assert.ok(p.items()[0].querySelector("[data-conflict-note]").hidden);
@@ -346,6 +356,7 @@ async function settingsConflictScenario() {
   assert.ok(!p.button.disabled, "the button must work again after closing");
 
   // 選んでいる間にさらに変わったら、変わった項目だけをもう一度尋ね、ほかの項目は選んだ結果のまま送る。
+  p.pick(0, "server");
   p.pick(1, "local");
   const changed = conflict("site_name", "サイト名", "C の名前", "B の名前");
   await p.apply(asked(changed));
@@ -354,7 +365,7 @@ async function settingsConflictScenario() {
     { key: "site_og_image", seen: "s-", mine: "m-", keep: false },
   ]);
   assert.ok(p.dialog.open && p.items().length === 1 && !p.byID("settings-conflict-again").hidden);
-  assert.ok(p.radio(0, "server").checked);
+  nothingChosen();
   p.pick(0, "local");
   await p.apply(pushed);
   assert.deepStrictEqual(p.sent[2], [
@@ -380,6 +391,7 @@ async function settingsConflictScenario() {
     p = conflictPage();
     p.dirty = dirty;
     await p.push(asked(name));
+    p.pick(0, "server");
     await p.apply(pushed);
     assert.strictEqual(p.reloaded, dirty ? 0 : 1);
     if (!dirty) assert.strictEqual(p.flash.message, "反映しました");

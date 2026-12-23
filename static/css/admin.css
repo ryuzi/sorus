@@ -332,6 +332,9 @@ details[open] > summary .settings-chevron { transform: rotate(180deg); }
 .settings-conflict-side:hover { border-color: #a1a1aa; }
 .settings-conflict-side:has(input:checked) { border-color: var(--admin-ink); box-shadow: 0 0 0 1px var(--admin-ink); }
 .settings-conflict-side:has(input:focus-visible) { outline: 2px solid #0284c7; outline-offset: 2px; }
+/* 選んでいない項目へ移ったとき（ブラウザの必須の確認）、項目の名前も見えるようにし、どの項目かを枠で示す。 */
+.settings-conflict-side input { scroll-margin-top: 4rem; }
+.settings-conflict-side:has(input:user-invalid) { border-color: #e11d48; }
 .settings-conflict-name { display: flex; align-items: center; gap: .5rem; font-size: .75rem; font-weight: 600; color: #52525b; }
 .settings-conflict-name input { flex: none; width: 1rem; height: 1rem; accent-color: var(--admin-ink); }
 .settings-conflict-text { font-size: .875rem; color: var(--admin-ink); white-space: pre-line; overflow-wrap: anywhere; }
