@@ -1663,9 +1663,8 @@ var catalog = map[Lang]map[string]string{
 		"remote_offset_invalid":               "offset は0以上の整数で指定してください",
 		"remote_receive_note_new":             "あなたが受け取った記事として、この PC に入れます。",
 		"remote_receive_note_existing":        "今ある記事の書き手のまま受け取ります。",
-		"remote_push_done":                    "基本設定・カテゴリ・サイト構成を公開サーバーへ反映しました",
-		"remote_push_done_media":              "フォトギャラリーの画像を公開サーバーへ反映しました",
-		"remote_push_done_theme":              "基本設定・カテゴリ・サイト構成と、独自テーマ「%s」のファイルを公開サーバーへ反映しました",
+		"remote_push_done":                    "%sを公開サーバーへ反映しました",
+		"remote_push_done_theme":              "外観（独自テーマ「%s」）",
 		// 管理画面テンプレート（layout・login・setup・oauth・記事一覧・届いた原稿）の文言
 		"admin_layout_push_to_public_server":             "公開サーバーへの反映",
 		"admin_layout_photo_gallery_media":               "フォトギャラリー／メディア",
@@ -4696,9 +4695,8 @@ var catalog = map[Lang]map[string]string{
 		"remote_offset_invalid":               "Specify offset as an integer of 0 or more.",
 		"remote_receive_note_new":             "It is added to this PC as an article you received.",
 		"remote_receive_note_existing":        "It is received with the current article's author unchanged.",
-		"remote_push_done":                    "Sent the site settings, categories, and site structure to the publish server.",
-		"remote_push_done_media":              "Sent the photo gallery pictures to the publish server.",
-		"remote_push_done_theme":              "Sent the site settings, categories, the site structure, and the files of the custom theme \"%s\" to the publish server.",
+		"remote_push_done":                    "Sent to the publish server: %s",
+		"remote_push_done_theme":              "Appearance (custom theme \"%s\")",
 		// Admin template text (layout, login, setup, oauth, article list, manuscripts)
 		"admin_layout_push_to_public_server":             "Send to the publish server",
 		"admin_layout_photo_gallery_media":               "Photo gallery / media",

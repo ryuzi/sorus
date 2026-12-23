@@ -1222,6 +1222,16 @@ const (
 	remoteDirtyMedia = "media"
 )
 
+// remoteDirtyKinds は種類を共通バナーと反映の結果に並べる順、remoteDirtyLabels はその名前（辞書のキー）。
+var (
+	remoteDirtyKinds  = []string{remoteDirtyGeneral, remoteDirtyCategory, remoteDirtyTheme, remoteDirtyStructure, remoteDirtyMedia}
+	remoteDirtyLabels = map[string]string{remoteDirtyGeneral: "settings_nav_general", remoteDirtyCategory: "categories",
+		remoteDirtyTheme: "settings_nav_appearance", remoteDirtyStructure: "structure", remoteDirtyMedia: "admin_layout_photo_gallery_media"}
+)
+
+// RemoteDirtyLabel は未反映の種類 kind の名前。
+func (p page) RemoteDirtyLabel(kind string) string { return p.T(remoteDirtyLabels[kind]) }
+
 // connected は公開サーバーの接続先とトークンが保存されているか。
 func (c remoteConfig) connected() bool { return c.URL != "" && c.Token != "" }
 

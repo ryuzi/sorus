@@ -223,7 +223,7 @@ func TestMediaDeletedOnOtherPCStaysDeleted(t *testing.T) {
 // 「公開サーバーへ反映する」は、公開サーバーが受け取ったものだけを知らせる。何も届いていなければ、反映したとは言わない。
 func TestPushTellsOnlyWhatArrived(t *testing.T) {
 	t.Parallel()
-	const pictures, settings = "フォトギャラリーの画像を公開サーバーへ反映しました", "基本設定・カテゴリ・サイト構成を公開サーバーへ反映しました"
+	const pictures, settings = "フォトギャラリー／メディアを公開サーバーへ反映しました", "基本設定を公開サーバーへ反映しました"
 	p := newGalleryPCs(t, auth.RoleAdmin)
 	push := func(step, want string) {
 		t.Helper()
@@ -265,6 +265,12 @@ func TestPushTellsOnlyWhatArrived(t *testing.T) {
 	changeSetting(t, p.b.local.server, "site_name", "B の名前")
 	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"もう一度直した正門"}})
 	push("settings", settings)
+
+	// 種類は、共通バナーと同じ言葉・同じ順で、届いたものだけを並べる。
+	changeSetting(t, p.b.local.server, "site_name", "B の店")
+	changeSetting(t, p.b.local.server, settingShowArticleCardImages, "0")
+	editMedia(t, p.b, p.admB, p.hall, url.Values{"alt": {"B の講堂"}})
+	push("settings and a description", "基本設定・外観・フォトギャラリー／メディアを公開サーバーへ反映しました")
 
 	// 重なった項目に、すべて公開サーバーの内容を選んだとき。
 	syncPC(t, p.a)

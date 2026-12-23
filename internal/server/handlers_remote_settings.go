@@ -36,8 +36,11 @@ type settingsPushChoice struct {
 // いない・分からない）を含める。何も届いていなければ（届け先の無い変更だけだった・どれも公開サーバーの内容を選んだ）空。
 type settingsPushResult struct {
 	status int
-	// mediaArrived は、画像か画像の説明が公開サーバーに届いたか。
-	mediaArrived  bool
+	// arrived は、公開サーバーに届いた変更の種類（remoteDirtyGeneral など）。note は、その後に続ける AI 機能の結果。
+	arrived []string
+	note    string
+	// theme は、ファイルといっしょに届いた独自テーマの名前（無ければ空）。
+	theme         string
 	Message       string                    `json:"message"`
 	RemoteStatus  int                       `json:"remote_status"`
 	DirtySettings []string                  `json:"dirty_settings"`
@@ -50,6 +53,24 @@ type settingsPushResult struct {
 	OutcomeUnknown bool `json:"outcome_unknown,omitempty"`
 	// Partial は、設定は反映したが、フォトギャラリーの画像を反映できなかったか。
 	Partial bool `json:"partial,omitempty"`
+}
+
+// arrivedMessage は、届いた変更の種類だけを、共通バナーと同じ言葉・順で伝える文を返す。何も届いていなければ空。
+func (r *settingsPushResult) arrivedMessage(lang string) string {
+	var labels []string
+	for _, kind := range remoteDirtyKinds {
+		switch {
+		case !slices.Contains(r.arrived, kind):
+		case kind == remoteDirtyTheme && r.theme != "":
+			labels = append(labels, i18n.Translate(lang, "remote_push_done_theme", r.theme))
+		default:
+			labels = append(labels, i18n.Translate(lang, remoteDirtyLabels[kind]))
+		}
+	}
+	if len(labels) == 0 {
+		return ""
+	}
+	return i18n.Translate(lang, "remote_push_done", strings.Join(labels, i18n.Translate(lang, "remote_dirty_separator"))) + r.note
 }
 
 // handleRemoteSettingsPush は、この PC で変えたもの（設定・カテゴリ、フォトギャラリーの画像、公開サーバーに届いていない記事）のうち、
@@ -121,14 +142,11 @@ func (s *Server) pushRemoteChanges(c echo.Context, cfg remoteConfig, sender remo
 	if err != nil || done.status != http.StatusOK {
 		return done, err
 	}
-	if done, err = s.pushRemoteGallery(c, cfg, done); err == nil && done.Message == "" && done.mediaArrived {
-		done.Message = i18n.Translate(string(language(c)), "remote_push_done_media")
-	}
-	return done, err
+	return s.pushRemoteGallery(c, cfg, done)
 }
 
-// pushRemoteSettings は、この PC で変えた設定・カテゴリと画像の説明 settings を反映する。pending は比べたときの記録。結果の Message は
-// 届いた設定・カテゴリだけを伝える。
+// pushRemoteSettings は、この PC で変えた設定・カテゴリと画像の説明 settings を反映する。pending は比べたときの記録。反映できたら、結果に
+// 届いたもの（arrived）を入れる。
 func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, pending remotePending, settings *SyncSettings) (*settingsPushResult, error) {
 	lang := string(language(c))
 	ctx := c.Request().Context()
@@ -214,27 +232,38 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, pending re
 			c.Logger().Warnf("remote settings push: receive files: %v", err)
 		}
 	}
-	received := func(key string) bool { return slices.Contains(out.Received, key) }
-	isMedia := func(key string) bool { _, _, ok := parseConflictKey(conflictMedia, key); return ok }
-	done := &settingsPushResult{status: http.StatusOK, mediaArrived: slices.ContainsFunc(out.Received, isMedia)}
-	if !settings.RevokeAllMCP && !slices.ContainsFunc(out.Received, func(key string) bool { return !isMedia(key) }) {
-		return done, nil
+	done := &settingsPushResult{status: http.StatusOK}
+	if settings.RevokeAllMCP {
+		done.arrived = append(done.arrived, remoteDirtyGeneral) // 未反映のときと同じ種類にする（remoteDirty）。
 	}
-	done.Message = i18n.Translate(lang, "remote_push_done")
-	if settings.ThemePackage != nil && received(settingTheme) {
-		done.Message = i18n.Translate(lang, "remote_push_done_theme", themeLabel)
+	for _, key := range out.Received {
+		done.arrived = append(done.arrived, changeKind(key))
+	}
+	if settings.ThemePackage != nil && slices.Contains(out.Received, settingTheme) {
+		done.theme = themeLabel
 	}
 	var ai *SyncSettingChange
-	if received(settingAIEnabled) {
+	if slices.Contains(out.Received, settingAIEnabled) {
 		ai = findChange(settings.Changes, settingAIEnabled)
 	}
-	done.Message += remoteAIResultNote(out, ai, settings.RevokeAllMCP)
+	done.note = remoteAIResultNote(out, ai, settings.RevokeAllMCP)
 	return done, nil
 }
 
+// changeKind は、変更のキー key（SyncConflict.Key と同じ形）の、共通バナーに出す種類を返す。
+func changeKind(key string) string {
+	if item, ok := siteSettingFor(key); ok {
+		return item.kind
+	}
+	if _, _, ok := parseConflictKey(conflictMedia, key); ok {
+		return remoteDirtyMedia
+	}
+	return remoteDirtyCategory
+}
+
 // pushRemoteGallery は、フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）に要る画像のうち、公開サーバーに無いものを
-// 送る（handlers_remote_media.go）。done は、先に反映した変更の結果（設定とカテゴリに届いた変更が無ければ Message は空）。送れなかった
-// ときは「フォトギャラリー／メディア」だけが未反映のまま残り、もう一度押せる。
+// 送る（handlers_remote_media.go）。done は、先に反映した変更の結果。合わせて届いたものを Message に入れる。送れなかったときは
+// 「フォトギャラリー／メディア」だけが未反映のまま残り、もう一度押せる。
 func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, done *settingsPushResult) (*settingsPushResult, error) {
 	lang := string(language(c))
 	ctx := c.Request().Context()
@@ -243,6 +272,7 @@ func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, done *setti
 		return nil, err
 	}
 	if len(tags) == 0 {
+		done.Message = done.arrivedMessage(lang)
 		return done, nil
 	}
 	if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteMediaPushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
@@ -258,14 +288,19 @@ func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, done *setti
 			reason = remoteErrorText(lang, re.Status, syncResultCode(re.Status, re.Code))
 		}
 		c.Logger().Warnf("remote settings push: gallery media: %v", err)
-		fail := &settingsPushResult{status: http.StatusBadGateway, Partial: done.Message != "",
-			Message: joinPushNote(lang, done.Message, i18n.Translate(lang, "remote_push_gallery_failed", reason))}
+		done.arrived = slices.DeleteFunc(done.arrived, func(kind string) bool { return kind == remoteDirtyMedia })
+		message := done.arrivedMessage(lang)
+		fail := &settingsPushResult{status: http.StatusBadGateway, Partial: message != "",
+			Message: joinPushNote(lang, message, i18n.Translate(lang, "remote_push_gallery_failed", reason))}
 		if re != nil {
 			fail.RemoteStatus = re.Status
 		}
 		return fail, nil
 	}
-	done.mediaArrived = done.mediaArrived || sent.Arrived
+	if sent.Arrived {
+		done.arrived = append(done.arrived, remoteDirtyMedia)
+	}
+	done.Message = done.arrivedMessage(lang)
 	return done, nil
 }
 

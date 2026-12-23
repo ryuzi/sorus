@@ -268,7 +268,7 @@ func TestRemotePushBannerInLayoutOnly(t *testing.T) {
 		`id="remote-dirty-banner"`,
 		`id="remote-push-settings" data-confirm="{{.RemotePushConfirm}}" data-confirm-ok="{{$.T "remote_push_settings"}}"`,
 		`id="remote-push-result"`,
-		`eq $k "general"`, `eq $k "theme"`, `eq $k "structure"`,
+		`data-remote-dirty-label-general="{{$.RemoteDirtyLabel "general"}}"`, `data-remote-dirty-label-theme="{{$.RemoteDirtyLabel "theme"}}"`, `data-remote-dirty-label-structure="{{$.RemoteDirtyLabel "structure"}}"`,
 		`js/remote_sync.js`,
 	)
 	if n := strings.Count(layout, `id="remote-push-settings"`); n != 1 {

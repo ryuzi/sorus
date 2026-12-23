@@ -193,7 +193,7 @@ func settingChanged(key, value string, set bool, record string, known bool) bool
 // kinds は未反映の設定とカテゴリの種類を、共通バナーに並べる順で返す。
 func (p remotePending) kinds() []string {
 	var kinds []string
-	for _, kind := range []string{remoteDirtyGeneral, remoteDirtyCategory, remoteDirtyTheme, remoteDirtyStructure} {
+	for _, kind := range remoteDirtyKinds {
 		if kind == remoteDirtyCategory && len(p.categories) > 0 || slices.ContainsFunc(p.settings, func(ch SyncSettingChange) bool {
 			item, _ := siteSettingFor(ch.Key)
 			return item.kind == kind

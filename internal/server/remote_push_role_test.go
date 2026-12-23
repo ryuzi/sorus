@@ -133,7 +133,7 @@ func TestEditorTagChangesReachTheGallery(t *testing.T) {
 		t.Helper()
 		var out settingsPushResult
 		expectStatus(t, editor.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-		if out.Message != "フォトギャラリーの画像を公開サーバーへ反映しました" {
+		if out.Message != "フォトギャラリー／メディアを公開サーバーへ反映しました" {
 			t.Errorf("message = %q", out.Message)
 		}
 		if dirty := env.local.server.remoteDirty(t.Context()); slices.Contains(dirty, remoteDirtyMedia) {

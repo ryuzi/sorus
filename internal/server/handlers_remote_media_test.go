@@ -137,7 +137,7 @@ func TestRemoteSettingsPushSyncsTopGalleryMedia(t *testing.T) {
 	expectRedirect(t, adm.postForm("/admin/settings/structure", form), "/admin/settings/structure")
 	expectNotContains(t, env.remote.get("/").Body.String(), `data-gallery-tag="学校"`)
 
-	if msg := pushRemoteSettings(t, adm, http.StatusOK); strings.Contains(msg, "フォトギャラリー") {
+	if msg := pushRemoteSettings(t, adm, http.StatusOK); msg != "サイト構成・フォトギャラリー／メディアを公開サーバーへ反映しました" {
 		t.Fatalf("push = %q", msg)
 	}
 	if got := frontSectionGalleryTags(env.remote.server.loadSiteStructure(t.Context()).FrontSections); !slices.Equal(got, []string{"学校"}) {
