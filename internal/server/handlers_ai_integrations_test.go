@@ -274,8 +274,11 @@ func TestRemoteJoinSyncsAISwitch(t *testing.T) {
 		}
 		res := env.local.loggedIn(admin).postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}})
 		expectRedirect(t, res, "/admin/settings/remote?flash=remote_joined_ai_failed")
-		if st := env.local.server.remoteAIStateSaved(); st != nil {
-			t.Errorf("remote AI state = %+v, want none (nothing was reflected)", st)
+		if err := env.local.server.WaitForMediaSync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if st := env.local.server.remoteAIStateSaved(); st == nil || !st.Enabled {
+			t.Errorf("remote AI state = %+v, want on as on the server (nothing was reflected)", st)
 		}
 		if dirty := env.local.server.remoteDirty(t.Context()); !slices.Contains(dirty, remoteDirtyGeneral) {
 			t.Errorf("remote dirty = %v, want general kept unreflected", dirty)

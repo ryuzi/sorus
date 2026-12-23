@@ -26,11 +26,12 @@ import (
 //   - 変えた項目だけを、覚えている値を添えて sync_settings で送る（SyncSettings.MediaChanges）。設定・カテゴリと同じ1回の要求なので、
 //     ほかの PC でも変えていれば、同じ画面でまとめて選べ、選ぶまでは何も変わらない。
 //   - 公開サーバーから受け取るとき（alignMedia）は、変えていない項目だけを公開サーバーの値にし、変えた項目の記録は進めない。
-//   - 公開サーバーにあるかを、まだ確かめていない画像がある（on_server が NULL。前の版から移した記録）。取り込みで確かめるまでは、あっても
-//     無くても正しいことだけをする。
+//   - つないだとき（つなぎ直したとき・前の版から上げたときも）にこの PC にあった画像は、公開サーバーにあるかを、まだ確かめていない
+//     （on_server が NULL。resetRemoteMedia・schemaV26）。取り込みで確かめるまでは、あっても無くても正しいことだけをする。
 //     送る: 変えた説明と、ギャラリーに要る画像。公開サーバーは、無い画像の説明と、もうある画像の記録には何もしない。
 //     未反映に出す（remoteDirty）: ギャラリーに要り、説明を変えた（最後にそろった説明が分からない）画像。あれば説明が、無ければ画像が届いて
-//     いない。ほかは、届いているか、届け先が無いかもしれないため出さない。
+//     いない。ほかは、届いているか、届け先が無いかもしれないため出さない。つないだばかりなら、同じ説明がもうあるかもしれないため、次の
+//     画面を出す前に確かめる（checkNewRemote）。
 //     消せない（lockedMedia）: 公開サーバーの画像を消せない招待では、あれば公開サイトに残り、取り込み直せなくなるため。
 //   - タグは1つずつが項目。付いているかいないかの2通りしかなく、2人が同じタグを変えれば同じ結果になるため、尋ねずに両方の付け外しを
 //     合わせる（mergeTags）。
@@ -263,6 +264,16 @@ func (r remoteMediaRecord) changes(meta mediaMeta) []SyncSettingChange {
 		out = append(out, ch)
 	}
 	return out
+}
+
+// resetRemoteMedia は記録を、公開サーバーにつないだばかりの状態に戻す。この PC の画像は、公開サーバーにあるかも、最後にそろった説明も
+// 分からないものとする。connected が false（接続をやめた）なら空にする。
+func resetRemoteMedia(q sqlx.Execer, connected bool) error {
+	if _, err := q.Exec(`DELETE FROM remote_media`); err != nil || !connected {
+		return err
+	}
+	_, err := q.Exec(`INSERT INTO remote_media (media_id) SELECT id FROM media`)
+	return err
 }
 
 // mediaRecords は公開サーバーの画像の記録（ID → 記録）。

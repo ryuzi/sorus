@@ -232,7 +232,8 @@ func TestRemoteDirtyFailureKeepsUnreflected(t *testing.T) {
 	}
 }
 
-// 接続先を変えたら、前の公開サーバーと最後にそろった画像の説明を忘れる（新しい公開サーバーの内容は、まだ分からない）。招待の更新では残す。
+// 接続先を変えたら、前の公開サーバーと最後にそろった画像の説明を忘れる（新しい公開サーバーにあるかも、内容も、まだ分からない）。招待の更新
+// では残す。
 func TestRemoteMediaRecordsBelongToOneServer(t *testing.T) {
 	t.Parallel()
 	p := newGalleryPCs(t, auth.RoleAdmin)
@@ -244,7 +245,7 @@ func TestRemoteMediaRecordsBelongToOneServer(t *testing.T) {
 	if err := s.saveRemoteConfig(remoteConfig{URL: "https://other.example.jp", Token: s.loadRemoteConfig().Token}); err != nil {
 		t.Fatal(err)
 	}
-	if n := p.b.local.countRows(`SELECT COUNT(*) FROM remote_media`); n != 0 {
+	if n := p.b.local.countRows(`SELECT COUNT(*) FROM remote_media WHERE ` + recordedMedia); n != 0 {
 		t.Errorf("records of the previous server = %d", n)
 	}
 }

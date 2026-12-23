@@ -183,6 +183,21 @@ func (s *Server) startRemotePull(key string, start func() <-chan struct{}) <-cha
 	return start()
 }
 
+// forgetPulls は、画面を開いたときの取り込みを始めた時刻を忘れる。接続先が変わったら、間隔を空けずに新しい接続先を確かめる。
+func (st *remoteSyncState) forgetPulls() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.pulledAt = nil
+}
+
+// checkNewRemote は、つないだばかりの公開サーバーの設定・カテゴリと画像を取り込む。確かめるまでは、公開サーバーと同じものも未反映に見え、
+// 書き手はこの PC だけの画像も消せないため、次の画面を出す前に、画面を開いたときと同じ長さだけ待つ。
+func (s *Server) checkNewRemote(ctx context.Context) {
+	media := s.startRemoteMediaPull()
+	s.refreshSiteSettings(ctx)
+	waitRemotePull(ctx, media, remoteMediaViewWait)
+}
+
 // waitRemotePull は startRemotePull の終わり done（nil なら待たない）を limit まで待つ。間に合わなければ、画面はこの PC にあるもので
 // 描く（取り込みはバックグラウンドで続ける）。オフライン・公開サーバーの失敗でも画面は失敗にしない。
 func waitRemotePull(ctx context.Context, done <-chan struct{}, limit time.Duration) {

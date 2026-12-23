@@ -128,12 +128,13 @@ func checkInviteConnection(c echo.Context, cfg remoteConfig) string {
 	return ""
 }
 
-// completeInviteJoin は接続設定を保存し、AI 機能の設定を送り、公開サーバーからの取り込みを始める。
+// completeInviteJoin は接続設定を保存し、AI 機能の設定を送り、公開サーバーの設定と画像を確かめて、記事の取り込みを始める。
 func (s *Server) completeInviteJoin(c echo.Context, user *auth.User, cfg remoteConfig, info *remoteTokenInfo) (string, error) {
 	if err := s.saveRemoteConfig(cfg); err != nil {
 		return "", err
 	}
 	flash := s.syncRemoteAIOnJoin(c, cfg, info.Role)
+	s.checkNewRemote(c.Request().Context())
 	s.StartRemoteBackgroundSync(user)
 	return flash, nil
 }

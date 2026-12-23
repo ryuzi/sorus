@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,9 @@ func newGalleryPCs(t *testing.T, role auth.Role) galleryPCs {
 	pullMedia(t, p.b)
 	return p
 }
+
+// recordedMedia は、公開サーバーについて何か分かっている画像の記録（つないだばかりの、まだ確かめていないものを除く）の条件。
+const recordedMedia = `COALESCE(on_server, alt, caption, ai_tags) IS NOT NULL`
 
 // pullMedia は PC に公開サーバーのメディアライブラリを取り込む。
 func pullMedia(t *testing.T, e *remoteEnv) {
@@ -457,34 +461,44 @@ func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
 				t.Error("a refused delete removed the image from the PC")
 			}
 
-			// 前の版から上げた直後で、公開サーバーに届かない間。「講堂」はタグが無くなり、書き手の招待では受け取れない。
+			// 前の版から上げた直後と、つなぎ直した直後で、公開サーバーに届かない間。「講堂」はタグが無くなり、書き手の招待では受け取れない。
 			editMedia(t, p.a, p.admA, p.hall, url.Values{"ai_tags": {""}})
 			pushToServer(t, p.admA)
-			db := p.b.local.db
-			migrateMedia(t, p.b)
-			path := p.b.local.server.getSetting(remoteSettingSyncPath, "")
-			setPath := func(path string) {
+			cfg := p.b.local.server.loadRemoteConfig()
+			connect := func(cfg remoteConfig) {
 				t.Helper()
-				if _, err := db.Exec(`UPDATE settings SET value = ? WHERE key = ?`, path, remoteSettingSyncPath); err != nil {
+				if err := p.b.local.server.saveRemoteConfig(cfg); err != nil {
 					t.Fatal(err)
 				}
 			}
-			setPath("/unreachable")
-			if got, want := locked(), map[string]string{p.gate: unchecked, p.hall: unchecked, mine: unchecked}; !maps.Equal(got, want) {
-				t.Errorf("locked before checking = %v, want %v", got, want)
-			}
-			for _, id := range []string{p.gate, mine} {
-				res := p.admB.postJSON("/admin/media/"+id+"/delete", nil, nil)
-				expectStatus(t, res, http.StatusForbidden)
-				expectContains(t, res.Body, unchecked)
-				if _, ok := localMedia(t, p.b, id); !ok {
-					t.Errorf("deleted %s before checking the server", id)
+			for name, forget := range map[string]func(){
+				"upgraded": func() { migrateMedia(t, p.b) },
+				"reconnected": func() {
+					connect(remoteConfig{})
+					// 接続を外したままの PC は、公開サーバーと関わりなく使える。
+					alone := p.admB.mustUpload("alone.png", "接続していない間の画像", "").ID
+					expectStatus(t, p.admB.postJSON("/admin/media/"+alone+"/delete", nil, nil), http.StatusOK)
+					connect(cfg)
+				},
+			} {
+				forget()
+				connect(remoteConfig{URL: cfg.URL, SyncPath: "/unreachable", Token: cfg.Token})
+				if got, want := locked(), map[string]string{p.gate: unchecked, p.hall: unchecked, mine: unchecked}; !maps.Equal(got, want) {
+					t.Errorf("%s: locked before checking = %v, want %v", name, got, want)
 				}
-			}
-			setPath(path)
-			pullMedia(t, p.b)
-			if got, want := locked(), map[string]string{p.gate: onServer, p.hall: onServer, mine: ""}; !maps.Equal(got, want) {
-				t.Errorf("locked after checking = %v, want %v", got, want)
+				for _, id := range []string{p.gate, mine} {
+					res := p.admB.postJSON("/admin/media/"+id+"/delete", nil, nil)
+					expectStatus(t, res, http.StatusForbidden)
+					expectContains(t, res.Body, unchecked)
+					if _, ok := localMedia(t, p.b, id); !ok {
+						t.Fatalf("%s: deleted %s before checking the server", name, id)
+					}
+				}
+				connect(cfg)
+				pullMedia(t, p.b)
+				if got, want := locked(), map[string]string{p.gate: onServer, p.hall: onServer, mine: ""}; !maps.Equal(got, want) {
+					t.Errorf("%s: locked after checking = %v, want %v", name, got, want)
+				}
 			}
 			expectStatus(t, p.admB.postJSON("/admin/media/"+mine+"/delete", nil, nil), http.StatusOK)
 
@@ -566,6 +580,43 @@ func TestGalleryMediaIsSentAgainToRebuiltServer(t *testing.T) {
 	expectDirty(t, p.b, "")
 }
 
+// つなぐ前に登録した画像のうち、ギャラリーに要るものは、公開サーバーに無いと確かめる前も後も未反映で、1回の「公開サーバーへ反映する」で、
+// 尋ねずに届く。ほかの画像は未反映に出さず、送らない。確かめる前に送っても、確かめた後に送っても同じ。
+func TestMediaFromBeforeConnectingIsSentOnce(t *testing.T) {
+	t.Parallel()
+	for _, checked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("checked %t", checked), func(t *testing.T) {
+			t.Parallel()
+			e := newRemoteEnv(t)
+			adm := e.local.loggedIn(admin)
+			gate, other := adm.mustUpload("gate.png", "正門", "").ID, adm.mustUpload("other.png", "ギャラリーに出ない", "").ID
+			e.configure("root", auth.RoleAdmin)
+			expectDirty(t, e, "")
+			if err := e.local.server.saveRemoteConfig(remoteConfig{}); err != nil {
+				t.Fatal(err)
+			}
+			form := structureForm(nil, "")
+			setGalleryFormField(form, "tag", "学校")
+			expectRedirect(t, adm.postForm("/admin/settings/structure", form), "/admin/settings/structure")
+			expectStatus(t, bulkTags(t, adm, `{"media_ids":["`+gate+`"],"add_tags":["学校"]}`), http.StatusOK)
+			e.configure("root", auth.RoleAdmin)
+			expectDirty(t, e, "structure,media")
+			if checked {
+				pullMedia(t, e)
+				expectDirty(t, e, "structure,media")
+			}
+			if got, want := pushResult(t, adm, nil, http.StatusOK).Message, "サイト構成・フォトギャラリー／メディアを公開サーバーへ反映しました"; got != want {
+				t.Errorf("message = %q, want %q", got, want)
+			}
+			expectDirty(t, e, "")
+			expectServerMedia(t, e, gate, "正門", "", "学校")
+			if _, ok := e.remote.mediaRow(other); ok {
+				t.Error("an image of no gallery was sent")
+			}
+		})
+	}
+}
+
 // つなぎ直した PC は、公開サーバーと最後にそろった説明を知らない。同じ説明はそのままそろえ、違う説明は、どちらが新しいか分からないため尋ねる。
 // タグも、どちらが外したのか足したのか分からないため尋ねる。
 func TestReconnectedPCAsksAboutDifferentDescriptions(t *testing.T) {
@@ -580,17 +631,64 @@ func TestReconnectedPCAsksAboutDifferentDescriptions(t *testing.T) {
 	if err := s.saveRemoteConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
+	want := []string{"画像「gate.png」の代替テキスト（alt）", "画像「gate.png」のタグ"}
+	// 公開サーバーの画像を取り込む前に反映しても、取り込んだ後と同じに尋ねる。
+	if got := conflictLabels(pushResult(t, p.admB, nil, http.StatusConflict).Conflicts); !slices.Equal(got, want) {
+		t.Fatalf("conflicts before the check = %q, want %q", got, want)
+	}
 	pullMedia(t, p.b)
 	expectPCMedia(t, p.b, p.gate, "B の正門", "", "学校, 春")
 	expectPendingMedia(t, p.b, p.gate)
 	conflicts := pushResult(t, p.admB, nil, http.StatusConflict).Conflicts
-	if got, want := conflictLabels(conflicts), []string{"画像「gate.png」の代替テキスト（alt）", "画像「gate.png」のタグ"}; !slices.Equal(got, want) {
+	if got := conflictLabels(conflicts); !slices.Equal(got, want) {
 		t.Fatalf("conflicts = %q, want %q", got, want)
 	}
 	pushResult(t, p.admB, choose(conflicts, "画像「gate.png」の代替テキスト（alt）"), http.StatusOK)
 	expectServerMedia(t, p.a, p.gate, "正門", "", "学校, 春")
 	expectPCMedia(t, p.b, p.gate, "正門", "", "学校, 春")
 	expectDirty(t, p.b, "")
+}
+
+// 画面からつなぎ直すと、公開サーバーの設定と画像をすぐに確かめる。直前にメディアライブラリを開いていても、前の接続先を確かめてからの間隔
+// （remotePullInterval）を待たない。変えていないものを未反映と言い続けず、書き手が消せない画像もすぐに決まる。
+func TestReconnectingChecksAtOnce(t *testing.T) {
+	t.Parallel()
+	for name, connect := range map[string]func(p galleryPCs, role auth.Role) *response{
+		"invitation": func(p galleryPCs, role auth.Role) *response {
+			code, _ := p.b.inviteFor("hanako", role)
+			return p.admB.postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}})
+		},
+		"address": func(p galleryPCs, role auth.Role) *response {
+			return p.admB.postForm("/admin/settings/remote", url.Values{"remote_url": {p.b.remote.srv.URL + p.b.remote.server.cfg.SyncAPIPath},
+				"remote_token": {p.b.remote.token("hanako", role)}})
+		},
+	} {
+		for _, role := range []auth.Role{auth.RoleAdmin, auth.RoleWriter} {
+			t.Run(name+" "+string(role), func(t *testing.T) {
+				t.Parallel()
+				p := newGalleryPCs(t, auth.RoleAdmin)
+				mine := p.admB.mustUpload("mine.png", "この PC だけの画像", "").ID
+				for _, path := range []string{"/admin/media", "/admin/settings/general"} {
+					expectStatus(t, p.admB.get(path), http.StatusOK)
+				}
+				expectStatus(t, p.admB.postForm("/admin/publish/method/clear", url.Values{"method": {publishMethodRemote}}), http.StatusSeeOther)
+				expectStatus(t, connect(p, role), http.StatusSeeOther)
+				waitMedia(t, p.b)
+				expectDirty(t, p.b, "")
+				locked, err := p.b.local.server.lockedMedia(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := map[string]string{p.gate: "media_delete_locked", p.hall: "media_delete_locked"}
+				if role == auth.RoleAdmin {
+					want = nil
+				}
+				if !maps.Equal(locked, want) {
+					t.Errorf("locked = %v, want %v (only this PC has %s)", locked, want, mine)
+				}
+			})
+		}
+	}
 }
 
 // 公開サーバーは、画像の変更を検査してから受け取る。書き手の招待からは受け取らず、公開サーバーに無い画像の変更は何もしない。
