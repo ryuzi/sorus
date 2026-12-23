@@ -2,6 +2,8 @@ package search
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -130,4 +132,43 @@ func TestSearchCategoryNameMatchingAndRanking(t *testing.T) {
 	assertIDs(t, x, "国内の旅行記 紅葉", inCategory.ID)     // 名前全体と本文の AND
 	assertIDs(t, x, "国内旅行")                         // 名前に並んでいない文字の組は当たらない
 	assertIDs(t, x, "！")                            // 語にならない検索語
+}
+
+// カテゴリ名だけで当たる記事が1ページに収まらなくても、件数・ページ数は全体の数で、続きは2ページ目に出る。
+func TestSearchCategoryNameAcrossPages(t *testing.T) {
+	db := openCategoryDB(t)
+	saveArticle(t, db, &article.Article{Title: "別のカテゴリの記事", ContentMarkdown: "本文", CategoryID: 1})
+	base := time.Now().Add(-time.Hour)
+	var want []string // 同点の記事は公開日時の新しい順。
+	for i := range 5 {
+		at := base.Add(-time.Duration(i) * time.Minute)
+		want = append(want, saveArticle(t, db, &article.Article{Title: fmt.Sprintf("散歩 %d", i), ContentMarkdown: "紅葉", CategoryID: 2, PublishedAt: &at}).ID)
+	}
+	x := syncedIndex(t, db)
+	for page, ids := range map[int][]string{1: want[:2], 2: want[2:4], 3: want[4:], 4: nil} {
+		res, err := x.Search("旅行", page, 2)
+		if err != nil {
+			t.Fatalf("Search page %d: %v", page, err)
+		}
+		if res.Total != 5 || res.TotalPages != 3 || res.Page != page || !slices.Equal(hitIDs(res), ids) {
+			t.Errorf("page %d = %v (total %d, pages %d), want %v (total 5, pages 3)", page, hitIDs(res), res.Total, res.TotalPages, ids)
+		}
+	}
+}
+
+// 別の DB で SyncFromDB をやり直したら、カテゴリ名も新しい DB のものだけで照合する。
+func TestSearchCategoryNamesFollowResyncedDB(t *testing.T) {
+	old := openCategoryDB(t)
+	saveArticle(t, old, &article.Article{Title: "秋の散歩", ContentMarkdown: "紅葉", CategoryID: 2})
+	x := syncedIndex(t, old)
+
+	db := openDB(t)
+	db.MustExec(`INSERT INTO categories (id, name, slug) VALUES (2, '料理', 'cooking')`)
+	a := saveArticle(t, db, &article.Article{Title: "冬の鍋", ContentMarkdown: "白菜", CategoryID: 2})
+	if err := x.SyncFromDB(context.Background(), db); err != nil {
+		t.Fatalf("SyncFromDB: %v", err)
+	}
+	assertIDs(t, x, "旅行")
+	assertIDs(t, x, "travel")
+	assertCategory(t, x, "料理", a.ID, "料理")
 }

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -206,6 +207,15 @@ func settingsPushFailure(lang string, err error, sent bool) *settingsPushResult 
 	code := syncResultCode(re.Status, re.Code)
 	r := &settingsPushResult{status: http.StatusBadGateway, RemoteStatus: re.Status,
 		Message: remoteErrorText(lang, re.Status, code)}
+	if code == SyncCategoryInvalidCode {
+		var body struct {
+			Category string   `json:"category"`
+			Reasons  []string `json:"reasons"`
+		}
+		if json.Unmarshal(re.body, &body) == nil && body.Category != "" {
+			r.Message = (&invalidCategoryError{name: body.Category, reasons: body.Reasons}).text(lang)
+		}
+	}
 	switch {
 	case !sent || (re.Status == 0 && remoteNotDelivered(re.cause)):
 		r.NotSent = true

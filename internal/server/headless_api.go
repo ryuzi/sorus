@@ -753,12 +753,6 @@ func (s *Server) headlessSiteData(ctx context.Context, sc headlessScope) (headle
 			section.Pages = cards
 		}
 		frontSection := headlessFrontSection{FrontSection: section}
-		// カテゴリの名前は言語で変わるため、表示側が照合できるようスラッグで出す（解決は公開ページと同じ）。
-		if section.ArticleTag != "" {
-			if _, frontSection.ArticleTag, err = s.articleTagCategory(section.ArticleTag); err != nil {
-				return site, err
-			}
-		}
 		if hasEnglish {
 			frontSection.LinkURLEn = refs.englishContentURL(section.LinkURL, sc.fronts.EN)
 			frontSection.SecondaryURLEn = refs.englishContentURL(section.SecondaryURL, sc.fronts.EN)

@@ -88,7 +88,7 @@ func TestPushGalleryFailureSpeaksPCLanguage(t *testing.T) {
 			fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
 				switch req.Action {
 				case SyncActionSyncSettings:
-					return http.StatusOK, `{"action":"sync_settings","settings":{"site_menu":[],"site_footer_menu":[],"front_sections":[],"show_author":false,"og_image_design":"clean","ai_enabled":true,"external_site_url":"","deploy_hook_set":false}}`
+					return http.StatusOK, `{"action":"sync_settings","settings":{"site_menu":[],"site_footer_menu":[],"front_sections":[],"show_author":false,"og_image_design":"clean","ai_enabled":true,"external_site_url":"","deploy_hook_set":false},"categories":{"all":[]}}`
 				default:
 					return http.StatusInternalServerError, `{"message":"サーバー側のギャラリー文面XYZ"}`
 				}
