@@ -3135,7 +3135,7 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 		AnalyticsTag:      str(general.AnalyticsTag),
 	}
 	// カテゴリは、この PC で変えたものだけを送る。
-	known, err := loadRemoteCategories(c.Request().Context(), s.db)
+	known, err := knownCategories(c.Request().Context(), s.db)
 	if err != nil {
 		return nil, err
 	}
@@ -3219,7 +3219,7 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 		client = remoteThemeHTTPClient()
 	}
 	var out SyncSettingsResponse
-	if err := callRemoteWith(ctx, client, cfg, SyncRequest{Action: SyncActionSyncSettings, Settings: settings, KnownCategories: knownCategories(known)}, &out); err != nil {
+	if err := callRemoteWith(ctx, client, cfg, SyncRequest{Action: SyncActionSyncSettings, Settings: settings, KnownCategories: known}, &out); err != nil {
 		fail := settingsPushFailure(lang, err, true)
 		if fail == nil {
 			return nil, err

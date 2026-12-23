@@ -535,32 +535,96 @@ func TestCategorySyncReachesWriterPC(t *testing.T) {
 	}
 }
 
-// 接続をやめてつなぎ直した PC は、公開サーバーで前に消したカテゴリを知らず、新しいカテゴリとして反映する。無視せずに作り直し、
-// ほかの PC にも届く（無視すると、何度反映しても未反映のまま残る）。
-func TestCategorySyncReconnectedPCBringsBackDeletedCategory(t *testing.T) {
+// 接続をやめてつなぎ直した PC は、その間に公開サーバーで消したカテゴリを復活させない。先に同期しても反映しても同じで、公開サーバーに
+// あった記事は未分類へ移る。この PC だけの記事が入っていれば、別の新しいカテゴリとして残り、反映すると届く。
+func TestCategorySyncReconnectedPCKeepsCategoryDeleted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		syncFirst, drafts bool
+	}{{"sync first", true, false}, {"push first", false, false}, {"sync first with a local draft", true, true}, {"push first with a local draft", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, admA := newCategoryEnv(t)
+			createCategoryOnPC(t, admA, categoryValues("お知らせ", "news", ""))
+			id := savePCArticle(t, a, admA, "", "公開した記事", "live", "news", "publish")
+			pushToServer(t, admA)
+			uid := categoryUID(t, a.remote.db, "news")
+			b, admB := joinPC(t, a)
+			syncPC(t, b)
+			var draft string
+			if tc.drafts {
+				draft = seedDraftOnPC(t, b, "PC B だけの下書き", "only-b", "news")
+			}
+			cfg := b.local.server.loadRemoteConfig()
+			if err := b.local.server.saveRemoteConfig(remoteConfig{}); err != nil {
+				t.Fatal(err)
+			}
+			deleteCategoryOnPC(t, admA, a.local.db, "news")
+			pushToServer(t, admA)
+			expectCategories(t, a.remote.db)
+			if err := b.local.server.saveRemoteConfig(cfg); err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.syncFirst {
+				syncPC(t, b)
+			} else {
+				pushToServer(t, admB)
+			}
+			expectCategories(t, a.remote.db)
+			expectArticleCategory(t, b.local, "PC B", id, "uncategorized")
+			expectInSync(t, b, id)
+			if !tc.drafts {
+				expectCategories(t, b.local.db)
+				expectDirty(t, b, "")
+				return
+			}
+			expectArticleCategory(t, b.local, "PC B", draft, "news")
+			expectDirty(t, b, "category")
+			pushToServer(t, admB)
+			expectDirty(t, b, "")
+			syncPC(t, a)
+			for _, db := range []*sqlx.DB{a.remote.db, a.local.db, b.local.db} {
+				expectCategories(t, db, categoryLine("news", "お知らせ", "", "", ""))
+				if got := categoryUID(t, db, "news"); got == uid {
+					t.Error("the deleted category came back with the same id")
+				}
+			}
+			expectArticleCategory(t, a.remote.testEnv, "public server", id, "uncategorized")
+		})
+	}
+}
+
+// 接続をやめている間に、この PC でも公開サーバーでも同じカテゴリを消していた。つなぎ直すと、送っていない変更のある記事も、公開サーバー
+// での変更と食い違わずに送れる。
+func TestCategorySyncDeletedOnBothSidesWhileDisconnected(t *testing.T) {
 	t.Parallel()
 	a, admA := newCategoryEnv(t)
 	createCategoryOnPC(t, admA, categoryValues("お知らせ", "news", ""))
-	pushToServer(t, admA)
+	id := savePCArticle(t, a, admA, "", "公開した記事", "live", "news", "publish")
 	b, admB := joinPC(t, a)
 	syncPC(t, b)
 	cfg := b.local.server.loadRemoteConfig()
 	if err := b.local.server.saveRemoteConfig(remoteConfig{}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := b.local.db.Exec(`UPDATE articles SET title = 'B で書き直した' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	deleteCategoryOnPC(t, admB, b.local.db, "news")
 	deleteCategoryOnPC(t, admA, a.local.db, "news")
 	pushToServer(t, admA)
-	expectCategories(t, a.remote.db)
-
 	if err := b.local.server.saveRemoteConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
 	syncPC(t, b)
-	expectDirty(t, b, "category")
-	pushToServer(t, admB)
 	expectDirty(t, b, "")
-	syncPC(t, a)
-	for _, db := range []*sqlx.DB{a.remote.db, a.local.db, b.local.db} {
-		expectCategories(t, db, categoryLine("news", "お知らせ", "", "", ""))
+	if got, want := b.local.mustGetArticle(id).RemoteFingerprint, remoteFingerprint(t, b, id); got != want {
+		t.Errorf("baseline = %s, server %s", got, want)
 	}
+	if n := b.local.countRows(`SELECT COUNT(*) FROM deleted_categories`); n != 0 {
+		t.Errorf("PC B still asks about %d deleted categories", n)
+	}
+	savePCArticle(t, b, admB, id, "B で書き直した", "live", "uncategorized", "publish")
+	expectInSync(t, b, id)
 }

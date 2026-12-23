@@ -45,13 +45,21 @@ func loadRemoteCategories(ctx context.Context, q sqlx.QueryerContext) ([]SyncCat
 	return records, err
 }
 
-// knownCategories は記録 records を SyncRequest.KnownCategories の形にする。
-func knownCategories(records []SyncCategory) map[string]string {
-	known := make(map[string]string, len(records))
-	for _, r := range records {
+// knownCategories は、この PC が知っているすべてのカテゴリを SyncRequest.KnownCategories の形で返す。記録のあるものだけでなく、
+// 今あるもの（接続し直すと記録は無くなる）と、この PC で消したものも尋ね、公開サーバーで消えていれば揃える。
+func knownCategories(ctx context.Context, q sqlx.QueryerContext) (map[string]string, error) {
+	var rows []struct{ UID, Slug string }
+	err := sqlx.SelectContext(ctx, q, &rows, `SELECT uid, slug FROM categories
+		UNION ALL SELECT uid, '' FROM (SELECT uid FROM remote_categories UNION SELECT uid FROM deleted_categories)
+			WHERE uid NOT IN (SELECT uid FROM categories)`)
+	if err != nil {
+		return nil, fmt.Errorf("server: known categories: %w", err)
+	}
+	known := make(map[string]string, len(rows))
+	for _, r := range rows {
 		known[r.UID] = r.Slug
 	}
-	return known
+	return known, nil
 }
 
 func hasCategory(categories []SyncCategory, uid string) bool {
@@ -150,7 +158,11 @@ func alignCategories(ctx context.Context, q dbConn, got SyncCategories, join boo
 		base[r.UID] = r
 	}
 	for _, uid := range got.Deleted {
-		if err := dropDeletedCategory(ctx, q, base[uid]); err != nil {
+		if err := dropDeletedCategory(ctx, q, uid, base); err != nil {
+			return err
+		}
+		// 公開サーバーでも消えたと分かったので、次からは尋ねない（knownCategories）。
+		if _, err := q.ExecContext(ctx, `DELETE FROM deleted_categories WHERE uid = ?`, uid); err != nil {
 			return err
 		}
 	}
@@ -203,12 +215,12 @@ func alignCategories(ctx context.Context, q dbConn, got SyncCategories, join boo
 	return advanceRemoteBaselines(ctx, q, append(moved, got.Moved...))
 }
 
-// dropDeletedCategory は、公開サーバーで消したカテゴリ（最後の記録が base）をこの PC からも消し、公開サーバーにあった記事とゴミ箱の
-// 記事を未分類へ移す。この PC だけの記事（下書きなど）が残るか、この PC で変えていれば、消さずに公開サーバーに無い別のカテゴリに
-// する（ID を付け直す。消したカテゴリの ID のままでは、公開サーバーが受け付けない）。
-func dropDeletedCategory(ctx context.Context, q dbConn, base SyncCategory) error {
+// dropDeletedCategory は、公開サーバーで消したカテゴリ uid をこの PC からも消し、公開サーバーにあった記事とゴミ箱の記事を未分類へ
+// 移す。この PC だけの記事（下書きなど）が残るか、この PC で変えて（records の記録と違って）いれば、消さずに公開サーバーに無い別の
+// カテゴリにする（ID を付け直す。消したカテゴリの ID のままでは、公開サーバーが受け付けない）。
+func dropDeletedCategory(ctx context.Context, q dbConn, uid string, records map[string]SyncCategory) error {
 	var c managedCategory
-	err := sqlx.GetContext(ctx, q, &c, `SELECT id, `+categoryColumns+` FROM categories WHERE uid = ?`, base.UID)
+	err := sqlx.GetContext(ctx, q, &c, `SELECT id, `+categoryColumns+` FROM categories WHERE uid = ?`, uid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // この PC でも消した。
 	} else if err != nil {
@@ -226,7 +238,7 @@ func dropDeletedCategory(ctx context.Context, q dbConn, base SyncCategory) error
 	if err := sqlx.GetContext(ctx, q, &used, `SELECT EXISTS (SELECT 1 FROM articles WHERE category_id = ?)`, c.ID); err != nil {
 		return err
 	}
-	if used || c.SyncCategory != base || c.ID == into {
+	if record, recorded := records[uid]; used || recorded && c.SyncCategory != record || c.ID == into {
 		_, err := q.ExecContext(ctx, `UPDATE categories SET uid = lower(hex(randomblob(16))) WHERE id = ?`, c.ID)
 		return err
 	}

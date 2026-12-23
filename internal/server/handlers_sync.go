@@ -2246,7 +2246,7 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		}
 	}
 	// カテゴリをサイト構成より先に変え、保存済みの構成と送られた構成の両方が、変えた後のスラッグを指すようにする。
-	categories, renames, err := applyCategoryChanges(ctx, tx, in.CategoryChanges)
+	_, renames, err := applyCategoryChanges(ctx, tx, in.CategoryChanges)
 	if err != nil {
 		return err
 	}
@@ -2254,7 +2254,7 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		return fmt.Errorf("server: sync settings: %w", err)
 	}
 	if hasStructure {
-		slugs, err := sentCategorySlugs(ctx, tx, req.KnownCategories, in.CategoryChanges, categories)
+		slugs, err := sentCategorySlugs(ctx, tx, req.KnownCategories)
 		if err != nil {
 			return fmt.Errorf("server: sync settings: %w", err)
 		}
