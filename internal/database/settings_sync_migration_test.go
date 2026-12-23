@@ -31,6 +31,11 @@ func TestMigrateV25RecordsUnmarkedSettings(t *testing.T) {
 			want: []string{"site_menu=[]", "theme=docs"}, wantDirty: `["media"]`},
 		{name: "every kind", url: "https://pub.example.jp", dirty: `["general","theme","structure"]`, want: []string{}},
 		{name: "not connected", want: []string{}},
+		// 読めない形の印は、すべてが未反映かもしれないものとして残す（そろっているとみなして、変更を黙って消さない）。
+		{name: "truncated marks", url: "https://pub.example.jp", dirty: `["general"`, want: []string{}, wantDirty: `["media"]`},
+		{name: "comma separated marks", url: "https://pub.example.jp", dirty: `general,theme`, want: []string{}, wantDirty: `["media"]`},
+		{name: "marks of another shape", url: "https://pub.example.jp", dirty: `{"general":true}`, want: []string{}, wantDirty: `["media"]`},
+		{name: "empty list", url: "https://pub.example.jp", dirty: `[]`, want: []string{"site_menu=[]", "site_name=名前", "theme=docs"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openMigratedTo(t, "v24.db", 24)
