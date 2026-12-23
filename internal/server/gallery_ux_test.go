@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"sorus/internal/ai"
@@ -144,6 +145,66 @@ func TestMediaLibraryKeepsHiddenRemoteBanner(t *testing.T) {
 	expectNotContains(t, env.local.loggedIn(studentA).get("/admin/media").Body, `id="remote-dirty-banner"`)
 }
 
+// refuseMediaSync は、環境 env の PC を、refuse が true の間だけギャラリーの画像（sync_media）を断る（理由の無い 500）公開サーバーにつなぐ。
+func refuseMediaSync(t *testing.T, env *remoteEnv) (refuse *atomic.Bool) {
+	t.Helper()
+	refuse = new(atomic.Bool)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if refuse.Load() && bytes.Contains(body, []byte(`"action":"`+SyncActionSyncMedia+`"`)) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"保存できませんでした"}`))
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		env.remote.server.Handler().ServeHTTP(w, r)
+	}))
+	onCleanup(t, proxy.Close)
+	if err := env.local.server.saveRemoteConfig(remoteConfig{URL: proxy.URL, SyncPath: env.remote.server.cfg.SyncAPIPath,
+		Token: env.remote.token("root", auth.RoleAdmin)}); err != nil {
+		t.Fatal(err)
+	}
+	return refuse
+}
+
+// 画像の説明が届いたのに、ギャラリーの画像を送れなかったときに伝えること。送る画像が無ければ、すべて届いているので失敗にしない。送る画像が
+// あれば、届いた説明と、送れなかった画像の両方を伝える。
+func TestPushTellsDescriptionsWhenPicturesFail(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	refuse := refuseMediaSync(t, env)
+	adm := env.local.loggedIn(admin)
+	form := structureForm(nil, "")
+	setGalleryFormField(form, "tag", "学校")
+	expectRedirect(t, adm.postForm("/admin/settings/structure", form), "/admin/settings/structure")
+	gate := adm.mustUpload("gate.png", "正門", "").ID
+	expectStatus(t, bulkTags(t, adm, `{"media_ids":["`+gate+`"],"add_tags":["学校"]}`), http.StatusOK)
+	pushResult(t, adm, nil, http.StatusOK)
+
+	refuse.Store(true)
+	editMedia(t, env, adm, gate, url.Values{"alt": {"春の正門"}})
+	if got, want := pushResult(t, adm, nil, http.StatusOK).Message, "フォトギャラリー／メディアを公開サーバーへ反映しました"; got != want {
+		t.Errorf("nothing to send: message = %q, want %q", got, want)
+	}
+	expectDirty(t, env, "")
+
+	editMedia(t, env, adm, gate, url.Values{"alt": {"夏の正門"}})
+	hall := adm.mustUpload("hall.png", "講堂", "").ID
+	expectStatus(t, bulkTags(t, adm, `{"media_ids":["`+hall+`"],"add_tags":["学校"]}`), http.StatusOK)
+	got := pushResult(t, adm, nil, http.StatusBadGateway)
+	if !got.Partial || !strings.HasPrefix(got.Message, "画像の説明を公開サーバーへ反映しました。フォトギャラリーの画像を反映できませんでした") {
+		t.Errorf("a picture to send: %+v", got)
+	}
+	expectServerMedia(t, env, gate, "夏の正門", "", "学校")
+	expectDirty(t, env, "media")
+
+	refuse.Store(false)
+	pushResult(t, adm, nil, http.StatusOK)
+	expectDirty(t, env, "")
+	expectServerMedia(t, env, hall, "講堂", "", "学校")
+}
+
 // P1: 「公開サーバーへ反映する」でフォトギャラリーの画像を送れたら「フォトギャラリー／メディア」の未反映を消す。画像を送れ
 // なかったときは、反映できたサイト基本設定・サイト構成の未反映は消し、「フォトギャラリー／メディア」だけを残す。
 func TestRemoteSettingsPushClearsMediaDirty(t *testing.T) {
@@ -151,27 +212,7 @@ func TestRemoteSettingsPushClearsMediaDirty(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run("fail="+strconv.FormatBool(fail), func(t *testing.T) {
 			env := newRemoteEnv(t)
-			if fail {
-				// sync_media だけを断る（理由の無い 500）公開サーバー。
-				proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					body, _ := io.ReadAll(r.Body)
-					if bytes.Contains(body, []byte(`"action":"`+SyncActionSyncMedia+`"`)) {
-						w.Header().Set("Content-Type", "application/json")
-						w.WriteHeader(http.StatusInternalServerError)
-						_, _ = w.Write([]byte(`{"message":"保存できませんでした"}`))
-						return
-					}
-					r.Body = io.NopCloser(bytes.NewReader(body))
-					env.remote.server.Handler().ServeHTTP(w, r)
-				}))
-				onCleanup(t, proxy.Close)
-				cfg := remoteConfig{URL: proxy.URL, SyncPath: env.remote.server.cfg.SyncAPIPath, Token: env.remote.token("root", auth.RoleAdmin)}
-				if err := env.local.server.saveRemoteConfig(cfg); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				env.configure("root", auth.RoleAdmin)
-			}
+			refuseMediaSync(t, env).Store(fail)
 			adm := env.local.loggedIn(admin)
 			m := adm.mustUpload("gate.png", "正門", "")
 			form := structureForm(nil, "")

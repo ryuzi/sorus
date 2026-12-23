@@ -1665,6 +1665,7 @@ var catalog = map[Lang]map[string]string{
 		"remote_receive_note_existing":        "今ある記事の書き手のまま受け取ります。",
 		"remote_push_done":                    "%sを公開サーバーへ反映しました",
 		"remote_push_done_theme":              "外観（独自テーマ「%s」）",
+		"remote_push_done_descriptions":       "画像の説明",
 		// 管理画面テンプレート（layout・login・setup・oauth・記事一覧・届いた原稿）の文言
 		"admin_layout_push_to_public_server":             "公開サーバーへの反映",
 		"admin_layout_photo_gallery_media":               "フォトギャラリー／メディア",
@@ -4697,6 +4698,7 @@ var catalog = map[Lang]map[string]string{
 		"remote_receive_note_existing":        "It is received with the current article's author unchanged.",
 		"remote_push_done":                    "Sent to the publish server: %s",
 		"remote_push_done_theme":              "Appearance (custom theme \"%s\")",
+		"remote_push_done_descriptions":       "Image descriptions",
 		// Admin template text (layout, login, setup, oauth, article list, manuscripts)
 		"admin_layout_push_to_public_server":             "Send to the publish server",
 		"admin_layout_photo_gallery_media":               "Photo gallery / media",

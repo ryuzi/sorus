@@ -55,7 +55,8 @@ type settingsPushResult struct {
 	Partial bool `json:"partial,omitempty"`
 }
 
-// arrivedMessage は、届いた変更の種類だけを、共通バナーと同じ言葉・順で伝える文を返す。何も届いていなければ空。
+// arrivedMessage は、届いた変更の種類だけを、共通バナーと同じ言葉・順で伝える文を返す。何も届いていなければ空。ギャラリーの画像を送れ
+// なかったときは、届いたのは画像の説明だけだと分かるように言う。
 func (r *settingsPushResult) arrivedMessage(lang string) string {
 	var labels []string
 	for _, kind := range remoteDirtyKinds {
@@ -63,6 +64,8 @@ func (r *settingsPushResult) arrivedMessage(lang string) string {
 		case !slices.Contains(r.arrived, kind):
 		case kind == remoteDirtyTheme && r.theme != "":
 			labels = append(labels, i18n.Translate(lang, "remote_push_done_theme", r.theme))
+		case kind == remoteDirtyMedia && r.status != http.StatusOK:
+			labels = append(labels, i18n.Translate(lang, "remote_push_done_descriptions"))
 		default:
 			labels = append(labels, i18n.Translate(lang, remoteDirtyLabels[kind]))
 		}
@@ -263,7 +266,8 @@ func changeKind(key string) string {
 
 // pushRemoteGallery は、フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）に要る画像のうち、公開サーバーに無いものを
 // 送る（handlers_remote_media.go）。done は、先に反映した変更の結果。合わせて届いたものを Message に入れる。送れなかったときは
-// 「フォトギャラリー／メディア」だけが未反映のまま残り、もう一度押せる。
+// 「フォトギャラリー／メディア」だけが未反映のまま残り、もう一度押せる。公開サーバーで失われたファイルを送り直せるよう、もうある画像も
+// 確かめるが、その失敗は、届いていない画像が無ければ伝えない（変更はすべて届いていて、もう一度押すボタンも出ない）。
 func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, done *settingsPushResult) (*settingsPushResult, error) {
 	lang := string(language(c))
 	ctx := c.Request().Context()
@@ -279,7 +283,15 @@ func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, done *setti
 		c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
 	}
 	sent, err := s.pushRemoteMedia(ctx, cfg, tags, 0, nil)
+	unsent := false
 	if err != nil {
+		c.Logger().Warnf("remote settings push: gallery media: %v", err)
+		var checkErr error
+		if unsent, checkErr = s.unsentGalleryMedia(ctx); checkErr != nil {
+			return nil, checkErr
+		}
+	}
+	if unsent {
 		// 理由は結果コードから lang の言葉で引く（公開サーバーの応答の文言はログにだけ残す）。
 		// このPCの読み込みの失敗など remoteError でないときは、このPCのデータの問題として伝える。
 		var re *remoteError
@@ -287,15 +299,14 @@ func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, done *setti
 		if errors.As(err, &re) {
 			reason = remoteErrorText(lang, re.Status, syncResultCode(re.Status, re.Code))
 		}
-		c.Logger().Warnf("remote settings push: gallery media: %v", err)
-		done.arrived = slices.DeleteFunc(done.arrived, func(kind string) bool { return kind == remoteDirtyMedia })
+		done.status = http.StatusBadGateway
 		message := done.arrivedMessage(lang)
-		fail := &settingsPushResult{status: http.StatusBadGateway, Partial: message != "",
-			Message: joinPushNote(lang, message, i18n.Translate(lang, "remote_push_gallery_failed", reason))}
+		done.Partial = message != ""
+		done.Message = joinPushNote(lang, message, i18n.Translate(lang, "remote_push_gallery_failed", reason))
 		if re != nil {
-			fail.RemoteStatus = re.Status
+			done.RemoteStatus = re.Status
 		}
-		return fail, nil
+		return done, nil
 	}
 	if sent.Arrived {
 		done.arrived = append(done.arrived, remoteDirtyMedia)
