@@ -1311,8 +1311,13 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	if p.User == nil || cfg.URL == "" {
 		return
 	}
-	sender := s.remoteSenderFor(p.User, cfg)
-	p.RemoteDirty = sender.kinds(s.remoteDirty(c.Request().Context()))
+	ctx, sender := c.Request().Context(), s.remoteSenderFor(p.User, cfg)
+	p.RemoteDirty = sender.kinds(s.remoteDirty(ctx))
+	if len(p.RemoteDirty) > 0 && !s.remoteSync.pulled(remoteJobSettingsPull) {
+		// 前の版から上げた・バックアップを戻した直後は、公開サーバーと同じ設定も、比べるまで未反映に見える。初めて出す前に確かめる。
+		s.refreshSiteSettings(ctx)
+		p.RemoteDirty = sender.kinds(s.remoteDirty(ctx))
+	}
 	p.RemoteDirtyArticles = sender.articles(s.activeRemoteDirtyArticles())
 	p.RemoteDirtyArticleSummary = summarizeRemoteDirtyArticles(p.Lang, p.RemoteDirtyArticles)
 	if !sender.Content {

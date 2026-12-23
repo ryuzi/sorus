@@ -257,13 +257,18 @@ func structureKey(key string) bool {
 	return item.kind == remoteDirtyStructure
 }
 
-// sameSetting は、項目 key の値 value が、公開サーバーと最後にそろった値 record のままか。独自テーマの ID だけの記録は、前の版から
-// 移したもの（database.schemaV25）で、ファイルの中身を問わず同じとみなす。
+// sameSetting は、項目 key の値 value が、公開サーバーと最後にそろった値 record のままか。
 func sameSetting(key, value, record string) bool {
-	if key == settingTheme && !strings.Contains(record, themeDigestSeparator) {
-		return themeID(value) == record
+	if unknownThemeFiles(key, record) {
+		return themeID(value) == themeID(record)
 	}
 	return value == record
+}
+
+// unknownThemeFiles は、記録 record が、前の版から移した、ファイルの中身の分からないテーマ（ID@。database.schemaV25）か。中身を問わず、
+// ID が同じなら同じテーマとみなす。
+func unknownThemeFiles(key, record string) bool {
+	return key == settingTheme && strings.HasSuffix(record, themeDigestSeparator)
 }
 
 // settingToken は、項目 key の値 value（set が false なら設定していない）を表す印。重なりを選んでいる間に値が変わっていないかを確かめる。

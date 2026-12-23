@@ -15,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jmoiron/sqlx"
-
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/i18n"
@@ -567,100 +565,235 @@ func TestAIEnabledIsNotReceivedByOtherPCs(t *testing.T) {
 	expectSettings(t, "server after B pushed", a.remote.testEnv, map[string]string{settingAIEnabled: "0", "copyright": "(c) B"})
 }
 
-// 前の版の DB から上げた PC。未反映の印が無かった種類の項目は公開サーバーの値を取り込み、印のあった種類で値の違う項目は尋ねる。
-// 接続していなければ、つないだときに違う項目だけを尋ねる。
+// upgradeSite は env を、設定が rows（「キー, 値」の並び）の、前の版（v23 の DB。設定の表は v0.25.0 と同じ）から上げた sorus にする。cfg があれば、前の版の
+// うちから、その公開サーバーにつないでいる。
+func upgradeSite(t *testing.T, env *testEnv, cfg remoteConfig, rows ...string) {
+	t.Helper()
+	db := newDBAt(t, env, 23)
+	if cfg.URL != "" {
+		rows = append(slices.Clone(rows), remoteSettingURL, cfg.URL, remoteSettingSyncPath, cfg.SyncPath, remoteSettingToken, cfg.Token)
+	}
+	for i := 0; i < len(rows); i += 2 {
+		if err := upsertSetting(db, rows[i], rows[i+1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restoreInto(t, env, db)
+}
+
+// expectBanner は、管理画面を開いて、未反映のバナーが出るかを確かめる。上げた直後の最初の画面でも、公開サーバーと比べてから出す。
+func expectBanner(t *testing.T, adm *client, want bool) {
+	t.Helper()
+	if got := strings.Contains(adm.get("/admin").Body, `id="remote-dirty-banner"`); got != want {
+		t.Errorf("unsent changes on the first screen = %v, want %v", got, want)
+	}
+}
+
+// 前の版から上げた PC では、公開サーバーと値の違う設定を、黙って置き換えずに1度だけ尋ねる。前の版の未反映の印があったか・接続していたかに
+// よらない（印が無くても、ほかの PC の反映で公開サーバーの値が変わったことは、この PC に届いていなかった）。
 func TestSettingsUpgradeFromPreviousVersion(t *testing.T) {
 	t.Parallel()
-	serverMenu := menuValue([]MenuItem{{Type: MenuItemArticles, Label: "記事"}})
-	for _, tc := range []struct{ name, marks string }{{"no marks", ""}, {"marked", `["general","structure"]`}, {"not connected", "-"}} {
+	menu := func(label string) string { return menuValue([]MenuItem{{Type: MenuItemArticles, Label: label}}) }
+	for _, tc := range []struct{ name, marks string }{{"no marks", ""}, {"marked", `["general","theme","structure"]`}, {"not connected", "-"}} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			e, _ := newCategoryEnv(t)
-			pc, server := newDBAt(t, e.local, 24), newDBAt(t, e.remote.testEnv, 24)
-			set := func(db *sqlx.DB, kv ...string) {
-				t.Helper()
-				for i := 0; i < len(kv); i += 2 {
-					if err := upsertSetting(db, kv[i], kv[i+1]); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			set(server, "site_name", "公開中の名前", "copyright", "", "theme", "magazine", settingSiteMenu, serverMenu)
-			set(pc, "site_name", "PC の名前", "copyright", "(c) PC", "site_description", "PC だけの説明", "theme", "docs", settingSiteMenu, "[]")
 			cfg := e.local.server.loadRemoteConfig()
-			if tc.marks != "-" {
-				set(pc, remoteSettingURL, cfg.URL, remoteSettingSyncPath, cfg.SyncPath, remoteSettingToken, cfg.Token)
+			upgradeSite(t, e.remote.testEnv, remoteConfig{}, "site_name", "公開中の名前", "copyright", "", "theme", "magazine", settingSiteMenu, menu("公開中"), settingShowAuthor, "1")
+			want := map[string]string{"site_name": "PC の名前", "copyright": "(c) PC", "site_description": "PC だけの説明", "theme": "docs", settingSiteMenu: menu("PC"), settingShowAuthor: "1"}
+			rows := []string{"analytics_dashboard_url", ""} // 基本設定の画面で保存した。
+			for key, value := range want {
+				rows = append(rows, key, value)
 			}
-			if tc.marks != "" && tc.marks != "-" {
-				set(pc, "remote_dirty_settings", tc.marks)
-			}
-			restoreInto(t, e.remote.testEnv, server)
-			restoreInto(t, e.local, pc)
-			adm := e.local.loggedIn(admin)
 			if tc.marks == "-" {
+				upgradeSite(t, e.local, remoteConfig{}, rows...)
 				expectDirty(t, e, "")
 				if err := e.local.server.saveRemoteConfig(cfg); err != nil {
 					t.Fatal(err)
 				}
+			} else {
+				upgradeSite(t, e.local, cfg, append(rows, "remote_dirty_settings", tc.marks)...)
 			}
+			adm := e.local.loggedIn(admin)
+			expectBanner(t, adm, true)
 			syncPC(t, e)
-			var want map[string]string
-			switch tc.name {
-			case "no marks":
-				want = map[string]string{"site_name": "公開中の名前", "copyright": "", "theme": "magazine", settingSiteMenu: serverMenu}
-			case "marked":
-				expectSettings(t, "PC keeps marked kinds", e.local, map[string]string{"site_name": "PC の名前", "theme": "magazine", settingSiteMenu: "[]"})
-				pushChoosingThisPC(t, adm, settingLabel("site_name"), settingLabel("copyright"), settingLabel(settingSiteMenu))
-				want = map[string]string{"site_name": "PC の名前", "copyright": "(c) PC", "theme": "magazine", settingSiteMenu: "[]"}
-			case "not connected":
-				pushChoosingThisPC(t, adm, settingLabel("site_name"), settingLabel("copyright"), settingLabel("theme"), settingLabel(settingSiteMenu))
-				want = map[string]string{"site_name": "PC の名前", "copyright": "(c) PC", "theme": "docs", settingSiteMenu: "[]"}
-			}
-			if tc.name == "no marks" {
-				pushToServer(t, adm)
-			}
-			want["site_description"] = "PC だけの説明"
+			expectSettings(t, "PC before the choice", e.local, want)
+			pushChoosingThisPC(t, adm, settingLabel("site_name"), settingLabel("copyright"), settingLabel("theme"), settingLabel(settingSiteMenu))
 			expectSettings(t, "PC", e.local, want)
 			expectSettings(t, "server", e.remote.testEnv, want)
 			expectDirty(t, e, "")
+			pushToServer(t, adm)
+		})
+	}
+}
+
+// 前の版では、設定を1つ変えた PC の反映が、その PC の初期値で公開サーバーのすべての設定を上書きし、ほかの PC には知らされなかった。その後に
+// 上げたら、先に使っていた PC で違う項目だけを尋ね、その PC の値を選べば公開サイトに戻り、上書きした PC にも届く。設定を反映できない招待の
+// PC には尋ねず、公開サーバーの値にする。
+func TestSettingsUpgradeAfterAnotherPCOverwroteTheSite(t *testing.T) {
+	t.Parallel()
+	a, _ := newCategoryEnv(t)
+	b, _ := joinPC(t, a)
+	c, _ := joinPC(t, a)
+	c.configure("editor", auth.RoleEditor)
+	form := []string{"analytics_dashboard_url", "", "site_name_en", "", "site_description_en", "", "analytics_tag", "", "base_url", "", settingOGImageDesign, "clean",
+		settingMultilingualEnabled, "0", settingShowFrontCardImages, "true", settingFrontPage, "", settingSiteFooterMenu, "[]"}
+	school := []string{"site_name", "学校", "site_description", "学校の案内", "copyright", "(c) 学校", settingShowAuthor, "1", "theme", "docs",
+		settingSiteMenu, menuValue([]MenuItem{{Type: MenuItemArticles, Label: "記事"}}), settingFrontSections, `[{"type":"hero"},{"type":"article_list"}]`}
+	initial := []string{"site_name", "2台目", "site_description", "", "copyright", "", settingShowAuthor, "0", "theme", "blog",
+		settingSiteMenu, "[]", settingFrontSections, `[{"type":"article_list"}]`}
+	upgradeSite(t, a.remote.testEnv, remoteConfig{}, append(slices.Clone(initial), form...)...)
+	upgradeSite(t, b.local, b.local.server.loadRemoteConfig(), append(slices.Clone(initial), form...)...)
+	upgradeSite(t, c.local, c.local.server.loadRemoteConfig(), append(slices.Clone(school), form...)...)
+	upgradeSite(t, a.local, a.local.server.loadRemoteConfig(), append(slices.Clone(school), form...)...)
+	admA, admB, admC := a.local.loggedIn(admin), b.local.loggedIn(admin), c.local.loggedIn(admin)
+	expectBanner(t, admB, false)
+	expectBanner(t, admC, false)
+	expectBanner(t, admA, true)
+
+	want := make(map[string]string)
+	for i := 0; i < len(school); i += 2 {
+		want[school[i]] = school[i+1]
+	}
+	syncPC(t, a)
+	expectSettings(t, "PC A before the choice", a.local, want)
+	pushChoosingThisPC(t, admA, settingLabel("site_name"), settingLabel(settingShowAuthor), settingLabel("site_description"), settingLabel("copyright"),
+		settingLabel("theme"), settingLabel(settingSiteMenu), settingLabel(settingFrontSections))
+	expectDirty(t, a, "")
+	for where, e := range map[string]*remoteEnv{"PC B": b, "editor PC": c} {
+		syncPC(t, e)
+		expectSettings(t, where, e.local, want)
+		expectDirty(t, e, "")
+	}
+	expectSettings(t, "server", a.remote.testEnv, want)
+}
+
+// 前の版は、画面を保存するたびに、その画面のすべての項目を、変えていなければ既定の値で書いていた。その行だけで、上げた後に未反映や重なりを
+// 出さない。項目を siteSettings に足したら、前の版が書いた既定の値をここにも足す（前の版に無い項目は absent にする）。
+func TestSettingsUpgradeIgnoresEveryDefault(t *testing.T) {
+	t.Parallel()
+	const absent = "(前の版に無い)"
+	defaults := map[string]string{
+		"site_name": DefaultSiteName, settingMultilingualEnabled: "0", "site_name_en": "", settingShowAuthor: "0", "site_description": "", "site_description_en": "",
+		"base_url": "", settingFavicon: "", settingSiteOGImage: "", settingOGImageDesign: "clean", "copyright": "", "analytics_tag": "", settingAIEnabled: "1",
+		settingDeployHookURL: "", settingExternalSiteURL: "", settingTheme: "", settingShowFrontCardImages: "false", settingShowArticleCardImages: "true",
+		settingShowRelatedCardImages: "true", settingSiteMenu: "[]", settingSiteFooterMenu: "[]", settingFrontPage: "", settingFrontSections: `[{"type":"article_list"}]`,
+	}
+	rows := []string{"analytics_dashboard_url", "", settingExternalPreviewURL, ""}
+	for _, item := range siteSettings {
+		value, ok := defaults[item.key]
+		if !ok {
+			t.Errorf("%s: the value the previous version wrote by default is not listed", item.key)
+		}
+		if ok && value != absent {
+			rows = append(rows, item.key, value)
+		}
+	}
+	e, _ := newCategoryEnv(t)
+	upgradeSite(t, e.local, e.local.server.loadRemoteConfig(), rows...)
+	pending, err := e.local.server.pendingRemoteChanges(t.Context(), e.local.server.loadRemoteConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range pending.settings {
+		t.Errorf("%s = %q is unsent, though nobody set it", ch.Key, ch.Value)
+	}
+	// 公開サーバーで決めた値があれば、尋ねずに受け取る（AI 機能の ON/OFF は受け取らない）。
+	upgradeSite(t, e.remote.testEnv, remoteConfig{}, "site_name", "公開中の名前", settingShowAuthor, "1", settingShowArticleCardImages, "false", settingAIEnabled, "0")
+	syncPC(t, e)
+	expectSettings(t, "PC", e.local, map[string]string{"site_name": "公開中の名前", settingShowAuthor: "1", settingShowArticleCardImages: "false"})
+	expectDirty(t, e, "")
+}
+
+// 編集者の招待の PC は、上げた後の取り込みで、違う設定も尋ねずに公開サーバーの値になる。
+func TestSettingsUpgradeOnEditorPCTakesTheServer(t *testing.T) {
+	t.Parallel()
+	e, _ := newCategoryEnv(t)
+	e.configure("editor", auth.RoleEditor)
+	want := map[string]string{"site_name": "公開中の名前", "theme": "magazine", settingShowAuthor: "1"}
+	upgradeSite(t, e.remote.testEnv, remoteConfig{}, "site_name", "公開中の名前", "theme", "magazine", settingShowAuthor, "1")
+	upgradeSite(t, e.local, e.local.server.loadRemoteConfig(), "site_name", "PC の名前", "theme", "docs", settingShowAuthor, "0", "analytics_dashboard_url", "")
+	expectBanner(t, e.local.loggedIn(admin), false)
+	syncPC(t, e)
+	expectSettings(t, "editor PC", e.local, want)
+	expectDirty(t, e, "")
+}
+
+// 前の版から移したテーマの記録は、ファイルの中身を比べられない。同じ ID の独自テーマは、尋ねずに公開サーバーのファイルになり、違う ID の
+// テーマは尋ねる。
+func TestSettingsUpgradeCustomTheme(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		server string
+		ask    bool
+	}{{"paper", false}, {"magazine", true}} {
+		t.Run(tc.server, func(t *testing.T) {
+			t.Parallel()
+			e, pcThemes, vpsThemes := newRemoteThemeEnv(t, false)
+			writeTestTheme(t, vpsThemes, "paper", "公開中のペーパー")
+			writeTestTheme(t, pcThemes, "paper", "ペーパー")
+			for _, s := range []*Server{e.remote.server, e.local.server} {
+				if err := s.themeCatalog().Reload(static.FS); err != nil {
+					t.Fatal(err)
+				}
+			}
+			upgradeSite(t, e.remote.testEnv, remoteConfig{}, "theme", tc.server)
+			upgradeSite(t, e.local, e.local.server.loadRemoteConfig(), "theme", "paper")
+			adm := e.local.loggedIn(admin)
+			syncPC(t, e)
+			expectBanner(t, adm, tc.ask)
+			label := "ペーパー"
+			if tc.ask {
+				pushChoosingThisPC(t, adm, settingLabel("theme"))
+			} else {
+				label = "公開中のペーパー"
+			}
+			e.local.server.WaitForMediaSync(t.Context())
+			expectDirty(t, e, "")
+			for where, env := range map[string]*testEnv{"PC": e.local, "server": e.remote.testEnv} {
+				expectSettings(t, where, env, map[string]string{"theme": "paper"})
+				if th, ok := env.server.themeCatalog().Get("paper"); !ok || th.Label("ja") != label {
+					t.Errorf("%s: theme = %v %q, want %q", where, ok, th.Label("ja"), label)
+				}
+			}
 		})
 	}
 }
 
 // 前の版（v0.25.0）で反映し終えてから上げたサイトは、何も変えていなければ、どの PC にも未反映を出さない。前の版は、だれも設定していない
 // 項目にも行を書いていた（基本設定の画面は入力しなかった欄を空で、「はじめに」での参加はホスト名・空の構成・公開サーバーの既定の値を）。
-// その行は公開サーバーには無い。前の版が送らなかった英語のサイト名は、入力してあれば未反映で、尋ねずに届く。
+// その行は公開サーバーには無い。「はじめに」で参加して受け取ったままの値も、この PC で決めた値ではないので、公開サーバーで変わっていても
+// 尋ねずにそろう。前の版が送らなかった英語のサイト名は、入力してあれば未反映で、尋ねずに届く。
 func TestSettingsUpgradeShowsOnlyWhatIsUnsent(t *testing.T) {
 	t.Parallel()
 	sent := []string{"site_name", "学校", "site_description", "学校の案内", "copyright", "", "analytics_tag", "", settingShowAuthor, "1", settingMultilingualEnabled, "0"}
-	form := append([]string{"site_name_en", "", "site_description_en", "", "base_url", "", settingDeployHookURL, "", settingExternalSiteURL, ""}, sent...)
+	form := append([]string{"analytics_dashboard_url", "", "site_name_en", "", "site_description_en", "", "base_url", "", settingDeployHookURL, "", settingExternalSiteURL, ""}, sent...)
+	joined := []string{settingSiteMenu, "[]", settingFrontSections, "[]", settingShowAuthor, "0", settingMultilingualEnabled, "0", settingOGImageDesign, "clean"}
 	for _, tc := range []struct {
 		name       string
 		server, pc []string
 		dirty      string
 	}{
 		{name: "saved the form", server: sent, pc: form},
-		{name: "joined on setup", pc: []string{"site_name", "127.0.0.1", settingSiteMenu, "[]", settingFrontSections, "[]", settingShowAuthor, "0", settingMultilingualEnabled, "0", settingOGImageDesign, "clean"}},
+		{name: "joined on setup", pc: append(slices.Clone(joined), "site_name", "127.0.0.1")},
+		{name: "joined on setup, then the site changed", server: append(slices.Clone(sent), settingDeployHookURL, "https://hook.example.jp/new", "theme", "magazine",
+			settingFrontSections, `[{"type":"hero"},{"type":"article_list"}]`),
+			pc: append(slices.Clone(joined), "site_name", "前の名前", "site_description", "前の案内", "copyright", "(c) 前", settingDeployHookURL, "https://hook.example.jp/old")},
 		{name: "english name", server: sent, pc: append(slices.Clone(form), "site_name_en", "School"), dirty: "general"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			e, _ := newCategoryEnv(t)
-			pc, server := newDBAt(t, e.local, 23), newDBAt(t, e.remote.testEnv, 23)
-			cfg := e.local.server.loadRemoteConfig()
-			for db, rows := range map[*sqlx.DB][]string{server: tc.server,
-				pc: append(slices.Clone(tc.pc), remoteSettingURL, cfg.URL, remoteSettingSyncPath, cfg.SyncPath, remoteSettingToken, cfg.Token)} {
-				for i := 0; i < len(rows); i += 2 {
-					if err := upsertSetting(db, rows[i], rows[i+1]); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			restoreInto(t, e.remote.testEnv, server)
-			restoreInto(t, e.local, pc)
-			adm := e.local.loggedIn(admin)
-			expectDirty(t, e, "")
+			e, adm := newCategoryEnv(t)
+			openSettings(t, adm, generalPath) // 上げる前に公開サーバーを確かめていても、上げた後にもう一度確かめる。
+			upgradeSite(t, e.remote.testEnv, remoteConfig{}, tc.server...)
+			upgradeSite(t, e.local, e.local.server.loadRemoteConfig(), tc.pc...)
+			adm = e.local.loggedIn(admin)
+			expectBanner(t, adm, tc.dirty != "")
 			syncPC(t, e)
 			expectDirty(t, e, tc.dirty)
+			for i := 0; i < len(tc.server); i += 2 {
+				expectSettings(t, "PC", e.local, map[string]string{tc.server[i]: tc.server[i+1]})
+			}
 			if tc.dirty != "" {
 				pushToServer(t, adm)
 				expectSettings(t, "server", e.remote.testEnv, map[string]string{"site_name_en": "School"})
@@ -1032,29 +1165,19 @@ func TestSettingsUpgradeKeepsFavicon(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e, _ := newCategoryEnv(t)
-			put := func(env *testEnv, db *sqlx.DB, img SyncImage) {
+			put := func(env *testEnv, cfg remoteConfig, img SyncImage) {
 				t.Helper()
 				if err := os.WriteFile(filepath.Join(env.uploadDir, img.Name), img.Data, 0o644); err != nil {
 					t.Fatal(err)
 				}
-				if err := upsertSetting(db, settingFavicon, UploadURLPrefix+img.Name); err != nil {
-					t.Fatal(err)
-				}
+				upgradeSite(t, env, cfg, settingFavicon, UploadURLPrefix+img.Name)
 			}
-			cfg := e.local.server.loadRemoteConfig()
-			pc := newDBAt(t, e.local, 23)
-			for key, value := range map[string]string{remoteSettingURL: cfg.URL, remoteSettingSyncPath: cfg.SyncPath, remoteSettingToken: cfg.Token} {
-				if err := upsertSetting(pc, key, value); err != nil {
-					t.Fatal(err)
-				}
-			}
-			put(e.local, pc, mine)
-			restoreInto(t, e.local, pc)
 			if tc.server != nil {
-				put(e.remote.testEnv, e.remote.db, *tc.server)
+				put(e.remote.testEnv, remoteConfig{}, *tc.server)
 			}
+			put(e.local, e.local.server.loadRemoteConfig(), mine)
 			adm := e.local.loggedIn(admin)
-			expectDirty(t, e, remoteDirtyGeneral)
+			expectBanner(t, adm, tc.server != &mine)
 			syncPC(t, e)
 			want := UploadURLPrefix + mine.Name
 			expectSettings(t, "PC", e.local, map[string]string{settingFavicon: want})

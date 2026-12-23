@@ -248,8 +248,9 @@ func TestRemoteAnalyticsCache(t *testing.T) {
 	if got := todayViews(t, e.pc.get("/admin").Body); got != "157" {
 		t.Errorf("after reconnecting: today views = %s, want 157", got)
 	}
-	if n, m := e.counter.total(), e.counter.count(SyncActionAnalyticsReport); n != 3 || m != 3 {
-		t.Errorf("after reconnecting: requests = %d, analytics_report = %d; want only 3 analytics_report", n, m)
+	// 接続を変えた後は、未反映を出す前に、設定も一度だけ確かめ直す。
+	if n, m, f := e.counter.total(), e.counter.count(SyncActionAnalyticsReport), e.counter.count(SyncActionFetchSettings); n != 4 || m != 3 || f != 1 {
+		t.Errorf("after reconnecting: requests = %d, analytics_report = %d, fetch_settings = %d; want only 3 analytics_report and 1 fetch_settings", n, m, f)
 	}
 }
 

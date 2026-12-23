@@ -447,12 +447,14 @@ func (s *Server) alignSettings(ctx context.Context, q dbConn, state *SyncSiteSta
 	for _, item := range siteSettings {
 		theirs, reported := state.Settings[item.key]
 		recorded, known := records[item.key]
-		if !reported {
-			if known {
-				if _, err := q.ExecContext(ctx, `DELETE FROM remote_settings WHERE key = ?`, item.key); err != nil {
-					return nil, nil, err
-				}
+		// 前の版から移したテーマの記録は、公開サーバーのテーマが違えば、最後にそろった値ではなかった。
+		if known && (!reported || unknownThemeFiles(item.key, recorded) && !sameSetting(item.key, theirs, recorded)) {
+			if _, err := q.ExecContext(ctx, `DELETE FROM remote_settings WHERE key = ?`, item.key); err != nil {
+				return nil, nil, err
 			}
+			known = false
+		}
+		if !reported {
 			continue
 		}
 		if theirs, err = normalizeSiteSetting(item.key, theirs); err != nil {

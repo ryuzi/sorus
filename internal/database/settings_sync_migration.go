@@ -3,15 +3,19 @@ package database
 // schemaV25 は、サイトの設定を PC と公開サーバーの間で項目ごとにそろえるための表を足す（internal/server/remote_settings.go）。
 //
 //   - remote_settings: PC が覚える、公開サーバーと最後にそろった値（settings と同じキーごと）。この PC の今の値と比べて、
-//     「公開サーバーへ反映する」で送る変更を決める。行が無い項目は、最後にそろった値が分からない。
-//   - 接続して使っているサイトでは、前の版の未反映の印（remote_dirty_settings の general・theme・structure）が無かった種類の項目を、
-//     今の値でそろっているものとして入れる（次に公開サーバーの値を取り込む）。印のあった種類は入れない（違えば尋ねる）。独自テーマの
-//     値は ID だけになり、ファイルの中身を問わず同じとみなす（server.sameSetting）。読めない形の印は、すべての種類の印として扱う。
-//     Favicon は前の版では送っておらず、印も無かったため入れない。比べれば分かるようになった印は消す（画像の印は schemaV22 で画像ごとの
-//     印に移してある）。
-//   - 入れた項目のうち、だれも設定していないのに前の版が書いた行を消す。残すと、公開サーバーには行が無いため、変えていないのに未反映になる。
-//     利用者が決めた値なら公開サーバーにも行があり、次の取り込みで戻る。接続していないサイトと、印のあった種類では見分けられないため、変えない。
-//     空の行と、既定の値と同じ行: 基本設定の画面は入力しなかった欄を空で、公開サーバーからの取り込みと「はじめに」は既定の値を書いていた。
+//     「公開サーバーへ反映する」で送る変更を決める。行が無い項目は、最後にそろった値が分からず、公開サーバーと違えば尋ねる。
+//   - 前の版の未反映の印（remote_dirty_settings の general・theme・structure）が無くても、公開サーバーと同じとは限らない。ほかの PC の
+//     反映で公開サーバーの値が変わっても、この PC には届かず、印も付かなかった。そこで、つないだばかりの PC と同じく、記録を入れない。
+//     入れるのは、前の版が公開サーバーから受け取ったと分かる値（「はじめに」での参加のとき）だけ。基本設定・「ほかのサイトやアプリで
+//     使う」の画面は、保存すると、受け取らない項目（analytics_dashboard_url・external_preview_url）の行も必ず書く。その行が無いのに、
+//     受け取ると必ず書く show_author の行があれば、その画面の値は受け取ったままで、この PC のだれも決めていない。
+//   - 独自テーマのファイルの中身は SQL では比べられず、尋ねても名前は同じに見える。印の無いテーマは、中身の分からない記録（ID の後に @）を
+//     入れ、公開サーバーのテーマが同じ ID なら、同じテーマとみなす（server.sameSetting）。
+//   - 比べれば分かるようになった印は消す（画像の印は schemaV22 で画像ごとの印に移してある）。読めない形の印は、すべての種類の印として扱う。
+//   - だれも設定していないのに前の版が書いた行を消す。残すと、公開サーバーと違うだけで、変えていないのに未反映になり、尋ねてしまう。利用者が
+//     決めた値なら公開サーバーにも行があり、次の取り込みで戻る。接続していないサイトと、印のあった種類では見分けられないため、変えない。
+//     既定の値（v25_unmarked の initial。サイトの設定のすべての項目を並べる）と空の行: 画面は、変えていない欄も既定の値や空で保存し、公開
+//     サーバーからの取り込みと「はじめに」も既定の値を書いていた。トップに出すページを選んだサイトの構成は、選んだページと組なので残す。
 //     サイト名とトップの構成: 招待コードで始めた PC の「はじめに」は、公開サーバーのホスト名と、空の構成を書いていた。
 //   - remote_categories: 最後にそろった値が分からない項目を NULL にする（作り直す。前は空文字で、空にした項目と見分けられなかった）。
 //     空のままの記録のうち、この PC に内容がある項目は、分からないものとして残す。「未分類」の記録は初めの内容（schemaV24）なので変えない。
@@ -42,30 +46,34 @@ DELETE FROM settings WHERE key = 'theme' AND value = 'blog'
     AND NOT EXISTS (SELECT 1 FROM users WHERE julianday(users.created_at) < julianday(settings.updated_at));
 UPDATE settings SET value = '["general","theme","structure"]' WHERE key = 'remote_dirty_settings' AND value <> ''
     AND iif(json_valid(value), json_type(value), '') <> 'array';
-INSERT INTO remote_settings (key, value)
-    SELECT s.key, s.value FROM settings s JOIN (
-        SELECT 'site_name' AS key, 'general' AS kind UNION ALL SELECT 'site_name_en', 'general'
-        UNION ALL SELECT 'site_description', 'general' UNION ALL SELECT 'site_description_en', 'general'
-        UNION ALL SELECT 'copyright', 'general' UNION ALL SELECT 'analytics_tag', 'general'
-        UNION ALL SELECT 'base_url', 'general' UNION ALL SELECT 'show_author', 'general'
-        UNION ALL SELECT 'multilingual_enabled', 'general' UNION ALL SELECT 'og_image_design', 'general'
-        UNION ALL SELECT 'site_og_image', 'general' UNION ALL SELECT 'ai_enabled', 'general'
-        UNION ALL SELECT 'deploy_hook_url', 'general' UNION ALL SELECT 'external_site_url', 'general'
-        UNION ALL SELECT 'theme', 'theme' UNION ALL SELECT 'show_front_card_images', 'theme'
-        UNION ALL SELECT 'show_article_card_images', 'theme' UNION ALL SELECT 'show_related_card_images', 'theme'
-        UNION ALL SELECT 'site_menu', 'structure' UNION ALL SELECT 'site_footer_menu', 'structure'
-        UNION ALL SELECT 'front_page', 'structure' UNION ALL SELECT 'front_sections', 'structure'
-    ) items ON items.key = s.key
-    WHERE EXISTS (SELECT 1 FROM settings WHERE key = 'remote_server_url' AND value <> '')
-      AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'remote_dirty_settings' AND value LIKE '%"' || items.kind || '"%');
+INSERT INTO remote_settings (key, value) SELECT key, value FROM settings
+    WHERE (key IN ('site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag', 'base_url',
+            'show_author', 'multilingual_enabled', 'og_image_design')
+        OR key IN ('deploy_hook_url', 'external_site_url') AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'external_preview_url'))
+    AND EXISTS (SELECT 1 FROM settings WHERE key = 'show_author')
+    AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'analytics_dashboard_url')
+    AND EXISTS (SELECT 1 FROM settings WHERE key = 'remote_server_url' AND value <> '');
+CREATE TABLE v25_unmarked AS
+    WITH items(key, kind, initial) AS (VALUES ('site_name', 'general', 'SORUS'), ('site_name_en', 'general', ''),
+        ('site_description', 'general', ''), ('site_description_en', 'general', ''), ('copyright', 'general', ''),
+        ('analytics_tag', 'general', ''), ('base_url', 'general', ''), ('show_author', 'general', '0'),
+        ('multilingual_enabled', 'general', iif(EXISTS (SELECT 1 FROM articles WHERE lang = 'en' AND status <> 'deleted'), '1', '0')),
+        ('favicon_url', 'general', ''), ('site_og_image', 'general', ''), ('og_image_design', 'general', 'clean'),
+        ('ai_enabled', 'general', '1'), ('deploy_hook_url', 'general', ''), ('external_site_url', 'general', ''),
+        ('theme', 'theme', ''), ('show_front_card_images', 'theme', 'false'), ('show_article_card_images', 'theme', 'true'),
+        ('show_related_card_images', 'theme', 'true'), ('site_menu', 'structure', '[]'), ('site_footer_menu', 'structure', '[]'),
+        ('front_page', 'structure', ''), ('front_sections', 'structure',
+            iif(EXISTS (SELECT 1 FROM settings WHERE key = 'front_page' AND value <> ''), '', '[{"type":"article_list"}]')))
+    SELECT key, initial FROM items WHERE EXISTS (SELECT 1 FROM settings WHERE key = 'remote_server_url' AND value <> '')
+        AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'remote_dirty_settings' AND value LIKE '%"' || items.kind || '"%');
 DELETE FROM settings WHERE key = 'remote_dirty_settings';
-DELETE FROM settings WHERE key IN (SELECT key FROM remote_settings) AND (value = ''
-    OR (key, value) IN (VALUES ('show_author', '0'), ('og_image_design', 'clean'), ('site_menu', '[]'), ('site_footer_menu', '[]'))
-    OR key = 'multilingual_enabled' AND value = iif(EXISTS (SELECT 1 FROM articles WHERE lang = 'en' AND status <> 'deleted'), '1', '0')
-    OR key = 'front_sections' AND value = '[{"type":"article_list"}]'
-        AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'front_page' AND value <> ''));
-DELETE FROM settings WHERE key IN (SELECT key FROM remote_settings) AND (key = 'site_name' OR key = 'front_sections' AND value = '[]')
+DELETE FROM settings WHERE key IN (SELECT key FROM v25_unmarked WHERE settings.value COLLATE NOCASE IN ('', initial))
+    OR key = 'front_sections' AND value = '[]' AND key IN (SELECT key FROM v25_unmarked) AND EXISTS (SELECT 1 FROM remote_settings);
+DELETE FROM settings WHERE key IN (SELECT key FROM v25_unmarked) AND (key = 'site_name' OR key = 'front_sections' AND value = '[]')
     AND EXISTS (SELECT 1 FROM settings name JOIN settings url ON url.key = 'remote_server_url' WHERE name.key = 'site_name'
         AND instr(replace(replace(url.value, 'https://', ''), 'http://', '') || ':', name.value || ':') = 1);
 DELETE FROM remote_settings WHERE key NOT IN (SELECT key FROM settings);
+INSERT INTO remote_settings (key, value) SELECT key, value || '@' FROM settings
+    WHERE key = 'theme' AND key IN (SELECT key FROM v25_unmarked);
+DROP TABLE v25_unmarked;
 `

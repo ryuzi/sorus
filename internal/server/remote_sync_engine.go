@@ -187,7 +187,15 @@ func (s *Server) startRemotePull(key string, start func() <-chan struct{}) <-cha
 	return start()
 }
 
-// forgetPulls は、始めた取り込みを忘れる。接続が変わったら、前の接続の取り込みがまだ動いていても、その終わりを待つ
+// pulled は、画面を開いたときの取り込み key を、起動してから（forgetPulls の後なら、その後に）始めたか。
+func (st *remoteSyncState) pulled(key string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	_, ok := st.pulledAt[key]
+	return ok
+}
+
+// forgetPulls は、始めた取り込みを忘れる。接続が変わった・バックアップを戻したら、前の接続の取り込みがまだ動いていても、その終わりを待つ
 // 代わりに、間隔を空けずに確かめ直す（前の接続の応答は使わない。errRemoteChanged）。
 func (st *remoteSyncState) forgetPulls() {
 	st.mu.Lock()

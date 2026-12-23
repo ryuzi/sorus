@@ -33,8 +33,10 @@ func newDBAt(t *testing.T, env *testEnv, version int) *sqlx.DB {
 	if err := env.db.Select(&users, `SELECT id, username, display_name, password_hash, role, created_at FROM users`); err != nil {
 		t.Fatal(err)
 	}
+	// 最初の利用者は DB を作った後、設定の前に登録される。
+	execAll(t, db, [][]any{{`UPDATE settings SET updated_at = '2026-01-01 00:00:00'`}})
 	for _, u := range users {
-		execAll(t, db, [][]any{{`INSERT INTO users (id, username, display_name, password_hash, role) VALUES (?, ?, ?, ?, ?)`,
+		execAll(t, db, [][]any{{`INSERT INTO users (id, username, display_name, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, '2026-02-01 00:00:00+00:00')`,
 			u.ID, u.Username, u.DisplayName, u.PasswordHash, u.Role}})
 	}
 	execAll(t, db, [][]any{{`INSERT INTO categories (name, slug, name_en) VALUES ('未分類', 'uncategorized', 'Uncategorized')`}})

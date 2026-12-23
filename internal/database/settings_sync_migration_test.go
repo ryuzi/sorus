@@ -8,115 +8,117 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
-// remoteSettings は最後にそろった値の記録を「キー=値」の形でキーの順に返す。
-func remoteSettings(t *testing.T, db *sqlx.DB) []string {
-	t.Helper()
-	rows := []string{}
-	if err := db.Select(&rows, `SELECT key || '=' || value FROM remote_settings ORDER BY key`); err != nil {
-		t.Fatal(err)
-	}
-	return rows
-}
-
-// v25 は、公開サーバーに接続しているサイトで、未反映の印が無かった種類の設定だけを、そろっているものとして記録する。印のあった種類は
-// 記録せず（公開サーバーと違えば尋ねる）、印は消す。同期しない設定は記録しない。
-func TestMigrateV25RecordsUnmarkedSettings(t *testing.T) {
+// v25 は、前の版の「未反映の印が無い」を、公開サーバーと同じ証拠とはしない（ほかの PC の反映で公開サーバーの値が変わっても、この PC には届かず、
+// 印も付かなかった）。最後にそろった値を記録するのは、参加したときに受け取ったままの値（画面で保存すれば必ず書かれる行が無い）だけ。印の
+// 無いテーマは、中身の分からない記録（ID の後に @）にする。印は消す。
+func TestMigrateV25RecordsOnlyReceivedSettings(t *testing.T) {
+	const url = "remote_server_url=https://pub.example.jp"
+	own := []string{url, "site_name=名前", `site_menu=[{"type":"articles"}]`, "favicon_url=/uploads/favicon-1.svg"}
+	received := append(slices.Clone(own), "site_description=説明", "show_author=1", "deploy_hook_url=https://hook.example.jp/x", "ai_enabled=0", "show_front_card_images=false")
+	general := []string{"show_author=1", "site_description=説明", "site_name=名前"}
+	hook := "deploy_hook_url=https://hook.example.jp/x"
 	for _, tc := range []struct {
-		name, url, dirty string
-		want             []string
+		name       string
+		rows, want []string
 	}{
-		{name: "no marks", url: "https://pub.example.jp",
-			want: []string{`site_menu=[{"type":"articles"}]`, "site_name=名前", "theme=docs"}},
-		{name: "general and media", url: "https://pub.example.jp", dirty: `["general","media"]`,
-			want: []string{`site_menu=[{"type":"articles"}]`, "theme=docs"}},
-		{name: "every kind", url: "https://pub.example.jp", dirty: `["general","theme","structure"]`, want: []string{}},
-		{name: "not connected", want: []string{}},
-		// 読めない形の印は、すべてが未反映かもしれないものとして扱う（そろっているとみなして、変更を黙って消さない）。
-		{name: "truncated marks", url: "https://pub.example.jp", dirty: `["general"`, want: []string{}},
-		{name: "comma separated marks", url: "https://pub.example.jp", dirty: `general,theme`, want: []string{}},
-		{name: "marks of another shape", url: "https://pub.example.jp", dirty: `{"general":true}`, want: []string{}},
-		{name: "empty list", url: "https://pub.example.jp", dirty: `[]`, want: []string{`site_menu=[{"type":"articles"}]`, "site_name=名前", "theme=docs"}},
+		{name: "own values", rows: append(own, "theme=docs"), want: []string{"theme=docs@"}},
+		{name: "unsent theme", rows: append(own, "theme=docs", `remote_dirty_settings=["theme"]`)},
+		{name: "unsent, another kind", rows: append(own, "theme=docs", `remote_dirty_settings=["general","media"]`), want: []string{"theme=docs@"}},
+		// 読めない形の印は、すべてが未反映かもしれないものとして扱う。
+		{name: "truncated marks", rows: append(own, "theme=docs", `remote_dirty_settings=["general"`)},
+		{name: "comma separated marks", rows: append(own, "theme=docs", "remote_dirty_settings=general,media")},
+		{name: "marks of another shape", rows: append(own, "theme=docs", `remote_dirty_settings={"general":true}`)},
+		{name: "not connected", rows: append(received[1:], "theme=docs")},
+		{name: "received on joining", rows: received, want: append([]string{hook}, general...)},
+		{name: "received, then saved the general settings", rows: append(received, "analytics_dashboard_url=")},
+		{name: "received, then saved the hook", rows: append(received, "external_preview_url="), want: general},
+		{name: "received, with unsent changes of another screen", rows: append(received, "external_preview_url=", `remote_dirty_settings=["general"]`), want: general},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db := openMigratedTo(t, "v24.db", 24)
-			mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('site_name', '名前'), ('site_menu', '[{"type":"articles"}]'), ('favicon_url', '/uploads/favicon-1.svg')`)
-			mustExec(t, db, `UPDATE settings SET value = 'docs' WHERE key = 'theme'`)
-			if tc.url != "" {
-				mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_server_url', ?)`, tc.url)
-			}
-			if tc.dirty != "" {
-				mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_dirty_settings', ?)`, tc.dirty)
-			}
+			db := settingsAtV24(t, tc.rows)
 			if err := MigrateTo(db, 25); err != nil {
 				t.Fatalf("Migrate v24 -> v25: %v", err)
 			}
-			if got := remoteSettings(t, db); !slices.Equal(got, tc.want) {
+			if got := selectLines(t, db, `SELECT key || '=' || value FROM remote_settings ORDER BY key`); !slices.Equal(got, tc.want) {
 				t.Errorf("remote_settings = %q, want %q", got, tc.want)
 			}
-			var marks int
-			if err := db.Get(&marks, `SELECT COUNT(*) FROM settings WHERE key = 'remote_dirty_settings'`); err != nil || marks != 0 {
-				t.Errorf("remote_dirty_settings left = %d (%v)", marks, err)
+			if marks := selectLines(t, db, `SELECT value FROM settings WHERE key = 'remote_dirty_settings'`); len(marks) != 0 {
+				t.Errorf("remote_dirty_settings left = %q", marks)
 			}
 		})
 	}
 }
 
-// v25 は、そろっているものとする種類の設定のうち、前の版が「一度も設定していない」の代わりに書いた行を消す。基本設定の画面は、入力しなかった
-// 欄も空で保存し、公開サーバーからの取り込みは、設定していない項目にも既定の値を書いていた。招待コードで始めた PC の「はじめに」は、サイト名に
-// 公開サーバーのホスト名を、サイト構成に空を入れていた。利用者が決めた値と、未反映の印のあった種類・接続していないサイトの行は、どれも変えない。
+// settingsAtV24 は、v24 の DB の settings を rows（「キー=値」）だけにして返す。
+func settingsAtV24(t *testing.T, rows []string) *sqlx.DB {
+	t.Helper()
+	db := openMigratedTo(t, "v24.db", 24)
+	mustExec(t, db, `DELETE FROM settings`)
+	for _, row := range rows {
+		key, value, _ := strings.Cut(row, "=")
+		mustExec(t, db, `INSERT INTO settings (key, value) VALUES (?, ?)`, key, value)
+	}
+	return db
+}
+
+func selectLines(t *testing.T, db *sqlx.DB, query string) []string {
+	t.Helper()
+	var lines []string
+	if err := db.Select(&lines, query); err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+// v25 は、接続して使っているサイトの、印の無い種類の設定のうち、前の版が「一度も設定していない」の代わりに書いた行を消す。基本設定の画面は、
+// 入力しなかった欄も空で保存し、公開サーバーからの取り込みは、設定していない項目にも既定の値を書いていた。招待コードで始めた PC の「はじめに」は、
+// サイト名に公開サーバーのホスト名を、サイト構成に空を入れていた。利用者が決めた値と、未反映の印のあった種類・接続していないサイトの行は、
+// どれも変えない。
 func TestMigrateV25RemovesRowsNobodySet(t *testing.T) {
 	const url, latest, english = "https://pub.example.jp", `front_sections=[{"type":"article_list"}]`, `INSERT INTO articles (id, slug, title, lang, author_id, category_id) VALUES ('en', 'en', 'Hi', 'en', 'u1', (SELECT MIN(id) FROM categories))`
-	unset := []string{"analytics_tag=", "base_url=", "copyright=", "front_page=", latest, "multilingual_enabled=0", "og_image_design=clean", "show_author=0",
+	unset := []string{"ai_enabled=1", "analytics_tag=", "base_url=", "copyright=", "front_page=", latest, "multilingual_enabled=0", "og_image_design=clean", "show_author=0",
+		"show_article_card_images=true", "show_front_card_images=false", "show_related_card_images=true",
 		"site_description=", "site_description_en=", "site_footer_menu=[]", "site_menu=[]", "site_name_en="}
-	chosen := []string{"copyright=(c) 名前", "front_sections=[]", "multilingual_enabled=1", "og_image_design=rich", "show_author=1", "site_name_en=Name"}
-	named, always := []string{"site_name=名前"}, []string{"ai_enabled=0"}
+	chosen := []string{"ai_enabled=0", "copyright=(c) 名前", "front_sections=[]", "multilingual_enabled=1", "og_image_design=rich", "show_author=1",
+		"show_article_card_images=false", "show_front_card_images=true", "show_related_card_images=false", "site_name_en=Name"}
+	saved, named := "analytics_dashboard_url=", []string{"site_name=名前"} // 基本設定の画面で保存した。
 	joined := []string{"front_sections=[]", "site_menu=[]", "site_name=pub.example.jp"}
+	received := []string{"front_sections=[]", "og_image_design=clean", "show_author=1", "site_menu=[]", "site_name=名前"}
 	for _, tc := range []struct {
 		name, url, dirty, article string
 		rows, want                []string
 	}{
-		{name: "never set", url: url, rows: append(unset, named...), want: named},
-		{name: "chosen", url: url, rows: append(chosen, named...), want: append(chosen, named...)},
+		{name: "never set", url: url, rows: append(unset, saved, named[0]), want: append(named, saved)},
+		{name: "default site name", url: url, rows: []string{"site_name=sorus"}},
+		{name: "chosen", url: url, rows: append(chosen, saved, named[0]), want: append(chosen, saved, named[0])},
 		// 「トップに出すページ」を選んだサイトの既定の構成は、新着記事だけではない。
 		{name: "chosen front page", url: url, rows: []string{"front_page=about", latest}, want: []string{"front_page=about", latest}},
 		{name: "joined on setup", url: url, rows: joined},
 		{name: "joined on setup, with a port", url: url + ":8443", rows: joined},
 		{name: "joined on setup, unsent", url: url, dirty: `["general","structure"]`, rows: joined, want: joined},
+		{name: "joined on setup and received", url: url, rows: received, want: []string{"show_author=1", "site_name=名前"}},
 		// 多言語対応の既定は、英語の記事があれば ON。
 		{name: "multilingual by articles", url: url, article: english, rows: []string{"multilingual_enabled=1"}},
 		{name: "multilingual turned off", url: url, article: english, rows: []string{"multilingual_enabled=0"}, want: []string{"multilingual_enabled=0"}},
-		{name: "unsent kind", url: url, dirty: `["general","structure"]`, rows: unset, want: unset},
+		{name: "unsent kind", url: url, dirty: `["general","theme","structure"]`, rows: unset, want: unset},
 		{name: "not connected", rows: unset, want: unset},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db := openMigratedTo(t, "v24.db", 24)
+			db := settingsAtV24(t, append(slices.Clone(tc.rows), "remote_server_url="+tc.url, "remote_dirty_settings="+tc.dirty))
 			insertUser(t, db, "u1", "alice")
 			mustExec(t, db, `INSERT INTO categories (slug, name) VALUES ('uncategorized', '未分類')`)
-			mustExec(t, db, `DELETE FROM settings`)
-			for _, row := range append(slices.Clone(tc.rows), append(always, "remote_server_url="+tc.url, "remote_dirty_settings="+tc.dirty)...) {
-				key, value, _ := strings.Cut(row, "=")
-				mustExec(t, db, `INSERT INTO settings (key, value) VALUES (?, ?)`, key, value)
-			}
 			if tc.article != "" {
 				mustExec(t, db, tc.article)
 			}
 			if err := MigrateTo(db, 25); err != nil {
 				t.Fatalf("Migrate v24 -> v25: %v", err)
 			}
-			var rows []string
-			if err := db.Select(&rows, `SELECT key || '=' || value FROM settings WHERE key NOT LIKE 'remote_%' ORDER BY key`); err != nil {
-				t.Fatal(err)
-			}
-			want := slices.Sorted(slices.Values(append(slices.Clone(tc.want), always...)))
-			if !slices.Equal(rows, want) {
+			want := slices.Sorted(slices.Values(tc.want))
+			if rows := selectLines(t, db, `SELECT key || '=' || value FROM settings WHERE key NOT LIKE 'remote_%' ORDER BY key`); !slices.Equal(rows, want) {
 				t.Errorf("settings = %q, want %q", rows, want)
 			}
-			recorded := want
-			if tc.url == "" || tc.dirty != "" {
-				recorded = []string{}
-			}
-			if got := remoteSettings(t, db); !slices.Equal(got, recorded) {
-				t.Errorf("remote_settings = %q, want %q", got, recorded)
+			if stale := selectLines(t, db, `SELECT key FROM remote_settings WHERE key NOT IN (SELECT key FROM settings)`); len(stale) != 0 {
+				t.Errorf("records of removed settings = %q", stale)
 			}
 		})
 	}
