@@ -260,7 +260,8 @@ func (s *Server) pullSite(ctx context.Context, cfg remoteConfig, files []string)
 var errRemoteStateMissing = &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
 	Message: "公開サーバーの応答を読み取れませんでした（設定がありません）"}
 
-// errRemoteChanged は、公開サーバーの応答を待っている間に、利用者が接続先を変えたこと。その応答からは何も記録しない（inRemoteTx）。
+// errRemoteChanged は、公開サーバーの応答を待っている間に、利用者が接続（接続先か招待）を変えたこと。その応答からは何も取り込まず、
+// 何も記録しない（whileConnected）。
 var errRemoteChanged = errors.New("server: the connected public server was changed")
 
 // startSettingsPull は設定とカテゴリの取り込み（SyncSettingsFromRemote）をバックグラウンドで始め、終わったときに閉じる channel を返す。
@@ -293,7 +294,7 @@ type siteAlignment struct {
 }
 
 // alignSite は、この PC の設定とカテゴリを公開サーバー cfg の状態 state にそろえ、記録を進める。ファイルがこの PC に無いためそろえられ
-// なかった項目（テーマ・画像）を返す。応答を待っている間に接続先が変わっていれば、何も取り込まず、記録もせずに errRemoteChanged を返す。
+// なかった項目（テーマ・画像）を返す。応答を待っている間に接続が変わっていれば、何も取り込まず、記録もせずに errRemoteChanged を返す。
 //
 // 反映の後（in.sent）は、送った値を先に記録する。送った後にこの PC で変えた項目は記録と違うため未反映のまま残り、利用者が公開サーバーの
 // 内容を残すと選んだ項目は、変えていない項目として公開サーバーの値になる。待っている間に別の取り込みが記録を進めていれば、今の状態を取り込み

@@ -142,23 +142,31 @@ func pendingCategoryChanges(ctx context.Context, q sqlx.QueryerContext) ([]SyncC
 	return changes, nil
 }
 
-// inRemoteTx は、接続先が cfg のままなら fn をトランザクションの中で実行する。変わっていれば、前の接続先の答えを新しい接続先の記録に
-// しないよう、何もせずに errRemoteChanged を返す。
-func (s *Server) inRemoteTx(ctx context.Context, cfg remoteConfig, fn func(tx *sqlx.Tx) error) error {
+// whileConnected は、公開サーバーへの接続（接続先と招待）が cfg のままなら fn を実行する。変わっていれば、前の公開サーバーの応答を
+// 取り込んだり記録したりしないよう、何もせずに errRemoteChanged を返す。cfg の応答を使う書き込みは、すべてこの中で行う。fn の間は
+// 接続を変えられない（saveRemoteConfig）。fn は remoteDirtyMu を取らず、通信もしない。
+func (s *Server) whileConnected(cfg remoteConfig, fn func() error) error {
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
-	if s.loadRemoteConfig().URL != cfg.URL {
+	if s.loadRemoteConfig() != cfg {
 		return errRemoteChanged
 	}
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return fn()
+}
+
+// inRemoteTx は whileConnected の fn を、1つのトランザクションの中で実行する。
+func (s *Server) inRemoteTx(ctx context.Context, cfg remoteConfig, fn func(tx *sqlx.Tx) error) error {
+	return s.whileConnected(cfg, func() error {
+		tx, err := s.db.BeginTxx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 }
 
 // alignCategories は、この PC のカテゴリを公開サーバーの今の状態 got に揃え、記録を進める。canPush は、この PC の変更を反映できるか。

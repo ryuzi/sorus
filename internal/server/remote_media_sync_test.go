@@ -454,7 +454,7 @@ func TestRemoteMediaSyncClearsDirtyAfterSendingDescriptions(t *testing.T) {
 	// 送ったときの説明と、今の説明が違えば印を外さない。
 	expectStatus(t, adm.postJSON("/admin/media/"+up.ID, url.Values{"alt": {"夏の正門"}, "caption": {""},
 		"ai_tags": {"学校"}}, nil), http.StatusOK)
-	s.clearMediaMetaDirty(ctx, []SyncMedia{{ID: up.ID, Alt: "春の正門", AITags: "学校"}}, []string{up.ID})
+	s.clearMediaMetaDirty(ctx, cfg, []SyncMedia{{ID: up.ID, Alt: "春の正門", AITags: "学校"}}, []string{up.ID})
 	if got, _ := localMedia(t, e, up.ID); got.Dirty != 1 {
 		t.Fatalf("media changed after sending = %+v, want local_dirty_meta kept", got)
 	}

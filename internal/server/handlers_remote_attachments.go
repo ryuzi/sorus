@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jmoiron/sqlx"
+
 	"sorus/internal/article"
 )
 
@@ -120,7 +122,7 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 		for i, l := range local {
 			ids[i] = l.ID
 		}
-		if err := s.recordSharedRemoteAttachments(ctx, a.ID, ids); err != nil {
+		if err := s.recordSharedRemoteAttachments(ctx, cfg, a.ID, ids); err != nil {
 			s.echo.Logger.Warnf("remote attachments: remember the sent attachments of article %s: %v", a.ID, err)
 		}
 	}
@@ -272,7 +274,7 @@ func (s *Server) SyncAttachmentsFromRemote(ctx context.Context, cfg remoteConfig
 		res.Received = append(res.Received, a.ID)
 		keep = append(keep, a.ID)
 	}
-	if err := s.recordSharedRemoteAttachments(ctx, articleID, keep); err != nil {
+	if err := s.recordSharedRemoteAttachments(ctx, cfg, articleID, keep); err != nil {
 		return res, err
 	}
 	return res, nil
@@ -321,38 +323,33 @@ func (s *Server) receiveRemoteAttachment(ctx context.Context, cfg remoteConfig, 
 			os.Remove(dst)
 		}
 	}()
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var count int
-	if err := tx.GetContext(ctx, &count, `SELECT COUNT(*) FROM attachments WHERE article_id = ?`, articleID); err != nil {
-		return err
-	}
-	if count >= maxAttachmentsPerArticle {
-		return errTooManyAttachments
-	}
-	r, err := tx.ExecContext(ctx, `INSERT INTO attachments (id, article_id, filename, file_path, file_size, mime_type, uploaded_by, created_at)
-		SELECT ?, a.id, ?, ?, ?, ?, COALESCE((SELECT u.id FROM users u WHERE u.id = ?), a.author_id), ?
-		FROM articles a WHERE a.id = ?
-		ON CONFLICT(id) DO NOTHING`, a.ID, filename, stored, size, typ.MIME, userID, created, articleID)
-	if err != nil {
-		return fmt.Errorf("server: remote attachments: save: %w", err)
-	}
-	if n, _ := r.RowsAffected(); n == 0 {
-		// 記事が消えたか、同じ ID の資料が先に保存された（そのファイルは同じ名前のため消さない）。
-		var dup bool
-		if err := tx.GetContext(ctx, &dup, `SELECT EXISTS (SELECT 1 FROM attachments WHERE id = ?)`, a.ID); err != nil {
+	err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
+		var count int
+		if err := tx.GetContext(ctx, &count, `SELECT COUNT(*) FROM attachments WHERE article_id = ?`, articleID); err != nil {
 			return err
 		}
-		saved = dup
-		if !dup {
-			return article.ErrNotFound
+		if count >= maxAttachmentsPerArticle {
+			return errTooManyAttachments
+		}
+		r, err := tx.ExecContext(ctx, `INSERT INTO attachments (id, article_id, filename, file_path, file_size, mime_type, uploaded_by, created_at)
+			SELECT ?, a.id, ?, ?, ?, ?, COALESCE((SELECT u.id FROM users u WHERE u.id = ?), a.author_id), ?
+			FROM articles a WHERE a.id = ?
+			ON CONFLICT(id) DO NOTHING`, a.ID, filename, stored, size, typ.MIME, userID, created, articleID)
+		if err != nil {
+			return err
+		}
+		if n, _ := r.RowsAffected(); n == 0 {
+			// 記事が消えたか、同じ ID の資料が先に保存された（そのファイルは同じ名前のため消さない）。
+			if err := tx.GetContext(ctx, &saved, `SELECT EXISTS (SELECT 1 FROM attachments WHERE id = ?)`, a.ID); err != nil {
+				return err
+			}
+			if !saved {
+				return article.ErrNotFound
+			}
 		}
 		return nil
-	}
-	if err := tx.Commit(); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("server: remote attachments: save: %w", err)
 	}
 	saved = true
@@ -376,48 +373,47 @@ func (s *Server) loadSharedRemoteAttachments() map[string][]string {
 
 // recordSharedRemoteAttachments は記事 articleID の、公開サーバーとこの PC の両方にあると確かめた添付資料の ID を ids にする
 // （空なら記事の記録を消す）。記録が変わるときは、この PC に無くなった記事の記録もいっしょに消す。
-func (s *Server) recordSharedRemoteAttachments(ctx context.Context, articleID string, ids []string) error {
-	st := &s.remoteSync
-	st.attachMu.Lock()
-	defer st.attachMu.Unlock()
+func (s *Server) recordSharedRemoteAttachments(ctx context.Context, cfg remoteConfig, articleID string, ids []string) error {
 	ids = slices.Sorted(slices.Values(ids))
 	ids = slices.Compact(ids)
-	all := s.loadSharedRemoteAttachments()
-	if slices.Equal(slices.Sorted(slices.Values(all[articleID])), ids) {
-		return nil
-	}
-	if all == nil {
-		all = map[string][]string{}
-	}
-	if len(ids) == 0 {
-		delete(all, articleID)
-	} else {
-		all[articleID] = ids
-	}
-	keys := make([]string, 0, len(all))
-	for id := range all {
-		keys = append(keys, id)
-	}
-	rawKeys, err := json.Marshal(keys)
-	if err != nil {
-		return err
-	}
-	var live []string
-	if err := s.db.SelectContext(ctx, &live, `SELECT id FROM articles WHERE id IN (SELECT value FROM json_each(?))`, string(rawKeys)); err != nil {
-		return fmt.Errorf("server: remote attachments: %w", err)
-	}
-	for id := range all {
-		if !slices.Contains(live, id) {
-			delete(all, id)
+	return s.whileConnected(cfg, func() error {
+		all := s.loadSharedRemoteAttachments()
+		if slices.Equal(slices.Sorted(slices.Values(all[articleID])), ids) {
+			return nil
 		}
-	}
-	if len(all) == 0 {
-		_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, remoteSettingSharedAttachments)
-		return err
-	}
-	raw, err := json.Marshal(all)
-	if err != nil {
-		return err
-	}
-	return upsertSetting(s.db, remoteSettingSharedAttachments, string(raw))
+		if all == nil {
+			all = map[string][]string{}
+		}
+		if len(ids) == 0 {
+			delete(all, articleID)
+		} else {
+			all[articleID] = ids
+		}
+		keys := make([]string, 0, len(all))
+		for id := range all {
+			keys = append(keys, id)
+		}
+		rawKeys, err := json.Marshal(keys)
+		if err != nil {
+			return err
+		}
+		var live []string
+		if err := s.db.SelectContext(ctx, &live, `SELECT id FROM articles WHERE id IN (SELECT value FROM json_each(?))`, string(rawKeys)); err != nil {
+			return fmt.Errorf("server: remote attachments: %w", err)
+		}
+		for id := range all {
+			if !slices.Contains(live, id) {
+				delete(all, id)
+			}
+		}
+		if len(all) == 0 {
+			_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, remoteSettingSharedAttachments)
+			return err
+		}
+		raw, err := json.Marshal(all)
+		if err != nil {
+			return err
+		}
+		return upsertSetting(s.db, remoteSettingSharedAttachments, string(raw))
+	})
 }

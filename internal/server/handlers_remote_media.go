@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
-	"sorus/internal/database"
 	"sorus/internal/image"
 	"sorus/internal/markdown"
 )
@@ -208,7 +208,7 @@ func (s *Server) pushRemoteMediaWithProgress(ctx context.Context, cfg remoteConf
 		if out.Action != SyncActionSyncMedia {
 			return nil, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください"}
 		}
-		s.clearMediaMetaDirty(ctx, media, out.Saved)
+		s.clearMediaMetaDirty(ctx, cfg, media, out.Saved)
 		result.Records += len(out.Saved)
 		if onProgress != nil {
 			onProgress(result.Records)
@@ -312,7 +312,7 @@ func (s *Server) pushRemoteMediaWithProgress(ctx context.Context, cfg remoteConf
 // clearMediaMetaDirty は、sync_media で送った記録 sent のうち公開サーバーが保存したもの（saved）から、送っていない説明の
 // 変更の印（local_dirty_meta）を外す。送った後にこの PC で代替テキスト・キャプション・タグが変わった記録は、まだ送っていない
 // 変更があるため印を残す。外せなくてもログに残すだけにする（次に送ったときに外す）。
-func (s *Server) clearMediaMetaDirty(ctx context.Context, sent []SyncMedia, saved []string) {
+func (s *Server) clearMediaMetaDirty(ctx context.Context, cfg remoteConfig, sent []SyncMedia, saved []string) {
 	var done []SyncMedia
 	for _, m := range sent {
 		if slices.Contains(saved, m.ID) {
@@ -324,10 +324,13 @@ func (s *Server) clearMediaMetaDirty(ctx context.Context, sent []SyncMedia, save
 	}
 	raw, err := json.Marshal(done)
 	if err == nil {
-		_, err = s.db.ExecContext(ctx, `UPDATE media AS m SET local_dirty_meta = 0 FROM json_each(?) j
-			WHERE m.id = json_extract(j.value, '$.id') AND m.local_dirty_meta != 0
-				AND m.alt IS json_extract(j.value, '$.alt') AND m.caption IS json_extract(j.value, '$.caption')
-				AND m.ai_tags IS json_extract(j.value, '$.ai_tags')`, string(raw))
+		err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE media AS m SET local_dirty_meta = 0 FROM json_each(?) j
+				WHERE m.id = json_extract(j.value, '$.id') AND m.local_dirty_meta != 0
+					AND m.alt IS json_extract(j.value, '$.alt') AND m.caption IS json_extract(j.value, '$.caption')
+					AND m.ai_tags IS json_extract(j.value, '$.ai_tags')`, string(raw))
+			return err
+		})
 	}
 	if err != nil {
 		s.echo.Logger.Warnf("remote media: clear unsent descriptions: %v", err)
@@ -438,34 +441,6 @@ func (s *Server) receiveRemoteMediaPage(ctx context.Context, cfg remoteConfig, i
 		return err
 	}
 
-	conn, err := s.db.Connx(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	tx, err := database.BeginImmediate(ctx, conn)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var tombstoned []string
-	if err := conn.SelectContext(ctx, &tombstoned, `SELECT media_id FROM media_tombstones
-		WHERE media_id IN (SELECT value FROM json_each(?))`, string(rawIDs)); err != nil {
-		return fmt.Errorf("server: remote media: tombstones: %w", err)
-	}
-	type localRecord struct {
-		mediaRecord
-		Dirty bool `db:"local_dirty_meta"`
-	}
-	var rows []localRecord
-	if err := conn.SelectContext(ctx, &rows, `SELECT id, path_original, path_large, path_medium, path_small, alt, caption, ai_tags,
-			local_dirty_meta FROM media WHERE id IN (SELECT value FROM json_each(?))`, string(rawIDs)); err != nil {
-		return fmt.Errorf("server: remote media: existing: %w", err)
-	}
-	existing := make(map[string]localRecord, len(rows))
-	for _, r := range rows {
-		existing[r.ID] = r
-	}
 	// unsent は公開サーバーへ送る説明: 公開サーバーの記録（ファイルの場所などは公開サーバーのまま）に、この PC の説明を入れたもの。
 	var unsent []SyncMedia
 	// files は記録の ID ごとの、取得するファイル（同期のメディアのファイルの取得は記録の ID で境界を確かめる）。
@@ -474,54 +449,75 @@ func (s *Server) receiveRemoteMediaPage(ctx context.Context, cfg remoteConfig, i
 		names []string
 	}
 	var files []mediaFiles
-	for _, m := range valid {
-		if slices.Contains(tombstoned, m.ID) {
-			// この PC で消した画像。公開サーバーから消せていなくても登録し直さない。
-			res.Skipped++
-			continue
+	err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
+		var tombstoned []string
+		if err := tx.SelectContext(ctx, &tombstoned, `SELECT media_id FROM media_tombstones
+			WHERE media_id IN (SELECT value FROM json_each(?))`, string(rawIDs)); err != nil {
+			return fmt.Errorf("tombstones: %w", err)
 		}
-		if local, ok := existing[m.ID]; ok {
-			r, err := conn.ExecContext(ctx, `UPDATE media SET alt = ?, caption = ?, ai_tags = ?
-				WHERE id = ? AND local_dirty_meta = 0 AND (alt IS NOT ? OR caption IS NOT ? OR ai_tags IS NOT ?)`,
-				m.Alt, m.Caption, m.AITags, m.ID, m.Alt, m.Caption, m.AITags)
-			if err != nil {
-				return fmt.Errorf("server: remote media: update %s: %w", m.ID, err)
+		type localRecord struct {
+			mediaRecord
+			Dirty bool `db:"local_dirty_meta"`
+		}
+		var rows []localRecord
+		if err := tx.SelectContext(ctx, &rows, `SELECT id, path_original, path_large, path_medium, path_small, alt, caption, ai_tags,
+				local_dirty_meta FROM media WHERE id IN (SELECT value FROM json_each(?))`, string(rawIDs)); err != nil {
+			return fmt.Errorf("existing: %w", err)
+		}
+		existing := make(map[string]localRecord, len(rows))
+		for _, r := range rows {
+			existing[r.ID] = r
+		}
+		for _, m := range valid {
+			if slices.Contains(tombstoned, m.ID) {
+				// この PC で消した画像。公開サーバーから消せていなくても登録し直さない。
+				res.Skipped++
+				continue
 			}
-			if n, _ := r.RowsAffected(); n > 0 {
-				res.Updated++
-			}
-			// 送っていない説明は、どちらでもタグが無ければ（読者に見えなければ）送る。公開サーバーが受け取れない説明は送らない。
-			if sendMeta && local.Dirty && m.AITags == "" && strings.TrimSpace(local.AITags) == "" {
-				meta := m
-				meta.Alt, meta.Caption, meta.AITags = local.Alt, local.Caption, local.AITags
-				if _, err := normalizeSyncMedia([]SyncMedia{meta}, false); err == nil {
-					unsent = append(unsent, meta)
+			if local, ok := existing[m.ID]; ok {
+				r, err := tx.ExecContext(ctx, `UPDATE media SET alt = ?, caption = ?, ai_tags = ?
+					WHERE id = ? AND local_dirty_meta = 0 AND (alt IS NOT ? OR caption IS NOT ? OR ai_tags IS NOT ?)`,
+					m.Alt, m.Caption, m.AITags, m.ID, m.Alt, m.Caption, m.AITags)
+				if err != nil {
+					return fmt.Errorf("update %s: %w", m.ID, err)
 				}
+				if n, _ := r.RowsAffected(); n > 0 {
+					res.Updated++
+				}
+				// 送っていない説明は、どちらでもタグが無ければ（読者に見えなければ）送る。公開サーバーが受け取れない説明は送らない。
+				if sendMeta && local.Dirty && m.AITags == "" && strings.TrimSpace(local.AITags) == "" {
+					meta := m
+					meta.Alt, meta.Caption, meta.AITags = local.Alt, local.Caption, local.AITags
+					if _, err := normalizeSyncMedia([]SyncMedia{meta}, false); err == nil {
+						unsent = append(unsent, meta)
+					}
+				}
+				files = append(files, mediaFiles{m.ID, remoteMediaFetchOrder(local.fileNames())})
+				continue
 			}
-			files = append(files, mediaFiles{m.ID, remoteMediaFetchOrder(local.fileNames())})
-			continue
-		}
-		path := func(name string) string {
-			if name == "" {
-				return ""
+			path := func(name string) string {
+				if name == "" {
+					return ""
+				}
+				return filepath.ToSlash(filepath.Join(s.cfg.UploadDir, name))
 			}
-			return filepath.ToSlash(filepath.Join(s.cfg.UploadDir, name))
+			var takenAt any
+			if m.TakenAt != nil {
+				takenAt = m.TakenAt.Format(image.TakenAtLayout)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO media (id, filename, path_original, path_large, path_medium,
+					path_small, width, height, mime_type, uploaded_by, alt, caption, ai_tags, created_at, taken_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+				m.ID, m.Filename, path(m.PathOriginal), path(m.PathLarge), path(m.PathMedium), path(m.PathSmall),
+				m.Width, m.Height, m.MimeType, m.Alt, m.Caption, m.AITags, m.CreatedAt.UTC().Format(image.TakenAtLayout), takenAt); err != nil {
+				return fmt.Errorf("add %s: %w", m.ID, err)
+			}
+			res.Added++
+			files = append(files, mediaFiles{m.ID, remoteMediaFetchOrder(m.files())})
 		}
-		var takenAt any
-		if m.TakenAt != nil {
-			takenAt = m.TakenAt.Format(image.TakenAtLayout)
-		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO media (id, filename, path_original, path_large, path_medium,
-				path_small, width, height, mime_type, uploaded_by, alt, caption, ai_tags, created_at, taken_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
-			m.ID, m.Filename, path(m.PathOriginal), path(m.PathLarge), path(m.PathMedium), path(m.PathSmall),
-			m.Width, m.Height, m.MimeType, m.Alt, m.Caption, m.AITags, m.CreatedAt.UTC().Format(image.TakenAtLayout), takenAt); err != nil {
-			return fmt.Errorf("server: remote media: add %s: %w", m.ID, err)
-		}
-		res.Added++
-		files = append(files, mediaFiles{m.ID, remoteMediaFetchOrder(m.files())})
-	}
-	if err := tx.Commit(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return fmt.Errorf("server: remote media: %w", err)
 	}
 	for _, f := range files {
@@ -547,7 +543,7 @@ func (s *Server) sendRemoteMediaMeta(ctx context.Context, cfg remoteConfig, medi
 		s.echo.Logger.Warnf("remote media: send descriptions: %v", err)
 		return 0
 	}
-	s.clearMediaMetaDirty(ctx, media, out.Saved)
+	s.clearMediaMetaDirty(ctx, cfg, media, out.Saved)
 	return len(out.Saved)
 }
 
@@ -610,13 +606,19 @@ func (s *Server) sendMediaTombstones(ctx context.Context, cfg remoteConfig) (int
 		if err != nil {
 			return settledTotal, err
 		}
-		r, err := s.db.ExecContext(ctx, `UPDATE media_tombstones SET remote_deleted_at = CURRENT_TIMESTAMP
-			WHERE remote_deleted_at IS NULL AND media_id IN (SELECT value FROM json_each(?))`, string(raw))
+		err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
+			r, err := tx.ExecContext(ctx, `UPDATE media_tombstones SET remote_deleted_at = CURRENT_TIMESTAMP
+				WHERE remote_deleted_at IS NULL AND media_id IN (SELECT value FROM json_each(?))`, string(raw))
+			if err != nil {
+				return err
+			}
+			n, _ := r.RowsAffected()
+			settledTotal += int(n)
+			return nil
+		})
 		if err != nil {
 			return settledTotal, fmt.Errorf("server: remote media: settle tombstones: %w", err)
 		}
-		n, _ := r.RowsAffected()
-		settledTotal += int(n)
 		if len(ids) < maxSyncMediaItems || len(settled) < len(ids) {
 			// 確かめられなかった ID が残ったときは、次の同期で送り直す（同じページを読み続けない）。
 			return settledTotal, nil

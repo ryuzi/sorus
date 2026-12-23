@@ -56,7 +56,7 @@ flowchart LR
 | 向き | いつ | 送るもの・受け取り方 |
 | --- | --- | --- |
 | 反映（PC → 公開サーバー） | 管理者の「公開サーバーへ反映する」（`sync_settings`） | 変えた項目と、最後にそろった値（`SyncSettingChange.Base`）。独自テーマ・画像はファイルも付ける。公開サーバーは送られていない項目に触れない（`syncSettings`） |
-| 取り込み（公開サーバー → PC） | 参加、定期の同期・記事一覧を開いたとき（`fetch_published` の最初のページ）、設定の画面を開いたとき（`fetch_settings`）、反映の応答 | 公開サーバーの全項目（`SyncSiteState`）。どの経路も同じ `alignSite` が、変えていない項目だけを公開サーバーの値にして記録を進め、メモリに持つサイト名などを読み直す。応答を待つ間に接続先が変わっていれば、前の公開サーバーの応答からは何も取り込まず、何も記録しない（`errRemoteChanged`。反映なら、もう一度反映するよう伝える） |
+| 取り込み（公開サーバー → PC） | 参加、定期の同期・記事一覧を開いたとき（`fetch_published` の最初のページ）、設定の画面を開いたとき（`fetch_settings`）、反映の応答 | 公開サーバーの全項目（`SyncSiteState`）。どの経路も同じ `alignSite` が、変えていない項目だけを公開サーバーの値にして記録を進め、メモリに持つサイト名などを読み直す。応答を待つ間に接続が変わっていれば何も取り込まず、反映なら、もう一度反映するよう伝える（下の「接続が変わったとき」） |
 
 * **設定の画面を開いたとき**（`refreshSiteSettings`）は、10秒（`remotePullInterval`）空けて取り込みを始め、終わりを 0.5 秒（`remoteSettingsViewWait`）まで待つ。間に合わなければこの PC の値で描き、取り込みは裏で続ける。
 * **ファイル**。独自テーマと画像が PC に無ければ、`SyncRequest.Files` で頼んで受け取る（記事の取り込みは待たせない）。検査と上限は反映と同じ（`receiveSyncTheme`・`checkSiteImage`）。使えないファイルなら、その項目だけをそろえないまま残す。ファイルだけが無くなった項目は、設定していないのと同じに扱う。PC で無くなれば次の取り込みで公開サーバーから受け取り直し、公開サーバーで無くなれば PC の値が未反映に戻るので、もう一度反映すれば直る。
@@ -155,8 +155,9 @@ flowchart LR
 
 * **「届いた原稿」**（`/admin/manuscripts`、`editorOnly`）: `fetchRemoteQueue`・`localStatuses` を使い、公開サーバーの校閲待ち・作成中の下書き・予約中の記事などを並べる。公開サーバーに（校閲待ちを読める招待で）参加していないとき（`remoteSyncViewFor(user).CanReview` が偽）は、公開サーバーへの参加の案内だけを出す。ダッシュボードでは `CanReview` を満たす利用者に `remote_pending_panel` を描画し、`remote_sync.js` が `/admin/remote/pending` から一覧を読む。
 * **記事一覧と公開済み記事の同期**（`internal/server/remote_sync_engine.go`）。「記事」を開くと `refreshArticleList` が `SyncPublishedFromRemote` を呼ぶ。`fetch_published` の全ページを読み、カテゴリを公開サーバーに揃えてから（上の「カテゴリ」）、公開中の記事・固定ページを PC に作るか、最後の同期から変更が無ければ最新版を反映する。ゴミ箱の記事、編集中の記事、未送信の変更や操作がある記事は保つ。本文・アイキャッチが参照する画像は、未取得のファイル（サイズ違いを含む）を重複なくキューに積み、最大4並列でバックグラウンド取得する（`enqueueRemoteMedia`、`WaitForMediaSync`）。
-  * 公開一覧を最後まで読めたとき、一覧から消えた他の執筆者のミラーを `removeWithdrawnMirrors` が確認する。PC で公開中かつ最後の同期と同じ内容で、未送信の操作・確認待ちの変更案・有効な編集ロック・チェックアウトが無い記事が対象になる。`pull_article` で下書き・校閲待ちに戻った記事、アクセスを拒否された記事、見つからない記事（`SyncArticleNotFoundCode`）を、PC 側の条件と接続設定をトランザクション内で再確認して物理削除する。公開中・予約中と確認できた記事や、通信失敗などで確認できなかった記事は保つ。
+  * 公開一覧を最後まで読めたとき、一覧から消えた他の執筆者のミラーを `removeWithdrawnMirrors` が確認する。PC で公開中かつ最後の同期と同じ内容で、未送信の操作・確認待ちの変更案・有効な編集ロック・チェックアウトが無い記事が対象になる。`pull_article` で下書き・校閲待ちに戻った記事、アクセスを拒否された記事、見つからない記事（`SyncArticleNotFoundCode`）を、PC 側の条件をトランザクション内で再確認して物理削除する。公開中・予約中と確認できた記事や、通信失敗などで確認できなかった記事は保つ。
   * `articles.remote_author_id`（`internal/database/migration.go` の `schemaV21`）は受け取りや公開一覧の同期で公開サーバーの執筆者 ID を記録する。オフラインの「自分の記事」でも `remoteOwnAuthorID` が返す招待の執筆者 ID と比較して自他を区別する。公開側の執筆者 ID が未記録ならローカルの `author_id` で判定する。オンラインの「自分の記事」は `fetchOwnRemoteArticles` で同じ招待の公開前の記事も合わせる。
+* **接続が変わったとき**。公開サーバーの応答を待つ・取り込む間に接続（接続先か招待）が変わっていれば、前の公開サーバーの応答からは何も取り込まず、何も記録しない（`errRemoteChanged`）。自動の同期で応答を使う書き込み（設定・カテゴリ・ミラーの片付け・執筆者の記録・記事・メディアライブラリの記録・添付資料と、画像の説明を送った印・画像を消した印）は、どれも `whileConnected`（1つのトランザクションなら `inRemoteTx`）の中で行う。接続を確かめてから書き終えるまで接続を変えられないため、間に挟まる隙は無い。`SyncPublishedFromRemote` は、書き終えた記事を残してそこで止まる。
 * **メディアライブラリ・添付資料の自動取り込みと削除の伝達**（`remote_sync_engine.go`・`handlers_remote_media.go`・`handlers_remote_attachments.go`）。
   * DB の v22（`schemaV22`。`internal/database/migration.go`）は、削除した画像の ID を残す `media_tombstones`（`media_id`・`deleted_at`・公開サーバーで消えたと確かめた日時 `remote_deleted_at`）と、`media.local_dirty_meta`（この PC で代替テキスト・キャプション・タグを変え、まだ公開サーバーへ送っていない印。列は `addMediaSyncState` が有無を確かめて足す）を足す。既存の行は変えない。
   * `SyncMediaFromRemote` は `fetch_media` を全ページ読み、PC に無い記録を登録し（登録した人は空）、未取得のファイルを小さいサイズから `enqueueRemoteMedia` のキューでバックグラウンド取得する（`WaitForMediaSync` で待てる）。墓標のある ID は登録しない。PC にある記録は、`local_dirty_meta` が 0 のときだけ公開サーバーの説明に合わせ、1 なら PC の説明を残す。
