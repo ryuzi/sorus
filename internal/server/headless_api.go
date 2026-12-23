@@ -202,10 +202,11 @@ type headlessSiteInfo struct {
 	Image       headlessLink `json:"image"`
 }
 
-// headlessLanguage は公開している言語と、その言語のサイト名・トップ。
+// headlessLanguage は公開している言語と、その言語のサイト名・サイトの説明・トップ。
 type headlessLanguage struct {
-	Lang string `json:"lang"`
-	Name string `json:"name"`
+	Lang        string `json:"lang"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 	headlessLink
 }
 
@@ -711,7 +712,7 @@ func (s *Server) headlessSiteData(ctx context.Context, sc headlessScope) (headle
 	}
 	for _, lang := range sc.langs {
 		site.Languages = append(site.Languages, headlessLanguage{Lang: lang, Name: s.siteNameFor(lang),
-			headlessLink: sc.link(langPathPrefix(lang) + "/")})
+			Description: s.siteDescriptionFor(lang), headlessLink: sc.link(langPathPrefix(lang) + "/")})
 		menu, footer, err := s.publicNav(ctx, st, "", lang)
 		if err != nil {
 			return site, err

@@ -231,6 +231,51 @@ func liveAPIData(t *testing.T, env *testEnv) map[string][]byte {
 	return files
 }
 
+// 言語ごとのサイトの説明は site.json の languages に出し、英語のトップに固定ページが無くても取れる。空なら項目を出さない。
+func TestHeadlessAPI_LanguageDescription(t *testing.T) {
+	t.Parallel()
+	env := newTestEnvWith(t, Config{SiteName: "説明のテスト", SiteDescription: "日本語の説明"}, nil)
+	if err := env.server.putSetting(settingMultilingualEnabled, "true"); err != nil {
+		t.Fatal(err)
+	}
+	seedArticle(t, env.db, article.Article{Title: "English post", Slug: "english-post", Lang: "en", ContentMarkdown: "Body.",
+		Status: article.StatusPublished})
+	descriptions := func() map[string]any {
+		t.Helper()
+		var site struct {
+			Languages []map[string]any `json:"languages"`
+			Front     headlessFront    `json:"front"`
+		}
+		decodeAPI(t, apiGet(t, env, "/api-data/site.json"), &site)
+		if len(site.Front.Pages) != 0 {
+			t.Fatalf("front pages = %+v, want none", site.Front.Pages)
+		}
+		out := map[string]any{}
+		for _, l := range site.Languages {
+			out[l["lang"].(string)] = l["description"]
+		}
+		return out
+	}
+
+	if err := env.server.putSetting("site_description_en", "English description"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := descriptions(), (map[string]any{"ja": "日本語の説明", "en": "English description"}); !maps.Equal(got, want) {
+		t.Errorf("descriptions = %v, want %v", got, want)
+	}
+
+	env.server.setSiteInfo("説明のテスト", "")
+	if got, want := descriptions(), (map[string]any{"ja": nil, "en": "English description"}); !maps.Equal(got, want) {
+		t.Errorf("descriptions without Japanese one = %v, want %v", got, want)
+	}
+	if err := env.server.putSetting("site_description_en", ""); err != nil {
+		t.Fatal(err)
+	}
+	if res := apiGet(t, env, "/api-data/site.json"); strings.Count(res.Body, `"description"`) != 1 {
+		t.Errorf("empty language descriptions must be omitted (only site.description remains): %s", res.Body)
+	}
+}
+
 // ライブの /api-data/* と静的な書き出しの api-data/* は、同じファイルの集まりで、中身がバイト単位で一致する（書き出しは
 // ライブの応答をそのまま保存する。日本語のスラッグの記事も同じ URL で開ける）。
 func TestHeadlessAPI_LiveMatchesExportByteForByte(t *testing.T) {
@@ -291,7 +336,7 @@ func TestHeadlessAPI_Schema(t *testing.T) {
 		Schema int                        `json:"schema"`
 		Site   map[string]json.RawMessage `json:"site"`
 		Langs  []struct {
-			Lang, Name, Path, URL string
+			Lang, Name, Description, Path, URL string
 		} `json:"languages"`
 		Menu       []headlessMenuItem `json:"menu"`
 		FooterMenu []headlessMenuItem `json:"footer_menu"`
@@ -320,6 +365,10 @@ func TestHeadlessAPI_Schema(t *testing.T) {
 	if len(s.Langs) != 2 || s.Langs[0].Lang != "ja" || s.Langs[0].Name != "Headless テストサイト" || s.Langs[0].Path != "/" ||
 		s.Langs[1].Lang != "en" || s.Langs[1].Name != "Headless Test Site" || s.Langs[1].Path != "/en/" || s.Langs[1].URL != testBaseURL+"/en/" {
 		t.Errorf("languages = %+v", s.Langs)
+	}
+	// 英語の説明が未入力なら、公開ページと同じく日本語の説明を使う。
+	if len(s.Langs) == 2 && (s.Langs[0].Description != "Headless JSON 出力の検証" || s.Langs[1].Description != "Headless JSON 出力の検証") {
+		t.Errorf("language descriptions without English one = %+v", s.Langs)
 	}
 	menuOf := func(lang string) []headlessMenuItem {
 		var out []headlessMenuItem

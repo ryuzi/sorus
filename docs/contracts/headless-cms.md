@@ -65,7 +65,7 @@ type SiteData = {
     copyright?: string
     image: Link
   }
-  languages: ({ lang: string; name: string } & Link)[]
+  languages: ({ lang: string; name: string; description?: string } & Link)[]
   menu: MenuItem[]
   footer_menu: MenuItem[]
   front: {
@@ -107,8 +107,8 @@ type FrontSection = {
 }
 ```
 
-- `site.image` はサイト全体の OGP 画像です。`languages` の項目は言語別のサイト名とトップへのリンクです。
-- `site.name` と `site.description` は日本語の値です。英語のサイトの説明は `site.json` に項目がなく、英語のトップに出している固定ページの `seo.description` に出ます（空なら日本語の説明）。
+- `site.image` はサイト全体の OGP 画像です。`languages` の項目は言語別のサイト名、サイトの説明、トップへのリンクです。
+- `site.name` と `site.description` は日本語の値です。言語別の説明は `languages` の `description` を使います。英語の説明が未入力なら日本語の説明が入り、入る説明が無ければ項目を省きます。
 - `menu` と `footer_menu` は公開時の表示名とリンクに解決したものです。英語表示では、英語で開けるリンク先がある場合にその URL を使い、それ以外は元の URL を使います。最上位の項目に `lang` が入り、子項目は親の言語を使います。リンクがない項目は子項目をまとめる見出しです。
 - `front.pages` は言語別にトップに出す公開中の固定ページです。`front.sections` は保存したセクションの設定です。`cards` の `pages` は公開中の固定ページのスラッグに限り、重複を除いて最大6件です。`tag` はセクションの設定項目です。`article_tag` は記事一覧に表示するカテゴリのスラッグで、`articles.json` の `category.slug` と照合します（`category.name` は言語で変わります）。該当するカテゴリが無い設定値は、そのまま出します。
 - 表示側は `lang` が `en` のとき、見出しは `title_en`、リンク先と文言は `link_url_en` と `link_label_en`、副ボタンは `secondary_url_en` と `secondary_label_en` を優先し、各項目が無ければ元の値を使います。文言が空なら、主ボタンは「詳しく見る / Learn more」、副ボタンは「詳細を見る / View details」、ギャラリーのリンクは「すべて見る / View all」が既定です。
