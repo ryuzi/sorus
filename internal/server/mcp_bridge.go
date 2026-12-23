@@ -396,7 +396,7 @@ func fromMCPVersion(v mcp.ArticleVersion) *articleVersion {
 // 入力の誤りは管理画面と同じ文を、MCP の要求の表示言語で返す。
 func (s *Server) mcpCreateCategory(ctx context.Context, c mcp.NewCategory) (mcp.Category, error) {
 	form := categoryForm{Name: c.Name, Slug: c.Slug, Description: c.Description, NameEn: c.NameEn, DescriptionEn: c.DescriptionEn}
-	id, errs, _, err := s.createCategory(ctx, form)
+	id, _, errs, _, err := s.createCategory(ctx, form)
 	if err != nil {
 		return mcp.Category{}, err
 	}

@@ -29,14 +29,14 @@ func init() {
 	if !slices.Contains(pageNames, "settings_category_edit") {
 		pageNames = append(pageNames, "settings_category_edit")
 	}
-	// 通知の文言は辞書（internal/i18n）の同じ名前のキーから表示言語で引く（registerFlash）。保存・削除で公開中の記事の
-	// 表示が変わったときは、サイトへの反映の結果（categoryReflectFlash）を付けた通知にする。
+	// 通知の文言は辞書（internal/i18n）の同じ名前のキーから表示言語で引く（registerFlash）。公開サイトに出ているカテゴリ
+	// （categoryOnPublicSite）の追加・保存・削除は、サイトへの反映の結果（categoryReflectFlash）を付けた通知にする。
 	registerFlash(categoryFlashKeys...)
 }
 
 // categoryFlashKeys はカテゴリの設定が出す通知のキー。
 var categoryFlashKeys = []string{
-	"category_created",
+	"category_created", "category_created_reflecting", "category_created_manual", "category_created_no_target",
 	"category_saved", "category_saved_reflecting", "category_saved_manual", "category_saved_no_target",
 	"category_deleted", "category_deleted_reflecting", "category_deleted_manual", "category_deleted_no_target",
 }
@@ -97,7 +97,7 @@ func (s *Server) handleCategories(c echo.Context) error {
 
 func (s *Server) handleCategoryCreate(c echo.Context) error {
 	form := categoryFormValues(c)
-	_, errs, conflict, err := s.createCategory(c.Request().Context(), form)
+	_, reflected, errs, conflict, err := s.createCategory(c.Request().Context(), form)
 	if err != nil {
 		return err
 	}
@@ -108,32 +108,52 @@ func (s *Server) handleCategoryCreate(c echo.Context) error {
 		}
 		return s.render(c, status, "settings_categories", i18n.Translate(string(language(c)), "categories"), categorySettingsData{Form: form, Errors: categoryErrors(c, errs)})
 	}
-	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash=category_created")
+	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+categoryReflectFlash("category_created", reflected))
+}
+
+// categoryOnPublicSite は、id・slug のカテゴリが公開サイトに出ているかを返す。公開記事がある（言語を問わない）か、
+// サイト構成（メニュー・フッター・トップのボタン）がリンクするカテゴリは出ている。追加・保存・削除は、変更の前後の
+// どちらかで出ていれば、サイトへ反映する。
+func (s *Server) categoryOnPublicSite(ctx context.Context, id int64, slug string) (bool, error) {
+	var published bool
+	if err := s.db.GetContext(ctx, &published, `SELECT EXISTS (SELECT 1 FROM articles a WHERE a.category_id = ? AND `+publishedCondition+`)`,
+		id, article.StatusPublished, s.now()); err != nil || published {
+		return published, err
+	}
+	slugs, err := s.structureCategorySlugs(ctx, s.loadSiteStructure(ctx))
+	return slices.Contains(slugs, slug), err
 }
 
 // createCategory は form（前後の空白を除いたもの）のカテゴリを、管理画面のカテゴリ設定と同じ検査を通して追加し、ID を返す。
+// サイト構成がすでにリンクしているスラッグならサイトへ反映し、その結果（reflectAfterPublish）を reflected に返す。
 // 入力の誤りは i18n のキー（category_err_*）で errs に返し、名前・スラッグがすでに使われているときは conflict も true にする。
 // 管理画面と MCP の cms_create_category（mcp_bridge.go）が使う。
-func (s *Server) createCategory(ctx context.Context, form categoryForm) (id int64, errs []string, conflict bool, err error) {
+func (s *Server) createCategory(ctx context.Context, form categoryForm) (id int64, reflected string, errs []string, conflict bool, err error) {
 	if errs := validateCategoryForm(form); len(errs) > 0 {
-		return 0, errs, false, nil
+		return 0, "", errs, false, nil
 	}
 	if err := s.ensureCategoryValuesAvailable(form, 0); err != nil {
 		switch {
 		case errors.Is(err, errCategoryNameTaken):
-			return 0, []string{"category_err_name_taken"}, true, nil
+			return 0, "", []string{"category_err_name_taken"}, true, nil
 		case errors.Is(err, errCategorySlugTaken):
-			return 0, []string{"category_err_slug_taken"}, true, nil
+			return 0, "", []string{"category_err_slug_taken"}, true, nil
 		}
-		return 0, nil, false, err
+		return 0, "", nil, false, err
 	}
 	res, err := s.db.ExecContext(ctx, `INSERT INTO categories (name, slug, description, name_en, description_en) VALUES (?, ?, ?, ?, ?)`,
 		form.Name, form.Slug, form.Description, form.NameEn, form.DescriptionEn)
 	if err != nil {
-		return 0, nil, false, err
+		return 0, "", nil, false, err
 	}
-	id, err = res.LastInsertId()
-	return id, nil, false, err
+	if id, err = res.LastInsertId(); err != nil {
+		return 0, "", nil, false, err
+	}
+	onSite, err := s.categoryOnPublicSite(ctx, id, form.Slug)
+	if onSite {
+		reflected = s.reflectAfterPublish()
+	}
+	return id, reflected, nil, false, err
 }
 
 func (s *Server) handleCategoryEdit(c echo.Context) error {
@@ -172,17 +192,21 @@ func (s *Server) handleCategorySave(c echo.Context) error {
 		}
 		return err
 	}
-	var publishedCount int
-	visible, visibleArgs := article.VisibleCondition, []any{article.StatusPublished, s.now()}
-	if err := s.db.GetContext(c.Request().Context(), &publishedCount, `SELECT COUNT(*) FROM articles a WHERE a.category_id = ? AND `+visible, append([]any{cat.ID}, visibleArgs...)...); err != nil {
+	wasOnSite, err := s.categoryOnPublicSite(c.Request().Context(), cat.ID, cat.Slug)
+	if err != nil {
 		return err
 	}
 	if _, err := s.db.ExecContext(c.Request().Context(), `UPDATE categories SET name = ?, slug = ?, description = ?, name_en = ?, description_en = ? WHERE id = ?`,
 		form.Name, form.Slug, form.Description, form.NameEn, form.DescriptionEn, cat.ID); err != nil {
 		return err
 	}
+	// スラッグを変えた先がサイト構成のリンク先なら、変更の後だけ出ている。
+	onSite, err := s.categoryOnPublicSite(c.Request().Context(), cat.ID, form.Slug)
+	if err != nil {
+		return err
+	}
 	flash := "category_saved"
-	if publishedCount > 0 {
+	if wasOnSite || onSite {
 		flash = categoryReflectFlash(flash, s.reflectAfterPublish())
 	}
 	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+flash)
@@ -195,6 +219,11 @@ func (s *Server) handleCategoryDelete(c echo.Context) error {
 	}
 	if isUncategorized(cat) {
 		return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?error=category_default")
+	}
+	// 削除の後は出ないため、前の状態だけで決める。
+	wasOnSite, err := s.categoryOnPublicSite(c.Request().Context(), cat.ID, cat.Slug)
+	if err != nil {
+		return err
 	}
 	tx, err := s.db.BeginTxx(c.Request().Context(), nil)
 	if err != nil {
@@ -211,11 +240,6 @@ func (s *Server) handleCategoryDelete(c echo.Context) error {
 	if fallbackID == cat.ID {
 		return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?error=category_default")
 	}
-	var publishedCount int
-	visible, visibleArgs := article.VisibleCondition, []any{article.StatusPublished, s.now()}
-	if err := tx.GetContext(c.Request().Context(), &publishedCount, `SELECT COUNT(*) FROM articles a WHERE a.category_id = ? AND `+visible, append([]any{cat.ID}, visibleArgs...)...); err != nil {
-		return err
-	}
 	// 記事の版を進め、削除の前に開いた編集画面からの保存（SaveIfUnchanged）を古い保存として断る。更新日時は変えない
 	// （ゴミ箱の保存期限の起点のため。カテゴリの名前を変えたときも記事の更新日時は変わらない）。
 	if _, err := tx.ExecContext(c.Request().Context(), `UPDATE articles SET category_id = ?, version = version + 1 WHERE category_id = ?`, fallbackID, cat.ID); err != nil {
@@ -228,7 +252,7 @@ func (s *Server) handleCategoryDelete(c echo.Context) error {
 		return err
 	}
 	flash := "category_deleted"
-	if publishedCount > 0 {
+	if wasOnSite {
 		flash = categoryReflectFlash(flash, s.reflectAfterPublish())
 	}
 	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+flash)
