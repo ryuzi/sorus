@@ -744,7 +744,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 
 // remoteGeneralSettingsValues は「公開サーバーへ反映する」（handleRemoteSettingsPush）で送る基本設定の値。
 type remoteGeneralSettingsValues struct {
-	SiteName, SiteDescription, Copyright, AnalyticsTag string
+	SiteName, SiteNameEn, SiteDescription, SiteDescriptionEn, Copyright, AnalyticsTag string
 	// BaseURL は公開サーバーへ送る公開サイトの URL。未設定またはこの PC 内（localhost）を指すなら送らないため空。
 	BaseURL string
 	// MultilingualEnabled は公開サーバーへ送る公開サイトの多言語対応の ON/OFF（isMultilingualEnabled）。
@@ -765,7 +765,9 @@ type remoteGeneralSettingsValues struct {
 func (s *Server) remoteGeneralSettings() remoteGeneralSettingsValues {
 	v := remoteGeneralSettingsValues{
 		SiteName:            s.getSetting("site_name", s.getSiteName()),
+		SiteNameEn:          s.getSetting("site_name_en", ""),
 		SiteDescription:     s.getSetting("site_description", s.getSiteDescription()),
+		SiteDescriptionEn:   s.getSetting("site_description_en", ""),
 		Copyright:           s.getSetting("copyright", ""),
 		AnalyticsTag:        s.getSetting("analytics_tag", ""),
 		MultilingualEnabled: s.isMultilingualEnabled(),

@@ -523,7 +523,7 @@ type SyncImage struct {
 type SyncSettings struct {
 	SiteName        *string `json:"site_name,omitempty"`
 	SiteDescription *string `json:"site_description,omitempty"`
-	// SiteNameEn と SiteDescriptionEn は fetch_settings で返す英語のサイト名と説明。
+	// SiteNameEn と SiteDescriptionEn は英語ページのサイト名と説明。空文字なら英語ページでも日本語の値を出す。
 	SiteNameEn        *string `json:"site_name_en,omitempty"`
 	SiteDescriptionEn *string `json:"site_description_en,omitempty"`
 	BaseURL           *string `json:"base_url,omitempty"`
@@ -873,12 +873,14 @@ type SyncSiteAccessResponse struct {
 
 // SyncSettingsValues は更新後の基本設定とサイト構成。
 type SyncSettingsValues struct {
-	SiteName        string `json:"site_name"`
-	SiteDescription string `json:"site_description"`
-	BaseURL         string `json:"base_url"`
-	Copyright       string `json:"copyright"`
-	AnalyticsTag    string `json:"analytics_tag"`
-	Theme           string `json:"theme"`
+	SiteName          string `json:"site_name"`
+	SiteNameEn        string `json:"site_name_en"`
+	SiteDescription   string `json:"site_description"`
+	SiteDescriptionEn string `json:"site_description_en"`
+	BaseURL           string `json:"base_url"`
+	Copyright         string `json:"copyright"`
+	AnalyticsTag      string `json:"analytics_tag"`
+	Theme             string `json:"theme"`
 	// SiteOGImage は反映後の SNS 共有用サムネイルの URL（/uploads/site-og-*.webp）。未設定（自動生成の画像）なら空。
 	SiteOGImage string `json:"site_og_image"`
 	// SiteMenu は空でも空の配列で返す。

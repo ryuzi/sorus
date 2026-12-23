@@ -3108,10 +3108,12 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 	str := func(v string) *string { return &v }
 	general := s.remoteGeneralSettings()
 	settings := &SyncSettings{
-		SiteName:        str(general.SiteName),
-		SiteDescription: str(general.SiteDescription),
-		Copyright:       str(general.Copyright),
-		AnalyticsTag:    str(general.AnalyticsTag),
+		SiteName:          str(general.SiteName),
+		SiteNameEn:        str(general.SiteNameEn),
+		SiteDescription:   str(general.SiteDescription),
+		SiteDescriptionEn: str(general.SiteDescriptionEn),
+		Copyright:         str(general.Copyright),
+		AnalyticsTag:      str(general.AnalyticsTag),
 	}
 	if general.BaseURL != "" {
 		settings.BaseURL = str(general.BaseURL)

@@ -2013,7 +2013,9 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		limit      int
 	}{
 		{"site_name", "サイト名", in.SiteName, maxSettingRunes},
+		{"site_name_en", "サイト名（英語）", in.SiteNameEn, maxSettingRunes},
 		{"site_description", "サイトの説明", in.SiteDescription, maxSettingRunes},
+		{"site_description_en", "サイトの説明（英語）", in.SiteDescriptionEn, maxSettingRunes},
 		{"copyright", "著作権表記", in.Copyright, maxSettingRunes},
 		{"analytics_tag", "解析タグ", in.AnalyticsTag, maxAnalyticsTagRunes},
 	}
@@ -2226,6 +2228,8 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		switch u.key {
 		case "site_name":
 			s.setSiteName(u.value)
+		case "site_name_en":
+			s.setSiteNameEn(u.value)
 		case "site_description":
 			s.setSiteDescription(u.value)
 		case "base_url":
@@ -2270,17 +2274,19 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		RevokedMCPTokens: revokedTokens,
 		RevokedOAuthApps: revokedApps,
 		Settings: SyncSettingsValues{
-			SiteName:        s.getSetting("site_name", s.getSiteName()),
-			SiteDescription: s.getSetting("site_description", s.getSiteDescription()),
-			BaseURL:         s.getSetting("base_url", s.getBaseURL()),
-			Copyright:       s.getSetting("copyright", ""),
-			AnalyticsTag:    s.getSetting("analytics_tag", ""),
-			Theme:           s.themeCatalog().Resolve(s.getSetting("theme", theme.Default)).ID,
-			SiteOGImage:     s.getSetting(settingSiteOGImage, ""),
-			SiteMenu:        saved.Menu,
-			SiteFooterMenu:  &footer,
-			FrontPage:       saved.FrontPage,
-			FrontSections:   saved.FrontSections,
+			SiteName:          s.getSetting("site_name", s.getSiteName()),
+			SiteNameEn:        s.getSetting("site_name_en", s.getSiteNameEn()),
+			SiteDescription:   s.getSetting("site_description", s.getSiteDescription()),
+			SiteDescriptionEn: s.getSetting("site_description_en", ""),
+			BaseURL:           s.getSetting("base_url", s.getBaseURL()),
+			Copyright:         s.getSetting("copyright", ""),
+			AnalyticsTag:      s.getSetting("analytics_tag", ""),
+			Theme:             s.themeCatalog().Resolve(s.getSetting("theme", theme.Default)).ID,
+			SiteOGImage:       s.getSetting(settingSiteOGImage, ""),
+			SiteMenu:          saved.Menu,
+			SiteFooterMenu:    &footer,
+			FrontPage:         saved.FrontPage,
+			FrontSections:     saved.FrontSections,
 			// 多言語対応の ON/OFF は、保存した値（無ければ英語の記事の有無から決めた値）を返す。
 			MultilingualEnabled: &multilingual,
 			ShowAuthor:          &showAuthor,
