@@ -154,7 +154,7 @@ func (s *Server) ogCard(card social.Card, design string) social.Card {
 	return card
 }
 
-// siteOGCard はサイト全体の自動生成の OGP 画像（/og-image/site.png）を design で描く Card。
-func (s *Server) siteOGCard(design string) social.Card {
-	return s.ogCard(social.SiteCard(s.getSiteName(), s.getSiteDescription()), design)
+// siteOGCard は言語 lang のサイト全体の自動生成の OGP 画像を design で描く Card。
+func (s *Server) siteOGCard(design, lang string) social.Card {
+	return s.ogCard(social.SiteCard(s.siteNameFor(lang), s.siteDescriptionFor(lang)), design)
 }

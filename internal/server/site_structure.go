@@ -1312,7 +1312,7 @@ func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, 
 	}
 	// og:image はページのアイキャッチ、無ければサイト全体の OGP 画像を使う（ページのタイトルを描いた動的 OGP 画像は
 	// トップには合わない。トップの <title>・description はサイトのもの）。
-	p.OGImage = s.siteOGImageURL(base)
+	p.OGImage = s.siteOGImageURLFor(base, p.Lang)
 	if front.FeaturedImage != "" {
 		p.OGImage = scratch.OGImage
 	}

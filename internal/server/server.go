@@ -858,7 +858,7 @@ func (s *Server) routes() {
 			return strings.HasPrefix(p, UploadURLPrefix) || strings.HasPrefix(p, AttachmentURLPrefix) ||
 				strings.HasPrefix(p, s.cfg.SyncAPIPath+syncMediaFileSegment) ||
 				strings.HasPrefix(p, "/admin/attachments/") || strings.HasPrefix(p, OGImageURLPrefix) ||
-				s.isMCPPath(p) || isBackupTransferPath(p) || p == WindowPath
+				p == langPathPrefix("en")+siteOGImagePath || s.isMCPPath(p) || isBackupTransferPath(p) || p == WindowPath
 		},
 	}))
 	// CDN を前段に置けるよう、静的アセットには不変キャッシュ、公開ページには CDN 向けの Cache-Control と ETag を付ける。
@@ -947,6 +947,8 @@ func (s *Server) routes() {
 		e.Match(getHead, prefix+"/categories/:slug", s.handlePublicCategory, rs, ml)
 		e.Match(getHead, prefix+"/search", s.handlePublicSearch, rs, ml)
 		e.Match(getHead, feedPath(lang), s.handleFeed, rs, ml)
+		// ほかの OGP 画像と同じく、外部表示モードでも配信する（rs を付けない）。
+		e.Match(getHead, prefix+siteOGImagePath, s.handleEnglishSiteOGImage, ml)
 		e.Any(prefix+"/:slug", func(c echo.Context) error {
 			if m := c.Request().Method; m != http.MethodGet && m != http.MethodHead {
 				return echo.ErrNotFound
