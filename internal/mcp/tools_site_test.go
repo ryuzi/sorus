@@ -136,6 +136,8 @@ func TestUpdateSiteStructure(t *testing.T) {
 	expectContains(t, env.toolErr(admin.ID, "cms_update_site_structure",
 		map[string]any{"site_menu": []map[string]any{{"type": "page", "target": "about", "url": "x"}}}), "引数が正しくありません")
 	expectContains(t, env.toolErr(admin.ID, "cms_update_site_structure", map[string]any{"front_page": "about"}), "引数が正しくありません")
+	expectContains(t, env.toolErr(admin.ID, "cms_update_site_structure",
+		map[string]any{"front_sections": []map[string]any{{"type": "hero", "link_url_en": "/en/access"}}}), "引数が正しくありません")
 	if n := f.updateCount(); n != 0 {
 		t.Fatalf("invalid arguments reached UpdateSiteStructure %d times", n)
 	}
@@ -143,13 +145,16 @@ func TestUpdateSiteStructure(t *testing.T) {
 	// 指定した項目だけを渡し、省略した項目は nil（今の値を保つ）。
 	var res updateSiteStructureResult
 	env.toolOK(admin.ID, "cms_update_site_structure", map[string]any{"front_sections": []map[string]any{
-		{"type": "hero", "link_url": "/access", "link_label": "詳しくはこちら", "secondary_url": "https://example.jp/docs", "secondary_label": "ドキュメント"},
+		{"type": "hero", "link_url": "/access", "link_label": "詳しくはこちら", "link_label_en": "Learn more", "secondary_url": "https://example.jp/docs", "secondary_label": "ドキュメント", "secondary_label_en": "Documents"},
 		{"type": "cards", "pages": []string{"about", "missing"}},
+		{"type": "article_list", "title_en": "Recent articles"},
 	}}, &res)
 	updates := f.getUpdates()
 	wantSections := []FrontSection{
-		{Type: "hero", LinkURL: "/access", LinkLabel: "詳しくはこちら", SecondaryURL: "https://example.jp/docs", SecondaryLabel: "ドキュメント"},
+		{Type: "hero", LinkURL: "/access", LinkLabel: "詳しくはこちら", LinkLabelEn: "Learn more",
+			SecondaryURL: "https://example.jp/docs", SecondaryLabel: "ドキュメント", SecondaryLabelEn: "Documents"},
 		{Type: "cards", Pages: []string{"about", "missing"}},
+		{Type: "article_list", TitleEn: "Recent articles"},
 	}
 	if len(updates) != 1 || updates[0].SiteMenu != nil || updates[0].SiteFooterMenu != nil ||
 		updates[0].FrontSections == nil || !reflect.DeepEqual(*updates[0].FrontSections, wantSections) {

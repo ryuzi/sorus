@@ -215,7 +215,7 @@ func TestTopGalleryEnglishDefaults(t *testing.T) {
 	env := newTestEnv(t)
 	enableMultilingual(t, env.db)
 	env.insertMedia("en-photo", "en.webp", "Campus", "", "campus")
-	if err := env.server.saveSiteStructure(t.Context(), SiteStructure{FrontSections: []FrontSection{{Type: FrontSectionGallery, Tag: "campus", Limit: 4, LinkURL: "/en/articles"}}}); err != nil {
+	if err := env.server.saveSiteStructure(t.Context(), SiteStructure{FrontSections: []FrontSection{{Type: FrontSectionGallery, Tag: "campus", Limit: 4, LinkURL: "/articles"}}}); err != nil {
 		t.Fatal(err)
 	}
 	res := env.newClient().get("/en")

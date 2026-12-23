@@ -77,7 +77,8 @@
     const type = row.querySelector('[data-section-type]');
     const layout = row.querySelector('[name="section_layout"]');
     const linkLabel = row.querySelector('[data-hero-text]');
-    const linkInput = row.querySelector('[name="section_link_label"]');
+    const linkInputs = row.querySelectorAll('[data-hero-placeholder]');
+    const titleInputs = row.querySelectorAll('[data-article-placeholder]');
     function sync() {
       const kind = type.value;
       const hero = kind === 'hero';
@@ -85,7 +86,12 @@
         el.hidden = !el.dataset.sectionShowFor.split(' ').includes(kind);
       }
       linkLabel.textContent = hero ? linkLabel.dataset.heroText : linkLabel.dataset.galleryText;
-      linkInput.placeholder = hero ? linkInput.dataset.heroPlaceholder : linkInput.dataset.galleryPlaceholder;
+      for (const input of linkInputs) {
+        input.placeholder = hero ? input.dataset.heroPlaceholder : input.dataset.galleryPlaceholder;
+      }
+      for (const input of titleInputs) {
+        input.placeholder = kind === 'article_list' ? input.dataset.articlePlaceholder : input.dataset.galleryPlaceholder;
+      }
       layout.value = kind === 'gallery' ? layout.value || 'justified' : '';
     }
     type.addEventListener('change', sync);

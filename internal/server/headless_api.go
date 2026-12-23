@@ -221,8 +221,14 @@ type headlessMenuItem struct {
 // headlessFront はトップの構成。Pages は言語ごとにトップに出している固定ページ、Sections は保存したトップのセクション
 // （カードは公開中のページだけ）。
 type headlessFront struct {
-	Pages    []headlessFrontPage `json:"pages"`
-	Sections []FrontSection      `json:"sections"`
+	Pages    []headlessFrontPage    `json:"pages"`
+	Sections []headlessFrontSection `json:"sections"`
+}
+
+type headlessFrontSection struct {
+	FrontSection
+	LinkURLEn      string `json:"link_url_en,omitempty"`
+	SecondaryURLEn string `json:"secondary_url_en,omitempty"`
 }
 
 // headlessFrontPage はトップ（/ か /en/）に出している固定ページ。
@@ -691,7 +697,7 @@ func (s *Server) headlessSiteData(ctx context.Context, sc headlessScope) (headle
 		Languages:  []headlessLanguage{},
 		Menu:       []headlessMenuItem{},
 		FooterMenu: []headlessMenuItem{},
-		Front:      headlessFront{Pages: []headlessFrontPage{}, Sections: []FrontSection{}},
+		Front:      headlessFront{Pages: []headlessFrontPage{}, Sections: []headlessFrontSection{}},
 		Categories: []headlessCategory{},
 	}
 	// トップのページとカードは、pages.json に載る固定ページ（読者に見える出す言語のもの）だけを指す。
@@ -724,6 +730,14 @@ func (s *Server) headlessSiteData(ctx context.Context, sc headlessScope) (headle
 			site.Front.Pages = append(site.Front.Pages, headlessFrontPage{Lang: lang, Slug: slug})
 		}
 	}
+	hasEnglish := slices.Contains(sc.langs, "en")
+	var refs structureRefs
+	if hasEnglish {
+		refs, err = s.resolveStructureRefs(ctx, SiteStructure{FrontSections: st.FrontSections}, true)
+		if err != nil {
+			return site, err
+		}
+	}
 	for _, section := range st.FrontSections {
 		if section.Type == FrontSectionCards {
 			var cards []string
@@ -734,7 +748,16 @@ func (s *Server) headlessSiteData(ctx context.Context, sc headlessScope) (headle
 			}
 			section.Pages = cards
 		}
-		site.Front.Sections = append(site.Front.Sections, section)
+		frontSection := headlessFrontSection{FrontSection: section}
+		if hasEnglish {
+			frontSection.LinkURLEn = refs.englishContentURL(section.LinkURL, sc.fronts.EN)
+			frontSection.SecondaryURLEn = refs.englishContentURL(section.SecondaryURL, sc.fronts.EN)
+		} else {
+			frontSection.TitleEn = ""
+			frontSection.LinkLabelEn = ""
+			frontSection.SecondaryLabelEn = ""
+		}
+		site.Front.Sections = append(site.Front.Sections, frontSection)
 	}
 	if site.UpdatedAt, err = s.headlessUpdatedAt(ctx, sc); err != nil {
 		return site, err
