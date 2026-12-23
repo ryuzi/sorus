@@ -98,3 +98,19 @@ func TestCategoryChangesSkipReflectForHiddenCategory(t *testing.T) {
 	expectRedirect(t, ed.postForm(base+"/delete", nil), categorySettingsPath+"?flash=category_deleted")
 	expectNoReflect(t, env, "changes of a category that is not on the public site")
 }
+
+// MCP でのカテゴリの作成は、サイト構成がリンクするスラッグでもサイトへ反映しない（MCP からのサイトへの反映は、管理者が
+// 許可したときだけ。docs/decisions.md 2026-11-30）。次の反映で出る。
+func TestMCPCreateCategoryDoesNotReflect(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	configureFolderReflect(t, env)
+	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{
+		Menu: []MenuItem{{Type: MenuItemCategory, Target: "soon"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	token := issueMCPToken(env.loggedIn(chief), "editor", "30")
+	mcpOK(t, env, token, "cms_create_category", map[string]any{"name": "準備中", "slug": "soon"})
+	expectNoReflect(t, env, "category created through MCP")
+}

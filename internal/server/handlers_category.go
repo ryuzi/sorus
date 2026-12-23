@@ -97,7 +97,7 @@ func (s *Server) handleCategories(c echo.Context) error {
 
 func (s *Server) handleCategoryCreate(c echo.Context) error {
 	form := categoryFormValues(c)
-	_, reflected, errs, conflict, err := s.createCategory(c.Request().Context(), form)
+	id, errs, conflict, err := s.createCategory(c.Request().Context(), form)
 	if err != nil {
 		return err
 	}
@@ -108,7 +108,17 @@ func (s *Server) handleCategoryCreate(c echo.Context) error {
 		}
 		return s.render(c, status, "settings_categories", i18n.Translate(string(language(c)), "categories"), categorySettingsData{Form: form, Errors: categoryErrors(c, errs)})
 	}
-	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+categoryReflectFlash("category_created", reflected))
+	// サイト構成がすでにリンクしているスラッグなら、作った時点で公開サイトに出るため反映する。反映はこの画面の操作だけで行う
+	// （MCP の作成は createCategory までで、サイトへの反映は管理者が許可したときだけ）。
+	onSite, err := s.categoryOnPublicSite(c.Request().Context(), id, form.Slug)
+	if err != nil {
+		return err
+	}
+	flash := "category_created"
+	if onSite {
+		flash = categoryReflectFlash(flash, s.reflectAfterPublish())
+	}
+	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+flash)
 }
 
 // categoryOnPublicSite は、id・slug のカテゴリが公開サイトに出ているかを返す。公開記事がある（言語を問わない）か、
@@ -125,35 +135,28 @@ func (s *Server) categoryOnPublicSite(ctx context.Context, id int64, slug string
 }
 
 // createCategory は form（前後の空白を除いたもの）のカテゴリを、管理画面のカテゴリ設定と同じ検査を通して追加し、ID を返す。
-// サイト構成がすでにリンクしているスラッグならサイトへ反映し、その結果（reflectAfterPublish）を reflected に返す。
 // 入力の誤りは i18n のキー（category_err_*）で errs に返し、名前・スラッグがすでに使われているときは conflict も true にする。
 // 管理画面と MCP の cms_create_category（mcp_bridge.go）が使う。
-func (s *Server) createCategory(ctx context.Context, form categoryForm) (id int64, reflected string, errs []string, conflict bool, err error) {
+func (s *Server) createCategory(ctx context.Context, form categoryForm) (id int64, errs []string, conflict bool, err error) {
 	if errs := validateCategoryForm(form); len(errs) > 0 {
-		return 0, "", errs, false, nil
+		return 0, errs, false, nil
 	}
 	if err := s.ensureCategoryValuesAvailable(form, 0); err != nil {
 		switch {
 		case errors.Is(err, errCategoryNameTaken):
-			return 0, "", []string{"category_err_name_taken"}, true, nil
+			return 0, []string{"category_err_name_taken"}, true, nil
 		case errors.Is(err, errCategorySlugTaken):
-			return 0, "", []string{"category_err_slug_taken"}, true, nil
+			return 0, []string{"category_err_slug_taken"}, true, nil
 		}
-		return 0, "", nil, false, err
+		return 0, nil, false, err
 	}
 	res, err := s.db.ExecContext(ctx, `INSERT INTO categories (name, slug, description, name_en, description_en) VALUES (?, ?, ?, ?, ?)`,
 		form.Name, form.Slug, form.Description, form.NameEn, form.DescriptionEn)
 	if err != nil {
-		return 0, "", nil, false, err
+		return 0, nil, false, err
 	}
-	if id, err = res.LastInsertId(); err != nil {
-		return 0, "", nil, false, err
-	}
-	onSite, err := s.categoryOnPublicSite(ctx, id, form.Slug)
-	if onSite {
-		reflected = s.reflectAfterPublish()
-	}
-	return id, reflected, nil, false, err
+	id, err = res.LastInsertId()
+	return id, nil, false, err
 }
 
 func (s *Server) handleCategoryEdit(c echo.Context) error {
