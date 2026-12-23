@@ -941,6 +941,9 @@ type SyncSiteState struct {
 // SyncSettingsResponse は sync_settings の応答。
 type SyncSettingsResponse struct {
 	Action string `json:"action"`
+	// Received は、受け取った変更の項目（SyncConflict.Key と同じ形。公開サーバーの内容が、PC の内容と同じになったもの）。利用者が
+	// 公開サーバーの内容を残すと選んだ項目と、公開サーバーに無い画像の項目は入らない。
+	Received []string `json:"received"`
 	// State は変更を適用した後の状態。Media は MediaChanges の画像の、適用した後の状態。
 	State *SyncSiteState `json:"state"`
 	Media SyncMediaState `json:"media"`

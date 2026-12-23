@@ -71,11 +71,13 @@ func (s *Server) syncFetchSettings(c echo.Context, claims *auth.Claims, req *Syn
 	return c.JSON(http.StatusOK, out)
 }
 
-// conflictCheck は、PC で変えた項目を公開サーバーに書いてよいかを決め、尋ねる重なり（found）を集める。
+// conflictCheck は、PC で変えた項目を公開サーバーに書いてよいかを決め、尋ねる重なり（found）と、受け取った項目（received。
+// SyncSettingsResponse.Received）を集める。
 type conflictCheck struct {
-	s       *Server
-	choices map[string]SyncConflictChoice
-	found   []SyncConflict
+	s        *Server
+	choices  map[string]SyncConflictChoice
+	found    []SyncConflict
+	received []string
 }
 
 // apply は PC の変更を書いてよければ true を返す。at は公開サーバーの今の値（Key・Value・Set）、same は PC の値と同じか、moved は PC が
@@ -84,14 +86,14 @@ type conflictCheck struct {
 //
 // 秘密の値は返さず、設定してあるか（Set）だけを伝える。
 func (k *conflictCheck) apply(at SyncConflict, same, moved bool) bool {
-	if same {
-		return false
-	}
 	at.Seen = k.s.settingToken(at.Key, at.Value, at.Set)
 	choice, chosen := k.choices[at.Key]
 	switch {
+	case same:
 	case chosen && choice.Seen == at.Seen:
-		return !choice.Keep
+		if choice.Keep {
+			return false
+		}
 	case chosen || moved:
 		if item, _ := siteSettingFor(at.Key); item.secret {
 			at.Value = ""
@@ -99,7 +101,8 @@ func (k *conflictCheck) apply(at SyncConflict, same, moved bool) bool {
 		k.found = append(k.found, at)
 		return false
 	}
-	return true
+	k.received = append(k.received, at.Key)
+	return !same
 }
 
 // 重なりのキー（SyncConflict.Key）は、設定なら settings のキー、カテゴリと画像なら <種類>:<ID>:<項目>。
@@ -280,7 +283,7 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 			return err
 		}
 	}
-	res := SyncSettingsResponse{Action: SyncActionSyncSettings, RevokedMCPTokens: revokedTokens, RevokedOAuthApps: revokedApps}
+	res := SyncSettingsResponse{Action: SyncActionSyncSettings, Received: check.received, RevokedMCPTokens: revokedTokens, RevokedOAuthApps: revokedApps}
 	if res.State, err = s.siteState(ctx, tx, claims, req.KnownCategories, nil); err == nil {
 		res.Media, err = mediaState(ctx, tx, changedMediaIDs(media))
 	}
@@ -396,7 +399,7 @@ func checkCategoryConflicts(ctx context.Context, q dbConn, changes []SyncCategor
 		key := conflictKey(conflictCategory, ch.UID, conflictDeleted)
 		switch {
 		case ch.Deleted && link < 0:
-			// 公開サーバーでも消えている。
+			check.received = append(check.received, key) // 公開サーバーでも消えている。
 		case ch.Deleted:
 			at := SyncConflict{Key: key, Value: rows[link].Name, Set: true}
 			if check.apply(at, false, !maps.Equal(categoryFieldValues(rows[link].SyncCategory), ch.Base)) {
@@ -412,6 +415,7 @@ func checkCategoryConflicts(ctx context.Context, q dbConn, changes []SyncCategor
 				out = append(out, ch)
 			}
 		case link < 0:
+			check.received = append(check.received, key)
 			out = append(out, ch)
 		default:
 			for _, f := range categoryFields {

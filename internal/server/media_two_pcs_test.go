@@ -220,6 +220,102 @@ func TestMediaDeletedOnOtherPCStaysDeleted(t *testing.T) {
 	expectDirty(t, p.b, "")
 }
 
+// 「公開サーバーへ反映する」は、公開サーバーが受け取ったものだけを知らせる。何も届いていなければ、反映したとは言わない。
+func TestPushTellsOnlyWhatArrived(t *testing.T) {
+	t.Parallel()
+	const pictures, settings = "フォトギャラリーの画像を公開サーバーへ反映しました", "基本設定・カテゴリ・サイト構成を公開サーバーへ反映しました"
+	p := newGalleryPCs(t, auth.RoleAdmin)
+	push := func(step, want string) {
+		t.Helper()
+		if got := pushResult(t, p.admB, nil, http.StatusOK).Message; got != want {
+			t.Errorf("%s: message = %q, want %q", step, got, want)
+		}
+		expectDirty(t, p.b, "")
+	}
+	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の正門"}})
+	push("description", pictures)
+	push("nothing", "")
+	added := p.admB.mustUpload("new.png", "新しい画像", "").ID
+	expectStatus(t, bulkTags(t, p.admB, `{"media_ids":["`+added+`"],"add_tags":["学校"]}`), http.StatusOK)
+	push("new picture", pictures)
+
+	// 応答が届かず、公開サーバーにあると知らない画像も、あると確かめたら知らせる。
+	if _, err := p.b.local.db.Exec(`DELETE FROM remote_media WHERE media_id = ?`, added); err != nil {
+		t.Fatal(err)
+	}
+	expectDirty(t, p.b, "media")
+	push("picture of a lost answer", pictures)
+
+	// ほかの PC で消したことを、まだ知らない画像。
+	expectRedirect(t, p.admA.postForm("/admin/media/"+p.gate+"/delete", nil), "/admin/media?flash=media_deleted")
+	waitMedia(t, p.a)
+	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"消えた正門"}})
+	expectDirty(t, p.b, "media")
+	push("description of a deleted picture", "")
+	expectPCMedia(t, p.b, p.gate, "消えた正門", "", "学校")
+
+	// 公開サーバーを作り直すなどして、無くなった画像。ギャラリーに要らなければ送り直さない。
+	loose := p.admB.mustUpload("loose.png", "どこにも出ない画像", "").ID
+	if _, err := p.b.local.db.Exec(`INSERT INTO remote_media (media_id, alt, caption, ai_tags, on_server) VALUES (?, '前の説明', '', '', 1)`, loose); err != nil {
+		t.Fatal(err)
+	}
+	expectDirty(t, p.b, "media")
+	push("description of a picture the server does not have", "")
+
+	changeSetting(t, p.b.local.server, "site_name", "B の名前")
+	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"もう一度直した正門"}})
+	push("settings", settings)
+
+	// 重なった項目に、すべて公開サーバーの内容を選んだとき。
+	syncPC(t, p.a)
+	changeSetting(t, p.a.local.server, "site_name", "A の名前")
+	pushToServer(t, p.admA)
+	changeSetting(t, p.b.local.server, "site_name", "B の新しい名前")
+	picks := choose(pushResult(t, p.admB, nil, http.StatusConflict).Conflicts, "サイト名")
+	if got := pushResult(t, p.admB, picks, http.StatusOK).Message; got != "" {
+		t.Errorf("server contents chosen: message = %q, want none", got)
+	}
+	expectDirty(t, p.b, "")
+	if got := p.b.local.server.getSetting("site_name", ""); got != "A の名前" {
+		t.Errorf("site name on the PC = %q", got)
+	}
+}
+
+// 前の版から移した記録（schemaV26）は、公開サーバーにあると確かめるまで、そろったものとして扱わない。一度も送っていない画像の説明は、
+// 変えても未反映にならない。公開サーバーにあった画像は、この PC で変えていなければ公開サーバーの説明になり、変えていれば未反映になる。
+func TestMigratedMediaRecordsAreCheckedFirst(t *testing.T) {
+	t.Parallel()
+	p := newGalleryPCs(t, auth.RoleAdmin)
+	own := p.admB.mustUpload("own.png", "この PC だけの画像", "").ID
+	if _, err := p.b.local.db.Exec(`DELETE FROM remote_media;
+		INSERT INTO remote_media (media_id, alt, caption, ai_tags) SELECT id, alt, caption, ai_tags FROM media`); err != nil {
+		t.Fatal(err)
+	}
+	editMedia(t, p.a, p.admA, p.gate, url.Values{"alt": {"A の正門"}})
+	pushToServer(t, p.admA)
+	editMedia(t, p.b, p.admB, p.hall, url.Values{"alt": {"B の講堂"}})
+	editMedia(t, p.b, p.admB, own, url.Values{"alt": {"直した画像"}})
+	expectDirty(t, p.b, "")
+
+	pullMedia(t, p.b)
+	expectPCMedia(t, p.b, p.gate, "A の正門", "", "学校")
+	expectPCMedia(t, p.b, own, "直した画像", "", "")
+	expectPendingMedia(t, p.b, p.hall)
+	pushToServer(t, p.admB)
+	expectServerMedia(t, p.a, p.hall, "B の講堂", "", "学校")
+	if n := p.b.local.countRows(`SELECT COUNT(*) FROM remote_media WHERE media_id = ? OR on_server IS NOT 1`, own); n != 0 {
+		t.Errorf("records that are not on the server = %d", n)
+	}
+
+	// ギャラリーに要る画像は、確かめる前でも送る。
+	expectStatus(t, bulkTags(t, p.admB, `{"media_ids":["`+own+`"],"add_tags":["学校"]}`), http.StatusOK)
+	if _, err := p.b.local.db.Exec(`INSERT INTO remote_media (media_id, alt, caption, ai_tags) VALUES (?, '直した画像', '', '')`, own); err != nil {
+		t.Fatal(err)
+	}
+	pushToServer(t, p.admB)
+	expectServerMedia(t, p.a, own, "直した画像", "", "学校")
+}
+
 // 消した画像が公開サーバーに戻ったら（消す前のバックアップを復元したときなど）、その間に PC で変えた説明は、未反映に戻る。
 func TestMediaBackOnServerKeepsLocalDescription(t *testing.T) {
 	t.Parallel()

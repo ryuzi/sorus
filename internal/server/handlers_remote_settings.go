@@ -33,9 +33,11 @@ type settingsPushChoice struct {
 }
 
 // settingsPushResult は「公開サーバーへ反映する」の応答。Message は利用者に見せる文で、失敗したときは何が変わったか（何も変わって
-// いない・分からない）を含める。
+// いない・分からない）を含める。何も届いていなければ（届け先の無い変更だけだった・どれも公開サーバーの内容を選んだ）空。
 type settingsPushResult struct {
-	status        int
+	status int
+	// mediaArrived は、画像か画像の説明が公開サーバーに届いたか。
+	mediaArrived  bool
 	Message       string                    `json:"message"`
 	RemoteStatus  int                       `json:"remote_status"`
 	DirtySettings []string                  `json:"dirty_settings"`
@@ -73,7 +75,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	kinds, items := sender.kinds(s.remoteDirty(ctx)), sender.articles(s.activeRemoteDirtyArticles())
 	result := &settingsPushResult{status: http.StatusOK}
 	if len(kinds) > 0 || len(items) == 0 {
-		result, err = s.pushRemoteChanges(c, cfg, sender, kinds, choices)
+		result, err = s.pushRemoteChanges(c, cfg, sender, choices)
 		if err != nil && len(items) == 0 {
 			return err
 		}
@@ -99,8 +101,8 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 }
 
 // pushRemoteChanges は、この PC で変えた設定・カテゴリと画像の説明のうち sender で送れるものを1回の要求で反映し、ギャラリーに要る画像の
-// うち公開サーバーに無いものを送る。前者を反映できなければ、画像は送らない。kinds はバナーに出ている種類。
-func (s *Server) pushRemoteChanges(c echo.Context, cfg remoteConfig, sender remoteSender, kinds []string, choices []settingsPushChoice) (*settingsPushResult, error) {
+// うち公開サーバーに無いものを送る。前者を反映できなければ、画像は送らない。
+func (s *Server) pushRemoteChanges(c echo.Context, cfg remoteConfig, sender remoteSender, choices []settingsPushChoice) (*settingsPushResult, error) {
 	ctx := c.Request().Context()
 	pending, err := s.pendingRemoteChanges(ctx, cfg)
 	if err != nil {
@@ -119,16 +121,14 @@ func (s *Server) pushRemoteChanges(c echo.Context, cfg remoteConfig, sender remo
 	if err != nil || done.status != http.StatusOK {
 		return done, err
 	}
-	if !sender.Settings || slices.Equal(kinds, []string{remoteDirtyMedia}) {
-		done.Message = ""
-	}
-	if done, err = s.pushRemoteGallery(c, cfg, done); err == nil && done.Message == "" {
+	if done, err = s.pushRemoteGallery(c, cfg, done); err == nil && done.Message == "" && done.mediaArrived {
 		done.Message = i18n.Translate(string(language(c)), "remote_push_done_media")
 	}
 	return done, err
 }
 
-// pushRemoteSettings は、この PC で変えた設定・カテゴリと画像の説明 settings を反映する。pending は比べたときの記録。
+// pushRemoteSettings は、この PC で変えた設定・カテゴリと画像の説明 settings を反映する。pending は比べたときの記録。結果の Message は
+// 届いた設定・カテゴリだけを伝える。
 func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, pending remotePending, settings *SyncSettings) (*settingsPushResult, error) {
 	lang := string(language(c))
 	ctx := c.Request().Context()
@@ -201,7 +201,7 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, pending re
 	missing, err := s.alignSite(ctx, cfg, out.State, siteAlignment{records: pending.records, sent: settings})
 	if err == nil {
 		err = s.alignMedia(ctx, cfg, mediaAlignment{SyncMediaState: out.Media, asked: changedMediaIDs(settings.MediaChanges),
-			records: pending.mediaKnown, sent: settings.MediaChanges}, nil)
+			records: pending.mediaKnown, sent: settledMedia(settings.MediaChanges, out.Received, settings.Choices)}, nil)
 	}
 	if errors.Is(err, errRemoteChanged) {
 		return &settingsPushResult{status: http.StatusConflict, Message: i18n.Translate(lang, "remote_push_server_changed")}, nil
@@ -214,16 +214,26 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, pending re
 			c.Logger().Warnf("remote settings push: receive files: %v", err)
 		}
 	}
-	msg := i18n.Translate(lang, "remote_push_done")
-	if settings.ThemePackage != nil && out.State.Settings[settingTheme] == findChange(settings.Changes, settingTheme).Value {
-		msg = i18n.Translate(lang, "remote_push_done_theme", themeLabel)
+	received := func(key string) bool { return slices.Contains(out.Received, key) }
+	isMedia := func(key string) bool { _, _, ok := parseConflictKey(conflictMedia, key); return ok }
+	done := &settingsPushResult{status: http.StatusOK, mediaArrived: slices.ContainsFunc(out.Received, isMedia)}
+	if !settings.RevokeAllMCP && !slices.ContainsFunc(out.Received, func(key string) bool { return !isMedia(key) }) {
+		return done, nil
 	}
-	msg += remoteAIResultNote(out, findChange(settings.Changes, settingAIEnabled), settings.RevokeAllMCP)
-	return &settingsPushResult{status: http.StatusOK, Message: msg}, nil
+	done.Message = i18n.Translate(lang, "remote_push_done")
+	if settings.ThemePackage != nil && received(settingTheme) {
+		done.Message = i18n.Translate(lang, "remote_push_done_theme", themeLabel)
+	}
+	var ai *SyncSettingChange
+	if received(settingAIEnabled) {
+		ai = findChange(settings.Changes, settingAIEnabled)
+	}
+	done.Message += remoteAIResultNote(out, ai, settings.RevokeAllMCP)
+	return done, nil
 }
 
 // pushRemoteGallery は、フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）に要る画像のうち、公開サーバーに無いものを
-// 送る（handlers_remote_media.go）。done は、先に反映した変更の結果（画像のほかに変更が無ければ Message は空）。送れなかった
+// 送る（handlers_remote_media.go）。done は、先に反映した変更の結果（設定とカテゴリに届いた変更が無ければ Message は空）。送れなかった
 // ときは「フォトギャラリー／メディア」だけが未反映のまま残り、もう一度押せる。
 func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, done *settingsPushResult) (*settingsPushResult, error) {
 	lang := string(language(c))
@@ -238,7 +248,8 @@ func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, done *setti
 	if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteMediaPushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
 	}
-	if _, err := s.pushRemoteMedia(ctx, cfg, tags, 0, nil); err != nil {
+	sent, err := s.pushRemoteMedia(ctx, cfg, tags, 0, nil)
+	if err != nil {
 		// 理由は結果コードから lang の言葉で引く（公開サーバーの応答の文言はログにだけ残す）。
 		// このPCの読み込みの失敗など remoteError でないときは、このPCのデータの問題として伝える。
 		var re *remoteError
@@ -254,6 +265,7 @@ func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, done *setti
 		}
 		return fail, nil
 	}
+	done.mediaArrived = done.mediaArrived || sent.Arrived
 	return done, nil
 }
 

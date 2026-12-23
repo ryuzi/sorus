@@ -97,9 +97,9 @@ func TestMigrateV22ToleratesExistingColumnAndTable(t *testing.T) {
 	}
 }
 
-// v26 は、接続しているサイトで、送っていない説明の印の無かった画像だけを、今の説明でそろっているものとして記録する。印のあった画像は記録しない。
-// 印の列と設定は消す。
-func TestMigrateV26RecordsUnmarkedMedia(t *testing.T) {
+// v26 は、接続しているサイトの画像を、公開サーバーにあるとは分かっていないもの（on_server が NULL）として記録する。送っていない説明の印の
+// あった画像は、最後にそろった説明も分からない。印の列と設定は消す。
+func TestMigrateV26RecordsMediaAsUnchecked(t *testing.T) {
 	for _, connected := range []bool{true, false} {
 		db := openMigratedTo(t, "v25.db", 25)
 		insertUser(t, db, "u1", "alice")
@@ -114,12 +114,13 @@ func TestMigrateV26RecordsUnmarkedMedia(t *testing.T) {
 			t.Fatalf("Migrate v25 -> v%d: %v", SchemaVersion(), err)
 		}
 		var records []string
-		if err := db.Select(&records, `SELECT media_id || '|' || alt || '|' || caption || '|' || ai_tags || '|' || deleted FROM remote_media`); err != nil {
+		if err := db.Select(&records, `SELECT concat_ws('|', media_id, ifnull(alt, '?'), ifnull(caption, '?'), ifnull(ai_tags, '?'), ifnull(on_server, '?'))
+			FROM remote_media ORDER BY media_id`); err != nil {
 			t.Fatal(err)
 		}
 		want := []string{}
 		if connected {
-			want = append(want, "sent|代替|説明|花, 春|0")
+			want = append(want, "changed|?|?|?|?", "sent|代替|説明|花, 春|?")
 		}
 		if !slices.Equal(records, want) {
 			t.Errorf("connected %t: records = %q, want %q", connected, records, want)

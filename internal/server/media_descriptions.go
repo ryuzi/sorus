@@ -28,7 +28,9 @@ import (
 //   - 公開サーバーから受け取るとき（alignMedia）は、変えていない項目だけを公開サーバーの値にし、変えた項目の記録は進めない。
 //   - タグは1つずつが項目。付いているかいないかの2通りしかなく、2人が同じタグを変えれば同じ結果になるため、尋ねずに両方の付け外しを
 //     合わせる（mergeTags）。
-//   - 行の無い画像は、公開サーバーに無い。ギャラリーに要るものだけを、ファイルといっしょに送る（pushRemoteMedia）。
+//   - 行の無い画像は、公開サーバーに無い。ギャラリーに要るものだけを、ファイルといっしょに送る（pushRemoteMedia）。ほかの画像の説明は、
+//     届け先が無いため未反映に数えない。
+//   - 届いたものとして記録し、知らせるのは、公開サーバーが受け取ったと答えたものだけ（SyncSettingsResponse.Received）。
 //   - ほかの PC で消した画像は、公開サーバーでは消えたままにする。この PC の画像と説明は残し、送らず、未反映にも数えない。だれの内容も
 //     失われないため尋ねない。また使うなら、新しくアップロードすれば（別の ID の画像として）届く。
 
@@ -169,7 +171,7 @@ func changedMediaIDs(changes []SyncSettingChange) []string {
 }
 
 // checkMediaConflicts は、届いた画像の変更 changes の重なりを check に集め、説明が変わる画像の変えた後の説明を返す（公開サーバーの内容を
-// 残すと選んだ項目は、公開サーバーの値のまま）。公開サーバーに無い画像の変更は何もしない（PC は応答で、消したのか無いだけなのかを知る）。
+// 残すと選んだ項目は、公開サーバーの値のまま）。公開サーバーに無い画像の変更は受け取らない（PC は応答で、消したのか無いだけなのかを知る）。
 func checkMediaConflicts(ctx context.Context, q dbConn, changes []SyncSettingChange, check *conflictCheck) (map[string]mediaMeta, error) {
 	if len(changes) == 0 {
 		return nil, nil
@@ -236,8 +238,8 @@ type remoteMediaRecord struct {
 	Alt     sql.NullString `db:"alt"`
 	Caption sql.NullString `db:"caption"`
 	AITags  sql.NullString `db:"ai_tags"`
-	// Deleted は、ほかの PC が公開サーバーから消したか。
-	Deleted bool `db:"deleted"`
+	// OnServer は公開サーバーにあるか。false は、ほかの PC が消した画像。NULL は、まだ確かめていない（前の版から移した記録。schemaV26）。
+	OnServer sql.NullBool `db:"on_server"`
 }
 
 // changes は、この PC の今の説明 meta のうち、最後にそろった値から変えた項目を返す。
@@ -262,7 +264,7 @@ type mediaRecords map[string]remoteMediaRecord
 
 // loadRemoteMedia は画像 ids（nil ならすべて）の記録を返す。
 func loadRemoteMedia(ctx context.Context, q sqlx.QueryerContext, ids []string) (mediaRecords, error) {
-	query, args := `SELECT media_id, alt, caption, ai_tags, deleted FROM remote_media`, []any{}
+	query, args := `SELECT media_id, alt, caption, ai_tags, on_server FROM remote_media`, []any{}
 	if ids != nil {
 		list, err := json.Marshal(ids)
 		if err != nil {
@@ -281,12 +283,12 @@ func loadRemoteMedia(ctx context.Context, q sqlx.QueryerContext, ids []string) (
 	return records, nil
 }
 
-// pendingMediaChanges は、公開サーバーへ届いていない画像の説明の変更と、比べたときの記録を返す。ほかの PC で消した画像は、届け先が無いため
-// 含めない。
+// pendingMediaChanges は、公開サーバーへ届いていない画像の説明の変更と、比べたときの記録を返す。公開サーバーにあると分かっている画像の
+// ものだけで、ほかの PC で消した画像や、送ったことの無い画像の変更は、届け先が無いため含めない。
 func pendingMediaChanges(ctx context.Context, q sqlx.QueryerContext) ([]SyncSettingChange, mediaRecords, error) {
 	var ids []string
 	if err := sqlx.SelectContext(ctx, q, &ids, `SELECT m.id FROM media m JOIN remote_media r ON r.media_id = m.id
-		WHERE r.deleted = 0 AND (m.alt IS NOT r.alt OR m.caption IS NOT r.caption OR m.ai_tags IS NOT r.ai_tags) ORDER BY m.rowid`); err != nil {
+		WHERE r.on_server = 1 AND (m.alt IS NOT r.alt OR m.caption IS NOT r.caption OR m.ai_tags IS NOT r.ai_tags) ORDER BY m.rowid`); err != nil {
 		return nil, nil, fmt.Errorf("server: compare media: %w", err)
 	}
 	if len(ids) == 0 {
@@ -353,8 +355,20 @@ type mediaAlignment struct {
 	asked []string
 	// records は尋ねる前の記録。応答を待つ間に別の反映・取り込みで記録が進んだ画像は、古い状態で戻さない。
 	records mediaRecords
-	// sent は公開サーバーに書いてもらった説明（取り込みなら nil）。
+	// sent は、送って片づいた説明（公開サーバーが受け取ったもの。settledMedia。取り込みなら nil）。
 	sent []SyncSettingChange
+}
+
+// settledMedia は、送った説明の変更 changes のうち、公開サーバーが受け取った received のものと、利用者が公開サーバーの内容を残すと選んだ
+// ものを返す。どちらでもない変更は、公開サーバーに無い画像のもので、届いていない。
+func settledMedia(changes []SyncSettingChange, received []string, choices []SyncConflictChoice) []SyncSettingChange {
+	var out []SyncSettingChange
+	for _, ch := range changes {
+		if slices.Contains(received, ch.Key) || slices.ContainsFunc(choices, func(c SyncConflictChoice) bool { return c.Keep && c.Key == ch.Key }) {
+			out = append(out, ch)
+		}
+	}
+	return out
 }
 
 // alignMedia は、この PC のメディアライブラリを公開サーバー cfg の画像の状態 in にそろえ、記録を進める。結果を res に足し、画像・動画の
@@ -412,12 +426,10 @@ func (s *Server) alignMedia(ctx context.Context, cfg remoteConfig, in mediaAlign
 			record.ID = id
 			theirs, found := items[id]
 			row, exists := local[id]
-			if found { // 無い画像の変更は、公開サーバーが受け流している。
-				for _, ch := range sent[id] {
-					_, name, _ := parseConflictKey(conflictMedia, ch.Key)
-					f, _ := mediaFieldFor(name)
-					*f.record(&record) = sql.NullString{String: ch.Value, Valid: true}
-				}
+			for _, ch := range sent[id] {
+				_, name, _ := parseConflictKey(conflictMedia, ch.Key)
+				f, _ := mediaFieldFor(name)
+				*f.record(&record) = sql.NullString{String: ch.Value, Valid: true}
 			}
 			switch {
 			case !exists && slices.Contains(removed, id):
@@ -426,11 +438,11 @@ func (s *Server) alignMedia(ctx context.Context, cfg remoteConfig, in mediaAlign
 				}
 				continue
 			case stale:
-				if !found || len(sent[id]) == 0 {
+				if len(sent[id]) == 0 {
 					continue
 				}
 			case found:
-				record.Deleted = false
+				record.OnServer = sql.NullBool{Bool: true, Valid: true}
 				if !exists {
 					if err := s.addRemoteMedia(ctx, tx, theirs); err != nil {
 						return err
@@ -455,7 +467,7 @@ func (s *Server) alignMedia(ctx context.Context, cfg remoteConfig, in mediaAlign
 					res.Updated++
 				}
 			case exists && slices.Contains(in.Deleted, id):
-				record.Deleted = true
+				record.OnServer = sql.NullBool{Bool: false, Valid: true}
 			default:
 				if _, err := tx.ExecContext(ctx, `DELETE FROM remote_media WHERE media_id = ?`, id); err != nil {
 					return err
@@ -465,8 +477,8 @@ func (s *Server) alignMedia(ctx context.Context, cfg remoteConfig, in mediaAlign
 			if record == records[id] {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO remote_media (media_id, alt, caption, ai_tags, deleted) VALUES (?, ?, ?, ?, ?)`,
-				id, record.Alt, record.Caption, record.AITags, record.Deleted); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO remote_media (media_id, alt, caption, ai_tags, on_server) VALUES (?, ?, ?, ?, ?)`,
+				id, record.Alt, record.Caption, record.AITags, record.OnServer); err != nil {
 				return err
 			}
 		}
@@ -503,7 +515,7 @@ func (s *Server) addRemoteMedia(ctx context.Context, q sqlx.ExecerContext, m Syn
 	return nil
 }
 
-// lockedMedia は、この PC では消せない画像（公開サーバーにあるもの）の ID を返す。設定を反映できる PC では空。消しても公開サーバーに残る
+// lockedMedia は、この PC では消せない画像（公開サーバーにあると分かっているもの）の ID を返す。設定を反映できる PC では空。消しても公開サーバーに残る
 // ため、削除のボタンを出さず、受け付けない（カテゴリの lockedCategories と同じ）。
 func (s *Server) lockedMedia(ctx context.Context) (map[string]bool, error) {
 	if !s.siteSettingsReadOnly() {
@@ -515,7 +527,7 @@ func (s *Server) lockedMedia(ctx context.Context) (map[string]bool, error) {
 	}
 	locked := make(map[string]bool, len(records))
 	for id, r := range records {
-		locked[id] = !r.Deleted
+		locked[id] = r.OnServer.Bool
 	}
 	return locked, nil
 }

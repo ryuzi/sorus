@@ -324,6 +324,12 @@ async function settingsConflictScenario() {
   assert.ok(!p.dialog.open);
   assert.strictEqual(p.result.textContent, "反映しました");
 
+  // 公開サーバーに何も届いていなければ、反映したとは言わず、バナーを消すだけにする。
+  p = conflictPage();
+  await p.push({ ok: true, status: 200, data: { message: "", dirty_settings: [], dirty_articles: { count: 0, text: "", reason: "", href: "", articles: {} } } });
+  assert.deepStrictEqual(p.toasts, []);
+  assert.ok(p.result.hidden && p.byID("remote-dirty-banner").hidden, "nothing is left to tell");
+
   // 重なった項目だけを並べ、初めはどちらも選ばない（どちらかを選んでおくと、そのまま押したときに片方の人の変更が黙って消える）。
   p = conflictPage();
   const name = conflict("site_name", "サイト名", "A の名前", "B の名前");

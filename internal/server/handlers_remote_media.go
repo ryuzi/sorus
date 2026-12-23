@@ -46,6 +46,8 @@ type remoteMediaResult struct {
 	Records int
 	// Files は公開サーバーに無かったため送った画像ファイルの数。
 	Files int
+	// Arrived は、この反映で公開サーバーに届いたと分かった画像があるか（前の反映の応答を受け取れず、届いたと知らなかったものを含む）。
+	Arrived bool
 }
 
 // remoteGalleryTags は、公開サイトのギャラリーが使うタグ（トップページのギャラリーと、公開中の記事の本文の :::gallery）を返す。
@@ -161,7 +163,7 @@ func (s *Server) remoteMediaFor(ctx context.Context, tags []string, limit int) (
 	for _, tag := range tags {
 		var rows []localMediaRow
 		if err := s.db.SelectContext(ctx, &rows, `SELECT `+localMediaColumns+` FROM media m
-			WHERE `+mediaTagMatchSQL+` AND id NOT IN (SELECT media_id FROM remote_media WHERE deleted != 0)
+			WHERE `+mediaTagMatchSQL+` AND id NOT IN (SELECT media_id FROM remote_media WHERE on_server = 0)
 			ORDER BY `+mediaSortOrders[mediaSortTakenDesc]+` LIMIT ?`, mediaTagMatchArg(tag), limit); err != nil {
 			return nil, nil, fmt.Errorf("server: remote media: list: %w", err)
 		}
@@ -212,7 +214,8 @@ func (s *Server) pushGallery(ctx context.Context, cfg remoteConfig, tags []strin
 		if err != nil {
 			return conflicted, err
 		}
-		if err := s.alignMedia(ctx, cfg, mediaAlignment{SyncMediaState: out.Media, asked: changedMediaIDs(changes), records: pending.mediaKnown, sent: changes}, nil); err != nil {
+		if err := s.alignMedia(ctx, cfg, mediaAlignment{SyncMediaState: out.Media, asked: changedMediaIDs(changes), records: pending.mediaKnown,
+			sent: settledMedia(changes, out.Received, nil)}, nil); err != nil {
 			return conflicted, err
 		}
 		break
@@ -247,9 +250,12 @@ func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []s
 			return nil, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください"}
 		}
 		var sent []SyncSettingChange
+		result.Arrived = result.Arrived || len(out.Saved) > 0 || len(images) > 0
 		for _, m := range media {
 			if slices.Contains(out.Saved, m.ID) {
 				sent = append(sent, remoteMediaRecord{ID: m.ID}.changes(m.meta())...)
+			} else if _, ok := known[m.ID]; !ok {
+				result.Arrived = result.Arrived || slices.ContainsFunc(out.Items, func(at SyncMedia) bool { return at.ID == m.ID && at.meta() == m.meta() })
 			}
 		}
 		if err := s.alignMedia(ctx, cfg, mediaAlignment{SyncMediaState: out.SyncMediaState, asked: asked, records: known, sent: sent}, nil); err != nil {

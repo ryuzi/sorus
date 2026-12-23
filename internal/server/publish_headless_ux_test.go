@@ -172,7 +172,7 @@ func TestPublishSummaryAllStates(t *testing.T) {
 		{name: "remote_pending media", method: publishMethodRemote, setup: func(t *testing.T, s *Server) {
 			connect(t, s)
 			if _, err := s.db.Exec(`INSERT INTO media (id, filename, mime_type, path_original, alt) VALUES ('m', 'm.webp', 'image/webp', 'm.webp', '新しい説明');
-				INSERT INTO remote_media (media_id, alt, caption, ai_tags) VALUES ('m', '前の説明', '', '')`); err != nil {
+				INSERT INTO remote_media (media_id, alt, caption, ai_tags, on_server) VALUES ('m', '前の説明', '', '', 1)`); err != nil {
 				t.Fatal(err)
 			}
 		}, want: "remote_pending"},

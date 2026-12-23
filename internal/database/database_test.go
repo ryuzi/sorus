@@ -254,7 +254,7 @@ func TestMigrateCreatesColumns(t *testing.T) {
 			"width", "height", "mime_type", "uploaded_by", "created_at",
 			"alt", "caption", "ai_tags", "taken_at"},
 		"media_tombstones": {"media_id", "deleted_at", "remote_deleted_at"},
-		"remote_media":     {"media_id", "alt", "caption", "ai_tags", "deleted"},
+		"remote_media":     {"media_id", "alt", "caption", "ai_tags", "on_server"},
 		"redirects":        {"id", "old_path", "new_path", "status_code", "created_at"},
 		"article_revisions": {"id", "article_id", "revision_num", "title", "content_markdown",
 			"author_id", "comment", "created_at"},

@@ -186,7 +186,7 @@
     var body = new URLSearchParams();
     if (choices) body.set('choices', JSON.stringify(choices));
     request('POST', '/admin/remote/settings/push', body).then(function (data) {
-      var done = data.message || T('js_pushed');
+      var done = data.message;
       var pending = data.dirty_articles && data.dirty_articles.count > 0;
       if (choices && choices.some(function (choice) { return choice.keep; }) && window.location.pathname.indexOf('/admin/settings/') === 0 &&
           !document.querySelector('form[data-dirty-guard][data-sorus-dirty="1"]')) {
@@ -195,6 +195,7 @@
         return;
       }
       updatePushState(data);
+      if (!done) return; // 公開サーバーに届いたものが無い。バナーが消えるだけにする。
       showPushResult(done, pending);
       toast(done, pending ? 'error' : 'success');
     }).catch(function (err) {
