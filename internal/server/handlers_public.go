@@ -667,7 +667,7 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 	}
 	base := s.baseURL(c)
 	canonical := pagedURL(base+topPath, pageNum)
-	p := s.newPublicPage("", s.getSiteDescription(), canonical)
+	p := s.newPublicPage("", s.siteDescriptionFor(lang), canonical)
 	p.Lang = lang
 	p.OGImage = s.siteOGImageURL(base)
 	hasEn, err := s.hasPublishedEnContent(ctx)

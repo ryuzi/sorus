@@ -166,7 +166,7 @@ func (s *Server) handleFeed(c echo.Context) error {
 	ch := rssChannel{
 		Title:       siteName,
 		Link:        base + langPathPrefix(lang) + "/",
-		Description: s.getSiteDescription(),
+		Description: s.siteDescriptionFor(lang),
 		Language:    lang,
 		AtomLink:    atomLink{Href: base + feedPath(lang), Rel: "self", Type: "application/rss+xml"},
 		Items:       make([]rssItem, 0, len(articles)),

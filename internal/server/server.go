@@ -1619,6 +1619,12 @@ func (s *Server) siteNameFor(lang string) string {
 	return localized(lang, s.getSiteName(), s.getSiteNameEn())
 }
 
+// siteDescriptionFor は言語 lang に応じたサイトの説明を返す。英語の説明（site_description_en）は基本設定で保存し、
+// 公開サーバーからの取り込み（FetchSettingsFromRemote）でも入るため、設定から読む。
+func (s *Server) siteDescriptionFor(lang string) string {
+	return localized(lang, s.getSiteDescription(), s.getSetting("site_description_en", ""))
+}
+
 // publicCSPMiddleware は公開ページのレスポンスヘッダーに多層防御となる基本 CSP を付与する。
 // OAuth の同意画面（/oauth）は管理画面と同じ CSP（adminCSPMiddleware）にするため対象外にする。
 func (s *Server) publicCSPMiddleware() echo.MiddlewareFunc {

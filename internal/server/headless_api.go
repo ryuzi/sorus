@@ -572,7 +572,7 @@ func (s *Server) headlessBodyOf(ctx context.Context, sc headlessScope, a publicA
 	front := sc.isFront(a)
 	desc := articleDescription(a, html)
 	if front {
-		desc = s.getSiteDescription()
+		desc = s.siteDescriptionFor(a.Lang)
 	}
 	ogImage, _ := s.contentOGImage(a, "", front)
 	out := headlessBody{

@@ -1,10 +1,14 @@
 // 基本設定の画面（templates/admin/settings_general.html）のスクリプト。
 var T = window.sorusT || function (key) { return key; };
 (function() {
-  // 多言語対応のチェックに合わせて、英語のサイト名の欄を出し入れする。
+  // 多言語対応のチェックに合わせて、英語のサイト名と説明の欄を出し入れする。
   var multi = document.getElementById('multilingual_enabled');
   var enField = document.getElementById('site-name-en-field');
-  if (multi && enField) multi.addEventListener('change', function() { enField.hidden = !multi.checked; });
+  var enDescription = document.getElementById('site-description-en-field');
+  if (multi && enField && enDescription) multi.addEventListener('change', function() {
+    enField.hidden = !multi.checked;
+    enDescription.hidden = !multi.checked;
+  });
 })();
 (function() {
   var input = document.getElementById('favicon');

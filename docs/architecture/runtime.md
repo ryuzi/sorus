@@ -89,6 +89,7 @@ SORUS 本体の実行モード、データベースとバックアップ、認�
 | キー | 反映先 | 読み出し |
 | --- | --- | --- |
 | `site_name`, `site_description`, `base_url` | `<title>`、OGP、フィード、canonical URL | 起動時に `New` が `Config` に上書きし、保存時にも更新する。環境変数（`SITE_NAME` 等）より DB の値を優先する。 |
+| `site_name_en`, `site_description_en` | 英語ページの head とトップ、英語フィード、headless の英語のサイト名とトップの説明 | 空なら日本語の値を出す（`siteNameFor`・`siteDescriptionFor`）。欄は多言語対応が ON のときだけ出し、OFF で保存しても値を残す。「公開サーバーへ反映する」はこの2つを送らない。 |
 | `copyright` | 公開ページのフッター | 公開ページの描画ごとに DB から読む。 |
 | `analytics_tag` | 公開ページの `<head>` | 公開ページの描画ごとに DB から読み、エスケープせずに出力する（管理者だけが設定できる信頼済みの HTML として扱う）。 |
 | `site_og_image` | トップページ・一覧などの `og:image` | カスタム画像（JPEG・PNG・WebP）の `/uploads/` の URL。空なら自動生成の `/og-image/site.png` を使う。`site_og_image_reset=1` で空に戻す。 |

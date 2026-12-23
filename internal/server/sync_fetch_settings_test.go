@@ -93,6 +93,9 @@ func TestSyncFetchSettingsFromRemote(t *testing.T) {
 		s.getSiteDescription() != "公開サイトの説明" || s.getBaseURL() != "https://example.com" {
 		t.Error("fetched settings were not applied in memory")
 	}
+	if got := s.siteDescriptionFor("en"); got != "Public site description" {
+		t.Errorf("english description after fetch = %q", got)
+	}
 
 	if err := upsertSetting(env.local.db, "site_name", "未反映のサイト名"); err != nil {
 		t.Fatal(err)
