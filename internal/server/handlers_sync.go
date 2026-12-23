@@ -64,8 +64,6 @@ var (
 	// syncVideoNamePattern は転送を受け付ける動画のファイル名。video.Process が生成する <26文字の小文字の base32>.mp4・.webm
 	// だけを許す。
 	syncVideoNamePattern = regexp.MustCompile(`^[a-z2-7]{26}\.(?:mp4|webm)$`)
-	// syncSiteOGImageNamePattern は sync_settings で受け付ける SNS 共有用サムネイルのファイル名（siteOGImageName）。
-	syncSiteOGImageNamePattern = regexp.MustCompile(`^site-og-[0-9a-f]{16}\.webp$`)
 	// syncArticleIDPattern は提出で指定できる記事 ID。
 	syncArticleIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
@@ -998,43 +996,6 @@ func (s *Server) validateSyncWebP(name string, data []byte) error {
 		return uploadError(image.ErrTooManyPixels)
 	}
 	return nil
-}
-
-// validateSyncSiteOGImage は同期で届いた SNS 共有用サムネイル img を検査する（公開サーバーの受け取りと PC の取り込みで同じ）。名前は
-// siteOGImageName の形で、中身はその名前の元になった内容（SHA-256 が名前と合う）の WebP でなければならない（別の画像で同じ名前の
-// ファイルを上書きさせない）。
-func (s *Server) validateSyncSiteOGImage(img *SyncSiteOGImage) error {
-	if !syncSiteOGImageNamePattern.MatchString(img.Name) {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("SNS 共有用サムネイルのファイル名が正しくありません: %q", img.Name))
-	}
-	if err := s.validateSyncWebP(img.Name, img.Data); err != nil {
-		return err
-	}
-	if siteOGImageName(img.Data) != img.Name {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "SNS 共有用サムネイルのファイル名と内容が一致しません: "+img.Name)
-	}
-	return nil
-}
-
-// saveSyncSiteOGImage は検査済みの SNS 共有用サムネイル img を UploadDir に置き、この要求で新しく置いたファイルなら
-// その URL を返す（設定を確定できなかったときに消す）。同じ名前のファイルがあれば、内容が同じならそのまま使う。
-func (s *Server) saveSyncSiteOGImage(img *SyncSiteOGImage) (created string, err error) {
-	dst := filepath.Join(s.cfg.UploadDir, img.Name)
-	err = writeFileExclusive(dst, img.Data)
-	if errors.Is(err, fs.ErrExist) {
-		current, err := os.ReadFile(dst)
-		if err != nil {
-			return "", err
-		}
-		if !bytes.Equal(current, img.Data) {
-			return "", echo.NewHTTPError(http.StatusConflict, "同じ名前の別の画像が既に保存されています: "+img.Name)
-		}
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return UploadURLPrefix + img.Name, nil
 }
 
 // Published files are shared by articles and the media library. Once linked,

@@ -47,7 +47,7 @@ type ogFaviconCache struct {
 }
 
 // ogImageFavicon は今のファビコン（s.favicon）を OGP 画像に描くためにデコードして、画像と内容のハッシュを返す。
-// PNG・JPEG・WebP だけを使い、SVG・ICO・ファイルが無いとき（公開サーバーにファビコンを送っていないときなど）・
+// PNG・JPEG・WebP だけを使い、SVG・ICO・ファイルが無いとき・
 // 読めないときは nil と空文字を返す（OGP 画像は頭文字のロゴマークとカテゴリの配色で描く）。
 func (s *Server) ogImageFavicon() (image.Image, string) {
 	u, _ := s.favicon()
@@ -83,11 +83,8 @@ func (s *Server) ogFaviconSource(u string) (key string, open func() (io.ReadClos
 	default:
 		return u, nil
 	}
-	if name, ok := strings.CutPrefix(u, UploadURLPrefix); ok {
-		if !strings.HasPrefix(name, faviconFilePrefix) || name != filepath.Base(name) {
-			return u, nil
-		}
-		file := filepath.Join(s.cfg.UploadDir, name)
+	if favicon, _ := siteImageFor(settingFavicon); favicon.owns(u) {
+		file := filepath.Join(s.cfg.UploadDir, strings.TrimPrefix(u, UploadURLPrefix))
 		fi, err := os.Stat(file)
 		if err != nil || !fi.Mode().IsRegular() {
 			return u + "\x00missing", nil

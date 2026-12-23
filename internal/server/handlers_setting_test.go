@@ -373,12 +373,12 @@ func TestGeneralSettingsFaviconUploadPreviewAndReset(t *testing.T) {
 	}
 	expectFaviconLinks(t, pub.get("/").Body, svgURL, "image/svg+xml")
 
-	// 「デフォルトに戻す」で設定とファイルを削除し、既定の Favicon に戻る（同時に選んだファイルは無視する）。
+	// 「デフォルトに戻す」で設定を空にしてファイルを削除し、既定の Favicon に戻る（同時に選んだファイルは無視する）。
 	form := generalSettingsForm()
 	form.Set("favicon_reset", "1")
 	expectRedirect(t, adm.postSettingsWithFavicon(form, "icon.png", "image/png", pngData), "/admin/settings/general?flash=settings_saved")
-	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = 'favicon_url'`); n != 0 {
-		t.Errorf("favicon_url remains after reset (%d rows)", n)
+	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = 'favicon_url' AND value = ''`); n != 1 {
+		t.Errorf("favicon_url is not empty after reset (%d empty rows)", n)
 	}
 	if _, err := os.Stat(env.faviconFile(svgURL)); !os.IsNotExist(err) {
 		t.Errorf("favicon file still exists after reset: %v", err)
@@ -1118,4 +1118,17 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 	assertPending(false)
 	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {"1"}}), "/admin/settings/theme?flash=card_images_saved#card-images")
 	assertPending(true)
+
+	// 画像の項目は、選んだときも、既定の画像に戻したときも反映待ちになる。
+	for _, item := range siteImages {
+		for _, change := range []func(){
+			func() { saveSiteImage(t, adm, item.field, "image.png", "image/png", pngBytes(t, 32, 32)) },
+			func() { saveGeneral(t, adm, url.Values{item.field + "_reset": {"1"}}) },
+		} {
+			markReflected("index.html")
+			assertPending(false)
+			change()
+			assertPending(true)
+		}
+	}
 }

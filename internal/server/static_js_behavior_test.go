@@ -325,7 +325,7 @@ async function settingsConflictScenario() {
   // 重なった項目だけを並べ、初めは「公開サーバーの内容」を選んでおく。
   p = conflictPage();
   const name = conflict("site_name", "サイト名", "A の名前", "B の名前");
-  const image = conflict("site_og_image", "共有画像", "", "", { note: "細かな違い", server: { text: "公開中", image: "data:a" }, local: { text: "この PC" } });
+  const image = conflict("site_og_image", "共有画像", "", "", { note: "細かな違い", icon: true, server: { text: "公開中", image: "data:a" }, local: { text: "この PC" } });
   await p.push(asked(name, image));
   assert.ok(p.dialog.open);
   assert.strictEqual(p.items().length, 2);
@@ -338,6 +338,7 @@ async function settingsConflictScenario() {
   assert.strictEqual(p.items()[1].querySelector("[data-conflict-note]").textContent, "細かな違い");
   const img = (side) => p.items()[1].querySelector('[data-conflict-image="' + side + '"]');
   assert.ok(!img("server").hidden && img("server").src === "data:a" && img("local").hidden);
+  assert.strictEqual(img("server").className, "settings-conflict-icon", "a favicon is shown small");
   assert.ok(p.byID("settings-conflict-again").hidden);
   assert.strictEqual(p.radio(0, "server").focusCalls, 1, "the first choice must get the focus");
   assert.ok(!p.button.disabled, "the button must work again after closing");

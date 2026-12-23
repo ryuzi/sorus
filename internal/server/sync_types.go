@@ -241,8 +241,8 @@ type SyncRequest struct {
 	Article *SyncArticle `json:"article,omitempty"`
 	// Category は Article のカテゴリ（Article.Category）の内容。公開サーバーにまだ無いカテゴリなら、この内容で作る。
 	Category *SyncCategory `json:"category,omitempty"`
-	// Files は fetch_settings で、設定の値といっしょに受け取るファイルの項目（settings のキー。独自テーマは theme、共有画像は
-	// site_og_image）。
+	// Files は fetch_settings で、設定の値といっしょに受け取るファイルの項目（settings のキー。独自テーマは theme、画像は
+	// siteImages の項目）。
 	Files []string `json:"files,omitempty"`
 	// KnownCategories は fetch_settings・fetch_published・sync_settings で、PC が知っているすべてのカテゴリの ID と、PC での今の
 	// スラッグ（PC に無くなったものは空）。公開サーバーは、そのうち消したものを SyncCategories.Deleted で知らせる。sync_settings では、
@@ -566,12 +566,13 @@ type SyncFingerprintChange struct {
 	To   string `json:"to"`
 }
 
-// SyncImage は submit_draft・publish_article・sync_media で転送する画像・動画のファイル1件。
+// SyncImage は submit_draft・publish_article・sync_media で転送する画像・動画のファイル1件。sync_settings・fetch_settings で送る設定の画像
+// （siteImages）も同じ形。
 type SyncImage struct {
-	// Name はローカル CMS の uploads/ でのファイル名（例: <32桁の16進数>-1200.webp、<26文字の base32>.mp4）。
-	// 公開サーバーにも同じ名前で保存する。
+	// Name は送る側の uploads/ でのファイル名（例: <32桁の16進数>-1200.webp、<26文字の base32>.mp4、favicon-<16桁の16進数>.svg）。
+	// 受け取る側も同じ名前で保存する。
 	Name string `json:"name"`
-	// Data は WebP（画像）か MP4・WebM（動画）のファイルの中身。JSON では標準の Base64 文字列で表す。
+	// Data は WebP（画像）か MP4・WebM（動画）のファイルの中身。Favicon は SVG・PNG・ICO もある。JSON では標準の Base64 文字列で表す。
 	Data []byte `json:"data"`
 }
 
@@ -591,8 +592,9 @@ type SyncSettings struct {
 	// ThemePackage は、Changes のテーマが独自テーマのときの、そのファイル。公開サーバーはテーマを検査・配置し（同じ ID のテーマは
 	// 置き換える）、設定とともに適用する。
 	ThemePackage *SyncThemePackage `json:"theme_package,omitempty"`
-	// SiteOGImage は、Changes の共有画像（site_og_image）が画像を指すときの、そのファイル。公開サーバーは検査して uploads/ に置く。
-	SiteOGImage *SyncSiteOGImage `json:"site_og_image,omitempty"`
+	// Images は、Changes の画像の項目（siteImages）が画像を指すときの、そのファイル（項目 → ファイル）。公開サーバーは検査して uploads/ に
+	// 置く。
+	Images map[string]SyncImage `json:"images,omitempty"`
 	// RevokeAllMCP は公開サーバーで発行済みの MCP の API トークンと、OAuth 2.1 で許可した AI アプリの連携をすべて
 	// 取り消すか（「AI・外部連携」を OFF にするときの「許可済みの連携も解除する」）。1回限りの操作で、重なりがあれば行わない。
 	RevokeAllMCP bool `json:"revoke_all_mcp,omitempty"`
@@ -634,14 +636,6 @@ type SyncConflictChoice struct {
 	Seen string `json:"seen"`
 	// Keep は公開サーバーの内容を残すか。false なら PC の内容にする。
 	Keep bool `json:"keep"`
-}
-
-// SyncSiteOGImage は sync_settings・fetch_settings で送る SNS 共有用サムネイル。
-type SyncSiteOGImage struct {
-	// Name は PC の uploads/ でのファイル名（site-og-<Data の SHA-256 の先頭8バイトの16進数>.webp）。
-	Name string `json:"name"`
-	// Data は WebP ファイルの中身（JSON では標準の Base64 文字列）。
-	Data []byte `json:"data"`
 }
 
 // SyncThemePackage は sync_settings・fetch_settings で送る独自テーマ1つ。取り込んだテーマのうち、公開サーバーが使うファイル
@@ -956,9 +950,9 @@ type SyncSettingsResponse struct {
 type SyncFetchSettingsResponse struct {
 	Action string         `json:"action"`
 	State  *SyncSiteState `json:"state"`
-	// ThemePackage・SiteOGImage は、要求の Files で頼んだファイル。設定していない・ファイルの無い項目は無い。
-	ThemePackage *SyncThemePackage `json:"theme_package,omitempty"`
-	SiteOGImage  *SyncSiteOGImage  `json:"site_og_image,omitempty"`
+	// ThemePackage・Images（項目 → ファイル）は、要求の Files で頼んだファイル。設定していない・ファイルの無い項目は無い。
+	ThemePackage *SyncThemePackage    `json:"theme_package,omitempty"`
+	Images       map[string]SyncImage `json:"images,omitempty"`
 }
 
 // SyncIssueInviteResponse は issue_invite の応答。InviteCode は発行したトークンと同期 API の URL を束ねた招待コードで、

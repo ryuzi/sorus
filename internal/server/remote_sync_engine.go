@@ -433,7 +433,7 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 		return res, err
 	}
 	if len(missing) > 0 {
-		// テーマ・共有画像のファイルは大きいことがあるため、記事の取り込みを待たせずに受け取る。
+		// テーマ・画像のファイルは大きいことがあるため、記事の取り込みを待たせずに受け取る。
 		s.startSettingsPull()
 	}
 	baselines, err := s.localBaselines(ctx, listed)

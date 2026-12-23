@@ -93,6 +93,7 @@ SORUS 本体の実行モード、データベースとバックアップ、認�
 | `copyright` | 公開ページのフッター | 公開ページの描画ごとに DB から読む。 |
 | `analytics_tag` | 公開ページの `<head>` | 公開ページの描画ごとに DB から読み、エスケープせずに出力する（管理者だけが設定できる信頼済みの HTML として扱う）。 |
 | `site_og_image` | トップページ・一覧などの `og:image` | カスタム画像（JPEG・PNG・WebP）の `/uploads/` の URL。空・行が無ければ自動生成の画像を使う。日本語のページはサイト名・説明を描いた `/og-image/site.png`、英語のページは英語のサイト名・説明（空なら日本語）を描いた `/en/og-image/site.png`（多言語対応が OFF なら 404 で、どのページも日本語の画像。静的な書き出しは `en/og-image/site.png` を置く）。`site_og_image_reset=1` で空に戻す。 |
+| `favicon_url` | 管理画面と公開ページのアイコン（`<link rel="icon">`） | 選んだ画像（SVG・PNG・WebP・ICO）の `/uploads/` の URL。空・行が無ければ同梱の `static/icon.svg`。`favicon_reset=1` で空に戻す。 |
 | `og_image_design` | 自動生成の OGP 画像（`/og-image/<slug>.png`・`/og-image/site.png`・`/en/og-image/site.png`）のデザイン | `social.NormalizeDesign` で `clean`・`editorial`・`rich` のどれかに揃える。ファビコンが PNG・JPEG・WebP ならデコードしてロゴ（editorial は透かし、rich はぼかし背景も）に使い、SVG・ICO・未設定なら頭文字のロゴマークで描く（`og_favicon.go`）。記事・固定ページの画像に描くサイト名は記事の言語のもの（多言語対応が OFF なら日本語）。 |
 | `multilingual_enabled` | 英語のページ（`/en` 以下）・言語切り替え・hreflang、管理画面の翻訳機能 | `isMultilingualEnabled`。保存していなければ英語の記事（ゴミ箱以外）があるかで決める。OFF なら `/en` 以下は 404（`requireMultilingual`）、静的な書き出しも英語のページを出さない。 |
 
@@ -154,7 +155,8 @@ sorus はリバースプロキシを前提としない。1つのバイナリが�
 
 * **対応フォーマット**: SVG, PNG, WebP, ICO。
 * **管理画面 UI (`/admin/settings/general`)**: 「基本設定」画面内の専用セクションからドラッグ＆ドロップによるアップロード、リアルタイムプレビュー表示、現在のファビコンの削除・初期化。
-* **自動展開**: アップロードされた画像から各種デバイス向けアイコンを自動処理し、公開サイトおよび管理画面の `<head>` に即時反映。
+* **表示**: 保存すると、この sorus の公開サイトと管理画面の `<head>` にすぐ出る。画像は変換せずにそのまま使う。
+* **公開サーバーとの同期**: SNS 共有用サムネイルと同じ「画像の項目」として、反映で公開サーバーに届き、ほかの PC にも取り込まれる（[公開サーバーとの同期](sync.md)の「設定の同期」）。受け取る側でも同じ検査を通す。
 * **SVG のサニタイズ**: スクリプト・イベントハンドラ（`on*`）・外部参照に加え、`<style>` 要素と `style` 属性も拒否する（CSS の `url()`・`@import`・エスケープで外部の URL を読み込みうるため）。
 
 ## デスクトップモードと複数サイト

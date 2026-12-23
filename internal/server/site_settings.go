@@ -54,6 +54,7 @@ var siteSettings = []siteSetting{
 	{key: "site_description", kind: remoteDirtyGeneral, label: "settings_general_site_description"},
 	{key: "site_description_en", kind: remoteDirtyGeneral, label: "settings_general_site_description_english"},
 	{key: "base_url", kind: remoteDirtyGeneral, label: "settings_general_public_site_url"},
+	{key: settingFavicon, kind: remoteDirtyGeneral, label: "settings_general_favicon_site_icon"},
 	{key: settingSiteOGImage, kind: remoteDirtyGeneral, label: "settings_general_site_og_image"},
 	{key: settingOGImageDesign, kind: remoteDirtyGeneral, label: "settings_general_og_design"},
 	{key: "copyright", kind: remoteDirtyGeneral, label: "settings_general_copyright_notice"},
@@ -84,8 +85,8 @@ func siteSettingFor(key string) (siteSetting, bool) {
 }
 
 // normalizeSiteSetting は項目 key の値 value を検査し、保存する形にして返す。PC の画面・取り込みと、公開サーバーの受け取りが同じ決まりを
-// 使う。誤りは i18n のキーを持つ settingError で返す。サイト構成（checkSiteStructure）・テーマ・共有画像のファイルは、それぞれの
-// 検査を別に通す。
+// 使う。誤りは i18n のキーを持つ settingError で返す。サイト構成（checkSiteStructure）・テーマ・画像のファイル（checkSiteImage）は、
+// それぞれの検査を別に通す。
 func normalizeSiteSetting(key, value string) (string, error) {
 	switch key {
 	case "site_name", "site_name_en", "site_description", "site_description_en", "copyright", "analytics_tag":
@@ -138,19 +139,18 @@ func normalizeSiteSetting(key, value string) (string, error) {
 			return "", &settingError{key: externalSiteErrorKey(err)}
 		}
 		return site, nil
-	case settingSiteOGImage:
+	case settingFavicon, settingSiteOGImage:
 		if value = strings.TrimSpace(value); value == "" {
 			return "", nil
 		}
-		if name, ok := strings.CutPrefix(value, UploadURLPrefix); !ok || !syncSiteOGImageNamePattern.MatchString(name) {
-			return "", &settingError{key: "settings_err_unreadable", label: "settings_general_site_og_image"}
+		if image, _ := siteImageFor(key); !image.owns(value) {
+			return "", unreadableSetting(key)
 		}
 		return value, nil
 	case settingSiteMenu, settingSiteFooterMenu, settingFrontPage, settingFrontSections:
 		var st SiteStructure
 		if !st.setValue(key, value) {
-			item, _ := siteSettingFor(key)
-			return "", &settingError{key: "settings_err_unreadable", label: item.label}
+			return "", unreadableSetting(key)
 		}
 		return st.value(key), nil
 	}
@@ -163,6 +163,12 @@ type settingError struct {
 	args       []any
 }
 
+// unreadableSetting は、項目 key の値・ファイルを使えないこと。
+func unreadableSetting(key string) *settingError {
+	item, _ := siteSettingFor(key)
+	return &settingError{key: "settings_err_unreadable", label: item.label}
+}
+
 func (e *settingError) Error() string { return e.text(string(i18n.JA)) }
 
 func (e *settingError) text(lang string) string {
@@ -173,8 +179,9 @@ func (e *settingError) text(lang string) string {
 	return i18n.Translate(lang, e.key, args...)
 }
 
-// readSiteSettings は、一度でも設定した項目の値を、比べる形（normalizeSiteSetting・themeValue）で返す。壊れた値と、この PC の中を
-// 指す・空の公開サイトの URL（公開サーバーでは使えない）は、設定していないものとして扱う。
+// readSiteSettings は、一度でも設定した項目の値を、比べる形（normalizeSiteSetting・themeValue）で返す。壊れた値・ファイルの無い画像と、
+// この PC の中を指す・空の公開サイトの URL（公開サーバーでは使えない）は、設定していないものとして扱う（画像のファイルだけが無くなっても、
+// もう一方の sorus にあれば元に戻る）。
 func (s *Server) readSiteSettings(ctx context.Context, q sqlx.QueryerContext) (map[string]string, error) {
 	values, err := s.selectSiteSettings(ctx, q, "settings")
 	if err == nil && !s.cfg.PublicOnly && s.aiEnvForcedOff() {
@@ -202,6 +209,7 @@ func (s *Server) selectSiteSettings(ctx context.Context, q sqlx.QueryerContext, 
 			continue
 		}
 		v, err := normalizeSiteSetting(r.Key, r.Value)
+		image, isImage := siteImageFor(r.Key)
 		switch {
 		case r.Key == settingTheme:
 			if table == "settings" {
@@ -211,6 +219,8 @@ func (s *Server) selectSiteSettings(ctx context.Context, q sqlx.QueryerContext, 
 				continue
 			}
 		case r.Key == "base_url" && err == nil && !publicSiteOrigin(v):
+			continue
+		case isImage && table == "settings" && r.Value != "" && !s.hasSiteImage(image, v):
 			continue
 		case err != nil:
 			v = strings.TrimSpace(r.Value) // 前の版で保存した、今の決まりに合わない値も、変えたことは分かるように比べる。

@@ -384,6 +384,7 @@ var catalog = map[Lang]map[string]string{
 		"settings_conflict_secret_set":       "設定済み",
 		"settings_conflict_secret_unset":     "未設定",
 		"settings_conflict_image_auto":       "自動で作る画像",
+		"settings_conflict_favicon_default":  "既定の Favicon",
 		"settings_conflict_image_set":        "選んだ画像",
 		"settings_conflict_named":            "「%s」",
 		"settings_conflict_children":         "（%s）",
@@ -1156,7 +1157,6 @@ var catalog = map[Lang]map[string]string{
 		"favicon_err_bad_type":       "Favicon には SVG・PNG・ICO・WebP 形式の画像を選択してください",
 		"favicon_err_unsafe_svg":     "スクリプトやリンクなど安全でない内容を含む SVG は Favicon に設定できません",
 		"favicon_err_invalid_svg":    "SVG の内容を読み取れませんでした。正しい形式の SVG 画像を選択してください",
-		"favicon_err_upload":         "Favicon のアップロードを読み取れませんでした",
 
 		// AI 機能のマスタースイッチ（設定→基本設定。internal/server/handlers_ai_switch.go）。
 		"settings_ai_enabled":         "AI機能を使う",
@@ -3420,6 +3420,7 @@ var catalog = map[Lang]map[string]string{
 		"settings_conflict_secret_set":       "Set",
 		"settings_conflict_secret_unset":     "Not set",
 		"settings_conflict_image_auto":       "Image created automatically",
+		"settings_conflict_favicon_default":  "Default favicon",
 		"settings_conflict_image_set":        "Chosen image",
 		"settings_conflict_named":            " “%s”",
 		"settings_conflict_children":         " (%s)",
@@ -4188,7 +4189,6 @@ var catalog = map[Lang]map[string]string{
 		"favicon_err_bad_type":       "Choose an SVG, PNG, ICO or WebP image for the favicon",
 		"favicon_err_unsafe_svg":     "An SVG with unsafe content such as scripts or links cannot be used as the favicon",
 		"favicon_err_invalid_svg":    "Could not read the SVG. Choose a valid SVG image",
-		"favicon_err_upload":         "Could not read the favicon upload",
 
 		// AI feature master switch (Settings > General; internal/server/handlers_ai_switch.go).
 		"settings_ai_enabled":         "Use AI features",

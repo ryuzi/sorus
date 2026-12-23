@@ -1,7 +1,9 @@
 package server
 
 import (
+	"cmp"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/i18n"
+	"sorus/static"
 )
 
 // 複数の管理者・PC で設定を変えるときの決まり（docs/architecture/sync.md §3）を、2台の PC と公開サーバーで確かめる。
@@ -81,6 +84,10 @@ func siteImageFiles(t *testing.T, e *testEnv) []string {
 		}
 	}
 	return urls
+}
+
+func uploadPath(e *testEnv, u string) string {
+	return filepath.Join(e.uploadDir, strings.TrimPrefix(u, UploadURLPrefix))
 }
 
 // openSettings は PC の設定の画面 path を開いて、そのときの画面を返す。
@@ -179,10 +186,7 @@ func TestSettingsThemeFilesAndImageReachOtherPC(t *testing.T) {
 	}
 	install("ペーパー")
 	postOpenedForm(t, admA, openSettings(t, admA, themePath), themePath, url.Values{"theme": {"paper"}})
-	page := openSettings(t, admA, generalPath)
-	form := formValues(t, page.Body, generalPath)
-	form.Del(CSRFFormField)
-	expectStatus(t, admA.postSettingsWithFile(form, "site_og_image", "banner.png", "image/png", pngBytes(t, 64, 64)), http.StatusSeeOther)
+	saveSiteImage(t, admA, "site_og_image", "banner.png", "image/png", pngBytes(t, 64, 64))
 	pushToServer(t, admA)
 
 	b, admB := joinPC(t, a)
@@ -193,7 +197,7 @@ func TestSettingsThemeFilesAndImageReachOtherPC(t *testing.T) {
 		t.Fatal("the site image did not reach the server")
 	}
 	expectSettings(t, "PC B", b.local, map[string]string{"theme": "paper", settingSiteOGImage: image})
-	if _, err := os.Stat(filepath.Join(b.local.uploadDir, strings.TrimPrefix(image, UploadURLPrefix))); err != nil {
+	if _, err := os.Stat(uploadPath(b.local, image)); err != nil {
 		t.Errorf("site image file on PC B: %v", err)
 	}
 	reader := b.local.newClient()
@@ -646,9 +650,22 @@ func TestEditorPCCannotChangeSiteSettings(t *testing.T) {
 
 	general := openSettings(t, admB, generalPath)
 	expectNotContains(t, general.Body, `name="site_name"`, `name="copyright"`, `name="site_og_image"`)
-	form := generalSettingsForm()
-	form.Set("site_name", "届かない名前")
-	expectStatus(t, admB.postForm(generalPath, form), http.StatusForbidden)
+	for name, form := range map[string]url.Values{
+		"every item": {"site_name": {"届かない名前"}, "copyright": {""}}, "one item": {settingShowAuthor: {"1"}},
+		"reset the image": {"site_og_image_reset": {"1"}}, "reset the favicon": {"favicon_reset": {"1"}},
+	} {
+		if res := admB.postForm(generalPath, form); res.StatusCode != http.StatusForbidden {
+			t.Errorf("POST general settings (%s): status %d, want 403", name, res.StatusCode)
+		}
+	}
+	for _, field := range []string{"site_og_image", "favicon"} {
+		if res := admB.postSettingsWithFile(url.Values{}, field, "image.png", "image/png", pngBytes(t, 64, 64)); res.StatusCode != http.StatusForbidden {
+			t.Errorf("POST %s: status %d, want 403", field, res.StatusCode)
+		}
+	}
+	if files := siteImageFiles(t, b.local); len(files) != 0 {
+		t.Errorf("image files left by refused changes: %q", files)
+	}
 	for _, path := range []string{themePath, structurePath, "/admin/settings/theme/preview"} {
 		expectStatus(t, admB.get(path), http.StatusForbidden)
 	}
@@ -694,6 +711,31 @@ func TestEditorPCCannotChangeSiteSettings(t *testing.T) {
 	expectSettings(t, "disconnected PC", b.local, map[string]string{"site_name": "この PC の名前"})
 }
 
+// 公開サーバーで一度も設定していない項目は、設定を反映できない PC でも、この PC の値（画像はファイルも）を消さず、未反映にも数えない。
+func TestSettingsReadOnlyPCKeepsWhatServerNeverSet(t *testing.T) {
+	t.Parallel()
+	a, _ := newCategoryEnv(t)
+	b, admB := joinPC(t, a)
+	saveGeneral(t, admB, url.Values{"site_name": {"この PC の名前"}, "analytics_tag": {"<script>/* PC */</script>"}})
+	saveSiteImage(t, admB, "site_og_image", "banner.png", "image/png", pngBytes(t, 64, 64))
+	saveSiteImage(t, admB, "favicon", "icon.png", "image/png", pngBytes(t, 32, 32))
+	keys := []string{"site_name", "analytics_tag", settingSiteOGImage, settingFavicon}
+	want, files := settingValues(t, b.local, keys...), siteImageFiles(t, b.local)
+	if len(files) != 2 {
+		t.Fatalf("image files = %q, want 2", files)
+	}
+	b.configure("hanako", auth.RoleEditor)
+	for range 2 {
+		syncPC(t, b)
+		b.local.server.WaitForMediaSync(t.Context())
+	}
+	expectSettings(t, "editor PC", b.local, want)
+	if got := siteImageFiles(t, b.local); !slices.Equal(got, files) {
+		t.Errorf("image files = %q, want %q", got, files)
+	}
+	expectDirty(t, b, "")
+}
+
 // 「トップに出すページ」だけを変えたら、その項目だけが保存・反映される。トップの構成を一度も設定していないサイトの見え方は、PC・公開
 // サーバー・ほかの PC のどこでも同じ（選んだページと新着記事）。
 func TestSettingsFrontPageAloneIsSavedAlone(t *testing.T) {
@@ -725,6 +767,127 @@ func TestSettingsFrontPageAloneIsSavedAlone(t *testing.T) {
 	postOpenedForm(t, admA, openSettings(t, admA, structurePath), structurePath, url.Values{"op": {"save"}})
 	expectSettings(t, "PC A after saving again", a.local, want)
 	expectDirty(t, a, "")
+}
+
+// 画像のファイルだけが無くなったら、値が同じでも置き直す。PC で無くなれば公開サーバーから受け取り、公開サーバーで無くなれば PC で未反映に
+// 戻って、反映すると直る。
+func TestSettingsMissingImageFilesComeBack(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	saveSiteImage(t, admA, "site_og_image", "banner.png", "image/png", pngBytes(t, 64, 64))
+	saveSiteImage(t, admA, "favicon", "icon.png", "image/png", pngBytes(t, 32, 32))
+	pushToServer(t, admA)
+	b, _ := joinPC(t, a)
+	syncPC(t, b)
+	b.local.server.WaitForMediaSync(t.Context())
+	files := siteImageFiles(t, a.local)
+	if len(files) != 2 {
+		t.Fatalf("image files on PC A = %q, want 2", files)
+	}
+	remove := func(e *testEnv) {
+		t.Helper()
+		for _, u := range files {
+			if err := os.Remove(uploadPath(e, u)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	expectFiles := func(where string, e *testEnv) {
+		t.Helper()
+		if got := siteImageFiles(t, e); !slices.Equal(got, files) {
+			t.Fatalf("%s: image files = %q, want %q", where, got, files)
+		}
+	}
+	expectFiles("server", a.remote.testEnv)
+	expectFiles("PC B", b.local)
+
+	remove(b.local)
+	expectDirty(t, b, "")
+	syncPC(t, b)
+	b.local.server.WaitForMediaSync(t.Context())
+	expectFiles("PC B after the sync", b.local)
+	expectDirty(t, b, "")
+
+	remove(a.remote.testEnv)
+	syncPC(t, a)
+	expectDirty(t, a, remoteDirtyGeneral)
+	pushToServer(t, admA)
+	expectFiles("server after the push", a.remote.testEnv)
+	expectFiles("PC A after the push", a.local)
+	expectDirty(t, a, "")
+}
+
+// Favicon も共有画像と同じく、未反映として出て、反映でファイルごと公開サーバーに届き、ほかの PC と、Favicon を描く OGP 画像にも出る。
+// 既定に戻した変更も届く。
+func TestSettingsFaviconReachesServerAndOtherPC(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	b, _ := joinPC(t, a)
+	expectDirty(t, a, "")
+	card := func(e *testEnv) string { return e.newClient().get("/og-image/site.png").Header.Get("ETag") }
+	plain := card(a.remote.testEnv)
+	expectIcon := func(where, want, mimeType string) {
+		t.Helper()
+		expectDirty(t, a, "")
+		expectDirty(t, b, "")
+		for name, e := range map[string]*testEnv{"PC A": a.local, "server": a.remote.testEnv, "PC B": b.local} {
+			if got := e.setting(settingFavicon); got != want {
+				t.Errorf("%s: %s: favicon_url = %q, want %q", where, name, got, want)
+			}
+			files := siteImageFiles(t, e)
+			if want == "" && len(files) != 0 || want != "" && !slices.Equal(files, []string{want}) {
+				t.Errorf("%s: %s: image files = %q, want only %q", where, name, files, want)
+			}
+			href := cmp.Or(want, static.URL("icon.svg"))
+			expectFaviconLinks(t, e.newClient().get("/").Body, href, mimeType)
+		}
+		if got := card(b.local); got != card(a.remote.testEnv) {
+			t.Errorf("%s: the generated image on PC B differs from the server", where)
+		}
+		// 受け取った PC の静的な書き出しにも同じ画像が入る。
+		out := t.TempDir()
+		rep, err := b.local.server.Export(t.Context(), ExportOptions{OutDir: out})
+		if err != nil || strings.Contains(strings.Join(rep.Warnings, "\n"), "Favicon") {
+			t.Fatalf("%s: export from PC B: %v, %+v", where, err, rep)
+		}
+		html, err := os.ReadFile(filepath.Join(out, "index.html"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		icon := strings.TrimPrefix(cmp.Or(want, static.URL("icon.svg")), "/")
+		expectContains(t, string(html), icon)
+		if want != "" {
+			if _, err := os.Stat(filepath.Join(out, filepath.FromSlash(icon))); err != nil {
+				t.Errorf("%s: the export has no favicon file: %v", where, err)
+			}
+		}
+	}
+	spread := func() {
+		t.Helper()
+		expectDirty(t, a, remoteDirtyGeneral)
+		expectContains(t, admA.get(generalPath).Body, `data-remote-dirty-item="general"`)
+		pushToServer(t, admA)
+		syncPC(t, b)
+		b.local.server.WaitForMediaSync(t.Context())
+	}
+
+	saveSiteImage(t, admA, "favicon", "icon.png", "image/png", pngBytes(t, 64, 64))
+	png := a.local.setting(settingFavicon)
+	spread()
+	expectIcon("png", png, "image/png")
+	if card(a.remote.testEnv) == plain {
+		t.Error("the generated image on the server does not show the favicon")
+	}
+	saveSiteImage(t, admA, "favicon", "icon.svg", "image/svg+xml", []byte(testFaviconSVG))
+	spread()
+	expectIcon("svg", a.local.setting(settingFavicon), "image/svg+xml")
+
+	saveGeneral(t, admA, url.Values{"favicon_reset": {"1"}})
+	spread()
+	expectIcon("reset", "", "image/svg+xml")
+	if got := card(a.remote.testEnv); got != plain {
+		t.Errorf("generated image after the reset = %s, want %s", got, plain)
+	}
 }
 
 // 反映の応答を待っている間に、定期の取り込みがほかの PC の変更を先に受け取っても、反映は終わり、どちらの変更も残る。
@@ -762,27 +925,136 @@ func TestSettingsReceivedDuringPush(t *testing.T) {
 	expectDirty(t, b, "")
 }
 
-// 公開サーバーで一度も設定していない項目は、設定を反映できない PC でも、この PC の値（画像はファイルも）を消さず、未反映にも数えない。
-func TestSettingsReadOnlyPCKeepsWhatServerNeverSet(t *testing.T) {
+// 2台で違う Favicon を選んだら、どちらも画像を見せて尋ねる。既定に戻した側は、既定のアイコンを見せる。選ばなかった画像のファイルは残さない。
+func TestSettingsFaviconConflictShowsImages(t *testing.T) {
 	t.Parallel()
-	a, _ := newCategoryEnv(t)
+	a, admA := newCategoryEnv(t)
 	b, admB := joinPC(t, a)
-	saveGeneral(t, admB, url.Values{"site_name": {"この PC の名前"}, "analytics_tag": {"<script>/* PC */</script>"}})
-	saveSiteImage(t, admB, "site_og_image", "banner.png", "image/png", pngBytes(t, 64, 64))
-	saveSiteImage(t, admB, "favicon", "icon.png", "image/png", pngBytes(t, 32, 32))
-	keys := []string{"site_name", "analytics_tag", settingSiteOGImage, "favicon_url"}
-	want, files := settingValues(t, b.local, keys...), siteImageFiles(t, b.local)
-	if len(files) != 2 {
-		t.Fatalf("image files = %q, want 2", files)
+	png := pngBytes(t, 32, 32)
+	dataURI := func(mimeType string, data []byte) string {
+		return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data)
 	}
-	b.configure("hanako", auth.RoleEditor)
-	for range 2 {
-		syncPC(t, b)
-		b.local.server.WaitForMediaSync(t.Context())
+	conflict := func(server, local settingsConflictSide) []settingsConflict {
+		t.Helper()
+		conflicts := pushResult(t, admB, nil, http.StatusConflict).Conflicts
+		if len(conflicts) != 1 {
+			t.Fatalf("conflicts = %+v, want only the favicon", conflicts)
+		}
+		at := conflicts[0]
+		if at.Label != settingLabel(settingFavicon) || at.Server != server || at.Local != local || !at.Icon || at.Note != "" {
+			t.Errorf("conflict = %+v, want server %.60v and local %.60v", at, server, local)
+		}
+		return conflicts
 	}
-	expectSettings(t, "editor PC", b.local, want)
-	if got := siteImageFiles(t, b.local); !slices.Equal(got, files) {
-		t.Errorf("image files = %q, want %q", got, files)
+	expectOnly := func(e *testEnv, where, want string) {
+		t.Helper()
+		if got, files := e.setting(settingFavicon), siteImageFiles(t, e); got != want || !slices.Equal(files, []string{want}) {
+			t.Errorf("%s: favicon = %q, files = %q, want only %q", where, got, files, want)
+		}
 	}
+
+	saveSiteImage(t, admA, "favicon", "a.svg", "image/svg+xml", []byte(testFaviconSVG))
+	saveSiteImage(t, admB, "favicon", "b.png", "image/png", png)
+	pushToServer(t, admA)
+	svgURL, svg := a.local.setting(settingFavicon), settingsConflictSide{Text: "選んだ画像", Image: dataURI("image/svg+xml", []byte(testFaviconSVG))}
+	conflicts := conflict(svg, settingsConflictSide{Text: "選んだ画像", Image: dataURI("image/png", png)})
+	pushResult(t, admB, choose(conflicts, settingLabel(settingFavicon)), http.StatusOK)
+	b.local.server.WaitForMediaSync(t.Context())
+	expectOnly(a.remote.testEnv, "server", svgURL)
+	expectOnly(b.local, "PC B", svgURL)
 	expectDirty(t, b, "")
+
+	saveSiteImage(t, admA, "favicon", "c.ico", "image/x-icon", testFaviconICO)
+	pushToServer(t, admA)
+	saveGeneral(t, admB, url.Values{"favicon_reset": {"1"}})
+	conflicts = conflict(settingsConflictSide{Text: "選んだ画像", Image: dataURI("image/x-icon", testFaviconICO)},
+		settingsConflictSide{Text: "既定の Favicon", Image: static.URL("icon.svg")})
+	pushResult(t, admB, choose(conflicts), http.StatusOK)
+	if got := a.remote.setting(settingFavicon); got != "" || len(siteImageFiles(t, a.remote.testEnv)) != 0 {
+		t.Errorf("server after choosing the default: %q, files %q", got, siteImageFiles(t, a.remote.testEnv))
+	}
+}
+
+// 前の版では Favicon を送っていなかった。上げた PC に設定してある Favicon は、公開サーバーに無ければ未反映として出て反映でき、公開
+// サーバーのものと違えば尋ねる。どちらでも、知らせずに消えない。
+func TestSettingsUpgradeKeepsFavicon(t *testing.T) {
+	t.Parallel()
+	mine := siteImageOf("favicon-", ".png", pngBytes(t, 32, 32))
+	theirs := siteImageOf("favicon-", ".svg", []byte(testFaviconSVG))
+	for _, tc := range []struct {
+		name   string
+		server *SyncImage
+	}{{"not set on the server", nil}, {"another on the server", &theirs}, {"same on the server", &mine}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, _ := newCategoryEnv(t)
+			put := func(env *testEnv, db *sqlx.DB, img SyncImage) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(env.uploadDir, img.Name), img.Data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := upsertSetting(db, settingFavicon, UploadURLPrefix+img.Name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := e.local.server.loadRemoteConfig()
+			pc := newDBAt(t, e.local, 23)
+			for key, value := range map[string]string{remoteSettingURL: cfg.URL, remoteSettingSyncPath: cfg.SyncPath, remoteSettingToken: cfg.Token} {
+				if err := upsertSetting(pc, key, value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put(e.local, pc, mine)
+			restoreInto(t, e.local, pc)
+			if tc.server != nil {
+				put(e.remote.testEnv, e.remote.db, *tc.server)
+			}
+			adm := e.local.loggedIn(admin)
+			expectDirty(t, e, remoteDirtyGeneral)
+			syncPC(t, e)
+			want := UploadURLPrefix + mine.Name
+			expectSettings(t, "PC", e.local, map[string]string{settingFavicon: want})
+			switch tc.server {
+			case nil:
+				expectDirty(t, e, remoteDirtyGeneral)
+				pushToServer(t, adm)
+			case &theirs:
+				expectDirty(t, e, remoteDirtyGeneral)
+				pushChoosingThisPC(t, adm, settingLabel(settingFavicon))
+			}
+			expectDirty(t, e, "")
+			for where, env := range map[string]*testEnv{"PC": e.local, "server": e.remote.testEnv} {
+				if files := siteImageFiles(t, env); env.setting(settingFavicon) != want || !slices.Equal(files, []string{want}) {
+					t.Errorf("%s: favicon = %q, files = %q, want %q", where, env.setting(settingFavicon), files, want)
+				}
+			}
+		})
+	}
+}
+
+// PC は、公開サーバーから届いた画像も同じ検査を通し、使えないものは置かずに、この項目だけをそろえないまま残す。
+func TestReceivedSettingImagesAreChecked(t *testing.T) {
+	t.Parallel()
+	e, _ := newCategoryEnv(t)
+	s := e.local.server
+	unsafe := siteImageOf("favicon-", ".svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`))
+	other := SyncImage{Name: "site-og-0123456789abcdef.webp", Data: localImages(t, 100, 60)[1].Data}
+	records, err := s.loadRemoteRecords(t.Context(), s.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &SyncSiteState{Settings: map[string]string{"site_name": "公開中の名前", settingFavicon: UploadURLPrefix + unsafe.Name, settingSiteOGImage: UploadURLPrefix + other.Name},
+		Categories: SyncCategories{All: []SyncCategory{{UID: defaultCategoryUID, Slug: "uncategorized", Name: "未分類", NameEn: "Uncategorized"}}}}
+	missing, err := s.alignSite(t.Context(), s.loadRemoteConfig(), state, siteAlignment{records: records,
+		images: map[string]SyncImage{settingFavicon: unsafe, settingSiteOGImage: other}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{settingFavicon, settingSiteOGImage}; !slices.Equal(missing, want) {
+		t.Errorf("missing = %q, want %q", missing, want)
+	}
+	expectSettings(t, "PC", e.local, map[string]string{"site_name": "公開中の名前", settingFavicon: "(未設定)", settingSiteOGImage: "(未設定)"})
+	if files := siteImageFiles(t, e.local); len(files) != 0 {
+		t.Errorf("rejected images are stored: %q", files)
+	}
 }

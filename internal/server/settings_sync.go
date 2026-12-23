@@ -40,7 +40,7 @@ func (s *Server) readSiteState(ctx context.Context, claims *auth.Claims, known m
 	})
 }
 
-// syncFetchSettings は設定とすべてのカテゴリの今の状態と、頼まれたファイル（独自テーマ・共有画像）を返す。
+// syncFetchSettings は設定とすべてのカテゴリの今の状態と、頼まれたファイル（独自テーマ・画像）を返す。
 func (s *Server) syncFetchSettings(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	state, err := s.readSiteState(c.Request().Context(), claims, req.KnownCategories)
 	if err != nil {
@@ -53,10 +53,20 @@ func (s *Server) syncFetchSettings(c echo.Context, claims *auth.Claims, req *Syn
 			c.Logger().Warnf("sync settings: send theme %q: %v", id, err)
 		}
 	}
-	if image := state.Settings[settingSiteOGImage]; image != "" && slices.Contains(req.Files, settingSiteOGImage) {
-		if out.SiteOGImage, err = s.siteOGImageFile(image); err != nil {
-			c.Logger().Warnf("sync settings: send site og image: %v", err)
+	for _, item := range siteImages {
+		u := state.Settings[item.key]
+		if u == "" || !slices.Contains(req.Files, item.key) {
+			continue
 		}
+		img, err := s.readSiteImage(item, u)
+		if err != nil {
+			c.Logger().Warnf("sync settings: send %s: %v", item.key, err)
+			continue
+		}
+		if out.Images == nil {
+			out.Images = make(map[string]SyncImage)
+		}
+		out.Images[item.key] = img
 	}
 	return c.JSON(http.StatusOK, out)
 }
@@ -116,12 +126,14 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 			return syncSettingInvalid(err.Error())
 		}
 		changes[i].Value = value
+		image, isImage := siteImageFor(ch.Key)
 		switch {
-		case ch.Key == settingSiteOGImage && value != "":
-			if in.SiteOGImage == nil || UploadURLPrefix+in.SiteOGImage.Name != value {
-				return syncSettingInvalid("SNS 共有用サムネイルの画像がありません")
+		case isImage && value != "":
+			img, sent := in.Images[ch.Key]
+			if !sent || UploadURLPrefix+img.Name != value {
+				return syncSettingInvalid(image.title + "の画像がありません")
 			}
-			if err := s.validateSyncSiteOGImage(in.SiteOGImage); err != nil {
+			if err := s.checkSiteImage(image, img); err != nil {
 				return err
 			}
 		case ch.Key == settingTheme:
@@ -139,19 +151,19 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 		return err
 	}
 
-	// 共有画像のファイルは、設定を書き込む前に置く。使わなければ（確定できない・公開サーバーの画像を残す）、この要求で置いたものを消す。
-	var createdImage, usedImage string
-	if in.SiteOGImage != nil && slices.ContainsFunc(changes, func(ch SyncSettingChange) bool { return ch.Key == settingSiteOGImage && ch.Value != "" }) {
-		var err error
-		if createdImage, err = s.saveSyncSiteOGImage(in.SiteOGImage); err != nil {
+	// 画像のファイルは、設定を書き込む前に置く。使わなければ（確定できない・公開サーバーの画像を残す）、終わるときに消す。
+	var images []string
+	defer func() { s.removeUnusedSiteImages(images...) }()
+	for _, ch := range changes {
+		if _, isImage := siteImageFor(ch.Key); !isImage || ch.Value == "" {
+			continue
+		}
+		u, err := s.storeSiteImage(in.Images[ch.Key])
+		if err != nil {
 			return err
 		}
+		images = append(images, u)
 	}
-	defer func() {
-		if createdImage != usedImage {
-			s.removeSiteOGImage(createdImage)
-		}
-	}()
 
 	origin := s.requestOrigin(c)
 	tx, err := s.db.BeginTxx(ctx, nil)
@@ -162,6 +174,9 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 	current, err := s.readSiteSettings(ctx, tx)
 	if err != nil {
 		return err
+	}
+	for _, item := range siteImages {
+		images = append(images, current[item.key])
 	}
 	slugs, err := sentCategorySlugs(ctx, tx, req.KnownCategories)
 	if err != nil {
@@ -238,12 +253,6 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 			return s.rollbackSyncTheme(c.Logger(), staged)
 		}
 		return fmt.Errorf("server: sync settings: %w", err)
-	}
-	if image, ok := applied[settingSiteOGImage]; ok {
-		usedImage = createdImage
-		if image != current[settingSiteOGImage] {
-			s.removeSiteOGImage(current[settingSiteOGImage])
-		}
 	}
 	s.reloadSiteInfo()
 	if in.RevokeAllMCP {

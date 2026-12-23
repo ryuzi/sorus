@@ -237,6 +237,7 @@
         if (!item[side].image) return;
         var image = view.querySelector('[data-conflict-image="' + side + '"]');
         image.src = item[side].image;
+        if (item.icon) image.className = 'settings-conflict-icon';
         image.hidden = false;
       });
       var note = view.querySelector('[data-conflict-note]');

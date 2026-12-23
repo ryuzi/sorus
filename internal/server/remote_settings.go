@@ -7,10 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -230,7 +227,7 @@ func (s *Server) SyncSettingsFromRemote(ctx context.Context) error {
 	return s.pullSite(ctx, cfg, nil)
 }
 
-// pullSite は公開サーバー cfg の設定とカテゴリを取り込む。独自テーマ・共有画像のファイルがこの PC に無ければ、その項目 files を頼んで
+// pullSite は公開サーバー cfg の設定とカテゴリを取り込む。独自テーマ・画像のファイルがこの PC に無ければ、その項目 files を頼んで
 // もう一度取り込む。
 func (s *Server) pullSite(ctx context.Context, cfg remoteConfig, files []string) error {
 	records, err := s.loadRemoteRecords(ctx, s.db)
@@ -252,7 +249,7 @@ func (s *Server) pullSite(ctx context.Context, cfg remoteConfig, files []string)
 	if out.Action != SyncActionFetchSettings || out.State == nil {
 		return errRemoteStateMissing
 	}
-	missing, err := s.alignSite(ctx, cfg, out.State, siteAlignment{records: records, theme: out.ThemePackage, image: out.SiteOGImage})
+	missing, err := s.alignSite(ctx, cfg, out.State, siteAlignment{records: records, theme: out.ThemePackage, images: out.Images})
 	if err != nil || len(missing) == 0 || len(files) > 0 {
 		return err
 	}
@@ -290,19 +287,17 @@ type siteAlignment struct {
 	records remoteRecords
 	// sent は反映で送った変更（取り込みなら nil）。
 	sent *SyncSettings
-	// theme・image は状態といっしょに受け取ったファイル。
-	theme *SyncThemePackage
-	image *SyncSiteOGImage
+	// theme・images（項目 → ファイル）は状態といっしょに受け取ったファイル。
+	theme  *SyncThemePackage
+	images map[string]SyncImage
 }
 
 // alignSite は、この PC の設定とカテゴリを公開サーバー cfg の状態 state にそろえ、記録を進める。ファイルがこの PC に無いためそろえられ
-// なかった項目（settingTheme・settingSiteOGImage）を返す。
+// なかった項目（テーマ・画像）を返す。応答を待っている間に接続先が変わっていれば、何も取り込まず、記録もせずに errRemoteChanged を返す。
 //
 // 反映の後（in.sent）は、送った値を先に記録する。送った後にこの PC で変えた項目は記録と違うため未反映のまま残り、利用者が公開サーバーの
 // 内容を残すと選んだ項目は、変えていない項目として公開サーバーの値になる。待っている間に別の取り込みが記録を進めていれば、今の状態を取り込み
 // 直す。
-//
-// 応答を待っている間に接続先が変わっていれば、何も取り込まず、記録もせずに errRemoteChanged を返す。
 func (s *Server) alignSite(ctx context.Context, cfg remoteConfig, state *SyncSiteState, in siteAlignment) (missing []string, err error) {
 	missing, stale, err := s.takeSiteState(ctx, cfg, state, in)
 	if err == nil && stale && in.sent != nil {
@@ -326,16 +321,24 @@ func (s *Server) takeSiteState(ctx context.Context, cfg remoteConfig, state *Syn
 			defer staged.Close()
 		}
 	}
-	var createdImage string
-	if in.image != nil {
-		if err = s.validateSyncSiteOGImage(in.image); err == nil {
-			createdImage, err = s.saveSyncSiteOGImage(in.image)
+	var images []string // 置いた画像と前の画像。使っていないものを終わるときに消す。
+	defer func() { s.removeUnusedSiteImages(images...) }()
+	for _, item := range siteImages {
+		img, received := in.images[item.key]
+		if !received {
+			continue
+		}
+		if err = s.checkSiteImage(item, img); err == nil {
+			var u string
+			if u, err = s.storeSiteImage(img); err == nil {
+				images = append(images, u)
+			}
 		}
 		if err != nil {
-			log.Warnf("remote settings: receive site og image: %v", err)
+			log.Warnf("remote settings: receive %s: %v", item.key, err)
 		}
 	}
-	var applied, before map[string]string
+	var applied map[string]string
 	placed := false
 	err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
 		now, err := s.loadRemoteRecords(ctx, tx)
@@ -364,8 +367,12 @@ func (s *Server) takeSiteState(ctx context.Context, cfg remoteConfig, state *Syn
 		if err := alignCategories(ctx, tx, state.Categories, canPush); err != nil {
 			return fmt.Errorf("categories: %w", err)
 		}
-		if before, err = s.readSiteSettings(ctx, tx); err != nil {
+		before, err := s.readSiteSettings(ctx, tx)
+		if err != nil {
 			return err
+		}
+		for _, item := range siteImages {
+			images = append(images, before[item.key])
 		}
 		if applied, missing, err = s.alignSettings(ctx, tx, state, before, canPush, staged); err != nil {
 			return err
@@ -385,13 +392,7 @@ func (s *Server) takeSiteState(ctx context.Context, cfg remoteConfig, state *Syn
 		if placed {
 			err = errors.Join(err, s.rollbackSyncTheme(log, staged))
 		}
-		s.removeSiteOGImage(createdImage)
 		return nil, false, fmt.Errorf("server: align site settings: %w", err)
-	}
-	if image, ok := applied[settingSiteOGImage]; !ok {
-		s.removeSiteOGImage(createdImage)
-	} else if image != before[settingSiteOGImage] {
-		s.removeSiteOGImage(before[settingSiteOGImage])
 	}
 	if len(applied) > 0 {
 		s.reloadSiteInfo()
@@ -471,21 +472,4 @@ func (s *Server) alignSettings(ctx context.Context, q dbConn, state *SyncSiteSta
 		}
 	}
 	return applied, missing, nil
-}
-
-// hasSettingFiles は、公開サーバーの項目 key の値 value が指すファイル（独自テーマ・共有画像）が、この PC にあるか、staged として届いて
-// いるか。ファイルの無い項目は true。
-func (s *Server) hasSettingFiles(key, value string, staged *theme.StagedTheme) bool {
-	switch key {
-	case settingTheme:
-		_, ok := s.themeCatalog().Get(themeID(value))
-		return staged != nil || ok && s.themeValue(themeID(value)) == value
-	case settingSiteOGImage:
-		if value == "" {
-			return true
-		}
-		_, err := os.Stat(filepath.Join(s.cfg.UploadDir, strings.TrimPrefix(value, UploadURLPrefix)))
-		return err == nil
-	}
-	return true
 }

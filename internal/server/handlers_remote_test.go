@@ -869,7 +869,7 @@ func TestRemoteSettingsPush(t *testing.T) {
 }
 
 // 「公開サーバーへ反映する」は SNS 共有用サムネイルも画像のファイルといっしょに送る。設定を変えると未反映として記録し、
-// 消した（自動生成の画像に戻した）ときは公開サーバーの設定とファイルも消す。このPCに画像のファイルが無ければ何も送らない。
+// 消した（自動生成の画像に戻した）ときは公開サーバーの設定とファイルも消す。このPCの画像のファイルが壊れていれば、何も送らずに伝える。
 func TestRemoteSettingsPushSiteOGImage(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
@@ -918,16 +918,16 @@ func TestRemoteSettingsPushSiteOGImage(t *testing.T) {
 		t.Errorf("remote image still exists after reset: %v", err)
 	}
 
-	// このPCの画像のファイルが無くなっていたら、何も送らずに伝える（公開サーバーの設定は変えない）。
-	if err := env.local.server.putSetting(settingSiteOGImage, "/uploads/site-og-0123456789abcdef.webp"); err != nil {
+	// このPCの画像のファイルが壊れていたら、選び直せるよう、何も送らずに項目の名前を伝える（公開サーバーの設定は変えない）。
+	expectRedirect(t, adm.postSettingsWithFile(form, "site_og_image", "banner.png", "image/png", pngBytes(t, 1600, 840)), "/admin/settings/general")
+	if err := os.WriteFile(uploadPath(env.local, env.local.setting(settingSiteOGImage)), []byte("broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general")
 	res := adm.postJSON("/admin/remote/settings/push", nil, nil)
 	expectStatus(t, res, http.StatusUnprocessableEntity)
-	expectContains(t, res.Body, `"not_sent":true`)
+	expectContains(t, res.Body, `"not_sent":true`, settingLabel(settingSiteOGImage))
 	if got := env.remote.setting(settingSiteOGImage); got != "" {
-		t.Errorf("remote site_og_image was set from a missing local file: %q", got)
+		t.Errorf("remote site_og_image was set from a broken local file: %q", got)
 	}
 }
 

@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -24,19 +24,6 @@ import (
 // 「公開サーバーへ反映する」（共通バナーの1つのボタン）の PC 側。この PC で変えた設定とカテゴリだけを、公開サーバーと最後にそろった値を
 // 添えて送る（remote_settings.go の pendingRemoteChanges）。ほかの PC でも同じ項目を変えていれば、公開サーバーは何も変えずに重なりを返し、
 // 画面（layout.html の #settings-conflict-modal）で項目ごとに選んでもらって送り直す。
-
-// siteOGImageFile は SNS 共有用サムネイル（u は site_og_image の URL）の、相手に送るファイルを返す。
-func (s *Server) siteOGImageFile(u string) (*SyncSiteOGImage, error) {
-	name := strings.TrimPrefix(u, UploadURLPrefix)
-	if !syncSiteOGImageNamePattern.MatchString(name) {
-		return nil, fmt.Errorf("unexpected site_og_image %q", u)
-	}
-	data, err := os.ReadFile(filepath.Join(s.cfg.UploadDir, name))
-	if err != nil {
-		return nil, err
-	}
-	return &SyncSiteOGImage{Name: name, Data: data}, nil
-}
 
 // settingsPushChoice は、重なりの画面で利用者が1つの項目について選んだ結果。
 type settingsPushChoice struct {
@@ -126,7 +113,7 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, choices []
 		}
 	}
 
-	// 独自テーマ・SNS 共有用サムネイルは、ファイルといっしょに送る。このPCに使えるファイルが無ければ、何も送らずに伝える。
+	// 独自テーマと画像は、ファイルといっしょに送る。このPCに使えるファイルが無ければ、何も送らずに伝える。
 	notSent := func(message string) *settingsPushResult {
 		return &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true,
 			Message: joinPushNote(lang, message, i18n.Translate(lang, "remote_push_not_sent"))}
@@ -143,11 +130,20 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, choices []
 			return nil, err
 		}
 	}
-	if ch := pending.setting(settingSiteOGImage); ch != nil && ch.Value != "" {
-		if settings.SiteOGImage, err = s.siteOGImageFile(ch.Value); err != nil {
-			c.Logger().Warnf("remote settings push: site og image: %v", err)
-			return notSent(i18n.Translate(lang, "remote_error_local")), nil
+	for _, item := range siteImages {
+		ch := pending.setting(item.key)
+		if ch == nil || ch.Value == "" {
+			continue
 		}
+		img, err := s.readSiteImage(item, ch.Value)
+		if err != nil {
+			c.Logger().Warnf("remote settings push: %s: %v", item.key, err)
+			return notSent(unreadableSetting(item.key).text(lang)), nil
+		}
+		if settings.Images == nil {
+			settings.Images = make(map[string]SyncImage)
+		}
+		settings.Images[item.key] = img
 	}
 	if settings.ThemePackage != nil {
 		// 独自テーマのファイルを送ると大きな要求を待つため、応答の書き込みの期限を延ばす。
@@ -243,6 +239,8 @@ type settingsConflict struct {
 	// Server・Local は公開サーバーとこの PC の内容の短い要約。
 	Server settingsConflictSide `json:"server"`
 	Local  settingsConflictSide `json:"local"`
+	// Icon は、画像を小さなアイコンとして見せるか。
+	Icon bool `json:"icon,omitempty"`
 	// Note は、要約だけでは違いが分からないときの説明。
 	Note string `json:"note,omitempty"`
 	// Seen・Mine は公開サーバーとこの PC の値の印。選んだ結果に付けて送り直す。
@@ -250,7 +248,7 @@ type settingsConflict struct {
 	Mine string `json:"mine"`
 }
 
-// settingsConflictSide は片方の内容。画像はその中身（data URI）も見せる。
+// settingsConflictSide は片方の内容。画像はその中身（data URI か、同梱の画像の URL）も見せる。
 type settingsConflictSide struct {
 	Text  string `json:"text"`
 	Image string `json:"image,omitempty"`
@@ -306,6 +304,7 @@ func (p remotePending) category(uid string) *SyncCategoryChange {
 func (s *Server) settingsConflictResult(ctx context.Context, lang string, cfg remoteConfig, pending remotePending, conflicts []SyncConflict) *settingsPushResult {
 	r := &settingsPushResult{status: http.StatusConflict, NotSent: true, RemoteStatus: http.StatusConflict,
 		Message: i18n.Translate(lang, "settings_conflict_message", len(conflicts))}
+	serverImages := s.fetchConflictImages(ctx, cfg, conflicts)
 	for _, at := range conflicts {
 		mine, ok := pending.value(at.Key)
 		if !ok {
@@ -315,7 +314,7 @@ func (s *Server) settingsConflictResult(ctx context.Context, lang string, cfg re
 		if uid, field, ok := parseCategoryConflictKey(at.Key); ok {
 			categoryConflictView(lang, &view, at, field, mine, pending.category(uid))
 		} else {
-			s.settingConflictView(ctx, lang, cfg, &view, at, mine)
+			s.settingConflictView(ctx, lang, &view, at, mine, serverImages[at.Key])
 		}
 		if view.Server.Text == view.Local.Text && view.Server.Image == view.Local.Image {
 			view.Note = i18n.Translate(lang, "settings_conflict_details_differ")
@@ -349,9 +348,10 @@ func categoryConflictView(lang string, view *settingsConflict, at SyncConflict, 
 	view.Server.Text, view.Local.Text = conflictTexts(lang, at.Value, mine)
 }
 
-// settingConflictView は設定の項目の重なりを、view に入れる。
-func (s *Server) settingConflictView(ctx context.Context, lang string, cfg remoteConfig, view *settingsConflict, at SyncConflict, mine string) {
+// settingConflictView は設定の項目の重なりを、view に入れる。serverImage は、画像の項目の公開サーバーのファイル（無ければ空）。
+func (s *Server) settingConflictView(ctx context.Context, lang string, view *settingsConflict, at SyncConflict, mine string, serverImage SyncImage) {
 	item, _ := siteSettingFor(at.Key)
+	image, isImage := siteImageFor(at.Key)
 	view.Label = i18n.Translate(lang, item.label)
 	view.Server.Text, view.Local.Text = conflictTexts(lang, at.Value, mine)
 	switch {
@@ -359,8 +359,15 @@ func (s *Server) settingConflictView(ctx context.Context, lang string, cfg remot
 		view.Server.Text, view.Local.Text = conflictSecret(lang, at.Set), conflictSecret(lang, mine != "")
 	case at.Key == settingTheme:
 		view.Server.Text, view.Local.Text = localized(lang, at.Name, at.NameEn), s.themeLabel(lang, mine)
-	case at.Key == settingSiteOGImage:
-		view.Server, view.Local = s.serverOGImage(ctx, lang, cfg, at.Value), conflictImage(lang, mine, func() (*SyncSiteOGImage, error) { return s.siteOGImageFile(mine) })
+	case isImage:
+		var localImage SyncImage
+		if mine != "" {
+			var err error
+			if localImage, err = s.readSiteImage(image, mine); err != nil {
+				s.echo.Logger.Warnf("remote settings push: %s: %v", at.Key, err)
+			}
+		}
+		view.Server, view.Local, view.Icon = conflictImage(lang, image, at.Value, serverImage), conflictImage(lang, image, mine, localImage), image.icon
 	default:
 		view.Server.Text = s.settingSummary(ctx, lang, item, at.Value, view.Server.Text)
 		view.Local.Text = s.settingSummary(ctx, lang, item, mine, view.Local.Text)
@@ -485,26 +492,37 @@ func conflictTexts(lang, server, local string) (string, string) {
 	return short(a), short(b)
 }
 
-// serverOGImage は公開サーバーの SNS 共有用サムネイル u を、この PC の画面に出せる形で返す。
-func (s *Server) serverOGImage(ctx context.Context, lang string, cfg remoteConfig, u string) settingsConflictSide {
-	return conflictImage(lang, u, func() (*SyncSiteOGImage, error) {
-		var out SyncFetchSettingsResponse
-		err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchSettings, Files: []string{settingSiteOGImage}}, &out)
-		if err == nil && out.SiteOGImage != nil {
-			err = s.validateSyncSiteOGImage(out.SiteOGImage)
+// fetchConflictImages は、重なり conflicts の画像の項目について、公開サーバーの画像のファイルを読む。読めない画像は返さない。
+func (s *Server) fetchConflictImages(ctx context.Context, cfg remoteConfig, conflicts []SyncConflict) map[string]SyncImage {
+	var keys []string
+	for _, at := range conflicts {
+		if _, isImage := siteImageFor(at.Key); isImage && at.Value != "" {
+			keys = append(keys, at.Key)
 		}
-		return out.SiteOGImage, err
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	var out SyncFetchSettingsResponse
+	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchSettings, Files: keys}, &out); err != nil {
+		s.echo.Logger.Warnf("remote settings push: read the images of the public server: %v", err)
+		return nil
+	}
+	maps.DeleteFunc(out.Images, func(key string, img SyncImage) bool {
+		item, ok := siteImageFor(key)
+		return !ok || s.checkSiteImage(item, img) != nil
 	})
+	return out.Images
 }
 
-// conflictImage は共有画像 u の要約を返す。load が中身を読めなければ、画像を設定してあることだけを伝える。
-func conflictImage(lang, u string, load func() (*SyncSiteOGImage, error)) settingsConflictSide {
+// conflictImage は項目 item の値 u の要約を返す。file はその画像のファイルで、u のものでなければ、画像を選んであることだけを伝える。
+func conflictImage(lang string, item siteImage, u string, file SyncImage) settingsConflictSide {
 	if u == "" {
-		return settingsConflictSide{Text: i18n.Translate(lang, "settings_conflict_image_auto")}
+		return settingsConflictSide{Text: i18n.Translate(lang, item.unsetLabel), Image: item.unsetImage}
 	}
 	side := settingsConflictSide{Text: i18n.Translate(lang, "settings_conflict_image_set")}
-	if img, err := load(); err == nil && img != nil && UploadURLPrefix+img.Name == u {
-		side.Image = "data:image/webp;base64," + base64.StdEncoding.EncodeToString(img.Data)
+	if UploadURLPrefix+file.Name == u {
+		side.Image = "data:" + faviconMIMETypes[path.Ext(file.Name)] + ";base64," + base64.StdEncoding.EncodeToString(file.Data)
 	}
 	return side
 }

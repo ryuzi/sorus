@@ -1518,7 +1518,7 @@ func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool,
 			SELECT 1 FROM settings WHERE julianday(updated_at) > julianday(?) AND (
 				key IN (
 					'site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag',
-					'favicon_url', 'show_author', 'site_menu', 'site_footer_menu', 'front_page', 'front_sections'
+					'favicon_url', 'site_og_image', 'show_author', 'site_menu', 'site_footer_menu', 'front_page', 'front_sections'
 				) OR (NOT ? AND key IN (
 					'theme', 'show_front_card_images', 'show_article_card_images', 'show_related_card_images'
 				))

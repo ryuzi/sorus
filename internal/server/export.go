@@ -1800,7 +1800,7 @@ func ensureExportDirs(root *os.Root, dir string) error {
 }
 
 // managedUploadNames は sorus が管理するアップロード画像の保存先の名前と、注意に出す表示名を返す。メディアの画像は
-// 4つのサイズのファイルごとに元のファイル名、Favicon の設定の画像は「Favicon」。
+// 4つのサイズのファイルごとに元のファイル名、設定の画像（siteImages）はその名前。
 func (s *Server) managedUploadNames(ctx context.Context) (map[string]string, error) {
 	var rows []struct {
 		Filename string `db:"filename"`
@@ -1820,11 +1820,10 @@ func (s *Server) managedUploadNames(ctx context.Context) (map[string]string, err
 			}
 		}
 	}
-	if n, ok := strings.CutPrefix(s.getSetting("favicon_url", ""), UploadURLPrefix); ok && n != "" {
-		names[n] = "Favicon"
-	}
-	if n, ok := strings.CutPrefix(s.getSetting(settingSiteOGImage, ""), UploadURLPrefix); ok && n != "" {
-		names[n] = "SNS 共有用サムネイル"
+	for _, item := range siteImages {
+		if n, ok := strings.CutPrefix(s.getSetting(item.key, ""), UploadURLPrefix); ok && n != "" {
+			names[n] = item.title
+		}
 	}
 	return names, nil
 }

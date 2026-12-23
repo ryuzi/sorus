@@ -336,6 +336,7 @@ details[open] > summary .settings-chevron { transform: rotate(180deg); }
 .settings-conflict-name input { flex: none; width: 1rem; height: 1rem; accent-color: var(--admin-ink); }
 .settings-conflict-text { font-size: .875rem; color: var(--admin-ink); white-space: pre-line; overflow-wrap: anywhere; }
 .settings-conflict-side img { width: 100%; max-width: 16rem; height: auto; border: 1px solid var(--admin-line); border-radius: .375rem; }
+.settings-conflict-side img.settings-conflict-icon { width: 3rem; height: 3rem; padding: .375rem; object-fit: contain; }
 @media (min-width: 640px) { .settings-conflict-sides { grid-template-columns: 1fr 1fr; } }
 
 /* 外観・公開先の状態表示。 */

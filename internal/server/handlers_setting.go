@@ -3,19 +3,14 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/xml"
 	"errors"
-	"fmt"
 	"html/template"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
-	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -23,7 +18,6 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/auth"
-	"sorus/internal/image"
 	"sorus/internal/social"
 	"sorus/internal/theme"
 )
@@ -211,8 +205,6 @@ const (
 	DefaultFaviconURL = "/static/icon.svg"
 	// MaxFaviconSize はアップロードできる Favicon の上限バイト数（2MB）。
 	MaxFaviconSize = 2 << 20
-	// faviconFilePrefix はアップロードした Favicon の保存ファイル名の接頭辞。
-	faviconFilePrefix = "favicon-"
 )
 
 // faviconExts は受け付ける Favicon の MIME タイプと保存時の拡張子。
@@ -416,7 +408,7 @@ func (s *Server) shownGeneralSettings(d generalSettingsData) map[string]string {
 		"site_description": d.SiteDescription, "site_description_en": d.SiteDescriptionEn,
 		"base_url": d.BaseURL, "copyright": d.Copyright, "analytics_tag": d.AnalyticsTag,
 		settingShowAuthor: formatShowAuthor(d.ShowAuthor), settingMultilingualEnabled: formatShowAuthor(d.MultilingualEnabled),
-		settingOGImageDesign: d.OGImageDesign, settingSiteOGImage: s.getSetting(settingSiteOGImage, ""),
+		settingOGImageDesign: d.OGImageDesign, settingFavicon: s.getSetting(settingFavicon, ""), settingSiteOGImage: s.getSetting(settingSiteOGImage, ""),
 	})
 }
 
@@ -433,23 +425,12 @@ func normalizedSettings(values map[string]string) map[string]string {
 // errAnalyticsDashboardURL は外部解析ダッシュボードの URL が http(s) の URL でないときのエラー。
 var errAnalyticsDashboardURL = errors.New("詳細なアクセス解析の URL は https:// で始まる URL を入力してください")
 
-// generalSettingsErrorKeys は、基本設定の保存で画面に出すエラーと、その文言の辞書（internal/i18n）のキー。
-var generalSettingsErrorKeys = map[error]string{
-	errFaviconTooLarge:       "favicon_err_too_large",
-	errFaviconBadType:        "favicon_err_bad_type",
-	errFaviconUnsafeSVG:      "favicon_err_unsafe_svg",
-	errFaviconInvalidSVG:     "favicon_err_invalid_svg",
-	errAnalyticsDashboardURL: "settings_err_analytics_url",
-}
-
-// generalSettingsErrorMessage は err の文言を表示言語で返す。辞書のキーが無いエラーはそのままの文言を返す。
-func generalSettingsErrorMessage(c echo.Context, err error) string {
-	for e, key := range generalSettingsErrorKeys {
-		if errors.Is(err, e) {
-			return localizedMessage(c, key)
-		}
-	}
-	return err.Error()
+// faviconErrorKeys は、Favicon にできない画像のエラーと、その文言の辞書（internal/i18n）のキー。
+var faviconErrorKeys = map[error]string{
+	errFaviconTooLarge:   "favicon_err_too_large",
+	errFaviconBadType:    "favicon_err_bad_type",
+	errFaviconUnsafeSVG:  "favicon_err_unsafe_svg",
+	errFaviconInvalidSVG: "favicon_err_invalid_svg",
 }
 
 // normalizeAnalyticsDashboardURL は外部解析ダッシュボードの URL を検証して返す。空欄は未設定（空文字）。
@@ -475,9 +456,23 @@ func (s *Server) analyticsDashboardURL() string {
 	return u
 }
 
-// handleGeneralSettingsSave は基本設定を保存する。フォームは multipart/form-data で、favicon フィールドの
-// 画像をカスタム Favicon として保存し、favicon_reset=1 なら既定の Favicon に戻す。SNS 共有用サムネイルも同じく、
-// site_og_image フィールドの画像を保存し、site_og_image_reset=1 なら自動生成の画像（/og-image/site.png）に戻す。
+// sendsSiteSettings は、基本設定のフォームに公開サイトの設定（画像の選択と、既定の画像に戻す操作を含む）があるか。
+func sendsSiteSettings(c echo.Context) bool {
+	fields := []string{"opened"}
+	for _, item := range siteSettings {
+		fields = append(fields, item.key)
+	}
+	for _, item := range siteImages {
+		if _, err := c.FormFile(item.field); err == nil {
+			return true
+		}
+		fields = append(fields, item.field, item.field+"_reset")
+	}
+	return slices.ContainsFunc(fields, func(field string) bool { return formHas(c, field) })
+}
+
+// handleGeneralSettingsSave は基本設定を保存する。フォームは multipart/form-data で、Favicon と SNS 共有用サムネイルのファイルも受け取る
+// （uploadSiteImages）。
 //
 // 閲覧制限（Basic 認証）はデスクトップモードでは扱わない（basicAuthApplies）。v0.2.8 の古い画面から basic_auth_* が
 // 送られてきても読まず、閲覧制限の settings のキーを読み書きせず、版の食い違いや入力の誤りで保存を止めない。
@@ -485,7 +480,7 @@ func (s *Server) analyticsDashboardURL() string {
 // 公開サイトの設定を変えられない PC（siteSettingsReadOnly）では、この PC だけの設定を保存し、公開サイトの設定が送られてきたら断る。
 func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	readOnly := s.siteSettingsReadOnly()
-	if readOnly && (formHas(c, "site_name") || formHas(c, "opened")) {
+	if readOnly && sendsSiteSettings(c) {
 		return errSiteSettingsReadOnly(c)
 	}
 	siteName := strings.TrimSpace(c.FormValue("site_name"))
@@ -564,7 +559,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	}
 	dashboardURL, err := normalizeAnalyticsDashboardURL(rawDashboardURL)
 	if err != nil {
-		return rerender(generalSettingsErrorMessage(c, err))
+		return rerender(localizedMessage(c, "settings_err_analytics_url"))
 	}
 	if cfAnalyticsErr != "" {
 		return rerender(localizedMessage(c, cfAnalyticsErr))
@@ -602,7 +597,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		}
 	}
 	if readOnly {
-		clear(values)
+		clear(values) // 送られてこなかった欄。
 	}
 	// この PC だけの設定。
 	settings := map[string]string{"analytics_dashboard_url": dashboardURL}
@@ -610,55 +605,13 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		settings[k] = v
 	}
 
-	oldFavicon := s.getSetting("favicon_url", "")
-	// newFavicon は保存後の favicon_url。空文字は既定の Favicon に戻すことを表す。
-	newFavicon, newFile := oldFavicon, ""
-	if c.FormValue("favicon_reset") == "1" {
-		newFavicon = ""
-	} else if fh, err := c.FormFile("favicon"); err == nil {
-		u, err := s.saveFavicon(fh)
-		if err != nil {
-			if errors.Is(err, errFaviconTooLarge) || errors.Is(err, errFaviconBadType) ||
-				errors.Is(err, errFaviconUnsafeSVG) || errors.Is(err, errFaviconInvalidSVG) {
-				return rerender(generalSettingsErrorMessage(c, err))
-			}
-			return err
+	images, err := s.uploadSiteImages(c, values)
+	defer func() { s.removeUnusedSiteImages(images...) }() // 置き換えた前の画像と、保存できなかった画像を消す。
+	if err != nil {
+		if msg, ok := siteImageErrorMessage(c, err); ok {
+			return rerender(msg)
 		}
-		newFavicon = u
-		if u != oldFavicon {
-			newFile = u
-		}
-	} else if !errors.Is(err, http.ErrMissingFile) && !errors.Is(err, http.ErrNotMultipart) {
-		return echo.NewHTTPError(http.StatusBadRequest, localizedMessage(c, "favicon_err_upload"))
-	}
-	oldOGImage := s.getSetting(settingSiteOGImage, "")
-	// newOGImage は保存後の site_og_image。空文字は自動生成の画像に戻すことを表す。
-	newOGImage, newOGFile := oldOGImage, ""
-	// discardNew は保存をやめるとき、この保存で新しく置いた画像を消す。
-	discardNew := func() {
-		s.removeFavicon(newFile)
-		s.removeSiteOGImage(newOGFile)
-	}
-	if c.FormValue("site_og_image_reset") == "1" {
-		newOGImage = ""
-		values[settingSiteOGImage] = newOGImage
-	} else if fh, err := c.FormFile("site_og_image"); err == nil {
-		u, err := s.saveSiteOGImage(fh)
-		if err != nil {
-			discardNew()
-			if msg, ok := uploadErrorMessage(c, err); ok {
-				return rerender(msg)
-			}
-			return err
-		}
-		newOGImage = u
-		values[settingSiteOGImage] = newOGImage
-		if u != oldOGImage {
-			newOGFile = u
-		}
-	} else if !errors.Is(err, http.ErrMissingFile) && !errors.Is(err, http.ErrNotMultipart) {
-		discardNew()
-		return echo.NewHTTPError(http.StatusBadRequest, localizedMessage(c, "media_upload_failed"))
+		return err
 	}
 
 	// 閲覧制限は同期 API（set_site_access）からも変わりうるため、書き込みからメモリへの反映までを basicAuthMu で排他する。
@@ -676,21 +629,17 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	defer unlockBasicAuth()
 	var savedAuth basicAuthState
 	errBasicAuthConflict := errors.New("basic auth settings changed after the form was opened")
-	edited, err := s.saveOpenedSettings(c.Request().Context(), c.FormValue("opened"), values, func() map[string]string {
-		oldOGImage = s.getSetting(settingSiteOGImage, "")
-		return s.shownGeneralSettings(s.generalSettings())
+	_, err = s.saveOpenedSettings(c.Request().Context(), c.FormValue("opened"), values, func() map[string]string {
+		shown := s.shownGeneralSettings(s.generalSettings())
+		for _, item := range siteImages {
+			images = append(images, shown[item.key])
+		}
+		return shown
 	}, func(tx *sqlx.Tx, _ map[string]string) error {
 		for k, v := range settings {
 			if err := upsertSetting(tx, k, v); err != nil {
 				return err
 			}
-		}
-		if newFavicon == "" {
-			if _, err := tx.Exec(`DELETE FROM settings WHERE key = 'favicon_url'`); err != nil {
-				return err
-			}
-		} else if err := upsertSetting(tx, "favicon_url", newFavicon); err != nil {
-			return err
 		}
 		if !manageBasicAuth {
 			return nil
@@ -716,7 +665,6 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	})
 	if err != nil {
 		unlockBasicAuth()
-		discardNew()
 		if errors.Is(err, errBasicAuthConflict) {
 			return s.renderError(c, http.StatusConflict, "settings_general", pageTitle(c, "general_settings_title"),
 				localizedMessage(c, "basic_auth_conflict"), withInput(s.generalSettings()))
@@ -728,12 +676,6 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		s.setBasicAuth(savedAuth.basicAuthSettings)
 	}
 	unlockBasicAuth()
-	if oldFavicon != newFavicon {
-		s.removeFavicon(oldFavicon)
-	}
-	if image, ok := edited[settingSiteOGImage]; ok && image != oldOGImage {
-		s.removeSiteOGImage(oldOGImage)
-	}
 	s.reloadSiteInfo()
 	s.cloudflareAnalyticsSaved()
 
@@ -773,41 +715,8 @@ func (s *Server) getCopyright() string {
 
 // favicon は現在の Favicon の URL と MIME タイプを返す。未設定なら DefaultFaviconURL を返す。
 func (s *Server) favicon() (url, mimeType string) {
-	url = s.getSetting("favicon_url", DefaultFaviconURL)
+	url = s.getSetting(settingFavicon, DefaultFaviconURL)
 	return url, faviconMIMETypes[strings.ToLower(path.Ext(url))]
-}
-
-// saveFavicon はアップロードされた Favicon を検査して UploadDir に保存し、配信 URL を返す。
-// 形式は申告された Content-Type や拡張子ではなく内容から判定する。ファイル名は内容のハッシュから作るため、
-// 同じ画像を再びアップロードしても同じ URL になり、内容が変われば URL も変わる（不変キャッシュのまま更新できる）。
-func (s *Server) saveFavicon(fh *multipart.FileHeader) (string, error) {
-	if fh.Size > MaxFaviconSize {
-		return "", errFaviconTooLarge
-	}
-	f, err := fh.Open()
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, MaxFaviconSize+1))
-	if err != nil {
-		return "", err
-	}
-	if len(data) > MaxFaviconSize {
-		return "", errFaviconTooLarge
-	}
-	mimeType, err := detectFaviconType(data)
-	if err != nil {
-		return "", err
-	}
-
-	sum := sha256.Sum256(data)
-	name := faviconFilePrefix + hex.EncodeToString(sum[:8]) + faviconExts[mimeType]
-	dest := filepath.Join(s.cfg.UploadDir, name)
-	if err := os.WriteFile(dest, data, 0o644); err != nil {
-		return "", fmt.Errorf("server: save favicon %q: %w", fh.Filename, err)
-	}
-	return UploadURLPrefix + name, nil
 }
 
 // detectFaviconType は data が Favicon として受け付ける画像か判定し、MIME タイプを返す。
@@ -940,24 +849,6 @@ func containsScriptURL(s string) bool {
 	return strings.Contains(s, "javascript:") || strings.Contains(s, "vbscript:")
 }
 
-// removeFavicon は u がアップロードした Favicon（/uploads/favicon-*）なら、そのファイルを削除する。
-// 既定の Favicon や空文字は何もしない。
-func (s *Server) removeFavicon(u string) {
-	name, ok := strings.CutPrefix(u, UploadURLPrefix)
-	if !ok || !strings.HasPrefix(name, faviconFilePrefix) || name != filepath.Base(name) {
-		return
-	}
-	_ = os.Remove(filepath.Join(s.cfg.UploadDir, name))
-}
-
-const (
-	// settingSiteOGImage は SNS 共有用サムネイル（サイト全体の OGP 画像）のカスタム画像の URL（/uploads/site-og-*.webp）を
-	// 保存する settings のキー。無ければ自動生成の /og-image/site.png を使う（siteOGImageURL）。
-	settingSiteOGImage = "site_og_image"
-	// siteOGImageFilePrefix はアップロードした SNS 共有用サムネイルの保存ファイル名の接頭辞。
-	siteOGImageFilePrefix = "site-og-"
-)
-
 // siteOGImagePreview は基本設定の画面で見せる SNS 共有用サムネイルの URL と、カスタム画像を設定済みかを返す。
 // 自動生成の画像はサイト名・説明を変えると描き直すが、ブラウザが前の画像をキャッシュしているため、内容から決まる版を付ける。
 func (s *Server) siteOGImagePreview() (url string, custom bool) {
@@ -996,54 +887,14 @@ func (s *Server) ogImageDesignOptions() []ogImageDesignOption {
 	return opts
 }
 
-// saveSiteOGImage はアップロードされた SNS 共有用サムネイル（JPEG・PNG・WebP）を、記事の画像と同じ検査・変換
-// （image.Process: 内容による形式の判定・EXIF などのメタデータの破棄・向きの補正・画素数の上限）にかけ、横幅 1200px
-// （元の画像が小さければそのまま）の WebP を UploadDir に保存して配信 URL を返す。ファイル名は内容のハッシュから作るため、
-// 同じ画像なら同じ URL になり、内容が変われば URL も変わる（SNS やブラウザのキャッシュに古い画像が残らない）。
-// 上限は Config.MaxUploadSize。検査で断るときは image のエラー（uploadErrorMessage で利用者向けの文にする）を返す。
-func (s *Server) saveSiteOGImage(fh *multipart.FileHeader) (string, error) {
-	f, err := fh.Open()
-	if err != nil {
-		return "", err
+// siteImageErrorMessage は、画面で選んだ画像を使えない理由 err を表示言語の文で返す。検査のエラーでなければ ok は false。
+func siteImageErrorMessage(c echo.Context, err error) (msg string, ok bool) {
+	for e, key := range faviconErrorKeys {
+		if errors.Is(err, e) {
+			return localizedMessage(c, key), true
+		}
 	}
-	defer f.Close()
-	// 変換した画像は作業用のフォルダに書き、使う1枚だけを UploadDir に移す。
-	work, err := os.MkdirTemp(s.cfg.UploadDir, ".site-og-*")
-	if err != nil {
-		return "", fmt.Errorf("server: site og image: %w", err)
-	}
-	defer os.RemoveAll(work)
-	img, err := image.Process(f, fh.Filename, image.ProcessOptions{MaxUploadSize: s.cfg.MaxUploadSize, OutputDir: work})
-	if err != nil {
-		return "", err
-	}
-	src := filepath.FromSlash(img.LargePath)
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return "", fmt.Errorf("server: site og image: %w", err)
-	}
-	name := siteOGImageName(data)
-	if err := os.Rename(src, filepath.Join(s.cfg.UploadDir, name)); err != nil {
-		return "", fmt.Errorf("server: site og image: %w", err)
-	}
-	return UploadURLPrefix + name, nil
-}
-
-// siteOGImageName は内容が data の SNS 共有用サムネイルの保存ファイル名（site-og-<SHA-256 の先頭8バイトの16進数>.webp）。
-// 公開サーバーは同期で受け取った画像の名前と内容が合うかをこれで確かめる。
-func siteOGImageName(data []byte) string {
-	sum := sha256.Sum256(data)
-	return siteOGImageFilePrefix + hex.EncodeToString(sum[:8]) + ".webp"
-}
-
-// removeSiteOGImage は u がアップロードした SNS 共有用サムネイル（/uploads/site-og-*）なら、そのファイルを削除する。
-// 空文字やほかの画像は何もしない（記事の画像を消さない）。
-func (s *Server) removeSiteOGImage(u string) {
-	name, ok := strings.CutPrefix(u, UploadURLPrefix)
-	if !ok || !strings.HasPrefix(name, siteOGImageFilePrefix) || name != filepath.Base(name) {
-		return
-	}
-	_ = os.Remove(filepath.Join(s.cfg.UploadDir, name))
+	return uploadErrorMessage(c, err)
 }
 
 // uploadErrorMessage は画像の検査で断ったエラー err（image のエラー）を、uploadError と同じ文言で表示言語にして返す。
