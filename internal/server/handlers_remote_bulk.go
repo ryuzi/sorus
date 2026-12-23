@@ -170,12 +170,15 @@ func (s *Server) handleRemoteBulkStart(c echo.Context) error {
 
 // bulkFailureCode は一括同期で送れなかった失敗 err を、安定した結果コードにする。
 // 公開サーバーが応答の code で種類を示したときはそれを使い、無ければステータスから決める。
-// 公開サーバーとの通信でない失敗（この PC の読み込みなど）は local_error にする。
+// 送っている間に接続先が変わったときは server_changed、公開サーバーとの通信でない失敗（この PC の読み込みなど）は local にする。
 // 公開サーバーの応答の文言（サーバーの表示言語）は使わない。
 func bulkFailureCode(err error) (code string, status int) {
 	var re *remoteError
 	if errors.As(err, &re) {
 		return syncResultCode(re.Status, re.Code), re.Status
+	}
+	if errors.Is(err, errRemoteChanged) {
+		return "server_changed", 0
 	}
 	return "local", 0
 }

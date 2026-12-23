@@ -30,7 +30,6 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
-	"sorus/internal/database"
 	"sorus/internal/i18n"
 	"sorus/internal/image"
 	"sorus/internal/markdown"
@@ -804,7 +803,7 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 		if err := s.settleSentCategory(ctx, cfg, a, &syncArticle, res); err != nil {
 			return out, err
 		}
-		if err := s.acceptSend(ctx, a, syncArticle, res); err != nil {
+		if err := s.acceptSend(ctx, cfg, a, syncArticle, res); err != nil {
 			return out, err
 		}
 		syncArticle.Slug = a.Slug
@@ -972,7 +971,7 @@ func (s *Server) sendRemoteUnpublish(ctx context.Context, cfg remoteConfig, a *a
 	}
 	if err == nil {
 		// 公開サーバーでは下書きに戻せた。基準を記録できなくても取り下げは済んでいるため、ログに残すだけにする（次に送ると食い違いになる）。
-		if berr := s.acceptUnpublish(ctx, a, out); berr != nil {
+		if berr := s.acceptUnpublish(ctx, cfg, a, out); berr != nil {
 			s.echo.Logger.Warnf("remote unpublish article %s: record baseline: %v", a.ID, berr)
 		}
 		return nil
@@ -1667,9 +1666,7 @@ func (s *Server) fetchOwnRemoteArticles(ctx context.Context, cfg remoteConfig) (
 		return nil, err
 	}
 	clientID := s.remoteClientID(ctx)
-	if s.loadRemoteConfig() == cfg {
-		s.reconcileRemoteCheckouts(ctx, queue, clientID)
-	}
+	s.reconcileRemoteCheckouts(ctx, cfg, queue, clientID)
 	own := []SyncPendingArticle{}
 	for _, p := range slices.Concat(queue.Drafts, queue.Articles, queue.Scheduled) {
 		if p.AuthorID == me || clientID != "" && p.CheckedOutClient == clientID {
@@ -1682,7 +1679,7 @@ func (s *Server) fetchOwnRemoteArticles(ctx context.Context, cfg remoteConfig) (
 // recoverRemoteCheckouts は remote_checkouts を記録する前の版でこの PC が付けた印を補う。
 // 共有の招待でも利用者が読める記事に限り、同時にほかの利用者が引き継いだ印も上書きしない。
 func (s *Server) recoverRemoteCheckouts(ctx context.Context, cfg remoteConfig, user *auth.User, own []SyncPendingArticle) {
-	if len(own) == 0 || s.loadRemoteConfig() != cfg {
+	if len(own) == 0 {
 		return
 	}
 	clientID := s.remoteClientID(ctx)
@@ -1705,15 +1702,13 @@ func (s *Server) recoverRemoteCheckouts(ctx context.Context, cfg remoteConfig, u
 	if len(missing) == 0 {
 		return
 	}
-	if err := s.editRemoteCheckouts(ctx, func(items map[string]remoteCheckout) {
+	s.editRemoteCheckouts(ctx, cfg, func(items map[string]remoteCheckout) {
 		for id, co := range missing {
 			if items[id].UserID == "" {
 				items[id] = co
 			}
 		}
-	}); err != nil {
-		s.echo.Logger.Warnf("remote sync: recover checkouts: %v", err)
-	}
+	})
 }
 
 // --- この PC の編集中の印 ---
@@ -1773,51 +1768,36 @@ func editRemoteCheckoutsIn(ctx context.Context, conn *sqlx.Conn, edit func(map[s
 	if err != nil {
 		return err
 	}
-	_, err = conn.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, remoteSettingCheckouts, string(raw))
-	return err
+	return upsertSettingIn(ctx, conn, remoteSettingCheckouts, string(raw))
 }
 
-// editRemoteCheckouts は記録を edit で書き換える（editRemoteCheckoutsIn を自分の書き込みトランザクションで行う）。公開サーバーでの
-// 操作は終わっているため、要求が取り消されても書き終える。
-func (s *Server) editRemoteCheckouts(ctx context.Context, edit func(map[string]remoteCheckout)) error {
+// editRemoteCheckouts は、公開サーバー cfg で確かめた編集中の印で、記録を edit で書き換える（接続が変わっていれば、記録は消えているか
+// 次に一覧を読んだときに確かめ直すため、何もしない）。公開サーバーでの操作は終わっているため、要求が取り消されても書き終える。記録は
+// 公開サーバーの印の写しで、次に一覧を読んだときにも確かめ直すため、失敗してもログに残すだけにする。
+func (s *Server) editRemoteCheckouts(ctx context.Context, cfg remoteConfig, edit func(map[string]remoteCheckout)) {
 	ctx = context.WithoutCancel(ctx)
-	conn, err := s.db.Connx(ctx)
-	if err != nil {
-		return err
+	err := s.inRemoteTx(ctx, cfg, func(conn *sqlx.Conn) error { return editRemoteCheckoutsIn(ctx, conn, edit) })
+	if err != nil && !errors.Is(err, errRemoteChanged) {
+		s.echo.Logger.Warnf("remote sync: record checkouts: %v", err)
 	}
-	defer conn.Close()
-	tx, err := database.BeginImmediate(ctx, conn)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := editRemoteCheckoutsIn(ctx, conn, edit); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
-// noteRemoteCheckout は、この PC が公開サーバーの記事 id に編集中の印を持つ（held）かを記録する。持つなら印を付けた利用者 userID と
-// 開始日時 at を残し、持たないなら記録を消す。記録は公開サーバーの印の写しで、次に一覧を読んだときにも確かめ直すため、失敗しても
-// ログに残すだけにする。
-func (s *Server) noteRemoteCheckout(ctx context.Context, id, userID string, held bool, at time.Time) {
+// noteRemoteCheckout は、この PC が公開サーバー cfg の記事 id に編集中の印を持つ（held）かを記録する（editRemoteCheckouts）。持つなら
+// 印を付けた利用者 userID と開始日時 at を残し、持たないなら記録を消す。
+func (s *Server) noteRemoteCheckout(ctx context.Context, cfg remoteConfig, id, userID string, held bool, at time.Time) {
 	next := remoteCheckout{UserID: userID, At: at.UTC()}
 	if items, err := remoteCheckoutsIn(ctx, s.db); err == nil {
 		if cur, found := items[id]; found == held && (!held || cur.UserID == next.UserID && cur.At.Equal(next.At)) {
 			return // 記録は今のまま。
 		}
 	}
-	err := s.editRemoteCheckouts(ctx, func(items map[string]remoteCheckout) {
+	s.editRemoteCheckouts(ctx, cfg, func(items map[string]remoteCheckout) {
 		if held {
 			items[id] = next
 		} else {
 			delete(items, id)
 		}
 	})
-	if err != nil {
-		s.echo.Logger.Warnf("remote sync: record checkout of article %s: %v", id, err)
-	}
 }
 
 // heldRemoteCheckouts は、この PC で利用者 userID が編集中の印を持つ（期限内の）記事の ID を返す。
@@ -1838,11 +1818,11 @@ func (s *Server) heldRemoteCheckouts(ctx context.Context, userID string) []strin
 	return ids
 }
 
-// reconcileRemoteCheckouts は、公開サーバーから記事を絞らずに読んだ校閲待ち・下書き・予約中などの一覧 queue（fetch_pending）で、
+// reconcileRemoteCheckouts は、公開サーバー cfg から記事を絞らずに読んだ校閲待ち・下書き・予約中などの一覧 queue（fetch_pending）で、
 // この PC の編集中の印の記録を確かめ直す。一覧にある記事は、印がこの PC（clientID）のものなら開始日時を公開サーバーの値にし、
 // そうでなければ（別の PC が引き継いだ・提出や公開で外れた・期限が切れた）記録を消す。一覧に無い記事は、一覧が上限で切れて
 // いなければ（公開された・削除された・この招待では読めなくなった）記録を消す。変わるものが無ければ書き込まない。
-func (s *Server) reconcileRemoteCheckouts(ctx context.Context, queue *SyncPendingResponse, clientID string) {
+func (s *Server) reconcileRemoteCheckouts(ctx context.Context, cfg remoteConfig, queue *SyncPendingResponse, clientID string) {
 	listed := make(map[string]SyncPendingArticle)
 	for _, p := range slices.Concat(queue.Articles, queue.Drafts, queue.Scheduled, queue.Proposals) {
 		listed[p.ID] = p
@@ -1867,9 +1847,7 @@ func (s *Server) reconcileRemoteCheckouts(ctx context.Context, queue *SyncPendin
 	if err != nil || !reconcile(items) {
 		return
 	}
-	if err := s.editRemoteCheckouts(ctx, func(items map[string]remoteCheckout) { reconcile(items) }); err != nil {
-		s.echo.Logger.Warnf("remote sync: reconcile checkouts: %v", err)
-	}
+	s.editRemoteCheckouts(ctx, cfg, func(items map[string]remoteCheckout) { reconcile(items) })
 }
 
 // handleRemotePending は公開サーバーの校閲待ちの記事を一覧で返す（この PC でゴミ箱へ移した記事は除く。dropLocalTrash）。あわせて、公開サーバーで予約中の記事（scheduled）と、
@@ -2097,7 +2075,7 @@ func (s *Server) handleRemoteReleaseCheckout(c echo.Context) error {
 		}
 	}
 	// 印を外した記事は「自分の記事」から外れ、元の執筆者の記事に戻る。
-	s.noteRemoteCheckout(ctx, id, "", false, time.Time{})
+	s.noteRemoteCheckout(ctx, cfg, id, "", false, time.Time{})
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":       "remote_checkout_released",
 		"message":    i18n.Translate(lang, "remote_checkout_released"),
@@ -2446,7 +2424,10 @@ func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPe
 	if created {
 		ctx := c.Request().Context()
 		s.downloadRemoteImages(ctx, cfg, p.ContentMarkdown+"\n"+p.imageURL())
-		err := s.receiveArticle(ctx, p, nil, currentUser(c).ID, "公開サーバーから取り込み", nil)
+		err := s.receiveArticle(ctx, cfg, p, nil, currentUser(c).ID, "公開サーバーから取り込み", nil)
+		if errors.Is(err, errRemoteChanged) {
+			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_server_changed"))
+		}
 		if errors.Is(err, article.ErrExists) || errors.Is(err, article.ErrChanged) {
 			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_pulled_raced"))
 		}
@@ -2457,6 +2438,9 @@ func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPe
 		s.trackScheduled(c, p.ID)
 	} else {
 		err := s.replaceLocalWithRemote(c, cfg, p, local, nil, "公開サーバーから取り込み")
+		if errors.Is(err, errRemoteChanged) {
+			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_server_changed"))
+		}
 		if errors.Is(err, article.ErrChanged) {
 			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_pulled_raced"))
 		}
@@ -2628,14 +2612,16 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		defer release()
 	}
 	if identical {
-		err = s.refreshMatchingRemoteReceipt(ctx, p, a, user.ID)
+		err = s.refreshMatchingRemoteReceipt(ctx, cfg, p, a, user.ID)
 	} else {
-		err = s.receiveArticle(ctx, p, a, user.ID, "公開サーバーから取り込み", nil)
+		err = s.receiveArticle(ctx, cfg, p, a, user.ID, "公開サーバーから取り込み", nil)
 	}
-	if err != nil {
-		if errors.Is(err, article.ErrExists) || errors.Is(err, article.ErrChanged) {
-			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_changed"))
-		}
+	switch {
+	case errors.Is(err, errRemoteChanged):
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_server_changed"))
+	case errors.Is(err, article.ErrExists), errors.Is(err, article.ErrChanged):
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_changed"))
+	case err != nil:
 		return err
 	}
 	if !identical {
@@ -2643,9 +2629,9 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 		s.trackScheduled(c, id)
 	}
 	imported = true
-	if checkout && s.loadRemoteConfig() == cfg {
+	if checkout {
 		// 編集中の印を付けた（引き継いだ）記事は、この利用者の「自分の記事」に並べる。
-		s.noteRemoteCheckout(ctx, id, user.ID, true, s.now())
+		s.noteRemoteCheckout(ctx, cfg, id, user.ID, true, s.now())
 	}
 	s.startRemoteAttachments(cfg, id, user.ID, false)
 

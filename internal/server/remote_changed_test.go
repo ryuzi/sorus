@@ -1,19 +1,26 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
+
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
+	"sorus/internal/mcp"
 )
 
 // 公開サーバーの応答を待っている間・応答を書き込んでいる間に接続を変えたら、前の公開サーバーの応答からは何も取り込まず、何も記録しない
-// （whileConnected）。設定・カテゴリ・反映の応答は TestAnswerOfPreviousServerIsNotRecorded で確かめる。
+// （whileConnected・whileSameServer）。設定・カテゴリ・反映の応答は TestAnswerOfPreviousServerIsNotRecorded で確かめる。
 
 // pcArticles は PC の記事の内容と同期の記録を、1件1行で返す。
 func pcArticles(t *testing.T, e *remoteEnv) []string {
@@ -24,13 +31,15 @@ func pcArticles(t *testing.T, e *remoteEnv) []string {
 		Version     int    `db:"version"`
 		Author      string `db:"remote_author_id"`
 		Fingerprint string `db:"remote_fingerprint"`
+		UpdatedAt   string `db:"updated"`
 	}
-	if err := e.local.db.Select(&rows, `SELECT slug, title, version, remote_author_id, remote_fingerprint FROM articles ORDER BY slug`); err != nil {
+	if err := e.local.db.Select(&rows, `SELECT slug, title, version, remote_author_id, remote_fingerprint,
+		COALESCE(CAST(remote_updated_at AS TEXT), '') AS updated FROM articles ORDER BY slug`); err != nil {
 		t.Fatal(err)
 	}
 	lines := make([]string, len(rows))
 	for i, r := range rows {
-		lines[i] = fmt.Sprintf("%s %s v%d %s %s", r.Slug, r.Title, r.Version, r.Author, r.Fingerprint)
+		lines[i] = fmt.Sprintf("%s %s v%d %s %s %s", r.Slug, r.Title, r.Version, r.Author, r.Fingerprint, r.UpdatedAt)
 	}
 	return lines
 }
@@ -330,6 +339,317 @@ func TestWithdrawnArticleOfDeletedCategoryIsRemoved(t *testing.T) {
 					if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, id); n != want {
 						t.Errorf("article %s on this PC = %d, want %d", b.remote.getArticle(id).Slug, n, want)
 					}
+				}
+			})
+		}
+	}
+}
+
+// 裏で動く取り込みは、終了・時間切れで途中のどこでも取り消される。取り消しがトランザクションの始まり・途中・確定のどこに当たっても、
+// 書き込みのロックを持ったままの接続を残さず（残すと、以後の書き込みがすべて SQLITE_BUSY になる）、返した結果と書いた内容が食い違わない。
+func TestCanceledRemoteTxLeavesNothingBehind(t *testing.T) {
+	t.Parallel()
+	s := newTestEnv(t).server
+	cfg := s.loadRemoteConfig()
+	write := func(ctx context.Context, key string, done func()) error {
+		return s.inRemoteTx(ctx, cfg, func(q *sqlx.Conn) error {
+			_, err := q.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, 'x')`, key)
+			done()
+			return err
+		})
+	}
+	expectWritten := func(key string, want bool, err error) {
+		t.Helper()
+		var got bool
+		if e := s.db.Get(&got, `SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?)`, key); e != nil {
+			t.Fatal(e)
+		}
+		if got != want {
+			t.Fatalf("%s is written = %t, but the transaction returned %v", key, got, err)
+		}
+	}
+
+	// 書いた後・確定する前に取り消されたら、書いた内容を残さない。
+	ctx, cancel := context.WithCancel(t.Context())
+	err := write(ctx, "canceled-before-commit", cancel)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled before the commit = %v, want context.Canceled", err)
+	}
+	expectWritten("canceled-before-commit", false, err)
+
+	start := time.Now()
+	for i := range 20 {
+		if err := write(t.Context(), fmt.Sprint("warm-", i), func() {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	whole := time.Since(start) / 20
+	var kept, dropped int
+	for i := range 300 {
+		ctx, cancel := context.WithCancel(t.Context())
+		wait := whole * time.Duration(i%100) / 80 // 始める前から、確定した後まで。
+		go func() {
+			for start := time.Now(); time.Since(start) < wait; {
+			}
+			cancel()
+		}()
+		key := fmt.Sprint("swept-", i)
+		err := write(ctx, key, func() {})
+		cancel()
+		if err == nil {
+			kept++
+		} else {
+			dropped++
+		}
+		expectWritten(key, err == nil, err)
+		if _, err := s.db.Exec(`UPDATE settings SET value = ? WHERE key = 'warm-0'`, i); err != nil {
+			t.Fatalf("a write after cancellation %d: %v", i, err)
+		}
+	}
+	if kept == 0 || dropped == 0 {
+		t.Errorf("committed %d, canceled %d; want the cancellations to land on both sides of the commit", kept, dropped)
+	}
+}
+
+// 利用者がボタンで取り込んでいる間に接続を変えたら、前の公開サーバーの記事はこの PC に取り込まず、そのことを伝える。
+func TestImportOfPreviousServerIsNotReceived(t *testing.T) {
+	t.Parallel()
+	const id = "imported"
+	seed := func(t *testing.T, e *remoteEnv, status article.Status, onPC bool) {
+		t.Helper()
+		a := article.Article{ID: id, Title: "前の公開サーバーの記事", Slug: id, ContentMarkdown: "本文", Status: status, AuthorID: studentA.ID}
+		if onPC {
+			newLivePairWith(t, e, a)
+			return
+		}
+		if status == article.StatusPublished {
+			a.PublishedAt = ago(time.Hour)
+		}
+		seedArticle(t, e.remote.db, a)
+	}
+	// shown は、公開サーバーの今の版を画面で確かめて選んだときに送る値。
+	shown := func(t *testing.T, e *remoteEnv) url.Values {
+		t.Helper()
+		p, err := storedSyncArticle(t.Context(), e.remote.db, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return url.Values{"overwrite": {"1"}, "base_updated_at": {p.UpdatedAt.Format(time.RFC3339Nano)}, "base_fingerprint": {p.fingerprint()}}
+	}
+	// press は path へ form を送り、結果が 409 で、接続先が変わったことを伝えているかを確かめる。
+	press := func(path string, form func(*testing.T, *remoteEnv) url.Values) func(*testing.T, *remoteEnv, *client) {
+		return func(t *testing.T, e *remoteEnv, ed *client) {
+			t.Helper()
+			var values url.Values
+			if form != nil {
+				values = form(t, e)
+			}
+			changeConnectionOn(t, e, SyncActionPullArticle, toOtherServer(t))
+			var out struct {
+				Message string `json:"message"`
+			}
+			res := ed.postJSON(path, values, &out)
+			if want := i18n.Translate("ja", "remote_import_server_changed"); res.StatusCode != http.StatusConflict || out.Message != want {
+				t.Errorf("POST %s = %d %q, want 409 %q", path, res.StatusCode, out.Message, want)
+			}
+		}
+	}
+	pending, latest := "/admin/remote/pending/"+id+"/import", "/admin/remote/pending/"+id+"/pull-latest"
+	for name, tc := range map[string]struct {
+		seed func(t *testing.T, e *remoteEnv)
+		act  func(t *testing.T, e *remoteEnv, ed *client)
+	}{
+		"new draft": {
+			func(t *testing.T, e *remoteEnv) { seed(t, e, article.StatusDraft, false) },
+			press(latest, shown),
+		},
+		"revised draft": {
+			func(t *testing.T, e *remoteEnv) {
+				seed(t, e, article.StatusDraft, true)
+				bumpRemote(t, e, id, "直した記事", "直した本文")
+			},
+			press(latest, shown),
+		},
+		"draft with the same content": {
+			func(t *testing.T, e *remoteEnv) {
+				seed(t, e, article.StatusReview, true)
+				if _, err := e.local.db.Exec(`UPDATE articles SET remote_fingerprint = '', remote_updated_at = NULL`); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(t *testing.T, e *remoteEnv, ed *client) {
+				// 届いた原稿の取り込みは一覧（fetch_pending）か1件（pull_article）で読む。編集中の印の応答のときに変える。
+				changeConnectionOn(t, e, SyncActionCheckout, toOtherServer(t))
+				var out struct {
+					Message string `json:"message"`
+				}
+				res := ed.postJSON(pending, nil, &out)
+				if want := i18n.Translate("ja", "remote_import_server_changed"); res.StatusCode != http.StatusConflict || out.Message != want {
+					t.Errorf("import = %d %q, want 409 %q", res.StatusCode, out.Message, want)
+				}
+			},
+		},
+		"new published article": {
+			func(t *testing.T, e *remoteEnv) { seed(t, e, article.StatusPublished, false) },
+			press("/admin/remote/published/"+id+"/import", nil),
+		},
+		"new published article on the difference page": {
+			func(t *testing.T, e *remoteEnv) { seed(t, e, article.StatusPublished, false) },
+			press(latest, shown),
+		},
+		"revised published article": {
+			func(t *testing.T, e *remoteEnv) {
+				seed(t, e, article.StatusPublished, true)
+				bumpRemote(t, e, id, "直した記事", "直した本文")
+			},
+			press(latest, shown),
+		},
+		"after submitting": { // 提出のあと、公開サーバーの版をこの PC に写す（refreshAfterPartial）。
+			func(t *testing.T, e *remoteEnv) { seed(t, e, article.StatusDraft, true) },
+			func(t *testing.T, e *remoteEnv, ed *client) {
+				changeConnectionOn(t, e, SyncActionPullArticle, toOtherServer(t))
+				var out struct {
+					Message string `json:"message"`
+				}
+				expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out), http.StatusOK)
+				if want := i18n.Translate("ja", "remote_note_server_changed"); !strings.HasSuffix(out.Message, want) {
+					t.Errorf("submit message = %q, want it to end with %q", out.Message, want)
+				}
+			},
+		},
+		"after applying a proposal": {
+			func(t *testing.T, e *remoteEnv) {
+				seed(t, e, article.StatusPublished, true)
+				seedRemoteLiveProposal(t, e, id, proposalA, mcp.ProposalChanges{Title: newTitle("AI の題")})
+			},
+			func(t *testing.T, e *remoteEnv, ed *client) {
+				_, action, form := openRemoteProposal(t, ed, id)
+				changeConnectionOn(t, e, SyncActionResolveProposal, toOtherServer(t))
+				expectFlash(t, expectRedirect(t, submitProposal(ed, action, form, SyncProposalAccept), "/admin/manuscripts"), flashRemoteProposalServerChanged)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newPCUXEnv(t, "yamada", auth.RoleEditor)
+			tc.seed(t, e)
+			ed := e.local.loggedIn(chief)
+			before := pcArticles(t, e)
+			tc.act(t, e, ed)
+			if after := pcArticles(t, e); !slices.Equal(after, before) {
+				t.Errorf("articles on this PC = %q, want %q", after, before)
+			}
+			if items, err := remoteCheckoutsIn(t.Context(), e.local.db); err != nil || len(items) != 0 {
+				t.Errorf("editing marks on this PC = %v, %v; want none", items, err)
+			}
+			if a := e.remote.getArticle(id); a.CheckedOutBy != "" {
+				t.Errorf("the previous server still shows the article as being edited by %q", a.CheckedOutBy)
+			}
+		})
+	}
+}
+
+// 編集画面を開いて前の公開サーバーに付けた編集中の印を、今の公開サーバーの印として記録しない。
+func TestEditingMarkOfPreviousServerIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "yamada", auth.RoleEditor)
+	newLivePairWith(t, e, article.Article{ID: "opened", Title: "下書き", Slug: "opened", ContentMarkdown: "本文", Status: article.StatusDraft, AuthorID: studentA.ID})
+	ed := e.local.loggedIn(chief)
+	changeConnectionOn(t, e, SyncActionCheckout, toOtherServer(t))
+	expectStatus(t, ed.get("/admin/articles/opened/edit"), http.StatusOK)
+	if items, err := remoteCheckoutsIn(t.Context(), e.local.db); err != nil || len(items) != 0 {
+		t.Errorf("editing marks on this PC = %v, %v; want none", items, err)
+	}
+}
+
+// 送っている間に接続先を変えたら、前の公開サーバーへ送った版を、今の公開サーバーへ次に送るときの照合の基準にしない。招待だけを
+// 変えたときは、送った先が同じ公開サーバーなので基準にし、次に送っても自分が送った内容との食い違いにしない。
+func TestSentArticleIsRecordedForItsServer(t *testing.T) {
+	t.Parallel()
+	const id = "sent"
+	resend := func(t *testing.T, e *remoteEnv, ed *client) (int, string) {
+		t.Helper()
+		var out struct {
+			Message string `json:"message"`
+		}
+		return ed.postJSON("/admin/remote/articles/"+id+"/publish", nil, &out).StatusCode, out.Message
+	}
+	for name, tc := range map[string]struct {
+		status article.Status
+		action string
+		send   func(t *testing.T, e *remoteEnv, ed *client, changed bool)
+	}{
+		"publish": {article.StatusPublished, SyncActionPublishArticle, func(t *testing.T, e *remoteEnv, ed *client, changed bool) {
+			status, message := resend(t, e, ed)
+			want, wantMessage := http.StatusOK, i18n.Translate("ja", "remote_resent")
+			if changed {
+				want, wantMessage = http.StatusConflict, i18n.Translate("ja", "remote_error_server_changed")
+			}
+			if status != want || message != wantMessage {
+				t.Errorf("publish = %d %q, want %d %q", status, message, want, wantMessage)
+			}
+		}},
+		"save a draft": {article.StatusDraft, SyncActionSaveDraft, func(t *testing.T, e *remoteEnv, ed *client, changed bool) {
+			_, err := e.local.server.SyncLocalDraftToRemote(t.Context(), id)
+			if changed != errors.Is(err, errRemoteChanged) || !changed && err != nil {
+				t.Errorf("draft sync = %v, connection changed %t", err, changed)
+			}
+		}},
+		"unpublish": {article.StatusPublished, SyncActionUnpublishArticle, func(t *testing.T, e *remoteEnv, ed *client, _ bool) {
+			if err := e.local.server.sendRemoteUnpublish(t.Context(), e.local.server.loadRemoteConfig(), e.local.mustGetArticle(id)); err != nil {
+				t.Errorf("unpublish = %v", err)
+			}
+		}},
+		"restore": {article.StatusDraft, SyncActionRestoreArticle, func(t *testing.T, e *remoteEnv, ed *client, changed bool) {
+			err := e.local.server.restoreRemoteArticle(t.Context(), e.local.server.loadRemoteConfig(), e.local.mustGetArticle(id))
+			if changed != errors.Is(err, errRemoteChanged) || !changed && err != nil {
+				t.Errorf("restore = %v, connection changed %t", err, changed)
+			}
+		}},
+		"restore a missing article": {article.StatusDraft, SyncActionRestoreArticle, func(t *testing.T, e *remoteEnv, ed *client, changed bool) {
+			err := e.local.server.restoreRemoteArticle(t.Context(), e.local.server.loadRemoteConfig(), e.local.mustGetArticle(id))
+			if changed != errors.Is(err, errRemoteChanged) || !changed && err != nil {
+				t.Errorf("restore = %v, connection changed %t", err, changed)
+			}
+		}},
+	} {
+		for _, changed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/other server %t", name, changed), func(t *testing.T) {
+				t.Parallel()
+				e := newPCUXEnv(t, "yamada", auth.RoleEditor)
+				ed := e.local.loggedIn(chief)
+				newLivePairWith(t, e, article.Article{ID: id, Title: "送る記事", Slug: id, ContentMarkdown: "本文", Status: tc.status, AuthorID: chief.ID})
+				switch name {
+				case "restore":
+					if err := e.remote.server.articles.SoftDelete(id); err != nil {
+						t.Fatal(err)
+					}
+				case "restore a missing article":
+					if _, err := e.remote.db.Exec(`DELETE FROM articles WHERE id = ?`, id); err != nil {
+						t.Fatal(err)
+					}
+				case "publish", "save a draft":
+					if _, err := e.local.db.Exec(`UPDATE articles SET title = '直した記事', version = version + 1`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := pcArticles(t, e)
+				change := toOtherServer(t)
+				if !changed {
+					token := e.remote.token("suzuki", auth.RoleEditor)
+					change = func(cfg remoteConfig) remoteConfig { cfg.Token = token; return cfg }
+				}
+				changeConnectionOn(t, e, tc.action, change)
+				tc.send(t, e, ed, changed)
+				after := pcArticles(t, e)
+				if recorded := !slices.Equal(after, before); recorded == changed {
+					t.Errorf("sync records on this PC = %q, before %q; connected to another server %t", after, before, changed)
+				}
+				if changed || name != "publish" {
+					return
+				}
+				if status, message := resend(t, e, ed); status != http.StatusOK {
+					t.Errorf("sending again = %d %q, want no conflict with this PC's own article", status, message)
 				}
 			})
 		}

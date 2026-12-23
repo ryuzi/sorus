@@ -1407,9 +1407,9 @@ func (s *Server) noteEditCheckout(ctx context.Context, id string, user *auth.Use
 				}
 			}
 		}
-		s.noteRemoteCheckout(ctx, id, holder, true, at)
+		s.noteRemoteCheckout(ctx, res.cfg, id, holder, true, at)
 	case p.CheckedOutClient != mine:
-		s.noteRemoteCheckout(ctx, id, "", false, time.Time{})
+		s.noteRemoteCheckout(ctx, res.cfg, id, "", false, time.Time{})
 	}
 }
 

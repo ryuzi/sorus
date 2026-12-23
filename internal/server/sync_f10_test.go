@@ -49,7 +49,7 @@ func TestRemoteReceiveRefusesStoredRowChange(t *testing.T) {
 	if _, err := e.local.server.locker.Acquire(t.Context(), id, studentA.ID); err != nil {
 		t.Fatal(err)
 	}
-	err = e.local.server.receiveArticle(t.Context(), p, changed, studentA.ID, "公開サーバーから取り込み", &fp)
+	err = e.local.server.receiveArticle(t.Context(), e.local.server.loadRemoteConfig(), p, changed, studentA.ID, "公開サーバーから取り込み", &fp)
 	if !errors.Is(err, errLocalUnsent) {
 		t.Fatalf("receiveArticle = %v, want errLocalUnsent", err)
 	}

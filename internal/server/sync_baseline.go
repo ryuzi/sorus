@@ -108,31 +108,25 @@ func checkReceipt(ctx context.Context, q sqlx.QueryerContext, a *article.Article
 	return nil
 }
 
-// 同じ内容の原稿を受け取るときは記事の版を増やさず、同期の記録だけを更新する。
-func (s *Server) refreshMatchingRemoteReceipt(ctx context.Context, p *SyncPendingArticle, local *article.Article, userID string) error {
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := s.locker.RequireHeldIn(ctx, tx, local.ID, userID); err != nil {
-		return err
-	}
-	current, err := storedSyncArticle(ctx, tx, local.ID)
-	if err != nil {
-		return err
-	}
-	if (&article.Article{CheckedOutBy: current.CheckedOutBy, CheckedOutAt: current.CheckedOutAt}).IsCheckedOut(s.now()) ||
-		current.fingerprint() != p.fingerprint() {
-		return article.ErrChanged
-	}
-	if err := checkReceipt(ctx, tx, local); err != nil {
-		return err
-	}
-	if err := recordTransfer(ctx, tx, p.ID, p.Category, p.fingerprint(), p.UpdatedAt, p.AuthorID); err != nil {
-		return err
-	}
-	return tx.Commit()
+// 同じ内容の原稿を受け取るときは記事の版を増やさず、同期の記録だけを更新する。p を読んだ接続 cfg が変わっていれば何もしない（inRemoteTx）。
+func (s *Server) refreshMatchingRemoteReceipt(ctx context.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article, userID string) error {
+	return s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) error {
+		if err := s.locker.RequireHeldIn(ctx, tx, local.ID, userID); err != nil {
+			return err
+		}
+		current, err := storedSyncArticle(ctx, tx, local.ID)
+		if err != nil {
+			return err
+		}
+		if (&article.Article{CheckedOutBy: current.CheckedOutBy, CheckedOutAt: current.CheckedOutAt}).IsCheckedOut(s.now()) ||
+			current.fingerprint() != p.fingerprint() {
+			return article.ErrChanged
+		}
+		if err := checkReceipt(ctx, tx, local); err != nil {
+			return err
+		}
+		return recordTransfer(ctx, tx, p.ID, p.Category, p.fingerprint(), p.UpdatedAt, p.AuthorID)
+	})
 }
 
 func equalSyncDate(a, b *time.Time) bool {
@@ -146,40 +140,36 @@ func equalSyncDate(a, b *time.Time) bool {
 // together, provided no local edit or newer receipt arrived during the send.
 // The server already accepted, so a concurrent local save is a 409 that asks
 // for the next send to show the difference (same wording family as receive).
-func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncArticle, res SyncSubmitResponse) error {
+// cfg is the connection the article was sent to (inSentTx).
+func (s *Server) acceptSend(ctx context.Context, cfg remoteConfig, a *article.Article, sent SyncArticle, res SyncSubmitResponse) error {
 	const sentMeanwhile = "公開サーバーへは送れました。送っている間にこの PC でも保存されたため、次に送るときに内容を確認してください"
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	cur, err := storedSyncArticle(ctx, tx, a.ID)
-	if err != nil {
-		return err
-	}
-	if cur.fingerprint() != sent.fingerprint() || res.Article.ID != a.ID {
-		return echo.NewHTTPError(http.StatusConflict, sentMeanwhile)
-	}
-	if err := checkReceipt(ctx, tx, a); err != nil {
-		if errors.Is(err, article.ErrChanged) {
+	version := a.Version
+	err := s.inSentTx(ctx, cfg, func(tx *sqlx.Conn) error {
+		cur, err := storedSyncArticle(ctx, tx, a.ID)
+		if err != nil {
+			return err
+		}
+		if cur.fingerprint() != sent.fingerprint() || res.Article.ID != a.ID {
 			return echo.NewHTTPError(http.StatusConflict, sentMeanwhile)
 		}
-		return err
-	}
-	// スラッグを付け直すときは記事の版も進め、付け直す前に開いた編集画面からの保存（SaveIfUnchanged）を古い保存として断る。
-	version := a.Version
-	if a.Slug != res.Article.Slug {
-		if err := tx.GetContext(ctx, &version, "UPDATE articles SET slug=?, version = version + 1 WHERE id=? RETURNING version", res.Article.Slug, a.ID); err != nil {
-			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		if err := checkReceipt(ctx, tx, a); err != nil {
+			if errors.Is(err, article.ErrChanged) {
 				return echo.NewHTTPError(http.StatusConflict, sentMeanwhile)
 			}
 			return err
 		}
-	}
-	if err := recordTransfer(ctx, tx, a.ID, "", res.Fingerprint, res.Article.UpdatedAt, ""); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
+		// スラッグを付け直すときは記事の版も進め、付け直す前に開いた編集画面からの保存（SaveIfUnchanged）を古い保存として断る。
+		if a.Slug != res.Article.Slug {
+			if err := tx.GetContext(ctx, &version, "UPDATE articles SET slug=?, version = version + 1 WHERE id=? RETURNING version", res.Article.Slug, a.ID); err != nil {
+				if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+					return echo.NewHTTPError(http.StatusConflict, sentMeanwhile)
+				}
+				return err
+			}
+		}
+		return recordTransfer(ctx, tx, a.ID, "", res.Fingerprint, res.Article.UpdatedAt, "")
+	})
+	if err != nil {
 		return err
 	}
 	if a.Slug != res.Article.Slug {
@@ -196,43 +186,38 @@ func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncAr
 // 記事の内容は書き換えない。公開サーバーがスラッグを付け直したときだけ、送った後にこの PC で保存されていなければ、そのスラッグを
 // 使い（版も進め、付け直す前に開いた編集画面からの保存を古い保存として断る）、adopted を返す。公開サーバーが送った内容と違う形で
 // 保存した項目があれば、この PC の記事は基準と違う（送っていない変更がある）ままになり、次の下書きの同期で送り直す。
-// 送っている間に別の受け取り・送信が新しい基準を記録していたら、それを上書きしない（acceptUnpublish と同じ）。
-func (s *Server) acceptDraftSync(ctx context.Context, a *article.Article, sent SyncArticle, res SyncSubmitResponse) (adopted bool, err error) {
+// 送っている間に別の受け取り・送信が新しい基準を記録していたら、それを上書きしない（acceptUnpublish と同じ）。cfg は送った接続（inSentTx）。
+func (s *Server) acceptDraftSync(ctx context.Context, cfg remoteConfig, a *article.Article, sent SyncArticle, res SyncSubmitResponse) (adopted bool, err error) {
 	if res.Article.ID != a.ID || res.Fingerprint == "" || res.Article.UpdatedAt.IsZero() {
 		return false, errors.New("server: draft sync: the response has no baseline")
 	}
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	if err := checkReceipt(ctx, tx, a); err != nil {
-		if errors.Is(err, article.ErrChanged) {
-			return false, nil
+	version, kept := a.Version, false
+	err = s.inSentTx(ctx, cfg, func(tx *sqlx.Conn) error {
+		if err := checkReceipt(ctx, tx, a); err != nil {
+			if errors.Is(err, article.ErrChanged) {
+				kept = true
+				return nil
+			}
+			return err
 		}
-		return false, err
-	}
-	cur, err := storedSyncArticle(ctx, tx, a.ID)
-	if err != nil {
-		return false, err
-	}
-	version := a.Version
-	if a.Slug != res.Article.Slug && cur.fingerprint() == sent.fingerprint() {
-		err := tx.GetContext(ctx, &version, "UPDATE articles SET slug=?, version = version + 1 WHERE id=? RETURNING version", res.Article.Slug, a.ID)
-		switch {
-		case err == nil:
-			adopted = true
-		case strings.Contains(err.Error(), "UNIQUE constraint failed"):
-			// この PC のほかの記事が同じスラッグを使っている。この PC のスラッグのまま次に送り直す。
-		default:
-			return false, err
+		cur, err := storedSyncArticle(ctx, tx, a.ID)
+		if err != nil {
+			return err
 		}
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE articles SET remote_updated_at=?, remote_fingerprint=? WHERE id=?",
-		res.Article.UpdatedAt.UTC(), res.Fingerprint, a.ID); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(); err != nil {
+		if a.Slug != res.Article.Slug && cur.fingerprint() == sent.fingerprint() {
+			err := tx.GetContext(ctx, &version, "UPDATE articles SET slug=?, version = version + 1 WHERE id=? RETURNING version", res.Article.Slug, a.ID)
+			switch {
+			case err == nil:
+				adopted = true
+			case strings.Contains(err.Error(), "UNIQUE constraint failed"):
+				// この PC のほかの記事が同じスラッグを使っている。この PC のスラッグのまま次に送り直す。
+			default:
+				return err
+			}
+		}
+		return recordSentBaseline(ctx, tx, a.ID, &res.Article.UpdatedAt, res.Fingerprint)
+	})
+	if err != nil || kept {
 		return false, err
 	}
 	if adopted {
@@ -247,30 +232,42 @@ func (s *Server) acceptDraftSync(ctx context.Context, a *article.Article, sent S
 // する。公開サーバーの記事は取り下げる前の基準から状態だけが変わったものなので、直後に直して公開しても食い違いにならない（ほかの人が
 // その後に変えれば、今までどおり食い違いになる）。取り下げる前に読んだ基準（a）が保存したままのときだけ書き換え、その間に届いた
 // 新しい基準は上書きしない。PC の記事の書き込み（下書き・ゴミ箱）とは別に、公開サーバーの記事の状態として先に記録する。
-func (s *Server) acceptUnpublish(ctx context.Context, a *article.Article, res SyncPublishResponse) error {
+func (s *Server) acceptUnpublish(ctx context.Context, cfg remoteConfig, a *article.Article, res SyncPublishResponse) error {
 	if res.Article.ID != a.ID || res.Fingerprint == "" || res.Article.UpdatedAt.IsZero() {
 		return errors.New("server: remote unpublish: the response has no baseline")
 	}
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := checkReceipt(ctx, tx, a); err != nil {
-		if errors.Is(err, article.ErrChanged) {
-			return nil
+	return s.replaceSentBaseline(ctx, cfg, a, &res.Article.UpdatedAt, res.Fingerprint)
+}
+
+// replaceSentBaseline は、記事 a の照合の基準が読んだときのままなら、公開サーバー cfg の応答の at・fingerprint に書き換える（公開サーバーに
+// 写しが無ければ nil と空）。その間に届いた新しい基準は上書きしない。
+func (s *Server) replaceSentBaseline(ctx context.Context, cfg remoteConfig, a *article.Article, at *time.Time, fingerprint string) error {
+	kept := false
+	err := s.inSentTx(ctx, cfg, func(tx *sqlx.Conn) error {
+		if err := checkReceipt(ctx, tx, a); err != nil {
+			if errors.Is(err, article.ErrChanged) {
+				kept = true
+				return nil
+			}
+			return err
 		}
+		return recordSentBaseline(ctx, tx, a.ID, at, fingerprint)
+	})
+	if err != nil || kept {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE articles SET remote_updated_at=?, remote_fingerprint=? WHERE id=?",
-		res.Article.UpdatedAt.UTC(), res.Fingerprint, a.ID); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	a.RemoteUpdatedAt, a.RemoteFingerprint = &res.Article.UpdatedAt, res.Fingerprint
+	a.RemoteUpdatedAt, a.RemoteFingerprint = at, fingerprint
 	return nil
+}
+
+// recordSentBaseline は記事 id の照合の基準を、at・fingerprint にする。
+func recordSentBaseline(ctx context.Context, q dbConn, id string, at *time.Time, fingerprint string) error {
+	var stored any
+	if at != nil {
+		stored = at.UTC()
+	}
+	_, err := q.ExecContext(ctx, "UPDATE articles SET remote_updated_at=?, remote_fingerprint=? WHERE id=?", stored, fingerprint, id)
+	return err
 }
 
 // applyWire は記事 a を、送られた記事 w の内容にする。カテゴリは、記事を保存するトランザクションの中で決める（公開サーバーは
@@ -305,7 +302,9 @@ func (s *Server) applyWire(ctx context.Context, a *article.Article, w SyncArticl
 // そうでなければ、保存と同じトランザクションの中で保存済みの行と比べ、違えば（送った・受け取った後に
 // この PC で保存された）置き換えずに errLocalUnsent を返す。空の指紋は、同期の記録が無い記事のため、
 // 保存済みの行と合わず、同じく置き換えない。
-func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, local *article.Article, userID, comment string, expectedFP *string) error {
+//
+// 保存は、p を読んだ接続 cfg が変わっていないときだけ行う（whileConnected。変わっていれば errRemoteChanged）。
+func (s *Server) receiveArticle(ctx context.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article, userID, comment string, expectedFP *string) error {
 	next := article.Article{ID: p.ID, AuthorID: userID}
 	if local != nil {
 		next = *local
@@ -360,7 +359,7 @@ func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, loca
 		}
 		return nil
 	}
-	err := s.articles.SaveTransfer(ctx, &next, local, true, before, after)
+	err := s.whileConnected(cfg, func() error { return s.articles.SaveTransfer(ctx, &next, local, true, before, after) })
 	switch {
 	case errors.Is(err, lock.ErrNotLockHolder):
 		if info, cerr := s.locker.Check(ctx, p.ID, userID); cerr == nil && info.IsLocked && !info.IsOwnLock {

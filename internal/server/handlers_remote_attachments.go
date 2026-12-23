@@ -323,7 +323,7 @@ func (s *Server) receiveRemoteAttachment(ctx context.Context, cfg remoteConfig, 
 			os.Remove(dst)
 		}
 	}()
-	err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
+	err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) error {
 		var count int
 		if err := tx.GetContext(ctx, &count, `SELECT COUNT(*) FROM attachments WHERE article_id = ?`, articleID); err != nil {
 			return err

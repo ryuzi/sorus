@@ -341,7 +341,7 @@ func (s *Server) takeSiteState(ctx context.Context, cfg remoteConfig, state *Syn
 	}
 	var applied map[string]string
 	placed := false
-	err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
+	err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) error {
 		now, err := s.loadRemoteRecords(ctx, tx)
 		if err != nil {
 			return err

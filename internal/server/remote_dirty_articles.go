@@ -578,7 +578,7 @@ func (s *Server) sendRemoteDraft(ctx context.Context, cfg remoteConfig, a *artic
 	if err := s.settleSentCategory(ctx, cfg, a, &wire, out); err != nil {
 		return res, err
 	}
-	res.SlugAdopted, err = s.acceptDraftSync(ctx, a, wire, out)
+	res.SlugAdopted, err = s.acceptDraftSync(ctx, cfg, a, wire, out)
 	return res, err
 }
 
@@ -613,7 +613,7 @@ func (s *Server) sendRemoteDelete(ctx context.Context, cfg remoteConfig, item re
 			Message: fmt.Sprintf("公開サーバーのゴミ箱への移動の応答が記事 %s のものではありません（action=%q article=%q status=%q）",
 				id, out.Action, out.ArticleID, out.Status)}
 	}
-	s.noteRemoteCheckout(ctx, id, "", false, time.Time{})
+	s.noteRemoteCheckout(ctx, cfg, id, "", false, time.Time{})
 	return nil
 }
 
@@ -660,7 +660,7 @@ func (s *Server) restoreRemoteArticle(ctx context.Context, cfg remoteConfig, a *
 	var re *remoteError
 	switch {
 	case errors.As(err, &re) && re.Status == http.StatusNotFound && re.Code == SyncArticleNotFoundCode:
-		return s.forgetRemoteBaseline(ctx, a)
+		return s.replaceSentBaseline(ctx, cfg, a, nil, "")
 	case errors.As(err, &re) && re.Status == http.StatusForbidden:
 		// 公開サーバーが扱わせない写し（ほかの人の記事）は戻さない。内容を送れば、公開サーバーが同じく断る。
 		return nil
@@ -678,31 +678,7 @@ func (s *Server) restoreRemoteArticle(ctx context.Context, cfg remoteConfig, a *
 	if out.Fingerprint != wire.fingerprint() && out.Fingerprint != a.RemoteFingerprint {
 		return nil
 	}
-	// 取り下げの応答と同じく、照合の基準が読んだときのままなら書き換える（acceptUnpublish）。
-	return s.acceptUnpublish(ctx, a, SyncPublishResponse{Article: SyncArticleRef{ID: a.ID, UpdatedAt: *out.UpdatedAt}, Fingerprint: out.Fingerprint})
-}
-
-// forgetRemoteBaseline は、公開サーバーに写しが無くなった記事 a の照合の基準を消す。基準が読んだときのままのときだけ消す。
-func (s *Server) forgetRemoteBaseline(ctx context.Context, a *article.Article) error {
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := checkReceipt(ctx, tx, a); err != nil {
-		if errors.Is(err, article.ErrChanged) {
-			return nil
-		}
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE articles SET remote_updated_at=NULL, remote_fingerprint='' WHERE id=?", a.ID); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	a.RemoteUpdatedAt, a.RemoteFingerprint = nil, ""
-	return nil
+	return s.replaceSentBaseline(ctx, cfg, a, out.UpdatedAt, out.Fingerprint)
 }
 
 // settleRemoteRestore は、この PC でゴミ箱から戻した記事 a の公開サーバーの写しを、まだ戻せていなければ（送れなかった記録の
@@ -902,7 +878,7 @@ func (s *Server) discardRemoteCopies(ctx context.Context, ids []string) {
 	defer cancel()
 	items := s.remoteDirtyArticles()
 	for _, id := range ids {
-		s.noteRemoteCheckout(ctx, id, "", false, time.Time{})
+		s.noteRemoteCheckout(ctx, s.loadRemoteConfig(), id, "", false, time.Time{})
 		if item := items[id]; item.Op == remoteArticlePurge && item.Retryable() && sendCtx.Err() == nil {
 			s.retryTrackedDraft(sendCtx, item)
 		}

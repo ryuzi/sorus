@@ -13,6 +13,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"sorus/internal/article"
+	"sorus/internal/database"
 )
 
 // この PC が覚える、公開サーバーのカテゴリ（表 remote_categories。schemaV25）。
@@ -142,31 +143,58 @@ func pendingCategoryChanges(ctx context.Context, q sqlx.QueryerContext) ([]SyncC
 	return changes, nil
 }
 
-// whileConnected は、公開サーバーへの接続（接続先と招待）が cfg のままなら fn を実行する。変わっていれば、前の公開サーバーの応答を
-// 取り込んだり記録したりしないよう、何もせずに errRemoteChanged を返す。cfg の応答を使う書き込みは、すべてこの中で行う。fn の間は
-// 接続を変えられない（saveRemoteConfig）。fn は remoteDirtyMu を取らず、通信もしない。
+// 公開サーバーの応答を使う書き込みは、すべて次のどちらかの中で行う。応答を待っている間に接続が変わっていれば、前の公開サーバーの応答を
+// 今の公開サーバーのものとして取り込んだり記録したりしないよう、何もせずに errRemoteChanged を返す。
+//
+//   - whileConnected（inRemoteTx）: 公開サーバーから読んだ内容。接続先と招待のどちらが変わっても書かない（読める記事は招待で違う）。
+//   - whileSameServer（inSentTx）: この PC が送った結果（次に送るときの照合の基準・カテゴリの記録）。接続先が変わったときだけ書かない。
+//     招待だけを変えたときは、送った先が今の公開サーバーなので書く（書かないと、次に送るときに自分が送った内容と食い違う）。
+//     送り直しを待つ記録（recordRemoteArticleResult）も、同じロックの中で接続先が変わっていないことを確かめる。
+//
+// fn の間は接続を変えられない（saveRemoteConfig）。fn は remoteDirtyMu を取らず、通信もしない。
+
 func (s *Server) whileConnected(cfg remoteConfig, fn func() error) error {
+	return s.holdConnection(func(now remoteConfig) bool { return now == cfg }, fn)
+}
+
+func (s *Server) whileSameServer(cfg remoteConfig, fn func() error) error {
+	return s.holdConnection(func(now remoteConfig) bool { return now.URL == cfg.URL }, fn)
+}
+
+func (s *Server) holdConnection(same func(now remoteConfig) bool, fn func() error) error {
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
-	if s.loadRemoteConfig() != cfg {
+	if !same(s.loadRemoteConfig()) {
 		return errRemoteChanged
 	}
 	return fn()
 }
 
-// inRemoteTx は whileConnected の fn を、1つのトランザクションの中で実行する。
-func (s *Server) inRemoteTx(ctx context.Context, cfg remoteConfig, fn func(tx *sqlx.Tx) error) error {
-	return s.whileConnected(cfg, func() error {
-		tx, err := s.db.BeginTxx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if err := fn(tx); err != nil {
-			return err
-		}
-		return tx.Commit()
-	})
+func (s *Server) inRemoteTx(ctx context.Context, cfg remoteConfig, fn func(conn *sqlx.Conn) error) error {
+	return s.whileConnected(cfg, func() error { return s.immediateTx(ctx, fn) })
+}
+
+func (s *Server) inSentTx(ctx context.Context, cfg remoteConfig, fn func(conn *sqlx.Conn) error) error {
+	return s.whileSameServer(cfg, func() error { return s.immediateTx(ctx, fn) })
+}
+
+// immediateTx は fn を1つの書き込みトランザクションの中で実行する。同期は途中のどこでも取り消されるため、取り消されても開いたままの
+// トランザクションを残さず、確定したかどうかを正しく返す database.BeginImmediate を使う。
+func (s *Server) immediateTx(ctx context.Context, fn func(conn *sqlx.Conn) error) error {
+	conn, err := s.db.Connx(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	tx, err := database.BeginImmediate(ctx, conn)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(conn); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // alignCategories は、この PC のカテゴリを公開サーバーの今の状態 got に揃え、記録を進める。canPush は、この PC の変更を反映できるか。
@@ -433,7 +461,7 @@ func (s *Server) settleSentCategory(ctx context.Context, cfg remoteConfig, a *ar
 	if placed == nil {
 		return nil
 	}
-	err := s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
+	err := s.inSentTx(ctx, cfg, func(tx *sqlx.Conn) error {
 		if res.CategoryCreated {
 			return recordRemoteCategory(ctx, tx, placed.UID, categoryFieldValues(*placed))
 		}
@@ -453,7 +481,7 @@ func (s *Server) settleSentCategory(ctx context.Context, cfg remoteConfig, a *ar
 		a.CategoryID = id
 		return err
 	})
-	if err != nil && !errors.Is(err, errRemoteChanged) {
+	if err != nil {
 		return fmt.Errorf("server: record category of sent article %s: %w", a.ID, err)
 	}
 	return nil

@@ -594,7 +594,7 @@ func (s *Server) confirmWithdrawn(ctx context.Context, cfg remoteConfig, ids []s
 // 編集ロック・未送信の変更・同期の記録を読むのと同じ書き込みトランザクションで削除する。
 func (s *Server) purgeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, remoteUserID, rawListed string, confirmed []string) (article.PurgeResult, error) {
 	var purged article.PurgeResult
-	err := s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) (err error) {
+	err := s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) (err error) {
 		if purged.IDs, err = s.withdrawnMirrors(ctx, tx, remoteUserID, rawListed, confirmed); err != nil || len(purged.IDs) == 0 {
 			return err
 		}
@@ -637,7 +637,7 @@ func (s *Server) recordRemoteAuthors(ctx context.Context, cfg remoteConfig, arti
 	if err != nil {
 		return err
 	}
-	return s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
+	return s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) error {
 		_, err := tx.ExecContext(ctx, `UPDATE articles AS a SET remote_author_id = j.value
 			FROM json_each(?) j WHERE a.id = j.key AND a.remote_author_id != j.value`, string(raw))
 		return err
@@ -878,6 +878,8 @@ type AutoReceiveResult struct {
 	CheckedOutBy string
 	// Server は公開サーバーの今の記事（読めたときだけ）。差分・閲覧専用の表示に使う。
 	Server *SyncPendingArticle
+	// cfg は Server を読んだ接続。
+	cfg remoteConfig
 	// ImagesFailed は受け取った記事の画像のうち、取得できなかった数。
 	ImagesFailed int
 }
@@ -939,7 +941,7 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 		res.Status = AutoReceiveNotFound
 		return res, nil
 	}
-	res.Server = p
+	res.Server, res.cfg = p, cfg
 	clientID := s.remoteClientID(ctx)
 	if p.CheckedOutBy != "" && p.CheckedOutClient != clientID {
 		res.Status, res.CheckedOutBy = AutoReceiveCheckedOut, p.CheckedOutBy
@@ -1114,14 +1116,10 @@ func (s *Server) remoteReadableBy(user *auth.User, cfg remoteConfig, p *SyncPend
 // mirrorRemoteArticle は公開サーバーの記事 p で、この PC の記事 local を置き換える（local が nil なら作る）。userID は記録者
 // （新しく作る記事の執筆者）。置き換えるときは編集ロックを操作の間だけ獲得し、local の同期の記録（RemoteFingerprint）を受け取りを
 // 許す指紋として、保存と同じトランザクションの中で保存済みの行と比べる（その間にこの PC で保存されていれば errLocalUnsent）。
-// 画像は取得しない（呼び出し側が先に取得するか、バックグラウンドの待ち行列に入れる）。p を読んだ接続 cfg が変わっていれば何もしない
-// （whileConnected）。
+// 画像は取得しない（呼び出し側が先に取得するか、バックグラウンドの待ち行列に入れる）。p を読んだ接続 cfg が変わっていれば何もしない。
 func (s *Server) mirrorRemoteArticle(ctx context.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article, userID, comment string) error {
-	receive := func(local *article.Article, expect *string) error {
-		return s.whileConnected(cfg, func() error { return s.receiveArticle(ctx, p, local, userID, comment, expect) })
-	}
 	if local == nil {
-		if err := receive(nil, nil); err != nil {
+		if err := s.receiveArticle(ctx, cfg, p, nil, userID, comment, nil); err != nil {
 			return err
 		}
 	} else {
@@ -1138,7 +1136,7 @@ func (s *Server) mirrorRemoteArticle(ctx context.Context, cfg remoteConfig, p *S
 		next := *local
 		next.LockedBy, next.LockedAt = locked.LockedBy, locked.LockedAt
 		expect := local.RemoteFingerprint
-		if err := receive(&next, &expect); err != nil {
+		if err := s.receiveArticle(ctx, cfg, p, &next, userID, comment, &expect); err != nil {
 			return err
 		}
 	}
@@ -1150,13 +1148,12 @@ func (s *Server) mirrorRemoteArticle(ctx context.Context, cfg remoteConfig, p *S
 }
 
 // adoptMatchingRemoteReceipt は、内容が公開サーバーの記事 p と同じこの PC の記事 local の同期の記録を、記事の版を増やさずに p に
-// そろえる（refreshMatchingRemoteReceipt）。編集ロックは操作の間だけ獲得する。p を読んだ接続 cfg が変わっていれば何もしない
-// （whileConnected）。
+// そろえる（refreshMatchingRemoteReceipt）。編集ロックは操作の間だけ獲得する。p を読んだ接続 cfg が変わっていれば何もしない。
 func (s *Server) adoptMatchingRemoteReceipt(ctx context.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article, userID string) error {
 	release, err := s.lockForSync(ctx, p.ID, userID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return s.whileConnected(cfg, func() error { return s.refreshMatchingRemoteReceipt(ctx, p, local, userID) })
+	return s.refreshMatchingRemoteReceipt(ctx, cfg, p, local, userID)
 }

@@ -324,7 +324,7 @@ func (s *Server) clearMediaMetaDirty(ctx context.Context, cfg remoteConfig, sent
 	}
 	raw, err := json.Marshal(done)
 	if err == nil {
-		err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
+		err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) error {
 			_, err := tx.ExecContext(ctx, `UPDATE media AS m SET local_dirty_meta = 0 FROM json_each(?) j
 				WHERE m.id = json_extract(j.value, '$.id') AND m.local_dirty_meta != 0
 					AND m.alt IS json_extract(j.value, '$.alt') AND m.caption IS json_extract(j.value, '$.caption')
@@ -449,7 +449,7 @@ func (s *Server) receiveRemoteMediaPage(ctx context.Context, cfg remoteConfig, i
 		names []string
 	}
 	var files []mediaFiles
-	err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
+	err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) error {
 		var tombstoned []string
 		if err := tx.SelectContext(ctx, &tombstoned, `SELECT media_id FROM media_tombstones
 			WHERE media_id IN (SELECT value FROM json_each(?))`, string(rawIDs)); err != nil {
@@ -606,7 +606,7 @@ func (s *Server) sendMediaTombstones(ctx context.Context, cfg remoteConfig) (int
 		if err != nil {
 			return settledTotal, err
 		}
-		err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
+		err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) error {
 			r, err := tx.ExecContext(ctx, `UPDATE media_tombstones SET remote_deleted_at = CURRENT_TIMESTAMP
 				WHERE remote_deleted_at IS NULL AND media_id IN (SELECT value FROM json_each(?))`, string(raw))
 			if err != nil {

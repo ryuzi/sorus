@@ -114,6 +114,8 @@ func (s *Server) handleRemoteResolveProposal(c echo.Context) error {
 		flash = flashRemoteProposalLocalUnsent
 	case localFailed:
 		flash = flashRemoteProposalLocalFailed
+	case localServerChanged:
+		flash = flashRemoteProposalServerChanged
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/manuscripts?flash="+flash)
 }
@@ -147,6 +149,8 @@ const (
 	localUnsent
 	// localFailed は、この PC の同じ記事を置き換えられなかった（読み書きの失敗）。何も変えていない。
 	localFailed
+	// localServerChanged は、反映している間に公開サーバーへの接続が変わったため、この PC の同じ記事を変えていない。
+	localServerChanged
 )
 
 // errLocalUnsent は、この PC の記事が最後に公開サーバーへ送った・受け取ったときから変わっている（記録が無いときも）ため、
@@ -188,6 +192,8 @@ func localResult(c echo.Context, id string, err error) int {
 		errors.As(err, &he) && he.Code == http.StatusConflict:
 		// 送っていない変更がある・確かめた後に保存された・この PC でほかの人が編集中。
 		return localUnsent
+	case errors.Is(err, errRemoteChanged):
+		return localServerChanged
 	}
 	c.Logger().Warnf("remote resolve proposal %s: update local article: %v", id, err)
 	return localFailed
@@ -215,7 +221,7 @@ func (s *Server) replaceLocalWithRemote(c echo.Context, cfg remoteConfig, p *Syn
 	}
 	next := *local
 	next.LockedBy, next.LockedAt = locked.LockedBy, locked.LockedAt
-	if err := s.receiveArticle(ctx, p, &next, currentUser(c).ID, comment, expectedFP); err != nil {
+	if err := s.receiveArticle(ctx, cfg, p, &next, currentUser(c).ID, comment, expectedFP); err != nil {
 		return err
 	}
 	s.reindexArticle(c, p.ID)

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/auth"
@@ -268,10 +269,18 @@ type settingExecer interface {
 
 // upsertSetting は settings の key に value を保存する。
 func upsertSetting(db settingExecer, key, value string) error {
-	_, err := db.Exec(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, key, value)
+	_, err := db.Exec(upsertSettingSQL, key, value)
 	return err
 }
+
+// upsertSettingIn は upsertSetting と同じことを、取り消せる ctx で q（書き込みトランザクションの接続など）に行う。
+func upsertSettingIn(ctx context.Context, q sqlx.ExecerContext, key, value string) error {
+	_, err := q.ExecContext(ctx, upsertSettingSQL, key, value)
+	return err
+}
+
+const upsertSettingSQL = `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+	ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`
 
 // configured は公開先が選ばれていて、反映に必要な値がそろっているか。
 func (c publishConfig) configured() bool {

@@ -275,8 +275,8 @@ type Server struct {
 	settingTokenKey []byte
 	themeDigests    themeDigestCache
 	// remoteDirtyMu は公開サーバーと最後にそろった値の記録（remote_settings・remote_categories）、未反映の画像の印、接続の設定、
-	// 公開サーバーの応答から取り込む・記録する書き込み（whileConnected）を排他する。remoteDirtyRev は画像の印を付けるたびに増え、反映の途中で付いた印を、反映の完了で消さないために使う
-	// （handlers_remote.go）。テーマのファイルも変えるときは、themeMu を先に取る。
+	// 公開サーバーの応答から取り込む・記録する書き込み（whileConnected・whileSameServer）を排他する。remoteDirtyRev は画像の印を
+	// 付けるたびに増え、反映の途中で付いた印を、反映の完了で消さないために使う（handlers_remote.go）。テーマのファイルも変えるときは、themeMu を先に取る。
 	remoteDirtyMu        sync.Mutex
 	remoteDirtyRev       uint64
 	remoteDestinationRev uint64

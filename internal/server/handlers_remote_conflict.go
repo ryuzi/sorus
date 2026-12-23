@@ -383,6 +383,9 @@ func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *ar
 		if errors.Is(err, errLocalUnsent) || errors.Is(err, article.ErrChanged) {
 			return unsent
 		}
+		if errors.Is(err, errRemoteChanged) {
+			return i18n.Translate(lang, "remote_note_server_changed")
+		}
 		var he *echo.HTTPError
 		if errors.As(err, &he) {
 			// he.Message はこの PC で作った文言か、公開サーバーの応答の文言のどちらか。
@@ -442,6 +445,9 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 	out, err := s.sendTrackedRemoteArticle(ctx, cfg, a, remoteSendOptions{Base: base, BaseFingerprint: remoteBaseFingerprint(c, a), Force: canTakeoverCheckout(c, currentUser(c))}, c.Logger().Warnf)
 	if errors.Is(err, article.ErrChanged) {
 		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_dirty_article_changed"))
+	}
+	if errors.Is(err, errRemoteChanged) {
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_error_server_changed"))
 	}
 	if err != nil {
 		return s.remoteSyncFailure(c, err, a)

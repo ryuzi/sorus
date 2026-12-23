@@ -63,17 +63,17 @@ func (s *Server) remoteAIStateSaved() *remoteAIState {
 }
 
 // recordRemoteAIState は公開サーバーの状態 state の AI 機能の状態を記録する（同じなら何も書かない）。
-func recordRemoteAIState(ctx context.Context, tx *sqlx.Tx, state *SyncSiteState) error {
+func recordRemoteAIState(ctx context.Context, q dbConn, state *SyncSiteState) error {
 	b, err := json.Marshal(remoteAIState{Enabled: state.Settings[settingAIEnabled] != "0" && !state.AIForcedOff, ForcedOff: state.AIForcedOff})
 	if err != nil {
 		return err
 	}
 	var saved string
-	err = tx.GetContext(ctx, &saved, `SELECT value FROM settings WHERE key = ?`, remoteSettingAIState)
+	err = sqlx.GetContext(ctx, q, &saved, `SELECT value FROM settings WHERE key = ?`, remoteSettingAIState)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) || saved == string(b) {
 		return err
 	}
-	return upsertSetting(tx, remoteSettingAIState, string(b))
+	return upsertSettingIn(ctx, q, remoteSettingAIState, string(b))
 }
 
 // remoteRevokeMCPPending は、次の反映で公開サーバーの外部 AI 連携の取り消しを頼むか。

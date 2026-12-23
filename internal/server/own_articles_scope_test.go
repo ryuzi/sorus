@@ -74,10 +74,10 @@ func TestOwnArticlesRecoverExistingCheckoutsForOneLocalUser(t *testing.T) {
 	// 古い PC で受け取った下書きと、印だけあってまだこの PC に写していないページ。
 	post := checkout("legacy-post", article.KindPost)
 	expectStatus(t, ed.postJSON("/admin/remote/pending/"+post+"/import", nil, nil), http.StatusOK)
-	s.noteRemoteCheckout(t.Context(), post, "", false, time.Time{})
+	s.noteRemoteCheckout(t.Context(), s.loadRemoteConfig(), post, "", false, time.Time{})
 	page := checkout("legacy-page", article.KindPage)
 	other := checkout("other-editor", article.KindPost)
-	s.noteRemoteCheckout(t.Context(), other, admin.ID, true, s.now())
+	s.noteRemoteCheckout(t.Context(), s.loadRemoteConfig(), other, admin.ID, true, s.now())
 	expectOwnList(t, e.local, ed, []string{post}, []string{page})
 	expectOwnList(t, e.local, boss, []string{other}, nil)
 	if held := s.heldRemoteCheckouts(t.Context(), chief.ID); len(held) != 2 || !slices.Contains(held, post) || !slices.Contains(held, page) {

@@ -50,7 +50,7 @@ func TestSyncReceiveChecksCurrentLockAndCheckout(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err = s.receiveArticle(ctx, &p, local, studentA.ID, "取り込み", nil)
+			err = s.receiveArticle(ctx, s.loadRemoteConfig(), &p, local, studentA.ID, "取り込み", nil)
 			got := env.mustGetArticle(id)
 			if state == "held" {
 				if err != nil || got.ContentMarkdown != wire.ContentMarkdown || got.RemoteFingerprint != wire.fingerprint() {
@@ -209,10 +209,10 @@ func TestRemoteMigratedArticleFirstTransfer(t *testing.T) {
 	}
 	p := SyncPendingArticle{SyncArticle: wire, UpdatedAt: version.Add(time.Hour)}
 	p.ContentMarkdown = "Server text"
-	if err := s.receiveArticle(t.Context(), &p, a, "editor", "proposal", &a.RemoteFingerprint); !errors.Is(err, errLocalUnsent) {
+	if err := s.receiveArticle(t.Context(), s.loadRemoteConfig(), &p, a, "editor", "proposal", &a.RemoteFingerprint); !errors.Is(err, errLocalUnsent) {
 		t.Fatalf("unconfirmed migrated copy: %v", err)
 	}
-	if err := s.receiveArticle(t.Context(), &p, a, "editor", "pull", nil); err != nil {
+	if err := s.receiveArticle(t.Context(), s.loadRemoteConfig(), &p, a, "editor", "pull", nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.articles.GetByID("old")
@@ -445,7 +445,7 @@ func TestSyncBaselineAcceptSendSlugBumpsVersion(t *testing.T) {
 	adopted.Slug = "server-slug"
 	res := SyncSubmitResponse{Fingerprint: adopted.fingerprint(), Article: SyncArticleRef{ID: read.ID, Slug: "server-slug", UpdatedAt: time.Now().UTC()}}
 	caller := *read
-	if err := env.server.acceptSend(ctx, &caller, sent, res); err != nil {
+	if err := env.server.acceptSend(ctx, env.server.loadRemoteConfig(), &caller, sent, res); err != nil {
 		t.Fatalf("acceptSend: %v", err)
 	}
 	got := env.mustGetArticle(a.ID)
@@ -485,7 +485,7 @@ func TestSyncBaselineDraftSyncKeepsLaterLocalSave(t *testing.T) {
 	res := SyncSubmitResponse{Action: SyncActionSaveDraft, Fingerprint: "server-fp",
 		Article: SyncArticleRef{ID: id, Slug: "draft-slug-2", UpdatedAt: at}}
 	first := *read
-	adopted, err := s.acceptDraftSync(ctx, &first, sent, res)
+	adopted, err := s.acceptDraftSync(ctx, s.loadRemoteConfig(), &first, sent, res)
 	if err != nil || adopted {
 		t.Fatalf("acceptDraftSync = %v, %v", adopted, err)
 	}
@@ -499,13 +499,13 @@ func TestSyncBaselineDraftSyncKeepsLaterLocalSave(t *testing.T) {
 
 	stale := *read
 	res.Fingerprint, res.Article.UpdatedAt = "older-fp", at.Add(-time.Minute)
-	if adopted, err := s.acceptDraftSync(ctx, &stale, sent, res); err != nil || adopted {
+	if adopted, err := s.acceptDraftSync(ctx, s.loadRemoteConfig(), &stale, sent, res); err != nil || adopted {
 		t.Fatalf("acceptDraftSync with a stale receipt = %v, %v", adopted, err)
 	}
 	if got := env.mustGetArticle(id); got.RemoteFingerprint != "server-fp" {
 		t.Fatalf("a stale draft sync overwrote the newer baseline: %q", got.RemoteFingerprint)
 	}
-	if _, err := s.acceptDraftSync(ctx, &stale, sent, SyncSubmitResponse{Article: SyncArticleRef{ID: id, UpdatedAt: at}}); err == nil {
+	if _, err := s.acceptDraftSync(ctx, s.loadRemoteConfig(), &stale, sent, SyncSubmitResponse{Article: SyncArticleRef{ID: id, UpdatedAt: at}}); err == nil {
 		t.Fatal("accepted a response without a fingerprint")
 	}
 }
