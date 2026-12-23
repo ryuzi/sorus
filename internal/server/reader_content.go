@@ -143,8 +143,8 @@ func (s *Server) readerGalleries(ctx context.Context, external bool) (top [][]ma
 	return top, inArticles, nil
 }
 
-// staticChangesPending は、公開先へまだ送っていない、読者に見える変更があるか。
+// staticChangesPending は、公開先へまだ送っていない、読者に見える変更があるか。調べられなければ、あるとは言わずにエラーを返す。
 func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool, error) {
 	content, err := s.readerContent(context.WithValue(ctx, exportNowKey{}, now.UTC()), s.loadPublishConfig().destinationID(), s.getBaseURL())
-	return content != s.getSetting(publishSettingReflected, ""), err
+	return err == nil && content != s.getSetting(publishSettingReflected, ""), err
 }

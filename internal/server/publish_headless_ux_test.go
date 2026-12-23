@@ -190,7 +190,7 @@ func TestPublishSummaryAllStates(t *testing.T) {
 			setReaderSite(t, s, testReaderSite)
 			reflected(t, s, netlify)
 		}, want: "external"},
-		{name: "unknown", method: publishMethodStatic, status: publishStatus{Last: ok}, ctx: func() context.Context {
+		{name: "unknown", method: publishMethodStatic, status: publishStatus{Last: ok}, setup: func(t *testing.T, s *Server) { reflected(t, s, netlify) }, ctx: func() context.Context {
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 			return ctx
