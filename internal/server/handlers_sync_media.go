@@ -285,8 +285,8 @@ func (r fetchedMediaRow) syncMedia() SyncMedia {
 //   - 読者に見えている記事（article.VisibleCondition）の本文かアイキャッチで使われている画像（visibleArticleMediaIDs）
 //   - タグの付いた画像（公開サイトのギャラリーはタグで画像を選ぶ）
 //
-// MediaIDs があれば、返す行をその画像だけに絞り、公開サーバーで消したものを Deleted で返す（PC は、一覧から無くなった画像が消されたのか、
-// 登録したことが無いのかを見分ける）。
+// MediaIDs があれば、返す行をその画像だけに絞り、公開サーバーで消したものを Deleted、あるが書き手には返さないものを Hidden（ID だけ）で返す
+// （PC は、一覧に無い画像が消されたのか、読めないだけなのか、登録したことが無いのかを見分ける）。
 //
 // PC は返した行のファイルを、同じ境界で同期のメディアのファイルの取得（handleSyncMediaFile）から受け取る。
 func (s *Server) syncFetchMedia(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
@@ -323,8 +323,14 @@ func (s *Server) syncFetchMedia(c echo.Context, claims *auth.Claims, req *SyncRe
 		if err != nil {
 			return fmt.Errorf("server: sync fetch media: %w", err)
 		}
-		where += ` AND (` + syncWriterMediaSQL + ` OR m.id IN (SELECT value FROM json_each(?)))`
+		readable := ` AND (` + syncWriterMediaSQL + ` OR m.id IN (SELECT value FROM json_each(?)))`
 		args = append(args, syncUserID(claims), string(list))
+		if len(req.MediaIDs) > 0 {
+			if err := s.db.SelectContext(ctx, &res.Hidden, `SELECT m.id FROM media m`+where+readable+` IS NOT TRUE ORDER BY m.rowid`, args...); err != nil {
+				return fmt.Errorf("server: sync fetch media: hidden: %w", err)
+			}
+		}
+		where += readable
 	}
 	if err := s.db.GetContext(ctx, &res.Total, `SELECT COUNT(*) FROM media m`+where, args...); err != nil {
 		return fmt.Errorf("server: sync fetch media: count: %w", err)

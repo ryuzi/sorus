@@ -641,8 +641,8 @@ type mediaLibraryData struct {
 	AllURL            string
 	UntaggedURL       string
 	UntaggedCount     int
-	// Locked は、この PC では削除できない画像の ID（lockedMedia）。
-	Locked map[string]bool
+	// Locked は、この PC では削除できない画像の ID と理由（lockedMedia）。
+	Locked map[string]string
 	// Syncing は、公開サーバーのメディアライブラリの取り込みがまだ続いているか、このページの画像のファイルを取得している途中か。
 	// 画面は少し後に一覧を読み直す（取り込み終えた画像が出る）。
 	Syncing bool
@@ -1072,8 +1072,8 @@ func (s *Server) handleMediaDelete(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if locked[id] {
-		return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, "media_delete_locked"))
+	if reason := locked[id]; reason != "" {
+		return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, reason))
 	}
 	// 記録を先に消し、以後は公開ページが消えたファイルを参照しないようにする。
 	if err := s.deleteMediaRecord(c.Request().Context(), id); err != nil {

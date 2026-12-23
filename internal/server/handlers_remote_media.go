@@ -97,12 +97,14 @@ func taggedAny(aiTags string, tags []string) bool {
 	return slices.ContainsFunc(tags, func(tag string) bool { return mediaTagged(aiTags, tag) })
 }
 
-// unsentGalleryMedia は、ギャラリーに要るのに公開サーバーに無い、この PC から送れる画像があるか（ほかの PC で消した画像は数えない）。
+// unsentGalleryMedia は、ギャラリーに要るのに公開サーバーへ届いていない、この PC から送れる画像があるか（ほかの PC で消した画像は数えない）。
+// 公開サーバーにあるか確かめていない画像は、説明を変えたものだけを数える（media_descriptions.go の初めの決まり）。
 // 管理画面を開くたびに調べるため、本文の解析は、書かれているタグの画像がまだ公開サーバーに無い記事だけにする。
 func (s *Server) unsentGalleryMedia(ctx context.Context) (bool, error) {
 	var unsent []*mediaRecord
-	if err := s.db.SelectContext(ctx, &unsent, `SELECT id, path_original, path_large, path_medium, path_small, ai_tags FROM media
-		WHERE ai_tags != '' AND id NOT IN (SELECT media_id FROM remote_media)`); err != nil {
+	if err := s.db.SelectContext(ctx, &unsent, `SELECT id, path_original, path_large, path_medium, path_small, ai_tags FROM media m
+		WHERE ai_tags != '' AND NOT EXISTS (SELECT 1 FROM remote_media r WHERE r.media_id = m.id
+			AND (r.on_server IS NOT NULL OR m.alt IS r.alt AND m.caption IS r.caption AND m.ai_tags IS r.ai_tags))`); err != nil {
 		return false, fmt.Errorf("server: remote media: list unsent: %w", err)
 	}
 	if len(unsent) == 0 {
@@ -430,7 +432,7 @@ func (s *Server) SyncMediaFromRemote(ctx context.Context) (RemoteMediaSyncResult
 			return res, err
 		}
 		if !page.HasMore {
-			return res, s.checkUnlistedMedia(ctx, cfg, info.Role, listed, &res)
+			return res, s.checkUnlistedMedia(ctx, cfg, listed, &res)
 		}
 		offset += len(page.Items)
 	}
@@ -447,10 +449,9 @@ func fetchRemoteMedia(ctx context.Context, cfg remoteConfig, req SyncRequest) (S
 	return page, err
 }
 
-// checkUnlistedMedia は、公開サーバーにあると覚えているのに一覧 listed に無い画像について、ほかの PC が消したのか、公開サーバーに無いだけ
-// （前のバックアップに戻した・作り直したなど。ギャラリーに要れば送り直す）なのかを尋ねる。書き手の招待の一覧は、読める画像だけなので、
-// 消したと分かったものだけを記録する。
-func (s *Server) checkUnlistedMedia(ctx context.Context, cfg remoteConfig, role auth.Role, listed map[string]bool, res *RemoteMediaSyncResult) error {
+// checkUnlistedMedia は、記録があるのに一覧 listed に無い画像について、ほかの PC が消したのか、この招待では受け取れないだけなのか、公開
+// サーバーに無い（一度も送っていない・前のバックアップに戻したなど。ギャラリーに要れば送る）のかを尋ねる。
+func (s *Server) checkUnlistedMedia(ctx context.Context, cfg remoteConfig, listed map[string]bool, res *RemoteMediaSyncResult) error {
 	records, err := loadRemoteMedia(ctx, s.db, nil)
 	if err != nil {
 		return err
@@ -466,9 +467,6 @@ func (s *Server) checkUnlistedMedia(ctx context.Context, cfg remoteConfig, role 
 		out, err := fetchRemoteMedia(ctx, cfg, SyncRequest{MediaIDs: batch})
 		if err != nil {
 			return err
-		}
-		if !auth.CanFetchPending(role) {
-			batch = out.Deleted
 		}
 		if err := s.alignMedia(ctx, cfg, mediaAlignment{SyncMediaState: out.SyncMediaState, asked: batch, records: records}, res); err != nil {
 			return err

@@ -98,16 +98,26 @@ func TestMigrateV22ToleratesExistingColumnAndTable(t *testing.T) {
 }
 
 // v26 は、接続しているサイトの画像を、公開サーバーにあるとは分かっていないもの（on_server が NULL）として記録する。送っていない説明の印の
-// あった画像は、最後にそろった説明も分からない。印の列と設定は消す。
+// あった画像は、最後にそろった説明も分からない。画像ごとの印の無い版（v21 まで）が付けた、画像のどれかが未反映だという印があれば、どの画像も
+// 分からない。印の列と設定は消す。
 func TestMigrateV26RecordsMediaAsUnchecked(t *testing.T) {
-	for _, connected := range []bool{true, false} {
+	for _, tt := range []struct {
+		connected, kindMark bool
+		want                []string
+	}{
+		{connected: true, want: []string{"changed|?|?|?|?", "sent|代替|説明|花, 春|?"}},
+		{connected: true, kindMark: true, want: []string{"changed|?|?|?|?", "sent|?|?|?|?"}},
+		{kindMark: true, want: []string{}},
+	} {
 		db := openMigratedTo(t, "v25.db", 25)
 		insertUser(t, db, "u1", "alice")
 		mustExec(t, db, `INSERT INTO media (id, filename, path_original, mime_type, uploaded_by, alt, caption, ai_tags, local_dirty_meta) VALUES
 			('sent', 'a.jpg', 'uploads/a-original.webp', 'image/webp', 'u1', '代替', '説明', '花, 春', 0),
 			('changed', 'b.jpg', 'uploads/b-original.webp', 'image/webp', 'u1', '変えた', '', '', 1)`)
-		mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_dirty_settings', '["media"]')`)
-		if connected {
+		if tt.kindMark {
+			mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_dirty_settings', '["media"]')`)
+		}
+		if tt.connected {
 			mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_server_url', 'https://example.com')`)
 		}
 		if err := Migrate(db); err != nil {
@@ -118,12 +128,8 @@ func TestMigrateV26RecordsMediaAsUnchecked(t *testing.T) {
 			FROM remote_media ORDER BY media_id`); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{}
-		if connected {
-			want = append(want, "changed|?|?|?|?", "sent|代替|説明|花, 春|?")
-		}
-		if !slices.Equal(records, want) {
-			t.Errorf("connected %t: records = %q, want %q", connected, records, want)
+		if !slices.Equal(records, tt.want) {
+			t.Errorf("connected %t, mark %t: records = %q, want %q", tt.connected, tt.kindMark, records, tt.want)
 		}
 		var alts []string
 		if err := db.Select(&alts, `SELECT alt FROM media ORDER BY id`); err != nil || !slices.Equal(alts, []string{"変えた", "代替"}) {

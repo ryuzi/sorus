@@ -1278,7 +1278,10 @@ func (s *Server) remoteDirty(ctx context.Context) []string {
 		if s.remoteRevokeMCPPending() && !slices.Contains(kinds, remoteDirtyGeneral) {
 			kinds = append([]string{remoteDirtyGeneral}, kinds...)
 		}
-		media := len(pending.media) > 0
+		media := slices.ContainsFunc(pending.media, func(ch SyncSettingChange) bool {
+			id, _, _ := parseConflictKey(conflictMedia, ch.Key)
+			return pending.mediaKnown[id].OnServer.Bool
+		})
 		if !media && s.canSendContent(cfg) {
 			if media, err = s.unsentGalleryMedia(ctx); err != nil {
 				s.echo.Logger.Warnf("remote: compare media: %v", err)

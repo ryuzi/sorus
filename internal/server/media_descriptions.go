@@ -26,6 +26,12 @@ import (
 //   - 変えた項目だけを、覚えている値を添えて sync_settings で送る（SyncSettings.MediaChanges）。設定・カテゴリと同じ1回の要求なので、
 //     ほかの PC でも変えていれば、同じ画面でまとめて選べ、選ぶまでは何も変わらない。
 //   - 公開サーバーから受け取るとき（alignMedia）は、変えていない項目だけを公開サーバーの値にし、変えた項目の記録は進めない。
+//   - 公開サーバーにあるかを、まだ確かめていない画像がある（on_server が NULL。前の版から移した記録）。取り込みで確かめるまでは、あっても
+//     無くても正しいことだけをする。
+//     送る: 変えた説明と、ギャラリーに要る画像。公開サーバーは、無い画像の説明と、もうある画像の記録には何もしない。
+//     未反映に出す（remoteDirty）: ギャラリーに要り、説明を変えた（最後にそろった説明が分からない）画像。あれば説明が、無ければ画像が届いて
+//     いない。ほかは、届いているか、届け先が無いかもしれないため出さない。
+//     消せない（lockedMedia）: 公開サーバーの画像を消せない招待では、あれば公開サイトに残り、取り込み直せなくなるため。
 //   - タグは1つずつが項目。付いているかいないかの2通りしかなく、2人が同じタグを変えれば同じ結果になるため、尋ねずに両方の付け外しを
 //     合わせる（mergeTags）。
 //   - 行の無い画像は、公開サーバーに無い。ギャラリーに要るものだけを、ファイルといっしょに送る（pushRemoteMedia）。ほかの画像の説明は、
@@ -238,7 +244,7 @@ type remoteMediaRecord struct {
 	Alt     sql.NullString `db:"alt"`
 	Caption sql.NullString `db:"caption"`
 	AITags  sql.NullString `db:"ai_tags"`
-	// OnServer は公開サーバーにあるか。false は、ほかの PC が消した画像。NULL は、まだ確かめていない（前の版から移した記録。schemaV26）。
+	// OnServer は公開サーバーにあるか。false は、ほかの PC が消した画像。NULL は、まだ確かめていない（schemaV26）。
 	OnServer sql.NullBool `db:"on_server"`
 }
 
@@ -283,12 +289,12 @@ func loadRemoteMedia(ctx context.Context, q sqlx.QueryerContext, ids []string) (
 	return records, nil
 }
 
-// pendingMediaChanges は、公開サーバーへ届いていない画像の説明の変更と、比べたときの記録を返す。公開サーバーにあると分かっている画像の
-// ものだけで、ほかの PC で消した画像や、送ったことの無い画像の変更は、届け先が無いため含めない。
+// pendingMediaChanges は、公開サーバーへ送る画像の説明の変更と、比べたときの記録を返す。ほかの PC で消した画像と、公開サーバーに無い画像の
+// 変更は、届け先が無いため含めない。
 func pendingMediaChanges(ctx context.Context, q sqlx.QueryerContext) ([]SyncSettingChange, mediaRecords, error) {
 	var ids []string
 	if err := sqlx.SelectContext(ctx, q, &ids, `SELECT m.id FROM media m JOIN remote_media r ON r.media_id = m.id
-		WHERE r.on_server = 1 AND (m.alt IS NOT r.alt OR m.caption IS NOT r.caption OR m.ai_tags IS NOT r.ai_tags) ORDER BY m.rowid`); err != nil {
+		WHERE r.on_server IS NOT 0 AND (m.alt IS NOT r.alt OR m.caption IS NOT r.caption OR m.ai_tags IS NOT r.ai_tags) ORDER BY m.rowid`); err != nil {
 		return nil, nil, fmt.Errorf("server: compare media: %w", err)
 	}
 	if len(ids) == 0 {
@@ -350,8 +356,7 @@ func (s *Server) saveMediaMeta(ctx context.Context, id string, opened *mediaMeta
 // mediaAlignment は alignMedia に渡す、公開サーバーの画像のいまの状態。
 type mediaAlignment struct {
 	SyncMediaState
-	// asked は状態を尋ねた画像。Items にも Deleted にも無ければ、公開サーバーに無い。一覧を読んだときは nil（ほかのページにあるかも
-	// しれない）。
+	// asked は状態を尋ねた画像。応答のどこにも無ければ、公開サーバーに無い。一覧を読んだときは nil（ほかのページにあるかもしれない）。
 	asked []string
 	// records は尋ねる前の記録。応答を待つ間に別の反映・取り込みで記録が進んだ画像は、古い状態で戻さない。
 	records mediaRecords
@@ -466,6 +471,8 @@ func (s *Server) alignMedia(ctx context.Context, cfg remoteConfig, in mediaAlign
 					}
 					res.Updated++
 				}
+			case exists && slices.Contains(in.Hidden, id):
+				record.OnServer = sql.NullBool{Bool: true, Valid: true}
 			case exists && slices.Contains(in.Deleted, id):
 				record.OnServer = sql.NullBool{Bool: false, Valid: true}
 			default:
@@ -515,9 +522,9 @@ func (s *Server) addRemoteMedia(ctx context.Context, q sqlx.ExecerContext, m Syn
 	return nil
 }
 
-// lockedMedia は、この PC では消せない画像（公開サーバーにあると分かっているもの）の ID を返す。設定を反映できる PC では空。消しても公開サーバーに残る
-// ため、削除のボタンを出さず、受け付けない（カテゴリの lockedCategories と同じ）。
-func (s *Server) lockedMedia(ctx context.Context) (map[string]bool, error) {
+// lockedMedia は、この PC では消せない画像（公開サーバーにあるか、まだ確かめていないもの）と、その理由（辞書のキー）を返す。設定を反映できる
+// PC では空。消しても公開サーバーに残るため、削除のボタンの代わりに理由を出し、受け付けない（カテゴリの lockedCategories と同じ）。
+func (s *Server) lockedMedia(ctx context.Context) (map[string]string, error) {
 	if !s.siteSettingsReadOnly() {
 		return nil, nil
 	}
@@ -525,9 +532,14 @@ func (s *Server) lockedMedia(ctx context.Context) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	locked := make(map[string]bool, len(records))
+	locked := make(map[string]string, len(records))
 	for id, r := range records {
-		locked[id] = r.OnServer.Bool
+		switch {
+		case !r.OnServer.Valid:
+			locked[id] = "media_delete_unchecked"
+		case r.OnServer.Bool:
+			locked[id] = "media_delete_locked"
+		}
 	}
 	return locked, nil
 }

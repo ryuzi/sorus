@@ -150,7 +150,8 @@ func TestFetchMediaPagesAllRecordsForEditors(t *testing.T) {
 
 // 書き手が受け取れるのは、自分のトークンで登録した画像・読者に見えている記事の本文かアイキャッチで使われている画像・
 // タグの付いた画像だけ。ほかの人の公開前の記事（下書き・校閲待ち・予約中）だけで使われている画像と、どこにも使われていない
-// ほかの人の画像は、ID も説明も返さない。編集者はすべてを受け取る。
+// ほかの人の画像は、ID も説明も返さない。ID を知っていて尋ねた画像は、あることだけを答える（PC が、無い画像と見分ける）。編集者はすべてを
+// 受け取る。
 func TestFetchMediaWriterSeesOnlyOwnOrPublic(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
@@ -163,6 +164,21 @@ func TestFetchMediaWriterSeesOnlyOwnOrPublic(t *testing.T) {
 	for _, leak := range append(slices.Clone(f.hidden), "代替5", "代替6", "代替7", "代替8", "代替9") {
 		if strings.Contains(rec.Body.String(), leak) {
 			t.Errorf("writer fetch_media leaked %q", leak)
+		}
+	}
+	deleted, never := pullHash(98), pullHash(99)
+	if _, err := env.db.Exec(`INSERT INTO media_tombstones (media_id) VALUES (?)`, deleted); err != nil {
+		t.Fatal(err)
+	}
+	rec = env.call(f.writer, SyncRequest{Action: SyncActionFetchMedia, MediaIDs: append([]string{f.writerSees[0], deleted, never}, f.hidden...)})
+	expectSyncStatus(t, rec, http.StatusOK)
+	asked := decodeSync[SyncMediaListResponse](t, rec)
+	if len(asked.Items) != 1 || asked.Items[0].ID != f.writerSees[0] || !slices.Equal(asked.Hidden, f.hidden) || !slices.Equal(asked.Deleted, []string{deleted}) {
+		t.Errorf("asked by ID = %+v, want one item, hidden %v, deleted %v", asked, f.hidden, deleted)
+	}
+	for _, leak := range []string{"代替5", "代替6", "代替7", "代替8", "代替9"} {
+		if strings.Contains(rec.Body.String(), leak) {
+			t.Errorf("writer fetch_media by ID leaked %q", leak)
 		}
 	}
 	// ほかの書き手は、自分の画像が無くても公開されている画像とタグの付いた画像は受け取る。

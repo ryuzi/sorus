@@ -287,21 +287,70 @@ func TestPushTellsOnlyWhatArrived(t *testing.T) {
 	}
 }
 
+// migrateMedia は、PC の画像の記録を、前の版から移した直後（schemaV26）と同じ、公開サーバーにあるか確かめていないものにする。changed は、
+// 前の版で変えて、まだ送っていなかった画像（送っていない印のあったもの）の ID。
+func migrateMedia(t *testing.T, e *remoteEnv, changed ...string) {
+	t.Helper()
+	if _, err := e.local.db.Exec(`DELETE FROM remote_media;
+		INSERT INTO remote_media (media_id, alt, caption, ai_tags) SELECT id, alt, caption, ai_tags FROM media`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range changed {
+		if _, err := e.local.db.Exec(`UPDATE remote_media SET alt = NULL, caption = NULL, ai_tags = NULL WHERE media_id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// 前の版から上げた直後、まだ公開サーバーにあるか確かめていない画像は、あってもなくても正しいことだけを出す。ギャラリーに要り、変えたのに
+// 送っていない画像は、取り込みを待たずに未反映として出し、1回の「公開サーバーへ反映する」で届く。そろっている画像や、届け先があるか
+// 分からない画像は出さない。
+func TestUncheckedMediaIsPendingOnlyWhenCertain(t *testing.T) {
+	t.Parallel()
+	p := newGalleryPCs(t, auth.RoleAdmin)
+	loose := p.admB.mustUpload("loose.png", "ギャラリーで使わない画像", "").ID
+	migrateMedia(t, p.b, loose)
+	expectDirty(t, p.b, "")
+
+	// 一度も送っていない、ギャラリーに要る画像。
+	added := p.admB.mustUpload("added.png", "新しい画像", "").ID
+	expectStatus(t, bulkTags(t, p.admB, `{"media_ids":["`+added+`"],"add_tags":["学校"]}`), http.StatusOK)
+	migrateMedia(t, p.b, loose, added)
+	expectDirty(t, p.b, "media")
+	if got, want := pushResult(t, p.admB, nil, http.StatusOK).Message, "フォトギャラリー／メディアを公開サーバーへ反映しました"; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	expectDirty(t, p.b, "")
+	expectServerMedia(t, p.a, added, "新しい画像", "", "学校")
+
+	// 公開サーバーにもある、ギャラリーの画像の説明。ほかの PC でも変えていれば、1回押すだけで尋ねる。
+	editMedia(t, p.a, p.admA, p.hall, url.Values{"alt": {"A の講堂"}})
+	pushToServer(t, p.admA)
+	editMedia(t, p.b, p.admB, p.hall, url.Values{"alt": {"B の講堂"}})
+	migrateMedia(t, p.b, p.hall)
+	expectDirty(t, p.b, "media")
+	conflicts := pushResult(t, p.admB, nil, http.StatusConflict).Conflicts
+	if got, want := conflictLabels(conflicts), []string{"画像「hall.png」の代替テキスト（alt）"}; !slices.Equal(got, want) {
+		t.Fatalf("conflicts = %q, want %q", got, want)
+	}
+	pushResult(t, p.admB, choose(conflicts), http.StatusOK)
+	expectDirty(t, p.b, "")
+	expectServerMedia(t, p.a, p.hall, "B の講堂", "", "学校")
+}
+
 // 前の版から移した記録（schemaV26）は、公開サーバーにあると確かめるまで、そろったものとして扱わない。一度も送っていない画像の説明は、
 // 変えても未反映にならない。公開サーバーにあった画像は、この PC で変えていなければ公開サーバーの説明になり、変えていれば未反映になる。
 func TestMigratedMediaRecordsAreCheckedFirst(t *testing.T) {
 	t.Parallel()
 	p := newGalleryPCs(t, auth.RoleAdmin)
 	own := p.admB.mustUpload("own.png", "この PC だけの画像", "").ID
-	if _, err := p.b.local.db.Exec(`DELETE FROM remote_media;
-		INSERT INTO remote_media (media_id, alt, caption, ai_tags) SELECT id, alt, caption, ai_tags FROM media`); err != nil {
-		t.Fatal(err)
-	}
+	migrateMedia(t, p.b)
 	editMedia(t, p.a, p.admA, p.gate, url.Values{"alt": {"A の正門"}})
 	pushToServer(t, p.admA)
-	editMedia(t, p.b, p.admB, p.hall, url.Values{"alt": {"B の講堂"}})
 	editMedia(t, p.b, p.admB, own, url.Values{"alt": {"直した画像"}})
 	expectDirty(t, p.b, "")
+	editMedia(t, p.b, p.admB, p.hall, url.Values{"alt": {"B の講堂"}})
+	expectDirty(t, p.b, "media")
 
 	pullMedia(t, p.b)
 	expectPCMedia(t, p.b, p.gate, "A の正門", "", "学校")
@@ -370,7 +419,8 @@ func TestOpenedMediaKeepsReceivedDescriptions(t *testing.T) {
 }
 
 // 公開サーバーの画像を消せない招待の PC では、公開サーバーにある画像に「削除」を出さず、直接の POST も受け付けない（この PC から消しても
-// 公開サイトには残るため）。まだ公開サーバーに無い画像と、ほかの PC が公開サーバーから消した画像は消せる。
+// 公開サイトには残るため）。まだ公開サーバーに無い画像と、ほかの PC が公開サーバーから消した画像は消せる。公開サーバーにあるか確かめて
+// いない画像は、消すと取り返しがつかないので、確かめるまで消せない。
 func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
 	t.Parallel()
 	for _, role := range []auth.Role{auth.RoleEditor, auth.RoleWriter} {
@@ -379,18 +429,25 @@ func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
 			p := newGalleryPCs(t, auth.RoleAdmin)
 			p.b.configure("hanako", role)
 			mine := p.admB.mustUpload("mine.png", "まだ反映していない", "").ID
-			locked := func() map[string]bool {
+			const onServer, unchecked = "公開サーバーにある画像は、公開サーバーの管理者だけが削除できます", "この画像が公開サーバーにあるかを、まだ確かめられていない"
+			locked := func() map[string]string {
 				t.Helper()
-				ids := map[string]bool{}
+				ids := map[string]string{}
 				page := p.admB.get("/admin/media")
 				expectStatus(t, page, http.StatusOK)
+				expectContains(t, page.Body, `id="media-delete-locked"`)
 				for _, card := range strings.Split(page.Body, `data-media-id="`)[1:] {
-					ids[card[:strings.Index(card, `"`)]] = strings.Contains(card[:strings.Index(card, ">")], ` data-locked="true"`)
+					id := card[:strings.Index(card, `"`)]
+					ids[id] = ""
+					for _, reason := range []string{onServer, unchecked} {
+						if strings.Contains(card[:strings.Index(card, ">")], ` data-locked="`+reason) {
+							ids[id] = reason
+						}
+					}
 				}
-				expectContains(t, page.Body, `id="media-delete-locked"`, "公開サーバーにある画像は、公開サーバーの管理者だけが削除できます")
 				return ids
 			}
-			if got, want := locked(), map[string]bool{p.gate: true, p.hall: true, mine: false}; !maps.Equal(got, want) {
+			if got, want := locked(), map[string]string{p.gate: onServer, p.hall: onServer, mine: ""}; !maps.Equal(got, want) {
 				t.Fatalf("locked = %v, want %v", got, want)
 			}
 			res := p.admB.postJSON("/admin/media/"+p.gate+"/delete", nil, nil)
@@ -399,13 +456,43 @@ func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
 			if _, ok := localMedia(t, p.b, p.gate); !ok {
 				t.Error("a refused delete removed the image from the PC")
 			}
+
+			// 前の版から上げた直後で、公開サーバーに届かない間。「講堂」はタグが無くなり、書き手の招待では受け取れない。
+			editMedia(t, p.a, p.admA, p.hall, url.Values{"ai_tags": {""}})
+			pushToServer(t, p.admA)
+			db := p.b.local.db
+			migrateMedia(t, p.b)
+			path := p.b.local.server.getSetting(remoteSettingSyncPath, "")
+			setPath := func(path string) {
+				t.Helper()
+				if _, err := db.Exec(`UPDATE settings SET value = ? WHERE key = ?`, path, remoteSettingSyncPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setPath("/unreachable")
+			if got, want := locked(), map[string]string{p.gate: unchecked, p.hall: unchecked, mine: unchecked}; !maps.Equal(got, want) {
+				t.Errorf("locked before checking = %v, want %v", got, want)
+			}
+			for _, id := range []string{p.gate, mine} {
+				res := p.admB.postJSON("/admin/media/"+id+"/delete", nil, nil)
+				expectStatus(t, res, http.StatusForbidden)
+				expectContains(t, res.Body, unchecked)
+				if _, ok := localMedia(t, p.b, id); !ok {
+					t.Errorf("deleted %s before checking the server", id)
+				}
+			}
+			setPath(path)
+			pullMedia(t, p.b)
+			if got, want := locked(), map[string]string{p.gate: onServer, p.hall: onServer, mine: ""}; !maps.Equal(got, want) {
+				t.Errorf("locked after checking = %v, want %v", got, want)
+			}
 			expectStatus(t, p.admB.postJSON("/admin/media/"+mine+"/delete", nil, nil), http.StatusOK)
 
 			// 公開サーバーの管理者が消した画像は、この PC からも消せるようになる。
 			expectStatus(t, p.admA.postJSON("/admin/media/"+p.gate+"/delete", nil, nil), http.StatusOK)
 			waitMedia(t, p.a)
 			pullMedia(t, p.b)
-			if got, want := locked(), map[string]bool{p.gate: false, p.hall: true}; !maps.Equal(got, want) {
+			if got, want := locked(), map[string]string{p.gate: "", p.hall: onServer}; !maps.Equal(got, want) {
 				t.Errorf("locked after the server deleted one = %v, want %v", got, want)
 			}
 			expectStatus(t, p.admB.postJSON("/admin/media/"+p.gate+"/delete", nil, nil), http.StatusOK)

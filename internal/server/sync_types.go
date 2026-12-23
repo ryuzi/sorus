@@ -392,7 +392,9 @@ func (m SyncMedia) files() []string {
 type SyncMediaState struct {
 	// Items は公開サーバーにある画像の記録（ファイルの場所は sync_media と同じく uploads/ 直下のファイル名だけ）。
 	Items []SyncMedia `json:"items"`
-	// Deleted は、尋ねた画像のうち公開サーバーで消したものの ID。どちらにも無い画像は、公開サーバーに登録したことが無い。
+	// Hidden は、尋ねた画像のうち、公開サーバーにあるが、この招待では受け取れないものの ID。Deleted は公開サーバーで消したものの ID。どこにも
+	// 無い画像は、公開サーバーに登録したことが無い。
+	Hidden  []string `json:"hidden,omitempty"`
 	Deleted []string `json:"deleted,omitempty"`
 }
 

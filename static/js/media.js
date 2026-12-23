@@ -508,12 +508,14 @@
     setValue('media-tags', tags);
   }
 
-  // showDeletable は、この PC で消せない画像（data-locked）なら、削除のボタンの代わりに理由を出す。
+  // showDeletable は、この PC で消せない画像なら、削除のボタンの代わりに理由（data-locked）を出す。
   function showDeletable(d) {
     var open = document.getElementById('media-delete-open');
     if (!open) return;
-    open.hidden = d.locked === 'true';
-    document.getElementById('media-delete-locked').hidden = !open.hidden;
+    var reason = document.getElementById('media-delete-locked');
+    reason.textContent = d.locked || '';
+    open.hidden = !!d.locked;
+    reason.hidden = !d.locked;
   }
 
   function openInspector(card) {

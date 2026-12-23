@@ -69,7 +69,11 @@ flowchart LR
 * **設定を反映できない招待の PC**（`siteSettingsReadOnly`。公開方式が公開サーバーで、招待が writer・editor）。変えてもどこにも届かないため、公開サイトの設定を変える画面・欄を出さず、直接の `POST` と MCP のツールも断る（`requireSiteSettings`・`lockedCategories`）。「AI アプリに任せる操作」にも、テーマとサイト構成を変える道具を出さない。「サイト運用」（閲覧制限・メンテナンス表示）は公開サーバーだけの機能なので、公開方式によらず招待で決め、入口・画面・API を同じ判定で出さない・断る（`canPushSettings`・`inviteRefusesSettings`）。基本設定にはこの PC だけの設定が残る。公開サーバーにあるカテゴリの「編集」「削除」も出さない。新しいカテゴリの追加と、まだ公開サーバーに無いカテゴリの編集・削除はできる（記事と一緒に届く）。公開サーバーで設定してある項目は、取り込みで公開サーバーに合わせる。公開サーバーにつないでいない PC は、すべて変えられる。
 * **画像の説明とタグ**（`media_descriptions.go`）。項目は画像ごとの代替テキスト・キャプション・タグ（`mediaFields`）。設定・カテゴリと同じ1つの `sync_settings` で送るので、重なりは1つの画面でまとめて尋ねる。editor 以上の招待で送れ、管理者も同じ経路を通る。
   * 記録は表 `remote_media`（`schemaV26`）。`ai_tags` が NULL なら、最後にそろったタグを知らない。未反映は、公開サーバーにあると分かっている画像（`on_server` が 1）のうち、記録と違うもの（`pendingMediaChanges`）。公開サーバーに無い画像の説明は、届け先が無いので数えない（ギャラリーに要る画像なら、画像を送るときに一緒に届く）。
-  * 前の版は、一度も送っていない画像を見分けていなかった。`schemaV26` で移した記録は、公開サーバーにあるかを確かめていないもの（`on_server` が NULL）とし、次に取り込んだときに、あれば 1 にし、無ければ消す。
+  * **まだ確かめていない画像**。前の版は、一度も送っていない画像を見分けていなかった。`schemaV26` で移した記録は、公開サーバーにあるかを確かめていないもの（`on_server` が NULL）とし、次に取り込んだときに、あれば 1、消されていれば 0 にし、無ければ消す。それまでは、公開サーバーにあっても無くても正しいことだけをする。
+    * 送る: 変えた説明と、ギャラリーに要る画像。公開サーバーは、無い画像の説明と、もうある画像の記録には何もしないので、どちらでも1回の反映で片づく。
+    * 未反映に出す: ギャラリーに要る画像のうち、説明を変えたもの（前の版の未反映の印があり、最後にそろった説明が分からないものを含む）だけ。公開サーバーにあれば説明が、無ければ画像が、まだ届いていない。印の無い画像は、もう届いているかもしれないので、確かめるまで出さない。
+    * 消せない: 設定を反映できない招待の PC では、確かめるまで消せない（`lockedMedia`）。公開サーバーにあれば公開サイトに残り、墓標のため取り込み直せなくなる。
+  * v0.9.3 までの版には、画像ごとの印（`local_dirty_meta`）が無く、画像のどれかが未反映だという印（`remote_dirty_settings` の `media`）だけがある。これがあれば、どの画像も最後にそろった説明が分からないものとして移し、公開サーバーと違えば尋ねる（この PC で変えた説明を、取り込みで消さない）。
   * タグは1つずつが項目。両方で足した・外したタグを合わせ（`mergeTags`）、尋ねない。尋ねるのは、最後にそろったタグを知らないとき（つなぎ直した直後）と、合わせると長さの上限を超えるときだけ。
   * ほかの PC で消した画像は、公開サーバーでは消えたまま（`remote_media.on_server` が 0）。この PC の画像と説明は残し、届け先の無くなった説明の変更は、送らず、未反映にも数えない。だれの内容も失われないので尋ねない。また使うなら、新しくアップロードすれば（別の ID の画像として）届く。
   * 開いたままの画面は、設定と同じく、その画面で変えた項目だけを保存する（`saveMediaMeta`）。
@@ -153,7 +157,7 @@ flowchart LR
   * `delete_article`・`restore_article`・`purge_article` は PC のゴミ箱の操作を公開サーバーに反映する（次の「ゴミ箱の同期」）。
   * `pull_article` は `checkSyncArticleAccess` で招待トークンの役割を確かめる。PC 側は `remoteReadableBy` でログイン中の利用者の役割も確かめる。両方の条件を満たす記事を受け取れるため、PC の利用者か招待のどちらかがライターなら、招待の執筆者 ID に一致する記事と読者に見えている公開記事に限られる。
   * メディア・添付資料の取り込み。公開サーバーの AI アプリ（MCP）が登録した画像・添付した資料を PC に写すための読み取り・削除の action で、ファイルの中身は action では返さない。
-    * `fetch_media`（`SyncActionFetchMedia`。writer・editor・admin）: メディアライブラリの記録（`media` の行）を `limit`・`offset` で1ページずつ、登録の古い順に返す（`handlers_sync_media.go`）。editor・admin はすべての記録。writer は、このトークンで登録した記録（`uploaded_by = syncUserID(claims)`）、読者に見えている記事の本文・アイキャッチで使われている記録、タグの付いた記録（公開サイトのギャラリーに出る）だけで、ほかの人の公開前の記事だけで使う画像は返さない。
+    * `fetch_media`（`SyncActionFetchMedia`。writer・editor・admin）: メディアライブラリの記録（`media` の行）を `limit`・`offset` で1ページずつ、登録の古い順に返す（`handlers_sync_media.go`）。editor・admin はすべての記録。writer は、このトークンで登録した記録（`uploaded_by = syncUserID(claims)`）、読者に見えている記事の本文・アイキャッチで使われている記録、タグの付いた記録（公開サイトのギャラリーに出る）だけで、ほかの人の公開前の記事だけで使う画像は返さない。`media_ids` を付けると、その画像だけのいまの状態を返す。公開サーバーで消したものは `deleted`、あるが writer には返さないものは `hidden` に ID だけを入れ、どこにも無ければ登録したことが無い（PC が、消せる画像かを見分ける）。
     * `delete_media`（`SyncActionDeleteMedia`。admin のみ）: `media_ids` の記録を公開サーバーから消す。ファイルは、ほかの記録・ゴミ箱にない記事が使っていなければ消す。公開サーバーに無い ID は消し済みとして扱い、何度送っても結果は同じ。
     * `fetch_attachments`（`SyncActionFetchAttachments`。writer・editor・admin）: `article_id` の記事の添付資料の記録の一覧を返す（`handlers_sync_attachments.go`）。writer が読めるのは自分の記事と読者に見えている記事の資料だけで、ほかの人の公開前の記事は 403、記事が無ければ（ゴミ箱を含む）404。
     * **ファイルの取得**: 画像・動画は `GET <同期 API のパス>/media/<記録の ID>/<ファイル名>`（`handleSyncMediaFile`）、添付資料は `GET /attachments/<ID>/download` を、どちらも同期のトークン（`Authorization: Bearer`）で取る。閲覧制限・メンテナンス表示の公開サーバーでも、閲覧用のパスワードなしで取れる（`syncTokenReadsUpload`）。公開サイトの `/uploads/` は writer のトークンでは開けないため、画像は専用のルートを使う。どちらも `fetch_media`・`fetch_attachments` と同じ権限境界を届いた先で確かめ（`serveSyncMediaFile`・`syncAttachmentDownload`）、同期のトークンでの添付資料の取得はダウンロード数に数えない。応答は共有のキャッシュに残さない。
@@ -175,7 +179,7 @@ flowchart LR
   * `SyncMediaFromRemote` は `fetch_media` を全ページ読み、PC に無い記録を登録し（登録した人は空）、未取得のファイルを小さいサイズから `enqueueRemoteMedia` のキューでバックグラウンド取得する（`WaitForMediaSync` で待てる）。墓標のある ID は登録しない。PC にある画像は、変えていない項目だけを公開サーバーの値にして記録を進める（`alignMedia`）。公開サーバーに無かった画像の記録は消すので、ギャラリーに要る画像なら次の反映で送り直す（公開サーバーを作り直したとき）。
   * `SyncPublishedFromRemote` は公開一覧を取得した後に `startRemoteMediaPull` を呼ぶため、接続時にもメディアの取り込みが始まる。メディアライブラリ（`/admin/media`）やメディアピッカー（`/admin/api/media`）を開いたときも `refreshRemoteMedia` が取り込みを始める。間隔は `remotePullInterval`（10秒）で、終わりを `remoteMediaViewWait`（2秒）まで待ち、間に合わなければ PC にある画像で描いてバックグラウンドで続ける。オフライン・公開サーバーの失敗でも画面は失敗にしない。取り込み中は `syncing` を返し、ファイルが未取得の画像は画面が読み込み中の表示にして、終わったころに読み直す。
   * 画像を消すと（`handleMediaDelete`）、`deleteMediaRecord` が記録を消すのと同じトランザクションで墓標を残す。管理者の招待なら `startRemoteMediaDelete` が `delete_media` を送り、成功すると `remote_deleted_at` を入れる。送れなかった墓標は次の取り込みの前に `sendMediaTombstones` が送り直す。公開サーバーに接続していなくても墓標は残り、あとで接続しても消した画像は戻らない。
-  * 公開サーバーにある画像は、管理者の招待の PC だけが消せる。ほかの招待の PC では「削除」を出さずに理由を出し、直接の `POST` も断る（`lockedMedia`。カテゴリの `lockedCategories` と同じ決まり）。公開サーバーに無い画像は、どの招待でも消せる。
+  * 公開サーバーにある画像は、管理者の招待の PC だけが消せる。ほかの招待の PC では「削除」を出さずに理由を出し、直接の `POST` も同じ理由で断る（`lockedMedia`。カテゴリの `lockedCategories` と同じ決まり）。公開サーバーに無い画像は、どの招待でも消せる。まだ確かめていない画像は、確かめるまで消せず、理由もそう伝える（「画像の説明とタグ」）。
   * `sync_media` は、ギャラリー（トップページのギャラリーと、公開中の記事の `:::gallery`）に要る画像のうち、公開サーバーに無いものの記録とファイルを送るだけに使う（`pushRemoteMedia`・`unsentGalleryMedia`）。公開サーバーにもうある画像の説明には触れず、消した画像は登録し直さない。
   * 記事の公開と一括同期も、その記事のギャラリーの画像と説明を送る（`pushGallery`）。重なった項目は尋ねる画面が無いので送らず、未反映のまま残す。一括同期の結果には、そのことを出す。
   * `SyncAttachmentsFromRemote` は、記事を取り込むとき（`AutoReceiveForEdit`・公開済み記事の同期）に `startRemoteAttachments` がバックグラウンドで始め、`fetch_attachments` の一覧のうち PC に無い資料を同期のトークンで取得し、管理画面の添付と同じ検査で `attachments` と `ATTACHMENT_DIR` に保存する。続けて開く編集画面は終わりを待つ。PC で削除した資料は、公開サーバーへ消したことを送る前に取り込み直さない（`remote_shared_attachments`）。
