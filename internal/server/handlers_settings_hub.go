@@ -55,8 +55,12 @@ func settingsHubFor(u *auth.User, hasSites, remoteConnected, siteReadOnly bool, 
 		publishing := card("/admin/publish", "hub-publish", "settings_nav_publish", "hub_publish_section_desc")
 		publishing.LinkHref = headlessSettingsURL
 		publishing.LinkLabel = translateOr(lang, "headless_title")
+		generalDesc := "hub_general_desc"
+		if siteReadOnly {
+			generalDesc = "general_settings_intro_local"
+		}
 		d.Cards = append(d.Cards,
-			card("/admin/settings/general", "hub-general", "settings_nav_general", "hub_general_desc"),
+			card("/admin/settings/general", "hub-general", "settings_nav_general", generalDesc),
 			card("/admin/settings/theme", "hub-appearance", "settings_nav_appearance", "hub_appearance_desc"),
 			// 公開方法は「公開サーバー」か「静的サイト」のどちらか1つなので、入口も「公開先」1枚にまとめる。
 			// 公開サーバーの画面（/admin/settings/remote）へは「公開先」から進む（handlePublishPage）。
@@ -69,7 +73,7 @@ func settingsHubFor(u *auth.User, hasSites, remoteConnected, siteReadOnly bool, 
 			d.Cards = slices.Insert(d.Cards, 3,
 				card(operationsPagePath, "hub-operations", "settings_nav_operations", "hub_operations_desc"))
 		}
-		// 公開サイトの設定を変えられない PC では「外観」を並べない（siteSettingsReadOnly。左のメニューと同じ条件）。
+		// 公開サイトの設定を変えられない PC では「外観」を並べず、「基本設定」の説明もこの PC の設定に変える（siteSettingsReadOnly。左のメニューと同じ条件）。
 		if siteReadOnly {
 			d.Cards = slices.DeleteFunc(d.Cards, func(c settingsHubCard) bool { return c.ID == "hub-appearance" })
 		}

@@ -283,11 +283,11 @@ function conflictPage() {
     createElement: (t) => new El(t),
   };
   const ctx = newContext({
-    document, location: { pathname: "/admin/settings/general", reload: () => { page.reloaded++; } },
-    sessionStorage: { getItem: () => null, setItem: (k, v) => { page.flash = JSON.parse(v); }, removeItem() {} },
+    document, location: { pathname: "/admin/settings/general" },
     sorusConfirmFor: () => Promise.resolve(true),
     sorus: {
       el: () => new El("span"), fmtDate: String, toast: (m, kind) => toasts.push([m, kind]),
+      reopenWith: (message, kind) => { page.reloaded++; page.flash = { message, kind }; },
       remoteDirty: { add() {}, clear() {} },
       postJSON: (url, body) => {
         assert.strictEqual(url, "/admin/remote/settings/push");
@@ -339,6 +339,7 @@ async function settingsConflictScenario() {
   const img = (side) => p.items()[1].querySelector('[data-conflict-image="' + side + '"]');
   assert.ok(!img("server").hidden && img("server").src === "data:a" && img("local").hidden);
   assert.ok(p.byID("settings-conflict-again").hidden);
+  assert.strictEqual(p.radio(0, "server").focusCalls, 1, "the first choice must get the focus");
   assert.ok(!p.button.disabled, "the button must work again after closing");
 
   // 選んでいる間にさらに変わったら、変わった項目だけをもう一度尋ね、ほかの項目は選んだ結果のまま送る。
@@ -368,6 +369,7 @@ async function settingsConflictScenario() {
     await tick();
     assert.strictEqual(p.sent.length, 1);
     assert.strictEqual(p.result.textContent, "まだ何も反映していません");
+    assert.ok(p.button.focusCalls === 1 && !p.button.disabled, "the focus must go back to the button");
   }
 
   // 公開サーバーの内容を選んだら、前の値の残る設定の画面を開き直す。保存していない入力があれば開き直さない。
@@ -381,7 +383,32 @@ async function settingsConflictScenario() {
   }
 }
 
-const scenarios = { search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario };
+// ---- sorus_common.js: 通知を残して開き直す ----
+// 開き直した画面は、反映のボタンが無くなり remote_sync.js を読み込まないことがある。どの画面でも、1度だけ通知が出る。
+async function reopenScenario() {
+  const store = {}, toasts = [], opened = [];
+  const open = () => {
+    const ctx = newContext({
+      document: { getElementById: () => null, querySelector: () => null },
+      location: { reload: () => opened.push("reload"), assign: (url) => opened.push(url) },
+      sessionStorage: { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } },
+      cmsToast: (message, kind) => toasts.push([message, kind]),
+    });
+    load(ctx, "sorus_common.js");
+    return ctx.window.sorus;
+  };
+  open().reopenWith("反映しました", "success");
+  assert.deepStrictEqual([opened, toasts], [["reload"], []], "the message must wait for the next screen");
+  open();
+  assert.deepStrictEqual(toasts, [["反映しました", "success"]]);
+  open().reopenWith("失敗しました", "error", "/admin/articles/1/edit");
+  assert.strictEqual(opened[1], "/admin/articles/1/edit");
+  assert.strictEqual(toasts.length, 1, "the message must be shown only once");
+  open();
+  assert.deepStrictEqual(toasts[1], ["失敗しました", "error"]);
+}
+
+const scenarios = { search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, reopen: reopenScenario };
 scenarios[scenario]().then(() => console.log("ok " + scenario), (e) => { console.error(e && e.stack || e); process.exit(1); });
 `
 
@@ -433,6 +460,11 @@ func TestStaticJSBehaviorStaticSearch(t *testing.T) {
 func TestStaticJSBehaviorPublicTOC(t *testing.T) {
 	t.Parallel()
 	runStaticJS(t, "toc", "")
+}
+
+func TestStaticJSBehaviorReopenWithMessage(t *testing.T) {
+	t.Parallel()
+	runStaticJS(t, "reopen", "")
 }
 
 // 重なりを選ぶ画面（サーバーが描いた本物の部品）で、項目ごとに選んで送り直せる。

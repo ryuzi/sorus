@@ -637,7 +637,8 @@ func TestEditorPCCannotChangeSiteSettings(t *testing.T) {
 		}
 	}
 	hub := admB.get("/admin/settings")
-	expectNotContains(t, hub.Body, `href="`+themePath+`"`, `href="`+structurePath+`"`)
+	expectNotContains(t, hub.Body, `href="`+themePath+`"`, `href="`+structurePath+`"`, i18n.Translate("ja", "hub_general_desc"))
+	expectContains(t, hub.Body, i18n.Translate("ja", "general_settings_intro_local"))
 
 	token := issueMCPToken(admB, "editor PC", "30")
 	refused := i18n.Translate("ja", "site_settings_read_only")

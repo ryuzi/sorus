@@ -3,6 +3,7 @@
 //   sorus.csrf()                       CSRF トークン
 //   sorus.el(tag, cls, text)           要素を作る（text は textContent で入れ、HTML として解釈しない）
 //   sorus.toast(message, kind)         画面右下の通知（admin.js の cmsToast）。message が空なら出さない
+//   sorus.reopenWith(message, kind, url) 通知を残して url（無ければこの画面）を開き直し、開いた画面で出す
 //   sorus.requestJSON(method, url, body, opts) CSRF トークン付きでローカルの API を呼び、Promise<{ok, status, data}> を返す
 //                                     （HTTP のエラーでも resolve し、つながらなかったときだけ reject する）。
 //                                     body が普通のオブジェクトなら JSON として送る（FormData・URLSearchParams・文字列はそのまま）。
@@ -33,6 +34,20 @@
 
   function toast(message, kind) {
     if (message && typeof window.cmsToast === 'function') window.cmsToast(message, kind);
+  }
+
+  // 開き直す前に残した通知（{ message, kind }）を、開いた画面で出す。どの画面を開いても出せるよう、全画面で読み込むここに置く。
+  var flashKey = 'sorus-flash';
+  try {
+    var flash = JSON.parse(window.sessionStorage.getItem(flashKey) || 'null');
+    window.sessionStorage.removeItem(flashKey);
+    if (flash) toast(flash.message, flash.kind);
+  } catch (e) { /* 保存できない環境では通知を出さないだけ */ }
+
+  function reopenWith(message, kind, url) {
+    try { window.sessionStorage.setItem(flashKey, JSON.stringify({ message: message, kind: kind })); } catch (e) { /* 通知なしで開き直す */ }
+    if (url) window.location.assign(url);
+    else window.location.reload();
   }
 
   function isPlainObject(v) {
@@ -222,6 +237,7 @@
     csrf: csrf,
     el: el,
     toast: toast,
+    reopenWith: reopenWith,
     requestJSON: requestJSON,
     postJSON: postJSON,
     fmtDate: fmtDate,

@@ -14,25 +14,7 @@
   var el = sorus.el;
   var toast = sorus.toast;
   var fmtDate = sorus.fmtDate;
-
-  // 提出の結果の通知は、編集画面を開き直す（location.reload・新しい記事は保存した記事の編集画面を開く）前に sessionStorage に
-  // { message, kind } で残し、開いた後に取り出して出す（media.js の一括タグ操作と同じ形）。保存できない環境では通知を出さないだけ。
-  var submitFlashKey = 'sorus-remote-submit-flash';
-  try {
-    var submitFlash = window.sessionStorage.getItem(submitFlashKey);
-    if (submitFlash) {
-      window.sessionStorage.removeItem(submitFlashKey);
-      var flash = JSON.parse(submitFlash) || {};
-      toast(flash.message, flash.kind === 'error' ? 'error' : 'success');
-    }
-  } catch (e) { /* 保存できない環境では通知を出さないだけ */ }
-
-  // reopenWith は通知 message（kind は success・error）を残してから、url（無ければこの画面）を開き直す。
-  function reopenWith(message, kind, url) {
-    try { window.sessionStorage.setItem(submitFlashKey, JSON.stringify({ message: message, kind: kind })); } catch (e) { /* 通知なしで開き直す */ }
-    if (url) window.location.assign(url);
-    else window.location.reload();
-  }
+  var reopenWith = sorus.reopenWith;
 
   // request は CSRF トークン付きでローカルの API を呼び（sorus.requestJSON・sorus.postJSON）、JSON を返す。
   // 失敗時は応答の message を持つ Error を投げる。
@@ -220,6 +202,7 @@
         chooseConflicts(conflicts, !!choices).then(function (chosen) {
           if (!chosen) {
             showPushResult(err.message, false);
+            pushButton.focus(); // 送っている間に無効にしたボタンには、画面を閉じてもフォーカスが戻らない。
             return;
           }
           // もう一度尋ねられたのは、選んでいる間に変わった項目だけ。ほかの項目は前に選んだ結果を付けて送り直す。
@@ -275,6 +258,7 @@
         resolve(dialog.returnValue === 'apply' ? picks.map(function (pick) { return pick(); }) : null);
       }, { once: true });
       dialog.showModal();
+      list.querySelector('input[type="radio"]').focus();
       list.scrollTop = 0;
     });
   }
