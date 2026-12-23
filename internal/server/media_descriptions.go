@@ -515,3 +515,20 @@ func (s *Server) addRemoteMedia(ctx context.Context, q sqlx.ExecerContext, m Syn
 	}
 	return nil
 }
+
+// lockedMedia は、この PC では消せない画像（公開サーバーにあるもの）の ID を返す。設定を反映できる PC では空。消しても公開サーバーに残る
+// ため、削除のボタンを出さず、受け付けない（カテゴリの lockedCategories と同じ）。
+func (s *Server) lockedMedia(ctx context.Context) (map[string]bool, error) {
+	if !s.siteSettingsReadOnly() {
+		return nil, nil
+	}
+	records, err := loadRemoteMedia(ctx, s.db, nil)
+	if err != nil {
+		return nil, err
+	}
+	locked := make(map[string]bool, len(records))
+	for id, r := range records {
+		locked[id] = !r.Deleted
+	}
+	return locked, nil
+}

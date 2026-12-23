@@ -508,6 +508,14 @@
     setValue('media-tags', tags);
   }
 
+  // showDeletable は、この PC で消せない画像（data-locked）なら、削除のボタンの代わりに理由を出す。
+  function showDeletable(d) {
+    var open = document.getElementById('media-delete-open');
+    if (!open) return;
+    open.hidden = d.locked === 'true';
+    document.getElementById('media-delete-locked').hidden = !open.hidden;
+  }
+
   function openInspector(card) {
     current = card;
     var d = card.dataset;
@@ -531,6 +539,7 @@
     setText('media-url-small', d.small);
     metaForm.action = '/admin/media/' + encodeURIComponent(d.mediaId);
     showMeta(d.alt, d.caption, d.tags);
+    showDeletable(d);
     if (tagSearch) { tagSearch.value = ''; closeTagOptions(); }
     clearAISuggestions();
     renderTagChips();
@@ -766,6 +775,7 @@
     });
     var thumb = card.querySelector('[data-media-preview] img');
     if (thumb) thumb.alt = card.dataset.alt;
+    if (current === card) showDeletable(card.dataset);
     if (wasSyncing !== nowSyncing && current === card && inspector && inspector.open) showInspectorPreview(card.dataset);
   }
 

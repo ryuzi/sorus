@@ -589,6 +589,8 @@ type mediaLibraryData struct {
 	AllURL            string
 	UntaggedURL       string
 	UntaggedCount     int
+	// Locked は、この PC では削除できない画像の ID（lockedMedia）。
+	Locked map[string]bool
 	// Syncing は、公開サーバーのメディアライブラリの取り込みがまだ続いているか、このページの画像のファイルを取得している途中か。
 	// 画面は少し後に一覧を読み直す（取り込み終えた画像が出る）。
 	Syncing bool
@@ -712,6 +714,9 @@ func (s *Server) handleMediaLibrary(c echo.Context) error {
 	data.TagCounts = chips
 	usage, err := s.mediaUsageCounts(rows)
 	if err != nil {
+		return err
+	}
+	if data.Locked, err = s.lockedMedia(c.Request().Context()); err != nil {
 		return err
 	}
 	data.Syncing = s.remoteMediaPulling()
@@ -998,7 +1003,8 @@ func (s *Server) handleMediaUpdate(c echo.Context) error {
 // 消すファイルは記録のファイル名をアップロード先直下に限って解決するため、記録の値でほかの場所は消さない。
 // 記事で使用中の画像も削除できる（画面の確認ダイアログで使用中の記事数を警告する）。消した画像の ID は墓標
 // （media_tombstones）に残し、公開サーバーから取り込み直さない（あとで公開サーバーに接続したときも同じ）。管理者の招待で
-// 公開サーバーと同期していれば、公開サーバーからも消す（startRemoteMediaDelete。送れなければ次の同期で送り直す）。
+// 公開サーバーと同期していれば、公開サーバーからも消す（startRemoteMediaDelete。送れなければ次の同期で送り直す）。ほかの招待では、
+// 公開サーバーにある画像は消せない（lockedMedia）。
 func (s *Server) handleMediaDelete(c echo.Context) error {
 	id := c.Param("id")
 	m, err := s.getMedia(id)
@@ -1009,6 +1015,13 @@ func (s *Server) handleMediaDelete(c echo.Context) error {
 		return c.Redirect(http.StatusSeeOther, "/admin/media?error=not_found")
 	} else if err != nil {
 		return err
+	}
+	locked, err := s.lockedMedia(c.Request().Context())
+	if err != nil {
+		return err
+	}
+	if locked[id] {
+		return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, "media_delete_locked"))
 	}
 	// 記録を先に消し、以後は公開ページが消えたファイルを参照しないようにする。
 	if err := s.deleteMediaRecord(c.Request().Context(), id); err != nil {

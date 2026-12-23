@@ -95,7 +95,7 @@
               data-media-id="{{.ID}}" data-filename="{{.Filename}}" data-alt="{{.Alt}}" data-caption="{{.Caption}}" data-tags="{{.AITags}}"
               data-url="{{.URL}}" data-original="{{.OriginalURL}}" data-large="{{.LargeURL}}" data-medium="{{.MediumURL}}" data-small="{{.SmallURL}}"
               data-width="{{.Width}}" data-height="{{.Height}}" data-mime="{{.MimeType}}" data-created="{{formatTime .CreatedAt}}"
-              data-uploader="{{.UploaderName}}" data-usage="{{.UsageCount}}" data-markdown="{{.Markdown}}"{{if .Syncing}} data-syncing="true"{{end}}>
+              data-uploader="{{.UploaderName}}" data-usage="{{.UsageCount}}" data-markdown="{{.Markdown}}"{{if .Syncing}} data-syncing="true"{{end}}{{if index $d.Locked .ID}} data-locked="true"{{end}}>
         <span data-media-preview class="relative block aspect-square bg-neutral-100">
           {{if .Syncing}}
           <span class="flex h-full items-center justify-center px-2 text-center text-xs text-neutral-600">{{$.T "media_preview_pending"}}</span>
@@ -288,6 +288,7 @@
       {{if $d.CanDelete}}
       <div class="mt-6 border-t border-neutral-200 pt-4">
         <button type="button" id="media-delete-open" class="btn btn-danger btn-md">{{$.T "media_delete_this_image_2"}}</button>
+        <p id="media-delete-locked" class="text-sm text-neutral-600" hidden>{{$.T "media_delete_locked"}}</p>
       </div>
       {{end}}
     </div>

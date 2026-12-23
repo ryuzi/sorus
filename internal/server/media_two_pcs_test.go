@@ -1,6 +1,7 @@
 package server
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -214,6 +215,50 @@ func TestOpenedMediaKeepsReceivedDescriptions(t *testing.T) {
 	}
 	pushResult(t, p.admB, choose(conflicts), http.StatusOK)
 	expectServerMedia(t, p.a, p.gate, "A の正門", "B の説明", "学校, 春, 行事")
+}
+
+// 公開サーバーの画像を消せない招待の PC では、公開サーバーにある画像に「削除」を出さず、直接の POST も受け付けない（この PC から消しても
+// 公開サイトには残るため）。まだ公開サーバーに無い画像と、ほかの PC が公開サーバーから消した画像は消せる。
+func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
+	t.Parallel()
+	for _, role := range []auth.Role{auth.RoleEditor, auth.RoleWriter} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			p := newGalleryPCs(t, auth.RoleAdmin)
+			p.b.configure("hanako", role)
+			mine := p.admB.mustUpload("mine.png", "まだ反映していない", "").ID
+			locked := func() map[string]bool {
+				t.Helper()
+				ids := map[string]bool{}
+				page := p.admB.get("/admin/media")
+				expectStatus(t, page, http.StatusOK)
+				for _, card := range strings.Split(page.Body, `data-media-id="`)[1:] {
+					ids[card[:strings.Index(card, `"`)]] = strings.Contains(card[:strings.Index(card, ">")], ` data-locked="true"`)
+				}
+				expectContains(t, page.Body, `id="media-delete-locked"`, "公開サーバーにある画像は、公開サーバーの管理者だけが削除できます")
+				return ids
+			}
+			if got, want := locked(), map[string]bool{p.gate: true, p.hall: true, mine: false}; !maps.Equal(got, want) {
+				t.Fatalf("locked = %v, want %v", got, want)
+			}
+			res := p.admB.postJSON("/admin/media/"+p.gate+"/delete", nil, nil)
+			expectStatus(t, res, http.StatusForbidden)
+			expectContains(t, res.Body, "公開サーバーの管理者だけが削除できます")
+			if _, ok := localMedia(t, p.b, p.gate); !ok {
+				t.Error("a refused delete removed the image from the PC")
+			}
+			expectStatus(t, p.admB.postJSON("/admin/media/"+mine+"/delete", nil, nil), http.StatusOK)
+
+			// 公開サーバーの管理者が消した画像は、この PC からも消せるようになる。
+			expectStatus(t, p.admA.postJSON("/admin/media/"+p.gate+"/delete", nil, nil), http.StatusOK)
+			waitMedia(t, p.a)
+			pullMedia(t, p.b)
+			if got, want := locked(), map[string]bool{p.gate: false, p.hall: true}; !maps.Equal(got, want) {
+				t.Errorf("locked after the server deleted one = %v, want %v", got, want)
+			}
+			expectStatus(t, p.admB.postJSON("/admin/media/"+p.gate+"/delete", nil, nil), http.StatusOK)
+		})
+	}
 }
 
 // 記事の公開と一括同期も、その記事のギャラリーの画像の説明を送る。ほかの PC でも変えていた項目は、尋ねる画面が無いため送らずに未反映のまま
