@@ -560,7 +560,8 @@ func (st SiteStructure) value(key string) string {
 	return string(raw)
 }
 
-// fillFrontSections は、トップの構成を一度も設定していなければ、既定の構成にする。
+// fillFrontSections は、トップの構成を一度も設定していなければ、既定の構成にする。既定は「トップに出すページ」で決まり、保存はしない
+// （PC と公開サーバーのどこでも、同じ設定からは同じ見え方になる）。
 func (st *SiteStructure) fillFrontSections() {
 	switch {
 	case st.FrontSections != nil:
@@ -1721,15 +1722,7 @@ func (s *Server) handleStructureSettingsSave(c echo.Context) error {
 	}
 	st.Menu = dropBlankRows(st.Menu)
 	st.FooterMenu = dropBlankRows(st.FooterMenu)
-	_, err = s.saveOpenedSettings(ctx, opened, st.values(), func() map[string]string { return s.loadSiteStructure(ctx).values() }, func(tx *sqlx.Tx, edited map[string]string) error {
-		if _, ok := edited[settingFrontPage]; !ok {
-			return nil
-		}
-		// トップの構成を一度も設定していないサイトの既定は、トップに出すページで変わる。画面に出ていた構成のまま残るよう書く。
-		_, err := tx.Exec(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO NOTHING`,
-			settingFrontSections, st.value(settingFrontSections))
-		return err
-	})
+	_, err = s.saveOpenedSettings(ctx, opened, st.values(), func() map[string]string { return s.loadSiteStructure(ctx).values() }, nil)
 	if err != nil {
 		var se *siteStructureError
 		if errors.As(err, &se) {

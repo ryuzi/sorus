@@ -668,3 +668,36 @@ func TestEditorPCCannotChangeSiteSettings(t *testing.T) {
 	editCategoryOnPC(t, admB, b.local.db, "news", categoryValues("ニュース", "news", ""))
 	expectSettings(t, "disconnected PC", b.local, map[string]string{"site_name": "この PC の名前"})
 }
+
+// 「トップに出すページ」だけを変えたら、その項目だけが保存・反映される。トップの構成を一度も設定していないサイトの見え方は、PC・公開
+// サーバー・ほかの PC のどこでも同じ（選んだページと新着記事）。
+func TestSettingsFrontPageAloneIsSavedAlone(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	b, _ := joinPC(t, a)
+	page := article.Article{Title: "会社概要", Slug: "about", ContentMarkdown: "トップに出す本文です。", Status: article.StatusPublished, PublishedAt: ago(time.Hour)}
+	page.ID = seedPage(t, a.local.db, page)
+	seedPage(t, a.remote.db, page)
+	seedPage(t, b.local.db, page)
+
+	postOpenedForm(t, admA, openSettings(t, admA, structurePath), structurePath, url.Values{"op": {"save"}, settingFrontPage: {"about"}})
+	want := map[string]string{settingFrontPage: "about", settingFrontSections: "(未設定)", settingSiteMenu: "(未設定)", settingSiteFooterMenu: "(未設定)"}
+	expectSettings(t, "PC A", a.local, want)
+	pending, err := a.local.server.pendingRemoteChanges(t.Context(), a.local.server.loadRemoteConfig())
+	if err != nil || len(pending.settings) != 1 || pending.settings[0].Key != settingFrontPage {
+		t.Fatalf("pending = %+v (%v), want only %s", pending.settings, err, settingFrontPage)
+	}
+	pushToServer(t, admA)
+	syncPC(t, b)
+	expectSettings(t, "server", a.remote.testEnv, want)
+	expectSettings(t, "PC B", b.local, want)
+	for where, e := range map[string]*testEnv{"PC A": a.local, "server": a.remote.testEnv, "PC B": b.local} {
+		if body := e.newClient().get("/").Body; !strings.Contains(body, "トップに出す本文です。") {
+			t.Errorf("%s: the chosen page is not on the top page", where)
+		}
+	}
+	// 開いて保存し直しても、画面に出ている既定の構成は保存されない。
+	postOpenedForm(t, admA, openSettings(t, admA, structurePath), structurePath, url.Values{"op": {"save"}})
+	expectSettings(t, "PC A after saving again", a.local, want)
+	expectDirty(t, a, "")
+}
