@@ -182,7 +182,9 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, choices []
 			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))}, nil
 	}
 	missing, err := s.alignSite(ctx, cfg, out.State, siteAlignment{records: pending.records, sent: settings})
-	if err != nil {
+	if errors.Is(err, errRemoteChanged) {
+		return &settingsPushResult{status: http.StatusConflict, Message: i18n.Translate(lang, "remote_push_server_changed")}, nil
+	} else if err != nil {
 		return nil, err
 	}
 	if len(missing) > 0 {
@@ -195,7 +197,7 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, choices []
 	if settings.ThemePackage != nil && out.State.Settings[settingTheme] == pending.setting(settingTheme).Value {
 		msg = i18n.Translate(lang, "remote_push_done_theme", themeLabel)
 	}
-	msg += s.remoteAIResultNote(c, out, pending.setting(settingAIEnabled), revokeMCP)
+	msg += remoteAIResultNote(out, pending.setting(settingAIEnabled), revokeMCP)
 
 	// フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）は公開サーバーの media をタグで引くため、
 	// そのタグの画像の記録とファイルも送り、このPCで外したタグは公開サーバーでも外す（handlers_remote_media.go）。

@@ -13,10 +13,13 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/auth"
@@ -59,18 +62,18 @@ func (s *Server) remoteAIStateSaved() *remoteAIState {
 	return &st
 }
 
-// saveRemoteAIState は公開サーバーの AI 機能の状態を記録する（失敗はログだけ）。
-func (s *Server) saveRemoteAIState(st remoteAIState) {
-	if saved := s.remoteAIStateSaved(); saved != nil && *saved == st {
-		return
-	}
-	b, err := json.Marshal(st)
-	if err == nil {
-		err = upsertSetting(s.db, remoteSettingAIState, string(b))
-	}
+// recordRemoteAIState は公開サーバーの状態 state の AI 機能の状態を記録する（同じなら何も書かない）。
+func recordRemoteAIState(ctx context.Context, tx *sqlx.Tx, state *SyncSiteState) error {
+	b, err := json.Marshal(remoteAIState{Enabled: state.Settings[settingAIEnabled] != "0" && !state.AIForcedOff, ForcedOff: state.AIForcedOff})
 	if err != nil {
-		s.echo.Logger.Warnf("remote: record the AI state of the public server: %v", err)
+		return err
 	}
+	var saved string
+	err = tx.GetContext(ctx, &saved, `SELECT value FROM settings WHERE key = ?`, remoteSettingAIState)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) || saved == string(b) {
+		return err
+	}
+	return upsertSetting(tx, remoteSettingAIState, string(b))
 }
 
 // remoteRevokeMCPPending は、次の反映で公開サーバーの外部 AI 連携の取り消しを頼むか。
@@ -89,12 +92,9 @@ func (s *Server) setRemoteRevokeMCPPending(on bool) error {
 
 // remoteAIResultNote は「公開サーバーへ反映する」の応答 out から、AI 機能の ON/OFF の反映の結果の文に足す文を返す（足すことが無ければ
 // 空）。sent はこの PC が送った変更（変えていなければ nil）、revoke は外部 AI 連携の取り消しを頼んだか。
-func (s *Server) remoteAIResultNote(c echo.Context, out SyncSettingsResponse, sent *SyncSettingChange, revoke bool) string {
+func remoteAIResultNote(out SyncSettingsResponse, sent *SyncSettingChange, revoke bool) string {
 	note := ""
 	if revoke {
-		if err := s.setRemoteRevokeMCPPending(false); err != nil {
-			c.Logger().Warnf("remote: clear the MCP revoke request: %v", err)
-		}
 		note += fmt.Sprintf("。公開サーバーで許可済みの AI アプリの連携（%d 件）と API トークン（%d 件）を取り消しました", out.RevokedOAuthApps, out.RevokedMCPTokens)
 	}
 	switch {

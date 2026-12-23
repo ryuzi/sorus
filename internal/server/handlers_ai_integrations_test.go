@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
-
 	"sorus/internal/auth"
 )
 
@@ -202,35 +200,26 @@ func TestRemoteSettingsPushFailsWithoutState(t *testing.T) {
 // 応答から足す文: 公開サーバーの環境変数での強制 OFF・取り消した件数。AI 機能の ON/OFF を送っていなければ何も足さない。
 func TestRemoteAIResultNote(t *testing.T) {
 	t.Parallel()
-	env := newTestEnv(t)
-	s := env.server
-	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
 	on, off := &SyncSettingChange{Key: settingAIEnabled, Value: "1"}, &SyncSettingChange{Key: settingAIEnabled, Value: "0"}
 	state := func(enabled string, forced bool) *SyncSiteState {
 		return &SyncSiteState{Settings: map[string]string{settingAIEnabled: enabled}, AIForcedOff: forced}
 	}
 
-	if note := s.remoteAIResultNote(c, SyncSettingsResponse{State: state("0", true)}, nil, false); note != "" {
+	if note := remoteAIResultNote(SyncSettingsResponse{State: state("0", true)}, nil, false); note != "" {
 		t.Errorf("note without an AI change = %q, want empty", note)
 	}
-	if note := s.remoteAIResultNote(c, SyncSettingsResponse{State: state("1", true)}, on, false); !strings.Contains(note, "SORUS_AI=off") {
+	if note := remoteAIResultNote(SyncSettingsResponse{State: state("1", true)}, on, false); !strings.Contains(note, "SORUS_AI=off") {
 		t.Errorf("forced off note = %q", note)
 	}
-	if note := s.remoteAIResultNote(c, SyncSettingsResponse{State: state("1", false)}, on, false); note != "" {
+	if note := remoteAIResultNote(SyncSettingsResponse{State: state("1", false)}, on, false); note != "" {
 		t.Errorf("synced on note = %q, want empty", note)
 	}
-	if note := s.remoteAIResultNote(c, SyncSettingsResponse{State: state("0", false)}, off, false); !strings.Contains(note, "外部 AI 連携（MCP）も止めました") {
+	if note := remoteAIResultNote(SyncSettingsResponse{State: state("0", false)}, off, false); !strings.Contains(note, "外部 AI 連携（MCP）も止めました") {
 		t.Errorf("synced off note = %q", note)
 	}
-	if err := s.setRemoteRevokeMCPPending(true); err != nil {
-		t.Fatal(err)
-	}
 	revoked := SyncSettingsResponse{State: state("0", false), RevokedMCPTokens: 3, RevokedOAuthApps: 2}
-	if note := s.remoteAIResultNote(c, revoked, nil, true); !strings.Contains(note, "連携（2 件）と API トークン（3 件）を取り消しました") {
+	if note := remoteAIResultNote(revoked, nil, true); !strings.Contains(note, "連携（2 件）と API トークン（3 件）を取り消しました") {
 		t.Errorf("revoke note = %q", note)
-	}
-	if s.remoteRevokeMCPPending() {
-		t.Error("revoke request still pending")
 	}
 }
 

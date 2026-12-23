@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 // 2台の PC（A・B）を同じ公開サーバーにつなぎ、片方で変えた・消したカテゴリがもう片方にも届くことを確かめる。
@@ -756,3 +758,67 @@ func TestStaleCategoryScreenAsksAboutTheSameField(t *testing.T) {
 	}
 }
 
+// 公開サーバーの応答を待っている間に接続先を変えたら、前の公開サーバーの応答から何も記録しない。
+func TestAnswerOfPreviousServerIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		action string
+		run    func(t *testing.T, e *remoteEnv, adm *client)
+	}{
+		"settings": {SyncActionFetchSettings, func(t *testing.T, e *remoteEnv, _ *client) {
+			if err := e.local.server.SyncSettingsFromRemote(t.Context()); !errors.Is(err, errRemoteChanged) {
+				t.Errorf("pull = %v, want errRemoteChanged", err)
+			}
+		}},
+		"articles": {SyncActionFetchPublished, func(t *testing.T, e *remoteEnv, _ *client) {
+			if _, err := e.local.server.SyncPublishedFromRemote(t.Context(), authUser(admin)); !errors.Is(err, errRemoteChanged) {
+				t.Errorf("sync = %v, want errRemoteChanged", err)
+			}
+		}},
+		"push": {SyncActionSyncSettings, func(t *testing.T, e *remoteEnv, adm *client) {
+			if got := pushResult(t, adm, nil, http.StatusConflict); got.Message != i18n.Translate("ja", "remote_push_server_changed") {
+				t.Errorf("push = %+v", got)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, adm := newCategoryEnv(t)
+			if err := upsertSetting(e.remote.db, settingAIEnabled, "0"); err != nil {
+				t.Fatal(err)
+			}
+			if err := upsertSetting(e.remote.db, "copyright", "(c) 前の公開サーバー"); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.local.server.setRemoteRevokeMCPPending(true); err != nil {
+				t.Fatal(err)
+			}
+			changeSetting(t, e.local.server, "site_name", "新聞部")
+			next, called := newSyncEnv(t), false
+			remoteAnswerProxy(t, e, tc.action, func() {
+				if called {
+					return
+				}
+				called = true
+				cfg := remoteConfig{URL: next.srv.URL, SyncPath: next.server.cfg.SyncAPIPath, Token: next.token("root", auth.RoleAdmin)}
+				if err := errors.Join(e.local.server.saveRemoteConfig(cfg), e.local.server.setRemoteRevokeMCPPending(true)); err != nil {
+					t.Error(err)
+				}
+			})
+			tc.run(t, e, adm)
+			if !called {
+				t.Fatalf("no %s request", tc.action)
+			}
+			if st := e.local.server.remoteAIStateSaved(); st != nil {
+				t.Errorf("AI state of the new server = %+v, want unknown", *st)
+			}
+			if !e.local.server.remoteRevokeMCPPending() {
+				t.Error("the request to revoke the AI apps on the new server is gone")
+			}
+			if n := e.local.countRows(`SELECT COUNT(*) FROM remote_settings`); n != 0 {
+				t.Errorf("%d settings are recorded for the new server", n)
+			}
+			expectSettings(t, "PC", e.local, map[string]string{"site_name": "新聞部", "copyright": "(未設定)"})
+		})
+	}
+}

@@ -142,13 +142,13 @@ func pendingCategoryChanges(ctx context.Context, q sqlx.QueryerContext) ([]SyncC
 	return changes, nil
 }
 
-// inRemoteTx は、接続先が cfg のままなら fn をトランザクションの中で実行する（変わっていれば、前の接続先の答えを新しい
-// 接続先の記録にしないよう、何もしない）。
+// inRemoteTx は、接続先が cfg のままなら fn をトランザクションの中で実行する。変わっていれば、前の接続先の答えを新しい接続先の記録に
+// しないよう、何もせずに errRemoteChanged を返す。
 func (s *Server) inRemoteTx(ctx context.Context, cfg remoteConfig, fn func(tx *sqlx.Tx) error) error {
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
 	if s.loadRemoteConfig().URL != cfg.URL {
-		return nil
+		return errRemoteChanged
 	}
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -445,7 +445,7 @@ func (s *Server) settleSentCategory(ctx context.Context, cfg remoteConfig, a *ar
 		a.CategoryID = id
 		return err
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errRemoteChanged) {
 		return fmt.Errorf("server: record category of sent article %s: %w", a.ID, err)
 	}
 	return nil

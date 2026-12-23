@@ -263,6 +263,9 @@ func (s *Server) pullSite(ctx context.Context, cfg remoteConfig, files []string)
 var errRemoteStateMissing = &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
 	Message: "公開サーバーの応答を読み取れませんでした（設定がありません）"}
 
+// errRemoteChanged は、公開サーバーの応答を待っている間に、利用者が接続先を変えたこと。その応答からは何も記録しない（inRemoteTx）。
+var errRemoteChanged = errors.New("server: the connected public server was changed")
+
 // startSettingsPull は設定とカテゴリの取り込み（SyncSettingsFromRemote）をバックグラウンドで始め、終わったときに閉じる channel を返す。
 func (s *Server) startSettingsPull() <-chan struct{} {
 	done, _ := s.startRemoteJob(remoteJobSettingsPull, false, func() {
@@ -297,6 +300,8 @@ type siteAlignment struct {
 //
 // 反映の後（in.sent）は、送った値を先に記録する。送った後にこの PC で変えた項目は記録と違うため未反映のまま残り、利用者が公開サーバーの
 // 内容を残すと選んだ項目は、変えていない項目として公開サーバーの値になる。
+//
+// 応答を待っている間に接続先が変わっていれば、何も取り込まず、記録もせずに errRemoteChanged を返す。
 func (s *Server) alignSite(ctx context.Context, cfg remoteConfig, state *SyncSiteState, in siteAlignment) (missing []string, err error) {
 	log := s.echo.Logger
 	canPush := s.canPushSettings(cfg)
@@ -337,6 +342,11 @@ func (s *Server) alignSite(ctx context.Context, cfg remoteConfig, state *SyncSit
 			if err := recordSentCategories(ctx, tx, in.sent.CategoryChanges, state.Categories); err != nil {
 				return err
 			}
+			if in.sent.RevokeAllMCP {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, remoteSettingRevokeMCP); err != nil {
+					return err
+				}
+			}
 		}
 		if stale {
 			return nil
@@ -348,6 +358,9 @@ func (s *Server) alignSite(ctx context.Context, cfg remoteConfig, state *SyncSit
 			return err
 		}
 		if applied, missing, err = s.alignSettings(ctx, tx, state, before, canPush, staged); err != nil {
+			return err
+		}
+		if err := recordRemoteAIState(ctx, tx, state); err != nil {
 			return err
 		}
 		if _, ok := applied[settingTheme]; ok && staged != nil {
@@ -374,7 +387,6 @@ func (s *Server) alignSite(ctx context.Context, cfg remoteConfig, state *SyncSit
 		s.reloadSiteInfo()
 	}
 	s.rememberRemoteSite(cfg, state.Settings[settingExternalSiteURL] != "")
-	s.saveRemoteAIState(remoteAIState{Enabled: state.Settings[settingAIEnabled] != "0" && !state.AIForcedOff, ForcedOff: state.AIForcedOff})
 	if stale && in.sent != nil {
 		return nil, s.pullSite(ctx, cfg, nil)
 	}
