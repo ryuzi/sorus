@@ -160,6 +160,8 @@ func TestSiteStructure_MultilingualMenuResolution(t *testing.T) {
 	}, func(db *sqlx.DB) {
 		catNews := seedCategory(t, db, "ニュース", "news", "")
 		catCircle := seedCategory(t, db, "サークル", "circle", "")
+		seedArticle(t, db, article.Article{Title: "News", Slug: "menu-news-en", Lang: "en", CategoryID: catNews, Status: article.StatusPublished, PublishedAt: &published})
+		seedArticle(t, db, article.Article{Title: "サークル活動", Slug: "menu-circle-ja", Lang: "ja", CategoryID: catCircle, Status: article.StatusPublished, PublishedAt: &published})
 
 		// 固定ページ: 日本語「研究概要」(slug: research) と英語「Research Overview」(slug: research-en)
 		clusterID := "cluster-page-research"
@@ -201,7 +203,6 @@ func TestSiteStructure_MultilingualMenuResolution(t *testing.T) {
 			TranslationGroupID: "cluster-access",
 			PublishedAt:        &published,
 		})
-		_ = catCircle
 	})
 
 	env.server.setSiteNameEn("Japan Research Institute")
@@ -212,11 +213,11 @@ func TestSiteStructure_MultilingualMenuResolution(t *testing.T) {
 			{Type: MenuItemPage, Target: "research", Label: ""},
 			// 2. 固定ページ（英語翻訳あり、LabelEn あり） -> 英語では LabelEn と英語スラッグを使用
 			{Type: MenuItemPage, Target: "research", Label: "研究", LabelEn: "Our Research"},
-			// 3. 固定ページ（英語翻訳なし） -> 英語では日本語タイトルと /en/access を使用
+			// 3. 固定ページ（英語翻訳なし）
 			{Type: MenuItemPage, Target: "access", Label: ""},
 			// 4. カテゴリ（既知標準カテゴリ news、LabelEn なし） -> 英語では "News" と /en/categories/news を使用
 			{Type: MenuItemCategory, Target: "news", Label: ""},
-			// 5. カテゴリ（LabelEn あり） -> 英語では LabelEn と /en/categories/circle を使用
+			// 5. カテゴリ（LabelEn あり、英語の記事なし）
 			{Type: MenuItemCategory, Target: "circle", Label: "サークル活動", LabelEn: "Student Clubs"},
 			// 6. 記事一覧（LabelEn なし） -> 英語では "Articles" と /en/articles を使用
 			{Type: MenuItemArticles, Label: "", LabelEn: ""},
@@ -280,17 +281,15 @@ func TestSiteStructure_MultilingualMenuResolution(t *testing.T) {
 	if enMenu[1].Label != "Our Research" || enMenu[1].URL != "/en/research-en" {
 		t.Errorf("enMenu[1] = %+v, want Label='Our Research'", enMenu[1])
 	}
-	// Item 2: access (英語固定ページなし) -> 日本語タイトル、URL: "/en/access"
-	if enMenu[2].Label != "交通案内" || enMenu[2].URL != "/en/access" {
-		t.Errorf("enMenu[2] = %+v, want URL='/en/access'", enMenu[2])
+	if enMenu[2].Label != "交通案内" || enMenu[2].URL != "/access" {
+		t.Errorf("enMenu[2] = %+v, want URL='/access'", enMenu[2])
 	}
 	// Item 3: カテゴリ news -> 英語名 "News"、URL: "/en/categories/news"
 	if enMenu[3].Label != "News" || enMenu[3].URL != "/en/categories/news" {
 		t.Errorf("enMenu[3] = %+v, want Label='News', URL='/en/categories/news'", enMenu[3])
 	}
-	// Item 4: カテゴリ circle (LabelEn: "Student Clubs") -> URL: "/en/categories/circle"
-	if enMenu[4].Label != "Student Clubs" || enMenu[4].URL != "/en/categories/circle" {
-		t.Errorf("enMenu[4] = %+v, want Label='Student Clubs', URL='/en/categories/circle'", enMenu[4])
+	if enMenu[4].Label != "Student Clubs" || enMenu[4].URL != "/categories/circle" {
+		t.Errorf("enMenu[4] = %+v, want Label='Student Clubs', URL='/categories/circle'", enMenu[4])
 	}
 	// Item 5: articles -> "Articles", URL: "/en/articles"
 	if enMenu[5].Label != "Articles" || enMenu[5].URL != "/en/articles" {
@@ -300,11 +299,26 @@ func TestSiteStructure_MultilingualMenuResolution(t *testing.T) {
 	if enMenu[6].Label != "Home" || enMenu[6].URL != "/en/" {
 		t.Errorf("enMenu[6] = %+v, want Label='Home', URL='/en/'", enMenu[6])
 	}
+	for _, tc := range []struct {
+		index int
+		path  string
+	}{{2, "/access"}, {3, "/en/categories/news"}, {4, "/categories/circle"}} {
+		menu, err := env.server.publicMenu(ctx, st, tc.path, "en")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !menu[tc.index].Current {
+			t.Errorf("%s current item = %+v", tc.path, menu[tc.index])
+		}
+	}
 }
 
 func TestSiteStructure_MenuItemURL_RewriteScope(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
+	news := seedCategory(t, env.db, "ニュース", "news", "")
+	seedArticle(t, env.db, article.Article{Title: "News", Slug: "news-en", Lang: "en", CategoryID: news, Status: article.StatusPublished})
+	seedCategory(t, env.db, "和文", "ja-only", "")
 	st := SiteStructure{
 		Menu: []MenuItem{
 			{Type: MenuItemURL, Target: "/", Label: "ホーム", LabelEn: "Home"},
@@ -314,17 +328,23 @@ func TestSiteStructure_MenuItemURL_RewriteScope(t *testing.T) {
 			{Type: MenuItemURL, Target: "/feed.xml", Label: "フィード", LabelEn: "Feed"},
 			{Type: MenuItemURL, Target: "/static/style.css", Label: "スタイル", LabelEn: "Style"},
 			{Type: MenuItemURL, Target: "https://example.com/ext", Label: "外部", LabelEn: "External"},
+			{Type: MenuItemCategory, Target: "ja-only", Label: "和文", LabelEn: "Japanese"},
+		},
+		FooterMenu: []MenuItem{
+			{Type: MenuItemURL, Target: "/page/2", Label: "次のページ", LabelEn: "Page 2"},
+			{Type: MenuItemURL, Target: "/articles/page/2", Label: "記事2ページ目", LabelEn: "More articles"},
+			{Type: MenuItemURL, Target: "/search?q=term#matches", Label: "検索", LabelEn: "Search"},
 		},
 	}
 	ctx := context.Background()
 
 	// 英語モード (lang: "en")
-	enMenu, err := env.server.publicMenu(ctx, st, "/en/", "en")
+	enMenu, foot, err := env.server.publicNav(ctx, st, "/en/", "en")
 	if err != nil {
 		t.Fatalf("publicMenu(en): %v", err)
 	}
-	if len(enMenu) != 7 {
-		t.Fatalf("enMenu len = %d, want 7", len(enMenu))
+	if len(enMenu) != 8 {
+		t.Fatalf("enMenu len = %d, want 8", len(enMenu))
 	}
 	// 既知の内部コンテンツパスは /en/... に書き換わる
 	if enMenu[0].URL != "/en/" {
@@ -348,6 +368,12 @@ func TestSiteStructure_MenuItemURL_RewriteScope(t *testing.T) {
 	}
 	if enMenu[6].URL != "https://example.com/ext" {
 		t.Errorf("enMenu[6].URL = %q, want 'https://example.com/ext'", enMenu[6].URL)
+	}
+	if enMenu[7].URL != "/categories/ja-only" {
+		t.Errorf("typed category URL = %q, want /categories/ja-only", enMenu[7].URL)
+	}
+	if len(foot) != 3 || foot[0].URL != "/page/2" || foot[1].URL != "/articles/page/2" || foot[2].URL != "/en/search?q=term#matches" {
+		t.Errorf("footer URLs = %v, want /page/2, /articles/page/2 and /en/search?q=term#matches", foot)
 	}
 }
 

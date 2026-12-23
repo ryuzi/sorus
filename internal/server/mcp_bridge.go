@@ -55,7 +55,14 @@ func (s *Server) mcpUpdateSiteStructure(ctx context.Context, upd mcp.SiteStructu
 					pages = append(pages, slug)
 				}
 			}
-			st.FrontSections = append(st.FrontSections, FrontSection{Type: FrontSectionType(strings.TrimSpace(section.Type)), Pages: pages, Tag: strings.TrimSpace(section.Tag), Limit: section.Limit, Title: strings.TrimSpace(section.Title), Layout: strings.TrimSpace(section.Layout), LinkURL: strings.TrimSpace(section.LinkURL), LinkLabel: strings.TrimSpace(section.LinkLabel), SecondaryURL: strings.TrimSpace(section.SecondaryURL), SecondaryLabel: strings.TrimSpace(section.SecondaryLabel), ArticleTag: strings.TrimSpace(section.ArticleTag)})
+			front := FrontSection{
+				Type: FrontSectionType(strings.TrimSpace(section.Type)), Pages: pages, Tag: section.Tag, Limit: section.Limit,
+				Title: section.Title, TitleEn: section.TitleEn, Layout: section.Layout, ArticleTag: section.ArticleTag,
+				LinkURL: section.LinkURL, LinkLabel: section.LinkLabel, LinkLabelEn: section.LinkLabelEn,
+				SecondaryURL: section.SecondaryURL, SecondaryLabel: section.SecondaryLabel, SecondaryLabelEn: section.SecondaryLabelEn,
+			}
+			front.trim()
+			st.FrontSections = append(st.FrontSections, front)
 		}
 	}
 	if err := s.saveSiteStructure(ctx, st); err != nil {
@@ -81,7 +88,7 @@ func (s *Server) mcpUpdateSiteStructure(ctx context.Context, upd mcp.SiteStructu
 // siteStructureWarnings は、管理画面の「サイト構成」と同じく、参照先のページが無い・未公開の項目、無いカテゴリの項目、
 // 公開中でないページのカードの警告（日本語）を返す。
 func (s *Server) siteStructureWarnings(ctx context.Context, st SiteStructure) ([]string, error) {
-	refs, err := s.resolveStructureRefs(ctx, st)
+	refs, err := s.resolveStructureRefs(ctx, st, false)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +116,12 @@ func (s *Server) siteStructureWarnings(ctx context.Context, st SiteStructure) ([
 func toMCPSiteStructure(st SiteStructure) mcp.SiteStructure {
 	sections := make([]mcp.FrontSection, 0, len(st.FrontSections))
 	for _, section := range st.FrontSections {
-		sections = append(sections, mcp.FrontSection{Type: string(section.Type), Pages: slices.Clone(section.Pages), Tag: section.Tag, Limit: section.Limit, Title: section.Title, Layout: section.Layout, LinkURL: section.LinkURL, LinkLabel: section.LinkLabel, SecondaryURL: section.SecondaryURL, SecondaryLabel: section.SecondaryLabel, ArticleTag: section.ArticleTag})
+		sections = append(sections, mcp.FrontSection{
+			Type: string(section.Type), Pages: slices.Clone(section.Pages), Tag: section.Tag, Limit: section.Limit,
+			Title: section.Title, TitleEn: section.TitleEn, Layout: section.Layout, ArticleTag: section.ArticleTag,
+			LinkURL: section.LinkURL, LinkLabel: section.LinkLabel, LinkLabelEn: section.LinkLabelEn,
+			SecondaryURL: section.SecondaryURL, SecondaryLabel: section.SecondaryLabel, SecondaryLabelEn: section.SecondaryLabelEn,
+		})
 	}
 	return mcp.SiteStructure{SiteMenu: toMCPMenu(st.Menu), SiteFooterMenu: toMCPMenu(st.FooterMenu), FrontSections: sections}
 }

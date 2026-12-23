@@ -377,7 +377,7 @@ func (f frontSlugs) forLang(lang string) string {
 // frontPageSlugs はトップに出しているページのスラッグを、日本語（frontPageSlug）と英語版の両方について返す。
 func (s *Server) frontPageSlugs(ctx context.Context) (frontSlugs, error) {
 	st := s.loadSiteStructure(ctx)
-	refs, err := s.resolveStructureRefs(ctx, SiteStructure{FrontPage: st.FrontPage})
+	refs, err := s.resolveStructureRefs(ctx, SiteStructure{FrontPage: st.FrontPage}, false)
 	if err != nil {
 		return frontSlugs{}, err
 	}

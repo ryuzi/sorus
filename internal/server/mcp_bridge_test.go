@@ -91,8 +91,8 @@ func TestMCPSiteStructureUsesAdminValidationAndStorage(t *testing.T) {
 	if isErr, text := env.mcpToolJSON(adminToken, "cms_update_site_structure", map[string]any{
 		"site_footer_menu": footer,
 		"front_sections": []map[string]any{
-			{"type": "hero", "link_url": " /about ", "link_label": " 詳しくはこちら ", "secondary_url": " https://example.jp/docs ", "secondary_label": " ドキュメント "},
-			{"type": "gallery", "tag": "風景", "limit": 12},
+			{"type": "hero", "link_url": " /about ", "link_label": " 詳しくはこちら ", "link_label_en": " About us ", "secondary_url": " https://example.jp/docs ", "secondary_label": " ドキュメント ", "secondary_label_en": " Documents "},
+			{"type": "gallery", "tag": "風景", "limit": 12, "title_en": " Landscapes ", "link_label_en": " Photos "},
 			{"type": "cards", "pages": []string{" about ", "about", "missing-page"}},
 		},
 	}, &upd); isErr {
@@ -103,8 +103,10 @@ func TestMCPSiteStructureUsesAdminValidationAndStorage(t *testing.T) {
 		saved.FrontPage != "about" || frontGallery(saved).Tag != "風景" || frontGallery(saved).Limit != 12 {
 		t.Errorf("untouched settings changed: %+v", saved)
 	}
-	wantHero := FrontSection{Type: FrontSectionHero, LinkURL: "/about", LinkLabel: "詳しくはこちら", SecondaryURL: "https://example.jp/docs", SecondaryLabel: "ドキュメント"}
+	wantHero := FrontSection{Type: FrontSectionHero, LinkURL: "/about", LinkLabel: "詳しくはこちら", LinkLabelEn: "About us",
+		SecondaryURL: "https://example.jp/docs", SecondaryLabel: "ドキュメント", SecondaryLabelEn: "Documents"}
 	if len(saved.FrontSections) != 3 || !reflect.DeepEqual(saved.FrontSections[0], wantHero) ||
+		saved.FrontSections[1].TitleEn != "Landscapes" || saved.FrontSections[1].LinkLabelEn != "Photos" ||
 		saved.FrontSections[2].Type != FrontSectionCards || !reflect.DeepEqual(saved.FrontSections[2].Pages, []string{"about", "missing-page"}) {
 		t.Errorf("front sections = %+v", saved.FrontSections)
 	}
@@ -123,8 +125,10 @@ func TestMCPSiteStructureUsesAdminValidationAndStorage(t *testing.T) {
 	if isErr, text := env.mcpToolJSON(writerToken, "cms_get_site_context", map[string]any{}, &roundTrip); isErr {
 		t.Fatalf("cms_get_site_context after update: %s", text)
 	}
-	wantMCPHero := mcp.FrontSection{Type: "hero", LinkURL: "/about", LinkLabel: "詳しくはこちら", SecondaryURL: "https://example.jp/docs", SecondaryLabel: "ドキュメント"}
-	if len(roundTrip.SiteStructure.FrontSections) != 3 || !reflect.DeepEqual(roundTrip.SiteStructure.FrontSections[0], wantMCPHero) {
+	wantMCPHero := mcp.FrontSection{Type: "hero", LinkURL: "/about", LinkLabel: "詳しくはこちら", LinkLabelEn: "About us",
+		SecondaryURL: "https://example.jp/docs", SecondaryLabel: "ドキュメント", SecondaryLabelEn: "Documents"}
+	if len(roundTrip.SiteStructure.FrontSections) != 3 || !reflect.DeepEqual(roundTrip.SiteStructure.FrontSections[0], wantMCPHero) ||
+		roundTrip.SiteStructure.FrontSections[1].TitleEn != "Landscapes" || roundTrip.SiteStructure.FrontSections[1].LinkLabelEn != "Photos" {
 		t.Errorf("round-trip front_sections = %+v, want first %+v", roundTrip.SiteStructure.FrontSections, wantMCPHero)
 	}
 	// 参照先の無いカテゴリ・ページは保存したうえで、管理画面と同じ警告を返す。

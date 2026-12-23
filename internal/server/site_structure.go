@@ -68,17 +68,20 @@ const (
 
 // FrontSection はトップページの1つのセクション。
 type FrontSection struct {
-	Type           FrontSectionType `json:"type"`
-	Pages          []string         `json:"pages,omitempty"`
-	Tag            string           `json:"tag,omitempty"`
-	Limit          int              `json:"limit,omitempty"`
-	Title          string           `json:"title,omitempty"`
-	Layout         string           `json:"layout,omitempty"`
-	LinkURL        string           `json:"link_url,omitempty"`
-	LinkLabel      string           `json:"link_label,omitempty"`
-	SecondaryURL   string           `json:"secondary_url,omitempty"`
-	SecondaryLabel string           `json:"secondary_label,omitempty"`
-	ArticleTag     string           `json:"article_tag,omitempty"`
+	Type             FrontSectionType `json:"type"`
+	Pages            []string         `json:"pages,omitempty"`
+	Tag              string           `json:"tag,omitempty"`
+	Limit            int              `json:"limit,omitempty"`
+	Title            string           `json:"title,omitempty"`
+	TitleEn          string           `json:"title_en,omitempty"`
+	Layout           string           `json:"layout,omitempty"`
+	LinkURL          string           `json:"link_url,omitempty"`
+	LinkLabel        string           `json:"link_label,omitempty"`
+	LinkLabelEn      string           `json:"link_label_en,omitempty"`
+	SecondaryURL     string           `json:"secondary_url,omitempty"`
+	SecondaryLabel   string           `json:"secondary_label,omitempty"`
+	SecondaryLabelEn string           `json:"secondary_label_en,omitempty"`
+	ArticleTag       string           `json:"article_tag,omitempty"`
 }
 
 // SiteStructure はサイト構成（メニュー・フッターのサイトマップ・トップページ）。
@@ -118,11 +121,13 @@ func clearUnusedFrontSectionFields(section FrontSection) FrontSection {
 	switch section.Type {
 	case FrontSectionHero:
 		return FrontSection{
-			Type:           FrontSectionHero,
-			LinkURL:        section.LinkURL,
-			LinkLabel:      section.LinkLabel,
-			SecondaryURL:   section.SecondaryURL,
-			SecondaryLabel: section.SecondaryLabel,
+			Type:             FrontSectionHero,
+			LinkURL:          section.LinkURL,
+			LinkLabel:        section.LinkLabel,
+			LinkLabelEn:      section.LinkLabelEn,
+			SecondaryURL:     section.SecondaryURL,
+			SecondaryLabel:   section.SecondaryLabel,
+			SecondaryLabelEn: section.SecondaryLabelEn,
 		}
 	case FrontSectionCards:
 		return FrontSection{
@@ -133,17 +138,20 @@ func clearUnusedFrontSectionFields(section FrontSection) FrontSection {
 		return FrontSection{
 			Type:       FrontSectionArticleList,
 			Title:      section.Title,
+			TitleEn:    section.TitleEn,
 			ArticleTag: section.ArticleTag,
 		}
 	case FrontSectionGallery:
 		return FrontSection{
-			Type:      FrontSectionGallery,
-			Tag:       section.Tag,
-			Title:     section.Title,
-			Limit:     section.Limit,
-			Layout:    section.Layout,
-			LinkURL:   section.LinkURL,
-			LinkLabel: section.LinkLabel,
+			Type:        FrontSectionGallery,
+			Tag:         section.Tag,
+			Title:       section.Title,
+			TitleEn:     section.TitleEn,
+			Limit:       section.Limit,
+			Layout:      section.Layout,
+			LinkURL:     section.LinkURL,
+			LinkLabel:   section.LinkLabel,
+			LinkLabelEn: section.LinkLabelEn,
 		}
 	default:
 		return section
@@ -260,23 +268,24 @@ func validateSiteStructure(st SiteStructure) error {
 		if section.Type == FrontSectionGallery && (section.Limit < 0 || section.Limit > maxTopGalleryLimit) {
 			return structureErr("structure_err_gallery_limit", maxTopGalleryLimit)
 		}
-		if utf8.RuneCountInString(section.Title) > maxGalleryTitleRunes || hasControl(section.Title) {
-			return structureErr("structure_err_gallery_title", maxGalleryTitleRunes)
+		for _, title := range []string{section.Title, section.TitleEn} {
+			if !validFrontSectionText(title, maxGalleryTitleRunes) {
+				return structureErr("structure_err_gallery_title", maxGalleryTitleRunes)
+			}
 		}
 		if section.Layout != "" && !slices.Contains(galleryLayouts, section.Layout) {
 			return structureErr("structure_err_gallery_layout")
 		}
-		if section.LinkURL != "" && !validGalleryLinkURL(section.LinkURL) {
-			return structureErr("structure_err_gallery_link_url")
-		}
-		if utf8.RuneCountInString(section.LinkLabel) > maxGalleryLinkLabelRunes || hasControl(section.LinkLabel) {
-			return structureErr("structure_err_gallery_link_label", maxGalleryLinkLabelRunes)
-		}
-		if section.SecondaryURL != "" && !validGalleryLinkURL(section.SecondaryURL) {
-			return structureErr("structure_err_gallery_link_url")
-		}
-		if utf8.RuneCountInString(section.SecondaryLabel) > maxGalleryLinkLabelRunes || hasControl(section.SecondaryLabel) {
-			return structureErr("structure_err_gallery_link_label", maxGalleryLinkLabelRunes)
+		for _, link := range []struct{ url, label, labelEn string }{
+			{section.LinkURL, section.LinkLabel, section.LinkLabelEn},
+			{section.SecondaryURL, section.SecondaryLabel, section.SecondaryLabelEn},
+		} {
+			if link.url != "" && !validGalleryLinkURL(link.url) {
+				return structureErr("structure_err_gallery_link_url")
+			}
+			if !validFrontSectionText(link.label, maxGalleryLinkLabelRunes) || !validFrontSectionText(link.labelEn, maxGalleryLinkLabelRunes) {
+				return structureErr("structure_err_gallery_link_label", maxGalleryLinkLabelRunes)
+			}
 		}
 		if section.ArticleTag != "" && (utf8.RuneCountInString(section.ArticleTag) > maxGalleryTagRunes || hasControl(section.ArticleTag)) {
 			return structureErr("structure_err_gallery_tag")
@@ -436,6 +445,21 @@ func hasControl(s string) bool {
 	return strings.ContainsFunc(s, unicode.IsControl)
 }
 
+func validFrontSectionText(value string, maxRunes int) bool {
+	return utf8.RuneCountInString(value) <= maxRunes && !hasControl(value)
+}
+
+func (section *FrontSection) trim() {
+	for _, field := range []*string{
+		&section.Tag, &section.Title, &section.TitleEn, &section.Layout,
+		&section.LinkURL, &section.LinkLabel, &section.LinkLabelEn,
+		&section.SecondaryURL, &section.SecondaryLabel, &section.SecondaryLabelEn,
+		&section.ArticleTag,
+	} {
+		*field = strings.TrimSpace(*field)
+	}
+}
+
 // loadSiteStructure は保存済みのサイト構成を返す。壊れた JSON は空として読む（公開サイトを止めない）。
 func (s *Server) loadSiteStructure(ctx context.Context) SiteStructure {
 	var rows []struct {
@@ -471,14 +495,16 @@ func (s *Server) loadSiteStructure(ctx context.Context) SiteStructure {
 					if section.LinkURL != "" && !validGalleryLinkURL(section.LinkURL) {
 						section.LinkURL = ""
 					}
-					if hasControl(section.LinkLabel) || utf8.RuneCountInString(section.LinkLabel) > maxGalleryLinkLabelRunes {
-						section.LinkLabel = ""
-					}
 					if section.SecondaryURL != "" && !validGalleryLinkURL(section.SecondaryURL) {
 						section.SecondaryURL = ""
 					}
-					if hasControl(section.SecondaryLabel) || utf8.RuneCountInString(section.SecondaryLabel) > maxGalleryLinkLabelRunes {
-						section.SecondaryLabel = ""
+					if !validFrontSectionText(section.TitleEn, maxGalleryTitleRunes) {
+						section.TitleEn = ""
+					}
+					for _, label := range []*string{&section.LinkLabel, &section.LinkLabelEn, &section.SecondaryLabel, &section.SecondaryLabelEn} {
+						if !validFrontSectionText(*label, maxGalleryLinkLabelRunes) {
+							*label = ""
+						}
 					}
 				}
 			}
@@ -520,16 +546,10 @@ func (s *Server) saveSiteStructureTx(ctx context.Context, tx *sqlx.Tx, st SiteSt
 	}
 	for i := range st.FrontSections {
 		section := &st.FrontSections[i]
-		section.Tag = strings.TrimSpace(section.Tag)
-		section.Title = strings.TrimSpace(section.Title)
+		section.trim()
 		if section.Type == FrontSectionGallery {
 			section.Layout = normalizeGalleryLayout(section.Layout)
 		}
-		section.LinkURL = strings.TrimSpace(section.LinkURL)
-		section.LinkLabel = strings.TrimSpace(section.LinkLabel)
-		section.SecondaryURL = strings.TrimSpace(section.SecondaryURL)
-		section.SecondaryLabel = strings.TrimSpace(section.SecondaryLabel)
-		section.ArticleTag = strings.TrimSpace(section.ArticleTag)
 		*section = clearUnusedFrontSectionFields(*section)
 	}
 	menu, footer := st.Menu, st.FooterMenu
@@ -576,44 +596,61 @@ func (s *Server) saveSiteStructure(ctx context.Context, st SiteStructure) error 
 	return tx.Commit()
 }
 
-// structurePageRef は固定ページのスラッグとタイトル。
-type structurePageRef struct {
+// structureContentRef は公開中の記事・固定ページのスラッグとタイトル。
+type structureContentRef struct {
 	Slug  string
 	Title string
 }
 
-// structureRefs はサイト構成が参照する公開中のページ（スラッグ → タイトル）と、あるカテゴリ（スラッグ → 名前）を返す。
-// EnPages は翻訳クラスタで紐づく英語固定ページ（スラッグ → 英語スラッグ・英語タイトル）。
+// structureRefs はサイト構成が参照する公開中のコンテンツとカテゴリを持つ。
 type structureRefs struct {
-	Pages      map[string]string
-	Categories map[string]string
-	EnPages    map[string]structurePageRef
+	Pages           map[string]string
+	Categories      map[string]string
+	EnPages         map[string]structureContentRef
+	EnPosts         map[string]structureContentRef
+	EnCategoryPages map[string]int
 }
 
-// resolveStructureRefs は st が参照するスラッグのうち、公開中のページと、あるカテゴリを読む。
-func (s *Server) resolveStructureRefs(ctx context.Context, st SiteStructure) (structureRefs, error) {
-	refs := structureRefs{
-		Pages:      map[string]string{},
-		Categories: map[string]string{},
-		EnPages:    map[string]structurePageRef{},
+// resolveStructureRefs は公開中の固定ページとカテゴリを読む。英語表示時は URL の参照先も解決する。
+func (s *Server) resolveStructureRefs(ctx context.Context, st SiteStructure, englishLinks bool) (structureRefs, error) {
+	var refs structureRefs
+	var pageSlugs, postSlugs, catSlugs []string
+	categoryPages := map[string]int{}
+	collectLink := func(raw string) {
+		if !englishLinks {
+			return
+		}
+		u := localContentLinkURL(raw)
+		if u == nil {
+			return
+		}
+		if slug, page, _ := contentLinkCategory(u); slug != "" {
+			categoryPages[slug] = max(categoryPages[slug], page)
+		} else if slug := contentLinkPostSlug(u.Path); slug != "" {
+			postSlugs = append(postSlugs, slug)
+		} else if slug := contentLinkPageSlug(u.Path); slug != "" {
+			pageSlugs = append(pageSlugs, slug)
+		}
 	}
-	var pageSlugs, catSlugs []string
+	collectItem := func(it MenuItem) {
+		switch it.Type {
+		case MenuItemPage:
+			pageSlugs = append(pageSlugs, it.Target)
+		case MenuItemCategory:
+			catSlugs = append(catSlugs, it.Target)
+			if englishLinks {
+				categoryPages[it.Target] = max(categoryPages[it.Target], 1)
+			}
+		case MenuItemURL:
+			collectLink(it.Target)
+		}
+	}
 	collect := func(items []MenuItem) {
 		for _, it := range items {
-			switch it.Type {
-			case MenuItemPage:
-				pageSlugs = append(pageSlugs, it.Target)
-			case MenuItemCategory:
-				catSlugs = append(catSlugs, it.Target)
-			}
+			collectItem(it)
 			// 子項目は1階層だけ（validateMenuTree）。改ざんされた保存値の深い入れ子は、公開側では出さないため読まない。
 			for _, ch := range it.Children {
-				switch ch.Type {
-				case MenuItemPage:
-					pageSlugs = append(pageSlugs, ch.Target)
-				case MenuItemCategory:
-					catSlugs = append(catSlugs, ch.Target)
-				}
+				collectItem(ch)
 			}
 		}
 	}
@@ -624,57 +661,22 @@ func (s *Server) resolveStructureRefs(ctx context.Context, st SiteStructure) (st
 	}
 	for _, section := range st.FrontSections {
 		pageSlugs = append(pageSlugs, section.Pages...)
+		collectLink(section.LinkURL)
+		collectLink(section.SecondaryURL)
 	}
 
-	if len(pageSlugs) > 0 {
-		type pageRow struct {
-			Slug               string `db:"slug"`
-			Title              string `db:"title"`
-			Lang               string `db:"lang"`
-			TranslationGroupID string `db:"translation_group_id"`
-		}
-		q, args, err := sqlx.In(`SELECT a.slug, a.title, a.lang, a.translation_group_id FROM articles a WHERE a.slug IN (?) AND a.kind = 'page' AND `+
-			publishedCondition, pageSlugs, article.StatusPublished, s.nowFor(ctx))
-		if err != nil {
-			return refs, err
-		}
-		var rows []pageRow
-		if err := s.db.SelectContext(ctx, &rows, q, args...); err != nil {
-			return refs, err
-		}
-		var clusterGroupIDs []string
-		slugToGroup := make(map[string]string, len(rows))
-		for _, r := range rows {
-			refs.Pages[r.Slug] = r.Title
-			if r.Lang == "en" {
-				refs.EnPages[r.Slug] = structurePageRef{Slug: r.Slug, Title: r.Title}
-			} else if r.TranslationGroupID != "" {
-				clusterGroupIDs = append(clusterGroupIDs, r.TranslationGroupID)
-				slugToGroup[r.Slug] = r.TranslationGroupID
-			}
-		}
-		if len(clusterGroupIDs) > 0 {
-			qEn, argsEn, err := sqlx.In(`SELECT a.slug, a.title, a.translation_group_id FROM articles a WHERE a.translation_group_id IN (?) AND a.lang = 'en' AND a.kind = 'page' AND `+
-				publishedCondition, clusterGroupIDs, article.StatusPublished, s.nowFor(ctx))
-			if err == nil {
-				var enRows []struct {
-					Slug               string `db:"slug"`
-					Title              string `db:"title"`
-					TranslationGroupID string `db:"translation_group_id"`
-				}
-				if err := s.db.SelectContext(ctx, &enRows, qEn, argsEn...); err == nil {
-					groupByEn := make(map[string]structurePageRef, len(enRows))
-					for _, er := range enRows {
-						groupByEn[er.TranslationGroupID] = structurePageRef{Slug: er.Slug, Title: er.Title}
-					}
-					for slug, grpID := range slugToGroup {
-						if enRef, ok := groupByEn[grpID]; ok {
-							refs.EnPages[slug] = enRef
-						}
-					}
-				}
-			}
-		}
+	var err error
+	refs.Pages, refs.EnPages, err = s.resolveStructureContent(ctx, article.KindPage, pageSlugs)
+	if err != nil {
+		return refs, err
+	}
+	_, refs.EnPosts, err = s.resolveStructureContent(ctx, article.KindPost, postSlugs)
+	if err != nil {
+		return refs, err
+	}
+	refs.EnCategoryPages, err = s.englishCategoryPages(ctx, categoryPages)
+	if err != nil {
+		return refs, err
 	}
 	if len(catSlugs) > 0 {
 		type row struct {
@@ -689,11 +691,92 @@ func (s *Server) resolveStructureRefs(ctx context.Context, st SiteStructure) (st
 		if err := s.db.SelectContext(ctx, &rows, q, args...); err != nil {
 			return refs, err
 		}
+		refs.Categories = make(map[string]string, len(rows))
 		for _, r := range rows {
 			refs.Categories[r.Slug] = r.Name
 		}
 	}
 	return refs, nil
+}
+
+// resolveStructureContent は指定された公開スラッグと、同じ種類の公開中の英語版を読む。
+func (s *Server) resolveStructureContent(ctx context.Context, kind article.Kind, slugs []string) (map[string]string, map[string]structureContentRef, error) {
+	if len(slugs) == 0 {
+		return nil, nil, nil
+	}
+	type row struct {
+		Slug               string `db:"slug"`
+		Title              string `db:"title"`
+		Lang               string `db:"lang"`
+		TranslationGroupID string `db:"translation_group_id"`
+	}
+	now := s.nowFor(ctx)
+	q, args, err := sqlx.In(`SELECT a.slug, a.title, a.lang, a.translation_group_id FROM articles a WHERE a.slug IN (?) AND a.kind = ? AND `+
+		publishedCondition, slugs, kind, article.StatusPublished, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	var rows []row
+	if err := s.db.SelectContext(ctx, &rows, q, args...); err != nil {
+		return nil, nil, err
+	}
+	titles := make(map[string]string, len(rows))
+	english := make(map[string]structureContentRef, len(rows))
+	var groups []string
+	for _, r := range rows {
+		titles[r.Slug] = r.Title
+		if r.Lang == "en" {
+			english[r.Slug] = structureContentRef{Slug: r.Slug, Title: r.Title}
+		} else if r.TranslationGroupID != "" {
+			groups = append(groups, r.TranslationGroupID)
+		}
+	}
+	if len(groups) == 0 {
+		return titles, english, nil
+	}
+	q, args, err = sqlx.In(`SELECT a.slug, a.title, a.lang, a.translation_group_id FROM articles a WHERE a.translation_group_id IN (?) AND a.lang = 'en' AND a.kind = ? AND `+
+		publishedCondition, groups, kind, article.StatusPublished, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	var enRows []row
+	if err := s.db.SelectContext(ctx, &enRows, q, args...); err != nil {
+		return nil, nil, err
+	}
+	byGroup := make(map[string]structureContentRef, len(enRows))
+	for _, r := range enRows {
+		byGroup[r.TranslationGroupID] = structureContentRef{Slug: r.Slug, Title: r.Title}
+	}
+	for _, r := range rows {
+		if en, ok := byGroup[r.TranslationGroupID]; ok && r.Lang != "en" {
+			english[r.Slug] = en
+		}
+	}
+	return titles, english, nil
+}
+
+func (s *Server) englishCategoryPages(ctx context.Context, requested map[string]int) (map[string]int, error) {
+	if len(requested) == 0 {
+		return nil, nil
+	}
+	cats, err := s.publicCategoriesByLang(ctx, "en")
+	if err != nil {
+		return nil, err
+	}
+	pages := make(map[string]int, len(requested))
+	for _, cat := range cats {
+		switch n := requested[cat.Slug]; {
+		case n == 1:
+			pages[cat.Slug] = 1
+		case n > 1:
+			total, err := s.publishedPostCountByLang(ctx, cat.ID, "en")
+			if err != nil {
+				return nil, err
+			}
+			pages[cat.Slug] = (total + publicPerPage - 1) / publicPerPage
+		}
+	}
+	return pages, nil
 }
 
 // categoryEnglishName はカテゴリの英語名を解決する。既知の標準カテゴリの英語翻訳、
@@ -743,25 +826,90 @@ func isASCIIOnly(s string) bool {
 	return len(s) > 0
 }
 
-// isInternalContentPath は英語表示時に /en プレフィックスを補完すべき既知の内部コンテンツパスか判定する。
-// 静的ファイル（/uploads/, /static/）、フィード（/feed.xml）、サイトマップ等のシステムパスや外部URLは書き換えない。
-func isInternalContentPath(p string) bool {
-	if p == "/" {
-		return true
+// localContentLinkURL はサイト内の相対 URL を解析する。
+func localContentLinkURL(raw string) *url.URL {
+	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
+		return nil
 	}
-	if p == "/articles" || strings.HasPrefix(p, "/articles/") {
-		return true
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil
 	}
-	if p == "/categories" || strings.HasPrefix(p, "/categories/") {
-		return true
+	return u
+}
+
+// contentLinkPageSlug は固定ページを指し得る URL パスからスラッグを取り出す。
+func contentLinkPageSlug(path string) string {
+	slug := strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/")
+	if slug == "" || strings.Contains(slug, "/") || article.IsReservedPageSlug(slug) {
+		return ""
 	}
-	if p == "/page" || strings.HasPrefix(p, "/page/") {
-		return true
+	return slug
+}
+
+func contentLinkPostSlug(path string) string {
+	slug, ok := strings.CutPrefix(path, articlesListPath+"/")
+	if !ok {
+		return ""
 	}
-	if p == "/search" || strings.HasPrefix(p, "/search/") {
-		return true
+	slug = strings.TrimSuffix(slug, "/")
+	if strings.Contains(slug, "/") {
+		return ""
 	}
-	return false
+	return slug
+}
+
+// contentLinkCategory はカテゴリのスラッグとページ番号を返す。pathPage はパス形式のページ送りのときだけ入る。
+func contentLinkCategory(u *url.URL) (slug string, page, pathPage int) {
+	tail, ok := strings.CutPrefix(u.Path, "/categories/")
+	if !ok {
+		return "", 0, 0
+	}
+	slug, pathPage, ok = splitPagedParam(strings.TrimSuffix(tail, "/"))
+	if !ok || slug == "" || strings.Contains(slug, "/") {
+		return "", 0, 0
+	}
+	if pathPage > 0 {
+		return slug, pathPage, pathPage
+	}
+	page, ok = publicPageNumber(u.Query().Get("page"))
+	if !ok {
+		return "", 0, 0
+	}
+	return slug, page, 0
+}
+
+// englishContentURL はメニューとトップのリンクを英語表示用に解決する。
+func (refs structureRefs) englishContentURL(raw, englishFront string) string {
+	u := localContentLinkURL(raw)
+	if u == nil {
+		return raw
+	}
+	var target string
+	switch u.Path {
+	case "/search":
+		target = "/en/search"
+	case "/", articlesListPath:
+		// 最初のページは常に配信する。クエリでページを指定した場合は配信を確認できない。
+		if page, ok := publicPageNumber(u.Query().Get("page")); ok && page == 1 {
+			target = "/en" + u.Path
+		}
+	default:
+		if slug, page, pathPage := contentLinkCategory(u); slug != "" && page <= refs.EnCategoryPages[slug] {
+			target = pagedURL("/en"+categoryPath(slug), pathPage)
+		} else if en, ok := refs.EnPosts[contentLinkPostSlug(u.Path)]; ok {
+			target = articlePublicPath(article.KindPost, en.Slug, "en")
+		} else if en, ok := refs.EnPages[contentLinkPageSlug(u.Path)]; ok {
+			target = publicURLPath(article.KindPage, en.Slug, englishFront, "en")
+		}
+	}
+	if target == "" {
+		return raw
+	}
+	if i := strings.IndexAny(raw, "?#"); i >= 0 {
+		target += raw[i:]
+	}
+	return target
 }
 
 func matchPath(match, current string) bool {
@@ -801,7 +949,7 @@ type publicMenuItem struct {
 }
 
 // publicMenu は保存済みのメニューを、表示中のパス currentPath（デコード済み）に合わせて解決する。
-// 表示言語が "en" の場合は英語ラベル（LabelEn）や英語ページ・英語カテゴリ名を使用し、URL も /en/... を指すように解決する。
+// 表示言語が "en" の場合は英語ラベル（LabelEn）や英語ページ・英語カテゴリ名を使用し、英語で配信するリンク先があればその URL を使う。
 // 参照先が無い・未公開の項目と、形の正しくない項目は出さない。
 func (s *Server) publicMenu(ctx context.Context, st SiteStructure, currentPath string, lang ...string) ([]publicMenuItem, error) {
 	menu, _, err := s.publicNav(ctx, st, currentPath, lang...)
@@ -822,7 +970,8 @@ func (s *Server) publicNav(ctx context.Context, st SiteStructure, currentPath st
 	if len(foot) > maxFooterColumns {
 		foot = foot[:maxFooterColumns]
 	}
-	refs, err := s.resolveStructureRefs(ctx, SiteStructure{Menu: header, FooterMenu: foot, FrontPage: st.FrontPage})
+	isEn := len(lang) > 0 && strings.ToLower(strings.TrimSpace(lang[0])) == "en"
+	refs, err := s.resolveStructureRefs(ctx, SiteStructure{Menu: header, FooterMenu: foot, FrontPage: st.FrontPage}, isEn)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -830,7 +979,7 @@ func (s *Server) publicNav(ctx context.Context, st SiteStructure, currentPath st
 		refs:    refs,
 		front:   resolvedFrontPage(st, refs),
 		current: currentPath,
-		isEn:    len(lang) > 0 && strings.ToLower(strings.TrimSpace(lang[0])) == "en",
+		isEn:    isEn,
 	}
 	return r.tree(header, "site-submenu"), r.tree(foot, ""), nil
 }
@@ -891,21 +1040,22 @@ func (r menuResolver) tree(items []MenuItem, idPrefix string) []publicMenuItem {
 
 // ownLabel は項目に入力された表示名（英語表示では英語の表示名、空なら日本語の表示名）を返す。
 func (r menuResolver) ownLabel(it MenuItem) string {
-	if r.isEn {
-		if l := strings.TrimSpace(it.LabelEn); l != "" {
-			return l
+	return localizedStructureText(it.Label, it.LabelEn, r.isEn)
+}
+
+func localizedStructureText(text, textEn string, isEn bool) string {
+	if isEn {
+		if translated := strings.TrimSpace(textEn); translated != "" {
+			return translated
 		}
 	}
-	return strings.TrimSpace(it.Label)
+	return strings.TrimSpace(text)
 }
 
 // item は1項目の参照先を解決する（子項目は見ない）。参照先が無い・未公開の項目は ok が false。見出しのみの項目は
 // URL が空。
 func (r menuResolver) item(it MenuItem) (publicMenuItem, bool) {
-	var (
-		p     publicMenuItem
-		match string // 表示中のパスがこれと同じなら現在の項目
-	)
+	var p publicMenuItem
 	refs, front, isEn := r.refs, r.front, r.isEn
 	switch it.Type {
 	case MenuItemPage:
@@ -913,86 +1063,48 @@ func (r menuResolver) item(it MenuItem) (publicMenuItem, bool) {
 		if !ok {
 			return p, false
 		}
-		resolvedSlug := it.Target
-		resolvedTitle := title
 		if isEn {
 			if enRef, ok := refs.EnPages[it.Target]; ok {
-				resolvedSlug = enRef.Slug
-				resolvedTitle = enRef.Title
-			}
-			p = publicMenuItem{Label: resolvedTitle, URL: "/en/" + url.PathEscape(resolvedSlug)}
-			match = "/en/" + resolvedSlug
-			if it.Target == front {
-				p.URL, match = "/en/", "/en/"
-			}
-		} else {
-			p = publicMenuItem{Label: title, URL: pagePath(it.Target)}
-			match = "/" + it.Target
-			// トップに出しているページは / が唯一の URL（/<slug> は / へ転送する）。
-			if it.Target == front {
-				p.URL, match = "/", "/"
+				title = enRef.Title
 			}
 		}
+		p = publicMenuItem{Label: title, URL: publicURLPath(article.KindPage, it.Target, front)}
 	case MenuItemCategory:
 		name, ok := refs.Categories[it.Target]
 		if !ok {
 			return p, false
 		}
 		if isEn {
-			p = publicMenuItem{Label: categoryEnglishName(it.Target, name), URL: "/en" + categoryPath(it.Target)}
-			match = "/en" + categoryPath(it.Target)
-		} else {
-			p = publicMenuItem{Label: name, URL: categoryPath(it.Target)}
-			match = categoryPath(it.Target)
+			name = categoryEnglishName(it.Target, name)
 		}
+		p = publicMenuItem{Label: name, URL: categoryPath(it.Target)}
 	case MenuItemArticles:
+		p = publicMenuItem{Label: "記事一覧", URL: articlesListPath}
 		if isEn {
-			p = publicMenuItem{Label: "Articles", URL: "/en" + articlesListPath}
-			match = "/en" + articlesListPath
-		} else {
-			p = publicMenuItem{Label: "記事一覧", URL: articlesListPath}
-			match = articlesListPath
+			p.Label = "Articles"
 		}
 	case MenuItemURL:
-		targetURL := it.Target
-		if isEn && strings.HasPrefix(targetURL, "/") && !strings.HasPrefix(targetURL, "/en/") && targetURL != "/en" {
-			parsedPath := targetURL
-			if u, err := url.Parse(targetURL); err == nil && u.Path != "" {
-				parsedPath = u.Path
-			}
-			if isInternalContentPath(parsedPath) {
-				if targetURL == "/" {
-					targetURL = "/en/"
-				} else {
-					targetURL = "/en" + targetURL
-				}
-			}
-		}
-		p = publicMenuItem{URL: targetURL}
-		if strings.HasPrefix(targetURL, "/") {
-			if u, err := url.Parse(targetURL); err == nil {
-				match = u.Path
-			}
-		}
+		p.URL = it.Target
 	case MenuItemGroup:
 		// 見出しのみ: リンクを持たず、現在の項目にもならない。表示名は下で入れる。
 	default:
 		return p, false
 	}
 
-	if isEn {
-		if l := strings.TrimSpace(it.LabelEn); l != "" {
-			p.Label = l
-		} else if l := strings.TrimSpace(it.Label); l != "" && (it.Type == MenuItemURL || it.Type == MenuItemGroup) {
-			p.Label = l
-		}
-	} else {
-		if l := strings.TrimSpace(it.Label); l != "" {
-			p.Label = l
-		}
+	label := r.ownLabel(it)
+	if isEn && it.Type != MenuItemURL && it.Type != MenuItemGroup {
+		label = strings.TrimSpace(it.LabelEn)
+	}
+	if label != "" {
+		p.Label = label
 	}
 
-	p.Current = matchPath(match, r.current)
+	if isEn {
+		p.URL = refs.englishContentURL(p.URL, refs.EnPages[front].Slug)
+	}
+	if u := localContentLinkURL(p.URL); u != nil {
+		p.Current = matchPath(u.Path, r.current)
+	}
 	return p, true
 }
 
@@ -1095,6 +1207,14 @@ type renderedFrontSection struct {
 	Pagination     pagination
 }
 
+func (view *renderedFrontSection) localizeEnglish(section FrontSection, refs structureRefs, englishFront string) {
+	view.Title = localizedStructureText(section.Title, section.TitleEn, true)
+	view.LinkLabel = localizedStructureText(section.LinkLabel, section.LinkLabelEn, true)
+	view.SecondaryLabel = localizedStructureText(section.SecondaryLabel, section.SecondaryLabelEn, true)
+	view.LinkURL = refs.englishContentURL(section.LinkURL, englishFront)
+	view.SecondaryURL = refs.englishContentURL(section.SecondaryURL, englishFront)
+}
+
 func sectionID(kind FrontSectionType, occurrence int) string {
 	name := string(kind)
 	if kind == FrontSectionArticleList {
@@ -1133,7 +1253,7 @@ func resolvedFrontPage(st SiteStructure, refs structureRefs) string {
 // サイトマップ・llms.txt は、このページの URL を / として載せる（/<slug> は / へ転送するため）。
 func (s *Server) frontPageSlug(ctx context.Context) (string, error) {
 	st := s.loadSiteStructure(ctx)
-	refs, err := s.resolveStructureRefs(ctx, SiteStructure{FrontPage: st.FrontPage})
+	refs, err := s.resolveStructureRefs(ctx, SiteStructure{FrontPage: st.FrontPage}, false)
 	if err != nil {
 		return "", err
 	}
@@ -1189,7 +1309,7 @@ func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, 
 	body.GeneratedOGImage = false
 	data := frontData{articleData: body}
 
-	refs, err := s.resolveStructureRefs(ctx, SiteStructure{FrontSections: st.FrontSections})
+	refs, err := s.resolveStructureRefs(ctx, SiteStructure{FrontSections: st.FrontSections}, p.Lang == "en")
 	if err != nil {
 		return err
 	}
@@ -1259,6 +1379,9 @@ func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, 
 			limit = 6
 		}
 		view := renderedFrontSection{Type: section.Type, Page: p, Hero: body, Tag: section.Tag, Limit: limit, Title: section.Title, Layout: layout, LinkURL: section.LinkURL, LinkLabel: section.LinkLabel, SecondaryURL: section.SecondaryURL, SecondaryLabel: section.SecondaryLabel, ID: sectionID(section.Type, sectionOccurrences[section.Type])}
+		if p.Lang == "en" {
+			view.localizeEnglish(section, refs, front.Slug)
+		}
 		switch section.Type {
 		case FrontSectionCards:
 			for _, slug := range section.Pages {
@@ -1380,6 +1503,8 @@ type structureSelect struct {
 type structureSettingsData struct {
 	Sections          []frontSectionForm
 	FrontSectionTypes []FrontSectionType
+	Multilingual      bool
+	English           i18n.Translator
 	Rows              []structureRow
 	FrontPage         structureSelect
 	FrontCards        []structureSelect
@@ -1532,7 +1657,12 @@ func structureFromForm(c echo.Context) (SiteStructure, error) {
 			}
 			return ""
 		}
-		section.Tag, section.Title, section.Layout, section.LinkURL, section.LinkLabel, section.SecondaryURL, section.SecondaryLabel, section.ArticleTag = at("tag"), at("title"), at("layout"), at("link_url"), at("link_label"), at("secondary_url"), at("secondary_label"), at("article_tag")
+		section.Tag = at("tag")
+		section.Title, section.TitleEn = at("title"), at("title_en")
+		section.Layout = at("layout")
+		section.LinkURL, section.LinkLabel, section.LinkLabelEn = at("link_url"), at("link_label"), at("link_label_en")
+		section.SecondaryURL, section.SecondaryLabel, section.SecondaryLabelEn = at("secondary_url"), at("secondary_label"), at("secondary_label_en")
+		section.ArticleTag = at("article_tag")
 		if raw := at("limit"); raw != "" {
 			limit, err := strconv.Atoi(raw)
 			if err != nil {
@@ -1788,6 +1918,8 @@ func (s *Server) renderStructure(c echo.Context, code int, st SiteStructure, uns
 	}
 	d := structureSettingsData{
 		FrontSectionTypes: []FrontSectionType{FrontSectionHero, FrontSectionCards, FrontSectionGallery, FrontSectionArticleList},
+		Multilingual:      s.isMultilingualEnabled(),
+		English:           i18n.Translator{Lang: "en"},
 		Types:             menuItemTypes,
 		Unsaved:           unsaved,
 		CanAddRow:         len(st.Menu) < maxMenuItems,
@@ -1851,14 +1983,14 @@ func (s *Server) renderStructure(c echo.Context, code int, st SiteStructure, uns
 		}
 	}
 	slices.Sort(d.GalleryTags)
-	refs, err := s.resolveStructureRefs(ctx, st)
+	refs, err := s.resolveStructureRefs(ctx, st, false)
 	if err != nil {
 		return err
 	}
 	editor := func(prefix, opPrefix string, footer bool, maxTop int, items []MenuItem) *structureMenuEditor {
 		e := &structureMenuEditor{Translator: i18n.Translator{Lang: lang}, Prefix: prefix, OpPrefix: opPrefix, Footer: footer, CanAdd: len(items) < maxTop,
 			MaxTop: maxTop, MaxChildren: maxMenuChildren, MaxLabelRunes: maxMenuLabelRunes,
-			Pages: d.Pages, Categories: d.Categories, Types: menuItemTypes, Multilingual: s.isMultilingualEnabled()}
+			Pages: d.Pages, Categories: d.Categories, Types: menuItemTypes, Multilingual: d.Multilingual}
 		e.Rows = structureRows(e, items, refs)
 		d.Warnings = append(d.Warnings, structureRowWarnings(lang, e.Rows, footer)...)
 		return e

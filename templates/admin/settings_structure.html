@@ -122,9 +122,21 @@
               </div>
               {{end}}
             </div>
-            <div data-section-show-for="gallery article_list">
-              <label for="section-title-{{$section.Index}}" class="block text-sm font-medium text-neutral-800">{{$.T "structure_section_title"}}</label>
-              <input id="section-title-{{$section.Index}}" name="section_title" value="{{$section.Title}}" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
+            <div data-section-show-for="gallery article_list"{{if $d.Multilingual}} class="sm:col-span-2"{{end}}>
+              <div{{if $d.Multilingual}} class="grid gap-3 sm:grid-cols-2"{{end}}>
+                <div>
+                  <label for="section-title-{{$section.Index}}" class="block text-sm font-medium text-neutral-800">{{$.T "structure_section_title"}}</label>
+                  <input id="section-title-{{$section.Index}}" name="section_title" value="{{$section.Title}}" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
+                </div>
+                {{if $d.Multilingual}}
+                <div>
+                  <label for="section-title-en-{{$section.Index}}" class="block text-sm font-medium text-neutral-800">{{$.T "structure_section_title_en"}}</label>
+                  <input id="section-title-en-{{$section.Index}}" name="section_title_en" value="{{$section.TitleEn}}" placeholder="{{if eq $section.Type "article_list"}}{{$d.English.T "structure_section_article_title_default"}}{{else}}{{$d.English.T "structure_section_gallery_title_default"}}{{end}}" data-article-placeholder="{{$d.English.T "structure_section_article_title_default"}}" data-gallery-placeholder="{{$d.English.T "structure_section_gallery_title_default"}}" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
+                </div>
+                {{else}}
+                <input type="hidden" name="section_title_en" value="{{$section.TitleEn}}">
+                {{end}}
+              </div>
             </div>
             <div data-section-show-for="gallery">
               <label for="section-limit-{{$section.Index}}" class="block text-sm font-medium text-neutral-800">{{$.T "structure_section_limit"}}</label>
@@ -145,21 +157,45 @@
                 {{with $section.MissingArticleTag}}<option value="{{.}}" selected>{{$.T "structure_missing_option" .}}</option>{{end}}
               </select>
             </div>
-            <div data-section-show-for="hero gallery">
+            <div data-section-show-for="hero gallery"{{if $d.Multilingual}} class="sm:col-span-2"{{end}}>
               <label for="section-link-url-{{$section.Index}}" data-hero-text="{{$.T "structure_section_hero_link_url"}}" data-gallery-text="{{$.T "structure_gallery_link_url"}}" class="block text-sm font-medium text-neutral-800">{{if eq $section.Type "hero"}}{{$.T "structure_section_hero_link_url"}}{{else}}{{$.T "structure_gallery_link_url"}}{{end}}</label>
               <input id="section-link-url-{{$section.Index}}" name="section_link_url" value="{{$section.LinkURL}}" placeholder="https://" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
             </div>
-            <div data-section-show-for="hero gallery">
-              <label for="section-link-label-{{$section.Index}}" class="block text-sm font-medium text-neutral-800">{{$.T "structure_gallery_link_label"}}</label>
-              <input id="section-link-label-{{$section.Index}}" name="section_link_label" maxlength="{{$d.MaxGalleryLinkLabelRunes}}" value="{{$section.LinkLabel}}" placeholder="{{if eq $section.Type "hero"}}{{$.T "structure_section_hero_link_label_default"}}{{else}}{{$.T "structure_gallery_link_label_default"}}{{end}}" data-hero-placeholder="{{$.T "structure_section_hero_link_label_default"}}" data-gallery-placeholder="{{$.T "structure_gallery_link_label_default"}}" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
+            <div data-section-show-for="hero gallery"{{if $d.Multilingual}} class="sm:col-span-2"{{end}}>
+              <div{{if $d.Multilingual}} class="grid gap-3 sm:grid-cols-2"{{end}}>
+                <div>
+                  <label for="section-link-label-{{$section.Index}}" class="block text-sm font-medium text-neutral-800">{{$.T "structure_gallery_link_label"}}</label>
+                  <input id="section-link-label-{{$section.Index}}" name="section_link_label" maxlength="{{$d.MaxGalleryLinkLabelRunes}}" value="{{$section.LinkLabel}}" placeholder="{{if eq $section.Type "hero"}}{{$.T "structure_section_hero_link_label_default"}}{{else}}{{$.T "structure_gallery_link_label_default"}}{{end}}" data-hero-placeholder="{{$.T "structure_section_hero_link_label_default"}}" data-gallery-placeholder="{{$.T "structure_gallery_link_label_default"}}" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
+                </div>
+                {{if $d.Multilingual}}
+                <div>
+                  <label for="section-link-label-en-{{$section.Index}}" class="block text-sm font-medium text-neutral-800">{{$.T "structure_gallery_link_label_en"}}</label>
+                  <input id="section-link-label-en-{{$section.Index}}" name="section_link_label_en" maxlength="{{$d.MaxGalleryLinkLabelRunes}}" value="{{$section.LinkLabelEn}}" placeholder="{{if eq $section.Type "hero"}}{{$d.English.T "structure_section_hero_link_label_default"}}{{else}}{{$d.English.T "structure_gallery_link_label_default"}}{{end}}" data-hero-placeholder="{{$d.English.T "structure_section_hero_link_label_default"}}" data-gallery-placeholder="{{$d.English.T "structure_gallery_link_label_default"}}" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
+                </div>
+                {{else}}
+                <input type="hidden" name="section_link_label_en" value="{{$section.LinkLabelEn}}">
+                {{end}}
+              </div>
             </div>
-            <div data-section-show-for="hero">
+            <div data-section-show-for="hero"{{if $d.Multilingual}} class="sm:col-span-2"{{end}}>
               <label for="section-secondary-url-{{$section.Index}}" class="block text-sm font-medium text-neutral-800">{{$.T "structure_section_secondary_url"}}</label>
               <input id="section-secondary-url-{{$section.Index}}" name="section_secondary_url" value="{{$section.SecondaryURL}}" placeholder="https://" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
             </div>
-            <div data-section-show-for="hero">
-              <label for="section-secondary-label-{{$section.Index}}" class="block text-sm font-medium text-neutral-800">{{$.T "structure_section_secondary_label"}}</label>
-              <input id="section-secondary-label-{{$section.Index}}" name="section_secondary_label" maxlength="{{$d.MaxGalleryLinkLabelRunes}}" value="{{$section.SecondaryLabel}}" placeholder="{{$.T "structure_section_secondary_label_default"}}" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
+            <div data-section-show-for="hero"{{if $d.Multilingual}} class="sm:col-span-2"{{end}}>
+              <div{{if $d.Multilingual}} class="grid gap-3 sm:grid-cols-2"{{end}}>
+                <div>
+                  <label for="section-secondary-label-{{$section.Index}}" class="block text-sm font-medium text-neutral-800">{{$.T "structure_section_secondary_label"}}</label>
+                  <input id="section-secondary-label-{{$section.Index}}" name="section_secondary_label" maxlength="{{$d.MaxGalleryLinkLabelRunes}}" value="{{$section.SecondaryLabel}}" placeholder="{{$.T "structure_section_secondary_label_default"}}" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
+                </div>
+                {{if $d.Multilingual}}
+                <div>
+                  <label for="section-secondary-label-en-{{$section.Index}}" class="block text-sm font-medium text-neutral-800">{{$.T "structure_section_secondary_label_en"}}</label>
+                  <input id="section-secondary-label-en-{{$section.Index}}" name="section_secondary_label_en" maxlength="{{$d.MaxGalleryLinkLabelRunes}}" value="{{$section.SecondaryLabelEn}}" placeholder="{{$d.English.T "structure_section_secondary_label_default"}}" class="mt-1 w-full rounded-md border border-neutral-300 px-2 py-1.5 text-sm">
+                </div>
+                {{else}}
+                <input type="hidden" name="section_secondary_label_en" value="{{$section.SecondaryLabelEn}}">
+                {{end}}
+              </div>
             </div>
             <div data-section-show-for="gallery" class="sm:col-span-2">
               <div data-section-gallery-preview hidden

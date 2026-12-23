@@ -51,6 +51,7 @@ sorus は HTTP ベースの Model Context Protocol (MCP) エンドポイント�
   * `cms_activate_theme`: 公開サイトに適用するテーマを切り替える（`theme_id`。管理者）。
   * `cms_uninstall_theme`: 独自テーマを削除する（`theme_id`。管理者のみ。ビルトインと適用中のテーマは削除できない）。
   * `cms_update_site_structure`: `site_menu`・`site_footer_menu`・`front_sections` を部分更新する。指定した項目だけを置き換え、省略した項目は今の値を保つ（空配列 `[]` で空にできる）。管理画面の「サイト構成」と同じく管理者のみ。公開サーバー（管理画面の無いサーバー）では使えない。読者に見える状態を変える道具のため、既定でオフ（下記）。
+    * トップの英語の文言は、ギャラリーと記事一覧の見出しに `title_en`、ヒーローとギャラリーのリンクに `link_label_en`、ヒーローの副ボタンに `secondary_label_en` を指定できる。リンク先は `link_url` と `secondary_url` で設定する。英語向けに解決したリンク先 `link_url_en` と `secondary_url_en` は [ヘッドレス CMS の公開 JSON](../contracts/headless-cms.md) に出力される。
   * `cms_list_media`: メディアライブラリの画像を一覧する読み取り専用のツール。`q`（検索語）・`tag`（タグの完全一致）・`limit`・`offset`（ページング）で絞り込む。
   * 記事を仕上げるツール（`cms_upload_media`・`cms_update_media`・`cms_add_attachment`・`cms_list_attachments`・`cms_remove_attachment`・`cms_create_category`・`cms_list_revisions`・`cms_get_revision`）と `cms_save_draft` の `featured_image_url` は、下の「記事を仕上げるツール」を参照。
   * `cms_unpublish_article`: 公開中・予約中・校閲待ちの記事を下書きに戻す（`article_id`・`note`）。公開中・予約中は編集者・管理者だけ、校閲待ちは編集者・管理者と記事の作成者も可。既定でオフ。

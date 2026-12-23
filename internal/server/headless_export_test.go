@@ -236,6 +236,13 @@ func liveAPIData(t *testing.T, env *testEnv) map[string][]byte {
 func TestHeadlessAPI_LiveMatchesExportByteForByte(t *testing.T) {
 	t.Parallel()
 	site := newHeadlessTestSite(t, Config{BaseURL: testBaseURL}, true)
+	st := site.env.server.loadSiteStructure(t.Context())
+	st.FrontSections = append(st.FrontSections, FrontSection{
+		Type: FrontSectionHero, LinkURL: "/about#top", LinkLabelEn: "Overview", SecondaryURL: "/articles",
+	})
+	if err := site.env.server.saveSiteStructure(t.Context(), st); err != nil {
+		t.Fatal(err)
+	}
 	outDir := filepath.Join(t.TempDir(), "dist")
 	rep, err := site.env.server.Export(context.Background(), ExportOptions{OutDir: outDir})
 	if err != nil {

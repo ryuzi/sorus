@@ -2123,15 +2123,7 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		if in.FrontSections != nil {
 			st.FrontSections = slices.Clone(*in.FrontSections)
 			for i := range st.FrontSections {
-				section := &st.FrontSections[i]
-				section.Tag = strings.TrimSpace(section.Tag)
-				section.Title = strings.TrimSpace(section.Title)
-				section.Layout = strings.TrimSpace(section.Layout)
-				section.LinkURL = strings.TrimSpace(section.LinkURL)
-				section.LinkLabel = strings.TrimSpace(section.LinkLabel)
-				section.SecondaryURL = strings.TrimSpace(section.SecondaryURL)
-				section.SecondaryLabel = strings.TrimSpace(section.SecondaryLabel)
-				section.ArticleTag = strings.TrimSpace(section.ArticleTag)
+				st.FrontSections[i].trim()
 			}
 		}
 		// 基本設定を書き込む前に検査し、サイト構成が不正なら基本設定も変えない。

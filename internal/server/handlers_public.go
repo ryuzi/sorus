@@ -687,6 +687,13 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 	p.Data = indexData{Articles: articles, Pagination: pg, SimpleListing: len(st.FrontSections) == 1 && st.FrontSections[0].Type == FrontSectionArticleList}
 	p.GalleryQueryResolver = s.galleryQueryResolver()
 	index := p.Data.(indexData)
+	var refs structureRefs
+	if lang == "en" {
+		refs, err = s.resolveStructureRefs(ctx, SiteStructure{FrontSections: st.FrontSections}, true)
+		if err != nil {
+			return err
+		}
+	}
 	sectionOccurrences := map[FrontSectionType]int{}
 	for _, section := range st.FrontSections {
 		sectionOccurrences[section.Type]++
@@ -699,6 +706,9 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 			limit = 6
 		}
 		view := renderedFrontSection{Type: section.Type, Page: p, Tag: section.Tag, Limit: limit, Title: section.Title, Layout: layout, LinkURL: section.LinkURL, LinkLabel: section.LinkLabel, Index: true, ID: sectionID(section.Type, sectionOccurrences[section.Type])}
+		if lang == "en" {
+			view.localizeEnglish(section, refs, "")
+		}
 		if section.Type == FrontSectionArticleList {
 			view.IndexArticles, view.Pagination = articles, pg
 			if section.ArticleTag != "" {
@@ -2210,7 +2220,10 @@ const maxPageNumber = 10000
 // pageParam は ?page= を返す。未指定は 1、不正な値または上限超過なら ok=false。
 // 一覧のページ送りのリンクはパスの形（pagedURL）で出すが、以前のリンクが切れないよう ?page=N も同じ内容を返す。
 func pageParam(c echo.Context) (int, bool) {
-	v := c.QueryParam("page")
+	return publicPageNumber(c.QueryParam("page"))
+}
+
+func publicPageNumber(v string) (int, bool) {
 	if v == "" {
 		return 1, true
 	}
