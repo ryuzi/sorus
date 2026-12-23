@@ -17,6 +17,7 @@ import (
 // 「記事の一覧」のセクションに入れた見出し（title・title_en）は、固定ページをトップにしたトップ（front.html）にも、
 // 記事の一覧のトップ（index.html。一覧だけのときと複数セクションのとき、2ページ目以降も）にも出る。
 // 英語表示は title_en → title → 既定、日本語表示は title → 既定。静的書き出しも同じ結果になる。
+// 2ページ目以降のブラウザのタブ名（<title>）は、最初の記事の一覧の見出しと同じ言葉になる。
 func TestArticleListSectionHeading(t *testing.T) {
 	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL, SiteName: "見出しのサイト"}, func(db *sqlx.DB) {
@@ -35,18 +36,23 @@ func TestArticleListSectionHeading(t *testing.T) {
 	const (
 		frontHeading = `<h2 id="front-news-title" class="page-title">%s</h2>`
 		indexHeading = `<h1 class="page-title">%s</h1>`
+		jaTabTitle   = `<title>%s（2ページ目） | 見出しのサイト</title>`
+		enTabTitle   = `<title>%s (Page 2) | 見出しのサイト</title>`
 	)
 	layouts := []struct {
 		name      string
 		frontPage string
 		others    []FrontSection // 記事の一覧の前に置くセクション
+		after     []FrontSection // 後に置くセクション
 		heading   string
 		defaultEn string
 		pages     []string // 日本語の URL。英語は /en を前に付ける
 	}{
-		{"固定ページのトップ", "welcome", nil, frontHeading, "Latest News", []string{"/"}},
-		{"記事の一覧だけのトップ", "", nil, indexHeading, "Latest Articles", []string{"/", "/page/2"}},
-		{"複数セクションのトップ", "", []FrontSection{{Type: FrontSectionGallery}}, indexHeading, "Latest Articles", []string{"/", "/page/2"}},
+		{"固定ページのトップ", "welcome", nil, nil, frontHeading, "Latest News", []string{"/"}},
+		{"記事の一覧だけのトップ", "", nil, nil, indexHeading, "Latest Articles", []string{"/", "/page/2"}},
+		{"複数セクションのトップ", "", []FrontSection{{Type: FrontSectionGallery}}, nil, indexHeading, "Latest Articles", []string{"/", "/page/2"}},
+		{"記事の一覧が2つのトップ", "", nil, []FrontSection{{Type: FrontSectionArticleList, Title: "後の一覧", TitleEn: "Second list"}},
+			indexHeading, "Latest Articles", []string{"/", "/page/2"}},
 	}
 	titles := []struct {
 		name, title, titleEn string
@@ -70,6 +76,7 @@ func TestArticleListSectionHeading(t *testing.T) {
 			t.Run(layout.name+"/"+title.name, func(t *testing.T) {
 				sections := append(append([]FrontSection{}, layout.others...),
 					FrontSection{Type: FrontSectionArticleList, Title: title.title, TitleEn: title.titleEn})
+				sections = append(sections, layout.after...)
 				if err := env.server.saveSiteStructure(context.Background(), SiteStructure{FrontPage: layout.frontPage, FrontSections: sections}); err != nil {
 					t.Fatal(err)
 				}
@@ -77,26 +84,37 @@ func TestArticleListSectionHeading(t *testing.T) {
 				if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: outDir}); err != nil {
 					t.Fatalf("Export: %v", err)
 				}
-				want := map[string]string{
-					"":    fmt.Sprintf(layout.heading, or(title.wantJa, "新着記事")),
-					"/en": fmt.Sprintf(layout.heading, or(title.wantEn, layout.defaultEn)),
+				wantJa, wantEn := or(title.wantJa, "新着記事"), or(title.wantEn, layout.defaultEn)
+				want := map[string]struct{ heading, tabTitle string }{
+					"":    {fmt.Sprintf(layout.heading, wantJa), fmt.Sprintf(jaTabTitle, wantJa)},
+					"/en": {fmt.Sprintf(layout.heading, wantEn), fmt.Sprintf(enTabTitle, wantEn)},
 				}
-				for prefix, heading := range want {
+				for prefix, w := range want {
 					for _, page := range layout.pages {
+						wants := []string{w.heading}
+						if page == "/page/2" {
+							wants = append(wants, w.tabTitle)
+						}
 						path := prefix + page
 						res := c.get(path)
 						expectStatus(t, res, http.StatusOK)
-						expectContains(t, res.Body, heading)
+						expectContains(t, res.Body, wants...)
 						exported, err := os.ReadFile(exportedFile(outDir, path))
 						if err != nil {
 							t.Fatalf("read exported %s: %v", path, err)
 						}
-						expectContains(t, string(exported), heading)
+						expectContains(t, string(exported), wants...)
 					}
 				}
 			})
 		}
 	}
+	// 記事の一覧が無いトップの2ページ目のタブ名は、既定の言葉。
+	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{FrontSections: []FrontSection{{Type: FrontSectionGallery}}}); err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, c.get("/page/2").Body, fmt.Sprintf(jaTabTitle, "新着記事"))
+	expectContains(t, c.get("/en/page/2").Body, fmt.Sprintf(enTabTitle, "Latest Articles"))
 }
 
 // 設定画面の見出し欄は、日本語の欄にも英語の欄と同じように、空のときに出る既定の言葉を placeholder で示す。

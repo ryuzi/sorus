@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -677,13 +678,6 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 		}
 		return s.renderFront(c, p, front, st)
 	}
-	if pageNum > 1 {
-		if lang == "en" {
-			p.Title = fmt.Sprintf("Latest Articles (Page %d)", pageNum)
-		} else {
-			p.Title = fmt.Sprintf("新着記事（%dページ目）", pageNum)
-		}
-	}
 	p.Data = indexData{Articles: articles, Pagination: pg, SimpleListing: len(st.FrontSections) == 1 && st.FrontSections[0].Type == FrontSectionArticleList}
 	p.GalleryQueryResolver = s.galleryQueryResolver()
 	index := p.Data.(indexData)
@@ -693,6 +687,10 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 		if err != nil {
 			return err
 		}
+	}
+	defaultHeading := "新着記事"
+	if lang == "en" {
+		defaultHeading = "Latest Articles"
 	}
 	sectionOccurrences := map[FrontSectionType]int{}
 	for _, section := range st.FrontSections {
@@ -710,6 +708,7 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 			view.localizeEnglish(section, refs, "")
 		}
 		if section.Type == FrontSectionArticleList {
+			view.Title = cmp.Or(view.Title, defaultHeading)
 			view.IndexArticles, view.Pagination = articles, pg
 			if section.ArticleTag != "" {
 				categoryID, err := s.articleTagCategoryID(section.ArticleTag)
@@ -725,6 +724,18 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 		index.Sections = append(index.Sections, view)
 	}
 	p.Data = index
+	if pageNum > 1 {
+		// タブ名は、最初の記事の一覧の見出しと同じ言葉にする。
+		heading := defaultHeading
+		if i := slices.IndexFunc(index.Sections, func(v renderedFrontSection) bool { return v.Type == FrontSectionArticleList }); i >= 0 {
+			heading = index.Sections[i].Title
+		}
+		if lang == "en" {
+			p.Title = fmt.Sprintf("%s (Page %d)", heading, pageNum)
+		} else {
+			p.Title = fmt.Sprintf("%s（%dページ目）", heading, pageNum)
+		}
+	}
 	return s.renderPublic(c, http.StatusOK, "index", p)
 }
 
