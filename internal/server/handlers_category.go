@@ -42,18 +42,12 @@ var categoryFlashKeys = []string{
 }
 
 type managedCategory struct {
-	ID            int64  `db:"id"`
-	Name          string `db:"name"`
-	Slug          string `db:"slug"`
-	Description   string `db:"description"`
-	NameEn        string `db:"name_en"`
-	DescriptionEn string `db:"description_en"`
+	ID int64 `db:"id"`
+	SyncCategory
 }
 
-// categoryForm はカテゴリの入力。NameEn・DescriptionEn は英語ページに出す値で、空なら日本語の値を出す（localized）。
-type categoryForm struct {
-	Name, Slug, Description, NameEn, DescriptionEn string
-}
+// categoryForm はカテゴリの入力。
+type categoryForm = SyncCategory
 
 // categoryFormValues は要求の入力を前後の空白を除いて読む。
 func categoryFormValues(c echo.Context) categoryForm {
@@ -164,8 +158,7 @@ func (s *Server) handleCategoryEdit(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	form := categoryForm{Name: cat.Name, Slug: cat.Slug, Description: cat.Description, NameEn: cat.NameEn, DescriptionEn: cat.DescriptionEn}
-	return s.render(c, http.StatusOK, "settings_category_edit", i18n.Translate(string(language(c)), "category_edit"), categoryEditData{Category: cat, Form: form})
+	return s.render(c, http.StatusOK, "settings_category_edit", i18n.Translate(string(language(c)), "category_edit"), categoryEditData{Category: cat, Form: cat.SyncCategory})
 }
 
 func (s *Server) handleCategorySave(c echo.Context) error {
@@ -199,9 +192,12 @@ func (s *Server) handleCategorySave(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(c.Request().Context(), `UPDATE categories SET name = ?, slug = ?, description = ?, name_en = ?, description_en = ? WHERE id = ?`,
-		form.Name, form.Slug, form.Description, form.NameEn, form.DescriptionEn, cat.ID); err != nil {
+	relinked, err := s.saveCategory(c.Request().Context(), cat, form)
+	if err != nil {
 		return err
+	}
+	if relinked {
+		s.markRemoteDirty(c, remoteDirtyStructure)
 	}
 	// スラッグを変えた先がサイト構成のリンク先なら、変更の後だけ出ている。
 	onSite, err := s.categoryOnPublicSite(c.Request().Context(), cat.ID, form.Slug)
@@ -213,6 +209,25 @@ func (s *Server) handleCategorySave(c echo.Context) error {
 		flash = categoryReflectFlash(flash, s.reflectAfterPublish())
 	}
 	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+flash)
+}
+
+// saveCategory はカテゴリ cat を form の内容にする。スラッグを変えたら、サイト構成のそのカテゴリへのリンクも同じトランザクションで
+// 新しいスラッグに直し、直したものがあれば relinked を返す。
+func (s *Server) saveCategory(ctx context.Context, cat managedCategory, form categoryForm) (relinked bool, err error) {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := updateCategory(ctx, tx, cat.ID, form); err != nil {
+		return false, err
+	}
+	if form.Slug != cat.Slug {
+		if relinked, err = renameStructureCategoriesTx(ctx, tx, map[string]string{cat.Slug: form.Slug}); err != nil {
+			return false, err
+		}
+	}
+	return relinked, tx.Commit()
 }
 
 func (s *Server) handleCategoryDelete(c echo.Context) error {
@@ -228,27 +243,20 @@ func (s *Server) handleCategoryDelete(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTxx(c.Request().Context(), nil)
+	ctx := c.Request().Context()
+	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var fallbackID int64
-	if err := tx.GetContext(c.Request().Context(), &fallbackID, `SELECT id FROM categories WHERE id = 1 OR slug = 'uncategorized' ORDER BY slug = 'uncategorized' DESC, id LIMIT 1`); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return echo.NewHTTPError(http.StatusConflict, "default category is missing")
-		}
+	fallbackID, err := defaultCategoryID(ctx, tx)
+	if err != nil {
 		return err
 	}
 	if fallbackID == cat.ID {
 		return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?error=category_default")
 	}
-	// 記事の版を進め、削除の前に開いた編集画面からの保存（SaveIfUnchanged）を古い保存として断る。更新日時は変えない
-	// （ゴミ箱の保存期限の起点のため。カテゴリの名前を変えたときも記事の更新日時は変わらない）。
-	if _, err := tx.ExecContext(c.Request().Context(), `UPDATE articles SET category_id = ?, version = version + 1 WHERE category_id = ?`, fallbackID, cat.ID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(c.Request().Context(), `DELETE FROM categories WHERE id = ?`, cat.ID); err != nil {
+	if err := removeCategory(ctx, tx, cat.ID, fallbackID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

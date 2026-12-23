@@ -368,6 +368,8 @@ var catalog = map[Lang]map[string]string{
 		"remote_push_confirm_custom":    "公開サーバーの基本設定を、この PC の設定で上書きします。適用中の独自テーマ「%s」も、公開サーバーにある同じテーマのファイルを、この PC のテーマのファイルで上書きします。よろしいですか？",
 		"remote_push_not_sent":          "公開サーバーの設定とテーマは変更していません。",
 		"remote_push_rejected":          "公開サーバーの設定とテーマは変更されていません。",
+		"remote_category_invalid":       "公開サーバーでカテゴリ「%s」を使えません。",
+		"remote_category_name_taken":    "公開サーバーの別のカテゴリが同じ名前を使っています。カテゴリの名前を変えてから、もう一度反映してください。",
 		"remote_push_outcome_unknown":   "公開サーバーに反映されたかどうか分かりません。インターネット接続を確かめてから、もう一度「公開サーバーへ反映する」を押してください（何度押しても、この PC の設定とテーマで上書きするだけです）。",
 		"remote_push_unreadable":        "公開サーバーの応答を読み取れませんでした",
 		"remote_push_theme_too_large":   "独自テーマ「%s」のファイルが大きすぎて、公開サーバーが受け取れませんでした。画像やフォントを減らしてから取り込み直してください（公開サーバーの前にプロキシを置いている場合は、プロキシの要求の上限を 20MB 以上にしてください）。",
@@ -1393,6 +1395,7 @@ var catalog = map[Lang]map[string]string{
 		"js_bulk_status_failed":          "進み具合を読み込めませんでした。",
 		"js_bulk_start_failed":           "一括同期を始められませんでした。",
 		// 同期 API が PC と公開サーバーの版の違いで断ったとき（code version_mismatch。handlers_sync.go の checkSyncVersion）。
+		"remote_error_category_invalid": "記事のカテゴリを公開サーバーで使えません。カテゴリの設定で、名前・スラッグ・説明を確認してください",
 		"remote_error_version_mismatch": "この PC と公開サーバーの SORUS の版が違います。両方を最新版に更新してから、もう一度お試しください",
 		// AI アプリ（MCP）からの変更案のアイキャッチ画像（article_edit.html の変更案の差分）
 		"proposal_featured_image":          "アイキャッチ画像",
@@ -1631,8 +1634,8 @@ var catalog = map[Lang]map[string]string{
 		"remote_offset_invalid":               "offset は0以上の整数で指定してください",
 		"remote_receive_note_new":             "あなたが受け取った記事として、この PC に入れます。",
 		"remote_receive_note_existing":        "今ある記事の書き手のまま受け取ります。",
-		"remote_push_done":                    "基本設定とサイト構成を公開サーバーへ反映しました",
-		"remote_push_done_theme":              "基本設定・サイト構成と、独自テーマ「%s」のファイルを公開サーバーへ反映しました",
+		"remote_push_done":                    "基本設定・カテゴリ・サイト構成を公開サーバーへ反映しました",
+		"remote_push_done_theme":              "基本設定・カテゴリ・サイト構成と、独自テーマ「%s」のファイルを公開サーバーへ反映しました",
 		// 管理画面テンプレート（layout・login・setup・oauth・記事一覧・届いた原稿）の文言
 		"admin_layout_push_to_public_server":             "公開サーバーへの反映",
 		"admin_layout_photo_gallery_media":               "フォトギャラリー／メディア",
@@ -3377,6 +3380,8 @@ var catalog = map[Lang]map[string]string{
 		"remote_push_confirm_custom":    "This overwrites the site settings on the publish server with the settings on this PC. The files of the custom theme \"%s\" in use on the publish server are also overwritten with the theme files on this PC. Continue?",
 		"remote_push_not_sent":          "The settings and theme on the publish server were not changed (nothing was sent).",
 		"remote_push_rejected":          "The publish server rejected the request. Its settings and theme were not changed.",
+		"remote_category_invalid":       "The publish server cannot use the category \"%s\".",
+		"remote_category_name_taken":    "Another category on the publish server has the same name. Change the name of the category, then push again.",
 		"remote_push_outcome_unknown":   "It is unknown whether the settings reached the publish server. Check your internet connection, then press “Send to publish server” again (pressing it again only overwrites with this PC's settings and theme).",
 		"remote_push_unreadable":        "Could not read the publish server's response.",
 		"remote_push_theme_too_large":   "The files of the custom theme “%s” are too large for the publish server to accept. Remove some images or fonts, then import the theme again. (If there is a proxy in front of the publish server, raise the proxy's request limit to 20MB or more.)",
@@ -4395,6 +4400,7 @@ var catalog = map[Lang]map[string]string{
 		"js_bulk_status_failed":                   "Could not load the progress.",
 		"js_bulk_start_failed":                    "Could not start bulk sync.",
 		// The sync API refused because this PC and the publish server run different versions (code version_mismatch).
+		"remote_error_category_invalid": "The publish server cannot use the category of this article. Check its name, slug, and description in the category settings.",
 		"remote_error_version_mismatch": "SORUS on this PC and on the publish server are different versions. Update both to the latest version, then try again.",
 		// Featured image in a change proposal from an AI app (MCP), shown in the proposal diff on article_edit.html
 		"proposal_featured_image":          "Featured image",
@@ -4633,8 +4639,8 @@ var catalog = map[Lang]map[string]string{
 		"remote_offset_invalid":               "Specify offset as an integer of 0 or more.",
 		"remote_receive_note_new":             "It is added to this PC as an article you received.",
 		"remote_receive_note_existing":        "It is received with the current article's author unchanged.",
-		"remote_push_done":                    "Sent the site settings and site structure to the publish server.",
-		"remote_push_done_theme":              "Sent the site settings, the site structure, and the files of the custom theme \"%s\" to the publish server.",
+		"remote_push_done":                    "Sent the site settings, categories, and site structure to the publish server.",
+		"remote_push_done_theme":              "Sent the site settings, categories, the site structure, and the files of the custom theme \"%s\" to the publish server.",
 		// Admin template text (layout, login, setup, oauth, article list, manuscripts)
 		"admin_layout_push_to_public_server":             "Send to the publish server",
 		"admin_layout_photo_gallery_media":               "Photo gallery / media",

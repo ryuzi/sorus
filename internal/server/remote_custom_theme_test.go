@@ -193,7 +193,7 @@ func TestRemotePushBuiltinThemeSendsNoFiles(t *testing.T) {
 	adm := env.local.loggedIn(admin)
 	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"magazine"}}), "/admin/settings/theme")
 	msg := pushRemoteSettings(t, adm, http.StatusOK)
-	if msg != "基本設定とサイト構成を公開サーバーへ反映しました" {
+	if msg != "基本設定・カテゴリ・サイト構成を公開サーバーへ反映しました" {
 		t.Errorf("message = %q", msg)
 	}
 	if got := env.remote.setting("theme"); got != "magazine" {

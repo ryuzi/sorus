@@ -786,9 +786,13 @@ func TestSyncAPISubmitDraft(t *testing.T) {
 			if !strings.HasPrefix(a.AuthorID, syncUserIDPrefix+"tok-") {
 				t.Errorf("author ID = %q, want sync-tok- prefix", a.AuthorID)
 			}
-			// 公開サーバーに無いカテゴリは既定のカテゴリにする。
-			if a.CategoryID != 1 || res.Article.Category != "uncategorized" {
-				t.Errorf("sub %q: category = %d (%q), want default", sub, a.CategoryID, res.Article.Category)
+			// 公開サーバーに無いカテゴリは作る（内容が届かなければ、名前はスラッグ）。
+			var category string
+			if err := env.db.Get(&category, `SELECT slug || '/' || name FROM categories WHERE id = ?`, a.CategoryID); err != nil {
+				t.Fatal(err)
+			}
+			if category != "no-such-category/no-such-category" || res.Article.Category != "no-such-category" {
+				t.Errorf("sub %q: category = %q (%q), want a new category", sub, category, res.Article.Category)
 			}
 			if len(res.Article.ID) != 32 {
 				t.Errorf("generated id = %q", res.Article.ID)
@@ -1007,7 +1011,7 @@ func TestSyncAPIFetchPending(t *testing.T) {
 			got := res.Articles[0]
 			if got.ID != first || got.Title != "先に提出した記事" || got.Slug != "first" || got.ContentMarkdown != "一つ目の本文" ||
 				got.Excerpt != "抜粋" || got.Status != article.StatusReview || got.Category != "research" ||
-				got.CategoryName != "研究" || got.AuthorID != studentA.ID || got.AuthorName != studentA.DisplayName {
+				got.CategoryContent.Name != "研究" || got.AuthorID != studentA.ID || got.AuthorName != studentA.DisplayName {
 				t.Errorf("articles[0] = %+v", got)
 			}
 			if second := res.Articles[1]; second.ID != submitted.Article.ID || second.ContentMarkdown != "二つ目の本文" ||

@@ -234,7 +234,8 @@ func (s *Server) acceptSyncProposal(c echo.Context, a *article.Article, p *mcp.P
 	}
 	var written *SyncPendingArticle
 	beforeProposalWrite(a.ID)
-	before := func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+	before := func(ctx context.Context, conn *sqlx.Conn, saving *article.Article) error {
+		now := saving.UpdatedAt
 		cur, err := article.GetByIDIn(ctx, conn, a.ID)
 		if err != nil {
 			return err

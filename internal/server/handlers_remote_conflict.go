@@ -303,7 +303,8 @@ func (s *Server) conflictFieldText(c echo.Context, lang, key string, value any) 
 	case string:
 		if key == "category" && v != "" {
 			var name string
-			err := s.db.GetContext(c.Request().Context(), &name, "SELECT name FROM categories WHERE slug=?", v)
+			err := s.db.GetContext(c.Request().Context(), &name, `SELECT c.name FROM categories c LEFT JOIN remote_categories r ON r.category_id = c.id
+				WHERE COALESCE(r.slug, c.slug) = ?`, v)
 			if err == nil {
 				return name + " (" + v + ")", nil
 			}

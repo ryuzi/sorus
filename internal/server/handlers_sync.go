@@ -616,10 +616,6 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 	if err != nil {
 		return err
 	}
-	catID, err := s.syncCategoryID(ctx, in.Category)
-	if err != nil {
-		return err
-	}
 
 	var existing *article.Article
 	if id != "" {
@@ -630,7 +626,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 			return err
 		}
 	}
-	a := &article.Article{ID: id, AuthorID: userID, LastEditedBy: userID, CategoryID: catID}
+	a := &article.Article{ID: id, AuthorID: userID, LastEditedBy: userID}
 	var read *article.Article
 	expectedFP := req.BaseFingerprint
 	if existing != nil {
@@ -690,13 +686,6 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		original := *a
 		read = &original
 		a.LastEditedBy = userID
-		if catID != 0 {
-			a.CategoryID = catID
-		}
-	} else if a.CategoryID == 0 {
-		if a.CategoryID, err = s.syncDefaultCategoryID(ctx); err != nil {
-			return err
-		}
 	}
 
 	full := publish && in.Status != ""
@@ -792,9 +781,21 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		return err
 	}
 	var fingerprint string
-	before := func(ctx context.Context, conn *sqlx.Conn, now time.Time) error {
+	before := func(ctx context.Context, conn *sqlx.Conn, saving *article.Article) error {
+		// 記事のカテゴリは、記事の保存と同じトランザクションで決める（無ければ、一緒に届いた内容で作る）。カテゴリの指定が無ければ、
+		// 更新では今のカテゴリを保ち、新しい記事では未分類にする。
+		placeCategory := func() error {
+			category, err := syncArticleCategory(ctx, conn, strings.TrimSpace(in.Category), req.Category)
+			if err == nil && category == 0 && read == nil {
+				category, err = defaultCategoryID(ctx, conn)
+			}
+			if category != 0 {
+				saving.CategoryID = category
+			}
+			return err
+		}
 		if read == nil {
-			return nil
+			return placeCategory()
 		}
 		// 版を確かめてから書き込むまで（画像の保存中など）に、編集ロックが強制解除・失効した、ほかの人が獲得したなら書き込まない。
 		if err := s.locker.RequireHeldIn(ctx, conn, a.ID, userID); err != nil {
@@ -807,7 +808,10 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if expectedFP == "" || expectedFP != cur.fingerprint() {
 			return article.ErrChanged
 		}
-		return checkSyncCheckout(&article.Article{CheckedOutBy: cur.CheckedOutBy, CheckedOutClient: cur.CheckedOutClient, CheckedOutAt: cur.CheckedOutAt}, syncActorName(claims), req.ClientID, req.Force, now)
+		if err := checkSyncCheckout(&article.Article{CheckedOutBy: cur.CheckedOutBy, CheckedOutClient: cur.CheckedOutClient, CheckedOutAt: cur.CheckedOutAt}, syncActorName(claims), req.ClientID, req.Force, saving.UpdatedAt); err != nil {
+			return err
+		}
+		return placeCategory()
 	}
 	after := func(ctx context.Context, conn *sqlx.Conn, stored *article.Article) error {
 		comment := "同期で提出"
@@ -892,7 +896,12 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 	if err != nil {
 		return err
 	}
+	var category SyncCategory
+	if err := s.db.GetContext(ctx, &category, `SELECT `+categoryColumns+` FROM categories WHERE id = ?`, a.CategoryID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("server: sync article: category: %w", err)
+	}
 	out := SyncSubmitResponse{
+		Category:    &category,
 		Fingerprint: fingerprint,
 		Action:      responseAction,
 		Created:     existing == nil,
@@ -1088,7 +1097,9 @@ func writeFileExclusive(dst string, data []byte) error {
 // syncPendingSelect は fetch_pending で返す記事の列と結合。WHERE 以降は呼び出し側が付ける。
 const syncPendingSelect = `SELECT a.id, a.title, a.slug, a.content_markdown,
 		a.excerpt, a.featured_image_url, a.is_outdated, a.status, a.kind, a.author_id, a.created_at, a.updated_at, a.published_at,
-		COALESCE(c.slug, '') AS category_slug, COALESCE(c.name, '') AS category_name,
+		COALESCE(c.slug, '') AS category_slug, COALESCE(c.slug, '') AS "category_content.slug", COALESCE(c.name, '') AS "category_content.name",
+		COALESCE(c.description, '') AS "category_content.description", COALESCE(c.name_en, '') AS "category_content.name_en",
+		COALESCE(c.description_en, '') AS "category_content.description_en",
 		COALESCE(NULLIF(u.display_name, ''), u.username, '') AS author_name,
 		COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
 		COALESCE(a.translation_group_id, '') AS translation_group_id,
@@ -1950,7 +1961,7 @@ func syncTrashReply(c echo.Context, res SyncTrashResponse, a *article.Article, e
 	return c.JSON(http.StatusOK, res)
 }
 
-// syncFetchSettings は公開サイトの表示に使う基本設定を返す。
+// syncFetchSettings は公開サイトの表示に使う基本設定と、すべてのカテゴリを返す。
 //
 // 「公開したら知らせる URL」は秘密の値のため、設定を反映できる立場（管理者）のトークンにだけ返す（管理者の PC が参加したときに
 // 取り込み、次の「公開サーバーへ反映する」で消してしまわないようにする）。
@@ -1983,7 +1994,19 @@ func (s *Server) syncFetchSettings(c echo.Context, claims *auth.Claims) error {
 		hook := s.getSetting(settingDeployHookURL, "")
 		settings.DeployHookURL = &hook
 	}
-	return c.JSON(http.StatusOK, SyncFetchSettingsResponse{Action: SyncActionFetchSettings, Settings: settings})
+	out := SyncFetchSettingsResponse{Action: SyncActionFetchSettings, Settings: settings, Categories: []SyncCategory{}}
+	ctx := c.Request().Context()
+	if err := s.db.SelectContext(ctx, &out.Categories, `SELECT `+categoryColumns+` FROM categories ORDER BY id`); err != nil {
+		return fmt.Errorf("server: sync fetch settings: categories: %w", err)
+	}
+	fallback, err := defaultCategoryID(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	if err := s.db.GetContext(ctx, &out.DefaultCategory, `SELECT slug FROM categories WHERE id = ?`, fallback); err != nil {
+		return fmt.Errorf("server: sync fetch settings: categories: %w", err)
+	}
+	return c.JSON(http.StatusOK, out)
 }
 
 // syncSettings は基本設定のうち指定された項目を検査して保存し、サーバーのメモリ上の設定にも反映する。
@@ -2106,13 +2129,19 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 			return err
 		}
 	}
+	if err := validateCategoryChanges(in.CategoryChanges); err != nil {
+		return err
+	}
 	hasStructure := in.SiteMenu != nil || in.SiteFooterMenu != nil || in.FrontPage != nil || in.FrontSections != nil
-	if len(updates) == 0 && !hasStructure && in.Theme == nil && !in.RevokeAllMCP && in.SiteOGImage == nil {
+	if len(updates) == 0 && !hasStructure && in.Theme == nil && !in.RevokeAllMCP && in.SiteOGImage == nil && len(in.CategoryChanges) == 0 {
 		return echo.NewHTTPError(http.StatusBadRequest, "更新する設定を指定してください")
 	}
 	var st SiteStructure
+	renames := formerCategorySlugs(in.CategoryChanges)
 	if hasStructure {
 		st = s.loadSiteStructure(ctx)
+		// 送られなかった項目のリンクも、変わったスラッグに直す（送られた項目は、PC で直した後の値で上書きする）。
+		st.renameCategories(renames)
 		if in.SiteMenu != nil {
 			st.Menu = *in.SiteMenu
 		}
@@ -2195,9 +2224,22 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 			return fmt.Errorf("server: sync settings: site og image: %w", err)
 		}
 	}
+	// カテゴリをサイト構成より先に変える（記事一覧の表示する記事を、変えた後のカテゴリのスラッグに直すため）。
+	var categoryArticles *[]SyncFingerprintChange
+	if len(in.CategoryChanges) > 0 {
+		articles, err := applyCategoryChanges(ctx, tx, in.CategoryChanges)
+		if err != nil {
+			return syncCategoryError(err)
+		}
+		categoryArticles = &articles
+	}
 	if hasStructure {
 		if err := s.saveSiteStructureTx(ctx, tx, st); err != nil {
 			return syncStructureError(err)
+		}
+	} else if len(renames) > 0 {
+		if _, err := renameStructureCategoriesTx(ctx, tx, renames); err != nil {
+			return fmt.Errorf("server: sync settings: %w", err)
 		}
 	}
 	var revokedTokens, revokedApps int
@@ -2271,6 +2313,7 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 	return c.JSON(http.StatusOK, SyncSettingsResponse{
 		Action:           SyncActionSyncSettings,
 		ThemePackage:     themeResult,
+		CategoryArticles: categoryArticles,
 		RevokedMCPTokens: revokedTokens,
 		RevokedOAuthApps: revokedApps,
 		Settings: SyncSettingsValues{
@@ -2387,35 +2430,6 @@ func (s *Server) checkSyncUserActive(ctx context.Context, claims *auth.Claims) e
 		return errSyncUserInactive()
 	}
 	return nil
-}
-
-// syncCategoryID は name（スラッグまたは名前、スラッグの一致を優先）のカテゴリの ID を返す。
-// 未指定または公開サーバーに無いカテゴリなら 0 を返す。公開サーバーではカテゴリを作成できないため、
-// 見つからないカテゴリでも提出は拒否しない。
-func (s *Server) syncCategoryID(ctx context.Context, name string) (int64, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return 0, nil
-	}
-	var id int64
-	err := s.db.GetContext(ctx, &id, `SELECT id FROM categories WHERE slug = ? OR name = ?
-		ORDER BY slug = ? DESC, id LIMIT 1`, name, name, name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("server: sync category: %w", err)
-	}
-	return id, nil
-}
-
-// syncDefaultCategoryID は新規の記事でカテゴリが決まらないときのカテゴリ（ID が最小のもの）を返す。
-func (s *Server) syncDefaultCategoryID(ctx context.Context) (int64, error) {
-	var id int64
-	if err := s.db.GetContext(ctx, &id, `SELECT id FROM categories ORDER BY id LIMIT 1`); err != nil {
-		return 0, fmt.Errorf("server: sync default category: %w", err)
-	}
-	return id, nil
 }
 
 // syncLockLostMessage は、同期の保存が書き込みの直前に編集ロックを失っていた（強制解除・失効）ため、記事を変えなかったときの文。

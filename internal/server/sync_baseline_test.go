@@ -334,12 +334,14 @@ func TestRemoteBulkFirstTransferOfTranslation(t *testing.T) {
 	}
 }
 
-func TestRemoteCategoryRenameKeepsPCProposalEdits(t *testing.T) {
+// この PC で記事のカテゴリを変え、まだ送っていなければ、公開サーバーの変更案を取り込んでも PC の記事を置き換えない。
+func TestRemoteCategoryChangeKeepsPCProposalEdits(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	newLivePair(t, e, "renamed", "Original", "text")
 	old := e.local.mustGetArticle("renamed")
-	if _, err := e.local.db.Exec("UPDATE categories SET slug='renamed-category' WHERE id=?", old.CategoryID); err != nil {
+	moved := seedCategory(t, e.local.db, "移した先", "moved-category", "")
+	if _, err := e.local.db.Exec("UPDATE articles SET category_id=? WHERE id=?", moved, old.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.remote.seedProposal(old.ID, "proposal", mcp.ProposalChanges{Title: strPtr("Changed")})
@@ -352,7 +354,7 @@ func TestRemoteCategoryRenameKeepsPCProposalEdits(t *testing.T) {
 	}
 	var conflict remoteConflictView
 	expectStatus(t, ed.postJSON("/admin/remote/articles/renamed/publish", nil, &conflict), http.StatusConflict)
-	if len(conflict.Fields) != 1 || !strings.Contains(conflict.Fields[0].Local, "renamed-category") || conflict.ServerTitle != "Changed" {
+	if len(conflict.Fields) != 1 || !strings.Contains(conflict.Fields[0].Local, "moved-category") || conflict.ServerTitle != "Changed" {
 		t.Fatalf("conflict: %+v", conflict)
 	}
 }

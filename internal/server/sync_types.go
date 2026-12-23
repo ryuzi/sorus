@@ -214,6 +214,10 @@ const SyncRestoreConflictCode = "restore_conflict"
 // 編集中の人を入れる。PC は Force を付けて送り直せば引き継げる。
 const SyncCheckedOutCode = "checked_out"
 
+// SyncCategoryInvalidCode は、送られたカテゴリを公開サーバーで使えないため、何も変えなかった 422 の応答の code。応答の category に
+// カテゴリの名前、reasons に理由（i18n のキー category_err_*）を入れ、PC は自分の表示言語で伝える。
+const SyncCategoryInvalidCode = "category_invalid"
+
 // 同期 API の版の確かめ。PC と公開サーバーは同じ版の SORUS で動かすため、機能ごとに対応を確かめる問い合わせや
 // 古い版向けの分岐は持たず、版をこの1か所で確かめる。PC はすべての要求に自分の版を SyncAppVersionHeader で付け、
 // 公開サーバーはトークンを確かめた直後に自分の版と比べ（syncVersionsMatch）、違えば何もせずに 412 と
@@ -235,6 +239,8 @@ type SyncRequest struct {
 	Action string `json:"action"`
 	// Article は submit_draft で提出する記事。publish_article に付けると記事を更新して直接公開する。
 	Article *SyncArticle `json:"article,omitempty"`
+	// Category は Article のカテゴリ（Article.Category）の内容。公開サーバーに同じスラッグのカテゴリが無ければ、この内容で作る。
+	Category *SyncCategory `json:"category,omitempty"`
 	// Images は submit_draft・publish_article で記事とともに保存する添付画像。sync_media では Media の記録が参照する
 	// 画像ファイルのうち、公開サーバーに無いもの。
 	Images []SyncImage `json:"images,omitempty"`
@@ -509,6 +515,34 @@ type SyncArticle struct {
 	IsOutdated         bool           `db:"is_outdated" json:"is_outdated" label:"outdated"`
 }
 
+// SyncCategory は PC と公開サーバーの間で送り合うカテゴリの内容（記事の送信と受け取り、設定の反映、fetch_settings で同じ形）。
+// カテゴリはスラッグで見分ける。NameEn・DescriptionEn は英語ページに出す値で、空なら日本語の値を出す（localized）。
+type SyncCategory struct {
+	Slug          string `db:"slug" json:"slug"`
+	Name          string `db:"name" json:"name"`
+	Description   string `db:"description" json:"description"`
+	NameEn        string `db:"name_en" json:"name_en"`
+	DescriptionEn string `db:"description_en" json:"description_en"`
+}
+
+// SyncCategoryChange は sync_settings で送るカテゴリの変更1件（反映した後の内容）。
+type SyncCategoryChange struct {
+	SyncCategory
+	// FormerSlug は、スラッグを変えたカテゴリの、公開サーバーでの前のスラッグ。公開サーバーは同じカテゴリの変更として扱い、記事を
+	// 残したままスラッグを変える。
+	FormerSlug string `json:"former_slug,omitempty"`
+	// Deleted は Slug のカテゴリを消すか（記事は未分類へ移す）。ほかの項目は使わない。
+	Deleted bool `json:"deleted,omitempty"`
+}
+
+// SyncFingerprintChange は、カテゴリの変更・消去で変わった公開サーバーの記事1件の印（SyncArticle.fingerprint）。PC は、照合の基準が
+// From の記事だけを To に進める（記事を変えたのは自分の反映で、ほかの人の変更ではないため）。
+type SyncFingerprintChange struct {
+	ID   string `json:"id"`
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
 // SyncImage は submit_draft・publish_article・sync_media で転送する画像・動画のファイル1件。
 type SyncImage struct {
 	// Name はローカル CMS の uploads/ でのファイル名（例: <32桁の16進数>-1200.webp、<26文字の base32>.mp4）。
@@ -518,8 +552,7 @@ type SyncImage struct {
 	Data []byte `json:"data"`
 }
 
-// SyncSettings は sync_settings で更新する基本設定とサイト構成。nil の項目は変更しない
-// （サイト構成を知らない古いローカル CMS が反映しても、公開サーバーのメニュー・トップページは消えない）。
+// SyncSettings は sync_settings で更新する基本設定・カテゴリ・サイト構成。nil の項目は変更しない。
 type SyncSettings struct {
 	SiteName        *string `json:"site_name,omitempty"`
 	SiteDescription *string `json:"site_description,omitempty"`
@@ -578,6 +611,9 @@ type SyncSettings struct {
 	// ExternalSiteURL は「読者が見るサイト」の URL。空文字は消す。入っていれば、公開サーバーは HTML のページ・フィードなどを
 	// 出さず、記事データ（/api-data/*）とファイルだけを出す（外部表示モード。server.go の readerSite）。
 	ExternalSiteURL *string `json:"external_site_url,omitempty"`
+	// CategoryChanges はこの PC で変えたカテゴリだけ（公開サーバーのカテゴリを丸ごと置き換えない）。消去・変更・追加を、ほかの設定と
+	// 同じトランザクションで行う。どれかが使えなければ何も変えずに 422（SyncCategoryInvalidCode）を返す。
+	CategoryChanges []SyncCategoryChange `json:"category_changes,omitempty"`
 }
 
 // SyncSiteOGImage は sync_settings で送る SNS 共有用サムネイル。
@@ -628,6 +664,8 @@ type SyncSubmitResponse struct {
 	Proposed    bool           `json:"proposed,omitempty"`
 	ProposalID  string         `json:"proposal_id,omitempty"`
 	Article     SyncArticleRef `json:"article"`
+	// Category は保存した記事の、公開サーバーでのカテゴリの内容。PC は、公開サーバーにあるカテゴリの記録にする（変更案の応答には無い）。
+	Category *SyncCategory `json:"category,omitempty"`
 	// Images は保存した（または同じ内容で保存済みだった）画像の配信 URL。
 	Images []string `json:"images"`
 	// Attachments は公開サーバーにあるその記事の添付資料の数（publish_article の応答だけ）。PC の記事にも公開サーバーにも
@@ -639,11 +677,12 @@ type SyncSubmitResponse struct {
 // SyncPendingArticle は fetch_pending が返す校閲待ちの記事、または予約中の記事1件。
 type SyncPendingArticle struct {
 	SyncArticle
-	CategoryName string    `db:"category_name" json:"category_name"`
-	AuthorID     string    `db:"author_id" json:"author_id"`
-	AuthorName   string    `db:"author_name" json:"author_name"`
-	CreatedAt    time.Time `db:"created_at" json:"created_at"`
-	UpdatedAt    time.Time `db:"updated_at" json:"updated_at"`
+	// CategoryContent は記事のカテゴリ（Category）の内容。受け取る PC は、同じスラッグのカテゴリが無ければこの内容で作る。
+	CategoryContent SyncCategory `db:"category_content" json:"category_content"`
+	AuthorID        string       `db:"author_id" json:"author_id"`
+	AuthorName      string       `db:"author_name" json:"author_name"`
+	CreatedAt       time.Time    `db:"created_at" json:"created_at"`
+	UpdatedAt       time.Time    `db:"updated_at" json:"updated_at"`
 	// CheckedOutBy・CheckedOutAt は PC の sorus でこの記事を編集中の人と、その開始日時（有効な印があるときだけ）。
 	CheckedOutBy string     `db:"checked_out_by" json:"checked_out_by,omitempty"`
 	CheckedOutAt *time.Time `db:"checked_out_at" json:"checked_out_at,omitempty"`
@@ -917,12 +956,18 @@ type SyncSettingsResponse struct {
 	RevokedOAuthApps int `json:"revoked_oauth_apps,omitempty"`
 	// ThemePackage は要求の ThemePackage を受け取って配置したテーマ。付けなかった要求の応答には無い。
 	ThemePackage *SyncThemePackageResult `json:"theme_package,omitempty"`
+	// CategoryArticles は要求の CategoryChanges を適用して印が変わった記事（無ければ空の配列）。付けなかった要求の応答には無い。
+	CategoryArticles *[]SyncFingerprintChange `json:"category_articles,omitempty"`
 }
 
-// SyncFetchSettingsResponse は fetch_settings の応答。Settings には公開サイトの基本設定だけを含める。
+// SyncFetchSettingsResponse は fetch_settings の応答。Settings には公開サイトの基本設定だけを含める。Categories は
+// 公開サーバーのすべてのカテゴリ。
 type SyncFetchSettingsResponse struct {
-	Action   string        `json:"action"`
-	Settings *SyncSettings `json:"settings"`
+	Action     string         `json:"action"`
+	Settings   *SyncSettings  `json:"settings"`
+	Categories []SyncCategory `json:"categories"`
+	// DefaultCategory は公開サーバーの未分類のスラッグ（変えていることがある）。
+	DefaultCategory string `json:"default_category"`
 }
 
 // SyncIssueInviteResponse は issue_invite の応答。InviteCode は発行したトークンと同期 API の URL を束ねた招待コードで、

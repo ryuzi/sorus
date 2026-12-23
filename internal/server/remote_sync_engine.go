@@ -318,13 +318,18 @@ func remoteGeneralSettingRows(ctx context.Context, q sqlx.QueryerContext) ([]rem
 	return rows, err
 }
 
-// FetchSettingsFromRemote は公開サイトの基本設定を取り込む。未反映の基本設定や通信中のローカル変更は優先する。
+// FetchSettingsFromRemote は公開サイトの基本設定とカテゴリを取り込む。未反映の変更や通信中のローカル変更は優先する（カテゴリは
+// 1つずつ。importRemoteCategories）。
 func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
 	cfg, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
-	if !ok || slices.Contains(s.remoteDirty(), remoteDirtyGeneral) {
+	if !ok {
 		return nil
 	}
 	before, err := remoteGeneralSettingRows(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	categoriesBefore, err := loadLocalCategories(ctx, s.db)
 	if err != nil {
 		return err
 	}
@@ -366,9 +371,6 @@ func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
 	if in.ShowAuthor != nil {
 		updates[settingShowAuthor] = formatShowAuthor(*in.ShowAuthor)
 	}
-	if len(updates) == 0 {
-		return nil
-	}
 
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
@@ -380,19 +382,19 @@ func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := importRemoteCategories(ctx, tx, categoriesBefore, out.Categories, out.DefaultCategory); err != nil {
+		return fmt.Errorf("server: fetch settings: categories: %w", err)
+	}
 	var dirty string
 	if err := tx.GetContext(ctx, &dirty, `SELECT COALESCE((SELECT value FROM settings WHERE key = ?), '')`, remoteSettingDirty); err != nil {
 		return err
-	}
-	if slices.Contains(parseRemoteDirty(dirty), remoteDirtyGeneral) {
-		return nil
 	}
 	current, err := remoteGeneralSettingRows(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if !slices.Equal(before, current) {
-		return nil
+	if slices.Contains(parseRemoteDirty(dirty), remoteDirtyGeneral) || !slices.Equal(before, current) {
+		clear(updates)
 	}
 	for key, value := range updates {
 		if err := upsertSetting(tx, key, value); err != nil {
@@ -450,14 +452,14 @@ type RemotePublishedSyncResult struct {
 // user はこの PC の利用者で、新しく作る記事の執筆者と、版の記録者になる（記事の執筆者は利用者のいずれかでなければならない）。
 //
 //   - この PC に無い記事は作る。公開サーバーの版と同じ記事（最後に受け取った版のまま）は何もしない。
-//   - この PC の記事が最後に送った・受け取った版のまま（storedSyncArticle の指紋が RemoteFingerprint と同じで、送れていない操作の
+//   - この PC の記事が最後に送った・受け取った版のまま（localSyncArticle の指紋が RemoteFingerprint と同じで、送れていない操作の
 //     記録 remote_dirty_articles も無い）なら、公開サーバーの版で置き換える。置き換えは保存と同じトランザクションの中でもう一度
 //     確かめ、その間に保存されていれば置き換えない。
 //   - 送っていない変更がある記事は決して置き換えない（Kept）。ゴミ箱の記事・この PC で開いている（編集ロック）・編集中の印がある
 //     記事も置き換えない。
 //   - 一覧を最後まで読めたら、一覧から消えたほかの執筆者の記事のうち、この PC に変更も編集ロックも無いミラーを、公開サーバーで
 //     取り下げを確かめてから削除する（予約中になった記事・予約中のまま受け取った記事は消さない。removeWithdrawnMirrors）。
-//   - 記事のカテゴリーがこの PC に無ければ、同じスラッグ・名前で作る。翻訳元・親ページは先に写し、この PC に無いままなら写さない。
+//   - 記事のカテゴリがこの PC に無ければ、公開サーバーの内容で作る（receiveCategory）。翻訳元・親ページは先に写し、この PC に無いままなら写さない。
 //
 // 同期には編集ロックを操作の間だけ使い、公開サーバーに編集中の印は付けない。写した記事の画像は、この PC に無いものだけを
 // バックグラウンドで取得し、作った・置き換えた記事の添付資料も取り込む（SyncAttachmentsFromRemote）。一覧を読めたら、
@@ -499,7 +501,7 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	if err := s.recordRemoteAuthors(ctx, listed); err != nil {
 		return res, err
 	}
-	if err := s.ensureRemoteCategories(ctx, listed); err != nil {
+	if err := s.ensureRemoteCategories(ctx, cfg, listed); err != nil {
 		return res, err
 	}
 	baselines, err := s.localBaselines(ctx, listed)
@@ -617,7 +619,7 @@ func (s *Server) withdrawnMirrors(ctx context.Context, q sqlx.QueryerContext, re
 		if locked || local.IsCheckedOut(now) {
 			continue
 		}
-		stored, err := storedSyncArticle(ctx, q, local.ID)
+		stored, err := localSyncArticle(ctx, q, local.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -767,40 +769,6 @@ func (s *Server) listRemotePublished(ctx context.Context, cfg remoteConfig) ([]*
 		}
 		boundary = listed[len(listed)-1].ID
 	}
-}
-
-// ensureRemoteCategories は、公開サーバーの記事 listed のカテゴリーのうち、この PC に無いものを同じスラッグで作る。名前は
-// 公開サーバーの名前にし、この PC の別のカテゴリーが同じ名前を使っていれば「名前（スラッグ）」にする。
-func (s *Server) ensureRemoteCategories(ctx context.Context, listed []*SyncPendingArticle) error {
-	done := make(map[string]bool)
-	for _, p := range listed {
-		slug := p.Category
-		if slug == "" || done[slug] {
-			continue
-		}
-		done[slug] = true
-		var exists bool
-		if err := s.db.GetContext(ctx, &exists, `SELECT EXISTS (SELECT 1 FROM categories WHERE slug = ?)`, slug); err != nil {
-			return fmt.Errorf("server: sync published: category %s: %w", slug, err)
-		}
-		if exists {
-			continue
-		}
-		name := strings.TrimSpace(p.CategoryName)
-		if name == "" {
-			name = slug
-		}
-		for _, candidate := range []string{name, name + " (" + slug + ")"} {
-			r, err := s.db.ExecContext(ctx, `INSERT INTO categories (name, slug) VALUES (?, ?) ON CONFLICT DO NOTHING`, candidate, slug)
-			if err != nil {
-				return fmt.Errorf("server: sync published: create category %s: %w", slug, err)
-			}
-			if n, _ := r.RowsAffected(); n > 0 {
-				break
-			}
-		}
-	}
-	return nil
 }
 
 // localBaselines は listed と同じ ID のこの PC の記事の、最後に送った・受け取った版の指紋（RemoteFingerprint）を返す。

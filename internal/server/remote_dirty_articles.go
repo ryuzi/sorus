@@ -174,6 +174,27 @@ func (s *Server) saveRemoteDirtyArticlesLocked(items map[string]remoteDirtyArtic
 	return upsertSetting(s.db, remoteSettingDirtyArticles, string(raw))
 }
 
+// advanceRemoteDirtyArticles は、カテゴリの反映で変わった公開サーバーの記事の印 changes に合わせて、送り直しを待つ操作の照合の基準を
+// 進める（settlePushedCategories）。
+func (s *Server) advanceRemoteDirtyArticles(cfg remoteConfig, changes []SyncFingerprintChange) error {
+	s.remoteDirtyMu.Lock()
+	defer s.remoteDirtyMu.Unlock()
+	if s.loadRemoteConfig().URL != cfg.URL {
+		return nil
+	}
+	items, changed := s.remoteDirtyArticles(), false
+	for _, ch := range changes {
+		if item, ok := items[ch.ID]; ok && item.Fingerprint == ch.From {
+			item.Fingerprint, changed = ch.To, true
+			items[ch.ID] = item
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveRemoteDirtyArticlesLocked(items)
+}
+
 var errRemoteTakeDownChanged = errors.New("local article changed after take-down was requested")
 
 func remoteArticleResultCode(err error) (string, int) {
@@ -550,7 +571,7 @@ func (s *Server) sendRemoteDraft(ctx context.Context, cfg remoteConfig, a *artic
 	if err := s.settleRemoteRestore(ctx, cfg, a); err != nil {
 		return res, err
 	}
-	wire, err := s.remoteSyncArticle(ctx, a)
+	wire, category, err := s.remoteArticlePayload(ctx, a)
 	if err != nil {
 		return res, err
 	}
@@ -558,7 +579,7 @@ func (s *Server) sendRemoteDraft(ctx context.Context, cfg remoteConfig, a *artic
 	if err != nil {
 		return res, err
 	}
-	req := SyncRequest{Action: SyncActionSaveDraft, Article: &wire, Images: images, ClientID: s.remoteClientID(ctx)}
+	req := SyncRequest{Action: SyncActionSaveDraft, Article: &wire, Category: category, Images: images, ClientID: s.remoteClientID(ctx)}
 	if a.RemoteFingerprint != "" && a.RemoteUpdatedAt != nil && !a.RemoteUpdatedAt.IsZero() {
 		base := a.RemoteUpdatedAt.UTC()
 		req.BaseUpdatedAt, req.BaseFingerprint = &base, a.RemoteFingerprint
@@ -575,6 +596,7 @@ func (s *Server) sendRemoteDraft(ctx context.Context, cfg remoteConfig, a *artic
 		res.Proposed = true
 		return res, nil
 	}
+	s.noteSentCategory(ctx, cfg, a.CategoryID, out.Category)
 	res.SlugAdopted, err = s.acceptDraftSync(ctx, a, wire, out)
 	return res, err
 }
