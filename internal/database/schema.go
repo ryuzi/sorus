@@ -36,6 +36,7 @@ var migrations = []string{
 	schemaV21,
 	schemaV22,
 	schemaV23,
+	schemaV24,
 }
 
 // migrationHooks は SQL だけでは書けないデータの移行。キーのバージョンの SQL を適用した直後に、
@@ -49,6 +50,7 @@ var migrationHooks = map[int]func(ctx context.Context, conn *sqlx.Conn) error{
 	20: addArticleVersionAndUserActivity,
 	22: addMediaSyncState,
 	23: fillCategoryEnglishNames,
+	24: articleTagNamesToSlugs,
 }
 
 // addMediaTakenAt は media に撮影日時 taken_at が無ければ足し、未設定の行を登録日時（created_at）で埋める。
@@ -299,7 +301,7 @@ func SchemaVersion() int { return len(migrations) }
 // Migrate は最新のスキーマ（users, sessions, categories, articles, media, redirects,
 // article_revisions, article_comments, attachments, article_embeddings, mcp_tokens, article_views_daily, site_views_daily, settings,
 // oauth_clients, oauth_codes, oauth_tokens, sync_tokens, referrer_views_daily, article_views_monthly, site_views_monthly,
-// referrer_views_monthly, media_tombstones）を自動適用する。
+// referrer_views_monthly, media_tombstones, remote_categories）を自動適用する。
 // SQL の後に migrationHooks のデータ移行があるバージョンは、その移行も同じトランザクションで行う。
 //
 // 未適用のマイグレーションだけを BEGIN IMMEDIATE のトランザクション内で実行するため、

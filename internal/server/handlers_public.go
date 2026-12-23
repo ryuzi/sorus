@@ -757,24 +757,15 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 	return s.renderPublic(c, http.StatusOK, "index", p)
 }
 
-// articleTagCategoryID resolves article_tag to a category name or slug; absent tags match no articles.
-func (s *Server) articleTagCategoryID(tag string) (int64, error) {
-	id, _, err := s.articleTagCategory(tag)
-	return id, err
-}
-
-// articleTagCategory は、記事一覧の表示する記事 tag（カテゴリの名前かスラッグ。スラッグの一致を優先する）が指すカテゴリの
-// ID とスラッグを返す。該当するカテゴリが無ければ ID は -1（どの記事も当たらない）で、スラッグは tag のまま。
-func (s *Server) articleTagCategory(tag string) (int64, string, error) {
-	var cat struct {
-		ID   int64  `db:"id"`
-		Slug string `db:"slug"`
-	}
-	err := s.db.Get(&cat, `SELECT id, slug FROM categories WHERE name = ? OR slug = ? ORDER BY CASE WHEN slug = ? THEN 0 ELSE 1 END LIMIT 1`, tag, tag, tag)
+// articleTagCategoryID は、記事一覧の表示する記事 slug（article_tag。保存のときにスラッグへ直してある。saveSiteStructureTx）が
+// 指すカテゴリの ID を返す。該当するカテゴリが無ければ -1（どの記事も当たらない）。
+func (s *Server) articleTagCategoryID(slug string) (int64, error) {
+	var id int64
+	err := s.db.Get(&id, `SELECT id FROM categories WHERE slug = ?`, slug)
 	if errors.Is(err, sql.ErrNoRows) {
-		return -1, tag, nil
+		return -1, nil
 	}
-	return cat.ID, cat.Slug, err
+	return id, err
 }
 
 // handlePublicArticles は記事の一覧（/articles）を返す。トップに固定ページを出すサイトでも記事の一覧へ行けるよう、

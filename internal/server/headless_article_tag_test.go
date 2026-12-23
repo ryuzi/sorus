@@ -8,14 +8,14 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
-// site.json の記事一覧の article_tag は、保存した値がカテゴリの名前でもスラッグにして出す（英語の記事の
-// category.name は英語のため、表示側はスラッグで照合する）。解決は公開ページと同じで、該当するカテゴリが無い値はそのまま出す。
+// 記事一覧の article_tag は、カテゴリの名前で指定してもスラッグで保存する。site.json もその値を出す（英語の記事の category.name は
+// 英語のため、表示側はスラッグで照合する）。該当するカテゴリが無い値はそのまま残す。
 func TestHeadlessSiteArticleTagIsSlug(t *testing.T) {
 	t.Parallel()
 	env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, func(db *sqlx.DB) {
 		seedCategory(t, db, "未分類", "uncategorized", "")
 		seedCategory(t, db, "研究室便り", "lab-news", "")
-		// 名前が別のカテゴリのスラッグと同じなら、公開ページと同じくスラッグの一致を優先する。
+		// 名前が別のカテゴリのスラッグと同じなら、スラッグの一致を優先する。
 		seedCategory(t, db, "lab-news", "other", "")
 	})
 	var sections []FrontSection

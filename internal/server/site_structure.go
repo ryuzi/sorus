@@ -530,7 +530,9 @@ func (st SiteStructure) usesNestedMenus() bool {
 	return slices.ContainsFunc(st.Menu, func(it MenuItem) bool { return len(it.Children) > 0 || it.Type == MenuItemGroup })
 }
 
-// saveSiteStructureTx はサイト構成を検査し、指定されたトランザクション内でキーを保存する。
+// saveSiteStructureTx はサイト構成を検査し、指定されたトランザクション内でキーを保存する。記事一覧の表示する記事（article_tag）は
+// カテゴリの名前でも指定できるが、名前は変わるため、ここでスラッグに直して保存する（管理画面・MCP・同期のどこから来ても同じ。
+// どのカテゴリにも合わない値はそのまま保存し、管理画面が警告する）。
 func (s *Server) saveSiteStructureTx(ctx context.Context, tx *sqlx.Tx, st SiteStructure) error {
 	if st.FrontSections == nil {
 		if st.FrontPage != "" {
@@ -552,6 +554,12 @@ func (s *Server) saveSiteStructureTx(ctx context.Context, tx *sqlx.Tx, st SiteSt
 			section.Layout = normalizeGalleryLayout(section.Layout)
 		}
 		*section = clearUnusedFrontSectionFields(*section)
+		if tag := section.ArticleTag; tag != "" {
+			err := tx.GetContext(ctx, &section.ArticleTag, `SELECT slug FROM categories WHERE slug = ? OR name = ? ORDER BY slug = ? DESC LIMIT 1`, tag, tag, tag)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 	}
 	menu, footer := st.Menu, st.FooterMenu
 	if menu == nil {
