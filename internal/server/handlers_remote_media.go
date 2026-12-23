@@ -94,7 +94,7 @@ func taggedAny(aiTags string, tags []string) bool {
 	return slices.ContainsFunc(mediaTagList(aiTags), func(tag string) bool { return slices.Contains(tags, tag) })
 }
 
-// unsentGalleryMedia は、ギャラリーに要るのに公開サーバーに無い、この PC から送れる画像があるか。
+// unsentGalleryMedia は、ギャラリーに要るのに公開サーバーに無い、この PC から送れる画像があるか（ほかの PC で消した画像は数えない）。
 func (s *Server) unsentGalleryMedia(ctx context.Context) (bool, error) {
 	var rows []localMediaRow
 	if err := s.db.SelectContext(ctx, &rows, `SELECT `+localMediaColumns+` FROM media m
@@ -150,20 +150,20 @@ func (s *Server) sendableMedia(row localMediaRow) (SyncMedia, map[string]string)
 	return m, files
 }
 
-// remoteMediaFor は、tags のどれかが付いた画像（タグごとに新しい順に limit 件まで。0 は上限なし）と画像 ids を、公開サーバーへ送る記録に
-// して返す。files は画像ファイルのこの PC のパス。画像ファイルが1つも無い画像と、ほかの PC が公開サーバーから消した画像は送らない。
-func (s *Server) remoteMediaFor(ctx context.Context, tags []string, limit int, ids []string) (records []SyncMedia, files map[string]string, err error) {
+// remoteMediaFor は、tags のどれかが付いた画像（タグごとに新しい順に limit 件まで。0 は上限なし）を、公開サーバーへ送る記録にして返す。
+// files は画像ファイルのこの PC のパス。画像ファイルが1つも無い画像と、ほかの PC で消した画像は送らない。
+func (s *Server) remoteMediaFor(ctx context.Context, tags []string, limit int) (records []SyncMedia, files map[string]string, err error) {
 	files = map[string]string{}
 	seen := map[string]bool{}
-	add := func(where string, arg any, limit int) error {
-		if limit == 0 {
-			limit = -1 // SQLite は負の LIMIT で全件を返す。
-		}
+	if limit == 0 {
+		limit = -1 // SQLite は負の LIMIT で全件を返す。
+	}
+	for _, tag := range tags {
 		var rows []localMediaRow
 		if err := s.db.SelectContext(ctx, &rows, `SELECT `+localMediaColumns+` FROM media m
-			WHERE `+where+` AND id NOT IN (SELECT media_id FROM remote_media WHERE deleted != 0)
-			ORDER BY `+mediaSortOrders[mediaSortTakenDesc]+` LIMIT ?`, arg, limit); err != nil {
-			return fmt.Errorf("server: remote media: list: %w", err)
+			WHERE `+mediaTagMatchSQL+` AND id NOT IN (SELECT media_id FROM remote_media WHERE deleted != 0)
+			ORDER BY `+mediaSortOrders[mediaSortTakenDesc]+` LIMIT ?`, mediaTagMatchArg(tag), limit); err != nil {
+			return nil, nil, fmt.Errorf("server: remote media: list: %w", err)
 		}
 		for _, row := range rows {
 			if seen[row.ID] {
@@ -176,18 +176,8 @@ func (s *Server) remoteMediaFor(ctx context.Context, tags []string, limit int, i
 				maps.Copy(files, paths)
 			}
 		}
-		return nil
 	}
-	for _, tag := range tags {
-		if err := add(mediaTagMatchSQL, mediaTagMatchArg(tag), limit); err != nil {
-			return nil, nil, err
-		}
-	}
-	list, err := json.Marshal(ids)
-	if err != nil {
-		return nil, nil, err
-	}
-	return records, files, add(`id IN (SELECT value FROM json_each(?))`, string(list), 0)
+	return records, files, nil
 }
 
 // pushGallery は、記事の公開と一括同期のときに、tags のギャラリーを公開サーバーにそろえる。この PC で変えた説明のうち、そのギャラリーの
@@ -212,10 +202,7 @@ func (s *Server) pushGallery(ctx context.Context, cfg remoteConfig, tags []strin
 		var re *remoteError
 		if errors.As(err, &re) {
 			left := slices.DeleteFunc(slices.Clone(changes), func(ch SyncSettingChange) bool {
-				id, _, _ := parseConflictKey(conflictMedia, ch.Key)
-				return slices.ContainsFunc(remoteConflicts(re), func(at SyncConflict) bool {
-					return at.Key == ch.Key || at.Key == conflictKey(conflictMedia, id, conflictDeleted)
-				})
+				return slices.ContainsFunc(remoteConflicts(re), func(at SyncConflict) bool { return at.Key == ch.Key })
 			})
 			if len(left) < len(changes) {
 				changes, conflicted = left, true
@@ -230,16 +217,16 @@ func (s *Server) pushGallery(ctx context.Context, cfg remoteConfig, tags []strin
 		}
 		break
 	}
-	_, err = s.pushRemoteMedia(ctx, cfg, tags, limit, nil, onProgress)
+	_, err = s.pushRemoteMedia(ctx, cfg, tags, limit, onProgress)
 	return conflicted, err
 }
 
 // pushRemoteMedia は、remoteMediaFor の画像のうち公開サーバーに無いものを sync_media で登録する。まず記録だけを送り、公開サーバーに無いと
 // 言われた画像ファイルを、その記録とともに何回かに分けて送り直す（画像ファイルがそろっていれば、記録の送信で済む）。すでにある画像の説明は
 // 変えない。公開サーバーにあると確かめるたびに、onProgress（nil でもよい）にその累計を渡す。
-func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []string, limit int, ids []string, onProgress func(done int)) (remoteMediaResult, error) {
+func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []string, limit int, onProgress func(done int)) (remoteMediaResult, error) {
 	var result remoteMediaResult
-	records, files, err := s.remoteMediaFor(ctx, tags, limit, ids)
+	records, files, err := s.remoteMediaFor(ctx, tags, limit)
 	if err != nil {
 		return result, err
 	}

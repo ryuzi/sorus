@@ -29,6 +29,8 @@ import (
 //   - タグは1つずつが項目。付いているかいないかの2通りしかなく、2人が同じタグを変えれば同じ結果になるため、尋ねずに両方の付け外しを
 //     合わせる（mergeTags）。
 //   - 行の無い画像は、公開サーバーに無い。ギャラリーに要るものだけを、ファイルといっしょに送る（pushRemoteMedia）。
+//   - ほかの PC で消した画像は、公開サーバーでは消えたままにする。この PC の画像と説明は残し、送らず、未反映にも数えない。だれの内容も
+//     失われないため尋ねない。また使うなら、新しくアップロードすれば（別の ID の画像として）届く。
 
 // mediaField は画像の、1つずつそろえる項目。name は表の列と画面の欄の名前、label はメディアライブラリの見出し（i18n のキー）、limit は
 // 文字数の上限。
@@ -167,27 +169,14 @@ func changedMediaIDs(changes []SyncSettingChange) []string {
 }
 
 // checkMediaConflicts は、届いた画像の変更 changes の重なりを check に集め、説明が変わる画像の変えた後の説明を返す（公開サーバーの内容を
-// 残すと選んだ項目は、公開サーバーの値のまま）。公開サーバーに無い画像の変更は何もしない（PC は応答で無いと知り、要れば画像ごと送る）。
-// 公開サーバーで消した画像を PC の内容で残すと選んでいれば、消した記録を外して送り直せるようにする。
+// 残すと選んだ項目は、公開サーバーの値のまま）。公開サーバーに無い画像の変更は何もしない（PC は応答で、消したのか無いだけなのかを知る）。
 func checkMediaConflicts(ctx context.Context, q dbConn, changes []SyncSettingChange, check *conflictCheck) (map[string]mediaMeta, error) {
 	if len(changes) == 0 {
 		return nil, nil
 	}
-	ids := changedMediaIDs(changes)
-	saved, err := loadMediaRecords(ctx, q, ids)
+	saved, err := loadMediaRecords(ctx, q, changedMediaIDs(changes))
 	if err != nil {
 		return nil, err
-	}
-	deleted, err := deletedMedia(ctx, q, ids)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range deleted {
-		if check.apply(SyncConflict{Key: conflictKey(conflictMedia, id, conflictDeleted)}, false, true) {
-			if _, err := q.ExecContext(ctx, `DELETE FROM media_tombstones WHERE media_id = ?`, id); err != nil {
-				return nil, err
-			}
-		}
 	}
 	edits := make(map[string]mediaMeta)
 	for _, ch := range changes {
@@ -292,11 +281,12 @@ func loadRemoteMedia(ctx context.Context, q sqlx.QueryerContext, ids []string) (
 	return records, nil
 }
 
-// pendingMediaChanges は、公開サーバーへ届いていない画像の説明の変更と、比べたときの記録を返す。
+// pendingMediaChanges は、公開サーバーへ届いていない画像の説明の変更と、比べたときの記録を返す。ほかの PC で消した画像は、届け先が無いため
+// 含めない。
 func pendingMediaChanges(ctx context.Context, q sqlx.QueryerContext) ([]SyncSettingChange, mediaRecords, error) {
 	var ids []string
 	if err := sqlx.SelectContext(ctx, q, &ids, `SELECT m.id FROM media m JOIN remote_media r ON r.media_id = m.id
-		WHERE m.alt IS NOT r.alt OR m.caption IS NOT r.caption OR m.ai_tags IS NOT r.ai_tags ORDER BY m.rowid`); err != nil {
+		WHERE r.deleted = 0 AND (m.alt IS NOT r.alt OR m.caption IS NOT r.caption OR m.ai_tags IS NOT r.ai_tags) ORDER BY m.rowid`); err != nil {
 		return nil, nil, fmt.Errorf("server: compare media: %w", err)
 	}
 	if len(ids) == 0 {
@@ -374,7 +364,8 @@ type mediaAlignment struct {
 //   - この PC で変えていない項目は公開サーバーの値にし、変えた項目とその記録は残す（設定の alignSettings と同じ）。反映の後（in.sent）は、
 //     送った値を先に記録する。送った後に変えた項目は記録と違うため未反映のまま残り、公開サーバーの内容を残すと選んだ項目は、変えていない
 //     項目として公開サーバーの値になる。
-//   - ほかの PC が消した画像は、この PC の記事が使っているかもしれないため消さない。消えたことを覚え、変えない限り送り直さない。
+//   - ほかの PC が消した画像は、この PC の記事が使っているかもしれないため消さない。消えたことだけを覚え、最後にそろった説明はそのままに
+//     する（公開サーバーが消す前のバックアップに戻ったとき、その後に変えた説明が未反映に戻る）。
 func (s *Server) alignMedia(ctx context.Context, cfg remoteConfig, in mediaAlignment, res *RemoteMediaSyncResult) error {
 	if res == nil {
 		res = new(RemoteMediaSyncResult)
@@ -419,13 +410,15 @@ func (s *Server) alignMedia(ctx context.Context, cfg remoteConfig, in mediaAlign
 			record := records[id]
 			stale := record != in.records[id]
 			record.ID = id
-			for _, ch := range sent[id] {
-				_, name, _ := parseConflictKey(conflictMedia, ch.Key)
-				f, _ := mediaFieldFor(name)
-				*f.record(&record) = sql.NullString{String: ch.Value, Valid: true}
-			}
 			theirs, found := items[id]
 			row, exists := local[id]
+			if found { // 無い画像の変更は、公開サーバーが受け流している。
+				for _, ch := range sent[id] {
+					_, name, _ := parseConflictKey(conflictMedia, ch.Key)
+					f, _ := mediaFieldFor(name)
+					*f.record(&record) = sql.NullString{String: ch.Value, Valid: true}
+				}
+			}
 			switch {
 			case !exists && slices.Contains(removed, id):
 				if found {
@@ -433,7 +426,7 @@ func (s *Server) alignMedia(ctx context.Context, cfg remoteConfig, in mediaAlign
 				}
 				continue
 			case stale:
-				if len(sent[id]) == 0 {
+				if !found || len(sent[id]) == 0 {
 					continue
 				}
 			case found:
@@ -462,12 +455,6 @@ func (s *Server) alignMedia(ctx context.Context, cfg remoteConfig, in mediaAlign
 					res.Updated++
 				}
 			case exists && slices.Contains(in.Deleted, id):
-				if records[id].ID == "" { // つなぎ直した PC などが前から持っているだけで、変えたとは分からない。
-					mine := row.meta()
-					for _, f := range mediaFields {
-						*f.record(&record) = sql.NullString{String: *f.value(&mine), Valid: true}
-					}
-				}
 				record.Deleted = true
 			default:
 				if _, err := tx.ExecContext(ctx, `DELETE FROM remote_media WHERE media_id = ?`, id); err != nil {

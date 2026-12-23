@@ -174,7 +174,7 @@ func TestRemoteSettingsPushSyncsTopGalleryMedia(t *testing.T) {
 	editMedia(t, env, adm, gate.ID, url.Values{"alt": {"新しい正門"}})
 	pushRemoteSettings(t, adm, http.StatusOK)
 	expectContains(t, env.remote.get("/").Body.String(), `alt="新しい正門"`)
-	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"学校"}, maxRemoteMediaItems, nil, nil)
+	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"学校"}, maxRemoteMediaItems, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestRemotePushMediaInBatches(t *testing.T) {
 		m := adm.mustUpload(fmt.Sprintf("photo-%d.png", i), fmt.Sprintf("写真%d", i), "")
 		env.local.tagMedia(m.ID, "行事")
 	}
-	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"行事"}, maxRemoteMediaItems, nil, nil)
+	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"行事"}, maxRemoteMediaItems, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

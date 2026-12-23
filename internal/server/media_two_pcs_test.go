@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -158,7 +159,8 @@ func TestTagsOfTwoPCsAreBothKept(t *testing.T) {
 	expectPCMedia(t, p.a, p.gate, "正門", "", "春, 行事")
 }
 
-// A が消した画像は、まだ知らない B が反映しても公開サーバーに戻らない。B がその画像を変えていれば、消すか残すかを尋ねる。
+// ほかの PC で消した画像は、公開サーバーでは消えたまま。この PC の画像と説明は残り、届け先の無くなった説明の変更は、尋ねず、未反映にも
+// 数えない。どの反映からも公開サーバーに戻らず、使いたければ新しくアップロードすれば届く。
 func TestMediaDeletedOnOtherPCStaysDeleted(t *testing.T) {
 	t.Parallel()
 	p := newGalleryPCs(t, auth.RoleAdmin)
@@ -166,32 +168,80 @@ func TestMediaDeletedOnOtherPCStaysDeleted(t *testing.T) {
 		expectRedirect(t, p.admA.postForm("/admin/media/"+id+"/delete", nil), "/admin/media?flash=media_deleted")
 	}
 	waitMedia(t, p.a)
+	gone := func(step string) {
+		t.Helper()
+		if n := p.a.remote.countRows(`SELECT COUNT(*) FROM media`); n != 0 {
+			t.Errorf("%s: media on the server = %d, want 0", step, n)
+		}
+		if files := p.a.remote.uploadedFiles(); len(files) != 0 {
+			t.Errorf("%s: files on the server = %q", step, files)
+		}
+		expectDirty(t, p.b, "")
+	}
+
+	// B は、消したことをまだ知らないうちに説明を変えて反映する。
 	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の正門"}})
+	pushToServer(t, p.admB)
+	gone("push of a change")
+	expectPCMedia(t, p.b, p.gate, "B の正門", "", "学校")
 
-	conflicts := pushResult(t, p.admB, nil, http.StatusConflict).Conflicts
-	if got, want := conflictLabels(conflicts), []string{"画像「gate.png」"}; !slices.Equal(got, want) {
-		t.Fatalf("conflicts = %q, want %q", got, want)
+	// 知った後に変えても、ほかのものを反映・公開しても、一括同期をしても同じ。
+	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の新しい正門"}})
+	gone("change after the deletion is known")
+	pushToServer(t, p.admB)
+	gone("push of nothing")
+	form := articleFormFor("学校の写真", "school", "publish")
+	form.Set("content_markdown", ":::gallery tag=\"学校\"\n:::\n")
+	expectFlash(t, expectRedirect(t, p.admB.postForm("/admin/articles/new", form), "/admin/articles/"), "remote_published")
+	gone("publish")
+	expectStatus(t, p.admB.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
+	if st := waitRemoteBulk(t, p.admB); st.Outcome != remoteBulkOK {
+		t.Errorf("bulk sync = %+v", st)
 	}
-	if got, want := conflicts[0].Note, "「公開サーバーの内容」を選んでも、この PC のメディアライブラリの画像は残ります。"; got != want {
-		t.Errorf("note = %q, want %q", got, want)
-	}
-	pushResult(t, p.admB, choose(conflicts, "画像「gate.png」"), http.StatusOK)
-	if n := p.a.remote.countRows(`SELECT COUNT(*) FROM media`); n != 0 {
-		t.Errorf("media on the server = %d, want 0", n)
-	}
-	expectDirty(t, p.b, "")
-	expectPCMedia(t, p.b, p.gate, "B の正門", "", "学校") // B の記事が使っているかもしれないため、B の画像は消さない。
+	gone("bulk sync")
 
-	// 消したと知った後に変えて、残すと選んだ画像は、ファイルといっしょに戻る。
-	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"残したい正門"}})
+	// つなぎ直して、消したことを忘れた PC から反映しても戻らない。
+	s := p.b.local.server
+	cfg := s.loadRemoteConfig()
+	if err := errors.Join(s.saveRemoteConfig(remoteConfig{}), s.saveRemoteConfig(cfg)); err != nil {
+		t.Fatal(err)
+	}
+	pushToServer(t, p.admB)
+	gone("push after reconnecting")
+	pullMedia(t, p.b)
+	gone("pull after reconnecting")
+	expectPCMedia(t, p.b, p.gate, "B の新しい正門", "", "学校")
+
+	again := p.admB.mustUpload("gate.png", "もう一度入れた正門", "").ID
+	expectStatus(t, bulkTags(t, p.admB, `{"media_ids":["`+again+`"],"add_tags":["学校"]}`), http.StatusOK)
 	expectDirty(t, p.b, "media")
-	conflicts = pushResult(t, p.admB, nil, http.StatusConflict).Conflicts
-	pushResult(t, p.admB, choose(conflicts), http.StatusOK)
-	expectServerMedia(t, p.a, p.gate, "残したい正門", "", "学校")
+	pushToServer(t, p.admB)
+	expectServerMedia(t, p.a, again, "もう一度入れた正門", "", "学校")
 	expectDirty(t, p.b, "")
-	if body := p.a.remote.get("/").Body.String(); !strings.Contains(body, `alt="残したい正門"`) {
-		t.Error("the picture kept by PC B is not in the gallery")
+}
+
+// 消した画像が公開サーバーに戻ったら（消す前のバックアップを復元したときなど）、その間に PC で変えた説明は、未反映に戻る。
+func TestMediaBackOnServerKeepsLocalDescription(t *testing.T) {
+	t.Parallel()
+	p := newGalleryPCs(t, auth.RoleAdmin)
+	remote := p.a.remote
+	if _, err := remote.db.Exec(`CREATE TABLE kept AS SELECT * FROM media WHERE id = ?`, p.gate); err != nil {
+		t.Fatal(err)
 	}
+	expectRedirect(t, p.admA.postForm("/admin/media/"+p.gate+"/delete", nil), "/admin/media?flash=media_deleted")
+	waitMedia(t, p.a)
+	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の正門"}})
+	pushToServer(t, p.admB)
+	expectDirty(t, p.b, "")
+
+	if _, err := remote.db.Exec(`INSERT INTO media SELECT * FROM kept; DELETE FROM media_tombstones`); err != nil {
+		t.Fatal(err)
+	}
+	pullMedia(t, p.b)
+	expectPCMedia(t, p.b, p.gate, "B の正門", "", "学校")
+	expectDirty(t, p.b, "media")
+	pushToServer(t, p.admB)
+	expectServerMedia(t, p.a, p.gate, "B の正門", "", "学校")
 }
 
 // 同じ画面で開いたままの間に公開サーバーから届いた説明を、変えていない欄の古い値で上書きしない。

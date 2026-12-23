@@ -106,7 +106,7 @@ func (k *conflictCheck) apply(at SyncConflict, same, moved bool) bool {
 const (
 	conflictCategory = "category"
 	conflictMedia    = "media"
-	// conflictDeleted は、消すか残すかの重なりの項目名。
+	// conflictDeleted は、カテゴリを消すか残すかの重なりの項目名。
 	conflictDeleted = "deleted"
 )
 

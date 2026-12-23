@@ -122,21 +122,10 @@ func (s *Server) pushRemoteChanges(c echo.Context, cfg remoteConfig, sender remo
 	if !sender.Settings || slices.Equal(kinds, []string{remoteDirtyMedia}) {
 		done.Message = ""
 	}
-	if done, err = s.pushRemoteGallery(c, cfg, keptMedia(changes.Choices), done); err == nil && done.Message == "" {
+	if done, err = s.pushRemoteGallery(c, cfg, done); err == nil && done.Message == "" {
 		done.Message = i18n.Translate(string(language(c)), "remote_push_done_media")
 	}
 	return done, err
-}
-
-// keptMedia は、ほかの PC が消していても、この PC の内容で残すと選んだ画像の ID を返す。
-func keptMedia(choices []SyncConflictChoice) []string {
-	var ids []string
-	for _, choice := range choices {
-		if id, field, _ := parseConflictKey(conflictMedia, choice.Key); field == conflictDeleted && !choice.Keep {
-			ids = append(ids, id)
-		}
-	}
-	return ids
 }
 
 // pushRemoteSettings は、この PC で変えた設定・カテゴリと画像の説明 settings を反映する。pending は比べたときの記録。
@@ -233,23 +222,23 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, pending re
 	return &settingsPushResult{status: http.StatusOK, Message: msg}, nil
 }
 
-// pushRemoteGallery は、フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）に要る画像と画像 ids のうち、公開サーバーに
-// 無いものを送る（handlers_remote_media.go）。done は、先に反映した変更の結果（画像のほかに変更が無ければ Message は空）。送れなかった
+// pushRemoteGallery は、フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）に要る画像のうち、公開サーバーに無いものを
+// 送る（handlers_remote_media.go）。done は、先に反映した変更の結果（画像のほかに変更が無ければ Message は空）。送れなかった
 // ときは「フォトギャラリー／メディア」だけが未反映のまま残り、もう一度押せる。
-func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, ids []string, done *settingsPushResult) (*settingsPushResult, error) {
+func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, done *settingsPushResult) (*settingsPushResult, error) {
 	lang := string(language(c))
 	ctx := c.Request().Context()
 	tags, err := s.remoteGalleryTags(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if len(tags)+len(ids) == 0 {
+	if len(tags) == 0 {
 		return done, nil
 	}
 	if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteMediaPushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
 	}
-	if _, err := s.pushRemoteMedia(ctx, cfg, tags, 0, ids, nil); err != nil {
+	if _, err := s.pushRemoteMedia(ctx, cfg, tags, 0, nil); err != nil {
 		// 理由は結果コードから lang の言葉で引く（公開サーバーの応答の文言はログにだけ残す）。
 		// このPCの読み込みの失敗など remoteError でないときは、このPCのデータの問題として伝える。
 		var re *remoteError
@@ -312,15 +301,6 @@ func (p remotePending) value(key string) (string, bool) {
 		if ch := findChange(changes, key); ch != nil {
 			return ch.Value, true
 		}
-	}
-	if id, field, _ := parseConflictKey(conflictMedia, key); field == conflictDeleted {
-		var all []string
-		for _, ch := range p.media {
-			if at, _, _ := parseConflictKey(conflictMedia, ch.Key); at == id {
-				all = append(all, ch.Key, ch.Value)
-			}
-		}
-		return fmt.Sprintf("%q", all), len(all) > 0
 	}
 	uid, field, _ := parseConflictKey(conflictCategory, key)
 	ch := p.category(uid)
@@ -405,12 +385,6 @@ func categoryConflictView(lang string, view *settingsConflict, at SyncConflict, 
 // mediaConflictView は画像 m の項目 field の重なりを、view に入れる。同じファイル名の画像を見分けられるよう、画像も見せる。
 func mediaConflictView(lang string, view *settingsConflict, at SyncConflict, field, mine string, m mediaRecord) {
 	view.Picture = mediaURL(firstNonEmpty(m.PathSmall, m.PathMedium, m.PathLarge, m.PathOriginal))
-	if field == conflictDeleted {
-		view.Label = i18n.Translate(lang, "settings_conflict_media", m.Filename)
-		view.Server.Text, view.Local.Text = i18n.Translate(lang, "settings_conflict_deleted"), i18n.Translate(lang, "settings_conflict_kept")
-		view.Note = i18n.Translate(lang, "settings_conflict_media_stays")
-		return
-	}
 	f, _ := mediaFieldFor(field)
 	view.Label = i18n.Translate(lang, "settings_conflict_media_field", m.Filename, i18n.Translate(lang, f.label))
 	view.Server.Text, view.Local.Text = conflictTexts(lang, at.Value, mine)

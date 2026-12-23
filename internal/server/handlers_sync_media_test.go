@@ -216,7 +216,7 @@ func TestSyncMediaGallerySortByTakenAt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	records, _, err := env.local.server.remoteMediaFor(t.Context(), []string{tag}, maxRemoteMediaItems, nil)
+	records, _, err := env.local.server.remoteMediaFor(t.Context(), []string{tag}, maxRemoteMediaItems)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestSyncMediaGallerySortByTakenAt(t *testing.T) {
 	}
 	want := []string{"新しい写真", "撮影日不明の写真", "古い写真"}
 	assertOrder(env.local.server, want)
-	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{tag}, maxRemoteMediaItems, nil, nil)
+	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{tag}, maxRemoteMediaItems, nil)
 	if err != nil || res.Records != 3 || res.Files == 0 {
 		t.Fatalf("push = %+v, %v, want 3 records with files", res, err)
 	}
