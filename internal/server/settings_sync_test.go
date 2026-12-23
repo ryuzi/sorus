@@ -59,6 +59,30 @@ func seedPageOnBoth(t *testing.T, e *remoteEnv, title, slug string) {
 	seedPage(t, e.remote.db, page)
 }
 
+// saveSiteImage は PC の基本設定の画面で、欄 field に画像 data を選んで保存する。
+func saveSiteImage(t *testing.T, adm *client, field, filename, contentType string, data []byte) {
+	t.Helper()
+	form := formValues(t, openSettings(t, adm, generalPath).Body, generalPath)
+	form.Del(CSRFFormField)
+	expectStatus(t, adm.postSettingsWithFile(form, field, filename, contentType, data), http.StatusSeeOther)
+}
+
+// siteImageFiles は e の uploads にある、画像のファイルを持つ設定（Favicon・SNS 共有用サムネイル）のファイルの URL。
+func siteImageFiles(t *testing.T, e *testEnv) []string {
+	t.Helper()
+	urls := []string{}
+	entries, err := os.ReadDir(e.uploadDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "favicon-") || strings.Contains(entry.Name(), "site-og-") {
+			urls = append(urls, UploadURLPrefix+entry.Name())
+		}
+	}
+	return urls
+}
+
 // openSettings は PC の設定の画面 path を開いて、そのときの画面を返す。
 func openSettings(t *testing.T, adm *client, path string) *response {
 	t.Helper()
@@ -616,7 +640,8 @@ func TestEditorPCCannotChangeSiteSettings(t *testing.T) {
 	b.configure("hanako", auth.RoleEditor)
 	expectDirty(t, b, "")
 	syncPC(t, b)
-	want := settingValues(t, a.remote.testEnv, "site_name", "copyright", "site_description", "theme", settingSiteMenu, settingFrontSections)
+	want := settingValues(t, a.remote.testEnv, "site_name", "copyright", settingSiteMenu, settingFrontSections)
+	want["site_description"], want["theme"] = "届かない説明", "docs" // 公開サーバーで一度も設定していない項目は、この PC の値のまま。
 	expectSettings(t, "PC B after the sync", b.local, want)
 
 	general := openSettings(t, admB, generalPath)
@@ -734,5 +759,30 @@ func TestSettingsReceivedDuringPush(t *testing.T) {
 	expectSettings(t, "PC A", a.local, want)
 	expectSettings(t, "server", a.remote.testEnv, want)
 	expectDirty(t, a, "")
+	expectDirty(t, b, "")
+}
+
+// 公開サーバーで一度も設定していない項目は、設定を反映できない PC でも、この PC の値（画像はファイルも）を消さず、未反映にも数えない。
+func TestSettingsReadOnlyPCKeepsWhatServerNeverSet(t *testing.T) {
+	t.Parallel()
+	a, _ := newCategoryEnv(t)
+	b, admB := joinPC(t, a)
+	saveGeneral(t, admB, url.Values{"site_name": {"この PC の名前"}, "analytics_tag": {"<script>/* PC */</script>"}})
+	saveSiteImage(t, admB, "site_og_image", "banner.png", "image/png", pngBytes(t, 64, 64))
+	saveSiteImage(t, admB, "favicon", "icon.png", "image/png", pngBytes(t, 32, 32))
+	keys := []string{"site_name", "analytics_tag", settingSiteOGImage, "favicon_url"}
+	want, files := settingValues(t, b.local, keys...), siteImageFiles(t, b.local)
+	if len(files) != 2 {
+		t.Fatalf("image files = %q, want 2", files)
+	}
+	b.configure("hanako", auth.RoleEditor)
+	for range 2 {
+		syncPC(t, b)
+		b.local.server.WaitForMediaSync(t.Context())
+	}
+	expectSettings(t, "editor PC", b.local, want)
+	if got := siteImageFiles(t, b.local); !slices.Equal(got, files) {
+		t.Errorf("image files = %q, want %q", got, files)
+	}
 	expectDirty(t, b, "")
 }

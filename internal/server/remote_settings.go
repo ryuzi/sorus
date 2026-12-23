@@ -402,6 +402,7 @@ func (s *Server) takeSiteState(ctx context.Context, cfg remoteConfig, state *Syn
 
 // alignSettings は、この PC で変えていない設定を公開サーバーの状態 state の値にし、記録を進める。local はこの PC の今の値、staged は
 // 受け取った独自テーマ（無ければ nil）。変えた値と、ファイルがこの PC に無いためそろえられなかった項目を返す。カテゴリをそろえた後に呼ぶ。
+// 公開サーバーで一度も設定していない項目は、そろえる相手の値が無いため、設定を反映できない PC でもこの PC の値を残す。
 func (s *Server) alignSettings(ctx context.Context, q dbConn, state *SyncSiteState, local map[string]string, canPush bool, staged *theme.StagedTheme) (applied map[string]string, missing []string, err error) {
 	records, err := s.selectSiteSettings(ctx, q, "remote_settings")
 	if err != nil {
@@ -417,7 +418,6 @@ func (s *Server) alignSettings(ctx context.Context, q dbConn, state *SyncSiteSta
 		return nil, nil, err
 	}
 	applied, record := make(map[string]string), make(map[string]string)
-	var unset []string // 反映できない招待の PC にだけ残っていて、公開サーバーでは設定していない項目。
 	for _, item := range siteSettings {
 		theirs, reported := state.Settings[item.key]
 		recorded, known := records[item.key]
@@ -426,9 +426,6 @@ func (s *Server) alignSettings(ctx context.Context, q dbConn, state *SyncSiteSta
 				if _, err := q.ExecContext(ctx, `DELETE FROM remote_settings WHERE key = ?`, item.key); err != nil {
 					return nil, nil, err
 				}
-			}
-			if _, set := local[item.key]; set && !canPush && !item.secret && !item.pushOnly {
-				unset = append(unset, item.key)
 			}
 			continue
 		}
@@ -467,12 +464,6 @@ func (s *Server) alignSettings(ctx context.Context, q dbConn, state *SyncSiteSta
 		if err := writeSiteSetting(ctx, q, key, value); err != nil {
 			return nil, nil, err
 		}
-	}
-	for _, key := range unset {
-		if _, err := q.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, key); err != nil {
-			return nil, nil, err
-		}
-		applied[key] = ""
 	}
 	for key, value := range record {
 		if err := recordRemoteSetting(ctx, q, key, value); err != nil {
