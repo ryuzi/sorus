@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -836,8 +837,8 @@ func (s *Server) publicArticles(c echo.Context, pageNum int) error {
 	}
 	if isStaticExport(c) {
 		// 静的に書き出したサイトはクエリ（?category=・?year=）を読めない。年の絞り込みは出さず、カテゴリの絞り込みは
-		// 書き出したカテゴリページへのリンクにする（並ぶのは表示言語の公開記事があるカテゴリで、静的エクスポートが
-		// カテゴリページを書き出す publicCategoriesByLang と同じ条件）。
+		// 書き出したカテゴリページへのリンクにする（並ぶのは表示言語の公開記事があるカテゴリで、どれもカテゴリページを
+		// 書き出す categoryPagesByLang に含まれる）。
 		for i := range data.Categories {
 			data.Categories[i].URL = publicCategory{Slug: data.Categories[i].Slug}.Path(lang)
 		}
@@ -917,8 +918,7 @@ func (s *Server) handlePublicCategory(c echo.Context) error {
 }
 
 // categoryAlternates はカテゴリページの言語の切り替えと hreflang を返す。それぞれの言語のカテゴリページは、そのカテゴリに
-// その言語の公開記事があるとき（categoryHasPosts。静的エクスポートがカテゴリページを書き出す条件と同じ）だけ指し、
-// 記事の無い言語は切り替えで選べない表示にする。サイトに公開中の英語のコンテンツが無ければ、どちらも出さない。
+// その言語の公開記事があるとき（categoryHasPosts）だけ指し、記事の無い言語は切り替えで選べない表示にする。サイトに公開中の英語のコンテンツが無ければ、どちらも出さない。
 func (s *Server) categoryAlternates(ctx context.Context, base string, cat publicCategory) ([]PublicTranslation, []HreflangTag, error) {
 	hasEn, err := s.hasPublishedEnContent(ctx)
 	if err != nil || !hasEn {
@@ -2109,8 +2109,8 @@ func (s *Server) publicTheme(c echo.Context) theme.Theme {
 }
 
 // publicCategoriesByLang は言語 lang の一覧（publicListCondition）に公開記事が1件以上あるカテゴリを登録順に返す。
-// 公開サイトのナビゲーション、静的エクスポートが書き出すカテゴリページ、サイトマップが載せるカテゴリページが共有し、
-// 書き出さないカテゴリページへのリンクを出さない。
+// 公開サイトの自動のナビゲーションとサイトマップが載せるカテゴリで、カテゴリページのあるカテゴリ（categoryPagesByLang）に
+// 必ず含まれる。
 func (s *Server) publicCategoriesByLang(ctx context.Context, lang string) ([]publicCategory, error) {
 	where, args := publicListCondition(lang, 0, "", s.nowFor(ctx))
 	cats := []publicCategory{}
@@ -2118,6 +2118,32 @@ func (s *Server) publicCategoriesByLang(ctx context.Context, lang string) ([]pub
 		WHERE EXISTS (SELECT 1 FROM articles a WHERE a.category_id = c.id AND `+where+`)
 		ORDER BY c.id`, args...)
 	return cats, err
+}
+
+// categoryPagesByLang は言語 lang でカテゴリページのあるカテゴリを登録順に返す。静的エクスポートが書き出すカテゴリ
+// ページと、headless の site.json の categories が共有する。公開記事があるカテゴリ（publicCategoriesByLang）のほか、
+// 日本語ではサイト構成がリンクするカテゴリも、記事が0件でも含める（公開サーバーと同じ空の一覧を開ける）。英語のページは、
+// 英語の記事があるときだけ英語のカテゴリページを指し、無ければ日本語のリンクのままのため（englishContentURL）、足さない。
+func (s *Server) categoryPagesByLang(ctx context.Context, lang string) ([]publicCategory, error) {
+	cats, err := s.publicCategoriesByLang(ctx, lang)
+	if err != nil || lang == "en" {
+		return cats, err
+	}
+	slugs, err := s.structureCategorySlugs(ctx, s.loadSiteStructure(ctx))
+	if err != nil || len(slugs) == 0 {
+		return cats, err
+	}
+	q, args, err := sqlx.In(`SELECT id, name, slug, description FROM categories WHERE slug IN (?)`, slugs)
+	if err != nil {
+		return nil, err
+	}
+	var linked []publicCategory
+	if err := s.db.SelectContext(ctx, &linked, q, args...); err != nil {
+		return nil, err
+	}
+	cats = append(cats, linked...)
+	slices.SortFunc(cats, func(a, b publicCategory) int { return cmp.Compare(a.ID, b.ID) })
+	return slices.CompactFunc(cats, func(a, b publicCategory) bool { return a.ID == b.ID }), nil
 }
 
 // categoryHasPosts はカテゴリ categoryID に、言語 lang の一覧（publicListCondition）に並ぶ公開記事があるかを返す。

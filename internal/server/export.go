@@ -664,8 +664,8 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 
 // exportLangPages は言語 lang のページ一式（トップ・検索ページ・記事の一覧・記事・固定ページ・カテゴリページと、一覧の
 // ページ送り）を outDir に書き出す。英語は en/ の下に置く。front は lang のトップに出す固定ページのスラッグ（無ければ空で、
-// トップは frontCategory の新着記事の一覧）。一覧のページ数とカテゴリページを書き出す条件は、公開サーバーの一覧と同じ
-// publicListCondition で決める（publishedPostCountByLang・publicCategoriesByLang）。saveURL は内部要求の応答を書き出す。
+// トップは frontCategory の新着記事の一覧）。一覧のページ数は公開サーバーの一覧と同じ publicListCondition で数え
+// （publishedPostCountByLang）、書き出すカテゴリページは categoryPagesByLang で決める。saveURL は内部要求の応答を書き出す。
 // ページが使う動的 OGP 画像は、同じ記事・固定ページについて exportHeadlessData が集める。
 func (s *Server) exportLangPages(ctx context.Context, outDir, lang, front string, frontCategory int64, baseURL string,
 	saveURL func(urlPath, targetFile string) error, rep *ExportReport) error {
@@ -779,8 +779,8 @@ func (s *Server) exportLangPages(ctx context.Context, outDir, lang, front string
 		}
 	}
 
-	// その言語の公開記事があるカテゴリのページ（ナビゲーション・言語の切り替えが指すものと同じ）。
-	cats, err := s.publicCategoriesByLang(ctx, lang)
+	// カテゴリページ（ナビゲーション・言語の切り替え・サイト構成のリンクが指すもの）。
+	cats, err := s.categoryPagesByLang(ctx, lang)
 	if err != nil {
 		return fmt.Errorf("export: list %scategories: %w", label, err)
 	}

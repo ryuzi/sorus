@@ -934,6 +934,34 @@ func matchPath(match, current string) bool {
 	return false
 }
 
+// structureCategorySlugs はサイト構成 st（メニュー・フッターのサイトマップ・トップのボタンとリンク）がリンクする
+// カテゴリのスラッグを返す。メニューとフッターは公開ページと同じ解決（publicNav）で、出さない項目のリンクは含めない。
+func (s *Server) structureCategorySlugs(ctx context.Context, st SiteStructure) ([]string, error) {
+	menu, footer, err := s.publicNav(ctx, st, "", "ja")
+	if err != nil {
+		return nil, err
+	}
+	var slugs []string
+	add := func(raw string) {
+		if u := localContentLinkURL(raw); u != nil {
+			if slug, _, _ := contentLinkCategory(u); slug != "" {
+				slugs = append(slugs, slug)
+			}
+		}
+	}
+	for _, it := range slices.Concat(menu, footer) {
+		add(it.URL)
+		for _, ch := range it.Children {
+			add(ch.URL)
+		}
+	}
+	for _, section := range st.FrontSections {
+		add(section.LinkURL)
+		add(section.SecondaryURL)
+	}
+	return slugs, nil
+}
+
 // publicMenuItem は公開サイトのナビゲーション・フッターのサイトマップに出す1項目（参照先を解決済み）。
 type publicMenuItem struct {
 	Label string

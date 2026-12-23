@@ -685,8 +685,8 @@ func imgAttributes(tag string) (*headlessImage, bool) {
 	return im, im.Src != ""
 }
 
-// headlessSiteData は /api-data/site.json の中身を作る。メニュー・フッターのサイトマップ・カテゴリは、公開ページと同じ
-// 関数（publicNav・publicCategoriesByLang）で言語ごとに解決する。
+// headlessSiteData は /api-data/site.json の中身を作る。メニュー・フッターのサイトマップは公開ページと同じ publicNav で、
+// カテゴリは静的エクスポートが書き出すカテゴリページと同じ categoryPagesByLang で、言語ごとに解決する。
 func (s *Server) headlessSiteData(ctx context.Context, sc headlessScope) (headlessSite, error) {
 	st := s.loadSiteStructure(ctx)
 	name, desc := s.getSiteInfo()
@@ -718,7 +718,7 @@ func (s *Server) headlessSiteData(ctx context.Context, sc headlessScope) (headle
 		}
 		site.Menu = append(site.Menu, sc.menu(lang, menu)...)
 		site.FooterMenu = append(site.FooterMenu, sc.menu(lang, footer)...)
-		cats, err := s.publicCategoriesByLang(ctx, lang)
+		cats, err := s.categoryPagesByLang(ctx, lang)
 		if err != nil {
 			return site, err
 		}
