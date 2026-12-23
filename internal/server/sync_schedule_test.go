@@ -299,7 +299,6 @@ func TestSyncAPIFetchPendingScheduled(t *testing.T) {
 				Status          article.Status `json:"status"`
 				Kind            article.Kind   `json:"kind,omitempty"`
 				Category        string         `json:"category"`
-				CategoryName    string         `json:"category_name"`
 				AuthorID        string         `json:"author_id"`
 				AuthorName      string         `json:"author_name"`
 				CreatedAt       time.Time      `json:"created_at"`
@@ -321,7 +320,7 @@ func TestSyncAPIFetchPendingScheduled(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, key := range []string{"id", "title", "slug", "content_markdown", "excerpt", "status", "kind", "category",
-			"category_name", "author_id", "author_name", "created_at", "updated_at"} {
+			"category_content", "author_id", "author_name", "created_at", "updated_at"} {
 			if _, ok := raw.Articles[0][key]; !ok {
 				t.Errorf("articles[0] lost the field %q", key)
 			}

@@ -202,11 +202,13 @@ type headlessSiteInfo struct {
 	Image       headlessLink `json:"image"`
 }
 
-// headlessLanguage は公開している言語と、その言語のサイト名・サイトの説明・トップ。
+// headlessLanguage は公開している言語と、その言語のサイト名・サイトの説明・トップ。Image はその言語のトップ・一覧の
+// og:image と同じサイト全体の OGP 画像。
 type headlessLanguage struct {
-	Lang        string `json:"lang"`
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	Lang        string       `json:"lang"`
+	Name        string       `json:"name"`
+	Description string       `json:"description,omitempty"`
+	Image       headlessLink `json:"image"`
 	headlessLink
 }
 
@@ -712,7 +714,8 @@ func (s *Server) headlessSiteData(ctx context.Context, sc headlessScope) (headle
 	}
 	for _, lang := range sc.langs {
 		site.Languages = append(site.Languages, headlessLanguage{Lang: lang, Name: s.siteNameFor(lang),
-			Description: s.siteDescriptionFor(lang), headlessLink: sc.link(langPathPrefix(lang) + "/")})
+			Description: s.siteDescriptionFor(lang), Image: sc.link(s.siteOGImageURLFor("", lang)),
+			headlessLink: sc.link(langPathPrefix(lang) + "/")})
 		menu, footer, err := s.publicNav(ctx, st, "", lang)
 		if err != nil {
 			return site, err
@@ -750,12 +753,6 @@ func (s *Server) headlessSiteData(ctx context.Context, sc headlessScope) (headle
 			section.Pages = cards
 		}
 		frontSection := headlessFrontSection{FrontSection: section}
-		// カテゴリの名前は言語で変わるため、表示側が照合できるようスラッグで出す（解決は公開ページと同じ）。
-		if section.ArticleTag != "" {
-			if _, frontSection.ArticleTag, err = s.articleTagCategory(section.ArticleTag); err != nil {
-				return site, err
-			}
-		}
 		if hasEnglish {
 			frontSection.LinkURLEn = refs.englishContentURL(section.LinkURL, sc.fronts.EN)
 			frontSection.SecondaryURLEn = refs.englishContentURL(section.SecondaryURL, sc.fronts.EN)

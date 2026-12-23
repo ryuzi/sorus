@@ -400,6 +400,9 @@ func TestSocialPostWithAI(t *testing.T) {
 		t.Errorf("source=%q configured=%v provider=%q", out.Source, out.Configured, out.Provider)
 	}
 	req := fake.lastRequest()
+	if req.Lang != "ja" {
+		t.Errorf("AI request lang = %q", req.Lang)
+	}
 	articleURL := testBaseURL + "/articles/shinkan-live"
 	if req.Title != "新歓ライブ" || req.URL != articleURL || req.Category != "未分類" || req.SiteName != "テスト大学新聞" ||
 		!strings.Contains(req.Text, "満員の観客") {
@@ -467,14 +470,14 @@ func TestEtagMatches(t *testing.T) {
 
 func TestMarkdownSummary(t *testing.T) {
 	t.Parallel()
-	got := markdownSummary("# 見出し\n\n**太字**と[リンク](https://example.com)。<script>x</script>", 100)
+	got := markdownSummary("# 見出し\n\n**太字**と[リンク](https://example.com)。<script>x</script>", 100, "ja")
 	if got != "見出し 太字とリンク。" {
 		t.Errorf("summary = %q", got)
 	}
-	if got := markdownSummary(strings.Repeat("あ", 10), 5); got != "あああああ…" {
+	if got := markdownSummary(strings.Repeat("あ", 10), 5, "ja"); got != "あああああ…" {
 		t.Errorf("clipped = %q", got)
 	}
-	if markdownSummary("  ", 5) != "" {
+	if markdownSummary("  ", 5, "ja") != "" {
 		t.Error("blank markdown should give an empty summary")
 	}
 }

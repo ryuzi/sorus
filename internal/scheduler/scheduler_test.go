@@ -263,7 +263,7 @@ type flakyIndexer struct {
 	indexed  []string
 }
 
-func (f *flakyIndexer) IndexArticle(a *article.Article, authorName, categoryName string) error {
+func (f *flakyIndexer) IndexArticle(a *article.Article, authorName string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -271,8 +271,8 @@ func (f *flakyIndexer) IndexArticle(a *article.Article, authorName, categoryName
 		f.failures--
 		return errors.New("index unavailable")
 	}
-	if authorName != "山田研究室" || categoryName != "研究発表" || a.Status != article.StatusPublished {
-		return errors.New("unexpected article or names")
+	if authorName != "山田研究室" || a.Status != article.StatusPublished {
+		return errors.New("unexpected article or author")
 	}
 	f.indexed = append(f.indexed, a.ID)
 	return nil

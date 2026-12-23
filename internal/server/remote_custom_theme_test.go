@@ -193,7 +193,7 @@ func TestRemotePushBuiltinThemeSendsNoFiles(t *testing.T) {
 	adm := env.local.loggedIn(admin)
 	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"magazine"}}), "/admin/settings/theme")
 	msg := pushRemoteSettings(t, adm, http.StatusOK)
-	if msg != "基本設定とサイト構成を公開サーバーへ反映しました" {
+	if msg != "基本設定・カテゴリ・サイト構成を公開サーバーへ反映しました" {
 		t.Errorf("message = %q", msg)
 	}
 	if got := env.remote.setting("theme"); got != "magazine" {
@@ -206,7 +206,7 @@ func TestRemotePushBuiltinThemeSendsNoFiles(t *testing.T) {
 	local, _ := newCustomThemeEnv(t, nil)
 	local.setTheme("news")
 	fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
-		return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"news","site_menu":[],"site_footer_menu":[],"front_sections":[],"show_author":true,"og_image_design":"clean","ai_enabled":true,"external_site_url":"","deploy_hook_set":false}}`
+		return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"news","site_menu":[],"site_footer_menu":[],"front_sections":[],"show_author":true,"og_image_design":"clean","ai_enabled":true,"external_site_url":"","deploy_hook_set":false},"categories":{"all":[]}}`
 	})
 	configureFake(t, local, fake)
 	pushRemoteSettings(t, local.loggedIn(admin), http.StatusOK)
@@ -647,7 +647,7 @@ func TestRemotePushCustomThemeFailures(t *testing.T) {
 		{name: "too large for the server", settings: func(SyncRequest) (int, string) { return http.StatusRequestEntityTooLarge, `` },
 			wantStatus: http.StatusBadGateway, want: []string{"大きすぎて", "プロキシ", "公開サーバーの設定とテーマは変更されていません"}, flag: "not_sent"},
 		{name: "theme not confirmed", settings: func(SyncRequest) (int, string) {
-			return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"paper","site_menu":[],"front_cards":[]}}`
+			return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"paper","site_menu":[],"front_cards":[]},"categories":{"all":[]}}`
 		}, wantStatus: http.StatusBadGateway, want: []string{"基本設定は公開サーバーへ反映しました", "確かめられませんでした"}, flag: "partial"},
 		{name: "unreadable success", settings: func(SyncRequest) (int, string) { return http.StatusOK, `{"hello":"world"}` },
 			wantStatus: http.StatusBadGateway, want: []string{"分かりません"}, flag: "outcome_unknown"},

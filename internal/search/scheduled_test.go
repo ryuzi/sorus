@@ -13,7 +13,11 @@ import (
 // searchAt は q の各語で、現在時刻を now として（公開日時が now 以前の記事だけを）検索し、見つかった ID を返す。
 func searchAt(t *testing.T, x *Index, now time.Time, terms ...string) []string {
 	t.Helper()
-	sr, err := x.idx.Search(bleve.NewSearchRequest(buildQuery(terms, now, Options{})))
+	categories, err := x.categoryMatches(context.Background(), nil, terms)
+	if err != nil {
+		t.Fatalf("categoryMatches: %v", err)
+	}
+	sr, err := x.idx.Search(bleve.NewSearchRequest(buildQuery(terms, categories, now, Options{})))
 	if err != nil {
 		t.Fatalf("search %v at %v: %v", terms, now, err)
 	}
@@ -37,7 +41,7 @@ func TestScheduledArticleIsIndexedAndFilteredAtQueryTime(t *testing.T) {
 
 	for name, index := range map[string]func(x *Index) error{
 		"SyncFromDB":   func(x *Index) error { return x.SyncFromDB(context.Background(), db) },
-		"IndexArticle": func(x *Index) error { return x.IndexArticle(scheduled, "佐藤花子", "学園祭") },
+		"IndexArticle": func(x *Index) error { return x.IndexArticle(scheduled, "佐藤花子") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			x := newTestIndex(t)
@@ -67,7 +71,7 @@ func TestSetNowDrivesPublishedFilter(t *testing.T) {
 	at := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
 	a := &article.Article{ID: "scheduled-1", Slug: "scheduled-1", Title: "予約した特集", ContentMarkdown: "焼きそばの特集",
 		Status: article.StatusPublished, PublishedAt: &at, Kind: article.KindPost}
-	if err := x.IndexArticle(a, "佐藤花子", "学園祭"); err != nil {
+	if err := x.IndexArticle(a, "佐藤花子"); err != nil {
 		t.Fatalf("IndexArticle: %v", err)
 	}
 	clock := at.Add(-time.Minute)

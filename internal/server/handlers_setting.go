@@ -744,7 +744,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 
 // remoteGeneralSettingsValues は「公開サーバーへ反映する」（handleRemoteSettingsPush）で送る基本設定の値。
 type remoteGeneralSettingsValues struct {
-	SiteName, SiteDescription, Copyright, AnalyticsTag string
+	SiteName, SiteNameEn, SiteDescription, SiteDescriptionEn, Copyright, AnalyticsTag string
 	// BaseURL は公開サーバーへ送る公開サイトの URL。未設定またはこの PC 内（localhost）を指すなら送らないため空。
 	BaseURL string
 	// MultilingualEnabled は公開サーバーへ送る公開サイトの多言語対応の ON/OFF（isMultilingualEnabled）。
@@ -765,7 +765,9 @@ type remoteGeneralSettingsValues struct {
 func (s *Server) remoteGeneralSettings() remoteGeneralSettingsValues {
 	v := remoteGeneralSettingsValues{
 		SiteName:            s.getSetting("site_name", s.getSiteName()),
+		SiteNameEn:          s.getSetting("site_name_en", ""),
 		SiteDescription:     s.getSetting("site_description", s.getSiteDescription()),
+		SiteDescriptionEn:   s.getSetting("site_description_en", ""),
 		Copyright:           s.getSetting("copyright", ""),
 		AnalyticsTag:        s.getSetting("analytics_tag", ""),
 		MultilingualEnabled: s.isMultilingualEnabled(),
@@ -1002,7 +1004,7 @@ func (s *Server) siteOGImagePreview() (url string, custom bool) {
 // 描けるよう ?design= を付け、ブラウザのキャッシュに前の画像が残らないよう、内容（サイト名・説明・デザイン・
 // ファビコン）から決まる版を ?v= に付ける。デザインの見本と「現在の SNS 共有用サムネイル」は同じ URL になる。
 func (s *Server) siteOGImagePreviewURL(design string) string {
-	v := strings.Trim(social.ETag(s.siteOGCard(design)), `"`)
+	v := strings.Trim(social.ETag(s.siteOGCard(design, "ja")), `"`)
 	return siteOGImagePath + "?design=" + url.QueryEscape(design) + "&v=" + v
 }
 

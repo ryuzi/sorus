@@ -253,8 +253,8 @@ func TestF8SplitFullSendKeepsSlugAndBaseline(t *testing.T) {
 	}
 }
 
-// F8 3-6/3-7: 予約語と欠けたカテゴリーの案内。
-func TestF8ReservedSlugAndMissingCategoryMessages(t *testing.T) {
+// F8 3-6/3-7: 予約語の案内と、この PC に無いカテゴリの受け取り。
+func TestF8ReservedSlugAndMissingCategory(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
@@ -271,15 +271,20 @@ func TestF8ReservedSlugAndMissingCategoryMessages(t *testing.T) {
 	} else if he := httpErrorOf(err); he == nil || he.Code != http.StatusUnprocessableEntity || !strings.Contains(he.Message.(string), "スラッグ") {
 		t.Fatalf("reserved err = %v, want slug guidance", err)
 	}
-	// 欠けたカテゴリーは設定の反映を案内する。
-	bad := SyncPendingArticle{SyncArticle: SyncArticle{ID: "cat-missing", Title: "t", Slug: "cat-missing", Category: "no-such-cat", Status: article.StatusDraft, Lang: "ja"}}
-	bad.FeaturedImageURL = strPtr("")
-	bad.ParentID = strPtr("")
-	bad.SortOrder = &zero
-	if err := e.local.server.receiveArticle(t.Context(), &bad, nil, chief.ID, "test", nil); err == nil {
-		t.Fatal("missing category receive succeeded, want 422")
-	} else if he := httpErrorOf(err); he == nil || !strings.Contains(he.Message.(string), "設定を公開サーバーへ反映") {
-		t.Fatalf("category err = %v, want settings guidance", err)
+	// この PC に無いカテゴリは、公開サーバーの内容で作って受け取る。
+	missing := SyncPendingArticle{SyncArticle: SyncArticle{ID: "cat-missing", Title: "t", Slug: "cat-missing", Category: "new-category-id", Kind: article.KindPost, TranslationGroupID: "cat-missing", Status: article.StatusDraft, Lang: "ja"}}
+	missing.CategoryContent = SyncCategory{UID: "new-category-id", Slug: "no-such-cat", Name: "新しいカテゴリ", NameEn: "New"}
+	missing.FeaturedImageURL = strPtr("")
+	missing.ParentID = strPtr("")
+	missing.SortOrder = &zero
+	missing.UpdatedAt = time.Now().UTC()
+	if err := e.local.server.receiveArticle(t.Context(), &missing, nil, chief.ID, "test", nil); err != nil {
+		t.Fatalf("receive an article in a missing category: %v", err)
+	}
+	var got SyncCategory
+	if err := e.local.db.Get(&got, `SELECT c.uid, c.slug, c.name, c.description, c.name_en, c.description_en FROM categories c
+		JOIN articles a ON a.category_id = c.id WHERE a.id = 'cat-missing'`); err != nil || got != missing.CategoryContent {
+		t.Fatalf("received category = %+v, %v", got, err)
 	}
 }
 

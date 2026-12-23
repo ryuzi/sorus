@@ -32,7 +32,7 @@ const (
 )
 
 // searchFields は全文検索の対象フィールド。
-var searchFields = []string{"title", "content", "excerpt", "category", "author"}
+var searchFields = []string{"title", "content", "excerpt", "author"}
 
 // SearchResult は1ページ分の検索結果。
 type SearchResult struct {
@@ -86,7 +86,7 @@ func (x *Index) Search(q string, page, pageSize int, lang ...string) (*SearchRes
 
 // SearchContext は q で公開記事を検索し、page ページ目（1始まり）の結果を返す。
 //
-// q は空白（全角空白を含む）で区切った語の AND 検索になる。各語はタイトル・本文・抜粋・カテゴリ・著者の
+// q は空白（全角空白を含む）で区切った語の AND 検索になる。各語はタイトル・本文・抜粋・著者・カテゴリの名前か英語名の
 // いずれかに一致すればよく、2文字以上の日本語はバイグラムの全てを含む記事に一致する。
 // 全角英数・半角カナは索引と同じく正規化して照合する。公開日時が未来の記事は含めない。
 // 結果はスコアの高い順、同点なら公開日時の新しい順。q が空なら0件を返す。
@@ -116,8 +116,13 @@ func (x *Index) SearchWithOptions(ctx context.Context, q string, page, pageSize 
 		return res, nil
 	}
 
-	req := bleve.NewSearchRequestOptions(buildQuery(terms, x.currentTime(), opts), pageSize, (page-1)*pageSize, false)
-	req.Fields = []string{"id", "slug", "title", "content", "excerpt", "category", "author", "published_at", "kind", "lang"}
+	db := x.db.Load()
+	categories, err := x.categoryMatches(ctx, db, terms)
+	if err != nil {
+		return nil, fmt.Errorf("search: query %q: categories: %w", q, err)
+	}
+	req := bleve.NewSearchRequestOptions(buildQuery(terms, categories, x.currentTime(), opts), pageSize, (page-1)*pageSize, false)
+	req.Fields = []string{"id", "slug", "title", "content", "excerpt", "author", "published_at", "kind", "lang"}
 	req.IncludeLocations = true
 	req.SortBy([]string{"-_score", "-published_at", "_id"})
 	sr, err := x.idx.SearchInContext(ctx, req)
@@ -131,13 +136,17 @@ func (x *Index) SearchWithOptions(ctx context.Context, q string, page, pageSize 
 	for _, h := range sr.Hits {
 		res.Hits = append(res.Hits, toHit(h))
 	}
+	if err := setCategoryNames(ctx, db, res.Hits); err != nil {
+		return nil, fmt.Errorf("search: query %q: category names: %w", q, err)
+	}
 	return res, nil
 }
 
 // buildQuery は各語の AND に、公開日時が now 以前という条件（および指定があれば言語条件）を加えたクエリを返す。
-func buildQuery(terms []string, now time.Time, opts Options) query.Query {
+// categories[i] は terms[i] にカテゴリの名前で一致する記事のクエリ（categoryMatches）。
+func buildQuery(terms []string, categories []query.Query, now time.Time, opts Options) query.Query {
 	conj := bleve.NewConjunctionQuery()
-	for _, t := range terms {
+	for i, t := range terms {
 		disj := bleve.NewDisjunctionQuery()
 		for _, f := range searchFields {
 			m := bleve.NewMatchQuery(t)
@@ -157,6 +166,7 @@ func buildQuery(terms []string, now time.Time, opts Options) query.Query {
 			}
 			disj.AddQuery(m)
 		}
+		disj.AddQuery(categories[i])
 		conj.AddQuery(disj)
 	}
 	inclusive := true
@@ -181,15 +191,14 @@ func toHit(h *search.DocumentMatch) Hit {
 		return s
 	}
 	hit := Hit{
-		ID:       h.ID,
-		Slug:     str("slug"),
-		Title:    str("title"),
-		Excerpt:  str("excerpt"),
-		Category: str("category"),
-		Author:   str("author"),
-		Kind:     article.Kind(str("kind")),
-		Lang:     str("lang"),
-		Score:    h.Score,
+		ID:      h.ID,
+		Slug:    str("slug"),
+		Title:   str("title"),
+		Excerpt: str("excerpt"),
+		Author:  str("author"),
+		Kind:    article.Kind(str("kind")),
+		Lang:    str("lang"),
+		Score:   h.Score,
 	}
 	if !hit.Kind.Valid() {
 		hit.Kind = article.KindPost

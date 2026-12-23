@@ -663,7 +663,7 @@ func TestSyncAPISubmitDraft(t *testing.T) {
 	const id = "0123456789abcdef0123456789abcdef"
 
 	rec := env.call(writer, submitRequest(SyncArticle{
-		ID: id, Title: "  写真部の秋季展示会 ", Slug: "photo-exhibition", Category: "research",
+		ID: id, Title: "  写真部の秋季展示会 ", Slug: "photo-exhibition", Category: categoryUID(t, env.db, "research"),
 		ContentMarkdown: "# 展示会\r\n\r\n体育館で秋季展示会が開かれた。", Excerpt: " 写真部の展示 ",
 	}))
 	expectSyncStatus(t, rec, http.StatusOK)
@@ -776,7 +776,9 @@ func TestSyncAPISubmitDraft(t *testing.T) {
 	t.Run("token isolation prevents impersonating existing users", func(t *testing.T) {
 		// 既存ユーザーと同じ sub であっても、jti ベースの独立した同期ユーザーになりすましを防ぐ
 		for sub, existingID := range map[string]string{studentA.ID: studentA.ID, studentB.Username: studentB.ID} {
-			rec := env.call(env.token(sub, auth.RoleWriter), submitRequest(SyncArticle{Title: "提出 " + sub, Category: "no-such-category"}))
+			req := submitRequest(SyncArticle{Title: "提出 " + sub, Category: "new-category-id"})
+			req.Category = &SyncCategory{UID: "new-category-id", Slug: "new-category", Name: "新しいカテゴリ"}
+			rec := env.call(env.token(sub, auth.RoleWriter), req)
 			expectSyncStatus(t, rec, http.StatusOK)
 			res := decodeSync[SyncSubmitResponse](t, rec)
 			a := env.mustGetArticle(res.Article.ID)
@@ -786,9 +788,13 @@ func TestSyncAPISubmitDraft(t *testing.T) {
 			if !strings.HasPrefix(a.AuthorID, syncUserIDPrefix+"tok-") {
 				t.Errorf("author ID = %q, want sync-tok- prefix", a.AuthorID)
 			}
-			// 公開サーバーに無いカテゴリは既定のカテゴリにする。
-			if a.CategoryID != 1 || res.Article.Category != "uncategorized" {
-				t.Errorf("sub %q: category = %d (%q), want default", sub, a.CategoryID, res.Article.Category)
+			// 公開サーバーに無いカテゴリは、届いた内容で作る。
+			var category string
+			if err := env.db.Get(&category, `SELECT slug || '/' || name FROM categories WHERE id = ?`, a.CategoryID); err != nil {
+				t.Fatal(err)
+			}
+			if category != "new-category/新しいカテゴリ" || res.Article.Category != "new-category" {
+				t.Errorf("sub %q: category = %q (%q), want a new category", sub, category, res.Article.Category)
 			}
 			if len(res.Article.ID) != 32 {
 				t.Errorf("generated id = %q", res.Article.ID)
@@ -1006,8 +1012,8 @@ func TestSyncAPIFetchPending(t *testing.T) {
 			}
 			got := res.Articles[0]
 			if got.ID != first || got.Title != "先に提出した記事" || got.Slug != "first" || got.ContentMarkdown != "一つ目の本文" ||
-				got.Excerpt != "抜粋" || got.Status != article.StatusReview || got.Category != "research" ||
-				got.CategoryName != "研究" || got.AuthorID != studentA.ID || got.AuthorName != studentA.DisplayName {
+				got.Excerpt != "抜粋" || got.Status != article.StatusReview || got.Category != got.CategoryContent.UID ||
+				got.CategoryContent.Slug != "research" || got.CategoryContent.Name != "研究" || got.AuthorID != studentA.ID || got.AuthorName != studentA.DisplayName {
 				t.Errorf("articles[0] = %+v", got)
 			}
 			if second := res.Articles[1]; second.ID != submitted.Article.ID || second.ContentMarkdown != "二つ目の本文" ||

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -882,8 +881,8 @@ func TestRemoteDirtyDraftSyncRetriedBySettingsPush(t *testing.T) {
 	}
 }
 
-// 公開サーバーが送った内容と違う形で保存した（公開サーバーに無いカテゴリーを既定にした）ときは、この PC の記事を書き換えず、
-// 公開サーバーの版を基準にする。次の同期も食い違いにならない。公開サーバーがスラッグを付け直したら、この PC も同じスラッグにする。
+// この PC だけのカテゴリは下書きと一緒に届き、記事は送ったままの内容で揃う。公開サーバーがスラッグを付け直したら、この PC も同じ
+// スラッグにする。
 func TestRemoteSyncEngineDraftSyncServerNormalized(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
@@ -897,10 +896,10 @@ func TestRemoteSyncEngineDraftSyncServerNormalized(t *testing.T) {
 	}
 	got := e.local.mustGetArticle(id)
 	if got.CategoryID != local || got.RemoteFingerprint != remoteFingerprint(t, e, id) {
-		t.Fatalf("PC copy after a normalized save = %+v", got)
+		t.Fatalf("PC copy after the first save = %+v", got)
 	}
-	if err := s.checkSynced(ctx, got); !errors.Is(err, errLocalUnsent) {
-		t.Fatalf("PC copy should keep the fields the server could not store: %v", err)
+	if err := s.checkSynced(ctx, got); err != nil {
+		t.Fatalf("PC copy differs from the server after sending its category: %v", err)
 	}
 	if res, err := s.SyncLocalDraftToRemote(ctx, id); err != nil || !res.Sent {
 		t.Fatalf("next draft sync = %+v, %v", res, err)

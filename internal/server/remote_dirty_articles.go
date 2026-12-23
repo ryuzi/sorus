@@ -550,7 +550,7 @@ func (s *Server) sendRemoteDraft(ctx context.Context, cfg remoteConfig, a *artic
 	if err := s.settleRemoteRestore(ctx, cfg, a); err != nil {
 		return res, err
 	}
-	wire, err := s.remoteSyncArticle(ctx, a)
+	wire, category, err := s.remoteArticlePayload(ctx, a)
 	if err != nil {
 		return res, err
 	}
@@ -558,7 +558,7 @@ func (s *Server) sendRemoteDraft(ctx context.Context, cfg remoteConfig, a *artic
 	if err != nil {
 		return res, err
 	}
-	req := SyncRequest{Action: SyncActionSaveDraft, Article: &wire, Images: images, ClientID: s.remoteClientID(ctx)}
+	req := SyncRequest{Action: SyncActionSaveDraft, Article: &wire, Category: category, Images: images, ClientID: s.remoteClientID(ctx)}
 	if a.RemoteFingerprint != "" && a.RemoteUpdatedAt != nil && !a.RemoteUpdatedAt.IsZero() {
 		base := a.RemoteUpdatedAt.UTC()
 		req.BaseUpdatedAt, req.BaseFingerprint = &base, a.RemoteFingerprint
@@ -574,6 +574,9 @@ func (s *Server) sendRemoteDraft(ctx context.Context, cfg remoteConfig, a *artic
 	if out.Proposed {
 		res.Proposed = true
 		return res, nil
+	}
+	if err := s.settleSentCategory(ctx, cfg, a, &wire, out.Category); err != nil {
+		return res, err
 	}
 	res.SlugAdopted, err = s.acceptDraftSync(ctx, a, wire, out)
 	return res, err

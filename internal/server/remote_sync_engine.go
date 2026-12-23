@@ -318,18 +318,23 @@ func remoteGeneralSettingRows(ctx context.Context, q sqlx.QueryerContext) ([]rem
 	return rows, err
 }
 
-// FetchSettingsFromRemote は公開サイトの基本設定を取り込む。未反映の基本設定や通信中のローカル変更は優先する。
+// FetchSettingsFromRemote は公開サイトの基本設定とカテゴリを取り込む。未反映の変更や通信中のローカル変更は優先する（カテゴリは
+// 項目ごと。alignCategories）。
 func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
 	cfg, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
-	if !ok || slices.Contains(s.remoteDirty(), remoteDirtyGeneral) {
+	if !ok {
 		return nil
 	}
 	before, err := remoteGeneralSettingRows(ctx, s.db)
 	if err != nil {
 		return err
 	}
+	known, err := knownCategories(ctx, s.db)
+	if err != nil {
+		return err
+	}
 	var out SyncFetchSettingsResponse
-	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchSettings}, &out); err != nil {
+	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchSettings, KnownCategories: known}, &out); err != nil {
 		var remoteErr *remoteError
 		if errors.As(err, &remoteErr) && remoteErr.Status == http.StatusBadRequest {
 			return nil // fetch_settings に未対応の公開サーバー。
@@ -366,9 +371,6 @@ func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
 	if in.ShowAuthor != nil {
 		updates[settingShowAuthor] = formatShowAuthor(*in.ShowAuthor)
 	}
-	if len(updates) == 0 {
-		return nil
-	}
 
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
@@ -380,19 +382,19 @@ func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := alignCategories(ctx, tx, out.Categories, true); err != nil {
+		return fmt.Errorf("server: fetch settings: categories: %w", err)
+	}
 	var dirty string
 	if err := tx.GetContext(ctx, &dirty, `SELECT COALESCE((SELECT value FROM settings WHERE key = ?), '')`, remoteSettingDirty); err != nil {
 		return err
-	}
-	if slices.Contains(parseRemoteDirty(dirty), remoteDirtyGeneral) {
-		return nil
 	}
 	current, err := remoteGeneralSettingRows(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if !slices.Equal(before, current) {
-		return nil
+	if slices.Contains(parseRemoteDirty(dirty), remoteDirtyGeneral) || !slices.Equal(before, current) {
+		clear(updates)
 	}
 	for key, value := range updates {
 		if err := upsertSetting(tx, key, value); err != nil {
@@ -457,7 +459,8 @@ type RemotePublishedSyncResult struct {
 //     記事も置き換えない。
 //   - 一覧を最後まで読めたら、一覧から消えたほかの執筆者の記事のうち、この PC に変更も編集ロックも無いミラーを、公開サーバーで
 //     取り下げを確かめてから削除する（予約中になった記事・予約中のまま受け取った記事は消さない。removeWithdrawnMirrors）。
-//   - 記事のカテゴリーがこの PC に無ければ、同じスラッグ・名前で作る。翻訳元・親ページは先に写し、この PC に無いままなら写さない。
+//   - 公開サーバーのすべてのカテゴリも受け取り、記事より先に、この PC のカテゴリを揃える（alignCategories）。
+//   - 翻訳元・親ページは先に写し、この PC に無いままなら写さない。
 //
 // 同期には編集ロックを操作の間だけ使い、公開サーバーに編集中の印は付けない。写した記事の画像は、この PC に無いものだけを
 // バックグラウンドで取得し、作った・置き換えた記事の添付資料も取り込む（SyncAttachmentsFromRemote）。一覧を読めたら、
@@ -481,7 +484,15 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 
 	// 一覧を読んでいる間に削除の送り直しが完了しても、古い応答から記事を作り直さない。
 	before := s.remoteDirtyArticles()
-	listed, err := s.listRemotePublished(withRemotePatience(ctx, nil), cfg)
+	records, err := loadRemoteCategories(ctx, s.db)
+	if err != nil {
+		return res, err
+	}
+	known, err := knownCategories(ctx, s.db)
+	if err != nil {
+		return res, err
+	}
+	listed, categories, err := s.listRemotePublished(withRemotePatience(ctx, nil), cfg, known)
 	if err != nil {
 		return res, err
 	}
@@ -499,8 +510,15 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	if err := s.recordRemoteAuthors(ctx, listed); err != nil {
 		return res, err
 	}
-	if err := s.ensureRemoteCategories(ctx, listed); err != nil {
-		return res, err
+	err = s.inRemoteCategoryTx(ctx, cfg, func(tx *sqlx.Tx) error {
+		// 一覧を読んでいる間に反映・送信したカテゴリを古い一覧で戻さないよう、記録が進んでいれば次の同期で揃える。
+		if now, err := loadRemoteCategories(ctx, tx); err != nil || !slices.Equal(now, records) {
+			return err
+		}
+		return alignCategories(ctx, tx, *categories, false)
+	})
+	if err != nil {
+		return res, fmt.Errorf("server: sync published: categories: %w", err)
 	}
 	baselines, err := s.localBaselines(ctx, listed)
 	if err != nil {
@@ -729,78 +747,52 @@ func (s *Server) recordRemoteAuthors(ctx context.Context, articles []*SyncPendin
 
 // listRemotePublished は公開サーバーの公開済み記事・固定ページを、前ページの末尾と1件重ねて読む。一覧の取得中に
 // 記事の追加・取り下げなどでページの境目がずれたら、取り下げとページの読み落としを取り違えないよう次の同期を待つ。
-func (s *Server) listRemotePublished(ctx context.Context, cfg remoteConfig) ([]*SyncPendingArticle, error) {
+//
+// 公開サーバーのカテゴリの今の状態も返す（known は SyncRequest.KnownCategories）。
+func (s *Server) listRemotePublished(ctx context.Context, cfg remoteConfig, known map[string]string) ([]*SyncPendingArticle, *SyncCategories, error) {
 	var listed []*SyncPendingArticle
+	var categories *SyncCategories
 	seen := make(map[string]bool)
 	var boundary string
 	incomplete := &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
 		Message: "公開サーバーの記事一覧を最後まで読み取れませんでした。もう一度同期してください"}
 	for offset := 0; ; offset += remotePublishedSyncPage - 1 {
-		page, err := fetchRemotePublished(ctx, cfg, remotePublishedSyncPage, offset, "")
+		page, err := fetchRemotePublished(ctx, cfg, SyncRequest{Limit: remotePublishedSyncPage, Offset: offset, KnownCategories: known})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if len(page.Articles) > remotePublishedSyncPage || (page.HasMore && len(page.Articles) < remotePublishedSyncPage) {
-			return nil, incomplete
+			return nil, nil, incomplete
 		}
-		if offset > 0 {
+		if offset == 0 {
+			if categories = page.Categories; categories == nil {
+				return nil, nil, &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
+					Message: "公開サーバーの応答を読み取れませんでした（カテゴリがありません）"}
+			}
+		} else {
 			if len(page.Articles) == 0 || page.Articles[0].ID != boundary {
-				return nil, incomplete
+				return nil, nil, incomplete
 			}
 			page.Articles = page.Articles[1:]
 		}
 		for i := range page.Articles {
 			p := &page.Articles[i]
 			if !syncArticleIDPattern.MatchString(p.ID) {
-				return nil, &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
+				return nil, nil, &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
 					Message: "公開サーバーの応答を読み取れませんでした（記事の ID の形式が正しくありません）"}
 			}
 			if seen[p.ID] {
-				return nil, incomplete
+				return nil, nil, incomplete
 			}
 			seen[p.ID] = true
 			listed = append(listed, p)
 		}
 		if !page.HasMore {
 			s.rememberRemoteSite(cfg, page.ExternalSite)
-			return listed, nil
+			return listed, categories, nil
 		}
 		boundary = listed[len(listed)-1].ID
 	}
-}
-
-// ensureRemoteCategories は、公開サーバーの記事 listed のカテゴリーのうち、この PC に無いものを同じスラッグで作る。名前は
-// 公開サーバーの名前にし、この PC の別のカテゴリーが同じ名前を使っていれば「名前（スラッグ）」にする。
-func (s *Server) ensureRemoteCategories(ctx context.Context, listed []*SyncPendingArticle) error {
-	done := make(map[string]bool)
-	for _, p := range listed {
-		slug := p.Category
-		if slug == "" || done[slug] {
-			continue
-		}
-		done[slug] = true
-		var exists bool
-		if err := s.db.GetContext(ctx, &exists, `SELECT EXISTS (SELECT 1 FROM categories WHERE slug = ?)`, slug); err != nil {
-			return fmt.Errorf("server: sync published: category %s: %w", slug, err)
-		}
-		if exists {
-			continue
-		}
-		name := strings.TrimSpace(p.CategoryName)
-		if name == "" {
-			name = slug
-		}
-		for _, candidate := range []string{name, name + " (" + slug + ")"} {
-			r, err := s.db.ExecContext(ctx, `INSERT INTO categories (name, slug) VALUES (?, ?) ON CONFLICT DO NOTHING`, candidate, slug)
-			if err != nil {
-				return fmt.Errorf("server: sync published: create category %s: %w", slug, err)
-			}
-			if n, _ := r.RowsAffected(); n > 0 {
-				break
-			}
-		}
-	}
-	return nil
 }
 
 // localBaselines は listed と同じ ID のこの PC の記事の、最後に送った・受け取った版の指紋（RemoteFingerprint）を返す。

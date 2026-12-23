@@ -463,12 +463,17 @@ func (section *FrontSection) trim() {
 
 // loadSiteStructure は保存済みのサイト構成を返す。壊れた JSON は空として読む（公開サイトを止めない）。
 func (s *Server) loadSiteStructure(ctx context.Context) SiteStructure {
+	return readSiteStructure(ctx, s.db)
+}
+
+// readSiteStructure は loadSiteStructure の本体（トランザクションの中からも読む）。
+func readSiteStructure(ctx context.Context, q sqlx.QueryerContext) SiteStructure {
 	var rows []struct {
 		Key   string `db:"key"`
 		Value string `db:"value"`
 	}
 	var st SiteStructure
-	if err := s.db.SelectContext(ctx, &rows, `SELECT key, value FROM settings WHERE key IN (?, ?, ?, ?)`, settingSiteMenu, settingSiteFooterMenu, settingFrontPage, settingFrontSections); err != nil {
+	if err := sqlx.SelectContext(ctx, q, &rows, `SELECT key, value FROM settings WHERE key IN (?, ?, ?, ?)`, settingSiteMenu, settingSiteFooterMenu, settingFrontPage, settingFrontSections); err != nil {
 		return st
 	}
 	for _, r := range rows {
@@ -530,7 +535,9 @@ func (st SiteStructure) usesNestedMenus() bool {
 	return slices.ContainsFunc(st.Menu, func(it MenuItem) bool { return len(it.Children) > 0 || it.Type == MenuItemGroup })
 }
 
-// saveSiteStructureTx はサイト構成を検査し、指定されたトランザクション内でキーを保存する。
+// saveSiteStructureTx はサイト構成を検査し、指定されたトランザクション内でキーを保存する。記事一覧の表示する記事（article_tag）は
+// カテゴリの名前でも指定できるが、名前は変わるため、ここでスラッグに直して保存する（管理画面・MCP・同期のどこから来ても同じ。
+// どのカテゴリにも合わない値はそのまま保存し、管理画面が警告する）。
 func (s *Server) saveSiteStructureTx(ctx context.Context, tx *sqlx.Tx, st SiteStructure) error {
 	if st.FrontSections == nil {
 		if st.FrontPage != "" {
@@ -552,7 +559,18 @@ func (s *Server) saveSiteStructureTx(ctx context.Context, tx *sqlx.Tx, st SiteSt
 			section.Layout = normalizeGalleryLayout(section.Layout)
 		}
 		*section = clearUnusedFrontSectionFields(*section)
+		if tag := section.ArticleTag; tag != "" {
+			err := tx.GetContext(ctx, &section.ArticleTag, `SELECT slug FROM categories WHERE slug = ? OR name = ? ORDER BY slug = ? DESC LIMIT 1`, tag, tag, tag)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 	}
+	return writeSiteStructure(ctx, tx, st)
+}
+
+// writeSiteStructure は検査済みのサイト構成を保存する。
+func writeSiteStructure(ctx context.Context, q sqlx.ExecerContext, st SiteStructure) error {
 	menu, footer := st.Menu, st.FooterMenu
 	if menu == nil {
 		menu = []MenuItem{}
@@ -577,7 +595,7 @@ func (s *Server) saveSiteStructureTx(ctx context.Context, tx *sqlx.Tx, st SiteSt
 		return err
 	}
 	for _, kv := range [][2]string{{settingSiteMenu, string(mj)}, {settingSiteFooterMenu, string(fj)}, {settingFrontPage, st.FrontPage}, {settingFrontSections, string(sj)}} {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, kv[0], kv[1]); err != nil {
+		if _, err := q.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, kv[0], kv[1]); err != nil {
 			return err
 		}
 	}
@@ -595,6 +613,78 @@ func (s *Server) saveSiteStructure(ctx context.Context, st SiteStructure) error 
 		return err
 	}
 	return tx.Commit()
+}
+
+// renameStructureCategories は、保存済みのサイト構成のうち、スラッグの変わったカテゴリ（renames は前のスラッグから新しいスラッグ）を
+// 指すものを新しいスラッグに直す。直したものがあれば true を返す。
+func renameStructureCategories(ctx context.Context, q dbConn, renames map[string]string) (bool, error) {
+	st := readSiteStructure(ctx, q)
+	if !st.renameCategories(renames) {
+		return false, nil
+	}
+	return true, writeSiteStructure(ctx, q, st)
+}
+
+// renameCategories は、メニューとフッターのカテゴリの項目・サイト内のリンク、トップページのボタンのリンク、記事一覧の表示する記事の
+// うち、renames のカテゴリを指すものを新しいスラッグに直し、直したものがあれば true を返す。スラッグの入れ替えも正しく直すよう、
+// どの値も一度だけ置き換える。
+func (st *SiteStructure) renameCategories(renames map[string]string) bool {
+	changed := false
+	set := func(field *string, value string) {
+		if *field != value {
+			*field, changed = value, true
+		}
+	}
+	slug := func(field *string) {
+		if to, ok := renames[*field]; ok {
+			set(field, to)
+		}
+	}
+	link := func(field *string) { set(field, renameCategoryLink(*field, renames)) }
+	var menu func(items []MenuItem)
+	menu = func(items []MenuItem) {
+		for i := range items {
+			switch it := &items[i]; it.Type {
+			case MenuItemCategory:
+				slug(&it.Target)
+			case MenuItemURL:
+				link(&it.Target)
+			}
+			menu(items[i].Children)
+		}
+	}
+	menu(st.Menu)
+	menu(st.FooterMenu)
+	for i := range st.FrontSections {
+		section := &st.FrontSections[i]
+		link(&section.LinkURL)
+		link(&section.SecondaryURL)
+		slug(&section.ArticleTag)
+	}
+	return changed
+}
+
+// renameCategoryLink は、サイト内のリンク raw がカテゴリの一覧（/categories/… と英語の /en/categories/…）なら、スラッグを renames の
+// とおりに変える。ページ番号・クエリ・# は残す。ほかのリンクはそのまま返す。
+func renameCategoryLink(raw string, renames map[string]string) string {
+	u := localContentLinkURL(raw)
+	if u == nil {
+		return raw
+	}
+	prefix := ""
+	if strings.HasPrefix(u.Path, "/en/") {
+		prefix, u.Path = "/en", strings.TrimPrefix(u.Path, "/en")
+	}
+	slug, _, pathPage := contentLinkCategory(u)
+	to, ok := renames[slug]
+	if !ok {
+		return raw
+	}
+	target := pagedURL(prefix+categoryPath(to), pathPage)
+	if i := strings.IndexAny(raw, "?#"); i >= 0 {
+		target += raw[i:]
+	}
+	return target
 }
 
 // structureContentRef は公開中の記事・固定ページのスラッグとタイトル。
@@ -1312,7 +1402,7 @@ func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, 
 	}
 	// og:image はページのアイキャッチ、無ければサイト全体の OGP 画像を使う（ページのタイトルを描いた動的 OGP 画像は
 	// トップには合わない。トップの <title>・description はサイトのもの）。
-	p.OGImage = s.siteOGImageURL(base)
+	p.OGImage = s.siteOGImageURLFor(base, p.Lang)
 	if front.FeaturedImage != "" {
 		p.OGImage = scratch.OGImage
 	}

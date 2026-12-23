@@ -334,7 +334,13 @@ func (s *Service) Save(a *Article) error {
 // lock.Locker.RequireHeldIn、書き換える前の版を記録するなど）。
 // inTx がエラーを返したら何も書き込まずにそのエラーを返し、書き込みに失敗したら inTx の書いたものも残さない。
 func (s *Service) SaveIfUnchanged(a, read *Article, inTx TxHook) error {
-	return s.save(context.Background(), a, false, false, read.storedVersion(), inTx, nil)
+	var before BeforeWrite
+	if inTx != nil {
+		before = func(ctx context.Context, conn *sqlx.Conn, next *Article) error {
+			return inTx(ctx, conn, next.UpdatedAt)
+		}
+	}
+	return s.save(context.Background(), a, false, false, read.storedVersion(), before, nil)
 }
 
 // TxHook は記事の書き込みと同じ書き込みトランザクション conn（BEGIN IMMEDIATE 済み）の中で呼ぶ処理。now は保存する更新日時。
@@ -360,13 +366,17 @@ func (s *Service) Create(a *Article) error {
 	return s.save(context.Background(), a, true, false, nil, nil, nil)
 }
 
+// BeforeWrite は SaveTransfer が記事を書き込む直前に、同じトランザクション conn の中で呼ぶ処理。next は書き込む記事（UpdatedAt は保存する
+// 更新日時）で、CategoryID を書き換えられる（記事と一緒に届いたカテゴリを同じトランザクションで作るため）。
+type BeforeWrite func(ctx context.Context, conn *sqlx.Conn, next *Article) error
+
 // AfterWrite runs on the normalized, saved article before the transaction commits.
 type AfterWrite func(context.Context, *sqlx.Conn, *Article) error
 
 // SaveTransfer creates an absent article or replaces read. All hooks share its
 // transaction. With exact set, the peer supplies the group and publication date,
 // including an empty value or a schedule replacing a previously published copy.
-func (s *Service) SaveTransfer(ctx context.Context, a, read *Article, exact bool, before TxHook, after AfterWrite) error {
+func (s *Service) SaveTransfer(ctx context.Context, a, read *Article, exact bool, before BeforeWrite, after AfterWrite) error {
 	var expect *storedVersion
 	if read != nil {
 		expect = read.storedVersion()
@@ -375,8 +385,8 @@ func (s *Service) SaveTransfer(ctx context.Context, a, read *Article, exact bool
 }
 
 // save は Save・Create・SaveIfUnchanged の本体。createOnly なら既存の記事を更新せずに ErrExists を返す。
-// expect が nil でなければ、保存済みの記事がその版でないときに ErrChanged を返す。inTx は SaveIfUnchanged の説明のとおり。
-func (s *Service) save(ctx context.Context, a *Article, createOnly, exact bool, expect *storedVersion, inTx TxHook, after AfterWrite) error {
+// expect が nil でなければ、保存済みの記事がその版でないときに ErrChanged を返す。before は、版を確かめた後・書き込む前に呼ぶ。
+func (s *Service) save(ctx context.Context, a *Article, createOnly, exact bool, expect *storedVersion, before BeforeWrite, after AfterWrite) error {
 	if a == nil {
 		return fmt.Errorf("%w: nil article", ErrInvalid)
 	}
@@ -450,7 +460,7 @@ func (s *Service) save(ctx context.Context, a *Article, createOnly, exact bool, 
 	next.PublishedAt = utcPtr(next.PublishedAt)
 	next.LockedAt = utcPtr(next.LockedAt)
 
-	if err := s.write(ctx, &next, base, requestedSlug, now, createOnly, exact, expect, inTx, after); err != nil {
+	if err := s.write(ctx, &next, base, requestedSlug, now, createOnly, exact, expect, before, after); err != nil {
 		return fmt.Errorf("article: save: %w", err)
 	}
 	*a = next
@@ -460,8 +470,8 @@ func (s *Service) save(ctx context.Context, a *Article, createOnly, exact bool, 
 // write はスラッグの決定と INSERT/UPDATE を1つの書き込みトランザクションで行う。
 // BEGIN IMMEDIATE で書き込みロックを先に取り、並行保存でのスラッグ競合を防ぐ。
 // createOnly なら、記事が既にあれば書き込まずに ErrExists を返す。expect が nil でなければ、保存済みの版が
-// expect と違う（記事が無いときも）なら書き込まずに ErrChanged を返す。inTx は確かめた後・書き込む前に呼ぶ。
-func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug string, now time.Time, createOnly, exact bool, expect *storedVersion, inTx TxHook, after AfterWrite) error {
+// expect と違う（記事が無いときも）なら書き込まずに ErrChanged を返す。before は確かめた後・書き込む前に呼ぶ。
+func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug string, now time.Time, createOnly, exact bool, expect *storedVersion, before BeforeWrite, after AfterWrite) error {
 	conn, err := s.db.Connx(ctx)
 	if err != nil {
 		return fmt.Errorf("acquire conn: %w", err)
@@ -556,8 +566,8 @@ func (s *Service) write(ctx context.Context, a *Article, baseSlug, requestedSlug
 			parent_id = NULLIF(:parent_id, ''), sort_order = :sort_order
 		WHERE id = :id`
 	}
-	if inTx != nil {
-		if err := inTx(ctx, conn, now); err != nil {
+	if before != nil {
+		if err := before(ctx, conn, a); err != nil {
 			return err
 		}
 	}

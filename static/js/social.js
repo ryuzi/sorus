@@ -57,14 +57,14 @@
     else modal.removeAttribute('open');
   }
 
-  // collect はボタンに応じたフォームを作る。エディタからは編集中（未保存を含む）のタイトル・本文・抜粋・カテゴリを送る。
+  // collect はボタンに応じたフォームを作る。エディタからは編集中（未保存を含む）のタイトル・本文・抜粋・カテゴリ・言語を送る。
   function collect(button) {
     var body = new URLSearchParams();
     var id = button.getAttribute('data-article-id');
     if (id) body.set('article_id', id);
     var form = document.getElementById('article-form');
     if (button.hasAttribute('data-social-editor') && form) {
-      ['title', 'excerpt', 'category_id'].forEach(function (name) {
+      ['title', 'excerpt', 'category_id', 'lang'].forEach(function (name) {
         var el = form.elements[name];
         if (el) body.set(name, el.value);
       });

@@ -30,14 +30,14 @@ func TestXLength(t *testing.T) {
 func TestClipXKeepsURLs(t *testing.T) {
 	url := "https://media.example.ac.jp/articles/long-slug"
 	s := strings.Repeat("学生メディアの記事です。", 30) + "\n" + url
-	got := clipX(s, XMaxLength)
+	got := clipX(s, XMaxLength, "ja")
 	if XLength(got) > XMaxLength {
 		t.Errorf("clipped length %d > %d", XLength(got), XMaxLength)
 	}
 	if !strings.HasSuffix(got, "\n"+url) || !strings.Contains(got, ellipsis) {
 		t.Errorf("clipX should keep the URL and add an ellipsis: %q", got)
 	}
-	if short := "短い投稿"; clipX(short, XMaxLength) != short {
+	if short := "短い投稿"; clipX(short, XMaxLength, "ja") != short {
 		t.Error("short post was changed")
 	}
 }

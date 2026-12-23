@@ -669,7 +669,7 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 	canonical := pagedURL(base+topPath, pageNum)
 	p := s.newPublicPage("", s.siteDescriptionFor(lang), canonical)
 	p.Lang = lang
-	p.OGImage = s.siteOGImageURL(base)
+	p.OGImage = s.siteOGImageURLFor(base, lang)
 	hasEn, err := s.hasPublishedEnContent(ctx)
 	if err != nil {
 		return err
@@ -757,24 +757,15 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 	return s.renderPublic(c, http.StatusOK, "index", p)
 }
 
-// articleTagCategoryID resolves article_tag to a category name or slug; absent tags match no articles.
-func (s *Server) articleTagCategoryID(tag string) (int64, error) {
-	id, _, err := s.articleTagCategory(tag)
-	return id, err
-}
-
-// articleTagCategory は、記事一覧の表示する記事 tag（カテゴリの名前かスラッグ。スラッグの一致を優先する）が指すカテゴリの
-// ID とスラッグを返す。該当するカテゴリが無ければ ID は -1（どの記事も当たらない）で、スラッグは tag のまま。
-func (s *Server) articleTagCategory(tag string) (int64, string, error) {
-	var cat struct {
-		ID   int64  `db:"id"`
-		Slug string `db:"slug"`
-	}
-	err := s.db.Get(&cat, `SELECT id, slug FROM categories WHERE name = ? OR slug = ? ORDER BY CASE WHEN slug = ? THEN 0 ELSE 1 END LIMIT 1`, tag, tag, tag)
+// articleTagCategoryID は、記事一覧の表示する記事 slug（article_tag。保存のときにスラッグへ直してある。saveSiteStructureTx）が
+// 指すカテゴリの ID を返す。該当するカテゴリが無ければ -1（どの記事も当たらない）。
+func (s *Server) articleTagCategoryID(slug string) (int64, error) {
+	var id int64
+	err := s.db.Get(&id, `SELECT id FROM categories WHERE slug = ?`, slug)
 	if errors.Is(err, sql.ErrNoRows) {
-		return -1, tag, nil
+		return -1, nil
 	}
-	return cat.ID, cat.Slug, err
+	return id, err
 }
 
 // handlePublicArticles は記事の一覧（/articles）を返す。トップに固定ページを出すサイトでも記事の一覧へ行けるよう、
@@ -830,7 +821,7 @@ func (s *Server) publicArticles(c echo.Context, pageNum int) error {
 	p := s.newPublicPage(title, desc, canonical)
 	p.structure = &st
 	p.Lang = lang
-	p.OGImage = s.siteOGImageURL(base)
+	p.OGImage = s.siteOGImageURLFor(base, lang)
 	hasEn, err := s.hasPublishedEnContent(ctx)
 	if err != nil {
 		return err
@@ -922,7 +913,7 @@ func (s *Server) handlePublicCategory(c echo.Context) error {
 	}
 	p := s.newPublicPage(cat.Name, desc, canonical)
 	p.Lang = lang
-	p.OGImage = s.siteOGImageURL(base)
+	p.OGImage = s.siteOGImageURLFor(base, lang)
 	if p.Translations, p.Hreflangs, err = s.categoryAlternates(ctx, base, cat); err != nil {
 		return err
 	}
@@ -1137,14 +1128,14 @@ func (s *Server) renderContentBody(ctx context.Context, a publicArticle, gallery
 
 // contentOGImage は記事・固定ページ a の og:image を、base からの URL（base が空ならサイト内のパス。アイキャッチが外部の
 // URL ならその URL）で返す。アイキャッチがあればそれを使う。無ければ、トップに出しているページ（front）はトップと同じ
-// サイト全体の OGP 画像（siteOGImageURL）、それ以外は SNS でも大きなカードになるよう、タイトルを描いた動的 OGP 画像
+// 言語のサイト全体の OGP 画像（siteOGImageURLFor）、それ以外は SNS でも大きなカードになるよう、タイトルを描いた動的 OGP 画像
 // （generated。静的な書き出しもこのページの分を書き出す）。公開ページと Headless 向けの公開データ（seo.image）が共有する。
 func (s *Server) contentOGImage(a publicArticle, base string, front bool) (ogImage string, generated bool) {
 	switch {
 	case a.FeaturedImage != "":
 		return absoluteURL(base, a.FeaturedImage), false
 	case front:
-		return s.siteOGImageURL(base), false
+		return s.siteOGImageURLFor(base, a.Lang), false
 	default:
 		return base + ogImagePath(a.Slug), true
 	}
@@ -1581,7 +1572,7 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 		base := s.baseURL(c)
 		p := s.newPublicPage(title, desc, base+searchPath)
 		p.Lang = lang
-		p.OGImage = s.siteOGImageURL(base)
+		p.OGImage = s.siteOGImageURLFor(base, lang)
 		if err := s.setSearchTranslations(c, &p); err != nil {
 			return err
 		}
@@ -1647,7 +1638,7 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 	base := s.baseURL(c)
 	p := s.newPublicPage(title, desc, base+searchPath)
 	p.Lang = lang
-	p.OGImage = s.siteOGImageURL(base)
+	p.OGImage = s.siteOGImageURLFor(base, lang)
 	if err := s.setSearchTranslations(c, &p); err != nil {
 		return err
 	}
@@ -2130,8 +2121,7 @@ func (s *Server) hideUnshownSearchAuthors(ctx context.Context, res *search.Searc
 	return nil
 }
 
-// localizeSearchCategories は検索結果のカテゴリ名を言語 lang の表示名にする。全文検索の索引は日本語の名前で
-// 照合するため、表示のときに置き換える。
+// localizeSearchCategories は検索結果のカテゴリ名（search は日本語の名前を付ける）を言語 lang の表示名にする。
 func (s *Server) localizeSearchCategories(ctx context.Context, res *search.SearchResult, lang string) error {
 	if res == nil || len(res.Hits) == 0 {
 		return nil

@@ -858,7 +858,7 @@ func (s *Server) routes() {
 			return strings.HasPrefix(p, UploadURLPrefix) || strings.HasPrefix(p, AttachmentURLPrefix) ||
 				strings.HasPrefix(p, s.cfg.SyncAPIPath+syncMediaFileSegment) ||
 				strings.HasPrefix(p, "/admin/attachments/") || strings.HasPrefix(p, OGImageURLPrefix) ||
-				s.isMCPPath(p) || isBackupTransferPath(p) || p == WindowPath
+				p == langPathPrefix("en")+siteOGImagePath || s.isMCPPath(p) || isBackupTransferPath(p) || p == WindowPath
 		},
 	}))
 	// CDN を前段に置けるよう、静的アセットには不変キャッシュ、公開ページには CDN 向けの Cache-Control と ETag を付ける。
@@ -947,6 +947,8 @@ func (s *Server) routes() {
 		e.Match(getHead, prefix+"/categories/:slug", s.handlePublicCategory, rs, ml)
 		e.Match(getHead, prefix+"/search", s.handlePublicSearch, rs, ml)
 		e.Match(getHead, feedPath(lang), s.handleFeed, rs, ml)
+		// ほかの OGP 画像と同じく、外部表示モードでも配信する（rs を付けない）。
+		e.Match(getHead, prefix+siteOGImagePath, s.handleEnglishSiteOGImage, ml)
 		e.Any(prefix+"/:slug", func(c echo.Context) error {
 			if m := c.Request().Method; m != http.MethodGet && m != http.MethodHead {
 				return echo.ErrNotFound
@@ -1456,17 +1458,12 @@ func (s *Server) indexArticle(id string) error {
 	} else if err != nil {
 		return err
 	}
-	var names struct {
-		Author   string `db:"author_name"`
-		Category string `db:"category_name"`
-	}
-	err = s.db.Get(&names, `SELECT
-		COALESCE((SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?), '') AS author_name,
-		COALESCE((SELECT name FROM categories WHERE id = ?), '') AS category_name`, a.AuthorID, a.CategoryID)
+	var author string
+	err = s.db.Get(&author, `SELECT COALESCE((SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?), '')`, a.AuthorID)
 	if err != nil {
 		return err
 	}
-	return s.search.IndexArticle(a, names.Author, names.Category)
+	return s.search.IndexArticle(a, author)
 }
 
 // csrfToken は現在のリクエストの CSRF トークンを返す。

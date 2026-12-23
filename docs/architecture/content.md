@@ -323,10 +323,12 @@ URL からの取り込みは、管理者が入力した URL をサーバーが�
 * 設定のキーは `site_menu`（JSON 配列、最大8項目）、`front_page`（スラッグ）、`front_cards`（JSON 配列、最大6件）、`top_gallery_tag`、`top_gallery_limit`、`top_gallery_title` です。対応する `SiteStructure` のフィールドは `TopGalleryTag`（最大100文字、写真タグとの完全一致）、`TopGalleryLimit`（0〜24、0 は既定値6枚）、`TopGalleryTitle`（最大100文字、空なら「フォトギャラリー」）です。タグに一致する写真はトップページに新しい順で表示し、写真がなければギャラリー全体を出しません。保存は `saveSiteStructure`、読み込みは `loadSiteStructure` です。読み込みは壊れた JSON を空として扱い、公開サイトを止めません。
 * 静的サイト公開の静的書き出しはローカル DB のメディアタグを解決して写真を含む HTML を生成します。公開サーバー連携の同期で転送するのはメディアファイルで、メディアのタグ情報は同期対象ではありません。そのため、動的なタグギャラリーを使うサイトには静的サイト公開の静的ホスティングを推奨します。
 * メニューの種類は `page`（スラッグ）・`category`（スラッグ）・`articles`（対象なし）・`url`（`https://` の絶対 URL か `/` で始まるサイト内のパス）です（`MenuItemType`）。表示名が空なら、ページのタイトルかカテゴリ名を使います。
-* カテゴリの英語の名前・説明（`categories.name_en`・`description_en`）は、英語の公開ページと英語の出力（カード、記事・カテゴリページ、メニュー、検索結果、フィード、OGP 画像、`llms-full.txt`、headless の JSON）で使い、空なら日本語の値を出します（`localized`。サイト名と同じ判定）。欄は多言語対応が ON のときだけ設定画面に出し、OFF で保存しても値を残します。管理画面の表示、検索の照合（`search-index.json` は `category_keyword` に日本語の名前を持つ）、スラッグ、AI への文脈は日本語の名前のままです。同期はカテゴリの名前と説明を送らないため、公開サーバーで英語の名前があるのは、最初からある「未分類」と、更新時の移行（v23）で入った名前だけです。
+* カテゴリの英語の名前・説明（`categories.name_en`・`description_en`）は、英語の公開ページと英語の出力（カード、記事・カテゴリページ、メニュー、検索結果、フィード、OGP 画像、`llms-full.txt`、headless の JSON）で使い、空なら日本語の値を出します（`localized`。サイト名と同じ判定）。欄は多言語対応が ON のときだけ設定画面に出し、OFF で保存しても値を残します。管理画面の表示、スラッグ、AI への文脈は日本語の名前のままです。検索の照合は、sorus が配信する `/search` は日本語と英語のどちらの名前でも当たり、静的な書き出しの検索（`search-index.json` の `category_keyword`）は日本語の名前だけです。公開サーバーへの届き方は[公開サーバーとの同期](sync.md)の「カテゴリ」を参照してください。
+* カテゴリのスラッグを変えると、サイト構成のうちそのカテゴリを指すもの（メニューとフッターの項目、`/categories/…` と `/en/categories/…` のリンク、トップのボタンのリンク、記事一覧の `article_tag`）を同じトランザクションで直します（`renameStructureCategories`）。ほかの PC での改名が同期で届いたときも同じです。
+* 記事一覧の `article_tag` は `saveSiteStructureTx` がスラッグに直して保存します（管理画面・MCP・同期で共通。カテゴリの名前でも指定できます）。どのカテゴリにも合わない値はそのまま保存し、管理画面が警告を出します。
 * 検証（件数・種類・URL・表示名・制御文字）は `validateSiteStructure` が行い、保存と同期の両方で使います。参照先（ページ・カテゴリ）の存在は検証せず、描画時に `resolveStructureRefs` で解決します。参照切れの項目は `publicMenu` が公開側に出しません。管理画面は警告を出します。
 * 管理画面は `GET/POST /admin/settings/structure`（`adminOnly`）です。テンプレートは `templates/admin/settings_structure.html`、タブは `templates/admin/partials/appearance_tabs.html` です。
-* 同期 API の `sync_settings` は `site_menu`・`front_page`・`front_cards` と `top_gallery_tag`・`top_gallery_limit`・`top_gallery_title` を扱います（`sync_types.go` の `SyncSettings` / `SyncSettingsValues`）。
+* 同期 API の `sync_settings` は `site_menu`・`site_footer_menu`・`front_page`・`front_sections` を扱います（`sync_types.go` の `SyncSettings` / `SyncSettingsValues`）。
 * 公開側の HTML は `<nav class="category-nav">` の中に `.site-menu` を出します。メニューが無いときはカテゴリの一覧を出します。
 
 ### テーマのギャラリースタイル
@@ -355,7 +357,7 @@ URL からの取り込みは、管理者が入力した URL をサーバーが�
 | | 全文検索インデックス（`search_index`） | 検索用ファイル（`search-index.json`） |
 | :--- | :--- | :--- |
 | 使う構成 | sorus が公開ページを直接配信する構成（サーバー版・公開専用モード・デスクトップ版の `127.0.0.1` の公開ページ）。`/search` をサーバーで検索する | 静的サイト公開。書き出したサイトの `/search/` で、ブラウザが `search-index.json` を読んで絞り込む（`static/js/static-search.js`） |
-| 中身 | Bleve v2 の CJK バイグラム索引。状態が公開で公開日時がある記事・固定ページを登録する。公開日時が未来の予約投稿も登録するが、検索では公開日時が現在以前だけを出す | 公開中で公開日時を迎えた記事・固定ページのタイトル・抜粋・本文（先頭 2000 文字）・見出しごとの節。多言語対応が OFF なら英語の記事は入れない |
+| 中身 | Bleve v2 の CJK バイグラム索引。状態が公開で公開日時がある記事・固定ページを登録する（カテゴリは持たず、検索のたびに DB から引く）。公開日時が未来の予約投稿も登録するが、検索では公開日時が現在以前だけを出す | 公開中で公開日時を迎えた記事・固定ページのタイトル・抜粋・本文（先頭 2000 文字）・見出しごとの節。多言語対応が OFF なら英語の記事は入れない |
 | 置き場所 | `SEARCH_INDEX_DIR`（既定は作業ディレクトリの `search_index`。デスクトップ版はサイトのフォルダ内） | 書き出し先の直下 |
 | 作り直し | 下記のとおり | 「サイトに反映」と `sorus export` のたびにデータベースから全件作り直す |
 
@@ -367,7 +369,8 @@ URL からの取り込みは、管理者が入力した URL をサーバーが�
 * **形式の版**: `search_index/.sorus_mapping_version` が今の sorus と違えば、起動時にディレクトリを消して作り直してから全件登録する。
 * **バックアップの復元後（全件）**: 管理画面からの復元は `reloadAfterRestore` が全件登録し直す（失敗するとログに `backup: reload after restore` が出る。再起動で揃う）。`sorus restore` では次の起動時の全件登録で揃う。
 * **記事1件ごと**: 管理画面の保存（公開・予約・取り下げを含む）、ゴミ箱への移動と復元、完全削除、版の復元、校閲申請、承認公開、公開サーバーからの取り込み、同期 API（提出・公開・予約・予約取り消し・取り下げ）、MCP の保存、予約時刻の到来と30日経過のゴミ箱の自動削除、`sorus import` のあとに、その記事の今の状態を反映する。公開中なら登録・更新、そうでなければ索引から外す。失敗したら 0.5 秒・1 秒・1.5 秒あけて最大3回やり直し、それでも失敗するとログに `search: reindex article <ID> failed after retries` と出る（再起動で揃う）。
-* カテゴリ名や執筆者の表示名を変えても、登録済みの記事には反映しない。記事の保存し直しか再起動で反映される。
+* カテゴリは索引に持たない（`internal/search/category.go`）。検索のたびに DB の名前と英語名から検索語に当たるカテゴリを探し、そのカテゴリの記事を結果に含め、結果に出す名前も DB の今の値にする。カテゴリの改名・削除は、索引を更新せずに次の検索から効く。名前の分かち書きは本文と同じアナライザで、並び順の重みも索引の欄だった場合の TF-IDF に合わせる。固定ページはカテゴリ名では当たらない。
+* 執筆者の表示名を変えても、登録済みの記事には反映しない。記事の保存し直しか再起動で反映される。
 * 固定ページ（`kind = page`）も索引に入れ、ドキュメントの `kind` で結果のリンク先を決める。`kind` の無いドキュメントは記事として扱う。
 * 索引が壊れて開けないとき（ログに `Failed to open search index` / `open search index`）は、sorus を止めて `SEARCH_INDEX_DIR` を消し、起動し直す。記事は DB にあるため、消して失われるものはない。運用手順は公式サイトの [検索インデックスの管理](https://sorus.app/ops-search-index) にある。
 
