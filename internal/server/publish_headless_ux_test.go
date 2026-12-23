@@ -149,7 +149,7 @@ func TestPublishSummaryAllStates(t *testing.T) {
 		if err := upsertSetting(s.db, publishSettingManifestPrefix+cfg.destinationID(), `{"index.html":"x"}`); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.saveReflectSucceeded(time.Now().Add(time.Hour)); err != nil {
+		if err := s.saveReflectSucceeded(time.Now().Add(time.Hour), ""); err != nil {
 			t.Fatal(err)
 		}
 	}

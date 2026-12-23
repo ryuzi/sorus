@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -46,7 +47,7 @@ func (s *Server) mcpPublishSite(ctx context.Context, purge bool, wait time.Durat
 		out := s.runReflectWithCDN(bg, st, publishTriggerManual, &forcePurge)
 		var finishErr error
 		if out.OK {
-			if finishErr = s.saveReflectSucceeded(started); finishErr == nil {
+			if finishErr = s.saveReflectSucceeded(started, out.baseURL); finishErr == nil {
 				finishErr = scheduler.ForgetSent(bg, s.db, started)
 			}
 		}
@@ -292,6 +293,8 @@ type publishOutcome struct {
 	// Details（届いた）か Warnings（届かなかった）にも入れる。ダッシュボードの前回の反映（publish_last）は、ここから表示言語の
 	// 1行を作る（deployHookResult.Text）。
 	Notify *deployHookResult `json:"notify,omitempty"`
+	// baseURL は書き出しに使った公開サイトの URL（saveReflectSucceeded）。
+	baseURL string
 }
 
 // startReflect は反映をバックグラウンドで始める。すでに反映中なら始めずに false を返す（自動の反映: automaticTrigger
@@ -335,7 +338,7 @@ func (s *Server) beginReflect(trigger string, queue bool) (started, queued bool)
 		defer cancel()
 		out := s.runReflect(ctx, st, trigger)
 		if out.OK {
-			if err := s.saveReflectSucceeded(begun); err != nil {
+			if err := s.saveReflectSucceeded(begun, out.baseURL); err != nil {
 				s.echo.Logger.Warnf("publish: save reflect start: %v", err)
 			} else if err := scheduler.ForgetSent(ctx, s.db, begun); err != nil {
 				s.echo.Logger.Warnf("publish: forget reflected scheduled articles: %v", err)
@@ -596,6 +599,7 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 	if workersSiteURL != "" {
 		exportOpts.BaseURL = workersSiteURL
 	}
+	out.baseURL = cmp.Or(exportOpts.BaseURL, s.getBaseURL())
 	// 復元の途中のデータを書き出さないよう、完全バックアップの作成と同じく読み取りの側で排他する。
 	s.backupMu.RLock()
 	dir, rep, err := s.ExportToTemp(ctx, exportOpts)

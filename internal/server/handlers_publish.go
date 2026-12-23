@@ -507,7 +507,8 @@ func (s *Server) fillPagesBaseURL(project, pagesURL string) error {
 	return s.saveBaseURL(pagesURL)
 }
 
-// saveBaseURL は公開サイトURL（サイト基本設定の base_url）を保存し、サーバーメモリ上の値も更新する。
+// saveBaseURL は公開サイトURL（サイト基本設定の base_url）を保存し、サーバーメモリ上の値も更新する。変わっていなければ書かない（変えた日時を
+// 進めると、まだ反映していない変更に見える）。
 func (s *Server) saveBaseURL(u string) error {
 	u = strings.TrimRight(strings.TrimSpace(u), "/")
 	if u != "" {
@@ -517,8 +518,10 @@ func (s *Server) saveBaseURL(u string) error {
 		}
 		u = valid
 	}
-	if err := upsertSetting(s.db, "base_url", u); err != nil {
-		return err
+	if s.getSetting("base_url", "") != u {
+		if err := upsertSetting(s.db, "base_url", u); err != nil {
+			return err
+		}
 	}
 	s.setBaseURL(u)
 	return nil
@@ -1507,13 +1510,20 @@ func (s *Server) publishAttention(ctx context.Context, now time.Time) (attention
 	return pending, pending, nil
 }
 
-// staticChangesPending は、送信先・外部表示モードが変わったか、前回の反映で取り込めなかった公開内容があるかを調べる。
+// staticChangesPending は、送信先・外部表示モードが変わったか、前回の反映で取り込めなかった公開内容があるかを調べる。設定は、読者の見る
+// ものが変わる項目（siteSetting.shown）だけを数える。
 func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool, error) {
 	var pending bool
 	destination := s.loadPublishConfig().destinationID()
 	since := s.lastReflectStarted().UTC()
 	external := s.externalSite()
-	err := s.db.GetContext(ctx, &pending, `SELECT
+	keys, err := json.Marshal(siteSettingKeys(func(item siteSetting) bool {
+		return item.shown == shownEverywhere || item.shown == shownInPages && !external
+	}))
+	if err != nil {
+		return false, err
+	}
+	err = s.db.GetContext(ctx, &pending, `SELECT
 		NOT EXISTS (
 			SELECT 1 FROM settings WHERE key = ? AND CASE WHEN json_valid(value)
 			THEN (json_type(value, '$."index.html"') IS NULL) = ? ELSE false END
@@ -1524,15 +1534,8 @@ func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool,
 			AND (julianday(updated_at) > julianday(?) OR julianday(published_at) > julianday(?))
 		)
 		OR EXISTS (
-			SELECT 1 FROM settings WHERE julianday(updated_at) > julianday(?) AND (
-				key IN (
-					'site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag',
-					'favicon_url', 'site_og_image', 'show_author', 'site_menu', 'site_footer_menu', 'front_page', 'front_sections'
-				) OR (NOT ? AND key IN (
-					'theme', 'show_front_card_images', 'show_article_card_images', 'show_related_card_images'
-				))
-			)
-		)`, publishSettingManifestPrefix+destination, external, now.UTC(), since, since, since, external)
+			SELECT 1 FROM settings WHERE julianday(updated_at) > julianday(?) AND key IN (SELECT value FROM json_each(?))
+		)`, publishSettingManifestPrefix+destination, external, now.UTC(), since, since, since, string(keys))
 	return pending, err
 }
 

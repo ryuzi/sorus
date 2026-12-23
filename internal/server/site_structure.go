@@ -467,7 +467,7 @@ func (s *Server) loadSiteStructure(ctx context.Context) SiteStructure {
 }
 
 // structureSettings はサイト構成を保存する settings のキー（1つが、PC と公開サーバーでそろえる1項目）。
-var structureSettings = []string{settingSiteMenu, settingSiteFooterMenu, settingFrontPage, settingFrontSections}
+var structureSettings = siteSettingKeys(func(item siteSetting) bool { return item.kind == remoteDirtyStructure })
 
 // readSiteStructure は loadSiteStructure の本体（トランザクションの中からも読む）。
 func readSiteStructure(ctx context.Context, q sqlx.QueryerContext) SiteStructure {
@@ -476,7 +476,8 @@ func readSiteStructure(ctx context.Context, q sqlx.QueryerContext) SiteStructure
 		Value string `db:"value"`
 	}
 	var st SiteStructure
-	if err := sqlx.SelectContext(ctx, q, &rows, `SELECT key, value FROM settings WHERE key IN (?, ?, ?, ?)`, settingSiteMenu, settingSiteFooterMenu, settingFrontPage, settingFrontSections); err != nil {
+	query, args, err := sqlx.In(`SELECT key, value FROM settings WHERE key IN (?)`, structureSettings)
+	if err != nil || sqlx.SelectContext(ctx, q, &rows, query, args...) != nil {
 		return st
 	}
 	for _, r := range rows {
@@ -634,8 +635,11 @@ func renameStructureCategories(ctx context.Context, q dbConn, renames map[string
 	}
 	for _, table := range []string{"settings", "remote_settings"} {
 		var rows []struct{ Key, Value string }
-		if err := sqlx.SelectContext(ctx, q, &rows, `SELECT key, value FROM `+table+` WHERE key IN (?, ?, ?)`,
-			settingSiteMenu, settingSiteFooterMenu, settingFrontSections); err != nil {
+		query, args, err := sqlx.In(`SELECT key, value FROM `+table+` WHERE key IN (?)`, structureSettings)
+		if err != nil {
+			return err
+		}
+		if err := sqlx.SelectContext(ctx, q, &rows, query, args...); err != nil {
 			return err
 		}
 		for _, r := range rows {

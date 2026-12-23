@@ -1043,7 +1043,7 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 		if _, err := s.db.Exec("UPDATE settings SET updated_at = ?", baseline); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.saveReflectSucceeded(baseline); err != nil {
+		if err := s.saveReflectSucceeded(baseline, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

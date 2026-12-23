@@ -43,33 +43,44 @@ type siteSetting struct {
 	secret bool
 	// pushOnly はこの PC で変えたときだけ公開サーバーへ送り、公開サーバーからは取り込まない項目か（PC ごとの使い方でもあるもの）。
 	pushOnly bool
+	// shown は、値を変えると読者の見るものが変わるのはどこか。静的サイトの「まだ反映していない変更」を決める（staticChangesPending）。
+	shown settingShown
 }
+
+type settingShown int
+
+const (
+	shownNowhere    settingShown = iota // 読者には見えない
+	shownInPages                        // SORUS が表示する公開ページだけ
+	shownEverywhere                     // 公開ページと、ほかのサイトが表示するときに渡す記事データ・共有画像
+)
 
 // siteSettings は PC と公開サーバーでそろえる設定。画面にはこの順に並べる。
 var siteSettings = []siteSetting{
-	{key: "site_name", kind: remoteDirtyGeneral, label: "setup_site_name"},
-	{key: settingMultilingualEnabled, kind: remoteDirtyGeneral, label: "settings_general_multilingual_public_site_use_english_pages"},
-	{key: "site_name_en", kind: remoteDirtyGeneral, label: "settings_general_site_name_english"},
-	{key: settingShowAuthor, kind: remoteDirtyGeneral, label: "settings_general_show_author_names_on_articles_and"},
-	{key: "site_description", kind: remoteDirtyGeneral, label: "settings_general_site_description"},
-	{key: "site_description_en", kind: remoteDirtyGeneral, label: "settings_general_site_description_english"},
-	{key: "base_url", kind: remoteDirtyGeneral, label: "settings_general_public_site_url"},
-	{key: settingFavicon, kind: remoteDirtyGeneral, label: "settings_general_favicon_site_icon"},
-	{key: settingSiteOGImage, kind: remoteDirtyGeneral, label: "settings_general_site_og_image"},
-	{key: settingOGImageDesign, kind: remoteDirtyGeneral, label: "settings_general_og_design"},
-	{key: "copyright", kind: remoteDirtyGeneral, label: "settings_general_copyright_notice"},
-	{key: "analytics_tag", kind: remoteDirtyGeneral, label: "analytics_tag_label"},
+	{key: "site_name", kind: remoteDirtyGeneral, label: "setup_site_name", shown: shownEverywhere},
+	{key: settingMultilingualEnabled, kind: remoteDirtyGeneral, label: "settings_general_multilingual_public_site_use_english_pages", shown: shownEverywhere},
+	{key: "site_name_en", kind: remoteDirtyGeneral, label: "settings_general_site_name_english", shown: shownEverywhere},
+	{key: settingShowAuthor, kind: remoteDirtyGeneral, label: "settings_general_show_author_names_on_articles_and", shown: shownEverywhere},
+	{key: "site_description", kind: remoteDirtyGeneral, label: "settings_general_site_description", shown: shownEverywhere},
+	{key: "site_description_en", kind: remoteDirtyGeneral, label: "settings_general_site_description_english", shown: shownEverywhere},
+	{key: "base_url", kind: remoteDirtyGeneral, label: "settings_general_public_site_url", shown: shownEverywhere},
+	{key: settingFavicon, kind: remoteDirtyGeneral, label: "settings_general_favicon_site_icon", shown: shownEverywhere},
+	{key: settingSiteOGImage, kind: remoteDirtyGeneral, label: "settings_general_site_og_image", shown: shownEverywhere},
+	{key: settingOGImageDesign, kind: remoteDirtyGeneral, label: "settings_general_og_design", shown: shownEverywhere},
+	{key: "copyright", kind: remoteDirtyGeneral, label: "settings_general_copyright_notice", shown: shownEverywhere},
+	{key: "analytics_tag", kind: remoteDirtyGeneral, label: "analytics_tag_label", shown: shownInPages},
 	{key: settingAIEnabled, kind: remoteDirtyGeneral, label: "settings_ai_enabled", pushOnly: true},
 	{key: settingDeployHookURL, kind: remoteDirtyGeneral, label: "headless_hook_url", secret: true},
+	// 読者が見るサイトの有無の切り替えは、書き出したファイルの一覧から分かる（staticChangesPending）。
 	{key: settingExternalSiteURL, kind: remoteDirtyGeneral, label: "headless_external_site"},
-	{key: settingTheme, kind: remoteDirtyTheme, label: "appearance_tab_theme"},
-	{key: settingShowFrontCardImages, kind: remoteDirtyTheme, label: "card_images_front"},
-	{key: settingShowArticleCardImages, kind: remoteDirtyTheme, label: "card_images_article"},
-	{key: settingShowRelatedCardImages, kind: remoteDirtyTheme, label: "card_images_related"},
-	{key: settingSiteMenu, kind: remoteDirtyStructure, label: "structure_tab_menu"},
-	{key: settingSiteFooterMenu, kind: remoteDirtyStructure, label: "structure_footer_title"},
-	{key: settingFrontPage, kind: remoteDirtyStructure, label: "structure_front_page"},
-	{key: settingFrontSections, kind: remoteDirtyStructure, label: "structure_front_title"},
+	{key: settingTheme, kind: remoteDirtyTheme, label: "appearance_tab_theme", shown: shownInPages},
+	{key: settingShowFrontCardImages, kind: remoteDirtyTheme, label: "card_images_front", shown: shownInPages},
+	{key: settingShowArticleCardImages, kind: remoteDirtyTheme, label: "card_images_article", shown: shownInPages},
+	{key: settingShowRelatedCardImages, kind: remoteDirtyTheme, label: "card_images_related", shown: shownInPages},
+	{key: settingSiteMenu, kind: remoteDirtyStructure, label: "structure_tab_menu", shown: shownEverywhere},
+	{key: settingSiteFooterMenu, kind: remoteDirtyStructure, label: "structure_footer_title", shown: shownEverywhere},
+	{key: settingFrontPage, kind: remoteDirtyStructure, label: "structure_front_page", shown: shownEverywhere},
+	{key: settingFrontSections, kind: remoteDirtyStructure, label: "structure_front_title", shown: shownEverywhere},
 }
 
 // settingTheme は公開サイトのテーマの ID を保存する settings のキー。
@@ -228,6 +239,17 @@ func (s *Server) selectSiteSettings(ctx context.Context, q sqlx.QueryerContext, 
 		values[r.Key] = v
 	}
 	return values, nil
+}
+
+// siteSettingKeys は、サイトの設定のうち want に当てはまる項目のキーを、表の順に返す。
+func siteSettingKeys(want func(siteSetting) bool) []string {
+	var keys []string
+	for _, item := range siteSettings {
+		if want(item) {
+			keys = append(keys, item.key)
+		}
+	}
+	return keys
 }
 
 func structureKey(key string) bool {
