@@ -363,15 +363,13 @@ func (s *Server) lastReflectStarted() time.Time {
 	return time.Time{}
 }
 
-// saveReflectSucceeded は、started に始めた反映が成功したことを保存する（PendingScheduledReflects・staticChangesPending）。baseURL は
-// 書き出しに使った公開サイトの URL。反映は公開先が教えた URL を公開サイトの URL に入れることがあるため（runReflect）、今の値がこれと
-// 同じなら、もう反映したものとして記録する。
-func (s *Server) saveReflectSucceeded(started time.Time, baseURL string) error {
-	started = started.UTC()
-	if _, err := s.db.Exec("UPDATE settings SET updated_at = ? WHERE key = 'base_url' AND value = ?", started, baseURL); err != nil {
+// saveReflectSucceeded は、started に始めて content（readerContent）を送った反映が成功したことを保存する（PendingScheduledReflects・
+// staticChangesPending）。
+func (s *Server) saveReflectSucceeded(started time.Time, content string) error {
+	if err := upsertSetting(s.db, publishSettingReflected, content); err != nil {
 		return err
 	}
-	return upsertSetting(s.db, publishSettingReflectStarted, started.Format(time.RFC3339Nano))
+	return upsertSetting(s.db, publishSettingReflectStarted, started.UTC().Format(time.RFC3339Nano))
 }
 
 // quitPending は管理画面の「sorus を終了」に、確認の画面（GET DesktopQuitPath）を使うかを決める予約の数。

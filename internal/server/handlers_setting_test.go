@@ -24,7 +24,6 @@ import (
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/image"
-	"sorus/internal/publish"
 	"sorus/internal/social"
 	"sorus/internal/theme"
 	"sorus/static"
@@ -1030,30 +1029,13 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 	s := env.server
 	setReaderSite(t, s, testReaderSite)
 	adm := env.loggedIn(admin)
-	cfg := publishConfig{Kind: publishKindFolder, Folder: publishFolderConfig{Path: t.TempDir()}}
-	if err := s.savePublishConfig(cfg); err != nil {
+	if err := s.savePublishConfig(publishConfig{Kind: publishKindFolder, Folder: publishFolderConfig{Path: t.TempDir()}}); err != nil {
 		t.Fatal(err)
 	}
-	baseline := time.Now().Add(-time.Minute).UTC()
-	markReflected := func(entry string) {
-		t.Helper()
-		if err := s.savePublishManifest(cfg.destinationID(), publish.Manifest{entry: {}}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.db.Exec("UPDATE settings SET updated_at = ?", baseline); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.saveReflectSucceeded(baseline, ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	markReflected("api-data/site.json")
+	markReflected(t, s)
 	assertPending := func(want bool) {
 		t.Helper()
-		got, err := s.staticChangesPending(context.Background(), time.Now())
-		if err != nil || got != want {
-			t.Errorf("staticChangesPending() = %t, %v, want %t", got, err, want)
-		}
+		expectStaticPending(t, s, want, "static site")
 	}
 	assertPending(false)
 
@@ -1107,14 +1089,14 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 
 	// SORUS 表示へ切り替えた分は反映済みにして、外観の保存だけで反映待ちになることを確かめる。
 	setReaderSite(t, s, "")
-	markReflected("index.html")
+	markReflected(t, s)
 	assertPending(false)
 	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {theme.Default}}), "/admin/settings/theme?flash=theme_saved")
 	assertPending(false) // 変えずに保存しても、反映するものは無い。
 	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"magazine"}}), "/admin/settings/theme?flash=theme_saved")
 	assertPending(true)
 
-	markReflected("index.html")
+	markReflected(t, s)
 	assertPending(false)
 	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {"1"}}), "/admin/settings/theme?flash=card_images_saved#card-images")
 	assertPending(true)
@@ -1125,7 +1107,7 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 			func() { saveSiteImage(t, adm, item.field, "image.png", "image/png", pngBytes(t, 32, 32)) },
 			func() { saveGeneral(t, adm, url.Values{item.field + "_reset": {"1"}}) },
 		} {
-			markReflected("index.html")
+			markReflected(t, s)
 			assertPending(false)
 			change()
 			assertPending(true)

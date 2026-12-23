@@ -71,7 +71,7 @@ var siteSettings = []siteSetting{
 	{key: "analytics_tag", kind: remoteDirtyGeneral, label: "analytics_tag_label", shown: shownInPages},
 	{key: settingAIEnabled, kind: remoteDirtyGeneral, label: "settings_ai_enabled", pushOnly: true},
 	{key: settingDeployHookURL, kind: remoteDirtyGeneral, label: "headless_hook_url", secret: true},
-	// 読者が見るサイトの有無の切り替えは、書き出したファイルの一覧から分かる（staticChangesPending）。
+	// URL の値は読者に見えない。ほかのサイトが表示するかどうかの切り替えは、readerContent が数える。
 	{key: settingExternalSiteURL, kind: remoteDirtyGeneral, label: "headless_external_site"},
 	{key: settingTheme, kind: remoteDirtyTheme, label: "appearance_tab_theme", shown: shownInPages},
 	{key: settingShowFrontCardImages, kind: remoteDirtyTheme, label: "card_images_front", shown: shownInPages},

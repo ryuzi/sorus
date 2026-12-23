@@ -1510,35 +1510,6 @@ func (s *Server) publishAttention(ctx context.Context, now time.Time) (attention
 	return pending, pending, nil
 }
 
-// staticChangesPending は、送信先・外部表示モードが変わったか、前回の反映で取り込めなかった公開内容があるかを調べる。設定は、読者の見る
-// ものが変わる項目（siteSetting.shown）だけを数える。
-func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool, error) {
-	var pending bool
-	destination := s.loadPublishConfig().destinationID()
-	since := s.lastReflectStarted().UTC()
-	external := s.externalSite()
-	keys, err := json.Marshal(siteSettingKeys(func(item siteSetting) bool {
-		return item.shown == shownEverywhere || item.shown == shownInPages && !external
-	}))
-	if err != nil {
-		return false, err
-	}
-	err = s.db.GetContext(ctx, &pending, `SELECT
-		NOT EXISTS (
-			SELECT 1 FROM settings WHERE key = ? AND CASE WHEN json_valid(value)
-			THEN (json_type(value, '$."index.html"') IS NULL) = ? ELSE false END
-		)
-		OR EXISTS (
-			SELECT 1 FROM articles WHERE published_at IS NOT NULL
-			AND julianday(published_at) <= julianday(?)
-			AND (julianday(updated_at) > julianday(?) OR julianday(published_at) > julianday(?))
-		)
-		OR EXISTS (
-			SELECT 1 FROM settings WHERE julianday(updated_at) > julianday(?) AND key IN (SELECT value FROM json_each(?))
-		)`, publishSettingManifestPrefix+destination, external, now.UTC(), since, since, since, string(keys))
-	return pending, err
-}
-
 // handlePublishZip は今のサイトを書き出して Zip でダウンロードさせる（公開先の設定は使わない）。
 func (s *Server) handlePublishZip(c echo.Context) error {
 	extendDeadlines(c)

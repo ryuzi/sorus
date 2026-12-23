@@ -140,18 +140,13 @@ func TestPublishSummaryAllStates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// reflected は、いま反映が済んで未反映の変更が無い状態にする（最後の反映の開始を未来にし、マニフェストを置く）。
+	// reflected は、いま反映が済んで未反映の変更が無い状態にする。
 	reflected := func(t *testing.T, s *Server, cfg publishConfig) {
 		t.Helper()
 		if err := s.savePublishConfig(cfg); err != nil {
 			t.Fatal(err)
 		}
-		if err := upsertSetting(s.db, publishSettingManifestPrefix+cfg.destinationID(), `{"index.html":"x"}`); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.saveReflectSucceeded(time.Now().Add(time.Hour), ""); err != nil {
-			t.Fatal(err)
-		}
+		markReflected(t, s)
 	}
 	ok := &publishOutcome{OK: true, FinishedAt: time.Now()}
 	netlify := publishConfig{Kind: publishKindNetlify, Netlify: publishNetlifyConfig{SiteID: "site-1"}}
@@ -192,12 +187,8 @@ func TestPublishSummaryAllStates(t *testing.T) {
 		{name: "folder", method: publishMethodStatic, status: publishStatus{Last: ok}, setup: func(t *testing.T, s *Server) { reflected(t, s, folder) }, want: "folder"},
 		{name: "published", method: publishMethodStatic, status: publishStatus{Last: ok}, setup: func(t *testing.T, s *Server) { reflected(t, s, netlify) }, want: "published"},
 		{name: "external after reflect", method: publishMethodStatic, status: publishStatus{Last: ok}, setup: func(t *testing.T, s *Server) {
-			reflected(t, s, netlify)
 			setReaderSite(t, s, testReaderSite)
-			// データ配信（読者のサイトが別）の反映は index.html を持たない。
-			if err := upsertSetting(s.db, publishSettingManifestPrefix+netlify.destinationID(), `{"data.json":"x"}`); err != nil {
-				t.Fatal(err)
-			}
+			reflected(t, s, netlify)
 		}, want: "external"},
 		{name: "unknown", method: publishMethodStatic, status: publishStatus{Last: ok}, ctx: func() context.Context {
 			ctx, cancel := context.WithCancel(context.Background())

@@ -85,6 +85,14 @@ type FrontSection struct {
 	ArticleTag       string           `json:"article_tag,omitempty"`
 }
 
+// galleryLimit はトップページのフォトギャラリーに出す枚数。選んでいなければ6枚。
+func (section FrontSection) galleryLimit() int {
+	if section.Limit <= 0 {
+		return 6
+	}
+	return section.Limit
+}
+
 // SiteStructure はサイト構成（メニュー・フッターのサイトマップ・トップページ）。
 type SiteStructure struct {
 	Menu []MenuItem
@@ -1510,8 +1518,8 @@ func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, 
 			layout = normalizeGalleryLayout(layout)
 		}
 		limit := section.Limit
-		if section.Type == FrontSectionGallery && limit <= 0 {
-			limit = 6
+		if section.Type == FrontSectionGallery {
+			limit = section.galleryLimit()
 		}
 		view := renderedFrontSection{Type: section.Type, Page: p, Hero: body, Tag: section.Tag, Limit: limit, Title: section.Title, Layout: layout, LinkURL: section.LinkURL, LinkLabel: section.LinkLabel, SecondaryURL: section.SecondaryURL, SecondaryLabel: section.SecondaryLabel, ID: sectionID(section.Type, sectionOccurrences[section.Type])}
 		if p.Lang == "en" {

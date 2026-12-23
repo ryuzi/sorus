@@ -718,8 +718,8 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 			layout = normalizeGalleryLayout(layout)
 		}
 		limit := section.Limit
-		if section.Type == FrontSectionGallery && limit <= 0 {
-			limit = 6
+		if section.Type == FrontSectionGallery {
+			limit = section.galleryLimit()
 		}
 		view := renderedFrontSection{Type: section.Type, Page: p, Tag: section.Tag, Limit: limit, Title: section.Title, Layout: layout, LinkURL: section.LinkURL, LinkLabel: section.LinkLabel, Index: true, ID: sectionID(section.Type, sectionOccurrences[section.Type])}
 		if lang == "en" {

@@ -11,12 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"sorus/internal/article"
-	"sorus/internal/publish"
 	"sorus/internal/rag"
 )
 
@@ -71,20 +71,145 @@ func exportedFiles(t *testing.T, s *Server) map[string][32]byte {
 	return files
 }
 
-// TestStaticPendingFollowsWhatReadersSee は、静的サイトの「まだ反映していない変更」が、サイトの設定のうち、書き出したサイトの中身が
-// 変わる項目のときだけ出ることを、項目を1つずつ変えて実際の書き出しと比べて確かめる。
+// markReflected は、今の内容を反映したことにする。
+func markReflected(t *testing.T, s *Server) {
+	t.Helper()
+	content, err := s.readerContent(t.Context(), s.loadPublishConfig().destinationID(), s.getBaseURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveReflectSucceeded(time.Now(), content); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// expectStaticPending は、静的サイトに「まだ反映していない変更」があるか（want）を確かめる。
+func expectStaticPending(t *testing.T, s *Server, want bool, step string) {
+	t.Helper()
+	if pending, err := s.staticChangesPending(t.Context(), time.Now()); err != nil || pending != want {
+		t.Errorf("%s: 未反映 = %t, %v, want %t", step, pending, err, want)
+	}
+}
+
+// staticChange は、読者に見えるかもしれない変更1つ。change の後は undo（SQL）で元に戻す。
+type staticChange struct{ name, change, undo string }
+
+// staticChanges は、サイトの設定のほかに、書き出すサイトのもとになるものを、足す・変える・消す変更。同じ種類の、読者に見えるものと見えない
+// ものを並べる。
+func staticChanges() []staticChange {
+	update := func(name, table, id, column, value, old string) staticChange {
+		stmt := func(v string) string {
+			return "UPDATE " + table + " SET " + column + " = '" + v + "' WHERE id = '" + id + "'"
+		}
+		return staticChange{name + "の" + column, stmt(value), stmt(old)}
+	}
+	media := func(id, tags string) string {
+		return `INSERT INTO media (id, filename, mime_type, path_original, alt, ai_tags, taken_at) VALUES ('` + id + `', '` + id + `.webp', 'image/webp', 'uploads/` + id +
+			`.webp', '` + id + `', '` + tags + `', '2020-01-01 00:00:00');`
+	}
+	return []staticChange{
+		{"記事のあるカテゴリの名前", "UPDATE categories SET name = '変えた名前' WHERE slug = 'used'", "UPDATE categories SET name = '使用中' WHERE slug = 'used'"},
+		{"記事のあるカテゴリのスラッグ", "UPDATE categories SET slug = 'moved' WHERE slug = 'used'", "UPDATE categories SET slug = 'used' WHERE slug = 'moved'"},
+		{"記事のあるカテゴリの説明", "UPDATE categories SET description = '変えた説明' WHERE slug = 'used'", "UPDATE categories SET description = '' WHERE slug = 'used'"},
+		{"記事のあるカテゴリの英語の名前", "UPDATE categories SET name_en = 'Changed' WHERE slug = 'used'", "UPDATE categories SET name_en = '' WHERE slug = 'used'"},
+		{"記事の無いカテゴリの名前", "UPDATE categories SET name = '変えた名前' WHERE slug = 'empty'", "UPDATE categories SET name = '空' WHERE slug = 'empty'"},
+		{"記事の無いカテゴリを消す", "DELETE FROM categories WHERE slug = 'empty'", "INSERT INTO categories (name, slug) VALUES ('空', 'empty')"},
+		{"記事の無いカテゴリを足す", "INSERT INTO categories (name, slug) VALUES ('新しい', 'new')", "DELETE FROM categories WHERE slug = 'new'"},
+		{"メニューにあるカテゴリの名前", "UPDATE categories SET name = '変えた名前' WHERE slug = 'linked'", "UPDATE categories SET name = 'リンク' WHERE slug = 'linked'"},
+		{"メニューにあるカテゴリを消す", "DELETE FROM categories WHERE slug = 'linked'", "INSERT INTO categories (name, slug) VALUES ('リンク', 'linked')"},
+
+		update("トップのギャラリーの画像", "media", "top-1", "alt", "変えた代替", "top-1"),
+		update("トップのギャラリーの画像", "media", "top-1", "caption", "変えた説明", ""),
+		update("トップのギャラリーの画像", "media", "top-1", "ai_tags", "", "トップ"),
+		update("トップのギャラリーの画像の、ギャラリーに関わらないタグ:", "media", "top-1", "ai_tags", "トップ, 2020年", "トップ"),
+		update("トップのギャラリーの枚数より後の画像", "media", "top-9", "alt", "変えた代替", "top-9"),
+		update("記事のギャラリーの画像", "media", "in-article", "alt", "変えた代替", "in-article"),
+		update("記事のギャラリーの画像の、ギャラリーに関わらないタグ:", "media", "in-article", "ai_tags", "記事, 2020年", "記事"),
+		update("年別の記事のギャラリーの画像", "media", "by-year", "ai_tags", "年別, 2021年", "年別, 2020年"),
+		update("並びがばらばらのギャラリーの画像", "media", "shuffled", "alt", "変えた代替", "shuffled"),
+		update("下書きのギャラリーの画像", "media", "in-draft", "alt", "変えた代替", "in-draft"),
+		update("ギャラリーに出ない画像", "media", "other", "alt", "変えた代替", "other"),
+		update("ギャラリーに出ない画像", "media", "other", "ai_tags", "ほか", ""),
+		{"ギャラリーのタグの画像を足す", media("added", "記事"), "DELETE FROM media WHERE id = 'added'"},
+		{"タグの無い画像を足す", media("added", ""), "DELETE FROM media WHERE id = 'added'"},
+		{"ギャラリーの画像を消す", "DELETE FROM media WHERE id = 'in-article'", media("in-article", "記事")},
+
+		{"公開中の記事を直す", "UPDATE articles SET title = '変えた題', version = version + 1 WHERE id = 'shown'", "UPDATE articles SET title = '見える記事', version = version - 1 WHERE id = 'shown'"},
+		{"公開をやめる", "UPDATE articles SET status = 'draft' WHERE id = 'shown'", "UPDATE articles SET status = 'published' WHERE id = 'shown'"},
+		{"下書きを直す", "UPDATE articles SET title = '変えた題', version = version + 1 WHERE id = 'hidden'", "UPDATE articles SET version = version - 1 WHERE id = 'hidden'"},
+		{"公開中の記事の添付資料の名前", "UPDATE attachments SET filename = '変えた資料.pdf' WHERE id = 'paper'", "UPDATE attachments SET filename = '資料.pdf' WHERE id = 'paper'"},
+		{"著者の表示名", "UPDATE users SET display_name = '変えた著者' WHERE id = 'author'", "UPDATE users SET display_name = '' WHERE id = 'author'"},
+		{"記事の無い人の表示名", "UPDATE users SET display_name = '変えた人' WHERE id = 'nobody'", "UPDATE users SET display_name = '' WHERE id = 'nobody'"},
+	}
+}
+
+// seedStaticChanges は staticChanges が変えるものを入れる。
+func seedStaticChanges(t *testing.T, env *testEnv) {
+	t.Helper()
+
+	stmts := []string{
+		`INSERT INTO categories (name, slug) VALUES ('使用中', 'used'), ('空', 'empty'), ('リンク', 'linked')`,
+		`INSERT INTO users (id, username, password_hash, role) VALUES ('author', 'author', '!', 'editor'), ('nobody', 'nobody', '!', 'editor')`,
+	}
+	image := func(id, tags, taken string) {
+		stmts = append(stmts, `INSERT INTO media (id, filename, mime_type, path_original, alt, ai_tags, taken_at) VALUES ('`+id+`', '`+id+`.webp', 'image/webp', 'uploads/`+id+`.webp', '`+
+			id+`', '`+tags+`', '`+taken+` 00:00:00')`)
+	}
+	for i := range 9 {
+		image("top-"+strconv.Itoa(i+1), "トップ", "2020-02-"+strconv.Itoa(28-i))
+	}
+	image("in-article", "記事", "2020-01-01")
+	image("in-draft", "下書き", "2020-01-01")
+	image("by-year", "年別, 2020年", "2020-01-01")
+	image("shuffled", "ばらばら", "2020-01-01")
+	image("other", "", "2020-01-01")
+	for _, stmt := range stmts {
+		if _, err := env.db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	category := func(slug string) (id int64) {
+		if err := env.db.Get(&id, "SELECT id FROM categories WHERE slug = ?", slug); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	for _, a := range []struct {
+		id, status, title, gallery string
+	}{{"shown", "published", "見える記事", `tag="記事" limit="4"`}, {"hidden", "draft", "下書き", `tag="下書き"`},
+		{"years", "published", "年別", `tag="年別" year_filter="true"`}, {"random", "published", "ばらばら", `tag="ばらばら" sort="random"`}} {
+		if _, err := env.db.Exec(`INSERT INTO articles (id, title, slug, content_markdown, author_id, category_id, status, published_at)
+			VALUES (?, ?, ?, ?, 'author', ?, ?, '2024-01-01 00:00:00')`, a.id, a.title, a.id, ":::gallery "+a.gallery+"\n:::\n", category("used"), a.status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := env.db.Exec(`INSERT INTO attachments (id, article_id, filename, file_path, file_size, mime_type, uploaded_by)
+		VALUES ('paper', 'shown', '資料.pdf', 'paper.pdf', 3, 'application/pdf', 'author')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(env.server.cfg.AttachmentDir, "paper.pdf"), []byte("pdf"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		settingSiteMenu:      `[{"type":"category","target":"linked","label":"リンク先"}]`,
+		settingFrontSections: `[{"type":"gallery","tag":"トップ","limit":8},{"type":"cards","pages":["contact","research"]}]`,
+	} {
+		if err := env.server.putSetting(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestStaticPendingFollowsWhatReadersSee は、静的サイトの「まだ反映していない変更」が、書き出したサイトの中身が変わるときだけ出ることを、
+// サイトの設定・カテゴリ・画像・記事を1つずつ変えて、実際の書き出しと比べて確かめる。元に戻せば、また未反映でなくなる。
 func TestStaticPendingFollowsWhatReadersSee(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []struct{ name, readers, entry string }{
-		{"SORUS が表示", "", "index.html"},
-		{"ほかのサイトが表示", "https://readers.example.org", "api-data/site.json"},
-	} {
+	for _, mode := range []struct{ name, readers string }{{"SORUS が表示", ""}, {"ほかのサイトが表示", "https://readers.example.org"}} {
 		t.Run(mode.name, func(t *testing.T) {
 			t.Parallel()
 			env := newHeadlessTestSite(t, Config{SiteName: "はじめのサイト名", BaseURL: "https://data.example.org", ShowAuthor: true}, true).env
 			s := env.server
-			cfg := publishConfig{Kind: publishKindFolder, Folder: publishFolderConfig{Path: t.TempDir()}}
-			if err := s.savePublishConfig(cfg); err != nil {
+			if err := s.savePublishConfig(publishConfig{Kind: publishKindFolder, Folder: publishFolderConfig{Path: t.TempDir()}}); err != nil {
 				t.Fatal(err)
 			}
 			setReaderSite(t, s, mode.readers)
@@ -94,51 +219,48 @@ func TestStaticPendingFollowsWhatReadersSee(t *testing.T) {
 					Status: article.StatusPublished, PublishedAt: ago(time.Hour)})
 				setEmbedding(t, env.db, id, []float32{1, 0})
 			}
-			if _, err := s.db.Exec("UPDATE articles SET updated_at = published_at WHERE published_at IS NOT NULL"); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.savePublishManifest(cfg.destinationID(), publish.Manifest{mode.entry: {}}); err != nil {
-				t.Fatal(err)
-			}
+			seedStaticChanges(t, env)
 			changed := changedSettings(t, env)
+			markReflected(t, s)
+			before := exportedFiles(t, s)
+			check := func(name string, change, undo func() error) {
+				t.Helper()
+				expectStaticPending(t, s, false, name+"を変える前")
+				if err := change(); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				s.reloadSiteInfo()
+				visible := !maps.Equal(before, exportedFiles(t, s))
+				expectStaticPending(t, s, visible, name)
+				if err := undo(); err != nil {
+					t.Fatalf("%s: undo: %v", name, err)
+				}
+				s.reloadSiteInfo()
+				expectStaticPending(t, s, false, name+"を元に戻した後")
+			}
 			for _, item := range siteSettings {
 				value, ok := changed[item.key]
 				if !ok {
 					t.Errorf("%s: 変えた値が無い。changedSettings に足す", item.key)
 					continue
 				}
-				baseline := time.Now().Add(-time.Minute).UTC()
-				if _, err := s.db.Exec("UPDATE settings SET updated_at = ?", baseline); err != nil {
-					t.Fatal(err)
-				}
-				if err := s.saveReflectSucceeded(baseline, ""); err != nil {
-					t.Fatal(err)
-				}
-				if pending, err := s.staticChangesPending(t.Context(), time.Now()); err != nil || pending {
-					t.Fatalf("%s: pending before the change = %t, %v", item.key, pending, err)
-				}
-				before := exportedFiles(t, s)
 				old, set := s.getSetting(item.key, ""), true
 				if err := s.db.Get(&set, "SELECT count(*) > 0 FROM settings WHERE key = ?", item.key); err != nil {
 					t.Fatal(err)
 				}
-				if err := s.putSetting(item.key, value); err != nil {
-					t.Fatal(err)
-				}
-				s.reloadSiteInfo()
-				visible := !maps.Equal(before, exportedFiles(t, s))
-				if pending, err := s.staticChangesPending(t.Context(), time.Now()); err != nil || pending != visible {
-					t.Errorf("%s: 未反映 = %t, %v。書き出したサイトが変わったか = %t", item.key, pending, err, visible)
-				}
-				if set {
-					err := s.putSetting(item.key, old)
-					if err != nil {
-						t.Fatal(err)
+				check(item.key, func() error { return s.putSetting(item.key, value) }, func() error {
+					if set {
+						return s.putSetting(item.key, old)
 					}
-				} else if _, err := s.db.Exec("DELETE FROM settings WHERE key = ?", item.key); err != nil {
-					t.Fatal(err)
-				}
-				s.reloadSiteInfo()
+					_, err := s.db.Exec("DELETE FROM settings WHERE key = ?", item.key)
+					return err
+				})
+			}
+			exec := func(stmt string) func() error {
+				return func() error { _, err := s.db.Exec(stmt); return err }
+			}
+			for _, ch := range staticChanges() {
+				check(ch.name, exec(ch.change), exec(ch.undo))
 			}
 		})
 	}
@@ -152,30 +274,12 @@ func TestSavingPublishPageUnchangedIsNotPending(t *testing.T) {
 	adm := env.loggedIn(admin)
 	form := url.Values{"kind": {publishKindFolder}, "folder_path": {t.TempDir()}, "folder_site_url": {"https://site.example.org"}}
 	expectRedirect(t, adm.postForm("/admin/publish", form), "/admin/publish?flash=publish_saved_first")
-	baseline := time.Now().Add(-time.Minute).UTC()
-	if _, err := s.db.Exec("UPDATE settings SET updated_at = ?", baseline); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec("UPDATE articles SET updated_at = ?, published_at = ? WHERE published_at IS NOT NULL", baseline, baseline); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.savePublishManifest(s.loadPublishConfig().destinationID(), publish.Manifest{"index.html": {}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.saveReflectSucceeded(baseline, ""); err != nil {
-		t.Fatal(err)
-	}
-	check := func(want bool) {
-		t.Helper()
-		if pending, err := s.staticChangesPending(t.Context(), time.Now()); err != nil || pending != want {
-			t.Errorf("staticChangesPending() = %t, %v, want %t", pending, err, want)
-		}
-	}
+	markReflected(t, s)
 	expectRedirect(t, adm.postForm("/admin/publish", form), "/admin/publish?flash=publish_saved")
-	check(false)
+	expectStaticPending(t, s, false, "変えずに保存")
 	form.Set("folder_site_url", "https://moved.example.org")
 	expectRedirect(t, adm.postForm("/admin/publish", form), "/admin/publish?flash=publish_saved")
-	check(true)
+	expectStaticPending(t, s, true, "公開サイトの URL")
 }
 
 // TestReflectedSiteURLIsNotPending は、公開先が教えた URL を反映が公開サイトの URL に入れても、反映を終えた直後に「まだ反映していない変更」に
@@ -184,7 +288,6 @@ func TestReflectedSiteURLIsNotPending(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := map[string]any{"id": "site-1", "ssl_url": "https://site-1.netlify.app"}
 		if strings.Contains(r.URL.Path, "/deploys") {
-			time.Sleep(1100 * time.Millisecond) // 設定を保存した日時は秒の単位。URL を、反映を始めたのと違う秒に入れさせる。
 			body = map[string]any{"id": "dep-1", "state": "ready", "required": []string{}, "ssl_url": "https://site-1.netlify.app"}
 		}
 		_ = json.NewEncoder(w).Encode(body)
@@ -210,15 +313,10 @@ func TestReflectedSiteURLIsNotPending(t *testing.T) {
 		if got := env.setting("base_url"); got != "https://site-1.netlify.app" {
 			t.Fatalf("base_url = %q", got)
 		}
-		if pending, err := s.staticChangesPending(t.Context(), time.Now()); err != nil || pending {
-			t.Errorf("publish %d: staticChangesPending() = %t, %v, want false", i, pending, err)
-		}
+		expectStaticPending(t, s, false, "反映の直後")
 	}
-	time.Sleep(1100 * time.Millisecond)
 	if err := s.saveBaseURL("https://mine.example.org"); err != nil {
 		t.Fatal(err)
 	}
-	if pending, err := s.staticChangesPending(t.Context(), time.Now()); err != nil || !pending {
-		t.Errorf("after the user changed the URL: staticChangesPending() = %t, %v, want true", pending, err)
-	}
+	expectStaticPending(t, s, true, "利用者が変えた URL")
 }
