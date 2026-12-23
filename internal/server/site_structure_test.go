@@ -1000,12 +1000,12 @@ func TestSiteStructureSectionEditorUIAndI18n(t *testing.T) {
 		"Filter by category",
 		"All categories (newest first)",
 		`&#34;Learn more&#34; link destination (optional)`,
-		`placeholder="Learn more"`,
+		`placeholder="詳しく見る"`, // 日本語の欄は、英語の管理画面でも日本語の既定
 		`&#34;View all&#34; link destination (optional)`,
-		`placeholder="View all"`,
+		`placeholder="すべて見る"`,
 		"Secondary button destination (optional)",
 		"Secondary button text",
-		`placeholder="View details"`,
+		`placeholder="詳細を見る"`,
 		`<option value="masonry" selected>Masonry</option>`,
 		"&#43; Add section",
 	)

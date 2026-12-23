@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -1215,6 +1216,22 @@ func (view *renderedFrontSection) localizeEnglish(section FrontSection, refs str
 	view.SecondaryURL = refs.englishContentURL(section.SecondaryURL, englishFront)
 }
 
+// fillDefaults は空の見出し・ボタンの文言を、言語 lang の公開ページに出す既定の言葉にする。サイト構成の欄の
+// placeholder（settings_structure.html）も同じ i18n のキーを引き、公開ページと食い違わないようにする。
+func (view *renderedFrontSection) fillDefaults(lang string) {
+	fill := func(text *string, key string) { *text = cmp.Or(*text, i18n.Translate(lang, key)) }
+	switch view.Type {
+	case FrontSectionHero:
+		fill(&view.LinkLabel, "structure_section_hero_link_label_default")
+		fill(&view.SecondaryLabel, "structure_section_secondary_label_default")
+	case FrontSectionGallery:
+		fill(&view.Title, "structure_section_gallery_title_default")
+		fill(&view.LinkLabel, "structure_gallery_link_label_default")
+	case FrontSectionArticleList:
+		fill(&view.Title, "structure_section_article_title_default")
+	}
+}
+
 func sectionID(kind FrontSectionType, occurrence int) string {
 	name := string(kind)
 	if kind == FrontSectionArticleList {
@@ -1392,6 +1409,7 @@ func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, 
 		if p.Lang == "en" {
 			view.localizeEnglish(section, refs, front.Slug)
 		}
+		view.fillDefaults(p.Lang)
 		switch section.Type {
 		case FrontSectionCards:
 			for _, slug := range section.Pages {

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -688,10 +687,6 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 			return err
 		}
 	}
-	defaultHeading := "新着記事"
-	if lang == "en" {
-		defaultHeading = "Latest Articles"
-	}
 	sectionOccurrences := map[FrontSectionType]int{}
 	for _, section := range st.FrontSections {
 		sectionOccurrences[section.Type]++
@@ -707,8 +702,8 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 		if lang == "en" {
 			view.localizeEnglish(section, refs, "")
 		}
+		view.fillDefaults(lang)
 		if section.Type == FrontSectionArticleList {
-			view.Title = cmp.Or(view.Title, defaultHeading)
 			view.IndexArticles, view.Pagination = articles, pg
 			if section.ArticleTag != "" {
 				categoryID, err := s.articleTagCategoryID(section.ArticleTag)
@@ -726,7 +721,7 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 	p.Data = index
 	if pageNum > 1 {
 		// タブ名は、最初の記事の一覧の見出しと同じ言葉にする。
-		heading := defaultHeading
+		heading := i18n.Translate(lang, "structure_section_article_title_default")
 		if i := slices.IndexFunc(index.Sections, func(v renderedFrontSection) bool { return v.Type == FrontSectionArticleList }); i >= 0 {
 			heading = index.Sections[i].Title
 		}
