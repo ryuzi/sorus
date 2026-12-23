@@ -1,0 +1,669 @@
+package server
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+
+	"sorus/internal/article"
+	"sorus/internal/auth"
+	"sorus/internal/i18n"
+)
+
+// 複数の管理者・PC で設定を変えるときの決まり（docs/architecture/sync.md §3）を、2台の PC と公開サーバーで確かめる。
+
+// settingValues は e の項目 keys の保存した値。設定していない項目は "(未設定)"。
+func settingValues(t *testing.T, e *testEnv, keys ...string) map[string]string {
+	t.Helper()
+	out := make(map[string]string, len(keys))
+	for _, key := range keys {
+		value := "(未設定)"
+		if err := e.db.Get(&value, `SELECT value FROM settings WHERE key = ?`, key); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		out[key] = value
+	}
+	return out
+}
+
+func expectSettings(t *testing.T, where string, e *testEnv, want map[string]string) {
+	t.Helper()
+	for key, value := range want {
+		if got := settingValues(t, e, key)[key]; got != value {
+			t.Errorf("%s: %s = %q, want %q", where, key, got, value)
+		}
+	}
+}
+
+// settingLabel は項目 key の、設定の画面の見出し。
+func settingLabel(key string) string {
+	item, _ := siteSettingFor(key)
+	return i18n.Translate("ja", item.label)
+}
+
+// seedPageOnBoth は PC と公開サーバーの両方に、同じ固定ページを置く。
+func seedPageOnBoth(t *testing.T, e *remoteEnv, title, slug string) {
+	t.Helper()
+	page := article.Article{Title: title, Slug: slug, ContentMarkdown: "本文", Status: article.StatusPublished, PublishedAt: ago(time.Hour)}
+	page.ID = seedPage(t, e.local.db, page)
+	seedPage(t, e.remote.db, page)
+}
+
+// openSettings は PC の設定の画面 path を開いて、そのときの画面を返す。
+func openSettings(t *testing.T, adm *client, path string) *response {
+	t.Helper()
+	page := adm.get(path)
+	expectStatus(t, page, http.StatusOK)
+	return page
+}
+
+const (
+	generalPath    = "/admin/settings/general"
+	themePath      = "/admin/settings/theme"
+	cardImagesPath = "/admin/settings/theme/card-images"
+	structurePath  = "/admin/settings/structure"
+)
+
+// 別々の項目を変えた2台が続けて反映すると、確認なしにどちらの変更も公開サーバーに残り、もう一方の PC にも届く。
+func TestSettingsSeparateItemsAreBothKept(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	saveGeneral(t, admA, url.Values{"site_name": {"名前"}, "copyright": {"(c) 初め"}, "site_description": {"説明"}})
+	saveStructure(t, admA, "メニュー")
+	pushToServer(t, admA)
+	b, admB := joinPC(t, a)
+	syncPC(t, b)
+
+	saveGeneral(t, admA, url.Values{"site_name": {"A の名前"}, "og_image_design": {"rich"}})
+	postOpenedForm(t, admA, openSettings(t, admA, themePath), cardImagesPath, url.Values{settingShowFrontCardImages: {"1"}})
+	saveStructure(t, admA, "A のメニュー")
+	pushToServer(t, admA)
+
+	changeSetting(t, b.local.server, "copyright", "(c) B")
+	changeSetting(t, b.local.server, settingShowRelatedCardImages, "false")
+	changeSetting(t, b.local.server, settingFrontSections, frontSectionsValue(FrontSection{Type: FrontSectionArticleList, Title: "新しい記事"}))
+	pushToServer(t, admB)
+	syncPC(t, a)
+
+	menu := a.remote.setting(settingSiteMenu)
+	if !strings.Contains(menu, "A のメニュー") {
+		t.Errorf("site_menu on the server = %s", menu)
+	}
+	want := map[string]string{
+		"site_name": "A の名前", "copyright": "(c) B", "site_description": "説明", settingOGImageDesign: "rich",
+		settingShowFrontCardImages: "true", settingShowRelatedCardImages: "false",
+		settingSiteMenu: menu, settingFrontSections: frontSectionsValue(FrontSection{Type: FrontSectionArticleList, Title: "新しい記事"}),
+	}
+	expectSettings(t, "server", a.remote.testEnv, want)
+	expectSettings(t, "PC A", a.local, want)
+	expectSettings(t, "PC B", b.local, want)
+	expectDirty(t, a, "")
+	expectDirty(t, b, "")
+}
+
+// 空にした・OFF にした・メニューを空にした変更も届き、起動し直さなくても公開ページに出る。
+func TestSettingsClearedValuesReachOtherPC(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	seedPageOnBoth(t, a, "会社概要", "about")
+	saveGeneral(t, admA, url.Values{"site_description": {"消す説明"}, "copyright": {"(c) 消す"}, settingShowAuthor: {"1"}, settingMultilingualEnabled: {"1"}})
+	saveStructure(t, admA, "消すメニュー")
+	changeSetting(t, a.local.server, settingFrontPage, "about")
+	changeSetting(t, a.local.server, settingShowArticleCardImages, "true")
+	pushToServer(t, admA)
+	b, _ := joinPC(t, a)
+	syncPC(t, b)
+	expectContains(t, b.local.newClient().get("/articles").Body, "消すメニュー")
+	expectSettings(t, "PC B before", b.local, map[string]string{"site_description": "消す説明", settingShowAuthor: "1", settingMultilingualEnabled: "1", settingFrontPage: "about"})
+
+	saveGeneral(t, admA, url.Values{"site_description": {""}, "copyright": {""}, settingShowAuthor: nil, settingMultilingualEnabled: nil})
+	expectRedirect(t, admA.postForm(structurePath, structureForm(nil, "")), structurePath+"?flash=structure_saved")
+	postOpenedForm(t, admA, openSettings(t, admA, themePath), cardImagesPath, url.Values{settingShowArticleCardImages: nil})
+	pushToServer(t, admA)
+	syncPC(t, b)
+
+	want := map[string]string{"site_description": "", "copyright": "", settingShowAuthor: "0", settingMultilingualEnabled: "0",
+		settingSiteMenu: "[]", settingFrontPage: "", settingShowArticleCardImages: "false"}
+	expectSettings(t, "server", a.remote.testEnv, want)
+	expectSettings(t, "PC B", b.local, want)
+	if s := b.local.server; s.getSiteDescription() != "" || s.getShowAuthor() || s.isMultilingualEnabled() {
+		t.Error("cleared settings are not used until a restart")
+	}
+	expectNotContains(t, b.local.newClient().get("/articles").Body, "消すメニュー")
+	expectDirty(t, b, "")
+}
+
+// 独自テーマのファイルと共有画像の実体も届き、もう一方の PC の公開ページに出る。同じ ID のまま中身を変えたテーマも届く。
+func TestSettingsThemeFilesAndImageReachOtherPC(t *testing.T) {
+	t.Parallel()
+	a, _, _ := newRemoteThemeEnv(t, false)
+	admA := a.local.loggedIn(admin)
+	install := func(name string) {
+		t.Helper()
+		res := admA.postThemeZip("paper.zip", testThemeZip(t, "paper", testThemeFiles("paper", name)))
+		expectStatus(t, res, http.StatusSeeOther)
+	}
+	install("ペーパー")
+	postOpenedForm(t, admA, openSettings(t, admA, themePath), themePath, url.Values{"theme": {"paper"}})
+	page := openSettings(t, admA, generalPath)
+	form := formValues(t, page.Body, generalPath)
+	form.Del(CSRFFormField)
+	expectStatus(t, admA.postSettingsWithFile(form, "site_og_image", "banner.png", "image/png", pngBytes(t, 64, 64)), http.StatusSeeOther)
+	pushToServer(t, admA)
+
+	b, admB := joinPC(t, a)
+	syncPC(t, b)
+	b.local.server.WaitForMediaSync(t.Context()) // ファイルは記事の取り込みと別に受け取る。
+	image := a.remote.setting(settingSiteOGImage)
+	if image == "" {
+		t.Fatal("the site image did not reach the server")
+	}
+	expectSettings(t, "PC B", b.local, map[string]string{"theme": "paper", settingSiteOGImage: image})
+	if _, err := os.Stat(filepath.Join(b.local.uploadDir, strings.TrimPrefix(image, UploadURLPrefix))); err != nil {
+		t.Errorf("site image file on PC B: %v", err)
+	}
+	reader := b.local.newClient()
+	remoteThemeStylesheet(t, reader, "paper")
+	if got := metaContent(reader.get("/").Body, "og:image"); !strings.HasSuffix(got, image) {
+		t.Errorf("og:image on PC B = %q, want %s", got, image)
+	}
+	expectDirty(t, b, "")
+
+	// 中身だけを変えても、テーマの変更として届く。
+	install("新しいペーパー")
+	expectDirty(t, a, remoteDirtyTheme)
+	pushToServer(t, admA)
+	syncPC(t, b)
+	b.local.server.WaitForMediaSync(t.Context())
+	if th, ok := b.local.server.themeCatalog().Get("paper"); !ok || th.Label("ja") != "新しいペーパー" {
+		t.Errorf("theme on PC B = %v %q", ok, th.Label("ja"))
+	}
+	expectDirty(t, b, "")
+	expectContains(t, openSettings(t, admB, themePath).Body, "新しいペーパー")
+
+	// 共有画像を自動生成に戻した変更も届く。
+	saveGeneral(t, admA, url.Values{"site_og_image_reset": {"1"}})
+	pushToServer(t, admA)
+	syncPC(t, b)
+	b.local.server.WaitForMediaSync(t.Context())
+	expectSettings(t, "PC B after the reset", b.local, map[string]string{settingSiteOGImage: ""})
+}
+
+// 設定の画面を開くと、定期の同期を待たずに、ほかの PC の変更が出る。続けて開いた画面では読み直さない。
+func TestSettingsScreenShowsOtherPCsChange(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	b, admB := joinPC(t, a)
+	saveGeneral(t, admA, url.Values{"site_name": {"A が変えた名前"}})
+	pushToServer(t, admA)
+	deadline := time.Now().Add(20 * time.Second)
+	for !strings.Contains(openSettings(t, admB, generalPath).Body, "A が変えた名前") {
+		if time.Now().After(deadline) {
+			t.Fatal("the general settings screen never shows the other PC's change")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	saveGeneral(t, admA, url.Values{"site_name": {"次の名前"}})
+	pushToServer(t, admA)
+	openSettings(t, admB, generalPath)
+	b.local.server.WaitForMediaSync(t.Context())
+	expectSettings(t, "PC B within the interval", b.local, map[string]string{"site_name": "A が変えた名前"})
+}
+
+// 同じ項目を両方で変えていたら、何も変えずに重なりの一覧を返し、選んだ方の内容になる。重なっていない変更も、選ぶまで送らない。
+func TestSettingsConflictAsksAndAppliesTheChoice(t *testing.T) {
+	t.Parallel()
+	const hookA, hookB = "https://hooks.example.com/secret-a", "https://hooks.example.com/secret-b"
+	a, admA := newCategoryEnv(t)
+	saveGeneral(t, admA, url.Values{"site_name": {"名前"}, "copyright": {"(c) 初め"}, "site_description": {"説明"}})
+	saveStructure(t, admA, "メニュー")
+	changeSetting(t, a.local.server, settingDeployHookURL, "https://hooks.example.com/first")
+	createCategoryOnPC(t, admA, categoryValues("お知らせ", "news", "説明"))
+	createCategoryOnPC(t, admA, categoryValues("消す", "old", ""))
+	pushToServer(t, admA)
+	b, admB := joinPC(t, a)
+	syncPC(t, b)
+
+	saveGeneral(t, admA, url.Values{"site_name": {"A の名前"}, "copyright": {"(c) A"}})
+	saveStructure(t, admA, "A のメニュー")
+	changeSetting(t, a.local.server, settingDeployHookURL, hookA)
+	editCategoryOnPC(t, admA, a.local.db, "news", categoryValues("A のカテゴリ", "news", "説明"))
+	editCategoryOnPC(t, admA, a.local.db, "old", categoryValues("残す", "old", ""))
+	pushToServer(t, admA)
+
+	saveOnB := func() {
+		t.Helper()
+		s := b.local.server
+		changeSetting(t, s, "site_name", "B の名前")
+		changeSetting(t, s, "copyright", "(c) B")
+		changeSetting(t, s, "site_description", "B だけが変えた説明")
+		changeSetting(t, s, settingDeployHookURL, hookB)
+		changeSetting(t, s, settingSiteMenu, menuValue([]MenuItem{{Type: MenuItemURL, Label: "B のメニュー", Target: "https://b.example.jp/"}}))
+	}
+	saveOnB()
+	editCategoryOnPC(t, admB, b.local.db, "news", categoryValues("B のカテゴリ", "news", "B の説明"))
+	deleteCategoryOnPC(t, admB, b.local.db, "old")
+
+	state := func() map[string]string {
+		values := settingValues(t, a.remote.testEnv, "site_name", "copyright", "site_description", settingDeployHookURL, settingSiteMenu)
+		values["categories"] = strings.Join(categoryLines(t, a.remote.db), "\n")
+		return values
+	}
+	before := state()
+	res := admB.postJSON(testPushPath, nil, nil)
+	expectStatus(t, res, http.StatusConflict)
+	expectNotContains(t, res.Body, "secret-a", "secret-b")
+	if after := state(); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Fatalf("the server changed before the choice:\n%v\n%v", before, after)
+	}
+	conflicts := pushResult(t, admB, nil, http.StatusConflict).Conflicts
+	labels := conflictLabels(conflicts)
+	for _, key := range []string{"site_name", "copyright", settingDeployHookURL, settingSiteMenu} {
+		if label := settingLabel(key); !slices.Contains(labels, label) {
+			t.Errorf("conflicts = %q, want %q", labels, label)
+		}
+	}
+	if len(labels) != 6 {
+		t.Errorf("conflicts = %q, want 6 items (the description that only B changed is not asked)", labels)
+	}
+	for _, at := range conflicts {
+		if at.Label == settingLabel("site_name") && (at.Server.Text != "A の名前" || at.Local.Text != "B の名前") {
+			t.Errorf("site name conflict = %+v", at)
+		}
+	}
+	expectDirty(t, b, "general,category,structure")
+
+	// サイト名だけは公開サーバーの内容にし、ほかはこの PC の内容にする。
+	pushResult(t, admB, choose(conflicts, settingLabel("site_name")), http.StatusOK)
+	want := map[string]string{"site_name": "A の名前", "copyright": "(c) B", "site_description": "B だけが変えた説明", settingDeployHookURL: hookB}
+	expectSettings(t, "server", a.remote.testEnv, want)
+	expectSettings(t, "PC B", b.local, want)
+	expectCategories(t, a.remote.db, categoryLine("news", "B のカテゴリ", "B の説明", "", ""))
+	if got := a.remote.setting(settingSiteMenu); !strings.Contains(got, "B のメニュー") {
+		t.Errorf("site_menu on the server = %s", got)
+	}
+	expectDirty(t, b, "")
+	syncPC(t, a)
+	expectSettings(t, "PC A", a.local, want)
+	expectDirty(t, a, "")
+}
+
+// 選んでいる間に公開サーバーの内容がさらに変わったら、選んだ結果を使わずに、もう一度尋ねる。この PC の内容を変えていても同じ。
+func TestSettingsConflictAsksAgainWhenChanged(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	saveGeneral(t, admA, url.Values{"site_name": {"名前"}})
+	pushToServer(t, admA)
+	b, admB := joinPC(t, a)
+	syncPC(t, b)
+	saveGeneral(t, admA, url.Values{"site_name": {"A の名前"}})
+	pushToServer(t, admA)
+	changeSetting(t, b.local.server, "site_name", "B の名前")
+
+	first := pushResult(t, admB, nil, http.StatusConflict).Conflicts
+	saveGeneral(t, admA, url.Values{"site_name": {"A の次の名前"}})
+	pushToServer(t, admA)
+	second := pushResult(t, admB, choose(first), http.StatusConflict).Conflicts
+	if len(second) != 1 || second[0].Server.Text != "A の次の名前" {
+		t.Fatalf("second question = %+v", second)
+	}
+	expectSettings(t, "server", a.remote.testEnv, map[string]string{"site_name": "A の次の名前"})
+
+	changeSetting(t, b.local.server, "site_name", "B の次の名前")
+	third := pushResult(t, admB, choose(second), http.StatusConflict).Conflicts
+	if len(third) != 1 || third[0].Local.Text != "B の次の名前" {
+		t.Fatalf("third question = %+v", third)
+	}
+	pushResult(t, admB, choose(third), http.StatusOK)
+	expectSettings(t, "server", a.remote.testEnv, map[string]string{"site_name": "B の次の名前"})
+	expectDirty(t, b, "")
+}
+
+// 両方で同じ値に変えていれば尋ねない。元の値に戻した項目も、送るものが無いので尋ねない。
+func TestSettingsSameValueIsNotAsked(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	saveGeneral(t, admA, url.Values{"site_name": {"名前"}, "copyright": {"(c) 初め"}})
+	createCategoryOnPC(t, admA, categoryValues("お知らせ", "news", ""))
+	pushToServer(t, admA)
+	b, admB := joinPC(t, a)
+	syncPC(t, b)
+	saveGeneral(t, admA, url.Values{"site_name": {"同じ名前"}, "copyright": {"(c) A"}})
+	editCategoryOnPC(t, admA, a.local.db, "news", categoryValues("ニュース", "news", ""))
+	pushToServer(t, admA)
+
+	changeSetting(t, b.local.server, "site_name", "同じ名前")
+	changeSetting(t, b.local.server, "copyright", "(c) B")
+	changeSetting(t, b.local.server, "copyright", "(c) 初め")
+	editCategoryOnPC(t, admB, b.local.db, "news", categoryValues("ニュース", "news", ""))
+	pushToServer(t, admB)
+	want := map[string]string{"site_name": "同じ名前", "copyright": "(c) A"}
+	expectSettings(t, "server", a.remote.testEnv, want)
+	expectSettings(t, "PC B", b.local, want)
+	expectDirty(t, b, "")
+}
+
+// 反映の途中でこの PC に保存した変更は、反映が終わっても未反映のまま残り、次の反映で届く。
+func TestSettingsChangedDuringPushStayPending(t *testing.T) {
+	t.Parallel()
+	e, adm := newCategoryEnv(t)
+	during := func() {}
+	lost := false
+	categorySyncProxy(t, e, func() { during() }, &lost)
+	changeSetting(t, e.local.server, "site_name", "送った名前")
+	changeSetting(t, e.local.server, "copyright", "(c) 送った")
+	during = func() {
+		changeSetting(t, e.local.server, "site_name", "後から変えた名前")
+		changeSetting(t, e.local.server, settingShowAuthor, "1")
+	}
+	pushToServer(t, adm)
+	expectSettings(t, "server", e.remote.testEnv, map[string]string{"site_name": "送った名前", "copyright": "(c) 送った", settingShowAuthor: "(未設定)"})
+	expectSettings(t, "PC", e.local, map[string]string{"site_name": "後から変えた名前", settingShowAuthor: "1"})
+	expectDirty(t, e, "general")
+	during = func() {}
+	pushToServer(t, adm)
+	expectSettings(t, "server", e.remote.testEnv, map[string]string{"site_name": "後から変えた名前", settingShowAuthor: "1"})
+	expectDirty(t, e, "")
+}
+
+// 公開サーバーが受け取った後に応答が届かなくても、もう一度押せば同じ結果になる。重なりで選んだ後でも、同じことを尋ね直さない。
+func TestSettingsPushAgainAfterLostResponse(t *testing.T) {
+	t.Parallel()
+	e, adm := newCategoryEnv(t)
+	lost := false
+	categorySyncProxy(t, e, func() {}, &lost)
+	saveGeneral(t, adm, url.Values{"site_name": {"名前"}, "copyright": {"(c) 初め"}})
+	saveStructure(t, adm, "メニュー")
+	pushToServer(t, adm)
+
+	saveGeneral(t, adm, url.Values{"site_name": {"次の名前"}, "copyright": {""}})
+	saveStructure(t, adm, "次のメニュー")
+	changeSetting(t, e.remote.server, "site_name", "ほかの管理者の名前")
+	conflicts := pushResult(t, adm, nil, http.StatusConflict).Conflicts
+	lost = true
+	pushResult(t, adm, choose(conflicts), http.StatusBadGateway)
+	expectDirty(t, e, "general,structure")
+	lost = false
+	pushToServer(t, adm)
+	expectSettings(t, "server", e.remote.testEnv, map[string]string{"site_name": "次の名前", "copyright": ""})
+	if got := e.remote.setting(settingSiteMenu); !strings.Contains(got, "次のメニュー") {
+		t.Errorf("site_menu on the server = %s", got)
+	}
+	expectDirty(t, e, "")
+}
+
+// 初めて公開サーバーを作った人が、使い込んだ PC から反映しても、質問を並べない。
+func TestSettingsFirstPushToNewServerAsksNothing(t *testing.T) {
+	t.Parallel()
+	e := newRemoteEnv(t)
+	adm := e.local.loggedIn(admin)
+	saveGeneral(t, adm, url.Values{"site_name": {"使い込んだサイト"}, "copyright": {"(c) 初め"}, settingShowAuthor: {"1"}})
+	saveStructure(t, adm, "メニュー")
+	postOpenedForm(t, adm, openSettings(t, adm, themePath), themePath, url.Values{"theme": {"magazine"}})
+	postOpenedForm(t, adm, openSettings(t, adm, themePath), cardImagesPath, url.Values{settingShowFrontCardImages: {"1"}})
+	createCategoryOnPC(t, adm, categoryValues("お知らせ", "news", ""))
+	editCategoryOnPC(t, adm, e.local.db, "uncategorized", categoryValues("その他", "other", ""))
+	e.configure("root", auth.RoleAdmin)
+	expectDirty(t, e, "general,category,theme,structure")
+	pushToServer(t, adm)
+	expectSettings(t, "server", e.remote.testEnv, map[string]string{"site_name": "使い込んだサイト", "copyright": "(c) 初め",
+		settingShowAuthor: "1", "theme": "magazine", settingShowFrontCardImages: "true"})
+	expectDirty(t, e, "")
+}
+
+// 同じ公開サーバーにつなぎ直しても、最後にそろった値を覚えている。別の公開サーバーにつないだら、違う項目だけを尋ねる。
+func TestSettingsReconnectAndOtherServer(t *testing.T) {
+	t.Parallel()
+	e, adm := newCategoryEnv(t)
+	saveGeneral(t, adm, url.Values{"site_name": {"名前"}, "copyright": {"(c) 初め"}, "site_description": {"説明"}})
+	pushToServer(t, adm)
+	changeSetting(t, e.remote.server, "copyright", "(c) ほかの管理者")
+	e.configure("root2", auth.RoleAdmin) // 同じ公開サーバーの、新しい招待。
+	expectDirty(t, e, "")
+	syncPC(t, e)
+	expectSettings(t, "PC after reconnecting", e.local, map[string]string{"site_name": "名前", "copyright": "(c) ほかの管理者"})
+
+	next := newSyncEnv(t)
+	changeSetting(t, next.server, "site_name", "別のサイト")
+	changeSetting(t, next.server, "copyright", "(c) ほかの管理者")
+	if err := e.local.server.saveRemoteConfig(remoteConfig{URL: next.srv.URL, SyncPath: next.server.cfg.SyncAPIPath, Token: next.token("root", auth.RoleAdmin)}); err != nil {
+		t.Fatal(err)
+	}
+	pushChoosingThisPC(t, adm, settingLabel("site_name"))
+	expectSettings(t, "other server", next.testEnv, map[string]string{"site_name": "名前", "copyright": "(c) ほかの管理者", "site_description": "説明"})
+	expectDirty(t, e, "")
+}
+
+// 開いたままの画面を保存しても、その間に取り込んだ値を古い値に戻さず、利用者がその画面で変えた項目だけを保存する。
+func TestStaleSettingsScreensKeepReceivedValues(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	saveGeneral(t, admA, url.Values{"site_name": {"名前"}, "copyright": {"(c) 初め"}, "site_description": {"1行目\n2行目"}})
+	saveStructure(t, admA, "メニュー")
+	postOpenedForm(t, admA, openSettings(t, admA, themePath), themePath, url.Values{"theme": {"docs"}})
+	createCategoryOnPC(t, admA, fullCategoryValues("お知らせ", "news", "説明", "News", "About"))
+	pushToServer(t, admA)
+	b, admB := joinPC(t, a)
+	syncPC(t, b)
+	editPath := fmt.Sprintf("%s/%d/edit", categorySettingsPath, categoryID(t, b.local.db, "news"))
+	general, appearance, structure, category := openSettings(t, admB, generalPath), openSettings(t, admB, themePath), openSettings(t, admB, structurePath), openSettings(t, admB, editPath)
+	b.local.server.WaitForMediaSync(t.Context())
+
+	saveGeneral(t, admA, url.Values{"site_name": {"A の名前"}, settingShowAuthor: {"1"}, "site_description": {"A の説明"}})
+	saveStructure(t, admA, "A のメニュー")
+	postOpenedForm(t, admA, openSettings(t, admA, themePath), themePath, url.Values{"theme": {"magazine"}})
+	postOpenedForm(t, admA, openSettings(t, admA, themePath), cardImagesPath, url.Values{settingShowFrontCardImages: {"1"}})
+	editCategoryOnPC(t, admA, a.local.db, "news", fullCategoryValues("A のカテゴリ", "news", "説明", "News", "About"))
+	pushToServer(t, admA)
+	syncPC(t, b)
+
+	postOpenedForm(t, admB, general, generalPath, url.Values{"copyright": {"(c) B"}})
+	postOpenedForm(t, admB, appearance, themePath, nil)
+	postOpenedForm(t, admB, appearance, cardImagesPath, url.Values{settingShowRelatedCardImages: nil})
+	postOpenedForm(t, admB, structure, structurePath, nil)
+	postOpenedForm(t, admB, category, editPath, url.Values{"description": {"B の説明"}})
+
+	want := map[string]string{"site_name": "A の名前", "copyright": "(c) B", "site_description": "A の説明", settingShowAuthor: "1",
+		"theme": "magazine", settingShowFrontCardImages: "true", settingShowRelatedCardImages: "false",
+		settingSiteMenu: a.remote.setting(settingSiteMenu)}
+	expectSettings(t, "PC B", b.local, want)
+	expectCategories(t, b.local.db, categoryLine("news", "A のカテゴリ", "B の説明", "News", "About"))
+	expectDirty(t, b, "general,category,theme")
+	pushToServer(t, admB)
+	expectSettings(t, "server", a.remote.testEnv, want)
+	expectCategories(t, a.remote.db, categoryLine("news", "A のカテゴリ", "B の説明", "News", "About"))
+}
+
+// 開いた画面を何も変えずに保存しても、どの項目も変えたことにならない（前の版で保存した、欄の少ない値でも）。
+func TestUnchangedSettingsScreensSaveNothing(t *testing.T) {
+	t.Parallel()
+	e, adm := newCategoryEnv(t)
+	seedPageOnBoth(t, e, "会社概要", "about")
+	createCategoryOnPC(t, adm, categoryValues("お知らせ", "news", ""))
+	for key, value := range map[string]string{
+		"site_name": " 前後に空白 ", "site_description": "1行目\n2行目", "analytics_tag": "<script>\n  a()\n</script>\n",
+		settingSiteMenu:       `[{"type":"page","target":"about"},{"type":"group","label":"まとめ","children":[{"type":"category","target":"news","label":"新着"},{"type":"url","target":"https://example.com/","label":"外部","label_en":"Out"}]},{"type":"articles"}]`,
+		settingSiteFooterMenu: `[{"type":"group","label":"案内","children":[{"type":"page","target":"about"}]}]`,
+		settingFrontPage:      "about",
+		settingFrontSections: `[{"type":"hero","link_url":"/articles","link_label":"読む"},{"type":"gallery","tag":"風景"},` +
+			`{"type":"article_list","article_tag":"news","title":"新着"},{"type":"cards","pages":["about"]}]`,
+	} {
+		if err := upsertSetting(e.local.db, key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.local.server.reloadSiteInfo()
+	read := func() []string {
+		var rows []string
+		for _, item := range siteSettings {
+			rows = append(rows, item.key+"="+settingValues(t, e.local, item.key)[item.key])
+		}
+		return rows
+	}
+	before := read()
+	postOpenedForm(t, adm, openSettings(t, adm, generalPath), generalPath, nil)
+	postOpenedForm(t, adm, openSettings(t, adm, themePath), themePath, nil)
+	postOpenedForm(t, adm, openSettings(t, adm, themePath), cardImagesPath, nil)
+	postOpenedForm(t, adm, openSettings(t, adm, structurePath), structurePath, nil)
+	for i, line := range read() {
+		if line != before[i] {
+			t.Errorf("saving unchanged screens wrote %s", line)
+		}
+	}
+}
+
+// AI 機能の ON/OFF は PC ごとの使い方でもあるため、ほかの PC には取り込まない。この PC で変えたときだけ公開サーバーへ送る。
+func TestAIEnabledIsNotReceivedByOtherPCs(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	b, admB := joinPC(t, a)
+	expectStatus(t, admA.postForm("/admin/settings/ai-integrations", url.Values{"ai_enabled": {"0"}}), http.StatusSeeOther)
+	expectDirty(t, a, "general")
+	pushToServer(t, admA)
+	syncPC(t, b)
+	expectSettings(t, "server", a.remote.testEnv, map[string]string{settingAIEnabled: "0"})
+	expectSettings(t, "PC B", b.local, map[string]string{settingAIEnabled: "(未設定)"})
+	expectDirty(t, b, "")
+	changeSetting(t, b.local.server, "copyright", "(c) B")
+	pushToServer(t, admB)
+	expectSettings(t, "server after B pushed", a.remote.testEnv, map[string]string{settingAIEnabled: "0", "copyright": "(c) B"})
+}
+
+// 前の版の DB から上げた PC。未反映の印が無かった種類の項目は公開サーバーの値を取り込み、印のあった種類で値の違う項目は尋ねる。
+// 接続していなければ、つないだときに違う項目だけを尋ねる。
+func TestSettingsUpgradeFromPreviousVersion(t *testing.T) {
+	t.Parallel()
+	serverMenu := menuValue([]MenuItem{{Type: MenuItemArticles, Label: "記事"}})
+	for _, tc := range []struct{ name, marks string }{{"no marks", ""}, {"marked", `["general","structure"]`}, {"not connected", "-"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _ := newCategoryEnv(t)
+			pc, server := newDBAt(t, e.local, 24), newDBAt(t, e.remote.testEnv, 24)
+			set := func(db *sqlx.DB, kv ...string) {
+				t.Helper()
+				for i := 0; i < len(kv); i += 2 {
+					if err := upsertSetting(db, kv[i], kv[i+1]); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			set(server, "site_name", "公開中の名前", "copyright", "", "theme", "magazine", settingSiteMenu, serverMenu)
+			set(pc, "site_name", "PC の名前", "copyright", "(c) PC", "site_description", "PC だけの説明", "theme", "docs", settingSiteMenu, "[]")
+			cfg := e.local.server.loadRemoteConfig()
+			if tc.marks != "-" {
+				set(pc, remoteSettingURL, cfg.URL, remoteSettingSyncPath, cfg.SyncPath, remoteSettingToken, cfg.Token)
+			}
+			if tc.marks != "" && tc.marks != "-" {
+				set(pc, remoteSettingDirty, tc.marks)
+			}
+			restoreInto(t, e.remote.testEnv, server)
+			restoreInto(t, e.local, pc)
+			adm := e.local.loggedIn(admin)
+			if tc.marks == "-" {
+				expectDirty(t, e, "")
+				if err := e.local.server.saveRemoteConfig(cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			syncPC(t, e)
+			var want map[string]string
+			switch tc.name {
+			case "no marks":
+				want = map[string]string{"site_name": "公開中の名前", "copyright": "", "theme": "magazine", settingSiteMenu: serverMenu}
+			case "marked":
+				expectSettings(t, "PC keeps marked kinds", e.local, map[string]string{"site_name": "PC の名前", "theme": "magazine", settingSiteMenu: "[]"})
+				pushChoosingThisPC(t, adm, settingLabel("site_name"), settingLabel("copyright"), settingLabel(settingSiteMenu))
+				want = map[string]string{"site_name": "PC の名前", "copyright": "(c) PC", "theme": "magazine", settingSiteMenu: "[]"}
+			case "not connected":
+				pushChoosingThisPC(t, adm, settingLabel("site_name"), settingLabel("copyright"), settingLabel("theme"), settingLabel(settingSiteMenu))
+				want = map[string]string{"site_name": "PC の名前", "copyright": "(c) PC", "theme": "docs", settingSiteMenu: "[]"}
+			}
+			if tc.name == "no marks" {
+				pushToServer(t, adm)
+			}
+			want["site_description"] = "PC だけの説明"
+			expectSettings(t, "PC", e.local, want)
+			expectSettings(t, "server", e.remote.testEnv, want)
+			expectDirty(t, e, "")
+		})
+	}
+}
+
+// 設定を反映できない編集者の招待の PC では、公開サイトの設定を変える画面・直接の POST・MCP のどれでも、届かない変更ができない。
+// この PC だけの設定と、公開サーバーにまだ無いカテゴリは変えられる。
+func TestEditorPCCannotChangeSiteSettings(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	saveGeneral(t, admA, url.Values{"site_name": {"公開中の名前"}, "copyright": {"(c) 公開中"}})
+	saveStructure(t, admA, "メニュー")
+	createCategoryOnPC(t, admA, categoryValues("お知らせ", "news", ""))
+	pushToServer(t, admA)
+	b, admB := joinPC(t, a)
+	b.local.allowMCPReaderActions("cms_update_site_structure", "cms_activate_theme", "cms_install_theme", "cms_uninstall_theme")
+	// 前の版で残った届かない変更は、次の取り込みで公開サーバーの値にそろう。
+	changeSetting(t, b.local.server, "site_name", "届かない名前")
+	changeSetting(t, b.local.server, "site_description", "届かない説明")
+	changeSetting(t, b.local.server, "theme", "docs")
+	b.configure("hanako", auth.RoleEditor)
+	expectDirty(t, b, "")
+	syncPC(t, b)
+	want := settingValues(t, a.remote.testEnv, "site_name", "copyright", "site_description", "theme", settingSiteMenu, settingFrontSections)
+	expectSettings(t, "PC B after the sync", b.local, want)
+
+	general := openSettings(t, admB, generalPath)
+	expectNotContains(t, general.Body, `name="site_name"`, `name="copyright"`, `name="site_og_image"`)
+	form := generalSettingsForm()
+	form.Set("site_name", "届かない名前")
+	expectStatus(t, admB.postForm(generalPath, form), http.StatusForbidden)
+	for _, path := range []string{themePath, structurePath, "/admin/settings/theme/preview"} {
+		expectStatus(t, admB.get(path), http.StatusForbidden)
+	}
+	for path, form := range map[string]url.Values{
+		themePath: {"theme": {"docs"}}, cardImagesPath: {settingShowFrontCardImages: {"1"}}, structurePath: structureForm(nil, ""),
+		"/admin/settings/theme/uninstall": {"theme_id": {"paper"}}, "/admin/settings/theme/install-url": {"url": {"https://example.com/a.zip"}},
+		"/admin/publish/headless": {"external_site_url": {"https://reader.example.jp"}},
+	} {
+		if res := admB.postForm(path, form); res.StatusCode != http.StatusForbidden {
+			t.Errorf("POST %s: status %d, want 403", path, res.StatusCode)
+		}
+	}
+	hub := admB.get("/admin/settings")
+	expectNotContains(t, hub.Body, `href="`+themePath+`"`, `href="`+structurePath+`"`)
+
+	token := issueMCPToken(admB, "editor PC", "30")
+	refused := i18n.Translate("ja", "site_settings_read_only")
+	for name, args := range map[string]map[string]any{
+		"cms_update_site_structure": {"site_menu": []any{}}, "cms_activate_theme": {"theme_id": "docs"},
+		"cms_uninstall_theme": {"theme_id": "docs"}, "cms_install_theme": {"url": "https://example.com/a.zip"},
+	} {
+		if isErr, text := b.local.mcpToolJSON(token, name, args, nil); !isErr || !strings.Contains(text, refused) {
+			t.Errorf("%s = %v %q, want the change refused", name, isErr, text)
+		}
+	}
+	expectSettings(t, "PC B after refused changes", b.local, want)
+	expectDirty(t, b, "")
+
+	// この PC にだけあるカテゴリは、追加・編集・削除できる。
+	createCategoryOnPC(t, admB, categoryValues("自分の", "mine", ""))
+	editCategoryOnPC(t, admB, b.local.db, "mine", categoryValues("自分用", "mine", ""))
+	deleteCategoryOnPC(t, admB, b.local.db, "mine")
+	expectCategories(t, b.local.db, categoryLine("news", "お知らせ", "", "", ""))
+
+	// 公開サーバーにつないでいない PC の動きは変わらない。
+	if err := b.local.server.saveRemoteConfig(remoteConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	saveGeneral(t, admB, url.Values{"site_name": {"この PC の名前"}})
+	saveStructure(t, admB, "この PC のメニュー")
+	editCategoryOnPC(t, admB, b.local.db, "news", categoryValues("ニュース", "news", ""))
+	expectSettings(t, "disconnected PC", b.local, map[string]string{"site_name": "この PC の名前"})
+}
