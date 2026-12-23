@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"sorus/internal/auth"
 )
@@ -688,6 +690,47 @@ func TestReconnectingChecksAtOnce(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// 前の接続先の取り込みが返ってこないうちにつなぎ直しても、その終わりを待たずに、新しい接続先をすぐに確かめる。後から返ってきた前の接続先の
+// 応答は使わない。
+func TestReconnectingDoesNotWaitForPreviousServer(t *testing.T) {
+	t.Parallel()
+	p := newGalleryPCs(t, auth.RoleAdmin)
+	answer := make(chan struct{})
+	release := sync.OnceFunc(func() { close(answer) })
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-answer
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	onCleanup(t, slow.Close)
+	onCleanup(t, release)
+	s := p.b.local.server
+	cfg := s.loadRemoteConfig()
+	cfg.URL = slow.URL
+	if err := s.saveRemoteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/admin/media", "/admin/settings/general"} {
+		expectStatus(t, p.admB.get(path), http.StatusOK)
+	}
+	code, _ := p.b.inviteFor("hanako", auth.RoleAdmin)
+	expectStatus(t, p.admB.postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}}), http.StatusSeeOther)
+	checked := func() bool {
+		unchecked := p.b.local.countRows(`SELECT COUNT(*) FROM remote_media WHERE on_server IS NULL`)
+		return unchecked == 0 && p.b.local.remoteDirtyList() == ""
+	}
+	for deadline := time.Now().Add(5 * time.Second); !checked() && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !checked() {
+		t.Errorf("the new server is not checked while the previous one does not answer: dirty = %q", p.b.local.remoteDirtyList())
+	}
+	release()
+	waitMedia(t, p.b)
+	if !checked() {
+		t.Errorf("dirty = %q after the previous server answered", p.b.local.remoteDirtyList())
 	}
 }
 

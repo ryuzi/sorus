@@ -53,7 +53,7 @@ type remoteSyncState struct {
 	// run は SyncPublishedFromRemote を同時に1つだけ動かす。
 	run sync.Mutex
 
-	// mu はバックグラウンドの取り込み（jobs・inflight・workers・idle・pulledAt）を守る。
+	// mu はバックグラウンドの取り込み（jobs・inflight・running・workers・idle・pulledAt）を守る。
 	mu sync.Mutex
 	// externalSiteKey は外部表示を確認した接続の鍵（mu で保護）。PC の設定とは別に保持する。
 	externalSiteKey string
@@ -62,6 +62,8 @@ type remoteSyncState struct {
 	// inflight は待ち行列にあるか動いている取り込みの名前（remoteJob.key）と、終わったときに閉じる channel。同じ取り込みを
 	// 二重に動かさず、終わりを待てるようにする。
 	inflight map[string]chan struct{}
+	// running は待ち行列にあるか動いている取り込みの数（forgetPulls で inflight から外したものも含む）。
+	running int
 	// workers は待ち行列を動かしている goroutine の数（remoteMediaWorkers まで）。
 	workers int
 	// idle は取り込みがある間だけあり、すべて終わると閉じる（WaitForMediaSync が待つ）。
@@ -70,10 +72,11 @@ type remoteSyncState struct {
 	pulledAt map[string]time.Time
 }
 
-// remoteJob はバックグラウンドの取り込み1つ。key は同じ取り込みを重ねないための名前（remoteFileJobKey など）。
+// remoteJob はバックグラウンドの取り込み1つ。key は同じ取り込みを重ねないための名前（remoteFileJobKey など）、done は終わったときに閉じる。
 type remoteJob struct {
-	key string
-	run func()
+	key  string
+	run  func()
+	done chan struct{}
 }
 
 // バックグラウンドの取り込みの名前（remoteJob.key）。
@@ -108,10 +111,11 @@ func (s *Server) startRemoteJob(key string, pooled bool, run func()) (done <-cha
 	}
 	ch := make(chan struct{})
 	st.inflight[key] = ch
+	st.running++
 	if st.idle == nil {
 		st.idle = make(chan struct{})
 	}
-	job := remoteJob{key: key, run: run}
+	job := remoteJob{key: key, run: run, done: ch}
 	if !pooled {
 		go s.runRemoteJob(job)
 		return ch, true
@@ -147,11 +151,11 @@ func (s *Server) runRemoteJob(job remoteJob) {
 		st := &s.remoteSync
 		st.mu.Lock()
 		defer st.mu.Unlock()
-		if ch, ok := st.inflight[job.key]; ok {
-			close(ch)
+		close(job.done)
+		if st.inflight[job.key] == job.done {
 			delete(st.inflight, job.key)
 		}
-		if len(st.inflight) == 0 && st.idle != nil {
+		if st.running--; st.running == 0 && st.idle != nil {
 			close(st.idle)
 			st.idle = nil
 		}
@@ -183,11 +187,13 @@ func (s *Server) startRemotePull(key string, start func() <-chan struct{}) <-cha
 	return start()
 }
 
-// forgetPulls は、画面を開いたときの取り込みを始めた時刻を忘れる。接続先が変わったら、間隔を空けずに新しい接続先を確かめる。
+// forgetPulls は、始めた取り込みを忘れる。接続が変わったら、前の接続の取り込みがまだ動いていても、その終わりを待つ
+// 代わりに、間隔を空けずに確かめ直す（前の接続の応答は使わない。errRemoteChanged）。
 func (st *remoteSyncState) forgetPulls() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.pulledAt = nil
+	clear(st.inflight)
 }
 
 // checkNewRemote は、つないだばかりの公開サーバーの設定・カテゴリと画像を取り込む。確かめるまでは、公開サーバーと同じものも未反映に見え、

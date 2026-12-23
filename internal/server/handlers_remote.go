@@ -1169,7 +1169,8 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
-	changed := s.getSetting(remoteSettingURL, "") != cfg.URL
+	prev := s.loadRemoteConfig()
+	changed := prev.URL != cfg.URL
 	tx, err := s.db.Beginx()
 	if err != nil {
 		return err
@@ -1201,6 +1202,8 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	}
 	if changed {
 		s.remoteDestinationRev++
+	}
+	if prev != cfg {
 		s.remoteSync.forgetPulls()
 	}
 	return nil
