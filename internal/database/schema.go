@@ -151,10 +151,18 @@ func addArticleVersionAndUserActivity(ctx context.Context, conn *sqlx.Conn) erro
 }
 
 // addMediaSyncState は media に、この PC で変えた説明（代替テキスト・キャプション・タグ）をまだ公開サーバーへ送っていない
-// 印 local_dirty_meta が無ければ足す（schemaV22）。既存の行は 0（送っていない変更なし）になる。
+// 印 local_dirty_meta が無ければ足す（schemaV22）。それまでの版は、どれかの画像が未反映だという印（remote_dirty_settings の media）だけを
+// 持つ。その印か、読めない形の印があれば、どの画像かは分からないため、既存の行のすべてに印を付ける。無ければ 0（送っていない変更なし）になる。
 // 列が先に足されている DB でも失敗しないよう、pragma_table_info で有無を確かめてから足す。
 func addMediaSyncState(ctx context.Context, conn *sqlx.Conn) error {
-	return addMissingColumns(ctx, conn, "media", []columnDef{{"local_dirty_meta", "INTEGER NOT NULL DEFAULT 0"}})
+	if err := addMissingColumns(ctx, conn, "media", []columnDef{{"local_dirty_meta", "INTEGER NOT NULL DEFAULT 0"}}); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE media SET local_dirty_meta = 1 WHERE EXISTS (SELECT 1 FROM settings
+		WHERE key = 'remote_dirty_settings' AND value <> '' AND (value LIKE '%"media"%' OR iif(json_valid(value), json_type(value), '') <> 'array'))`); err != nil {
+		return fmt.Errorf("mark unsent media: %w", err)
+	}
+	return nil
 }
 
 // importedPagePrefix は WordPress の固定ページの旧 URL（/?page_id=<ID>）。

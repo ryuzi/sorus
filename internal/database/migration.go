@@ -374,7 +374,7 @@ const schemaV21 = `ALTER TABLE articles ADD COLUMN remote_author_id TEXT NOT NUL
 //     送っていない）。印のある記録は、公開サーバーから取り込むときに説明を上書きしない。列の有無を確かめてから足すため、
 //     列の追加は addMediaSyncState（migrationHooks）で行う。
 //
-// 既存の行は変えず（media の既存の行は送っていない変更なし）、表が先にあっても失敗しない。
+// 表が先にあっても失敗しない。
 const schemaV22 = `
 CREATE TABLE IF NOT EXISTS media_tombstones (
     media_id          TEXT PRIMARY KEY,

@@ -626,6 +626,50 @@ func TestSettingsUpgradeFromPreviousVersion(t *testing.T) {
 	}
 }
 
+// 前の版（v0.25.0）で反映し終えてから上げたサイトは、何も変えていなければ、どの PC にも未反映を出さない。前の版は、だれも設定していない
+// 項目にも行を書いていた（基本設定の画面は入力しなかった欄を空で、「はじめに」での参加はホスト名・空の構成・公開サーバーの既定の値を）。
+// その行は公開サーバーには無い。前の版が送らなかった英語のサイト名は、入力してあれば未反映で、尋ねずに届く。
+func TestSettingsUpgradeShowsOnlyWhatIsUnsent(t *testing.T) {
+	t.Parallel()
+	sent := []string{"site_name", "学校", "site_description", "学校の案内", "copyright", "", "analytics_tag", "", settingShowAuthor, "1", settingMultilingualEnabled, "0"}
+	form := append([]string{"site_name_en", "", "site_description_en", "", "base_url", "", settingDeployHookURL, "", settingExternalSiteURL, ""}, sent...)
+	for _, tc := range []struct {
+		name       string
+		server, pc []string
+		dirty      string
+	}{
+		{name: "saved the form", server: sent, pc: form},
+		{name: "joined on setup", pc: []string{"site_name", "127.0.0.1", settingSiteMenu, "[]", settingFrontSections, "[]", settingShowAuthor, "0", settingMultilingualEnabled, "0", settingOGImageDesign, "clean"}},
+		{name: "english name", server: sent, pc: append(slices.Clone(form), "site_name_en", "School"), dirty: "general"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, _ := newCategoryEnv(t)
+			pc, server := newDBAt(t, e.local, 23), newDBAt(t, e.remote.testEnv, 23)
+			cfg := e.local.server.loadRemoteConfig()
+			for db, rows := range map[*sqlx.DB][]string{server: tc.server,
+				pc: append(slices.Clone(tc.pc), remoteSettingURL, cfg.URL, remoteSettingSyncPath, cfg.SyncPath, remoteSettingToken, cfg.Token)} {
+				for i := 0; i < len(rows); i += 2 {
+					if err := upsertSetting(db, rows[i], rows[i+1]); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			restoreInto(t, e.remote.testEnv, server)
+			restoreInto(t, e.local, pc)
+			adm := e.local.loggedIn(admin)
+			expectDirty(t, e, "")
+			syncPC(t, e)
+			expectDirty(t, e, tc.dirty)
+			if tc.dirty != "" {
+				pushToServer(t, adm)
+				expectSettings(t, "server", e.remote.testEnv, map[string]string{"site_name_en": "School"})
+				expectDirty(t, e, "")
+			}
+		})
+	}
+}
+
 // 設定を反映できない編集者の招待の PC では、公開サイトの設定を変える画面・直接の POST・MCP のどれでも、届かない変更ができない。
 // この PC だけの設定と、公開サーバーにまだ無いカテゴリは変えられる。
 func TestEditorPCCannotChangeSiteSettings(t *testing.T) {

@@ -97,31 +97,51 @@ func TestMigrateV22ToleratesExistingColumnAndTable(t *testing.T) {
 	}
 }
 
+// 画像ごとの印の無い版（v0.20.0 まで）は、画像のどれかが未反映だという印だけを持つ。v22 は、どの画像かが分からないため、すべての画像に印を
+// 付ける。読めない形の印も、画像が未反映かもしれないものとして扱う。
+func TestMigrateV22MarksMediaOfUnsentKind(t *testing.T) {
+	for _, tc := range []struct {
+		dirty string
+		want  int
+	}{
+		{"", 0}, {`["general"]`, 0}, {`["general","media"]`, 2}, {`general,media`, 2}, {`["media"`, 2},
+	} {
+		db := openMigratedTo(t, "v21.db", 21)
+		mustExec(t, db, `INSERT INTO media (id, filename, path_original, mime_type) VALUES
+			('a', 'a.jpg', 'uploads/a-original.webp', 'image/webp'), ('b', 'b.jpg', 'uploads/b-original.webp', 'image/webp')`)
+		mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_dirty_settings', ?)`, tc.dirty)
+		if err := MigrateTo(db, 22); err != nil {
+			t.Fatalf("Migrate v21 -> v22: %v", err)
+		}
+		var marked int
+		if err := db.Get(&marked, `SELECT COUNT(*) FROM media WHERE local_dirty_meta = 1`); err != nil || marked != tc.want {
+			t.Errorf("mark %q: marked media = %d (%v), want %d", tc.dirty, marked, err, tc.want)
+		}
+	}
+}
+
 // v26 は、接続しているサイトの画像を、公開サーバーにあるとは分かっていないもの（on_server が NULL）として記録する。送っていない説明の印の
-// あった画像は、最後にそろった説明も分からない。画像ごとの印の無い版（v21 まで）が付けた、画像のどれかが未反映だという印があれば、どの画像も
-// 分からない。印の列と設定は消す。
+// あった画像だけは、最後にそろった説明も分からない。前の版（v0.25.0）で画像の説明を1つ変え、設定にも画像が未反映だという印が残っていても、
+// 印の無い画像は、そろったものとして移す（公開サーバーと違っても、尋ねずに受け取る）。
 func TestMigrateV26RecordsMediaAsUnchecked(t *testing.T) {
 	for _, tt := range []struct {
-		connected, kindMark bool
-		want                []string
+		connected bool
+		want      []string
 	}{
 		{connected: true, want: []string{"changed|?|?|?|?", "sent|代替|説明|花, 春|?"}},
-		{connected: true, kindMark: true, want: []string{"changed|?|?|?|?", "sent|?|?|?|?"}},
-		{kindMark: true, want: []string{}},
+		{want: []string{}},
 	} {
-		db := openMigratedTo(t, "v25.db", 25)
+		db := openMigratedTo(t, "v22.db", 22)
 		insertUser(t, db, "u1", "alice")
 		mustExec(t, db, `INSERT INTO media (id, filename, path_original, mime_type, uploaded_by, alt, caption, ai_tags, local_dirty_meta) VALUES
 			('sent', 'a.jpg', 'uploads/a-original.webp', 'image/webp', 'u1', '代替', '説明', '花, 春', 0),
 			('changed', 'b.jpg', 'uploads/b-original.webp', 'image/webp', 'u1', '変えた', '', '', 1)`)
-		if tt.kindMark {
-			mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_dirty_settings', '["media"]')`)
-		}
+		mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_dirty_settings', '["media"]')`)
 		if tt.connected {
 			mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_server_url', 'https://example.com')`)
 		}
 		if err := Migrate(db); err != nil {
-			t.Fatalf("Migrate v25 -> v%d: %v", SchemaVersion(), err)
+			t.Fatalf("Migrate v22 -> v%d: %v", SchemaVersion(), err)
 		}
 		var records []string
 		if err := db.Select(&records, `SELECT concat_ws('|', media_id, ifnull(alt, '?'), ifnull(caption, '?'), ifnull(ai_tags, '?'), ifnull(on_server, '?'))
@@ -129,7 +149,7 @@ func TestMigrateV26RecordsMediaAsUnchecked(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !slices.Equal(records, tt.want) {
-			t.Errorf("connected %t, mark %t: records = %q, want %q", tt.connected, tt.kindMark, records, tt.want)
+			t.Errorf("connected %t: records = %q, want %q", tt.connected, records, tt.want)
 		}
 		var alts []string
 		if err := db.Select(&alts, `SELECT alt FROM media ORDER BY id`); err != nil || !slices.Equal(alts, []string{"変えた", "代替"}) {
