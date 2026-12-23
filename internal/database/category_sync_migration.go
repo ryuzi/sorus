@@ -103,36 +103,47 @@ func (a syncArticleV24) fingerprint() (string, error) {
 // （articles.remote_fingerprint）を、カテゴリを ID で表した指紋に直す。前の版でこの基準ができたのは、公開サーバーの未分類も同じ
 // スラッグだったとき。直さないと、上げただけで「送っていない変更あり」になる。
 func rebaseDefaultCategoryArticles(ctx context.Context, conn *sqlx.Conn) error {
-	var articles []struct {
+	// 本文をまとめて読むと記事の多いサイトでメモリが足りなくなるので、ID だけを先に読み、記事は1件ずつ読む。
+	var ids []string
+	if err := conn.SelectContext(ctx, &ids, `SELECT a.id FROM articles a JOIN categories c ON c.id = a.category_id
+		WHERE c.uid <> c.slug AND a.remote_fingerprint <> ''`); err != nil {
+		return fmt.Errorf("list articles of the default category: %w", err)
+	}
+	for _, id := range ids {
+		if err := rebaseDefaultCategoryArticle(ctx, conn, id); err != nil {
+			return fmt.Errorf("rebase article %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+func rebaseDefaultCategoryArticle(ctx context.Context, conn *sqlx.Conn, id string) error {
+	var a struct {
 		syncArticleV24
 		UID      string `db:"uid"`
 		Baseline string `db:"remote_fingerprint"`
 	}
-	if err := conn.SelectContext(ctx, &articles, `SELECT a.id, a.title, a.content_markdown, a.excerpt, c.slug AS category, a.slug,
+	if err := conn.GetContext(ctx, &a, `SELECT a.id, a.title, a.content_markdown, a.excerpt, c.slug AS category, a.slug,
 			a.featured_image_url, a.status, a.published_at, a.kind, COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
 			COALESCE(a.parent_id, '') AS parent_id, a.sort_order, COALESCE(a.translation_group_id, '') AS translation_group_id,
 			COALESCE(a.source_article_id, '') AS source_article_id, a.is_outdated, c.uid, a.remote_fingerprint
-		FROM articles a JOIN categories c ON c.id = a.category_id WHERE c.uid <> c.slug AND a.remote_fingerprint <> ''`); err != nil {
-		return fmt.Errorf("load articles of the default category: %w", err)
+		FROM articles a JOIN categories c ON c.id = a.category_id WHERE a.id = ?`, id); err != nil {
+		return err
 	}
-	for _, a := range articles {
-		before, err := a.fingerprint()
-		if err != nil {
-			return fmt.Errorf("fingerprint of article %s: %w", a.ID, err)
-		}
-		if before != a.Baseline {
-			continue // 送っていない変更がある。基準は、次の同期で公開サーバーが今の版から計算して進める。
-		}
-		a.Category = a.UID
-		after, err := a.fingerprint()
-		if err != nil {
-			return fmt.Errorf("fingerprint of article %s: %w", a.ID, err)
-		}
-		if _, err := conn.ExecContext(ctx, `UPDATE articles SET remote_fingerprint = ? WHERE id = ?`, after, a.ID); err != nil {
-			return fmt.Errorf("rebase article %s: %w", a.ID, err)
-		}
+	before, err := a.fingerprint()
+	if err != nil {
+		return err
 	}
-	return nil
+	if before != a.Baseline {
+		return nil // 送っていない変更がある。基準は、次の同期で公開サーバーが今の版から計算して進める。
+	}
+	a.Category = a.UID
+	after, err := a.fingerprint()
+	if err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, `UPDATE articles SET remote_fingerprint = ? WHERE id = ?`, after, id)
+	return err
 }
 
 // articleTagNamesToSlugs は、保存済みのトップの構成（front_sections）の article_tag のうち、カテゴリの名前で保存した値をスラッグに

@@ -628,3 +628,52 @@ func TestCategorySyncDeletedOnBothSidesWhileDisconnected(t *testing.T) {
 	savePCArticle(t, b, admB, id, "B で書き直した", "live", "uncategorized", "publish")
 	expectInSync(t, b, id)
 }
+
+// 接続をやめている間にこの PC だけで消したカテゴリは、公開サーバーにあれば、つなぎ直すと戻る（記録が無く、公開サーバーのどのカテゴリを
+// 消したのか確かめられないので、ほかの人のカテゴリを消さない）。先に同期しても反映しても同じで、もう一度消せば公開サーバーからも消える。
+func TestCategorySyncDeletedWhileDisconnectedComesBack(t *testing.T) {
+	t.Parallel()
+	for name, syncFirst := range map[string]bool{"sync first": true, "push first": false} {
+		t.Run(name, func(t *testing.T) {
+			a, admA := newCategoryEnv(t)
+			createCategoryOnPC(t, admA, categoryValues("お知らせ", "news", ""))
+			id := savePCArticle(t, a, admA, "", "公開した記事", "live", "news", "publish")
+			pushToServer(t, admA)
+			uid := categoryUID(t, a.remote.db, "news")
+			b, admB := joinPC(t, a)
+			syncPC(t, b)
+			cfg := b.local.server.loadRemoteConfig()
+			if err := b.local.server.saveRemoteConfig(remoteConfig{}); err != nil {
+				t.Fatal(err)
+			}
+			deleteCategoryOnPC(t, admB, b.local.db, "news")
+			if err := b.local.server.saveRemoteConfig(cfg); err != nil {
+				t.Fatal(err)
+			}
+
+			if syncFirst {
+				syncPC(t, b)
+			} else {
+				pushToServer(t, admB)
+			}
+			for _, db := range []*sqlx.DB{b.local.db, a.remote.db} {
+				expectCategories(t, db, categoryLine("news", "お知らせ", "", "", ""))
+				if got := categoryUID(t, db, "news"); got != uid {
+					t.Errorf("category id = %s, want %s", got, uid)
+				}
+			}
+			expectArticleCategory(t, a.remote.testEnv, "public server", id, "news")
+			expectDirty(t, b, "")
+
+			deleteCategoryOnPC(t, admB, b.local.db, "news")
+			expectDirty(t, b, "category")
+			pushToServer(t, admB)
+			for _, db := range []*sqlx.DB{b.local.db, a.remote.db} {
+				expectCategories(t, db)
+			}
+			expectArticleCategory(t, a.remote.testEnv, "public server", id, "uncategorized")
+			expectDirty(t, b, "")
+			expectInSync(t, b, id)
+		})
+	}
+}
