@@ -1002,7 +1002,7 @@ func (s *Server) siteOGImagePreview() (url string, custom bool) {
 // 描けるよう ?design= を付け、ブラウザのキャッシュに前の画像が残らないよう、内容（サイト名・説明・デザイン・
 // ファビコン）から決まる版を ?v= に付ける。デザインの見本と「現在の SNS 共有用サムネイル」は同じ URL になる。
 func (s *Server) siteOGImagePreviewURL(design string) string {
-	v := strings.Trim(social.ETag(s.siteOGCard(design)), `"`)
+	v := strings.Trim(social.ETag(s.siteOGCard(design, "ja")), `"`)
 	return siteOGImagePath + "?design=" + url.QueryEscape(design) + "&v=" + v
 }
 

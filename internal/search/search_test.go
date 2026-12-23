@@ -25,6 +25,19 @@ func newTestIndex(t *testing.T) *Index {
 	return x
 }
 
+// newCategorizedIndex は、mustIndex で登録する記事がカテゴリ「サークル紹介」に属する索引を返す。
+// カテゴリは索引に持たず DB から引くため、同じ記事を DB にも入れる。
+func newCategorizedIndex(t *testing.T) *Index {
+	t.Helper()
+	db := openDB(t)
+	db.MustExec(`UPDATE categories SET name = 'サークル紹介' WHERE id = 1`)
+	x := newTestIndex(t)
+	if err := x.SyncFromDB(context.Background(), db); err != nil {
+		t.Fatalf("SyncFromDB: %v", err)
+	}
+	return x
+}
+
 func published(id, title, html string) *article.Article {
 	at := time.Now().Add(-time.Hour).UTC()
 	return &article.Article{
@@ -39,7 +52,11 @@ func published(id, title, html string) *article.Article {
 
 func mustIndex(t *testing.T, x *Index, a *article.Article) {
 	t.Helper()
-	if err := x.IndexArticle(a, "山田太郎", "サークル紹介"); err != nil {
+	if db := x.db.Load(); db != nil {
+		db.MustExec(`INSERT OR REPLACE INTO articles (id, title, slug, author_id, category_id, status, kind)
+			VALUES (?, ?, ?, 'u1', 1, ?, COALESCE(NULLIF(?, ''), 'post'))`, a.ID, a.Title, a.Slug, article.StatusPublished, a.Kind)
+	}
+	if err := x.IndexArticle(a, "山田太郎"); err != nil {
 		t.Fatalf("IndexArticle(%s): %v", a.ID, err)
 	}
 }
@@ -88,7 +105,7 @@ func seedCorpus(t *testing.T, x *Index) {
 }
 
 func TestSearchMixedScripts(t *testing.T) {
-	x := newTestIndex(t)
+	x := newCategorizedIndex(t)
 	seedCorpus(t, x)
 
 	tests := []struct {
@@ -185,7 +202,7 @@ func TestSearchMultipleTermsAND(t *testing.T) {
 }
 
 func TestSearchFieldsAndScoring(t *testing.T) {
-	x := newTestIndex(t)
+	x := newCategorizedIndex(t)
 	mustIndex(t, x, published("body", "活動報告", "<p>今年の合宿は長野でした。</p>"))
 	mustIndex(t, x, published("title", "合宿のお知らせ", "<p>詳細は後日。</p>"))
 
@@ -199,7 +216,7 @@ func TestSearchFieldsAndScoring(t *testing.T) {
 }
 
 func TestSearchHitFieldsAndSnippet(t *testing.T) {
-	x := newTestIndex(t)
+	x := newCategorizedIndex(t)
 	long := strings.Repeat("前置きの文章です。", 30) + "ここで<b>&lt;東京大学&gt;</b>の話をします。" + strings.Repeat("後書き。", 50)
 	a := published("snip", "東京大学の話 <script>", "<h2>見出し</h2><p>"+long+"</p>")
 	a.Excerpt = "抜粋"
@@ -361,7 +378,7 @@ func TestIndexArticleRendersMarkdownWhenHTMLMissing(t *testing.T) {
 	a.ContentMarkdown = "# 見出し\n\n**部室**の場所"
 	mustIndex(t, x, a)
 	assertIDs(t, x, "部室", "md")
-	if err := x.IndexArticle(&article.Article{}, "", ""); err == nil {
+	if err := x.IndexArticle(&article.Article{}, ""); err == nil {
 		t.Error("IndexArticle(empty id) = nil, want error")
 	}
 }
@@ -514,7 +531,7 @@ func TestDocCount(t *testing.T) {
 }
 
 func TestPageKindIsStoredWithoutCategoryAndAuthor(t *testing.T) {
-	x := newTestIndex(t)
+	x := newCategorizedIndex(t)
 	post := published("post", "研究室の新歓", "<p>研究室の活動</p>")
 	page := published("page", "研究室について", "<p>研究室の紹介</p>")
 	page.Kind = article.KindPage

@@ -81,7 +81,7 @@ func TestServerClockReachesArticlesRevisionsLocksSearchRateLimitsAndMCP(t *testi
 	if err := s.articles.Save(sched); err != nil {
 		t.Fatalf("Save scheduled: %v", err)
 	}
-	if err := s.search.IndexArticle(sched, "", ""); err != nil {
+	if err := s.search.IndexArticle(sched, ""); err != nil {
 		t.Fatalf("IndexArticle: %v", err)
 	}
 	tok, _, err := mcp.IssueToken(ctx, env.db, chief.ID, "clock", nil, s.now())

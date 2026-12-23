@@ -40,18 +40,35 @@ var siteOGImagePath = ogImagePath(siteOGImageSlug)
 // ogImagePath は記事 slug の動的 OGP 画像のパス。
 func ogImagePath(slug string) string { return OGImageURLPrefix + url.PathEscape(slug) + ".png" }
 
-// siteOGImageURL はトップページ・記事の一覧・カテゴリ・検索のページの og:image（base からの絶対 URL）を返す。
-// 基本設定で SNS 共有用の画像（site_og_image）を設定していればそれを、無ければサイト名と説明を描いた
-// 自動生成の画像（/og-image/site.png）を使う。
-func (s *Server) siteOGImageURL(base string) string {
+// siteOGImageURL はサイト全体の OGP 画像（base からの絶対 URL）の日本語版を返す。
+func (s *Server) siteOGImageURL(base string) string { return s.siteOGImageURLFor(base, "ja") }
+
+// siteOGImageURLFor は言語 lang のトップページ・記事の一覧・カテゴリ・検索のページの og:image（base からの絶対 URL）を
+// 返す。基本設定で SNS 共有用の画像（site_og_image）を設定していればそれを、無ければサイト名と説明を描いた自動生成の
+// 画像（日本語は /og-image/site.png、英語は /en/og-image/site.png）を使う。
+func (s *Server) siteOGImageURLFor(base, lang string) string {
 	if custom := s.getSetting(settingSiteOGImage, ""); custom != "" {
 		return absoluteURL(base, custom)
 	}
-	return base + siteOGImagePath
+	return base + langPathPrefix(s.shareLang(lang)) + siteOGImagePath
+}
+
+// shareLang は言語 lang のページ・記事の共有（共有画像と SNS の告知文）に使う言語を返す。多言語対応が OFF なら、
+// 英語の記事があっても日本語。
+func (s *Server) shareLang(lang string) string {
+	if lang == "en" && s.isMultilingualEnabled() {
+		return "en"
+	}
+	return "ja"
+}
+
+// handleEnglishSiteOGImage は英語のサイト名と説明（空なら日本語）を描いたサイト全体の OGP 画像を返す。
+func (s *Server) handleEnglishSiteOGImage(c echo.Context) error {
+	return s.serveOGImage(c, s.siteOGCard(s.ogImageDesign(), "en"))
 }
 
 // handleOGImage は公開中の記事のタイトル・カテゴリ・サイト名を描いた 1200×630 の PNG を返す。
-// 固定ページはカテゴリと日付を持たないため、タイトルとサイト名だけを描く。/og-image/site.png は記事ではなく、
+// サイト名は記事の言語のもの。固定ページはカテゴリと日付を持たないため、タイトルとサイト名だけを描く。/og-image/site.png は記事ではなく、
 // サイト名とサイトの説明を描いたサイト全体の OGP 画像（social.SiteCard）を返す。site.png は ?design=（clean・
 // editorial・rich）で、保存済みのデザインの代わりにそのデザインで描く（基本設定の画面の見本）。どの画像も基本設定の
 // デザイン（og_image_design）とファビコンで描く。
@@ -67,7 +84,7 @@ func (s *Server) handleOGImage(c echo.Context) error {
 		if q := c.QueryParam("design"); social.IsDesign(q) {
 			design = q
 		}
-		return s.serveOGImage(c, s.siteOGCard(design))
+		return s.serveOGImage(c, s.siteOGCard(design, "ja"))
 	}
 	var row struct {
 		Title       string       `db:"title"`
@@ -90,7 +107,7 @@ func (s *Server) handleOGImage(c echo.Context) error {
 	card := social.Card{
 		Title:    row.Title,
 		Category: localized(row.Lang, row.Category, row.CategoryEn),
-		SiteName: s.getSiteName(),
+		SiteName: s.siteNameFor(s.shareLang(row.Lang)),
 		Footer:   row.PublishedAt.In(jst).Format("2006.01.02"),
 	}
 	// 配色は日本語の名前で決め、同じカテゴリの日本語版と英語版を同じ色にする。
@@ -160,24 +177,29 @@ type socialArticle struct {
 	PublishedAt   *time.Time     `db:"published_at"`
 	FeaturedImage string         `db:"featured_image_url"`
 	Category      string         `db:"category_name"`
+	CategoryEn    string         `db:"category_name_en"`
 	Kind          article.Kind   `db:"kind"`
 	Lang          string         `db:"lang"`
 }
 
 // handleSocialPost は記事から X の告知スレッド・Instagram のリード文・LINE の配信文を作る。
 // フォームの article_id（保存済みの記事）があれば記事の URL・カテゴリを使い、title・text・excerpt が
-// 送られていればエディタで編集中の内容を優先する。AI が未設定ならテンプレートで作った告知文を返す。
+// 送られていればエディタで編集中の内容を優先する。サイト名・カテゴリ名・定型文・AI への指示は記事の言語（lang。
+// 保存前の記事はエディタが送る）のもの。AI が未設定ならテンプレートで作った告知文を返す。
 func (s *Server) handleSocialPost(c echo.Context) error {
 	title := strings.TrimSpace(c.FormValue("title"))
 	text := normalizeNewlines(c.FormValue("text"))
 	excerpt := strings.TrimSpace(c.FormValue("excerpt"))
-	in := social.PostInput{SiteName: s.getSiteName()}
+	var in social.PostInput
+	lang := c.FormValue("lang")
+	var category, categoryEn string
 	res := socialPostResponse{XLimit: social.XMaxLength, ExternalSite: s.externalArticleSite()}
 
 	if id := strings.TrimSpace(c.FormValue("article_id")); id != "" {
 		var a socialArticle
 		err := s.db.Get(&a, `SELECT a.title, a.slug, a.excerpt, a.content_markdown, a.status, a.published_at,
-				a.featured_image_url, COALESCE(c.name, '') AS category_name, a.kind, COALESCE(NULLIF(a.lang, ''), 'ja') AS lang
+				a.featured_image_url, COALESCE(c.name, '') AS category_name, COALESCE(c.name_en, '') AS category_name_en,
+				a.kind, COALESCE(NULLIF(a.lang, ''), 'ja') AS lang
 			FROM articles a LEFT JOIN categories c ON c.id = a.category_id WHERE a.id = ?`, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return echo.ErrNotFound
@@ -198,7 +220,10 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 		}
 		// ページはカテゴリを公開サイトに出さないため、告知文にも書かない。
 		if a.Kind != article.KindPage {
-			in.Category = a.Category
+			category, categoryEn = a.Category, a.CategoryEn
+		}
+		if lang == "" {
+			lang = a.Lang
 		}
 		// 告知文の URL は、読者が開ける公開中の記事のときだけ付ける。
 		if visible {
@@ -213,11 +238,16 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 	}
 	if catID, err := strconv.ParseInt(c.FormValue("category_id"), 10, 64); err == nil {
 		// エディタで選び直したカテゴリ（未保存）を優先する。
-		var name string
-		if err := s.db.Get(&name, `SELECT name FROM categories WHERE id = ?`, catID); err == nil {
-			in.Category = name
+		var row struct {
+			Name   string `db:"name"`
+			NameEn string `db:"name_en"`
+		}
+		if err := s.db.Get(&row, `SELECT name, name_en FROM categories WHERE id = ?`, catID); err == nil {
+			category, categoryEn = row.Name, row.NameEn
 		}
 	}
+	in.Lang = s.shareLang(lang)
+	in.SiteName, in.Category = s.siteNameFor(in.Lang), localized(in.Lang, category, categoryEn)
 	if title == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("social_err_title_required"))
 	}
@@ -228,7 +258,7 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 	in.Title = title
 	in.Summary = excerpt
 	if in.Summary == "" {
-		in.Summary = markdownSummary(text, socialSummaryRunes)
+		in.Summary = markdownSummary(text, socialSummaryRunes, in.Lang)
 	}
 	res.URL = in.URL
 
@@ -239,7 +269,7 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 	writer, ok := provider.(ai.SocialPostWriter)
 	if ai.IsConfigured(provider) && ok {
 		posts, err := writer.GenerateSocialPosts(c.Request().Context(), ai.SocialPostRequest{
-			Title: in.Title, Category: in.Category, SiteName: in.SiteName, URL: in.URL, Text: text,
+			Lang: in.Lang, Title: in.Title, Category: in.Category, SiteName: in.SiteName, URL: in.URL, Text: text,
 		})
 		switch {
 		case err == nil:
@@ -268,8 +298,8 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 	return c.JSON(http.StatusOK, res)
 }
 
-// markdownSummary は Markdown の本文をプレーンテキストにして、先頭の max 文字を返す。
-func markdownSummary(md string, max int) string {
+// markdownSummary は Markdown の本文をプレーンテキストにして、先頭の max 文字（言語 lang の切り方: social.Cut）を返す。
+func markdownSummary(md string, max int, lang string) string {
 	if strings.TrimSpace(md) == "" {
 		return ""
 	}
@@ -279,7 +309,7 @@ func markdownSummary(md string, max int) string {
 	}
 	text := strings.Join(strings.Fields(html.UnescapeString(textPolicy.Sanitize(body))), " ")
 	if utf8.RuneCountInString(text) > max {
-		text = string([]rune(text)[:max]) + "…"
+		text = social.Cut(text, len(string([]rune(text)[:max])), lang) + "…"
 	}
 	return text
 }

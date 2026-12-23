@@ -12,6 +12,7 @@ sorus は AI ネイティブな CMS として、内部アシスタント機能�
   * パラメータ: `topic`（必須・主題）, `notes`（対話メモや要点箇条書き）, `context`（トーンや読者設定などの補足）
   * 出力: `DraftResult`（タイトル、英数字スラッグ、抜粋、Markdown本文）
   * ユーザー体験: ChatGPT や Claude との壁打ちログを貼り付けるだけで、記事の骨子と本文を一括生成し、人間が最終確認を行って公開するフローを実現。
+* **SNS 告知文**（`POST /admin/ai/social-post`、`internal/social`）: 記事の言語で作る（`shareLang`。多言語対応が OFF なら日本語）。言語は `social.PostInput.Lang` に持ち、サイト名・カテゴリ名（英語が空なら日本語）・定型文（`wordingFor`）・AI への依頼の文面（`ai.SocialPostRequest.Lang`、`socialRequestTextFor`）が従う。文字数の数え方と上限は言語で変えず、英語は切り詰めるときに単語の途中で切らない（`social.Cut`）。
 * **管理画面からの AI 設定（`internal/server/handlers_settings_ai.go`）**:
   * `GET/POST /admin/settings/ai`（管理者のみ）で、プロバイダー（`gemini`・`openai`・`claude`・`custom`）・API キー・モデル・ベース URL（`custom` のときだけ保存）を `settings` テーブルの `ai_config`（JSON）に保存する。`POST /admin/settings/ai/test` は入力中の設定でタイトル提案を1回実行し、結果と応答時間（`elapsed_ms`）を JSON で返す。`POST /admin/settings/ai/reset` は保存した設定を消し、起動時に環境変数から作ったプロバイダー（`server.Config.AI`）に戻す。
   * キーの優先順位は「画面で保存したキー > 環境変数のキー > 未設定（`ai.Dummy`）」（`resolveAIConfig`）。キー欄が空なら、同じプロバイダー（`custom` は同じベース URL）の保存済みキーを引き継ぎ、無ければ環境変数のキーを使う。別のプロバイダー・別のベース URL には保存済みのキーも、別の送り先向けの環境変数のキーも送らない。どこにもキーが無い設定は保存しない（AI が使えなくなる事故を防ぐ）。

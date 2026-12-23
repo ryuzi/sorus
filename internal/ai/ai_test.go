@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -473,6 +474,42 @@ func TestClaudeGenerateSocialPosts(t *testing.T) {
 	for _, want := range []string{"メディア名: 学生メディア", "カテゴリ: キャンパス", "タイトル: 春の図書館", "記事URL: https://media.example.ac.jp/articles/a", "本文:\n本文"} {
 		if !strings.Contains(user, want) {
 			t.Errorf("user message %q does not contain %q", user, want)
+		}
+	}
+}
+
+// 英語の記事は、指示も材料の見出しも英語で渡し、英語で書くことを求める。
+func TestGenerateSocialPostsInEnglish(t *testing.T) {
+	srv, reqs := mockAPI(t, func(w http.ResponseWriter, r *http.Request, body map[string]any) {
+		writeJSON(w, http.StatusOK, claudeReply(`{"line": "New article"}`))
+	})
+	p, err := NewProvider(Config{Kind: KindClaude, APIKey: "sk-ant-test", BaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range []string{"https://media.example.ac.jp/en/articles/a", ""} {
+		if _, err := p.(SocialPostWriter).GenerateSocialPosts(context.Background(), SocialPostRequest{
+			Lang: "en", Title: "Spring library", Category: "Campus", SiteName: "Student Media", URL: url, Text: "Body text",
+		}); err != nil {
+			t.Fatalf("GenerateSocialPosts: %v", err)
+		}
+	}
+	for i, want := range []string{"Article URL: https://media.example.ac.jp/en/articles/a", "Article URL: none"} {
+		body := (*reqs)[i].Body
+		system := body["system"].(string)
+		user := body["messages"].([]any)[0].(map[string]any)["content"].(string)
+		for _, w := range []string{"English", `"x_thread"`, `"instagram"`, `"line"`, `"hashtags"`, "280 characters"} {
+			if !strings.Contains(system, w) {
+				t.Errorf("system prompt does not contain %q: %s", w, system)
+			}
+		}
+		for _, w := range []string{"Site name: Student Media", "Category: Campus", "Title: Spring library", want, "Body:\nBody text"} {
+			if !strings.Contains(user, w) {
+				t.Errorf("user message %q does not contain %q", user, w)
+			}
+		}
+		if ja := regexp.MustCompile(`[\p{Hiragana}\p{Katakana}\p{Han}【】「」、。]`).FindString(system + user); ja != "" {
+			t.Errorf("Japanese %q remains in the English request: %s\n%s", ja, system, user)
 		}
 	}
 }
