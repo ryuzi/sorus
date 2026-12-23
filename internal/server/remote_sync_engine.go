@@ -329,12 +329,12 @@ func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	known, err := loadRemoteCategories(ctx, s.db)
+	known, err := knownCategories(ctx, s.db)
 	if err != nil {
 		return err
 	}
 	var out SyncFetchSettingsResponse
-	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchSettings, KnownCategories: knownCategories(known)}, &out); err != nil {
+	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchSettings, KnownCategories: known}, &out); err != nil {
 		var remoteErr *remoteError
 		if errors.As(err, &remoteErr) && remoteErr.Status == http.StatusBadRequest {
 			return nil // fetch_settings に未対応の公開サーバー。
@@ -484,11 +484,15 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 
 	// 一覧を読んでいる間に削除の送り直しが完了しても、古い応答から記事を作り直さない。
 	before := s.remoteDirtyArticles()
-	known, err := loadRemoteCategories(ctx, s.db)
+	records, err := loadRemoteCategories(ctx, s.db)
 	if err != nil {
 		return res, err
 	}
-	listed, categories, err := s.listRemotePublished(withRemotePatience(ctx, nil), cfg, knownCategories(known))
+	known, err := knownCategories(ctx, s.db)
+	if err != nil {
+		return res, err
+	}
+	listed, categories, err := s.listRemotePublished(withRemotePatience(ctx, nil), cfg, known)
 	if err != nil {
 		return res, err
 	}
@@ -508,7 +512,7 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	}
 	err = s.inRemoteCategoryTx(ctx, cfg, func(tx *sqlx.Tx) error {
 		// 一覧を読んでいる間に反映・送信したカテゴリを古い一覧で戻さないよう、記録が進んでいれば次の同期で揃える。
-		if now, err := loadRemoteCategories(ctx, tx); err != nil || !slices.Equal(now, known) {
+		if now, err := loadRemoteCategories(ctx, tx); err != nil || !slices.Equal(now, records) {
 			return err
 		}
 		return alignCategories(ctx, tx, *categories, false)

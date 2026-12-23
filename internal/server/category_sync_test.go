@@ -60,7 +60,6 @@ func categoryID(t *testing.T, db *sqlx.DB, slug string) int64 {
 	return id
 }
 
-// articleCategory は記事 id のカテゴリのスラッグ。
 // categoryUID はスラッグ slug のカテゴリの、PC と公開サーバーで共通の ID を返す。
 func categoryUID(t *testing.T, db *sqlx.DB, slug string) string {
 	t.Helper()
@@ -71,6 +70,7 @@ func categoryUID(t *testing.T, db *sqlx.DB, slug string) string {
 	return uid
 }
 
+// articleCategory は記事 id のカテゴリのスラッグ。
 func articleCategory(t *testing.T, db *sqlx.DB, id string) string {
 	t.Helper()
 	var slug string
@@ -762,4 +762,38 @@ func TestCategorySyncMigrationMatchesReset(t *testing.T) {
 	if got, want := dump(db), dump(e.local.db); got != want {
 		t.Errorf("records after the migration = %s, after connecting = %s", got, want)
 	}
+}
+
+// 使えない変更が1つでも混ざった反映では、一緒に届いた有効な消去・変更も行わない。カテゴリも、記事の所属も、消した ID の記録も
+// 変わらない。
+func TestCategorySyncInvalidChangeAppliesNothing(t *testing.T) {
+	t.Parallel()
+	e, adm := newCategoryEnv(t)
+	createCategoryOnPC(t, adm, categoryValues("お知らせ", "news", ""))
+	createCategoryOnPC(t, adm, categoryValues("研究", "research", ""))
+	id := savePCArticle(t, e, adm, "", "お知らせの記事", "in-news", "news", "publish")
+	pushToServer(t, adm)
+	before := categoryLines(t, e.remote.db)
+	print := remoteFingerprint(t, e, id)
+
+	deleteCategoryOnPC(t, adm, e.local.db, "news")
+	editCategoryOnPC(t, adm, e.local.db, "research", categoryValues("研究だより", "lab", ""))
+	seedCategory(t, e.local.db, "使えないカテゴリ", "Bad Slug", "") // 管理画面では付けられないスラッグ。
+	if res := adm.postJSON(testPushPath, nil, nil); res.StatusCode == 200 {
+		t.Fatalf("push with an invalid category succeeded: %.300s", res.Body)
+	}
+	expectCategories(t, e.remote.db, before...)
+	expectArticleCategory(t, e.remote.testEnv, "public server", id, "news")
+	if got := remoteFingerprint(t, e, id); got != print {
+		t.Error("the article on the public server changed after a rejected push")
+	}
+	if n := e.remote.countRows(`SELECT COUNT(*) FROM deleted_categories`); n != 0 {
+		t.Errorf("deleted_categories has %d rows after a rejected push", n)
+	}
+	expectDirty(t, e, "category")
+	editCategoryOnPC(t, adm, e.local.db, "Bad Slug", categoryValues("使えるカテゴリ", "good", ""))
+	pushToServer(t, adm)
+	expectDirty(t, e, "")
+	expectCategories(t, e.remote.db, categoryLine("good", "使えるカテゴリ", "", "", ""), categoryLine("lab", "研究だより", "", "", ""))
+	expectInSync(t, e, id)
 }

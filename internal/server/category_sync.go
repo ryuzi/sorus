@@ -308,8 +308,7 @@ func validateCategoryChanges(changes []SyncCategoryChange) error {
 //
 //   - 消去を先に行う。未分類と、もう無いカテゴリの消去は何もしない。
 //   - 変更は、PC が Base から変えた項目だけに行う。当たるカテゴリが無ければ作る。消したカテゴリの変更は何もしない（PC は、応答で
-//     消えたことを知る）。ただし、PC が新しいカテゴリとして送ったもの（Base が空）は作り直す。接続し直して前の消去を知らない PC から
-//     届いたときで、何もしないと、何度反映しても未反映のまま残る。
+//     消えたことを知る。dropDeletedCategory）。
 //
 // 同じ変更をもう一度受け取っても（応答が PC に届かなかったとき）同じ結果になる。
 func applyCategoryChanges(ctx context.Context, q dbConn, changes []SyncCategoryChange) ([]managedCategory, map[string]string, error) {
@@ -344,18 +343,9 @@ func applyCategoryChanges(ctx context.Context, q dbConn, changes []SyncCategoryC
 	var index []int
 	for i, ch := range changes {
 		at[i] = slices.IndexFunc(rows, func(r managedCategory) bool { return r.ID == fallback })
-		if ch.Deleted {
-			continue
+		if !ch.Deleted && !slices.Contains(deleted, ch.UID) {
+			incoming, index = append(incoming, ch.SyncCategory), append(index, i)
 		}
-		if slices.Contains(deleted, ch.UID) {
-			if ch.Base != (SyncCategory{}) {
-				continue
-			}
-			if _, err := q.ExecContext(ctx, `DELETE FROM deleted_categories WHERE uid = ?`, ch.UID); err != nil {
-				return nil, nil, err
-			}
-		}
-		incoming, index = append(incoming, ch.SyncCategory), append(index, i)
 	}
 	for n, link := range linkCategories(rows, incoming) {
 		if link < 0 {
@@ -377,24 +367,18 @@ func applyCategoryChanges(ctx context.Context, q dbConn, changes []SyncCategoryC
 	return saved, renames, nil
 }
 
-// sentCategorySlugs は、PC でのカテゴリのスラッグから、公開サーバーの今のスラッグへの対応を返す（違うものだけ）。PC から届いたサイト
-// 構成を直すのに使う。違うのは、PC がほかの PC の改名をまだ知らないときと、届いたスラッグをほかのカテゴリが使っていたとき。known は
-// SyncRequest.KnownCategories、saved は変更 changes を適用した後のカテゴリ（applyCategoryChanges）。
-func sentCategorySlugs(ctx context.Context, q sqlx.QueryerContext, known map[string]string, changes []SyncCategoryChange, saved []managedCategory) (map[string]string, error) {
+// sentCategorySlugs は、PC でのカテゴリのスラッグ（known は SyncRequest.KnownCategories）から、公開サーバーの今のスラッグへの対応を
+// 返す（違うものだけ）。PC から届いたサイト構成を直すのに使う。違うのは、PC がほかの PC の改名をまだ知らないときと、届いた
+// スラッグをほかのカテゴリが使っていたとき。
+func sentCategorySlugs(ctx context.Context, q sqlx.QueryerContext, known map[string]string) (map[string]string, error) {
 	rows, err := loadCategories(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	slugs := make(map[string]string)
 	for _, r := range rows {
-		changed := slices.ContainsFunc(changes, func(ch SyncCategoryChange) bool { return ch.UID == r.UID })
-		if slug, ok := known[r.UID]; ok && !changed && slug != r.Slug {
+		if slug := known[r.UID]; slug != "" && slug != r.Slug {
 			slugs[slug] = r.Slug
-		}
-	}
-	for i, ch := range changes {
-		if !ch.Deleted && saved[i].UID == ch.UID && ch.Slug != saved[i].Slug {
-			slugs[ch.Slug] = saved[i].Slug
 		}
 	}
 	return slugs, nil

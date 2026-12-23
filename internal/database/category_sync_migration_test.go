@@ -112,3 +112,35 @@ func TestMigrateV24GivesCategoriesStableIDs(t *testing.T) {
 		t.Errorf("ids in a new database = %v", got)
 	}
 }
+
+// 未分類のスラッグを変えていても、前の版と同じ行（スラッグが uncategorized のもの、無ければ id が 1 のもの）が未分類の ID になる。
+// 変えたスラッグは、消したカテゴリの ID として残す。
+func TestMigrateV24KeepsRenamedDefaultCategory(t *testing.T) {
+	for name, tc := range map[string]struct {
+		categories   string
+		want, buried string
+	}{
+		"renamed":            {`(1, 'その他', 'misc'), (2, 'お知らせ', 'news')`, "misc=uncategorized,news=news", "misc"},
+		"slug takes over":    {`(1, 'その他', 'misc'), (2, '未分類', 'uncategorized')`, "misc=misc,uncategorized=uncategorized", ""},
+		"unchanged":          {`(1, '未分類', 'uncategorized'), (2, 'お知らせ', 'news')`, "news=news,uncategorized=uncategorized", ""},
+		"no default to find": {`(2, 'お知らせ', 'news')`, "news=news", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openMigratedTo(t, "v23-default.db", 23)
+			mustExec(t, db, `INSERT INTO categories (id, name, slug) VALUES `+tc.categories)
+			if err := Migrate(db); err != nil {
+				t.Fatalf("Migrate v23 -> v%d: %v", SchemaVersion(), err)
+			}
+			var got, buried string
+			if err := db.Get(&got, `SELECT group_concat(slug || '=' || uid, ',') FROM (SELECT slug, uid FROM categories ORDER BY slug)`); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Get(&buried, `SELECT COALESCE(group_concat(uid, ','), '') FROM deleted_categories`); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want || buried != tc.buried {
+				t.Errorf("ids = %q, deleted = %q, want %q and %q", got, buried, tc.want, tc.buried)
+			}
+		})
+	}
+}
