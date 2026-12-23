@@ -1,6 +1,7 @@
 package social
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -41,6 +42,8 @@ type Posts struct {
 
 // PostInput は告知文の材料。
 type PostInput struct {
+	// Lang は告知文の言語。"en" なら英語、それ以外は日本語の言い回しにする。
+	Lang     string
 	Title    string
 	Category string
 	SiteName string
@@ -48,6 +51,59 @@ type PostInput struct {
 	URL string
 	// Summary は記事の抜粋・リード文（プレーンテキスト）。
 	Summary string
+}
+
+// wording は告知文の定型の言い回し。
+type wording struct {
+	categoryHeading string // X の見出しのカテゴリの部分（%s はカテゴリ名）
+	articleHeading  string // カテゴリの無い X の見出しと、Instagram の見出しの前置き
+	linkPost        string // X の URL の投稿の案内
+	instagramOutro  string
+	lineHeading     string
+	lineTitle       string // %s はタイトル
+	lineLink        string // LINE の URL の前の案内
+	wholeWords      bool   // 切り詰めるときに単語の途中で切らない
+}
+
+// wordingFor は言語 lang の言い回しを返す。告知文の言語ごとの違いはここにまとめる。
+func wordingFor(lang string) wording {
+	if lang == "en" {
+		return wording{
+			categoryHeading: "%s: ",
+			articleHeading:  "New article: ",
+			linkPost:        "Read the full article:\n",
+			instagramOutro:  "Read the full article via the link in our profile.",
+			lineHeading:     "New article",
+			lineTitle:       "“%s”",
+			lineLink:        "Read the article:\n",
+			wholeWords:      true,
+		}
+	}
+	return wording{
+		categoryHeading: "【%s】",
+		articleHeading:  "【記事】",
+		linkPost:        "記事の全文はこちらから読めます。\n",
+		instagramOutro:  "記事の全文はプロフィールのリンクから読めます。",
+		lineHeading:     "【新着】記事のお知らせ",
+		lineTitle:       "「%s」",
+		lineLink:        "▼記事を読む\n",
+	}
+}
+
+// Cut は言語 lang の文 s を、end バイト目より前で切って返す。英語では単語の途中で切らず、直前の空白まで戻す
+// （空白が無ければ end で切る）。
+func Cut(s string, end int, lang string) string {
+	head := s[:end]
+	if !wordingFor(lang).wholeWords || end == len(s) {
+		return head
+	}
+	if next, _ := utf8.DecodeRuneInString(s[end:]); unicode.IsSpace(next) {
+		return head
+	}
+	if i := strings.LastIndexFunc(head, unicode.IsSpace); i > 0 {
+		return head[:i]
+	}
+	return head
 }
 
 // urlPattern は X が URL として数える文字列（http(s):// で始まり空白までの部分）。
@@ -85,7 +141,7 @@ func runeWeight(r rune) int {
 
 // clipX は s を X の重み付きの文字数 limit 以内に切り詰め、切り詰めたら末尾を省略記号にする。
 // URL は途中で切らず、本文を詰めたうえで末尾の行に残す。
-func clipX(s string, limit int) string {
+func clipX(s string, limit int, lang string) string {
 	s = strings.TrimSpace(s)
 	if XLength(s) <= limit {
 		return s
@@ -95,17 +151,14 @@ func clipX(s string, limit int) string {
 	// URL と、その前の改行の分を本文の上限から除く。
 	budget := limit - len(urls)*(XURLLength+1)
 	budget -= runeWeight([]rune(ellipsis)[0])
-	var b strings.Builder
-	used := 0
-	for _, r := range text {
-		w := runeWeight(r)
-		if used+w > budget {
+	end, used := len(text), 0
+	for i, r := range text {
+		if used += runeWeight(r); used > budget {
+			end = i
 			break
 		}
-		b.WriteRune(r)
-		used += w
 	}
-	out := strings.TrimRightFunc(b.String(), unicode.IsSpace) + ellipsis
+	out := strings.TrimRightFunc(Cut(text, end, lang), unicode.IsSpace) + ellipsis
 	for _, u := range urls {
 		out += "\n" + u
 	}
@@ -113,12 +166,12 @@ func clipX(s string, limit int) string {
 }
 
 // clipRunes は s を max 文字以内に切り詰め、切り詰めたら末尾を省略記号にする。
-func clipRunes(s string, max int) string {
+func clipRunes(s string, max int, lang string) string {
 	s = strings.TrimSpace(s)
 	if utf8.RuneCountInString(s) <= max {
 		return s
 	}
-	return strings.TrimRightFunc(string([]rune(s)[:max-1]), unicode.IsSpace) + ellipsis
+	return strings.TrimRightFunc(Cut(s, len(string([]rune(s)[:max-1])), lang), unicode.IsSpace) + ellipsis
 }
 
 // NormalizeHashtag は s をハッシュタグ（# 付き）にする。空白・記号を除き、使える文字が無ければ空を返す。
@@ -174,19 +227,20 @@ func DefaultHashtags(category, siteName string) []string {
 // AI のAPIキーが未設定のメディアでも、告知文の下書きとしてすぐに使えるようにする。
 func TemplatePosts(in PostInput) Posts {
 	in = cleanInput(in)
+	w := wordingFor(in.Lang)
 	tags := DefaultHashtags(in.Category, in.SiteName)
 	xTags := strings.Join(tags[:min(len(tags), maxXHashtags)], " ")
 
-	head := "【記事】" + in.Title
+	head := w.articleHeading + in.Title
 	if in.Category != "" {
-		head = "【" + in.Category + "】" + in.Title
+		head = fmt.Sprintf(w.categoryHeading, in.Category) + in.Title
 	}
 	// 1投稿目: 見出し・要約・ハッシュタグ。要約は収まる長さに詰める。
 	first := head
 	if in.Summary != "" {
 		budget := XMaxLength - XLength(head+"\n\n\n\n"+xTags)
 		if budget > 20 {
-			first += "\n\n" + clipX(in.Summary, budget)
+			first += "\n\n" + clipX(in.Summary, budget, in.Lang)
 		}
 	}
 	if xTags != "" {
@@ -194,26 +248,26 @@ func TemplatePosts(in PostInput) Posts {
 	}
 	thread := []string{first}
 	if in.URL != "" {
-		thread = append(thread, "記事の全文はこちらから読めます。\n"+in.URL)
+		thread = append(thread, w.linkPost+in.URL)
 	}
 
 	var ig strings.Builder
-	ig.WriteString("【記事】" + in.Title)
+	ig.WriteString(w.articleHeading + in.Title)
 	if in.Summary != "" {
-		ig.WriteString("\n\n" + clipRunes(in.Summary, 400))
+		ig.WriteString("\n\n" + clipRunes(in.Summary, 400, in.Lang))
 	}
-	ig.WriteString("\n\n記事の全文はプロフィールのリンクから読めます。")
+	ig.WriteString("\n\n" + w.instagramOutro)
 	if len(tags) > 0 {
 		ig.WriteString("\n\n" + strings.Join(tags, " "))
 	}
 
 	var line strings.Builder
-	line.WriteString("【新着】記事のお知らせ\n\n「" + in.Title + "」")
+	line.WriteString(w.lineHeading + "\n\n" + fmt.Sprintf(w.lineTitle, in.Title))
 	if in.Summary != "" {
-		line.WriteString("\n" + clipRunes(in.Summary, 120))
+		line.WriteString("\n" + clipRunes(in.Summary, 120, in.Lang))
 	}
 	if in.URL != "" {
-		line.WriteString("\n\n▼記事を読む\n" + in.URL)
+		line.WriteString("\n\n" + w.lineLink + in.URL)
 	}
 
 	return Finalize(Posts{XThread: thread, Instagram: ig.String(), LINE: line.String(), Hashtags: tags}, in)
@@ -226,6 +280,7 @@ func TemplatePosts(in PostInput) Posts {
 //   - Hashtags: 正規化して重複を除く。空ならカテゴリ名・メディア名から作る。
 func Finalize(p Posts, in PostInput) Posts {
 	in = cleanInput(in)
+	w := wordingFor(in.Lang)
 	out := Posts{Hashtags: normalizeHashtags(p.Hashtags, maxInstagramHashtags)}
 	if len(out.Hashtags) == 0 {
 		out.Hashtags = DefaultHashtags(in.Category, in.SiteName)
@@ -244,7 +299,7 @@ func Finalize(p Posts, in PostInput) Posts {
 		thread = append(thread, in.Title)
 	}
 	if in.URL != "" && !containsAny(thread, in.URL) {
-		linkPost := "記事の全文はこちらから読めます。\n" + in.URL
+		linkPost := w.linkPost + in.URL
 		if len(thread) < maxThreadPosts {
 			thread = append(thread, linkPost)
 		} else {
@@ -252,7 +307,7 @@ func Finalize(p Posts, in PostInput) Posts {
 		}
 	}
 	for i, post := range thread {
-		thread[i] = clipX(post, XMaxLength)
+		thread[i] = clipX(post, XMaxLength, in.Lang)
 	}
 	out.XThread = thread
 
@@ -263,18 +318,18 @@ func Finalize(p Posts, in PostInput) Posts {
 	if !strings.ContainsAny(ig, "#＃") && len(out.Hashtags) > 0 {
 		ig += "\n\n" + strings.Join(out.Hashtags, " ")
 	}
-	out.Instagram = clipRunes(ig, maxInstagramRunes)
+	out.Instagram = clipRunes(ig, maxInstagramRunes, in.Lang)
 
 	line := strings.TrimSpace(p.LINE)
 	if line == "" {
 		line = in.Title
 	}
 	if in.URL != "" && !strings.Contains(line, in.URL) {
-		line = clipRunes(line, maxLINERunes) + "\n\n▼記事を読む\n" + in.URL
+		line = clipRunes(line, maxLINERunes, in.Lang) + "\n\n" + w.lineLink + in.URL
 	} else if utf8.RuneCountInString(line) > maxLINERunes {
-		line = clipRunes(urlPattern.ReplaceAllString(line, ""), maxLINERunes)
+		line = clipRunes(urlPattern.ReplaceAllString(line, ""), maxLINERunes, in.Lang)
 		if in.URL != "" {
-			line += "\n\n▼記事を読む\n" + in.URL
+			line += "\n\n" + w.lineLink + in.URL
 		}
 	}
 	out.LINE = line

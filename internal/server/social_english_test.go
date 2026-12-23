@@ -3,8 +3,10 @@ package server
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jmoiron/sqlx"
@@ -52,4 +54,33 @@ func TestSocialPostUsesArticleLanguageNames(t *testing.T) {
 
 	noName := newEnglishOGEnv(t, Config{}, func(db *sqlx.DB) { setSettingForTest(t, db, "site_name_en", "") })
 	tags(t, noName.loggedIn(chief), url.Values{"article_id": {noName.articleIDBySlug("spring")}}, "#Uncategorized", "#"+ogJaName)
+}
+
+// 英語の記事の告知文は、定型文も英語で、本文から取る要約を単語の途中で切らない。多言語対応が OFF なら日本語の定型文。
+func TestSocialPostTemplateFollowsArticleLanguage(t *testing.T) {
+	t.Parallel()
+	japanese := regexp.MustCompile(`[\p{Hiragana}\p{Katakana}\p{Han}【】「」▼、。]`)
+	body := strings.TrimSpace(strings.Repeat("Internationalization requires considerable perseverance. ", 20))
+	for _, multilingual := range []string{"1", "0"} {
+		env := newEnglishOGEnv(t, Config{}, func(db *sqlx.DB) {
+			setSettingForTest(t, db, settingMultilingualEnabled, multilingual)
+		})
+		res, out := postSocial(env.loggedIn(chief), url.Values{"article_id": {env.articleIDBySlug("spring")}, "text": {body}})
+		expectStatus(t, res, http.StatusOK)
+		all := strings.Join(append(slices.Clone(out.XThread), out.Instagram, out.LINE), "\n")
+		if multilingual == "0" {
+			expectContains(t, all, "【未分類】Spring report", "記事の全文はこちらから読めます。", "▼記事を読む")
+			continue
+		}
+		expectContains(t, all, "Uncategorized: Spring report", "Read the full article:", "Read the article:")
+		if ja := japanese.FindString(all); ja != "" {
+			t.Errorf("Japanese %q remains: %s", ja, all)
+		}
+		// 本文の要約（先頭 socialSummaryRunes 文字）は、単語の切れ目で終わる。
+		summary := strings.Split(out.Instagram, "\n\n")[1]
+		words := strings.Fields(strings.TrimSuffix(summary, "…"))
+		if !strings.HasSuffix(summary, "…") || !slices.Contains(strings.Fields(body), words[len(words)-1]) {
+			t.Errorf("summary is cut inside a word: %q", summary)
+		}
+	}
 }

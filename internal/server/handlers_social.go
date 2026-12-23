@@ -184,8 +184,8 @@ type socialArticle struct {
 
 // handleSocialPost は記事から X の告知スレッド・Instagram のリード文・LINE の配信文を作る。
 // フォームの article_id（保存済みの記事）があれば記事の URL・カテゴリを使い、title・text・excerpt が
-// 送られていればエディタで編集中の内容を優先する。サイト名とカテゴリ名は記事の言語（lang。保存前の記事はエディタが
-// 送る）のもの。AI が未設定ならテンプレートで作った告知文を返す。
+// 送られていればエディタで編集中の内容を優先する。サイト名・カテゴリ名・定型文・AI への指示は記事の言語（lang。
+// 保存前の記事はエディタが送る）のもの。AI が未設定ならテンプレートで作った告知文を返す。
 func (s *Server) handleSocialPost(c echo.Context) error {
 	title := strings.TrimSpace(c.FormValue("title"))
 	text := normalizeNewlines(c.FormValue("text"))
@@ -246,8 +246,8 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 			category, categoryEn = row.Name, row.NameEn
 		}
 	}
-	lang = s.shareLang(lang)
-	in.SiteName, in.Category = s.siteNameFor(lang), localized(lang, category, categoryEn)
+	in.Lang = s.shareLang(lang)
+	in.SiteName, in.Category = s.siteNameFor(in.Lang), localized(in.Lang, category, categoryEn)
 	if title == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("social_err_title_required"))
 	}
@@ -258,7 +258,7 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 	in.Title = title
 	in.Summary = excerpt
 	if in.Summary == "" {
-		in.Summary = markdownSummary(text, socialSummaryRunes)
+		in.Summary = markdownSummary(text, socialSummaryRunes, in.Lang)
 	}
 	res.URL = in.URL
 
@@ -269,7 +269,7 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 	writer, ok := provider.(ai.SocialPostWriter)
 	if ai.IsConfigured(provider) && ok {
 		posts, err := writer.GenerateSocialPosts(c.Request().Context(), ai.SocialPostRequest{
-			Title: in.Title, Category: in.Category, SiteName: in.SiteName, URL: in.URL, Text: text,
+			Lang: in.Lang, Title: in.Title, Category: in.Category, SiteName: in.SiteName, URL: in.URL, Text: text,
 		})
 		switch {
 		case err == nil:
@@ -298,8 +298,8 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 	return c.JSON(http.StatusOK, res)
 }
 
-// markdownSummary は Markdown の本文をプレーンテキストにして、先頭の max 文字を返す。
-func markdownSummary(md string, max int) string {
+// markdownSummary は Markdown の本文をプレーンテキストにして、先頭の max 文字（言語 lang の切り方: social.Cut）を返す。
+func markdownSummary(md string, max int, lang string) string {
 	if strings.TrimSpace(md) == "" {
 		return ""
 	}
@@ -309,7 +309,7 @@ func markdownSummary(md string, max int) string {
 	}
 	text := strings.Join(strings.Fields(html.UnescapeString(textPolicy.Sanitize(body))), " ")
 	if utf8.RuneCountInString(text) > max {
-		text = string([]rune(text)[:max]) + "…"
+		text = social.Cut(text, len(string([]rune(text)[:max])), lang) + "…"
 	}
 	return text
 }
