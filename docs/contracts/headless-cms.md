@@ -110,7 +110,7 @@ type FrontSection = {
 - `site.image` はサイト全体の OGP 画像です。`languages` の項目は言語別のサイト名とトップへのリンクです。
 - `site.name` と `site.description` は日本語の値です。英語のサイトの説明は `site.json` に項目がなく、英語のトップに出している固定ページの `seo.description` に出ます（空なら日本語の説明）。
 - `menu` と `footer_menu` は公開時の表示名とリンクに解決したものです。英語表示では、英語で開けるリンク先がある場合にその URL を使い、それ以外は元の URL を使います。最上位の項目に `lang` が入り、子項目は親の言語を使います。リンクがない項目は子項目をまとめる見出しです。
-- `front.pages` は言語別にトップに出す公開中の固定ページです。`front.sections` は保存したセクションの設定です。`cards` の `pages` は公開中の固定ページのスラッグに限り、重複を除いて最大6件です。`tag` と `article_tag` はセクションの設定項目です。
+- `front.pages` は言語別にトップに出す公開中の固定ページです。`front.sections` は保存したセクションの設定です。`cards` の `pages` は公開中の固定ページのスラッグに限り、重複を除いて最大6件です。`tag` はセクションの設定項目です。`article_tag` は記事一覧に表示するカテゴリのスラッグで、`articles.json` の `category.slug` と照合します（`category.name` は言語で変わります）。該当するカテゴリが無い設定値は、そのまま出します。
 - 表示側は `lang` が `en` のとき、見出しは `title_en`、リンク先と文言は `link_url_en` と `link_label_en`、副ボタンは `secondary_url_en` と `secondary_label_en` を優先し、各項目が無ければ元の値を使います。文言が空なら、主ボタンは「詳しく見る / Learn more」、副ボタンは「詳細を見る / View details」、ギャラリーのリンクは「すべて見る / View all」が既定です。
 - `title_en` はギャラリーと記事一覧、`link_label_en` はヒーローとギャラリー、`secondary_label_en` はヒーローに保存した英語の文言です。元のリンクがあれば `link_url_en` と `secondary_url_en` を出し、英語で開けるリンク先を確認できた場合に英語の URL を使います。固定ページと記事には公開中の英語版が、カテゴリには該当ページを表示できる件数の英語公開記事が必要です。英語のリンク先を確認できない場合や外部リンクでは元の URL を使います。多言語対応がオフのサイトでは、セクションの英語項目を省略します。
 - `lang` が `en` のメニュー・フッター・`categories` の項目と、英語の記事の `category.name` は、カテゴリの英語の名前と説明を出し、空なら日本語の値を出します（項目の形は同じです）。
