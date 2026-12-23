@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"testing"
 	"time"
@@ -203,4 +205,68 @@ func TestEnglishSiteImageFallbacks(t *testing.T) {
 		})
 		expectCard(t, env, "/en/og-image/site.png", social.SiteCard(ogJaName, ogJaDesc))
 	})
+}
+
+// headless の site.json の languages は、言語ごとのサイト全体の OGP 画像を持つ。どれも公開サーバーと静的な書き出しの
+// 両方で開ける。
+func TestHeadlessLanguagesCarrySiteImage(t *testing.T) {
+	t.Parallel()
+	const custom = UploadURLPrefix + "site-og-0123456789abcdef.webp"
+	for _, tc := range []struct {
+		name, external, custom, multilingual string
+		want                                 map[string]string
+	}{
+		{name: "static", want: map[string]string{"ja": "/og-image/site.png", "en": "/en/og-image/site.png"}},
+		{name: "headless", external: "https://www.example.com",
+			want: map[string]string{"ja": "/og-image/site.png", "en": "/en/og-image/site.png"}},
+		{name: "custom image", external: "https://www.example.com", custom: custom,
+			want: map[string]string{"ja": custom, "en": custom}},
+		{name: "multilingual off", multilingual: "0", want: map[string]string{"ja": "/og-image/site.png"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newEnglishOGEnv(t, Config{}, func(db *sqlx.DB) {
+				for key, value := range map[string]string{settingExternalSiteURL: tc.external, settingSiteOGImage: tc.custom,
+					settingMultilingualEnabled: tc.multilingual} {
+					if value != "" {
+						setSettingForTest(t, db, key, value)
+					}
+				}
+			})
+			if tc.custom != "" {
+				if err := os.WriteFile(filepath.Join(env.uploadDir, path.Base(tc.custom)), testFaviconWebP, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var site struct {
+				Languages []struct {
+					Lang  string       `json:"lang"`
+					Image headlessLink `json:"image"`
+				} `json:"languages"`
+			}
+			decodeAPI(t, apiGet(t, env, "/api-data/site.json"), &site)
+			out := filepath.Join(t.TempDir(), "dist")
+			if _, err := env.server.Export(context.Background(), ExportOptions{OutDir: out}); err != nil {
+				t.Fatalf("Export: %v", err)
+			}
+			got := map[string]string{}
+			for _, l := range site.Languages {
+				got[l.Lang] = l.Image.Path
+				if l.Image.URL != testBaseURL+l.Image.Path {
+					t.Errorf("%s image url = %q", l.Lang, l.Image.URL)
+				}
+				res := env.newClient().get(l.Image.Path)
+				expectStatus(t, res, http.StatusOK)
+				file := l.Image.Path
+				if tc.custom != "" {
+					file = "/" + staticUploadDir + "/" + path.Base(tc.custom)
+				}
+				if data, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(file))); err != nil || string(data) != res.Body {
+					t.Errorf("%s: exported %s differs from the server: %v", l.Lang, file, err)
+				}
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("language images = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }

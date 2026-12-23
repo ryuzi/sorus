@@ -50,11 +50,12 @@ func (s *Server) siteOGImageURLFor(base, lang string) string {
 	if custom := s.getSetting(settingSiteOGImage, ""); custom != "" {
 		return absoluteURL(base, custom)
 	}
-	return base + langPathPrefix(s.ogImageLang(lang)) + siteOGImagePath
+	return base + langPathPrefix(s.shareLang(lang)) + siteOGImagePath
 }
 
-// ogImageLang は言語 lang のページ・記事の共有画像に使う言語を返す。多言語対応が OFF なら、英語の記事があっても日本語。
-func (s *Server) ogImageLang(lang string) string {
+// shareLang は言語 lang のページ・記事の共有（共有画像と SNS の告知文）に使う言語を返す。多言語対応が OFF なら、
+// 英語の記事があっても日本語。
+func (s *Server) shareLang(lang string) string {
 	if lang == "en" && s.isMultilingualEnabled() {
 		return "en"
 	}
@@ -106,7 +107,7 @@ func (s *Server) handleOGImage(c echo.Context) error {
 	card := social.Card{
 		Title:    row.Title,
 		Category: localized(row.Lang, row.Category, row.CategoryEn),
-		SiteName: s.siteNameFor(s.ogImageLang(row.Lang)),
+		SiteName: s.siteNameFor(s.shareLang(row.Lang)),
 		Footer:   row.PublishedAt.In(jst).Format("2006.01.02"),
 	}
 	// 配色は日本語の名前で決め、同じカテゴリの日本語版と英語版を同じ色にする。
@@ -176,24 +177,29 @@ type socialArticle struct {
 	PublishedAt   *time.Time     `db:"published_at"`
 	FeaturedImage string         `db:"featured_image_url"`
 	Category      string         `db:"category_name"`
+	CategoryEn    string         `db:"category_name_en"`
 	Kind          article.Kind   `db:"kind"`
 	Lang          string         `db:"lang"`
 }
 
 // handleSocialPost は記事から X の告知スレッド・Instagram のリード文・LINE の配信文を作る。
 // フォームの article_id（保存済みの記事）があれば記事の URL・カテゴリを使い、title・text・excerpt が
-// 送られていればエディタで編集中の内容を優先する。AI が未設定ならテンプレートで作った告知文を返す。
+// 送られていればエディタで編集中の内容を優先する。サイト名とカテゴリ名は記事の言語（lang。保存前の記事はエディタが
+// 送る）のもの。AI が未設定ならテンプレートで作った告知文を返す。
 func (s *Server) handleSocialPost(c echo.Context) error {
 	title := strings.TrimSpace(c.FormValue("title"))
 	text := normalizeNewlines(c.FormValue("text"))
 	excerpt := strings.TrimSpace(c.FormValue("excerpt"))
-	in := social.PostInput{SiteName: s.getSiteName()}
+	var in social.PostInput
+	lang := c.FormValue("lang")
+	var category, categoryEn string
 	res := socialPostResponse{XLimit: social.XMaxLength, ExternalSite: s.externalArticleSite()}
 
 	if id := strings.TrimSpace(c.FormValue("article_id")); id != "" {
 		var a socialArticle
 		err := s.db.Get(&a, `SELECT a.title, a.slug, a.excerpt, a.content_markdown, a.status, a.published_at,
-				a.featured_image_url, COALESCE(c.name, '') AS category_name, a.kind, COALESCE(NULLIF(a.lang, ''), 'ja') AS lang
+				a.featured_image_url, COALESCE(c.name, '') AS category_name, COALESCE(c.name_en, '') AS category_name_en,
+				a.kind, COALESCE(NULLIF(a.lang, ''), 'ja') AS lang
 			FROM articles a LEFT JOIN categories c ON c.id = a.category_id WHERE a.id = ?`, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return echo.ErrNotFound
@@ -214,7 +220,10 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 		}
 		// ページはカテゴリを公開サイトに出さないため、告知文にも書かない。
 		if a.Kind != article.KindPage {
-			in.Category = a.Category
+			category, categoryEn = a.Category, a.CategoryEn
+		}
+		if lang == "" {
+			lang = a.Lang
 		}
 		// 告知文の URL は、読者が開ける公開中の記事のときだけ付ける。
 		if visible {
@@ -229,11 +238,16 @@ func (s *Server) handleSocialPost(c echo.Context) error {
 	}
 	if catID, err := strconv.ParseInt(c.FormValue("category_id"), 10, 64); err == nil {
 		// エディタで選び直したカテゴリ（未保存）を優先する。
-		var name string
-		if err := s.db.Get(&name, `SELECT name FROM categories WHERE id = ?`, catID); err == nil {
-			in.Category = name
+		var row struct {
+			Name   string `db:"name"`
+			NameEn string `db:"name_en"`
+		}
+		if err := s.db.Get(&row, `SELECT name, name_en FROM categories WHERE id = ?`, catID); err == nil {
+			category, categoryEn = row.Name, row.NameEn
 		}
 	}
+	lang = s.shareLang(lang)
+	in.SiteName, in.Category = s.siteNameFor(lang), localized(lang, category, categoryEn)
 	if title == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, newLocalizedError("social_err_title_required"))
 	}
