@@ -325,7 +325,7 @@ func (s *Server) setupRestoreRefused(c echo.Context, doneKey string) error {
 	if err != nil || !done {
 		return err
 	}
-	return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, doneKey))
+	return refuseOtherwise(localizedMessage(c, doneKey))
 }
 
 // setRestoreOption は「バックアップから始める」を出すか（「はじめに」が済んでいないときだけ）と、選べるファイルの上限を d に入れる。

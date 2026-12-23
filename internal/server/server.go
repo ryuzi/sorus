@@ -1289,7 +1289,7 @@ func init() {
 	pageNames = append(pageNames, "access_denied", "publish_headless")
 }
 
-// accessDeniedData は管理画面の「この操作を行う権限がありません」のページ（templates/admin/access_denied.html）に渡すデータ。
+// accessDeniedData は管理画面の操作を断った・失敗したときの案内ページ（templates/admin/access_denied.html）に渡すデータ。
 type accessDeniedData struct {
 	// Title と Desc は案内ページの見出しと説明（表示言語で引いた文言）。Desc は空なら出さない。
 	Title, Desc string
@@ -1371,10 +1371,19 @@ func (s *Server) readerSite(next echo.HandlerFunc) echo.HandlerFunc {
 	}
 }
 
+// errNotRole は、役割の権限のほかの理由で断った 403 の印（refuseOtherwise）。
+var errNotRole = errors.New("server: refused for a reason other than the role")
+
+// refuseOtherwise は、役割の権限はあるが、ほかの理由 reason で断る 403 を返す。画面の見出しを「権限がありません」にしない（adminError）。
+func refuseOtherwise(reason any) error {
+	return echo.NewHTTPError(http.StatusForbidden, reason).SetInternal(errNotRole)
+}
+
 // adminError は管理画面の 4xx/5xx に応答する。ブラウザの画面遷移（HTML を求める要求。HTMX を除く）には
 // 管理画面の見た目の案内ページを返し、画面内の fetch・HTMX には JSON を返す。
 // どちらも、ハンドラーが理由を付けていなければ、Echo の既定の英語（"Forbidden" など）ではなく表示言語の文言にする。
-// 401・403 は権限の案内（理由があれば理由だけ、無ければ役割の説明）、404 は「見つからない」、それ以外は汎用の見出しで案内する。
+// 403 は権限の案内（理由があれば理由だけ、無ければ役割の説明）、404 は「見つからない」、それ以外は汎用の見出しで案内する。
+// ログインしていない（401）・役割のほかの理由で断った（refuseOtherwise）ときは、汎用の見出しと、その理由だけを出す。
 func (s *Server) adminError(he *echo.HTTPError, c echo.Context) {
 	r := c.Request()
 	detail, _ := he.Message.(string)
@@ -1383,8 +1392,15 @@ func (s *Server) adminError(he *echo.HTTPError, c echo.Context) {
 	}
 	titleKey, descKey := "admin_error_title", "admin_error_desc"
 	switch he.Code {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		titleKey, descKey = "access_denied_title", "access_denied_desc"
+	case http.StatusUnauthorized:
+		if detail == "" {
+			detail = localizedMessage(c, "login_required")
+		}
+		descKey = ""
+	case http.StatusForbidden:
+		if !errors.Is(he, errNotRole) {
+			titleKey, descKey = "access_denied_title", "access_denied_desc"
+		}
 		if detail != "" {
 			descKey = ""
 		}
@@ -1403,15 +1419,7 @@ func (s *Server) adminError(he *echo.HTTPError, c echo.Context) {
 			return
 		}
 	}
-	msg := detail
-	if msg == "" {
-		key := titleKey
-		if he.Code == http.StatusUnauthorized {
-			key = "login_required"
-		}
-		msg = localizedMessage(c, key)
-	}
-	s.echo.DefaultHTTPErrorHandler(echo.NewHTTPError(he.Code, msg), c)
+	s.echo.DefaultHTTPErrorHandler(echo.NewHTTPError(he.Code, firstNonEmpty(detail, localizedMessage(c, titleKey))), c)
 }
 
 // isPublicPath は読者向けの HTML ページへの GET/HEAD か（管理画面・静的アセット・画像・API 以外か）を返す。
@@ -1509,7 +1517,7 @@ func (s *Server) adminCSRF() echo.MiddlewareFunc {
 // csrfRefused は CSRF トークンを確かめられなかった要求への応答。トークンが無いとき（echo の既定は 400）も、違うときと同じ
 // 403 に揃え、利用者が次にすることを伝える。
 func csrfRefused(error, echo.Context) error {
-	return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("csrf_err_reload"))
+	return refuseOtherwise(newLocalizedError("csrf_err_reload"))
 }
 
 // csrfToken は現在のリクエストの CSRF トークンを返す。
