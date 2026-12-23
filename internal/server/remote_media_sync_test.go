@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -838,6 +839,71 @@ func TestSyncAttachmentReceivedWithPublishedSync(t *testing.T) {
 	author := e.local.mustGetArticle(id).AuthorID
 	if got, ok := localAttachment(t, e, later); !ok || got.UploadedBy != author {
 		t.Fatalf("attachment received for a missing user = %+v (found %v), want the article author %s", got, ok, author)
+	}
+}
+
+// 前の接続で受け取っている間に接続を変え、新しい接続が同じ資料を先に保存しても、使えなくなった前の接続の取り込みは、そのファイルを消さない。
+func TestLateAttachmentKeepsFileOfNewerConnection(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "root", auth.RoleAdmin)
+	s := e.local.server
+	id := seedArticle(t, e.remote.db, article.Article{Title: "資料のある記事", Slug: "with-files", ContentMarkdown: "本文",
+		Status: article.StatusPublished, PublishedAt: ago(time.Hour), AuthorID: studentA.ID})
+	if _, err := s.SyncPublishedFromRemote(t.Context(), authUser(admin)); err != nil {
+		t.Fatal(err)
+	}
+	waitMedia(t, e)
+	att := remoteAttachmentFile(t, e, id, studentA.ID, "配布資料.pdf", pdfData)
+	second := e.remote.token("root", auth.RoleAdmin)
+	var changed atomic.Bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/download") && changed.CompareAndSwap(false, true) {
+			next := s.loadRemoteConfig()
+			next.Token = second
+			if err := s.saveRemoteConfig(next); err != nil {
+				t.Error(err)
+			}
+			if res, err := s.SyncAttachmentsFromRemote(t.Context(), next, id, admin.ID); err != nil || len(res.Received) != 1 {
+				t.Errorf("newer connection = %+v, %v", res, err)
+			}
+		}
+		e.remote.server.Handler().ServeHTTP(w, r)
+	}))
+	onCleanup(t, proxy.Close)
+	cfg := s.loadRemoteConfig()
+	cfg.URL = proxy.URL
+	if err := s.saveRemoteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SyncAttachmentsFromRemote(t.Context(), cfg, id, admin.ID); !errors.Is(err, errRemoteChanged) {
+		t.Errorf("previous connection = %v, want errRemoteChanged", err)
+	}
+	got, ok := localAttachment(t, e, att)
+	if !ok {
+		t.Fatal("the attachment is not recorded")
+	}
+	if data, err := os.ReadFile(filepath.Join(s.cfg.AttachmentDir, got.FilePath)); err != nil || !bytes.Equal(data, pdfData) {
+		t.Errorf("file of the recorded attachment = %q, %v", data, err)
+	}
+}
+
+// 接続を変えても、動いている添付・ファイルの取得は、同じものを重ねて始めない。
+func TestChangingConnectionKeepsRunningDownloads(t *testing.T) {
+	t.Parallel()
+	s := newTestEnv(t).server
+	finish := make(chan struct{})
+	for _, key := range []string{remoteAttachmentsJobKey("a"), remoteFileJobKey("a.webp")} {
+		if _, started := s.startRemoteJob(key, false, func() { <-finish }); !started {
+			t.Fatalf("%s did not start", key)
+		}
+		s.remoteSync.forgetPulls()
+		if _, started := s.startRemoteJob(key, false, func() {}); started {
+			t.Errorf("%s started twice", key)
+		}
+	}
+	close(finish)
+	if err := s.WaitForMediaSync(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -308,21 +308,11 @@ func (s *Server) receiveRemoteAttachment(ctx context.Context, cfg remoteConfig, 
 	if err := os.MkdirAll(s.cfg.AttachmentDir, 0o750); err != nil {
 		return err
 	}
-	size, err := writeAttachmentFile(dst, bytes.NewReader(data), s.cfg.MaxAttachmentSize)
-	if err != nil {
-		return err
-	}
 	created := a.CreatedAt.UTC()
 	if a.CreatedAt.IsZero() {
 		created = time.Now().UTC()
 	}
 
-	saved := false
-	defer func() {
-		if !saved {
-			os.Remove(dst)
-		}
-	}()
 	err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) error {
 		var count int
 		if err := tx.GetContext(ctx, &count, `SELECT COUNT(*) FROM attachments WHERE article_id = ?`, articleID); err != nil {
@@ -334,25 +324,28 @@ func (s *Server) receiveRemoteAttachment(ctx context.Context, cfg remoteConfig, 
 		r, err := tx.ExecContext(ctx, `INSERT INTO attachments (id, article_id, filename, file_path, file_size, mime_type, uploaded_by, created_at)
 			SELECT ?, a.id, ?, ?, ?, ?, COALESCE((SELECT u.id FROM users u WHERE u.id = ?), a.author_id), ?
 			FROM articles a WHERE a.id = ?
-			ON CONFLICT(id) DO NOTHING`, a.ID, filename, stored, size, typ.MIME, userID, created, articleID)
+			ON CONFLICT(id) DO NOTHING`, a.ID, filename, stored, len(data), typ.MIME, userID, created, articleID)
 		if err != nil {
 			return err
 		}
 		if n, _ := r.RowsAffected(); n == 0 {
-			// 記事が消えたか、同じ ID の資料が先に保存された（そのファイルは同じ名前のため消さない）。
+			// 記事が消えたか、同じ ID の資料が先に保存された。
+			var saved bool
 			if err := tx.GetContext(ctx, &saved, `SELECT EXISTS (SELECT 1 FROM attachments WHERE id = ?)`, a.ID); err != nil {
 				return err
 			}
 			if !saved {
 				return article.ErrNotFound
 			}
+			return nil
 		}
-		return nil
+		// ファイルは、記録を書けた取り込みだけが置く。同じ資料の取り込みが重なっても、保存できなかった方は、もう一方のファイルに触らない。
+		_, err = writeAttachmentFile(dst, bytes.NewReader(data), s.cfg.MaxAttachmentSize)
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("server: remote attachments: save: %w", err)
 	}
-	saved = true
 	return nil
 }
 

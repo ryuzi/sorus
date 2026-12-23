@@ -195,13 +195,15 @@ func (st *remoteSyncState) pulled(key string) bool {
 	return ok
 }
 
-// forgetPulls は、始めた取り込みを忘れる。接続が変わった・バックアップを戻したら、前の接続の取り込みがまだ動いていても、その終わりを待つ
-// 代わりに、間隔を空けずに確かめ直す（前の接続の応答は使わない。errRemoteChanged）。
+// forgetPulls は、設定と画像の一覧の取り込みを始めたことを忘れる。接続が変わった・バックアップを戻したら、前の接続の取り込みがまだ動いて
+// いても、その終わりを待つ代わりに、間隔を空けずに確かめ直す（前の接続の応答は使わない。errRemoteChanged）。ほかの取り込み（添付・
+// ファイルの取得など）は、同じものを重ねて動かさないよう、終わるまで覚えておく。
 func (st *remoteSyncState) forgetPulls() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.pulledAt = nil
-	clear(st.inflight)
+	delete(st.inflight, remoteJobSettingsPull)
+	delete(st.inflight, remoteJobMediaPull)
 }
 
 // checkRemote は、公開サーバーの設定・カテゴリと画像を取り込み、この PC のものと比べる。つないでから・起動してから・バックアップを戻してから
