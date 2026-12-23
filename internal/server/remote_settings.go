@@ -299,10 +299,20 @@ type siteAlignment struct {
 // なかった項目（settingTheme・settingSiteOGImage）を返す。
 //
 // 反映の後（in.sent）は、送った値を先に記録する。送った後にこの PC で変えた項目は記録と違うため未反映のまま残り、利用者が公開サーバーの
-// 内容を残すと選んだ項目は、変えていない項目として公開サーバーの値になる。
+// 内容を残すと選んだ項目は、変えていない項目として公開サーバーの値になる。待っている間に別の取り込みが記録を進めていれば、今の状態を取り込み
+// 直す。
 //
 // 応答を待っている間に接続先が変わっていれば、何も取り込まず、記録もせずに errRemoteChanged を返す。
 func (s *Server) alignSite(ctx context.Context, cfg remoteConfig, state *SyncSiteState, in siteAlignment) (missing []string, err error) {
+	missing, stale, err := s.takeSiteState(ctx, cfg, state, in)
+	if err == nil && stale && in.sent != nil {
+		err = s.pullSite(ctx, cfg, nil)
+	}
+	return missing, err
+}
+
+// takeSiteState は alignSite の1回分。stale は、state が古いため取り込まなかったか。
+func (s *Server) takeSiteState(ctx context.Context, cfg remoteConfig, state *SyncSiteState, in siteAlignment) (missing []string, stale bool, err error) {
 	log := s.echo.Logger
 	canPush := s.canPushSettings(cfg)
 	s.themeMu.Lock()
@@ -326,7 +336,7 @@ func (s *Server) alignSite(ctx context.Context, cfg remoteConfig, state *SyncSit
 		}
 	}
 	var applied, before map[string]string
-	stale, placed := false, false
+	placed := false
 	err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Tx) error {
 		now, err := s.loadRemoteRecords(ctx, tx)
 		if err != nil {
@@ -376,7 +386,7 @@ func (s *Server) alignSite(ctx context.Context, cfg remoteConfig, state *SyncSit
 			err = errors.Join(err, s.rollbackSyncTheme(log, staged))
 		}
 		s.removeSiteOGImage(createdImage)
-		return nil, fmt.Errorf("server: align site settings: %w", err)
+		return nil, false, fmt.Errorf("server: align site settings: %w", err)
 	}
 	if image, ok := applied[settingSiteOGImage]; !ok {
 		s.removeSiteOGImage(createdImage)
@@ -387,10 +397,7 @@ func (s *Server) alignSite(ctx context.Context, cfg remoteConfig, state *SyncSit
 		s.reloadSiteInfo()
 	}
 	s.rememberRemoteSite(cfg, state.Settings[settingExternalSiteURL] != "")
-	if stale && in.sent != nil {
-		return nil, s.pullSite(ctx, cfg, nil)
-	}
-	return missing, nil
+	return missing, stale, nil
 }
 
 // alignSettings は、この PC で変えていない設定を公開サーバーの状態 state の値にし、記録を進める。local はこの PC の今の値、staged は

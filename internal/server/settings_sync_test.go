@@ -701,3 +701,38 @@ func TestSettingsFrontPageAloneIsSavedAlone(t *testing.T) {
 	expectSettings(t, "PC A after saving again", a.local, want)
 	expectDirty(t, a, "")
 }
+
+// 反映の応答を待っている間に、定期の取り込みがほかの PC の変更を先に受け取っても、反映は終わり、どちらの変更も残る。
+func TestSettingsReceivedDuringPush(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	b, admB := joinPC(t, a)
+	received := false
+	remoteAnswerProxy(t, a, SyncActionSyncSettings, func() {
+		if received {
+			return
+		}
+		received = true
+		saveGeneral(t, admB, url.Values{"site_name": {"B の名前"}})
+		pushToServer(t, admB)
+		if err := a.local.server.SyncSettingsFromRemote(t.Context()); err != nil {
+			t.Error(err)
+		}
+	})
+	saveGeneral(t, admA, url.Values{"copyright": {"(c) A"}})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pushToServer(t, admA)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the push does not finish")
+	}
+	want := map[string]string{"site_name": "B の名前", "copyright": "(c) A"}
+	expectSettings(t, "PC A", a.local, want)
+	expectSettings(t, "server", a.remote.testEnv, want)
+	expectDirty(t, a, "")
+	expectDirty(t, b, "")
+}
