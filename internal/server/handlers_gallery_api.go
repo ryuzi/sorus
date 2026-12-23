@@ -8,7 +8,6 @@ import (
 
 	"github.com/labstack/echo/v4"
 
-	"sorus/internal/article"
 	"sorus/internal/markdown"
 )
 
@@ -124,9 +123,8 @@ func parseGalleryAPIQuery(c echo.Context) (markdown.GalleryQuery, bool) {
 
 // publishedGalleryTags は公開中の記事・ページの本文の :::gallery が使うタグを返す。
 func (s *Server) publishedGalleryTags(c echo.Context) ([]string, error) {
-	var bodies []string
-	if err := s.db.SelectContext(c.Request().Context(), &bodies, `SELECT a.content_markdown FROM articles a
-		WHERE `+publishedCondition+` AND a.content_markdown LIKE '%:::gallery%'`, article.StatusPublished, s.now().UTC()); err != nil {
+	bodies, err := s.galleryArticleBodies(c.Request().Context())
+	if err != nil {
 		return nil, err
 	}
 	var tags []string

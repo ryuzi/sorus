@@ -79,8 +79,8 @@
   </header>
   {{/* 公開サーバーへまだ反映していないサイト設定・記事を出す共通バナー（admin_ux_redesign_spec.md §2-3）。
        ボタンは画面全体でここの1つだけ。押すと static/js/remote_sync.js が POST /admin/remote/settings/push を送る。
-       メディアライブラリ（RemoteBannerStandby）では未反映が無くても隠して置き、タグを変えたら static/js/media.js が
-       「フォトギャラリー／メディア」を足して出す（data-remote-dirty-label-media・data-remote-dirty-sep）。 */}}
+       メディアライブラリ（RemoteBannerStandby）では未反映が無くても隠して置き、説明やタグを変えたら static/js/media.js が
+       「フォトギャラリー／メディア」を足して出し、元に戻したら外す（data-remote-dirty-label-media・data-remote-dirty-sep）。 */}}
   {{$articleSummary := .ManualRemoteArticleSummary}}
   {{if or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby}}
   <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if not (or .RemoteDirty $articleSummary.Count)}} hidden{{end}}>
@@ -154,7 +154,7 @@
     </form>
     <template id="settings-conflict-item">
       <fieldset class="settings-conflict-item">
-        <legend data-conflict-label></legend>
+        <legend><img data-conflict-picture class="settings-conflict-picture" alt="" hidden><span data-conflict-label></span></legend>
         <div class="settings-conflict-sides">
           <label class="settings-conflict-side">
             <span class="settings-conflict-name"><input type="radio" value="server" required>{{$.T "settings_conflict_server"}}</span>

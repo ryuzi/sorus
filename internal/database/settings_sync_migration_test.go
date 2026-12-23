@@ -47,7 +47,7 @@ func TestMigrateV25RecordsUnmarkedSettings(t *testing.T) {
 			if tc.dirty != "" {
 				mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_dirty_settings', ?)`, tc.dirty)
 			}
-			if err := Migrate(db); err != nil {
+			if err := MigrateTo(db, 25); err != nil {
 				t.Fatalf("Migrate v24 -> v%d: %v", SchemaVersion(), err)
 			}
 			if got := remoteSettings(t, db); !slices.Equal(got, tc.want) {

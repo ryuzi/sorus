@@ -1,0 +1,349 @@
+package server
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"sorus/internal/auth"
+)
+
+// 2台の PC（A・B）を同じ公開サーバーにつなぎ、どちらで変えた画像の説明・タグ・削除も、もう片方の反映で消えないことを確かめる。
+
+// galleryPCs は、トップページにタグ「学校」のギャラリーがある公開サーバーと、それにつないだ2台の PC。
+type galleryPCs struct {
+	a, b       *remoteEnv
+	admA, admB *client
+	gate, hall string // 画像「正門」「講堂」の ID。どちらもタグ「学校」が付いていて、2台と公開サーバーにある。
+}
+
+// newGalleryPCs は、PC A が公開したギャラリーを、招待 role の PC B に取り込んだところまで進める。
+func newGalleryPCs(t *testing.T, role auth.Role) galleryPCs {
+	t.Helper()
+	a, admA := newCategoryEnv(t)
+	form := structureForm(nil, "")
+	setGalleryFormField(form, "tag", "学校")
+	expectRedirect(t, admA.postForm("/admin/settings/structure", form), "/admin/settings/structure")
+	p := galleryPCs{a: a, admA: admA, gate: admA.mustUpload("gate.png", "正門", "").ID, hall: admA.mustUpload("hall.png", "講堂", "").ID}
+	expectStatus(t, bulkTags(t, admA, `{"media_ids":["`+p.gate+`","`+p.hall+`"],"add_tags":["学校"]}`), http.StatusOK)
+	pushToServer(t, admA)
+	p.b, p.admB = joinPC(t, a)
+	p.b.configure("hanako", role)
+	syncPC(t, p.b)
+	pullMedia(t, p.b)
+	return p
+}
+
+// pullMedia は PC に公開サーバーのメディアライブラリを取り込む。
+func pullMedia(t *testing.T, e *remoteEnv) {
+	t.Helper()
+	if _, err := e.local.server.SyncMediaFromRemote(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitMedia(t, e)
+}
+
+// editMedia は PC のメディアライブラリで画像 id を開き、欄 changes だけを変えて保存する。
+func editMedia(t *testing.T, e *remoteEnv, c *client, id string, changes url.Values) {
+	t.Helper()
+	m, ok := localMedia(t, e, id)
+	if !ok {
+		t.Fatalf("no media %s on the PC", id)
+	}
+	form := url.Values{"alt": {m.Alt}, "caption": {m.Caption}, "ai_tags": {m.AITags}}
+	for name, values := range changes {
+		form[name] = values
+	}
+	expectStatus(t, c.postJSON("/admin/media/"+id, form, nil), http.StatusOK)
+}
+
+// expectServerMedia は公開サーバーの画像 id の代替テキスト・キャプション・タグを確かめる。
+func expectServerMedia(t *testing.T, e *remoteEnv, id, alt, caption, tags string) {
+	t.Helper()
+	m, ok := e.remote.mediaRow(id)
+	if !ok || m.Alt != alt || m.Caption != caption || m.AITags != tags {
+		t.Errorf("media on the server = %q / %q / %q (exists %t), want %q / %q / %q", m.Alt, m.Caption, m.AITags, ok, alt, caption, tags)
+	}
+}
+
+// expectPCMedia は PC の画像 id の代替テキスト・キャプション・タグを確かめる。
+func expectPCMedia(t *testing.T, e *remoteEnv, id, alt, caption, tags string) {
+	t.Helper()
+	m, ok := localMedia(t, e, id)
+	if !ok || m.Alt != alt || m.Caption != caption || m.AITags != tags {
+		t.Errorf("media on the PC = %q / %q / %q (exists %t), want %q / %q / %q", m.Alt, m.Caption, m.AITags, ok, alt, caption, tags)
+	}
+}
+
+// 問題: しばらく同期していない PC B から反映すると、A が変えた説明とタグが古い内容に戻る。管理者と編集者のどちらの招待でも戻さない。
+func TestMediaOfOtherPCSurvivesPush(t *testing.T) {
+	t.Parallel()
+	for _, role := range []auth.Role{auth.RoleAdmin, auth.RoleEditor} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			p := newGalleryPCs(t, role)
+			editMedia(t, p.a, p.admA, p.gate, url.Values{"alt": {"新しい正門"}, "ai_tags": {"学校, 春"}})
+			editMedia(t, p.a, p.admA, p.hall, url.Values{"ai_tags": {""}})
+			pushToServer(t, p.admA)
+
+			// B は A の変更をまだ知らずに、ほかの項目だけを変えて反映する。
+			editMedia(t, p.b, p.admB, p.gate, url.Values{"caption": {"B の説明"}})
+			pushToServer(t, p.admB)
+			expectServerMedia(t, p.a, p.gate, "新しい正門", "B の説明", "学校, 春")
+			expectServerMedia(t, p.a, p.hall, "講堂", "", "")
+			expectPCMedia(t, p.b, p.gate, "新しい正門", "B の説明", "学校, 春")
+			expectDirty(t, p.b, "")
+
+			pullMedia(t, p.a)
+			pullMedia(t, p.b)
+			expectPCMedia(t, p.a, p.gate, "新しい正門", "B の説明", "学校, 春")
+			expectPCMedia(t, p.b, p.hall, "講堂", "", "")
+			expectDirty(t, p.a, "")
+			expectDirty(t, p.b, "")
+		})
+	}
+}
+
+// 2人が同じ画像の同じ項目を変えたら、後から反映した方が黙って勝たず、設定と同じ画面でどちらにするかを尋ねる。
+func TestSameMediaFieldOnTwoPCsAsks(t *testing.T) {
+	t.Parallel()
+	for _, role := range []auth.Role{auth.RoleAdmin, auth.RoleEditor} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			p := newGalleryPCs(t, role)
+			editMedia(t, p.a, p.admA, p.gate, url.Values{"alt": {"A の正門"}, "caption": {"A の説明"}})
+			pushToServer(t, p.admA)
+			editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の正門"}, "caption": {"B の説明"}})
+			editMedia(t, p.b, p.admB, p.hall, url.Values{"alt": {"B の講堂"}})
+
+			out := pushResult(t, p.admB, nil, http.StatusConflict)
+			if got, want := conflictLabels(out.Conflicts), []string{"画像「gate.png」の代替テキスト（alt）", "画像「gate.png」のキャプション"}; !slices.Equal(got, want) {
+				t.Fatalf("conflicts = %q, want %q", got, want)
+			}
+			if at := out.Conflicts[0]; at.Server.Text != "A の正門" || at.Local.Text != "B の正門" {
+				t.Errorf("conflict = %+v", at)
+			}
+			// 選ぶまでは、重なっていない画像も含めて何も変えない。
+			expectServerMedia(t, p.a, p.gate, "A の正門", "A の説明", "学校")
+			expectServerMedia(t, p.a, p.hall, "講堂", "", "学校")
+			expectDirty(t, p.b, "media")
+
+			pushResult(t, p.admB, choose(out.Conflicts, "画像「gate.png」の代替テキスト（alt）"), http.StatusOK)
+			expectServerMedia(t, p.a, p.gate, "A の正門", "B の説明", "学校")
+			expectServerMedia(t, p.a, p.hall, "B の講堂", "", "学校")
+			expectPCMedia(t, p.b, p.gate, "A の正門", "B の説明", "学校")
+			expectDirty(t, p.b, "")
+		})
+	}
+}
+
+// タグは1つずつが項目。2人が同じ画像に別のタグを付け外ししても、尋ねずに両方を残す。
+func TestTagsOfTwoPCsAreBothKept(t *testing.T) {
+	t.Parallel()
+	p := newGalleryPCs(t, auth.RoleEditor)
+	editMedia(t, p.a, p.admA, p.gate, url.Values{"ai_tags": {"学校, 春"}})
+	pushToServer(t, p.admA)
+	expectStatus(t, bulkTags(t, p.admB, `{"media_ids":["`+p.gate+`"],"add_tags":["行事"],"remove_tags":["学校"]}`), http.StatusOK)
+	pushToServer(t, p.admB)
+	expectServerMedia(t, p.a, p.gate, "正門", "", "春, 行事")
+	expectPCMedia(t, p.b, p.gate, "正門", "", "春, 行事")
+	expectDirty(t, p.b, "")
+	pullMedia(t, p.a)
+	expectPCMedia(t, p.a, p.gate, "正門", "", "春, 行事")
+}
+
+// A が消した画像は、まだ知らない B が反映しても公開サーバーに戻らない。B がその画像を変えていれば、消すか残すかを尋ねる。
+func TestMediaDeletedOnOtherPCStaysDeleted(t *testing.T) {
+	t.Parallel()
+	p := newGalleryPCs(t, auth.RoleAdmin)
+	for _, id := range []string{p.gate, p.hall} {
+		expectRedirect(t, p.admA.postForm("/admin/media/"+id+"/delete", nil), "/admin/media?flash=media_deleted")
+	}
+	waitMedia(t, p.a)
+	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の正門"}})
+
+	conflicts := pushResult(t, p.admB, nil, http.StatusConflict).Conflicts
+	if got, want := conflictLabels(conflicts), []string{"画像「gate.png」"}; !slices.Equal(got, want) {
+		t.Fatalf("conflicts = %q, want %q", got, want)
+	}
+	if got, want := conflicts[0].Note, "「公開サーバーの内容」を選んでも、この PC のメディアライブラリの画像は残ります。"; got != want {
+		t.Errorf("note = %q, want %q", got, want)
+	}
+	pushResult(t, p.admB, choose(conflicts, "画像「gate.png」"), http.StatusOK)
+	if n := p.a.remote.countRows(`SELECT COUNT(*) FROM media`); n != 0 {
+		t.Errorf("media on the server = %d, want 0", n)
+	}
+	expectDirty(t, p.b, "")
+	expectPCMedia(t, p.b, p.gate, "B の正門", "", "学校") // B の記事が使っているかもしれないため、B の画像は消さない。
+
+	// 消したと知った後に変えて、残すと選んだ画像は、ファイルといっしょに戻る。
+	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"残したい正門"}})
+	expectDirty(t, p.b, "media")
+	conflicts = pushResult(t, p.admB, nil, http.StatusConflict).Conflicts
+	pushResult(t, p.admB, choose(conflicts), http.StatusOK)
+	expectServerMedia(t, p.a, p.gate, "残したい正門", "", "学校")
+	expectDirty(t, p.b, "")
+	if body := p.a.remote.get("/").Body.String(); !strings.Contains(body, `alt="残したい正門"`) {
+		t.Error("the picture kept by PC B is not in the gallery")
+	}
+}
+
+// 同じ画面で開いたままの間に公開サーバーから届いた説明を、変えていない欄の古い値で上書きしない。
+func TestOpenedMediaKeepsReceivedDescriptions(t *testing.T) {
+	t.Parallel()
+	p := newGalleryPCs(t, auth.RoleAdmin)
+	editMedia(t, p.a, p.admA, p.gate, url.Values{"alt": {"A の正門"}, "caption": {"A の説明"}, "ai_tags": {"学校, 春"}})
+	pushToServer(t, p.admA)
+
+	// B は変わる前の内容を開いていて、キャプションとタグだけを変えて保存する。
+	opened := url.Values{"opened_alt": {"正門"}, "opened_caption": {""}, "opened_ai_tags": {"学校"},
+		"alt": {"正門"}, "caption": {"B の説明"}, "ai_tags": {"学校, 行事"}}
+	pullMedia(t, p.b)
+	expectStatus(t, p.admB.postJSON("/admin/media/"+p.gate, opened, nil), http.StatusOK)
+	expectPCMedia(t, p.b, p.gate, "A の正門", "B の説明", "学校, 春, 行事")
+
+	// キャプションは2人が変えたので、尋ねる。代替テキストとタグは尋ねずに両方を残す。
+	conflicts := pushResult(t, p.admB, nil, http.StatusConflict).Conflicts
+	if got, want := conflictLabels(conflicts), []string{"画像「gate.png」のキャプション"}; !slices.Equal(got, want) {
+		t.Fatalf("conflicts = %q, want %q", got, want)
+	}
+	pushResult(t, p.admB, choose(conflicts), http.StatusOK)
+	expectServerMedia(t, p.a, p.gate, "A の正門", "B の説明", "学校, 春, 行事")
+}
+
+// 記事の公開と一括同期も、その記事のギャラリーの画像の説明を送る。ほかの PC でも変えていた項目は、尋ねる画面が無いため送らずに未反映のまま
+// 残し、一括同期ではそのことを伝える。
+func TestPublishingLeavesConflictingMediaUnsent(t *testing.T) {
+	t.Parallel()
+	p := newGalleryPCs(t, auth.RoleAdmin)
+	editMedia(t, p.a, p.admA, p.gate, url.Values{"alt": {"A の正門"}})
+	pushToServer(t, p.admA)
+	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の正門"}, "caption": {"B の説明"}})
+	editMedia(t, p.b, p.admB, p.hall, url.Values{"alt": {"B の講堂"}})
+
+	form := articleFormFor("学校の写真", "school", "publish")
+	form.Set("content_markdown", ":::gallery tag=\"学校\"\n:::\n")
+	expectFlash(t, expectRedirect(t, p.admB.postForm("/admin/articles/new", form), "/admin/articles/"), "remote_published")
+	check := func() {
+		t.Helper()
+		expectServerMedia(t, p.a, p.gate, "A の正門", "B の説明", "学校")
+		expectServerMedia(t, p.a, p.hall, "B の講堂", "", "学校")
+		expectPCMedia(t, p.b, p.gate, "B の正門", "B の説明", "学校")
+		expectPendingMedia(t, p.b, p.gate)
+		expectDirty(t, p.b, "media")
+	}
+	check()
+
+	expectStatus(t, p.admB.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
+	st := waitRemoteBulk(t, p.admB)
+	if st.Outcome != remoteBulkPartial || len(st.Failures) != 1 || st.Failures[0].Kind != "gallery" ||
+		!strings.Contains(st.Failures[0].Message, "ほかの PC でも変えた項目があります") {
+		t.Errorf("bulk sync = %+v", st)
+	}
+	check()
+
+	conflicts := pushResult(t, p.admB, nil, http.StatusConflict).Conflicts
+	pushResult(t, p.admB, choose(conflicts), http.StatusOK)
+	expectServerMedia(t, p.a, p.gate, "B の正門", "B の説明", "学校")
+	expectDirty(t, p.b, "")
+}
+
+// 公開サーバーを作り直して画像が無くなったら、ギャラリーに要る画像を、この PC の説明とファイルで送り直す。
+func TestGalleryMediaIsSentAgainToRebuiltServer(t *testing.T) {
+	t.Parallel()
+	p := newGalleryPCs(t, auth.RoleAdmin)
+	other := p.admB.mustUpload("other.png", "ギャラリーに出ない", "").ID
+	files := p.a.remote.uploadedFiles()
+	for _, name := range files {
+		if err := os.Remove(filepath.Join(p.a.remote.uploadDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.a.remote.db.Exec(`DELETE FROM media`); err != nil {
+		t.Fatal(err)
+	}
+	expectDirty(t, p.b, "")
+	pullMedia(t, p.b)
+	expectDirty(t, p.b, "media")
+	pushToServer(t, p.admB)
+	expectServerMedia(t, p.a, p.gate, "正門", "", "学校")
+	expectServerMedia(t, p.a, p.hall, "講堂", "", "学校")
+	if _, ok := p.a.remote.mediaRow(other); ok {
+		t.Error("an image of no gallery was sent")
+	}
+	if got := p.a.remote.uploadedFiles(); !slices.Equal(got, files) {
+		t.Errorf("files on the server = %q, want %q", got, files)
+	}
+	expectDirty(t, p.b, "")
+}
+
+// つなぎ直した PC は、公開サーバーと最後にそろった説明を知らない。同じ説明はそのままそろえ、違う説明は、どちらが新しいか分からないため尋ねる。
+// タグも、どちらが外したのか足したのか分からないため尋ねる。
+func TestReconnectedPCAsksAboutDifferentDescriptions(t *testing.T) {
+	t.Parallel()
+	p := newGalleryPCs(t, auth.RoleAdmin)
+	s := p.b.local.server
+	cfg := s.loadRemoteConfig()
+	if err := s.saveRemoteConfig(remoteConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の正門"}, "ai_tags": {"学校, 春"}})
+	if err := s.saveRemoteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	pullMedia(t, p.b)
+	expectPCMedia(t, p.b, p.gate, "B の正門", "", "学校, 春")
+	expectPendingMedia(t, p.b, p.gate)
+	conflicts := pushResult(t, p.admB, nil, http.StatusConflict).Conflicts
+	if got, want := conflictLabels(conflicts), []string{"画像「gate.png」の代替テキスト（alt）", "画像「gate.png」のタグ"}; !slices.Equal(got, want) {
+		t.Fatalf("conflicts = %q, want %q", got, want)
+	}
+	pushResult(t, p.admB, choose(conflicts, "画像「gate.png」の代替テキスト（alt）"), http.StatusOK)
+	expectServerMedia(t, p.a, p.gate, "正門", "", "学校, 春")
+	expectPCMedia(t, p.b, p.gate, "正門", "", "学校, 春")
+	expectDirty(t, p.b, "")
+}
+
+// 公開サーバーは、画像の変更を検査してから受け取る。書き手の招待からは受け取らず、公開サーバーに無い画像の変更は何もしない。
+func TestSyncAPIMediaChangesValidation(t *testing.T) {
+	t.Parallel()
+	env := newSyncEnv(t)
+	const id = "0123456789abcdef0123456789abcdef"
+	env.insertMedia(id, "gate.webp", "正門", "", "学校")
+	send := func(role auth.Role, changes ...SyncSettingChange) *httptest.ResponseRecorder {
+		return env.call(env.token("person", role), SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{MediaChanges: changes}})
+	}
+	base := "正門"
+	alt := SyncSettingChange{Key: conflictKey(conflictMedia, id, "alt"), Base: &base, Value: "新しい正門"}
+	with := func(key, value string) SyncSettingChange {
+		return SyncSettingChange{Key: key, Base: &base, Value: value}
+	}
+	for name, tc := range map[string]struct {
+		role    auth.Role
+		changes []SyncSettingChange
+		status  int
+	}{
+		"writer":        {auth.RoleWriter, []SyncSettingChange{alt}, http.StatusForbidden},
+		"unknown field": {auth.RoleEditor, []SyncSettingChange{with(conflictKey(conflictMedia, id, "filename"), "x")}, http.StatusBadRequest},
+		"bad id":        {auth.RoleEditor, []SyncSettingChange{with(conflictKey(conflictMedia, "../etc", "alt"), "x")}, http.StatusBadRequest},
+		"twice":         {auth.RoleEditor, []SyncSettingChange{alt, alt}, http.StatusBadRequest},
+		"too long":      {auth.RoleEditor, []SyncSettingChange{with(alt.Key, strings.Repeat("あ", maxMediaAltRunes+1))}, http.StatusUnprocessableEntity},
+	} {
+		if rec := send(tc.role, tc.changes...); rec.Code != tc.status {
+			t.Errorf("%s: status = %d, want %d: %s", name, rec.Code, tc.status, rec.Body)
+		}
+	}
+	if row, _ := env.mediaRow(id); row.Alt != "正門" {
+		t.Errorf("a refused change was saved: %q", row.Alt)
+	}
+	gone := with(conflictKey(conflictMedia, "abcdefabcdefabcdefabcdefabcdef01", "alt"), "無い画像")
+	expectSyncStatus(t, send(auth.RoleEditor, alt, gone), http.StatusOK)
+	if row, _ := env.mediaRow(id); row.Alt != "新しい正門" {
+		t.Errorf("alt = %q", row.Alt)
+	}
+}

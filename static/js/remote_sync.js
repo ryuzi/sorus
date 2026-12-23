@@ -234,6 +234,11 @@
     var picks = conflicts.map(function (item, i) {
       var view = template.content.cloneNode(true).querySelector('fieldset');
       view.querySelector('[data-conflict-label]').textContent = item.label;
+      if (item.picture) {
+        var picture = view.querySelector('[data-conflict-picture]');
+        picture.src = item.picture;
+        picture.hidden = false;
+      }
       ['server', 'local'].forEach(function (side) {
         view.querySelector('[data-conflict-text="' + side + '"]').textContent = item[side].text;
         if (!item[side].image) return;

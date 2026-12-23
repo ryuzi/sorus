@@ -20,11 +20,11 @@ import (
 	"sorus/internal/theme"
 )
 
-// 公開サーバー側の、設定とカテゴリの受け渡し（同期 API の fetch_settings・sync_settings と、fetch_published の最初のページ）。
+// 公開サーバー側の、設定・カテゴリと画像の説明の受け渡し（同期 API の fetch_settings・sync_settings と、fetch_published の最初のページ）。
 //
 // PC は変えた項目だけを、最後にそろった値を添えて送ってくる。送られていない項目には触れない。どの項目も保存と同じトランザクションの中で
 // 今の値と比べ、ほかの PC が先に変えていれば（重なり）、何も変えずに一覧を返して PC の利用者に選んでもらう（conflictCheck）。
-// PC 側は remote_settings.go。
+// PC 側は remote_settings.go（設定）・remote_categories.go（カテゴリ）・media_descriptions.go（画像の説明とタグ）。
 
 // readSiteState は、招待 claims の PC に返す設定とカテゴリの今の状態を、1つの時点のものとして読む。記事の印は、その PC が読める記事の
 // ものだけを返す。
@@ -102,7 +102,28 @@ func (k *conflictCheck) apply(at SyncConflict, same, moved bool) bool {
 	return true
 }
 
-// syncSettings は PC で変えた設定とカテゴリを検査し、1つのトランザクションで保存して、適用した後の状態を返す。どれかの項目が不正なら
+// 重なりのキー（SyncConflict.Key）は、設定なら settings のキー、カテゴリと画像なら <種類>:<ID>:<項目>。
+const (
+	conflictCategory = "category"
+	conflictMedia    = "media"
+	// conflictDeleted は、消すか残すかの重なりの項目名。
+	conflictDeleted = "deleted"
+)
+
+func conflictKey(kind, id, field string) string { return kind + ":" + id + ":" + field }
+
+// parseConflictKey は conflictKey の逆。種類 kind のキーでなければ ok は false。
+func parseConflictKey(kind, key string) (id, field string, ok bool) {
+	rest, ok := strings.CutPrefix(key, kind+":")
+	i := strings.LastIndexByte(rest, ':')
+	if !ok || i < 0 {
+		return "", "", false
+	}
+	return rest[:i], rest[i+1:], true
+}
+
+// syncSettings は PC で変えた設定・カテゴリと画像の説明を検査し、1つのトランザクションで保存して、適用した後の状態を返す。設定とカテゴリを
+// 変えられるのは管理者だけで、画像の説明は記事と同じく公開できる立場（編集者以上）が変えられる。どれかの項目が不正なら
 // 422、重なりがあれば 409 を返し、どちらも何も変えない。同じ変更をもう一度受け取っても（応答が PC に届かなかったとき）同じ結果になる。
 //
 // 独自テーマのファイルは、作業ディレクトリに展開・検証し、設定を書き込むトランザクションの中で配置してカタログを読み直してから確定する。
@@ -113,6 +134,9 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 	in := req.Settings
 	if in == nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "settings を指定してください")
+	}
+	if !auth.CanSyncSettings(claims.Role) && (len(in.Changes) > 0 || len(in.CategoryChanges) > 0 || in.RevokeAllMCP) {
+		return echo.NewHTTPError(http.StatusForbidden, fmt.Sprintf("このトークン（%s）には %s の設定とカテゴリを変える権限がありません", claims.Role, req.Action))
 	}
 	ctx := c.Request().Context()
 	changes := slices.Clone(in.Changes)
@@ -148,6 +172,10 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 		}
 	}
 	if err := validateCategoryChanges(in.CategoryChanges); err != nil {
+		return err
+	}
+	media, err := normalizeMediaChanges(in.MediaChanges)
+	if err != nil {
 		return err
 	}
 
@@ -203,9 +231,13 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 	if err != nil {
 		return err
 	}
+	edits, err := checkMediaConflicts(ctx, tx, media, check)
+	if err != nil {
+		return err
+	}
 	if len(check.found) > 0 {
 		return echo.NewHTTPError(http.StatusConflict, map[string]any{
-			"message": "ほかの PC でも同じ設定が変わっています", "code": SyncSettingsConflictCode, "conflicts": check.found,
+			"message": "ほかの PC でも同じ項目が変わっています", "code": SyncSettingsConflictCode, "conflicts": check.found,
 		})
 	}
 
@@ -231,6 +263,11 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 			return fmt.Errorf("server: sync settings: %w", err)
 		}
 	}
+	for id, meta := range edits {
+		if err := writeMediaMeta(ctx, tx, id, meta); err != nil {
+			return fmt.Errorf("server: sync settings: media: %w", err)
+		}
+	}
 	var revokedTokens, revokedApps int
 	if in.RevokeAllMCP {
 		if revokedTokens, revokedApps, err = revokeAllMCPAccess(ctx, tx, s.now()); err != nil {
@@ -243,7 +280,10 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 			return err
 		}
 	}
-	state, err := s.siteState(ctx, tx, claims, req.KnownCategories, nil)
+	res := SyncSettingsResponse{Action: SyncActionSyncSettings, RevokedMCPTokens: revokedTokens, RevokedOAuthApps: revokedApps}
+	if res.State, err = s.siteState(ctx, tx, claims, req.KnownCategories, nil); err == nil {
+		res.Media, err = mediaState(ctx, tx, changedMediaIDs(media))
+	}
 	if err == nil {
 		err = tx.Commit()
 	}
@@ -258,12 +298,11 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 	if in.RevokeAllMCP {
 		c.Logger().Infof("sync api: revoked %d MCP tokens and %d OAuth app connections", revokedTokens, revokedApps)
 	}
-	if len(applied) > 0 || len(categories) > 0 {
-		// 公開サイトの表示（サイト名・テーマ・メニューなど）が変わったことを、ほかのサイトに知らせる。
+	if len(applied) > 0 || len(categories) > 0 || len(edits) > 0 {
+		// 公開サイトの表示（サイト名・テーマ・メニュー・フォトギャラリーなど）が変わったことを、ほかのサイトに知らせる。
 		s.scheduleSiteChangedHook()
 	}
-	return c.JSON(http.StatusOK, SyncSettingsResponse{Action: SyncActionSyncSettings, State: state,
-		RevokedMCPTokens: revokedTokens, RevokedOAuthApps: revokedApps})
+	return c.JSON(http.StatusOK, res)
 }
 
 // settingConflict は、項目 key の公開サーバーの今の値 value を、重なりの形にする。
@@ -333,21 +372,6 @@ var categoryFields = []categoryField{
 	{"description_en", "category_description_en", func(c *SyncCategory) *string { return &c.DescriptionEn }},
 }
 
-// categoryDeletedField は、カテゴリを消すか残すかの重なりの項目名。
-const categoryDeletedField = "deleted"
-
-// categoryConflictKey はカテゴリ uid（PC から届いた ID）の項目 field の重なりのキーを返す。parseCategoryConflictKey はその逆。
-func categoryConflictKey(uid, field string) string { return "category:" + uid + ":" + field }
-
-func parseCategoryConflictKey(key string) (uid, field string, ok bool) {
-	rest, ok := strings.CutPrefix(key, "category:")
-	i := strings.LastIndexByte(rest, ':')
-	if !ok || i < 0 {
-		return "", "", false
-	}
-	return rest[:i], rest[i+1:], true
-}
-
 // checkCategoryConflicts は、届いたカテゴリの変更 changes の重なりを check に集め、適用する変更を返す（公開サーバーの内容を残すと選んだ
 // 項目を除く）。公開サーバーで消したカテゴリを PC の内容で残すと選んでいれば、消した記録を外して作り直せるようにする。
 func checkCategoryConflicts(ctx context.Context, q dbConn, changes []SyncCategoryChange, check *conflictCheck) ([]SyncCategoryChange, error) {
@@ -369,7 +393,7 @@ func checkCategoryConflicts(ctx context.Context, q dbConn, changes []SyncCategor
 	var out []SyncCategoryChange
 	for i, link := range linkCategories(rows, incoming) {
 		ch := changes[i]
-		key := categoryConflictKey(ch.UID, categoryDeletedField)
+		key := conflictKey(conflictCategory, ch.UID, conflictDeleted)
 		switch {
 		case ch.Deleted && link < 0:
 			// 公開サーバーでも消えている。
@@ -395,7 +419,7 @@ func checkCategoryConflicts(ctx context.Context, q dbConn, changes []SyncCategor
 				if !ch.changed(f) {
 					continue
 				}
-				if !check.apply(SyncConflict{Key: categoryConflictKey(ch.UID, f.name), Value: theirs, Set: true}, *mine == theirs, ch.differs(f, theirs)) {
+				if !check.apply(SyncConflict{Key: conflictKey(conflictCategory, ch.UID, f.name), Value: theirs, Set: true}, *mine == theirs, ch.differs(f, theirs)) {
 					*mine = theirs // 公開サーバーの内容を残す。
 				}
 			}

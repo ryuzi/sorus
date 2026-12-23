@@ -122,7 +122,7 @@ func (s *Server) syncRemoteAIOnJoin(c echo.Context, cfg remoteConfig, role auth.
 		c.Logger().Warnf("remote join: compare settings: %v", err)
 		return "remote_joined_ai_failed"
 	}
-	change := pending.setting(settingAIEnabled)
+	change := findChange(pending.settings, settingAIEnabled)
 	if change == nil {
 		return "remote_joined"
 	}
@@ -183,7 +183,7 @@ func (s *Server) aiIntegrationsData(c echo.Context) aiIntegrationsData {
 		if pending, err := s.pendingRemoteChanges(ctx, cfg); err != nil {
 			c.Logger().Warnf("remote: compare settings: %v", err)
 		} else {
-			d.RemoteDirty = pending.setting(settingAIEnabled) != nil
+			d.RemoteDirty = findChange(pending.settings, settingAIEnabled) != nil
 		}
 		d.RemoteState = s.remoteAIStateSaved()
 		d.RemoteCanPush = s.canPushSettings(cfg)

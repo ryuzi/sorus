@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -101,7 +102,10 @@ func TestRemoteGalleryTagsIncludesAllFrontGalleries(t *testing.T) {
 		{Type: FrontSectionGallery, Tag: "行事"},
 		{Type: FrontSectionGallery, Tag: "学校"},
 	}
-	tags, err := env.server.remoteGalleryTags(t.Context(), frontSectionGalleryTags(sections))
+	if err := env.server.saveSiteStructure(t.Context(), SiteStructure{FrontSections: sections}); err != nil {
+		t.Fatal(err)
+	}
+	tags, err := env.server.remoteGalleryTags(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,18 +170,27 @@ func TestRemoteSettingsPushSyncsTopGalleryMedia(t *testing.T) {
 		t.Errorf("remote dirty = %v after a successful push", dirty)
 	}
 
-	// 2回目からは、公開サーバーにある画像ファイルを送らずに記録だけを更新する。
-	if _, err := env.local.db.Exec(`UPDATE media SET alt = '新しい正門' WHERE id = ?`, gate.ID); err != nil {
-		t.Fatal(err)
-	}
-	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"学校"}, maxRemoteMediaItems)
+	// 2回目からは、公開サーバーにある画像ファイルを送らない。変えた説明だけが届く。
+	editMedia(t, env, adm, gate.ID, url.Values{"alt": {"新しい正門"}})
+	pushRemoteSettings(t, adm, http.StatusOK)
+	expectContains(t, env.remote.get("/").Body.String(), `alt="新しい正門"`)
+	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"学校"}, maxRemoteMediaItems, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Records != 2 || res.Files != 0 {
 		t.Errorf("second push = %+v, want 2 records and no files", res)
 	}
-	expectContains(t, env.remote.get("/").Body.String(), `alt="新しい正門"`)
+
+	// 公開サーバーから画像ファイルだけが無くなっていても、反映で送り直す。
+	lost := env.remote.mediaFiles(gate)[0]
+	if err := os.Remove(lost); err != nil {
+		t.Fatal(err)
+	}
+	pushRemoteSettings(t, adm, http.StatusOK)
+	if _, err := os.Stat(lost); err != nil {
+		t.Errorf("a gallery file lost on the server was not sent again: %v", err)
+	}
 }
 
 // 画像が多いときは、1回の要求のファイル数（maxSyncImages）を超えないように分けて送る。
@@ -191,7 +204,7 @@ func TestRemotePushMediaInBatches(t *testing.T) {
 		m := adm.mustUpload(fmt.Sprintf("photo-%d.png", i), fmt.Sprintf("写真%d", i), "")
 		env.local.tagMedia(m.ID, "行事")
 	}
-	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"行事"}, maxRemoteMediaItems)
+	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"行事"}, maxRemoteMediaItems, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,9 +277,7 @@ func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(env.remote.uploadDir, photoID(0)+"-original.webp")); err != nil {
 		t.Error(err)
 	}
-	const updatedTakenAt = "2024-09-07 22:06:05"
-	if _, err := env.local.db.Exec(`UPDATE media SET alt = '更新した写真', taken_at = ? WHERE id = ?`,
-		updatedTakenAt, photoID(schoolCount-1)); err != nil {
+	if _, err := env.local.db.Exec(`UPDATE media SET alt = '更新した写真' WHERE id = ?`, photoID(schoolCount-1)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -283,7 +294,7 @@ func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
 		tag, alt, takenAt string
 	}{
 		{0, schoolTag, "写真", start.Format(time.DateTime)},
-		{schoolCount - 1, schoolTag, "更新した写真", updatedTakenAt},
+		{schoolCount - 1, schoolTag, "更新した写真", start.Add((schoolCount - 1) * time.Minute).Format(time.DateTime)},
 		{schoolCount, eventTag, "写真", start.Add(schoolCount * time.Minute).Format(time.DateTime)},
 	} {
 		id := photoID(photo.index)
@@ -295,6 +306,7 @@ func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	waitMedia(t, env) // この PC に無いサイズの受け取りが、一時フォルダを片付けた後まで残らないようにする。
 }
 
 func TestRemoteBulkSyncReportsGalleryProgress(t *testing.T) {
@@ -323,6 +335,10 @@ func TestRemoteBulkSyncReportsGalleryProgress(t *testing.T) {
 	}
 
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet { // この PC に無いサイズの画像の取得。
+			env.remote.server.Handler().ServeHTTP(w, r)
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		var req SyncRequest
 		if err != nil || json.Unmarshal(body, &req) != nil {

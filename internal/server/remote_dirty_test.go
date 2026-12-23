@@ -232,40 +232,19 @@ func TestRemoteDirtyFailureKeepsUnreflected(t *testing.T) {
 	}
 }
 
-// 画像の反映の途中で別の画像が変わったら、その反映の完了では記録を消さない（送っていない変更を反映済みと見せない）。
-func TestRemoteMediaDirtyKeepsChangesMadeDuringPush(t *testing.T) {
+// 接続先を変えたら、前の公開サーバーと最後にそろった画像の説明を忘れる（新しい公開サーバーの内容は、まだ分からない）。招待の更新では残す。
+func TestRemoteMediaRecordsBelongToOneServer(t *testing.T) {
 	t.Parallel()
-	pair := newRemoteEnv(t)
-	env, s := pair.local, pair.local.server
-	token := pair.remote.token("root", auth.RoleAdmin)
-	if err := s.saveRemoteConfig(remoteConfig{URL: "https://pub.example.jp", Token: token}); err != nil {
+	p := newGalleryPCs(t, auth.RoleAdmin)
+	s := p.b.local.server
+	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の正門"}})
+	p.b.configure("hanako", auth.RoleEditor)
+	expectDirty(t, p.b, "media")
+	expectPendingMedia(t, p.b, p.gate)
+	if err := s.saveRemoteConfig(remoteConfig{URL: "https://other.example.jp", Token: s.loadRemoteConfig().Token}); err != nil {
 		t.Fatal(err)
 	}
-	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
-	s.markRemoteMediaDirty(s.echo.Logger)
-	rev := s.remoteMediaRevision()
-	s.markRemoteMediaDirty(s.echo.Logger)
-	s.clearRemoteMediaDirty(c, rev)
-	if got := env.remoteDirtyList(); got != "media" {
-		t.Fatalf("dirty after a push that raced with a save = %q", got)
-	}
-	s.clearRemoteMediaDirty(c, s.remoteMediaRevision())
-	if got := env.remoteDirtyList(); got != "" {
-		t.Fatalf("dirty after a clean push = %q", got)
-	}
-
-	// 接続先を変えたとき（接続をやめたときを含む）は、前の接続先に対する記録を消す。トークンだけの更新では残す。
-	s.markRemoteMediaDirty(s.echo.Logger)
-	if err := s.saveRemoteConfig(remoteConfig{URL: "https://pub.example.jp", Token: pair.remote.token("root", auth.RoleEditor)}); err != nil {
-		t.Fatal(err)
-	}
-	if got := env.remoteDirtyList(); got != "media" {
-		t.Fatalf("token renewal must keep the record: %q", got)
-	}
-	if err := s.saveRemoteConfig(remoteConfig{URL: "https://other.example.jp", Token: token}); err != nil {
-		t.Fatal(err)
-	}
-	if got := env.remoteDirtyList(); got != "" {
-		t.Fatalf("another server must not inherit the record: %q", got)
+	if n := p.b.local.countRows(`SELECT COUNT(*) FROM remote_media`); n != 0 {
+		t.Errorf("records of the previous server = %d", n)
 	}
 }

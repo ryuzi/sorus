@@ -150,7 +150,5 @@ func TestEditorTagChangesReachTheGallery(t *testing.T) {
 	body := gallery()
 	expectContains(t, body, `alt="新しい正門"`)
 	expectNotContains(t, body, `alt="講堂"`)
-	if n := env.local.countRows("SELECT COUNT(*) FROM media WHERE local_dirty_meta != 0"); n != 0 {
-		t.Errorf("unsent descriptions after push = %d", n)
-	}
+	expectPendingMedia(t, env)
 }

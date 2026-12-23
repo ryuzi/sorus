@@ -327,7 +327,7 @@ async function settingsConflictScenario() {
   // 重なった項目だけを並べ、初めはどちらも選ばない（どちらかを選んでおくと、そのまま押したときに片方の人の変更が黙って消える）。
   p = conflictPage();
   const name = conflict("site_name", "サイト名", "A の名前", "B の名前");
-  const image = conflict("site_og_image", "共有画像", "", "", { note: "細かな違い", icon: true, server: { text: "公開中", image: "data:a" }, local: { text: "この PC" } });
+  const image = conflict("site_og_image", "共有画像", "", "", { note: "細かな違い", icon: true, picture: "data:which", server: { text: "公開中", image: "data:a" }, local: { text: "この PC" } });
   await p.push(asked(name, image));
   assert.ok(p.dialog.open);
   assert.strictEqual(p.items().length, 2);
@@ -347,6 +347,8 @@ async function settingsConflictScenario() {
   assert.notStrictEqual(p.radio(0, "server").name, p.radio(1, "server").name, "each item is its own group");
   assert.strictEqual(p.radio(0, "server").name, p.radio(0, "local").name);
   assert.ok(p.items()[0].querySelector("[data-conflict-note]").hidden);
+  const picture = (i) => p.items()[i].querySelector("[data-conflict-picture]");
+  assert.ok(picture(0).hidden && !picture(1).hidden && picture(1).src === "data:which", "an item of an image shows which image it is");
   assert.strictEqual(p.items()[1].querySelector("[data-conflict-note]").textContent, "細かな違い");
   const img = (side) => p.items()[1].querySelector('[data-conflict-image="' + side + '"]');
   assert.ok(!img("server").hidden && img("server").src === "data:a" && img("local").hidden);
@@ -407,6 +409,52 @@ async function settingsConflictScenario() {
   }
 }
 
+// ---- sorus_common.js: 未反映のバナー ----
+// 画像を元に戻したら、バナーの項目を外す。ほかに未反映が無ければバナーごと隠し、送り直せる記事があるときだけボタンを残す。
+async function dirtyBannerScenario() {
+  const open = (keys, articles, confirm) => {
+    const byID = {}, heading = new El("span"), items = new El("p");
+    ["remote-dirty-banner", "remote-push-settings", "remote-push-result", "remote-dirty-articles"].forEach((id) => { byID[id] = new El("div"); });
+    byID["remote-dirty-items"] = items;
+    items.appendChild(heading);
+    items.setAttribute("data-remote-dirty", "");
+    items.setAttribute("data-remote-dirty-sep", "・");
+    items.removeChild = (c) => items.children.splice(items.children.indexOf(c), 1);
+    items.querySelector = (sel) => items.children.find((c) => {
+      const key = c.getAttribute("data-remote-dirty-item");
+      return key !== null && (sel === "[data-remote-dirty-item]" || sel === '[data-remote-dirty-item="' + key + '"]');
+    }) || null;
+    Object.defineProperty(items, "firstElementChild", { get: () => items.children[0] });
+    Object.defineProperty(heading, "nextSibling", { get: () => items.children[1] });
+    byID["remote-dirty-articles"].hidden = !articles;
+    byID["remote-push-settings"].setAttribute("data-confirm", confirm || "");
+    items.hidden = byID["remote-dirty-banner"].hidden = true;
+    const ctx = newContext({
+      document: { getElementById: (id) => byID[id] || null, querySelector: () => null, createElement: (t) => new El(t), createTextNode: textNode },
+      location: {}, sessionStorage: { getItem: () => null },
+    });
+    load(ctx, "sorus_common.js");
+    keys.forEach((k) => ctx.sorus.remoteDirty.add(k));
+    return { dirty: ctx.sorus.remoteDirty, items, banner: byID["remote-dirty-banner"], button: byID["remote-push-settings"], text: () => items.textContent.trim() };
+  };
+  let b = open(["general", "media"]);
+  assert.ok(!b.banner.hidden && b.text() === "general・media");
+  b.dirty.remove("theme");
+  assert.strictEqual(b.text(), "general・media", "an item that is not there changes nothing");
+  b.dirty.remove("media");
+  assert.ok(!b.banner.hidden && !b.button.hidden && b.text() === "general");
+  b.dirty.remove("general");
+  assert.ok(b.banner.hidden && b.button.hidden);
+  b.dirty.add("media");
+  assert.ok(!b.banner.hidden && !b.button.hidden && b.text() === "media", "it comes back when an image changes again");
+  for (const confirm of ["", "1件の記事も送ります"]) {
+    b = open(["media"], true, confirm);
+    b.dirty.remove("media");
+    assert.ok(!b.banner.hidden && b.items.hidden, "the articles stay in the banner");
+    assert.strictEqual(b.button.hidden, !confirm);
+  }
+}
+
 // ---- sorus_common.js: 通知を残して開き直す ----
 // 開き直した画面は、反映のボタンが無くなり remote_sync.js を読み込まないことがある。どの画面でも、1度だけ通知が出る。
 async function reopenScenario() {
@@ -432,7 +480,7 @@ async function reopenScenario() {
   assert.deepStrictEqual(toasts[1], ["失敗しました", "error"]);
 }
 
-const scenarios = { search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, reopen: reopenScenario };
+const scenarios = { search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario };
 scenarios[scenario]().then(() => console.log("ok " + scenario), (e) => { console.error(e && e.stack || e); process.exit(1); });
 `
 
@@ -484,6 +532,11 @@ func TestStaticJSBehaviorStaticSearch(t *testing.T) {
 func TestStaticJSBehaviorPublicTOC(t *testing.T) {
 	t.Parallel()
 	runStaticJS(t, "toc", "")
+}
+
+func TestStaticJSBehaviorDirtyBanner(t *testing.T) {
+	t.Parallel()
+	runStaticJS(t, "dirtyBanner", "")
 }
 
 func TestStaticJSBehaviorReopenWithMessage(t *testing.T) {

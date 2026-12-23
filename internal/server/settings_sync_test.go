@@ -591,7 +591,7 @@ func TestSettingsUpgradeFromPreviousVersion(t *testing.T) {
 				set(pc, remoteSettingURL, cfg.URL, remoteSettingSyncPath, cfg.SyncPath, remoteSettingToken, cfg.Token)
 			}
 			if tc.marks != "" && tc.marks != "-" {
-				set(pc, remoteSettingDirty, tc.marks)
+				set(pc, "remote_dirty_settings", tc.marks)
 			}
 			restoreInto(t, e.remote.testEnv, server)
 			restoreInto(t, e.local, pc)

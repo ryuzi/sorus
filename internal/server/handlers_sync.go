@@ -73,11 +73,12 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	SyncActionSubmitDraft:    auth.CanSubmitDraft,
 	SyncActionSaveDraft:      auth.CanSubmitDraft,
 	SyncActionPublishArticle: auth.CanPublish,
-	SyncActionSyncSettings:   auth.CanSyncSettings,
-	SyncActionFetchSettings:  auth.CanSubmitDraft,
-	SyncActionIssueInvite:    auth.CanManageInvites,
-	SyncActionListTokens:     auth.CanManageInvites,
-	SyncActionRevokeToken:    auth.CanManageInvites,
+	// 画像の説明は公開できる立場が変えられる。設定とカテゴリは管理者だけ（syncSettings が確かめる）。
+	SyncActionSyncSettings:  auth.CanPublish,
+	SyncActionFetchSettings: auth.CanSubmitDraft,
+	SyncActionIssueInvite:   auth.CanManageInvites,
+	SyncActionListTokens:    auth.CanManageInvites,
+	SyncActionRevokeToken:   auth.CanManageInvites,
 	// 予約と予約の取り消しは、公開と同じ立場（editor, admin）に限る。
 	SyncActionScheduleArticle:   auth.CanPublish,
 	SyncActionUnscheduleArticle: auth.CanPublish,

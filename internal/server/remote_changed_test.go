@@ -237,15 +237,13 @@ func TestMediaOfPreviousServerIsNotRecorded(t *testing.T) {
 		t.Parallel()
 		e := newPCUXEnv(t, "root", auth.RoleAdmin)
 		id, _ := seedRemoteMedia(t, e, "写真", "元の代替", "")
+		changeConnectionOn(t, e, SyncActionSyncSettings, toOtherServer(t))
 		pull(t, e)
 		waitMedia(t, e)
 		expectStatus(t, e.local.loggedIn(admin).postJSON("/admin/media/"+id, map[string][]string{"alt": {"PC で直した代替"}, "caption": {""},
 			"ai_tags": {""}}, nil), 200)
-		changeConnectionOn(t, e, SyncActionSyncMedia, toOtherServer(t))
-		pull(t, e)
-		if m, _ := localMedia(t, e, id); m.Dirty != 1 {
-			t.Errorf("media = %+v, want the description still unsent to the new server", m)
-		}
+		expectStatus(t, e.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, nil), http.StatusConflict)
+		expectNone(t, e, "remote_media", `SELECT COUNT(*) FROM remote_media`)
 	})
 	t.Run("deleted images", func(t *testing.T) {
 		t.Parallel()

@@ -13,11 +13,11 @@
     return n === undefined ? text : text.replace('{n}', String(n));
   }
 
-  // 公開サーバーへ未反映になったとき（応答の remote_dirty）、画面上部の共通バナー（layout.html の #remote-dirty-banner。
-  // この画面では未反映が無くても隠して置いてある）に「フォトギャラリー／メディア」を足して出す（sorus_common.js）。
+  // 画像を変えたら、未反映の画像があるか（応答の remote_dirty）に合わせて、画面上部の共通バナー（layout.html の #remote-dirty-banner。
+  // この画面では未反映が無くても隠して置いてある）の「フォトギャラリー／メディア」を足す・外す（sorus_common.js）。
   function showRemoteDirty(json) {
-    if (!json || !json.remote_dirty) return;
-    window.sorus.remoteDirty.add('media');
+    if (json.remote_dirty) window.sorus.remoteDirty.add('media');
+    else window.sorus.remoteDirty.remove('media');
   }
 
   // カードのタグの表示を tags（", " 区切り）にする。タグが無ければ「タグなし」と分かるように出す。
@@ -498,6 +498,16 @@
     if (analyzeButton && !analyzeButton.hasAttribute('aria-busy')) analyzeButton.disabled = pending;
   }
 
+  // showMeta は説明の欄に値を入れ、その値を opened に覚える。保存するときにいっしょに送り、開いている間に公開サーバーから届いた説明を、
+  // 変えていない欄の古い値で戻さないようにする（サーバーは変えた欄だけを保存する）。
+  var opened = {};
+  function showMeta(alt, caption, tags) {
+    opened = { opened_alt: alt, opened_caption: caption, opened_ai_tags: tags };
+    setValue('media-alt', alt);
+    setValue('media-caption', caption);
+    setValue('media-tags', tags);
+  }
+
   function openInspector(card) {
     current = card;
     var d = card.dataset;
@@ -520,9 +530,7 @@
     setText('media-url-medium', d.medium);
     setText('media-url-small', d.small);
     metaForm.action = '/admin/media/' + encodeURIComponent(d.mediaId);
-    setValue('media-alt', d.alt);
-    setValue('media-caption', d.caption);
-    setValue('media-tags', d.tags);
+    showMeta(d.alt, d.caption, d.tags);
     if (tagSearch) { tagSearch.value = ''; closeTagOptions(); }
     clearAISuggestions();
     renderTagChips();
@@ -542,9 +550,7 @@
     // 応答を待つ間にダイアログで別の画像を開いていれば、入力欄はその画像のまま残す。
     if (current !== card) return;
     if (d.mime.startsWith('video/')) inspectorVideo.setAttribute('aria-label', item.alt || d.filename);
-    setValue('media-alt', item.alt);
-    setValue('media-caption', item.caption);
-    setValue('media-tags', item.ai_tags);
+    showMeta(item.alt, item.caption, item.ai_tags);
     setValue('media-url-markdown', item.markdown);
     syncTagChips();
   }
@@ -578,11 +584,13 @@
       e.preventDefault();
       if (!current) return;
       var card = current;
+      var body = new URLSearchParams(new FormData(metaForm));
+      Object.keys(opened).forEach(function (name) { body.set(name, opened[name]); });
       saveButton.disabled = true;
       fetch(metaForm.action, {
         method: 'POST',
         headers: { 'X-CSRF-Token': csrf, 'Accept': 'application/json' },
-        body: new URLSearchParams(new FormData(metaForm)),
+        body: body,
         credentials: 'same-origin'
       }).then(function (res) {
         return res.json().catch(function () { return {}; }).then(function (json) {

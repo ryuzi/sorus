@@ -182,7 +182,6 @@ func (s *Server) handleMediaUpload(c echo.Context) error {
 	if err != nil {
 		return s.mediaUploadError(err)
 	}
-	s.markMediaDirty(c, meta.AITags)
 
 	alt := meta.Alt
 	if alt == "" {
@@ -291,8 +290,6 @@ func (s *Server) storeImage(r io.Reader, filename, userID string, meta mediaMeta
 		removeProcessed(img)
 		return "", nil, fmt.Errorf("server: save media: %w", err)
 	}
-	// タグの無い画像はどのフォトギャラリーにも出ないため、公開サーバーへの未反映としては記録しない（タグを付けたときに
-	// 記録する。handlers_dam.go の markMediaDirty）。タグ付きで登録した画像は呼び出し側が記録する。
 	return id, img, nil
 }
 

@@ -247,7 +247,7 @@ var beforeMCPMediaUpdate = func() {}
 // 同じ規則（newMediaMeta）で整えて保存する。読者に見えうる画像（タグがあり :::gallery のフォトギャラリーに出る、または公開中・予約中の
 // 記事の本文・アイキャッチに使われている）は変えずに mcp.ErrMediaReaderVisible を返す（E1）。使っている記事は管理画面の
 // 「使用中の記事」と同じ照合（mediaUsageCond）で求め、管理画面での公開と入れ違わないよう、タグとともに UPDATE 文の条件として
-// 更新と同じ書き込みの中で確かめる。説明の変更は、公開サーバーからの取り込みで上書きされないように記録する。
+// 更新と同じ書き込みの中で確かめる。
 func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpdate) (mcp.MediaItem, error) {
 	m, err := s.getMedia(id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -268,8 +268,9 @@ func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpd
 		return mcp.MediaItem{}, mcp.NewToolError(invalid.text(mcp.RequestLang(ctx)))
 	}
 	beforeMCPMediaUpdate()
-	query := `UPDATE media SET alt = ?, caption = ?, local_dirty_meta = 1 WHERE id = ? AND TRIM(ai_tags) = ''`
-	args := []any{meta.Alt, meta.Caption, id}
+	query := `UPDATE media SET alt = CASE WHEN ? THEN ? ELSE alt END, caption = CASE WHEN ? THEN ? ELSE caption END
+		WHERE id = ? AND TRIM(ai_tags) = ''`
+	args := []any{upd.Alt != nil, meta.Alt, upd.Caption != nil, meta.Caption, id}
 	if names := m.fileNames(); len(names) > 0 {
 		featured, body, condArgs := mediaUsageCond(names)
 		// 予約中の記事も status = 'published'（公開日時が未来）で保存している。

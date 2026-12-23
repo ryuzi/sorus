@@ -13,6 +13,7 @@
 //   sorus.diffTable(rows, opts)        左右に並べた差分の表（変わった行の前後 2 行より離れた同じ行はまとめる）
 //   sorus.confirmTakeover(message)     ほかの人が PC で編集中の記事を引き継ぐか確かめる（Promise<boolean>）
 //   sorus.remoteDirty.add(key)         共通バナー（#remote-dirty-banner）に未反映の項目 key を足して出す
+//   sorus.remoteDirty.remove(key)      未反映でなくなった項目 key を外し、ほかに未反映が無ければバナーを隠す
 //   sorus.remoteDirty.clear()          公開サーバーへ反映し終えたので、バナーの未反映の一覧と反映ボタンを隠す
 (function () {
   'use strict';
@@ -217,6 +218,19 @@
       var pushResult = document.getElementById('remote-push-result');
       if (pushResult) pushResult.hidden = true;
       banner.hidden = false;
+    },
+    remove: function (key) {
+      var items = document.getElementById('remote-dirty-items');
+      if (!items || items.hidden || !items.querySelector('[data-remote-dirty-item="' + key + '"]')) return;
+      var keys = items.getAttribute('data-remote-dirty').split(',').filter(function (k) { return k !== key; });
+      remoteDirty.clear();
+      keys.forEach(remoteDirty.add);
+      if (keys.length) return;
+      var articles = document.getElementById('remote-dirty-articles');
+      document.getElementById('remote-dirty-banner').hidden = !articles || articles.hidden;
+      // 送り直せる記事があれば、ボタンは残す（確認の文は、送り直せる記事があるときだけ付いている）。
+      var pushButton = document.getElementById('remote-push-settings');
+      if (pushButton) pushButton.hidden = !pushButton.getAttribute('data-confirm');
     },
     clear: function () {
       var items = document.getElementById('remote-dirty-items');

@@ -88,7 +88,7 @@ const (
 	SyncActionFetchPending = "fetch_pending"
 	// SyncActionPublishArticle は校閲待ちの記事を公開する（editor, admin）。Article・Images を付けると記事更新と公開を一度に行う。
 	SyncActionPublishArticle = "publish_article"
-	// SyncActionSyncSettings は基本設定を更新する（admin のみ）。
+	// SyncActionSyncSettings は、PC で変えた設定・カテゴリ（admin のみ）と、画像の説明（editor, admin）を更新する。
 	SyncActionSyncSettings = "sync_settings"
 	// SyncActionFetchSettings は公開サイトの基本設定を返す（writer, editor, admin）。
 	SyncActionFetchSettings = "fetch_settings"
@@ -119,10 +119,10 @@ const (
 	// 表示中の画面を更新し、ON/OFF は変えない。sync_settings（テーマを含む基本設定の反映）や set_site_access
 	// では変わらない。応答に page が無ければ読み取れない（結果不明）として扱う。
 	SyncActionSetMaintenance = "set_maintenance"
-	// SyncActionSyncMedia はメディアライブラリの画像の記録（media の行）と画像ファイルを受け取り、同じ ID で保存する
-	// （追加・更新。editor, admin）。公開サイトのフォトギャラリー（トップページのギャラリー・本文の :::gallery）は
-	// タグで media を引くため、記事の添付画像の転送だけでは表示されない。Media を指定し、公開サーバーに無い画像
-	// ファイルだけを Images に付ける（応答の Missing を見て送り直す）。
+	// SyncActionSyncMedia は、公開サイトのフォトギャラリー（トップページのギャラリー・本文の :::gallery）に要るのに公開サーバーに無い
+	// 画像の記録（media の行）と画像ファイルを受け取り、同じ ID で登録する（editor, admin）。ギャラリーはタグで media を引くため、記事の
+	// 添付画像の転送だけでは表示されない。すでにある画像と、公開サーバーで消した画像の記録は変えず、いまの状態を返す（説明の変更は
+	// sync_settings で送る）。Media を指定し、公開サーバーに無い画像ファイルだけを Images に付ける（応答の Missing を見て送り直す）。
 	SyncActionSyncMedia = "sync_media"
 	// SyncActionSyncAttachments は記事の添付資料（PDF など）の記録（attachments の行）とファイルを受け取り、同じ ID で
 	// 保存する（追加・更新。editor, admin。handlers_sync_attachments.go）。ArticleID の記事が公開サーバーに無ければ 404。
@@ -134,7 +134,8 @@ const (
 	// 返す（writer, editor, admin。handlers_sync_media.go）。公開サーバーの AI アプリ（MCP）が登録した画像を PC のメディア
 	// ライブラリに取り込むために使う。編集者以上はすべての記録を、書き手は自分のトークンで登録した記録・読者に見えている記事の
 	// 本文かアイキャッチで使われている記録・タグの付いた記録（公開サイトのギャラリーに出る）だけを受け取る（ほかの人の公開前の
-	// 記事だけで使われている画像は返さない）。画像ファイルは /uploads/<名前> から取得する。
+	// 記事だけで使われている画像は返さない）。MediaIDs を付けると、その画像だけに絞り、消したものを Deleted で返す。画像ファイルは
+	// /uploads/<名前> から取得する。
 	SyncActionFetchMedia = "fetch_media"
 	// SyncActionDeleteMedia は MediaIDs の画像・動画の記録を公開サーバーから消す（admin のみ。handlers_sync_media.go）。
 	// PC のメディアライブラリで消した画像を、公開サーバーからも消す。ファイルは、ほかの記録やゴミ箱にない記事が使っていなければ
@@ -275,15 +276,9 @@ type SyncRequest struct {
 	Maintenance *SyncMaintenanceUpdate `json:"maintenance,omitempty"`
 	// MCP は MCP 連携の操作（mcp_issue_token・mcp_revoke_token・mcp_revoke_oauth_app）の内容（handlers_sync_mcp.go）。
 	MCP *SyncMCPRequest `json:"mcp,omitempty"`
-	// Media は sync_media で保存するメディアライブラリの画像の記録（maxSyncMediaItems 件まで）。画像ファイルは Images に付ける。
+	// Media は sync_media で登録するメディアライブラリの画像の記録（maxSyncMediaItems 件まで）。画像ファイルは Images に付ける。
 	Media []SyncMedia `json:"media,omitempty"`
-	// TagMediaIDs は sync_media で「いまこのタグが付いている PC の画像」をタグごとに示す（タグ → PC の画像 ID の
-	// すべて）。公開サーバーは、そのタグが付いているのに一覧に無い画像からタグを外す。管理者のトークンではすべての
-	// 画像を対象とし、編集者のトークンではそのトークンで登録した画像を対象とする。画像の記録とファイルは保持する。
-	// Media と同じ要求で送るか、タグを外すだけなら Media を空にして送る。知らない古い公開サーバーは無視する
-	// （応答の Untagged が無い）。
-	TagMediaIDs map[string][]string `json:"tag_media_ids,omitempty"`
-	// MediaIDs は delete_media で消す画像・動画の記録の ID（maxSyncMediaItems 件まで）。
+	// MediaIDs は、delete_media で消す画像・動画と、fetch_media で状態を尋ねる画像の記録の ID（maxSyncMediaItems 件まで）。
 	MediaIDs []string `json:"media_ids,omitempty"`
 	// Attachments は sync_attachments で保存する、ArticleID の記事の添付資料（maxAttachmentsPerArticle 件まで）。
 	Attachments []SyncAttachment `json:"attachments,omitempty"`
@@ -393,27 +388,31 @@ func (m SyncMedia) files() []string {
 	return names
 }
 
-// SyncMediaResponse は sync_media の応答。
-type SyncMediaResponse struct {
-	Action string `json:"action"`
-	// Saved は保存（追加・更新）した記録の ID。要求の順で、無ければ空配列。
-	Saved []string `json:"saved"`
-	// Missing は公開サーバーに無いため記録を保存できなかった画像のファイル名。PC はこのファイルを Images に付けて、
-	// その記録を送り直す。無ければ空配列。
-	Missing []string `json:"missing"`
-	// Untagged は TagMediaIDs に従ってタグを外した画像の ID。無ければ空配列。TagMediaIDs を知らない古い公開サーバーの
-	// 応答には無い（nil）ため、PC はタグを外したことを反映できなかったと判断できる。
-	Untagged []string `json:"untagged"`
+// SyncMediaState は、公開サーバーのメディアライブラリの画像のいまの状態。
+type SyncMediaState struct {
+	// Items は公開サーバーにある画像の記録（ファイルの場所は sync_media と同じく uploads/ 直下のファイル名だけ）。
+	Items []SyncMedia `json:"items"`
+	// Deleted は、尋ねた画像のうち公開サーバーで消したものの ID。どちらにも無い画像は、公開サーバーに登録したことが無い。
+	Deleted []string `json:"deleted,omitempty"`
 }
 
-// SyncMediaListResponse は fetch_media の応答。Items は登録の古い順（公開サーバーに保存した順）の1ページ分で、ファイルの
-// 場所は sync_media と同じく uploads/ 直下のファイル名だけ（無ければ空配列）。Total はトークンの立場で受け取れる記録の
-// 総数、HasMore はこのページの後にも記録があるか（PC は Offset を Items の数だけ進めて続きを読む）。
+// SyncMediaResponse は sync_media の応答。SyncMediaState は、送った画像のいまの状態。
+type SyncMediaResponse struct {
+	Action string `json:"action"`
+	SyncMediaState
+	// Saved は、この要求で新しく登録した画像の ID。
+	Saved []string `json:"saved"`
+	// Missing は公開サーバーに無い画像ファイルの名前。PC はその画像の記録に、無いファイルを Images に付けて送り直す。
+	Missing []string `json:"missing"`
+}
+
+// SyncMediaListResponse は fetch_media の応答。Items は登録の古い順（公開サーバーに保存した順）の1ページ分（無ければ空配列）。
+// Total はトークンの立場で受け取れる記録の総数、HasMore はこのページの後にも記録があるか（PC は Offset を Items の数だけ進めて続きを読む）。
 type SyncMediaListResponse struct {
-	Action  string      `json:"action"`
-	Items   []SyncMedia `json:"items"`
-	Total   int         `json:"total"`
-	HasMore bool        `json:"has_more"`
+	Action string `json:"action"`
+	SyncMediaState
+	Total   int  `json:"total"`
+	HasMore bool `json:"has_more"`
 }
 
 // SyncDeleteMediaResponse は delete_media の応答。Deleted はこの要求で消した記録の ID、NotFound は公開サーバーに
@@ -576,7 +575,7 @@ type SyncImage struct {
 	Data []byte `json:"data"`
 }
 
-// SyncSettings は sync_settings で送る、PC で変えた設定とカテゴリ。送らなかった項目は変わらない。
+// SyncSettings は sync_settings で送る、PC で変えた設定・カテゴリと画像の説明。送らなかった項目は変わらない。
 //
 // 公開サーバーは、どの変更も保存と同じトランザクションの中で今の値と比べ、PC が最後にそろえた値（Base）から公開サーバーでも変わって
 // いて、値が違うもの（重なり）が1つでもあれば、何も変えずに 409（SyncSettingsConflictCode）と重なりの一覧を返す。PC は利用者が
@@ -587,6 +586,9 @@ type SyncSettings struct {
 	// CategoryChanges は変えたカテゴリ。消去・変更・追加を、設定と同じトランザクションで行う。どれかが使えなければ何も変えずに
 	// 422（SyncCategoryInvalidCode）を返す。
 	CategoryChanges []SyncCategoryChange `json:"category_changes,omitempty"`
+	// MediaChanges は変えた画像の説明（media_descriptions.go の mediaFields の項目。Key は conflictKey の形）。公開サーバーに無い画像の
+	// 変更は何もせず、応答で無いことを伝える。
+	MediaChanges []SyncSettingChange `json:"media_changes,omitempty"`
 	// Choices は重なりについて利用者が選んだ結果。
 	Choices []SyncConflictChoice `json:"choices,omitempty"`
 	// ThemePackage は、Changes のテーマが独自テーマのときの、そのファイル。公開サーバーはテーマを検査・配置し（同じ ID のテーマは
@@ -600,9 +602,9 @@ type SyncSettings struct {
 	RevokeAllMCP bool `json:"revoke_all_mcp,omitempty"`
 }
 
-// SyncSettingChange は変えた設定1つ。
+// SyncSettingChange は変えた項目1つ。
 type SyncSettingChange struct {
-	// Key は settings のキー、Value は変えた後の値（site_settings.go の normalizeSiteSetting・themeValue の形）。
+	// Key は、設定なら settings のキー、Value は変えた後の値（site_settings.go の normalizeSiteSetting・themeValue の形）。
 	Key   string `json:"key"`
 	Value string `json:"value"`
 	// Base は PC が覚えている、最後に公開サーバーとそろったときの値。無ければ、公開サーバーでの値を知らない。
@@ -615,12 +617,12 @@ const SyncSettingsConflictCode = "settings_conflict"
 
 // SyncConflict は重なり1つ。
 type SyncConflict struct {
-	// Key は重なった項目。設定は settings のキー、カテゴリの項目は category:<ID>:<項目>、カテゴリの消去は category:<ID>:deleted
-	// （categoryConflictKey）。
+	// Key は重なった項目。設定は settings のキー、カテゴリと画像の項目は <category か media>:<ID>:<項目>、消去は
+	// <category か media>:<ID>:deleted（conflictKey）。
 	Key string `json:"key"`
 	// Value は公開サーバーの今の値。秘密の値には入れない。
 	Value string `json:"value,omitempty"`
-	// Set は、公開サーバーに内容があるか（秘密の値を設定してあるか・カテゴリが残っているかを、Value を見ずに伝える）。
+	// Set は、公開サーバーに内容があるか（秘密の値を設定してあるか・カテゴリや画像が残っているかを、Value を見ずに伝える）。
 	Set bool `json:"set"`
 	// Name・NameEn はテーマの名前（PC に無い独自テーマの名前を見せる）。
 	Name   string `json:"name,omitempty"`
@@ -939,8 +941,9 @@ type SyncSiteState struct {
 // SyncSettingsResponse は sync_settings の応答。
 type SyncSettingsResponse struct {
 	Action string `json:"action"`
-	// State は変更を適用した後の状態。
+	// State は変更を適用した後の状態。Media は MediaChanges の画像の、適用した後の状態。
 	State *SyncSiteState `json:"state"`
+	Media SyncMediaState `json:"media"`
 	// RevokedMCPTokens・RevokedOAuthApps は RevokeAllMCP で取り消した API トークンと AI アプリの連携の数。
 	RevokedMCPTokens int `json:"revoked_mcp_tokens,omitempty"`
 	RevokedOAuthApps int `json:"revoked_oauth_apps,omitempty"`

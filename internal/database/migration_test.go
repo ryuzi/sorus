@@ -592,7 +592,7 @@ func TestMigrateUpgradesV5DatabaseToV6(t *testing.T) {
 	if version != SchemaVersion() {
 		t.Errorf("user_version = %d, want %d", version, SchemaVersion())
 	}
-	want := "id,filename,path_original,path_large,path_medium,path_small,width,height,mime_type,uploaded_by,created_at,alt,caption,ai_tags,taken_at,local_dirty_meta"
+	want := "id,filename,path_original,path_large,path_medium,path_small,width,height,mime_type,uploaded_by,created_at,alt,caption,ai_tags,taken_at"
 	if got := strings.Join(mediaColumns(t, db), ","); got != want {
 		t.Errorf("media columns = %s, want %s", got, want)
 	}

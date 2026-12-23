@@ -100,6 +100,7 @@ func TestPushGalleryFailureSpeaksPCLanguage(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := local.loggedIn(admin)
+			local.tagMedia(c.mustUpload("gate.png", "正門", "").ID, "学校")
 			if lang == "en" {
 				c.useEnglish()
 			}

@@ -747,7 +747,7 @@ func TestStaleCategoryScreenAsksAboutTheSameField(t *testing.T) {
 			expectCategories(t, b.local.db, mine)
 			expectDirty(t, b, remoteDirtyCategory)
 			conflicts := pushResult(t, admB, nil, http.StatusConflict).Conflicts
-			if len(conflicts) != 1 || conflicts[0].Key != categoryConflictKey(categoryUID(t, b.local.db, "news"), "description") {
+			if len(conflicts) != 1 || conflicts[0].Key != conflictKey(conflictCategory, categoryUID(t, b.local.db, "news"), "description") {
 				t.Fatalf("conflicts = %+v, want only the description", conflicts)
 			}
 			expectCategories(t, a.remote.db, theirs)

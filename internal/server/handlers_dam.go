@@ -116,7 +116,6 @@ func (s *Server) handleMediaBulkTags(c echo.Context) error {
 	}
 	defer tx.Rollback()
 	updated := 0
-	changed := false
 	for _, id := range ids {
 		var current string
 		err := tx.Get(&current, `SELECT ai_tags FROM media WHERE id = ?`, id)
@@ -126,11 +125,7 @@ func (s *Server) handleMediaBulkTags(c echo.Context) error {
 		if err != nil {
 			return fmt.Errorf("server: read media tags: %w", err)
 		}
-		before := normalizeMediaTags(current)
-		tags := strings.Split(before, ", ")
-		if len(tags) == 1 && tags[0] == "" {
-			tags = nil
-		}
+		tags := mediaTagList(current)
 		for _, remove := range req.RemoveTags {
 			tags = slices.DeleteFunc(tags, func(t string) bool { return t == remove })
 		}
@@ -139,13 +134,7 @@ func (s *Server) handleMediaBulkTags(c echo.Context) error {
 				tags = append(tags, add)
 			}
 		}
-		after := strings.Join(tags, ", ")
-		if after != before {
-			changed = true
-		}
-		// タグが変われば、公開サーバーへ送っていない説明の変更として印を付ける（公開サーバーからの取り込みで上書きしない）。
-		if _, err := tx.Exec(`UPDATE media SET ai_tags = ?,
-				local_dirty_meta = CASE WHEN ai_tags IS ? THEN local_dirty_meta ELSE 1 END WHERE id = ?`, after, after, id); err != nil {
+		if _, err := tx.Exec(`UPDATE media SET ai_tags = ? WHERE id = ?`, strings.Join(tags, ", "), id); err != nil {
 			return fmt.Errorf("server: update media tags: %w", err)
 		}
 		updated++
@@ -153,27 +142,14 @@ func (s *Server) handleMediaBulkTags(c echo.Context) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("server: commit media bulk tags: %w", err)
 	}
-	// タグが変わった画像があれば、公開サイトのフォトギャラリーへ未反映として記録する。
-	dirty := changed && s.markMediaDirty(c, append(slices.Clone(req.AddTags), req.RemoveTags...)...)
-	return c.JSON(http.StatusOK, map[string]any{"ok": true, "updated_count": updated, "remote_dirty": dirty})
+	return c.JSON(http.StatusOK, map[string]any{"ok": true, "updated_count": updated, "remote_dirty": s.mediaUnsent(c)})
 }
 
-// markMediaDirty は画像の変更が公開サイトのフォトギャラリーに関わるとき（変更の前後の tags のどれかが空でない、
-// つまりギャラリーにタグで選ばれうる画像のとき）、公開サーバーへ未反映（remoteDirtyMedia）として記録し、いまの利用者のバナーに出すか
-// （remoteSender）を返す。
-// 公開サーバーに接続していなければ記録しない。新しくアップロードした画像はまだタグが無く、どのギャラリーにも出ないため
-// 記録しない（記事の編集画面で画像を貼るたびにバナーが出ないようにする）。
-func (s *Server) markMediaDirty(c echo.Context, tags ...string) bool {
-	return s.recordMediaDirty(c.Logger(), tags...) && s.remoteSenderFor(currentUser(c), s.loadRemoteConfig()).Content
-}
-
-// recordMediaDirty は markMediaDirty の本体。要求の無い呼び出し（MCP の cms_update_media）から使う。
-func (s *Server) recordMediaDirty(logger echo.Logger, tags ...string) bool {
-	if !slices.ContainsFunc(tags, func(t string) bool { return strings.TrimSpace(t) != "" }) || !s.loadRemoteConfig().connected() {
-		return false
-	}
-	s.markRemoteMediaDirty(logger)
-	return true
+// mediaUnsent は、公開サーバーへ未反映の画像（remoteDirtyMedia）が、いまの利用者のバナーに出るか。画像を変えた応答に入れ、画面が
+// 読み込み直さずにバナーを直す。
+func (s *Server) mediaUnsent(c echo.Context) bool {
+	kinds := s.remoteDirty(c.Request().Context())
+	return slices.Contains(s.remoteSenderFor(currentUser(c), s.loadRemoteConfig()).kinds(kinds), remoteDirtyMedia)
 }
 
 func validMediaBulkTag(tag string) bool {
@@ -973,7 +949,8 @@ func acceptsJSON(c echo.Context) bool {
 	return strings.Contains(c.Request().Header.Get(echo.HeaderAccept), echo.MIMEApplicationJSON)
 }
 
-// handleMediaUpdate は画像の代替テキスト・キャプション・AI タグを保存する。
+// handleMediaUpdate は画像の代替テキスト・キャプション・AI タグを保存する。画面は開いたときの値（opened_*）も送り、変えた欄だけが
+// 保存される（saveMediaMeta）。
 func (s *Server) handleMediaUpdate(c echo.Context) error {
 	id := c.Param("id")
 	meta, invalid := readMediaMeta(c)
@@ -983,23 +960,23 @@ func (s *Server) handleMediaUpdate(c echo.Context) error {
 		}
 		return c.Redirect(http.StatusSeeOther, "/admin/media?error=invalid")
 	}
-	// 変更の前の値は、フォトギャラリーに関わる変更か（未反映として記録するか）を決めるために読む。
-	var before mediaMeta
-	err := s.db.QueryRow(`SELECT alt, caption, ai_tags FROM media WHERE id = ?`, id).Scan(&before.Alt, &before.Caption, &before.AITags)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("server: read media: %w", err)
+	var opened *mediaMeta
+	if form, err := c.FormParams(); err == nil && form.Has("opened_alt") {
+		opened = &mediaMeta{Alt: form.Get("opened_alt"), Caption: normalizeNewlines(form.Get("opened_caption")), AITags: form.Get("opened_ai_tags")}
 	}
-	res, err := s.updateMediaMeta(id, meta)
-	if err != nil {
+	err := s.saveMediaMeta(c.Request().Context(), id, opened, meta)
+	switch {
+	case errors.Is(err, sql.ErrNoRows) && acceptsJSON(c):
+		return echo.NewHTTPError(http.StatusNotFound, mediaErrorMessages["not_found"])
+	case errors.Is(err, sql.ErrNoRows):
+		return c.Redirect(http.StatusSeeOther, "/admin/media?error=not_found")
+	case errors.As(err, &invalid) && acceptsJSON(c):
+		return echo.NewHTTPError(http.StatusBadRequest, invalid)
+	case errors.As(err, &invalid):
+		return c.Redirect(http.StatusSeeOther, "/admin/media?error=invalid")
+	case err != nil:
 		return fmt.Errorf("server: update media: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		if acceptsJSON(c) {
-			return echo.NewHTTPError(http.StatusNotFound, mediaErrorMessages["not_found"])
-		}
-		return c.Redirect(http.StatusSeeOther, "/admin/media?error=not_found")
-	}
-	dirty := before != meta && s.markMediaDirty(c, before.AITags, meta.AITags)
 	if !acceptsJSON(c) {
 		return c.Redirect(http.StatusSeeOther, "/admin/media?flash=media_saved")
 	}
@@ -1013,17 +990,8 @@ func (s *Server) handleMediaUpdate(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, struct {
 		mediaItem
-		RemoteDirty bool `json:"remote_dirty,omitempty"`
-	}{mediaItem: item, RemoteDirty: dirty})
-}
-
-// updateMediaMeta は画像 id の代替テキスト・キャプション・タグを meta にする。値が変わるときは、公開サーバーへ送っていない
-// 説明の変更の印（local_dirty_meta）を付け、公開サーバーからの取り込みで上書きしない。送れたら印を外す: タグの付いた画像は
-// 「公開サーバーへ反映する」（pushRemoteMedia・sendChangedMediaMeta）、タグの無い画像はメディアライブラリの取り込み（SyncMediaFromRemote）で送る。
-func (s *Server) updateMediaMeta(id string, meta mediaMeta) (sql.Result, error) {
-	return s.db.Exec(`UPDATE media SET alt = ?, caption = ?, ai_tags = ?,
-			local_dirty_meta = CASE WHEN alt IS ? AND caption IS ? AND ai_tags IS ? THEN local_dirty_meta ELSE 1 END
-		WHERE id = ?`, meta.Alt, meta.Caption, meta.AITags, meta.Alt, meta.Caption, meta.AITags, id)
+		RemoteDirty bool `json:"remote_dirty"`
+	}{mediaItem: item, RemoteDirty: s.mediaUnsent(c)})
 }
 
 // handleMediaDelete は画像の記録を消し、アップロード先の画像ファイル（原寸・各サイズ）を削除する。
@@ -1055,16 +1023,14 @@ func (s *Server) handleMediaDelete(c echo.Context) error {
 		}
 	}
 	s.startRemoteMediaDelete()
-	// タグの付いた画像を消したら、公開サイトのギャラリーからも外す必要がある（反映でそのタグを外す）。
-	dirty := s.markMediaDirty(c, m.AITags)
 	if acceptsJSON(c) {
-		return c.JSON(http.StatusOK, map[string]any{"deleted": id, "remote_dirty": dirty})
+		return c.JSON(http.StatusOK, map[string]any{"deleted": id, "remote_dirty": s.mediaUnsent(c)})
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/media?flash=media_deleted")
 }
 
 // deleteMediaRecord は画像 id の記録を消し、同じトランザクションで墓標（media_tombstones）を残す。公開サーバーからの
-// 取り込み（receiveRemoteMediaPage）は墓標と記録を同じ書き込みトランザクションで確かめるため、消している間に取り込んでも
+// 取り込み（alignMedia）は墓標と記録を同じ書き込みトランザクションで確かめるため、消している間に取り込んでも
 // 登録し直さない。もう一度消したとき（同じ ID の記録を戻して消した）は、公開サーバーへ送り直すよう確かめた日時を消す。
 func (s *Server) deleteMediaRecord(ctx context.Context, id string) error {
 	tx, err := s.db.BeginTxx(ctx, nil)
@@ -1073,6 +1039,9 @@ func (s *Server) deleteMediaRecord(ctx context.Context, id string) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `DELETE FROM media WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM remote_media WHERE media_id = ?`, id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO media_tombstones (media_id) VALUES (?)
@@ -1170,11 +1139,10 @@ func (s *Server) handleMediaAnalyze(c echo.Context) error {
 		}
 	}
 	tags := mergeMediaTags(m.AITags, meta.AITags)
-	if _, err := s.updateMediaMeta(id, mediaMeta{Alt: alt, Caption: caption, AITags: tags}); err != nil {
+	before := m.meta()
+	if err := s.saveMediaMeta(c.Request().Context(), id, &before, mediaMeta{Alt: alt, Caption: caption, AITags: tags}); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("server: update media: %w", err)
 	}
-	before := mediaMeta{Alt: m.Alt, Caption: m.Caption, AITags: m.AITags}
-	dirty := before != (mediaMeta{Alt: alt, Caption: caption, AITags: tags}) && s.markMediaDirty(c, m.AITags, tags)
 	if m, err = s.getMedia(id); errors.Is(err, sql.ErrNoRows) {
 		// AI の応答を待つ間に削除された。
 		return echo.NewHTTPError(http.StatusNotFound, mediaErrorMessages["not_found"])
@@ -1189,8 +1157,8 @@ func (s *Server) handleMediaAnalyze(c echo.Context) error {
 		mediaItem
 		SuggestedAlt     string `json:"suggested_alt,omitempty"`
 		SuggestedCaption string `json:"suggested_caption,omitempty"`
-		RemoteDirty      bool   `json:"remote_dirty,omitempty"`
-	}{mediaItem: item, SuggestedAlt: suggestedAlt, SuggestedCaption: suggestedCaption, RemoteDirty: dirty})
+		RemoteDirty      bool   `json:"remote_dirty"`
+	}{mediaItem: item, SuggestedAlt: suggestedAlt, SuggestedCaption: suggestedCaption, RemoteDirty: s.mediaUnsent(c)})
 }
 
 // canAnalyzeMedia は設定中の AI で画像を解析できるかを返す。

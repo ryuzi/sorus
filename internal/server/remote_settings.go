@@ -136,12 +136,14 @@ func (s *Server) lockedCategories(ctx context.Context) (map[string]bool, error) 
 type remotePending struct {
 	settings   []SyncSettingChange
 	categories []SyncCategoryChange
+	media      []SyncSettingChange
 	records    remoteRecords
+	mediaKnown mediaRecords
 	known      map[string]string
 }
 
-// pendingRemoteChanges は公開サーバー cfg へ届いていない変更を、1つの時点のものとして返す。設定を反映できない招待では空（この PC だけの
-// カテゴリは記事と一緒に届く）。
+// pendingRemoteChanges は公開サーバー cfg へ届いていない変更を、1つの時点のものとして返す。いまの招待で送れないものは含めない（この PC
+// だけのカテゴリは、記事と一緒に届く）。
 func (s *Server) pendingRemoteChanges(ctx context.Context, cfg remoteConfig) (remotePending, error) {
 	var p remotePending
 	canPush := s.canPushSettings(cfg)
@@ -153,8 +155,16 @@ func (s *Server) pendingRemoteChanges(ctx context.Context, cfg remoteConfig) (re
 	if p.records, err = s.loadRemoteRecords(ctx, tx); err != nil {
 		return p, err
 	}
-	if p.known, err = knownCategories(ctx, tx); err != nil || !canPush {
+	if p.known, err = knownCategories(ctx, tx); err != nil {
 		return p, err
+	}
+	if s.canSendContent(cfg) {
+		if p.media, p.mediaKnown, err = pendingMediaChanges(ctx, tx); err != nil {
+			return p, err
+		}
+	}
+	if !canPush {
+		return p, nil
 	}
 	local, err := s.readSiteSettings(ctx, tx)
 	if err != nil {
@@ -180,7 +190,7 @@ func settingChanged(key, value string, set bool, record string, known bool) bool
 	return set && !(known && sameSetting(key, value, record))
 }
 
-// kinds は未反映の変更の種類を、共通バナーに並べる順で返す。
+// kinds は未反映の設定とカテゴリの種類を、共通バナーに並べる順で返す。
 func (p remotePending) kinds() []string {
 	var kinds []string
 	for _, kind := range []string{remoteDirtyGeneral, remoteDirtyCategory, remoteDirtyTheme, remoteDirtyStructure} {
@@ -194,13 +204,13 @@ func (p remotePending) kinds() []string {
 	return kinds
 }
 
-func (p remotePending) setting(key string) *SyncSettingChange {
-	for i := range p.settings {
-		if p.settings[i].Key == key {
-			return &p.settings[i]
-		}
+// findChange は変更 changes のうち項目 key のもの（無ければ nil）。
+func findChange(changes []SyncSettingChange, key string) *SyncSettingChange {
+	i := slices.IndexFunc(changes, func(ch SyncSettingChange) bool { return ch.Key == key })
+	if i < 0 {
+		return nil
 	}
-	return nil
+	return &changes[i]
 }
 
 // forgetReceivedSettings は、項目 keys のうち今の値が公開サーバーから取り込んだままのものの、最後にそろった値の記録を消す

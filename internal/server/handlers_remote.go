@@ -775,11 +775,11 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 	if err != nil {
 		return out, err
 	}
-	// 本文のフォトギャラリー（:::gallery）は公開サーバーの media をタグで引くため、公開する前にそのタグの画像の記録と
-	// ファイルを送る（handlers_remote_media.go）。PC と公開サーバーは同じ版で動かすため、送れなかったときは
+	// 本文のフォトギャラリー（:::gallery）は公開サーバーの media をタグで引くため、公開する前にそのタグの画像を送る
+	// （pushGallery）。PC と公開サーバーは同じ版で動かすため、送れなかったときは
 	// 記事の公開ごと失敗とする。
 	if tags := galleryTagsIn(a.ContentMarkdown); len(tags) > 0 && !opts.SkipGallery {
-		if _, err := s.pushRemoteMedia(ctx, cfg, tags, maxRemoteMediaItems); err != nil {
+		if _, err := s.pushGallery(ctx, cfg, tags, maxRemoteMediaItems, nil); err != nil {
 			return out, err
 		}
 	}
@@ -1160,8 +1160,8 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 }
 
 // saveRemoteConfig は接続の設定を保存する。接続先（URL）が変わったとき（接続をやめたときを含む）は、前の接続先に
-// 対して記録していた未反映の画像・記事、AI アプリの連携の取り消し、AI 機能の状態と、この PC の編集中の印の記録も消し、公開サーバーと
-// 最後にそろった設定とカテゴリの記録を初めに戻す。
+// 対して記録していた未反映の記事、AI アプリの連携の取り消し、AI 機能の状態と、この PC の編集中の印の記録も消し、公開サーバーと
+// 最後にそろった設定・カテゴリ・画像の記録を初めに戻す。
 func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
@@ -1172,12 +1172,14 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	}
 	defer tx.Rollback()
 	if changed || cfg.URL == "" {
-		if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?, ?, ?, ?, ?)`, remoteSettingDirty, remoteSettingDirtyArticles, remoteSettingCheckouts,
+		if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?, ?, ?, ?)`, remoteSettingDirtyArticles, remoteSettingCheckouts,
 			remoteSettingRevokeMCP, remoteSettingAIState); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM remote_settings`); err != nil {
-			return err
+		for _, table := range []string{"remote_settings", "remote_media"} {
+			if _, err := tx.Exec(`DELETE FROM ` + table); err != nil {
+				return err
+			}
 		}
 		if err := resetRemoteCategories(tx, cfg.URL != ""); err != nil {
 			return err
@@ -1194,7 +1196,6 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	}
 	if changed {
 		s.remoteDestinationRev++
-		s.remoteDirtyRev++
 	}
 	return nil
 }
@@ -1202,8 +1203,8 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 // --- 公開サーバーへ未反映の設定 ---
 //
 // 公開サーバーに接続しているとき、「公開サーバーへ反映する」（handleRemoteSettingsPush）でまだ送っていない変更の種類を、管理画面の
-// 共通バナー（layout.html。page.RemoteDirty）に出し、反映のボタンを画面全体で1つだけ置く。設定とカテゴリは、公開サーバーと最後に
-// そろった値と比べて決める（remote_settings.go）。画像は、変えたときに付けた印（remoteSettingDirty）で決める。
+// 共通バナー（layout.html。page.RemoteDirty）に出し、反映のボタンを画面全体で1つだけ置く。どれも印は付けず、公開サーバーと最後に
+// そろった値と比べて決める（remote_settings.go・media_descriptions.go）。
 //
 // 未反映に数えるのは、いまの利用者がいまの招待で送れるものだけ（remoteSender）。バナーに出たものは、必ずその場のボタンで送れる。
 
@@ -1216,13 +1217,8 @@ const (
 	remoteDirtyTheme = "theme"
 	// remoteDirtyStructure はサイト構成（メニュー・トップページ・カード・ギャラリー）。
 	remoteDirtyStructure = "structure"
-	// remoteDirtyMedia はメディアライブラリの画像のタグ・説明・削除（フォトギャラリーに出る画像）。反映では、トップページの
-	// ギャラリーと公開中の記事の :::gallery のタグの画像を送り、外したタグも公開サーバーで外す（handlers_remote_media.go）。
+	// remoteDirtyMedia は、公開サーバーにある画像の説明（代替テキスト・キャプション・タグ）と、ギャラリーに要るのに公開サーバーに無い画像。
 	remoteDirtyMedia = "media"
-
-	// remoteSettingDirty は、この PC の画像（remoteDirtyMedia）が公開サーバーへ未反映かを保存する settings のキー。値は
-	// ["media"] で、反映が成功したら消す。
-	remoteSettingDirty = "remote_dirty_settings"
 )
 
 // connected は公開サーバーの接続先とトークンが保存されているか。
@@ -1271,45 +1267,17 @@ func (s *Server) remoteDirty(ctx context.Context) []string {
 		if s.remoteRevokeMCPPending() && !slices.Contains(kinds, remoteDirtyGeneral) {
 			kinds = append([]string{remoteDirtyGeneral}, kinds...)
 		}
-	}
-	if s.getSetting(remoteSettingDirty, "") != "" && s.canSendContent(cfg) {
-		kinds = append(kinds, remoteDirtyMedia)
+		media := len(pending.media) > 0
+		if !media && s.canSendContent(cfg) {
+			if media, err = s.unsentGalleryMedia(ctx); err != nil {
+				s.echo.Logger.Warnf("remote: compare media: %v", err)
+			}
+		}
+		if media {
+			kinds = append(kinds, remoteDirtyMedia)
+		}
 	}
 	return kinds
-}
-
-// markRemoteMediaDirty は画像を変えたことを、公開サーバーへ未反映として記録する。公開サーバーに接続していないときは記録しない
-// （接続したときに古い記録が残らないようにする）。記録に失敗しても保存そのものは成功しているため、ログに残すだけにする。
-func (s *Server) markRemoteMediaDirty(log echo.Logger) {
-	if !s.loadRemoteConfig().connected() {
-		return
-	}
-	s.remoteDirtyMu.Lock()
-	defer s.remoteDirtyMu.Unlock()
-	s.remoteDirtyRev++
-	if err := upsertSetting(s.db, remoteSettingDirty, `["`+remoteDirtyMedia+`"]`); err != nil {
-		log.Warnf("remote: record unreflected media: %v", err)
-	}
-}
-
-// remoteMediaRevision は未反映の画像の記録の版を返す。反映を始める前に読み、clearRemoteMediaDirty に渡す。
-func (s *Server) remoteMediaRevision() uint64 {
-	s.remoteDirtyMu.Lock()
-	defer s.remoteDirtyMu.Unlock()
-	return s.remoteDirtyRev
-}
-
-// clearRemoteMediaDirty は、画像を反映できたことを記録する。反映を始めた後（rev の後）に別の画像が変わっていれば、その変更は
-// 送っていないかもしれないため、消さない（バナーは残り、もう一度反映できる）。
-func (s *Server) clearRemoteMediaDirty(c echo.Context, rev uint64) {
-	s.remoteDirtyMu.Lock()
-	defer s.remoteDirtyMu.Unlock()
-	if s.remoteDirtyRev != rev {
-		return
-	}
-	if _, err := s.db.Exec(`DELETE FROM settings WHERE key = ?`, remoteSettingDirty); err != nil {
-		c.Logger().Warnf("remote: clear unreflected media: %v", err)
-	}
 }
 
 // layoutRemoteState は管理画面の共通バナーに出す、公開サーバーへ未反映の設定（p.RemoteDirty）・記事と、反映のボタンを置くか
