@@ -66,13 +66,11 @@ func setupForm() url.Values {
 	}
 }
 
-// setupCSRF は「はじめに」画面を開いて CSRF トークンを発行させる（ユーザーがいない間はログイン画面も setup へ送られる）。
+// setupCSRF は「はじめに」画面を開いて CSRF トークンを受け取る（ユーザーがいない間はログイン画面も setup へ送られる）。
 func (c *client) setupCSRF() {
 	c.t.Helper()
 	expectStatus(c.t, c.get(SetupPath), http.StatusOK)
-	if c.cookie(auth.CSRFCookieName) == "" {
-		c.t.Fatal("CSRF cookie was not issued on the setup page")
-	}
+	c.csrfToken()
 }
 
 // completeSetup は「はじめに」を済ませ、ログインしたクライアントを返す。
@@ -265,10 +263,10 @@ func TestDesktopSetupRequiresCSRF(t *testing.T) {
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
 	c.setupCSRF()
-	expectStatus(t, c.postRaw(SetupPath, setupForm()), http.StatusForbidden)
+	c.expectCSRFRefused(SetupPath, setupForm())
 	form := setupForm()
 	form.Set(CSRFFormField, "forged")
-	expectStatus(t, c.postRaw(SetupPath, form), http.StatusForbidden)
+	c.expectCSRFRefused(SetupPath, form)
 	if n := env.countRows(`SELECT COUNT(*) FROM users`); n != 0 {
 		t.Errorf("users = %d, want 0", n)
 	}
@@ -404,7 +402,7 @@ func TestDesktopQuit(t *testing.T) {
 	env, quits := newDesktopEnv(t)
 	c := env.completeSetup()
 
-	expectStatus(t, c.postRaw(DesktopQuitPath, nil), http.StatusForbidden)
+	c.expectCSRFRefused(DesktopQuitPath, nil)
 	if quits.Load() != 0 {
 		t.Fatal("quit without a CSRF token stopped SORUS")
 	}
@@ -478,7 +476,7 @@ func TestDesktopOpenExternalRequiresCSRFAndLogin(t *testing.T) {
 	env, _ := newDesktopEnv(t)
 	c := env.completeSetup()
 
-	expectStatus(t, c.postRaw(DesktopOpenExternalPath, url.Values{"url": {"https://example.com/"}}), http.StatusForbidden)
+	c.expectCSRFRefused(DesktopOpenExternalPath, url.Values{"url": {"https://example.com/"}})
 	anon := env.newClient()
 	res := anon.postForm(DesktopOpenExternalPath, url.Values{"url": {"https://example.com/"}})
 	if res.StatusCode == http.StatusNoContent {

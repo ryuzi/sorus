@@ -1846,6 +1846,7 @@ func TestRunDesktop(t *testing.T) {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		}
 		req.Header.Set("Accept", "text/html")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
 		res, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("%s %s: %v", method, path, err)
@@ -1885,29 +1886,20 @@ func TestRunDesktop(t *testing.T) {
 		t.Errorf("second launch removed instance.json: %v", err)
 	}
 
-	csrf := func() string {
-		u, _ := url.Parse(inst.BaseURL() + "/admin/")
-		for _, c := range jar.Cookies(u) {
-			if c.Name == auth.CSRFCookieName {
-				return c.Value
-			}
-		}
-		t.Fatal("no CSRF cookie")
-		return ""
-	}
-	if res, _ := do(http.MethodGet, server.SetupPath, "", nil); res.StatusCode != http.StatusOK {
+	res, body := do(http.MethodGet, server.SetupPath, "", nil)
+	if res.StatusCode != http.StatusOK {
 		t.Fatalf("setup page: %d", res.StatusCode)
 	}
-	setup := url.Values{"_csrf": {csrf()}, "display_name": {"山田 花子"}, "username": {"hanako"}, "password": {"password123"},
+	setup := url.Values{"_csrf": {pageCSRFToken(body)}, "display_name": {"山田 花子"}, "username": {"hanako"}, "password": {"password123"},
 		"password_confirm": {"password123"}, "site_name": {"学生新聞"}}
 	if res, _ := do(http.MethodPost, server.SetupPath, "", setup); res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("setup: %d", res.StatusCode)
 	}
-	res, body := do(http.MethodGet, "/admin", "", nil)
+	res, body = do(http.MethodGet, "/admin", "", nil)
 	if res.StatusCode != http.StatusOK || !strings.Contains(body, "SORUS を終了") {
 		t.Fatalf("dashboard after setup: %d, quit action shown: %v", res.StatusCode, strings.Contains(body, "SORUS を終了"))
 	}
-	res, body = do(http.MethodPost, server.DesktopQuitPath, "", url.Values{"_csrf": {csrf()}})
+	res, body = do(http.MethodPost, server.DesktopQuitPath, "", url.Values{"_csrf": {pageCSRFToken(body)}})
 	if res.StatusCode != http.StatusOK || !strings.Contains(body, "終了しました") {
 		t.Fatalf("quit: %d %q", res.StatusCode, body)
 	}
@@ -2355,6 +2347,15 @@ type desktopHTTP struct {
 	t    *testing.T
 	base string
 	http *http.Client
+	// token は最後に開いたページの CSRF トークン。
+	token string
+}
+
+// pageCSRFToken は管理画面のページ body（layout.html）に入っている CSRF トークンを返す。無ければ空を返す。
+func pageCSRFToken(body string) string {
+	_, rest, _ := strings.Cut(body, `<meta name="csrf-token" content="`)
+	token, _, _ := strings.Cut(rest, `"`)
+	return token
 }
 
 func newDesktopHTTP(t *testing.T, port int) *desktopHTTP {
@@ -2376,8 +2377,10 @@ type desktopHTTPResponse struct {
 	body   string
 }
 
+// do は今のブラウザと同じく、送り元が同じサイトであることを Sec-Fetch-Site で伝えて送る。
 func (c *desktopHTTP) do(req *http.Request) desktopHTTPResponse {
 	c.t.Helper()
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	res, err := c.http.Do(req)
 	if err != nil {
 		c.t.Fatal(err)
@@ -2386,6 +2389,9 @@ func (c *desktopHTTP) do(req *http.Request) desktopHTTPResponse {
 	body, err := io.ReadAll(res.Body)
 	if err != nil {
 		c.t.Fatal(err)
+	}
+	if token := pageCSRFToken(string(body)); token != "" {
+		c.token = token
 	}
 	return desktopHTTPResponse{status: res.StatusCode, header: res.Header, body: string(body)}
 }
@@ -2399,27 +2405,13 @@ func (c *desktopHTTP) get(path string) desktopHTTPResponse {
 	return c.do(req)
 }
 
-func (c *desktopHTTP) cookie(name string) string {
-	c.t.Helper()
-	u, err := url.Parse(c.base + "/admin")
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	for _, ck := range c.http.Jar.Cookies(u) {
-		if ck.Name == name {
-			return ck.Value
-		}
-	}
-	return ""
-}
-
 func (c *desktopHTTP) postForm(path string, form url.Values) desktopHTTPResponse {
 	c.t.Helper()
 	if form == nil {
 		form = url.Values{}
 	}
 	if form.Get("_csrf") == "" {
-		form.Set("_csrf", c.cookie(auth.CSRFCookieName))
+		form.Set("_csrf", c.token)
 	}
 	req, err := http.NewRequest(http.MethodPost, c.base+path, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -2429,17 +2421,15 @@ func (c *desktopHTTP) postForm(path string, form url.Values) desktopHTTPResponse
 	return c.do(req)
 }
 
-// completeSetup はサイト鍵 key（1つ目は空）の「はじめに」を済ませる。
-func (c *desktopHTTP) completeSetup(key string) {
+// completeSetup は「はじめに」を済ませる。
+func (c *desktopHTTP) completeSetup() {
 	c.t.Helper()
 	if res := c.get(server.SetupPath); res.status != http.StatusOK {
 		c.t.Fatalf("setup page = %d", res.status)
 	}
-	csrfName := auth.CookieNamesFor(key).CSRF
 	form := url.Values{
 		"display_name": {"山田 花子"}, "username": {"hanako"}, "password": {"password123"},
 		"password_confirm": {"password123"}, "site_name": {"学生新聞"},
-		"_csrf": {c.cookie(csrfName)},
 	}
 	res := c.postForm(server.SetupPath, form)
 	if res.status != http.StatusSeeOther {
@@ -2448,7 +2438,7 @@ func (c *desktopHTTP) completeSetup(key string) {
 }
 
 // postZip は「バックアップから始める」と同じ multipart で path に data を送る。CSRF はヘッダーで送る。
-func (c *desktopHTTP) postZip(path, csrfName string, data []byte) desktopHTTPResponse {
+func (c *desktopHTTP) postZip(path string, data []byte) desktopHTTPResponse {
 	c.t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
@@ -2471,19 +2461,18 @@ func (c *desktopHTTP) postZip(path, csrfName string, data []byte) desktopHTTPRes
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set(server.CSRFHeaderName, c.cookie(csrfName))
+	req.Header.Set(server.CSRFHeaderName, c.token)
 	return c.do(req)
 }
 
-// login はサイト鍵 key のログイン画面から username でログインする。
-func (c *desktopHTTP) login(key, username, password string) desktopHTTPResponse {
+// login はログイン画面から username でログインする。
+func (c *desktopHTTP) login(username, password string) desktopHTTPResponse {
 	c.t.Helper()
 	if res := c.get("/admin/login"); res.status != http.StatusOK {
 		c.t.Fatalf("login page = %d", res.status)
 	}
 	return c.postForm("/admin/login", url.Values{
 		"username": {username}, "password": {password},
-		"_csrf": {c.cookie(auth.CookieNamesFor(key).CSRF)},
 	})
 }
 
@@ -3412,7 +3401,7 @@ func TestDesktopNameReadErrorDoesNotAllowUnnamedDelete(t *testing.T) {
 	reg := loadSites(t, p)
 	firstPort := reg.Sites[0].Port
 	c := newDesktopHTTP(t, firstPort)
-	c.completeSetup("")
+	c.completeSetup()
 
 	page := c.get("/admin/settings/sites")
 	if page.status != http.StatusOK {
@@ -3683,7 +3672,7 @@ func TestDesktopDeleteZipRestoresOnNewSite(t *testing.T) {
 	}
 	reg := loadSites(t, p)
 	site := newDesktopHTTP(t, reg.Sites[1].Port)
-	site.completeSetup(created.ID)
+	site.completeSetup()
 	upload := filepath.Join(p.Dir, "sites", created.ID, "uploads", "kept.webp")
 	writeTestFile(t, upload, "kept-image")
 	if _, err := app.sites[1].db.Exec(`INSERT INTO articles (id, title, slug, content_markdown, excerpt, status, author_id, category_id)
@@ -3717,12 +3706,11 @@ func TestDesktopDeleteZipRestoresOnNewSite(t *testing.T) {
 	if res := c.get(server.SetupPath); res.status != http.StatusOK || !strings.Contains(res.body, "バックアップから始める") {
 		t.Fatalf("setup page = %d, has restore wording %v", res.status, strings.Contains(res.body, "バックアップから始める"))
 	}
-	csrfName := auth.CookieNamesFor(restored.ID).CSRF
-	res := c.postZip(server.SetupPath+"/restore", csrfName, zipData)
+	res := c.postZip(server.SetupPath+"/restore", zipData)
 	if res.status != http.StatusOK || !strings.Contains(res.body, "setup_restored") {
 		t.Fatalf("restore = %d\n%s", res.status, res.body)
 	}
-	login := c.login(restored.ID, "hanako", "password123")
+	login := c.login("hanako", "password123")
 	if login.status != http.StatusSeeOther {
 		t.Fatalf("login after restore = %d\n%s", login.status, login.body)
 	}

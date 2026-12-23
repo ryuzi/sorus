@@ -458,7 +458,7 @@ func TestRemoteScheduleFromDesktop(t *testing.T) {
 
 	path := "/admin/remote/pending/" + id + "/schedule"
 	t.Run("csrf is required", func(t *testing.T) {
-		expectStatus(t, editor.postRaw(path, url.Values{"publish_at": {"2026-11-03T09:00"}}), http.StatusForbidden)
+		editor.expectCSRFRefused(path, url.Values{"publish_at": {"2026-11-03T09:00"}})
 		if a := env.remote.mustGetArticle(id); a.Status != article.StatusReview {
 			t.Errorf("scheduled without a CSRF token: %s", a.Status)
 		}
@@ -510,7 +510,7 @@ func TestRemoteScheduleFromDesktop(t *testing.T) {
 
 	unschedule := "/admin/remote/scheduled/" + id + "/unschedule"
 	t.Run("unschedule requires csrf", func(t *testing.T) {
-		expectStatus(t, editor.postRaw(unschedule, nil), http.StatusForbidden)
+		editor.expectCSRFRefused(unschedule, nil)
 		if a := env.remote.mustGetArticle(id); a.Status != article.StatusPublished {
 			t.Errorf("unscheduled without a CSRF token: %s", a.Status)
 		}

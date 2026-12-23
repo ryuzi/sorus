@@ -99,7 +99,8 @@ func TestRemoteProposalNoJSFormRoundTrip(t *testing.T) {
 
 	noCSRF := cloneValues(form)
 	noCSRF.Del(CSRFFormField)
-	expectStatus(t, submitProposal(ed, action, noCSRF, SyncProposalAccept), http.StatusForbidden)
+	noCSRF.Set("proposal_action", SyncProposalAccept)
+	ed.expectCSRFRefused(action, noCSRF)
 	if ra := e.remote.getArticle(id); ra.ContentMarkdown != "一\n二" || !e.remote.hasProposal(id) {
 		t.Fatalf("request without CSRF token changed the publish server: %+v", ra)
 	}

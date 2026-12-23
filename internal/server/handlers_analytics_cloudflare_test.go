@@ -291,7 +291,7 @@ func TestCloudflareAnalyticsSettingsSave(t *testing.T) {
 	expectStatus(t, writer.postForm("/admin/settings/general", generalFormWithCloudflare("writer-token-0123456789", "")), http.StatusForbidden)
 	noCSRF := generalFormWithCloudflare("forged-token-0123456789", "")
 	noCSRF.Set(CSRFFormField, "wrong")
-	expectStatus(t, adm.postRaw("/admin/settings/general", noCSRF), http.StatusForbidden)
+	adm.expectCSRFRefused("/admin/settings/general", noCSRF)
 	if got := env.server.getSetting(settingCFAnalyticsToken, ""); got != "" {
 		t.Errorf("token saved without permission: %q", got)
 	}

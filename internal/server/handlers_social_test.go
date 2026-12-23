@@ -339,7 +339,7 @@ func TestSocialPostTemplateWithoutAI(t *testing.T) {
 	res, _ = postSocial(c, url.Values{"article_id": {"no-such-article"}})
 	expectStatus(t, res, http.StatusNotFound)
 	// CSRF トークンの無い要求は拒否する。
-	expectStatus(t, c.postRaw("/admin/ai/social-post", url.Values{"title": {"x"}}), http.StatusForbidden)
+	c.expectCSRFRefused("/admin/ai/social-post", url.Values{"title": {"x"}})
 }
 
 func TestSocialPostPreviewImageIsServedLocally(t *testing.T) {
