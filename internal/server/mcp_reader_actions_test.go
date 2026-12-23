@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"sorus/internal/auth"
 	"sorus/internal/i18n"
 	"sorus/internal/mcp"
 )
@@ -181,5 +182,38 @@ func (e *testEnv) allowMCPReaderActions(names ...string) {
 	e.t.Helper()
 	if err := mcp.SaveReaderActions(e.t.Context(), e.db, names); err != nil {
 		e.t.Fatal(err)
+	}
+}
+
+// 公開サイトの設定を変えられない招待の PC では、テーマとサイト構成を変える操作は使えないため、「AI アプリに任せる操作」にも出さず、直接の
+// 保存も断る。前に選んだ結果は残り、設定を変えられるようになれば元どおり使える。
+func TestMCPReaderActionsFollowTheInvitation(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("root", auth.RoleAdmin)
+	adm := env.local.loggedIn(admin)
+	site := []string{"cms_update_site_structure", "cms_install_theme", "cms_activate_theme", "cms_uninstall_theme"}
+	names, _ := readerActionBoxes(adm.get(MCPSettingsPath).Body)
+	if !slices.Equal(names, mcp.ReaderActions()) {
+		t.Fatalf("checkboxes of an admin invitation = %v", names)
+	}
+	expectStatus(t, adm.postForm(MCPReaderActionsPath, url.Values{"action": {"cms_update_site_structure", "cms_unpublish_article"}}), http.StatusSeeOther)
+
+	env.configure("hanako", auth.RoleEditor)
+	names, checked := readerActionBoxes(adm.get(MCPSettingsPath).Body)
+	want := slices.DeleteFunc(mcp.ReaderActions(), func(name string) bool { return slices.Contains(site, name) })
+	if !slices.Equal(names, want) || !slices.Equal(checked, []string{"cms_unpublish_article"}) {
+		t.Errorf("checkboxes = %v (checked %v), want %v", names, checked, want)
+	}
+	for _, name := range site {
+		res := adm.postForm(MCPReaderActionsPath, url.Values{"action": {name}})
+		expectStatus(t, res, http.StatusForbidden)
+		expectContains(t, res.Body, i18n.Translate("ja", "site_settings_read_only"))
+	}
+	expectStatus(t, adm.postForm(MCPReaderActionsPath, url.Values{"action": {"cms_apply_proposal"}}), http.StatusSeeOther)
+
+	env.configure("root", auth.RoleAdmin)
+	if _, checked = readerActionBoxes(adm.get(MCPSettingsPath).Body); !slices.Equal(checked, []string{"cms_apply_proposal", "cms_update_site_structure"}) {
+		t.Errorf("checked with an admin invitation again = %v", checked)
 	}
 }

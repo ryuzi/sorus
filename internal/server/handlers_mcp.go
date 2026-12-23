@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -245,14 +246,19 @@ func (s *Server) mcpTokensData(c echo.Context) (mcpTokensData, error) {
 	return data, nil
 }
 
-// mcpReaderActionRows は「AI アプリに任せる操作」の行を、MCP の道具の順に返す。
+// mcpReaderActionRows は「AI アプリに任せる操作」の行を、MCP の道具の順に返す。公開サイトの設定を変えられない PC（siteSettingsReadOnly）
+// では、変える道具を出さない（オンにしても使えない）。
 func (s *Server) mcpReaderActionRows(c echo.Context) ([]mcpReaderActionRow, error) {
 	on, err := mcp.LoadReaderActions(c.Request().Context(), s.db)
 	if err != nil {
 		return nil, err
 	}
 	rows := []mcpReaderActionRow{}
+	readOnly := s.siteSettingsReadOnly()
 	for _, name := range mcp.ReaderActions() {
+		if readOnly && mcp.ChangesSite(name) {
+			continue
+		}
 		rows = append(rows, mcpReaderActionRow{
 			Tool: name, LabelKey: "mcp_action_" + name, RiskKey: "mcp_action_" + name + "_risk", Enabled: on[name],
 		})
@@ -261,13 +267,29 @@ func (s *Server) mcpReaderActionRows(c echo.Context) ([]mcpReaderActionRow, erro
 }
 
 // handleMCPReaderActions は「AI アプリに任せる操作」を保存する（管理者だけ）。チェックした道具（action）をオンに、
-// それ以外をオフにする。MCP サーバーは呼び出しのたびに設定を読むため、再起動しなくてもすぐ効く。
+// それ以外をオフにする。MCP サーバーは呼び出しのたびに設定を読むため、再起動しなくてもすぐ効く。画面に出していない道具
+// （mcpReaderActionRows）は、送られてきたら断り、保存済みの選択を残す。
 func (s *Server) handleMCPReaderActions(c echo.Context) error {
 	form, err := c.FormParams()
 	if err != nil {
 		return echo.ErrBadRequest
 	}
-	if err := mcp.SaveReaderActions(c.Request().Context(), s.db, form["action"]); err != nil {
+	on := form["action"]
+	if s.siteSettingsReadOnly() {
+		if slices.ContainsFunc(on, mcp.ChangesSite) {
+			return errSiteSettingsReadOnly(c)
+		}
+		saved, err := mcp.LoadReaderActions(c.Request().Context(), s.db)
+		if err != nil {
+			return err
+		}
+		for name := range saved {
+			if mcp.ChangesSite(name) {
+				on = append(on, name)
+			}
+		}
+	}
+	if err := mcp.SaveReaderActions(c.Request().Context(), s.db, on); err != nil {
 		return err
 	}
 	return c.Redirect(http.StatusSeeOther, MCPSettingsPath+"?flash=mcp_actions_saved#mcp-actions")

@@ -278,6 +278,8 @@ type page struct {
 	QuitPending int
 	// RemoteConnected は公開サーバーへの接続が設定されているか。「届いた原稿」のメニューに使う。
 	RemoteConnected bool
+	// SiteOperations は「サイト運用」をメニューに出すか（公開サーバーに管理者の招待で接続している。canPushSettings）。
+	SiteOperations bool
 	// SiteSettingsReadOnly は、公開サイトの設定（外観・サイト構成など）を変えられない PC か（siteSettingsReadOnly）。そのメニューを出さない。
 	SiteSettingsReadOnly bool
 	// RemoteDirty は公開サーバーへ未反映の設定の種類（"general"・"category"・"theme"・"structure"・"media" の順）。公開サーバーに
@@ -374,7 +376,9 @@ func (s *Server) renderPage(c echo.Context, code int, name, title string, data a
 	p.FaviconURL, p.FaviconType = s.layoutFavicon()
 	p.User, _ = auth.UserFromContext(c)
 	if p.User != nil && p.User.HasRole(auth.RoleEditor) {
-		p.RemoteConnected = s.loadRemoteConfig().connected()
+		remote := s.loadRemoteConfig()
+		p.RemoteConnected = remote.connected()
+		p.SiteOperations = s.canPushSettings(remote)
 		p.SiteSettingsReadOnly = s.siteSettingsReadOnly()
 	}
 	if s.cfg.Sites != nil && p.User != nil {

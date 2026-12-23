@@ -91,7 +91,7 @@ func maintenanceNotApplied(c echo.Context, lang i18n.Lang, key string, view remo
 
 // handleRemoteMaintenance は公開サーバーのメンテナンス表示の状態を返す。問い合わせられなければ 502 と理由を返す。
 func (s *Server) handleRemoteMaintenance(c echo.Context) error {
-	cfg, lang, err := s.remoteSettingRequest(c, "remote_action_maintenance")
+	cfg, lang, err := s.remoteSettingRequest(c)
 	if err != nil {
 		return err
 	}
@@ -106,7 +106,7 @@ func (s *Server) handleRemoteMaintenance(c echo.Context) error {
 // handleRemoteMaintenanceSave は公開サーバーのメンテナンス表示を始める（フォームの enabled が "1"）・終える（"0"）。
 // 始めるときは、この PC で選んでいる画面をいっしょに送る。公開サーバーが返した状態とともに結果を返す。
 func (s *Server) handleRemoteMaintenanceSave(c echo.Context) error {
-	cfg, lang, err := s.remoteSettingRequest(c, "remote_action_maintenance")
+	cfg, lang, err := s.remoteSettingRequest(c)
 	if err != nil {
 		return err
 	}
@@ -149,7 +149,7 @@ func (s *Server) handleRemoteMaintenanceSave(c echo.Context) error {
 
 // handleRemoteMaintenancePage はこの PC のこのサイトに、独自 HTML を保存する（または標準に戻す）。公開サーバーには送らない。
 func (s *Server) handleRemoteMaintenancePage(c echo.Context) error {
-	_, lang, err := s.remoteSettingRequest(c, "remote_action_maintenance")
+	_, lang, err := s.remoteSettingRequest(c)
 	if err != nil {
 		return err
 	}
@@ -192,7 +192,7 @@ func (s *Server) handleRemoteMaintenancePage(c echo.Context) error {
 
 // handleRemoteMaintenanceApply は、この PC で選んでいる画面を、表示中の公開サーバーへ送る。ON/OFF は変えない。
 func (s *Server) handleRemoteMaintenanceApply(c echo.Context) error {
-	cfg, lang, err := s.remoteSettingRequest(c, "remote_action_maintenance")
+	cfg, lang, err := s.remoteSettingRequest(c)
 	if err != nil {
 		return err
 	}
@@ -330,7 +330,7 @@ func (s *Server) buildLocalMaintenancePageView(lang i18n.Lang, page maintenanceP
 // 手元で編集してから「この PC に保存」で選び直すための入口で、公開サーバーには問い合わせない。表示はさせない
 // （attachment・CSP の sandbox）。
 func (s *Server) handleRemoteMaintenancePageDownload(c echo.Context) error {
-	_, lang, err := s.remoteSettingRequest(c, "remote_action_maintenance")
+	_, lang, err := s.remoteSettingRequest(c)
 	if err != nil {
 		return err
 	}

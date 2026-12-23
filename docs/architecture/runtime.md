@@ -56,7 +56,7 @@ SORUS 本体の実行モード、データベースとバックアップ、認�
 | `editorOnly` | `editor`（と `admin`） | 公開承認（`approve-publish`）、差し戻し（`reject-review`）、公開サーバーへの反映（`/admin/remote/settings/push`。設定は管理者のときだけ送る） |
 | `adminOnly` | `admin` | `/admin/users`、`/admin/settings/general`・`theme`・`structure`・`backup`・`remote`、`/admin/publish` 以下、招待の発行・取り消し（`/admin/remote/invites`・`/admin/remote/tokens`） |
 
-「届いた原稿」（`/admin/manuscripts`）と公開サーバーの校閲待ち（`/admin/remote/pending`）は `editorOnly` です。設定の入口（`/admin/settings`、`settingsHubFor`）は、各画面と同じ役割の条件でカードを出し分けます。
+「届いた原稿」（`/admin/manuscripts`）と公開サーバーの校閲待ち（`/admin/remote/pending`）は `editorOnly` です。設定の入口（`/admin/settings`、`settingsHubFor`）は、各画面と同じ役割の条件でカードを出し分けます。公開サーバーに接続した PC では、招待でできない画面（外観・サイト運用など）も出しません（[公開サーバーとの同期](sync.md)）。
 
 ロックの強制解除（`force-unlock`）は `admin` と `editor` に許可し、解除後は編集画面へリダイレクトする。
 

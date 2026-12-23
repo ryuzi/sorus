@@ -34,6 +34,15 @@ var readerActions = []string{
 	"cms_uninstall_theme",
 }
 
+// siteActions は、readerActions のうち公開サイトの設定（サイト構成・テーマ）を変える道具。公開サイトの設定を変えられない PC では使えない
+// （canChangeSite）。
+var siteActions = []string{
+	"cms_update_site_structure",
+	"cms_install_theme",
+	"cms_activate_theme",
+	"cms_uninstall_theme",
+}
+
 // readerActionNote は読者に見える状態を変える道具の説明の末尾に添える一文。オフの道具は一覧に出さないため、
 // 説明を読めるのはオンにしたときだけだが、既定はオフであることも伝える。
 const readerActionNote = "読者に見える状態を変える操作のため、管理者が SORUS の管理画面でオンにしたときだけ使えます（既定はオフ）。"
@@ -43,6 +52,9 @@ func ReaderActions() []string { return slices.Clone(readerActions) }
 
 // IsReaderAction は name が読者に見える状態を変える道具（既定でオフ）かを返す。
 func IsReaderAction(name string) bool { return slices.Contains(readerActions, name) }
+
+// ChangesSite は name が公開サイトの設定を変える道具かを返す。
+func ChangesSite(name string) bool { return slices.Contains(siteActions, name) }
 
 // LoadReaderActions はオンにした道具の名前の集合を返す。設定が無い・読めない値なら、すべてオフ（空の集合）。
 func LoadReaderActions(ctx context.Context, db sqlx.QueryerContext) (map[string]bool, error) {

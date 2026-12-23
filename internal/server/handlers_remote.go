@@ -668,20 +668,29 @@ func remoteStatusFailure(c echo.Context, re *remoteError) error {
 		"code": code, "message": remoteErrorText(lang, re.Status, code), "remote_status": re.Status})
 }
 
-// requireRemote は保存済みの設定を返す。未設定・トークンの期限切れ、またはトークンのロールで allowed が
-// 許されなければ、公開サーバーに送る前にエラーを返す。文言は lang の言葉にする。
-// actionKey は断るときの操作の名前の辞書キー（remote_action_*）。
-func (s *Server) requireRemote(lang string, allowed func(auth.Role) bool, actionKey string) (remoteConfig, error) {
+// usableRemote は保存済みの接続先と招待を返す。未設定・招待を読めない・期限切れなら、公開サーバーに送る前にエラーを返す。
+// 文言は lang の言葉にする。
+func (s *Server) usableRemote(lang string) (remoteConfig, *remoteTokenInfo, error) {
 	cfg := s.loadRemoteConfig()
-	if cfg.URL == "" || cfg.Token == "" {
-		return cfg, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_unconfigured"))
+	if !cfg.connected() {
+		return cfg, nil, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_unconfigured"))
 	}
 	info, err := parseRemoteToken(cfg.Token, s.now())
 	if err != nil {
-		return cfg, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_token_unreadable"))
+		return cfg, nil, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_token_unreadable"))
 	}
 	if info.Expired {
-		return cfg, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_token_expired"))
+		return cfg, nil, echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_token_expired"))
+	}
+	return cfg, info, nil
+}
+
+// requireRemote は usableRemote の接続先を返す。招待の役割で allowed が許されなければ断る。
+// actionKey は断るときの操作の名前の辞書キー（remote_action_*）。
+func (s *Server) requireRemote(lang string, allowed func(auth.Role) bool, actionKey string) (remoteConfig, error) {
+	cfg, info, err := s.usableRemote(lang)
+	if err != nil {
+		return cfg, err
 	}
 	if !allowed(info.Role) {
 		return cfg, echo.NewHTTPError(http.StatusForbidden, i18n.Translate(lang, "remote_token_role", info.Role, i18n.Translate(lang, actionKey)))

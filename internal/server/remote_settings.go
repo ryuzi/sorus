@@ -65,36 +65,41 @@ func recordRemoteSetting(ctx context.Context, q sqlx.ExecerContext, key, value s
 	return err
 }
 
-// canPushSettings は、接続先の招待が設定を反映できる立場（管理者）のものか。期限が切れていても、接続し直せば反映できるため true。
-func (s *Server) canPushSettings(cfg remoteConfig) bool {
+// inviteRole は、接続先の招待の役割。接続していない・招待を読めないときは空。期限が切れていても、接続し直せば使えるため、役割を返す。
+func (s *Server) inviteRole(cfg remoteConfig) auth.Role {
 	if !cfg.connected() {
-		return false
+		return ""
 	}
 	info, err := parseRemoteToken(cfg.Token, s.now())
-	return err == nil && auth.CanSyncSettings(info.Role)
+	if err != nil {
+		return ""
+	}
+	return info.Role
 }
 
-// canSendContent は、接続先の招待が記事とフォトギャラリーの画像を公開できる立場（編集者以上）のものか。期限は canPushSettings と同じ。
+// canPushSettings は、接続先の招待で、公開サーバーの設定の反映と運用（閲覧制限・メンテナンス表示）ができるか（管理者）。
+func (s *Server) canPushSettings(cfg remoteConfig) bool {
+	return auth.CanSyncSettings(s.inviteRole(cfg))
+}
+
+// canSendContent は、接続先の招待で、記事とフォトギャラリーの画像を公開できるか（編集者以上）。
 func (s *Server) canSendContent(cfg remoteConfig) bool {
-	if !cfg.connected() {
-		return false
-	}
-	info, err := parseRemoteToken(cfg.Token, s.now())
-	return err == nil && auth.CanPublish(info.Role)
+	return auth.CanPublish(s.inviteRole(cfg))
+}
+
+// inviteRefusesSettings は、接続先の招待が canPushSettings のできない立場（執筆者・編集者）のものか。接続していない・招待を読めないときは
+// false（接続の案内を出す）。
+func (s *Server) inviteRefusesSettings(cfg remoteConfig) bool {
+	return s.inviteRole(cfg) != "" && !s.canPushSettings(cfg)
 }
 
 // siteSettingsReadOnly は、公開サーバーで公開していて、この PC の招待では設定を反映できないか。変えてもどこにも届かず、次の取り込みで
 // 公開サーバーの値に戻るため、公開サイトの設定を変える操作を出さない・受け付けない（requireSiteSettings・lockedCategories）。
 func (s *Server) siteSettingsReadOnly() bool {
-	cfg := s.loadRemoteConfig()
-	if !cfg.connected() || !s.remotePublishActive() {
-		return false
-	}
-	info, err := parseRemoteToken(cfg.Token, s.now())
-	return err == nil && !auth.CanSyncSettings(info.Role)
+	return s.remotePublishActive() && s.inviteRefusesSettings(s.loadRemoteConfig())
 }
 
-// errSiteSettingsReadOnly は、公開サイトの設定を変えられない PC（siteSettingsReadOnly）で変えようとしたこと。
+// errSiteSettingsReadOnly は、公開サイトの設定や運用を変えられない招待の PC（siteSettingsReadOnly・inviteRefusesSettings）で変えようとしたこと。
 func errSiteSettingsReadOnly(c echo.Context) error {
 	return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, "site_settings_read_only"))
 }
