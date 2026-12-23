@@ -53,7 +53,7 @@ const upcomingQuery = `SELECT a.id, a.published_at FROM articles a WHERE ` + art
 
 // Indexer は公開日時を迎えた記事を全文検索インデックスへ反映する。*search.Index が満たす。
 type Indexer interface {
-	IndexArticle(a *article.Article, authorName, categoryName string) error
+	IndexArticle(a *article.Article, authorName string) error
 }
 
 // Scheduler は予約投稿を定期的に確認し、公開日時を迎えた記事を知らせる。並行に使用してよい。
@@ -412,15 +412,10 @@ func (s *Scheduler) indexArticle(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	var names struct {
-		Author   string `db:"author_name"`
-		Category string `db:"category_name"`
-	}
-	err = s.db.GetContext(ctx, &names, `SELECT
-		COALESCE((SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?), '') AS author_name,
-		COALESCE((SELECT name FROM categories WHERE id = ?), '') AS category_name`, a.AuthorID, a.CategoryID)
+	var author string
+	err = s.db.GetContext(ctx, &author, `SELECT COALESCE((SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?), '')`, a.AuthorID)
 	if err != nil {
-		return fmt.Errorf("find names: %w", err)
+		return fmt.Errorf("find author name: %w", err)
 	}
-	return s.index.IndexArticle(a, names.Author, names.Category)
+	return s.index.IndexArticle(a, author)
 }

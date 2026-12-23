@@ -669,7 +669,7 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 	canonical := pagedURL(base+topPath, pageNum)
 	p := s.newPublicPage("", s.siteDescriptionFor(lang), canonical)
 	p.Lang = lang
-	p.OGImage = s.siteOGImageURL(base)
+	p.OGImage = s.siteOGImageURLFor(base, lang)
 	hasEn, err := s.hasPublishedEnContent(ctx)
 	if err != nil {
 		return err
@@ -821,7 +821,7 @@ func (s *Server) publicArticles(c echo.Context, pageNum int) error {
 	p := s.newPublicPage(title, desc, canonical)
 	p.structure = &st
 	p.Lang = lang
-	p.OGImage = s.siteOGImageURL(base)
+	p.OGImage = s.siteOGImageURLFor(base, lang)
 	hasEn, err := s.hasPublishedEnContent(ctx)
 	if err != nil {
 		return err
@@ -913,7 +913,7 @@ func (s *Server) handlePublicCategory(c echo.Context) error {
 	}
 	p := s.newPublicPage(cat.Name, desc, canonical)
 	p.Lang = lang
-	p.OGImage = s.siteOGImageURL(base)
+	p.OGImage = s.siteOGImageURLFor(base, lang)
 	if p.Translations, p.Hreflangs, err = s.categoryAlternates(ctx, base, cat); err != nil {
 		return err
 	}
@@ -1128,14 +1128,14 @@ func (s *Server) renderContentBody(ctx context.Context, a publicArticle, gallery
 
 // contentOGImage は記事・固定ページ a の og:image を、base からの URL（base が空ならサイト内のパス。アイキャッチが外部の
 // URL ならその URL）で返す。アイキャッチがあればそれを使う。無ければ、トップに出しているページ（front）はトップと同じ
-// サイト全体の OGP 画像（siteOGImageURL）、それ以外は SNS でも大きなカードになるよう、タイトルを描いた動的 OGP 画像
+// 言語のサイト全体の OGP 画像（siteOGImageURLFor）、それ以外は SNS でも大きなカードになるよう、タイトルを描いた動的 OGP 画像
 // （generated。静的な書き出しもこのページの分を書き出す）。公開ページと Headless 向けの公開データ（seo.image）が共有する。
 func (s *Server) contentOGImage(a publicArticle, base string, front bool) (ogImage string, generated bool) {
 	switch {
 	case a.FeaturedImage != "":
 		return absoluteURL(base, a.FeaturedImage), false
 	case front:
-		return s.siteOGImageURL(base), false
+		return s.siteOGImageURLFor(base, a.Lang), false
 	default:
 		return base + ogImagePath(a.Slug), true
 	}
@@ -1572,7 +1572,7 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 		base := s.baseURL(c)
 		p := s.newPublicPage(title, desc, base+searchPath)
 		p.Lang = lang
-		p.OGImage = s.siteOGImageURL(base)
+		p.OGImage = s.siteOGImageURLFor(base, lang)
 		if err := s.setSearchTranslations(c, &p); err != nil {
 			return err
 		}
@@ -1638,7 +1638,7 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 	base := s.baseURL(c)
 	p := s.newPublicPage(title, desc, base+searchPath)
 	p.Lang = lang
-	p.OGImage = s.siteOGImageURL(base)
+	p.OGImage = s.siteOGImageURLFor(base, lang)
 	if err := s.setSearchTranslations(c, &p); err != nil {
 		return err
 	}
@@ -2121,8 +2121,7 @@ func (s *Server) hideUnshownSearchAuthors(ctx context.Context, res *search.Searc
 	return nil
 }
 
-// localizeSearchCategories は検索結果のカテゴリ名を言語 lang の表示名にする。全文検索の索引は日本語の名前で
-// 照合するため、表示のときに置き換える。
+// localizeSearchCategories は検索結果のカテゴリ名（search は日本語の名前を付ける）を言語 lang の表示名にする。
 func (s *Server) localizeSearchCategories(ctx context.Context, res *search.SearchResult, lang string) error {
 	if res == nil || len(res.Hits) == 0 {
 		return nil

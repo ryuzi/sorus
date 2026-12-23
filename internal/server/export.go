@@ -651,9 +651,15 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 
 	// 7. 動的 OGP 画像（og-image/）の書き出し。公開サーバーと同じ URL で開けるようにする。記事・固定ページの OGP 画像
 	// （exportHeadlessData）と、トップ・一覧・カテゴリ・検索のページが使うサイト全体の OGP 画像（siteOGImageURL。カスタム画像を
-	// 設定していれば /uploads/ の画像として 9. でコピーする）。
+	// 設定していれば /uploads/ の画像として 9. でコピーする）。英語のサイト全体の OGP 画像は、多言語対応が ON なら書き出す。
 	if err := s.exportOGImages(ctx, outDir, append(ogSlugs, siteOGImageSlug), override, rep); err != nil {
 		return fmt.Errorf("export: og images: %w", err)
+	}
+	if s.isMultilingualEnabled() {
+		if err := s.exportOGImage(ctx, outDir, "en", siteOGImageSlug, override); err != nil {
+			return fmt.Errorf("export: english og image: %w", err)
+		}
+		rep.FilesCount++
 	}
 
 	// 8. 公開中の記事の添付資料（attachments/）のコピー。保存先のフォルダごとはコピーしない。
@@ -867,7 +873,7 @@ func (s *Server) exportOGImages(ctx context.Context, outDir string, slugs []stri
 	for range min(runtime.NumCPU(), ogExportWorkers, len(slugs)) {
 		wg.Go(func() {
 			for slug := range jobs {
-				if err := s.exportOGImage(ctx, outDir, slug, override); err != nil {
+				if err := s.exportOGImage(ctx, outDir, "ja", slug, override); err != nil {
 					cancel(err)
 					continue
 				}
@@ -891,17 +897,19 @@ send:
 	return context.Cause(ctx)
 }
 
-// exportOGImage は動的 OGP 画像 slug を描いて outDir/og-image/<slug>.png に書き出す。
-func (s *Server) exportOGImage(ctx context.Context, outDir, slug string, override *themeOverride) error {
-	target, err := safeSubpath(outDir, strings.Trim(OGImageURLPrefix, "/"), slug+".png")
+// exportOGImage は言語 lang の動的 OGP 画像 slug を描いて outDir/og-image/<slug>.png（英語は en/og-image/）に書き出す。
+func (s *Server) exportOGImage(ctx context.Context, outDir, lang, slug string, override *themeOverride) error {
+	dirs := strings.Split(strings.Trim(langPathPrefix(lang)+OGImageURLPrefix, "/"), "/")
+	target, err := safeSubpath(outDir, append(dirs, slug+".png")...)
 	if err != nil {
 		return fmt.Errorf("invalid slug %q: %w", slug, err)
 	}
-	req := httptest.NewRequest(http.MethodGet, ogImagePath(slug), nil)
+	path := langPathPrefix(lang) + ogImagePath(slug)
+	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req = req.WithContext(context.WithValue(ctx, staticExportKey{}, true))
 	rec := s.serveInternal(req, override)
 	if rec.Code != http.StatusOK {
-		return fmt.Errorf("status %d for %s", rec.Code, ogImagePath(slug))
+		return fmt.Errorf("status %d for %s", rec.Code, path)
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
