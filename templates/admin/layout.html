@@ -82,6 +82,8 @@
        メディアライブラリ（RemoteBannerStandby）では未反映が無くても隠して置き、説明やタグを変えたら static/js/media.js が
        「フォトギャラリー／メディア」を足して出し、元に戻したら外す（data-remote-dirty-label-media・data-remote-dirty-sep）。 */}}
   {{$articleSummary := .ManualRemoteArticleSummary}}
+  {{/* 招待が使えないときは、押しても断られるだけなので、反映のボタンの代わりに、招待コードを入れる欄へ進むボタンを置く。 */}}
+  {{$rejoin := and .RemoteCanPush .RemoteInviteUnusable (.User.HasRole "admin")}}
   {{if or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby}}
   <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if not (or .RemoteDirty $articleSummary.Count)}} hidden{{end}}>
     <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm text-amber-900">
@@ -97,9 +99,12 @@
           <a href="{{$articleSummary.Href}}" class="font-semibold underline">{{$articleSummary.Text}}</a>
           <span>{{$articleSummary.Reason}}</span>
         </p>
+        {{if $rejoin}}<p>{{$.T "remote_invite_unusable"}}</p>{{end}}
         <p id="remote-push-result" class="text-sm" aria-live="polite" hidden></p>
       </div>
-      {{if .RemoteCanPush}}
+      {{if $rejoin}}
+      <a id="remote-rejoin" href="/admin/settings/remote#remote-join" class="btn btn-primary btn-sm shrink-0">{{$.T "remote_rejoin"}}</a>
+      {{else if .RemoteCanPush}}
       {{/* 食い違いを選ぶのを待つ記事だけのときは、押しても送るものが無いため隠す（記事へのリンクから選ぶ）。 */}}
       <button type="button" id="remote-push-settings" data-confirm="{{.RemotePushConfirm}}" data-confirm-ok="{{$.T "remote_push_settings"}}" data-running-label="{{$.T "remote_push_running"}}"
               class="btn btn-primary btn-sm shrink-0"{{if and .RemoteDirtyArticles (not .RemoteDirty) (not .RemotePushConfirm)}} hidden{{end}}>{{$.T "remote_push_settings"}}</button>

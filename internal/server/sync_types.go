@@ -932,10 +932,13 @@ type SyncSiteAccessResponse struct {
 // SyncSiteState は公開サーバーの設定とカテゴリの今の状態。PC は、参加・定期の同期・設定の画面を開いたとき・反映のどれでも、これに自分の
 // 設定とカテゴリをそろえる（remote_settings.go の alignSite）。
 type SyncSiteState struct {
-	// Settings は一度でも設定した項目の値（settings のキーごと）。無い項目は設定していない（空にした項目は空の値で入る）。
-	// 「公開したら知らせる URL」は秘密の値のため、設定を反映できる立場（管理者）のトークンにだけ入れる。
-	Settings   map[string]string `json:"settings"`
-	Categories SyncCategories    `json:"categories"`
+	// Settings はだれかが決めた項目の値（settings のキーごと。空にした項目は空の値で入る）。Defaults はだれも決めていない項目に、公開サーバーが
+	// 使っている初期値。「公開したら知らせる URL」は秘密の値のため、どちらも設定を反映できる立場（管理者）のトークンにだけ入れる。
+	Settings map[string]string `json:"settings"`
+	Defaults map[string]string `json:"defaults,omitempty"`
+	// New は、公開サーバーのサイトの設定の行が1つも無いか（まだだれも作っていないサイト）。
+	New        bool           `json:"new,omitempty"`
+	Categories SyncCategories `json:"categories"`
 	// AIForcedOff は、公開サーバーの環境変数 SORUS_AI=off で AI 機能が OFF に固定されているか。
 	AIForcedOff bool `json:"ai_forced_off,omitempty"`
 }

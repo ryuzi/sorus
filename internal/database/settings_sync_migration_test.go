@@ -8,36 +8,22 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
-// v25 は、前の版の「未反映の印が無い」を、公開サーバーと同じ証拠とはしない（ほかの PC の反映で公開サーバーの値が変わっても、この PC には届かず、
-// 印も付かなかった）。どの設定も、最後にそろった値を記録しない。印の無いテーマだけ、中身の分からない記録（ID の後に @）にする。印は消す。
-func TestMigrateV25RecordsOnlyUnmarkedTheme(t *testing.T) {
-	rows := []string{"remote_server_url=https://pub.example.jp", "site_name=名前", "show_author=1", `site_menu=[{"type":"articles"}]`, "favicon_url=/uploads/favicon-1.svg", "theme=docs"}
-	for _, tc := range []struct {
-		name       string
-		rows, want []string
-	}{
-		{name: "no marks", rows: rows, want: []string{"theme=docs@"}},
-		{name: "unsent theme", rows: append(rows, `remote_dirty_settings=["theme"]`)},
-		{name: "unsent, another kind", rows: append(rows, `remote_dirty_settings=["general","media"]`), want: []string{"theme=docs@"}},
-		// 読めない形の印は、すべてが未反映かもしれないものとして扱う。
-		{name: "truncated marks", rows: append(rows, `remote_dirty_settings=["general"`)},
-		{name: "comma separated marks", rows: append(rows, "remote_dirty_settings=general,media")},
-		{name: "marks of another shape", rows: append(rows, `remote_dirty_settings={"general":true}`)},
-		{name: "not connected", rows: rows[1:]},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// 前の版が反映したときに残した、公開サーバーの状態も消す（この版で比べた記録ではない）。
-			db := settingsAtV24(t, append(slices.Clone(tc.rows), `remote_ai_state={"enabled":true}`))
-			if err := MigrateTo(db, 25); err != nil {
-				t.Fatalf("Migrate v24 -> v25: %v", err)
-			}
-			if got := selectLines(t, db, `SELECT key || '=' || value FROM remote_settings ORDER BY key`); !slices.Equal(got, tc.want) {
-				t.Errorf("remote_settings = %q, want %q", got, tc.want)
-			}
-			if left := selectLines(t, db, `SELECT key FROM settings WHERE key IN ('remote_dirty_settings', 'remote_ai_state')`); len(left) != 0 {
-				t.Errorf("left = %q", left)
-			}
-		})
+// v25 は、前の版の設定の行を、だれかの決めた値か初期値かを推し量らずにそのまま残し、最後にそろった値も記録しない（比べて決める）。比べれば
+// 分かるようになった未反映の印と、前の版が残した公開サーバーの状態だけを消す。
+func TestMigrateV25KeepsEveryRowAndRecordsNothing(t *testing.T) {
+	kept := []string{"ai_enabled=1", "base_url=", "front_sections=[]", "multilingual_enabled=0", "remote_server_url=https://pub.example.jp", "show_author=0",
+		"site_menu=[]", "site_name=pub.example.jp", "theme=docs"}
+	for _, marks := range []string{"", `["general","media"]`, `["general"`} {
+		db := settingsAtV24(t, append(slices.Clone(kept), "remote_dirty_settings="+marks, `remote_ai_state={"enabled":true}`))
+		if err := MigrateTo(db, 25); err != nil {
+			t.Fatalf("Migrate v24 -> v25: %v", err)
+		}
+		if got := selectLines(t, db, `SELECT key || '=' || value FROM settings ORDER BY key`); !slices.Equal(got, kept) {
+			t.Errorf("marks %q: settings = %q, want %q", marks, got, kept)
+		}
+		if got := selectLines(t, db, `SELECT key FROM remote_settings`); len(got) != 0 {
+			t.Errorf("marks %q: remote_settings = %q, want none", marks, got)
+		}
 	}
 }
 
@@ -60,60 +46,6 @@ func selectLines(t *testing.T, db *sqlx.DB, query string) []string {
 		t.Fatal(err)
 	}
 	return lines
-}
-
-// v25 は、接続して使っているサイトの、印の無い種類の設定のうち、前の版が「一度も設定していない」の代わりに書いた行を消す。基本設定の画面は、
-// 入力しなかった欄も空で保存し、公開サーバーからの取り込みは、設定していない項目にも既定の値を書いていた。招待コードで始めた PC の「はじめに」は、
-// サイト名に公開サーバーのホスト名を、サイト構成に空を入れていた。利用者が決めた値と、未反映の印のあった種類・接続していないサイトの行は、
-// どれも変えない。
-func TestMigrateV25RemovesRowsNobodySet(t *testing.T) {
-	const url, latest, english = "https://pub.example.jp", `front_sections=[{"type":"article_list"}]`, `INSERT INTO articles (id, slug, title, lang, author_id, category_id) VALUES ('en', 'en', 'Hi', 'en', 'u1', (SELECT MIN(id) FROM categories))`
-	unset := []string{"ai_enabled=1", "analytics_tag=", "base_url=", "copyright=", "front_page=", latest, "multilingual_enabled=0", "og_image_design=clean", "show_author=0",
-		"show_article_card_images=true", "show_front_card_images=false", "show_related_card_images=true",
-		"site_description=", "site_description_en=", "site_footer_menu=[]", "site_menu=[]", "site_name_en="}
-	chosen := []string{"ai_enabled=0", "copyright=(c) 名前", "multilingual_enabled=1", "og_image_design=rich", "show_author=1",
-		"show_article_card_images=false", "show_front_card_images=true", "show_related_card_images=false", "site_name_en=Name"}
-	saved, named := "analytics_dashboard_url=", []string{"site_name=名前"} // 基本設定の画面で保存した。
-	joined := []string{"front_sections=[]", "site_menu=[]", "site_name=pub.example.jp"}
-	received := []string{"front_sections=[]", "og_image_design=clean", "show_author=1", "site_menu=[]", "site_name=名前"}
-	empty := []string{"front_page=about", "front_sections=[]"}
-	for _, tc := range []struct {
-		name, url, dirty, article string
-		rows, want                []string
-	}{
-		{name: "never set", url: url, rows: append(unset, saved, named[0]), want: append(named, saved)},
-		{name: "default site name", url: url, rows: []string{"site_name=sorus"}},
-		{name: "chosen", url: url, rows: append(chosen, saved, named[0]), want: append(chosen, saved, named[0])},
-		// 「トップに出すページ」を選んだサイトの既定の構成は、新着記事だけではない。
-		{name: "chosen front page", url: url, rows: []string{"front_page=about", latest}, want: []string{"front_page=about", latest}},
-		{name: "joined on setup", url: url, rows: joined},
-		{name: "joined on setup, with a port", url: url + ":8443", rows: joined},
-		{name: "joined on setup, unsent", url: url, dirty: `["general","structure"]`, rows: joined, want: joined},
-		{name: "joined on setup and received", url: url, rows: received, want: []string{"show_author=1", "site_name=名前"}},
-		{name: "joined on setup, then saved the general settings", url: url, rows: append(received, saved), want: []string{saved, "show_author=1", "site_name=名前"}},
-		{name: "chosen front page without sections", url: url, rows: empty, want: empty},
-		// 多言語対応の既定は、英語の記事があれば ON。
-		{name: "multilingual by articles", url: url, article: english, rows: []string{"multilingual_enabled=1"}},
-		{name: "multilingual turned off", url: url, article: english, rows: []string{"multilingual_enabled=0"}, want: []string{"multilingual_enabled=0"}},
-		{name: "unsent kind", url: url, dirty: `["general","theme","structure"]`, rows: unset, want: unset},
-		{name: "not connected", rows: unset, want: unset},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db := settingsAtV24(t, append(slices.Clone(tc.rows), "remote_server_url="+tc.url, "remote_dirty_settings="+tc.dirty))
-			insertUser(t, db, "u1", "alice")
-			mustExec(t, db, `INSERT INTO categories (slug, name) VALUES ('uncategorized', '未分類')`)
-			if tc.article != "" {
-				mustExec(t, db, tc.article)
-			}
-			if err := MigrateTo(db, 25); err != nil {
-				t.Fatalf("Migrate v24 -> v25: %v", err)
-			}
-			want := slices.Sorted(slices.Values(tc.want))
-			if rows := selectLines(t, db, `SELECT key || '=' || value FROM settings WHERE key NOT LIKE 'remote_%' ORDER BY key`); !slices.Equal(rows, want) {
-				t.Errorf("settings = %q, want %q", rows, want)
-			}
-		})
-	}
 }
 
 // v25 は、最初の利用者より前からある blog（だれも選んでいない）だけを消す。利用者が保存した blog と、ほかのテーマは残す。

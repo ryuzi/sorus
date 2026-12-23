@@ -449,7 +449,8 @@ func TestSettingsFirstPushToNewServerAsksNothing(t *testing.T) {
 	expectDirty(t, e, "")
 }
 
-// 同じ公開サーバーにつなぎ直しても、最後にそろった値を覚えている。別の公開サーバーにつないだら、違う項目だけを尋ねる。
+// 同じ公開サーバーにつなぎ直しても、最後にそろった値を覚えている。別の公開サーバーにつないだら、違う項目だけを尋ねる（だれも決めていない
+// 項目は、公開サーバーが使っている初期値と比べる）。
 func TestSettingsReconnectAndOtherServer(t *testing.T) {
 	t.Parallel()
 	e, adm := newCategoryEnv(t)
@@ -467,7 +468,7 @@ func TestSettingsReconnectAndOtherServer(t *testing.T) {
 	if err := e.local.server.saveRemoteConfig(remoteConfig{URL: next.srv.URL, SyncPath: next.server.cfg.SyncAPIPath, Token: next.token("root", auth.RoleAdmin)}); err != nil {
 		t.Fatal(err)
 	}
-	pushChoosingThisPC(t, adm, settingLabel("site_name"))
+	pushChoosingThisPC(t, adm, settingLabel("site_name"), settingLabel("site_description"))
 	expectSettings(t, "other server", next.testEnv, map[string]string{"site_name": "名前", "copyright": "(c) ほかの管理者", "site_description": "説明"})
 	expectDirty(t, e, "")
 }
@@ -645,7 +646,7 @@ func TestSettingsUpgradeFromPreviousVersion(t *testing.T) {
 			expectBanner(t, adm, true)
 			syncPC(t, e)
 			expectSettings(t, "PC before the choice", e.local, want)
-			pushChoosingThisPC(t, adm, settingLabel("site_name"), settingLabel("copyright"), settingLabel("theme"), settingLabel(settingSiteMenu))
+			pushChoosingThisPC(t, adm, settingLabel("site_name"), settingLabel("site_description"), settingLabel("copyright"), settingLabel("theme"), settingLabel(settingSiteMenu))
 			expectSettings(t, "PC", e.local, want)
 			expectSettings(t, "server", e.remote.testEnv, want)
 			expectDirty(t, e, "")
@@ -695,11 +696,10 @@ func TestSettingsUpgradeAfterAnotherPCOverwroteTheSite(t *testing.T) {
 	expectSettings(t, "server", a.remote.testEnv, want)
 }
 
-// 前の版は、画面を保存するたびに、その画面のすべての項目を、変えていなければ既定の値で書いていた。その行だけで、上げた後に未反映や重なりを
-// 出さない。項目を siteSettings に足したら、前の版が書いた既定の値をここにも足す（前の版に無い項目は absent にする）。
+// 前の版は、画面を保存するたびに、その画面のすべての項目を、変えていなければ初期値で書いていた。その行は、公開サーバーが使っている初期値と同じ
+// なので、未反映も重なりも出さない。項目を siteSettings に足したら、前の版が書いた値をここにも足す。
 func TestSettingsUpgradeIgnoresEveryDefault(t *testing.T) {
 	t.Parallel()
-	const absent = "(前の版に無い)"
 	defaults := map[string]string{
 		"site_name": DefaultSiteName, settingMultilingualEnabled: "0", "site_name_en": "", settingShowAuthor: "0", "site_description": "", "site_description_en": "",
 		"base_url": "", settingFavicon: "", settingSiteOGImage: "", settingOGImageDesign: "clean", "copyright": "", "analytics_tag": "", settingAIEnabled: "1",
@@ -712,12 +712,12 @@ func TestSettingsUpgradeIgnoresEveryDefault(t *testing.T) {
 		if !ok {
 			t.Errorf("%s: the value the previous version wrote by default is not listed", item.key)
 		}
-		if ok && value != absent {
-			rows = append(rows, item.key, value)
-		}
+		rows = append(rows, item.key, value)
 	}
 	e, _ := newCategoryEnv(t)
+	upgradeSite(t, e.remote.testEnv, remoteConfig{}, v0250Server...)
 	upgradeSite(t, e.local, e.local.server.loadRemoteConfig(), rows...)
+	syncPC(t, e)
 	pending, err := e.local.server.pendingRemoteChanges(t.Context(), e.local.server.loadRemoteConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -725,8 +725,8 @@ func TestSettingsUpgradeIgnoresEveryDefault(t *testing.T) {
 	for _, ch := range pending.settings {
 		t.Errorf("%s = %q is unsent, though nobody set it", ch.Key, ch.Value)
 	}
-	// 公開サーバーで決めた値があれば、尋ねずに受け取る（AI 機能の ON/OFF は受け取らない）。
-	upgradeSite(t, e.remote.testEnv, remoteConfig{}, "site_name", "公開中の名前", settingShowAuthor, "1", settingShowArticleCardImages, "false", settingAIEnabled, "0")
+	// その後に公開サーバーで決めた値は、尋ねずに受け取る（AI 機能の ON/OFF は受け取らない）。
+	saveSettings(t, e.remote.testEnv, map[string]string{"site_name": "公開中の名前", settingShowAuthor: "1", settingShowArticleCardImages: "false", settingAIEnabled: "0"})
 	syncPC(t, e)
 	expectSettings(t, "PC", e.local, map[string]string{"site_name": "公開中の名前", settingShowAuthor: "1", settingShowArticleCardImages: "false"})
 	expectDirty(t, e, "")
@@ -746,18 +746,17 @@ func TestSettingsUpgradeOnEditorPCTakesTheServer(t *testing.T) {
 	expectDirty(t, e, "")
 }
 
-// 前の版から移したテーマの記録は、ファイルの中身を比べられない。同じ ID の独自テーマは、尋ねずに公開サーバーのファイルになり、違う ID の
-// テーマは尋ねる。
+// 独自テーマは、ID が同じでも、ファイルの中身が違えば尋ねる。中身まで同じなら何も出さない。
 func TestSettingsUpgradeCustomTheme(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		server string
-		ask    bool
-	}{{"paper", false}, {"magazine", true}} {
-		t.Run(tc.server, func(t *testing.T) {
+		name, server, label string
+		ask                 bool
+	}{{"same files", "paper", "ペーパー", false}, {"other files", "paper", "公開中のペーパー", true}, {"another theme", "magazine", "公開中のペーパー", true}} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e, pcThemes, vpsThemes := newRemoteThemeEnv(t, false)
-			writeTestTheme(t, vpsThemes, "paper", "公開中のペーパー")
+			writeTestTheme(t, vpsThemes, "paper", tc.label)
 			writeTestTheme(t, pcThemes, "paper", "ペーパー")
 			for _, s := range []*Server{e.remote.server, e.local.server} {
 				if err := s.themeCatalog().Reload(static.FS); err != nil {
@@ -769,28 +768,24 @@ func TestSettingsUpgradeCustomTheme(t *testing.T) {
 			adm := e.local.loggedIn(admin)
 			syncPC(t, e)
 			expectBanner(t, adm, tc.ask)
-			label := "ペーパー"
 			if tc.ask {
 				pushChoosingThisPC(t, adm, settingLabel("theme"))
-			} else {
-				label = "公開中のペーパー"
 			}
 			e.local.server.WaitForMediaSync(t.Context())
 			expectDirty(t, e, "")
 			for where, env := range map[string]*testEnv{"PC": e.local, "server": e.remote.testEnv} {
 				expectSettings(t, where, env, map[string]string{"theme": "paper"})
-				if th, ok := env.server.themeCatalog().Get("paper"); !ok || th.Label("ja") != label {
-					t.Errorf("%s: theme = %v %q, want %q", where, ok, th.Label("ja"), label)
+				if th, ok := env.server.themeCatalog().Get("paper"); !ok || th.Label("ja") != "ペーパー" {
+					t.Errorf("%s: theme = %v %q, want the files of this PC", where, ok, th.Label("ja"))
 				}
 			}
 		})
 	}
 }
 
-// 前の版（v0.25.0）で反映し終えてから上げたサイトは、何も変えていなければ、どの PC にも未反映を出さない。前の版は、だれも設定していない
-// 項目にも行を書いていた（基本設定の画面は入力しなかった欄を空で、「はじめに」での参加はホスト名・空の構成・公開サーバーの既定の値を）。
-// その行は公開サーバーには無く、送ると、公開サイトのトップから記事の一覧が消える。「はじめに」で参加して受け取ったままの値は、その後に
-// 公開サーバーで変わった項目だけを1度尋ねる。前の版が送らなかった英語のサイト名は、入力してあれば未反映で、尋ねずに届く。
+// 前の版（v0.25.0）で反映し終えてから上げたサイトは、公開サーバーが使っている値と同じなら、どの PC にも未反映を出さない。違う項目は、だれが
+// 書いた行かを推し量らずに、1度だけ尋ねる（「はじめに」での参加が書いた空の構成・その後に公開サーバーで変わった項目・前の版が送らなかった
+// 英語のサイト名）。公開サーバーの内容を選べば、その値になる。
 func TestSettingsUpgradeShowsOnlyWhatIsUnsent(t *testing.T) {
 	t.Parallel()
 	sent := []string{"site_name", "学校", "site_description", "学校の案内", "copyright", "", "analytics_tag", "", settingShowAuthor, "1", settingMultilingualEnabled, "0"}
@@ -804,13 +799,13 @@ func TestSettingsUpgradeShowsOnlyWhatIsUnsent(t *testing.T) {
 		asked      []string
 	}{
 		{name: "saved the form", server: sent, pc: form},
-		{name: "joined on setup", pc: append(slices.Clone(joined), "site_name", "127.0.0.1")},
-		{name: "joined on setup, then saved the form", server: sent, pc: append(slices.Clone(joined), form...)},
-		{name: "joined on setup, then saved the form, chosen sections", server: structure, pc: append(slices.Clone(joined), form...)},
+		{name: "joined on setup, then saved the form", server: sent, pc: append(slices.Clone(joined), form...), dirty: "structure", asked: []string{settingLabel(settingFrontSections)}},
+		{name: "joined on setup, then saved the form, chosen sections", server: structure, pc: append(slices.Clone(joined), form...),
+			dirty: "structure", asked: []string{settingLabel(settingFrontSections)}},
 		{name: "joined on setup, then the site changed", server: append(slices.Clone(structure), settingDeployHookURL, "https://hook.example.jp/new", "theme", "magazine"),
 			pc:    append(slices.Clone(joined), settingShowAuthor, "0", "site_name", "前の名前", "site_description", "学校の案内", settingDeployHookURL, "https://hook.example.jp/old"),
-			dirty: "general", asked: []string{settingLabel("site_name"), settingLabel(settingDeployHookURL)}},
-		{name: "english name", server: sent, pc: append(slices.Clone(form), "site_name_en", "School"), dirty: "general"},
+			dirty: "general,structure", asked: []string{settingLabel("site_name"), settingLabel(settingShowAuthor), settingLabel(settingDeployHookURL), settingLabel(settingFrontSections)}},
+		{name: "english name", server: sent, pc: append(slices.Clone(form), "site_name_en", "School"), dirty: "general", asked: []string{settingLabel("site_name_en")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -831,12 +826,12 @@ func TestSettingsUpgradeShowsOnlyWhatIsUnsent(t *testing.T) {
 			}
 			pushToServer(t, adm)
 			expectDirty(t, e, "")
-			want := map[string]string{settingFrontSections: "(未設定)"}
+			want := make(map[string]string)
+			if slices.Contains(tc.asked, settingLabel(settingFrontSections)) {
+				want[settingFrontSections] = `[{"type":"article_list"}]`
+			}
 			for i := 0; i < len(tc.server); i += 2 {
 				want[tc.server[i]] = tc.server[i+1]
-			}
-			if tc.name == "english name" {
-				want["site_name_en"] = "School"
 			}
 			expectSettings(t, "PC", e.local, want)
 			expectSettings(t, "server", e.remote.testEnv, want)
@@ -1193,8 +1188,8 @@ func TestSettingsFaviconConflictShowsImages(t *testing.T) {
 	}
 }
 
-// 前の版では Favicon を送っていなかった。上げた PC に設定してある Favicon は、公開サーバーに無ければ未反映として出て反映でき、公開
-// サーバーのものと違えば尋ねる。どちらでも、知らせずに消えない。
+// 前の版では Favicon を送っていなかった。上げた PC に設定してある Favicon は、公開サーバーのもの（無ければ既定の画像）と違えば尋ねる。
+// 知らせずに消えも、届きもしない。
 func TestSettingsUpgradeKeepsFavicon(t *testing.T) {
 	t.Parallel()
 	mine := siteImageOf("favicon-", ".png", pngBytes(t, 32, 32))
@@ -1215,6 +1210,8 @@ func TestSettingsUpgradeKeepsFavicon(t *testing.T) {
 			}
 			if tc.server != nil {
 				put(e.remote.testEnv, remoteConfig{}, *tc.server)
+			} else {
+				upgradeSite(t, e.remote.testEnv, remoteConfig{}, v0250Server...)
 			}
 			put(e.local, e.local.server.loadRemoteConfig(), mine)
 			adm := e.local.loggedIn(admin)
@@ -1222,11 +1219,7 @@ func TestSettingsUpgradeKeepsFavicon(t *testing.T) {
 			syncPC(t, e)
 			want := UploadURLPrefix + mine.Name
 			expectSettings(t, "PC", e.local, map[string]string{settingFavicon: want})
-			switch tc.server {
-			case nil:
-				expectDirty(t, e, remoteDirtyGeneral)
-				pushToServer(t, adm)
-			case &theirs:
+			if tc.server != &mine {
 				expectDirty(t, e, remoteDirtyGeneral)
 				pushChoosingThisPC(t, adm, settingLabel(settingFavicon))
 			}

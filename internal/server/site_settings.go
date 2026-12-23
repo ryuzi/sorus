@@ -28,7 +28,7 @@ import (
 // 両方が使う。
 //
 // 1項目は settings の1行で、値はその文字列（サイト構成は JSON）。比べる・送る・記録する・尋ねるのは、すべてこの値で行う。行の無い
-// 項目は、一度も設定していない項目（既定の値で動いている）で、空にした・OFF にした項目とは見分ける。項目を増やすときは siteSettings に
+// 項目は、だれも決めていない項目（初期値 initial で動いている）で、空にした・OFF にした項目とは見分ける。項目を増やすときは siteSettings に
 // 1行足し、値の検査を normalizeSiteSetting に書く。
 
 // siteSetting は PC と公開サーバーでそろえる設定1つ。
@@ -39,6 +39,8 @@ type siteSetting struct {
 	kind string
 	// label は設定の画面の見出し（i18n のキー）。
 	label string
+	// initial は、だれも決めていないときに使う値。多言語対応とサイト構成は、記事とトップに出すページで決まる（siteSettingsInUse）。
+	initial string
 	// secret は値を画面・ログ・重なりの応答に出さず、設定を反映できる招待にだけ返す項目か。
 	secret bool
 	// pushOnly はこの PC で変えたときだけ公開サーバーへ送り、公開サーバーからは取り込まない項目か（PC ごとの使い方でもあるもの）。
@@ -57,26 +59,27 @@ const (
 
 // siteSettings は PC と公開サーバーでそろえる設定。画面にはこの順に並べる。
 var siteSettings = []siteSetting{
-	{key: "site_name", kind: remoteDirtyGeneral, label: "setup_site_name", shown: shownEverywhere},
+	{key: "site_name", kind: remoteDirtyGeneral, label: "setup_site_name", initial: DefaultSiteName, shown: shownEverywhere},
 	{key: settingMultilingualEnabled, kind: remoteDirtyGeneral, label: "settings_general_multilingual_public_site_use_english_pages", shown: shownEverywhere},
 	{key: "site_name_en", kind: remoteDirtyGeneral, label: "settings_general_site_name_english", shown: shownEverywhere},
-	{key: settingShowAuthor, kind: remoteDirtyGeneral, label: "settings_general_show_author_names_on_articles_and", shown: shownEverywhere},
+	{key: settingShowAuthor, kind: remoteDirtyGeneral, label: "settings_general_show_author_names_on_articles_and", initial: "0", shown: shownEverywhere},
 	{key: "site_description", kind: remoteDirtyGeneral, label: "settings_general_site_description", shown: shownEverywhere},
 	{key: "site_description_en", kind: remoteDirtyGeneral, label: "settings_general_site_description_english", shown: shownEverywhere},
 	{key: "base_url", kind: remoteDirtyGeneral, label: "settings_general_public_site_url", shown: shownEverywhere},
 	{key: settingFavicon, kind: remoteDirtyGeneral, label: "settings_general_favicon_site_icon", shown: shownEverywhere},
 	{key: settingSiteOGImage, kind: remoteDirtyGeneral, label: "settings_general_site_og_image", shown: shownEverywhere},
-	{key: settingOGImageDesign, kind: remoteDirtyGeneral, label: "settings_general_og_design", shown: shownEverywhere},
+	{key: settingOGImageDesign, kind: remoteDirtyGeneral, label: "settings_general_og_design", initial: social.DesignClean, shown: shownEverywhere},
 	{key: "copyright", kind: remoteDirtyGeneral, label: "settings_general_copyright_notice", shown: shownEverywhere},
 	{key: "analytics_tag", kind: remoteDirtyGeneral, label: "analytics_tag_label", shown: shownInPages},
-	{key: settingAIEnabled, kind: remoteDirtyGeneral, label: "settings_ai_enabled", pushOnly: true},
+	{key: settingAIEnabled, kind: remoteDirtyGeneral, label: "settings_ai_enabled", initial: "1", pushOnly: true},
 	{key: settingDeployHookURL, kind: remoteDirtyGeneral, label: "headless_hook_url", secret: true},
 	// URL の値は読者に見えない。ほかのサイトが表示するかどうかの切り替えは、readerContent が数える。
 	{key: settingExternalSiteURL, kind: remoteDirtyGeneral, label: "headless_external_site"},
-	{key: settingTheme, kind: remoteDirtyTheme, label: "appearance_tab_theme", shown: shownInPages},
-	{key: settingShowFrontCardImages, kind: remoteDirtyTheme, label: "card_images_front", shown: shownInPages},
-	{key: settingShowArticleCardImages, kind: remoteDirtyTheme, label: "card_images_article", shown: shownInPages},
-	{key: settingShowRelatedCardImages, kind: remoteDirtyTheme, label: "card_images_related", shown: shownInPages},
+	{key: settingTheme, kind: remoteDirtyTheme, label: "appearance_tab_theme", initial: theme.Default, shown: shownInPages},
+	// トップのページカードは画像をそろえにくいため文字だけのカードにし、記事一覧・関連記事は画像を出す。
+	{key: settingShowFrontCardImages, kind: remoteDirtyTheme, label: "card_images_front", initial: "false", shown: shownInPages},
+	{key: settingShowArticleCardImages, kind: remoteDirtyTheme, label: "card_images_article", initial: "true", shown: shownInPages},
+	{key: settingShowRelatedCardImages, kind: remoteDirtyTheme, label: "card_images_related", initial: "true", shown: shownInPages},
 	{key: settingSiteMenu, kind: remoteDirtyStructure, label: "structure_tab_menu", shown: shownEverywhere},
 	{key: settingSiteFooterMenu, kind: remoteDirtyStructure, label: "structure_footer_title", shown: shownEverywhere},
 	{key: settingFrontPage, kind: remoteDirtyStructure, label: "structure_front_page", shown: shownEverywhere},
@@ -229,7 +232,7 @@ func (s *Server) selectSiteSettings(ctx context.Context, q sqlx.QueryerContext, 
 			if v == "" {
 				continue
 			}
-		case r.Key == "base_url" && err == nil && !publicSiteOrigin(v):
+		case r.Key == "base_url" && table == "settings" && err == nil && !publicSiteOrigin(v):
 			continue
 		case isImage && table == "settings" && r.Value != "" && !s.hasSiteImage(image, v):
 			continue
@@ -255,20 +258,6 @@ func siteSettingKeys(want func(siteSetting) bool) []string {
 func structureKey(key string) bool {
 	item, _ := siteSettingFor(key)
 	return item.kind == remoteDirtyStructure
-}
-
-// sameSetting は、項目 key の値 value が、公開サーバーと最後にそろった値 record のままか。
-func sameSetting(key, value, record string) bool {
-	if unknownThemeFiles(key, record) {
-		return themeID(value) == themeID(record)
-	}
-	return value == record
-}
-
-// unknownThemeFiles は、記録 record が、前の版から移した、ファイルの中身の分からないテーマ（ID@。database.schemaV25）か。中身を問わず、
-// ID が同じなら同じテーマとみなす。
-func unknownThemeFiles(key, record string) bool {
-	return key == settingTheme && strings.HasSuffix(record, themeDigestSeparator)
 }
 
 // settingToken は、項目 key の値 value（set が false なら設定していない）を表す印。重なりを選んでいる間に値が変わっていないかを確かめる。
@@ -468,26 +457,52 @@ func (s *Server) saveOpenedSettings(ctx context.Context, opened string, values m
 // siteState は公開サーバーの設定とカテゴリの今の状態を読む。known は SyncRequest.KnownCategories、readable は PC の招待で読める記事か。
 // 秘密の値は、設定を反映できる招待にだけ返す。
 func (s *Server) siteState(ctx context.Context, q sqlx.QueryerContext, claims *auth.Claims, known map[string]string, readable func(*SyncPendingArticle) bool) (*SyncSiteState, error) {
-	settings, err := s.readSiteSettings(ctx, q)
+	state, err := s.siteSettingsInUse(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	// 環境変数で決めた値は、設定していない項目の既定として PC に伝える（PC で設定した値があれば、尋ねずにそちらを使う）。
-	for key, value := range map[string]string{"site_name": s.siteDefaults.SiteName, "site_description": s.siteDefaults.SiteDescription, "base_url": s.siteDefaults.BaseURL} {
-		if _, set := settings[key]; !set && value != "" && value != DefaultSiteName && (key != "base_url" || publicSiteOrigin(value)) {
-			settings[key] = value
-		}
-	}
 	for _, item := range siteSettings {
 		if item.secret && !auth.CanSyncSettings(claims.Role) {
-			delete(settings, item.key)
+			delete(state.Settings, item.key)
+			delete(state.Defaults, item.key)
 		}
 	}
 	categories, err := syncCategories(ctx, q, known, readable)
 	if err != nil {
 		return nil, err
 	}
-	return &SyncSiteState{Settings: settings, Categories: *categories, AIForcedOff: s.aiEnvForcedOff()}, nil
+	state.Categories = *categories
+	return state, nil
+}
+
+// siteSettingsInUse は、公開サーバーが使っているすべての設定の値を、だれかが決めた値（環境変数を含む）と、だれも決めていない項目の初期値に
+// 分けて返す。
+func (s *Server) siteSettingsInUse(ctx context.Context, q sqlx.QueryerContext) (*SyncSiteState, error) {
+	decided, err := s.readSiteSettings(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	state := &SyncSiteState{Settings: decided, Defaults: make(map[string]string), New: len(decided) == 0, AIForcedOff: s.aiEnvForcedOff()}
+	env := map[string]string{"site_name": s.siteDefaults.SiteName, "site_description": s.siteDefaults.SiteDescription}
+	if publicSiteOrigin(s.siteDefaults.BaseURL) {
+		env["base_url"] = s.siteDefaults.BaseURL
+	}
+	structure := readSiteStructure(ctx, q)
+	for _, item := range siteSettings {
+		_, ok := decided[item.key]
+		switch value := cmp.Or(env[item.key], item.initial); {
+		case ok:
+		case structureKey(item.key):
+			state.Defaults[item.key] = structure.value(item.key)
+		case item.key == settingMultilingualEnabled:
+			state.Defaults[item.key], err = initialMultilingual(ctx, q)
+		case value != item.initial:
+			decided[item.key] = value
+		default:
+			state.Defaults[item.key] = value
+		}
+	}
+	return state, err
 }
 
 // themeLabels はテーマの値 v の、日本語と英語の名前を返す（カタログに無ければ ID）。

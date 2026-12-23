@@ -156,7 +156,7 @@ func TestGeneralSettingsAIToggleMarksRemoteDirty(t *testing.T) {
 	}
 }
 
-// 公開サーバーの応答に設定の状態（state）が無いときは、結果不明のエラーとして止める。未反映のまま残し、AI の状態も記録しない。
+// 反映の応答に設定の状態（state）が無いときは、結果不明のエラーとして止める。未反映のまま残し、AI の状態の記録も進めない。
 func TestRemoteSettingsPushFailsWithoutState(t *testing.T) {
 	t.Setenv(AIEnvVar, "")
 	env := newRemoteEnv(t)
@@ -167,7 +167,7 @@ func TestRemoteSettingsPushFailsWithoutState(t *testing.T) {
 		env.remote.server.Handler().ServeHTTP(rec, r)
 		body := rec.Body.Bytes()
 		var m map[string]any
-		if json.Unmarshal(body, &m) == nil {
+		if json.Unmarshal(body, &m) == nil && m["action"] == SyncActionSyncSettings {
 			delete(m, "state")
 			body, _ = json.Marshal(m)
 		}
@@ -191,10 +191,11 @@ func TestRemoteSettingsPushFailsWithoutState(t *testing.T) {
 			t.Errorf("push message = %q, want it to contain %q", msg, want)
 		}
 	}
-	if st := env.local.server.remoteAIStateSaved(); st != nil {
-		t.Errorf("remote AI state = %+v, want none (nothing was confirmed)", st)
+	if st := env.local.server.remoteAIStateSaved(); st == nil || !st.Enabled {
+		t.Errorf("remote AI state = %+v, want the state confirmed before the push", st)
 	}
-	expectContains(t, adm.get(aiSettingsPath).Body, `data-remote-ai="pending"`, "まだ公開サーバーに反映されていません")
+	// 次に開いた画面が確かめ直し、届いていたと分かる。
+	expectContains(t, adm.get(aiSettingsPath).Body, `data-remote-ai="synced"`)
 }
 
 // 応答から足す文: 公開サーバーの環境変数での強制 OFF・取り消した件数。AI 機能の ON/OFF を送っていなければ何も足さない。
@@ -239,6 +240,17 @@ func TestRemoteJoinSyncsAISwitch(t *testing.T) {
 		}
 		if st := env.local.server.remoteAIStateSaved(); st == nil || st.Enabled {
 			t.Errorf("remote AI state = %+v, want off", st)
+		}
+	})
+	t.Run("on but stopped by the environment", func(t *testing.T) {
+		// 環境変数はその sorus だけのもの。送った ON を、公開サーバーの連携も止めたとは伝えない。
+		env := newRemoteEnv(t)
+		env.local.setAIEnabled(true)
+		t.Setenv(AIEnvVar, "off")
+		code, _ := env.inviteFor("編集長", auth.RoleAdmin)
+		res := env.local.loggedIn(admin).postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}})
+		if loc := expectRedirect(t, res, "/admin/settings/remote?flash="); loc != "/admin/settings/remote?flash=remote_joined" {
+			t.Errorf("Location = %q, want the plain joined message", loc)
 		}
 	})
 	t.Run("writer invite", func(t *testing.T) {

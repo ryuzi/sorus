@@ -81,8 +81,8 @@ type conflictCheck struct {
 }
 
 // apply は PC の変更を書いてよければ true を返す。at は公開サーバーの今の値（Key・Value・Set）、same は PC の値と同じか、moved は PC が
-// 最後にそろえた後に公開サーバーでも変わったか。利用者が選んだ結果があれば、そのとき見た値のままであることを確かめて従う。選んでいる間に
-// 変わっていれば、もう一度尋ねる。
+// 最後にそろえた後に公開サーバーでも変わったか（最後にそろった値が分からなければ true）。利用者が選んだ結果があれば、そのとき見た値の
+// ままであることを確かめて従う。選んでいる間に変わっていれば、もう一度尋ねる。
 //
 // 秘密の値は返さず、設定してあるか（Set）だけを伝える。
 func (k *conflictCheck) apply(at SyncConflict, same, moved bool) bool {
@@ -202,10 +202,11 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 		return err
 	}
 	defer tx.Rollback()
-	current, err := s.readSiteSettings(ctx, tx)
+	used, err := s.siteSettingsInUse(ctx, tx)
 	if err != nil {
 		return err
 	}
+	current := used.Settings
 	for _, item := range siteImages {
 		images = append(images, current[item.key])
 	}
@@ -220,14 +221,19 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 	applied := make(map[string]string)
 	for _, ch := range changes {
 		value, _ := renameSettingCategories(ch.Key, ch.Value, slugs)
-		theirs, set := current[ch.Key]
-		moved := set
+		theirs, decided := current[ch.Key]
+		if !decided {
+			theirs = used.Defaults[ch.Key]
+		}
+		moved := true // 最後にそろった値が分からなければ、違えば尋ねる。
 		if ch.Base != nil {
 			base, _ := renameSettingCategories(ch.Key, *ch.Base, slugs)
-			moved = set && !sameSetting(ch.Key, theirs, base)
+			moved = theirs != base
 		}
-		if check.apply(s.settingConflict(ch.Key, theirs, set), set && theirs == value, moved) {
+		if check.apply(s.settingConflict(ch.Key, theirs), theirs == value, moved) {
 			applied[ch.Key] = ch.Value
+		} else if !decided {
+			applied[ch.Key] = theirs // 利用者が残すと選んだ・PC と同じ初期値は、決めた値にする。
 		}
 	}
 	categories, err := checkCategoryConflicts(ctx, tx, in.CategoryChanges, check)
@@ -277,8 +283,8 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 			return fmt.Errorf("server: sync settings: %w", err)
 		}
 	}
-	_, placed := applied[settingTheme]
-	if placed = placed && staged != nil; placed {
+	placed := staged != nil && themeID(applied[settingTheme]) == staged.Theme.ID
+	if placed {
 		if err := s.commitSyncTheme(c.Logger(), staged); err != nil {
 			return err
 		}
@@ -309,8 +315,8 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 }
 
 // settingConflict は、項目 key の公開サーバーの今の値 value を、重なりの形にする。
-func (s *Server) settingConflict(key, value string, set bool) SyncConflict {
-	at := SyncConflict{Key: key, Value: value, Set: set && value != ""}
+func (s *Server) settingConflict(key, value string) SyncConflict {
+	at := SyncConflict{Key: key, Value: value, Set: value != ""}
 	if key == settingTheme {
 		at.Name, at.NameEn = s.themeLabels(value)
 	}

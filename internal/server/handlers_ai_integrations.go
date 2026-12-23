@@ -112,6 +112,8 @@ func remoteAIResultNote(out SyncSettingsResponse, sent *SyncSettingChange, revok
 // （AI 機能を OFF にした PC が参加したのに、公開サーバーの外部 AI 連携が動いたままにならないように）。公開サーバーで違う設定に
 // してあれば変えず、未反映のまま残して「公開サーバーへ反映する」で尋ねる。設定を反映できない招待（writer・editor）と、この PC で
 // 一度も決めていないときは何もしない。参加後に出す通知のキーを返す。
+//
+// 送る前に、設定を取り込んで比べる。先に送ると、まだだれも作っていない公開サーバー（SyncSiteState.New）だったことが分からなくなる。
 func (s *Server) syncRemoteAIOnJoin(c echo.Context, cfg remoteConfig, role auth.Role) string {
 	if !auth.CanSyncSettings(role) {
 		return "remote_joined"
@@ -123,25 +125,29 @@ func (s *Server) syncRemoteAIOnJoin(c echo.Context, cfg remoteConfig, role auth.
 		c.Logger().Warnf("remote join: compare settings: %v", err)
 		return "remote_joined_ai_failed"
 	}
-	change := findChange(pending.settings, settingAIEnabled)
-	if change == nil {
+	if findChange(pending.settings, settingAIEnabled) == nil {
 		return "remote_joined"
 	}
-	settings := &SyncSettings{Changes: []SyncSettingChange{*change}}
-	var out SyncSettingsResponse
-	err = callRemote(ctx, cfg, SyncRequest{Action: SyncActionSyncSettings, Settings: settings, KnownCategories: pending.known}, &out)
-	if err == nil && out.State == nil {
-		err = errRemoteStateMissing
+	if err = s.pullSite(ctx, cfg, nil); err == nil {
+		pending, err = s.pendingRemoteChanges(ctx, cfg)
 	}
-	if err == nil {
-		_, err = s.alignSite(ctx, cfg, out.State, siteAlignment{records: pending.records, sent: settings})
+	if change := findChange(pending.settings, settingAIEnabled); err == nil && change != nil {
+		settings := &SyncSettings{Changes: []SyncSettingChange{*change}}
+		var out SyncSettingsResponse
+		err = callRemote(ctx, cfg, SyncRequest{Action: SyncActionSyncSettings, Settings: settings, KnownCategories: pending.known}, &out)
+		if err == nil && out.State == nil {
+			err = errRemoteStateMissing
+		}
+		if err == nil {
+			_, err = s.alignSite(ctx, cfg, out.State, siteAlignment{records: pending.records, sent: settings})
+		}
 	}
 	if err != nil {
 		// 送れなかった・公開サーバーで違う設定にしてある AI 機能の ON/OFF は、共通バナーの「公開サーバーへ反映する」で送れる。
 		c.Logger().Warnf("remote join: sync the AI switch: %v", err)
 		return "remote_joined_ai_failed"
 	}
-	if change.Value == "0" {
+	if !s.aiEnabledSetting() {
 		return "remote_joined_ai_off"
 	}
 	return "remote_joined"

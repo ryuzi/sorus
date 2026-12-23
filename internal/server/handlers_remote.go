@@ -1275,8 +1275,9 @@ func (r remoteSender) articles(items map[string]remoteDirtyArticle) map[string]r
 
 // remoteDirty は、画面に出す、公開サーバーへ未反映の設定の種類を、共通バナーに並べる順で返す。いまの招待で送れないものは含めない。
 //
-// 公開サーバーとまだ比べていないものは、同じかもしれないため含めない。比べていないものがあれば確かめ、未反映のものも、起動してから・
-// バックアップを戻してから初めて出す前に確かめる（checkRemote）。つながらなければ、次に開いた画面で確かめ直す。
+// 公開サーバーとまだ比べていないものは、同じかもしれないため含めない（招待が使えず比べられないときは、入れ直しに進めるよう含める）。比べて
+// いないものがあれば確かめ、未反映のものも、起動してから・バックアップを戻してから初めて出す前に確かめる（checkRemote）。つながらなければ、
+// 次に開いた画面で確かめ直す。
 func (s *Server) remoteDirty(ctx context.Context) []string {
 	kinds, unchecked := s.unsentKinds(ctx)
 	if unchecked || len(kinds) > 0 && !(s.remoteSync.pulled(remoteJobSettingsPull) && s.remoteSync.pulled(remoteJobMediaPull)) {
@@ -1299,8 +1300,12 @@ func (s *Server) unsentKinds(ctx context.Context) (kinds []string, unchecked boo
 		s.echo.Logger.Warnf("remote: compare settings: %v", err)
 	}
 	kinds = pending.kinds()
+	unusable := s.inviteUnusable(cfg)
 	if s.remoteAIStateSaved() == nil {
-		kinds, unchecked = nil, len(kinds) > 0
+		unchecked = len(kinds) > 0
+		if !unusable {
+			kinds = nil
+		}
 	}
 	if s.remoteRevokeMCPPending() && !slices.Contains(kinds, remoteDirtyGeneral) {
 		kinds = append([]string{remoteDirtyGeneral}, kinds...)
@@ -1309,7 +1314,7 @@ func (s *Server) unsentKinds(ctx context.Context) (kinds []string, unchecked boo
 	for _, ch := range pending.media {
 		id, _, _ := parseConflictKey(conflictMedia, ch.Key)
 		onServer := pending.mediaKnown[id].OnServer
-		media, unchecked = media || onServer.Bool, unchecked || !onServer.Valid
+		media, unchecked = media || onServer.Bool || unusable && !onServer.Valid, unchecked || !onServer.Valid
 	}
 	if !media && s.canSendContent(cfg) {
 		if media, err = s.unsentGalleryMedia(ctx); err != nil {
@@ -1323,7 +1328,8 @@ func (s *Server) unsentKinds(ctx context.Context) (kinds []string, unchecked boo
 }
 
 // layoutRemoteState は管理画面の共通バナーに出す、公開サーバーへ未反映の設定（p.RemoteDirty）・記事と、反映のボタンを置くか
-// （p.RemoteCanPush。招待の期限が切れていれば、押したときに接続し直すよう伝える）、記事を送り直すときの確認文（p.RemotePushConfirm）を入れる。
+// （p.RemoteCanPush。招待が使えなければ、代わりに招待の入れ直しへ進むボタンを置く。p.RemoteInviteUnusable）、記事を送り直すときの確認文
+// （p.RemotePushConfirm）を入れる。
 // メディアライブラリの画面では、画面を読み込み直さずにタグを変えても出せるよう、未反映が無くてもバナーを隠して置く
 // （p.RemoteBannerStandby。static/js/media.js が出す）。公開サーバーに接続していなければ何も入れない。
 func (s *Server) layoutRemoteState(c echo.Context, p *page) {
@@ -1335,6 +1341,7 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	p.RemoteDirty = sender.kinds(s.remoteDirty(c.Request().Context()))
 	p.RemoteDirtyArticles = sender.articles(s.activeRemoteDirtyArticles())
 	p.RemoteDirtyArticleSummary = summarizeRemoteDirtyArticles(p.Lang, p.RemoteDirtyArticles)
+	p.RemoteInviteUnusable = s.inviteUnusable(cfg)
 	if !sender.Content {
 		return
 	}

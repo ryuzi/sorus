@@ -538,7 +538,7 @@ func TestCategorySyncReachesWriterPC(t *testing.T) {
 }
 
 // 接続をやめてつなぎ直した PC は、その間に公開サーバーで消したカテゴリを復活させない。先に同期しても反映しても同じで、公開サーバーに
-// あった記事は未分類へ移る。この PC だけの記事が入っていれば、別の新しいカテゴリとして残り、反映すると届く。
+// あった記事は未分類へ移る。この PC だけの記事が入っていれば、別の新しいカテゴリとして残り、反映すると届く（反映は、先に比べてから送る）。
 func TestCategorySyncReconnectedPCKeepsCategoryDeleted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -573,7 +573,9 @@ func TestCategorySyncReconnectedPCKeepsCategoryDeleted(t *testing.T) {
 			} else {
 				pushToServer(t, admB)
 			}
-			expectCategories(t, a.remote.db)
+			if tc.syncFirst || !tc.drafts {
+				expectCategories(t, a.remote.db)
+			}
 			expectArticleCategory(t, b.local, "PC B", id, "uncategorized")
 			expectInSync(t, b, id)
 			if !tc.drafts {
@@ -582,8 +584,10 @@ func TestCategorySyncReconnectedPCKeepsCategoryDeleted(t *testing.T) {
 				return
 			}
 			expectArticleCategory(t, b.local, "PC B", draft, "news")
-			expectDirty(t, b, "category")
-			pushToServer(t, admB)
+			if tc.syncFirst {
+				expectDirty(t, b, "category")
+				pushToServer(t, admB)
+			}
 			expectDirty(t, b, "")
 			syncPC(t, a)
 			for _, db := range []*sqlx.DB{a.remote.db, a.local.db, b.local.db} {
@@ -793,7 +797,6 @@ func TestAnswerOfPreviousServerIsNotRecorded(t *testing.T) {
 			if err := e.local.server.setRemoteRevokeMCPPending(true); err != nil {
 				t.Fatal(err)
 			}
-			changeSetting(t, e.local.server, "site_name", "新聞部")
 			next, called := newSyncEnv(t), false
 			remoteAnswerProxy(t, e, tc.action, func() {
 				if called {
@@ -805,6 +808,14 @@ func TestAnswerOfPreviousServerIsNotRecorded(t *testing.T) {
 					t.Error(err)
 				}
 			})
+			copyright := "(未設定)"
+			if name == "push" { // 反映するのは、比べ終えた PC。
+				if err := e.local.server.SyncSettingsFromRemote(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				copyright = "(c) 前の公開サーバー"
+			}
+			changeSetting(t, e.local.server, "site_name", "新聞部")
 			tc.run(t, e, adm)
 			if !called {
 				t.Fatalf("no %s request", tc.action)
@@ -818,7 +829,7 @@ func TestAnswerOfPreviousServerIsNotRecorded(t *testing.T) {
 			if n := e.local.countRows(`SELECT COUNT(*) FROM remote_settings`); n != 0 {
 				t.Errorf("%d settings are recorded for the new server", n)
 			}
-			expectSettings(t, "PC", e.local, map[string]string{"site_name": "新聞部", "copyright": "(未設定)"})
+			expectSettings(t, "PC", e.local, map[string]string{"site_name": "新聞部", "copyright": copyright})
 		})
 	}
 }

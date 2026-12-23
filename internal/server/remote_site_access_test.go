@@ -382,7 +382,7 @@ func TestSyncSettingsDoesNotChangeSiteAccess(t *testing.T) {
 		SyncSiteAccessUpdate{Enabled: true, User: remoteAccessUser, Password: remoteAccessPass, ExpectedRevision: revPtr("")})))
 	hash := remote.setting(basicAuthPassHashSetting)
 	raw := map[string]any{"action": SyncActionSyncSettings, "settings": map[string]any{
-		"changes": []SyncSettingChange{{Key: "site_name", Value: "反映したサイト"}}, "basic_auth_enabled": false, "basic_auth_user": "", "basic_auth_pass_hash": "",
+		"changes": changeSettings(t, remote.server, "site_name", "反映したサイト").Changes, "basic_auth_enabled": false, "basic_auth_user": "", "basic_auth_pass_hash": "",
 		"basic_auth_pass": "", "site_access": map[string]any{"enabled": false},
 	}, "site_access": map[string]any{"enabled": false, "expected_revision": on.Revision}}
 	expectStatus(t, remote.siteAccessHTTP(owner, raw), http.StatusOK)
@@ -825,6 +825,10 @@ func configureFake(t *testing.T, local *testEnv, f *fakeRemote) {
 		t.Fatal(err)
 	}
 	if err := local.server.saveRemoteConfig(remoteConfig{URL: f.srv.URL, SyncPath: "/api/sync-fake", Token: tok}); err != nil {
+		t.Fatal(err)
+	}
+	// 設定はもう比べてある PC にする（反映は、まだ比べていなければ先に取り込む）。
+	if err := recordRemoteAIState(t.Context(), local.db, &SyncSiteState{}); err != nil {
 		t.Fatal(err)
 	}
 }

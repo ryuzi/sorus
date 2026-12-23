@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -52,6 +53,8 @@ const (
 type remoteSyncState struct {
 	// run は SyncPublishedFromRemote を同時に1つだけ動かす。
 	run sync.Mutex
+	// refused は、設定の取り込みで最後に公開サーバーが断った（401）招待（文字列。断られていなければ空。inviteUnusable）。
+	refused atomic.Value
 
 	// mu はバックグラウンドの取り込み（jobs・inflight・running・workers・idle・pulledAt）を守る。
 	mu sync.Mutex

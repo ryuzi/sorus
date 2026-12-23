@@ -445,7 +445,7 @@ func TestNothingIsCalledUnsentBeforeTheFirstCheck(t *testing.T) {
 			expectDirty(t, p.b, "general,category,media")
 
 			connect(cfg)
-			pushChoosingThisPC(t, p.admB, "画像「gate.png」の代替テキスト（alt）")
+			pushChoosingThisPC(t, p.admB, "サイト名", "画像「gate.png」の代替テキスト（alt）")
 			expectDirty(t, p.b, "")
 			expectServerMedia(t, p.a, p.gate, "B の正門", "", "学校")
 			expectServerMedia(t, p.a, added, "新しい画像", "", "学校")

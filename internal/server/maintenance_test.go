@@ -305,7 +305,7 @@ func TestSyncSettingsAndSiteAccessDoNotChangeMaintenance(t *testing.T) {
 	owner := remote.token("owner", auth.RoleAdmin)
 	on := remote.setMaintenance(owner, true)
 	raw := map[string]any{"action": SyncActionSyncSettings, "settings": map[string]any{
-		"changes": []SyncSettingChange{{Key: "site_name", Value: "反映したサイト"}}, "maintenance": false, "maintenance_enabled": "0",
+		"changes": changeSettings(t, remote.server, "site_name", "反映したサイト").Changes, "maintenance": false, "maintenance_enabled": "0",
 	}, "maintenance": map[string]any{"enabled": false}}
 	expectStatus(t, remote.maintenanceHTTP(owner, raw), http.StatusOK)
 	if remote.setting("site_name") != "反映したサイト" {

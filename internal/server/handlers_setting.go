@@ -128,12 +128,6 @@ type cardImageSettings struct {
 	Related bool
 }
 
-// defaultCardImageSettings は未設定のときの値。トップのページカードは画像をそろえにくいため文字だけのカードにし、
-// 記事一覧・関連記事は画像を出す。
-func defaultCardImageSettings() cardImageSettings {
-	return cardImageSettings{Front: false, Article: true, Related: true}
-}
-
 // parseSettingBool は settings の真偽値（"true" / "false"、旧形式の "1" / "0"）を読む。空や不明な値は def。
 func parseSettingBool(v string, def bool) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
@@ -152,25 +146,13 @@ func formatSettingBool(b bool) string {
 	return "false"
 }
 
-// cardImageSettings は保存済みの公開カード3種の画像表示の設定を読む。未設定の項目は既定値。
+// cardImageSettings は公開カード3種の画像表示の設定を読む。未設定の項目は初期値（siteSetting の initial）。
 func (s *Server) cardImageSettings() cardImageSettings {
-	cfg := defaultCardImageSettings()
-	var rows []struct{ Key, Value string }
-	if err := s.db.Select(&rows, `SELECT key, value FROM settings WHERE key IN (?, ?, ?)`,
-		settingShowFrontCardImages, settingShowArticleCardImages, settingShowRelatedCardImages); err != nil {
-		return cfg
+	show := func(key string) bool {
+		item, _ := siteSettingFor(key)
+		return parseSettingBool(s.getSetting(key, item.initial), item.initial == "true")
 	}
-	for _, r := range rows {
-		switch r.Key {
-		case settingShowFrontCardImages:
-			cfg.Front = parseSettingBool(r.Value, cfg.Front)
-		case settingShowArticleCardImages:
-			cfg.Article = parseSettingBool(r.Value, cfg.Article)
-		case settingShowRelatedCardImages:
-			cfg.Related = parseSettingBool(r.Value, cfg.Related)
-		}
-	}
-	return cfg
+	return cardImageSettings{Front: show(settingShowFrontCardImages), Article: show(settingShowArticleCardImages), Related: show(settingShowRelatedCardImages)}
 }
 
 // values は設定の項目ごとの値（比べる形）を返す。
@@ -307,14 +289,16 @@ const settingMultilingualEnabled = "multilingual_enabled"
 // （新しいサイトは OFF から始まり、英語ページを作っていた既存のサイトはそのまま動く）。
 func (s *Server) isMultilingualEnabled() bool {
 	var v string
-	if err := s.db.Get(&v, `SELECT value FROM settings WHERE key = ?`, settingMultilingualEnabled); err == nil {
-		return parseSettingBool(v, false)
+	if err := s.db.Get(&v, `SELECT value FROM settings WHERE key = ?`, settingMultilingualEnabled); err != nil {
+		v, _ = initialMultilingual(context.Background(), s.db) // 読めなければ OFF。
 	}
-	var exists bool
-	if err := s.db.Get(&exists, `SELECT EXISTS(SELECT 1 FROM articles WHERE lang = 'en' AND status <> 'deleted')`); err != nil {
-		return false
-	}
-	return exists
+	return parseSettingBool(v, false)
+}
+
+// initialMultilingual は、多言語対応をだれも決めていないときの値（英語の記事があれば ON）を返す。
+func initialMultilingual(ctx context.Context, q sqlx.QueryerContext) (v string, err error) {
+	err = sqlx.GetContext(ctx, q, &v, `SELECT iif(EXISTS(SELECT 1 FROM articles WHERE lang = 'en' AND status <> 'deleted'), '1', '0')`)
+	return v, err
 }
 
 // requireMultilingual は多言語対応が OFF のとき、英語のページ（/en 以下）を存在しないページと同じ 404 にする。

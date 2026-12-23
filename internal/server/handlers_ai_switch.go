@@ -52,12 +52,9 @@ func (s *Server) aiEnvForcedOff() bool { return aiEnvForcedOffValue(os.Getenv(AI
 // aiEnabledSetting は基本設定で保存した AI 機能の ON/OFF を返す。保存していなければ ON（今までのサイトとの互換）。
 // 保存した値を読めないとき（DB の障害）は、外部の AI サービスへ送らないよう OFF とみなす。
 func (s *Server) aiEnabledSetting() bool {
-	var v string
-	err := s.db.Get(&v, `SELECT value FROM settings WHERE key = ?`, settingAIEnabled)
-	if errors.Is(err, sql.ErrNoRows) {
-		return true
-	}
-	if err != nil {
+	item, _ := siteSettingFor(settingAIEnabled)
+	v := item.initial
+	if err := s.db.Get(&v, `SELECT value FROM settings WHERE key = ?`, settingAIEnabled); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false
 	}
 	return parseSettingBool(v, true)
