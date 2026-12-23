@@ -8,6 +8,8 @@ package database
 //     今の値でそろっているものとして入れる（次に公開サーバーの値を取り込む）。印のあった種類は入れない（違えば尋ねる）。独自テーマの
 //     値は ID だけになり、ファイルの中身を問わず同じとみなす（server.sameSetting）。読めない形の印は、すべての種類の印として扱う。
 //     Favicon は前の版では送っておらず、印も無かったため入れない。印は画像（media）だけを残す。
+//   - remote_categories: 最後にそろった値が分からない項目を NULL にする（作り直す。前は空文字で、空にした項目と見分けられなかった）。
+//     空のままの記録のうち、この PC に内容がある項目は、分からないものとして残す。「未分類」の記録は初めの内容（schemaV24）なので変えない。
 //   - schemaV5 が入れたまま、だれも選んでいないテーマ（最初の利用者を作るまでに書かれた blog）を消す。どのサイトでも一度も設定していない
 //     項目には行が無い、という決まりにそろえる（行があれば、公開サーバーでだれかが決めた値として扱う）。
 const schemaV25 = `
@@ -15,6 +17,22 @@ CREATE TABLE remote_settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+ALTER TABLE remote_categories RENAME TO remote_categories_v24;
+CREATE TABLE remote_categories (
+    uid            TEXT PRIMARY KEY,
+    slug           TEXT,
+    name           TEXT,
+    description    TEXT,
+    name_en        TEXT,
+    description_en TEXT
+);
+INSERT INTO remote_categories (uid, slug, name, description, name_en, description_en)
+    SELECT r.uid, NULLIF(r.slug, ''), NULLIF(r.name, ''),
+        iif(r.uid <> 'uncategorized' AND r.description = '' AND c.description <> '', NULL, r.description),
+        iif(r.uid <> 'uncategorized' AND r.name_en = '' AND c.name_en <> '', NULL, r.name_en),
+        iif(r.uid <> 'uncategorized' AND r.description_en = '' AND c.description_en <> '', NULL, r.description_en)
+    FROM remote_categories_v24 r LEFT JOIN categories c ON c.uid = r.uid;
+DROP TABLE remote_categories_v24;
 DELETE FROM settings WHERE key = 'theme' AND value = 'blog'
     AND NOT EXISTS (SELECT 1 FROM users WHERE julianday(users.created_at) < julianday(settings.updated_at));
 UPDATE settings SET value = '["general","theme","structure","media"]' WHERE key = 'remote_dirty_settings' AND value <> ''

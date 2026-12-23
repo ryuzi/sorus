@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -338,8 +339,8 @@ func categoryConflictView(lang string, view *settingsConflict, at SyncConflict, 
 		if f.name != field {
 			continue
 		}
-		if field == "name" && ch.Base.Name != "" {
-			name = ch.Base.Name // 名前そのものを選ぶときは、変える前の名前で示す。
+		if field == "name" {
+			name = cmp.Or(ch.Base["name"], name) // 名前そのものを選ぶときは、変える前の名前で示す。
 		}
 		view.Label = i18n.Translate(lang, "settings_conflict_category_field", name, i18n.Translate(lang, f.label))
 	}

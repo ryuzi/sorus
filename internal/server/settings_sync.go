@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -309,11 +310,13 @@ func writeSiteSetting(ctx context.Context, q sqlx.ExecerContext, key, value stri
 
 // --- カテゴリの重なり ---
 
-// categoryFields はカテゴリの、1つずつそろえる項目。label は設定の画面の見出し（i18n のキー）。
-var categoryFields = []struct {
+// categoryField はカテゴリの、1つずつそろえる項目。name は表の列と画面の欄の名前、label は設定の画面の見出し（i18n のキー）。
+type categoryField struct {
 	name, label string
 	value       func(*SyncCategory) *string
-}{
+}
+
+var categoryFields = []categoryField{
 	{"name", "category_name", func(c *SyncCategory) *string { return &c.Name }},
 	{"name_en", "category_name_en", func(c *SyncCategory) *string { return &c.NameEn }},
 	{"slug", "category_slug", func(c *SyncCategory) *string { return &c.Slug }},
@@ -363,10 +366,10 @@ func checkCategoryConflicts(ctx context.Context, q dbConn, changes []SyncCategor
 			// 公開サーバーでも消えている。
 		case ch.Deleted:
 			at := SyncConflict{Key: key, Value: rows[link].Name, Set: true}
-			if check.apply(at, false, rows[link].SyncCategory != ch.Base) {
+			if check.apply(at, false, !maps.Equal(categoryFieldValues(rows[link].SyncCategory), ch.Base)) {
 				out = append(out, ch)
 			}
-		case link < 0 && slices.Contains(deleted, ch.UID) && ch.Base == SyncCategory{}:
+		case link < 0 && slices.Contains(deleted, ch.UID) && ch.Base == nil:
 			// つなぎ直した PC などが前から持っているだけで、変えたとは分からない。消えたことを応答で伝える（dropDeletedCategory）。
 		case link < 0 && slices.Contains(deleted, ch.UID):
 			if check.apply(SyncConflict{Key: key}, false, true) {
@@ -379,12 +382,12 @@ func checkCategoryConflicts(ctx context.Context, q dbConn, changes []SyncCategor
 			out = append(out, ch)
 		default:
 			for _, f := range categoryFields {
-				mine, base, theirs := f.value(&ch.SyncCategory), *f.value(&ch.Base), *f.value(&rows[link].SyncCategory)
-				if *mine == base || *mine == theirs {
+				mine, theirs := f.value(&ch.SyncCategory), *f.value(&rows[link].SyncCategory)
+				if !ch.changed(f) {
 					continue
 				}
-				if !check.apply(SyncConflict{Key: categoryConflictKey(ch.UID, f.name), Value: theirs, Set: true}, false, theirs != base) {
-					*mine = base // 公開サーバーの内容を残す（mergeCategory）。
+				if !check.apply(SyncConflict{Key: categoryConflictKey(ch.UID, f.name), Value: theirs, Set: true}, *mine == theirs, ch.differs(f, theirs)) {
+					*mine = theirs // 公開サーバーの内容を残す。
 				}
 			}
 			out = append(out, ch)

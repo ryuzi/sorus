@@ -49,13 +49,22 @@ type managedCategory struct {
 // categoryForm はカテゴリの入力。
 type categoryForm = SyncCategory
 
-// categoryFormValues は要求の入力を前後の空白を除いて読む。
+// categoryFormValues は要求の入力を、保存する形にして読む。
 func categoryFormValues(c echo.Context) categoryForm {
-	return categoryForm{
-		Name: strings.TrimSpace(c.FormValue("name")), Slug: strings.TrimSpace(c.FormValue("slug")),
-		Description: strings.TrimSpace(c.FormValue("description")),
-		NameEn:      strings.TrimSpace(c.FormValue("name_en")), DescriptionEn: strings.TrimSpace(c.FormValue("description_en")),
+	var form categoryForm
+	for _, f := range categoryFields {
+		*f.value(&form) = c.FormValue(f.name)
 	}
+	return normalizeCategory(form)
+}
+
+// normalizeCategory はカテゴリの内容を、保存する・比べる形にする（前後の空白を除き、改行を LF にする。文字の設定の
+// normalizeSiteSetting と同じ）。
+func normalizeCategory(c SyncCategory) SyncCategory {
+	for _, f := range categoryFields {
+		*f.value(&c) = strings.TrimSpace(normalizeNewlines(*f.value(&c)))
+	}
+	return c
 }
 
 type categorySettingsData struct {
@@ -171,7 +180,7 @@ func (s *Server) handleCategoryEdit(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.renderCategoryEdit(c, http.StatusOK, categoryEditData{Category: cat, Form: cat.SyncCategory, Opened: openedValues(categoryFieldValues(cat.SyncCategory))})
+	return s.renderCategoryEdit(c, http.StatusOK, categoryEditData{Category: cat, Form: cat.SyncCategory, Opened: openedValues(categoryFieldValues(normalizeCategory(cat.SyncCategory)))})
 }
 
 func (s *Server) renderCategoryEdit(c echo.Context, code int, d categoryEditData) error {
@@ -238,7 +247,7 @@ func (s *Server) saveCategory(ctx context.Context, id int64, opened string, valu
 		return form, nil, false, err
 	}
 	saved := form
-	edited, overtaken := editedValues(opened, values, categoryFieldValues(saved))
+	edited, overtaken := editedValues(opened, values, categoryFieldValues(normalizeCategory(saved)))
 	for _, f := range categoryFields {
 		if value, ok := edited[f.name]; ok {
 			*f.value(&form) = value

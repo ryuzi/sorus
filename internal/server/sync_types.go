@@ -539,9 +539,10 @@ type SyncCategory struct {
 // SyncCategoryChange は sync_settings で送るカテゴリの変更1件（反映した後の内容）。
 type SyncCategoryChange struct {
 	SyncCategory
-	// Base は PC が覚えている、最後に公開サーバーとそろったときの内容。公開サーバーは Base と違う項目だけを変え、その項目が公開サーバーでも
-	// Base から変わっていれば重なりとして尋ねる。空の項目は、公開サーバーでの値を知らない。
-	Base SyncCategory `json:"base"`
+	// Base は PC が覚えている、最後に公開サーバーとそろったときの内容（項目 → 値。categoryFields）。無い項目は、公開サーバーでの値を
+	// 知らない。null は、公開サーバーにあると知らないカテゴリ。公開サーバーは Base と違う項目だけを変え、その項目が公開サーバーでも
+	// Base から変わっていれば重なりとして尋ねる（SyncCategoryChange.differs）。
+	Base map[string]string `json:"base"`
 	// Deleted は UID のカテゴリを消すか（記事は未分類へ移す）。内容の項目は使わない。
 	Deleted bool `json:"deleted,omitempty"`
 }

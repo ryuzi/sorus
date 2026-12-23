@@ -618,7 +618,7 @@ func TestCategorySyncDefaultCategory(t *testing.T) {
 
 	misc := SyncCategory{UID: categoryUID(t, e.remote.db, "misc"), Slug: "misc", Name: "その他", NameEn: "Other"}
 	expectSyncStatus(t, e.remote.call(e.remote.token("root", auth.RoleAdmin), SyncRequest{Action: SyncActionSyncSettings,
-		Settings: &SyncSettings{CategoryChanges: []SyncCategoryChange{{SyncCategory: misc, Base: misc, Deleted: true}}}}), http.StatusOK)
+		Settings: &SyncSettings{CategoryChanges: []SyncCategoryChange{{SyncCategory: misc, Base: categoryFieldValues(misc), Deleted: true}}}}), http.StatusOK)
 	expectCategories(t, e.remote.db, categoryLine("misc", "その他", "", "Other", ""))
 	if got := articleCategory(t, e.remote.db, id); got != "misc" {
 		t.Errorf("article of the default category is in %q", got)

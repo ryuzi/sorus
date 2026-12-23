@@ -47,7 +47,7 @@ const (
 // remoteRecords は、公開サーバーと最後にそろった設定とカテゴリの記録。
 type remoteRecords struct {
 	settings   map[string]string
-	categories []SyncCategory
+	categories categoryRecords
 }
 
 func (s *Server) loadRemoteRecords(ctx context.Context, q sqlx.QueryerContext) (remoteRecords, error) {
@@ -60,7 +60,7 @@ func (s *Server) loadRemoteRecords(ctx context.Context, q sqlx.QueryerContext) (
 }
 
 func (r remoteRecords) equal(o remoteRecords) bool {
-	return maps.Equal(r.settings, o.settings) && slices.Equal(r.categories, o.categories)
+	return maps.Equal(r.settings, o.settings) && r.categories.equal(o.categories)
 }
 
 func recordRemoteSetting(ctx context.Context, q sqlx.ExecerContext, key, value string) error {
@@ -113,8 +113,8 @@ func (s *Server) lockedCategories(ctx context.Context) (map[string]bool, error) 
 		return nil, err
 	}
 	locked := make(map[string]bool, len(records))
-	for _, c := range records {
-		locked[c.UID] = true
+	for uid := range records {
+		locked[uid] = true
 	}
 	return locked, nil
 }

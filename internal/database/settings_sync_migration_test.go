@@ -82,3 +82,27 @@ func TestMigrateV25RemovesOnlyUnchosenTheme(t *testing.T) {
 		})
 	}
 }
+
+// v25 は、カテゴリの記録の「分からない」を空文字から NULL にする。空のままの記録は、この PC に内容がある項目だけを分からないものとする。
+// 「未分類」の記録は、どの公開サーバーにもある初めの内容なので変えない。
+func TestMigrateV25MarksUnknownCategoryFields(t *testing.T) {
+	db := openMigratedTo(t, "v24.db", 24)
+	mustExec(t, db, `INSERT INTO categories (uid, slug, name, description, name_en) VALUES
+		('uncategorized', 'uncategorized', '未分類', 'その他の記事', 'Uncategorized'),
+		('news', 'news', 'お知らせ', '', 'News'), ('events', 'events', '行事', '案内', '')`)
+	mustExec(t, db, `INSERT INTO remote_categories (uid, slug, name, description, name_en) VALUES
+		('uncategorized', 'uncategorized', '未分類', '', 'Uncategorized'),
+		('news', 'news', '', '', 'News'), ('events', 'events', '行事', '', ''), ('deleted-here', 'old', '前', '', '')`)
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	if err := db.Select(&rows, `SELECT uid || '|' || COALESCE(slug, '?') || '|' || COALESCE(name, '?') || '|' || COALESCE(description, '?') || '|' ||
+		COALESCE(name_en, '?') || '|' || COALESCE(description_en, '?') FROM remote_categories ORDER BY uid`); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"deleted-here|old|前|||", "events|events|行事|?||", "news|news|?||News|", "uncategorized|uncategorized|未分類||Uncategorized|"}
+	if !slices.Equal(rows, want) {
+		t.Errorf("remote_categories = %q, want %q", rows, want)
+	}
+}

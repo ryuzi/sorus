@@ -6,6 +6,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -445,9 +447,8 @@ func TestCategorySyncReusesFreedSlug(t *testing.T) {
 	}
 }
 
-// categoryListProxy は PC と公開サーバーの間に入り、公開済み記事の一覧（fetch_published）の応答を作ってから PC に渡すまでの間に
-// during を呼ぶ。
-func categoryListProxy(t *testing.T, e *remoteEnv, during func()) {
+// remoteAnswerProxy は PC と公開サーバーの間に入り、操作 action の応答を作ってから PC に渡すまでの間に during を呼ぶ。
+func remoteAnswerProxy(t *testing.T, e *remoteEnv, action string, during func()) {
 	t.Helper()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -458,7 +459,7 @@ func categoryListProxy(t *testing.T, e *remoteEnv, during func()) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		rec := httptest.NewRecorder()
 		e.remote.server.Handler().ServeHTTP(rec, r)
-		if bytes.Contains(body, []byte(`"action":"`+SyncActionFetchPublished+`"`)) {
+		if bytes.Contains(body, []byte(`"action":"`+action+`"`)) {
 			during()
 		}
 		maps.Copy(w.Header(), rec.Header())
@@ -478,7 +479,7 @@ func TestCategorySyncIgnoresOutdatedList(t *testing.T) {
 	t.Parallel()
 	e, adm := newCategoryEnv(t)
 	var during func()
-	categoryListProxy(t, e, func() {
+	remoteAnswerProxy(t, e, SyncActionFetchPublished, func() {
 		if run := during; run != nil {
 			during = nil
 			run()
@@ -676,3 +677,82 @@ func TestCategorySyncDeletedWhileDisconnectedComesBack(t *testing.T) {
 		})
 	}
 }
+
+// openCategory は PC のカテゴリ slug の編集画面を開き、変えた欄 changes だけを直して保存する関数を返す。
+func openCategory(t *testing.T, e *remoteEnv, adm *client, slug string) (save func(changes url.Values)) {
+	t.Helper()
+	path := categorySettingsPath + "/" + strconv.FormatInt(categoryID(t, e.local.db, slug), 10) + "/edit"
+	page := openSettings(t, adm, path)
+	return func(changes url.Values) {
+		t.Helper()
+		postOpenedForm(t, adm, page, path, changes)
+	}
+}
+
+// カテゴリの編集画面を開いている間に、もう1台が説明と英語の欄を空にしても、名前だけを直した保存では前の文が戻らない。
+func TestStaleCategoryScreenKeepsClearedFields(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	saveGeneral(t, admA, url.Values{settingMultilingualEnabled: {"1"}})
+	// 改行は、ブラウザから送ると CRLF になる。画面から保存した説明も、AI アプリなどが改行を LF で書いた説明も、触らなければ変えたことに
+	// ならない。
+	createCategoryOnPC(t, admA, fullCategoryValues("お知らせ", "news", "案内\r\n2行目", "News", "Notice\r\nline 2"))
+	if _, _, _, err := a.local.server.createCategory(t.Context(), categoryForm{Name: "行事", Slug: "events", Description: "案内\n2行目"}); err != nil {
+		t.Fatal(err)
+	}
+	pushToServer(t, admA)
+	b, admB := joinPC(t, a)
+	syncPC(t, b)
+
+	saveNews, saveEvents := openCategory(t, b, admB, "news"), openCategory(t, b, admB, "events")
+	openCategory(t, a, admA, "news")(url.Values{"description": {""}, "name_en": {""}, "description_en": {""}})
+	openCategory(t, a, admA, "events")(url.Values{"description": {""}})
+	pushToServer(t, admA)
+	syncPC(t, b)
+	saveNews(url.Values{"name": {"ニュース"}})
+	saveEvents(url.Values{"name": {"イベント"}})
+	want := []string{categoryLine("events", "イベント", "", "", ""), categoryLine("news", "ニュース", "", "", "")}
+	expectCategories(t, b.local.db, want...)
+	pushToServer(t, admB)
+	expectCategories(t, a.remote.db, want...)
+	syncPC(t, a)
+	expectCategories(t, a.local.db, want...)
+	expectDirty(t, a, "")
+	expectDirty(t, b, "")
+}
+
+// 開いている間にもう1台が変えた欄を、取り込んだ内容を見ないまま変えて保存したら、反映するときに尋ねる。片方が空にした欄も同じ。
+func TestStaleCategoryScreenAsksAboutTheSameField(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ theirs, mine string }{
+		"the other PC cleared it": {"", "案内（改訂）"}, "this PC cleared it": {"案内（改訂）", ""}, "both changed it": {"案内 1", "案内 2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, admA := newCategoryEnv(t)
+			createCategoryOnPC(t, admA, categoryValues("お知らせ", "news", "案内"))
+			pushToServer(t, admA)
+			b, admB := joinPC(t, a)
+			syncPC(t, b)
+
+			save := openCategory(t, b, admB, "news")
+			openCategory(t, a, admA, "news")(url.Values{"description": {tc.theirs}})
+			pushToServer(t, admA)
+			syncPC(t, b)
+			save(url.Values{"description": {tc.mine}})
+			theirs, mine := categoryLine("news", "お知らせ", tc.theirs, "", ""), categoryLine("news", "お知らせ", tc.mine, "", "")
+			syncPC(t, b) // 反映する前の取り込みで、この PC の変更は消えない。
+			expectCategories(t, b.local.db, mine)
+			expectDirty(t, b, remoteDirtyCategory)
+			conflicts := pushResult(t, admB, nil, http.StatusConflict).Conflicts
+			if len(conflicts) != 1 || conflicts[0].Key != categoryConflictKey(categoryUID(t, b.local.db, "news"), "description") {
+				t.Fatalf("conflicts = %+v, want only the description", conflicts)
+			}
+			expectCategories(t, a.remote.db, theirs)
+			pushResult(t, admB, choose(conflicts), http.StatusOK)
+			expectCategories(t, a.remote.db, mine)
+			expectDirty(t, b, "")
+		})
+	}
+}
+

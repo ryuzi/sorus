@@ -132,12 +132,28 @@ func linkCategories(rows []managedCategory, incoming []SyncCategory) []int {
 	return links
 }
 
-// mergeCategory は、c のうち base から変えた項目を残し、ほかの項目と ID を theirs の値にする。
-func mergeCategory(c, base, theirs SyncCategory) SyncCategory {
+// differs は、項目 f の値 value が、PC と公開サーバーが最後にそろった値（Base）と違うか。PC の値なら PC で、公開サーバーの値なら公開
+// サーバーで変えたこと。そろった値が分からない項目は、違うものとする。公開サーバーにあると知らないカテゴリでは、空の項目は決めていない
+// だけなので、違うのは空でない項目だけ。
+func (ch SyncCategoryChange) differs(f categoryField, value string) bool {
+	if ch.Base == nil {
+		return value != ""
+	}
+	base, known := ch.Base[f.name]
+	return !known || value != base
+}
+
+// changed は、PC が項目 f を変えたか。
+func (ch SyncCategoryChange) changed(f categoryField) bool {
+	return ch.differs(f, *f.value(&ch.SyncCategory))
+}
+
+// merge は、PC が変えた項目を残し、ほかの項目と ID を theirs の値にする。
+func (ch SyncCategoryChange) merge(theirs SyncCategory) SyncCategory {
 	out := theirs
 	for _, f := range categoryFields {
-		if mine := *f.value(&c); mine != *f.value(&base) {
-			*f.value(&out) = mine
+		if ch.changed(f) {
+			*f.value(&out) = *f.value(&ch.SyncCategory)
 		}
 	}
 	return out
@@ -280,7 +296,7 @@ func syncArticleCategory(ctx context.Context, q dbConn, uid string, content *Syn
 	if err := validateSyncCategory(*content); err != nil {
 		return 0, false, syncCategoryError(err)
 	}
-	saved, _, err := applyCategoryChanges(ctx, q, []SyncCategoryChange{{SyncCategory: *content, Base: *content}})
+	saved, _, err := applyCategoryChanges(ctx, q, []SyncCategoryChange{{SyncCategory: *content, Base: categoryFieldValues(*content)}})
 	if err != nil {
 		return 0, false, err
 	}
@@ -349,7 +365,7 @@ func applyCategoryChanges(ctx context.Context, q dbConn, changes []SyncCategoryC
 			link = len(edits)
 			edits = append(edits, categoryEdit{to: incoming[n]})
 		} else {
-			edits[link].to = mergeCategory(incoming[n], changes[index[n]].Base, edits[link].from)
+			edits[link].to = changes[index[n]].merge(edits[link].from)
 		}
 		at[index[n]] = link
 	}
