@@ -789,23 +789,27 @@ func TestSettingsUpgradeCustomTheme(t *testing.T) {
 
 // 前の版（v0.25.0）で反映し終えてから上げたサイトは、何も変えていなければ、どの PC にも未反映を出さない。前の版は、だれも設定していない
 // 項目にも行を書いていた（基本設定の画面は入力しなかった欄を空で、「はじめに」での参加はホスト名・空の構成・公開サーバーの既定の値を）。
-// その行は公開サーバーには無い。「はじめに」で参加して受け取ったままの値も、この PC で決めた値ではないので、公開サーバーで変わっていても
-// 尋ねずにそろう。前の版が送らなかった英語のサイト名は、入力してあれば未反映で、尋ねずに届く。
+// その行は公開サーバーには無く、送ると、公開サイトのトップから記事の一覧が消える。「はじめに」で参加して受け取ったままの値は、その後に
+// 公開サーバーで変わった項目だけを1度尋ねる。前の版が送らなかった英語のサイト名は、入力してあれば未反映で、尋ねずに届く。
 func TestSettingsUpgradeShowsOnlyWhatIsUnsent(t *testing.T) {
 	t.Parallel()
 	sent := []string{"site_name", "学校", "site_description", "学校の案内", "copyright", "", "analytics_tag", "", settingShowAuthor, "1", settingMultilingualEnabled, "0"}
 	form := append([]string{"analytics_dashboard_url", "", "site_name_en", "", "site_description_en", "", "base_url", "", settingDeployHookURL, "", settingExternalSiteURL, ""}, sent...)
-	joined := []string{settingSiteMenu, "[]", settingFrontSections, "[]", settingShowAuthor, "0", settingMultilingualEnabled, "0", settingOGImageDesign, "clean"}
+	joined := []string{settingSiteMenu, "[]", settingFrontSections, "[]", settingOGImageDesign, "clean"}
+	structure := append(slices.Clone(sent), settingFrontSections, `[{"type":"hero"},{"type":"article_list"}]`)
 	for _, tc := range []struct {
 		name       string
 		server, pc []string
 		dirty      string
+		asked      []string
 	}{
 		{name: "saved the form", server: sent, pc: form},
 		{name: "joined on setup", pc: append(slices.Clone(joined), "site_name", "127.0.0.1")},
-		{name: "joined on setup, then the site changed", server: append(slices.Clone(sent), settingDeployHookURL, "https://hook.example.jp/new", "theme", "magazine",
-			settingFrontSections, `[{"type":"hero"},{"type":"article_list"}]`),
-			pc: append(slices.Clone(joined), "site_name", "前の名前", "site_description", "前の案内", "copyright", "(c) 前", settingDeployHookURL, "https://hook.example.jp/old")},
+		{name: "joined on setup, then saved the form", server: sent, pc: append(slices.Clone(joined), form...)},
+		{name: "joined on setup, then saved the form, chosen sections", server: structure, pc: append(slices.Clone(joined), form...)},
+		{name: "joined on setup, then the site changed", server: append(slices.Clone(structure), settingDeployHookURL, "https://hook.example.jp/new", "theme", "magazine"),
+			pc:    append(slices.Clone(joined), settingShowAuthor, "0", "site_name", "前の名前", "site_description", "学校の案内", settingDeployHookURL, "https://hook.example.jp/old"),
+			dirty: "general", asked: []string{settingLabel("site_name"), settingLabel(settingDeployHookURL)}},
 		{name: "english name", server: sent, pc: append(slices.Clone(form), "site_name_en", "School"), dirty: "general"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -818,14 +822,24 @@ func TestSettingsUpgradeShowsOnlyWhatIsUnsent(t *testing.T) {
 			expectBanner(t, adm, tc.dirty != "")
 			syncPC(t, e)
 			expectDirty(t, e, tc.dirty)
+			if tc.asked != nil {
+				conflicts := pushResult(t, adm, nil, http.StatusConflict).Conflicts
+				if got := conflictLabels(conflicts); !slices.Equal(got, tc.asked) {
+					t.Fatalf("conflicts = %q, want %q", got, tc.asked)
+				}
+				pushResult(t, adm, choose(conflicts, tc.asked...), http.StatusOK)
+			}
+			pushToServer(t, adm)
+			expectDirty(t, e, "")
+			want := map[string]string{settingFrontSections: "(未設定)"}
 			for i := 0; i < len(tc.server); i += 2 {
-				expectSettings(t, "PC", e.local, map[string]string{tc.server[i]: tc.server[i+1]})
+				want[tc.server[i]] = tc.server[i+1]
 			}
-			if tc.dirty != "" {
-				pushToServer(t, adm)
-				expectSettings(t, "server", e.remote.testEnv, map[string]string{"site_name_en": "School"})
-				expectDirty(t, e, "")
+			if tc.name == "english name" {
+				want["site_name_en"] = "School"
 			}
+			expectSettings(t, "PC", e.local, want)
+			expectSettings(t, "server", e.remote.testEnv, want)
 		})
 	}
 }
