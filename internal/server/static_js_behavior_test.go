@@ -271,7 +271,9 @@ function conflictPage() {
   };
   const button = new El("button"), result = new El("p"), banner = new El("div");
   button.text = "公開サーバーへ反映する";
-  Object.assign(byID, { "remote-push-settings": button, "remote-push-result": result, "remote-dirty-banner": banner });
+  const settings = new El("p"), articles = build(["p", {}, [["a", {}, []], ["span", {}, []]]]);
+  Object.assign(byID, { "remote-push-settings": button, "remote-push-result": result, "remote-dirty-banner": banner,
+    "remote-dirty-items": settings, "remote-dirty-articles": articles });
 
   const sent = [], toasts = [], replies = [];
   const page = { dirty: false, reloaded: 0 };
@@ -288,7 +290,7 @@ function conflictPage() {
     sorus: {
       el: () => new El("span"), fmtDate: String, toast: (m, kind) => toasts.push([m, kind]),
       reopenWith: (message, kind) => { page.reloaded++; page.flash = { message, kind }; },
-      remoteDirty: { add() {}, clear() {} },
+      remoteDirty: { add() { settings.hidden = false; }, clear() { settings.hidden = true; } },
       postJSON: (url, body) => {
         assert.strictEqual(url, "/admin/remote/settings/push");
         const choices = body.get("choices");
@@ -381,6 +383,15 @@ async function settingsConflictScenario() {
     await p.apply(pushed);
     assert.strictEqual(p.reloaded, dirty ? 0 : 1);
     if (!dirty) assert.strictEqual(p.flash.message, "反映しました");
+  }
+
+  // ボタンは、押せば送れるものが残っているあいだだけ出す。食い違いを選ぶのを待つ記事だけなら、記事へのリンクだけを残す。
+  for (const [settings, retryable, shown] of [[[], false, false], [[], true, true], [["media"], false, true]]) {
+    p = conflictPage();
+    await p.push({ ok: true, status: 200, data: { message: "反映しました", dirty_settings: settings,
+      dirty_articles: { count: 1, text: "1 件の記事", reason: "", href: "/admin", articles: { a: { retryable, conflict: !retryable } } } } });
+    assert.strictEqual(!p.button.hidden, shown, "unsent settings " + settings + ", retryable article " + retryable);
+    assert.ok(!p.byID("remote-dirty-articles").hidden);
   }
 }
 

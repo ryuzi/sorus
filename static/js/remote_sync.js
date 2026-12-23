@@ -116,7 +116,7 @@
     });
   }
 
-  // --- 共通バナー（layout.html）: サイト設定の公開サーバーへの反映（管理者） ---
+  // --- 共通バナー（layout.html）: 公開サーバーへの反映 ---
   // 独自テーマはファイルごと送るため時間がかかることがある。結果（何が変わったか・変わっていないか・分からないか、
   // とその対処）はトーストが消えた後も読めるよう、ボタンの下にも残す。
   var pushButton = document.getElementById('remote-push-settings');
@@ -166,7 +166,9 @@
       });
     }
     var settings = document.getElementById('remote-dirty-items');
-    if (pushButton) pushButton.hidden = !articles.count && (!settings || settings.hidden);
+    // 食い違いを選ぶのを待つ記事だけなら、押しても送るものが無い（layout.html の #remote-push-settings と同じ決まり）。
+    var retryable = Object.keys(articles.articles).some(function (id) { return articles.articles[id].retryable; });
+    if (pushButton) pushButton.hidden = !retryable && (!settings || settings.hidden);
     var banner = document.getElementById('remote-dirty-banner');
     if (banner && (!pushResult || pushResult.hidden)) banner.hidden = !articles.count && (!settings || settings.hidden);
   }

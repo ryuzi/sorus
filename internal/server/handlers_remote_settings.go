@@ -46,18 +46,19 @@ type settingsPushResult struct {
 	NotSent bool `json:"not_sent,omitempty"`
 	// OutcomeUnknown は送った後に応答を確かめられず、反映されたかどうか分からないか。
 	OutcomeUnknown bool `json:"outcome_unknown,omitempty"`
-	// Partial は設定は反映したが、フォトギャラリーの画像を反映できなかったか。
+	// Partial は、設定は反映したが、フォトギャラリーの画像を反映できなかったか。
 	Partial bool `json:"partial,omitempty"`
 }
 
-// handleRemoteSettingsPush は、この PC で変えた設定・カテゴリと、未反映の画像・記事を公開サーバーへ反映する。choices（JSON の
-// settingsPushChoice の配列）は重なりの画面で選んだ結果。重なりがあれば 409 と一覧を返し、記事も送らずに選ばれるのを待つ。
+// handleRemoteSettingsPush は、この PC で変えたもの（設定・カテゴリ、フォトギャラリーの画像、公開サーバーに届いていない記事）のうち、
+// いまの利用者がいまの招待で送れるもの（remoteSender）を公開サーバーへ反映する。choices（JSON の settingsPushChoice の配列）は重なりの
+// 画面で選んだ結果。重なりがあれば 409 と一覧を返し、画像と記事も送らずに選ばれるのを待つ。
 //
 // 送る前に失敗したときは何も送らずに伝え、送った後に失敗したときは、何も変わっていないか、反映されたかどうか分からないかを伝える
 // （もう一度押しても、同じ変更を送るだけ）。
 func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	lang := string(language(c))
-	cfg, err := s.requireRemote(lang, auth.CanSyncSettings, "remote_action_settings")
+	cfg, err := s.requireRemote(lang, auth.CanPublish, "remote_action_push")
 	if err != nil {
 		return err
 	}
@@ -68,10 +69,12 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 		}
 	}
 	ctx := c.Request().Context()
-	items := s.activeRemoteDirtyArticles()
+	sender := s.remoteSenderFor(currentUser(c), cfg)
+	kinds, items := sender.kinds(s.remoteDirty(ctx)), sender.articles(s.activeRemoteDirtyArticles())
 	result := &settingsPushResult{status: http.StatusOK}
-	if len(s.remoteDirty(ctx)) > 0 || s.remoteRevokeMCPPending() || len(items) == 0 {
-		result, err = s.pushRemoteSettings(c, cfg, choices)
+	if len(kinds) > 0 || len(items) == 0 {
+		onlyMedia := len(kinds) == 1 && kinds[0] == remoteDirtyMedia
+		result, err = s.pushRemoteChanges(c, cfg, sender.Settings && !onlyMedia, choices)
 		if err != nil && len(items) == 0 {
 			return err
 		}
@@ -82,10 +85,10 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	}
 	if len(result.Conflicts) == 0 {
 		// カテゴリの反映で、送り直しを待つ記事の照合の基準が進んでいることがある（advanceRemoteBaselines）。
-		s.retryRemoteDirtyArticles(c, cfg, s.activeRemoteDirtyArticles())
+		s.retryRemoteDirtyArticles(c, cfg, sender.articles(s.activeRemoteDirtyArticles()))
 	}
-	result.DirtySettings = s.remoteDirty(ctx)
-	result.DirtyArticles = summarizeRemoteDirtyArticles(lang, s.activeRemoteDirtyArticles())
+	result.DirtySettings = sender.kinds(s.remoteDirty(ctx))
+	result.DirtyArticles = summarizeRemoteDirtyArticles(lang, sender.articles(s.activeRemoteDirtyArticles()))
 	if len(items) > 0 && len(result.Conflicts) == 0 && s.remotePublishActive() {
 		note := i18n.Translate(lang, "remote_dirty_articles_done")
 		if result.DirtyArticles.Count > 0 {
@@ -96,11 +99,24 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	return c.JSON(result.status, result)
 }
 
+// pushRemoteChanges は設定・カテゴリ（withSettings のとき）と、フォトギャラリーの画像を反映する。設定を反映できなければ、画像は送らない。
+func (s *Server) pushRemoteChanges(c echo.Context, cfg remoteConfig, withSettings bool, choices []settingsPushChoice) (*settingsPushResult, error) {
+	// 送るものを読む前に画像の記録の版を読み、反映の途中で変わった画像を、完了したときに消さないようにする。
+	mediaRev := s.remoteMediaRevision()
+	result := &settingsPushResult{status: http.StatusOK}
+	if withSettings {
+		var err error
+		if result, err = s.pushRemoteSettings(c, cfg, choices); err != nil || result.status != http.StatusOK {
+			return result, err
+		}
+	}
+	return s.pushRemoteGallery(c, cfg, mediaRev, result)
+}
+
+// pushRemoteSettings は、この PC で変えた設定とカテゴリを反映する。
 func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, choices []settingsPushChoice) (*settingsPushResult, error) {
 	lang := string(language(c))
 	ctx := c.Request().Context()
-	// 送るものを読む前に画像の記録の版を読み、反映の途中で変わった画像を、完了したときに消さないようにする。
-	mediaRev := s.remoteMediaRevision()
 	pending, err := s.pendingRemoteChanges(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -194,10 +210,17 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, choices []
 		msg = i18n.Translate(lang, "remote_push_done_theme", themeLabel)
 	}
 	msg += remoteAIResultNote(out, pending.setting(settingAIEnabled), revokeMCP)
+	return &settingsPushResult{status: http.StatusOK, Message: msg}, nil
+}
 
-	// フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）は公開サーバーの media をタグで引くため、
-	// そのタグの画像の記録とファイルも送り、このPCで外したタグは公開サーバーでも外す（handlers_remote_media.go）。
-	// 送れなかったときは「フォトギャラリー／メディア」だけを未反映のまま残し、もう一度押せるようにする。
+// pushRemoteGallery はフォトギャラリーの画像を反映する。done は、先に反映した設定の結果（反映していなければ Message は空）。
+//
+// フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）は公開サーバーの media をタグで引くため、そのタグの画像の記録と
+// ファイルを送り、この PC で外したタグは公開サーバーでも外す（handlers_remote_media.go）。送れなかったときは「フォトギャラリー／メディア」
+// だけを未反映のまま残し、もう一度押せるようにする。
+func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, mediaRev uint64, done *settingsPushResult) (*settingsPushResult, error) {
+	lang := string(language(c))
+	ctx := c.Request().Context()
 	tags, err := s.remoteGalleryTags(ctx, frontSectionGalleryTags(s.loadSiteStructure(ctx).FrontSections))
 	if err != nil {
 		return nil, err
@@ -207,8 +230,12 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, choices []
 			c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
 		}
 	}
-	// 設定反映では、撮影日時の古い写真へのタグ付けも反映するため、タグが付いた画像の記録を全件送る。
-	if _, err := s.pushRemoteMedia(ctx, cfg, tags, 0); err != nil {
+	// 撮影日時の古い写真へのタグ付けも反映するため、タグが付いた画像の記録を全件送る。
+	_, err = s.pushRemoteMedia(ctx, cfg, tags, 0)
+	if err == nil {
+		err = s.sendChangedMediaMeta(ctx, cfg)
+	}
+	if err != nil {
 		// 理由は結果コードから lang の言葉で引く（公開サーバーの応答の文言はログにだけ残す）。
 		// このPCの読み込みの失敗など remoteError でないときは、このPCのデータの問題として伝える。
 		var re *remoteError
@@ -218,15 +245,18 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, choices []
 		}
 		c.Logger().Warnf("remote settings push: gallery media: %v", err)
 		s.markRemoteMediaDirty(c.Logger())
-		fail := &settingsPushResult{status: http.StatusBadGateway, Partial: true,
-			Message: i18n.Translate(lang, "remote_push_gallery_failed", reason)}
+		fail := &settingsPushResult{status: http.StatusBadGateway, Partial: done.Message != "",
+			Message: joinPushNote(lang, done.Message, i18n.Translate(lang, "remote_push_gallery_failed", reason))}
 		if re != nil {
 			fail.RemoteStatus = re.Status
 		}
 		return fail, nil
 	}
 	s.clearRemoteMediaDirty(c, mediaRev)
-	return &settingsPushResult{status: http.StatusOK, Message: msg}, nil
+	if done.Message == "" {
+		done.Message = i18n.Translate(lang, "remote_push_done_media")
+	}
+	return done, nil
 }
 
 // --- 重なり ---

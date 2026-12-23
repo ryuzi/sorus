@@ -830,14 +830,21 @@ func TestRemoteSettingsPush(t *testing.T) {
 	})
 	expectRedirect(t, res, "/admin/settings/general")
 
-	t.Run("editor token is not enough", func(t *testing.T) {
+	unsent := func(t *testing.T, c *client) {
+		t.Helper()
+		expectStatus(t, c.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+		if n := env.remote.countRows(`SELECT COUNT(*) FROM settings WHERE key = 'site_name' AND value LIKE '新聞部ウェブ%'`); n != 0 {
+			t.Error("the settings reached the publish server")
+		}
+	}
+	t.Run("editor invitation sends no settings", func(t *testing.T) {
 		env.configure("sato", auth.RoleEditor)
-		expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusForbidden)
+		unsent(t, adm)
 	})
 
-	t.Run("editor user cannot push", func(t *testing.T) {
+	t.Run("editor user sends no settings", func(t *testing.T) {
 		env.configure("root", auth.RoleAdmin)
-		expectStatus(t, env.local.loggedIn(chief).postJSON("/admin/remote/settings/push", nil, nil), http.StatusForbidden)
+		unsent(t, env.local.loggedIn(chief))
 	})
 
 	env.configure("root", auth.RoleAdmin)

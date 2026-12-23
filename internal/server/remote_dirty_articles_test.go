@@ -189,8 +189,8 @@ func TestRemoteDirtyArticleVersionMismatchAndRetry(t *testing.T) {
 	expectContains(t, adm.get("/admin/articles?status=published").Body, "サーバー未反映")
 	expectContains(t, adm.get("/admin/articles/"+id+"/edit").Body, `id="remote-article-warning"`, "両方を最新版")
 	editorPage := env.local.loggedIn(chief).get("/admin")
-	expectContains(t, editorPage.Body, `id="remote-dirty-banner"`, "管理者に公開サーバーへの反映を依頼してください。")
-	expectNotContains(t, editorPage.Body, `id="remote-push-settings"`)
+	expectContains(t, editorPage.Body, `id="remote-dirty-banner"`, `id="remote-push-settings"`, "サーバーに届かなかった記事")
+	expectNotContains(t, editorPage.Body, `data-remote-dirty-item=`) // 編集者が送れない設定は並べない。
 
 	fail.Store(false)
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)

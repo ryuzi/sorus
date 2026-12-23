@@ -458,6 +458,6 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"code": key, "message": i18n.Translate(lang, key),
-		"dirty_articles": summarizeRemoteDirtyArticles(lang, s.activeRemoteDirtyArticles()),
+		"dirty_articles": summarizeRemoteDirtyArticles(lang, s.remoteSenderFor(currentUser(c), cfg).articles(s.activeRemoteDirtyArticles())),
 	})
 }

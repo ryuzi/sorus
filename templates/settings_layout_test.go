@@ -264,7 +264,7 @@ func TestRemotePushBannerInLayoutOnly(t *testing.T) {
 	layout := readTemplate(t, "admin", "layout.html")
 	expectAll(t, "layout.html", layout,
 		`{{if or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby}}`,
-		`{{if .RemoteCanPushSettings}}`,
+		`{{if .RemoteCanPush}}`,
 		`id="remote-dirty-banner"`,
 		`id="remote-push-settings" data-confirm="{{.RemotePushConfirm}}" data-confirm-ok="{{$.T "remote_push_settings"}}"`,
 		`id="remote-push-result"`,

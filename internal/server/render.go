@@ -281,14 +281,14 @@ type page struct {
 	// SiteSettingsReadOnly は、公開サイトの設定（外観・サイト構成など）を変えられない PC か（siteSettingsReadOnly）。そのメニューを出さない。
 	SiteSettingsReadOnly bool
 	// RemoteDirty は公開サーバーへ未反映の設定の種類（"general"・"category"・"theme"・"structure"・"media" の順）。公開サーバーに
-	// 接続していないとき・未反映が無いときは空。RemoteCanPushSettings は「公開サーバーへ反映する」を押せるか
-	// （ローカルの管理者で、トークンが設定を反映できる）。RemotePushConfirm は、未反映の記事も送り直すときの確認文（無ければ空で、確かめずに送る）。
+	// 接続していないとき・未反映が無いときは空。RemoteCanPush は「公開サーバーへ反映する」のボタンを置くか
+	// （remoteSender）。どちらも、いまの利用者がいまの招待で送れるものだけを数える。RemotePushConfirm は、未反映の記事も送り直すときの確認文（無ければ空で、確かめずに送る）。
 	// RemoteBannerStandby は未反映が無くてもバナーを隠して置く画面か（メディアライブラリ。タグを変えたら JS が出す）。
 	// 共通バナー（layout.html）が使う（handlers_remote.go の layoutRemoteState）。
 	RemoteDirty               []string
 	RemoteDirtyArticles       map[string]remoteDirtyArticle
 	RemoteDirtyArticleSummary remoteDirtyArticleSummary
-	RemoteCanPushSettings     bool
+	RemoteCanPush             bool
 	RemotePushConfirm         string
 	RemoteBannerStandby       bool
 	// MultilingualEnabled は公開コンテンツの多言語対応を有効にしているか（isMultilingualEnabled）。OFF なら管理画面の

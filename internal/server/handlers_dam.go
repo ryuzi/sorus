@@ -159,11 +159,12 @@ func (s *Server) handleMediaBulkTags(c echo.Context) error {
 }
 
 // markMediaDirty は画像の変更が公開サイトのフォトギャラリーに関わるとき（変更の前後の tags のどれかが空でない、
-// つまりギャラリーにタグで選ばれうる画像のとき）、公開サーバーへ未反映（remoteDirtyMedia）として記録し、記録したかを返す。
+// つまりギャラリーにタグで選ばれうる画像のとき）、公開サーバーへ未反映（remoteDirtyMedia）として記録し、いまの利用者のバナーに出すか
+// （remoteSender）を返す。
 // 公開サーバーに接続していなければ記録しない。新しくアップロードした画像はまだタグが無く、どのギャラリーにも出ないため
 // 記録しない（記事の編集画面で画像を貼るたびにバナーが出ないようにする）。
 func (s *Server) markMediaDirty(c echo.Context, tags ...string) bool {
-	return s.recordMediaDirty(c.Logger(), tags...)
+	return s.recordMediaDirty(c.Logger(), tags...) && s.remoteSenderFor(currentUser(c), s.loadRemoteConfig()).Content
 }
 
 // recordMediaDirty は markMediaDirty の本体。要求の無い呼び出し（MCP の cms_update_media）から使う。
@@ -1018,7 +1019,7 @@ func (s *Server) handleMediaUpdate(c echo.Context) error {
 
 // updateMediaMeta は画像 id の代替テキスト・キャプション・タグを meta にする。値が変わるときは、公開サーバーへ送っていない
 // 説明の変更の印（local_dirty_meta）を付け、公開サーバーからの取り込みで上書きしない。送れたら印を外す: タグの付いた画像は
-// 「サイトに反映」（pushRemoteMedia）、タグの無い画像はメディアライブラリの取り込み（SyncMediaFromRemote）で送る。
+// 「公開サーバーへ反映する」（pushRemoteMedia・sendChangedMediaMeta）、タグの無い画像はメディアライブラリの取り込み（SyncMediaFromRemote）で送る。
 func (s *Server) updateMediaMeta(id string, meta mediaMeta) (sql.Result, error) {
 	return s.db.Exec(`UPDATE media SET alt = ?, caption = ?, ai_tags = ?,
 			local_dirty_meta = CASE WHEN alt IS ? AND caption IS ? AND ai_tags IS ? THEN local_dirty_meta ELSE 1 END

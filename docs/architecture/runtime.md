@@ -53,8 +53,8 @@ SORUS 本体の実行モード、データベースとバックアップ、認�
 | ミドルウェア | 許可する役割 | 主な対象 |
 | --- | --- | --- |
 | `authorOnly` | `editor`, `writer`（と `admin`） | 記事の作成・編集・削除、プレビュー、画像・添付資料、版の復元、AI 執筆支援、校閲申請 |
-| `editorOnly` | `editor`（と `admin`） | 公開承認（`approve-publish`）、差し戻し（`reject-review`） |
-| `adminOnly` | `admin` | `/admin/users`、`/admin/settings/general`・`theme`・`structure`・`backup`・`remote`、`/admin/publish` 以下、招待の発行・取り消し（`/admin/remote/invites`・`/admin/remote/tokens`）、サイト設定の反映（`/admin/remote/settings/push`） |
+| `editorOnly` | `editor`（と `admin`） | 公開承認（`approve-publish`）、差し戻し（`reject-review`）、公開サーバーへの反映（`/admin/remote/settings/push`。設定は管理者のときだけ送る） |
+| `adminOnly` | `admin` | `/admin/users`、`/admin/settings/general`・`theme`・`structure`・`backup`・`remote`、`/admin/publish` 以下、招待の発行・取り消し（`/admin/remote/invites`・`/admin/remote/tokens`） |
 
 「届いた原稿」（`/admin/manuscripts`）と公開サーバーの校閲待ち（`/admin/remote/pending`）は `editorOnly` です。設定の入口（`/admin/settings`、`settingsHubFor`）は、各画面と同じ役割の条件でカードを出し分けます。
 

@@ -205,6 +205,16 @@ type remoteDirtyArticleSummary struct {
 	Articles map[string]remoteDirtyArticleDisplay `json:"articles"`
 }
 
+// retryable は「公開サーバーへ反映する」で送り直せる記事があるか（食い違いなどは、記事ごとに利用者が選んでから送る）。
+func (r remoteDirtyArticleSummary) retryable() bool {
+	for _, a := range r.Articles {
+		if a.Retryable {
+			return true
+		}
+	}
+	return false
+}
+
 type remoteDirtyArticleDisplay struct {
 	Reason    string `json:"reason"`
 	Conflict  bool   `json:"conflict"`
@@ -470,7 +480,7 @@ func (s *Server) SyncLocalDraftToRemote(ctx context.Context, articleID string) (
 }
 
 // RetryRemoteDraftSyncs は、送れなかった下書き・ゴミ箱の同期のうち、送り直せるものを送り直し、
-// 送れた数を返す。書き手は設定の反映（retryRemoteDirtyArticles）を使えないため、画面の操作（記事一覧を開くなど）から呼ぶ。
+// 送れた数を返す。書き手は「公開サーバーへ反映する」（retryRemoteDirtyArticles）を使えないため、画面の操作（記事一覧を開くなど）から呼ぶ。
 // 食い違い・ほかの PC の編集中は、利用者が選ぶまで送り直さない。
 func (s *Server) RetryRemoteDraftSyncs(ctx context.Context) int {
 	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {

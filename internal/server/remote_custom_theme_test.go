@@ -259,11 +259,15 @@ func TestRemotePushCustomThemeRequiresAdmin(t *testing.T) {
 		t.Errorf("a rejected request installed the theme: %v", err)
 	}
 
-	expectStatus(t, env.local.loggedIn(chief).postJSON("/admin/remote/settings/push", nil, nil), http.StatusForbidden)
+	// 編集者と、編集者の招待の PC が押しても、テーマは送らない。
+	expectStatus(t, env.local.loggedIn(chief).postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
 	env.configure("sato", auth.RoleEditor)
-	expectStatus(t, env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, nil), http.StatusForbidden)
+	expectStatus(t, env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
 	if got := optionalSetting(t, env.remote, "theme"); got != before {
-		t.Errorf("remote theme = %q after rejected pushes, want %q", got, before)
+		t.Errorf("remote theme = %q after pushes that cannot send settings, want %q", got, before)
+	}
+	if _, err := os.Stat(filepath.Join(vpsThemes, "paper")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a push that cannot send settings installed the theme: %v", err)
 	}
 }
 

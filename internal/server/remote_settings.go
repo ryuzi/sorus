@@ -74,6 +74,15 @@ func (s *Server) canPushSettings(cfg remoteConfig) bool {
 	return err == nil && auth.CanSyncSettings(info.Role)
 }
 
+// canSendContent は、接続先の招待が記事とフォトギャラリーの画像を公開できる立場（編集者以上）のものか。期限は canPushSettings と同じ。
+func (s *Server) canSendContent(cfg remoteConfig) bool {
+	if !cfg.connected() {
+		return false
+	}
+	info, err := parseRemoteToken(cfg.Token, s.now())
+	return err == nil && auth.CanPublish(info.Role)
+}
+
 // siteSettingsReadOnly は、公開サーバーで公開していて、この PC の招待では設定を反映できないか。変えてもどこにも届かず、次の取り込みで
 // 公開サーバーの値に戻るため、公開サイトの設定を変える操作を出さない・受け付けない（requireSiteSettings・lockedCategories）。
 func (s *Server) siteSettingsReadOnly() bool {

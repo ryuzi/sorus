@@ -31,7 +31,8 @@ import (
 // SyncMediaFromRemote）、この PC で消した画像を公開サーバーからも消す（delete_media。sendMediaTombstones）。
 //
 // この PC で変えた説明（代替テキスト・キャプション・タグ。local_dirty_meta）は、読者に見えるかで送り方を分ける:
-//   - タグの付いた画像はフォトギャラリーに出るため、「サイトに反映」と記事の直接公開のときに送る（pushRemoteMedia）。
+//   - タグの付いた画像はフォトギャラリーに出るため、「公開サーバーへ反映する」（pushRemoteMedia・sendChangedMediaMeta）と記事の直接公開の
+//     ときに送る。
 //   - タグの無い画像（この PC でも公開サーバーでも）は読者に見えないため、メディアライブラリの取り込みのときに送る
 //     （sendRemoteMediaMeta）。
 //
@@ -372,7 +373,7 @@ type RemoteMediaSyncResult struct {
 //     代替テキスト・キャプション・タグにそろえる。送っていない変更があれば、この PC の説明を残す。ファイルの場所などは変えない。
 //   - 送っていない変更のある記録のうち、この PC でも公開サーバーでもタグの無いもの（フォトギャラリーに出ない）は、この PC の
 //     説明を公開サーバーへ送り、保存されたら印を外す（sendRemoteMediaMeta。sync_media を使える編集者・管理者の招待のときだけ）。
-//     タグの付いた画像の説明は読者に見えるため、「サイトに反映」で送る（pushRemoteMedia）。
+//     タグの付いた画像の説明は読者に見えるため、「公開サーバーへ反映する」で送る（pushRemoteMedia・sendChangedMediaMeta）。
 //   - 取り込んだ記録の画像・動画のファイルのうち、この PC に無いものはバックグラウンドで取得する（小さいサイズから。
 //     WaitForMediaSync で待てる）。
 //
@@ -524,27 +525,65 @@ func (s *Server) receiveRemoteMediaPage(ctx context.Context, cfg remoteConfig, i
 		res.Files += s.enqueueRemoteFiles(cfg, f.id, f.names)
 	}
 	if len(unsent) > 0 {
-		res.Sent += s.sendRemoteMediaMeta(ctx, cfg, unsent)
+		sent, err := s.sendRemoteMediaMeta(ctx, cfg, unsent)
+		res.Sent += sent
+		if err != nil {
+			s.echo.Logger.Warnf("remote media: send descriptions: %v", err) // 印が残り、次の取り込みで送り直す。
+		}
 	}
 	return nil
 }
 
-// sendRemoteMediaMeta は、この PC で変えて公開サーバーへ送っていないタグの無い画像の説明を、記録 media（fetch_media が返した
-// 公開サーバーの記録に、この PC の代替テキスト・キャプションを入れたもの。maxSyncMediaItems 件まで）として sync_media で送り、
-// 公開サーバーが保存した記録から印を外して（clearMediaMetaDirty）、その数を返す。ファイルは送らない（公開サーバーにある記録の
-// ファイルをそのまま使い、そろっていない記録は保存されずに印が残る）。送れなければログに残して印を残す（次の取り込みで送り直す）。
-func (s *Server) sendRemoteMediaMeta(ctx context.Context, cfg remoteConfig, media []SyncMedia) int {
+// sendRemoteMediaMeta は、この PC で変えて公開サーバーへ送っていない説明を、記録 media（maxSyncMediaItems 件まで）として sync_media で
+// 送り、公開サーバーが保存した記録から印を外して（clearMediaMetaDirty）、その数を返す。ファイルは送らない（公開サーバーにあるファイルを
+// そのまま使い、そろっていない記録は保存されずに印が残る）。
+func (s *Server) sendRemoteMediaMeta(ctx context.Context, cfg remoteConfig, media []SyncMedia) (int, error) {
 	var out SyncMediaResponse
-	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionSyncMedia, Media: media}, &out)
-	if err == nil && out.Action != SyncActionSyncMedia {
-		err = errors.New("unreadable sync_media response")
+	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionSyncMedia, Media: media}, &out); err != nil {
+		return 0, err
 	}
-	if err != nil {
-		s.echo.Logger.Warnf("remote media: send descriptions: %v", err)
-		return 0
+	if out.Action != SyncActionSyncMedia {
+		return 0, &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable}
 	}
 	s.clearMediaMetaDirty(ctx, cfg, media, out.Saved)
-	return len(out.Saved)
+	return len(out.Saved), nil
+}
+
+// sendChangedMediaMeta は、この PC で変えて公開サーバーへ送っていない説明・タグ（local_dirty_meta）をすべて送る。ギャラリーのタグが付いた
+// 画像は先に pushRemoteMedia が送るため、残るのはタグを外した画像など。公開サーバーは、編集者の招待では、一覧（TagMediaIDs）に無い画像の
+// うち自分が入れたものからしかタグを外さないため、この PC で変えた画像を1つずつ伝える。公開サーバーに無い画像は、保存もファイルの送信も
+// しない（使っていない画像を公開しない）。
+func (s *Server) sendChangedMediaMeta(ctx context.Context, cfg remoteConfig) error {
+	var rows []struct {
+		mediaRecord
+		TakenAt *time.Time `db:"taken_at"`
+	}
+	if err := s.db.SelectContext(ctx, &rows, `SELECT id, filename, path_original, path_large, path_medium, path_small,
+			width, height, mime_type, alt, caption, ai_tags, created_at, taken_at FROM media WHERE local_dirty_meta != 0 ORDER BY id`); err != nil {
+		return fmt.Errorf("server: remote media: list changed descriptions: %w", err)
+	}
+	var changed []SyncMedia
+	for _, row := range rows {
+		m := SyncMedia{ID: row.ID, Filename: row.Filename, Width: row.Width, Height: row.Height, MimeType: row.MimeType,
+			Alt: row.Alt, Caption: row.Caption, AITags: row.AITags, CreatedAt: row.CreatedAt, TakenAt: row.TakenAt}
+		for _, f := range []struct {
+			dst  *string
+			path string
+		}{{&m.PathOriginal, row.PathOriginal}, {&m.PathLarge, row.PathLarge}, {&m.PathMedium, row.PathMedium}, {&m.PathSmall, row.PathSmall}} {
+			if name, ok := safeUploadName(f.path); ok && syncMediaFileName(name) {
+				*f.dst = name
+			}
+		}
+		if _, err := normalizeSyncMedia([]SyncMedia{m}, false); err == nil { // 公開サーバーが受け取れない記録は、公開サーバーにも無い。
+			changed = append(changed, m)
+		}
+	}
+	for batch := range slices.Chunk(changed, maxSyncMediaItems) {
+		if _, err := s.sendRemoteMediaMeta(ctx, cfg, batch); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // remoteMediaFetchOrder は記録のファイル names のうち公開サーバーから取得できる名前（同期の名前の形の画像・動画）を、

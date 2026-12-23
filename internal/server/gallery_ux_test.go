@@ -155,8 +155,9 @@ func TestMediaLibraryKeepsHiddenRemoteBanner(t *testing.T) {
 		t.Error("the standby banner on the media library must be hidden while nothing is unreflected")
 	}
 	expectNotContains(t, adm.get("/admin/articles").Body, `id="remote-dirty-banner"`)
-	// 公開サーバーへ反映できない立場（編集者）には出さない。
-	expectNotContains(t, env.local.loggedIn(chief).get("/admin/media").Body, `id="remote-dirty-banner"`)
+	// 送れる人（編集者も）にだけ出す。
+	expectContains(t, env.local.loggedIn(chief).get("/admin/media").Body, `id="remote-dirty-banner"`)
+	expectNotContains(t, env.local.loggedIn(studentA).get("/admin/media").Body, `id="remote-dirty-banner"`)
 }
 
 // P1: 「公開サーバーへ反映する」でフォトギャラリーの画像を送れたら「フォトギャラリー／メディア」の未反映を消す。画像を送れ
@@ -359,7 +360,7 @@ func TestRemotePushRemovesUntaggedAndDeletedGalleryMedia(t *testing.T) {
 			Message string `json:"message"`
 		}
 		expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-		if strings.Contains(out.Message, "フォトギャラリー") {
+		if strings.Contains(out.Message, "できませんでした") {
 			t.Errorf("%s: push message = %q", step, out.Message)
 		}
 		if dirty := env.local.server.remoteDirty(t.Context()); len(dirty) != 0 {

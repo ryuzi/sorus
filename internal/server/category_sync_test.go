@@ -631,7 +631,8 @@ func TestCategorySyncNeedsAdmin(t *testing.T) {
 	e := newRemoteEnv(t)
 	seedCategory(t, e.remote.db, "お知らせ", "news", "")
 	e.configure("sato", auth.RoleEditor)
-	expectStatus(t, e.local.loggedIn(admin).postJSON(testPushPath, nil, nil), http.StatusForbidden)
+	seedCategory(t, e.local.db, "届かない", "unsent", "")
+	expectStatus(t, e.local.loggedIn(admin).postJSON(testPushPath, nil, nil), http.StatusOK)
 	for _, role := range []auth.Role{auth.RoleEditor, auth.RoleWriter} {
 		expectSyncStatus(t, e.remote.call(e.remote.token("sato", role), map[string]any{"action": SyncActionSyncSettings,
 			"settings": map[string]any{"category_changes": []map[string]any{{"id": categoryUID(t, e.remote.db, "news"), "deleted": true}}}}), http.StatusForbidden)

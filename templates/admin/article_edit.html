@@ -60,11 +60,7 @@
     <p class="mt-1 text-sm" data-remote-retry-conflict{{if not $remoteResend}} hidden{{end}}>{{$.T "remote_dirty_retry_conflict"}}</p>
     {{end}}
     <p class="mt-1 text-sm" data-remote-retry-instructions{{if not $dirty.Retryable}} hidden{{end}}>
-      {{if $.RemoteCanPushSettings}}
-        {{if and $remoteCanResend $canResolveRemote}}{{$.T "remote_dirty_retry_edit_or_banner"}}{{else}}{{$.T "remote_dirty_retry_banner"}}{{end}}
-      {{else if and $remoteCanResend $canResolveRemote}}{{$.T "remote_dirty_retry_edit"}}
-      {{else if $reviewTakeDown}}{{$.T "remote_dirty_retry_takedown"}}
-      {{else}}{{$.T "remote_dirty_retry_ask_admin"}}{{end}}
+      {{if and $remoteCanResend $canResolveRemote}}{{$.T "remote_dirty_retry_edit_or_banner"}}{{else}}{{$.T "remote_dirty_retry_banner"}}{{end}}
     </p>
     {{if $reviewTakeDown}}
     <button type="button" class="btn btn-secondary btn-sm mt-2" data-remote-review-takedown="{{$d.Form.ID}}"{{if not $dirty.Conflict}} hidden{{end}}>{{$.T "remote_dirty_review_takedown"}}</button>

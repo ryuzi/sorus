@@ -52,10 +52,11 @@ flowchart LR
 * **項目**（`siteSettings`）。`settings` の1行が1項目で、基本設定は1つずつ、メニュー・フッター・トップに出すページ・トップの構成も1つずつ、外観はテーマとカード画像の3つ、それに画像の Favicon（`favicon_url`）と SNS 共有用サムネイル（`site_og_image`）。値は比べる形にそろえた文字列（`normalizeSiteSetting`）。独自テーマの値は `ID@中身の SHA-256` で、同じ ID のまま取り込み直しても変更と分かる（`themeValue`。保存するのは ID だけ）。
 * **設定していないことと、空にしたこと**。行が無ければ一度も設定していない、行があれば空・OFF でも誰かが決めた値として扱う。公開サーバーは設定した項目だけを返すため（`SyncSiteState.Settings`）、空にした変更もほかの PC に届く。公開サーバーで一度も設定していない項目は、そろえる相手の値が無いので、PC の値をそのまま残す（設定を反映できない招待の PC でも消さず、未反映にも数えない）。設定の画面は変えた項目だけを保存し、設定していない項目の既定の見え方は表示するときに決める（トップの構成の既定は、トップに出すページで決まる。`fillFrontSections`）ので、どの sorus でも同じ設定からは同じ見え方になる。使っていないテーマを空と区別するため、初めの `blog` は保存しない。公開サーバーの環境変数（`SITE_NAME`・`BASE_URL` など）で決めた値は、設定していない項目の既定として伝える。
 * **記録**。PC は最後にそろった値を表 `remote_settings` に持つ。未反映は印を付けずに、今の値と比べて決める（`pendingRemoteChanges`）。元の値に戻せば未反映は消え、反映の途中に保存した変更は送った値と違うため残る。画像（`media`）だけは印（`remote_dirty_settings`）を使う。同じ公開サーバーにつなぎ直しても記録は残り、接続先を変えるか接続をやめると消える。
+* **だれが反映できるか**（`remoteSender`）。設定とカテゴリは管理者の招待、画像と記事は編集者以上の招待で送れる。この PC の利用者の役割も同じだけ要る。共通バナーは、いまの利用者がいまの招待で送れるものだけを未反映に数え、あればボタンを出す。押すと、そのうち変えたものだけを送る。編集者が変えた画像のタグも、編集者がそのまま反映できる。送れるものが無い人（執筆者など）には、バナーもボタンも出さず、`POST` も断る。
 
 | 向き | いつ | 送るもの・受け取り方 |
 | --- | --- | --- |
-| 反映（PC → 公開サーバー） | 管理者の「公開サーバーへ反映する」（`sync_settings`） | 変えた項目と、最後にそろった値（`SyncSettingChange.Base`）。独自テーマ・画像はファイルも付ける。公開サーバーは送られていない項目に触れない（`syncSettings`） |
+| 反映（PC → 公開サーバー） | 「公開サーバーへ反映する」（`sync_settings`。設定を送るのは、管理者が管理者の招待で押したときだけ） | 変えた項目と、最後にそろった値（`SyncSettingChange.Base`）。独自テーマ・画像はファイルも付ける。公開サーバーは送られていない項目に触れない（`syncSettings`） |
 | 取り込み（公開サーバー → PC） | 参加、定期の同期・記事一覧を開いたとき（`fetch_published` の最初のページ）、設定の画面を開いたとき（`fetch_settings`）、反映の応答 | 公開サーバーの全項目（`SyncSiteState`）。どの経路も同じ `alignSite` が、変えていない項目だけを公開サーバーの値にして記録を進め、メモリに持つサイト名などを読み直す。応答を待つ間に接続が変わっていれば何も取り込まず、反映なら、もう一度反映するよう伝える（下の「接続が変わったとき」） |
 
 * **設定の画面を開いたとき**（`refreshSiteSettings`）は、10秒（`remotePullInterval`）空けて取り込みを始め、終わりを 0.5 秒（`remoteSettingsViewWait`）まで待つ。間に合わなければこの PC の値で描き、取り込みは裏で続ける。
@@ -83,7 +84,7 @@ flowchart LR
 | 届き方 | いつ | 受け取る側の扱い |
 | --- | --- | --- |
 | 記事と一緒に公開サーバーへ | 記事の送信（`SyncRequest.Category`） | 同じ ID があればそのまま使い、内容は変えない。消したカテゴリなら作り直さず未分類にする。まだ無ければ届いた内容で作る（`syncArticleCategory`）。記事の保存と同じトランザクションで行う |
-| 反映で公開サーバーへ | 管理者の「公開サーバーへ反映する」（`SyncSettings.CategoryChanges`） | この PC で変えたものだけを送り、変更・追加・消去する（`applyCategoryChanges`）。ほかの PC も変えた項目があれば、何も変えずに尋ねる（`checkCategoryConflicts`） |
+| 反映で公開サーバーへ | 「公開サーバーへ反映する」（`SyncSettings.CategoryChanges`） | この PC で変えたものだけを送り、変更・追加・消去する（`applyCategoryChanges`）。ほかの PC も変えた項目があれば、何も変えずに尋ねる（`checkCategoryConflicts`） |
 | 公開サーバーから PC へ | 参加（`fetch_settings`）・定期の同期（`fetch_published` の最初のページ）・反映の応答（`sync_settings`）に付く、公開サーバーの全カテゴリ（`SyncCategories`） | この PC のカテゴリを、追加・変更・消去のすべてで公開サーバーに揃える。どの経路も同じ `alignCategories` |
 
 * **公開サーバーの内容の記録**。最後にそろった内容は表 `remote_categories` に持つ（設定の `remote_settings` に当たる）。この PC の `categories` と ID で比べて、内容が違えば変更、記録が無ければ追加、記録だけがあれば消去とする（`pendingCategoryChanges`）。最後にそろった値が分からない項目は `NULL` で持ち、空にした項目（空文字）と見分ける。分からない項目は、公開サーバーの値と違えば尋ねる。共通バナーの種類は `category`。接続先を変えると、どの公開サーバーにも初めからある「未分類」だけの状態に戻す（`resetRemoteCategories`）。設定を反映できない招待では、この PC だけのカテゴリを未反映に数えない（記事と一緒に届くため）。記事の送信で公開サーバーに作られたカテゴリは、名前やスラッグが重なって変わっていても、そろったものとして記録する（`SyncSubmitResponse.CategoryCreated`）。
@@ -166,7 +167,7 @@ flowchart LR
   * `SyncMediaFromRemote` は `fetch_media` を全ページ読み、PC に無い記録を登録し（登録した人は空）、未取得のファイルを小さいサイズから `enqueueRemoteMedia` のキューでバックグラウンド取得する（`WaitForMediaSync` で待てる）。墓標のある ID は登録しない。PC にある記録は、`local_dirty_meta` が 0 のときだけ公開サーバーの説明に合わせ、1 なら PC の説明を残す。
   * `SyncPublishedFromRemote` は公開一覧を取得した後に `startRemoteMediaPull` を呼ぶため、接続時にもメディアの取り込みが始まる。メディアライブラリ（`/admin/media`）やメディアピッカー（`/admin/api/media`）を開いたときも `refreshRemoteMedia` が取り込みを始める。間隔は `remotePullInterval`（10秒）で、終わりを `remoteMediaViewWait`（2秒）まで待ち、間に合わなければ PC にある画像で描いてバックグラウンドで続ける。オフライン・公開サーバーの失敗でも画面は失敗にしない。取り込み中は `syncing` を返し、ファイルが未取得の画像は画面が読み込み中の表示にして、終わったころに読み直す。
   * 画像を消すと（`handleMediaDelete`）、`deleteMediaRecord` が記録を消すのと同じトランザクションで墓標を残す。管理者の招待なら `startRemoteMediaDelete` が `delete_media` を送り、成功すると `remote_deleted_at` を入れる。送れなかった墓標は次の取り込みの前に `sendMediaTombstones` が送り直す。公開サーバーに接続していなくても墓標は残り、あとで接続しても消した画像は戻らない。
-  * 説明（代替テキスト・キャプション・タグ）を PC で変えると `local_dirty_meta` を 1 にする（`handlers_dam.go`・`mcp_bridge.go`）。タグの付いた画像は読者に見えるため「サイトに反映」で送り（`pushRemoteMedia`）、タグの無い画像は取り込みのときに `sendRemoteMediaMeta` が送る（`sync_media` を使える editor・admin の招待のとき）。保存されたら印を外す。送っている間に PC で変えた説明の印は残す。
+  * 説明（代替テキスト・キャプション・タグ）を PC で変えると `local_dirty_meta` を 1 にする（`handlers_dam.go`・`mcp_bridge.go`）。タグの付いた画像は読者に見えるため「公開サーバーへ反映する」で送り（`pushRemoteMedia`。説明を変えた画像は `sendChangedMediaMeta`）、タグの無い画像は取り込みのときに `sendRemoteMediaMeta` が送る（`sync_media` を使える editor・admin の招待のとき）。保存されたら印を外す。送っている間に PC で変えた説明の印は残す。
   * `SyncAttachmentsFromRemote` は、記事を取り込むとき（`AutoReceiveForEdit`・公開済み記事の同期）に `startRemoteAttachments` がバックグラウンドで始め、`fetch_attachments` の一覧のうち PC に無い資料を同期のトークンで取得し、管理画面の添付と同じ検査で `attachments` と `ATTACHMENT_DIR` に保存する。続けて開く編集画面は終わりを待つ。PC で削除した資料は、公開サーバーへ消したことを送る前に取り込み直さない（`remote_shared_attachments`）。
 * **開くだけで受け取る**（`AutoReceiveForEdit`）。「届いた原稿」や記事一覧の記事名から `/admin/articles/:id/edit` を開くと、`handleArticleEdit` が公開サーバーの版を確かめる。`remoteReadableBy` を通り、次の3条件を満たせば、確認画面を挟まずに受け取る。下書き・校閲待ちの場合はこの PC のチェックアウトを確保する。
   1. PC に記事が無い、または上書きで失う未送信の変更が無い。両側の内容が一致していれば同期の記録をそろえる。公開サーバーが最後に同期した内容のままなら、PC に未送信の変更があってもその内容で開ける。
@@ -207,7 +208,7 @@ PC で記事・固定ページをゴミ箱へ移す・戻す・完全に削除�
 
 ## 独自テーマの公開サーバーへの反映（`sync_settings` の `theme_package`）
 
-この PC で独自テーマに変えていれば（選び直した・同じ ID のまま中身を変えた）、`handleRemoteSettingsPush`（共通バナーのボタンが呼ぶ `POST /admin/remote/settings/push`、管理者のみ）は、テーマのファイルを Zip にして `sync_settings` の `settings.theme_package`（`SyncThemePackage`: `id`・Base64 の `archive`・`sha256`）として送ります。公開サーバーが外部の URL へテーマを取りに行くことはありません。
+この PC で独自テーマに変えていれば（選び直した・同じ ID のまま中身を変えた）、`handleRemoteSettingsPush`（共通バナーのボタンが呼ぶ `POST /admin/remote/settings/push`。設定を送れる人のときだけ）は、テーマのファイルを Zip にして `sync_settings` の `settings.theme_package`（`SyncThemePackage`: `id`・Base64 の `archive`・`sha256`）として送ります。公開サーバーが外部の URL へテーマを取りに行くことはありません。
 
 | 段階 | 実装 | 内容 |
 | --- | --- | --- |

@@ -97,12 +97,12 @@
           <a href="{{$articleSummary.Href}}" class="font-semibold underline">{{$articleSummary.Text}}</a>
           <span>{{$articleSummary.Reason}}</span>
         </p>
-        {{if not .RemoteCanPushSettings}}<p>{{$.T "remote_dirty_retry_ask_admin"}}</p>{{end}}
         <p id="remote-push-result" class="text-sm" aria-live="polite" hidden></p>
       </div>
-      {{if .RemoteCanPushSettings}}
+      {{if .RemoteCanPush}}
+      {{/* 食い違いを選ぶのを待つ記事だけのときは、押しても送るものが無いため隠す（記事へのリンクから選ぶ）。 */}}
       <button type="button" id="remote-push-settings" data-confirm="{{.RemotePushConfirm}}" data-confirm-ok="{{$.T "remote_push_settings"}}" data-running-label="{{$.T "remote_push_running"}}"
-              class="btn btn-primary btn-sm shrink-0">{{$.T "remote_push_settings"}}</button>
+              class="btn btn-primary btn-sm shrink-0"{{if and .RemoteDirtyArticles (not .RemoteDirty) (not .RemotePushConfirm)}} hidden{{end}}>{{$.T "remote_push_settings"}}</button>
       {{end}}
     </div>
   </div>
@@ -137,7 +137,7 @@
 
   {{/* 「公開サーバーへ反映する」で、ほかの PC でも変えた項目が重なったときに、項目ごとにどちらの内容にするかを選ぶ画面。
        static/js/remote_sync.js が項目を並べる。初めは、ほかの人の変更を消さない「公開サーバーの内容」を選んでおく。 */}}
-  {{if .RemoteCanPushSettings}}
+  {{if .RemoteCanPush}}
   <dialog id="settings-conflict-modal" class="ai-modal settings-conflict w-[min(46rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="settings-conflict-title" aria-describedby="settings-conflict-desc">
     <form method="dialog" class="settings-conflict-form">
       <div class="px-5 pt-5">
@@ -240,7 +240,7 @@
   </script>
   {{block "scripts" .}}{{end}}
   {{- /* 共通バナーのボタンを動かす。画面側でも読み込んでいるときは remote_sync.js が二重に動かないようにしている。 */ -}}
-  {{if and .User .RemoteCanPushSettings (or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby)}}<script src="{{asset "js/remote_sync.js"}}"></script>{{end}}
+  {{if and .User .RemoteCanPush (or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby)}}<script src="{{asset "js/remote_sync.js"}}"></script>{{end}}
   {{- /* デスクトップモードでは、この画面を開いている画面として数えてもらう（ログイン・はじめにの画面も含む）。 */ -}}
   {{- .WindowScript}}
 </body>

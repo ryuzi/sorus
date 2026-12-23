@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -125,7 +126,7 @@ func (s *Server) registerRemoteRoutes(authed *echo.Group) {
 	authed.POST("/remote/pending/:id/publish", s.handleRemotePublish, editorOnly)
 	authed.POST("/remote/pending/:id/schedule", s.handleRemoteSchedule, editorOnly)
 	authed.POST("/remote/scheduled/:id/unschedule", s.handleRemoteUnschedule, editorOnly)
-	authed.POST("/remote/settings/push", s.handleRemoteSettingsPush, adminOnly)
+	authed.POST("/remote/settings/push", s.handleRemoteSettingsPush, editorOnly)
 	// 公開中の記事・添付資料・フォトギャラリーの写真の一括同期（handlers_remote_bulk.go）。
 	authed.GET("/remote/bulk-sync", s.handleRemoteBulkStatus, adminOnly)
 	authed.POST("/remote/bulk-sync", s.handleRemoteBulkStart, adminOnly)
@@ -1194,6 +1195,8 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 // 公開サーバーに接続しているとき、「公開サーバーへ反映する」（handleRemoteSettingsPush）でまだ送っていない変更の種類を、管理画面の
 // 共通バナー（layout.html。page.RemoteDirty）に出し、反映のボタンを画面全体で1つだけ置く。設定とカテゴリは、公開サーバーと最後に
 // そろった値と比べて決める（remote_settings.go）。画像は、変えたときに付けた印（remoteSettingDirty）で決める。
+//
+// 未反映に数えるのは、いまの利用者がいまの招待で送れるものだけ（remoteSender）。バナーに出たものは、必ずその場のボタンで送れる。
 
 const (
 	// remoteDirtyGeneral は基本設定（サイト名・説明・公開サイトの URL・「ほかのサイトやアプリで使う」・AI 機能の ON/OFF など）。
@@ -1216,10 +1219,41 @@ const (
 // connected は公開サーバーの接続先とトークンが保存されているか。
 func (c remoteConfig) connected() bool { return c.URL != "" && c.Token != "" }
 
-// remoteDirty は公開サーバーへ未反映の設定の種類を、共通バナーに並べる順で返す。
+// remoteSender は、この PC の利用者がいまの招待で公開サーバーへ送れるもの。利用者の役割と招待の役割の、両方が許すものだけ。
+type remoteSender struct {
+	// Settings は設定とカテゴリ（どちらも管理者）。Content は公開する記事とフォトギャラリーの画像（どちらも編集者以上）。
+	Settings, Content bool
+}
+
+// remoteSenderFor は user が接続先 cfg へ送れるものを返す。招待の期限が切れていても、接続し直せば送れるため、役割だけで決める。
+func (s *Server) remoteSenderFor(user *auth.User, cfg remoteConfig) remoteSender {
+	return remoteSender{
+		Settings: user.HasRole(auth.RoleAdmin) && s.canPushSettings(cfg),
+		Content:  user.HasRole(auth.RoleEditor) && s.canSendContent(cfg),
+	}
+}
+
+// kinds は未反映の種類（remoteDirty）のうち、送れるもの。
+func (r remoteSender) kinds(dirty []string) []string {
+	return slices.DeleteFunc(dirty, func(kind string) bool {
+		if kind == remoteDirtyMedia {
+			return !r.Content
+		}
+		return !r.Settings
+	})
+}
+
+// articles は未反映の記事のうち、送れるもの。下書き・ゴミ箱の同期は、書き手でも自動で送り直す（RetryRemoteDraftSyncs）。
+func (r remoteSender) articles(items map[string]remoteDirtyArticle) map[string]remoteDirtyArticle {
+	maps.DeleteFunc(items, func(_ string, item remoteDirtyArticle) bool { return !r.Content && !item.automatic() })
+	return items
+}
+
+// remoteDirty は公開サーバーへ未反映の設定の種類を、共通バナーに並べる順で返す。いまの招待で送れないものは含めない。
 func (s *Server) remoteDirty(ctx context.Context) []string {
 	var kinds []string
-	if cfg := s.loadRemoteConfig(); cfg.connected() {
+	cfg := s.loadRemoteConfig()
+	if cfg.connected() {
 		pending, err := s.pendingRemoteChanges(ctx, cfg)
 		if err != nil {
 			s.echo.Logger.Warnf("remote: compare settings: %v", err)
@@ -1229,7 +1263,7 @@ func (s *Server) remoteDirty(ctx context.Context) []string {
 			kinds = append([]string{remoteDirtyGeneral}, kinds...)
 		}
 	}
-	if s.getSetting(remoteSettingDirty, "") != "" {
+	if s.getSetting(remoteSettingDirty, "") != "" && s.canSendContent(cfg) {
 		kinds = append(kinds, remoteDirtyMedia)
 	}
 	return kinds
@@ -1269,8 +1303,8 @@ func (s *Server) clearRemoteMediaDirty(c echo.Context, rev uint64) {
 	}
 }
 
-// layoutRemoteState は管理画面の共通バナーに出す、公開サーバーへ未反映の設定（p.RemoteDirty）と、反映できるか
-// （p.RemoteCanPushSettings。招待の期限が切れていれば、押したときに接続し直すよう伝える）、記事を送り直すときの確認文（p.RemotePushConfirm）を入れる。
+// layoutRemoteState は管理画面の共通バナーに出す、公開サーバーへ未反映の設定（p.RemoteDirty）・記事と、反映のボタンを置くか
+// （p.RemoteCanPush。招待の期限が切れていれば、押したときに接続し直すよう伝える）、記事を送り直すときの確認文（p.RemotePushConfirm）を入れる。
 // メディアライブラリの画面では、画面を読み込み直さずにタグを変えても出せるよう、未反映が無くてもバナーを隠して置く
 // （p.RemoteBannerStandby。static/js/media.js が出す）。公開サーバーに接続していなければ何も入れない。
 func (s *Server) layoutRemoteState(c echo.Context, p *page) {
@@ -1278,18 +1312,17 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	if p.User == nil || cfg.URL == "" {
 		return
 	}
-	p.RemoteDirty = s.remoteDirty(c.Request().Context())
-	p.RemoteDirtyArticles = s.activeRemoteDirtyArticles()
+	sender := s.remoteSenderFor(p.User, cfg)
+	p.RemoteDirty = sender.kinds(s.remoteDirty(c.Request().Context()))
+	p.RemoteDirtyArticles = sender.articles(s.activeRemoteDirtyArticles())
 	p.RemoteDirtyArticleSummary = summarizeRemoteDirtyArticles(p.Lang, p.RemoteDirtyArticles)
-	if !p.User.HasRole(auth.RoleAdmin) {
+	if !sender.Content {
 		return
 	}
-	if s.canPushSettings(cfg) {
-		p.RemoteCanPushSettings = true
-		p.RemoteBannerStandby = p.AtPath("/admin/media")
-		if len(p.RemoteDirtyArticles) > 0 {
-			p.RemotePushConfirm = p.T("remote_dirty_articles_confirm")
-		}
+	p.RemoteCanPush = true
+	p.RemoteBannerStandby = p.AtPath("/admin/media")
+	if p.RemoteDirtyArticleSummary.retryable() {
+		p.RemotePushConfirm = p.T("remote_dirty_articles_confirm")
 	}
 }
 
