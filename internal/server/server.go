@@ -1017,7 +1017,9 @@ func (s *Server) routes() {
 		CookieHTTPOnly: true,
 		CookieSameSite: http.SameSiteStrictMode,
 		// トークン欠落は既定で 400 になるため、不正なトークンと同じく 403 に揃える。
-		ErrorHandler: func(error, echo.Context) error { return stalePageError() },
+		ErrorHandler: func(error, echo.Context) error {
+			return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("admin_error_stale_page")).SetInternal(errStalePage)
+		},
 	})}
 	// デスクトップモードでは、最初のユーザーを作るまで /admin への要求をすべて「はじめに」画面へ送る。
 	if s.cfg.Desktop {
@@ -1303,12 +1305,9 @@ func init() {
 	pageNames = append(pageNames, "access_denied", "publish_headless")
 }
 
-// errStalePage は、送られた CSRF トークンが合わないこと。画面を開いてから時間がたち、トークンの Cookie の期限が切れると起きる。
+// errStalePage は、管理画面から送られた CSRF トークンが合わないこと。画面を開いてから時間がたち、トークンの Cookie の期限が切れると起きる
+// （Sec-Fetch-Site を送るブラウザの同じサイトからの要求は、トークンを確かめずに受け付けるため起きない）。
 var errStalePage = errors.New("invalid or missing csrf token")
-
-func stalePageError() error {
-	return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("admin_error_stale_page")).SetInternal(errStalePage)
-}
 
 // accessDeniedData は管理画面の「この操作を行う権限がありません」のページ（templates/admin/access_denied.html）に渡すデータ。
 type accessDeniedData struct {
