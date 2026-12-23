@@ -11,7 +11,8 @@ package database
 //     受け取ると必ず書く show_author の行があれば、その画面の値は受け取ったままで、この PC のだれも決めていない。
 //   - 独自テーマのファイルの中身は SQL では比べられず、尋ねても名前は同じに見える。印の無いテーマは、中身の分からない記録（ID の後に @）を
 //     入れ、公開サーバーのテーマが同じ ID なら、同じテーマとみなす（server.sameSetting）。
-//   - 比べれば分かるようになった印は消す（画像の印は schemaV22 で画像ごとの印に移してある）。読めない形の印は、すべての種類の印として扱う。
+//   - 比べれば分かるようになった印は消す（画像の説明は schemaV26）。前の版が反映したときに残した公開サーバーの状態（remote_ai_state）も、
+//     この版で比べた記録と見分けられるよう消す（server.unsentKinds）。読めない形の印は、すべての種類の印として扱う。
 //   - だれも設定していないのに前の版が書いた行を消す。残すと、公開サーバーと違うだけで、変えていないのに未反映になり、尋ねてしまう。利用者が
 //     決めた値なら公開サーバーにも行があり、次の取り込みで戻る。接続していないサイトと、印のあった種類では見分けられないため、変えない。
 //     既定の値（v25_unmarked の initial。サイトの設定のすべての項目を並べる）と空の行: 画面は、変えていない欄も既定の値や空で保存し、公開
@@ -66,7 +67,7 @@ CREATE TABLE v25_unmarked AS
             iif(EXISTS (SELECT 1 FROM settings WHERE key = 'front_page' AND value <> ''), '', '[{"type":"article_list"}]')))
     SELECT key, initial FROM items WHERE EXISTS (SELECT 1 FROM settings WHERE key = 'remote_server_url' AND value <> '')
         AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'remote_dirty_settings' AND value LIKE '%"' || items.kind || '"%');
-DELETE FROM settings WHERE key = 'remote_dirty_settings';
+DELETE FROM settings WHERE key IN ('remote_dirty_settings', 'remote_ai_state');
 DELETE FROM settings WHERE key IN (SELECT key FROM v25_unmarked WHERE settings.value COLLATE NOCASE IN ('', initial))
     OR key = 'front_sections' AND value = '[]' AND key IN (SELECT key FROM v25_unmarked) AND EXISTS (SELECT 1 FROM remote_settings);
 DELETE FROM settings WHERE key IN (SELECT key FROM v25_unmarked) AND (key = 'site_name' OR key = 'front_sections' AND value = '[]')

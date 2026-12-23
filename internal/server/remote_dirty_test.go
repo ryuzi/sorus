@@ -3,7 +3,6 @@ package server
 import (
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -212,24 +211,23 @@ func TestRemoteDirtyThemeInstallAndUninstall(t *testing.T) {
 // 公開サーバーの状態の無い応答で反映が止まったときは、未反映のまま残す（基本設定・サイト構成の両方）。
 func TestRemoteDirtyFailureKeepsUnreflected(t *testing.T) {
 	t.Parallel()
-	env := newRemoteEnv(t)
-	adm := env.local.loggedIn(admin)
-	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"action":"sync_settings"}`))
-	}))
-	defer broken.Close()
-	if err := env.local.server.saveRemoteConfig(remoteConfig{URL: broken.URL, SyncPath: "/api/sync", Token: env.remote.token("root", auth.RoleAdmin)}); err != nil {
+	env, adm := newCategoryEnv(t)
+	broken := fakeSyncServer(t, func(action string) (int, string) {
+		if action == SyncActionFetchSettings {
+			return http.StatusOK, `{"action":"fetch_settings","state":{"settings":{},"categories":{"all":[{"uid":"uncategorized","slug":"uncategorized","name":"未分類","name_en":"Uncategorized"}]}}}`
+		}
+		return http.StatusOK, `{"action":"` + action + `"}`
+	})
+	if err := env.local.server.saveRemoteConfig(remoteConfig{URL: broken.srv.URL, SyncPath: "/api/sync", Token: env.remote.token("root", auth.RoleAdmin)}); err != nil {
 		t.Fatal(err)
 	}
 	form := generalSettingsForm()
 	form.Set("site_name", "失敗する反映")
 	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general?flash=settings_saved")
 	saveStructure(t, adm, "研究室")
+	expectDirty(t, env, "general,structure")
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusBadGateway)
-	if got := env.local.remoteDirtyList(); got != "general,structure" {
-		t.Errorf("dirty after a failed push = %q", got)
-	}
+	expectDirty(t, env, "general,structure")
 }
 
 // 接続先を変えたら、前の公開サーバーと最後にそろった画像の説明を忘れる（新しい公開サーバーにあるかも、内容も、まだ分からない）。招待の更新

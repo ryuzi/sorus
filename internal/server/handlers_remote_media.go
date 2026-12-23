@@ -98,13 +98,12 @@ func taggedAny(aiTags string, tags []string) bool {
 }
 
 // unsentGalleryMedia は、ギャラリーに要るのに公開サーバーへ届いていない、この PC から送れる画像があるか（ほかの PC で消した画像は数えない）。
-// 公開サーバーにあるか確かめていない画像は、説明を変えたものだけを数える（media_descriptions.go の初めの決まり）。
+// 公開サーバーにあるか確かめていない画像は、もう届いているかもしれないため数えない（unsentKinds）。
 // 管理画面を開くたびに調べるため、本文の解析は、書かれているタグの画像がまだ公開サーバーに無い記事だけにする。
 func (s *Server) unsentGalleryMedia(ctx context.Context) (bool, error) {
 	var unsent []*mediaRecord
 	if err := s.db.SelectContext(ctx, &unsent, `SELECT id, path_original, path_large, path_medium, path_small, ai_tags FROM media m
-		WHERE ai_tags != '' AND NOT EXISTS (SELECT 1 FROM remote_media r WHERE r.media_id = m.id
-			AND (r.on_server IS NOT NULL OR m.alt IS r.alt AND m.caption IS r.caption AND m.ai_tags IS r.ai_tags))`); err != nil {
+		WHERE ai_tags != '' AND NOT EXISTS (SELECT 1 FROM remote_media WHERE media_id = m.id)`); err != nil {
 		return false, fmt.Errorf("server: remote media: list unsent: %w", err)
 	}
 	if len(unsent) == 0 {

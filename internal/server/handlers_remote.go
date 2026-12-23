@@ -1158,7 +1158,7 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 		return err
 	}
 	if next.URL != cfg.URL {
-		s.checkNewRemote(c.Request().Context())
+		s.checkRemote(c.Request().Context())
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/remote?flash=settings_saved")
 }
@@ -1273,33 +1273,53 @@ func (r remoteSender) articles(items map[string]remoteDirtyArticle) map[string]r
 	return items
 }
 
-// remoteDirty は公開サーバーへ未反映の設定の種類を、共通バナーに並べる順で返す。いまの招待で送れないものは含めない。
+// remoteDirty は、画面に出す、公開サーバーへ未反映の設定の種類を、共通バナーに並べる順で返す。いまの招待で送れないものは含めない。
+//
+// 公開サーバーとまだ比べていないものは、同じかもしれないため含めない。比べていないものがあれば確かめ、未反映のものも、起動してから・
+// バックアップを戻してから初めて出す前に確かめる（checkRemote）。つながらなければ、次に開いた画面で確かめ直す。
 func (s *Server) remoteDirty(ctx context.Context) []string {
-	var kinds []string
-	cfg := s.loadRemoteConfig()
-	if cfg.connected() {
-		pending, err := s.pendingRemoteChanges(ctx, cfg)
-		if err != nil {
-			s.echo.Logger.Warnf("remote: compare settings: %v", err)
-		}
-		kinds = pending.kinds()
-		if s.remoteRevokeMCPPending() && !slices.Contains(kinds, remoteDirtyGeneral) {
-			kinds = append([]string{remoteDirtyGeneral}, kinds...)
-		}
-		media := slices.ContainsFunc(pending.media, func(ch SyncSettingChange) bool {
-			id, _, _ := parseConflictKey(conflictMedia, ch.Key)
-			return pending.mediaKnown[id].OnServer.Bool
-		})
-		if !media && s.canSendContent(cfg) {
-			if media, err = s.unsentGalleryMedia(ctx); err != nil {
-				s.echo.Logger.Warnf("remote: compare media: %v", err)
-			}
-		}
-		if media {
-			kinds = append(kinds, remoteDirtyMedia)
-		}
+	kinds, unchecked := s.unsentKinds(ctx)
+	if unchecked || len(kinds) > 0 && !(s.remoteSync.pulled(remoteJobSettingsPull) && s.remoteSync.pulled(remoteJobMediaPull)) {
+		s.checkRemote(ctx)
+		kinds, _ = s.unsentKinds(ctx)
 	}
 	return kinds
+}
+
+// unsentKinds は、公開サーバーと比べた記録から分かる未反映の種類と、まだ比べていないものがあるか unchecked を返す。設定とカテゴリは、
+// 公開サーバーの状態を受け取るたびに残す記録（remoteAIStateSaved）が無ければ、画像は、公開サーバーにあるかの記録（on_server）が無ければ、
+// まだ比べていない。どちらも、つないだときと前の版から上げたときに無くなる。
+func (s *Server) unsentKinds(ctx context.Context) (kinds []string, unchecked bool) {
+	cfg := s.loadRemoteConfig()
+	if !cfg.connected() {
+		return nil, false
+	}
+	pending, err := s.pendingRemoteChanges(ctx, cfg)
+	if err != nil {
+		s.echo.Logger.Warnf("remote: compare settings: %v", err)
+	}
+	kinds = pending.kinds()
+	if s.remoteAIStateSaved() == nil {
+		kinds, unchecked = nil, len(kinds) > 0
+	}
+	if s.remoteRevokeMCPPending() && !slices.Contains(kinds, remoteDirtyGeneral) {
+		kinds = append([]string{remoteDirtyGeneral}, kinds...)
+	}
+	media := false
+	for _, ch := range pending.media {
+		id, _, _ := parseConflictKey(conflictMedia, ch.Key)
+		onServer := pending.mediaKnown[id].OnServer
+		media, unchecked = media || onServer.Bool, unchecked || !onServer.Valid
+	}
+	if !media && s.canSendContent(cfg) {
+		if media, err = s.unsentGalleryMedia(ctx); err != nil {
+			s.echo.Logger.Warnf("remote: compare media: %v", err)
+		}
+	}
+	if media {
+		kinds = append(kinds, remoteDirtyMedia)
+	}
+	return kinds, unchecked
 }
 
 // layoutRemoteState は管理画面の共通バナーに出す、公開サーバーへ未反映の設定（p.RemoteDirty）・記事と、反映のボタンを置くか
@@ -1311,13 +1331,8 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	if p.User == nil || cfg.URL == "" {
 		return
 	}
-	ctx, sender := c.Request().Context(), s.remoteSenderFor(p.User, cfg)
-	p.RemoteDirty = sender.kinds(s.remoteDirty(ctx))
-	if len(p.RemoteDirty) > 0 && !s.remoteSync.pulled(remoteJobSettingsPull) {
-		// 前の版から上げた・バックアップを戻した直後は、公開サーバーと同じ設定も、比べるまで未反映に見える。初めて出す前に確かめる。
-		s.refreshSiteSettings(ctx)
-		p.RemoteDirty = sender.kinds(s.remoteDirty(ctx))
-	}
+	sender := s.remoteSenderFor(p.User, cfg)
+	p.RemoteDirty = sender.kinds(s.remoteDirty(c.Request().Context()))
 	p.RemoteDirtyArticles = sender.articles(s.activeRemoteDirtyArticles())
 	p.RemoteDirtyArticleSummary = summarizeRemoteDirtyArticles(p.Lang, p.RemoteDirtyArticles)
 	if !sender.Content {

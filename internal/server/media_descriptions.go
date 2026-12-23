@@ -26,13 +26,9 @@ import (
 //   - 変えた項目だけを、覚えている値を添えて sync_settings で送る（SyncSettings.MediaChanges）。設定・カテゴリと同じ1回の要求なので、
 //     ほかの PC でも変えていれば、同じ画面でまとめて選べ、選ぶまでは何も変わらない。
 //   - 公開サーバーから受け取るとき（alignMedia）は、変えていない項目だけを公開サーバーの値にし、変えた項目の記録は進めない。
-//   - つないだとき（つなぎ直したとき・前の版から上げたときも）にこの PC にあった画像は、公開サーバーにあるかを、まだ確かめていない
-//     （on_server が NULL。resetRemoteMedia・schemaV26）。取り込みで確かめるまでは、あっても無くても正しいことだけをする。
-//     送る: 変えた説明と、ギャラリーに要る画像。公開サーバーは、無い画像の説明と、もうある画像の記録には何もしない。
-//     未反映に出す（remoteDirty）: ギャラリーに要り、説明を変えた（最後にそろった説明が分からない）画像。あれば説明が、無ければ画像が届いて
-//     いない。ほかは、届いているか、届け先が無いかもしれないため出さない。つないだばかりなら、同じ説明がもうあるかもしれないため、次の
-//     画面を出す前に確かめる（checkNewRemote）。
-//     消せない（lockedMedia）: 公開サーバーの画像を消せない招待では、あれば公開サイトに残り、取り込み直せなくなるため。
+//   - つないだとき（つなぎ直したとき・前の版から上げたときも）にこの PC にあった画像は、公開サーバーにあるかも、最後にそろった説明も、まだ
+//     分からない（on_server が NULL。resetRemoteMedia・schemaV26）。取り込みで確かめるまでは、もう届いているかもしれないため、未反映と
+//     言わず（unsentKinds）、公開サーバーの画像を消せない招待では消せない（lockedMedia。あれば公開サイトに残り、取り込み直せなくなる）。
 //   - タグは1つずつが項目。付いているかいないかの2通りしかなく、2人が同じタグを変えれば同じ結果になるため、尋ねずに両方の付け外しを
 //     合わせる（mergeTags）。
 //   - 行の無い画像は、公開サーバーに無い。ギャラリーに要るものだけを、ファイルといっしょに送る（pushRemoteMedia）。ほかの画像の説明は、
@@ -391,7 +387,9 @@ func settledMedia(changes []SyncSettingChange, received []string, choices []Sync
 // ファイルのうちこの PC に無いものを取得の待ち行列に入れる。res は nil でもよい。
 //
 //   - この PC に無い画像は登録する。この PC で消した画像は登録しない（公開サーバーから消せていなくても）。
-//   - この PC で変えていない項目は公開サーバーの値にし、変えた項目とその記録は残す（設定の alignSettings と同じ）。反映の後（in.sent）は、
+//   - この PC で変えていない項目は公開サーバーの値にし、変えた項目とその記録は残す（設定の alignSettings と同じ）。最後にそろった値が
+//     分からず、公開サーバーと違う項目は、反映するときに尋ねるため残す。説明を送れない招待の PC では、尋ねても届けられず、残すと後の変更も
+//     受け取れなくなるため、つないでから・前の版から上げてから初めて比べたときに、公開サーバーの値にする。反映の後（in.sent）は、
 //     送った値を先に記録する。送った後に変えた項目は記録と違うため未反映のまま残り、公開サーバーの内容を残すと選んだ項目は、変えていない
 //     項目として公開サーバーの値になる。
 //   - ほかの PC が消した画像は、この PC の記事が使っているかもしれないため消さない。消えたことだけを覚え、最後にそろった説明はそのままに
@@ -422,7 +420,7 @@ func (s *Server) alignMedia(ctx context.Context, cfg remoteConfig, in mediaAlign
 		id, _, _ := parseConflictKey(conflictMedia, ch.Key)
 		sent[id] = append(sent[id], ch)
 	}
-	files := make(map[string][]string)
+	files, canSend := make(map[string][]string), s.canSendContent(cfg)
 	err := s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) error {
 		records, err := loadRemoteMedia(ctx, tx, ids)
 		if err != nil {
@@ -437,8 +435,9 @@ func (s *Server) alignMedia(ctx context.Context, cfg remoteConfig, in mediaAlign
 			return err
 		}
 		for _, id := range ids {
-			record := records[id]
+			record, recorded := records[id]
 			stale := record != in.records[id]
+			take := recorded && !record.OnServer.Valid && !canSend
 			record.ID = id
 			theirs, found := items[id]
 			row, exists := local[id]
@@ -472,7 +471,7 @@ func (s *Server) alignMedia(ctx context.Context, cfg remoteConfig, in mediaAlign
 				mine, server := row.meta(), theirs.meta()
 				for _, f := range mediaFields {
 					value, base := *f.value(&server), f.record(&record)
-					if own := f.value(&mine); f.same(*own, value) || base.Valid && f.same(*own, base.String) {
+					if own := f.value(&mine); take || f.same(*own, value) || base.Valid && f.same(*own, base.String) {
 						*own, *base = value, sql.NullString{String: value, Valid: true}
 					}
 				}

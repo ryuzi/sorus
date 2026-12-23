@@ -293,88 +293,164 @@ func TestPushTellsOnlyWhatArrived(t *testing.T) {
 	}
 }
 
-// migrateMedia は、PC の画像の記録を、前の版から移した直後（schemaV26）と同じ、公開サーバーにあるか確かめていないものにする。changed は、
-// 前の版で変えて、まだ送っていなかった画像（送っていない印のあったもの）の ID。
-func migrateMedia(t *testing.T, e *remoteEnv, changed ...string) {
+// upgradePC は、いまの設定と画像を持つ前の版の PC を、この版に上げる。記事は持たず、前の版の印も付けない。
+func upgradePC(t *testing.T, e *remoteEnv) *client {
 	t.Helper()
-	if _, err := e.local.db.Exec(`DELETE FROM remote_media;
-		INSERT INTO remote_media (media_id, alt, caption, ai_tags) SELECT id, alt, caption, ai_tags FROM media`); err != nil {
+	settings, err := e.local.server.readSiteSettings(t.Context(), e.local.db)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range changed {
-		if _, err := e.local.db.Exec(`UPDATE remote_media SET alt = NULL, caption = NULL, ai_tags = NULL WHERE media_id = ?`, id); err != nil {
-			t.Fatal(err)
-		}
+	rows := []string{"analytics_dashboard_url", ""} // 基本設定の画面で保存した。
+	for key, value := range settings {
+		rows = append(rows, key, value)
+	}
+	upgradeSite(t, e.local, e.local.server.loadRemoteConfig(), rows...)
+	return e.local.loggedIn(admin)
+}
+
+// setServerMedia は公開サーバーの画像 id の説明を変える。前の版の PC の反映は、変えていない画像の説明も送り、公開サーバーの説明を変えていた。
+func setServerMedia(t *testing.T, e *remoteEnv, id, alt, caption string) {
+	t.Helper()
+	if _, err := e.remote.db.Exec(`UPDATE media SET alt = ?, caption = ? WHERE id = ?`, alt, caption, id); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// 前の版から上げた直後、まだ公開サーバーにあるか確かめていない画像は、あってもなくても正しいことだけを出す。ギャラリーに要り、変えたのに
-// 送っていない画像は、取り込みを待たずに未反映として出し、1回の「公開サーバーへ反映する」で届く。そろっている画像や、届け先があるか
-// 分からない画像は出さない。
-func TestUncheckedMediaIsPendingOnlyWhenCertain(t *testing.T) {
+// 前の版では、ほかの PC の反映で公開サーバーの画像の説明が変わっても、この PC には知らされず、未反映の印も付かなかった。上げた後は、設定と
+// 同じく、違う項目だけを1度尋ね、選んだ内容が公開サーバーとどの PC にも届く。違いの無い PC では、何も出さず、尋ねない。
+func TestMediaUpgradeAsksAboutDifferentDescriptions(t *testing.T) {
 	t.Parallel()
 	p := newGalleryPCs(t, auth.RoleAdmin)
-	loose := p.admB.mustUpload("loose.png", "ギャラリーで使わない画像", "").ID
-	migrateMedia(t, p.b, loose)
-	expectDirty(t, p.b, "")
-
-	// 一度も送っていない、ギャラリーに要る画像。
-	added := p.admB.mustUpload("added.png", "新しい画像", "").ID
-	expectStatus(t, bulkTags(t, p.admB, `{"media_ids":["`+added+`"],"add_tags":["学校"]}`), http.StatusOK)
-	migrateMedia(t, p.b, loose, added)
-	expectDirty(t, p.b, "media")
-	if got, want := pushResult(t, p.admB, nil, http.StatusOK).Message, "フォトギャラリー／メディアを公開サーバーへ反映しました"; got != want {
-		t.Errorf("message = %q, want %q", got, want)
-	}
-	expectDirty(t, p.b, "")
-	expectServerMedia(t, p.a, added, "新しい画像", "", "学校")
-
-	// 公開サーバーにもある、ギャラリーの画像の説明。ほかの PC でも変えていれば、1回押すだけで尋ねる。
-	editMedia(t, p.a, p.admA, p.hall, url.Values{"alt": {"A の講堂"}})
+	own := p.admA.mustUpload("own.png", "この PC だけの、ギャラリーに出ない画像", "").ID
+	editMedia(t, p.a, p.admA, p.gate, url.Values{"alt": {"朝の正門"}, "caption": {"開門前"}})
 	pushToServer(t, p.admA)
-	editMedia(t, p.b, p.admB, p.hall, url.Values{"alt": {"B の講堂"}})
-	migrateMedia(t, p.b, p.hall)
-	expectDirty(t, p.b, "media")
-	conflicts := pushResult(t, p.admB, nil, http.StatusConflict).Conflicts
-	if got, want := conflictLabels(conflicts), []string{"画像「hall.png」の代替テキスト（alt）"}; !slices.Equal(got, want) {
+	setServerMedia(t, p.a, p.gate, "正門", "")    // B が、取り込まないまま反映して、古い説明に戻した。
+	setServerMedia(t, p.a, p.hall, "B の講堂", "") // B が、ふつうに変えた。
+	pullMedia(t, p.b)
+	p.admA, p.admB = upgradePC(t, p.a), upgradePC(t, p.b)
+	expectBanner(t, p.admB, false)
+	expectDirty(t, p.b, "")
+	expectBanner(t, p.admA, true)
+	expectDirty(t, p.a, "media")
+	expectPCMedia(t, p.a, p.gate, "朝の正門", "開門前", "学校")
+	expectPCMedia(t, p.a, p.hall, "講堂", "", "学校")
+	expectPendingMedia(t, p.a, p.gate, p.hall)
+
+	conflicts := pushResult(t, p.admA, nil, http.StatusConflict).Conflicts
+	want := []string{"画像「gate.png」の代替テキスト（alt）", "画像「gate.png」のキャプション", "画像「hall.png」の代替テキスト（alt）"}
+	if got := conflictLabels(conflicts); !slices.Equal(got, want) {
 		t.Fatalf("conflicts = %q, want %q", got, want)
 	}
-	pushResult(t, p.admB, choose(conflicts), http.StatusOK)
-	expectDirty(t, p.b, "")
+	pushResult(t, p.admA, choose(conflicts, want[2]), http.StatusOK)
+	expectDirty(t, p.a, "")
+	pushToServer(t, p.admA)
+	pullMedia(t, p.b)
+	for _, e := range []*remoteEnv{p.a, p.b} {
+		expectPCMedia(t, e, p.gate, "朝の正門", "開門前", "学校")
+		expectPCMedia(t, e, p.hall, "B の講堂", "", "学校")
+		expectDirty(t, e, "")
+	}
+	expectServerMedia(t, p.a, p.gate, "朝の正門", "開門前", "学校")
 	expectServerMedia(t, p.a, p.hall, "B の講堂", "", "学校")
+
+	// 公開サーバーに無い画像の説明は、届け先が無いので、変えても未反映に数えない。ギャラリーに要るようになれば、尋ねずに届く。
+	editMedia(t, p.a, p.admA, own, url.Values{"alt": {"直した画像"}})
+	expectDirty(t, p.a, "")
+	expectStatus(t, bulkTags(t, p.admA, `{"media_ids":["`+own+`"],"add_tags":["学校"]}`), http.StatusOK)
+	expectDirty(t, p.a, "media")
+	pushToServer(t, p.admA)
+	expectServerMedia(t, p.a, own, "直した画像", "", "学校")
+	expectDirty(t, p.a, "")
 }
 
-// 前の版から移した記録（schemaV26）は、公開サーバーにあると確かめるまで、そろったものとして扱わない。一度も送っていない画像の説明は、
-// 変えても未反映にならない。公開サーバーにあった画像は、この PC で変えていなければ公開サーバーの説明になり、変えていれば未反映になる。
-func TestMigratedMediaRecordsAreCheckedFirst(t *testing.T) {
+// 上げた後、招待の役割ごとの扱い。画像の説明を送れる編集者には、管理者と同じく、違うときだけ尋ねる。送れない書き手には、尋ねずに公開
+// サーバーの説明にする（この PC の説明を残しても、どこにも届かず、この後に公開サーバーで変わった説明も受け取れなくなる）。
+func TestMediaUpgradeByRole(t *testing.T) {
 	t.Parallel()
-	p := newGalleryPCs(t, auth.RoleAdmin)
-	own := p.admB.mustUpload("own.png", "この PC だけの画像", "").ID
-	migrateMedia(t, p.b)
-	editMedia(t, p.a, p.admA, p.gate, url.Values{"alt": {"A の正門"}})
-	pushToServer(t, p.admA)
-	editMedia(t, p.b, p.admB, own, url.Values{"alt": {"直した画像"}})
-	expectDirty(t, p.b, "")
-	editMedia(t, p.b, p.admB, p.hall, url.Values{"alt": {"B の講堂"}})
-	expectDirty(t, p.b, "media")
+	for _, role := range []auth.Role{auth.RoleEditor, auth.RoleWriter} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			p := newGalleryPCs(t, role)
+			p.admB = upgradePC(t, p.b)
+			expectBanner(t, p.admB, false)
+			expectStatus(t, p.admB.get("/admin/media"), http.StatusOK)
+			waitMedia(t, p.b)
+			expectDirty(t, p.b, "")
 
-	pullMedia(t, p.b)
-	expectPCMedia(t, p.b, p.gate, "A の正門", "", "学校")
-	expectPCMedia(t, p.b, own, "直した画像", "", "")
-	expectPendingMedia(t, p.b, p.hall)
-	pushToServer(t, p.admB)
-	expectServerMedia(t, p.a, p.hall, "B の講堂", "", "学校")
-	if n := p.b.local.countRows(`SELECT COUNT(*) FROM remote_media WHERE media_id = ? OR on_server IS NOT 1`, own); n != 0 {
-		t.Errorf("records that are not on the server = %d", n)
+			setServerMedia(t, p.a, p.gate, "公開中の正門", "")
+			p.admB = upgradePC(t, p.b)
+			expectBanner(t, p.admB, role == auth.RoleEditor)
+			expectStatus(t, p.admB.get("/admin/media"), http.StatusOK)
+			waitMedia(t, p.b)
+			if role == auth.RoleEditor {
+				expectPCMedia(t, p.b, p.gate, "正門", "", "学校")
+				pushChoosingThisPC(t, p.admB, "画像「gate.png」の代替テキスト（alt）")
+				expectServerMedia(t, p.a, p.gate, "正門", "", "学校")
+			} else {
+				expectPCMedia(t, p.b, p.gate, "公開中の正門", "", "学校")
+				// 比べた後に、この PC で変えた説明は残す。
+				editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"書き手の正門"}})
+				setServerMedia(t, p.a, p.hall, "公開中の講堂", "")
+				pullMedia(t, p.b)
+				expectPCMedia(t, p.b, p.gate, "書き手の正門", "", "学校")
+				expectPCMedia(t, p.b, p.hall, "公開中の講堂", "", "学校")
+			}
+			expectDirty(t, p.b, "")
+		})
 	}
+}
 
-	// ギャラリーに要る画像は、確かめる前でも送る。
-	expectStatus(t, bulkTags(t, p.admB, `{"media_ids":["`+own+`"],"add_tags":["学校"]}`), http.StatusOK)
-	if _, err := p.b.local.db.Exec(`INSERT INTO remote_media (media_id, alt, caption, ai_tags) VALUES (?, '直した画像', '', '')`, own); err != nil {
-		t.Fatal(err)
+// 前の版から上げた・つないだ後、公開サーバーとまだ一度も比べられていない間は、同じかもしれないものを、設定・カテゴリ・画像のどれも未反映と
+// 言わない。比べられたら、違うものと公開サーバーに無いものだけを出し、その後につながらなくなっても出し続ける。
+func TestNothingIsCalledUnsentBeforeTheFirstCheck(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"upgraded", "connected"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newGalleryPCs(t, auth.RoleAdmin)
+			s := p.b.local.server
+			cfg := s.loadRemoteConfig()
+			connect := func(cfg remoteConfig) {
+				t.Helper()
+				if err := s.saveRemoteConfig(cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			unreachable := cfg
+			unreachable.SyncPath = "/unreachable"
+			added := p.admB.mustUpload("added.png", "新しい画像", "").ID
+			expectStatus(t, bulkTags(t, p.admB, `{"media_ids":["`+added+`"],"add_tags":["学校"]}`), http.StatusOK)
+			if name == "upgraded" {
+				connect(unreachable)
+				p.admB = upgradePC(t, p.b)
+			} else {
+				connect(remoteConfig{})
+				connect(unreachable)
+			}
+			expectBanner(t, p.admB, false)
+			changeSetting(t, s, "site_name", "B の名前")
+			createCategoryOnPC(t, p.admB, fullCategoryValues("お知らせ", "news", "", "", ""))
+			editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の正門"}})
+			for range 2 {
+				expectBanner(t, p.admB, false)
+			}
+			expectDirty(t, p.b, "")
+
+			connect(cfg)
+			expectBanner(t, p.admB, true)
+			expectDirty(t, p.b, "general,category,media")
+			expectPendingMedia(t, p.b, p.gate)
+			connect(unreachable)
+			expectBanner(t, p.admB, true)
+			expectDirty(t, p.b, "general,category,media")
+
+			connect(cfg)
+			pushChoosingThisPC(t, p.admB, "画像「gate.png」の代替テキスト（alt）")
+			expectDirty(t, p.b, "")
+			expectServerMedia(t, p.a, p.gate, "B の正門", "", "学校")
+			expectServerMedia(t, p.a, added, "新しい画像", "", "学校")
+		})
 	}
-	pushToServer(t, p.admB)
-	expectServerMedia(t, p.a, own, "直した画像", "", "学校")
 }
 
 // 消した画像が公開サーバーに戻ったら（消す前のバックアップを復元したときなど）、その間に PC で変えた説明は、未反映に戻る。
@@ -474,7 +550,7 @@ func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
 				}
 			}
 			for name, forget := range map[string]func(){
-				"upgraded": func() { migrateMedia(t, p.b) },
+				"upgraded": func() { p.admB = upgradePC(t, p.b) },
 				"reconnected": func() {
 					connect(remoteConfig{})
 					// 接続を外したままの PC は、公開サーバーと関わりなく使える。

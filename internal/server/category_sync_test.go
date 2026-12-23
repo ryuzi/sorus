@@ -392,6 +392,7 @@ func TestCategorySyncRetryAfterLostResponse(t *testing.T) {
 	editCategoryOnPC(t, adm, e.local.db, "tmp", categoryValues("赤", "blue", ""))
 	deleteCategoryOnPC(t, adm, e.local.db, "green")
 
+	expectDirty(t, e, "category") // 反映の前に、公開サーバーと比べ終える（応答が届かなかった後に比べると、同じ内容なので未反映が消える）。
 	lost = true
 	expectStatus(t, adm.postJSON(testPushPath, nil, nil), http.StatusBadGateway)
 	expectDirty(t, e, "category")

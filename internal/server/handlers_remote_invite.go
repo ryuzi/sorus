@@ -134,7 +134,7 @@ func (s *Server) completeInviteJoin(c echo.Context, user *auth.User, cfg remoteC
 		return "", err
 	}
 	flash := s.syncRemoteAIOnJoin(c, cfg, info.Role)
-	s.checkNewRemote(c.Request().Context())
+	s.checkRemote(c.Request().Context())
 	s.StartRemoteBackgroundSync(user)
 	return flash, nil
 }

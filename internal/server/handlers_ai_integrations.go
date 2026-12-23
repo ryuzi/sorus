@@ -32,7 +32,8 @@ const (
 	// remoteSettingRevokeMCP は、公開サーバーの外部 AI 連携の取り消しを次の「公開サーバーへ反映する」で頼むかを保存する
 	// settings のキー（"1"）。公開サーバーが取り消しを受け付けたら消す。
 	remoteSettingRevokeMCP = "remote_revoke_mcp_pending"
-	// remoteSettingAIState は、最後に確かめた公開サーバーの AI 機能の状態（JSON。remoteAIState）。
+	// remoteSettingAIState は、最後に確かめた公開サーバーの AI 機能の状態（JSON。remoteAIState）。設定とカテゴリの状態を受け取るたびに
+	// 残し、接続先が変わると消すので、無ければ、公開サーバーとまだ比べていない（unsentKinds）。
 	remoteSettingAIState = "remote_ai_state"
 )
 

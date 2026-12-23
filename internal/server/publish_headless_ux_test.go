@@ -132,11 +132,14 @@ func TestDashboardAndPublishDeliverySummary(t *testing.T) {
 // 公開サーバーへの未反映は基本設定（general）だけでなくテーマ・サイト構成・メディアのどれでも remote_pending になる。
 func TestPublishSummaryAllStates(t *testing.T) {
 	t.Parallel()
-	// connect は、管理者の招待で公開サーバーにつないだ状態にする。
+	// connect は、管理者の招待で公開サーバーにつなぎ、その状態を受け取ったことのある状態にする。
 	adminToken := newSyncEnv(t).token("root", auth.RoleAdmin)
 	connect := func(t *testing.T, s *Server) {
 		t.Helper()
 		if err := s.saveRemoteConfig(remoteConfig{URL: "https://pub.example.jp", Token: adminToken}); err != nil {
+			t.Fatal(err)
+		}
+		if err := recordRemoteAIState(t.Context(), s.db, &SyncSiteState{}); err != nil {
 			t.Fatal(err)
 		}
 	}

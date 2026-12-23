@@ -248,9 +248,13 @@ func TestRemoteAnalyticsCache(t *testing.T) {
 	if got := todayViews(t, e.pc.get("/admin").Body); got != "157" {
 		t.Errorf("after reconnecting: today views = %s, want 157", got)
 	}
-	// 接続を変えた後は、未反映を出す前に、設定も一度だけ確かめ直す。
-	if n, m, f := e.counter.total(), e.counter.count(SyncActionAnalyticsReport), e.counter.count(SyncActionFetchSettings); n != 4 || m != 3 || f != 1 {
-		t.Errorf("after reconnecting: requests = %d, analytics_report = %d, fetch_settings = %d; want only 3 analytics_report and 1 fetch_settings", n, m, f)
+	// 接続を変えた後は、未反映を出す前に、設定と画像も一度だけ確かめ直す。
+	got := map[string]int{"all": e.counter.total()}
+	for _, action := range []string{SyncActionAnalyticsReport, SyncActionFetchSettings, SyncActionFetchMedia} {
+		got[action] = e.counter.count(action)
+	}
+	if want := map[string]int{"all": 5, SyncActionAnalyticsReport: 3, SyncActionFetchSettings: 1, SyncActionFetchMedia: 1}; !maps.Equal(got, want) {
+		t.Errorf("after reconnecting: requests = %v, want %v", got, want)
 	}
 }
 

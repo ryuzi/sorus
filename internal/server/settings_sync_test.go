@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
+
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/i18n"
@@ -566,7 +568,7 @@ func TestAIEnabledIsNotReceivedByOtherPCs(t *testing.T) {
 }
 
 // upgradeSite は env を、設定が rows（「キー, 値」の並び）の、前の版（v23 の DB。設定の表は v0.25.0 と同じ）から上げた sorus にする。cfg があれば、前の版の
-// うちから、その公開サーバーにつないでいる。
+// うちから、その公開サーバーにつないでいる。画像は env にあるものを、そのまま持つ。
 func upgradeSite(t *testing.T, env *testEnv, cfg remoteConfig, rows ...string) {
 	t.Helper()
 	db := newDBAt(t, env, 23)
@@ -578,14 +580,39 @@ func upgradeSite(t *testing.T, env *testEnv, cfg remoteConfig, rows ...string) {
 			t.Fatal(err)
 		}
 	}
+	copyMedia(t, env.db, db)
 	restoreInto(t, env, db)
 }
 
-// expectBanner は、管理画面を開いて、未反映のバナーが出るかを確かめる。上げた直後の最初の画面でも、公開サーバーと比べてから出す。
+// copyMedia は from の画像の記録を、前の版の DB to に写す（前の版の、送っていない説明の印は付けない）。
+func copyMedia(t *testing.T, from, to *sqlx.DB) {
+	t.Helper()
+	var file string
+	if err := from.Get(&file, `SELECT file FROM pragma_database_list WHERE name = 'main'`); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := to.Connx(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	const columns = `id, filename, path_original, path_large, path_medium, path_small, width, height, mime_type, alt, caption, ai_tags, created_at, taken_at`
+	for _, st := range [][]any{{`ATTACH DATABASE ? AS site`, file}, {`INSERT INTO media (` + columns + `) SELECT ` + columns + ` FROM site.media ORDER BY rowid`}, {`DETACH DATABASE site`}} {
+		if _, err := conn.ExecContext(t.Context(), st[0].(string), st[1:]...); err != nil {
+			t.Fatalf("%s: %v", st[0], err)
+		}
+	}
+}
+
+// expectBanner は、ダッシュボードを開いて、未反映のバナーと「反映待ち」が出るかを確かめる。上げた直後の最初の画面でも、公開サーバーと
+// 比べてから出す。
 func expectBanner(t *testing.T, adm *client, want bool) {
 	t.Helper()
-	if got := strings.Contains(adm.get("/admin").Body, `id="remote-dirty-banner"`); got != want {
-		t.Errorf("unsent changes on the first screen = %v, want %v", got, want)
+	body := adm.get("/admin").Body
+	for _, mark := range []string{`id="remote-dirty-banner"`, `data-publish-state="remote_pending"`} {
+		if got := strings.Contains(body, mark); got != want {
+			t.Errorf("%s on the first screen = %v, want %v", mark, got, want)
+		}
 	}
 }
 

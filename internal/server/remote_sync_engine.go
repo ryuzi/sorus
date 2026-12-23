@@ -204,12 +204,19 @@ func (st *remoteSyncState) forgetPulls() {
 	clear(st.inflight)
 }
 
-// checkNewRemote は、つないだばかりの公開サーバーの設定・カテゴリと画像を取り込む。確かめるまでは、公開サーバーと同じものも未反映に見え、
-// 書き手はこの PC だけの画像も消せないため、次の画面を出す前に、画面を開いたときと同じ長さだけ待つ。
-func (s *Server) checkNewRemote(ctx context.Context) {
+// checkRemote は、公開サーバーの設定・カテゴリと画像を取り込み、この PC のものと比べる。つないでから・起動してから・バックアップを戻してから
+// 初めてなら、次の画面に出せるよう、画面を開いたときと同じ長さだけ終わりを待つ。つながらない間に開いた画面を何度も待たせないよう、2度目
+// からは待たない。
+func (s *Server) checkRemote(ctx context.Context) {
+	firstSettings, firstMedia := !s.remoteSync.pulled(remoteJobSettingsPull), !s.remoteSync.pulled(remoteJobMediaPull)
 	media := s.startRemoteMediaPull()
-	s.refreshSiteSettings(ctx)
-	waitRemotePull(ctx, media, remoteMediaViewWait)
+	settings := s.startRemotePull(remoteJobSettingsPull, s.startSettingsPull)
+	if firstSettings {
+		waitRemotePull(ctx, settings, remoteSettingsViewWait)
+	}
+	if firstMedia {
+		waitRemotePull(ctx, media, remoteMediaViewWait)
+	}
 }
 
 // waitRemotePull は startRemotePull の終わり done（nil なら待たない）を limit まで待つ。間に合わなければ、画面はこの PC にあるもので

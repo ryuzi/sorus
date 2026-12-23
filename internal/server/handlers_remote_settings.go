@@ -96,9 +96,11 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	sender := s.remoteSenderFor(currentUser(c), cfg)
-	kinds, items := sender.kinds(s.remoteDirty(ctx)), sender.articles(s.activeRemoteDirtyArticles())
+	// まだ公開サーバーと比べていないものも、先に比べずに送る。違いは公開サーバーが受け取るときに確かめ、応答でそろう。
+	kinds, unchecked := s.unsentKinds(ctx)
+	items := sender.articles(s.activeRemoteDirtyArticles())
 	result := &settingsPushResult{status: http.StatusOK}
-	if len(kinds) > 0 || len(items) == 0 {
+	if unchecked || len(sender.kinds(kinds)) > 0 || len(items) == 0 {
 		result, err = s.pushRemoteChanges(c, cfg, sender, choices)
 		if err != nil && len(items) == 0 {
 			return err
@@ -112,7 +114,8 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 		// カテゴリの反映で、送り直しを待つ記事の照合の基準が進んでいることがある（advanceRemoteBaselines）。
 		s.retryRemoteDirtyArticles(c, cfg, sender.articles(s.activeRemoteDirtyArticles()))
 	}
-	result.DirtySettings = sender.kinds(s.remoteDirty(ctx))
+	kinds, _ = s.unsentKinds(ctx)
+	result.DirtySettings = sender.kinds(kinds)
 	result.DirtyArticles = summarizeRemoteDirtyArticles(lang, sender.articles(s.activeRemoteDirtyArticles()))
 	if len(items) > 0 && len(result.Conflicts) == 0 && s.remotePublishActive() {
 		note := i18n.Translate(lang, "remote_dirty_articles_done")

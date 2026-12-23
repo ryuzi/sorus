@@ -97,38 +97,14 @@ func TestMigrateV22ToleratesExistingColumnAndTable(t *testing.T) {
 	}
 }
 
-// 画像ごとの印の無い版（v0.20.0 まで）は、画像のどれかが未反映だという印だけを持つ。v22 は、どの画像かが分からないため、すべての画像に印を
-// 付ける。読めない形の印も、画像が未反映かもしれないものとして扱う。
-func TestMigrateV22MarksMediaOfUnsentKind(t *testing.T) {
-	for _, tc := range []struct {
-		dirty string
-		want  int
-	}{
-		{"", 0}, {`["general"]`, 0}, {`["general","media"]`, 2}, {`general,media`, 2}, {`["media"`, 2},
-	} {
-		db := openMigratedTo(t, "v21.db", 21)
-		mustExec(t, db, `INSERT INTO media (id, filename, path_original, mime_type) VALUES
-			('a', 'a.jpg', 'uploads/a-original.webp', 'image/webp'), ('b', 'b.jpg', 'uploads/b-original.webp', 'image/webp')`)
-		mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_dirty_settings', ?)`, tc.dirty)
-		if err := MigrateTo(db, 22); err != nil {
-			t.Fatalf("Migrate v21 -> v22: %v", err)
-		}
-		var marked int
-		if err := db.Get(&marked, `SELECT COUNT(*) FROM media WHERE local_dirty_meta = 1`); err != nil || marked != tc.want {
-			t.Errorf("mark %q: marked media = %d (%v), want %d", tc.dirty, marked, err, tc.want)
-		}
-	}
-}
-
-// v26 は、接続しているサイトの画像を、公開サーバーにあるとは分かっていないもの（on_server が NULL）として記録する。送っていない説明の印の
-// あった画像だけは、最後にそろった説明も分からない。前の版（v0.25.0）で画像の説明を1つ変え、設定にも画像が未反映だという印が残っていても、
-// 印の無い画像は、そろったものとして移す（公開サーバーと違っても、尋ねずに受け取る）。
+// v26 は、接続しているサイトの画像を、公開サーバーにあるかも、最後にそろった説明も分からないものとして記録する（つないだばかりの PC と同じ）。
+// 前の版の、送っていない説明の印があったかによらない。
 func TestMigrateV26RecordsMediaAsUnchecked(t *testing.T) {
 	for _, tt := range []struct {
 		connected bool
 		want      []string
 	}{
-		{connected: true, want: []string{"changed|?|?|?|?", "sent|代替|説明|花, 春|?"}},
+		{connected: true, want: []string{"changed|?|?|?|?", "sent|?|?|?|?"}},
 		{want: []string{}},
 	} {
 		db := openMigratedTo(t, "v22.db", 22)
