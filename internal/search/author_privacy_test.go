@@ -47,7 +47,7 @@ func scholarly(id, title, html string) *article.Article {
 // 執筆者名を表示しない公開サイトの検索では、通常の記事を著者名だけで一致させない。
 // タイトル・本文・カテゴリの一致や、著者を公開している論文記事の著者名での一致は変わらない。
 func TestSearchHideAuthorIgnoresAuthorOfNormalArticles(t *testing.T) {
-	x := newTestIndex(t)
+	x := newCategorizedIndex(t)
 	// mustIndex は著者「山田太郎」、カテゴリ「サークル紹介」で登録する。
 	mustIndex(t, x, published("normal", "新歓合宿のお知らせ", "<p>長野で合宿をします。</p>"))
 	mustIndex(t, x, published("town", "山田町の夏祭り", "<p>屋台が並んだ。</p>"))

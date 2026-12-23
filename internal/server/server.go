@@ -1456,17 +1456,12 @@ func (s *Server) indexArticle(id string) error {
 	} else if err != nil {
 		return err
 	}
-	var names struct {
-		Author   string `db:"author_name"`
-		Category string `db:"category_name"`
-	}
-	err = s.db.Get(&names, `SELECT
-		COALESCE((SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?), '') AS author_name,
-		COALESCE((SELECT name FROM categories WHERE id = ?), '') AS category_name`, a.AuthorID, a.CategoryID)
+	var author string
+	err = s.db.Get(&author, `SELECT COALESCE((SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?), '')`, a.AuthorID)
 	if err != nil {
 		return err
 	}
-	return s.search.IndexArticle(a, names.Author, names.Category)
+	return s.search.IndexArticle(a, author)
 }
 
 // csrfToken は現在のリクエストの CSRF トークンを返す。

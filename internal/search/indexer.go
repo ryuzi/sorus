@@ -1,6 +1,7 @@
 // Package search は Bleve v2 と CJK バイグラムによる日本語全文検索を提供する。
 // 辞書を使わないため CGO 不要で、未知語・造語も検索漏れしない。
 // インデックスには公開記事だけを登録し、公開日時が未来の記事は検索時に除外する。
+// カテゴリはインデックスに持たず、検索のたびに DB から引く（category.go）。
 package search
 
 import (
@@ -37,8 +38,8 @@ const (
 	docType = "article"
 
 	// currentMappingVersion はインデックスマッピングのバージョン。
-	// lang フィールドの追加に伴い v2、scholarly フィールドの追加に伴い v3 へ更新。
-	currentMappingVersion = "3"
+	// lang フィールドの追加に伴い v2、scholarly フィールドの追加に伴い v3、category フィールドの削除に伴い v4 へ更新。
+	currentMappingVersion = "4"
 
 	// syncBatchSize は SyncFromDB で1回のバッチにまとめる記事数。
 	syncBatchSize = 200
@@ -51,7 +52,6 @@ type IndexedArticle struct {
 	Slug        string    `json:"slug"`
 	Content     string    `json:"content"` // HTML タグを除去したプレーンテキスト
 	Excerpt     string    `json:"excerpt"`
-	Category    string    `json:"category"`
 	Author      string    `json:"author"`
 	PublishedAt time.Time `json:"published_at"`
 	// Kind は記事の種類（post / page）。検索結果のリンク先（/articles/<slug> か /<slug>）を決める。
@@ -68,6 +68,8 @@ type Index struct {
 	idx bleve.Index
 	// now は検索で公開日時を迎えたかを判定する時計（SetNow）。未設定なら time.Now を使う。
 	now atomic.Pointer[func() time.Time]
+	// db は SyncFromDB に渡された DB。検索のたびにカテゴリを引く（category.go）。
+	db atomic.Pointer[sqlx.DB]
 }
 
 // SetNow は fn を、検索で公開日時を迎えたかを判定する時計にする（サーバーの時計と揃え、予約中の記事を公開日時まで
@@ -141,7 +143,7 @@ func NewMemIndex() (*Index, error) {
 }
 
 // newMapping は記事ドキュメントのマッピングを構築する。
-// 全文検索対象はタイトル・本文・抜粋・カテゴリ・著者で、ID・スラッグ・種類は表示用に保存のみ行う。
+// 全文検索対象はタイトル・本文・抜粋・著者で、ID・スラッグ・種類は表示用に保存のみ行う。
 // 論文記事かどうか（scholarly）は検索条件にだけ使い、保存しない。
 func newMapping() (*mapping.IndexMappingImpl, error) {
 	m := bleve.NewIndexMapping()
@@ -198,14 +200,14 @@ func newMapping() (*mapping.IndexMappingImpl, error) {
 
 // IndexArticle は記事をインデックスに登録・更新する。
 // 公開状態でない記事（下書き・論理削除）はインデックスから削除する。
-func (x *Index) IndexArticle(a *article.Article, authorName, categoryName string) error {
+func (x *Index) IndexArticle(a *article.Article, authorName string) error {
 	if a == nil || a.ID == "" {
 		return errors.New("search: index article: missing article id")
 	}
 	if !indexable(a) {
 		return x.DeleteArticle(a.ID)
 	}
-	doc, err := toDoc(a, authorName, categoryName)
+	doc, err := toDoc(a, authorName)
 	if err != nil {
 		return fmt.Errorf("search: index article %s: %w", a.ID, err)
 	}
@@ -223,26 +225,24 @@ func (x *Index) DeleteArticle(id string) error {
 	return nil
 }
 
-// syncRow は SyncFromDB で読む記事と著者名・カテゴリ名。
+// syncRow は SyncFromDB で読む記事と著者名。
 type syncRow struct {
 	article.Article
-	AuthorName   string `db:"author_name"`
-	CategoryName string `db:"category_name"`
+	AuthorName string `db:"author_name"`
 }
 
 // SyncFromDB は DB の公開記事を全件インデックスし、公開記事でなくなったドキュメントを削除する。
-// 起動時の初期化やインデックス破損時の再構築に使う。
+// 起動時の初期化やインデックス破損時の再構築に使う。以後の検索は、カテゴリをこの db から引く。
 func (x *Index) SyncFromDB(ctx context.Context, db *sqlx.DB) error {
+	x.db.Store(db)
 	rows, err := db.QueryxContext(ctx, `SELECT a.id, a.title, a.slug, a.content_markdown, a.content_html,
 			a.excerpt, a.featured_image_url, a.author_id, a.category_id, a.status, a.locked_by, a.locked_at,
 			a.published_at, a.created_at, a.updated_at, a.kind,
 			a.doi, a.journal_name, a.conference_name, a.co_authors,
 			COALESCE(NULLIF(a.lang, ''), 'ja') AS lang,
-			COALESCE(NULLIF(u.display_name, ''), u.username, '') AS author_name,
-			COALESCE(c.name, '') AS category_name
+			COALESCE(NULLIF(u.display_name, ''), u.username, '') AS author_name
 		FROM articles a
 		LEFT JOIN users u ON u.id = a.author_id
-		LEFT JOIN categories c ON c.id = a.category_id
 		WHERE a.status = ? AND a.published_at IS NOT NULL`, article.StatusPublished)
 	if err != nil {
 		return fmt.Errorf("search: sync: query: %w", err)
@@ -256,7 +256,7 @@ func (x *Index) SyncFromDB(ctx context.Context, db *sqlx.DB) error {
 		if err := rows.StructScan(&r); err != nil {
 			return fmt.Errorf("search: sync: scan: %w", err)
 		}
-		doc, err := toDoc(&r.Article, r.AuthorName, r.CategoryName)
+		doc, err := toDoc(&r.Article, r.AuthorName)
 		if err != nil {
 			return fmt.Errorf("search: sync: article %s: %w", r.ID, err)
 		}
@@ -333,9 +333,8 @@ func indexable(a *article.Article) bool {
 	return a.Status == article.StatusPublished && a.PublishedAt != nil
 }
 
-// toDoc は記事をインデックスのドキュメントにする。ページは公開サイトでカテゴリ・著者を出さないため、
-// それらの名前では検索に一致させない。
-func toDoc(a *article.Article, authorName, categoryName string) (*IndexedArticle, error) {
+// toDoc は記事をインデックスのドキュメントにする。ページは公開サイトで著者を出さないため、著者名では検索に一致させない。
+func toDoc(a *article.Article, authorName string) (*IndexedArticle, error) {
 	body := a.ContentHTML
 	if body == "" && strings.TrimSpace(a.ContentMarkdown) != "" {
 		rendered, err := markdown.Render(a.ContentMarkdown)
@@ -349,7 +348,7 @@ func toDoc(a *article.Article, authorName, categoryName string) (*IndexedArticle
 		kind = article.KindPost
 	}
 	if kind == article.KindPage {
-		authorName, categoryName = "", ""
+		authorName = ""
 	}
 	lang := a.Lang
 	if lang == "" {
@@ -361,7 +360,6 @@ func toDoc(a *article.Article, authorName, categoryName string) (*IndexedArticle
 		Slug:        a.Slug,
 		Content:     htmlToText(body),
 		Excerpt:     a.Excerpt,
-		Category:    categoryName,
 		Author:      authorName,
 		PublishedAt: a.PublishedAt.UTC(),
 		Kind:        string(kind),

@@ -262,7 +262,7 @@ func (im *Importer) ImportExport(ctx context.Context, exp *Export) (*Summary, er
 			if c.article.Status != article.StatusPublished {
 				continue
 			}
-			if err := im.index.IndexArticle(c.article, c.authorName, c.categoryName); err != nil {
+			if err := im.index.IndexArticle(c.article, c.authorName); err != nil {
 				im.warnf(sum, "記事「%s」の検索インデックス登録に失敗しました: %v", c.article.Title, err)
 				indexErrs = append(indexErrs, fmt.Errorf("article %q: %w", c.article.Title, err))
 				continue
@@ -363,9 +363,8 @@ func (im *Importer) localizeZipImages(exp *Export, cache map[string]fetchResult,
 
 // createdArticle はコミット後に検索インデックスへ登録する記事。
 type createdArticle struct {
-	article      *article.Article
-	authorName   string
-	categoryName string
+	article    *article.Article
+	authorName string
 }
 
 type userRef struct {
@@ -609,7 +608,7 @@ func (tx *txWriter) writeArticle(it *pending, defaultAuthor string, account *use
 			tx.sum.Redirects++
 		}
 	}
-	return createdArticle{article: a, authorName: author.displayName, categoryName: cat.name}, false, nil
+	return createdArticle{article: a, authorName: author.displayName}, false, nil
 }
 
 // account は ID が id の既存のユーザーを返す。見つからなければエラーにする（作成はしない）。

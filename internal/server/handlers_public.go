@@ -2130,8 +2130,7 @@ func (s *Server) hideUnshownSearchAuthors(ctx context.Context, res *search.Searc
 	return nil
 }
 
-// localizeSearchCategories は検索結果のカテゴリ名を言語 lang の表示名にする。全文検索の索引は日本語の名前で
-// 照合するため、表示のときに置き換える。
+// localizeSearchCategories は検索結果のカテゴリ名（search は日本語の名前を付ける）を言語 lang の表示名にする。
 func (s *Server) localizeSearchCategories(ctx context.Context, res *search.SearchResult, lang string) error {
 	if res == nil || len(res.Hits) == 0 {
 		return nil
