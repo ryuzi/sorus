@@ -188,7 +188,7 @@
   }
 
   // --- 公開サーバーへの未反映バナー（layout.html の #remote-dirty-banner） ---
-  // バナーは公開サーバーへ反映できる管理者の画面にだけある。項目の名前は #remote-dirty-items の
+  // バナーは公開サーバーへ送れる人の画面にだけある。項目の名前は #remote-dirty-items の
   // data-remote-dirty-label-<key> から、区切りは data-remote-dirty-sep から引く。
   var remoteDirty = {
     add: function (key) {
