@@ -47,6 +47,7 @@
 | フォルダ | ローカルファイル | 書き出すだけ。Zip でのダウンロード（`/admin/publish/zip`）もできる |
 
 * **差分**: 前回送ったファイルのマニフェストと比べ、変わったファイルだけを送る。下書きに戻した記事など、要らなくなったファイルは sorus が前に送ったものだけを消す。アップロード先のフォルダの外には書き込まない。
+* **まだ反映していない変更**（`reader_content.go`）: 書き出すサイトのうち、利用者が変えられて読者に見えるもの（設定・記事・添付資料・カテゴリ・ギャラリーの画像の説明とタグ・出している著者名）の印（SHA-256）を、書き出す直前に取り、反映が成功したら `publish_reflected_content` に保存する。今の印と違えば未反映（`staticChangesPending`）。足す・変える・消すを区別せず、元に戻せば未反映でなくなる。ほかのサイトが表示するときは、記事データに出ない設定（`shownInPages`）を数えない。何を数えるかは、`TestStaticPendingFollowsWhatReadersSee` が実際の書き出しと比べて確かめる。
 * **公開サイトの URL の確認**: 公開サイトの URL が未設定、またはこの PC の中のアドレス（`localhost` など）のときは、書き出さずに止め、「公開サイトのURL」の入力欄へのリンクを返す（CLI の `sorus export` は警告だけ）。
 * **Cloudflare Pages の初回反映**: 保存済みのマニフェストが無いときは、先に本番の版を調べ、公開中のサイトがあれば `publish.ErrLiveSite` で止めて「置き換える」かを尋ねる（`POST /admin/publish/replace-site` で次の1回だけ許可する）。空のプロジェクトはそのまま反映する。
 * **フォルダの初回反映**: 保存済みのマニフェストが無いときは、書き込む前に `publish.CheckFolderTopPage` でフォルダ直下の `index.html` を `Lstat` で調べ、あれば（ファイル・シンボリックリンク）`publish.ErrLiveSite` で止めて、Cloudflare Pages と同じ「置き換える」の確認（公開先の `destinationID` ごと、次の1回だけ）を使う。フォルダが無い・空・`index.html` が無いときは尋ねない。`index.html` がフォルダなら `publish.ErrTopPageIsFolder` で何も書かずに止める。2回目からは確かめず、いつもどおりマニフェストで上書き・削除する。
