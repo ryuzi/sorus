@@ -197,7 +197,7 @@ func (s *Server) remoteMediaFor(ctx context.Context, tags []string, limit int) (
 }
 
 // pushGallery は、記事の公開と一括同期のときに、tags のギャラリーを公開サーバーにそろえる。この PC で変えた説明のうち、そのギャラリーの
-// 画像（タグを外した画像を含む）のものを送ってから、公開サーバーに無い画像を送る。ほかの PC でも変えていた項目は送らずに未反映のまま残し
+// 画像（タグを外した画像を含む）のものを送ってから、公開サーバーに無い画像を送る。どちらの内容にするかを選ぶ項目は送らずに未反映のまま残し
 // （「公開サーバーへ反映する」で選んでもらう）、残したかを conflicted で返す。
 func (s *Server) pushGallery(ctx context.Context, cfg remoteConfig, tags []string, limit int, onProgress func(done int)) (conflicted bool, err error) {
 	pending, err := s.pendingRemoteChanges(ctx, cfg)

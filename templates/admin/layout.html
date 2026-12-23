@@ -135,8 +135,9 @@
     </form>
   </dialog>
 
-  {{/* 「公開サーバーへ反映する」で、ほかの PC でも変えた項目が重なったときに、項目ごとにどちらの内容にするかを選ぶ画面。
-       static/js/remote_sync.js が項目を並べる。どちらを選んでも、もう一方の人の変更は消えるため、初めはどちらも選ばず、項目ごとに必ず
+  {{/* 「公開サーバーへ反映する」で、公開サーバーとこの PC のどちらの内容にするかを、項目ごとに選ぶ画面。両方で変えたときのほか、つないだ・
+       前の版から上げた後に初めて比べて違ったときにも開く（この PC では何も変えていないこともある）。
+       static/js/remote_sync.js が項目を並べる。どちらを選んでも、もう一方の内容は消えるため、初めはどちらも選ばず、項目ごとに必ず
        選んでもらう（required。選んでいない項目があれば、押したときにブラウザがその項目へ移して知らせる）。 */}}
   {{if .RemoteCanPush}}
   <dialog id="settings-conflict-modal" class="ai-modal settings-conflict w-[min(46rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="settings-conflict-title" aria-describedby="settings-conflict-desc">

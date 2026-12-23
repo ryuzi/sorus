@@ -592,7 +592,7 @@ func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
 	}
 }
 
-// 記事の公開と一括同期も、その記事のギャラリーの画像の説明を送る。ほかの PC でも変えていた項目は、尋ねる画面が無いため送らずに未反映のまま
+// 記事の公開と一括同期も、その記事のギャラリーの画像の説明を送る。どちらの内容にするかを選ぶ項目は、尋ねる画面が無いため送らずに未反映のまま
 // 残し、一括同期ではそのことを伝える。
 func TestPublishingLeavesConflictingMediaUnsent(t *testing.T) {
 	t.Parallel()
@@ -618,7 +618,7 @@ func TestPublishingLeavesConflictingMediaUnsent(t *testing.T) {
 	expectStatus(t, p.admB.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
 	st := waitRemoteBulk(t, p.admB)
 	if st.Outcome != remoteBulkPartial || len(st.Failures) != 1 || st.Failures[0].Kind != "gallery" ||
-		!strings.Contains(st.Failures[0].Message, "ほかの PC でも変えた項目があります") {
+		!strings.Contains(st.Failures[0].Message, "どちらの内容にするかを選ぶ項目があります") {
 		t.Errorf("bulk sync = %+v", st)
 	}
 	check()

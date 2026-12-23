@@ -579,9 +579,9 @@ type SyncImage struct {
 
 // SyncSettings は sync_settings で送る、PC で変えた設定・カテゴリと画像の説明。送らなかった項目は変わらない。
 //
-// 公開サーバーは、どの変更も保存と同じトランザクションの中で今の値と比べ、PC が最後にそろえた値（Base）から公開サーバーでも変わって
-// いて、値が違うもの（重なり）が1つでもあれば、何も変えずに 409（SyncSettingsConflictCode）と重なりの一覧を返す。PC は利用者が
-// 選んだ結果を Choices に付けて送り直す。
+// 公開サーバーは、どの変更も保存と同じトランザクションの中で比べ、公開サーバーの今の値が、届いた値と違い、PC が最後にそろえた値（Base）
+// とも違う（Base が無いときを含む）もの（重なり）が1つでもあれば、何も変えずに 409（SyncSettingsConflictCode）と重なりの一覧を返す。
+// PC は利用者が選んだ結果を Choices に付けて送り直す。
 type SyncSettings struct {
 	// Changes は変えた設定（site_settings.go の siteSettings の項目）。
 	Changes []SyncSettingChange `json:"changes,omitempty"`
@@ -613,7 +613,7 @@ type SyncSettingChange struct {
 	Base *string `json:"base,omitempty"`
 }
 
-// SyncSettingsConflictCode は、PC で変えた項目を公開サーバーでも変えていたため、何も変えなかった 409 の応答の code。応答の conflicts に
+// SyncSettingsConflictCode は、どちらの内容にするかを選んでもらう項目（重なり）があるため、何も変えなかった 409 の応答の code。応答の conflicts に
 // 重なりの一覧（SyncConflict）を入れる。
 const SyncSettingsConflictCode = "settings_conflict"
 

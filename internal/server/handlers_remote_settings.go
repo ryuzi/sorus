@@ -22,7 +22,7 @@ import (
 )
 
 // 「公開サーバーへ反映する」（共通バナーの1つのボタン）の PC 側。この PC で変えた設定・カテゴリと画像の説明だけを、公開サーバーと最後に
-// そろった値を添えて送る（remote_settings.go の pendingRemoteChanges）。ほかの PC でも同じ項目を変えていれば、公開サーバーは何も変えずに重なりを返し、
+// そろった値を添えて送る（remote_settings.go の pendingRemoteChanges）。どちらの内容にするかを決められない項目があれば、公開サーバーは何も変えずに重なりを返し、
 // 画面（layout.html の #settings-conflict-modal）で項目ごとに選んでもらって送り直す。
 
 // settingsPushChoice は、重なりの画面で利用者が1つの項目について選んだ結果。
@@ -45,7 +45,7 @@ type settingsPushResult struct {
 	RemoteStatus  int                       `json:"remote_status"`
 	DirtySettings []string                  `json:"dirty_settings"`
 	DirtyArticles remoteDirtyArticleSummary `json:"dirty_articles"`
-	// Conflicts は、ほかの PC でも変えていて、どちらの内容にするかを選んでもらう項目。あれば何も変わっていない。
+	// Conflicts は、どちらの内容にするかを選んでもらう項目。あれば何も変わっていない。
 	Conflicts []settingsConflict `json:"conflicts,omitempty"`
 	// NotSent は公開サーバーに何も送っていない、または公開サーバーが断ったため、何も変わっていないか。
 	NotSent bool `json:"not_sent,omitempty"`

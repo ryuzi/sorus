@@ -23,7 +23,7 @@ import (
 // 公開サーバー側の、設定・カテゴリと画像の説明の受け渡し（同期 API の fetch_settings・sync_settings と、fetch_published の最初のページ）。
 //
 // PC は変えた項目だけを、最後にそろった値を添えて送ってくる。送られていない項目には触れない。どの項目も保存と同じトランザクションの中で
-// 今の値と比べ、ほかの PC が先に変えていれば（重なり）、何も変えずに一覧を返して PC の利用者に選んでもらう（conflictCheck）。
+// 今の値と比べ、どちらの内容にするかを決められない項目（重なり）があれば、何も変えずに一覧を返して PC の利用者に選んでもらう（conflictCheck）。
 // PC 側は remote_settings.go（設定）・remote_categories.go（カテゴリ）・media_descriptions.go（画像の説明とタグ）。
 
 // readSiteState は、招待 claims の PC に返す設定とカテゴリの今の状態を、1つの時点のものとして読む。記事の印は、その PC が読める記事の
@@ -240,7 +240,7 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 	}
 	if len(check.found) > 0 {
 		return echo.NewHTTPError(http.StatusConflict, map[string]any{
-			"message": "ほかの PC でも同じ項目が変わっています", "code": SyncSettingsConflictCode, "conflicts": check.found,
+			"message": "どちらの内容にするかを選ぶ項目があります", "code": SyncSettingsConflictCode, "conflicts": check.found,
 		})
 	}
 

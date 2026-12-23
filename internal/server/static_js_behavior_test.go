@@ -330,7 +330,7 @@ async function settingsConflictScenario() {
   assert.deepStrictEqual(p.toasts, []);
   assert.ok(p.result.hidden && p.byID("remote-dirty-banner").hidden, "nothing is left to tell");
 
-  // 重なった項目だけを並べ、初めはどちらも選ばない（どちらかを選んでおくと、そのまま押したときに片方の人の変更が黙って消える）。
+  // 重なった項目だけを並べ、初めはどちらも選ばない（どちらかを選んでおくと、そのまま押したときに片方の内容が黙って消える）。
   p = conflictPage();
   const name = conflict("site_name", "サイト名", "A の名前", "B の名前");
   const image = conflict("site_og_image", "共有画像", "", "", { note: "細かな違い", icon: true, picture: "data:which", server: { text: "公開中", image: "data:a" }, local: { text: "この PC" } });

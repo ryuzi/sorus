@@ -224,7 +224,7 @@
     });
   }
 
-  // chooseConflicts は、ほかの PC でも変えた項目 conflicts を並べ、項目ごとに「公開サーバーの内容」と「この PC の内容」のどちらにするかを
+  // chooseConflicts は、どちらの内容にするかを決められない項目 conflicts を並べ、項目ごとに「公開サーバーの内容」と「この PC の内容」のどちらにするかを
   // 選んでもらう（layout.html の #settings-conflict-modal）。選んだ結果を、やめたときは null を返す。again は、選んでいる間に内容が
   // 変わったためもう一度尋ねるか。
   function chooseConflicts(conflicts, again) {
