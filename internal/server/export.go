@@ -590,7 +590,12 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 
 	// 5. フィード・サイトマップなど、サイトに1つずつのファイルの書き出し
 	if readerPages {
-		for _, f := range []string{"/feed.xml", "/sitemap.xml", "/llms.txt", "/llms-full.txt", "/robots.txt", "/manifest.json", "/sw.js"} {
+		files := []string{"/sitemap.xml", "/llms.txt", "/llms-full.txt", "/robots.txt", "/manifest.json", "/sw.js"}
+		// フィードは言語ごと。英語のフィードは、ほかの /en のページと同じく多言語対応が ON のときに書き出す。
+		for _, lang := range langs {
+			files = append(files, feedPath(lang))
+		}
+		for _, f := range files {
 			if err := saveURL(f, filepath.Join(outDir, strings.TrimPrefix(f, "/"))); err != nil {
 				return fmt.Errorf("export: %s: %w", strings.TrimPrefix(f, "/"), err)
 			}
@@ -664,8 +669,8 @@ func (s *Server) exportInto(ctx context.Context, outDir string, override *themeO
 
 // exportLangPages は言語 lang のページ一式（トップ・検索ページ・記事の一覧・記事・固定ページ・カテゴリページと、一覧の
 // ページ送り）を outDir に書き出す。英語は en/ の下に置く。front は lang のトップに出す固定ページのスラッグ（無ければ空で、
-// トップは frontCategory の新着記事の一覧）。一覧のページ数とカテゴリページを書き出す条件は、公開サーバーの一覧と同じ
-// publicListCondition で決める（publishedPostCountByLang・publicCategoriesByLang）。saveURL は内部要求の応答を書き出す。
+// トップは frontCategory の新着記事の一覧）。一覧のページ数は公開サーバーの一覧と同じ publicListCondition で数え
+// （publishedPostCountByLang）、書き出すカテゴリページは categoryPagesByLang で決める。saveURL は内部要求の応答を書き出す。
 // ページが使う動的 OGP 画像は、同じ記事・固定ページについて exportHeadlessData が集める。
 func (s *Server) exportLangPages(ctx context.Context, outDir, lang, front string, frontCategory int64, baseURL string,
 	saveURL func(urlPath, targetFile string) error, rep *ExportReport) error {
@@ -779,8 +784,8 @@ func (s *Server) exportLangPages(ctx context.Context, outDir, lang, front string
 		}
 	}
 
-	// その言語の公開記事があるカテゴリのページ（ナビゲーション・言語の切り替えが指すものと同じ）。
-	cats, err := s.publicCategoriesByLang(ctx, lang)
+	// カテゴリページ（ナビゲーション・言語の切り替え・サイト構成のリンクが指すもの）。
+	cats, err := s.categoryPagesByLang(ctx, lang)
 	if err != nil {
 		return fmt.Errorf("export: list %scategories: %w", label, err)
 	}
@@ -911,8 +916,11 @@ type searchIndexEntry struct {
 	// Kind は記事の種類（post・page）。ページには日付・カテゴリを出さない。
 	Kind string `json:"kind"`
 	// Lang は記事の言語コード（ja, en）。static-search.js で言語ごとに絞り込む。
-	Lang     string `json:"lang"`
-	Category string `json:"category,omitempty"`
+	Lang string `json:"lang"`
+	// Category は表示するカテゴリ名（記事の言語のもの）。CategoryKeyword は検索語を照合する日本語の名前で、
+	// Category と違うときだけ入れる（公開サーバーの検索と同じく、日本語の名前で照合する）。
+	Category        string `json:"category,omitempty"`
+	CategoryKeyword string `json:"category_keyword,omitempty"`
 	// Published は公開日時（日本時間の RFC 3339）。
 	Published string `json:"published"`
 	Excerpt   string `json:"excerpt,omitempty"`
@@ -1010,12 +1018,16 @@ func (s *Server) writeSearchIndex(ctx context.Context, dest string) error {
 		if itemLang == "" {
 			itemLang = "ja"
 		}
+		category, keyword := a.CategoryName(), ""
+		if category != a.CategoryNameJa {
+			keyword = a.CategoryNameJa
+		}
 		index.Articles = append(index.Articles, searchIndexEntry{
-			Title:     a.Title,
-			URL:       publicURLPath(a.Kind, a.Slug, fronts.forLang(a.Lang), a.Lang),
-			Kind:      string(a.Kind),
-			Lang:      itemLang,
-			Category:  a.CategoryName,
+			Title:    a.Title,
+			URL:      publicURLPath(a.Kind, a.Slug, fronts.forLang(a.Lang), a.Lang),
+			Kind:     string(a.Kind),
+			Lang:     itemLang,
+			Category: category, CategoryKeyword: keyword,
 			Published: a.PublishedAt.In(jst).Format(time.RFC3339),
 			Excerpt:   a.Excerpt,
 			Text:      text,

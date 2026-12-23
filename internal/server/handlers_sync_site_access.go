@@ -13,7 +13,6 @@ import (
 
 	"github.com/labstack/echo/v4"
 
-	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/i18n"
 )
@@ -55,7 +54,7 @@ func (s *Server) siteAccessResponse(c echo.Context, action string, st basicAuthS
 
 // siteAccessCheckPaths は、PC がトップページに加えて外から開いてみるパスを返す。CDN は閲覧制限を有効にする前の
 // 記事（s-maxage）・画像（max-age 1年、immutable）を保持していることがあるため、トップページだけでは確かめきれない。
-// フィード、最新の公開記事、公開中の画像（最新の記事のアイキャッチ。無ければアップロード済みの最新の画像）を並べる。
+// フィード、最新の公開記事（日本語の一覧に並ぶもの。多言語対応が OFF でも必ず開ける）、公開中の画像（最新の記事のアイキャッチ。無ければアップロード済みの最新の画像）を並べる。
 // これは代表の数件で、CDN に残るすべてのキャッシュを確かめるものではない。読めないものは省く。
 func (s *Server) siteAccessCheckPaths(ctx context.Context) []string {
 	paths := []string{"/feed.xml"}
@@ -63,9 +62,9 @@ func (s *Server) siteAccessCheckPaths(ctx context.Context) []string {
 		publicArticle
 		Image string `db:"image"`
 	}
+	where, args := publicListCondition("ja", 0, "", s.now())
 	err := s.db.GetContext(ctx, &latest, `SELECT a.kind, a.slug, COALESCE(NULLIF(a.lang, ''), 'ja') AS lang, a.featured_image_url AS image
-		FROM articles a WHERE `+postKindCondition+` AND `+publishedCondition+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT 1`,
-		article.StatusPublished, s.now().UTC())
+		FROM articles a WHERE `+where+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT 1`, args...)
 	if err == nil {
 		paths = append(paths, latest.URL())
 	} else if !errors.Is(err, sql.ErrNoRows) {

@@ -548,7 +548,7 @@ func TestMultilingual_SearchAndFrontRedirectAndSitemap(t *testing.T) {
 
 		resEn := c.get("/en")
 		expectStatus(t, resEn, http.StatusOK)
-		expectContains(t, resEn.Body, "Welcome Page", "Latest News", "All Articles")
+		expectContains(t, resEn.Body, "Welcome Page", "Latest Articles", "All Articles")
 		resEnSlash := c.get("/en/")
 		expectStatus(t, resEnSlash, http.StatusOK)
 	})

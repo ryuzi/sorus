@@ -271,9 +271,11 @@ type generalSettingsData struct {
 	SiteName        string
 	SiteNameEn      string
 	SiteDescription string
-	BaseURL         string
-	Copyright       string
-	AnalyticsTag    string
+	// SiteDescriptionEn は英語ページのサイトの説明（空なら SiteDescription を出す）。
+	SiteDescriptionEn string
+	BaseURL           string
+	Copyright         string
+	AnalyticsTag      string
 	// AnalyticsDashboardURL は外部の詳細なアクセス解析の画面（Google Analytics・Cloudflare Web Analytics など）の URL。
 	// ダッシュボードに「詳細なアクセス解析を開く」として出す。
 	AnalyticsDashboardURL string
@@ -386,6 +388,7 @@ func (s *Server) generalSettings() generalSettingsData {
 		SiteName:              s.getSetting("site_name", s.getSiteName()),
 		SiteNameEn:            s.getSetting("site_name_en", s.getSiteNameEn()),
 		SiteDescription:       s.getSetting("site_description", s.getSiteDescription()),
+		SiteDescriptionEn:     s.getSetting("site_description_en", ""),
 		BaseURL:               s.getSetting("base_url", s.getBaseURL()),
 		Copyright:             s.getSetting("copyright", ""),
 		AnalyticsTag:          s.getSetting("analytics_tag", ""),
@@ -472,6 +475,10 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	// AI 機能の ON/OFF（ai_enabled）は「AI・外部連携」（handlers_ai_integrations.go）だけで変える。この PC と公開サーバーの
 	// 両方に効かせ、外部の AI アプリの連携も解除できるのはそちらだけのため、ここでは送られてきても（古い画面から）読まない。
 	siteDescription := strings.TrimSpace(c.FormValue("site_description"))
+	siteDescriptionEn := strings.TrimSpace(c.FormValue("site_description_en"))
+	if !formHas(c, "site_description_en") {
+		siteDescriptionEn = s.getSetting("site_description_en", "")
+	}
 	baseURL := strings.TrimRight(strings.TrimSpace(c.FormValue("base_url")), "/")
 	copyright := strings.TrimSpace(c.FormValue("copyright"))
 	analyticsTag := strings.TrimSpace(c.FormValue("analytics_tag"))
@@ -498,6 +505,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	// withInput は保存済みの設定 data に、閲覧制限以外の入力内容を重ねる。
 	withInput := func(data generalSettingsData) generalSettingsData {
 		data.SiteName, data.SiteNameEn, data.SiteDescription, data.BaseURL = siteName, siteNameEn, siteDescription, baseURL
+		data.SiteDescriptionEn = siteDescriptionEn
 		data.Copyright, data.AnalyticsTag, data.AnalyticsDashboardURL = copyright, analyticsTag, rawDashboardURL
 		data.ShowAuthor = showAuthor
 		data.OGImageDesign = ogDesign
@@ -562,6 +570,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		"site_name":                siteName,
 		"site_name_en":             siteNameEn,
 		"site_description":         siteDescription,
+		"site_description_en":      siteDescriptionEn,
 		"base_url":                 baseURL,
 		"copyright":                copyright,
 		"analytics_tag":            analyticsTag,

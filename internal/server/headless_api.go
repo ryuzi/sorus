@@ -202,10 +202,11 @@ type headlessSiteInfo struct {
 	Image       headlessLink `json:"image"`
 }
 
-// headlessLanguage は公開している言語と、その言語のサイト名・トップ。
+// headlessLanguage は公開している言語と、その言語のサイト名・サイトの説明・トップ。
 type headlessLanguage struct {
-	Lang string `json:"lang"`
-	Name string `json:"name"`
+	Lang        string `json:"lang"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 	headlessLink
 }
 
@@ -536,7 +537,7 @@ func (s *Server) headlessItemOf(sc headlessScope, a publicArticle) headlessItem 
 func (s *Server) headlessArticleItemOf(sc headlessScope, a publicArticle) headlessArticleItem {
 	it := headlessArticleItem{headlessItem: s.headlessItemOf(sc, a)}
 	if a.CategorySlug != "" {
-		it.Category = &headlessCategoryRef{Name: a.CategoryName, Slug: a.CategorySlug, headlessLink: sc.link(a.CategoryURL())}
+		it.Category = &headlessCategoryRef{Name: a.CategoryName(), Slug: a.CategorySlug, headlessLink: sc.link(a.CategoryURL())}
 	}
 	return it
 }
@@ -572,7 +573,7 @@ func (s *Server) headlessBodyOf(ctx context.Context, sc headlessScope, a publicA
 	front := sc.isFront(a)
 	desc := articleDescription(a, html)
 	if front {
-		desc = s.getSiteDescription()
+		desc = s.siteDescriptionFor(a.Lang)
 	}
 	ogImage, _ := s.contentOGImage(a, "", front)
 	out := headlessBody{
@@ -685,8 +686,8 @@ func imgAttributes(tag string) (*headlessImage, bool) {
 	return im, im.Src != ""
 }
 
-// headlessSiteData は /api-data/site.json の中身を作る。メニュー・フッターのサイトマップ・カテゴリは、公開ページと同じ
-// 関数（publicNav・publicCategoriesByLang）で言語ごとに解決する。
+// headlessSiteData は /api-data/site.json の中身を作る。メニュー・フッターのサイトマップは公開ページと同じ publicNav で、
+// カテゴリは静的エクスポートが書き出すカテゴリページと同じ categoryPagesByLang で、言語ごとに解決する。
 func (s *Server) headlessSiteData(ctx context.Context, sc headlessScope) (headlessSite, error) {
 	st := s.loadSiteStructure(ctx)
 	name, desc := s.getSiteInfo()
@@ -711,14 +712,14 @@ func (s *Server) headlessSiteData(ctx context.Context, sc headlessScope) (headle
 	}
 	for _, lang := range sc.langs {
 		site.Languages = append(site.Languages, headlessLanguage{Lang: lang, Name: s.siteNameFor(lang),
-			headlessLink: sc.link(langPathPrefix(lang) + "/")})
+			Description: s.siteDescriptionFor(lang), headlessLink: sc.link(langPathPrefix(lang) + "/")})
 		menu, footer, err := s.publicNav(ctx, st, "", lang)
 		if err != nil {
 			return site, err
 		}
 		site.Menu = append(site.Menu, sc.menu(lang, menu)...)
 		site.FooterMenu = append(site.FooterMenu, sc.menu(lang, footer)...)
-		cats, err := s.publicCategoriesByLang(ctx, lang)
+		cats, err := s.categoryPagesByLang(ctx, lang)
 		if err != nil {
 			return site, err
 		}
@@ -749,6 +750,12 @@ func (s *Server) headlessSiteData(ctx context.Context, sc headlessScope) (headle
 			section.Pages = cards
 		}
 		frontSection := headlessFrontSection{FrontSection: section}
+		// カテゴリの名前は言語で変わるため、表示側が照合できるようスラッグで出す（解決は公開ページと同じ）。
+		if section.ArticleTag != "" {
+			if _, frontSection.ArticleTag, err = s.articleTagCategory(section.ArticleTag); err != nil {
+				return site, err
+			}
+		}
 		if hasEnglish {
 			frontSection.LinkURLEn = refs.englishContentURL(section.LinkURL, sc.fronts.EN)
 			frontSection.SecondaryURLEn = refs.englishContentURL(section.SecondaryURL, sc.fronts.EN)

@@ -180,7 +180,7 @@ AI アプリが画像・添付資料・カテゴリ・アイキャッチ画像�
 | `cms_save_draft` の `featured_image_url` | 記事の保存と同じ | メディアライブラリの画像の URL（空で外す） | 下書きは直接保存。公開中・予約中・校閲待ちでは変更案として預かる。通常モードでは編集画面、公開サーバーの案は PC の「届いた原稿」の差分画面に現在の画像と案の画像が並ぶ |
 | `cms_add_attachment`・`cms_remove_attachment` | 執筆チーム | `article_id`、ファイル（`cms_upload_media` と同じ）／`attachment_id` | 下書きだけ。ファイルを受け取るツールは同時に2件まで（超えると「いま別の画像・資料を受け取っています」と返す）。公開中・予約中・校閲待ちは読者がダウンロードできるため断り、編集画面の添付資料へ案内する。編集ロックを尊重する |
 | `cms_list_attachments` | 執筆チーム | `article_id` | 添付資料の一覧（読み取り専用） |
-| `cms_create_category` | 編集者・管理者 | `name`・`slug`・`description` | 管理画面と同じ検査で作り、`id` を返す。編集・削除はできない。公開サーバーでは使えない |
+| `cms_create_category` | 編集者・管理者 | `name`・`slug`・`description`・`name_en`・`description_en`（英語ページ用。任意） | 管理画面と同じ検査で作り、`id` を返す。編集・削除はできない。公開サーバーでは使えない |
 | `cms_list_revisions`・`cms_get_revision` | 執筆チーム | `article_id`／`revision_num` | 版の番号・日時・保存した人・メモ（どの AI 接続かを含む）と、版のタイトル・本文。復元は編集画面の版の履歴（`history_url`）で人が行う |
 
 `cms_diagnose_article` は、本文のサイト内のリンク（`/articles/<slug>`・`/<slug>`・`/en/...`、サイトの公開 URL を付けた絶対 URL）の行き先を DB だけで引き、無い・下書き・公開前・URL の形が違うものを `internal_link_issues` と `issues` に返します（外部の URL は取りに行きません）。

@@ -19,7 +19,7 @@
   {{with .OGImage}}<meta property="og:image" content="{{.}}">{{end}}
   <meta property="og:locale" content="{{if eq .Lang "en"}}en_US{{else}}ja_JP{{end}}">
   <meta name="twitter:card" content="{{if .OGImage}}summary_large_image{{else}}summary{{end}}">
-  <link rel="alternate" type="application/rss+xml" title="{{.SiteName}}" href="/feed.xml">
+  <link rel="alternate" type="application/rss+xml" title="{{.SiteName}}" href="{{.FeedPath}}">
   <link rel="stylesheet" href="{{asset "css/public.css"}}">
   <link rel="stylesheet" href="{{.ThemeStylesheet}}">
   {{if or .Preview .ArticlePreview}}<link rel="stylesheet" href="{{asset "css/theme_preview.css"}}">{{end}}
@@ -119,7 +119,7 @@
     </nav>{{end}}
     <div class="container">
       <p>{{with .Copyright}}{{.}}{{else}}&copy; {{.SiteName}}{{end}}</p>
-      <p><a href="/feed.xml">RSS</a></p>
+      <p><a href="{{.FeedPath}}">RSS</a></p>
     </div>
     {{- /* 公開サイト共通の拡大表示（static/js/lightbox.js）。ギャラリー・本文の画像を同じ画面でめくる。 */}}
     <dialog id="cms-lightbox" class="cms-lightbox" role="dialog" aria-modal="true" aria-label="{{if eq .Lang "en"}}Image lightbox{{else}}画像拡大表示{{end}}" data-trigger-label="{{if eq .Lang "en"}}Enlarge image{{else}}画像を拡大表示{{end}}">

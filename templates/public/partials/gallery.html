@@ -23,9 +23,9 @@
 {{with galleryImages $page $section.Tag $section.Limit "latest" $section.Layout}}
 {{if .Images}}
 <section class="front-gallery" aria-labelledby="{{$section.ID}}">
-  <h2 id="{{$section.ID}}" class="page-title">{{if $section.Title}}{{$section.Title}}{{else if eq $page.Lang "en"}}Photo Gallery{{else}}フォトギャラリー{{end}}</h2>
+  <h2 id="{{$section.ID}}" class="page-title">{{$section.Title}}</h2>
   {{template "gallery" .}}
-  {{with $section.LinkURL}}<p class="front-gallery-more"><a href="{{.}}">{{if $section.LinkLabel}}{{$section.LinkLabel}}{{else if eq $page.Lang "en"}}View all{{else}}すべて見る{{end}}</a></p>{{end}}
+  {{with $section.LinkURL}}<p class="front-gallery-more"><a href="{{.}}">{{$section.LinkLabel}}</a></p>{{end}}
 </section>
 {{end}}
 {{end}}

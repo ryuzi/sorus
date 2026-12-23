@@ -48,7 +48,7 @@ func TestArticleListSectionHeading(t *testing.T) {
 		defaultEn string
 		pages     []string // 日本語の URL。英語は /en を前に付ける
 	}{
-		{"固定ページのトップ", "welcome", nil, nil, frontHeading, "Latest News", []string{"/"}},
+		{"固定ページのトップ", "welcome", nil, nil, frontHeading, "Latest Articles", []string{"/"}},
 		{"記事の一覧だけのトップ", "", nil, nil, indexHeading, "Latest Articles", []string{"/", "/page/2"}},
 		{"複数セクションのトップ", "", []FrontSection{{Type: FrontSectionGallery}}, nil, indexHeading, "Latest Articles", []string{"/", "/page/2"}},
 		{"記事の一覧が2つのトップ", "", nil, []FrontSection{{Type: FrontSectionArticleList, Title: "後の一覧", TitleEn: "Second list"}},
@@ -145,4 +145,58 @@ func TestStructureSectionTitlePlaceholders(t *testing.T) {
 	check()
 	adm.useEnglish()
 	check()
+}
+
+// リンクの文言・副ボタンの文言の欄の placeholder は、空のときに公開ページに出る既定の文言。日本語の欄は日本語、
+// 英語の欄は英語で、管理画面の表示言語にも多言語対応の ON・OFF にもよらない。種類を切り替えたときに使う data-* も同じ。
+func TestStructureSectionLinkLabelPlaceholders(t *testing.T) {
+	t.Parallel()
+	env := newPagesEnv(t, Config{})
+	env.insertMedia("label-photo", "label-photo.webp", "校舎", "", "学校")
+	if err := env.server.putSetting(settingMultilingualEnabled, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.server.saveSiteStructure(context.Background(), SiteStructure{
+		FrontPage: "research",
+		FrontSections: []FrontSection{
+			{Type: FrontSectionHero, LinkURL: "/articles", SecondaryURL: "/access"},
+			{Type: FrontSectionGallery, Tag: "学校", LinkURL: "/articles"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, env.newClient().get("/").Body,
+		`class="front-hero-btn">詳しく見る</a>`,
+		`class="front-hero-btn front-hero-btn--secondary">詳細を見る</a>`,
+		`<a href="/articles">すべて見る</a>`)
+
+	japanese := []string{
+		`name="section_link_label" maxlength="40" value="" placeholder="詳しく見る" data-hero-placeholder="詳しく見る" data-gallery-placeholder="すべて見る"`,
+		`name="section_link_label" maxlength="40" value="" placeholder="すべて見る" data-hero-placeholder="詳しく見る" data-gallery-placeholder="すべて見る"`,
+		`name="section_secondary_label" maxlength="40" value="" placeholder="詳細を見る"`,
+	}
+	english := []string{
+		`name="section_link_label_en" maxlength="40" value="" placeholder="Learn more" data-hero-placeholder="Learn more" data-gallery-placeholder="View all"`,
+		`name="section_link_label_en" maxlength="40" value="" placeholder="View all" data-hero-placeholder="Learn more" data-gallery-placeholder="View all"`,
+		`name="section_secondary_label_en" maxlength="40" value="" placeholder="View details"`,
+	}
+	adm := env.loggedIn(admin)
+	check := func(label string, multilingual bool) {
+		t.Helper()
+		res := adm.get("/admin/settings/structure")
+		expectStatus(t, res, http.StatusOK)
+		expectContains(t, res.Body, japanese...)
+		if multilingual {
+			expectContains(t, res.Body, english...)
+		} else {
+			expectNotContainsAny(t, label, res.Body, english...)
+		}
+	}
+	check("多言語 ON・日本語の管理画面", true)
+	adm.useEnglish()
+	check("多言語 ON・英語の管理画面", true)
+	if err := env.server.putSetting(settingMultilingualEnabled, "0"); err != nil {
+		t.Fatal(err)
+	}
+	check("多言語 OFF・英語の管理画面", false)
 }

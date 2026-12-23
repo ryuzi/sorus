@@ -4,6 +4,7 @@ package social
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"crypto/sha256"
 	_ "embed"
@@ -85,6 +86,8 @@ type Card struct {
 	Description string
 	// Category はタイトルの上に出すカテゴリのバッジ。空ならバッジを出さない。背景の配色もカテゴリで決まる。
 	Category string
+	// ColorKey は配色を決める値。空なら Category（翻訳したカテゴリ名を出しても、同じカテゴリは同じ色にする）。
+	ColorKey string
 	// SiteName は左下に出すメディア名。頭文字をロゴマークにする。
 	SiteName string
 	// Footer は右下に添える補足（公開日など）。
@@ -142,6 +145,7 @@ func (c Card) normalized() Card {
 		Title:       clip(c.Title, maxTitleRunes),
 		Description: clip(c.Description, maxDescriptionRunes),
 		Category:    clip(c.Category, maxCategoryRunes),
+		ColorKey:    clip(c.ColorKey, maxCategoryRunes),
 		SiteName:    clip(c.SiteName, maxSiteRunes),
 		Footer:      clip(c.Footer, maxFooterRunes),
 		Design:      NormalizeDesign(c.Design),
@@ -161,6 +165,9 @@ func (c Card) key() string {
 	for _, s := range []string{c.Title, c.Description, c.Category, c.SiteName, c.Footer, c.Design, c.FaviconHash} {
 		io.WriteString(h, s)
 		h.Write([]byte{0})
+	}
+	if c.ColorKey != "" {
+		io.WriteString(h, c.ColorKey)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
@@ -255,7 +262,7 @@ func Render(card Card) (*image.RGBA, error) {
 		return nil, err
 	}
 	card = card.normalized()
-	pal := paletteFor(card.Category)
+	pal := paletteFor(cmp.Or(card.ColorKey, card.Category))
 	img := image.NewRGBA(image.Rect(0, 0, OGPWidth, OGPHeight))
 
 	var lay layout

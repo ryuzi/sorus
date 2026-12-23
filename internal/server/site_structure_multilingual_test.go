@@ -159,6 +159,7 @@ func TestSiteStructure_MultilingualMenuResolution(t *testing.T) {
 		SiteName: "日本語研究所",
 	}, func(db *sqlx.DB) {
 		catNews := seedCategory(t, db, "ニュース", "news", "")
+		setCategoryEnglish(t, db, "news", "News", "")
 		catCircle := seedCategory(t, db, "サークル", "circle", "")
 		seedArticle(t, db, article.Article{Title: "News", Slug: "menu-news-en", Lang: "en", CategoryID: catNews, Status: article.StatusPublished, PublishedAt: &published})
 		seedArticle(t, db, article.Article{Title: "サークル活動", Slug: "menu-circle-ja", Lang: "ja", CategoryID: catCircle, Status: article.StatusPublished, PublishedAt: &published})
@@ -215,7 +216,7 @@ func TestSiteStructure_MultilingualMenuResolution(t *testing.T) {
 			{Type: MenuItemPage, Target: "research", Label: "研究", LabelEn: "Our Research"},
 			// 3. 固定ページ（英語翻訳なし）
 			{Type: MenuItemPage, Target: "access", Label: ""},
-			// 4. カテゴリ（既知標準カテゴリ news、LabelEn なし） -> 英語では "News" と /en/categories/news を使用
+			// 4. カテゴリ（英語の名前あり、LabelEn なし） -> 英語では "News" と /en/categories/news を使用
 			{Type: MenuItemCategory, Target: "news", Label: ""},
 			// 5. カテゴリ（LabelEn あり、英語の記事なし）
 			{Type: MenuItemCategory, Target: "circle", Label: "サークル活動", LabelEn: "Student Clubs"},

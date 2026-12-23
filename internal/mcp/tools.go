@@ -1235,9 +1235,10 @@ func stateLabel(st article.Status) any {
 
 func (s *Server) toolGetSiteContext(ctx context.Context, _ *auth.User, _ json.RawMessage) (any, error) {
 	type category struct {
-		ID   int64  `db:"id" json:"id"`
-		Name string `db:"name" json:"name"`
-		Slug string `db:"slug" json:"slug"`
+		ID     int64  `db:"id" json:"id"`
+		Name   string `db:"name" json:"name"`
+		Slug   string `db:"slug" json:"slug"`
+		NameEn string `db:"name_en" json:"name_en,omitempty"`
 	}
 	type recentArticle struct {
 		ID          string    `db:"id" json:"id"`
@@ -1248,7 +1249,7 @@ func (s *Server) toolGetSiteContext(ctx context.Context, _ *auth.User, _ json.Ra
 		PublishedAt time.Time `db:"published_at" json:"published_at"`
 	}
 	var categories []category
-	if err := s.db.SelectContext(ctx, &categories, `SELECT id, name, slug FROM categories ORDER BY name, id`); err != nil {
+	if err := s.db.SelectContext(ctx, &categories, `SELECT id, name, slug, name_en FROM categories ORDER BY name, id`); err != nil {
 		return nil, fmt.Errorf("list site categories: %w", err)
 	}
 	var recent []recentArticle
@@ -1993,12 +1994,14 @@ type categoryRow struct {
 	Name              string `db:"name" json:"name"`
 	Slug              string `db:"slug" json:"slug"`
 	Description       string `db:"description" json:"description"`
+	NameEn            string `db:"name_en" json:"name_en,omitempty"`
+	DescriptionEn     string `db:"description_en" json:"description_en,omitempty"`
 	PublishedArticles int    `db:"published_articles" json:"published_articles"`
 }
 
 func (s *Server) listCategories(ctx context.Context) ([]categoryRow, error) {
 	cats := []categoryRow{}
-	err := s.db.SelectContext(ctx, &cats, `SELECT c.id, c.name, c.slug, c.description,
+	err := s.db.SelectContext(ctx, &cats, `SELECT c.id, c.name, c.slug, c.description, c.name_en, c.description_en,
 			(SELECT COUNT(*) FROM articles a WHERE a.category_id = c.id AND `+article.VisibleCondition+`) AS published_articles
 		FROM categories c ORDER BY c.id`, article.StatusPublished, s.now().UTC())
 	if err != nil {

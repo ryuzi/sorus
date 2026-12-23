@@ -245,7 +245,7 @@ flowchart LR
     </nav>
   </header>
   <main id="main" class="container"> ...各ページの中身... </main>
-  <footer class="site-footer"><div class="container"><p>&copy; サイト名</p><p><a href="/feed.xml">RSS</a></p></div></footer>
+  <footer class="site-footer"><div class="container"><p>&copy; サイト名</p><p><a href="/feed.xml">RSS</a></p></div></footer>  <!-- 英語のページでは /en/feed.xml -->
 </body>
 ```
 

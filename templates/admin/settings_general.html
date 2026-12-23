@@ -34,7 +34,7 @@
 
       <div id="site-name-en-field"{{if not $.MultilingualEnabled}} hidden{{end}}>
         <div class="flex items-center"><label for="site_name_en" class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_site_name_english"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "settings_general_used_on_english_pages_and_in"}}</span></span></div>
-        <input id="site_name_en" name="site_name_en" type="text" maxlength="100" value="{{$d.SiteNameEn}}"
+        <input id="site_name_en" name="site_name_en" type="text" maxlength="100" value="{{$d.SiteNameEn}}" placeholder="{{$d.SiteName}}" data-placeholder-from="site_name"
                class="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">
       </div>
 
@@ -50,6 +50,12 @@
         <div class="flex items-center"><label for="site_description" class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_site_description"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span class="help-tip-pop" hidden>{{$.T "settings_general_a_summary_of_the_whole_site"}}</span></span></div>
         <textarea id="site_description" name="site_description" rows="3"
                   class="mt-1.5 w-full rounded-lg border border-neutral-300 p-3 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">{{$d.SiteDescription}}</textarea>
+      </div>
+
+      <div id="site-description-en-field"{{if not $.MultilingualEnabled}} hidden{{end}}>
+        <div class="flex items-center"><label for="site_description_en" class="text-sm font-semibold text-neutral-800">{{$.T "settings_general_site_description_english"}}</label></div>
+        <textarea id="site_description_en" name="site_description_en" rows="3" placeholder="{{$d.SiteDescription}}" data-placeholder-from="site_description"
+                  class="mt-1.5 w-full rounded-lg border border-neutral-300 p-3 text-sm text-neutral-800 focus:border-zinc-500 focus:outline-none">{{$d.SiteDescriptionEn}}</textarea>
       </div>
 
       <div>

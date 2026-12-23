@@ -716,7 +716,12 @@ func (tx *txWriter) category(t Term) (categoryRef, error) {
 	for n := 2; tx.slugsTaken[slug]; n++ {
 		slug = base + "-" + strconv.Itoa(n)
 	}
-	res, err := tx.conn.ExecContext(tx.ctx, `INSERT INTO categories (name, slug) VALUES (?, ?)`, t.Name, slug)
+	// 「未分類」を作るときは、新しいサイトと同じく英語名を持たせる。
+	nameEn := ""
+	if t.Name == uncategorizedName {
+		nameEn = "Uncategorized"
+	}
+	res, err := tx.conn.ExecContext(tx.ctx, `INSERT INTO categories (name, slug, name_en) VALUES (?, ?, ?)`, t.Name, slug, nameEn)
 	if err != nil {
 		return categoryRef{}, fmt.Errorf("create category %q: %w", t.Name, err)
 	}

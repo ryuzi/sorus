@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -605,7 +606,7 @@ type structureContentRef struct {
 // structureRefs はサイト構成が参照する公開中のコンテンツとカテゴリを持つ。
 type structureRefs struct {
 	Pages           map[string]string
-	Categories      map[string]string
+	Categories      map[string]publicCategory
 	EnPages         map[string]structureContentRef
 	EnPosts         map[string]structureContentRef
 	EnCategoryPages map[string]int
@@ -679,21 +680,17 @@ func (s *Server) resolveStructureRefs(ctx context.Context, st SiteStructure, eng
 		return refs, err
 	}
 	if len(catSlugs) > 0 {
-		type row struct {
-			Slug string `db:"slug"`
-			Name string `db:"name"`
-		}
-		q, args, err := sqlx.In(`SELECT slug, name FROM categories WHERE slug IN (?)`, catSlugs)
+		q, args, err := sqlx.In(`SELECT `+publicCategoryColumns+` FROM categories c WHERE c.slug IN (?)`, catSlugs)
 		if err != nil {
 			return refs, err
 		}
-		var rows []row
+		var rows []publicCategory
 		if err := s.db.SelectContext(ctx, &rows, q, args...); err != nil {
 			return refs, err
 		}
-		refs.Categories = make(map[string]string, len(rows))
+		refs.Categories = make(map[string]publicCategory, len(rows))
 		for _, r := range rows {
-			refs.Categories[r.Slug] = r.Name
+			refs.Categories[r.Slug] = r
 		}
 	}
 	return refs, nil
@@ -777,53 +774,6 @@ func (s *Server) englishCategoryPages(ctx context.Context, requested map[string]
 		}
 	}
 	return pages, nil
-}
-
-// categoryEnglishName はカテゴリの英語名を解決する。既知の標準カテゴリの英語翻訳、
-// または ASCII 名、またはスラッグをベースとした英語表記を返す。
-func categoryEnglishName(slug, name string) string {
-	switch strings.ToLower(slug) {
-	case "uncategorized", "default":
-		return "Uncategorized"
-	case "news":
-		return "News"
-	case "notice", "notices":
-		return "Notice"
-	case "research":
-		return "Research"
-	case "publication", "publications":
-		return "Publications"
-	case "member", "members":
-		return "Members"
-	case "event", "events":
-		return "Events"
-	case "column", "columns":
-		return "Column"
-	case "blog", "blogs":
-		return "Blog"
-	case "press":
-		return "Press"
-	case "release", "releases":
-		return "Release"
-	case "circle", "circles":
-		return "Club Activity"
-	}
-	if isASCIIOnly(name) {
-		return name
-	}
-	if isASCIIOnly(slug) && slug != "" {
-		return strings.ToUpper(slug[:1]) + slug[1:]
-	}
-	return name
-}
-
-func isASCIIOnly(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return len(s) > 0
 }
 
 // localContentLinkURL はサイト内の相対 URL を解析する。
@@ -931,6 +881,34 @@ func matchPath(match, current string) bool {
 		return true
 	}
 	return false
+}
+
+// structureCategorySlugs はサイト構成 st（メニュー・フッターのサイトマップ・トップのボタンとリンク）がリンクする
+// カテゴリのスラッグを返す。メニューとフッターは公開ページと同じ解決（publicNav）で、出さない項目のリンクは含めない。
+func (s *Server) structureCategorySlugs(ctx context.Context, st SiteStructure) ([]string, error) {
+	menu, footer, err := s.publicNav(ctx, st, "", "ja")
+	if err != nil {
+		return nil, err
+	}
+	var slugs []string
+	add := func(raw string) {
+		if u := localContentLinkURL(raw); u != nil {
+			if slug, _, _ := contentLinkCategory(u); slug != "" {
+				slugs = append(slugs, slug)
+			}
+		}
+	}
+	for _, it := range slices.Concat(menu, footer) {
+		add(it.URL)
+		for _, ch := range it.Children {
+			add(ch.URL)
+		}
+	}
+	for _, section := range st.FrontSections {
+		add(section.LinkURL)
+		add(section.SecondaryURL)
+	}
+	return slugs, nil
 }
 
 // publicMenuItem は公開サイトのナビゲーション・フッターのサイトマップに出す1項目（参照先を解決済み）。
@@ -1070,14 +1048,15 @@ func (r menuResolver) item(it MenuItem) (publicMenuItem, bool) {
 		}
 		p = publicMenuItem{Label: title, URL: publicURLPath(article.KindPage, it.Target, front)}
 	case MenuItemCategory:
-		name, ok := refs.Categories[it.Target]
+		cat, ok := refs.Categories[it.Target]
 		if !ok {
 			return p, false
 		}
+		lang := "ja"
 		if isEn {
-			name = categoryEnglishName(it.Target, name)
+			lang = "en"
 		}
-		p = publicMenuItem{Label: name, URL: categoryPath(it.Target)}
+		p = publicMenuItem{Label: cat.localize(lang).Name, URL: categoryPath(it.Target)}
 	case MenuItemArticles:
 		p = publicMenuItem{Label: "記事一覧", URL: articlesListPath}
 		if isEn {
@@ -1213,6 +1192,22 @@ func (view *renderedFrontSection) localizeEnglish(section FrontSection, refs str
 	view.SecondaryLabel = localizedStructureText(section.SecondaryLabel, section.SecondaryLabelEn, true)
 	view.LinkURL = refs.englishContentURL(section.LinkURL, englishFront)
 	view.SecondaryURL = refs.englishContentURL(section.SecondaryURL, englishFront)
+}
+
+// fillDefaults は空の見出し・ボタンの文言を、言語 lang の公開ページに出す既定の言葉にする。サイト構成の欄の
+// placeholder（settings_structure.html）も同じ i18n のキーを引き、公開ページと食い違わないようにする。
+func (view *renderedFrontSection) fillDefaults(lang string) {
+	fill := func(text *string, key string) { *text = cmp.Or(*text, i18n.Translate(lang, key)) }
+	switch view.Type {
+	case FrontSectionHero:
+		fill(&view.LinkLabel, "structure_section_hero_link_label_default")
+		fill(&view.SecondaryLabel, "structure_section_secondary_label_default")
+	case FrontSectionGallery:
+		fill(&view.Title, "structure_section_gallery_title_default")
+		fill(&view.LinkLabel, "structure_gallery_link_label_default")
+	case FrontSectionArticleList:
+		fill(&view.Title, "structure_section_article_title_default")
+	}
 }
 
 func sectionID(kind FrontSectionType, occurrence int) string {
@@ -1392,6 +1387,7 @@ func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, 
 		if p.Lang == "en" {
 			view.localizeEnglish(section, refs, front.Slug)
 		}
+		view.fillDefaults(p.Lang)
 		switch section.Type {
 		case FrontSectionCards:
 			for _, slug := range section.Pages {

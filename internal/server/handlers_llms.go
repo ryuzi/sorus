@@ -67,7 +67,7 @@ func (s *Server) handleLLMSFullTxt(c echo.Context) error {
 		return err
 	}
 	rows, err := s.db.QueryxContext(c.Request().Context(), `SELECT a.title, a.slug, a.content_markdown, a.excerpt, a.published_at,
-		COALESCE(cat.name, '') AS category_name, a.kind, COALESCE(NULLIF(a.lang, ''), 'ja') AS lang FROM articles a LEFT JOIN categories cat ON cat.id = a.category_id
+		COALESCE(cat.name, '') AS category_name, COALESCE(cat.name_en, '') AS category_name_en, a.kind, COALESCE(NULLIF(a.lang, ''), 'ja') AS lang FROM articles a LEFT JOIN categories cat ON cat.id = a.category_id
 		WHERE `+publishedCondition+s.enExcludedCondition()+` ORDER BY a.kind = 'post', julianday(a.published_at) DESC, a.id`, article.StatusPublished, s.nowFor(c.Request().Context()))
 	if err != nil {
 		return err
@@ -86,6 +86,7 @@ func (s *Server) handleLLMSFullTxt(c echo.Context) error {
 			Excerpt     string       `db:"excerpt"`
 			PublishedAt time.Time    `db:"published_at"`
 			Category    string       `db:"category_name"`
+			CategoryEn  string       `db:"category_name_en"`
 			Kind        article.Kind `db:"kind"`
 			Lang        string       `db:"lang"`
 		}
@@ -98,7 +99,7 @@ func (s *Server) handleLLMSFullTxt(c echo.Context) error {
 				llmsPlain(a.Title), base, publicURLPath(a.Kind, a.Slug, front, a.Lang), strings.TrimSpace(a.Content))
 		} else {
 			_, err = fmt.Fprintf(w, "# %s\n\nPublished: %s\nCategory: %s\nURL: %s%s\n\n%s\n\n---\n\n",
-				llmsPlain(a.Title), a.PublishedAt.UTC().Format(time.RFC3339), llmsPlain(a.Category), base, articlePublicPath(a.Kind, a.Slug, a.Lang), strings.TrimSpace(a.Content))
+				llmsPlain(a.Title), a.PublishedAt.UTC().Format(time.RFC3339), llmsPlain(localized(a.Lang, a.Category, a.CategoryEn)), base, articlePublicPath(a.Kind, a.Slug, a.Lang), strings.TrimSpace(a.Content))
 		}
 		if err != nil {
 			return err
