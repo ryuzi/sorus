@@ -43,32 +43,58 @@ flowchart LR
 * 公開サーバーの接続設定は1つのサイト全体の設定なので、サーバーモードでは管理者だけが変更できる（`adminOnly`）。デスクトップモードでは実効的な役割で通る。
 * 公開サーバーの導入は `deploy/install-server.sh`（DNS の確認、サーバー版のダウンロードと SHA256 検証、`/etc/sorus/sorus.env`、systemd、ufw、管理者用の招待コードの発行）。
 
-### 参加時の基本設定と公開済み記事の取り込み (`handlers_sync.go`, `remote_sync_engine.go`)
+### 設定の同期 (`site_settings.go`, `settings_sync.go`, `remote_settings.go`, `handlers_remote_settings.go`)
 
-* 同期 API の `SyncActionFetchSettings`（`fetch_settings`）は `auth.CanSubmitDraft` を満たす `writer`・`editor`・`admin` の招待で呼べる。サイト名・説明文（日本語と英語）、著作権表示、アクセス解析タグ、公開サイト URL、多言語対応、著者名表示、OGP 画像デザイン、「読者が見るサイト」とすべてのカテゴリを返し、設定を反映できる管理者のトークンには「公開したら知らせる URL」も返す。
-* `syncFetchSettings` は DB にサイト名がなければ空を返し、表示用の既定サイト名で埋めない。英語のサイト名・日本語の説明文・公開サイト URL はメモリ上の設定にフォールバックする。多言語対応・著者名表示・OGP 画像デザインは公開サーバーで有効な値を返す。PC 側の `FetchSettingsFromRemote` は空または欠けている文字列を飛ばし、既定値で埋めずに PC の値を保つ。真偽値は項目があれば `false` も取り込む。未反映の基本設定や、通信中のローカル設定の変更があれば、その回の基本設定の取り込みを見送る（カテゴリは項目ごとに決めるため、別に取り込む）。
-* `StartRemoteBackgroundSync(user, fetchSettings)` は、初回招待参加だけ `fetchSettings=true` で呼び、基本設定の取得後に `SyncPublishedFromRemote` を実行する。基本設定の取得に失敗しても公開済み記事の取り込みは試す。設定画面からの招待参加は `fetchSettings=false` で呼び、PC の基本設定を保ったままカテゴリと公開済み記事・メディアの取り込みを始める。
+複数の管理者・複数の PC で使っても、ほかの人の変更を気づかずに消さないための仕組みです。設定もカテゴリも同じ決まりで動きます。
+
+> PC は「公開サーバーと最後にそろった値」を項目ごとに覚える。今の値がそれと違う項目が、この PC で変えたもの。**変えた項目だけを送り、変えていない項目だけを公開サーバーの値にする。両方で変えた項目だけを尋ねる。**
+
+* **項目**（`siteSettings`）。`settings` の1行が1項目で、基本設定は1つずつ、メニュー・フッター・トップに出すページ・トップの構成も1つずつ、外観はテーマとカード画像の3つ、それに共有画像（`site_og_image`）。値は比べる形にそろえた文字列（`normalizeSiteSetting`）。独自テーマの値は `ID@中身の SHA-256` で、同じ ID のまま取り込み直しても変更と分かる（`themeValue`。保存するのは ID だけ）。
+* **設定していないことと、空にしたこと**。行が無ければ一度も設定していない、行があれば空・OFF でも誰かが決めた値として扱う。公開サーバーは設定した項目だけを返すため（`SyncSiteState.Settings`）、空にした変更もほかの PC に届き、設定していない項目で PC の値を消すことは無い。使っていないテーマを空と区別するため、初めの `blog` は保存しない。公開サーバーの環境変数（`SITE_NAME`・`BASE_URL` など）で決めた値は、設定していない項目の既定として伝える。
+* **記録**。PC は最後にそろった値を表 `remote_settings` に持つ。未反映は印を付けずに、今の値と比べて決める（`pendingRemoteChanges`）。元の値に戻せば未反映は消え、反映の途中に保存した変更は送った値と違うため残る。画像（`media`）だけは印（`remote_dirty_settings`）を使う。同じ公開サーバーにつなぎ直しても記録は残り、接続先を変えるか接続をやめると消える。
+
+| 向き | いつ | 送るもの・受け取り方 |
+| --- | --- | --- |
+| 反映（PC → 公開サーバー） | 管理者の「公開サーバーへ反映する」（`sync_settings`） | 変えた項目と、最後にそろった値（`SyncSettingChange.Base`）。独自テーマ・共有画像はファイルも付ける。公開サーバーは送られていない項目に触れない（`syncSettings`） |
+| 取り込み（公開サーバー → PC） | 参加、定期の同期・記事一覧を開いたとき（`fetch_published` の最初のページ）、設定の画面を開いたとき（`fetch_settings`）、反映の応答 | 公開サーバーの全項目（`SyncSiteState`）。どの経路も同じ `alignSite` が、変えていない項目だけを公開サーバーの値にして記録を進め、メモリに持つサイト名などを読み直す |
+
+* **設定の画面を開いたとき**（`refreshSiteSettings`）は、10秒（`remotePullInterval`）空けて取り込みを始め、終わりを 0.5 秒（`remoteSettingsViewWait`）まで待つ。間に合わなければこの PC の値で描き、取り込みは裏で続ける。
+* **ファイル**。独自テーマと共有画像が PC に無ければ、`SyncRequest.Files` で頼んで受け取る（記事の取り込みは待たせない）。検査と上限は反映と同じ（`receiveSyncTheme`・`validateSyncSiteOGImage`）。使えないファイルなら、その項目だけをそろえないまま残す。公開サーバーで独自テーマのファイルが無くなると、テーマは設定していないのと同じになり、PC のテーマが未反映に戻る。もう一度反映すれば直る。
+* **重なり**（`conflictCheck`）。最後にそろった後に公開サーバーでも変わっていて、値が違う項目。最後にそろった値が分からない項目（つないだ直後など）は、公開サーバーで設定してあって値が違えば重なりとみなし、設定していなければ尋ねずに送る。検査は保存と同じトランザクションで行い、1つでもあれば何も変えずに 409（`SyncSettingsConflictCode`）と一覧を返す。この PC で変えた項目は、取り込みでも最後にそろった値を進めないため、重なりを見逃さない。
+* **選ぶ画面**。`layout.html` の `settings-conflict-modal` と `static/js/remote_sync.js`。重なった項目だけを、設定の画面と同じ名前と短い要約で並べ、「公開サーバーの内容」（既定）か「この PC の内容」を選ぶ。選んだ結果には、見た値の印（`Seen`・`Mine`。値そのものではなく、起動ごとの鍵で作る `settingToken`）を付けて送り、選んでいる間にどちらかが変わっていればもう一度尋ねる（前に選んだ項目はそのまま使う）。秘密の値（公開したら知らせる URL）は、公開サーバーの応答にも画面にも出さず、設定してあるかだけを伝える。重なりが無ければ、確認を出さずに反映する。
+* **開いたままの画面**。設定の画面は、開いたときの値の印を hidden の欄 `opened` に持つ（`openedValues`）。保存では、その画面で変えた項目だけを書く（`saveOpenedSettings`）。開いている間に取り込んだ値を見ないまま同じ項目を変えていたら、最後にそろった値の記録を消し、反映するときに尋ねる。
+* **設定を反映できない招待の PC**（`siteSettingsReadOnly`。公開方式が公開サーバーで、招待が writer・editor）。変えてもどこにも届かないため、公開サイトの設定を変える画面・欄を出さず、直接の `POST` と MCP のツールも断る（`requireSiteSettings`・`lockedCategories`）。基本設定にはこの PC だけの設定が残る。公開サーバーにあるカテゴリの「編集」「削除」も出さない。新しいカテゴリの追加と、まだ公開サーバーに無いカテゴリの編集・削除はできる（記事と一緒に届く）。この PC にだけある公開サイトの設定は、取り込みで公開サーバーに合わせる。公開サーバーにつないでいない PC は、すべて変えられる。
+* **AI 機能の ON/OFF** は PC ごとの使い方でもあるため、取り込まない（`pushOnly`）。この PC で変えたときだけ送り、公開サーバーの状態は AI 設定の画面に出す（`remoteAIState`）。「許可済みの連携も解除する」（`RevokeAllMCP`）は1回限りの操作で、重なりがあれば行わない。参加したときは、この PC で決めてあれば AI 機能の ON/OFF だけを送る（`syncRemoteAIOnJoin`）。
+* **そろえないもの**。ファビコン、アクセス解析のダッシュボードの URL、Cloudflare Web Analytics の接続、閲覧制限、確認に使うページは、この PC だけの設定。
+* **前の版から上げたとき**（`schemaV25`）。接続して使っている PC では、未反映の印が無かった種類の項目を、そろっているものとして記録し、次の取り込みで公開サーバーの値にする。印のあった種類と、接続していない PC の項目は記録せず、公開サーバーと違えば反映するときに尋ねる。だれも選んでいない `blog` の行は消す。
+* 試験: `settings_sync_test.go`・`settings_two_pcs_test.go`（2台の PC と公開サーバー）、`sync_fetch_settings_test.go`、`remote_dirty_test.go`、`static_js_behavior_test.go`（選ぶ画面）、`internal/database/settings_sync_migration_test.go`。
+
+### 接続したときの取り込み (`remote_sync_engine.go`)
+
+`StartRemoteBackgroundSync` は、参加したとき・接続を変えたときに、設定・カテゴリと公開済みの記事を `SyncPublishedFromRemote` で取り込む。初回の参加でも設定済みの PC からの参加でも同じ動きで、設定済みの PC で変えてある項目は残り、公開サーバーと違えば反映するときに尋ねる。「はじめに」で招待コードから参加した PC は、サイト名や始めの内容を作らず、公開サーバーから受け取る。
 
 ### カテゴリ (`category_sync.go`, `remote_categories.go`)
+
+最後にそろった内容との比べ方、重なりの尋ね方、変えられない PC の扱いは、前の「設定の同期」と同じ（カテゴリは、スラッグ・名前・説明・英語の名前と説明の1つずつと、消去が1項目）。ここには、カテゴリだけの決まりを書く。
 
 同じカテゴリかどうかは、PC と公開サーバーで共通の変わらない ID（`categories.uid`）で決める。名前とスラッグは後から変えられ、連番の `id` は DB ごとに違い、バックアップに戻すと別のカテゴリに使い回されるため、見分けには使わない。送受信では常に同じ形（`SyncCategory`: ID・スラッグ・名前・説明・英語の名前と説明）を使い、記事のカテゴリ（`SyncArticle.Category`。指紋にも入る）も ID で表すため、カテゴリの名前やスラッグを変えても記事は「変わった」にならない。未分類の ID はどの sorus でも `uncategorized`。
 
 | 届き方 | いつ | 受け取る側の扱い |
 | --- | --- | --- |
 | 記事と一緒に公開サーバーへ | 記事の送信（`SyncRequest.Category`） | 同じ ID があればそのまま使い、内容は変えない。消したカテゴリなら作り直さず未分類にする。まだ無ければ届いた内容で作る（`syncArticleCategory`）。記事の保存と同じトランザクションで行う |
-| 反映で公開サーバーへ | 管理者の「公開サーバーへ反映する」（`SyncSettings.CategoryChanges`） | この PC で変えたものだけを送り、変更・追加・消去する（`applyCategoryChanges`）。丸ごと置き換えないため、ほかの PC の変更は消えない |
+| 反映で公開サーバーへ | 管理者の「公開サーバーへ反映する」（`SyncSettings.CategoryChanges`） | この PC で変えたものだけを送り、変更・追加・消去する（`applyCategoryChanges`）。ほかの PC も変えた項目があれば、何も変えずに尋ねる（`checkCategoryConflicts`） |
 | 公開サーバーから PC へ | 参加（`fetch_settings`）・定期の同期（`fetch_published` の最初のページ）・反映の応答（`sync_settings`）に付く、公開サーバーの全カテゴリ（`SyncCategories`） | この PC のカテゴリを、追加・変更・消去のすべてで公開サーバーに揃える。どの経路も同じ `alignCategories` |
 
-* **公開サーバーの内容の記録**。PC は、公開サーバーにあると分かっているカテゴリの内容を表 `remote_categories` に持つ。未反映は印を付けずに、この PC の `categories` と ID で比べて決める（`pendingCategoryChanges`）。内容が違えば変更、記録が無ければ追加、記録だけがあれば消去。共通バナーの種類は `category`。接続先を変えると、どの公開サーバーにも初めからある「未分類」だけの状態に戻す（`resetRemoteCategories`）。設定を反映できない招待では、この PC だけのカテゴリを未反映に数えない（記事と一緒に届くため）。
-* **項目ごとに合わせる**（`mergeCategory`）。記録と違う項目がこの PC で変えたもの。PC は、変えていない項目だけを公開サーバーの値にする。公開サーバーは、PC が変えた項目（`SyncCategoryChange.Base` と違うもの）だけを変える。A が名前、B が説明を直せば両方が残る。
-* **消去**。公開サーバーは消した ID を表 `deleted_categories` に残し、二度と作り直さない。PC は知っているすべての ID（今あるもの・記録のあるもの・この PC で消したもの。`SyncRequest.KnownCategories`）を送り、公開サーバーはそのうち消したものを `SyncCategories.Deleted` で返す。接続をやめてつなぎ直した PC や、バックアップを戻した PC も、これで消去を知る。PC は、公開サーバーにあった記事を未分類へ移してカテゴリを消す。この PC だけの記事（下書きなど）が入っているか、この PC で変えていれば（記録と違えば）消さず、ID を付け直して、公開サーバーに無いカテゴリとして残す（`dropDeletedCategory`）。接続をやめている間にこの PC で消したカテゴリは、記録が無く、公開サーバーのどのカテゴリを消したのか確かめられないので、ほかの人のカテゴリを消さないよう、公開サーバーにあればつなぎ直したときに戻す（もう一度消せば届く）。
+* **公開サーバーの内容の記録**。最後にそろった内容は表 `remote_categories` に持つ（設定の `remote_settings` に当たる）。この PC の `categories` と ID で比べて、内容が違えば変更、記録が無ければ追加、記録だけがあれば消去とする（`pendingCategoryChanges`）。共通バナーの種類は `category`。接続先を変えると、どの公開サーバーにも初めからある「未分類」だけの状態に戻す（`resetRemoteCategories`）。設定を反映できない招待では、この PC だけのカテゴリを未反映に数えない（記事と一緒に届くため）。記事の送信で公開サーバーに作られたカテゴリは、名前やスラッグが重なって変わっていても、そろったものとして記録する（`SyncSubmitResponse.CategoryCreated`）。
+* **項目ごとに合わせる**（`mergeCategory`）。A が名前、B が説明を直せば両方が残る。両方が名前を直せば、後から反映した PC で尋ねる。
+* **消去**。公開サーバーは消した ID を表 `deleted_categories` に残し、記事や変更が後から届いても作り直さない（管理者が重なりの画面で残すと選んだときを除く）。PC は知っているすべての ID（今あるもの・記録のあるもの・この PC で消したもの。`SyncRequest.KnownCategories`）を送り、公開サーバーはそのうち消したものを `SyncCategories.Deleted` で返す。接続をやめてつなぎ直した PC や、バックアップを戻した PC も、これで消去を知る。PC は、公開サーバーにあった記事を未分類へ移してカテゴリを消す。この PC だけの記事（下書きなど）が入っていれば消さず、ID を付け直して、公開サーバーに無いカテゴリとして残す（`dropDeletedCategory`）。この PC で変えていれば（記録と違えば）そのまま残し、反映するときにどちらにするかを尋ねる。つなぎ直した PC が前から持っているだけのカテゴリは、尋ねずに消去に合わせる。接続をやめている間にこの PC で消したカテゴリは、記録が無く、公開サーバーのどのカテゴリを消したのか確かめられないので、ほかの人のカテゴリを消さないよう、公開サーバーにあればつなぎ直したときに戻す（もう一度消せば届く）。
 * **ID の無かった版（v23）から上げたとき**。前からあるカテゴリはスラッグを ID にする。PC と公開サーバーはスラッグで見分けていたので、両方で同じ ID になり、記事の指紋も変わらない。未分類だけは、スラッグを変えていても ID を `uncategorized` にし、前のスラッグを `deleted_categories` に入れる。相手には「そのカテゴリを消して記事を未分類へ移した」のと同じなので、上の「消去」と下の「記事の照合」で揃う。PC に保存済みの照合の基準は、移行で計算し直す（`rebaseDefaultCategoryArticles`）。
 * **公開サーバーの復元・作り直し**。記録にあったのに、全カテゴリにも `Deleted` にも無いカテゴリは、消したのではなく無くなったものとみなし、公開サーバーに無いカテゴリとして残す。もう一度反映すると同じ ID で戻る。ID は一意なので、復元の後に作った別のカテゴリと取り違えない。
 * **重なり**。ID が違ってもスラッグが同じなら、別々に作った同じカテゴリとして1つにする（`linkCategories`）。それ以外で名前やスラッグが重なったら、公開サーバーにある値を残し、後から届く方を「名前 (スラッグ)」・`スラッグ-2` にする（`writeCategories`）。入れ替えでも一意制約に当たらないよう、変える行をいったん使われない値にする。
 * **サイト構成**。スラッグが変わったら、PC でも公開サーバーでも、そのカテゴリへのリンクを直す（`renameStructureCategories`）。ほかの PC の改名をまだ知らない PC がサイト構成を反映したときは、公開サーバーが届いたリンクを今のスラッグに直して保存する（`sentCategorySlugs`）。
 * **適用**。反映では、ほかの設定と同じトランザクションで、消去、変更・追加、サイト構成の順に行う。同じ変更をもう一度受け取っても同じ結果になる。使えないカテゴリがあれば何も変えずに 422（`category_invalid`。カテゴリの名前と理由の i18n キー）を返し、PC は自分の表示言語で伝える。未分類の消去は何もしない。
 * **記事の照合**。カテゴリの消去では、記事の更新日時を変えないが、指紋は変わる。公開サーバーは変わった記事の指紋の前と後（`SyncCategories.Moved`）を返し、PC は基準が「前」の記事と送り直し待ちの操作だけを「後」に進める（`advanceRemoteBaselines`）。消去をまだ知らない PC から届いた「前」の基準は、公開サーバーが「後」に読み替える（`followDeletedCategory`）。どちらも、カテゴリの消去をほかの人の変更との食い違いにせず、ほかの人の変更は見逃さない。
-* **途中の変更**。反映の途中に PC で保存した変更は、送った内容を記録にしてから応答に揃えるため、未反映のまま残る（`settlePushedCategories`）。定期の同期は、一覧を読んでいる間に記録が進んでいたら何もせず、次の回に揃える。
+* **途中の変更**。反映の途中に PC で保存した変更は、送った内容を記録にしてから応答に揃えるため、未反映のまま残る（`recordSentCategories`）。定期の同期は、一覧を読んでいる間に記録が進んでいたら何もせず、次の回に揃える。
 
 ### 公開サーバー自身の閲覧制限 (`internal/server/handlers_sync_site_access.go`, `handlers_remote_site_access*.go`)
 * 同期 API の `get_site_access`・`set_site_access`（admin のトークンのみ）で、公開サーバー自身の Basic 認証を確認・変更する。PC の「設定」→「サイト運用」（`/admin/remote/site-access`）がこれを呼ぶ。変更は `expected_revision` で競合を検出する。接続した側の「サイト設定」の閲覧制限とは別の設定。
@@ -133,7 +159,7 @@ flowchart LR
 * **メディアライブラリ・添付資料の自動取り込みと削除の伝達**（`remote_sync_engine.go`・`handlers_remote_media.go`・`handlers_remote_attachments.go`）。
   * DB の v22（`schemaV22`。`internal/database/migration.go`）は、削除した画像の ID を残す `media_tombstones`（`media_id`・`deleted_at`・公開サーバーで消えたと確かめた日時 `remote_deleted_at`）と、`media.local_dirty_meta`（この PC で代替テキスト・キャプション・タグを変え、まだ公開サーバーへ送っていない印。列は `addMediaSyncState` が有無を確かめて足す）を足す。既存の行は変えない。
   * `SyncMediaFromRemote` は `fetch_media` を全ページ読み、PC に無い記録を登録し（登録した人は空）、未取得のファイルを小さいサイズから `enqueueRemoteMedia` のキューでバックグラウンド取得する（`WaitForMediaSync` で待てる）。墓標のある ID は登録しない。PC にある記録は、`local_dirty_meta` が 0 のときだけ公開サーバーの説明に合わせ、1 なら PC の説明を残す。
-  * `SyncPublishedFromRemote` は公開一覧を取得した後に `startRemoteMediaPull` を呼ぶため、接続時にもメディアの取り込みが始まる。メディアライブラリ（`/admin/media`）やメディアピッカー（`/admin/api/media`）を開いたときも `refreshRemoteMedia` が取り込みを始める。間隔は `remoteMediaPullInterval`（10秒）で、終わりを `remoteMediaViewWait`（2秒）まで待ち、間に合わなければ PC にある画像で描いてバックグラウンドで続ける。オフライン・公開サーバーの失敗でも画面は失敗にしない。取り込み中は `syncing` を返し、ファイルが未取得の画像は画面が読み込み中の表示にして、終わったころに読み直す。
+  * `SyncPublishedFromRemote` は公開一覧を取得した後に `startRemoteMediaPull` を呼ぶため、接続時にもメディアの取り込みが始まる。メディアライブラリ（`/admin/media`）やメディアピッカー（`/admin/api/media`）を開いたときも `refreshRemoteMedia` が取り込みを始める。間隔は `remotePullInterval`（10秒）で、終わりを `remoteMediaViewWait`（2秒）まで待ち、間に合わなければ PC にある画像で描いてバックグラウンドで続ける。オフライン・公開サーバーの失敗でも画面は失敗にしない。取り込み中は `syncing` を返し、ファイルが未取得の画像は画面が読み込み中の表示にして、終わったころに読み直す。
   * 画像を消すと（`handleMediaDelete`）、`deleteMediaRecord` が記録を消すのと同じトランザクションで墓標を残す。管理者の招待なら `startRemoteMediaDelete` が `delete_media` を送り、成功すると `remote_deleted_at` を入れる。送れなかった墓標は次の取り込みの前に `sendMediaTombstones` が送り直す。公開サーバーに接続していなくても墓標は残り、あとで接続しても消した画像は戻らない。
   * 説明（代替テキスト・キャプション・タグ）を PC で変えると `local_dirty_meta` を 1 にする（`handlers_dam.go`・`mcp_bridge.go`）。タグの付いた画像は読者に見えるため「サイトに反映」で送り（`pushRemoteMedia`）、タグの無い画像は取り込みのときに `sendRemoteMediaMeta` が送る（`sync_media` を使える editor・admin の招待のとき）。保存されたら印を外す。送っている間に PC で変えた説明の印は残す。
   * `SyncAttachmentsFromRemote` は、記事を取り込むとき（`AutoReceiveForEdit`・公開済み記事の同期）に `startRemoteAttachments` がバックグラウンドで始め、`fetch_attachments` の一覧のうち PC に無い資料を同期のトークンで取得し、管理画面の添付と同じ検査で `attachments` と `ATTACHMENT_DIR` に保存する。続けて開く編集画面は終わりを待つ。PC で削除した資料は、公開サーバーへ消したことを送る前に取り込み直さない（`remote_shared_attachments`）。
@@ -176,21 +202,21 @@ PC で記事・固定ページをゴミ箱へ移す・戻す・完全に削除�
 
 ## 独自テーマの公開サーバーへの反映（`sync_settings` の `theme_package`）
 
-PC で適用中のテーマが独自テーマなら、`handleRemoteSettingsPush`（「外観」のテーマ・サイト構成と「公開サーバー」の画面のボタンが共通で呼ぶ `POST /admin/remote/settings/push`、管理者のみ）は、テーマのファイルを Zip にして `sync_settings` の `settings.theme_package`（`SyncThemePackage`: `id`・Base64 の `archive`・`sha256`）として送ります。公開サーバーが外部の URL へテーマを取りに行くことはありません。
+この PC で独自テーマに変えていれば（選び直した・同じ ID のまま中身を変えた）、`handleRemoteSettingsPush`（共通バナーのボタンが呼ぶ `POST /admin/remote/settings/push`、管理者のみ）は、テーマのファイルを Zip にして `sync_settings` の `settings.theme_package`（`SyncThemePackage`: `id`・Base64 の `archive`・`sha256`）として送ります。公開サーバーが外部の URL へテーマを取りに行くことはありません。
 
 | 段階 | 実装 | 内容 |
 | --- | --- | --- |
-| PC: 詰める | `remoteThemePackage`・`packCustomTheme`（`handlers_remote_theme.go`） | `themeMu` の中で、`ValidateThemeDir` を通し直してから、`theme.json`・ルート直下の `maintenance.html`（あれば。公開サーバーのメンテナンス表示で使う）と配信するファイル（`customThemeFile` を通る通常のファイル。静的エクスポートと同じ判定）だけを Zip にする。隠しファイル・シンボリックリンク・README は入れない。パスの順に並べ、更新時刻を固定するため、同じ内容なら同じ Zip（同じ SHA-256）になる。取り込みと同じ上限（`MaxArchiveFiles`・`MaxExtractedSize`・`MaxArchiveSize`）を超えたら送らない |
+| PC: 詰める | `themePackage`・`packCustomTheme`（`handlers_remote_theme.go`） | `themeMu` の中で、`ValidateThemeDir` を通し直してから、`theme.json`・ルート直下の `maintenance.html`（あれば。公開サーバーのメンテナンス表示で使う）と配信するファイル（`customThemeFile` を通る通常のファイル。静的エクスポートと同じ判定）だけを Zip にする。隠しファイル・シンボリックリンク・README は入れない。パスの順に並べ、更新時刻を固定するため、同じ内容なら同じ Zip（同じ SHA-256）になる。取り込みと同じ上限（`MaxArchiveFiles`・`MaxExtractedSize`・`MaxArchiveSize`）を超えたら送らない |
 | PC: 確かめる | `checkSyncVersion`（同期 API） | 機能ごとの対応確認はせず、同期 API が要求ごとに版を1回だけ比べる。版が違えば `sync_settings` を含め何も送らずに止める |
 | PC: 送る | `callRemoteWith`（`remoteThemeHTTPClient`） | 制限時間は `remoteThemePushTimeout`（3分）。PC の応答の書き込み期限も延ばし、ブラウザに結果を返せるようにする |
-| 公開サーバー: 検査 | `stageSyncTheme`（`handlers_sync_theme.go`） | `id` と `theme` の一致、空・上限、`sha256` の一致を確かめ、`theme.StageZipAs` で `THEMES_DIR` の作業ディレクトリ（`.install-*`）に展開・検証する。ID は `id` に固定する（Zip の中の名前から決めない）。取り込みと同じく Zip Slip・シンボリックリンク・Zip ボム・ビルトインの ID・不正な `theme.css` を拒む。ほかの設定・サイト構成の検査が先で、どれかが不正なら展開しない。断るときは何も置かずに 422 |
+| 公開サーバー: 検査 | `stageSyncTheme`（`handlers_sync_theme.go`） | `id` と送られたテーマの値の一致、空・上限、`sha256` の一致を確かめ、`theme.StageZipAs` で `THEMES_DIR` の作業ディレクトリ（`.install-*`）に展開・検証する。ID は `id` に固定する（Zip の中の名前から決めない）。取り込みと同じく Zip Slip・シンボリックリンク・Zip ボム・ビルトインの ID・不正な `theme.css` を拒む。ほかの設定・サイト構成の検査が先で、どれかが不正なら展開しない。断るときは何も置かずに 422 |
 | 公開サーバー: 確定 | `commitSyncTheme`・`rollbackSyncTheme` | `themeMu` の中で、設定のトランザクションに書き込んだ後、`StagedTheme.Commit` で配置（同じ ID は置き換え、前の版は退避）し、`Catalog.Reload` で読み直して、カタログに入ったことを確かめてからトランザクションを確定する。配置・読み直し・確定のどれかに失敗したら前の版に戻して読み直し、「設定とテーマは変更していません」と理由を付けた 500 を返す。前の版を戻せなかったとき（`ErrNotRestored`）は、設定は変えていないこと・このテーマのファイルが無いか新しい版になっていること・もう一度反映すれば揃うことを返す（`syncThemeNotRestoredMessage`。「変更していません」とも、自動で戻すとも言わない） |
-| 公開サーバー: 応答 | `SyncSettingsResponse.theme_package` | 配置したテーマの `id` と `sha256` を返す。PC は送ったものと一致するかを確かめ、無い・違うときは「設定は反映したが、テーマの受け取りを確かめられない」と伝える |
+| ほかの PC: 取り込み | `alignSite`（`remote_settings.go`） | 公開サーバーのテーマの値（`ID@SHA-256`）が違うか、ファイルが無ければ、`fetch_settings` に `files: ["theme"]` を付けて受け取り、公開サーバーと同じ `stageSyncTheme`・`commitSyncTheme` で検査・配置する |
 
 * 同期 API は、有効なトークンの要求に限り、本文の読み込みと応答の書き込みの期限を `syncTransferTimeout`（3分）まで延ばします（`extendSyncDeadlines`）。認証前の低速な接続の占有を防ぐ `ReadTimeout`・`WriteTimeout` は変えません。
 * 要求の大きさは、Zip（最大 10MB）を Base64 にした約 14MB と設定で、公開サーバーのリクエストボディの上限（`bodyLimit` = 20MB）に収まります。公開サーバーの前にプロキシを置く構成では、プロキシの上限（nginx の `client_max_body_size` など）も 20MB 以上にしてください。プロキシが 413 を返したときは、PC はその旨を案内します。
-* PC の失敗の応答（`settingsPushResult`）は、`not_sent`（送っていない・公開サーバーが 4xx で断った。何も変わっていない）、`outcome_unknown`（送った後に応答が無い・読めない・理由の無い 5xx。反映されたかどうか分からない）、`partial`（設定は反映したが、テーマの受け取りを確かめられない）のどれかを立て、文言の最後に公開サーバーの状態とすることを書きます。接続・名前解決・証明書の確認の失敗は送る前の失敗として扱います（`remoteNotDelivered`）。やり直しは同じ内容で上書きし直すだけなので安全です。
-* 標準テーマを適用しているときは ID だけを送ります。公開サーバーの閲覧制限（Basic 認証）は `sync_settings` では変わりません。
+* PC の失敗の応答（`settingsPushResult`）は、`not_sent`（送っていない・公開サーバーが 4xx で断った。何も変わっていない）、`outcome_unknown`（送った後に応答が無い・読めない・理由の無い 5xx。反映されたかどうか分からない）、`partial`（設定は反映したが、フォトギャラリーの画像を反映できなかった）のどれかを立て、文言の最後に公開サーバーの状態とすることを書きます。接続・名前解決・証明書の確認の失敗は送る前の失敗として扱います（`remoteNotDelivered`）。やり直しは同じ変更を送り直すだけで、公開サーバーがもう受け取っていれば何も変わりません。
+* 標準テーマに変えたときは ID だけを送ります。公開サーバーの閲覧制限（Basic 認証）は `sync_settings` では変わりません。
 
 既知の部分失敗（自動の復旧はしない。PC から反映し直して揃える）:
 

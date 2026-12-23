@@ -89,14 +89,14 @@ SORUS 本体の実行モード、データベースとバックアップ、認�
 | キー | 反映先 | 読み出し |
 | --- | --- | --- |
 | `site_name`, `site_description`, `base_url` | `<title>`、OGP、フィード、canonical URL | 起動時に `New` が `Config` に上書きし、保存時にも更新する。環境変数（`SITE_NAME` 等）より DB の値を優先する。 |
-| `site_name_en`, `site_description_en` | 英語ページの head とトップ、英語フィード、headless の英語のサイト名とトップの説明 | 空なら日本語の値を出す（`siteNameFor`・`siteDescriptionFor`）。欄は多言語対応が ON のときだけ出し、OFF で保存しても値を残す。「公開サーバーへ反映する」でも送り、参加時に公開サーバーから取り込む。 |
+| `site_name_en`, `site_description_en` | 英語ページの head とトップ、英語フィード、headless の英語のサイト名とトップの説明 | 空なら日本語の値を出す（`siteNameFor`・`siteDescriptionFor`）。欄は多言語対応が ON のときだけ出し、OFF で保存しても値を残す。公開サーバーともそろえる。 |
 | `copyright` | 公開ページのフッター | 公開ページの描画ごとに DB から読む。 |
 | `analytics_tag` | 公開ページの `<head>` | 公開ページの描画ごとに DB から読み、エスケープせずに出力する（管理者だけが設定できる信頼済みの HTML として扱う）。 |
-| `site_og_image` | トップページ・一覧などの `og:image` | カスタム画像（JPEG・PNG・WebP）の `/uploads/` の URL。空なら自動生成の画像を使う。日本語のページはサイト名・説明を描いた `/og-image/site.png`、英語のページは英語のサイト名・説明（空なら日本語）を描いた `/en/og-image/site.png`（多言語対応が OFF なら 404 で、どのページも日本語の画像。静的な書き出しは `en/og-image/site.png` を置く）。`site_og_image_reset=1` で空に戻す。 |
+| `site_og_image` | トップページ・一覧などの `og:image` | カスタム画像（JPEG・PNG・WebP）の `/uploads/` の URL。空・行が無ければ自動生成の画像を使う。日本語のページはサイト名・説明を描いた `/og-image/site.png`、英語のページは英語のサイト名・説明（空なら日本語）を描いた `/en/og-image/site.png`（多言語対応が OFF なら 404 で、どのページも日本語の画像。静的な書き出しは `en/og-image/site.png` を置く）。`site_og_image_reset=1` で空に戻す。 |
 | `og_image_design` | 自動生成の OGP 画像（`/og-image/<slug>.png`・`/og-image/site.png`・`/en/og-image/site.png`）のデザイン | `social.NormalizeDesign` で `clean`・`editorial`・`rich` のどれかに揃える。ファビコンが PNG・JPEG・WebP ならデコードしてロゴ（editorial は透かし、rich はぼかし背景も）に使い、SVG・ICO・未設定なら頭文字のロゴマークで描く（`og_favicon.go`）。記事・固定ページの画像に描くサイト名は記事の言語のもの（多言語対応が OFF なら日本語）。 |
 | `multilingual_enabled` | 英語のページ（`/en` 以下）・言語切り替え・hreflang、管理画面の翻訳機能 | `isMultilingualEnabled`。保存していなければ英語の記事（ゴミ箱以外）があるかで決める。OFF なら `/en` 以下は 404（`requireMultilingual`）、静的な書き出しも英語のページを出さない。 |
 
-公開サーバーへの反映（「公開サーバーへ反映する」、同期 API の `sync_settings`）では、`remoteGeneralSettings()` の値（サイト名・説明文（日本語と英語）・著作権表示・アクセス解析タグ・公開サイト URL（この PC の中を指すなら送らない）・`MultilingualEnabled`・SNS 共有用サムネイル（画像ごと）・`OGImageDesign` ほか）を送る。基本設定の保存の前後で `remoteGeneralSettings()` が変わったときだけ「公開サーバーへ未反映」として案内する（閲覧制限・Favicon など送らない設定だけの変更では出さない）。`SyncSettings.MultilingualEnabled` は `*bool` で、この項目に対応していない公開サーバーは無視する（応答の `Settings.MultilingualEnabled` が nil）。
+公開サーバーにつないでいるときは、これらの設定を1項目ずつ公開サーバーとそろえる（この PC の中を指す公開サイト URL は送らない）。決まりは[公開サーバーとの同期](sync.md)の「設定の同期」。
 
 静的エクスポートは同じ描画パイプラインを通るため、これらはすべて `sorus export` の出力にも反映される。
 
