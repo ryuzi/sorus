@@ -1290,6 +1290,21 @@ func (s *Server) frontPage(st SiteStructure) (publicArticle, bool, error) {
 	return a, a.Kind == article.KindPage, nil
 }
 
+// frontNews はトップに固定ページを出すトップの、言語 lang の新着記事を frontNewsCount 件まで返す。categoryID が 0 なら
+// 全カテゴリ。並べる記事の条件は、記事の一覧ページと同じ publicListCondition。
+func (s *Server) frontNews(ctx context.Context, lang string, categoryID int64) ([]publicArticle, error) {
+	where, args := publicListCondition(lang, categoryID, "", s.nowFor(ctx))
+	news := []publicArticle{}
+	if err := s.db.SelectContext(ctx, &news, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+where+
+		` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`, append(args, frontNewsCount)...); err != nil {
+		return nil, err
+	}
+	for i := range news {
+		news[i].ImageHTML = s.responsiveImage(news[i].FeaturedImage, news[i].Title, "card-image")
+	}
+	return news, nil
+}
+
 // renderFront はトップに固定ページ front を出すトップページを描画する。<title>・description・JSON-LD はサイトのトップのまま。
 func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, st SiteStructure) error {
 	ctx := c.Request().Context()
@@ -1357,14 +1372,9 @@ func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, 
 		}
 	}
 
-	data.News = []publicArticle{}
-	if err := s.db.SelectContext(ctx, &data.News, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+postKindCondition+
-		` AND `+publishedCondition+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`,
-		article.StatusPublished, s.nowFor(ctx), frontNewsCount); err != nil {
+	data.News, err = s.frontNews(ctx, p.Lang, 0)
+	if err != nil {
 		return err
-	}
-	for i := range data.News {
-		data.News[i].ImageHTML = s.responsiveImage(data.News[i].FeaturedImage, data.News[i].Title, "card-image")
 	}
 	data.ShowNews = showFrontNews(data.News, st.Menu)
 	sectionOccurrences := map[FrontSectionType]int{}
@@ -1408,16 +1418,9 @@ func (s *Server) renderFront(c echo.Context, p publicPage, front publicArticle, 
 				if err != nil {
 					return err
 				}
-				view.News = []publicArticle{}
-				langCondition := ` AND (a.lang = 'ja' OR a.lang = '' OR a.lang IS NULL)`
-				if p.Lang == "en" {
-					langCondition = ` AND a.lang = 'en'`
-				}
-				if err := s.db.SelectContext(ctx, &view.News, `SELECT `+publicArticleColumns+publicArticleFrom+`WHERE `+postKindCondition+langCondition+` AND a.category_id = ? AND `+publishedCondition+` ORDER BY julianday(a.published_at) DESC, a.id LIMIT ?`, categoryID, article.StatusPublished, s.nowFor(ctx), frontNewsCount); err != nil {
+				view.News, err = s.frontNews(ctx, p.Lang, categoryID)
+				if err != nil {
 					return err
-				}
-				for i := range view.News {
-					view.News[i].ImageHTML = s.responsiveImage(view.News[i].FeaturedImage, view.News[i].Title, "card-image")
 				}
 			}
 			view.ShowNews = showFrontNews(view.News, st.Menu)

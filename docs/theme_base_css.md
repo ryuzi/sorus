@@ -212,7 +212,7 @@ centered では、768px 以上で `.search-form` が `flex: none` になるた�
 - フロントセクションは設定順に描かれる。種類は hero、cards、gallery、article_list の4つ。同種が複数ある場合は、ID に出現回数の接尾辞が付く。
 - cards 節は、解決できた固定ページカードが1件も無いと節自体が出ない。
 - gallery 節は、セクションにタグがあり、かつそのタグの画像が1件以上あるときだけ出る。
-- article_list 節は、後述の `ShowNews` 条件を満たすときだけ `.front-news` が出る。新着は最大6件である。
+- article_list 節は、後述の `ShowNews` 条件を満たすときだけ `.front-news` が出る。新着は表示中の言語の記事だけで、最大6件である（言語の条件は記事一覧ページと同じ。言語が空の記事は日本語）。
 - 固定ページをトップにしない通常トップ（`index.html`）では、hero 節と cards 節は出力されない。描かれるのは gallery 節と article_list 節だけである。
 - 通常トップでフロントセクションが article_list 1つだけの場合は SimpleListing になり、節の枠組みなしで見出し（設定文言、無ければ「新着記事」／「Latest Articles」）、カード一覧、ページネーションだけが出る。
 
