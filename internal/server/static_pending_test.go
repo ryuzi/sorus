@@ -184,6 +184,7 @@ func TestReflectedSiteURLIsNotPending(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := map[string]any{"id": "site-1", "ssl_url": "https://site-1.netlify.app"}
 		if strings.Contains(r.URL.Path, "/deploys") {
+			time.Sleep(1100 * time.Millisecond) // 設定を保存した日時は秒の単位。URL を、反映を始めたのと違う秒に入れさせる。
 			body = map[string]any{"id": "dep-1", "state": "ready", "required": []string{}, "ssl_url": "https://site-1.netlify.app"}
 		}
 		_ = json.NewEncoder(w).Encode(body)
@@ -213,7 +214,7 @@ func TestReflectedSiteURLIsNotPending(t *testing.T) {
 			t.Errorf("publish %d: staticChangesPending() = %t, %v, want false", i, pending, err)
 		}
 	}
-	time.Sleep(1100 * time.Millisecond) // 保存した日時は秒の単位。
+	time.Sleep(1100 * time.Millisecond)
 	if err := s.saveBaseURL("https://mine.example.org"); err != nil {
 		t.Fatal(err)
 	}
