@@ -35,7 +35,7 @@ func TestServerExport_Integration(t *testing.T) {
 	if err := database.Migrate(db); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if _, err := db.Exec(`UPDATE settings SET value = 'docs' WHERE key = 'theme'`); err != nil {
+	if _, err := db.Exec(`INSERT INTO settings (key, value) VALUES ('theme', 'docs')`); err != nil {
 		t.Fatal(err)
 	}
 

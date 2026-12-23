@@ -19,8 +19,6 @@ import (
 	"sorus/internal/mcp"
 )
 
-func boolPtr(b bool) *bool { return &b }
-
 // enableMultilingual は基本設定の多言語対応を ON にする（新しいサイトの既定は OFF。isMultilingualEnabled は要求ごとに読む）。
 func enableMultilingual(t *testing.T, db *sqlx.DB) {
 	t.Helper()
@@ -879,22 +877,19 @@ func TestRemoteSettingsPushSendsMultilingual(t *testing.T) {
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
 	adm := env.local.loggedIn(admin)
-	var out struct {
-		Settings SyncSettingsValues `json:"settings"`
-	}
 	enableMultilingual(t, env.local.db)
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if got := env.remote.setting(settingMultilingualEnabled); got != "1" || out.Settings.MultilingualEnabled == nil || !*out.Settings.MultilingualEnabled {
-		t.Errorf("after ON: remote setting %q, response %v", got, out.Settings.MultilingualEnabled)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if got := env.remote.setting(settingMultilingualEnabled); got != "1" {
+		t.Errorf("after ON: remote setting %q", got)
 	}
 	if rec := env.remote.get("/en"); rec.Code != http.StatusOK {
 		t.Errorf("remote /en after ON: status %d, want 200", rec.Code)
 	}
 
 	setSettingForTest(t, env.local.db, settingMultilingualEnabled, "0")
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if got := env.remote.setting(settingMultilingualEnabled); got != "0" || out.Settings.MultilingualEnabled == nil || *out.Settings.MultilingualEnabled {
-		t.Errorf("after OFF: remote setting %q, response %v", got, out.Settings.MultilingualEnabled)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if got := env.remote.setting(settingMultilingualEnabled); got != "0" {
+		t.Errorf("after OFF: remote setting %q", got)
 	}
 	if rec := env.remote.get("/en"); rec.Code != http.StatusNotFound {
 		t.Errorf("remote /en after OFF: status %d, want 404", rec.Code)
@@ -906,21 +901,21 @@ func TestSyncSettingsMultilingual(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
 	owner := env.token("owner", auth.RoleAdmin)
-	rec := env.call(owner, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{MultilingualEnabled: boolPtr(true)}})
+	rec := env.call(owner, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, settingMultilingualEnabled, "1")})
 	expectSyncStatus(t, rec, http.StatusOK)
 	if got := env.setting(settingMultilingualEnabled); got != "1" {
 		t.Errorf("multilingual_enabled = %q, want 1", got)
 	}
-	rec = env.call(owner, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{SiteName: strPtr("名前だけ")}})
+	rec = env.call(owner, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, "site_name", "名前だけ")})
 	expectSyncStatus(t, rec, http.StatusOK)
 	if got := env.setting(settingMultilingualEnabled); got != "1" {
 		t.Errorf("multilingual_enabled after a push without it = %q, want 1", got)
 	}
-	if res := decodeSync[SyncSettingsResponse](t, rec); res.Settings.MultilingualEnabled == nil || !*res.Settings.MultilingualEnabled {
-		t.Errorf("response multilingual = %v", res.Settings.MultilingualEnabled)
+	if got := decodeSync[SyncSettingsResponse](t, rec).State.Settings[settingMultilingualEnabled]; got != "1" {
+		t.Errorf("response multilingual = %q", got)
 	}
 	// 多言語対応の変更は管理者の招待だけ（sync_settings と同じ）。
-	if rec := env.call(env.token("ed", auth.RoleEditor), SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{MultilingualEnabled: boolPtr(false)}}); rec.Code != http.StatusForbidden {
+	if rec := env.call(env.token("ed", auth.RoleEditor), SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, settingMultilingualEnabled, "0")}); rec.Code != http.StatusForbidden {
 		t.Errorf("editor sync_settings: status %d, want 403", rec.Code)
 	}
 }

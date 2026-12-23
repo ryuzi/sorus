@@ -121,7 +121,7 @@ func (s *Server) registerPublishRoutes(authed *echo.Group) {
 	g.POST("/method/clear", s.handlePublishMethodClear)
 	// 「ほかのサイトやアプリで使う」の保存と「試しに送る」（handlers_publish_hooks.go）。
 	g.POST("/headless", s.handleHeadlessSave)
-	g.POST("/headless/test", s.handleDeployHookTest)
+	g.POST("/headless/test", s.handleDeployHookTest, s.requireSiteSettings)
 }
 
 // --- 設定 ---
@@ -738,7 +738,7 @@ func (s *Server) publishSummary(ctx context.Context, method string, status publi
 		}
 	case publishMethodRemote:
 		v.State = "remote"
-		if len(s.remoteDirty()) > 0 {
+		if len(s.remoteDirty(ctx)) > 0 {
 			v.State = "remote_pending"
 		} else if reader.External {
 			v.State = "external"

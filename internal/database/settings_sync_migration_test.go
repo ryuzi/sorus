@@ -1,0 +1,79 @@
+package database
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/jmoiron/sqlx"
+)
+
+// remoteSettings は最後にそろった値の記録を「キー=値」の形でキーの順に返す。
+func remoteSettings(t *testing.T, db *sqlx.DB) []string {
+	t.Helper()
+	rows := []string{}
+	if err := db.Select(&rows, `SELECT key || '=' || value FROM remote_settings ORDER BY key`); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// v25 は、公開サーバーに接続しているサイトで、未反映の印が無かった種類の設定だけを、そろっているものとして記録する。印のあった種類は
+// 記録せず（公開サーバーと違えば尋ねる）、印は画像だけを残す。同期しない設定は記録しない。
+func TestMigrateV25RecordsUnmarkedSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name, url, dirty string
+		want             []string
+		wantDirty        string
+	}{
+		{name: "no marks", url: "https://pub.example.jp",
+			want: []string{"site_menu=[]", "site_name=名前", "theme=docs"}},
+		{name: "general and media", url: "https://pub.example.jp", dirty: `["general","media"]`,
+			want: []string{"site_menu=[]", "theme=docs"}, wantDirty: `["media"]`},
+		{name: "every kind", url: "https://pub.example.jp", dirty: `["general","theme","structure"]`, want: []string{}},
+		{name: "not connected", want: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openMigratedTo(t, "v24.db", 24)
+			mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('site_name', '名前'), ('site_menu', '[]'), ('favicon_url', '/uploads/favicon-1.svg')`)
+			mustExec(t, db, `UPDATE settings SET value = 'docs' WHERE key = 'theme'`)
+			if tc.url != "" {
+				mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_server_url', ?)`, tc.url)
+			}
+			if tc.dirty != "" {
+				mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_dirty_settings', ?)`, tc.dirty)
+			}
+			if err := Migrate(db); err != nil {
+				t.Fatalf("Migrate v24 -> v%d: %v", SchemaVersion(), err)
+			}
+			if got := remoteSettings(t, db); !slices.Equal(got, tc.want) {
+				t.Errorf("remote_settings = %q, want %q", got, tc.want)
+			}
+			var dirty string
+			if err := db.Get(&dirty, `SELECT COALESCE((SELECT value FROM settings WHERE key = 'remote_dirty_settings'), '')`); err != nil || dirty != tc.wantDirty {
+				t.Errorf("remote_dirty_settings = %q (%v), want %q", dirty, err, tc.wantDirty)
+			}
+		})
+	}
+}
+
+// v25 は、最初の利用者より前からある blog（だれも選んでいない）だけを消す。利用者が保存した blog と、ほかのテーマは残す。
+func TestMigrateV25RemovesOnlyUnchosenTheme(t *testing.T) {
+	for _, tc := range []struct{ name, theme, updated, want string }{
+		{"unchosen", "blog", "2026-01-01 00:00:00", ""},
+		{"chosen blog", "blog", "2026-03-01 00:00:00", "blog"},
+		{"other theme", "docs", "2026-01-01 00:00:00", "docs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openMigratedTo(t, "v24.db", 24)
+			mustExec(t, db, `INSERT INTO users (id, username, display_name, password_hash, role, created_at) VALUES ('u', 'u', 'u', 'x', 'admin', '2026-02-01 00:00:00+00:00')`)
+			mustExec(t, db, `UPDATE settings SET value = ?, updated_at = ? WHERE key = 'theme'`, tc.theme, tc.updated)
+			if err := Migrate(db); err != nil {
+				t.Fatalf("Migrate v24 -> v%d: %v", SchemaVersion(), err)
+			}
+			var got string
+			if err := db.Get(&got, `SELECT COALESCE((SELECT value FROM settings WHERE key = 'theme'), '')`); err != nil || got != tc.want {
+				t.Errorf("theme = %q (%v), want %q", got, err, tc.want)
+			}
+		})
+	}
+}

@@ -149,8 +149,8 @@
   }
   if (pushButton) {
     var pushLabel = pushButton.textContent;
-    // 確認は管理画面共通の確認モーダル（layout.html の #confirm-modal、window.sorusConfirm）で行い、
-    // 「反映する」を押したときだけ反映する。
+    // 変えた項目しか送らないため、設定は確かめずに反映する。未反映の記事も送り直すとき（data-confirm）だけ、管理画面共通の
+    // 確認モーダル（layout.html の #confirm-modal、window.sorusConfirm）で確かめる。
     pushButton.addEventListener('click', function () {
       if (pushButton.disabled) return;
       // 実行のボタンには、押したボタンと同じ「公開サーバーへ反映する」（data-confirm-ok）を出す。
@@ -195,23 +195,87 @@
     }
     if (data) updateDirtyArticles(data.dirty_articles);
   }
-  function pushSettings() {
+  function pushSettings(choices) {
     pushButton.disabled = true;
     pushButton.textContent = pushButton.getAttribute('data-running-label') || pushLabel;
     if (pushResult) pushResult.hidden = true;
-    request('POST', '/admin/remote/settings/push').then(function (data) {
+    var body = new URLSearchParams();
+    if (choices) body.set('choices', JSON.stringify(choices));
+    request('POST', '/admin/remote/settings/push', body).then(function (data) {
       var done = data.message || T('js_pushed');
       var pending = data.dirty_articles && data.dirty_articles.count > 0;
+      if (choices && choices.some(function (choice) { return choice.keep; }) && window.location.pathname.indexOf('/admin/settings/') === 0 &&
+          !document.querySelector('form[data-dirty-guard][data-sorus-dirty="1"]')) {
+        // 公開サーバーの内容を選んだ項目が、設定の画面に前の値のまま残らないよう、開き直す。
+        reopenWith(done, pending ? 'error' : 'success');
+        return;
+      }
       updatePushState(data);
       showPushResult(done, pending);
       toast(done, pending ? 'error' : 'success');
     }).catch(function (err) {
-      toast(err.message, 'error');
       updatePushState(err.data);
+      if (err.data && err.data.conflicts && err.data.conflicts.length) {
+        var conflicts = err.data.conflicts;
+        chooseConflicts(conflicts, !!choices).then(function (chosen) {
+          if (!chosen) {
+            showPushResult(err.message, false);
+            return;
+          }
+          // もう一度尋ねられたのは、選んでいる間に変わった項目だけ。ほかの項目は前に選んだ結果を付けて送り直す。
+          var kept = (choices || []).filter(function (choice) {
+            return !conflicts.some(function (item) { return item.key === choice.key; });
+          });
+          pushSettings(kept.concat(chosen));
+        });
+        return;
+      }
+      toast(err.message, 'error');
       showPushResult(err.message, true);
     }).then(function () {
       pushButton.disabled = false;
       pushButton.textContent = pushLabel;
+    });
+  }
+
+  // chooseConflicts は、ほかの PC でも変えた項目 conflicts を並べ、項目ごとに「公開サーバーの内容」と「この PC の内容」のどちらにするかを
+  // 選んでもらう（layout.html の #settings-conflict-modal）。選んだ結果を、やめたときは null を返す。again は、選んでいる間に内容が
+  // 変わったためもう一度尋ねるか。
+  function chooseConflicts(conflicts, again) {
+    var dialog = document.getElementById('settings-conflict-modal');
+    var list = document.getElementById('settings-conflict-items');
+    var template = document.getElementById('settings-conflict-item');
+    list.textContent = '';
+    var picks = conflicts.map(function (item, i) {
+      var view = template.content.cloneNode(true).querySelector('fieldset');
+      view.querySelector('[data-conflict-label]').textContent = item.label;
+      ['server', 'local'].forEach(function (side) {
+        view.querySelector('[data-conflict-text="' + side + '"]').textContent = item[side].text;
+        if (!item[side].image) return;
+        var image = view.querySelector('[data-conflict-image="' + side + '"]');
+        image.src = item[side].image;
+        image.hidden = false;
+      });
+      var note = view.querySelector('[data-conflict-note]');
+      note.textContent = item.note || '';
+      note.hidden = !item.note;
+      var radios = view.querySelectorAll('input[type="radio"]');
+      radios.forEach(function (radio) { radio.name = 'settings-conflict-' + i; });
+      list.appendChild(view);
+      return function () {
+        var server = Array.prototype.some.call(radios, function (radio) { return radio.value === 'server' && radio.checked; });
+        return { key: item.key, seen: item.seen, mine: item.mine, keep: server };
+      };
+    });
+    document.getElementById('settings-conflict-again').hidden = !again;
+    document.getElementById('settings-conflict-cancel').onclick = function () { dialog.close(''); };
+    dialog.returnValue = '';
+    return new Promise(function (resolve) {
+      dialog.addEventListener('close', function () {
+        resolve(dialog.returnValue === 'apply' ? picks.map(function (pick) { return pick(); }) : null);
+      }, { once: true });
+      dialog.showModal();
+      list.scrollTop = 0;
     });
   }
 

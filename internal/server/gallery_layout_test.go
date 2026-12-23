@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -230,32 +231,32 @@ func TestSyncAPISyncSettingsGalleryLayoutAndLink(t *testing.T) {
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
 	layout, linkURL, linkLabel := "masonry", "/highlights", "もっと見る"
-	sections := []FrontSection{{Type: FrontSectionGallery, Tag: "photos", Layout: layout, LinkURL: " " + linkURL + " ", LinkLabel: linkLabel}}
-	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{FrontSections: &sections}})
+	section := FrontSection{Type: FrontSectionGallery, Tag: "photos", Layout: layout, LinkURL: linkURL, LinkLabel: linkLabel}
+	sent := section
+	sent.LinkURL = " " + linkURL + " "
+	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, settingFrontSections, frontSectionsValue(sent))})
 	expectSyncStatus(t, rec, http.StatusOK)
-	res := decodeSync[SyncSettingsResponse](t, rec)
-	if len(res.Settings.FrontSections) != 1 || res.Settings.FrontSections[0].Layout != layout ||
-		res.Settings.FrontSections[0].LinkURL != linkURL || res.Settings.FrontSections[0].LinkLabel != linkLabel {
-		t.Errorf("response = %+v", res.Settings)
+	if got := decodeSync[SyncSettingsResponse](t, rec).State.Settings[settingFrontSections]; got != frontSectionsValue(section) {
+		t.Errorf("response = %s, want %s", got, frontSectionsValue(section))
 	}
 	st := env.server.loadSiteStructure(t.Context())
 	if frontGallery(st).Layout != layout || frontGallery(st).LinkURL != linkURL || frontGallery(st).LinkLabel != linkLabel {
 		t.Fatalf("saved = (%q, %q, %q)", frontGallery(st).Layout, frontGallery(st).LinkURL, frontGallery(st).LinkLabel)
 	}
 
-	// 項目を送らない古い PC の反映では変えない。
-	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{SiteName: strPtr("still valid")}})
+	// 項目を送らない反映では変えない。
+	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, "site_name", "still valid")})
 	expectSyncStatus(t, rec, http.StatusOK)
 	if got := env.server.loadSiteStructure(t.Context()); frontGallery(got).Layout != layout || frontGallery(got).LinkURL != linkURL {
 		t.Errorf("after a sync without the fields = %+v", got)
 	}
 
-	for name, settings := range map[string]SyncSettings{
-		"unknown layout":  {FrontSections: &[]FrontSection{{Type: FrontSectionGallery, Layout: "grid"}}},
-		"javascript link": {FrontSections: &[]FrontSection{{Type: FrontSectionGallery, LinkURL: "javascript:alert(1)"}}},
-		"long label":      {FrontSections: &[]FrontSection{{Type: FrontSectionGallery, LinkLabel: strings.Repeat("あ", maxGalleryLinkLabelRunes+1)}}},
+	for name, section := range map[string]FrontSection{
+		"unknown layout":  {Type: FrontSectionGallery, Layout: "grid"},
+		"javascript link": {Type: FrontSectionGallery, LinkURL: "javascript:alert(1)"},
+		"long label":      {Type: FrontSectionGallery, LinkLabel: strings.Repeat("あ", maxGalleryLinkLabelRunes+1)},
 	} {
-		rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &settings})
+		rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, settingFrontSections, frontSectionsValue(section))})
 		expectSyncStatus(t, rec, http.StatusUnprocessableEntity)
 		if msg := syncErrorMessage(t, rec); !strings.HasPrefix(msg, "サイト構成: ") {
 			t.Errorf("%s: message = %q", name, msg)
@@ -267,7 +268,6 @@ func TestSyncAPISyncSettingsGalleryLayoutAndLink(t *testing.T) {
 }
 
 // 「公開サーバーへ反映する」で並べ方と「すべて見る」リンクも送り、公開サイトのトップページが同じ表示になる。
-// 項目を知らない古い公開サーバーには、反映されていないことを伝える。
 func TestRemoteSettingsPushGalleryLayoutAndLink(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
@@ -278,14 +278,7 @@ func TestRemoteSettingsPushGalleryLayoutAndLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.configure("root", auth.RoleAdmin)
-	var out struct {
-		Message  string             `json:"message"`
-		Settings SyncSettingsValues `json:"settings"`
-	}
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if strings.Contains(out.Message, "並べ方") {
-		t.Errorf("message = %q, want no old-server note", out.Message)
-	}
+	pushToServer(t, adm)
 	st := env.remote.server.loadSiteStructure(t.Context())
 	if frontGallery(st).Layout != "cards" || frontGallery(st).LinkURL != "/articles" || frontGallery(st).LinkLabel != "記事を見る" {
 		t.Fatalf("remote structure = %+v", st)
@@ -293,13 +286,13 @@ func TestRemoteSettingsPushGalleryLayoutAndLink(t *testing.T) {
 	expectContains(t, env.remote.newClient().get("/").Body, `data-gallery-layout="cards"`,
 		`<p class="front-gallery-more"><a href="/articles">記事を見る</a></p>`)
 
-	t.Run("response missing sections is an error", func(t *testing.T) {
-		// 応答の settings に必須の項目が無いときは、部分成功にせず、結果不明のエラーとして止める。
+	t.Run("response without the state is an error", func(t *testing.T) {
+		// 応答に公開サーバーの状態（state）が無いときは、結果不明のエラーとして止める。
 		var got SyncRequest
 		broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewDecoder(r.Body).Decode(&got)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"action":"sync_settings","settings":{"site_name":"項目の足りない公開サーバー","site_menu":[],"front_cards":[],"show_author":false}}`))
+			_, _ = w.Write([]byte(`{"action":"sync_settings"}`))
 		}))
 		defer broken.Close()
 		// タグが無ければフォトギャラリーの画像（sync_media）は送らず、sync_settings の応答だけで判断する。
@@ -321,8 +314,8 @@ func TestRemoteSettingsPushGalleryLayoutAndLink(t *testing.T) {
 				t.Errorf("message = %q, want it to contain %q", out.Message, want)
 			}
 		}
-		if s := got.Settings; s == nil || s.FrontSections == nil || len(*s.FrontSections) != 1 || (*s.FrontSections)[0].Layout != "cards" ||
-			(*s.FrontSections)[0].LinkURL != "/articles" || (*s.FrontSections)[0].LinkLabel != "記事を見る" {
+		want := frontSectionsValue(FrontSection{Type: FrontSectionGallery, Limit: 6, Layout: "cards", LinkURL: "/articles", LinkLabel: "記事を見る"})
+		if s := got.Settings; s == nil || !slices.ContainsFunc(s.Changes, func(ch SyncSettingChange) bool { return ch.Key == settingFrontSections && ch.Value == want }) {
 			t.Errorf("pushed settings = %+v", got.Settings)
 		}
 	})

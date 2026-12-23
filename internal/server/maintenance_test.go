@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -306,7 +305,7 @@ func TestSyncSettingsAndSiteAccessDoNotChangeMaintenance(t *testing.T) {
 	owner := remote.token("owner", auth.RoleAdmin)
 	on := remote.setMaintenance(owner, true)
 	raw := map[string]any{"action": SyncActionSyncSettings, "settings": map[string]any{
-		"site_name": "反映したサイト", "maintenance": false, "maintenance_enabled": "0",
+		"changes": []SyncSettingChange{{Key: "site_name", Value: "反映したサイト"}}, "maintenance": false, "maintenance_enabled": "0",
 	}, "maintenance": map[string]any{"enabled": false}}
 	expectStatus(t, remote.maintenanceHTTP(owner, raw), http.StatusOK)
 	if remote.setting("site_name") != "反映したサイト" {
@@ -315,11 +314,10 @@ func TestSyncSettingsAndSiteAccessDoNotChangeMaintenance(t *testing.T) {
 	if st := remote.getMaintenance(owner); !st.Enabled || st.ChangedAt == nil || !st.ChangedAt.Equal(*on.ChangedAt) {
 		t.Fatalf("sync_settings changed maintenance: %+v", st)
 	}
-	// サイト基本設定の項目にメンテナンス表示を加えない（通常の反映で切り替わる経路を作らない）。
-	typ := reflect.TypeOf(SyncSettings{})
-	for i := range typ.NumField() {
-		if tag := typ.Field(i).Tag.Get("json"); strings.Contains(tag, "maintenance") {
-			t.Errorf("SyncSettings has a maintenance field %q", tag)
+	// そろえる設定にメンテナンス表示を加えない（通常の反映で切り替わる経路を作らない）。
+	for _, item := range siteSettings {
+		if strings.Contains(item.key, "maintenance") {
+			t.Errorf("siteSettings has a maintenance item %q", item.key)
 		}
 	}
 

@@ -133,13 +133,11 @@ func TestRemoteSettingsPushSyncsTopGalleryMedia(t *testing.T) {
 	expectRedirect(t, adm.postForm("/admin/settings/structure", form), "/admin/settings/structure")
 	expectNotContains(t, env.remote.get("/").Body.String(), `data-gallery-tag="学校"`)
 
-	var out struct {
-		Message  string             `json:"message"`
-		Settings SyncSettingsValues `json:"settings"`
+	if msg := pushRemoteSettings(t, adm, http.StatusOK); strings.Contains(msg, "フォトギャラリー") {
+		t.Fatalf("push = %q", msg)
 	}
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if !slices.Equal(frontSectionGalleryTags(out.Settings.FrontSections), []string{"学校"}) || strings.Contains(out.Message, "フォトギャラリー") {
-		t.Fatalf("push = %+v", out)
+	if got := frontSectionGalleryTags(env.remote.server.loadSiteStructure(t.Context()).FrontSections); !slices.Equal(got, []string{"学校"}) {
+		t.Fatalf("remote gallery tags = %v", got)
 	}
 	for _, m := range []mediaResponse{gate, hall} {
 		if n := env.remote.countRows(`SELECT COUNT(*) FROM media WHERE id = ?`, m.ID); n != 1 {
@@ -164,7 +162,7 @@ func TestRemoteSettingsPushSyncsTopGalleryMedia(t *testing.T) {
 	expectNotContains(t, front.Body.String(), `alt="別の写真"`, `ファイルの無い画像`)
 	expectSyncStatus(t, env.remote.get(gate.LargeURL), http.StatusOK)
 	// 反映したらサイト構成は未反映でなくなる。
-	if dirty := env.local.server.remoteDirty(); slices.Contains(dirty, remoteDirtyStructure) {
+	if dirty := env.local.server.remoteDirty(t.Context()); slices.Contains(dirty, remoteDirtyStructure) {
 		t.Errorf("remote dirty = %v after a successful push", dirty)
 	}
 
@@ -399,7 +397,7 @@ func TestRemoteSettingsPushGalleryMediaRefused(t *testing.T) {
 	if got, want := frontSectionGalleryTags(env.remote.server.loadSiteStructure(t.Context()).FrontSections), []string{"学校"}; !slices.Equal(got, want) {
 		t.Errorf("remote top gallery tags = %q, want %q", got, want)
 	}
-	if dirty := env.local.server.remoteDirty(); !reflect.DeepEqual(dirty, []string{remoteDirtyMedia}) {
+	if dirty := env.local.server.remoteDirty(t.Context()); !reflect.DeepEqual(dirty, []string{remoteDirtyMedia}) {
 		t.Errorf("remote dirty = %v, want only media kept", dirty)
 	}
 }

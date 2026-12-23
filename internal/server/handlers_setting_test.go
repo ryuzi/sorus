@@ -527,8 +527,8 @@ func TestGeneralSettingsSiteOGImageUploadAndReset(t *testing.T) {
 	form.Set("site_og_image_reset", "1")
 	expectRedirect(t, adm.postSettingsWithFile(form, "site_og_image", "banner.png", "image/png", pngBytes(t, 64, 64)),
 		"/admin/settings/general?flash=settings_saved")
-	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingSiteOGImage); n != 0 {
-		t.Errorf("site_og_image remains after reset (%d rows)", n)
+	if got := env.setting(settingSiteOGImage); got != "" {
+		t.Errorf("site_og_image after reset = %q", got)
 	}
 	if entries, _ := filepath.Glob(filepath.Join(env.uploadDir, "*site-og-*")); len(entries) != 0 {
 		t.Errorf("site OGP image files left in upload dir: %v", entries)
@@ -889,9 +889,8 @@ func TestGeneralSettingsMultilingualToggleMarksRemoteDirtyAndPushes(t *testing.T
 	adm := local.loggedIn(admin)
 	expectRedirect(t, adm.postForm("/admin/settings/general", generalSettingsForm()), "/admin/settings/general?flash=settings_saved")
 	env.configure("root", auth.RoleAdmin)
-	if got := local.remoteDirtyList(); got != "" {
-		t.Fatalf("dirty before toggling = %q", got)
-	}
+	pushToServer(t, adm)
+	expectDirty(t, env, "")
 
 	for _, on := range []bool{true, false} {
 		form := generalSettingsForm()
@@ -1058,7 +1057,7 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 	}
 	assertPending(false)
 
-	for _, method := range []string{publishMethodRemote, publishMethodStatic} {
+	for i, method := range []string{publishMethodRemote, publishMethodStatic} {
 		if err := s.putSetting(settingPublishActiveMethod, method); err != nil {
 			t.Fatal(err)
 		}
@@ -1066,17 +1065,16 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := env.timers.scheduled()
-		expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {theme.Default}}), "/admin/settings/theme?flash=theme_saved")
-		if got := env.setting("theme"); got != theme.Default {
-			t.Errorf("stored theme = %q, want %s", got, theme.Default)
+		id := []string{"magazine", theme.Default}[i]
+		expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {id}}), "/admin/settings/theme?flash=theme_saved")
+		if got := env.setting("theme"); got != id {
+			t.Errorf("stored theme = %q, want %s", got, id)
 		}
-		expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {"1"}}),
+		front := i == 0
+		expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {map[bool]string{true: "1"}[front]}}),
 			"/admin/settings/theme?flash=card_images_saved#card-images")
-		if !s.cardImageSettings().Front {
+		if s.cardImageSettings().Front != front {
 			t.Error("front card image setting was not saved")
-		}
-		if got := env.remoteDirtyList(); got != "" {
-			t.Errorf("%s: remote dirty settings = %q, want none", method, got)
 		}
 		if got := env.timers.scheduled(); got != before {
 			t.Errorf("%s: appearance saves scheduled %d reflection timers", method, got-before)
@@ -1086,12 +1084,8 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 
 	checkThemeChange := func(operation, redirect string, submit func() *response) {
 		t.Helper()
-		revision := s.remoteDirtyRevision()
 		before := env.timers.scheduled()
 		expectRedirect(t, submit(), "/admin/settings/theme?theme_flash="+redirect+"&theme_id=paper")
-		if got := s.remoteDirtyRevision(); got != revision {
-			t.Errorf("%s: remote dirty settings changed to %q", operation, env.remoteDirtyList())
-		}
 		if got := env.timers.scheduled(); got != before {
 			t.Errorf("%s: scheduled %d reflection timers", operation, got-before)
 		}
@@ -1116,10 +1110,12 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 	markReflected("index.html")
 	assertPending(false)
 	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {theme.Default}}), "/admin/settings/theme?flash=theme_saved")
+	assertPending(false) // 変えずに保存しても、反映するものは無い。
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"magazine"}}), "/admin/settings/theme?flash=theme_saved")
 	assertPending(true)
 
 	markReflected("index.html")
 	assertPending(false)
-	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", nil), "/admin/settings/theme?flash=card_images_saved#card-images")
+	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {"1"}}), "/admin/settings/theme?flash=card_images_saved#card-images")
 	assertPending(true)
 }

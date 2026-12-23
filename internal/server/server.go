@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -266,8 +267,16 @@ type Server struct {
 	oauthLogins *oauthLoginStore
 	// backupMu は完全バックアップの作成（読み取りロック）と復元（書き込みロック）を排他する。
 	backupMu sync.RWMutex
-	// remoteDirtyMu は公開サーバーへ未反映の設定（remote_dirty_settings）の読み書きを排他する。remoteDirtyRev は
-	// 未反映として記録するたびに増え、反映の途中で記録された変更を、反映の完了で消さないために使う（handlers_remote.go）。
+	// siteDefaults は、保存した値を反映する前の設定（環境変数・既定の値）。siteReloadMu は、メモリに持つサイト名などの読み直し
+	// （reloadSiteInfo）を排他する。
+	siteDefaults Config
+	siteReloadMu sync.Mutex
+	// settingTokenKey は設定の値の印（settingToken）を作る、起動ごとの鍵。themeDigests は独自テーマの中身の SHA-256 のキャッシュ。
+	settingTokenKey []byte
+	themeDigests    themeDigestCache
+	// remoteDirtyMu は公開サーバーと最後にそろった値の記録（remote_settings・remote_categories）、未反映の画像の印、接続先の
+	// 書き込みを排他する。remoteDirtyRev は画像の印を付けるたびに増え、反映の途中で付いた印を、反映の完了で消さないために使う
+	// （handlers_remote.go）。テーマのファイルも変えるときは、themeMu を先に取る。
 	remoteDirtyMu        sync.Mutex
 	remoteDirtyRev       uint64
 	remoteDestinationRev uint64
@@ -452,6 +461,10 @@ func newServer(cfg Config) (*Server, error) {
 	if cfg.MaxVideoUploadSize <= 0 {
 		cfg.MaxVideoUploadSize = video.DefaultMaxVideoSize
 	}
+	if cfg.SiteName == "" {
+		cfg.SiteName = DefaultSiteName
+	}
+	siteDefaults := cfg
 	applySavedSiteSettings(&cfg)
 	// 閲覧制限を有効にしたサイトを、設定を読めないまま守らずに配信しないよう、読めなければ起動しない。
 	basicAuth, err := loadBasicAuthSettings(cfg.DB)
@@ -462,9 +475,6 @@ func newServer(cfg Config) (*Server, error) {
 	maintenance, err := loadMaintenanceState(context.Background(), cfg.DB)
 	if err != nil {
 		return nil, err
-	}
-	if cfg.SiteName == "" {
-		cfg.SiteName = DefaultSiteName
 	}
 	if cfg.AttachmentDir == "" {
 		cfg.AttachmentDir = DefaultAttachmentDir
@@ -581,6 +591,11 @@ func newServer(cfg Config) (*Server, error) {
 
 		allowedHosts: allowedHosts,
 		proxies:      proxies,
+		siteDefaults: siteDefaults,
+	}
+	s.settingTokenKey = make([]byte, 32)
+	if _, err := rand.Read(s.settingTokenKey); err != nil {
+		return nil, fmt.Errorf("server: setting token key: %w", err)
 	}
 	s.healthCtx, s.stopHealth = context.WithCancel(context.Background())
 	// 記事・編集ロック・リビジョン・検索・回数の制限・MCP は、どれもサーバーの時計（s.now）で今の時刻を決める。実時間
@@ -635,10 +650,11 @@ func newServer(cfg Config) (*Server, error) {
 		CheckPublishHealth: func(ctx context.Context) mcp.PublishHealthResult { return s.mcpCheckPublishHealth(ctx) },
 		OnArticlePublished: func() { s.reflectAfterPublish() },
 		// MCP の記事の取り下げ・サイト構成・メディアライブラリも、管理画面と同じ検査・保存・後処理を使う（mcp_bridge.go）。
-		TakeDownArticle:     s.mcpTakeDownArticle,
-		GetSiteStructure:    s.mcpSiteStructure,
-		UpdateSiteStructure: s.mcpUpdateSiteStructure,
-		ListMedia:           s.mcpListMedia,
+		TakeDownArticle:      s.mcpTakeDownArticle,
+		GetSiteStructure:     s.mcpSiteStructure,
+		UpdateSiteStructure:  s.mcpUpdateSiteStructure,
+		SiteSettingsReadOnly: s.siteSettingsReadOnly,
+		ListMedia:            s.mcpListMedia,
 		// 画像の登録・添付資料・カテゴリの作成も、管理画面と同じ検査・上限・保存を使う（mcp_bridge.go）。
 		UploadMedia:        s.mcpUploadMedia,
 		UpdateMedia:        s.mcpUpdateMedia,
@@ -1114,20 +1130,20 @@ func (s *Server) routes() {
 	s.registerSettingsHubRoutes(authed)
 	s.registerCategoryRoutes(authed, auth.RequireRole(auth.RoleAdmin, auth.RoleEditor))
 
-	// 管理者専用: テーマ設定と、適用前に公開ページをそのテーマで確かめるプレビュー
-	authed.GET("/settings/theme", s.handleThemeSettings, adminOnly)
-	authed.POST("/settings/theme", s.handleThemeSettingsSave, adminOnly)
-	authed.POST("/settings/theme/card-images", s.handleCardImageSettingsSave, adminOnly)
-	authed.GET("/settings/theme/preview", s.handleThemePreview, adminOnly)
+	// 管理者専用（公開サーバーの設定を変えられない招待の PC では使えない。requireSiteSettings）: テーマ設定と、適用前に公開ページをそのテーマで確かめるプレビュー
+	authed.GET("/settings/theme", s.handleThemeSettings, adminOnly, s.requireSiteSettings)
+	authed.POST("/settings/theme", s.handleThemeSettingsSave, adminOnly, s.requireSiteSettings)
+	authed.POST("/settings/theme/card-images", s.handleCardImageSettingsSave, adminOnly, s.requireSiteSettings)
+	authed.GET("/settings/theme/preview", s.handleThemePreview, adminOnly, s.requireSiteSettings)
 	if s.cfg.Desktop {
-		authed.POST("/settings/theme/preview/open", s.handleThemePreviewOpen, adminOnly)
+		authed.POST("/settings/theme/preview/open", s.handleThemePreviewOpen, adminOnly, s.requireSiteSettings)
 	}
-	authed.POST("/settings/theme/install-url", s.handleThemeInstallURL, adminOnly)
-	authed.POST("/settings/theme/install-zip", s.handleThemeInstallZip, adminOnly)
-	authed.POST("/settings/theme/uninstall", s.handleThemeUninstall, adminOnly)
+	authed.POST("/settings/theme/install-url", s.handleThemeInstallURL, adminOnly, s.requireSiteSettings)
+	authed.POST("/settings/theme/install-zip", s.handleThemeInstallZip, adminOnly, s.requireSiteSettings)
+	authed.POST("/settings/theme/uninstall", s.handleThemeUninstall, adminOnly, s.requireSiteSettings)
 	// サイト構成（メニュー・トップページ）は管理者だけが変えられる。
-	authed.GET("/settings/structure", s.handleStructureSettings, adminOnly)
-	authed.POST("/settings/structure", s.handleStructureSettingsSave, adminOnly)
+	authed.GET("/settings/structure", s.handleStructureSettings, adminOnly, s.requireSiteSettings)
+	authed.POST("/settings/structure", s.handleStructureSettingsSave, adminOnly, s.requireSiteSettings)
 
 	// 管理者専用: 基本設定
 	authed.GET("/settings/general", s.handleGeneralSettings, adminOnly)
@@ -1479,11 +1495,13 @@ func currentUser(c echo.Context) *auth.User {
 }
 
 // applySavedSiteSettings は管理画面の「基本設定」で保存した値を cfg に反映する。
-// 保存済みの値は環境変数由来の値より優先し、再起動後や sorus export でも同じ設定を使う。
+// 保存済みの値は環境変数由来の値より優先し、再起動後や sorus export でも同じ設定を使う。英語のサイト名とサイトの説明は、空にして
+// 保存した値も使う。
 func applySavedSiteSettings(cfg *Config) {
 	var rows []struct{ Key, Value string }
 	if err := cfg.DB.Select(&rows, `SELECT key, value FROM settings
-		WHERE key IN ('site_name', 'site_name_en', 'site_description', 'base_url', 'show_author') AND value != ''`); err != nil {
+		WHERE key IN ('site_name', 'site_name_en', 'site_description', 'base_url', 'show_author')
+			AND (value != '' OR key IN ('site_name_en', 'site_description'))`); err != nil {
 		return
 	}
 	for _, r := range rows {
@@ -1562,13 +1580,6 @@ func (s *Server) setSiteName(name string) {
 	s.cfg.SiteName = name
 }
 
-// setSiteDescription はメモリ上の SiteDescription を排他して更新する。
-func (s *Server) setSiteDescription(desc string) {
-	s.siteMu.Lock()
-	defer s.siteMu.Unlock()
-	s.cfg.SiteDescription = desc
-}
-
 // getSiteNameEn はメモリ上の SiteNameEn を排他して読み取る。
 func (s *Server) getSiteNameEn() string {
 	s.siteMu.RLock()
@@ -1617,7 +1628,7 @@ func (s *Server) siteNameFor(lang string) string {
 }
 
 // siteDescriptionFor は言語 lang に応じたサイトの説明を返す。英語の説明（site_description_en）は基本設定で保存し、
-// 公開サーバーからの取り込み（FetchSettingsFromRemote）でも入るため、設定から読む。
+// 公開サーバーからの取り込みでも入るため、設定から読む。
 func (s *Server) siteDescriptionFor(lang string) string {
 	return localized(lang, s.getSiteDescription(), s.getSetting("site_description_en", ""))
 }

@@ -444,17 +444,13 @@ func TestFrontSectionEnglishSyncRoundTrip(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
 	token := env.token("chief-admin", auth.RoleAdmin)
-	send := func(sections json.RawMessage) *httptest.ResponseRecorder {
-		return env.call(token, map[string]any{"action": SyncActionSyncSettings, "settings": map[string]any{"front_sections": sections}})
+	send := func(sections string) *httptest.ResponseRecorder {
+		return env.call(token, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, settingFrontSections, sections)})
 	}
-	res := send(json.RawMessage(`[{"type":"hero","link_label_en":" Open ","secondary_label_en":" Docs "},{"type":"gallery","title_en":" Photos ","link_label_en":" Album ","secondary_label_en":"Unused"},{"type":"article_list","title_en":" Posts ","link_label_en":"Unused"}]`))
+	res := send(`[{"type":"hero","link_label_en":" Open ","secondary_label_en":" Docs "},{"type":"gallery","title_en":" Photos ","link_label_en":" Album ","secondary_label_en":"Unused"},{"type":"article_list","title_en":" Posts ","link_label_en":"Unused"}]`)
 	expectSyncStatus(t, res, http.StatusOK)
-	var got struct {
-		Settings struct {
-			FrontSections []map[string]string `json:"front_sections"`
-		}
-	}
-	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
+	var got []map[string]string
+	if err := json.Unmarshal([]byte(decodeSync[SyncSettingsResponse](t, res).State.Settings[settingFrontSections]), &got); err != nil {
 		t.Fatal(err)
 	}
 	want := []map[string]string{
@@ -462,15 +458,15 @@ func TestFrontSectionEnglishSyncRoundTrip(t *testing.T) {
 		{"type": "gallery", "layout": "justified", "title_en": "Photos", "link_label_en": "Album"},
 		{"type": "article_list", "title_en": "Posts"},
 	}
-	if !slices.EqualFunc(got.Settings.FrontSections, want, maps.Equal) {
-		t.Errorf("sync response = %v, want %v", got.Settings.FrontSections, want)
+	if !slices.EqualFunc(got, want, maps.Equal) {
+		t.Errorf("sync response = %v, want %v", got, want)
 	}
 	for _, input := range []string{
 		`[{"type":"hero","link_label_en":"bad\nlabel"}]`,
 		`[{"type":"hero","secondary_label_en":"` + strings.Repeat("a", maxGalleryLinkLabelRunes+1) + `"}]`,
 		`[{"type":"article_list","title_en":"bad\nheading"}]`,
 	} {
-		expectSyncStatus(t, send(json.RawMessage(input)), http.StatusUnprocessableEntity)
+		expectSyncStatus(t, send(input), http.StatusUnprocessableEntity)
 	}
 }
 

@@ -337,9 +337,6 @@ func (s *Server) clearMediaMetaDirty(ctx context.Context, sent []SyncMedia, save
 // --- 公開サーバーからの取り込み（fetch_media）と、消した画像の伝達（delete_media） ---
 
 const (
-	// remoteMediaPullInterval は、画面を開いたときにメディアライブラリを取り込み直す間隔。続けて開いた画面・ページ送り・
-	// 検索では読み直さない。
-	remoteMediaPullInterval = 10 * time.Second
 	// remoteMediaViewWait は、画面を開いたときにメディアライブラリの取り込みの終わりを待つ長さ。過ぎたらこの PC にある画像で
 	// 描き、取り込みはバックグラウンドで続ける（オフラインでも画面を待たせない）。
 	remoteMediaViewWait = 2 * time.Second
@@ -627,50 +624,24 @@ func (s *Server) sendMediaTombstones(ctx context.Context, cfg remoteConfig) (int
 	}
 }
 
-// startRemoteMediaPull は、公開サーバーと自動同期しているとき（remoteSyncConfig）、メディアライブラリの取り込み
-// （SyncMediaFromRemote）をバックグラウンドで始め、終わったときに閉じる channel を返す。取り込みが動いていればその channel を
-// 返す。前の取り込みを始めてから remoteMediaPullInterval が過ぎていないとき、同期しない設定のときは nil を返す。
+// startRemoteMediaPull は、メディアライブラリの取り込み（SyncMediaFromRemote）をバックグラウンドで始める（startRemotePull）。
 func (s *Server) startRemoteMediaPull() <-chan struct{} {
-	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
-		return nil
-	}
-	st := &s.remoteSync
-	st.mu.Lock()
-	if ch, ok := st.inflight[remoteJobMediaPull]; ok {
-		st.mu.Unlock()
-		return ch
-	}
-	if !st.mediaPullAt.IsZero() && time.Since(st.mediaPullAt) < remoteMediaPullInterval {
-		st.mu.Unlock()
-		return nil
-	}
-	st.mediaPullAt = time.Now()
-	st.mu.Unlock()
-	done, _ := s.startRemoteJob(remoteJobMediaPull, false, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), remoteMediaPullTimeout)
-		defer cancel()
-		if _, err := s.SyncMediaFromRemote(ctx); err != nil {
-			s.echo.Logger.Warnf("remote media: receive the media library: %v", err)
-		}
+	return s.startRemotePull(remoteJobMediaPull, func() <-chan struct{} {
+		done, _ := s.startRemoteJob(remoteJobMediaPull, false, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), remoteMediaPullTimeout)
+			defer cancel()
+			if _, err := s.SyncMediaFromRemote(ctx); err != nil {
+				s.echo.Logger.Warnf("remote media: receive the media library: %v", err)
+			}
+		})
+		return done
 	})
-	return done
 }
 
-// refreshRemoteMedia は、メディアライブラリの画面・メディアピッカーを開いたときに、公開サーバーの新しい画像を取り込む
-// （startRemoteMediaPull）。取り込みの終わりを remoteMediaViewWait まで待ち、間に合わなければこの PC にある画像で描く
-// （取り込みはバックグラウンドで続ける）。オフライン・公開サーバーの失敗でも画面は失敗にしない。
+// refreshRemoteMedia は、メディアライブラリの画面・メディアピッカーを開いたときに、公開サーバーの新しい画像を取り込む。終わりを
+// remoteMediaViewWait まで待ち、間に合わなければこの PC にある画像で描く。
 func (s *Server) refreshRemoteMedia(ctx context.Context) {
-	done := s.startRemoteMediaPull()
-	if done == nil {
-		return
-	}
-	timer := time.NewTimer(remoteMediaViewWait)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-	case <-ctx.Done():
-	}
+	waitRemotePull(ctx, s.startRemoteMediaPull(), remoteMediaViewWait)
 }
 
 // remoteMediaPulling はメディアライブラリの取り込みが動いているかを返す（画面は終わったころに読み直す）。

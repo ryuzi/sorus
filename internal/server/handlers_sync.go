@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,7 +20,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gen2brain/webp"
 	"github.com/jmoiron/sqlx"
@@ -34,8 +32,6 @@ import (
 	"sorus/internal/lock"
 	"sorus/internal/mcp"
 	"sorus/internal/revision"
-	"sorus/internal/social"
-	"sorus/internal/theme"
 	"sorus/internal/video"
 )
 
@@ -311,7 +307,7 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 		case SyncActionFetchSettings:
 			return s.syncFetchSettings(c, claims, req)
 		default: // SyncActionSyncSettings（syncPermissions に無い action は上で拒否している）
-			return s.syncSettings(c, req)
+			return s.syncSettings(c, claims, req)
 		}
 	}
 }
@@ -784,13 +780,14 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		return err
 	}
 	var fingerprint string
+	var categoryCreated bool
 	before := func(ctx context.Context, conn *sqlx.Conn, saving *article.Article) error {
 		// 記事のカテゴリは、記事の保存と同じトランザクションで決める（無ければ、一緒に届いた内容で作る）。カテゴリの指定が無ければ、
 		// 更新では今のカテゴリを保ち、新しい記事では未分類にする。
 		placeCategory := func() error {
 			var err error
 			if in.Category != "" {
-				saving.CategoryID, err = syncArticleCategory(ctx, conn, in.Category, req.Category)
+				saving.CategoryID, categoryCreated, err = syncArticleCategory(ctx, conn, in.Category, req.Category)
 			} else if read == nil {
 				saving.CategoryID, err = defaultCategoryID(ctx, conn)
 			}
@@ -903,12 +900,13 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		return fmt.Errorf("server: sync article: category: %w", err)
 	}
 	out := SyncSubmitResponse{
-		Category:    &category,
-		Fingerprint: fingerprint,
-		Action:      responseAction,
-		Created:     existing == nil,
-		Article:     ref,
-		Images:      urls,
+		Category:        &category,
+		CategoryCreated: categoryCreated,
+		Fingerprint:     fingerprint,
+		Action:          responseAction,
+		Created:         existing == nil,
+		Article:         ref,
+		Images:          urls,
 	}
 	if publish {
 		// PC が添付資料の無い記事の sync_attachments を省けるよう、公開サーバーにあるこの記事の添付資料の数を返す。
@@ -1002,16 +1000,10 @@ func (s *Server) validateSyncWebP(name string, data []byte) error {
 	return nil
 }
 
-// validateSyncSiteOGImage は sync_settings の SNS 共有用サムネイル img を検査する。名前が空（設定を消す）なら中身を
-// 付けてはいけない。名前があれば siteOGImageName の形で、中身はその名前の元になった内容（SHA-256 が名前と合う）の
-// WebP でなければならない（別の画像で同じ名前のファイルを上書きさせない）。
+// validateSyncSiteOGImage は同期で届いた SNS 共有用サムネイル img を検査する（公開サーバーの受け取りと PC の取り込みで同じ）。名前は
+// siteOGImageName の形で、中身はその名前の元になった内容（SHA-256 が名前と合う）の WebP でなければならない（別の画像で同じ名前の
+// ファイルを上書きさせない）。
 func (s *Server) validateSyncSiteOGImage(img *SyncSiteOGImage) error {
-	if img.Name == "" {
-		if len(img.Data) > 0 {
-			return echo.NewHTTPError(http.StatusUnprocessableEntity, "SNS 共有用サムネイルを消すときは画像を付けないでください")
-		}
-		return nil
-	}
 	if !syncSiteOGImageNamePattern.MatchString(img.Name) {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("SNS 共有用サムネイルのファイル名が正しくありません: %q", img.Name))
 	}
@@ -1246,19 +1238,11 @@ func (s *Server) syncFetchPublished(c echo.Context, claims *auth.Claims, req *Sy
 		HasMore:      hasMore,
 	}
 	if offset == 0 {
-		if out.Categories, err = s.syncCategoriesFor(c, claims, req); err != nil {
+		if out.State, err = s.readSiteState(c.Request().Context(), claims, req.KnownCategories); err != nil {
 			return err
 		}
 	}
 	return c.JSON(http.StatusOK, out)
-}
-
-// syncCategoriesFor は、招待 claims の PC に返すカテゴリの今の状態を読む。記事の印は、その PC が読める記事のものだけを返す。
-func (s *Server) syncCategoriesFor(c echo.Context, claims *auth.Claims, req *SyncRequest) (*SyncCategories, error) {
-	now := s.now()
-	return syncCategories(c.Request().Context(), s.db, req.KnownCategories, func(p *SyncPendingArticle) bool {
-		return checkSyncArticleAccess(claims, &article.Article{Status: p.Status, PublishedAt: p.PublishedAt, AuthorID: p.AuthorID}, now) == nil
-	})
 }
 
 // syncStageProposal は公開中・予約中（または校閲待ち）の記事に対する変更案を mcp.Proposal として保存する。
@@ -1976,420 +1960,6 @@ func syncTrashReply(c echo.Context, res SyncTrashResponse, a *article.Article, e
 		res.Status = a.Status
 	}
 	return c.JSON(http.StatusOK, res)
-}
-
-// syncFetchSettings は公開サイトの表示に使う基本設定と、すべてのカテゴリを返す。
-//
-// 「公開したら知らせる URL」は秘密の値のため、設定を反映できる立場（管理者）のトークンにだけ返す（管理者の PC が参加したときに
-// 取り込み、次の「公開サーバーへ反映する」で消してしまわないようにする）。
-func (s *Server) syncFetchSettings(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
-	siteName := s.getSetting("site_name", "")
-	siteNameEn := s.getSetting("site_name_en", s.getSiteNameEn())
-	siteDescription := s.getSetting("site_description", s.getSiteDescription())
-	siteDescriptionEn := s.getSetting("site_description_en", "")
-	copyright := s.getSetting("copyright", "")
-	analyticsTag := s.getSetting("analytics_tag", "")
-	baseURL := s.getSetting("base_url", s.getBaseURL())
-	multilingual := s.isMultilingualEnabled()
-	showAuthor := s.getShowAuthor()
-	ogDesign := s.ogImageDesign()
-	externalSite := s.externalSiteURL()
-	settings := &SyncSettings{
-		SiteName:            &siteName,
-		SiteNameEn:          &siteNameEn,
-		SiteDescription:     &siteDescription,
-		SiteDescriptionEn:   &siteDescriptionEn,
-		Copyright:           &copyright,
-		AnalyticsTag:        &analyticsTag,
-		BaseURL:             &baseURL,
-		MultilingualEnabled: &multilingual,
-		ShowAuthor:          &showAuthor,
-		OGImageDesign:       &ogDesign,
-		ExternalSiteURL:     &externalSite,
-	}
-	if auth.CanSyncSettings(claims.Role) {
-		hook := s.getSetting(settingDeployHookURL, "")
-		settings.DeployHookURL = &hook
-	}
-	categories, err := s.syncCategoriesFor(c, claims, req)
-	if err != nil {
-		return err
-	}
-	return c.JSON(http.StatusOK, SyncFetchSettingsResponse{Action: SyncActionFetchSettings, Settings: settings, Categories: *categories})
-}
-
-// syncSettings は基本設定のうち指定された項目を検査して保存し、サーバーのメモリ上の設定にも反映する。
-// 管理画面の「基本設定」と同じ settings のキーを使う。サイト構成（メニュー・トップページ・カード）は
-// 指定された項目だけを保存済みの値に重ね、管理画面の「サイト構成」と同じ検査をしてから保存する。
-// どれかの項目が不正なら、何も保存せずに 422 を返す。
-//
-// ThemePackage（独自テーマのファイル）が付いていれば、テーマを作業ディレクトリに展開・検証し（不正なら 422）、
-// 設定を書き込むトランザクションの中で配置してカタログを読み直してから確定する。確定に失敗したら配置したテーマを
-// 元に戻す（themeMu の中で行い、ほかの取り込み・反映と重ならない）。元に戻せなかったとき・途中でプロセスが
-// 止まったときは、テーマのファイルだけが無いか新しい版になることがある。元のデータは PC にあるため、PC から
-// もう一度反映して揃える（自動の復旧はしない）。
-func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
-	in := req.Settings
-	if in == nil {
-		return echo.NewHTTPError(http.StatusBadRequest, "settings を指定してください")
-	}
-	if in.ThemePackage != nil && in.Theme == nil {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "独自テーマのファイル（theme_package）を送るときは theme も指定してください")
-	}
-	ctx := c.Request().Context()
-	type update struct{ key, value string }
-	var updates []update
-	texts := []struct {
-		key, label string
-		value      *string
-		limit      int
-	}{
-		{"site_name", "サイト名", in.SiteName, maxSettingRunes},
-		{"site_name_en", "サイト名（英語）", in.SiteNameEn, maxSettingRunes},
-		{"site_description", "サイトの説明", in.SiteDescription, maxSettingRunes},
-		{"site_description_en", "サイトの説明（英語）", in.SiteDescriptionEn, maxSettingRunes},
-		{"copyright", "著作権表記", in.Copyright, maxSettingRunes},
-		{"analytics_tag", "解析タグ", in.AnalyticsTag, maxAnalyticsTagRunes},
-	}
-	for _, t := range texts {
-		if t.value == nil {
-			continue
-		}
-		value := strings.TrimSpace(normalizeNewlines(*t.value))
-		if utf8.RuneCountInString(value) > t.limit {
-			return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("%sは%d文字以内で指定してください", t.label, t.limit))
-		}
-		// 管理画面の保存と同じく、空のサイト名は既定のサイト名にする。
-		if t.key == "site_name" && value == "" {
-			value = DefaultSiteName
-		}
-		updates = append(updates, update{t.key, value})
-	}
-	// publicURL は保存後の公開サイトの URL（「読者が見るサイト」の検査に使う）。
-	publicURL := s.getSetting("base_url", s.getBaseURL())
-	if in.BaseURL != nil {
-		baseURL, err := normalizeSyncBaseURL(*in.BaseURL)
-		if err != nil {
-			return err
-		}
-		// 「読者が見るサイト」も送られた要求は、下で保存後の組み合わせを確かめる。
-		if in.ExternalSiteURL == nil && s.isReaderSite(baseURL) {
-			return echo.NewHTTPError(http.StatusUnprocessableEntity, s.readerSiteMessage(string(language(c))))
-		}
-		publicURL = baseURL
-		updates = append(updates, update{"base_url", baseURL})
-	}
-	for _, b := range []struct {
-		key   string
-		value *bool
-	}{
-		{settingShowFrontCardImages, in.ShowFrontCardImages},
-		{settingShowArticleCardImages, in.ShowArticleCardImages},
-		{settingShowRelatedCardImages, in.ShowRelatedCardImages},
-	} {
-		if b.value != nil {
-			updates = append(updates, update{b.key, formatSettingBool(*b.value)})
-		}
-	}
-	// 多言語対応の ON/OFF は、管理画面の基本設定の保存と同じ形（"1"・"0"）で保存する。
-	if in.MultilingualEnabled != nil {
-		flag := "0"
-		if *in.MultilingualEnabled {
-			flag = "1"
-		}
-		updates = append(updates, update{settingMultilingualEnabled, flag})
-	}
-	if in.ShowAuthor != nil {
-		// 管理画面の基本設定の保存と同じ形（"1" / "0"）で保存する。
-		updates = append(updates, update{settingShowAuthor, formatShowAuthor(*in.ShowAuthor)})
-	}
-	if in.OGImageDesign != nil {
-		// 管理画面の基本設定の保存と同じく、知らない値は既定のデザインにして保存する。
-		updates = append(updates, update{settingOGImageDesign, social.NormalizeDesign(*in.OGImageDesign)})
-	}
-	// AI 機能の ON/OFF（handlers_ai_switch.go）も、基本設定の保存と同じ形で保存する。環境変数 SORUS_AI=off は保存した値より
-	// 優先するため、保存しても公開サーバーでは OFF のまま（応答の AIForcedOff で PC に伝える）。
-	if in.AIEnabled != nil {
-		updates = append(updates, update{settingAIEnabled, formatAIEnabled(*in.AIEnabled)})
-	}
-	// 「公開したら知らせる URL」「読者が見るサイト」は、PC の「ほかのサイトやアプリで使う」の保存と同じ検査をする（空は消す）。
-	if in.DeployHookURL != nil {
-		hook := ""
-		if strings.TrimSpace(*in.DeployHookURL) != "" {
-			var err error
-			if hook, err = normalizeDeployHookURL(*in.DeployHookURL); err != nil {
-				return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, deployHookErrorKey(err)))
-			}
-		}
-		updates = append(updates, update{settingDeployHookURL, hook})
-	}
-	if in.ExternalSiteURL != nil {
-		site := ""
-		if strings.TrimSpace(*in.ExternalSiteURL) != "" {
-			var err error
-			if site, err = s.checkExternalSiteURL(c, *in.ExternalSiteURL, publicURL); err != nil {
-				return echo.NewHTTPError(http.StatusUnprocessableEntity, localizedMessage(c, externalSiteErrorKey(err)))
-			}
-		}
-		updates = append(updates, update{settingExternalSiteURL, site})
-	}
-	if in.SiteOGImage != nil {
-		if err := s.validateSyncSiteOGImage(in.SiteOGImage); err != nil {
-			return err
-		}
-	}
-	if err := validateCategoryChanges(in.CategoryChanges); err != nil {
-		return err
-	}
-	hasStructure := in.SiteMenu != nil || in.SiteFooterMenu != nil || in.FrontPage != nil || in.FrontSections != nil
-	if len(updates) == 0 && !hasStructure && in.Theme == nil && !in.RevokeAllMCP && in.SiteOGImage == nil && len(in.CategoryChanges) == 0 {
-		return echo.NewHTTPError(http.StatusBadRequest, "更新する設定を指定してください")
-	}
-	// 送られたサイト構成の項目 sent を、保存済みの st に重ねる。
-	var sent SiteStructure
-	if in.SiteMenu != nil {
-		sent.Menu = *in.SiteMenu
-	}
-	if in.SiteFooterMenu != nil {
-		sent.FooterMenu = *in.SiteFooterMenu
-	}
-	if in.FrontPage != nil {
-		sent.FrontPage = strings.TrimSpace(*in.FrontPage)
-	}
-	if in.FrontSections != nil {
-		sent.FrontSections = slices.Clone(*in.FrontSections)
-		for i := range sent.FrontSections {
-			sent.FrontSections[i].trim()
-		}
-	}
-	overlay := func(st SiteStructure) SiteStructure {
-		if in.SiteMenu != nil {
-			st.Menu = sent.Menu
-		}
-		if in.SiteFooterMenu != nil {
-			st.FooterMenu = sent.FooterMenu
-		}
-		if in.FrontPage != nil {
-			st.FrontPage = sent.FrontPage
-		}
-		if in.FrontSections != nil {
-			st.FrontSections = sent.FrontSections
-		}
-		return st
-	}
-	if hasStructure {
-		// 基本設定を書き込む前に検査し、サイト構成が不正なら基本設定も変えない。
-		if err := validateSiteStructure(overlay(s.loadSiteStructure(ctx))); err != nil {
-			return syncStructureError(err)
-		}
-	}
-
-	// テーマは最後に検査する（ほかの項目が不正なら、独自テーマのファイルを展開しない）。
-	var staged *theme.StagedTheme
-	if in.Theme != nil {
-		s.themeMu.Lock()
-		defer s.themeMu.Unlock()
-		if in.ThemePackage != nil {
-			var err error
-			if staged, err = s.stageSyncTheme(c, *in.Theme, in.ThemePackage); err != nil {
-				return err
-			}
-			defer staged.Close()
-			updates = append(updates, update{"theme", staged.Theme.ID})
-		} else {
-			t, ok := s.themeCatalog().Get(*in.Theme)
-			if !ok {
-				return echo.NewHTTPError(http.StatusUnprocessableEntity,
-					fmt.Sprintf("公開サーバーの SORUS にテーマ「%s」がありません。公開サーバーの SORUS を更新してください", strings.TrimSpace(*in.Theme)))
-			}
-			updates = append(updates, update{"theme", t.ID})
-		}
-	}
-
-	// SNS 共有用サムネイルの画像は、設定を書き込む前に置く。設定を確定できなければ、この要求で置いたファイルを消す。
-	oldOGImage := s.getSetting(settingSiteOGImage, "")
-	var newOGImage, createdOGImage string
-	if in.SiteOGImage != nil && in.SiteOGImage.Name != "" {
-		newOGImage = UploadURLPrefix + in.SiteOGImage.Name
-		var err error
-		if createdOGImage, err = s.saveSyncSiteOGImage(in.SiteOGImage); err != nil {
-			return err
-		}
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			s.removeSiteOGImage(createdOGImage)
-		}
-	}()
-
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, u := range updates {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, u.key, u.value); err != nil {
-			return fmt.Errorf("server: sync settings: %w", err)
-		}
-	}
-	if in.SiteOGImage != nil {
-		if newOGImage == "" {
-			_, err = tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, settingSiteOGImage)
-		} else {
-			_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-				ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, settingSiteOGImage, newOGImage)
-		}
-		if err != nil {
-			return fmt.Errorf("server: sync settings: site og image: %w", err)
-		}
-	}
-	// カテゴリをサイト構成より先に変え、保存済みの構成と送られた構成の両方が、変えた後のスラッグを指すようにする。
-	_, renames, err := applyCategoryChanges(ctx, tx, in.CategoryChanges)
-	if err != nil {
-		return err
-	}
-	if _, err := renameStructureCategories(ctx, tx, renames); err != nil {
-		return fmt.Errorf("server: sync settings: %w", err)
-	}
-	if hasStructure {
-		slugs, err := sentCategorySlugs(ctx, tx, req.KnownCategories)
-		if err != nil {
-			return fmt.Errorf("server: sync settings: %w", err)
-		}
-		sent.renameCategories(slugs)
-		if err := s.saveSiteStructureTx(ctx, tx, overlay(readSiteStructure(ctx, tx))); err != nil {
-			return syncStructureError(err)
-		}
-	}
-	var revokedTokens, revokedApps int
-	if in.RevokeAllMCP {
-		if revokedTokens, revokedApps, err = revokeAllMCPAccess(ctx, tx, s.now()); err != nil {
-			return fmt.Errorf("server: sync settings: %w", err)
-		}
-	}
-	if staged != nil {
-		if err := s.commitSyncTheme(c, staged); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		if staged != nil {
-			c.Logger().Errorf("sync settings: commit: %v", err)
-			return s.rollbackSyncTheme(c, staged)
-		}
-		return fmt.Errorf("server: sync settings: %w", err)
-	}
-	committed = true
-	if in.SiteOGImage != nil && oldOGImage != newOGImage {
-		s.removeSiteOGImage(oldOGImage)
-	}
-
-	// サーバーメモリ上の設定値も更新する（handleGeneralSettingsSave と同じく、空の BaseURL では上書きしない）。
-	for _, u := range updates {
-		switch u.key {
-		case "site_name":
-			s.setSiteName(u.value)
-		case "site_name_en":
-			s.setSiteNameEn(u.value)
-		case "site_description":
-			s.setSiteDescription(u.value)
-		case "base_url":
-			if u.value != "" {
-				s.setBaseURL(u.value)
-			}
-		case settingShowAuthor:
-			s.setShowAuthor(u.value == "1")
-		}
-	}
-
-	current, err := syncCategories(ctx, s.db, req.KnownCategories, nil)
-	if err != nil {
-		return err
-	}
-	saved := s.loadSiteStructure(ctx)
-	if saved.Menu == nil {
-		saved.Menu = []MenuItem{}
-	}
-	// フッターのサイトマップは、子項目とサイトマップを知っていることを伝えるため、空でも空の配列で返す。
-	footer := saved.FooterMenu
-	if footer == nil {
-		footer = []MenuItem{}
-	}
-	if saved.FrontSections == nil {
-		saved.FrontSections = []FrontSection{}
-	}
-	multilingual := s.isMultilingualEnabled()
-	showAuthor := s.getShowAuthor()
-	ogDesign := s.ogImageDesign()
-	aiOn := s.aiEnabled()
-	if in.RevokeAllMCP {
-		c.Logger().Infof("sync api: revoked %d MCP tokens and %d OAuth app connections", revokedTokens, revokedApps)
-	}
-	var themeResult *SyncThemePackageResult
-	if staged != nil {
-		themeResult = &SyncThemePackageResult{ID: staged.Theme.ID, SHA256: syncThemeDigest(in.ThemePackage.Archive)}
-	}
-	externalSite := s.externalSiteURL()
-	hookSet := s.getSetting(settingDeployHookURL, "") != ""
-	// 公開サイトの表示（サイト名・テーマ・メニューなど）が変わったことを、ほかのサイトに知らせる。
-	s.scheduleSiteChangedHook()
-	return c.JSON(http.StatusOK, SyncSettingsResponse{
-		Action:           SyncActionSyncSettings,
-		ThemePackage:     themeResult,
-		Categories:       current,
-		RevokedMCPTokens: revokedTokens,
-		RevokedOAuthApps: revokedApps,
-		Settings: SyncSettingsValues{
-			SiteName:          s.getSetting("site_name", s.getSiteName()),
-			SiteNameEn:        s.getSetting("site_name_en", s.getSiteNameEn()),
-			SiteDescription:   s.getSetting("site_description", s.getSiteDescription()),
-			SiteDescriptionEn: s.getSetting("site_description_en", ""),
-			BaseURL:           s.getSetting("base_url", s.getBaseURL()),
-			Copyright:         s.getSetting("copyright", ""),
-			AnalyticsTag:      s.getSetting("analytics_tag", ""),
-			Theme:             s.themeCatalog().Resolve(s.getSetting("theme", theme.Default)).ID,
-			SiteOGImage:       s.getSetting(settingSiteOGImage, ""),
-			SiteMenu:          saved.Menu,
-			SiteFooterMenu:    &footer,
-			FrontPage:         saved.FrontPage,
-			FrontSections:     saved.FrontSections,
-			// 多言語対応の ON/OFF は、保存した値（無ければ英語の記事の有無から決めた値）を返す。
-			MultilingualEnabled: &multilingual,
-			ShowAuthor:          &showAuthor,
-			OGImageDesign:       &ogDesign,
-			// AI 機能は、環境変数の強制 OFF を含めた公開サーバーの実際の状態を返す。
-			AIEnabled:       &aiOn,
-			AIForcedOff:     s.aiEnvForcedOff(),
-			ExternalSiteURL: &externalSite,
-			DeployHookSet:   &hookSet,
-		},
-	})
-}
-
-// syncStructureError はサイト構成の検証エラーを 422 にする。それ以外（DB のエラーなど）は内部エラーとして包む。
-func syncStructureError(err error) error {
-	var se *siteStructureError
-	if errors.As(err, &se) {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "サイト構成: "+se.Error())
-	}
-	return fmt.Errorf("server: sync settings: structure: %w", err)
-}
-
-// normalizeSyncBaseURL は BaseURL を検査し、末尾の / を除いて返す。空文字は設定の解除として受け付ける。
-// http・https の絶対 URL で、ユーザー情報・クエリ・フラグメントを含まないものだけを許す。
-func normalizeSyncBaseURL(raw string) (string, error) {
-	v := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if v == "" {
-		return "", nil
-	}
-	u, err := url.Parse(v)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || utf8.RuneCountInString(v) > maxSettingRunes {
-		return "", echo.NewHTTPError(http.StatusUnprocessableEntity, "BaseURL には https://example.com の形式の URL を指定してください")
-	}
-	return v, nil
 }
 
 // syncUser はトークンの jti（claims.ID）に基づく固有のユーザー ID を返す。

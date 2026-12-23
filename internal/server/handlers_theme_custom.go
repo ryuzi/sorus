@@ -279,13 +279,9 @@ func (s *Server) installTheme(c echo.Context, install func() (*theme.Theme, erro
 		}
 		return themeFlashRedirect(c, key, "")
 	}
-	if !s.externalSite() {
-		// 取り込み（URL・Zip）は外観の変更として、公開サーバーへ未反映と記録する。
-		s.markRemoteDirty(c, remoteDirtyTheme)
-		// 適用中のテーマを更新したときは、新しいアセットを静的サイトにも反映する。
-		if strings.TrimSpace(s.getSetting("theme", theme.Default)) == t.ID {
-			s.reflectAfterPublish()
-		}
+	// 適用中のテーマを更新したときは、新しいアセットを静的サイトにも反映する。
+	if !s.externalSite() && strings.TrimSpace(s.getSetting("theme", theme.Default)) == t.ID {
+		s.reflectAfterPublish()
 	}
 	return themeFlashRedirect(c, themeFlashInstalled, t.ID)
 }
@@ -358,9 +354,6 @@ func (s *Server) handleThemeUninstall(c echo.Context) error {
 	if err := s.themeCatalog().Reload(static.FS); err != nil {
 		c.Logger().Errorf("theme: reload after uninstall: %v", err)
 		return themeFlashRedirect(c, "failed", "")
-	}
-	if !s.externalSite() {
-		s.markRemoteDirty(c, remoteDirtyTheme)
 	}
 	return themeFlashRedirect(c, themeFlashUninstalled, id)
 }

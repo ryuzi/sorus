@@ -182,7 +182,7 @@ func (s *Server) handleSetup(c echo.Context) error {
 
 	redirect := "/admin"
 	if info != nil {
-		flash, err := s.completeInviteJoin(c, user, cfg, info, true)
+		flash, err := s.completeInviteJoin(c, user, cfg, info)
 		if err != nil {
 			return err
 		}
@@ -206,11 +206,14 @@ func (s *Server) createSetupUser(d setupData, password string) (*auth.User, erro
 	if err != nil {
 		return nil, err
 	}
-	if err := upsertSetting(tx, "site_name", d.SiteName); err != nil {
-		return nil, err
-	}
-	if err := applySetupStarter(tx, user.ID, d.Starter); err != nil {
-		return nil, err
+	// 招待で参加する PC はサイトの設定を書かない（この PC で変えていない項目として、公開サーバーの値を取り込む）。
+	if d.Mode != "invite" {
+		if err := upsertSetting(tx, "site_name", d.SiteName); err != nil {
+			return nil, err
+		}
+		if err := applySetupStarter(tx, user.ID, d.Starter); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

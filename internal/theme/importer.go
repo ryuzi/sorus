@@ -284,6 +284,9 @@ type StagedTheme struct {
 	keep bool
 }
 
+// Dir は、Commit の前の、展開・検証したテーマのディレクトリ。
+func (s *StagedTheme) Dir() string { return s.src }
+
 // StageZipAs は Zip のテーマを destParentDir の作業ディレクトリに展開・検証する。配置は Commit で行う。
 //
 // テーマ ID は id に固定する（Zip を包むディレクトリ名や theme.json からは決めない）。ほかの sorus から送られた

@@ -15,12 +15,12 @@ import (
 	"sorus/static"
 )
 
-// 公開サーバー側の、独自テーマのファイルの受け取り（sync_settings の ThemePackage）。
+// 独自テーマのファイルの受け取り（SyncThemePackage）。公開サーバーが PC の反映を受け取るときと、PC が公開サーバーの設定を取り込むときの
+// 両方で使う。
 //
-// PC で取り込んだ独自テーマは、PC の「公開サーバーへ反映する」で、設定とともにテーマのファイルごと送られてくる
-// （handlers_remote_theme.go）。公開サーバーには管理画面が無いため、テーマの取り込み（handlers_theme_custom.go）と
-// 同じ検査・上限・置き場所（Config.ThemesDir）で受け取り、再起動せずにカタログを読み直して使う。
-// 公開サーバーが外部の URL へテーマを取りに行くことはない（送られてきた内容だけを使う）。
+// 独自テーマは、設定とともにテーマのファイルごと届く（handlers_remote_theme.go）。テーマの取り込み（handlers_theme_custom.go）と
+// 同じ検査・上限・置き場所（Config.ThemesDir）で受け取り、再起動せずにカタログを読み直して使う。受け取る側が外部の URL へテーマを
+// 取りに行くことはない（送られてきた内容だけを使う）。
 
 // 失敗したとき: 受け取りの検査・展開・配置・カタログの読み直し・設定の保存のどれかに失敗したら、配置したテーマを
 // 元に戻し、設定とテーマを変えていないことを PC に伝える。元に戻せなかったとき（theme.ErrNotRestored）と、途中で
@@ -34,11 +34,34 @@ func syncThemeDigest(archive []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// stageSyncTheme は sync_settings で送られた独自テーマ pkg を検査し、作業ディレクトリに展開・検証する。
-// 配置はまだ行わない（commitSyncTheme）。theme（Settings.Theme）と ID が違う・空・上限超え・壊れている・危険な
+// receiveSyncTheme は、届いたテーマの値 value（themeValue）を使えることを確かめる。独自テーマならファイル pkg を検査・展開して返す（配置は
+// commitSyncTheme）。themeMu を持って呼ぶ。
+func (s *Server) receiveSyncTheme(log echo.Logger, value string, pkg *SyncThemePackage) (*theme.StagedTheme, error) {
+	id, digest := splitThemeValue(value)
+	if digest == "" {
+		if _, ok := s.themeCatalog().Get(id); !ok {
+			return nil, syncSettingInvalid(fmt.Sprintf("公開サーバーの SORUS にテーマ「%s」がありません。公開サーバーの SORUS を更新してください", id))
+		}
+		return nil, nil
+	}
+	if pkg == nil {
+		return nil, syncSettingInvalid(fmt.Sprintf("独自テーマ「%s」のファイルがありません", id))
+	}
+	st, err := s.stageSyncTheme(log, id, pkg)
+	if err != nil {
+		return nil, err
+	}
+	if got, err := themeDigest(st.Dir()); err != nil || got != digest {
+		return nil, errors.Join(st.Close(), syncThemeBroken(id))
+	}
+	return st, nil
+}
+
+// stageSyncTheme は届いた独自テーマ pkg を検査し、作業ディレクトリに展開・検証する。
+// 配置はまだ行わない（commitSyncTheme）。設定のテーマ themeID と ID が違う・空・上限超え・壊れている・危険な
 // エントリがある・テーマの形式が正しくない・ビルトインテーマの ID の場合は、何も置かずに 422 を返す。
 // 呼び出し側は themeMu を持ち、成功したら Close する。
-func (s *Server) stageSyncTheme(c echo.Context, themeID string, pkg *SyncThemePackage) (*theme.StagedTheme, error) {
+func (s *Server) stageSyncTheme(log echo.Logger, themeID string, pkg *SyncThemePackage) (*theme.StagedTheme, error) {
 	id := strings.TrimSpace(pkg.ID)
 	if id == "" || id != strings.TrimSpace(themeID) {
 		return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "送られた独自テーマ（theme_package）の ID が theme と一致しません")
@@ -50,8 +73,7 @@ func (s *Server) stageSyncTheme(c echo.Context, themeID string, pkg *SyncThemePa
 		return nil, syncThemeTooLarge(id)
 	}
 	if !strings.EqualFold(strings.TrimSpace(pkg.SHA256), syncThemeDigest(pkg.Archive)) {
-		return nil, echo.NewHTTPError(http.StatusUnprocessableEntity,
-			fmt.Sprintf("独自テーマ「%s」のファイルが途中で壊れました。もう一度「公開サーバーへ反映する」を押してください", id))
+		return nil, syncThemeBroken(id)
 	}
 	st, err := theme.StageZipAs(bytes.NewReader(pkg.Archive), int64(len(pkg.Archive)), s.cfg.ThemesDir, id)
 	switch {
@@ -63,17 +85,22 @@ func (s *Server) stageSyncTheme(c echo.Context, themeID string, pkg *SyncThemePa
 	case errors.Is(err, theme.ErrArchiveTooLarge):
 		return nil, syncThemeTooLarge(id)
 	case errors.Is(err, theme.ErrUnsafeArchive):
-		c.Logger().Warnf("sync settings: theme %q: %v", id, err)
+		log.Warnf("theme sync: theme %q: %v", id, err)
 		return nil, echo.NewHTTPError(http.StatusUnprocessableEntity,
 			fmt.Sprintf("独自テーマ「%s」に不正なファイルパス（親フォルダへの移動・絶対パス・シンボリックリンクなど）が含まれているため、公開サーバーで受け付けませんでした", id))
 	case errors.Is(err, theme.ErrInvalidTheme):
-		c.Logger().Warnf("sync settings: theme %q: %v", id, err)
+		log.Warnf("theme sync: theme %q: %v", id, err)
 		return nil, echo.NewHTTPError(http.StatusUnprocessableEntity,
 			fmt.Sprintf("独自テーマ「%s」の形式（theme.json・theme.css）が正しくないため、公開サーバーで受け付けませんでした", id))
 	}
-	c.Logger().Errorf("sync settings: stage theme %q: %v", id, err)
+	log.Errorf("theme sync: stage theme %q: %v", id, err)
 	return nil, echo.NewHTTPError(http.StatusInternalServerError,
 		fmt.Sprintf("公開サーバーで独自テーマ「%s」のファイルを保存できませんでした。設定とテーマは変更していません。公開サーバーの空き容量を確かめてください", id))
+}
+
+// syncThemeBroken は届いた独自テーマのファイルが、送った側の中身と違うときの 422 を返す。
+func syncThemeBroken(id string) error {
+	return syncSettingInvalid(fmt.Sprintf("独自テーマ「%s」のファイルが途中で壊れました。もう一度「公開サーバーへ反映する」を押してください", id))
 }
 
 // syncThemeTooLarge は独自テーマのファイルが上限を超えたときの 422 を返す。
@@ -85,13 +112,13 @@ func syncThemeTooLarge(id string) error {
 
 // commitSyncTheme は検証済みのテーマを配置し、カタログを読み直して、そのテーマがカタログに入ったことを確かめる。
 // 失敗したら配置を元に戻す（rollbackSyncTheme）。設定のトランザクションを確定する前に呼ぶ。
-func (s *Server) commitSyncTheme(c echo.Context, st *theme.StagedTheme) error {
+func (s *Server) commitSyncTheme(log echo.Logger, st *theme.StagedTheme) error {
 	id := st.Theme.ID
 	if err := st.Commit(); err != nil {
-		c.Logger().Errorf("sync settings: install theme %q: %v", id, err)
+		log.Errorf("theme sync: install theme %q: %v", id, err)
 		if errors.Is(err, theme.ErrNotRestored) {
 			// 前の版も元の場所に戻せなかった（配置先にテーマが無い）。カタログをディスクに合わせる。
-			s.reloadThemesAfterFailure(c, id)
+			s.reloadThemesAfterFailure(log, id)
 			return echo.NewHTTPError(http.StatusInternalServerError,
 				syncThemeNotRestoredMessage(id, "独自テーマ「%s」を配置できず、前の版も元の場所に戻せませんでした。"))
 		}
@@ -105,19 +132,19 @@ func (s *Server) commitSyncTheme(c echo.Context, st *theme.StagedTheme) error {
 		}
 		err = fmt.Errorf("theme %q is not in the catalog after reload", id)
 	}
-	c.Logger().Errorf("sync settings: reload after installing theme %q: %v", id, err)
-	return s.rollbackSyncTheme(c, st)
+	log.Errorf("theme sync: reload after installing theme %q: %v", id, err)
+	return s.rollbackSyncTheme(log, st)
 }
 
 // rollbackSyncTheme は配置したテーマを元に戻してカタログを読み直し、設定もテーマも変えていないことを伝える 500 を返す。
 // 元に戻せなかったときは、設定は変えていないこと・テーマのファイルが無いか新しい版になっていること・もう一度
 // 反映すれば揃うことを伝える。
-func (s *Server) rollbackSyncTheme(c echo.Context, st *theme.StagedTheme) error {
+func (s *Server) rollbackSyncTheme(log echo.Logger, st *theme.StagedTheme) error {
 	id := st.Theme.ID
 	rerr := st.Rollback()
-	s.reloadThemesAfterFailure(c, id)
+	s.reloadThemesAfterFailure(log, id)
 	if rerr != nil {
-		c.Logger().Errorf("sync settings: roll back theme %q: %v", id, rerr)
+		log.Errorf("theme sync: roll back theme %q: %v", id, rerr)
 		return echo.NewHTTPError(http.StatusInternalServerError,
 			syncThemeNotRestoredMessage(id, "設定を保存できず、独自テーマ「%s」も元に戻せませんでした。"))
 	}
@@ -126,9 +153,9 @@ func (s *Server) rollbackSyncTheme(c echo.Context, st *theme.StagedTheme) error 
 }
 
 // reloadThemesAfterFailure は、配置・取り消しに失敗したあと、カタログをディスクの状態に読み直す。
-func (s *Server) reloadThemesAfterFailure(c echo.Context, id string) {
+func (s *Server) reloadThemesAfterFailure(log echo.Logger, id string) {
 	if err := s.themeCatalog().Reload(static.FS); err != nil {
-		c.Logger().Errorf("sync settings: reload after the failure of theme %q: %v", id, err)
+		log.Errorf("theme sync: reload after the failure of theme %q: %v", id, err)
 	}
 }
 

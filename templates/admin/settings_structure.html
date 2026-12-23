@@ -35,6 +35,7 @@
   <form method="post" action="/admin/settings/structure" class="mt-6 space-y-6" id="structure-form" data-dirty-guard
         data-unsaved="{{$d.Unsaved}}" data-delete-confirm="{{$.T "structure_delete_confirm"}}" data-update-error="{{$.T "structure_update_error"}}">
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <input type="hidden" name="opened" value="{{$d.Opened}}">
     {{/* Enter キーで送信したときに行の「上へ」などではなく保存になるよう、最初の送信ボタンを保存にする。 */}}
     <button type="submit" name="op" value="save" class="sr-only" tabindex="-1" aria-hidden="true">{{$.T "structure_save"}}</button>
 

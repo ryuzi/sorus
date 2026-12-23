@@ -27,6 +27,7 @@
   <p id="theme-missing-warning" class="notice notice-warn mt-4" role="alert">{{$.T "theme_missing_warning" . ($d.Fallback.Label $.Lang)}}</p>
   {{end}}
   <form method="post" action="/admin/settings/theme" class="mt-6" data-dirty-guard>
+    <input type="hidden" name="opened" value="{{$d.OpenedTheme}}">
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
     <fieldset>
       <legend class="sr-only">{{$.T "theme_legend"}}</legend>
@@ -75,6 +76,7 @@
   <section id="card-images" class="mt-10" aria-labelledby="card-images-title">
     <h2 id="card-images-title" class="text-lg font-bold text-neutral-900">{{$.T "card_images_title"}}</h2>
     <form id="card-images-form" method="post" action="/admin/settings/theme/card-images" class="mt-4" data-dirty-guard>
+      <input type="hidden" name="opened" value="{{$d.OpenedCardImages}}">
       <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
       <fieldset aria-labelledby="card-images-title">
         <div class="grid gap-4 sm:grid-cols-3">

@@ -135,6 +135,43 @@
     </form>
   </dialog>
 
+  {{/* 「公開サーバーへ反映する」で、ほかの PC でも変えた項目が重なったときに、項目ごとにどちらの内容にするかを選ぶ画面。
+       static/js/remote_sync.js が項目を並べる。初めは、ほかの人の変更を消さない「公開サーバーの内容」を選んでおく。 */}}
+  {{if .RemoteCanPushSettings}}
+  <dialog id="settings-conflict-modal" class="ai-modal settings-conflict w-[min(46rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="settings-conflict-title" aria-describedby="settings-conflict-desc">
+    <form method="dialog" class="settings-conflict-form">
+      <div class="px-5 pt-5">
+        <h2 id="settings-conflict-title" class="text-base font-semibold text-neutral-900">{{$.T "settings_conflict_title"}}</h2>
+        <p id="settings-conflict-desc" class="mt-1 text-sm text-neutral-600">{{$.T "settings_conflict_desc"}}</p>
+        <p id="settings-conflict-again" class="notice notice-warn mt-3" role="alert" hidden>{{$.T "settings_conflict_again"}}</p>
+      </div>
+      <div id="settings-conflict-items" class="settings-conflict-items"></div>
+      <div class="flex flex-wrap justify-end gap-2 border-t border-neutral-200 px-5 py-4">
+        <button type="button" id="settings-conflict-cancel" class="btn btn-secondary btn-md">{{$.T "confirm_cancel"}}</button>
+        <button type="submit" value="apply" id="settings-conflict-apply" class="btn btn-primary btn-md">{{$.T "remote_push_settings"}}</button>
+      </div>
+    </form>
+    <template id="settings-conflict-item">
+      <fieldset class="settings-conflict-item">
+        <legend data-conflict-label></legend>
+        <div class="settings-conflict-sides">
+          <label class="settings-conflict-side">
+            <span class="settings-conflict-name"><input type="radio" value="server" checked>{{$.T "settings_conflict_server"}}</span>
+            <span class="settings-conflict-text" data-conflict-text="server"></span>
+            <img data-conflict-image="server" alt="" hidden>
+          </label>
+          <label class="settings-conflict-side">
+            <span class="settings-conflict-name"><input type="radio" value="local">{{$.T "settings_conflict_local"}}</span>
+            <span class="settings-conflict-text" data-conflict-text="local"></span>
+            <img data-conflict-image="local" alt="" hidden>
+          </label>
+        </div>
+        <p class="mt-2 text-xs text-neutral-600" data-conflict-note hidden></p>
+      </fieldset>
+    </template>
+  </dialog>
+  {{end}}
+
   <div id="toast-container" class="pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col gap-2" aria-live="polite"
        {{with .Flash}}data-flash="{{.}}"{{end}} data-flash-key="{{.FlashKey}}" data-flash-error="{{.FlashError}}"></div>
   {{template "js_i18n" .}}

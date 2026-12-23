@@ -150,22 +150,16 @@ func TestGeneralSettingsAIToggleMarksRemoteDirty(t *testing.T) {
 	env.configure("管理者", auth.RoleAdmin)
 	adm := env.local.loggedIn(admin)
 	env.local.setAIEnabled(false)
-	// 基本設定の保存と同じ比較（remoteGeneralSettings）で、AI 機能の ON/OFF の違いを未反映として拾う。
-	before := env.local.server.remoteGeneralSettings()
-	env.local.setAIEnabled(true)
-	if after := env.local.server.remoteGeneralSettings(); after == before {
-		t.Fatal("remoteGeneralSettings does not include the AI switch")
-	}
-	env.local.setAIEnabled(false)
+	expectDirty(t, env, "general")
 	pushRemoteSettings(t, adm, http.StatusOK)
+	expectDirty(t, env, "")
 	if got := env.remote.setting(settingAIEnabled); got != "0" {
 		t.Errorf("remote ai_enabled = %q, want 0", got)
 	}
 }
 
-// 公開サーバーの応答に ai_enabled が無い（必須項目の欠落）ときは、部分成功にせず、結果不明のエラーとして止める。
-// 未反映のまま残し、AI の状態も記録しない。
-func TestRemoteSettingsPushFailsWithoutAIState(t *testing.T) {
+// 公開サーバーの応答に設定の状態（state）が無いときは、結果不明のエラーとして止める。未反映のまま残し、AI の状態も記録しない。
+func TestRemoteSettingsPushFailsWithoutState(t *testing.T) {
 	t.Setenv(AIEnvVar, "")
 	env := newRemoteEnv(t)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -176,11 +170,8 @@ func TestRemoteSettingsPushFailsWithoutAIState(t *testing.T) {
 		body := rec.Body.Bytes()
 		var m map[string]any
 		if json.Unmarshal(body, &m) == nil {
-			if st, ok := m["settings"].(map[string]any); ok {
-				delete(st, "ai_enabled")
-				delete(st, "ai_forced_off")
-				body, _ = json.Marshal(m)
-			}
+			delete(m, "state")
+			body, _ = json.Marshal(m)
 		}
 		for k, v := range rec.Header() {
 			w.Header()[k] = v
@@ -208,36 +199,34 @@ func TestRemoteSettingsPushFailsWithoutAIState(t *testing.T) {
 	expectContains(t, adm.get(aiSettingsPath).Body, `data-remote-ai="pending"`, "まだ公開サーバーに反映されていません")
 }
 
-// 応答から足す文: 公開サーバーの環境変数での強制 OFF・取り消した件数。応答に AIEnabled が無いときは
-// 何も足さず、何も記録しない（呼び出し側がエラーとして止める）。
+// 応答から足す文: 公開サーバーの環境変数での強制 OFF・取り消した件数。AI 機能の ON/OFF を送っていなければ何も足さない。
 func TestRemoteAIResultNote(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	s := env.server
 	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
-	on, off := true, false
+	on, off := &SyncSettingChange{Key: settingAIEnabled, Value: "1"}, &SyncSettingChange{Key: settingAIEnabled, Value: "0"}
+	state := func(enabled string, forced bool) *SyncSiteState {
+		return &SyncSiteState{Settings: map[string]string{settingAIEnabled: enabled}, AIForcedOff: forced}
+	}
 
-	if note := s.remoteAIResultNote(c, SyncSettingsResponse{}, true, false); note != "" {
-		t.Errorf("missing AI state note = %q, want empty", note)
+	if note := s.remoteAIResultNote(c, SyncSettingsResponse{State: state("0", true)}, nil, false); note != "" {
+		t.Errorf("note without an AI change = %q, want empty", note)
 	}
-	if st := s.remoteAIStateSaved(); st != nil {
-		t.Errorf("saved state after missing AI state = %+v, want none", st)
-	}
-	forced := SyncSettingsResponse{Settings: SyncSettingsValues{AIEnabled: &off, AIForcedOff: true}}
-	if note := s.remoteAIResultNote(c, forced, true, false); !strings.Contains(note, "SORUS_AI=off") {
+	if note := s.remoteAIResultNote(c, SyncSettingsResponse{State: state("1", true)}, on, false); !strings.Contains(note, "SORUS_AI=off") {
 		t.Errorf("forced off note = %q", note)
 	}
-	if st := s.remoteAIStateSaved(); st == nil || st.Enabled || !st.ForcedOff {
-		t.Errorf("saved state = %+v, want forced off", st)
-	}
-	if note := s.remoteAIResultNote(c, SyncSettingsResponse{Settings: SyncSettingsValues{AIEnabled: &on}}, true, false); note != "" {
+	if note := s.remoteAIResultNote(c, SyncSettingsResponse{State: state("1", false)}, on, false); note != "" {
 		t.Errorf("synced on note = %q, want empty", note)
+	}
+	if note := s.remoteAIResultNote(c, SyncSettingsResponse{State: state("0", false)}, off, false); !strings.Contains(note, "外部 AI 連携（MCP）も止めました") {
+		t.Errorf("synced off note = %q", note)
 	}
 	if err := s.setRemoteRevokeMCPPending(true); err != nil {
 		t.Fatal(err)
 	}
-	revoked := SyncSettingsResponse{Settings: SyncSettingsValues{AIEnabled: &off}, RevokedMCPTokens: 3, RevokedOAuthApps: 2}
-	if note := s.remoteAIResultNote(c, revoked, false, true); !strings.Contains(note, "連携（2 件）と API トークン（3 件）を取り消しました") {
+	revoked := SyncSettingsResponse{State: state("0", false), RevokedMCPTokens: 3, RevokedOAuthApps: 2}
+	if note := s.remoteAIResultNote(c, revoked, nil, true); !strings.Contains(note, "連携（2 件）と API トークン（3 件）を取り消しました") {
 		t.Errorf("revoke note = %q", note)
 	}
 	if s.remoteRevokeMCPPending() {
@@ -299,7 +288,7 @@ func TestRemoteJoinSyncsAISwitch(t *testing.T) {
 		if st := env.local.server.remoteAIStateSaved(); st != nil {
 			t.Errorf("remote AI state = %+v, want none (nothing was reflected)", st)
 		}
-		if dirty := env.local.server.remoteDirty(); !slices.Contains(dirty, remoteDirtyGeneral) {
+		if dirty := env.local.server.remoteDirty(t.Context()); !slices.Contains(dirty, remoteDirtyGeneral) {
 			t.Errorf("remote dirty = %v, want general kept unreflected", dirty)
 		}
 		page := env.local.loggedIn(admin).get("/admin/settings/remote?flash=remote_joined_ai_failed")

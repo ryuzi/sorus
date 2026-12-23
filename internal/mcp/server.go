@@ -141,6 +141,9 @@ type Config struct {
 	// サイト構成と、参照先の無い項目の警告を返す。検査で断るときは toolError（NewToolError）を返すこと。
 	// nil なら cms_update_site_structure は使えない。
 	UpdateSiteStructure func(ctx context.Context, upd SiteStructureUpdate) (SiteStructure, []string, error)
+	// SiteSettingsReadOnly は、公開サイトの設定（テーマ・サイト構成）を変えてもどこにも届かない PC（設定を反映できない招待で公開
+	// サーバーにつないでいる）か。そのときは、それらを変えるツールを断る。nil なら false。
+	SiteSettingsReadOnly func() bool
 	// ListMedia はメディアライブラリの画像を、管理画面のメディアライブラリと同じ検索・並び順で返す。nil なら
 	// cms_list_media は使えない。
 	ListMedia func(ctx context.Context, q MediaQuery) (MediaList, error)

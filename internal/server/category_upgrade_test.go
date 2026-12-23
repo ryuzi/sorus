@@ -18,15 +18,15 @@ import (
 // カテゴリの ID が無かった版（v23）から上げた後と、バックアップを復元した後のカテゴリの同期を確かめる。v23 の DB は、画面の「復元」と
 // 同じ経路（backup.RestoreLiveWith と reloadAfterRestore）で PC・公開サーバーに入れ、本物の移行を通す。
 
-// newV23DB は env と同じユーザーと、初めからある未分類を持つ v23 の DB を返す。
-func newV23DB(t *testing.T, env *testEnv) *sqlx.DB {
+// newDBAt は env と同じユーザーと、初めからある未分類を持つ、前の版 version の DB を返す。
+func newDBAt(t *testing.T, env *testEnv, version int) *sqlx.DB {
 	t.Helper()
-	db, err := database.Connect(filepath.Join(t.TempDir(), "v23.db"))
+	db, err := database.Connect(filepath.Join(t.TempDir(), "old.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	onCleanup(t, func() { db.Close() })
-	if err := database.MigrateTo(db, 23); err != nil {
+	if err := database.MigrateTo(db, version); err != nil {
 		t.Fatal(err)
 	}
 	var users []auth.User
@@ -105,7 +105,7 @@ type v23Sites struct {
 func newV23Sites(t *testing.T) (*v23Sites, *remoteEnv) {
 	t.Helper()
 	e, _ := newCategoryEnv(t)
-	v := &v23Sites{t: t, e: e, pc: newV23DB(t, e.local), server: newV23DB(t, e.remote.testEnv)}
+	v := &v23Sites{t: t, e: e, pc: newDBAt(t, e.local, 23), server: newDBAt(t, e.remote.testEnv, 23)}
 	cfg := e.local.server.loadRemoteConfig()
 	for key, value := range map[string]string{remoteSettingURL: cfg.URL, remoteSettingSyncPath: cfg.SyncPath, remoteSettingToken: cfg.Token} {
 		execAll(t, v.pc, [][]any{{`INSERT INTO settings (key, value) VALUES (?, ?)`, key, value}})

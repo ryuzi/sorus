@@ -73,9 +73,9 @@ func TestServerStartupKeepsAnInterruptedThemeReplace(t *testing.T) {
 }
 
 // 公開サーバーで置き換えが途中で止まり、テーマのファイルが無いまま（配置を元に戻せなかった・強制終了した
-// あと）なら、公開サイトは標準テーマの見た目になる。自動の復旧は待たず、PC からもう一度「公開サーバーへ
-// 反映する」を押せば、設定とテーマが PC の内容で揃い、公開ページがそのテーマに戻る。公開サーバーを起動し
-// 直しても、残った作業ディレクトリは消さずに残し、反映し直したテーマはそのまま使う。
+// あと）なら、公開サイトは標準テーマの見た目になる。PC は次の取り込みで、テーマが公開サーバーに無いことに気づいて未反映に戻し、
+// もう一度「公開サーバーへ反映する」を押せば、公開ページがそのテーマに戻る。公開サーバーを起動し直しても、残った
+// 作業ディレクトリは消さずに残し、反映し直したテーマはそのまま使う。
 func TestRemotePushAgainRepairsAnInterruptedThemeReplace(t *testing.T) {
 	t.Parallel()
 	env, pcThemes, vpsThemes := newRemoteThemeEnv(t, false)
@@ -98,6 +98,8 @@ func TestRemotePushAgainRepairsAnInterruptedThemeReplace(t *testing.T) {
 	}
 	expectContains(t, reader.get("/").Body, `data-theme="`+theme.Default+`"`)
 
+	syncPC(t, env)
+	expectDirty(t, env, remoteDirtyTheme)
 	expectContains(t, pushRemoteSettings(t, adm, http.StatusOK), "ペーパー")
 	if got := env.remote.setting("theme"); got != "paper" {
 		t.Fatalf("remote theme = %q, want paper", got)

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -493,35 +494,39 @@ func TestExportWritesNestedMenuAndFooterSitemap(t *testing.T) {
 		`class="nav-toggle"`, `<nav class="footer-sitemap" aria-label="サイトマップ">`, `<a href="/feed.xml">RSS</a>`)
 }
 
+// menuValue はメニュー・フッターの項目の値を返す。
+func menuValue(items []MenuItem) string { return SiteStructure{Menu: items}.value(settingSiteMenu) }
+
 func TestSyncAPISyncSettingsNestedMenu(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
 	menu, footer := nestedMenu(), nestedFooter()
-	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{SiteMenu: &menu, SiteFooterMenu: &footer}})
+	push := func(changes ...string) *httptest.ResponseRecorder {
+		return env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, changes...)})
+	}
+	rec := push(settingSiteMenu, menuValue(menu), settingSiteFooterMenu, menuValue(footer))
 	expectSyncStatus(t, rec, http.StatusOK)
-	res := decodeSync[SyncSettingsResponse](t, rec)
-	if !reflect.DeepEqual(res.Settings.SiteMenu, menu) || res.Settings.SiteFooterMenu == nil || !reflect.DeepEqual(*res.Settings.SiteFooterMenu, footer) {
-		t.Errorf("response = %+v / %v", res.Settings.SiteMenu, res.Settings.SiteFooterMenu)
+	res := decodeSync[SyncSettingsResponse](t, rec).State.Settings
+	if res[settingSiteMenu] != menuValue(menu) || res[settingSiteFooterMenu] != menuValue(footer) {
+		t.Errorf("response = %v", res)
 	}
 	got := env.server.loadSiteStructure(t.Context())
 	if !reflect.DeepEqual(got.Menu, menu) || !reflect.DeepEqual(got.FooterMenu, footer) {
 		t.Errorf("saved = %+v / %+v", got.Menu, got.FooterMenu)
 	}
 
-	// フッターのサイトマップを知らない古い PC の反映（site_footer_menu なし）は、公開サーバーのサイトマップを消さない。
+	// メニューだけの反映は、フッターのサイトマップに触れない。
 	flat := []MenuItem{{Type: MenuItemArticles}}
-	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{SiteMenu: &flat}})
-	expectSyncStatus(t, rec, http.StatusOK)
+	expectSyncStatus(t, push(settingSiteMenu, menuValue(flat)), http.StatusOK)
 	if got := env.server.loadSiteStructure(t.Context()); !reflect.DeepEqual(got.Menu, flat) || !reflect.DeepEqual(got.FooterMenu, footer) {
-		t.Errorf("after old client sync = %+v / %+v", got.Menu, got.FooterMenu)
+		t.Errorf("after a menu only sync = %+v / %+v", got.Menu, got.FooterMenu)
 	}
-	// 空の配列はサイトマップを消す。応答は空でも空の配列を返す（知っていることを伝える）。
-	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{SiteFooterMenu: &[]MenuItem{}}})
+	// 空にした反映はサイトマップを消す。応答でも、設定していないのではなく空にしたことが分かる。
+	rec = push(settingSiteFooterMenu, menuValue(nil))
 	expectSyncStatus(t, rec, http.StatusOK)
-	res = decodeSync[SyncSettingsResponse](t, rec)
-	if res.Settings.SiteFooterMenu == nil || len(*res.Settings.SiteFooterMenu) != 0 {
-		t.Errorf("response footer = %v, want empty array", res.Settings.SiteFooterMenu)
+	if got, set := decodeSync[SyncSettingsResponse](t, rec).State.Settings[settingSiteFooterMenu]; !set || got != menuValue(nil) {
+		t.Errorf("response footer = %q (set %v), want an empty footer", got, set)
 	}
 	if got := env.server.loadSiteStructure(t.Context()).FooterMenu; got != nil {
 		t.Errorf("footer after clearing = %+v", got)
@@ -529,17 +534,17 @@ func TestSyncAPISyncSettingsNestedMenu(t *testing.T) {
 
 	// 不正な子項目・サイトマップは何も変えずに 422 で断る。
 	for name, tc := range map[string]struct {
-		settings SyncSettings
-		want     string
+		key   string
+		items []MenuItem
+		want  string
 	}{
-		"grandchild": {SyncSettings{SiteMenu: &[]MenuItem{{Label: "g", Type: MenuItemGroup, Children: []MenuItem{
-			{Type: MenuItemArticles, Children: []MenuItem{{Type: MenuItemArticles}}}}}}}, "メニューの1番目の項目の1番目の子項目: 子項目の下には"},
-		"empty group": {SyncSettings{SiteMenu: &[]MenuItem{{Label: "g", Type: MenuItemGroup}}}, "メニューの1番目の項目: 見出しのみ"},
-		"footer url": {SyncSettings{SiteFooterMenu: &[]MenuItem{{Label: "g", Type: MenuItemGroup, Children: []MenuItem{
-			{Label: "x", Type: MenuItemURL, Target: "javascript:x"}}}}}, "フッターのサイトマップの1列目の1番目のリンク"},
+		"grandchild": {settingSiteMenu, []MenuItem{{Label: "g", Type: MenuItemGroup, Children: []MenuItem{
+			{Type: MenuItemArticles, Children: []MenuItem{{Type: MenuItemArticles}}}}}}, "メニューの1番目の項目の1番目の子項目: 子項目の下には"},
+		"empty group": {settingSiteMenu, []MenuItem{{Label: "g", Type: MenuItemGroup}}, "メニューの1番目の項目: 見出しのみ"},
+		"footer url": {settingSiteFooterMenu, []MenuItem{{Label: "g", Type: MenuItemGroup, Children: []MenuItem{
+			{Label: "x", Type: MenuItemURL, Target: "javascript:x"}}}}, "フッターのサイトマップの1列目の1番目のリンク"},
 	} {
-		settings := tc.settings
-		rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &settings})
+		rec := push(tc.key, menuValue(tc.items))
 		expectSyncStatus(t, rec, http.StatusUnprocessableEntity)
 		if msg := syncErrorMessage(t, rec); !strings.HasPrefix(msg, "サイト構成: ") || !strings.Contains(msg, tc.want) {
 			t.Errorf("%s: message = %q, want %q", name, msg, tc.want)
@@ -550,7 +555,7 @@ func TestSyncAPISyncSettingsNestedMenu(t *testing.T) {
 	}
 }
 
-// PC のドロップダウンとフッターのサイトマップを公開サーバーへ反映する。古い公開サーバーには更新を促す。
+// PC のドロップダウンとフッターのサイトマップを公開サーバーへ反映する。
 func TestRemoteSettingsPushNestedMenu(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
@@ -559,13 +564,7 @@ func TestRemoteSettingsPushNestedMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.configure("root", auth.RoleAdmin)
-	var out struct {
-		Message string `json:"message"`
-	}
-	expectStatus(t, env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if strings.Contains(out.Message, "古い") {
-		t.Errorf("message = %q", out.Message)
-	}
+	pushToServer(t, env.local.loggedIn(admin))
 	got := env.remote.server.loadSiteStructure(t.Context())
 	if !reflect.DeepEqual(got.Menu, local.Menu) || !reflect.DeepEqual(got.FooterMenu, local.FooterMenu) {
 		t.Errorf("remote = %+v / %+v", got.Menu, got.FooterMenu)
@@ -585,12 +584,12 @@ func TestRemoteSettingsPushNestedMenu(t *testing.T) {
 			_ = env.local.server.saveRemoteConfig(cfg)
 		}
 	}
-	t.Run("response missing the footer sitemap is an error", func(t *testing.T) {
+	t.Run("response without the state is an error", func(t *testing.T) {
 		var sent SyncRequest
 		done := point(func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewDecoder(r.Body).Decode(&sent)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"action":"sync_settings","settings":{"site_menu":[],"front_cards":[],"top_gallery_layout":"justified","show_author":false}}`))
+			_, _ = w.Write([]byte(`{"action":"sync_settings"}`))
 		})
 		defer done()
 		var out struct {
@@ -603,8 +602,8 @@ func TestRemoteSettingsPushNestedMenu(t *testing.T) {
 				t.Errorf("message = %q, want it to contain %q", out.Message, want)
 			}
 		}
-		if sent.Settings == nil || sent.Settings.SiteFooterMenu == nil || !reflect.DeepEqual(*sent.Settings.SiteFooterMenu, local.FooterMenu) ||
-			sent.Settings.SiteMenu == nil || !reflect.DeepEqual(*sent.Settings.SiteMenu, local.Menu) {
+		if sent.Settings == nil || !slices.Contains(sent.Settings.Changes, SyncSettingChange{Key: settingSiteFooterMenu, Value: menuValue(local.FooterMenu)}) ||
+			!slices.Contains(sent.Settings.Changes, SyncSettingChange{Key: settingSiteMenu, Value: menuValue(local.Menu)}) {
 			t.Errorf("sent = %+v", sent.Settings)
 		}
 	})

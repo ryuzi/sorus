@@ -152,6 +152,25 @@ func expectNoStaging(t *testing.T, dir string) {
 	}
 }
 
+// changeTheme は、テーマを pkg の独自テーマに変える反映を作る。中身の印（themeDigest）は pkg の Zip から取り、開けない Zip
+// なら仮の印にする（検査は先に Zip を断る）。
+func changeTheme(t testing.TB, s *Server, pkg *SyncThemePackage, more ...string) *SyncSettings {
+	t.Helper()
+	digest := strings.Repeat("0", 64)
+	root := filepath.Join(t.TempDir(), "staged")
+	if st, err := theme.StageZipAs(bytes.NewReader(pkg.Archive), int64(len(pkg.Archive)), root, pkg.ID); err == nil {
+		if digest, err = themeDigest(st.Dir()); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := changeSettings(t, s, append([]string{"theme", pkg.ID + themeDigestSeparator + digest}, more...)...)
+	out.ThemePackage = pkg
+	return out
+}
+
 // themePackage は files をトップに置いた Zip を、id の独自テーマとして sync_settings に付ける形にする。
 func themePackage(t *testing.T, id string, files map[string]string) *SyncThemePackage {
 	t.Helper()
@@ -193,9 +212,7 @@ func TestRemotePushBuiltinThemeSendsNoFiles(t *testing.T) {
 	adm := env.local.loggedIn(admin)
 	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"magazine"}}), "/admin/settings/theme")
 	msg := pushRemoteSettings(t, adm, http.StatusOK)
-	if msg != "基本設定・カテゴリ・サイト構成を公開サーバーへ反映しました" {
-		t.Errorf("message = %q", msg)
-	}
+	expectNotContains(t, msg, "テーマ「")
 	if got := env.remote.setting("theme"); got != "magazine" {
 		t.Errorf("remote theme = %q, want magazine", got)
 	}
@@ -204,9 +221,9 @@ func TestRemotePushBuiltinThemeSendsNoFiles(t *testing.T) {
 	}
 
 	local, _ := newCustomThemeEnv(t, nil)
-	local.setTheme("news")
+	local.setTheme("docs")
 	fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
-		return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"news","site_menu":[],"site_footer_menu":[],"front_sections":[],"show_author":true,"og_image_design":"clean","ai_enabled":true,"external_site_url":"","deploy_hook_set":false},"categories":{"all":[]}}`
+		return http.StatusOK, `{"action":"sync_settings","state":{"settings":{"theme":"docs"},"categories":{"all":[]}}}`
 	})
 	configureFake(t, local, fake)
 	pushRemoteSettings(t, local.loggedIn(admin), http.StatusOK)
@@ -225,9 +242,9 @@ func TestRemotePushCustomThemeRequiresAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.local.setTheme("paper")
-	before := env.remote.setting("theme")
+	before := optionalSetting(t, env.remote, "theme")
 	pkg := themePackage(t, "paper", testThemeFiles("paper", "ペーパー"))
-	req := SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{Theme: strPtr("paper"), ThemePackage: pkg}}
+	req := SyncRequest{Action: SyncActionSyncSettings, Settings: changeTheme(t, env.remote.server, pkg)}
 	for _, role := range []auth.Role{auth.RoleEditor, auth.RoleWriter} {
 		rec := env.remote.call(env.remote.token("someone", role), req)
 		if rec.Code != http.StatusForbidden {
@@ -245,7 +262,7 @@ func TestRemotePushCustomThemeRequiresAdmin(t *testing.T) {
 	expectStatus(t, env.local.loggedIn(chief).postJSON("/admin/remote/settings/push", nil, nil), http.StatusForbidden)
 	env.configure("sato", auth.RoleEditor)
 	expectStatus(t, env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, nil), http.StatusForbidden)
-	if got := env.remote.setting("theme"); got != before {
+	if got := optionalSetting(t, env.remote, "theme"); got != before {
 		t.Errorf("remote theme = %q after rejected pushes, want %q", got, before)
 	}
 }
@@ -271,12 +288,12 @@ func TestSyncSettingsRejectsBadThemePackages(t *testing.T) {
 	remote := startSyncEnv(t, Config{PublicOnly: true, SyncAPIPath: newSecretSyncAPIPath(t), ThemesDir: vpsThemes}, nil, false)
 	owner := remote.token("owner", auth.RoleAdmin)
 	good := testThemeFiles("paper", "ペーパー")
-	rec := remote.call(owner, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{Theme: strPtr("paper"), ThemePackage: themePackage(t, "paper", good)}})
+	rec := remote.call(owner, SyncRequest{Action: SyncActionSyncSettings, Settings: changeTheme(t, remote.server, themePackage(t, "paper", good))})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("initial push: %d %s", rec.Code, rec.Body)
 	}
-	if res := decodeRecorder[SyncSettingsResponse](t, rec); res.ThemePackage == nil || res.ThemePackage.ID != "paper" {
-		t.Fatalf("response theme_package = %+v", res.ThemePackage)
+	if got := decodeRecorder[SyncSettingsResponse](t, rec).State.Settings["theme"]; !strings.HasPrefix(got, "paper"+themeDigestSeparator) {
+		t.Fatalf("response theme = %q", got)
 	}
 
 	evil := func(files map[string]string, extra ...zip.FileHeader) *SyncThemePackage {
@@ -304,29 +321,39 @@ func TestSyncSettingsRejectsBadThemePackages(t *testing.T) {
 	oversized := make([]byte, theme.MaxArchiveSize+1)
 	builtinPkg := themePackage(t, "blog", testThemeFiles("blog", "偽"))
 
+	change := func(pkg *SyncThemePackage, more ...string) *SyncSettings {
+		return changeTheme(t, remote.server, pkg, more...)
+	}
+	otherID := change(themePackage(t, "paper", v2))
+	otherID.Changes[0].Value = "other" + strings.TrimPrefix(otherID.Changes[0].Value, "paper")
+	otherFiles := change(themePackage(t, "paper", v2))
+	otherFiles.ThemePackage = themePackage(t, "paper", good)
+	withoutFiles := change(themePackage(t, "paper", v2))
+	withoutFiles.ThemePackage = nil
+
 	for _, tc := range []struct {
 		name     string
-		settings SyncSettings
+		settings *SyncSettings
 		want     string
 	}{
-		{"checksum mismatch", SyncSettings{Theme: strPtr("paper"), ThemePackage: corrupted}, "途中で壊れました"},
-		{"not a zip", SyncSettings{Theme: strPtr("paper"), ThemePackage: &SyncThemePackage{ID: "paper", Archive: []byte("nope"), SHA256: syncThemeDigest([]byte("nope"))}}, "形式"},
-		{"empty", SyncSettings{Theme: strPtr("paper"), ThemePackage: &SyncThemePackage{ID: "paper"}}, "空"},
-		{"oversized archive", SyncSettings{Theme: strPtr("paper"), ThemePackage: &SyncThemePackage{ID: "paper", Archive: oversized, SHA256: syncThemeDigest(oversized)}}, "上限"},
-		{"zip bomb", SyncSettings{Theme: strPtr("paper"), ThemePackage: themePackage(t, "paper", bomb)}, "上限"},
-		{"too many files", SyncSettings{Theme: strPtr("paper"), ThemePackage: themePackage(t, "paper", many)}, "上限"},
-		{"zip slip", SyncSettings{Theme: strPtr("paper"), ThemePackage: evil(slip)}, "不正なファイルパス"},
-		{"symlink", SyncSettings{Theme: strPtr("paper"), ThemePackage: evil(v2, symlink)}, "不正なファイルパス"},
-		{"missing theme.css", SyncSettings{Theme: strPtr("paper"), ThemePackage: themePackage(t, "paper", noCSS)}, "形式"},
-		{"external css", SyncSettings{Theme: strPtr("paper"), ThemePackage: themePackage(t, "paper", externalCSS)}, "形式"},
-		{"built-in id", SyncSettings{Theme: strPtr("blog"), ThemePackage: builtinPkg}, "標準テーマと同じ ID"},
-		{"id differs from theme", SyncSettings{Theme: strPtr("other"), ThemePackage: themePackage(t, "paper", v2)}, "一致しません"},
-		{"package without theme", SyncSettings{SiteName: strPtr("変えない"), ThemePackage: themePackage(t, "paper", v2)}, "theme も指定"},
-		{"invalid structure", SyncSettings{Theme: strPtr("paper"), ThemePackage: themePackage(t, "paper", v2), FrontSections: &[]FrontSection{{Type: FrontSectionGallery, Limit: -1}}}, "サイト構成"},
+		{"checksum mismatch", change(corrupted), "途中で壊れました"},
+		{"not a zip", change(&SyncThemePackage{ID: "paper", Archive: []byte("nope"), SHA256: syncThemeDigest([]byte("nope"))}), "形式"},
+		{"empty", change(&SyncThemePackage{ID: "paper"}), "空"},
+		{"oversized archive", change(&SyncThemePackage{ID: "paper", Archive: oversized, SHA256: syncThemeDigest(oversized)}), "上限"},
+		{"zip bomb", change(themePackage(t, "paper", bomb)), "上限"},
+		{"too many files", change(themePackage(t, "paper", many)), "上限"},
+		{"zip slip", change(evil(slip)), "不正なファイルパス"},
+		{"symlink", change(evil(v2, symlink)), "不正なファイルパス"},
+		{"missing theme.css", change(themePackage(t, "paper", noCSS)), "形式"},
+		{"external css", change(themePackage(t, "paper", externalCSS)), "形式"},
+		{"built-in id", change(builtinPkg), "標準テーマと同じ ID"},
+		{"id differs from theme", otherID, "一致しません"},
+		{"files differ from the theme's digest", otherFiles, "途中で壊れました"},
+		{"theme without its files", withoutFiles, "ファイルがありません"},
+		{"invalid structure", change(themePackage(t, "paper", v2), settingFrontSections, frontSectionsValue(FrontSection{Type: FrontSectionGallery, Limit: -1})), "表示枚数は1から24"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			settings := tc.settings
-			rec := remote.call(owner, SyncRequest{Action: SyncActionSyncSettings, Settings: &settings})
+			rec := remote.call(owner, SyncRequest{Action: SyncActionSyncSettings, Settings: tc.settings})
 			if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), tc.want) {
 				t.Fatalf("status %d body %s, want 422 containing %q", rec.Code, rec.Body, tc.want)
 			}
@@ -386,14 +413,14 @@ func TestSyncSettingsThemeInstallFailureKeepsSettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(vpsThemes, "paper"), []byte("not a dir"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	beforeTheme, beforeName := env.remote.setting("theme"), optionalSetting(t, env.remote, "site_name")
+	beforeTheme, beforeName := optionalSetting(t, env.remote, "theme"), optionalSetting(t, env.remote, "site_name")
 	res := env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, nil)
 	expectStatus(t, res, http.StatusBadGateway)
 	// 公開サーバーの文言は出さず、結果コードの訳（5xx）と反映不明の案内で伝える。
 	msg := jsonMessage(t, res)
 	expectContains(t, msg, "公開サーバーでエラーが発生しました（500）", "分かりません")
 	expectNotContains(t, msg, "配置できませんでした")
-	if got := env.remote.setting("theme"); got != beforeTheme {
+	if got := optionalSetting(t, env.remote, "theme"); got != beforeTheme {
 		t.Errorf("remote theme = %q after a failed install, want %q", got, beforeTheme)
 	}
 	if got := optionalSetting(t, env.remote, "site_name"); got != beforeName {
@@ -440,14 +467,27 @@ func TestSyncSettingsConcurrentThemePushes(t *testing.T) {
 			}
 		}()
 	}
+	// どの反映も、公開サーバーのテーマがほかの版に変わっていれば重なりになる。選んだ後と同じく、この版にすると指定して送る。
+	push := func(pkg *SyncThemePackage) int {
+		settings := changeTheme(t, remote.server, pkg)
+		for {
+			rec := remote.call(owner, SyncRequest{Action: SyncActionSyncSettings, Settings: settings})
+			if rec.Code != http.StatusConflict {
+				return rec.Code
+			}
+			settings.Choices = nil
+			for _, at := range settingConflicts(t, rec) {
+				settings.Choices = append(settings.Choices, SyncConflictChoice{Key: at.Key, Seen: at.Seen})
+			}
+		}
+	}
 	var wg sync.WaitGroup
 	codes := make([]int, len(pkgs))
 	for i, pkg := range pkgs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rec := remote.call(owner, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{Theme: strPtr("paper"), ThemePackage: pkg}})
-			codes[i] = rec.Code
+			codes[i] = push(pkg)
 		}()
 	}
 	wg.Wait()
@@ -646,9 +686,6 @@ func TestRemotePushCustomThemeFailures(t *testing.T) {
 			notWant: []string{"受け付けませんでした"}, flag: "not_sent"},
 		{name: "too large for the server", settings: func(SyncRequest) (int, string) { return http.StatusRequestEntityTooLarge, `` },
 			wantStatus: http.StatusBadGateway, want: []string{"大きすぎて", "プロキシ", "公開サーバーの設定とテーマは変更されていません"}, flag: "not_sent"},
-		{name: "theme not confirmed", settings: func(SyncRequest) (int, string) {
-			return http.StatusOK, `{"action":"sync_settings","settings":{"theme":"paper","site_menu":[],"front_cards":[]},"categories":{"all":[]}}`
-		}, wantStatus: http.StatusBadGateway, want: []string{"基本設定は公開サーバーへ反映しました", "確かめられませんでした"}, flag: "partial"},
 		{name: "unreadable success", settings: func(SyncRequest) (int, string) { return http.StatusOK, `{"hello":"world"}` },
 			wantStatus: http.StatusBadGateway, want: []string{"分かりません"}, flag: "outcome_unknown"},
 	} {
@@ -766,7 +803,7 @@ func TestRemotePushButtonsShareTheFlow(t *testing.T) {
 		expectStatus(t, page, http.StatusOK)
 		expectNotContains(t, page.Body, `id="remote-push-settings"`, `id="remote-dirty-banner"`)
 	}
-	env.local.markAllRemoteDirty()
+	changeEveryKind(t, adm)
 	for _, path := range paths {
 		page := adm.get(path)
 		expectStatus(t, page, http.StatusOK)

@@ -575,7 +575,7 @@ func (s *Server) sendRemoteDraft(ctx context.Context, cfg remoteConfig, a *artic
 		res.Proposed = true
 		return res, nil
 	}
-	if err := s.settleSentCategory(ctx, cfg, a, &wire, out.Category); err != nil {
+	if err := s.settleSentCategory(ctx, cfg, a, &wire, out); err != nil {
 		return res, err
 	}
 	res.SlugAdopted, err = s.acceptDraftSync(ctx, a, wire, out)

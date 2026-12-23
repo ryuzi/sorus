@@ -755,6 +755,7 @@ func TestRemoteAnalyticsCloudflareNoticeOnArticleScreens(t *testing.T) {
 	base := analyticsClockBase()
 	e := newAnalyticsRemoteEnv(t, func() time.Time { return base })
 	f := useFakeCloudflareAnalytics(t, e.local)
+	changeSetting(t, e.remote.server, "base_url", cfTestSiteURL) // 編集者の PC の公開サイトの URL は、公開サーバーのものになる。
 	configureCloudflareAnalytics(t, e.local)
 	f.respond(http.StatusForbidden, `{"errors":[{"message":"Forbidden"}]}`)
 	const notice = "Cloudflare Web Analytics から数字を取得できませんでした。API トークンかアカウント ID が正しくないか、トークンに「アカウント分析の読み取り」の許可がありません。"

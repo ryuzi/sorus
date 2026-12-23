@@ -220,7 +220,6 @@ func TestCloudflareAnalyticsSettingsSave(t *testing.T) {
 	logs := captureLogs(env)
 	adm := env.loggedIn(admin)
 
-	pushedBefore := env.server.remoteGeneralSettings()
 	expectRedirect(t, adm.postForm("/admin/settings/general", generalFormWithCloudflare(" "+cfTestToken+" ", strings.ToUpper(cfTestAccount))),
 		"/admin/settings/general?flash=settings_saved")
 	if got := env.setting(settingCFAnalyticsToken); got != cfTestToken {
@@ -229,10 +228,13 @@ func TestCloudflareAnalyticsSettingsSave(t *testing.T) {
 	if got := env.setting(settingCFAnalyticsAccount); got != cfTestAccount {
 		t.Fatalf("saved account = %q, want lower case", got)
 	}
-	after := env.server.remoteGeneralSettings()
-	expectNoToken(t, "the settings pushed to the publish server", fmt.Sprintf("%+v", after))
-	if after.AnalyticsTag != gaTestTag || pushedBefore.AnalyticsTag == after.AnalyticsTag {
-		t.Errorf("the tracking tag should still be pushed: %+v", after)
+	pushed, err := env.server.readSiteSettings(t.Context(), env.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectNoToken(t, "the settings pushed to the publish server", fmt.Sprintf("%+v", pushed))
+	if pushed["analytics_tag"] != gaTestTag {
+		t.Errorf("the tracking tag should still be pushed: %+v", pushed)
 	}
 
 	body := adm.get("/admin/settings/general").Body

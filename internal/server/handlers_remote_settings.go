@@ -1,0 +1,512 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/labstack/echo/v4"
+
+	"sorus/internal/auth"
+	"sorus/internal/i18n"
+	"sorus/internal/social"
+)
+
+// 「公開サーバーへ反映する」（共通バナーの1つのボタン）の PC 側。この PC で変えた設定とカテゴリだけを、公開サーバーと最後にそろった値を
+// 添えて送る（remote_settings.go の pendingRemoteChanges）。ほかの PC でも同じ項目を変えていれば、公開サーバーは何も変えずに重なりを返し、
+// 画面（layout.html の #settings-conflict-modal）で項目ごとに選んでもらって送り直す。
+
+// siteOGImageFile は SNS 共有用サムネイル（u は site_og_image の URL）の、相手に送るファイルを返す。
+func (s *Server) siteOGImageFile(u string) (*SyncSiteOGImage, error) {
+	name := strings.TrimPrefix(u, UploadURLPrefix)
+	if !syncSiteOGImageNamePattern.MatchString(name) {
+		return nil, fmt.Errorf("unexpected site_og_image %q", u)
+	}
+	data, err := os.ReadFile(filepath.Join(s.cfg.UploadDir, name))
+	if err != nil {
+		return nil, err
+	}
+	return &SyncSiteOGImage{Name: name, Data: data}, nil
+}
+
+// settingsPushChoice は、重なりの画面で利用者が1つの項目について選んだ結果。
+type settingsPushChoice struct {
+	SyncConflictChoice
+	// Mine は利用者が見たこの PC の値の印（settingToken）。その後にこの PC の値が変わっていれば、もう一度尋ねる。
+	Mine string `json:"mine"`
+}
+
+// settingsPushResult は「公開サーバーへ反映する」の応答。Message は利用者に見せる文で、失敗したときは何が変わったか（何も変わって
+// いない・分からない）を含める。
+type settingsPushResult struct {
+	status        int
+	Message       string                    `json:"message"`
+	RemoteStatus  int                       `json:"remote_status"`
+	DirtySettings []string                  `json:"dirty_settings"`
+	DirtyArticles remoteDirtyArticleSummary `json:"dirty_articles"`
+	// Conflicts は、ほかの PC でも変えていて、どちらの内容にするかを選んでもらう項目。あれば何も変わっていない。
+	Conflicts []settingsConflict `json:"conflicts,omitempty"`
+	// NotSent は公開サーバーに何も送っていない、または公開サーバーが断ったため、何も変わっていないか。
+	NotSent bool `json:"not_sent,omitempty"`
+	// OutcomeUnknown は送った後に応答を確かめられず、反映されたかどうか分からないか。
+	OutcomeUnknown bool `json:"outcome_unknown,omitempty"`
+	// Partial は設定は反映したが、フォトギャラリーの画像を反映できなかったか。
+	Partial bool `json:"partial,omitempty"`
+}
+
+// handleRemoteSettingsPush は、この PC で変えた設定・カテゴリと、未反映の画像・記事を公開サーバーへ反映する。choices（JSON の
+// settingsPushChoice の配列）は重なりの画面で選んだ結果。重なりがあれば 409 と一覧を返し、記事も送らずに選ばれるのを待つ。
+//
+// 送る前に失敗したときは何も送らずに伝え、送った後に失敗したときは、何も変わっていないか、反映されたかどうか分からないかを伝える
+// （もう一度押しても、同じ変更を送るだけ）。
+func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
+	lang := string(language(c))
+	cfg, err := s.requireRemote(lang, auth.CanSyncSettings, "remote_action_settings")
+	if err != nil {
+		return err
+	}
+	var choices []settingsPushChoice
+	if raw := c.FormValue("choices"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &choices); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, i18n.Translate(lang, "remote_error_invalid_request"))
+		}
+	}
+	ctx := c.Request().Context()
+	items := s.activeRemoteDirtyArticles()
+	result := &settingsPushResult{status: http.StatusOK}
+	if len(s.remoteDirty(ctx)) > 0 || s.remoteRevokeMCPPending() || len(items) == 0 {
+		result, err = s.pushRemoteSettings(c, cfg, choices)
+		if err != nil && len(items) == 0 {
+			return err
+		}
+		if err != nil {
+			c.Logger().Warnf("remote settings push: %v", err)
+			result = &settingsPushResult{status: http.StatusInternalServerError, Message: i18n.Translate(lang, "remote_error_local")}
+		}
+	}
+	if len(result.Conflicts) == 0 {
+		// カテゴリの反映で、送り直しを待つ記事の照合の基準が進んでいることがある（advanceRemoteBaselines）。
+		s.retryRemoteDirtyArticles(c, cfg, s.activeRemoteDirtyArticles())
+	}
+	result.DirtySettings = s.remoteDirty(ctx)
+	result.DirtyArticles = summarizeRemoteDirtyArticles(lang, s.activeRemoteDirtyArticles())
+	if len(items) > 0 && len(result.Conflicts) == 0 && s.remotePublishActive() {
+		note := i18n.Translate(lang, "remote_dirty_articles_done")
+		if result.DirtyArticles.Count > 0 {
+			note = i18n.Translate(lang, "remote_dirty_articles_pending", result.DirtyArticles.Count)
+		}
+		result.Message = joinPushNote(lang, result.Message, note)
+	}
+	return c.JSON(result.status, result)
+}
+
+func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, choices []settingsPushChoice) (*settingsPushResult, error) {
+	lang := string(language(c))
+	ctx := c.Request().Context()
+	// 送るものを読む前に画像の記録の版を読み、反映の途中で変わった画像を、完了したときに消さないようにする。
+	mediaRev := s.remoteMediaRevision()
+	pending, err := s.pendingRemoteChanges(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	revokeMCP := s.remoteRevokeMCPPending()
+	settings := &SyncSettings{Changes: pending.settings, CategoryChanges: pending.categories, RevokeAllMCP: revokeMCP}
+	for _, choice := range choices {
+		if mine, ok := pending.value(choice.Key); ok && s.settingToken(choice.Key, mine, true) == choice.Mine {
+			settings.Choices = append(settings.Choices, choice.SyncConflictChoice)
+		}
+	}
+
+	// 独自テーマ・SNS 共有用サムネイルは、ファイルといっしょに送る。このPCに使えるファイルが無ければ、何も送らずに伝える。
+	notSent := func(message string) *settingsPushResult {
+		return &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true,
+			Message: joinPushNote(lang, message, i18n.Translate(lang, "remote_push_not_sent"))}
+	}
+	client := remoteHTTPClient
+	var themeLabel string
+	if ch := pending.setting(settingTheme); ch != nil {
+		themeLabel = s.themeLabel(lang, ch.Value)
+		var local *remoteThemeError
+		ch.Value, settings.ThemePackage, err = s.themePackage(themeID(ch.Value))
+		if errors.As(err, &local) {
+			return notSent(local.text(lang)), nil
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if ch := pending.setting(settingSiteOGImage); ch != nil && ch.Value != "" {
+		if settings.SiteOGImage, err = s.siteOGImageFile(ch.Value); err != nil {
+			c.Logger().Warnf("remote settings push: site og image: %v", err)
+			return notSent(i18n.Translate(lang, "remote_error_local")), nil
+		}
+	}
+	if settings.ThemePackage != nil {
+		// 独自テーマのファイルを送ると大きな要求を待つため、応答の書き込みの期限を延ばす。
+		if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteThemePushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
+		}
+		client = remoteThemeHTTPClient()
+	}
+
+	var out SyncSettingsResponse
+	if err := callRemoteWith(ctx, client, cfg, SyncRequest{Action: SyncActionSyncSettings, Settings: settings, KnownCategories: pending.known}, &out); err != nil {
+		var re *remoteError
+		if errors.As(err, &re) {
+			if conflicts := remoteConflicts(re); len(conflicts) > 0 {
+				return s.settingsConflictResult(ctx, lang, cfg, pending, conflicts), nil
+			}
+			// 公開サーバーの応答の文言（re.Message）はログにだけ残し、利用者には結果コードの訳を見せる。
+			c.Logger().Warnf("%v", re)
+		}
+		fail := settingsPushFailure(lang, err)
+		if fail == nil {
+			return nil, err
+		}
+		if settings.ThemePackage != nil && fail.RemoteStatus == http.StatusRequestEntityTooLarge {
+			fail.Message = joinPushNote(lang, i18n.Translate(lang, "remote_push_theme_too_large", themeLabel),
+				i18n.Translate(lang, "remote_push_rejected"))
+		}
+		return fail, nil
+	}
+	if out.Action != SyncActionSyncSettings || out.State == nil {
+		return &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
+			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))}, nil
+	}
+	missing, err := s.alignSite(ctx, cfg, out.State, siteAlignment{records: pending.records, sent: settings})
+	if err != nil {
+		return nil, err
+	}
+	if len(missing) > 0 {
+		// 反映は終わっている。ほかの PC で変えたテーマ・画像のファイルは、取り込めなければ次の機会に取り込む。
+		if err := s.pullSite(ctx, cfg, missing); err != nil {
+			c.Logger().Warnf("remote settings push: receive files: %v", err)
+		}
+	}
+	msg := i18n.Translate(lang, "remote_push_done")
+	if settings.ThemePackage != nil && out.State.Settings[settingTheme] == pending.setting(settingTheme).Value {
+		msg = i18n.Translate(lang, "remote_push_done_theme", themeLabel)
+	}
+	msg += s.remoteAIResultNote(c, out, pending.setting(settingAIEnabled), revokeMCP)
+
+	// フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）は公開サーバーの media をタグで引くため、
+	// そのタグの画像の記録とファイルも送り、このPCで外したタグは公開サーバーでも外す（handlers_remote_media.go）。
+	// 送れなかったときは「フォトギャラリー／メディア」だけを未反映のまま残し、もう一度押せるようにする。
+	tags, err := s.remoteGalleryTags(ctx, frontSectionGalleryTags(s.loadSiteStructure(ctx).FrontSections))
+	if err != nil {
+		return nil, err
+	}
+	if len(tags) > 0 {
+		if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteMediaPushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
+		}
+	}
+	// 設定反映では、撮影日時の古い写真へのタグ付けも反映するため、タグが付いた画像の記録を全件送る。
+	if _, err := s.pushRemoteMedia(ctx, cfg, tags, 0); err != nil {
+		// 理由は結果コードから lang の言葉で引く（公開サーバーの応答の文言はログにだけ残す）。
+		// このPCの読み込みの失敗など remoteError でないときは、このPCのデータの問題として伝える。
+		var re *remoteError
+		reason := i18n.Translate(lang, "remote_error_local")
+		if errors.As(err, &re) {
+			reason = remoteErrorText(lang, re.Status, syncResultCode(re.Status, re.Code))
+		}
+		c.Logger().Warnf("remote settings push: gallery media: %v", err)
+		s.markRemoteMediaDirty(c.Logger())
+		fail := &settingsPushResult{status: http.StatusBadGateway, Partial: true,
+			Message: i18n.Translate(lang, "remote_push_gallery_failed", reason)}
+		if re != nil {
+			fail.RemoteStatus = re.Status
+		}
+		return fail, nil
+	}
+	s.clearRemoteMediaDirty(c, mediaRev)
+	return &settingsPushResult{status: http.StatusOK, Message: msg}, nil
+}
+
+// --- 重なり ---
+
+// settingsConflict は重なりの画面に出す1項目。
+type settingsConflict struct {
+	Key string `json:"key"`
+	// Label は項目の名前（設定の画面の見出しと同じ言葉）。
+	Label string `json:"label"`
+	// Server・Local は公開サーバーとこの PC の内容の短い要約。
+	Server settingsConflictSide `json:"server"`
+	Local  settingsConflictSide `json:"local"`
+	// Note は、要約だけでは違いが分からないときの説明。
+	Note string `json:"note,omitempty"`
+	// Seen・Mine は公開サーバーとこの PC の値の印。選んだ結果に付けて送り直す。
+	Seen string `json:"seen"`
+	Mine string `json:"mine"`
+}
+
+// settingsConflictSide は片方の内容。画像はその中身（data URI）も見せる。
+type settingsConflictSide struct {
+	Text  string `json:"text"`
+	Image string `json:"image,omitempty"`
+}
+
+// remoteConflicts は公開サーバーの失敗 re が重なり（SyncSettingsConflictCode）なら、その一覧を返す。
+func remoteConflicts(re *remoteError) []SyncConflict {
+	var body struct {
+		Conflicts []SyncConflict `json:"conflicts"`
+	}
+	if re.Status != http.StatusConflict || re.Code != SyncSettingsConflictCode || json.Unmarshal(re.body, &body) != nil {
+		return nil
+	}
+	return body.Conflicts
+}
+
+// value は、重なりの項目 key（SyncConflict.Key）の、この PC の未反映の値を返す。
+func (p remotePending) value(key string) (string, bool) {
+	uid, field, ok := parseCategoryConflictKey(key)
+	if !ok {
+		ch := p.setting(key)
+		if ch == nil {
+			return "", false
+		}
+		return ch.Value, true
+	}
+	ch := p.category(uid)
+	switch {
+	case ch == nil:
+		return "", false
+	case field == categoryDeletedField && ch.Deleted:
+		return "", true
+	case field == categoryDeletedField:
+		return fmt.Sprintf("%q", ch.SyncCategory), true
+	}
+	for _, f := range categoryFields {
+		if f.name == field {
+			return *f.value(&ch.SyncCategory), true
+		}
+	}
+	return "", false
+}
+
+func (p remotePending) category(uid string) *SyncCategoryChange {
+	i := slices.IndexFunc(p.categories, func(ch SyncCategoryChange) bool { return ch.UID == uid })
+	if i < 0 {
+		return nil
+	}
+	return &p.categories[i]
+}
+
+// settingsConflictResult は、公開サーバーが返した重なり conflicts を、利用者が見比べて選べる形にする。
+func (s *Server) settingsConflictResult(ctx context.Context, lang string, cfg remoteConfig, pending remotePending, conflicts []SyncConflict) *settingsPushResult {
+	r := &settingsPushResult{status: http.StatusConflict, NotSent: true, RemoteStatus: http.StatusConflict,
+		Message: i18n.Translate(lang, "settings_conflict_message", len(conflicts))}
+	for _, at := range conflicts {
+		mine, ok := pending.value(at.Key)
+		if !ok {
+			continue
+		}
+		view := settingsConflict{Key: at.Key, Seen: at.Seen, Mine: s.settingToken(at.Key, mine, true)}
+		if uid, field, ok := parseCategoryConflictKey(at.Key); ok {
+			categoryConflictView(lang, &view, at, field, mine, pending.category(uid))
+		} else {
+			s.settingConflictView(ctx, lang, cfg, &view, at, mine)
+		}
+		if view.Server.Text == view.Local.Text && view.Server.Image == view.Local.Image {
+			view.Note = i18n.Translate(lang, "settings_conflict_details_differ")
+		}
+		r.Conflicts = append(r.Conflicts, view)
+	}
+	return r
+}
+
+// categoryConflictView はカテゴリ ch の項目 field の重なりを、view に入れる。
+func categoryConflictView(lang string, view *settingsConflict, at SyncConflict, field, mine string, ch *SyncCategoryChange) {
+	name := ch.Name
+	if field == categoryDeletedField {
+		view.Label = i18n.Translate(lang, "settings_conflict_category", name)
+		view.Server.Text, view.Local.Text = i18n.Translate(lang, "settings_conflict_category_deleted"), i18n.Translate(lang, "settings_conflict_category_changed")
+		if ch.Deleted {
+			view.Label = i18n.Translate(lang, "settings_conflict_category", at.Value)
+			view.Server.Text, view.Local.Text = view.Local.Text, view.Server.Text
+		}
+		return
+	}
+	for _, f := range categoryFields {
+		if f.name != field {
+			continue
+		}
+		if field == "name" && ch.Base.Name != "" {
+			name = ch.Base.Name // 名前そのものを選ぶときは、変える前の名前で示す。
+		}
+		view.Label = i18n.Translate(lang, "settings_conflict_category_field", name, i18n.Translate(lang, f.label))
+	}
+	view.Server.Text, view.Local.Text = conflictTexts(lang, at.Value, mine)
+}
+
+// settingConflictView は設定の項目の重なりを、view に入れる。
+func (s *Server) settingConflictView(ctx context.Context, lang string, cfg remoteConfig, view *settingsConflict, at SyncConflict, mine string) {
+	item, _ := siteSettingFor(at.Key)
+	view.Label = i18n.Translate(lang, item.label)
+	view.Server.Text, view.Local.Text = conflictTexts(lang, at.Value, mine)
+	switch {
+	case item.secret:
+		view.Server.Text, view.Local.Text = conflictSecret(lang, at.Set), conflictSecret(lang, mine != "")
+	case at.Key == settingTheme:
+		view.Server.Text, view.Local.Text = localized(lang, at.Name, at.NameEn), s.themeLabel(lang, mine)
+	case at.Key == settingSiteOGImage:
+		view.Server, view.Local = s.serverOGImage(ctx, lang, cfg, at.Value), conflictImage(lang, mine, func() (*SyncSiteOGImage, error) { return s.siteOGImageFile(mine) })
+	default:
+		view.Server.Text = s.settingSummary(ctx, lang, item, at.Value, view.Server.Text)
+		view.Local.Text = s.settingSummary(ctx, lang, item, mine, view.Local.Text)
+	}
+}
+
+// settingSummary は、決まった選択肢・サイト構成の項目 item の値 value を、短い要約にする。文字の項目は text のまま返す。
+func (s *Server) settingSummary(ctx context.Context, lang string, item siteSetting, value, text string) string {
+	switch item.key {
+	case settingShowAuthor, settingMultilingualEnabled, settingAIEnabled:
+		return conflictSwitch(lang, value == "1")
+	case settingShowFrontCardImages, settingShowArticleCardImages, settingShowRelatedCardImages:
+		return conflictSwitch(lang, value == "true")
+	case settingOGImageDesign:
+		return i18n.Translate(lang, "og_design_"+social.NormalizeDesign(value))
+	}
+	if !structureKey(item.key) {
+		return text
+	}
+	var st SiteStructure
+	st.setValue(item.key, value)
+	return s.structureSummary(ctx, lang, item.key, st)
+}
+
+// structureSummary はサイト構成の項目 key を、画面に出る名前の並びにする。
+func (s *Server) structureSummary(ctx context.Context, lang, key string, st SiteStructure) string {
+	refs, err := s.resolveStructureRefs(ctx, st, false)
+	if err != nil {
+		s.echo.Logger.Warnf("remote settings push: resolve site structure: %v", err)
+	}
+	var names []string
+	switch key {
+	case settingFrontPage:
+		if st.FrontPage == "" {
+			return i18n.Translate(lang, "structure_front_default")
+		}
+		return firstNonEmpty(refs.Pages[st.FrontPage], st.FrontPage)
+	case settingFrontSections:
+		for _, section := range st.FrontSections {
+			name := i18n.Translate(lang, "structure_section_type_"+string(section.Type))
+			if title := localized(lang, section.Title, section.TitleEn); title != "" {
+				name += i18n.Translate(lang, "settings_conflict_named", title)
+			}
+			names = append(names, name)
+		}
+	default:
+		for _, it := range append(slices.Clone(st.Menu), st.FooterMenu...) {
+			name := menuItemName(lang, it, refs)
+			var children []string
+			for _, ch := range it.Children {
+				children = append(children, menuItemName(lang, ch, refs))
+			}
+			if len(children) > 0 {
+				name += i18n.Translate(lang, "settings_conflict_children", strings.Join(children, i18n.Translate(lang, "settings_conflict_separator")))
+			}
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return i18n.Translate(lang, "settings_conflict_empty")
+	}
+	return strings.Join(names, i18n.Translate(lang, "settings_conflict_separator"))
+}
+
+// menuItemName はメニューの項目 it の、公開サイトに出る名前を返す。
+func menuItemName(lang string, it MenuItem, refs structureRefs) string {
+	if name := localized(lang, it.Label, it.LabelEn); name != "" {
+		return name
+	}
+	switch it.Type {
+	case MenuItemArticles:
+		return i18n.Translate(lang, "structure_type_articles")
+	case MenuItemCategory:
+		if cat, ok := refs.Categories[it.Target]; ok {
+			return localized(lang, cat.Name, cat.NameEn)
+		}
+	}
+	return firstNonEmpty(refs.Pages[it.Target], it.Target)
+}
+
+func conflictSwitch(lang string, on bool) string {
+	if on {
+		return i18n.Translate(lang, "settings_conflict_on")
+	}
+	return i18n.Translate(lang, "settings_conflict_off")
+}
+
+func conflictSecret(lang string, set bool) string {
+	if set {
+		return i18n.Translate(lang, "settings_conflict_secret_set")
+	}
+	return i18n.Translate(lang, "settings_conflict_secret_unset")
+}
+
+// conflictTextRunes は重なりの画面に出す文の長さの上限（文字数）。
+const conflictTextRunes = 120
+
+// conflictTexts は2つの文 server・local を、違うところが見える長さに縮めて返す。空の値は「（空）」にする。
+func conflictTexts(lang, server, local string) (string, string) {
+	a, b := []rune(server), []rune(local)
+	same := 0
+	for same < len(a) && same < len(b) && a[same] == b[same] {
+		same++
+	}
+	short := func(v []rune) string {
+		if len(v) == 0 {
+			return i18n.Translate(lang, "settings_conflict_empty")
+		}
+		if len(v) <= conflictTextRunes {
+			return string(v)
+		}
+		from := max(0, min(same-conflictTextRunes/4, len(v)-conflictTextRunes))
+		text := string(v[from:min(len(v), from+conflictTextRunes)])
+		if from > 0 {
+			text = "…" + text
+		}
+		if from+conflictTextRunes < len(v) {
+			text += "…"
+		}
+		return text
+	}
+	return short(a), short(b)
+}
+
+// serverOGImage は公開サーバーの SNS 共有用サムネイル u を、この PC の画面に出せる形で返す。
+func (s *Server) serverOGImage(ctx context.Context, lang string, cfg remoteConfig, u string) settingsConflictSide {
+	return conflictImage(lang, u, func() (*SyncSiteOGImage, error) {
+		var out SyncFetchSettingsResponse
+		err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchSettings, Files: []string{settingSiteOGImage}}, &out)
+		if err == nil && out.SiteOGImage != nil {
+			err = s.validateSyncSiteOGImage(out.SiteOGImage)
+		}
+		return out.SiteOGImage, err
+	})
+}
+
+// conflictImage は共有画像 u の要約を返す。load が中身を読めなければ、画像を設定してあることだけを伝える。
+func conflictImage(lang, u string, load func() (*SyncSiteOGImage, error)) settingsConflictSide {
+	if u == "" {
+		return settingsConflictSide{Text: i18n.Translate(lang, "settings_conflict_image_auto")}
+	}
+	side := settingsConflictSide{Text: i18n.Translate(lang, "settings_conflict_image_set")}
+	if img, err := load(); err == nil && img != nil && UploadURLPrefix+img.Name == u {
+		side.Image = "data:image/webp;base64," + base64.StdEncoding.EncodeToString(img.Data)
+	}
+	return side
+}
+
+func (s *Server) themeLabel(lang, value string) string {
+	ja, en := s.themeLabels(value)
+	return localized(lang, ja, en)
+}

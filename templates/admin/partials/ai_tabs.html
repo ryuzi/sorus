@@ -27,7 +27,7 @@
       {{end}}
       <span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$.T "help_show"}}">?</button><span class="help-tip-pop" id="ai-int-desc" hidden><span>{{$.T "ai_int_toggle_desc"}}</span><span>{{$.T "settings_ai_enabled_keep"}}</span></span></span>
       </div>
-      <p class="mt-1 pl-8 text-sm text-neutral-600">{{$.T "ai_int_toggle_scope"}}</p>
+      {{if or (not .RemoteConnected) .RemoteCanPush}}<p class="mt-1 pl-8 text-sm text-neutral-600">{{$.T "ai_int_toggle_scope"}}</p>{{end}}
     </fieldset>
     {{if not $.AIForcedOffByEnv}}
     <button type="submit" id="ai-int-save" class="btn btn-primary btn-md" data-confirm="{{$.T "ai_int_off_confirm"}}" data-confirm-title="{{$.T "ai_int_off_title"}}" data-confirm-ok="{{$.T "ai_int_save"}}">{{$.T "ai_int_save"}}</button>
@@ -57,8 +57,11 @@
   <p id="ai-int-remote-state" data-remote-ai="synced" class="notice notice-success mt-2">{{if .RemoteState.Enabled}}{{$.T "ai_int_remote_synced_on"}}{{else if .RemoteState.ForcedOff}}{{$.T "ai_int_remote_forced"}}{{else}}{{$.T "ai_int_remote_synced_off"}}{{end}}</p>
   {{else if and (not .RemoteState) (not .RemoteDirty) (not .RevokePending)}}
   <p id="ai-int-remote-state" data-remote-ai="unknown" class="notice notice-info mt-2">{{$.T "ai_int_remote_unknown"}}</p>
+  {{else if and .RemoteState (not .RemoteDirty) (not .RevokePending)}}
+  {{/* AI 機能の ON/OFF は PC ごとに決めるため、公開サーバーと違っていてもこの PC の設定は変えない。 */}}
+  <p id="ai-int-remote-state" data-remote-ai="differs" class="notice notice-info mt-2">{{if .RemoteState.Enabled}}{{$.T "ai_int_remote_differs_on"}}{{else}}{{$.T "ai_int_remote_differs_off"}}{{end}}{{if .RemoteCanPush}} {{$.T "ai_int_remote_differs_push"}}{{end}}</p>
   {{else}}
-  <p id="ai-int-remote-state" data-remote-ai="pending" class="notice notice-warn mt-2">{{if .RemoteCanPush}}{{$.T "ai_int_remote_pending"}}{{else}}{{$.T "ai_int_remote_no_push"}}{{end}}</p>
+  <p id="ai-int-remote-state" data-remote-ai="pending" class="notice notice-warn mt-2">{{$.T "ai_int_remote_pending"}}</p>
   {{end}}
 </section>
 {{end}}

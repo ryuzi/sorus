@@ -19,6 +19,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/auth"
@@ -37,15 +38,16 @@ type themeSettingsData struct {
 	Missing  string
 	Fallback theme.Theme
 	// CanPushSettings は公開サーバーを設定済みで、テーマを含む基本設定を公開サーバーへ反映できるか
-	// （連携設定画面の「公開サーバーへ反映する」と同じ条件）。PushConfirm はその確認文。
+	// （連携設定画面の「公開サーバーへ反映する」と同じ条件）。
 	CanPushSettings bool
-	PushConfirm     string
 	// JustSaved は保存した直後の表示か。
 	JustSaved bool
 	// ShowThemeInstall は独自テーマの操作結果を表示するときに追加欄を開く。
 	ShowThemeInstall bool
 	// CardImages は公開カード3種のアイキャッチ画像表示の設定。
 	CardImages cardImageSettings
+	// OpenedTheme・OpenedCardImages は、テーマとカード画像のフォームの opened（openedValues）。
+	OpenedTheme, OpenedCardImages string
 }
 
 // ThemePreviewURL はテーマ id のトップページのプレビュー URL。frame なら設定画面のカードの縮小表示用。
@@ -54,7 +56,8 @@ func (themeSettingsData) ThemePreviewURL(id string, frame bool) string {
 }
 
 func (s *Server) handleThemeSettings(c echo.Context) error {
-	stored := s.getSetting("theme", theme.Default)
+	s.refreshSiteSettings(c.Request().Context())
+	stored := s.getSetting(settingTheme, theme.Default)
 	selected := s.themeCatalog().Resolve(stored)
 	remote := s.remoteSettingsData(c, s.loadRemoteConfig())
 	d := themeSettingsData{
@@ -62,10 +65,11 @@ func (s *Server) handleThemeSettings(c echo.Context) error {
 		Themes:          s.themeCatalog().All(),
 		Fallback:        selected,
 		CanPushSettings: remote.CanPushSettings,
-		PushConfirm:     remote.PushConfirm,
 		JustSaved:       c.QueryParam("flash") == "theme_saved" || c.QueryParam("flash") == "card_images_saved",
 		CardImages:      s.cardImageSettings(),
+		OpenedTheme:     openedValues(map[string]string{settingTheme: stored}),
 	}
+	d.OpenedCardImages = openedValues(d.CardImages.values())
 	if t, ok := s.themeCatalog().Get(stored); ok {
 		d.Applied = t.ID
 	} else {
@@ -91,12 +95,13 @@ func (s *Server) handleThemeSettingsSave(c echo.Context) error {
 	if !ok {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "invalid theme")
 	}
-	if _, err := s.db.Exec(`INSERT INTO settings (key, value, updated_at) VALUES ('theme', ?, CURRENT_TIMESTAMP)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, selected.ID); err != nil {
+	if _, err := s.saveOpenedSettings(c.Request().Context(), c.FormValue("opened"), map[string]string{settingTheme: selected.ID},
+		func() map[string]string {
+			return map[string]string{settingTheme: s.getSetting(settingTheme, theme.Default)}
+		}, nil); err != nil {
 		return err
 	}
 	if !s.externalSite() {
-		s.markRemoteDirty(c, remoteDirtyTheme)
 		s.reflectAfterPublish()
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash=theme_saved")
@@ -174,24 +179,13 @@ func (s *Server) cardImageSettings() cardImageSettings {
 	return cfg
 }
 
-// saveCardImageSettings は公開カード3種の画像表示の設定を3つまとめて保存する。
-func (s *Server) saveCardImageSettings(cfg cardImageSettings) error {
-	tx, err := s.db.Beginx()
-	if err != nil {
-		return err
+// values は設定の項目ごとの値（比べる形）を返す。
+func (cfg cardImageSettings) values() map[string]string {
+	return map[string]string{
+		settingShowFrontCardImages:   formatSettingBool(cfg.Front),
+		settingShowArticleCardImages: formatSettingBool(cfg.Article),
+		settingShowRelatedCardImages: formatSettingBool(cfg.Related),
 	}
-	defer func() { _ = tx.Rollback() }()
-	for key, value := range map[string]bool{
-		settingShowFrontCardImages:   cfg.Front,
-		settingShowArticleCardImages: cfg.Article,
-		settingShowRelatedCardImages: cfg.Related,
-	} {
-		if _, err := tx.Exec(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, key, formatSettingBool(value)); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 // handleCardImageSettingsSave は POST /admin/settings/theme/card-images で、テーマ設定画面の
@@ -202,11 +196,11 @@ func (s *Server) handleCardImageSettingsSave(c echo.Context) error {
 		Article: c.FormValue(settingShowArticleCardImages) == "1",
 		Related: c.FormValue(settingShowRelatedCardImages) == "1",
 	}
-	if err := s.saveCardImageSettings(cfg); err != nil {
+	if _, err := s.saveOpenedSettings(c.Request().Context(), c.FormValue("opened"), cfg.values(),
+		func() map[string]string { return s.cardImageSettings().values() }, nil); err != nil {
 		return err
 	}
 	if !s.externalSite() {
-		s.markRemoteDirty(c, remoteDirtyTheme)
 		s.reflectAfterPublish()
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash=card_images_saved#card-images")
@@ -308,6 +302,8 @@ type generalSettingsData struct {
 	BasicAuthRevision string
 	// MultilingualEnabled は公開コンテンツの多言語対応（英語ページ・翻訳機能）を有効にしているか（isMultilingualEnabled）。
 	MultilingualEnabled bool
+	// Opened はフォームの opened（openedValues）。
+	Opened string
 }
 
 // settingMultilingualEnabled は多言語対応の ON/OFF を保存する settings のキー。値は "1"（ON）/ "0"（OFF）。
@@ -366,6 +362,7 @@ func formChecked(c echo.Context, name string) bool {
 }
 
 func (s *Server) handleGeneralSettings(c echo.Context) error {
+	s.refreshSiteSettings(c.Request().Context())
 	return s.render(c, http.StatusOK, "settings_general", pageTitle(c, "general_settings_title"), s.generalSettings())
 }
 
@@ -384,7 +381,7 @@ func (s *Server) generalSettings() generalSettingsData {
 			basicAuth = basicAuthState{}
 		}
 	}
-	return generalSettingsData{
+	d := generalSettingsData{
 		SiteName:              s.getSetting("site_name", s.getSiteName()),
 		SiteNameEn:            s.getSetting("site_name_en", s.getSiteNameEn()),
 		SiteDescription:       s.getSetting("site_description", s.getSiteDescription()),
@@ -408,6 +405,29 @@ func (s *Server) generalSettings() generalSettingsData {
 		BasicAuthRevision:     basicAuth.Revision,
 		MultilingualEnabled:   s.isMultilingualEnabled(),
 	}
+	d.Opened = openedValues(s.shownGeneralSettings(d))
+	return d
+}
+
+// shownGeneralSettings は、基本設定の画面に d を出したときの、公開サーバーとそろえる項目の値（比べる形）を返す。
+func (s *Server) shownGeneralSettings(d generalSettingsData) map[string]string {
+	return normalizedSettings(map[string]string{
+		"site_name": d.SiteName, "site_name_en": d.SiteNameEn,
+		"site_description": d.SiteDescription, "site_description_en": d.SiteDescriptionEn,
+		"base_url": d.BaseURL, "copyright": d.Copyright, "analytics_tag": d.AnalyticsTag,
+		settingShowAuthor: formatShowAuthor(d.ShowAuthor), settingMultilingualEnabled: formatShowAuthor(d.MultilingualEnabled),
+		settingOGImageDesign: d.OGImageDesign, settingSiteOGImage: s.getSetting(settingSiteOGImage, ""),
+	})
+}
+
+// normalizedSettings は値を比べる形にする。今の決まりに合わない値はそのまま返す。
+func normalizedSettings(values map[string]string) map[string]string {
+	for key, value := range values {
+		if v, err := normalizeSiteSetting(key, value); err == nil {
+			values[key] = v
+		}
+	}
+	return values
 }
 
 // errAnalyticsDashboardURL は外部解析ダッシュボードの URL が http(s) の URL でないときのエラー。
@@ -461,24 +481,23 @@ func (s *Server) analyticsDashboardURL() string {
 //
 // 閲覧制限（Basic 認証）はデスクトップモードでは扱わない（basicAuthApplies）。v0.2.8 の古い画面から basic_auth_* が
 // 送られてきても読まず、閲覧制限の settings のキーを読み書きせず、版の食い違いや入力の誤りで保存を止めない。
+//
+// 公開サイトの設定を変えられない PC（siteSettingsReadOnly）では、この PC だけの設定を保存し、公開サイトの設定が送られてきたら断る。
 func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
+	readOnly := s.siteSettingsReadOnly()
+	if readOnly && (formHas(c, "site_name") || formHas(c, "opened")) {
+		return errSiteSettingsReadOnly(c)
+	}
 	siteName := strings.TrimSpace(c.FormValue("site_name"))
 	if siteName == "" {
 		siteName = DefaultSiteName
 	}
 	siteNameEn := strings.TrimSpace(c.FormValue("site_name_en"))
-	// 多言語対応が OFF の画面では「サイト名（英語）」の欄を出さない。欄が送られてこなければ保存済みの値を残す。
-	if !formHas(c, "site_name_en") {
-		siteNameEn = s.getSetting("site_name_en", s.getSiteNameEn())
-	}
 	multilingual := formChecked(c, settingMultilingualEnabled)
 	// AI 機能の ON/OFF（ai_enabled）は「AI・外部連携」（handlers_ai_integrations.go）だけで変える。この PC と公開サーバーの
 	// 両方に効かせ、外部の AI アプリの連携も解除できるのはそちらだけのため、ここでは送られてきても（古い画面から）読まない。
 	siteDescription := strings.TrimSpace(c.FormValue("site_description"))
 	siteDescriptionEn := strings.TrimSpace(c.FormValue("site_description_en"))
-	if !formHas(c, "site_description_en") {
-		siteDescriptionEn = s.getSetting("site_description_en", "")
-	}
 	baseURL := strings.TrimRight(strings.TrimSpace(c.FormValue("base_url")), "/")
 	copyright := strings.TrimSpace(c.FormValue("copyright"))
 	analyticsTag := strings.TrimSpace(c.FormValue("analytics_tag"))
@@ -495,7 +514,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		basicAuthRevision = c.FormValue("basic_auth_revision")
 	}
 	showAuthor := c.FormValue("show_author") == "1"
-	// 自動生成の OGP 画像のデザイン。欄が送られてこなければ（古い画面など）保存済みのものを使い続ける。
+	// 自動生成の OGP 画像のデザイン。
 	ogDesign := s.ogImageDesign()
 	if formHas(c, settingOGImageDesign) {
 		ogDesign = social.NormalizeDesign(c.FormValue(settingOGImageDesign))
@@ -515,6 +534,9 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		}
 		data.MultilingualEnabled = multilingual
 		data.CloudflareAnalytics.AccountID = cfAccountInput
+		if opened := c.FormValue("opened"); opened != "" {
+			data.Opened = opened
+		}
 		return data
 	}
 	// rerender は入力内容を保ったまま、何も保存せずにフォームを表示し直す（パスワードは表示し直さない）。閲覧制限の
@@ -537,7 +559,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		}
 		baseURL = valid
 	}
-	if s.isReaderSite(baseURL) {
+	if !readOnly && s.isReaderSite(baseURL) {
 		return rerender(s.readerSiteMessage(string(language(c))))
 	}
 	dashboardURL, err := normalizeAnalyticsDashboardURL(rawDashboardURL)
@@ -560,13 +582,9 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 			}
 		}
 	}
-	showAuthorFlag := formatShowAuthor(showAuthor)
-	multilingualFlag := "0"
-	if multilingual {
-		multilingualFlag = "1"
-	}
-
-	settings := map[string]string{
+	// 公開サーバーとそろえる項目は、利用者がこの画面で変えたものだけを保存する（saveOpenedSettings）。送られてこなかった欄（多言語対応が
+	// OFF のときの英語の欄など）は変えない。
+	values := normalizedSettings(map[string]string{
 		"site_name":                siteName,
 		"site_name_en":             siteNameEn,
 		"site_description":         siteDescription,
@@ -574,11 +592,20 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		"base_url":                 baseURL,
 		"copyright":                copyright,
 		"analytics_tag":            analyticsTag,
-		"analytics_dashboard_url":  dashboardURL,
-		settingShowAuthor:          showAuthorFlag,
-		settingMultilingualEnabled: multilingualFlag,
+		settingShowAuthor:          formatShowAuthor(showAuthor),
+		settingMultilingualEnabled: formatShowAuthor(multilingual),
 		settingOGImageDesign:       ogDesign,
+	})
+	for _, key := range []string{"site_name_en", "site_description_en", settingOGImageDesign} {
+		if !formHas(c, key) {
+			delete(values, key)
+		}
 	}
+	if readOnly {
+		clear(values)
+	}
+	// この PC だけの設定。
+	settings := map[string]string{"analytics_dashboard_url": dashboardURL}
 	for k, v := range cfAnalytics {
 		settings[k] = v
 	}
@@ -614,6 +641,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	}
 	if c.FormValue("site_og_image_reset") == "1" {
 		newOGImage = ""
+		values[settingSiteOGImage] = newOGImage
 	} else if fh, err := c.FormFile("site_og_image"); err == nil {
 		u, err := s.saveSiteOGImage(fh)
 		if err != nil {
@@ -624,6 +652,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 			return err
 		}
 		newOGImage = u
+		values[settingSiteOGImage] = newOGImage
 		if u != oldOGImage {
 			newOGFile = u
 		}
@@ -631,9 +660,6 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		discardNew()
 		return echo.NewHTTPError(http.StatusBadRequest, localizedMessage(c, "media_upload_failed"))
 	}
-
-	// 公開サーバーへ送る基本設定が変わったかを、保存の前後で比べる（閲覧制限だけの変更は未反映にしない）。
-	pushedBefore := s.remoteGeneralSettings()
 
 	// 閲覧制限は同期 API（set_site_access）からも変わりうるため、書き込みからメモリへの反映までを basicAuthMu で排他する。
 	basicAuthLocked := false
@@ -648,62 +674,53 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		}
 	}
 	defer unlockBasicAuth()
-	tx, err := s.db.Beginx()
-	if err != nil {
-		discardNew()
-		return err
-	}
-	defer tx.Rollback()
-
-	for k, v := range settings {
-		if _, err := tx.Exec(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, k, v); err != nil {
-			discardNew()
-			return err
-		}
-	}
-	for key, value := range map[string]string{"favicon_url": newFavicon, settingSiteOGImage: newOGImage} {
-		if value == "" {
-			_, err = tx.Exec(`DELETE FROM settings WHERE key = ?`, key)
-		} else {
-			_, err = tx.Exec(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-				ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, key, value)
-		}
-		if err != nil {
-			discardNew()
-			return err
-		}
-	}
 	var savedAuth basicAuthState
-	if manageBasicAuth {
+	errBasicAuthConflict := errors.New("basic auth settings changed after the form was opened")
+	edited, err := s.saveOpenedSettings(c.Request().Context(), c.FormValue("opened"), values, func() map[string]string {
+		oldOGImage = s.getSetting(settingSiteOGImage, "")
+		return s.shownGeneralSettings(s.generalSettings())
+	}, func(tx *sqlx.Tx, _ map[string]string) error {
+		for k, v := range settings {
+			if err := upsertSetting(tx, k, v); err != nil {
+				return err
+			}
+		}
+		if newFavicon == "" {
+			if _, err := tx.Exec(`DELETE FROM settings WHERE key = 'favicon_url'`); err != nil {
+				return err
+			}
+		} else if err := upsertSetting(tx, "favicon_url", newFavicon); err != nil {
+			return err
+		}
+		if !manageBasicAuth {
+			return nil
+		}
 		// 閲覧制限は、同じトランザクションで読み直した保存済みの設定に重ねて保存する。パスワード欄が空なら、
 		// 画面を開いた後に変わったパスワードも含めて保存済みのものを使い続け、変わった場合だけ版を作り直す。
 		ctx := c.Request().Context()
 		curAuth, err := loadBasicAuthState(ctx, tx)
 		if err != nil {
-			discardNew()
 			return err
 		}
 		// 画面を開いた後に閲覧制限がほかで（同期 API の set_site_access、別の画面など）変わり、画面の内容が今の設定と
 		// 違うなら、古い画面の有効・無効とユーザー名で上書きせず、何も保存しない（今の設定と同じ内容なら上書きにならない）。
 		if basicAuthRevision != curAuth.Revision &&
 			(basicAuthPass != "" || basicAuthEnabled != curAuth.Enabled || basicAuthUser != curAuth.User) {
-			_ = tx.Rollback()
-			unlockBasicAuth()
-			discardNew()
-			return s.renderError(c, http.StatusConflict, "settings_general", pageTitle(c, "general_settings_title"),
-				localizedMessage(c, "basic_auth_conflict"), withInput(s.generalSettings()))
+			return errBasicAuthConflict
 		}
 		if basicAuthPass == "" {
 			basicAuth.PassHash = curAuth.PassHash
 		}
-		if savedAuth, _, err = saveBasicAuthTx(ctx, tx, curAuth, basicAuth); err != nil {
-			discardNew()
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
+		savedAuth, _, err = saveBasicAuthTx(ctx, tx, curAuth, basicAuth)
+		return err
+	})
+	if err != nil {
+		unlockBasicAuth()
 		discardNew()
+		if errors.Is(err, errBasicAuthConflict) {
+			return s.renderError(c, http.StatusConflict, "settings_general", pageTitle(c, "general_settings_title"),
+				localizedMessage(c, "basic_auth_conflict"), withInput(s.generalSettings()))
+		}
 		return err
 	}
 	// 閲覧制限は次の要求から新しい設定で判定する。
@@ -714,19 +731,11 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	if oldFavicon != newFavicon {
 		s.removeFavicon(oldFavicon)
 	}
-	if oldOGImage != newOGImage {
+	if image, ok := edited[settingSiteOGImage]; ok && image != oldOGImage {
 		s.removeSiteOGImage(oldOGImage)
 	}
-
-	// サーバーメモリ上の設定値も更新
-	s.setSiteInfo(siteName, siteDescription)
-	s.setSiteNameEn(siteNameEn)
-	s.setShowAuthor(showAuthor)
-	s.setBaseURL(baseURL)
+	s.reloadSiteInfo()
 	s.cloudflareAnalyticsSaved()
-	if s.remoteGeneralSettings() != pushedBefore {
-		s.markRemoteDirty(c, remoteDirtyGeneral)
-	}
 
 	flash := "settings_saved"
 	switch s.reflectAfterPublish() {
@@ -740,48 +749,6 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		return s.renderCloudflareAnalyticsTest(c)
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/general?flash="+flash)
-}
-
-// remoteGeneralSettingsValues は「公開サーバーへ反映する」（handleRemoteSettingsPush）で送る基本設定の値。
-type remoteGeneralSettingsValues struct {
-	SiteName, SiteNameEn, SiteDescription, SiteDescriptionEn, Copyright, AnalyticsTag string
-	// BaseURL は公開サーバーへ送る公開サイトの URL。未設定またはこの PC 内（localhost）を指すなら送らないため空。
-	BaseURL string
-	// MultilingualEnabled は公開サーバーへ送る公開サイトの多言語対応の ON/OFF（isMultilingualEnabled）。
-	MultilingualEnabled bool
-	// ShowAuthor は公開サーバーへ送る「記事や一覧に執筆者名を表示する」（getShowAuthor）。
-	ShowAuthor bool
-	// AIEnabled は公開サーバーへ送る AI 機能の ON/OFF（aiEnabled。環境変数の強制 OFF を含めたこの PC の実際の状態）。
-	AIEnabled bool
-	// SiteOGImage は公開サーバーへ画像とともに送る SNS 共有用サムネイルの URL（site_og_image。未設定なら空）。
-	SiteOGImage string
-	// OGImageDesign は公開サーバーへ送る自動生成の OGP 画像のデザイン（og_image_design）。
-	OGImageDesign string
-}
-
-// remoteGeneralSettings は公開サーバーへ送る基本設定の値を、handleRemoteSettingsPush と同じ規則で読む。
-// 基本設定の保存で、公開サーバーへ未反映になる変更があったか（閲覧制限・Favicon など送らない設定だけの
-// 変更ではないか）を確かめるのに使う。
-func (s *Server) remoteGeneralSettings() remoteGeneralSettingsValues {
-	v := remoteGeneralSettingsValues{
-		SiteName:            s.getSetting("site_name", s.getSiteName()),
-		SiteNameEn:          s.getSetting("site_name_en", ""),
-		SiteDescription:     s.getSetting("site_description", s.getSiteDescription()),
-		SiteDescriptionEn:   s.getSetting("site_description_en", ""),
-		Copyright:           s.getSetting("copyright", ""),
-		AnalyticsTag:        s.getSetting("analytics_tag", ""),
-		MultilingualEnabled: s.isMultilingualEnabled(),
-		ShowAuthor:          s.getShowAuthor(),
-		AIEnabled:           s.aiEnabled(),
-		SiteOGImage:         s.getSetting(settingSiteOGImage, ""),
-		OGImageDesign:       s.ogImageDesign(),
-	}
-	if base := s.getSetting("base_url", s.getBaseURL()); base != "" {
-		if u, err := url.Parse(base); err == nil && !isLoopbackHost(u.Hostname()) {
-			v.BaseURL = base
-		}
-	}
-	return v
 }
 
 func (s *Server) getSetting(key, fallback string) string {

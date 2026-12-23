@@ -243,6 +243,7 @@ func TestRemoteDirtyArticleStandbyWithStaticPublishing(t *testing.T) {
 	saveFolderDestination(t, adm, t.TempDir())
 	env.configure("root", auth.RoleAdmin)
 	fail, calls := remoteArticleFailureProxy(t, env, SyncActionPublishArticle, http.StatusPreconditionFailed, "version_mismatch")
+	pushToServer(t, adm)
 	fail.Store(true)
 	loc := expectRedirect(t, adm.postForm("/admin/articles/new",
 		articleFormFor("未反映を保持する記事", "dirty-standby", "publish")), "/admin/articles/")

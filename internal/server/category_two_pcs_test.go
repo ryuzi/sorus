@@ -86,7 +86,7 @@ func TestCategorySyncReachesOtherPC(t *testing.T) {
 	for _, id := range []string{news, old} {
 		expectInSync(t, b, id)
 	}
-	expectDirty(t, b, "")
+	expectDirty(t, b, "structure") // PC B で変えて、まだ反映していないサイト構成。
 	if got, want := mustJSON(t, b.local.server.loadSiteStructure(t.Context()).Menu), mustJSON(t, structure("topics").Menu); got != want {
 		t.Errorf("menu on PC B = %s, want %s", got, want)
 	}
@@ -207,7 +207,7 @@ func TestCategorySyncOtherPCKeepsUnsentEdits(t *testing.T) {
 }
 
 // PC B で変えてまだ反映していないカテゴリは上書きしない。B が変えていない項目は A の変更を受け取り、B の反映でも古い値に戻らない
-// （受け取る前に反映しても同じ）。A が消したカテゴリも、B で変えていれば公開サーバーに無いカテゴリとして残る。
+// （受け取る前に反映しても同じ）。A が消したカテゴリを B で変えていれば、反映するときにどちらにするかを尋ねる。
 func TestCategorySyncOtherPCKeepsPendingChanges(t *testing.T) {
 	t.Parallel()
 	for name, syncFirst := range map[string]bool{"sync before the push": true, "push before the sync": false} {
@@ -233,9 +233,8 @@ func TestCategorySyncOtherPCKeepsPendingChanges(t *testing.T) {
 				expectCategories(t, b.local.db, categoryLine("old", "昔の話", "PC B で直した", "", ""), categoryLine("topics", "ニュース", "PC B の説明", "", ""))
 				expectDirty(t, b, "category")
 			}
-			pushToServer(t, admB)
+			pushChoosingThisPC(t, admB, "カテゴリ「昔の話」")
 			syncPC(t, b)
-			pushToServer(t, admB)
 			want := []string{categoryLine("old", "昔の話", "PC B で直した", "", ""), categoryLine("topics", "ニュース", "PC B の説明", "", "")}
 			expectDirty(t, b, "")
 			expectCategories(t, a.remote.db, want...)
@@ -407,7 +406,7 @@ func TestCategorySyncCollidingCategories(t *testing.T) {
 	}
 	expectArticleCategory(t, b.local, "PC B", draft, "travel")
 	expectDirty(t, b, "category,structure")
-	pushToServer(t, admB)
+	pushChoosingThisPC(t, admB, "カテゴリ「旅の記録」の名前")
 	expectDirty(t, b, "")
 	want := []string{categoryLine("kenkyu", "研究 (kenkyu)", "PC B の研究", "", ""), categoryLine("research", "研究", "", "", ""),
 		categoryLine("topics", "話題", "", "", ""), categoryLine("topics-2", "ニュース", "", "", ""), categoryLine("travel", "旅の記録", "PC A の旅行", "", "")}

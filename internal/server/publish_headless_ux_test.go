@@ -132,11 +132,11 @@ func TestDashboardAndPublishDeliverySummary(t *testing.T) {
 // 公開サーバーへの未反映は基本設定（general）だけでなくテーマ・サイト構成・メディアのどれでも remote_pending になる。
 func TestPublishSummaryAllStates(t *testing.T) {
 	t.Parallel()
-	setRemoteDirty := func(t *testing.T, s *Server, kinds ...string) {
+	// connect は、管理者の招待で公開サーバーにつないだ状態にする。
+	adminToken := newSyncEnv(t).token("root", auth.RoleAdmin)
+	connect := func(t *testing.T, s *Server) {
 		t.Helper()
-		s.remoteDirtyMu.Lock()
-		defer s.remoteDirtyMu.Unlock()
-		if err := s.saveRemoteDirtyLocked(kinds); err != nil {
+		if err := s.saveRemoteConfig(remoteConfig{URL: "https://pub.example.jp", Token: adminToken}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -171,13 +171,14 @@ func TestPublishSummaryAllStates(t *testing.T) {
 		{name: "external", method: "", setup: func(t *testing.T, s *Server) { setReaderSite(t, s, testReaderSite) }, want: "external"},
 		{name: "remote", method: publishMethodRemote, want: "remote"},
 		{name: "remote with reader site", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { setReaderSite(t, s, testReaderSite) }, want: "external"},
-		{name: "remote_pending general", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { setRemoteDirty(t, s, remoteDirtyGeneral) }, want: "remote_pending"},
-		{name: "remote_pending theme", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { setRemoteDirty(t, s, remoteDirtyTheme) }, want: "remote_pending"},
-		{name: "remote_pending structure", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { setRemoteDirty(t, s, remoteDirtyStructure) }, want: "remote_pending"},
-		{name: "remote_pending media", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { setRemoteDirty(t, s, remoteDirtyMedia) }, want: "remote_pending"},
+		{name: "remote_pending general", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { connect(t, s); changeSetting(t, s, "copyright", "(c) 新しい表示") }, want: "remote_pending"},
+		{name: "remote_pending theme", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { connect(t, s); changeSetting(t, s, settingTheme, "magazine") }, want: "remote_pending"},
+		{name: "remote_pending structure", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { connect(t, s); changeSetting(t, s, settingFrontPage, "research") }, want: "remote_pending"},
+		{name: "remote_pending media", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { connect(t, s); s.markRemoteMediaDirty(s.echo.Logger) }, want: "remote_pending"},
 		{name: "remote_pending beats reader site", method: publishMethodRemote, setup: func(t *testing.T, s *Server) {
+			connect(t, s)
 			setReaderSite(t, s, testReaderSite)
-			setRemoteDirty(t, s, remoteDirtyTheme)
+			changeSetting(t, s, settingTheme, "magazine")
 		}, want: "remote_pending"},
 		{name: "running", method: publishMethodStatic, status: publishStatus{Running: true}, want: "running"},
 		{name: "failed", method: publishMethodStatic, status: publishStatus{Last: &publishOutcome{OK: false, Message: "失敗"}}, want: "failed"},
@@ -258,12 +259,12 @@ func TestHeadlessExternalSiteRejectsOwnPublicURL(t *testing.T) {
 		if err := env.remote.server.saveBaseURL(testBaseURL); err != nil {
 			t.Fatal(err)
 		}
-		for _, s := range []*SyncSettings{
-			{ExternalSiteURL: strPtr(testBaseURL)},
-			{ExternalSiteURL: strPtr("http://example.com")}, // この要求を受けた場所（call の Host）。
-			{BaseURL: strPtr("https://data.example.jp"), ExternalSiteURL: strPtr("https://data.example.jp/")},
+		for _, changes := range [][]string{
+			{settingExternalSiteURL, testBaseURL},
+			{settingExternalSiteURL, "http://example.com"}, // この要求を受けた場所（call の Host）。
+			{"base_url", "https://data.example.jp", settingExternalSiteURL, "https://data.example.jp/"},
 		} {
-			res := env.remote.call(root, SyncRequest{Action: SyncActionSyncSettings, Settings: s})
+			res := env.remote.call(root, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.remote.server, changes...)})
 			expectSyncStatus(t, res, http.StatusUnprocessableEntity)
 		}
 		if got := env.remote.server.externalSiteURL(); got != "" {
@@ -271,7 +272,7 @@ func TestHeadlessExternalSiteRejectsOwnPublicURL(t *testing.T) {
 		}
 		// 公開サイトURLを同じ要求で移すなら、元の URL は読者が見るサイトにできる。
 		expectSyncStatus(t, env.remote.call(root, SyncRequest{Action: SyncActionSyncSettings,
-			Settings: &SyncSettings{BaseURL: strPtr("https://data.example.jp"), ExternalSiteURL: strPtr(testBaseURL)}}), http.StatusOK)
+			Settings: changeSettings(t, env.remote.server, "base_url", "https://data.example.jp", settingExternalSiteURL, testBaseURL)}), http.StatusOK)
 	})
 }
 

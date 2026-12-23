@@ -5,12 +5,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/net/html"
 )
 
-// 静的エクスポートと公開ページの JavaScript（static/js/static-search.js・public.js）を Node.js で実際に動かして、
-// 画面に出る振る舞いを確かめる。ブラウザの代わりに、必要な分だけの DOM（下の harness）を用意する。外部のライブラリは使わない。
+// 静的エクスポートと公開ページの JavaScript（static/js/static-search.js・public.js）と、設定の重なりを選ぶ画面（remote_sync.js）を
+// Node.js で実際に動かして、画面に出る振る舞いを確かめる。ブラウザの代わりに、必要な分だけの DOM（下の harness）を用意する。外部のライブラリは使わない。
 // Node.js が無い環境では、見落とさないよう失敗にする（skip しない）。
 
 // staticJSHarness は node で動かす試験の本体。引数は 試験の名前・static/js のパス。失敗は例外（終了コード 1）で伝える。
@@ -20,7 +24,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
-const [scenario, jsDir] = process.argv.slice(2);
+const [scenario, jsDir, dataFile] = process.argv.slice(2);
 
 class El {
   constructor(tag) {
@@ -227,11 +231,162 @@ async function tocScenario() {
   [...links, ...Object.values(headings)].forEach((e) => assert.strictEqual(e.focusCalls, 0, "focus() must not be called"));
 }
 
-const scenarios = { search: searchScenarios, toc: tocScenario };
+// ---- remote_sync.js: 設定の重なりを選ぶ画面 ----
+// dataFile は、サーバーが描いた管理画面の #settings-conflict-modal を [タグ, 属性, 子] の木にしたもの。
+function conflictPage() {
+  const byID = {};
+  const build = ([tag, attrs, children]) => {
+    const e = new El(tag);
+    Object.assign(e.attrs, attrs);
+    e.hidden = "hidden" in attrs;
+    if (tag === "input") { e.value = attrs.value; e.checked = "checked" in attrs; e.name = ""; }
+    children.forEach((c) => {
+      const child = typeof c === "string" ? textNode(c) : build(c);
+      e.children.push(child);
+    });
+    if (attrs.id) byID[attrs.id] = e;
+    e.walk = (visit) => { e.children.forEach((c) => { if (c.walk) { visit(c); c.walk(visit); } }); };
+    e.querySelectorAll = (sel) => {
+      const m = sel.match(/^([a-z]*)(?:\[([a-z-]+)(?:="([^"]*)")?\])?$/);
+      assert.ok(m, "unsupported selector " + sel);
+      const found = [];
+      e.walk((c) => {
+        if ((!m[1] || c.tag === m[1]) && (!m[2] || c.getAttribute(m[2]) !== null && (m[3] === undefined || c.getAttribute(m[2]) === m[3]))) found.push(c);
+      });
+      return found;
+    };
+    e.querySelector = (sel) => e.querySelectorAll(sel)[0] || null;
+    if (tag === "template") e.content = { cloneNode: () => build(["fragment", {}, children]) };
+    return e;
+  };
+  const dialog = build(JSON.parse(fs.readFileSync(dataFile, "utf8")));
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = (value) => {
+    if (!dialog.open) return;
+    dialog.open = false;
+    if (value !== undefined) dialog.returnValue = value;
+    const fns = dialog.listeners.close || [];
+    dialog.listeners.close = [];
+    fns.forEach((fn) => fn());
+  };
+  const button = new El("button"), result = new El("p"), banner = new El("div");
+  button.text = "公開サーバーへ反映する";
+  Object.assign(byID, { "remote-push-settings": button, "remote-push-result": result, "remote-dirty-banner": banner });
+
+  const sent = [], toasts = [], replies = [];
+  const page = { dirty: false, reloaded: 0 };
+  const document = {
+    getElementById: (id) => byID[id] || null,
+    querySelector: (sel) => (sel.startsWith("form[data-dirty-guard]") && page.dirty ? new El("form") : null),
+    querySelectorAll: () => [],
+    addEventListener() {},
+    createElement: (t) => new El(t),
+  };
+  const ctx = newContext({
+    document, location: { pathname: "/admin/settings/general", reload: () => { page.reloaded++; } },
+    sessionStorage: { getItem: () => null, setItem: (k, v) => { page.flash = JSON.parse(v); }, removeItem() {} },
+    sorusConfirmFor: () => Promise.resolve(true),
+    sorus: {
+      el: () => new El("span"), fmtDate: String, toast: (m, kind) => toasts.push([m, kind]),
+      remoteDirty: { add() {}, clear() {} },
+      postJSON: (url, body) => {
+        assert.strictEqual(url, "/admin/remote/settings/push");
+        const choices = body.get("choices");
+        sent.push(choices ? JSON.parse(choices) : null);
+        return Promise.resolve(replies.shift());
+      },
+    },
+  });
+  load(ctx, "remote_sync.js");
+  const items = () => byID["settings-conflict-items"].children;
+  return Object.assign(page, {
+    dialog, button, result, sent, toasts, items,
+    byID: (id) => byID[id],
+    push: async (reply) => { replies.push(reply); button.listeners.click.forEach((fn) => fn()); await tick(); },
+    apply: async (reply) => { replies.push(reply); dialog.close("apply"); await tick(); },
+    radio: (i, side) => items()[i].querySelectorAll('input[type="radio"]').find((r) => r.value === side),
+    pick: (i, side) => items()[i].querySelectorAll('input[type="radio"]').forEach((r) => { r.checked = r.value === side; }),
+    text: (i, side) => items()[i].querySelector('[data-conflict-text="' + side + '"]').textContent,
+  });
+}
+
+const conflict = (key, label, server, local, more) => Object.assign({ key, label, server: { text: server }, local: { text: local }, seen: "s-" + server, mine: "m-" + local }, more);
+const asked = (...conflicts) => ({ ok: false, status: 409, data: { message: "まだ何も反映していません", conflicts } });
+const pushed = { ok: true, status: 200, data: { message: "反映しました" } };
+
+async function settingsConflictScenario() {
+  // 重なりが無ければ、何も尋ねずに反映する。
+  let p = conflictPage();
+  await p.push(pushed);
+  assert.deepStrictEqual(p.sent, [null]);
+  assert.ok(!p.dialog.open);
+  assert.strictEqual(p.result.textContent, "反映しました");
+
+  // 重なった項目だけを並べ、初めは「公開サーバーの内容」を選んでおく。
+  p = conflictPage();
+  const name = conflict("site_name", "サイト名", "A の名前", "B の名前");
+  const image = conflict("site_og_image", "共有画像", "", "", { note: "細かな違い", server: { text: "公開中", image: "data:a" }, local: { text: "この PC" } });
+  await p.push(asked(name, image));
+  assert.ok(p.dialog.open);
+  assert.strictEqual(p.items().length, 2);
+  assert.deepStrictEqual([p.text(0, "server"), p.text(0, "local")], ["A の名前", "B の名前"]);
+  assert.strictEqual(p.items()[0].querySelector("[data-conflict-label]").textContent, "サイト名");
+  assert.ok(p.radio(0, "server").checked && !p.radio(0, "local").checked, "the server side must be chosen first");
+  assert.notStrictEqual(p.radio(0, "server").name, p.radio(1, "server").name, "each item is its own group");
+  assert.strictEqual(p.radio(0, "server").name, p.radio(0, "local").name);
+  assert.ok(p.items()[0].querySelector("[data-conflict-note]").hidden);
+  assert.strictEqual(p.items()[1].querySelector("[data-conflict-note]").textContent, "細かな違い");
+  const img = (side) => p.items()[1].querySelector('[data-conflict-image="' + side + '"]');
+  assert.ok(!img("server").hidden && img("server").src === "data:a" && img("local").hidden);
+  assert.ok(p.byID("settings-conflict-again").hidden);
+  assert.ok(!p.button.disabled, "the button must work again after closing");
+
+  // 選んでいる間にさらに変わったら、変わった項目だけをもう一度尋ね、ほかの項目は選んだ結果のまま送る。
+  p.pick(1, "local");
+  const changed = conflict("site_name", "サイト名", "C の名前", "B の名前");
+  await p.apply(asked(changed));
+  assert.deepStrictEqual(p.sent[1], [
+    { key: "site_name", seen: "s-A の名前", mine: "m-B の名前", keep: true },
+    { key: "site_og_image", seen: "s-", mine: "m-", keep: false },
+  ]);
+  assert.ok(p.dialog.open && p.items().length === 1 && !p.byID("settings-conflict-again").hidden);
+  assert.ok(p.radio(0, "server").checked);
+  p.pick(0, "local");
+  await p.apply(pushed);
+  assert.deepStrictEqual(p.sent[2], [
+    { key: "site_og_image", seen: "s-", mine: "m-", keep: false },
+    { key: "site_name", seen: "s-C の名前", mine: "m-B の名前", keep: false },
+  ]);
+  assert.strictEqual(p.result.textContent, "反映しました");
+  assert.strictEqual(p.reloaded, 0, "nothing on this PC changed");
+
+  // やめたら（取り消しのボタン・Esc）何も送らず、まだ反映していないことを残す。
+  for (const cancel of [(p) => p.byID("settings-conflict-cancel").onclick(), (p) => p.dialog.close()]) {
+    p = conflictPage();
+    await p.push(asked(name));
+    cancel(p);
+    await tick();
+    assert.strictEqual(p.sent.length, 1);
+    assert.strictEqual(p.result.textContent, "まだ何も反映していません");
+  }
+
+  // 公開サーバーの内容を選んだら、前の値の残る設定の画面を開き直す。保存していない入力があれば開き直さない。
+  for (const dirty of [false, true]) {
+    p = conflictPage();
+    p.dirty = dirty;
+    await p.push(asked(name));
+    await p.apply(pushed);
+    assert.strictEqual(p.reloaded, dirty ? 0 : 1);
+    if (!dirty) assert.strictEqual(p.flash.message, "反映しました");
+  }
+}
+
+const scenarios = { search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario };
 scenarios[scenario]().then(() => console.log("ok " + scenario), (e) => { console.error(e && e.stack || e); process.exit(1); });
 `
 
-func runStaticJS(t *testing.T, scenario string) {
+// runStaticJS は試験 scenario を動かす。data は試験に渡す JSON（無ければ空）。
+func runStaticJS(t *testing.T, scenario, data string) {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -246,7 +401,11 @@ func runStaticJS(t *testing.T, scenario string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(node, harness, scenario, jsDir)
+	dataFile := filepath.Join(dir, "data.json")
+	if err := os.WriteFile(dataFile, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(node, harness, scenario, jsDir, dataFile)
 	cmd.Dir = dir
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
@@ -268,10 +427,46 @@ func runStaticJS(t *testing.T, scenario string) {
 
 func TestStaticJSBehaviorStaticSearch(t *testing.T) {
 	t.Parallel()
-	runStaticJS(t, "search")
+	runStaticJS(t, "search", "")
 }
 
 func TestStaticJSBehaviorPublicTOC(t *testing.T) {
 	t.Parallel()
-	runStaticJS(t, "toc")
+	runStaticJS(t, "toc", "")
+}
+
+// 重なりを選ぶ画面（サーバーが描いた本物の部品）で、項目ごとに選んで送り直せる。
+func TestStaticJSBehaviorSettingsConflict(t *testing.T) {
+	t.Parallel()
+	e, adm := newCategoryEnv(t)
+	pushToServer(t, adm)
+	changeSetting(t, e.local.server, "site_name", "この PC の名前")
+	doc, err := html.Parse(strings.NewReader(adm.get("/admin/settings/general").Body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dialog *html.Node
+	for n := range doc.Descendants() {
+		if n.Data == "dialog" && slices.Contains(n.Attr, html.Attribute{Key: "id", Val: "settings-conflict-modal"}) {
+			dialog = n
+		}
+	}
+	if dialog == nil {
+		t.Fatal("the settings conflict dialog is not on the page")
+	}
+	var tree func(n *html.Node) any
+	tree = func(n *html.Node) any {
+		if n.Type != html.ElementNode {
+			return n.Data
+		}
+		attrs, children := map[string]string{}, []any{}
+		for _, a := range n.Attr {
+			attrs[a.Key] = a.Val
+		}
+		for c := range n.ChildNodes() {
+			children = append(children, tree(c))
+		}
+		return []any{n.Data, attrs, children}
+	}
+	runStaticJS(t, "settingsConflict", mustJSON(t, tree(dialog)))
 }

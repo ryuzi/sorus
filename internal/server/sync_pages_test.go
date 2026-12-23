@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,54 +177,49 @@ func TestSyncAPISyncSettingsStructure(t *testing.T) {
 	sections := []FrontSection{{Type: FrontSectionCards, Pages: cards}, {Type: FrontSectionGallery, Tag: tag, Limit: limit, Title: title, Layout: galleryLayoutJustified}}
 	wantStructure := SiteStructure{Menu: menu, FrontPage: "research", FrontSections: sections}
 
-	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{
-		SiteMenu: &menu, FrontPage: strPtr(" research "), FrontSections: &sections,
-	}})
+	push := func(changes ...string) *httptest.ResponseRecorder {
+		return env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, changes...)})
+	}
+
+	rec := push(settingSiteMenu, menuValue(menu), settingFrontPage, " research ", settingFrontSections, frontSectionsValue(sections...))
 	expectSyncStatus(t, rec, http.StatusOK)
-	res := decodeSync[SyncSettingsResponse](t, rec)
-	if !reflect.DeepEqual(res.Settings.SiteMenu, menu) || res.Settings.FrontPage != "research" || !reflect.DeepEqual(res.Settings.FrontSections, sections) {
-		t.Errorf("response = %+v", res.Settings)
+	res := decodeSync[SyncSettingsResponse](t, rec).State.Settings
+	if res[settingSiteMenu] != menuValue(menu) || res[settingFrontPage] != "research" || res[settingFrontSections] != frontSectionsValue(sections...) {
+		t.Errorf("response = %+v", res)
 	}
 	if got := structure(); !reflect.DeepEqual(got, wantStructure) {
 		t.Errorf("saved structure = %+v, want %+v", got, wantStructure)
 	}
 
-	t.Run("absent fields keep the remote structure", func(t *testing.T) {
-		// サイト構成を知らない古いローカル CMS の反映（基本設定だけ）。
-		rec := env.callRaw("Bearer "+adminToken, "application/json",
-			[]byte(`{"action":"sync_settings","settings":{"site_name":"古いクライアント","site_menu":null}}`))
-		expectSyncStatus(t, rec, http.StatusOK)
+	t.Run("absent items keep the remote structure", func(t *testing.T) {
+		expectSyncStatus(t, push("site_name", "基本設定だけ"), http.StatusOK)
 		if got := structure(); !reflect.DeepEqual(got, wantStructure) {
 			t.Errorf("structure after basic-only sync = %+v", got)
 		}
 		// 一部の項目だけを指定すると、その項目だけを変える。
-		rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{FrontPage: strPtr("")}})
-		expectSyncStatus(t, rec, http.StatusOK)
+		expectSyncStatus(t, push(settingFrontPage, ""), http.StatusOK)
 		want := wantStructure
 		want.FrontPage = ""
 		if got := structure(); !reflect.DeepEqual(got, want) {
 			t.Errorf("structure after front_page only = %+v, want %+v", got, want)
 		}
-		rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{FrontPage: strPtr("research")}})
-		expectSyncStatus(t, rec, http.StatusOK)
+		expectSyncStatus(t, push(settingFrontPage, "research"), http.StatusOK)
 	})
 
 	t.Run("invalid structure changes nothing", func(t *testing.T) {
 		siteName := env.setting("site_name")
 		tooManyCards := []FrontSection{{Type: FrontSectionCards, Pages: []string{"a", "b", "c", "d", "e", "f", "g"}}}
 		for name, tc := range map[string]struct {
-			settings SyncSettings
-			want     string
+			changes []string
+			want    string
 		}{
-			"script url":      {SyncSettings{SiteMenu: &[]MenuItem{{Label: "x", Type: MenuItemURL, Target: "javascript:alert(1)"}}}, "メニューの1番目の項目: URL は"},
-			"unknown type":    {SyncSettings{SiteMenu: &[]MenuItem{{Type: MenuItemArticles}, {Label: "x", Type: "widget", Target: "x"}}}, "メニューの2番目の項目: 種類「widget」"},
-			"too many cards":  {SyncSettings{FrontSections: &tooManyCards}, "トップのカードは最大"},
-			"slug with slash": {SyncSettings{FrontPage: strPtr("a/b")}, "スラッグ「a/b」"},
-			"with basic settings": {SyncSettings{SiteName: strPtr("変わらないはず"),
-				SiteMenu: &[]MenuItem{{Type: MenuItemPage}}}, "リンク先を選んでください"},
+			"script url":          {[]string{settingSiteMenu, menuValue([]MenuItem{{Label: "x", Type: MenuItemURL, Target: "javascript:alert(1)"}})}, "メニューの1番目の項目: URL は"},
+			"unknown type":        {[]string{settingSiteMenu, menuValue([]MenuItem{{Type: MenuItemArticles}, {Label: "x", Type: "widget", Target: "x"}})}, "メニューの2番目の項目: 種類「widget」"},
+			"too many cards":      {[]string{settingFrontSections, frontSectionsValue(tooManyCards...)}, "トップのカードは最大"},
+			"slug with slash":     {[]string{settingFrontPage, "a/b"}, "スラッグ「a/b」"},
+			"with basic settings": {[]string{"site_name", "変わらないはず", settingSiteMenu, menuValue([]MenuItem{{Type: MenuItemPage}})}, "リンク先を選んでください"},
 		} {
-			settings := tc.settings
-			rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &settings})
+			rec := push(tc.changes...)
 			expectSyncStatus(t, rec, http.StatusUnprocessableEntity)
 			if msg := syncErrorMessage(t, rec); !strings.HasPrefix(msg, "サイト構成: ") || !strings.Contains(msg, tc.want) {
 				t.Errorf("%s: message = %q, want %q", name, msg, tc.want)
@@ -237,15 +233,8 @@ func TestSyncAPISyncSettingsStructure(t *testing.T) {
 		}
 	})
 
-	t.Run("empty arrays clear the menu and cards", func(t *testing.T) {
-		rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{
-			SiteMenu: &[]MenuItem{}, FrontSections: &[]FrontSection{},
-		}})
-		expectSyncStatus(t, rec, http.StatusOK)
-		res := decodeSync[SyncSettingsResponse](t, rec)
-		if res.Settings.SiteMenu == nil || len(res.Settings.SiteMenu) != 0 || len(res.Settings.FrontSections) != 0 {
-			t.Errorf("response = %+v, want empty arrays", res.Settings)
-		}
+	t.Run("empty values clear the menu and cards", func(t *testing.T) {
+		expectSyncStatus(t, push(settingSiteMenu, menuValue(nil), settingFrontSections, frontSectionsValue()), http.StatusOK)
 		if got := structure(); len(got.Menu) != 0 || len(got.FrontSections) != 0 || got.FrontPage != "research" {
 			t.Errorf("structure = %+v", got)
 		}
@@ -253,7 +242,7 @@ func TestSyncAPISyncSettingsStructure(t *testing.T) {
 
 	t.Run("only admin tokens", func(t *testing.T) {
 		for _, role := range []auth.Role{auth.RoleWriter, auth.RoleEditor} {
-			rec := env.call(env.token("someone", role), SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{FrontPage: strPtr("x")}})
+			rec := env.call(env.token("someone", role), SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, settingFrontPage, "x")})
 			expectSyncStatus(t, rec, http.StatusForbidden)
 		}
 		if got := structure(); got.FrontPage != "research" {
@@ -277,14 +266,7 @@ func TestRemoteSettingsPushStructure(t *testing.T) {
 	}
 	env.configure("root", auth.RoleAdmin)
 
-	var out struct {
-		Message  string             `json:"message"`
-		Settings SyncSettingsValues `json:"settings"`
-	}
-	expectStatus(t, env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if !strings.Contains(out.Message, "サイト構成") {
-		t.Errorf("message = %q", out.Message)
-	}
+	pushToServer(t, env.local.loggedIn(admin))
 	want := local
 	if got := env.remote.server.loadSiteStructure(t.Context()); !reflect.DeepEqual(got, want) {
 		t.Errorf("remote structure = %+v, want %+v", got, want)
@@ -295,13 +277,13 @@ func TestRemoteSettingsPushStructure(t *testing.T) {
 	expectContains(t, home.Body, `<nav class="category-nav" aria-label="メニュー">`, `<a href="/" aria-current="page">研究紹介</a>`, `href="https://www.example.ac.jp/"`,
 		`<h1 id="front-hero-title" class="article-title">研究紹介</h1>`)
 
-	t.Run("response missing required fields is an error", func(t *testing.T) {
-		// 応答の settings に必須の項目が無いときは、部分成功にせず、結果不明のエラーとして止める。
+	t.Run("response without the state is an error", func(t *testing.T) {
+		// 応答に公開サーバーの状態（state）が無いときは、結果不明のエラーとして止める。
 		var got SyncRequest
 		broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewDecoder(r.Body).Decode(&got)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"action":"sync_settings","settings":{"site_name":"項目の足りない公開サーバー"}}`))
+			_, _ = w.Write([]byte(`{"action":"sync_settings"}`))
 		}))
 		defer broken.Close()
 		cfg := env.local.server.loadRemoteConfig()
@@ -318,7 +300,7 @@ func TestRemoteSettingsPushStructure(t *testing.T) {
 				t.Errorf("message = %q, want it to contain %q", out.Message, want)
 			}
 		}
-		if got.Settings == nil || got.Settings.SiteMenu == nil || len(*got.Settings.SiteMenu) != 2 {
+		if got.Settings == nil || !slices.Contains(got.Settings.Changes, SyncSettingChange{Key: settingSiteMenu, Value: menuValue(local.Menu)}) {
 			t.Errorf("pushed settings = %+v", got.Settings)
 		}
 	})

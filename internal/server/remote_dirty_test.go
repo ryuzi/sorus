@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -59,15 +58,27 @@ func (r *pageRecorder) renderedPage(t *testing.T, c *client, path, name string) 
 	return r.last(t, name)
 }
 
-func (e *testEnv) remoteDirtyList() string { return strings.Join(e.server.remoteDirty(), ",") }
+func (e *testEnv) remoteDirtyList() string {
+	return strings.Join(e.server.remoteDirty(e.t.Context()), ",")
+}
 
-// markAllRemoteDirty は未反映の記録（基本設定・外観・サイト構成）を直接書く。公開サーバーへ反映できる管理者には、
-// 管理画面の共通バナー（「公開サーバーへ反映する」のボタン）が出る。
-func (e *testEnv) markAllRemoteDirty() {
-	e.t.Helper()
-	if err := upsertSetting(e.db, remoteSettingDirty, `["general","theme","structure"]`); err != nil {
-		e.t.Fatal(err)
+// changeSetting は PC の設定 key を value にする（画面の操作を通さない）。公開サーバーと最後にそろった値と違えば未反映になる。
+func changeSetting(t *testing.T, s *Server, key, value string) {
+	t.Helper()
+	if err := writeSiteSetting(t.Context(), s.db, key, value); err != nil {
+		t.Fatal(err)
 	}
+	s.reloadSiteInfo()
+}
+
+// changeEveryKind は基本設定・外観・サイト構成を画面から1つずつ変える。公開サーバーへ反映できる管理者には、管理画面の共通バナー
+// （「公開サーバーへ反映する」のボタン）が出る。
+func changeEveryKind(t *testing.T, adm *client) {
+	t.Helper()
+	saveStructure(t, adm, "ニュース")
+	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {"1"}}),
+		"/admin/settings/theme?flash=card_images_saved#card-images")
+	saveGeneral(t, adm, url.Values{"site_name": {"反映前のサイト名"}})
 }
 
 // saveStructure はサイト構成をメニュー1行で保存する。
@@ -77,75 +88,61 @@ func saveStructure(t *testing.T, adm *client, label string) {
 		"/admin/settings/structure?flash=structure_saved")
 }
 
-// 公開サーバーに接続しているとき、基本設定・外観・サイト構成を保存すると未反映として記録し、共通のバナーのデータ
-// （page.RemoteDirty・RemoteCanPushSettings・RemotePushConfirm）に出す。「公開サーバーへ反映する」が成功したら消す。
-func TestRemoteDirtyRecordedAndClearedByPush(t *testing.T) {
+// 公開サーバーと最後にそろった値と違う設定が未反映になり、共通のバナーのデータ（page.RemoteDirty・RemoteCanPushSettings）に出る。
+// 「公開サーバーへ反映する」が成功するか、元の値に戻すと消える。
+func TestRemoteDirtyComparesAndClearsByPush(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
 	local := env.local
 	adm := local.loggedIn(admin)
 	pages := recordPages(local)
 
-	// 接続していないあいだの保存は記録しない（接続したときに古い記録を出さない）。
+	// 接続していないあいだは、未反映は無い。
 	expectRedirect(t, adm.postForm("/admin/settings/general", generalSettingsForm()), "/admin/settings/general?flash=settings_saved")
-	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {theme.Default}}), "/admin/settings/theme?flash=theme_saved")
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"magazine"}}), "/admin/settings/theme?flash=theme_saved")
 	saveStructure(t, adm, "研究室")
-	if got := local.remoteDirtyList(); got != "" {
-		t.Fatalf("dirty without a connection = %q", got)
-	}
-	if p := pages.renderedPage(t, adm, "/admin", "dashboard"); len(p.RemoteDirty) != 0 || p.RemoteCanPushSettings || p.RemotePushConfirm != "" {
-		t.Errorf("not connected: page = %v %v %q", p.RemoteDirty, p.RemoteCanPushSettings, p.RemotePushConfirm)
+	if p := pages.renderedPage(t, adm, "/admin", "dashboard"); local.remoteDirtyList() != "" || len(p.RemoteDirty) != 0 || p.RemoteCanPushSettings {
+		t.Errorf("not connected: page = %v %v", p.RemoteDirty, p.RemoteCanPushSettings)
 	}
 
+	// つなぐ前に設定したものは、公開サーバーへまだ届いていない。
 	env.configure("root", auth.RoleAdmin)
-	if p := pages.renderedPage(t, adm, "/admin", "dashboard"); len(p.RemoteDirty) != 0 || !p.RemoteCanPushSettings || p.RemotePushConfirm != "" {
-		t.Errorf("connected and clean: page = %v %v %q", p.RemoteDirty, p.RemoteCanPushSettings, p.RemotePushConfirm)
+	expectDirty(t, env, "general,theme,structure")
+	pushToServer(t, adm)
+	if p := pages.renderedPage(t, adm, "/admin", "dashboard"); len(p.RemoteDirty) != 0 || !p.RemoteCanPushSettings {
+		t.Errorf("connected and clean: page = %v %v", p.RemoteDirty, p.RemoteCanPushSettings)
 	}
 
-	// 保存した順ではなく、基本設定・外観・サイト構成の順に並べる。
-	saveStructure(t, adm, "ニュース")
-	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {"1"}}),
-		"/admin/settings/theme?flash=card_images_saved#card-images")
-	form := generalSettingsForm()
-	form.Set("site_name", "反映前のサイト名")
-	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general?flash=settings_saved")
-	if got := local.remoteDirtyList(); got != "general,theme,structure" {
-		t.Fatalf("dirty = %q", got)
-	}
-	var stored []string
-	if err := json.Unmarshal([]byte(local.setting(remoteSettingDirty)), &stored); err != nil || len(stored) != 3 {
-		t.Errorf("remote_dirty_settings must be a JSON array: %q (%v)", local.setting(remoteSettingDirty), err)
-	}
-
+	// 変えた順ではなく、基本設定・外観・サイト構成の順に並べる。
+	changeEveryKind(t, adm)
 	p := pages.renderedPage(t, adm, "/admin/settings/general", "settings_general")
-	if strings.Join(p.RemoteDirty, ",") != "general,theme,structure" || !p.RemoteCanPushSettings || p.RemotePushConfirm == "" {
-		t.Errorf("admin page = %v %v %q", p.RemoteDirty, p.RemoteCanPushSettings, p.RemotePushConfirm)
+	if strings.Join(p.RemoteDirty, ",") != "general,theme,structure" || !p.RemoteCanPushSettings {
+		t.Errorf("admin page = %v %v", p.RemoteDirty, p.RemoteCanPushSettings)
 	}
 	// 編集長にも未反映は見えるが、反映はできない（管理者だけ）。
 	p = pages.renderedPage(t, local.loggedIn(chief), "/admin", "dashboard")
-	if strings.Join(p.RemoteDirty, ",") != "general,theme,structure" || p.RemoteCanPushSettings || p.RemotePushConfirm != "" {
-		t.Errorf("editor page = %v %v %q", p.RemoteDirty, p.RemoteCanPushSettings, p.RemotePushConfirm)
+	if strings.Join(p.RemoteDirty, ",") != "general,theme,structure" || p.RemoteCanPushSettings {
+		t.Errorf("editor page = %v %v", p.RemoteDirty, p.RemoteCanPushSettings)
 	}
 
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
-	if got := local.remoteDirtyList(); got != "" {
-		t.Fatalf("dirty after push = %q", got)
-	}
+	// 元の値に戻した項目は、変えていないのと同じになる。
+	saveStructure(t, adm, "研究室")
+	expectDirty(t, env, "general,theme")
+
+	pushToServer(t, adm)
+	expectDirty(t, env, "")
 	if got := env.remote.setting("site_name"); got != "反映前のサイト名" {
 		t.Errorf("remote site_name = %q", got)
 	}
-	if p := pages.renderedPage(t, adm, "/admin", "dashboard"); len(p.RemoteDirty) != 0 || p.RemotePushConfirm != "" {
-		t.Errorf("after push: page = %v %q", p.RemoteDirty, p.RemotePushConfirm)
-	}
 
-	// 失敗した反映（設定を反映できないトークン）では消さない。トークンでは反映できないことも共通のデータに出す。
+	// 失敗した反映（設定を反映できない招待）では、公開サーバーは変わらない。その招待では届かないため、未反映とも言わない。
 	saveStructure(t, adm, "お知らせ")
 	env.configure("sato", auth.RoleEditor)
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusForbidden)
-	if got := local.remoteDirtyList(); got != "structure" {
-		t.Errorf("dirty after a rejected push = %q", got)
+	expectStatus(t, adm.postJSON(testPushPath, nil, nil), http.StatusForbidden)
+	if got := env.remote.setting(settingSiteMenu); strings.Contains(got, "お知らせ") {
+		t.Errorf("remote menu after a rejected push = %s", got)
 	}
-	if p := pages.renderedPage(t, adm, "/admin", "dashboard"); strings.Join(p.RemoteDirty, ",") != "structure" || p.RemoteCanPushSettings {
+	if p := pages.renderedPage(t, adm, "/admin", "dashboard"); len(p.RemoteDirty) != 0 || p.RemoteCanPushSettings {
 		t.Errorf("editor token: page = %v %v", p.RemoteDirty, p.RemoteCanPushSettings)
 	}
 }
@@ -159,6 +156,7 @@ func TestRemoteDirtyGeneralIgnoresBasicAuthOnly(t *testing.T) {
 	adm := local.loggedIn(admin)
 	expectRedirect(t, adm.postForm("/admin/settings/general", generalSettingsForm()), "/admin/settings/general?flash=settings_saved")
 	env.configure("root", auth.RoleAdmin)
+	pushToServer(t, adm)
 
 	enableBasicAuth(t, adm, testBasicAuthUser, testBasicAuthPass)
 	if got := local.remoteDirtyList(); got != "" {
@@ -182,44 +180,43 @@ func TestRemoteDirtyGeneralIgnoresBasicAuthOnly(t *testing.T) {
 	}
 }
 
-// 外観のテーマの取り込み（Zip）・削除も、外観の未反映として記録する。
+// 使っているテーマのファイルを取り込み直すと未反映になる。使っていないテーマの取り込み・削除は、公開サイトを変えないため未反映にしない。
 func TestRemoteDirtyThemeInstallAndUninstall(t *testing.T) {
 	t.Parallel()
-	env, _ := newCustomThemeEnv(t, nil)
-	if err := env.server.saveRemoteConfig(remoteConfig{URL: "https://pub.example.jp", Token: "configured-token"}); err != nil {
-		t.Fatal(err)
+	env, _, _ := newRemoteThemeEnv(t, false)
+	adm := env.local.loggedIn(admin)
+	install := func(files map[string]string) {
+		t.Helper()
+		expectStatus(t, adm.postThemeZip("lab.zip", testThemeZip(t, "lab-theme", files)), http.StatusSeeOther)
 	}
-	adm := env.loggedIn(admin)
-	res := adm.postThemeZip("lab.zip", testThemeZip(t, "lab-theme", testThemeFiles("lab-theme", "研究室テーマ")))
-	expectStatus(t, res, http.StatusSeeOther)
-	if got := env.remoteDirtyList(); got != "theme" {
-		t.Fatalf("dirty after install = %q", got)
-	}
-	if _, err := env.db.Exec(`DELETE FROM settings WHERE key = ?`, remoteSettingDirty); err != nil {
-		t.Fatal(err)
-	}
+	files := testThemeFiles("lab-theme", "研究室テーマ")
+	install(files)
+	expectDirty(t, env, "")
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"lab-theme"}}), "/admin/settings/theme")
+	expectDirty(t, env, "theme")
+	pushToServer(t, adm)
+	expectDirty(t, env, "")
+
+	install(files) // 同じ中身なら変わらない。
+	expectDirty(t, env, "")
+	files["theme.css"] = "body { color: #abcdef; }"
+	install(files)
+	expectDirty(t, env, "theme")
+
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {theme.Default}}), "/admin/settings/theme")
+	pushToServer(t, adm)
 	expectStatus(t, adm.postForm("/admin/settings/theme/uninstall", url.Values{"theme_id": {"lab-theme"}}), http.StatusSeeOther)
-	if got := env.remoteDirtyList(); got != "theme" {
-		t.Fatalf("dirty after uninstall = %q", got)
-	}
-	// 失敗した削除（無いテーマ）は記録しない。
-	if _, err := env.db.Exec(`DELETE FROM settings WHERE key = ?`, remoteSettingDirty); err != nil {
-		t.Fatal(err)
-	}
-	expectStatus(t, adm.postForm("/admin/settings/theme/uninstall", url.Values{"theme_id": {"lab-theme"}}), http.StatusSeeOther)
-	if got := env.remoteDirtyList(); got != "" {
-		t.Fatalf("dirty after a failed uninstall = %q", got)
-	}
+	expectDirty(t, env, "")
 }
 
-// 必須項目の足りない応答で反映が止まったときは、未反映の記録を消さずに残す（一般・サイト構成の両方）。
+// 公開サーバーの状態の無い応答で反映が止まったときは、未反映のまま残す（基本設定・サイト構成の両方）。
 func TestRemoteDirtyFailureKeepsUnreflected(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
 	adm := env.local.loggedIn(admin)
 	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"action":"sync_settings","settings":{"site_name":"項目の足りない公開サーバー"}}`))
+		_, _ = w.Write([]byte(`{"action":"sync_settings"}`))
 	}))
 	defer broken.Close()
 	if err := env.local.server.saveRemoteConfig(remoteConfig{URL: broken.URL, SyncPath: "/api/sync", Token: env.remote.token("root", auth.RoleAdmin)}); err != nil {
@@ -235,8 +232,8 @@ func TestRemoteDirtyFailureKeepsUnreflected(t *testing.T) {
 	}
 }
 
-// 反映の途中で別の保存が記録されたら、その反映の完了では消さない（送っていない変更を反映済みと見せない）。
-func TestRemoteDirtyKeepsChangesMadeDuringPush(t *testing.T) {
+// 画像の反映の途中で別の画像が変わったら、その反映の完了では記録を消さない（送っていない変更を反映済みと見せない）。
+func TestRemoteMediaDirtyKeepsChangesMadeDuringPush(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	s := env.server
@@ -244,24 +241,24 @@ func TestRemoteDirtyKeepsChangesMadeDuringPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
-	s.markRemoteDirty(c, remoteDirtyTheme)
-	rev := s.remoteDirtyRevision()
-	s.markRemoteDirty(c, remoteDirtyGeneral)
-	s.clearRemoteDirty(c, rev, remoteDirtyKinds...)
-	if got := env.remoteDirtyList(); got != "general,theme" {
+	s.markRemoteMediaDirty(s.echo.Logger)
+	rev := s.remoteMediaRevision()
+	s.markRemoteMediaDirty(s.echo.Logger)
+	s.clearRemoteMediaDirty(c, rev)
+	if got := env.remoteDirtyList(); got != "media" {
 		t.Fatalf("dirty after a push that raced with a save = %q", got)
 	}
-	s.clearRemoteDirty(c, s.remoteDirtyRevision(), remoteDirtyKinds...)
+	s.clearRemoteMediaDirty(c, s.remoteMediaRevision())
 	if got := env.remoteDirtyList(); got != "" {
 		t.Fatalf("dirty after a clean push = %q", got)
 	}
 
 	// 接続先を変えたとき（接続をやめたときを含む）は、前の接続先に対する記録を消す。トークンだけの更新では残す。
-	s.markRemoteDirty(c, remoteDirtyStructure)
+	s.markRemoteMediaDirty(s.echo.Logger)
 	if err := s.saveRemoteConfig(remoteConfig{URL: "https://pub.example.jp", Token: "renewed-token"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := env.remoteDirtyList(); got != "structure" {
+	if got := env.remoteDirtyList(); got != "media" {
 		t.Fatalf("token renewal must keep the record: %q", got)
 	}
 	if err := s.saveRemoteConfig(remoteConfig{URL: "https://other.example.jp", Token: "other-token"}); err != nil {
@@ -269,24 +266,5 @@ func TestRemoteDirtyKeepsChangesMadeDuringPush(t *testing.T) {
 	}
 	if got := env.remoteDirtyList(); got != "" {
 		t.Fatalf("another server must not inherit the record: %q", got)
-	}
-}
-
-func TestParseRemoteDirty(t *testing.T) {
-	t.Parallel()
-	for raw, want := range map[string]string{
-		"":                                 "",
-		`["structure","general"]`:          "general,structure",
-		`["theme","theme","unknown"]`:      "theme",
-		"structure, theme ,general":        "general,theme,structure",
-		`not json, structure`:              "structure",
-		`["general","theme","structure"]`:  "general,theme,structure",
-		`{"general":true}`:                 "",
-		`["GENERAL"]`:                      "",
-		`["general","theme","structure",]`: "",
-	} {
-		if got := strings.Join(parseRemoteDirty(raw), ","); got != want {
-			t.Errorf("parseRemoteDirty(%q) = %q, want %q", raw, got, want)
-		}
 	}
 }

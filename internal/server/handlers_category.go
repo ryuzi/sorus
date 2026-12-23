@@ -60,7 +60,8 @@ func categoryFormValues(c echo.Context) categoryForm {
 
 type categorySettingsData struct {
 	Categories   []managedCategory
-	DefaultID    int64 // 未分類（消せない）。
+	DefaultID    int64           // 未分類（消せない）。
+	Locked       map[string]bool // この PC では変えられない・消せないカテゴリ（lockedCategories）。
 	Form         categoryForm
 	Errors       []string
 	DefaultError bool
@@ -70,6 +71,7 @@ type categoryEditData struct {
 	Category managedCategory
 	Form     categoryForm
 	Errors   []string
+	Opened   string // フォームの opened（openedValues）。
 }
 
 func (s *Server) registerCategoryRoutes(authed *echo.Group, editorOrAdmin echo.MiddlewareFunc) {
@@ -81,7 +83,12 @@ func (s *Server) registerCategoryRoutes(authed *echo.Group, editorOrAdmin echo.M
 }
 
 func (s *Server) handleCategories(c echo.Context) error {
+	s.refreshSiteSettings(c.Request().Context())
 	categories, err := loadCategories(c.Request().Context(), s.db)
+	if err != nil {
+		return err
+	}
+	locked, err := s.lockedCategories(c.Request().Context())
 	if err != nil {
 		return err
 	}
@@ -90,7 +97,7 @@ func (s *Server) handleCategories(c echo.Context) error {
 		return err
 	}
 	return s.render(c, http.StatusOK, "settings_categories", i18n.Translate(string(language(c)), "categories"), categorySettingsData{
-		Categories: categories, DefaultID: defaultID, DefaultError: c.QueryParam("error") == "category_default",
+		Categories: categories, DefaultID: defaultID, Locked: locked, DefaultError: c.QueryParam("error") == "category_default",
 	})
 }
 
@@ -159,53 +166,58 @@ func (s *Server) createCategory(ctx context.Context, form categoryForm) (id int6
 }
 
 func (s *Server) handleCategoryEdit(c echo.Context) error {
-	cat, err := s.categoryByID(c)
+	s.refreshSiteSettings(c.Request().Context())
+	cat, err := s.editableCategory(c)
 	if err != nil {
 		return err
 	}
-	return s.render(c, http.StatusOK, "settings_category_edit", i18n.Translate(string(language(c)), "category_edit"), categoryEditData{Category: cat, Form: cat.SyncCategory})
+	return s.renderCategoryEdit(c, http.StatusOK, categoryEditData{Category: cat, Form: cat.SyncCategory, Opened: openedValues(categoryFieldValues(cat.SyncCategory))})
+}
+
+func (s *Server) renderCategoryEdit(c echo.Context, code int, d categoryEditData) error {
+	return s.render(c, code, "settings_category_edit", localizedMessage(c, "category_edit"), d)
+}
+
+// categoryFieldValues はカテゴリの項目（categoryFields）ごとの値を返す。
+func categoryFieldValues(c SyncCategory) map[string]string {
+	values := make(map[string]string, len(categoryFields))
+	for _, f := range categoryFields {
+		values[f.name] = *f.value(&c)
+	}
+	return values
 }
 
 func (s *Server) handleCategorySave(c echo.Context) error {
-	cat, err := s.categoryByID(c)
+	ctx := c.Request().Context()
+	cat, err := s.editableCategory(c)
 	if err != nil {
 		return err
 	}
 	form := categoryFormValues(c)
-	// 多言語対応が OFF の画面では英語の欄を出さない。欄が送られてこなければ保存済みの値を残す。
-	if !formHas(c, "name_en") {
-		form.NameEn = cat.NameEn
-	}
-	if !formHas(c, "description_en") {
-		form.DescriptionEn = cat.DescriptionEn
-	}
-	errs := validateCategoryForm(form)
-	if len(errs) > 0 {
-		return s.render(c, http.StatusBadRequest, "settings_category_edit", i18n.Translate(string(language(c)), "category_edit"), categoryEditData{Category: cat, Form: form, Errors: categoryErrors(c, errs)})
-	}
-	if err := s.ensureCategoryValuesAvailable(form, cat.ID); err != nil {
-		if errors.Is(err, errCategoryNameTaken) || errors.Is(err, errCategorySlugTaken) {
-			key := "category_err_name_taken"
-			if errors.Is(err, errCategorySlugTaken) {
-				key = "category_err_slug_taken"
-			}
-			return s.render(c, http.StatusConflict, "settings_category_edit", i18n.Translate(string(language(c)), "category_edit"), categoryEditData{Category: cat, Form: form, Errors: categoryErrors(c, []string{key})})
+	// 多言語対応が OFF の画面では英語の欄を出さない。送られてこなかった欄は変えない。
+	values := categoryFieldValues(form)
+	for key := range values {
+		if !formHas(c, key) {
+			delete(values, key)
 		}
-		return err
 	}
-	wasOnSite, err := s.categoryOnPublicSite(c.Request().Context(), cat.ID, cat.Slug)
+	wasOnSite, err := s.categoryOnPublicSite(ctx, cat.ID, cat.Slug)
 	if err != nil {
 		return err
 	}
-	relinked, err := s.saveCategory(c.Request().Context(), cat, form)
+	saved, errs, conflict, err := s.saveCategory(ctx, cat.ID, c.FormValue("opened"), values)
 	if err != nil {
 		return err
 	}
-	if relinked {
-		s.markRemoteDirty(c, remoteDirtyStructure)
+	if len(errs) > 0 {
+		status := http.StatusBadRequest
+		if conflict {
+			status = http.StatusConflict
+		}
+		return s.renderCategoryEdit(c, status, categoryEditData{Category: cat, Form: form, Errors: categoryErrors(c, errs), Opened: c.FormValue("opened")})
 	}
 	// スラッグを変えた先がサイト構成のリンク先なら、変更の後だけ出ている。
-	onSite, err := s.categoryOnPublicSite(c.Request().Context(), cat.ID, form.Slug)
+	onSite, err := s.categoryOnPublicSite(ctx, cat.ID, saved.Slug)
 	if err != nil {
 		return err
 	}
@@ -216,27 +228,55 @@ func (s *Server) handleCategorySave(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+flash)
 }
 
-// saveCategory はカテゴリ cat を form の内容にする。スラッグを変えたら、サイト構成のそのカテゴリへのリンクも同じトランザクションで
-// 新しいスラッグに直し、直したものがあれば relinked を返す。
-func (s *Server) saveCategory(ctx context.Context, cat managedCategory, form categoryForm) (relinked bool, err error) {
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return false, err
+// saveCategory は、画面のフォームの値 values（項目 → 値）のうち利用者が変えた項目だけをカテゴリ id に保存し、保存した内容を返す
+// （opened と、開いた後に公開サーバーから取り込んだ項目の扱いは saveOpenedSettings と同じ）。入力の誤りは createCategory と同じ形で返す。
+// スラッグを変えたら、サイト構成のそのカテゴリへのリンクも同じトランザクションで新しいスラッグに直す。
+func (s *Server) saveCategory(ctx context.Context, id int64, opened string, values map[string]string) (form categoryForm, errs []string, conflict bool, err error) {
+	s.remoteDirtyMu.Lock() // 読んでから書くまでの間に、取り込み（alignSite）を挟まない。
+	defer s.remoteDirtyMu.Unlock()
+	if err := s.db.GetContext(ctx, &form, `SELECT `+categoryColumns+` FROM categories WHERE id = ?`, id); err != nil {
+		return form, nil, false, err
 	}
-	defer tx.Rollback()
-	if err := updateCategory(ctx, tx, cat.ID, form); err != nil {
-		return false, err
-	}
-	if form.Slug != cat.Slug {
-		if relinked, err = renameStructureCategories(ctx, tx, map[string]string{cat.Slug: form.Slug}); err != nil {
-			return false, err
+	saved := form
+	edited, overtaken := editedValues(opened, values, categoryFieldValues(saved))
+	for _, f := range categoryFields {
+		if value, ok := edited[f.name]; ok {
+			*f.value(&form) = value
 		}
 	}
-	return relinked, tx.Commit()
+	if errs := validateCategoryForm(form); len(errs) > 0 {
+		return form, errs, false, nil
+	}
+	if err := s.ensureCategoryValuesAvailable(form, id); err != nil {
+		switch {
+		case errors.Is(err, errCategoryNameTaken):
+			return form, []string{"category_err_name_taken"}, true, nil
+		case errors.Is(err, errCategorySlugTaken):
+			return form, []string{"category_err_slug_taken"}, true, nil
+		}
+		return form, nil, false, err
+	}
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return form, nil, false, err
+	}
+	defer tx.Rollback()
+	if err := forgetReceivedCategoryFields(ctx, tx, saved, overtaken); err != nil {
+		return form, nil, false, err
+	}
+	if err := updateCategory(ctx, tx, id, form); err != nil {
+		return form, nil, false, err
+	}
+	if form.Slug != saved.Slug {
+		if err := renameStructureCategories(ctx, tx, map[string]string{saved.Slug: form.Slug}); err != nil {
+			return form, nil, false, err
+		}
+	}
+	return form, nil, false, tx.Commit()
 }
 
 func (s *Server) handleCategoryDelete(c echo.Context) error {
-	cat, err := s.categoryByID(c)
+	cat, err := s.editableCategory(c)
 	if err != nil {
 		return err
 	}
@@ -284,7 +324,8 @@ func categoryReflectFlash(base, result string) string {
 	}
 }
 
-func (s *Server) categoryByID(c echo.Context) (managedCategory, error) {
+// editableCategory は URL の ID のカテゴリを返す。この PC で変えられないカテゴリ（lockedCategories）なら断る。
+func (s *Server) editableCategory(c echo.Context) (managedCategory, error) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
 		return managedCategory{}, echo.NewHTTPError(http.StatusNotFound)
@@ -295,6 +336,13 @@ func (s *Server) categoryByID(c echo.Context) (managedCategory, error) {
 			return managedCategory{}, echo.NewHTTPError(http.StatusNotFound)
 		}
 		return managedCategory{}, err
+	}
+	locked, err := s.lockedCategories(c.Request().Context())
+	if err != nil {
+		return managedCategory{}, err
+	}
+	if locked[cat.UID] {
+		return managedCategory{}, errSiteSettingsReadOnly(c)
 	}
 	return cat, nil
 }

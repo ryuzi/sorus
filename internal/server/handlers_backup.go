@@ -291,7 +291,7 @@ func (s *Server) sessionValid(id string) bool {
 // reloadAfterRestore は、復元で DB が入れ替わったあとに、サーバーがメモリに持つ設定・転送ルール・関連記事を捨てて
 // 読み直し、検索インデックスを復元した記事に揃える。
 func (s *Server) reloadAfterRestore(ctx context.Context) error {
-	applySavedSiteSettings(&s.cfg)
+	s.reloadSiteInfo()
 	// 閲覧制限（Basic 認証）の設定も復元したデータに揃える。読めなければ今の設定のまま守り続ける。デスクトップモードでは
 	// 読み直しても働かない（basicAuthApplies）。
 	var err error

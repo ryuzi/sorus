@@ -34,7 +34,6 @@ import (
 	"sorus/internal/i18n"
 	"sorus/internal/image"
 	"sorus/internal/markdown"
-	"sorus/internal/theme"
 	"sorus/internal/video"
 )
 
@@ -802,7 +801,7 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 		out.Requests++
 		out.Images += len(images)
 		remoteAttachments = res.Attachments
-		if err := s.settleSentCategory(ctx, cfg, a, &syncArticle, res.Category); err != nil {
+		if err := s.settleSentCategory(ctx, cfg, a, &syncArticle, res); err != nil {
 			return out, err
 		}
 		if err := s.acceptSend(ctx, a, syncArticle, res); err != nil {
@@ -1009,8 +1008,6 @@ type remoteSettingsData struct {
 	Permissions  remotePermissions
 	// CanPushSettings は基本設定を公開サーバーへ反映できるか（ローカルの管理者で、トークンが admin）。
 	CanPushSettings bool
-	// PushConfirm は「公開サーバーへ反映する」の確認文（remotePushConfirm。外観テーマ・サイト構成の画面でも使う）。
-	PushConfirm string
 	// CanReview は校閲待ちの記事を扱えるか（ローカルの編集者）。
 	CanReview bool
 
@@ -1074,9 +1071,6 @@ func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSett
 	d.Token = info
 	d.Permissions = permissionsFor(info.Role)
 	d.CanPushSettings = user.HasRole(auth.RoleAdmin) && d.Permissions.SyncSettings
-	if d.CanPushSettings {
-		d.PushConfirm = s.remotePushConfirm(c)
-	}
 	d.Role = roleWordsFor(info.Role, string(language(c)))
 	d.ExpiryText = expiryTextFor(info.ExpiresAt, s.now(), string(language(c)))
 	d.CanInvite = cfg.URL != "" && user.HasRole(auth.RoleAdmin) && auth.CanManageInvites(info.Role) && !info.Expired
@@ -1157,7 +1151,8 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 }
 
 // saveRemoteConfig は接続の設定を保存する。接続先（URL）が変わったとき（接続をやめたときを含む）は、前の接続先に
-// 対して記録していた未反映の設定・記事と、この PC の編集中の印の記録も消し、公開サーバーのカテゴリの記録を初めに戻す。
+// 対して記録していた未反映の画像・記事、AI アプリの連携の取り消し、AI 機能の状態と、この PC の編集中の印の記録も消し、公開サーバーと
+// 最後にそろった設定とカテゴリの記録を初めに戻す。
 func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
@@ -1168,7 +1163,11 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	}
 	defer tx.Rollback()
 	if changed || cfg.URL == "" {
-		if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?, ?, ?)`, remoteSettingDirty, remoteSettingDirtyArticles, remoteSettingCheckouts); err != nil {
+		if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?, ?, ?, ?, ?)`, remoteSettingDirty, remoteSettingDirtyArticles, remoteSettingCheckouts,
+			remoteSettingRevokeMCP, remoteSettingAIState); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM remote_settings`); err != nil {
 			return err
 		}
 		if err := resetRemoteCategories(tx, cfg.URL != ""); err != nil {
@@ -1193,16 +1192,12 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 
 // --- 公開サーバーへ未反映の設定 ---
 //
-// 公開サーバーに接続しているとき、「公開サーバーへ反映する」（handleRemoteSettingsPush）で送る設定を保存したら、
-// どの設定が未反映かを settings の remote_dirty_settings（JSON の配列）に記録する。カテゴリだけは記録せず、公開サーバーの
-// カテゴリの記録と比べて決める（remote_categories.go の pendingCategoryChanges）。管理画面の共通バナー
-// （layout.html。page.RemoteDirty）がこれを見て、反映のボタンを1つだけ出す。反映が成功したら消す。
+// 公開サーバーに接続しているとき、「公開サーバーへ反映する」（handleRemoteSettingsPush）でまだ送っていない変更の種類を、管理画面の
+// 共通バナー（layout.html。page.RemoteDirty）に出し、反映のボタンを画面全体で1つだけ置く。設定とカテゴリは、公開サーバーと最後に
+// そろった値と比べて決める（remote_settings.go）。画像は、変えたときに付けた印（remoteSettingDirty）で決める。
 
 const (
-	// remoteSettingDirty は公開サーバーへ未反映の設定の種類（remoteDirtyGeneral など）を保存する settings のキー。
-	remoteSettingDirty = "remote_dirty_settings"
-
-	// remoteDirtyGeneral は基本設定（サイト名・説明・公開サイトの URL・著作権表示・アクセス解析タグ）。
+	// remoteDirtyGeneral は基本設定（サイト名・説明・公開サイトの URL・「ほかのサイトやアプリで使う」・AI 機能の ON/OFF など）。
 	remoteDirtyGeneral = "general"
 	// remoteDirtyCategory はカテゴリ（名前・スラッグ・説明・削除）。
 	remoteDirtyCategory = "category"
@@ -1213,119 +1208,70 @@ const (
 	// remoteDirtyMedia はメディアライブラリの画像のタグ・説明・削除（フォトギャラリーに出る画像）。反映では、トップページの
 	// ギャラリーと公開中の記事の :::gallery のタグの画像を送り、外したタグも公開サーバーで外す（handlers_remote_media.go）。
 	remoteDirtyMedia = "media"
-)
 
-// remoteDirtyKinds は未反映の設定の種類。画面にはこの順で並べる。
-var remoteDirtyKinds = []string{remoteDirtyGeneral, remoteDirtyCategory, remoteDirtyTheme, remoteDirtyStructure, remoteDirtyMedia}
+	// remoteSettingDirty は、この PC の画像（remoteDirtyMedia）が公開サーバーへ未反映かを保存する settings のキー。値は
+	// ["media"] で、反映が成功したら消す。
+	remoteSettingDirty = "remote_dirty_settings"
+)
 
 // connected は公開サーバーの接続先とトークンが保存されているか。
 func (c remoteConfig) connected() bool { return c.URL != "" && c.Token != "" }
 
-// parseRemoteDirty は保存した値を、知っている種類だけ remoteDirtyKinds の順にして返す。
-func parseRemoteDirty(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	var items []string
-	if err := json.Unmarshal([]byte(raw), &items); err != nil {
-		// 手で書き換えられた値などは、カンマ区切りとしても読む。
-		items = strings.Split(raw, ",")
-	}
-	var out []string
-	for _, kind := range remoteDirtyKinds {
-		for _, it := range items {
-			if strings.TrimSpace(it) == kind {
-				out = append(out, kind)
-				break
-			}
+// remoteDirty は公開サーバーへ未反映の設定の種類を、共通バナーに並べる順で返す。
+func (s *Server) remoteDirty(ctx context.Context) []string {
+	var kinds []string
+	if cfg := s.loadRemoteConfig(); cfg.connected() {
+		pending, err := s.pendingRemoteChanges(ctx, cfg)
+		if err != nil {
+			s.echo.Logger.Warnf("remote: compare settings: %v", err)
+		}
+		kinds = pending.kinds()
+		if s.remoteRevokeMCPPending() && !slices.Contains(kinds, remoteDirtyGeneral) {
+			kinds = append([]string{remoteDirtyGeneral}, kinds...)
 		}
 	}
-	return out
-}
-
-// remoteDirty は公開サーバーへ未反映の設定の種類を返す。
-func (s *Server) remoteDirty() []string {
-	items := s.recordedRemoteDirty()
-	changes, err := s.pendingCategoryChanges(context.Background(), s.loadRemoteConfig())
-	if err != nil {
-		s.echo.Logger.Warnf("remote: compare categories: %v", err)
+	if s.getSetting(remoteSettingDirty, "") != "" {
+		kinds = append(kinds, remoteDirtyMedia)
 	}
-	if len(changes) == 0 {
-		return items
-	}
-	return parseRemoteDirty(strings.Join(append(items, remoteDirtyCategory), ","))
+	return kinds
 }
 
-// recordedRemoteDirty は、保存したときに未反映と記録した設定の種類（カテゴリを除く）を返す。
-func (s *Server) recordedRemoteDirty() []string {
-	return parseRemoteDirty(s.getSetting(remoteSettingDirty, ""))
-}
-
-// saveRemoteDirtyLocked は未反映の設定の種類を保存する（空なら消す）。remoteDirtyMu を持って呼ぶ。
-func (s *Server) saveRemoteDirtyLocked(items []string) error {
-	if len(items) == 0 {
-		_, err := s.db.Exec(`DELETE FROM settings WHERE key = ?`, remoteSettingDirty)
-		return err
-	}
-	b, err := json.Marshal(items)
-	if err != nil {
-		return err
-	}
-	return upsertSetting(s.db, remoteSettingDirty, string(b))
-}
-
-// markRemoteDirty は kind の設定を保存したことを、公開サーバーへ未反映として記録する。公開サーバーに接続して
-// いないときは記録しない（接続したときに古い記録が残らないようにする）。記録に失敗しても保存そのものは成功している
-// ため、ログに残すだけにする。
-func (s *Server) markRemoteDirty(c echo.Context, kind string) {
-	s.recordRemoteDirty(c.Logger(), kind)
-}
-
-// recordRemoteDirty は markRemoteDirty の本体。要求の無い呼び出し（MCP のサイト構成の変更など）から使う。
-func (s *Server) recordRemoteDirty(logger echo.Logger, kind string) {
+// markRemoteMediaDirty は画像を変えたことを、公開サーバーへ未反映として記録する。公開サーバーに接続していないときは記録しない
+// （接続したときに古い記録が残らないようにする）。記録に失敗しても保存そのものは成功しているため、ログに残すだけにする。
+func (s *Server) markRemoteMediaDirty(log echo.Logger) {
 	if !s.loadRemoteConfig().connected() {
 		return
 	}
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
 	s.remoteDirtyRev++
-	items := s.recordedRemoteDirty()
-	if slices.Contains(items, kind) {
-		return
-	}
-	if err := s.saveRemoteDirtyLocked(parseRemoteDirty(strings.Join(append(items, kind), ","))); err != nil {
-		logger.Warnf("remote: record unreflected settings %q: %v", kind, err)
+	if err := upsertSetting(s.db, remoteSettingDirty, `["`+remoteDirtyMedia+`"]`); err != nil {
+		log.Warnf("remote: record unreflected media: %v", err)
 	}
 }
 
-// remoteDirtyRevision は未反映の記録の版を返す。反映を始める前に読み、clearRemoteDirty に渡す。
-func (s *Server) remoteDirtyRevision() uint64 {
+// remoteMediaRevision は未反映の画像の記録の版を返す。反映を始める前に読み、clearRemoteMediaDirty に渡す。
+func (s *Server) remoteMediaRevision() uint64 {
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
 	return s.remoteDirtyRev
 }
 
-// clearRemoteDirty は反映できた設定 kinds を未反映の記録から消す。反映を始めた後（rev の後）に別の保存が
-// 記録されていれば、その変更は送っていないかもしれないため、何も消さない（バナーは残り、もう一度反映できる）。
-func (s *Server) clearRemoteDirty(c echo.Context, rev uint64, kinds ...string) {
+// clearRemoteMediaDirty は、画像を反映できたことを記録する。反映を始めた後（rev の後）に別の画像が変わっていれば、その変更は
+// 送っていないかもしれないため、消さない（バナーは残り、もう一度反映できる）。
+func (s *Server) clearRemoteMediaDirty(c echo.Context, rev uint64) {
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
 	if s.remoteDirtyRev != rev {
 		return
 	}
-	var rest []string
-	for _, it := range s.recordedRemoteDirty() {
-		if !slices.Contains(kinds, it) {
-			rest = append(rest, it)
-		}
-	}
-	if err := s.saveRemoteDirtyLocked(rest); err != nil {
-		c.Logger().Warnf("remote: clear unreflected settings: %v", err)
+	if _, err := s.db.Exec(`DELETE FROM settings WHERE key = ?`, remoteSettingDirty); err != nil {
+		c.Logger().Warnf("remote: clear unreflected media: %v", err)
 	}
 }
 
 // layoutRemoteState は管理画面の共通バナーに出す、公開サーバーへ未反映の設定（p.RemoteDirty）と、反映できるか
-// （p.RemoteCanPushSettings。設定画面の CanPushSettings と同じ条件）、反映の確認文（p.RemotePushConfirm）を入れる。
+// （p.RemoteCanPushSettings。招待の期限が切れていれば、押したときに接続し直すよう伝える）、記事を送り直すときの確認文（p.RemotePushConfirm）を入れる。
 // メディアライブラリの画面では、画面を読み込み直さずにタグを変えても出せるよう、未反映が無くてもバナーを隠して置く
 // （p.RemoteBannerStandby。static/js/media.js が出す）。公開サーバーに接続していなければ何も入れない。
 func (s *Server) layoutRemoteState(c echo.Context, p *page) {
@@ -1333,24 +1279,17 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	if p.User == nil || cfg.URL == "" {
 		return
 	}
-	p.RemoteDirty = s.remoteDirty()
+	p.RemoteDirty = s.remoteDirty(c.Request().Context())
 	p.RemoteDirtyArticles = s.activeRemoteDirtyArticles()
 	p.RemoteDirtyArticleSummary = summarizeRemoteDirtyArticles(p.Lang, p.RemoteDirtyArticles)
 	if !p.User.HasRole(auth.RoleAdmin) {
 		return
 	}
-	if info, err := parseRemoteToken(cfg.Token, s.now()); err == nil && !info.Expired && auth.CanSyncSettings(info.Role) {
+	if s.canPushSettings(cfg) {
 		p.RemoteCanPushSettings = true
 		p.RemoteBannerStandby = p.AtPath("/admin/media")
-		if len(p.RemoteDirty) > 0 || p.RemoteBannerStandby {
-			p.RemotePushConfirm = s.remotePushConfirm(c)
-		}
 		if len(p.RemoteDirtyArticles) > 0 {
-			note := p.T("remote_dirty_articles_confirm")
-			if p.RemotePushConfirm != "" {
-				note = p.RemotePushConfirm + "\n\n" + note
-			}
-			p.RemotePushConfirm = note
+			p.RemotePushConfirm = p.T("remote_dirty_articles_confirm")
 		}
 	}
 }
@@ -1501,6 +1440,11 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 			"slug_adopted": false,
 			"replaced":     false,
 		})
+	}
+	if out.CategoryCreated {
+		if err := s.settleSentCategory(c.Request().Context(), cfg, a, &w, out); err != nil {
+			c.Logger().Warnf("remote: submit: %v", err)
+		}
 	}
 	note := s.refreshAfterPartial(c, cfg, a, out.Article, &w)
 	code := "remote_submitted"
@@ -3057,249 +3001,4 @@ func (s *Server) handleRemoteUnschedule(c echo.Context) error {
 		"message": i18n.Translate(string(language(c)), "remote_unscheduled_done") + s.refreshAfterPartial(c, cfg, local, out.Article, nil),
 		"article": out.Article,
 	})
-}
-
-// --- 基本設定の反映 ---
-
-// remoteSiteOGImage は公開サーバーへ送る SNS 共有用サムネイル（u は site_og_image の URL）を返す。未設定なら設定を消す
-// 指示（Name が空）を返す。このPCの uploads/ に画像のファイルが無い・読めないときはエラーを返す。
-func (s *Server) remoteSiteOGImage(u string) (*SyncSiteOGImage, error) {
-	if u == "" {
-		return &SyncSiteOGImage{}, nil
-	}
-	name, ok := strings.CutPrefix(u, UploadURLPrefix)
-	if !ok || !syncSiteOGImageNamePattern.MatchString(name) {
-		return nil, fmt.Errorf("unexpected site_og_image %q", u)
-	}
-	data, err := os.ReadFile(filepath.Join(s.cfg.UploadDir, name))
-	if err != nil {
-		return nil, err
-	}
-	return &SyncSiteOGImage{Name: name, Data: data}, nil
-}
-
-// handleRemoteSettingsPush はローカルの基本設定・テーマ・サイト構成（メニュー・トップページ・カード）を
-// 公開サーバーへ反映する。カテゴリは、この PC で変えたものだけを送る（remote_categories.go）。ローカルの BaseURL が
-// 未設定またはこの PC 内（localhost）を指す場合は、公開サーバーの BaseURL を変えない。PC と公開サーバーは同じ版で動かすため、応答に必要な項目が無いときは部分成功にせず、
-// エラーとして止める。
-//
-// 適用中のテーマが独自テーマなら、テーマのファイルもいっしょに送る（handlers_remote_theme.go）。送る前に失敗したときは
-// 何も送らずに伝え、送った後に失敗したときは、何も変わっていないか、反映されたかどうか分からないかを伝える
-// （もう一度押せば、このPCの設定とテーマで上書きし直す）。
-func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
-	lang := string(language(c))
-	cfg, err := s.requireRemote(lang, auth.CanSyncSettings, "remote_action_settings")
-	if err != nil {
-		return err
-	}
-	items := s.activeRemoteDirtyArticles()
-	settings := s.remoteDirty()
-	result := &settingsPushResult{status: http.StatusOK}
-	if len(settings) > 0 || len(items) == 0 {
-		result, err = s.pushRemoteSettings(c, cfg)
-		if err != nil && len(items) == 0 {
-			return err
-		}
-		if err != nil {
-			c.Logger().Warnf("remote settings push: %v", err)
-			result = &settingsPushResult{status: http.StatusInternalServerError, Message: i18n.Translate(lang, "remote_error_local")}
-		}
-	}
-	// カテゴリの反映で、送り直しを待つ記事の照合の基準が進んでいることがある（advanceRemoteBaselines）。
-	s.retryRemoteDirtyArticles(c, cfg, s.activeRemoteDirtyArticles())
-	result.DirtySettings = s.remoteDirty()
-	result.DirtyArticles = summarizeRemoteDirtyArticles(lang, s.activeRemoteDirtyArticles())
-	if len(items) > 0 && s.remotePublishActive() {
-		note := i18n.Translate(lang, "remote_dirty_articles_done")
-		if result.DirtyArticles.Count > 0 {
-			note = i18n.Translate(lang, "remote_dirty_articles_pending", result.DirtyArticles.Count)
-		}
-		result.Message = joinPushNote(lang, result.Message, note)
-	}
-	return c.JSON(result.status, result)
-}
-
-func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settingsPushResult, error) {
-	lang := string(language(c))
-	var err error
-	// 送る設定を読む前に未反映の記録の版を読み、反映の途中で保存された変更を、完了したときに消さないようにする。
-	dirtyRev := s.remoteDirtyRevision()
-	str := func(v string) *string { return &v }
-	general := s.remoteGeneralSettings()
-	settings := &SyncSettings{
-		SiteName:          str(general.SiteName),
-		SiteNameEn:        str(general.SiteNameEn),
-		SiteDescription:   str(general.SiteDescription),
-		SiteDescriptionEn: str(general.SiteDescriptionEn),
-		Copyright:         str(general.Copyright),
-		AnalyticsTag:      str(general.AnalyticsTag),
-	}
-	// カテゴリは、この PC で変えたものだけを送る。
-	known, err := knownCategories(c.Request().Context(), s.db)
-	if err != nil {
-		return nil, err
-	}
-	if settings.CategoryChanges, err = s.pendingCategoryChanges(c.Request().Context(), cfg); err != nil {
-		return nil, err
-	}
-	if general.BaseURL != "" {
-		settings.BaseURL = str(general.BaseURL)
-	}
-	if t := s.getSetting("theme", ""); t != "" {
-		settings.Theme = str(t)
-	}
-	// SNS 共有用サムネイルは画像のファイルといっしょに送る（未設定なら公開サーバーの設定も消し、自動生成の画像に戻す）。
-	// このPCに画像のファイルが無ければ、何も送らずに伝える。
-	ogImage, err := s.remoteSiteOGImage(general.SiteOGImage)
-	if err != nil {
-		c.Logger().Warnf("remote settings push: site og image: %v", err)
-		return &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true,
-			Message: joinPushNote(lang, i18n.Translate(lang, "remote_error_local"), i18n.Translate(lang, "remote_push_not_sent"))}, nil
-	}
-	settings.SiteOGImage = ogImage
-	st := s.loadSiteStructure(c.Request().Context())
-	menu := st.Menu
-	if menu == nil {
-		menu = []MenuItem{}
-	}
-	sections := st.FrontSections
-	if sections == nil {
-		sections = []FrontSection{}
-	}
-	footer := st.FooterMenu
-	if footer == nil {
-		footer = []MenuItem{}
-	}
-	settings.SiteMenu, settings.FrontPage, settings.FrontSections = &menu, &st.FrontPage, &sections
-	settings.SiteFooterMenu = &footer
-	cardImages := s.cardImageSettings()
-	settings.ShowFrontCardImages, settings.ShowArticleCardImages, settings.ShowRelatedCardImages =
-		&cardImages.Front, &cardImages.Article, &cardImages.Related
-	// 多言語対応の ON/OFF も送り、公開サーバーの英語ページ（/en 以下）を PC の設定に揃える。保存していない PC では、
-	// 英語の記事の有無から決めた今の値（isMultilingualEnabled）を送る。
-	multilingual := s.isMultilingualEnabled()
-	settings.MultilingualEnabled = &multilingual
-	showAuthor := s.getShowAuthor()
-	settings.ShowAuthor = &showAuthor
-	settings.OGImageDesign = &general.OGImageDesign
-	// AI 機能の ON/OFF も送り、PC で OFF にしたら公開サーバーの外部 AI 連携（MCP・OAuth）も止める。「AI・外部連携」で
-	// OFF にするときに「許可済みの連携も解除する」を選んでいたら、公開サーバーの連携も取り消してもらう。
-	aiOn := general.AIEnabled
-	settings.AIEnabled = &aiOn
-	revokeMCP := s.remoteRevokeMCPPending()
-	settings.RevokeAllMCP = revokeMCP
-	// 「ほかのサイトやアプリで使う」の「公開したら知らせる URL」「読者が見るサイト」も、ほかの基本設定と同じく PC の値を送る
-	// （空なら公開サーバーでも消す）。公開サーバーは、読者に見える内容が変わるたびにこの URL へ知らせ、「読者が見るサイト」が
-	// あれば HTML のページを出さない。
-	hook, externalSite := s.getSetting(settingDeployHookURL, ""), s.externalSiteURL()
-	settings.DeployHookURL, settings.ExternalSiteURL = &hook, &externalSite
-
-	ctx := c.Request().Context()
-	client := remoteHTTPClient
-	var pkg *SyncThemePackage
-	var themeLabel string
-	if settings.Theme != nil {
-		var t theme.Theme
-		pkg, t, err = s.remoteThemePackage(*settings.Theme)
-		themeLabel = t.Label(lang)
-		var local *remoteThemeError
-		if errors.As(err, &local) {
-			return &settingsPushResult{status: http.StatusUnprocessableEntity, NotSent: true,
-				Message: joinPushNote(lang, local.text(lang), i18n.Translate(lang, "remote_push_not_sent"))}, nil
-		} else if err != nil {
-			return nil, err
-		}
-	}
-	if pkg != nil {
-		// 独自テーマのファイルを送ると大きな要求を待つため、応答の書き込みの期限を延ばす。
-		if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteThemePushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
-		}
-		settings.ThemePackage = pkg
-		client = remoteThemeHTTPClient()
-	}
-	var out SyncSettingsResponse
-	if err := callRemoteWith(ctx, client, cfg, SyncRequest{Action: SyncActionSyncSettings, Settings: settings, KnownCategories: known}, &out); err != nil {
-		fail := settingsPushFailure(lang, err, true)
-		if fail == nil {
-			return nil, err
-		}
-		var re *remoteError
-		if errors.As(err, &re) {
-			// 公開サーバーの応答の文言（re.Message）はログにだけ残し、利用者には結果コードの訳を見せる。
-			c.Logger().Warnf("%v", re)
-		}
-		if pkg != nil && fail.RemoteStatus == http.StatusRequestEntityTooLarge {
-			fail.Message = joinPushNote(lang, i18n.Translate(lang, "remote_push_theme_too_large", themeLabel),
-				i18n.Translate(lang, "remote_push_rejected"))
-		}
-		return fail, nil
-	}
-	if out.Action != SyncActionSyncSettings || out.Categories == nil {
-		return &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
-			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))}, nil
-	}
-	err = s.inRemoteCategoryTx(ctx, cfg, func(tx *sqlx.Tx) error {
-		return settlePushedCategories(ctx, tx, settings.CategoryChanges, *out.Categories)
-	})
-	if err != nil {
-		return nil, fmt.Errorf("server: record pushed categories: %w", err)
-	}
-	if pkg != nil && (out.ThemePackage == nil || out.ThemePackage.ID != pkg.ID || !strings.EqualFold(out.ThemePackage.SHA256, pkg.SHA256)) {
-		// 設定は反映されたが、公開サーバーが送ったテーマのファイルを受け取ったことを確かめられない。
-		return &settingsPushResult{status: http.StatusBadGateway, Partial: true, RemoteStatus: http.StatusOK,
-			Message: i18n.Translate(lang, "remote_push_theme_unconfirmed", themeLabel)}, nil
-	}
-	msg := i18n.Translate(lang, "remote_push_done")
-	if pkg != nil {
-		msg = i18n.Translate(lang, "remote_push_done_theme", themeLabel)
-	}
-	// PC と公開サーバーは同じ版で動かすため、応答に必要な項目が無いときは部分成功にせず、結果不明の
-	// エラーとして止める。
-	if out.Settings.SiteMenu == nil || out.Settings.ShowAuthor == nil ||
-		out.Settings.OGImageDesign == nil || *out.Settings.OGImageDesign != general.OGImageDesign ||
-		out.Settings.SiteFooterMenu == nil || out.Settings.FrontSections == nil ||
-		out.Settings.AIEnabled == nil || out.Settings.SiteOGImage != general.SiteOGImage ||
-		out.Settings.ExternalSiteURL == nil || *out.Settings.ExternalSiteURL != externalSite ||
-		out.Settings.DeployHookSet == nil || *out.Settings.DeployHookSet != (hook != "") {
-		return &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
-			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))}, nil
-	}
-	s.rememberRemoteSite(cfg, externalSite != "")
-	msg += s.remoteAIResultNote(c, out, aiOn, revokeMCP)
-	{
-		// フォトギャラリー（トップページのギャラリー・公開中の記事の :::gallery）は公開サーバーの media をタグで引くため、
-		// そのタグの画像の記録とファイルも送り、このPCで外したタグは公開サーバーでも外す（handlers_remote_media.go）。
-		// 送れなかったときは「フォトギャラリー／メディア」だけを未反映のまま残し、もう一度押せるようにする。
-		tags, err := s.remoteGalleryTags(ctx, frontSectionGalleryTags(st.FrontSections))
-		if err != nil {
-			return nil, err
-		}
-		if len(tags) > 0 {
-			if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteMediaPushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-				c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
-			}
-		}
-		// 設定反映では、撮影日時の古い写真へのタグ付けも反映するため、タグが付いた画像の記録を全件送る。
-		_, err = s.pushRemoteMedia(ctx, cfg, tags, 0)
-		if err != nil {
-			// 理由は結果コードから lang の言葉で引く（公開サーバーの応答の文言はログにだけ残す）。
-			// このPCの読み込みの失敗など remoteError でないときは、このPCのデータの問題として伝える。
-			var re *remoteError
-			reason := i18n.Translate(lang, "remote_error_local")
-			if errors.As(err, &re) {
-				reason = remoteErrorText(lang, re.Status, syncResultCode(re.Status, re.Code))
-			}
-			c.Logger().Warnf("remote settings push: gallery media: %v", err)
-			s.clearRemoteDirty(c, dirtyRev, remoteDirtyGeneral, remoteDirtyTheme, remoteDirtyStructure)
-			fail := &settingsPushResult{status: http.StatusBadGateway, Partial: true,
-				Message: i18n.Translate(lang, "remote_push_gallery_failed", reason)}
-			if re != nil {
-				fail.RemoteStatus = re.Status
-			}
-			return fail, nil
-		}
-	}
-	s.clearRemoteDirty(c, dirtyRev, remoteDirtyKinds...)
-	return &settingsPushResult{status: http.StatusOK, Message: msg, Settings: &out.Settings, ThemePackage: out.ThemePackage}, nil
 }

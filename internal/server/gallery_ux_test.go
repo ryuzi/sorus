@@ -21,12 +21,10 @@ import (
 
 // フォトギャラリーの初心者向けの使い勝手（gallery-ux-and-stats.md §1 の P1〜P5）の試験。
 
-// resetRemoteDirty は未反映の記録を消す（次の操作で記録されるかを確かめるため）。
+// resetRemoteDirty は未反映の画像の記録を消す（次の操作で記録されるかを確かめるため）。
 func resetRemoteDirty(t *testing.T, e *testEnv) {
 	t.Helper()
-	e.server.remoteDirtyMu.Lock()
-	defer e.server.remoteDirtyMu.Unlock()
-	if err := e.server.saveRemoteDirtyLocked(nil); err != nil {
+	if _, err := e.db.Exec(`DELETE FROM settings WHERE key = ?`, remoteSettingDirty); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -34,8 +32,8 @@ func resetRemoteDirty(t *testing.T, e *testEnv) {
 // expectMediaDirty は「フォトギャラリー／メディア」が未反映として記録されているか（want）を確かめる。
 func expectMediaDirty(t *testing.T, e *testEnv, want bool, step string) {
 	t.Helper()
-	if got := slices.Contains(e.server.remoteDirty(), remoteDirtyMedia); got != want {
-		t.Errorf("%s: media dirty = %v, want %v (dirty = %v)", step, got, want, e.server.remoteDirty())
+	if got := slices.Contains(e.server.remoteDirty(t.Context()), remoteDirtyMedia); got != want {
+		t.Errorf("%s: media dirty = %v, want %v (dirty = %v)", step, got, want, e.server.remoteDirty(t.Context()))
 	}
 }
 
@@ -137,8 +135,8 @@ func TestMediaChangesWithoutRemoteDoNotMarkDirty(t *testing.T) {
 	res := bulkTags(t, adm, `{"media_ids":["`+m.ID+`"],"add_tags":["学校"]}`)
 	expectStatus(t, res, http.StatusOK)
 	decodeJSON(t, res.Body, &bulk)
-	if bulk.RemoteDirty || len(env.server.remoteDirty()) != 0 {
-		t.Errorf("remote_dirty = %v, dirty = %v without a public server", bulk.RemoteDirty, env.server.remoteDirty())
+	if bulk.RemoteDirty || len(env.server.remoteDirty(t.Context())) != 0 {
+		t.Errorf("remote_dirty = %v, dirty = %v without a public server", bulk.RemoteDirty, env.server.remoteDirty(t.Context()))
 	}
 }
 
@@ -195,7 +193,7 @@ func TestRemoteSettingsPushClearsMediaDirty(t *testing.T) {
 			setGalleryFormField(form, "tag", "学校")
 			expectRedirect(t, adm.postForm("/admin/settings/structure", form), "/admin/settings/structure")
 			expectStatus(t, bulkTags(t, adm, `{"media_ids":["`+m.ID+`"],"add_tags":["学校"]}`), http.StatusOK)
-			if got := env.local.server.remoteDirty(); !reflect.DeepEqual(got, []string{remoteDirtyStructure, remoteDirtyMedia}) {
+			if got := env.local.server.remoteDirty(t.Context()); !reflect.DeepEqual(got, []string{remoteDirtyStructure, remoteDirtyMedia}) {
 				t.Fatalf("dirty before push = %v", got)
 			}
 
@@ -206,7 +204,7 @@ func TestRemoteSettingsPushClearsMediaDirty(t *testing.T) {
 			res := adm.postJSON("/admin/remote/settings/push", nil, &out)
 			if !fail {
 				expectStatus(t, res, http.StatusOK)
-				if got := env.local.server.remoteDirty(); len(got) != 0 {
+				if got := env.local.server.remoteDirty(t.Context()); len(got) != 0 {
 					t.Errorf("dirty after push = %v, want none", got)
 				}
 				if n := env.remote.countRows(`SELECT COUNT(*) FROM media WHERE id = ? AND ai_tags = '学校'`, m.ID); n != 1 {
@@ -218,7 +216,7 @@ func TestRemoteSettingsPushClearsMediaDirty(t *testing.T) {
 			if !out.Partial || !strings.Contains(out.Message, "フォトギャラリーの画像を反映できませんでした") {
 				t.Errorf("push = %+v", out)
 			}
-			if got := env.local.server.remoteDirty(); !reflect.DeepEqual(got, []string{remoteDirtyMedia}) {
+			if got := env.local.server.remoteDirty(t.Context()); !reflect.DeepEqual(got, []string{remoteDirtyMedia}) {
 				t.Errorf("dirty after partial push = %v, want only media", got)
 			}
 		})
@@ -364,7 +362,7 @@ func TestRemotePushRemovesUntaggedAndDeletedGalleryMedia(t *testing.T) {
 		if strings.Contains(out.Message, "フォトギャラリー") {
 			t.Errorf("%s: push message = %q", step, out.Message)
 		}
-		if dirty := env.local.server.remoteDirty(); len(dirty) != 0 {
+		if dirty := env.local.server.remoteDirty(t.Context()); len(dirty) != 0 {
 			t.Errorf("%s: dirty after push = %v", step, dirty)
 		}
 	}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
@@ -221,6 +223,8 @@ type headlessView struct {
 	// Preview はデスクトップモードで確認に使うページを設定できるかを表す。
 	Preview bool
 	Errors  []string
+	// Opened はフォームの opened（openedValues。「読者が見るサイト」だけ）。
+	Opened string
 	// Summary は公開先の画面と同じ状態の行。外部表示の切り替えが反映されたかもこれで決める。
 	Summary publishSummaryView
 }
@@ -228,6 +232,7 @@ type headlessView struct {
 const headlessSettingsURL = "/admin/publish/headless"
 
 func (s *Server) handleHeadlessSettingsPage(c echo.Context) error {
+	s.refreshSiteSettings(c.Request().Context())
 	return s.render(c, http.StatusOK, "publish_headless", pageTitle(c, "headless_title"), s.headlessViewFor(c))
 }
 
@@ -240,6 +245,7 @@ func (s *Server) headlessViewFor(c echo.Context) headlessView {
 		Preview:         s.cfg.Desktop,
 	}
 	v.ExternalSaved = v.ExternalSiteURL != ""
+	v.Opened = openedValues(map[string]string{settingExternalSiteURL: v.ExternalSiteURL})
 	method := s.activePublishMethod()
 	if method == publishMethodRemote {
 		v.BackURL = "/admin/settings/remote"
@@ -273,32 +279,40 @@ func publicSiteOrigin(site string) bool {
 
 // handleHeadlessSave は「ほかのサイトやアプリで使う」を保存する（POST /admin/publish/headless）。
 // 通知先 URL が空なら保存済みの値を残し、clear_deploy_hook で消す。入力に誤りがあれば何も保存せず、
-// 専用画面に誤りを表示する。公開サーバーに接続中は、同期対象の設定が変わったときに基本設定を未反映として記録する。
+// 専用画面に誤りを表示する。
+//
+// 公開サイトの設定を変えられない PC（siteSettingsReadOnly）では「確認に使うページ」だけを保存し、公開サイトの設定が送られてきたら断る。
 func (s *Server) handleHeadlessSave(c echo.Context) error {
+	readOnly := s.siteSettingsReadOnly()
+	if readOnly && (formHas(c, "external_site_url") || formHas(c, "deploy_hook_url") || formHas(c, "clear_deploy_hook")) {
+		return errSiteSettingsReadOnly(c)
+	}
 	in := struct{ hook, site, preview string }{
 		hook:    strings.TrimSpace(c.FormValue("deploy_hook_url")),
 		site:    strings.TrimSpace(c.FormValue("external_site_url")),
 		preview: strings.TrimSpace(c.FormValue("external_preview_url")),
 	}
 	var errs []string
-	hook := s.getSetting(settingDeployHookURL, "")
+	values := make(map[string]string) // 公開サーバーとそろえる項目のうち、この画面で入れたもの。
 	if c.FormValue("clear_deploy_hook") != "" {
-		hook = ""
+		values[settingDeployHookURL] = ""
 	}
 	if in.hook != "" {
 		u, err := normalizeDeployHookURL(in.hook)
 		if err != nil {
 			errs = append(errs, localizedMessage(c, deployHookErrorKey(err)))
 		}
-		hook = u
+		values[settingDeployHookURL] = u
 	}
-	site := ""
+	if !readOnly {
+		values[settingExternalSiteURL] = ""
+	}
 	if in.site != "" {
 		u, err := s.checkExternalSiteURL(c, in.site, s.getSetting("base_url", s.getBaseURL()))
 		if err != nil {
 			errs = append(errs, localizedMessage(c, externalSiteErrorKey(err)))
 		}
-		site = u
+		values[settingExternalSiteURL] = u
 	}
 	// 「確認に使うページ」はデスクトップモードの画面にだけ出す。それ以外では保存済みの値を変えない。
 	preview := s.getSetting(settingExternalPreviewURL, "")
@@ -315,26 +329,16 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 	if len(errs) > 0 {
 		v := s.headlessViewFor(c)
 		v.ExternalSiteURL, v.PreviewURL, v.Errors = in.site, in.preview, errs
+		v.Opened = cmp.Or(c.FormValue("opened"), v.Opened)
 		return s.renderError(c, http.StatusUnprocessableEntity, "publish_headless", pageTitle(c, "headless_title"),
 			localizedMessage(c, "publish_err_check_input"), v)
 	}
-	before := [2]string{s.getSetting(settingDeployHookURL, ""), s.externalSiteURL()}
-	tx, err := s.db.Beginx()
-	if err != nil {
+	if _, err := s.saveOpenedSettings(c.Request().Context(), c.FormValue("opened"), values, func() map[string]string {
+		return map[string]string{settingDeployHookURL: s.getSetting(settingDeployHookURL, ""), settingExternalSiteURL: s.externalSiteURL()}
+	}, func(tx *sqlx.Tx, _ map[string]string) error {
+		return upsertSetting(tx, settingExternalPreviewURL, preview)
+	}); err != nil {
 		return err
-	}
-	defer tx.Rollback()
-	for key, value := range map[string]string{settingDeployHookURL: hook, settingExternalSiteURL: site,
-		settingExternalPreviewURL: preview} {
-		if err := upsertSetting(tx, key, value); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if before != [2]string{hook, site} {
-		s.markRemoteDirty(c, remoteDirtyGeneral)
 	}
 	return c.Redirect(http.StatusSeeOther, headlessSettingsURL+"?flash=headless_saved")
 }

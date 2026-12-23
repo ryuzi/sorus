@@ -25,8 +25,9 @@ import (
 // ものを1つにする（linkCategories）。
 //
 //   - 作成は記事と一緒に届く（syncArticleCategory）。公開サーバーにあるカテゴリの内容は変えない。
-//   - 変更と消去は、管理者の「公開サーバーへ反映する」で届く（applyCategoryChanges）。この PC で変えたものだけを送る。
-//   - 公開サーバーのカテゴリは、参加・定期の同期・反映の応答で PC に届く（syncCategories → alignCategories）。
+//   - 変更と消去は、管理者の「公開サーバーへ反映する」で届く（applyCategoryChanges）。この PC で変えたものだけを送り、ほかの PC も
+//     変えていれば尋ねる（settings_sync.go の checkCategoryConflicts）。
+//   - 公開サーバーのカテゴリは、設定と同じ機会に PC に届く（syncCategories → alignCategories）。
 //
 // PC が覚える記録と、何が未反映かは remote_categories.go。
 
@@ -133,17 +134,13 @@ func linkCategories(rows []managedCategory, incoming []SyncCategory) []int {
 
 // mergeCategory は、c のうち base から変えた項目を残し、ほかの項目と ID を theirs の値にする。
 func mergeCategory(c, base, theirs SyncCategory) SyncCategory {
-	pick := func(value, base, theirs string) string {
-		if value != base {
-			return value
+	out := theirs
+	for _, f := range categoryFields {
+		if mine := *f.value(&c); mine != *f.value(&base) {
+			*f.value(&out) = mine
 		}
-		return theirs
 	}
-	return SyncCategory{
-		UID: theirs.UID, Slug: pick(c.Slug, base.Slug, theirs.Slug), Name: pick(c.Name, base.Name, theirs.Name),
-		Description: pick(c.Description, base.Description, theirs.Description),
-		NameEn:      pick(c.NameEn, base.NameEn, theirs.NameEn), DescriptionEn: pick(c.DescriptionEn, base.DescriptionEn, theirs.DescriptionEn),
-	}
+	return out
 }
 
 // categoryEdit は、カテゴリ1件の今の内容 from と書く内容 to。id が 0 なら新しく作り、writeCategories が id を入れる。
@@ -270,24 +267,24 @@ const maxCategoryUIDBytes = 1000
 
 // syncArticleCategory は、記事と一緒に届いたカテゴリ（ID が uid、内容が content）の ID を返す。公開サーバーにあれば、内容は変えずに
 // そのまま使う。消したカテゴリは作り直さず、未分類にする。公開サーバーにまだ無ければ content で作る。記事を保存するトランザクション
-// q の中で呼ぶ（記事を保存できなければ、カテゴリも残らない）。
-func syncArticleCategory(ctx context.Context, q dbConn, uid string, content *SyncCategory) (int64, error) {
-	var id int64
-	err := sqlx.GetContext(ctx, q, &id, `SELECT id FROM categories WHERE uid = ?`, uid)
+// q の中で呼ぶ（記事を保存できなければ、カテゴリも残らない）。created は、この記事のために作ったか。
+func syncArticleCategory(ctx context.Context, q dbConn, uid string, content *SyncCategory) (id int64, created bool, err error) {
+	err = sqlx.GetContext(ctx, q, &id, `SELECT id FROM categories WHERE uid = ?`, uid)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return id, err
+		return id, false, err
 	}
 	if content == nil || content.UID != uid {
-		return defaultCategoryID(ctx, q)
+		id, err = defaultCategoryID(ctx, q)
+		return id, false, err
 	}
 	if err := validateSyncCategory(*content); err != nil {
-		return 0, syncCategoryError(err)
+		return 0, false, syncCategoryError(err)
 	}
 	saved, _, err := applyCategoryChanges(ctx, q, []SyncCategoryChange{{SyncCategory: *content, Base: *content}})
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return saved[0].ID, nil
+	return saved[0].ID, saved[0].UID == uid, nil
 }
 
 // validateCategoryChanges は sync_settings のカテゴリの変更を、管理画面のカテゴリ設定と同じ決まりで検査する。

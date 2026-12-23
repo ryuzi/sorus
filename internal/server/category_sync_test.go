@@ -179,8 +179,8 @@ func TestCategorySyncArrivesWithPublishedArticle(t *testing.T) {
 }
 
 // 書き手の提出と下書きでも新しいカテゴリが届く。公開サーバーにあるカテゴリの内容は、書き手の PC と違っても変えない。名前が
-// 別のカテゴリに使われていれば「名前 (スラッグ)」で作る。反映できない書き手の PC では、公開サーバーにあるカテゴリと内容が違うものだけを
-// 未反映に数える（この PC だけのカテゴリは記事と一緒に届く）。
+// 別のカテゴリに使われていれば「名前 (スラッグ)」で作る。設定を反映できない書き手の PC のカテゴリは、次の同期で公開サーバーと同じになる
+// （この PC だけのカテゴリは記事と一緒に届く）。
 func TestCategorySyncWriterSendKeepsServerCategories(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
@@ -212,14 +212,9 @@ func TestCategorySyncWriterSendKeepsServerCategories(t *testing.T) {
 		}
 		expectInSync(t, e, id)
 	}
-	// 名前の重なるカテゴリは、次の同期で PC でも同じ名前になる。
 	syncPC(t, e)
 	expectCategories(t, e.local.db, categoryLine("kenkyu", "研究 (kenkyu)", "PC だけのカテゴリ", "", ""),
-		categoryLine("news", "お知らせ", "PC の説明", "", ""), categoryLine("research", "研究", "", "", ""), categoryLine("travel", "旅行", "旅の記録", "", ""))
-	expectDirty(t, e, "category") // 公開サーバーと内容の違う news だけ。
-	if _, err := e.local.db.Exec(`UPDATE categories SET name = 'ニュース', description = '公開サーバーの説明' WHERE slug = 'news'`); err != nil {
-		t.Fatal(err)
-	}
+		categoryLine("news", "ニュース", "公開サーバーの説明", "", ""), categoryLine("research", "研究", "", "", ""), categoryLine("travel", "旅行", "旅の記録", "", ""))
 	expectDirty(t, e, "")
 }
 
@@ -491,7 +486,7 @@ func TestCategorySyncJoinImportsCategories(t *testing.T) {
 		}
 	}
 	e.configure("root", auth.RoleAdmin)
-	if err := e.local.server.FetchSettingsFromRemote(t.Context()); err != nil {
+	if err := e.local.server.SyncSettingsFromRemote(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	expectCategories(t, e.local.db, categoryLine("news", "お知らせ", "新着情報", "News", "What is new"),
@@ -501,7 +496,7 @@ func TestCategorySyncJoinImportsCategories(t *testing.T) {
 	// 反映していない変更があるカテゴリは、取り込みで上書きしない。
 	adm := e.local.loggedIn(admin)
 	editCategoryOnPC(t, adm, e.local.db, "news", fullCategoryValues("ニュース", "news", "新着情報", "News", "What is new"))
-	if err := e.local.server.FetchSettingsFromRemote(t.Context()); err != nil {
+	if err := e.local.server.SyncSettingsFromRemote(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	expectCategories(t, e.local.db, categoryLine("news", "ニュース", "新着情報", "News", "What is new"),
@@ -562,7 +557,7 @@ func TestCategorySyncReceiveKeepsPendingChanges(t *testing.T) {
 }
 
 // スラッグを変えたら、サイト構成のそのカテゴリへのリンク（メニュー・フッター・トップのボタン。英語ページの URL も）と記事一覧の
-// 表示する記事を新しいスラッグに直し、サイト構成も未反映にする。反映すると公開サーバーでも同じになる。
+// 表示する記事を新しいスラッグに直す。公開サーバーも自分の構成を同じ決まりで直すため、サイト構成は未反映にならない。
 func TestCategorySyncSlugChangeFixesSiteStructure(t *testing.T) {
 	t.Parallel()
 	e, adm := newCategoryEnv(t)
@@ -585,9 +580,8 @@ func TestCategorySyncSlugChangeFixesSiteStructure(t *testing.T) {
 	expectDirty(t, e, "")
 
 	editCategoryOnPC(t, adm, e.local.db, "news-2", categoryValues("別の話", "news-2", ""))
-	expectDirty(t, e, "category") // 名前だけの変更ではサイト構成は変わらない。
 	editCategoryOnPC(t, adm, e.local.db, "news", categoryValues("お知らせ", "topics", ""))
-	expectDirty(t, e, "category,structure")
+	expectDirty(t, e, "category")
 	want := structure("topics")
 	expectStructure := func(where string, s *Server) {
 		t.Helper()
@@ -622,8 +616,9 @@ func TestCategorySyncDefaultCategory(t *testing.T) {
 	expectCategories(t, e.remote.db, categoryLine("misc", "その他", "", "Other", ""))
 	expectInSync(t, e, id)
 
-	expectSyncStatus(t, e.remote.call(e.remote.token("root", auth.RoleAdmin), map[string]any{"action": SyncActionSyncSettings,
-		"settings": map[string]any{"category_changes": []map[string]any{{"id": categoryUID(t, e.remote.db, "misc"), "deleted": true}}}}), http.StatusOK)
+	misc := SyncCategory{UID: categoryUID(t, e.remote.db, "misc"), Slug: "misc", Name: "その他", NameEn: "Other"}
+	expectSyncStatus(t, e.remote.call(e.remote.token("root", auth.RoleAdmin), SyncRequest{Action: SyncActionSyncSettings,
+		Settings: &SyncSettings{CategoryChanges: []SyncCategoryChange{{SyncCategory: misc, Base: misc, Deleted: true}}}}), http.StatusOK)
 	expectCategories(t, e.remote.db, categoryLine("misc", "その他", "", "Other", ""))
 	if got := articleCategory(t, e.remote.db, id); got != "misc" {
 		t.Errorf("article of the default category is in %q", got)

@@ -10,6 +10,7 @@
       {{range $d.Errors}}<p role="alert" class="notice notice-error mb-3">{{.}}</p>{{end}}
       <form method="post" action="/admin/settings/categories/{{$d.Category.ID}}/edit" class="grid gap-4 rounded-xl border border-neutral-200 bg-white p-6 shadow-sm" data-dirty-guard>
         <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+        <input type="hidden" name="opened" value="{{$d.Opened}}">
         <div{{if $.MultilingualEnabled}} class="grid gap-4 sm:grid-cols-2"{{end}}>
           <label class="grid gap-1 text-sm">{{.T "category_name"}}
             <input id="category-name" name="name" value="{{$d.Form.Name}}" required maxlength="100" class="rounded-lg border border-neutral-300 px-3 py-2">

@@ -80,8 +80,9 @@ func TestSetupInviteJoinsAndSyncs(t *testing.T) {
 	if count := local.countRows("SELECT COUNT(*) FROM articles"); count != 1 {
 		t.Errorf("article count = %d, want only the synced article", count)
 	}
-	if got := local.setting(settingFrontSections); got != "[]" {
-		t.Errorf("front sections = %q, want empty starter", got)
+	// 公開サイトの設定は公開サーバーから受け取るため、この PC の始めの内容は作らない。
+	if n := local.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingFrontSections); n != 0 {
+		t.Error("the setup wrote a starter front page on an invited PC")
 	}
 	dashboard := c.get(loc)
 	expectStatus(t, dashboard, http.StatusOK)
@@ -164,18 +165,14 @@ func TestSetupInviteErrorsKeepForm(t *testing.T) {
 func TestRemoteJoinFromSettingsStartsInitialSync(t *testing.T) {
 	t.Parallel()
 	env := newInviteRemoteEnv(t)
-	want := map[string]string{
-		"site_name": "My Blog", "site_name_en": "My English Blog",
-		"site_description": "ローカルサイトの説明", "site_description_en": "Local site description",
-		"copyright": "My Blog", "analytics_tag": `<script src="https://example.com/analytics.js"></script>`,
-		settingMultilingualEnabled: "1", settingShowAuthor: "1", settingOGImageDesign: "editorial",
+	// 設定を反映できない編集者の招待では、公開サイトの設定は公開サーバーのものになる（公開サーバーで設定していない項目も）。
+	for key, value := range map[string]string{"site_name": "My Blog", "site_description": "ローカルサイトの説明", "copyright": "My Blog"} {
+		changeSetting(t, env.local.server, key, value)
 	}
+	want := map[string]string{"site_name": "公開サイト", settingOGImageDesign: "editorial"}
 	for key, value := range want {
-		if err := upsertSetting(env.local.db, key, value); err != nil {
-			t.Fatal(err)
-		}
+		changeSetting(t, env.remote.server, key, value)
 	}
-	env.local.server.setSiteName(want["site_name"])
 	id := seedArticle(t, env.remote.db, article.Article{
 		Title: "公開記事", Slug: "from-public", ContentMarkdown: "公開された本文",
 		Status: article.StatusPublished, PublishedAt: ago(time.Hour),
@@ -189,6 +186,9 @@ func TestRemoteJoinFromSettingsStartsInitialSync(t *testing.T) {
 		if got := env.local.setting(key); got != value {
 			t.Errorf("local %s after joining from settings = %q, want %q", key, got, value)
 		}
+	}
+	if n := env.local.countRows(`SELECT COUNT(*) FROM settings WHERE key IN ('site_description', 'copyright')`); n != 0 {
+		t.Errorf("%d settings that never reach the public server remain", n)
 	}
 	if got := env.local.server.getSiteName(); got != want["site_name"] {
 		t.Errorf("in-memory site name after joining from settings = %q, want %q", got, want["site_name"])

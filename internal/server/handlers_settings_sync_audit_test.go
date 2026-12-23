@@ -241,13 +241,10 @@ func TestAudit_M3_SyncSettingsAtomicTransaction(t *testing.T) {
 	initialName := env.server.getSiteName()
 	badCards := []string{"card1", "card2", "card3", "card4", "card5", "card6", "card7"} // 6枚超過でエラー
 
-	strPtr := func(s string) *string { return &s }
 	req := SyncRequest{
 		Action: SyncActionSyncSettings,
-		Settings: &SyncSettings{
-			SiteName:      strPtr("New Site Name Attempt"),
-			FrontSections: &[]FrontSection{{Type: FrontSectionCards, Pages: badCards}},
-		},
+		Settings: changeSettings(t, env.server, "site_name", "New Site Name Attempt",
+			settingFrontSections, frontSectionsValue(FrontSection{Type: FrontSectionCards, Pages: badCards})),
 	}
 	rec := env.call(adminTok, req)
 	// サイト構成のバリデーションエラーで 422 になるはず
@@ -358,18 +355,13 @@ func TestAudit_L3_SyncThemeMuLock(t *testing.T) {
 
 	// themeMu を事前に保持している間、同期 API のテーマ更新はブロックされ、
 	// themeMu を解放すると完了する。
+	settings := changeSettings(t, env.server, "theme", "docs")
 	env.server.themeMu.Lock()
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		req := SyncRequest{
-			Action: SyncActionSyncSettings,
-			Settings: &SyncSettings{
-				Theme: strPtr("docs"),
-			},
-		}
-		rec := env.call(adminTok, req)
+		rec := env.call(adminTok, SyncRequest{Action: SyncActionSyncSettings, Settings: settings})
 		expectSyncStatus(t, rec, http.StatusOK)
 	}()
 

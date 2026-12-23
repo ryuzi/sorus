@@ -35,15 +35,18 @@ func (s *Server) mcpSiteStructure(ctx context.Context) (mcp.SiteStructure, error
 }
 
 // mcpUpdateSiteStructure はサイト構成の指定された項目を置き換え、管理画面・同期 API と同じ検査（validateSiteStructure）を
-// 通して保存する。保存後は管理画面の保存と同じく、公開サーバーへ未反映として記録し、静的サイトへの反映の設定に従って反映する。
+// 通して保存する。保存後は管理画面の保存と同じく、静的サイトへの反映の設定に従って反映する。
 // 参照先の無い・未公開の項目は保存したうえで、管理画面と同じ警告の文を返す。
 func (s *Server) mcpUpdateSiteStructure(ctx context.Context, upd mcp.SiteStructureUpdate) (mcp.SiteStructure, []string, error) {
-	st := s.loadSiteStructure(ctx)
+	var st SiteStructure
+	values := make(map[string]string) // 指定された項目の値。
 	if upd.SiteMenu != nil {
 		st.Menu = fromMCPMenu(*upd.SiteMenu)
+		values[settingSiteMenu] = st.value(settingSiteMenu)
 	}
 	if upd.SiteFooterMenu != nil {
 		st.FooterMenu = fromMCPMenu(*upd.SiteFooterMenu)
+		values[settingSiteFooterMenu] = st.value(settingSiteFooterMenu)
 	}
 	if upd.FrontSections != nil {
 		st.FrontSections = make([]FrontSection, 0, len(*upd.FrontSections))
@@ -64,15 +67,15 @@ func (s *Server) mcpUpdateSiteStructure(ctx context.Context, upd mcp.SiteStructu
 			front.trim()
 			st.FrontSections = append(st.FrontSections, front)
 		}
+		values[settingFrontSections] = st.value(settingFrontSections)
 	}
-	if err := s.saveSiteStructure(ctx, st); err != nil {
+	if _, err := s.saveOpenedSettings(ctx, "", values, func() map[string]string { return s.loadSiteStructure(ctx).values() }, nil); err != nil {
 		var se *siteStructureError
 		if errors.As(err, &se) {
 			return mcp.SiteStructure{}, nil, mcp.NewToolError(se.localize(mcp.RequestLang(ctx)))
 		}
 		return mcp.SiteStructure{}, nil, err
 	}
-	s.recordRemoteDirty(s.echo.Logger, remoteDirtyStructure)
 	s.reflectAfterPublish()
 
 	saved := s.loadSiteStructure(ctx)

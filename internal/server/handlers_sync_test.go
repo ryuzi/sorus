@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -566,7 +567,7 @@ func TestSyncAPIPermissions(t *testing.T) {
 				case SyncActionPublishArticle:
 					req = env.latest(publishRequest(reviewID))
 				case SyncActionSyncSettings:
-					req = SyncRequest{Action: action, Settings: &SyncSettings{SiteName: strPtr("変更後 " + string(role))}}
+					req = SyncRequest{Action: action, Settings: changeSettings(t, env.server, "site_name", "変更後 "+string(role))}
 				}
 				rec := env.call(env.token("member-"+string(role), role), req)
 
@@ -635,15 +636,14 @@ func TestSyncAPIRequestValidation(t *testing.T) {
 		{"publish unknown id", publishRequest("0123456789abcdef0123456789abcdef"), http.StatusNotFound},
 		{"publish draft", publishRequest(draftID), http.StatusConflict},
 		{"settings missing", SyncRequest{Action: SyncActionSyncSettings}, http.StatusBadRequest},
-		{"settings empty", SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{}}, http.StatusBadRequest},
 		{"settings base url scheme", SyncRequest{Action: SyncActionSyncSettings,
-			Settings: &SyncSettings{BaseURL: strPtr("javascript:alert(1)")}}, http.StatusUnprocessableEntity},
+			Settings: changeSettings(t, env.server, "base_url", "javascript:alert(1)")}, http.StatusUnprocessableEntity},
 		{"settings base url query", SyncRequest{Action: SyncActionSyncSettings,
-			Settings: &SyncSettings{BaseURL: strPtr("https://example.com/?a=b")}}, http.StatusUnprocessableEntity},
+			Settings: changeSettings(t, env.server, "base_url", "https://example.com/?a=b")}, http.StatusUnprocessableEntity},
 		{"settings unknown theme", SyncRequest{Action: SyncActionSyncSettings,
-			Settings: &SyncSettings{Theme: strPtr("no-such-theme")}}, http.StatusUnprocessableEntity},
+			Settings: changeSettings(t, env.server, "theme", "no-such-theme")}, http.StatusUnprocessableEntity},
 		{"settings too long", SyncRequest{Action: SyncActionSyncSettings,
-			Settings: &SyncSettings{SiteName: strPtr(strings.Repeat("長", maxSettingRunes+1))}}, http.StatusUnprocessableEntity},
+			Settings: changeSettings(t, env.server, "site_name", strings.Repeat("長", maxSettingRunes+1))}, http.StatusUnprocessableEntity},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1098,48 +1098,24 @@ func TestSyncAPISyncSettings(t *testing.T) {
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
 
-	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{
-		SiteName:        strPtr("  同期したメディア "),
-		SiteDescription: strPtr("学生が運営するメディア"),
-		BaseURL:         strPtr("https://media.example.ac.jp/"),
-		Copyright:       strPtr("(c) 2026 Example University"),
-		AnalyticsTag:    strPtr(`<script async src="https://analytics.example.com/a.js"></script>`),
-		Theme:           strPtr("magazine"),
-	}})
+	const tag = `<script async src="https://analytics.example.com/a.js"></script>`
+	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server,
+		"site_name", "  同期したメディア ", "site_description", "学生が運営するメディア", "base_url", "https://media.example.ac.jp/",
+		"copyright", "(c) 2026 Example University", "analytics_tag", tag, "theme", "magazine")})
 	expectSyncStatus(t, rec, http.StatusOK)
 	res := decodeSync[SyncSettingsResponse](t, rec)
-	want := SyncSettingsValues{
-		SiteName:        "同期したメディア",
-		SiteDescription: "学生が運営するメディア",
-		BaseURL:         "https://media.example.ac.jp",
-		Copyright:       "(c) 2026 Example University",
-		AnalyticsTag:    `<script async src="https://analytics.example.com/a.js"></script>`,
-		Theme:           "magazine",
-		SiteMenu:        []MenuItem{},
-		// フッターのサイトマップは、知っていることを伝えるため空でも空の配列で返す。
-		SiteFooterMenu: &[]MenuItem{},
-		FrontSections:  []FrontSection{{Type: FrontSectionArticleList}},
-		// 多言語対応は送っていないため、英語の記事の無い新しいサイトの既定（OFF）のまま返す。
-		MultilingualEnabled: boolPtr(false),
-		ShowAuthor:          boolPtr(false),
-		// OGP 画像のデザインは送っていないため、既定（clean）のまま返す。
-		OGImageDesign: strPtr("clean"),
-		// AI 機能の ON/OFF は送っていないため、公開サーバーの既定（ON）のまま返す（受け取れる公開サーバーであることも伝わる）。
-		AIEnabled: boolPtr(true),
-		// 「読者が見るサイト」「公開したら知らせる URL」は送っていないため、未設定のまま返す（知らせる URL は有無だけ）。
-		ExternalSiteURL: strPtr(""),
-		DeployHookSet:   boolPtr(false),
+	// 公開サーバーの状態には、設定してある項目だけを入れる。
+	want := map[string]string{"site_name": "同期したメディア", "site_description": "学生が運営するメディア", "base_url": "https://media.example.ac.jp",
+		"copyright": "(c) 2026 Example University", "analytics_tag": tag, "theme": "magazine"}
+	if res.Action != SyncActionSyncSettings || res.State == nil || !maps.Equal(res.State.Settings, want) {
+		t.Errorf("response = %+v, want the settings %v", res.State, want)
 	}
-	if res.Action != SyncActionSyncSettings || !reflect.DeepEqual(res.Settings, want) {
-		t.Errorf("response = %+v, want %+v", res, want)
-	}
-	for key, value := range map[string]string{"site_name": want.SiteName, "site_description": want.SiteDescription,
-		"base_url": want.BaseURL, "copyright": want.Copyright, "analytics_tag": want.AnalyticsTag, "theme": want.Theme} {
+	for key, value := range want {
 		if got := env.setting(key); got != value {
 			t.Errorf("settings[%s] = %q, want %q", key, got, value)
 		}
 	}
-	if cfg := env.server.cfg; cfg.SiteName != want.SiteName || cfg.SiteDescription != want.SiteDescription || cfg.BaseURL != want.BaseURL {
+	if cfg := env.server.cfg; cfg.SiteName != want["site_name"] || cfg.SiteDescription != want["site_description"] || cfg.BaseURL != want["base_url"] {
 		t.Errorf("in-memory config not updated: %q %q %q", cfg.SiteName, cfg.SiteDescription, cfg.BaseURL)
 	}
 	home := env.get("/")
@@ -1147,30 +1123,30 @@ func TestSyncAPISyncSettings(t *testing.T) {
 	expectContains(t, home.Body.String(), "同期したメディア")
 
 	t.Run("partial update keeps other settings", func(t *testing.T) {
-		rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{Copyright: strPtr("(c) 2027")}})
+		rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, "copyright", "(c) 2027")})
 		expectSyncStatus(t, rec, http.StatusOK)
-		res := decodeSync[SyncSettingsResponse](t, rec)
-		if res.Settings.Copyright != "(c) 2027" || res.Settings.SiteName != want.SiteName || res.Settings.Theme != want.Theme {
-			t.Errorf("settings = %+v", res.Settings)
+		want["copyright"] = "(c) 2027"
+		if got := decodeSync[SyncSettingsResponse](t, rec).State.Settings; !maps.Equal(got, want) {
+			t.Errorf("settings = %v, want %v", got, want)
 		}
 	})
 
 	t.Run("theme outside the catalog is rejected", func(t *testing.T) {
 		// 廃止した mono も、管理画面・エクスポートと同じく 422 で拒否し、公開サーバーの更新を案内する。
 		for _, bad := range []string{"mono", "minimal", "editorial", "../news", "NEWS"} {
-			rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{Theme: strPtr(bad)}})
+			rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, "theme", bad)})
 			expectSyncStatus(t, rec, http.StatusUnprocessableEntity)
 			if body := rec.Body.String(); !strings.Contains(body, "公開サーバーの SORUS を更新してください") {
 				t.Errorf("theme %q error body = %s", bad, body)
 			}
 		}
-		if got := env.setting("theme"); got != want.Theme {
-			t.Errorf("theme after rejected sync = %q, want %q", got, want.Theme)
+		if got := env.setting("theme"); got != want["theme"] {
+			t.Errorf("theme after rejected sync = %q, want %q", got, want["theme"])
 		}
 	})
 
 	t.Run("empty site name falls back to default", func(t *testing.T) {
-		rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{SiteName: strPtr(" ")}})
+		rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, "site_name", " ")})
 		expectSyncStatus(t, rec, http.StatusOK)
 		if got := env.setting("site_name"); got != DefaultSiteName {
 			t.Errorf("site_name = %q, want %q", got, DefaultSiteName)
@@ -1178,9 +1154,8 @@ func TestSyncAPISyncSettings(t *testing.T) {
 	})
 
 	t.Run("invalid value changes nothing", func(t *testing.T) {
-		rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{
-			Copyright: strPtr("(c) 2030"), BaseURL: strPtr("ftp://media.example.ac.jp"),
-		}})
+		rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server,
+			"copyright", "(c) 2030", "base_url", "ftp://media.example.ac.jp")})
 		expectSyncStatus(t, rec, http.StatusUnprocessableEntity)
 		if got := env.setting("copyright"); got != "(c) 2027" {
 			t.Errorf("copyright = %q after rejected update", got)
@@ -1195,23 +1170,30 @@ func TestSyncAPISyncSettingsSiteOGImage(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
-	sync := func(img *SyncSiteOGImage, other *SyncSettings) *httptest.ResponseRecorder {
+	// sync は画像 img（nil なら変えない。中身が無ければ自動生成の画像に戻す）と、ほかの項目 other（項目と値の並び）を反映する。
+	sync := func(img *SyncSiteOGImage, other ...string) *httptest.ResponseRecorder {
 		t.Helper()
-		in := SyncSettings{}
-		if other != nil {
-			in = *other
+		if img != nil {
+			u := ""
+			if img.Name != "" {
+				u = UploadURLPrefix + img.Name
+			}
+			other = append(other, settingSiteOGImage, u)
 		}
-		in.SiteOGImage = img
-		return env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &in})
+		in := changeSettings(t, env.server, other...)
+		if img != nil && len(img.Data) > 0 {
+			in.SiteOGImage = img
+		}
+		return env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: in})
 	}
 	file := func(u string) string { return filepath.Join(env.uploadDir, strings.TrimPrefix(u, UploadURLPrefix)) }
 
 	first := localImages(t, 1200, 630)[1].Data
 	firstName := siteOGImageName(first)
-	rec := sync(&SyncSiteOGImage{Name: firstName, Data: first}, nil)
+	rec := sync(&SyncSiteOGImage{Name: firstName, Data: first})
 	expectSyncStatus(t, rec, http.StatusOK)
 	firstURL := UploadURLPrefix + firstName
-	if got := decodeSync[SyncSettingsResponse](t, rec).Settings.SiteOGImage; got != firstURL {
+	if got := decodeSync[SyncSettingsResponse](t, rec).State.Settings[settingSiteOGImage]; got != firstURL {
 		t.Errorf("response site_og_image = %q, want %q", got, firstURL)
 	}
 	if got := env.setting(settingSiteOGImage); got != firstURL {
@@ -1225,8 +1207,8 @@ func TestSyncAPISyncSettingsSiteOGImage(t *testing.T) {
 	}
 
 	// 同じ画像を送り直しても、ほかの設定だけを送っても変わらない。
-	expectSyncStatus(t, sync(&SyncSiteOGImage{Name: firstName, Data: first}, nil), http.StatusOK)
-	expectSyncStatus(t, sync(nil, &SyncSettings{Copyright: strPtr("(c) 2027")}), http.StatusOK)
+	expectSyncStatus(t, sync(&SyncSiteOGImage{Name: firstName, Data: first}), http.StatusOK)
+	expectSyncStatus(t, sync(nil, "copyright", "(c) 2027"), http.StatusOK)
 	if got := env.setting(settingSiteOGImage); got != firstURL {
 		t.Errorf("site_og_image = %q after a resend", got)
 	}
@@ -1241,9 +1223,8 @@ func TestSyncAPISyncSettingsSiteOGImage(t *testing.T) {
 		"path traversal":     {SyncSiteOGImage{Name: "../site-og-0123456789abcdef.webp", Data: first}, http.StatusUnprocessableEntity},
 		"name of other data": {SyncSiteOGImage{Name: "site-og-0123456789abcdef.webp", Data: first}, http.StatusUnprocessableEntity},
 		"not webp":           {SyncSiteOGImage{Name: siteOGImageName(png), Data: png}, http.StatusUnsupportedMediaType},
-		"reset with data":    {SyncSiteOGImage{Data: first}, http.StatusUnprocessableEntity},
 	} {
-		rec := sync(&tc.img, &SyncSettings{Copyright: strPtr("(c) 2030")})
+		rec := sync(&tc.img, "copyright", "(c) 2030")
 		if rec.Code != tc.code {
 			t.Errorf("%s: status %d, want %d: %s", name, rec.Code, tc.code, rec.Body.String())
 		}
@@ -1261,7 +1242,7 @@ func TestSyncAPISyncSettingsSiteOGImage(t *testing.T) {
 	// 差し替えると前の画像のファイルを消す。
 	second := localImages(t, 1000, 600)[1].Data
 	secondURL := UploadURLPrefix + siteOGImageName(second)
-	expectSyncStatus(t, sync(&SyncSiteOGImage{Name: siteOGImageName(second), Data: second}, nil), http.StatusOK)
+	expectSyncStatus(t, sync(&SyncSiteOGImage{Name: siteOGImageName(second), Data: second}), http.StatusOK)
 	if got := env.setting(settingSiteOGImage); got != secondURL {
 		t.Errorf("site_og_image = %q, want %q", got, secondURL)
 	}
@@ -1270,13 +1251,13 @@ func TestSyncAPISyncSettingsSiteOGImage(t *testing.T) {
 	}
 
 	// Name が空なら設定とファイルを消し、自動生成の画像に戻す。
-	rec = sync(&SyncSiteOGImage{}, nil)
+	rec = sync(&SyncSiteOGImage{})
 	expectSyncStatus(t, rec, http.StatusOK)
-	if got := decodeSync[SyncSettingsResponse](t, rec).Settings.SiteOGImage; got != "" {
-		t.Errorf("response site_og_image after reset = %q", got)
+	if got, ok := decodeSync[SyncSettingsResponse](t, rec).State.Settings[settingSiteOGImage]; !ok || got != "" {
+		t.Errorf("response site_og_image after reset = %q (set %v), want set and empty", got, ok)
 	}
-	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingSiteOGImage); n != 0 {
-		t.Errorf("site_og_image remains after reset (%d rows)", n)
+	if got := env.setting(settingSiteOGImage); got != "" {
+		t.Errorf("site_og_image after reset = %q", got)
 	}
 	if _, err := os.Stat(file(secondURL)); !os.IsNotExist(err) {
 		t.Errorf("image still exists after reset: %v", err)
@@ -1292,12 +1273,10 @@ func TestSyncAPISyncSettingsShowAuthor(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
-	show := true
-	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{ShowAuthor: &show}})
+	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, settingShowAuthor, "1")})
 	expectSyncStatus(t, rec, http.StatusOK)
-	res := decodeSync[SyncSettingsResponse](t, rec)
-	if res.Settings.ShowAuthor == nil || !*res.Settings.ShowAuthor {
-		t.Errorf("response show_author = %v, want true", res.Settings.ShowAuthor)
+	if got := decodeSync[SyncSettingsResponse](t, rec).State.Settings[settingShowAuthor]; got != "1" {
+		t.Errorf("response show_author = %q, want 1", got)
 	}
 	if got := env.setting(settingShowAuthor); got != "1" {
 		t.Errorf("settings[show_author] = %q, want \"1\"", got)
@@ -1307,14 +1286,13 @@ func TestSyncAPISyncSettingsShowAuthor(t *testing.T) {
 	}
 
 	// ほかの項目だけを送っても変わらない。
-	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{Copyright: strPtr("(c) 2027")}})
+	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, "copyright", "(c) 2027")})
 	expectSyncStatus(t, rec, http.StatusOK)
 	if !env.server.getShowAuthor() || env.setting(settingShowAuthor) != "1" {
 		t.Error("show_author changed by an update without show_author")
 	}
 
-	hide := false
-	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{ShowAuthor: &hide}})
+	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, settingShowAuthor, "0")})
 	expectSyncStatus(t, rec, http.StatusOK)
 	if got := env.setting(settingShowAuthor); got != "0" || env.server.getShowAuthor() {
 		t.Errorf("after hiding: settings = %q, in-memory = %v", got, env.server.getShowAuthor())
@@ -1384,17 +1362,7 @@ func TestRemoteSettingsPushShowAuthor(t *testing.T) {
 			form.Set("show_author", "1")
 		}
 		expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general")
-		var out struct {
-			Message  string             `json:"message"`
-			Settings SyncSettingsValues `json:"settings"`
-		}
-		expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-		if out.Settings.ShowAuthor == nil || *out.Settings.ShowAuthor != show {
-			t.Errorf("show=%v: pushed show_author = %v", show, out.Settings.ShowAuthor)
-		}
-		if strings.Contains(out.Message, "執筆者名") {
-			t.Errorf("show=%v: message mentions an unsupported server: %q", show, out.Message)
-		}
+		pushToServer(t, adm)
 		if got := env.remote.server.getShowAuthor(); got != show {
 			t.Errorf("show=%v: public server ShowAuthor = %v", show, got)
 		}
@@ -1493,26 +1461,25 @@ func TestSyncAPISyncSettingsOGImageDesign(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
-	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{OGImageDesign: strPtr("rich")}})
+	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, settingOGImageDesign, "rich")})
 	expectSyncStatus(t, rec, http.StatusOK)
-	res := decodeSync[SyncSettingsResponse](t, rec)
-	if res.Settings.OGImageDesign == nil || *res.Settings.OGImageDesign != "rich" {
-		t.Errorf("response og_image_design = %v, want rich", res.Settings.OGImageDesign)
+	if got := decodeSync[SyncSettingsResponse](t, rec).State.Settings[settingOGImageDesign]; got != "rich" {
+		t.Errorf("response og_image_design = %q, want rich", got)
 	}
 	if got := env.setting(settingOGImageDesign); got != "rich" {
 		t.Errorf("settings[og_image_design] = %q", got)
 	}
 
-	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{Copyright: strPtr("(c) 2027")}})
+	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, "copyright", "(c) 2027")})
 	expectSyncStatus(t, rec, http.StatusOK)
 	if got := env.setting(settingOGImageDesign); got != "rich" {
 		t.Errorf("og_image_design changed by an update without it: %q", got)
 	}
 
-	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{OGImageDesign: strPtr("neon")}})
+	rec = env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server, settingOGImageDesign, "neon")})
 	expectSyncStatus(t, rec, http.StatusOK)
-	if res := decodeSync[SyncSettingsResponse](t, rec); res.Settings.OGImageDesign == nil || *res.Settings.OGImageDesign != "clean" {
-		t.Errorf("unknown design response = %v", res.Settings.OGImageDesign)
+	if got := decodeSync[SyncSettingsResponse](t, rec).State.Settings[settingOGImageDesign]; got != "clean" {
+		t.Errorf("unknown design response = %q", got)
 	}
 	if got := env.setting(settingOGImageDesign); got != "clean" {
 		t.Errorf("unknown design saved as %q", got)

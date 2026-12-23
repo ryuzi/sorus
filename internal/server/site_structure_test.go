@@ -729,6 +729,7 @@ func TestEmptyStructureKeepsHomeAndNav(t *testing.T) {
 	}
 	compare("never configured")
 	adm := env.loggedIn(admin)
+	saveStructure(t, adm, "研究室")
 	expectRedirect(t, adm.postForm("/admin/settings/structure", structureForm(nil, "")), "/admin/settings/structure?flash=structure_saved")
 	if got := env.setting("site_menu"); got != "[]" {
 		t.Errorf("site_menu = %q, want []", got)

@@ -466,6 +466,9 @@ func (s *Server) loadSiteStructure(ctx context.Context) SiteStructure {
 	return readSiteStructure(ctx, s.db)
 }
 
+// structureSettings はサイト構成を保存する settings のキー（1つが、PC と公開サーバーでそろえる1項目）。
+var structureSettings = []string{settingSiteMenu, settingSiteFooterMenu, settingFrontPage, settingFrontSections}
+
 // readSiteStructure は loadSiteStructure の本体（トランザクションの中からも読む）。
 func readSiteStructure(ctx context.Context, q sqlx.QueryerContext) SiteStructure {
 	var rows []struct {
@@ -477,152 +480,184 @@ func readSiteStructure(ctx context.Context, q sqlx.QueryerContext) SiteStructure
 		return st
 	}
 	for _, r := range rows {
-		switch r.Key {
-		case settingSiteMenu:
-			if json.Unmarshal([]byte(r.Value), &st.Menu) != nil {
-				st.Menu = nil
-			}
-		case settingSiteFooterMenu:
-			if json.Unmarshal([]byte(r.Value), &st.FooterMenu) != nil || len(st.FooterMenu) == 0 {
-				st.FooterMenu = nil
-			}
-		case settingFrontPage:
-			st.FrontPage = strings.TrimSpace(r.Value)
-		case settingFrontSections:
-			if json.Unmarshal([]byte(r.Value), &st.FrontSections) != nil {
-				st.FrontSections = nil
-			} else {
-				for i := range st.FrontSections {
-					section := &st.FrontSections[i]
-					*section = clearUnusedFrontSectionFields(*section)
-					if section.Type == FrontSectionGallery && (section.Layout == "" || !slices.Contains(galleryLayouts, section.Layout)) {
-						section.Layout = galleryLayoutJustified
-					}
-					if section.LinkURL != "" && !validGalleryLinkURL(section.LinkURL) {
-						section.LinkURL = ""
-					}
-					if section.SecondaryURL != "" && !validGalleryLinkURL(section.SecondaryURL) {
-						section.SecondaryURL = ""
-					}
-					if !validFrontSectionText(section.TitleEn, maxGalleryTitleRunes) {
-						section.TitleEn = ""
-					}
-					for _, label := range []*string{&section.LinkLabel, &section.LinkLabelEn, &section.SecondaryLabel, &section.SecondaryLabelEn} {
-						if !validFrontSectionText(*label, maxGalleryLinkLabelRunes) {
-							*label = ""
-						}
-					}
-				}
-			}
-		}
+		st.setSavedValue(r.Key, r.Value)
 	}
-	if st.FrontSections == nil {
-		if st.FrontPage != "" {
-			st.FrontSections = []FrontSection{{Type: FrontSectionHero}, {Type: FrontSectionArticleList}}
-		} else {
-			st.FrontSections = []FrontSection{{Type: FrontSectionArticleList}}
-		}
-	}
+	st.fillFrontSections()
 	return st
 }
 
-// usesNestedMenus はサイト構成が、子項目・見出しのみの項目・フッターのサイトマップ（古い公開サーバーが知らない
-// 機能）を使っているか返す。
-func (st SiteStructure) usesNestedMenus() bool {
-	if len(st.FooterMenu) > 0 {
-		return true
+// decodeList は JSON の配列 raw を、新しい配列に読む（今の値の上に読むと、JSON に無い欄に前の値が残る）。
+func decodeList[T any](raw string) (list []T, ok bool) {
+	if json.Unmarshal([]byte(raw), &list) != nil {
+		return nil, false
 	}
-	return slices.ContainsFunc(st.Menu, func(it MenuItem) bool { return len(it.Children) > 0 || it.Type == MenuItemGroup })
+	return list, true
 }
 
-// saveSiteStructureTx はサイト構成を検査し、指定されたトランザクション内でキーを保存する。記事一覧の表示する記事（article_tag）は
-// カテゴリの名前でも指定できるが、名前は変わるため、ここでスラッグに直して保存する（管理画面・MCP・同期のどこから来ても同じ。
-// どのカテゴリにも合わない値はそのまま保存し、管理画面が警告する）。
-func (s *Server) saveSiteStructureTx(ctx context.Context, tx *sqlx.Tx, st SiteStructure) error {
-	if st.FrontSections == nil {
-		if st.FrontPage != "" {
-			st.FrontSections = []FrontSection{{Type: FrontSectionHero}, {Type: FrontSectionArticleList}}
-		} else {
-			st.FrontSections = []FrontSection{{Type: FrontSectionArticleList}}
+// setValue は settings のキー key の値 raw を読み込む。読めない値なら、その項目を空にして false を返す。
+func (st *SiteStructure) setValue(key, raw string) (ok bool) {
+	switch key {
+	case settingSiteMenu:
+		st.Menu, ok = decodeList[MenuItem](raw)
+	case settingSiteFooterMenu:
+		if st.FooterMenu, ok = decodeList[MenuItem](raw); len(st.FooterMenu) == 0 {
+			st.FooterMenu = nil
 		}
+	case settingFrontPage:
+		st.FrontPage, ok = strings.TrimSpace(raw), true
+	case settingFrontSections:
+		st.FrontSections, ok = decodeList[FrontSection](raw)
+		ok = ok && st.FrontSections != nil
 	}
-	for i := range st.FrontSections {
-		st.FrontSections[i] = clearUnusedFrontSectionFields(st.FrontSections[i])
+	return ok
+}
+
+// setSavedValue は保存済みの値 raw を読み込む。前の版で保存した、今の決まりに合わない欄は空にして、残りを使う。
+func (st *SiteStructure) setSavedValue(key, raw string) bool {
+	if !st.setValue(key, raw) {
+		return false
 	}
-	if err := validateSiteStructure(st); err != nil {
-		return err
+	if key != settingFrontSections {
+		return true
 	}
 	for i := range st.FrontSections {
 		section := &st.FrontSections[i]
-		section.trim()
-		if section.Type == FrontSectionGallery {
-			section.Layout = normalizeGalleryLayout(section.Layout)
-		}
 		*section = clearUnusedFrontSectionFields(*section)
-		if tag := section.ArticleTag; tag != "" {
-			err := tx.GetContext(ctx, &section.ArticleTag, `SELECT slug FROM categories WHERE slug = ? OR name = ? ORDER BY slug = ? DESC LIMIT 1`, tag, tag, tag)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
+		if section.Type == FrontSectionGallery && !slices.Contains(galleryLayouts, section.Layout) {
+			section.Layout = galleryLayoutJustified
+		}
+		for _, link := range []*string{&section.LinkURL, &section.SecondaryURL} {
+			if *link != "" && !validGalleryLinkURL(*link) {
+				*link = ""
+			}
+		}
+		if !validFrontSectionText(section.TitleEn, maxGalleryTitleRunes) {
+			section.TitleEn = ""
+		}
+		for _, label := range []*string{&section.LinkLabel, &section.LinkLabelEn, &section.SecondaryLabel, &section.SecondaryLabelEn} {
+			if !validFrontSectionText(*label, maxGalleryLinkLabelRunes) {
+				*label = ""
 			}
 		}
 	}
-	return writeSiteStructure(ctx, tx, st)
+	return true
 }
 
-// writeSiteStructure は検査済みのサイト構成を保存する。
-func writeSiteStructure(ctx context.Context, q sqlx.ExecerContext, st SiteStructure) error {
-	menu, footer := st.Menu, st.FooterMenu
-	if menu == nil {
-		menu = []MenuItem{}
+// value は settings のキー key に保存する値を返す（空のメニューは []）。
+func (st SiteStructure) value(key string) string {
+	var v any
+	switch key {
+	case settingSiteMenu:
+		v = append([]MenuItem{}, st.Menu...)
+	case settingSiteFooterMenu:
+		v = append([]MenuItem{}, st.FooterMenu...)
+	case settingFrontPage:
+		return st.FrontPage
+	case settingFrontSections:
+		v = append([]FrontSection{}, st.FrontSections...)
 	}
-	if footer == nil {
-		footer = []MenuItem{}
+	raw, _ := json.Marshal(v) // 文字列と数だけの値なので失敗しない。
+	return string(raw)
+}
+
+// fillFrontSections は、トップの構成を一度も設定していなければ、既定の構成にする。
+func (st *SiteStructure) fillFrontSections() {
+	switch {
+	case st.FrontSections != nil:
+	case st.FrontPage != "":
+		st.FrontSections = []FrontSection{{Type: FrontSectionHero}, {Type: FrontSectionArticleList}}
+	default:
+		st.FrontSections = []FrontSection{{Type: FrontSectionArticleList}}
 	}
-	sections := st.FrontSections
-	if sections == nil {
-		sections = []FrontSection{}
+}
+
+// checkSiteStructure はサイト構成を検査し、保存する形にそろえて返す。記事一覧の表示する記事（article_tag）はカテゴリの名前でも指定
+// できるが、名前は変わるため、ここでスラッグに直す（管理画面・MCP・同期のどこから来ても同じ。どのカテゴリにも合わない値はそのまま
+// 残し、管理画面が警告する）。
+func checkSiteStructure(ctx context.Context, q sqlx.QueryerContext, st SiteStructure) (SiteStructure, error) {
+	st.fillFrontSections()
+	st.FrontSections = slices.Clone(st.FrontSections)
+	for i := range st.FrontSections {
+		section := &st.FrontSections[i]
+		section.trim()
+		*section = clearUnusedFrontSectionFields(*section)
 	}
-	mj, err := json.Marshal(menu)
+	if err := validateSiteStructure(st); err != nil {
+		return st, err
+	}
+	for i := range st.FrontSections {
+		section := &st.FrontSections[i]
+		if section.Type == FrontSectionGallery {
+			section.Layout = normalizeGalleryLayout(section.Layout)
+		}
+		if tag := section.ArticleTag; tag != "" {
+			err := sqlx.GetContext(ctx, q, &section.ArticleTag, `SELECT slug FROM categories WHERE slug = ? OR name = ? ORDER BY slug = ? DESC LIMIT 1`, tag, tag, tag)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return st, err
+			}
+		}
+	}
+	return st, nil
+}
+
+// checkStructureItems は、保存済みのサイト構成に values の項目を重ねて検査し、values のサイト構成の値を保存する形に直す。
+func checkStructureItems(ctx context.Context, q sqlx.QueryerContext, values map[string]string) error {
+	st, changed := readSiteStructure(ctx, q), false
+	for _, key := range structureSettings {
+		if value, ok := values[key]; ok {
+			st.setValue(key, value)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	st, err := checkSiteStructure(ctx, q, st)
 	if err != nil {
 		return err
 	}
-	fj, err := json.Marshal(footer)
-	if err != nil {
-		return err
-	}
-	sj, err := json.Marshal(sections)
-	if err != nil {
-		return err
-	}
-	for _, kv := range [][2]string{{settingSiteMenu, string(mj)}, {settingSiteFooterMenu, string(fj)}, {settingFrontPage, st.FrontPage}, {settingFrontSections, string(sj)}} {
-		if _, err := q.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, kv[0], kv[1]); err != nil {
-			return err
+	for _, key := range structureSettings {
+		if _, ok := values[key]; ok {
+			values[key] = st.value(key)
 		}
 	}
 	return nil
 }
 
-// saveSiteStructure はサイト構成を検査し、3つのキーを1つのトランザクションで保存する。
-func (s *Server) saveSiteStructure(ctx context.Context, st SiteStructure) error {
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return err
+// renameStructureCategories は、保存済みのサイト構成のうち、スラッグの変わったカテゴリ（renames は前のスラッグから新しいスラッグ）を
+// 指すものを新しいスラッグに直す。公開サーバーと最後にそろった値の記録（remote_settings）も同じように直し、カテゴリの改名だけで
+// サイト構成が未反映にならないようにする（公開サーバーも、改名を受け取ると自分のサイト構成を直す）。
+func renameStructureCategories(ctx context.Context, q dbConn, renames map[string]string) error {
+	if len(renames) == 0 {
+		return nil
 	}
-	defer tx.Rollback()
-	if err := s.saveSiteStructureTx(ctx, tx, st); err != nil {
-		return err
+	for _, table := range []string{"settings", "remote_settings"} {
+		var rows []struct{ Key, Value string }
+		if err := sqlx.SelectContext(ctx, q, &rows, `SELECT key, value FROM `+table+` WHERE key IN (?, ?, ?)`,
+			settingSiteMenu, settingSiteFooterMenu, settingFrontSections); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			value, changed := renameSettingCategories(r.Key, r.Value, renames)
+			if !changed {
+				continue
+			}
+			if _, err := q.ExecContext(ctx, `UPDATE `+table+` SET value = ? WHERE key = ?`, value, r.Key); err != nil {
+				return err
+			}
+		}
 	}
-	return tx.Commit()
+	return nil
 }
 
-// renameStructureCategories は、保存済みのサイト構成のうち、スラッグの変わったカテゴリ（renames は前のスラッグから新しいスラッグ）を
-// 指すものを新しいスラッグに直す。直したものがあれば true を返す。
-func renameStructureCategories(ctx context.Context, q dbConn, renames map[string]string) (bool, error) {
-	st := readSiteStructure(ctx, q)
-	if !st.renameCategories(renames) {
-		return false, nil
+// renameSettingCategories は、settings のキー key の値 raw のうち、renames のカテゴリを指すものを新しいスラッグに直す。
+// サイト構成でない・直すものが無ければ、raw のまま false を返す。
+func renameSettingCategories(key, raw string, renames map[string]string) (string, bool) {
+	var st SiteStructure
+	if !slices.Contains(structureSettings, key) || !st.setSavedValue(key, raw) || !st.renameCategories(renames) {
+		return raw, false
 	}
-	return true, writeSiteStructure(ctx, q, st)
+	return st.value(key), true
 }
 
 // renameCategories は、メニューとフッターのカテゴリの項目・サイト内のリンク、トップページのボタンのリンク、記事一覧の表示する記事の
@@ -1632,8 +1667,9 @@ type structureSettingsData struct {
 	MaxFrontSections int
 	MaxLabelRunes    int
 	CanPushSettings  bool
-	PushConfirm      string
-	JustSaved        bool
+	// Opened はフォームの opened（openedValues）。
+	Opened    string
+	JustSaved bool
 }
 
 type frontSectionForm struct {
@@ -1648,8 +1684,18 @@ type frontSectionForm struct {
 }
 
 func (s *Server) handleStructureSettings(c echo.Context) error {
+	s.refreshSiteSettings(c.Request().Context())
 	st := s.loadSiteStructure(c.Request().Context())
-	return s.renderStructure(c, http.StatusOK, st, false, "")
+	return s.renderStructure(c, http.StatusOK, st, openedValues(st.values()), false, "")
+}
+
+// values はサイト構成の項目（structureSettings）ごとの値を返す。
+func (st SiteStructure) values() map[string]string {
+	values := make(map[string]string, len(structureSettings))
+	for _, key := range structureSettings {
+		values[key] = st.value(key)
+	}
+	return values
 }
 
 // handleStructureSettingsSave はサイト構成のフォームを受ける。op が add・delete:<i>・up:<i>・down:<i> なら
@@ -1659,6 +1705,9 @@ func (s *Server) handleStructureSettingsSave(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	ctx := c.Request().Context()
+	// 開いたときの値の印は、表示し直しても保存するまで持ち続ける。
+	opened := cmp.Or(c.FormValue("opened"), openedValues(s.loadSiteStructure(ctx).values()))
 	op := c.FormValue("op")
 	if op != "" && op != "save" {
 		if strings.HasPrefix(op, "section-") {
@@ -1668,18 +1717,26 @@ func (s *Server) handleStructureSettingsSave(c echo.Context) error {
 		} else {
 			st.Menu = applyRowOp(st.Menu, op, maxMenuItems)
 		}
-		return s.renderStructure(c, http.StatusOK, st, true, "")
+		return s.renderStructure(c, http.StatusOK, st, opened, true, "")
 	}
 	st.Menu = dropBlankRows(st.Menu)
 	st.FooterMenu = dropBlankRows(st.FooterMenu)
-	if err := s.saveSiteStructure(c.Request().Context(), st); err != nil {
+	_, err = s.saveOpenedSettings(ctx, opened, st.values(), func() map[string]string { return s.loadSiteStructure(ctx).values() }, func(tx *sqlx.Tx, edited map[string]string) error {
+		if _, ok := edited[settingFrontPage]; !ok {
+			return nil
+		}
+		// トップの構成を一度も設定していないサイトの既定は、トップに出すページで変わる。画面に出ていた構成のまま残るよう書く。
+		_, err := tx.Exec(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO NOTHING`,
+			settingFrontSections, st.value(settingFrontSections))
+		return err
+	})
+	if err != nil {
 		var se *siteStructureError
 		if errors.As(err, &se) {
-			return s.renderStructure(c, http.StatusUnprocessableEntity, st, true, se.localize(string(language(c))))
+			return s.renderStructure(c, http.StatusUnprocessableEntity, st, opened, true, se.localize(string(language(c))))
 		}
 		return err
 	}
-	s.markRemoteDirty(c, remoteDirtyStructure)
 	flash := "structure_saved"
 	switch s.reflectAfterPublish() {
 	case flashPublishedManual:
@@ -1995,7 +2052,8 @@ func structureRowWarnings(lang string, rows []structureRow, footer bool) []strin
 }
 
 // renderStructure はサイト構成の画面を描画する。errMsg が空でなければエラーのトーストとして出す。
-func (s *Server) renderStructure(c echo.Context, code int, st SiteStructure, unsaved bool, errMsg string) error {
+// opened はフォームの opened（openedValues）。
+func (s *Server) renderStructure(c echo.Context, code int, st SiteStructure, opened string, unsaved bool, errMsg string) error {
 	ctx := c.Request().Context()
 	lang := string(language(c))
 	remote := s.remoteSettingsData(c, s.loadRemoteConfig())
@@ -2021,7 +2079,7 @@ func (s *Server) renderStructure(c echo.Context, code int, st SiteStructure, uns
 		MaxFrontSections:  maxFrontSections,
 		MaxLabelRunes:     maxMenuLabelRunes,
 		CanPushSettings:   remote.CanPushSettings,
-		PushConfirm:       remote.PushConfirm,
+		Opened:            opened,
 		JustSaved:         c.QueryParam("flash") == "structure_saved",
 		TopGalleryTag:     gallery.Tag,
 		TopGalleryLimit:   gallery.Limit,

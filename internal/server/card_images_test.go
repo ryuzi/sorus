@@ -60,12 +60,12 @@ func TestCardImageSettingsSaveFromThemePage(t *testing.T) {
 
 	form := url.Values{settingShowFrontCardImages: {"1"}, settingShowRelatedCardImages: {"1"}}
 	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", form), "/admin/settings/theme?flash=card_images_saved")
-	for key, want := range map[string]string{
-		settingShowFrontCardImages: "true", settingShowArticleCardImages: "false", settingShowRelatedCardImages: "true",
-	} {
-		if got := env.setting(key); got != want {
-			t.Errorf("%s = %q, want %q", key, got, want)
-		}
+	if got, want := env.server.cardImageSettings(), (cardImageSettings{Front: true, Related: true}); got != want {
+		t.Errorf("card images = %+v, want %+v", got, want)
+	}
+	// 変えていない項目は書かない（既定のまま）。
+	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingShowRelatedCardImages); n != 0 {
+		t.Error("an unchanged card image setting was written")
 	}
 	res = adm.get("/admin/settings/theme")
 	expectCheckbox(t, res.Body, "show-front-card-images", true)
@@ -194,10 +194,8 @@ func TestSyncSettingsCardImages(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
 	adminToken := env.token("chief-admin", auth.RoleAdmin)
-	on, off := true, false
-	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{
-		ShowFrontCardImages: &on, ShowArticleCardImages: &off,
-	}})
+	rec := env.call(adminToken, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.server,
+		settingShowFrontCardImages, "true", settingShowArticleCardImages, "false")})
 	expectSyncStatus(t, rec, http.StatusOK)
 	// 指定しなかった項目（関連記事）は既定値のまま。
 	if got := env.server.cardImageSettings(); got != (cardImageSettings{Front: true, Article: false, Related: true}) {

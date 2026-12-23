@@ -171,7 +171,7 @@ func (s *Server) recordMediaDirty(logger echo.Logger, tags ...string) bool {
 	if !slices.ContainsFunc(tags, func(t string) bool { return strings.TrimSpace(t) != "" }) || !s.loadRemoteConfig().connected() {
 		return false
 	}
-	s.recordRemoteDirty(logger, remoteDirtyMedia)
+	s.markRemoteMediaDirty(logger)
 	return true
 }
 
