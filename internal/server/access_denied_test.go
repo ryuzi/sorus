@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,8 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
+	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 const deniedJA = "この操作を行う権限がありません"
@@ -45,6 +48,35 @@ func TestAdminAccessDeniedPage(t *testing.T) {
 	expectStatus(t, res, http.StatusForbidden)
 	expectContains(t, res.Body, "You don&#39;t have permission to do this", "Back to home")
 	expectNotContainsAny(t, "english denied page", res.Body, deniedJA, "editor or writer role")
+}
+
+// 権限が無いときの画面は、具体的な理由があればそれだけを出し、無ければ役割の案内を出す（頼む内容の違う2つの文を並べない）。
+func TestRefusalShowsOneReason(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("hanako", auth.RoleEditor)
+	for _, lang := range []string{"ja", "en"} {
+		t.Run(lang, func(t *testing.T) {
+			adm, writer := env.local.loggedIn(admin), env.local.loggedIn(studentA)
+			if lang == "en" {
+				adm.useEnglish()
+				writer.useEnglish()
+			}
+			role, readOnly := html.EscapeString(i18n.Translate(lang, "access_denied_desc")), html.EscapeString(i18n.Translate(lang, "site_settings_read_only"))
+			res := adm.get("/admin/settings/theme")
+			expectStatus(t, res, http.StatusForbidden)
+			expectContains(t, res.Body, `id="access-denied"`, readOnly)
+			expectNotContains(t, res.Body, role)
+			res = writer.get("/admin/users")
+			expectStatus(t, res, http.StatusForbidden)
+			expectContains(t, res.Body, `id="access-denied"`, role)
+			// 時間がたった画面から送ったときは、役割ではなく、することを伝える。
+			res = adm.postRaw("/admin/settings/general", url.Values{})
+			expectStatus(t, res, http.StatusForbidden)
+			expectContains(t, res.Body, `id="access-denied"`, html.EscapeString(i18n.Translate(lang, "admin_error_stale_page")))
+			expectNotContains(t, res.Body, role, "csrf token", html.EscapeString(i18n.Translate(lang, "access_denied_title")))
+		})
+	}
 }
 
 // 画面内の fetch・HTMX（JSON を期待する要求）には、これまでどおり JSON で、日本語（英語の表示では英語）の文言を返す。

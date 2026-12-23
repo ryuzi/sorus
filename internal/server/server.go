@@ -1017,9 +1017,7 @@ func (s *Server) routes() {
 		CookieHTTPOnly: true,
 		CookieSameSite: http.SameSiteStrictMode,
 		// トークン欠落は既定で 400 になるため、不正なトークンと同じく 403 に揃える。
-		ErrorHandler: func(err error, c echo.Context) error {
-			return echo.NewHTTPError(http.StatusForbidden, "invalid or missing csrf token")
-		},
+		ErrorHandler: func(error, echo.Context) error { return stalePageError() },
 	})}
 	// デスクトップモードでは、最初のユーザーを作るまで /admin への要求をすべて「はじめに」画面へ送る。
 	if s.cfg.Desktop {
@@ -1305,6 +1303,13 @@ func init() {
 	pageNames = append(pageNames, "access_denied", "publish_headless")
 }
 
+// errStalePage は、送られた CSRF トークンが合わないこと。画面を開いてから時間がたち、トークンの Cookie の期限が切れると起きる。
+var errStalePage = errors.New("invalid or missing csrf token")
+
+func stalePageError() error {
+	return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("admin_error_stale_page")).SetInternal(errStalePage)
+}
+
 // accessDeniedData は管理画面の「この操作を行う権限がありません」のページ（templates/admin/access_denied.html）に渡すデータ。
 type accessDeniedData struct {
 	// Title と Desc は案内ページの見出しと説明（表示言語で引いた文言）。Desc は空なら出さない。
@@ -1390,7 +1395,7 @@ func (s *Server) readerSite(next echo.HandlerFunc) echo.HandlerFunc {
 // adminError は管理画面の 4xx/5xx に応答する。ブラウザの画面遷移（HTML を求める要求。HTMX を除く）には
 // 管理画面の見た目の案内ページを返し、画面内の fetch・HTMX には JSON を返す。
 // どちらも、ハンドラーが理由を付けていなければ、Echo の既定の英語（"Forbidden" など）ではなく表示言語の文言にする。
-// 401・403 は役割（権限）の案内、404 は「見つからない」、それ以外は汎用の見出しで案内する。
+// 401・403 は権限の案内（理由があれば理由だけ、無ければ役割の説明）、404 は「見つからない」、それ以外は汎用の見出しで案内する。
 func (s *Server) adminError(he *echo.HTTPError, c echo.Context) {
 	r := c.Request()
 	detail, _ := he.Message.(string)
@@ -1398,10 +1403,15 @@ func (s *Server) adminError(he *echo.HTTPError, c echo.Context) {
 		detail = ""
 	}
 	titleKey, descKey := "admin_error_title", "admin_error_desc"
-	switch he.Code {
-	case http.StatusUnauthorized, http.StatusForbidden:
+	switch {
+	case errors.Is(he, errStalePage):
+		descKey = ""
+	case he.Code == http.StatusUnauthorized, he.Code == http.StatusForbidden:
 		titleKey, descKey = "access_denied_title", "access_denied_desc"
-	case http.StatusNotFound:
+		if detail != "" {
+			descKey = ""
+		}
+	case he.Code == http.StatusNotFound:
 		// 開き直しても見つからないため、「もう一度」の案内は出さない。
 		titleKey, descKey = "not_found", ""
 	}

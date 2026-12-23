@@ -81,7 +81,7 @@ func (s *Server) requireRestoreCSRFHeader(next echo.HandlerFunc) echo.HandlerFun
 		header := c.Request().Header.Get(CSRFHeaderName)
 		cookie, err := c.Cookie(s.cookies.CSRF)
 		if header == "" || err != nil || subtle.ConstantTimeCompare([]byte(header), []byte(cookie.Value)) != 1 {
-			return echo.NewHTTPError(http.StatusForbidden, "invalid or missing csrf token")
+			return stalePageError()
 		}
 		return next(c)
 	}
