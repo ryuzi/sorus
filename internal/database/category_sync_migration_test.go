@@ -1,6 +1,10 @@
 package database
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jmoiron/sqlx"
+)
 
 // v24 は公開サーバーにあるカテゴリの記録 remote_categories を足し、記事一覧の「表示する記事」（front_sections の article_tag）に
 // 名前で保存した値を、公開ページと同じ決まり（スラッグの一致を優先）で一度だけスラッグに直す。
@@ -58,21 +62,53 @@ func TestMigrateV24KeepsBrokenFrontSections(t *testing.T) {
 // 記録する（変えていなければ未反映に数えない）。ほかのカテゴリは記録が無く、未反映として届けられる。
 func TestMigrateV24RecordsDefaultCategoryWhenConnected(t *testing.T) {
 	db := openMigratedTo(t, "v23-connected.db", 23)
-	mustExec(t, db, `INSERT INTO categories (name, slug, name_en) VALUES ('その他', 'misc', ''), ('お知らせ', 'news', 'News')`)
+	mustExec(t, db, `INSERT INTO categories (name, slug, name_en) VALUES ('その他', 'uncategorized', ''), ('お知らせ', 'news', 'News')`)
 	mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_server_url', 'https://pub.example.jp')`)
 	if err := Migrate(db); err != nil {
 		t.Fatalf("Migrate v23 -> v%d: %v", SchemaVersion(), err)
 	}
-	var rows []struct {
-		Slug       string `db:"slug"`
-		CategoryID int64  `db:"category_id"`
-		Name       string `db:"name"`
-		NameEn     string `db:"name_en"`
-	}
-	if err := db.Select(&rows, `SELECT slug, category_id, name, name_en FROM remote_categories`); err != nil {
+	var rows []string
+	if err := db.Select(&rows, `SELECT uid || '|' || slug || '|' || name || '|' || name_en FROM remote_categories`); err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].Slug != "uncategorized" || rows[0].CategoryID != 1 || rows[0].Name != "未分類" || rows[0].NameEn != "Uncategorized" {
-		t.Errorf("remote_categories = %+v, want only the default category as a new server has it", rows)
+	if len(rows) != 1 || rows[0] != "uncategorized|uncategorized|未分類|Uncategorized" {
+		t.Errorf("remote_categories = %q, want only the default category as a new server has it", rows)
+	}
+}
+
+// 前からあるカテゴリの ID はスラッグになる（PC と公開サーバーで同じ値になり、記事の指紋も変わらない）。その後に足したカテゴリの ID は、
+// 同じスラッグを使い回しても一意で、未分類だけがどの DB でも同じ値になる。
+func TestMigrateV24GivesCategoriesStableIDs(t *testing.T) {
+	uids := func(db *sqlx.DB) map[string]string {
+		t.Helper()
+		var rows []struct{ Slug, UID string }
+		if err := db.Select(&rows, `SELECT slug, uid FROM categories`); err != nil {
+			t.Fatal(err)
+		}
+		m := make(map[string]string)
+		for _, r := range rows {
+			m[r.Slug] = r.UID
+		}
+		return m
+	}
+	db := openMigratedTo(t, "v23-uid.db", 23)
+	mustExec(t, db, `INSERT INTO categories (name, slug) VALUES ('未分類', 'uncategorized'), ('お知らせ', 'news')`)
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v23 -> v%d: %v", SchemaVersion(), err)
+	}
+	if got := uids(db); got["uncategorized"] != "uncategorized" || got["news"] != "news" {
+		t.Errorf("ids of the existing categories = %v, want their slugs", got)
+	}
+	mustExec(t, db, `UPDATE categories SET slug = 'topics' WHERE slug = 'news'`)
+	mustExec(t, db, `INSERT INTO categories (name, slug) VALUES ('新しい', 'news'), ('旅行', 'travel')`)
+	got := uids(db)
+	if got["topics"] != "news" || len(got["news"]) != 32 || len(got["travel"]) != 32 || got["news"] == got["travel"] {
+		t.Errorf("ids = %v, want the renamed category to keep its id and the new ones to get unique ids", got)
+	}
+
+	fresh := openMigratedTo(t, "fresh.db", SchemaVersion())
+	mustExec(t, fresh, `INSERT INTO categories (name, slug) VALUES ('お知らせ', 'news'), ('未分類', 'uncategorized')`)
+	if got := uids(fresh); got["uncategorized"] != "uncategorized" || len(got["news"]) != 32 {
+		t.Errorf("ids in a new database = %v", got)
 	}
 }

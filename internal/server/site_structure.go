@@ -566,11 +566,11 @@ func (s *Server) saveSiteStructureTx(ctx context.Context, tx *sqlx.Tx, st SiteSt
 			}
 		}
 	}
-	return writeSiteStructureTx(ctx, tx, st)
+	return writeSiteStructure(ctx, tx, st)
 }
 
-// writeSiteStructureTx は検査済みのサイト構成を保存する。
-func writeSiteStructureTx(ctx context.Context, tx *sqlx.Tx, st SiteStructure) error {
+// writeSiteStructure は検査済みのサイト構成を保存する。
+func writeSiteStructure(ctx context.Context, q sqlx.ExecerContext, st SiteStructure) error {
 	menu, footer := st.Menu, st.FooterMenu
 	if menu == nil {
 		menu = []MenuItem{}
@@ -595,7 +595,7 @@ func writeSiteStructureTx(ctx context.Context, tx *sqlx.Tx, st SiteStructure) er
 		return err
 	}
 	for _, kv := range [][2]string{{settingSiteMenu, string(mj)}, {settingSiteFooterMenu, string(fj)}, {settingFrontPage, st.FrontPage}, {settingFrontSections, string(sj)}} {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, kv[0], kv[1]); err != nil {
+		if _, err := q.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, kv[0], kv[1]); err != nil {
 			return err
 		}
 	}
@@ -615,14 +615,14 @@ func (s *Server) saveSiteStructure(ctx context.Context, st SiteStructure) error 
 	return tx.Commit()
 }
 
-// renameStructureCategoriesTx は、保存済みのサイト構成のうち、スラッグの変わったカテゴリ（renames は前のスラッグから新しいスラッグ）を
+// renameStructureCategories は、保存済みのサイト構成のうち、スラッグの変わったカテゴリ（renames は前のスラッグから新しいスラッグ）を
 // 指すものを新しいスラッグに直す。直したものがあれば true を返す。
-func renameStructureCategoriesTx(ctx context.Context, tx *sqlx.Tx, renames map[string]string) (bool, error) {
-	st := readSiteStructure(ctx, tx)
+func renameStructureCategories(ctx context.Context, q dbConn, renames map[string]string) (bool, error) {
+	st := readSiteStructure(ctx, q)
 	if !st.renameCategories(renames) {
 		return false, nil
 	}
-	return true, writeSiteStructureTx(ctx, tx, st)
+	return true, writeSiteStructure(ctx, q, st)
 }
 
 // renameCategories は、メニューとフッターのカテゴリの項目・サイト内のリンク、トップページのボタンのリンク、記事一覧の表示する記事の

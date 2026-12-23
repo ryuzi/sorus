@@ -11,29 +11,43 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
-// schemaV24 は、公開サーバーにあると分かっているカテゴリの記録 remote_categories を足す。この PC のカテゴリ（categories）と
-// 比べて、「公開サーバーへ反映する」で送る変更を決める（internal/server/remote_categories.go）。
+// schemaV24 は、カテゴリを PC と公開サーバーの間で同じものと見分けるための列と表を足す（internal/server/category_sync.go）。
 //
-//   - slug と名前・説明: 最後に送った・受け取ったときの、公開サーバーでの値。
-//   - category_id: この PC のカテゴリ。NULL は、この PC で消し、まだ公開サーバーで消していないこと。
-//
-// 公開サーバーに接続していなければ空。接続して使っているサイトでは、どの公開サーバーにも初めからある「未分類」だけを入れる
-// （接続したときと同じ。server.resetRemoteCategories）。ほかのカテゴリは公開サーバーにあるか分からないため記録せず、次の反映で届ける。
+//   - categories.uid: 変わらない ID。PC と公開サーバーで同じ値を持ち、名前やスラッグを変えても同じカテゴリと分かる。連番の id は
+//     DB ごとに違い、バックアップに戻すと別のカテゴリに使い回されるため使わない。値を付けずに足した行にはトリガーが入れる
+//     （未分類はどの DB でも uncategorized、ほかは一意の値）。前からあるカテゴリはスラッグを ID にする（PC と公開サーバーは
+//     スラッグで見分けていたので両方で同じ値になり、保存済みの記事の指紋も変わらない）。
+//   - deleted_categories: 消したカテゴリの ID。公開サーバーは、消したカテゴリを、まだ届いていない・バックアップに戻して無くなった
+//     カテゴリと見分ける。
+//   - remote_categories: PC が覚える、公開サーバーにあると分かっているカテゴリと、そのときの内容。この PC のカテゴリと比べて、
+//     「公開サーバーへ反映する」で送る変更を決める（internal/server/remote_categories.go）。公開サーバーに接続していなければ空。
+//     接続して使っているサイトでは、どの公開サーバーにも初めからある「未分類」だけを入れる（接続したときと同じ。
+//     server.resetRemoteCategories）。
 //
 // article_tag を名前で保存していた記事一覧は articleTagNamesToSlugs（migrationHooks）で一度だけスラッグに直す。
 const schemaV24 = `
+ALTER TABLE categories ADD COLUMN uid TEXT NOT NULL DEFAULT '';
+UPDATE categories SET uid = slug;
+CREATE UNIQUE INDEX idx_categories_uid ON categories(uid);
+CREATE TRIGGER categories_uid AFTER INSERT ON categories WHEN NEW.uid = ''
+BEGIN
+    UPDATE categories SET uid = CASE
+        WHEN slug = 'uncategorized' AND NOT EXISTS (SELECT 1 FROM categories WHERE uid = 'uncategorized') THEN 'uncategorized'
+        ELSE lower(hex(randomblob(16))) END
+    WHERE id = NEW.id;
+END;
+CREATE TABLE deleted_categories (uid TEXT PRIMARY KEY);
 CREATE TABLE remote_categories (
-    slug           TEXT PRIMARY KEY,
-    category_id    INTEGER UNIQUE REFERENCES categories(id) ON DELETE SET NULL,
+    uid            TEXT PRIMARY KEY,
+    slug           TEXT NOT NULL,
     name           TEXT NOT NULL,
     description    TEXT NOT NULL DEFAULT '',
     name_en        TEXT NOT NULL DEFAULT '',
     description_en TEXT NOT NULL DEFAULT ''
 );
-INSERT INTO remote_categories (slug, category_id, name, name_en)
-    SELECT 'uncategorized', id, '未分類', 'Uncategorized' FROM categories
-    WHERE (id = 1 OR slug = 'uncategorized') AND EXISTS (SELECT 1 FROM settings WHERE key = 'remote_server_url' AND value <> '')
-    ORDER BY slug = 'uncategorized' DESC, id LIMIT 1;
+INSERT INTO remote_categories (uid, slug, name, name_en)
+    SELECT uid, 'uncategorized', '未分類', 'Uncategorized' FROM categories
+    WHERE uid = 'uncategorized' AND EXISTS (SELECT 1 FROM settings WHERE key = 'remote_server_url' AND value <> '');
 `
 
 // articleTagNamesToSlugs は、保存済みのトップの構成（front_sections）の article_tag のうち、カテゴリの名前で保存した値をスラッグに

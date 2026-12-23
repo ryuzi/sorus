@@ -236,6 +236,9 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 		// 別の PC の編集中の印を引き継ぐ（force）のは公開できる立場（editor, admin）だけ。書き手が force を付けても無視し、
 		// checkSyncCheckout はふつうの確認をする。
 		req.Force = req.Force && auth.CanPublish(claims.Role)
+		if err := followDeletedCategory(c.Request().Context(), s.db, req); err != nil {
+			return err
+		}
 		switch req.Action {
 		case SyncActionSubmitDraft:
 			return s.syncSubmitDraft(c, claims, req)
@@ -300,13 +303,13 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 		case SyncActionPullArticle:
 			return s.syncPullArticle(c, claims, req)
 		case SyncActionFetchPublished:
-			return s.syncFetchPublished(c, req)
+			return s.syncFetchPublished(c, claims, req)
 		case SyncActionSubmitProposal:
 			return s.syncStageProposal(c, claims, req, SyncActionSubmitProposal)
 		case SyncActionAnalyticsReport:
 			return s.syncAnalyticsReport(c, req)
 		case SyncActionFetchSettings:
-			return s.syncFetchSettings(c, claims)
+			return s.syncFetchSettings(c, claims, req)
 		default: // SyncActionSyncSettings（syncPermissions に無い action は上で拒否している）
 			return s.syncSettings(c, req)
 		}
@@ -785,12 +788,11 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		// 記事のカテゴリは、記事の保存と同じトランザクションで決める（無ければ、一緒に届いた内容で作る）。カテゴリの指定が無ければ、
 		// 更新では今のカテゴリを保ち、新しい記事では未分類にする。
 		placeCategory := func() error {
-			category, err := syncArticleCategory(ctx, conn, strings.TrimSpace(in.Category), req.Category)
-			if err == nil && category == 0 && read == nil {
-				category, err = defaultCategoryID(ctx, conn)
-			}
-			if category != 0 {
-				saving.CategoryID = category
+			var err error
+			if in.Category != "" {
+				saving.CategoryID, err = syncArticleCategory(ctx, conn, in.Category, req.Category)
+			} else if read == nil {
+				saving.CategoryID, err = defaultCategoryID(ctx, conn)
 			}
 			return err
 		}
@@ -831,7 +833,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 				return err
 			}
 			expected := *in
-			expected.Slug = p.Slug
+			expected.Slug, expected.Category = p.Slug, p.Category
 			fingerprint = p.fingerprint()
 			if fingerprint == "" || fingerprint != expected.fingerprint() {
 				return echo.NewHTTPError(http.StatusUnprocessableEntity, "記事を同じ内容で保存できませんでした。カテゴリーや公開日時を確認してください")
@@ -1097,7 +1099,8 @@ func writeFileExclusive(dst string, data []byte) error {
 // syncPendingSelect は fetch_pending で返す記事の列と結合。WHERE 以降は呼び出し側が付ける。
 const syncPendingSelect = `SELECT a.id, a.title, a.slug, a.content_markdown,
 		a.excerpt, a.featured_image_url, a.is_outdated, a.status, a.kind, a.author_id, a.created_at, a.updated_at, a.published_at,
-		COALESCE(c.slug, '') AS category_slug, COALESCE(c.slug, '') AS "category_content.slug", COALESCE(c.name, '') AS "category_content.name",
+		COALESCE(c.uid, '') AS category_uid, COALESCE(c.uid, '') AS "category_content.uid",
+		COALESCE(c.slug, '') AS "category_content.slug", COALESCE(c.name, '') AS "category_content.name",
 		COALESCE(c.description, '') AS "category_content.description", COALESCE(c.name_en, '') AS "category_content.name_en",
 		COALESCE(c.description_en, '') AS "category_content.description_en",
 		COALESCE(NULLIF(u.display_name, ''), u.username, '') AS author_name,
@@ -1202,7 +1205,7 @@ func (s *Server) syncFetchPending(c echo.Context, claims *auth.Claims, req *Sync
 }
 
 // syncFetchPublished は公開中（予約中を除く）の記事を limit・offset・q で絞り込んで返す。
-func (s *Server) syncFetchPublished(c echo.Context, req *SyncRequest) error {
+func (s *Server) syncFetchPublished(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	limit := req.Limit
 	if limit <= 0 {
 		limit = defaultPublishedLimit
@@ -1236,11 +1239,25 @@ func (s *Server) syncFetchPublished(c echo.Context, req *SyncRequest) error {
 		}
 		articles[i].PendingProposal.dropContents()
 	}
-	return c.JSON(http.StatusOK, SyncPublishedResponse{
+	out := SyncPublishedResponse{
 		ExternalSite: s.externalSite(),
 		Action:       SyncActionFetchPublished,
 		Articles:     articles,
 		HasMore:      hasMore,
+	}
+	if offset == 0 {
+		if out.Categories, err = s.syncCategoriesFor(c, claims, req); err != nil {
+			return err
+		}
+	}
+	return c.JSON(http.StatusOK, out)
+}
+
+// syncCategoriesFor は、招待 claims の PC に返すカテゴリの今の状態を読む。記事の印は、その PC が読める記事のものだけを返す。
+func (s *Server) syncCategoriesFor(c echo.Context, claims *auth.Claims, req *SyncRequest) (*SyncCategories, error) {
+	now := s.now()
+	return syncCategories(c.Request().Context(), s.db, req.KnownCategories, func(p *SyncPendingArticle) bool {
+		return checkSyncArticleAccess(claims, &article.Article{Status: p.Status, PublishedAt: p.PublishedAt, AuthorID: p.AuthorID}, now) == nil
 	})
 }
 
@@ -1965,7 +1982,7 @@ func syncTrashReply(c echo.Context, res SyncTrashResponse, a *article.Article, e
 //
 // 「公開したら知らせる URL」は秘密の値のため、設定を反映できる立場（管理者）のトークンにだけ返す（管理者の PC が参加したときに
 // 取り込み、次の「公開サーバーへ反映する」で消してしまわないようにする）。
-func (s *Server) syncFetchSettings(c echo.Context, claims *auth.Claims) error {
+func (s *Server) syncFetchSettings(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	siteName := s.getSetting("site_name", "")
 	siteNameEn := s.getSetting("site_name_en", s.getSiteNameEn())
 	siteDescription := s.getSetting("site_description", s.getSiteDescription())
@@ -1994,19 +2011,11 @@ func (s *Server) syncFetchSettings(c echo.Context, claims *auth.Claims) error {
 		hook := s.getSetting(settingDeployHookURL, "")
 		settings.DeployHookURL = &hook
 	}
-	out := SyncFetchSettingsResponse{Action: SyncActionFetchSettings, Settings: settings, Categories: []SyncCategory{}}
-	ctx := c.Request().Context()
-	if err := s.db.SelectContext(ctx, &out.Categories, `SELECT `+categoryColumns+` FROM categories ORDER BY id`); err != nil {
-		return fmt.Errorf("server: sync fetch settings: categories: %w", err)
-	}
-	fallback, err := defaultCategoryID(ctx, s.db)
+	categories, err := s.syncCategoriesFor(c, claims, req)
 	if err != nil {
 		return err
 	}
-	if err := s.db.GetContext(ctx, &out.DefaultCategory, `SELECT slug FROM categories WHERE id = ?`, fallback); err != nil {
-		return fmt.Errorf("server: sync fetch settings: categories: %w", err)
-	}
-	return c.JSON(http.StatusOK, out)
+	return c.JSON(http.StatusOK, SyncFetchSettingsResponse{Action: SyncActionFetchSettings, Settings: settings, Categories: *categories})
 }
 
 // syncSettings は基本設定のうち指定された項目を検査して保存し、サーバーのメモリ上の設定にも反映する。
@@ -2136,29 +2145,41 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 	if len(updates) == 0 && !hasStructure && in.Theme == nil && !in.RevokeAllMCP && in.SiteOGImage == nil && len(in.CategoryChanges) == 0 {
 		return echo.NewHTTPError(http.StatusBadRequest, "更新する設定を指定してください")
 	}
-	var st SiteStructure
-	renames := formerCategorySlugs(in.CategoryChanges)
-	if hasStructure {
-		st = s.loadSiteStructure(ctx)
-		// 送られなかった項目のリンクも、変わったスラッグに直す（送られた項目は、PC で直した後の値で上書きする）。
-		st.renameCategories(renames)
+	// 送られたサイト構成の項目 sent を、保存済みの st に重ねる。
+	var sent SiteStructure
+	if in.SiteMenu != nil {
+		sent.Menu = *in.SiteMenu
+	}
+	if in.SiteFooterMenu != nil {
+		sent.FooterMenu = *in.SiteFooterMenu
+	}
+	if in.FrontPage != nil {
+		sent.FrontPage = strings.TrimSpace(*in.FrontPage)
+	}
+	if in.FrontSections != nil {
+		sent.FrontSections = slices.Clone(*in.FrontSections)
+		for i := range sent.FrontSections {
+			sent.FrontSections[i].trim()
+		}
+	}
+	overlay := func(st SiteStructure) SiteStructure {
 		if in.SiteMenu != nil {
-			st.Menu = *in.SiteMenu
+			st.Menu = sent.Menu
 		}
 		if in.SiteFooterMenu != nil {
-			st.FooterMenu = *in.SiteFooterMenu
+			st.FooterMenu = sent.FooterMenu
 		}
 		if in.FrontPage != nil {
-			st.FrontPage = strings.TrimSpace(*in.FrontPage)
+			st.FrontPage = sent.FrontPage
 		}
 		if in.FrontSections != nil {
-			st.FrontSections = slices.Clone(*in.FrontSections)
-			for i := range st.FrontSections {
-				st.FrontSections[i].trim()
-			}
+			st.FrontSections = sent.FrontSections
 		}
+		return st
+	}
+	if hasStructure {
 		// 基本設定を書き込む前に検査し、サイト構成が不正なら基本設定も変えない。
-		if err := validateSiteStructure(st); err != nil {
+		if err := validateSiteStructure(overlay(s.loadSiteStructure(ctx))); err != nil {
 			return syncStructureError(err)
 		}
 	}
@@ -2224,22 +2245,22 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 			return fmt.Errorf("server: sync settings: site og image: %w", err)
 		}
 	}
-	// カテゴリをサイト構成より先に変える（記事一覧の表示する記事を、変えた後のカテゴリのスラッグに直すため）。
-	var categoryArticles *[]SyncFingerprintChange
-	if len(in.CategoryChanges) > 0 {
-		articles, err := applyCategoryChanges(ctx, tx, in.CategoryChanges)
-		if err != nil {
-			return syncCategoryError(err)
-		}
-		categoryArticles = &articles
+	// カテゴリをサイト構成より先に変え、保存済みの構成と送られた構成の両方が、変えた後のスラッグを指すようにする。
+	categories, renames, err := applyCategoryChanges(ctx, tx, in.CategoryChanges)
+	if err != nil {
+		return err
+	}
+	if _, err := renameStructureCategories(ctx, tx, renames); err != nil {
+		return fmt.Errorf("server: sync settings: %w", err)
 	}
 	if hasStructure {
-		if err := s.saveSiteStructureTx(ctx, tx, st); err != nil {
-			return syncStructureError(err)
-		}
-	} else if len(renames) > 0 {
-		if _, err := renameStructureCategoriesTx(ctx, tx, renames); err != nil {
+		slugs, err := sentCategorySlugs(ctx, tx, req.KnownCategories, in.CategoryChanges, categories)
+		if err != nil {
 			return fmt.Errorf("server: sync settings: %w", err)
+		}
+		sent.renameCategories(slugs)
+		if err := s.saveSiteStructureTx(ctx, tx, overlay(readSiteStructure(ctx, tx))); err != nil {
+			return syncStructureError(err)
 		}
 	}
 	var revokedTokens, revokedApps int
@@ -2283,6 +2304,10 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 		}
 	}
 
+	current, err := syncCategories(ctx, s.db, req.KnownCategories, nil)
+	if err != nil {
+		return err
+	}
 	saved := s.loadSiteStructure(ctx)
 	if saved.Menu == nil {
 		saved.Menu = []MenuItem{}
@@ -2313,7 +2338,7 @@ func (s *Server) syncSettings(c echo.Context, req *SyncRequest) error {
 	return c.JSON(http.StatusOK, SyncSettingsResponse{
 		Action:           SyncActionSyncSettings,
 		ThemePackage:     themeResult,
-		CategoryArticles: categoryArticles,
+		Categories:       current,
 		RevokedMCPTokens: revokedTokens,
 		RevokedOAuthApps: revokedApps,
 		Settings: SyncSettingsValues{
@@ -2535,7 +2560,7 @@ func (s *Server) syncConflict(c echo.Context, a *article.Article) error {
 func syncConflictReply(c echo.Context, p *SyncPendingArticle) error {
 	return c.JSON(http.StatusConflict, SyncConflictResponse{
 		Code: SyncConflictCode, Message: "公開サーバーの記事が変わりました。内容を確認してください",
-		Article: p.SyncArticle, ServerUpdatedAt: p.UpdatedAt, ServerAuthorName: p.AuthorName,
+		Article: p.SyncArticle, Category: p.CategoryContent, ServerUpdatedAt: p.UpdatedAt, ServerAuthorName: p.AuthorName,
 	})
 }
 

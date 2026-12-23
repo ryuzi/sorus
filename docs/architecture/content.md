@@ -324,7 +324,7 @@ URL からの取り込みは、管理者が入力した URL をサーバーが�
 * 静的サイト公開の静的書き出しはローカル DB のメディアタグを解決して写真を含む HTML を生成します。公開サーバー連携の同期で転送するのはメディアファイルで、メディアのタグ情報は同期対象ではありません。そのため、動的なタグギャラリーを使うサイトには静的サイト公開の静的ホスティングを推奨します。
 * メニューの種類は `page`（スラッグ）・`category`（スラッグ）・`articles`（対象なし）・`url`（`https://` の絶対 URL か `/` で始まるサイト内のパス）です（`MenuItemType`）。表示名が空なら、ページのタイトルかカテゴリ名を使います。
 * カテゴリの英語の名前・説明（`categories.name_en`・`description_en`）は、英語の公開ページと英語の出力（カード、記事・カテゴリページ、メニュー、検索結果、フィード、OGP 画像、`llms-full.txt`、headless の JSON）で使い、空なら日本語の値を出します（`localized`。サイト名と同じ判定）。欄は多言語対応が ON のときだけ設定画面に出し、OFF で保存しても値を残します。管理画面の表示、スラッグ、AI への文脈は日本語の名前のままです。検索の照合は、sorus が配信する `/search` は日本語と英語のどちらの名前でも当たり、静的な書き出しの検索（`search-index.json` の `category_keyword`）は日本語の名前だけです。公開サーバーへの届き方は[公開サーバーとの同期](sync.md)の「カテゴリ」を参照してください。
-* カテゴリのスラッグを変えると、サイト構成のうちそのカテゴリを指すもの（メニューとフッターの項目、`/categories/…` と `/en/categories/…` のリンク、トップのボタンのリンク、記事一覧の `article_tag`）を同じトランザクションで直します（`renameStructureCategoriesTx`）。
+* カテゴリのスラッグを変えると、サイト構成のうちそのカテゴリを指すもの（メニューとフッターの項目、`/categories/…` と `/en/categories/…` のリンク、トップのボタンのリンク、記事一覧の `article_tag`）を同じトランザクションで直します（`renameStructureCategories`）。ほかの PC での改名が同期で届いたときも同じです。
 * 記事一覧の `article_tag` は `saveSiteStructureTx` がスラッグに直して保存します（管理画面・MCP・同期で共通。カテゴリの名前でも指定できます）。どのカテゴリにも合わない値はそのまま保存し、管理画面が警告を出します。
 * 検証（件数・種類・URL・表示名・制御文字）は `validateSiteStructure` が行い、保存と同期の両方で使います。参照先（ページ・カテゴリ）の存在は検証せず、描画時に `resolveStructureRefs` で解決します。参照切れの項目は `publicMenu` が公開側に出しません。管理画面は警告を出します。
 * 管理画面は `GET/POST /admin/settings/structure`（`adminOnly`）です。テンプレートは `templates/admin/settings_structure.html`、タブは `templates/admin/partials/appearance_tabs.html` です。

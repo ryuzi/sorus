@@ -174,27 +174,6 @@ func (s *Server) saveRemoteDirtyArticlesLocked(items map[string]remoteDirtyArtic
 	return upsertSetting(s.db, remoteSettingDirtyArticles, string(raw))
 }
 
-// advanceRemoteDirtyArticles は、カテゴリの反映で変わった公開サーバーの記事の印 changes に合わせて、送り直しを待つ操作の照合の基準を
-// 進める（settlePushedCategories）。
-func (s *Server) advanceRemoteDirtyArticles(cfg remoteConfig, changes []SyncFingerprintChange) error {
-	s.remoteDirtyMu.Lock()
-	defer s.remoteDirtyMu.Unlock()
-	if s.loadRemoteConfig().URL != cfg.URL {
-		return nil
-	}
-	items, changed := s.remoteDirtyArticles(), false
-	for _, ch := range changes {
-		if item, ok := items[ch.ID]; ok && item.Fingerprint == ch.From {
-			item.Fingerprint, changed = ch.To, true
-			items[ch.ID] = item
-		}
-	}
-	if !changed {
-		return nil
-	}
-	return s.saveRemoteDirtyArticlesLocked(items)
-}
-
 var errRemoteTakeDownChanged = errors.New("local article changed after take-down was requested")
 
 func remoteArticleResultCode(err error) (string, int) {
@@ -596,7 +575,9 @@ func (s *Server) sendRemoteDraft(ctx context.Context, cfg remoteConfig, a *artic
 		res.Proposed = true
 		return res, nil
 	}
-	s.noteSentCategory(ctx, cfg, a.CategoryID, out.Category)
+	if err := s.settleSentCategory(ctx, cfg, a, &wire, out.Category); err != nil {
+		return res, err
+	}
 	res.SlugAdopted, err = s.acceptDraftSync(ctx, a, wire, out)
 	return res, err
 }

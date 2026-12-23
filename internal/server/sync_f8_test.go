@@ -272,8 +272,8 @@ func TestF8ReservedSlugAndMissingCategory(t *testing.T) {
 		t.Fatalf("reserved err = %v, want slug guidance", err)
 	}
 	// この PC に無いカテゴリは、公開サーバーの内容で作って受け取る。
-	missing := SyncPendingArticle{SyncArticle: SyncArticle{ID: "cat-missing", Title: "t", Slug: "cat-missing", Category: "no-such-cat", Kind: article.KindPost, TranslationGroupID: "cat-missing", Status: article.StatusDraft, Lang: "ja"}}
-	missing.CategoryContent = SyncCategory{Slug: "no-such-cat", Name: "新しいカテゴリ", NameEn: "New"}
+	missing := SyncPendingArticle{SyncArticle: SyncArticle{ID: "cat-missing", Title: "t", Slug: "cat-missing", Category: "new-category-id", Kind: article.KindPost, TranslationGroupID: "cat-missing", Status: article.StatusDraft, Lang: "ja"}}
+	missing.CategoryContent = SyncCategory{UID: "new-category-id", Slug: "no-such-cat", Name: "新しいカテゴリ", NameEn: "New"}
 	missing.FeaturedImageURL = strPtr("")
 	missing.ParentID = strPtr("")
 	missing.SortOrder = &zero
@@ -282,7 +282,7 @@ func TestF8ReservedSlugAndMissingCategory(t *testing.T) {
 		t.Fatalf("receive an article in a missing category: %v", err)
 	}
 	var got SyncCategory
-	if err := e.local.db.Get(&got, `SELECT c.slug, c.name, c.description, c.name_en, c.description_en FROM categories c
+	if err := e.local.db.Get(&got, `SELECT c.uid, c.slug, c.name, c.description, c.name_en, c.description_en FROM categories c
 		JOIN articles a ON a.category_id = c.id WHERE a.id = 'cat-missing'`); err != nil || got != missing.CategoryContent {
 		t.Fatalf("received category = %+v, %v", got, err)
 	}

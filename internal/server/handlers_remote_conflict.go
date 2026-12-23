@@ -257,11 +257,11 @@ func (s *Server) conflictView(c echo.Context, sc SyncConflictResponse, local *ar
 		} else if reflect.DeepEqual(lv, rv) {
 			continue
 		}
-		x, err := s.conflictFieldText(c, lang, key, lv)
+		x, err := s.conflictFieldText(c, lang, key, lv, sc.Category)
 		if err != nil {
 			return remoteConflictView{}, err
 		}
-		y, err := s.conflictFieldText(c, lang, key, rv)
+		y, err := s.conflictFieldText(c, lang, key, rv, sc.Category)
 		if err != nil {
 			return remoteConflictView{}, err
 		}
@@ -286,7 +286,9 @@ func (s *Server) conflictView(c echo.Context, sc SyncConflictResponse, local *ar
 	}, nil
 }
 
-func (s *Server) conflictFieldText(c echo.Context, lang, key string, value any) (string, error) {
+// conflictFieldText は違いの画面に出す項目 key の値 value の文。category は公開サーバーの記事のカテゴリ（この PC がまだ知らない
+// カテゴリも、名前で出すため）。
+func (s *Server) conflictFieldText(c echo.Context, lang, key string, value any, category SyncCategory) (string, error) {
 	switch v := value.(type) {
 	case *time.Time:
 		if v != nil {
@@ -302,14 +304,14 @@ func (s *Server) conflictFieldText(c echo.Context, lang, key string, value any) 
 		}
 	case string:
 		if key == "category" && v != "" {
-			var name string
-			err := s.db.GetContext(c.Request().Context(), &name, `SELECT c.name FROM categories c LEFT JOIN remote_categories r ON r.category_id = c.id
-				WHERE COALESCE(r.slug, c.slug) = ?`, v)
-			if err == nil {
-				return name + " (" + v + ")", nil
+			if v != category.UID {
+				err := s.db.GetContext(c.Request().Context(), &category, `SELECT `+categoryColumns+` FROM categories WHERE uid = ?`, v)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return "", err
+				}
 			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return "", err
+			if v == category.UID {
+				return category.Name + " (" + category.Slug + ")", nil
 			}
 		}
 		if v != "" {

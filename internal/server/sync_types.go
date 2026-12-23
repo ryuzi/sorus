@@ -239,8 +239,12 @@ type SyncRequest struct {
 	Action string `json:"action"`
 	// Article は submit_draft で提出する記事。publish_article に付けると記事を更新して直接公開する。
 	Article *SyncArticle `json:"article,omitempty"`
-	// Category は Article のカテゴリ（Article.Category）の内容。公開サーバーに同じスラッグのカテゴリが無ければ、この内容で作る。
+	// Category は Article のカテゴリ（Article.Category）の内容。公開サーバーにまだ無いカテゴリなら、この内容で作る。
 	Category *SyncCategory `json:"category,omitempty"`
+	// KnownCategories は fetch_settings・fetch_published・sync_settings で、PC が公開サーバーにあると覚えているカテゴリの ID と
+	// スラッグ。公開サーバーは、そのうち消したものを SyncCategories.Deleted で知らせる。sync_settings では、サイト構成が指す前の
+	// スラッグを今のスラッグに直すのにも使う（ほかの PC の改名をまだ知らない PC が、リンクを戻さないように）。
+	KnownCategories map[string]string `json:"known_categories,omitempty"`
 	// Images は submit_draft・publish_article で記事とともに保存する添付画像。sync_media では Media の記録が参照する
 	// 画像ファイルのうち、公開サーバーに無いもの。
 	Images []SyncImage `json:"images,omitempty"`
@@ -495,13 +499,14 @@ type SyncSiteAccessUpdate struct {
 }
 
 // SyncArticle contains the article fields transferred between installations.
-// Category is a slug. A scheduled article has status published and a future date.
+// Category is the ID shared by all installations (SyncCategory.UID), so renaming a category does not change
+// the fingerprint. A scheduled article has status published and a future date.
 type SyncArticle struct {
 	ID                 string         `db:"id" json:"id,omitempty"`
 	Title              string         `db:"title" json:"title"`
 	ContentMarkdown    string         `db:"content_markdown" json:"content_markdown"`
 	Excerpt            string         `db:"excerpt" json:"excerpt" label:"excerpt"`
-	Category           string         `db:"category_slug" json:"category,omitempty" label:"category"`
+	Category           string         `db:"category_uid" json:"category,omitempty" label:"category"`
 	Slug               string         `db:"slug" json:"slug,omitempty" label:"slug"`
 	FeaturedImageURL   *string        `db:"featured_image_url" json:"featured_image_url,omitempty" label:"featured"`
 	Status             article.Status `db:"status" json:"status,omitempty" label:"status"`
@@ -515,9 +520,11 @@ type SyncArticle struct {
 	IsOutdated         bool           `db:"is_outdated" json:"is_outdated" label:"outdated"`
 }
 
-// SyncCategory は PC と公開サーバーの間で送り合うカテゴリの内容（記事の送信と受け取り、設定の反映、fetch_settings で同じ形）。
-// カテゴリはスラッグで見分ける。NameEn・DescriptionEn は英語ページに出す値で、空なら日本語の値を出す（localized）。
+// SyncCategory は PC と公開サーバーの間で送り合うカテゴリの内容（記事の送信と受け取り、設定の反映、全カテゴリの取り込みで同じ形）。
+// NameEn・DescriptionEn は英語ページに出す値で、空なら日本語の値を出す（localized）。
 type SyncCategory struct {
+	// UID は PC と公開サーバーで共通の、変わらない ID（categories.uid）。同じカテゴリかどうかはこれで決める。
+	UID           string `db:"uid" json:"id"`
 	Slug          string `db:"slug" json:"slug"`
 	Name          string `db:"name" json:"name"`
 	Description   string `db:"description" json:"description"`
@@ -528,15 +535,26 @@ type SyncCategory struct {
 // SyncCategoryChange は sync_settings で送るカテゴリの変更1件（反映した後の内容）。
 type SyncCategoryChange struct {
 	SyncCategory
-	// FormerSlug は、スラッグを変えたカテゴリの、公開サーバーでの前のスラッグ。公開サーバーは同じカテゴリの変更として扱い、記事を
-	// 残したままスラッグを変える。
-	FormerSlug string `json:"former_slug,omitempty"`
-	// Deleted は Slug のカテゴリを消すか（記事は未分類へ移す）。ほかの項目は使わない。
+	// Base は PC が覚えている、変える前の公開サーバーの内容。公開サーバーは Base と違う項目だけを変える（ほかの PC が変えた項目を
+	// 古い値に戻さない）。空なら、公開サーバーにまだ無いカテゴリ。
+	Base SyncCategory `json:"base"`
+	// Deleted は UID のカテゴリを消すか（記事は未分類へ移す）。ほかの項目は使わない。
 	Deleted bool `json:"deleted,omitempty"`
 }
 
-// SyncFingerprintChange は、カテゴリの変更・消去で変わった公開サーバーの記事1件の印（SyncArticle.fingerprint）。PC は、照合の基準が
-// From の記事だけを To に進める（記事を変えたのは自分の反映で、ほかの人の変更ではないため）。
+// SyncCategories は公開サーバーのカテゴリの今の状態。PC は、参加・定期の同期・反映のどれでも、これに自分のカテゴリを揃える。
+type SyncCategories struct {
+	// All は公開サーバーのすべてのカテゴリ。
+	All []SyncCategory `json:"all"`
+	// Deleted は要求の KnownCategories のうち、公開サーバーで消したカテゴリの ID。All にも Deleted にも無いものは、公開サーバーを
+	// 前のバックアップに戻した・作り直したために無くなったカテゴリ。
+	Deleted []string `json:"deleted,omitempty"`
+	// Moved は、Deleted のカテゴリの消去で未分類へ移った記事の印の、前と後。
+	Moved []SyncFingerprintChange `json:"moved,omitempty"`
+}
+
+// SyncFingerprintChange は、カテゴリの消去で未分類へ移ったために変わった記事1件の印（SyncArticle.fingerprint）。PC は、照合の基準が
+// From の記事だけを To に進める（記事の中身が変わったのではないため）。
 type SyncFingerprintChange struct {
 	ID   string `json:"id"`
 	From string `json:"from"`
@@ -664,7 +682,8 @@ type SyncSubmitResponse struct {
 	Proposed    bool           `json:"proposed,omitempty"`
 	ProposalID  string         `json:"proposal_id,omitempty"`
 	Article     SyncArticleRef `json:"article"`
-	// Category は保存した記事の、公開サーバーでのカテゴリの内容。PC は、公開サーバーにあるカテゴリの記録にする（変更案の応答には無い）。
+	// Category は公開サーバーが保存した記事を入れたカテゴリ。送ったカテゴリが消えていれば未分類で、PC の記事も同じカテゴリにする
+	// （変更案の応答には無い）。
 	Category *SyncCategory `json:"category,omitempty"`
 	// Images は保存した（または同じ内容で保存済みだった）画像の配信 URL。
 	Images []string `json:"images"`
@@ -677,7 +696,7 @@ type SyncSubmitResponse struct {
 // SyncPendingArticle は fetch_pending が返す校閲待ちの記事、または予約中の記事1件。
 type SyncPendingArticle struct {
 	SyncArticle
-	// CategoryContent は記事のカテゴリ（Category）の内容。受け取る PC は、同じスラッグのカテゴリが無ければこの内容で作る。
+	// CategoryContent は記事のカテゴリ（Category）の内容。受け取る PC は、まだ知らないカテゴリならこの内容で作る。
 	CategoryContent SyncCategory `db:"category_content" json:"category_content"`
 	AuthorID        string       `db:"author_id" json:"author_id"`
 	AuthorName      string       `db:"author_name" json:"author_name"`
@@ -726,11 +745,13 @@ type SyncProposalSummary struct {
 // SyncConflictResponse は、PC が最後に取得したとき（SyncRequest.BaseUpdatedAt）から公開サーバーの記事が変わっていたため
 // 保存しなかったときの 409 の応答。Code は SyncConflictCode。Server* は公開サーバーの今の記事。
 type SyncConflictResponse struct {
-	Code             string      `json:"code"`
-	Message          string      `json:"message"`
-	Article          SyncArticle `json:"article"`
-	ServerUpdatedAt  time.Time   `json:"server_updated_at"`
-	ServerAuthorName string      `json:"server_author_name"`
+	Code    string      `json:"code"`
+	Message string      `json:"message"`
+	Article SyncArticle `json:"article"`
+	// Category は Article のカテゴリの内容。PC がまだ知らないカテゴリも、違いの画面に名前で出す。
+	Category         SyncCategory `json:"category"`
+	ServerUpdatedAt  time.Time    `json:"server_updated_at"`
+	ServerAuthorName string       `json:"server_author_name"`
 }
 
 // SyncCheckoutResponse は checkout・release_checkout の応答。CheckedOutBy・CheckedOutAt は操作した後の印（外したら無い）。
@@ -793,6 +814,8 @@ type SyncPublishedResponse struct {
 	Action       string               `json:"action"`
 	Articles     []SyncPendingArticle `json:"articles"`
 	HasMore      bool                 `json:"has_more"`
+	// Categories は公開サーバーのカテゴリ（最初のページだけ）。
+	Categories *SyncCategories `json:"categories,omitempty"`
 }
 
 // SyncPublishResponse は publish_article・schedule_article・unschedule_article・unpublish_article の応答。Article は操作した後の記事。
@@ -956,18 +979,15 @@ type SyncSettingsResponse struct {
 	RevokedOAuthApps int `json:"revoked_oauth_apps,omitempty"`
 	// ThemePackage は要求の ThemePackage を受け取って配置したテーマ。付けなかった要求の応答には無い。
 	ThemePackage *SyncThemePackageResult `json:"theme_package,omitempty"`
-	// CategoryArticles は要求の CategoryChanges を適用して印が変わった記事（無ければ空の配列）。付けなかった要求の応答には無い。
-	CategoryArticles *[]SyncFingerprintChange `json:"category_articles,omitempty"`
+	// Categories は、要求の CategoryChanges を適用した後の公開サーバーのカテゴリ。
+	Categories *SyncCategories `json:"categories"`
 }
 
-// SyncFetchSettingsResponse は fetch_settings の応答。Settings には公開サイトの基本設定だけを含める。Categories は
-// 公開サーバーのすべてのカテゴリ。
+// SyncFetchSettingsResponse は fetch_settings の応答。Settings には公開サイトの基本設定だけを含める。
 type SyncFetchSettingsResponse struct {
 	Action     string         `json:"action"`
 	Settings   *SyncSettings  `json:"settings"`
-	Categories []SyncCategory `json:"categories"`
-	// DefaultCategory は公開サーバーの未分類のスラッグ（変えていることがある）。
-	DefaultCategory string `json:"default_category"`
+	Categories SyncCategories `json:"categories"`
 }
 
 // SyncIssueInviteResponse は issue_invite の応答。InviteCode は発行したトークンと同期 API の URL を束ねた招待コードで、

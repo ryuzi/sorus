@@ -60,6 +60,7 @@ func categoryFormValues(c echo.Context) categoryForm {
 
 type categorySettingsData struct {
 	Categories   []managedCategory
+	DefaultID    int64 // 未分類（消せない）。
 	Form         categoryForm
 	Errors       []string
 	DefaultError bool
@@ -80,12 +81,16 @@ func (s *Server) registerCategoryRoutes(authed *echo.Group, editorOrAdmin echo.M
 }
 
 func (s *Server) handleCategories(c echo.Context) error {
-	var categories []managedCategory
-	if err := s.db.Select(&categories, `SELECT id, name, slug, description, name_en, description_en FROM categories ORDER BY id`); err != nil {
+	categories, err := loadCategories(c.Request().Context(), s.db)
+	if err != nil {
+		return err
+	}
+	defaultID, err := s.defaultCategoryID()
+	if err != nil {
 		return err
 	}
 	return s.render(c, http.StatusOK, "settings_categories", i18n.Translate(string(language(c)), "categories"), categorySettingsData{
-		Categories: categories, DefaultError: c.QueryParam("error") == "category_default",
+		Categories: categories, DefaultID: defaultID, DefaultError: c.QueryParam("error") == "category_default",
 	})
 }
 
@@ -223,7 +228,7 @@ func (s *Server) saveCategory(ctx context.Context, cat managedCategory, form cat
 		return false, err
 	}
 	if form.Slug != cat.Slug {
-		if relinked, err = renameStructureCategoriesTx(ctx, tx, map[string]string{cat.Slug: form.Slug}); err != nil {
+		if relinked, err = renameStructureCategories(ctx, tx, map[string]string{cat.Slug: form.Slug}); err != nil {
 			return false, err
 		}
 	}
@@ -234,9 +239,6 @@ func (s *Server) handleCategoryDelete(c echo.Context) error {
 	cat, err := s.categoryByID(c)
 	if err != nil {
 		return err
-	}
-	if isUncategorized(cat) {
-		return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?error=category_default")
 	}
 	// 削除の後は出ないため、前の状態だけで決める。
 	wasOnSite, err := s.categoryOnPublicSite(c.Request().Context(), cat.ID, cat.Slug)
@@ -288,7 +290,7 @@ func (s *Server) categoryByID(c echo.Context) (managedCategory, error) {
 		return managedCategory{}, echo.NewHTTPError(http.StatusNotFound)
 	}
 	var cat managedCategory
-	if err := s.db.GetContext(c.Request().Context(), &cat, `SELECT id, name, slug, description, name_en, description_en FROM categories WHERE id = ?`, id); err != nil {
+	if err := s.db.GetContext(c.Request().Context(), &cat, `SELECT id, `+categoryColumns+` FROM categories WHERE id = ?`, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return managedCategory{}, echo.NewHTTPError(http.StatusNotFound)
 		}
@@ -296,8 +298,6 @@ func (s *Server) categoryByID(c echo.Context) (managedCategory, error) {
 	}
 	return cat, nil
 }
-
-func isUncategorized(cat managedCategory) bool { return cat.ID == 1 || cat.Slug == "uncategorized" }
 
 var (
 	errCategoryNameTaken = errors.New("category name already exists")

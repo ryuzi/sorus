@@ -1309,7 +1309,7 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 		data.RemoteOpenStatus = res.Status
 		if a != nil && res.Server != nil {
 			p := res.Server
-			diff, err := s.conflictView(c, SyncConflictResponse{Article: p.SyncArticle, ServerUpdatedAt: p.UpdatedAt, ServerAuthorName: p.AuthorName}, a)
+			diff, err := s.conflictView(c, SyncConflictResponse{Article: p.SyncArticle, Category: p.CategoryContent, ServerUpdatedAt: p.UpdatedAt, ServerAuthorName: p.AuthorName}, a)
 			if err != nil {
 				return err
 			}
@@ -2500,14 +2500,11 @@ func (s *Server) listCategories() ([]category, error) {
 
 // defaultCategoryID はページに入れる既定のカテゴリ（未分類。無ければ最初のカテゴリ）の ID を返す。カテゴリが無ければ 0。
 func (s *Server) defaultCategoryID() (int64, error) {
-	var ids []int64
-	if err := s.db.Select(&ids, `SELECT id FROM categories ORDER BY slug = 'uncategorized' DESC, id LIMIT 1`); err != nil {
-		return 0, err
-	}
-	if len(ids) == 0 {
+	id, err := defaultCategoryID(context.Background(), s.db)
+	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
-	return ids[0], nil
+	return id, err
 }
 
 func (s *Server) categoryExists(id int64) (bool, error) {

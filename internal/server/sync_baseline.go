@@ -50,19 +50,19 @@ func (a SyncArticle) imageURL() string {
 	return *a.FeaturedImageURL
 }
 
-// remoteSyncArticle は記事 a を、公開サーバーとやり取りする形にする（カテゴリは公開サーバーでのスラッグ。wireCategory）。
+// remoteSyncArticle は記事 a を、公開サーバーとやり取りする形にする。
 func (s *Server) remoteSyncArticle(ctx context.Context, a *article.Article) (SyncArticle, error) {
 	w, _, err := s.remoteArticlePayload(ctx, a)
 	return w, err
 }
 
-// remoteArticlePayload は記事 a を公開サーバーへ送る形と、そのカテゴリの内容を返す。
+// remoteArticlePayload は記事 a を公開サーバーへ送る形と、そのカテゴリの内容（wireCategory）を返す。
 func (s *Server) remoteArticlePayload(ctx context.Context, a *article.Article) (SyncArticle, *SyncCategory, error) {
 	category, err := wireCategory(ctx, s.db, a.CategoryID)
 	if err != nil {
 		return SyncArticle{}, nil, err
 	}
-	return wireArticle(a, category.Slug), &category, nil
+	return wireArticle(a, category.UID), &category, nil
 }
 
 func storedSyncArticle(ctx context.Context, q sqlx.QueryerContext, id string) (*SyncPendingArticle, error) {
@@ -73,11 +73,11 @@ func storedSyncArticle(ctx context.Context, q sqlx.QueryerContext, id string) (*
 
 // Check the saved article in the same transaction that records the baseline.
 // A normalized or partially representable receive must roll back its revisions
-// and its article row as well. category is the server's slug for the article's
-// category: on a receive it can differ from this PC's until a renamed or
-// deleted category is pushed (receiveCategory). Empty means they must match.
+// and its article row as well. category is the article's category on the server:
+// on a receive it can differ from this PC's until a category deleted here is
+// pushed (receiveCategory). Empty means they must match.
 func recordTransfer(ctx context.Context, q dbConn, id, category, expected string, at time.Time, remoteAuthorID string) error {
-	p, err := localSyncArticle(ctx, q, id)
+	p, err := storedSyncArticle(ctx, q, id)
 	if err != nil {
 		return err
 	}
@@ -118,7 +118,7 @@ func (s *Server) refreshMatchingRemoteReceipt(ctx context.Context, p *SyncPendin
 	if err := s.locker.RequireHeldIn(ctx, tx, local.ID, userID); err != nil {
 		return err
 	}
-	current, err := localSyncArticle(ctx, tx, local.ID)
+	current, err := storedSyncArticle(ctx, tx, local.ID)
 	if err != nil {
 		return err
 	}
@@ -153,7 +153,7 @@ func (s *Server) acceptSend(ctx context.Context, a *article.Article, sent SyncAr
 		return err
 	}
 	defer tx.Rollback()
-	cur, err := localSyncArticle(ctx, tx, a.ID)
+	cur, err := storedSyncArticle(ctx, tx, a.ID)
 	if err != nil {
 		return err
 	}
@@ -212,7 +212,7 @@ func (s *Server) acceptDraftSync(ctx context.Context, a *article.Article, sent S
 		}
 		return false, err
 	}
-	cur, err := localSyncArticle(ctx, tx, a.ID)
+	cur, err := storedSyncArticle(ctx, tx, a.ID)
 	if err != nil {
 		return false, err
 	}
@@ -315,14 +315,12 @@ func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, loca
 		return err
 	}
 	before := func(ctx context.Context, conn *sqlx.Conn, saving *article.Article) error {
-		content := p.CategoryContent
-		content.Slug = p.Category
-		var err error
-		if saving.CategoryID, err = receiveCategory(ctx, conn, content); err != nil {
+		category := func() (err error) {
+			saving.CategoryID, err = receiveCategory(ctx, conn, p.CategoryContent)
 			return err
 		}
 		if local == nil {
-			return nil
+			return category()
 		}
 		if err := s.locker.RequireHeldIn(ctx, conn, p.ID, userID); err != nil {
 			return err
@@ -336,7 +334,7 @@ func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, loca
 			return err
 		}
 		if expectedFP != nil {
-			cur, err := localSyncArticle(ctx, conn, p.ID)
+			cur, err := storedSyncArticle(ctx, conn, p.ID)
 			if err != nil {
 				return err
 			}
@@ -344,8 +342,11 @@ func (s *Server) receiveArticle(ctx context.Context, p *SyncPendingArticle, loca
 				return errLocalUnsent
 			}
 		}
-		_, _, err = revision.SnapshotIn(ctx, conn, saving.UpdatedAt, local, userID, "公開サーバーから取り込む前の版")
-		return err
+		if _, _, err := revision.SnapshotIn(ctx, conn, saving.UpdatedAt, local, userID, "公開サーバーから取り込む前の版"); err != nil {
+			return err
+		}
+		// カテゴリを揃えると保存済みの記事の指紋も変わりうるため、上の照合の後に行う。
+		return category()
 	}
 	after := func(ctx context.Context, conn *sqlx.Conn, saved *article.Article) error {
 		if err := recordTransfer(ctx, conn, p.ID, p.Category, p.fingerprint(), p.UpdatedAt, p.AuthorID); err != nil {

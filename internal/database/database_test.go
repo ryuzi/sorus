@@ -242,7 +242,7 @@ func TestMigrateCreatesColumns(t *testing.T) {
 	want := map[string][]string{
 		"users":      {"id", "username", "display_name", "password_hash", "role", "created_at", "is_active"},
 		"sessions":   {"id", "user_id", "expires_at", "created_at"},
-		"categories": {"id", "name", "slug", "description", "name_en", "description_en"},
+		"categories": {"id", "name", "slug", "description", "name_en", "description_en", "uid"},
 		"articles": {"id", "title", "slug", "content_markdown", "content_html", "excerpt",
 			"featured_image_url", "author_id", "category_id", "status", "locked_by", "locked_at",
 			"published_at", "created_at", "updated_at",

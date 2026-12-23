@@ -46,24 +46,28 @@ flowchart LR
 ### 参加時の基本設定と公開済み記事の取り込み (`handlers_sync.go`, `remote_sync_engine.go`)
 
 * 同期 API の `SyncActionFetchSettings`（`fetch_settings`）は `auth.CanSubmitDraft` を満たす `writer`・`editor`・`admin` の招待で呼べる。サイト名・説明文（日本語と英語）、著作権表示、アクセス解析タグ、公開サイト URL、多言語対応、著者名表示、OGP 画像デザイン、「読者が見るサイト」とすべてのカテゴリを返し、設定を反映できる管理者のトークンには「公開したら知らせる URL」も返す。
-* `syncFetchSettings` は DB にサイト名がなければ空を返し、表示用の既定サイト名で埋めない。英語のサイト名・日本語の説明文・公開サイト URL はメモリ上の設定にフォールバックする。多言語対応・著者名表示・OGP 画像デザインは公開サーバーで有効な値を返す。PC 側の `FetchSettingsFromRemote` は空または欠けている文字列を飛ばし、既定値で埋めずに PC の値を保つ。真偽値は項目があれば `false` も取り込む。未反映の基本設定や、通信中のローカル設定の変更があれば、その回の基本設定の取り込みを見送る（カテゴリは1つずつ決めるため、別に取り込む）。
-* `StartRemoteBackgroundSync(user, fetchSettings)` は、初回招待参加だけ `fetchSettings=true` で呼び、基本設定の取得後に `SyncPublishedFromRemote` を実行する。基本設定の取得に失敗しても公開済み記事の取り込みは試す。設定画面からの招待参加は `fetchSettings=false` で呼び、PC の基本設定を保ったまま公開済み記事・メディアの取り込みを始める。
+* `syncFetchSettings` は DB にサイト名がなければ空を返し、表示用の既定サイト名で埋めない。英語のサイト名・日本語の説明文・公開サイト URL はメモリ上の設定にフォールバックする。多言語対応・著者名表示・OGP 画像デザインは公開サーバーで有効な値を返す。PC 側の `FetchSettingsFromRemote` は空または欠けている文字列を飛ばし、既定値で埋めずに PC の値を保つ。真偽値は項目があれば `false` も取り込む。未反映の基本設定や、通信中のローカル設定の変更があれば、その回の基本設定の取り込みを見送る（カテゴリは項目ごとに決めるため、別に取り込む）。
+* `StartRemoteBackgroundSync(user, fetchSettings)` は、初回招待参加だけ `fetchSettings=true` で呼び、基本設定の取得後に `SyncPublishedFromRemote` を実行する。基本設定の取得に失敗しても公開済み記事の取り込みは試す。設定画面からの招待参加は `fetchSettings=false` で呼び、PC の基本設定を保ったままカテゴリと公開済み記事・メディアの取り込みを始める。
 
 ### カテゴリ (`category_sync.go`, `remote_categories.go`)
 
-カテゴリはスラッグで見分け、送受信では常に同じ形（`SyncCategory`: スラッグ・名前・説明・英語の名前と説明）を使う。
+同じカテゴリかどうかは、PC と公開サーバーで共通の変わらない ID（`categories.uid`）で決める。名前とスラッグは後から変えられ、連番の `id` は DB ごとに違い、バックアップに戻すと別のカテゴリに使い回されるため、見分けには使わない。送受信では常に同じ形（`SyncCategory`: ID・スラッグ・名前・説明・英語の名前と説明）を使い、記事のカテゴリ（`SyncArticle.Category`。指紋にも入る）も ID で表すため、カテゴリの名前やスラッグを変えても記事は「変わった」にならない。未分類の ID はどの sorus でも `uncategorized`。
 
-| 届き方 | いつ | 相手側の扱い |
+| 届き方 | いつ | 受け取る側の扱い |
 | --- | --- | --- |
-| 記事と一緒に | 記事の送信（`SyncRequest.Category`）と受け取り（`SyncPendingArticle.CategoryContent`） | 同じスラッグが無ければ作る。あれば内容は変えない（`ensureCategory`）。別のスラッグが同じ名前を使っていれば「名前 (スラッグ)」にする。記事の保存と同じトランザクションで行う（`article.BeforeWrite`） |
-| 反映で | 管理者の「公開サーバーへ反映する」（`SyncSettings.CategoryChanges`） | この PC で変えたものだけを送り、変更・追加・削除する。丸ごと置き換えないため、ほかの PC のカテゴリは消えない |
-| 参加で | 初回の招待参加（`fetch_settings` の `categories`） | 無いカテゴリを作り、同じスラッグは公開サーバーの内容に合わせる（`importRemoteCategories`） |
+| 記事と一緒に公開サーバーへ | 記事の送信（`SyncRequest.Category`） | 同じ ID があればそのまま使い、内容は変えない。消したカテゴリなら作り直さず未分類にする。まだ無ければ届いた内容で作る（`syncArticleCategory`）。記事の保存と同じトランザクションで行う |
+| 反映で公開サーバーへ | 管理者の「公開サーバーへ反映する」（`SyncSettings.CategoryChanges`） | この PC で変えたものだけを送り、変更・追加・消去する（`applyCategoryChanges`）。丸ごと置き換えないため、ほかの PC の変更は消えない |
+| 公開サーバーから PC へ | 参加（`fetch_settings`）・定期の同期（`fetch_published` の最初のページ）・反映の応答（`sync_settings`）に付く、公開サーバーの全カテゴリ（`SyncCategories`） | この PC のカテゴリを、追加・変更・消去のすべてで公開サーバーに揃える。どの経路も同じ `alignCategories` |
 
-* **公開サーバーの内容の記録**。PC は、公開サーバーにあると分かっているカテゴリの内容を表 `remote_categories` に持つ（送った・受け取った・反映した・参加したときに書く）。未反映は印を付けずに、この PC の `categories` と比べて決める（`pendingCategoryChanges`）。内容が違えば変更、行が無ければ追加、`category_id` が NULL なら削除。共通バナーの種類は `category`。反映の途中で保存した変更は、送った内容との違いとして残る。接続先を変えると、どの公開サーバーにも初めからある「未分類」だけの状態に戻す（`resetRemoteCategories`）。設定を反映できない招待では、この PC だけのカテゴリを未反映に数えない（記事と一緒に届くため）。
-* **スラッグの変更**。変更には公開サーバーでの前のスラッグ（`former_slug`）を付け、公開サーバーは記事を残したまま同じカテゴリのスラッグを変える。新しいスラッグのカテゴリがすでにあれば、記事をまとめて1つにする。反映するまで、記事は公開サーバーでのスラッグで送り、比べる（`wireCategory`・`localSyncArticle`）。スラッグを変えただけで記事が「送っていない変更あり」になったり、別のカテゴリができたりしない。
-* **適用**（`applyCategoryChanges`）。ほかの設定と同じトランザクションで、消去、変更・追加、サイト構成の順に行う。名前やスラッグの入れ替えでも一意制約に当たらないよう、変える行をいったん使われない値にする。同じ変更をもう一度受け取っても同じ結果になる。使えないカテゴリがあれば何も変えずに 422（`category_invalid`。カテゴリの名前と理由の i18n キー）を返し、PC は自分の表示言語で伝える。未分類の消去は何もしない。
-* **記事の照合**。スラッグの変更・消去では記事の更新日時を変えないが、指紋（`SyncArticle.fingerprint`）は変わる。公開サーバーは、変わった記事の指紋の前と後（`category_articles`）を返し、PC は基準が「前」の記事と送り直し待ちの操作だけを「後」に進める（`settlePushedCategories`）。自分の反映を「ほかの人の変更」と見なさず、ほかの人の変更は見逃さない。名前・説明の変更では指紋は変わらない。
-* **ほかの PC**。カテゴリの変更と消去は、ほかの PC へは自動で届かない（新しいカテゴリは記事と一緒に届く）。
+* **公開サーバーの内容の記録**。PC は、公開サーバーにあると分かっているカテゴリの内容を表 `remote_categories` に持つ。未反映は印を付けずに、この PC の `categories` と ID で比べて決める（`pendingCategoryChanges`）。内容が違えば変更、記録が無ければ追加、記録だけがあれば消去。共通バナーの種類は `category`。接続先を変えると、どの公開サーバーにも初めからある「未分類」だけの状態に戻す（`resetRemoteCategories`）。設定を反映できない招待では、この PC だけのカテゴリを未反映に数えない（記事と一緒に届くため）。
+* **項目ごとに合わせる**（`mergeCategory`）。記録と違う項目がこの PC で変えたもの。PC は、変えていない項目だけを公開サーバーの値にする。公開サーバーは、PC が変えた項目（`SyncCategoryChange.Base` と違うもの）だけを変える。A が名前、B が説明を直せば両方が残る。
+* **消去**。消した ID は表 `deleted_categories` に残し、PC が覚えている ID（`SyncRequest.KnownCategories`）のうち消したものを `SyncCategories.Deleted` で返す。PC は、公開サーバーにあった記事を未分類へ移してカテゴリを消す。この PC だけの記事（下書きなど）が入っているか、この PC で変えていれば消さず、ID を付け直して、公開サーバーに無いカテゴリとして残す（`dropDeletedCategory`）。
+* **公開サーバーの復元・作り直し**。記録にあったのに、全カテゴリにも `Deleted` にも無いカテゴリは、消したのではなく無くなったものとみなし、公開サーバーに無いカテゴリとして残す。もう一度反映すると同じ ID で戻る。ID は一意なので、復元の後に作った別のカテゴリと取り違えない。
+* **重なり**。ID が違ってもスラッグが同じなら、別々に作った同じカテゴリとして1つにする（`linkCategories`）。それ以外で名前やスラッグが重なったら、公開サーバーにある値を残し、後から届く方を「名前 (スラッグ)」・`スラッグ-2` にする（`writeCategories`）。入れ替えでも一意制約に当たらないよう、変える行をいったん使われない値にする。
+* **サイト構成**。スラッグが変わったら、PC でも公開サーバーでも、そのカテゴリへのリンクを直す（`renameStructureCategories`）。ほかの PC の改名をまだ知らない PC がサイト構成を反映したときは、公開サーバーが届いたリンクを今のスラッグに直して保存する（`sentCategorySlugs`）。
+* **適用**。反映では、ほかの設定と同じトランザクションで、消去、変更・追加、サイト構成の順に行う。同じ変更をもう一度受け取っても同じ結果になる。使えないカテゴリがあれば何も変えずに 422（`category_invalid`。カテゴリの名前と理由の i18n キー）を返し、PC は自分の表示言語で伝える。未分類の消去は何もしない。
+* **記事の照合**。カテゴリの消去では、記事の更新日時を変えないが、指紋は変わる。公開サーバーは変わった記事の指紋の前と後（`SyncCategories.Moved`）を返し、PC は基準が「前」の記事と送り直し待ちの操作だけを「後」に進める（`advanceRemoteBaselines`）。消去をまだ知らない PC から届いた「前」の基準は、公開サーバーが「後」に読み替える（`followDeletedCategory`）。どちらも、カテゴリの消去をほかの人の変更との食い違いにせず、ほかの人の変更は見逃さない。
+* **途中の変更**。反映の途中に PC で保存した変更は、送った内容を記録にしてから応答に揃えるため、未反映のまま残る（`settlePushedCategories`）。定期の同期は、一覧を読んでいる間に記録が進んでいたら何もせず、次の回に揃える。
 
 ### 公開サーバー自身の閲覧制限 (`internal/server/handlers_sync_site_access.go`, `handlers_remote_site_access*.go`)
 * 同期 API の `get_site_access`・`set_site_access`（admin のトークンのみ）で、公開サーバー自身の Basic 認証を確認・変更する。PC の「設定」→「サイト運用」（`/admin/remote/site-access`）がこれを呼ぶ。変更は `expected_revision` で競合を検出する。接続した側の「サイト設定」の閲覧制限とは別の設定。
@@ -122,7 +126,7 @@ flowchart LR
 複数人で書く方法は、公開サーバーとつなぐ（招待コード・同期 API）、同じネットワークのサーバー版を一緒に使う（`sorus --server` に各自がブラウザでログイン）、AI アプリ（MCP）の3つ。原稿ファイル（`.sorus`）のやり取りは廃止した（書き出し・読み込みのルートも形式のコードも無い）。
 
 * **「届いた原稿」**（`/admin/manuscripts`、`editorOnly`）: `fetchRemoteQueue`・`localStatuses` を使い、公開サーバーの校閲待ち・作成中の下書き・予約中の記事などを並べる。公開サーバーに（校閲待ちを読める招待で）参加していないとき（`remoteSyncViewFor(user).CanReview` が偽）は、公開サーバーへの参加の案内だけを出す。ダッシュボードでは `CanReview` を満たす利用者に `remote_pending_panel` を描画し、`remote_sync.js` が `/admin/remote/pending` から一覧を読む。
-* **記事一覧と公開済み記事の同期**（`internal/server/remote_sync_engine.go`）。「記事」を開くと `refreshArticleList` が `SyncPublishedFromRemote` を呼ぶ。`fetch_published` の全ページを読み、公開中の記事・固定ページを PC に作るか、最後の同期から変更が無ければ最新版を反映する。ゴミ箱の記事、編集中の記事、未送信の変更や操作がある記事は保つ。本文・アイキャッチが参照する画像は、未取得のファイル（サイズ違いを含む）を重複なくキューに積み、最大4並列でバックグラウンド取得する（`enqueueRemoteMedia`、`WaitForMediaSync`）。
+* **記事一覧と公開済み記事の同期**（`internal/server/remote_sync_engine.go`）。「記事」を開くと `refreshArticleList` が `SyncPublishedFromRemote` を呼ぶ。`fetch_published` の全ページを読み、カテゴリを公開サーバーに揃えてから（上の「カテゴリ」）、公開中の記事・固定ページを PC に作るか、最後の同期から変更が無ければ最新版を反映する。ゴミ箱の記事、編集中の記事、未送信の変更や操作がある記事は保つ。本文・アイキャッチが参照する画像は、未取得のファイル（サイズ違いを含む）を重複なくキューに積み、最大4並列でバックグラウンド取得する（`enqueueRemoteMedia`、`WaitForMediaSync`）。
   * 公開一覧を最後まで読めたとき、一覧から消えた他の執筆者のミラーを `removeWithdrawnMirrors` が確認する。PC で公開中かつ最後の同期と同じ内容で、未送信の操作・確認待ちの変更案・有効な編集ロック・チェックアウトが無い記事が対象になる。`pull_article` で下書き・校閲待ちに戻った記事、アクセスを拒否された記事、見つからない記事（`SyncArticleNotFoundCode`）を、PC 側の条件と接続設定をトランザクション内で再確認して物理削除する。公開中・予約中と確認できた記事や、通信失敗などで確認できなかった記事は保つ。
   * `articles.remote_author_id`（`internal/database/migration.go` の `schemaV21`）は受け取りや公開一覧の同期で公開サーバーの執筆者 ID を記録する。オフラインの「自分の記事」でも `remoteOwnAuthorID` が返す招待の執筆者 ID と比較して自他を区別する。公開側の執筆者 ID が未記録ならローカルの `author_id` で判定する。オンラインの「自分の記事」は `fetchOwnRemoteArticles` で同じ招待の公開前の記事も合わせる。
 * **メディアライブラリ・添付資料の自動取り込みと削除の伝達**（`remote_sync_engine.go`・`handlers_remote_media.go`・`handlers_remote_attachments.go`）。

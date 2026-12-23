@@ -802,7 +802,9 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 		out.Requests++
 		out.Images += len(images)
 		remoteAttachments = res.Attachments
-		s.noteSentCategory(ctx, cfg, a.CategoryID, res.Category)
+		if err := s.settleSentCategory(ctx, cfg, a, &syncArticle, res.Category); err != nil {
+			return out, err
+		}
 		if err := s.acceptSend(ctx, a, syncArticle, res); err != nil {
 			return out, err
 		}
@@ -2001,14 +2003,10 @@ func (s *Server) buildRemotePendingItems(ctx context.Context, cfg remoteConfig, 
 	return items, nil
 }
 
-func fetchRemotePublished(ctx context.Context, cfg remoteConfig, limit, offset int, query string) (*SyncPublishedResponse, error) {
+func fetchRemotePublished(ctx context.Context, cfg remoteConfig, req SyncRequest) (*SyncPublishedResponse, error) {
+	req.Action = SyncActionFetchPublished
 	var out SyncPublishedResponse
-	if err := callRemote(ctx, cfg, SyncRequest{
-		Action: SyncActionFetchPublished,
-		Limit:  limit,
-		Offset: offset,
-		Query:  query,
-	}, &out); err != nil {
+	if err := callRemote(ctx, cfg, req, &out); err != nil {
 		return nil, err
 	}
 	if out.Action != SyncActionFetchPublished || out.Articles == nil {
@@ -2049,7 +2047,7 @@ func (s *Server) handleRemotePublished(c echo.Context) error {
 	}
 	q := strings.TrimSpace(c.QueryParam("q"))
 	ctx := c.Request().Context()
-	res, err := fetchRemotePublished(ctx, cfg, limit, offset, q)
+	res, err := fetchRemotePublished(ctx, cfg, SyncRequest{Limit: limit, Offset: offset, Query: q})
 	if err != nil {
 		return remoteFailure(c, err)
 	}
@@ -2306,13 +2304,13 @@ func (s *Server) handleRemotePreview(c echo.Context) error {
 
 // manuscriptDiffFields は「届いた原稿」のプレビューで、タイトル・本文のほかに違う wire 項目を conflictView と
 // 同じ走査で並べる。日時は値で比べてから表示用にする。
-func (s *Server) manuscriptDiffFields(c echo.Context, local *article.Article, remote *SyncArticle) ([]conflictField, error) {
+func (s *Server) manuscriptDiffFields(c echo.Context, local *article.Article, remote *SyncPendingArticle) ([]conflictField, error) {
 	lang := string(language(c))
 	l, err := s.remoteSyncArticle(c.Request().Context(), local)
 	if err != nil {
 		return nil, err
 	}
-	r := *remote
+	r := remote.SyncArticle
 	var fields []conflictField
 	left, right := reflect.ValueOf(l), reflect.ValueOf(r)
 	for i := 0; i < left.NumField(); i++ {
@@ -2328,11 +2326,11 @@ func (s *Server) manuscriptDiffFields(c echo.Context, local *article.Article, re
 		} else if reflect.DeepEqual(lv, rv) {
 			continue
 		}
-		x, err := s.conflictFieldText(c, lang, key, lv)
+		x, err := s.conflictFieldText(c, lang, key, lv, remote.CategoryContent)
 		if err != nil {
 			return nil, err
 		}
-		y, err := s.conflictFieldText(c, lang, key, rv)
+		y, err := s.conflictFieldText(c, lang, key, rv, remote.CategoryContent)
 		if err != nil {
 			return nil, err
 		}
@@ -2366,7 +2364,7 @@ func (s *Server) buildManuscriptPreview(c echo.Context, cfg remoteConfig, p *Syn
 	if existing != nil {
 		lang := string(language(c))
 		pv.AuthorNote = i18n.Translate(lang, "remote_receive_note_existing")
-		fields, ferr := s.manuscriptDiffFields(c, existing, &p.SyncArticle)
+		fields, ferr := s.manuscriptDiffFields(c, existing, p)
 		if ferr != nil {
 			return manuscriptPreview{}, ferr
 		}
@@ -2471,7 +2469,7 @@ func (s *Server) handleRemotePullLatest(c echo.Context) error {
 	fingerprint, localVersion := params["base_fingerprint"], params["base_local_version"]
 	if check || base == nil || !base.Equal(out.Article.UpdatedAt) || fingerprint != "" && fingerprint != remoteFingerprint ||
 		localVersion != "" && (local == nil || localVersion != strconv.FormatInt(local.Version, 10)) {
-		diff, err := s.conflictView(c, SyncConflictResponse{Article: out.Article.SyncArticle, ServerUpdatedAt: out.Article.UpdatedAt, ServerAuthorName: out.Article.AuthorName}, local)
+		diff, err := s.conflictView(c, SyncConflictResponse{Article: out.Article.SyncArticle, Category: out.Article.CategoryContent, ServerUpdatedAt: out.Article.UpdatedAt, ServerAuthorName: out.Article.AuthorName}, local)
 		if err != nil {
 			return err
 		}
@@ -2587,7 +2585,7 @@ func (s *Server) verifyRemoteImport(c echo.Context, p *SyncPendingArticle) (a *a
 }
 
 func (s *Server) remoteImportConfirmResponse(c echo.Context, a *article.Article, p *SyncPendingArticle) error {
-	fields, ferr := s.manuscriptDiffFields(c, a, &p.SyncArticle)
+	fields, ferr := s.manuscriptDiffFields(c, a, p)
 	if ferr != nil {
 		return ferr
 	}
@@ -3107,7 +3105,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 			result = &settingsPushResult{status: http.StatusInternalServerError, Message: i18n.Translate(lang, "remote_error_local")}
 		}
 	}
-	// カテゴリの反映で、送り直しを待つ記事の照合の基準が進んでいることがある（settlePushedCategories）。
+	// カテゴリの反映で、送り直しを待つ記事の照合の基準が進んでいることがある（advanceRemoteBaselines）。
 	s.retryRemoteDirtyArticles(c, cfg, s.activeRemoteDirtyArticles())
 	result.DirtySettings = s.remoteDirty()
 	result.DirtyArticles = summarizeRemoteDirtyArticles(lang, s.activeRemoteDirtyArticles())
@@ -3137,12 +3135,12 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 		AnalyticsTag:      str(general.AnalyticsTag),
 	}
 	// カテゴリは、この PC で変えたものだけを送る。
-	categories, err := s.pendingCategoryChanges(c.Request().Context(), cfg)
+	known, err := loadRemoteCategories(c.Request().Context(), s.db)
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range categories {
-		settings.CategoryChanges = append(settings.CategoryChanges, p.change)
+	if settings.CategoryChanges, err = s.pendingCategoryChanges(c.Request().Context(), cfg); err != nil {
+		return nil, err
 	}
 	if general.BaseURL != "" {
 		settings.BaseURL = str(general.BaseURL)
@@ -3221,7 +3219,7 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 		client = remoteThemeHTTPClient()
 	}
 	var out SyncSettingsResponse
-	if err := callRemoteWith(ctx, client, cfg, SyncRequest{Action: SyncActionSyncSettings, Settings: settings}, &out); err != nil {
+	if err := callRemoteWith(ctx, client, cfg, SyncRequest{Action: SyncActionSyncSettings, Settings: settings, KnownCategories: knownCategories(known)}, &out); err != nil {
 		fail := settingsPushFailure(lang, err, true)
 		if fail == nil {
 			return nil, err
@@ -3237,14 +3235,15 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig) (*settings
 		}
 		return fail, nil
 	}
-	if out.Action != SyncActionSyncSettings || len(categories) > 0 && out.CategoryArticles == nil {
+	if out.Action != SyncActionSyncSettings || out.Categories == nil {
 		return &settingsPushResult{status: http.StatusBadGateway, OutcomeUnknown: true, RemoteStatus: http.StatusOK,
 			Message: joinPushNote(lang, i18n.Translate(lang, "remote_push_unreadable"), i18n.Translate(lang, "remote_push_outcome_unknown"))}, nil
 	}
-	if len(categories) > 0 {
-		if err := s.settlePushedCategories(ctx, cfg, categories, *out.CategoryArticles); err != nil {
-			return nil, err
-		}
+	err = s.inRemoteCategoryTx(ctx, cfg, func(tx *sqlx.Tx) error {
+		return settlePushedCategories(ctx, tx, settings.CategoryChanges, *out.Categories)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("server: record pushed categories: %w", err)
 	}
 	if pkg != nil && (out.ThemePackage == nil || out.ThemePackage.ID != pkg.ID || !strings.EqualFold(out.ThemePackage.SHA256, pkg.SHA256)) {
 		// 設定は反映されたが、公開サーバーが送ったテーマのファイルを受け取ったことを確かめられない。
