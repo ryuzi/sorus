@@ -70,11 +70,11 @@ func TestRefusalShowsOneReason(t *testing.T) {
 			res = writer.get("/admin/users")
 			expectStatus(t, res, http.StatusForbidden)
 			expectContains(t, res.Body, `id="access-denied"`, role)
-			// 時間がたった画面から送ったときは、役割ではなく、することを伝える。
-			res = adm.postRaw("/admin/settings/general", url.Values{})
+			// 画面からの操作か確かめられないときも、役割ではなく、することを伝える。
+			res = adm.from(oldBrowser).postRaw("/admin/settings/general", url.Values{})
 			expectStatus(t, res, http.StatusForbidden)
-			expectContains(t, res.Body, `id="access-denied"`, html.EscapeString(i18n.Translate(lang, "admin_error_stale_page")))
-			expectNotContains(t, res.Body, role, "csrf token", html.EscapeString(i18n.Translate(lang, "access_denied_title")))
+			expectContains(t, res.Body, `id="access-denied"`, html.EscapeString(i18n.Translate(lang, "csrf_err_reload")))
+			expectNotContains(t, res.Body, role)
 		})
 	}
 }

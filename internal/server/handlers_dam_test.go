@@ -159,7 +159,7 @@ func TestMediaBulkTags(t *testing.T) {
 	}
 	csrfReq, _ := http.NewRequest(http.MethodPost, env.srv.URL+"/admin/api/media/bulk-tags", strings.NewReader(`{"media_ids":["bulk-a"],"add_tags":["x"]}`))
 	csrfReq.Header.Set("Content-Type", "application/json")
-	expectStatus(t, c.do(csrfReq), http.StatusForbidden)
+	expectStatus(t, c.from(oldBrowser).do(csrfReq), http.StatusForbidden)
 }
 
 func TestMediaLibraryListAndSearch(t *testing.T) {
@@ -557,13 +557,13 @@ func TestMediaCSRFProtection(t *testing.T) {
 	a := env.loggedIn(admin)
 
 	// トークン欠落・不正なトークンの更新・削除は 403 で、何も変えない。
-	expectStatus(t, a.postRaw("/admin/media/"+m.ID, url.Values{"alt": {"改ざん"}}), http.StatusForbidden)
-	expectStatus(t, a.postRaw("/admin/media/"+m.ID, url.Values{"alt": {"改ざん"}, CSRFFormField: {"forged"}}), http.StatusForbidden)
-	expectStatus(t, a.postRaw("/admin/media/"+m.ID+"/delete", nil), http.StatusForbidden)
+	a.expectCSRFRefused("/admin/media/"+m.ID, url.Values{"alt": {"改ざん"}})
+	a.expectCSRFRefused("/admin/media/"+m.ID, url.Values{"alt": {"改ざん"}, CSRFFormField: {"forged"}})
+	a.expectCSRFRefused("/admin/media/"+m.ID+"/delete", nil)
 	req, _ := http.NewRequest(http.MethodPost, env.srv.URL+"/admin/media/"+m.ID+"/delete", nil)
 	req.Header.Set(CSRFHeaderName, "forged-token")
 	req.Header.Set("Accept", "application/json")
-	expectStatus(t, a.do(req), http.StatusForbidden)
+	expectStatus(t, a.from(oldBrowser).do(req), http.StatusForbidden)
 
 	if n := env.countRows(`SELECT COUNT(*) FROM media WHERE id = ? AND alt = '春の校舎'`, m.ID); n != 1 {
 		t.Errorf("media changed by requests without a valid CSRF token")
@@ -851,11 +851,11 @@ func TestMediaAnalyzeRequiresLoginAndCSRF(t *testing.T) {
 	expectStatus(t, env.newClient().postAPI(analyzePath(m.ID), "", nil), http.StatusUnauthorized)
 
 	// トークン欠落・不正なトークンは 403。
-	expectStatus(t, c.postRaw(analyzePath(m.ID), nil), http.StatusForbidden)
+	c.expectCSRFRefused(analyzePath(m.ID), nil)
 	req, _ := http.NewRequest(http.MethodPost, env.srv.URL+analyzePath(m.ID), nil)
 	req.Header.Set(CSRFHeaderName, "forged-token")
 	req.Header.Set("Accept", "application/json")
-	expectStatus(t, c.do(req), http.StatusForbidden)
+	expectStatus(t, c.from(oldBrowser).do(req), http.StatusForbidden)
 
 	// GET では解析しない。
 	if res := c.get(analyzePath(m.ID)); res.StatusCode == http.StatusOK {

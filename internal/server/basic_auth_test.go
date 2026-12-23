@@ -315,7 +315,7 @@ func TestBasicAuthReloadedAfterRestore(t *testing.T) {
 	anon := env.newClient()
 	expectStatus(t, anon.get("/"), http.StatusOK)
 
-	expectStatus(t, adm.postRestore(readFile(t, zipPath), true), http.StatusOK)
+	expectStatus(t, adm.postRestore(readFile(t, zipPath)), http.StatusOK)
 	expectBasicAuthChallenge(t, anon.get("/"))
 	expectStatus(t, anon.getAs("/", browserUA, basicAuthHeader(testBasicAuthUser, testBasicAuthPass)), http.StatusOK)
 }

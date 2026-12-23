@@ -101,7 +101,7 @@ func TestMCPReaderActionsSettings(t *testing.T) {
 	expectStatus(t, chiefC.postForm(MCPReaderActionsPath, url.Values{"action": {"cms_approve_and_publish"}}), http.StatusForbidden)
 	expectStatus(t, env.loggedIn(studentA).postForm(MCPReaderActionsPath, url.Values{}), http.StatusForbidden)
 	// CSRF トークンの無い送信は受け付けない。
-	expectStatus(t, adminC.postRaw(MCPReaderActionsPath, url.Values{"action": {"cms_approve_and_publish"}}), http.StatusForbidden)
+	adminC.expectCSRFRefused(MCPReaderActionsPath, url.Values{"action": {"cms_approve_and_publish"}})
 	if on, err := mcp.LoadReaderActions(t.Context(), env.db); err != nil || len(on) != 2 || on["cms_approve_and_publish"] {
 		t.Errorf("stored actions = %v, %v", on, err)
 	}

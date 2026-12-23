@@ -702,9 +702,9 @@ func TestRemoteMaintenancePermissions(t *testing.T) {
 		expectStatus(t, c.postJSON("/admin/remote/maintenance/apply", url.Values{}, nil), http.StatusForbidden)
 		expectStatus(t, c.postJSON("/admin/remote/maintenance/page", url.Values{"clear": {"1"}}, nil), http.StatusForbidden)
 	}
-	expectStatus(t, adm.postRaw("/admin/remote/maintenance", maintenanceForm("1")), http.StatusForbidden)
-	expectStatus(t, adm.postRaw("/admin/remote/maintenance/apply", url.Values{}), http.StatusForbidden)
-	expectStatus(t, adm.postRaw("/admin/remote/maintenance/page", url.Values{"clear": {"1"}}), http.StatusForbidden)
+	adm.expectCSRFRefused("/admin/remote/maintenance", maintenanceForm("1"))
+	adm.expectCSRFRefused("/admin/remote/maintenance/apply", url.Values{})
+	adm.expectCSRFRefused("/admin/remote/maintenance/page", url.Values{"clear": {"1"}})
 	expectStatus(t, env.local.newClient().getJSON("/admin/remote/maintenance", nil), http.StatusUnauthorized)
 	if st := env.remote.getMaintenance(owner); st.Enabled {
 		t.Fatal("a request without permission or CSRF token turned maintenance on")

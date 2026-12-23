@@ -144,12 +144,7 @@ func TestPublishNetlifySaveAndTestRejectMissingCSRF(t *testing.T) {
 	c := env.loggedIn(admin)
 	form := url.Values{"kind": {"netlify"}, "netlify_site_id": {"site-123"}, "netlify_token": {"nfp-attacker"}}
 	for _, path := range []string{"/admin/publish", "/admin/publish/test"} {
-		req, err := http.NewRequest(http.MethodPost, env.srv.URL+path, strings.NewReader(form.Encode()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		expectStatus(t, c.do(req), http.StatusForbidden)
+		c.expectCSRFRefused(path, form)
 	}
 	if env.server.loadPublishConfig().Netlify.Token != "" {
 		t.Fatal("Netlify token was saved without a CSRF token")

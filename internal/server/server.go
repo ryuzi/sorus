@@ -859,9 +859,7 @@ func (s *Server) routes() {
 		Skipper: func(c echo.Context) bool { return !isBackupRestore(c) }}))
 	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{Limit: importLimit,
 		Skipper: func(c echo.Context) bool { return !isImportUpload(c) }}))
-	// 復元の本文はログインを確かめる前に読ませない（/admin グループの CSRF ミドルウェアより先に照合する）。
-	e.Use(s.requireRestoreCSRFHeader)
-	// 取り込みの本文も、管理者のログインを確かめてから読ませる。
+	// 取り込みの本文は、管理者のログインを確かめてから読ませる（復元の本文は、adminCSRF が先に読ませない）。
 	e.Use(s.requireImportAdmin)
 	e.Use(middleware.GzipWithConfig(middleware.GzipConfig{
 		// WebP・PDF・ZIP などは圧縮済みのため再圧縮しない。添付資料は Range 要求にも応じる。
@@ -1006,19 +1004,7 @@ func (s *Server) routes() {
 	// オフライン画面は未認証でも表示できるよう、認証・初期設定ミドルウェアの外に置く。
 	e.GET("/admin/offline", s.handleOffline)
 
-	adminMiddleware := []echo.MiddlewareFunc{middleware.CSRFWithConfig(middleware.CSRFConfig{
-		TokenLookup:    "header:" + CSRFHeaderName + ",form:" + CSRFFormField,
-		ContextKey:     csrfContextKey,
-		CookieName:     s.cookies.CSRF,
-		CookiePath:     "/admin",
-		CookieSecure:   s.cfg.SecureCookie,
-		CookieHTTPOnly: true,
-		CookieSameSite: http.SameSiteStrictMode,
-		// トークン欠落は既定で 400 になるため、不正なトークンと同じく 403 に揃える。
-		ErrorHandler: func(error, echo.Context) error {
-			return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("admin_error_stale_page")).SetInternal(errStalePage)
-		},
-	})}
+	adminMiddleware := []echo.MiddlewareFunc{s.adminCSRF()}
 	// デスクトップモードでは、最初のユーザーを作るまで /admin への要求をすべて「はじめに」画面へ送る。
 	if s.cfg.Desktop {
 		adminMiddleware = append(adminMiddleware, s.requireSetup)
@@ -1303,10 +1289,6 @@ func init() {
 	pageNames = append(pageNames, "access_denied", "publish_headless")
 }
 
-// errStalePage は、管理画面から送られた CSRF トークンが合わないこと。画面を開いてから時間がたち、トークンの Cookie の期限が切れると起きる
-// （Sec-Fetch-Site を送るブラウザの同じサイトからの要求は、トークンを確かめずに受け付けるため起きない）。
-var errStalePage = errors.New("invalid or missing csrf token")
-
 // accessDeniedData は管理画面の「この操作を行う権限がありません」のページ（templates/admin/access_denied.html）に渡すデータ。
 type accessDeniedData struct {
 	// Title と Desc は案内ページの見出しと説明（表示言語で引いた文言）。Desc は空なら出さない。
@@ -1400,15 +1382,13 @@ func (s *Server) adminError(he *echo.HTTPError, c echo.Context) {
 		detail = ""
 	}
 	titleKey, descKey := "admin_error_title", "admin_error_desc"
-	switch {
-	case errors.Is(he, errStalePage):
-		descKey = ""
-	case he.Code == http.StatusUnauthorized, he.Code == http.StatusForbidden:
+	switch he.Code {
+	case http.StatusUnauthorized, http.StatusForbidden:
 		titleKey, descKey = "access_denied_title", "access_denied_desc"
 		if detail != "" {
 			descKey = ""
 		}
-	case he.Code == http.StatusNotFound:
+	case http.StatusNotFound:
 		// 開き直しても見つからないため、「もう一度」の案内は出さない。
 		titleKey, descKey = "not_found", ""
 	}
@@ -1487,6 +1467,49 @@ func (s *Server) indexArticle(id string) error {
 		return err
 	}
 	return s.search.IndexArticle(a, author)
+}
+
+// adminCSRF は /admin の書き込みを、同じサイトの画面からの要求に限るミドルウェア。確かめ方は echo の CSRF ミドルウェアが
+// ブラウザに合わせて選ぶ。
+//
+//   - Sec-Fetch-Site を送るブラウザ（今のブラウザで https か localhost を開いたとき）: その値で送り元を見分ける。CSRF の
+//     Cookie は出さず、画面のトークンは決まった印（middleware.CSRFUsingSecFetchSite）になる。
+//   - 送らないブラウザ: 画面のトークンと CSRF の Cookie が一致することを確かめる。
+//
+// どちらになるかは要求ごとに違うため、CSRF の Cookie やトークンの値を、ほかの場所で読んで確かめてはいけない。
+//
+// 復元（isBackupRestore）は数 GB の本文を受け取るため、トークンをヘッダーだけから探し、フォームの本文を読ませない。本文は、
+// ログインと権限（「はじめに」では、まだ済んでいないこと）を確かめたあとのハンドラーだけが読む。
+func (s *Server) adminCSRF() echo.MiddlewareFunc {
+	csrf := func(tokenLookup string) echo.MiddlewareFunc {
+		return middleware.CSRFWithConfig(middleware.CSRFConfig{
+			TokenLookup:    tokenLookup,
+			ContextKey:     csrfContextKey,
+			CookieName:     s.cookies.CSRF,
+			CookiePath:     "/admin",
+			CookieSecure:   s.cfg.SecureCookie,
+			CookieHTTPOnly: true,
+			CookieSameSite: http.SameSiteStrictMode,
+			ErrorHandler:   csrfRefused,
+		})
+	}
+	header := csrf("header:" + CSRFHeaderName)
+	headerOrForm := csrf("header:" + CSRFHeaderName + ",form:" + CSRFFormField)
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		byHeader, byHeaderOrForm := header(next), headerOrForm(next)
+		return func(c echo.Context) error {
+			if isBackupRestore(c) {
+				return byHeader(c)
+			}
+			return byHeaderOrForm(c)
+		}
+	}
+}
+
+// csrfRefused は CSRF トークンを確かめられなかった要求への応答。トークンが無いとき（echo の既定は 400）も、違うときと同じ
+// 403 に揃え、利用者が次にすることを伝える。
+func csrfRefused(error, echo.Context) error {
+	return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("csrf_err_reload"))
 }
 
 // csrfToken は現在のリクエストの CSRF トークンを返す。

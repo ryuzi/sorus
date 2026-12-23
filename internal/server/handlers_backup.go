@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -65,26 +64,6 @@ func isBackupRestore(c echo.Context) bool {
 // isBackupTransferPath は Zip を送受信する（Gzip で圧縮し直さない）パスかを返す。
 func isBackupTransferPath(p string) bool {
 	return strings.HasPrefix(p, backupPagePath+"/")
-}
-
-// requireRestoreCSRFHeader は、復元の要求が CSRF トークンを X-CSRF-Token ヘッダーで送り、それが CSRF Cookie と
-// 一致することを、本文を読む前に確かめる。
-//
-// CSRF ミドルウェアはヘッダーにトークンが無ければフォームの本文を解析して探すため、そのままでは未ログインの
-// 要求でも数 GB の本文を一時ファイルへ受け取ってしまう。ヘッダーでの照合を必須にして、本文はログインと
-// 管理者権限を確かめたあとのハンドラーだけが読むようにする。CSRF ミドルウェア自体の検証もこのあと通常どおり行う。
-func (s *Server) requireRestoreCSRFHeader(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		if !isBackupRestore(c) {
-			return next(c)
-		}
-		header := c.Request().Header.Get(CSRFHeaderName)
-		cookie, err := c.Cookie(s.cookies.CSRF)
-		if header == "" || err != nil || subtle.ConstantTimeCompare([]byte(header), []byte(cookie.Value)) != 1 {
-			return echo.NewHTTPError(http.StatusForbidden, "invalid or missing csrf token")
-		}
-		return next(c)
-	}
 }
 
 // extendDeadlines はこの要求の読み書きのタイムアウトを backupTransferTimeout 後まで延ばす。

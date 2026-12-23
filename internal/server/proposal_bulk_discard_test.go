@@ -183,7 +183,7 @@ func TestProposalBulkDiscardValidationAndSafety(t *testing.T) {
 		Changes: mcp.ProposalChanges{Title: newTitle("案2")}})
 
 	// Missing CSRF token is rejected with 403.
-	expectStatus(t, ed.postRaw("/admin/proposals/discard-bulk", url.Values{"article_ids": {id1}}), http.StatusForbidden)
+	ed.expectCSRFRefused("/admin/proposals/discard-bulk", url.Values{"article_ids": {id1}})
 	if loadProposal(t, env.db, id1) == nil {
 		t.Fatal("proposal discarded without CSRF token")
 	}
@@ -270,7 +270,7 @@ func TestProposalBulkDiscardPermissions(t *testing.T) {
 
 	// Unauthenticated user cannot post to bulk discard, and RoleReader is denied by mcp.CanDiscardProposal.
 	anon := env.newClient()
-	expectStatus(t, anon.postRaw("/admin/proposals/discard-bulk", url.Values{"article_ids": {ownPropOnPub}}), http.StatusForbidden)
+	anon.expectCSRFRefused("/admin/proposals/discard-bulk", url.Values{"article_ids": {ownPropOnPub}})
 	if loadProposal(t, env.db, ownPropOnPub) == nil {
 		t.Fatal("unauthenticated client discarded proposal")
 	}

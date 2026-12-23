@@ -197,10 +197,7 @@ func TestStructureSettingsForbiddenForNonAdmins(t *testing.T) {
 	}
 	expectRedirect(t, env.newClient().get("/admin/settings/structure"), "/admin/login")
 	// CSRF トークンの無い送信は拒否する。
-	adm := env.loggedIn(admin)
-	if res := adm.postRaw("/admin/settings/structure", form); res.StatusCode != http.StatusForbidden && res.StatusCode != http.StatusBadRequest {
-		t.Errorf("POST without CSRF: status %d", res.StatusCode)
-	}
+	env.loggedIn(admin).expectCSRFRefused("/admin/settings/structure", form)
 }
 
 // menuLinks は公開ページのメニュー（.site-menu）のリンクを「href 表示名」の並びで返す。現在の項目には末尾に " *" を付ける。

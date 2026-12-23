@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"net/textproto"
 	"net/url"
 	"os"
@@ -34,32 +35,38 @@ func (c *client) downloadBackup() string {
 	return p
 }
 
-// postRestore は復元フォームと同じく multipart/form-data で backup フィールドに data を送る。
-// withHeader が true なら fetch と同じく X-CSRF-Token ヘッダーを付け、false ならフォームの _csrf フィールドだけで送る。
-func (c *client) postRestore(data []byte, withHeader bool) *response {
+// postRestore は設定の画面と同じ形で、バックアップ data を復元へ送る。
+func (c *client) postRestore(data []byte) *response {
 	c.t.Helper()
+	return c.postRestoreTo(backupRestorePath, data)
+}
+
+// postRestoreTo は復元の画面（settings_backup.js・setup_restore.js）と同じく、multipart/form-data の backup フィールドに
+// data を入れ、画面の CSRF トークンを X-CSRF-Token ヘッダーに付けて path へ送る。
+func (c *client) postRestoreTo(path string, data []byte) *response {
+	c.t.Helper()
+	body, contentType := restoreBody(c.t, data, "")
+	return c.postAPI(path, contentType, body)
+}
+
+// restoreBody は復元のフォームの本文と Content-Type を返す。formToken が空でなければ、_csrf フィールドにも入れる。
+func restoreBody(t *testing.T, data []byte, formToken string) (*bytes.Buffer, string) {
+	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	mw.WriteField(CSRFFormField, c.csrfToken())
+	if formToken != "" {
+		mw.WriteField(CSRFFormField, formToken)
+	}
 	h := make(textproto.MIMEHeader)
 	h.Set("Content-Disposition", `form-data; name="backup"; filename="sorus_backup.zip"`)
 	h.Set("Content-Type", "application/zip")
 	fw, err := mw.CreatePart(h)
 	if err != nil {
-		c.t.Fatal(err)
+		t.Fatal(err)
 	}
 	fw.Write(data)
 	mw.Close()
-	req, err := http.NewRequest(http.MethodPost, c.env.srv.URL+backupRestorePath, &buf)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.Header.Set("Accept", "application/json")
-	if withHeader {
-		req.Header.Set(CSRFHeaderName, c.csrfToken())
-	}
-	return c.do(req)
+	return &buf, mw.FormDataContentType()
 }
 
 func readFile(t *testing.T, p string) []byte {
@@ -246,7 +253,7 @@ func TestBackupDownloadForbiddenForNonAdmins(t *testing.T) {
 	anon := env.newClient()
 	expectStatus(t, anon.postForm(backupDownloadPath, nil), http.StatusUnauthorized)
 	// CSRF トークンの無い送信は管理者でも拒否する。
-	expectStatus(t, env.loggedIn(admin).postRaw(backupDownloadPath, url.Values{}), http.StatusForbidden)
+	env.loggedIn(admin).expectCSRFRefused(backupDownloadPath, url.Values{})
 }
 
 func TestBackupRestoreRoundTrip(t *testing.T) {
@@ -271,7 +278,7 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 		t.Fatal("article added after the backup is not searchable before restore")
 	}
 
-	res := c.postRestore(readFile(t, zipPath), true)
+	res := c.postRestore(readFile(t, zipPath))
 	expectStatus(t, res, http.StatusOK)
 	var body backupRestoreResponse
 	if err := json.Unmarshal([]byte(res.Body), &body); err != nil {
@@ -387,7 +394,7 @@ func TestBackupRestoreRejectsZipSlip(t *testing.T) {
 	json.NewEncoder(mw).Encode(m)
 	zw.Close()
 
-	res := c.postRestore(buf.Bytes(), true)
+	res := c.postRestore(buf.Bytes())
 	expectStatus(t, res, http.StatusUnprocessableEntity)
 	expectContains(t, res.Body, "保存先の外へ書き込もうとする項目")
 	env.expectUnchangedAfterFailedRestore()
@@ -411,7 +418,7 @@ func TestBackupRestoreRejectsCorruptedZip(t *testing.T) {
 		"truncated": valid[:len(valid)/2],
 	} {
 		t.Run(name, func(t *testing.T) {
-			res := c.postRestore(data, true)
+			res := c.postRestore(data)
 			expectStatus(t, res, http.StatusUnprocessableEntity)
 			expectContains(t, res.Body, "バックアップファイルとして読み取れませんでした")
 			env.expectUnchangedAfterFailedRestore()
@@ -419,16 +426,110 @@ func TestBackupRestoreRejectsCorruptedZip(t *testing.T) {
 	}
 }
 
-func TestBackupRestoreRequiresCSRFHeader(t *testing.T) {
+// 今のブラウザ（Sec-Fetch-Site を送り、CSRF の Cookie を持たない）でも、送らない古いブラウザでも、画面から復元できる。
+func TestBackupRestoreWorksInEveryBrowser(t *testing.T) {
 	t.Parallel()
-	env := newTestEnv(t)
-	c := env.loggedIn(admin)
-	valid := readFile(t, c.downloadBackup())
-	env.markCurrent()
+	for name, site := range map[string]string{"current": currentBrowser, "old": oldBrowser} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			c := env.newClient().from(site)
+			expectRedirect(t, c.login(admin.Username, testPassword), "/admin/")
+			if hasCookie := c.cookie(auth.CSRFCookieName) != ""; hasCookie != (site == oldBrowser) {
+				t.Fatalf("CSRF cookie issued = %v; the test client does not behave like this browser", hasCookie)
+			}
+			data := readFile(t, c.downloadBackup())
+			env.markCurrent()
+			expectStatus(t, c.postRestore(data), http.StatusOK)
+			if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = 'restore_marker'`); n != 0 {
+				t.Error("the data was not restored")
+			}
+		})
+	}
+}
 
-	// フォームの _csrf フィールドだけでは受け付けない（本文を読む前に拒否する）。
-	expectStatus(t, c.postRestore(valid, false), http.StatusForbidden)
-	env.expectUnchangedAfterFailedRestore()
+// countingBody は、サーバーが本文を何バイト読んだかを数える。
+type countingBody struct {
+	r io.Reader
+	n int64
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	b.n += int64(n)
+	return n, err
+}
+
+// 復元は数 GB を受け取るため、断る要求の本文は1バイトも読まない（読むと、誰でもサーバーの空き容量を埋められる）。
+// ほかのサイトからの要求と、トークンの確かめられない古いブラウザからの要求は 403、ログインしていなければ 401、
+// 管理者でなければ 403 にする。
+func TestRestoreRefusesWithoutReadingBody(t *testing.T) {
+	t.Parallel()
+	server := newTestEnv(t)
+	desktop, _ := newDesktopEnv(t)
+	adm := server.newClient().from(oldBrowser)
+	expectRedirect(t, adm.login(admin.Username, testPassword), "/admin/")
+	writer := server.newClient().from(oldBrowser)
+	expectRedirect(t, writer.login(studentA.Username, testPassword), "/admin/")
+	anon := server.newClient().from(oldBrowser)
+	setup := desktop.newClient().from(oldBrowser)
+	setup.setupCSRF()
+
+	// cookies は c の Cookie をそのまま、noCSRF は CSRF の Cookie だけを除いて送る。
+	const cookies, noCSRF = true, false
+	send := func(c *client, path, site string, withCSRFCookie bool, headerToken, formToken string) (int, int64) {
+		t.Helper()
+		buf, contentType := restoreBody(t, bytes.Repeat([]byte("x"), 64<<10), formToken)
+		body := &countingBody{r: buf}
+		req := httptest.NewRequest(http.MethodPost, path, body)
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Accept", "application/json")
+		if site != oldBrowser {
+			req.Header.Set("Sec-Fetch-Site", site)
+		}
+		if headerToken != "" {
+			req.Header.Set(CSRFHeaderName, headerToken)
+		}
+		u, _ := url.Parse(c.env.srv.URL + "/admin/")
+		for _, ck := range c.http.Jar.Cookies(u) {
+			if withCSRFCookie || ck.Name != auth.CSRFCookieName {
+				req.AddCookie(ck)
+			}
+		}
+		rec := httptest.NewRecorder()
+		c.env.server.Handler().ServeHTTP(rec, req)
+		return rec.Code, body.n
+	}
+	check := func(name string, want int, c *client, path, site string, withCSRFCookie bool, headerToken, formToken string) {
+		t.Helper()
+		code, read := send(c, path, site, withCSRFCookie, headerToken, formToken)
+		if code != want || read != 0 {
+			t.Errorf("%s %s: status %d with %d bytes read, want %d with 0", path, name, code, read, want)
+		}
+	}
+	for _, target := range []struct {
+		c    *client
+		path string
+	}{{adm, backupRestorePath}, {setup, setupRestorePath}} {
+		c, path, token := target.c, target.path, target.c.csrfToken()
+		check("from another site", http.StatusForbidden, c, path, "cross-site", cookies, "", "")
+		check("from another site with the token", http.StatusForbidden, c, path, "cross-site", cookies, token, token)
+		check("from another port without a token", http.StatusForbidden, c, path, "same-site", cookies, "", "")
+		check("from another port with a forged token", http.StatusForbidden, c, path, "same-site", cookies, "forged", "forged")
+		check("old browser without a token", http.StatusForbidden, c, path, oldBrowser, cookies, "", "")
+		check("old browser with a forged token", http.StatusForbidden, c, path, oldBrowser, cookies, "forged", "")
+		check("old browser without the cookie", http.StatusForbidden, c, path, oldBrowser, noCSRF, token, token)
+		check("old browser with the token only in the form", http.StatusForbidden, c, path, oldBrowser, cookies, "", token)
+		check("old browser with a forged header and the token in the form", http.StatusForbidden, c, path, oldBrowser, cookies, "forged", token)
+	}
+	for _, site := range []string{currentBrowser, oldBrowser} {
+		check("not logged in", http.StatusUnauthorized, anon, backupRestorePath, site, cookies, anon.csrfToken(), "")
+		check("not an administrator", http.StatusForbidden, writer, backupRestorePath, site, cookies, writer.csrfToken(), "")
+	}
+	// 数え方の確かめ: 受け付ける要求の本文は読む。
+	if code, read := send(adm, backupRestorePath, oldBrowser, cookies, adm.csrfToken(), ""); code != http.StatusUnprocessableEntity || read == 0 {
+		t.Errorf("accepted request: status %d with %d bytes read, want 422 and the body read", code, read)
+	}
 }
 
 func TestBackupRestoreForbiddenForNonAdmins(t *testing.T) {
@@ -437,10 +538,10 @@ func TestBackupRestoreForbiddenForNonAdmins(t *testing.T) {
 	valid := readFile(t, env.loggedIn(admin).downloadBackup())
 	env.markCurrent()
 	for _, u := range []testUser{studentA, chief} {
-		expectStatus(t, env.loggedIn(u).postRestore(valid, true), http.StatusForbidden)
+		expectStatus(t, env.loggedIn(u).postRestore(valid), http.StatusForbidden)
 	}
 	// 未ログインでも CSRF トークン自体はログイン画面で手に入るため、ヘッダーを付けた要求はログインの確認で拒否する。
-	expectStatus(t, env.newClient().postRestore(valid, true), http.StatusUnauthorized)
+	expectStatus(t, env.newClient().postRestore(valid), http.StatusUnauthorized)
 	env.expectUnchangedAfterFailedRestore()
 }
 
@@ -451,9 +552,9 @@ func TestBackupRestoreRequestErrors(t *testing.T) {
 	c := env.loggedIn(admin)
 
 	// ファイルが無い（空の）送信。
-	expectStatus(t, c.postRestore(nil, true), http.StatusBadRequest)
+	expectStatus(t, c.postRestore(nil), http.StatusBadRequest)
 	// 上限を超えるファイル。
-	expectStatus(t, c.postRestore(bytes.Repeat([]byte("x"), 200<<10), true), http.StatusRequestEntityTooLarge)
+	expectStatus(t, c.postRestore(bytes.Repeat([]byte("x"), 200<<10)), http.StatusRequestEntityTooLarge)
 	env.expectUnchangedAfterFailedRestore()
 	expectContains(t, c.get(backupPagePath).Body, "64.0 KB")
 }
