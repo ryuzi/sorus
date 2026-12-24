@@ -116,61 +116,64 @@ func TestStaticPendingShownOnceInReflectPanel(t *testing.T) {
 	}
 }
 
-// 「読者が見るサイト」に SORUS 自身が読者に見せる URL を入れると、読者向けのページが消える。PC の保存でも公開サーバーの
-// sync_settings でも、理由を添えて断り、何も保存しない。
-func TestHeadlessExternalSiteRejectsOwnPublicURL(t *testing.T) {
+// 「読者が見るサイト」に SORUS の公開サイト自身の URL を入れたときは、オフと見なして読者向けのページを出し続ける。PC でも公開サーバーでも同じ。
+func TestExternalSiteWithOwnURLIsOff(t *testing.T) {
 	t.Parallel()
-	const reason = "読者向けのページが見られなくなる"
-	reject := func(t *testing.T, s *Server, c *client, site string) {
+	expectOff := func(t *testing.T, s *Server, c *client, want bool, step string) {
 		t.Helper()
-		res := c.postForm(headlessSettingsURL, url.Values{"external_site_url": {site}})
-		expectStatus(t, res, http.StatusUnprocessableEntity)
-		expectContains(t, res.Body, `id="headless-errors"`, reason)
-		if got := s.externalSiteURL(); got != "" {
-			t.Errorf("saved the site's own URL %q", got)
+		status := http.StatusNotFound
+		if want {
+			status = http.StatusOK
 		}
+		if s.externalSite() == want {
+			t.Errorf("%s: external display = %t, want %t", step, !want, want)
+		}
+		expectStatus(t, c.get("/articles"), status)
 	}
 
 	t.Run("public site URL", func(t *testing.T) {
 		t.Parallel()
 		env := newTestEnvWith(t, Config{BaseURL: testBaseURL}, nil)
 		c := env.loggedIn(admin)
-		for _, site := range []string{testBaseURL, testBaseURL + "/", "HTTPS://Media.Example.ac.jp", env.srv.URL} {
-			reject(t, env.server, c, site)
+		for _, site := range []string{testBaseURL, testBaseURL + "/", "HTTP://www.Media.Example.ac.jp"} {
+			expectRedirect(t, c.postForm(headlessSettingsURL, url.Values{"external_site_url": {site}}), headlessSettingsURL+"?flash=headless_saved")
+			expectOff(t, env.server, c, true, site)
+			expectContains(t, between(t, c.get(headlessSettingsURL).Body, `id="headless-external-status"`, "</span>"), "オフ（SORUS で表示中）")
 		}
-		// 別の URL は、下の階層でも今までどおり保存できる。
-		expectRedirect(t, c.postForm(headlessSettingsURL, url.Values{"external_site_url": {testBaseURL + "/magazine"}}),
-			headlessSettingsURL+"?flash=headless_saved")
+		// 公開サイトの URL を移せば、元の URL は別のサイトになる。戻せば、またオフになる。
+		for base, off := range map[string]bool{"https://data.example.jp": false, testBaseURL: true} {
+			expectRedirect(t, c.postForm("/admin/settings/general", url.Values{"site_name": {"サイト"}, "base_url": {base}}), "/admin/settings/general")
+			expectOff(t, env.server, c, off, base)
+		}
+		// 下の階層は別のサイト。
+		setReaderSite(t, env.server, testBaseURL+"/magazine")
+		expectOff(t, env.server, c, false, "/magazine")
 	})
 
-	t.Run("connected server", func(t *testing.T) {
-		t.Parallel()
-		env := newRemoteEnv(t)
-		env.configure("root", auth.RoleAdmin)
-		reject(t, env.local.server, env.local.loggedIn(admin), env.remote.srv.URL)
-	})
-
-	t.Run("sync_settings", func(t *testing.T) {
+	t.Run("public server", func(t *testing.T) {
 		t.Parallel()
 		env := newRemoteEnv(t)
 		root := env.remote.token("root", auth.RoleAdmin)
-		if err := env.remote.server.saveBaseURL(testBaseURL); err != nil {
-			t.Fatal(err)
+		for _, step := range []struct {
+			base, site string
+			off        bool
+		}{{testBaseURL, testBaseURL + "/", true}, {"https://data.example.jp", testBaseURL, false}} {
+			expectSyncStatus(t, env.remote.call(root, SyncRequest{Action: SyncActionSyncSettings,
+				Settings: changeSettings(t, env.remote.server, "base_url", step.base, settingExternalSiteURL, step.site)}), http.StatusOK)
+			expectOff(t, env.remote.server, env.remote.newClient(), step.off, step.base)
 		}
-		for _, changes := range [][]string{
-			{settingExternalSiteURL, testBaseURL},
-			{settingExternalSiteURL, "http://example.com"}, // この要求を受けた場所（call の Host）。
-			{"base_url", "https://data.example.jp", settingExternalSiteURL, "https://data.example.jp/"},
-		} {
-			res := env.remote.call(root, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.remote.server, changes...)})
-			expectSyncStatus(t, res, http.StatusUnprocessableEntity)
+	})
+
+	// 公開サイトの URL を入れていない PC は、接続先の公開サーバーと比べる。
+	t.Run("connected server", func(t *testing.T) {
+		t.Parallel()
+		env := newTestEnv(t)
+		for key, value := range map[string]string{remoteSettingURL: "https://media.example.jp", remoteSettingToken: "token", settingExternalSiteURL: "https://media.example.jp"} {
+			if err := env.server.putSetting(key, value); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if got := env.remote.server.externalSiteURL(); got != "" {
-			t.Errorf("sync_settings saved the site's own URL %q", got)
-		}
-		// 公開サイトURLを同じ要求で移すなら、元の URL は読者が見るサイトにできる。
-		expectSyncStatus(t, env.remote.call(root, SyncRequest{Action: SyncActionSyncSettings,
-			Settings: changeSettings(t, env.remote.server, "base_url", "https://data.example.jp", settingExternalSiteURL, testBaseURL)}), http.StatusOK)
+		expectOff(t, env.server, env.newClient(), true, "connected server")
 	})
 }
 

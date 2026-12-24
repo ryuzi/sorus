@@ -541,9 +541,6 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 		}
 		baseURL = valid
 	}
-	if !readOnly && s.isReaderSite(baseURL) {
-		return rerender(s.readerSiteMessage(string(language(c))))
-	}
 	dashboardURL, err := normalizeAnalyticsDashboardURL(rawDashboardURL)
 	if err != nil {
 		return rerender(localizedMessage(c, "settings_err_analytics_url"))

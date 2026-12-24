@@ -579,10 +579,10 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 		remote = r
 	}
 
-	// 公開サイトURLか公開先の URL が「読者が見るサイト」と同じなら、書き出すと読者のサイトを記事データだけで置き換える。
-	// 公開先が教える URL を公開サイトURLに入れる前に、何も送らずに止める。
-	if s.isReaderSite(s.getBaseURL(), projectURL, netlifySiteURL) {
-		out.Message = s.readerSiteMessage(string(i18n.JA))
+	// 公開サイトの URL か公開先の URL が「読者が見るサイト」と同じなら、書き出すと読者のサイトを置き換えるため、何も送らずに止める。
+	site := s.externalSiteURL()
+	if sameSiteURL(site, s.getBaseURL()) || sameSiteURL(site, projectURL) || sameSiteURL(site, netlifySiteURL) {
+		out.Message = i18n.Translate(string(i18n.JA), "publish_err_reader_site", site)
 		return out
 	}
 	if pages != nil {

@@ -545,11 +545,10 @@ type readerDestination struct {
 }
 
 func (s *Server) readerDestination(fallback string) readerDestination {
-	raw := s.externalSiteURL()
-	if raw == "" {
+	if !s.externalSite() {
 		return readerDestination{URL: fallback}
 	}
-	site, _ := normalizeExternalSiteURL(raw)
+	site, _ := normalizeExternalSiteURL(s.externalSiteURL())
 	return readerDestination{External: true, URL: site}
 }
 
@@ -973,14 +972,6 @@ func (s *Server) publishForm(c echo.Context, saved publishConfig) (cfg publishCo
 		}
 	default:
 		fail("publish_err_choose")
-	}
-	// この公開先の URL（保存や反映で公開サイトURLになる）が「読者が見るサイト」と同じなら、反映が読者のサイトを置き換える。
-	destination := siteURL
-	if cfg.Kind == publishKindCloudflare {
-		destination = "https://" + cfg.Cloudflare.Project + ".pages.dev"
-	}
-	if s.isReaderSite(destination) {
-		errs = append(errs, s.readerSiteMessage(string(language(c))))
 	}
 	return cfg, siteURL, errs
 }
