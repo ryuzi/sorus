@@ -582,7 +582,7 @@ func sendRemoteOnce(ctx context.Context, client *http.Client, cfg remoteConfig, 
 	setSyncAppVersion(hreq.Header)
 	res, err := client.Do(hreq)
 	if err != nil {
-		return &remoteError{Code: remoteCodeUnreachable, Message: "公開サーバーに接続できませんでした。URL とインターネット接続を確認してください", cause: err}
+		return &remoteError{Code: remoteCodeUnreachable, Message: "公開サーバーに接続できませんでした。公開サーバーが動いているか、URL とインターネット接続を確認してください", cause: err}
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxRemoteResponseBytes+1))
@@ -1052,18 +1052,10 @@ type remoteSettingsData struct {
 	BulkActive  bool
 	BulkPlan    remoteBulkPlan
 	BulkStatus  remoteBulkStatus
-	Summary     publishSummaryView
 }
 
 func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSettingsData {
 	d := remoteSettingsData{Connected: cfg.connected(), URL: cfg.formURL(), HasToken: cfg.Token != "", LocalBasicAuth: s.basicAuthApplies()}
-	method := s.activePublishMethod()
-	var status publishStatus
-	if method == publishMethodStatic {
-		status = s.currentPublishStatus()
-	}
-	ctx := c.Request().Context()
-	d.Summary = s.publishSummary(ctx, method, status, s.staticPendingCheck(ctx, s.now()))
 	if pub := s.loadPublishConfig(); pub.configured() {
 		d.StaticConfigured, d.StaticLabel = true, pub.label()
 	}
@@ -1316,8 +1308,7 @@ func (s *Server) unsentKinds(ctx context.Context) (kinds []string, unchecked boo
 }
 
 // layoutRemoteState は管理画面の共通バナーに出す、公開サーバーへ未反映の設定（p.RemoteDirty）・記事と、反映のボタンを置くか
-// （p.RemoteCanPush。招待が使えなければ、代わりに招待の入れ直しへ進むボタンを置く。p.RemoteInviteUnusable）、記事を送り直すときの確認文
-// （p.RemotePushConfirm）を入れる。
+// （p.RemoteCanPush。招待が使えなければ、代わりに招待の入れ直しへ進むボタンを置く。p.RemoteInviteUnusable）を入れる。
 // メディアライブラリの画面では、画面を読み込み直さずにタグを変えても出せるよう、未反映が無くてもバナーを隠して置く
 // （p.RemoteBannerStandby。static/js/media.js が出す）。公開サーバーに接続していなければ何も入れない。
 func (s *Server) layoutRemoteState(c echo.Context, p *page) {
@@ -1335,9 +1326,6 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	}
 	p.RemoteCanPush = true
 	p.RemoteBannerStandby = p.AtPath("/admin/media")
-	if p.RemoteDirtyArticleSummary.retryable() {
-		p.RemotePushConfirm = p.T("remote_dirty_articles_confirm")
-	}
 }
 
 // --- 接続テスト ---

@@ -199,11 +199,7 @@ func TestDashboardUnmeasurableInDesktopMode(t *testing.T) {
 
 	res := c.get("/admin")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `id="analytics-unmeasurable"`, "この PC の SORUS では、読まれた数を数えられません",
-		"公開したサイトへの訪問は、この PC には届かないためです。", "外部の解析サービス（Cloudflare Web Analytics・Google Analytics など）をつなぐ",
-		`href="/admin/settings/general#analytics"`, "SORUS の公開サーバーで公開する", `href="/admin/settings/remote"`)
-	expectNotContains(t, res.Body, `id="stat-today-views"`, `class="pv-chart`, `id="popular-articles"`, `id="referrers"`,
-		`id="analytics-source"`, `id="analytics-external-setup"`, `id="analytics-notice"`, "1,234", `id="analytics-ask-admin"`)
+	expectNotContains(t, res.Body, `id="analytics"`, "1,234")
 
 	list := c.get("/admin/articles?status=published")
 	expectStatus(t, list, http.StatusOK)
@@ -213,22 +209,19 @@ func TestDashboardUnmeasurableInDesktopMode(t *testing.T) {
 	expectStatus(t, edit, http.StatusOK)
 	expectNotContains(t, edit.Body, `id="article-views-line"`, "回読まれています")
 
-	// 詳しい画面の URL を設定してあれば、案内と一緒に開くボタンを出す。
+	// 詳しい画面の URL を設定してあれば、数字の代わりに開くボタンだけを出す。
 	if err := upsertSetting(env.db, "analytics_dashboard_url", "https://dash.cloudflare.com/abc/web-analytics"); err != nil {
 		t.Fatal(err)
 	}
-	expectContains(t, c.get("/admin").Body, `id="analytics-external-link" href="https://dash.cloudflare.com/abc/web-analytics"`, `id="analytics-unmeasurable"`)
-
-	// 英語の画面。
-	c.useEnglish()
-	en := c.get("/admin").Body
-	expectContains(t, en, "This SORUS on your PC cannot count readers", "Open Analytics in General settings", "Open publish server settings")
+	body := c.get("/admin").Body
+	expectContains(t, body, `id="analytics-external-link" href="https://dash.cloudflare.com/abc/web-analytics"`)
+	expectNotContains(t, body, `id="stat-today-views"`, `class="pv-chart`, `id="popular-articles"`, `id="referrers"`,
+		`id="analytics-period"`, `id="analytics-source"`, `id="analytics-external-setup"`, `id="analytics-notice"`, "1,234")
 
 	// 外部の出どころから取得できれば、デスクトップ版でも数字を出す。
 	useAnalyticsCandidates(t, analyticsCandidate{Name: analytics.SourceCloudflare, SourceLabel: "analytics_test_source",
 		Provider: fakeAnalytics{report: externalReport(), views: map[string]int64{id: 5}}})
 	expectContains(t, c.get("/admin").Body, `id="stat-today-views"`, "analytics_test_source")
-	expectNotContains(t, c.get("/admin").Body, `id="analytics-unmeasurable"`)
 	expectContains(t, c.get("/admin/articles?status=published").Body, `class="article-views`)
 }
 
@@ -247,7 +240,7 @@ func TestDashboardShowsExternalSource(t *testing.T) {
 	body := res.Body
 	expectContains(t, body, `<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">analytics_test_source</p>`,
 		`id="analytics-external-link" href="https://dash.example/cf"`, "前の30日より &#43;50%", "前の30日より &#43;20%", "昨日 3")
-	expectNotContains(t, body, "5,555", `id="analytics-notice"`, `id="analytics-unmeasurable"`)
+	expectNotContains(t, body, "5,555", `id="analytics-notice"`)
 	tile := body[indexOf(t, body, `id="stat-today-views"`):]
 	expectContains(t, tile[:strings.Index(tile, "</div>")], ">11<")
 

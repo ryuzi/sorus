@@ -482,10 +482,10 @@ func isDatabaseFile(name string) bool {
 // baseURLWarnings は公開サイトURLが未設定、またはこのパソコンの中だけのアドレス（localhost など）のときの注意を返す。
 // canonical・OGP・フィード・サイトマップの絶対 URL が公開先で正しくならないため、書き出しは止めずに知らせる。
 func baseURLWarnings(base string) []string {
-	const fix = "「サイト基本設定」の「公開サイトURL」に、公開するサイトのアドレス（例: https://media.example.jp）を入力してから、もう一度書き出してください。"
+	const fix = "「サイト基本設定」の「公開サイトの URL」に、公開するサイトのアドレス（例: https://media.example.jp）を入力してから、もう一度書き出してください。"
 	base = strings.TrimSpace(base)
 	if base == "" {
-		return []string{"公開サイトURLが設定されていません。SNS で共有したときのリンクや、検索エンジン向けの情報が正しく作られません。" + fix}
+		return []string{"公開サイトの URL が設定されていません。SNS で共有したときのリンクや、検索エンジン向けの情報が正しく作られません。" + fix}
 	}
 	u, err := url.Parse(base)
 	if err != nil {
@@ -494,7 +494,7 @@ func baseURLWarnings(base string) []string {
 	host := strings.ToLower(u.Hostname())
 	ip := net.ParseIP(host)
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") || (ip != nil && (ip.IsLoopback() || ip.IsUnspecified())) {
-		return []string{"公開サイトURLが「" + base + "」のままです。このパソコンの中でしか開けないアドレスのため、SNS で共有したときのリンクや、検索エンジン向けの情報が正しく作られません。" + fix}
+		return []string{"公開サイトの URL が「" + base + "」のままです。この PC の中でしか開けないアドレスのため、SNS で共有したときのリンクや、検索エンジン向けの情報が正しく作られません。" + fix}
 	}
 	return nil
 }
@@ -790,7 +790,7 @@ func (s *Server) exportLangPages(ctx context.Context, outDir, lang, front string
 		}
 	}
 
-	// カテゴリページ（ナビゲーション・言語の切り替え・サイト構成のリンクが指すもの）。
+	// カテゴリページ。
 	cats, err := s.categoryPagesByLang(ctx, lang)
 	if err != nil {
 		return fmt.Errorf("export: list %scategories: %w", label, err)

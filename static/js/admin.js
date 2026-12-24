@@ -12,13 +12,17 @@
   };
   var T = window.sorusT;
 
-  // cmsToast は画面右下にトースト通知を表示する。kind は 'success'、'warn'、'error' のいずれか。
+  // cmsToast は画面右下にトースト通知を表示する。kind は 'success'、'warn'、'error'、'reflect-error' のいずれか。
+  // 'reflect-error' は公開サーバー・公開先への反映の失敗で、見た目は 'error' と同じ。押し直すときに cmsClearReflectErrors で消す
+  // （成功した後に、前の失敗の通知が残らないようにする）。
   // 注意・エラーと、操作（action）付き・opts.sticky のトーストは、自動では消えず「閉じる」ボタンを付ける。
   // それ以外は3秒で消えるが、マウスを載せている間やフォーカスがある間は消えない。
   // 戻り値のトースト要素の sorusDismiss() で、通知の側から消せる（反映の進み具合の通知を終えるときに使う）。
   window.cmsToast = function (message, kind, action, opts) {
     var container = document.getElementById('toast-container');
     if (!container || !message) return null;
+    var reflectError = kind === 'reflect-error';
+    if (reflectError) kind = 'error';
     var sticky = !!(opts && opts.sticky) || kind === 'error' || kind === 'warn' || !!(action && action.label);
     var color = 'bg-emerald-600';
     if (kind === 'error') color = 'bg-rose-600';
@@ -27,6 +31,7 @@
     el.className = 'toast is-hidden pointer-events-auto flex items-center gap-1 rounded-lg px-4 py-3 text-sm font-medium text-white shadow-lg ' +
       color;
     el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    if (reflectError) el.setAttribute('data-reflect-error', '');
     var text = document.createElement('span');
     text.textContent = message;
     el.appendChild(text);
@@ -83,6 +88,10 @@
     return el;
   };
 
+  window.cmsClearReflectErrors = function () {
+    document.querySelectorAll('#toast-container [data-reflect-error]').forEach(function (el) { el.sorusDismiss(); });
+  };
+
   function csrfToken() {
     var meta = document.querySelector('meta[name="csrf-token"]');
     return meta ? meta.content : '';
@@ -109,22 +118,23 @@
             settle();
             var outcome = status.last || {};
             var action = window.sorus.publishAction(outcome, 'js_open_site');
-            window.cmsToast(outcome.message || T('js_reflect_done'), outcome.ok ? 'success' : 'error', action);
+            window.cmsToast(outcome.message || T('js_reflect_done'), outcome.ok ? 'success' : 'reflect-error', action);
             return;
           }
           if (Date.now() - startedAt > 600000) {
             settle();
-            window.cmsToast(T('js_reflect_status_unknown'), 'error');
+            window.cmsToast(T('js_reflect_status_unknown'), 'reflect-error');
             return;
           }
           setTimeout(tick, 1000);
         })
         .catch(function () {
           settle();
-          window.cmsToast(T('js_reflect_status_load_failed'), 'error');
+          window.cmsToast(T('js_reflect_status_load_failed'), 'reflect-error');
         });
     }
     if (start) {
+      window.cmsClearReflectErrors();
       // 反映を始める前の終了日時を基準にしてから始める。始めたことは「反映中…」で伝え、結果を出すときに閉じる。
       if (!progress) progress = window.cmsToast(T('js_pub_running'), 'success', null, { sticky: true });
       getStatus().then(function (status) {
@@ -138,7 +148,7 @@
           if (!r.ok) throw new Error(body.message || T('js_reflect_start_failed'));
           setTimeout(tick, 1000);
         });
-      }).catch(function (err) { settle(); window.cmsToast(err.message || T('js_reflect_start_failed'), 'error'); });
+      }).catch(function (err) { settle(); window.cmsToast(err.message || T('js_reflect_start_failed'), 'reflect-error'); });
     } else {
       // 保存後の反映は debounce（10秒）の後に始まるため、最初の確認で基準を取る。
       tick();
@@ -720,24 +730,23 @@
 
 
 
-  // 保存・公開・復元のあとの通知（?flash=）。公開サイトへの反映に関わるキーは、末尾で次のように扱う。
+  // 保存・公開・復元のあとの通知（?flash=・?reflect=）。公開サイトへの反映に関わるキー（管理者の画面にだけ渡る）は、末尾で次のように扱う。
   //   *_reflecting: 反映を始めたことを伝え、完了か失敗まで見届けて結果を知らせる。
   //   *_manual:     自動反映がオフ。「今すぐサイトに反映」を添える。
   //   *_no_target:  公開先が未設定。公開先の画面へ進む操作を添える。
   function showFlash(flash, key, isError) {
     key = key || '';
-    // 設定・サイト構成の保存は、画面の文言を辞書から引く（保存した内容を短く伝える）。
-    var settingsSave = /^(settings|structure)_saved_/.test(key);
     if (!isError && /_manual$/.test(key)) {
-      window.cmsToast(settingsSave ? T('js_settings_saved') : flash, 'success',
+      window.cmsToast(flash, 'success',
         { label: T('js_reflect_now'), onClick: function () { watchPublish(true); } });
     } else if (!isError && /_no_target$/.test(key)) {
       window.cmsToast(flash, 'success', { label: T('js_pub_check_destination'), href: '/admin/publish', newTab: false });
     } else if (!isError && /_reflecting$/.test(key)) {
-      var progress = window.cmsToast(settingsSave ? T('js_settings_saved_auto') : flash, 'success', null, { sticky: true });
+      var progress = window.cmsToast(flash, 'success', null, { sticky: true });
       watchPublish(false, progress);
     } else {
-      window.cmsToast(flash, isError ? 'error' : 'success');
+      // 画面を開いたときの赤い通知（公開サーバーへ反映できなかったなど）も、この画面から反映し直すときに消す。
+      window.cmsToast(flash, isError ? 'reflect-error' : 'success');
     }
   }
 

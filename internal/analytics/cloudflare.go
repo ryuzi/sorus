@@ -3,7 +3,7 @@ package analytics
 // Cloudflare Web Analytics から数字を読む出どころ（SourceCloudflare）。Cloudflare 固有のこと（GraphQL Analytics API の
 // データセット・項目・絞り込み・誤りの形）は、すべてこのファイルに閉じ込める。
 //
-// どのサイトの数字か: 公開サイトのホスト名（基本設定の「公開サイトURL」）で絞る。計測タグ（beacon）の "token" は、
+// どのサイトの数字か: 公開サイトのホスト名（基本設定の「公開サイトの URL」）で絞る。計測タグ（beacon）の "token" は、
 // Cloudflare の画面の siteTag とは別の値だった（2026-11-29、実アカウントで確認）ため使わない。計測タグを貼らなくても
 // Cloudflare が自動で測れるため、この機能は計測タグに頼らない。
 //
@@ -125,7 +125,7 @@ func CloudflareErrorKindOf(err error) CloudflareErrorKind {
 // （§2）。違っていたら、この1行だけを直す。
 const cfHostFilterField = "requestHost"
 
-// CloudflareHost は公開サイトの URL（基本設定の「公開サイトURL」）から、数字を読むホスト名を返す。小文字にし、ポートは
+// CloudflareHost は公開サイトの URL（基本設定の「公開サイトの URL」）から、数字を読むホスト名を返す。小文字にし、ポートは
 // 除く（www は除かない。Cloudflare には読まれたホスト名のまま記録されるため）。URL が空・読めなければ ""。
 func CloudflareHost(siteURL string) string {
 	siteURL = strings.TrimSpace(siteURL)

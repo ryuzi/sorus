@@ -112,20 +112,21 @@
             return;
           }
           polling = false;
-          if (st.last) toast(st.last.message, st.last.ok ? 'success' : 'error');
+          if (st.last) toast(st.last.message, st.last.ok ? 'success' : 'reflect-error');
         })
         .catch(function () {
           polling = false;
-          toast(T('js_reflect_status_load_failed'), 'error');
+          toast(T('js_reflect_status_load_failed'), 'reflect-error');
         });
     })();
   }
 
   function reflect(form) {
+    window.cmsClearReflectErrors();
     sorus.postJSON(form.action)
       .then(function (res) {
         if (!res.ok) {
-          toast(res.data.message || T('js_pub_start_failed'), 'error');
+          toast(res.data.message || T('js_pub_start_failed'), 'reflect-error');
           return;
         }
         var banner = document.querySelector('[data-publish-overdue]');
@@ -133,7 +134,7 @@
         render(res.data);
         poll();
       })
-      .catch(function () { toast(T('js_pub_start_failed_offline'), 'error'); });
+      .catch(function () { toast(T('js_pub_start_failed_offline'), 'reflect-error'); });
   }
 
   document.addEventListener('submit', function (e) {
@@ -219,7 +220,7 @@
   }
 
   // focusFromHash は、アドレスの # が入力欄（例: #publish-folder-site-url）を指していれば、その欄に移って選ぶ。
-  // 反映の結果の「「公開サイトのURL」を入力する」から来たときに使う。
+  // 反映の結果の「「公開サイトの URL」を入力する」から来たときに使う。
   function focusFromHash() {
     var id = location.hash.slice(1);
     var input = id && document.getElementById(id);

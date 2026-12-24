@@ -615,7 +615,7 @@ func TestArticlePublishWithoutAutoReflect(t *testing.T) {
 
 	loc := expectRedirect(t, ed.postForm("/admin/articles/new", articleFormFor("自動で送らない記事", "no-auto", "publish")), "/admin/articles/")
 	expectFlash(t, loc, flashPublishedManual)
-	expectContains(t, ed.get(loc).Body, "記事を公開しました。公開先へ反映するには『サイトに反映』を実行してください")
+	expectContains(t, ed.get(loc).Body, "記事を公開しました。サイトへの反映は管理者に頼んでください")
 	id := editPathPattern.FindStringSubmatch(loc)[1]
 	expectFlash(t, expectRedirect(t, ed.postForm("/admin/articles/"+id, articleFormFor("自動で送らない記事", "no-auto", "save")),
 		"/admin/articles/"+id+"/edit"), flashPublishedManual)
@@ -673,7 +673,7 @@ func TestArticleUnpublishWithoutAutoReflect(t *testing.T) {
 	id := editPathPattern.FindStringSubmatch(loc)[1]
 	loc = expectRedirect(t, ed.postForm("/admin/articles/"+id, articleFormFor("手動で取り下げる記事", "unpublish-manual", "draft")), "/admin/articles/"+id+"/edit")
 	expectFlash(t, loc, "unpublished_manual")
-	expectContains(t, ed.get(loc).Body, "公開先へ反映するには『サイトに反映』を実行してください")
+	expectContains(t, ed.get(loc).Body, "記事を非公開にしました。サイトへの反映は管理者に頼んでください")
 	expectNoReflect(t, env, "unpublish with auto reflect off")
 }
 

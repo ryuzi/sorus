@@ -212,7 +212,7 @@ func (s *Server) handleApprovePublish(c echo.Context) (err error) {
 	s.addSystemComment(c, id, record)
 
 	if isAsync(c) {
-		message := localizedMessage(c, flash)
+		message := flashText(string(language(c)), user, flash)
 		if scheduledAt != nil {
 			message = s.scheduledNotice(c, *scheduledAt)
 		}

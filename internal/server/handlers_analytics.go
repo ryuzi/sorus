@@ -58,13 +58,12 @@ type dashboardData struct {
 	Drafts, Reviews, Scheduled int
 	// TimeZone は日付の区切りに使うタイムゾーンの略称（例: JST）。表で見るの見出しに出す。
 	TimeZone string
-	// CanEditSettings は設定への入口（詳細なアクセス解析の URL・測れないときの選べる道）を出すか（管理者だけが設定できる）。
+	// CanEditSettings は設定への入口（詳細なアクセス解析の URL）を出すか（管理者だけが設定できる）。
 	CanEditSettings bool
 	// RemoteSync は公開サーバーの校閲待ち記事の一覧を表示するか（公開サーバーの設定とロールから決める）。
 	RemoteSync remoteSyncView
 	// 上段に出す管理者向けの項目。正常時は表示しない。
 	PublishAttention, BackupAttention bool
-	PublishPending                    bool
 	// Proposals は AI アプリから届いた確認待ちの変更案（AI 機能が ON で、記事を書ける人だけ。handlers_proposal_inbox.go）。
 	Proposals proposalDashboard
 	// Onboarding は新しいサイトの「はじめの3ステップ」（handlers_dashboard.go）。
@@ -204,9 +203,8 @@ func (s *Server) handleDashboard(c echo.Context) error {
 	user := currentUser(c)
 	data := dashboardData{RemoteSync: s.remoteSyncViewFor(user), TimeZone: now.Format("MST"),
 		CanEditSettings: user.HasRole(auth.RoleAdmin)}
-	pending := s.staticPendingCheck(ctx, now)
 	if data.CanEditSettings {
-		data.PublishAttention, data.PublishPending = s.dashboardPublishAttention(c, pending)
+		data.PublishAttention, _ = s.dashboardPublishAttention(c)
 		if s.cfg.Desktop {
 			data.BackupAttention = s.autoBackupView(false).needsAttention()
 		}
@@ -234,7 +232,7 @@ func (s *Server) handleDashboard(c echo.Context) error {
 	}
 	data.Drafts, data.Reviews = counts[article.StatusDraft], counts[article.StatusReview]
 	data.Scheduled = counts[article.StatusScheduled]
-	if data.Onboarding, err = s.dashboardOnboarding(ctx, user, pending); err != nil {
+	if data.Onboarding, err = s.dashboardOnboarding(ctx, user); err != nil {
 		return err
 	}
 	if data.Onboarding.Show && !data.Onboarding.Destination {

@@ -259,9 +259,9 @@ func TestStructureMenuSavedInOrderAndRendered(t *testing.T) {
 		t.Errorf("site_menu = %s\nwant %s", got, want)
 	}
 
-	// 保存後のトーストは CDN の遅延を案内する。参照切れは警告に出し、選択肢に残す（保存し直しても失われない）。
+	// 参照切れは警告に出し、選択肢に残す（保存し直しても失われない）。
 	res = adm.get("/admin/settings/structure?flash=structure_saved")
-	expectContains(t, res.Body, `data-flash="サイト構成を保存しました。CDN を使っている場合、公開サイトへの反映には最大1時間かかります"`,
+	expectContains(t, res.Body, `data-flash="サイト構成を保存しました"`,
 		`id="structure-warnings"`,
 		html.EscapeString("メニュー「準備中」のページ「draft-page」が見つからないか、公開されていません"),
 		html.EscapeString("メニュー「6」のカテゴリ「gone」が見つかりません"),

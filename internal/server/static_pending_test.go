@@ -94,8 +94,9 @@ func expectStaticPending(t *testing.T, s *Server, want bool, step string) {
 // staticChange は、読者に見えるかもしれない変更1つ。change の後は undo（SQL）で元に戻す。
 type staticChange struct {
 	name, change, undo string
-	// tagged は、タグの付いた画像の変更か。どのギャラリーに出るかを見分けないため、読者に見えなくても未反映になる。
-	tagged bool
+	// broad は、読者に見えなくても未反映になる変更か。タグの付いた画像（どのギャラリーに出るかを見分けない）と、記事の無いカテゴリ（ほかの
+	// サイトが表示するかを見分けない）。
+	broad bool
 }
 
 // staticChanges は、サイトの設定のほかに、書き出すサイトのもとになるものを、足す・変える・消す変更。同じ種類の、読者に見えるものと見えない
@@ -105,7 +106,7 @@ func staticChanges() []staticChange {
 		stmt := func(v string) string {
 			return "UPDATE " + table + " SET " + column + " = '" + v + "' WHERE id = '" + id + "'"
 		}
-		return staticChange{name: name + "の" + column, change: stmt(value), undo: stmt(old), tagged: table == "media" && id != "other"}
+		return staticChange{name: name + "の" + column, change: stmt(value), undo: stmt(old), broad: table == "media" && id != "other"}
 	}
 	media := func(id, tags string) string {
 		return `INSERT INTO media (id, filename, mime_type, path_original, alt, ai_tags, taken_at) VALUES ('` + id + `', '` + id + `.webp', 'image/webp', 'uploads/` + id +
@@ -116,11 +117,11 @@ func staticChanges() []staticChange {
 		{"記事のあるカテゴリのスラッグ", "UPDATE categories SET slug = 'moved' WHERE slug = 'used'", "UPDATE categories SET slug = 'used' WHERE slug = 'moved'", false},
 		{"記事のあるカテゴリの説明", "UPDATE categories SET description = '変えた説明' WHERE slug = 'used'", "UPDATE categories SET description = '' WHERE slug = 'used'", false},
 		{"記事のあるカテゴリの英語の名前", "UPDATE categories SET name_en = 'Changed' WHERE slug = 'used'", "UPDATE categories SET name_en = '' WHERE slug = 'used'", false},
-		{"記事の無いカテゴリの名前", "UPDATE categories SET name = '変えた名前' WHERE slug = 'empty'", "UPDATE categories SET name = '空' WHERE slug = 'empty'", false},
-		{"記事の無いカテゴリを消す", "DELETE FROM categories WHERE slug = 'empty'", "INSERT INTO categories (name, slug) VALUES ('空', 'empty')", false},
-		{"記事の無いカテゴリを足す", "INSERT INTO categories (name, slug) VALUES ('新しい', 'new')", "DELETE FROM categories WHERE slug = 'new'", false},
+		{"記事の無いカテゴリの名前", "UPDATE categories SET name = '変えた名前' WHERE slug = 'empty'", "UPDATE categories SET name = '空' WHERE slug = 'empty'", true},
+		{"記事の無いカテゴリを消す", "DELETE FROM categories WHERE slug = 'empty'", "INSERT INTO categories (id, name, slug) VALUES (902, '空', 'empty')", true},
+		{"記事の無いカテゴリを足す", "INSERT INTO categories (name, slug) VALUES ('新しい', 'new')", "DELETE FROM categories WHERE slug = 'new'", true},
 		{"メニューにあるカテゴリの名前", "UPDATE categories SET name = '変えた名前' WHERE slug = 'linked'", "UPDATE categories SET name = 'リンク' WHERE slug = 'linked'", false},
-		{"メニューにあるカテゴリを消す", "DELETE FROM categories WHERE slug = 'linked'", "INSERT INTO categories (name, slug) VALUES ('リンク', 'linked')", false},
+		{"メニューにあるカテゴリを消す", "DELETE FROM categories WHERE slug = 'linked'", "INSERT INTO categories (id, name, slug) VALUES (903, 'リンク', 'linked')", false},
 
 		update("トップのギャラリーの画像", "media", "top-1", "alt", "変えた代替", "top-1"),
 		update("トップのギャラリーの画像", "media", "top-1", "caption", "変えた説明", ""),
@@ -152,7 +153,7 @@ func seedStaticChanges(t *testing.T, env *testEnv) {
 	t.Helper()
 
 	stmts := []string{
-		`INSERT INTO categories (name, slug) VALUES ('使用中', 'used'), ('空', 'empty'), ('リンク', 'linked')`,
+		`INSERT INTO categories (id, name, slug) VALUES (901, '使用中', 'used'), (902, '空', 'empty'), (903, 'リンク', 'linked')`,
 		`INSERT INTO users (id, username, password_hash, role) VALUES ('author', 'author', '!', 'editor'), ('nobody', 'nobody', '!', 'editor')`,
 	}
 	image := func(id, tags, taken string) {
@@ -204,7 +205,7 @@ func seedStaticChanges(t *testing.T, env *testEnv) {
 	}
 }
 
-// TestStaticPendingFollowsWhatReadersSee は、静的サイトの「まだ反映していない変更」が、書き出したサイトの中身が変わるとき（と、タグの付いた画像を変えたとき）だけ出ることを、
+// TestStaticPendingFollowsWhatReadersSee は、静的サイトの「まだ反映していない変更」が、書き出したサイトの中身が変わるとき（と、staticChange.broad の変更のとき）だけ出ることを、
 // サイトの設定・カテゴリ・画像・記事を1つずつ変えて、実際の書き出しと比べて確かめる。元に戻せば、また未反映でなくなる。
 func TestStaticPendingFollowsWhatReadersSee(t *testing.T) {
 	t.Parallel()
@@ -227,7 +228,7 @@ func TestStaticPendingFollowsWhatReadersSee(t *testing.T) {
 			changed := changedSettings(t, env)
 			markReflected(t, s)
 			before := exportedFiles(t, s)
-			check := func(name string, tagged bool, change, undo func() error) {
+			check := func(name string, broad bool, change, undo func() error) {
 				t.Helper()
 				expectStaticPending(t, s, false, name+"を変える前")
 				if err := change(); err != nil {
@@ -235,7 +236,7 @@ func TestStaticPendingFollowsWhatReadersSee(t *testing.T) {
 				}
 				s.reloadSiteInfo()
 				visible := !maps.Equal(before, exportedFiles(t, s))
-				expectStaticPending(t, s, visible || tagged, name)
+				expectStaticPending(t, s, visible || broad, name)
 				if err := undo(); err != nil {
 					t.Fatalf("%s: undo: %v", name, err)
 				}
@@ -264,7 +265,7 @@ func TestStaticPendingFollowsWhatReadersSee(t *testing.T) {
 				return func() error { _, err := s.db.Exec(stmt); return err }
 			}
 			for _, ch := range staticChanges() {
-				check(ch.name, ch.tagged, exec(ch.change), exec(ch.undo))
+				check(ch.name, ch.broad, exec(ch.change), exec(ch.undo))
 			}
 		})
 	}

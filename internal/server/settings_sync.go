@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -15,7 +14,6 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
-	"sorus/internal/i18n"
 	"sorus/internal/theme"
 )
 
@@ -170,7 +168,6 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 		images = append(images, u)
 	}
 
-	origin := s.requestOrigin(c)
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
@@ -211,7 +208,7 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 	if _, err := applyCategoryChanges(ctx, tx, categories); err != nil {
 		return err
 	}
-	if err := checkSettingsTogether(ctx, tx, current, applied, cmp.Or(current["base_url"], s.getBaseURL()), origin); err != nil {
+	if err := checkSyncStructure(ctx, tx, applied); err != nil {
 		return err
 	}
 	for key, value := range applied {
@@ -264,30 +261,14 @@ func syncSettingInvalid(message string) error {
 	return echo.NewHTTPError(http.StatusUnprocessableEntity, message)
 }
 
-// checkSettingsTogether は、保存した後の組み合わせを確かめる。サイト構成は管理画面の保存と同じ検査をし、applied の値を保存する形に
-// 直す。「読者が見るサイト」と公開サイトの URL（変えなければ publicURL）は、同じサイトにできない。origin はいま要求を受けている場所。
-func checkSettingsTogether(ctx context.Context, q sqlx.QueryerContext, current, applied map[string]string, publicURL, origin string) error {
+// checkSyncStructure は、サイト構成を管理画面の保存と同じ検査で確かめ、applied の値を保存する形に直す。
+func checkSyncStructure(ctx context.Context, q sqlx.QueryerContext, applied map[string]string) error {
 	err := checkStructureItems(ctx, q, applied)
 	var invalid *siteStructureError
 	if errors.As(err, &invalid) {
 		return syncSettingInvalid("サイト構成: " + invalid.Error())
 	} else if err != nil {
 		return fmt.Errorf("server: sync settings: structure: %w", err)
-	}
-	site, siteChanged := applied[settingExternalSiteURL]
-	base, baseChanged := applied["base_url"]
-	if !siteChanged {
-		site = current[settingExternalSiteURL]
-	}
-	if baseChanged {
-		publicURL = base
-	}
-	switch {
-	case site == "" || !siteChanged && !baseChanged:
-	case !siteChanged && sameSiteURL(site, publicURL):
-		return syncSettingInvalid(i18n.Translate(string(i18n.JA), "public_url_err_reader_site", site))
-	case siteChanged && (sameSiteURL(site, publicURL) || sameSiteURL(site, origin)):
-		return syncSettingInvalid(i18n.Translate(string(i18n.JA), externalSiteErrorKey(errExternalSiteIsPublic)))
 	}
 	return nil
 }

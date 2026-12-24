@@ -27,7 +27,7 @@ import (
 // mcpPublishPending は MCP の cms_get_action_items の publish_pending。ダッシュボードの「まだサイトに反映していない変更が
 // あります」と同じ判定（publishAttention の pending）にする。
 func (s *Server) mcpPublishPending(ctx context.Context) (bool, error) {
-	_, pending, err := s.publishAttention(s.staticPendingCheck(ctx, s.now()))
+	_, pending, err := s.publishAttention(ctx)
 	return pending, err
 }
 

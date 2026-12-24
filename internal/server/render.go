@@ -252,6 +252,8 @@ type page struct {
 	CSRFToken string
 	Flash     string
 	FlashKey  string
+	// ReflectKey は、通知に反映の操作（「今すぐサイトに反映」・完了の見届け）を添えるかを admin.js の showFlash が決めるキー。
+	ReflectKey string
 	// FlashError は Flash をエラー（赤）として表示するか。
 	FlashError bool
 	Data       any
@@ -282,9 +284,11 @@ type page struct {
 	SiteOperations bool
 	// SiteSettingsReadOnly は、公開サイトの設定（外観・サイト構成など）を変えられない PC か（siteSettingsReadOnly）。そのメニューを出さない。
 	SiteSettingsReadOnly bool
+	// GeneralSettingsHidden は「基本設定」をメニューに出さないか（generalSettingsHidden）。
+	GeneralSettingsHidden bool
 	// RemoteDirty は公開サーバーへ未反映の設定の種類（"general"・"category"・"theme"・"structure"・"media" の順）。公開サーバーに
 	// 接続していないとき・未反映が無いときは空。RemoteCanPush は「公開サーバーへ反映する」のボタンを置くか
-	// （remoteSender）。どちらも、いまの利用者がいまの招待で送れるものだけを数える。RemotePushConfirm は、未反映の記事も送り直すときの確認文（無ければ空で、確かめずに送る）。
+	// （remoteSender）。どちらも、いまの利用者がいまの招待で送れるものだけを数える。
 	// RemoteInviteUnusable は、招待が使えないと分かっているか（inviteUnusable）。反映のボタンの代わりに、招待の入れ直しへ進むボタンを置く。
 	// RemoteBannerStandby は未反映が無くてもバナーを隠して置く画面か（メディアライブラリ。タグを変えたら JS が出す）。
 	// 共通バナー（layout.html）が使う（handlers_remote.go の layoutRemoteState）。
@@ -293,7 +297,6 @@ type page struct {
 	RemoteDirtyArticleSummary remoteDirtyArticleSummary
 	RemoteCanPush             bool
 	RemoteInviteUnusable      bool
-	RemotePushConfirm         string
 	RemoteBannerStandby       bool
 	// MultilingualEnabled は公開コンテンツの多言語対応を有効にしているか（isMultilingualEnabled）。OFF なら管理画面の
 	// 翻訳・英語版の作成・言語の絞り込みなどを出さない（テンプレートは $.MultilingualEnabled で参照する）。
@@ -372,16 +375,25 @@ func (s *Server) renderPage(c echo.Context, code int, name, title string, data a
 	if user, ok := auth.UserFromContext(c); ok && user != nil {
 		p.MultilingualEnabled = s.isMultilingualEnabled()
 	}
+	p.User, _ = auth.UserFromContext(c)
 	if key, ok := flashKeys[flash]; ok {
-		p.Flash = i18n.Translate(string(lang), key)
+		p.Flash = flashText(string(lang), p.User, key)
+		// 反映の状態の文と操作は、「サイトに反映」を使える管理者にだけ出す。
+		if p.User != nil && p.User.HasRole(auth.RoleAdmin) {
+			p.ReflectKey = flash
+			if note, ok := flashReflectNotes[c.QueryParam("reflect")]; ok {
+				p.Flash += i18n.Translate(string(lang), note)
+				p.ReflectKey = c.QueryParam("reflect")
+			}
+		}
 	}
 	p.FaviconURL, p.FaviconType = s.layoutFavicon()
-	p.User, _ = auth.UserFromContext(c)
 	if p.User != nil && p.User.HasRole(auth.RoleEditor) {
 		remote := s.loadRemoteConfig()
 		p.RemoteConnected = remote.connected()
 		p.SiteOperations = s.canPushSettings(remote)
 		p.SiteSettingsReadOnly = s.siteSettingsReadOnly()
+		p.GeneralSettingsHidden = s.generalSettingsHidden()
 	}
 	if s.cfg.Sites != nil && p.User != nil {
 		p.Sites = s.layoutSites(string(lang))
@@ -415,6 +427,29 @@ var flashErrorKeys = map[string]bool{
 // flashKeys は通知のキーから、表示言語の文言を引く辞書のキーへの対応（registerFlash は同じ名前のキーを入れる）。
 // token_created は ?flash= では受け付けず、トークンを発行した画面が renderPage へ直接渡す。
 var flashKeys = map[string]string{"token_created": "token_created"}
+
+// flashReflectNotes は、?reflect=（reflectAfterPublish の結果）から、通知に続けて出す反映の状態の文を引く辞書のキーへの対応。
+var flashReflectNotes = map[string]string{
+	flashPublishedReflecting: "reflect_note_started",
+	flashPublishedManual:     "reflect_note_manual",
+	flashPublishedNoTarget:   "reflect_note_no_target",
+}
+
+// flashAskAdminKeys は、次にすることが管理者だけの操作（「サイトに反映」・「公開先」の設定）の通知と、管理者でない人に
+// 代わりに出す文（管理者に頼む）の辞書のキー。
+var flashAskAdminKeys = map[string]string{
+	flashPublishedManual:   "published_manual_ask_admin",
+	flashPublishedNoTarget: "published_no_target_ask_admin",
+	"unpublished_manual":   "unpublished_manual_ask_admin",
+}
+
+// flashText は、通知の辞書のキー key を user に見せる文にする。
+func flashText(lang string, user *auth.User, key string) string {
+	if ask, ok := flashAskAdminKeys[key]; ok && (user == nil || !user.HasRole(auth.RoleAdmin)) {
+		key = ask
+	}
+	return i18n.Translate(lang, key)
+}
 
 // langCookieContextKey は、要求を受けたサイトの表示言語の Cookie の名前（auth.CookieNames の Lang）を
 // echo.Context に入れるキー。Server.routes が要求ごとに入れる。

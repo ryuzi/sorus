@@ -117,17 +117,6 @@ func TestSearchCategoryNameMatchingAndRanking(t *testing.T) {
 	if got := hitIDs(mustSearch(t, x, "旅行")); len(got) != 2 || got[0] != inTitle.ID || got[1] != inCategory.ID {
 		t.Errorf("Search(旅行) = %v, want title match (%s) before category match (%s)", got, inTitle.ID, inCategory.ID)
 	}
-	// 同じ語に当たるカテゴリが複数あれば、名前が短いほど上に並ぶ。
-	db.MustExec(`INSERT INTO categories (id, name, slug) VALUES (3, '紀行', 'long'), (4, '東北地方の紀行と写真の記録', 'longer')`)
-	short := saveArticle(t, db, &article.Article{Title: "一", ContentMarkdown: "本文", CategoryID: 3})
-	long := saveArticle(t, db, &article.Article{Title: "二", ContentMarkdown: "本文", CategoryID: 4})
-	if err := x.SyncFromDB(context.Background(), db); err != nil {
-		t.Fatalf("SyncFromDB: %v", err)
-	}
-	if got := hitIDs(mustSearch(t, x, "紀行")); len(got) != 2 || got[0] != short.ID || got[1] != long.ID {
-		t.Errorf("Search(紀行) = %v, want the shorter category name (%s) before %s", got, short.ID, long.ID)
-	}
-
 	assertIDs(t, x, "旅", inTitle.ID, inCategory.ID) // 1文字
 	assertIDs(t, x, "国内の旅行記 紅葉", inCategory.ID)     // 名前全体と本文の AND
 	assertIDs(t, x, "国内旅行")                         // 名前に並んでいない文字の組は当たらない

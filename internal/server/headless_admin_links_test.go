@@ -37,6 +37,7 @@ func TestExternalSiteAdminLinks(t *testing.T) {
 	// 保存した前回の結果とメモリ上の結果のどちらでも、表示するときの設定を使う。
 	for i, site := range []string{testReaderSite, "https://other.example.org/news/ja", "javascript:invalid", ""} {
 		setReaderSite(t, s, site)
+		markReflected(t, s) // 未反映のあいだは、前回の結果を出さない。
 		if i == 1 {
 			st := s.publishState()
 			st.mu.Lock()
@@ -86,6 +87,7 @@ func TestExternalSiteAdminLinks(t *testing.T) {
 		}
 	}
 	setReaderSite(t, s, testReaderSite)
+	markReflected(t, s)
 	st := s.publishState()
 	st.mu.Lock()
 	st.last = &publishOutcome{OK: false, Message: "反映失敗", FixSiteURL: "/admin/publish#publish-folder-site-url"}

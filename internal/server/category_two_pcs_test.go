@@ -230,10 +230,10 @@ func TestCategorySyncOtherPCKeepsPendingChanges(t *testing.T) {
 			if got := conflictLabels(conflicts); !slices.Equal(got, []string{"カテゴリ「ニュース」", "カテゴリ「昔の話」"}) {
 				t.Fatalf("conflicts = %q", got)
 			}
-			if server, local := conflicts[0].Server.Text, conflicts[0].Local.Text; server != "名前：ニュース\n説明（任意）：前の説明" || local != "名前：お知らせ\n説明（任意）：PC B の説明" {
+			if server, local := conflicts[0].Server.Text, conflicts[0].Local.Text; server != "名前：ニュース\n説明：前の説明" || local != "名前：お知らせ\n説明：PC B の説明" {
 				t.Errorf("the choice shows %q and %q", server, local)
 			}
-			if server, local := conflicts[1].Server.Text, conflicts[1].Local.Text; server != "消去した" || local != "残っている" {
+			if server, local := conflicts[1].Server.Text, conflicts[1].Local.Text; server != "削除した" || local != "残っている" {
 				t.Errorf("the choice about the deleted category shows %q and %q", server, local)
 			}
 			pushResult(t, admB, choose(conflicts, "カテゴリ「ニュース」"), http.StatusOK)

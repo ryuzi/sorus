@@ -1,10 +1,12 @@
 package search
 
 import (
+	"bytes"
 	"context"
-	"math"
+	"slices"
 
 	"github.com/blevesearch/bleve/v2"
+	"github.com/blevesearch/bleve/v2/analysis"
 	"github.com/blevesearch/bleve/v2/search/query"
 	"github.com/jmoiron/sqlx"
 
@@ -17,6 +19,7 @@ import (
 
 // categoryMatches は検索語 terms のそれぞれについて、名前か英語名がその語に当たるカテゴリの記事に一致する
 // クエリを返す。一致の判定は、本文などの欄と同じアナライザで分かち書きして、語のトークンがすべて名前にあるかで決める。
+// 重みはどの記事も同じ（タイトルの一致より下に並ぶ）。
 func (x *Index) categoryMatches(ctx context.Context, db *sqlx.DB, terms []string) ([]query.Query, error) {
 	matches := make([]query.Query, len(terms))
 	for i := range matches {
@@ -33,79 +36,42 @@ func (x *Index) categoryMatches(ctx context.Context, db *sqlx.DB, terms []string
 	if err := db.SelectContext(ctx, &categories, `SELECT id, name, name_en FROM categories`); err != nil {
 		return nil, err
 	}
-	docs, err := x.idx.DocCount()
-	if err != nil {
-		return nil, err
-	}
 	index, search := x.idx.Mapping().AnalyzerNamed(indexAnalyzer), x.idx.Mapping().AnalyzerNamed(queryAnalyzer)
+	contains := func(name string, words analysis.TokenStream) bool {
+		tokens := index.Analyze([]byte(name))
+		return !slices.ContainsFunc(words, func(w *analysis.Token) bool {
+			return !slices.ContainsFunc(tokens, func(t *analysis.Token) bool { return bytes.Equal(t.Term, w.Term) })
+		})
+	}
 	for i, term := range terms {
 		words := search.Analyze([]byte(term))
 		if len(words) == 0 {
 			continue
 		}
 		var ids []int64
-		tokenCounts := map[int64]int{} // 一致した名前のトークン数
 		for _, c := range categories {
-			for _, name := range []string{c.Name, c.NameEn} {
-				tokens := index.Analyze([]byte(name))
-				has := make(map[string]bool, len(tokens))
-				for _, t := range tokens {
-					has[string(t.Term)] = true
-				}
-				found := true
-				for _, w := range words {
-					found = found && has[string(w.Term)]
-				}
-				if found {
-					ids = append(ids, c.ID)
-					tokenCounts[c.ID] = len(tokens)
-					break
-				}
+			if contains(c.Name, words) || contains(c.NameEn, words) {
+				ids = append(ids, c.ID)
 			}
 		}
 		if len(ids) == 0 {
 			continue
 		}
-		q, args, err := sqlx.In(`SELECT id, category_id FROM articles WHERE category_id IN (?) AND status = ? AND kind <> ?`,
+		q, args, err := sqlx.In(`SELECT id FROM articles WHERE category_id IN (?) AND status = ? AND kind <> ?`,
 			ids, article.StatusPublished, article.KindPage)
 		if err != nil {
 			return nil, err
 		}
-		var rows []struct {
-			ID         string `db:"id"`
-			CategoryID int64  `db:"category_id"`
-		}
-		if err := db.SelectContext(ctx, &rows, q, args...); err != nil {
+		var articleIDs []string
+		if err := db.SelectContext(ctx, &articleIDs, q, args...); err != nil {
 			return nil, err
 		}
-		members := map[int64][]string{}
-		for _, r := range rows {
-			members[r.CategoryID] = append(members[r.CategoryID], r.ID)
-		}
-		if len(members) == 0 {
-			continue
-		}
-		// 名前の長さで重みが違うため、カテゴリごとのクエリにする。1記事はそのうち1つにだけ当たるので、
-		// Bleve の OR が掛ける係数（当たった数 ÷ クエリの数）は、重みに数を掛けて打ち消す。
-		byCategory := bleve.NewDisjunctionQuery()
-		for id, articleIDs := range members {
-			m := bleve.NewDocIDQuery(articleIDs)
-			m.SetBoost(float64(len(members)) * categoryBoost(docs, len(rows), len(words), tokenCounts[id]))
-			byCategory.AddQuery(m)
-		}
-		matches[i] = byCategory
+		matches[i] = bleve.NewDocIDQuery(articleIDs)
 	}
 	return matches, nil
 }
 
-// categoryBoost はカテゴリ名の一致の重み。名前をインデックスの欄にした場合の TF-IDF（検索語のトークンごとの
-// idf² × 欄の長さの正規化）と同じ大きさにし、多くの記事が属するカテゴリや長い名前の一致ほど下に並べる。
-func categoryBoost(docs uint64, matched, words, nameTokens int) float64 {
-	idf := 1 + math.Log(float64(docs)/float64(matched+1))
-	return float64(words) * idf * idf / math.Sqrt(float64(nameTokens))
-}
-
-// setCategoryNames は検索結果に記事の今のカテゴリ名を付ける。
+// setCategoryNames は検索結果に記事の今のカテゴリの名前と英語名を付ける。
 func setCategoryNames(ctx context.Context, db *sqlx.DB, hits []Hit) error {
 	if db == nil || len(hits) == 0 {
 		return nil
@@ -114,24 +80,22 @@ func setCategoryNames(ctx context.Context, db *sqlx.DB, hits []Hit) error {
 	for i, h := range hits {
 		ids[i] = h.ID
 	}
-	q, args, err := sqlx.In(`SELECT a.id, c.name FROM articles a JOIN categories c ON c.id = a.category_id
+	q, args, err := sqlx.In(`SELECT a.id, c.name, c.name_en FROM articles a JOIN categories c ON c.id = a.category_id
 		WHERE a.id IN (?) AND a.kind <> ?`, ids, article.KindPage)
 	if err != nil {
 		return err
 	}
 	var rows []struct {
-		ID   string `db:"id"`
-		Name string `db:"name"`
+		ID     string `db:"id"`
+		Name   string `db:"name"`
+		NameEn string `db:"name_en"`
 	}
 	if err := db.SelectContext(ctx, &rows, q, args...); err != nil {
 		return err
 	}
-	names := make(map[string]string, len(rows))
 	for _, r := range rows {
-		names[r.ID] = r.Name
-	}
-	for i := range hits {
-		hits[i].Category = names[hits[i].ID]
+		i := slices.Index(ids, r.ID)
+		hits[i].Category, hits[i].CategoryEn = r.Name, r.NameEn
 	}
 	return nil
 }

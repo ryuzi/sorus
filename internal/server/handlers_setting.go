@@ -95,10 +95,11 @@ func (s *Server) handleThemeSettingsSave(c echo.Context) error {
 		}, nil); err != nil {
 		return err
 	}
+	flash := "theme_saved"
 	if !s.externalSite() {
-		s.reflectAfterPublish()
+		flash = s.reflectedFlash(flash)
 	}
-	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash=theme_saved")
+	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash="+flash)
 }
 
 // settingShowAuthor は「記事や一覧に執筆者名を表示する」の settings のキー。値は "1" / "0"
@@ -176,10 +177,11 @@ func (s *Server) handleCardImageSettingsSave(c echo.Context) error {
 		func() map[string]string { return s.cardImageSettings().values() }, nil); err != nil {
 		return err
 	}
+	flash := "card_images_saved"
 	if !s.externalSite() {
-		s.reflectAfterPublish()
+		flash = s.reflectedFlash(flash)
 	}
-	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash=card_images_saved#card-images")
+	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash="+flash+"#card-images")
 }
 
 const (
@@ -338,6 +340,9 @@ func formChecked(c echo.Context, name string) bool {
 }
 
 func (s *Server) handleGeneralSettings(c echo.Context) error {
+	if s.generalSettingsHidden() {
+		return errSiteSettingsReadOnly(c)
+	}
 	s.refreshSiteSettings(c.Request().Context())
 	return s.render(c, http.StatusOK, "settings_general", pageTitle(c, "general_settings_title"), s.generalSettings())
 }
@@ -464,7 +469,7 @@ func sendsSiteSettings(c echo.Context) bool {
 // 公開サイトの設定を変えられない PC（siteSettingsReadOnly）では、この PC だけの設定を保存し、公開サイトの設定が送られてきたら断る。
 func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	readOnly := s.siteSettingsReadOnly()
-	if readOnly && sendsSiteSettings(c) {
+	if s.generalSettingsHidden() || readOnly && sendsSiteSettings(c) {
 		return errSiteSettingsReadOnly(c)
 	}
 	siteName := strings.TrimSpace(c.FormValue("site_name"))
@@ -537,9 +542,6 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 			return rerender(localizedMessage(c, "settings_err_base_url"))
 		}
 		baseURL = valid
-	}
-	if !readOnly && s.isReaderSite(baseURL) {
-		return rerender(s.readerSiteMessage(string(language(c))))
 	}
 	dashboardURL, err := normalizeAnalyticsDashboardURL(rawDashboardURL)
 	if err != nil {
@@ -663,13 +665,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	s.reloadSiteInfo()
 	s.cloudflareAnalyticsSaved()
 
-	flash := "settings_saved"
-	switch s.reflectAfterPublish() {
-	case flashPublishedManual:
-		flash = "settings_saved_manual"
-	case flashPublishedReflecting:
-		flash = "settings_saved_reflecting"
-	}
+	flash := s.reflectedFlash("settings_saved")
 	// 「保存して接続テスト」なら、保存した設定で Cloudflare Web Analytics に接続できるかを確かめて結果を出す。
 	if wantsCloudflareAnalyticsTest(c) {
 		return s.renderCloudflareAnalyticsTest(c)

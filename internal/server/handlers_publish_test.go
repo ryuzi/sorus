@@ -853,7 +853,7 @@ func TestReflectRequiresPublicSiteURL(t *testing.T) {
 		if got.OK {
 			t.Fatalf("reflect with base URL %q = %+v, want a refusal", base, got)
 		}
-		expectContains(t, got.Message, "公開サイトのURL", "反映していません")
+		expectContains(t, got.Message, "公開サイトの URL", "反映していません")
 		if got.FixSiteURL != "/admin/publish#publish-folder-site-url" || got.Folder != "" {
 			t.Errorf("fix link = %q, folder = %q", got.FixSiteURL, got.Folder)
 		}
@@ -861,7 +861,7 @@ func TestReflectRequiresPublicSiteURL(t *testing.T) {
 			t.Fatalf("base URL %q: export folder written: %v", base, err)
 		}
 	}
-	expectContains(t, c.get("/admin/publish").Body, `href="/admin/publish#publish-folder-site-url"`, "「公開サイトのURL」を入力する")
+	expectContains(t, c.get("/admin/publish").Body, `href="/admin/publish#publish-folder-site-url"`, "「公開サイトの URL」を入力する")
 	expectContains(t, c.get("/admin/publish/panel").Body, `href="/admin/publish#publish-folder-site-url"`)
 
 	saveFolderDestination(t, c, out)
@@ -939,14 +939,12 @@ func TestPublishPanelGuidesAdminWithoutDestination(t *testing.T) {
 	c := env.completeSetup()
 	expectSetup := func(title string) {
 		t.Helper()
-		for _, path := range []string{"/admin/publish/panel", "/admin/publish/panel?compact=1"} {
-			res := c.get(path)
-			expectStatus(t, res, http.StatusOK)
-			expectContains(t, res.Body, title, `href="/admin/publish" id="publish-dashboard-setup"`)
-			expectNotContains(t, res.Body, `id="publish-dashboard-reflect"`, "できませんでした")
-			if cc := res.Header.Get("Cache-Control"); cc != "no-store" {
-				t.Errorf("%s Cache-Control = %q, want no-store", path, cc)
-			}
+		res := c.get("/admin/publish/panel")
+		expectStatus(t, res, http.StatusOK)
+		expectContains(t, res.Body, title, `href="/admin/publish" id="publish-dashboard-setup"`)
+		expectNotContains(t, res.Body, `id="publish-dashboard-reflect"`, "できませんでした")
+		if cc := res.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("Cache-Control = %q, want no-store", cc)
 		}
 	}
 	expectSetup("サイトを公開するには")

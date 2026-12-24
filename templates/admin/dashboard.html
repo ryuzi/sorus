@@ -3,7 +3,7 @@
   <header class="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-neutral-200 pb-5">
     <h1 class="text-xl font-bold text-neutral-900">{{$.T "dashboard"}}</h1>
     <div class="flex flex-wrap items-center gap-3">
-    {{if and .ReaderSite.External .ReaderSite.URL (ne $d.Onboarding.Summary.State "external")}}
+    {{if and .ReaderSite.External .ReaderSite.URL}}
     <a href="{{.ReaderSite.URL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">{{$.T "open_reader_site"}}<span class="sr-only">{{$.T "theme_new_tab"}}</span></a>
     {{end}}
     {{if $canEdit}}
@@ -15,11 +15,10 @@
     </div>
   </header>
 
-  {{template "publish_summary" ($d.Onboarding.Summary.Display $.Lang false)}}
-
-  {{with $d.Onboarding}}{{if .Show}}{{$next := .Next}}
+  {{with $d.Onboarding}}{{if .Show}}{{$next := .Next}}{{$local := and $.Desktop (not .Destination)}}
   {{/* 新しいサイトの「はじめの3ステップ」（handlers_dashboard.go の onboardingView）。管理者に、公開先へ反映するまで出す。
-       次にするステップだけを主ボタンにし、済んだステップには「完了」を付ける。 */}}
+       次にするステップだけを主ボタンにし、済んだステップには「完了」を付ける。静的サイトの3. のボタンは、下の「サイトに反映」の
+       欄（publish_panel.html）の1つだけにする。 */}}
   <section id="dashboard-onboarding" class="mb-6 rounded-xl border border-zinc-300 bg-white p-4" aria-labelledby="dashboard-onboarding-title">
     <h2 id="dashboard-onboarding-title" class="text-base font-semibold text-neutral-900">{{$.T "dashboard_three_steps_to_publish_your_site"}}</h2>
     <ol class="mt-3 grid gap-2 sm:grid-cols-3">
@@ -29,15 +28,15 @@
         {{if not .Wrote}}
         <p class="text-xs text-neutral-600">
           {{if .EditPages}}
-            {{if eq .Summary.State "local"}}{{$.T "dashboard_preview_starter_pages"}}{{else}}{{$.T "dashboard_edit_or_add_pages"}}{{end}}
+            {{if $local}}{{$.T "dashboard_preview_starter_pages"}}{{else}}{{$.T "dashboard_edit_or_add_pages"}}{{end}}
           {{else}}
-            {{if eq .Summary.State "local"}}{{$.T "dashboard_preview_first_article"}}{{else}}{{$.T "dashboard_write_and_publish_your_first_article"}}{{end}}
+            {{if $local}}{{$.T "dashboard_preview_first_article"}}{{else}}{{$.T "dashboard_write_and_publish_your_first_article"}}{{end}}
           {{end}}
         </p>
         <a href="{{if .EditPages}}/admin/articles?kind=page{{else}}/admin/articles/new{{end}}" id="onboarding-write" class="btn {{if eq $next 1}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{if .EditPages}}{{$.T "dashboard_edit_pages"}}{{else}}{{$.T "dashboard_write_an_article"}}{{end}}</a>{{end}}
       </li>
       <li data-onboarding-step="2" data-done="{{.Destination}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 2}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Destination}} bg-neutral-50{{end}}"{{if eq $next 2}} aria-current="step"{{end}}>
-        <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_2"}}{{if .Destination}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{else if eq .Summary.State "local"}} · {{$.T "dashboard_onboarding_later"}}{{end}}</p>
+        <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_2"}}{{if .Destination}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{else if $local}} · {{$.T "dashboard_onboarding_later"}}{{end}}</p>
         <p class="text-sm font-semibold text-neutral-900">{{$.T "dashboard_choose_a_destination"}}</p>
         {{if not .Destination}}<a href="/admin/publish" id="onboarding-destination" class="btn {{if eq $next 2}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "dashboard_choose_a_destination"}}</a>{{end}}
       </li>
@@ -48,8 +47,7 @@
         {{if not .Destination}}<p class="text-xs text-neutral-600">{{$.T "dashboard_after_you_choose_a_destination_you"}}</p>
         {{else if .Remote}}<p class="text-xs text-neutral-600">{{$.T "dashboard_when_you_publish_an_article_it"}}</p>
         <a href="/admin/articles" id="onboarding-reflect" class="btn {{if eq $next 3}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "dashboard_go_to_articles"}}</a>
-        {{else}}<p class="text-xs text-neutral-600">{{$.T "dashboard_put_your_published_articles_on_the"}}</p>
-        <a href="/admin/publish" id="onboarding-reflect" class="btn {{if eq $next 3}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "dashboard_open_publish_page"}}</a>{{end}}
+        {{else}}<p class="text-xs text-neutral-600">{{$.T "dashboard_put_your_published_articles_on_the"}}</p>{{end}}
         {{end}}
       </li>
     </ol>
@@ -64,13 +62,8 @@
   <section id="dashboard-actions" class="mb-6" aria-labelledby="dashboard-actions-title">
     <h2 id="dashboard-actions-title" class="mb-2 text-base font-semibold text-neutral-900">{{$.T "dashboard_action_needed"}}</h2>
     <div class="flex flex-col gap-2">
+      {{if $d.PublishAttention}}<div id="publish-panel" class="empty:hidden" data-publish-panel="/admin/publish/panel"></div>{{end}}
       {{if $d.BackupAttention}}<div id="backup-status-panel" class="empty:hidden" data-desktop-part="/admin/backup/status"></div>{{end}}
-      {{if $d.PublishAttention}}
-      <div id="dashboard-publish-action">
-        {{if $d.PublishPending}}<p class="mb-1 text-sm text-neutral-600">{{$.T "dashboard_some_changes_still_need_to_be"}}</p>{{end}}
-        <div id="publish-panel" class="empty:hidden" data-publish-panel="/admin/publish/panel"></div>
-      </div>
-      {{end}}
 
       {{if or $d.Reviews $d.Drafts $d.Scheduled}}
       <ul id="article-status" class="flex flex-wrap gap-2">
@@ -111,21 +104,24 @@
   {{end}}
 
   {{/* 読者の数字（handlers_analytics.go・analytics_sources.go）。出どころは analyticsView が1つ選び、いつも1行で示す。
-       この構成では読者の訪問を数えられず、外部の解析サービスもつないでいないときは、数字を出さずに理由と選べる道を出す。 */}}
+       数字も、取得できなかった理由も、開ける外部の画面も無いときは、欄ごと出さない。 */}}
   {{$a := $d.Analytics}}{{$r := $a.Report}}{{$days := $a.Days}}
+  {{if or $a.Measurable $a.Notice $a.DetailURL}}
   <section id="analytics" aria-labelledby="analytics-title">
     <div class="mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
       <div class="min-w-0">
         <h2 id="analytics-title" class="text-xl font-semibold text-neutral-900">{{$.T "analytics_title"}}</h2>
+        {{if $a.Measurable}}
         <div class="mt-1 flex flex-wrap items-baseline gap-x-3">
           <p id="analytics-period" class="text-xs font-medium text-neutral-700">{{$.T "dashboard_last"}} {{$days}} {{$.T "dashboard_days"}}</p>
-          {{if $a.Measurable}}<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">{{$.T $a.SourceLabel}}</p>{{end}}
+          <p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">{{$.T $a.SourceLabel}}</p>
         </div>
+        {{end}}
       </div>
       {{if $a.DetailURL}}
       <a id="analytics-external-link" href="{{$a.DetailURL}}" target="_blank" rel="noopener noreferrer"
          class="btn btn-secondary btn-sm">{{$.T "analytics_open_external"}}</a>
-      {{else if and $a.Measurable $d.CanEditSettings}}
+      {{else if and $a.Measurable $d.CanEditSettings (not $.GeneralSettingsHidden)}}
       <a id="analytics-external-setup" href="/admin/settings/general#analytics_dashboard_url" class="text-xs text-neutral-500 underline hover:text-neutral-800">{{$.T "analytics_set_url"}}</a>
       {{end}}
     </div>
@@ -266,19 +262,9 @@
         {{end}}
       </section>
     </div>
-    {{else}}
-    {{/* 測れないとき: 数字・グラフは出さず、理由と選べる道（外部の解析サービスをつなぐ・公開サーバーで公開する）を出す。 */}}
-    <div id="analytics-unmeasurable" class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
-      <p class="text-sm font-semibold text-neutral-800">{{$.T "analytics_unmeasurable_title"}}</p>
-      <p class="mt-1 text-sm text-neutral-600">{{$.T "analytics_unmeasurable_body"}}</p>
-      <ul class="mt-3 flex list-disc flex-col gap-2 pl-5 text-sm text-neutral-700">
-        <li id="analytics-option-external">{{$.T "analytics_option_external"}}{{if $d.CanEditSettings}} <a href="/admin/settings/general#analytics" class="whitespace-nowrap text-zinc-700 underline hover:text-neutral-900">{{$.T "analytics_option_external_link"}}</a>{{end}}</li>
-        <li id="analytics-option-server">{{$.T "analytics_option_server"}}{{if $d.CanEditSettings}} <a href="/admin/settings/remote" class="whitespace-nowrap text-zinc-700 underline hover:text-neutral-900">{{$.T "analytics_option_server_link"}}</a>{{end}}</li>
-      </ul>
-      {{if not $d.CanEditSettings}}<p id="analytics-ask-admin" class="mt-3 text-xs text-neutral-500">{{$.T "analytics_option_ask_admin"}}</p>{{end}}
-    </div>
     {{end}}
   </section>
+  {{end}}
 
 </div>
 {{end}}

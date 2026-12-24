@@ -147,7 +147,7 @@ func normalizeSiteSetting(key, value string) (string, error) {
 		}
 		site, err := normalizeExternalSiteURL(value)
 		if err != nil {
-			return "", &settingError{key: externalSiteErrorKey(err)}
+			return "", &settingError{key: "headless_err_site_url"}
 		}
 		return site, nil
 	case settingFavicon, settingSiteOGImage:

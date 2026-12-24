@@ -104,14 +104,13 @@ func TestDashboardShowsOnlyArticleStatusesWithWork(t *testing.T) {
 	expectNotContains(t, body[analytics:], `id="analytics-articles-link"`, `href="/admin/articles?status=published"`)
 }
 
-func TestDashboardAnalyticsVisibleOnDesktopOnboarding(t *testing.T) {
+func TestDashboardHidesAnalyticsOnDesktopOnboarding(t *testing.T) {
 	t.Parallel()
 	env := newTestEnvWith(t, Config{Desktop: true}, nil)
 	res := env.loggedIn(admin).get("/admin")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `id="dashboard-onboarding"`, `data-onboarding-step="1" data-done="false"`,
-		`<section id="analytics"`, `id="analytics-unmeasurable"`)
-	expectNotContains(t, res.Body, "analytics-quiet")
+	expectContains(t, res.Body, `id="dashboard-onboarding"`, `data-onboarding-step="1" data-done="false"`)
+	expectNotContains(t, res.Body, `<section id="analytics"`)
 }
 
 func TestDashboardDailyTableCollapsedWithoutViews(t *testing.T) {
@@ -176,9 +175,6 @@ func TestDashboardPublishPanelPlacement(t *testing.T) {
 	expectContains(t, body, `id="dashboard-onboarding"`, `id="onboarding-destination"`)
 	expectNotContains(t, body, panel)
 	expectContains(t, c.get("/admin/publish/panel").Body, `id="publish-dashboard-setup"`)
-	if indexOf(t, body, `id="onboarding-destination"`) > indexOf(t, body, `id="analytics"`) {
-		t.Error("publish setup should appear above analytics")
-	}
 
 	saveFolderDestination(t, c, filepath.Join(t.TempDir(), "out"))
 	if out := c.reflectAndWait(); !out.OK {
@@ -186,10 +182,10 @@ func TestDashboardPublishPanelPlacement(t *testing.T) {
 	}
 	body = c.get("/admin").Body
 	expectNotContains(t, body, "data-publish-panel", `id="dashboard-status"`)
-	expectContains(t, body, `id="analytics-unmeasurable"`)
 
 	id := publishedArticle(t, env, "未反映の記事", "pending")
-	expectContains(t, c.get("/admin").Body, panel, "まだサイトに反映していない変更があります")
+	expectContains(t, c.get("/admin").Body, panel)
+	expectContains(t, c.get("/admin/publish/panel").Body, "まだサイトに反映していない変更があります")
 	if out := c.reflectAndWait(); !out.OK {
 		t.Fatalf("article reflect failed: %s", out.Error)
 	}
@@ -232,10 +228,14 @@ func TestDashboardBackupStatusPlacement(t *testing.T) {
 
 	body := c.get("/admin").Body
 	expectContains(t, body, panel, `src="/static/js/desktop_care.js?v=`)
-	if indexOf(t, body, panel) > indexOf(t, body, `id="analytics"`) {
-		t.Error("backup setup should appear above analytics")
-	}
 	expectContains(t, c.get(backupStatusPath).Body, "バックアップ先がまだ決まっていません")
+
+	// 「サイトに反映」は、はじめの3ステップの続きとして、バックアップの案内より上に出す。
+	saveFolderDestination(t, c, filepath.Join(t.TempDir(), "out"))
+	body = c.get("/admin").Body
+	if indexOf(t, body, `id="publish-panel"`) > indexOf(t, body, `id="backup-status-panel"`) {
+		t.Error("the publish panel should come before the backup status")
+	}
 
 	folder := filepath.Join(t.TempDir(), "OneDrive", backup.FolderName)
 	expectRedirect(t, c.postForm(autoBackupPath, url.Values{"folder": {folder}}), backupPagePath+"?flash=backup_auto_saved")

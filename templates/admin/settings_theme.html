@@ -10,7 +10,7 @@
   {{if $.ReaderSite.External}}
   <section id="theme-external-status" class="notice notice-info theme-external-status mb-6" aria-labelledby="theme-external-title">
     <div class="min-w-0">
-      <h2 id="theme-external-title" class="text-base font-semibold">{{$.T "theme_external_status"}}</h2>
+      <h2 id="theme-external-title" class="text-base font-semibold">{{$.T "headless_external_on"}}</h2>
       {{with $.ReaderSite.URL}}<a href="{{.}}" target="_blank" rel="noopener" class="mt-1 block break-all text-sm underline underline-offset-2">{{.}}<span class="sr-only">{{$.T "theme_new_tab"}}</span></a>{{end}}
     </div>
     <a href="/admin/publish/headless" class="btn btn-secondary btn-sm">{{$.T "theme_external_settings"}}</a>

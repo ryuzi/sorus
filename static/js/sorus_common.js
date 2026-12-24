@@ -228,9 +228,9 @@
       if (keys.length) return;
       var articles = document.getElementById('remote-dirty-articles');
       document.getElementById('remote-dirty-banner').hidden = !articles || articles.hidden;
-      // 送り直せる記事があれば、ボタンは残す（確認の文は、送り直せる記事があるときだけ付いている）。
+      // 送り直せる記事があれば、ボタンは残す。
       var pushButton = document.getElementById('remote-push-settings');
-      if (pushButton) pushButton.hidden = !pushButton.getAttribute('data-confirm');
+      if (pushButton) pushButton.hidden = pushButton.getAttribute('data-retryable') === null;
     },
     clear: function () {
       var items = document.getElementById('remote-dirty-items');

@@ -267,7 +267,7 @@ func TestPublishHeadlessSettingsSaveAndSecret(t *testing.T) {
 		testBaseURL+"/api-data/site.json", "公開したら知らせる URL", "表示をすべて自分のサイトに任せる", "読者が見るサイト",
 		`data-external-saved="false"`, `placeholder="例: https://www.example.jp"`)
 	expectNotContainsAny(t, "publish page", page.Body, "Webhook", "CORS", "ヘッドレス", "確認に使うページ", `id="headless-hook-clear"`,
-		"オン（SORUS のページを停止中）", "HTML ページ")
+		"自分のサイトで表示中", "HTML ページ")
 	expectContains(t, page.Body, `data-external-confirm="次の反映から、SORUS は読者向けのページを出さなくなります。`)
 
 	hook := "https://hooks.example.com/build?token=SECRET-TOKEN"
@@ -289,7 +289,7 @@ func TestPublishHeadlessSettingsSaveAndSecret(t *testing.T) {
 	}
 	// 外部表示モードの状態はカードの見出しに出す。
 	expectContains(t, c.get("/admin/publish/headless").Body, `data-external-saved="true"`, `value="https://www.example.jp"`,
-		"オン（SORUS のページを停止中）")
+		"自分のサイトで表示中")
 	badSite := c.postForm("/admin/publish/headless", url.Values{"external_site_url": {"https://www.example.jp/?from=sorus"}})
 	expectStatus(t, badSite, http.StatusUnprocessableEntity)
 	expectContains(t, badSite.Body, "https://www.example.jp のようなサイトの URL を入れてください")
@@ -964,7 +964,7 @@ func TestPreviewDraftJSONDesktopOnly(t *testing.T) {
 	snapshot := articleSnapshot(t, env, id)
 
 	page := c.get("/admin/publish/headless")
-	expectContains(t, page.Body, "確認に使うページ", "このパソコン", env.srv.URL+"/api-data/site.json")
+	expectContains(t, page.Body, "確認に使うページ", "この PC", env.srv.URL+"/api-data/site.json")
 	expectRedirect(t, c.postForm("/admin/publish/headless", url.Values{"external_preview_url": {"http://localhost:3000/preview?mode=draft"}}),
 		"/admin/publish/headless?flash=headless_saved")
 

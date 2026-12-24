@@ -473,7 +473,7 @@ func TestUserReassignMovesArticlesPagesAndKeepsHistory(t *testing.T) {
 
 	list := adm.get("/admin/users")
 	expectStatus(t, list, http.StatusOK)
-	expectContains(t, list.Body, "記事・ページを別の人へ引き継ぐ", "記事・ページ（ゴミ箱を含む）")
+	expectContains(t, list.Body, "記事・ページを別の人へ引き継ぐ", "この人の記事・ページをすべて引き継ぎ先に移します。")
 	expectRedirect(t, adm.postForm("/admin/users/"+studentA.ID+"/reassign", url.Values{"to_user_id": {chief.ID}}), "/admin/users?flash=user_reassigned")
 	for _, id := range []string{post, page, trash} {
 		if got := env.mustGetArticle(id).AuthorID; got != chief.ID {

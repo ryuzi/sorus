@@ -590,15 +590,11 @@ func copyMedia(t *testing.T, from, to *sqlx.DB) {
 	}
 }
 
-// expectBanner は、ダッシュボードを開いて、未反映のバナーと「反映待ち」が出るかを確かめる。上げた直後の最初の画面でも、公開サーバーと
-// 比べてから出す。
+// expectBanner は、ダッシュボードを開いて、未反映のバナーが出るかを確かめる。上げた直後の最初の画面でも、公開サーバーと比べてから出す。
 func expectBanner(t *testing.T, adm *client, want bool) {
 	t.Helper()
-	body := adm.get("/admin").Body
-	for _, mark := range []string{`id="remote-dirty-banner"`, `data-publish-state="remote_pending"`} {
-		if got := strings.Contains(body, mark); got != want {
-			t.Errorf("%s on the first screen = %v, want %v", mark, got, want)
-		}
+	if got := strings.Contains(adm.get("/admin").Body, `id="remote-dirty-banner"`); got != want {
+		t.Errorf("remote-dirty-banner on the first screen = %v, want %v", got, want)
 	}
 }
 
@@ -906,6 +902,29 @@ func TestEditorPCCannotChangeSiteSettings(t *testing.T) {
 	saveStructure(t, admB, "この PC のメニュー")
 	editCategoryOnPC(t, admB, b.local.db, "news", categoryValues("ニュース", "news", ""))
 	expectSettings(t, "disconnected PC", b.local, map[string]string{"site_name": "この PC の名前"})
+}
+
+// 設定を反映できない招待のデスクトップ版では「基本設定」の入口を出さず、直接開いても断る。接続をやめれば、保存済みのトークンの解除も含めて
+// 元どおり使える。
+func TestGeneralSettingsHiddenOnReadOnlyDesktop(t *testing.T) {
+	t.Parallel()
+	pub := newPublicEnv(t)
+	local, pc := connectDesktopTo(t, pub.srv.URL, auth.RoleEditor)
+	configureCloudflareAnalytics(t, local)
+	const link = `href="/admin/settings/general`
+	for _, path := range []string{"/admin", "/admin/settings", "/admin/users", "/admin/publish/headless"} {
+		expectNotContains(t, pc.get(path).Body, link)
+	}
+	for _, res := range []*response{pc.get(generalPath), pc.postForm(generalPath, url.Values{"analytics_dashboard_url": {"https://example.com/"}})} {
+		expectStatus(t, res, http.StatusForbidden)
+		expectContains(t, res.Body, i18n.Translate("ja", "site_settings_read_only"))
+	}
+
+	expectRedirect(t, pc.postForm("/admin/publish/method/clear", url.Values{"method": {publishMethodRemote}}), "/admin/")
+	expectContains(t, pc.get("/admin/settings").Body, link)
+	expectContains(t, pc.get(generalPath).Body, `name="cf_analytics_disconnect"`)
+	expectRedirect(t, pc.postForm(generalPath, url.Values{"site_name": {"この PC のサイト"}, "cf_analytics_disconnect": {"1"}}), generalPath)
+	expectNotContains(t, pc.get(generalPath).Body, `name="cf_analytics_disconnect"`)
 }
 
 // 公開サーバーで一度も設定していない項目は、設定を反映できない PC でも、この PC の値（画像はファイルも）を消さず、未反映にも数えない。

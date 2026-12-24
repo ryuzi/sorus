@@ -466,10 +466,8 @@ func TestEnglishCatalogHasNoJapanese(t *testing.T) {
 // TestSettingsNavLabels は、設定の入口と左メニューで同じ名前を使う項目の文言を固定する（admin_ux_redesign_spec.md §2-5）。
 func TestSettingsNavLabels(t *testing.T) {
 	want := map[string][2]string{
-		"settings_nav_ai":         {"AI設定", "AI Settings"},
 		"settings_nav_backup":     {"バックアップと復元", "Backup & Restore"},
 		"settings_nav_migration":  {"データの取り込み", "Import Data"},
-		"settings_nav_remote":     {"公開サーバー", "Publish Server"},
 		"settings_nav_operations": {"サイト運用", "Site Operations"},
 		"import_title":            {"データの取り込み", "Import Data"},
 	}

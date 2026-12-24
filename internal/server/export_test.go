@@ -908,8 +908,8 @@ func TestServerExport_BaseURLWarnings(t *testing.T) {
 			t.Fatalf("%q: ExportToTemp: %v", base, err)
 		}
 		os.RemoveAll(rep.OutDir)
-		if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "公開サイトURL") {
-			t.Errorf("%q: Warnings = %q, want one warning about 公開サイトURL", base, rep.Warnings)
+		if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "公開サイトの URL") {
+			t.Errorf("%q: Warnings = %q, want one warning about 公開サイトの URL", base, rep.Warnings)
 		}
 	}
 	for _, base := range []string{testBaseURL, "https://localhost.example.jp", "http://192.168.1.10"} {

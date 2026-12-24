@@ -148,17 +148,17 @@ func TestFrontSectionEnglishContentLinksOpenLiveAndExported(t *testing.T) {
 		seedPage(t, env.db, page)
 	}
 	jaOnly := seedCategory(t, env.db, "和文", "ja-only", "")
-	pagedJa := seedCategory(t, env.db, "記事", "paged-ja", "")
-	pagedEn := seedCategory(t, env.db, "英語", "特集", "")
+	paged := seedCategory(t, env.db, "記事", "paged", "")
+	special := seedCategory(t, env.db, "英語", "特集", "")
 	for _, post := range []article.Article{
 		{Slug: "記事の案内", Lang: "ja", TranslationGroupID: "post-guide", CategoryID: jaOnly},
-		{Slug: "英語の記事案内", Lang: "en", TranslationGroupID: "post-guide", CategoryID: pagedEn},
+		{Slug: "英語の記事案内", Lang: "en", TranslationGroupID: "post-guide", CategoryID: special},
 		{Slug: "no-translation", Lang: "ja"},
 		{Slug: "draft-original", Lang: "ja", TranslationGroupID: "draft-post"},
 		{Slug: "draft-translation", Lang: "en", TranslationGroupID: "draft-post", Status: article.StatusDraft, CategoryID: jaOnly},
 		{Slug: "scheduled-original", Lang: "ja", TranslationGroupID: "scheduled-post"},
 		{Slug: "scheduled-translation", Lang: "en", TranslationGroupID: "scheduled-post", PublishedAt: &future, CategoryID: jaOnly},
-		{Slug: "english-only", Lang: "en", CategoryID: pagedJa},
+		{Slug: "english-only", Lang: "en"},
 	} {
 		post.Title = post.Slug
 		if post.Status == "" {
@@ -170,14 +170,9 @@ func TestFrontSectionEnglishContentLinksOpenLiveAndExported(t *testing.T) {
 		seedArticle(t, env.db, post)
 	}
 	for i := 0; i < publicPerPage+1; i++ {
-		for _, group := range []struct {
-			lang       string
-			categoryID int64
-		}{
-			{"ja", pagedJa}, {"en", pagedEn},
-		} {
-			slug := fmt.Sprintf("%s-page-post-%d", group.lang, i)
-			seedArticle(t, env.db, article.Article{Slug: slug, Title: slug, Lang: group.lang, CategoryID: group.categoryID,
+		for _, lang := range []string{"ja", "en"} {
+			slug := fmt.Sprintf("%s-page-post-%d", lang, i)
+			seedArticle(t, env.db, article.Article{Slug: slug, Title: slug, Lang: lang, CategoryID: paged,
 				Status: article.StatusPublished, PublishedAt: &past})
 		}
 	}
@@ -190,9 +185,9 @@ func TestFrontSectionEnglishContentLinksOpenLiveAndExported(t *testing.T) {
 		{"/articles/scheduled-original", "/articles/scheduled-original"},
 		{category + "?q=1#news", "/en" + category + "?q=1#news"},
 		{"/categories/ja-only", "/categories/ja-only"},
-		{category + "/page/2?x=1#next", "/en" + category + "/page/2?x=1#next"},
-		{"/categories/paged-ja/page/2#next", "/categories/paged-ja/page/2#next"},
-		{"/categories/paged-ja?page=2#next", "/categories/paged-ja?page=2#next"},
+		// ページ番号の付いたリンクは、英語にそのページがあっても元の URL のまま。
+		{"/categories/paged/page/2?x=1#next", "/categories/paged/page/2?x=1#next"},
+		{"/categories/paged?page=2#next", "/categories/paged?page=2#next"},
 	}
 	st := SiteStructure{FrontPage: "links-home"}
 	for i, tc := range cases {

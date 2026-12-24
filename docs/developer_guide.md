@@ -107,7 +107,7 @@ make test
 
 ### PR 運用と CI
 * `.github/workflows/ci.yml`（ジョブ名 `ci`）が、`main` への PR と `main` への push で次を検証します。`gofmt -l .` が空、`go mod tidy -diff` に差分なし、`go vet ./...` と `GOOS=windows go vet ./internal/desktop/`、`go test -timeout 30m ./...`、`go build -v -o /dev/null .`。権限は `contents: read` だけで、同じ PR に新しい push が来ると古い実行は止まります。
-* `.github/dependabot.yml` が依存の更新 PR を作ります。Go モジュールは毎週月曜に全部を 1 本（`go_modules`）、GitHub Actions は毎月全部を 1 本（`github_actions`）にまとめます。マージは手動です。
+* `.github/dependabot.yml` が依存の更新 PR を作ります。毎月、Go モジュールを 1 本（`go_modules`）、GitHub Actions を 1 本（`github_actions`）にまとめます。マージは手動です。
 * `main` の Ruleset は `ci` を必須にし、Force push とブランチ削除を禁止します。管理者のバイパスは許可しているため、急ぎの修正は直接 push できます。
 * リポジトリ設定では、マージ後にブランチを自動で削除し、Auto-merge を有効にします（`ci` が通ったら自動でマージできます）。
 * PR を書くときは `.github/pull_request_template.md` の「概要」と「確認したこと」を埋めます。
@@ -213,7 +213,7 @@ systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=4G \
 | [テーマ開発仕様書](theme_development_spec.md) | `theme.json`、デザイントークン、公開クラス、検査ルール、テーマ API の安定性（§9） |
 | [基本 CSS の振る舞い](theme_base_css.md) | 基本 CSS の既定の振る舞いと出現状態 |
 
-公式サイトの利用手順と数値の整合は、`go run ./cmd/docs-contract` が出力する値（標準テーマ、予約スラッグ、記法の属性、公開エンドポイント、CLI サブコマンド、環境変数）で検査します。どの文書を直すかの対応は [ドキュメントの入口](README.md#変更時の更新先) にあります。
+公式サイトの利用手順と数値の整合は、`go run ./cmd/docs-contract` が出力する値（標準テーマ、予約スラッグ、記法の属性）で検査します。どの文書を直すかの対応は [ドキュメントの入口](README.md#変更時の更新先) にあります。
 
 ## 6. 文書の書き方と検査
 

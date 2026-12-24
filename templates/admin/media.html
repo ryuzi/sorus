@@ -7,7 +7,7 @@
         {{$.T "media_browse_and_search_uploaded_images_refine"}}
       </p>
     </div>
-    <form method="get" action="/admin/media" id="media-search-form" role="search" class="flex items-center gap-2">
+    <form method="get" action="/admin/media" id="media-search-form" role="search" class="flex flex-wrap items-center gap-2">
       <label for="media-search" class="sr-only">{{$.T "media_picker_modal_search_images"}}</label>
       <input id="media-search" name="q" type="search" value="{{$d.Query}}" maxlength="200"
              placeholder="{{$.T "media_file_name_alt_text_caption"}}"

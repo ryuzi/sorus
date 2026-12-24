@@ -18,8 +18,7 @@ flowchart TD
     C --> C3["theme_base_css.md"]
     D --> D1["principles.md"]
     D --> D2["decisions.md"]
-    E --> E1["roadmap.md"]
-    E --> E2["development_spec.md"]
+    E --> E1["development_spec.md"]
 ```
 
 ## 1. 使う
@@ -62,7 +61,6 @@ flowchart TD
 
 現在の機能や方針の正本ではありません。
 
-* [開発ロードマップ (roadmap.md)](roadmap.md): 現在の情報の入口と、v0.2.6 までの初期ロードマップの履歴
 * [初期要件定義書 (development_spec.md)](development_spec.md): プロジェクト立ち上げ時の初期要件（変更しない記録）
 
 ## 変更時の更新先
@@ -79,6 +77,6 @@ flowchart TD
 | ビルド、CI、リリース、クロスビルド、パッケージの追加 | [developer_guide.md](developer_guide.md) |
 | 製品の方針、採らないもの | [principles.md](principles.md) |
 | 方針や仕様を決めた・覆した | [decisions.md](decisions.md) に1行追記（既存の行は消さない） |
-| 標準テーマ、予約スラッグ、記法の属性、CLI、環境変数の値 | 実装を直す。公式サイトとの整合は `go run ./cmd/docs-contract` の出力で検査する |
+| 標準テーマ、予約スラッグ、記法の属性の値 | 実装を直す。公式サイトとの整合は `go run ./cmd/docs-contract` の出力で検査する |
 
 文書の表記と、廃止した文書へのリンク切れは `scripts/docs_style_test.go`、テーマ関係の文書と標準テーマの整合は `internal/theme/docs_sync_test.go` が検査します。

@@ -53,6 +53,7 @@ type Hit struct {
 	TitleHTML   template.HTML // 一致箇所を <mark> で囲んだエスケープ済みタイトル
 	Excerpt     string
 	Category    string
+	CategoryEn  string // カテゴリの英語名（無ければ空）
 	Author      string
 	PublishedAt time.Time // 秒単位に丸めた公開日時（UTC）
 	// Kind は記事の種類。種類を保存していない古いインデックスのドキュメントは KindPost とみなす

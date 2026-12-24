@@ -266,7 +266,7 @@ func TestRemotePushBannerInLayoutOnly(t *testing.T) {
 		`{{if or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby}}`,
 		`{{if .RemoteCanPush}}`,
 		`id="remote-dirty-banner"`,
-		`id="remote-push-settings" data-confirm="{{.RemotePushConfirm}}" data-confirm-ok="{{$.T "remote_push_settings"}}"`,
+		`id="remote-push-settings"`,
 		`id="remote-push-result"`,
 		`data-remote-dirty-label-general="{{$.RemoteDirtyLabel "general"}}"`, `data-remote-dirty-label-theme="{{$.RemoteDirtyLabel "theme"}}"`, `data-remote-dirty-label-structure="{{$.RemoteDirtyLabel "structure"}}"`,
 		`js/remote_sync.js`,

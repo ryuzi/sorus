@@ -898,7 +898,7 @@ func TestRemoteSiteAccessUnknownIsNeverProtected(t *testing.T) {
 	// 変更を送った後に接続が切れた（応答が無い）。
 	dropped := newFakeRemote(t, fakeStateThen(fakeDropConnection, ""))
 	configureFake(t, local, dropped)
-	r = expectUnknown("connection lost after sending", adm.postJSON("/admin/remote/site-access", siteAccessForm(true, "preview", remoteAccessPass, "r1"), nil), "反映されたかどうか分かりません")
+	r = expectUnknown("connection lost after sending", adm.postJSON("/admin/remote/site-access", siteAccessForm(true, "preview", remoteAccessPass, "r1"), nil), "変わったか確かめられませんでした")
 	if !r.OutcomeUnknown || !strings.Contains(dropped.requests(), SyncActionSetSiteAccess) {
 		t.Errorf("connection lost after sending: %+v (requests %s)", r, dropped.requests())
 	}
@@ -926,7 +926,7 @@ func TestRemoteSiteAccessUnknownIsNeverProtected(t *testing.T) {
 		// 状態は読めたが、変更の応答を読めない。
 		weirdSet := newFakeRemote(t, fakeStateThen(http.StatusOK, body))
 		configureFake(t, local, weirdSet)
-		r = expectUnknown("unreadable save "+body, adm.postJSON("/admin/remote/site-access", siteAccessForm(true, "preview", "", "r1"), nil), "反映されたかどうか分かりません")
+		r = expectUnknown("unreadable save "+body, adm.postJSON("/admin/remote/site-access", siteAccessForm(true, "preview", "", "r1"), nil), "変わったか確かめられませんでした")
 		if !r.OutcomeUnknown {
 			t.Errorf("unreadable save %s: outcome_unknown = false", body)
 		}
@@ -935,7 +935,7 @@ func TestRemoteSiteAccessUnknownIsNeverProtected(t *testing.T) {
 	// 変更を送った後のサーバーエラー。
 	broken := newFakeRemote(t, fakeStateThen(http.StatusInternalServerError, `{"message":"Internal Server Error"}`))
 	configureFake(t, local, broken)
-	r = expectUnknown("server error on save", adm.postJSON("/admin/remote/site-access", siteAccessForm(false, "preview", "", "r1"), nil), "反映されたかどうか分かりません")
+	r = expectUnknown("server error on save", adm.postJSON("/admin/remote/site-access", siteAccessForm(false, "preview", "", "r1"), nil), "変わったか確かめられませんでした")
 	if !r.OutcomeUnknown || r.RemoteStatus != http.StatusInternalServerError {
 		t.Errorf("server error on save: %+v", r)
 	}

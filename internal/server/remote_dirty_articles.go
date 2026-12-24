@@ -206,7 +206,7 @@ type remoteDirtyArticleSummary struct {
 }
 
 // retryable は「公開サーバーへ反映する」で送り直せる記事があるか（食い違いなどは、記事ごとに利用者が選んでから送る）。
-func (r remoteDirtyArticleSummary) retryable() bool {
+func (r remoteDirtyArticleSummary) Retryable() bool {
 	for _, a := range r.Articles {
 		if a.Retryable {
 			return true

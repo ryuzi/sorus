@@ -23,7 +23,7 @@ SORUS 本体の実行モード、データベースとバックアップ、認�
 * **アタックサーフェス最小化**: 公開サーバーに静的ファイル（SSG 出力）のみを配置することで、公開側の脆弱性を根本排除。
 * **役割による権限**: 管理画面のルートごとに `auth.RequireRole` で許可する役割を限定（詳細は「役割と権限モデル」）。
 
-インターネット・社内 LAN に置くサーバー（`--server`・`--public-only`）向けの対策は以下のとおりです。運用で設定する環境変数の一覧は公式サイトの [環境変数一覧](https://sorus.app/ref-environment-variables)、リバースプロキシの設定は [HTTPS とリバースプロキシ](https://sorus.app/ops-https-letsencrypt) にあります。環境変数の名前は `main.go` が定義する値が正本で、`go run ./cmd/docs-contract` が一覧を出力します（「環境変数」の節）。
+インターネット・社内 LAN に置くサーバー（`--server`・`--public-only`）向けの対策は以下のとおりです。運用で設定する環境変数の一覧は公式サイトの [環境変数一覧](https://sorus.app/ref-environment-variables)、リバースプロキシの設定は [HTTPS とリバースプロキシ](https://sorus.app/ops-https-letsencrypt) にあります。環境変数の名前は `main.go` が定義する値が正本です（「環境変数」の節）。
 
 * **待ち受けアドレス（`main.go`）**: `listenAddrFromEnv` が `LISTEN_ADDR`（無ければ `BIND_ADDR`）を `normalizeListenAddr` で `host:port` にする（ポートを省けば `PORT`。未設定ならすべてのアドレスの `:PORT`）。`AUTOCERT_DOMAIN` のときの平文ポート（`/healthz` 以外は HTTPS へ転送）は `autocertPlainAddr` が `AUTOCERT_PLAIN_ADDR`（無ければ上の待ち受けアドレス）で決める。読めない値は DB を開く前に `log.Fatalf` で起動を止める。
 * **信頼するプロキシ（`TRUSTED_PROXIES`）**: `main.go` が `splitEnvList("TRUSTED_PROXIES")` を `server.Config.TrustedProxies` に渡し、`server.New` が1度だけ `ParseTrustedProxies` で解析して（不正な値はエラー）、`c.RealIP()`（`newIPExtractor`）・公開 URL のスキーム・OAuth/招待のオリジン（`advertisedOrigin`）・回数制限（`oauthClientKey`）・MCP（`mcp.Config.TrustedProxies`）で共有する。空なら転送ヘッダーを一切信頼せず、`e.IPExtractor` は `echo.ExtractIPDirect()`、スキームは TLS の有無だけで決める。接続元が一覧のプロキシのときだけ、そのプロキシが付け足した `X-Forwarded-For` の値（クライアントが書いた前の方の値は使わない。`mcp.TrustedProxies.ClientIP`）と `X-Forwarded-Proto` を使う。`internal/mcp` が環境変数を直接読む（`EnvTrustedProxies`）のは `mcp.Config.TrustedProxies` が nil のときだけ。
@@ -273,7 +273,7 @@ PC 上で使う配布版の動作モードです。管理画面は `127.0.0.1` �
 
 ## アクセス解析（取得元と保持期間）
 
-ダッシュボードのアクセス解析セクションは公開方式・記事数・オンボーディングの状態にかかわらず常に表示し、直近30日の閲覧データが0件のときだけ日別テーブルを初期状態で閉じます。
+ダッシュボードのアクセス解析の欄は、閲覧数を測れるとき・測れない理由を伝えるとき・外部の解析の画面を開けるときだけ出します（`dashboard.html`）。直近30日の閲覧データが0件なら、日別テーブルを初期状態で閉じます。
 
 画面に出る閲覧数は、どの画面も同じ1つの取得元の数字です。取得元は次の順に選びます（`internal/server/analytics_sources.go`）。
 
@@ -303,7 +303,7 @@ Cloudflare Web Analytics の数字は10分ごとに読み直し、日の区切�
 
 ## 環境変数
 
-環境変数の名前・既定値・必須の条件は `main.go` と `internal/ai/provider.go` が正本で、`go run ./cmd/docs-contract` が名前の一覧を出力します（公式サイトの [環境変数一覧](https://sorus.app/ref-environment-variables) はこの出力から検査します）。契約として守る点は次のとおりです。
+環境変数の名前・既定値・必須の条件は `main.go` と `internal/ai/provider.go` が正本です（一覧は公式サイトの [環境変数一覧](https://sorus.app/ref-environment-variables)）。契約として守る点は次のとおりです。
 
 * デスクトップ版は `.env` や `ENV_FILE` を読まず、データの場所（`DB_PATH`・`UPLOAD_DIR`・`ATTACHMENT_DIR`・`SEARCH_INDEX_DIR`・`BACKUP_DIR`）をデータディレクトリの中に固定する。上書きできるのは `SORUS_DATA_DIR`・`SORUS_NO_BROWSER`・`SORUS_NO_UPDATE_CHECK`・`SORUS_UPDATE_URL` だけ。
 * `PUBLIC_ONLY` に `true` / `false` 以外の値を書くと、誤って管理画面を公開しないよう起動を中止する。

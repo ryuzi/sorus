@@ -802,7 +802,7 @@ func TestRemoteMaintenanceFailuresAreNeverSuccess(t *testing.T) {
 			t.Fatalf("%s: reply = %+v, want unknown with %q (outcome unknown %v)", what, r, wantMsg, outcomeUnknown)
 		}
 		if outcomeUnknown {
-			expectContains(t, r.Message, "反映されたかどうか分かりません", "「状態を確かめる」")
+			expectContains(t, r.Message, "変わったか確かめられませんでした", "「状態を確かめる」")
 		}
 		return r
 	}
@@ -1024,7 +1024,7 @@ func TestThemeImportRejectsInvalidMaintenanceHTML(t *testing.T) {
 	}
 }
 
-// 「現在のメンテナンス画面をダウンロード」は、この PC で有効な画面（独自 HTML → 適用中のテーマの maintenance.html → 標準画面）を
+// 「この画面をダウンロード」は、この PC で有効な画面（独自 HTML → 適用中のテーマの maintenance.html → 標準画面）を
 // maintenance.html として返す。公開サーバーは変えない。サイト運用の画面には、ダウンロードの導線とテーマ同梱の説明を出す。
 func TestRemoteMaintenancePageDownload(t *testing.T) {
 	t.Parallel()
@@ -1034,7 +1034,7 @@ func TestRemoteMaintenancePageDownload(t *testing.T) {
 
 	expectDownloadedMaintenance(t, adm.get(download), maintenanceSourceDefault, maintenanceTitleJA, `name="robots" content="noindex"`)
 	page := adm.get(operationsPagePath).Body
-	expectContains(t, page, `id="remote-maintenance-download-link"`, `href="`+download+`"`, "現在のメンテナンス画面をダウンロード")
+	expectContains(t, page, `id="remote-maintenance-download-link"`, `href="`+download+`"`, "この画面をダウンロード")
 	expectContains(t, page, `id="remote-maintenance-local-source" class=`)
 
 	expectThemeFlash(t, adm, adm.postThemeZip("paper.zip", testThemeZip(t, "paper", maintThemeFiles("paper", "ペーパー"))),
@@ -1060,7 +1060,7 @@ func TestRemoteMaintenancePageDownload(t *testing.T) {
 	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"blog"}}), "/admin/settings/theme")
 	adm.useEnglish()
 	expectDownloadedMaintenance(t, adm.get(download), maintenanceSourceDefault, `<html lang="en">`)
-	expectContains(t, adm.get(operationsPagePath).Body, "Download the current maintenance page", `download="maintenance.html"`)
+	expectContains(t, adm.get(operationsPagePath).Body, "Download this page", `download="maintenance.html"`)
 
 	if st := env.remote.getMaintenance(env.remote.token("check", auth.RoleAdmin)); st.Enabled ||
 		(st.Page != nil && st.Page.Kind == SyncMaintenancePageCustom) {

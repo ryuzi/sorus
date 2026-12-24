@@ -10,7 +10,7 @@
    * SQLite から公開中の記事・固定ページ（`publishedCondition` により公開日時を迎えたもの）およびカテゴリを取得。
 2. **内部リクエスト実行**:
    * サーバー起動時と同一のレンダリングパイプラインを通り、`httptest.ResponseRecorder` 経由で応答を取得。
-   * トップページ、各記事（`articles/<slug>/index.html`）、固定ページ（`<slug>/index.html`）、カテゴリ一覧、`feed.xml`（多言語対応が ON なら英語の `en/feed.xml` も）、`sitemap.xml`、`robots.txt`、`llms.txt`、PWA 用の `manifest.json` と `sw.js` を出力。
+   * トップページ、各記事（`articles/<slug>/index.html`）、固定ページ（`<slug>/index.html`）、カテゴリページ（日本語はすべてのカテゴリ、英語は英語の記事があるもの。`categoryPagesByLang`）、`feed.xml`（多言語対応が ON なら英語の `en/feed.xml` も）、`sitemap.xml`、`robots.txt`、`llms.txt`、PWA 用の `manifest.json` と `sw.js` を出力。
    * 記事一覧・カテゴリ・トップの新着は、2ページ目以降も `<一覧のパス>/page/N/index.html` に書き出す。
    * サイト内検索は、検索用インデックス `search-index.json`（本文は先頭 2000 文字まで）をブラウザで絞り込む検索ページ（`/search/`、`static/js/static-search.js`）にする。
    * `/api-data/*` は公開サーバーと共通のハンドラーの応答をそのまま `api-data/` に保存し、添付資料のリンクを書き換える。外部表示モードでは読者向け HTML やフィード、検索用インデックスなどの出力を止める。[ヘッドレス CMS](#ヘッドレス-cms) を参照。
@@ -47,8 +47,8 @@
 | フォルダ | ローカルファイル | 書き出すだけ。Zip でのダウンロード（`/admin/publish/zip`）もできる |
 
 * **差分**: 前回送ったファイルのマニフェストと比べ、変わったファイルだけを送る。下書きに戻した記事など、要らなくなったファイルは sorus が前に送ったものだけを消す。アップロード先のフォルダの外には書き込まない。
-* **まだ反映していない変更**（`reader_content.go`）: 書き出すサイトのうち、利用者が変えられて読者に見えるもの（設定・記事・添付資料・カテゴリ・ギャラリーの画像の説明とタグ・出している著者名）の印（SHA-256）を、書き出す直前に取り、反映が成功したら `publish_reflected_content` に保存する。今の印と違えば未反映（`staticChangesPending`）。足す・変える・消すを区別せず、元に戻せば未反映でなくなる。ほかのサイトが表示するときは、記事データに出ない設定（`shownInPages`）を数えない。何を数えるかは、`TestStaticPendingFollowsWhatReadersSee` が実際の書き出しと比べて確かめる。管理画面を開くたびに調べるので、記事を描画せず、結果も覚えておかない: 記事の一覧は本文を含まない索引（`idx_articles_reader`）から、画像は、タグのギャラリーが1つでもあれば（`idx_articles_gallery`）、タグの付いた画像すべての説明を数える（`readerPictures`）。
-* **公開サイトの URL の確認**: 公開サイトの URL が未設定、またはこの PC の中のアドレス（`localhost` など）のときは、書き出さずに止め、「公開サイトのURL」の入力欄へのリンクを返す（CLI の `sorus export` は警告だけ）。
+* **まだ反映していない変更**（`reader_content.go`）: 書き出すサイトのうち、利用者が変えられて読者に見えるもの（設定・記事・添付資料・カテゴリ・ギャラリーの画像の説明とタグ・出している著者名）の印（SHA-256）を、書き出す直前に取り、反映が成功したら `publish_reflected_content` に保存する。今の印と違えば未反映（`staticChangesPending`）で、ダッシュボードと公開先の「サイトに反映」の欄だけが伝える。足す・変える・消すを区別せず、元に戻せば未反映でなくなる。ほかのサイトが表示するときは、記事データに出ない設定（`shownInPages`）を数えない。何を数えるかは、`TestStaticPendingFollowsWhatReadersSee` が実際の書き出しと比べて確かめる。管理画面を開くたびに調べるので、記事を描画せず、結果も覚えておかない: 記事の一覧は本文を含まない索引（`idx_articles_reader`）から、画像は、タグのギャラリーが1つでもあれば（`idx_articles_gallery`）、タグの付いた画像すべての説明を数える（`readerPictures`）。
+* **公開サイトの URL の確認**: 公開サイトの URL が未設定、またはこの PC の中のアドレス（`localhost` など）のときは、書き出さずに止め、「公開サイトの URL」の入力欄へのリンクを返す（CLI の `sorus export` は警告だけ）。
 * **Cloudflare Pages の初回反映**: 保存済みのマニフェストが無いときは、先に本番の版を調べ、公開中のサイトがあれば `publish.ErrLiveSite` で止めて「置き換える」かを尋ねる（`POST /admin/publish/replace-site` で次の1回だけ許可する）。空のプロジェクトはそのまま反映する。
 * **フォルダの初回反映**: 保存済みのマニフェストが無いときは、書き込む前に `publish.CheckFolderTopPage` でフォルダ直下の `index.html` を `Lstat` で調べ、あれば（ファイル・シンボリックリンク）`publish.ErrLiveSite` で止めて、Cloudflare Pages と同じ「置き換える」の確認（公開先の `destinationID` ごと、次の1回だけ）を使う。フォルダが無い・空・`index.html` が無いときは尋ねない。`index.html` がフォルダなら `publish.ErrTopPageIsFolder` で何も書かずに止める。2回目からは確かめず、いつもどおりマニフェストで上書き・削除する。
 * **S3 互換ストレージ**: `internal/publish/s3.go` が S3 REST API を path-style URL で呼び出し、リクエストごとに Signature Version 4 を計算する。接続テストはバケット内に一時オブジェクトを PUT し、DELETE できることを確認する。リージョン未指定時は `auto` を使う。静的サイト配信や独自ドメイン、ディレクトリ URL から `index.html` への振り分けは公開先側で構成する。
@@ -68,7 +68,7 @@
 * **予約投稿**: `internal/scheduler` が予約の公開日時が来たことを知らせたら（`SetOnPublished` → `onScheduledPublished`）、公開先が設定されていれば少し待ってまとめて自動で反映する。sorus が止まっている間に過ぎた予約は、ホームで反映するかを尋ねる。ホームの確認は1回だけ出し（`overdueAsked`）、「あとで」で閉じても、手動の反映が成功するまでは予約の時刻による自動の反映を止めたままにする（`st.overdue` は手動の成功でだけ戻る）。成功した反映を始めた時刻は `publish_last_success_started_at` に保存し、終了の判断（`PendingScheduledReflects`）に使う。予約の考え方は [予約投稿の考え方](content.md#予約投稿の考え方)。
 * パスワードと API トークンは DB の設定に保存し、画面には表示しない。
 
-静的サイトと公開サーバーの設定画面には、「ほかのサイトやアプリで使う」（`/admin/publish/headless`）への共通リンクがあります。専用画面では記事データの URL と Deploy Hook をまとめ、外部表示モードは別のカードで設定します。設定の同期と通知の条件は [ヘッドレス CMS](#ヘッドレス-cms) を参照してください。
+静的サイトと公開サーバーのどちらの画面も、いちばん下に「ほかのサイトやアプリで使う」（`/admin/publish/headless`）への入口があります。専用画面では記事データの URL と Deploy Hook をまとめ、外部表示モードは別のカードで設定します。設定の同期と通知の条件は [ヘッドレス CMS](#ヘッドレス-cms) を参照してください。
 
 ## ヘッドレス CMS
 
@@ -84,7 +84,7 @@
 | [`internal/server/handlers_design_preview.go`](../../internal/server/handlers_design_preview.go) | デスクトップ版で、編集フォームの写しを `/_preview/<token>.json` に出し、その URL を `sorus_preview` クエリで確認用ページに渡す |
 | [`internal/server/handlers_remote.go`](../../internal/server/handlers_remote.go) | `externalArticleSite` が PC の設定と、現在の接続先の同期応答で確認した外部表示状態を参照する。記事の公開リンクや SNS 告知文への URL 追加の制御に使う |
 
-- **設定の反映**。保存と試験送信は管理者専用の `POST /admin/publish/headless` と `POST /admin/publish/headless/test`。`deploy_hook_url` と `external_site_url` はサイトに1つの基本設定で、ほかの設定と同じ決まりで公開サーバーとそろえる（[公開サーバーとの同期](sync.md)の「設定の同期」）。公開サーバーは同期設定権限のあるトークンにだけ `deploy_hook_url` の値を返し、重なりの応答には値を入れない。`external_preview_url` はデスクトップ版のローカル設定。URL の検査は `normalizeDeployHookURL`・`normalizeExternalSiteURL`・`normalizePreviewPageURL` に1つずつまとめ、PC の保存・試験送信・`sync_settings` で共有する。
+- **設定の反映**。保存と試験送信は管理者専用の `POST /admin/publish/headless` と `POST /admin/publish/headless/test`。`deploy_hook_url` と `external_site_url` はサイトに1つの基本設定で、ほかの設定と同じ決まりで公開サーバーとそろえる（[公開サーバーとの同期](sync.md)の「設定の同期」）。公開サーバーは同期設定権限のあるトークンにだけ `deploy_hook_url` の値を返し、重なりの応答には値を入れない。`external_preview_url` はデスクトップ版のローカル設定。URL の検査は `normalizeDeployHookURL`・`normalizeExternalSiteURL`・`normalizePreviewPageURL` に1つずつまとめ、PC の保存・試験送信・`sync_settings` で共有する。「読者が見るサイト」が公開サイト自身の URL ならオフと見なす（`externalSite`）。静的サイトの反映は、読者のサイトを置き換えないよう、そのとき何も送らずに止まる（`handlers_publish_run.go`）。
 - **Deploy Hook**。静的反映は成功し、読者に見える内容が変わった（`changed`）ときに `notifyAfterReflect` から送信し、結果を `publishOutcome.Notify`（`deployHookResult`）に入れる。ダッシュボードの1行は `deployHookResult.Text` で表示言語にする。ライブ配信は `scheduleSiteChangedHook` が公開・更新・取り下げ・予約時刻到来・設定反映などを10秒間まとめてから送信する。ライブ送信の対象は `!cfg.Desktop && activePublishMethod() == ""` のインスタンス（公開専用モードを含む）。フックは公開アドレスの HTTPS に限定し、リダイレクトを追わない。
 - **配信元の扱い**。公開データの絶対リンクは設定された公開 URL（静的書き出しで上書き可）を使う。`/api-data/` は固定ページの予約語で、`api-data` を固定ページのスラッグに使えない。`readerSite` が外部表示モードで `404` にするのは読者向けのページやフィードなど。JSON、アップロード画像、添付資料、OGP 画像は配信を続ける。静的書き出しでは HTML、フィード、サイトマップ、`llms.txt`・`llms-full.txt`、`search-index.json` などの出力を止める。公開サーバーの閲覧制限とメンテナンス表示は `readerSite`・公開データのルートより先に判定する。
 - **外観の反映**。外部表示中にテーマや公開カードの画像表示を保存しても、静的サイトの自動反映をせず、反映待ちの判定からも除く。メニュー・フッター・トップページの構成は引き続き `/api-data/site.json` に反映する。公開サーバーとは、表示の仕方にかかわらずほかの設定と同じくそろえる（外部表示をやめたときと、ほかの PC で同じ外観になる）。

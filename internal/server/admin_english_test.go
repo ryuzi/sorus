@@ -107,21 +107,21 @@ func TestBackupStatusFollowsDisplayLanguage(t *testing.T) {
 	page := c.get(backupPagePath).Body
 	expectContains(t, page, "The backup at Nov 3, 2026 09:30 failed", "The backup folder was not found")
 
-	// 成功したが古いバックアップを消せなかった（下段の1行の表示）。
+	// 成功したが古いバックアップを消せなかった。
 	saveStatus(autoBackupStatus{At: at.UTC(), OK: true, File: "sorus_backup_x.zip", Warning: "backup_auto_prune_warning"})
-	compact := c.get(backupStatusPath + "?compact=1").Body
-	expectContains(t, compact, "data-backup-compact", "Last backup: <span class=\"tabular-nums\">Nov 3, 2026 09:30</span></p>",
+	saved := c.get(backupStatusPath).Body
+	expectContains(t, saved, "Last backup: <span class=\"font-medium tabular-nums\">Nov 3, 2026 09:30</span></p>",
 		"Could not remove old backups")
-	expectNotContains(t, compact, "(succeeded)")
-	expectNoJapanese(t, "English backup status (compact)", compact)
+	expectNotContains(t, saved, "(succeeded)")
+	expectNoJapanese(t, "English backup status (saved)", saved)
 
 	// 通知（?flash=）も表示言語で出す。
 	expectContains(t, c.get(backupPagePath+"?flash=backup_auto_off").Body, "Automatic backup turned off")
 
 	// 日本語では従来どおりの文言と日時の形。
 	c.useJapanese()
-	ja := c.get(backupStatusPath + "?compact=1").Body
-	expectContains(t, ja, "最後のバックアップ: <span class=\"tabular-nums\">2026年11月3日 09:30</span></p>",
+	ja := c.get(backupStatusPath).Body
+	expectContains(t, ja, "最後のバックアップ: <span class=\"font-medium tabular-nums\">2026年11月3日 09:30</span></p>",
 		"古いバックアップを消せませんでした")
 	expectNotContains(t, ja, "うまくいきました")
 	expectContains(t, c.get(backupPagePath+"?flash=backup_auto_off").Body, "自動バックアップをやめました")
@@ -176,7 +176,7 @@ func TestSettingsHubCardsAreTranslated(t *testing.T) {
 	for _, role := range []auth.Role{auth.RoleAdmin, auth.RoleEditor, auth.RoleWriter} {
 		u := &auth.User{Role: role}
 		for _, lang := range []string{"ja", "en"} {
-			d := settingsHubFor(u, true, true, false, lang)
+			d := settingsHubFor(u, true, true, false, false, lang)
 			for _, card := range d.Cards {
 				if card.Label == "" || card.Desc == "" {
 					t.Errorf("%s/%s: card %s has an empty label or description: %+v", role, lang, card.ID, card)

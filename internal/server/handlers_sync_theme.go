@@ -163,5 +163,5 @@ func (s *Server) reloadThemesAfterFailure(log echo.Logger, id string) {
 // what は何に失敗したか（%s にテーマ ID が入る）。設定のトランザクションは確定していない。
 func syncThemeNotRestoredMessage(id, what string) string {
 	return "公開サーバーで" + fmt.Sprintf(what, id) + "設定は変更していません。公開サーバーにあるこのテーマのファイルが無いか新しい版になっているため、" +
-		"公開サイトの見た目が崩れることがあります。もう一度「公開サーバーへ反映する」を押すと、設定とテーマがこのPCの内容で揃います"
+		"公開サイトの見た目が崩れることがあります。もう一度「公開サーバーへ反映する」を押すと、設定とテーマがこの PC の内容で揃います"
 }

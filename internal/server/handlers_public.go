@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -1596,8 +1595,8 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 	if err := s.hideUnshownSearchAuthors(c.Request().Context(), res, showAuthor); err != nil {
 		return err
 	}
-	if err := s.localizeSearchCategories(c.Request().Context(), res, lang); err != nil {
-		return err
+	for i, h := range res.Hits {
+		res.Hits[i].Category = localized(lang, h.Category, h.CategoryEn)
 	}
 	data := searchData{Query: q, Result: res, Pagination: pagination{Page: res.Page, TotalPages: res.TotalPages, Lang: lang}, Lang: lang}
 	pageURL := func(n int) string {
@@ -2121,35 +2120,6 @@ func (s *Server) hideUnshownSearchAuthors(ctx context.Context, res *search.Searc
 	return nil
 }
 
-// localizeSearchCategories は検索結果のカテゴリ名（search は日本語の名前を付ける）を言語 lang の表示名にする。
-func (s *Server) localizeSearchCategories(ctx context.Context, res *search.SearchResult, lang string) error {
-	if res == nil || len(res.Hits) == 0 {
-		return nil
-	}
-	ids := make([]string, len(res.Hits))
-	for i, h := range res.Hits {
-		ids[i] = h.ID
-	}
-	q, args, err := sqlx.In(`SELECT `+publicArticleColumns+publicArticleFrom+`WHERE a.id IN (?)`, ids)
-	if err != nil {
-		return err
-	}
-	var rows []publicArticle
-	if err := s.db.SelectContext(ctx, &rows, q, args...); err != nil {
-		return err
-	}
-	names := make(map[string]string, len(rows))
-	for _, a := range rows {
-		names[a.ID] = localized(lang, a.CategoryNameJa, a.CategoryNameEn)
-	}
-	for i := range res.Hits {
-		if name := names[res.Hits[i].ID]; res.Hits[i].Category != "" && name != "" {
-			res.Hits[i].Category = name
-		}
-	}
-	return nil
-}
-
 // isThemePreview は管理画面のテーマのプレビューとして描画している内部要求か返す。
 func isThemePreview(c echo.Context) bool {
 	ov, ok := themeOverrideFrom(c)
@@ -2182,31 +2152,15 @@ func (s *Server) publicCategoriesByLang(ctx context.Context, lang string) ([]pub
 	return cats, err
 }
 
-// categoryPagesByLang は言語 lang でカテゴリページのあるカテゴリを登録順に返す。静的エクスポートが書き出すカテゴリ
-// ページと、headless の site.json の categories が共有する。公開記事があるカテゴリ（publicCategoriesByLang）のほか、
-// 日本語ではサイト構成がリンクするカテゴリも、記事が0件でも含める（公開サーバーと同じ空の一覧を開ける）。英語のページは、
-// 英語の記事があるときだけ英語のカテゴリページを指し、無ければ日本語のリンクのままのため（englishContentURL）、足さない。
+// categoryPagesByLang は、静的エクスポートがカテゴリページを書き出すカテゴリを登録順に返す。日本語はすべてのカテゴリ（記事が0件なら、
+// 公開サーバーと同じ空の一覧）、英語は英語の公開記事のあるカテゴリ（無ければ日本語のページを指す。englishContentURL）。
 func (s *Server) categoryPagesByLang(ctx context.Context, lang string) ([]publicCategory, error) {
-	cats, err := s.publicCategoriesByLang(ctx, lang)
-	if err != nil || lang == "en" {
-		return cats, err
+	if lang == "en" {
+		return s.publicCategoriesByLang(ctx, lang)
 	}
-	slugs, err := s.structureCategorySlugs(ctx, s.loadSiteStructure(ctx))
-	if err != nil || len(slugs) == 0 {
-		return cats, err
-	}
-	// ここから足すのは日本語のページだけのため、日本語の値のまま使う。
-	q, args, err := sqlx.In(`SELECT `+publicCategoryColumns+` FROM categories c WHERE c.slug IN (?)`, slugs)
-	if err != nil {
-		return nil, err
-	}
-	var linked []publicCategory
-	if err := s.db.SelectContext(ctx, &linked, q, args...); err != nil {
-		return nil, err
-	}
-	cats = append(cats, linked...)
-	slices.SortFunc(cats, func(a, b publicCategory) int { return cmp.Compare(a.ID, b.ID) })
-	return slices.CompactFunc(cats, func(a, b publicCategory) bool { return a.ID == b.ID }), nil
+	cats := []publicCategory{}
+	err := s.db.SelectContext(ctx, &cats, `SELECT `+publicCategoryColumns+` FROM categories c ORDER BY c.id`)
+	return cats, err
 }
 
 // categoryHasPosts はカテゴリ categoryID に、言語 lang の一覧（publicListCondition）に並ぶ公開記事があるかを返す。

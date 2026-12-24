@@ -35,13 +35,13 @@ func TestProposalInboxActionItemsPublishPendingMatchesDashboard(t *testing.T) {
 	if out := c.reflectAndWait(); !out.OK {
 		t.Fatalf("initial reflect failed: %s", out.Error)
 	}
-	expectNotContains(t, c.get("/admin").Body, pendingNote)
+	expectNotContains(t, c.get("/admin/publish/panel").Body, pendingNote)
 	if got := get(adminToken); got.PublishPending {
 		t.Fatalf("publish_pending right after reflect = %+v", got)
 	}
 
 	publishedArticle(t, env, "未反映の記事", "pending-action-item")
-	expectContains(t, c.get("/admin").Body, pendingNote)
+	expectContains(t, c.get("/admin/publish/panel").Body, pendingNote)
 	got := get(adminToken)
 	if !got.PublishPending || got.TotalActionItems != 1 {
 		t.Fatalf("admin action items with unreflected change = %+v", got)
@@ -54,7 +54,7 @@ func TestProposalInboxActionItemsPublishPendingMatchesDashboard(t *testing.T) {
 	if out := c.reflectAndWait(); !out.OK {
 		t.Fatalf("reflect failed: %s", out.Error)
 	}
-	expectNotContains(t, c.get("/admin").Body, pendingNote)
+	expectNotContains(t, c.get("/admin/publish/panel").Body, pendingNote)
 	if got := get(adminToken); got.PublishPending {
 		t.Fatalf("publish_pending after reflect = %+v", got)
 	}
