@@ -88,6 +88,23 @@
     return el;
   };
 
+  // モーダル（showModal した <dialog>）の外は幕の下になり、押せず読み上げもされない（inert）。通知の入れ物を、いちばん手前
+  // （後から開いたもの）のモーダルの中へ移し、閉じたら元の場所へ戻す。開くのと閉じるのは、どちらも open 属性の変化で分かる。
+  (function () {
+    var container = document.getElementById('toast-container');
+    if (!container) return;
+    var home = container.parentNode;
+    var modals = []; // 開いた順
+    new MutationObserver(function () {
+      modals = modals.filter(function (d) { return d.matches(':modal'); });
+      Array.prototype.forEach.call(document.querySelectorAll('dialog:modal'), function (d) {
+        if (modals.indexOf(d) < 0) modals.push(d);
+      });
+      var host = modals[modals.length - 1] || home;
+      if (container.parentNode !== host) host.appendChild(container);
+    }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['open'] });
+  })();
+
   window.cmsClearReflectErrors = function () {
     document.querySelectorAll('#toast-container [data-reflect-error]').forEach(function (el) { el.sorusDismiss(); });
   };

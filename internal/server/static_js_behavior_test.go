@@ -58,6 +58,7 @@ function newContext(extra) {
     decodeURIComponent, encodeURIComponent, JSON, Number,
     navigator: { platform: "Linux" },
     history: { replaceState() {} },
+    MutationObserver: class { observe() {} },
   };
   Object.assign(ctx, extra);
   vm.createContext(ctx);
@@ -526,6 +527,82 @@ async function reflectErrorsScenario() {
   assert.ok(!shown().includes("始められませんでした"));
 }
 
+// ---- admin.js: モーダルを開いている間の通知 ----
+// モーダルの外は inert で幕の下になるため、通知の入れ物はいちばん手前に開いたモーダルの中にいなければ、押せず読み上げられない。
+async function toastModalScenario() {
+  // appendChild は本物の DOM と同じく、前の親から移す。
+  class Node extends El {
+    appendChild(c) {
+      if (c.parentNode) c.parentNode.children = c.parentNode.children.filter((x) => x !== c);
+      c.parentNode = this;
+      return super.appendChild(c);
+    }
+    remove() { this.parentNode.children = this.parentNode.children.filter((x) => x !== this); this.parentNode = null; }
+  }
+  const body = new Node("body"), container = new Node("div"), observers = [];
+  // ページ内の順は first が先。後から開いたものが手前になることを、second → first の順にも開いて確かめる。
+  const first = new Node("dialog"), second = new Node("dialog");
+  [first, second, container].forEach((n) => body.appendChild(n));
+  const attached = (n) => !!n && (n === body || attached(n.parentNode));
+  const find = (n, id) => (n.id === id ? n : n.children.reduce((hit, c) => hit || (c.children ? find(c, id) : null), null));
+  container.id = "toast-container";
+  const document = {
+    body, documentElement: body,
+    getElementById: (id) => find(body, id),
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === "dialog:modal" ? [first, second].filter((d) => d.modal && attached(d)) : []),
+    addEventListener() {},
+    createElement: (t) => new Node(t),
+  };
+  [first, second].forEach((d) => { d.matches = (sel) => sel === ":modal" && !!d.modal; });
+  class FakeMutationObserver {
+    constructor(fn) { this.fn = fn; }
+    observe(target, opts) {
+      assert.ok(opts.subtree && opts.attributeFilter.includes("open"), "must watch dialogs opening and closing");
+      observers.push(this.fn);
+    }
+  }
+  const ctx = newContext({ document, MutationObserver: FakeMutationObserver, location: { pathname: "/admin/media" },
+    addEventListener() {}, requestAnimationFrame: (fn) => fn() });
+  load(ctx, "admin.js");
+  const setModal = (d, open) => { d.modal = open; observers.forEach((fn) => fn([])); };
+  const texts = () => container.children.map((c) => c.children[0].textContent);
+  const press = (toast, label) => {
+    const b = toast.all("button").find((x) => x.textContent === label || x.getAttribute("aria-label") === label);
+    b.listeners.click.forEach((fn) => fn());
+  };
+
+  // 通知が出ているところへモーダルが開いても、通知はモーダルの中へ来る。
+  ctx.cmsToast("前からの通知", "error");
+  setModal(second, true);
+  assert.strictEqual(container.parentNode, second, "the toasts must move into the open modal");
+  // 開いている間の新しい通知も同じ入れ物に出て、中のボタンと「×」が使える。
+  let undone = 0;
+  const saved = ctx.cmsToast("保存できませんでした", "error", { label: "元に戻す", onClick: () => undone++ });
+  assert.strictEqual(saved.parentNode, container);
+  // 2枚目が重なったら、ページ内の順ではなく、後から開いた手前のモーダルへ移す。閉じたら下のモーダルへ戻る。
+  setModal(first, true);
+  assert.strictEqual(container.parentNode, first, "the modal opened last is on top");
+  setModal(first, false);
+  assert.strictEqual(container.parentNode, second);
+  // 全部閉じたら元の場所へ戻り、出ていた通知は残る。
+  setModal(second, false);
+  assert.strictEqual(container.parentNode, body);
+  assert.deepStrictEqual(texts(), ["前からの通知", "保存できませんでした"]);
+  press(saved, "元に戻す");
+  assert.strictEqual(undone, 1);
+  press(container.children[0], "js_close");
+  assert.ok(container.children[0].classList.contains("is-hidden"));
+  // 閉じてすぐ画面から外されるモーダルでも、入れ物は失われない。
+  setModal(first, true);
+  first.modal = false;
+  first.remove();
+  observers.forEach((fn) => fn([]));
+  assert.strictEqual(container.parentNode, body);
+  ctx.cmsToast("次の通知", "success");
+  assert.ok(texts().includes("次の通知"));
+}
+
 // ---- admin.js・sorus_common.js・remote_sync.js: 保存した直後の自動の反映 ----
 // 保存した後に開いた画面（data-flash-key="remote_sending"）と、画面を開き直さない保存（sorus.sendSaved）が、ボタンと同じ反映を1回だけ行う。
 function savedScreen({ flash = "設定を保存しました", key = "remote_sending", error = false, path = "/admin/settings/general", waiting = false } = {}) {
@@ -664,7 +741,7 @@ async function autoSendScenario() {
   assert.deepStrictEqual(s.shown(), ["2枚目を保存しました。公開サーバーへ反映しました"]);
 }
 
-const scenarios = { autoSend: autoSendScenario, search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario, reflectErrors: reflectErrorsScenario };
+const scenarios = { autoSend: autoSendScenario, search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario, reflectErrors: reflectErrorsScenario, toastModal: toastModalScenario };
 scenarios[scenario]().then(() => console.log("ok " + scenario), (e) => { console.error(e && e.stack || e); process.exit(1); });
 `
 
@@ -732,6 +809,12 @@ func TestStaticJSBehaviorReopenWithMessage(t *testing.T) {
 func TestStaticJSBehaviorReflectErrorsClearOnRetry(t *testing.T) {
 	t.Parallel()
 	runStaticJS(t, "reflectErrors", "")
+}
+
+// モーダルを開いている間も、通知は手前に出て押せる。閉じた後も残る。
+func TestStaticJSBehaviorToastAboveModal(t *testing.T) {
+	t.Parallel()
+	runStaticJS(t, "toastModal", "")
 }
 
 // 重なりを選ぶ画面（サーバーが描いた本物の部品）で、項目ごとに選んで送り直せる。
