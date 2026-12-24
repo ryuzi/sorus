@@ -195,7 +195,6 @@
         return;
       }
       updatePushState(data);
-      if (!done) return; // 公開サーバーに届いたものが無い。バナーが消えるだけにする。
       showPushResult(done, pending);
       toast(done, pending ? 'error' : 'success');
     }).catch(function (err) {

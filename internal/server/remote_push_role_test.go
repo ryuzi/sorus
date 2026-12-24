@@ -92,7 +92,7 @@ func TestPushButtonFollowsWhatThisPersonCanSend(t *testing.T) {
 				if len(out.DirtySettings) != 0 || out.DirtyArticles.Count != 0 {
 					t.Errorf("still unsent = %v, %+v", out.DirtySettings, out.DirtyArticles)
 				}
-				if strings.Contains(out.Message, "基本設定") != (tt.sends&settings != 0) {
+				if out.Message != "公開サーバーへ反映しました" {
 					t.Errorf("message = %q", out.Message)
 				}
 				expectNotContains(t, c.get("/admin").Body, `id="remote-dirty-banner"`)
@@ -133,7 +133,7 @@ func TestEditorTagChangesReachTheGallery(t *testing.T) {
 		t.Helper()
 		var out settingsPushResult
 		expectStatus(t, editor.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-		if out.Message != "フォトギャラリー／メディアを公開サーバーへ反映しました" {
+		if out.Message != "公開サーバーへ反映しました" {
 			t.Errorf("message = %q", out.Message)
 		}
 		if dirty := env.local.server.remoteDirty(t.Context()); slices.Contains(dirty, remoteDirtyMedia) {

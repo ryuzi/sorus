@@ -100,7 +100,7 @@ func TestRemotePushAgainRepairsAnInterruptedThemeReplace(t *testing.T) {
 
 	syncPC(t, env)
 	expectDirty(t, env, remoteDirtyTheme)
-	expectContains(t, pushRemoteSettings(t, adm, http.StatusOK), "ペーパー")
+	pushRemoteSettings(t, adm, http.StatusOK)
 	if got := env.remote.setting("theme"); got != "paper" {
 		t.Fatalf("remote theme = %q, want paper", got)
 	}

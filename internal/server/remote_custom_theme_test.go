@@ -79,8 +79,7 @@ func TestRemotePushTransfersCustomTheme(t *testing.T) {
 		"installed", "paper", "テーマ「ペーパー」を取り込みました")
 	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"paper"}}), "/admin/settings/theme")
 
-	msg := pushRemoteSettings(t, adm, http.StatusOK)
-	expectContains(t, msg, "ペーパー")
+	pushRemoteSettings(t, adm, http.StatusOK)
 	if got := env.remote.setting("theme"); got != "paper" {
 		t.Fatalf("remote theme = %q, want paper", got)
 	}
@@ -114,7 +113,7 @@ func TestRemotePushTransfersCustomTheme(t *testing.T) {
 	files["img/bg.png"] = "\x89PNG\r\n\x1a\nnew-image"
 	expectThemeFlash(t, adm, adm.postThemeZip("paper.zip", testThemeZip(t, "paper", files)),
 		"installed", "paper", "テーマ「ペーパー改」を取り込みました")
-	expectContains(t, pushRemoteSettings(t, adm, http.StatusOK), "ペーパー改")
+	pushRemoteSettings(t, adm, http.StatusOK)
 	css2 := remoteThemeStylesheet(t, reader, "paper")
 	if css2 == css1 {
 		t.Errorf("stylesheet URL did not change after the update: %s", css2)
@@ -719,7 +718,7 @@ func TestRemotePushCustomThemeFailures(t *testing.T) {
 			if err := json.Unmarshal([]byte(res.Body), &flags); err != nil {
 				t.Fatal(err)
 			}
-			for _, f := range []string{"not_sent", "outcome_unknown", "partial"} {
+			for _, f := range []string{"not_sent", "outcome_unknown"} {
 				if got := flags[f] == true; got != (f == tc.flag) {
 					t.Errorf("%s = %v, want %v (body %s)", f, flags[f], f == tc.flag, res.Body)
 				}

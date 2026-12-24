@@ -1509,7 +1509,7 @@ func (s *Server) handleRemoteSubmit(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":         code,
-		"message":      i18n.Translate(lang, code) + note,
+		"message":      joinPushNote(lang, i18n.Translate(lang, code), note),
 		"created":      out.Created,
 		"article":      out.Article,
 		"images":       len(out.Images),
@@ -2440,7 +2440,7 @@ func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPe
 		s.downloadRemoteImages(ctx, cfg, p.ContentMarkdown+"\n"+p.imageURL())
 		err := s.receiveArticle(ctx, cfg, p, nil, currentUser(c).ID, "公開サーバーから取り込み", nil)
 		if errors.Is(err, errRemoteChanged) {
-			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_server_changed"))
+			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_error_server_changed"))
 		}
 		if errors.Is(err, article.ErrExists) || errors.Is(err, article.ErrChanged) {
 			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_pulled_raced"))
@@ -2453,7 +2453,7 @@ func (s *Server) pullPublishedRemote(c echo.Context, cfg remoteConfig, p *SyncPe
 	} else {
 		err := s.replaceLocalWithRemote(c, cfg, p, local, nil, "公開サーバーから取り込み")
 		if errors.Is(err, errRemoteChanged) {
-			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_server_changed"))
+			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_error_server_changed"))
 		}
 		if errors.Is(err, article.ErrChanged) {
 			return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_pulled_raced"))
@@ -2632,7 +2632,7 @@ func (s *Server) importRemoteArticle(c echo.Context, cfg remoteConfig, p *SyncPe
 	}
 	switch {
 	case errors.Is(err, errRemoteChanged):
-		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_server_changed"))
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_error_server_changed"))
 	case errors.Is(err, article.ErrExists), errors.Is(err, article.ErrChanged):
 		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_import_changed"))
 	case err != nil:
@@ -2758,7 +2758,7 @@ func (s *Server) handleRemotePublish(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":    "remote_approved",
-		"message": i18n.Translate(lang, "remote_approved") + note,
+		"message": joinPushNote(lang, i18n.Translate(lang, "remote_approved"), note),
 		"article": out.Article,
 		"url":     publicURL,
 	})
@@ -2970,7 +2970,7 @@ func (s *Server) handleRemoteSchedule(c echo.Context) error {
 	now := s.now()
 	return c.JSON(http.StatusOK, map[string]any{
 		"code":       "remote_scheduled_done",
-		"message":    i18n.Translate(lang, "remote_scheduled_done", scheduleTimeText(language(c), loc, when, now)) + note,
+		"message":    joinPushNote(lang, i18n.Translate(lang, "remote_scheduled_done", scheduleTimeText(language(c), loc, when, now)), note),
 		"article":    out.Article,
 		"publish_at": when.UTC(),
 		"label":      i18n.Translate(lang, "remote_scheduled_label", scheduleTimeText(language(c), loc, when, now)),

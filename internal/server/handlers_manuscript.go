@@ -46,7 +46,7 @@ const (
 	// flashRemoteProposalLocalFailed は、公開サーバーの記事に反映したが、この PC の同じ記事を置き換えられなかった。
 	flashRemoteProposalLocalFailed = "remote_proposal_local_failed"
 	// flashRemoteProposalServerChanged は、公開サーバーの記事に反映している間に接続が変わったため、この PC の同じ記事を変えていない。
-	flashRemoteProposalServerChanged = "remote_proposal_server_changed"
+	flashRemoteProposalServerChanged = "remote_error_server_changed"
 	flashRemoteProposalDiscarded     = "remote_proposal_discarded"
 	// flashRemoteProposalStale は差分を見せた後に公開サーバーの記事か案が変わったため反映しなかった（最新の差分を見せ直す）。
 	flashRemoteProposalStale = "remote_proposal_stale"

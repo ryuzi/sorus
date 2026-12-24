@@ -219,21 +219,18 @@ func settingsPushFailure(lang string, err error) *settingsPushResult {
 	return r
 }
 
-// joinPushNote は「公開サーバーへ反映する」の失敗の文 base の後に補足 note を続ける。言語に合わせた句点で区切る。
+// joinPushNote は公開サーバーへ送った結果の文 base の後に補足 note を続ける。言語に合わせた句点で区切る。
 func joinPushNote(lang, base, note string) string {
-	base = strings.TrimSpace(base)
-	if base == "" {
-		return note
+	base, note = strings.TrimSpace(base), strings.TrimSpace(note)
+	if base == "" || note == "" {
+		return base + note
 	}
 	if i18n.Normalize(lang) == i18n.EN {
 		base = strings.TrimSuffix(base, "。")
 		if !strings.HasSuffix(base, ".") {
 			base += "."
 		}
-		if note = strings.TrimSpace(note); note != "" {
-			return base + " " + note
-		}
-		return base
+		return base + " " + note
 	}
 	if !strings.HasSuffix(base, "。") {
 		base += "。"

@@ -384,7 +384,7 @@ func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *ar
 			return unsent
 		}
 		if errors.Is(err, errRemoteChanged) {
-			return i18n.Translate(lang, "remote_note_server_changed")
+			return i18n.Translate(lang, "remote_error_server_changed")
 		}
 		var he *echo.HTTPError
 		if errors.As(err, &he) {

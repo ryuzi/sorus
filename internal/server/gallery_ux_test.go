@@ -184,7 +184,7 @@ func TestPushTellsDescriptionsWhenPicturesFail(t *testing.T) {
 
 	refuse.Store(true)
 	editMedia(t, env, adm, gate, url.Values{"alt": {"春の正門"}})
-	if got, want := pushResult(t, adm, nil, http.StatusOK).Message, "フォトギャラリー／メディアを公開サーバーへ反映しました"; got != want {
+	if got, want := pushResult(t, adm, nil, http.StatusOK).Message, "公開サーバーへ反映しました"; got != want {
 		t.Errorf("nothing to send: message = %q, want %q", got, want)
 	}
 	expectDirty(t, env, "")
@@ -193,7 +193,7 @@ func TestPushTellsDescriptionsWhenPicturesFail(t *testing.T) {
 	hall := adm.mustUpload("hall.png", "講堂", "").ID
 	expectStatus(t, bulkTags(t, adm, `{"media_ids":["`+hall+`"],"add_tags":["学校"]}`), http.StatusOK)
 	got := pushResult(t, adm, nil, http.StatusBadGateway)
-	if !got.Partial || !strings.HasPrefix(got.Message, "画像の説明を公開サーバーへ反映しました。フォトギャラリーの画像を反映できませんでした") {
+	if !strings.HasPrefix(got.Message, "フォトギャラリーの画像は、まだ反映できていません") {
 		t.Errorf("a picture to send: %+v", got)
 	}
 	expectServerMedia(t, env, gate, "夏の正門", "", "学校")
@@ -225,7 +225,6 @@ func TestRemoteSettingsPushClearsMediaDirty(t *testing.T) {
 
 			var out struct {
 				Message string `json:"message"`
-				Partial bool   `json:"partial"`
 			}
 			res := adm.postJSON("/admin/remote/settings/push", nil, &out)
 			if !fail {
@@ -239,7 +238,7 @@ func TestRemoteSettingsPushClearsMediaDirty(t *testing.T) {
 				return
 			}
 			expectStatus(t, res, http.StatusBadGateway)
-			if !out.Partial || !strings.Contains(out.Message, "フォトギャラリーの画像を反映できませんでした") {
+			if !strings.Contains(out.Message, "フォトギャラリーの画像は、まだ反映できていません") {
 				t.Errorf("push = %+v", out)
 			}
 			if got := env.local.server.remoteDirty(t.Context()); !reflect.DeepEqual(got, []string{remoteDirtyMedia}) {

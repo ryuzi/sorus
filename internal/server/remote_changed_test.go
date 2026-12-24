@@ -447,7 +447,7 @@ func TestImportOfPreviousServerIsNotReceived(t *testing.T) {
 				Message string `json:"message"`
 			}
 			res := ed.postJSON(path, values, &out)
-			if want := i18n.Translate("ja", "remote_import_server_changed"); res.StatusCode != http.StatusConflict || out.Message != want {
+			if want := i18n.Translate("ja", "remote_error_server_changed"); res.StatusCode != http.StatusConflict || out.Message != want {
 				t.Errorf("POST %s = %d %q, want 409 %q", path, res.StatusCode, out.Message, want)
 			}
 		}
@@ -482,7 +482,7 @@ func TestImportOfPreviousServerIsNotReceived(t *testing.T) {
 					Message string `json:"message"`
 				}
 				res := ed.postJSON(pending, nil, &out)
-				if want := i18n.Translate("ja", "remote_import_server_changed"); res.StatusCode != http.StatusConflict || out.Message != want {
+				if want := i18n.Translate("ja", "remote_error_server_changed"); res.StatusCode != http.StatusConflict || out.Message != want {
 					t.Errorf("import = %d %q, want 409 %q", res.StatusCode, out.Message, want)
 				}
 			},
@@ -510,7 +510,7 @@ func TestImportOfPreviousServerIsNotReceived(t *testing.T) {
 					Message string `json:"message"`
 				}
 				expectStatus(t, ed.postJSON("/admin/remote/articles/"+id+"/submit", nil, &out), http.StatusOK)
-				if want := i18n.Translate("ja", "remote_note_server_changed"); !strings.HasSuffix(out.Message, want) {
+				if want := i18n.Translate("ja", "remote_error_server_changed"); !strings.HasSuffix(out.Message, want) {
 					t.Errorf("submit message = %q, want it to end with %q", out.Message, want)
 				}
 			},

@@ -46,8 +46,6 @@ type remoteMediaResult struct {
 	Records int
 	// Files は公開サーバーに無かったため送った画像ファイルの数。
 	Files int
-	// Arrived は、この反映で公開サーバーに届いたと分かった画像があるか（前の反映の応答を受け取れず、届いたと知らなかったものを含む）。
-	Arrived bool
 }
 
 // remoteGalleryTags は、公開サイトのギャラリーが使うタグ（トップページのギャラリーと、公開中の記事の本文の :::gallery）を返す。
@@ -221,12 +219,9 @@ func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []s
 			return nil, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください"}
 		}
 		var sent []SyncSettingChange
-		result.Arrived = result.Arrived || len(out.Saved) > 0 || len(images) > 0
 		for _, m := range media {
 			if slices.Contains(out.Saved, m.ID) {
 				sent = append(sent, remoteMediaRecord{ID: m.ID}.changes(m.meta())...)
-			} else if _, ok := known[m.ID]; !ok {
-				result.Arrived = result.Arrived || slices.ContainsFunc(out.Items, func(at SyncMedia) bool { return at.ID == m.ID && at.meta() == m.meta() })
 			}
 		}
 		if err := s.alignMedia(ctx, cfg, mediaAlignment{SyncMediaState: out.SyncMediaState, asked: asked, records: known, sent: sent}, nil); err != nil {

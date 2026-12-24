@@ -734,7 +734,7 @@ func TestAnswerOfPreviousServerIsNotRecorded(t *testing.T) {
 			}
 		}},
 		"push": {SyncActionSyncSettings, func(t *testing.T, e *remoteEnv, adm *client) {
-			if got := pushResult(t, adm, nil, http.StatusConflict); got.Message != i18n.Translate("ja", "remote_push_server_changed") {
+			if got := pushResult(t, adm, nil, http.StatusConflict); got.Message != i18n.Translate("ja", "remote_error_server_changed") {
 				t.Errorf("push = %+v", got)
 			}
 		}},
