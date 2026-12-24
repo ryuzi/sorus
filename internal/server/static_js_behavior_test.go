@@ -285,7 +285,7 @@ function conflictPage() {
     createElement: (t) => new El(t),
   };
   const ctx = newContext({
-    document, location: { pathname: "/admin/settings/general" },
+    document, location: { pathname: "/admin/settings/general" }, cmsClearReflectErrors() {},
     sorus: {
       el: () => new El("span"), fmtDate: String, toast: (m, kind) => toasts.push([m, kind]),
       reopenWith: (message, kind) => { page.reloaded++; page.flash = { message, kind }; },
@@ -477,7 +477,51 @@ async function reopenScenario() {
   assert.deepStrictEqual(toasts[1], ["失敗しました", "error"]);
 }
 
-const scenarios = { search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario };
+// ---- admin.js・remote_sync.js・reflect.js: 反映し直すときの、前の失敗の通知 ----
+async function reflectErrorsScenario() {
+  const container = new El("div"), button = new El("button"), listeners = {}, replies = [];
+  const byID = { "toast-container": container, "remote-push-settings": button, "remote-push-result": new El("p"), "remote-dirty-banner": new El("div") };
+  const document = {
+    getElementById: (id) => byID[id] || null,
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === "#toast-container [data-reflect-error]" ? container.children.filter((c) => c.getAttribute("data-reflect-error") !== null) : []),
+    addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
+    createElement: (t) => { const e = new El(t); e.remove = () => { container.children = container.children.filter((c) => c !== e); }; return e; },
+  };
+  const ctx = newContext({ document, location: { pathname: "/admin/settings/general" }, sessionStorage: { getItem: () => null, removeItem() {} },
+    addEventListener() {}, requestAnimationFrame: (fn) => fn() });
+  ["admin.js", "sorus_common.js", "remote_sync.js"].forEach((f) => load(ctx, f));
+  const before = (listeners.submit || []).length;
+  load(ctx, "reflect.js");
+  const reflectSubmit = listeners.submit.slice(before);
+  ctx.sorus.postJSON = () => replies.shift();
+  const answer = (ok, message) => Promise.resolve({ ok, status: ok ? 200 : 502, data: { message } });
+  const shown = () => container.children.filter((c) => !c.classList.contains("is-hidden")).map((c) => c.children[0].textContent);
+  const push = async (reply) => { replies.push(reply); button.listeners.click.forEach((fn) => fn()); await tick(); };
+
+  // 反映と関係の無い赤い通知は、押し直しても残す。
+  ctx.cmsToast("画像を送れませんでした", "error");
+  await push(answer(false, "接続できませんでした"));
+  assert.deepStrictEqual(shown(), ["画像を送れませんでした", "接続できませんでした"]);
+  // 前の失敗の通知は、結果を待たずに、押し直した時点で消す。
+  await push(new Promise(() => {}));
+  assert.deepStrictEqual(shown(), ["画像を送れませんでした"]);
+  await push(answer(true, "反映しました"));
+  assert.deepStrictEqual(shown(), ["画像を送れませんでした", "反映しました"]);
+
+  // 公開先の「サイトに反映」も同じ。
+  const submit = async (reply) => {
+    replies.push(reply);
+    reflectSubmit.forEach((fn) => fn({ preventDefault() {}, target: { matches: () => true, action: "/admin/publish/run" } }));
+    await tick();
+  };
+  await submit(answer(false, "始められませんでした"));
+  assert.ok(shown().includes("始められませんでした"));
+  await submit(new Promise(() => {}));
+  assert.ok(!shown().includes("始められませんでした"));
+}
+
+const scenarios = { search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario, reflectErrors: reflectErrorsScenario };
 scenarios[scenario]().then(() => console.log("ok " + scenario), (e) => { console.error(e && e.stack || e); process.exit(1); });
 `
 
@@ -539,6 +583,12 @@ func TestStaticJSBehaviorDirtyBanner(t *testing.T) {
 func TestStaticJSBehaviorReopenWithMessage(t *testing.T) {
 	t.Parallel()
 	runStaticJS(t, "reopen", "")
+}
+
+// 反映に失敗した後で押し直したら、前の失敗の通知は残らない。
+func TestStaticJSBehaviorReflectErrorsClearOnRetry(t *testing.T) {
+	t.Parallel()
+	runStaticJS(t, "reflectErrors", "")
 }
 
 // 重なりを選ぶ画面（サーバーが描いた本物の部品）で、項目ごとに選んで送り直せる。
