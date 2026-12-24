@@ -230,6 +230,13 @@ func TestDashboardBackupStatusPlacement(t *testing.T) {
 	expectContains(t, body, panel, `src="/static/js/desktop_care.js?v=`)
 	expectContains(t, c.get(backupStatusPath).Body, "バックアップ先がまだ決まっていません")
 
+	// 「サイトに反映」は、はじめの3ステップの続きとして、バックアップの案内より上に出す。
+	saveFolderDestination(t, c, filepath.Join(t.TempDir(), "out"))
+	body = c.get("/admin").Body
+	if indexOf(t, body, `id="publish-panel"`) > indexOf(t, body, `id="backup-status-panel"`) {
+		t.Error("the publish panel should come before the backup status")
+	}
+
 	folder := filepath.Join(t.TempDir(), "OneDrive", backup.FolderName)
 	expectRedirect(t, c.postForm(autoBackupPath, url.Values{"folder": {folder}}), backupPagePath+"?flash=backup_auto_saved")
 	expectNotContains(t, c.get("/admin").Body, `id="backup-status-panel"`, `id="dashboard-status"`)

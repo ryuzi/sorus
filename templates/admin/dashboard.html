@@ -62,8 +62,8 @@
   <section id="dashboard-actions" class="mb-6" aria-labelledby="dashboard-actions-title">
     <h2 id="dashboard-actions-title" class="mb-2 text-base font-semibold text-neutral-900">{{$.T "dashboard_action_needed"}}</h2>
     <div class="flex flex-col gap-2">
-      {{if $d.BackupAttention}}<div id="backup-status-panel" class="empty:hidden" data-desktop-part="/admin/backup/status"></div>{{end}}
       {{if $d.PublishAttention}}<div id="publish-panel" class="empty:hidden" data-publish-panel="/admin/publish/panel"></div>{{end}}
+      {{if $d.BackupAttention}}<div id="backup-status-panel" class="empty:hidden" data-desktop-part="/admin/backup/status"></div>{{end}}
 
       {{if or $d.Reviews $d.Drafts $d.Scheduled}}
       <ul id="article-status" class="flex flex-wrap gap-2">
