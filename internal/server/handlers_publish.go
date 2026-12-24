@@ -739,11 +739,8 @@ func (s *Server) cloudflareUploadWarnings(ctx context.Context, kind, lang string
 
 // handlePublishPage は左メニューの「公開先」の画面。公開方法は公開サーバーか静的サイトのどちらか1つなので、
 // 公開サーバーに接続済みならその画面（/admin/settings/remote）へ送り、どちらも未設定なら公開方法を選ぶ2択を出す。
-// ?view=static は静的サイトのタブ、旧 ?section=headless は専用画面に転送する。
+// ?view=static は静的サイトのタブ。
 func (s *Server) handlePublishPage(c echo.Context) error {
-	if c.QueryParam("section") == "headless" {
-		return c.Redirect(http.StatusSeeOther, headlessSettingsURL)
-	}
 	if c.QueryParam("view") != "static" && s.remotePublishActive() {
 		return c.Redirect(http.StatusSeeOther, "/admin/settings/remote")
 	}

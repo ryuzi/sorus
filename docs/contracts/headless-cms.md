@@ -208,7 +208,7 @@ type Page = { schema: 1 } & PageItem & Body
 | 読者が見るサイト（`external_site_url`） | `settings`。サイトに1つ | `normalizeExternalSiteURL` | PC で変えたときだけ `sync_settings` で送り、ほかの PC にも届く（空欄にした変更も同じ） |
 | 確認に使うページ（`external_preview_url`） | デスクトップ版のローカル設定。この PC だけ | `normalizePreviewPageURL` | 送らない |
 
-* 旧リンク `GET /admin/publish?section=headless` は専用画面へ 303 で転送します。設定の保存は管理者専用の `POST /admin/publish/headless` です。成功時は `/admin/publish/headless?flash=headless_saved` へ 303 で転送し、入力エラー時は専用画面を 422 で再描画します。
+* 設定の保存は管理者専用の `POST /admin/publish/headless` です。成功時は `/admin/publish/headless?flash=headless_saved` へ 303 で転送し、入力エラー時は専用画面を 422 で再描画します。
 * 試験送信は管理者専用の `POST /admin/publish/headless/test` です。入力中の URL（空欄なら保存済みの URL）に1回送るだけで、設定を保存しません。
 * Deploy Hook URL と「読者が見るサイト」を公開サーバー連携で変更すると、「未反映」になります。反映するまで公開サーバーの値は変わりません。設定を反映できない招待の PC では変えられません。
 * Deploy Hook URL は保存後に表示しません。空欄で保存すると既存値を使い、消すときは明示の操作（「保存した URL を消す」）を要します。

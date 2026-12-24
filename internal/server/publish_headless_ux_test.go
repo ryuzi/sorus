@@ -24,10 +24,6 @@ func TestPublishHeadlessSettingsSingleEntry(t *testing.T) {
 	}
 	expectNotContains(t, res.Body, `id="headless-form"`)
 
-	res = c.get("/admin/publish?section=headless")
-	if got := expectRedirect(t, res, entry); got != entry {
-		t.Errorf("legacy link redirects to %q, want %q", got, entry)
-	}
 	res = c.get(entry)
 	expectStatus(t, res, http.StatusOK)
 	if n := strings.Count(res.Body, `id="headless-form"`); n != 1 {
