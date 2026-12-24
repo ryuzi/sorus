@@ -95,7 +95,7 @@
               data-media-id="{{.ID}}" data-filename="{{.Filename}}" data-alt="{{.Alt}}" data-caption="{{.Caption}}" data-tags="{{.AITags}}"
               data-url="{{.URL}}" data-original="{{.OriginalURL}}" data-large="{{.LargeURL}}" data-medium="{{.MediumURL}}" data-small="{{.SmallURL}}"
               data-width="{{.Width}}" data-height="{{.Height}}" data-mime="{{.MimeType}}" data-created="{{formatTime .CreatedAt}}"
-              data-uploader="{{.UploaderName}}" data-usage="{{.UsageCount}}" data-markdown="{{.Markdown}}"{{if .Syncing}} data-syncing="true"{{end}}{{with index $d.Locked .ID}} data-locked="{{$.T .}}"{{end}}>
+              data-uploader="{{.UploaderName}}" data-usage="{{.UsageCount}}" data-markdown="{{.Markdown}}"{{if .Syncing}} data-syncing="true"{{end}}{{if index $d.Locked .ID}} data-locked="{{$.T "media_delete_locked"}}"{{end}}>
         <span data-media-preview class="relative block aspect-square bg-neutral-100">
           {{if .Syncing}}
           <span class="flex h-full items-center justify-center px-2 text-center text-xs text-neutral-600">{{$.T "media_preview_pending"}}</span>

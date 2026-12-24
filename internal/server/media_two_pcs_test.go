@@ -428,9 +428,8 @@ func TestOpenedMediaKeepsReceivedDescriptions(t *testing.T) {
 	expectServerMedia(t, p.a, p.gate, "A の正門", "B の説明", "学校, 春, 行事")
 }
 
-// 公開サーバーの画像を消せない招待の PC では、公開サーバーにある画像に「削除」を出さず、直接の POST も受け付けない（この PC から消しても
-// 公開サイトには残るため）。まだ公開サーバーに無い画像と、ほかの PC が公開サーバーから消した画像は消せる。公開サーバーにあるか確かめて
-// いない画像は、消すと取り返しがつかないので、確かめるまで消せない。
+// 公開サーバーの画像を消せない招待の PC では、公開サーバーにあると分かった画像に「削除」を出さず、直接の POST も受け付けない（この PC から
+// 消しても公開サイトには残るため）。まだ公開サーバーに無い画像と、ほかの PC が公開サーバーから消した画像は消せる。
 func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
 	t.Parallel()
 	for _, role := range []auth.Role{auth.RoleEditor, auth.RoleWriter} {
@@ -439,27 +438,24 @@ func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
 			p := newGalleryPCs(t, auth.RoleAdmin)
 			p.b.configure("hanako", role)
 			mine := p.admB.mustUpload("mine.png", "まだ反映していない", "").ID
-			const onServer, unchecked = "公開サーバーにある画像は、公開サーバーの管理者だけが削除できます", "この画像が公開サーバーにあるかを、まだ確かめられていない"
-			locked := func() map[string]string {
+			expectLocked := func(step string, want ...string) {
 				t.Helper()
-				ids := map[string]string{}
+				var ids []string
 				page := p.admB.get("/admin/media")
 				expectStatus(t, page, http.StatusOK)
 				expectContains(t, page.Body, `id="media-delete-locked"`)
 				for _, card := range strings.Split(page.Body, `data-media-id="`)[1:] {
-					id := card[:strings.Index(card, `"`)]
-					ids[id] = ""
-					for _, reason := range []string{onServer, unchecked} {
-						if strings.Contains(card[:strings.Index(card, ">")], ` data-locked="`+reason) {
-							ids[id] = reason
-						}
+					if strings.Contains(card[:strings.Index(card, ">")], ` data-locked="公開サーバーにある画像は、公開サーバーの管理者だけが削除できます`) {
+						ids = append(ids, card[:strings.Index(card, `"`)])
 					}
 				}
-				return ids
+				slices.Sort(ids)
+				slices.Sort(want)
+				if !slices.Equal(ids, want) {
+					t.Errorf("%s: locked = %q, want %q", step, ids, want)
+				}
 			}
-			if got, want := locked(), map[string]string{p.gate: onServer, p.hall: onServer, mine: ""}; !maps.Equal(got, want) {
-				t.Fatalf("locked = %v, want %v", got, want)
-			}
+			expectLocked("joined", p.gate, p.hall)
 			res := p.admB.postJSON("/admin/media/"+p.gate+"/delete", nil, nil)
 			expectStatus(t, res, http.StatusForbidden)
 			expectContains(t, res.Body, "公開サーバーの管理者だけが削除できます")
@@ -467,54 +463,19 @@ func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
 				t.Error("a refused delete removed the image from the PC")
 			}
 
-			// 前の版から上げた直後と、つなぎ直した直後で、公開サーバーに届かない間。「講堂」はタグが無くなり、書き手の招待では受け取れない。
+			// 前の版から上げた後も同じ。「講堂」はタグが無くなり、書き手の招待では受け取れない。
 			editMedia(t, p.a, p.admA, p.hall, url.Values{"ai_tags": {""}})
 			pushToServer(t, p.admA)
-			cfg := p.b.local.server.loadRemoteConfig()
-			connect := func(cfg remoteConfig) {
-				t.Helper()
-				if err := p.b.local.server.saveRemoteConfig(cfg); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for name, forget := range map[string]func(){
-				"upgraded": func() { p.admB = upgradePC(t, p.b) },
-				"reconnected": func() {
-					connect(remoteConfig{})
-					// 接続を外したままの PC は、公開サーバーと関わりなく使える。
-					alone := p.admB.mustUpload("alone.png", "接続していない間の画像", "").ID
-					expectStatus(t, p.admB.postJSON("/admin/media/"+alone+"/delete", nil, nil), http.StatusOK)
-					connect(cfg)
-				},
-			} {
-				forget()
-				connect(remoteConfig{URL: cfg.URL, SyncPath: "/unreachable", Token: cfg.Token})
-				if got, want := locked(), map[string]string{p.gate: unchecked, p.hall: unchecked, mine: unchecked}; !maps.Equal(got, want) {
-					t.Errorf("%s: locked before checking = %v, want %v", name, got, want)
-				}
-				for _, id := range []string{p.gate, mine} {
-					res := p.admB.postJSON("/admin/media/"+id+"/delete", nil, nil)
-					expectStatus(t, res, http.StatusForbidden)
-					expectContains(t, res.Body, unchecked)
-					if _, ok := localMedia(t, p.b, id); !ok {
-						t.Fatalf("%s: deleted %s before checking the server", name, id)
-					}
-				}
-				connect(cfg)
-				pullMedia(t, p.b)
-				if got, want := locked(), map[string]string{p.gate: onServer, p.hall: onServer, mine: ""}; !maps.Equal(got, want) {
-					t.Errorf("%s: locked after checking = %v, want %v", name, got, want)
-				}
-			}
+			p.admB = upgradePC(t, p.b)
+			pullMedia(t, p.b)
+			expectLocked("upgraded", p.gate, p.hall)
 			expectStatus(t, p.admB.postJSON("/admin/media/"+mine+"/delete", nil, nil), http.StatusOK)
 
 			// 公開サーバーの管理者が消した画像は、この PC からも消せるようになる。
 			expectStatus(t, p.admA.postJSON("/admin/media/"+p.gate+"/delete", nil, nil), http.StatusOK)
 			waitMedia(t, p.a)
 			pullMedia(t, p.b)
-			if got, want := locked(), map[string]string{p.gate: "", p.hall: onServer}; !maps.Equal(got, want) {
-				t.Errorf("locked after the server deleted one = %v, want %v", got, want)
-			}
+			expectLocked("deleted on the server", p.hall)
 			expectStatus(t, p.admB.postJSON("/admin/media/"+p.gate+"/delete", nil, nil), http.StatusOK)
 		})
 	}
@@ -681,7 +642,7 @@ func TestReconnectingChecksAtOnce(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				want := map[string]string{p.gate: "media_delete_locked", p.hall: "media_delete_locked"}
+				want := map[string]bool{p.gate: true, p.hall: true}
 				if role == auth.RoleAdmin {
 					want = nil
 				}

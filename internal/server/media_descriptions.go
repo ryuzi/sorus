@@ -532,9 +532,9 @@ func (s *Server) addRemoteMedia(ctx context.Context, q sqlx.ExecerContext, m Syn
 	return nil
 }
 
-// lockedMedia は、この PC では消せない画像（公開サーバーにあるか、まだ確かめていないもの）と、その理由（辞書のキー）を返す。設定を反映できる
-// PC では空。消しても公開サーバーに残るため、削除のボタンの代わりに理由を出し、受け付けない（カテゴリの lockedCategories と同じ）。
-func (s *Server) lockedMedia(ctx context.Context) (map[string]string, error) {
+// lockedMedia は、この PC では消せない画像（公開サーバーにあると分かっているもの）の ID を返す。設定を反映できる PC では空。消しても公開
+// サーバーに残るため、削除のボタンの代わりに理由を出し、受け付けない（カテゴリの lockedCategories と同じ）。
+func (s *Server) lockedMedia(ctx context.Context) (map[string]bool, error) {
 	if !s.siteSettingsReadOnly() {
 		return nil, nil
 	}
@@ -542,14 +542,9 @@ func (s *Server) lockedMedia(ctx context.Context) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	locked := make(map[string]string, len(records))
+	locked := make(map[string]bool, len(records))
 	for id, r := range records {
-		switch {
-		case !r.OnServer.Valid:
-			locked[id] = "media_delete_unchecked"
-		case r.OnServer.Bool:
-			locked[id] = "media_delete_locked"
-		}
+		locked[id] = r.OnServer.Bool
 	}
 	return locked, nil
 }
