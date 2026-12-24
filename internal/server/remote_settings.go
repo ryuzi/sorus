@@ -138,9 +138,8 @@ func (s *Server) lockedCategories(ctx context.Context) (map[string]bool, error) 
 type remotePending struct {
 	settings   []SyncSettingChange
 	categories []SyncCategoryChange
-	media      []SyncSettingChange
+	media      []SyncMediaChange
 	records    remoteRecords
-	mediaKnown mediaRecords
 	known      []string
 }
 
@@ -161,7 +160,7 @@ func (s *Server) pendingRemoteChanges(ctx context.Context, cfg remoteConfig) (re
 		return p, err
 	}
 	if s.canSendContent(cfg) {
-		if p.media, p.mediaKnown, err = pendingMediaChanges(ctx, tx); err != nil {
+		if p.media, err = pendingMediaChanges(ctx, tx); err != nil {
 			return p, err
 		}
 	}

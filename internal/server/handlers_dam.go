@@ -115,34 +115,30 @@ func (s *Server) handleMediaBulkTags(c echo.Context) error {
 		return fmt.Errorf("server: begin media bulk tags: %w", err)
 	}
 	defer tx.Rollback()
-	updated := 0
-	for _, id := range ids {
-		var current string
-		err := tx.Get(&current, `SELECT ai_tags FROM media WHERE id = ?`, id)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("server: read media tags: %w", err)
-		}
-		tags := mediaTagList(current)
-		for _, remove := range req.RemoveTags {
-			tags = slices.DeleteFunc(tags, func(t string) bool { return t == remove })
-		}
+	rows, err := loadMediaRecords(c.Request().Context(), tx, ids)
+	if err != nil {
+		return err
+	}
+	for id, row := range rows {
+		next := row.meta()
+		tags := slices.DeleteFunc(mediaTagList(next.AITags), func(tag string) bool { return slices.Contains(req.RemoveTags, tag) })
 		for _, add := range req.AddTags {
 			if !slices.Contains(tags, add) {
 				tags = append(tags, add)
 			}
 		}
-		if _, err := tx.Exec(`UPDATE media SET ai_tags = ? WHERE id = ?`, strings.Join(tags, ", "), id); err != nil {
-			return fmt.Errorf("server: update media tags: %w", err)
+		next.AITags = strings.Join(tags, ", ")
+		if err := beforeMediaEdit(c.Request().Context(), tx, id, next); err != nil {
+			return err
 		}
-		updated++
+		if err := writeMediaMeta(c.Request().Context(), tx, id, next); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("server: commit media bulk tags: %w", err)
 	}
-	return c.JSON(http.StatusOK, map[string]any{"ok": true, "updated_count": updated, "remote_dirty": s.mediaUnsent(c)})
+	return c.JSON(http.StatusOK, map[string]any{"ok": true, "updated_count": len(rows), "remote_dirty": s.mediaUnsent(c)})
 }
 
 // mediaUnsent は、公開サーバーへ未反映の画像（remoteDirtyMedia）が、いまの利用者のバナーに出るか。画像を変えた応答に入れ、画面が
@@ -307,7 +303,9 @@ func mediaMarkdown(alt, filename, caption, src string) string {
 
 // mediaMeta は利用者が編集できる画像のメタデータ。
 type mediaMeta struct {
-	Alt, Caption, AITags string
+	Alt     string `json:"alt"`
+	Caption string `json:"caption"`
+	AITags  string `json:"ai_tags"`
 }
 
 // readMediaMeta はフォームの alt・caption・ai_tags を整えて返す。長すぎる値は利用者向けのメッセージを返す。

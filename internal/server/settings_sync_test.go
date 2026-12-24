@@ -568,7 +568,7 @@ func upgradeSite(t *testing.T, env *testEnv, cfg remoteConfig, rows ...string) {
 	restoreInto(t, env, db)
 }
 
-// copyMedia は from の画像の記録を、前の版の DB to に写す（前の版の、送っていない説明の印は付けない）。
+// copyMedia は from の画像の記録を、前の版の DB to に写す。変えてまだ送っていない説明には、前の版の印（local_dirty_meta）を付ける。
 func copyMedia(t *testing.T, from, to *sqlx.DB) {
 	t.Helper()
 	var file string
@@ -581,7 +581,9 @@ func copyMedia(t *testing.T, from, to *sqlx.DB) {
 	}
 	defer conn.Close()
 	const columns = `id, filename, path_original, path_large, path_medium, path_small, width, height, mime_type, alt, caption, ai_tags, created_at, taken_at`
-	for _, st := range [][]any{{`ATTACH DATABASE ? AS site`, file}, {`INSERT INTO media (` + columns + `) SELECT ` + columns + ` FROM site.media ORDER BY rowid`}, {`DETACH DATABASE site`}} {
+	for _, st := range [][]any{{`ATTACH DATABASE ? AS site`, file}, {`INSERT INTO media (` + columns + `, local_dirty_meta) SELECT ` + columns + `,
+		EXISTS (SELECT 1 FROM site.remote_media r WHERE r.media_id = id AND (r.alt <> m.alt OR r.caption <> m.caption OR r.ai_tags <> m.ai_tags))
+		FROM site.media m ORDER BY rowid`}, {`DETACH DATABASE site`}} {
 		if _, err := conn.ExecContext(t.Context(), st[0].(string), st[1:]...); err != nil {
 			t.Fatalf("%s: %v", st[0], err)
 		}

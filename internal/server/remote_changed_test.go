@@ -243,7 +243,7 @@ func TestMediaOfPreviousServerIsNotRecorded(t *testing.T) {
 		expectStatus(t, e.local.loggedIn(admin).postJSON("/admin/media/"+id, map[string][]string{"alt": {"PC で直した代替"}, "caption": {""},
 			"ai_tags": {""}}, nil), 200)
 		expectStatus(t, e.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, nil), http.StatusConflict)
-		expectNone(t, e, "remote_media", `SELECT COUNT(*) FROM remote_media WHERE `+recordedMedia)
+		expectNone(t, e, "remote_media", `SELECT COUNT(*) FROM remote_media WHERE on_server IS NOT NULL`)
 	})
 	t.Run("deleted images", func(t *testing.T) {
 		t.Parallel()

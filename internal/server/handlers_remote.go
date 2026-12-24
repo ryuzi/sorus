@@ -1167,7 +1167,7 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 
 // saveRemoteConfig は接続の設定を保存する。接続先（URL）が変わったとき（接続をやめたときを含む）は、前の接続先に
 // 対して記録していた未反映の記事と、この PC の編集中の印の記録も消し、公開サーバーと
-// 最後にそろった設定・カテゴリ・画像の記録を、つないだばかりの状態に戻す（接続をやめたときは空にする）。
+// 最後にそろった設定・カテゴリ・画像の記録を、つないだばかりの状態に戻す。
 func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
@@ -1188,7 +1188,7 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 		if err := resetRemoteCategories(tx, cfg.URL != ""); err != nil {
 			return err
 		}
-		if err := resetRemoteMedia(tx, cfg.URL != ""); err != nil {
+		if err := resetRemoteMedia(tx); err != nil {
 			return err
 		}
 	}
@@ -1300,15 +1300,13 @@ func (s *Server) unsentKinds(ctx context.Context) (kinds []string, unchecked boo
 	}
 	unusable := s.inviteUnusable(cfg)
 	kinds, unchecked = pending.kinds(unusable || s.remoteSync.hasCompared(remoteJobSettingsPull))
-	media := false
-	for _, ch := range pending.media {
-		id, _, _ := parseConflictKey(conflictMedia, ch.Key)
-		onServer := pending.mediaKnown[id].OnServer
-		media, unchecked = media || onServer.Bool || unusable && !onServer.Valid, unchecked || !onServer.Valid
-	}
+	media := len(pending.media) > 0
 	if !media && s.canSendContent(cfg) {
 		if media, err = s.unsentGalleryMedia(ctx); err != nil {
 			s.echo.Logger.Warnf("remote: compare media: %v", err)
+		}
+		if media && !unusable && !s.remoteSync.hasCompared(remoteJobMediaPull) {
+			media, unchecked = false, true
 		}
 	}
 	if media {

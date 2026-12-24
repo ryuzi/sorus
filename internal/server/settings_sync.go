@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
@@ -71,13 +70,11 @@ func (s *Server) syncFetchSettings(c echo.Context, claims *auth.Claims, req *Syn
 	return c.JSON(http.StatusOK, out)
 }
 
-// conflictCheck は、PC で変えた項目を公開サーバーに書いてよいかを決め、尋ねる重なり（found）と、受け取った項目（received。
-// SyncSettingsResponse.Received）を集める。
+// conflictCheck は、PC で変えた項目を公開サーバーに書いてよいかを決め、尋ねる重なり（found）を集める。
 type conflictCheck struct {
-	s        *Server
-	choices  map[string]SyncConflictChoice
-	found    []SyncConflict
-	received []string
+	s       *Server
+	choices map[string]SyncConflictChoice
+	found   []SyncConflict
 }
 
 // apply は PC の変更を書いてよければ true を返す。at は公開サーバーの今の値（Key・Value）、same は PC の値と同じか、moved は PC が
@@ -96,28 +93,11 @@ func (k *conflictCheck) apply(at SyncConflict, same, moved bool) bool {
 		k.found = append(k.found, at)
 		return false
 	}
-	k.received = append(k.received, at.Key)
 	return !same
 }
 
-// 重なりのキー（SyncConflict.Key）は、設定なら settings のキー、カテゴリなら conflictCategory に ID を続けたもの、画像なら
-// conflictKey の形。
-const (
-	conflictCategory = "category:"
-	conflictMedia    = "media"
-)
-
-func conflictKey(kind, id, field string) string { return kind + ":" + id + ":" + field }
-
-// parseConflictKey は conflictKey の逆。種類 kind のキーでなければ ok は false。
-func parseConflictKey(kind, key string) (id, field string, ok bool) {
-	rest, ok := strings.CutPrefix(key, kind+":")
-	i := strings.LastIndexByte(rest, ':')
-	if !ok || i < 0 {
-		return "", "", false
-	}
-	return rest[:i], rest[i+1:], true
-}
+// conflictCategory は、カテゴリの重なりのキー（SyncConflict.Key）の、ID の前に付ける文字。設定のキーは settings のキー。
+const conflictCategory = "category:"
 
 // syncSettings は PC で変えた設定・カテゴリと画像の説明を検査し、1つのトランザクションで保存して、適用した後の状態を返す。設定とカテゴリを
 // 変えられるのは管理者だけで、画像の説明は記事と同じく公開できる立場（編集者以上）が変えられる。どれかの項目が不正なら
@@ -222,10 +202,6 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 	if err != nil {
 		return err
 	}
-	edits, err := checkMediaConflicts(ctx, tx, media, check)
-	if err != nil {
-		return err
-	}
 	if len(check.found) > 0 {
 		return echo.NewHTTPError(http.StatusConflict, map[string]any{
 			"message": "どちらの内容にするかを選ぶ項目があります", "code": SyncSettingsConflictCode, "conflicts": check.found,
@@ -243,10 +219,9 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 			return fmt.Errorf("server: sync settings: %w", err)
 		}
 	}
-	for id, meta := range edits {
-		if err := writeMediaMeta(ctx, tx, id, meta); err != nil {
-			return fmt.Errorf("server: sync settings: media: %w", err)
-		}
+	mediaChanged, err := applyMediaChanges(ctx, tx, media)
+	if err != nil {
+		return fmt.Errorf("server: sync settings: media: %w", err)
 	}
 	placed := staged != nil && themeID(applied[settingTheme]) == staged.Theme.ID
 	if placed {
@@ -254,7 +229,7 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 			return err
 		}
 	}
-	res := SyncSettingsResponse{Action: SyncActionSyncSettings, Received: check.received}
+	res := SyncSettingsResponse{Action: SyncActionSyncSettings}
 	if res.State, err = s.siteState(ctx, tx, claims, req.KnownCategories, nil); err == nil {
 		res.Media, err = mediaState(ctx, tx, changedMediaIDs(media))
 	}
@@ -269,7 +244,7 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 		return fmt.Errorf("server: sync settings: %w", err)
 	}
 	s.reloadSiteInfo()
-	if len(applied) > 0 || len(categories) > 0 || len(edits) > 0 {
+	if len(applied) > 0 || len(categories) > 0 || mediaChanged {
 		// 公開サイトの表示（サイト名・テーマ・メニュー・フォトギャラリーなど）が変わったことを、ほかのサイトに知らせる。
 		s.scheduleSiteChangedHook()
 	}

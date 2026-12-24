@@ -596,9 +596,9 @@ type SyncSettings struct {
 	// CategoryChanges は変えたカテゴリ。消去・変更・追加を、設定と同じトランザクションで行う。どれかが使えなければ何も変えずに
 	// 422（SyncCategoryInvalidCode）を返す。
 	CategoryChanges []SyncCategoryChange `json:"category_changes,omitempty"`
-	// MediaChanges は変えた画像の説明（media_descriptions.go の mediaFields の項目。Key は conflictKey の形）。公開サーバーに無い画像の
-	// 変更は何もせず、応答で無いことを伝える。
-	MediaChanges []SyncSettingChange `json:"media_changes,omitempty"`
+	// MediaChanges は説明を変えた画像。画像の説明は尋ねず、後から届いた方にする。公開サーバーに無い画像の変更は何もせず、応答で無いことを
+	// 伝える。
+	MediaChanges []SyncMediaChange `json:"media_changes,omitempty"`
 	// Choices は重なりについて利用者が選んだ結果。
 	Choices []SyncConflictChoice `json:"choices,omitempty"`
 	// ThemePackage は、Changes のテーマが独自テーマのときの、そのファイル。公開サーバーはテーマを検査・配置し（同じ ID のテーマは
@@ -618,13 +618,21 @@ type SyncSettingChange struct {
 	Base *string `json:"base,omitempty"`
 }
 
+// SyncMediaChange は説明を変えた画像1つ。公開サーバーは、Base から Value へ変えた欄だけを書く（タグは1つずつの付け外し。mergeMediaMeta）。
+type SyncMediaChange struct {
+	ID string `json:"id"`
+	// Base は PC が公開サーバーから最後に受け取った説明、Value は PC の今の説明。
+	Base  mediaMeta `json:"base"`
+	Value mediaMeta `json:"value"`
+}
+
 // SyncSettingsConflictCode は、どちらの内容にするかを選んでもらう項目（重なり）があるため、何も変えなかった 409 の応答の code。応答の conflicts に
 // 重なりの一覧（SyncConflict）を入れる。
 const SyncSettingsConflictCode = "settings_conflict"
 
 // SyncConflict は重なり1つ。
 type SyncConflict struct {
-	// Key は重なった項目。設定は settings のキー、カテゴリは category:<ID>、画像の項目は media:<ID>:<項目>。
+	// Key は重なった項目。設定は settings のキー、カテゴリは category:<ID>。
 	Key string `json:"key"`
 	// Value は公開サーバーの今の値。カテゴリは SyncCategory の JSON で、公開サーバーで消えていれば空。
 	Value string `json:"value,omitempty"`
@@ -943,9 +951,6 @@ type SyncSiteState struct {
 // SyncSettingsResponse は sync_settings の応答。
 type SyncSettingsResponse struct {
 	Action string `json:"action"`
-	// Received は、受け取った変更の項目（SyncConflict.Key と同じ形。公開サーバーの内容が、PC の内容と同じになったもの）。利用者が
-	// 公開サーバーの内容を残すと選んだ項目と、公開サーバーに無い画像の項目は入らない。
-	Received []string `json:"received"`
 	// State は変更を適用した後の状態。Media は MediaChanges の画像の、適用した後の状態。
 	State *SyncSiteState `json:"state"`
 	Media SyncMediaState `json:"media"`

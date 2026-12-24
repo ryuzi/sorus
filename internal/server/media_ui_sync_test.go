@@ -57,33 +57,27 @@ func TestMediaUISyncPlaceholders(t *testing.T) {
 	expectContains(t, page.Body, `<img src="`+pending.ThumbnailURL+`"`)
 }
 
-// この PC の AI アプリ（MCP）で直した説明は、メディアライブラリの取り込みで上書きせず、公開サーバーでも直されていれば、反映のときに
-// どちらにするかを尋ねる。
+// この PC の AI アプリ（MCP）で直した説明は、前の版から上げた直後で公開サーバーとまだ比べていなくても、メディアライブラリの取り込みで
+// 上書きせず、次の反映で届く。
 func TestMediaUIMCPEditSurvivesRemotePull(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "sato", auth.RoleEditor)
 	id, _ := seedRemoteMedia(t, e, "公開サーバーで登録した説明", "最初のキャプション", "")
-	s := e.local.server
-	if _, err := s.SyncMediaFromRemote(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	waitMedia(t, e)
+	pullMedia(t, e)
+	adm := upgradePC(t, e)
 
 	alt, caption := "PCで直した説明", "PCで直したキャプション"
-	if _, err := s.mcpUpdateMedia(t.Context(), id, mcp.MediaUpdate{Alt: &alt, Caption: &caption}); err != nil {
+	if _, err := e.local.server.mcpUpdateMedia(t.Context(), id, mcp.MediaUpdate{Alt: &alt, Caption: &caption}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.remote.db.Exec(`UPDATE media SET alt = ?, caption = ? WHERE id = ?`,
 		"公開サーバーで直した説明", "公開サーバーで直したキャプション", id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SyncMediaFromRemote(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	pullMedia(t, e)
 	expectPCMedia(t, e, id, alt, caption, "")
 	expectServerMedia(t, e, id, "公開サーバーで直した説明", "公開サーバーで直したキャプション", "")
-	adm := e.local.loggedIn(admin)
-	pushResult(t, adm, choose(pushResult(t, adm, nil, http.StatusConflict).Conflicts), http.StatusOK)
+	pushToServer(t, adm)
 	expectServerMedia(t, e, id, alt, caption, "")
 	expectPendingMedia(t, e)
 }

@@ -190,7 +190,7 @@ func localMedia(t *testing.T, e *remoteEnv, id string) (localMediaState, bool) {
 // expectPendingMedia は、この PC で変えて、まだ公開サーバーへ送っていない説明のある画像が ids だけかを確かめる。
 func expectPendingMedia(t *testing.T, e *remoteEnv, ids ...string) {
 	t.Helper()
-	changes, _, err := pendingMediaChanges(t.Context(), e.local.db)
+	changes, err := pendingMediaChanges(t.Context(), e.local.db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,9 +350,9 @@ func TestRemoteMediaSyncKeepsLocalEdits(t *testing.T) {
 		t.Fatalf("media sync after remote edits = %+v, want 3 updated", got)
 	}
 	waitMedia(t, e)
-	// 変えた項目だけを保ち、変えていない項目は公開サーバーにそろえる。
+	// 変えた項目（タグは1つずつの付け外し）だけを保ち、変えていない項目は公開サーバーにそろえる。
 	expectPCMedia(t, e, edited, "PC で直した代替", "PC で直した説明", "サーバーのタグ")
-	expectPCMedia(t, e, bulk, "サーバーで直した代替", "サーバーで直した説明", "春, PCのタグ")
+	expectPCMedia(t, e, bulk, "サーバーで直した代替", "サーバーで直した説明", "サーバーのタグ, PCのタグ")
 	expectPendingMedia(t, e, edited, bulk)
 	if m, _ := localMedia(t, e, untouched); m.Alt != "サーバーで直した代替" || m.Caption != "サーバーで直した説明" ||
 		m.AITags != "サーバーのタグ" {

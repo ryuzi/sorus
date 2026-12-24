@@ -97,44 +97,33 @@ func TestMigrateV22ToleratesExistingColumnAndTable(t *testing.T) {
 	}
 }
 
-// v26 は、接続しているサイトの画像を、公開サーバーにあるかも、最後にそろった説明も分からないものとして記録する（つないだばかりの PC と同じ）。
-// 前の版の、送っていない説明の印があったかによらない。
+// v26 は、今ある画像を、公開サーバーにあるかも、その説明も分からないものとして記録する（つないだばかりの PC と同じ）。前の版で変えて、まだ
+// 送っていない説明は、変えたものと分かるようにする（取り込みで消えないように）。
 func TestMigrateV26RecordsMediaAsUnchecked(t *testing.T) {
-	for _, tt := range []struct {
-		connected bool
-		want      []string
-	}{
-		{connected: true, want: []string{"changed|?|?|?|?", "sent|?|?|?|?"}},
-		{want: []string{}},
-	} {
-		db := openMigratedTo(t, "v22.db", 22)
-		insertUser(t, db, "u1", "alice")
-		mustExec(t, db, `INSERT INTO media (id, filename, path_original, mime_type, uploaded_by, alt, caption, ai_tags, local_dirty_meta) VALUES
-			('sent', 'a.jpg', 'uploads/a-original.webp', 'image/webp', 'u1', '代替', '説明', '花, 春', 0),
-			('changed', 'b.jpg', 'uploads/b-original.webp', 'image/webp', 'u1', '変えた', '', '', 1)`)
-		mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_dirty_settings', '["media"]')`)
-		if tt.connected {
-			mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_server_url', 'https://example.com')`)
-		}
-		if err := Migrate(db); err != nil {
-			t.Fatalf("Migrate v22 -> v%d: %v", SchemaVersion(), err)
-		}
-		var records []string
-		if err := db.Select(&records, `SELECT concat_ws('|', media_id, ifnull(alt, '?'), ifnull(caption, '?'), ifnull(ai_tags, '?'), ifnull(on_server, '?'))
-			FROM remote_media ORDER BY media_id`); err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(records, tt.want) {
-			t.Errorf("connected %t: records = %q, want %q", tt.connected, records, tt.want)
-		}
-		var alts []string
-		if err := db.Select(&alts, `SELECT alt FROM media ORDER BY id`); err != nil || !slices.Equal(alts, []string{"変えた", "代替"}) {
-			t.Errorf("media = %q (%v), want both kept", alts, err)
-		}
-		var marks int
-		if err := db.Get(&marks, `SELECT (SELECT COUNT(*) FROM settings WHERE key = 'remote_dirty_settings')
-			+ (SELECT COUNT(*) FROM pragma_table_info('media') WHERE name = 'local_dirty_meta')`); err != nil || marks != 0 {
-			t.Errorf("marks left = %d (%v)", marks, err)
-		}
+	db := openMigratedTo(t, "v22.db", 22)
+	insertUser(t, db, "u1", "alice")
+	mustExec(t, db, `INSERT INTO media (id, filename, path_original, mime_type, uploaded_by, alt, caption, ai_tags, local_dirty_meta) VALUES
+		('sent', 'a.jpg', 'uploads/a-original.webp', 'image/webp', 'u1', '代替', '説明', '花, 春', 0),
+		('changed', 'b.jpg', 'uploads/b-original.webp', 'image/webp', 'u1', '変えた', '', '', 1)`)
+	mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_dirty_settings', '["media"]')`)
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v22 -> v%d: %v", SchemaVersion(), err)
+	}
+	var records []string
+	if err := db.Select(&records, `SELECT concat_ws('|', media_id, ifnull(alt, '?'), ifnull(caption, '?'), ifnull(ai_tags, '?'), ifnull(on_server, '?'))
+		FROM remote_media ORDER BY media_id`); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"changed||||?", "sent|?|?|?|?"}; !slices.Equal(records, want) {
+		t.Errorf("records = %q, want %q", records, want)
+	}
+	var alts []string
+	if err := db.Select(&alts, `SELECT alt FROM media ORDER BY id`); err != nil || !slices.Equal(alts, []string{"変えた", "代替"}) {
+		t.Errorf("media = %q (%v), want both kept", alts, err)
+	}
+	var marks int
+	if err := db.Get(&marks, `SELECT (SELECT COUNT(*) FROM settings WHERE key = 'remote_dirty_settings')
+		+ (SELECT COUNT(*) FROM pragma_table_info('media') WHERE name = 'local_dirty_meta')`); err != nil || marks != 0 {
+		t.Errorf("marks left = %d (%v)", marks, err)
 	}
 }

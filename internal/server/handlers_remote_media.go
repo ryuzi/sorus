@@ -98,12 +98,12 @@ func taggedAny(aiTags string, tags []string) bool {
 }
 
 // unsentGalleryMedia は、ギャラリーに要るのに公開サーバーへ届いていない、この PC から送れる画像があるか（ほかの PC で消した画像は数えない）。
-// 公開サーバーにあるか確かめていない画像は、もう届いているかもしれないため数えない（unsentKinds）。
+// 公開サーバーと比べる前は、もう届いている画像も数える（unsentKinds）。
 // 管理画面を開くたびに調べるため、本文の解析は、書かれているタグの画像がまだ公開サーバーに無い記事だけにする。
 func (s *Server) unsentGalleryMedia(ctx context.Context) (bool, error) {
 	var unsent []localMediaRow
 	if err := s.db.SelectContext(ctx, &unsent, `SELECT `+localMediaColumns+` FROM media m
-		WHERE ai_tags != '' AND NOT EXISTS (SELECT 1 FROM remote_media WHERE media_id = m.id)`); err != nil {
+		WHERE ai_tags != '' AND NOT EXISTS (SELECT 1 FROM remote_media WHERE media_id = m.id AND on_server IS NOT NULL)`); err != nil {
 		return false, fmt.Errorf("server: remote media: list unsent: %w", err)
 	}
 	if len(unsent) == 0 {
@@ -218,10 +218,10 @@ func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []s
 		if out.Action != SyncActionSyncMedia {
 			return nil, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください"}
 		}
-		var sent []SyncSettingChange
+		sent := make(map[string]mediaMeta)
 		for _, m := range media {
 			if slices.Contains(out.Saved, m.ID) {
-				sent = append(sent, remoteMediaRecord{ID: m.ID}.changes(m.meta())...)
+				sent[m.ID] = m.meta()
 			}
 		}
 		if err := s.alignMedia(ctx, cfg, mediaAlignment{SyncMediaState: out.SyncMediaState, asked: asked, records: known, sent: sent}, nil); err != nil {
@@ -383,7 +383,10 @@ func (s *Server) SyncMediaFromRemote(ctx context.Context) (RemoteMediaSyncResult
 			return res, err
 		}
 		if !page.HasMore {
-			return res, s.checkUnlistedMedia(ctx, cfg, listed, &res)
+			if err := s.checkUnlistedMedia(ctx, cfg, listed, &res); err != nil {
+				return res, err
+			}
+			return res, s.whileConnected(cfg, func() error { s.remoteSync.markCompared(remoteJobMediaPull); return nil })
 		}
 		offset += len(page.Items)
 	}

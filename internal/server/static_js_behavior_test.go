@@ -327,7 +327,7 @@ async function settingsConflictScenario() {
   // 重なった項目だけを並べ、初めはどちらも選ばない（どちらかを選んでおくと、そのまま押したときに片方の内容が黙って消える）。
   p = conflictPage();
   const name = conflict("site_name", "サイト名", "A の名前", "B の名前");
-  const image = conflict("site_og_image", "共有画像", "", "", { note: "細かな違い", icon: true, picture: "data:which", server: { text: "公開中", image: "data:a" }, local: { text: "この PC" } });
+  const image = conflict("site_og_image", "共有画像", "", "", { note: "細かな違い", icon: true, server: { text: "公開中", image: "data:a" }, local: { text: "この PC" } });
   await p.push(asked(name, image));
   assert.ok(p.dialog.open);
   assert.strictEqual(p.items().length, 2);
@@ -347,8 +347,6 @@ async function settingsConflictScenario() {
   assert.notStrictEqual(p.radio(0, "server").name, p.radio(1, "server").name, "each item is its own group");
   assert.strictEqual(p.radio(0, "server").name, p.radio(0, "local").name);
   assert.ok(p.items()[0].querySelector("[data-conflict-note]").hidden);
-  const picture = (i) => p.items()[i].querySelector("[data-conflict-picture]");
-  assert.ok(picture(0).hidden && !picture(1).hidden && picture(1).src === "data:which", "an item of an image shows which image it is");
   assert.strictEqual(p.items()[1].querySelector("[data-conflict-note]").textContent, "細かな違い");
   const img = (side) => p.items()[1].querySelector('[data-conflict-image="' + side + '"]');
   assert.ok(!img("server").hidden && img("server").src === "data:a" && img("local").hidden);

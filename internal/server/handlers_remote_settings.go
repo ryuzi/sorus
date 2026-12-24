@@ -191,8 +191,11 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, pending re
 	}
 	missing, err := s.alignSite(ctx, cfg, out.State, siteAlignment{records: pending.records, sent: settings})
 	if err == nil {
-		err = s.alignMedia(ctx, cfg, mediaAlignment{SyncMediaState: out.Media, asked: changedMediaIDs(settings.MediaChanges),
-			records: pending.mediaKnown, sent: settledMedia(settings.MediaChanges, out.Received, settings.Choices)}, nil)
+		media := mediaAlignment{SyncMediaState: out.Media, asked: changedMediaIDs(settings.MediaChanges), records: make(mediaRecords), sent: make(map[string]mediaMeta)}
+		for _, ch := range settings.MediaChanges {
+			media.records[ch.ID], media.sent[ch.ID] = receivedMedia(ch.ID, ch.Base), ch.Value
+		}
+		err = s.alignMedia(ctx, cfg, media, nil)
 	}
 	if errors.Is(err, errRemoteChanged) {
 		return &settingsPushResult{status: http.StatusConflict, Message: i18n.Translate(lang, "remote_error_server_changed")}, nil
@@ -252,8 +255,6 @@ type settingsConflict struct {
 	Key string `json:"key"`
 	// Label は項目の名前（設定の画面の見出しと同じ言葉）。
 	Label string `json:"label"`
-	// Picture は、どの画像の項目かを見せる、その画像の URL（画像の項目だけ）。
-	Picture string `json:"picture,omitempty"`
 	// Server・Local は公開サーバーとこの PC の内容の短い要約。
 	Server settingsConflictSide `json:"server"`
 	Local  settingsConflictSide `json:"local"`
@@ -285,10 +286,8 @@ func remoteConflicts(re *remoteError) []SyncConflict {
 
 // value は、重なりの項目 key（SyncConflict.Key）の、この PC の未反映の値を返す。
 func (p remotePending) value(key string) (string, bool) {
-	for _, changes := range [][]SyncSettingChange{p.settings, p.media} {
-		if ch := findChange(changes, key); ch != nil {
-			return ch.Value, true
-		}
+	if ch := findChange(p.settings, key); ch != nil {
+		return ch.Value, true
 	}
 	for _, ch := range p.categories {
 		switch {
@@ -307,10 +306,6 @@ func (s *Server) settingsConflictResult(ctx context.Context, lang string, cfg re
 	r := &settingsPushResult{status: http.StatusConflict, NotSent: true, RemoteStatus: http.StatusConflict,
 		Message: i18n.Translate(lang, "settings_conflict_message", len(conflicts))}
 	serverImages := s.fetchConflictImages(ctx, cfg, conflicts)
-	media, err := loadMediaRecords(ctx, s.db, changedMediaIDs(pending.media))
-	if err != nil {
-		s.echo.Logger.Warnf("remote settings push: %v", err)
-	}
 	for _, at := range conflicts {
 		mine, ok := pending.value(at.Key)
 		if !ok {
@@ -319,8 +314,6 @@ func (s *Server) settingsConflictResult(ctx context.Context, lang string, cfg re
 		view := settingsConflict{Key: at.Key, Seen: at.Seen, Mine: s.settingToken(at.Key, mine)}
 		if strings.HasPrefix(at.Key, conflictCategory) {
 			categoryConflictView(lang, &view, at.Value, mine)
-		} else if id, field, ok := parseConflictKey(conflictMedia, at.Key); ok {
-			mediaConflictView(lang, &view, at, field, mine, media[id])
 		} else {
 			s.settingConflictView(ctx, lang, &view, at, mine, serverImages[at.Key])
 		}
@@ -362,14 +355,6 @@ func conflictKept(lang string, kept bool) string {
 		return i18n.Translate(lang, "settings_conflict_kept")
 	}
 	return i18n.Translate(lang, "settings_conflict_deleted")
-}
-
-// mediaConflictView は画像 m の項目 field の重なりを、view に入れる。同じファイル名の画像を見分けられるよう、画像も見せる。
-func mediaConflictView(lang string, view *settingsConflict, at SyncConflict, field, mine string, m mediaRecord) {
-	view.Picture = mediaURL(firstNonEmpty(m.PathSmall, m.PathMedium, m.PathLarge, m.PathOriginal))
-	f, _ := mediaFieldFor(field)
-	view.Label = i18n.Translate(lang, "settings_conflict_media_field", m.Filename, i18n.Translate(lang, f.label))
-	view.Server.Text, view.Local.Text = conflictTexts(lang, at.Value, mine)
 }
 
 // settingConflictView は設定の項目の重なりを、view に入れる。serverImage は、画像の項目の公開サーバーのファイル（無ければ空）。

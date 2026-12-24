@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
@@ -277,17 +278,27 @@ func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpd
 		query += ` AND NOT EXISTS (SELECT 1 FROM articles WHERE status = ? AND (` + featured + ` OR ` + body + `))`
 		args = append(append(append(args, article.StatusPublished), condArgs...), condArgs...)
 	}
-	res, err := s.db.ExecContext(ctx, query, args...)
-	if err != nil {
-		return mcp.MediaItem{}, fmt.Errorf("server: update media: %w", err)
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return mcp.MediaItem{}, fmt.Errorf("server: update media: %w", err)
-	} else if n == 0 {
+	err = s.immediateTx(ctx, func(tx *sqlx.Conn) error {
+		if err := beforeMediaEdit(ctx, tx, id, mediaMeta{meta.Alt, meta.Caption, m.AITags}); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return err
+		}
+		return mcp.ErrMediaReaderVisible
+	})
+	if errors.Is(err, mcp.ErrMediaReaderVisible) {
 		if _, err := s.getMedia(id); errors.Is(err, sql.ErrNoRows) {
 			return mcp.MediaItem{}, mcp.ErrMediaNotFound
 		}
-		return mcp.MediaItem{}, mcp.ErrMediaReaderVisible
+		return mcp.MediaItem{}, err
+	}
+	if err != nil {
+		return mcp.MediaItem{}, fmt.Errorf("server: update media: %w", err)
 	}
 	m, err = s.getMedia(id)
 	if errors.Is(err, sql.ErrNoRows) {

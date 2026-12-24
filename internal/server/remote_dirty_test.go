@@ -243,7 +243,7 @@ func TestRemoteMediaRecordsBelongToOneServer(t *testing.T) {
 	if err := s.saveRemoteConfig(remoteConfig{URL: "https://other.example.jp", Token: s.loadRemoteConfig().Token}); err != nil {
 		t.Fatal(err)
 	}
-	if n := p.b.local.countRows(`SELECT COUNT(*) FROM remote_media WHERE ` + recordedMedia); n != 0 {
+	if n := p.b.local.countRows(`SELECT COUNT(*) FROM remote_media WHERE on_server IS NOT NULL`); n != 0 {
 		t.Errorf("records of the previous server = %d", n)
 	}
 }
