@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"sorus/internal/mcp"
@@ -104,17 +103,13 @@ func (s *Server) checkPublishHealth(ctx context.Context) publishHealthStatus {
 }
 
 // runAutoPublishHealth は反映に成功したあとに、公開サイトを自動で確かめる。StopBackground・Shutdown は、確認の終わりを
-// 待つ前に取り消す（healthCtx）。止めたあとは始めない。
+// 待つ前に取り消す（backgroundWork）。止めたあとは始めない。
 func (s *Server) runAutoPublishHealth() {
-	s.bgMu.Lock()
-	if s.shutDown || s.bgStopped {
-		s.bgMu.Unlock()
+	parent, ok := s.background.enter()
+	if !ok {
 		return
 	}
-	parent := s.healthCtx
-	s.publishHealthWG.Add(1)
-	s.bgMu.Unlock()
-	defer s.publishHealthWG.Done()
+	defer s.background.leave()
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	s.checkPublishHealth(ctx)
@@ -326,20 +321,6 @@ func requestHealthURL(ctx context.Context, client *http.Client, raw string, keep
 	tlsState := resp.TLS
 	return &publishHealthResponse{StatusCode: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"), TLS: tlsState, Body: body,
 		Close: func() { _ = resp.Body.Close() }}, nil
-}
-
-func waitPublishHealth(ctx context.Context, wg *sync.WaitGroup) error {
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 func healthErrorKey(err error) string {

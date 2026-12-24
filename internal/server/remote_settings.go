@@ -320,13 +320,7 @@ var errRemoteChanged = errors.New("server: the connected public server was chang
 
 // startSettingsPull は設定とカテゴリの取り込み（SyncSettingsFromRemote）をバックグラウンドで始め、終わったときに閉じる channel を返す。
 func (s *Server) startSettingsPull() <-chan struct{} {
-	done, _ := s.startRemoteJob(remoteJobSettingsPull, false, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), remoteSettingsPullTimeout)
-		defer cancel()
-		if err := s.SyncSettingsFromRemote(ctx); err != nil {
-			s.echo.Logger.Warnf("remote sync: receive site settings: %v", err)
-		}
-	})
+	done, _ := s.startRemoteJob(remoteJobSettingsPull, false, remoteSettingsPullTimeout, s.SyncSettingsFromRemote)
 	return done
 }
 

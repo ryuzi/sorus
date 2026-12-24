@@ -916,11 +916,11 @@ func TestChangingConnectionKeepsRunningDownloads(t *testing.T) {
 	s := newTestEnv(t).server
 	finish := make(chan struct{})
 	for _, key := range []string{remoteAttachmentsJobKey("a"), remoteFileJobKey("a.webp")} {
-		if _, started := s.startRemoteJob(key, false, func() { <-finish }); !started {
+		if _, started := s.startRemoteJob(key, false, time.Minute, func(context.Context) error { <-finish; return nil }); !started {
 			t.Fatalf("%s did not start", key)
 		}
 		s.remoteSync.forgetPulls()
-		if _, started := s.startRemoteJob(key, false, func() {}); started {
+		if _, started := s.startRemoteJob(key, false, time.Minute, func(context.Context) error { return nil }); started {
 			t.Errorf("%s started twice", key)
 		}
 	}

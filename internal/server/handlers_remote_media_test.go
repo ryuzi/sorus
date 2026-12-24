@@ -303,7 +303,6 @@ func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	waitMedia(t, env) // この PC に無いサイズの受け取りが、一時フォルダを片付けた後まで残らないようにする。
 }
 
 func TestRemoteBulkSyncReportsGalleryProgress(t *testing.T) {

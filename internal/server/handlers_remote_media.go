@@ -361,6 +361,9 @@ func (s *Server) SyncMediaFromRemote(ctx context.Context) (RemoteMediaSyncResult
 	if canDeleteSyncMedia(info.Role) {
 		n, err := s.sendMediaTombstones(ctx, cfg)
 		res.Deleted = n
+		if err != nil && ctx.Err() != nil {
+			return res, err
+		}
 		if err != nil {
 			s.echo.Logger.Warnf("remote media: delete on the publish server: %v", err)
 		}
@@ -511,12 +514,9 @@ func (s *Server) sendMediaTombstones(ctx context.Context, cfg remoteConfig) (int
 // startRemoteMediaPull は、メディアライブラリの取り込み（SyncMediaFromRemote）をバックグラウンドで始める（startRemotePull）。
 func (s *Server) startRemoteMediaPull() <-chan struct{} {
 	return s.startRemotePull(remoteJobMediaPull, func() <-chan struct{} {
-		done, _ := s.startRemoteJob(remoteJobMediaPull, false, func() {
-			ctx, cancel := context.WithTimeout(context.Background(), remoteMediaPullTimeout)
-			defer cancel()
-			if _, err := s.SyncMediaFromRemote(ctx); err != nil {
-				s.echo.Logger.Warnf("remote media: receive the media library: %v", err)
-			}
+		done, _ := s.startRemoteJob(remoteJobMediaPull, false, remoteMediaPullTimeout, func(ctx context.Context) error {
+			_, err := s.SyncMediaFromRemote(ctx)
+			return err
 		})
 		return done
 	})
@@ -538,12 +538,9 @@ func (s *Server) startRemoteMediaDelete() {
 	if !ok {
 		return
 	}
-	s.startRemoteJob(remoteJobMediaDelete, true, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), remoteMediaPullTimeout)
-		defer cancel()
-		if _, err := s.sendMediaTombstones(ctx, cfg); err != nil {
-			s.echo.Logger.Warnf("remote media: delete on the publish server: %v", err)
-		}
+	s.startRemoteJob(remoteJobMediaDelete, true, remoteMediaPullTimeout, func(ctx context.Context) error {
+		_, err := s.sendMediaTombstones(ctx, cfg)
+		return err
 	})
 }
 
