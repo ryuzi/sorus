@@ -1308,8 +1308,7 @@ func (s *Server) unsentKinds(ctx context.Context) (kinds []string, unchecked boo
 }
 
 // layoutRemoteState は管理画面の共通バナーに出す、公開サーバーへ未反映の設定（p.RemoteDirty）・記事と、反映のボタンを置くか
-// （p.RemoteCanPush。招待が使えなければ、代わりに招待の入れ直しへ進むボタンを置く。p.RemoteInviteUnusable）、記事を送り直すときの確認文
-// （p.RemotePushConfirm）を入れる。
+// （p.RemoteCanPush。招待が使えなければ、代わりに招待の入れ直しへ進むボタンを置く。p.RemoteInviteUnusable）を入れる。
 // メディアライブラリの画面では、画面を読み込み直さずにタグを変えても出せるよう、未反映が無くてもバナーを隠して置く
 // （p.RemoteBannerStandby。static/js/media.js が出す）。公開サーバーに接続していなければ何も入れない。
 func (s *Server) layoutRemoteState(c echo.Context, p *page) {
@@ -1327,9 +1326,6 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	}
 	p.RemoteCanPush = true
 	p.RemoteBannerStandby = p.AtPath("/admin/media")
-	if p.RemoteDirtyArticleSummary.retryable() {
-		p.RemotePushConfirm = p.T("remote_dirty_articles_confirm")
-	}
 }
 
 // --- 接続テスト ---

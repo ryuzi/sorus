@@ -131,15 +131,8 @@
   }
   if (pushButton) {
     var pushLabel = pushButton.textContent;
-    // 変えた項目しか送らないため、設定は確かめずに反映する。未反映の記事も送り直すとき（data-confirm）だけ、管理画面共通の
-    // 確認モーダル（layout.html の #confirm-modal、window.sorusConfirm）で確かめる。
-    pushButton.addEventListener('click', function () {
-      if (pushButton.disabled) return;
-      // 実行のボタンには、押したボタンと同じ「公開サーバーへ反映する」（data-confirm-ok）を出す。
-      window.sorusConfirmFor(pushButton).then(function (ok) {
-        if (ok) pushSettings();
-      });
-    });
+    // 変えた項目と、公開サーバーで変わっていない記事しか送らないため、確かめずに反映する。
+    pushButton.addEventListener('click', function () { pushSettings(); });
   }
   function updateDirtyArticles(articles) {
     if (!articles) return;

@@ -286,7 +286,6 @@ function conflictPage() {
   };
   const ctx = newContext({
     document, location: { pathname: "/admin/settings/general" },
-    sorusConfirmFor: () => Promise.resolve(true),
     sorus: {
       el: () => new El("span"), fmtDate: String, toast: (m, kind) => toasts.push([m, kind]),
       reopenWith: (message, kind) => { page.reloaded++; page.flash = { message, kind }; },
@@ -410,7 +409,7 @@ async function settingsConflictScenario() {
 // ---- sorus_common.js: 未反映のバナー ----
 // 画像を元に戻したら、バナーの項目を外す。ほかに未反映が無ければバナーごと隠し、送り直せる記事があるときだけボタンを残す。
 async function dirtyBannerScenario() {
-  const open = (keys, articles, confirm) => {
+  const open = (keys, articles, retryable) => {
     const byID = {}, heading = new El("span"), items = new El("p");
     ["remote-dirty-banner", "remote-push-settings", "remote-push-result", "remote-dirty-articles"].forEach((id) => { byID[id] = new El("div"); });
     byID["remote-dirty-items"] = items;
@@ -425,7 +424,7 @@ async function dirtyBannerScenario() {
     Object.defineProperty(items, "firstElementChild", { get: () => items.children[0] });
     Object.defineProperty(heading, "nextSibling", { get: () => items.children[1] });
     byID["remote-dirty-articles"].hidden = !articles;
-    byID["remote-push-settings"].setAttribute("data-confirm", confirm || "");
+    if (retryable) byID["remote-push-settings"].setAttribute("data-retryable", "");
     items.hidden = byID["remote-dirty-banner"].hidden = true;
     const ctx = newContext({
       document: { getElementById: (id) => byID[id] || null, querySelector: () => null, createElement: (t) => new El(t), createTextNode: textNode },
@@ -445,11 +444,11 @@ async function dirtyBannerScenario() {
   assert.ok(b.banner.hidden && b.button.hidden);
   b.dirty.add("media");
   assert.ok(!b.banner.hidden && !b.button.hidden && b.text() === "media", "it comes back when an image changes again");
-  for (const confirm of ["", "1件の記事も送ります"]) {
-    b = open(["media"], true, confirm);
+  for (const retryable of [false, true]) {
+    b = open(["media"], true, retryable);
     b.dirty.remove("media");
     assert.ok(!b.banner.hidden && b.items.hidden, "the articles stay in the banner");
-    assert.strictEqual(b.button.hidden, !confirm);
+    assert.strictEqual(b.button.hidden, !retryable);
   }
 }
 
