@@ -409,7 +409,7 @@ func TestRemoteInvitePermissions(t *testing.T) {
 	expectStatus(t, writer.postJSON("/admin/remote/invites", url.Values{"name": {"x"}, "role": {"writer"}, "ttl_days": {"30"}}, nil), http.StatusForbidden)
 	expectStatus(t, writer.getJSON("/admin/remote/tokens", nil), http.StatusForbidden)
 	expectStatus(t, writer.get("/admin/settings/remote"), http.StatusForbidden)
-	expectStatus(t, adminClient.postRaw("/admin/remote/invites", url.Values{"name": {"x"}, "role": {"writer"}, "ttl_days": {"30"}}), http.StatusForbidden)
+	adminClient.expectCSRFRefused("/admin/remote/invites", url.Values{"name": {"x"}, "role": {"writer"}, "ttl_days": {"30"}})
 
 	// 編集者の招待で参加していると、ローカルの管理者でも招待は扱えない。
 	editorCode, _ := env.inviteFor("佐藤", auth.RoleEditor)

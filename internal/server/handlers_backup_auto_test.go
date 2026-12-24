@@ -1,11 +1,8 @@
 package server
 
 import (
-	"bytes"
 	"encoding/json"
-	"mime/multipart"
 	"net/http"
-	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -107,15 +104,8 @@ func TestDesktopAutoBackupUsesSiteKey(t *testing.T) {
 	runForSite := func(key string) {
 		t.Helper()
 		env := newDesktopSiteEnv(t, key)
-		c := env.newClient()
-		csrfName := env.server.cookies.CSRF
-		expectStatus(t, c.get(SetupPath), http.StatusOK)
-		form := setupForm()
-		form.Set(CSRFFormField, c.cookie(csrfName))
-		expectRedirect(t, c.postRaw(SetupPath, form), "/admin")
-
-		saveForm := url.Values{"folder": {folder}, CSRFFormField: {c.cookie(csrfName)}}
-		expectRedirect(t, c.postRaw(autoBackupPath, saveForm), backupPagePath+"?flash=backup_auto_saved")
+		c := env.completeSetup()
+		expectRedirect(t, c.postForm(autoBackupPath, url.Values{"folder": {folder}}), backupPagePath+"?flash=backup_auto_saved")
 	}
 
 	runForSite("")
@@ -190,30 +180,6 @@ func TestBackupDownloadIncludesAttachments(t *testing.T) {
 	}
 }
 
-// postRestoreTo は復元フォームと同じ multipart で path に data を送る。CSRF トークンはヘッダーで送る。
-func (c *client) postRestoreTo(path string, data []byte) *response {
-	c.t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	h := make(textproto.MIMEHeader)
-	h.Set("Content-Disposition", `form-data; name="backup"; filename="sorus_backup.zip"`)
-	h.Set("Content-Type", "application/zip")
-	fw, err := mw.CreatePart(h)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	fw.Write(data)
-	mw.Close()
-	req, err := http.NewRequest(http.MethodPost, c.env.srv.URL+path, &buf)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set(CSRFHeaderName, c.csrfToken())
-	return c.do(req)
-}
-
 // movingBackup は「前の PC」のデスクトップ版で「はじめに」を済ませ、記事・画像・添付資料を入れて作ったバックアップを返す。
 func movingBackup(t *testing.T) []byte {
 	t.Helper()
@@ -281,15 +247,11 @@ func TestSetupRestoreRefusedAfterSetup(t *testing.T) {
 	}
 }
 
-func TestSetupRestoreRequiresCSRFHeaderAndValidArchive(t *testing.T) {
+func TestSetupRestoreRequiresValidArchive(t *testing.T) {
 	t.Parallel()
 	env, _ := newDesktopEnv(t)
 	c := env.newClient()
 	c.setupCSRF()
-	// ヘッダーの CSRF トークンが無ければ本文を読まずに断る。
-	req, _ := http.NewRequest(http.MethodPost, env.srv.URL+setupRestorePath, strings.NewReader("x"))
-	req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
-	expectStatus(t, c.do(req), http.StatusForbidden)
 	// sorus のバックアップでないファイルは、既存の検査で断る（はじめに画面のまま）。
 	res := c.postRestoreTo(setupRestorePath, []byte("not a zip"))
 	expectStatus(t, res, http.StatusUnprocessableEntity)

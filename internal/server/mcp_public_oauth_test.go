@@ -279,7 +279,7 @@ func TestPublicOnlyOAuthWithConfirmationCode(t *testing.T) {
 	noCSRF := cloneValues(form)
 	noCSRF.Del("_csrf")
 	noCSRF.Set("login_code", "ABCD-EFGH")
-	expectStatus(t, browser.postRaw(OAuthAuthorizePath, noCSRF), http.StatusForbidden)
+	browser.expectCSRFRefused(OAuthAuthorizePath, noCSRF)
 
 	// 違うコードは断り、もう一度入れてもらう。
 	wrong := cloneValues(form)

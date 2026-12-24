@@ -337,7 +337,7 @@ func TestInstallThemeFromURL(t *testing.T) {
 		}
 
 		form := url.Values{"theme_url": {"https://127.0.0.1/theme.zip"}}
-		expectStatus(t, adm.postRaw("/admin/settings/theme/install-url", form), http.StatusForbidden)
+		adm.expectCSRFRefused("/admin/settings/theme/install-url", form)
 		expectStatus(t, env.loggedIn(studentA).postForm("/admin/settings/theme/install-url", form), http.StatusForbidden)
 		expectStatus(t, env.loggedIn(chief).postForm("/admin/settings/theme/install-url", form), http.StatusForbidden)
 		anonRes := env.newClient().postForm("/admin/settings/theme/install-url", form)
@@ -408,7 +408,7 @@ func TestInstallThemeFromZip(t *testing.T) {
 
 	t.Run("requires admin and CSRF", func(t *testing.T) {
 		zipBytes := testThemeZip(t, "unauthed", testThemeFiles("unauthed", "未認証"))
-		expectStatus(t, adm.postRaw("/admin/settings/theme/install-zip", url.Values{}), http.StatusForbidden)
+		adm.expectCSRFRefused("/admin/settings/theme/install-zip", url.Values{})
 		expectStatus(t, env.loggedIn(studentA).postThemeZip("unauthed.zip", zipBytes), http.StatusForbidden)
 		expectStatus(t, env.loggedIn(chief).postThemeZip("unauthed.zip", zipBytes), http.StatusForbidden)
 		anonRes := env.newClient().postThemeZip("unauthed.zip", zipBytes)
@@ -472,7 +472,7 @@ func TestUninstallCustomTheme(t *testing.T) {
 
 	t.Run("requires admin and CSRF", func(t *testing.T) {
 		form := url.Values{"theme_id": {"acme"}}
-		expectStatus(t, adm.postRaw("/admin/settings/theme/uninstall", form), http.StatusForbidden)
+		adm.expectCSRFRefused("/admin/settings/theme/uninstall", form)
 		expectStatus(t, env.loggedIn(studentB).postForm("/admin/settings/theme/uninstall", form), http.StatusForbidden)
 		expectStatus(t, env.loggedIn(chief).postForm("/admin/settings/theme/uninstall", form), http.StatusForbidden)
 		anonRes := env.newClient().postForm("/admin/settings/theme/uninstall", form)

@@ -162,9 +162,7 @@ func (s *Server) registerOAuthRoutes(e *echo.Echo) {
 		CookieSecure:   s.cfg.SecureCookie,
 		CookieHTTPOnly: true,
 		CookieSameSite: http.SameSiteStrictMode,
-		ErrorHandler: func(err error, c echo.Context) error {
-			return echo.NewHTTPError(http.StatusForbidden, "invalid or missing csrf token")
-		},
+		ErrorHandler:   csrfRefused,
 	})
 	if s.cfg.PublicOnly {
 		e.GET(OAuthAuthorizePath, s.handlePublicOAuthAuthorize, ai, csrf)

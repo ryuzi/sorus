@@ -269,8 +269,7 @@ func TestRemoteSettingsPage(t *testing.T) {
 	})
 
 	t.Run("csrf required", func(t *testing.T) {
-		res := c.postRaw("/admin/settings/remote", url.Values{"remote_url": {"https://evil.example.com"}})
-		expectStatus(t, res, http.StatusForbidden)
+		c.expectCSRFRefused("/admin/settings/remote", url.Values{"remote_url": {"https://evil.example.com"}})
 	})
 
 	t.Run("login required", func(t *testing.T) {

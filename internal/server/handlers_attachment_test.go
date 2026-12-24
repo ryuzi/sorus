@@ -256,7 +256,7 @@ func TestAttachmentPermissionsAndDelete(t *testing.T) {
 	delPath := "/admin/articles/" + id + "/attachments/" + att.ID
 	expectStatus(t, other.request(http.MethodDelete, delPath, nil, nil), http.StatusConflict)
 	noCSRF, _ := http.NewRequest(http.MethodDelete, env.srv.URL+delPath, nil)
-	expectStatus(t, writer.do(noCSRF), http.StatusForbidden)
+	expectStatus(t, writer.from(oldBrowser).do(noCSRF), http.StatusForbidden)
 
 	// 削除するとファイルも消え、HTMX には一覧を返す。
 	res = writer.request(http.MethodDelete, delPath, nil, map[string]string{"HX-Request": "true"})

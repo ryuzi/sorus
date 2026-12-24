@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/labstack/echo/v4"
 	"golang.org/x/crypto/bcrypt"
 
 	"sorus/internal/article"
@@ -332,10 +333,32 @@ func serveTestEnv(t *testing.T, cfg Config, opts envOptions) *testEnv {
 }
 
 // client はリダイレクトを追わず Cookie を保持する、1人のブラウザに相当する HTTP クライアント。
+//
+// 今のブラウザは、どの要求にも送り元との関係を Sec-Fetch-Site ヘッダーで付ける（画面の JavaScript からは変えられない）。
+// サーバーはこのヘッダーがある要求には CSRF の Cookie を出さず、画面のトークンも代わりの印になるため、付けずに試すと
+// 本物のブラウザと違う道だけを確かめることになる。古いブラウザやほかのサイトからの要求は from で試す。
 type client struct {
 	t    *testing.T
 	env  *testEnv
 	http *http.Client
+	// secFetchSite は要求に付ける Sec-Fetch-Site の値。空なら付けない（oldBrowser）。
+	secFetchSite string
+
+	mu sync.Mutex
+	// pageToken は最後に開いた管理画面のページに入っていた CSRF トークン。
+	pageToken string
+}
+
+const (
+	// currentBrowser は、今のブラウザが同じサイトの画面からの要求に付ける Sec-Fetch-Site の値。
+	currentBrowser = "same-origin"
+	// oldBrowser は、Sec-Fetch-Site を送らないブラウザ（古いブラウザと、https でも localhost でもないアドレスで開いたとき）。
+	oldBrowser = ""
+)
+
+// from は、同じ Cookie を持つブラウザから、Sec-Fetch-Site を site にして送るクライアントを返す。
+func (c *client) from(site string) *client {
+	return &client{t: c.t, env: c.env, http: c.http, secFetchSite: site}
 }
 
 // newClient はサーバーに接続するクライアントを返す。TLS で起動したサーバー（startTestEnv）なら、その証明書を信頼する。
@@ -351,7 +374,7 @@ func (e *testEnv) newClient() *client {
 	if e.srv.TLS != nil {
 		c.Transport = e.srv.Client().Transport
 	}
-	return &client{t: e.t, env: e, http: c}
+	return &client{t: e.t, env: e, http: c, secFetchSite: currentBrowser}
 }
 
 // loggedIn は u でログインしたクライアントを返す。
@@ -379,6 +402,9 @@ func (c *client) do(req *http.Request) *response {
 			req.AddCookie(ck)
 		}
 	}
+	if c.secFetchSite != oldBrowser && req.Header.Get(echo.HeaderSecFetchSite) == "" {
+		req.Header.Set(echo.HeaderSecFetchSite, c.secFetchSite)
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		c.t.Fatalf("%s %s: %v", req.Method, req.URL, err)
@@ -388,8 +414,18 @@ func (c *client) do(req *http.Request) *response {
 	if err != nil {
 		c.t.Fatalf("read body: %v", err)
 	}
+	if isAdminPath(req.URL.Path) {
+		if m := pageTokenPattern.FindSubmatch(b); m != nil {
+			c.mu.Lock()
+			c.pageToken = string(m[1])
+			c.mu.Unlock()
+		}
+	}
 	return &response{Response: res, Body: string(b)}
 }
+
+// pageTokenPattern は管理画面のページ（layout.html）に入っている CSRF トークン。画面の JavaScript もここから読む。
+var pageTokenPattern = regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)">`)
 
 // get はブラウザの画面遷移として（Accept: text/html で）GET する。
 func (c *client) get(path string) *response {
@@ -402,16 +438,21 @@ func (c *client) get(path string) *response {
 	return c.do(req)
 }
 
-// csrfToken は Cookie に保存された CSRF トークンを返す。無ければログイン画面を開いて発行させる。
+// csrfToken は、画面と同じく最後に開いたページに入っていた CSRF トークンを返す。まだ開いていなければログイン画面を開く。
 func (c *client) csrfToken() string {
 	c.t.Helper()
-	if tok := c.cookie(auth.CSRFCookieName); tok != "" {
+	token := func() string {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.pageToken
+	}
+	if tok := token(); tok != "" {
 		return tok
 	}
 	c.get("/admin/login")
-	tok := c.cookie(auth.CSRFCookieName)
+	tok := token()
 	if tok == "" {
-		c.t.Fatal("CSRF cookie was not issued")
+		c.t.Fatal("the page has no CSRF token")
 	}
 	return tok
 }
@@ -471,6 +512,18 @@ func (c *client) postRaw(path string, form url.Values) *response {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "text/html")
 	return c.do(req)
+}
+
+// expectCSRFRefused は、form を path へ送る要求が CSRF の守りで断られる（403）ことを、ブラウザの種類によらず確かめる。
+// 今のブラウザは送り元（ほかのサイト・同じホストの別のポート）で、Sec-Fetch-Site を送らないブラウザはトークンで見分ける。
+// ブラウザが Cookie を付けてしまった場合でも断れるよう、ログイン中の Cookie を付けたまま送る。
+func (c *client) expectCSRFRefused(path string, form url.Values) {
+	c.t.Helper()
+	for _, site := range []string{"cross-site", "same-site", oldBrowser} {
+		if res := c.from(site).postRaw(path, form); res.StatusCode != http.StatusForbidden {
+			c.t.Fatalf("POST %s (Sec-Fetch-Site %q): status %d, want 403\nbody: %.2000s", path, site, res.StatusCode, res.Body)
+		}
+	}
 }
 
 // postAPI は fetch と同様に X-CSRF-Token ヘッダー付きで POST する。
@@ -619,12 +672,12 @@ func TestCSRFProtection(t *testing.T) {
 	form := url.Values{"title": {"CSRF"}, "category_id": {"1"}, "content_markdown": {"x"}}
 
 	// トークン欠落・不正なトークンはどちらも 403。
-	expectStatus(t, c.postRaw("/admin/articles/new", form), http.StatusForbidden)
+	c.expectCSRFRefused("/admin/articles/new", form)
 	bad := url.Values{CSRFFormField: {"forged-token"}}
 	for k, v := range form {
 		bad[k] = v
 	}
-	expectStatus(t, c.postRaw("/admin/articles/new", bad), http.StatusForbidden)
+	c.expectCSRFRefused("/admin/articles/new", bad)
 	if n := env.countRows(`SELECT COUNT(*) FROM articles`); n != 0 {
 		t.Fatalf("articles = %d after rejected requests, want 0", n)
 	}
@@ -633,12 +686,15 @@ func TestCSRFProtection(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, env.srv.URL+"/admin/preview", strings.NewReader("content_markdown=x"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set(CSRFHeaderName, "forged-token")
-	expectStatus(t, c.do(req), http.StatusForbidden)
+	res := c.from(oldBrowser).do(req)
+	expectStatus(t, res, http.StatusForbidden)
+	// 利用者が次にすることを、画面の言葉で伝える。
+	expectContains(t, res.Body, "ページを再読み込みしてから、もう一度やり直してください")
 
 	// ログイン・ログアウトも CSRF 保護の対象。
 	anon := env.newClient()
-	expectStatus(t, anon.postRaw("/admin/login", url.Values{"username": {studentA.Username}, "password": {testPassword}}), http.StatusForbidden)
-	expectStatus(t, c.postRaw("/admin/logout", nil), http.StatusForbidden)
+	anon.expectCSRFRefused("/admin/login", url.Values{"username": {studentA.Username}, "password": {testPassword}})
+	c.expectCSRFRefused("/admin/logout", nil)
 
 	// 正しいトークンなら通る。
 	c.createArticle("CSRF OK", "body")

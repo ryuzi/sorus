@@ -445,6 +445,7 @@ func TestAISettingsConcurrentSwap(t *testing.T) {
 				req, _ := http.NewRequest(http.MethodPost, env.srv.URL+"/admin/ai/suggest-titles", strings.NewReader("text=本文"))
 				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 				req.Header.Set(CSRFHeaderName, token)
+				req.Header.Set("Sec-Fetch-Site", currentBrowser)
 				if res, err := writer.http.Do(req); err == nil {
 					res.Body.Close()
 				}

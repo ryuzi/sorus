@@ -158,8 +158,7 @@ func TestAIEndpointsRequireAuthAndCSRF(t *testing.T) {
 		expectStatus(t, res, http.StatusUnauthorized)
 
 		c := env.loggedIn(studentA)
-		res = c.postRaw("/admin/ai/"+action, url.Values{"text": {"x"}})
-		expectStatus(t, res, http.StatusForbidden)
+		c.expectCSRFRefused("/admin/ai/"+action, url.Values{"text": {"x"}})
 	}
 }
 

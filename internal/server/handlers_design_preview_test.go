@@ -361,7 +361,7 @@ func TestDesignPreviewGuards(t *testing.T) {
 	other := env.loggedIn(studentB)
 	draft := writer.createArticle("山田さんの下書き", "本文")
 
-	expectStatus(t, writer.postRaw(designPreviewPath, articleFormValues("", "CSRF なし", "本文")), http.StatusForbidden)
+	writer.expectCSRFRefused(designPreviewPath, articleFormValues("", "CSRF なし", "本文"))
 	expectStatus(t, postDesignPreview(other, articleFormValues(draft, "ほかの人の下書き", "本文")), http.StatusForbidden)
 	expectStatus(t, postDesignPreview(writer, articleFormValues("no-such-id", "知らない記事", "本文")), http.StatusNotFound)
 	if res := env.newClient().postForm(designPreviewPath, articleFormValues("", "ログインなし", "本文")); res.StatusCode < 300 ||
@@ -462,7 +462,7 @@ func TestDesignPreviewDesktopOpensDefaultBrowser(t *testing.T) {
 	})
 	t.Run("requires CSRF", func(t *testing.T) {
 		before := len(*opened)
-		expectStatus(t, c.postRaw(designPreviewPath+"/open", form), http.StatusForbidden)
+		c.expectCSRFRefused(designPreviewPath+"/open", form)
 		if len(*opened) != before {
 			t.Errorf("opened %q without a CSRF token", *opened)
 		}
