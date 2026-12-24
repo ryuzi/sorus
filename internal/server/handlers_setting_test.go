@@ -1098,7 +1098,7 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 
 	markReflected(t, s)
 	assertPending(false)
-	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {"1"}}), "/admin/settings/theme?flash=card_images_saved#card-images")
+	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {"1"}}), "/admin/settings/theme?flash=card_images_saved&reflect=published_reflecting#card-images")
 	assertPending(true)
 
 	// 画像の項目は、選んだときも、既定の画像に戻したときも反映待ちになる。

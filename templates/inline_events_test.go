@@ -87,8 +87,6 @@ func TestAdminToastFollowsPublishFlashes(t *testing.T) {
 	js := readTemplate(t, "..", "static", "js", "admin.js")
 	expectAll(t, "admin.js", js, `/_reflecting$/`, `/_manual$/`, `/_no_target$/`, "watchPublish(false, progress)", "watchPublish(true)",
 		"T('js_reflect_now')", "'/admin/publish'", "T('js_close')", "sorusDismiss", "mouseenter", "focusin", "sticky")
-	// 設定・サイト構成の保存だけに限らず、公開・復元・カテゴリの *_reflecting も同じ扱いにする。
-	expectNone(t, "admin.js", js, "flashKey === 'settings_saved_reflecting'", "flashKey === 'structure_saved_manual'")
 }
 
 // 確認のモーダルは data-confirm（と data-confirm-title・data-confirm-ok・data-confirm-danger）ひとつで決め、画面のスクリプトが

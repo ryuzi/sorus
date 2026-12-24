@@ -180,7 +180,7 @@
   {{end}}
 
   <div id="toast-container" class="pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col gap-2" aria-live="polite"
-       {{with .Flash}}data-flash="{{.}}"{{end}} data-flash-key="{{.FlashKey}}" data-flash-error="{{.FlashError}}"></div>
+       {{with .Flash}}data-flash="{{.}}"{{end}} data-flash-key="{{.ReflectKey}}" data-flash-error="{{.FlashError}}"></div>
   {{template "js_i18n" .}}
   <script src="{{asset "js/admin.js"}}"></script>
   {{- /* 管理画面の共通部品（window.sorus）。各画面のスクリプト（"scripts" ブロック）より前に読み込む。 */}}

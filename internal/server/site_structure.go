@@ -1527,8 +1527,7 @@ type structureSettingsData struct {
 	MaxLabelRunes    int
 	CanPushSettings  bool
 	// Opened はフォームの opened（openedValues）。
-	Opened    string
-	JustSaved bool
+	Opened string
 }
 
 type frontSectionForm struct {
@@ -1588,14 +1587,7 @@ func (s *Server) handleStructureSettingsSave(c echo.Context) error {
 		}
 		return err
 	}
-	flash := "structure_saved"
-	switch s.reflectAfterPublish() {
-	case flashPublishedManual:
-		flash = "structure_saved_manual"
-	case flashPublishedReflecting:
-		flash = "structure_saved_reflecting"
-	}
-	return c.Redirect(http.StatusSeeOther, "/admin/settings/structure?flash="+flash)
+	return c.Redirect(http.StatusSeeOther, "/admin/settings/structure?flash="+s.reflectedFlash("structure_saved"))
 }
 
 func applyFrontSectionOp(sections []FrontSection, op string) []FrontSection {
@@ -1931,7 +1923,6 @@ func (s *Server) renderStructure(c echo.Context, code int, st SiteStructure, ope
 		MaxLabelRunes:     maxMenuLabelRunes,
 		CanPushSettings:   remote.CanPushSettings,
 		Opened:            opened,
-		JustSaved:         c.QueryParam("flash") == "structure_saved",
 		TopGalleryTag:     gallery.Tag,
 		TopGalleryLimit:   gallery.Limit,
 		TopGalleryTitle:   gallery.Title,

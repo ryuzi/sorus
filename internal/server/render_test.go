@@ -72,11 +72,33 @@ func TestEnglishFlashesComeFromCatalog(t *testing.T) {
 	}
 }
 
+// 反映の状態の文と、「今すぐサイトに反映」・完了の見届け（admin.js が data-flash-key で決める）は、反映の画面を使える管理者にだけ出す。
+// 編集者の画面で見届けると、反映の状態を読めずに、保存や公開ができたのにエラーの通知が出る。
+func TestReflectActionsOnlyForAdmin(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	configureFolderReflect(t, env)
+	form := articleFormFor("公開した記事", "flash-role", "publish")
+	article := expectRedirect(t, env.loggedIn(chief).postForm("/admin/articles/new", form), "/admin/articles/")
+	category := categorySettingsPath + "?flash=category_saved&reflect=" + flashPublishedReflecting
+	for _, tc := range []struct {
+		user           testUser
+		url, text, key string
+	}{
+		{chief, article, "記事を公開しました。公開先への反映を開始しました", ""},
+		{admin, article, "記事を公開しました。公開先への反映を開始しました", flashPublishedReflecting},
+		{chief, category, "カテゴリを更新しました", ""},
+		{admin, category, "カテゴリを更新しました。公開サイトへの反映を始めました", flashPublishedReflecting},
+	} {
+		expectContains(t, env.loggedIn(tc.user).get(tc.url).Body, `data-flash="`+tc.text+`" data-flash-key="`+tc.key+`"`)
+	}
+}
+
 // カテゴリの追加・保存・削除の通知は、サイトへの反映の状態も続けて、画面の表示言語で出す。
 func TestCategoryFlashesFollowDisplayLanguage(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
-	ed := env.loggedIn(chief)
+	ed := env.loggedIn(admin)
 	flashOf := func(query string) string {
 		t.Helper()
 		body := ed.get(categorySettingsPath + "?flash=" + query).Body

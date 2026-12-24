@@ -95,10 +95,11 @@ func (s *Server) handleThemeSettingsSave(c echo.Context) error {
 		}, nil); err != nil {
 		return err
 	}
+	flash := "theme_saved"
 	if !s.externalSite() {
-		s.reflectAfterPublish()
+		flash = s.reflectedFlash(flash)
 	}
-	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash=theme_saved")
+	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash="+flash)
 }
 
 // settingShowAuthor は「記事や一覧に執筆者名を表示する」の settings のキー。値は "1" / "0"
@@ -176,10 +177,11 @@ func (s *Server) handleCardImageSettingsSave(c echo.Context) error {
 		func() map[string]string { return s.cardImageSettings().values() }, nil); err != nil {
 		return err
 	}
+	flash := "card_images_saved"
 	if !s.externalSite() {
-		s.reflectAfterPublish()
+		flash = s.reflectedFlash(flash)
 	}
-	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash=card_images_saved#card-images")
+	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash="+flash+"#card-images")
 }
 
 const (
@@ -663,13 +665,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	s.reloadSiteInfo()
 	s.cloudflareAnalyticsSaved()
 
-	flash := "settings_saved"
-	switch s.reflectAfterPublish() {
-	case flashPublishedManual:
-		flash = "settings_saved_manual"
-	case flashPublishedReflecting:
-		flash = "settings_saved_reflecting"
-	}
+	flash := s.reflectedFlash("settings_saved")
 	// 「保存して接続テスト」なら、保存した設定で Cloudflare Web Analytics に接続できるかを確かめて結果を出す。
 	if wantsCloudflareAnalyticsTest(c) {
 		return s.renderCloudflareAnalyticsTest(c)

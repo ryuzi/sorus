@@ -252,6 +252,8 @@ type page struct {
 	CSRFToken string
 	Flash     string
 	FlashKey  string
+	// ReflectKey は、通知に反映の操作（「今すぐサイトに反映」・完了の見届け）を添えるかを admin.js の showFlash が決めるキー。
+	ReflectKey string
 	// FlashError は Flash をエラー（赤）として表示するか。
 	FlashError bool
 	Data       any
@@ -373,14 +375,19 @@ func (s *Server) renderPage(c echo.Context, code int, name, title string, data a
 	if user, ok := auth.UserFromContext(c); ok && user != nil {
 		p.MultilingualEnabled = s.isMultilingualEnabled()
 	}
+	p.User, _ = auth.UserFromContext(c)
 	if key, ok := flashKeys[flash]; ok {
 		p.Flash = i18n.Translate(string(lang), key)
-		if note, ok := flashReflectNotes[c.QueryParam("reflect")]; ok {
-			p.Flash += i18n.Translate(string(lang), note)
+		// 反映の状態の文と操作は、「サイトに反映」を使える管理者にだけ出す。
+		if p.User != nil && p.User.HasRole(auth.RoleAdmin) {
+			p.ReflectKey = flash
+			if note, ok := flashReflectNotes[c.QueryParam("reflect")]; ok {
+				p.Flash += i18n.Translate(string(lang), note)
+				p.ReflectKey = c.QueryParam("reflect")
+			}
 		}
 	}
 	p.FaviconURL, p.FaviconType = s.layoutFavicon()
-	p.User, _ = auth.UserFromContext(c)
 	if p.User != nil && p.User.HasRole(auth.RoleEditor) {
 		remote := s.loadRemoteConfig()
 		p.RemoteConnected = remote.connected()

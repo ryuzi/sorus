@@ -90,8 +90,7 @@ func init() {
 	}
 	// 通知の文言は辞書（internal/i18n）の同じ名前のキーから表示言語で引く（registerFlash）。
 	registerFlash("publish_saved", "publish_saved_first", "publish_trusted",
-		flashPublishedReflecting, flashPublishedNoTarget, flashPublishedManual,
-		"settings_saved_manual", "settings_saved_reflecting", "structure_saved_manual", "structure_saved_reflecting")
+		flashPublishedReflecting, flashPublishedNoTarget, flashPublishedManual)
 }
 
 // publishPanelTemplate はダッシュボードに読み込む「サイトに反映」の部分（templates/admin/publish_panel.html）。

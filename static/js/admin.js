@@ -720,21 +720,19 @@
 
 
 
-  // 保存・公開・復元のあとの通知（?flash=）。公開サイトへの反映に関わるキーは、末尾で次のように扱う。
+  // 保存・公開・復元のあとの通知（?flash=・?reflect=）。公開サイトへの反映に関わるキー（管理者の画面にだけ渡る）は、末尾で次のように扱う。
   //   *_reflecting: 反映を始めたことを伝え、完了か失敗まで見届けて結果を知らせる。
   //   *_manual:     自動反映がオフ。「今すぐサイトに反映」を添える。
   //   *_no_target:  公開先が未設定。公開先の画面へ進む操作を添える。
   function showFlash(flash, key, isError) {
     key = key || '';
-    // 設定・サイト構成の保存は、画面の文言を辞書から引く（保存した内容を短く伝える）。
-    var settingsSave = /^(settings|structure)_saved_/.test(key);
     if (!isError && /_manual$/.test(key)) {
-      window.cmsToast(settingsSave ? T('js_settings_saved') : flash, 'success',
+      window.cmsToast(flash, 'success',
         { label: T('js_reflect_now'), onClick: function () { watchPublish(true); } });
     } else if (!isError && /_no_target$/.test(key)) {
       window.cmsToast(flash, 'success', { label: T('js_pub_check_destination'), href: '/admin/publish', newTab: false });
     } else if (!isError && /_reflecting$/.test(key)) {
-      var progress = window.cmsToast(settingsSave ? T('js_settings_saved_auto') : flash, 'success', null, { sticky: true });
+      var progress = window.cmsToast(flash, 'success', null, { sticky: true });
       watchPublish(false, progress);
     } else {
       window.cmsToast(flash, isError ? 'error' : 'success');

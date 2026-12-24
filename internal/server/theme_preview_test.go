@@ -90,9 +90,9 @@ func TestThemeSettingsSavedFlash(t *testing.T) {
 	adm := env.loggedIn(admin)
 	loc := expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"magazine"}}), "/admin/settings/theme")
 	expectContains(t, adm.get(loc).Body,
-		"テーマを適用しました。CDN を使っている場合、公開サイトへの反映には最大1時間かかります", `value="magazine" required checked`)
+		`data-flash="テーマを適用しました"`, `value="magazine" required checked`)
 	adm.useEnglish()
-	expectContains(t, adm.get(loc).Body, "Theme applied. If you use a CDN, it can take up to an hour to reach the public site")
+	expectContains(t, adm.get(loc).Body, `data-flash="Theme applied."`)
 }
 
 // 保存値がカタログに無ければ、Default で表示していることを警告し、どのカードにも「適用中」を出さない。

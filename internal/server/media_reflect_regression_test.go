@@ -126,7 +126,7 @@ func TestCategoryChangesAutoReflectPublishedArticles(t *testing.T) {
 	}
 	editPath := categorySettingsPath + "/" + strconv.FormatInt(catID, 10) + "/edit"
 	loc = expectRedirect(t, ed.postForm(editPath, categoryValues("お知らせ更新", "news", "説明")), categorySettingsPath+"?flash=category_saved&reflect="+flashPublishedReflecting)
-	expectContains(t, ed.get(loc).Body, "カテゴリを更新しました。公開サイトへの反映を始めました")
+	expectContains(t, env.loggedIn(admin).get(loc).Body, "カテゴリを更新しました。公開サイトへの反映を始めました")
 	if got := waitReflectDone(t, env.server); !got.OK {
 		t.Fatalf("reflect after category rename: %+v", got)
 	}
@@ -168,6 +168,6 @@ func TestCategoryChangeWithAutoReflectOffDoesNotStartReflect(t *testing.T) {
 		t.Fatalf("article publish with auto reflect off: reflects=%d pending=%v", reflects, pending)
 	}
 	loc = expectRedirect(t, ed.postForm(categorySettingsPath+"/"+strconv.FormatInt(catID, 10)+"/edit", categoryValues("更新", "news", "")), categorySettingsPath+"?flash=category_saved&reflect="+flashPublishedManual)
-	expectContains(t, ed.get(loc).Body, "カテゴリを更新しました。「サイトに反映」を押すと公開サイトに出ます")
+	expectContains(t, env.loggedIn(admin).get(loc).Body, "カテゴリを更新しました。「サイトに反映」を押すと公開サイトも変わります")
 	expectNoReflect(t, env, "category change with automatic reflect off")
 }

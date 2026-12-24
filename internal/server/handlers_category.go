@@ -121,7 +121,7 @@ func (s *Server) handleCategoryCreate(c echo.Context) error {
 // categorySaved は、カテゴリの変更をサイトへ反映し（すべてのカテゴリにページがある）、通知 flash を付けて一覧へ戻す。反映はこの画面の
 // 操作だけで行う（MCP の作成は createCategory までで、サイトへの反映は管理者が許可したときだけ）。
 func (s *Server) categorySaved(c echo.Context, flash string) error {
-	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+flash+"&reflect="+s.reflectAfterPublish())
+	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+s.reflectedFlash(flash))
 }
 
 // categorySlugFixed は、カテゴリ cat のスラッグ（URL の名前）を変えられないかを返す。公開サーバーに届いた・公開記事がある・サイト構成

@@ -1000,6 +1000,15 @@ func (s *Server) reflectAfterPublish() string {
 	return flashPublishedReflecting
 }
 
+// reflectedFlash は、画面で保存した変更をサイトへ反映し（reflectAfterPublish）、通知のキー flash に反映の状態（?reflect=。
+// flashReflectNotes）を添えて返す。
+func (s *Server) reflectedFlash(flash string) string {
+	if state := s.reflectAfterPublish(); state != "" {
+		return flash + "&reflect=" + state
+	}
+	return flash
+}
+
 // scheduleReflect は publishDebounce の後に start を呼ぶ。待っている間にもう一度呼ばれたら、そこから待ち直す。
 // timer は start を呼び終えるまで残す。start（beginReflect）は反映を始めるときに running を立てるため、
 // 先に timer を消すと「終わった」（running でも待ちでもなく、last は古い結果）という瞬間が生まれ、
