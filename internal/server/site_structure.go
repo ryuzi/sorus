@@ -932,14 +932,14 @@ type publicMenuItem struct {
 // publicMenu は保存済みのメニューを、表示中のパス currentPath（デコード済み）に合わせて解決する。
 // 表示言語が "en" の場合は英語ラベル（LabelEn）や英語ページ・英語カテゴリ名を使用し、英語で配信するリンク先があればその URL を使う。
 // 参照先が無い・未公開の項目と、形の正しくない項目は出さない。
-func (s *Server) publicMenu(ctx context.Context, st SiteStructure, currentPath string, lang ...string) ([]publicMenuItem, error) {
-	menu, _, err := s.publicNav(ctx, st, currentPath, lang...)
+func (s *Server) publicMenu(ctx context.Context, st SiteStructure, currentPath, lang string) ([]publicMenuItem, error) {
+	menu, _, err := s.publicNav(ctx, st, currentPath, lang)
 	return menu, err
 }
 
 // publicNav は保存済みのメニューとフッターのサイトマップを、表示中のパス currentPath に合わせて解決する（参照先は
 // 1回で読む）。解決の決まりは publicMenu と同じ。
-func (s *Server) publicNav(ctx context.Context, st SiteStructure, currentPath string, lang ...string) (menu, footer []publicMenuItem, err error) {
+func (s *Server) publicNav(ctx context.Context, st SiteStructure, currentPath, lang string) (menu, footer []publicMenuItem, err error) {
 	if len(st.Menu) == 0 && len(st.FooterMenu) == 0 {
 		return nil, nil, nil
 	}
@@ -951,8 +951,7 @@ func (s *Server) publicNav(ctx context.Context, st SiteStructure, currentPath st
 	if len(foot) > maxFooterColumns {
 		foot = foot[:maxFooterColumns]
 	}
-	isEn := len(lang) > 0 && strings.ToLower(strings.TrimSpace(lang[0])) == "en"
-	refs, err := s.resolveStructureRefs(ctx, SiteStructure{Menu: header, FooterMenu: foot, FrontPage: st.FrontPage}, isEn)
+	refs, err := s.resolveStructureRefs(ctx, SiteStructure{Menu: header, FooterMenu: foot, FrontPage: st.FrontPage}, lang == "en")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -960,7 +959,7 @@ func (s *Server) publicNav(ctx context.Context, st SiteStructure, currentPath st
 		refs:    refs,
 		front:   resolvedFrontPage(st, refs),
 		current: currentPath,
-		isEn:    isEn,
+		lang:    lang,
 	}
 	return r.tree(header, "site-submenu"), r.tree(foot, ""), nil
 }
@@ -971,7 +970,7 @@ type menuResolver struct {
 	// front はトップに出している公開中のページのスラッグ（無ければ空）。
 	front   string
 	current string
-	isEn    bool
+	lang    string
 }
 
 // tree は最上位の項目とその子項目を解決する。参照先の無い親でも、表示名があり子項目が残るなら見出しとして出し、
@@ -999,7 +998,7 @@ func (r menuResolver) tree(items []MenuItem, idPrefix string) []publicMenuItem {
 		}
 		p, ok := r.item(it)
 		if !ok {
-			label := r.ownLabel(it)
+			label := localized(r.lang, it.Label, it.LabelEn)
 			if label == "" || len(children) == 0 {
 				continue
 			}
@@ -1019,25 +1018,11 @@ func (r menuResolver) tree(items []MenuItem, idPrefix string) []publicMenuItem {
 	return out
 }
 
-// ownLabel は項目に入力された表示名（英語表示では英語の表示名、空なら日本語の表示名）を返す。
-func (r menuResolver) ownLabel(it MenuItem) string {
-	return localizedStructureText(it.Label, it.LabelEn, r.isEn)
-}
-
-func localizedStructureText(text, textEn string, isEn bool) string {
-	if isEn {
-		if translated := strings.TrimSpace(textEn); translated != "" {
-			return translated
-		}
-	}
-	return strings.TrimSpace(text)
-}
-
 // item は1項目の参照先を解決する（子項目は見ない）。参照先が無い・未公開の項目は ok が false。見出しのみの項目は
 // URL が空。
 func (r menuResolver) item(it MenuItem) (publicMenuItem, bool) {
 	var p publicMenuItem
-	refs, front, isEn := r.refs, r.front, r.isEn
+	refs, front, isEn := r.refs, r.front, r.lang == "en"
 	switch it.Type {
 	case MenuItemPage:
 		title, ok := refs.Pages[it.Target]
@@ -1055,11 +1040,7 @@ func (r menuResolver) item(it MenuItem) (publicMenuItem, bool) {
 		if !ok {
 			return p, false
 		}
-		lang := "ja"
-		if isEn {
-			lang = "en"
-		}
-		p = publicMenuItem{Label: cat.localize(lang).Name, URL: categoryPath(it.Target)}
+		p = publicMenuItem{Label: cat.localize(r.lang).Name, URL: categoryPath(it.Target)}
 	case MenuItemArticles:
 		p = publicMenuItem{Label: "記事一覧", URL: articlesListPath}
 		if isEn {
@@ -1073,7 +1054,7 @@ func (r menuResolver) item(it MenuItem) (publicMenuItem, bool) {
 		return p, false
 	}
 
-	label := r.ownLabel(it)
+	label := localized(r.lang, it.Label, it.LabelEn)
 	if isEn && it.Type != MenuItemURL && it.Type != MenuItemGroup {
 		label = strings.TrimSpace(it.LabelEn)
 	}
@@ -1190,9 +1171,9 @@ type renderedFrontSection struct {
 }
 
 func (view *renderedFrontSection) localizeEnglish(section FrontSection, refs structureRefs, englishFront string) {
-	view.Title = localizedStructureText(section.Title, section.TitleEn, true)
-	view.LinkLabel = localizedStructureText(section.LinkLabel, section.LinkLabelEn, true)
-	view.SecondaryLabel = localizedStructureText(section.SecondaryLabel, section.SecondaryLabelEn, true)
+	view.Title = localized("en", section.Title, section.TitleEn)
+	view.LinkLabel = localized("en", section.LinkLabel, section.LinkLabelEn)
+	view.SecondaryLabel = localized("en", section.SecondaryLabel, section.SecondaryLabelEn)
 	view.LinkURL = refs.englishContentURL(section.LinkURL, englishFront)
 	view.SecondaryURL = refs.englishContentURL(section.SecondaryURL, englishFront)
 }
