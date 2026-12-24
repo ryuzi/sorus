@@ -511,11 +511,11 @@ func (s *Server) saveBaseURL(u string) error {
 	return nil
 }
 
-// errInvalidSiteURL は「公開サイトのURL」の入力が https://example.jp の形でないこと。画面に出す文言は呼び出し側が
+// errInvalidSiteURL は「公開サイトの URL」の入力が https://example.jp の形でないこと。画面に出す文言は呼び出し側が
 // 表示言語で用意する（publish_err_site_url）。
 var errInvalidSiteURL = errors.New("invalid public site URL")
 
-// normalizeSiteURL は「公開サイトのURL」の入力を検査し、末尾の / を除いて返す。
+// normalizeSiteURL は「公開サイトの URL」の入力を検査し、末尾の / を除いて返す。
 func normalizeSiteURL(raw string) (string, error) {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
 	u, err := url.Parse(raw)

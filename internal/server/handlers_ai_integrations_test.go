@@ -150,7 +150,7 @@ func TestRemoteSettingsPushFailsWithoutState(t *testing.T) {
 	adm := env.local.loggedIn(admin)
 	changeSetting(t, env.local.server, "site_name", "新聞部")
 	msg := pushRemoteSettings(t, adm, http.StatusBadGateway)
-	for _, want := range []string{"公開サーバーの応答を読み取れませんでした", "反映されたかどうか分かりません"} {
+	for _, want := range []string{"公開サーバーの応答を読み取れませんでした", "反映できたか確かめられませんでした"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("push message = %q, want it to contain %q", msg, want)
 		}

@@ -35,7 +35,7 @@ func TestPublishHeadlessSettingsSingleEntry(t *testing.T) {
 	}
 	expectContains(t, res.Body, `id="headless-back" href="/admin/publish"`, `id="headless-data"`, `id="headless-external"`,
 		"いつでも利用可能", "オフ（SORUS で表示中）", `href="/admin/settings/general#base_url"`,
-		"基本設定で公開サイトURLを設定する", `id="headless-preview-url"`)
+		"基本設定で公開サイトの URL を設定する", `id="headless-preview-url"`)
 	expectNotContains(t, res.Body, `id="publish-form"`, `id="publish-method-tabs"`)
 	nav := between(t, res.Body, `id="nav-publish"`, "</a>")
 	expectContains(t, nav, `aria-current="page"`)
@@ -76,7 +76,7 @@ func TestHeadlessRemoteTabLinksToCommonSettings(t *testing.T) {
 		res := c.get(path)
 		expectStatus(t, res, http.StatusOK)
 		markup := between(t, res.Body, `id="headless-entry"`, "</a>")
-		expectContains(t, markup, `href="`+entry+`"`, "外部サイトで表示中")
+		expectContains(t, markup, `href="`+entry+`"`, "自分のサイトで表示中")
 		expectNotContains(t, res.Body, `id="headless-form"`)
 		if card != "" && card != markup {
 			t.Errorf("headless entry markup differs on %s", path)
@@ -207,7 +207,7 @@ func TestHeadlessPageShowsReflectState(t *testing.T) {
 			t.Fatalf("reflect failed: %s", out.Error)
 		}
 		badge, data = page(t, c)
-		expectContains(t, badge, "オン（SORUS のページを停止中）")
+		expectContains(t, badge, "自分のサイトで表示中")
 		expectContains(t, data, open)
 
 		// オフに戻しても、反映するまで SORUS で表示中とは言わない。

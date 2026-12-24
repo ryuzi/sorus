@@ -286,7 +286,7 @@ type publishOutcome struct {
 	// ReplaceSite は Cloudflare Pages・Cloudflare Workers・Netlify へ初めて反映しようとしたら公開中のサイトがあった（フォルダでは
 	// トップページがすでにあった）ため、送らずに置き換えるかを尋ねているか（「置き換える」のボタンを出す）。
 	ReplaceSite bool `json:"replace_site,omitempty"`
-	// FixSiteURL は公開サイトURLが未設定・この PC 内のままで反映しなかったときの、「公開サイトのURL」の入力欄への
+	// FixSiteURL は公開サイトURLが未設定・この PC 内のままで反映しなかったときの、「公開サイトの URL」の入力欄への
 	// リンク（/admin/publish#<入力欄の id>）。
 	FixSiteURL string `json:"fix_site_url,omitempty"`
 	// Notify は「公開したら知らせる URL」へ知らせた結果（知らせなかったら nil。notifyAfterReflect）。同じ内容の日本語の文を
@@ -747,16 +747,16 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 }
 
 // siteURLMissing は、公開サイトURLが未設定・この PC 内のままのため反映しなかった結果を返す。公開先の種類に応じた
-// 「公開サイトのURL」の入力欄へのリンクを付ける。
+// 「公開サイトの URL」の入力欄へのリンクを付ける。
 func (s *Server) siteURLMissing(out publishOutcome, cfg publishConfig) publishOutcome {
 	base := strings.TrimSpace(s.getBaseURL())
 	if base == "" {
-		out.Message = "公開サイトのURLが入っていないため、サイトに反映していません。"
+		out.Message = "公開サイトの URL が入っていないため、サイトに反映していません。"
 	} else {
-		out.Message = "公開サイトのURLが「" + base + "」のままのため、サイトに反映していません。このパソコンの中でしか開けないアドレスです。"
+		out.Message = "公開サイトの URL が「" + base + "」のままのため、サイトに反映していません。この PC の中でしか開けないアドレスです。"
 	}
 	out.Details = append(out.Details,
-		"「公開先」の画面の「公開サイトのURL」に、読者がサイトを開くときのアドレス（例: https://media.example.jp）を入れて保存してから、もう一度「サイトに反映」を押してください。")
+		"「公開先」の画面の「公開サイトの URL」に、読者がサイトを開くときのアドレス（例: https://media.example.jp）を入れて保存してから、もう一度「サイトに反映」を押してください。")
 	field := "publish-server-site-url"
 	if cfg.Kind == publishKindS3 {
 		field = "publish-s3-site-url"

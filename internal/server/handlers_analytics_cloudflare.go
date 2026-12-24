@@ -3,7 +3,7 @@ package server
 // Cloudflare Web Analytics の数字を sorus に表示する（docs/specs/analytics-unify.md D5・D6・§3.3-2）。基本設定の
 // 「アクセス解析」で、アカウント分析の読み取りだけを許可した API トークン1つ（と、要ればアカウント ID）を保存すると、
 // ダッシュボード・記事一覧・編集画面がその数字を出す（出どころの選び方は analytics_sources.go）。どのサイトの数字かは、
-// 基本設定の「公開サイトURL」のホスト名で決める（計測タグは要らない。Cloudflare が自動で測れるため）。Cloudflare 固有の
+// 基本設定の「公開サイトの URL」のホスト名で決める（計測タグは要らない。Cloudflare が自動で測れるため）。Cloudflare 固有の
 // 問い合わせは internal/analytics/cloudflare.go に閉じ込め、ここでは設定の保存・接続テスト・記事との照合だけを行う。
 //
 // 秘密情報: API トークンは公開先の秘密情報と同じく settings に保存し、画面に出さない（空欄で保存すれば保存済みのものを
@@ -70,7 +70,7 @@ func (s *Server) cloudflareAnalyticsConfig() cloudflareAnalyticsConfig {
 	return cfg
 }
 
-// cloudflareAnalyticsHost は Cloudflare Web Analytics の数字を読む公開サイトのホスト名（基本設定の「公開サイトURL」。
+// cloudflareAnalyticsHost は Cloudflare Web Analytics の数字を読む公開サイトのホスト名（基本設定の「公開サイトの URL」。
 // 小文字・ポートなし）。公開サイトの URL が無い・この PC（localhost など）なら ""（公開サイトの URL を入れるよう伝える）。
 func (s *Server) cloudflareAnalyticsHost() string {
 	host := analytics.CloudflareHost(s.getSetting("base_url", s.getBaseURL()))
@@ -205,7 +205,7 @@ type cloudflareAnalyticsSettings struct {
 	// AccountID は保存済み（入力の誤りで表示し直すときは入力中）のアカウント ID。PublishAccountID は公開先
 	// （Cloudflare Pages・Workers）のアカウント ID で、AccountID が空のときに使う。
 	AccountID, PublishAccountID string
-	// Host は数字を読む公開サイトのホスト名（「公開サイトURL」から。無ければ ""）。
+	// Host は数字を読む公開サイトのホスト名（「公開サイトの URL」から。無ければ ""）。
 	Host string
 	// Test は「保存して接続テスト」の結果（押したときだけ）。
 	Test *cloudflareAnalyticsTest

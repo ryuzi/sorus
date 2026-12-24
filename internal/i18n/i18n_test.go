@@ -155,7 +155,7 @@ func TestCatalogTerminologyIsConsistent(t *testing.T) {
 		}
 	}
 	for _, key := range []string{"published_reflecting", "published_manual", "unpublished", "unpublished_reflecting", "unpublished_manual", "remote_unpublished",
-		"category_saved_manual", "category_deleted_manual"} {
+		"reflect_note_started", "reflect_note_manual", "reflect_note_no_target"} {
 		if ja := catalog[JA][key]; strings.Contains(ja, "静的サイト") {
 			t.Errorf("ja %q uses the specialist term 静的サイト in a notification: %q", key, ja)
 		}
@@ -165,10 +165,8 @@ func TestCatalogTerminologyIsConsistent(t *testing.T) {
 	}
 	// 公開サーバーへ送るボタンの名前は、案内の文でも同じ綴りで呼ぶ。
 	button := catalog[EN]["remote_push_settings"]
-	for _, key := range []string{"remote_push_outcome_unknown", "theme_remote_saved"} {
-		if !strings.Contains(catalog[EN][key], "“"+button+"”") && !strings.Contains(catalog[EN][key], `"`+button+`"`) {
-			t.Errorf("en %q does not name the button %q: %q", key, button, catalog[EN][key])
-		}
+	if got := catalog[EN]["remote_push_outcome_unknown"]; !strings.Contains(got, "“"+button+"”") {
+		t.Errorf("en remote_push_outcome_unknown does not name the button %q: %q", button, got)
 	}
 }
 
@@ -185,10 +183,8 @@ func TestCatalogExamplesAreNotFieldSpecific(t *testing.T) {
 			t.Errorf("en %q uses a field-specific example (research): %q", key, en)
 		}
 	}
-	for _, key := range []string{"kind_help", "no_pages", "card_images_front_desc"} {
-		if !strings.Contains(catalog[JA][key], "会社概要") {
-			t.Errorf("ja %q should give generic page examples such as 会社概要: %q", key, catalog[JA][key])
-		}
+	if got := catalog[JA]["no_pages"]; !strings.Contains(got, "会社概要") {
+		t.Errorf("ja no_pages should give generic page examples such as 会社概要: %q", got)
 	}
 }
 

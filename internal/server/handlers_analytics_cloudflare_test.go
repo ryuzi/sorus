@@ -245,7 +245,7 @@ func TestCloudflareAnalyticsSettingsSave(t *testing.T) {
 		`placeholder="保存済み（変えるときだけ入力）"`, `name="cf_analytics_account_id" type="text" value="`+cfTestAccount+`"`,
 		`id="cf-analytics-status"`, "接続済みです。", `name="cf_analytics_test" value="1" class="btn btn-secondary btn-sm">保存して接続テスト</button>`,
 		`name="cf_analytics_disconnect" value="1" class="btn btn-ghost btn-sm" data-confirm=`, "「＋トークンを作成」",
-		"権限で「アカウント分析」を検索して「読み取り」だけを許可したトークン", "この画面の上の「公開サイトURL」のドメイン")
+		"権限で「アカウント分析」を検索して「読み取り」だけを許可したトークン", "この画面の上の「公開サイトの URL」のドメイン")
 	expectNotContains(t, sec, "計測タグから", "Account Analytics: Read")
 
 	// トークンの欄が空なら、保存済みのトークンを使い続ける（アカウント ID は入力どおりにする）。
@@ -335,7 +335,7 @@ func TestCloudflareAnalyticsSettingsSection(t *testing.T) {
 	}
 }
 
-// どのサイトの数字かは「公開サイトURL」のホスト名で決める。計測タグが Cloudflare のものでなくても（無くても）接続済みに
+// どのサイトの数字かは「公開サイトの URL」のホスト名で決める。計測タグが Cloudflare のものでなくても（無くても）接続済みに
 // なり、公開サイトの URL が空・この PC なら、その欄に入れるよう案内する（Cloudflare の数字は出さない）。
 func TestCloudflareAnalyticsNeedsSiteURL(t *testing.T) {
 	t.Parallel()
@@ -359,7 +359,7 @@ func TestCloudflareAnalyticsNeedsSiteURL(t *testing.T) {
 		if err := upsertSetting(env.db, "base_url", siteURL); err != nil {
 			t.Fatal(err)
 		}
-		expectContains(t, status(), "この画面の上の「公開サイトURL」に、公開サイトの URL（例: https://media.example.jp）を入れてください。")
+		expectContains(t, status(), "この画面の上の「公開サイトの URL」に、公開サイトの URL（例: https://media.example.jp）を入れてください。")
 		if _, ok := env.server.cloudflareAnalyticsCandidate(); ok {
 			t.Errorf("site URL %q: Cloudflare must not be a candidate", siteURL)
 		}
@@ -511,13 +511,13 @@ func TestCloudflareAnalyticsConnectionTest(t *testing.T) {
 	calls := f.calls.Load()
 	noSiteURL := generalFormWithCloudflare("", cfTestAccount)
 	noSiteURL.Set("base_url", "")
-	expectContains(t, test(noSiteURL), "この画面の上の「公開サイトURL」に、公開サイトの URL（例: https://media.example.jp）を入れてください。")
+	expectContains(t, test(noSiteURL), "この画面の上の「公開サイトの URL」に、公開サイトの URL（例: https://media.example.jp）を入れてください。")
 	if _, ok := env.server.cloudflareAnalyticsCandidate(); ok {
 		t.Error("without the public site URL, Cloudflare must not be a candidate")
 	}
 	localSite := generalFormWithCloudflare("", cfTestAccount)
 	localSite.Set("base_url", "http://localhost:8080")
-	expectContains(t, test(localSite), "この画面の上の「公開サイトURL」に")
+	expectContains(t, test(localSite), "この画面の上の「公開サイトの URL」に")
 	noAccount := generalFormWithCloudflare("", "")
 	expectContains(t, test(noAccount), "アカウント ID を入れてください。")
 	disconnect := generalFormWithCloudflare("", cfTestAccount)

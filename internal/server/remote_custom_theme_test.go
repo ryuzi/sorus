@@ -421,7 +421,7 @@ func TestSyncSettingsThemeInstallFailureKeepsSettings(t *testing.T) {
 	expectStatus(t, res, http.StatusBadGateway)
 	// 公開サーバーの文言は出さず、結果コードの訳（5xx）と反映不明の案内で伝える。
 	msg := jsonMessage(t, res)
-	expectContains(t, msg, "公開サーバーでエラーが発生しました（500）", "分かりません")
+	expectContains(t, msg, "公開サーバーでエラーが発生しました（500）", "確かめられませんでした")
 	expectNotContains(t, msg, "配置できませんでした")
 	if got := optionalSetting(t, env.remote, "theme"); got != beforeTheme {
 		t.Errorf("remote theme = %q after a failed install, want %q", got, beforeTheme)
@@ -666,22 +666,22 @@ func TestRemotePushCustomThemeFailures(t *testing.T) {
 		{name: "server unreachable", closed: true, wantStatus: http.StatusBadGateway,
 			want: []string{"接続できませんでした", "公開サーバーの設定とテーマは変更していません。"}, flag: "not_sent"},
 		{name: "connection dropped after sending", settings: func(SyncRequest) (int, string) { return fakeDropConnection, "" },
-			wantStatus: http.StatusBadGateway, want: []string{"分かりません", "もう一度"}, flag: "outcome_unknown"},
+			wantStatus: http.StatusBadGateway, want: []string{"確かめられませんでした", "もう一度"}, flag: "outcome_unknown"},
 		{name: "generic server error", settings: func(SyncRequest) (int, string) {
 			return http.StatusInternalServerError, `{"message":"Internal Server Error"}`
 		},
-			wantStatus: http.StatusBadGateway, want: []string{"公開サーバーでエラーが発生しました（500）", "分かりません"},
+			wantStatus: http.StatusBadGateway, want: []string{"公開サーバーでエラーが発生しました（500）", "確かめられませんでした"},
 			notWant: []string{"Internal Server Error"}, flag: "outcome_unknown"},
 		{name: "proxy timeout", settings: func(SyncRequest) (int, string) { return http.StatusGatewayTimeout, `` },
-			wantStatus: http.StatusBadGateway, want: []string{"分かりません"}, flag: "outcome_unknown"},
+			wantStatus: http.StatusBadGateway, want: []string{"確かめられませんでした"}, flag: "outcome_unknown"},
 		{name: "server explains a failure", settings: func(SyncRequest) (int, string) {
 			return http.StatusInternalServerError, `{"message":"公開サーバーで独自テーマ「ペーパー」を配置できませんでした。設定とテーマは変更していません。もう一度お試しください"}`
-		}, wantStatus: http.StatusBadGateway, want: []string{"公開サーバーでエラーが発生しました（500）", "分かりません"},
+		}, wantStatus: http.StatusBadGateway, want: []string{"公開サーバーでエラーが発生しました（500）", "確かめられませんでした"},
 			notWant: []string{"配置できませんでした"}, flag: "outcome_unknown"},
 		{name: "server could not undo the replacement", settings: func(SyncRequest) (int, string) {
 			b, _ := json.Marshal(map[string]string{"message": syncThemeNotRestoredMessage("ペーパー", "独自テーマ「%s」を配置できず、前の版も元の場所に戻せませんでした。")})
 			return http.StatusInternalServerError, string(b)
-		}, wantStatus: http.StatusBadGateway, want: []string{"公開サーバーでエラーが発生しました（500）", "分かりません"},
+		}, wantStatus: http.StatusBadGateway, want: []string{"公開サーバーでエラーが発生しました（500）", "確かめられませんでした"},
 			notWant: []string{"前の版も元の場所に戻せませんでした", "公開サイトの見た目が崩れる"}, flag: "outcome_unknown"},
 		{name: "rejected", settings: func(SyncRequest) (int, string) {
 			return http.StatusUnprocessableEntity, `{"message":"独自テーマ「paper」の形式（theme.json・theme.css）が正しくないため、公開サーバーで受け付けませんでした"}`
@@ -690,7 +690,7 @@ func TestRemotePushCustomThemeFailures(t *testing.T) {
 		{name: "too large for the server", settings: func(SyncRequest) (int, string) { return http.StatusRequestEntityTooLarge, `` },
 			wantStatus: http.StatusBadGateway, want: []string{"大きすぎて", "プロキシ", "公開サーバーの設定とテーマは変更されていません"}, flag: "not_sent"},
 		{name: "unreadable success", settings: func(SyncRequest) (int, string) { return http.StatusOK, `{"hello":"world"}` },
-			wantStatus: http.StatusBadGateway, want: []string{"分かりません"}, flag: "outcome_unknown"},
+			wantStatus: http.StatusBadGateway, want: []string{"確かめられませんでした"}, flag: "outcome_unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			local, _ := newCustomThemeEnv(t, func(dir string) { writeTestTheme(t, dir, "paper", "ペーパー") })

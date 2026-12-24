@@ -1060,7 +1060,7 @@ func TestRemoteMaintenancePageDownload(t *testing.T) {
 	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"blog"}}), "/admin/settings/theme")
 	adm.useEnglish()
 	expectDownloadedMaintenance(t, adm.get(download), maintenanceSourceDefault, `<html lang="en">`)
-	expectContains(t, adm.get(operationsPagePath).Body, "Download the current maintenance page", `download="maintenance.html"`)
+	expectContains(t, adm.get(operationsPagePath).Body, "Download this page", `download="maintenance.html"`)
 
 	if st := env.remote.getMaintenance(env.remote.token("check", auth.RoleAdmin)); st.Enabled ||
 		(st.Page != nil && st.Page.Kind == SyncMaintenancePageCustom) {

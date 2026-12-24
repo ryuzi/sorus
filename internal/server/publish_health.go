@@ -221,13 +221,13 @@ func publishHealthTarget(ctx context.Context, base string, client *http.Client, 
 	result := publishHealthStatus{State: "error"}
 	u, err := url.Parse(base)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		result.Message = "公開サイトのURLを設定してください。"
+		result.Message = "公開サイトの URL を設定してください。"
 		result.MessageKey = "publish_health_unconfigured"
 		return nil, nil, result, false
 	}
 	if client == nil {
 		if _, err := dialer.resolve(ctx, u.Hostname()); errors.Is(err, errNonPublicTarget) {
-			result.Message = "公開サイトのURLは、インターネットから見られるアドレスを設定してください。"
+			result.Message = "公開サイトの URL は、インターネットから見られるアドレスを設定してください。"
 			result.MessageKey = "publish_health_private_target"
 			return nil, nil, result, false
 		} else if err != nil {

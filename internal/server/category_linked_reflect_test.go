@@ -38,8 +38,7 @@ func TestCategoryChangesReflectLinkedCategory(t *testing.T) {
 		if name == "" {
 			values = nil // 削除は入力を送らない。
 		}
-		loc := expectRedirect(t, ed.postForm(path, values), categorySettingsPath)
-		expectFlash(t, loc, flash)
+		expectRedirect(t, ed.postForm(path, values), categorySettingsPath+"?flash="+flash+"&reflect="+flashPublishedReflecting)
 		if got := waitReflectDone(t, env.server); !got.OK {
 			t.Fatalf("reflect: %+v", got)
 		}
@@ -54,24 +53,24 @@ func TestCategoryChangesReflectLinkedCategory(t *testing.T) {
 	}
 
 	// URL の項目がリンクするスラッグで作る。
-	change(t, categorySettingsPath, "これから", "later", "category_created_reflecting")
+	change(t, categorySettingsPath, "これから", "later", "category_created")
 	if page("later") == "" {
 		t.Error("linked new category was not exported")
 	}
 	// メニューの項目が指すスラッグで作り、改名する。
-	change(t, categorySettingsPath, "準備中", "soon", "category_created_reflecting")
-	change(t, idPath(t, "soon", "edit"), "まもなく", "soon", "category_saved_reflecting")
+	change(t, categorySettingsPath, "準備中", "soon", "category_created")
+	change(t, idPath(t, "soon", "edit"), "まもなく", "soon", "category_saved")
 	if !strings.Contains(page("soon"), "まもなく") {
 		t.Error("renamed linked category was not reflected")
 	}
 	// リンクされたスラッグに付けるときも反映する。
-	change(t, idPath(t, "soon", "delete"), "", "", "category_deleted_reflecting")
+	change(t, idPath(t, "soon", "delete"), "", "", "category_deleted")
 	expectRedirect(t, ed.postForm(categorySettingsPath, categoryValues("まもなく", "moved", "")), categorySettingsPath+"?flash=category_created")
-	change(t, idPath(t, "moved", "edit"), "まもなく", "soon", "category_saved_reflecting")
+	change(t, idPath(t, "moved", "edit"), "まもなく", "soon", "category_saved")
 	if !strings.Contains(page("soon"), "まもなく") {
 		t.Error("category moved to the linked slug was not exported")
 	}
-	change(t, idPath(t, "soon", "delete"), "", "", "category_deleted_reflecting")
+	change(t, idPath(t, "soon", "delete"), "", "", "category_deleted")
 	if page("soon") != "" {
 		t.Error("deleted linked category page remains")
 	}

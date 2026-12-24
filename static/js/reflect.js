@@ -219,7 +219,7 @@
   }
 
   // focusFromHash は、アドレスの # が入力欄（例: #publish-folder-site-url）を指していれば、その欄に移って選ぶ。
-  // 反映の結果の「「公開サイトのURL」を入力する」から来たときに使う。
+  // 反映の結果の「「公開サイトの URL」を入力する」から来たときに使う。
   function focusFromHash() {
     var id = location.hash.slice(1);
     var input = id && document.getElementById(id);

@@ -79,11 +79,10 @@
           <div class="headless-card-header">
             <div>
               <h2 id="headless-external-title" class="text-base font-semibold text-neutral-900">{{.T "headless_external_title"}}</h2>
-              <p class="mt-1 text-sm text-neutral-600">{{.T "headless_external_mode"}}</p>
             </div>
             <span id="headless-external-status" class="settings-status{{if $v.ExternalSaved}} settings-status-external{{end}}">
               {{- if $v.ExternalSaved -}}
-                {{- if $v.Waiting}}{{.T "headless_external_on_state" (.T $v.Waiting)}}{{else}}{{.T "headless_external_status_on"}}{{end -}}
+                {{- if $v.Waiting}}{{.T "headless_external_on_state" (.T $v.Waiting)}}{{else}}{{.T "headless_external_on"}}{{end -}}
               {{- else if or (not $v.Waiting) (eq $v.Waiting "headless_waiting_local") -}}
                 {{- .T "headless_external_status_off" -}}
               {{- else -}}
@@ -116,7 +115,7 @@
             <dt>{{.T "headless_impact_paused"}}</dt>
             <dd>{{.T "headless_impact_pages"}}</dd>
             <dt>{{.T "headless_impact_available"}}</dt>
-            <dd>{{.T "headless_impact_data" "/api-data/*"}}</dd>
+            <dd>{{.T "headless_impact_data"}}</dd>
           </dl>
         </section>
 

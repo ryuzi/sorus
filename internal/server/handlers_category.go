@@ -29,16 +29,8 @@ func init() {
 	if !slices.Contains(pageNames, "settings_category_edit") {
 		pageNames = append(pageNames, "settings_category_edit")
 	}
-	// 通知の文言は辞書（internal/i18n）の同じ名前のキーから表示言語で引く（registerFlash）。公開サイトに出ているカテゴリ
-	// （categoryOnPublicSite）の追加・保存・削除は、サイトへの反映の結果（categoryReflectFlash）を付けた通知にする。
-	registerFlash(categoryFlashKeys...)
-}
-
-// categoryFlashKeys はカテゴリの設定が出す通知のキー。
-var categoryFlashKeys = []string{
-	"category_created", "category_created_reflecting", "category_created_manual", "category_created_no_target",
-	"category_saved", "category_saved_reflecting", "category_saved_manual", "category_saved_no_target",
-	"category_deleted", "category_deleted_reflecting", "category_deleted_manual", "category_deleted_no_target",
+	// 公開サイトに出ているカテゴリ（categoryOnPublicSite）の追加・保存・削除は、サイトへの反映の状態（flashReflectNotes）も続けて伝える。
+	registerFlash("category_created", "category_saved", "category_deleted")
 }
 
 type managedCategory struct {
@@ -132,7 +124,7 @@ func (s *Server) handleCategoryCreate(c echo.Context) error {
 	}
 	flash := "category_created"
 	if onSite {
-		flash = categoryReflectFlash(flash, s.reflectAfterPublish())
+		flash += "&reflect=" + s.reflectAfterPublish()
 	}
 	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+flash)
 }
@@ -247,7 +239,7 @@ func (s *Server) handleCategorySave(c echo.Context) error {
 	}
 	flash := "category_saved"
 	if wasOnSite || onSite {
-		flash = categoryReflectFlash(flash, s.reflectAfterPublish())
+		flash += "&reflect=" + s.reflectAfterPublish()
 	}
 	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+flash)
 }
@@ -332,22 +324,9 @@ func (s *Server) handleCategoryDelete(c echo.Context) error {
 	}
 	flash := "category_deleted"
 	if wasOnSite {
-		flash = categoryReflectFlash(flash, s.reflectAfterPublish())
+		flash += "&reflect=" + s.reflectAfterPublish()
 	}
 	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+flash)
-}
-
-func categoryReflectFlash(base, result string) string {
-	switch result {
-	case flashPublishedReflecting:
-		return base + "_reflecting"
-	case flashPublishedManual:
-		return base + "_manual"
-	case flashPublishedNoTarget:
-		return base + "_no_target"
-	default:
-		return base
-	}
 }
 
 // editableCategory は URL の ID のカテゴリを返す。この PC で変えられないカテゴリ（lockedCategories）なら断る。

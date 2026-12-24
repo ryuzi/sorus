@@ -295,7 +295,7 @@ func TestRemoteSettingsPushStructure(t *testing.T) {
 			Message string `json:"message"`
 		}
 		expectStatus(t, env.local.loggedIn(admin).postJSON("/admin/remote/settings/push", nil, &out), http.StatusBadGateway)
-		for _, want := range []string{"公開サーバーの応答を読み取れませんでした", "反映されたかどうか分かりません"} {
+		for _, want := range []string{"公開サーバーの応答を読み取れませんでした", "反映できたか確かめられませんでした"} {
 			if !strings.Contains(out.Message, want) {
 				t.Errorf("message = %q, want it to contain %q", out.Message, want)
 			}

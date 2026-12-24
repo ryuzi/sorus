@@ -373,6 +373,9 @@ func (s *Server) renderPage(c echo.Context, code int, name, title string, data a
 	}
 	if key, ok := flashKeys[flash]; ok {
 		p.Flash = i18n.Translate(string(lang), key)
+		if note, ok := flashReflectNotes[c.QueryParam("reflect")]; ok {
+			p.Flash += i18n.Translate(string(lang), note)
+		}
 	}
 	p.FaviconURL, p.FaviconType = s.layoutFavicon()
 	p.User, _ = auth.UserFromContext(c)
@@ -414,6 +417,13 @@ var flashErrorKeys = map[string]bool{
 // flashKeys は通知のキーから、表示言語の文言を引く辞書のキーへの対応（registerFlash は同じ名前のキーを入れる）。
 // token_created は ?flash= では受け付けず、トークンを発行した画面が renderPage へ直接渡す。
 var flashKeys = map[string]string{"token_created": "token_created"}
+
+// flashReflectNotes は、?reflect=（reflectAfterPublish の結果）から、通知に続けて出す反映の状態の文を引く辞書のキーへの対応。
+var flashReflectNotes = map[string]string{
+	flashPublishedReflecting: "reflect_note_started",
+	flashPublishedManual:     "reflect_note_manual",
+	flashPublishedNoTarget:   "reflect_note_no_target",
+}
 
 // langCookieContextKey は、要求を受けたサイトの表示言語の Cookie の名前（auth.CookieNames の Lang）を
 // echo.Context に入れるキー。Server.routes が要求ごとに入れる。

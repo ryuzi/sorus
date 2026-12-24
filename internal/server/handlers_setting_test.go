@@ -774,7 +774,7 @@ func TestGeneralSettingsBaseURLValidation(t *testing.T) {
 			form.Set("base_url", bad)
 			res := adm.postForm("/admin/settings/general", form)
 			expectStatus(t, res, http.StatusUnprocessableEntity)
-			expectContains(t, res.Body, "「公開サイトのURL」は https://example.jp の形で入力してください")
+			expectContains(t, res.Body, "「公開サイトの URL」は https://example.jp の形で入力してください")
 		})
 	}
 
@@ -1007,10 +1007,10 @@ func TestThemeAppearanceExternalDisplay(t *testing.T) {
 	res = adm.get("/admin/settings/theme")
 	expectStatus(t, res, http.StatusOK)
 	status := between(t, res.Body, `id="theme-external-status"`, "</section>")
-	expectContains(t, status, "自分のサイトで表示中（外部表示）", testReaderSite,
-		`href="/admin/publish/headless"`, "外部表示の設定を開く")
+	expectContains(t, status, "自分のサイトで表示中", testReaderSite,
+		`href="/admin/publish/headless"`, "「ほかのサイトやアプリで使う」を開く")
 	settings := between(t, res.Body, `<details id="theme-sorus-settings"`, "</summary>")
-	expectContains(t, settings, "今は外部サイトで表示中のため使われていません")
+	expectContains(t, settings, "自分のサイトで表示中のため使われていません")
 	expectContains(t, res.Body, `id="card-images-form"`, `id="theme-install-details"`)
 	saved := adm.get("/admin/settings/theme?flash=theme_saved")
 	expectContains(t, saved.Body, "テーマを保存しました")
@@ -1019,7 +1019,7 @@ func TestThemeAppearanceExternalDisplay(t *testing.T) {
 	res = adm.get("/admin/settings/structure")
 	expectStatus(t, res, http.StatusOK)
 	badge := between(t, res.Body, `id="structure-external-status"`, "</p>")
-	expectContains(t, badge, "外部サイト用データ", "/api-data/site.json", "に反映されます")
+	expectContains(t, badge, "自分のサイトで使うデータに入ります")
 }
 
 func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {

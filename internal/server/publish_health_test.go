@@ -78,7 +78,7 @@ func TestPublishHealthCheckHandlerPersistsResult(t *testing.T) {
 		t.Fatalf("saved health status = %+v", got)
 	}
 	page := c.get("/admin/publish").Body
-	expectContains(t, page, `id="publish-health"`, "公開状態を確認", "公開サイトのURLは、インターネットから見られるアドレスを設定してください。")
+	expectContains(t, page, `id="publish-health"`, "公開状態を確認", "公開サイトの URL は、インターネットから見られるアドレスを設定してください。")
 }
 
 func TestRunPublishHealthCheckRejectsInvalidURL(t *testing.T) {

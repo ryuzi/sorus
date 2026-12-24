@@ -853,7 +853,7 @@ func TestReflectRequiresPublicSiteURL(t *testing.T) {
 		if got.OK {
 			t.Fatalf("reflect with base URL %q = %+v, want a refusal", base, got)
 		}
-		expectContains(t, got.Message, "公開サイトのURL", "反映していません")
+		expectContains(t, got.Message, "公開サイトの URL", "反映していません")
 		if got.FixSiteURL != "/admin/publish#publish-folder-site-url" || got.Folder != "" {
 			t.Errorf("fix link = %q, folder = %q", got.FixSiteURL, got.Folder)
 		}
@@ -861,7 +861,7 @@ func TestReflectRequiresPublicSiteURL(t *testing.T) {
 			t.Fatalf("base URL %q: export folder written: %v", base, err)
 		}
 	}
-	expectContains(t, c.get("/admin/publish").Body, `href="/admin/publish#publish-folder-site-url"`, "「公開サイトのURL」を入力する")
+	expectContains(t, c.get("/admin/publish").Body, `href="/admin/publish#publish-folder-site-url"`, "「公開サイトの URL」を入力する")
 	expectContains(t, c.get("/admin/publish/panel").Body, `href="/admin/publish#publish-folder-site-url"`)
 
 	saveFolderDestination(t, c, out)
