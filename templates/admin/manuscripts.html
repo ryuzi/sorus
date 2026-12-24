@@ -10,7 +10,7 @@
   <section id="manuscript-join-guide" class="rounded-xl border border-neutral-200 bg-white p-6 shadow-sm" aria-labelledby="manuscript-join-guide-title">
     <h2 id="manuscript-join-guide-title" class="text-base font-semibold text-neutral-900">{{$.T "manuscripts_join_a_publish_server_to"}}</h2>
     <p class="mt-2 flex items-center text-sm text-neutral-600">{{$.T "manuscripts_join_with_an_invite_code"}}<span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$.T "help_show"}}">?</button><span class="help-tip-pop" hidden>{{$.T "manuscripts_after_you_get_an_editor"}}</span></span></p>
-    {{if $.User.HasRole "admin"}}<a href="/admin/settings/remote" id="manuscript-join-link" class="btn btn-primary btn-md mt-4">{{$.T "analytics_option_server_link"}}</a>{{end}}
+    {{if $.User.HasRole "admin"}}<a href="/admin/settings/remote" id="manuscript-join-link" class="btn btn-primary btn-md mt-4">{{$.T "settings_operations_open_public_server_settings"}}</a>{{end}}
   </section>
   {{else}}
   {{/* 校閲待ち・下書きの「届いた原稿」と、公開済みの記事のタブ。公開済みタブの中身は manuscript.js が描く。 */}}
