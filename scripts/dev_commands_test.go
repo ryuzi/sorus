@@ -220,18 +220,17 @@ func TestMakefileTargetsRunMainPackage(t *testing.T) {
 }
 
 // 利用者が読む現行の文書は、main パッケージ全体を実行するコマンド例（go run .）を載せる。
-// development_spec.md は保護された仕様書、roadmap.md は当時の記録なので対象外。
+// development_spec.md は保護された仕様書なので対象外。
 func TestCurrentDocsDoNotRunSingleMainFile(t *testing.T) {
 	docs, err := filepath.Glob(filepath.Join("..", "docs", "*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	docs = append(docs, filepath.Join("..", "README.md"))
-	historical := map[string]bool{"development_spec.md": true, "roadmap.md": true}
 	bad := regexp.MustCompile(`go run main\.go`)
 	checked := 0
 	for _, path := range docs {
-		if historical[filepath.Base(path)] {
+		if filepath.Base(path) == "development_spec.md" {
 			continue
 		}
 		data, err := os.ReadFile(path)

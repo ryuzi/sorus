@@ -18,8 +18,7 @@ flowchart TD
     C --> C3["theme_base_css.md"]
     D --> D1["principles.md"]
     D --> D2["decisions.md"]
-    E --> E1["roadmap.md"]
-    E --> E2["development_spec.md"]
+    E --> E1["development_spec.md"]
 ```
 
 ## 1. 使う
@@ -62,7 +61,6 @@ flowchart TD
 
 現在の機能や方針の正本ではありません。
 
-* [開発ロードマップ (roadmap.md)](roadmap.md): 現在の情報の入口と、v0.2.6 までの初期ロードマップの履歴
 * [初期要件定義書 (development_spec.md)](development_spec.md): プロジェクト立ち上げ時の初期要件（変更しない記録）
 
 ## 変更時の更新先

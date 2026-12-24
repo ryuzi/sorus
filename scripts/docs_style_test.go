@@ -34,6 +34,7 @@ var removedGuides = []string{
 	"decoupled_sync_guide.md",
 	"operations_guide.md",
 	"wordpress_migration_guide.md",
+	"roadmap.md",
 }
 
 var requiredDocs = []string{
@@ -41,7 +42,6 @@ var requiredDocs = []string{
 	"docs/README.md",
 	"docs/principles.md",
 	"docs/decisions.md",
-	"docs/roadmap.md",
 	"docs/developer_guide.md",
 	"docs/contracts/headless-cms.md",
 	"docs/theme_development_spec.md",
