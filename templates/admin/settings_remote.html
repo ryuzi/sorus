@@ -12,7 +12,6 @@
        最初に目に入る位置には主な操作（いまの接続・一括同期・招待）だけを置き、参加し直す・URL とトークンの直接入力・接続の解除は
        最下部の「接続・設定の管理」（#remote-manage）に収める。未接続のときは、参加（招待コードの貼り付け）が主な操作になる。 */}}
   {{template "publish_method_banner" $}}
-  {{template "headless_entry" $}}
 
   {{if and $d.HasToken $d.ServerHost}}
   <section id="remote-connection" class="mb-6 rounded-xl border border-neutral-200 bg-white p-6 shadow-sm" aria-labelledby="remote-connection-title">
@@ -128,6 +127,8 @@
     {{$.THtml "settings_remote_ops_note"}}
   </p>
   {{end}}
+
+  {{template "headless_entry" $}}
 
   {{if $d.HasToken}}
   {{/* 接続の管理（参加し直す・URL とトークンの直接入力・接続の解除）。ふだんは閉じておき、参加し直しや詳細設定の保存に失敗した

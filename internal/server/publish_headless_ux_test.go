@@ -19,6 +19,9 @@ func TestPublishHeadlessSettingsSingleEntry(t *testing.T) {
 	tabs := between(t, res.Body, `id="publish-method-tabs"`, "</nav>")
 	expectNotContains(t, tabs, entry)
 	expectContains(t, res.Body, `id="headless-entry" href="`+entry+`"`)
+	if indexOf(t, res.Body, `id="headless-entry"`) < indexOf(t, res.Body, `id="publish-form"`) {
+		t.Error("headless entry should come after choosing a destination")
+	}
 	expectNotContains(t, res.Body, `id="headless-form"`)
 
 	res = c.get("/admin/publish?section=headless")
@@ -40,11 +43,9 @@ func TestPublishHeadlessSettingsSingleEntry(t *testing.T) {
 	publishLink := between(t, settingsNav, `href="/admin/publish"`, "</a>")
 	expectContains(t, publishLink, `aria-current="page"`)
 
-	expectContains(t, c.get("/admin/settings").Body, `href="`+entry+`"`, "ほかのサイトやアプリで使う")
+	expectNotContains(t, c.get("/admin/settings").Body, entry)
 	for _, user := range []testUser{chief, studentA} {
-		member := env.loggedIn(user)
-		expectNotContains(t, member.get("/admin/settings").Body, entry)
-		expectStatus(t, member.get(entry), http.StatusForbidden)
+		expectStatus(t, env.loggedIn(user).get(entry), http.StatusForbidden)
 	}
 }
 

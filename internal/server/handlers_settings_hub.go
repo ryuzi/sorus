@@ -34,7 +34,6 @@ func (s *Server) registerSettingsHubRoutes(authed *echo.Group) {
 // settingsHubCard は設定の入口に並べる1項目。Desc は1行の説明。
 type settingsHubCard struct {
 	Href, ID, Label, Desc string
-	LinkHref, LinkLabel   string
 }
 
 // settingsHubData は設定の入口に表示する項目。
@@ -52,9 +51,6 @@ func settingsHubFor(u *auth.User, hasSites, operations, siteReadOnly bool, lang 
 	admin := u.HasRole(auth.RoleAdmin)
 	var d settingsHubData
 	if admin {
-		publishing := card("/admin/publish", "hub-publish", "settings_nav_publish", "hub_publish_section_desc")
-		publishing.LinkHref = headlessSettingsURL
-		publishing.LinkLabel = translateOr(lang, "headless_title")
 		generalDesc := "hub_general_desc"
 		if siteReadOnly {
 			generalDesc = "general_settings_intro_local"
@@ -64,7 +60,7 @@ func settingsHubFor(u *auth.User, hasSites, operations, siteReadOnly bool, lang 
 			card("/admin/settings/theme", "hub-appearance", "settings_nav_appearance", "hub_appearance_desc"),
 			// 公開方法は「公開サーバー」か「静的サイト」のどちらか1つなので、入口も「公開先」1枚にまとめる。
 			// 公開サーバーの画面（/admin/settings/remote）へは「公開先」から進む（handlePublishPage）。
-			publishing,
+			card("/admin/publish", "hub-publish", "settings_nav_publish", "hub_publish_section_desc"),
 			// 管理者の「AI」カードは、AI 機能が OFF の間も表示する。
 			card(aiSettingsPath, "hub-ai", "settings_nav_ai_section", "hub_ai_section_desc"))
 		// 「サイト運用」（閲覧制限・メンテナンス表示）は、公開サーバーに管理者の招待で接続しているあいだだけ並べる（canPushSettings。

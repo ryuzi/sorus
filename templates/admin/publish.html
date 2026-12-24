@@ -12,7 +12,6 @@
        方式はこのタブだけで選ぶ（この画面はすでに「静的サイト」のタブなので、画面の中で方式の2択を重ねて出さない）。
        最初に目に入る位置には主な操作（サイトに反映）だけを置き、設定の削除は最下部の「接続・設定の管理」（#publish-manage）に収める。 */}}
   {{template "publish_method_banner" $}}
-  {{template "headless_entry" $}}
 
   {{with $d.Errors}}
   <div id="publish-errors" class="notice notice-error mb-6" role="alert">
@@ -330,6 +329,8 @@
     {{template "publish_kind_cards" $}}
     </details>{{end}}
   </form>
+
+  {{template "headless_entry" $}}
 
   {{if $d.Configured}}
   <details id="publish-manage" class="publish-manage">
