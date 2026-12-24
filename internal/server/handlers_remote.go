@@ -1725,41 +1725,6 @@ func (s *Server) fetchOwnRemoteArticles(ctx context.Context, cfg remoteConfig) (
 	return own, nil
 }
 
-// recoverRemoteCheckouts は remote_checkouts を記録する前の版でこの PC が付けた印を補う。
-// 共有の招待でも利用者が読める記事に限り、同時にほかの利用者が引き継いだ印も上書きしない。
-func (s *Server) recoverRemoteCheckouts(ctx context.Context, cfg remoteConfig, user *auth.User, own []SyncPendingArticle) {
-	if len(own) == 0 {
-		return
-	}
-	clientID := s.remoteClientID(ctx)
-	items, err := remoteCheckoutsIn(ctx, s.db)
-	if err != nil || clientID == "" {
-		return
-	}
-	missing := make(map[string]remoteCheckout)
-	for i := range own {
-		p := &own[i]
-		if p.CheckedOutClient != clientID || items[p.ID].UserID != "" || !s.remoteReadableBy(user, cfg, p) {
-			continue
-		}
-		at := s.now()
-		if p.CheckedOutAt != nil {
-			at = *p.CheckedOutAt
-		}
-		missing[p.ID] = remoteCheckout{UserID: user.ID, At: at.UTC()}
-	}
-	if len(missing) == 0 {
-		return
-	}
-	s.editRemoteCheckouts(ctx, cfg, func(items map[string]remoteCheckout) {
-		for id, co := range missing {
-			if items[id].UserID == "" {
-				items[id] = co
-			}
-		}
-	})
-}
-
 // --- この PC の編集中の印 ---
 //
 // 公開サーバーの記事にこの PC が付けた編集中の印（チェックアウト。受け取り・「引き継ぐ」・編集画面を開いたとき）を、settings の

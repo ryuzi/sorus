@@ -680,7 +680,6 @@ func (s *Server) refreshArticleList(ctx context.Context, user *auth.User, opts l
 			return
 		}
 		own, err := s.fetchOwnRemoteArticles(ctx, cfg)
-		s.recoverRemoteCheckouts(ctx, cfg, user, own)
 		r := pendingResult{err: err}
 		for i := range own {
 			if syncArticleIDPattern.MatchString(own[i].ID) {

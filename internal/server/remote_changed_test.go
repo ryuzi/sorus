@@ -104,7 +104,7 @@ func TestArticleListOfPreviousServerIsNotUsed(t *testing.T) {
 			changeConnectionOn(t, e, SyncActionFetchPublished, otherInvitation(e))
 		}},
 		"while checking a withdrawn article": {change: during(SyncActionPullArticle)},
-		"after aligning the settings":        {change: afterWrite(`UPDATE ON remote_settings`), tidied: true},
+		"after aligning the settings":        {change: afterWrite(`INSERT ON remote_settings`), tidied: true},
 		"after the first article":            {change: afterWrite(`UPDATE OF title ON articles`), tidied: true, received: true},
 	} {
 		t.Run(name, func(t *testing.T) {
