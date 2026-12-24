@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,28 +15,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
-	"sorus/internal/database"
-	"sorus/internal/image"
 	"sorus/internal/markdown"
 )
 
 // フォトギャラリーの画像の反映（sync_media の送信側。受信側は handlers_sync_media.go）。公開サイトのギャラリー（トップページの
 // ギャラリー・本文の :::gallery）はタグで media の行を引くため、「公開サーバーへ反映する」と記事の直接公開のときに、
-// そのタグの付いたメディアライブラリの画像の記録と画像ファイルを公開サーバーへ送る。
+// そのタグの付いたメディアライブラリの画像のうち、公開サーバーに無いものの記録と画像ファイルを送る。説明（代替テキスト・キャプション・
+// タグ）の変更は、設定・カテゴリと同じ決まりで、変えた項目だけを送る（media_descriptions.go）。
 //
 // 逆向きに、公開サーバーのメディアライブラリ（AI アプリが公開サーバーで登録した画像など）をこの PC に取り込み（fetch_media。
 // SyncMediaFromRemote）、この PC で消した画像を公開サーバーからも消す（delete_media。sendMediaTombstones）。
-//
-// この PC で変えた説明（代替テキスト・キャプション・タグ。local_dirty_meta）は、読者に見えるかで送り方を分ける:
-//   - タグの付いた画像はフォトギャラリーに出るため、「サイトに反映」と記事の直接公開のときに送る（pushRemoteMedia）。
-//   - タグの無い画像（この PC でも公開サーバーでも）は読者に見えないため、メディアライブラリの取り込みのときに送る
-//     （sendRemoteMediaMeta）。
-//
-// docs/specs/media-sync-ux.md §2.1。
 
 const (
 	// maxRemoteMediaItems は記事の直接公開で送る画像の記録の上限。タグごとに新しい順に数える
@@ -48,31 +42,21 @@ const (
 
 // remoteMediaResult はギャラリーの画像の反映の結果。
 type remoteMediaResult struct {
-	// Records は公開サーバーに保存した（または同じ内容で保存済みだった）記録の数。
+	// Records は公開サーバーにあると確かめた（この反映で登録したものを含む）画像の数。
 	Records int
 	// Files は公開サーバーに無かったため送った画像ファイルの数。
 	Files int
-	// Untagged は公開サーバーで、このPCでタグを外した（または削除した）ためにタグを外した画像の数。
-	Untagged int
 }
 
-// remoteGalleryTags は設定反映・一括同期で画像を送るギャラリーのタグを返す。トップページのフォトギャラリーの
-// タグ frontTags を先頭に、公開中の記事の本文の :::gallery のタグを続ける（重複なし・maxSyncMediaTags 個まで）。
-// 記事の :::gallery も公開サーバーの media をタグで引くため、メディアライブラリでタグを変えたことを、記事を公開し直さずに
-// 反映できるようにする。
-func (s *Server) remoteGalleryTags(ctx context.Context, frontTags []string) ([]string, error) {
-	tags := slices.Clone(frontTags)
-	var bodies []string
-	if err := s.db.SelectContext(ctx, &bodies, `SELECT a.content_markdown FROM articles a WHERE `+publishedCondition+`
-			AND instr(a.content_markdown, ':::gallery') > 0 ORDER BY a.published_at DESC, a.id`,
-		article.StatusPublished, s.now().UTC()); err != nil {
-		return nil, fmt.Errorf("server: remote media: list gallery articles: %w", err)
+// remoteGalleryTags は、公開サイトのギャラリーが使うタグ（トップページのギャラリーと、公開中の記事の本文の :::gallery）を返す。
+func (s *Server) remoteGalleryTags(ctx context.Context) ([]string, error) {
+	tags := frontSectionGalleryTags(s.loadSiteStructure(ctx).FrontSections)
+	bodies, err := s.galleryArticleBodies(ctx)
+	if err != nil {
+		return nil, err
 	}
 	for _, body := range bodies {
 		for _, tag := range galleryTagsIn(body) {
-			if len(tags) >= maxSyncMediaTags {
-				return tags, nil
-			}
 			if !slices.Contains(tags, tag) {
 				tags = append(tags, tag)
 			}
@@ -81,36 +65,22 @@ func (s *Server) remoteGalleryTags(ctx context.Context, frontTags []string) ([]s
 	return tags, nil
 }
 
-// remoteTagMediaIDs は tags のタグごとに、いまそのタグが付いているメディアライブラリの画像の ID をすべて返す
-// （sync_media の TagMediaIDs）。公開サーバーはこの一覧に無い画像からタグを外すため、送る記録の上限（maxRemoteMediaItems）
-// や画像ファイルの有無にかかわらず全部を並べる。公開サーバーが受け取れない形のタグ、画像が maxSyncMediaTagIDs 枚を
-// 超えるタグは、タグを外す対象にしない（一覧に含めない）。
-func (s *Server) remoteTagMediaIDs(ctx context.Context, tags []string) (map[string][]string, error) {
-	out := map[string][]string{}
-	for _, tag := range tags {
-		if !validSyncMediaTag(tag) || len(out) >= maxSyncMediaTags {
-			continue
-		}
-		if _, done := out[tag]; done {
-			continue
-		}
-		var ids []string
-		if err := s.db.SelectContext(ctx, &ids, `SELECT id FROM media m
-			WHERE `+mediaTagMatchSQL+`
-			ORDER BY `+mediaSortOrders[mediaSortTakenDesc]+` LIMIT ?`, mediaTagMatchArg(tag), maxSyncMediaTagIDs+1); err != nil {
-			return nil, fmt.Errorf("server: remote media: ids of %q: %w", tag, err)
-		}
-		if len(ids) > maxSyncMediaTagIDs {
-			continue
-		}
-		// 公開サーバーが受け取れない形の ID の画像は、公開サーバーにも無い（normalizeSyncMedia が断る）。
-		out[tag] = slices.DeleteFunc(ids, func(id string) bool { return !syncArticleIDPattern.MatchString(id) })
+// galleryBodiesQuery は galleryArticleBodies が読む行。instr の条件は、ほかの記事の本文を読まないための索引（idx_articles_gallery。
+// schemaV27）と同じ形にする。
+const galleryBodiesQuery = `SELECT a.content_markdown FROM articles a WHERE ` + publishedCondition + `
+	AND instr(a.content_markdown, ':::gallery') > 0 ORDER BY a.published_at DESC, a.id`
+
+// galleryArticleBodies は、読者に見える記事・固定ページのうち、:::gallery を使うものの本文を返す。
+func (s *Server) galleryArticleBodies(ctx context.Context) ([]string, error) {
+	var bodies []string
+	if err := s.db.SelectContext(ctx, &bodies, galleryBodiesQuery, article.StatusPublished, s.nowFor(ctx)); err != nil {
+		return nil, fmt.Errorf("server: list gallery articles: %w", err)
 	}
-	return out, nil
+	return bodies, nil
 }
 
-// galleryTagsIn は Markdown の本文が :::gallery で使うタグを、出現順・重複なしで返す。公開サイトと同じパーサーで
-// 読むため、コードブロックの中の記法などは含まない。
+// galleryTagsIn は Markdown の本文が :::gallery で使うタグを、出現順・重複なしで返す。公開サイトと同じパーサーで読むため、コードブロックの
+// 中の記法などは含まない。
 func galleryTagsIn(text string) []string {
 	var tags []string
 	_, _ = markdown.RenderWithGalleryQuery(text, func(q markdown.GalleryQuery) ([]markdown.GalleryImage, error) {
@@ -122,120 +92,161 @@ func galleryTagsIn(text string) []string {
 	return tags
 }
 
-// remoteMediaFor は tags のどれかが付いたメディアライブラリの画像を、公開サーバーへ送る記録にして返す。
-// タグごとに最新 limit 件まで取得する（0 は上限なし）。files は画像ファイルのローカルのパス（送るファイル名をキーにする）。
-// 公開サーバーが受け取れない名前のファイルと、ローカルに無いファイルは記録から外し、画像ファイルが1つも残らない記録は送らない。
+// taggedAny は、画像のタグ aiTags に tags のどれかがあるか。
+func taggedAny(aiTags string, tags []string) bool {
+	return slices.ContainsFunc(tags, func(tag string) bool { return mediaTagged(aiTags, tag) })
+}
+
+// unsentGalleryMedia は、ギャラリーに要るのに公開サーバーへ届いていない、この PC から送れる画像があるか（ほかの PC で消した画像は数えない）。
+// 公開サーバーと比べる前は、もう届いている画像も数える（unsentKinds）。
+// 管理画面を開くたびに調べるため、本文の解析は、書かれているタグの画像がまだ公開サーバーに無い記事だけにする。
+func (s *Server) unsentGalleryMedia(ctx context.Context) (bool, error) {
+	var unsent []localMediaRow
+	if err := s.db.SelectContext(ctx, &unsent, `SELECT `+localMediaColumns+` FROM media m
+		WHERE ai_tags != '' AND NOT EXISTS (SELECT 1 FROM remote_media WHERE media_id = m.id AND on_server IS NOT NULL)`); err != nil {
+		return false, fmt.Errorf("server: remote media: list unsent: %w", err)
+	}
+	if len(unsent) == 0 {
+		return false, nil
+	}
+	uses := func(tags []string) bool {
+		return slices.ContainsFunc(unsent, func(row localMediaRow) bool {
+			if !taggedAny(row.AITags, tags) {
+				return false
+			}
+			_, files := s.sendableMedia(row)
+			return len(files) > 0
+		})
+	}
+	if uses(frontSectionGalleryTags(s.loadSiteStructure(ctx).FrontSections)) {
+		return true, nil
+	}
+	bodies, err := s.galleryArticleBodies(ctx)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(bodies, func(body string) bool {
+		return uses(markdown.WrittenGalleryTags(body)) && uses(galleryTagsIn(body))
+	}), nil
+}
+
+// localMediaColumns は localMediaRow の列（media の別名は m）。
+const localMediaColumns = `id, filename, path_original, path_large, path_medium, path_small, width, height, mime_type, alt, caption,
+	ai_tags, created_at, taken_at`
+
+type localMediaRow struct {
+	mediaRecord
+	TakenAt *time.Time `db:"taken_at"`
+}
+
+// sendableMedia は画像 row を公開サーバーへ送る記録にし、画像ファイルのこの PC のパス（送るファイル名をキーにする）とともに返す。
+// 公開サーバーが受け取れない名前のファイルと、この PC に無いファイルは記録から外す。
+func (s *Server) sendableMedia(row localMediaRow) (SyncMedia, map[string]string) {
+	m := SyncMedia{ID: row.ID, Filename: row.Filename, Width: row.Width, Height: row.Height, MimeType: row.MimeType,
+		Alt: row.Alt, Caption: row.Caption, AITags: row.AITags, CreatedAt: row.CreatedAt, TakenAt: row.TakenAt}
+	files := map[string]string{}
+	for _, f := range []struct {
+		dst  *string
+		path string
+	}{{&m.PathOriginal, row.PathOriginal}, {&m.PathLarge, row.PathLarge}, {&m.PathMedium, row.PathMedium}, {&m.PathSmall, row.PathSmall}} {
+		name, ok := safeUploadName(f.path)
+		if !ok || !syncImageNamePattern.MatchString(name) {
+			continue
+		}
+		local := filepath.Join(s.cfg.UploadDir, name)
+		if info, err := os.Stat(local); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		*f.dst = name
+		files[name] = local
+	}
+	return m, files
+}
+
+// remoteMediaFor は、tags のどれかが付いた画像（タグごとに新しい順に limit 件まで。0 は上限なし）を、公開サーバーへ送る記録にして返す。
+// files は画像ファイルのこの PC のパス。画像ファイルが1つも無い画像と、ほかの PC で消した画像は送らない。
 func (s *Server) remoteMediaFor(ctx context.Context, tags []string, limit int) (records []SyncMedia, files map[string]string, err error) {
 	files = map[string]string{}
 	seen := map[string]bool{}
-	queryLimit := limit
 	if limit == 0 {
-		queryLimit = -1 // SQLite は負の LIMIT で全件を返す。
+		limit = -1 // SQLite は負の LIMIT で全件を返す。
 	}
 	for _, tag := range tags {
-		var rows []struct {
-			mediaRecord
-			TakenAt *time.Time `db:"taken_at"`
-		}
-		if err := s.db.SelectContext(ctx, &rows, `SELECT id, filename, path_original, path_large, path_medium, path_small,
-				width, height, mime_type, alt, caption, ai_tags, created_at, taken_at FROM media m
-			WHERE `+mediaTagMatchSQL+`
-			ORDER BY `+mediaSortOrders[mediaSortTakenDesc]+` LIMIT ?`, mediaTagMatchArg(tag), queryLimit); err != nil {
-			return nil, nil, fmt.Errorf("server: remote media: list %q: %w", tag, err)
+		var rows []localMediaRow
+		if err := s.db.SelectContext(ctx, &rows, `SELECT `+localMediaColumns+` FROM media m
+			WHERE `+mediaTagMatchSQL+` AND id NOT IN (SELECT media_id FROM remote_media WHERE on_server = 0)
+			ORDER BY `+mediaSortOrders[mediaSortTakenDesc]+` LIMIT ?`, mediaTagMatchArg(tag), limit); err != nil {
+			return nil, nil, fmt.Errorf("server: remote media: list: %w", err)
 		}
 		for _, row := range rows {
 			if seen[row.ID] {
 				continue
 			}
 			seen[row.ID] = true
-			m := SyncMedia{ID: row.ID, Filename: row.Filename, Width: row.Width, Height: row.Height, MimeType: row.MimeType,
-				Alt: row.Alt, Caption: row.Caption, AITags: row.AITags, CreatedAt: row.CreatedAt, TakenAt: row.TakenAt}
-			paths := map[string]string{}
-			for _, f := range []struct {
-				dst  *string
-				path string
-			}{{&m.PathOriginal, row.PathOriginal}, {&m.PathLarge, row.PathLarge}, {&m.PathMedium, row.PathMedium}, {&m.PathSmall, row.PathSmall}} {
-				name, ok := safeUploadName(f.path)
-				if !ok || !syncImageNamePattern.MatchString(name) {
-					continue
-				}
-				local := filepath.Join(s.cfg.UploadDir, name)
-				if info, err := os.Stat(local); err != nil || !info.Mode().IsRegular() {
-					continue
-				}
-				*f.dst = name
-				paths[name] = local
-			}
-			if len(paths) == 0 {
-				continue
-			}
-			records = append(records, m)
-			for name, local := range paths {
-				files[name] = local
+			m, paths := s.sendableMedia(row)
+			if len(paths) > 0 {
+				records = append(records, m)
+				maps.Copy(files, paths)
 			}
 		}
 	}
 	return records, files, nil
 }
 
-// pushRemoteMedia は tags のどれかが付いた画像の記録と画像ファイルを公開サーバーへ sync_media で送る。まず記録だけを送り、
-// 公開サーバーに無いと言われた画像ファイルを、その記録とともに何回かに分けて送り直す（画像ファイルがそろっていれば、
-// 記録の送信で済む）。最初の要求には、タグごとのいまの画像の一覧（TagMediaIDs）も付け、このPCでタグを
-// 外した画像・削除した画像から、公開サーバーでもそのタグを外してもらう（タグの付いた画像が1枚も無くなったタグも送る）。
-// 公開サーバーが保存した記録からは、送っていない説明の変更の印（local_dirty_meta）を外す（clearMediaMetaDirty）。
-// PC と公開サーバーは同じ版で動かすため、応答が読めない・断られたときはエラーを返す。
-func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []string, limit int) (remoteMediaResult, error) {
-	return s.pushRemoteMediaWithProgress(ctx, cfg, tags, limit, nil)
-}
-
-// pushRemoteMediaWithProgress は、各バッチの応答を受け取るたびに onProgress に保存済みの記録の累計を渡す。
-func (s *Server) pushRemoteMediaWithProgress(ctx context.Context, cfg remoteConfig, tags []string, limit int, onProgress func(saved int)) (remoteMediaResult, error) {
+// pushRemoteMedia は、remoteMediaFor の画像のうち公開サーバーに無いものを sync_media で登録する。まず記録だけを送り、公開サーバーに無いと
+// 言われた画像ファイルを、その記録とともに何回かに分けて送り直す（画像ファイルがそろっていれば、記録の送信で済む）。すでにある画像の説明は
+// 変えない。公開サーバーにあると確かめるたびに、onProgress（nil でもよい）にその累計を渡す。
+func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []string, limit int, onProgress func(done int)) (remoteMediaResult, error) {
 	var result remoteMediaResult
 	records, files, err := s.remoteMediaFor(ctx, tags, limit)
 	if err != nil {
 		return result, err
 	}
-	tagIDs, err := s.remoteTagMediaIDs(ctx, tags)
-	if err != nil || (len(records) == 0 && len(tagIDs) == 0) {
-		return result, err
-	}
-	send := func(media []SyncMedia, images []SyncImage, tagIDs map[string][]string) (*SyncMediaResponse, error) {
-		var out SyncMediaResponse
-		err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionSyncMedia, Media: media, Images: images, TagMediaIDs: tagIDs}, &out)
+	send := func(media []SyncMedia, images []SyncImage) (*SyncMediaResponse, error) {
+		asked := make([]string, len(media))
+		for i, m := range media {
+			asked[i] = m.ID
+		}
+		known, err := loadRemoteMedia(ctx, s.db, asked)
 		if err != nil {
+			return nil, err
+		}
+		var out SyncMediaResponse
+		if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionSyncMedia, Media: media, Images: images}, &out); err != nil {
 			return nil, err
 		}
 		if out.Action != SyncActionSyncMedia {
 			return nil, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください"}
 		}
-		s.clearMediaMetaDirty(ctx, media, out.Saved)
-		result.Records += len(out.Saved)
+		sent := make(map[string]mediaMeta)
+		for _, m := range media {
+			if slices.Contains(out.Saved, m.ID) {
+				sent[m.ID] = m.meta()
+			}
+		}
+		if err := s.alignMedia(ctx, cfg, mediaAlignment{SyncMediaState: out.SyncMediaState, asked: asked, records: known, sent: sent}, nil); err != nil {
+			return nil, err
+		}
+		for _, m := range out.Items {
+			if !slices.ContainsFunc(m.files(), func(name string) bool { return slices.Contains(out.Missing, name) }) {
+				result.Records++
+			}
+		}
 		if onProgress != nil {
 			onProgress(result.Records)
 		}
 		return &out, nil
 	}
 
-	// 1. 記録だけを送る。画像ファイルがそろっている記録はこの時点で保存される。タグを外す一覧は最初の要求にだけ付ける
-	// （送る記録が無くても、タグを外すために1回は送る）。
+	// 1. 記録だけを送る。画像ファイルがそろっている画像はこの時点で登録される。
 	missing := map[string]bool{}
-	for start := 0; start == 0 || start < len(records); start += maxSyncMediaItems {
-		var ids map[string][]string
-		if start == 0 && len(tagIDs) > 0 {
-			ids = tagIDs
-		}
-		out, err := send(records[start:min(start+maxSyncMediaItems, len(records))], nil, ids)
+	for batch := range slices.Chunk(records, maxSyncMediaItems) {
+		out, err := send(batch, nil)
 		if err != nil {
 			return result, err
 		}
 		for _, name := range out.Missing {
 			missing[name] = true
-		}
-		if ids != nil {
-			if out.Untagged == nil {
-				return result, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください"}
-			}
-			result.Untagged = len(out.Untagged)
 		}
 	}
 	if len(missing) == 0 {
@@ -253,7 +264,7 @@ func (s *Server) pushRemoteMediaWithProgress(ctx context.Context, cfg remoteConf
 		if len(batch) == 0 {
 			return nil
 		}
-		out, err := send(batch, images, nil)
+		out, err := send(batch, images)
 		if err != nil {
 			return err
 		}
@@ -309,37 +320,9 @@ func (s *Server) pushRemoteMediaWithProgress(ctx context.Context, cfg remoteConf
 	return result, nil
 }
 
-// clearMediaMetaDirty は、sync_media で送った記録 sent のうち公開サーバーが保存したもの（saved）から、送っていない説明の
-// 変更の印（local_dirty_meta）を外す。送った後にこの PC で代替テキスト・キャプション・タグが変わった記録は、まだ送っていない
-// 変更があるため印を残す。外せなくてもログに残すだけにする（次に送ったときに外す）。
-func (s *Server) clearMediaMetaDirty(ctx context.Context, sent []SyncMedia, saved []string) {
-	var done []SyncMedia
-	for _, m := range sent {
-		if slices.Contains(saved, m.ID) {
-			done = append(done, m)
-		}
-	}
-	if len(done) == 0 {
-		return
-	}
-	raw, err := json.Marshal(done)
-	if err == nil {
-		_, err = s.db.ExecContext(ctx, `UPDATE media AS m SET local_dirty_meta = 0 FROM json_each(?) j
-			WHERE m.id = json_extract(j.value, '$.id') AND m.local_dirty_meta != 0
-				AND m.alt IS json_extract(j.value, '$.alt') AND m.caption IS json_extract(j.value, '$.caption')
-				AND m.ai_tags IS json_extract(j.value, '$.ai_tags')`, string(raw))
-	}
-	if err != nil {
-		s.echo.Logger.Warnf("remote media: clear unsent descriptions: %v", err)
-	}
-}
-
 // --- 公開サーバーからの取り込み（fetch_media）と、消した画像の伝達（delete_media） ---
 
 const (
-	// remoteMediaPullInterval は、画面を開いたときにメディアライブラリを取り込み直す間隔。続けて開いた画面・ページ送り・
-	// 検索では読み直さない。
-	remoteMediaPullInterval = 10 * time.Second
 	// remoteMediaViewWait は、画面を開いたときにメディアライブラリの取り込みの終わりを待つ長さ。過ぎたらこの PC にある画像で
 	// 描き、取り込みはバックグラウンドで続ける（オフラインでも画面を待たせない）。
 	remoteMediaViewWait = 2 * time.Second
@@ -360,33 +343,21 @@ type RemoteMediaSyncResult struct {
 	Files int
 	// Deleted は、この PC で消した画像のうち、公開サーバーでも消えたと確かめた数（sendMediaTombstones）。
 	Deleted int
-	// Sent は、この PC で変えたタグの無い画像の説明を送り、公開サーバーが保存した記録の数（sendRemoteMediaMeta）。
-	Sent int
 }
 
 // SyncMediaFromRemote は公開サーバーのメディアライブラリの記録（fetch_media）を maxSyncMediaItems 件ずつすべて読み、この PC の
-// メディアライブラリに取り込む。
-//
-//   - この PC に無い記録は登録する（登録した人は分からないため空）。この PC で消した画像（media_tombstones）は登録しない。
-//   - この PC にある記録は、この PC に公開サーバーへ送っていない説明の変更（local_dirty_meta）が無ければ、公開サーバーの
-//     代替テキスト・キャプション・タグにそろえる。送っていない変更があれば、この PC の説明を残す。ファイルの場所などは変えない。
-//   - 送っていない変更のある記録のうち、この PC でも公開サーバーでもタグの無いもの（フォトギャラリーに出ない）は、この PC の
-//     説明を公開サーバーへ送り、保存されたら印を外す（sendRemoteMediaMeta。sync_media を使える編集者・管理者の招待のときだけ）。
-//     タグの付いた画像の説明は読者に見えるため、「サイトに反映」で送る（pushRemoteMedia）。
-//   - 取り込んだ記録の画像・動画のファイルのうち、この PC に無いものはバックグラウンドで取得する（小さいサイズから。
-//     WaitForMediaSync で待てる）。
+// メディアライブラリをそろえる（alignMedia）。取り込んだ画像・動画のファイルのうち、この PC に無いものはバックグラウンドで取得する（小さい
+// サイズから。WaitForMediaSync で待てる）。この PC で変えた説明は、「公開サーバーへ反映する」で送る。
 //
 // 一覧を読む前に、この PC で消して公開サーバーにまだ伝えていない画像を delete_media で送る（管理者の招待のときだけ。送れなければ
 // 次の取り込みで送り直す）。公開サーバーとの自動同期をしない設定（remoteSyncConfig）なら何もしない。一覧を読めなければエラーを
-// 返す（読めたページまでは取り込んだまま。記録は追加・更新だけなので、次の取り込みで続きから揃う）。
+// 返す（読めたページまでは取り込んだまま。次の取り込みで続きから揃う）。
 func (s *Server) SyncMediaFromRemote(ctx context.Context) (RemoteMediaSyncResult, error) {
 	var res RemoteMediaSyncResult
 	cfg, info, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
 	if !ok {
 		return res, nil
 	}
-	// 説明を送れるのは sync_media を使える立場（editor, admin）だけ。書き手の招待では、この PC の説明を残すだけにする。
-	sendMeta := syncPermissions[SyncActionSyncMedia](info.Role)
 	if canDeleteSyncMedia(info.Role) {
 		n, err := s.sendMediaTombstones(ctx, cfg)
 		res.Deleted = n
@@ -394,164 +365,68 @@ func (s *Server) SyncMediaFromRemote(ctx context.Context) (RemoteMediaSyncResult
 			s.echo.Logger.Warnf("remote media: delete on the publish server: %v", err)
 		}
 	}
-	unreadable := &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
-		Message: "公開サーバーのメディアライブラリの一覧を読み取れませんでした。公開サーバーの SORUS を更新してください"}
+	records, err := loadRemoteMedia(ctx, s.db, nil)
+	if err != nil {
+		return res, err
+	}
+	listed := make(map[string]bool)
 	for offset := 0; ; {
-		var page SyncMediaListResponse
-		if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchMedia, Limit: maxSyncMediaItems, Offset: offset}, &page); err != nil {
+		page, err := fetchRemoteMedia(ctx, cfg, SyncRequest{Limit: maxSyncMediaItems, Offset: offset})
+		if err != nil {
 			return res, err
 		}
-		if page.Action != SyncActionFetchMedia || len(page.Items) > maxSyncMediaItems || (page.HasMore && len(page.Items) == 0) {
-			return res, unreadable
+		res.Listed += len(page.Items)
+		for _, m := range page.Items {
+			listed[m.ID] = true
 		}
-		if err := s.receiveRemoteMediaPage(ctx, cfg, page.Items, sendMeta, &res); err != nil {
+		if err := s.alignMedia(ctx, cfg, mediaAlignment{SyncMediaState: page.SyncMediaState, records: records}, &res); err != nil {
 			return res, err
 		}
 		if !page.HasMore {
-			return res, nil
+			if err := s.checkUnlistedMedia(ctx, cfg, listed, &res); err != nil {
+				return res, err
+			}
+			return res, s.whileConnected(cfg, func() error { s.remoteSync.markCompared(remoteJobMediaPull); return nil })
 		}
 		offset += len(page.Items)
 	}
 }
 
-// receiveRemoteMediaPage は fetch_media の1ページ items をこの PC のメディアライブラリに取り込み、結果を res に足す
-// （SyncMediaFromRemote）。墓標・既にある記録の確かめと書き込みを1つの書き込みトランザクションで行い、その間に消された画像を
-// 登録し直さない。書き込んだ後に、記録の画像・動画のファイルのうちこの PC に無いものを取得の待ち行列に入れる。sendMeta なら、
-// 送っていない説明の変更のある記録のうち、この PC でも公開サーバーでもタグの無いものの説明を公開サーバーへ送る
-// （sendRemoteMediaMeta）。
-func (s *Server) receiveRemoteMediaPage(ctx context.Context, cfg remoteConfig, items []SyncMedia, sendMeta bool, res *RemoteMediaSyncResult) error {
-	res.Listed += len(items)
-	valid := make([]SyncMedia, 0, len(items))
-	ids := make([]string, 0, len(items))
-	for _, m := range items {
-		// 公開サーバーが sync_media で受け付けるのと同じ形の記録だけを取り込む（ファイル名の無い記録・長すぎる説明などは読み飛ばす）。
-		norm, err := normalizeSyncMedia([]SyncMedia{m}, false)
-		if err != nil || slices.Contains(ids, norm[0].ID) {
-			res.Skipped++
-			continue
-		}
-		valid = append(valid, norm[0])
-		ids = append(ids, norm[0].ID)
+func fetchRemoteMedia(ctx context.Context, cfg remoteConfig, req SyncRequest) (SyncMediaListResponse, error) {
+	var page SyncMediaListResponse
+	req.Action = SyncActionFetchMedia
+	err := callRemote(ctx, cfg, req, &page)
+	if err == nil && (page.Action != SyncActionFetchMedia || len(page.Items) > maxSyncMediaItems || page.HasMore && len(page.Items) == 0) {
+		err = &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
+			Message: "公開サーバーのメディアライブラリの一覧を読み取れませんでした。公開サーバーの SORUS を更新してください"}
 	}
-	if len(valid) == 0 {
-		return nil
-	}
-	rawIDs, err := json.Marshal(ids)
-	if err != nil {
-		return err
-	}
-
-	conn, err := s.db.Connx(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	tx, err := database.BeginImmediate(ctx, conn)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var tombstoned []string
-	if err := conn.SelectContext(ctx, &tombstoned, `SELECT media_id FROM media_tombstones
-		WHERE media_id IN (SELECT value FROM json_each(?))`, string(rawIDs)); err != nil {
-		return fmt.Errorf("server: remote media: tombstones: %w", err)
-	}
-	type localRecord struct {
-		mediaRecord
-		Dirty bool `db:"local_dirty_meta"`
-	}
-	var rows []localRecord
-	if err := conn.SelectContext(ctx, &rows, `SELECT id, path_original, path_large, path_medium, path_small, alt, caption, ai_tags,
-			local_dirty_meta FROM media WHERE id IN (SELECT value FROM json_each(?))`, string(rawIDs)); err != nil {
-		return fmt.Errorf("server: remote media: existing: %w", err)
-	}
-	existing := make(map[string]localRecord, len(rows))
-	for _, r := range rows {
-		existing[r.ID] = r
-	}
-	// unsent は公開サーバーへ送る説明: 公開サーバーの記録（ファイルの場所などは公開サーバーのまま）に、この PC の説明を入れたもの。
-	var unsent []SyncMedia
-	// files は記録の ID ごとの、取得するファイル（同期のメディアのファイルの取得は記録の ID で境界を確かめる）。
-	type mediaFiles struct {
-		id    string
-		names []string
-	}
-	var files []mediaFiles
-	for _, m := range valid {
-		if slices.Contains(tombstoned, m.ID) {
-			// この PC で消した画像。公開サーバーから消せていなくても登録し直さない。
-			res.Skipped++
-			continue
-		}
-		if local, ok := existing[m.ID]; ok {
-			r, err := conn.ExecContext(ctx, `UPDATE media SET alt = ?, caption = ?, ai_tags = ?
-				WHERE id = ? AND local_dirty_meta = 0 AND (alt IS NOT ? OR caption IS NOT ? OR ai_tags IS NOT ?)`,
-				m.Alt, m.Caption, m.AITags, m.ID, m.Alt, m.Caption, m.AITags)
-			if err != nil {
-				return fmt.Errorf("server: remote media: update %s: %w", m.ID, err)
-			}
-			if n, _ := r.RowsAffected(); n > 0 {
-				res.Updated++
-			}
-			// 送っていない説明は、どちらでもタグが無ければ（読者に見えなければ）送る。公開サーバーが受け取れない説明は送らない。
-			if sendMeta && local.Dirty && m.AITags == "" && strings.TrimSpace(local.AITags) == "" {
-				meta := m
-				meta.Alt, meta.Caption, meta.AITags = local.Alt, local.Caption, local.AITags
-				if _, err := normalizeSyncMedia([]SyncMedia{meta}, false); err == nil {
-					unsent = append(unsent, meta)
-				}
-			}
-			files = append(files, mediaFiles{m.ID, remoteMediaFetchOrder(local.fileNames())})
-			continue
-		}
-		path := func(name string) string {
-			if name == "" {
-				return ""
-			}
-			return filepath.ToSlash(filepath.Join(s.cfg.UploadDir, name))
-		}
-		var takenAt any
-		if m.TakenAt != nil {
-			takenAt = m.TakenAt.Format(image.TakenAtLayout)
-		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO media (id, filename, path_original, path_large, path_medium,
-				path_small, width, height, mime_type, uploaded_by, alt, caption, ai_tags, created_at, taken_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
-			m.ID, m.Filename, path(m.PathOriginal), path(m.PathLarge), path(m.PathMedium), path(m.PathSmall),
-			m.Width, m.Height, m.MimeType, m.Alt, m.Caption, m.AITags, m.CreatedAt.UTC().Format(image.TakenAtLayout), takenAt); err != nil {
-			return fmt.Errorf("server: remote media: add %s: %w", m.ID, err)
-		}
-		res.Added++
-		files = append(files, mediaFiles{m.ID, remoteMediaFetchOrder(m.files())})
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("server: remote media: %w", err)
-	}
-	for _, f := range files {
-		res.Files += s.enqueueRemoteFiles(cfg, f.id, f.names)
-	}
-	if len(unsent) > 0 {
-		res.Sent += s.sendRemoteMediaMeta(ctx, cfg, unsent)
-	}
-	return nil
+	return page, err
 }
 
-// sendRemoteMediaMeta は、この PC で変えて公開サーバーへ送っていないタグの無い画像の説明を、記録 media（fetch_media が返した
-// 公開サーバーの記録に、この PC の代替テキスト・キャプションを入れたもの。maxSyncMediaItems 件まで）として sync_media で送り、
-// 公開サーバーが保存した記録から印を外して（clearMediaMetaDirty）、その数を返す。ファイルは送らない（公開サーバーにある記録の
-// ファイルをそのまま使い、そろっていない記録は保存されずに印が残る）。送れなければログに残して印を残す（次の取り込みで送り直す）。
-func (s *Server) sendRemoteMediaMeta(ctx context.Context, cfg remoteConfig, media []SyncMedia) int {
-	var out SyncMediaResponse
-	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionSyncMedia, Media: media}, &out)
-	if err == nil && out.Action != SyncActionSyncMedia {
-		err = errors.New("unreadable sync_media response")
-	}
+// checkUnlistedMedia は、記録があるのに一覧 listed に無い画像について、ほかの PC が消したのか、この招待では受け取れないだけなのか、公開
+// サーバーに無い（一度も送っていない・前のバックアップに戻したなど。ギャラリーに要れば送る）のかを尋ねる。
+func (s *Server) checkUnlistedMedia(ctx context.Context, cfg remoteConfig, listed map[string]bool, res *RemoteMediaSyncResult) error {
+	records, err := loadRemoteMedia(ctx, s.db, nil)
 	if err != nil {
-		s.echo.Logger.Warnf("remote media: send descriptions: %v", err)
-		return 0
+		return err
 	}
-	s.clearMediaMetaDirty(ctx, media, out.Saved)
-	return len(out.Saved)
+	var ids []string
+	for id := range records {
+		if !listed[id] && syncArticleIDPattern.MatchString(id) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	for batch := range slices.Chunk(ids, maxSyncMediaItems) {
+		out, err := fetchRemoteMedia(ctx, cfg, SyncRequest{MediaIDs: batch})
+		if err != nil {
+			return err
+		}
+		if err := s.alignMedia(ctx, cfg, mediaAlignment{SyncMediaState: out.SyncMediaState, asked: batch, records: records}, res); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // remoteMediaFetchOrder は記録のファイル names のうち公開サーバーから取得できる名前（同期の名前の形の画像・動画）を、
@@ -613,64 +488,44 @@ func (s *Server) sendMediaTombstones(ctx context.Context, cfg remoteConfig) (int
 		if err != nil {
 			return settledTotal, err
 		}
-		r, err := s.db.ExecContext(ctx, `UPDATE media_tombstones SET remote_deleted_at = CURRENT_TIMESTAMP
-			WHERE remote_deleted_at IS NULL AND media_id IN (SELECT value FROM json_each(?))`, string(raw))
+		err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) error {
+			r, err := tx.ExecContext(ctx, `UPDATE media_tombstones SET remote_deleted_at = CURRENT_TIMESTAMP
+				WHERE remote_deleted_at IS NULL AND media_id IN (SELECT value FROM json_each(?))`, string(raw))
+			if err != nil {
+				return err
+			}
+			n, _ := r.RowsAffected()
+			settledTotal += int(n)
+			return nil
+		})
 		if err != nil {
 			return settledTotal, fmt.Errorf("server: remote media: settle tombstones: %w", err)
 		}
-		n, _ := r.RowsAffected()
-		settledTotal += int(n)
-		if len(ids) < maxSyncMediaItems || len(settled) < len(ids) {
+		if len(settled) < len(ids) {
 			// 確かめられなかった ID が残ったときは、次の同期で送り直す（同じページを読み続けない）。
 			return settledTotal, nil
 		}
 	}
 }
 
-// startRemoteMediaPull は、公開サーバーと自動同期しているとき（remoteSyncConfig）、メディアライブラリの取り込み
-// （SyncMediaFromRemote）をバックグラウンドで始め、終わったときに閉じる channel を返す。取り込みが動いていればその channel を
-// 返す。前の取り込みを始めてから remoteMediaPullInterval が過ぎていないとき、同期しない設定のときは nil を返す。
+// startRemoteMediaPull は、メディアライブラリの取り込み（SyncMediaFromRemote）をバックグラウンドで始める（startRemotePull）。
 func (s *Server) startRemoteMediaPull() <-chan struct{} {
-	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
-		return nil
-	}
-	st := &s.remoteSync
-	st.mu.Lock()
-	if ch, ok := st.inflight[remoteJobMediaPull]; ok {
-		st.mu.Unlock()
-		return ch
-	}
-	if !st.mediaPullAt.IsZero() && time.Since(st.mediaPullAt) < remoteMediaPullInterval {
-		st.mu.Unlock()
-		return nil
-	}
-	st.mediaPullAt = time.Now()
-	st.mu.Unlock()
-	done, _ := s.startRemoteJob(remoteJobMediaPull, false, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), remoteMediaPullTimeout)
-		defer cancel()
-		if _, err := s.SyncMediaFromRemote(ctx); err != nil {
-			s.echo.Logger.Warnf("remote media: receive the media library: %v", err)
-		}
+	return s.startRemotePull(remoteJobMediaPull, func() <-chan struct{} {
+		done, _ := s.startRemoteJob(remoteJobMediaPull, false, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), remoteMediaPullTimeout)
+			defer cancel()
+			if _, err := s.SyncMediaFromRemote(ctx); err != nil {
+				s.echo.Logger.Warnf("remote media: receive the media library: %v", err)
+			}
+		})
+		return done
 	})
-	return done
 }
 
-// refreshRemoteMedia は、メディアライブラリの画面・メディアピッカーを開いたときに、公開サーバーの新しい画像を取り込む
-// （startRemoteMediaPull）。取り込みの終わりを remoteMediaViewWait まで待ち、間に合わなければこの PC にある画像で描く
-// （取り込みはバックグラウンドで続ける）。オフライン・公開サーバーの失敗でも画面は失敗にしない。
+// refreshRemoteMedia は、メディアライブラリの画面・メディアピッカーを開いたときに、公開サーバーの新しい画像を取り込む。終わりを
+// remoteMediaViewWait まで待ち、間に合わなければこの PC にある画像で描く。
 func (s *Server) refreshRemoteMedia(ctx context.Context) {
-	done := s.startRemoteMediaPull()
-	if done == nil {
-		return
-	}
-	timer := time.NewTimer(remoteMediaViewWait)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-	case <-ctx.Done():
-	}
+	waitRemotePull(ctx, s.startRemoteMediaPull(), remoteMediaViewWait)
 }
 
 // remoteMediaPulling はメディアライブラリの取り込みが動いているかを返す（画面は終わったころに読み直す）。

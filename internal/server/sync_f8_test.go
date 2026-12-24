@@ -98,7 +98,7 @@ func TestF8AcceptSendConflictMessage(t *testing.T) {
 	}
 	fresh := e.local.mustGetArticle(id)
 	res := SyncSubmitResponse{Fingerprint: "fp", Article: SyncArticleRef{ID: id, Slug: fresh.Slug, UpdatedAt: fresh.UpdatedAt}}
-	if err := e.local.server.acceptSend(t.Context(), a, w, res); err == nil {
+	if err := e.local.server.acceptSend(t.Context(), e.local.server.loadRemoteConfig(), a, w, res); err == nil {
 		t.Fatal("acceptSend with concurrent save succeeded, want conflict")
 	} else if he := httpErrorOf(err); he == nil || he.Code != http.StatusConflict || !strings.Contains(he.Message.(string), "公開サーバーへは送れました") {
 		t.Fatalf("acceptSend err = %v, want 409 with sent message", err)
@@ -115,7 +115,7 @@ func TestF8AcceptSendConflictMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	clashRes := SyncSubmitResponse{Fingerprint: "fp2", Article: SyncArticleRef{ID: id, Slug: "taken-in-pc", UpdatedAt: time.Now().UTC()}}
-	if err := e.local.server.acceptSend(t.Context(), clean, cleanWire, clashRes); err == nil {
+	if err := e.local.server.acceptSend(t.Context(), e.local.server.loadRemoteConfig(), clean, cleanWire, clashRes); err == nil {
 		t.Fatal("acceptSend with slug clash succeeded, want conflict")
 	} else if he := httpErrorOf(err); he == nil || he.Code != http.StatusConflict || !strings.Contains(he.Message.(string), "公開サーバーへは送れました") {
 		t.Fatalf("slug clash err = %v, want 409 with sent message", err)
@@ -266,7 +266,7 @@ func TestF8ReservedSlugAndMissingCategory(t *testing.T) {
 	p.ParentID = strPtr("")
 	zero := 0
 	p.SortOrder = &zero
-	if err := e.local.server.receiveArticle(t.Context(), &p, nil, chief.ID, "test", nil); err == nil {
+	if err := e.local.server.receiveArticle(t.Context(), e.local.server.loadRemoteConfig(), &p, nil, chief.ID, "test", nil); err == nil {
 		t.Fatal("reserved slug receive succeeded, want 422")
 	} else if he := httpErrorOf(err); he == nil || he.Code != http.StatusUnprocessableEntity || !strings.Contains(he.Message.(string), "スラッグ") {
 		t.Fatalf("reserved err = %v, want slug guidance", err)
@@ -278,7 +278,7 @@ func TestF8ReservedSlugAndMissingCategory(t *testing.T) {
 	missing.ParentID = strPtr("")
 	missing.SortOrder = &zero
 	missing.UpdatedAt = time.Now().UTC()
-	if err := e.local.server.receiveArticle(t.Context(), &missing, nil, chief.ID, "test", nil); err != nil {
+	if err := e.local.server.receiveArticle(t.Context(), e.local.server.loadRemoteConfig(), &missing, nil, chief.ID, "test", nil); err != nil {
 		t.Fatalf("receive an article in a missing category: %v", err)
 	}
 	var got SyncCategory

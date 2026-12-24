@@ -248,8 +248,13 @@ func TestRemoteAnalyticsCache(t *testing.T) {
 	if got := todayViews(t, e.pc.get("/admin").Body); got != "157" {
 		t.Errorf("after reconnecting: today views = %s, want 157", got)
 	}
-	if n, m := e.counter.total(), e.counter.count(SyncActionAnalyticsReport); n != 3 || m != 3 {
-		t.Errorf("after reconnecting: requests = %d, analytics_report = %d; want only 3 analytics_report", n, m)
+	// 接続を変えた後は、未反映を出す前に、設定と画像も一度だけ確かめ直す。
+	got := map[string]int{"all": e.counter.total()}
+	for _, action := range []string{SyncActionAnalyticsReport, SyncActionFetchSettings, SyncActionFetchMedia} {
+		got[action] = e.counter.count(action)
+	}
+	if want := map[string]int{"all": 5, SyncActionAnalyticsReport: 3, SyncActionFetchSettings: 1, SyncActionFetchMedia: 1}; !maps.Equal(got, want) {
+		t.Errorf("after reconnecting: requests = %v, want %v", got, want)
 	}
 }
 
@@ -755,6 +760,7 @@ func TestRemoteAnalyticsCloudflareNoticeOnArticleScreens(t *testing.T) {
 	base := analyticsClockBase()
 	e := newAnalyticsRemoteEnv(t, func() time.Time { return base })
 	f := useFakeCloudflareAnalytics(t, e.local)
+	changeSetting(t, e.remote.server, "base_url", cfTestSiteURL) // 編集者の PC の公開サイトの URL は、公開サーバーのものになる。
 	configureCloudflareAnalytics(t, e.local)
 	f.respond(http.StatusForbidden, `{"errors":[{"message":"Forbidden"}]}`)
 	const notice = "Cloudflare Web Analytics から数字を取得できませんでした。API トークンかアカウント ID が正しくないか、トークンに「アカウント分析の読み取り」の許可がありません。"

@@ -383,6 +383,9 @@ func (s *Server) refreshAfterPartial(c echo.Context, cfg remoteConfig, local *ar
 		if errors.Is(err, errLocalUnsent) || errors.Is(err, article.ErrChanged) {
 			return unsent
 		}
+		if errors.Is(err, errRemoteChanged) {
+			return i18n.Translate(lang, "remote_error_server_changed")
+		}
 		var he *echo.HTTPError
 		if errors.As(err, &he) {
 			// he.Message はこの PC で作った文言か、公開サーバーの応答の文言のどちらか。
@@ -443,6 +446,9 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 	if errors.Is(err, article.ErrChanged) {
 		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_dirty_article_changed"))
 	}
+	if errors.Is(err, errRemoteChanged) {
+		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_error_server_changed"))
+	}
 	if err != nil {
 		return s.remoteSyncFailure(c, err, a)
 	}
@@ -452,6 +458,6 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"code": key, "message": i18n.Translate(lang, key),
-		"dirty_articles": summarizeRemoteDirtyArticles(lang, s.activeRemoteDirtyArticles()),
+		"dirty_articles": summarizeRemoteDirtyArticles(lang, s.remoteSenderFor(currentUser(c), cfg).articles(s.activeRemoteDirtyArticles())),
 	})
 }

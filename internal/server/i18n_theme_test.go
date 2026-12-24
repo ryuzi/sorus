@@ -133,9 +133,7 @@ func TestPublicThemes(t *testing.T) {
 func TestStoredThemeOutsideCatalogFallsBack(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
-	if _, err := env.db.Exec(`UPDATE settings SET value = 'mono' WHERE key = 'theme'`); err != nil {
-		t.Fatal(err)
-	}
+	env.setTheme("mono")
 	res := env.newClient().get("/")
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, `data-theme="blog"`, `/static/themes/blog/theme.css?v=`)
@@ -240,8 +238,7 @@ func TestThemeSettingsRejectInvalidTheme(t *testing.T) {
 			t.Errorf("theme %q status = %d, want 422", bad, res.StatusCode)
 		}
 	}
-	var stored string
-	if err := env.db.Get(&stored, `SELECT value FROM settings WHERE key = 'theme'`); err != nil || stored != "blog" {
-		t.Errorf("stored theme = %q (%v), want blog", stored, err)
+	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = 'theme'`); n != 0 {
+		t.Error("a rejected theme was stored")
 	}
 }

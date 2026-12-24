@@ -2,9 +2,12 @@ package server
 
 import (
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 
 	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 // operationsData は「サイト運用」の画面に渡したデータ。
@@ -46,13 +49,6 @@ func TestOperationsPage(t *testing.T) {
 		t.Errorf("admin token: data = %+v", d)
 	}
 
-	// 設定を反映できないトークンでは扱えない（接続はしている）。
-	env.configure("sato", auth.RoleEditor)
-	_, d = operationsData(t, pages, adm)
-	if !d.Connected || d.CanManageSiteAccess || d.CanManageMaintenance {
-		t.Errorf("editor token: data = %+v", d)
-	}
-
 	// 管理者以外は開けない。
 	for _, u := range []testUser{chief, studentA} {
 		expectStatus(t, local.loggedIn(u).get(operationsPagePath), http.StatusForbidden)
@@ -60,11 +56,54 @@ func TestOperationsPage(t *testing.T) {
 
 	// 既存の API はそのまま使える（管理者だけ）。
 	env.configure("root", auth.RoleAdmin)
-	for _, path := range []string{"/admin/remote/site-access", "/admin/remote/maintenance"} {
+	for _, path := range []string{"/admin/remote/site-access", "/admin/remote/maintenance", "/admin/remote/ai"} {
 		if res := adm.getJSON(path, nil); res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed {
 			t.Errorf("GET %s: status %d", path, res.StatusCode)
 		}
 		expectStatus(t, local.loggedIn(chief).getJSON(path, nil), http.StatusForbidden)
+	}
+}
+
+// 招待でできない運用（閲覧制限・メンテナンス表示）は、入口・左のメニュー・画面・直接の要求のどれでも、同じ判定で出さず、同じ理由で断る。
+// 公開方法を静的サイトに切り替えていても、接続した公開サーバーの運用ができるかは招待で決まる。
+func TestOperationsFollowTheInvitation(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{publishMethodRemote, publishMethodStatic} {
+		for role, can := range map[auth.Role]bool{auth.RoleAdmin: true, auth.RoleEditor: false, auth.RoleWriter: false} {
+			t.Run(method+"/"+string(role), func(t *testing.T) {
+				t.Parallel()
+				env := newRemoteEnv(t)
+				env.configure("person", role)
+				if method == publishMethodStatic {
+					if err := env.local.server.savePublishConfig(publishConfig{Kind: publishKindFolder, Folder: publishFolderConfig{Path: t.TempDir()}}); err != nil {
+						t.Fatal(err)
+					}
+					changeSetting(t, env.local.server, settingPublishActiveMethod, method)
+				}
+				adm := env.local.loggedIn(admin)
+				reason := i18n.Translate("ja", "site_settings_read_only")
+				check := func(what string, res *response, refused bool) {
+					t.Helper()
+					if refused != (res.StatusCode == http.StatusForbidden && strings.Contains(res.Body, reason)) {
+						t.Errorf("%s: status %d, refused with the reason = %t, want %t", what, res.StatusCode, !refused, refused)
+					}
+				}
+				for _, path := range []string{"/admin/settings", "/admin/settings/general"} {
+					page := adm.get(path)
+					expectStatus(t, page, http.StatusOK)
+					if got := strings.Contains(page.Body, `href="`+operationsPagePath+`"`); got != can {
+						t.Errorf("%s: link to the operations = %t, want %t", path, got, can)
+					}
+				}
+				check("the screen", adm.get(operationsPagePath), !can)
+				for _, path := range []string{"/admin/remote/site-access", "/admin/remote/maintenance", "/admin/remote/maintenance/page/download", "/admin/remote/ai"} {
+					check("GET "+path, adm.getJSON(path, nil), !can)
+				}
+				for _, path := range []string{"/admin/remote/site-access", "/admin/remote/maintenance", "/admin/remote/maintenance/page", "/admin/remote/maintenance/apply", "/admin/remote/ai"} {
+					check("POST "+path, adm.postJSON(path, url.Values{}, nil), !can)
+				}
+			})
+		}
 	}
 }
 

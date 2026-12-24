@@ -184,8 +184,19 @@ func adminOnly(user *auth.User, key string) error {
 	return nil
 }
 
+// canChangeSite は、user が公開サイトの設定（テーマ・サイト構成）を変えられなければ、その理由（権限が無ければ key の文言）を返す。
+func (s *Server) canChangeSite(user *auth.User, key string) error {
+	if err := adminOnly(user, key); err != nil {
+		return err
+	}
+	if s.cfg.SiteSettingsReadOnly != nil && s.cfg.SiteSettingsReadOnly() {
+		return toolErrKey("site_settings_read_only")
+	}
+	return nil
+}
+
 func (s *Server) toolInstallTheme(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := adminOnly(user, "mcp_err_169"); err != nil {
+	if err := s.canChangeSite(user, "mcp_err_169"); err != nil {
 		return nil, err
 	}
 	var args installThemeArgs
@@ -323,7 +334,7 @@ func (s *Server) themeInstallError(err error, fromURL bool) error {
 }
 
 func (s *Server) toolActivateTheme(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := adminOnly(user, "mcp_err_170"); err != nil {
+	if err := s.canChangeSite(user, "mcp_err_170"); err != nil {
 		return nil, err
 	}
 	var args themeIDArgs
@@ -356,7 +367,7 @@ func (s *Server) toolActivateTheme(ctx context.Context, user *auth.User, raw jso
 }
 
 func (s *Server) toolUninstallTheme(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
-	if err := adminOnly(user, "mcp_err_171"); err != nil {
+	if err := s.canChangeSite(user, "mcp_err_171"); err != nil {
 		return nil, err
 	}
 	var args themeIDArgs

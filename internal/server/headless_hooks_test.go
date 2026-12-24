@@ -553,7 +553,7 @@ func TestSyncDeployHookOnServerChanges(t *testing.T) {
 	}
 
 	// 設定（サイト名・サイト構成など）の反映。
-	expectSyncStatus(t, e.call(adm, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{SiteName: strPtr("新しいサイト名")}}), http.StatusOK)
+	expectSyncStatus(t, e.call(adm, SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, e.server, "site_name", "新しいサイト名")}), http.StatusOK)
 	if fire(); h.count() != 2 {
 		t.Errorf("received %d notifications after sync_settings, want 2", h.count())
 	}
@@ -656,20 +656,12 @@ func TestSyncHeadlessSettingsPushAndValidate(t *testing.T) {
 	hook := "https://hooks.example.com/build?token=PUSHED-SECRET"
 	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"deploy_hook_url": {hook},
 		"external_site_url": {"https://www.example.jp"}}), "/admin/publish/headless?flash=headless_saved")
-	if dirty := env.local.server.remoteDirty(); !slices.Contains(dirty, remoteDirtyGeneral) {
+	if dirty := env.local.server.remoteDirty(t.Context()); !slices.Contains(dirty, remoteDirtyGeneral) {
 		t.Errorf("unreflected settings = %v, want general", dirty)
 	}
-	var out struct {
-		Message  string             `json:"message"`
-		Settings SyncSettingsValues `json:"settings"`
-	}
-	res := adm.postJSON("/admin/remote/settings/push", nil, &out)
+	res := adm.postJSON("/admin/remote/settings/push", nil, nil)
 	expectStatus(t, res, http.StatusOK)
 	expectNotContains(t, res.Body, "PUSHED-SECRET")
-	if out.Settings.ExternalSiteURL == nil || *out.Settings.ExternalSiteURL != "https://www.example.jp" ||
-		out.Settings.DeployHookSet == nil || !*out.Settings.DeployHookSet {
-		t.Errorf("pushed settings = %+v", out.Settings)
-	}
 	if got, site := env.remote.setting(settingDeployHookURL), env.remote.setting(settingExternalSiteURL); got != hook || site != "https://www.example.jp" {
 		t.Errorf("public server: hook = %q, external site = %q", got, site)
 	}
@@ -680,7 +672,7 @@ func TestSyncHeadlessSettingsPushAndValidate(t *testing.T) {
 	// 消して反映すると、公開サーバーでも消える。
 	expectRedirect(t, adm.postForm("/admin/publish/headless", url.Values{"clear_deploy_hook": {"1"},
 		"external_site_url": {""}}), "/admin/publish/headless?flash=headless_saved")
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
 	if got, site := env.remote.setting(settingDeployHookURL), env.remote.setting(settingExternalSiteURL); got != "" || site != "" {
 		t.Errorf("after clearing: public server hook = %q, external site = %q", got, site)
 	}
@@ -688,12 +680,13 @@ func TestSyncHeadlessSettingsPushAndValidate(t *testing.T) {
 
 	// sync_settings の検査。
 	root := env.remote.token("root2", auth.RoleAdmin)
-	for _, s := range []*SyncSettings{
-		{DeployHookURL: strPtr("http://hooks.example.com/build")},
-		{DeployHookURL: strPtr("https://10.0.0.1/build")},
-		{ExternalSiteURL: strPtr("javascript:alert(1)")},
+	for _, change := range [][2]string{
+		{settingDeployHookURL, "http://hooks.example.com/build"},
+		{settingDeployHookURL, "https://10.0.0.1/build"},
+		{settingExternalSiteURL, "javascript:alert(1)"},
 	} {
-		expectSyncStatus(t, env.remote.call(root, SyncRequest{Action: SyncActionSyncSettings, Settings: s}), http.StatusUnprocessableEntity)
+		req := SyncRequest{Action: SyncActionSyncSettings, Settings: changeSettings(t, env.remote.server, change[0], change[1])}
+		expectSyncStatus(t, env.remote.call(root, req), http.StatusUnprocessableEntity)
 	}
 	if got := env.remote.setting(settingDeployHookURL); got != "" {
 		t.Errorf("an invalid sync_settings saved the hook: %q", got)
@@ -723,19 +716,15 @@ func TestHeadlessDeployHookSavedAcrossPublishMethods(t *testing.T) {
 	expectContains(t, remote.Body, `href="`+headlessSettingsURL+`"`)
 	expectNotContains(t, remote.Body, `id="headless-form"`, "STATIC-SECRET")
 	saved(headlessSettingsURL)
-	var out struct {
-		Settings SyncSettingsValues `json:"settings"`
-	}
-	res := adm.postJSON("/admin/remote/settings/push", nil, &out)
+	res := adm.postJSON("/admin/remote/settings/push", nil, nil)
 	expectStatus(t, res, http.StatusOK)
 	expectNotContains(t, res.Body, "STATIC-SECRET")
-	if got := env.remote.setting(settingDeployHookURL); got != hook || out.Settings.DeployHookSet == nil || !*out.Settings.DeployHookSet {
-		t.Errorf("public server hook = %q (set %v), want the URL saved on this PC", got, out.Settings.DeployHookSet)
+	if got := env.remote.setting(settingDeployHookURL); got != hook {
+		t.Errorf("public server hook = %q, want the URL saved on this PC", got)
 	}
 }
 
-// 管理者の PC が参加したとき（fetch_settings）、「公開したら知らせる URL」「読者が見るサイト」も取り込む（次の反映で
-// 公開サーバーの値を消してしまわない）。
+// 管理者の PC は、「公開したら知らせる URL」「読者が見るサイト」も公開サーバーから取り込む。
 func TestSyncFetchSettingsHeadlessFromRemote(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
@@ -746,7 +735,7 @@ func TestSyncFetchSettingsHeadlessFromRemote(t *testing.T) {
 		}
 	}
 	s := env.local.server
-	if err := s.FetchSettingsFromRemote(t.Context()); err != nil {
+	if err := s.SyncSettingsFromRemote(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if got, site := s.getSetting(settingDeployHookURL, ""), s.externalSiteURL(); got != "https://hooks.example.com/build" || site != "https://www.example.jp" {

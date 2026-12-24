@@ -25,7 +25,7 @@ func init() {
 		}
 	}
 	for _, key := range []string{flashRemoteProposalApplied, flashRemoteProposalAppliedLocal, flashRemoteProposalLocalUnsent,
-		flashRemoteProposalLocalFailed, flashRemoteProposalDiscarded, flashRemoteProposalStale, flashRemoteProposalGone,
+		flashRemoteProposalLocalFailed, flashRemoteProposalServerChanged, flashRemoteProposalDiscarded, flashRemoteProposalStale, flashRemoteProposalGone,
 		flashRemoteProposalFailed, flashRemoteProposalCheckedOut} {
 		flashMessages[key] = i18n.Translate(string(i18n.JA), key)
 		flashKeys[key] = key
@@ -45,7 +45,9 @@ const (
 	flashRemoteProposalLocalUnsent = "remote_proposal_local_unsent"
 	// flashRemoteProposalLocalFailed は、公開サーバーの記事に反映したが、この PC の同じ記事を置き換えられなかった。
 	flashRemoteProposalLocalFailed = "remote_proposal_local_failed"
-	flashRemoteProposalDiscarded   = "remote_proposal_discarded"
+	// flashRemoteProposalServerChanged は、公開サーバーの記事に反映している間に接続が変わったため、この PC の同じ記事を変えていない。
+	flashRemoteProposalServerChanged = "remote_error_server_changed"
+	flashRemoteProposalDiscarded     = "remote_proposal_discarded"
 	// flashRemoteProposalStale は差分を見せた後に公開サーバーの記事か案が変わったため反映しなかった（最新の差分を見せ直す）。
 	flashRemoteProposalStale = "remote_proposal_stale"
 	// flashRemoteProposalGone は案が公開サーバーにもう無い（ほかの PC で反映・破棄された）。

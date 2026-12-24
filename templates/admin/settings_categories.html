@@ -53,12 +53,14 @@
               <p class="text-sm text-neutral-500">/{{.Slug}}</p>
               {{with .Description}}<p class="mt-1 text-sm text-neutral-600">{{.}}</p>{{end}}
             </div>
+            {{if not (index $d.Locked .UID)}}
             <a href="/admin/settings/categories/{{.ID}}/edit" class="btn btn-secondary btn-md">{{$.T "category_edit_action"}}</a>
             {{if ne .ID $d.DefaultID}}
             <form method="post" action="/admin/settings/categories/{{.ID}}/delete" data-confirm="{{$.T "category_delete_confirm"}}">
               <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
               <button class="btn btn-danger btn-md">{{$.T "category_delete_action"}}</button>
             </form>
+            {{end}}
             {{end}}
           </li>
           {{end}}

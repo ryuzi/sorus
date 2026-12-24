@@ -128,14 +128,14 @@ func checkInviteConnection(c echo.Context, cfg remoteConfig) string {
 	return ""
 }
 
-// completeInviteJoin は接続設定を保存し、AI 機能の設定を送り、公開サーバーからの取り込みを始める。
-func (s *Server) completeInviteJoin(c echo.Context, user *auth.User, cfg remoteConfig, info *remoteTokenInfo, fetchSettings bool) (string, error) {
+// completeInviteJoin は接続設定を保存し、公開サーバーの設定と画像を確かめて、記事の取り込みを始める。
+func (s *Server) completeInviteJoin(c echo.Context, user *auth.User, cfg remoteConfig) error {
 	if err := s.saveRemoteConfig(cfg); err != nil {
-		return "", err
+		return err
 	}
-	flash := s.syncRemoteAIOnJoin(c, cfg, info.Role)
-	s.StartRemoteBackgroundSync(user, fetchSettings)
-	return flash, nil
+	s.checkRemote(c.Request().Context())
+	s.StartRemoteBackgroundSync(user)
+	return nil
 }
 
 // handleRemoteJoin は公開先の設定画面で招待を受け付ける。接続できなければ招待コードを残して画面を表示し直す。
@@ -146,18 +146,17 @@ func (s *Server) handleRemoteJoin(c echo.Context) error {
 		d.JoinCode = strings.TrimSpace(raw)
 		return s.renderError(c, http.StatusUnprocessableEntity, "settings_remote", pageTitle(c, "settings_nav_publish"), msg, d)
 	}
-	cfg, info, err := prepareInviteJoin(raw, s.now())
+	cfg, _, err := prepareInviteJoin(raw, s.now())
 	if err != nil {
 		return fail(errorText(string(language(c)), err))
 	}
 	if msg := checkInviteConnection(c, cfg); msg != "" {
 		return fail(msg)
 	}
-	flash, err := s.completeInviteJoin(c, currentUser(c), cfg, info, false)
-	if err != nil {
+	if err := s.completeInviteJoin(c, currentUser(c), cfg); err != nil {
 		return err
 	}
-	return c.Redirect(http.StatusSeeOther, "/admin/settings/remote?flash="+flash)
+	return c.Redirect(http.StatusSeeOther, "/admin/settings/remote?flash=remote_joined")
 }
 
 // requireRemoteAdmin は招待の管理に使う保存済みの設定を返す（トークンが admin で期限内であること）。

@@ -24,7 +24,6 @@ import (
 	"sorus/internal/article"
 	"sorus/internal/auth"
 	"sorus/internal/image"
-	"sorus/internal/publish"
 	"sorus/internal/social"
 	"sorus/internal/theme"
 	"sorus/static"
@@ -373,12 +372,12 @@ func TestGeneralSettingsFaviconUploadPreviewAndReset(t *testing.T) {
 	}
 	expectFaviconLinks(t, pub.get("/").Body, svgURL, "image/svg+xml")
 
-	// 「デフォルトに戻す」で設定とファイルを削除し、既定の Favicon に戻る（同時に選んだファイルは無視する）。
+	// 「デフォルトに戻す」で設定を空にしてファイルを削除し、既定の Favicon に戻る（同時に選んだファイルは無視する）。
 	form := generalSettingsForm()
 	form.Set("favicon_reset", "1")
 	expectRedirect(t, adm.postSettingsWithFavicon(form, "icon.png", "image/png", pngData), "/admin/settings/general?flash=settings_saved")
-	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = 'favicon_url'`); n != 0 {
-		t.Errorf("favicon_url remains after reset (%d rows)", n)
+	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = 'favicon_url' AND value = ''`); n != 1 {
+		t.Errorf("favicon_url is not empty after reset (%d empty rows)", n)
 	}
 	if _, err := os.Stat(env.faviconFile(svgURL)); !os.IsNotExist(err) {
 		t.Errorf("favicon file still exists after reset: %v", err)
@@ -527,8 +526,8 @@ func TestGeneralSettingsSiteOGImageUploadAndReset(t *testing.T) {
 	form.Set("site_og_image_reset", "1")
 	expectRedirect(t, adm.postSettingsWithFile(form, "site_og_image", "banner.png", "image/png", pngBytes(t, 64, 64)),
 		"/admin/settings/general?flash=settings_saved")
-	if n := env.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingSiteOGImage); n != 0 {
-		t.Errorf("site_og_image remains after reset (%d rows)", n)
+	if got := env.setting(settingSiteOGImage); got != "" {
+		t.Errorf("site_og_image after reset = %q", got)
 	}
 	if entries, _ := filepath.Glob(filepath.Join(env.uploadDir, "*site-og-*")); len(entries) != 0 {
 		t.Errorf("site OGP image files left in upload dir: %v", entries)
@@ -889,9 +888,8 @@ func TestGeneralSettingsMultilingualToggleMarksRemoteDirtyAndPushes(t *testing.T
 	adm := local.loggedIn(admin)
 	expectRedirect(t, adm.postForm("/admin/settings/general", generalSettingsForm()), "/admin/settings/general?flash=settings_saved")
 	env.configure("root", auth.RoleAdmin)
-	if got := local.remoteDirtyList(); got != "" {
-		t.Fatalf("dirty before toggling = %q", got)
-	}
+	pushToServer(t, adm)
+	expectDirty(t, env, "")
 
 	for _, on := range []bool{true, false} {
 		form := generalSettingsForm()
@@ -1031,34 +1029,17 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 	s := env.server
 	setReaderSite(t, s, testReaderSite)
 	adm := env.loggedIn(admin)
-	cfg := publishConfig{Kind: publishKindFolder, Folder: publishFolderConfig{Path: t.TempDir()}}
-	if err := s.savePublishConfig(cfg); err != nil {
+	if err := s.savePublishConfig(publishConfig{Kind: publishKindFolder, Folder: publishFolderConfig{Path: t.TempDir()}}); err != nil {
 		t.Fatal(err)
 	}
-	baseline := time.Now().Add(-time.Minute).UTC()
-	markReflected := func(entry string) {
-		t.Helper()
-		if err := s.savePublishManifest(cfg.destinationID(), publish.Manifest{entry: {}}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.db.Exec("UPDATE settings SET updated_at = ?", baseline); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.saveReflectSucceeded(baseline); err != nil {
-			t.Fatal(err)
-		}
-	}
-	markReflected("api-data/site.json")
+	markReflected(t, s)
 	assertPending := func(want bool) {
 		t.Helper()
-		got, err := s.staticChangesPending(context.Background(), time.Now())
-		if err != nil || got != want {
-			t.Errorf("staticChangesPending() = %t, %v, want %t", got, err, want)
-		}
+		expectStaticPending(t, s, want, "static site")
 	}
 	assertPending(false)
 
-	for _, method := range []string{publishMethodRemote, publishMethodStatic} {
+	for i, method := range []string{publishMethodRemote, publishMethodStatic} {
 		if err := s.putSetting(settingPublishActiveMethod, method); err != nil {
 			t.Fatal(err)
 		}
@@ -1066,17 +1047,16 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := env.timers.scheduled()
-		expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {theme.Default}}), "/admin/settings/theme?flash=theme_saved")
-		if got := env.setting("theme"); got != theme.Default {
-			t.Errorf("stored theme = %q, want %s", got, theme.Default)
+		id := []string{"magazine", theme.Default}[i]
+		expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {id}}), "/admin/settings/theme?flash=theme_saved")
+		if got := env.setting("theme"); got != id {
+			t.Errorf("stored theme = %q, want %s", got, id)
 		}
-		expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {"1"}}),
+		front := i == 0
+		expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {map[bool]string{true: "1"}[front]}}),
 			"/admin/settings/theme?flash=card_images_saved#card-images")
-		if !s.cardImageSettings().Front {
+		if s.cardImageSettings().Front != front {
 			t.Error("front card image setting was not saved")
-		}
-		if got := env.remoteDirtyList(); got != "" {
-			t.Errorf("%s: remote dirty settings = %q, want none", method, got)
 		}
 		if got := env.timers.scheduled(); got != before {
 			t.Errorf("%s: appearance saves scheduled %d reflection timers", method, got-before)
@@ -1086,12 +1066,8 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 
 	checkThemeChange := func(operation, redirect string, submit func() *response) {
 		t.Helper()
-		revision := s.remoteDirtyRevision()
 		before := env.timers.scheduled()
 		expectRedirect(t, submit(), "/admin/settings/theme?theme_flash="+redirect+"&theme_id=paper")
-		if got := s.remoteDirtyRevision(); got != revision {
-			t.Errorf("%s: remote dirty settings changed to %q", operation, env.remoteDirtyList())
-		}
 		if got := env.timers.scheduled(); got != before {
 			t.Errorf("%s: scheduled %d reflection timers", operation, got-before)
 		}
@@ -1113,13 +1089,28 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 
 	// SORUS 表示へ切り替えた分は反映済みにして、外観の保存だけで反映待ちになることを確かめる。
 	setReaderSite(t, s, "")
-	markReflected("index.html")
+	markReflected(t, s)
 	assertPending(false)
 	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {theme.Default}}), "/admin/settings/theme?flash=theme_saved")
+	assertPending(false) // 変えずに保存しても、反映するものは無い。
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"magazine"}}), "/admin/settings/theme?flash=theme_saved")
 	assertPending(true)
 
-	markReflected("index.html")
+	markReflected(t, s)
 	assertPending(false)
-	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", nil), "/admin/settings/theme?flash=card_images_saved#card-images")
+	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {"1"}}), "/admin/settings/theme?flash=card_images_saved#card-images")
 	assertPending(true)
+
+	// 画像の項目は、選んだときも、既定の画像に戻したときも反映待ちになる。
+	for _, item := range siteImages {
+		for _, change := range []func(){
+			func() { saveSiteImage(t, adm, item.field, "image.png", "image/png", pngBytes(t, 32, 32)) },
+			func() { saveGeneral(t, adm, url.Values{item.field + "_reset": {"1"}}) },
+		} {
+			markReflected(t, s)
+			assertPending(false)
+			change()
+			assertPending(true)
+		}
+	}
 }

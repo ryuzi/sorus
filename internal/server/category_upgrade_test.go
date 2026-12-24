@@ -18,23 +18,25 @@ import (
 // カテゴリの ID が無かった版（v23）から上げた後と、バックアップを復元した後のカテゴリの同期を確かめる。v23 の DB は、画面の「復元」と
 // 同じ経路（backup.RestoreLiveWith と reloadAfterRestore）で PC・公開サーバーに入れ、本物の移行を通す。
 
-// newV23DB は env と同じユーザーと、初めからある未分類を持つ v23 の DB を返す。
-func newV23DB(t *testing.T, env *testEnv) *sqlx.DB {
+// newDBAt は env と同じユーザーと、初めからある未分類を持つ、前の版 version の DB を返す。
+func newDBAt(t *testing.T, env *testEnv, version int) *sqlx.DB {
 	t.Helper()
-	db, err := database.Connect(filepath.Join(t.TempDir(), "v23.db"))
+	db, err := database.Connect(filepath.Join(t.TempDir(), "old.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	onCleanup(t, func() { db.Close() })
-	if err := database.MigrateTo(db, 23); err != nil {
+	if err := database.MigrateTo(db, version); err != nil {
 		t.Fatal(err)
 	}
 	var users []auth.User
 	if err := env.db.Select(&users, `SELECT id, username, display_name, password_hash, role, created_at FROM users`); err != nil {
 		t.Fatal(err)
 	}
+	// 最初の利用者は DB を作った後、設定の前に登録される。
+	execAll(t, db, [][]any{{`UPDATE settings SET updated_at = '2026-01-01 00:00:00'`}})
 	for _, u := range users {
-		execAll(t, db, [][]any{{`INSERT INTO users (id, username, display_name, password_hash, role) VALUES (?, ?, ?, ?, ?)`,
+		execAll(t, db, [][]any{{`INSERT INTO users (id, username, display_name, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, '2026-02-01 00:00:00+00:00')`,
 			u.ID, u.Username, u.DisplayName, u.PasswordHash, u.Role}})
 	}
 	execAll(t, db, [][]any{{`INSERT INTO categories (name, slug, name_en) VALUES ('未分類', 'uncategorized', 'Uncategorized')`}})
@@ -105,7 +107,7 @@ type v23Sites struct {
 func newV23Sites(t *testing.T) (*v23Sites, *remoteEnv) {
 	t.Helper()
 	e, _ := newCategoryEnv(t)
-	v := &v23Sites{t: t, e: e, pc: newV23DB(t, e.local), server: newV23DB(t, e.remote.testEnv)}
+	v := &v23Sites{t: t, e: e, pc: newDBAt(t, e.local, 23), server: newDBAt(t, e.remote.testEnv, 23)}
 	cfg := e.local.server.loadRemoteConfig()
 	for key, value := range map[string]string{remoteSettingURL: cfg.URL, remoteSettingSyncPath: cfg.SyncPath, remoteSettingToken: cfg.Token} {
 		execAll(t, v.pc, [][]any{{`INSERT INTO settings (key, value) VALUES (?, ?)`, key, value}})
@@ -146,13 +148,13 @@ func TestUpgradeKeepsSyncBaselines(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			v, e := newV23Sites(t)
 			for _, db := range []*sqlx.DB{v.pc, v.server} {
-				execAll(t, db, [][]any{{renameDefaultCategory}, {`INSERT INTO categories (name, slug) VALUES ('お知らせ', 'news')`}})
+				execAll(t, db, [][]any{{`INSERT INTO categories (name, slug) VALUES ('お知らせ', 'news')`}})
 			}
-			ids := []string{v.share("未分類の記事", "plain", "misc", "misc", article.StatusPublished), v.share("下書き", "draft", "misc", "misc", article.StatusDraft),
+			ids := []string{v.share("未分類の記事", "plain", "uncategorized", "uncategorized", article.StatusPublished), v.share("下書き", "draft", "uncategorized", "uncategorized", article.StatusDraft),
 				v.share("お知らせの記事", "in-news", "news", "news", article.StatusPublished)}
-			edited := v.share("書きかけ", "edited", "misc", "misc", article.StatusPublished)
+			edited := v.share("書きかけ", "edited", "uncategorized", "uncategorized", article.StatusPublished)
 			// 印に入る項目（アイキャッチ・抜粋・固定ページの並び順・翻訳元）を持つ記事。
-			full := v.share("印の項目がそろう記事", "full", "misc", "misc", article.StatusPublished)
+			full := v.share("印の項目がそろう記事", "full", "uncategorized", "uncategorized", article.StatusPublished)
 			for _, db := range []*sqlx.DB{v.pc, v.server} {
 				execAll(t, db, [][]any{{`UPDATE articles SET featured_image_url = '/uploads/a.webp', excerpt = '抜粋', kind = 'page', sort_order = 3,
 					lang = 'en', source_article_id = ?, is_outdated = 1, published_at = '2026-01-02T03:04:05.678Z' WHERE id = ?`, ids[0], full}})
@@ -174,8 +176,8 @@ func TestUpgradeKeepsSyncBaselines(t *testing.T) {
 	}
 }
 
-// 上げる前に未分類のスラッグを変えていても、PC と公開サーバーの未分類は1つのカテゴリのまま。記事は、上げた直後も同期の後も、送って
-// いない変更や食い違いにならない。
+// 上げる前に未分類のスラッグを変えていても、PC と公開サーバーの未分類は1つのカテゴリのまま。記事は、同期すると送って
+// いない変更でなくなり、同期の前に送っても食い違いにならない。
 func TestUpgradeWithRenamedDefaultCategory(t *testing.T) {
 	t.Parallel()
 	other := categoryLine("misc", "その他", "", "Other", "")
@@ -221,10 +223,10 @@ func TestUpgradeWithRenamedDefaultCategory(t *testing.T) {
 			edited := v.share("書きかけ", "edited", "misc", "misc", article.StatusPublished)
 			execAll(t, v.pc, [][]any{{`UPDATE articles SET title = '書きかけの続き' WHERE id = ?`, edited}})
 			adm := v.upgrade()
-			expectInSync(t, e, live)
 			if syncFirst {
 				syncPC(t, e)
 				expectOne(t, e, other)
+				expectInSync(t, e, live)
 				if got, want := e.local.mustGetArticle(edited).RemoteFingerprint, remoteFingerprint(t, e, edited); got != want {
 					t.Errorf("baseline of the article with unsent changes = %s, server %s", got, want)
 				}
@@ -323,7 +325,7 @@ func TestRestoreBackupOfAnotherConnection(t *testing.T) {
 
 	b, admB := joinPC(t, a)
 	syncPC(t, b)
-	editCategoryOnPC(t, admB, b.local.db, "news", categoryValues("トピックス", "topics", ""))
+	editCategoryOnPC(t, admB, b.local.db, "news", categoryValues("トピックス", "news", ""))
 	deleteCategoryOnPC(t, admB, b.local.db, "old")
 	pushToServer(t, admB)
 
@@ -340,9 +342,9 @@ func TestRestoreBackupOfAnotherConnection(t *testing.T) {
 	admA = a.local.loggedIn(admin)
 	expectDirty(t, a, "category")
 	syncPC(t, a)
-	want := []string{categoryLine("topics", "トピックス", "", "", ""), categoryLine("unsent", "まだ送っていない", "", "", "")}
+	want := []string{categoryLine("news", "トピックス", "", "", ""), categoryLine("unsent", "まだ送っていない", "", "", "")}
 	expectCategories(t, a.local.db, want...)
-	expectArticleCategory(t, a.local, "PC", id, "topics")
+	expectArticleCategory(t, a.local, "PC", id, "news")
 	expectArticleCategory(t, a.local, "PC", old, "uncategorized")
 	pushToServer(t, admA)
 	expectDirty(t, a, "")

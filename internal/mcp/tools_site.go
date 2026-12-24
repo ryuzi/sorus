@@ -185,7 +185,7 @@ type updateSiteStructureResult struct {
 
 func (s *Server) toolUpdateSiteStructure(ctx context.Context, user *auth.User, raw json.RawMessage) (any, error) {
 	// 管理画面の「サイト構成」と同じく管理者だけ（サイト全体の見た目と案内を変えるため）。
-	if err := adminOnly(user, "mcp_err_164"); err != nil {
+	if err := s.canChangeSite(user, "mcp_err_164"); err != nil {
 		return nil, err
 	}
 	if s.cfg.PublicOnly {

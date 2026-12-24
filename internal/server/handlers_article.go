@@ -661,32 +661,33 @@ func (s *Server) refreshArticleList(ctx context.Context, user *auth.User, opts l
 		articles []articleRemoteSummary
 		err      error
 	}
+	// 裏の処理には、自分のチャネルを引数で渡す。待つ側は、受け取り終えた・時間切れになったチャネルの変数を nil にするため、変数を共有すると
+	// 競合し、nil に送った処理が終わらなくなる。
 	publishedCh := make(chan RemotePublishedSyncResult, 1)
 	ownCh := make(chan pendingResult, 1)
-	go func() {
+	go func(done chan<- RemotePublishedSyncResult) {
 		published, err := s.SyncPublishedFromRemote(ctx, user)
 		if err != nil {
 			s.echo.Logger.Debugf("article list: mirror published articles: %v", err)
 		}
-		publishedCh <- published
-	}()
-	go func() {
+		done <- published
+	}(publishedCh)
+	go func(done chan<- pendingResult) {
 		s.RetryRemoteDraftSyncs(ctx)
 		if opts.AllPublished {
 			// 「公開済みの全記事」は公開一覧だけで描く。自分の公開前の記事（本文をまとめて返す fetch_pending）は読まない。
-			ownCh <- pendingResult{}
+			done <- pendingResult{}
 			return
 		}
 		own, err := s.fetchOwnRemoteArticles(ctx, cfg)
-		s.recoverRemoteCheckouts(ctx, cfg, user, own)
 		r := pendingResult{err: err}
 		for i := range own {
 			if syncArticleIDPattern.MatchString(own[i].ID) {
 				r.articles = append(r.articles, summarizeRemoteArticle(&own[i]))
 			}
 		}
-		ownCh <- r
-	}()
+		done <- r
+	}(ownCh)
 
 	var published RemotePublishedSyncResult
 	own := pendingResult{err: context.DeadlineExceeded}
@@ -1407,9 +1408,9 @@ func (s *Server) noteEditCheckout(ctx context.Context, id string, user *auth.Use
 				}
 			}
 		}
-		s.noteRemoteCheckout(ctx, id, holder, true, at)
+		s.noteRemoteCheckout(ctx, res.cfg, id, holder, true, at)
 	case p.CheckedOutClient != mine:
-		s.noteRemoteCheckout(ctx, id, "", false, time.Time{})
+		s.noteRemoteCheckout(ctx, res.cfg, id, "", false, time.Time{})
 	}
 }
 

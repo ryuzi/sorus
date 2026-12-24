@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/auth"
@@ -121,7 +122,7 @@ func (s *Server) registerPublishRoutes(authed *echo.Group) {
 	g.POST("/method/clear", s.handlePublishMethodClear)
 	// 「ほかのサイトやアプリで使う」の保存と「試しに送る」（handlers_publish_hooks.go）。
 	g.POST("/headless", s.handleHeadlessSave)
-	g.POST("/headless/test", s.handleDeployHookTest)
+	g.POST("/headless/test", s.handleDeployHookTest, s.requireSiteSettings)
 }
 
 // --- 設定 ---
@@ -268,10 +269,18 @@ type settingExecer interface {
 
 // upsertSetting は settings の key に value を保存する。
 func upsertSetting(db settingExecer, key, value string) error {
-	_, err := db.Exec(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, key, value)
+	_, err := db.Exec(upsertSettingSQL, key, value)
 	return err
 }
+
+// upsertSettingIn は upsertSetting と同じことを、取り消せる ctx で q（書き込みトランザクションの接続など）に行う。
+func upsertSettingIn(ctx context.Context, q sqlx.ExecerContext, key, value string) error {
+	_, err := q.ExecContext(ctx, upsertSettingSQL, key, value)
+	return err
+}
+
+const upsertSettingSQL = `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+	ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`
 
 // configured は公開先が選ばれていて、反映に必要な値がそろっているか。
 func (c publishConfig) configured() bool {
@@ -498,7 +507,8 @@ func (s *Server) fillPagesBaseURL(project, pagesURL string) error {
 	return s.saveBaseURL(pagesURL)
 }
 
-// saveBaseURL は公開サイトURL（サイト基本設定の base_url）を保存し、サーバーメモリ上の値も更新する。
+// saveBaseURL は公開サイトURL（サイト基本設定の base_url）を保存し、サーバーメモリ上の値も更新する。変わっていなければ書かない（変えた日時を
+// 進めると、まだ反映していない変更に見える）。
 func (s *Server) saveBaseURL(u string) error {
 	u = strings.TrimRight(strings.TrimSpace(u), "/")
 	if u != "" {
@@ -508,8 +518,10 @@ func (s *Server) saveBaseURL(u string) error {
 		}
 		u = valid
 	}
-	if err := upsertSetting(s.db, "base_url", u); err != nil {
-		return err
+	if s.getSetting("base_url", "") != u {
+		if err := upsertSetting(s.db, "base_url", u); err != nil {
+			return err
+		}
 	}
 	s.setBaseURL(u)
 	return nil
@@ -681,7 +693,8 @@ func (s *Server) publishPageData(c echo.Context, cfg publishConfig) publishPageD
 		c.Logger().Warnf("publish: check large uploads: %v", err)
 	}
 	d.Warnings = warnings
-	d.Summary = s.publishSummary(c.Request().Context(), method, d.Status)
+	ctx := c.Request().Context()
+	d.Summary = s.publishSummary(ctx, method, d.Status, s.staticPendingCheck(ctx, s.now()))
 	return d
 }
 
@@ -714,7 +727,8 @@ func (v publishSummaryView) ExternalLabel(reflectedKey string) string {
 	return v.T("headless_external_on_state", v.T("publish_summary_"+v.State))
 }
 
-func (s *Server) publishSummary(ctx context.Context, method string, status publishStatus) publishSummaryView {
+// publishSummary は、公開方式 method のいまの状態を返す。pending は静的サイトに反映していない変更があるか（staticPendingCheck）。
+func (s *Server) publishSummary(ctx context.Context, method string, status publishStatus, pending func() (bool, error)) publishSummaryView {
 	var v publishSummaryView
 	reader := s.readerDestination(s.publicSourceURL(method))
 	v.ReaderURL = reader.URL
@@ -738,7 +752,7 @@ func (s *Server) publishSummary(ctx context.Context, method string, status publi
 		}
 	case publishMethodRemote:
 		v.State = "remote"
-		if len(s.remoteDirty()) > 0 {
+		if len(s.remoteDirty(ctx)) > 0 {
 			v.State = "remote_pending"
 		} else if reader.External {
 			v.State = "external"
@@ -762,9 +776,9 @@ func (s *Server) publishSummary(ctx context.Context, method string, status publi
 				v.LastSuccess = at.In(s.timeLocation()).Format("2006/01/02 15:04 MST")
 			}
 		default:
-			pending, err := s.staticChangesPending(ctx, s.now())
+			changed, err := pending()
 			switch {
-			case status.Last == nil || pending:
+			case status.Last == nil || changed:
 				v.State = "pending"
 			case err != nil:
 				v.State = "unknown"
@@ -1458,8 +1472,8 @@ func publishFailed(st publishStatus) bool {
 
 // dashboardPublishAttention は公開先の設定・失敗や、未反映の変更があるときに「サイトに反映」を出す（publishAttention）。
 // 未反映の変更を調べられなければ記録して、出さない。
-func (s *Server) dashboardPublishAttention(c echo.Context, now time.Time) (attention, pending bool) {
-	attention, pending, err := s.publishAttention(c.Request().Context(), now)
+func (s *Server) dashboardPublishAttention(c echo.Context, check func() (bool, error)) (attention, pending bool) {
+	attention, pending, err := s.publishAttention(check)
 	if err != nil {
 		c.Logger().Warnf("publish: check for unreflected changes: %v", err)
 	}
@@ -1468,8 +1482,9 @@ func (s *Server) dashboardPublishAttention(c echo.Context, now time.Time) (atten
 
 // publishAttention は、ダッシュボードに「サイトに反映」を出すか（attention）と、そのうち静的サイトへの未反映の変更があるためか
 // （pending）を返す。公開先が未設定・前回の反映の失敗・反映を逃した予約は attention だけ、公開サーバーへの方式と反映中は
-// どちらも出さない。ダッシュボードと AI アプリ（MCP）の cms_get_action_items（mcpPublishPending）で共通の判定。
-func (s *Server) publishAttention(ctx context.Context, now time.Time) (attention, pending bool, err error) {
+// どちらも出さない。ダッシュボードと AI アプリ（MCP）の cms_get_action_items（mcpPublishPending）で共通の判定。check は静的サイトに反映して
+// いない変更があるかを調べる（staticPendingCheck）。
+func (s *Server) publishAttention(check func() (bool, error)) (attention, pending bool, err error) {
 	if s.cfg.PublicOnly {
 		return false, false, nil
 	}
@@ -1491,40 +1506,8 @@ func (s *Server) publishAttention(ctx context.Context, now time.Time) (attention
 	if overdue || publishFailed(status) {
 		return true, false, nil
 	}
-	pending, err = s.staticChangesPending(ctx, now)
-	if err != nil {
-		return false, false, err
-	}
-	return pending, pending, nil
-}
-
-// staticChangesPending は、送信先・外部表示モードが変わったか、前回の反映で取り込めなかった公開内容があるかを調べる。
-func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool, error) {
-	var pending bool
-	destination := s.loadPublishConfig().destinationID()
-	since := s.lastReflectStarted().UTC()
-	external := s.externalSite()
-	err := s.db.GetContext(ctx, &pending, `SELECT
-		NOT EXISTS (
-			SELECT 1 FROM settings WHERE key = ? AND CASE WHEN json_valid(value)
-			THEN (json_type(value, '$."index.html"') IS NULL) = ? ELSE false END
-		)
-		OR EXISTS (
-			SELECT 1 FROM articles WHERE published_at IS NOT NULL
-			AND julianday(published_at) <= julianday(?)
-			AND (julianday(updated_at) > julianday(?) OR julianday(published_at) > julianday(?))
-		)
-		OR EXISTS (
-			SELECT 1 FROM settings WHERE julianday(updated_at) > julianday(?) AND (
-				key IN (
-					'site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag',
-					'favicon_url', 'show_author', 'site_menu', 'site_footer_menu', 'front_page', 'front_sections'
-				) OR (NOT ? AND key IN (
-					'theme', 'show_front_card_images', 'show_article_card_images', 'show_related_card_images'
-				))
-			)
-		)`, publishSettingManifestPrefix+destination, external, now.UTC(), since, since, since, external)
-	return pending, err
+	pending, err = check()
+	return pending, pending, err
 }
 
 // handlePublishZip は今のサイトを書き出して Zip でダウンロードさせる（公開先の設定は使わない）。

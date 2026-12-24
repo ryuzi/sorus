@@ -218,10 +218,13 @@ func (s *Server) requireImportAdmin(next echo.HandlerFunc) echo.HandlerFunc {
 		}
 		cookie, err := c.Cookie(s.cookies.Session)
 		if err != nil {
-			return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("import_err_admin_login"))
+			return refuseOtherwise(newLocalizedError("import_err_admin_login"))
 		}
 		u, err := auth.ValidateSession(s.db, cookie.Value)
-		if err != nil || !u.HasRole(auth.RoleAdmin) {
+		if err != nil {
+			return refuseOtherwise(newLocalizedError("import_err_admin_login"))
+		}
+		if !u.HasRole(auth.RoleAdmin) {
 			return echo.NewHTTPError(http.StatusForbidden, newLocalizedError("import_err_admin_login"))
 		}
 		extendDeadlines(c)

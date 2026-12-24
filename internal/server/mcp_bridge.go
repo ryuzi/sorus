@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
@@ -26,7 +27,7 @@ import (
 // mcpPublishPending は MCP の cms_get_action_items の publish_pending。ダッシュボードの「まだサイトに反映していない変更が
 // あります」と同じ判定（publishAttention の pending）にする。
 func (s *Server) mcpPublishPending(ctx context.Context) (bool, error) {
-	_, pending, err := s.publishAttention(ctx, s.now())
+	_, pending, err := s.publishAttention(s.staticPendingCheck(ctx, s.now()))
 	return pending, err
 }
 
@@ -35,15 +36,18 @@ func (s *Server) mcpSiteStructure(ctx context.Context) (mcp.SiteStructure, error
 }
 
 // mcpUpdateSiteStructure はサイト構成の指定された項目を置き換え、管理画面・同期 API と同じ検査（validateSiteStructure）を
-// 通して保存する。保存後は管理画面の保存と同じく、公開サーバーへ未反映として記録し、静的サイトへの反映の設定に従って反映する。
+// 通して保存する。保存後は管理画面の保存と同じく、静的サイトへの反映の設定に従って反映する。
 // 参照先の無い・未公開の項目は保存したうえで、管理画面と同じ警告の文を返す。
 func (s *Server) mcpUpdateSiteStructure(ctx context.Context, upd mcp.SiteStructureUpdate) (mcp.SiteStructure, []string, error) {
-	st := s.loadSiteStructure(ctx)
+	var st SiteStructure
+	values := make(map[string]string) // 指定された項目の値。
 	if upd.SiteMenu != nil {
 		st.Menu = fromMCPMenu(*upd.SiteMenu)
+		values[settingSiteMenu] = st.value(settingSiteMenu)
 	}
 	if upd.SiteFooterMenu != nil {
 		st.FooterMenu = fromMCPMenu(*upd.SiteFooterMenu)
+		values[settingSiteFooterMenu] = st.value(settingSiteFooterMenu)
 	}
 	if upd.FrontSections != nil {
 		st.FrontSections = make([]FrontSection, 0, len(*upd.FrontSections))
@@ -64,15 +68,15 @@ func (s *Server) mcpUpdateSiteStructure(ctx context.Context, upd mcp.SiteStructu
 			front.trim()
 			st.FrontSections = append(st.FrontSections, front)
 		}
+		values[settingFrontSections] = st.value(settingFrontSections)
 	}
-	if err := s.saveSiteStructure(ctx, st); err != nil {
+	if _, err := s.saveOpenedSettings(ctx, "", values, func() map[string]string { return s.loadSiteStructure(ctx).values() }, nil); err != nil {
 		var se *siteStructureError
 		if errors.As(err, &se) {
 			return mcp.SiteStructure{}, nil, mcp.NewToolError(se.localize(mcp.RequestLang(ctx)))
 		}
 		return mcp.SiteStructure{}, nil, err
 	}
-	s.recordRemoteDirty(s.echo.Logger, remoteDirtyStructure)
 	s.reflectAfterPublish()
 
 	saved := s.loadSiteStructure(ctx)
@@ -244,7 +248,7 @@ var beforeMCPMediaUpdate = func() {}
 // 同じ規則（newMediaMeta）で整えて保存する。読者に見えうる画像（タグがあり :::gallery のフォトギャラリーに出る、または公開中・予約中の
 // 記事の本文・アイキャッチに使われている）は変えずに mcp.ErrMediaReaderVisible を返す（E1）。使っている記事は管理画面の
 // 「使用中の記事」と同じ照合（mediaUsageCond）で求め、管理画面での公開と入れ違わないよう、タグとともに UPDATE 文の条件として
-// 更新と同じ書き込みの中で確かめる。説明の変更は、公開サーバーからの取り込みで上書きされないように記録する。
+// 更新と同じ書き込みの中で確かめる。
 func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpdate) (mcp.MediaItem, error) {
 	m, err := s.getMedia(id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -265,25 +269,39 @@ func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpd
 		return mcp.MediaItem{}, mcp.NewToolError(invalid.text(mcp.RequestLang(ctx)))
 	}
 	beforeMCPMediaUpdate()
-	query := `UPDATE media SET alt = ?, caption = ?, local_dirty_meta = 1 WHERE id = ? AND TRIM(ai_tags) = ''`
-	args := []any{meta.Alt, meta.Caption, id}
+	query := `UPDATE media SET alt = CASE WHEN ? THEN ? ELSE alt END, caption = CASE WHEN ? THEN ? ELSE caption END
+		WHERE id = ? AND TRIM(ai_tags) = ''`
+	args := []any{upd.Alt != nil, meta.Alt, upd.Caption != nil, meta.Caption, id}
 	if names := m.fileNames(); len(names) > 0 {
 		featured, body, condArgs := mediaUsageCond(names)
 		// 予約中の記事も status = 'published'（公開日時が未来）で保存している。
 		query += ` AND NOT EXISTS (SELECT 1 FROM articles WHERE status = ? AND (` + featured + ` OR ` + body + `))`
 		args = append(append(append(args, article.StatusPublished), condArgs...), condArgs...)
 	}
-	res, err := s.db.ExecContext(ctx, query, args...)
-	if err != nil {
-		return mcp.MediaItem{}, fmt.Errorf("server: update media: %w", err)
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return mcp.MediaItem{}, fmt.Errorf("server: update media: %w", err)
-	} else if n == 0 {
+	err = s.immediateTx(ctx, func(tx *sqlx.Conn) error {
+		if err := s.beforeMediaEdit(ctx, tx, id, mediaMeta{meta.Alt, meta.Caption, m.AITags}); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return err
+		}
+		return mcp.ErrMediaReaderVisible
+	})
+	if errors.Is(err, mcp.ErrMediaReaderVisible) {
 		if _, err := s.getMedia(id); errors.Is(err, sql.ErrNoRows) {
 			return mcp.MediaItem{}, mcp.ErrMediaNotFound
 		}
-		return mcp.MediaItem{}, mcp.ErrMediaReaderVisible
+		return mcp.MediaItem{}, err
+	}
+	if errors.As(err, &invalid) {
+		return mcp.MediaItem{}, mcp.NewToolError(invalid.text(mcp.RequestLang(ctx)))
+	}
+	if err != nil {
+		return mcp.MediaItem{}, fmt.Errorf("server: update media: %w", err)
 	}
 	m, err = s.getMedia(id)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -61,13 +61,6 @@ func TestGallerySortByTakenAt(t *testing.T) {
 	t.Run("remote", func(t *testing.T) {
 		tags := []string{"album"}
 		want := []string{ids[2], ids[1], ids[3], ids[0]}
-		tagIDs, err := env.server.remoteTagMediaIDs(t.Context(), tags)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := tagIDs["album"]; !slices.Equal(got, want) {
-			t.Errorf("remoteTagMediaIDs order = %v, want %v", got, want)
-		}
 		records, _, err := env.server.remoteMediaFor(t.Context(), tags, maxRemoteMediaItems)
 		if err != nil {
 			t.Fatal(err)

@@ -119,14 +119,14 @@ func TestPublicURLRejectsReaderSite(t *testing.T) {
 			t.Fatal(err)
 		}
 		res := env.remote.call(root, SyncRequest{Action: SyncActionSyncSettings,
-			Settings: &SyncSettings{BaseURL: strPtr("http://example.jp")}})
+			Settings: changeSettings(t, env.remote.server, "base_url", "http://example.jp")})
 		expectSyncStatus(t, res, http.StatusUnprocessableEntity)
 		if got := env.remote.server.getBaseURL(); got != testBaseURL {
 			t.Errorf("base URL = %q, want unchanged", got)
 		}
 		// 「読者が見るサイト」を同じ要求で消すなら、そのサイトの URL を公開サイトURLにできる。
 		expectSyncStatus(t, env.remote.call(root, SyncRequest{Action: SyncActionSyncSettings,
-			Settings: &SyncSettings{BaseURL: strPtr(reader), ExternalSiteURL: strPtr("")}}), http.StatusOK)
+			Settings: changeSettings(t, env.remote.server, "base_url", reader, settingExternalSiteURL, "")}), http.StatusOK)
 	})
 
 	// 保存の操作を通らない形で同じサイトになった場合も、反映は読者のサイトを記事データだけで置き換える前に止まる。

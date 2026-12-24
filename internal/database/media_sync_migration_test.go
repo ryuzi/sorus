@@ -2,6 +2,7 @@ package database
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,12 +30,8 @@ func TestMigrateV22AddsMediaSyncState(t *testing.T) {
 	mustExec(t, db, `INSERT INTO media (id, filename, path_original, mime_type, uploaded_by, alt, caption, ai_tags)
 		VALUES ('m-1', 'a.jpg', 'uploads/a-original.webp', 'image/webp', 'u1', '代替', '説明', '花, 春')`)
 
-	if err := Migrate(db); err != nil {
-		t.Fatalf("Migrate v21 -> v%d: %v", SchemaVersion(), err)
-	}
-	var version int
-	if err := db.Get(&version, "PRAGMA user_version"); err != nil || version != SchemaVersion() || SchemaVersion() < 22 {
-		t.Fatalf("user_version = %d (%v), SchemaVersion = %d, want >= 22", version, err, SchemaVersion())
+	if err := MigrateTo(db, 22); err != nil {
+		t.Fatalf("Migrate v21 -> v22: %v", err)
 	}
 	var row struct {
 		Alt   string `db:"alt"`
@@ -69,7 +66,7 @@ func TestMigrateV22AddsMediaSyncState(t *testing.T) {
 	}
 
 	// もう一度実行しても何も変えない。
-	if err := Migrate(db); err != nil {
+	if err := MigrateTo(db, 22); err != nil {
 		t.Fatalf("Migrate again: %v", err)
 	}
 	var dirty, tombs int
@@ -88,7 +85,7 @@ func TestMigrateV22ToleratesExistingColumnAndTable(t *testing.T) {
 	mustExec(t, db, `CREATE TABLE media_tombstones (
 		media_id TEXT PRIMARY KEY, deleted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, remote_deleted_at DATETIME)`)
 	mustExec(t, db, `INSERT INTO media_tombstones (media_id) VALUES ('m-kept')`)
-	if err := Migrate(db); err != nil {
+	if err := MigrateTo(db, 22); err != nil {
 		t.Fatalf("Migrate with pre-existing column and table: %v", err)
 	}
 	var n int
@@ -100,15 +97,33 @@ func TestMigrateV22ToleratesExistingColumnAndTable(t *testing.T) {
 	}
 }
 
-// 新しくインストールした DB にも、印の列と墓標の表がある。
-func TestFreshInstallHasMediaSyncState(t *testing.T) {
-	db := openMigratedTo(t, "fresh.db", SchemaVersion())
-	var n int
-	if err := db.Get(&n, `SELECT COUNT(*) FROM pragma_table_info('media') WHERE name = 'local_dirty_meta'`); err != nil || n != 1 {
-		t.Errorf("local_dirty_meta columns = %d (%v), want 1", n, err)
+// v26 は、今ある画像を、公開サーバーにあるかも、その説明も分からないものとして記録する（つないだばかりの PC と同じ）。前の版で変えて、まだ
+// 送っていない説明は、変えたものと分かるようにする（取り込みで消えないように）。
+func TestMigrateV26RecordsMediaAsUnchecked(t *testing.T) {
+	db := openMigratedTo(t, "v22.db", 22)
+	insertUser(t, db, "u1", "alice")
+	mustExec(t, db, `INSERT INTO media (id, filename, path_original, mime_type, uploaded_by, alt, caption, ai_tags, local_dirty_meta) VALUES
+		('sent', 'a.jpg', 'uploads/a-original.webp', 'image/webp', 'u1', '代替', '説明', '花, 春', 0),
+		('changed', 'b.jpg', 'uploads/b-original.webp', 'image/webp', 'u1', '変えた', '', '', 1)`)
+	mustExec(t, db, `INSERT INTO settings (key, value) VALUES ('remote_dirty_settings', '["media"]')`)
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v22 -> v%d: %v", SchemaVersion(), err)
 	}
-	if err := db.Get(&n, `SELECT COUNT(*) FROM pragma_table_info('media_tombstones')
-		WHERE name IN ('media_id', 'deleted_at', 'remote_deleted_at')`); err != nil || n != 3 {
-		t.Errorf("media_tombstones columns = %d (%v), want 3", n, err)
+	var records []string
+	if err := db.Select(&records, `SELECT concat_ws('|', media_id, ifnull(alt, '?'), ifnull(caption, '?'), ifnull(ai_tags, '?'), ifnull(on_server, '?'))
+		FROM remote_media ORDER BY media_id`); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"changed||||?", "sent|?|?|?|?"}; !slices.Equal(records, want) {
+		t.Errorf("records = %q, want %q", records, want)
+	}
+	var alts []string
+	if err := db.Select(&alts, `SELECT alt FROM media ORDER BY id`); err != nil || !slices.Equal(alts, []string{"変えた", "代替"}) {
+		t.Errorf("media = %q (%v), want both kept", alts, err)
+	}
+	var marks int
+	if err := db.Get(&marks, `SELECT (SELECT COUNT(*) FROM settings WHERE key = 'remote_dirty_settings')
+		+ (SELECT COUNT(*) FROM pragma_table_info('media') WHERE name = 'local_dirty_meta')`); err != nil || marks != 0 {
+		t.Errorf("marks left = %d (%v)", marks, err)
 	}
 }

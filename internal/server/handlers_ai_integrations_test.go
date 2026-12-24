@@ -2,15 +2,12 @@ package server
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/labstack/echo/v4"
 
 	"sorus/internal/auth"
 )
@@ -49,123 +46,82 @@ func TestAISettingsEntrySelectsModels(t *testing.T) {
 	}
 }
 
-// 「AI・外部連携」で AI 機能を OFF にし「許可済みの連携も解除する」を選ぶと、この PC の MCP のトークンを取り消し、
-// 「公開サーバーへ反映する」で公開サーバーの ai_enabled も OFF にして、公開サーバーの MCP・OAuth・同期 API の mcp_* を
-// 404 にし、公開サーバーのトークンも取り消す。ON に戻せば公開サーバーでもまた使える。
-func TestAIIntegrationsOffStopsPublicServerMCP(t *testing.T) {
+// AI 機能の ON/OFF は、この PC と公開サーバーで別に持つ。この PC で OFF にし「許可済みの連携も解除する」を選んでも、公開サーバーの AI 連携は
+// そのままで、未反映にもならない。公開サーバーの AI 連携は「サイト運用」で確かめて、その場で止め、また使えるようにする。
+func TestAISwitchesOfPCAndPublicServerAreSeparate(t *testing.T) {
 	t.Setenv(AIEnvVar, "")
 	env := newPublicMCPRemoteEnv(t)
 	env.configure("管理者", auth.RoleAdmin)
 	adm := env.local.loggedIn(admin)
 	issueMCPToken(adm, "AIアプリ", "30")
-
 	writer := env.remote.token("ライターA", auth.RoleWriter)
 	rec := env.remote.call(writer, SyncRequest{Action: SyncActionMCPIssueToken, MCP: &SyncMCPRequest{Name: "Claude Code", ExpiresDays: 30}})
 	expectSyncStatus(t, rec, http.StatusOK)
-	issued := decodeSync[SyncMCPIssueTokenResponse](t, rec)
-	mcpPath := env.remote.server.cfg.MCPAPIPath
-	if res, _ := env.remote.mcpCallAt(mcpPath, issued.Token, "tools/list", map[string]any{}); res.StatusCode != http.StatusOK {
-		t.Fatalf("AI on: public MCP = %d, want 200", res.StatusCode)
-	}
-	if got := env.remote.get(oauthAuthServerMetadataPath).Code; got != http.StatusOK {
-		t.Fatalf("AI on: public OAuth metadata = %d, want 200", got)
-	}
-
-	page := adm.get(aiSettingsPath)
-	expectStatus(t, page, http.StatusOK)
-	expectContains(t, page.Body, `id="ai-section-title" class="text-xl font-bold text-neutral-900">AI</h1>`, `name="ai_enabled" value="1" checked`, `id="ai-int-revoke-input"`,
-		"この PC: 連携中の AI アプリ 0 件・API トークン 1 件", `data-remote-ai="unknown"`, `href="/admin/settings/mcp" id="ai-tab-mcp"`)
-	expectNotContains(t, page.Body, `id="ai-int-links"`)
-	nav := between(t, page.Body, `<nav class="admin-settings-sidebar`, `</nav>`)
-	expectContains(t, nav, `href="/admin/settings/ai" aria-current="page"`)
-
-	loc := expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0"}, "revoke_integrations": {"1"}}), aiSettingsPath+"?")
-	expectFlash(t, loc, "ai_integrations_revoked")
-	if env.local.server.aiEnabled() {
-		t.Fatal("AI is still on after turning it off")
-	}
-	if got := env.local.countRows(`SELECT COUNT(*) FROM mcp_tokens`); got != 0 {
-		t.Errorf("local mcp_tokens = %d, want 0 (revoked)", got)
-	}
-	if !env.local.server.remoteRevokeMCPPending() {
-		t.Error("the revoke request for the publish server was not recorded")
-	}
-	expectContains(t, adm.get(aiSettingsPath).Body, `data-remote-ai="pending"`, "まだ公開サーバーに反映されていません")
-	// 公開サーバーはまだ ON のまま（反映するまでは変えない）。
-	if res, _ := env.remote.mcpCallAt(mcpPath, issued.Token, "tools/list", map[string]any{}); res.StatusCode != http.StatusOK {
-		t.Fatalf("before push: public MCP = %d, want 200", res.StatusCode)
-	}
-
-	msg := pushRemoteSettings(t, adm, http.StatusOK)
-	for _, want := range []string{"公開サーバーで許可済みの AI アプリの連携（0 件）と API トークン（1 件）を取り消しました", "公開サーバーの外部 AI 連携（MCP）も止めました"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("push message = %q, want it to contain %q", msg, want)
+	token := decodeSync[SyncMCPIssueTokenResponse](t, rec).Token
+	expectPublic := func(step string, on bool) {
+		t.Helper()
+		want := http.StatusNotFound
+		if on {
+			want = http.StatusOK
+		}
+		mcp, _ := env.remote.mcpCallAt(env.remote.server.cfg.MCPAPIPath, token, "tools/list", map[string]any{})
+		got := []int{mcp.StatusCode, env.remote.get(oauthAuthServerMetadataPath).Code, env.remote.call(writer, SyncRequest{Action: SyncActionMCPInfo}).Code}
+		if !slices.Equal(got, []int{want, want, want}) {
+			t.Errorf("%s: public MCP, OAuth, sync mcp_info = %v, want all %d", step, got, want)
 		}
 	}
-	if got := env.remote.setting(settingAIEnabled); got != "0" {
-		t.Errorf("remote ai_enabled = %q, want 0", got)
+	remoteAI := func(res *response) remoteAIView {
+		t.Helper()
+		expectStatus(t, res, http.StatusOK)
+		var view remoteAIView
+		if err := json.Unmarshal([]byte(res.Body), &view); err != nil {
+			t.Fatal(err)
+		}
+		return view
 	}
-	if got := env.remote.countRows(`SELECT COUNT(*) FROM mcp_tokens`); got != 0 {
-		t.Errorf("remote mcp_tokens = %d, want 0 (revoked)", got)
-	}
-	if res, _ := env.remote.mcpCallAt(mcpPath, issued.Token, "tools/list", map[string]any{}); res.StatusCode != http.StatusNotFound {
-		t.Errorf("AI off: public MCP = %d, want 404", res.StatusCode)
-	}
-	if got := env.remote.get(oauthAuthServerMetadataPath).Code; got != http.StatusNotFound {
-		t.Errorf("AI off: public OAuth metadata = %d, want 404", got)
-	}
-	if rec := env.remote.call(writer, SyncRequest{Action: SyncActionMCPInfo}); rec.Code != http.StatusNotFound {
-		t.Errorf("AI off: sync mcp_info = %d, want 404", rec.Code)
-	}
-	if env.local.server.remoteRevokeMCPPending() {
-		t.Error("the revoke request is still pending after the publish server accepted it")
-	}
-	expectContains(t, adm.get(aiSettingsPath).Body, `data-remote-ai="synced"`, "公開サーバーでも AI 機能と外部の AI アプリとの連携（MCP）は止まっています")
+	const path = "/admin/remote/ai"
 
-	// ON に戻すと、公開サーバーでもまた使える（取り消したトークンは戻らない）。
-	loc = expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0", "1"}}), aiSettingsPath+"?")
-	expectFlash(t, loc, "ai_integrations_saved_on")
-	if msg := pushRemoteSettings(t, adm, http.StatusOK); strings.Contains(msg, "AI") {
-		t.Errorf("push message after turning AI on = %q, want no AI note", msg)
+	page := adm.get(aiSettingsPath)
+	expectContains(t, page.Body, "この PC: 連携中の AI アプリ 0 件・API トークン 1 件", "この PC だけに効きます。", `href="/admin/settings/operations#remote-ai"`)
+	loc := expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0"}, "revoke_integrations": {"1"}}), aiSettingsPath+"?")
+	expectFlash(t, loc, "ai_integrations_revoked")
+	if env.local.server.aiEnabled() || env.local.countRows(`SELECT COUNT(*) FROM mcp_tokens`) != 0 {
+		t.Error("AI is still on, or its tokens are kept, after turning it off on this PC")
 	}
-	if got := env.remote.setting(settingAIEnabled); got != "1" {
-		t.Errorf("remote ai_enabled = %q, want 1", got)
+	expectPublic("after turning AI off on the PC", true)
+	expectDirty(t, env, "")
+
+	expectContains(t, adm.get(operationsPagePath).Body, `id="remote-ai"`, `js/remote_ai.js`)
+	if view := remoteAI(adm.getJSON(path, nil)); !view.Enabled || view.Locked {
+		t.Errorf("public server AI = %+v, want on", view)
 	}
-	rec = env.remote.call(writer, SyncRequest{Action: SyncActionMCPIssueToken, MCP: &SyncMCPRequest{Name: "Claude Code", ExpiresDays: 30}})
-	expectSyncStatus(t, rec, http.StatusOK)
-	again := decodeSync[SyncMCPIssueTokenResponse](t, rec)
-	if res, _ := env.remote.mcpCallAt(mcpPath, again.Token, "tools/list", map[string]any{}); res.StatusCode != http.StatusOK {
-		t.Errorf("AI back on: public MCP = %d, want 200", res.StatusCode)
+	if view := remoteAI(adm.postJSON(path, url.Values{"enabled": {"0"}}, nil)); view.Enabled {
+		t.Errorf("after stopping = %+v", view)
 	}
-	if res, _ := env.remote.mcpCallAt(mcpPath, issued.Token, "tools/list", map[string]any{}); res.StatusCode == http.StatusOK {
-		t.Error("a revoked token works again after turning AI back on")
+	expectPublic("after stopping it on the public server", false)
+	if view := remoteAI(adm.postJSON(path, url.Values{"enabled": {"1"}}, nil)); !view.Enabled {
+		t.Errorf("after starting = %+v", view)
 	}
-	expectContains(t, adm.get(aiSettingsPath).Body, `data-remote-ai="synced"`, "公開サーバーでも AI 機能と外部の AI アプリとの連携が使えます")
+	expectPublic("after starting it again", true)
+	if env.local.server.aiEnabled() {
+		t.Error("the PC's own switch changed with the public server's")
+	}
+
+	// 環境変数で固定している公開サーバーは、その理由を伝えて何も変えない。
+	t.Setenv(AIEnvVar, "off")
+	if view := remoteAI(adm.postJSON(path, url.Values{"enabled": {"1"}}, nil)); view.Enabled || !view.Locked || !strings.Contains(view.Summary, "SORUS_AI=off") {
+		t.Errorf("forced off = %+v", view)
+	}
+
+	// 読めないときは、前の状態を出さず、理由だけを返す。
+	env.remote.srv.Close()
+	res := adm.getJSON(path, nil)
+	expectStatus(t, res, http.StatusBadGateway)
+	expectNotContains(t, res.Body, `"enabled"`)
 }
 
-// 基本設定の AI 機能のスイッチを変えても、サイト基本設定が未反映になり、共通バナーの「公開サーバーへ反映」で公開サーバーへ届く。
-func TestGeneralSettingsAIToggleMarksRemoteDirty(t *testing.T) {
-	t.Setenv(AIEnvVar, "")
-	env := newRemoteEnv(t)
-	env.configure("管理者", auth.RoleAdmin)
-	adm := env.local.loggedIn(admin)
-	env.local.setAIEnabled(false)
-	// 基本設定の保存と同じ比較（remoteGeneralSettings）で、AI 機能の ON/OFF の違いを未反映として拾う。
-	before := env.local.server.remoteGeneralSettings()
-	env.local.setAIEnabled(true)
-	if after := env.local.server.remoteGeneralSettings(); after == before {
-		t.Fatal("remoteGeneralSettings does not include the AI switch")
-	}
-	env.local.setAIEnabled(false)
-	pushRemoteSettings(t, adm, http.StatusOK)
-	if got := env.remote.setting(settingAIEnabled); got != "0" {
-		t.Errorf("remote ai_enabled = %q, want 0", got)
-	}
-}
-
-// 公開サーバーの応答に ai_enabled が無い（必須項目の欠落）ときは、部分成功にせず、結果不明のエラーとして止める。
-// 未反映のまま残し、AI の状態も記録しない。
-func TestRemoteSettingsPushFailsWithoutAIState(t *testing.T) {
+// 反映の応答に設定の状態（state）が無いときは、結果不明のエラーとして止め、未反映のまま残す。次に開いた画面が確かめ直す。
+func TestRemoteSettingsPushFailsWithoutState(t *testing.T) {
 	t.Setenv(AIEnvVar, "")
 	env := newRemoteEnv(t)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -175,12 +131,9 @@ func TestRemoteSettingsPushFailsWithoutAIState(t *testing.T) {
 		env.remote.server.Handler().ServeHTTP(rec, r)
 		body := rec.Body.Bytes()
 		var m map[string]any
-		if json.Unmarshal(body, &m) == nil {
-			if st, ok := m["settings"].(map[string]any); ok {
-				delete(st, "ai_enabled")
-				delete(st, "ai_forced_off")
-				body, _ = json.Marshal(m)
-			}
+		if json.Unmarshal(body, &m) == nil && m["action"] == SyncActionSyncSettings {
+			delete(m, "state")
+			body, _ = json.Marshal(m)
 		}
 		for k, v := range rec.Header() {
 			w.Header()[k] = v
@@ -195,116 +148,27 @@ func TestRemoteSettingsPushFailsWithoutAIState(t *testing.T) {
 		t.Fatal(err)
 	}
 	adm := env.local.loggedIn(admin)
-	expectRedirect(t, adm.postForm(aiIntegrationsPath, url.Values{"ai_enabled": {"0"}}), aiSettingsPath+"?")
+	changeSetting(t, env.local.server, "site_name", "新聞部")
 	msg := pushRemoteSettings(t, adm, http.StatusBadGateway)
 	for _, want := range []string{"公開サーバーの応答を読み取れませんでした", "反映されたかどうか分かりません"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("push message = %q, want it to contain %q", msg, want)
 		}
 	}
-	if st := env.local.server.remoteAIStateSaved(); st != nil {
-		t.Errorf("remote AI state = %+v, want none (nothing was confirmed)", st)
-	}
-	expectContains(t, adm.get(aiSettingsPath).Body, `data-remote-ai="pending"`, "まだ公開サーバーに反映されていません")
+	expectBanner(t, adm, false) // 次に開いた画面が確かめ直し、届いていたと分かる。
 }
 
-// 応答から足す文: 公開サーバーの環境変数での強制 OFF・取り消した件数。応答に AIEnabled が無いときは
-// 何も足さず、何も記録しない（呼び出し側がエラーとして止める）。
-func TestRemoteAIResultNote(t *testing.T) {
-	t.Parallel()
-	env := newTestEnv(t)
-	s := env.server
-	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
-	on, off := true, false
-
-	if note := s.remoteAIResultNote(c, SyncSettingsResponse{}, true, false); note != "" {
-		t.Errorf("missing AI state note = %q, want empty", note)
-	}
-	if st := s.remoteAIStateSaved(); st != nil {
-		t.Errorf("saved state after missing AI state = %+v, want none", st)
-	}
-	forced := SyncSettingsResponse{Settings: SyncSettingsValues{AIEnabled: &off, AIForcedOff: true}}
-	if note := s.remoteAIResultNote(c, forced, true, false); !strings.Contains(note, "SORUS_AI=off") {
-		t.Errorf("forced off note = %q", note)
-	}
-	if st := s.remoteAIStateSaved(); st == nil || st.Enabled || !st.ForcedOff {
-		t.Errorf("saved state = %+v, want forced off", st)
-	}
-	if note := s.remoteAIResultNote(c, SyncSettingsResponse{Settings: SyncSettingsValues{AIEnabled: &on}}, true, false); note != "" {
-		t.Errorf("synced on note = %q, want empty", note)
-	}
-	if err := s.setRemoteRevokeMCPPending(true); err != nil {
-		t.Fatal(err)
-	}
-	revoked := SyncSettingsResponse{Settings: SyncSettingsValues{AIEnabled: &off}, RevokedMCPTokens: 3, RevokedOAuthApps: 2}
-	if note := s.remoteAIResultNote(c, revoked, false, true); !strings.Contains(note, "連携（2 件）と API トークン（3 件）を取り消しました") {
-		t.Errorf("revoke note = %q", note)
-	}
-	if s.remoteRevokeMCPPending() {
-		t.Error("revoke request still pending")
-	}
-}
-
-// 公開サーバーに参加した直後に、この PC の AI 機能の ON/OFF を公開サーバーへ送る（AI を OFF にした PC が参加しても、
-// 公開サーバーの外部 AI 連携が動いたままにならない）。設定を変えられない招待では送らない。送れなかったときは
-// 未反映として残す。
-func TestRemoteJoinSyncsAISwitch(t *testing.T) {
+// 参加しても、公開サーバーの AI 連携の ON/OFF は変わらない。
+func TestJoiningKeepsAISwitchOfPublicServer(t *testing.T) {
 	t.Setenv(AIEnvVar, "")
-	t.Run("admin invite", func(t *testing.T) {
-		env := newRemoteEnv(t)
-		env.local.setAIEnabled(false)
-		code, _ := env.inviteFor("編集長", auth.RoleAdmin)
-		res := env.local.loggedIn(admin).postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}})
-		expectRedirect(t, res, "/admin/settings/remote?flash=remote_joined_ai_off")
-		if got := env.remote.setting(settingAIEnabled); got != "0" {
-			t.Errorf("remote ai_enabled = %q, want 0", got)
-		}
-		if st := env.local.server.remoteAIStateSaved(); st == nil || st.Enabled {
-			t.Errorf("remote AI state = %+v, want off", st)
-		}
-	})
-	t.Run("writer invite", func(t *testing.T) {
-		env := newRemoteEnv(t)
-		env.local.setAIEnabled(false)
-		code, _ := env.inviteFor("ライター", auth.RoleWriter)
-		res := env.local.loggedIn(admin).postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}})
-		expectRedirect(t, res, "/admin/settings/remote?flash=remote_joined")
-		if got := env.remote.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingAIEnabled); got != 0 {
-			t.Errorf("remote ai_enabled rows = %d, want unchanged (writer invites cannot sync settings)", got)
-		}
-	})
-	t.Run("refused sync settings", func(t *testing.T) {
-		env := newRemoteEnv(t)
-		env.local.setAIEnabled(false)
-		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			body, _ := io.ReadAll(r.Body)
-			if strings.Contains(string(body), `"action":"`+SyncActionSyncSettings+`"`) {
-				// AI 機能の同期を断る公開サーバー。送れなかったものとして扱う。
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(`{"message":"更新する設定を指定してください"}`))
-				return
-			}
-			r.Body = io.NopCloser(strings.NewReader(string(body)))
-			env.remote.server.Handler().ServeHTTP(w, r)
-		}))
-		onCleanup(t, proxy.Close)
-		tok, _ := env.remote.recordedToken("編集長", auth.RoleAdmin)
-		code, err := EncodeInviteCode(proxy.URL+env.remote.server.cfg.SyncAPIPath, tok)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res := env.local.loggedIn(admin).postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}})
-		expectRedirect(t, res, "/admin/settings/remote?flash=remote_joined_ai_failed")
-		if st := env.local.server.remoteAIStateSaved(); st != nil {
-			t.Errorf("remote AI state = %+v, want none (nothing was reflected)", st)
-		}
-		if dirty := env.local.server.remoteDirty(); !slices.Contains(dirty, remoteDirtyGeneral) {
-			t.Errorf("remote dirty = %v, want general kept unreflected", dirty)
-		}
-		page := env.local.loggedIn(admin).get("/admin/settings/remote?flash=remote_joined_ai_failed")
-		expectContains(t, page.Body, `data-flash="公開サーバーに参加しました。AI 機能の ON/OFF は送れなかったため`)
-	})
+	env := newRemoteEnv(t)
+	env.local.setAIEnabled(false)
+	code, _ := env.inviteFor("編集長", auth.RoleAdmin)
+	res := env.local.loggedIn(admin).postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}})
+	expectRedirect(t, res, "/admin/settings/remote?flash=remote_joined")
+	if got := env.remote.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingAIEnabled); got != 0 {
+		t.Errorf("remote ai_enabled rows = %d, want unchanged", got)
+	}
 }
 
 // AI 機能が OFF でも管理者は AI 設定を開いてスイッチを操作できる。
@@ -315,7 +179,8 @@ func TestAIIntegrationsPageAccess(t *testing.T) {
 	env.setAIEnabled(false)
 	page := adm.get(aiSettingsPath)
 	expectStatus(t, page, http.StatusOK)
-	expectContains(t, page.Body, `id="ai-int-enabled" type="checkbox" name="ai_enabled" value="1" aria-describedby`, `data-remote-ai="none"`)
+	expectContains(t, page.Body, `id="ai-int-enabled" type="checkbox" name="ai_enabled" value="1" aria-describedby`, "この PC だけに効きます。")
+	expectNotContains(t, page.Body, `id="ai-int-remote-link"`) // 公開サーバーに接続していない。
 	expectContains(t, page.Body, "許可済みの AI アプリの連携と API トークンも解除する")
 	expectNotContains(t, page.Body, "連携と API トークンも解除する（おすすめ）", "Also revoke connected AI apps and API tokens (recommended)")
 	expectNotContains(t, page.Body, `id="ai-int-links"`, " checked aria-describedby")
@@ -342,7 +207,7 @@ func TestAIIntegrationsPageAccess(t *testing.T) {
 
 	adm.useEnglish()
 	page = adm.get(aiSettingsPath)
-	expectContains(t, page.Body, `id="ai-section-title" class="text-xl font-bold text-neutral-900">AI</h1>`, "Also revoke connected AI apps and API tokens", "Not connected to a publish server.")
+	expectContains(t, page.Body, `id="ai-section-title" class="text-xl font-bold text-neutral-900">AI</h1>`, "Also revoke connected AI apps and API tokens", "Applies to this PC only.")
 	expectNotContains(t, page.Body, "Also revoke connected AI apps and API tokens (recommended)", "連携と API トークンも解除する（おすすめ）")
 	expectNotContains(t, page.Body, "AI・外部連携", "公開サーバー")
 

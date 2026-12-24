@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,8 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
+	"sorus/internal/auth"
+	"sorus/internal/i18n"
 )
 
 const deniedJA = "この操作を行う権限がありません"
@@ -45,6 +48,37 @@ func TestAdminAccessDeniedPage(t *testing.T) {
 	expectStatus(t, res, http.StatusForbidden)
 	expectContains(t, res.Body, "You don&#39;t have permission to do this", "Back to home")
 	expectNotContainsAny(t, "english denied page", res.Body, deniedJA, "editor or writer role")
+}
+
+// 断った画面は、具体的な理由があればそれだけを出し、無ければ役割の案内を出す（頼む内容の違う2つの文を並べない）。見出しの「権限が
+// ありません」は、役割の権限が無いときだけにする。
+func TestRefusalShowsOneReason(t *testing.T) {
+	t.Parallel()
+	env := newRemoteEnv(t)
+	env.configure("hanako", auth.RoleEditor)
+	for _, lang := range []string{"ja", "en"} {
+		t.Run(lang, func(t *testing.T) {
+			adm, writer := env.local.loggedIn(admin), env.local.loggedIn(studentA)
+			if lang == "en" {
+				adm.useEnglish()
+				writer.useEnglish()
+			}
+			text := func(key string) string { return html.EscapeString(i18n.Translate(lang, key)) }
+			denied, failed, role := text("access_denied_title"), text("admin_error_title"), text("access_denied_desc")
+			res := adm.get("/admin/settings/theme")
+			expectStatus(t, res, http.StatusForbidden)
+			expectContains(t, res.Body, `id="access-denied"`, denied, text("site_settings_read_only"))
+			expectNotContains(t, res.Body, role)
+			res = writer.get("/admin/users")
+			expectStatus(t, res, http.StatusForbidden)
+			expectContains(t, res.Body, `id="access-denied"`, denied, role)
+			// 画面からの操作か確かめられないときは、権限のせいにせず、することを伝える。
+			res = adm.from(oldBrowser).postRaw("/admin/settings/general", url.Values{})
+			expectStatus(t, res, http.StatusForbidden)
+			expectContains(t, res.Body, `id="access-denied"`, failed, text("csrf_err_reload"))
+			expectNotContainsAny(t, "csrf page", res.Body, denied, role, text("admin_error_desc"))
+		})
+	}
 }
 
 // 画面内の fetch・HTMX（JSON を期待する要求）には、これまでどおり JSON で、日本語（英語の表示では英語）の文言を返す。
@@ -97,7 +131,7 @@ func TestAdminAccessDeniedJSON(t *testing.T) {
 	}
 }
 
-// 未ログインの 401 も、管理画面の GET の画面遷移なら案内ページで返す（ログイン画面へ送れない経路の保険）。
+// 未ログインの 401 も、画面遷移なら案内ページで返す。権限のせいにせず、ログインを頼む。
 func TestAdminUnauthorizedPage(t *testing.T) {
 	t.Parallel()
 	env := newTestEnvWith(t, Config{ThemesDir: t.TempDir()}, nil)
@@ -108,8 +142,8 @@ func TestAdminUnauthorizedPage(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status %d, want 401", rec.Code)
 	}
-	expectContains(t, rec.Body.String(), deniedJA, `href="/admin"`)
-	expectNotContainsAny(t, "401 page", rec.Body.String(), "Unauthorized")
+	expectContains(t, rec.Body.String(), "完了できませんでした", "ログインしてください", `href="/admin"`)
+	expectNotContainsAny(t, "401 page", rec.Body.String(), "Unauthorized", deniedJA, "役割")
 }
 
 // 403・401 以外の管理画面の失敗も、ブラウザの画面遷移には JSON ではなく案内ページを返し、fetch には JSON を返す。

@@ -363,8 +363,12 @@ func (s *Server) lastReflectStarted() time.Time {
 	return time.Time{}
 }
 
-// saveReflectSucceeded は、started に始めた反映が成功したことを保存する（PendingScheduledReflects）。
-func (s *Server) saveReflectSucceeded(started time.Time) error {
+// saveReflectSucceeded は、started に始めて content（readerContent）を送った反映が成功したことを保存する（PendingScheduledReflects・
+// staticChangesPending）。
+func (s *Server) saveReflectSucceeded(started time.Time, content string) error {
+	if err := upsertSetting(s.db, publishSettingReflected, content); err != nil {
+		return err
+	}
 	return upsertSetting(s.db, publishSettingReflectStarted, started.UTC().Format(time.RFC3339Nano))
 }
 

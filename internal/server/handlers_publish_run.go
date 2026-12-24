@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -46,7 +47,7 @@ func (s *Server) mcpPublishSite(ctx context.Context, purge bool, wait time.Durat
 		out := s.runReflectWithCDN(bg, st, publishTriggerManual, &forcePurge)
 		var finishErr error
 		if out.OK {
-			if finishErr = s.saveReflectSucceeded(started); finishErr == nil {
+			if finishErr = s.saveReflectSucceeded(started, out.content); finishErr == nil {
 				finishErr = scheduler.ForgetSent(bg, s.db, started)
 			}
 		}
@@ -292,6 +293,8 @@ type publishOutcome struct {
 	// Details（届いた）か Warnings（届かなかった）にも入れる。ダッシュボードの前回の反映（publish_last）は、ここから表示言語の
 	// 1行を作る（deployHookResult.Text）。
 	Notify *deployHookResult `json:"notify,omitempty"`
+	// content は書き出したサイトの、読者に見えるものの印（readerContent）。
+	content string
 }
 
 // startReflect は反映をバックグラウンドで始める。すでに反映中なら始めずに false を返す（自動の反映: automaticTrigger
@@ -335,7 +338,7 @@ func (s *Server) beginReflect(trigger string, queue bool) (started, queued bool)
 		defer cancel()
 		out := s.runReflect(ctx, st, trigger)
 		if out.OK {
-			if err := s.saveReflectSucceeded(begun); err != nil {
+			if err := s.saveReflectSucceeded(begun, out.content); err != nil {
 				s.echo.Logger.Warnf("publish: save reflect start: %v", err)
 			} else if err := scheduler.ForgetSent(ctx, s.db, begun); err != nil {
 				s.echo.Logger.Warnf("publish: forget reflected scheduled articles: %v", err)
@@ -596,8 +599,15 @@ func (s *Server) runReflectWithCDN(ctx context.Context, st *publishState, trigge
 	if workersSiteURL != "" {
 		exportOpts.BaseURL = workersSiteURL
 	}
-	// 復元の途中のデータを書き出さないよう、完全バックアップの作成と同じく読み取りの側で排他する。
+	// 復元の途中のデータを書き出さないよう、完全バックアップの作成と同じく読み取りの側で排他する。印を先に取り、書き出している間の
+	// 変更は未反映のまま残す。公開先が教えた URL は、反映に成功してから公開サイトの URL に入る。
 	s.backupMu.RLock()
+	content, err := s.readerContent(ctx, id, cmp.Or(exportOpts.BaseURL, s.getBaseURL()))
+	if err != nil {
+		s.backupMu.RUnlock()
+		return fail(err)
+	}
+	out.content = content
 	dir, rep, err := s.ExportToTemp(ctx, exportOpts)
 	s.backupMu.RUnlock()
 	if err != nil {

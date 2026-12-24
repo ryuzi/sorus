@@ -52,12 +52,8 @@ func (s *Server) aiEnvForcedOff() bool { return aiEnvForcedOffValue(os.Getenv(AI
 // aiEnabledSetting は基本設定で保存した AI 機能の ON/OFF を返す。保存していなければ ON（今までのサイトとの互換）。
 // 保存した値を読めないとき（DB の障害）は、外部の AI サービスへ送らないよう OFF とみなす。
 func (s *Server) aiEnabledSetting() bool {
-	var v string
-	err := s.db.Get(&v, `SELECT value FROM settings WHERE key = ?`, settingAIEnabled)
-	if errors.Is(err, sql.ErrNoRows) {
-		return true
-	}
-	if err != nil {
+	v := formatAIEnabled(true)
+	if err := s.db.Get(&v, `SELECT value FROM settings WHERE key = ?`, settingAIEnabled); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false
 	}
 	return parseSettingBool(v, true)
@@ -93,7 +89,7 @@ type contextExecer interface {
 
 // revokeAllMCPAccess は外部の AI アプリとの連携をすべて取り消す。MCP の API トークンを消し、OAuth 2.1 で許可した連携
 // （アクセストークン・リフレッシュトークン）を取り消し済みにし、まだ交換されていない認可コードも使えなくする。
-// 「AI・外部連携」を OFF にするときの「許可済みの連携も解除する」と、同期 API の RevokeAllMCP で使う。
+// 「AI・外部連携」を OFF にするときの「許可済みの連携も解除する」で使う。
 // 取り消した API トークンと連携の数を返す。
 func revokeAllMCPAccess(ctx context.Context, db contextExecer, now time.Time) (tokens, apps int, err error) {
 	now = now.UTC()

@@ -88,7 +88,7 @@ const (
 	SyncActionFetchPending = "fetch_pending"
 	// SyncActionPublishArticle は校閲待ちの記事を公開する（editor, admin）。Article・Images を付けると記事更新と公開を一度に行う。
 	SyncActionPublishArticle = "publish_article"
-	// SyncActionSyncSettings は基本設定を更新する（admin のみ）。
+	// SyncActionSyncSettings は、PC で変えた設定・カテゴリ（admin のみ）と、画像の説明（editor, admin）を更新する。
 	SyncActionSyncSettings = "sync_settings"
 	// SyncActionFetchSettings は公開サイトの基本設定を返す（writer, editor, admin）。
 	SyncActionFetchSettings = "fetch_settings"
@@ -119,10 +119,13 @@ const (
 	// 表示中の画面を更新し、ON/OFF は変えない。sync_settings（テーマを含む基本設定の反映）や set_site_access
 	// では変わらない。応答に page が無ければ読み取れない（結果不明）として扱う。
 	SyncActionSetMaintenance = "set_maintenance"
-	// SyncActionSyncMedia はメディアライブラリの画像の記録（media の行）と画像ファイルを受け取り、同じ ID で保存する
-	// （追加・更新。editor, admin）。公開サイトのフォトギャラリー（トップページのギャラリー・本文の :::gallery）は
-	// タグで media を引くため、記事の添付画像の転送だけでは表示されない。Media を指定し、公開サーバーに無い画像
-	// ファイルだけを Images に付ける（応答の Missing を見て送り直す）。
+	// SyncActionGetAI は公開サーバーの AI 連携の状態を返し、SyncActionSetAI は AIEnabled に切り替える（admin のみ）。
+	SyncActionGetAI = "get_ai"
+	SyncActionSetAI = "set_ai"
+	// SyncActionSyncMedia は、公開サイトのフォトギャラリー（トップページのギャラリー・本文の :::gallery）に要るのに公開サーバーに無い
+	// 画像の記録（media の行）と画像ファイルを受け取り、同じ ID で登録する（editor, admin）。ギャラリーはタグで media を引くため、記事の
+	// 添付画像の転送だけでは表示されない。すでにある画像と、公開サーバーで消した画像の記録は変えず、いまの状態を返す（説明の変更は
+	// sync_settings で送る）。Media を指定し、公開サーバーに無い画像ファイルだけを Images に付ける（応答の Missing を見て送り直す）。
 	SyncActionSyncMedia = "sync_media"
 	// SyncActionSyncAttachments は記事の添付資料（PDF など）の記録（attachments の行）とファイルを受け取り、同じ ID で
 	// 保存する（追加・更新。editor, admin。handlers_sync_attachments.go）。ArticleID の記事が公開サーバーに無ければ 404。
@@ -134,7 +137,8 @@ const (
 	// 返す（writer, editor, admin。handlers_sync_media.go）。公開サーバーの AI アプリ（MCP）が登録した画像を PC のメディア
 	// ライブラリに取り込むために使う。編集者以上はすべての記録を、書き手は自分のトークンで登録した記録・読者に見えている記事の
 	// 本文かアイキャッチで使われている記録・タグの付いた記録（公開サイトのギャラリーに出る）だけを受け取る（ほかの人の公開前の
-	// 記事だけで使われている画像は返さない）。画像ファイルは /uploads/<名前> から取得する。
+	// 記事だけで使われている画像は返さない）。MediaIDs を付けると、その画像だけに絞り、消したものを Deleted で返す。画像ファイルは
+	// /uploads/<名前> から取得する。
 	SyncActionFetchMedia = "fetch_media"
 	// SyncActionDeleteMedia は MediaIDs の画像・動画の記録を公開サーバーから消す（admin のみ。handlers_sync_media.go）。
 	// PC のメディアライブラリで消した画像を、公開サーバーからも消す。ファイルは、ほかの記録やゴミ箱にない記事が使っていなければ
@@ -241,11 +245,12 @@ type SyncRequest struct {
 	Article *SyncArticle `json:"article,omitempty"`
 	// Category は Article のカテゴリ（Article.Category）の内容。公開サーバーにまだ無いカテゴリなら、この内容で作る。
 	Category *SyncCategory `json:"category,omitempty"`
-	// KnownCategories は fetch_settings・fetch_published・sync_settings で、PC が知っているすべてのカテゴリの ID と、PC での今の
-	// スラッグ（PC に無くなったものは空）。公開サーバーは、そのうち消したものを SyncCategories.Deleted で知らせる。sync_settings では、
-	// サイト構成が指す PC のスラッグを公開サーバーのスラッグに直すのにも使う（ほかの PC の改名をまだ知らない PC が、リンクを
-	// 戻さないように）。
-	KnownCategories map[string]string `json:"known_categories,omitempty"`
+	// Files は fetch_settings で、設定の値といっしょに受け取るファイルの項目（settings のキー。独自テーマは theme、画像は
+	// siteImages の項目）。
+	Files []string `json:"files,omitempty"`
+	// KnownCategories は fetch_settings・fetch_published・sync_settings で、PC が知っているすべてのカテゴリの ID。公開サーバーは、
+	// そのうち消したものを SyncCategories.Deleted で知らせる。
+	KnownCategories []string `json:"known_categories,omitempty"`
 	// Images は submit_draft・publish_article で記事とともに保存する添付画像。sync_media では Media の記録が参照する
 	// 画像ファイルのうち、公開サーバーに無いもの。
 	Images []SyncImage `json:"images,omitempty"`
@@ -256,7 +261,7 @@ type SyncRequest struct {
 	// PublishAt は schedule_article で予約する公開日時（RFC 3339、ローカル CMS は UTC で送る）。
 	// 今から MinScheduleLead 以上先でなければならない。
 	PublishAt *time.Time `json:"publish_at,omitempty"`
-	// Settings は sync_settings で更新する基本設定。
+	// Settings は sync_settings で送る、PC で変えた設定とカテゴリ。
 	Settings *SyncSettings `json:"settings,omitempty"`
 	// Role・Subject・TTLDays は issue_invite で発行するトークンのロール・名前（sub）・有効日数（1〜3650、0 なら90日）。
 	Role    string `json:"role,omitempty"`
@@ -270,17 +275,13 @@ type SyncRequest struct {
 	SiteAccess *SyncSiteAccessUpdate `json:"site_access,omitempty"`
 	// Maintenance は set_maintenance で指定するメンテナンス表示の状態。
 	Maintenance *SyncMaintenanceUpdate `json:"maintenance,omitempty"`
+	// AIEnabled は set_ai で指定する、公開サーバーで AI 連携を使うか。
+	AIEnabled *bool `json:"ai_enabled,omitempty"`
 	// MCP は MCP 連携の操作（mcp_issue_token・mcp_revoke_token・mcp_revoke_oauth_app）の内容（handlers_sync_mcp.go）。
 	MCP *SyncMCPRequest `json:"mcp,omitempty"`
-	// Media は sync_media で保存するメディアライブラリの画像の記録（maxSyncMediaItems 件まで）。画像ファイルは Images に付ける。
+	// Media は sync_media で登録するメディアライブラリの画像の記録（maxSyncMediaItems 件まで）。画像ファイルは Images に付ける。
 	Media []SyncMedia `json:"media,omitempty"`
-	// TagMediaIDs は sync_media で「いまこのタグが付いている PC の画像」をタグごとに示す（タグ → PC の画像 ID の
-	// すべて）。公開サーバーは、そのタグが付いているのに一覧に無い画像からタグを外す。管理者のトークンではすべての
-	// 画像を対象とし、編集者のトークンではそのトークンで登録した画像を対象とする。画像の記録とファイルは保持する。
-	// Media と同じ要求で送るか、タグを外すだけなら Media を空にして送る。知らない古い公開サーバーは無視する
-	// （応答の Untagged が無い）。
-	TagMediaIDs map[string][]string `json:"tag_media_ids,omitempty"`
-	// MediaIDs は delete_media で消す画像・動画の記録の ID（maxSyncMediaItems 件まで）。
+	// MediaIDs は、delete_media で消す画像・動画と、fetch_media で状態を尋ねる画像の記録の ID（maxSyncMediaItems 件まで）。
 	MediaIDs []string `json:"media_ids,omitempty"`
 	// Attachments は sync_attachments で保存する、ArticleID の記事の添付資料（maxAttachmentsPerArticle 件まで）。
 	Attachments []SyncAttachment `json:"attachments,omitempty"`
@@ -390,27 +391,33 @@ func (m SyncMedia) files() []string {
 	return names
 }
 
-// SyncMediaResponse は sync_media の応答。
-type SyncMediaResponse struct {
-	Action string `json:"action"`
-	// Saved は保存（追加・更新）した記録の ID。要求の順で、無ければ空配列。
-	Saved []string `json:"saved"`
-	// Missing は公開サーバーに無いため記録を保存できなかった画像のファイル名。PC はこのファイルを Images に付けて、
-	// その記録を送り直す。無ければ空配列。
-	Missing []string `json:"missing"`
-	// Untagged は TagMediaIDs に従ってタグを外した画像の ID。無ければ空配列。TagMediaIDs を知らない古い公開サーバーの
-	// 応答には無い（nil）ため、PC はタグを外したことを反映できなかったと判断できる。
-	Untagged []string `json:"untagged"`
+// SyncMediaState は、公開サーバーのメディアライブラリの画像のいまの状態。
+type SyncMediaState struct {
+	// Items は公開サーバーにある画像の記録（ファイルの場所は sync_media と同じく uploads/ 直下のファイル名だけ）。
+	Items []SyncMedia `json:"items"`
+	// Hidden は、尋ねた画像のうち、公開サーバーにあるが、この招待では受け取れないものの ID。Deleted は公開サーバーで消したものの ID。どこにも
+	// 無い画像は、公開サーバーに登録したことが無い。
+	Hidden  []string `json:"hidden,omitempty"`
+	Deleted []string `json:"deleted,omitempty"`
 }
 
-// SyncMediaListResponse は fetch_media の応答。Items は登録の古い順（公開サーバーに保存した順）の1ページ分で、ファイルの
-// 場所は sync_media と同じく uploads/ 直下のファイル名だけ（無ければ空配列）。Total はトークンの立場で受け取れる記録の
-// 総数、HasMore はこのページの後にも記録があるか（PC は Offset を Items の数だけ進めて続きを読む）。
+// SyncMediaResponse は sync_media の応答。SyncMediaState は、送った画像のいまの状態。
+type SyncMediaResponse struct {
+	Action string `json:"action"`
+	SyncMediaState
+	// Saved は、この要求で新しく登録した画像の ID。
+	Saved []string `json:"saved"`
+	// Missing は公開サーバーに無い画像ファイルの名前。PC はその画像の記録に、無いファイルを Images に付けて送り直す。
+	Missing []string `json:"missing"`
+}
+
+// SyncMediaListResponse は fetch_media の応答。Items は登録の古い順（公開サーバーに保存した順）の1ページ分（無ければ空配列）。
+// Total はトークンの立場で受け取れる記録の総数、HasMore はこのページの後にも記録があるか（PC は Offset を Items の数だけ進めて続きを読む）。
 type SyncMediaListResponse struct {
-	Action  string      `json:"action"`
-	Items   []SyncMedia `json:"items"`
-	Total   int         `json:"total"`
-	HasMore bool        `json:"has_more"`
+	Action string `json:"action"`
+	SyncMediaState
+	Total   int  `json:"total"`
+	HasMore bool `json:"has_more"`
 }
 
 // SyncDeleteMediaResponse は delete_media の応答。Deleted はこの要求で消した記録の ID、NotFound は公開サーバーに
@@ -427,6 +434,13 @@ type SyncAttachmentListResponse struct {
 	Action      string           `json:"action"`
 	ArticleID   string           `json:"article_id"`
 	Attachments []SyncAttachment `json:"attachments"`
+}
+
+// SyncAIResponse は get_ai・set_ai の応答。ForcedOff は、公開サーバーの環境変数 SORUS_AI=off で OFF に固定されているか。
+type SyncAIResponse struct {
+	Action    string `json:"action"`
+	Enabled   bool   `json:"enabled"`
+	ForcedOff bool   `json:"forced_off"`
 }
 
 // SyncMaintenanceUpdate は set_maintenance で指定する、公開サーバーのメンテナンス表示の状態。
@@ -536,10 +550,9 @@ type SyncCategory struct {
 // SyncCategoryChange は sync_settings で送るカテゴリの変更1件（反映した後の内容）。
 type SyncCategoryChange struct {
 	SyncCategory
-	// Base は PC が覚えている、変える前の公開サーバーの内容。公開サーバーは Base と違う項目だけを変える（ほかの PC が変えた項目を
-	// 古い値に戻さない）。空なら、公開サーバーにまだ無いカテゴリ。
-	Base SyncCategory `json:"base"`
-	// Deleted は UID のカテゴリを消すか（記事は未分類へ移す）。ほかの項目は使わない。
+	// Base は PC が覚えている、最後に公開サーバーとそろったときの内容。null なら、公開サーバーに無いか、公開サーバーでの内容を知らない。
+	Base *SyncCategory `json:"base"`
+	// Deleted は UID のカテゴリを消すか（記事は未分類へ移す）。内容の項目は使わない。
 	Deleted bool `json:"deleted,omitempty"`
 }
 
@@ -562,103 +575,92 @@ type SyncFingerprintChange struct {
 	To   string `json:"to"`
 }
 
-// SyncImage は submit_draft・publish_article・sync_media で転送する画像・動画のファイル1件。
+// SyncImage は submit_draft・publish_article・sync_media で転送する画像・動画のファイル1件。sync_settings・fetch_settings で送る設定の画像
+// （siteImages）も同じ形。
 type SyncImage struct {
-	// Name はローカル CMS の uploads/ でのファイル名（例: <32桁の16進数>-1200.webp、<26文字の base32>.mp4）。
-	// 公開サーバーにも同じ名前で保存する。
+	// Name は送る側の uploads/ でのファイル名（例: <32桁の16進数>-1200.webp、<26文字の base32>.mp4、favicon-<16桁の16進数>.svg）。
+	// 受け取る側も同じ名前で保存する。
 	Name string `json:"name"`
-	// Data は WebP（画像）か MP4・WebM（動画）のファイルの中身。JSON では標準の Base64 文字列で表す。
+	// Data は WebP（画像）か MP4・WebM（動画）のファイルの中身。Favicon は SVG・PNG・ICO もある。JSON では標準の Base64 文字列で表す。
 	Data []byte `json:"data"`
 }
 
-// SyncSettings は sync_settings で更新する基本設定・カテゴリ・サイト構成。nil の項目は変更しない。
+// SyncSettings は sync_settings で送る、PC で変えた設定・カテゴリと画像の説明。送らなかった項目は変わらない。
+//
+// 公開サーバーは、どの変更も保存と同じトランザクションの中で比べ、公開サーバーの今の値が、届いた値と違い、PC が最後にそろえた値（Base）
+// とも違う（Base が無いときを含む）もの（重なり）が1つでもあれば、何も変えずに 409（SyncSettingsConflictCode）と重なりの一覧を返す。
+// PC は利用者が選んだ結果を Choices に付けて送り直す。
 type SyncSettings struct {
-	SiteName        *string `json:"site_name,omitempty"`
-	SiteDescription *string `json:"site_description,omitempty"`
-	// SiteNameEn と SiteDescriptionEn は英語ページのサイト名と説明。空文字なら英語ページでも日本語の値を出す。
-	SiteNameEn        *string `json:"site_name_en,omitempty"`
-	SiteDescriptionEn *string `json:"site_description_en,omitempty"`
-	BaseURL           *string `json:"base_url,omitempty"`
-	Copyright         *string `json:"copyright,omitempty"`
-	AnalyticsTag      *string `json:"analytics_tag,omitempty"`
-	Theme             *string `json:"theme,omitempty"`
-	// SiteMenu はナビゲーションメニュー。空の配列はメニューを空にする。項目の Children（ドロップダウンの子項目）と
-	// 種類 group（見出しのみ）も送る。子項目を知らない古い公開サーバーは Children を捨て、group は未知の種類として
-	// 断る（422）。
-	SiteMenu *[]MenuItem `json:"site_menu,omitempty"`
-	// SiteFooterMenu はフッターのサイトマップ（最上位の項目が列の見出し、Children が列のリンク）。空の配列はサイトマップを
-	// 出さなくする。知らない古い公開サーバーは無視する（応答の SyncSettingsValues.SiteFooterMenu が nil）。
-	SiteFooterMenu *[]MenuItem `json:"site_footer_menu,omitempty"`
-	// FrontPage はトップに出すページのスラッグ。空文字は解除（トップは記事の一覧）。
-	FrontPage     *string         `json:"front_page,omitempty"`
-	FrontSections *[]FrontSection `json:"front_sections,omitempty"`
-	// ShowFrontCardImages・ShowArticleCardImages・ShowRelatedCardImages は公開カード3種の
-	// アイキャッチ画像を表示するか（テーマ設定画面の「公開カードのアイキャッチ画像表示」）。
-	ShowFrontCardImages   *bool `json:"show_front_card_images,omitempty"`
-	ShowArticleCardImages *bool `json:"show_article_card_images,omitempty"`
-	ShowRelatedCardImages *bool `json:"show_related_card_images,omitempty"`
-	// MultilingualEnabled は多言語対応（/en 以下の英語ページ・言語切り替え・hreflang）を有効にするか（基本設定の
-	// multilingual_enabled）。知らない古い公開サーバーはこの項目を無視する（応答の Settings.MultilingualEnabled が nil）。
-	MultilingualEnabled *bool `json:"multilingual_enabled,omitempty"`
-	// ShowAuthor は記事や一覧に執筆者名を表示するか（基本設定の「記事や一覧に執筆者名を表示する」）。
-	// 知らない古い公開サーバーはこの項目を無視する（応答の SyncSettingsValues.ShowAuthor が nil になる）。
-	ShowAuthor *bool `json:"show_author,omitempty"`
-	// OGImageDesign は自動生成の OGP 画像のデザイン（基本設定の og_image_design。"clean"・"editorial"・"rich"）。
-	// 知らない値は "clean" として保存する。知らない古い公開サーバーはこの項目を無視する（応答の
-	// SyncSettingsValues.OGImageDesign が nil になる）。
-	OGImageDesign *string `json:"og_image_design,omitempty"`
-	// AIEnabled は AI 機能を使うか（PC の基本設定・「AI・外部連携」の ai_enabled）。公開サーバーは自分の settings の
-	// ai_enabled に保存し、OFF なら外部の AI アプリとの連携（MCP・OAuth・同期 API の mcp_*）を無いものとして 404 にする。
-	// 公開サーバーの環境変数 SORUS_AI=off は、この値より優先する（応答の SyncSettingsValues.AIForcedOff）。知らない古い
-	// 公開サーバーは無視する（応答の SyncSettingsValues.AIEnabled が nil になり、PC は反映されなかったと分かる）。
-	AIEnabled *bool `json:"ai_enabled,omitempty"`
-	// RevokeAllMCP は公開サーバーで発行済みの MCP の API トークンと、OAuth 2.1 で許可した AI アプリの連携をすべて
-	// 取り消すか（「AI・外部連携」を OFF にするときの「許可済みの連携も解除する」）。AIEnabled といっしょに送る。
-	RevokeAllMCP bool `json:"revoke_all_mcp,omitempty"`
-	// SiteOGImage は SNS 共有用サムネイル（基本設定の site_og_image。トップページ・一覧などの og:image）。nil なら変えない。
-	// 公開サーバーは画像を検査して uploads/ に置き、設定を同じ URL（/uploads/<Name>）にする。Name が空なら設定を消して
-	// 自動生成の画像（/og-image/site.png）に戻す。前の画像のファイルは消す。
-	SiteOGImage *SyncSiteOGImage `json:"site_og_image,omitempty"`
-	// ThemePackage は Theme に指定した独自テーマのファイル。付けると公開サーバーはテーマを受け取って配置し
-	// （同じ ID のテーマは置き換える）、設定とともに適用する。ID は Theme と同じでなければならない。
-	// 公開サーバーは受け取ったテーマを応答の ThemePackage で返し、PC はそれで受け取られたことを確かめる。
-	ThemePackage *SyncThemePackage `json:"theme_package,omitempty"`
-	// DeployHookURL は「公開したら知らせる URL」（https の URL。handlers_publish_hooks.go）。空文字は消す。公開サーバーは、
-	// 読者に見える内容が変わるたびにこの URL へ知らせる。秘密の値のため、fetch_settings では設定を反映できる立場（管理者）の
-	// トークンにだけ返し、sync_settings の応答には URL を返さない（SyncSettingsValues.DeployHookSet）。
-	DeployHookURL *string `json:"deploy_hook_url,omitempty"`
-	// ExternalSiteURL は「読者が見るサイト」の URL。空文字は消す。入っていれば、公開サーバーは HTML のページ・フィードなどを
-	// 出さず、記事データ（/api-data/*）とファイルだけを出す（外部表示モード。server.go の readerSite）。
-	ExternalSiteURL *string `json:"external_site_url,omitempty"`
-	// CategoryChanges はこの PC で変えたカテゴリだけ（公開サーバーのカテゴリを丸ごと置き換えない）。消去・変更・追加を、ほかの設定と
-	// 同じトランザクションで行う。どれかが使えなければ何も変えずに 422（SyncCategoryInvalidCode）を返す。
+	// Changes は変えた設定（site_settings.go の siteSettings の項目）。
+	Changes []SyncSettingChange `json:"changes,omitempty"`
+	// CategoryChanges は変えたカテゴリ。消去・変更・追加を、設定と同じトランザクションで行う。どれかが使えなければ何も変えずに
+	// 422（SyncCategoryInvalidCode）を返す。
 	CategoryChanges []SyncCategoryChange `json:"category_changes,omitempty"`
+	// MediaChanges は説明を変えた画像。画像の説明は尋ねず、後から届いた方にする。公開サーバーに無い画像の変更は何もせず、応答で無いことを
+	// 伝える。
+	MediaChanges []SyncMediaChange `json:"media_changes,omitempty"`
+	// Choices は重なりについて利用者が選んだ結果。
+	Choices []SyncConflictChoice `json:"choices,omitempty"`
+	// ThemePackage は、Changes のテーマが独自テーマのときの、そのファイル。公開サーバーはテーマを検査・配置し（同じ ID のテーマは
+	// 置き換える）、設定とともに適用する。
+	ThemePackage *SyncThemePackage `json:"theme_package,omitempty"`
+	// Images は、Changes の画像の項目（siteImages）が画像を指すときの、そのファイル（項目 → ファイル）。公開サーバーは検査して uploads/ に
+	// 置く。
+	Images map[string]SyncImage `json:"images,omitempty"`
 }
 
-// SyncSiteOGImage は sync_settings で送る SNS 共有用サムネイル。
-type SyncSiteOGImage struct {
-	// Name は PC の uploads/ でのファイル名（site-og-<Data の SHA-256 の先頭8バイトの16進数>.webp）。空なら設定を消す。
-	Name string `json:"name"`
-	// Data は WebP ファイルの中身（JSON では標準の Base64 文字列）。Name が空なら付けない。
-	Data []byte `json:"data,omitempty"`
+// SyncSettingChange は変えた項目1つ。
+type SyncSettingChange struct {
+	// Key は、設定なら settings のキー、Value は変えた後の値（site_settings.go の normalizeSiteSetting・themeValue の形）。
+	Key   string `json:"key"`
+	Value string `json:"value"`
+	// Base は PC が覚えている、最後に公開サーバーとそろったときの値。無ければ、公開サーバーでの値を知らない。
+	Base *string `json:"base,omitempty"`
 }
 
-// SyncThemePackage は sync_settings で送る独自テーマ1つ。PC で取り込んだテーマのうち、公開サーバーが使うファイル
-// （theme.json と、配信するテーマのファイル）だけを Zip にしたもの。公開サーバーはテーマの取り込みと同じ検査
+// SyncMediaChange は説明を変えた画像1つ。公開サーバーは、Base から Value へ変えた欄だけを書く（タグは1つずつの付け外し。mergeMediaMeta）。
+type SyncMediaChange struct {
+	ID string `json:"id"`
+	// Base は PC が公開サーバーから最後に受け取った説明、Value は PC の今の説明。
+	Base  mediaMeta `json:"base"`
+	Value mediaMeta `json:"value"`
+}
+
+// SyncSettingsConflictCode は、どちらの内容にするかを選んでもらう項目（重なり）があるため、何も変えなかった 409 の応答の code。応答の conflicts に
+// 重なりの一覧（SyncConflict）を入れる。
+const SyncSettingsConflictCode = "settings_conflict"
+
+// SyncConflict は重なり1つ。
+type SyncConflict struct {
+	// Key は重なった項目。設定は settings のキー、カテゴリは category:<ID>。
+	Key string `json:"key"`
+	// Value は公開サーバーの今の値。カテゴリは SyncCategory の JSON で、公開サーバーで消えていれば空。
+	Value string `json:"value,omitempty"`
+	// Name・NameEn はテーマの名前（PC に無い独自テーマの名前を見せる）。
+	Name   string `json:"name,omitempty"`
+	NameEn string `json:"name_en,omitempty"`
+	// Seen は公開サーバーの今の値の印。選んだ結果に付けて返す。
+	Seen string `json:"seen"`
+}
+
+// SyncConflictChoice は重なり1つについて利用者が選んだ結果。
+type SyncConflictChoice struct {
+	Key string `json:"key"`
+	// Seen は利用者が見た公開サーバーの値の印（SyncConflict.Seen）。公開サーバーの値がその後に変わっていれば、もう一度尋ねる。
+	Seen string `json:"seen"`
+	// Keep は公開サーバーの内容を残すか。false なら PC の内容にする。
+	Keep bool `json:"keep"`
+}
+
+// SyncThemePackage は sync_settings・fetch_settings で送る独自テーマ1つ。取り込んだテーマのうち、公開サーバーが使うファイル
+// （theme.json と、配信するテーマのファイル）だけを Zip にしたもの。受け取る側はテーマの取り込みと同じ検査
 // （上限・危険なパス・シンボリックリンク・theme.json と theme.css の検証）を通してから配置する。
 type SyncThemePackage struct {
-	// ID はテーマ ID。公開サーバーでも同じ ID で配置する（Zip の中の名前からは決めない）。
+	// ID はテーマ ID。受け取る側も同じ ID で配置する（Zip の中の名前からは決めない）。
 	ID string `json:"id"`
 	// Archive は Zip の中身（theme.MaxArchiveSize まで）。JSON では標準の Base64 文字列で表す。
 	Archive []byte `json:"archive"`
-	// SHA256 は Archive の SHA-256（16進数の小文字）。公開サーバーは一致を確かめ、受け取ったものを応答で返す。
-	SHA256 string `json:"sha256"`
-}
-
-// SyncThemePackageResult は sync_settings で受け取って配置した独自テーマ。ThemePackage を送らなかった要求の応答には無い
-// （読んだ側では nil になる）。
-type SyncThemePackageResult struct {
-	ID     string `json:"id"`
+	// SHA256 は Archive の SHA-256（16進数の小文字）。受け取る側は一致を確かめる。
 	SHA256 string `json:"sha256"`
 }
 
@@ -686,6 +688,9 @@ type SyncSubmitResponse struct {
 	// Category は公開サーバーが保存した記事を入れたカテゴリ。送ったカテゴリが消えていれば未分類で、PC の記事も同じカテゴリにする
 	// （変更案の応答には無い）。
 	Category *SyncCategory `json:"category,omitempty"`
+	// CategoryCreated は、この要求で Category を作ったか。PC は Category を最後にそろった内容として記録する（名前・スラッグがほかの
+	// カテゴリと重なり、送った内容と違うことがある）。
+	CategoryCreated bool `json:"category_created,omitempty"`
 	// Images は保存した（または同じ内容で保存済みだった）画像の配信 URL。
 	Images []string `json:"images"`
 	// Attachments は公開サーバーにあるその記事の添付資料の数（publish_article の応答だけ）。PC の記事にも公開サーバーにも
@@ -815,8 +820,8 @@ type SyncPublishedResponse struct {
 	Action       string               `json:"action"`
 	Articles     []SyncPendingArticle `json:"articles"`
 	HasMore      bool                 `json:"has_more"`
-	// Categories は公開サーバーのカテゴリ（最初のページだけ）。
-	Categories *SyncCategories `json:"categories,omitempty"`
+	// State は公開サーバーの設定とカテゴリ（最初のページだけ）。
+	State *SyncSiteState `json:"state,omitempty"`
 }
 
 // SyncPublishResponse は publish_article・schedule_article・unschedule_article・unpublish_article の応答。Article は操作した後の記事。
@@ -934,61 +939,30 @@ type SyncSiteAccessResponse struct {
 	InsecureTransport bool `json:"insecure_transport,omitempty"`
 }
 
-// SyncSettingsValues は更新後の基本設定とサイト構成。
-type SyncSettingsValues struct {
-	SiteName          string `json:"site_name"`
-	SiteNameEn        string `json:"site_name_en"`
-	SiteDescription   string `json:"site_description"`
-	SiteDescriptionEn string `json:"site_description_en"`
-	BaseURL           string `json:"base_url"`
-	Copyright         string `json:"copyright"`
-	AnalyticsTag      string `json:"analytics_tag"`
-	Theme             string `json:"theme"`
-	// SiteOGImage は反映後の SNS 共有用サムネイルの URL（/uploads/site-og-*.webp）。未設定（自動生成の画像）なら空。
-	SiteOGImage string `json:"site_og_image"`
-	// SiteMenu は空でも空の配列で返す。
-	SiteMenu []MenuItem `json:"site_menu"`
-	// SiteFooterMenu は反映後のフッターのサイトマップ（空でも空の配列）。メニューの子項目とフッターのサイトマップを
-	// 知らない古い公開サーバーの応答には無い（nil）。
-	SiteFooterMenu *[]MenuItem    `json:"site_footer_menu,omitempty"`
-	FrontPage      string         `json:"front_page"`
-	FrontSections  []FrontSection `json:"front_sections"`
-	// MultilingualEnabled は反映後の多言語対応の ON/OFF。多言語対応の設定を知らない古い公開サーバーの応答には無い（nil）。
-	MultilingualEnabled *bool `json:"multilingual_enabled,omitempty"`
-	// ShowAuthor は記事や一覧に執筆者名を表示するか。この項目を知らない古い公開サーバーの応答には無く、
-	// 読んだ側では nil になる。
-	ShowAuthor *bool `json:"show_author,omitempty"`
-	// OGImageDesign は反映後の自動生成の OGP 画像のデザイン。この項目を知らない古い公開サーバーの応答には無い（nil）。
-	OGImageDesign *string `json:"og_image_design,omitempty"`
-	// AIEnabled は反映後に公開サーバーで AI 機能（外部の AI アプリとの連携を含む）が使えるか（環境変数の強制 OFF を
-	// 含めた実際の状態）。AI 機能の同期を知らない古い公開サーバーの応答には無い（nil）。AIForcedOff は公開サーバーの
-	// 環境変数 SORUS_AI=off で OFF に固定されているか（PC で ON にしても公開サーバーでは OFF のまま）。
-	AIEnabled   *bool `json:"ai_enabled,omitempty"`
-	AIForcedOff bool  `json:"ai_forced_off,omitempty"`
-	// ExternalSiteURL は反映後の「読者が見るサイト」（未設定なら空文字）。DeployHookSet は反映後に「公開したら知らせる URL」が
-	// 保存されているか（URL そのものは返さない）。PC はどちらも送った値と同じかを確かめる。
-	ExternalSiteURL *string `json:"external_site_url,omitempty"`
-	DeployHookSet   *bool   `json:"deploy_hook_set,omitempty"`
+// SyncSiteState は公開サーバーの設定とカテゴリの今の状態。PC は、参加・定期の同期・設定の画面を開いたとき・反映のどれでも、これに自分の
+// 設定とカテゴリをそろえる（remote_settings.go の alignSite）。
+type SyncSiteState struct {
+	// Settings はだれかが決めた項目の値（settings のキーごと。空にした項目は空の値で入り、だれも決めていない項目は無い）。「公開したら
+	// 知らせる URL」は秘密の値のため、設定を反映できる立場（管理者）のトークンにだけ入れる。
+	Settings   map[string]string `json:"settings"`
+	Categories SyncCategories    `json:"categories"`
 }
 
 // SyncSettingsResponse は sync_settings の応答。
 type SyncSettingsResponse struct {
-	Action   string             `json:"action"`
-	Settings SyncSettingsValues `json:"settings"`
-	// RevokedMCPTokens・RevokedOAuthApps は RevokeAllMCP で取り消した API トークンと AI アプリの連携の数。
-	RevokedMCPTokens int `json:"revoked_mcp_tokens,omitempty"`
-	RevokedOAuthApps int `json:"revoked_oauth_apps,omitempty"`
-	// ThemePackage は要求の ThemePackage を受け取って配置したテーマ。付けなかった要求の応答には無い。
-	ThemePackage *SyncThemePackageResult `json:"theme_package,omitempty"`
-	// Categories は、要求の CategoryChanges を適用した後の公開サーバーのカテゴリ。
-	Categories *SyncCategories `json:"categories"`
+	Action string `json:"action"`
+	// State は変更を適用した後の状態。Media は MediaChanges の画像の、適用した後の状態。
+	State *SyncSiteState `json:"state"`
+	Media SyncMediaState `json:"media"`
 }
 
-// SyncFetchSettingsResponse は fetch_settings の応答。Settings には公開サイトの基本設定だけを含める。
+// SyncFetchSettingsResponse は fetch_settings の応答。
 type SyncFetchSettingsResponse struct {
-	Action     string         `json:"action"`
-	Settings   *SyncSettings  `json:"settings"`
-	Categories SyncCategories `json:"categories"`
+	Action string         `json:"action"`
+	State  *SyncSiteState `json:"state"`
+	// ThemePackage・Images（項目 → ファイル）は、要求の Files で頼んだファイル。設定していない・ファイルの無い項目は無い。
+	ThemePackage *SyncThemePackage    `json:"theme_package,omitempty"`
+	Images       map[string]SyncImage `json:"images,omitempty"`
 }
 
 // SyncIssueInviteResponse は issue_invite の応答。InviteCode は発行したトークンと同期 API の URL を束ねた招待コードで、

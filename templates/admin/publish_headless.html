@@ -49,7 +49,7 @@
               </div>
             </div>
             {{else}}
-            <a href="/admin/settings/general#base_url" class="inline-block text-sm font-medium text-neutral-700 underline underline-offset-2">{{.T "headless_set_site_url"}}</a>
+            {{if not $.SiteSettingsReadOnly}}<a href="/admin/settings/general#base_url" class="inline-block text-sm font-medium text-neutral-700 underline underline-offset-2">{{.T "headless_set_site_url"}}</a>{{end}}
             {{end}}
             {{if $v.LocalDataURL}}
             <div>
@@ -64,6 +64,8 @@
             {{end}}
           </div>
 
+          {{/* 公開サイトの設定を変えられない PC では、知らせる URL と「読者が見るサイト」を出さない。 */}}
+          {{if not .SiteSettingsReadOnly}}
           <div id="headless-hook" class="mt-5 border-t border-neutral-200 pt-4">
             <div class="flex items-center text-sm font-semibold text-neutral-900">
               <label for="headless-hook-url">{{.T "headless_hook_url"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span id="headless-hook-help" class="help-tip-pop" hidden>{{.T "headless_hook_help"}}</span></span>
@@ -76,8 +78,10 @@
             {{if $v.HookSaved}}<label class="mt-2 flex items-center gap-2 text-sm text-neutral-700"><input type="checkbox" id="headless-hook-clear" name="clear_deploy_hook" value="1">{{.T "headless_hook_clear"}}</label>{{end}}
             <p id="headless-hook-result" class="mt-2 text-sm" data-headless-test-result aria-live="polite"></p>
           </div>
+          {{end}}
         </section>
 
+        {{if or (not .SiteSettingsReadOnly) (and $v.ExternalSaved $v.Preview)}}
         <section id="headless-external" class="headless-card{{if $v.ExternalSaved}} headless-card-external{{end}}" aria-labelledby="headless-external-title">
           <div class="headless-card-header">
             <div>
@@ -95,13 +99,16 @@
             </span>
           </div>
           <div class="space-y-4">
+            {{if not .SiteSettingsReadOnly}}
             <div>
+              <input type="hidden" name="opened" value="{{$v.Opened}}">
               <div class="flex items-center text-sm font-semibold text-neutral-900">
                 <label for="headless-external-site">{{.T "headless_external_site"}}</label><span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$help}}">?</button><span id="headless-site-help" class="help-tip-pop" hidden>{{.T "headless_external_site_help"}}</span></span>
               </div>
               <input id="headless-external-site" name="external_site_url" type="url" inputmode="url" value="{{$v.ExternalSiteURL}}" spellcheck="false"
                      aria-describedby="headless-site-help" placeholder="{{.T "headless_external_example"}}" class="headless-url mt-1 w-full">
             </div>
+            {{end}}
             {{if $v.Preview}}
             <div>
               <div class="flex items-center text-sm font-semibold text-neutral-900">
@@ -123,6 +130,7 @@
         <div class="flex justify-end">
           <button type="submit" id="headless-save" class="btn btn-primary btn-md">{{.T "headless_save"}}</button>
         </div>
+        {{end}}
       </form>
     </div>
   </div>

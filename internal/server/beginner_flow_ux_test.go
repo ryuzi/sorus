@@ -659,7 +659,7 @@ func TestWriterSaveAndSubmitNewArticle(t *testing.T) {
 	remote := read("remote_sync.js")
 	expectContains(t, remote, "if (!submit.getAttribute('data-remote-submit')) { submitNew(submit); return; }",
 		"window.sorusCreateDraft().then", "sendArticle(button, saved.id, 'submit', {}, saved.url)",
-		"reopenWith(err.message, 'error', next)", "JSON.stringify({ message: message, kind: kind })")
+		"reopenWith(err.message, 'error', next)")
 
 	// 作成した下書きは、その記事の編集画面（/admin/articles/{id}/edit）へ移り、このブラウザの下書きを消す印を付ける。
 	// 続けて提出すると、公開サーバーに届く。

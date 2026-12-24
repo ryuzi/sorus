@@ -278,15 +278,21 @@ type page struct {
 	QuitPending int
 	// RemoteConnected は公開サーバーへの接続が設定されているか。「届いた原稿」のメニューに使う。
 	RemoteConnected bool
-	// RemoteDirty は公開サーバーへ未反映の設定の種類（"general"・"theme"・"structure"・"media" の順）。公開サーバーに
-	// 接続していないとき・未反映が無いときは空。RemoteCanPushSettings は「公開サーバーへ反映する」を押せるか
-	// （ローカルの管理者で、トークンが設定を反映できる）。RemotePushConfirm はそのボタンの確認文。
+	// SiteOperations は「サイト運用」をメニューに出すか（公開サーバーに管理者の招待で接続している。canPushSettings）。
+	SiteOperations bool
+	// SiteSettingsReadOnly は、公開サイトの設定（外観・サイト構成など）を変えられない PC か（siteSettingsReadOnly）。そのメニューを出さない。
+	SiteSettingsReadOnly bool
+	// RemoteDirty は公開サーバーへ未反映の設定の種類（"general"・"category"・"theme"・"structure"・"media" の順）。公開サーバーに
+	// 接続していないとき・未反映が無いときは空。RemoteCanPush は「公開サーバーへ反映する」のボタンを置くか
+	// （remoteSender）。どちらも、いまの利用者がいまの招待で送れるものだけを数える。RemotePushConfirm は、未反映の記事も送り直すときの確認文（無ければ空で、確かめずに送る）。
+	// RemoteInviteUnusable は、招待が使えないと分かっているか（inviteUnusable）。反映のボタンの代わりに、招待の入れ直しへ進むボタンを置く。
 	// RemoteBannerStandby は未反映が無くてもバナーを隠して置く画面か（メディアライブラリ。タグを変えたら JS が出す）。
 	// 共通バナー（layout.html）が使う（handlers_remote.go の layoutRemoteState）。
 	RemoteDirty               []string
 	RemoteDirtyArticles       map[string]remoteDirtyArticle
 	RemoteDirtyArticleSummary remoteDirtyArticleSummary
-	RemoteCanPushSettings     bool
+	RemoteCanPush             bool
+	RemoteInviteUnusable      bool
 	RemotePushConfirm         string
 	RemoteBannerStandby       bool
 	// MultilingualEnabled は公開コンテンツの多言語対応を有効にしているか（isMultilingualEnabled）。OFF なら管理画面の
@@ -372,7 +378,10 @@ func (s *Server) renderPage(c echo.Context, code int, name, title string, data a
 	p.FaviconURL, p.FaviconType = s.layoutFavicon()
 	p.User, _ = auth.UserFromContext(c)
 	if p.User != nil && p.User.HasRole(auth.RoleEditor) {
-		p.RemoteConnected = s.loadRemoteConfig().connected()
+		remote := s.loadRemoteConfig()
+		p.RemoteConnected = remote.connected()
+		p.SiteOperations = s.canPushSettings(remote)
+		p.SiteSettingsReadOnly = s.siteSettingsReadOnly()
 	}
 	if s.cfg.Sites != nil && p.User != nil {
 		p.Sites = s.layoutSites(string(lang))

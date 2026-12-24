@@ -17,17 +17,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
-
 	"sorus/internal/i18n"
 	"sorus/internal/theme"
 )
 
-// PC 側の、独自テーマの公開サーバーへの反映。「公開サーバーへ反映する」（handleRemoteSettingsPush）で、PC で適用中の
-// テーマが独自テーマなら、公開サーバーが使うファイルを Zip にして sync_settings の ThemePackage として送る。
-// 公開サーバーは受け取ったテーマを検証・配置し、設定とともに再起動なしで適用する（handlers_sync_theme.go）。
-// PC と公開サーバーは同じ版で動かす（同期 API が版を確かめる）ため、受け取れるかを先に問い合わせない。Zip の上限
-// （theme.MaxArchiveSize など）も同じ値を使うため、送る前に PC で確かめる（packCustomTheme）。
+// 独自テーマのファイルを送る側。PC で変えたテーマが独自テーマなら「公開サーバーへ反映する」（handleRemoteSettingsPush）で、公開
+// サーバーで変わったテーマが独自テーマなら PC の取り込み（syncFetchSettings）で、サイトの表示に使うファイルを Zip にして設定と
+// いっしょに送る。受け取る側は検証・配置し、設定とともに再起動なしで適用する（handlers_sync_theme.go）。PC と公開サーバーは同じ版で
+// 動かす（同期 API が版を確かめる）ため、受け取れるかを先に問い合わせない。Zip の上限（theme.MaxArchiveSize など）も同じ値を使う
+// ため、送る前に確かめる（packCustomTheme）。
 
 const (
 	// remoteThemePushTimeout は独自テーマのファイルを含む sync_settings の1回の要求の制限時間。Zip は最大 10MB
@@ -54,53 +52,49 @@ func (e *remoteThemeError) Error() string { return i18n.Translate("ja", e.key, e
 // text は lang の文言を返す。
 func (e *remoteThemeError) text(lang string) string { return i18n.Translate(lang, e.key, e.args...) }
 
-// remoteThemePackage は PC のテーマ id が独自テーマなら、公開サーバーへ送るテーマ（Zip と SHA-256）を作る。
-// ビルトインテーマ・PC のカタログに無いテーマなら nil を返す（従来どおり ID だけを送る）。
-// 取り込み・削除と重ならないよう themeMu の中で読む（同じ ID の取り込み直しの途中のファイルを混ぜない）。
-func (s *Server) remoteThemePackage(id string) (*SyncThemePackage, theme.Theme, error) {
+// themePackage は、カタログのテーマ id の値（themeValue）と、独自テーマならそのファイル（Zip と SHA-256）を返す。ビルトインテーマは
+// ID だけで通じるため、ファイルは nil。取り込み・削除と重ならないよう themeMu の中で読む（同じ ID の取り込み直しの途中のファイルを
+// 混ぜない）。
+func (s *Server) themePackage(id string) (value string, pkg *SyncThemePackage, err error) {
 	s.themeMu.Lock()
 	defer s.themeMu.Unlock()
+	value = s.themeValue(id)
 	t, ok := s.themeCatalog().Get(id)
 	if !ok {
-		// PC の独自テーマが壊れていてカタログから外れているときは、公開サーバーの「テーマがありません」ではなく
-		// PC のテーマの問題として伝える。
-		if _, skipped := s.themeCatalog().Skipped()[strings.TrimSpace(id)]; skipped {
-			return nil, theme.Theme{ID: strings.TrimSpace(id)}, &remoteThemeError{key: "remote_theme_invalid_files", args: []any{strings.TrimSpace(id)}}
+		// 独自テーマが壊れていてカタログから外れているときは、受け取る側の「テーマがありません」ではなく、このテーマの問題として伝える。
+		if _, skipped := s.themeCatalog().Skipped()[id]; skipped {
+			return value, nil, &remoteThemeError{key: "remote_theme_invalid_files", args: []any{id}}
 		}
-		return nil, t, nil
+		return value, nil, nil
 	}
 	if !t.IsCustom || t.Dir == "" {
-		return nil, t, nil
+		return value, nil, nil
 	}
 	label := t.Label("ja")
 	if _, builtin := theme.Builtin.Get(t.ID); builtin {
-		return nil, t, &remoteThemeError{key: "remote_theme_same_id", args: []any{label, t.ID}}
+		return value, nil, &remoteThemeError{key: "remote_theme_same_id", args: []any{label, t.ID}}
 	}
 	// 取り込んだ後にファイルが変わっていても、送る前に取り込みと同じ検証を通す。
 	if _, err := theme.ValidateThemeDir(os.DirFS(filepath.Dir(t.Dir)), t.ID); err != nil {
-		return nil, t, &remoteThemeError{key: "remote_theme_invalid_files", args: []any{label}}
+		return value, nil, &remoteThemeError{key: "remote_theme_invalid_files", args: []any{label}}
 	}
 	archive, err := packCustomTheme(t.Dir, label)
 	var tooLarge *remoteThemeError
 	switch {
 	case errors.As(err, &tooLarge):
-		return nil, t, tooLarge
+		return value, nil, tooLarge
 	case err != nil:
-		return nil, t, fmt.Errorf("server: remote theme %s: %w", t.ID, err)
+		return value, nil, fmt.Errorf("server: pack theme %s: %w", t.ID, err)
 	}
-	return &SyncThemePackage{ID: t.ID, Archive: archive, SHA256: syncThemeDigest(archive)}, t, nil
+	return value, &SyncThemePackage{ID: t.ID, Archive: archive, SHA256: syncThemeDigest(archive)}, nil
 }
 
-// packCustomTheme はテーマのディレクトリ dir のうち、公開サーバーが使うファイルを Zip にする。入れるのは theme.json と、
-// テーマのルート直下のメンテナンス画面（theme.MaintenanceFile。あれば。公開サーバーのメンテナンス表示で使い、
-// /custom-themes/ の下からは配信しない）と、
+// customThemeFiles は、テーマのディレクトリ dir のうち公開サーバーが使うファイルを、パスの順に返す。theme.json と、テーマのルート直下の
+// メンテナンス画面（theme.MaintenanceFile。あれば。公開サーバーのメンテナンス表示で使い、/custom-themes/ の下からは配信しない）と、
 // 公開サーバーが配信するテーマのファイル（customThemeFile を通る customThemeAssetTypes の拡張子の通常のファイル）で、
-// 静的エクスポート（exportCustomTheme）と同じく、隠しファイル・シンボリックリンク・README などは入れない。
-// テーマの取り込みの上限（ファイル数・展開後の合計・Zip の大きさ）を超えたら remoteThemeError を返す。
-// エントリはパスの順に並べ、更新時刻を固定する（同じ内容なら同じ Zip になる）。
-func packCustomTheme(dir, label string) ([]byte, error) {
-	limitErr := &remoteThemeError{key: "remote_theme_over_limit", args: []any{label,
-		theme.MaxArchiveSize >> 20, theme.MaxExtractedSize >> 20, theme.MaxArchiveFiles}}
+// 静的エクスポート（exportCustomTheme）と同じく、隠しファイル・シンボリックリンク・README などは含めない。
+// テーマの取り込みの上限（ファイル数）を超えたら errTooManyThemeFiles を返す。
+func customThemeFiles(dir string) ([]string, error) {
 	var rels []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -126,12 +120,25 @@ func packCustomTheme(dir, label string) ([]byte, error) {
 			}
 		}
 		if len(rels) >= theme.MaxArchiveFiles {
-			return limitErr
+			return errTooManyThemeFiles
 		}
 		rels = append(rels, rel)
 		return nil
 	})
-	if err != nil {
+	return rels, err
+}
+
+var errTooManyThemeFiles = errors.New("too many theme files")
+
+// packCustomTheme はテーマのディレクトリ dir のファイル（customThemeFiles）を Zip にする。テーマの取り込みの上限（ファイル数・展開後の
+// 合計・Zip の大きさ）を超えたら remoteThemeError を返す。エントリはパスの順に並べ、更新時刻を固定する（同じ内容なら同じ Zip になる）。
+func packCustomTheme(dir, label string) ([]byte, error) {
+	limitErr := &remoteThemeError{key: "remote_theme_over_limit", args: []any{label,
+		theme.MaxArchiveSize >> 20, theme.MaxExtractedSize >> 20, theme.MaxArchiveFiles}}
+	rels, err := customThemeFiles(dir)
+	if errors.Is(err, errTooManyThemeFiles) {
+		return nil, limitErr
+	} else if err != nil {
 		return nil, err
 	}
 
@@ -176,30 +183,12 @@ func addThemeFile(zw *zip.Writer, dir, rel string, budget int64) (int64, error) 
 	return io.Copy(w, io.LimitReader(f, budget+1))
 }
 
-// settingsPushResult は「公開サーバーへ反映する」の失敗の応答。Message は利用者に見せる文で、何が変わったか
-// （何も変わっていない・分からない）を含める。
-type settingsPushResult struct {
-	status        int
-	Message       string                    `json:"message"`
-	RemoteStatus  int                       `json:"remote_status"`
-	Settings      *SyncSettingsValues       `json:"settings,omitempty"`
-	ThemePackage  *SyncThemePackageResult   `json:"theme_package,omitempty"`
-	DirtySettings []string                  `json:"dirty_settings"`
-	DirtyArticles remoteDirtyArticleSummary `json:"dirty_articles"`
-	// NotSent は公開サーバーに何も送っていない、または公開サーバーが断ったため、何も変わっていないか。
-	NotSent bool `json:"not_sent,omitempty"`
-	// OutcomeUnknown は送った後に応答を確かめられず、反映されたかどうか分からないか。
-	OutcomeUnknown bool `json:"outcome_unknown,omitempty"`
-	// Partial は設定は反映したが、独自テーマのファイルの受け取りを確かめられなかったか。
-	Partial bool `json:"partial,omitempty"`
-}
-
-// settingsPushFailure は公開サーバーとの通信の失敗 err を利用者に見せる失敗にする。sent は sync_settings を送った後か。
+// settingsPushFailure は公開サーバーとの通信の失敗 err を利用者に見せる失敗にする。
 // 文言は lang の言葉で結果コードから引く。公開サーバーの応答の文言はログにだけ残し、利用者には見せない。
 // 公開サーバーに届かなかった・公開サーバーが断った（4xx）ときは何も変わっていないことを伝え、送った後に応答が
 // 無い・読めない・公開サーバーの失敗（5xx など）のときは、反映されたかどうか分からないと伝える。
 // remoteError でなければ nil を返す（呼び出し側はそのままエラーとして返す）。
-func settingsPushFailure(lang string, err error, sent bool) *settingsPushResult {
+func settingsPushFailure(lang string, err error) *settingsPushResult {
 	var re *remoteError
 	if !errors.As(err, &re) {
 		return nil
@@ -217,7 +206,7 @@ func settingsPushFailure(lang string, err error, sent bool) *settingsPushResult 
 		}
 	}
 	switch {
-	case !sent || (re.Status == 0 && remoteNotDelivered(re.cause)):
+	case re.Status == 0 && remoteNotDelivered(re.cause):
 		r.NotSent = true
 		r.Message = joinPushNote(lang, r.Message, i18n.Translate(lang, "remote_push_not_sent"))
 	case re.Status >= 400 && re.Status < 500:
@@ -230,21 +219,18 @@ func settingsPushFailure(lang string, err error, sent bool) *settingsPushResult 
 	return r
 }
 
-// joinPushNote は「公開サーバーへ反映する」の失敗の文 base の後に補足 note を続ける。言語に合わせた句点で区切る。
+// joinPushNote は公開サーバーへ送った結果の文 base の後に補足 note を続ける。言語に合わせた句点で区切る。
 func joinPushNote(lang, base, note string) string {
-	base = strings.TrimSpace(base)
-	if base == "" {
-		return note
+	base, note = strings.TrimSpace(base), strings.TrimSpace(note)
+	if base == "" || note == "" {
+		return base + note
 	}
 	if i18n.Normalize(lang) == i18n.EN {
 		base = strings.TrimSuffix(base, "。")
 		if !strings.HasSuffix(base, ".") {
 			base += "."
 		}
-		if note = strings.TrimSpace(note); note != "" {
-			return base + " " + note
-		}
-		return base
+		return base + " " + note
 	}
 	if !strings.HasSuffix(base, "。") {
 		base += "。"
@@ -270,17 +256,6 @@ func remoteNotDelivered(cause error) bool {
 	var record tls.RecordHeaderError
 	return errors.As(cause, &dns) || errors.As(cause, &unknownCA) || errors.As(cause, &hostname) ||
 		errors.As(cause, &invalid) || errors.As(cause, &verify) || errors.As(cause, &record)
-}
-
-// remotePushConfirm は「公開サーバーへ反映する」（3画面で共通）の確認文を、表示言語で返す。適用中のテーマが
-// 独自テーマなら、公開サーバーにある同じテーマのファイルもこのPCのテーマのファイルで上書きすることを、テーマの名前と
-// ともに明示する（ボタンを押すと、反映でテーマのファイルも置き換わるため）。
-func (s *Server) remotePushConfirm(c echo.Context) string {
-	lang := string(language(c))
-	if t, ok := s.themeCatalog().Get(strings.TrimSpace(s.getSetting("theme", theme.Default))); ok && t.IsCustom {
-		return i18n.Translate(lang, "remote_push_confirm_custom", t.Label(lang))
-	}
-	return i18n.Translate(lang, "remote_push_confirm")
 }
 
 // remoteThemeHTTPClient は独自テーマを送る要求の HTTP クライアント。remoteHTTPClient と同じ接続の設定

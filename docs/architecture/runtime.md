@@ -28,7 +28,7 @@ SORUS 本体の実行モード、データベースとバックアップ、認�
 * **待ち受けアドレス（`main.go`）**: `listenAddrFromEnv` が `LISTEN_ADDR`（無ければ `BIND_ADDR`）を `normalizeListenAddr` で `host:port` にする（ポートを省けば `PORT`。未設定ならすべてのアドレスの `:PORT`）。`AUTOCERT_DOMAIN` のときの平文ポート（`/healthz` 以外は HTTPS へ転送）は `autocertPlainAddr` が `AUTOCERT_PLAIN_ADDR`（無ければ上の待ち受けアドレス）で決める。読めない値は DB を開く前に `log.Fatalf` で起動を止める。
 * **信頼するプロキシ（`TRUSTED_PROXIES`）**: `main.go` が `splitEnvList("TRUSTED_PROXIES")` を `server.Config.TrustedProxies` に渡し、`server.New` が1度だけ `ParseTrustedProxies` で解析して（不正な値はエラー）、`c.RealIP()`（`newIPExtractor`）・公開 URL のスキーム・OAuth/招待のオリジン（`advertisedOrigin`）・回数制限（`oauthClientKey`）・MCP（`mcp.Config.TrustedProxies`）で共有する。空なら転送ヘッダーを一切信頼せず、`e.IPExtractor` は `echo.ExtractIPDirect()`、スキームは TLS の有無だけで決める。接続元が一覧のプロキシのときだけ、そのプロキシが付け足した `X-Forwarded-For` の値（クライアントが書いた前の方の値は使わない。`mcp.TrustedProxies.ClientIP`）と `X-Forwarded-Proto` を使う。`internal/mcp` が環境変数を直接読む（`EnvTrustedProxies`）のは `mcp.Config.TrustedProxies` が nil のときだけ。
 * **`Host` の検証（`ALLOWED_HOSTS`）**: `server.Config.AllowedHosts`（`normalizeAllowedHosts`。ポートを書いた値はポートまで、書かない値はホスト名だけで比べる）。未設定なら `Host` をそのまま使う。設定すると、`BaseURL` が無いときの公開サイトの絶対 URL は一覧に無い `Host` を使わず先頭の値で組み立て、OAuth のメタデータ・招待コード・同期 API の MCP 案内のオリジン（`mcp.TrustedProxies.PreferredOrigin`）は一覧に無い `Host` に対して `BaseURL`（ホストが一覧にあるとき）か一覧の先頭を返し、サーバーモードの MCP は一覧に無い `Host` を 403 で断る（`mcp.Server.hostAllowed`。デスクトップモードはループバックと `MCPAllowedOrigins` のホストだけ）。`BaseURL` が無いあいだは、公開ページの HTML キャッシュに `Vary: Host` を付ける（`PublicHTMLCacheConfig.VaryHost`）。
-* **ログインの回数制限（`internal/server/handlers_auth.go`, `oauth_rate_limit.go`）**: `POST /admin/login` のパスワードの誤りを、10 分の固定ウィンドウ（`oauthRateWindow`）で送り元ごと（`adminLoginFailPerClient` 30 回。IPv6 は /64 にまとめる `adminLoginClientKey`）とユーザー名ごと（`adminLoginFailPerUser` 10 回。登録されていない・形式の正しくないユーザー名は別の記録・1つのキーにまとめる）に数える。上限に達したら区切りが変わるまで、パスワードを照合せずに（bcrypt の計算をさせずに）429 と `Retry-After` で断る。正しくログインできたら、そのユーザー名の数だけ数え直す（送り元ごとの数は消さない）。
+* **ログインの回数制限（`internal/server/handlers_auth.go`, `oauth_rate_limit.go`）**: `POST /admin/login` のパスワードの誤りを、10 分の固定ウィンドウ（`oauthRateWindow`）で送り元ごと（`adminLoginFailPerClient` 30 回。IPv6 は /64 にまとめる `oauthClientKey`）とユーザー名ごと（`adminLoginFailPerUser` 10 回。登録されていない・形式の正しくないユーザー名は別の記録・1つのキーにまとめる）に数える。上限に達したら区切りが変わるまで、パスワードを照合せずに（bcrypt の計算をさせずに）429 と `Retry-After` で断る。正しくログインできたら、そのユーザー名の数だけ数え直す（送り元ごとの数は消さない）。
 * **OAuth の回数制限（`oauth_rate_limit.go`）**: `/oauth/register`（送り元ごと 20・全体 300）、`/oauth/token`（120・3,000）、`/oauth/authorize`（`allowAuthorize`。60・600）、公開専用モードの確認コードの誤り（10・100）を 10 分ごとに数える。記録は `maxRateLimitKeys`（10,000）までで、上限に達したら全消去ではなく、区切りの過ぎた記録を消し、それでも多ければ数の少ない（同じなら古い）記録から上限の1割を空ける（`evict`。上限に達した送り元の記録は残るため、新しい送り元を大量に作って自分の記録を押し出せない）。
 * **`/healthz`（`handlers_health.go`）**: 認証なしで呼べるため `{"status":"ok"}`・`{"status":"error"}`（DB に接続できなければ 503）だけを返し、`Cache-Control: no-store`。検索インデックス・予約投稿ワーカーの異常はログにだけ残す。
 * **HTTP セキュリティヘッダー（`server.go`）**: `securityHeadersConfig` が echo の既定（`X-XSS-Protection`・`X-Content-Type-Options: nosniff`・`X-Frame-Options: SAMEORIGIN`）に `Referrer-Policy: strict-origin-when-cross-origin` を加え、`Config.SecureCookie` なら HSTS（`max-age=31536000`、`includeSubDomains` なし。echo は TLS か `X-Forwarded-Proto: https` の応答にだけ付ける）。CSP は3種類: 管理画面・はじめに・OAuth の同意画面（`adminCSP`。`default-src 'self'`・`object-src 'none'`・`base-uri 'self'`・`frame-ancestors 'self'`・`connect-src 'self'`。`form-action` は OAuth なら https とこの PC の http、デスクトップモードならこの PC の http も許す）、公開ページ（`publicCSP`。`base-uri 'self'; form-action 'self'; object-src 'none'`、`img-src` は `'self' data: https:` で `http:` を許さない。アクセス解析タグの配信元は `buildPublicCSP` が足す）、`/uploads/` のファイル（`uploadCSP`。`default-src 'none'` とサンドボックス。SVG を直接開いてもスクリプト・外部の読み込みが動かない）。
@@ -58,10 +58,10 @@ SORUS 本体の実行モード、データベースとバックアップ、認�
 | ミドルウェア | 許可する役割 | 主な対象 |
 | --- | --- | --- |
 | `authorOnly` | `editor`, `writer`（と `admin`） | 記事の作成・編集・削除、プレビュー、画像・添付資料、版の復元、AI 執筆支援、校閲申請 |
-| `editorOnly` | `editor`（と `admin`） | 公開承認（`approve-publish`）、差し戻し（`reject-review`） |
-| `adminOnly` | `admin` | `/admin/users`、`/admin/settings/general`・`theme`・`structure`・`backup`・`remote`、`/admin/publish` 以下、招待の発行・取り消し（`/admin/remote/invites`・`/admin/remote/tokens`）、サイト設定の反映（`/admin/remote/settings/push`） |
+| `editorOnly` | `editor`（と `admin`） | 公開承認（`approve-publish`）、差し戻し（`reject-review`）、公開サーバーへの反映（`/admin/remote/settings/push`。設定は管理者のときだけ送る） |
+| `adminOnly` | `admin` | `/admin/users`、`/admin/settings/general`・`theme`・`structure`・`backup`・`remote`、`/admin/publish` 以下、招待の発行・取り消し（`/admin/remote/invites`・`/admin/remote/tokens`） |
 
-「届いた原稿」（`/admin/manuscripts`）と公開サーバーの校閲待ち（`/admin/remote/pending`）は `editorOnly` です。設定の入口（`/admin/settings`、`settingsHubFor`）は、各画面と同じ役割の条件でカードを出し分けます。
+「届いた原稿」（`/admin/manuscripts`）と公開サーバーの校閲待ち（`/admin/remote/pending`）は `editorOnly` です。設定の入口（`/admin/settings`、`settingsHubFor`）は、各画面と同じ役割の条件でカードを出し分けます。公開サーバーに接続した PC では、招待でできない画面（外観・サイト運用など）も出しません（[公開サーバーとの同期](sync.md)）。
 
 ロックの強制解除（`force-unlock`）は `admin` と `editor` に許可し、解除後は編集画面へリダイレクトする。
 
@@ -94,14 +94,15 @@ SORUS 本体の実行モード、データベースとバックアップ、認�
 | キー | 反映先 | 読み出し |
 | --- | --- | --- |
 | `site_name`, `site_description`, `base_url` | `<title>`、OGP、フィード、canonical URL | 起動時に `New` が `Config` に上書きし、保存時にも更新する。環境変数（`SITE_NAME` 等）より DB の値を優先する。 |
-| `site_name_en`, `site_description_en` | 英語ページの head とトップ、英語フィード、headless の英語のサイト名とトップの説明 | 空なら日本語の値を出す（`siteNameFor`・`siteDescriptionFor`）。欄は多言語対応が ON のときだけ出し、OFF で保存しても値を残す。「公開サーバーへ反映する」でも送り、参加時に公開サーバーから取り込む。 |
+| `site_name_en`, `site_description_en` | 英語ページの head とトップ、英語フィード、headless の英語のサイト名とトップの説明 | 空なら日本語の値を出す（`siteNameFor`・`siteDescriptionFor`）。欄は多言語対応が ON のときだけ出し、OFF で保存しても値を残す。公開サーバーともそろえる。 |
 | `copyright` | 公開ページのフッター | 公開ページの描画ごとに DB から読む。 |
 | `analytics_tag` | 公開ページの `<head>` | 公開ページの描画ごとに DB から読み、エスケープせずに出力する（管理者だけが設定できる信頼済みの HTML として扱う）。 |
-| `site_og_image` | トップページ・一覧などの `og:image` | カスタム画像（JPEG・PNG・WebP）の `/uploads/` の URL。空なら自動生成の画像を使う。日本語のページはサイト名・説明を描いた `/og-image/site.png`、英語のページは英語のサイト名・説明（空なら日本語）を描いた `/en/og-image/site.png`（多言語対応が OFF なら 404 で、どのページも日本語の画像。静的な書き出しは `en/og-image/site.png` を置く）。`site_og_image_reset=1` で空に戻す。 |
+| `site_og_image` | トップページ・一覧などの `og:image` | カスタム画像（JPEG・PNG・WebP）の `/uploads/` の URL。空・行が無ければ自動生成の画像を使う。日本語のページはサイト名・説明を描いた `/og-image/site.png`、英語のページは英語のサイト名・説明（空なら日本語）を描いた `/en/og-image/site.png`（多言語対応が OFF なら 404 で、どのページも日本語の画像。静的な書き出しは `en/og-image/site.png` を置く）。`site_og_image_reset=1` で空に戻す。 |
+| `favicon_url` | 管理画面と公開ページのアイコン（`<link rel="icon">`） | 選んだ画像（SVG・PNG・WebP・ICO）の `/uploads/` の URL。空・行が無ければ同梱の `static/icon.svg`。`favicon_reset=1` で空に戻す。 |
 | `og_image_design` | 自動生成の OGP 画像（`/og-image/<slug>.png`・`/og-image/site.png`・`/en/og-image/site.png`）のデザイン | `social.NormalizeDesign` で `clean`・`editorial`・`rich` のどれかに揃える。ファビコンが PNG・JPEG・WebP ならデコードしてロゴ（editorial は透かし、rich はぼかし背景も）に使い、SVG・ICO・未設定なら頭文字のロゴマークで描く（`og_favicon.go`）。記事・固定ページの画像に描くサイト名は記事の言語のもの（多言語対応が OFF なら日本語）。 |
 | `multilingual_enabled` | 英語のページ（`/en` 以下）・言語切り替え・hreflang、管理画面の翻訳機能 | `isMultilingualEnabled`。保存していなければ英語の記事（ゴミ箱以外）があるかで決める。OFF なら `/en` 以下は 404（`requireMultilingual`）、静的な書き出しも英語のページを出さない。 |
 
-公開サーバーへの反映（「公開サーバーへ反映する」、同期 API の `sync_settings`）では、`remoteGeneralSettings()` の値（サイト名・説明文（日本語と英語）・著作権表示・アクセス解析タグ・公開サイト URL（この PC の中を指すなら送らない）・`MultilingualEnabled`・SNS 共有用サムネイル（画像ごと）・`OGImageDesign` ほか）を送る。基本設定の保存の前後で `remoteGeneralSettings()` が変わったときだけ「公開サーバーへ未反映」として案内する（閲覧制限・Favicon など送らない設定だけの変更では出さない）。`SyncSettings.MultilingualEnabled` は `*bool` で、この項目に対応していない公開サーバーは無視する（応答の `Settings.MultilingualEnabled` が nil）。
+公開サーバーにつないでいるときは、これらの設定を1項目ずつ公開サーバーとそろえる（この PC の中を指す公開サイト URL は送らない）。決まりは[公開サーバーとの同期](sync.md)の「設定の同期」。
 
 静的エクスポートは同じ描画パイプラインを通るため、これらはすべて `sorus export` の出力にも反映される。
 
@@ -159,7 +160,8 @@ sorus はリバースプロキシを前提としない。1つのバイナリが�
 
 * **対応フォーマット**: SVG, PNG, WebP, ICO。
 * **管理画面 UI (`/admin/settings/general`)**: 「基本設定」画面内の専用セクションからドラッグ＆ドロップによるアップロード、リアルタイムプレビュー表示、現在のファビコンの削除・初期化。
-* **自動展開**: アップロードされた画像から各種デバイス向けアイコンを自動処理し、公開サイトおよび管理画面の `<head>` に即時反映。
+* **表示**: 保存すると、この sorus の公開サイトと管理画面の `<head>` にすぐ出る。画像は変換せずにそのまま使う。
+* **公開サーバーとの同期**: SNS 共有用サムネイルと同じ「画像の項目」として、反映で公開サーバーに届き、ほかの PC にも取り込まれる（[公開サーバーとの同期](sync.md)の「設定の同期」）。受け取る側でも同じ検査を通す。
 * **SVG のサニタイズ**: スクリプト・イベントハンドラ（`on*`）・外部参照に加え、`<style>` 要素と `style` 属性も拒否する（CSS の `url()`・`@import`・エスケープで外部の URL を読み込みうるため）。
 
 ## デスクトップモードと複数サイト

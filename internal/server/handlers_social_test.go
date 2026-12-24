@@ -177,7 +177,7 @@ func TestOGImageSiteCard(t *testing.T) {
 	expectStatus(t, c.do(req), http.StatusNotModified)
 
 	// サイトの説明を変えると描き直す。
-	env.server.setSiteDescription("新しいサイトの説明")
+	env.server.setSiteInfo(env.server.getSiteName(), "新しいサイトの説明")
 	res = c.get("/og-image/site.png")
 	expectStatus(t, res, http.StatusOK)
 	if got, want := res.Header.Get("ETag"), social.ETag(social.SiteCard("テスト大学新聞", "新しいサイトの説明")); got != want {

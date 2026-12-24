@@ -44,8 +44,8 @@ func (o onboardingView) Next() int {
 }
 
 // dashboardOnboarding は user に出す「はじめの3ステップ」を返す。公開先を選べない人（管理者でない）と、公開用のサーバー
-// （PublicOnly。公開先を選ぶ画面が無い）には出さない。
-func (s *Server) dashboardOnboarding(ctx context.Context, user *auth.User) (onboardingView, error) {
+// （PublicOnly。公開先を選ぶ画面が無い）には出さない。pending は静的サイトに反映していない変更があるか（staticPendingCheck）。
+func (s *Server) dashboardOnboarding(ctx context.Context, user *auth.User, pending func() (bool, error)) (onboardingView, error) {
 	var o onboardingView
 	if s.cfg.PublicOnly || user == nil || !user.HasRole(auth.RoleAdmin) {
 		return o, nil
@@ -55,7 +55,7 @@ func (s *Server) dashboardOnboarding(ctx context.Context, user *auth.User) (onbo
 	if method == publishMethodStatic {
 		status = s.currentPublishStatus()
 	}
-	o.Summary = s.publishSummary(ctx, method, status)
+	o.Summary = s.publishSummary(ctx, method, status, pending)
 	o.Destination = method != ""
 	o.Remote = method == publishMethodRemote
 	if o.Remote {

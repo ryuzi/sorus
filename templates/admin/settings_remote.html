@@ -133,8 +133,8 @@
 
   {{if $d.HasToken}}
   {{/* 接続の管理（参加し直す・URL とトークンの直接入力・接続の解除）。ふだんは閉じておき、参加し直しや詳細設定の保存に失敗した
-       とき・招待の期限が切れた／トークンが読めないときは開いて見せる。 */}}
-  <details id="remote-manage" class="publish-manage"{{if or $d.AdvancedOpen $d.JoinCode $d.TokenError (and $d.Token $d.Token.Expired)}} open{{end}}>
+       とき・招待が使えない（期限切れ・公開サーバーが断った・トークンが読めない）ときは開いて見せる。 */}}
+  <details id="remote-manage" class="publish-manage"{{if or $d.AdvancedOpen $d.JoinCode $d.TokenError $.RemoteInviteUnusable}} open{{end}}>
     <summary>{{$.T "publish_manage_title"}}</summary>
     <div class="publish-manage-body">
       {{template "remote_join_card" $}}

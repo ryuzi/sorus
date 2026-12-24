@@ -3,6 +3,7 @@
 //   sorus.csrf()                       CSRF トークン
 //   sorus.el(tag, cls, text)           要素を作る（text は textContent で入れ、HTML として解釈しない）
 //   sorus.toast(message, kind)         画面右下の通知（admin.js の cmsToast）。message が空なら出さない
+//   sorus.reopenWith(message, kind, url) 通知を残して url（無ければこの画面）を開き直し、開いた画面で出す
 //   sorus.requestJSON(method, url, body, opts) CSRF トークン付きでローカルの API を呼び、Promise<{ok, status, data}> を返す
 //                                     （HTTP のエラーでも resolve し、つながらなかったときだけ reject する）。
 //                                     body が普通のオブジェクトなら JSON として送る（FormData・URLSearchParams・文字列はそのまま）。
@@ -12,6 +13,7 @@
 //   sorus.diffTable(rows, opts)        左右に並べた差分の表（変わった行の前後 2 行より離れた同じ行はまとめる）
 //   sorus.confirmTakeover(message)     ほかの人が PC で編集中の記事を引き継ぐか確かめる（Promise<boolean>）
 //   sorus.remoteDirty.add(key)         共通バナー（#remote-dirty-banner）に未反映の項目 key を足して出す
+//   sorus.remoteDirty.remove(key)      未反映でなくなった項目 key を外し、ほかに未反映が無ければバナーを隠す
 //   sorus.remoteDirty.clear()          公開サーバーへ反映し終えたので、バナーの未反映の一覧と反映ボタンを隠す
 (function () {
   'use strict';
@@ -33,6 +35,20 @@
 
   function toast(message, kind) {
     if (message && typeof window.cmsToast === 'function') window.cmsToast(message, kind);
+  }
+
+  // 開き直す前に残した通知（{ message, kind }）を、開いた画面で出す。どの画面を開いても出せるよう、全画面で読み込むここに置く。
+  var flashKey = 'sorus-flash';
+  try {
+    var flash = JSON.parse(window.sessionStorage.getItem(flashKey) || 'null');
+    window.sessionStorage.removeItem(flashKey);
+    if (flash) toast(flash.message, flash.kind);
+  } catch (e) { /* 保存できない環境では通知を出さないだけ */ }
+
+  function reopenWith(message, kind, url) {
+    try { window.sessionStorage.setItem(flashKey, JSON.stringify({ message: message, kind: kind })); } catch (e) { /* 通知なしで開き直す */ }
+    if (url) window.location.assign(url);
+    else window.location.reload();
   }
 
   function isPlainObject(v) {
@@ -173,7 +189,7 @@
   }
 
   // --- 公開サーバーへの未反映バナー（layout.html の #remote-dirty-banner） ---
-  // バナーは公開サーバーへ反映できる管理者の画面にだけある。項目の名前は #remote-dirty-items の
+  // バナーは公開サーバーへ送れる人の画面にだけある。項目の名前は #remote-dirty-items の
   // data-remote-dirty-label-<key> から、区切りは data-remote-dirty-sep から引く。
   var remoteDirty = {
     add: function (key) {
@@ -203,6 +219,19 @@
       if (pushResult) pushResult.hidden = true;
       banner.hidden = false;
     },
+    remove: function (key) {
+      var items = document.getElementById('remote-dirty-items');
+      if (!items || items.hidden || !items.querySelector('[data-remote-dirty-item="' + key + '"]')) return;
+      var keys = items.getAttribute('data-remote-dirty').split(',').filter(function (k) { return k !== key; });
+      remoteDirty.clear();
+      keys.forEach(remoteDirty.add);
+      if (keys.length) return;
+      var articles = document.getElementById('remote-dirty-articles');
+      document.getElementById('remote-dirty-banner').hidden = !articles || articles.hidden;
+      // 送り直せる記事があれば、ボタンは残す（確認の文は、送り直せる記事があるときだけ付いている）。
+      var pushButton = document.getElementById('remote-push-settings');
+      if (pushButton) pushButton.hidden = !pushButton.getAttribute('data-confirm');
+    },
     clear: function () {
       var items = document.getElementById('remote-dirty-items');
       if (items) items.hidden = true;
@@ -222,6 +251,7 @@
     csrf: csrf,
     el: el,
     toast: toast,
+    reopenWith: reopenWith,
     requestJSON: requestJSON,
     postJSON: postJSON,
     fmtDate: fmtDate,

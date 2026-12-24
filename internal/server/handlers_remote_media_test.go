@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -101,7 +102,10 @@ func TestRemoteGalleryTagsIncludesAllFrontGalleries(t *testing.T) {
 		{Type: FrontSectionGallery, Tag: "行事"},
 		{Type: FrontSectionGallery, Tag: "学校"},
 	}
-	tags, err := env.server.remoteGalleryTags(t.Context(), frontSectionGalleryTags(sections))
+	if err := env.server.saveSiteStructure(t.Context(), SiteStructure{FrontSections: sections}); err != nil {
+		t.Fatal(err)
+	}
+	tags, err := env.server.remoteGalleryTags(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,13 +137,11 @@ func TestRemoteSettingsPushSyncsTopGalleryMedia(t *testing.T) {
 	expectRedirect(t, adm.postForm("/admin/settings/structure", form), "/admin/settings/structure")
 	expectNotContains(t, env.remote.get("/").Body.String(), `data-gallery-tag="学校"`)
 
-	var out struct {
-		Message  string             `json:"message"`
-		Settings SyncSettingsValues `json:"settings"`
+	if msg := pushRemoteSettings(t, adm, http.StatusOK); msg != "公開サーバーへ反映しました" {
+		t.Fatalf("push = %q", msg)
 	}
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if !slices.Equal(frontSectionGalleryTags(out.Settings.FrontSections), []string{"学校"}) || strings.Contains(out.Message, "フォトギャラリー") {
-		t.Fatalf("push = %+v", out)
+	if got := frontSectionGalleryTags(env.remote.server.loadSiteStructure(t.Context()).FrontSections); !slices.Equal(got, []string{"学校"}) {
+		t.Fatalf("remote gallery tags = %v", got)
 	}
 	for _, m := range []mediaResponse{gate, hall} {
 		if n := env.remote.countRows(`SELECT COUNT(*) FROM media WHERE id = ?`, m.ID); n != 1 {
@@ -164,22 +166,31 @@ func TestRemoteSettingsPushSyncsTopGalleryMedia(t *testing.T) {
 	expectNotContains(t, front.Body.String(), `alt="別の写真"`, `ファイルの無い画像`)
 	expectSyncStatus(t, env.remote.get(gate.LargeURL), http.StatusOK)
 	// 反映したらサイト構成は未反映でなくなる。
-	if dirty := env.local.server.remoteDirty(); slices.Contains(dirty, remoteDirtyStructure) {
+	if dirty := env.local.server.remoteDirty(t.Context()); slices.Contains(dirty, remoteDirtyStructure) {
 		t.Errorf("remote dirty = %v after a successful push", dirty)
 	}
 
-	// 2回目からは、公開サーバーにある画像ファイルを送らずに記録だけを更新する。
-	if _, err := env.local.db.Exec(`UPDATE media SET alt = '新しい正門' WHERE id = ?`, gate.ID); err != nil {
-		t.Fatal(err)
-	}
-	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"学校"}, maxRemoteMediaItems)
+	// 2回目からは、公開サーバーにある画像ファイルを送らない。変えた説明だけが届く。
+	editMedia(t, env, adm, gate.ID, url.Values{"alt": {"新しい正門"}})
+	pushRemoteSettings(t, adm, http.StatusOK)
+	expectContains(t, env.remote.get("/").Body.String(), `alt="新しい正門"`)
+	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"学校"}, maxRemoteMediaItems, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Records != 2 || res.Files != 0 {
 		t.Errorf("second push = %+v, want 2 records and no files", res)
 	}
-	expectContains(t, env.remote.get("/").Body.String(), `alt="新しい正門"`)
+
+	// 公開サーバーから画像ファイルだけが無くなっていても、反映で送り直す。
+	lost := env.remote.mediaFiles(gate)[0]
+	if err := os.Remove(lost); err != nil {
+		t.Fatal(err)
+	}
+	pushRemoteSettings(t, adm, http.StatusOK)
+	if _, err := os.Stat(lost); err != nil {
+		t.Errorf("a gallery file lost on the server was not sent again: %v", err)
+	}
 }
 
 // 画像が多いときは、1回の要求のファイル数（maxSyncImages）を超えないように分けて送る。
@@ -193,7 +204,7 @@ func TestRemotePushMediaInBatches(t *testing.T) {
 		m := adm.mustUpload(fmt.Sprintf("photo-%d.png", i), fmt.Sprintf("写真%d", i), "")
 		env.local.tagMedia(m.ID, "行事")
 	}
-	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"行事"}, maxRemoteMediaItems)
+	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"行事"}, maxRemoteMediaItems, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,11 +277,6 @@ func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(env.remote.uploadDir, photoID(0)+"-original.webp")); err != nil {
 		t.Error(err)
 	}
-	const updatedTakenAt = "2024-09-07 22:06:05"
-	if _, err := env.local.db.Exec(`UPDATE media SET alt = '更新した写真', taken_at = ? WHERE id = ?`,
-		updatedTakenAt, photoID(schoolCount-1)); err != nil {
-		t.Fatal(err)
-	}
 
 	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
 	st := waitRemoteBulk(t, adm)
@@ -281,22 +287,23 @@ func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
 		t.Errorf("remote school photos = %d, want %d", got, schoolCount)
 	}
 	for _, photo := range []struct {
-		index             int
-		tag, alt, takenAt string
+		index        int
+		tag, takenAt string
 	}{
-		{0, schoolTag, "写真", start.Format(time.DateTime)},
-		{schoolCount - 1, schoolTag, "更新した写真", updatedTakenAt},
-		{schoolCount, eventTag, "写真", start.Add(schoolCount * time.Minute).Format(time.DateTime)},
+		{0, schoolTag, start.Format(time.DateTime)},
+		{schoolCount - 1, schoolTag, start.Add((schoolCount - 1) * time.Minute).Format(time.DateTime)},
+		{schoolCount, eventTag, start.Add(schoolCount * time.Minute).Format(time.DateTime)},
 	} {
 		id := photoID(photo.index)
 		row, ok := env.remote.mediaRow(id)
-		if !ok || row.AITags != photo.tag || row.Alt != photo.alt || !row.TakenAt.Valid || row.TakenAt.String != photo.takenAt {
-			t.Errorf("remote photo %s = %+v, want tag %q, alt %q and taken_at %s", id, row, photo.tag, photo.alt, photo.takenAt)
+		if !ok || row.AITags != photo.tag || !row.TakenAt.Valid || row.TakenAt.String != photo.takenAt {
+			t.Errorf("remote photo %s = %+v, want tag %q and taken_at %s", id, row, photo.tag, photo.takenAt)
 		}
 		if _, err := os.Stat(filepath.Join(env.remote.uploadDir, id+"-original.webp")); err != nil {
 			t.Error(err)
 		}
 	}
+	waitMedia(t, env) // この PC に無いサイズの受け取りが、一時フォルダを片付けた後まで残らないようにする。
 }
 
 func TestRemoteBulkSyncReportsGalleryProgress(t *testing.T) {
@@ -325,6 +332,10 @@ func TestRemoteBulkSyncReportsGalleryProgress(t *testing.T) {
 	}
 
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet { // この PC に無いサイズの画像の取得。
+			env.remote.server.Handler().ServeHTTP(w, r)
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		var req SyncRequest
 		if err != nil || json.Unmarshal(body, &req) != nil {
@@ -390,7 +401,7 @@ func TestRemoteSettingsPushGalleryMediaRefused(t *testing.T) {
 		Message string `json:"message"`
 	}
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusBadGateway)
-	if !strings.Contains(out.Message, "フォトギャラリーの画像を反映できませんでした") {
+	if !strings.Contains(out.Message, "フォトギャラリーの画像は、まだ反映できていません") {
 		t.Errorf("message = %q", out.Message)
 	}
 	if proxy.mediaCalls.Load() == 0 {
@@ -399,7 +410,7 @@ func TestRemoteSettingsPushGalleryMediaRefused(t *testing.T) {
 	if got, want := frontSectionGalleryTags(env.remote.server.loadSiteStructure(t.Context()).FrontSections), []string{"学校"}; !slices.Equal(got, want) {
 		t.Errorf("remote top gallery tags = %q, want %q", got, want)
 	}
-	if dirty := env.local.server.remoteDirty(); !reflect.DeepEqual(dirty, []string{remoteDirtyMedia}) {
+	if dirty := env.local.server.remoteDirty(t.Context()); !reflect.DeepEqual(dirty, []string{remoteDirtyMedia}) {
 		t.Errorf("remote dirty = %v, want only media kept", dirty)
 	}
 }

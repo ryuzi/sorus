@@ -27,16 +27,13 @@ func TestRemoteSettingsPushEnglishSiteInfo(t *testing.T) {
 	if got := e.local.remoteDirtyList(); got != "general" {
 		t.Fatalf("unreflected = %q, want %q", got, "general")
 	}
-	var out struct {
-		Settings map[string]any `json:"settings"`
-	}
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
 	if got := e.local.remoteDirtyList(); got != "" {
 		t.Fatalf("unreflected = %q, want %q", got, "")
 	}
 	for key, want := range map[string]string{"site_name_en": "Lab Journal", "site_description_en": "Notes from our lab"} {
-		if got := e.remote.setting(key); got != want || out.Settings[key] != want {
-			t.Errorf("%s: public server %q, response %v, want %q", key, got, out.Settings[key], want)
+		if got := e.remote.setting(key); got != want {
+			t.Errorf("%s: public server %q, want %q", key, got, want)
 		}
 	}
 	if got := e.remote.server.getSiteNameEn(); got != "Lab Journal" {
@@ -44,8 +41,8 @@ func TestRemoteSettingsPushEnglishSiteInfo(t *testing.T) {
 	}
 	long := strings.Repeat("a", maxSettingRunes+1)
 	for _, key := range []string{"site_name_en", "site_description_en"} {
-		expectSyncStatus(t, e.remote.call(e.remote.token("root", auth.RoleAdmin), map[string]any{"action": SyncActionSyncSettings,
-			"settings": map[string]any{key: long}}), http.StatusUnprocessableEntity)
+		expectSyncStatus(t, e.remote.call(e.remote.token("root", auth.RoleAdmin), SyncRequest{Action: SyncActionSyncSettings,
+			Settings: changeSettings(t, e.remote.server, key, long)}), http.StatusUnprocessableEntity)
 	}
 	// 空にすると公開サーバーでも空になる（日本語の値を出す）。
 	form.Set("site_name_en", "")

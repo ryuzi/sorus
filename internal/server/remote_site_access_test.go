@@ -382,7 +382,7 @@ func TestSyncSettingsDoesNotChangeSiteAccess(t *testing.T) {
 		SyncSiteAccessUpdate{Enabled: true, User: remoteAccessUser, Password: remoteAccessPass, ExpectedRevision: revPtr("")})))
 	hash := remote.setting(basicAuthPassHashSetting)
 	raw := map[string]any{"action": SyncActionSyncSettings, "settings": map[string]any{
-		"site_name": "反映したサイト", "basic_auth_enabled": false, "basic_auth_user": "", "basic_auth_pass_hash": "",
+		"changes": changeSettings(t, remote.server, "site_name", "反映したサイト").Changes, "basic_auth_enabled": false, "basic_auth_user": "", "basic_auth_pass_hash": "",
 		"basic_auth_pass": "", "site_access": map[string]any{"enabled": false},
 	}, "site_access": map[string]any{"enabled": false, "expected_revision": on.Revision}}
 	expectStatus(t, remote.siteAccessHTTP(owner, raw), http.StatusOK)
@@ -394,11 +394,10 @@ func TestSyncSettingsDoesNotChangeSiteAccess(t *testing.T) {
 		t.Fatal("sync_settings did not save the site name")
 	}
 	expectBasicAuthChallenge(t, remote.newClient().get("/"))
-	// サイト基本設定の項目に閲覧制限を加えない（通常の反映で公開サーバーの閲覧制限が変わる経路を作らない）。
-	typ := reflect.TypeOf(SyncSettings{})
-	for i := range typ.NumField() {
-		if tag := typ.Field(i).Tag.Get("json"); strings.Contains(tag, "basic_auth") || strings.Contains(tag, "site_access") {
-			t.Errorf("SyncSettings has a site access field %q", tag)
+	// そろえる設定に閲覧制限を加えない（通常の反映で公開サーバーの閲覧制限が変わる経路を作らない）。
+	for _, item := range siteSettings {
+		if strings.Contains(item.key, "basic_auth") || strings.Contains(item.key, "site_access") {
+			t.Errorf("siteSettings has a site access item %q", item.key)
 		}
 	}
 }
@@ -828,6 +827,7 @@ func configureFake(t *testing.T, local *testEnv, f *fakeRemote) {
 	if err := local.server.saveRemoteConfig(remoteConfig{URL: f.srv.URL, SyncPath: "/api/sync-fake", Token: tok}); err != nil {
 		t.Fatal(err)
 	}
+	local.server.remoteSync.markCompared(remoteJobSettingsPull) // 設定はもう比べてある PC にする。
 }
 
 const fakeOnState = `{"action":"%s","enabled":true,"active":true,"user":"preview","password_set":true,"revision":"r1","site_url":""}`

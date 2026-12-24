@@ -494,7 +494,7 @@ func TestSettingsNavLabels(t *testing.T) {
 var adminScripts = []string{
 	"admin.js", "ai.js", "ai_edit.js", "sorus_common.js", "dashboard.js", "desktop_care.js", "editor.js", "editor_translate.js",
 	"gallery_modal.js", "manuscript.js", "media.js",
-	"media_picker.js", "offline_draft.js", "reflect.js", "remote_invite.js", "remote_maintenance.js", "remote_site_access.js",
+	"media_picker.js", "offline_draft.js", "reflect.js", "remote_ai.js", "remote_invite.js", "remote_maintenance.js", "remote_site_access.js",
 	"remote_sync.js", "setup_invite.js", "social.js",
 }
 

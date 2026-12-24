@@ -15,7 +15,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
@@ -40,26 +39,16 @@ const (
 	maxSyncMediaMIMERunes = 100
 	// maxSyncMediaDimension は記録の幅・高さとして受け付ける最大値。
 	maxSyncMediaDimension = 100000
-	// maxSyncMediaTags は sync_media の1回の要求で、タグを外す対象として受け付けるタグの数（TagMediaIDs）。
-	maxSyncMediaTags = 100
-	// maxSyncMediaTagIDs は TagMediaIDs の1つのタグに並べられる画像 ID の数。これより多いタグは、PC がタグを外す
-	// 対象にしない（送らない）。
-	maxSyncMediaTagIDs = 5000
 )
 
-// syncMedia は sync_media を処理する。記録と画像ファイルをすべて検査してから、画像ファイルを保存し、参照する画像ファイルが
-// そろっている記録だけを同じ ID で保存（UPSERT）する。そろっていない記録は保存せず、無いファイル名を Missing で返す
-// （記録だけを先に送り、公開サーバーに無いファイルだけを送り直してもらうため。ファイル名は画像ごとの乱数で決まり、
-// 同じ名前のファイルの中身は変わらない）。
+// syncMedia は sync_media を処理する。記録と画像ファイルをすべて検査してから、画像ファイルを保存し、公開サーバーに無い画像のうち、参照する
+// 画像ファイルがそろっているものだけを同じ ID で登録する。すでにある画像の記録は変えない（説明の変更は、変えた項目だけを sync_settings で
+// 受け取る）。公開サーバーで消した画像は登録しない。どの画像も、いまの状態を返す。
 //
-// TagMediaIDs があれば、同じトランザクションで、そのタグが付いているのに一覧に無い画像からタグを外し、その ID を
-// Untagged で返す。管理者はすべての画像が対象で、編集者はこのトークンの同期ユーザーが保存した画像が対象。
+// 無いファイルの名前を Missing で返す（記録だけを先に送り、公開サーバーに無いファイルだけを送り直してもらうため。ファイル名は画像ごとの
+// 乱数で決まり、同じ名前のファイルの中身は変わらない）。
 func (s *Server) syncMedia(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
-	tagIDs, err := normalizeSyncTagMediaIDs(req.TagMediaIDs)
-	if err != nil {
-		return err
-	}
-	items, err := normalizeSyncMedia(req.Media, len(tagIDs) > 0)
+	items, err := normalizeSyncMedia(req.Media)
 	if err != nil {
 		return err
 	}
@@ -88,10 +77,21 @@ func (s *Server) syncMedia(c echo.Context, claims *auth.Claims, req *SyncRequest
 	if err != nil {
 		return err
 	}
+	ids := make([]string, len(items))
+	for i, m := range items {
+		ids[i] = m.ID
+	}
+	deleted, err := deletedMedia(ctx, s.db, ids)
+	if err != nil {
+		return err
+	}
 
-	res := SyncMediaResponse{Action: SyncActionSyncMedia, Saved: []string{}, Missing: []string{}, Untagged: []string{}}
+	res := SyncMediaResponse{Action: SyncActionSyncMedia, Saved: []string{}, Missing: []string{}}
 	var ready []SyncMedia
 	for _, m := range items {
+		if slices.Contains(deleted, m.ID) {
+			continue
+		}
 		complete := true
 		for _, name := range m.files() {
 			info, err := os.Stat(filepath.Join(s.cfg.UploadDir, name))
@@ -128,115 +128,27 @@ func (s *Server) syncMedia(c echo.Context, claims *auth.Claims, req *SyncRequest
 		if m.TakenAt != nil {
 			takenAt = m.TakenAt.Format(image.TakenAtLayout)
 		}
-		// uploaded_by は追加したときだけ同期のユーザーにする（更新では元の値を保つ）。
-		if _, err := tx.ExecContext(ctx, `INSERT INTO media (id, filename, path_original, path_large, path_medium,
+		r, err := tx.ExecContext(ctx, `INSERT INTO media (id, filename, path_original, path_large, path_medium,
 				path_small, width, height, mime_type, uploaded_by, alt, caption, ai_tags, created_at, taken_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(id) DO UPDATE SET filename = excluded.filename, path_original = excluded.path_original,
-				path_large = excluded.path_large, path_medium = excluded.path_medium, path_small = excluded.path_small,
-				width = excluded.width, height = excluded.height, mime_type = excluded.mime_type, alt = excluded.alt,
-				caption = excluded.caption, ai_tags = excluded.ai_tags, created_at = excluded.created_at,
-				taken_at = excluded.taken_at`,
+			SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			WHERE NOT EXISTS (SELECT 1 FROM media_tombstones WHERE media_id = ?)
+			ON CONFLICT(id) DO NOTHING`,
 			m.ID, m.Filename, path(m.PathOriginal), path(m.PathLarge), path(m.PathMedium), path(m.PathSmall),
-			m.Width, m.Height, m.MimeType, userID, m.Alt, m.Caption, m.AITags, createdAt, takenAt); err != nil {
+			m.Width, m.Height, m.MimeType, userID, m.Alt, m.Caption, m.AITags, createdAt, takenAt, m.ID)
+		if err != nil {
 			return fmt.Errorf("server: sync media: save %s: %w", m.ID, err)
 		}
-		res.Saved = append(res.Saved, m.ID)
+		if n, _ := r.RowsAffected(); n > 0 {
+			res.Saved = append(res.Saved, m.ID)
+		}
 	}
-	if res.Untagged, err = removeUnlistedSyncTags(ctx, tx, userID, claims.Role, tagIDs); err != nil {
+	if res.SyncMediaState, err = mediaState(ctx, tx, ids); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("server: sync media: %w", err)
 	}
 	return c.JSON(http.StatusOK, res)
-}
-
-// removeUnlistedSyncTags は tagIDs のタグごとに、一覧に無い画像からそのタグを外し、外した画像の ID を返す（同じ画像は1回だけ）。
-// 管理者はバックアップから復元した画像や別の招待で送った画像も対象とする。編集者は userID が保存した画像に限る。
-// 画像の記録とファイルは消さない（ほかのタグのギャラリーや、記事の本文の画像として使われていることがあるため）。
-func removeUnlistedSyncTags(ctx context.Context, tx *sqlx.Tx, userID string, role auth.Role, tagIDs map[string][]string) ([]string, error) {
-	query := `SELECT id, ai_tags FROM media WHERE ` + mediaTagMatchSQL
-	args := make([]any, 1, 2) // 最初の引数にはタグごとの検索条件を入れる。
-	if role != auth.RoleAdmin {
-		query += ` AND uploaded_by = ?`
-		args = append(args, userID)
-	}
-	query += ` ORDER BY rowid`
-
-	untagged := []string{}
-	seen := map[string]bool{}
-	tags := make([]string, 0, len(tagIDs))
-	for tag := range tagIDs {
-		tags = append(tags, tag)
-	}
-	slices.Sort(tags)
-	for _, tag := range tags {
-		keep := make(map[string]bool, len(tagIDs[tag]))
-		for _, id := range tagIDs[tag] {
-			keep[id] = true
-		}
-		var rows []struct {
-			ID     string `db:"id"`
-			AITags string `db:"ai_tags"`
-		}
-		args[0] = mediaTagMatchArg(tag)
-		if err := tx.SelectContext(ctx, &rows, query, args...); err != nil {
-			return nil, fmt.Errorf("server: sync media: list tag %q: %w", tag, err)
-		}
-		for _, row := range rows {
-			if keep[row.ID] {
-				continue
-			}
-			rest := slices.DeleteFunc(strings.Split(normalizeMediaTags(row.AITags), ", "), func(t string) bool { return t == tag })
-			if _, err := tx.ExecContext(ctx, `UPDATE media SET ai_tags = ? WHERE id = ?`, strings.Join(rest, ", "), row.ID); err != nil {
-				return nil, fmt.Errorf("server: sync media: untag %s: %w", row.ID, err)
-			}
-			if !seen[row.ID] {
-				untagged = append(untagged, row.ID)
-				seen[row.ID] = true
-			}
-		}
-	}
-	return untagged, nil
-}
-
-// validSyncMediaTag はタグを外す対象として受け付けるタグか（normalizeMediaTags で形が変わらない1つのタグで、
-// トップページのギャラリーのタグと同じ長さの上限まで・制御文字なし）。
-func validSyncMediaTag(tag string) bool {
-	return tag != "" && normalizeMediaTags(tag) == tag && utf8.RuneCountInString(tag) <= maxGalleryTagRunes && !hasControl(tag)
-}
-
-// normalizeSyncTagMediaIDs は sync_media の TagMediaIDs を検査し、ID の重複を除いて返す。不正なタグ・ID があれば 422 を返す。
-func normalizeSyncTagMediaIDs(in map[string][]string) (map[string][]string, error) {
-	invalid := func(format string, args ...any) error {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf(format, args...))
-	}
-	if len(in) > maxSyncMediaTags {
-		return nil, invalid("タグを外す対象のタグは1回に%d個まで送れます", maxSyncMediaTags)
-	}
-	out := make(map[string][]string, len(in))
-	for tag, ids := range in {
-		if !validSyncMediaTag(tag) {
-			return nil, invalid("タグを外す対象のタグが正しくありません: %q", tag)
-		}
-		if len(ids) > maxSyncMediaTagIDs {
-			return nil, invalid("タグ「%s」の画像 ID は%d件まで送れます", tag, maxSyncMediaTagIDs)
-		}
-		list := make([]string, 0, len(ids))
-		seen := make(map[string]bool, len(ids))
-		for _, id := range ids {
-			if !syncArticleIDPattern.MatchString(id) {
-				return nil, invalid("タグ「%s」の画像 ID の形式が正しくありません: %q", tag, id)
-			}
-			if !seen[id] {
-				seen[id] = true
-				list = append(list, id)
-			}
-		}
-		out[tag] = list
-	}
-	return out, nil
 }
 
 // validSyncMediaMIME は sync_media の記録の MIME タイプとして受け付けるか（画像の image/…、動画の video/mp4・video/webm）。
@@ -249,15 +161,11 @@ func validSyncMediaMIME(mime string) bool {
 
 // normalizeSyncMedia は sync_media の記録を検査し、前後の空白を除き、タグと撮影日時を整える。
 // 不正な記録が1件でもあれば、何も保存せずに 422 を返す（400 は古い公開サーバーの「未対応の action」と区別するため使わない）。
-// allowEmpty なら記録が無くてもよい（タグを外すだけの要求）。
-func normalizeSyncMedia(in []SyncMedia, allowEmpty bool) ([]SyncMedia, error) {
+func normalizeSyncMedia(in []SyncMedia) ([]SyncMedia, error) {
 	invalid := func(format string, args ...any) error {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf(format, args...))
 	}
 	if len(in) == 0 {
-		if allowEmpty {
-			return nil, nil
-		}
 		return nil, invalid("media を指定してください")
 	}
 	if len(in) > maxSyncMediaItems {
@@ -327,7 +235,11 @@ func normalizeSyncMedia(in []SyncMedia, allowEmpty bool) ([]SyncMedia, error) {
 // （registerMediaRoutes の adminOnly）、公開サーバーの画像を消すのも同じ立場に限る。
 func canDeleteSyncMedia(role auth.Role) bool { return role == auth.RoleAdmin }
 
-// fetchedMediaRow は fetch_media で読む media の1行。
+// fetchedMediaColumns は fetchedMediaRow の列（media の別名は m）。
+const fetchedMediaColumns = `m.id, m.filename, m.path_original, m.path_large, m.path_medium, m.path_small, m.width, m.height,
+	m.mime_type, m.alt, m.caption, m.ai_tags, m.created_at, m.taken_at`
+
+// fetchedMediaRow は PC に渡す media の1行。
 type fetchedMediaRow struct {
 	ID           string     `db:"id"`
 	Filename     string     `db:"filename"`
@@ -373,6 +285,9 @@ func (r fetchedMediaRow) syncMedia() SyncMedia {
 //   - 読者に見えている記事（article.VisibleCondition）の本文かアイキャッチで使われている画像（visibleArticleMediaIDs）
 //   - タグの付いた画像（公開サイトのギャラリーはタグで画像を選ぶ）
 //
+// MediaIDs があれば、返す行をその画像だけに絞り、公開サーバーで消したものを Deleted、あるが書き手には返さないものを Hidden（ID だけ）で返す
+// （PC は、一覧に無い画像が消されたのか、読めないだけなのか、登録したことが無いのかを見分ける）。
+//
 // PC は返した行のファイルを、同じ境界で同期のメディアのファイルの取得（handleSyncMediaFile）から受け取る。
 func (s *Server) syncFetchMedia(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	limit := req.Limit
@@ -382,7 +297,23 @@ func (s *Server) syncFetchMedia(c echo.Context, claims *auth.Claims, req *SyncRe
 	offset := max(req.Offset, 0)
 	ctx := c.Request().Context()
 
-	where, args := "", []any{}
+	res := SyncMediaListResponse{Action: SyncActionFetchMedia}
+	where, args := ` WHERE 1 = 1`, []any{}
+	if len(req.MediaIDs) > 0 {
+		ids, err := normalizeSyncMediaIDs(req.MediaIDs)
+		if err != nil {
+			return err
+		}
+		list, err := json.Marshal(ids)
+		if err != nil {
+			return fmt.Errorf("server: sync fetch media: %w", err)
+		}
+		if res.Deleted, err = deletedMedia(ctx, s.db, ids); err != nil {
+			return err
+		}
+		where += ` AND m.id IN (SELECT value FROM json_each(?))`
+		args = append(args, string(list))
+	}
 	if !auth.CanFetchPending(claims.Role) {
 		ids, err := s.visibleArticleMediaIDs(ctx, s.now())
 		if err != nil {
@@ -392,24 +323,27 @@ func (s *Server) syncFetchMedia(c echo.Context, claims *auth.Claims, req *SyncRe
 		if err != nil {
 			return fmt.Errorf("server: sync fetch media: %w", err)
 		}
-		where = ` WHERE ` + syncWriterMediaSQL + ` OR m.id IN (SELECT value FROM json_each(?))`
+		readable := ` AND (` + syncWriterMediaSQL + ` OR m.id IN (SELECT value FROM json_each(?)))`
 		args = append(args, syncUserID(claims), string(list))
+		if len(req.MediaIDs) > 0 {
+			if err := s.db.SelectContext(ctx, &res.Hidden, `SELECT m.id FROM media m`+where+readable+` IS NOT TRUE ORDER BY m.rowid`, args...); err != nil {
+				return fmt.Errorf("server: sync fetch media: hidden: %w", err)
+			}
+		}
+		where += readable
 	}
-	var total int
-	if err := s.db.GetContext(ctx, &total, `SELECT COUNT(*) FROM media m`+where, args...); err != nil {
+	if err := s.db.GetContext(ctx, &res.Total, `SELECT COUNT(*) FROM media m`+where, args...); err != nil {
 		return fmt.Errorf("server: sync fetch media: count: %w", err)
 	}
 	var rows []fetchedMediaRow
-	if err := s.db.SelectContext(ctx, &rows, `SELECT m.id, m.filename, m.path_original, m.path_large, m.path_medium,
-			m.path_small, m.width, m.height, m.mime_type, m.alt, m.caption, m.ai_tags, m.created_at, m.taken_at
-		FROM media m`+where+` ORDER BY m.rowid LIMIT ? OFFSET ?`, append(args, limit, offset)...); err != nil {
+	if err := s.db.SelectContext(ctx, &rows, `SELECT `+fetchedMediaColumns+` FROM media m`+where+` ORDER BY m.rowid LIMIT ? OFFSET ?`, append(args, limit, offset)...); err != nil {
 		return fmt.Errorf("server: sync fetch media: %w", err)
 	}
-	res := SyncMediaListResponse{Action: SyncActionFetchMedia, Items: make([]SyncMedia, 0, len(rows)), Total: total}
+	res.Items = make([]SyncMedia, 0, len(rows))
 	for _, r := range rows {
 		res.Items = append(res.Items, r.syncMedia())
 	}
-	res.HasMore = offset+len(rows) < total
+	res.HasMore = offset+len(rows) < res.Total
 	return c.JSON(http.StatusOK, res)
 }
 
@@ -645,7 +579,8 @@ func (s *Server) articleFileRefs(ctx context.Context, where string, args ...any)
 // syncDeleteMedia は delete_media に応える。MediaIDs の記録を消し、記録が使っていたファイルを、ほかの記録もゴミ箱にない
 // 記事（下書き・校閲待ち・予約中・公開中）も使っていなければ uploads/ から消す。記事が使っているファイルを残すのは、公開中の
 // ページや書きかけの記事の画像を壊さないため。同期の名前の形でないファイルは、ほかの用途のものかもしれないため消さない。
-// 公開サーバーに無い ID は NotFound で返し、成功として扱う（PC は送り直しても結果が変わらない）。ファイルを消せなくても
+// 公開サーバーに無い ID は NotFound で返し、成功として扱う（PC は送り直しても結果が変わらない）。どの ID も墓標を残し、まだ知らない
+// ほかの PC が送ってきても登録し直さない。ファイルを消せなくても
 // 記録は消えているため、記録して成功として扱う。
 func (s *Server) syncDeleteMedia(c echo.Context, req *SyncRequest) error {
 	ids, err := normalizeSyncMediaIDs(req.MediaIDs)
@@ -661,6 +596,9 @@ func (s *Server) syncDeleteMedia(c echo.Context, req *SyncRequest) error {
 	}
 	defer tx.Rollback()
 	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO media_tombstones (media_id) VALUES (?)`, id); err != nil {
+			return fmt.Errorf("server: sync delete media %s: %w", id, err)
+		}
 		var m mediaRecord
 		err := tx.GetContext(ctx, &m, `DELETE FROM media WHERE id = ?
 			RETURNING id, path_original, path_large, path_medium, path_small`, id)
@@ -702,8 +640,8 @@ func (s *Server) syncDeleteMedia(c echo.Context, req *SyncRequest) error {
 	return c.JSON(http.StatusOK, res)
 }
 
-// normalizeSyncMediaIDs は delete_media の MediaIDs を検査し、前後の空白と重複を除いて要求の順に返す。空・多すぎる・形式の
-// 正しくない ID があれば、何も消さずに 422 を返す。
+// normalizeSyncMediaIDs は delete_media・fetch_media の MediaIDs を検査し、前後の空白と重複を除いて要求の順に返す。空・多すぎる・形式の
+// 正しくない ID があれば 422 を返す。
 func normalizeSyncMediaIDs(in []string) ([]string, error) {
 	invalid := func(format string, args ...any) error {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf(format, args...))
@@ -712,7 +650,7 @@ func normalizeSyncMediaIDs(in []string) ([]string, error) {
 		return nil, invalid("media_ids を指定してください")
 	}
 	if len(in) > maxSyncMediaItems {
-		return nil, invalid("消す画像の記録は1回に%d件まで送れます", maxSyncMediaItems)
+		return nil, invalid("画像の記録の ID は1回に%d件まで送れます", maxSyncMediaItems)
 	}
 	out := make([]string, 0, len(in))
 	for _, id := range in {

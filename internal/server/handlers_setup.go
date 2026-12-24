@@ -182,11 +182,10 @@ func (s *Server) handleSetup(c echo.Context) error {
 
 	redirect := "/admin"
 	if info != nil {
-		flash, err := s.completeInviteJoin(c, user, cfg, info, true)
-		if err != nil {
+		if err := s.completeInviteJoin(c, user, cfg); err != nil {
 			return err
 		}
-		redirect += "?flash=" + flash
+		redirect += "?flash=remote_joined"
 	}
 	session, err := auth.CreateSession(s.db, user.ID, s.cfg.SessionDuration)
 	if err != nil {
@@ -206,11 +205,14 @@ func (s *Server) createSetupUser(d setupData, password string) (*auth.User, erro
 	if err != nil {
 		return nil, err
 	}
-	if err := upsertSetting(tx, "site_name", d.SiteName); err != nil {
-		return nil, err
-	}
-	if err := applySetupStarter(tx, user.ID, d.Starter); err != nil {
-		return nil, err
+	// 招待で参加する PC はサイトの設定を書かない（この PC で変えていない項目として、公開サーバーの値を取り込む）。
+	if d.Mode != "invite" {
+		if err := upsertSetting(tx, "site_name", d.SiteName); err != nil {
+			return nil, err
+		}
+		if err := applySetupStarter(tx, user.ID, d.Starter); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -322,7 +324,7 @@ func (s *Server) setupRestoreRefused(c echo.Context, doneKey string) error {
 	if err != nil || !done {
 		return err
 	}
-	return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, doneKey))
+	return refuseOtherwise(localizedMessage(c, doneKey))
 }
 
 // setRestoreOption は「バックアップから始める」を出すか（「はじめに」が済んでいないときだけ）と、選べるファイルの上限を d に入れる。

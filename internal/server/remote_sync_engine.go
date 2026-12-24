@@ -10,8 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -19,7 +19,6 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
-	"sorus/internal/database"
 	"sorus/internal/mcp"
 	"sorus/internal/scheduler"
 )
@@ -41,6 +40,9 @@ const (
 	remoteMediaWorkers = 4
 	// remoteMediaTimeout は画像1ファイルの取得の制限時間。
 	remoteMediaTimeout = 2 * time.Minute
+	// remotePullInterval は、画面を開いたときの取り込み（startRemotePull）をやり直す間隔。続けて開いた画面・ページ送り・検索では
+	// 読み直さない。
+	remotePullInterval = 10 * time.Second
 	// remoteBackgroundSyncTimeout は接続時に設定と公開済み記事を取り込む制限時間。
 	remoteBackgroundSyncTimeout = 5 * time.Minute
 	// remoteSyncComment は自動同期で写した記事の版に残すメモ。
@@ -51,8 +53,10 @@ const (
 type remoteSyncState struct {
 	// run は SyncPublishedFromRemote を同時に1つだけ動かす。
 	run sync.Mutex
+	// refused は、設定の取り込みで最後に公開サーバーが断った（401）招待（文字列。断られていなければ空。inviteUnusable）。
+	refused atomic.Value
 
-	// mu はバックグラウンドの取り込み（jobs・inflight・workers・idle・mediaPullAt）を守る。
+	// mu はバックグラウンドの取り込み（jobs・inflight・running・workers・idle・pulledAt）を守る。
 	mu sync.Mutex
 	// externalSiteKey は外部表示を確認した接続の鍵（mu で保護）。PC の設定とは別に保持する。
 	externalSiteKey string
@@ -61,21 +65,23 @@ type remoteSyncState struct {
 	// inflight は待ち行列にあるか動いている取り込みの名前（remoteJob.key）と、終わったときに閉じる channel。同じ取り込みを
 	// 二重に動かさず、終わりを待てるようにする。
 	inflight map[string]chan struct{}
+	// running は待ち行列にあるか動いている取り込みの数（forgetPulls で inflight から外したものも含む）。
+	running int
 	// workers は待ち行列を動かしている goroutine の数（remoteMediaWorkers まで）。
 	workers int
 	// idle は取り込みがある間だけあり、すべて終わると閉じる（WaitForMediaSync が待つ）。
 	idle chan struct{}
-	// mediaPullAt は、画面を開いたときのメディアライブラリの取り込み（startRemoteMediaPull）を最後に始めた時刻。
-	mediaPullAt time.Time
-
-	// attachMu は、公開サーバーと共有している添付資料の記録（remoteSettingSharedAttachments）の読み書きを1つずつにする。
-	attachMu sync.Mutex
+	// pulledAt は、画面を開いたときの取り込み（startRemotePull）を最後に始めた時刻（取り込みの名前ごと）。
+	pulledAt map[string]time.Time
+	// compared は、公開サーバーの今の状態を受け取って比べ終えたか（取り込みの名前ごと。forgetPulls で忘れる）。
+	compared map[string]bool
 }
 
-// remoteJob はバックグラウンドの取り込み1つ。key は同じ取り込みを重ねないための名前（remoteFileJobKey など）。
+// remoteJob はバックグラウンドの取り込み1つ。key は同じ取り込みを重ねないための名前（remoteFileJobKey など）、done は終わったときに閉じる。
 type remoteJob struct {
-	key string
-	run func()
+	key  string
+	run  func()
+	done chan struct{}
 }
 
 // バックグラウンドの取り込みの名前（remoteJob.key）。
@@ -84,7 +90,7 @@ const (
 	remoteJobMediaPull = "media-pull"
 	// remoteJobMediaDelete はこの PC で消した画像を公開サーバーからも消す送信（sendMediaTombstones）。
 	remoteJobMediaDelete = "media-delete"
-	// remoteJobBackgroundSync は接続時の基本設定と公開済み記事の取り込み。
+	// remoteJobBackgroundSync は接続時の設定と公開済み記事の取り込み。
 	remoteJobBackgroundSync = "background-sync"
 )
 
@@ -110,10 +116,11 @@ func (s *Server) startRemoteJob(key string, pooled bool, run func()) (done <-cha
 	}
 	ch := make(chan struct{})
 	st.inflight[key] = ch
+	st.running++
 	if st.idle == nil {
 		st.idle = make(chan struct{})
 	}
-	job := remoteJob{key: key, run: run}
+	job := remoteJob{key: key, run: run, done: ch}
 	if !pooled {
 		go s.runRemoteJob(job)
 		return ch, true
@@ -149,16 +156,104 @@ func (s *Server) runRemoteJob(job remoteJob) {
 		st := &s.remoteSync
 		st.mu.Lock()
 		defer st.mu.Unlock()
-		if ch, ok := st.inflight[job.key]; ok {
-			close(ch)
+		close(job.done)
+		if st.inflight[job.key] == job.done {
 			delete(st.inflight, job.key)
 		}
-		if len(st.inflight) == 0 && st.idle != nil {
+		if st.running--; st.running == 0 && st.idle != nil {
 			close(st.idle)
 			st.idle = nil
 		}
 	}()
 	job.run()
+}
+
+// startRemotePull は、画面を開いたときの取り込み key を、公開サーバーと自動同期しているとき（remoteSyncConfig）に start で始め、終わった
+// ときに閉じる channel を返す。前に始めてから remotePullInterval が過ぎていなければ、動いている取り込みの channel（終わっていれば
+// nil）を返す。同期しない設定のときは nil を返す。
+func (s *Server) startRemotePull(key string, start func() <-chan struct{}) <-chan struct{} {
+	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
+		return nil
+	}
+	st := &s.remoteSync
+	st.mu.Lock()
+	if at, ok := st.pulledAt[key]; ok && time.Since(at) < remotePullInterval {
+		defer st.mu.Unlock()
+		if ch, ok := st.inflight[key]; ok {
+			return ch
+		}
+		return nil
+	}
+	if st.pulledAt == nil {
+		st.pulledAt = make(map[string]time.Time)
+	}
+	st.pulledAt[key] = time.Now()
+	st.mu.Unlock()
+	return start()
+}
+
+// pulled は、画面を開いたときの取り込み key を、起動してから（forgetPulls の後なら、その後に）始めたか。
+func (st *remoteSyncState) pulled(key string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	_, ok := st.pulledAt[key]
+	return ok
+}
+
+func (st *remoteSyncState) hasCompared(key string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.compared[key]
+}
+
+func (st *remoteSyncState) markCompared(key string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.compared == nil {
+		st.compared = make(map[string]bool)
+	}
+	st.compared[key] = true
+}
+
+// forgetPulls は、設定と画像の一覧の取り込みを始めたことを忘れる。接続が変わった・バックアップを戻したら、前の接続の取り込みがまだ動いて
+// いても、その終わりを待つ代わりに、間隔を空けずに確かめ直す（前の接続の応答は使わない。errRemoteChanged）。ほかの取り込み（添付・
+// ファイルの取得など）は、同じものを重ねて動かさないよう、終わるまで覚えておく。
+func (st *remoteSyncState) forgetPulls() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.pulledAt, st.compared = nil, nil
+	delete(st.inflight, remoteJobSettingsPull)
+	delete(st.inflight, remoteJobMediaPull)
+}
+
+// checkRemote は、公開サーバーの設定・カテゴリと画像を取り込み、この PC のものと比べる。つないでから・起動してから・バックアップを戻してから
+// 初めてなら、次の画面に出せるよう、画面を開いたときと同じ長さだけ終わりを待つ。つながらない間に開いた画面を何度も待たせないよう、2度目
+// からは待たない。
+func (s *Server) checkRemote(ctx context.Context) {
+	firstSettings, firstMedia := !s.remoteSync.pulled(remoteJobSettingsPull), !s.remoteSync.pulled(remoteJobMediaPull)
+	media := s.startRemoteMediaPull()
+	settings := s.startRemotePull(remoteJobSettingsPull, s.startSettingsPull)
+	if firstSettings {
+		waitRemotePull(ctx, settings, remoteSettingsViewWait)
+	}
+	if firstMedia {
+		waitRemotePull(ctx, media, remoteMediaViewWait)
+	}
+}
+
+// waitRemotePull は startRemotePull の終わり done（nil なら待たない）を limit まで待つ。間に合わなければ、画面はこの PC にあるもので
+// 描く（取り込みはバックグラウンドで続ける）。オフライン・公開サーバーの失敗でも画面は失敗にしない。
+func waitRemotePull(ctx context.Context, done <-chan struct{}, limit time.Duration) {
+	if done == nil {
+		return
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }
 
 // remoteJobRunning は key の取り込みが待ち行列にあるか動いているかを返す。
@@ -282,8 +377,8 @@ func (s *Server) WaitForMediaSync(ctx context.Context) error {
 	}
 }
 
-// StartRemoteBackgroundSync は接続時に公開済み記事を取り込み、fetchSettings が true なら先に基本設定を取り込む。
-func (s *Server) StartRemoteBackgroundSync(user *auth.User, fetchSettings bool) {
+// StartRemoteBackgroundSync は接続したとき・記事一覧を開いたときに、公開サーバーの設定・カテゴリと公開済み記事を取り込む。
+func (s *Server) StartRemoteBackgroundSync(user *auth.User) {
 	if user == nil || !auth.CanSubmitDraft(user.Role) || s.cfg.PublicOnly {
 		return
 	}
@@ -293,133 +388,10 @@ func (s *Server) StartRemoteBackgroundSync(user *auth.User, fetchSettings bool) 
 	s.startRemoteJob(remoteJobBackgroundSync, true, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), remoteBackgroundSyncTimeout)
 		defer cancel()
-		if fetchSettings {
-			if err := s.FetchSettingsFromRemote(ctx); err != nil {
-				s.echo.Logger.Warnf("remote sync: fetch settings: %v", err)
-			}
-		}
 		if _, err := s.SyncPublishedFromRemote(ctx, user); err != nil {
 			s.echo.Logger.Warnf("remote sync: fetch published articles: %v", err)
 		}
 	})
-}
-
-type remoteGeneralSettingRow struct {
-	Key   string `db:"key"`
-	Value string `db:"value"`
-}
-
-// remoteGeneralSettingRows は、公開サーバーの応答を待つ間に PC の基本設定が変わっていないかを確かめるために読む。
-func remoteGeneralSettingRows(ctx context.Context, q sqlx.QueryerContext) ([]remoteGeneralSettingRow, error) {
-	var rows []remoteGeneralSettingRow
-	err := sqlx.SelectContext(ctx, q, &rows, `SELECT key, value FROM settings
-		WHERE key IN ('site_name', 'site_name_en', 'site_description', 'site_description_en', 'copyright', 'analytics_tag', 'base_url', ?, ?, ?, ?, ?)
-		ORDER BY key`, settingMultilingualEnabled, settingShowAuthor, settingOGImageDesign, settingDeployHookURL, settingExternalSiteURL)
-	return rows, err
-}
-
-// FetchSettingsFromRemote は公開サイトの基本設定とカテゴリを取り込む。未反映の変更や通信中のローカル変更は優先する（カテゴリは
-// 項目ごと。alignCategories）。
-func (s *Server) FetchSettingsFromRemote(ctx context.Context) error {
-	cfg, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft)
-	if !ok {
-		return nil
-	}
-	before, err := remoteGeneralSettingRows(ctx, s.db)
-	if err != nil {
-		return err
-	}
-	known, err := knownCategories(ctx, s.db)
-	if err != nil {
-		return err
-	}
-	var out SyncFetchSettingsResponse
-	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionFetchSettings, KnownCategories: known}, &out); err != nil {
-		var remoteErr *remoteError
-		if errors.As(err, &remoteErr) && remoteErr.Status == http.StatusBadRequest {
-			return nil // fetch_settings に未対応の公開サーバー。
-		}
-		return err
-	}
-	if out.Action != SyncActionFetchSettings || out.Settings == nil {
-		return errors.New("server: fetch settings: unexpected response")
-	}
-	in := out.Settings
-	if in.ExternalSiteURL != nil {
-		s.rememberRemoteSite(cfg, *in.ExternalSiteURL != "")
-	}
-	updates := make(map[string]string)
-	for key, value := range map[string]*string{
-		"site_name": in.SiteName, "site_name_en": in.SiteNameEn,
-		"site_description": in.SiteDescription, "site_description_en": in.SiteDescriptionEn,
-		"copyright": in.Copyright, "analytics_tag": in.AnalyticsTag, "base_url": in.BaseURL,
-		settingOGImageDesign: in.OGImageDesign,
-		// 「ほかのサイトやアプリで使う」の設定（公開したら知らせる URL は管理者のトークンにだけ返る）。
-		settingDeployHookURL: in.DeployHookURL, settingExternalSiteURL: in.ExternalSiteURL,
-	} {
-		if value != nil && strings.TrimSpace(*value) != "" {
-			updates[key] = *value
-		}
-	}
-	if in.MultilingualEnabled != nil {
-		flag := "0"
-		if *in.MultilingualEnabled {
-			flag = "1"
-		}
-		updates[settingMultilingualEnabled] = flag
-	}
-	if in.ShowAuthor != nil {
-		updates[settingShowAuthor] = formatShowAuthor(*in.ShowAuthor)
-	}
-
-	s.remoteDirtyMu.Lock()
-	defer s.remoteDirtyMu.Unlock()
-	if s.loadRemoteConfig() != cfg || !s.remotePublishActive() {
-		return nil
-	}
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := alignCategories(ctx, tx, out.Categories, true); err != nil {
-		return fmt.Errorf("server: fetch settings: categories: %w", err)
-	}
-	var dirty string
-	if err := tx.GetContext(ctx, &dirty, `SELECT COALESCE((SELECT value FROM settings WHERE key = ?), '')`, remoteSettingDirty); err != nil {
-		return err
-	}
-	current, err := remoteGeneralSettingRows(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if slices.Contains(parseRemoteDirty(dirty), remoteDirtyGeneral) || !slices.Equal(before, current) {
-		clear(updates)
-	}
-	for key, value := range updates {
-		if err := upsertSetting(tx, key, value); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-
-	for key, value := range updates {
-		switch key {
-		case "site_name":
-			s.setSiteName(value)
-		case "site_name_en":
-			s.setSiteNameEn(value)
-		case "site_description":
-			s.setSiteDescription(value)
-		case "base_url":
-			s.setBaseURL(value)
-		case settingShowAuthor:
-			s.setShowAuthor(value == "1")
-		}
-	}
-	return nil
 }
 
 // --- 公開済み記事の自動同期 ---
@@ -459,14 +431,15 @@ type RemotePublishedSyncResult struct {
 //     記事も置き換えない。
 //   - 一覧を最後まで読めたら、一覧から消えたほかの執筆者の記事のうち、この PC に変更も編集ロックも無いミラーを、公開サーバーで
 //     取り下げを確かめてから削除する（予約中になった記事・予約中のまま受け取った記事は消さない。removeWithdrawnMirrors）。
-//   - 公開サーバーのすべてのカテゴリも受け取り、記事より先に、この PC のカテゴリを揃える（alignCategories）。
+//   - 公開サーバーの設定とすべてのカテゴリも受け取り、記事より先に、この PC の設定とカテゴリを揃える（alignSite）。
 //   - 翻訳元・親ページは先に写し、この PC に無いままなら写さない。
 //
 // 同期には編集ロックを操作の間だけ使い、公開サーバーに編集中の印は付けない。写した記事の画像は、この PC に無いものだけを
 // バックグラウンドで取得し、作った・置き換えた記事の添付資料も取り込む（SyncAttachmentsFromRemote）。一覧を読めたら、
 // メディアライブラリの記録も取り込む（startRemoteMediaPull。記事の画像をメディアピッカーで使えるようにする）。どれも
 // WaitForMediaSync で終わりを待てる。公開サーバーとの自動同期をしない設定（remoteSyncConfig）なら何もせずに空の結果を返す。
-// ほかの同期が動いていれば待たずに Busy を返す。一覧を読めなければエラーを返し、何も変えない。
+// ほかの同期が動いていれば待たずに Busy を返す。一覧を読めなければエラーを返し、何も変えない。途中で接続（接続先か招待）が変われば、
+// そこから先は前の公開サーバーの一覧を使わずに止め、errRemoteChanged を返す（whileConnected）。
 func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (RemotePublishedSyncResult, error) {
 	var res RemotePublishedSyncResult
 	if user == nil {
@@ -484,7 +457,7 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 
 	// 一覧を読んでいる間に削除の送り直しが完了しても、古い応答から記事を作り直さない。
 	before := s.remoteDirtyArticles()
-	records, err := loadRemoteCategories(ctx, s.db)
+	records, err := s.loadRemoteRecords(ctx, s.db)
 	if err != nil {
 		return res, err
 	}
@@ -492,7 +465,7 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	if err != nil {
 		return res, err
 	}
-	listed, categories, err := s.listRemotePublished(withRemotePatience(ctx, nil), cfg, known)
+	listed, state, err := s.listRemotePublished(withRemotePatience(ctx, nil), cfg, known)
 	if err != nil {
 		return res, err
 	}
@@ -507,18 +480,16 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	if err := s.removeWithdrawnMirrors(ctx, cfg, syncUserID(&auth.Claims{ID: info.ID}), listed); err != nil {
 		return res, fmt.Errorf("server: sync published: remove withdrawn mirrors: %w", err)
 	}
-	if err := s.recordRemoteAuthors(ctx, listed); err != nil {
+	if err := s.recordRemoteAuthors(ctx, cfg, listed); err != nil {
 		return res, err
 	}
-	err = s.inRemoteCategoryTx(ctx, cfg, func(tx *sqlx.Tx) error {
-		// 一覧を読んでいる間に反映・送信したカテゴリを古い一覧で戻さないよう、記録が進んでいれば次の同期で揃える。
-		if now, err := loadRemoteCategories(ctx, tx); err != nil || !slices.Equal(now, records) {
-			return err
-		}
-		return alignCategories(ctx, tx, *categories, false)
-	})
+	missing, err := s.alignSite(ctx, cfg, state, siteAlignment{records: records})
 	if err != nil {
-		return res, fmt.Errorf("server: sync published: categories: %w", err)
+		return res, err
+	}
+	if len(missing) > 0 {
+		// テーマ・画像のファイルは大きいことがあるため、記事の取り込みを待たせずに受け取る。
+		s.startSettingsPull()
 	}
 	baselines, err := s.localBaselines(ctx, listed)
 	if err != nil {
@@ -546,7 +517,16 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 				later = append(later, p)
 				continue
 			}
-			switch s.syncPublishedArticle(ctx, p, user.ID, dirty) {
+			outcome, err := s.syncPublishedArticle(ctx, cfg, p, user.ID, dirty)
+			if errors.Is(err, errRemoteChanged) {
+				return res, err
+			}
+			if err != nil {
+				s.echo.Logger.Warnf("remote sync: article %s: %v", p.ID, err)
+				res.Failed = append(res.Failed, p.ID)
+				continue
+			}
+			switch outcome {
 			case remoteSyncReceived:
 				res.Received = append(res.Received, p.ID)
 				res.Images += s.enqueueRemoteMedia(cfg, p)
@@ -558,8 +538,6 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 				res.Images += s.enqueueRemoteMedia(cfg, p)
 			case remoteSyncKept:
 				res.Kept = append(res.Kept, p.ID)
-			default:
-				res.Failed = append(res.Failed, p.ID)
 			}
 		}
 		if len(later) == len(work) {
@@ -674,59 +652,36 @@ func (s *Server) confirmWithdrawn(ctx context.Context, cfg remoteConfig, ids []s
 // 編集ロック・未送信の変更・同期の記録を読むのと同じ書き込みトランザクションで削除する。
 func (s *Server) purgeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, remoteUserID, rawListed string, confirmed []string) (article.PurgeResult, error) {
 	var purged article.PurgeResult
-	conn, err := s.db.Connx(ctx)
-	if err != nil {
-		return purged, err
-	}
-	defer conn.Close()
-	tx, err := database.BeginImmediate(ctx, conn)
-	if err != nil {
-		return purged, err
-	}
-	defer tx.Rollback()
-	// 一覧を読んでいる間に接続先や招待が変わった場合は、以前の一覧で消さない。
-	var sameConfig bool
-	err = conn.GetContext(ctx, &sameConfig, `SELECT
-		COALESCE((SELECT value FROM settings WHERE key = ?), '') = ? AND
-		COALESCE((SELECT value FROM settings WHERE key = ?), '') = ? AND
-		COALESCE((SELECT value FROM settings WHERE key = ?), '') = ?`,
-		remoteSettingURL, cfg.URL, remoteSettingSyncPath, cfg.SyncPath, remoteSettingToken, cfg.Token)
-	if err != nil {
-		return purged, err
-	}
-	if !sameConfig {
-		return purged, errors.New("remote connection changed during sync")
-	}
-	if purged.IDs, err = s.withdrawnMirrors(ctx, conn, remoteUserID, rawListed, confirmed); err != nil {
-		return purged, err
-	}
-	if len(purged.IDs) == 0 {
-		return purged, nil
-	}
-	rawPurged, err := json.Marshal(purged.IDs)
-	if err != nil {
-		return purged, err
-	}
-	const purgedIDs = `(SELECT value FROM json_each(?))`
-	if err := conn.SelectContext(ctx, &purged.AttachmentFiles, `SELECT file_path FROM attachments WHERE article_id IN `+purgedIDs, string(rawPurged)); err != nil {
-		return purged, err
-	}
-	// ゴミ箱からの完全削除と同様に、残る固定ページと翻訳記事の参照を外す。
-	for _, query := range []string{
-		`UPDATE articles SET parent_id = NULL, version = version + 1 WHERE parent_id IN ` + purgedIDs,
-		`UPDATE articles SET source_article_id = NULL, version = version + 1 WHERE source_article_id IN ` + purgedIDs,
-		`DELETE FROM articles WHERE id IN ` + purgedIDs,
-	} {
-		if _, err := conn.ExecContext(ctx, query, string(rawPurged)); err != nil {
-			return purged, err
+	err := s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) (err error) {
+		if purged.IDs, err = s.withdrawnMirrors(ctx, tx, remoteUserID, rawListed, confirmed); err != nil || len(purged.IDs) == 0 {
+			return err
 		}
-	}
-	return purged, tx.Commit()
+		rawPurged, err := json.Marshal(purged.IDs)
+		if err != nil {
+			return err
+		}
+		const purgedIDs = `(SELECT value FROM json_each(?))`
+		if err := tx.SelectContext(ctx, &purged.AttachmentFiles, `SELECT file_path FROM attachments WHERE article_id IN `+purgedIDs, string(rawPurged)); err != nil {
+			return err
+		}
+		// ゴミ箱からの完全削除と同様に、残る固定ページと翻訳記事の参照を外す。
+		for _, query := range []string{
+			`UPDATE articles SET parent_id = NULL, version = version + 1 WHERE parent_id IN ` + purgedIDs,
+			`UPDATE articles SET source_article_id = NULL, version = version + 1 WHERE source_article_id IN ` + purgedIDs,
+			`DELETE FROM articles WHERE id IN ` + purgedIDs,
+		} {
+			if _, err := tx.ExecContext(ctx, query, string(rawPurged)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return purged, err
 }
 
 // recordRemoteAuthors updates ownership independently of content so a kept or
 // already synchronized local copy also gains the server's author ID.
-func (s *Server) recordRemoteAuthors(ctx context.Context, articles []*SyncPendingArticle) error {
+func (s *Server) recordRemoteAuthors(ctx context.Context, cfg remoteConfig, articles []*SyncPendingArticle) error {
 	authors := make(map[string]string, len(articles))
 	for _, p := range articles {
 		if p.AuthorID != "" {
@@ -740,18 +695,20 @@ func (s *Server) recordRemoteAuthors(ctx context.Context, articles []*SyncPendin
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE articles AS a SET remote_author_id = j.value
-		FROM json_each(?) j WHERE a.id = j.key AND a.remote_author_id != j.value`, string(raw))
-	return err
+	return s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) error {
+		_, err := tx.ExecContext(ctx, `UPDATE articles AS a SET remote_author_id = j.value
+			FROM json_each(?) j WHERE a.id = j.key AND a.remote_author_id != j.value`, string(raw))
+		return err
+	})
 }
 
 // listRemotePublished は公開サーバーの公開済み記事・固定ページを、前ページの末尾と1件重ねて読む。一覧の取得中に
 // 記事の追加・取り下げなどでページの境目がずれたら、取り下げとページの読み落としを取り違えないよう次の同期を待つ。
 //
-// 公開サーバーのカテゴリの今の状態も返す（known は SyncRequest.KnownCategories）。
-func (s *Server) listRemotePublished(ctx context.Context, cfg remoteConfig, known map[string]string) ([]*SyncPendingArticle, *SyncCategories, error) {
+// 公開サーバーの設定とカテゴリの今の状態も返す（known は SyncRequest.KnownCategories）。
+func (s *Server) listRemotePublished(ctx context.Context, cfg remoteConfig, known []string) ([]*SyncPendingArticle, *SyncSiteState, error) {
 	var listed []*SyncPendingArticle
-	var categories *SyncCategories
+	var state *SyncSiteState
 	seen := make(map[string]bool)
 	var boundary string
 	incomplete := &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
@@ -765,9 +722,8 @@ func (s *Server) listRemotePublished(ctx context.Context, cfg remoteConfig, know
 			return nil, nil, incomplete
 		}
 		if offset == 0 {
-			if categories = page.Categories; categories == nil {
-				return nil, nil, &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable,
-					Message: "公開サーバーの応答を読み取れませんでした（カテゴリがありません）"}
+			if state = page.State; state == nil {
+				return nil, nil, errRemoteStateMissing
 			}
 		} else {
 			if len(page.Articles) == 0 || page.Articles[0].ID != boundary {
@@ -789,7 +745,7 @@ func (s *Server) listRemotePublished(ctx context.Context, cfg remoteConfig, know
 		}
 		if !page.HasMore {
 			s.rememberRemoteSite(cfg, page.ExternalSite)
-			return listed, categories, nil
+			return listed, state, nil
 		}
 		boundary = listed[len(listed)-1].ID
 	}
@@ -851,9 +807,8 @@ func derefString(p *string) string {
 type remoteSyncOutcome int
 
 const (
-	remoteSyncFailed remoteSyncOutcome = iota
 	// remoteSyncReceived は、この PC に作った・公開サーバーの版で置き換えた。
-	remoteSyncReceived
+	remoteSyncReceived remoteSyncOutcome = iota
 	// remoteSyncSame は、この PC の記事が公開サーバーの版と同じだった（同期の記録だけを更新した）。
 	remoteSyncSame
 	// remoteSyncKept は、この PC の記事をそのまま残した。
@@ -862,63 +817,48 @@ const (
 
 // syncPublishedArticle は公開サーバーの公開済み記事 p を、この PC に写す（SyncPublishedFromRemote の1件分）。dirty は送れていない
 // 操作の記録（remote_dirty_articles）。
-func (s *Server) syncPublishedArticle(ctx context.Context, p *SyncPendingArticle, userID string, dirty map[string]remoteDirtyArticle) remoteSyncOutcome {
-	logFailure := func(err error) remoteSyncOutcome {
-		s.echo.Logger.Warnf("remote sync: article %s: %v", p.ID, err)
-		return remoteSyncFailed
+func (s *Server) syncPublishedArticle(ctx context.Context, cfg remoteConfig, p *SyncPendingArticle, userID string, dirty map[string]remoteDirtyArticle) (remoteSyncOutcome, error) {
+	// replaced は、この PC の記事を p で置き換えようとした結果 err を返す。保存の間にこの PC で変わった・開かれたなら、そのまま残した。
+	replaced := func(done remoteSyncOutcome, err error) (remoteSyncOutcome, error) {
+		if isLocalStillChanging(err) {
+			return remoteSyncKept, nil
+		}
+		return done, err
 	}
 	local, err := s.localArticle(p.ID)
 	if err != nil {
-		return logFailure(err)
+		return 0, err
 	}
 	if local == nil {
 		if s.remoteDirtyArticles()[p.ID].pendingRemoval() {
-			return remoteSyncKept
+			return remoteSyncKept, nil
 		}
-		if err := s.mirrorRemoteArticle(ctx, p, nil, userID, remoteSyncComment); err != nil {
-			if errors.Is(err, article.ErrExists) {
-				return remoteSyncKept
-			}
-			return logFailure(err)
+		err := s.mirrorRemoteArticle(ctx, cfg, p, nil, userID, remoteSyncComment)
+		if errors.Is(err, article.ErrExists) {
+			return remoteSyncKept, nil
 		}
-		return remoteSyncReceived
+		return remoteSyncReceived, err
 	}
 	if _, pending := dirty[p.ID]; pending || local.Status == article.StatusDeleted || local.IsCheckedOut(s.now()) {
-		return remoteSyncKept
+		return remoteSyncKept, nil
 	}
 	// 編集画面で開いている記事（本人の編集ロックも）は、保存しようとしている内容の下で置き換えない。次の同期で写す。
 	if info, err := s.locker.Check(ctx, p.ID, userID); err != nil {
-		return logFailure(err)
+		return 0, err
 	} else if info.IsLocked {
-		return remoteSyncKept
+		return remoteSyncKept, nil
 	}
 	state, err := s.localSyncState(ctx, local, p)
 	if err != nil {
-		return logFailure(err)
+		return 0, err
 	}
 	switch state {
 	case localSyncSame:
-		if err := s.adoptMatchingRemoteReceipt(ctx, p, local, userID); err != nil {
-			return s.keptOrFailed(p, err)
-		}
-		return remoteSyncSame
+		return replaced(remoteSyncSame, s.adoptMatchingRemoteReceipt(ctx, cfg, p, local, userID))
 	case localSyncUnsent:
-		return remoteSyncKept
+		return remoteSyncKept, nil
 	}
-	if err := s.mirrorRemoteArticle(ctx, p, local, userID, remoteSyncComment); err != nil {
-		return s.keptOrFailed(p, err)
-	}
-	return remoteSyncReceived
-}
-
-// keptOrFailed は、この PC の記事を置き換えようとして err で断られたときの結果を決める。保存の間にこの PC で変わった・開かれた
-// （errLocalUnsent・article.ErrChanged・409）なら、そのまま残したことにする。
-func (s *Server) keptOrFailed(p *SyncPendingArticle, err error) remoteSyncOutcome {
-	if isLocalStillChanging(err) {
-		return remoteSyncKept
-	}
-	s.echo.Logger.Warnf("remote sync: article %s: %v", p.ID, err)
-	return remoteSyncFailed
+	return replaced(remoteSyncReceived, s.mirrorRemoteArticle(ctx, cfg, p, local, userID, remoteSyncComment))
 }
 
 // isLocalStillChanging は、この PC の記事を置き換えようとしたときの err が、この PC 側の変化（送っていない保存・編集ロック・
@@ -996,6 +936,8 @@ type AutoReceiveResult struct {
 	CheckedOutBy string
 	// Server は公開サーバーの今の記事（読めたときだけ）。差分・閲覧専用の表示に使う。
 	Server *SyncPendingArticle
+	// cfg は Server を読んだ接続。
+	cfg remoteConfig
 	// ImagesFailed は受け取った記事の画像のうち、取得できなかった数。
 	ImagesFailed int
 }
@@ -1057,7 +999,7 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 		res.Status = AutoReceiveNotFound
 		return res, nil
 	}
-	res.Server = p
+	res.Server, res.cfg = p, cfg
 	clientID := s.remoteClientID(ctx)
 	if p.CheckedOutBy != "" && p.CheckedOutClient != clientID {
 		res.Status, res.CheckedOutBy = AutoReceiveCheckedOut, p.CheckedOutBy
@@ -1111,7 +1053,7 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 	switch {
 	case local == nil || (state == localSyncClean && p.fingerprint() != local.RemoteFingerprint):
 		_, res.ImagesFailed = s.downloadRemoteImages(ctx, cfg, p.ContentMarkdown+"\n"+p.imageURL())
-		if err := s.mirrorRemoteArticle(ctx, p, local, user.ID, "公開サーバーから取り込み"); err != nil {
+		if err := s.mirrorRemoteArticle(ctx, cfg, p, local, user.ID, "公開サーバーから取り込み"); err != nil {
 			release()
 			switch {
 			case local == nil && errors.Is(err, article.ErrExists):
@@ -1127,7 +1069,7 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 		res.Received = true
 	case state == localSyncSame && p.fingerprint() != local.RemoteFingerprint:
 		// 内容は同じで記録だけが古い（無い）。記事の版を増やさず、記録だけを公開サーバーの版にそろえる。
-		if err := s.adoptMatchingRemoteReceipt(ctx, p, local, user.ID); err != nil && !isLocalStillChanging(err) {
+		if err := s.adoptMatchingRemoteReceipt(ctx, cfg, p, local, user.ID); err != nil && !isLocalStillChanging(err) {
 			release()
 			return res, err
 		}
@@ -1232,10 +1174,10 @@ func (s *Server) remoteReadableBy(user *auth.User, cfg remoteConfig, p *SyncPend
 // mirrorRemoteArticle は公開サーバーの記事 p で、この PC の記事 local を置き換える（local が nil なら作る）。userID は記録者
 // （新しく作る記事の執筆者）。置き換えるときは編集ロックを操作の間だけ獲得し、local の同期の記録（RemoteFingerprint）を受け取りを
 // 許す指紋として、保存と同じトランザクションの中で保存済みの行と比べる（その間にこの PC で保存されていれば errLocalUnsent）。
-// 画像は取得しない（呼び出し側が先に取得するか、バックグラウンドの待ち行列に入れる）。
-func (s *Server) mirrorRemoteArticle(ctx context.Context, p *SyncPendingArticle, local *article.Article, userID, comment string) error {
+// 画像は取得しない（呼び出し側が先に取得するか、バックグラウンドの待ち行列に入れる）。p を読んだ接続 cfg が変わっていれば何もしない。
+func (s *Server) mirrorRemoteArticle(ctx context.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article, userID, comment string) error {
 	if local == nil {
-		if err := s.receiveArticle(ctx, p, nil, userID, comment, nil); err != nil {
+		if err := s.receiveArticle(ctx, cfg, p, nil, userID, comment, nil); err != nil {
 			return err
 		}
 	} else {
@@ -1252,7 +1194,7 @@ func (s *Server) mirrorRemoteArticle(ctx context.Context, p *SyncPendingArticle,
 		next := *local
 		next.LockedBy, next.LockedAt = locked.LockedBy, locked.LockedAt
 		expect := local.RemoteFingerprint
-		if err := s.receiveArticle(ctx, p, &next, userID, comment, &expect); err != nil {
+		if err := s.receiveArticle(ctx, cfg, p, &next, userID, comment, &expect); err != nil {
 			return err
 		}
 	}
@@ -1264,12 +1206,12 @@ func (s *Server) mirrorRemoteArticle(ctx context.Context, p *SyncPendingArticle,
 }
 
 // adoptMatchingRemoteReceipt は、内容が公開サーバーの記事 p と同じこの PC の記事 local の同期の記録を、記事の版を増やさずに p に
-// そろえる（refreshMatchingRemoteReceipt）。編集ロックは操作の間だけ獲得する。
-func (s *Server) adoptMatchingRemoteReceipt(ctx context.Context, p *SyncPendingArticle, local *article.Article, userID string) error {
+// そろえる（refreshMatchingRemoteReceipt）。編集ロックは操作の間だけ獲得する。p を読んだ接続 cfg が変わっていれば何もしない。
+func (s *Server) adoptMatchingRemoteReceipt(ctx context.Context, cfg remoteConfig, p *SyncPendingArticle, local *article.Article, userID string) error {
 	release, err := s.lockForSync(ctx, p.ID, userID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return s.refreshMatchingRemoteReceipt(ctx, p, local, userID)
+	return s.refreshMatchingRemoteReceipt(ctx, cfg, p, local, userID)
 }

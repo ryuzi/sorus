@@ -12,12 +12,16 @@
       form.removeAttribute('data-confirm');
     }
   }
-  site.addEventListener('input', syncConfirm);
-  site.addEventListener('change', syncConfirm);
-  syncConfirm();
+  // 公開サイトの設定を変えられない PC では、「読者が見るサイト」と知らせる URL の欄が無い。
+  if (site) {
+    site.addEventListener('input', syncConfirm);
+    site.addEventListener('change', syncConfirm);
+    syncConfirm();
+  }
 
   for (var copy of form.querySelectorAll('[data-copy-target]')) copy.hidden = false;
   var test = form.querySelector('[data-headless-test]');
+  if (!test) return;
   test.hidden = false;
   var result = form.querySelector('[data-headless-test-result]');
   test.addEventListener('click', function () {

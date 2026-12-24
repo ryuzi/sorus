@@ -829,17 +829,25 @@ func TestRemoteSettingsPush(t *testing.T) {
 	})
 	expectRedirect(t, res, "/admin/settings/general")
 
-	t.Run("editor token is not enough", func(t *testing.T) {
+	unsent := func(t *testing.T, c *client) {
+		t.Helper()
+		expectStatus(t, c.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+		if n := env.remote.countRows(`SELECT COUNT(*) FROM settings WHERE key = 'site_name' AND value LIKE '新聞部ウェブ%'`); n != 0 {
+			t.Error("the settings reached the publish server")
+		}
+	}
+	t.Run("editor invitation sends no settings", func(t *testing.T) {
 		env.configure("sato", auth.RoleEditor)
-		expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusForbidden)
+		unsent(t, adm)
 	})
 
-	t.Run("editor user cannot push", func(t *testing.T) {
+	t.Run("editor user sends no settings", func(t *testing.T) {
 		env.configure("root", auth.RoleAdmin)
-		expectStatus(t, env.local.loggedIn(chief).postJSON("/admin/remote/settings/push", nil, nil), http.StatusForbidden)
+		unsent(t, env.local.loggedIn(chief))
 	})
 
 	env.configure("root", auth.RoleAdmin)
+	pushToServer(t, adm)
 	// 「公開サーバーへ反映する」は、未反映の設定があるときだけ管理画面の共通バナーに出す（SPEC §2-3）。
 	page := adm.get("/admin/settings/remote")
 	expectStatus(t, page, http.StatusOK)
@@ -852,26 +860,22 @@ func TestRemoteSettingsPush(t *testing.T) {
 	page = adm.get("/admin/settings/remote")
 	expectContains(t, page.Body, `id="remote-dirty-banner"`, `id="remote-push-settings"`, `data-remote-dirty-item="general"`)
 
-	var out struct {
-		Settings SyncSettingsValues `json:"settings"`
-	}
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if out.Settings.SiteName != "新聞部ウェブ" || out.Settings.Copyright != "(c) 新聞部" {
-		t.Errorf("settings = %+v", out.Settings)
-	}
-	if got := env.remote.setting("site_description"); got != "学内ニュース" {
-		t.Errorf("remote site_description = %q", got)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	for key, want := range map[string]string{"site_name": "新聞部ウェブ", "copyright": "(c) 新聞部", "site_description": "学内ニュース"} {
+		if got := env.remote.setting(key); got != want {
+			t.Errorf("remote %s = %q, want %q", key, got, want)
+		}
 	}
 	// ローカルの localhost の URL は公開サーバーへ送らない。
-	if strings.Contains(out.Settings.BaseURL, "localhost") {
-		t.Errorf("remote base_url = %q", out.Settings.BaseURL)
+	if n := env.remote.countRows(`SELECT COUNT(*) FROM settings WHERE key = 'base_url' AND value LIKE '%localhost%'`); n != 0 {
+		t.Error("a localhost URL was sent to the public server")
 	}
 	// 反映したら共通バナーは消える。
 	expectNotContains(t, adm.get("/admin/settings/remote").Body, `id="remote-dirty-banner"`, `id="remote-push-settings"`)
 }
 
 // 「公開サーバーへ反映する」は SNS 共有用サムネイルも画像のファイルといっしょに送る。設定を変えると未反映として記録し、
-// 消した（自動生成の画像に戻した）ときは公開サーバーの設定とファイルも消す。このPCに画像のファイルが無ければ何も送らない。
+// 消した（自動生成の画像に戻した）ときは公開サーバーの設定とファイルも消す。このPCの画像のファイルが壊れていれば、何も送らずに伝える。
 func TestRemoteSettingsPushSiteOGImage(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
@@ -895,13 +899,7 @@ func TestRemoteSettingsPushSiteOGImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var out struct {
-		Settings SyncSettingsValues `json:"settings"`
-	}
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if out.Settings.SiteOGImage != localURL {
-		t.Errorf("pushed site_og_image = %q, want %q", out.Settings.SiteOGImage, localURL)
-	}
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
 	if got := env.remote.setting(settingSiteOGImage); got != localURL {
 		t.Errorf("remote site_og_image = %q, want %q", got, localURL)
 	}
@@ -918,27 +916,24 @@ func TestRemoteSettingsPushSiteOGImage(t *testing.T) {
 	}
 	reset.Set("site_og_image_reset", "1")
 	expectRedirect(t, adm.postSettingsWithFile(reset, "site_og_image", "", "", nil), "/admin/settings/general")
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if out.Settings.SiteOGImage != "" {
-		t.Errorf("pushed site_og_image after reset = %q", out.Settings.SiteOGImage)
-	}
-	if n := env.remote.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingSiteOGImage); n != 0 {
-		t.Errorf("remote site_og_image remains after reset (%d rows)", n)
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
+	if got := env.remote.setting(settingSiteOGImage); got != "" {
+		t.Errorf("remote site_og_image after reset = %q", got)
 	}
 	if _, err := os.Stat(remoteFile); !os.IsNotExist(err) {
 		t.Errorf("remote image still exists after reset: %v", err)
 	}
 
-	// このPCの画像のファイルが無くなっていたら、何も送らずに伝える（公開サーバーの設定は変えない）。
-	if _, err := env.local.db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?)`, settingSiteOGImage, "/uploads/site-og-0123456789abcdef.webp"); err != nil {
+	// このPCの画像のファイルが壊れていたら、選び直せるよう、何も送らずに項目の名前を伝える（公開サーバーの設定は変えない）。
+	expectRedirect(t, adm.postSettingsWithFile(form, "site_og_image", "banner.png", "image/png", pngBytes(t, 1600, 840)), "/admin/settings/general")
+	if err := os.WriteFile(uploadPath(env.local, env.local.setting(settingSiteOGImage)), []byte("broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general")
 	res := adm.postJSON("/admin/remote/settings/push", nil, nil)
 	expectStatus(t, res, http.StatusUnprocessableEntity)
-	expectContains(t, res.Body, `"not_sent":true`)
-	if n := env.remote.countRows(`SELECT COUNT(*) FROM settings WHERE key = ?`, settingSiteOGImage); n != 0 {
-		t.Errorf("remote site_og_image was set from a missing local file (%d rows)", n)
+	expectContains(t, res.Body, `"not_sent":true`, settingLabel(settingSiteOGImage))
+	if got := env.remote.setting(settingSiteOGImage); got != "" {
+		t.Errorf("remote site_og_image was set from a broken local file: %q", got)
 	}
 }
 
@@ -1465,74 +1460,9 @@ func TestRemoteSettingsPushOGImageDesign(t *testing.T) {
 	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general")
 	expectContains(t, adm.get("/admin/settings/remote").Body, `data-remote-dirty-item="general"`)
 
-	var out struct {
-		Settings SyncSettingsValues `json:"settings"`
-	}
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusOK)
-	if out.Settings.OGImageDesign == nil || *out.Settings.OGImageDesign != "rich" {
-		t.Errorf("pushed og_image_design = %v", out.Settings.OGImageDesign)
-	}
+	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
 	if got := env.remote.setting(settingOGImageDesign); got != "rich" {
 		t.Errorf("remote og_image_design = %q", got)
 	}
 	expectNotContains(t, adm.get("/admin/settings/remote").Body, `id="remote-dirty-banner"`)
-}
-
-// og_image_design を知らない古い公開サーバー（応答に og_image_design が無い）には、互換の分岐を作らずに
-// 「結果不明」として止め、未反映のまま残す（PC と公開サーバーは同じ版で動かす。docs/decisions.md 2026-12-01）。
-func TestRemoteSettingsPushOldServerWithoutOGImageDesign(t *testing.T) {
-	t.Parallel()
-	env := newRemoteEnv(t)
-	env.configure("root", auth.RoleAdmin)
-	// 本物の公開サーバーへ中継し、応答から og_image_design だけを取り除いて古い版の応答にする。
-	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		req, err := http.NewRequestWithContext(r.Context(), r.Method, env.remote.srv.URL+r.URL.RequestURI(), r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		req.Header = r.Header.Clone()
-		req.Header.Del("Accept-Encoding") // 応答を書き換えるため、圧縮しないで受け取る。
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		defer res.Body.Close()
-		var body map[string]any
-		if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		if settings, ok := body["settings"].(map[string]any); ok {
-			if _, ok := settings["og_image_design"]; !ok {
-				t.Error("the current publish server's response has no og_image_design")
-			}
-			delete(settings, "og_image_design")
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(res.StatusCode)
-		_ = json.NewEncoder(w).Encode(body)
-	}))
-	defer old.Close()
-	cfg := env.local.server.loadRemoteConfig()
-	cfg.URL = old.URL
-	if err := env.local.server.saveRemoteConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	adm := env.local.loggedIn(admin)
-	form := url.Values{
-		"site_name": {"新聞部ウェブ"}, "site_description": {"学内ニュース"}, "base_url": {"http://localhost:8080"},
-		"copyright": {"(c) 新聞部"}, "analytics_tag": {""}, "og_image_design": {"rich"},
-	}
-	expectRedirect(t, adm.postForm("/admin/settings/general", form), "/admin/settings/general")
-	var out struct {
-		Message        string `json:"message"`
-		OutcomeUnknown bool   `json:"outcome_unknown"`
-	}
-	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &out), http.StatusBadGateway)
-	if !out.OutcomeUnknown || !strings.Contains(out.Message, i18n.Translate("ja", "remote_push_unreadable")) {
-		t.Errorf("old publish server: %+v", out)
-	}
-	expectContains(t, adm.get("/admin/settings/remote").Body, `data-remote-dirty-item="general"`)
 }

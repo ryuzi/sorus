@@ -88,7 +88,7 @@ func TestPushGalleryFailureSpeaksPCLanguage(t *testing.T) {
 			fake := newFakeRemote(t, func(req SyncRequest) (int, string) {
 				switch req.Action {
 				case SyncActionSyncSettings:
-					return http.StatusOK, `{"action":"sync_settings","settings":{"site_menu":[],"site_footer_menu":[],"front_sections":[],"show_author":false,"og_image_design":"clean","ai_enabled":true,"external_site_url":"","deploy_hook_set":false},"categories":{"all":[]}}`
+					return http.StatusOK, `{"action":"sync_settings","state":{"settings":{},"categories":{"all":[]}},"received":["front_sections"]}`
 				default:
 					return http.StatusInternalServerError, `{"message":"サーバー側のギャラリー文面XYZ"}`
 				}
@@ -100,21 +100,18 @@ func TestPushGalleryFailureSpeaksPCLanguage(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := local.loggedIn(admin)
+			local.tagMedia(c.mustUpload("gate.png", "正門", "").ID, "学校")
 			if lang == "en" {
 				c.useEnglish()
 			}
 			var out struct {
 				Message string `json:"message"`
-				Partial bool   `json:"partial"`
 			}
 			res := c.postJSON("/admin/remote/settings/push", nil, &out)
 			expectStatus(t, res, http.StatusBadGateway)
-			if !out.Partial {
-				t.Errorf("gallery failure must be partial: %+v", out)
-			}
-			want := []string{"フォトギャラリーの画像を反映できませんでした", "公開サーバーでエラーが発生しました（500）"}
+			want := []string{"フォトギャラリーの画像は、まだ反映できていません", "公開サーバーでエラーが発生しました（500）"}
 			if lang == "en" {
-				want = []string{"photo gallery pictures could not be sent", "The publish server returned an error (500)"}
+				want = []string{"photo gallery pictures have not been sent yet", "The publish server returned an error (500)"}
 				expectNoJapanese(t, "English gallery failure message", out.Message)
 			}
 			expectContains(t, out.Message, want...)

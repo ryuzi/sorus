@@ -89,13 +89,6 @@ func TestMigrateUpgradesV1DatabaseWithoutDataLoss(t *testing.T) {
 	if version != SchemaVersion() {
 		t.Errorf("user_version = %d, want %d", version, SchemaVersion())
 	}
-	var defaultTheme string
-	if err := db.Get(&defaultTheme, `SELECT value FROM settings WHERE key = 'theme'`); err != nil {
-		t.Fatalf("read default theme: %v", err)
-	}
-	if defaultTheme != "blog" {
-		t.Errorf("default theme = %q, want blog", defaultTheme)
-	}
 
 	if after := articleRows(t, db); !reflect.DeepEqual(before, after) {
 		t.Errorf("articles changed by migration:\nbefore %v\nafter  %v", before, after)
@@ -599,7 +592,7 @@ func TestMigrateUpgradesV5DatabaseToV6(t *testing.T) {
 	if version != SchemaVersion() {
 		t.Errorf("user_version = %d, want %d", version, SchemaVersion())
 	}
-	want := "id,filename,path_original,path_large,path_medium,path_small,width,height,mime_type,uploaded_by,created_at,alt,caption,ai_tags,taken_at,local_dirty_meta"
+	want := "id,filename,path_original,path_large,path_medium,path_small,width,height,mime_type,uploaded_by,created_at,alt,caption,ai_tags,taken_at"
 	if got := strings.Join(mediaColumns(t, db), ","); got != want {
 		t.Errorf("media columns = %s, want %s", got, want)
 	}
@@ -727,11 +720,12 @@ func TestMigrateLeavesLegacyThemeValuesUntouched(t *testing.T) {
 	}
 }
 
-func TestFreshInstallStoresDefaultTheme(t *testing.T) {
+// 新しく作った DB には、だれも選んでいないテーマの行が無い（公開サーバーでだれかが決めた値と見分ける）。
+func TestFreshInstallHasNoThemeSetting(t *testing.T) {
 	forEachKind(t, func(t *testing.T, db *sqlx.DB) {
-		var theme string
-		if err := db.Get(&theme, "SELECT value FROM settings WHERE key = 'theme'"); err != nil || theme != "blog" {
-			t.Errorf("theme = %q (%v), want blog", theme, err)
+		var n int
+		if err := db.Get(&n, "SELECT COUNT(*) FROM settings WHERE key = 'theme'"); err != nil || n != 0 {
+			t.Errorf("theme rows = %d (%v), want 0", n, err)
 		}
 	})
 }

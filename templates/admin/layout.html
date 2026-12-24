@@ -79,30 +79,35 @@
   </header>
   {{/* 公開サーバーへまだ反映していないサイト設定・記事を出す共通バナー（admin_ux_redesign_spec.md §2-3）。
        ボタンは画面全体でここの1つだけ。押すと static/js/remote_sync.js が POST /admin/remote/settings/push を送る。
-       メディアライブラリ（RemoteBannerStandby）では未反映が無くても隠して置き、タグを変えたら static/js/media.js が
-       「フォトギャラリー／メディア」を足して出す（data-remote-dirty-label-media・data-remote-dirty-sep）。 */}}
+       メディアライブラリ（RemoteBannerStandby）では未反映が無くても隠して置き、説明やタグを変えたら static/js/media.js が
+       「フォトギャラリー／メディア」を足して出し、元に戻したら外す（data-remote-dirty-label-media・data-remote-dirty-sep）。 */}}
   {{$articleSummary := .ManualRemoteArticleSummary}}
+  {{/* 招待が使えないときは、押しても断られるだけなので、反映のボタンの代わりに、招待コードを入れる欄へ進むボタンを置く。 */}}
+  {{$rejoin := and .RemoteCanPush .RemoteInviteUnusable (.User.HasRole "admin")}}
   {{if or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby}}
   <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if not (or .RemoteDirty $articleSummary.Count)}} hidden{{end}}>
     <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm text-amber-900">
       <div class="min-w-0">
         <p id="remote-dirty-items" data-remote-dirty="{{range $i, $k := .RemoteDirty}}{{if $i}},{{end}}{{$k}}{{end}}"
-           data-remote-dirty-label-general="{{$.T "settings_nav_general"}}" data-remote-dirty-label-category="{{$.T "categories"}}" data-remote-dirty-label-theme="{{$.T "settings_nav_appearance"}}"
-           data-remote-dirty-label-structure="{{$.T "structure"}}" data-remote-dirty-label-media="{{$.T "admin_layout_photo_gallery_media"}}"
+           data-remote-dirty-label-general="{{$.RemoteDirtyLabel "general"}}" data-remote-dirty-label-category="{{$.RemoteDirtyLabel "category"}}" data-remote-dirty-label-theme="{{$.RemoteDirtyLabel "theme"}}"
+           data-remote-dirty-label-structure="{{$.RemoteDirtyLabel "structure"}}" data-remote-dirty-label-media="{{$.RemoteDirtyLabel "media"}}"
            data-remote-dirty-sep="{{$.T "remote_dirty_separator"}}"{{if not .RemoteDirty}} hidden{{end}}>
           <span class="font-semibold">{{$.T "admin_layout_some_settings_have_not_been"}}</span>
-          {{range $i, $k := .RemoteDirty}}{{if $i}}{{$.T "remote_dirty_separator"}}{{end}}<span class="whitespace-nowrap" data-remote-dirty-item="{{$k}}">{{if eq $k "general"}}{{$.T "settings_nav_general"}}{{else if eq $k "category"}}{{$.T "categories"}}{{else if eq $k "theme"}}{{$.T "settings_nav_appearance"}}{{else if eq $k "structure"}}{{$.T "structure"}}{{else if eq $k "media"}}{{$.T "admin_layout_photo_gallery_media"}}{{else}}{{$k}}{{end}}</span>{{end}}
+          {{range $i, $k := .RemoteDirty}}{{if $i}}{{$.T "remote_dirty_separator"}}{{end}}<span class="whitespace-nowrap" data-remote-dirty-item="{{$k}}">{{$.RemoteDirtyLabel $k}}</span>{{end}}
         </p>
         <p id="remote-dirty-articles" class="[overflow-wrap:anywhere]"{{if not $articleSummary.Count}} hidden{{end}}>
           <a href="{{$articleSummary.Href}}" class="font-semibold underline">{{$articleSummary.Text}}</a>
           <span>{{$articleSummary.Reason}}</span>
         </p>
-        {{if not .RemoteCanPushSettings}}<p>{{$.T "remote_dirty_retry_ask_admin"}}</p>{{end}}
+        {{if $rejoin}}<p>{{$.T "remote_invite_unusable"}}</p>{{end}}
         <p id="remote-push-result" class="text-sm" aria-live="polite" hidden></p>
       </div>
-      {{if .RemoteCanPushSettings}}
+      {{if $rejoin}}
+      <a id="remote-rejoin" href="/admin/settings/remote#remote-join" class="btn btn-primary btn-sm shrink-0">{{$.T "remote_rejoin"}}</a>
+      {{else if .RemoteCanPush}}
+      {{/* 食い違いを選ぶのを待つ記事だけのときは、押しても送るものが無いため隠す（記事へのリンクから選ぶ）。 */}}
       <button type="button" id="remote-push-settings" data-confirm="{{.RemotePushConfirm}}" data-confirm-ok="{{$.T "remote_push_settings"}}" data-running-label="{{$.T "remote_push_running"}}"
-              class="btn btn-primary btn-sm shrink-0">{{$.T "remote_push_settings"}}</button>
+              class="btn btn-primary btn-sm shrink-0"{{if and .RemoteDirtyArticles (not .RemoteDirty) (not .RemotePushConfirm)}} hidden{{end}}>{{$.T "remote_push_settings"}}</button>
       {{end}}
     </div>
   </div>
@@ -134,6 +139,45 @@
       </div>
     </form>
   </dialog>
+
+  {{/* 「公開サーバーへ反映する」で、公開サーバーとこの PC のどちらの内容にするかを、項目ごとに選ぶ画面。両方で変えたときのほか、つないだ・
+       前の版から上げた後に初めて比べて違ったときにも開く（この PC では何も変えていないこともある）。
+       static/js/remote_sync.js が項目を並べる。どちらを選んでも、もう一方の内容は消えるため、初めはどちらも選ばず、項目ごとに必ず
+       選んでもらう（required。選んでいない項目があれば、押したときにブラウザがその項目へ移して知らせる）。 */}}
+  {{if .RemoteCanPush}}
+  <dialog id="settings-conflict-modal" class="ai-modal settings-conflict w-[min(46rem,calc(100vw-2rem))] rounded-xl p-0 shadow-2xl" aria-labelledby="settings-conflict-title" aria-describedby="settings-conflict-desc">
+    <form method="dialog" class="settings-conflict-form">
+      <div class="px-5 pt-5">
+        <h2 id="settings-conflict-title" class="text-base font-semibold text-neutral-900">{{$.T "settings_conflict_title"}}</h2>
+        <p id="settings-conflict-desc" class="mt-1 text-sm text-neutral-600">{{$.T "settings_conflict_desc"}}</p>
+        <p id="settings-conflict-again" class="notice notice-warn mt-3" role="alert" hidden>{{$.T "settings_conflict_again"}}</p>
+      </div>
+      <div id="settings-conflict-items" class="settings-conflict-items"></div>
+      <div class="flex flex-wrap justify-end gap-2 border-t border-neutral-200 px-5 py-4">
+        <button type="button" id="settings-conflict-cancel" class="btn btn-secondary btn-md">{{$.T "confirm_cancel"}}</button>
+        <button type="submit" value="apply" id="settings-conflict-apply" class="btn btn-primary btn-md">{{$.T "settings_conflict_apply"}}</button>
+      </div>
+    </form>
+    <template id="settings-conflict-item">
+      <fieldset class="settings-conflict-item">
+        <legend data-conflict-label></legend>
+        <div class="settings-conflict-sides">
+          <label class="settings-conflict-side">
+            <span class="settings-conflict-name"><input type="radio" value="server" required>{{$.T "settings_conflict_server"}}</span>
+            <span class="settings-conflict-text" data-conflict-text="server"></span>
+            <img data-conflict-image="server" alt="" hidden>
+          </label>
+          <label class="settings-conflict-side">
+            <span class="settings-conflict-name"><input type="radio" value="local" required>{{$.T "settings_conflict_local"}}</span>
+            <span class="settings-conflict-text" data-conflict-text="local"></span>
+            <img data-conflict-image="local" alt="" hidden>
+          </label>
+        </div>
+        <p class="mt-2 text-xs text-neutral-600" data-conflict-note hidden></p>
+      </fieldset>
+    </template>
+  </dialog>
+  {{end}}
 
   <div id="toast-container" class="pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col gap-2" aria-live="polite"
        {{with .Flash}}data-flash="{{.}}"{{end}} data-flash-key="{{.FlashKey}}" data-flash-error="{{.FlashError}}"></div>
@@ -203,7 +247,7 @@
   </script>
   {{block "scripts" .}}{{end}}
   {{- /* 共通バナーのボタンを動かす。画面側でも読み込んでいるときは remote_sync.js が二重に動かないようにしている。 */ -}}
-  {{if and .User .RemoteCanPushSettings (or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby)}}<script src="{{asset "js/remote_sync.js"}}"></script>{{end}}
+  {{if and .User .RemoteCanPush (or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby)}}<script src="{{asset "js/remote_sync.js"}}"></script>{{end}}
   {{- /* デスクトップモードでは、この画面を開いている画面として数えてもらう（ログイン・はじめにの画面も含む）。 */ -}}
   {{- .WindowScript}}
 </body>

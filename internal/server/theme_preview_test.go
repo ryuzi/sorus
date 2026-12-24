@@ -44,9 +44,7 @@ func (c *client) useEnglish() {
 func TestThemeSettingsPageListsCatalog(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
-	if _, err := env.db.Exec(`UPDATE settings SET value = 'docs' WHERE key = 'theme'`); err != nil {
-		t.Fatal(err)
-	}
+	env.setTheme("docs")
 	for _, lang := range []string{"ja", "en"} {
 		t.Run(lang, func(t *testing.T) {
 			adm := env.loggedIn(admin)
@@ -101,9 +99,7 @@ func TestThemeSettingsSavedFlash(t *testing.T) {
 func TestThemeSettingsWarnsAboutMissingTheme(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
-	if _, err := env.db.Exec(`UPDATE settings SET value = 'retired-theme' WHERE key = 'theme'`); err != nil {
-		t.Fatal(err)
-	}
+	env.setTheme("retired-theme")
 	def := theme.Builtin.Resolve(theme.Default)
 	adm := env.loggedIn(admin)
 	res := adm.get("/admin/settings/theme")
@@ -120,23 +116,22 @@ func TestThemeSettingsWarnsAboutMissingTheme(t *testing.T) {
 }
 
 // テーマを保存すると、公開サーバーへ未反映として共通バナーに「公開サーバーへ反映する」を出す。設定を反映できない
-// トークンでは出さない。ボタンが呼ぶ既存の反映 API で、テーマが公開サーバーへ届き、バナーは消える。
+// 招待では、テーマを変えられない。ボタンが呼ぶ既存の反映 API で、テーマが公開サーバーへ届き、バナーは消える。
 func TestThemeSettingsOffersRemotePush(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
 	adm := env.local.loggedIn(admin)
 
 	env.configure("sato", auth.RoleEditor)
-	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"docs"}}), "/admin/settings/theme")
-	if res := adm.get("/admin/settings/theme"); strings.Contains(res.Body, `id="remote-push-settings"`) {
-		t.Error("theme settings offers push with a token that cannot sync settings")
-	}
+	expectStatus(t, adm.get("/admin/settings/theme"), http.StatusForbidden)
+	expectStatus(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"docs"}}), http.StatusForbidden)
 
 	env.configure("root", auth.RoleAdmin)
+	expectRedirect(t, adm.postForm("/admin/settings/theme", url.Values{"theme": {"docs"}}), "/admin/settings/theme")
 	res := adm.get("/admin/settings/theme")
 	expectStatus(t, res, http.StatusOK)
 	expectContains(t, res.Body, `id="remote-dirty-banner"`, `data-remote-dirty-item="theme"`, `id="remote-push-settings"`,
-		`data-confirm="公開サーバーの設定を、この PC の設定で上書きします。よろしいですか？"`,
+		`id="settings-conflict-modal"`,
 		"公開サーバーへ反映する", "/static/js/remote_sync.js?v=")
 
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
@@ -215,7 +210,7 @@ func TestThemePreview(t *testing.T) {
 	})
 
 	// プレビューは保存しない。訪問者は ?theme= でテーマを変えられず、プレビューバーも見えない。
-	if got := env.server.getSetting("theme", ""); got != "blog" {
+	if got := env.server.getSetting("theme", "blog"); got != "blog" {
 		t.Errorf("stored theme after preview = %q, want blog", got)
 	}
 	pub := env.newClient().get("/?theme=docs")
@@ -275,7 +270,7 @@ func TestThemePreviewDesktopOpensDefaultBrowser(t *testing.T) {
 	if n := env.countRows(`SELECT COALESCE(SUM(views), 0) FROM article_views_daily`); n != 0 {
 		t.Errorf("token previews counted %d views, want 0", n)
 	}
-	if got := env.server.getSetting("theme", ""); got != "blog" {
+	if got := env.server.getSetting("theme", "blog"); got != "blog" {
 		t.Errorf("stored theme after token preview = %q, want blog", got)
 	}
 	now.Add(int64(30*time.Minute - time.Second))

@@ -281,7 +281,7 @@ func TestAdminTabUnderlines(t *testing.T) {
 	expectStatus(t, inbox, http.StatusOK)
 	expectContains(t, inbox.Body, `id="manuscript-tabs"`, `class="admin-tabs col-start-1 row-start-1`, "overflow-x-auto",
 		`class="col-start-1 row-start-1 border-b border-neutral-200" aria-hidden="true"`, "whitespace-nowrap border-b-2")
-	structure := adm.get("/admin/settings/structure")
+	structure := newTestEnv(t).loggedIn(admin).get("/admin/settings/structure")
 	expectStatus(t, structure, http.StatusOK)
 	expectContains(t, structure.Body, `class="admin-tabs mb-6 flex`, `id="tab-theme"`)
 	appearanceTab := between(t, structure.Body, `id="tab-structure"`, "</a>")

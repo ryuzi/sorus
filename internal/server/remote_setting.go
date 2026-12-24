@@ -10,11 +10,10 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/labstack/echo/v4"
 
-	"sorus/internal/auth"
 	"sorus/internal/i18n"
 )
 
-// PC から、接続した公開サーバーの設定（閲覧制限・メンテナンス表示）を確認・変更する仕組みの共通部分。設定ごとの違いは
+// PC から、接続した公開サーバーの設定（閲覧制限・メンテナンス表示・AI 連携）を確認・変更する仕組みの共通部分。設定ごとの違いは
 // remoteSetting（失敗の伝え方）と各ファイル（PC 側 handlers_remote_site_access.go・handlers_remote_maintenance.go、
 // 公開サーバー側 handlers_sync_site_access.go・maintenance.go）。独自テーマは「公開サーバーへ反映する」（sync_settings）
 // で送る。PC と公開サーバーは同じ版で動かすため、古い版向けの見分け方は持たない。
@@ -75,12 +74,16 @@ func remoteFailed(message string, remoteStatus int) remoteSettingFailure {
 	return remoteSettingFailure{Message: message, Status: remoteStatusUnknown, RemoteStatus: remoteStatus}
 }
 
-// remoteSettingRequest は公開サーバーの設定の画面からの要求の前処理。応答を保存させず（no-store）、ローカルの管理者が
-// 管理者のトークンで接続しているかを確かめる（actionKey は断るときの操作の名前の辞書キー）。
-func (s *Server) remoteSettingRequest(c echo.Context, actionKey string) (remoteConfig, i18n.Lang, error) {
+// remoteSettingRequest は「サイト運用」の画面からの要求の前処理。応答を保存させず（no-store）、管理者の招待で接続しているかを、画面
+// （handleOperationsPage）と同じ判定で確かめる。
+func (s *Server) remoteSettingRequest(c echo.Context) (remoteConfig, i18n.Lang, error) {
 	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	cfg, err := s.requireRemote(string(language(c)), auth.CanSyncSettings, actionKey)
-	return cfg, language(c), err
+	lang := language(c)
+	cfg, _, err := s.usableRemote(string(lang))
+	if err == nil && s.inviteRefusesSettings(cfg) {
+		err = errSiteSettingsReadOnly(c)
+	}
+	return cfg, lang, err
 }
 
 // callRemoteSetting は公開サーバーの同期 API に req を送り、応答を out に読む。応答が受け付けられない（valid が false。

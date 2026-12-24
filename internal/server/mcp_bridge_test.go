@@ -207,13 +207,12 @@ func TestMCPSiteStructureMarksRemoteDirty(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
-	resetRemoteDirty(t, env.local)
 	env.local.allowMCPReaderActions("cms_update_site_structure")
 	token := issueMCPToken(env.local.loggedIn(admin), "admin", "30")
 	if isErr, text := env.local.mcpToolJSON(token, "cms_update_site_structure", map[string]any{"site_menu": []map[string]any{{"type": "articles"}}}, nil); isErr {
 		t.Fatalf("update: %s", text)
 	}
-	if got := env.local.server.remoteDirty(); !slices.Equal(got, []string{remoteDirtyStructure}) {
+	if got := env.local.server.remoteDirty(t.Context()); !slices.Equal(got, []string{remoteDirtyStructure}) {
 		t.Errorf("remote dirty = %v, want [%s]", got, remoteDirtyStructure)
 	}
 }

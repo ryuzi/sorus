@@ -718,8 +718,8 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 			layout = normalizeGalleryLayout(layout)
 		}
 		limit := section.Limit
-		if section.Type == FrontSectionGallery && limit <= 0 {
-			limit = 6
+		if section.Type == FrontSectionGallery {
+			limit = section.galleryLimit()
 		}
 		view := renderedFrontSection{Type: section.Type, Page: p, Tag: section.Tag, Limit: limit, Title: section.Title, Layout: layout, LinkURL: section.LinkURL, LinkLabel: section.LinkLabel, Index: true, ID: sectionID(section.Type, sectionOccurrences[section.Type])}
 		if lang == "en" {
@@ -757,7 +757,7 @@ func (s *Server) publicIndex(c echo.Context, pageNum int) error {
 	return s.renderPublic(c, http.StatusOK, "index", p)
 }
 
-// articleTagCategoryID は、記事一覧の表示する記事 slug（article_tag。保存のときにスラッグへ直してある。saveSiteStructureTx）が
+// articleTagCategoryID は、記事一覧の表示する記事 slug（article_tag。保存のときにスラッグへ直してある。checkSiteStructure）が
 // 指すカテゴリの ID を返す。該当するカテゴリが無ければ -1（どの記事も当たらない）。
 func (s *Server) articleTagCategoryID(slug string) (int64, error) {
 	var id int64
