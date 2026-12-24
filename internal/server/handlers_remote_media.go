@@ -81,14 +81,16 @@ func (s *Server) galleryArticleBodies(ctx context.Context) ([]string, error) {
 	return bodies, nil
 }
 
-// galleryTagsIn は Markdown の本文が :::gallery で使うタグを、出現順・重複なしで返す。
+// galleryTagsIn は Markdown の本文が :::gallery で使うタグを、出現順・重複なしで返す。公開サイトと同じパーサーで読むため、コードブロックの
+// 中の記法などは含まない。
 func galleryTagsIn(text string) []string {
 	var tags []string
-	for _, g := range markdown.TagGalleries(text) {
-		if !slices.Contains(tags, g.Tag) {
-			tags = append(tags, g.Tag)
+	_, _ = markdown.RenderWithGalleryQuery(text, func(q markdown.GalleryQuery) ([]markdown.GalleryImage, error) {
+		if tag := strings.TrimSpace(q.Tag); tag != "" && !slices.Contains(tags, tag) {
+			tags = append(tags, tag)
 		}
-	}
+		return nil, nil
+	})
 	return tags
 }
 
@@ -101,27 +103,24 @@ func taggedAny(aiTags string, tags []string) bool {
 // 公開サーバーにあるか確かめていない画像は、もう届いているかもしれないため数えない（unsentKinds）。
 // 管理画面を開くたびに調べるため、本文の解析は、書かれているタグの画像がまだ公開サーバーに無い記事だけにする。
 func (s *Server) unsentGalleryMedia(ctx context.Context) (bool, error) {
-	var unsent []*mediaRecord
-	if err := s.db.SelectContext(ctx, &unsent, `SELECT id, path_original, path_large, path_medium, path_small, ai_tags FROM media m
+	var unsent []localMediaRow
+	if err := s.db.SelectContext(ctx, &unsent, `SELECT `+localMediaColumns+` FROM media m
 		WHERE ai_tags != '' AND NOT EXISTS (SELECT 1 FROM remote_media WHERE media_id = m.id)`); err != nil {
 		return false, fmt.Errorf("server: remote media: list unsent: %w", err)
 	}
 	if len(unsent) == 0 {
 		return false, nil
 	}
-	byTag, known := indexMediaTags(unsent), make(map[string]bool)
-	sendable := func(tag string) bool {
-		found, ok := known[tag]
-		if !ok {
-			found = slices.ContainsFunc(byTag.with(tag), func(m *mediaRecord) bool {
-				_, files := s.sendableMedia(localMediaRow{mediaRecord: *m})
-				return len(files) > 0
-			})
-			known[tag] = found
-		}
-		return found
+	uses := func(tags []string) bool {
+		return slices.ContainsFunc(unsent, func(row localMediaRow) bool {
+			if !taggedAny(row.AITags, tags) {
+				return false
+			}
+			_, files := s.sendableMedia(row)
+			return len(files) > 0
+		})
 	}
-	if slices.ContainsFunc(frontSectionGalleryTags(s.loadSiteStructure(ctx).FrontSections), sendable) {
+	if uses(frontSectionGalleryTags(s.loadSiteStructure(ctx).FrontSections)) {
 		return true, nil
 	}
 	bodies, err := s.galleryArticleBodies(ctx)
@@ -129,7 +128,7 @@ func (s *Server) unsentGalleryMedia(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return slices.ContainsFunc(bodies, func(body string) bool {
-		return slices.ContainsFunc(markdown.WrittenGalleryTags(body), sendable) && slices.ContainsFunc(galleryTagsIn(body), sendable)
+		return uses(markdown.WrittenGalleryTags(body)) && uses(galleryTagsIn(body))
 	}), nil
 }
 

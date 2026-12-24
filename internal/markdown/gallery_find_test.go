@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// TagGalleries は、描画のときに写真を選ぶギャラリー（resolver が受け取る条件）と、同じものを同じ順に返す。
-func TestTagGalleriesMatchesRendering(t *testing.T) {
+// 描画のときに写真を選ぶギャラリーのタグは、必ず WrittenGalleryTags の中にある。
+func TestWrittenGalleryTagsCoverRendering(t *testing.T) {
 	const g = ":::gallery tag=\"学校\"\n:::\n"
 	for name, text := range map[string]string{
 		"なし":      "本文だけ。",
@@ -34,33 +34,14 @@ func TestTagGalleriesMatchesRendering(t *testing.T) {
 		"リンクの定義":  "[a]: https://example.com\n" + g + "[a]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			var want []GalleryQuery
-			years := 0
-			res, err := RenderWithGalleryQuery(text, func(q GalleryQuery) ([]GalleryImage, error) {
-				want = append(want, q)
-				return []GalleryImage{{URL: "/uploads/a.webp", Years: "2025年"}}, nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got []GalleryQuery
-			for _, found := range TagGalleries(text) {
-				got = append(got, found.GalleryQuery)
-				if found.Years {
-					years++
-				}
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("TagGalleries = %+v\nrendering used %+v", got, want)
-			}
 			written := WrittenGalleryTags(text)
-			for _, q := range want {
+			if _, err := RenderWithGalleryQuery(text, func(q GalleryQuery) ([]GalleryImage, error) {
 				if !slices.Contains(written, q.Tag) {
 					t.Errorf("WrittenGalleryTags = %q, want %q in it", written, q.Tag)
 				}
-			}
-			if n := strings.Count(res.HTML, `data-gallery-years=`); n != years {
-				t.Errorf("galleries with years = %d, rendering has %d", years, n)
+				return nil, nil
+			}); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

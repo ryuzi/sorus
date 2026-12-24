@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -38,7 +37,8 @@ const readerArticlesQuery = `SELECT json_array(a.id, a.version, a.published_at,
 //   - 記事・固定ページは、今、読者に見えるもの（予約の時刻を迎えたものを含む）。中身は、保存するたびに増える番号（version）で見分ける。
 //     著者名は、出すとき（authorShown）だけ数える。
 //   - カテゴリは、ページのあるもの（categoryPagesByLang）。
-//   - 画像の説明・タグは、ギャラリーに出るもの（readerGalleries）。記事の本文の画像の説明は、記事が持っている。
+//   - 画像の説明・タグは、タグのギャラリーがあるときだけ、タグの付いた画像すべて（readerPictures）。記事の本文の画像の説明は、記事が
+//     持っている。
 //
 // 管理画面を開くたびに求めるため、記事の本文は、ギャラリーのあるものだけを読む。
 func (s *Server) readerContent(ctx context.Context, destination, baseURL string) (string, error) {
@@ -84,11 +84,11 @@ func (s *Server) readerContent(ctx context.Context, destination, baseURL string)
 			categories = append(categories, []string{lang, c.Slug, c.Name, c.Description})
 		}
 	}
-	galleries, err := s.readerGalleries(ctx, external)
+	pictures, err := s.readerPictures(ctx, external)
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal([]any{destination, external, settings, articles, attachments, categories, galleries})
+	raw, err := json.Marshal([]any{destination, external, settings, articles, attachments, categories, pictures})
 	if err != nil {
 		return "", err
 	}
@@ -96,73 +96,25 @@ func (s *Server) readerContent(ctx context.Context, destination, baseURL string)
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// readerGallery は公開サイトのギャラリー1つと、それに出る画像。
-type readerGallery struct {
-	markdown.TagGallery
-	Pictures [][]string
-}
-
-// readerGalleries は、公開サイトのギャラリー（トップページと、公開中の記事の本文の :::gallery）と、それに出る画像の説明を返す。画像は
-// resolveGalleryPage と同じ決まりで選ぶ。画像のファイルは ID ごとに決まっていて変わらないため、ID で見分ける。
-func (s *Server) readerGalleries(ctx context.Context, external bool) ([]readerGallery, error) {
-	var galleries []readerGallery
-	seen := make(map[markdown.TagGallery]bool) // 同じギャラリーを使う記事が多くても、1回だけ数える。
-	add := func(g markdown.TagGallery) {
-		if g.Sort == "random" { // 並びと、枚数を指定したときに選ぶ画像は、書き出すたびに変わる。出ることのある画像をすべて数える。
-			g.Sort, g.Limit = "latest", 0
+// readerPictures は、公開サイトにタグのギャラリー（トップページか、公開中の記事の本文の :::gallery）が1つでもあれば、タグの付いた画像の
+// 説明をすべて返す。どの画像がどのギャラリーに出るかまでは見分けない（出ない画像を変えたときも、未反映になる）。
+func (s *Server) readerPictures(ctx context.Context, external bool) ([]string, error) {
+	// ほかのサイトに渡す記事データに、トップページのギャラリーは無い。
+	if external || len(frontSectionGalleryTags(s.loadSiteStructure(ctx).FrontSections)) == 0 {
+		bodies, err := s.galleryArticleBodies(ctx)
+		if err != nil {
+			return nil, err
 		}
-		if !seen[g] {
-			seen[g] = true
-			galleries = append(galleries, readerGallery{TagGallery: g})
+		if !slices.ContainsFunc(bodies, func(body string) bool { return len(markdown.WrittenGalleryTags(body)) > 0 }) {
+			return nil, nil
 		}
 	}
-	if !external { // ほかのサイトに渡す記事データに、トップページのギャラリーは無い。
-		for _, section := range s.loadSiteStructure(ctx).FrontSections {
-			if section.Type == FrontSectionGallery && strings.TrimSpace(section.Tag) != "" {
-				add(markdown.TagGallery{GalleryQuery: markdown.GalleryQuery{Tag: section.Tag, Limit: section.galleryLimit()}})
-			}
-		}
-	}
-	bodies, err := s.galleryArticleBodies(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, body := range bodies {
-		for _, g := range markdown.TagGalleries(body) {
-			add(g)
-		}
-	}
-	if len(galleries) == 0 {
-		return nil, nil
-	}
-
-	var pictures []*mediaRecord // 新しい順。
-	if err := s.db.SelectContext(ctx, &pictures, `SELECT id, alt, caption, ai_tags, width FROM media m
-		WHERE ai_tags != '' AND mime_type NOT LIKE 'video/%' ORDER BY `+mediaSortOrders[mediaSortTakenDesc]); err != nil {
+	var pictures []string
+	if err := s.db.SelectContext(ctx, &pictures, `SELECT json_array(id, alt, caption, ai_tags) FROM media
+		WHERE ai_tags != '' AND mime_type NOT LIKE 'video/%' ORDER BY id`); err != nil {
 		return nil, fmt.Errorf("server: reader content: list gallery pictures: %w", err)
 	}
-	byTag := indexMediaTags(pictures)
-	for i := range galleries {
-		g := &galleries[i]
-		candidates := byTag.with(g.Tag)
-		if g.Sort == "oldest" {
-			candidates = slices.Clone(candidates)
-			slices.Reverse(candidates)
-		}
-		for _, p := range candidates {
-			if p.Width < g.MinWidth {
-				continue
-			}
-			picture := []string{p.ID, p.Alt, p.Caption}
-			if g.Years {
-				picture = append(picture, markdown.GalleryYearList(p.AITags))
-			}
-			if g.Pictures = append(g.Pictures, picture); len(g.Pictures) == g.Limit {
-				break
-			}
-		}
-	}
-	return galleries, nil
+	return pictures, nil
 }
 
 // staticChangesPending は、公開先へまだ送っていない、読者に見える変更があるか。調べられなければ、あるとは言わずにエラーを返す。

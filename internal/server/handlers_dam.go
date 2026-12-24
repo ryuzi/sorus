@@ -458,39 +458,6 @@ func mediaTagged(aiTags, tag string) bool {
 	return strings.Contains(","+mediaTagKey(aiTags)+",", ","+lowerASCII(tag)+",")
 }
 
-// mediaByTag は、画像をタグごとに引けるようにまとめたもの。一致の決まりは mediaTagged と同じ。
-type mediaByTag struct {
-	all    []*mediaRecord
-	tagged map[string][]*mediaRecord
-}
-
-func indexMediaTags(list []*mediaRecord) mediaByTag {
-	m := mediaByTag{all: list, tagged: make(map[string][]*mediaRecord)}
-	for _, p := range list {
-		for tag := range strings.SplitSeq(mediaTagKey(p.AITags), ",") {
-			if same := m.tagged[tag]; len(same) == 0 || same[len(same)-1] != p {
-				m.tagged[tag] = append(same, p)
-			}
-		}
-	}
-	return m
-}
-
-// with は、tag の付いた画像を、渡された順のまま返す。
-func (m mediaByTag) with(tag string) []*mediaRecord {
-	key := mediaTagKey(tag)
-	if !strings.Contains(key, ",") {
-		return m.tagged[key]
-	}
-	var out []*mediaRecord // 続けて付いている2つ以上のタグ。
-	for _, p := range m.all {
-		if mediaTagged(p.AITags, tag) {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 // mediaTagKey は、比べるときの形にした画像のタグ。
 func mediaTagKey(aiTags string) string {
 	return lowerASCII(strings.ReplaceAll(aiTags, ", ", ","))

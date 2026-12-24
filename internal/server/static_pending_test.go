@@ -92,7 +92,11 @@ func expectStaticPending(t *testing.T, s *Server, want bool, step string) {
 }
 
 // staticChange は、読者に見えるかもしれない変更1つ。change の後は undo（SQL）で元に戻す。
-type staticChange struct{ name, change, undo string }
+type staticChange struct {
+	name, change, undo string
+	// tagged は、タグの付いた画像の変更か。どのギャラリーに出るかを見分けないため、読者に見えなくても未反映になる。
+	tagged bool
+}
 
 // staticChanges は、サイトの設定のほかに、書き出すサイトのもとになるものを、足す・変える・消す変更。同じ種類の、読者に見えるものと見えない
 // ものを並べる。
@@ -101,22 +105,22 @@ func staticChanges() []staticChange {
 		stmt := func(v string) string {
 			return "UPDATE " + table + " SET " + column + " = '" + v + "' WHERE id = '" + id + "'"
 		}
-		return staticChange{name + "の" + column, stmt(value), stmt(old)}
+		return staticChange{name: name + "の" + column, change: stmt(value), undo: stmt(old), tagged: table == "media" && id != "other"}
 	}
 	media := func(id, tags string) string {
 		return `INSERT INTO media (id, filename, mime_type, path_original, alt, ai_tags, taken_at) VALUES ('` + id + `', '` + id + `.webp', 'image/webp', 'uploads/` + id +
 			`.webp', '` + id + `', '` + tags + `', '2020-01-01 00:00:00');`
 	}
 	return []staticChange{
-		{"記事のあるカテゴリの名前", "UPDATE categories SET name = '変えた名前' WHERE slug = 'used'", "UPDATE categories SET name = '使用中' WHERE slug = 'used'"},
-		{"記事のあるカテゴリのスラッグ", "UPDATE categories SET slug = 'moved' WHERE slug = 'used'", "UPDATE categories SET slug = 'used' WHERE slug = 'moved'"},
-		{"記事のあるカテゴリの説明", "UPDATE categories SET description = '変えた説明' WHERE slug = 'used'", "UPDATE categories SET description = '' WHERE slug = 'used'"},
-		{"記事のあるカテゴリの英語の名前", "UPDATE categories SET name_en = 'Changed' WHERE slug = 'used'", "UPDATE categories SET name_en = '' WHERE slug = 'used'"},
-		{"記事の無いカテゴリの名前", "UPDATE categories SET name = '変えた名前' WHERE slug = 'empty'", "UPDATE categories SET name = '空' WHERE slug = 'empty'"},
-		{"記事の無いカテゴリを消す", "DELETE FROM categories WHERE slug = 'empty'", "INSERT INTO categories (name, slug) VALUES ('空', 'empty')"},
-		{"記事の無いカテゴリを足す", "INSERT INTO categories (name, slug) VALUES ('新しい', 'new')", "DELETE FROM categories WHERE slug = 'new'"},
-		{"メニューにあるカテゴリの名前", "UPDATE categories SET name = '変えた名前' WHERE slug = 'linked'", "UPDATE categories SET name = 'リンク' WHERE slug = 'linked'"},
-		{"メニューにあるカテゴリを消す", "DELETE FROM categories WHERE slug = 'linked'", "INSERT INTO categories (name, slug) VALUES ('リンク', 'linked')"},
+		{"記事のあるカテゴリの名前", "UPDATE categories SET name = '変えた名前' WHERE slug = 'used'", "UPDATE categories SET name = '使用中' WHERE slug = 'used'", false},
+		{"記事のあるカテゴリのスラッグ", "UPDATE categories SET slug = 'moved' WHERE slug = 'used'", "UPDATE categories SET slug = 'used' WHERE slug = 'moved'", false},
+		{"記事のあるカテゴリの説明", "UPDATE categories SET description = '変えた説明' WHERE slug = 'used'", "UPDATE categories SET description = '' WHERE slug = 'used'", false},
+		{"記事のあるカテゴリの英語の名前", "UPDATE categories SET name_en = 'Changed' WHERE slug = 'used'", "UPDATE categories SET name_en = '' WHERE slug = 'used'", false},
+		{"記事の無いカテゴリの名前", "UPDATE categories SET name = '変えた名前' WHERE slug = 'empty'", "UPDATE categories SET name = '空' WHERE slug = 'empty'", false},
+		{"記事の無いカテゴリを消す", "DELETE FROM categories WHERE slug = 'empty'", "INSERT INTO categories (name, slug) VALUES ('空', 'empty')", false},
+		{"記事の無いカテゴリを足す", "INSERT INTO categories (name, slug) VALUES ('新しい', 'new')", "DELETE FROM categories WHERE slug = 'new'", false},
+		{"メニューにあるカテゴリの名前", "UPDATE categories SET name = '変えた名前' WHERE slug = 'linked'", "UPDATE categories SET name = 'リンク' WHERE slug = 'linked'", false},
+		{"メニューにあるカテゴリを消す", "DELETE FROM categories WHERE slug = 'linked'", "INSERT INTO categories (name, slug) VALUES ('リンク', 'linked')", false},
 
 		update("トップのギャラリーの画像", "media", "top-1", "alt", "変えた代替", "top-1"),
 		update("トップのギャラリーの画像", "media", "top-1", "caption", "変えた説明", ""),
@@ -129,17 +133,17 @@ func staticChanges() []staticChange {
 		update("並びがばらばらのギャラリーの画像", "media", "shuffled", "alt", "変えた代替", "shuffled"),
 		update("下書きのギャラリーの画像", "media", "in-draft", "alt", "変えた代替", "in-draft"),
 		update("ギャラリーに出ない画像", "media", "other", "alt", "変えた代替", "other"),
-		update("ギャラリーに出ない画像", "media", "other", "ai_tags", "ほか", ""),
-		{"ギャラリーのタグの画像を足す", media("added", "記事"), "DELETE FROM media WHERE id = 'added'"},
-		{"タグの無い画像を足す", media("added", ""), "DELETE FROM media WHERE id = 'added'"},
-		{"ギャラリーの画像を消す", "DELETE FROM media WHERE id = 'in-article'", media("in-article", "記事")},
+		{"ギャラリーに出ない画像にタグを付ける", "UPDATE media SET ai_tags = 'ほか' WHERE id = 'other'", "UPDATE media SET ai_tags = '' WHERE id = 'other'", true},
+		{"ギャラリーのタグの画像を足す", media("added", "記事"), "DELETE FROM media WHERE id = 'added'", true},
+		{"タグの無い画像を足す", media("added", ""), "DELETE FROM media WHERE id = 'added'", false},
+		{"ギャラリーの画像を消す", "DELETE FROM media WHERE id = 'in-article'", media("in-article", "記事"), true},
 
-		{"公開中の記事を直す", "UPDATE articles SET title = '変えた題', version = version + 1 WHERE id = 'shown'", "UPDATE articles SET title = '見える記事', version = version - 1 WHERE id = 'shown'"},
-		{"公開をやめる", "UPDATE articles SET status = 'draft' WHERE id = 'shown'", "UPDATE articles SET status = 'published' WHERE id = 'shown'"},
-		{"下書きを直す", "UPDATE articles SET title = '変えた題', version = version + 1 WHERE id = 'hidden'", "UPDATE articles SET version = version - 1 WHERE id = 'hidden'"},
-		{"公開中の記事の添付資料の名前", "UPDATE attachments SET filename = '変えた資料.pdf' WHERE id = 'paper'", "UPDATE attachments SET filename = '資料.pdf' WHERE id = 'paper'"},
-		{"著者の表示名", "UPDATE users SET display_name = '変えた著者' WHERE id = 'author'", "UPDATE users SET display_name = '' WHERE id = 'author'"},
-		{"記事の無い人の表示名", "UPDATE users SET display_name = '変えた人' WHERE id = 'nobody'", "UPDATE users SET display_name = '' WHERE id = 'nobody'"},
+		{"公開中の記事を直す", "UPDATE articles SET title = '変えた題', version = version + 1 WHERE id = 'shown'", "UPDATE articles SET title = '見える記事', version = version - 1 WHERE id = 'shown'", false},
+		{"公開をやめる", "UPDATE articles SET status = 'draft' WHERE id = 'shown'", "UPDATE articles SET status = 'published' WHERE id = 'shown'", false},
+		{"下書きを直す", "UPDATE articles SET title = '変えた題', version = version + 1 WHERE id = 'hidden'", "UPDATE articles SET version = version - 1 WHERE id = 'hidden'", false},
+		{"公開中の記事の添付資料の名前", "UPDATE attachments SET filename = '変えた資料.pdf' WHERE id = 'paper'", "UPDATE attachments SET filename = '資料.pdf' WHERE id = 'paper'", false},
+		{"著者の表示名", "UPDATE users SET display_name = '変えた著者' WHERE id = 'author'", "UPDATE users SET display_name = '' WHERE id = 'author'", false},
+		{"記事の無い人の表示名", "UPDATE users SET display_name = '変えた人' WHERE id = 'nobody'", "UPDATE users SET display_name = '' WHERE id = 'nobody'", false},
 	}
 }
 
@@ -200,7 +204,7 @@ func seedStaticChanges(t *testing.T, env *testEnv) {
 	}
 }
 
-// TestStaticPendingFollowsWhatReadersSee は、静的サイトの「まだ反映していない変更」が、書き出したサイトの中身が変わるときだけ出ることを、
+// TestStaticPendingFollowsWhatReadersSee は、静的サイトの「まだ反映していない変更」が、書き出したサイトの中身が変わるとき（と、タグの付いた画像を変えたとき）だけ出ることを、
 // サイトの設定・カテゴリ・画像・記事を1つずつ変えて、実際の書き出しと比べて確かめる。元に戻せば、また未反映でなくなる。
 func TestStaticPendingFollowsWhatReadersSee(t *testing.T) {
 	t.Parallel()
@@ -223,7 +227,7 @@ func TestStaticPendingFollowsWhatReadersSee(t *testing.T) {
 			changed := changedSettings(t, env)
 			markReflected(t, s)
 			before := exportedFiles(t, s)
-			check := func(name string, change, undo func() error) {
+			check := func(name string, tagged bool, change, undo func() error) {
 				t.Helper()
 				expectStaticPending(t, s, false, name+"を変える前")
 				if err := change(); err != nil {
@@ -231,7 +235,7 @@ func TestStaticPendingFollowsWhatReadersSee(t *testing.T) {
 				}
 				s.reloadSiteInfo()
 				visible := !maps.Equal(before, exportedFiles(t, s))
-				expectStaticPending(t, s, visible, name)
+				expectStaticPending(t, s, visible || tagged, name)
 				if err := undo(); err != nil {
 					t.Fatalf("%s: undo: %v", name, err)
 				}
@@ -248,7 +252,7 @@ func TestStaticPendingFollowsWhatReadersSee(t *testing.T) {
 				if err := s.db.Get(&set, "SELECT count(*) > 0 FROM settings WHERE key = ?", item.key); err != nil {
 					t.Fatal(err)
 				}
-				check(item.key, func() error { return s.putSetting(item.key, value) }, func() error {
+				check(item.key, false, func() error { return s.putSetting(item.key, value) }, func() error {
 					if set {
 						return s.putSetting(item.key, old)
 					}
@@ -260,7 +264,7 @@ func TestStaticPendingFollowsWhatReadersSee(t *testing.T) {
 				return func() error { _, err := s.db.Exec(stmt); return err }
 			}
 			for _, ch := range staticChanges() {
-				check(ch.name, exec(ch.change), exec(ch.undo))
+				check(ch.name, ch.tagged, exec(ch.change), exec(ch.undo))
 			}
 		})
 	}
