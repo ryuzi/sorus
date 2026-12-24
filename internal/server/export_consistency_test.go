@@ -99,7 +99,7 @@ func newMultilingualExportEnv(t *testing.T) *testEnv {
 }
 
 // 多言語のサイトを書き出したとき、どのページのリンク（ナビゲーションのカテゴリ・言語の切り替え・hreflang・記事の一覧の
-// 絞り込み）も書き出したファイルを指し、カテゴリページはその言語の公開記事があるものだけを書き出す。
+// 絞り込み）も書き出したファイルを指し、英語のカテゴリページは英語の公開記事があるものだけを書き出す。
 func TestServerExport_MultilingualLinksResolve(t *testing.T) {
 	t.Parallel()
 	env := newMultilingualExportEnv(t)
@@ -108,16 +108,14 @@ func TestServerExport_MultilingualLinksResolve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Export: %v", err)
 	}
-	for _, u := range []string{"/categories/news", "/categories/jaonly", "/en/categories/news", "/en/categories/enonly", "/en/about-en"} {
+	for _, u := range []string{"/categories/news", "/categories/jaonly", "/categories/enonly", "/en/categories/news", "/en/categories/enonly", "/en/about-en"} {
 		if _, err := os.Stat(exportedFile(outDir, u)); err != nil {
 			t.Errorf("%s was not exported: %v", u, err)
 		}
 	}
-	// その言語の公開記事が無いカテゴリのページは書き出さない（公開サーバーでも、そのページへのリンクを出さない）。
-	for _, u := range []string{"/en/categories/jaonly", "/categories/enonly"} {
-		if _, err := os.Stat(exportedFile(outDir, u)); !os.IsNotExist(err) {
-			t.Errorf("%s was exported: %v", u, err)
-		}
+	// 公開サーバーでも、英語の記事の無いカテゴリの英語のページへのリンクは出さない。
+	if _, err := os.Stat(exportedFile(outDir, "/en/categories/jaonly")); !os.IsNotExist(err) {
+		t.Errorf("/en/categories/jaonly was exported: %v", err)
 	}
 	if n := checkExportedLinks(t, outDir, testBaseURL); n < 50 {
 		t.Errorf("checked %d links, want at least 50", n)

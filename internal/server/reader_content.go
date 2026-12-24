@@ -35,7 +35,8 @@ const readerArticlesQuery = `SELECT json_array(a.id, a.version, a.published_at,
 //   - 設定は siteSetting.shown の決まりどおり（ほかのサイトが表示するときは shownInPages を数えない）。
 //   - 記事・固定ページは、今、読者に見えるもの（予約の時刻を迎えたものを含む）。中身は、保存するたびに増える番号（version）で見分ける。
 //     著者名は、出すとき（authorShown）だけ数える。
-//   - カテゴリは、ページのあるもの（categoryPagesByLang）。
+//   - カテゴリは、ページのあるもの（categoryPagesByLang）。ほかのサイトが表示するときも同じに数える（出ないカテゴリを変えたときも、
+//     未反映になる）。
 //   - 画像の説明・タグは、タグのギャラリーがあるときだけ、タグの付いた画像すべて（readerPictures）。記事の本文の画像の説明は、記事が
 //     持っている。
 //

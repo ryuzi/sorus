@@ -790,7 +790,7 @@ func (s *Server) exportLangPages(ctx context.Context, outDir, lang, front string
 		}
 	}
 
-	// カテゴリページ（ナビゲーション・言語の切り替え・サイト構成のリンクが指すもの）。
+	// カテゴリページ。
 	cats, err := s.categoryPagesByLang(ctx, lang)
 	if err != nil {
 		return fmt.Errorf("export: list %scategories: %w", label, err)
