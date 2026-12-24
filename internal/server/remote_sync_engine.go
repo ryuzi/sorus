@@ -461,6 +461,19 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	if err != nil {
 		return res, err
 	}
+	rawListed, err := articleIDList(listed)
+	if err != nil {
+		return res, err
+	}
+	if other, err := s.forgetOtherSite(ctx, cfg, state.SiteID, rawListed); err != nil {
+		return res, err
+	} else if other {
+		// 前の公開サーバーの記録は使わず、つないだばかりの状態から受け取る。
+		before = nil
+		if records, err = s.loadRemoteRecords(ctx, s.db); err != nil {
+			return res, err
+		}
+	}
 	dirty := s.remoteDirtyArticles()
 	listed = slices.DeleteFunc(listed, func(p *SyncPendingArticle) bool {
 		return before[p.ID].pendingRemoval() || dirty[p.ID].pendingRemoval()
@@ -469,7 +482,10 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	res.articles, res.fetched = listed, true
 	// 記事を写す間に、メディアライブラリの記録をバックグラウンドで取り込む（間隔を空けずに開いた画面では読み直さない）。
 	s.startRemoteMediaPull()
-	if err := s.removeWithdrawnMirrors(ctx, cfg, syncUserID(&auth.Claims{ID: info.ID}), listed); err != nil {
+	if rawListed, err = articleIDList(listed); err != nil {
+		return res, err
+	}
+	if err := s.removeWithdrawnMirrors(ctx, cfg, syncUserID(&auth.Claims{ID: info.ID}), rawListed); err != nil {
 		return res, fmt.Errorf("server: sync published: remove withdrawn mirrors: %w", err)
 	}
 	if err := s.recordRemoteAuthors(ctx, cfg, listed); err != nil {
@@ -541,21 +557,23 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 		}
 		work = later
 	}
-	return res, nil
+	return res, s.rememberSite(ctx, cfg, state.SiteID)
 }
 
-// removeWithdrawnMirrors は、公開一覧 listed から消えたほかの執筆者の記事のミラーの後片付けをする。一覧に無いことだけでは消さず、
-// 公開サーバーで1件ずつ確かめ（confirmWithdrawn）、取り下げられたと分かった記事だけを、再公開されたときに取り込めるよう物理削除する。
-func (s *Server) removeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, remoteUserID string, listed []*SyncPendingArticle) error {
-	listedIDs := make([]string, 0, len(listed))
+// articleIDList は記事 listed の ID を、SQL の json_each に渡す JSON の配列にする。
+func articleIDList(listed []*SyncPendingArticle) (string, error) {
+	ids := make([]string, 0, len(listed))
 	for _, p := range listed {
-		listedIDs = append(listedIDs, p.ID)
+		ids = append(ids, p.ID)
 	}
-	rawListed, err := json.Marshal(listedIDs)
-	if err != nil {
-		return err
-	}
-	candidates, err := s.withdrawnMirrors(ctx, s.db, remoteUserID, string(rawListed), nil)
+	raw, err := json.Marshal(ids)
+	return string(raw), err
+}
+
+// removeWithdrawnMirrors は、公開一覧（articleIDList の rawListed）から消えたほかの執筆者の記事のミラーの後片付けをする。一覧に無いことだけでは消さず、
+// 公開サーバーで1件ずつ確かめ（confirmWithdrawn）、取り下げられたと分かった記事だけを、再公開されたときに取り込めるよう物理削除する。
+func (s *Server) removeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, remoteUserID, rawListed string) error {
+	candidates, err := s.withdrawnMirrors(ctx, s.db, remoteUserID, rawListed, nil)
 	if err != nil || len(candidates) == 0 {
 		return err
 	}
@@ -563,7 +581,7 @@ func (s *Server) removeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, r
 	if len(confirmed) == 0 {
 		return nil
 	}
-	purged, err := s.purgeWithdrawnMirrors(ctx, cfg, remoteUserID, string(rawListed), confirmed)
+	purged, err := s.purgeWithdrawnMirrors(ctx, cfg, remoteUserID, rawListed, confirmed)
 	if err != nil || len(purged.IDs) == 0 {
 		return err
 	}
@@ -575,13 +593,14 @@ func (s *Server) removeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, r
 }
 
 // withdrawnMirrors は、公開一覧（JSON の ID の配列 rawListed）に無いほかの執筆者の公開中の記事のうち、消してよいミラーの ID を返す。
-// 消してよいのは、この PC で予約中でなく（予約中の記事はもともと公開一覧に無い）、送っていない変更・送れていない操作・確認待ちの
+// 消してよいのは、ほかの執筆者の記事として受け取って作った写し（remote_mirror。この PC で書いた記事は、招待を入れ直して執筆者の ID が
+// 変わっても消さない）のうち、この PC で予約中でなく（予約中の記事はもともと公開一覧に無い）、送っていない変更・送れていない操作・確認待ちの
 // 変更案・有効な編集ロック・編集中の印のどれも無い、最後に受け取った版のままの記事。only が nil でなければ、その ID だけを調べる。
 func (s *Server) withdrawnMirrors(ctx context.Context, q sqlx.QueryerContext, remoteUserID, rawListed string, only []string) ([]string, error) {
 	now := s.now()
 	live, liveArgs := article.StatusCondition(article.StatusPublished, now.UTC())
 	query := `SELECT a.id, a.remote_fingerprint, a.locked_by, a.locked_at, a.checked_out_by, a.checked_out_at
-		FROM articles a WHERE ` + live + ` AND a.remote_author_id != '' AND a.remote_author_id != ?
+		FROM articles a WHERE ` + live + ` AND a.remote_mirror = 1 AND a.remote_author_id != ?
 		AND a.remote_updated_at IS NOT NULL AND a.remote_fingerprint != ''
 		AND a.id NOT IN (SELECT value FROM json_each(?))
 		AND a.id NOT IN (SELECT key FROM json_each((SELECT value FROM settings WHERE key = ?)))

@@ -462,7 +462,11 @@ func (s *Server) siteState(ctx context.Context, q sqlx.QueryerContext, claims *a
 	if err != nil {
 		return nil, err
 	}
-	return &SyncSiteState{Settings: settings, Categories: *categories}, nil
+	state := &SyncSiteState{Settings: settings, Categories: *categories}
+	if err := sqlx.GetContext(ctx, q, &state.SiteID, `SELECT value FROM settings WHERE key = ?`, settingSiteID); err != nil {
+		return nil, fmt.Errorf("server: read the site ID: %w", err)
+	}
+	return state, nil
 }
 
 // decidedSettings は、公開サーバーでだれかが決めた設定の値（環境変数で決めたサイト名・説明・URL を含む）を返す。

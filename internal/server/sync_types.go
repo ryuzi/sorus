@@ -942,6 +942,8 @@ type SyncSiteAccessResponse struct {
 // SyncSiteState は公開サーバーの設定とカテゴリの今の状態。PC は、参加・定期の同期・設定の画面を開いたとき・反映のどれでも、これに自分の
 // 設定とカテゴリをそろえる（remote_settings.go の alignSite）。
 type SyncSiteState struct {
+	// SiteID は公開サーバーの固有の ID（settingSiteID）。PC は、前と違う公開サーバーにつないだかを見分ける（remote_site.go）。
+	SiteID string `json:"site_id"`
 	// Settings はだれかが決めた項目の値（settings のキーごと。空にした項目は空の値で入り、だれも決めていない項目は無い）。「公開したら
 	// 知らせる URL」は秘密の値のため、設定を反映できる立場（管理者）のトークンにだけ入れる。
 	Settings   map[string]string `json:"settings"`

@@ -213,8 +213,8 @@ func (r remoteMediaRecord) base(mine, theirs mediaMeta) mediaMeta {
 
 // resetRemoteMedia は、接続先が変わったときに、記録を公開サーバーにつないだばかりの状態に戻す。この PC の画像は、公開サーバーにあるかも、
 // その説明も分からないものとし、次の取り込みで確かめる。まだ送っていない欄の、変える前の値だけは残す（beforeMediaEdit）。
-func resetRemoteMedia(q sqlx.Execer) error {
-	_, err := q.Exec(`UPDATE remote_media AS r SET on_server = NULL, alt = NULLIF(r.alt, m.alt), caption = NULLIF(r.caption, m.caption),
+func resetRemoteMedia(ctx context.Context, q sqlx.ExecerContext) error {
+	_, err := q.ExecContext(ctx, `UPDATE remote_media AS r SET on_server = NULL, alt = NULLIF(r.alt, m.alt), caption = NULLIF(r.caption, m.caption),
 			ai_tags = NULLIF(r.ai_tags, m.ai_tags) FROM media m WHERE m.id = r.media_id;
 		INSERT OR IGNORE INTO remote_media (media_id) SELECT id FROM media`)
 	return err

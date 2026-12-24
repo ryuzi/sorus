@@ -351,6 +351,11 @@ func (s *Server) receiveArticle(ctx context.Context, cfg remoteConfig, p *SyncPe
 		if err := recordTransfer(ctx, conn, p.ID, p.Category, p.fingerprint(), p.UpdatedAt, p.AuthorID); err != nil {
 			return err
 		}
+		if local == nil && p.AuthorID != "" && p.AuthorID != remoteOwnAuthorID(cfg.Token, s.now()) {
+			if err := markRemoteMirror(ctx, conn, p.ID); err != nil {
+				return err
+			}
+		}
 		if _, err := revision.RecordIn(ctx, conn, saved.UpdatedAt, saved, userID, comment); err != nil {
 			return err
 		}

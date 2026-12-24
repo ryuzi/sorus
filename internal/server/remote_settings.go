@@ -348,6 +348,11 @@ type siteAlignment struct {
 // 内容を残すと選んだ項目は、変えていない項目として公開サーバーの値になる。待っている間に別の取り込みが記録を進めていれば、今の状態を取り込み
 // 直す。
 func (s *Server) alignSite(ctx context.Context, cfg remoteConfig, state *SyncSiteState, in siteAlignment) (missing []string, err error) {
+	if other, err := s.forgetOtherSite(ctx, cfg, state.SiteID, ""); err != nil {
+		return nil, err
+	} else if other {
+		return nil, s.pullSite(ctx, cfg, nil)
+	}
 	missing, stale, err := s.takeSiteState(ctx, cfg, state, in)
 	if err == nil && stale && in.sent != nil {
 		err = s.pullSite(ctx, cfg, nil)

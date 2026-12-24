@@ -1170,7 +1170,8 @@ func (s *Server) handleRemoteAutoReflectSave(c echo.Context) error {
 
 // saveRemoteConfig は接続の設定を保存する。接続先（URL）が変わったとき（接続をやめたときを含む）は、前の接続先に
 // 対して記録していた未反映の記事と、この PC の編集中の印の記録も消し、公開サーバーと
-// 最後にそろった設定・カテゴリ・画像の記録を、つないだばかりの状態に戻す。
+// 最後にそろった設定・カテゴリ・画像の記録を、つないだばかりの状態に戻す（resetRemoteRecords）。記事の同期の基準は、同じ公開サーバーが
+// 引っ越しただけなら使えるため残し、次の同期で公開サーバーの ID を見て決める（forgetOtherSite）。
 func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	s.remoteDirtyMu.Lock()
 	defer s.remoteDirtyMu.Unlock()
@@ -1182,16 +1183,7 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	}
 	defer tx.Rollback()
 	if changed || cfg.URL == "" {
-		if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?, ?)`, remoteSettingDirtyArticles, remoteSettingCheckouts); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM remote_settings`); err != nil {
-			return err
-		}
-		if err := resetRemoteCategories(tx, cfg.URL != ""); err != nil {
-			return err
-		}
-		if err := resetRemoteMedia(tx); err != nil {
+		if err := resetRemoteRecords(context.Background(), tx, cfg.URL != ""); err != nil {
 			return err
 		}
 	}
