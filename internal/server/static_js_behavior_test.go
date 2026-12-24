@@ -601,6 +601,27 @@ async function toastModalScenario() {
   assert.strictEqual(container.parentNode, body);
   ctx.cmsToast("次の通知", "success");
   assert.ok(texts().includes("次の通知"));
+  // 閉じた直後（開閉の通知が届く前）に出す通知も、足す前に入れ物を見える場所へ移す。閉じたモーダルの中の aria-live は読み上げられない
+  // （画像の選択・ギャラリーの「挿入」は、閉じてから同じ処理の中で知らせる）。
+  const addedIn = [];
+  const append = container.appendChild.bind(container);
+  container.appendChild = (c) => { addedIn.push(container.parentNode); return append(c); };
+  body.appendChild(first);
+  setModal(first, true);
+  first.modal = false;
+  ctx.cmsToast("本文に入れました", "success");
+  assert.strictEqual(addedIn.pop(), body, "the toast must not be added inside a closed modal");
+  // 開いた直後も同じ。
+  second.modal = true;
+  ctx.cmsToast("開いた直後の通知", "success");
+  assert.strictEqual(addedIn.pop(), second, "the toast must be added inside the modal that just opened");
+  setModal(second, false);
+  // 閉じてすぐ外されたモーダルの中に入れ物があっても、通知は失われない。
+  setModal(first, true);
+  first.modal = false;
+  first.remove();
+  assert.ok(ctx.cmsToast("外した直後の通知", "success"), "the toast must not be lost");
+  assert.strictEqual(addedIn.pop(), body);
 }
 
 // ---- admin.js・sorus_common.js・remote_sync.js: 保存した直後の自動の反映 ----
