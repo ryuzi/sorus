@@ -44,6 +44,7 @@
 
       <section>
         <h2 class="mb-3 font-semibold text-neutral-900">{{.T "category_list"}}</h2>
+        {{if $d.Locked}}<p id="category-locked-note" class="mb-3 text-sm text-neutral-600">{{.T "category_locked_note"}}</p>{{end}}
         {{if $d.Categories}}
         <ul class="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">
           {{range $d.Categories}}

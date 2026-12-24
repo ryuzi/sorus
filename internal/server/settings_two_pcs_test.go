@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jmoiron/sqlx"
 	"golang.org/x/net/html"
 
 	"sorus/internal/auth"
@@ -169,7 +170,8 @@ func TestSameCategoryFieldOnTwoPCsAsks(t *testing.T) {
 	expectDirty(t, b, "category")
 }
 
-// 問題3: 設定を反映できない編集者の PC では、公開サーバーにあるカテゴリを変えられず、届かない変更が残らない。
+// 問題3: 設定を反映できない編集者の PC では、公開サーバーにあるカテゴリを変えられず、届かない変更が残らない。変えられない理由は
+// 一覧に出し、ここで追加したカテゴリは記事の公開と一緒に公開サーバーへ届く。
 func TestEditorPCCannotChangeServerCategories(t *testing.T) {
 	t.Parallel()
 	a, admA := newCategoryEnv(t)
@@ -179,9 +181,12 @@ func TestEditorPCCannotChangeServerCategories(t *testing.T) {
 	b.configure("hanako", auth.RoleEditor)
 	syncPC(t, b)
 
+	const note = "公開サーバーにあるカテゴリを変えられるのは管理者だけです。ここで追加したカテゴリは、記事と一緒に公開サーバーへ届きます。"
+	expectNotContains(t, admA.get(categorySettingsPath).Body, note)
 	id := strconv.FormatInt(categoryID(t, b.local.db, "news"), 10)
 	page := admB.get(categorySettingsPath)
 	expectStatus(t, page, http.StatusOK)
+	expectContains(t, page.Body, note)
 	if strings.Contains(page.Body, categorySettingsPath+"/"+id+"/") {
 		t.Error("the category list offers changes that never reach the server")
 	}
@@ -189,6 +194,37 @@ func TestEditorPCCannotChangeServerCategories(t *testing.T) {
 	expectStatus(t, admB.postForm(categorySettingsPath+"/"+id+"/delete", nil), http.StatusForbidden)
 	expectCategories(t, b.local.db, categoryLine("news", "お知らせ", "", "", ""))
 	expectDirty(t, b, "")
+
+	createCategoryOnPC(t, admB, categoryValues("行事", "events", ""))
+	post := savePCArticle(t, b, admB, "", "行事の記事", "event-post", "events", "publish")
+	expectCategories(t, a.remote.db, categoryLine("events", "行事", "", "", ""), categoryLine("news", "お知らせ", "", "", ""))
+	expectArticleCategory(t, a.remote.testEnv, "public server", post, "events")
+}
+
+// この PC で消したカテゴリの名前がほかの PC で変わって反映されていたら、尋ねた画面で公開サーバーの内容を残せる。公開サーバーに
+// 残り、この PC にも戻って、未反映の印は消える。
+func TestKeepingRenamedCategoryThatThisPCDeleted(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	createCategoryOnPC(t, admA, categoryValues("お知らせ", "news", ""))
+	pushToServer(t, admA)
+	b, admB := joinPC(t, a)
+	syncPC(t, b)
+
+	editCategoryOnPC(t, admA, a.local.db, "news", categoryValues("ニュース", "news", ""))
+	pushToServer(t, admA)
+	deleteCategoryOnPC(t, admB, b.local.db, "news")
+	expectDirty(t, b, "category")
+
+	conflicts := pushResult(t, admB, nil, http.StatusConflict).Conflicts
+	if len(conflicts) != 1 || conflicts[0].Local.Text != "削除した" {
+		t.Fatalf("conflicts = %+v, want only the deleted category", conflicts)
+	}
+	pushResult(t, admB, choose(conflicts, conflicts[0].Label), http.StatusOK)
+	expectDirty(t, b, "")
+	for _, db := range []*sqlx.DB{a.remote.db, b.local.db} {
+		expectCategories(t, db, categoryLine("news", "ニュース", "", "", ""))
+	}
 }
 
 // saveSiteStructure はサイト構成の全項目を、画面と同じ検査を通して保存する。
