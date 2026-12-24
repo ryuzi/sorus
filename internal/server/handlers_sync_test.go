@@ -101,10 +101,12 @@ func newSecretSyncAPIPath(t *testing.T) string {
 	return p
 }
 
-// token は sub・role の有効なトークンを発行する。
+// token は sub・role の有効なトークンを発行する。期限は公開サーバーの時計で1時間後（試験で時計を先へ進めていても、
+// 発行した直後に期限切れにならない）。auth は本当の時刻で期限を決めるため、進めた分を有効期間に足す。
 func (e *syncEnv) token(sub string, role auth.Role) string {
 	e.t.Helper()
-	tok, err := auth.IssueToken(e.priv, sub, string(role), time.Hour)
+	ahead := max(time.Until(e.server.now()), 0)
+	tok, err := auth.IssueToken(e.priv, sub, string(role), ahead+time.Hour)
 	if err != nil {
 		e.t.Fatalf("IssueToken: %v", err)
 	}

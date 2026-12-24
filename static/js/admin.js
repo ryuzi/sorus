@@ -12,6 +12,22 @@
   };
   var T = window.sorusT;
 
+  // モーダル（showModal した <dialog>）の外は幕の下になり、押せず読み上げもされない（inert）。placeToasts は通知の入れ物を、
+  // いちばん手前（後から開いたもの）のモーダルの中へ移し、モーダルが無ければ元の場所へ戻す。開くのと閉じるのは open 属性の
+  // 変化で分かる。その知らせは後から届くため、通知を足す直前にも呼ぶ（閉じた直後のモーダルの中に足すと、読み上げられない）。
+  var toastBox = document.getElementById('toast-container');
+  var toastHome = toastBox && toastBox.parentNode;
+  var openModals = []; // 開いた順
+  function placeToasts() {
+    openModals = openModals.filter(function (d) { return d.matches(':modal'); });
+    Array.prototype.forEach.call(document.querySelectorAll('dialog:modal'), function (d) {
+      if (openModals.indexOf(d) < 0) openModals.push(d);
+    });
+    var host = openModals[openModals.length - 1] || toastHome;
+    if (toastBox.parentNode !== host) host.appendChild(toastBox);
+  }
+  if (toastBox) new MutationObserver(placeToasts).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['open'] });
+
   // cmsToast は画面右下にトースト通知を表示する。kind は 'success'、'warn'、'error'、'reflect-error' のいずれか。
   // 'reflect-error' は公開サーバー・公開先への反映の失敗で、見た目は 'error' と同じ。押し直すときに cmsClearReflectErrors で消す
   // （成功した後に、前の失敗の通知が残らないようにする）。
@@ -19,8 +35,7 @@
   // それ以外は3秒で消えるが、マウスを載せている間やフォーカスがある間は消えない。
   // 戻り値のトースト要素の sorusDismiss() で、通知の側から消せる（反映の進み具合の通知を終えるときに使う）。
   window.cmsToast = function (message, kind, action, opts) {
-    var container = document.getElementById('toast-container');
-    if (!container || !message) return null;
+    if (!toastBox || !message) return null;
     var reflectError = kind === 'reflect-error';
     if (reflectError) kind = 'error';
     var sticky = !!(opts && opts.sticky) || kind === 'error' || kind === 'warn' || !!(action && action.label);
@@ -75,7 +90,8 @@
       close.addEventListener('click', dismiss);
       el.appendChild(close);
     }
-    container.appendChild(el);
+    placeToasts();
+    toastBox.appendChild(el);
     requestAnimationFrame(function () { el.classList.remove('is-hidden'); });
     if (!sticky) {
       var arm = function () { clearTimeout(timer); timer = setTimeout(dismiss, 3000); };

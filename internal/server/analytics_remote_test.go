@@ -20,12 +20,14 @@ import (
 )
 
 // analyticsClockBase は試験の間に日付が変わらないよう、日付の変わり目の30分前を過ぎていれば翌日の 0:30 を返す。
-func analyticsClockBase() time.Time {
-	base := time.Now()
-	if j := base.In(jst); j.Hour() == 23 && j.Minute() >= 30 {
+func analyticsClockBase() time.Time { return analyticsClockBaseAt(time.Now()) }
+
+// analyticsClockBaseAt は、本当の時刻が real のときの analyticsClockBase。
+func analyticsClockBaseAt(real time.Time) time.Time {
+	if j := real.In(jst); j.Hour() == 23 && j.Minute() >= 30 {
 		return time.Date(j.Year(), j.Month(), j.Day()+1, 0, 30, 0, 0, jst)
 	}
-	return base
+	return real
 }
 
 func advancingClock(base time.Time) (now func() time.Time, advance func(time.Duration)) {
@@ -219,7 +221,25 @@ func TestRemoteAnalyticsOnDesktopDashboard(t *testing.T) {
 // 読んだ数字は 10 分覚え、そのあいだは公開サーバーに問い合わせない。接続先を変える（参加し直す）と覚えた数字は使わない。
 func TestRemoteAnalyticsCache(t *testing.T) {
 	t.Parallel()
-	now, advance := advancingClock(analyticsClockBase())
+	// 日本時間 23:30 には、試験の時計が本当の時刻より1時間先になる（analyticsClockBaseAt）。招待の期限もその時計で数える。
+	late := time.Date(2026, 1, 1, 23, 30, 0, 0, jst)
+	for _, tc := range []struct {
+		name  string
+		ahead time.Duration // 試験の時計が本当の時刻より先へ進んでいる時間
+	}{
+		{"now", analyticsClockBase().Sub(time.Now())},
+		{"run at 23:30 JST", analyticsClockBaseAt(late).Sub(late)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testRemoteAnalyticsCache(t, time.Now().Add(tc.ahead))
+		})
+	}
+}
+
+func testRemoteAnalyticsCache(t *testing.T, start time.Time) {
+	t.Helper()
+	now, advance := advancingClock(start)
 	e := newAnalyticsRemoteEnv(t, now)
 	if got := todayViews(t, e.pc.get("/admin").Body); got != "50" {
 		t.Fatalf("today views = %s, want 50", got)
