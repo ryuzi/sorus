@@ -827,10 +827,7 @@ func configureFake(t *testing.T, local *testEnv, f *fakeRemote) {
 	if err := local.server.saveRemoteConfig(remoteConfig{URL: f.srv.URL, SyncPath: "/api/sync-fake", Token: tok}); err != nil {
 		t.Fatal(err)
 	}
-	// 設定はもう比べてある PC にする（反映は、まだ比べていなければ先に取り込む）。
-	if err := recordRemoteAIState(t.Context(), local.db, &SyncSiteState{}); err != nil {
-		t.Fatal(err)
-	}
+	local.server.remoteSync.markCompared(remoteJobSettingsPull) // 設定はもう比べてある PC にする。
 }
 
 const fakeOnState = `{"action":"%s","enabled":true,"active":true,"user":"preview","password_set":true,"revision":"r1","site_url":""}`

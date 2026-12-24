@@ -323,14 +323,14 @@ func TestRemoteAndOperationsSeparated(t *testing.T) {
 	expectNone(t, "settings_remote.html", remote, `id="remote-site-access"`, `id="remote-maintenance"`, `remote_pending_panel`, `site_access.js`, `site-access.js`, `remote_maintenance.js`)
 
 	ops := readTemplate(t, "admin", "settings_operations.html")
-	if got := i18n.Translate("ja", "operations_title"); got != "サイト運用（メンテナンス・閲覧制限）" {
+	if got := i18n.Translate("ja", "operations_title"); got != "サイト運用（メンテナンス・閲覧制限・AI 連携）" {
 		t.Errorf("operations_title = %q", got)
 	}
 	expectAll(t, "settings_operations.html", ops,
 		`{{$.T "operations_title"}}`,
 		`id="remote-site-access"`, `data-remote-site-access`, `id="remote-site-access-form"`, `id="remote_access_enabled"`,
 		`id="remote-maintenance"`, `data-remote-maintenance`, `id="remote-maintenance-toggle"`, `id="remote-maintenance-local-form"`,
-		`{{asset "js/remote_site_access.js"}}`, `js/remote_maintenance.js`,
+		`{{asset "js/remote_site_access.js"}}`, `js/remote_maintenance.js`, `id="remote-ai"`, `js/remote_ai.js`,
 		`静的サイト公開`, `href="/admin/settings/remote"`,
 	)
 }

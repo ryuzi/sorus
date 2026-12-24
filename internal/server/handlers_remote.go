@@ -134,6 +134,8 @@ func (s *Server) registerRemoteRoutes(authed *echo.Group) {
 	authed.GET("/remote/site-access", s.handleRemoteSiteAccess, adminOnly)
 	authed.POST("/remote/site-access", s.handleRemoteSiteAccessSave, adminOnly)
 	// 公開サーバーのメンテナンス表示の確認・切り替えも、ローカルの管理者が admin のトークンで行う。
+	authed.GET("/remote/ai", s.handleRemoteAI, adminOnly)
+	authed.POST("/remote/ai", s.handleRemoteAI, adminOnly)
 	authed.GET("/remote/maintenance", s.handleRemoteMaintenance, adminOnly)
 	authed.POST("/remote/maintenance", s.handleRemoteMaintenanceSave, adminOnly)
 	authed.POST("/remote/maintenance/page", s.handleRemoteMaintenancePage, adminOnly)
@@ -1164,7 +1166,7 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 }
 
 // saveRemoteConfig は接続の設定を保存する。接続先（URL）が変わったとき（接続をやめたときを含む）は、前の接続先に
-// 対して記録していた未反映の記事、AI アプリの連携の取り消し、AI 機能の状態と、この PC の編集中の印の記録も消し、公開サーバーと
+// 対して記録していた未反映の記事と、この PC の編集中の印の記録も消し、公開サーバーと
 // 最後にそろった設定・カテゴリ・画像の記録を、つないだばかりの状態に戻す（接続をやめたときは空にする）。
 func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	s.remoteDirtyMu.Lock()
@@ -1177,8 +1179,7 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 	}
 	defer tx.Rollback()
 	if changed || cfg.URL == "" {
-		if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?, ?, ?, ?)`, remoteSettingDirtyArticles, remoteSettingCheckouts,
-			remoteSettingRevokeMCP, remoteSettingAIState); err != nil {
+		if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?, ?)`, remoteSettingDirtyArticles, remoteSettingCheckouts); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM remote_settings`); err != nil {
@@ -1218,7 +1219,7 @@ func (s *Server) saveRemoteConfig(cfg remoteConfig) error {
 // 未反映に数えるのは、いまの利用者がいまの招待で送れるものだけ（remoteSender）。バナーに出たものは、必ずその場のボタンで送れる。
 
 const (
-	// remoteDirtyGeneral は基本設定（サイト名・説明・公開サイトの URL・「ほかのサイトやアプリで使う」・AI 機能の ON/OFF など）。
+	// remoteDirtyGeneral は基本設定（サイト名・説明・公開サイトの URL・「ほかのサイトやアプリで使う」など）。
 	remoteDirtyGeneral = "general"
 	// remoteDirtyCategory はカテゴリ（名前・スラッグ・説明・削除）。
 	remoteDirtyCategory = "category"
@@ -1287,9 +1288,7 @@ func (s *Server) remoteDirty(ctx context.Context) []string {
 	return kinds
 }
 
-// unsentKinds は、公開サーバーと比べた記録から分かる未反映の種類と、まだ比べていないものがあるか unchecked を返す。設定とカテゴリは、
-// 公開サーバーの状態を受け取るたびに残す記録（remoteAIStateSaved）が無ければ、画像は、公開サーバーにあるかの記録（on_server）が無ければ、
-// まだ比べていない。どちらも、つないだときと前の版から上げたときに無くなる。
+// unsentKinds は、公開サーバーと比べた記録から分かる未反映の種類と、まだ比べていないものがあるか unchecked を返す。
 func (s *Server) unsentKinds(ctx context.Context) (kinds []string, unchecked bool) {
 	cfg := s.loadRemoteConfig()
 	if !cfg.connected() {
@@ -1299,17 +1298,8 @@ func (s *Server) unsentKinds(ctx context.Context) (kinds []string, unchecked boo
 	if err != nil {
 		s.echo.Logger.Warnf("remote: compare settings: %v", err)
 	}
-	kinds = pending.kinds()
 	unusable := s.inviteUnusable(cfg)
-	if s.remoteAIStateSaved() == nil {
-		unchecked = len(kinds) > 0
-		if !unusable {
-			kinds = nil
-		}
-	}
-	if s.remoteRevokeMCPPending() && !slices.Contains(kinds, remoteDirtyGeneral) {
-		kinds = append([]string{remoteDirtyGeneral}, kinds...)
-	}
+	kinds, unchecked = pending.kinds(unusable || s.remoteSync.hasCompared(remoteJobSettingsPull))
 	media := false
 	for _, ch := range pending.media {
 		id, _, _ := parseConflictKey(conflictMedia, ch.Key)

@@ -538,7 +538,7 @@ func TestCategorySyncReachesWriterPC(t *testing.T) {
 }
 
 // 接続をやめてつなぎ直した PC は、その間に公開サーバーで消したカテゴリを復活させない。先に同期しても反映しても同じで、公開サーバーに
-// あった記事は未分類へ移る。この PC だけの記事が入っていれば、別の新しいカテゴリとして残り、反映すると届く（反映は、先に比べてから送る）。
+// あった記事は未分類へ移る。この PC だけの記事が入っていれば、別の新しいカテゴリとして残り、反映すると届く。
 func TestCategorySyncReconnectedPCKeepsCategoryDeleted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -573,9 +573,7 @@ func TestCategorySyncReconnectedPCKeepsCategoryDeleted(t *testing.T) {
 			} else {
 				pushToServer(t, admB)
 			}
-			if tc.syncFirst || !tc.drafts {
-				expectCategories(t, a.remote.db)
-			}
+			expectCategories(t, a.remote.db)
 			expectArticleCategory(t, b.local, "PC B", id, "uncategorized")
 			expectInSync(t, b, id)
 			if !tc.drafts {
@@ -584,10 +582,8 @@ func TestCategorySyncReconnectedPCKeepsCategoryDeleted(t *testing.T) {
 				return
 			}
 			expectArticleCategory(t, b.local, "PC B", draft, "news")
-			if tc.syncFirst {
-				expectDirty(t, b, "category")
-				pushToServer(t, admB)
-			}
+			expectDirty(t, b, "category")
+			pushToServer(t, admB)
 			expectDirty(t, b, "")
 			syncPC(t, a)
 			for _, db := range []*sqlx.DB{a.remote.db, a.local.db, b.local.db} {
@@ -788,13 +784,7 @@ func TestAnswerOfPreviousServerIsNotRecorded(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e, adm := newCategoryEnv(t)
-			if err := upsertSetting(e.remote.db, settingAIEnabled, "0"); err != nil {
-				t.Fatal(err)
-			}
 			if err := upsertSetting(e.remote.db, "copyright", "(c) 前の公開サーバー"); err != nil {
-				t.Fatal(err)
-			}
-			if err := e.local.server.setRemoteRevokeMCPPending(true); err != nil {
 				t.Fatal(err)
 			}
 			next, called := newSyncEnv(t), false
@@ -804,7 +794,7 @@ func TestAnswerOfPreviousServerIsNotRecorded(t *testing.T) {
 				}
 				called = true
 				cfg := remoteConfig{URL: next.srv.URL, SyncPath: next.server.cfg.SyncAPIPath, Token: next.token("root", auth.RoleAdmin)}
-				if err := errors.Join(e.local.server.saveRemoteConfig(cfg), e.local.server.setRemoteRevokeMCPPending(true)); err != nil {
+				if err := e.local.server.saveRemoteConfig(cfg); err != nil {
 					t.Error(err)
 				}
 			})
@@ -820,11 +810,8 @@ func TestAnswerOfPreviousServerIsNotRecorded(t *testing.T) {
 			if !called {
 				t.Fatalf("no %s request", tc.action)
 			}
-			if st := e.local.server.remoteAIStateSaved(); st != nil {
-				t.Errorf("AI state of the new server = %+v, want unknown", *st)
-			}
-			if !e.local.server.remoteRevokeMCPPending() {
-				t.Error("the request to revoke the AI apps on the new server is gone")
+			if e.local.server.remoteSync.hasCompared(remoteJobSettingsPull) {
+				t.Error("the answer of the previous server counts as compared with the new one")
 			}
 			if n := e.local.countRows(`SELECT COUNT(*) FROM remote_settings`); n != 0 {
 				t.Errorf("%d settings are recorded for the new server", n)

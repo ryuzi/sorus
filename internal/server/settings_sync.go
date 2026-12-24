@@ -138,7 +138,7 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 	if in == nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "settings を指定してください")
 	}
-	if !auth.CanSyncSettings(claims.Role) && (len(in.Changes) > 0 || len(in.CategoryChanges) > 0 || in.RevokeAllMCP) {
+	if !auth.CanSyncSettings(claims.Role) && (len(in.Changes) > 0 || len(in.CategoryChanges) > 0) {
 		return echo.NewHTTPError(http.StatusForbidden, fmt.Sprintf("このトークン（%s）には %s の設定とカテゴリを変える権限がありません", claims.Role, req.Action))
 	}
 	ctx := c.Request().Context()
@@ -271,19 +271,13 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 			return fmt.Errorf("server: sync settings: media: %w", err)
 		}
 	}
-	var revokedTokens, revokedApps int
-	if in.RevokeAllMCP {
-		if revokedTokens, revokedApps, err = revokeAllMCPAccess(ctx, tx, s.now()); err != nil {
-			return fmt.Errorf("server: sync settings: %w", err)
-		}
-	}
 	placed := staged != nil && themeID(applied[settingTheme]) == staged.Theme.ID
 	if placed {
 		if err := s.commitSyncTheme(c.Logger(), staged); err != nil {
 			return err
 		}
 	}
-	res := SyncSettingsResponse{Action: SyncActionSyncSettings, Received: check.received, RevokedMCPTokens: revokedTokens, RevokedOAuthApps: revokedApps}
+	res := SyncSettingsResponse{Action: SyncActionSyncSettings, Received: check.received}
 	if res.State, err = s.siteState(ctx, tx, claims, req.KnownCategories, nil); err == nil {
 		res.Media, err = mediaState(ctx, tx, changedMediaIDs(media))
 	}
@@ -298,9 +292,6 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 		return fmt.Errorf("server: sync settings: %w", err)
 	}
 	s.reloadSiteInfo()
-	if in.RevokeAllMCP {
-		c.Logger().Infof("sync api: revoked %d MCP tokens and %d OAuth app connections", revokedTokens, revokedApps)
-	}
 	if len(applied) > 0 || len(categories) > 0 || len(edits) > 0 {
 		// 公開サイトの表示（サイト名・テーマ・メニュー・フォトギャラリーなど）が変わったことを、ほかのサイトに知らせる。
 		s.scheduleSiteChangedHook()

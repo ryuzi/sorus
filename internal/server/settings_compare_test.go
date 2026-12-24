@@ -56,20 +56,20 @@ func TestSettingsFirstChangeAfterComparingIsNotAsked(t *testing.T) {
 	expectDirty(t, e, "")
 }
 
-// 新しい公開サーバーへ初めてつなぐ PC には、AI 機能の OFF が参加と同時に届いても、反映より先に記事が公開されても、尋ねない。
+// 新しい公開サーバーへ初めてつなぐ人には、反映より先に記事が公開されても、尋ねずに届ける。
 func TestSettingsJoinNewServerAsksNothing(t *testing.T) {
 	t.Parallel()
 	e := newRemoteEnv(t)
-	upgradeSite(t, e.local, remoteConfig{}, "site_name", "学校", "copyright", "(c) 学校", settingMultilingualEnabled, "0", settingAIEnabled, "0",
+	upgradeSite(t, e.local, remoteConfig{}, "site_name", "学校", "copyright", "(c) 学校", settingMultilingualEnabled, "0",
 		"base_url", "https://school.example.jp", "theme", "magazine", settingFrontPage, "about", settingFrontSections, `[{"type":"hero"}]`)
 	adm := e.local.loggedIn(admin)
 	code, err := EncodeInviteCode(e.remote.srv.URL+e.remote.server.cfg.SyncAPIPath, e.remote.token("root", auth.RoleAdmin))
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectRedirect(t, adm.postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}}), "/admin/settings/remote?flash=remote_joined_ai_off")
+	expectRedirect(t, adm.postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}}), "/admin/settings/remote?flash=remote_joined")
 	e.local.server.WaitForMediaSync(t.Context())
-	expectSettings(t, "server after joining", e.remote.testEnv, map[string]string{settingAIEnabled: "0", "site_name": "(未設定)"})
+	expectSettings(t, "server after joining", e.remote.testEnv, map[string]string{"site_name": "(未設定)"})
 	seedEnglishArticle(t, e.remote.testEnv)
 	syncPC(t, e)
 	expectDirty(t, e, "general,theme,structure")

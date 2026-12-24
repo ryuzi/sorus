@@ -13,7 +13,7 @@ import (
 	"sorus/internal/i18n"
 )
 
-// PC から、接続した公開サーバーの設定（閲覧制限・メンテナンス表示）を確認・変更する仕組みの共通部分。設定ごとの違いは
+// PC から、接続した公開サーバーの設定（閲覧制限・メンテナンス表示・AI 連携）を確認・変更する仕組みの共通部分。設定ごとの違いは
 // remoteSetting（失敗の伝え方）と各ファイル（PC 側 handlers_remote_site_access.go・handlers_remote_maintenance.go、
 // 公開サーバー側 handlers_sync_site_access.go・maintenance.go）。独自テーマは「公開サーバーへ反映する」（sync_settings）
 // で送る。PC と公開サーバーは同じ版で動かすため、古い版向けの見分け方は持たない。

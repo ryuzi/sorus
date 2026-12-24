@@ -139,9 +139,7 @@ func TestPublishSummaryAllStates(t *testing.T) {
 		if err := s.saveRemoteConfig(remoteConfig{URL: "https://pub.example.jp", Token: adminToken}); err != nil {
 			t.Fatal(err)
 		}
-		if err := recordRemoteAIState(t.Context(), s.db, &SyncSiteState{}); err != nil {
-			t.Fatal(err)
-		}
+		s.remoteSync.markCompared(remoteJobSettingsPull)
 	}
 	// reflected は、いま反映が済んで未反映の変更が無い状態にする。
 	reflected := func(t *testing.T, s *Server, cfg publishConfig) {

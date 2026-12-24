@@ -43,8 +43,6 @@ type siteSetting struct {
 	initial string
 	// secret は値を画面・ログ・重なりの応答に出さず、設定を反映できる招待にだけ返す項目か。
 	secret bool
-	// pushOnly はこの PC で変えたときだけ公開サーバーへ送り、公開サーバーからは取り込まない項目か（PC ごとの使い方でもあるもの）。
-	pushOnly bool
 	// shown は、値を変えると読者の見るものが変わるのはどこか。静的サイトの「まだ反映していない変更」を決める（staticChangesPending）。
 	shown settingShown
 }
@@ -71,7 +69,6 @@ var siteSettings = []siteSetting{
 	{key: settingOGImageDesign, kind: remoteDirtyGeneral, label: "settings_general_og_design", initial: social.DesignClean, shown: shownEverywhere},
 	{key: "copyright", kind: remoteDirtyGeneral, label: "settings_general_copyright_notice", shown: shownEverywhere},
 	{key: "analytics_tag", kind: remoteDirtyGeneral, label: "analytics_tag_label", shown: shownInPages},
-	{key: settingAIEnabled, kind: remoteDirtyGeneral, label: "settings_ai_enabled", initial: "1", pushOnly: true},
 	{key: settingDeployHookURL, kind: remoteDirtyGeneral, label: "headless_hook_url", secret: true},
 	// URL の値は読者に見えない。ほかのサイトが表示するかどうかの切り替えは、readerContent が数える。
 	{key: settingExternalSiteURL, kind: remoteDirtyGeneral, label: "headless_external_site"},
@@ -126,7 +123,7 @@ func normalizeSiteSetting(key, value string) (string, error) {
 			return "", &settingError{key: "settings_err_base_url"}
 		}
 		return site, nil
-	case settingShowAuthor, settingMultilingualEnabled, settingAIEnabled:
+	case settingShowAuthor, settingMultilingualEnabled:
 		if parseSettingBool(value, false) {
 			return "1", nil
 		}
@@ -197,12 +194,7 @@ func (e *settingError) text(lang string) string {
 // この PC の中を指す・空の公開サイトの URL（公開サーバーでは使えない）は、設定していないものとして扱う（画像のファイルだけが無くなっても、
 // もう一方の sorus にあれば元に戻る）。
 func (s *Server) readSiteSettings(ctx context.Context, q sqlx.QueryerContext) (map[string]string, error) {
-	values, err := s.selectSiteSettings(ctx, q, "settings")
-	if err == nil && !s.cfg.PublicOnly && s.aiEnvForcedOff() {
-		// 環境変数で AI 機能を止めた PC は、OFF にした PC と同じに扱う（公開サーバーは、保存した値と別に AIForcedOff で伝える）。
-		values[settingAIEnabled] = "0"
-	}
-	return values, err
+	return s.selectSiteSettings(ctx, q, "settings")
 }
 
 func (s *Server) selectSiteSettings(ctx context.Context, q sqlx.QueryerContext, table string) (map[string]string, error) {
@@ -470,7 +462,7 @@ func (s *Server) siteState(ctx context.Context, q sqlx.QueryerContext, claims *a
 	if err != nil {
 		return nil, err
 	}
-	return &SyncSiteState{Settings: settings, Categories: *categories, AIForcedOff: s.aiEnvForcedOff()}, nil
+	return &SyncSiteState{Settings: settings, Categories: *categories}, nil
 }
 
 // decidedSettings は、公開サーバーでだれかが決めた設定の値（環境変数で決めたサイト名・説明・URL を含む）を返す。

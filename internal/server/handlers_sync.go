@@ -95,6 +95,8 @@ var syncPermissions = map[string]func(auth.Role) bool{
 	// 公開サーバーのメンテナンス表示の確認と切り替えも、基本設定と同じく管理者だけ。
 	SyncActionGetMaintenance: auth.CanSyncSettings,
 	SyncActionSetMaintenance: auth.CanSyncSettings,
+	SyncActionGetAI:          auth.CanSyncSettings,
+	SyncActionSetAI:          auth.CanSyncSettings,
 	// フォトギャラリーに使う画像の記録の追加・更新（handlers_sync_media.go）は公開サイトをすぐに変えるため、公開と同じ立場に限る。
 	SyncActionSyncMedia: auth.CanPublish,
 	// 記事の添付資料（PDF など）の受け取り（handlers_sync_attachments.go）も、公開サイトの記事をすぐに変えるため公開と同じ立場に限る。
@@ -269,6 +271,8 @@ func (s *Server) syncHandler(pubKey ed25519.PublicKey) echo.HandlerFunc {
 			return s.syncGetMaintenance(c)
 		case SyncActionSetMaintenance:
 			return s.syncSetMaintenance(c, req)
+		case SyncActionGetAI, SyncActionSetAI:
+			return s.syncAI(c, req)
 		case SyncActionSyncMedia:
 			return s.syncMedia(c, claims, req)
 		case SyncActionSyncAttachments:

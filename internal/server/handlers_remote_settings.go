@@ -36,9 +36,8 @@ type settingsPushChoice struct {
 // いない・分からない）を含める。何も届いていなければ（届け先の無い変更だけだった・どれも公開サーバーの内容を選んだ）空。
 type settingsPushResult struct {
 	status int
-	// arrived は、公開サーバーに届いた変更の種類（remoteDirtyGeneral など）。note は、その後に続ける AI 機能の結果。
+	// arrived は、公開サーバーに届いた変更の種類（remoteDirtyGeneral など）。
 	arrived []string
-	note    string
 	// theme は、ファイルといっしょに届いた独自テーマの名前（無ければ空）。
 	theme         string
 	Message       string                    `json:"message"`
@@ -73,7 +72,7 @@ func (r *settingsPushResult) arrivedMessage(lang string) string {
 	if len(labels) == 0 {
 		return ""
 	}
-	return i18n.Translate(lang, "remote_push_done", strings.Join(labels, i18n.Translate(lang, "remote_dirty_separator"))) + r.note
+	return i18n.Translate(lang, "remote_push_done", strings.Join(labels, i18n.Translate(lang, "remote_dirty_separator")))
 }
 
 // handleRemoteSettingsPush は、この PC で変えたもの（設定・カテゴリ、フォトギャラリーの画像、公開サーバーに届いていない記事）のうち、
@@ -136,7 +135,7 @@ func (s *Server) pushRemoteChanges(c echo.Context, cfg remoteConfig, sender remo
 	}
 	changes := &SyncSettings{MediaChanges: pending.media}
 	if sender.Settings {
-		changes.Changes, changes.CategoryChanges, changes.RevokeAllMCP = pending.settings, pending.categories, s.remoteRevokeMCPPending()
+		changes.Changes, changes.CategoryChanges = pending.settings, pending.categories
 	}
 	for _, choice := range choices {
 		if mine, ok := pending.value(choice.Key); ok && s.settingToken(choice.Key, mine, true) == choice.Mine {
@@ -238,20 +237,12 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, pending re
 		}
 	}
 	done := &settingsPushResult{status: http.StatusOK}
-	if settings.RevokeAllMCP {
-		done.arrived = append(done.arrived, remoteDirtyGeneral) // 未反映のときと同じ種類にする（remoteDirty）。
-	}
 	for _, key := range out.Received {
 		done.arrived = append(done.arrived, changeKind(key))
 	}
 	if settings.ThemePackage != nil && slices.Contains(out.Received, settingTheme) {
 		done.theme = themeLabel
 	}
-	var ai *SyncSettingChange
-	if slices.Contains(out.Received, settingAIEnabled) {
-		ai = findChange(settings.Changes, settingAIEnabled)
-	}
-	done.note = remoteAIResultNote(out, ai, settings.RevokeAllMCP)
 	return done, nil
 }
 
@@ -479,7 +470,7 @@ func (s *Server) settingConflictView(ctx context.Context, lang string, view *set
 // settingSummary は、決まった選択肢・サイト構成の項目 item の値 value を、短い要約にする。文字の項目は text のまま返す。
 func (s *Server) settingSummary(ctx context.Context, lang string, item siteSetting, value, text string) string {
 	switch item.key {
-	case settingShowAuthor, settingMultilingualEnabled, settingAIEnabled:
+	case settingShowAuthor, settingMultilingualEnabled:
 		return conflictSwitch(lang, value == "1")
 	case settingShowFrontCardImages, settingShowArticleCardImages, settingShowRelatedCardImages:
 		return conflictSwitch(lang, value == "true")

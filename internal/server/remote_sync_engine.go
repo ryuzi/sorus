@@ -73,6 +73,8 @@ type remoteSyncState struct {
 	idle chan struct{}
 	// pulledAt は、画面を開いたときの取り込み（startRemotePull）を最後に始めた時刻（取り込みの名前ごと）。
 	pulledAt map[string]time.Time
+	// compared は、公開サーバーの今の状態を受け取って比べ終えたか（取り込みの名前ごと。forgetPulls で忘れる）。
+	compared map[string]bool
 }
 
 // remoteJob はバックグラウンドの取り込み1つ。key は同じ取り込みを重ねないための名前（remoteFileJobKey など）、done は終わったときに閉じる。
@@ -198,13 +200,28 @@ func (st *remoteSyncState) pulled(key string) bool {
 	return ok
 }
 
+func (st *remoteSyncState) hasCompared(key string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.compared[key]
+}
+
+func (st *remoteSyncState) markCompared(key string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.compared == nil {
+		st.compared = make(map[string]bool)
+	}
+	st.compared[key] = true
+}
+
 // forgetPulls は、設定と画像の一覧の取り込みを始めたことを忘れる。接続が変わった・バックアップを戻したら、前の接続の取り込みがまだ動いて
 // いても、その終わりを待つ代わりに、間隔を空けずに確かめ直す（前の接続の応答は使わない。errRemoteChanged）。ほかの取り込み（添付・
 // ファイルの取得など）は、同じものを重ねて動かさないよう、終わるまで覚えておく。
 func (st *remoteSyncState) forgetPulls() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.pulledAt = nil
+	st.pulledAt, st.compared = nil, nil
 	delete(st.inflight, remoteJobSettingsPull)
 	delete(st.inflight, remoteJobMediaPull)
 }

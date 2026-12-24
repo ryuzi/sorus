@@ -551,23 +551,6 @@ func TestUnchangedSettingsScreensSaveNothing(t *testing.T) {
 	}
 }
 
-// AI 機能の ON/OFF は PC ごとの使い方でもあるため、ほかの PC には取り込まない。この PC で変えたときだけ公開サーバーへ送る。
-func TestAIEnabledIsNotReceivedByOtherPCs(t *testing.T) {
-	t.Parallel()
-	a, admA := newCategoryEnv(t)
-	b, admB := joinPC(t, a)
-	expectStatus(t, admA.postForm("/admin/settings/ai-integrations", url.Values{"ai_enabled": {"0"}}), http.StatusSeeOther)
-	expectDirty(t, a, "general")
-	pushToServer(t, admA)
-	syncPC(t, b)
-	expectSettings(t, "server", a.remote.testEnv, map[string]string{settingAIEnabled: "0"})
-	expectSettings(t, "PC B", b.local, map[string]string{settingAIEnabled: "(未設定)"})
-	expectDirty(t, b, "")
-	changeSetting(t, b.local.server, "copyright", "(c) B")
-	pushToServer(t, admB)
-	expectSettings(t, "server after B pushed", a.remote.testEnv, map[string]string{settingAIEnabled: "0", "copyright": "(c) B"})
-}
-
 // upgradeSite は env を、設定が rows（「キー, 値」の並び）の、前の版（v23 の DB。設定の表は v0.25.0 と同じ）から上げた sorus にする。cfg があれば、前の版の
 // うちから、その公開サーバーにつないでいる。画像は env にあるものを、そのまま持つ。
 func upgradeSite(t *testing.T, env *testEnv, cfg remoteConfig, rows ...string) {
@@ -702,7 +685,7 @@ func TestSettingsUpgradeIgnoresEveryDefault(t *testing.T) {
 	t.Parallel()
 	defaults := map[string]string{
 		"site_name": DefaultSiteName, settingMultilingualEnabled: "0", "site_name_en": "", settingShowAuthor: "0", "site_description": "", "site_description_en": "",
-		"base_url": "", settingFavicon: "", settingSiteOGImage: "", settingOGImageDesign: "clean", "copyright": "", "analytics_tag": "", settingAIEnabled: "1",
+		"base_url": "", settingFavicon: "", settingSiteOGImage: "", settingOGImageDesign: "clean", "copyright": "", "analytics_tag": "",
 		settingDeployHookURL: "", settingExternalSiteURL: "", settingTheme: "", settingShowFrontCardImages: "false", settingShowArticleCardImages: "true",
 		settingShowRelatedCardImages: "true", settingSiteMenu: "[]", settingSiteFooterMenu: "[]", settingFrontPage: "", settingFrontSections: `[{"type":"article_list"}]`,
 	}
@@ -727,8 +710,8 @@ func TestSettingsUpgradeIgnoresEveryDefault(t *testing.T) {
 			t.Errorf("%s = %q is unsent, though nobody set it", ch.Key, ch.Value)
 		}
 	}
-	// その後に公開サーバーで決めた値は、尋ねずに受け取る（AI 機能の ON/OFF は受け取らない）。
-	saveSettings(t, e.remote.testEnv, map[string]string{"site_name": "公開中の名前", settingShowAuthor: "1", settingShowArticleCardImages: "false", settingAIEnabled: "0"})
+	// その後に公開サーバーで決めた値は、尋ねずに受け取る。
+	saveSettings(t, e.remote.testEnv, map[string]string{"site_name": "公開中の名前", settingShowAuthor: "1", settingShowArticleCardImages: "false"})
 	syncPC(t, e)
 	expectSettings(t, "PC", e.local, map[string]string{"site_name": "公開中の名前", settingShowAuthor: "1", settingShowArticleCardImages: "false"})
 	pushToServer(t, e.local.loggedIn(admin))

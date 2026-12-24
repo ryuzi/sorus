@@ -14,7 +14,7 @@ func TestMigrateV25KeepsEveryRowAndRecordsNothing(t *testing.T) {
 	kept := []string{"ai_enabled=1", "base_url=", "front_sections=[]", "multilingual_enabled=0", "remote_server_url=https://pub.example.jp", "show_author=0",
 		"site_menu=[]", "site_name=pub.example.jp", "theme=docs"}
 	for _, marks := range []string{"", `["general","media"]`, `["general"`} {
-		db := settingsAtV24(t, append(slices.Clone(kept), "remote_dirty_settings="+marks, `remote_ai_state={"enabled":true}`))
+		db := settingsAtV24(t, append(slices.Clone(kept), "remote_dirty_settings="+marks, `remote_ai_state={"enabled":true}`, "remote_revoke_mcp_pending=1"))
 		if err := MigrateTo(db, 25); err != nil {
 			t.Fatalf("Migrate v24 -> v25: %v", err)
 		}

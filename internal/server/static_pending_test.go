@@ -39,7 +39,7 @@ func changedSettings(t *testing.T, env *testEnv) map[string]string {
 		"base_url": "https://changed.example.org", "copyright": "変えた表記", "analytics_tag": `<script src="https://stats.example.org/changed.js"></script>`,
 		settingMultilingualEnabled: "0", settingShowAuthor: "0",
 		settingFavicon: image(settingFavicon), settingSiteOGImage: image(settingSiteOGImage), settingOGImageDesign: "rich",
-		settingAIEnabled: "0", settingDeployHookURL: "https://hook.example.org/changed", settingExternalSiteURL: "https://other-readers.example.org",
+		settingDeployHookURL: "https://hook.example.org/changed", settingExternalSiteURL: "https://other-readers.example.org",
 		settingTheme: "magazine", settingShowFrontCardImages: "true", settingShowArticleCardImages: "false", settingShowRelatedCardImages: "false",
 		settingSiteMenu:       `[{"type":"page","target":"contact","label":"変えたメニュー"}]`,
 		settingSiteFooterMenu: `[{"type":"page","target":"about","label":"変えたフッター"}]`,

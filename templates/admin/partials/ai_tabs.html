@@ -1,5 +1,5 @@
 {{define "ai_tabs"}}{{$sw := .AISwitch}}
-{{/* AI 設定の共通スイッチとタブ。管理者には公開サーバーへの反映状況も表示する。 */}}
+{{/* AI 設定の共通スイッチとタブ。スイッチはこの PC だけに効く（公開サーバーの AI 連携は「サイト運用」）。 */}}
 <div class="mb-5">
   <h1 id="ai-section-title" class="text-xl font-bold text-neutral-900">{{.T "settings_nav_ai_section"}}</h1>
 </div>
@@ -10,7 +10,7 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <fieldset class="min-w-0">
       <legend class="sr-only">{{$.T "settings_ai_enabled"}}</legend>
-      {{/* 画面には「AI機能を使う」と、効く範囲（この PC と公開サーバー）の1行だけを出し、止まるものと消えないものは ? にまとめる。 */}}
+      {{/* 画面には「AI機能を使う」と、効く範囲（この PC だけ）の1行だけを出し、止まるものと消えないものは ? にまとめる。 */}}
       <div class="flex items-center">
       {{if $.AIForcedOffByEnv}}
       <label for="ai-int-enabled" class="flex cursor-not-allowed items-center gap-3">
@@ -27,7 +27,7 @@
       {{end}}
       <span class="help-tip"><button type="button" class="help-tip-btn" aria-expanded="false" aria-label="{{$.T "help_show"}}">?</button><span class="help-tip-pop" id="ai-int-desc" hidden><span>{{$.T "ai_int_toggle_desc"}}</span><span>{{$.T "settings_ai_enabled_keep"}}</span></span></span>
       </div>
-      {{if or (not .RemoteConnected) .RemoteCanPush}}<p class="mt-1 pl-8 text-sm text-neutral-600">{{$.T "ai_int_toggle_scope"}}</p>{{end}}
+      <p class="mt-1 pl-8 text-sm text-neutral-600">{{$.T "ai_int_toggle_scope"}}{{if .RemoteSwitch}} <a id="ai-int-remote-link" href="/admin/settings/operations#remote-ai" class="underline">{{$.T "ai_int_remote_link"}}</a>{{end}}</p>
     </fieldset>
     {{if not $.AIForcedOffByEnv}}
     <button type="submit" id="ai-int-save" class="btn btn-primary btn-md" data-confirm="{{$.T "ai_int_off_confirm"}}" data-confirm-title="{{$.T "ai_int_off_title"}}" data-confirm-ok="{{$.T "ai_int_save"}}">{{$.T "ai_int_save"}}</button>
@@ -48,23 +48,6 @@
   </div>
   {{end}}
 </form>
-{{if $.AtPath "/admin/settings/ai"}}
-<section id="ai-int-remote" class="mt-4 rounded-xl border border-neutral-200 bg-white px-6 py-4 shadow-sm" aria-labelledby="ai-int-remote-title">
-  <h2 id="ai-int-remote-title" class="text-sm font-semibold text-neutral-900">{{$.T "ai_int_remote_title"}}{{if .RemoteConnected}} <span class="ml-1 break-all text-xs font-normal text-neutral-500">{{.RemoteHost}}</span>{{end}}</h2>
-  {{if not .RemoteConnected}}
-  <p id="ai-int-remote-state" data-remote-ai="none" class="mt-1 text-sm text-neutral-600">{{$.T "ai_int_remote_none"}}</p>
-  {{else if .RemoteMatches}}
-  <p id="ai-int-remote-state" data-remote-ai="synced" class="notice notice-success mt-2">{{if .RemoteState.Enabled}}{{$.T "ai_int_remote_synced_on"}}{{else if .RemoteState.ForcedOff}}{{$.T "ai_int_remote_forced"}}{{else}}{{$.T "ai_int_remote_synced_off"}}{{end}}</p>
-  {{else if and (not .RemoteState) (not .RemoteDirty) (not .RevokePending)}}
-  <p id="ai-int-remote-state" data-remote-ai="unknown" class="notice notice-info mt-2">{{$.T "ai_int_remote_unknown"}}</p>
-  {{else if and .RemoteState (not .RemoteDirty) (not .RevokePending)}}
-  {{/* AI 機能の ON/OFF は PC ごとに決めるため、公開サーバーと違っていてもこの PC の設定は変えない。 */}}
-  <p id="ai-int-remote-state" data-remote-ai="differs" class="notice notice-info mt-2">{{if .RemoteState.Enabled}}{{$.T "ai_int_remote_differs_on"}}{{else}}{{$.T "ai_int_remote_differs_off"}}{{end}}{{if .RemoteCanPush}} {{$.T "ai_int_remote_differs_push"}}{{end}}</p>
-  {{else}}
-  <p id="ai-int-remote-state" data-remote-ai="pending" class="notice notice-warn mt-2">{{$.T "ai_int_remote_pending"}}</p>
-  {{end}}
-</section>
-{{end}}
 <script src="{{asset "js/ai_tabs.js"}}"></script>
 {{end}}
 {{if .AIEnabled}}

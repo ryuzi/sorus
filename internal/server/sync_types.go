@@ -119,6 +119,9 @@ const (
 	// 表示中の画面を更新し、ON/OFF は変えない。sync_settings（テーマを含む基本設定の反映）や set_site_access
 	// では変わらない。応答に page が無ければ読み取れない（結果不明）として扱う。
 	SyncActionSetMaintenance = "set_maintenance"
+	// SyncActionGetAI は公開サーバーの AI 連携の状態を返し、SyncActionSetAI は AIEnabled に切り替える（admin のみ）。
+	SyncActionGetAI = "get_ai"
+	SyncActionSetAI = "set_ai"
 	// SyncActionSyncMedia は、公開サイトのフォトギャラリー（トップページのギャラリー・本文の :::gallery）に要るのに公開サーバーに無い
 	// 画像の記録（media の行）と画像ファイルを受け取り、同じ ID で登録する（editor, admin）。ギャラリーはタグで media を引くため、記事の
 	// 添付画像の転送だけでは表示されない。すでにある画像と、公開サーバーで消した画像の記録は変えず、いまの状態を返す（説明の変更は
@@ -274,6 +277,8 @@ type SyncRequest struct {
 	SiteAccess *SyncSiteAccessUpdate `json:"site_access,omitempty"`
 	// Maintenance は set_maintenance で指定するメンテナンス表示の状態。
 	Maintenance *SyncMaintenanceUpdate `json:"maintenance,omitempty"`
+	// AIEnabled は set_ai で指定する、公開サーバーで AI 連携を使うか。
+	AIEnabled *bool `json:"ai_enabled,omitempty"`
 	// MCP は MCP 連携の操作（mcp_issue_token・mcp_revoke_token・mcp_revoke_oauth_app）の内容（handlers_sync_mcp.go）。
 	MCP *SyncMCPRequest `json:"mcp,omitempty"`
 	// Media は sync_media で登録するメディアライブラリの画像の記録（maxSyncMediaItems 件まで）。画像ファイルは Images に付ける。
@@ -431,6 +436,13 @@ type SyncAttachmentListResponse struct {
 	Action      string           `json:"action"`
 	ArticleID   string           `json:"article_id"`
 	Attachments []SyncAttachment `json:"attachments"`
+}
+
+// SyncAIResponse は get_ai・set_ai の応答。ForcedOff は、公開サーバーの環境変数 SORUS_AI=off で OFF に固定されているか。
+type SyncAIResponse struct {
+	Action    string `json:"action"`
+	Enabled   bool   `json:"enabled"`
+	ForcedOff bool   `json:"forced_off"`
 }
 
 // SyncMaintenanceUpdate は set_maintenance で指定する、公開サーバーのメンテナンス表示の状態。
@@ -599,9 +611,6 @@ type SyncSettings struct {
 	// Images は、Changes の画像の項目（siteImages）が画像を指すときの、そのファイル（項目 → ファイル）。公開サーバーは検査して uploads/ に
 	// 置く。
 	Images map[string]SyncImage `json:"images,omitempty"`
-	// RevokeAllMCP は公開サーバーで発行済みの MCP の API トークンと、OAuth 2.1 で許可した AI アプリの連携をすべて
-	// 取り消すか（「AI・外部連携」を OFF にするときの「許可済みの連携も解除する」）。1回限りの操作で、重なりがあれば行わない。
-	RevokeAllMCP bool `json:"revoke_all_mcp,omitempty"`
 }
 
 // SyncSettingChange は変えた項目1つ。
@@ -936,8 +945,6 @@ type SyncSiteState struct {
 	// 知らせる URL」は秘密の値のため、設定を反映できる立場（管理者）のトークンにだけ入れる。
 	Settings   map[string]string `json:"settings"`
 	Categories SyncCategories    `json:"categories"`
-	// AIForcedOff は、公開サーバーの環境変数 SORUS_AI=off で AI 機能が OFF に固定されているか。
-	AIForcedOff bool `json:"ai_forced_off,omitempty"`
 }
 
 // SyncSettingsResponse は sync_settings の応答。
@@ -949,9 +956,6 @@ type SyncSettingsResponse struct {
 	// State は変更を適用した後の状態。Media は MediaChanges の画像の、適用した後の状態。
 	State *SyncSiteState `json:"state"`
 	Media SyncMediaState `json:"media"`
-	// RevokedMCPTokens・RevokedOAuthApps は RevokeAllMCP で取り消した API トークンと AI アプリの連携の数。
-	RevokedMCPTokens int `json:"revoked_mcp_tokens,omitempty"`
-	RevokedOAuthApps int `json:"revoked_oauth_apps,omitempty"`
 }
 
 // SyncFetchSettingsResponse は fetch_settings の応答。

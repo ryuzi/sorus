@@ -56,7 +56,7 @@ func TestOperationsPage(t *testing.T) {
 
 	// 既存の API はそのまま使える（管理者だけ）。
 	env.configure("root", auth.RoleAdmin)
-	for _, path := range []string{"/admin/remote/site-access", "/admin/remote/maintenance"} {
+	for _, path := range []string{"/admin/remote/site-access", "/admin/remote/maintenance", "/admin/remote/ai"} {
 		if res := adm.getJSON(path, nil); res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed {
 			t.Errorf("GET %s: status %d", path, res.StatusCode)
 		}
@@ -96,10 +96,10 @@ func TestOperationsFollowTheInvitation(t *testing.T) {
 					}
 				}
 				check("the screen", adm.get(operationsPagePath), !can)
-				for _, path := range []string{"/admin/remote/site-access", "/admin/remote/maintenance", "/admin/remote/maintenance/page/download"} {
+				for _, path := range []string{"/admin/remote/site-access", "/admin/remote/maintenance", "/admin/remote/maintenance/page/download", "/admin/remote/ai"} {
 					check("GET "+path, adm.getJSON(path, nil), !can)
 				}
-				for _, path := range []string{"/admin/remote/site-access", "/admin/remote/maintenance", "/admin/remote/maintenance/page", "/admin/remote/maintenance/apply"} {
+				for _, path := range []string{"/admin/remote/site-access", "/admin/remote/maintenance", "/admin/remote/maintenance/page", "/admin/remote/maintenance/apply", "/admin/remote/ai"} {
 					check("POST "+path, adm.postJSON(path, url.Values{}, nil), !can)
 				}
 			})

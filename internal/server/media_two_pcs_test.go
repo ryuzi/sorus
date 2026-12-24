@@ -401,7 +401,7 @@ func TestMediaUpgradeByRole(t *testing.T) {
 }
 
 // 前の版から上げた・つないだ後、公開サーバーとまだ一度も比べられていない間は、同じかもしれないものを、設定・カテゴリ・画像のどれも未反映と
-// 言わない。比べられたら、違うものと公開サーバーに無いものだけを出し、その後につながらなくなっても出し続ける。
+// 言わない。比べられたら、違うものと公開サーバーに無いものだけを出す。
 func TestNothingIsCalledUnsentBeforeTheFirstCheck(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"upgraded", "connected"} {
@@ -440,12 +440,7 @@ func TestNothingIsCalledUnsentBeforeTheFirstCheck(t *testing.T) {
 			expectBanner(t, p.admB, true)
 			expectDirty(t, p.b, "general,category,media")
 			expectPendingMedia(t, p.b, p.gate)
-			connect(unreachable)
-			expectBanner(t, p.admB, true)
-			expectDirty(t, p.b, "general,category,media")
-
-			connect(cfg)
-			pushChoosingThisPC(t, p.admB, "サイト名", "画像「gate.png」の代替テキスト（alt）")
+			pushChoosingThisPC(t, p.admB, "画像「gate.png」の代替テキスト（alt）")
 			expectDirty(t, p.b, "")
 			expectServerMedia(t, p.a, p.gate, "B の正門", "", "学校")
 			expectServerMedia(t, p.a, added, "新しい画像", "", "学校")

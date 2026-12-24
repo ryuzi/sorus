@@ -192,18 +192,27 @@ func settingChanged(value string, set bool, record string, known bool) bool {
 	return set && !(known && value == record)
 }
 
-// kinds は未反映の設定とカテゴリの種類を、共通バナーに並べる順で返す。
-func (p remotePending) kinds() []string {
-	var kinds []string
+// kinds は未反映の設定とカテゴリの種類を、共通バナーに並べる順で返す。公開サーバーとまだ比べていなければ（compared が false）、最後に
+// そろった値の分からない変更は、同じかもしれないので含めず、unchecked を true にする。
+func (p remotePending) kinds(compared bool) (kinds []string, unchecked bool) {
+	found := make(map[string]bool)
+	note := func(kind string, known bool) {
+		found[kind] = found[kind] || known || compared
+		unchecked = unchecked || !known && !compared
+	}
+	for _, ch := range p.settings {
+		item, _ := siteSettingFor(ch.Key)
+		note(item.kind, ch.Base != nil)
+	}
+	for _, ch := range p.categories {
+		note(remoteDirtyCategory, ch.Base != nil)
+	}
 	for _, kind := range remoteDirtyKinds {
-		if kind == remoteDirtyCategory && len(p.categories) > 0 || slices.ContainsFunc(p.settings, func(ch SyncSettingChange) bool {
-			item, _ := siteSettingFor(ch.Key)
-			return item.kind == kind
-		}) {
+		if found[kind] {
 			kinds = append(kinds, kind)
 		}
 	}
-	return kinds
+	return kinds, unchecked
 }
 
 // findChange は変更 changes のうち項目 key のもの（無ければ nil）。
@@ -396,11 +405,6 @@ func (s *Server) takeSiteState(ctx context.Context, cfg remoteConfig, state *Syn
 			if err := recordSentCategories(ctx, tx, in.sent.CategoryChanges, state.Categories); err != nil {
 				return err
 			}
-			if in.sent.RevokeAllMCP {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, remoteSettingRevokeMCP); err != nil {
-					return err
-				}
-			}
 		}
 		if stale {
 			return nil
@@ -418,9 +422,7 @@ func (s *Server) takeSiteState(ctx context.Context, cfg remoteConfig, state *Syn
 		if applied, missing, err = s.alignSettings(ctx, tx, state, before, canPush, staged); err != nil {
 			return err
 		}
-		if err := recordRemoteAIState(ctx, tx, state); err != nil {
-			return err
-		}
+		s.remoteSync.markCompared(remoteJobSettingsPull)
 		if _, ok := applied[settingTheme]; ok && staged != nil {
 			if err := s.commitSyncTheme(log, staged); err != nil {
 				return err
@@ -480,7 +482,7 @@ func (s *Server) alignSettings(ctx context.Context, q dbConn, state *SyncSiteSta
 			if _, err := q.ExecContext(ctx, `DELETE FROM remote_settings WHERE key = ?`, item.key); err != nil {
 				return nil, nil, err
 			}
-		case item.pushOnly, canPush && settingChanged(mine, set, recorded, known):
+		case canPush && settingChanged(mine, set, recorded, known):
 		case !s.hasSettingFiles(item.key, theirs, staged):
 			missing = append(missing, item.key)
 		default:

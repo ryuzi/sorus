@@ -182,11 +182,10 @@ func (s *Server) handleSetup(c echo.Context) error {
 
 	redirect := "/admin"
 	if info != nil {
-		flash, err := s.completeInviteJoin(c, user, cfg, info)
-		if err != nil {
+		if err := s.completeInviteJoin(c, user, cfg); err != nil {
 			return err
 		}
-		redirect += "?flash=" + flash
+		redirect += "?flash=remote_joined"
 	}
 	session, err := auth.CreateSession(s.db, user.ID, s.cfg.SessionDuration)
 	if err != nil {

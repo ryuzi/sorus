@@ -165,7 +165,7 @@ func TestCatalogTerminologyIsConsistent(t *testing.T) {
 	}
 	// 公開サーバーへ送るボタンの名前は、案内の文でも同じ綴りで呼ぶ。
 	button := catalog[EN]["remote_push_settings"]
-	for _, key := range []string{"ai_int_off_confirm", "ai_int_remote_pending", "remote_push_outcome_unknown", "theme_remote_saved"} {
+	for _, key := range []string{"remote_push_outcome_unknown", "theme_remote_saved"} {
 		if !strings.Contains(catalog[EN][key], "“"+button+"”") && !strings.Contains(catalog[EN][key], `"`+button+`"`) {
 			t.Errorf("en %q does not name the button %q: %q", key, button, catalog[EN][key])
 		}
