@@ -582,7 +582,7 @@ func sendRemoteOnce(ctx context.Context, client *http.Client, cfg remoteConfig, 
 	setSyncAppVersion(hreq.Header)
 	res, err := client.Do(hreq)
 	if err != nil {
-		return &remoteError{Code: remoteCodeUnreachable, Message: "公開サーバーに接続できませんでした。URL とインターネット接続を確認してください", cause: err}
+		return &remoteError{Code: remoteCodeUnreachable, Message: "公開サーバーに接続できませんでした。公開サーバーが動いているか、URL とインターネット接続を確認してください", cause: err}
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxRemoteResponseBytes+1))
