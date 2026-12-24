@@ -213,7 +213,7 @@ systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=4G \
 | [テーマ開発仕様書](theme_development_spec.md) | `theme.json`、デザイントークン、公開クラス、検査ルール、テーマ API の安定性（§9） |
 | [基本 CSS の振る舞い](theme_base_css.md) | 基本 CSS の既定の振る舞いと出現状態 |
 
-公式サイトの利用手順と数値の整合は、`go run ./cmd/docs-contract` が出力する値（標準テーマ、予約スラッグ、記法の属性、公開エンドポイント、CLI サブコマンド、環境変数）で検査します。どの文書を直すかの対応は [ドキュメントの入口](README.md#変更時の更新先) にあります。
+公式サイトの利用手順と数値の整合は、`go run ./cmd/docs-contract` が出力する値（標準テーマ、予約スラッグ、記法の属性）で検査します。どの文書を直すかの対応は [ドキュメントの入口](README.md#変更時の更新先) にあります。
 
 ## 6. 文書の書き方と検査
 

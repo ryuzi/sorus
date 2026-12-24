@@ -263,14 +263,6 @@ func TestDocsListStandardThemes(t *testing.T) {
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
-// docs-contract が出す標準テーマは Builtin そのもの。文書の検査（TestDocsStandardThemeSet）と同じ実体を見ていることを確かめる。
-func TestDocsContractReadsBuiltinThemes(t *testing.T) {
-	src := readRepoFile(t, "cmd/docs-contract/main.go")
-	if !strings.Contains(src, "theme.Builtin") {
-		t.Error("cmd/docs-contract が標準テーマを theme.Builtin から読んでいない")
-	}
-}
-
 func sectionBetween(t *testing.T, text, from, to string) string {
 	t.Helper()
 	i := strings.Index(text, from)

@@ -79,6 +79,6 @@ flowchart TD
 | ビルド、CI、リリース、クロスビルド、パッケージの追加 | [developer_guide.md](developer_guide.md) |
 | 製品の方針、採らないもの | [principles.md](principles.md) |
 | 方針や仕様を決めた・覆した | [decisions.md](decisions.md) に1行追記（既存の行は消さない） |
-| 標準テーマ、予約スラッグ、記法の属性、CLI、環境変数の値 | 実装を直す。公式サイトとの整合は `go run ./cmd/docs-contract` の出力で検査する |
+| 標準テーマ、予約スラッグ、記法の属性の値 | 実装を直す。公式サイトとの整合は `go run ./cmd/docs-contract` の出力で検査する |
 
 文書の表記と、廃止した文書へのリンク切れは `scripts/docs_style_test.go`、テーマ関係の文書と標準テーマの整合は `internal/theme/docs_sync_test.go` が検査します。
