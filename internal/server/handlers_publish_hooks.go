@@ -577,18 +577,14 @@ func (s *Server) scheduleSiteChangedHookFor(id string) {
 }
 
 // runSiteChangedHook は「公開したら知らせる URL」へ1回知らせる（scheduleSiteChangedHook の待ちのあと）。公開サイトの自動の確認
-// （runAutoPublishHealth）と同じく、StopBackground・Shutdown は終わりを待つ前に取り消し（healthCtx）、止めたあとは始めない。
+// （runAutoPublishHealth）と同じく、StopBackground・Shutdown は終わりを待つ前に取り消し（backgroundWork）、止めたあとは始めない。
 // 結果はログに残す。
 func (s *Server) runSiteChangedHook() {
-	s.bgMu.Lock()
-	if s.shutDown || s.bgStopped {
-		s.bgMu.Unlock()
+	parent, ok := s.background.enter()
+	if !ok {
 		return
 	}
-	parent := s.healthCtx
-	s.publishHealthWG.Add(1)
-	s.bgMu.Unlock()
-	defer s.publishHealthWG.Done()
+	defer s.background.leave()
 	hook := s.getSetting(settingDeployHookURL, "")
 	if hook == "" {
 		return

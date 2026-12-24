@@ -199,12 +199,9 @@ func (s *Server) startRemoteAttachments(cfg remoteConfig, articleID, userID stri
 	if !syncArticleIDPattern.MatchString(articleID) {
 		return nil, false
 	}
-	return s.startRemoteJob(remoteAttachmentsJobKey(articleID), pooled, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), remoteAttachmentsJobTimeout)
-		defer cancel()
-		if _, err := s.SyncAttachmentsFromRemote(ctx, cfg, articleID, userID); err != nil {
-			s.echo.Logger.Warnf("remote sync: attachments of article %s: %v", articleID, err)
-		}
+	return s.startRemoteJob(remoteAttachmentsJobKey(articleID), pooled, remoteAttachmentsJobTimeout, func(ctx context.Context) error {
+		_, err := s.SyncAttachmentsFromRemote(ctx, cfg, articleID, userID)
+		return err
 	})
 }
 
@@ -267,6 +264,9 @@ func (s *Server) SyncAttachmentsFromRemote(ctx context.Context, cfg remoteConfig
 			continue
 		}
 		if err := s.receiveRemoteAttachment(ctx, cfg, articleID, userID, a); err != nil {
+			if ctx.Err() != nil {
+				return res, err
+			}
 			s.echo.Logger.Warnf("remote sync: attachment %s of article %s: %v", a.ID, articleID, err)
 			res.Failed++
 			continue

@@ -164,7 +164,15 @@ func (s *Server) handleRemoteBulkStart(c echo.Context) error {
 		return c.JSON(http.StatusConflict, map[string]any{
 			"code": "remote_bulk_running", "message": translateOr(lang, "remote_bulk_running")})
 	}
-	go s.runRemoteBulkSync(cfg, ids)
+	if stop, ok := s.background.enter(); ok {
+		go func() {
+			defer s.background.leave()
+			s.runRemoteBulkSync(stop, cfg, ids)
+		}()
+	} else {
+		// 止めているあいだは、1件も送らずにやめたことにする。
+		s.finishRemoteBulkSync(nil, remoteBulkStopped, "")
+	}
 	return c.JSON(http.StatusAccepted, translateBulkStatus(lang, s.remoteBulk.snapshot()))
 }
 
@@ -211,20 +219,33 @@ func remoteRefusesAll(err error) bool {
 // runRemoteBulkSync は一括同期を行う（handleRemoteBulkStart が別の goroutine で呼ぶ）。公開中の記事を古い順に
 // 画像・添付資料とともに1件ずつ送り、その後フォトギャラリーの写真を送る。
 // 1件の失敗では止めずに次の記事へ進み、送れなかったものを最後に並べる。
-func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
-	ctx, cancel := context.WithTimeout(context.Background(), remoteBulkDeadline)
+//
+// サーバーを止める（StopBackground・Shutdown）と stop が終わる。届いたか分からない記事を公開サーバーに残さないよう、送っている1件
+// （記事1件か、写真の1回の要求）は取り消さずに送り終えて記録し、その次を送る前に止まる。
+func (s *Server) runRemoteBulkSync(stop context.Context, cfg remoteConfig, ids []string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(stop), remoteBulkDeadline)
 	defer cancel()
 	// 公開サーバーの受付上限（1分あたりの要求の数）に当たったら、期間が明けるまで待って送り直し、最後まで送る。
-	// 待っているあいだは、進み具合の画面に待ち時間を出す。
+	// 待っているあいだは、進み具合の画面に待ち時間を出す。何も送っていないので、止めるときは待つのをやめる。
+	unlink := func() bool { return false }
 	ctx = withRemotePatience(ctx, func(wait time.Duration) {
 		secs := int((wait + time.Second - 1) / time.Second)
 		s.remoteBulk.update(func(st *remoteBulkStatus) { st.Waiting = secs })
+		if unlink(); wait > 0 {
+			unlink = context.AfterFunc(stop, cancel)
+		} else if stop.Err() != nil {
+			cancel()
+		}
 	})
 	logger := s.echo.Logger
 	var notes []string
 
 	// 1. 公開中の記事（画像・添付資料とともに）。
 	for _, id := range ids {
+		if stop.Err() != nil {
+			s.finishRemoteBulkSync(notes, remoteBulkStopped, "")
+			return
+		}
 		if ctx.Err() != nil {
 			s.finishRemoteBulkSync(notes, remoteBulkTimeout, "")
 			return
@@ -273,10 +294,17 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 	// 2. フォトギャラリーの写真（トップページのギャラリーと、公開中の記事の :::gallery のタグ）。
 	s.remoteBulk.update(func(st *remoteBulkStatus) { st.Current = "" })
 	tags, err := s.remoteGalleryTags(ctx)
-	if err == nil && len(tags) > 0 {
+	if err == nil && len(tags) > 0 && stop.Err() == nil {
 		_, err = s.pushRemoteMedia(ctx, cfg, tags, 0, func(done int) {
 			s.remoteBulk.update(func(st *remoteBulkStatus) { st.Media = done })
+			if stop.Err() != nil {
+				cancel() // 1回分を送って記録し終えたところ。
+			}
 		})
+	}
+	if stop.Err() != nil {
+		s.finishRemoteBulkSync(notes, remoteBulkStopped, "")
+		return
 	}
 	if err != nil {
 		logger.Warnf("remote bulk sync: gallery media: %v", err)

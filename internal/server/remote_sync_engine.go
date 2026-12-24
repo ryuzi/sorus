@@ -56,7 +56,7 @@ type remoteSyncState struct {
 	// refused は、設定の取り込みで最後に公開サーバーが断った（401）招待（文字列。断られていなければ空。inviteUnusable）。
 	refused atomic.Value
 
-	// mu はバックグラウンドの取り込み（jobs・inflight・running・workers・idle・pulledAt）を守る。
+	// mu はバックグラウンドの取り込み（jobs・inflight・workers・pulledAt）を守る。
 	mu sync.Mutex
 	// externalSiteKey は外部表示を確認した接続の鍵（mu で保護）。PC の設定とは別に保持する。
 	externalSiteKey string
@@ -65,23 +65,22 @@ type remoteSyncState struct {
 	// inflight は待ち行列にあるか動いている取り込みの名前（remoteJob.key）と、終わったときに閉じる channel。同じ取り込みを
 	// 二重に動かさず、終わりを待てるようにする。
 	inflight map[string]chan struct{}
-	// running は待ち行列にあるか動いている取り込みの数（forgetPulls で inflight から外したものも含む）。
-	running int
 	// workers は待ち行列を動かしている goroutine の数（remoteMediaWorkers まで）。
 	workers int
-	// idle は取り込みがある間だけあり、すべて終わると閉じる（WaitForMediaSync が待つ）。
-	idle chan struct{}
 	// pulledAt は、画面を開いたときの取り込み（startRemotePull）を最後に始めた時刻（取り込みの名前ごと）。
 	pulledAt map[string]time.Time
 	// compared は、公開サーバーの今の状態を受け取って比べ終えたか（取り込みの名前ごと。forgetPulls で忘れる）。
 	compared map[string]bool
 }
 
-// remoteJob はバックグラウンドの取り込み1つ。key は同じ取り込みを重ねないための名前（remoteFileJobKey など）、done は終わったときに閉じる。
+// remoteJob はバックグラウンドの取り込み1つ。key は同じ取り込みを重ねないための名前（remoteFileJobKey など）、ctx は止めたときに
+// 取り消される context（backgroundWork）、timeout は run の制限時間、done は終わったときに閉じる。
 type remoteJob struct {
-	key  string
-	run  func()
-	done chan struct{}
+	key     string
+	ctx     context.Context
+	timeout time.Duration
+	run     func(ctx context.Context) error
+	done    chan struct{}
 }
 
 // バックグラウンドの取り込みの名前（remoteJob.key）。
@@ -103,24 +102,25 @@ func remoteAttachmentsJobKey(articleID string) string { return "attachments:" + 
 // startRemoteJob は key の取り込み run をバックグラウンドで始め、終わったときに閉じる channel を返す。同じ key の取り込みが
 // 待ち行列にあるか動いていれば、新しく始めずにその channel を返す（started は false）。pooled なら待ち行列に入れ、
 // remoteMediaWorkers 個までの goroutine で順に動かす。そうでなければ（開いた画面が終わりを待つ取り込み）、ほかの取り込みの
-// 後ろに並べず、すぐに専用の goroutine で動かす。取り込みは要求の外で動くため、run は自分で制限時間を決める。
-func (s *Server) startRemoteJob(key string, pooled bool, run func()) (done <-chan struct{}, started bool) {
+// 後ろに並べず、すぐに専用の goroutine で動かす。取り込みは要求の外で動き、run の ctx は timeout が過ぎるか、サーバーを止める
+// （StopBackground・Shutdown）と終わる。止めたあとは始めずに nil を返す。
+func (s *Server) startRemoteJob(key string, pooled bool, timeout time.Duration, run func(ctx context.Context) error) (done <-chan struct{}, started bool) {
 	st := &s.remoteSync
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if ch, ok := st.inflight[key]; ok {
 		return ch, false
 	}
+	ctx, ok := s.background.enter()
+	if !ok {
+		return nil, false
+	}
 	if st.inflight == nil {
 		st.inflight = make(map[string]chan struct{})
 	}
 	ch := make(chan struct{})
 	st.inflight[key] = ch
-	st.running++
-	if st.idle == nil {
-		st.idle = make(chan struct{})
-	}
-	job := remoteJob{key: key, run: run, done: ch}
+	job := remoteJob{key: key, ctx: ctx, timeout: timeout, run: run, done: ch}
 	if !pooled {
 		go s.runRemoteJob(job)
 		return ch, true
@@ -150,8 +150,10 @@ func (s *Server) runRemoteJobWorker() {
 	}
 }
 
-// runRemoteJob は job を動かし、終わったら待っている人に知らせる。最後の取り込みが終わるとき idle を閉じる。
+// runRemoteJob は job を動かし、終わったら待っている人に知らせる。待ち行列にあるうちに止めた取り込みは動かさない。失敗はログに残すが、
+// 止めたために終わった取り込みは失敗ではない（次の起動・次の同期でやり直す。添付資料は、その記事を開いたとき）。
 func (s *Server) runRemoteJob(job remoteJob) {
+	defer s.background.leave()
 	defer func() {
 		st := &s.remoteSync
 		st.mu.Lock()
@@ -160,12 +162,15 @@ func (s *Server) runRemoteJob(job remoteJob) {
 		if st.inflight[job.key] == job.done {
 			delete(st.inflight, job.key)
 		}
-		if st.running--; st.running == 0 && st.idle != nil {
-			close(st.idle)
-			st.idle = nil
-		}
 	}()
-	job.run()
+	if job.ctx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(job.ctx, job.timeout)
+	defer cancel()
+	if err := job.run(ctx); err != nil && job.ctx.Err() == nil {
+		s.echo.Logger.Warnf("remote sync: %s: %v", job.key, err)
+	}
 }
 
 // startRemotePull は、画面を開いたときの取り込み key を、公開サーバーと自動同期しているとき（remoteSyncConfig）に start で始め、終わった
@@ -322,7 +327,12 @@ func (s *Server) enqueueRemoteFiles(cfg remoteConfig, mediaID string, names []st
 		if _, err := os.Stat(filepath.Join(s.cfg.UploadDir, name)); err == nil {
 			continue
 		}
-		if _, started := s.startRemoteJob(remoteFileJobKey(name), true, func() { s.fetchRemoteMedia(cfg, mediaID, name) }); started {
+		timeout := remoteMediaTimeout
+		if syncVideoNamePattern.MatchString(name) {
+			timeout = remoteAttachmentTimeout // 動画は添付資料と同じ長さ。
+		}
+		fetch := func(ctx context.Context) error { return s.fetchRemoteMedia(ctx, cfg, mediaID, name) }
+		if _, started := s.startRemoteJob(remoteFileJobKey(name), true, timeout, fetch); started {
 			added++
 		}
 	}
@@ -331,51 +341,35 @@ func (s *Server) enqueueRemoteFiles(cfg remoteConfig, mediaID string, names []st
 
 // fetchRemoteMedia は画像・動画のファイル name を公開サーバーから取得して UploadDir に保存する。メディアライブラリの記録
 // mediaID のファイルは同期のメディアのファイルの取得（downloadRemoteMediaFile。閲覧制限のある公開サーバーでも書き手のトークンで
-// 取得できる）から、記事の画像（mediaID が空）は公開サーバーの /uploads/ から取得する。要求の外で動くため、取得には
-// 要求の context ではなく制限時間（動画は添付資料と同じ長さ）だけを付ける。公開サーバーに無いサイズ違い（404）と、先に保存
-// されたファイルは失敗としない。ほかの失敗はログに残し、次の同期でもう一度取得する（ファイルが無いままなので、また待ち行列に入る）。
-func (s *Server) fetchRemoteMedia(cfg remoteConfig, mediaID, name string) {
+// 取得できる）から、記事の画像（mediaID が空）は公開サーバーの /uploads/ から取得する。公開サーバーに無いサイズ違い（404）と、
+// 先に保存されたファイルは失敗としない。失敗した・取り消されたファイルは、次の同期でもう一度取得する（ファイルが無いままなので、また
+// 待ち行列に入る）。
+func (s *Server) fetchRemoteMedia(ctx context.Context, cfg remoteConfig, mediaID, name string) error {
 	dst := filepath.Join(s.cfg.UploadDir, name)
 	if _, err := os.Stat(dst); err == nil {
-		return
+		return nil
 	}
-	timeout, download := remoteMediaTimeout, s.downloadRemoteImage
+	download := s.downloadRemoteImage
 	if syncVideoNamePattern.MatchString(name) {
-		timeout, download = remoteAttachmentTimeout, s.downloadRemoteVideo
+		download = s.downloadRemoteVideo
 	}
 	if mediaID != "" {
 		download = func(ctx context.Context, cfg remoteConfig, name, dst string) error {
 			return s.downloadRemoteMediaFile(ctx, cfg, mediaID, name, dst)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	err := os.MkdirAll(s.cfg.UploadDir, 0o755)
-	if err == nil {
-		err = download(ctx, cfg, name, dst)
+	if err := os.MkdirAll(s.cfg.UploadDir, 0o755); err != nil {
+		return err
 	}
-	if err != nil && !errors.Is(err, fs.ErrExist) && !errors.Is(err, errRemoteImageNotFound) {
-		s.echo.Logger.Warnf("remote sync: fetch media file %s: %v", name, err)
+	if err := download(ctx, cfg, name, dst); !errors.Is(err, fs.ErrExist) && !errors.Is(err, errRemoteImageNotFound) {
+		return err
 	}
+	return nil
 }
 
-// WaitForMediaSync は、接続時の同期を含むバックグラウンドの取り込みがすべて終わるまで待つ。
+// WaitForMediaSync は、接続時の同期を含むバックグラウンドの取り込み（と、ほかの裏の仕事。backgroundWork）がすべて終わるまで待つ。
 // 動いているものが無ければすぐに nil を返し、先に ctx が終われば ctx.Err() を返す。
-func (s *Server) WaitForMediaSync(ctx context.Context) error {
-	st := &s.remoteSync
-	st.mu.Lock()
-	idle := st.idle
-	st.mu.Unlock()
-	if idle == nil {
-		return nil
-	}
-	select {
-	case <-idle:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
+func (s *Server) WaitForMediaSync(ctx context.Context) error { return s.background.wait(ctx) }
 
 // StartRemoteBackgroundSync は接続したとき・記事一覧を開いたときに、公開サーバーの設定・カテゴリと公開済み記事を取り込む。
 func (s *Server) StartRemoteBackgroundSync(user *auth.User) {
@@ -385,12 +379,9 @@ func (s *Server) StartRemoteBackgroundSync(user *auth.User) {
 	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
 		return
 	}
-	s.startRemoteJob(remoteJobBackgroundSync, true, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), remoteBackgroundSyncTimeout)
-		defer cancel()
-		if _, err := s.SyncPublishedFromRemote(ctx, user); err != nil {
-			s.echo.Logger.Warnf("remote sync: fetch published articles: %v", err)
-		}
+	s.startRemoteJob(remoteJobBackgroundSync, true, remoteBackgroundSyncTimeout, func(ctx context.Context) error {
+		_, err := s.SyncPublishedFromRemote(ctx, user)
+		return err
 	})
 }
 
@@ -439,7 +430,8 @@ type RemotePublishedSyncResult struct {
 // メディアライブラリの記録も取り込む（startRemoteMediaPull。記事の画像をメディアピッカーで使えるようにする）。どれも
 // WaitForMediaSync で終わりを待てる。公開サーバーとの自動同期をしない設定（remoteSyncConfig）なら何もせずに空の結果を返す。
 // ほかの同期が動いていれば待たずに Busy を返す。一覧を読めなければエラーを返し、何も変えない。途中で接続（接続先か招待）が変われば、
-// そこから先は前の公開サーバーの一覧を使わずに止め、errRemoteChanged を返す（whileConnected）。
+// そこから先は前の公開サーバーの一覧を使わずに止め、errRemoteChanged を返す（whileConnected）。途中で ctx が終わったときも、書き終えた
+// 記事を残してそこで止まる。
 func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (RemotePublishedSyncResult, error) {
 	var res RemotePublishedSyncResult
 	if user == nil {
@@ -518,7 +510,7 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 				continue
 			}
 			outcome, err := s.syncPublishedArticle(ctx, cfg, p, user.ID, dirty)
-			if errors.Is(err, errRemoteChanged) {
+			if errors.Is(err, errRemoteChanged) || err != nil && ctx.Err() != nil {
 				return res, err
 			}
 			if err != nil {
@@ -641,7 +633,7 @@ func (s *Server) confirmWithdrawn(ctx context.Context, cfg remoteConfig, ids []s
 		case err == nil, errors.As(err, &re) && (re.Status == http.StatusForbidden ||
 			re.Status == http.StatusNotFound && re.Code == SyncArticleNotFoundCode):
 			withdrawn = append(withdrawn, id)
-		default:
+		case ctx.Err() == nil:
 			s.echo.Logger.Warnf("remote sync: check withdrawn article %s: %v", id, err)
 		}
 	}

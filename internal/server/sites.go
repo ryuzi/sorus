@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -33,7 +34,7 @@ type Sites interface {
 	//
 	//  1. 開けなかったサイトは削除せず、エラーを返す。開いているサイトが1つだけなら、そのサイトも削除せず、エラーを
 	//     返す（開けなかったサイトは残りに数えない）。
-	//  2. そのサイトの予約投稿・自動の反映・自動バックアップを止める（Server.StopBackground）。
+	//  2. そのサイトの予約投稿・自動の反映・自動バックアップ・公開サーバーからの取り込みを止める（Server.StopBackground）。
 	//  3. 完全バックアップ（DB・画像・添付資料）を作る。そのサイトの自動バックアップのフォルダが設定されていて、
 	//     削除で消える範囲の中に無ければ、その中に置く。無いか、消える範囲の中（2つ目からのサイトは sites/<id>/ の中。
 	//     1つ目のサイトは uploads/・attachments/・search_index/ など消すもの）なら、データフォルダの
@@ -110,13 +111,77 @@ func SiteNameOf(db *sqlx.DB) (string, error) {
 	return name, err
 }
 
+// backgroundWork は、StopBackground・Shutdown が1か所で止める裏の仕事: 公開サーバーからの取り込み（startRemoteJob）・一括同期
+// （runRemoteBulkSync）・公開サイトの自動の確認（runAutoPublishHealth）・「公開したら知らせる URL」への知らせ（runSiteChangedHook）。
+// 仕事は enter で加わり、受け取った context で動き、終わったら leave する。止めるときは stop で取り消して、wait で終わりを待つ。
+type backgroundWork struct {
+	mu sync.Mutex
+	// ctx は仕事に渡す context。取り消したあと（stop）は、start で作り直すまで仕事を加えない。
+	ctx    context.Context
+	cancel context.CancelFunc
+	// running は加わっている仕事の数。idle は仕事がある間だけあり、すべて終わると閉じる。
+	running int
+	idle    chan struct{}
+}
+
+func (b *backgroundWork) start() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ctx, b.cancel = context.WithCancel(context.Background())
+}
+
+func (b *backgroundWork) stop() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.cancel()
+}
+
+// enter は仕事を1つ加え、その仕事が使う context を返す。止めたあとは加えずに ok = false を返す。
+func (b *backgroundWork) enter() (ctx context.Context, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ctx.Err() != nil {
+		return nil, false
+	}
+	if b.running++; b.idle == nil {
+		b.idle = make(chan struct{})
+	}
+	return b.ctx, true
+}
+
+func (b *backgroundWork) leave() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.running--; b.running == 0 {
+		close(b.idle)
+		b.idle = nil
+	}
+}
+
+// wait は加わっている仕事がすべて終わるまで待つ。無ければすぐに nil を返し、先に ctx が終われば ctx.Err() を返す。
+func (b *backgroundWork) wait(ctx context.Context) error {
+	b.mu.Lock()
+	idle := b.idle
+	b.mu.Unlock()
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // StopBackground は、サイトを削除する前にこのサーバーのバックグラウンドの仕事を止める（Sites.Delete の手順2）。
 //
 //   - 予約投稿の自動公開: ワーカーを止め、確かめている途中の1回が終わるのを待つ。
 //   - 予約投稿による自動の反映: 待っている反映を取り消す。ワーカーが止まるため、新しくは始まらない。すでに送っている
 //     反映（「サイトに反映」を押したものを含む）は止めない。
 //   - 自動バックアップ・新しい版の確認（デスクトップモード）: 止め、作っている途中の自動バックアップが終わるのを待つ。
-//   - 反映のあとの公開サイトの自動の確認: 取り消し（ネットワークの応答を待たない）、終わるのを待つ。
+//   - 公開サーバーからの取り込み・反映のあとの公開サイトの自動の確認など（backgroundWork）: 取り消し（ネットワークの応答を
+//     待たない）、終わるのを待つ。待ち行列の取り込みは始めない。一括同期は、送っている1件を送り終えたところで止まる。
 //
 // 待つのは ctx が終わるまでで、終わったら ctx のエラーを返す（止める指示はそのまま残る）。画面と API はそのまま
 // 応答し続ける（止めるのは Shutdown）。止めているあいだにもう一度呼んでも何もしない。呼んだあとは、
@@ -125,13 +190,13 @@ func (s *Server) StopBackground(ctx context.Context) error {
 	s.bgMu.Lock()
 	if s.bgStopped {
 		s.bgMu.Unlock()
-		if err := waitPublishHealth(ctx, &s.publishHealthWG); err != nil {
-			return fmt.Errorf("server: stop publish health check: %w", err)
+		if err := s.background.wait(ctx); err != nil {
+			return fmt.Errorf("server: stop background work: %w", err)
 		}
 		return nil
 	}
 	s.bgStopped = true
-	s.stopHealth()
+	s.background.stop()
 	var err error
 	if s.stopScheduler != nil {
 		s.stopScheduler()
@@ -160,18 +225,18 @@ func (s *Server) StopBackground(ctx context.Context) error {
 			err = errors.Join(err, fmt.Errorf("server: stop automatic backups: %w", ctx.Err()))
 		}
 	}
-	// bgStopped now prevents a new automatic health check from registering. Let
-	// lifecycle operations acquire bgMu while the current network check finishes.
+	// 取り消した仕事の終わりを待つあいだに、ほかの停止・再開を待たせない。
 	s.bgMu.Unlock()
-	if healthErr := waitPublishHealth(ctx, &s.publishHealthWG); healthErr != nil {
-		err = errors.Join(err, fmt.Errorf("server: stop publish health check: %w", healthErr))
+	if werr := s.background.wait(ctx); werr != nil {
+		err = errors.Join(err, fmt.Errorf("server: stop background work: %w", werr))
 	}
 	return err
 }
 
 // ResumeBackground は StopBackground で止めた仕事を、止める前と同じように動かし直す（削除の前のバックアップを
-// 作れず、削除をやめたとき）。取り消した予約投稿による反映は、もう一度待ってから始める。止めていないとき、
-// Shutdown を始めたあと（処理中の要求を待っているあいだを含む）は何もしない。
+// 作れず、削除をやめたとき）。取り消した予約投稿による反映は、もう一度待ってから始める。取り消した取り込みは、次に画面を
+// 開いたときに間隔を空けずにやり直す（forgetPulls）。止めていないとき、Shutdown を始めたあと（処理中の要求を待っている
+// あいだを含む）は何もしない。
 func (s *Server) ResumeBackground() {
 	s.bgMu.Lock()
 	defer s.bgMu.Unlock()
@@ -179,7 +244,8 @@ func (s *Server) ResumeBackground() {
 		return
 	}
 	s.bgStopped = false
-	s.healthCtx, s.stopHealth = context.WithCancel(context.Background())
+	s.background.start()
+	s.remoteSync.forgetPulls()
 	// 止める前に動いていたワーカーだけを動かし直す（New で作ったサーバーでは必ず動いている）。
 	if s.scheduler != nil {
 		s.startScheduler()

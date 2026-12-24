@@ -331,15 +331,9 @@ type Server struct {
 	bgStopped      bool
 	shutDown       bool
 	reflectPending bool
-	// publishHealthWG is registered under bgMu so StopBackground and Shutdown can
-	// prevent new checks before waiting for current checks to finish. 公開サーバーからの「公開したら知らせる URL」への
-	// 知らせ（runSiteChangedHook）も、同じく外へ送る後片付けの仕事としてここに数える。
-	publishHealthWG sync.WaitGroup
-	// healthCtx は自動の公開サイトの確認（runAutoPublishHealth）と、公開サーバーからの知らせ（runSiteChangedHook）の親の
-	// context。StopBackground・Shutdown が stopHealth で取り消し、ネットワークの応答を待たずに終わらせる。ResumeBackground で
-	// 作り直す。どちらも bgMu で守る。
-	healthCtx  context.Context
-	stopHealth context.CancelFunc
+	// background は公開サーバーからの取り込みなど、通信をする裏の仕事。StopBackground・Shutdown が取り消して終わりを待ち、
+	// ResumeBackground で動かし直す（sites.go）。
+	background backgroundWork
 	// deployHook は「公開したら知らせる URL」へ送るときの接続（handlers_publish_hooks.go）。零値で使い、試験だけが差し替える。
 	deployHook deployHookConfig
 	// hookMu は hookTimer を守る。hookTimer は公開サーバーで内容が変わってから知らせるまで待つタイマー
@@ -595,7 +589,7 @@ func newServer(cfg Config) (*Server, error) {
 	if _, err := rand.Read(s.settingTokenKey); err != nil {
 		return nil, fmt.Errorf("server: setting token key: %w", err)
 	}
-	s.healthCtx, s.stopHealth = context.WithCancel(context.Background())
+	s.background.start()
 	// 記事・編集ロック・リビジョン・検索・回数の制限・MCP は、どれもサーバーの時計（s.now）で今の時刻を決める。実時間
 	// （time.Now）が混ざると、時計を差し替えたとき（予約の公開・ロックの失効・トークンの期限）に画面と保存の判定が食い違う。
 	s.articles = article.NewService(cfg.DB, article.WithReservedSlugs(reservedSlugs...), article.WithNow(s.now))
@@ -755,14 +749,14 @@ func (s *Server) Serve(ln net.Listener, guard func(http.Handler) http.Handler) e
 	return s.echo.Server.Serve(ln)
 }
 
-// Shutdown は処理中のリクエストを待ってサーバーを停止する。バックグラウンドの埋め込みの更新と
-// 予約投稿ワーカーを止め、New が作成した検索インデックスも閉じる。New が作成した PV 集計は、
+// Shutdown は処理中のリクエストを待ってサーバーを停止する。公開サーバーからの取り込みなどの裏の仕事（backgroundWork）・
+// 埋め込みの更新・予約投稿ワーカーを止め、New が作成した検索インデックスも閉じる。New が作成した PV 集計は、
 // メモリ上の未保存の集計を DB に書き出してから閉じる。
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.bgMu.Lock()
 	// 止め始めたら、処理中の要求を待っているあいだも、ResumeBackground で動かし直さない。
 	s.shutDown = true
-	s.stopHealth()
+	s.background.stop()
 	stopScheduler, schedulerDone := s.stopScheduler, s.schedulerDone
 	s.bgMu.Unlock()
 	s.leaveUpdateCheck()
@@ -779,21 +773,22 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if rerr := s.stopRAGIndex(ctx); rerr != nil {
 		err = errors.Join(err, fmt.Errorf("server: stop rag indexing: %w", rerr))
 	}
-	if healthErr := waitPublishHealth(ctx, &s.publishHealthWG); healthErr != nil {
-		err = errors.Join(err, fmt.Errorf("server: stop publish health check: %w", healthErr))
+	// 記事の取り込み・公開処理の途中で検索インデックスを閉じないよう、裏の仕事とワーカーの終了を待つ。
+	timedOut := false
+	if werr := s.background.wait(ctx); werr != nil {
+		timedOut = true
+		err = errors.Join(err, fmt.Errorf("server: stop background work: %w", werr))
 	}
-	schedulerTimedOut := false
 	if stopScheduler != nil {
 		stopScheduler()
-		// 公開処理の途中で検索インデックスを閉じないよう、ワーカーの終了を待つ。
 		select {
 		case <-schedulerDone:
 		case <-ctx.Done():
-			schedulerTimedOut = true
+			timedOut = true
 			err = errors.Join(err, fmt.Errorf("server: stop scheduler: %w", ctx.Err()))
 		}
 	}
-	if s.ownsSearch && !schedulerTimedOut {
+	if s.ownsSearch && !timedOut {
 		err = errors.Join(err, s.search.Close())
 	}
 	return err
