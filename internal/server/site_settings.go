@@ -448,7 +448,7 @@ func (s *Server) saveOpenedSettings(ctx context.Context, opened string, values m
 
 // siteState は公開サーバーの設定とカテゴリの今の状態を読む。known は SyncRequest.KnownCategories、readable は PC の招待で読める記事か。
 // 秘密の値は、設定を反映できる招待にだけ返す。
-func (s *Server) siteState(ctx context.Context, q sqlx.QueryerContext, claims *auth.Claims, known map[string]string, readable func(*SyncPendingArticle) bool) (*SyncSiteState, error) {
+func (s *Server) siteState(ctx context.Context, q sqlx.QueryerContext, claims *auth.Claims, known []string, readable func(*SyncPendingArticle) bool) (*SyncSiteState, error) {
 	settings, err := s.decidedSettings(ctx, q)
 	if err != nil {
 		return nil, err

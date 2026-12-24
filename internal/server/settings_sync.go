@@ -28,7 +28,7 @@ import (
 
 // readSiteState は、招待 claims の PC に返す設定とカテゴリの今の状態を、1つの時点のものとして読む。記事の印は、その PC が読める記事の
 // ものだけを返す。
-func (s *Server) readSiteState(ctx context.Context, claims *auth.Claims, known map[string]string) (*SyncSiteState, error) {
+func (s *Server) readSiteState(ctx context.Context, claims *auth.Claims, known []string) (*SyncSiteState, error) {
 	tx, err := s.db.BeginTxx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("server: read site state: %w", err)
@@ -204,24 +204,18 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 	for _, item := range siteImages {
 		images = append(images, current[item.key])
 	}
-	slugs, err := sentCategorySlugs(ctx, tx, req.KnownCategories)
-	if err != nil {
-		return fmt.Errorf("server: sync settings: %w", err)
-	}
 	check := &conflictCheck{s: s, choices: make(map[string]SyncConflictChoice, len(in.Choices))}
 	for _, choice := range in.Choices {
 		check.choices[choice.Key] = choice
 	}
 	applied := make(map[string]string)
 	for _, ch := range changes {
-		value, _ := renameSettingCategories(ch.Key, ch.Value, slugs)
 		theirs, decided := current[ch.Key]
 		moved := decided // だれも決めていなければ、尋ねずに受け取る。決めた値と違い、最後にそろった値が分からなければ尋ねる。
 		if ch.Base != nil {
-			base, _ := renameSettingCategories(ch.Key, *ch.Base, slugs)
-			moved = decided && theirs != base
+			moved = decided && theirs != *ch.Base
 		}
-		if check.apply(s.settingConflict(ch.Key, theirs), decided && theirs == value, moved) {
+		if check.apply(s.settingConflict(ch.Key, theirs), decided && theirs == ch.Value, moved) {
 			applied[ch.Key] = ch.Value
 		}
 	}
@@ -239,19 +233,8 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 		})
 	}
 
-	// カテゴリをサイト構成より先に変え、保存済みの構成と届いた構成の両方が、変えた後のスラッグを指すようにする。
-	_, renames, err := applyCategoryChanges(ctx, tx, categories)
-	if err != nil {
+	if _, err := applyCategoryChanges(ctx, tx, categories); err != nil {
 		return err
-	}
-	if err := renameStructureCategories(ctx, tx, renames); err != nil {
-		return fmt.Errorf("server: sync settings: %w", err)
-	}
-	if slugs, err = sentCategorySlugs(ctx, tx, req.KnownCategories); err != nil {
-		return fmt.Errorf("server: sync settings: %w", err)
-	}
-	for key, value := range applied {
-		applied[key], _ = renameSettingCategories(key, value, slugs)
 	}
 	if err := checkSettingsTogether(ctx, tx, current, applied, cmp.Or(current["base_url"], s.getBaseURL()), origin); err != nil {
 		return err

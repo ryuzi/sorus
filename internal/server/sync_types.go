@@ -248,11 +248,9 @@ type SyncRequest struct {
 	// Files は fetch_settings で、設定の値といっしょに受け取るファイルの項目（settings のキー。独自テーマは theme、画像は
 	// siteImages の項目）。
 	Files []string `json:"files,omitempty"`
-	// KnownCategories は fetch_settings・fetch_published・sync_settings で、PC が知っているすべてのカテゴリの ID と、PC での今の
-	// スラッグ（PC に無くなったものは空）。公開サーバーは、そのうち消したものを SyncCategories.Deleted で知らせる。sync_settings では、
-	// サイト構成が指す PC のスラッグを公開サーバーのスラッグに直すのにも使う（ほかの PC の改名をまだ知らない PC が、リンクを
-	// 戻さないように）。
-	KnownCategories map[string]string `json:"known_categories,omitempty"`
+	// KnownCategories は fetch_settings・fetch_published・sync_settings で、PC が知っているすべてのカテゴリの ID。公開サーバーは、
+	// そのうち消したものを SyncCategories.Deleted で知らせる。
+	KnownCategories []string `json:"known_categories,omitempty"`
 	// Images は submit_draft・publish_article で記事とともに保存する添付画像。sync_media では Media の記録が参照する
 	// 画像ファイルのうち、公開サーバーに無いもの。
 	Images []SyncImage `json:"images,omitempty"`

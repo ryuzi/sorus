@@ -148,13 +148,13 @@ func TestUpgradeKeepsSyncBaselines(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			v, e := newV23Sites(t)
 			for _, db := range []*sqlx.DB{v.pc, v.server} {
-				execAll(t, db, [][]any{{renameDefaultCategory}, {`INSERT INTO categories (name, slug) VALUES ('お知らせ', 'news')`}})
+				execAll(t, db, [][]any{{`INSERT INTO categories (name, slug) VALUES ('お知らせ', 'news')`}})
 			}
-			ids := []string{v.share("未分類の記事", "plain", "misc", "misc", article.StatusPublished), v.share("下書き", "draft", "misc", "misc", article.StatusDraft),
+			ids := []string{v.share("未分類の記事", "plain", "uncategorized", "uncategorized", article.StatusPublished), v.share("下書き", "draft", "uncategorized", "uncategorized", article.StatusDraft),
 				v.share("お知らせの記事", "in-news", "news", "news", article.StatusPublished)}
-			edited := v.share("書きかけ", "edited", "misc", "misc", article.StatusPublished)
+			edited := v.share("書きかけ", "edited", "uncategorized", "uncategorized", article.StatusPublished)
 			// 印に入る項目（アイキャッチ・抜粋・固定ページの並び順・翻訳元）を持つ記事。
-			full := v.share("印の項目がそろう記事", "full", "misc", "misc", article.StatusPublished)
+			full := v.share("印の項目がそろう記事", "full", "uncategorized", "uncategorized", article.StatusPublished)
 			for _, db := range []*sqlx.DB{v.pc, v.server} {
 				execAll(t, db, [][]any{{`UPDATE articles SET featured_image_url = '/uploads/a.webp', excerpt = '抜粋', kind = 'page', sort_order = 3,
 					lang = 'en', source_article_id = ?, is_outdated = 1, published_at = '2026-01-02T03:04:05.678Z' WHERE id = ?`, ids[0], full}})
@@ -176,8 +176,8 @@ func TestUpgradeKeepsSyncBaselines(t *testing.T) {
 	}
 }
 
-// 上げる前に未分類のスラッグを変えていても、PC と公開サーバーの未分類は1つのカテゴリのまま。記事は、上げた直後も同期の後も、送って
-// いない変更や食い違いにならない。
+// 上げる前に未分類のスラッグを変えていても、PC と公開サーバーの未分類は1つのカテゴリのまま。記事は、同期すると送って
+// いない変更でなくなり、同期の前に送っても食い違いにならない。
 func TestUpgradeWithRenamedDefaultCategory(t *testing.T) {
 	t.Parallel()
 	other := categoryLine("misc", "その他", "", "Other", "")
@@ -223,10 +223,10 @@ func TestUpgradeWithRenamedDefaultCategory(t *testing.T) {
 			edited := v.share("書きかけ", "edited", "misc", "misc", article.StatusPublished)
 			execAll(t, v.pc, [][]any{{`UPDATE articles SET title = '書きかけの続き' WHERE id = ?`, edited}})
 			adm := v.upgrade()
-			expectInSync(t, e, live)
 			if syncFirst {
 				syncPC(t, e)
 				expectOne(t, e, other)
+				expectInSync(t, e, live)
 				if got, want := e.local.mustGetArticle(edited).RemoteFingerprint, remoteFingerprint(t, e, edited); got != want {
 					t.Errorf("baseline of the article with unsent changes = %s, server %s", got, want)
 				}
@@ -325,7 +325,7 @@ func TestRestoreBackupOfAnotherConnection(t *testing.T) {
 
 	b, admB := joinPC(t, a)
 	syncPC(t, b)
-	editCategoryOnPC(t, admB, b.local.db, "news", categoryValues("トピックス", "topics", ""))
+	editCategoryOnPC(t, admB, b.local.db, "news", categoryValues("トピックス", "news", ""))
 	deleteCategoryOnPC(t, admB, b.local.db, "old")
 	pushToServer(t, admB)
 
@@ -342,9 +342,9 @@ func TestRestoreBackupOfAnotherConnection(t *testing.T) {
 	admA = a.local.loggedIn(admin)
 	expectDirty(t, a, "category")
 	syncPC(t, a)
-	want := []string{categoryLine("topics", "トピックス", "", "", ""), categoryLine("unsent", "まだ送っていない", "", "", "")}
+	want := []string{categoryLine("news", "トピックス", "", "", ""), categoryLine("unsent", "まだ送っていない", "", "", "")}
 	expectCategories(t, a.local.db, want...)
-	expectArticleCategory(t, a.local, "PC", id, "topics")
+	expectArticleCategory(t, a.local, "PC", id, "news")
 	expectArticleCategory(t, a.local, "PC", old, "uncategorized")
 	pushToServer(t, admA)
 	expectDirty(t, a, "")

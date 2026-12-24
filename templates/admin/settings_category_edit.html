@@ -22,7 +22,12 @@
           {{end}}
         </div>
         <label class="grid gap-1 text-sm">{{.T "category_slug"}}
+          {{if $d.SlugFixed}}
+          <input name="slug" value="{{$d.Category.Slug}}" readonly class="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-neutral-600">
+          <span class="text-xs text-neutral-500">{{.T "category_slug_fixed"}}</span>
+          {{else}}
           <input name="slug" value="{{$d.Form.Slug}}" required maxlength="200" class="rounded-lg border border-neutral-300 px-3 py-2">
+          {{end}}
         </label>
         <div{{if $.MultilingualEnabled}} class="grid gap-4 sm:grid-cols-2"{{end}}>
           <label class="grid gap-1 text-sm">{{.T "category_description"}}

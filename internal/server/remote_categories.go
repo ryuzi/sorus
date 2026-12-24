@@ -74,19 +74,13 @@ func loadRemoteCategories(ctx context.Context, q sqlx.QueryerContext) (categoryR
 	return records, rows.Err()
 }
 
-// knownCategories は、この PC が知っているすべてのカテゴリを SyncRequest.KnownCategories の形で返す。記録のあるものだけでなく、
+// knownCategories は、この PC が知っているすべてのカテゴリの ID を返す（SyncRequest.KnownCategories）。記録のあるものだけでなく、
 // 今あるもの（接続し直すと記録は無くなる）と、この PC で消したものも尋ね、公開サーバーで消えていれば揃える。
-func knownCategories(ctx context.Context, q sqlx.QueryerContext) (map[string]string, error) {
-	var rows []struct{ UID, Slug string }
-	err := sqlx.SelectContext(ctx, q, &rows, `SELECT uid, slug FROM categories
-		UNION ALL SELECT uid, '' FROM (SELECT uid FROM remote_categories UNION SELECT uid FROM deleted_categories)
-			WHERE uid NOT IN (SELECT uid FROM categories)`)
+func knownCategories(ctx context.Context, q sqlx.QueryerContext) ([]string, error) {
+	var known []string
+	err := sqlx.SelectContext(ctx, q, &known, `SELECT uid FROM categories UNION SELECT uid FROM remote_categories UNION SELECT uid FROM deleted_categories`)
 	if err != nil {
 		return nil, fmt.Errorf("server: known categories: %w", err)
-	}
-	known := make(map[string]string, len(rows))
-	for _, r := range rows {
-		known[r.UID] = r.Slug
 	}
 	return known, nil
 }
@@ -95,9 +89,8 @@ func hasCategory(categories []SyncCategory, uid string) bool {
 	return slices.ContainsFunc(categories, func(c SyncCategory) bool { return c.UID == uid })
 }
 
-// wireCategory はこの PC のカテゴリ id を、記事と一緒に送る形で返す。公開サーバーにまだ無いカテゴリのスラッグを、公開サーバーでは別の
-// カテゴリが使っている（この PC で改名・消去して、まだ反映していない）なら、記事がそのカテゴリに入らないよう番号を付ける。反映すれば、
-// この PC と同じスラッグになる。
+// wireCategory はこの PC のカテゴリ id を、記事と一緒に送る形で返す。公開サーバーにあるカテゴリをこの PC で消し、同じスラッグで作り直して、
+// まだ反映していなければ、記事が消すカテゴリに入らないよう番号を付ける。反映すれば、この PC と同じスラッグになる。
 func wireCategory(ctx context.Context, q sqlx.QueryerContext, id int64) (SyncCategory, error) {
 	var c SyncCategory
 	if err := sqlx.GetContext(ctx, q, &c, `SELECT `+categoryColumns+` FROM categories WHERE id = ?`, id); err != nil {
@@ -248,8 +241,8 @@ func alignCategories(ctx context.Context, q dbConn, got SyncCategories, canPush 
 // takeCategories は、公開サーバーのカテゴリ incoming をこの PC に取り込み、記録 records を進める。
 //
 // 同じカテゴリ（linkCategories）は、この PC で変えていない項目だけを公開サーバーの値にする。変えた項目は次の反映で届けるため残し、
-// 公開サーバーでも変わっていれば、その記録も進めない。名前・スラッグがほかのカテゴリと重なったら、公開サーバーに無い値の方を変え
-// （writeCategories）、サイト構成のリンクも変わったスラッグに直す。
+// 公開サーバーでも変わっていれば、その記録も進めない。名前・スラッグがほかのカテゴリと重なったら、公開サーバーに無い値の方を変える
+// （writeCategories）。
 func takeCategories(ctx context.Context, q dbConn, incoming []SyncCategory, records categoryRecords, canPush bool) error {
 	local, err := loadCategories(ctx, q)
 	if err != nil {
@@ -292,11 +285,7 @@ func takeCategories(ctx context.Context, q dbConn, incoming []SyncCategory, reco
 		delete(records, e.from.UID)
 		e.to, e.public, records[theirs.UID] = to, theirs, record
 	}
-	renames, err := writeCategories(ctx, q, edits)
-	if err != nil {
-		return err
-	}
-	return renameStructureCategories(ctx, q, renames)
+	return writeCategories(ctx, q, edits)
 }
 
 // dropDeletedCategory は、公開サーバーで消したカテゴリ uid をこの PC からも消し、公開サーバーにあった記事とゴミ箱の記事を未分類へ

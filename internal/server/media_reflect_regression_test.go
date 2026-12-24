@@ -125,17 +125,14 @@ func TestCategoryChangesAutoReflectPublishedArticles(t *testing.T) {
 		t.Fatalf("initial reflect: %+v", got)
 	}
 	editPath := categorySettingsPath + "/" + strconv.FormatInt(catID, 10) + "/edit"
-	loc = expectRedirect(t, ed.postForm(editPath, categoryValues("お知らせ更新", "news-updated", "説明")), categorySettingsPath)
+	loc = expectRedirect(t, ed.postForm(editPath, categoryValues("お知らせ更新", "news", "説明")), categorySettingsPath)
 	expectFlash(t, loc, "category_saved_reflecting")
 	if got := waitReflectDone(t, env.server); !got.OK {
 		t.Fatalf("reflect after category rename: %+v", got)
 	}
-	page, err := os.ReadFile(filepath.Join(out, "categories", "news-updated", "index.html"))
-	if err != nil || !strings.Contains(string(page), "カテゴリ記事") {
+	page, err := os.ReadFile(filepath.Join(out, "categories", "news", "index.html"))
+	if err != nil || !strings.Contains(string(page), "お知らせ更新") {
 		t.Errorf("renamed category page was not reflected (err %v)", err)
-	}
-	if err := env.db.Get(&catID, `SELECT id FROM categories WHERE slug = 'news-updated'`); err != nil {
-		t.Fatal(err)
 	}
 	loc = expectRedirect(t, ed.postForm(categorySettingsPath+"/"+strconv.FormatInt(catID, 10)+"/delete", nil), categorySettingsPath)
 	expectFlash(t, loc, "category_deleted_reflecting")
@@ -171,7 +168,7 @@ func TestCategoryChangeWithAutoReflectOffDoesNotStartReflect(t *testing.T) {
 	if reflects, pending := reflectState(env.server); reflects != 0 || pending {
 		t.Fatalf("article publish with auto reflect off: reflects=%d pending=%v", reflects, pending)
 	}
-	loc = expectRedirect(t, ed.postForm(categorySettingsPath+"/"+strconv.FormatInt(catID, 10)+"/edit", categoryValues("更新", "news-updated", "")), categorySettingsPath)
+	loc = expectRedirect(t, ed.postForm(categorySettingsPath+"/"+strconv.FormatInt(catID, 10)+"/edit", categoryValues("更新", "news", "")), categorySettingsPath)
 	expectFlash(t, loc, "category_saved_manual")
 	expectNoReflect(t, env, "category change with automatic reflect off")
 }

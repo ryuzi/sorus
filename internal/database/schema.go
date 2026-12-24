@@ -53,7 +53,7 @@ var migrationHooks = map[int]func(ctx context.Context, conn *sqlx.Conn) error{
 	20: addArticleVersionAndUserActivity,
 	22: addMediaSyncState,
 	23: fillCategoryEnglishNames,
-	24: migrateCategorySync,
+	24: articleTagNamesToSlugs,
 }
 
 // addMediaTakenAt は media に撮影日時 taken_at が無ければ足し、未設定の行を登録日時（created_at）で埋める。

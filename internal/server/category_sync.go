@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -20,8 +19,8 @@ import (
 
 // カテゴリの同期のうち、PC と公開サーバーの両方が使う処理。
 //
-// 同じカテゴリかどうかは、PC と公開サーバーで共通の変わらない ID（categories.uid。schemaV24）で決める。記事の指紋にもスラッグでなく
-// ID を使うため、名前やスラッグを変えても記事は「変わった」にならない。2台の PC が同じカテゴリを別々に作ったときだけ、同じスラッグの
+// 同じカテゴリかどうかは、PC と公開サーバーで共通の変わらない ID（categories.uid。schemaV24）で決める。記事の指紋にも ID を使う
+// ため、カテゴリの内容を変えても記事は「変わった」にならない。スラッグは、公開した後は変えられない（Server.categorySlugFixed）。2台の PC が同じカテゴリを別々に作ったときだけ、同じスラッグの
 // ものを1つにする（linkCategories）。
 //
 //   - 作成は記事と一緒に届く（syncArticleCategory）。公開サーバーにあるカテゴリの内容は変えない。
@@ -168,9 +167,9 @@ type categoryEdit struct {
 	public SyncCategory
 }
 
-// writeCategories は edits（すべてのカテゴリ）を書き、スラッグの変わったカテゴリの、前のスラッグから新しいスラッグへの対応を返す。
-// 名前やスラッグの入れ替えで一意制約に当たらないよう、変えるカテゴリをいったん使われない値にしてから書く。
-func writeCategories(ctx context.Context, q dbConn, edits []categoryEdit) (map[string]string, error) {
+// writeCategories は edits（すべてのカテゴリ）を書く。名前の入れ替えで一意制約に当たらないよう、変えるカテゴリをいったん使われない値に
+// してから書く。
+func writeCategories(ctx context.Context, q dbConn, edits []categoryEdit) error {
 	uniqueCategoryValues(edits, func(c *SyncCategory) *string { return &c.Slug }, func(c SyncCategory, n int) string {
 		return numberedSlug(c.Slug, n)
 	})
@@ -183,11 +182,10 @@ func writeCategories(ctx context.Context, q dbConn, edits []categoryEdit) (map[s
 	for _, e := range edits {
 		if e.id != 0 && e.from != e.to {
 			if _, err := q.ExecContext(ctx, `UPDATE categories SET name = char(0) || id, slug = char(0) || id WHERE id = ?`, e.id); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	renames := make(map[string]string)
 	for i := range edits {
 		e := &edits[i]
 		var err error
@@ -199,15 +197,12 @@ func writeCategories(ctx context.Context, q dbConn, edits []categoryEdit) (map[s
 			if _, err = q.ExecContext(ctx, `UPDATE categories SET uid = ? WHERE id = ?`, e.to.UID, e.id); err == nil {
 				err = updateCategory(ctx, q, e.id, e.to)
 			}
-			if e.from.Slug != e.to.Slug {
-				renames[e.from.Slug] = e.to.Slug
-			}
 		}
 		if err != nil {
-			return nil, fmt.Errorf("server: save category %s: %w", e.to.Slug, err)
+			return fmt.Errorf("server: save category %s: %w", e.to.Slug, err)
 		}
 	}
-	return renames, nil
+	return nil
 }
 
 // uniqueCategoryValues は、edits の書く内容の value が重ならないようにする。公開サーバーにある値を先に取り、残りのうち重なるものを
@@ -296,7 +291,7 @@ func syncArticleCategory(ctx context.Context, q dbConn, uid string, content *Syn
 	if err := validateSyncCategory(*content); err != nil {
 		return 0, false, syncCategoryError(err)
 	}
-	saved, _, err := applyCategoryChanges(ctx, q, []SyncCategoryChange{{SyncCategory: *content, Base: categoryFieldValues(*content)}})
+	saved, err := applyCategoryChanges(ctx, q, []SyncCategoryChange{{SyncCategory: *content, Base: categoryFieldValues(*content)}})
 	if err != nil {
 		return 0, false, err
 	}
@@ -316,22 +311,21 @@ func validateCategoryChanges(changes []SyncCategoryChange) error {
 	return nil
 }
 
-// applyCategoryChanges は、PC から届いたカテゴリの変更を適用し、変更ごとの適用した後のカテゴリ（消したカテゴリは未分類）と、スラッグの
-// 変わったカテゴリの対応（前 → 後）を返す。
+// applyCategoryChanges は、PC から届いたカテゴリの変更を適用し、変更ごとの適用した後のカテゴリ（消したカテゴリは未分類）を返す。
 //
 //   - 消去を先に行う。未分類と、もう無いカテゴリの消去は何もしない。
 //   - 変更は、PC が Base から変えた項目だけに行う。当たるカテゴリが無ければ作る。消したカテゴリの変更は何もしない（PC は、応答で
 //     消えたことを知る。dropDeletedCategory）。
 //
 // 同じ変更をもう一度受け取っても（応答が PC に届かなかったとき）同じ結果になる。
-func applyCategoryChanges(ctx context.Context, q dbConn, changes []SyncCategoryChange) ([]managedCategory, map[string]string, error) {
+func applyCategoryChanges(ctx context.Context, q dbConn, changes []SyncCategoryChange) ([]managedCategory, error) {
 	fallback, err := defaultCategoryID(ctx, q)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	rows, err := loadCategories(ctx, q)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for _, ch := range changes {
 		i := slices.IndexFunc(rows, func(r managedCategory) bool { return r.UID == ch.UID })
@@ -339,13 +333,13 @@ func applyCategoryChanges(ctx context.Context, q dbConn, changes []SyncCategoryC
 			continue
 		}
 		if err := removeCategory(ctx, q, rows[i].ID, fallback); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		rows = slices.Delete(rows, i, i+1)
 	}
 	var deleted []string
 	if err := sqlx.SelectContext(ctx, q, &deleted, `SELECT uid FROM deleted_categories`); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	edits := make([]categoryEdit, len(rows))
 	at := make([]int, len(changes)) // 変更ごとの、edits の番号。
@@ -369,37 +363,19 @@ func applyCategoryChanges(ctx context.Context, q dbConn, changes []SyncCategoryC
 		}
 		at[index[n]] = link
 	}
-	renames, err := writeCategories(ctx, q, edits)
-	if err != nil {
-		return nil, nil, err
+	if err := writeCategories(ctx, q, edits); err != nil {
+		return nil, err
 	}
 	saved := make([]managedCategory, len(changes))
 	for i, n := range at {
 		saved[i] = managedCategory{ID: edits[n].id, SyncCategory: edits[n].to}
 	}
-	return saved, renames, nil
-}
-
-// sentCategorySlugs は、PC でのカテゴリのスラッグ（known は SyncRequest.KnownCategories）から、公開サーバーの今のスラッグへの対応を
-// 返す（違うものだけ）。PC から届いたサイト構成を直すのに使う。違うのは、PC がほかの PC の改名をまだ知らないときと、届いた
-// スラッグをほかのカテゴリが使っていたとき。
-func sentCategorySlugs(ctx context.Context, q sqlx.QueryerContext, known map[string]string) (map[string]string, error) {
-	rows, err := loadCategories(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	slugs := make(map[string]string)
-	for _, r := range rows {
-		if slug := known[r.UID]; slug != "" && slug != r.Slug {
-			slugs[slug] = r.Slug
-		}
-	}
-	return slugs, nil
+	return saved, nil
 }
 
 // syncCategories は PC に返す、公開サーバーのカテゴリの今の状態を読む。known は SyncRequest.KnownCategories、readable は PC の招待で
 // 読める記事か（nil なら全部）。
-func syncCategories(ctx context.Context, q sqlx.QueryerContext, known map[string]string, readable func(*SyncPendingArticle) bool) (*SyncCategories, error) {
+func syncCategories(ctx context.Context, q sqlx.QueryerContext, known []string, readable func(*SyncPendingArticle) bool) (*SyncCategories, error) {
 	out := &SyncCategories{All: []SyncCategory{}}
 	if err := sqlx.SelectContext(ctx, q, &out.All, `SELECT `+categoryColumns+` FROM categories ORDER BY id`); err != nil {
 		return nil, fmt.Errorf("server: sync categories: %w", err)
@@ -407,7 +383,7 @@ func syncCategories(ctx context.Context, q sqlx.QueryerContext, known map[string
 	if len(known) == 0 {
 		return out, nil
 	}
-	raw, err := json.Marshal(slices.Collect(maps.Keys(known)))
+	raw, err := json.Marshal(known)
 	if err != nil {
 		return nil, err
 	}

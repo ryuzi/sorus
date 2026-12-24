@@ -77,10 +77,11 @@ type categorySettingsData struct {
 }
 
 type categoryEditData struct {
-	Category managedCategory
-	Form     categoryForm
-	Errors   []string
-	Opened   string // フォームの opened（openedValues）。
+	Category  managedCategory
+	Form      categoryForm
+	Errors    []string
+	Opened    string // フォームの opened（openedValues）。
+	SlugFixed bool   // スラッグを変えられないか（categorySlugFixed）。
 }
 
 func (s *Server) registerCategoryRoutes(authed *echo.Group, editorOrAdmin echo.MiddlewareFunc) {
@@ -137,7 +138,7 @@ func (s *Server) handleCategoryCreate(c echo.Context) error {
 }
 
 // categoryOnPublicSite は、id・slug のカテゴリが公開サイトに出ているかを返す。公開記事がある（言語を問わない）か、
-// サイト構成（メニュー・フッター・トップのボタン）がリンクするカテゴリは出ている。追加・保存・削除は、変更の前後の
+// サイト構成（メニュー・フッター・トップのボタンと記事一覧）が指すカテゴリは出ている。追加・保存・削除は、変更の前後の
 // どちらかで出ていれば、サイトへ反映する。
 func (s *Server) categoryOnPublicSite(ctx context.Context, id int64, slug string) (bool, error) {
 	var published bool
@@ -145,8 +146,19 @@ func (s *Server) categoryOnPublicSite(ctx context.Context, id int64, slug string
 		id, article.StatusPublished, s.now()); err != nil || published {
 		return published, err
 	}
-	slugs, err := s.structureCategorySlugs(ctx, s.loadSiteStructure(ctx))
-	return slices.Contains(slugs, slug), err
+	st := s.loadSiteStructure(ctx)
+	slugs, err := s.structureCategorySlugs(ctx, st)
+	return slices.Contains(slugs, slug) || slices.ContainsFunc(st.FrontSections, func(f FrontSection) bool { return f.ArticleTag == slug }), err
+}
+
+// categorySlugFixed は、カテゴリ cat のスラッグ（URL の名前）を変えられないかを返す。公開サーバーに届いた、または公開サイトに出ている
+// カテゴリの URL を変えると、外からのリンクもサイト構成のリンクも切れるため。
+func (s *Server) categorySlugFixed(ctx context.Context, cat managedCategory) (bool, error) {
+	var sent bool
+	if err := s.db.GetContext(ctx, &sent, `SELECT EXISTS (SELECT 1 FROM remote_categories WHERE uid = ?)`, cat.UID); err != nil || sent {
+		return sent, err
+	}
+	return s.categoryOnPublicSite(ctx, cat.ID, cat.Slug)
 }
 
 // createCategory は form（前後の空白を除いたもの）のカテゴリを、管理画面のカテゴリ設定と同じ検査を通して追加し、ID を返す。
@@ -183,7 +195,10 @@ func (s *Server) handleCategoryEdit(c echo.Context) error {
 	return s.renderCategoryEdit(c, http.StatusOK, categoryEditData{Category: cat, Form: cat.SyncCategory, Opened: openedValues(categoryFieldValues(normalizeCategory(cat.SyncCategory)))})
 }
 
-func (s *Server) renderCategoryEdit(c echo.Context, code int, d categoryEditData) error {
+func (s *Server) renderCategoryEdit(c echo.Context, code int, d categoryEditData) (err error) {
+	if d.SlugFixed, err = s.categorySlugFixed(c.Request().Context(), d.Category); err != nil {
+		return err
+	}
 	return s.render(c, code, "settings_category_edit", localizedMessage(c, "category_edit"), d)
 }
 
@@ -214,7 +229,7 @@ func (s *Server) handleCategorySave(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	saved, errs, conflict, err := s.saveCategory(ctx, cat.ID, c.FormValue("opened"), values)
+	saved, errs, conflict, err := s.saveCategory(ctx, cat, c.FormValue("opened"), values)
 	if err != nil {
 		return err
 	}
@@ -237,13 +252,12 @@ func (s *Server) handleCategorySave(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, categorySettingsPath+"?flash="+flash)
 }
 
-// saveCategory は、画面のフォームの値 values（項目 → 値）のうち利用者が変えた項目だけをカテゴリ id に保存し、保存した内容を返す
+// saveCategory は、画面のフォームの値 values（項目 → 値）のうち利用者が変えた項目だけをカテゴリ cat に保存し、保存した内容を返す
 // （opened と、開いた後に公開サーバーから取り込んだ項目の扱いは saveOpenedSettings と同じ）。入力の誤りは createCategory と同じ形で返す。
-// スラッグを変えたら、サイト構成のそのカテゴリへのリンクも同じトランザクションで新しいスラッグに直す。
-func (s *Server) saveCategory(ctx context.Context, id int64, opened string, values map[string]string) (form categoryForm, errs []string, conflict bool, err error) {
+func (s *Server) saveCategory(ctx context.Context, cat managedCategory, opened string, values map[string]string) (form categoryForm, errs []string, conflict bool, err error) {
 	s.remoteDirtyMu.Lock() // 読んでから書くまでの間に、取り込み（alignSite）を挟まない。
 	defer s.remoteDirtyMu.Unlock()
-	if err := s.db.GetContext(ctx, &form, `SELECT `+categoryColumns+` FROM categories WHERE id = ?`, id); err != nil {
+	if err := s.db.GetContext(ctx, &form, `SELECT `+categoryColumns+` FROM categories WHERE id = ?`, cat.ID); err != nil {
 		return form, nil, false, err
 	}
 	saved := form
@@ -256,7 +270,12 @@ func (s *Server) saveCategory(ctx context.Context, id int64, opened string, valu
 	if errs := validateCategoryForm(form); len(errs) > 0 {
 		return form, errs, false, nil
 	}
-	if err := s.ensureCategoryValuesAvailable(form, id); err != nil {
+	if form.Slug != saved.Slug {
+		if fixed, err := s.categorySlugFixed(ctx, managedCategory{cat.ID, saved}); err != nil || fixed {
+			return form, []string{"category_slug_fixed"}, false, err
+		}
+	}
+	if err := s.ensureCategoryValuesAvailable(form, cat.ID); err != nil {
 		switch {
 		case errors.Is(err, errCategoryNameTaken):
 			return form, []string{"category_err_name_taken"}, true, nil
@@ -273,13 +292,8 @@ func (s *Server) saveCategory(ctx context.Context, id int64, opened string, valu
 	if err := forgetReceivedCategoryFields(ctx, tx, saved, overtaken); err != nil {
 		return form, nil, false, err
 	}
-	if err := updateCategory(ctx, tx, id, form); err != nil {
+	if err := updateCategory(ctx, tx, cat.ID, form); err != nil {
 		return form, nil, false, err
-	}
-	if form.Slug != saved.Slug {
-		if err := renameStructureCategories(ctx, tx, map[string]string{saved.Slug: form.Slug}); err != nil {
-			return form, nil, false, err
-		}
 	}
 	return form, nil, false, tx.Commit()
 }

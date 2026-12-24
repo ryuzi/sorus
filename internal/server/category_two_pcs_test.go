@@ -53,8 +53,8 @@ func seedDraftOnPC(t *testing.T, e *remoteEnv, title, slug, category string) str
 		Status: article.StatusDraft, CategoryID: categoryID(t, e.local.db, category)})
 }
 
-// PC A で変えた・足した・消したカテゴリは、PC B の定期の同期で届く。写した記事は「送っていない変更あり」にならず、サイト構成の
-// リンクも直り、B で続けて編集して公開できる。
+// PC A で変えた・足した・消したカテゴリは、PC B の定期の同期で届く。写した記事は「送っていない変更あり」にならず、B で続けて
+// 編集して公開できる。
 func TestCategorySyncReachesOtherPC(t *testing.T) {
 	t.Parallel()
 	a, admA := newCategoryEnv(t)
@@ -68,47 +68,34 @@ func TestCategorySyncReachesOtherPC(t *testing.T) {
 	syncPC(t, b)
 	expectCategories(t, b.local.db, categoryLine("news", "お知らせ", "新着情報", "", ""), categoryLine("old", "古い話", "", "", ""))
 	expectDirty(t, b, "")
-	structure := func(slug string) SiteStructure {
-		return SiteStructure{Menu: []MenuItem{{Type: MenuItemCategory, Target: slug}, {Type: MenuItemURL, Label: "英語", Target: "/en/categories/" + slug}},
-			FrontSections: []FrontSection{{Type: FrontSectionArticleList, ArticleTag: slug}}}
-	}
-	if err := b.local.server.saveSiteStructure(t.Context(), structure("news")); err != nil {
-		t.Fatal(err)
-	}
 
-	editCategoryOnPC(t, admA, a.local.db, "news", fullCategoryValues("ニュース", "topics", "話題", "Topics", "Our topics"))
+	editCategoryOnPC(t, admA, a.local.db, "news", fullCategoryValues("ニュース", "news", "話題", "Topics", "Our topics"))
 	deleteCategoryOnPC(t, admA, a.local.db, "old")
 	createCategoryOnPC(t, admA, fullCategoryValues("催し", "events", "", "Events", ""))
 	pushToServer(t, admA)
 	expectDirty(t, a, "")
 
 	syncPC(t, b)
-	want := []string{categoryLine("events", "催し", "", "Events", ""), categoryLine("topics", "ニュース", "話題", "Topics", "Our topics")}
+	want := []string{categoryLine("events", "催し", "", "Events", ""), categoryLine("news", "ニュース", "話題", "Topics", "Our topics")}
 	expectCategories(t, b.local.db, want...)
-	expectArticleCategory(t, b.local, "PC B", news, "topics")
+	expectArticleCategory(t, b.local, "PC B", news, "news")
 	expectArticleCategory(t, b.local, "PC B", old, "uncategorized")
 	for _, id := range []string{news, old} {
 		expectInSync(t, b, id)
 	}
-	expectDirty(t, b, "structure") // PC B で変えて、まだ反映していないサイト構成。
-	if got, want := mustJSON(t, b.local.server.loadSiteStructure(t.Context()).Menu), mustJSON(t, structure("topics").Menu); got != want {
-		t.Errorf("menu on PC B = %s, want %s", got, want)
-	}
-	if got := b.local.server.loadSiteStructure(t.Context()).FrontSections[0].ArticleTag; got != "topics" {
-		t.Errorf("article_tag on PC B = %q", got)
-	}
+	expectDirty(t, b, "")
 	if res := syncPC(t, b); len(res.Received) != 0 || len(res.Kept) != 0 {
 		t.Errorf("the next sync = %+v, want no changes", res)
 	}
 
-	savePCArticle(t, b, admB, news, "PC B で直した", "news-post", "topics", "publish")
+	savePCArticle(t, b, admB, news, "PC B で直した", "news-post", "news", "publish")
 	savePCArticle(t, b, admB, old, "PC B で直した2", "old-post", "uncategorized", "publish")
 	pushToServer(t, admB)
 	expectCategories(t, a.remote.db, want...)
 	expectCategories(t, a.local.db, want...)
 }
 
-// 改名・消去を受け取る前の PC B が記事を送っても、改名は今のカテゴリに入り、消したカテゴリは作り直されない。どちらも食い違いに
+// 変更・消去を受け取る前の PC B が記事を送っても、変えたカテゴリに入り、消したカテゴリは作り直されない。どちらも食い違いに
 // ならない。
 func TestCategorySyncStalePCSendsArticles(t *testing.T) {
 	t.Parallel()
@@ -121,7 +108,7 @@ func TestCategorySyncStalePCSendsArticles(t *testing.T) {
 	b, admB := joinPC(t, a)
 	syncPC(t, b)
 
-	editCategoryOnPC(t, admA, a.local.db, "news", categoryValues("ニュース", "topics", ""))
+	editCategoryOnPC(t, admA, a.local.db, "news", categoryValues("ニュース", "news", ""))
 	deleteCategoryOnPC(t, admA, a.local.db, "old")
 	pushToServer(t, admA)
 
@@ -133,12 +120,12 @@ func TestCategorySyncStalePCSendsArticles(t *testing.T) {
 	if res, err := b.local.server.SyncLocalDraftToRemote(t.Context(), draft); err != nil || !res.Sent {
 		t.Fatalf("draft sync = %+v, %v", res, err)
 	}
-	want := categoryLine("topics", "ニュース", "", "", "")
+	want := categoryLine("news", "ニュース", "", "", "")
 	check := func(when string) {
 		t.Helper()
 		expectCategories(t, a.remote.db, want)
 		for _, id := range []string{renamed, freshNews} {
-			expectArticleCategory(t, a.remote.testEnv, when+", server", id, "topics")
+			expectArticleCategory(t, a.remote.testEnv, when+", server", id, "news")
 			expectInSync(t, b, id)
 		}
 		for _, id := range []string{removed, freshOld, draft} {
@@ -151,7 +138,7 @@ func TestCategorySyncStalePCSendsArticles(t *testing.T) {
 	syncPC(t, b)
 	check("after the sync")
 	expectCategories(t, b.local.db, want)
-	expectArticleCategory(t, b.local, "PC B", freshNews, "topics")
+	expectArticleCategory(t, b.local, "PC B", freshNews, "news")
 	expectDirty(t, b, "")
 }
 
@@ -189,7 +176,7 @@ func TestCategorySyncOtherPCKeepsUnsentEdits(t *testing.T) {
 	}
 	s.recordRemoteArticleResult(destination, item, &remoteError{Code: remoteCodeUnreachable})
 
-	editCategoryOnPC(t, admA, a.local.db, "news", categoryValues("ニュース", "topics", ""))
+	editCategoryOnPC(t, admA, a.local.db, "news", categoryValues("ニュース", "news", ""))
 	deleteCategoryOnPC(t, admA, a.local.db, "old")
 	pushToServer(t, admA)
 	syncPC(t, b)
@@ -198,7 +185,7 @@ func TestCategorySyncOtherPCKeepsUnsentEdits(t *testing.T) {
 			t.Errorf("article %s would conflict: baseline %s, server %s", name, got, want)
 		}
 	}
-	savePCArticle(t, b, admB, ids["news"], "編集を送る", "post-news", "topics", "publish")
+	savePCArticle(t, b, admB, ids["news"], "編集を送る", "post-news", "news", "publish")
 	savePCArticle(t, b, admB, ids["old"], "編集を送る2", "post-old", "uncategorized", "publish")
 	pushToServer(t, admB)
 	if items := s.remoteDirtyArticles(); len(items) != 0 {
@@ -207,7 +194,7 @@ func TestCategorySyncOtherPCKeepsUnsentEdits(t *testing.T) {
 	if got := a.remote.getArticle(ids["trash"]).Status; got != article.StatusDeleted {
 		t.Errorf("status of the trashed article on the public server = %q", got)
 	}
-	expectCategories(t, a.remote.db, categoryLine("topics", "ニュース", "", "", ""))
+	expectCategories(t, a.remote.db, categoryLine("news", "ニュース", "", "", ""))
 }
 
 // PC B で変えてまだ反映していないカテゴリは上書きしない。B が変えていない項目は A の変更を受け取り、B の反映でも古い値に戻らない
@@ -228,18 +215,18 @@ func TestCategorySyncOtherPCKeepsPendingChanges(t *testing.T) {
 			editCategoryOnPC(t, admB, b.local.db, "news", categoryValues("お知らせ", "news", "PC B の説明"))
 			editCategoryOnPC(t, admB, b.local.db, "old", categoryValues("昔の話", "old", "PC B で直した"))
 			deleteCategoryOnPC(t, admB, b.local.db, "gone")
-			editCategoryOnPC(t, admA, a.local.db, "news", categoryValues("ニュース", "topics", "前の説明"))
+			editCategoryOnPC(t, admA, a.local.db, "news", categoryValues("ニュース", "news", "前の説明"))
 			deleteCategoryOnPC(t, admA, a.local.db, "old")
 			pushToServer(t, admA)
 
 			if syncFirst {
 				syncPC(t, b)
-				expectCategories(t, b.local.db, categoryLine("old", "昔の話", "PC B で直した", "", ""), categoryLine("topics", "ニュース", "PC B の説明", "", ""))
+				expectCategories(t, b.local.db, categoryLine("news", "ニュース", "PC B の説明", "", ""), categoryLine("old", "昔の話", "PC B で直した", "", ""))
 				expectDirty(t, b, "category")
 			}
 			pushChoosingThisPC(t, admB, "カテゴリ「昔の話」")
 			syncPC(t, b)
-			want := []string{categoryLine("old", "昔の話", "PC B で直した", "", ""), categoryLine("topics", "ニュース", "PC B の説明", "", "")}
+			want := []string{categoryLine("news", "ニュース", "PC B の説明", "", ""), categoryLine("old", "昔の話", "PC B で直した", "", "")}
 			expectDirty(t, b, "")
 			expectCategories(t, a.remote.db, want...)
 			expectCategories(t, b.local.db, want...)
@@ -321,29 +308,6 @@ func TestCategorySyncReorganizedCategories(t *testing.T) {
 	expectDirty(t, b, "")
 }
 
-// ほかの PC の改名をまだ受け取っていない PC がサイト構成を反映しても、公開サーバーのリンクは今のスラッグを指し、その PC のリンクも直る。
-func TestCategorySyncStalePCPushesStructure(t *testing.T) {
-	t.Parallel()
-	a, admA := newCategoryEnv(t)
-	createCategoryOnPC(t, admA, categoryValues("お知らせ", "news", ""))
-	pushToServer(t, admA)
-	b, admB := joinPC(t, a)
-	syncPC(t, b)
-	if err := b.local.server.saveSiteStructure(t.Context(), SiteStructure{Menu: []MenuItem{{Type: MenuItemCategory, Target: "news"}}}); err != nil {
-		t.Fatal(err)
-	}
-	editCategoryOnPC(t, admA, a.local.db, "news", categoryValues("お知らせ", "topics", ""))
-	pushToServer(t, admA)
-	pushToServer(t, admB)
-	for where, s := range map[string]*Server{"PC B": b.local.server, "public server": a.remote.server} {
-		if got := s.loadSiteStructure(t.Context()).Menu[0].Target; got != "topics" {
-			t.Errorf("the menu of %s links to %q", where, got)
-		}
-	}
-	expectCategories(t, b.local.db, categoryLine("topics", "お知らせ", "", "", ""))
-	expectDirty(t, b, "")
-}
-
 // 公開サーバーを前のバックアップに戻した・作り直したときは、消したとは扱わない。公開サーバーの連番が別のカテゴリに使われても、同じ
 // カテゴリと誤らず、PC のカテゴリは公開サーバーに無いカテゴリとして残り、もう一度反映すれば元に戻る。同じスラッグのカテゴリは、
 // 作り直されていても1つにする。
@@ -381,69 +345,51 @@ func TestCategorySyncRestoredServer(t *testing.T) {
 }
 
 // 2台で別々に作ったカテゴリがぶつかったときは、公開サーバーのカテゴリを変えない。同じスラッグなら1つのカテゴリにし（PC で空の項目は
-// 公開サーバーの値にする）、名前だけが同じなら、まだ反映していない PC のカテゴリの名前を変える。まだ反映していない改名先のスラッグが先に使われたら、改名した方に番号を付ける。
+// 公開サーバーの値にする）、名前だけが同じなら、まだ反映していない PC のカテゴリの名前を変える。
 func TestCategorySyncCollidingCategories(t *testing.T) {
 	t.Parallel()
 	a, admA := newCategoryEnv(t)
-	createCategoryOnPC(t, admA, categoryValues("お知らせ", "news", ""))
-	pushToServer(t, admA)
 	b, admB := joinPC(t, a)
 	syncPC(t, b)
 
 	createCategoryOnPC(t, admB, categoryValues("研究", "kenkyu", "PC B の研究"))
 	createCategoryOnPC(t, admB, categoryValues("旅の記録", "travel", ""))
 	draft := seedDraftOnPC(t, b, "旅の下書き", "trip", "travel")
-	if err := b.local.server.saveSiteStructure(t.Context(), SiteStructure{Menu: []MenuItem{{Type: MenuItemCategory, Target: "news"}}}); err != nil {
-		t.Fatal(err)
-	}
-	editCategoryOnPC(t, admB, b.local.db, "news", categoryValues("ニュース", "topics", ""))
 	createCategoryOnPC(t, admA, categoryValues("研究", "research", ""))
 	createCategoryOnPC(t, admA, categoryValues("旅行", "travel", "PC A の旅行"))
-	createCategoryOnPC(t, admA, categoryValues("話題", "topics", ""))
 	pushToServer(t, admA)
 
 	syncPC(t, b)
-	expectCategories(t, b.local.db, categoryLine("kenkyu", "研究 (kenkyu)", "PC B の研究", "", ""), categoryLine("research", "研究", "", "", ""),
-		categoryLine("topics", "話題", "", "", ""), categoryLine("topics-2", "ニュース", "", "", ""), categoryLine("travel", "旅の記録", "PC A の旅行", "", ""))
-	if got := b.local.server.loadSiteStructure(t.Context()).Menu[0].Target; got != "topics-2" {
-		t.Errorf("the menu on PC B links to %q", got)
-	}
+	want := []string{categoryLine("kenkyu", "研究 (kenkyu)", "PC B の研究", "", ""), categoryLine("research", "研究", "", "", ""),
+		categoryLine("travel", "旅の記録", "PC A の旅行", "", "")}
+	expectCategories(t, b.local.db, want...)
 	expectArticleCategory(t, b.local, "PC B", draft, "travel")
-	expectDirty(t, b, "category,structure")
+	expectDirty(t, b, "category")
 	pushChoosingThisPC(t, admB, "カテゴリ「旅の記録」の名前")
 	expectDirty(t, b, "")
-	want := []string{categoryLine("kenkyu", "研究 (kenkyu)", "PC B の研究", "", ""), categoryLine("research", "研究", "", "", ""),
-		categoryLine("topics", "話題", "", "", ""), categoryLine("topics-2", "ニュース", "", "", ""), categoryLine("travel", "旅の記録", "PC A の旅行", "", "")}
 	expectCategories(t, a.remote.db, want...)
-	if got := a.remote.server.loadSiteStructure(t.Context()).Menu[0].Target; got != "topics-2" {
-		t.Errorf("the menu on the public server links to %q", got)
-	}
 	syncPC(t, a)
 	expectCategories(t, a.local.db, want...)
 	expectDirty(t, a, "")
 }
 
-// スラッグを変えて空いた前のスラッグで新しいカテゴリを作り、反映の前に記事を送っても、記事は新しいカテゴリに入る。
+// 公開サーバーにあるカテゴリを消して同じスラッグで作り直し、反映の前に記事を送っても、記事は新しいカテゴリに入る。
 func TestCategorySyncReusesFreedSlug(t *testing.T) {
 	t.Parallel()
 	e, adm := newCategoryEnv(t)
-	createCategoryOnPC(t, adm, categoryValues("お知らせ", "news", ""))
 	createCategoryOnPC(t, adm, categoryValues("催し", "events", ""))
 	pushToServer(t, adm)
-	first := savePCArticle(t, e, adm, "", "前からの記事", "first", "news", "publish")
+	first := savePCArticle(t, e, adm, "", "前からの記事", "first", "events", "publish")
 
-	editCategoryOnPC(t, adm, e.local.db, "news", categoryValues("前のお知らせ", "archive", ""))
 	deleteCategoryOnPC(t, adm, e.local.db, "events")
-	createCategoryOnPC(t, adm, categoryValues("お知らせ", "news", "新しい方"))
 	createCategoryOnPC(t, adm, categoryValues("行事", "events", ""))
-	second := savePCArticle(t, e, adm, "", "新しいお知らせ", "second", "news", "publish")
-	third := savePCArticle(t, e, adm, "", "新しい行事", "third", "events", "publish")
+	second := savePCArticle(t, e, adm, "", "新しい行事", "second", "events", "publish")
 	pushToServer(t, adm)
 	expectDirty(t, e, "")
-	want := []string{categoryLine("archive", "前のお知らせ", "", "", ""), categoryLine("events", "行事", "", "", ""), categoryLine("news", "お知らせ", "新しい方", "", "")}
-	expectCategories(t, e.remote.db, want...)
-	expectCategories(t, e.local.db, want...)
-	for id, category := range map[string]string{first: "archive", second: "news", third: "events"} {
+	for _, db := range []*sqlx.DB{e.remote.db, e.local.db} {
+		expectCategories(t, db, categoryLine("events", "行事", "", "", ""))
+	}
+	for id, category := range map[string]string{first: "uncategorized", second: "events"} {
 		expectArticleCategory(t, e.remote.testEnv, "server", id, category)
 		expectInSync(t, e, id)
 	}
@@ -491,12 +437,12 @@ func TestCategorySyncIgnoresOutdatedList(t *testing.T) {
 	pushToServer(t, adm)
 	pushed := false
 	during = func() {
-		editCategoryOnPC(t, adm, e.local.db, "news", categoryValues("ニュース", "topics", ""))
+		editCategoryOnPC(t, adm, e.local.db, "news", categoryValues("ニュース", "news", ""))
 		pushToServer(t, adm)
 		pushed = true
 	}
 	syncPC(t, e)
-	want := categoryLine("topics", "ニュース", "", "", "")
+	want := categoryLine("news", "ニュース", "", "", "")
 	expectCategories(t, e.local.db, want)
 	syncPC(t, e)
 	expectCategories(t, e.local.db, want)
@@ -522,11 +468,11 @@ func TestCategorySyncReachesWriterPC(t *testing.T) {
 	}
 	sync()
 	root := e.remote.loggedIn(admin)
-	editCategoryOnPC(t, root, e.remote.db, "news", categoryValues("ニュース", "topics", ""))
+	editCategoryOnPC(t, root, e.remote.db, "news", categoryValues("ニュース", "news", ""))
 	sync()
-	expectCategories(t, e.local.db, categoryLine("topics", "ニュース", "", "", ""))
+	expectCategories(t, e.local.db, categoryLine("news", "ニュース", "", "", ""))
 	expectInSync(t, e, id)
-	deleteCategoryOnPC(t, root, e.remote.db, "topics")
+	deleteCategoryOnPC(t, root, e.remote.db, "news")
 	sync()
 	expectCategories(t, e.local.db)
 	expectArticleCategory(t, e.local, "PC", id, "uncategorized")

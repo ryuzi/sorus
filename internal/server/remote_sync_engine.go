@@ -706,7 +706,7 @@ func (s *Server) recordRemoteAuthors(ctx context.Context, cfg remoteConfig, arti
 // 記事の追加・取り下げなどでページの境目がずれたら、取り下げとページの読み落としを取り違えないよう次の同期を待つ。
 //
 // 公開サーバーの設定とカテゴリの今の状態も返す（known は SyncRequest.KnownCategories）。
-func (s *Server) listRemotePublished(ctx context.Context, cfg remoteConfig, known map[string]string) ([]*SyncPendingArticle, *SyncSiteState, error) {
+func (s *Server) listRemotePublished(ctx context.Context, cfg remoteConfig, known []string) ([]*SyncPendingArticle, *SyncSiteState, error) {
 	var listed []*SyncPendingArticle
 	var state *SyncSiteState
 	seen := make(map[string]bool)

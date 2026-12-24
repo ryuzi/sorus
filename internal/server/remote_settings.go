@@ -141,7 +141,7 @@ type remotePending struct {
 	media      []SyncSettingChange
 	records    remoteRecords
 	mediaKnown mediaRecords
-	known      map[string]string
+	known      []string
 }
 
 // pendingRemoteChanges は公開サーバー cfg へ届いていない変更を、1つの時点のものとして返す。いまの招待で送れないものは含めない（この PC
@@ -454,15 +454,6 @@ func (s *Server) alignSettings(ctx context.Context, q dbConn, state *SyncSiteSta
 	if err != nil {
 		return nil, nil, err
 	}
-	// サイト構成はカテゴリをスラッグで指すため、この PC で変えてまだ反映していないスラッグに直して比べる。
-	categories := make(map[string]string, len(state.Categories.All))
-	for _, c := range state.Categories.All {
-		categories[c.UID] = c.Slug
-	}
-	slugs, err := sentCategorySlugs(ctx, q, categories)
-	if err != nil {
-		return nil, nil, err
-	}
 	applied, record := make(map[string]string), make(map[string]string)
 	for _, item := range siteSettings {
 		theirs, decided := state.Settings[item.key]
@@ -472,7 +463,6 @@ func (s *Server) alignSettings(ctx context.Context, q dbConn, state *SyncSiteSta
 			s.echo.Logger.Warnf("remote settings: %s: %v", item.key, err)
 			continue
 		}
-		theirs, _ = renameSettingCategories(item.key, theirs, slugs)
 		mine, set := local[item.key]
 		recorded, known := records[item.key]
 		switch {

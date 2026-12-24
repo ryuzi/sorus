@@ -64,14 +64,12 @@ func TestCategoryChangesReflectLinkedCategory(t *testing.T) {
 	if !strings.Contains(page("soon"), "まもなく") {
 		t.Error("renamed linked category was not reflected")
 	}
-	// リンクされたスラッグから外すときも、リンクされたスラッグに付けるときも反映する。
-	change(t, idPath(t, "soon", "edit"), "まもなく", "moved", "category_saved_reflecting")
-	if page("soon") != "" || strings.Contains(page("later"), "/categories/soon") {
-		t.Error("old slug of the linked category remains")
-	}
+	// リンクされたスラッグに付けるときも反映する。
+	change(t, idPath(t, "soon", "delete"), "", "", "category_deleted_reflecting")
+	expectRedirect(t, ed.postForm(categorySettingsPath, categoryValues("まもなく", "moved", "")), categorySettingsPath+"?flash=category_created")
 	change(t, idPath(t, "moved", "edit"), "まもなく", "soon", "category_saved_reflecting")
 	if !strings.Contains(page("soon"), "まもなく") {
-		t.Error("category moved back to the linked slug was not exported")
+		t.Error("category moved to the linked slug was not exported")
 	}
 	change(t, idPath(t, "soon", "delete"), "", "", "category_deleted_reflecting")
 	if page("soon") != "" {
