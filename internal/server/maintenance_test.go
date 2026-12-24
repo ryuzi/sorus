@@ -638,7 +638,7 @@ func TestRemoteMaintenanceFlow(t *testing.T) {
 		`id="remote-maintenance-file"`, `id="remote-maintenance-local-save"`, `id="remote-maintenance-apply"`,
 		"この PC で使う画面", "画面を反映", "標準の画面",
 		// CDN のキャッシュとサーバーの停止はこの機能で制御できないことを明記する。
-		"CDN", "公開サーバーが停止している", "「公開サーバーへ反映する」")
+		"CDN", "公開サーバーが停止している", "基本設定の反映")
 	// メンテナンス表示は「サイト運用」へ移し、「公開サーバー」（接続・参加・招待）の画面には出さない（SPEC §2-6）。
 	expectNotContains(t, adm.get("/admin/settings/remote").Body, "data-remote-maintenance", static.URL("js/remote_maintenance.js"))
 	script := adm.get(static.URL("js/remote_maintenance.js"))

@@ -298,6 +298,9 @@ type page struct {
 	RemoteCanPush             bool
 	RemoteInviteUnusable      bool
 	RemoteBannerStandby       bool
+	// RemoteAutoSend は、画面で保存した変更を公開サーバーへ自動で反映するか。RemoteSending は、いま反映しているか（終わるまでバナーを隠す）。
+	RemoteAutoSend bool
+	RemoteSending  bool
 	// MultilingualEnabled は公開コンテンツの多言語対応を有効にしているか（isMultilingualEnabled）。OFF なら管理画面の
 	// 翻訳・英語版の作成・言語の絞り込みなどを出さない（テンプレートは $.MultilingualEnabled で参照する）。
 	MultilingualEnabled bool

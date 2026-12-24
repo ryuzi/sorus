@@ -76,7 +76,7 @@ func changeEveryKind(t *testing.T, adm *client) {
 	t.Helper()
 	saveStructure(t, adm, "ニュース")
 	expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {"1"}}),
-		"/admin/settings/theme?flash=card_images_saved#card-images")
+		"/admin/settings/theme?flash=card_images_saved")
 	saveGeneral(t, adm, url.Values{"site_name": {"反映前のサイト名"}})
 }
 

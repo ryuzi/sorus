@@ -233,7 +233,8 @@ async function tocScenario() {
 
 // ---- remote_sync.js: 設定の重なりを選ぶ画面 ----
 // dataFile は、サーバーが描いた管理画面の #settings-conflict-modal を [タグ, 属性, 子] の木にしたもの。
-function conflictPage() {
+// raw なら部品だけを作り、remote_sync.js は動かさない。
+function conflictPage(raw) {
   const byID = {};
   const build = ([tag, attrs, children]) => {
     const e = new El(tag);
@@ -284,6 +285,13 @@ function conflictPage() {
     addEventListener() {},
     createElement: (t) => new El(t),
   };
+  const items = () => byID["settings-conflict-items"].children;
+  const parts = {
+    dialog, button, result, items,
+    byID: (id) => byID[id], set: (id, e) => { byID[id] = e; },
+    pick: (i, side) => items()[i].querySelectorAll('input[type="radio"]').forEach((r) => { r.checked = r.value === side; }),
+  };
+  if (raw) return parts;
   const ctx = newContext({
     document, location: { pathname: "/admin/settings/general" }, cmsClearReflectErrors() {},
     sorus: {
@@ -299,14 +307,11 @@ function conflictPage() {
     },
   });
   load(ctx, "remote_sync.js");
-  const items = () => byID["settings-conflict-items"].children;
-  return Object.assign(page, {
-    dialog, button, result, sent, toasts, items,
-    byID: (id) => byID[id],
+  return Object.assign(page, parts, {
+    sent, toasts,
     push: async (reply) => { replies.push(reply); button.listeners.click.forEach((fn) => fn()); await tick(); },
     apply: async (reply) => { replies.push(reply); dialog.close("apply"); await tick(); },
     radio: (i, side) => items()[i].querySelectorAll('input[type="radio"]').find((r) => r.value === side),
-    pick: (i, side) => items()[i].querySelectorAll('input[type="radio"]').forEach((r) => { r.checked = r.value === side; }),
     text: (i, side) => items()[i].querySelector('[data-conflict-text="' + side + '"]').textContent,
   });
 }
@@ -521,7 +526,145 @@ async function reflectErrorsScenario() {
   assert.ok(!shown().includes("始められませんでした"));
 }
 
-const scenarios = { search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario, reflectErrors: reflectErrorsScenario };
+// ---- admin.js・sorus_common.js・remote_sync.js: 保存した直後の自動の反映 ----
+// 保存した後に開いた画面（data-flash-key="remote_sending"）と、画面を開き直さない保存（sorus.sendSaved）が、ボタンと同じ反映を1回だけ行う。
+function savedScreen({ flash = "設定を保存しました", key = "remote_sending", error = false, path = "/admin/settings/general", waiting = false } = {}) {
+  const base = conflictPage(true);
+  const container = new El("div"), listeners = {}, store = {}, screen = { reloaded: 0, address: "" };
+  Object.entries({ "data-flash": flash, "data-flash-key": key, "data-flash-error": String(error) }).forEach(([k, v]) => container.setAttribute(k, v));
+  const items = new El("p"), heading = new El("span");
+  items.appendChild(heading);
+  items.setAttribute("data-remote-dirty", "general");
+  items.removeChild = (c) => items.children.splice(items.children.indexOf(c), 1);
+  items.querySelector = (sel) => items.children.find((c) => {
+    const k = c.getAttribute("data-remote-dirty-item");
+    return k !== null && (sel === "[data-remote-dirty-item]" || sel === '[data-remote-dirty-item="' + k + '"]');
+  }) || null;
+  Object.defineProperty(items, "firstElementChild", { get: () => items.children[0] });
+  Object.defineProperty(heading, "nextSibling", { get: () => items.children[1] });
+  const banner = base.byID("remote-dirty-banner");
+  banner.hidden = true;
+  banner.setAttribute("data-auto-send", "");
+  base.result.hidden = true;
+  base.set("remote-dirty-items", items);
+  base.set("toast-container", container);
+  const document = {
+    getElementById: (id) => base.byID(id) || null,
+    querySelector: (sel) => (sel === "[data-remote-waiting]" && waiting ? new El("span") : null),
+    querySelectorAll: (sel) => (sel === "#toast-container [data-reflect-error]" ? container.children.filter((c) => c.getAttribute("data-reflect-error") !== null) : []),
+    addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
+    createTextNode: textNode,
+    createElement: (t) => { const e = new El(t); e.remove = () => { container.children = container.children.filter((c) => c !== e); }; return e; },
+  };
+  const dict = { js_pub_running: "反映中…", js_saved_then: "%s。%s" };
+  const ctx = newContext({
+    document, SORUS_I18N: dict, URL, addEventListener() {}, requestAnimationFrame: (fn) => fn(),
+    location: { pathname: path, href: "http://localhost" + path + "?q=x&flash=settings_saved&reflect=remote_sending", reload: () => { screen.reloaded++; } },
+    history: { replaceState: (a, b, url) => { screen.address = String(url); } },
+    sessionStorage: { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } },
+  });
+  ["admin.js", "sorus_common.js", "remote_sync.js"].forEach((f) => load(ctx, f));
+  const replies = [], sent = [];
+  ctx.sorus.postJSON = (url, body) => {
+    assert.strictEqual(url, "/admin/remote/settings/push");
+    sent.push(body.get("choices") ? JSON.parse(body.get("choices")) : null);
+    return new Promise((resolve, reject) => replies.push({ resolve, reject }));
+  };
+  return Object.assign(screen, base, { sent, banner, store, ctx, items,
+    open: async () => { listeners.DOMContentLoaded.forEach((fn) => fn()); await tick(); },
+    // reply は、届いた順ではなく n 番目の反映に答える。
+    reply: async (answer, n) => { replies[n === undefined ? replies.length - 1 : n].resolve(answer); await tick(); },
+    lose: async () => { replies[replies.length - 1].reject(new Error("offline")); await tick(); },
+    shown: () => container.children.filter((c) => !c.classList.contains("is-hidden")).map((c) => c.children[0].textContent),
+  });
+}
+const noArticles = { count: 0, text: "", href: "", reason: "", articles: {} };
+const sentAll = { ok: true, status: 200, data: { message: "公開サーバーへ反映しました", dirty_settings: [], dirty_articles: noArticles } };
+const failed = { ok: false, status: 502, data: { message: "接続できませんでした", dirty_settings: ["general"], dirty_articles: noArticles } };
+const askedAgain = (...conflicts) => ({ ok: false, status: 409, data: { message: "選ぶ項目が 1 件あります", conflicts, dirty_settings: ["general"], dirty_articles: noArticles } });
+
+async function autoSendScenario() {
+  // 送っている間は1つの通知で伝え、終わったら結果に替わる。バナーは一度も出ない。
+  let s = savedScreen();
+  await s.open();
+  assert.deepStrictEqual([s.sent, s.shown()], [[null], ["設定を保存しました。反映中…"]]);
+  assert.ok(s.banner.hidden);
+  assert.strictEqual(s.address, "http://localhost/admin/settings/general?q=x", "opening the screen again must not send again");
+  await s.reply(sentAll);
+  assert.deepStrictEqual(s.shown(), ["設定を保存しました。公開サーバーへ反映しました"]);
+  assert.ok(s.banner.hidden && s.sent.length === 1);
+
+  // 保存した直後でない画面・オフの画面では送らず、いつもの通知だけを出す。
+  s = savedScreen({ key: "settings_saved" });
+  await s.open();
+  assert.deepStrictEqual([s.sent, s.shown()], [[], ["設定を保存しました"]]);
+  assert.strictEqual(s.address, "http://localhost/admin/settings/general?q=x", "nothing to send now must not send something else later");
+
+  // 赤い通知（接続テストの失敗など）は残し、反映は別に伝える。
+  s = savedScreen({ flash: "接続テストの失敗", error: true });
+  await s.open();
+  assert.deepStrictEqual(s.shown(), ["接続テストの失敗", "反映中…"]);
+  await s.reply(sentAll);
+  assert.deepStrictEqual(s.shown(), ["接続テストの失敗", "公開サーバーへ反映しました"]);
+
+  // 届かなかったら、保存はできたことと一緒に伝え、バナーのボタンで送り直せる。この SORUS につながらないときも同じ。
+  for (const fail of [(s) => s.reply(failed), (s) => s.lose()]) {
+    s = savedScreen();
+    await s.open();
+    await fail(s);
+    assert.strictEqual(s.shown().length, 1);
+    assert.ok(/^設定を保存しました。./.test(s.shown()[0]), s.shown()[0]);
+    assert.ok(!s.banner.hidden && !s.button.hidden && !s.button.disabled && !s.result.hidden && !s.items.hidden);
+    s.button.listeners.click.forEach((fn) => fn());
+    await s.reply(sentAll);
+    assert.deepStrictEqual([s.sent.length, s.shown()], [2, ["公開サーバーへ反映しました"]]);
+  }
+
+  // 重なりは、その場で尋ねる。選べばそのまま届き、バナーは残らない。
+  const name = conflict("site_name", "サイト名", "A の名前", "B の名前");
+  for (const side of ["server", "local"]) {
+    s = savedScreen({ path: "/admin/settings/categories" });
+    await s.open();
+    await s.reply(askedAgain(name));
+    assert.ok(s.dialog.open && s.banner.hidden && s.shown().length === 0);
+    s.pick(0, side);
+    s.dialog.close("apply");
+    await tick();
+    assert.deepStrictEqual([s.sent[1][0].keep, s.banner.hidden, s.shown()], [side === "server", true, ["設定を保存しました。反映中…"]]);
+    await s.reply(sentAll);
+    const done = "設定を保存しました。公開サーバーへ反映しました";
+    if (side === "server") assert.ok(s.reloaded === 1 && s.store["sorus-flash"].includes(done), "the screen must show the value of the server");
+    else assert.ok(s.banner.hidden && s.shown()[0] === done);
+  }
+  // やめたら、保存できたことを伝え、バナーを残す。
+  s = savedScreen();
+  await s.open();
+  await s.reply(askedAgain(name));
+  s.dialog.close();
+  await tick();
+  assert.deepStrictEqual([s.sent.length, s.shown()], [1, ["設定を保存しました"]]);
+  assert.ok(!s.banner.hidden && !s.button.hidden && s.result.textContent === "選ぶ項目が 1 件あります");
+
+  // 「反映待ち」と書いてある画面は、届いたら開き直す。
+  s = savedScreen({ path: "/admin/publish/headless", waiting: true });
+  await s.open();
+  await s.reply(sentAll);
+  assert.strictEqual(s.reloaded, 1);
+
+  // 画面を開き直さずに続けて保存したら、結果は最後の1つだけを出し、間でバナーを出さない。
+  s = savedScreen({ key: "", flash: "" });
+  await s.open();
+  s.ctx.sorus.sendSaved("1枚目を保存しました");
+  s.ctx.sorus.sendSaved("2枚目を保存しました");
+  await s.reply({ ok: true, status: 200, data: { message: "公開サーバーへ反映しました", dirty_settings: ["media"], dirty_articles: noArticles } }, 0);
+  assert.ok(s.banner.hidden && s.button.disabled);
+  assert.deepStrictEqual(s.shown(), ["2枚目を保存しました。反映中…"]);
+  await s.reply(sentAll, 1);
+  assert.ok(s.banner.hidden && !s.button.disabled);
+  assert.deepStrictEqual(s.shown(), ["2枚目を保存しました。公開サーバーへ反映しました"]);
+}
+
+const scenarios = { autoSend: autoSendScenario, search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario, reflectErrors: reflectErrorsScenario };
 scenarios[scenario]().then(() => console.log("ok " + scenario), (e) => { console.error(e && e.stack || e); process.exit(1); });
 `
 
@@ -594,6 +737,18 @@ func TestStaticJSBehaviorReflectErrorsClearOnRetry(t *testing.T) {
 // 重なりを選ぶ画面（サーバーが描いた本物の部品）で、項目ごとに選んで送り直せる。
 func TestStaticJSBehaviorSettingsConflict(t *testing.T) {
 	t.Parallel()
+	runStaticJS(t, "settingsConflict", settingsConflictDialog(t))
+}
+
+// 保存した直後に、ボタンと同じ反映を自動で1回だけ行い、進み具合・失敗・重なりをその場で伝える。
+func TestStaticJSBehaviorAutoSend(t *testing.T) {
+	t.Parallel()
+	runStaticJS(t, "autoSend", settingsConflictDialog(t))
+}
+
+// settingsConflictDialog は、サーバーが描いた #settings-conflict-modal を [タグ, 属性, 子] の木の JSON にして返す。
+func settingsConflictDialog(t *testing.T) string {
+	t.Helper()
 	e, adm := newCategoryEnv(t)
 	pushToServer(t, adm)
 	changeSetting(t, e.local.server, "site_name", "この PC の名前")
@@ -624,5 +779,5 @@ func TestStaticJSBehaviorSettingsConflict(t *testing.T) {
 		}
 		return []any{n.Data, attrs, children}
 	}
-	runStaticJS(t, "settingsConflict", mustJSON(t, tree(dialog)))
+	return mustJSON(t, tree(dialog))
 }

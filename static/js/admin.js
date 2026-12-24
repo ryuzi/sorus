@@ -734,6 +734,7 @@
   //   *_reflecting: 反映を始めたことを伝え、完了か失敗まで見届けて結果を知らせる。
   //   *_manual:     自動反映がオフ。「今すぐサイトに反映」を添える。
   //   *_no_target:  公開先が未設定。公開先の画面へ進む操作を添える。
+  // remote_sending は、保存した変更をこの画面から公開サーバーへ反映すること（remote_sync.js の sorus.sendSaved が、進み具合と結果まで知らせる）。
   function showFlash(flash, key, isError) {
     key = key || '';
     if (!isError && /_manual$/.test(key)) {
@@ -755,6 +756,18 @@
     if (!container) return;
     var flash = container.getAttribute('data-flash');
     var flashKey = container.getAttribute('data-flash-key');
+    var url = new URL(window.location.href);
+    if (url.searchParams.get('reflect') === 'remote_sending') {
+      // 開き直したときに、もう一度知らせたり反映したりしない。
+      ['flash', 'theme_flash', 'reflect'].forEach(function (name) { url.searchParams.delete(name); });
+      window.history.replaceState(null, '', url);
+    }
+    if (flashKey === 'remote_sending') {
+      var failed = container.getAttribute('data-flash-error') === 'true';
+      if (failed) window.cmsToast(flash, 'error');
+      window.sorus.sendSaved(failed ? '' : flash);
+      return;
+    }
     // ログイン画面はフォーム内に通知（#login-flash）やエラーを表示するため、トーストは重ねない。
     if (flash && !document.getElementById('login-flash') &&
         !(container.getAttribute('data-flash-error') === 'true' && document.getElementById('password'))) {

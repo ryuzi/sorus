@@ -278,7 +278,10 @@ type Server struct {
 	// 応答から取り込む・記録する書き込み（whileConnected・whileSameServer）を排他する。テーマのファイルも変えるときは、themeMu を先に取る。
 	remoteDirtyMu        sync.Mutex
 	remoteDestinationRev uint64
-	remoteArticleLocks   [32]sync.Mutex
+	// remotePushMu は「公開サーバーへ反映する」（handleRemoteSettingsPush）を1つずつ行う。remotePushes は、行っている数と待っている数の合計。
+	remotePushMu       sync.Mutex
+	remotePushes       atomic.Int32
+	remoteArticleLocks [32]sync.Mutex
 	// remoteBulk は公開サーバーへの一括同期（handlers_remote_bulk.go）の状態。
 	remoteBulk remoteBulkState
 	// remoteSync は公開サーバーからの自動同期（公開済み記事の同期と画像のバックグラウンド取得。remote_sync_engine.go）の状態。

@@ -80,7 +80,7 @@
             <div>
               <h2 id="headless-external-title" class="text-base font-semibold text-neutral-900">{{.T "headless_external_title"}}</h2>
             </div>
-            <span id="headless-external-status" class="settings-status{{if $v.ExternalSaved}} settings-status-external{{end}}">
+            <span id="headless-external-status" class="settings-status{{if $v.ExternalSaved}} settings-status-external{{end}}"{{if eq $v.Waiting "headless_waiting_remote"}} data-remote-waiting{{end}}>
               {{- if $v.ExternalSaved -}}
                 {{- if $v.Waiting}}{{.T "headless_external_on_state" (.T $v.Waiting)}}{{else}}{{.T "headless_external_on"}}{{end -}}
               {{- else if or (not $v.Waiting) (eq $v.Waiting "headless_waiting_local") -}}

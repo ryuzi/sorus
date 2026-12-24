@@ -1054,7 +1054,7 @@ func TestExternalAppearanceSavesDoNotQueueReflection(t *testing.T) {
 		}
 		front := i == 0
 		expectRedirect(t, adm.postForm("/admin/settings/theme/card-images", url.Values{settingShowFrontCardImages: {map[bool]string{true: "1"}[front]}}),
-			"/admin/settings/theme?flash=card_images_saved#card-images")
+			"/admin/settings/theme?flash=card_images_saved"+[]string{"&reflect=" + flashRemoteSending, ""}[i]+"#card-images")
 		if s.cardImageSettings().Front != front {
 			t.Error("front card image setting was not saved")
 		}

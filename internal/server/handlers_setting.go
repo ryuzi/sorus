@@ -95,11 +95,15 @@ func (s *Server) handleThemeSettingsSave(c echo.Context) error {
 		}, nil); err != nil {
 		return err
 	}
-	flash := "theme_saved"
-	if !s.externalSite() {
-		flash = s.reflectedFlash(flash)
+	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash="+s.reflectedThemeFlash("theme_saved"))
+}
+
+// reflectedThemeFlash は、外観の変更の reflectedFlash。外部表示モードのサイトは外観を使わないため反映しないが、公開サーバーには設定を届ける。
+func (s *Server) reflectedThemeFlash(flash string) string {
+	if s.externalSite() && !s.remotePublishActive() {
+		return flash
 	}
-	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash="+flash)
+	return s.reflectedFlash(flash)
 }
 
 // settingShowAuthor は「記事や一覧に執筆者名を表示する」の settings のキー。値は "1" / "0"
@@ -177,11 +181,7 @@ func (s *Server) handleCardImageSettingsSave(c echo.Context) error {
 		func() map[string]string { return s.cardImageSettings().values() }, nil); err != nil {
 		return err
 	}
-	flash := "card_images_saved"
-	if !s.externalSite() {
-		flash = s.reflectedFlash(flash)
-	}
-	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash="+flash+"#card-images")
+	return c.Redirect(http.StatusSeeOther, "/admin/settings/theme?flash="+s.reflectedThemeFlash("card_images_saved")+"#card-images")
 }
 
 const (
@@ -668,6 +668,7 @@ func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	flash := s.reflectedFlash("settings_saved")
 	// 「保存して接続テスト」なら、保存した設定で Cloudflare Web Analytics に接続できるかを確かめて結果を出す。
 	if wantsCloudflareAnalyticsTest(c) {
+		c.QueryParams().Set("reflect", flashRemoteSending) // 移らずに描く画面からも、公開サーバーへ反映する。
 		return s.renderCloudflareAnalyticsTest(c)
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/general?flash="+flash)

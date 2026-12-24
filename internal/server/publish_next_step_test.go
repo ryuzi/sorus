@@ -64,7 +64,7 @@ func TestPublishFirstDestinationGuidesToUpdateSite(t *testing.T) {
 		t.Fatalf("Location after the first save = %q, want /admin/publish?flash=publish_saved_first", loc)
 	}
 	body := page(loc)
-	expectContains(t, body, notice, "あと一歩です。「サイトに反映」を押してください", "次からは、記事を公開するたびに自動で反映されます。",
+	expectContains(t, body, notice, "あと一歩です。「サイトに反映」を押してください", "次からは、保存・公開すると自動で反映されます。",
 		`data-flash-key="publish_saved_first"`, "公開先を保存しました。最後に「サイトに反映」を押すと、サイトが公開されます")
 	// 案内は「サイトに反映」のボタンの下の反映の状態の欄（#publish-status）に出し、反映を始めると reflect.js が進み具合と
 	// 結果に描き替える。
@@ -82,7 +82,7 @@ func TestPublishFirstDestinationGuidesToUpdateSite(t *testing.T) {
 	if loc := expectRedirect(t, c.postForm("/admin/publish", form), "/admin/publish"); loc != "/admin/publish?flash=publish_saved" {
 		t.Errorf("Location after saving again = %q, want /admin/publish?flash=publish_saved", loc)
 	}
-	expectContains(t, page("/admin/publish"), notice, "次からも、記事を公開したらここで「サイトに反映」を押してください。")
+	expectContains(t, page("/admin/publish"), notice, "次からも、保存・公開したらここで「サイトに反映」を押してください。")
 
 	if err := env.server.saveLastOutcome(publishOutcome{OK: true, FinishedAt: time.Now(), Message: "サイトに反映しました"}); err != nil {
 		t.Fatal(err)

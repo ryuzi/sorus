@@ -80,12 +80,13 @@
   {{/* 公開サーバーへまだ反映していないサイト設定・記事を出す共通バナー（admin_ux_redesign_spec.md §2-3）。
        ボタンは画面全体でここの1つだけ。押すと static/js/remote_sync.js が POST /admin/remote/settings/push を送る。
        メディアライブラリ（RemoteBannerStandby）では未反映が無くても隠して置き、説明やタグを変えたら static/js/media.js が
-       「フォトギャラリー／メディア」を足して出し、元に戻したら外す（data-remote-dirty-label-media・data-remote-dirty-sep）。 */}}
+       「フォトギャラリー／メディア」を足して出し、元に戻したら外す（data-remote-dirty-label-media・data-remote-dirty-sep）。
+       保存した変更を自動で反映する間（RemoteSending）は隠しておき、届かなかったときに remote_sync.js が出す。 */}}
   {{$articleSummary := .ManualRemoteArticleSummary}}
   {{/* 招待が使えないときは、押しても断られるだけなので、反映のボタンの代わりに、招待コードを入れる欄へ進むボタンを置く。 */}}
   {{$rejoin := and .RemoteCanPush .RemoteInviteUnusable (.User.HasRole "admin")}}
   {{if or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby}}
-  <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if not (or .RemoteDirty $articleSummary.Count)}} hidden{{end}}>
+  <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if .RemoteAutoSend}} data-auto-send{{end}}{{if or .RemoteSending (not (or .RemoteDirty $articleSummary.Count))}} hidden{{end}}>
     <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm text-amber-900">
       <div class="min-w-0">
         <p id="remote-dirty-items" data-remote-dirty="{{range $i, $k := .RemoteDirty}}{{if $i}},{{end}}{{$k}}{{end}}"

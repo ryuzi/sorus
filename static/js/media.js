@@ -13,9 +13,15 @@
     return n === undefined ? text : text.replace('{n}', String(n));
   }
 
-  // 画像を変えたら、未反映の画像があるか（応答の remote_dirty）に合わせて、画面上部の共通バナー（layout.html の #remote-dirty-banner。
-  // この画面では未反映が無くても隠して置いてある）の「フォトギャラリー／メディア」を足す・外す（sorus_common.js）。
-  function showRemoteDirty(json) {
+  // 画像を変えたら message で知らせ、未反映の画像があれば（応答の remote_dirty）公開サーバーへ反映する（remote_sync.js の sorus.sendSaved）。
+  // 自動の反映がオフなら、画面上部の共通バナー（layout.html の #remote-dirty-banner。この画面では未反映が無くても隠して置いてある）の
+  // 「フォトギャラリー／メディア」を足す・外す（sorus_common.js）。
+  function mediaSaved(json, message) {
+    if (json.remote_dirty && window.sorus.sendSaved) {
+      window.sorus.sendSaved(message);
+      return;
+    }
+    window.cmsToast(message, 'success');
     if (json.remote_dirty) window.sorus.remoteDirty.add('media');
     else window.sorus.remoteDirty.remove('media');
   }
@@ -28,18 +34,22 @@
     preview.classList.toggle('is-empty', !tags);
   }
 
-  // 一括のタグ操作の後は一覧を読み直す（絞り込みの結果とタグの枚数を新しくする）。結果の通知は読み直した後に出す。
+  // 一括のタグ操作の後は一覧を読み直す（絞り込みの結果とタグの枚数を新しくする）。結果の通知（admin.js が data-flash から出す）と、公開サーバーへの
+  // 自動の反映（?reflect=）は、読み直した後に行う。
   var flashKey = 'sorus-media-flash';
   try {
     var flash = window.sessionStorage.getItem(flashKey);
     if (flash) {
       window.sessionStorage.removeItem(flashKey);
-      window.cmsToast(flash, 'success');
+      document.getElementById('toast-container').setAttribute('data-flash', flash);
     }
   } catch (e) { /* 保存できない環境では通知を出さないだけ */ }
   function reloadWithToast(text) {
     try { window.sessionStorage.setItem(flashKey, text); } catch (e) { /* 通知なしで読み直す */ }
-    window.location.reload();
+    var url = new URL(window.location.href);
+    url.searchParams.delete('flash');
+    url.searchParams.set('reflect', 'remote_sending');
+    window.location.replace(url);
   }
 
   // --- 複数選択と一括のタグ操作 -------------------------------------------------
@@ -147,7 +157,6 @@
         return json;
       });
     }).then(function (json) {
-      // 公開サーバーへの未反映は、読み直した画面の共通バナーに出る。
       reloadWithToast(msg('bulk-success', json.updated_count));
     }).catch(function (err) { window.cmsToast(err && err.message && err.message !== 'Failed to fetch' ? err.message : msg('bulk-error'), 'error'); });
   }
@@ -622,8 +631,7 @@
           clearAISuggestions();
           renderTagChips();
         }
-        window.cmsToast(msg('saved'), 'success');
-        showRemoteDirty(item);
+        mediaSaved(item, msg('saved'));
       }).catch(function (err) {
         window.cmsToast(err.message || msg('save-error'), 'error');
       }).finally(function () { saveButton.disabled = false; });
@@ -659,8 +667,7 @@
           showAISuggestions(item);
           renderTagChips();
         }
-        window.cmsToast(msg('analyzed'), 'success');
-        showRemoteDirty(item);
+        mediaSaved(item, msg('analyzed'));
       }).catch(function (err) {
         window.cmsToast(err.message || msg('analyze-error'), 'error');
       }).finally(function () {

@@ -323,7 +323,11 @@ func (s *Server) handleHeadlessSave(c echo.Context) error {
 	}); err != nil {
 		return err
 	}
-	return c.Redirect(http.StatusSeeOther, headlessSettingsURL+"?flash=headless_saved")
+	flash := "headless_saved"
+	if s.remotePublishActive() { // 静的サイトでは、読者向けのページを出すかが変わるため、「サイトに反映」を待つ。
+		flash = s.reflectedFlash(flash)
+	}
+	return c.Redirect(http.StatusSeeOther, headlessSettingsURL+"?flash="+flash)
 }
 
 // handleDeployHookTest は「試しに送る」。欄に入れた URL（空なら保存済みの URL）へ、試しの知らせを1回送り、結果を表示言語の

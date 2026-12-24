@@ -279,11 +279,12 @@ func (s *Server) installTheme(c echo.Context, install func() (*theme.Theme, erro
 		}
 		return themeFlashRedirect(c, key, "")
 	}
-	// 適用中のテーマを更新したときは、新しいアセットを静的サイトにも反映する。
-	if !s.externalSite() && strings.TrimSpace(s.getSetting("theme", theme.Default)) == t.ID {
-		s.reflectAfterPublish()
+	flash := url.Values{"theme_flash": {themeFlashInstalled}, "theme_id": {t.ID}}.Encode()
+	// 適用中のテーマを更新したときは、新しいアセットを公開サイトにも反映する。
+	if strings.TrimSpace(s.getSetting("theme", theme.Default)) == t.ID {
+		flash = s.reflectedThemeFlash(flash)
 	}
-	return themeFlashRedirect(c, themeFlashInstalled, t.ID)
+	return c.Redirect(http.StatusSeeOther, themeSettingsPath+"?"+flash)
 }
 
 // handleThemeInstallURL は POST /admin/settings/theme/install-url で、GitHub・GitLab のリポジトリ、または
