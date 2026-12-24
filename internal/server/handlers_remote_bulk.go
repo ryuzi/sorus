@@ -273,15 +273,9 @@ func (s *Server) runRemoteBulkSync(cfg remoteConfig, ids []string) {
 	// 2. フォトギャラリーの写真（トップページのギャラリーと、公開中の記事の :::gallery のタグ）。
 	s.remoteBulk.update(func(st *remoteBulkStatus) { st.Current = "" })
 	tags, err := s.remoteGalleryTags(ctx)
-	conflicted := false
 	if err == nil && len(tags) > 0 {
-		conflicted, err = s.pushGallery(ctx, cfg, tags, 0, func(done int) {
+		_, err = s.pushRemoteMedia(ctx, cfg, tags, 0, func(done int) {
 			s.remoteBulk.update(func(st *remoteBulkStatus) { st.Media = done })
-		})
-	}
-	if conflicted {
-		s.remoteBulk.update(func(st *remoteBulkStatus) {
-			st.Failures = append(st.Failures, remoteBulkFailure{Kind: "gallery", Code: SyncSettingsConflictCode, RemoteStatus: http.StatusConflict})
 		})
 	}
 	if err != nil {

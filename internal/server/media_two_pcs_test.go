@@ -587,40 +587,36 @@ func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
 	}
 }
 
-// 記事の公開と一括同期も、その記事のギャラリーの画像の説明を送る。どちらの内容にするかを選ぶ項目は、尋ねる画面が無いため送らずに未反映のまま
-// 残し、一括同期ではそのことを伝える。
-func TestPublishingLeavesConflictingMediaUnsent(t *testing.T) {
+// 記事の公開と一括同期は、ギャラリーの画像のうち公開サーバーに無いものだけを送る。説明の変更は送らず、「公開サーバーへ反映する」まで未反映の
+// まま残す。
+func TestPublishingSendsOnlyMissingPictures(t *testing.T) {
 	t.Parallel()
 	p := newGalleryPCs(t, auth.RoleAdmin)
-	editMedia(t, p.a, p.admA, p.gate, url.Values{"alt": {"A の正門"}})
-	pushToServer(t, p.admA)
-	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の正門"}, "caption": {"B の説明"}})
-	editMedia(t, p.b, p.admB, p.hall, url.Values{"alt": {"B の講堂"}})
-
-	form := articleFormFor("学校の写真", "school", "publish")
-	form.Set("content_markdown", ":::gallery tag=\"学校\"\n:::\n")
-	expectFlash(t, expectRedirect(t, p.admB.postForm("/admin/articles/new", form), "/admin/articles/"), "remote_published")
-	check := func() {
-		t.Helper()
-		expectServerMedia(t, p.a, p.gate, "A の正門", "B の説明", "学校")
-		expectServerMedia(t, p.a, p.hall, "B の講堂", "", "学校")
-		expectPCMedia(t, p.b, p.gate, "B の正門", "B の説明", "学校")
+	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の正門"}})
+	send := map[string]func(){
+		"publish": func() {
+			form := articleFormFor("学校の写真", "school", "publish")
+			form.Set("content_markdown", ":::gallery tag=\"学校\"\n:::\n")
+			expectFlash(t, expectRedirect(t, p.admB.postForm("/admin/articles/new", form), "/admin/articles/"), "remote_published")
+		},
+		"bulk sync": func() {
+			expectStatus(t, p.admB.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
+			if st := waitRemoteBulk(t, p.admB); st.Outcome != remoteBulkOK {
+				t.Errorf("bulk sync = %+v", st)
+			}
+		},
+	}
+	for _, step := range []string{"publish", "bulk sync"} {
+		added := p.admB.mustUpload(step+".png", step, "").ID
+		expectStatus(t, bulkTags(t, p.admB, `{"media_ids":["`+added+`"],"add_tags":["学校"]}`), http.StatusOK)
+		send[step]()
+		expectServerMedia(t, p.a, added, step, "", "学校")
+		expectServerMedia(t, p.a, p.gate, "正門", "", "学校")
 		expectPendingMedia(t, p.b, p.gate)
 		expectDirty(t, p.b, "media")
 	}
-	check()
-
-	expectStatus(t, p.admB.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	st := waitRemoteBulk(t, p.admB)
-	if st.Outcome != remoteBulkPartial || len(st.Failures) != 1 || st.Failures[0].Kind != "gallery" ||
-		!strings.Contains(st.Failures[0].Message, "どちらの内容にするかを選ぶ項目があります") {
-		t.Errorf("bulk sync = %+v", st)
-	}
-	check()
-
-	conflicts := pushResult(t, p.admB, nil, http.StatusConflict).Conflicts
-	pushResult(t, p.admB, choose(conflicts), http.StatusOK)
-	expectServerMedia(t, p.a, p.gate, "B の正門", "B の説明", "学校")
+	pushToServer(t, p.admB)
+	expectServerMedia(t, p.a, p.gate, "B の正門", "", "学校")
 	expectDirty(t, p.b, "")
 }
 

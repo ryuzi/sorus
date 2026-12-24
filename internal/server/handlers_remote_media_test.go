@@ -277,9 +277,6 @@ func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(env.remote.uploadDir, photoID(0)+"-original.webp")); err != nil {
 		t.Error(err)
 	}
-	if _, err := env.local.db.Exec(`UPDATE media SET alt = '更新した写真' WHERE id = ?`, photoID(schoolCount-1)); err != nil {
-		t.Fatal(err)
-	}
 
 	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
 	st := waitRemoteBulk(t, adm)
@@ -290,17 +287,17 @@ func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
 		t.Errorf("remote school photos = %d, want %d", got, schoolCount)
 	}
 	for _, photo := range []struct {
-		index             int
-		tag, alt, takenAt string
+		index        int
+		tag, takenAt string
 	}{
-		{0, schoolTag, "写真", start.Format(time.DateTime)},
-		{schoolCount - 1, schoolTag, "更新した写真", start.Add((schoolCount - 1) * time.Minute).Format(time.DateTime)},
-		{schoolCount, eventTag, "写真", start.Add(schoolCount * time.Minute).Format(time.DateTime)},
+		{0, schoolTag, start.Format(time.DateTime)},
+		{schoolCount - 1, schoolTag, start.Add((schoolCount - 1) * time.Minute).Format(time.DateTime)},
+		{schoolCount, eventTag, start.Add(schoolCount * time.Minute).Format(time.DateTime)},
 	} {
 		id := photoID(photo.index)
 		row, ok := env.remote.mediaRow(id)
-		if !ok || row.AITags != photo.tag || row.Alt != photo.alt || !row.TakenAt.Valid || row.TakenAt.String != photo.takenAt {
-			t.Errorf("remote photo %s = %+v, want tag %q, alt %q and taken_at %s", id, row, photo.tag, photo.alt, photo.takenAt)
+		if !ok || row.AITags != photo.tag || !row.TakenAt.Valid || row.TakenAt.String != photo.takenAt {
+			t.Errorf("remote photo %s = %+v, want tag %q and taken_at %s", id, row, photo.tag, photo.takenAt)
 		}
 		if _, err := os.Stat(filepath.Join(env.remote.uploadDir, id+"-original.webp")); err != nil {
 			t.Error(err)

@@ -778,10 +778,10 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 		return out, err
 	}
 	// 本文のフォトギャラリー（:::gallery）は公開サーバーの media をタグで引くため、公開する前にそのタグの画像を送る
-	// （pushGallery）。PC と公開サーバーは同じ版で動かすため、送れなかったときは
+	// （pushRemoteMedia）。PC と公開サーバーは同じ版で動かすため、送れなかったときは
 	// 記事の公開ごと失敗とする。
 	if tags := galleryTagsIn(a.ContentMarkdown); len(tags) > 0 && !opts.SkipGallery {
-		if _, err := s.pushGallery(ctx, cfg, tags, maxRemoteMediaItems, nil); err != nil {
+		if _, err := s.pushRemoteMedia(ctx, cfg, tags, maxRemoteMediaItems, nil); err != nil {
 			return out, err
 		}
 	}

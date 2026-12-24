@@ -195,48 +195,6 @@ func (s *Server) remoteMediaFor(ctx context.Context, tags []string, limit int) (
 	return records, files, nil
 }
 
-// pushGallery は、記事の公開と一括同期のときに、tags のギャラリーを公開サーバーにそろえる。この PC で変えた説明のうち、そのギャラリーの
-// 画像（タグを外した画像を含む）のものを送ってから、公開サーバーに無い画像を送る。どちらの内容にするかを選ぶ項目は送らずに未反映のまま残し
-// （「公開サーバーへ反映する」で選んでもらう）、残したかを conflicted で返す。
-func (s *Server) pushGallery(ctx context.Context, cfg remoteConfig, tags []string, limit int, onProgress func(done int)) (conflicted bool, err error) {
-	pending, err := s.pendingRemoteChanges(ctx, cfg)
-	if err != nil {
-		return false, err
-	}
-	local, err := loadMediaRecords(ctx, s.db, changedMediaIDs(pending.media))
-	if err != nil {
-		return false, err
-	}
-	changes := slices.DeleteFunc(pending.media, func(ch SyncSettingChange) bool {
-		id, _, _ := parseConflictKey(conflictMedia, ch.Key)
-		return !taggedAny(local[id].AITags, tags) && !taggedAny(pending.mediaKnown[id].AITags.String, tags)
-	})
-	for len(changes) > 0 {
-		var out SyncSettingsResponse
-		err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionSyncSettings, Settings: &SyncSettings{MediaChanges: changes}, KnownCategories: pending.known}, &out)
-		var re *remoteError
-		if errors.As(err, &re) {
-			left := slices.DeleteFunc(slices.Clone(changes), func(ch SyncSettingChange) bool {
-				return slices.ContainsFunc(remoteConflicts(re), func(at SyncConflict) bool { return at.Key == ch.Key })
-			})
-			if len(left) < len(changes) {
-				changes, conflicted = left, true
-				continue
-			}
-		}
-		if err != nil {
-			return conflicted, err
-		}
-		if err := s.alignMedia(ctx, cfg, mediaAlignment{SyncMediaState: out.Media, asked: changedMediaIDs(changes), records: pending.mediaKnown,
-			sent: settledMedia(changes, out.Received, nil)}, nil); err != nil {
-			return conflicted, err
-		}
-		break
-	}
-	_, err = s.pushRemoteMedia(ctx, cfg, tags, limit, onProgress)
-	return conflicted, err
-}
-
 // pushRemoteMedia は、remoteMediaFor の画像のうち公開サーバーに無いものを sync_media で登録する。まず記録だけを送り、公開サーバーに無いと
 // 言われた画像ファイルを、その記録とともに何回かに分けて送り直す（画像ファイルがそろっていれば、記録の送信で済む）。すでにある画像の説明は
 // 変えない。公開サーバーにあると確かめるたびに、onProgress（nil でもよい）にその累計を渡す。
