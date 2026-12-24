@@ -1371,7 +1371,7 @@ func TestArticleEditorLocalPublishVsRemoteServer(t *testing.T) {
 
 	save(auth.RoleEditor)
 	body = c.get("/admin/articles/" + pubID + "/edit").Body
-	expectContains(t, body, `id="publish-scope-note"`, "この PC で公開したうえで公開サーバーのサイトにも反映します", "更新して公開")
+	expectContains(t, body, `id="publish-scope-note"`, "公開すると、この PC と公開サーバーの両方に反映します。", "更新して公開")
 	expectNotContains(t, body, `data-remote-submit=`)
 
 	// 英語の画面。

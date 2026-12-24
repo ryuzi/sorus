@@ -312,7 +312,7 @@
 
 
     <div class="mt-6 border-t border-neutral-100 pt-5">
-      {{template "auto_reflect_check" $}}
+      <label class="flex items-start gap-2 text-sm font-medium text-neutral-900">{{template "auto_reflect_check" $}}{{$.T "publish_page_update_the_site_automatically_when_an"}}</label>
     </div>
 
     <div class="mt-5 flex flex-wrap items-center gap-3" data-publish-actions{{if not $d.Kind}} hidden{{end}}>

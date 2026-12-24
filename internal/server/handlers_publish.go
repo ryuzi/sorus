@@ -55,9 +55,10 @@ const (
 	publishSettingManifestPrefix = "publish_manifest:"
 	// publishSettingLast は最後に終わった反映の結果（JSON）。再起動しても画面に出す。
 	publishSettingLast = "publish_last_result"
-	// publishSettingAutoReflect は、設定を保存したときと記事を今すぐ公開したときに、自動でサイトに反映するか（「保存・公開したら、自動で
-	// サイトに反映する」。静的サイトと公開サーバーで1つ）。"1" なら反映し、"0" なら「サイトに反映」「公開サーバーへ反映する」を押すまで
-	// 反映しない（公開サーバーへの記事の公開は、どちらでも送る）。未保存なら反映する（autoReflectOnPublish）。
+	// publishSettingAutoReflect は、設定を保存したときと記事を今すぐ公開したときに、自動でサイトに反映するか。静的サイトの画面の「保存・公開
+	// したら、自動でサイトに反映する」と、公開サーバーの画面の「設定や画像の説明を保存したら、自動で公開サーバーに反映する」で1つ。"1" なら
+	// 反映し、"0" なら「サイトに反映」「公開サーバーへ反映する」を押すまで反映しない（公開サーバーへの記事の公開は、どちらでも送る）。
+	// 未保存なら反映する（autoReflectOnPublish）。
 	publishSettingAutoReflect = "auto_reflect_on_publish"
 
 	publishKindServer     = "server"

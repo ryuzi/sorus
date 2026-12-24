@@ -34,7 +34,7 @@
     {{if and $.RemoteCanPush $.PublishMethod}}{{if $.PublishMethod.TabActive}}
     <form id="remote-auto-reflect-form" method="post" action="/admin/settings/remote/auto-reflect" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-4">
       <input type="hidden" name="_csrf" value="{{$csrf}}">
-      {{template "auto_reflect_check" $}}
+      <label class="flex items-start gap-2 text-sm font-medium text-neutral-900">{{template "auto_reflect_check" $}}{{$.T "settings_remote_auto_send"}}</label>
       <button type="submit" class="btn btn-secondary btn-sm">{{$.T "ai_int_save"}}</button>
     </form>
     {{end}}{{end}}

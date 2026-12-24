@@ -260,9 +260,10 @@ func TestAutoReflectSettingOnPublicServerScreen(t *testing.T) {
 	checked := regexp.MustCompile(`<input type="checkbox" id="publish-auto-reflect"[^>]*\bchecked\b`)
 	both := func(want bool) {
 		t.Helper()
-		for _, screen := range []string{path, "/admin/publish?view=static"} {
+		// 公開サーバーでは、オフでも記事の公開は届く。画面ごとに、オフにすると止まることだけを名前にする。
+		for screen, label := range map[string]string{path: "設定や画像の説明を保存したら、自動で公開サーバーに反映する", "/admin/publish?view=static": "保存・公開したら、自動でサイトに反映する"} {
 			body := adm.get(screen).Body
-			expectContains(t, body, `id="publish-auto-reflect"`, "保存・公開したら、自動でサイトに反映する")
+			expectContains(t, body, `id="publish-auto-reflect"`, label)
 			if got := checked.MatchString(body); got != want {
 				t.Errorf("%s: checked = %t, want %t", screen, got, want)
 			}

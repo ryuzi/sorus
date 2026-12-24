@@ -1020,7 +1020,7 @@ type remoteSettingsData struct {
 	Permissions  remotePermissions
 	// CanPushSettings は基本設定を公開サーバーへ反映できるか（ローカルの管理者で、トークンが admin）。
 	CanPushSettings bool
-	// AutoReflect は「保存・公開したら、自動でサイトに反映する」にチェックを入れるか（publishSettingAutoReflect）。
+	// AutoReflect は「設定や画像の説明を保存したら、自動で公開サーバーに反映する」にチェックを入れるか（publishSettingAutoReflect）。
 	AutoReflect bool
 	// CanReview は校閲待ちの記事を扱えるか（ローカルの編集者）。
 	CanReview bool
@@ -1160,7 +1160,7 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/remote?flash=settings_saved")
 }
 
-// handleRemoteAutoReflectSave は、公開サーバーの画面の「保存・公開したら、自動でサイトに反映する」を保存する。
+// handleRemoteAutoReflectSave は、公開サーバーの画面の「設定や画像の説明を保存したら、自動で公開サーバーに反映する」を保存する。
 func (s *Server) handleRemoteAutoReflectSave(c echo.Context) error {
 	if err := s.saveAutoReflect(c); err != nil {
 		return err
