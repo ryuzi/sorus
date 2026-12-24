@@ -1057,7 +1057,7 @@ func TestPublishSavedFTPWithoutOptInFieldStaysEncryptedOnly(t *testing.T) {
 	}
 }
 
-// 「記事公開時に自動でサイトに反映する」は既定でチェックが入り、公開先と一緒に保存・読み込みできる。欄の無い送信では
+// 「保存・公開したら、自動でサイトに反映する」は既定でチェックが入り、公開先と一緒に保存・読み込みできる。欄の無い送信では
 // 保存済みの値を変えず、入力の誤りで表示し直すときは、送った値を残して保存しない。
 func TestPublishAutoReflectSetting(t *testing.T) {
 	t.Parallel()
@@ -1071,7 +1071,7 @@ func TestPublishAutoReflectSetting(t *testing.T) {
 		return res.Body
 	}
 	body := page()
-	expectContains(t, body, "記事公開時に自動でサイトに反映する", `<input type="hidden" name="auto_reflect_on_publish" value="0">`)
+	expectContains(t, body, "保存・公開したら、自動でサイトに反映する", `<input type="hidden" name="auto_reflect_on_publish" value="0">`)
 	if !checked.MatchString(body) || !env.server.autoReflectOnPublish() {
 		t.Fatal("automatic reflect on publish is not on by default")
 	}

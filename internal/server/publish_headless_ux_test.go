@@ -57,7 +57,7 @@ func TestHeadlessRemoteTabLinksToCommonSettings(t *testing.T) {
 		`id="headless-data"`, `id="headless-external"`)
 	expectNotContains(t, shared.Body, `id="publish-form"`)
 
-	const saved = entry + "?flash=headless_saved"
+	const saved = entry + "?flash=headless_saved&reflect=" + flashRemoteSending
 	res := c.postForm(entry, url.Values{"external_site_url": {testReaderSite}})
 	if got := expectRedirect(t, res, saved); got != saved {
 		t.Errorf("save redirects to %q, want %q", got, saved)

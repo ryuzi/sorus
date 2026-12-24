@@ -133,6 +133,10 @@
     var pushLabel = pushButton.textContent;
     // 変えた項目と、公開サーバーで変わっていない記事しか送らないため、確かめずに反映する。
     pushButton.addEventListener('click', function () { pushSettings(); });
+    // 自動の反映がオンなら、保存した直後に、ボタンと同じ処理を始める（admin.js・media.js が呼ぶ）。saved は保存できたことの文（無ければ空）。
+    if (document.getElementById('remote-dirty-banner').getAttribute('data-auto-send') !== null) {
+      sorus.sendSaved = function (saved) { pushSettings(null, saved || ''); };
+    }
   }
   function updateDirtyArticles(articles) {
     if (!articles) return;
@@ -172,32 +176,46 @@
     }
     if (data) updateDirtyArticles(data.dirty_articles);
   }
-  function pushSettings(choices) {
+  // saved は、保存した直後の自動の反映（sorus.sendSaved）のときだけ渡す。保存できたことと、進み具合・結果を1つの通知で伝え、バナーは
+  // 届かなかったときと、選ぶのをやめたときだけ出す。続けて保存したら、結果は最後の反映（pushTurn）だけを出す。
+  var pushTurn = 0;
+  function pushSettings(choices, saved) {
+    var auto = saved !== undefined;
+    var turn = ++pushTurn;
+    var say = function (text) { return saved ? T('js_saved_then', saved.replace(/[。.]$/, ''), text) : text; };
     window.cmsClearReflectErrors();
+    var progress = auto ? window.cmsToast(say(T('js_pub_running')), 'success', null, { sticky: true }) : null;
+    var superseded = function () {
+      if (progress) progress.sorusDismiss();
+      return turn !== pushTurn;
+    };
     pushButton.disabled = true;
     pushButton.textContent = pushButton.getAttribute('data-running-label') || pushLabel;
     if (pushResult) pushResult.hidden = true;
     var body = new URLSearchParams();
     if (choices) body.set('choices', JSON.stringify(choices));
     request('POST', '/admin/remote/settings/push', body).then(function (data) {
-      var done = data.message;
+      if (superseded()) return;
+      var done = say(data.message);
       var pending = data.dirty_articles && data.dirty_articles.count > 0;
-      if (choices && choices.some(function (choice) { return choice.keep; }) && window.location.pathname.indexOf('/admin/settings/') === 0 &&
-          !document.querySelector('form[data-dirty-guard][data-sorus-dirty="1"]')) {
-        // 公開サーバーの内容を選んだ項目が、設定の画面に前の値のまま残らないよう、開き直す。
+      var kept = choices && choices.some(function (choice) { return choice.keep; }) && window.location.pathname.indexOf('/admin/settings/') === 0;
+      if ((kept || document.querySelector('[data-remote-waiting]')) && !document.querySelector('form[data-dirty-guard][data-sorus-dirty="1"]')) {
+        // 公開サーバーの内容を選んだ項目の前の値や、「反映待ち」の言葉が画面に残らないよう、開き直す。
         reopenWith(done, pending ? 'reflect-error' : 'success');
         return;
       }
       updatePushState(data);
-      showPushResult(done, pending);
+      if (!auto || pending) showPushResult(data.message, pending);
       toast(done, pending ? 'reflect-error' : 'success');
     }).catch(function (err) {
-      updatePushState(err.data);
+      if (superseded()) return;
       if (err.data && err.data.conflicts && err.data.conflicts.length) {
         var conflicts = err.data.conflicts;
         chooseConflicts(conflicts, !!choices).then(function (chosen) {
           if (!chosen) {
+            updatePushState(err.data);
             showPushResult(err.message, false);
+            toast(saved, 'success');
             pushButton.focus(); // 送っている間に無効にしたボタンには、画面を閉じてもフォーカスが戻らない。
             return;
           }
@@ -205,13 +223,15 @@
           var kept = (choices || []).filter(function (choice) {
             return !conflicts.some(function (item) { return item.key === choice.key; });
           });
-          pushSettings(kept.concat(chosen));
+          pushSettings(kept.concat(chosen), saved);
         });
         return;
       }
-      toast(err.message, 'reflect-error');
+      updatePushState(err.data);
+      toast(say(err.message), 'reflect-error');
       showPushResult(err.message, true);
     }).then(function () {
+      if (turn !== pushTurn) return;
       pushButton.disabled = false;
       pushButton.textContent = pushLabel;
     });

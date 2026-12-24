@@ -43,3 +43,10 @@
   </form>
 </div>
 {{end}}{{end}}{{end}}
+
+{{/* auto_reflect_check は「保存・公開したら、自動でサイトに反映する」のチェック。静的サイトと公開サーバーで1つの設定なので、「公開先」の
+     2つの画面に同じものを置く。. はページ（.Data.AutoReflect）。 */}}
+{{define "auto_reflect_check"}}
+<input type="hidden" name="auto_reflect_on_publish" value="0">
+<label class="flex items-start gap-2 text-sm font-medium text-neutral-900"><input type="checkbox" id="publish-auto-reflect" name="auto_reflect_on_publish" value="1" class="mt-1"{{if .Data.AutoReflect}} checked{{end}}>{{.T "publish_page_update_the_site_automatically_when_an"}}</label>
+{{end}}

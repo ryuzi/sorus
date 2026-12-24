@@ -55,9 +55,9 @@ const (
 	publishSettingManifestPrefix = "publish_manifest:"
 	// publishSettingLast は最後に終わった反映の結果（JSON）。再起動しても画面に出す。
 	publishSettingLast = "publish_last_result"
-	// publishSettingAutoReflect は記事を今すぐ公開したとき（「公開する」「承認して公開」）に、自動でサイトに反映するか
-	// （「記事公開時に自動でサイトに反映する」）。"1" なら反映し、"0" なら「サイトに反映」を押すまで反映しない。
-	// 未保存なら反映する（autoReflectOnPublish）。
+	// publishSettingAutoReflect は、設定を保存したときと記事を今すぐ公開したときに、自動でサイトに反映するか（「保存・公開したら、自動で
+	// サイトに反映する」。静的サイトと公開サーバーで1つ）。"1" なら反映し、"0" なら「サイトに反映」「公開サーバーへ反映する」を押すまで
+	// 反映しない（公開サーバーへの記事の公開は、どちらでも送る）。未保存なら反映する（autoReflectOnPublish）。
 	publishSettingAutoReflect = "auto_reflect_on_publish"
 
 	publishKindServer     = "server"
@@ -572,7 +572,7 @@ type publishPageData struct {
 	SiteURL string
 	// PlainFTP は保存済みの公開先が、暗号化しないで送る FTP か（反映の欄に注意を出し続ける）。
 	PlainFTP bool
-	// AutoReflect は「記事公開時に自動でサイトに反映する」にチェックを入れるか（publishSettingAutoReflect）。
+	// AutoReflect は「保存・公開したら、自動でサイトに反映する」にチェックを入れるか（publishSettingAutoReflect）。
 	AutoReflect bool
 	CDNZoneID   string
 	CDNHasToken bool
@@ -981,7 +981,7 @@ func githubPagesURL(owner, repository string) string {
 	return u
 }
 
-// autoReflectForm は公開先のフォームの「記事公開時に自動でサイトに反映する」の値を返す。フォームは隠し欄の "0" と
+// autoReflectForm は公開先のフォームの「保存・公開したら、自動でサイトに反映する」の値を返す。フォームは隠し欄の "0" と
 // チェックボックスの "1" を送るため、"1" があればチェックあり。欄そのものが無い送信（ok が false）では、保存済みの
 // 値を変えない。
 func autoReflectForm(c echo.Context) (on, ok bool) {
@@ -993,9 +993,22 @@ func autoReflectForm(c echo.Context) (on, ok bool) {
 	return slices.Contains(values, "1"), ok
 }
 
+// saveAutoReflect は autoReflectForm の値を保存する。
+func (s *Server) saveAutoReflect(c echo.Context) error {
+	on, ok := autoReflectForm(c)
+	if !ok {
+		return nil
+	}
+	value := "0"
+	if on {
+		value = "1"
+	}
+	return upsertSetting(s.db, publishSettingAutoReflect, value)
+}
+
 // handlePublishSave は公開先を保存する。入力に誤りがあれば、入力を残して画面を表示し直す（秘密の値は表示しない）。
 // Cloudflare Pages では、公開サイトURLが未設定・この PC 内のままなら https://<project>.pages.dev にする。
-// 「記事公開時に自動でサイトに反映する」も一緒に保存する。
+// 「保存・公開したら、自動でサイトに反映する」も一緒に保存する。
 func (s *Server) handlePublishSave(c echo.Context) error {
 	saved := s.loadPublishConfig()
 	cfg, siteURL, errs := s.publishForm(c, saved)
@@ -1065,14 +1078,8 @@ func (s *Server) handlePublishSave(c echo.Context) error {
 			return err
 		}
 	}
-	if hasAutoReflect {
-		value := "0"
-		if autoReflect {
-			value = "1"
-		}
-		if err := upsertSetting(s.db, publishSettingAutoReflect, value); err != nil {
-			return err
-		}
+	if err := s.saveAutoReflect(c); err != nil {
+		return err
 	}
 	switch {
 	case cfg.Kind == publishKindCloudflare:

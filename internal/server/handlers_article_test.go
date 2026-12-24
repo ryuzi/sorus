@@ -603,7 +603,7 @@ func TestArticlePublishAutoReflects(t *testing.T) {
 	expectReflectsAfterWait(t, env, "after scheduling", 3)
 }
 
-// 「記事公開時に自動でサイトに反映する」を外していれば、公開しても反映せず、「サイトに反映」を押すよう知らせる。
+// 「保存・公開したら、自動でサイトに反映する」を外していれば、公開しても反映せず、「サイトに反映」を押すよう知らせる。
 func TestArticlePublishWithoutAutoReflect(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)

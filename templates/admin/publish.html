@@ -312,8 +312,7 @@
 
 
     <div class="mt-6 border-t border-neutral-100 pt-5">
-      <input type="hidden" name="auto_reflect_on_publish" value="0">
-      <div class="flex items-start"><label class="flex items-start gap-2 text-sm font-medium text-neutral-900"><input type="checkbox" id="publish-auto-reflect" name="auto_reflect_on_publish" value="1" class="mt-1"{{if $d.AutoReflect}} checked{{end}}>{{$.T "publish_page_update_the_site_automatically_when_an"}}</label></div>
+      {{template "auto_reflect_check" $}}
     </div>
 
     <div class="mt-5 flex flex-wrap items-center gap-3" data-publish-actions{{if not $d.Kind}} hidden{{end}}>

@@ -949,9 +949,11 @@ const (
 	// flashPublishedManual は自動の反映をしなかった（設定で切っている・予約時刻を過ぎた記事について尋ねている）ため、
 	// 「サイトに反映」を押せば反映されること。
 	flashPublishedManual = "published_manual"
+	// flashRemoteSending は、保存した変更を、次に開く画面が公開サーバーへ自動で反映すること（reflectedFlash・layoutRemoteState）。
+	flashRemoteSending = "remote_sending"
 )
 
-// autoReflectOnPublish は記事公開時の自動反映（publishSettingAutoReflect）が有効か。既定は有効で、"0" のときだけ無効。
+// autoReflectOnPublish は保存・公開したときの自動反映（publishSettingAutoReflect）が有効か。既定は有効で、"0" のときだけ無効。
 func (s *Server) autoReflectOnPublish() bool {
 	return s.getSetting(publishSettingAutoReflect, "1") != "0"
 }
@@ -1001,13 +1003,20 @@ func (s *Server) reflectAfterPublish() string {
 }
 
 // reflectedFlash は、画面で保存した変更をサイトへ反映し（reflectAfterPublish）、通知のキー flash に反映の状態（?reflect=。
-// flashReflectNotes）を添えて返す。
+// flashReflectNotes）を添えて返す。公開サーバーへは、次に開く画面が「公開サーバーへ反映する」と同じ処理で送る（flashRemoteSending）。
 func (s *Server) reflectedFlash(flash string) string {
-	if state := s.reflectAfterPublish(); state != "" {
+	state := s.reflectAfterPublish()
+	if s.remoteAutoSend() {
+		state = flashRemoteSending
+	}
+	if state != "" {
 		return flash + "&reflect=" + state
 	}
 	return flash
 }
+
+// remoteAutoSend は、画面で保存した変更を公開サーバーへ自動で反映するか。
+func (s *Server) remoteAutoSend() bool { return s.remotePublishActive() && s.autoReflectOnPublish() }
 
 // scheduleReflect は publishDebounce の後に start を呼ぶ。待っている間にもう一度呼ばれたら、そこから待ち直す。
 // timer は start を呼び終えるまで残す。start（beginReflect）は反映を始めるときに running を立てるため、

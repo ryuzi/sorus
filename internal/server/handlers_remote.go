@@ -104,6 +104,7 @@ func (s *Server) registerRemoteRoutes(authed *echo.Group) {
 	authed.GET("/settings/remote", s.handleRemoteSettings, adminOnly)
 	authed.POST("/settings/remote", s.handleRemoteSettingsSave, adminOnly)
 	authed.POST("/settings/remote/join", s.handleRemoteJoin, adminOnly)
+	authed.POST("/settings/remote/auto-reflect", s.handleRemoteAutoReflectSave, adminOnly)
 	authed.POST("/remote/test", s.handleRemoteTest, adminOnly)
 	// 招待の発行・一覧・取り消しは、ローカルの管理者が admin のトークンで行う。
 	authed.GET("/remote/tokens", s.handleRemoteTokens, adminOnly)
@@ -1019,6 +1020,8 @@ type remoteSettingsData struct {
 	Permissions  remotePermissions
 	// CanPushSettings は基本設定を公開サーバーへ反映できるか（ローカルの管理者で、トークンが admin）。
 	CanPushSettings bool
+	// AutoReflect は「保存・公開したら、自動でサイトに反映する」にチェックを入れるか（publishSettingAutoReflect）。
+	AutoReflect bool
 	// CanReview は校閲待ちの記事を扱えるか（ローカルの編集者）。
 	CanReview bool
 
@@ -1060,7 +1063,7 @@ func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSett
 		d.StaticConfigured, d.StaticLabel = true, pub.label()
 	}
 	user := currentUser(c)
-	d.CanReview = user.HasRole(auth.RoleEditor)
+	d.CanReview, d.AutoReflect = user.HasRole(auth.RoleEditor), s.autoReflectOnPublish()
 	if !d.HasToken {
 		return d
 	}
@@ -1155,6 +1158,14 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 		s.checkRemote(c.Request().Context())
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/remote?flash=settings_saved")
+}
+
+// handleRemoteAutoReflectSave は、公開サーバーの画面の「保存・公開したら、自動でサイトに反映する」を保存する。
+func (s *Server) handleRemoteAutoReflectSave(c echo.Context) error {
+	if err := s.saveAutoReflect(c); err != nil {
+		return err
+	}
+	return c.Redirect(http.StatusSeeOther, "/admin/settings/remote?flash="+s.reflectedFlash("settings_saved"))
 }
 
 // saveRemoteConfig は接続の設定を保存する。接続先（URL）が変わったとき（接続をやめたときを含む）は、前の接続先に
@@ -1311,11 +1322,15 @@ func (s *Server) unsentKinds(ctx context.Context) (kinds []string, unchecked boo
 // （p.RemoteCanPush。招待が使えなければ、代わりに招待の入れ直しへ進むボタンを置く。p.RemoteInviteUnusable）を入れる。
 // メディアライブラリの画面では、画面を読み込み直さずにタグを変えても出せるよう、未反映が無くてもバナーを隠して置く
 // （p.RemoteBannerStandby。static/js/media.js が出す）。公開サーバーに接続していなければ何も入れない。
+//
+// 保存した直後の画面（?reflect=。reflectedFlash）は、送れるものがあれば自動で反映する（p.ReflectKey。static/js/remote_sync.js）。その間と、
+// 前の画面から始めた反映が終わるまでは、バナーを隠す（p.RemoteSending）。
 func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	cfg := s.loadRemoteConfig()
 	if p.User == nil || cfg.URL == "" {
 		return
 	}
+	sending := s.remotePushes.Load() > 0 // 比べる前に読む（比べている間に届いた変更を、未反映と言わない）。
 	sender := s.remoteSenderFor(p.User, cfg)
 	p.RemoteDirty = sender.kinds(s.remoteDirty(c.Request().Context()))
 	p.RemoteDirtyArticles = sender.articles(s.activeRemoteDirtyArticles())
@@ -1326,6 +1341,14 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	}
 	p.RemoteCanPush = true
 	p.RemoteBannerStandby = p.AtPath("/admin/media")
+	p.RemoteAutoSend = s.remoteAutoSend() && !p.RemoteInviteUnusable
+	// ほかのサイトやアプリの中のリンクから開いた画面では、送らない（利用者が保存していないのに、読者に見える状態を変えない）。
+	site := c.Request().Header.Get(echo.HeaderSecFetchSite)
+	if p.RemoteAutoSend && c.QueryParam("reflect") == flashRemoteSending && (site == "" || site == "same-origin") &&
+		(len(p.RemoteDirty) > 0 || p.RemoteDirtyArticleSummary.Retryable()) {
+		p.ReflectKey, sending = flashRemoteSending, true
+	}
+	p.RemoteSending = p.RemoteAutoSend && sending
 }
 
 // --- 接続テスト ---

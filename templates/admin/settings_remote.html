@@ -31,6 +31,13 @@
     {{else if $d.TokenError}}
     <p id="remote-connection-error" class="notice notice-error mt-3" role="alert">{{$.T "settings_remote_the_saved_token_cannot_be_read"}}</p>
     {{end}}
+    {{if and $.RemoteCanPush $.PublishMethod}}{{if $.PublishMethod.TabActive}}
+    <form id="remote-auto-reflect-form" method="post" action="/admin/settings/remote/auto-reflect" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-4">
+      <input type="hidden" name="_csrf" value="{{$csrf}}">
+      {{template "auto_reflect_check" $}}
+      <button type="submit" class="btn btn-secondary btn-sm">{{$.T "ai_int_save"}}</button>
+    </form>
+    {{end}}{{end}}
   </section>
   {{end}}
 
