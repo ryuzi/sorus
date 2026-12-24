@@ -111,7 +111,7 @@ flowchart LR
 | 届き方 | いつ | 受け取る側の扱い |
 | --- | --- | --- |
 | 記事と一緒に公開サーバーへ | 記事の送信（`SyncRequest.Category`） | 同じ ID があればそのまま使い、内容は変えない。消したカテゴリなら作り直さず未分類にする。まだ無ければ届いた内容で作る（`syncArticleCategory`）。記事の保存と同じトランザクションで行う |
-| 反映で公開サーバーへ | 「公開サーバーへ反映する」（`SyncSettings.CategoryChanges`） | この PC で変えたものだけを送り、変更・追加・消去する（`applyCategoryChanges`）。ほかの PC も変えていれば、何も変えずに尋ねる（`checkCategoryConflicts`） |
+| 反映で公開サーバーへ | 画面で保存した直後（自動の反映がオンのとき）と、「公開サーバーへ反映する」（`SyncSettings.CategoryChanges`） | この PC で変えたものだけを送り、変更・追加・消去する（`applyCategoryChanges`）。ほかの PC も変えていれば、何も変えずに尋ねる（`checkCategoryConflicts`） |
 | 公開サーバーから PC へ | 参加（`fetch_settings`）・定期の同期（`fetch_published` の最初のページ）・反映の応答（`sync_settings`）に付く、公開サーバーの全カテゴリ（`SyncCategories`） | この PC のカテゴリを、追加・変更・消去のすべてで公開サーバーに揃える。どの経路も同じ `alignCategories` |
 
 * **公開サーバーの内容の記録**。最後にそろった内容は表 `remote_categories` に持つ（設定の `remote_settings` に当たる）。この PC の `categories` と ID で比べて、内容が違えば変更、記録が無ければ追加、記録だけがあれば消去とする（`pendingCategoryChanges`）。共通バナーの種類は `category`。接続先を変えると、どの公開サーバーにも初めからある「未分類」だけの状態に戻す（`resetRemoteCategories`）。設定を反映できない招待では、この PC だけのカテゴリを未反映に数えない（記事と一緒に届くため）。記事の送信で公開サーバーに作られたカテゴリは、名前やスラッグが重なって変わっていても、そろったものとして記録する（`SyncSubmitResponse.CategoryCreated`）。
@@ -142,7 +142,7 @@ flowchart LR
 
 ### 公開サーバーのメンテナンス表示 (`internal/server/maintenance.go`, `handlers_remote_maintenance.go`)
 * 同期 API の `get_maintenance`・`set_maintenance`（admin のトークンのみ。`auth.CanSyncSettings`）で、公開サーバーのメンテナンス表示を確認し、手動で始める・終える。PC の「設定」→「サイト運用」（`templates/admin/settings_operations.html`。API は `/admin/remote/maintenance`。GET が状態、POST がフォーム `enabled=1|0`。管理者だけ・CSRF あり。画面の部品は `static/js/remote_maintenance.js`）がこれを呼ぶ。独自 HTML の選択はこの PC のこのサイトへ POST `/admin/remote/maintenance/page`（multipart の `file`、または `clear=1`）。表示中の画面の更新は POST `/admin/remote/maintenance/apply`（ON/OFF は変えない）。表示の権限は閲覧制限と同じ（`remoteSettingsData.CanManageMaintenance`）。
-* **画面の優先順位**（`resolveMaintenanceHTML`）: ① サイト運用で個別に選んだ独自 HTML（公開サーバーでは `maintenance_page`、PC では `maintenance_page_local`）→ ② 適用中のテーマ（サイトの設定の `theme`。プレビューでは変えない）に同梱した `maintenance.html`（`theme.Theme.MaintenanceHTML`。独自テーマは「公開サーバーへ反映する」でテーマといっしょに公開サーバーへ送られる）→ ③ sorus の標準画面。`set_maintenance` の `page.kind` が `default` のとき、公開サーバーは②か③を出す。同期 API の形式は変えていない（`page` は「独自 HTML か、それ以外か」だけを表す）。
+* **画面の優先順位**（`resolveMaintenanceHTML`）: ① サイト運用で個別に選んだ独自 HTML（公開サーバーでは `maintenance_page`、PC では `maintenance_page_local`）→ ② 適用中のテーマ（サイトの設定の `theme`。プレビューでは変えない）に同梱した `maintenance.html`（`theme.Theme.MaintenanceHTML`。独自テーマは、テーマの反映（保存した直後の自動の反映か「公開サーバーへ反映する」）でテーマといっしょに公開サーバーへ送られる）→ ③ sorus の標準画面。`set_maintenance` の `page.kind` が `default` のとき、公開サーバーは②か③を出す。同期 API の形式は変えていない（`page` は「独自 HTML か、それ以外か」だけを表す）。
 * **ダウンロード → 編集 → アップロード**: GET `/admin/remote/maintenance/page/download`（管理者だけ・権限は上と同じ）は、PC でいま有効な画面（上の優先順位）を `maintenance.html` として返す（`Content-Disposition: attachment`・`Content-Security-Policy: sandbox`・`no-store`。出どころを `X-Sorus-Maintenance-Source: custom|theme|default` で返す）。公開サーバーには問い合わせない。サイト運用の画面には「この画面をダウンロード」と手順を出し、編集したファイルを「この PC に保存」で選び直す。適用中のテーマが `maintenance.html` を同梱しているときは、この PC の画面の表示（`maintenancePageView` の `source`・`theme_name`・`source_note`）で「テーマ「名前」の画面」「独自 HTML を優先している」ことを示し、「標準の画面に戻す」は「テーマの画面に戻す」になる。
 * `set_maintenance` は `{"maintenance":{"enabled":true|false}}` で**状態を指定する**（反転ではない。冪等なので版は持たない）。オフからオンにするときは `maintenance.page`（`kind`: `custom` または `default`。custom なら `name` と UTF-8 の `html`。上限 1 MiB）をいっしょに送り、画面と ON を一体で反映する。`page` が無ければ標準画面。すでにオンのときに `enabled: true` を送っても画面は変えない。画面だけを送る（`enabled` なし）と、表示中なら画面を更新し、表示中でなければ 409 `maintenance_page_not_active`（ON/OFF は変えない）。`enabled` も `page` も無ければ 400 `maintenance_missing`。不正な画面は 400 `maintenance_page_invalid`。応答 `SyncMaintenanceResponse` は `enabled`・`changed_at`・`changed`（ON/OFF が変わったか）に加え、必ず `page`（`kind`・`name`・`sha256`。HTML 本文は返さない）と `page_changed` を付ける。PC は応答に `page` が無ければ読み取れない（結果不明）として扱う。未対応の action は 400（何も変わらない）。
 * 保存先は settings の `maintenance_enabled`（"1"/"0"）と `maintenance_page`（訪問者に出す画面の JSON。name・sha256・html。空なら標準）。この PC で選んでいる画面は `maintenance_page_local`（同じ JSON）に別保存し、選んだだけでは `maintenance_page` も `Server.maintenancePage` も変えない。`New` で公開側を読み（ON/OFF が読めなければ起動しない）、`Server.maintenance`（`atomic.Bool`）と `Server.maintenancePage` に持つ。書き込みは `Server.maintenanceMu` の中で DB に保存してから、公開側だけメモリに反映する。復元後は `reloadAfterRestore` が公開側を読み直す（選択は DB から都度読む）。`sync_settings`（独自テーマの `ThemePackage` を含む）と `set_site_access` は触らない。`SyncSettings` に maintenance の項目を加えないこと（`TestSyncSettingsAndSiteAccessDoNotChangeMaintenance`）。バックアップの形式は変えていない（settings に含まれる。PC 側の選択は `maintenance_page_local`、公開サーバー側の ON/OFF・画面は `maintenance_enabled` と `maintenance_page`）。
@@ -196,7 +196,7 @@ flowchart LR
   * 画像を消すと（`handleMediaDelete`）、`deleteMediaRecord` が記録を消すのと同じトランザクションで墓標を残す。管理者の招待なら `startRemoteMediaDelete` が `delete_media` を送り、成功すると `remote_deleted_at` を入れる。送れなかった墓標は次の取り込みの前に `sendMediaTombstones` が送り直す。公開サーバーに接続していなくても墓標は残り、あとで接続しても消した画像は戻らない。
   * 公開サーバーにある画像は、管理者の招待の PC だけが消せる。ほかの招待の PC では「削除」を出さずに理由を出し、直接の `POST` も同じ理由で断る（`lockedMedia`。カテゴリの `lockedCategories` と同じ決まり）。
   * `sync_media` は、ギャラリー（トップページのギャラリーと、公開中の記事の `:::gallery`）に要る画像のうち、公開サーバーに無いものの記録とファイルを送るだけに使う（`pushRemoteMedia`・`unsentGalleryMedia`）。公開サーバーにもうある画像の説明には触れず、消した画像は登録し直さない。
-  * 記事の公開と一括同期も、その記事のギャラリーの画像のうち、公開サーバーに無いものだけを送る。説明の変更は「公開サーバーへ反映する」で送る。
+  * 記事の公開と一括同期も、その記事のギャラリーの画像のうち、公開サーバーに無いものだけを送る。説明の変更は、保存すると自動で送る（自動の反映がオフのときと、届かなかったときは「公開サーバーへ反映する」。AI アプリからの変更は自動では送らない。上の「保存した直後の自動の反映」）。
   * `SyncAttachmentsFromRemote` は、記事を取り込むとき（`AutoReceiveForEdit`・公開済み記事の同期）に `startRemoteAttachments` がバックグラウンドで始め、`fetch_attachments` の一覧のうち PC に無い資料を同期のトークンで取得し、管理画面の添付と同じ検査で `attachments` と `ATTACHMENT_DIR` に保存する。ファイルは、記録を書けた取り込みだけが、記録と同じトランザクションの中で置く（保存できなかった取り込みが、同じ資料のファイルを消さない）。続けて開く編集画面は終わりを待つ。PC で削除した資料は、公開サーバーへ消したことを送る前に取り込み直さない（`remote_shared_attachments`）。
 * **開くだけで受け取る**（`AutoReceiveForEdit`）。「届いた原稿」や記事一覧の記事名から `/admin/articles/:id/edit` を開くと、`handleArticleEdit` が公開サーバーの版を確かめる。`remoteReadableBy` を通り、次の3条件を満たせば、確認画面を挟まずに受け取る。下書き・校閲待ちの場合はこの PC のチェックアウトを確保する。
   1. PC に記事が無い、または上書きで失う未送信の変更が無い。両側の内容が一致していれば同期の記録をそろえる。公開サーバーが最後に同期した内容のままなら、PC に未送信の変更があってもその内容で開ける。
@@ -237,7 +237,7 @@ PC で記事・固定ページをゴミ箱へ移す・戻す・完全に削除�
 
 ## 独自テーマの公開サーバーへの反映（`sync_settings` の `theme_package`）
 
-この PC で独自テーマに変えていれば（選び直した・同じ ID のまま中身を変えた）、`handleRemoteSettingsPush`（共通バナーのボタンが呼ぶ `POST /admin/remote/settings/push`。設定を送れる人のときだけ）は、テーマのファイルを Zip にして `sync_settings` の `settings.theme_package`（`SyncThemePackage`: `id`・Base64 の `archive`・`sha256`）として送ります。公開サーバーが外部の URL へテーマを取りに行くことはありません。
+この PC で独自テーマに変えていれば（選び直した・同じ ID のまま中身を変えた）、`handleRemoteSettingsPush`（保存した直後の自動の反映と共通バナーのボタンが呼ぶ `POST /admin/remote/settings/push`。テーマを含む設定は、送れる人のときだけ）は、テーマのファイルを Zip にして `sync_settings` の `settings.theme_package`（`SyncThemePackage`: `id`・Base64 の `archive`・`sha256`）として送ります。公開サーバーが外部の URL へテーマを取りに行くことはありません。
 
 | 段階 | 実装 | 内容 |
 | --- | --- | --- |
