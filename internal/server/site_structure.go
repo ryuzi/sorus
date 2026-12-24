@@ -642,18 +642,17 @@ type structureContentRef struct {
 
 // structureRefs はサイト構成が参照する公開中のコンテンツとカテゴリを持つ。
 type structureRefs struct {
-	Pages           map[string]string
-	Categories      map[string]publicCategory
-	EnPages         map[string]structureContentRef
-	EnPosts         map[string]structureContentRef
-	EnCategoryPages map[string]int
+	Pages        map[string]string
+	Categories   map[string]publicCategory
+	EnPages      map[string]structureContentRef
+	EnPosts      map[string]structureContentRef
+	EnCategories map[string]bool
 }
 
 // resolveStructureRefs は公開中の固定ページとカテゴリを読む。英語表示時は URL の参照先も解決する。
 func (s *Server) resolveStructureRefs(ctx context.Context, st SiteStructure, englishLinks bool) (structureRefs, error) {
 	var refs structureRefs
 	var pageSlugs, postSlugs, catSlugs []string
-	categoryPages := map[string]int{}
 	collectLink := func(raw string) {
 		if !englishLinks {
 			return
@@ -662,9 +661,7 @@ func (s *Server) resolveStructureRefs(ctx context.Context, st SiteStructure, eng
 		if u == nil {
 			return
 		}
-		if slug, page, _ := contentLinkCategory(u); slug != "" {
-			categoryPages[slug] = max(categoryPages[slug], page)
-		} else if slug := contentLinkPostSlug(u.Path); slug != "" {
+		if slug := contentLinkPostSlug(u.Path); slug != "" {
 			postSlugs = append(postSlugs, slug)
 		} else if slug := contentLinkPageSlug(u.Path); slug != "" {
 			pageSlugs = append(pageSlugs, slug)
@@ -676,9 +673,6 @@ func (s *Server) resolveStructureRefs(ctx context.Context, st SiteStructure, eng
 			pageSlugs = append(pageSlugs, it.Target)
 		case MenuItemCategory:
 			catSlugs = append(catSlugs, it.Target)
-			if englishLinks {
-				categoryPages[it.Target] = max(categoryPages[it.Target], 1)
-			}
 		case MenuItemURL:
 			collectLink(it.Target)
 		}
@@ -712,9 +706,15 @@ func (s *Server) resolveStructureRefs(ctx context.Context, st SiteStructure, eng
 	if err != nil {
 		return refs, err
 	}
-	refs.EnCategoryPages, err = s.englishCategoryPages(ctx, categoryPages)
-	if err != nil {
-		return refs, err
+	if englishLinks {
+		cats, err := s.publicCategoriesByLang(ctx, "en")
+		if err != nil {
+			return refs, err
+		}
+		refs.EnCategories = make(map[string]bool, len(cats))
+		for _, cat := range cats {
+			refs.EnCategories[cat.Slug] = true
+		}
 	}
 	if len(catSlugs) > 0 {
 		q, args, err := sqlx.In(`SELECT `+publicCategoryColumns+` FROM categories c WHERE c.slug IN (?)`, catSlugs)
@@ -789,30 +789,6 @@ func (s *Server) resolveStructureContent(ctx context.Context, kind article.Kind,
 	return titles, english, nil
 }
 
-func (s *Server) englishCategoryPages(ctx context.Context, requested map[string]int) (map[string]int, error) {
-	if len(requested) == 0 {
-		return nil, nil
-	}
-	cats, err := s.publicCategoriesByLang(ctx, "en")
-	if err != nil {
-		return nil, err
-	}
-	pages := make(map[string]int, len(requested))
-	for _, cat := range cats {
-		switch n := requested[cat.Slug]; {
-		case n == 1:
-			pages[cat.Slug] = 1
-		case n > 1:
-			total, err := s.publishedPostCountByLang(ctx, cat.ID, "en")
-			if err != nil {
-				return nil, err
-			}
-			pages[cat.Slug] = (total + publicPerPage - 1) / publicPerPage
-		}
-	}
-	return pages, nil
-}
-
 // localContentLinkURL はサイト内の相対 URL を解析する。
 func localContentLinkURL(raw string) *url.URL {
 	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
@@ -846,24 +822,14 @@ func contentLinkPostSlug(path string) string {
 	return slug
 }
 
-// contentLinkCategory はカテゴリのスラッグとページ番号を返す。pathPage はパス形式のページ送りのときだけ入る。
-func contentLinkCategory(u *url.URL) (slug string, page, pathPage int) {
-	tail, ok := strings.CutPrefix(u.Path, "/categories/")
-	if !ok {
-		return "", 0, 0
+// contentLinkCategory は、カテゴリの1ページ目を指すリンク u のスラッグを返す（ページ番号の付いたリンクなら空）。
+func contentLinkCategory(u *url.URL) string {
+	slug, ok := strings.CutPrefix(u.Path, "/categories/")
+	slug = strings.TrimSuffix(slug, "/")
+	if page, valid := publicPageNumber(u.Query().Get("page")); !ok || !valid || page != 1 || strings.Contains(slug, "/") {
+		return ""
 	}
-	slug, pathPage, ok = splitPagedParam(strings.TrimSuffix(tail, "/"))
-	if !ok || slug == "" || strings.Contains(slug, "/") {
-		return "", 0, 0
-	}
-	if pathPage > 0 {
-		return slug, pathPage, pathPage
-	}
-	page, ok = publicPageNumber(u.Query().Get("page"))
-	if !ok {
-		return "", 0, 0
-	}
-	return slug, page, 0
+	return slug
 }
 
 // englishContentURL はメニューとトップのリンクを英語表示用に解決する。
@@ -882,8 +848,8 @@ func (refs structureRefs) englishContentURL(raw, englishFront string) string {
 			target = "/en" + u.Path
 		}
 	default:
-		if slug, page, pathPage := contentLinkCategory(u); slug != "" && page <= refs.EnCategoryPages[slug] {
-			target = pagedURL("/en"+categoryPath(slug), pathPage)
+		if slug := contentLinkCategory(u); refs.EnCategories[slug] {
+			target = "/en" + categoryPath(slug)
 		} else if en, ok := refs.EnPosts[contentLinkPostSlug(u.Path)]; ok {
 			target = articlePublicPath(article.KindPost, en.Slug, "en")
 		} else if en, ok := refs.EnPages[contentLinkPageSlug(u.Path)]; ok {
@@ -930,7 +896,7 @@ func (s *Server) structureCategorySlugs(ctx context.Context, st SiteStructure) (
 	var slugs []string
 	add := func(raw string) {
 		if u := localContentLinkURL(raw); u != nil {
-			if slug, _, _ := contentLinkCategory(u); slug != "" {
+			if slug := contentLinkCategory(u); slug != "" {
 				slugs = append(slugs, slug)
 			}
 		}
