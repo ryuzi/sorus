@@ -9,8 +9,8 @@ package database
 //     公開サーバーの状態（remote_ai_state）も、この版で比べた記録と見分けられるよう消す（server.unsentKinds）。
 //   - remote_categories: 最後にそろった値が分からない項目を NULL にする（作り直す。前は空文字で、空にした項目と見分けられなかった）。
 //     空のままの記録のうち、この PC に内容がある項目は、分からないものとして残す。「未分類」の記録は初めの内容（schemaV24）なので変えない。
-//   - schemaV5 が入れたまま、だれも選んでいないテーマ（最初の利用者を作るまでに書かれた blog）を消す。残すと、まだだれも作っていない公開
-//     サーバーにも、決めた設定があることになる（server.SyncSiteState.New）。
+//   - schemaV5 が入れたまま、だれも選んでいないテーマ（最初の利用者を作るまでに書かれた blog）を消す。残すと、公開サーバーのテーマを
+//     だれかが決めたことになり、初めて反映する人に、どちらにするかを尋ねてしまう。
 const schemaV25 = `
 CREATE TABLE remote_settings (
     key   TEXT PRIMARY KEY,

@@ -96,13 +96,6 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	sender := s.remoteSenderFor(currentUser(c), cfg)
-	if s.remoteAIStateSaved() == nil {
-		// まだ公開サーバーと比べていなければ、先に比べる（まだだれも作っていないサイトかは、送る前にしか分からない。SyncSiteState.New）。
-		// 比べられなければ、違いは公開サーバーが受け取るときに確かめる。
-		if err := s.pullSite(ctx, cfg, nil); err != nil {
-			c.Logger().Warnf("remote settings push: compare settings: %v", err)
-		}
-	}
 	kinds, unchecked := s.unsentKinds(ctx)
 	items := sender.articles(s.activeRemoteDirtyArticles())
 	result := &settingsPushResult{status: http.StatusOK}

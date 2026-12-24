@@ -449,8 +449,8 @@ func TestSettingsFirstPushToNewServerAsksNothing(t *testing.T) {
 	expectDirty(t, e, "")
 }
 
-// 同じ公開サーバーにつなぎ直しても、最後にそろった値を覚えている。別の公開サーバーにつないだら、違う項目だけを尋ねる（だれも決めていない
-// 項目は、公開サーバーが使っている初期値と比べる）。
+// 同じ公開サーバーにつなぎ直しても、最後にそろった値を覚えている。別の公開サーバーにつないだら、そこで決めた値と違う項目だけを尋ね、
+// だれも決めていない項目は尋ねずに届ける。
 func TestSettingsReconnectAndOtherServer(t *testing.T) {
 	t.Parallel()
 	e, adm := newCategoryEnv(t)
@@ -468,7 +468,7 @@ func TestSettingsReconnectAndOtherServer(t *testing.T) {
 	if err := e.local.server.saveRemoteConfig(remoteConfig{URL: next.srv.URL, SyncPath: next.server.cfg.SyncAPIPath, Token: next.token("root", auth.RoleAdmin)}); err != nil {
 		t.Fatal(err)
 	}
-	pushChoosingThisPC(t, adm, settingLabel("site_name"), settingLabel("site_description"))
+	pushChoosingThisPC(t, adm, settingLabel("site_name"))
 	expectSettings(t, "other server", next.testEnv, map[string]string{"site_name": "名前", "copyright": "(c) ほかの管理者", "site_description": "説明"})
 	expectDirty(t, e, "")
 }
@@ -617,7 +617,7 @@ func expectBanner(t *testing.T, adm *client, want bool) {
 	}
 }
 
-// 前の版から上げた PC では、公開サーバーと値の違う設定を、黙って置き換えずに1度だけ尋ねる。前の版の未反映の印があったか・接続していたかに
+// 前の版から上げた PC では、公開サーバーで決めた値と違う設定を、黙って置き換えずに1度だけ尋ねる。前の版の未反映の印があったか・接続していたかに
 // よらない（印が無くても、ほかの PC の反映で公開サーバーの値が変わったことは、この PC に届いていなかった）。
 func TestSettingsUpgradeFromPreviousVersion(t *testing.T) {
 	t.Parallel()
@@ -646,7 +646,7 @@ func TestSettingsUpgradeFromPreviousVersion(t *testing.T) {
 			expectBanner(t, adm, true)
 			syncPC(t, e)
 			expectSettings(t, "PC before the choice", e.local, want)
-			pushChoosingThisPC(t, adm, settingLabel("site_name"), settingLabel("site_description"), settingLabel("copyright"), settingLabel("theme"), settingLabel(settingSiteMenu))
+			pushChoosingThisPC(t, adm, settingLabel("site_name"), settingLabel("copyright"), settingLabel("theme"), settingLabel(settingSiteMenu))
 			expectSettings(t, "PC", e.local, want)
 			expectSettings(t, "server", e.remote.testEnv, want)
 			expectDirty(t, e, "")
@@ -723,12 +723,15 @@ func TestSettingsUpgradeIgnoresEveryDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ch := range pending.settings {
-		t.Errorf("%s = %q is unsent, though nobody set it", ch.Key, ch.Value)
+		if ch.Key != settingMultilingualEnabled { // 初期値が記事で決まる項目だけは、違うかもしれないので送る。
+			t.Errorf("%s = %q is unsent, though nobody set it", ch.Key, ch.Value)
+		}
 	}
 	// その後に公開サーバーで決めた値は、尋ねずに受け取る（AI 機能の ON/OFF は受け取らない）。
 	saveSettings(t, e.remote.testEnv, map[string]string{"site_name": "公開中の名前", settingShowAuthor: "1", settingShowArticleCardImages: "false", settingAIEnabled: "0"})
 	syncPC(t, e)
 	expectSettings(t, "PC", e.local, map[string]string{"site_name": "公開中の名前", settingShowAuthor: "1", settingShowArticleCardImages: "false"})
+	pushToServer(t, e.local.loggedIn(admin))
 	expectDirty(t, e, "")
 }
 
@@ -783,29 +786,25 @@ func TestSettingsUpgradeCustomTheme(t *testing.T) {
 	}
 }
 
-// 前の版（v0.25.0）で反映し終えてから上げたサイトは、公開サーバーが使っている値と同じなら、どの PC にも未反映を出さない。違う項目は、だれが
-// 書いた行かを推し量らずに、1度だけ尋ねる（「はじめに」での参加が書いた空の構成・その後に公開サーバーで変わった項目・前の版が送らなかった
-// 英語のサイト名）。公開サーバーの内容を選べば、その値になる。
+// 前の版（v0.25.0）で反映し終えてから上げたサイトは、どの PC にも未反映を出さない。その後に公開サーバーで変わった項目は、1度だけ尋ねる。
+// 公開サーバーの内容を選べば、その値になる。前の版が送らなかった英語のサイト名は、だれも決めていないので、尋ねずに届く。
 func TestSettingsUpgradeShowsOnlyWhatIsUnsent(t *testing.T) {
 	t.Parallel()
-	sent := []string{"site_name", "学校", "site_description", "学校の案内", "copyright", "", "analytics_tag", "", settingShowAuthor, "1", settingMultilingualEnabled, "0"}
-	form := append([]string{"analytics_dashboard_url", "", "site_name_en", "", "site_description_en", "", "base_url", "", settingDeployHookURL, "", settingExternalSiteURL, ""}, sent...)
-	joined := []string{settingSiteMenu, "[]", settingFrontSections, "[]", settingOGImageDesign, "clean"}
-	structure := append(slices.Clone(sent), settingFrontSections, `[{"type":"hero"},{"type":"article_list"}]`)
+	// 前の版の反映は、いつもサイト構成も送っていた。
+	sent := []string{"site_name", "学校", "site_description", "学校の案内", "copyright", "", "analytics_tag", "", settingShowAuthor, "1", settingMultilingualEnabled, "0",
+		settingDeployHookURL, "", settingExternalSiteURL, "", settingSiteMenu, "[]", settingSiteFooterMenu, "[]", settingFrontPage, "", settingFrontSections, "[]", settingOGImageDesign, "clean"}
+	form := append([]string{"analytics_dashboard_url", "", "site_name_en", "", "site_description_en", "", "base_url", ""}, sent...)
 	for _, tc := range []struct {
 		name       string
 		server, pc []string
 		dirty      string
 		asked      []string
 	}{
-		{name: "saved the form", server: sent, pc: form},
-		{name: "joined on setup, then saved the form", server: sent, pc: append(slices.Clone(joined), form...), dirty: "structure", asked: []string{settingLabel(settingFrontSections)}},
-		{name: "joined on setup, then saved the form, chosen sections", server: structure, pc: append(slices.Clone(joined), form...),
-			dirty: "structure", asked: []string{settingLabel(settingFrontSections)}},
-		{name: "joined on setup, then the site changed", server: append(slices.Clone(structure), settingDeployHookURL, "https://hook.example.jp/new", "theme", "magazine"),
-			pc:    append(slices.Clone(joined), settingShowAuthor, "0", "site_name", "前の名前", "site_description", "学校の案内", settingDeployHookURL, "https://hook.example.jp/old"),
-			dirty: "general,structure", asked: []string{settingLabel("site_name"), settingLabel(settingShowAuthor), settingLabel(settingDeployHookURL), settingLabel(settingFrontSections)}},
-		{name: "english name", server: sent, pc: append(slices.Clone(form), "site_name_en", "School"), dirty: "general", asked: []string{settingLabel("site_name_en")}},
+		{name: "nothing changed", server: sent, pc: form},
+		{name: "the site changed later", server: append(slices.Clone(sent), settingDeployHookURL, "https://hook.example.jp/new", "theme", "magazine"),
+			pc:    append(slices.Clone(form), settingShowAuthor, "0", "site_name", "前の名前", settingDeployHookURL, "https://hook.example.jp/old"),
+			dirty: "general", asked: []string{settingLabel("site_name"), settingLabel(settingShowAuthor), settingLabel(settingDeployHookURL)}},
+		{name: "english name", server: sent, pc: append(slices.Clone(form), "site_name_en", "School"), dirty: "general"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -827,8 +826,8 @@ func TestSettingsUpgradeShowsOnlyWhatIsUnsent(t *testing.T) {
 			pushToServer(t, adm)
 			expectDirty(t, e, "")
 			want := make(map[string]string)
-			if slices.Contains(tc.asked, settingLabel(settingFrontSections)) {
-				want[settingFrontSections] = `[{"type":"article_list"}]`
+			if tc.dirty != "" && tc.asked == nil {
+				want["site_name_en"] = "School"
 			}
 			for i := 0; i < len(tc.server); i += 2 {
 				want[tc.server[i]] = tc.server[i+1]
@@ -1188,8 +1187,8 @@ func TestSettingsFaviconConflictShowsImages(t *testing.T) {
 	}
 }
 
-// 前の版では Favicon を送っていなかった。上げた PC に設定してある Favicon は、公開サーバーのもの（無ければ既定の画像）と違えば尋ねる。
-// 知らせずに消えも、届きもしない。
+// 前の版では Favicon を送っていなかった。上げた PC に設定してある Favicon は、公開サーバーのものと違えば尋ね、
+// 公開サーバーに無ければ尋ねずに届ける。知らせずに消えはしない。
 func TestSettingsUpgradeKeepsFavicon(t *testing.T) {
 	t.Parallel()
 	mine := siteImageOf("favicon-", ".png", pngBytes(t, 32, 32))
@@ -1221,8 +1220,11 @@ func TestSettingsUpgradeKeepsFavicon(t *testing.T) {
 			expectSettings(t, "PC", e.local, map[string]string{settingFavicon: want})
 			if tc.server != &mine {
 				expectDirty(t, e, remoteDirtyGeneral)
+			}
+			if tc.server == &theirs {
 				pushChoosingThisPC(t, adm, settingLabel(settingFavicon))
 			}
+			pushToServer(t, adm)
 			expectDirty(t, e, "")
 			for where, env := range map[string]*testEnv{"PC": e.local, "server": e.remote.testEnv} {
 				if files := siteImageFiles(t, env); env.setting(settingFavicon) != want || !slices.Equal(files, []string{want}) {

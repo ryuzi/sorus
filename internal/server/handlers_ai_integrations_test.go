@@ -191,9 +191,6 @@ func TestRemoteSettingsPushFailsWithoutState(t *testing.T) {
 			t.Errorf("push message = %q, want it to contain %q", msg, want)
 		}
 	}
-	if st := env.local.server.remoteAIStateSaved(); st == nil || !st.Enabled {
-		t.Errorf("remote AI state = %+v, want the state confirmed before the push", st)
-	}
 	// 次に開いた画面が確かめ直し、届いていたと分かる。
 	expectContains(t, adm.get(aiSettingsPath).Body, `data-remote-ai="synced"`)
 }

@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -212,19 +211,20 @@ func (s *Server) saveSiteStructure(ctx context.Context, st SiteStructure) error 
 	return tx.Commit()
 }
 
-// changeSettings は、公開サーバー s が使っている値を最後にそろった値として（比べ終えた PC と同じ）、項目を変える反映を作る（kv は項目と値の並び）。
+// changeSettings は、公開サーバー s で決めた値を最後にそろった値として（比べ終えた PC と同じ）、項目を変える反映を作る（kv は項目と値の並び）。
 func changeSettings(t testing.TB, s *Server, kv ...string) *SyncSettings {
 	t.Helper()
-	state, err := s.siteSettingsInUse(t.Context(), s.db)
+	decided, err := s.decidedSettings(t.Context(), s.db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	used := state.Defaults
-	maps.Copy(used, state.Settings)
 	out := &SyncSettings{}
 	for i := 0; i < len(kv); i += 2 {
-		base := used[kv[i]]
-		out.Changes = append(out.Changes, SyncSettingChange{Key: kv[i], Value: kv[i+1], Base: &base})
+		ch := SyncSettingChange{Key: kv[i], Value: kv[i+1]}
+		if base, ok := decided[kv[i]]; ok {
+			ch.Base = &base
+		}
+		out.Changes = append(out.Changes, ch)
 	}
 	return out
 }

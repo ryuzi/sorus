@@ -39,7 +39,7 @@ type siteSetting struct {
 	kind string
 	// label は設定の画面の見出し（i18n のキー）。
 	label string
-	// initial は、だれも決めていないときに使う値。多言語対応とサイト構成は、記事とトップに出すページで決まる（siteSettingsInUse）。
+	// initial は、だれも決めていないときに使う値。多言語対応は、その sorus に英語の記事があるかで決まるため、空にしてどの値とも違うものとする。
 	initial string
 	// secret は値を画面・ログ・重なりの応答に出さず、設定を反映できる招待にだけ返す項目か。
 	secret bool
@@ -80,10 +80,10 @@ var siteSettings = []siteSetting{
 	{key: settingShowFrontCardImages, kind: remoteDirtyTheme, label: "card_images_front", initial: "false", shown: shownInPages},
 	{key: settingShowArticleCardImages, kind: remoteDirtyTheme, label: "card_images_article", initial: "true", shown: shownInPages},
 	{key: settingShowRelatedCardImages, kind: remoteDirtyTheme, label: "card_images_related", initial: "true", shown: shownInPages},
-	{key: settingSiteMenu, kind: remoteDirtyStructure, label: "structure_tab_menu", shown: shownEverywhere},
-	{key: settingSiteFooterMenu, kind: remoteDirtyStructure, label: "structure_footer_title", shown: shownEverywhere},
+	{key: settingSiteMenu, kind: remoteDirtyStructure, label: "structure_tab_menu", initial: "[]", shown: shownEverywhere},
+	{key: settingSiteFooterMenu, kind: remoteDirtyStructure, label: "structure_footer_title", initial: "[]", shown: shownEverywhere},
 	{key: settingFrontPage, kind: remoteDirtyStructure, label: "structure_front_page", shown: shownEverywhere},
-	{key: settingFrontSections, kind: remoteDirtyStructure, label: "structure_front_title", shown: shownEverywhere},
+	{key: settingFrontSections, kind: remoteDirtyStructure, label: "structure_front_title", initial: `[{"type":"article_list"}]`, shown: shownEverywhere},
 }
 
 // settingTheme は公開サイトのテーマの ID を保存する settings のキー。
@@ -457,52 +457,41 @@ func (s *Server) saveOpenedSettings(ctx context.Context, opened string, values m
 // siteState は公開サーバーの設定とカテゴリの今の状態を読む。known は SyncRequest.KnownCategories、readable は PC の招待で読める記事か。
 // 秘密の値は、設定を反映できる招待にだけ返す。
 func (s *Server) siteState(ctx context.Context, q sqlx.QueryerContext, claims *auth.Claims, known map[string]string, readable func(*SyncPendingArticle) bool) (*SyncSiteState, error) {
-	state, err := s.siteSettingsInUse(ctx, q)
+	settings, err := s.decidedSettings(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	for _, item := range siteSettings {
 		if item.secret && !auth.CanSyncSettings(claims.Role) {
-			delete(state.Settings, item.key)
-			delete(state.Defaults, item.key)
+			delete(settings, item.key)
 		}
 	}
 	categories, err := syncCategories(ctx, q, known, readable)
 	if err != nil {
 		return nil, err
 	}
-	state.Categories = *categories
-	return state, nil
+	return &SyncSiteState{Settings: settings, Categories: *categories, AIForcedOff: s.aiEnvForcedOff()}, nil
 }
 
-// siteSettingsInUse は、公開サーバーが使っているすべての設定の値を、だれかが決めた値（環境変数を含む）と、だれも決めていない項目の初期値に
-// 分けて返す。
-func (s *Server) siteSettingsInUse(ctx context.Context, q sqlx.QueryerContext) (*SyncSiteState, error) {
+// decidedSettings は、公開サーバーでだれかが決めた設定の値（環境変数で決めたサイト名・説明・URL を含む）を返す。
+func (s *Server) decidedSettings(ctx context.Context, q sqlx.QueryerContext) (map[string]string, error) {
 	decided, err := s.readSiteSettings(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	state := &SyncSiteState{Settings: decided, Defaults: make(map[string]string), New: len(decided) == 0, AIForcedOff: s.aiEnvForcedOff()}
-	env := map[string]string{"site_name": s.siteDefaults.SiteName, "site_description": s.siteDefaults.SiteDescription}
+	env := map[string]string{"site_description": s.siteDefaults.SiteDescription}
+	if s.siteDefaults.SiteName != DefaultSiteName {
+		env["site_name"] = s.siteDefaults.SiteName
+	}
 	if publicSiteOrigin(s.siteDefaults.BaseURL) {
 		env["base_url"] = s.siteDefaults.BaseURL
 	}
-	structure := readSiteStructure(ctx, q)
-	for _, item := range siteSettings {
-		_, ok := decided[item.key]
-		switch value := cmp.Or(env[item.key], item.initial); {
-		case ok:
-		case structureKey(item.key):
-			state.Defaults[item.key] = structure.value(item.key)
-		case item.key == settingMultilingualEnabled:
-			state.Defaults[item.key], err = initialMultilingual(ctx, q)
-		case value != item.initial:
-			decided[item.key] = value
-		default:
-			state.Defaults[item.key] = value
+	for key, value := range env {
+		if _, ok := decided[key]; !ok && value != "" {
+			decided[key] = value
 		}
 	}
-	return state, err
+	return decided, nil
 }
 
 // themeLabels はテーマの値 v の、日本語と英語の名前を返す（カタログに無ければ ID）。

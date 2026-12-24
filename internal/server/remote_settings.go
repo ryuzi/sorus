@@ -24,7 +24,8 @@ import (
 // 比べるだけで正しく分かる。
 //
 //   - 記録と違う値: この PC で変えた。次の反映で、記録を添えて送る。
-//   - 記録の無い項目: 最後にそろった値が分からない（つないだばかり・この版に上げたばかり）。公開サーバーが使っている値と比べ、違えば尋ねる。
+//   - 記録の無い項目: 最後にそろった値が分からない（つないだばかり・この版に上げたばかり）か、公開サーバーでだれも決めていない。前者は、
+//     公開サーバーの値と違えば尋ねる。後者は、だれの内容も消えないので、尋ねずに送る。
 //   - この PC で一度も設定していない項目: 変えていない。
 //
 // 公開サーバーから受け取るのは、参加・記事一覧の同期（SyncPublishedFromRemote）・設定の画面を開いたとき（refreshSiteSettings）・
@@ -444,10 +445,8 @@ func (s *Server) takeSiteState(ctx context.Context, cfg remoteConfig, state *Syn
 // alignSettings は、この PC で変えていない設定を公開サーバーの状態 state の値にし、記録を進める。local はこの PC の今の値、staged は
 // 受け取った独自テーマ（無ければ nil）。変えた値と、ファイルがこの PC に無いためそろえられなかった項目を返す。カテゴリをそろえた後に呼ぶ。
 //
-// 公開サーバーでだれも決めていない項目は、公開サーバーが使っている初期値と比べる。違っても PC の値は置き換えず（設定を反映できない PC でも
-// 残す）、初期値が最後にそろった値から変わっていれば（英語の記事が公開された・画像のファイルが無くなったなど）、記録を消して尋ねる。
-// 例外は、まだだれも作っていない公開サーバー（state.New）だけ。初めて公開する人に尋ねないよう、初期値をそろった値として記録し、この PC の
-// 内容をそのまま送る。
+// 公開サーバーでだれも決めていない項目は、この PC の値を残す（初期値と違えば未反映になる。公開サーバーを作り直した・画像のファイルが
+// 無くなったときも、反映し直せば元に戻る）。
 func (s *Server) alignSettings(ctx context.Context, q dbConn, state *SyncSiteState, local map[string]string, canPush bool, staged *theme.StagedTheme) (applied map[string]string, missing []string, err error) {
 	records, err := s.selectSiteSettings(ctx, q, "remote_settings")
 	if err != nil {
@@ -466,26 +465,22 @@ func (s *Server) alignSettings(ctx context.Context, q dbConn, state *SyncSiteSta
 	for _, item := range siteSettings {
 		theirs, decided := state.Settings[item.key]
 		if !decided {
-			theirs = state.Defaults[item.key]
-		}
-		if theirs, err = normalizeSiteSetting(item.key, theirs); err != nil {
+			theirs = item.initial
+		} else if theirs, err = normalizeSiteSetting(item.key, theirs); err != nil {
 			s.echo.Logger.Warnf("remote settings: %s: %v", item.key, err)
 			continue
 		}
 		theirs, _ = renameSettingCategories(item.key, theirs, slugs)
 		mine, set := local[item.key]
 		recorded, known := records[item.key]
-		if state.New && !known {
-			recorded, known, record[item.key] = theirs, true, theirs
-		}
 		switch {
-		case set && mine == theirs, !set && !decided:
+		case set && mine == theirs:
 			record[item.key] = theirs
-		case !decided && known && recorded != theirs:
+		case !decided:
 			if _, err := q.ExecContext(ctx, `DELETE FROM remote_settings WHERE key = ?`, item.key); err != nil {
 				return nil, nil, err
 			}
-		case !decided, item.pushOnly, canPush && settingChanged(mine, set, recorded, known):
+		case item.pushOnly, canPush && settingChanged(mine, set, recorded, known):
 		case !s.hasSettingFiles(item.key, theirs, staged):
 			missing = append(missing, item.key)
 		default:

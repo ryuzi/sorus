@@ -202,11 +202,10 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 		return err
 	}
 	defer tx.Rollback()
-	used, err := s.siteSettingsInUse(ctx, tx)
+	current, err := s.decidedSettings(ctx, tx)
 	if err != nil {
 		return err
 	}
-	current := used.Settings
 	for _, item := range siteImages {
 		images = append(images, current[item.key])
 	}
@@ -222,18 +221,13 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 	for _, ch := range changes {
 		value, _ := renameSettingCategories(ch.Key, ch.Value, slugs)
 		theirs, decided := current[ch.Key]
-		if !decided {
-			theirs = used.Defaults[ch.Key]
-		}
-		moved := true // 最後にそろった値が分からなければ、違えば尋ねる。
+		moved := decided // だれも決めていなければ、尋ねずに受け取る。決めた値と違い、最後にそろった値が分からなければ尋ねる。
 		if ch.Base != nil {
 			base, _ := renameSettingCategories(ch.Key, *ch.Base, slugs)
-			moved = theirs != base
+			moved = decided && theirs != base
 		}
-		if check.apply(s.settingConflict(ch.Key, theirs), theirs == value, moved) {
+		if check.apply(s.settingConflict(ch.Key, theirs), decided && theirs == value, moved) {
 			applied[ch.Key] = ch.Value
-		} else if !decided {
-			applied[ch.Key] = theirs // 利用者が残すと選んだ・PC と同じ初期値は、決めた値にする。
 		}
 	}
 	categories, err := checkCategoryConflicts(ctx, tx, in.CategoryChanges, check)
