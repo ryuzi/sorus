@@ -24,8 +24,7 @@ type onboardingView struct {
 	// Reflected は公開先へ一度でも反映できたか（静的サイトは前回の成功した反映、公開サーバーは送った公開中の記事があるか）。
 	Reflected bool
 	// Remote は公開先が公開サーバーか。3. の案内を変える（公開サーバーには、記事を公開すると送られる）。
-	Remote  bool
-	Summary publishSummaryView
+	Remote bool
 }
 
 // Next は次にするステップの番号（1〜3）を返す。公開先へ反映済みなら 0。
@@ -44,18 +43,13 @@ func (o onboardingView) Next() int {
 }
 
 // dashboardOnboarding は user に出す「はじめの3ステップ」を返す。公開先を選べない人（管理者でない）と、公開用のサーバー
-// （PublicOnly。公開先を選ぶ画面が無い）には出さない。pending は静的サイトに反映していない変更があるか（staticPendingCheck）。
-func (s *Server) dashboardOnboarding(ctx context.Context, user *auth.User, pending func() (bool, error)) (onboardingView, error) {
+// （PublicOnly。公開先を選ぶ画面が無い）には出さない。
+func (s *Server) dashboardOnboarding(ctx context.Context, user *auth.User) (onboardingView, error) {
 	var o onboardingView
 	if s.cfg.PublicOnly || user == nil || !user.HasRole(auth.RoleAdmin) {
 		return o, nil
 	}
 	method := s.activePublishMethod()
-	var status publishStatus
-	if method == publishMethodStatic {
-		status = s.currentPublishStatus()
-	}
-	o.Summary = s.publishSummary(ctx, method, status, pending)
 	o.Destination = method != ""
 	o.Remote = method == publishMethodRemote
 	if o.Remote {

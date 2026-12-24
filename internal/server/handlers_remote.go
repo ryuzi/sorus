@@ -1052,18 +1052,10 @@ type remoteSettingsData struct {
 	BulkActive  bool
 	BulkPlan    remoteBulkPlan
 	BulkStatus  remoteBulkStatus
-	Summary     publishSummaryView
 }
 
 func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSettingsData {
 	d := remoteSettingsData{Connected: cfg.connected(), URL: cfg.formURL(), HasToken: cfg.Token != "", LocalBasicAuth: s.basicAuthApplies()}
-	method := s.activePublishMethod()
-	var status publishStatus
-	if method == publishMethodStatic {
-		status = s.currentPublishStatus()
-	}
-	ctx := c.Request().Context()
-	d.Summary = s.publishSummary(ctx, method, status, s.staticPendingCheck(ctx, s.now()))
 	if pub := s.loadPublishConfig(); pub.configured() {
 		d.StaticConfigured, d.StaticLabel = true, pub.label()
 	}

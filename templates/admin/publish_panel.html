@@ -28,7 +28,7 @@
   </div>
   <div class="mt-3" data-publish-status data-publish-running="{{$d.Status.Running}}" aria-live="polite">
     {{if $d.Status.Running}}<p class="text-sm font-medium text-neutral-800">{{$d.Status.Message}}</p>
-    {{else}}{{template "publish_last" $d}}{{end}}
+    {{else}}{{if $d.Pending}}<p class="mb-1 text-sm text-neutral-600">{{$.T "dashboard_some_changes_still_need_to_be"}}</p>{{end}}{{template "publish_last" $d}}{{end}}
   </div>
 </section>
 {{else}}

@@ -182,25 +182,3 @@ func TestPublicURLFromNetlifyRejectsReaderSite(t *testing.T) {
 		}
 	}
 }
-
-// 公開先の画面の入口は、反映するまで「外部サイトで表示中」と言わず、専用画面と同じ状態の言葉を出す。
-func TestHeadlessEntryShowsReflectState(t *testing.T) {
-	t.Parallel()
-	env := newTestEnvWith(t, Config{Desktop: true}, nil)
-	c := env.loggedIn(admin)
-	card := func() string {
-		t.Helper()
-		res := c.get("/admin/publish")
-		expectStatus(t, res, http.StatusOK)
-		return between(t, res.Body, `id="headless-entry"`, "</a>")
-	}
-	saveFolderDestination(t, c, t.TempDir())
-	setReaderSite(t, env.server, testReaderSite)
-	expectContains(t, card(), "オン・サイトへの反映待ち")
-	expectNotContains(t, card(), "表示中")
-
-	if out := c.reflectAndWait(); !out.OK {
-		t.Fatalf("reflect failed: %s", out.Error)
-	}
-	expectContains(t, card(), "外部サイトで表示中")
-}

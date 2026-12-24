@@ -189,7 +189,8 @@ func TestDashboardPublishPanelPlacement(t *testing.T) {
 	expectContains(t, body, `id="analytics-unmeasurable"`)
 
 	id := publishedArticle(t, env, "未反映の記事", "pending")
-	expectContains(t, c.get("/admin").Body, panel, "まだサイトに反映していない変更があります")
+	expectContains(t, c.get("/admin").Body, panel)
+	expectContains(t, c.get("/admin/publish/panel").Body, "まだサイトに反映していない変更があります")
 	if out := c.reflectAndWait(); !out.OK {
 		t.Fatalf("article reflect failed: %s", out.Error)
 	}

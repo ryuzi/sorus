@@ -3,7 +3,7 @@
   <header class="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-neutral-200 pb-5">
     <h1 class="text-xl font-bold text-neutral-900">{{$.T "dashboard"}}</h1>
     <div class="flex flex-wrap items-center gap-3">
-    {{if and .ReaderSite.External .ReaderSite.URL (ne $d.Onboarding.Summary.State "external")}}
+    {{if and .ReaderSite.External .ReaderSite.URL}}
     <a href="{{.ReaderSite.URL}}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">{{$.T "open_reader_site"}}<span class="sr-only">{{$.T "theme_new_tab"}}</span></a>
     {{end}}
     {{if $canEdit}}
@@ -15,9 +15,7 @@
     </div>
   </header>
 
-  {{template "publish_summary" ($d.Onboarding.Summary.Display $.Lang false)}}
-
-  {{with $d.Onboarding}}{{if .Show}}{{$next := .Next}}
+  {{with $d.Onboarding}}{{if .Show}}{{$next := .Next}}{{$local := and $.Desktop (not .Destination)}}
   {{/* 新しいサイトの「はじめの3ステップ」（handlers_dashboard.go の onboardingView）。管理者に、公開先へ反映するまで出す。
        次にするステップだけを主ボタンにし、済んだステップには「完了」を付ける。 */}}
   <section id="dashboard-onboarding" class="mb-6 rounded-xl border border-zinc-300 bg-white p-4" aria-labelledby="dashboard-onboarding-title">
@@ -29,15 +27,15 @@
         {{if not .Wrote}}
         <p class="text-xs text-neutral-600">
           {{if .EditPages}}
-            {{if eq .Summary.State "local"}}{{$.T "dashboard_preview_starter_pages"}}{{else}}{{$.T "dashboard_edit_or_add_pages"}}{{end}}
+            {{if $local}}{{$.T "dashboard_preview_starter_pages"}}{{else}}{{$.T "dashboard_edit_or_add_pages"}}{{end}}
           {{else}}
-            {{if eq .Summary.State "local"}}{{$.T "dashboard_preview_first_article"}}{{else}}{{$.T "dashboard_write_and_publish_your_first_article"}}{{end}}
+            {{if $local}}{{$.T "dashboard_preview_first_article"}}{{else}}{{$.T "dashboard_write_and_publish_your_first_article"}}{{end}}
           {{end}}
         </p>
         <a href="{{if .EditPages}}/admin/articles?kind=page{{else}}/admin/articles/new{{end}}" id="onboarding-write" class="btn {{if eq $next 1}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{if .EditPages}}{{$.T "dashboard_edit_pages"}}{{else}}{{$.T "dashboard_write_an_article"}}{{end}}</a>{{end}}
       </li>
       <li data-onboarding-step="2" data-done="{{.Destination}}" class="flex flex-col gap-1 rounded-lg border px-3 py-2 {{if eq $next 2}}border-zinc-500{{else}}border-neutral-200{{end}}{{if .Destination}} bg-neutral-50{{end}}"{{if eq $next 2}} aria-current="step"{{end}}>
-        <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_2"}}{{if .Destination}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{else if eq .Summary.State "local"}} · {{$.T "dashboard_onboarding_later"}}{{end}}</p>
+        <p class="text-xs font-medium text-neutral-500">{{$.T "dashboard_step_2"}}{{if .Destination}} · <span class="text-emerald-700">{{$.T "dashboard_done"}}</span>{{else if $local}} · {{$.T "dashboard_onboarding_later"}}{{end}}</p>
         <p class="text-sm font-semibold text-neutral-900">{{$.T "dashboard_choose_a_destination"}}</p>
         {{if not .Destination}}<a href="/admin/publish" id="onboarding-destination" class="btn {{if eq $next 2}}btn-primary{{else}}btn-secondary{{end}} btn-sm mt-1 self-start">{{$.T "dashboard_choose_a_destination"}}</a>{{end}}
       </li>
@@ -65,12 +63,7 @@
     <h2 id="dashboard-actions-title" class="mb-2 text-base font-semibold text-neutral-900">{{$.T "dashboard_action_needed"}}</h2>
     <div class="flex flex-col gap-2">
       {{if $d.BackupAttention}}<div id="backup-status-panel" class="empty:hidden" data-desktop-part="/admin/backup/status"></div>{{end}}
-      {{if $d.PublishAttention}}
-      <div id="dashboard-publish-action">
-        {{if $d.PublishPending}}<p class="mb-1 text-sm text-neutral-600">{{$.T "dashboard_some_changes_still_need_to_be"}}</p>{{end}}
-        <div id="publish-panel" class="empty:hidden" data-publish-panel="/admin/publish/panel"></div>
-      </div>
-      {{end}}
+      {{if $d.PublishAttention}}<div id="publish-panel" class="empty:hidden" data-publish-panel="/admin/publish/panel"></div>{{end}}
 
       {{if or $d.Reviews $d.Drafts $d.Scheduled}}
       <ul id="article-status" class="flex flex-wrap gap-2">

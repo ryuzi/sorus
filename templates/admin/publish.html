@@ -8,8 +8,6 @@
     <p class="mt-1 text-sm text-neutral-600">{{$.T "publish_static_intro"}}</p>
   </div>
 
-  {{template "publish_summary" ($d.Summary.Display $.Lang true)}}
-
   {{/* 公開方法は「公開サーバー」か「静的サイト」のどちらか1つ。先頭に方式のタブを置く（動作中・待機中はタブのバッジで示す）。
        方式はこのタブだけで選ぶ（この画面はすでに「静的サイト」のタブなので、画面の中で方式の2択を重ねて出さない）。
        最初に目に入る位置には主な操作（サイトに反映）だけを置き、設定の削除は最下部の「接続・設定の管理」（#publish-manage）に収める。 */}}
@@ -70,6 +68,7 @@
     {{end}}
     <div id="publish-status" class="mt-4" data-publish-status data-publish-running="{{$d.Status.Running}}" aria-live="polite">
       {{if $d.Status.Running}}<p class="text-sm font-medium text-neutral-800">{{$d.Status.Message}}</p>
+      {{else if and $d.Pending $d.Status.Last}}<p class="text-sm font-medium text-neutral-800">{{$.T "dashboard_some_changes_still_need_to_be"}}</p>
       {{else}}{{with $d.Status.Last}}
       <div class="notice {{if .OK}}notice-success{{else if .ReplaceSite}}notice-warn{{else}}notice-error{{end}}" data-publish-result="{{if .OK}}ok{{else if .ReplaceSite}}confirm{{else}}error{{end}}">
         <p class="font-semibold">{{.Message}}</p>

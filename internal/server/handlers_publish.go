@@ -27,7 +27,6 @@ import (
 	"sorus/internal/auth"
 	"sorus/internal/i18n"
 	"sorus/internal/publish"
-	"sorus/internal/theme"
 	"sorus/internal/video"
 	"sorus/templates"
 )
@@ -56,8 +55,6 @@ const (
 	publishSettingManifestPrefix = "publish_manifest:"
 	// publishSettingLast は最後に終わった反映の結果（JSON）。再起動しても画面に出す。
 	publishSettingLast = "publish_last_result"
-	// publishSettingLastSuccess は最後に成功した反映の終了時刻。次の反映が失敗しても残す。
-	publishSettingLastSuccess = "publish_last_success"
 	// publishSettingAutoReflect は記事を今すぐ公開したとき（「公開する」「承認して公開」）に、自動でサイトに反映するか
 	// （「記事公開時に自動でサイトに反映する」）。"1" なら反映し、"0" なら「サイトに反映」を押すまで反映しない。
 	// 未保存なら反映する（autoReflectOnPublish）。
@@ -381,20 +378,7 @@ func (s *Server) saveLastOutcome(out publishOutcome) error {
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.Beginx()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := upsertSetting(tx, publishSettingLast, string(b)); err != nil {
-		return err
-	}
-	if out.OK && !out.FinishedAt.IsZero() {
-		if err := upsertSetting(tx, publishSettingLastSuccess, out.FinishedAt.UTC().Format(time.RFC3339Nano)); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return upsertSetting(s.db, publishSettingLast, string(b))
 }
 
 func (s *Server) loadLastOutcome() *publishOutcome {
@@ -607,7 +591,8 @@ type publishPageData struct {
 	RemoteHost      string
 	// StaticActive はいまの公開方式が静的サイトか（待機中なら「サイトに反映」を押せない。publish_method.go）。
 	StaticActive bool
-	Summary      publishSummaryView
+	// Pending は、公開先へまだ送っていない変更があるか（publishAttention）。
+	Pending bool
 }
 
 type publishServerView struct {
@@ -686,112 +671,14 @@ func (s *Server) publishPageData(c echo.Context, cfg publishConfig) publishPageD
 		d.RemoteConnected = true
 		d.RemoteHost = remoteServerHost(remote.URL)
 	}
-	method := resolvePublishMethod(s.storedPublishMethod(), d.RemoteConnected, d.Configured)
-	d.StaticActive = method == publishMethodStatic
+	d.StaticActive = resolvePublishMethod(s.storedPublishMethod(), d.RemoteConnected, d.Configured) == publishMethodStatic
 	warnings, err := s.cloudflareUploadWarnings(c.Request().Context(), cfg.Kind, string(language(c)))
 	if err != nil {
 		c.Logger().Warnf("publish: check large uploads: %v", err)
 	}
 	d.Warnings = warnings
-	ctx := c.Request().Context()
-	d.Summary = s.publishSummary(ctx, method, d.Status, s.staticPendingCheck(ctx, s.now()))
+	_, d.Pending = s.dashboardPublishAttention(c)
 	return d
-}
-
-type publishSummaryView struct {
-	State, PreviewURL, ReaderURL, LastSuccess, Failure string
-	Manual                                             bool
-	OnPublishPage                                      bool
-	i18n.Translator
-}
-
-func (v publishSummaryView) Display(lang string, onPublishPage bool) publishSummaryView {
-	v.Lang, v.OnPublishPage = lang, onPublishPage
-	return v
-}
-
-// Reflected は、いまの設定と内容が公開元に届いているか。
-func (v publishSummaryView) Reflected() bool {
-	switch v.State {
-	case "live", "external", "remote", "published", "folder":
-		return true
-	}
-	return false
-}
-
-// ExternalLabel は外部表示がオンのときの状態の言葉。反映が済んでいれば reflectedKey の文、まだなら「オン・反映の状態」。
-func (v publishSummaryView) ExternalLabel(reflectedKey string) string {
-	if v.Reflected() {
-		return v.T(reflectedKey)
-	}
-	return v.T("headless_external_on_state", v.T("publish_summary_"+v.State))
-}
-
-// publishSummary は、公開方式 method のいまの状態を返す。pending は静的サイトに反映していない変更があるか（staticPendingCheck）。
-func (s *Server) publishSummary(ctx context.Context, method string, status publishStatus, pending func() (bool, error)) publishSummaryView {
-	var v publishSummaryView
-	reader := s.readerDestination(s.publicSourceURL(method))
-	v.ReaderURL = reader.URL
-	switch method {
-	case "":
-		if s.cfg.Desktop {
-			v.State = "local"
-			catalog := s.themeCatalog()
-			t, ok := catalog.Get(s.getSetting("theme", theme.Default))
-			if !ok {
-				t, _ = catalog.Get(theme.Default)
-			}
-			v.PreviewURL = themePreviewPath + "?theme=" + url.QueryEscape(t.ID)
-		} else if reader.External {
-			v.State = "external"
-		} else {
-			v.State = "live"
-			if v.ReaderURL == "" {
-				v.ReaderURL = "/"
-			}
-		}
-	case publishMethodRemote:
-		v.State = "remote"
-		if len(s.remoteDirty(ctx)) > 0 {
-			v.State = "remote_pending"
-		} else if reader.External {
-			v.State = "external"
-		}
-	case publishMethodStatic:
-		v.Manual = !s.autoReflectOnPublish()
-		switch {
-		case status.Running:
-			v.State = "running"
-		case publishFailed(status):
-			v.State = "failed"
-			v.Failure = status.Last.Message
-			if v.Failure == "" {
-				v.Failure = status.Last.Error
-			}
-			at, _ := time.Parse(time.RFC3339Nano, s.getSetting(publishSettingLastSuccess, ""))
-			if at.IsZero() {
-				at = s.lastReflectStarted()
-			}
-			if !at.IsZero() {
-				v.LastSuccess = at.In(s.timeLocation()).Format("2006/01/02 15:04 MST")
-			}
-		default:
-			changed, err := pending()
-			switch {
-			case status.Last == nil || changed:
-				v.State = "pending"
-			case err != nil:
-				v.State = "unknown"
-			case reader.External:
-				v.State = "external"
-			case s.loadPublishConfig().Kind == publishKindFolder:
-				v.State = "folder"
-			default:
-				v.State = "published"
-			}
-		}
-	}
-	return v
 }
 
 // isCloudflareKind は公開先の種類 kind が Cloudflare（Pages・Workers）か。Cloudflare には1ファイルの上限
@@ -1427,6 +1314,7 @@ type publishPanelData struct {
 	// Overdue はデスクトップモードで起動する前に予約時刻を過ぎていた記事の数。1回だけ尋ねる。
 	Overdue int
 	Status  publishStatus
+	Pending bool // 公開先へまだ送っていない変更があるか（publishAttention）
 	// Translator は管理画面の表示言語（Lang）と {{.T}}・{{.THtml}}。
 	i18n.Translator
 }
@@ -1445,6 +1333,7 @@ func (s *Server) handlePublishPanel(c echo.Context) error {
 	if d.Configured {
 		d.Label = s.loadPublishConfig().labelIn(d.Lang)
 		d.Status = s.currentPublishStatus()
+		_, d.Pending = s.dashboardPublishAttention(c)
 		if d.Status.Running && d.Lang == "en" {
 			d.Status.Message = i18n.Translate(d.Lang, "js_pub_running")
 		}
@@ -1472,8 +1361,8 @@ func publishFailed(st publishStatus) bool {
 
 // dashboardPublishAttention は公開先の設定・失敗や、未反映の変更があるときに「サイトに反映」を出す（publishAttention）。
 // 未反映の変更を調べられなければ記録して、出さない。
-func (s *Server) dashboardPublishAttention(c echo.Context, check func() (bool, error)) (attention, pending bool) {
-	attention, pending, err := s.publishAttention(check)
+func (s *Server) dashboardPublishAttention(c echo.Context) (attention, pending bool) {
+	attention, pending, err := s.publishAttention(c.Request().Context())
 	if err != nil {
 		c.Logger().Warnf("publish: check for unreflected changes: %v", err)
 	}
@@ -1482,9 +1371,8 @@ func (s *Server) dashboardPublishAttention(c echo.Context, check func() (bool, e
 
 // publishAttention は、ダッシュボードに「サイトに反映」を出すか（attention）と、そのうち静的サイトへの未反映の変更があるためか
 // （pending）を返す。公開先が未設定・前回の反映の失敗・反映を逃した予約は attention だけ、公開サーバーへの方式と反映中は
-// どちらも出さない。ダッシュボードと AI アプリ（MCP）の cms_get_action_items（mcpPublishPending）で共通の判定。check は静的サイトに反映して
-// いない変更があるかを調べる（staticPendingCheck）。
-func (s *Server) publishAttention(check func() (bool, error)) (attention, pending bool, err error) {
+// どちらも出さない。ダッシュボードと AI アプリ（MCP）の cms_get_action_items（mcpPublishPending）で共通の判定。
+func (s *Server) publishAttention(ctx context.Context) (attention, pending bool, err error) {
 	if s.cfg.PublicOnly {
 		return false, false, nil
 	}
@@ -1506,7 +1394,7 @@ func (s *Server) publishAttention(check func() (bool, error)) (attention, pendin
 	if overdue || publishFailed(status) {
 		return true, false, nil
 	}
-	pending, err = check()
+	pending, err = s.staticChangesPending(ctx, s.now())
 	return pending, pending, err
 }
 

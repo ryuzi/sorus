@@ -8,8 +8,6 @@
     <p class="mt-1 text-sm text-neutral-600">{{$.T "publish_remote_intro"}}</p>
   </div>
 
-  {{template "publish_summary" ($d.Summary.Display $.Lang false)}}
-
   {{/* 公開方法は「公開サーバー」か「静的サイト」のどちらか1つ。先頭に方式のタブを置く（publish.html と同じ部品）。
        最初に目に入る位置には主な操作（いまの接続・一括同期・招待）だけを置き、参加し直す・URL とトークンの直接入力・接続の解除は
        最下部の「接続・設定の管理」（#remote-manage）に収める。未接続のときは、参加（招待コードの貼り付け）が主な操作になる。 */}}

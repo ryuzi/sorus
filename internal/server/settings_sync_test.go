@@ -590,15 +590,11 @@ func copyMedia(t *testing.T, from, to *sqlx.DB) {
 	}
 }
 
-// expectBanner は、ダッシュボードを開いて、未反映のバナーと「反映待ち」が出るかを確かめる。上げた直後の最初の画面でも、公開サーバーと
-// 比べてから出す。
+// expectBanner は、ダッシュボードを開いて、未反映のバナーが出るかを確かめる。上げた直後の最初の画面でも、公開サーバーと比べてから出す。
 func expectBanner(t *testing.T, adm *client, want bool) {
 	t.Helper()
-	body := adm.get("/admin").Body
-	for _, mark := range []string{`id="remote-dirty-banner"`, `data-publish-state="remote_pending"`} {
-		if got := strings.Contains(body, mark); got != want {
-			t.Errorf("%s on the first screen = %v, want %v", mark, got, want)
-		}
+	if got := strings.Contains(adm.get("/admin").Body, `id="remote-dirty-banner"`); got != want {
+		t.Errorf("remote-dirty-banner on the first screen = %v, want %v", got, want)
 	}
 }
 

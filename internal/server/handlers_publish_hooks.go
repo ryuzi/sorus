@@ -225,8 +225,8 @@ type headlessView struct {
 	Errors  []string
 	// Opened はフォームの opened（openedValues。「読者が見るサイト」だけ）。
 	Opened string
-	// Summary は公開先の画面と同じ状態の行。外部表示の切り替えが反映されたかもこれで決める。
-	Summary publishSummaryView
+	// Waiting は、いまの設定と内容がまだ読者に届いていないときの状態の言葉（辞書のキー）。届いていれば空。
+	Waiting string
 }
 
 const headlessSettingsURL = "/admin/publish/headless"
@@ -250,8 +250,24 @@ func (s *Server) headlessViewFor(c echo.Context) headlessView {
 	if method == publishMethodRemote {
 		v.BackURL = "/admin/settings/remote"
 	}
-	ctx := c.Request().Context()
-	v.Summary = s.publishSummary(ctx, method, s.currentPublishStatus(), s.staticPendingCheck(ctx, s.now()))
+	switch ctx := c.Request().Context(); method {
+	case "":
+		if s.cfg.Desktop {
+			v.Waiting = "headless_waiting_local"
+		}
+	case publishMethodRemote:
+		if len(s.remoteDirty(ctx)) > 0 {
+			v.Waiting = "headless_waiting_remote"
+		}
+	case publishMethodStatic:
+		changed, err := s.staticChangesPending(ctx, s.now())
+		if err != nil {
+			c.Logger().Warnf("publish: check for unreflected changes: %v", err)
+		}
+		if changed {
+			v.Waiting = "headless_waiting_static"
+		}
+	}
 	if site := s.publicSourceURL(method); site != "" {
 		v.SiteDataURL = strings.TrimRight(site, "/") + headlessDataPrefix + "/site.json"
 	}

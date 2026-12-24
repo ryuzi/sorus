@@ -1,12 +1,10 @@
 package server
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"sorus/internal/auth"
 )
@@ -77,7 +75,7 @@ func TestHeadlessRemoteTabLinksToCommonSettings(t *testing.T) {
 		res := c.get(path)
 		expectStatus(t, res, http.StatusOK)
 		markup := between(t, res.Body, `id="headless-entry"`, "</a>")
-		expectContains(t, markup, `href="`+entry+`"`, "オン・公開サーバーへの反映待ち")
+		expectContains(t, markup, `href="`+entry+`"`, "外部サイトで表示中")
 		expectNotContains(t, res.Body, `id="headless-form"`)
 		if card != "" && card != markup {
 			t.Errorf("headless entry markup differs on %s", path)
@@ -86,133 +84,34 @@ func TestHeadlessRemoteTabLinksToCommonSettings(t *testing.T) {
 	}
 }
 
-func TestDashboardAndPublishDeliverySummary(t *testing.T) {
+// 静的サイトへの未反映は、ダッシュボードでも公開先の画面でも「サイトに反映」の欄の1か所だけで知らせ、反映が済めば消える。
+func TestStaticPendingShownOnceInReflectPanel(t *testing.T) {
 	t.Parallel()
+	const pending = "まだサイトに反映していない変更があります"
 	env := newTestEnvWith(t, Config{Desktop: true}, nil)
 	c := env.loggedIn(admin)
-	assertSummary := func(state string, want ...string) {
-		t.Helper()
-		for _, path := range []string{"/admin", "/admin/publish"} {
-			res := c.get(path)
-			expectStatus(t, res, http.StatusOK)
-			summary := between(t, res.Body, `id="publish-summary"`, "</section>")
-			expectContains(t, summary, append([]string{`data-publish-state="` + state + `"`}, want...)...)
-		}
-	}
-	assertSummary("local", "このPCのみ", "読者には届いていません", "仕上がりを見る")
-	step := between(t, c.get("/admin").Body, `data-onboarding-step="2"`, "</li>")
-	expectContains(t, step, "あとで", `id="onboarding-destination"`)
-
-	form := url.Values{"kind": {"folder"}, "folder_path": {t.TempDir()}, "folder_site_url": {testBaseURL}, "auto_reflect_on_publish": {"0"}}
-	expectRedirect(t, c.postForm("/admin/publish", form), "/admin/publish")
-	assertSummary("pending", "反映待ち", "自動反映オフ", "サイトに反映")
-
+	saveFolderDestination(t, c, t.TempDir())
 	if out := c.reflectAndWait(); !out.OK {
-		t.Fatalf("initial reflect failed: %s", out.Error)
+		t.Fatalf("reflect failed: %s", out.Error)
 	}
-	setReaderSite(t, env.server, testReaderSite)
-	assertSummary("pending", "反映待ち")
-	if err := env.server.saveLastOutcome(publishOutcome{OK: false, Message: "接続先に書き込めませんでした", FinishedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	st := env.server.publishState()
-	st.mu.Lock()
-	st.last = nil
-	st.mu.Unlock()
-	assertSummary("failed", "接続先に書き込めませんでした", "最後に成功した反映", "再送する")
-
-	if out := c.reflectAndWait(); !out.OK {
-		t.Fatalf("headless reflect failed: %s", out.Error)
-	}
-	assertSummary("external", "データ配信中", `href="`+testReaderSite+`"`, "読者のサイトを開く")
-}
-
-// TestPublishSummaryAllStates は publishSummary が返す全ての状態（live・local・external・remote・remote_pending・
-// running・failed・pending・folder・published・unknown）を、状態ごとに独立したサーバーで確かめる。
-// 公開サーバーへの未反映は基本設定（general）だけでなくテーマ・サイト構成・メディアのどれでも remote_pending になる。
-func TestPublishSummaryAllStates(t *testing.T) {
-	t.Parallel()
-	// connect は、管理者の招待で公開サーバーにつなぎ、その状態を受け取ったことのある状態にする。
-	adminToken := newSyncEnv(t).token("root", auth.RoleAdmin)
-	connect := func(t *testing.T, s *Server) {
+	pages := func() (panel, publish string) {
 		t.Helper()
-		if err := s.saveRemoteConfig(remoteConfig{URL: "https://pub.example.jp", Token: adminToken}); err != nil {
-			t.Fatal(err)
-		}
-		s.remoteSync.markCompared(remoteJobSettingsPull)
+		expectNotContains(t, c.get("/admin").Body, pending) // 欄は /admin/publish/panel を読み込んで差し込む。
+		return c.get("/admin/publish/panel").Body, c.get("/admin/publish").Body
 	}
-	// reflected は、いま反映が済んで未反映の変更が無い状態にする。
-	reflected := func(t *testing.T, s *Server, cfg publishConfig) {
-		t.Helper()
-		if err := s.savePublishConfig(cfg); err != nil {
-			t.Fatal(err)
-		}
-		markReflected(t, s)
-	}
-	ok := &publishOutcome{OK: true, FinishedAt: time.Now()}
-	netlify := publishConfig{Kind: publishKindNetlify, Netlify: publishNetlifyConfig{SiteID: "site-1"}}
-	folder := publishConfig{Kind: publishKindFolder, Folder: publishFolderConfig{Path: t.TempDir()}}
+	panel, publish := pages()
+	expectNotContains(t, panel, pending)
+	expectNotContains(t, publish, pending)
+	expectContains(t, publish, `data-publish-result="ok"`)
 
-	cases := []struct {
-		name    string
-		desktop bool
-		method  string
-		status  publishStatus
-		ctx     func() context.Context
-		setup   func(t *testing.T, s *Server)
-		want    string
-	}{
-		{name: "live", method: "", want: "live"},
-		{name: "local", desktop: true, method: "", want: "local"},
-		{name: "external", method: "", setup: func(t *testing.T, s *Server) { setReaderSite(t, s, testReaderSite) }, want: "external"},
-		{name: "remote", method: publishMethodRemote, want: "remote"},
-		{name: "remote with reader site", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { setReaderSite(t, s, testReaderSite) }, want: "external"},
-		{name: "remote_pending general", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { connect(t, s); changeSetting(t, s, "copyright", "(c) 新しい表示") }, want: "remote_pending"},
-		{name: "remote_pending theme", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { connect(t, s); changeSetting(t, s, settingTheme, "magazine") }, want: "remote_pending"},
-		{name: "remote_pending structure", method: publishMethodRemote, setup: func(t *testing.T, s *Server) { connect(t, s); changeSetting(t, s, settingFrontPage, "research") }, want: "remote_pending"},
-		{name: "remote_pending media", method: publishMethodRemote, setup: func(t *testing.T, s *Server) {
-			connect(t, s)
-			if _, err := s.db.Exec(`INSERT INTO media (id, filename, mime_type, path_original, alt) VALUES ('m', 'm.webp', 'image/webp', 'm.webp', '新しい説明');
-				INSERT INTO remote_media (media_id, alt, caption, ai_tags, on_server) VALUES ('m', '前の説明', '', '', 1)`); err != nil {
-				t.Fatal(err)
-			}
-		}, want: "remote_pending"},
-		{name: "remote_pending beats reader site", method: publishMethodRemote, setup: func(t *testing.T, s *Server) {
-			connect(t, s)
-			setReaderSite(t, s, testReaderSite)
-			changeSetting(t, s, settingTheme, "magazine")
-		}, want: "remote_pending"},
-		{name: "running", method: publishMethodStatic, status: publishStatus{Running: true}, want: "running"},
-		{name: "failed", method: publishMethodStatic, status: publishStatus{Last: &publishOutcome{OK: false, Message: "失敗"}}, want: "failed"},
-		{name: "pending never reflected", method: publishMethodStatic, want: "pending"},
-		{name: "folder", method: publishMethodStatic, status: publishStatus{Last: ok}, setup: func(t *testing.T, s *Server) { reflected(t, s, folder) }, want: "folder"},
-		{name: "published", method: publishMethodStatic, status: publishStatus{Last: ok}, setup: func(t *testing.T, s *Server) { reflected(t, s, netlify) }, want: "published"},
-		{name: "external after reflect", method: publishMethodStatic, status: publishStatus{Last: ok}, setup: func(t *testing.T, s *Server) {
-			setReaderSite(t, s, testReaderSite)
-			reflected(t, s, netlify)
-		}, want: "external"},
-		{name: "unknown", method: publishMethodStatic, status: publishStatus{Last: ok}, setup: func(t *testing.T, s *Server) { reflected(t, s, netlify) }, ctx: func() context.Context {
-			ctx, cancel := context.WithCancel(context.Background())
-			cancel()
-			return ctx
-		}, want: "unknown"},
+	changeSetting(t, env.server, "copyright", "(c) 新しい表示")
+	panel, publish = pages()
+	for _, body := range []string{between(t, panel, "data-publish-status", "</section>"), between(t, publish, "data-publish-status", "</section>")} {
+		expectContains(t, body, pending)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			env := newTestEnvWith(t, Config{Desktop: tc.desktop}, nil)
-			if tc.setup != nil {
-				tc.setup(t, env.server)
-			}
-			ctx := context.Background()
-			if tc.ctx != nil {
-				ctx = tc.ctx()
-			}
-			got := env.server.publishSummary(ctx, tc.method, tc.status, env.server.staticPendingCheck(ctx, time.Now()))
-			if got.State != tc.want {
-				t.Fatalf("publishSummary state = %q, want %q", got.State, tc.want)
-			}
-		})
+	expectNotContains(t, publish, `data-publish-result="ok"`)
+	if n := strings.Count(panel, pending) + strings.Count(publish, pending); n != 2 {
+		t.Errorf("pending notice appears %d times on two screens, want once each", n)
 	}
 }
 
@@ -274,21 +173,19 @@ func TestHeadlessExternalSiteRejectsOwnPublicURL(t *testing.T) {
 	})
 }
 
-// 「ほかのサイトやアプリで使う」は、反映するまで外部表示が効いたとは言わず、公開先の画面と同じ状態の行を出す。公開先の
-// 記事データは反映済みのときだけ「開く」を出し、まだなら反映する場所へ案内する。
+// 「ほかのサイトやアプリで使う」は、反映するまで外部表示が効いたとは言わない。公開先の記事データは反映済みのときだけ「開く」を出す。
 func TestHeadlessPageShowsReflectState(t *testing.T) {
 	t.Parallel()
 	const (
 		dataURL = testBaseURL + "/api-data/site.json"
 		open    = `href="` + dataURL + `"`
 	)
-	page := func(t *testing.T, c *client, state string) (badge, data, body string) {
+	page := func(t *testing.T, c *client) (badge, data string) {
 		t.Helper()
 		res := c.get(headlessSettingsURL)
 		expectStatus(t, res, http.StatusOK)
-		expectContains(t, between(t, res.Body, `id="publish-summary"`, "</section>"), `data-publish-state="`+state+`"`)
 		return between(t, res.Body, `id="headless-external-status"`, "</span>"),
-			between(t, res.Body, `id="headless-data"`, `id="headless-hook"`), res.Body
+			between(t, res.Body, `id="headless-data"`, `id="headless-hook"`)
 	}
 
 	t.Run("static", func(t *testing.T) {
@@ -299,22 +196,22 @@ func TestHeadlessPageShowsReflectState(t *testing.T) {
 		expectRedirect(t, c.postForm("/admin/publish", form), "/admin/publish")
 		setReaderSite(t, env.server, testReaderSite)
 
-		badge, data, _ := page(t, c, "pending")
+		badge, data := page(t, c)
 		expectContains(t, badge, "オン・サイトへの反映待ち")
 		expectNotContains(t, badge, "停止中")
-		expectContains(t, data, `value="`+dataURL+`"`, `href="/admin/publish#publish-reflect-button"`, "サイトに反映")
+		expectContains(t, data, `value="`+dataURL+`"`, "サイトへの反映待ち")
 		expectNotContains(t, data, open)
 
 		if out := c.reflectAndWait(); !out.OK {
 			t.Fatalf("reflect failed: %s", out.Error)
 		}
-		badge, data, _ = page(t, c, "external")
+		badge, data = page(t, c)
 		expectContains(t, badge, "オン（SORUS のページを停止中）")
 		expectContains(t, data, open)
 
 		// オフに戻しても、反映するまで SORUS で表示中とは言わない。
 		setReaderSite(t, env.server, "")
-		badge, _, _ = page(t, c, "pending")
+		badge, _ = page(t, c)
 		expectContains(t, badge, "オフ・サイトへの反映待ち")
 		expectNotContains(t, badge, "表示中")
 	})
@@ -329,9 +226,9 @@ func TestHeadlessPageShowsReflectState(t *testing.T) {
 		c := env.local.loggedIn(admin)
 		expectRedirect(t, c.postForm(headlessSettingsURL, url.Values{"external_site_url": {testReaderSite}}),
 			headlessSettingsURL+"?flash=headless_saved")
-		badge, data, _ := page(t, c, "remote_pending")
+		badge, data := page(t, c)
 		expectContains(t, badge, "オン・公開サーバーへの反映待ち")
-		expectContains(t, data, `href="/admin/settings/remote#remote-dirty-banner"`)
+		expectContains(t, data, "公開サーバーへの反映待ち")
 		expectNotContains(t, data, open)
 	})
 }

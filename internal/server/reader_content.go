@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sync"
 	"time"
 
 	"sorus/internal/article"
@@ -121,9 +120,4 @@ func (s *Server) readerPictures(ctx context.Context, external bool) ([]string, e
 func (s *Server) staticChangesPending(ctx context.Context, now time.Time) (bool, error) {
 	content, err := s.readerContent(context.WithValue(ctx, exportNowKey{}, now.UTC()), s.loadPublishConfig().destinationID(), s.getBaseURL())
 	return err == nil && content != s.getSetting(publishSettingReflected, ""), err
-}
-
-// staticPendingCheck は、staticChangesPending を、要るときに1回だけ調べる関数を返す（1つの画面のいくつかの場所で使う）。
-func (s *Server) staticPendingCheck(ctx context.Context, now time.Time) func() (bool, error) {
-	return sync.OnceValues(func() (bool, error) { return s.staticChangesPending(ctx, now) })
 }
