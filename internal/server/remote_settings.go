@@ -389,7 +389,7 @@ func (s *Server) takeSiteState(ctx context.Context, cfg remoteConfig, state *Syn
 	}
 	var applied map[string]string
 	placed := false
-	err = s.inRemoteTx(ctx, cfg, func(tx *sqlx.Conn) error {
+	take := func(tx *sqlx.Conn) error {
 		now, err := s.loadRemoteRecords(ctx, tx)
 		if err != nil {
 			return err
@@ -421,13 +421,20 @@ func (s *Server) takeSiteState(ctx context.Context, cfg remoteConfig, state *Syn
 		if applied, missing, err = s.alignSettings(ctx, tx, state, before, canPush, staged); err != nil {
 			return err
 		}
-		s.remoteSync.markCompared(remoteJobSettingsPull)
 		if _, ok := applied[settingTheme]; ok && staged != nil {
 			if err := s.commitSyncTheme(log, staged); err != nil {
 				return err
 			}
 			placed = true
 		}
+		return nil
+	}
+	err = s.whileConnected(cfg, func() error {
+		if err := s.immediateTx(ctx, take); err != nil || stale {
+			return err
+		}
+		// 確定してから記録する（途中で取り消された取り込みを、比べ終えたことにしない）。
+		s.remoteSync.markCompared(remoteJobSettingsPull)
 		return nil
 	})
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"sorus/internal/auth"
+	"sorus/static"
 )
 
 // 裏の仕事（公開サーバーからの取り込み）は、止めたあと（Shutdown・サイトの削除の前の StopBackground）に、ファイルにも DB にも
@@ -133,5 +134,59 @@ func TestStoppingCancelsRemoteImports(t *testing.T) {
 			}
 			expectLocalUploads(t, e, images)
 		})
+	}
+}
+
+// cancelledWhen は、when が true になったときから取り消されたことになる context。
+type cancelledWhen struct {
+	context.Context
+	when func() bool
+}
+
+func (c cancelledWhen) Err() error {
+	if c.when() {
+		return context.Canceled
+	}
+	return c.Context.Err()
+}
+
+// 設定の取り込みが、確定する直前に取り消されたら、何も受け取らなかったことにする: 比べ終えたと記録せず、置いたテーマも戻す。
+func TestCancelledSettingsPullRecordsNothing(t *testing.T) {
+	t.Parallel()
+	e, pcThemes, vpsThemes := newRemoteThemeEnv(t, false)
+	writeTestTheme(t, vpsThemes, "paper", "ペーパー")
+	if err := e.remote.server.themeCatalog().Reload(static.FS); err != nil {
+		t.Fatal(err)
+	}
+	if err := upsertSetting(e.remote.db, "theme", "paper"); err != nil {
+		t.Fatal(err)
+	}
+	s := e.local.server
+	placed := false
+	ctx := cancelledWhen{t.Context(), func() bool {
+		if _, ok := s.themeCatalog().Get("paper"); ok {
+			placed = true
+		}
+		return placed
+	}}
+	// テーマのファイルも頼む、1往復だけの取り込み。
+	if err := s.pullSite(ctx, s.loadRemoteConfig(), []string{settingTheme}); !errors.Is(err, context.Canceled) || !placed {
+		t.Fatalf("pull = %v (theme placed: %v), want it cancelled after placing the theme", err, placed)
+	}
+	if s.remoteSync.hasCompared(remoteJobSettingsPull) {
+		t.Error("a cancelled pull was recorded as compared")
+	}
+	if got := s.getSetting("theme", ""); got == "paper" {
+		t.Errorf("theme setting = %q after a cancelled pull", got)
+	}
+	if entries, err := os.ReadDir(pcThemes); err != nil || len(entries) != 0 {
+		t.Errorf("themes folder after a cancelled pull = %v, %v; want it empty", entries, err)
+	}
+
+	if err := s.SyncSettingsFromRemote(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.getSetting("theme", ""); got != "paper" || !s.remoteSync.hasCompared(remoteJobSettingsPull) {
+		t.Errorf("theme setting = %q after the next pull, want paper", got)
 	}
 }
