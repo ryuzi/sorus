@@ -27,7 +27,7 @@ import (
 //   - get_maintenance・set_maintenance の応答には page が必要。無ければ読み取れない応答（結果不明）として扱う。
 //   - HTML の保存と反映も管理者専用で、CSRF で守る。
 //   - 画面の優先順位は公開サーバーと同じ（resolveMaintenanceHTML）: ① この PC で選んだ独自 HTML、② 適用中のテーマに同梱した
-//     maintenance.html、③ 標準画面。「現在のメンテナンス画面をダウンロード」（GET /admin/remote/maintenance/page/download）
+//     maintenance.html、③ 標準画面。「この画面をダウンロード」（GET /admin/remote/maintenance/page/download）
 //     は、この順で決まる画面を maintenance.html として返す。手元で編集して「この PC に保存」で選び直せる（ダウンロード→
 //     編集→アップロード）。テーマ同梱の画面を使うときは、そのことを画面に出す（maintenancePageView の Source・ThemeName）。
 

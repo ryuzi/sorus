@@ -1024,7 +1024,7 @@ func TestThemeImportRejectsInvalidMaintenanceHTML(t *testing.T) {
 	}
 }
 
-// 「現在のメンテナンス画面をダウンロード」は、この PC で有効な画面（独自 HTML → 適用中のテーマの maintenance.html → 標準画面）を
+// 「この画面をダウンロード」は、この PC で有効な画面（独自 HTML → 適用中のテーマの maintenance.html → 標準画面）を
 // maintenance.html として返す。公開サーバーは変えない。サイト運用の画面には、ダウンロードの導線とテーマ同梱の説明を出す。
 func TestRemoteMaintenancePageDownload(t *testing.T) {
 	t.Parallel()
@@ -1034,7 +1034,7 @@ func TestRemoteMaintenancePageDownload(t *testing.T) {
 
 	expectDownloadedMaintenance(t, adm.get(download), maintenanceSourceDefault, maintenanceTitleJA, `name="robots" content="noindex"`)
 	page := adm.get(operationsPagePath).Body
-	expectContains(t, page, `id="remote-maintenance-download-link"`, `href="`+download+`"`, "現在のメンテナンス画面をダウンロード")
+	expectContains(t, page, `id="remote-maintenance-download-link"`, `href="`+download+`"`, "この画面をダウンロード")
 	expectContains(t, page, `id="remote-maintenance-local-source" class=`)
 
 	expectThemeFlash(t, adm, adm.postThemeZip("paper.zip", testThemeZip(t, "paper", maintThemeFiles("paper", "ペーパー"))),
