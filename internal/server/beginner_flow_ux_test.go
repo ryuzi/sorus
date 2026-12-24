@@ -350,16 +350,10 @@ func TestDashboardOnboardingSteps(t *testing.T) {
 	saveFolderDestination(t, c, filepath.Join(t.TempDir(), "out"))
 	body = c.get("/admin").Body
 	step(body, "2", "true")
-	reflect := tagWithID(t, body, "onboarding-reflect")
-	expectContains(t, reflect, "btn-primary", `href="/admin/publish"`)
-	expectContains(t, body, reflect+"公開画面を開く</a>")
-	expectStatus(t, c.get("/admin/publish"), http.StatusOK)
-	step(c.get("/admin").Body, "3", "false")
-
-	c.useEnglish()
-	body = c.get("/admin").Body
-	reflect = tagWithID(t, body, "onboarding-reflect")
-	expectContains(t, body, reflect+"Open the publishing page</a>")
+	step(body, "3", "false")
+	// 静的サイトの最後の一歩は、「サイトに反映」の欄のボタン1つだけにする。
+	expectContains(t, body, `id="publish-panel"`)
+	expectNotContains(t, body, `id="onboarding-reflect"`)
 
 	if out := c.reflectAndWait(); !out.OK {
 		t.Fatalf("reflect failed: %s", out.Error)
