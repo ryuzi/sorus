@@ -418,9 +418,9 @@ func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
 				var ids []string
 				page := p.admB.get("/admin/media")
 				expectStatus(t, page, http.StatusOK)
-				expectContains(t, page.Body, `id="media-delete-locked"`)
+				expectContains(t, page.Body, `id="media-locked"`)
 				for _, card := range strings.Split(page.Body, `data-media-id="`)[1:] {
-					if strings.Contains(card[:strings.Index(card, ">")], ` data-locked="公開サーバーにある画像は、公開サーバーの管理者だけが削除できます`) {
+					if strings.Contains(card[:strings.Index(card, ">")], ` data-locked="公開サーバーにある画像`) {
 						ids = append(ids, card[:strings.Index(card, `"`)])
 					}
 				}

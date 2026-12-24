@@ -279,7 +279,7 @@ func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpd
 		args = append(append(append(args, article.StatusPublished), condArgs...), condArgs...)
 	}
 	err = s.immediateTx(ctx, func(tx *sqlx.Conn) error {
-		if err := beforeMediaEdit(ctx, tx, id, mediaMeta{meta.Alt, meta.Caption, m.AITags}); err != nil {
+		if err := s.beforeMediaEdit(ctx, tx, id, mediaMeta{meta.Alt, meta.Caption, m.AITags}); err != nil {
 			return err
 		}
 		res, err := tx.ExecContext(ctx, query, args...)
@@ -296,6 +296,9 @@ func (s *Server) mcpUpdateMedia(ctx context.Context, id string, upd mcp.MediaUpd
 			return mcp.MediaItem{}, mcp.ErrMediaNotFound
 		}
 		return mcp.MediaItem{}, err
+	}
+	if errors.As(err, &invalid) {
+		return mcp.MediaItem{}, mcp.NewToolError(invalid.text(mcp.RequestLang(ctx)))
 	}
 	if err != nil {
 		return mcp.MediaItem{}, fmt.Errorf("server: update media: %w", err)

@@ -27,7 +27,8 @@ import (
 //     2人が同じ欄を変えたら、後から反映した方が残る。タグは1つずつが項目で、両方の付け外しを合わせる。
 //   - 最後に受け取った値が分からない欄（つないだばかり・前の版から上げた）は、公開サーバーに内容があればそれにし、空ならこの PC の内容を送る
 //     （remoteMediaRecord.base）。分かる前にこの PC で変えた欄は、変える前の値を覚えて、変えた欄として残す（beforeMediaEdit）。
-//   - 公開サーバーにあると分かった画像は、消せない招待の PC では消せない（lockedMedia）。
+//   - 公開サーバーにあると分かった画像は、消せない招待の PC では消せない（lockedMedia）。説明を送れない招待（執筆者）の PC では、
+//     説明も見るだけにする（mediaViewOnly）。
 //   - 公開サーバーに無い画像は、ギャラリーに要るものだけを、ファイルといっしょに送る（pushRemoteMedia）。ほかの画像の説明は、届け先が
 //     無いため未反映に数えない。
 //   - ほかの PC で消した画像は、公開サーバーでは消えたままにする。この PC の画像と説明は残し、送らず、未反映にも数えない。また使うなら、
@@ -266,9 +267,16 @@ func pendingMediaChanges(ctx context.Context, q sqlx.QueryerContext) ([]SyncMedi
 	return changes, nil
 }
 
-// beforeMediaEdit は、この PC で画像 id の説明を next に変える前に、同じトランザクションの中で呼ぶ。最後に受け取った値の分からない欄を
-// 変えるなら、変える前の値を覚え、取り込みで公開サーバーの値に戻らないようにする。
-func beforeMediaEdit(ctx context.Context, q dbConn, id string, next mediaMeta) error {
+// beforeMediaEdit は、この PC で画像 id の説明を next に変える前に、同じトランザクションの中で呼ぶ。説明を見るだけの画像なら
+// *localizedError を返す。最後に受け取った値の分からない欄を変えるなら、変える前の値を覚え、取り込みで公開サーバーの値に戻らないようにする。
+func (s *Server) beforeMediaEdit(ctx context.Context, q dbConn, id string, next mediaMeta) error {
+	if s.mediaViewOnly() {
+		if records, err := loadRemoteMedia(ctx, q, []string{id}); err != nil {
+			return err
+		} else if records[id].OnServer.Bool {
+			return newLocalizedError("media_view_only")
+		}
+	}
 	_, err := q.ExecContext(ctx, `INSERT INTO remote_media (media_id, alt, caption, ai_tags)
 		SELECT id, CASE WHEN alt <> ?2 THEN alt END, CASE WHEN caption <> ?3 THEN caption END, CASE WHEN ai_tags <> ?4 THEN ai_tags END FROM media WHERE id = ?1
 		ON CONFLICT(media_id) DO UPDATE SET alt = COALESCE(alt, excluded.alt), caption = COALESCE(caption, excluded.caption),
@@ -277,7 +285,8 @@ func beforeMediaEdit(ctx context.Context, q dbConn, id string, next mediaMeta) e
 }
 
 // saveMediaMeta は画像 id の説明を保存する。開いたときの説明 opened（nil なら今の説明）から利用者が変えた欄だけを meta の値にし、開いた
-// 後に公開サーバーから届いた説明を、変えていない欄の古い値で戻さない。画像が無ければ sql.ErrNoRows を返す。
+// 後に公開サーバーから届いた説明を、変えていない欄の古い値で戻さない。画像が無ければ sql.ErrNoRows、この PC では見るだけの
+// 画像なら *localizedError を返す。
 func (s *Server) saveMediaMeta(ctx context.Context, id string, opened *mediaMeta, meta mediaMeta) error {
 	return s.immediateTx(ctx, func(tx *sqlx.Conn) error {
 		rows, err := loadMediaRecords(ctx, tx, []string{id})
@@ -293,7 +302,7 @@ func (s *Server) saveMediaMeta(ctx context.Context, id string, opened *mediaMeta
 			opened = &now
 		}
 		next := mergeMediaMeta(*opened, meta, now)
-		if err := beforeMediaEdit(ctx, tx, id, next); err != nil {
+		if err := s.beforeMediaEdit(ctx, tx, id, next); err != nil {
 			return err
 		}
 		return writeMediaMeta(ctx, tx, id, next)
@@ -452,4 +461,9 @@ func (s *Server) lockedMedia(ctx context.Context) (map[string]bool, error) {
 		locked[id] = r.OnServer.Bool
 	}
 	return locked, nil
+}
+
+// mediaViewOnly は、この PC の招待では画像の説明を送れない（執筆者）ため、公開サーバーにある画像の説明・タグを見るだけにするか。
+func (s *Server) mediaViewOnly() bool {
+	return s.siteSettingsReadOnly() && !s.canSendContent(s.loadRemoteConfig())
 }

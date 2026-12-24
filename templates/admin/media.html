@@ -90,12 +90,12 @@
   <ul id="media-grid" class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
     {{range $d.Items}}
     <li class="relative">
-      <input type="checkbox" class="media-select-checkbox absolute left-2 top-2 z-10 h-5 w-5 rounded border-neutral-300 bg-white shadow" aria-label="{{$.T "media_select_image"}}" data-filename="{{.Filename}}">
+      {{if not (and $d.ViewOnly (index $d.Locked .ID))}}<input type="checkbox" class="media-select-checkbox absolute left-2 top-2 z-10 h-5 w-5 rounded border-neutral-300 bg-white shadow" aria-label="{{$.T "media_select_image"}}" data-filename="{{.Filename}}">{{end}}
       <button type="button" class="media-card group block w-full overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-sm text-left hover:border-zinc-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500"
               data-media-id="{{.ID}}" data-filename="{{.Filename}}" data-alt="{{.Alt}}" data-caption="{{.Caption}}" data-tags="{{.AITags}}"
               data-url="{{.URL}}" data-original="{{.OriginalURL}}" data-large="{{.LargeURL}}" data-medium="{{.MediumURL}}" data-small="{{.SmallURL}}"
               data-width="{{.Width}}" data-height="{{.Height}}" data-mime="{{.MimeType}}" data-created="{{formatTime .CreatedAt}}"
-              data-uploader="{{.UploaderName}}" data-usage="{{.UsageCount}}" data-markdown="{{.Markdown}}"{{if .Syncing}} data-syncing="true"{{end}}{{if index $d.Locked .ID}} data-locked="{{$.T "media_delete_locked"}}"{{end}}>
+              data-uploader="{{.UploaderName}}" data-usage="{{.UsageCount}}" data-markdown="{{.Markdown}}"{{if .Syncing}} data-syncing="true"{{end}}{{if index $d.Locked .ID}} data-locked="{{if $d.ViewOnly}}{{$.T "media_view_only"}}{{else}}{{$.T "media_delete_locked"}}{{end}}"{{end}}>
         <span data-media-preview class="relative block aspect-square bg-neutral-100">
           {{if .Syncing}}
           <span class="flex h-full items-center justify-center px-2 text-center text-xs text-neutral-600">{{$.T "media_preview_pending"}}</span>
@@ -285,10 +285,18 @@
         </div>
         <button type="submit" id="media-save" class="btn btn-primary btn-md self-start">{{$.T "category_save_action"}}</button>
       </form>
+      {{if $d.ViewOnly}}
+      {{/* 説明を送れない招待の PC では、公開サーバーにある画像（data-locked）の説明は、欄の代わりに文で見せる。 */}}
+      <dl id="media-meta-view" class="space-y-3 text-sm" hidden>
+        <div><dt class="font-medium text-neutral-700">{{$.T "media_alt_text"}}</dt><dd id="media-view-alt" class="break-words"></dd></div>
+        <div><dt class="font-medium text-neutral-700">{{$.T "media_caption"}}</dt><dd id="media-view-caption" class="whitespace-pre-wrap break-words"></dd></div>
+        <div><dt class="font-medium text-neutral-700">{{$.T "label_tags"}}</dt><dd id="media-view-tags" class="break-words"></dd></div>
+      </dl>
+      {{end}}
+      <p id="media-locked" class="mt-6 text-sm text-neutral-600" hidden></p>
       {{if $d.CanDelete}}
-      <div class="mt-6 border-t border-neutral-200 pt-4">
+      <div id="media-delete" class="mt-6 border-t border-neutral-200 pt-4">
         <button type="button" id="media-delete-open" class="btn btn-danger btn-md">{{$.T "media_delete_this_image_2"}}</button>
-        <p id="media-delete-locked" class="text-sm text-neutral-600" hidden></p>
       </div>
       {{end}}
     </div>

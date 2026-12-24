@@ -128,7 +128,10 @@ func (s *Server) handleMediaBulkTags(c echo.Context) error {
 			}
 		}
 		next.AITags = strings.Join(tags, ", ")
-		if err := beforeMediaEdit(c.Request().Context(), tx, id, next); err != nil {
+		var refused *localizedError
+		if err := s.beforeMediaEdit(c.Request().Context(), tx, id, next); errors.As(err, &refused) {
+			return echo.NewHTTPError(http.StatusForbidden, refused)
+		} else if err != nil {
 			return err
 		}
 		if err := writeMediaMeta(c.Request().Context(), tx, id, next); err != nil {
@@ -606,8 +609,9 @@ type mediaLibraryData struct {
 	AllURL            string
 	UntaggedURL       string
 	UntaggedCount     int
-	// Locked は、この PC では削除できない画像の ID（lockedMedia）。
-	Locked map[string]bool
+	// Locked は、この PC では削除できない画像の ID（lockedMedia）。ViewOnly は、その説明・タグも見るだけにするか（mediaViewOnly）。
+	Locked   map[string]bool
+	ViewOnly bool
 	// Syncing は、公開サーバーのメディアライブラリの取り込みがまだ続いているか、このページの画像のファイルを取得している途中か。
 	// 画面は少し後に一覧を読み直す（取り込み終えた画像が出る）。
 	Syncing bool
@@ -733,8 +737,10 @@ func (s *Server) handleMediaLibrary(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if data.Locked, err = s.lockedMedia(c.Request().Context()); err != nil {
-		return err
+	if data.ViewOnly = s.mediaViewOnly(); data.ViewOnly || data.CanDelete {
+		if data.Locked, err = s.lockedMedia(c.Request().Context()); err != nil {
+			return err
+		}
 	}
 	data.Syncing = s.remoteMediaPulling()
 	for _, r := range rows {
@@ -1170,7 +1176,10 @@ func (s *Server) handleMediaAnalyze(c echo.Context) error {
 	}
 	tags := mergeMediaTags(m.AITags, meta.AITags)
 	before := m.meta()
-	if err := s.saveMediaMeta(c.Request().Context(), id, &before, mediaMeta{Alt: alt, Caption: caption, AITags: tags}); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var refused *localizedError
+	if err := s.saveMediaMeta(c.Request().Context(), id, &before, mediaMeta{Alt: alt, Caption: caption, AITags: tags}); errors.As(err, &refused) {
+		return echo.NewHTTPError(http.StatusForbidden, refused)
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("server: update media: %w", err)
 	}
 	if m, err = s.getMedia(id); errors.Is(err, sql.ErrNoRows) {

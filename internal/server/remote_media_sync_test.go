@@ -531,21 +531,44 @@ func TestRemoteMediaSyncRefreshUpdatesKeptCards(t *testing.T) {
 	)
 }
 
-// 画像の説明を送れない書き手の招待の PC では、この PC で変えた説明を残したまま、未反映とは数えない（押すボタンが無い）。
-func TestWriterInviteKeepsOwnDescriptions(t *testing.T) {
+// 画像の説明を送れない書き手の招待の PC では、公開サーバーにある画像の説明・タグは見るだけにする。欄も一括の操作も出さず、理由を出し、直接の
+// 保存（画面・一括・AI アプリ）は断る。公開サーバーに無い画像は、今までどおり変えられる。
+func TestWriterInviteOnlyViewsServerDescriptions(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "yamada", auth.RoleWriter)
-	own, _ := seedRemoteMedia(t, e, "元の代替", "", "")
-	if _, err := e.remote.db.Exec(`UPDATE media SET uploaded_by = ? WHERE id = ?`, remoteAuthor(t, e), own); err != nil {
+	const onServer = `data-locked="公開サーバーにある画像です。説明・タグを変えたいときや、削除したいときは、公開サーバーの管理者に頼んでください。"`
+	shared, _ := seedRemoteMedia(t, e, "元の代替", "", "")
+	if _, err := e.remote.db.Exec(`UPDATE media SET uploaded_by = ? WHERE id = ?`, remoteAuthor(t, e), shared); err != nil {
 		t.Fatal(err)
 	}
 	pullMedia(t, e)
-	editMedia(t, e, e.local.loggedIn(chief), own, url.Values{"alt": {"PC で直した代替"}})
-	if _, err := e.remote.db.Exec(`UPDATE media SET alt = 'サーバーで直した代替', caption = 'サーバーで直した説明' WHERE id = ?`, own); err != nil {
-		t.Fatal(err)
+	adm := e.local.loggedIn(admin)
+	own := adm.mustUpload("own.png", "この PC だけの画像", "").ID
+	page := adm.get("/admin/media").Body
+	if got := strings.Count(page, onServer); got != 1 {
+		t.Errorf("view-only images = %d, want 1", got)
 	}
-	pullMedia(t, e)
-	expectPCMedia(t, e, own, "PC で直した代替", "サーバーで直した説明", "")
+	if got := strings.Count(page, "media-select-checkbox "); got != 1 {
+		t.Errorf("selectable images = %d, want 1", got)
+	}
+	expectContains(t, page, `id="media-meta-view"`)
+
+	refused := "公開サーバーの管理者に頼んでください"
+	res := adm.postJSON("/admin/media/"+shared, url.Values{"alt": {"PC で直した代替"}, "caption": {""}, "ai_tags": {""}}, nil)
+	expectStatus(t, res, http.StatusBadRequest)
+	expectContains(t, res.Body, refused)
+	res = bulkTags(t, adm, `{"media_ids":["`+own+`","`+shared+`"],"add_tags":["春"]}`)
+	expectStatus(t, res, http.StatusForbidden)
+	expectContains(t, res.Body, refused)
+	alt := "AI アプリが付けた代替"
+	if _, err := e.local.server.mcpUpdateMedia(t.Context(), shared, mcp.MediaUpdate{Alt: &alt}); err == nil || !strings.Contains(err.Error(), refused) {
+		t.Errorf("mcp update = %v, want a refusal", err)
+	}
+	expectPCMedia(t, e, shared, "元の代替", "", "")
+	expectPCMedia(t, e, own, "この PC だけの画像", "", "")
+
+	editMedia(t, e, adm, own, url.Values{"alt": {"直した代替"}})
+	expectPCMedia(t, e, own, "直した代替", "", "")
 	expectDirty(t, e, "")
 }
 

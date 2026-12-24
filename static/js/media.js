@@ -52,7 +52,8 @@
   function refreshBulkBar() {
     var selected = selectedChecks();
     if (selectAll) {
-      var count = grid.children.length;
+      var count = bulkChecks().length;
+      document.getElementById('media-select-controls').hidden = count === 0;
       selectAll.checked = count > 0 && selected.length === count;
       selectAll.indeterminate = selected.length > 0 && selected.length < count;
     }
@@ -508,14 +509,19 @@
     setValue('media-tags', tags);
   }
 
-  // showDeletable は、この PC で消せない画像なら、削除のボタンの代わりに理由（data-locked）を出す。
-  function showDeletable(d) {
-    var open = document.getElementById('media-delete-open');
-    if (!open) return;
-    var reason = document.getElementById('media-delete-locked');
-    reason.textContent = d.locked || '';
-    open.hidden = !!d.locked;
-    reason.hidden = !d.locked;
+  // showLocked は、この PC で変えられない画像なら、変える操作の代わりに理由（data-locked）を出す。説明も見るだけの PC（#media-meta-view が
+  // ある）では、欄の代わりに文で見せる。
+  function showLocked(d) {
+    var locked = !!d.locked;
+    setText('media-locked', d.locked || '');
+    document.getElementById('media-locked').hidden = !locked;
+    var remove = document.getElementById('media-delete');
+    if (remove) remove.hidden = locked;
+    var view = document.getElementById('media-meta-view');
+    if (!view) return;
+    view.hidden = !locked;
+    metaForm.hidden = locked;
+    ['alt', 'caption', 'tags'].forEach(function (name) { setText('media-view-' + name, d[name] || '-'); });
   }
 
   function openInspector(card) {
@@ -541,7 +547,7 @@
     setText('media-url-small', d.small);
     metaForm.action = '/admin/media/' + encodeURIComponent(d.mediaId);
     showMeta(d.alt, d.caption, d.tags);
-    showDeletable(d);
+    showLocked(d);
     if (tagSearch) { tagSearch.value = ''; closeTagOptions(); }
     clearAISuggestions();
     renderTagChips();
@@ -777,7 +783,7 @@
     });
     var thumb = card.querySelector('[data-media-preview] img');
     if (thumb) thumb.alt = card.dataset.alt;
-    if (current === card) showDeletable(card.dataset);
+    if (current === card) showLocked(card.dataset);
     if (wasSyncing !== nowSyncing && current === card && inspector && inspector.open) showInspectorPreview(card.dataset);
   }
 
@@ -819,7 +825,6 @@
       if (tags && freshTags) freshTags.open = tags.open;
       filters.replaceWith(freshFilters);
       results.dataset.total = fresh.dataset.total;
-      document.getElementById('media-select-controls').hidden = rows.length === 0;
       knownTagsPromise = null;
       refreshBulkBar();
       return !fresh.querySelector('#media-sync-status').hidden;
