@@ -411,7 +411,7 @@ func TestRemoteMaintenanceMissingPageIsUnreadable(t *testing.T) {
 			t.Fatalf("%s: reply = %+v, want unreadable (outcome unknown %v)", what, r, outcomeUnknown)
 		}
 		if outcomeUnknown {
-			expectContains(t, r.Message, "反映されたかどうか分かりません", "「状態を確かめる」")
+			expectContains(t, r.Message, "変わったか確かめられませんでした", "「状態を確かめる」")
 		}
 		if strings.Contains(r.Message, "独自の画面は反映されていません") || strings.Contains(r.Message, "独自の画面に対応していない") {
 			t.Errorf("%s: claimed the missing-page compatibility path: %s", what, r.Message)
@@ -483,7 +483,7 @@ func TestRemoteMaintenanceApplyFailuresAreNeverSuccess(t *testing.T) {
 			t.Fatalf("%s: reply = %+v, want unknown with %q (outcome unknown %v)", what, r, wantMsg, outcomeUnknown)
 		}
 		if outcomeUnknown {
-			expectContains(t, r.Message, "画面が反映されたかどうか分かりません", "「状態を確かめる」")
+			expectContains(t, r.Message, "変わったか確かめられませんでした", "「状態を確かめる」")
 		}
 		return r
 	}

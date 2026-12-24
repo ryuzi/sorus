@@ -802,7 +802,7 @@ func TestRemoteMaintenanceFailuresAreNeverSuccess(t *testing.T) {
 			t.Fatalf("%s: reply = %+v, want unknown with %q (outcome unknown %v)", what, r, wantMsg, outcomeUnknown)
 		}
 		if outcomeUnknown {
-			expectContains(t, r.Message, "反映されたかどうか分かりません", "「状態を確かめる」")
+			expectContains(t, r.Message, "変わったか確かめられませんでした", "「状態を確かめる」")
 		}
 		return r
 	}

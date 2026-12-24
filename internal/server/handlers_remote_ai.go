@@ -12,8 +12,6 @@ import (
 // get_ai・set_ai で確かめ、その場で切り替える。この PC の AI 機能の ON/OFF（handlers_ai_switch.go）とは別に持ち、どちらを変えても、もう
 // 一方は変わらない。確認・変更・失敗の扱いは閲覧制限・メンテナンス表示と共通（remote_setting.go）。
 
-var aiRemote = remoteSetting{outcomeUnknown: "remote_ai_outcome_unknown"}
-
 // remoteAIView は画面に出す、公開サーバーの AI 連携の状態。
 type remoteAIView struct {
 	Enabled bool `json:"enabled"`
@@ -41,7 +39,7 @@ func (s *Server) handleRemoteAI(c echo.Context) error {
 		if !ok {
 			return err
 		}
-		return c.JSON(http.StatusBadGateway, aiRemote.failure(lang, re, phase))
+		return c.JSON(http.StatusBadGateway, remoteSetting{}.failure(lang, re, phase))
 	}
 	summary := "remote_ai_off"
 	switch {

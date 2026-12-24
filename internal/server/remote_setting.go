@@ -42,21 +42,17 @@ const (
 	remotePhaseSent
 )
 
-// remoteSetting は、公開サーバーの設定1つの失敗の伝え方（i18n のキー）。outcomeUnknown は送った後で結果が
-// 分からないとき、notSent は送る前の確認で失敗したとき、rejected は送ったが公開サーバーが断ったときに続ける文
-// （notSent・rejected は空なら続けない）。200 の応答を読めなかったとき（JSON が壊れているなど）は、
+// remoteSetting は、公開サーバーの設定1つの失敗の伝え方（i18n のキー）。notSent は送る前の確認で失敗したとき、rejected は
+// 送ったが公開サーバーが断ったときに続ける文（空なら続けない）。200 の応答を読めなかったとき（JSON が壊れているなど）は、
 // 段階によらず「応答を読み取れませんでした」と伝える。
 type remoteSetting struct {
-	outcomeUnknown, notSent, rejected string
+	notSent, rejected string
 }
 
 var (
-	siteAccessRemote = remoteSetting{
-		outcomeUnknown: "remote_access_outcome_unknown", notSent: "remote_access_not_sent"}
-	maintenanceRemote = remoteSetting{
-		outcomeUnknown: "remote_maint_outcome_unknown", rejected: "remote_maint_not_changed"}
-	maintenancePageRemote = remoteSetting{
-		outcomeUnknown: "remote_maint_page_outcome_unknown", rejected: "remote_maint_page_not_changed"}
+	siteAccessRemote      = remoteSetting{notSent: "remote_access_not_sent"}
+	maintenanceRemote     = remoteSetting{rejected: "remote_maint_not_changed"}
+	maintenancePageRemote = remoteSetting{rejected: "remote_maint_page_not_changed"}
 )
 
 // remoteSettingFailure は公開サーバーの設定の確認・変更の失敗の応答に共通の項目。設定ごとの応答に埋め込む。
@@ -127,7 +123,7 @@ func (rs remoteSetting) failure(lang i18n.Lang, re *remoteError, phase remotePha
 	}
 	switch {
 	case f.OutcomeUnknown:
-		f.Message = remoteJoin(l, f.Message, rs.outcomeUnknown)
+		f.Message = remoteJoin(l, f.Message, "remote_setting_outcome_unknown")
 	case phase == remotePhaseBeforeSend && rs.notSent != "":
 		f.Message = remoteJoin(l, f.Message, rs.notSent)
 	case sent && rs.rejected != "":
