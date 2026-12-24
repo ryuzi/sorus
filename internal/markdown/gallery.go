@@ -393,8 +393,7 @@ func galleryYearFilter(line []byte) bool {
 
 // hasGalleryClose は開きの行より後に閉じの ::: があるかを、読み取り位置を変えずに調べる。
 func hasGalleryClose(reader text.Reader) bool {
-	l, pos := reader.Position()
-	defer reader.SetPosition(l, pos)
+	defer restorePosition(reader)()
 	for {
 		reader.AdvanceLine()
 		line, _ := reader.PeekLine()

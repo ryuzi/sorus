@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"modernc.org/sqlite"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
@@ -343,69 +345,104 @@ func TestWithdrawnArticleOfDeletedCategoryIsRemoved(t *testing.T) {
 	}
 }
 
+// lockWaitCtx は、ほかの接続の書き込みのロックを待ち始めたときに取り消される。ドライバは、待っている間だけ busyHandler の中で
+// ctx を見る。ドライバがこの形でなくなれば、取り消されずに busy_timeout まで待って SQLITE_BUSY になり、試験は落ちる。
+type lockWaitCtx struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+func (c lockWaitCtx) Done() <-chan struct{} {
+	if strings.Contains(string(debug.Stack()), "sqlite.busyHandler(") {
+		c.cancel()
+	}
+	return c.Context.Done()
+}
+
 // 裏で動く取り込みは、終了・時間切れで途中のどこでも取り消される。取り消しがトランザクションの始まり・途中・確定のどこに当たっても、
 // 書き込みのロックを持ったままの接続を残さず（残すと、以後の書き込みがすべて SQLITE_BUSY になる）、返した結果と書いた内容が食い違わない。
+// BEGIN が成功した直後に取り消しが返る点は、internal/database の TestBeginImmediateRollsBackWhenBeginReportsCancel で確かめる。
 func TestCanceledRemoteTxLeavesNothingBehind(t *testing.T) {
 	t.Parallel()
 	s := newTestEnv(t).server
 	cfg := s.loadRemoteConfig()
-	write := func(ctx context.Context, key string, done func()) error {
+	// other は取り込みとは別の接続。取り込みの接続に残ったトランザクションの中で確かめてしまわないように、確かめるときはこれを使う。
+	other, err := s.db.Connx(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	otherExec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := other.ExecContext(t.Context(), query, args...); err != nil {
+			t.Fatalf("%s on another connection: %v", query, err)
+		}
+	}
+	// write は key を書く取り込み。wrote は、書いた後・確定する前に呼ぶ。
+	write := func(ctx context.Context, key string, wrote func(q *sqlx.Conn)) error {
 		return s.inRemoteTx(ctx, cfg, func(q *sqlx.Conn) error {
 			_, err := q.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, 'x')`, key)
-			done()
+			wrote(q)
 			return err
 		})
 	}
-	expectWritten := func(key string, want bool, err error) {
-		t.Helper()
-		var got bool
-		if e := s.db.Get(&got, `SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?)`, key); e != nil {
-			t.Fatal(e)
-		}
-		if got != want {
-			t.Fatalf("%s is written = %t, but the transaction returned %v", key, got, err)
-		}
-	}
+	nothing := func(*sqlx.Conn) {}
 
-	// 書いた後・確定する前に取り消されたら、書いた内容を残さない。
-	ctx, cancel := context.WithCancel(t.Context())
-	err := write(ctx, "canceled-before-commit", cancel)
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("canceled before the commit = %v, want context.Canceled", err)
-	}
-	expectWritten("canceled-before-commit", false, err)
-
-	start := time.Now()
-	for i := range 20 {
-		if err := write(t.Context(), fmt.Sprint("warm-", i), func() {}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	whole := time.Since(start) / 20
-	var kept, dropped int
-	for i := range 300 {
-		ctx, cancel := context.WithCancel(t.Context())
-		wait := whole * time.Duration(i%100) / 80 // 始める前から、確定した後まで。
-		go func() {
-			for start := time.Now(); time.Since(start) < wait; {
+	for _, tc := range []struct {
+		name string
+		want error
+		run  func(ctx context.Context, cancel func(), key string) error
+	}{
+		{"canceled before the start", context.Canceled, func(ctx context.Context, cancel func(), key string) error {
+			cancel()
+			return write(ctx, key, nothing)
+		}},
+		{"canceled while waiting for the lock", context.Canceled, func(ctx context.Context, cancel func(), key string) error {
+			otherExec("BEGIN IMMEDIATE")
+			defer otherExec("ROLLBACK")
+			return write(lockWaitCtx{ctx, cancel}, key, nothing)
+		}},
+		{"canceled before the commit", context.Canceled, func(ctx context.Context, cancel func(), key string) error {
+			return write(ctx, key, func(*sqlx.Conn) { cancel() })
+		}},
+		// 確定を始めたら、取り消されても確定したことを返す。
+		{"canceled during the commit", nil, func(ctx context.Context, cancel func(), key string) error {
+			err := write(ctx, key, func(q *sqlx.Conn) {
+				if err := q.Raw(func(conn any) error {
+					conn.(sqlite.HookRegisterer).RegisterCommitHook(func() int32 { cancel(); return 0 })
+					return nil
+				}); err != nil {
+					t.Error(err)
+				}
+			})
+			if ctx.Err() == nil {
+				t.Error("the commit hook did not run")
+			}
+			return err
+		}},
+		{"canceled after the commit", nil, func(ctx context.Context, cancel func(), key string) error {
+			err := write(ctx, key, nothing)
+			if ctx.Err() != nil {
+				t.Error("canceled before the transaction returned")
 			}
 			cancel()
-		}()
-		key := fmt.Sprint("swept-", i)
-		err := write(ctx, key, func() {})
+			return err
+		}},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		got := tc.run(ctx, cancel, tc.name)
 		cancel()
-		if err == nil {
-			kept++
-		} else {
-			dropped++
+		if !errors.Is(got, tc.want) {
+			t.Errorf("%s = %v, want %v", tc.name, got, tc.want)
 		}
-		expectWritten(key, err == nil, err)
-		if _, err := s.db.Exec(`UPDATE settings SET value = ? WHERE key = 'warm-0'`, i); err != nil {
-			t.Fatalf("a write after cancellation %d: %v", i, err)
+		var written bool
+		if err := other.GetContext(t.Context(), &written, `SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?)`, tc.name); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if kept == 0 || dropped == 0 {
-		t.Errorf("committed %d, canceled %d; want the cancellations to land on both sides of the commit", kept, dropped)
+		if written != (got == nil) {
+			t.Errorf("%s: written = %t, but the transaction returned %v", tc.name, written, got)
+		}
+		otherExec(`INSERT INTO settings (key, value) VALUES (?, 'x')`, "after "+tc.name)
 	}
 }
 

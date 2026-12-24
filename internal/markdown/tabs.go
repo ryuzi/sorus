@@ -223,8 +223,7 @@ func hasOpenFenceBelow(node ast.Node, pc parser.Context) bool {
 // 読み取り位置を変えずに調べる。中のフェンスコードブロックの行は読み飛ばし、中のフォトギャラリー・入れ子のタブの
 // ::: はその分を数えて飛ばす。引用・リストの中のタブも調べられるよう、行頭の空白と「>」は除いて比べる。
 func hasTabsBody(reader text.Reader) bool {
-	l, pos := reader.Position()
-	defer reader.SetPosition(l, pos)
+	defer restorePosition(reader)()
 	depth, first := 0, true
 	var fence []byte
 	for {
