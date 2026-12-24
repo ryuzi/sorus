@@ -106,11 +106,11 @@
   <section id="publish-next-step" class="notice notice-info mb-4 p-4" role="status" aria-labelledby="publish-next-step-title">
     <h2 id="publish-next-step-title" class="font-semibold">{{$.T "publish_next_step_title"}}</h2>
     <p class="mt-1 text-sm">{{$.T "publish_next_step_desc"}}</p>
-    <ol class="mt-2 list-decimal space-y-0.5 pl-5 text-sm">
+    {{if $.User.HasRole "admin"}}<ol class="mt-2 list-decimal space-y-0.5 pl-5 text-sm">
       <li>{{$.T "publish_next_step_choose"}}</li>
       <li>{{$.T "publish_next_step_reflect"}}</li>
     </ol>
-    {{if $.User.HasRole "admin"}}<a id="publish-next-step-link" href="/admin/publish" class="btn btn-primary btn-sm mt-3">{{$.T "publish_next_step_open"}}</a>
+    <a id="publish-next-step-link" href="/admin/publish" class="btn btn-primary btn-sm mt-3">{{$.T "publish_next_step_open"}}</a>
     {{else}}<p id="publish-next-step-ask-admin" class="mt-2 text-sm">{{$.T "publish_next_step_ask_admin"}}</p>{{end}}
   </section>
   {{end}}

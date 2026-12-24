@@ -138,11 +138,15 @@ var catalog = map[Lang]map[string]string{
 		"unpublished":                  "記事を非公開にしました",
 		"unpublished_reflecting":       "記事を非公開にしました。公開先への反映を開始しました",
 		"unpublished_manual":           "記事を非公開にしました。公開先へ反映するには『サイトに反映』を実行してください",
+		"unpublished_manual_ask_admin": "記事を非公開にしました。サイトへの反映は管理者に頼んでください",
 
 		// 記事を今すぐ公開したあと、静的サイト（公開先）への反映について知らせる（記事公開時の自動反映）。
 		"published_reflecting": "記事を公開しました。公開先への反映を開始しました",
 		"published_no_target":  "記事を公開しました。読者に届けるには、次に「公開先」を設定してください",
 		"published_manual":     "記事を公開しました。公開先へ反映するには『サイトに反映』を実行してください",
+		// 管理者でない人には「サイトに反映」も「公開先」も無いため、上の2つの代わりに管理者へ頼むよう伝える（flashAskAdminKeys）。
+		"published_no_target_ask_admin": "記事を公開しました。読者に届けるには、管理者に公開先の設定を頼んでください",
+		"published_manual_ask_admin":    "記事を公開しました。サイトへの反映は管理者に頼んでください",
 		// 保存の通知に続けて出す、サイトへの反映の状態（flashReflectNotes）。
 		"reflect_note_started":   "。公開サイトへの反映を始めました",
 		"reflect_note_manual":    "。「サイトに反映」を押すと公開サイトも変わります",
@@ -3121,13 +3125,17 @@ var catalog = map[Lang]map[string]string{
 		"unpublished":                  "Article unpublished.",
 		"unpublished_reflecting":       "Article unpublished. Started updating your publishing destination.",
 		"unpublished_manual":           "Article unpublished. To update your publishing destination, run “Update site”.",
+		"unpublished_manual_ask_admin": "Article unpublished. Ask an administrator to update the site.",
 
-		"published_reflecting":   "Article published. Started sending it to your publishing destination.",
-		"published_no_target":    "Article published. To make it visible to readers, set up a publishing destination next.",
-		"published_manual":       "Article published. To send it to your publishing destination, run “Update site”.",
-		"reflect_note_started":   " Started updating your public site.",
-		"reflect_note_manual":    " Press “Update site” to update your public site.",
-		"reflect_note_no_target": " To reach readers, set up “Publishing”.",
+		"published_reflecting": "Article published. Started sending it to your publishing destination.",
+		"published_no_target":  "Article published. To make it visible to readers, set up a publishing destination next.",
+		"published_manual":     "Article published. To send it to your publishing destination, run “Update site”.",
+
+		"published_no_target_ask_admin": "Article published. To make it visible to readers, ask an administrator to set up a publishing destination.",
+		"published_manual_ask_admin":    "Article published. Ask an administrator to update the site.",
+		"reflect_note_started":          " Started updating your public site.",
+		"reflect_note_manual":           " Press “Update site” to update your public site.",
+		"reflect_note_no_target":        " To reach readers, set up “Publishing”.",
 
 		"publish_next_step_title":      "Next: set up a publishing destination",
 		"publish_next_step_desc":       "The article is published inside SORUS, but it is not on the internet yet. You set up the destination only once.",

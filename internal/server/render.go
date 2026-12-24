@@ -377,7 +377,7 @@ func (s *Server) renderPage(c echo.Context, code int, name, title string, data a
 	}
 	p.User, _ = auth.UserFromContext(c)
 	if key, ok := flashKeys[flash]; ok {
-		p.Flash = i18n.Translate(string(lang), key)
+		p.Flash = flashText(string(lang), p.User, key)
 		// 反映の状態の文と操作は、「サイトに反映」を使える管理者にだけ出す。
 		if p.User != nil && p.User.HasRole(auth.RoleAdmin) {
 			p.ReflectKey = flash
@@ -433,6 +433,22 @@ var flashReflectNotes = map[string]string{
 	flashPublishedReflecting: "reflect_note_started",
 	flashPublishedManual:     "reflect_note_manual",
 	flashPublishedNoTarget:   "reflect_note_no_target",
+}
+
+// flashAskAdminKeys は、次にすることが管理者だけの操作（「サイトに反映」・「公開先」の設定）の通知と、管理者でない人に
+// 代わりに出す文（管理者に頼む）の辞書のキー。
+var flashAskAdminKeys = map[string]string{
+	flashPublishedManual:   "published_manual_ask_admin",
+	flashPublishedNoTarget: "published_no_target_ask_admin",
+	"unpublished_manual":   "unpublished_manual_ask_admin",
+}
+
+// flashText は、通知の辞書のキー key を user に見せる文にする。
+func flashText(lang string, user *auth.User, key string) string {
+	if ask, ok := flashAskAdminKeys[key]; ok && (user == nil || !user.HasRole(auth.RoleAdmin)) {
+		key = ask
+	}
+	return i18n.Translate(lang, key)
 }
 
 // langCookieContextKey は、要求を受けたサイトの表示言語の Cookie の名前（auth.CookieNames の Lang）を
