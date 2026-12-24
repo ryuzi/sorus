@@ -1320,7 +1320,6 @@ func (s *Server) handlePublishPanel(c echo.Context) error {
 	d := publishPanelData{
 		CSRFToken: csrfToken(c), Configured: method == publishMethodStatic, Translator: i18n.Translator{Lang: string(language(c))},
 	}
-	name := "publish_panel"
 	if d.Configured {
 		d.Label = s.loadPublishConfig().labelIn(d.Lang)
 		d.Status = s.currentPublishStatus()
@@ -1334,12 +1333,9 @@ func (s *Server) handlePublishPanel(c echo.Context) error {
 			d.Overdue, st.overdueAsked = st.overdue, true
 		}
 		st.mu.Unlock()
-		if c.QueryParam("compact") != "" && d.Overdue == 0 && !publishFailed(d.Status) {
-			name = "publish_panel_compact"
-		}
 	}
 	var buf bytes.Buffer
-	if err := publishPanelTemplate.ExecuteTemplate(&buf, name, d); err != nil {
+	if err := publishPanelTemplate.ExecuteTemplate(&buf, "publish_panel", d); err != nil {
 		return err
 	}
 	return c.HTMLBlob(http.StatusOK, buf.Bytes())

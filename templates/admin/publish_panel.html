@@ -43,22 +43,3 @@
 {{/* publish_last は前回の反映の結果の1文。引数は publishPanelData。「公開したら知らせる URL」へ知らせたときは、その結果を
      表示言語で1行添える（届かなければ理由と次の1手。publishOutcome.Notify の deployHookResult.Text）。 */}}
 {{define "publish_last"}}{{with .Status.Last}}<p class="text-xs text-neutral-500">{{if .OK}}{{$.THtml "publish_panel_last_ok" .FinishedText}}{{else if .ReplaceSite}}{{$.THtml "publish_panel_last_replace" .FinishedText}}{{else if .FixSiteURL}}{{$.THtml "publish_panel_last_fix_url" .FinishedText .FixSiteURL}}{{else}}{{$.THtml "publish_panel_last_failed" .FinishedText}}{{end}}</p>{{with .Notify}}<p class="text-xs {{if .OK}}text-neutral-500{{else}}text-amber-800{{end}}" data-publish-notify="{{if .OK}}ok{{else}}error{{end}}">{{.Text $.Lang}}</p>{{end}}{{end}}{{end}}
-
-{{/* publish_panel_compact はダッシュボード下段の「サイトに反映」（公開先が設定済みで、正常に動いているとき）。
-     公開先・前回の反映を1行にまとめ、右に「サイトに反映」のボタンを置く。 */}}
-{{define "publish_panel_compact"}}{{$d := .}}
-<section id="publish-dashboard" data-publish-compact class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-neutral-200 bg-white px-4 py-2.5" aria-labelledby="publish-dashboard-title">
-  <div class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 gap-y-1">
-    <h2 id="publish-dashboard-title" class="text-sm font-semibold text-neutral-800">{{$.T "publish_panel_update_site_2"}}</h2>
-    <p class="min-w-0 break-all text-xs text-neutral-500">{{$.THtml "publish_panel_destination_line" $d.Label}}</p>
-    <div class="min-w-0 basis-full sm:basis-auto" data-publish-status data-publish-running="{{$d.Status.Running}}" aria-live="polite">
-      {{if $d.Status.Running}}<p class="text-xs font-medium text-neutral-800">{{$d.Status.Message}}</p>{{else}}{{template "publish_last" $d}}{{end}}
-    </div>
-  </div>
-  <form method="post" action="/admin/publish/reflect" data-publish-reflect-form>
-    <input type="hidden" name="_csrf" value="{{$d.CSRFToken}}">
-    <button type="submit" id="publish-dashboard-reflect" data-publish-reflect{{if $d.Status.Running}} disabled{{end}}
-            class="btn btn-primary btn-sm">{{$.T "publish_panel_update_site_2"}}</button>
-  </form>
-</section>
-{{end}}

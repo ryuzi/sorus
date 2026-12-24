@@ -939,14 +939,12 @@ func TestPublishPanelGuidesAdminWithoutDestination(t *testing.T) {
 	c := env.completeSetup()
 	expectSetup := func(title string) {
 		t.Helper()
-		for _, path := range []string{"/admin/publish/panel", "/admin/publish/panel?compact=1"} {
-			res := c.get(path)
-			expectStatus(t, res, http.StatusOK)
-			expectContains(t, res.Body, title, `href="/admin/publish" id="publish-dashboard-setup"`)
-			expectNotContains(t, res.Body, `id="publish-dashboard-reflect"`, "できませんでした")
-			if cc := res.Header.Get("Cache-Control"); cc != "no-store" {
-				t.Errorf("%s Cache-Control = %q, want no-store", path, cc)
-			}
+		res := c.get("/admin/publish/panel")
+		expectStatus(t, res, http.StatusOK)
+		expectContains(t, res.Body, title, `href="/admin/publish" id="publish-dashboard-setup"`)
+		expectNotContains(t, res.Body, `id="publish-dashboard-reflect"`, "できませんでした")
+		if cc := res.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("Cache-Control = %q, want no-store", cc)
 		}
 	}
 	expectSetup("サイトを公開するには")

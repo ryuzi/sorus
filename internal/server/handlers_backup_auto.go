@@ -296,7 +296,7 @@ func (s *Server) handleAutoBackupOff(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, backupPagePath+"?flash=backup_auto_off#auto-backup")
 }
 
-// backupStatusData は自動バックアップの状態の部分（backupStatusTemplate・backupStatusCompactTemplate）に渡すデータ。
+// backupStatusData は自動バックアップの状態の部分（backupStatusTemplate）に渡すデータ。
 type backupStatusData struct {
 	View autoBackupView
 	// Translator は表示言語（Lang）と {{.T}}・{{.THtml}}。
@@ -325,41 +325,18 @@ var backupStatusTemplate = template.Must(template.New("backup_status").Parse(`{{
   </div>
 </section>`))
 
-// backupStatusCompactTemplate はダッシュボード下段に1行で出す自動バックアップの状態（保存先が決まっていて、
-// 最後のバックアップが失敗していないとき）。
-var backupStatusCompactTemplate = template.Must(template.New("backup_status_compact").Parse(`{{$v := .View}}<section id="backup-status" data-backup-compact class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-neutral-200 bg-white px-4 py-2.5" aria-labelledby="backup-status-title">
-  <div class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 gap-y-1">
-    <h2 id="backup-status-title" class="text-sm font-semibold text-neutral-800">{{.T "backup_auto_title"}}</h2>
-    {{- if $v.Last}}
-    <p class="text-xs text-neutral-500" data-backup-result="ok">{{.T "backup_status_last"}}: <span class="tabular-nums">{{$v.LastAtFor .Lang}}</span></p>
-    {{- with $v.Last.WarningFor .Lang}}<p class="text-xs text-neutral-600">{{.}}</p>{{end}}
-    {{- else}}
-    <p class="text-xs text-neutral-500">{{.T "backup_status_none_yet"}}</p>
-    {{- end}}
-    <p class="min-w-0 break-all text-xs text-neutral-500">{{.T "backup_status_folder" $v.Folder}}</p>
-  </div>
-  <a href="/admin/settings/backup#auto-backup" class="btn btn-secondary btn-sm shrink-0">{{.T "backup_status_settings"}}</a>
-</section>`))
-
-// needsAttention はダッシュボードのファーストビュー上部に自動バックアップの案内・警告を出すか。保存先が未設定か、
-// 最後のバックアップが失敗したときだけ true（ふだんは下段に1行で出す）。
+// needsAttention はダッシュボードに自動バックアップの案内・警告を出すか。保存先が未設定か、最後のバックアップが
+// 失敗したときだけ true。
 func (v autoBackupView) needsAttention() bool {
 	return v.Folder == "" || (v.Last != nil && !v.Last.OK)
 }
 
 // handleBackupStatus はダッシュボードに読み込む、自動バックアップの状態の部分を返す。管理者でなければ空を返す。
-// ?compact=1 は下段の1行の状態。案内・警告が要るとき（needsAttention）は compact でも普通の大きさで出す。
 func (s *Server) handleBackupStatus(c echo.Context) error {
 	var buf bytes.Buffer
 	if currentUser(c).HasRole(auth.RoleAdmin) {
 		d := backupStatusData{View: s.autoBackupView(false), Translator: i18n.Translator{Lang: string(language(c))}}
-		var err error
-		if c.QueryParam("compact") != "" && !d.View.needsAttention() {
-			err = backupStatusCompactTemplate.Execute(&buf, d)
-		} else {
-			err = backupStatusTemplate.Execute(&buf, d)
-		}
-		if err != nil {
+		if err := backupStatusTemplate.Execute(&buf, d); err != nil {
 			return err
 		}
 	}
