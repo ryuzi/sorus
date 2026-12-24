@@ -174,7 +174,7 @@ func TestRemoteAnalyticsOnDesktopDashboard(t *testing.T) {
 	body := res.Body
 	expectContains(t, body, `<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">公開サーバーが数えた数字です</p>`,
 		`class="pv-chart`, "news.google.com")
-	expectNotContains(t, body, `id="analytics-unmeasurable"`, `id="analytics-notice"`)
+	expectNotContains(t, body, `id="analytics-notice"`)
 	if got := todayViews(t, body); got != "50" {
 		t.Errorf("today views = %s, want 50", got)
 	}
@@ -303,7 +303,7 @@ func TestRemoteAnalyticsVersionMismatch(t *testing.T) {
 	logs := captureLogs(local)
 	res := pc.get("/admin")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, `id="analytics-unmeasurable"`, `id="analytics-notice"`,
+	expectContains(t, res.Body, `id="analytics-notice"`,
 		"この PC と公開サーバーの SORUS の版が違います。両方を最新版に更新してから、もう一度お試しください")
 	expectNotContains(t, res.Body, "公開サーバーが数えた数字です", "公開サーバーに接続できず")
 	if n := other.count(SyncActionAnalyticsReport); n != 1 {
@@ -327,7 +327,7 @@ func TestRemoteAnalyticsUnreachable(t *testing.T) {
 	for range 2 {
 		res := pc.get("/admin")
 		expectStatus(t, res, http.StatusOK)
-		expectContains(t, res.Body, `id="analytics-unmeasurable"`,
+		expectContains(t, res.Body,
 			`<p id="analytics-notice" role="status" class="notice notice-warn mb-4">公開サーバーに接続できず、公開サーバーが数えた数字を取得できませんでした。しばらくしてから開き直してください。</p>`)
 		list := pc.get("/admin/articles")
 		expectStatus(t, list, http.StatusOK)
@@ -348,7 +348,7 @@ func TestRemoteAnalyticsUnreachable(t *testing.T) {
 	_, pc2 := connectDesktopTo(t, closed.URL, auth.RoleEditor)
 	res := pc2.get("/admin")
 	expectStatus(t, res, http.StatusOK)
-	expectContains(t, res.Body, "公開サーバーに接続できず", `id="analytics-unmeasurable"`)
+	expectContains(t, res.Body, "公開サーバーに接続できず")
 	pc2.useEnglish()
 	expectContains(t, pc2.get("/admin").Body, "Could not connect to your publish server")
 }
@@ -361,7 +361,7 @@ func TestRemoteAnalyticsInviteProblems(t *testing.T) {
 	e := newAnalyticsRemoteEnv(t, func() time.Time { return base })
 	e.connect(e.remote.token("pc-writer", auth.RoleWriter))
 	body := e.pc.get("/admin").Body
-	expectContains(t, body, `id="analytics-unmeasurable"`, "いまの招待では、公開サーバーが数えた数字を見られません。編集者か管理者の招待で参加すると表示されます。")
+	expectContains(t, body, "いまの招待では、公開サーバーが数えた数字を見られません。編集者か管理者の招待で参加すると表示されます。")
 	expectNotContains(t, body, `id="stat-today-views"`)
 	if n := e.counter.count(SyncActionAnalyticsReport); n != 0 {
 		t.Errorf("analytics_report = %d with a writer invite, want 0", n)
@@ -659,8 +659,7 @@ func TestRemoteAnalyticsReplyWithoutDayEndsIn(t *testing.T) {
 
 			page := pc.get("/admin").Body
 			expectContains(t, page,
-				`<p id="analytics-notice" role="status" class="notice notice-warn mb-4">公開サーバーから届いた数字を読み取れませんでした。公開サーバーの SORUS を、この PC と同じ版に更新してください。</p>`,
-				`id="analytics-unmeasurable"`)
+				`<p id="analytics-notice" role="status" class="notice notice-warn mb-4">公開サーバーから届いた数字を読み取れませんでした。公開サーバーの SORUS を、この PC と同じ版に更新してください。</p>`)
 			expectNotContains(t, page, `id="stat-today-views"`)
 			pc.useEnglish()
 			expectContains(t, pc.get("/admin").Body, "Update SORUS on your publish server to the same version as this PC.")
@@ -673,7 +672,7 @@ func TestRemoteAnalyticsReplyWithoutDayEndsIn(t *testing.T) {
 			mu.Unlock()
 			advance(remoteAnalyticsFailureTTL + time.Second)
 			page = pc.get("/admin").Body
-			expectNotContains(t, page, `id="analytics-notice"`, `id="analytics-unmeasurable"`)
+			expectNotContains(t, page, `id="analytics-notice"`)
 			if got := todayViews(t, page); got != "7" {
 				t.Errorf("after updating the publish server: today views = %s, want 7", got)
 			}

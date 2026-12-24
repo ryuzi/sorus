@@ -104,16 +104,19 @@
   {{end}}
 
   {{/* 読者の数字（handlers_analytics.go・analytics_sources.go）。出どころは analyticsView が1つ選び、いつも1行で示す。
-       この構成では読者の訪問を数えられず、外部の解析サービスもつないでいないときは、数字を出さずに理由と選べる道を出す。 */}}
+       数字も、取得できなかった理由も、開ける外部の画面も無いときは、欄ごと出さない。 */}}
   {{$a := $d.Analytics}}{{$r := $a.Report}}{{$days := $a.Days}}
+  {{if or $a.Measurable $a.Notice $a.DetailURL}}
   <section id="analytics" aria-labelledby="analytics-title">
     <div class="mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
       <div class="min-w-0">
         <h2 id="analytics-title" class="text-xl font-semibold text-neutral-900">{{$.T "analytics_title"}}</h2>
+        {{if $a.Measurable}}
         <div class="mt-1 flex flex-wrap items-baseline gap-x-3">
           <p id="analytics-period" class="text-xs font-medium text-neutral-700">{{$.T "dashboard_last"}} {{$days}} {{$.T "dashboard_days"}}</p>
-          {{if $a.Measurable}}<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">{{$.T $a.SourceLabel}}</p>{{end}}
+          <p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">{{$.T $a.SourceLabel}}</p>
         </div>
+        {{end}}
       </div>
       {{if $a.DetailURL}}
       <a id="analytics-external-link" href="{{$a.DetailURL}}" target="_blank" rel="noopener noreferrer"
@@ -259,19 +262,9 @@
         {{end}}
       </section>
     </div>
-    {{else}}
-    {{/* 測れないとき: 数字・グラフは出さず、理由と選べる道（外部の解析サービスをつなぐ・公開サーバーで公開する）を出す。 */}}
-    <div id="analytics-unmeasurable" class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
-      <p class="text-sm font-semibold text-neutral-800">{{$.T "analytics_unmeasurable_title"}}</p>
-      <p class="mt-1 text-sm text-neutral-600">{{$.T "analytics_unmeasurable_body"}}</p>
-      <ul class="mt-3 flex list-disc flex-col gap-2 pl-5 text-sm text-neutral-700">
-        <li id="analytics-option-external">{{$.T "analytics_option_external"}}{{if $d.CanEditSettings}} <a href="/admin/settings/general#analytics" class="whitespace-nowrap text-zinc-700 underline hover:text-neutral-900">{{$.T "analytics_option_external_link"}}</a>{{end}}</li>
-        <li id="analytics-option-server">{{$.T "analytics_option_server"}}{{if $d.CanEditSettings}} <a href="/admin/settings/remote" class="whitespace-nowrap text-zinc-700 underline hover:text-neutral-900">{{$.T "analytics_option_server_link"}}</a>{{end}}</li>
-      </ul>
-      {{if not $d.CanEditSettings}}<p id="analytics-ask-admin" class="mt-3 text-xs text-neutral-500">{{$.T "analytics_option_ask_admin"}}</p>{{end}}
-    </div>
     {{end}}
   </section>
+  {{end}}
 
 </div>
 {{end}}

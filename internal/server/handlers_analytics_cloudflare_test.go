@@ -551,7 +551,7 @@ func TestDashboardShowsCloudflareNumbers(t *testing.T) {
 	body := c.get("/admin").Body
 	expectContains(t, body, `<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">Cloudflare Web Analytics の数字です</p>`,
 		`id="analytics-external-link" href="https://dash.cloudflare.com/`+cfTestAccount+`/web-analytics"`, "前の30日より &#43;50%", "昨日 3")
-	expectNotContains(t, body, "5,555", `id="analytics-notice"`, `id="analytics-unmeasurable"`)
+	expectNotContains(t, body, "5,555", `id="analytics-notice"`)
 	tile := body[indexOf(t, body, `id="stat-today-views"`):]
 	expectContains(t, tile[:strings.Index(tile, "</div>")], ">11<")
 	pop := body[indexOf(t, body, `id="popular-articles"`):]
@@ -732,7 +732,7 @@ func TestDashboardCloudflareEmptyIsZero(t *testing.T) {
 	expectContains(t, body, `<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">Cloudflare Web Analytics の数字です</p>`)
 	tile := body[indexOf(t, body, `id="stat-today-views"`):]
 	expectContains(t, tile[:strings.Index(tile, "</div>")], ">0<")
-	expectNotContains(t, body, `id="analytics-notice"`, `id="analytics-unmeasurable"`, ">42<",
+	expectNotContains(t, body, `id="analytics-notice"`, ">42<",
 		`id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この SORUS が数えた数字です</p>`)
 	list := c.get("/admin/articles?status=published").Body
 	expectContains(t, list, "閲覧数（30日）: Cloudflare Web Analytics の数字です")
@@ -888,8 +888,7 @@ func TestDesktopExternalFailureKeepsNotice(t *testing.T) {
 		c := env.completeSetup()
 		configureCloudflareAnalytics(t, env)
 		body := c.get("/admin").Body
-		expectContains(t, body, `<p id="analytics-notice" role="status" class="notice notice-warn mb-4">Cloudflare Web Analytics に接続できず、数字を取得できませんでした。`,
-			`id="analytics-unmeasurable"`, "この PC の SORUS では、読まれた数を数えられません")
+		expectContains(t, body, `<p id="analytics-notice" role="status" class="notice notice-warn mb-4">Cloudflare Web Analytics に接続できず、数字を取得できませんでした。`)
 		expectNotContains(t, body, `id="stat-today-views"`, `id="analytics-source"`, "この SORUS が数えた数字を表示しています")
 		expectNoToken(t, "the dashboard", body)
 
@@ -898,7 +897,7 @@ func TestDesktopExternalFailureKeepsNotice(t *testing.T) {
 		env.server.cloudflareCache.Clear()
 		body = c.get("/admin").Body
 		expectContains(t, body, `id="stat-today-views"`, "Cloudflare Web Analytics の数字です")
-		expectNotContains(t, body, `id="analytics-unmeasurable"`, `id="analytics-notice"`)
+		expectNotContains(t, body, `id="analytics-notice"`)
 		expectNoToken(t, "the logs", logs.String())
 	})
 }

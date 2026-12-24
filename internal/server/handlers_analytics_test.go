@@ -143,7 +143,7 @@ func TestDashboard(t *testing.T) {
 		"この30日間に読まれたページはまだありません", "流入元", "この30日間の流入元はまだありません",
 		`<p id="analytics-source" class="mt-0.5 text-xs text-neutral-500">この SORUS が数えた数字です</p>`, "前の30日は 0",
 		`href="/admin/settings"`, "/static/js/dashboard.js")
-	expectNotContains(t, res.Body, `id="analytics-unmeasurable"`, `id="analytics-notice"`)
+	expectNotContains(t, res.Body, `id="analytics-notice"`)
 
 	keion, library, jp := env.articleIDBySlug("keion-live"), env.articleIDBySlug("library-room"), env.articleIDBySlug("学園祭レポート")
 	seedViews(t, env, keion, 0, 1200, 800)

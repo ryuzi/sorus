@@ -17,7 +17,7 @@ const (
 	// analyticsFallback は外部の解析サービスから取得できず、次の出どころの数字を出す（Notice に理由）。
 	analyticsFallback = "fallback"
 	// analyticsUnmeasurable はこの構成では読者の訪問を数えられず、外部の解析サービスもつないでいない。
-	// 数字・グラフは出さず、理由と選べる道を出す。
+	// 数字・グラフは出さない。
 	analyticsUnmeasurable = "unmeasurable"
 )
 

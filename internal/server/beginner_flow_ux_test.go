@@ -338,9 +338,6 @@ func TestDashboardOnboardingSteps(t *testing.T) {
 	step(body, "3", "false")
 	expectContains(t, tagWithID(t, body, "onboarding-write"), "btn-primary")
 	expectContains(t, tagWithID(t, body, "onboarding-destination"), "btn-secondary")
-	if indexOf(t, body, `id="dashboard-onboarding"`) > indexOf(t, body, `id="analytics"`) {
-		t.Error("onboarding should appear above analytics")
-	}
 	// 公開先を選べない編集者には出さない。
 	expectNotContains(t, env.loggedIn(chief).get("/admin").Body, `id="dashboard-onboarding"`)
 
