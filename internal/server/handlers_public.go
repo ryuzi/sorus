@@ -1595,8 +1595,8 @@ func (s *Server) handlePublicSearch(c echo.Context) error {
 	if err := s.hideUnshownSearchAuthors(c.Request().Context(), res, showAuthor); err != nil {
 		return err
 	}
-	if err := s.localizeSearchCategories(c.Request().Context(), res, lang); err != nil {
-		return err
+	for i, h := range res.Hits {
+		res.Hits[i].Category = localized(lang, h.Category, h.CategoryEn)
 	}
 	data := searchData{Query: q, Result: res, Pagination: pagination{Page: res.Page, TotalPages: res.TotalPages, Lang: lang}, Lang: lang}
 	pageURL := func(n int) string {
@@ -2115,35 +2115,6 @@ func (s *Server) hideUnshownSearchAuthors(ctx context.Context, res *search.Searc
 	for i := range res.Hits {
 		if !authorShown(showAuthor, scholarly[res.Hits[i].ID]) {
 			res.Hits[i].Author = ""
-		}
-	}
-	return nil
-}
-
-// localizeSearchCategories は検索結果のカテゴリ名（search は日本語の名前を付ける）を言語 lang の表示名にする。
-func (s *Server) localizeSearchCategories(ctx context.Context, res *search.SearchResult, lang string) error {
-	if res == nil || len(res.Hits) == 0 {
-		return nil
-	}
-	ids := make([]string, len(res.Hits))
-	for i, h := range res.Hits {
-		ids[i] = h.ID
-	}
-	q, args, err := sqlx.In(`SELECT `+publicArticleColumns+publicArticleFrom+`WHERE a.id IN (?)`, ids)
-	if err != nil {
-		return err
-	}
-	var rows []publicArticle
-	if err := s.db.SelectContext(ctx, &rows, q, args...); err != nil {
-		return err
-	}
-	names := make(map[string]string, len(rows))
-	for _, a := range rows {
-		names[a.ID] = localized(lang, a.CategoryNameJa, a.CategoryNameEn)
-	}
-	for i := range res.Hits {
-		if name := names[res.Hits[i].ID]; res.Hits[i].Category != "" && name != "" {
-			res.Hits[i].Category = name
 		}
 	}
 	return nil
