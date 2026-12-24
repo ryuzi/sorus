@@ -3,11 +3,13 @@ package server
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -197,8 +199,8 @@ func TestCategorySyncOtherPCKeepsUnsentEdits(t *testing.T) {
 	expectCategories(t, a.remote.db, categoryLine("news", "ニュース", "", "", ""))
 }
 
-// PC B で変えてまだ反映していないカテゴリは上書きしない。B が変えていない項目は A の変更を受け取り、B の反映でも古い値に戻らない
-// （受け取る前に反映しても同じ）。A が消したカテゴリを B で変えていれば、反映するときにどちらにするかを尋ねる。
+// PC B で変えてまだ反映していないカテゴリは上書きしない。A も変えていた・消していたら、反映するときに、カテゴリ1つにつき1回、どちらに
+// するかを尋ね、違う項目だけを並べて見せる（受け取る前に反映しても同じ）。
 func TestCategorySyncOtherPCKeepsPendingChanges(t *testing.T) {
 	t.Parallel()
 	for name, syncFirst := range map[string]bool{"sync before the push": true, "push before the sync": false} {
@@ -221,12 +223,22 @@ func TestCategorySyncOtherPCKeepsPendingChanges(t *testing.T) {
 
 			if syncFirst {
 				syncPC(t, b)
-				expectCategories(t, b.local.db, categoryLine("news", "ニュース", "PC B の説明", "", ""), categoryLine("old", "昔の話", "PC B で直した", "", ""))
+				expectCategories(t, b.local.db, categoryLine("news", "お知らせ", "PC B の説明", "", ""), categoryLine("old", "昔の話", "PC B で直した", "", ""))
 				expectDirty(t, b, "category")
 			}
-			pushChoosingThisPC(t, admB, "カテゴリ「昔の話」")
+			conflicts := pushResult(t, admB, nil, http.StatusConflict).Conflicts
+			if got := conflictLabels(conflicts); !slices.Equal(got, []string{"カテゴリ「ニュース」", "カテゴリ「昔の話」"}) {
+				t.Fatalf("conflicts = %q", got)
+			}
+			if server, local := conflicts[0].Server.Text, conflicts[0].Local.Text; server != "名前：ニュース\n説明（任意）：前の説明" || local != "名前：お知らせ\n説明（任意）：PC B の説明" {
+				t.Errorf("the choice shows %q and %q", server, local)
+			}
+			if server, local := conflicts[1].Server.Text, conflicts[1].Local.Text; server != "消去した" || local != "残っている" {
+				t.Errorf("the choice about the deleted category shows %q and %q", server, local)
+			}
+			pushResult(t, admB, choose(conflicts, "カテゴリ「ニュース」"), http.StatusOK)
 			syncPC(t, b)
-			want := []string{categoryLine("news", "ニュース", "PC B の説明", "", ""), categoryLine("old", "昔の話", "PC B で直した", "", "")}
+			want := []string{categoryLine("news", "ニュース", "前の説明", "", ""), categoryLine("old", "昔の話", "PC B で直した", "", "")}
 			expectDirty(t, b, "")
 			expectCategories(t, a.remote.db, want...)
 			expectCategories(t, b.local.db, want...)
@@ -344,8 +356,8 @@ func TestCategorySyncRestoredServer(t *testing.T) {
 	expectDirty(t, b, "")
 }
 
-// 2台で別々に作ったカテゴリがぶつかったときは、公開サーバーのカテゴリを変えない。同じスラッグなら1つのカテゴリにし（PC で空の項目は
-// 公開サーバーの値にする）、名前だけが同じなら、まだ反映していない PC のカテゴリの名前を変える。
+// 2台で別々に作ったカテゴリがぶつかったときは、公開サーバーのカテゴリを変えない。同じスラッグなら1つのカテゴリにし（内容が違えば
+// 反映するときに尋ねる）、名前だけが同じなら、まだ反映していない PC のカテゴリの名前を変える。
 func TestCategorySyncCollidingCategories(t *testing.T) {
 	t.Parallel()
 	a, admA := newCategoryEnv(t)
@@ -361,11 +373,11 @@ func TestCategorySyncCollidingCategories(t *testing.T) {
 
 	syncPC(t, b)
 	want := []string{categoryLine("kenkyu", "研究 (kenkyu)", "PC B の研究", "", ""), categoryLine("research", "研究", "", "", ""),
-		categoryLine("travel", "旅の記録", "PC A の旅行", "", "")}
+		categoryLine("travel", "旅の記録", "", "", "")}
 	expectCategories(t, b.local.db, want...)
 	expectArticleCategory(t, b.local, "PC B", draft, "travel")
 	expectDirty(t, b, "category")
-	pushChoosingThisPC(t, admB, "カテゴリ「旅の記録」の名前")
+	pushChoosingThisPC(t, admB, "カテゴリ「旅行」")
 	expectDirty(t, b, "")
 	expectCategories(t, a.remote.db, want...)
 	syncPC(t, a)
@@ -693,8 +705,8 @@ func TestStaleCategoryScreenAsksAboutTheSameField(t *testing.T) {
 			expectCategories(t, b.local.db, mine)
 			expectDirty(t, b, remoteDirtyCategory)
 			conflicts := pushResult(t, admB, nil, http.StatusConflict).Conflicts
-			if len(conflicts) != 1 || conflicts[0].Key != conflictKey(conflictCategory, categoryUID(t, b.local.db, "news"), "description") {
-				t.Fatalf("conflicts = %+v, want only the description", conflicts)
+			if len(conflicts) != 1 || conflicts[0].Key != conflictCategory+categoryUID(t, b.local.db, "news") {
+				t.Fatalf("conflicts = %+v, want only the category", conflicts)
 			}
 			expectCategories(t, a.remote.db, theirs)
 			pushResult(t, admB, choose(conflicts), http.StatusOK)
@@ -764,5 +776,47 @@ func TestAnswerOfPreviousServerIsNotRecorded(t *testing.T) {
 			}
 			expectSettings(t, "PC", e.local, map[string]string{"site_name": "新聞部", "copyright": copyright})
 		})
+	}
+}
+
+// 最後にそろった内容が分からないカテゴリ（前の版から上げた・つないだばかり）は、公開サーバーの内容が消えるときだけ尋ねる。この PC に
+// 足りない内容は公開サーバーから受け取り、公開サーバーに足りない内容は、尋ねずに送る。
+func TestCategorySyncAsksOnlyWhenContentWouldBeLost(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		server, local string // 公開サーバーとこの PC の説明。
+		want          string
+		dirty, asks   bool
+	}{
+		"same":                    {server: "案内", local: "案内", want: "案内"},
+		"only on the server":      {server: "案内", want: "案内"},
+		"only on this PC":         {local: "案内", want: "案内", dirty: true},
+		"different on both sides": {server: "案内", local: "ご案内", want: "ご案内", dirty: true, asks: true},
+	} {
+		for _, syncFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, sync first %t", name, syncFirst), func(t *testing.T) {
+				t.Parallel()
+				e, adm := newCategoryEnv(t)
+				seedCategory(t, e.remote.db, "お知らせ", "news", tc.server)
+				seedCategory(t, e.local.db, "お知らせ", "news", tc.local)
+				if syncFirst {
+					syncPC(t, e)
+					want := ""
+					if tc.dirty {
+						want = "category"
+					}
+					expectDirty(t, e, want)
+				}
+				if tc.asks {
+					pushChoosingThisPC(t, adm, "カテゴリ「お知らせ」")
+				} else {
+					pushToServer(t, adm)
+				}
+				expectDirty(t, e, "")
+				for _, db := range []*sqlx.DB{e.remote.db, e.local.db} {
+					expectCategories(t, db, categoryLine("news", "お知らせ", tc.want, "", ""))
+				}
+			})
+		}
 	}
 }

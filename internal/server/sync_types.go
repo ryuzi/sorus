@@ -550,10 +550,8 @@ type SyncCategory struct {
 // SyncCategoryChange は sync_settings で送るカテゴリの変更1件（反映した後の内容）。
 type SyncCategoryChange struct {
 	SyncCategory
-	// Base は PC が覚えている、最後に公開サーバーとそろったときの内容（項目 → 値。categoryFields）。無い項目は、公開サーバーでの値を
-	// 知らない。null は、公開サーバーにあると知らないカテゴリ。公開サーバーは Base と違う項目だけを変え、その項目が公開サーバーでも
-	// Base から変わっていれば重なりとして尋ねる（SyncCategoryChange.differs）。
-	Base map[string]string `json:"base"`
+	// Base は PC が覚えている、最後に公開サーバーとそろったときの内容。null なら、公開サーバーに無いか、公開サーバーでの内容を知らない。
+	Base *SyncCategory `json:"base"`
 	// Deleted は UID のカテゴリを消すか（記事は未分類へ移す）。内容の項目は使わない。
 	Deleted bool `json:"deleted,omitempty"`
 }
@@ -626,13 +624,10 @@ const SyncSettingsConflictCode = "settings_conflict"
 
 // SyncConflict は重なり1つ。
 type SyncConflict struct {
-	// Key は重なった項目。設定は settings のキー、カテゴリと画像の項目は <category か media>:<ID>:<項目>、消去は
-	// <category か media>:<ID>:deleted（conflictKey）。
+	// Key は重なった項目。設定は settings のキー、カテゴリは category:<ID>、画像の項目は media:<ID>:<項目>。
 	Key string `json:"key"`
-	// Value は公開サーバーの今の値。
+	// Value は公開サーバーの今の値。カテゴリは SyncCategory の JSON で、公開サーバーで消えていれば空。
 	Value string `json:"value,omitempty"`
-	// Set は、公開サーバーに内容があるか（秘密の値を設定してあるか・カテゴリや画像が残っているかを、Value を見ずに伝える）。
-	Set bool `json:"set"`
 	// Name・NameEn はテーマの名前（PC に無い独自テーマの名前を見せる）。
 	Name   string `json:"name,omitempty"`
 	NameEn string `json:"name_en,omitempty"`

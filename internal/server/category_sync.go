@@ -131,31 +131,30 @@ func linkCategories(rows []managedCategory, incoming []SyncCategory) []int {
 	return links
 }
 
-// differs は、項目 f の値 value が、PC と公開サーバーが最後にそろった値（Base）と違うか。PC の値なら PC で、公開サーバーの値なら公開
-// サーバーで変えたこと。そろった値が分からない項目は、違うものとする。公開サーバーにあると知らないカテゴリでは、空の項目は決めていない
-// だけなので、違うのは空でない項目だけ。
-func (ch SyncCategoryChange) differs(f categoryField, value string) bool {
+// covers は、カテゴリの内容を from から to に置き換えても、from に書いてある内容がどれも消えないか。
+func (to SyncCategory) covers(from SyncCategory) bool {
+	return !slices.ContainsFunc(categoryFields, func(f categoryField) bool {
+		value := *f.value(&from)
+		return value != "" && value != *f.value(&to)
+	})
+}
+
+// changed は、PC の内容が、公開サーバー（今の内容は theirs）と最後にそろったときから変わったか。最後にそろった内容が分からなければ、
+// 公開サーバーの内容にすると消えるものがあるか。
+func (ch SyncCategoryChange) changed(theirs SyncCategory) bool {
 	if ch.Base == nil {
-		return value != ""
+		return !theirs.covers(ch.SyncCategory)
 	}
-	base, known := ch.Base[f.name]
-	return !known || value != base
+	return ch.SyncCategory != *ch.Base
 }
 
-// changed は、PC が項目 f を変えたか。
-func (ch SyncCategoryChange) changed(f categoryField) bool {
-	return ch.differs(f, *f.value(&ch.SyncCategory))
-}
-
-// merge は、PC が変えた項目を残し、ほかの項目と ID を theirs の値にする。
-func (ch SyncCategoryChange) merge(theirs SyncCategory) SyncCategory {
-	out := theirs
-	for _, f := range categoryFields {
-		if ch.changed(f) {
-			*f.value(&out) = *f.value(&ch.SyncCategory)
-		}
+// moved は、公開サーバーの内容 theirs が、最後にそろったときから変わったか。最後にそろった内容が分からなければ、PC の内容にすると消える
+// ものがあるか。
+func (ch SyncCategoryChange) moved(theirs SyncCategory) bool {
+	if ch.Base == nil {
+		return !ch.covers(theirs)
 	}
-	return out
+	return theirs != *ch.Base
 }
 
 // categoryEdit は、カテゴリ1件の今の内容 from と書く内容 to。id が 0 なら新しく作り、writeCategories が id を入れる。
@@ -280,7 +279,12 @@ const maxCategoryUIDBytes = 1000
 // そのまま使う。消したカテゴリは作り直さず、未分類にする。公開サーバーにまだ無ければ content で作る。記事を保存するトランザクション
 // q の中で呼ぶ（記事を保存できなければ、カテゴリも残らない）。created は、この記事のために作ったか。
 func syncArticleCategory(ctx context.Context, q dbConn, uid string, content *SyncCategory) (id int64, created bool, err error) {
-	err = sqlx.GetContext(ctx, q, &id, `SELECT id FROM categories WHERE uid = ?`, uid)
+	var slug string
+	if content != nil {
+		slug = content.Slug
+	}
+	err = sqlx.GetContext(ctx, q, &id, `SELECT id FROM categories WHERE uid = ?1 OR slug = ?2 AND NOT EXISTS (SELECT 1 FROM deleted_categories WHERE uid = ?1)
+		ORDER BY uid = ?1 DESC LIMIT 1`, uid, slug)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return id, false, err
 	}
@@ -291,7 +295,7 @@ func syncArticleCategory(ctx context.Context, q dbConn, uid string, content *Syn
 	if err := validateSyncCategory(*content); err != nil {
 		return 0, false, syncCategoryError(err)
 	}
-	saved, err := applyCategoryChanges(ctx, q, []SyncCategoryChange{{SyncCategory: *content, Base: categoryFieldValues(*content)}})
+	saved, err := applyCategoryChanges(ctx, q, []SyncCategoryChange{{SyncCategory: *content}})
 	if err != nil {
 		return 0, false, err
 	}
@@ -314,7 +318,7 @@ func validateCategoryChanges(changes []SyncCategoryChange) error {
 // applyCategoryChanges は、PC から届いたカテゴリの変更を適用し、変更ごとの適用した後のカテゴリ（消したカテゴリは未分類）を返す。
 //
 //   - 消去を先に行う。未分類と、もう無いカテゴリの消去は何もしない。
-//   - 変更は、PC が Base から変えた項目だけに行う。当たるカテゴリが無ければ作る。消したカテゴリの変更は何もしない（PC は、応答で
+//   - 変更は、届いた内容にする。当たるカテゴリが無ければ作る。消したカテゴリの変更は何もしない（PC は、応答で
 //     消えたことを知る。dropDeletedCategory）。
 //
 // 同じ変更をもう一度受け取っても（応答が PC に届かなかったとき）同じ結果になる。
@@ -359,7 +363,8 @@ func applyCategoryChanges(ctx context.Context, q dbConn, changes []SyncCategoryC
 			link = len(edits)
 			edits = append(edits, categoryEdit{to: incoming[n]})
 		} else {
-			edits[link].to = changes[index[n]].merge(edits[link].from)
+			edits[link].to = incoming[n]
+			edits[link].to.UID = edits[link].from.UID
 		}
 		at[index[n]] = link
 	}

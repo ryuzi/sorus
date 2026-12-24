@@ -4,9 +4,9 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -80,11 +80,11 @@ type conflictCheck struct {
 	received []string
 }
 
-// apply は PC の変更を書いてよければ true を返す。at は公開サーバーの今の値（Key・Value・Set）、same は PC の値と同じか、moved は PC が
+// apply は PC の変更を書いてよければ true を返す。at は公開サーバーの今の値（Key・Value）、same は PC の値と同じか、moved は PC が
 // 最後にそろえた後に公開サーバーでも変わったか（最後にそろった値が分からなければ true）。利用者が選んだ結果があれば、そのとき見た値の
 // ままであることを確かめて従う。選んでいる間に変わっていれば、もう一度尋ねる。
 func (k *conflictCheck) apply(at SyncConflict, same, moved bool) bool {
-	at.Seen = k.s.settingToken(at.Key, at.Value, at.Set)
+	at.Seen = k.s.settingToken(at.Key, at.Value)
 	choice, chosen := k.choices[at.Key]
 	switch {
 	case same:
@@ -100,12 +100,11 @@ func (k *conflictCheck) apply(at SyncConflict, same, moved bool) bool {
 	return !same
 }
 
-// 重なりのキー（SyncConflict.Key）は、設定なら settings のキー、カテゴリと画像なら <種類>:<ID>:<項目>。
+// 重なりのキー（SyncConflict.Key）は、設定なら settings のキー、カテゴリなら conflictCategory に ID を続けたもの、画像なら
+// conflictKey の形。
 const (
-	conflictCategory = "category"
+	conflictCategory = "category:"
 	conflictMedia    = "media"
-	// conflictDeleted は、カテゴリを消すか残すかの重なりの項目名。
-	conflictDeleted = "deleted"
 )
 
 func conflictKey(kind, id, field string) string { return kind + ":" + id + ":" + field }
@@ -279,7 +278,7 @@ func (s *Server) syncSettings(c echo.Context, claims *auth.Claims, req *SyncRequ
 
 // settingConflict は、項目 key の公開サーバーの今の値 value を、重なりの形にする。
 func (s *Server) settingConflict(key, value string) SyncConflict {
-	at := SyncConflict{Key: key, Value: value, Set: value != ""}
+	at := SyncConflict{Key: key, Value: value}
 	if key == settingTheme {
 		at.Name, at.NameEn = s.themeLabels(value)
 	}
@@ -330,7 +329,7 @@ func writeSiteSetting(ctx context.Context, q sqlx.ExecerContext, key, value stri
 
 // --- カテゴリの重なり ---
 
-// categoryField はカテゴリの、1つずつそろえる項目。name は表の列と画面の欄の名前、label は設定の画面の見出し（i18n のキー）。
+// categoryField はカテゴリの内容の項目。name は表の列と画面の欄の名前、label は設定の画面の見出し（i18n のキー）。
 type categoryField struct {
 	name, label string
 	value       func(*SyncCategory) *string
@@ -345,7 +344,7 @@ var categoryFields = []categoryField{
 }
 
 // checkCategoryConflicts は、届いたカテゴリの変更 changes の重なりを check に集め、適用する変更を返す（公開サーバーの内容を残すと選んだ
-// 項目を除く）。公開サーバーで消したカテゴリを PC の内容で残すと選んでいれば、消した記録を外して作り直せるようにする。
+// カテゴリを除く）。公開サーバーで消したカテゴリを PC の内容で残すと選んでいれば、消した記録を外して作り直せるようにする。
 func checkCategoryConflicts(ctx context.Context, q dbConn, changes []SyncCategoryChange, check *conflictCheck) ([]SyncCategoryChange, error) {
 	rows, err := loadCategories(ctx, q)
 	if err != nil {
@@ -364,40 +363,35 @@ func checkCategoryConflicts(ctx context.Context, q dbConn, changes []SyncCategor
 	}
 	var out []SyncCategoryChange
 	for i, link := range linkCategories(rows, incoming) {
-		ch := changes[i]
-		key := conflictKey(conflictCategory, ch.UID, conflictDeleted)
-		switch {
-		case ch.Deleted && link < 0:
-			check.received = append(check.received, key) // 公開サーバーでも消えている。
-		case ch.Deleted:
-			at := SyncConflict{Key: key, Value: rows[link].Name, Set: true}
-			if check.apply(at, false, !maps.Equal(categoryFieldValues(rows[link].SyncCategory), ch.Base)) {
-				out = append(out, ch)
-			}
-		case link < 0 && slices.Contains(deleted, ch.UID) && ch.Base == nil:
-			// つなぎ直した PC などが前から持っているだけで、変えたとは分からない。消えたことを応答で伝える（dropDeletedCategory）。
-		case link < 0 && slices.Contains(deleted, ch.UID):
-			if check.apply(SyncConflict{Key: key}, false, true) {
-				if _, err := q.ExecContext(ctx, `DELETE FROM deleted_categories WHERE uid = ?`, ch.UID); err != nil {
-					return nil, err
-				}
-				out = append(out, ch)
-			}
-		case link < 0:
-			check.received = append(check.received, key)
-			out = append(out, ch)
-		default:
-			for _, f := range categoryFields {
-				mine, theirs := f.value(&ch.SyncCategory), *f.value(&rows[link].SyncCategory)
-				if !ch.changed(f) {
-					continue
-				}
-				if !check.apply(SyncConflict{Key: conflictKey(conflictCategory, ch.UID, f.name), Value: theirs, Set: true}, *mine == theirs, ch.differs(f, theirs)) {
-					*mine = theirs // 公開サーバーの内容を残す。
-				}
-			}
-			out = append(out, ch)
+		ch, at := changes[i], SyncConflict{Key: conflictCategory + changes[i].UID}
+		gone := link < 0 && slices.Contains(deleted, ch.UID)
+		same, moved := false, gone
+		if link >= 0 {
+			theirs := rows[link].SyncCategory
+			at.Value = theirs.json()
+			mine := ch.SyncCategory
+			mine.UID = theirs.UID
+			same, moved = !ch.Deleted && (mine == theirs || !ch.changed(theirs)), ch.moved(theirs)
+		} else if ch.Deleted {
+			same = true // 公開サーバーでも消えている。
+		} else if gone && ch.Base == nil {
+			continue // つなぎ直した PC などが前から持っているだけで、変えたとは分からない。消えたことを応答で伝える（dropDeletedCategory）。
 		}
+		if !check.apply(at, same, moved) {
+			continue
+		}
+		if gone {
+			if _, err := q.ExecContext(ctx, `DELETE FROM deleted_categories WHERE uid = ?`, ch.UID); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, ch)
 	}
 	return out, nil
+}
+
+// json は、重なりの値（SyncConflict.Value）と印にするカテゴリの内容。
+func (c SyncCategory) json() string {
+	raw, _ := json.Marshal(c) // 文字列だけの値なので失敗しない。
+	return string(raw)
 }

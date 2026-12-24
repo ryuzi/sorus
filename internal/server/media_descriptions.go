@@ -202,7 +202,7 @@ func checkMediaConflicts(ctx context.Context, q dbConn, changes []SyncSettingCha
 				value, moved = merged, false
 			}
 		}
-		if check.apply(SyncConflict{Key: ch.Key, Value: theirs, Set: true}, f.same(value, theirs), moved) {
+		if check.apply(SyncConflict{Key: ch.Key, Value: theirs}, f.same(value, theirs), moved) {
 			*f.value(&meta) = value
 			edits[id] = meta
 		}

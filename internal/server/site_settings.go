@@ -252,11 +252,11 @@ func structureKey(key string) bool {
 	return item.kind == remoteDirtyStructure
 }
 
-// settingToken は、項目 key の値 value（set が false なら設定していない）を表す印。重なりを選んでいる間に値が変わっていないかを確かめる。
+// settingToken は、項目 key の値 value を表す印。重なりを選んでいる間に値が変わっていないかを確かめる。
 // 秘密の値を推測できないよう、起動ごとの鍵で作る。
-func (s *Server) settingToken(key, value string, set bool) string {
+func (s *Server) settingToken(key, value string) string {
 	mac := hmac.New(sha256.New, s.settingTokenKey)
-	fmt.Fprintf(mac, "%s\x00%t\x00%s", key, set, value)
+	fmt.Fprintf(mac, "%s\x00%s", key, value)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 

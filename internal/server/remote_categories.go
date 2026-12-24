@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/jmoiron/sqlx"
 
@@ -26,9 +25,9 @@ import (
 //   - 行の無いカテゴリ: 公開サーバーに無い（追加）。
 //   - 行だけがあるカテゴリ: この PC で消した（消去）。行が無いまま消したカテゴリは、公開サーバーに無かったので送らない。
 //
-// 内容の項目は1つずつ比べる。変えた項目の記録は、公開サーバーから取り込んでも進めない（反映するときに、ほかの PC でも変えていたと
-// 分かるようにする）。最後にそろった値が分からない項目は、記録に無い（表では NULL。設定の記録 remote_settings に行が無いのと同じで、
-// 空にした項目とは見分ける）。
+// カテゴリは1つを1項目として比べる。変えたカテゴリの記録は、公開サーバーから取り込んでも進めない（反映するときに、ほかの PC でも
+// 変えていたと分かるようにする）。公開サーバーにあると分かっているだけで、最後にそろった内容が分からないカテゴリは、内容を空にして
+// 覚える（スラッグの無いカテゴリは無いので、見分けられる）。
 //
 // 公開サーバーから受け取るのは、設定と同じ機会（remote_settings.go の alignSite）と、知らないカテゴリの記事が届いたとき
 // （receiveCategory）。
@@ -44,34 +43,28 @@ func resetRemoteCategories(q sqlx.Execer, connected bool) error {
 	return err
 }
 
-// categoryRecords は、公開サーバーにあると分かっているカテゴリの記録（ID → 項目 → 最後にそろった値）。
-type categoryRecords map[string]map[string]string
+// categoryRecords は、公開サーバーにあると分かっているカテゴリの記録（ID → 最後にそろった内容。分からなければ ID だけ）。
+type categoryRecords map[string]SyncCategory
 
-func (r categoryRecords) equal(o categoryRecords) bool {
-	return maps.EqualFunc(r, o, func(a, b map[string]string) bool { return maps.Equal(a, b) })
+// change は、この PC のカテゴリ c を、最後にそろった内容を添えて送る形にする。
+func (r categoryRecords) change(c SyncCategory) SyncCategoryChange {
+	ch := SyncCategoryChange{SyncCategory: c}
+	if record := r[c.UID]; record.Slug != "" {
+		ch.Base = &record
+	}
+	return ch
 }
 
 func loadRemoteCategories(ctx context.Context, q sqlx.QueryerContext) (categoryRecords, error) {
-	rows, err := q.QueryxContext(ctx, `SELECT `+categoryColumns+` FROM remote_categories`)
-	if err != nil {
+	var rows []SyncCategory
+	if err := sqlx.SelectContext(ctx, q, &rows, `SELECT `+categoryColumns+` FROM remote_categories`); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	records := make(categoryRecords)
-	for rows.Next() {
-		row := make(map[string]any)
-		if err := rows.MapScan(row); err != nil {
-			return nil, err
-		}
-		values := make(map[string]string, len(categoryFields))
-		for _, f := range categoryFields {
-			if value, known := row[f.name].(string); known {
-				values[f.name] = value
-			}
-		}
-		records[row["uid"].(string)] = values
+	records := make(categoryRecords, len(rows))
+	for _, c := range rows {
+		records[c.UID] = c
 	}
-	return records, rows.Err()
+	return records, nil
 }
 
 // knownCategories は、この PC が知っているすべてのカテゴリの ID を返す（SyncRequest.KnownCategories）。記録のあるものだけでなく、
@@ -97,12 +90,12 @@ func wireCategory(ctx context.Context, q sqlx.QueryerContext, id int64) (SyncCat
 		return c, err
 	}
 	records, err := loadRemoteCategories(ctx, q)
-	if err != nil || records[c.UID] != nil {
+	if _, sent := records[c.UID]; err != nil || sent {
 		return c, err
 	}
 	used := make(map[string]bool, len(records))
 	for _, r := range records {
-		used[r["slug"]] = true
+		used[r.Slug] = true
 	}
 	slug := c.Slug
 	for n := 2; used[c.Slug]; n++ {
@@ -124,13 +117,14 @@ func pendingCategoryChanges(ctx context.Context, q sqlx.QueryerContext) ([]SyncC
 	var changes []SyncCategoryChange
 	for _, uid := range slices.Sorted(maps.Keys(records)) {
 		if !slices.ContainsFunc(local, func(c managedCategory) bool { return c.UID == uid }) {
-			changes = append(changes, SyncCategoryChange{SyncCategory: SyncCategory{UID: uid}, Base: records[uid], Deleted: true})
+			ch := records.change(SyncCategory{UID: uid})
+			ch.Deleted = true
+			changes = append(changes, ch)
 		}
 	}
 	for _, c := range local {
-		ch := SyncCategoryChange{SyncCategory: c.SyncCategory, Base: records[c.UID]}
-		if slices.ContainsFunc(categoryFields, ch.changed) {
-			changes = append(changes, ch)
+		if c.SyncCategory != records[c.UID] {
+			changes = append(changes, records.change(c.SyncCategory))
 		}
 	}
 	return changes, nil
@@ -193,7 +187,7 @@ func (s *Server) immediateTx(ctx context.Context, fn func(conn *sqlx.Conn) error
 // alignCategories は、この PC のカテゴリを公開サーバーの今の状態 got に揃え、記録を進める。canPush は、この PC の変更を反映できるか。
 //
 //   - 公開サーバーで消したカテゴリは消す（dropDeletedCategory）。
-//   - この PC で変えていない項目は公開サーバーの値にし、変えた項目とその記録は残す（takeCategories）。
+//   - この PC で変えていないカテゴリは公開サーバーの内容にし、変えたカテゴリとその記録は残す（takeCategories）。
 //   - この PC で消して、まだ反映していないカテゴリは作り直さない。
 //   - 記録にあったのに got のどこにも無いカテゴリ（公開サーバーを前のバックアップに戻したときなど）は、公開サーバーに無い
 //     カテゴリとして残る。
@@ -208,7 +202,7 @@ func alignCategories(ctx context.Context, q dbConn, got SyncCategories, canPush 
 	for _, uid := range got.Deleted {
 		record, recorded := records[uid]
 		keep, err := dropDeletedCategory(ctx, q, uid, func(c SyncCategory) bool {
-			return canPush && recorded && !maps.Equal(categoryFieldValues(c), record)
+			return canPush && recorded && c != record
 		})
 		if err != nil {
 			return err
@@ -233,15 +227,15 @@ func alignCategories(ctx context.Context, q dbConn, got SyncCategories, canPush 
 	if err := takeCategories(ctx, q, got.All, records, canPush); err != nil {
 		return err
 	}
-	maps.DeleteFunc(records, func(uid string, _ map[string]string) bool { return !hasCategory(got.All, uid) })
+	maps.DeleteFunc(records, func(uid string, _ SyncCategory) bool { return !hasCategory(got.All, uid) })
 	maps.Copy(records, kept)
 	return saveRemoteCategories(ctx, q, saved, records)
 }
 
 // takeCategories は、公開サーバーのカテゴリ incoming をこの PC に取り込み、記録 records を進める。
 //
-// 同じカテゴリ（linkCategories）は、この PC で変えていない項目だけを公開サーバーの値にする。変えた項目は次の反映で届けるため残し、
-// 公開サーバーでも変わっていれば、その記録も進めない。名前・スラッグがほかのカテゴリと重なったら、公開サーバーに無い値の方を変える
+// 同じカテゴリ（linkCategories）は、この PC で変えていなければ公開サーバーの内容にする。変えていれば次の反映で届けるため残し、記録も
+// 進めない。最後にそろった内容が分からないときは、公開サーバーの内容にすると消えるものがあれば、変えたものとして残す。名前・スラッグがほかのカテゴリと重なったら、公開サーバーに無い値の方を変える
 // （writeCategories）。
 func takeCategories(ctx context.Context, q dbConn, incoming []SyncCategory, records categoryRecords, canPush bool) error {
 	local, err := loadCategories(ctx, q)
@@ -251,10 +245,7 @@ func takeCategories(ctx context.Context, q dbConn, incoming []SyncCategory, reco
 	edits := make([]categoryEdit, len(local))
 	exists := make(map[string]bool, len(local))
 	for i, c := range local {
-		edits[i] = categoryEdit{id: c.ID, from: c.SyncCategory, to: c.SyncCategory}
-		for _, f := range categoryFields {
-			*f.value(&edits[i].public) = records[c.UID][f.name]
-		}
+		edits[i] = categoryEdit{id: c.ID, from: c.SyncCategory, to: c.SyncCategory, public: records[c.UID]}
 		exists[c.UID] = true
 	}
 	incoming = slices.DeleteFunc(slices.Clone(incoming), func(c SyncCategory) bool {
@@ -265,25 +256,18 @@ func takeCategories(ctx context.Context, q dbConn, incoming []SyncCategory, reco
 		theirs := incoming[i]
 		if link < 0 {
 			edits = append(edits, categoryEdit{to: theirs, public: theirs})
-			records[theirs.UID] = categoryFieldValues(theirs)
+			records[theirs.UID] = theirs
 			continue
 		}
 		e := &edits[link]
-		to, record := theirs, categoryFieldValues(theirs)
-		if ch := (SyncCategoryChange{SyncCategory: e.from, Base: records[e.from.UID]}); canPush {
-			to = ch.merge(theirs)
-			for _, f := range categoryFields {
-				if value := *f.value(&theirs); *f.value(&to) == value || !ch.differs(f, value) {
-					continue
-				}
-				delete(record, f.name)
-				if base, known := ch.Base[f.name]; known {
-					record[f.name] = base
-				}
-			}
+		record, mine := records[e.from.UID], e.from
+		changed := records.change(mine).changed(theirs)
+		delete(records, mine.UID)
+		mine.UID, record.UID = theirs.UID, theirs.UID
+		e.to, e.public, records[theirs.UID] = theirs, theirs, theirs
+		if canPush && changed && mine != theirs {
+			e.to, records[theirs.UID] = mine, record
 		}
-		delete(records, e.from.UID)
-		e.to, e.public, records[theirs.UID] = to, theirs, record
 	}
 	return writeCategories(ctx, q, edits)
 }
@@ -324,58 +308,40 @@ func dropDeletedCategory(ctx context.Context, q dbConn, uid string, changed func
 
 // saveRemoteCategories は記録 saved を now に置き換える（同じなら何も書かない）。
 func saveRemoteCategories(ctx context.Context, q dbConn, saved, now categoryRecords) error {
-	if saved.equal(now) {
+	if maps.Equal(saved, now) {
 		return nil
 	}
 	if _, err := q.ExecContext(ctx, `DELETE FROM remote_categories`); err != nil {
 		return err
 	}
-	for uid, values := range now {
-		if err := recordRemoteCategory(ctx, q, uid, values); err != nil {
+	for _, c := range now {
+		if err := recordRemoteCategory(ctx, q, c); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// recordRemoteCategory はカテゴリ uid の、最後にそろった値 values（項目 → 値）を記録する。無い項目は NULL にする。
-func recordRemoteCategory(ctx context.Context, q sqlx.ExecerContext, uid string, values map[string]string) error {
-	columns, args := "uid", []any{uid}
-	for _, f := range categoryFields {
-		value, known := values[f.name]
-		columns, args = columns+", "+f.name, append(args, sql.NullString{String: value, Valid: known})
-	}
-	_, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO remote_categories (`+columns+`) VALUES (?`+strings.Repeat(", ?", len(categoryFields))+`)`, args...)
+// recordRemoteCategory はカテゴリ c を、最後にそろった内容として記録する。
+func recordRemoteCategory(ctx context.Context, q sqlx.ExecerContext, c SyncCategory) error {
+	_, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO remote_categories (`+categoryColumns+`) VALUES (?, ?, ?, ?, ?, ?)`,
+		c.UID, c.Slug, c.Name, c.Description, c.NameEn, c.DescriptionEn)
 	return err
 }
 
 // recordSentCategories は、反映で送ったカテゴリ sent を、最後にそろった内容として記録する。送った後にこの PC で変えた・消したカテゴリは、
-// 記録と違うため未反映のまま残る。送ったのに公開サーバーの内容 got と違うのは、利用者が公開サーバーの内容を残すと選んだ項目で、この後の
+// 記録と違うため未反映のまま残る。送ったのに公開サーバーの内容 got と違うのは、利用者が公開サーバーの内容を残すと選んだカテゴリで、この後の
 // 取り込み（alignCategories）で公開サーバーの内容になる。
 func recordSentCategories(ctx context.Context, q dbConn, sent []SyncCategoryChange, got SyncCategories) error {
 	for _, ch := range sent {
 		var err error
 		switch {
 		case !ch.Deleted:
-			err = recordRemoteCategory(ctx, q, ch.UID, categoryFieldValues(ch.SyncCategory))
+			err = recordRemoteCategory(ctx, q, ch.SyncCategory)
 		case hasCategory(got.All, ch.UID):
 			_, err = q.ExecContext(ctx, `DELETE FROM remote_categories WHERE uid = ?`, ch.UID)
 		}
 		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// forgetReceivedCategoryFields は、カテゴリ c（この PC の今の内容）の項目 fields のうち、公開サーバーから取り込んだままのものの、最後に
-// そろった値の記録を消す（saveCategory。forgetReceivedSettings と同じ）。
-func forgetReceivedCategoryFields(ctx context.Context, q sqlx.ExecerContext, c SyncCategory, fields []string) error {
-	for _, f := range categoryFields {
-		if !slices.Contains(fields, f.name) {
-			continue
-		}
-		if _, err := q.ExecContext(ctx, `UPDATE remote_categories SET `+f.name+` = NULL WHERE uid = ? AND `+f.name+` = ?`, c.UID, *f.value(&c)); err != nil {
 			return err
 		}
 	}
@@ -392,7 +358,7 @@ func receiveCategory(ctx context.Context, q dbConn, in SyncCategory) (int64, err
 	if err != nil {
 		return 0, err
 	}
-	if saved[in.UID] == nil {
+	if _, known := saved[in.UID]; !known {
 		records := maps.Clone(saved)
 		if err := takeCategories(ctx, q, []SyncCategory{in}, records, true); err != nil {
 			return 0, err
@@ -419,7 +385,7 @@ func (s *Server) settleSentCategory(ctx context.Context, cfg remoteConfig, a *ar
 	}
 	err := s.inSentTx(ctx, cfg, func(tx *sqlx.Conn) error {
 		if res.CategoryCreated {
-			return recordRemoteCategory(ctx, tx, placed.UID, categoryFieldValues(*placed))
+			return recordRemoteCategory(ctx, tx, *placed)
 		}
 		id, err := receiveCategory(ctx, tx, *placed)
 		if err != nil || placed.UID == sent.Category {

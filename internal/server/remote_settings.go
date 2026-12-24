@@ -58,7 +58,7 @@ func (s *Server) loadRemoteRecords(ctx context.Context, q sqlx.QueryerContext) (
 }
 
 func (r remoteRecords) equal(o remoteRecords) bool {
-	return maps.Equal(r.settings, o.settings) && r.categories.equal(o.categories)
+	return maps.Equal(r.settings, o.settings) && maps.Equal(r.categories, o.categories)
 }
 
 func recordRemoteSetting(ctx context.Context, q sqlx.ExecerContext, key, value string) error {

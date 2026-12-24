@@ -289,8 +289,11 @@ func (s *Server) saveCategory(ctx context.Context, cat managedCategory, opened s
 		return form, nil, false, err
 	}
 	defer tx.Rollback()
-	if err := forgetReceivedCategoryFields(ctx, tx, saved, overtaken); err != nil {
-		return form, nil, false, err
+	if len(overtaken) > 0 {
+		// 取り込んだ内容を見ないまま変えたので、公開サーバーの内容と重なるようにして、反映するときに尋ねる。
+		if _, err := tx.ExecContext(ctx, `UPDATE remote_categories SET name = '' WHERE (`+categoryColumns+`) = (SELECT `+categoryColumns+` FROM categories WHERE id = ?)`, cat.ID); err != nil {
+			return form, nil, false, err
+		}
 	}
 	if err := updateCategory(ctx, tx, cat.ID, form); err != nil {
 		return form, nil, false, err

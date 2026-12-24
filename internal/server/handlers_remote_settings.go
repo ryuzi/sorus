@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"path"
@@ -138,7 +137,7 @@ func (s *Server) pushRemoteChanges(c echo.Context, cfg remoteConfig, sender remo
 		changes.Changes, changes.CategoryChanges = pending.settings, pending.categories
 	}
 	for _, choice := range choices {
-		if mine, ok := pending.value(choice.Key); ok && s.settingToken(choice.Key, mine, true) == choice.Mine {
+		if mine, ok := pending.value(choice.Key); ok && s.settingToken(choice.Key, mine) == choice.Mine {
 			changes.Choices = append(changes.Choices, choice.SyncConflictChoice)
 		}
 	}
@@ -353,30 +352,16 @@ func (p remotePending) value(key string) (string, bool) {
 			return ch.Value, true
 		}
 	}
-	uid, field, _ := parseConflictKey(conflictCategory, key)
-	ch := p.category(uid)
-	switch {
-	case ch == nil:
-		return "", false
-	case field == conflictDeleted && ch.Deleted:
-		return "", true
-	case field == conflictDeleted:
-		return fmt.Sprintf("%q", ch.SyncCategory), true
-	}
-	for _, f := range categoryFields {
-		if f.name == field {
-			return *f.value(&ch.SyncCategory), true
+	for _, ch := range p.categories {
+		switch {
+		case conflictCategory+ch.UID != key:
+		case ch.Deleted:
+			return "", true
+		default:
+			return ch.json(), true
 		}
 	}
 	return "", false
-}
-
-func (p remotePending) category(uid string) *SyncCategoryChange {
-	i := slices.IndexFunc(p.categories, func(ch SyncCategoryChange) bool { return ch.UID == uid })
-	if i < 0 {
-		return nil
-	}
-	return &p.categories[i]
 }
 
 // settingsConflictResult は、公開サーバーが返した重なり conflicts を、利用者が見比べて選べる形にする。
@@ -393,9 +378,9 @@ func (s *Server) settingsConflictResult(ctx context.Context, lang string, cfg re
 		if !ok {
 			continue
 		}
-		view := settingsConflict{Key: at.Key, Seen: at.Seen, Mine: s.settingToken(at.Key, mine, true)}
-		if uid, field, ok := parseConflictKey(conflictCategory, at.Key); ok {
-			categoryConflictView(lang, &view, at, field, mine, pending.category(uid))
+		view := settingsConflict{Key: at.Key, Seen: at.Seen, Mine: s.settingToken(at.Key, mine)}
+		if strings.HasPrefix(at.Key, conflictCategory) {
+			categoryConflictView(lang, &view, at.Value, mine)
 		} else if id, field, ok := parseConflictKey(conflictMedia, at.Key); ok {
 			mediaConflictView(lang, &view, at, field, mine, media[id])
 		} else {
@@ -409,28 +394,36 @@ func (s *Server) settingsConflictResult(ctx context.Context, lang string, cfg re
 	return r
 }
 
-// categoryConflictView はカテゴリ ch の項目 field の重なりを、view に入れる。
-func categoryConflictView(lang string, view *settingsConflict, at SyncConflict, field, mine string, ch *SyncCategoryChange) {
-	name := ch.Name
-	if field == conflictDeleted {
-		view.Label = i18n.Translate(lang, "settings_conflict_category", name)
-		view.Server.Text, view.Local.Text = i18n.Translate(lang, "settings_conflict_deleted"), i18n.Translate(lang, "settings_conflict_kept")
-		if ch.Deleted {
-			view.Label = i18n.Translate(lang, "settings_conflict_category", at.Value)
-			view.Server.Text, view.Local.Text = view.Local.Text, view.Server.Text
-		}
+// categoryConflictView は、カテゴリの公開サーバーの内容 server とこの PC の内容 local（SyncCategory の JSON。消していれば空）の、違う項目だけを
+// 並べて view に入れる。
+func categoryConflictView(lang string, view *settingsConflict, server, local string) {
+	var theirs, mine SyncCategory
+	_ = json.Unmarshal([]byte(server), &theirs)
+	_ = json.Unmarshal([]byte(local), &mine)
+	view.Label = i18n.Translate(lang, "settings_conflict_category", cmp.Or(theirs.Name, mine.Name))
+	if server == "" || local == "" {
+		view.Server.Text, view.Local.Text = conflictKept(lang, server != ""), conflictKept(lang, local != "")
 		return
 	}
+	var left, right []string
 	for _, f := range categoryFields {
-		if f.name != field {
+		a, b := *f.value(&theirs), *f.value(&mine)
+		if a == b {
 			continue
 		}
-		if field == "name" {
-			name = cmp.Or(ch.Base["name"], name) // 名前そのものを選ぶときは、変える前の名前で示す。
-		}
-		view.Label = i18n.Translate(lang, "settings_conflict_category_field", name, i18n.Translate(lang, f.label))
+		a, b = conflictTexts(lang, a, b)
+		label := i18n.Translate(lang, f.label)
+		left = append(left, i18n.Translate(lang, "settings_conflict_field", label, a))
+		right = append(right, i18n.Translate(lang, "settings_conflict_field", label, b))
 	}
-	view.Server.Text, view.Local.Text = conflictTexts(lang, at.Value, mine)
+	view.Server.Text, view.Local.Text = strings.Join(left, "\n"), strings.Join(right, "\n")
+}
+
+func conflictKept(lang string, kept bool) string {
+	if kept {
+		return i18n.Translate(lang, "settings_conflict_kept")
+	}
+	return i18n.Translate(lang, "settings_conflict_deleted")
 }
 
 // mediaConflictView は画像 m の項目 field の重なりを、view に入れる。同じファイル名の画像を見分けられるよう、画像も見せる。
@@ -449,7 +442,7 @@ func (s *Server) settingConflictView(ctx context.Context, lang string, view *set
 	view.Server.Text, view.Local.Text = conflictTexts(lang, at.Value, mine)
 	switch {
 	case item.secret:
-		view.Server.Text, view.Local.Text = conflictSecret(lang, at.Set), conflictSecret(lang, mine != "")
+		view.Server.Text, view.Local.Text = conflictSecret(lang, at.Value != ""), conflictSecret(lang, mine != "")
 	case at.Key == settingTheme:
 		view.Server.Text, view.Local.Text = localized(lang, at.Name, at.NameEn), s.themeLabel(lang, mine)
 	case isImage:
