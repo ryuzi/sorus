@@ -101,6 +101,12 @@ func (s *Server) siteSettingsReadOnly() bool {
 	return s.remotePublishActive() && s.inviteRefusesSettings(s.loadRemoteConfig())
 }
 
+// generalSettingsHidden は、「基本設定」の入口を出さず、開いても断る PC か。公開サイトの設定を変えられないデスクトップ版。デスクトップ版で
+// ない SORUS は、自分の閲覧制限（basicAuthApplies）をこの画面で変えるため、入口を残す。
+func (s *Server) generalSettingsHidden() bool {
+	return s.cfg.Desktop && s.siteSettingsReadOnly()
+}
+
 // errSiteSettingsReadOnly は、公開サイトの設定や運用を変えられない招待の PC（siteSettingsReadOnly・inviteRefusesSettings）で変えようとしたこと。
 func errSiteSettingsReadOnly(c echo.Context) error {
 	return echo.NewHTTPError(http.StatusForbidden, localizedMessage(c, "site_settings_read_only"))

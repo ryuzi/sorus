@@ -121,7 +121,7 @@
       {{if $a.DetailURL}}
       <a id="analytics-external-link" href="{{$a.DetailURL}}" target="_blank" rel="noopener noreferrer"
          class="btn btn-secondary btn-sm">{{$.T "analytics_open_external"}}</a>
-      {{else if and $a.Measurable $d.CanEditSettings}}
+      {{else if and $a.Measurable $d.CanEditSettings (not $.GeneralSettingsHidden)}}
       <a id="analytics-external-setup" href="/admin/settings/general#analytics_dashboard_url" class="text-xs text-neutral-500 underline hover:text-neutral-800">{{$.T "analytics_set_url"}}</a>
       {{end}}
     </div>

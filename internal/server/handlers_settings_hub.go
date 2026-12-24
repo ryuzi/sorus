@@ -44,7 +44,7 @@ type settingsHubData struct {
 // settingsHubFor は u が使える設定の画面を、入口に並べる順で返す。役割の条件は各画面のルート
 // （server.go の routes・registerPublishRoutes など）と同じにし、auth.User.HasRole で判定する。
 // 表示名は左のメニュー（settings_subnav.html）と同じキーを使い、並びは管理画面の情報設計（SPEC §2-5）に合わせる。
-func settingsHubFor(u *auth.User, hasSites, operations, siteReadOnly bool, lang string) settingsHubData {
+func settingsHubFor(u *auth.User, hasSites, operations, siteReadOnly, generalHidden bool, lang string) settingsHubData {
 	card := func(href, id, label, desc string) settingsHubCard {
 		return settingsHubCard{Href: href, ID: id, Label: translateOr(lang, label), Desc: translateOr(lang, desc)}
 	}
@@ -69,10 +69,10 @@ func settingsHubFor(u *auth.User, hasSites, operations, siteReadOnly bool, lang 
 			d.Cards = slices.Insert(d.Cards, 3,
 				card(operationsPagePath, "hub-operations", "settings_nav_operations", "hub_operations_desc"))
 		}
-		// 公開サイトの設定を変えられない PC では「外観」を並べず、「基本設定」の説明もこの PC の設定に変える（siteSettingsReadOnly。左のメニューと同じ条件）。
-		if siteReadOnly {
-			d.Cards = slices.DeleteFunc(d.Cards, func(c settingsHubCard) bool { return c.ID == "hub-appearance" })
-		}
+		// 公開サイトの設定を変えられない PC では「外観」と「基本設定」（generalSettingsHidden）を並べない（左のメニューと同じ条件）。
+		d.Cards = slices.DeleteFunc(d.Cards, func(c settingsHubCard) bool {
+			return c.ID == "hub-appearance" && siteReadOnly || c.ID == "hub-general" && generalHidden
+		})
 	} else {
 		// 管理者以外は文章スタイルと外部の AI アプリとの連携（AI 機能が OFF なら出さない）。
 		d.Cards = append(d.Cards, card(aiSettingsPath, "hub-ai-member", "settings_nav_ai_section", "hub_ai_section_member_desc"))
@@ -107,7 +107,7 @@ func translateOr(lang, key string) string {
 func (s *Server) handleSettingsHub(c echo.Context) error {
 	lang := string(language(c))
 	u, _ := auth.UserFromContext(c)
-	d := settingsHubFor(u, s.cfg.Sites != nil, s.canPushSettings(s.loadRemoteConfig()), s.siteSettingsReadOnly(), lang)
+	d := settingsHubFor(u, s.cfg.Sites != nil, s.canPushSettings(s.loadRemoteConfig()), s.siteSettingsReadOnly(), s.generalSettingsHidden(), lang)
 	if !s.aiEnabled() {
 		d = d.withoutAI()
 	}

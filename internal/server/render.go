@@ -282,6 +282,8 @@ type page struct {
 	SiteOperations bool
 	// SiteSettingsReadOnly は、公開サイトの設定（外観・サイト構成など）を変えられない PC か（siteSettingsReadOnly）。そのメニューを出さない。
 	SiteSettingsReadOnly bool
+	// GeneralSettingsHidden は「基本設定」をメニューに出さないか（generalSettingsHidden）。
+	GeneralSettingsHidden bool
 	// RemoteDirty は公開サーバーへ未反映の設定の種類（"general"・"category"・"theme"・"structure"・"media" の順）。公開サーバーに
 	// 接続していないとき・未反映が無いときは空。RemoteCanPush は「公開サーバーへ反映する」のボタンを置くか
 	// （remoteSender）。どちらも、いまの利用者がいまの招待で送れるものだけを数える。
@@ -384,6 +386,7 @@ func (s *Server) renderPage(c echo.Context, code int, name, title string, data a
 		p.RemoteConnected = remote.connected()
 		p.SiteOperations = s.canPushSettings(remote)
 		p.SiteSettingsReadOnly = s.siteSettingsReadOnly()
+		p.GeneralSettingsHidden = s.generalSettingsHidden()
 	}
 	if s.cfg.Sites != nil && p.User != nil {
 		p.Sites = s.layoutSites(string(lang))

@@ -904,6 +904,29 @@ func TestEditorPCCannotChangeSiteSettings(t *testing.T) {
 	expectSettings(t, "disconnected PC", b.local, map[string]string{"site_name": "この PC の名前"})
 }
 
+// 設定を反映できない招待のデスクトップ版では「基本設定」の入口を出さず、直接開いても断る。接続をやめれば、保存済みのトークンの解除も含めて
+// 元どおり使える。
+func TestGeneralSettingsHiddenOnReadOnlyDesktop(t *testing.T) {
+	t.Parallel()
+	pub := newPublicEnv(t)
+	local, pc := connectDesktopTo(t, pub.srv.URL, auth.RoleEditor)
+	configureCloudflareAnalytics(t, local)
+	const link = `href="/admin/settings/general`
+	for _, path := range []string{"/admin", "/admin/settings", "/admin/users", "/admin/publish/headless"} {
+		expectNotContains(t, pc.get(path).Body, link)
+	}
+	for _, res := range []*response{pc.get(generalPath), pc.postForm(generalPath, url.Values{"analytics_dashboard_url": {"https://example.com/"}})} {
+		expectStatus(t, res, http.StatusForbidden)
+		expectContains(t, res.Body, i18n.Translate("ja", "site_settings_read_only"))
+	}
+
+	expectRedirect(t, pc.postForm("/admin/publish/method/clear", url.Values{"method": {publishMethodRemote}}), "/admin/")
+	expectContains(t, pc.get("/admin/settings").Body, link)
+	expectContains(t, pc.get(generalPath).Body, `name="cf_analytics_disconnect"`)
+	expectRedirect(t, pc.postForm(generalPath, url.Values{"site_name": {"この PC のサイト"}, "cf_analytics_disconnect": {"1"}}), generalPath)
+	expectNotContains(t, pc.get(generalPath).Body, `name="cf_analytics_disconnect"`)
+}
+
 // 公開サーバーで一度も設定していない項目は、設定を反映できない PC でも、この PC の値（画像はファイルも）を消さず、未反映にも数えない。
 func TestSettingsReadOnlyPCKeepsWhatServerNeverSet(t *testing.T) {
 	t.Parallel()

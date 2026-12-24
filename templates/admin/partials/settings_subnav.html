@@ -7,7 +7,9 @@
       <div class="px-3 py-1 text-xs font-semibold text-neutral-400">{{$.T "settings_subnav_site"}}</div>
       <ul class="flex flex-col gap-1">
         {{if .User.HasRole "admin"}}
+        {{if not .GeneralSettingsHidden}}
         <li><a class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/settings/general"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/settings/general"{{if .AtPath "/admin/settings/general"}} aria-current="page"{{end}}>{{.T "settings_nav_general"}}</a></li>
+        {{end}}
         {{if not .SiteSettingsReadOnly}}
         <li><a class="block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-neutral-100 {{if .AtPath "/admin/settings/theme" "/admin/settings/structure"}}bg-neutral-100 font-semibold text-neutral-900{{else}}text-neutral-600{{end}}" href="/admin/settings/theme"{{if .AtPath "/admin/settings/theme" "/admin/settings/structure"}} aria-current="page"{{end}}>{{.T "settings_nav_appearance"}}</a></li>
         {{end}}

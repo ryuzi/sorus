@@ -338,6 +338,9 @@ func formChecked(c echo.Context, name string) bool {
 }
 
 func (s *Server) handleGeneralSettings(c echo.Context) error {
+	if s.generalSettingsHidden() {
+		return errSiteSettingsReadOnly(c)
+	}
 	s.refreshSiteSettings(c.Request().Context())
 	return s.render(c, http.StatusOK, "settings_general", pageTitle(c, "general_settings_title"), s.generalSettings())
 }
@@ -464,7 +467,7 @@ func sendsSiteSettings(c echo.Context) bool {
 // 公開サイトの設定を変えられない PC（siteSettingsReadOnly）では、この PC だけの設定を保存し、公開サイトの設定が送られてきたら断る。
 func (s *Server) handleGeneralSettingsSave(c echo.Context) error {
 	readOnly := s.siteSettingsReadOnly()
-	if readOnly && sendsSiteSettings(c) {
+	if s.generalSettingsHidden() || readOnly && sendsSiteSettings(c) {
 		return errSiteSettingsReadOnly(c)
 	}
 	siteName := strings.TrimSpace(c.FormValue("site_name"))

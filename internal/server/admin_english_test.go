@@ -176,7 +176,7 @@ func TestSettingsHubCardsAreTranslated(t *testing.T) {
 	for _, role := range []auth.Role{auth.RoleAdmin, auth.RoleEditor, auth.RoleWriter} {
 		u := &auth.User{Role: role}
 		for _, lang := range []string{"ja", "en"} {
-			d := settingsHubFor(u, true, true, false, lang)
+			d := settingsHubFor(u, true, true, false, false, lang)
 			for _, card := range d.Cards {
 				if card.Label == "" || card.Desc == "" {
 					t.Errorf("%s/%s: card %s has an empty label or description: %+v", role, lang, card.ID, card)
