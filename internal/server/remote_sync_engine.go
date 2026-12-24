@@ -151,7 +151,7 @@ func (s *Server) runRemoteJobWorker() {
 }
 
 // runRemoteJob は job を動かし、終わったら待っている人に知らせる。待ち行列にあるうちに止めた取り込みは動かさない。失敗はログに残すが、
-// 止めたために終わった取り込みは失敗ではない（次の起動・次の同期でやり直す）。
+// 止めたために終わった取り込みは失敗ではない（次の起動・次の同期でやり直す。添付資料は、その記事を開いたとき）。
 func (s *Server) runRemoteJob(job remoteJob) {
 	defer s.background.leave()
 	defer func() {
