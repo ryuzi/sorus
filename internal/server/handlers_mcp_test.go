@@ -165,7 +165,7 @@ func TestMCPTokenValidationAndPermissions(t *testing.T) {
 		}
 	}
 	// CSRF トークンの無いフォーム送信は拒否する。
-	expectStatus(t, writerA.postRaw("/admin/settings/mcp", url.Values{"name": {"CLI"}, "expires": {"90"}}), http.StatusForbidden)
+	writerA.expectCSRFRefused("/admin/settings/mcp", url.Values{"name": {"CLI"}, "expires": {"90"}})
 
 	issueMCPToken(writerA, "Aのトークン", "never")
 	issueMCPToken(writerB, "Bのトークン", "90")

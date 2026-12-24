@@ -868,7 +868,7 @@ func TestDesktopQuitMenuDependsOnPendingReflects(t *testing.T) {
 	}
 
 	// CSRF のトークンが無ければ終了しない。
-	expectStatus(t, c.postRaw(DesktopQuitPath, nil), http.StatusForbidden)
+	c.expectCSRFRefused(DesktopQuitPath, nil)
 	if quits.Load() != 0 {
 		t.Fatal("quit without a CSRF token")
 	}

@@ -53,11 +53,12 @@ func TestTwoSitesKeepSeparateCookies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// CSRF の Cookie は Sec-Fetch-Site を送らないブラウザにだけ出すため、そのブラウザで確かめる。
 	browser := func(env *testEnv) *client {
 		return &client{t: t, env: env, http: &http.Client{
 			Jar:           jar,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}}
+		}, secFetchSite: oldBrowser}
 	}
 	ca, cb := browser(a), browser(b)
 	namesA, namesB := auth.CookieNamesFor(""), auth.CookieNamesFor("abc")
@@ -123,11 +124,7 @@ func TestSiteNameOf(t *testing.T) {
 	if name, err := SiteNameOf(env.db); err != nil || name != "" {
 		t.Errorf("before setup: %q, %v; want empty", name, err)
 	}
-	c := env.newClient()
-	c.get(SetupPath)
-	form := setupForm()
-	form.Set(CSRFFormField, c.cookie(auth.CookieNamesFor("abc").CSRF))
-	expectRedirect(t, c.postRaw(SetupPath, form), "/admin")
+	env.completeSetup()
 	if name, err := SiteNameOf(env.db); err != nil || name != "学生新聞" {
 		t.Errorf("after setup: %q, %v; want 学生新聞", name, err)
 	}

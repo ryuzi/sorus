@@ -703,8 +703,7 @@ func TestRemoteSiteAccessPermissions(t *testing.T) {
 		expectStatus(t, c.postJSON("/admin/remote/site-access", siteAccessForm(false, "", "", ""), nil), http.StatusForbidden)
 	}
 	// CSRF トークンの無い POST は断る。
-	res := adm.postRaw("/admin/remote/site-access", siteAccessForm(true, remoteAccessUser, remoteAccessPass, ""))
-	expectStatus(t, res, http.StatusForbidden)
+	adm.expectCSRFRefused("/admin/remote/site-access", siteAccessForm(true, remoteAccessUser, remoteAccessPass, ""))
 	if env.remote.server.basicAuthActive() {
 		t.Fatal("a request without the CSRF token changed the remote restriction")
 	}

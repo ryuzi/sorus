@@ -56,13 +56,7 @@ func newSitesDesktopClient(t *testing.T, sites Sites, siteKey string) (*testEnv,
 		SiteKey: siteKey,
 		LogPath: "/tmp/sorus-test-data/sorus.log",
 	})
-	c := env.newClient()
-	csrfName := env.server.cookies.CSRF
-	expectStatus(t, c.get(SetupPath), http.StatusOK)
-	form := setupForm()
-	form.Set(CSRFFormField, c.cookie(csrfName))
-	expectRedirect(t, c.postRaw(SetupPath, form), "/admin")
-	return env, c
+	return env, env.completeSetup()
 }
 
 func TestSitesSettingsHubCardVisibility(t *testing.T) {
@@ -233,7 +227,7 @@ func TestSiteDeleteCurrentAndUnnamedAndCSRF(t *testing.T) {
 
 	// すべての POST に CSRF トークンが必要。
 	for _, path := range []string{sitesPagePath, sitesDeletePath, sitesPagePath + "/site3/delete", sitesPagePath + "/site3/forget"} {
-		expectStatus(t, c.postRaw(path, url.Values{"site_name": {"学生新聞"}}), http.StatusForbidden)
+		c.expectCSRFRefused(path, url.Values{"site_name": {"学生新聞"}})
 	}
 	if fake.createCall != 0 || len(fake.deletedIDs) != 0 {
 		t.Fatalf("CSRF-less POST mutated state: create=%d, deleted=%v", fake.createCall, fake.deletedIDs)

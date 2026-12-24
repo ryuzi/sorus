@@ -284,7 +284,7 @@ func TestThemePreviewDesktopOpensDefaultBrowser(t *testing.T) {
 	expectStatus(t, browser.get(tokenPath+"?page=article"), http.StatusNotFound)
 
 	expectStatus(t, adm.postAPI(openPath, "application/json", strings.NewReader(`{"theme":"unknown"}`)), http.StatusUnprocessableEntity)
-	expectStatus(t, adm.postRaw(openPath, form), http.StatusForbidden)
+	adm.expectCSRFRefused(openPath, form)
 	expectStatus(t, env.loggedIn(chief).postForm(openPath, form), http.StatusForbidden)
 	expectStatus(t, browser.get("/admin/login"), http.StatusOK)
 	expectStatus(t, browser.postForm(openPath, form), http.StatusUnauthorized)

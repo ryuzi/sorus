@@ -523,7 +523,7 @@ func TestComments(t *testing.T) {
 	expectStatus(t, writer.postHX("/admin/articles/"+id+"/comments", url.Values{"content": {strings.Repeat("長", maxCommentRunes+1)}}), http.StatusUnprocessableEntity)
 	expectStatus(t, writer.postHX("/admin/articles/nonexistent/comments", url.Values{"content": {"x"}}), http.StatusNotFound)
 	expectStatus(t, writer.getHX("/admin/articles/nonexistent/comments"), http.StatusNotFound)
-	expectStatus(t, writer.postRaw("/admin/articles/"+id+"/comments", url.Values{"content": {"CSRFなし"}}), http.StatusForbidden)
+	writer.expectCSRFRefused("/admin/articles/"+id+"/comments", url.Values{"content": {"CSRFなし"}})
 	if res := env.newClient().getHX("/admin/articles/" + id + "/comments"); res.StatusCode == http.StatusOK {
 		t.Fatal("anonymous user can read comments")
 	}

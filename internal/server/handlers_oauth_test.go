@@ -248,11 +248,11 @@ func TestOAuthAuthorizationCodeFlowEndToEnd(t *testing.T) {
 	bad := cloneValues(form)
 	bad.Set("_csrf", "forged")
 	bad.Set("decision", "allow")
-	expectStatus(t, browser.postRaw(OAuthAuthorizePath, bad), http.StatusForbidden)
+	browser.expectCSRFRefused(OAuthAuthorizePath, bad)
 	noToken := cloneValues(form)
 	noToken.Del("_csrf")
 	noToken.Set("decision", "allow")
-	expectStatus(t, browser.postRaw(OAuthAuthorizePath, noToken), http.StatusForbidden)
+	browser.expectCSRFRefused(OAuthAuthorizePath, noToken)
 
 	// 「許可しない」はリダイレクト先へ access_denied を返す。
 	deny := cloneValues(form)
