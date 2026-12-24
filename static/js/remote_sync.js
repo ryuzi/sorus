@@ -173,6 +173,7 @@
     if (data) updateDirtyArticles(data.dirty_articles);
   }
   function pushSettings(choices) {
+    window.cmsClearReflectErrors();
     pushButton.disabled = true;
     pushButton.textContent = pushButton.getAttribute('data-running-label') || pushLabel;
     if (pushResult) pushResult.hidden = true;
@@ -184,12 +185,12 @@
       if (choices && choices.some(function (choice) { return choice.keep; }) && window.location.pathname.indexOf('/admin/settings/') === 0 &&
           !document.querySelector('form[data-dirty-guard][data-sorus-dirty="1"]')) {
         // 公開サーバーの内容を選んだ項目が、設定の画面に前の値のまま残らないよう、開き直す。
-        reopenWith(done, pending ? 'error' : 'success');
+        reopenWith(done, pending ? 'reflect-error' : 'success');
         return;
       }
       updatePushState(data);
       showPushResult(done, pending);
-      toast(done, pending ? 'error' : 'success');
+      toast(done, pending ? 'reflect-error' : 'success');
     }).catch(function (err) {
       updatePushState(err.data);
       if (err.data && err.data.conflicts && err.data.conflicts.length) {
@@ -208,7 +209,7 @@
         });
         return;
       }
-      toast(err.message, 'error');
+      toast(err.message, 'reflect-error');
       showPushResult(err.message, true);
     }).then(function () {
       pushButton.disabled = false;
@@ -275,6 +276,7 @@
     var label = button.textContent;
     var revision = isRevision(button);
     var leaving = false;
+    window.cmsClearReflectErrors();
     button.disabled = true;
     button.textContent = T(action === 'publish' ? 'js_sending' : 'js_submitting');
     var body = new URLSearchParams();
@@ -312,7 +314,7 @@
     }).catch(function (err) {
       if (next) {
         leaving = true;
-        reopenWith(err.message, 'error', next);
+        reopenWith(err.message, 'reflect-error', next);
         return;
       }
       var d = err.data || {};
@@ -328,7 +330,7 @@
           }
         });
       }
-      toast(err.message, 'error');
+      toast(err.message, 'reflect-error');
     }).then(function () {
       if (leaving) return;
       button.disabled = false;
@@ -667,7 +669,7 @@
         if (st.running) {
           bulkTimer = setTimeout(pollBulk, 1500);
         } else if (st.started) {
-          toast(bulkResultText(st), st.outcome === 'ok' ? 'success' : 'error');
+          toast(bulkResultText(st), st.outcome === 'ok' ? 'success' : 'reflect-error');
         }
       }).catch(function (err) {
         bulkText.textContent = T('js_bulk_status_failed') + ' ' + err.message;
@@ -679,11 +681,12 @@
       window.sorusConfirmFor(bulkStart).then(function (ok) {
         if (!ok || bulkStart.disabled) return;
         bulkStart.disabled = true;
+        window.cmsClearReflectErrors();
         request('POST', '/admin/remote/bulk-sync').then(function (st) {
           showBulk(st);
           bulkTimer = setTimeout(pollBulk, 1000);
         }).catch(function (err) {
-          toast(err.message || T('js_bulk_start_failed'), 'error');
+          toast(err.message || T('js_bulk_start_failed'), 'reflect-error');
           bulkStart.disabled = !bulkActive;
         });
       });
