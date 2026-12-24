@@ -20,7 +20,7 @@ import (
 	"sorus/internal/social"
 )
 
-// 「公開サーバーへ反映する」（共通バナーの1つのボタン）の PC 側。この PC で変えた設定・カテゴリと画像の説明だけを、公開サーバーと最後に
+// 「公開サーバーへ反映する」（共通バナーの1つのボタンと、保存した直後の自動の反映）の PC 側。この PC で変えた設定・カテゴリと画像の説明だけを、公開サーバーと最後に
 // そろった値を添えて送る（remote_settings.go の pendingRemoteChanges）。どちらの内容にするかを決められない項目があれば、公開サーバーは何も変えずに重なりを返し、
 // 画面（layout.html の #settings-conflict-modal）で項目ごとに選んでもらって送り直す。
 
@@ -53,7 +53,19 @@ type settingsPushResult struct {
 //
 // 送る前に失敗したときは何も送らずに伝え、送った後に失敗したときは、何も変わっていないか、反映されたかどうか分からないかを伝える
 // （もう一度押しても、同じ変更を送るだけ）。
+//
+// 途中で別の画面へ移っても（要求が取り消されても）、最後まで送る。続けて保存したときも1つずつ送る（前の反映で記録が進む前に次を送ると、
+// 自分の変更どうしが重なりになる）。
 func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
+	c.SetRequest(c.Request().WithContext(context.WithoutCancel(c.Request().Context())))
+	s.remotePushes.Add(1)
+	defer s.remotePushes.Add(-1)
+	s.remotePushMu.Lock()
+	defer s.remotePushMu.Unlock()
+	// 前の反映と、大きな独自テーマの送信を待っても結果を返せるよう、応答の書き込みの期限を延ばす。
+	if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteThemePushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
+	}
 	lang := string(language(c))
 	cfg, err := s.requireRemote(lang, auth.CanPublish, "remote_action_push")
 	if err != nil {
@@ -158,10 +170,6 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, pending re
 		settings.Images[item.key] = img
 	}
 	if settings.ThemePackage != nil {
-		// 独自テーマのファイルを送ると大きな要求を待つため、応答の書き込みの期限を延ばす。
-		if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteThemePushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
-		}
 		client = remoteThemeHTTPClient()
 	}
 
