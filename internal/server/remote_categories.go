@@ -268,13 +268,11 @@ func takeCategories(ctx context.Context, q dbConn, incoming []SyncCategory, reco
 		_, recorded := records[c.UID]
 		return canPush && recorded && !exists[c.UID] // この PC で消して、まだ反映していない。
 	})
-	var created []string
 	for i, link := range linkCategories(local, incoming) {
 		theirs := incoming[i]
 		if link < 0 {
 			edits = append(edits, categoryEdit{to: theirs, public: theirs})
 			records[theirs.UID] = categoryFieldValues(theirs)
-			created = append(created, theirs.UID)
 			continue
 		}
 		e := &edits[link]
@@ -298,38 +296,7 @@ func takeCategories(ctx context.Context, q dbConn, incoming []SyncCategory, reco
 	if err != nil {
 		return err
 	}
-	if err := renameStructureCategories(ctx, q, renames); err != nil {
-		return err
-	}
-	for _, uid := range created {
-		if err := restoreCategoryArticles(ctx, q, uid); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// restoreCategoryArticles は、この PC で消したカテゴリ uid が公開サーバーのとおりに戻ったとき、消したときに未分類へ移した記事を戻す。
-// 移した後に変えていない記事だけが分かる（カテゴリを戻すと、最後に送った・受け取った版と同じになる）。
-func restoreCategoryArticles(ctx context.Context, q dbConn, uid string) error {
-	res, err := q.ExecContext(ctx, `DELETE FROM deleted_categories WHERE uid = ?`, uid)
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return err
-	}
-	moved, err := movedArticles(ctx, q, []string{uid}, nil)
-	if err != nil || len(moved) == 0 {
-		return err
-	}
-	raw, err := json.Marshal(moved)
-	if err != nil {
-		return err
-	}
-	_, err = q.ExecContext(ctx, `UPDATE articles SET category_id = (SELECT id FROM categories WHERE uid = ?), version = version + 1
-		FROM json_each(?) j WHERE articles.id = json_extract(j.value, '$.id') AND articles.remote_fingerprint = json_extract(j.value, '$.from')`, uid, string(raw))
-	return err
+	return renameStructureCategories(ctx, q, renames)
 }
 
 // dropDeletedCategory は、公開サーバーで消したカテゴリ uid をこの PC からも消し、公開サーバーにあった記事とゴミ箱の記事を未分類へ

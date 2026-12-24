@@ -83,8 +83,6 @@ type conflictCheck struct {
 // apply は PC の変更を書いてよければ true を返す。at は公開サーバーの今の値（Key・Value・Set）、same は PC の値と同じか、moved は PC が
 // 最後にそろえた後に公開サーバーでも変わったか（最後にそろった値が分からなければ true）。利用者が選んだ結果があれば、そのとき見た値の
 // ままであることを確かめて従う。選んでいる間に変わっていれば、もう一度尋ねる。
-//
-// 秘密の値は返さず、設定してあるか（Set）だけを伝える。
 func (k *conflictCheck) apply(at SyncConflict, same, moved bool) bool {
 	at.Seen = k.s.settingToken(at.Key, at.Value, at.Set)
 	choice, chosen := k.choices[at.Key]
@@ -95,9 +93,6 @@ func (k *conflictCheck) apply(at SyncConflict, same, moved bool) bool {
 			return false
 		}
 	case chosen || moved:
-		if item, _ := siteSettingFor(at.Key); item.secret {
-			at.Value = ""
-		}
 		k.found = append(k.found, at)
 		return false
 	}

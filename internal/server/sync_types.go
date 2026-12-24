@@ -631,7 +631,7 @@ type SyncConflict struct {
 	// Key は重なった項目。設定は settings のキー、カテゴリと画像の項目は <category か media>:<ID>:<項目>、消去は
 	// <category か media>:<ID>:deleted（conflictKey）。
 	Key string `json:"key"`
-	// Value は公開サーバーの今の値。秘密の値には入れない。
+	// Value は公開サーバーの今の値。
 	Value string `json:"value,omitempty"`
 	// Set は、公開サーバーに内容があるか（秘密の値を設定してあるか・カテゴリや画像が残っているかを、Value を見ずに伝える）。
 	Set bool `json:"set"`
