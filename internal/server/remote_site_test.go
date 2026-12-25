@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
@@ -272,6 +273,22 @@ func TestSiteIDIsStableAndNotASetting(t *testing.T) {
 	syncPC(t, e)
 	if got := e.local.server.getSetting(settingSiteID, ""); got == id {
 		t.Error("the PC took the server's site ID as its own")
+	}
+}
+
+// 公開一覧に出ない予約中の記事しか届けていない PC は、公開サーバーの ID を覚えていなくても、同じ公開サーバーを別のものと取り違えない
+// （届いている予約を、届いていないことにしない）。
+func TestScheduledArticlesDoNotLookLikeAnotherServer(t *testing.T) {
+	t.Parallel()
+	e := newPCUXEnv(t, "desk", auth.RoleEditor)
+	at := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
+	newLivePairWith(t, e, article.Article{ID: "scheduled", Title: "予約", Slug: "scheduled", ContentMarkdown: "本文", AuthorID: chief.ID,
+		Status: article.StatusPublished, PublishedAt: &at})
+	seedArticle(t, e.remote.db, article.Article{Title: "ほかの人の記事", Slug: "other", ContentMarkdown: "本文", Status: article.StatusPublished})
+	want := e.local.mustGetArticle("scheduled").RemoteFingerprint
+	syncPC(t, e)
+	if got := e.local.mustGetArticle("scheduled").RemoteFingerprint; got != want {
+		t.Errorf("baseline after the first sync = %q, want %q", got, want)
 	}
 }
 

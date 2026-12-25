@@ -29,8 +29,9 @@ const (
 // forgetOtherSite は、公開サーバー cfg の ID siteID が、同期の基準をそろえた公開サーバーのものでなければ、前の公開サーバーの記録をすべて
 // つないだばかりの状態に戻し、other を返す。記事そのものは変えない。応答から何かを取り込む・消す前に呼ぶ。
 //
-// rawListed は公開一覧の記事の ID（articleIDList。まだ読んでいなければ空）。ID を覚えていない PC に基準があるとき、公開中の記事が1件も
-// 一覧に無ければ、別の公開サーバーの基準とみなす。1件でもあれば同じ公開サーバーとみなし、送っていない変更の比べ先を残す。
+// rawListed は公開一覧の記事の ID（articleIDList。まだ読んでいなければ空）。ID を覚えていない PC に基準があるとき、読者に見えている記事が
+// 1件も一覧に無ければ、別の公開サーバーの基準とみなす（予約中の記事は一覧に出ないため、比べない）。1件でもあれば同じ公開サーバーとみなし、
+// 送っていない変更の比べ先を残す。
 func (s *Server) forgetOtherSite(ctx context.Context, cfg remoteConfig, siteID, rawListed string) (other bool, err error) {
 	last := s.getSetting(remoteSettingSiteID, "")
 	if siteID == "" || siteID == last || last == "" && rawListed == "" {
@@ -39,9 +40,9 @@ func (s *Server) forgetOtherSite(ctx context.Context, cfg remoteConfig, siteID, 
 	err = s.whileConnected(cfg, func() error {
 		err := s.immediateTx(ctx, func(tx *sqlx.Conn) error {
 			if last == "" {
-				if err := tx.GetContext(ctx, &other, `SELECT EXISTS (SELECT 1 FROM articles WHERE status = ?1 AND remote_fingerprint != '')
-					AND NOT EXISTS (SELECT 1 FROM articles WHERE status = ?1 AND remote_fingerprint != '' AND id IN (SELECT value FROM json_each(?2)))`,
-					article.StatusPublished, rawListed); err != nil {
+				if err := tx.GetContext(ctx, &other, `WITH based AS (SELECT a.id FROM articles a WHERE `+article.VisibleCondition+` AND a.remote_fingerprint != '')
+					SELECT EXISTS (SELECT 1 FROM based) AND NOT EXISTS (SELECT 1 FROM based WHERE id IN (SELECT value FROM json_each(?)))`,
+					article.StatusPublished, s.now().UTC(), rawListed); err != nil {
 					return err
 				}
 			} else if err := tx.GetContext(ctx, &other, `SELECT EXISTS (SELECT 1 FROM settings WHERE key = ? AND value = ?)`,
