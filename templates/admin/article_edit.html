@@ -11,7 +11,6 @@
 {{/* $resend: この PC の記事を公開サーバーへ送り直せる。$choice: 公開サーバーに届いていない記事について、利用者が選ぶこと（remoteChoice）。 */}}
 {{$resend := and $dirty.ID (not $dirty.RemoteAction) (eq $dirty.Op "publish") $canResolveRemote}}
 {{$choice := $dirty.Choice}}{{$reason := $dirty.Reason $.Lang}}
-{{if and $resend (eq $d.RemoteOpenStatus "conflict")}}{{$choice = "version"}}{{$reason = $.T "remote_dirty_article_conflict"}}{{end}}
 {{$reviewTakeDown := and $dirty.ID (eq $dirty.Op "unpublish") (not $dirty.RemoteAction) $canResolveRemote}}
 <div class="mx-auto max-w-7xl px-4 py-6{{if not $noSave}} pb-28 lg:pb-6{{end}}">
   {{if eq $d.RemoteOpenStatus "checked_out"}}
@@ -63,10 +62,7 @@
     <p class="mt-1 text-sm" data-remote-article-reason{{if not $reason}} hidden{{end}}>{{$reason}}</p>
     {{if or $resend $reviewTakeDown}}
     <div data-remote-choice="version"{{if ne $choice "version"}} hidden{{end}}>
-      <div class="mt-3 flex flex-wrap gap-2">
-        {{if $resend}}<button type="button" id="remote-resend-button" data-remote-resend="{{$d.Form.ID}}" class="btn btn-primary btn-sm">{{$.T "remote_resend_button"}}</button>
-        {{else}}<button type="button" data-remote-review-takedown="{{$d.Form.ID}}" class="btn btn-primary btn-sm">{{$.T "remote_dirty_review_takedown"}}</button>{{end}}
-      </div>
+      <button type="button" data-remote-review="{{$d.Form.ID}}" data-remote-review-action="{{if $resend}}publish{{else}}review-takedown{{end}}" class="btn btn-primary btn-sm mt-3">{{$.T "remote_dirty_review"}}</button>
     </div>
     {{end}}
     {{if and $alsoRemote (or (eq $st "published") (eq $st "scheduled"))}}

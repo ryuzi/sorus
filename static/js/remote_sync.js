@@ -50,8 +50,8 @@
     });
   }
 
-  // ensureSaved は、編集画面で「公開サーバーへ提出」「公開サーバーへ送り直す」を押したとき、未保存の変更があれば
-  // 裏で自動的にローカル保存（editor.js の sorusEnsureSaved）してから送る。「保存し忘れで古い原稿を送る」事故を防ぐ。
+  // ensureSaved は、編集画面で「公開サーバーへ提出」「公開サーバーとの違いを確認する」を押したとき、未保存の変更があれば
+  // 裏で自動的にローカル保存（editor.js の sorusEnsureSaved）してから送る・比べる。「保存し忘れで古い原稿を送る」事故を防ぐ。
   function ensureSaved() {
     if (typeof window.sorusEnsureSaved === 'function') return window.sorusEnsureSaved();
     return Promise.resolve(true);
@@ -341,8 +341,8 @@
     });
   }
 
-  // --- 記事エディタ: 公開サーバーへ提出（書き手）・送り直す（編集者） ---
-  // action は 'submit'（書き手の下書きの提出）か 'publish'（この PC で公開中の記事を公開サーバーへ送り直す）。
+  // --- 記事エディタ: 公開サーバーへ提出（書き手）・この PC の内容で上書き（編集者） ---
+  // action は 'submit'（書き手の下書きの提出）か 'publish'（違いの画面で選んだ、この PC で公開中の記事の内容を送る）。
   // 公開サーバーの記事が、この PC で最後に送った・取り込んだ後に変わっていたら（409・code: conflict）、違いの画面
   // （#remote-conflict-modal）で「サーバー版を取り込む」か「この PC の内容で上書き」（server_updated_at を base_updated_at に
   // 付けて同じ操作を送り直す）を選ぶ。ほかの人が PC で編集中（code: checked_out）なら、確かめてから force=1 で引き継ぐ。
@@ -560,18 +560,22 @@
     checkRemoteUpdate(false);
   }
 
-  var reviewTakeDown = document.querySelector('[data-remote-review-takedown]');
-  if (reviewTakeDown) {
-    reviewTakeDown.addEventListener('click', function () {
-      var id = reviewTakeDown.getAttribute('data-remote-review-takedown');
-      reviewTakeDown.disabled = true;
-      // Without a baseline, pull-latest returns a comparison without changing the local article.
-      request('POST', pullLatestURL(id)).then(function (data) {
-        toast(data.message || T('js_remote_no_differences'), 'success');
+  // 「公開サーバーとの違いを確認する」（届いていない記事の知らせ）。違いの画面を開くだけで、何も送らない（基準を付けない pull-latest は、
+  // どちらの記事も変えずに違いを返す）。どちらの内容にするかは、違いの画面で選ぶ。
+  var review = document.querySelector('[data-remote-review]');
+  if (review) {
+    review.addEventListener('click', function () {
+      var id = review.getAttribute('data-remote-review');
+      review.disabled = true;
+      ensureSaved().then(function (saved) {
+        if (!saved) return;
+        return request('POST', pullLatestURL(id)).then(function (data) {
+          toast(data.message || T('js_remote_no_differences'), 'success');
+        });
       }).catch(function (err) {
-        if (err.data && err.data.code === 'conflict') showConflict(reviewTakeDown, id, 'review-takedown', err.data);
+        if (err.data && err.data.code === 'conflict') showConflict(review, id, review.getAttribute('data-remote-review-action'), err.data);
         else toast(err.message, 'error');
-      }).then(function () { reviewTakeDown.disabled = false; });
+      }).then(function () { review.disabled = false; });
     });
   }
 
@@ -588,14 +592,6 @@
           if (!saved || submit.disabled) return;
           sendArticle(submit, submit.getAttribute('data-remote-submit'), 'submit', {});
         });
-      });
-      return;
-    }
-    var resend = e.target.closest('[data-remote-resend]');
-    if (resend && !resend.disabled && resend.getAttribute('data-remote-resend')) {
-      ensureSaved().then(function (saved) {
-        if (!saved || resend.disabled) return;
-        sendArticle(resend, resend.getAttribute('data-remote-resend'), 'publish', {});
       });
     }
   });

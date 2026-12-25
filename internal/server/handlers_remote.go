@@ -112,7 +112,7 @@ func (s *Server) registerRemoteRoutes(authed *echo.Group) {
 	authed.POST("/remote/tokens/:jti/revoke", s.handleRemoteRevoke, adminOnly)
 	authed.POST("/remote/articles/:id/submit", s.handleRemoteSubmit, authorOnly)
 	authed.POST("/remote/articles/:id/release-checkout", s.handleRemoteReleaseCheckout, editorOnly)
-	// 編集者がこの PC で公開中の記事を公開サーバーへ送り直す（公開サーバーで変わっていたときの違いの画面からも）。
+	// 編集者が、この PC で公開中の記事の内容で公開サーバーを上書きする（公開サーバーで変わっていたときの違いの画面から）。
 	authed.POST("/remote/articles/:id/publish", s.handleRemotePublishArticle, editorOnly)
 	authed.GET("/remote/pending", s.handleRemotePending, editorOnly)
 	authed.GET("/remote/published", s.handleRemotePublished, authorOnly)
@@ -854,7 +854,7 @@ func init() { registerFlash(flashRemoteScheduled, flashRemoteScheduleFailed, fla
 // remotePublishFlash は、この PC で公開・予約した記事を公開サーバーへ公開し、結果を知らせる通知のキーを返す（remote_published・
 // remote_publish_failed、予約なら flashRemoteScheduled・flashRemoteScheduleFailed。添付資料だけを送れなかったときは
 // remote_published_attachments_failed）。この PC が最後に送った後に公開サーバーで記事が変わっていたら、上書きせずに
-// remote_publish_conflict（編集画面の「公開サーバーへ送り直す」から違いを確かめて選ぶ）を返す。
+// remote_publish_conflict（編集画面の「公開サーバーとの違いを確認する」から選ぶ）を返す。
 func (s *Server) remotePublishFlash(c echo.Context, a *article.Article) string {
 	scheduled := article.IsScheduled(a, s.now())
 	out, err := s.publishRemoteArticle(c, a)

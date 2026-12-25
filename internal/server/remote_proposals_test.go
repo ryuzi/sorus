@@ -215,13 +215,13 @@ func TestRemoteProposalKeepsEditedPCCopy(t *testing.T) {
 		t.Errorf("PC history got the publish server's version: %+v", revs)
 	}
 
-	// 1件の保存: この PC には保存するが、公開サーバーへは送らず、編集画面に「公開サーバーへ送り直す」を出す。
+	// 1件の保存: この PC には保存するが、公開サーバーへは送らず、編集画面に「公開サーバーとの違いを確認する」を出す。
 	save := articleFormFor("公開中の記事", id, "publish")
 	save.Set("content_markdown", "一\n二\n三")
 	save.Set("category_id", strconv.FormatInt(newsID, 10))
 	edit := expectRedirect(t, ed.postForm("/admin/articles/"+id, save), "/admin/articles/"+id+"/edit?flash="+flashRemotePublishConflict)
 	page := ed.get(edit)
-	expectContains(t, page.Body, "公開サーバーへは送っていません", `data-remote-resend="`+id+`"`, "公開サーバーへ送り直す",
+	expectContains(t, page.Body, "公開サーバーへは送っていません", `data-remote-review="`+id+`"`, "公開サーバーとの違いを確認する",
 		`id="remote-conflict-modal"`, "この PC の内容で上書き", "サーバー版を取り込む", "js/remote_sync.js")
 	if ra := e.remote.getArticle(id); ra.ContentMarkdown != "一\nAI の二\n三" || ra.CategoryID != remoteCategory {
 		t.Errorf("save overwrote the publish server: %+v", ra)

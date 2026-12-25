@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -488,7 +489,7 @@ func TestOpeningChangedArticleShowsOneChoice(t *testing.T) {
 	for _, step := range []string{"before sending", "after the button was pressed"} {
 		body := adm.get("/admin/articles/" + id + "/edit").Body
 		warning := articleWarning(t, body)
-		if got := choicesIn(t, warning); !strings.Contains(warning, "公開サーバー側で変更されています。") || !slices.Equal(got, []string{"公開サーバーへ送り直す"}) {
+		if got := choicesIn(t, warning); !strings.Contains(warning, "公開サーバー側で変更されています。") || !slices.Equal(got, []string{"公開サーバーとの違いを確認する"}) {
 			t.Errorf("%s: choices = %q in %s", step, got, warning)
 		}
 		expectContains(t, body, `id="remote-conflict-modal"`, "この PC の内容で上書き", "サーバー版を取り込む")
@@ -497,5 +498,80 @@ func TestOpeningChangedArticleShowsOneChoice(t *testing.T) {
 	}
 	if got := e.remote.mustGetArticle(id).ContentMarkdown; got != "公開サーバーで直した本文" {
 		t.Errorf("the button overwrote the publish server: %q", got)
+	}
+}
+
+// pushButtonShown は、画面 body のバナーに「公開サーバーへ反映する」が見えているか。
+func pushButtonShown(body string) bool {
+	_, button, found := strings.Cut(body, `id="remote-push-settings"`)
+	tag, _, _ := strings.Cut(button, ">")
+	return found && !strings.Contains(tag, " hidden")
+}
+
+// 利用者がどちらの内容にするかを選ぶ記事だけが残っているときは、押しても届かないので、バナーに「公開サーバーへ反映する」を出さない（件数・題名・
+// 記事へのリンクは残す）。ふつうに送れる記事が1件でもあれば出す。どちらの内容を選んでも、選んだ記事は未反映から消える。
+func TestBannerOffersSendingOnlyWhenSomethingCanBeSent(t *testing.T) {
+	t.Parallel()
+	for _, mixed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "only an article to choose", true: "with an article to send"}[mixed], func(t *testing.T) {
+			t.Parallel()
+			e, adm := newCategoryEnv(t)
+			id := savePCArticle(t, e, adm, "", "両方で直した記事", "both", "uncategorized", "publish")
+			syncPC(t, e)
+			bumpRemote(t, e, id, "公開サーバーで直した題名", "公開サーバーで直した本文")
+			touchArticle(t, e, id, "この PC で直した本文")
+			count := 1
+			if mixed {
+				publishedArticle(t, e.local, "ふつうに送れる記事", "plain")
+				count = 2
+			}
+			edit := "/admin/articles/" + id + "/edit"
+			check := func(step string, count int, button bool) {
+				t.Helper()
+				for _, path := range []string{edit, "/admin", "/admin/articles?status=published"} {
+					body := adm.get(path).Body
+					banner := between(t, body, `id="remote-dirty-banner"`, `<main>`)
+					expectContains(t, banner, fmt.Sprintf("%d 件が未反映（両方で直した記事）", count), `href="`+edit+`"`)
+					if got := pushButtonShown(body); got != button {
+						t.Errorf("%s: %s: the button is shown = %t, want %t", step, path, got, button)
+					}
+				}
+				var st sendingState
+				expectStatus(t, adm.getJSON(testPushPath, &st), http.StatusOK)
+				if got := st.DirtyArticles; got.Count != count || got.Retryable != button || got.Articles[id].Choice != remoteChoiceVersion {
+					t.Errorf("%s: status = %+v, want the same as the banner", step, got)
+				}
+			}
+			check("opened the changed article", count, mixed)
+			if mixed {
+				expectStatus(t, pressPushButton(t, adm), http.StatusOK)
+				if st := waitSending(t, adm); st.Failed {
+					t.Errorf("sending = %+v, want only the other article to be sent", st)
+				}
+				check("sent the other article", 1, false)
+			}
+			if got := e.remote.mustGetArticle(id).ContentMarkdown; got != "公開サーバーで直した本文" {
+				t.Fatalf("the publish server was overwritten without asking: %q", got)
+			}
+
+			// 違いを見比べる画面は、公開サーバーの内容を読むだけで、どちらも変えない。
+			var diff remoteConflictView
+			pull := "/admin/remote/pending/" + id + "/pull-latest"
+			expectStatus(t, adm.postJSON(pull, nil, &diff), http.StatusConflict)
+			shown := url.Values{"base_updated_at": {diff.ServerUpdatedAt.Format(time.RFC3339Nano)}, "base_fingerprint": {diff.ServerFingerprint}}
+			if mixed {
+				expectStatus(t, adm.postJSON("/admin/remote/articles/"+id+"/publish", shown, nil), http.StatusOK)
+			} else {
+				expectStatus(t, adm.postJSON(pull, shown, nil), http.StatusOK)
+			}
+			body := adm.get(edit).Body // 選んだ後に、画面を開き直す（remote_sync.js）。
+			expectNotContains(t, body, `id="remote-article-warning"`)
+			if left := e.local.server.getSetting(remoteSettingDirtyArticles, ""); bannerShown(body) || left != "" {
+				t.Errorf("the chosen article is still counted: %s", left)
+			}
+			if pc, server := e.local.mustGetArticle(id).ContentMarkdown, e.remote.mustGetArticle(id).ContentMarkdown; pc != server {
+				t.Errorf("the PC has %q and the publish server has %q", pc, server)
+			}
+		})
 	}
 }

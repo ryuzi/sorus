@@ -235,28 +235,27 @@ func TestRemoteDirtyArticleConflictSkippedUntilManualResend(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
-	fail, calls := remoteArticleFailureProxy(t, env, SyncActionPublishArticle, http.StatusConflict, SyncConflictCode)
+	_, calls := remoteArticleFailureProxy(t, env, SyncActionPublishArticle, http.StatusConflict, SyncConflictCode)
 	adm := env.local.loggedIn(admin)
 	id := publishForTakeDown(t, env, adm, "dirty-conflict")
-	fail.Store(true)
+	at := bumpRemote(t, env, id, "公開サーバーで直した題名", "公開サーバーで直した本文")
 	form := articleFormFor("変更した記事", "dirty-conflict", "publish")
 	loc := expectRedirect(t, adm.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
 	expectFlash(t, loc, "remote_publish_conflict")
 	page := adm.get("/admin/articles/" + id + "/edit")
-	if warning := articleWarning(t, page.Body); !strings.Contains(warning, "公開サーバー側で変更されています。") || !slices.Equal(choicesIn(t, warning), []string{"公開サーバーへ送り直す"}) {
+	if warning := articleWarning(t, page.Body); !strings.Contains(warning, "公開サーバー側で変更されています。") || !slices.Equal(choicesIn(t, warning), []string{"公開サーバーとの違いを確認する"}) {
 		t.Errorf("warning in the editor = %s", warning)
 	}
 	before := calls.Load()
-	fail.Store(false)
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
 	if got := calls.Load(); got != before {
 		t.Fatalf("bulk push retried a conflict: calls = %d, want %d", got, before)
 	}
-	if got := env.remote.mustGetArticle(id).Title; got != "取り下げの確認" {
+	if got := env.remote.mustGetArticle(id).Title; got != "公開サーバーで直した題名" {
 		t.Fatalf("bulk push overwrote the remote article: %q", got)
 	}
 	expectContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, "変更した記事")
-	expectStatus(t, adm.postJSON("/admin/remote/articles/"+id+"/publish", nil, nil), http.StatusOK)
+	expectStatus(t, adm.postJSON("/admin/remote/articles/"+id+"/publish", url.Values{"base_updated_at": {at.Format(time.RFC3339Nano)}}, nil), http.StatusOK)
 	expectNotContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`)
 }
 

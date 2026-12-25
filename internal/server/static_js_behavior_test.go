@@ -566,6 +566,31 @@ async function followSendScenario() {
   assert.ok(p.byID["remote-send"].hidden && !p.byID["remote-push-settings"].disabled);
 }
 
+// ---- remote_sync.js: 公開サーバーとの違いを確認する ----
+// ボタンは、公開サーバーの内容を読んで違いの画面を開くだけで、記事を送らない（送るのは、違いの画面で上書きを選んだとき）。
+async function reviewDifferenceScenario() {
+  for (const action of ["publish", "review-takedown"]) {
+    const review = new El("button"), modal = new El("dialog"), parts = {}, asked = [];
+    review.setAttribute("data-remote-review", "a1");
+    review.setAttribute("data-remote-review-action", action);
+    modal.querySelector = (sel) => (parts[sel] = parts[sel] || Object.assign(new El("button"), { cloneNode() { return this; }, replaceWith() {}, classList: { toggle() {} } }));
+    modal.showModal = () => { modal.open = true; };
+    const ctx = newContext({
+      document: { getElementById: (id) => (id === "remote-conflict-modal" ? modal : null), querySelectorAll: () => [], addEventListener() {},
+        querySelector: (sel) => (sel === "[data-remote-review]" ? review : null) },
+      location: { pathname: "/admin/articles/a1/edit" }, cmsClearReflectErrors() {},
+      sorus: { el: () => new El("span"), fmtDate: String, toast: (m) => assert.fail(m), remoteDirty: { add() {}, clear() {} }, diffTable() {},
+        postJSON: (url) => { asked.push(url); return Promise.resolve({ ok: false, status: 409, data: { code: "conflict", message: "変わっています", rows: [] } }); } },
+    });
+    load(ctx, "remote_sync.js");
+    review.listeners.click.forEach((fn) => fn());
+    await tick();
+    assert.deepStrictEqual(asked, ["/admin/remote/pending/a1/pull-latest"], "it must only read the publish server");
+    assert.ok(modal.open && !review.disabled);
+    assert.strictEqual(!!parts["[data-remote-conflict-overwrite]"].hidden, action !== "publish");
+  }
+}
+
 // ---- admin.js: モーダルを開いている間の通知 ----
 // モーダルの外は inert で幕の下になるため、通知の入れ物はいちばん手前に開いたモーダルの中にいなければ、押せず読み上げられない。
 async function toastModalScenario() {
@@ -800,7 +825,7 @@ async function autoSendScenario() {
   assert.deepStrictEqual(s.shown(), ["2枚目を保存しました。公開サーバーへ反映しました"]);
 }
 
-const scenarios = { autoSend: autoSendScenario, search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario, reflectErrors: reflectErrorsScenario, followSend: followSendScenario, toastModal: toastModalScenario };
+const scenarios = { autoSend: autoSendScenario, search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario, reflectErrors: reflectErrorsScenario, followSend: followSendScenario, reviewDifference: reviewDifferenceScenario, toastModal: toastModalScenario };
 scenarios[scenario]().then(() => console.log("ok " + scenario), (e) => { console.error(e && e.stack || e); process.exit(1); });
 `
 
@@ -874,6 +899,12 @@ func TestStaticJSBehaviorReflectErrorsClearOnRetry(t *testing.T) {
 func TestStaticJSBehaviorFollowSend(t *testing.T) {
 	t.Parallel()
 	runStaticJS(t, "followSend", "")
+}
+
+// 食い違いの「公開サーバーとの違いを確認する」は、違いの画面を開くだけで、記事を送らない。
+func TestStaticJSBehaviorReviewDifference(t *testing.T) {
+	t.Parallel()
+	runStaticJS(t, "reviewDifference", "")
 }
 
 // モーダルを開いている間も、通知は手前に出て押せる。閉じた後も残る。

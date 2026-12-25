@@ -29,7 +29,7 @@ func init() {
 }
 
 // flashRemotePublishConflict は、この PC で公開した記事を公開サーバーへ送ろうとしたが、この PC が最後に送った・取り込んだ後に
-// 公開サーバーで記事が変わっていたため送らなかったことを知らせる通知のキー。編集画面は「公開サーバーへ送り直す」を出し、押すと
+// 公開サーバーで記事が変わっていたため送らなかったことを知らせる通知のキー。編集画面は「公開サーバーとの違いを確認する」を出し、
 // 違いの画面（remote_conflict_dialog）でどちらを残すかを選べる。
 const flashRemotePublishConflict = "remote_publish_conflict"
 
@@ -414,10 +414,9 @@ func (s *Server) releaseRemoteCheckout(c echo.Context, cfg remoteConfig, id stri
 	}
 }
 
-// handleRemotePublishArticle は、この PC で公開中・予約中の記事を公開サーバーへ送り直す（編集画面の「公開サーバーへ送り直す」と、
-// 違いの画面の「この PC の内容で上書き」）。添付資料・フォトギャラリーの画像も送る（sendRemoteArticle）。公開サーバーで記事が
-// 変わっていれば差分付きの 409（違いの画面で選ぶ）、ほかの人が編集中なら need_force 付きの 409 を返す。上書きを選んだときは、
-// ブラウザが違いの画面で見た公開サーバーの更新日時（base_updated_at）を送る。
+// handleRemotePublishArticle は、この PC で公開中・予約中の記事を公開サーバーへ送り直す（違いの画面の「この PC の内容で上書き」）。添付
+// 資料・フォトギャラリーの画像も送る（sendRemoteArticle）。ブラウザは、違いの画面で見た公開サーバーの更新日時（base_updated_at）を送る。
+// その後に公開サーバーで記事が変わっていれば差分付きの 409（違いの画面で選び直す）、ほかの人が編集中なら need_force 付きの 409 を返す。
 func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 	cfg, err := s.requireRemote(string(language(c)), auth.CanPublish, "remote_action_publish")
 	if err != nil {
