@@ -227,7 +227,7 @@ func TestRemoteJoinWithInviteCode(t *testing.T) {
 		"招待の発行と取り消しができます", expiryText(time.Unix(claims.ExpiresAt, 0), time.Now()), "data-remote-invites", `id="remote-invite-form"`, "招待コードを作る", "取り消す」",
 		"別の招待コードで参加し直す", InviteJoinHint[:len("SORUS の「設定」→「公開先」で「公開サーバーに接続する」を開き")])
 	expectNotContains(t, page.Body, cfg.Token, "古い形式", "remote-invite-legacy", "remote-connection-legacy", "公開サーバーに参加する")
-	// 参加したあとの最初の画面は、いまの接続・一括同期・招待に絞る。参加し直す・詳細設定・接続の解除は、最下部の閉じた
+	// 参加したあとの最初の画面は、いまの接続・招待に絞る。参加し直す・詳細設定・接続の解除は、最下部の閉じた
 	// 「接続・設定の管理」の中だけに置く。
 	manageAt := strings.Index(page.Body, `<details id="remote-manage" class="publish-manage">`)
 	if manageAt < 0 {
@@ -265,9 +265,8 @@ func TestRemoteInviteEmailName(t *testing.T) {
 		expectContains(t, res.Body, tc.message, `"field":"name"`)
 		expectNotContains(t, res.Body, "花子", "invite_code")
 	}
-	// 未記録の管理者トークンもまだ使っていない。
-	if n := env.remote.countRows("SELECT COUNT(*) FROM sync_tokens"); n != 0 {
-		t.Fatalf("invalid request reached the public server (%d tokens)", n)
+	if n := env.remote.countRows("SELECT COUNT(*) FROM sync_tokens WHERE issued_via = ?", TokenIssuedViaAPI); n != 0 {
+		t.Fatalf("issued %d invites for an invalid name", n)
 	}
 	form.Set("name", " @hanako ")
 	expectStatus(t, c.postJSON("/admin/remote/invites", form, nil), http.StatusOK)

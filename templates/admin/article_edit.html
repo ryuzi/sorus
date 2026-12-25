@@ -55,12 +55,12 @@
   {{if and $dirty.ID (or (ne $dirty.Op "save_draft") (not $dirty.Retryable))}}
   <section id="remote-article-warning" data-remote-article-warning="{{$d.Form.ID}}" class="notice notice-warn mb-4 p-4" role="status">
     <p class="font-semibold">{{$.T "remote_dirty_article_badge"}}</p>
-    <p class="mt-1 text-sm" data-remote-article-reason>{{$dirty.Reason $.Lang}}</p>
+    <p class="mt-1 text-sm" data-remote-article-reason{{if not ($dirty.Reason $.Lang)}} hidden{{end}}>{{$dirty.Reason $.Lang}}</p>
     {{if and $remoteCanResend $canResolveRemote}}
     <p class="mt-1 text-sm" data-remote-retry-conflict{{if not $remoteResend}} hidden{{end}}>{{$.T "remote_dirty_retry_conflict"}}</p>
     {{end}}
     <p class="mt-1 text-sm" data-remote-retry-instructions{{if not $dirty.Retryable}} hidden{{end}}>
-      {{if and $remoteCanResend $canResolveRemote}}{{$.T "remote_dirty_retry_edit_or_banner"}}{{else}}{{$.T "remote_dirty_retry_banner"}}{{end}}
+      {{if and $remoteCanResend $canResolveRemote (eq $st "published")}}{{$.T "remote_dirty_retry_edit_or_banner"}}{{else}}{{$.T "remote_dirty_retry_banner"}}{{end}}
     </p>
     {{if $reviewTakeDown}}
     <button type="button" class="btn btn-secondary btn-sm mt-2" data-remote-review-takedown="{{$d.Form.ID}}"{{if not $dirty.Conflict}} hidden{{end}}>{{$.T "remote_dirty_review_takedown"}}</button>

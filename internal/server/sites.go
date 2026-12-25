@@ -111,8 +111,8 @@ func SiteNameOf(db *sqlx.DB) (string, error) {
 	return name, err
 }
 
-// backgroundWork は、StopBackground・Shutdown が1か所で止める裏の仕事: 公開サーバーからの取り込み（startRemoteJob）・一括同期
-// （runRemoteBulkSync）・公開サイトの自動の確認（runAutoPublishHealth）・「公開したら知らせる URL」への知らせ（runSiteChangedHook）。
+// backgroundWork は、StopBackground・Shutdown が1か所で止める裏の仕事: 公開サーバーからの取り込み（startRemoteJob）・記事の送信
+// （startRemoteSend）・公開サイトの自動の確認（runAutoPublishHealth）・「公開したら知らせる URL」への知らせ（runSiteChangedHook）。
 // 仕事は enter で加わり、受け取った context で動き、終わったら leave する。止めるときは stop で取り消して、wait で終わりを待つ。
 type backgroundWork struct {
 	mu sync.Mutex
@@ -181,7 +181,7 @@ func (b *backgroundWork) wait(ctx context.Context) error {
 //     反映（「サイトに反映」を押したものを含む）は止めない。
 //   - 自動バックアップ・新しい版の確認（デスクトップモード）: 止め、作っている途中の自動バックアップが終わるのを待つ。
 //   - 公開サーバーからの取り込み・反映のあとの公開サイトの自動の確認など（backgroundWork）: 取り消し（ネットワークの応答を
-//     待たない）、終わるのを待つ。待ち行列の取り込みは始めない。一括同期は、送っている1件を送り終えたところで止まる。
+//     待たない）、終わるのを待つ。待ち行列の取り込みは始めない。記事の送信（startRemoteSend）は、送っている1件を送り終えたところで止まる。
 //
 // 待つのは ctx が終わるまでで、終わったら ctx のエラーを返す（止める指示はそのまま残る）。画面と API はそのまま
 // 応答し続ける（止めるのは Shutdown）。止めているあいだにもう一度呼んでも何もしない。呼んだあとは、

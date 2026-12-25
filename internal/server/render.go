@@ -301,6 +301,8 @@ type page struct {
 	// RemoteAutoSend は、画面で保存した変更を公開サーバーへ自動で反映するか。RemoteSending は、いま反映しているか（終わるまでバナーを隠す）。
 	RemoteAutoSend bool
 	RemoteSending  bool
+	// RemoteSend は、ボタンを押して始めた記事の送信の進み具合か、まだ見せていない結果（無ければ nil。remote_send.go）。
+	RemoteSend *remoteSendView
 	// MultilingualEnabled は公開コンテンツの多言語対応を有効にしているか（isMultilingualEnabled）。OFF なら管理画面の
 	// 翻訳・英語版の作成・言語の絞り込みなどを出さない（テンプレートは $.MultilingualEnabled で参照する）。
 	MultilingualEnabled bool
@@ -423,7 +425,7 @@ func (s *Server) layoutFavicon() (url, mimeType string) {
 
 // flashErrorKeys はエラー（赤）として表示する通知のキー。
 var flashErrorKeys = map[string]bool{
-	"remote_publish_failed": true, "remote_published_attachments_failed": true,
+	"remote_publish_failed": true, "remote_published_attachments_failed": true, flashRemoteScheduleFailed: true,
 	"publish_method_unavailable": true,
 }
 

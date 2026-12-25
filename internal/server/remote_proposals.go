@@ -234,7 +234,7 @@ func (s *Server) checkSynced(ctx context.Context, a *article.Article) error {
 	if err != nil {
 		return err
 	}
-	if a.RemoteFingerprint == "" || wire.fingerprint() != a.RemoteFingerprint {
+	if contentUnsent(wire.fingerprint(), a.RemoteFingerprint) {
 		return errLocalUnsent
 	}
 	return nil

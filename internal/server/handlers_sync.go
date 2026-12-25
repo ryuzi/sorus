@@ -628,6 +628,10 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 			return err
 		}
 	}
+	if publish && existing == nil && (req.BaseUpdatedAt != nil || req.BaseFingerprint != "") {
+		// PC が前に送った・受け取った記事が、ここで完全に削除されている。黙って作り直さず、もう一度公開するかを PC で選んでもらう。
+		return syncArticleNotFound()
+	}
 	a := &article.Article{ID: id, AuthorID: userID, LastEditedBy: userID}
 	var read *article.Article
 	expectedFP := req.BaseFingerprint
@@ -760,7 +764,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 			if a.PublishedAt == nil || a.PublishedAt.After(now) {
 				a.PublishedAt = &now
 			}
-			// PC での公開日時が過去なら、その日時にそろえる（一括同期で送った古い記事が新着として並ばないように）。
+			// PC での公開日時が過去なら、その日時にそろえる（つなぐ前に公開した古い記事が新着として並ばないように）。
 			// 未来の日時は即時公開の要求として扱わず（予約は schedule_article を使う）、今までどおりにする。
 			if in.PublishedAt != nil && !in.PublishedAt.IsZero() && !in.PublishedAt.After(now) {
 				t := in.PublishedAt.UTC()

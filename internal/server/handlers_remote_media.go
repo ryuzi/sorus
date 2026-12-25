@@ -195,8 +195,8 @@ func (s *Server) remoteMediaFor(ctx context.Context, tags []string, limit int) (
 
 // pushRemoteMedia は、remoteMediaFor の画像のうち公開サーバーに無いものを sync_media で登録する。まず記録だけを送り、公開サーバーに無いと
 // 言われた画像ファイルを、その記録とともに何回かに分けて送り直す（画像ファイルがそろっていれば、記録の送信で済む）。すでにある画像の説明は
-// 変えない。公開サーバーにあると確かめるたびに、onProgress（nil でもよい）にその累計を渡す。
-func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []string, limit int, onProgress func(done int)) (remoteMediaResult, error) {
+// 変えない。
+func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []string, limit int) (remoteMediaResult, error) {
 	var result remoteMediaResult
 	records, files, err := s.remoteMediaFor(ctx, tags, limit)
 	if err != nil {
@@ -231,9 +231,6 @@ func (s *Server) pushRemoteMedia(ctx context.Context, cfg remoteConfig, tags []s
 			if !slices.ContainsFunc(m.files(), func(name string) bool { return slices.Contains(out.Missing, name) }) {
 				result.Records++
 			}
-		}
-		if onProgress != nil {
-			onProgress(result.Records)
 		}
 		return &out, nil
 	}

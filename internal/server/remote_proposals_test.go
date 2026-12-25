@@ -74,6 +74,14 @@ func localRevisions(t *testing.T, e *remoteEnv, id string) []storedRevision {
 	return revs
 }
 
+// markCompared は、この PC が公開サーバーの公開済みの記事を、もうそろえ終えていることにする（画面を開いただけでは取り込み直さない）。
+func markCompared(t *testing.T, e *remoteEnv) {
+	t.Helper()
+	if err := upsertSetting(e.local.db, remoteSettingSiteID, e.remote.setting(settingSiteID)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // JavaScript を使わなくても、「届いた原稿」の一覧（案の概要だけ）から差分の画面を開き、CSRF トークン付きのフォームで公開サーバーの
 // 記事に反映・破棄できる。CSRF トークンが無い要求は断る。この PC に無い記事は、この PC には何も作らない。
 func TestRemoteProposalNoJSFormRoundTrip(t *testing.T) {
@@ -81,6 +89,7 @@ func TestRemoteProposalNoJSFormRoundTrip(t *testing.T) {
 	e := newPCUXEnv(t, "佐藤", auth.RoleEditor)
 	ed := e.local.loggedIn(chief)
 	const id = "remote-only"
+	markCompared(t, e)
 	seedArticle(t, e.remote.db, article.Article{ID: id, Title: "公開サーバーだけの記事", Slug: id, ContentMarkdown: "一\n二",
 		Status: article.StatusPublished})
 	seedRemoteLiveProposal(t, e, id, proposalA, mcp.ProposalChanges{ContentMarkdown: newTitle("一\nAI の二")})
@@ -163,7 +172,7 @@ func TestRemoteProposalUpdatesUnchangedPCCopy(t *testing.T) {
 }
 
 // この PC の記事に公開サーバーへ送っていない変更があれば（カテゴリーだけの変更でも）、この PC の記事は変えず、そのわけをふつうの
-// 言葉で伝える。次にこの記事を送るとき（1件の保存でも一括同期でも）は食い違いの 409 になり、公開サーバーで反映した変更を
+// 言葉で伝える。次にこの記事を送るとき（1件の保存でも「公開サーバーへ反映する」でも）は食い違いの 409 になり、公開サーバーで反映した変更を
 // 黙って上書きしない。違いの画面の「この PC の内容で上書き」「サーバー版を取り込む」で、どちらを残すかを選べる。
 func TestRemoteProposalKeepsEditedPCCopy(t *testing.T) {
 	t.Parallel()
@@ -222,15 +231,14 @@ func TestRemoteProposalKeepsEditedPCCopy(t *testing.T) {
 		t.Errorf("conflict = %+v", conflict)
 	}
 
-	// 一括同期: この記事は送らずに残し、違いを確かめる編集画面へ案内する。
-	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	st := waitRemoteBulk(t, adm)
-	if len(st.Failures) != 1 || st.Failures[0].Kind != "conflict" || st.Failures[0].ID != id ||
-		st.Failures[0].URL != "/admin/articles/"+id+"/edit?flash="+flashRemotePublishConflict {
-		t.Fatalf("bulk failures = %+v", st.Failures)
+	// 「公開サーバーへ反映する」: この記事は送らずに残し、違いを確かめる編集画面へ案内する。
+	expectStatus(t, pressPushButton(t, adm), http.StatusOK)
+	st := waitSending(t, adm)
+	if left := st.DirtyArticles; left.Count != 1 || !left.Articles[id].Conflict || left.Href != "/admin/articles/"+id+"/edit" {
+		t.Fatalf("left after pressing the button = %+v", left)
 	}
 	if ra := e.remote.getArticle(id); ra.ContentMarkdown != "一\nAI の二\n三" || ra.CategoryID != remoteCategory {
-		t.Errorf("bulk sync overwrote the publish server: %+v", ra)
+		t.Errorf("the button overwrote the publish server: %+v", ra)
 	}
 
 	// 「サーバー版を取り込む」: この PC の記事を公開サーバーの記事全体で置き換える（公開中のまま）。その後の送信は通る。
@@ -643,6 +651,7 @@ func TestRemoteProposalUsesLastSyncedFingerprint(t *testing.T) {
 		ed := e.local.loggedIn(chief)
 		const id = "live-1"
 		newLivePair(t, e, id, "公開中の記事", "A")
+		markCompared(t, e)
 		if _, err := e.local.db.Exec(`UPDATE articles SET remote_fingerprint = '' WHERE id = ?`, id); err != nil {
 			t.Fatal(err)
 		}

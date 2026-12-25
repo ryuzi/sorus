@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -174,7 +173,7 @@ func TestRemoteSettingsPushSyncsTopGalleryMedia(t *testing.T) {
 	editMedia(t, env, adm, gate.ID, url.Values{"alt": {"新しい正門"}})
 	pushRemoteSettings(t, adm, http.StatusOK)
 	expectContains(t, env.remote.get("/").Body.String(), `alt="新しい正門"`)
-	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"学校"}, maxRemoteMediaItems, nil)
+	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"学校"}, maxRemoteMediaItems)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +203,7 @@ func TestRemotePushMediaInBatches(t *testing.T) {
 		m := adm.mustUpload(fmt.Sprintf("photo-%d.png", i), fmt.Sprintf("写真%d", i), "")
 		env.local.tagMedia(m.ID, "行事")
 	}
-	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"行事"}, maxRemoteMediaItems, nil)
+	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{"行事"}, maxRemoteMediaItems)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +222,7 @@ func TestRemotePushMediaInBatches(t *testing.T) {
 	}
 }
 
-func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
+func TestRemoteSettingsPushSendsAllGalleryMedia(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
 	env.configure("root", auth.RoleAdmin)
@@ -278,10 +277,8 @@ func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
 		t.Error(err)
 	}
 
-	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	st := waitRemoteBulk(t, adm)
-	if st.Outcome != remoteBulkOK || st.Media != schoolCount+1 || len(st.Failures) != 0 {
-		t.Fatalf("bulk sync = %+v, want %d records and no failures", st, schoolCount+1)
+	if got := env.remote.countRows(`SELECT COUNT(*) FROM media`); got != schoolCount+1 {
+		t.Fatalf("records on the public server = %d, want %d", got, schoolCount+1)
 	}
 	if got := env.remote.countRows(`SELECT COUNT(*) FROM media WHERE ai_tags = ?`, schoolTag); got != schoolCount {
 		t.Errorf("remote school photos = %d, want %d", got, schoolCount)
@@ -302,81 +299,6 @@ func TestRemoteSettingsPushAndBulkSyncSendAllGalleryMedia(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(env.remote.uploadDir, id+"-original.webp")); err != nil {
 			t.Error(err)
 		}
-	}
-}
-
-func TestRemoteBulkSyncReportsGalleryProgress(t *testing.T) {
-	t.Parallel()
-	env := newRemoteEnv(t)
-	writer := env.local.loggedIn(studentA)
-	id := writer.createArticle("写真付きの記事", ":::gallery tag=\"行事\"\n:::\n")
-	writer.mustAttach(id, "資料.pdf", pdfData)
-	expectStatus(t, writer.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
-	env.local.publish(id, "gallery-progress")
-
-	imageData := localImages(t, 16, 16)[0].Data
-	for i := range maxSyncImages + 2 {
-		id := fmt.Sprintf("%032x", i+1)
-		env.local.insertMedia(id, "photo.webp", "写真", "", "行事")
-		name := id + "-original.webp"
-		if err := os.WriteFile(filepath.Join(env.local.uploadDir, name), imageData, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		// 公開サーバーに画像ファイルがある1枚は、記録だけの要求で保存できる。
-		if i == 0 {
-			if err := os.WriteFile(filepath.Join(env.remote.uploadDir, name), imageData, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet { // この PC に無いサイズの画像の取得。
-			env.remote.server.Handler().ServeHTTP(w, r)
-			return
-		}
-		body, err := io.ReadAll(r.Body)
-		var req SyncRequest
-		if err != nil || json.Unmarshal(body, &req) != nil {
-			t.Error("could not read sync request")
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if req.Action == SyncActionSyncMedia {
-			st := env.local.server.remoteBulk.snapshot()
-			if !st.Running || st.Articles != 1 || st.Attachments != 1 || st.Current != "" {
-				t.Errorf("gallery request started before the article and attachment finished: %+v", st)
-			}
-			wantMedia := 0
-			switch len(req.Images) {
-			case maxSyncImages:
-				wantMedia = 1
-			case 1:
-				wantMedia = 1 + maxSyncImages
-			}
-			if st.Media != wantMedia {
-				t.Errorf("progress before batch with %d files = %d, want %d", len(req.Images), st.Media, wantMedia)
-			}
-			if len(req.Images) == 1 {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		env.remote.server.Handler().ServeHTTP(w, r)
-	}))
-	onCleanup(t, proxy.Close)
-	cfg := remoteConfig{URL: proxy.URL, SyncPath: env.remote.server.cfg.SyncAPIPath, Token: env.remote.token("root", auth.RoleAdmin)}
-	if err := env.local.server.saveRemoteConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-
-	adm := env.local.loggedIn(admin)
-	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	st := waitRemoteBulk(t, adm)
-	if st.Outcome != remoteBulkPartial || st.Media != 1+maxSyncImages || st.Articles != 1 || st.Attachments != 1 ||
-		len(st.Failures) != 1 || st.Failures[0].Kind != "gallery" {
-		t.Fatalf("bulk sync after failed gallery batch = %+v", st)
 	}
 }
 

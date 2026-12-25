@@ -70,12 +70,25 @@ func (a remoteDirtyArticle) Conflict() bool {
 	return a.RemoteStatus == http.StatusConflict || a.ErrorCode == SyncConflictCode
 }
 
-func (a remoteDirtyArticle) Retryable() bool {
-	return !a.Conflict() && a.ErrorCode != "local_changed"
+// Purged は、公開する記事が公開サーバーで完全に削除されていて、送っていないこと。もう一度公開するか、公開をやめるかは、利用者が
+// 記事の編集画面で選ぶ（黙って作り直さない）。
+func (a remoteDirtyArticle) Purged() bool {
+	return a.Op == remoteArticlePublish && a.RemoteAction == "" && a.ErrorCode == SyncArticleNotFoundCode
 }
+
+func (a remoteDirtyArticle) Retryable() bool {
+	return !a.Conflict() && !a.Purged() && a.ErrorCode != "local_changed"
+}
+
+// failed は、送るのに失敗した記録か。まだ送っていない記事（unsentArticles）には、失敗の理由が無い。
+func (a remoteDirtyArticle) failed() bool { return a.ErrorCode != "" }
 
 func (a remoteDirtyArticle) Reason(lang string) string {
 	switch {
+	case !a.failed():
+		return ""
+	case a.Purged():
+		return i18n.Translate(lang, "remote_dirty_article_purged")
 	case a.ErrorCode == "local_changed":
 		return i18n.Translate(lang, "remote_dirty_article_changed")
 	case a.ErrorCode == SyncCheckedOutCode:
@@ -186,6 +199,8 @@ func remoteArticleResultCode(err error) (string, int) {
 		return "local_changed", 0
 	case errors.Is(err, lock.ErrAlreadyLocked), errors.Is(err, lock.ErrNotLockHolder), errors.As(err, &checkedOut):
 		return "local_locked", 0
+	case errors.Is(err, errRemoteChanged):
+		return "server_changed", 0
 	case errors.As(err, &timeout) && timeout.Timeout(), errors.Is(err, context.DeadlineExceeded):
 		return "timeout", 0
 	case errors.As(err, &re):
@@ -198,7 +213,9 @@ func remoteArticleResultCode(err error) (string, int) {
 }
 
 type remoteDirtyArticleSummary struct {
-	Count    int                                  `json:"count"`
+	Count int `json:"count"`
+	// Failed は Count のうち、送るのに失敗した記事の数。
+	Failed   int                                  `json:"failed"`
 	Text     string                               `json:"text"`
 	Href     string                               `json:"href"`
 	Reason   string                               `json:"reason"`
@@ -215,6 +232,17 @@ func (r remoteDirtyArticleSummary) Retryable() bool {
 	return false
 }
 
+// urgency は、要約で先に見せる順（大きいほど先）。
+func (a remoteDirtyArticle) urgency() int {
+	switch {
+	case !a.Retryable():
+		return 2
+	case a.failed():
+		return 1
+	}
+	return 0
+}
+
 type remoteDirtyArticleDisplay struct {
 	Reason    string `json:"reason"`
 	Conflict  bool   `json:"conflict"`
@@ -226,10 +254,12 @@ func summarizeRemoteDirtyArticles(lang string, items map[string]remoteDirtyArtic
 	var first remoteDirtyArticle
 	for id, item := range items {
 		summary.Articles[id] = remoteDirtyArticleDisplay{Reason: item.Reason(lang), Conflict: item.Conflict(), Retryable: item.Retryable()}
-		// Prioritize articles that require the reader to resolve a conflict.
-		if first.ID == "" || (item.Conflict() && !first.Conflict()) ||
-			(item.Conflict() == first.Conflict() && (item.UpdatedAt.After(first.UpdatedAt) ||
-				(item.UpdatedAt.Equal(first.UpdatedAt) && id < first.ID))) {
+		if item.failed() {
+			summary.Failed++
+		}
+		// 利用者が選ばないと進まない記事、送るのに失敗した記事、まだ送っていない記事の順に、1件の題名と理由を見せる。
+		if urgency := item.urgency() - first.urgency(); first.ID == "" || urgency > 0 ||
+			urgency == 0 && (item.UpdatedAt.After(first.UpdatedAt) || item.UpdatedAt.Equal(first.UpdatedAt) && id < first.ID) {
 			first = item
 		}
 	}
@@ -264,6 +294,12 @@ func (s *Server) sendTrackedRemoteArticle(ctx context.Context, cfg remoteConfig,
 	}
 	// A preceding transfer could have updated the baseline without changing the article's version.
 	a.RemoteUpdatedAt, a.RemoteFingerprint = current.RemoteUpdatedAt, current.RemoteFingerprint
+	if opts.Recreate && s.remoteDirtyArticles()[a.ID].Purged() {
+		if err := s.replaceSentBaseline(ctx, cfg, a, nil, ""); err != nil {
+			return remotePublishOutcome{}, err
+		}
+		opts.Base, opts.BaseFingerprint = nil, ""
+	}
 	out, err := s.sendRemoteArticle(ctx, cfg, a, opts, warnf)
 	s.recordRemoteArticleResult(destination, remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticlePublish}, errors.Join(err, out.AttachmentsErr))
 	return out, err
@@ -319,7 +355,7 @@ func (s *Server) retryRemoteDirtyArticle(ctx context.Context, c echo.Context, cf
 			err = s.retryRemoteArticleAction(ctx, c, cfg, a, item)
 		case item.Op == remoteArticleUnpublish:
 			err = s.retryRemoteTakeDown(ctx, c, cfg, a, item)
-		case a != nil && article.ViewStatus(a, s.now()) == article.StatusPublished:
+		case a != nil && a.Status == article.StatusPublished:
 			var out remotePublishOutcome
 			out, err = s.sendRemoteArticle(ctx, cfg, a, remoteSendOptions{}, c.Logger().Warnf)
 			err = errors.Join(err, out.AttachmentsErr)

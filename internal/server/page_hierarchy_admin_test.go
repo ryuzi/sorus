@@ -352,7 +352,7 @@ func TestRemotePageHierarchyRoundTrip(t *testing.T) {
 	}
 }
 
-// TestParentsFirst は、一括同期の送る順で、同じ一覧にある親ページを子ページより先にし、ほかの順を保つことを確かめる。
+// TestParentsFirst は、まとめて送る順で、同じ一覧にある親ページを子ページより先にし、ほかの順を保つことを確かめる。
 func TestParentsFirst(t *testing.T) {
 	t.Parallel()
 	rows := []syncDependency{

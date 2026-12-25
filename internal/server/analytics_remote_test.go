@@ -136,6 +136,7 @@ func newAnalyticsRemoteEnvIn(t *testing.T, loc *time.Location, now func() time.T
 	e := &analyticsRemoteEnv{remote: remote, remoteIDs: remoteIDs, counter: newSyncActionCounter(t, remote.server.Handler()),
 		local: local, pc: pc, localIDs: localIDs}
 	e.connect(remote.token("pc-editor", auth.RoleEditor))
+	markCompared(t, &remoteEnv{local: local, remote: remote}) // 記事はもうそろえてある PC にする（要求の数を数える）。
 	return e
 }
 
@@ -434,6 +435,7 @@ func TestRemoteAnalyticsCandidateOrder(t *testing.T) {
 		Token: e.remote.token("server-editor", auth.RoleEditor)}); err != nil {
 		t.Fatal(err)
 	}
+	markCompared(t, &remoteEnv{local: server, remote: e.remote})
 	before := e.counter.total()
 	if cands := server.server.externalAnalyticsCandidates(); len(cands) != 0 {
 		t.Errorf("server mode candidates = %+v, want none", cands)

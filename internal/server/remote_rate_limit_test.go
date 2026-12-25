@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,16 +19,14 @@ import (
 )
 
 // syncProxy は PC と公開サーバーのあいだに置く、同期 API の要求を数えるプロキシ。block が true を返した要求には、
-// 公開サーバーへ渡さずに 429 と Retry-After（retryAfter）を返す。stripAttachments なら publish_article の応答から
-// 添付資料の数（attachments）を消す（数を返さない古い公開サーバーのふり）。
+// 公開サーバーへ渡さずに 429 と Retry-After（retryAfter）を返す。
 type syncProxy struct {
 	srv *httptest.Server
 
 	mu       sync.Mutex
 	requests []syncProxyRequest
 	// block は action と、その action の何回目の要求か（1 から）を受け取り、429 を返すなら true と Retry-After の値を返す。
-	block            func(action string, n int) (string, bool)
-	stripAttachments bool
+	block func(action string, n int) (string, bool)
 }
 
 // syncProxyRequest は公開サーバーへ届いた（または 429 を返した）要求1件。
@@ -45,28 +44,6 @@ func newSyncProxy(t *testing.T, remote *syncEnv) *syncProxy {
 	}
 	p := &syncProxy{}
 	forward := httputil.NewSingleHostReverseProxy(target)
-	forward.ModifyResponse = func(res *http.Response) error {
-		p.mu.Lock()
-		strip := p.stripAttachments
-		p.mu.Unlock()
-		if !strip || res.StatusCode != http.StatusOK {
-			return nil
-		}
-		data, err := io.ReadAll(res.Body)
-		_ = res.Body.Close()
-		if err != nil {
-			return err
-		}
-		var body map[string]any
-		if json.Unmarshal(data, &body) == nil && body["action"] == SyncActionPublishArticle {
-			delete(body, "attachments")
-			data, _ = json.Marshal(body)
-		}
-		res.Body = io.NopCloser(bytes.NewReader(data))
-		res.ContentLength = int64(len(data))
-		res.Header.Del("Content-Length")
-		return nil
-	}
 	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -99,8 +76,6 @@ func newSyncProxy(t *testing.T, remote *syncEnv) *syncProxy {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(data))
 		r.ContentLength = int64(len(data))
-		// 応答を書き換えられるよう、圧縮させない。
-		r.Header.Del("Accept-Encoding")
 		forward.ServeHTTP(w, r)
 	}))
 	onCleanup(t, p.srv.Close)
@@ -155,9 +130,9 @@ func recordRemoteRetrySleeps(t *testing.T) func() []time.Duration {
 	}
 }
 
-// 一括同期は、PC にも公開サーバーにも添付資料が無い記事には sync_attachments を送らない（数百件の一括同期で要求の数が
-// 倍になり、公開サーバーの受付上限に当たらないように）。添付資料のある記事には今までどおり送る。
-func TestRemoteBulkSyncSkipsAttachmentsWhenNone(t *testing.T) {
+// 記事をまとめて送るとき、PC にも公開サーバーにも添付資料が無い記事には sync_attachments を送らない（数百件を送るときに要求の数が
+// 倍になり、公開サーバーの受付上限に当たらないように）。
+func TestSendingSkipsAttachmentsWhenNone(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
 	ed := env.local.loggedIn(chief)
@@ -175,11 +150,8 @@ func TestRemoteBulkSyncSkipsAttachmentsWhenNone(t *testing.T) {
 
 	proxy := newSyncProxy(t, env.remote)
 	proxy.configureVia(env, "editor", auth.RoleEditor)
-	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	st := waitRemoteBulk(t, adm)
-	if st.Outcome != remoteBulkOK || st.Articles != 4 || st.Attachments != 1 || len(st.Failures) != 0 {
-		t.Fatalf("finished = %+v", st)
-	}
+	syncPC(t, env)
+	sendUnsent(t, adm)
 	for _, id := range plain {
 		if n := proxy.count(SyncActionSyncAttachments, id); n != 0 {
 			t.Errorf("sync_attachments for article %s without attachments sent %d time(s), want 0", id, n)
@@ -203,10 +175,7 @@ func TestRemoteBulkSyncSkipsAttachmentsWhenNone(t *testing.T) {
 	expectStatus(t, ed.request(http.MethodDelete, "/admin/articles/"+pdfID+"/attachments/"+attID, nil, nil), http.StatusNoContent)
 	expectStatus(t, ed.postAPI("/admin/articles/"+pdfID+"/unlock", "", nil), http.StatusNoContent)
 	proxy.reset()
-	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	if st := waitRemoteBulk(t, adm); st.Outcome != remoteBulkOK {
-		t.Fatalf("second bulk sync = %+v", st)
-	}
+	sendUnsent(t, adm)
 	if n := proxy.count(SyncActionSyncAttachments, pdfID); n != 1 {
 		t.Errorf("sync_attachments after deleting the last attachment sent %d time(s), want 1 (to prune it on the server)", n)
 	}
@@ -216,24 +185,11 @@ func TestRemoteBulkSyncSkipsAttachmentsWhenNone(t *testing.T) {
 	if n := proxy.count(SyncActionSyncAttachments, ""); n != 1 {
 		t.Errorf("sync_attachments requests in the second run = %d, want only the pruning one", n)
 	}
-
-	// 添付資料の数を返さない古い公開サーバーには、数が分からないため今までどおり送る（消し忘れを残さない）。
-	proxy.mu.Lock()
-	proxy.stripAttachments = true
-	proxy.mu.Unlock()
-	proxy.reset()
-	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	if st := waitRemoteBulk(t, adm); st.Outcome != remoteBulkOK {
-		t.Fatalf("bulk sync with an old server = %+v", st)
-	}
-	if n := proxy.count(SyncActionSyncAttachments, ""); n != 4 {
-		t.Errorf("sync_attachments to a server that does not report counts = %d, want 4 (one per article)", n)
-	}
 }
 
-// 公開サーバーが受付上限（429 Too Many Requests）を返したら、Retry-After の時間だけ待って同じ要求を送り直し、一括同期を
-// 最後まで続ける（途中の記事を失敗にしない）。待っているあいだは、進み具合に待ち時間を出す。
-func TestRemoteBulkSyncRetriesAfterTooManyRequests(t *testing.T) {
+// 公開サーバーが受付上限（429 Too Many Requests）を返したら、Retry-After の時間だけ待って同じ要求を送り直し、記事を
+// 最後まで送る（途中の記事を失敗にしない）。待っているあいだは、進み具合に待ち時間を出す。
+func TestSendingWaitsAfterTooManyRequests(t *testing.T) {
 	env := newRemoteEnv(t)
 	ed := env.local.loggedIn(chief)
 	adm := env.local.loggedIn(admin)
@@ -244,7 +200,7 @@ func TestRemoteBulkSyncRetriesAfterTooManyRequests(t *testing.T) {
 	}
 	waits := recordRemoteRetrySleeps(t)
 	var sawWaiting sync.Once
-	waitingSeen := make(chan int, 1)
+	waitingSeen := make(chan string, 1)
 	proxy := newSyncProxy(t, env.remote)
 	// 3件目と4件目の公開で受付上限に当たる（3件目は2回続けて、Retry-After は秒数。4件目は Retry-After 無し）。
 	proxy.block = func(action string, n int) (string, bool) {
@@ -262,15 +218,12 @@ func TestRemoteBulkSyncRetriesAfterTooManyRequests(t *testing.T) {
 	proxy.configureVia(env, "editor", auth.RoleEditor)
 	orig := remoteRetrySleep
 	remoteRetrySleep = func(ctx context.Context, d time.Duration) error {
-		sawWaiting.Do(func() { waitingSeen <- env.local.server.remoteBulk.snapshot().Waiting })
+		sawWaiting.Do(func() { waitingSeen <- env.local.server.remoteSend.see("ja", false).Text })
 		return orig(ctx, d)
 	}
 
-	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	st := waitRemoteBulk(t, adm)
-	if st.Outcome != remoteBulkOK || st.Articles != 5 || st.Done != 5 || len(st.Failures) != 0 || st.Waiting != 0 {
-		t.Fatalf("finished = %+v, want all 5 articles sent after waiting", st)
-	}
+	syncPC(t, env)
+	sendUnsent(t, adm)
 	for _, id := range ids {
 		if n := env.remote.countRows(`SELECT COUNT(*) FROM articles WHERE id = ? AND status = 'published'`, id); n != 1 {
 			t.Errorf("remote article %s not published", id)
@@ -290,12 +243,12 @@ func TestRemoteBulkSyncRetriesAfterTooManyRequests(t *testing.T) {
 		t.Errorf("publish_article requests = %d, want 8 (5 articles + 3 retries)", n)
 	}
 	select {
-	case w := <-waitingSeen:
-		if w != 7 {
-			t.Errorf("bulk status while waiting = %d s, want 7", w)
+	case text := <-waitingSeen:
+		if !strings.Contains(text, "2 / 5 件") || !strings.Contains(text, "7 秒待って") {
+			t.Errorf("progress while waiting = %q, want 2 of 5 articles and 7 seconds", text)
 		}
 	default:
-		t.Error("the bulk status was never read while waiting")
+		t.Error("the progress was never read while waiting")
 	}
 }
 
@@ -313,7 +266,7 @@ func TestCallRemoteRetryLimits(t *testing.T) {
 	waits := recordRemoteRetrySleeps(t)
 	cfg := remoteConfig{URL: srv.URL, Token: "token"}
 
-	// Retry-After が長すぎる: 一括同期でも待たない。
+	// Retry-After が長すぎる: まとめて送るときも待たない。
 	err := callRemote(withRemotePatience(context.Background(), nil), cfg, SyncRequest{Action: SyncActionFetchPending}, nil)
 	var re *remoteError
 	if !errors.As(err, &re) || re.Status != http.StatusTooManyRequests || calls != 1 || len(waits()) != 0 {
@@ -335,7 +288,7 @@ func TestCallRemoteRetryLimits(t *testing.T) {
 		t.Errorf("interactive call with Retry-After 5: calls = %d, want %d", calls, 1+remoteRetryDefault.Retries)
 	}
 
-	// 一括同期: 送り直しの上限まで送っても受け付けられなければ失敗にする。
+	// まとめて送るとき: 送り直しの上限まで送っても受け付けられなければ失敗にする。
 	calls = 0
 	err = callRemote(withRemotePatience(context.Background(), nil), cfg, SyncRequest{Action: SyncActionFetchPending}, nil)
 	if !errors.As(err, &re) || re.Status != http.StatusTooManyRequests || calls != 1+remoteRetryPatient.Retries {

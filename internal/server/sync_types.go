@@ -694,7 +694,7 @@ type SyncSubmitResponse struct {
 	// Images は保存した（または同じ内容で保存済みだった）画像の配信 URL。
 	Images []string `json:"images"`
 	// Attachments は公開サーバーにあるその記事の添付資料の数（publish_article の応答だけ）。PC の記事にも公開サーバーにも
-	// 添付資料が無ければ、PC は sync_attachments を送らない（数百件の一括同期で要求の数を半分にする）。無い（古い公開サーバー）
+	// 添付資料が無ければ、PC は sync_attachments を送らない（数百件をまとめて送るときに、要求の数を半分にする）。無い（古い公開サーバー）
 	// ときは数が分からないため、今までどおり送る。
 	Attachments *int `json:"attachments,omitempty"`
 }

@@ -291,32 +291,6 @@ func TestSyncAcceptSendFailureNextSendConflicts(t *testing.T) {
 	}
 }
 
-// F9 §4: 一括同期の二度目の送信も、基準が合って通る。
-func TestRemoteBulkSyncSecondSend(t *testing.T) {
-	t.Parallel()
-	env := newRemoteEnv(t)
-	ed := env.local.loggedIn(chief)
-	adm := env.local.loggedIn(admin)
-	id := ed.createArticle("公開する記事", "本文")
-	expectStatus(t, ed.postAPI("/admin/articles/"+id+"/unlock", "", nil), http.StatusNoContent)
-	env.local.publish(id, "bulk-second")
-	env.configure("editor", auth.RoleEditor)
-	for i := 0; i < 2; i++ {
-		var started remoteBulkStatus
-		expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, &started), http.StatusAccepted)
-		st := waitRemoteBulk(t, adm)
-		if st.Outcome != remoteBulkOK || len(st.Failures) != 0 {
-			t.Fatalf("bulk run %d: %+v", i+1, st)
-		}
-	}
-	if got := env.remote.mustGetArticle(id); got.Status != article.StatusPublished {
-		t.Fatalf("remote article = %+v", got)
-	}
-	if got := env.local.mustGetArticle(id); env.local.server.checkSynced(t.Context(), got) != nil {
-		t.Fatalf("second bulk send left no baseline: %+v", got)
-	}
-}
-
 // F9 §4: 書き手のトークンでは公開サーバーの記事の承認・予約は 403。
 func TestRemoteWriterApproveScheduleForbidden(t *testing.T) {
 	t.Parallel()

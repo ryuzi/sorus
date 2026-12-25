@@ -129,8 +129,14 @@
     pushResult.hidden = false;
     document.getElementById('remote-dirty-banner').hidden = false;
   }
+  // 要求の応答を待つ間（pushing）と、裏で記事を送っている間（sendingArticles）は、ボタンを押せないようにする。
+  var pushing = false;
+  var sendingArticles = false;
+  function updatePushButton() {
+    pushButton.disabled = pushing || sendingArticles;
+    pushButton.textContent = pushButton.getAttribute(pushButton.disabled ? 'data-running-label' : 'data-label');
+  }
   if (pushButton) {
-    var pushLabel = pushButton.textContent;
     // 変えた項目と、公開サーバーで変わっていない記事しか送らないため、確かめずに反映する。
     pushButton.addEventListener('click', function () { pushSettings(); });
     // 自動の反映がオンなら、保存した直後に、ボタンと同じ処理を始める（admin.js・media.js が呼ぶ）。saved は保存できたことの文（無ければ空）。
@@ -142,7 +148,7 @@
     if (!articles) return;
     var items = document.getElementById('remote-dirty-articles');
     if (items) {
-      items.hidden = !articles.count;
+      items.hidden = sendingArticles || !articles.count;
       items.querySelector('a').textContent = articles.text;
       items.querySelector('a').href = articles.href || '/admin';
       items.querySelector('span').textContent = articles.reason;
@@ -155,7 +161,9 @@
       var article = articles.articles[warning.getAttribute('data-remote-article-warning')];
       warning.hidden = !article;
       if (article) {
-        warning.querySelector('[data-remote-article-reason]').textContent = article.reason;
+        var reason = warning.querySelector('[data-remote-article-reason]');
+        reason.textContent = article.reason;
+        reason.hidden = !article.reason;
         warning.querySelector('[data-remote-retry-instructions]').hidden = !article.retryable;
       }
       document.querySelectorAll('[data-remote-retry-conflict], [data-remote-resend-panel], [data-remote-review-takedown]').forEach(function (item) {
@@ -165,9 +173,46 @@
     var settings = document.getElementById('remote-dirty-items');
     // 食い違いを選ぶのを待つ記事だけなら、押しても送るものが無い（layout.html の #remote-push-settings と同じ決まり）。
     var retryable = Object.keys(articles.articles).some(function (id) { return articles.articles[id].retryable; });
-    if (pushButton) pushButton.hidden = !retryable && (!settings || settings.hidden);
+    if (pushButton) pushButton.hidden = !sendingArticles && !retryable && (!settings || settings.hidden);
     var banner = document.getElementById('remote-dirty-banner');
-    if (banner && (!pushResult || pushResult.hidden)) banner.hidden = !articles.count && (!settings || settings.hidden);
+    if (banner && !sendingArticles && (!pushResult || pushResult.hidden)) banner.hidden = !articles.count && (!settings || settings.hidden);
+  }
+
+  // followSend は、裏で続く記事の送信の進み具合 view をバナーに出し、終わるまで読み続ける。終わったら、結果と残った記事を出す。note は、
+  // 記事の前に送った設定を反映できなかったときの文。
+  var sendBox = document.getElementById('remote-send');
+  var sendTimer = null;
+  function followSend(view, note) {
+    clearTimeout(sendTimer);
+    sendingArticles = view.running;
+    updatePushButton();
+    sendBox.hidden = !view.running;
+    if (view.running) {
+      document.getElementById('remote-send-text').textContent = view.text;
+      var bar = document.getElementById('remote-send-bar');
+      bar.style.width = view.percent + '%';
+      bar.parentNode.setAttribute('aria-valuenow', String(view.percent));
+      document.getElementById('remote-dirty-articles').hidden = true;
+      pushButton.hidden = false;
+      document.getElementById('remote-dirty-banner').hidden = false;
+      pollSend(1000, note);
+      return;
+    }
+    updateDirtyArticles(view.dirty_articles);
+    var message = [note, view.message].filter(Boolean).join(' ');
+    if (!message) return;
+    var failed = view.failed || !!note;
+    showPushResult(message, failed);
+    toast(message, failed ? 'reflect-error' : 'success');
+  }
+  function pollSend(wait, note) {
+    sendTimer = setTimeout(function () {
+      request('GET', '/admin/remote/settings/push').then(function (view) { followSend(view, note); }, function () { pollSend(5000, note); });
+    }, wait);
+  }
+  if (sendBox && sendBox.hasAttribute('data-running') && pushButton) {
+    sendingArticles = true;
+    pollSend(1000, '');
   }
   function updatePushState(data) {
     if (data && 'dirty_settings' in data) {
@@ -189,15 +234,21 @@
       if (progress) progress.sorusDismiss();
       return turn !== pushTurn;
     };
-    pushButton.disabled = true;
-    pushButton.textContent = pushButton.getAttribute('data-running-label') || pushLabel;
+    pushing = true;
+    updatePushButton();
     if (pushResult) pushResult.hidden = true;
     var body = new URLSearchParams();
+    // まだ送っていない記事は、利用者がボタンを押したときだけ送る。
+    if (!auto) body.set('articles', '1');
     if (choices) body.set('choices', JSON.stringify(choices));
     request('POST', '/admin/remote/settings/push', body).then(function (data) {
-      if (superseded()) return;
-      var done = say(data.message);
-      var pending = data.dirty_articles && data.dirty_articles.count > 0;
+      if (superseded()) {
+        if (data.sending) followSend(data.sending, '');
+        return;
+      }
+      var sent = auto ? null : data.sending;
+      var done = say(sent ? sent.message || sent.text : data.message);
+      var pending = data.dirty_articles && data.dirty_articles.failed > 0;
       var kept = choices && choices.some(function (choice) { return choice.keep; }) && window.location.pathname.indexOf('/admin/settings/') === 0;
       if ((kept || document.querySelector('[data-remote-waiting]')) && !document.querySelector('form[data-dirty-guard][data-sorus-dirty="1"]')) {
         // 公開サーバーの内容を選んだ項目の前の値や、「反映待ち」の言葉が画面に残らないよう、開き直す。
@@ -205,6 +256,10 @@
         return;
       }
       updatePushState(data);
+      if (data.sending) {
+        followSend(data.sending, '');
+        if (!auto) return; // 結果は、記事を送り終えてから1つにまとめて知らせる。
+      }
       if (!auto || pending) showPushResult(data.message, pending);
       toast(done, pending ? 'reflect-error' : 'success');
     }).catch(function (err) {
@@ -230,10 +285,11 @@
       updatePushState(err.data);
       toast(say(err.message), 'reflect-error');
       showPushResult(err.message, true);
+      if (err.data && err.data.sending) followSend(err.data.sending, err.message);
     }).then(function () {
       if (turn !== pushTurn) return;
-      pushButton.disabled = false;
-      pushButton.textContent = pushLabel;
+      pushing = false;
+      updatePushButton();
     });
   }
 
@@ -610,109 +666,6 @@
       }).then(function () { button.disabled = false; });
     });
   });
-
-  // --- 公開先（公開サーバー）: 公開中の記事・添付ファイルの一括同期（管理者。handlers_remote_bulk.go） ---
-  // 送信はサーバーの中で続く。ここでは始める要求を送り、進み具合（GET /admin/remote/bulk-sync）を読んで表示するだけ。
-  var bulk = document.getElementById('remote-bulk-sync');
-  if (bulk) {
-    var bulkStart = document.getElementById('remote-bulk-start');
-    var bulkProgress = document.getElementById('remote-bulk-progress');
-    var bulkBar = document.getElementById('remote-bulk-bar');
-    var bulkText = document.getElementById('remote-bulk-text');
-    var bulkResult = document.getElementById('remote-bulk-result');
-    var bulkActive = bulk.getAttribute('data-bulk-active') === 'true';
-    var bulkTimer = null;
-
-    var bulkResultText = function (st) {
-      switch (st.outcome) {
-        case 'ok': return T('js_bulk_result_ok', st.articles, st.attachments, st.images, st.media);
-        case 'partial': return T('js_bulk_result_partial', st.articles, st.failures.length);
-        case 'timeout': return T('js_bulk_result_stopped', st.done, st.total) + ' ' + T('js_bulk_stopped_timeout');
-        default: return T('js_bulk_result_stopped', st.done, st.total) + (st.stop_reason ? ' ' + st.stop_reason : '');
-      }
-    };
-
-    var showBulkResult = function (st) {
-      bulkResult.textContent = '';
-      var box = el('div', 'notice ' + (st.outcome === 'ok' ? 'notice-success' : 'notice-warn'));
-      box.setAttribute('data-bulk-result', st.outcome === 'ok' ? 'ok' : 'partial');
-      box.appendChild(el('p', 'font-semibold', bulkResultText(st)));
-      var lines = (st.notes || []).map(function (key) { return T(key); });
-      if (lines.length) {
-        var notes = el('ul', 'mt-2 list-disc space-y-1 pl-5');
-        lines.forEach(function (line) { notes.appendChild(el('li', '', line)); });
-        box.appendChild(notes);
-      }
-      if (st.failures && st.failures.length) {
-        var list = el('ul', 'mt-2 list-disc space-y-1 pl-5');
-        st.failures.forEach(function (f) {
-          var li = el('li');
-          li.appendChild(el('span', 'font-medium', f.kind === 'gallery' ? T('js_bulk_gallery') : (f.title || T('js_untitled'))));
-          if (f.kind === 'conflict') {
-            // 公開サーバーで変わっていた記事は送らずに残す。編集画面の「公開サーバーへ送り直す」から違いを確かめて選ぶ。
-            li.appendChild(document.createTextNode(': ' + T('js_bulk_conflict') + ' '));
-            var open = el('a', 'underline', T('js_bulk_conflict_open'));
-            open.href = f.url;
-            li.appendChild(open);
-          } else {
-            li.appendChild(document.createTextNode(': ' + (f.kind === 'attachments' ? T('js_bulk_attachments_failed') + ' ' : '') + f.message));
-          }
-          list.appendChild(li);
-        });
-        box.appendChild(list);
-      }
-      if (st.finished_text) box.appendChild(el('p', 'mt-2 text-xs opacity-75', T('js_bulk_finished_at', st.finished_text)));
-      bulkResult.appendChild(box);
-      bulkResult.hidden = false;
-    };
-
-    var showBulk = function (st) {
-      bulkProgress.hidden = !st.running;
-      bulkBar.style.width = (st.percent || 0) + '%';
-      var bar = bulkBar.parentNode;
-      if (bar) bar.setAttribute('aria-valuenow', String(st.percent || 0));
-      // 公開サーバーの受付上限で待っているあいだは、止まったように見えないよう待ち時間を添える。
-      bulkText.textContent = st.running ? T('js_bulk_running', st.done, st.total) + (st.current ? ' — ' + st.current : '') +
-        (st.waiting ? ' ' + T('js_bulk_waiting', st.waiting) : '') : '';
-      bulkStart.disabled = !!st.running || !bulkActive;
-      if (st.running) {
-        bulkResult.hidden = true;
-      } else if (st.started) {
-        showBulkResult(st);
-      }
-    };
-
-    var pollBulk = function () {
-      clearTimeout(bulkTimer);
-      request('GET', '/admin/remote/bulk-sync').then(function (st) {
-        showBulk(st);
-        if (st.running) {
-          bulkTimer = setTimeout(pollBulk, 1500);
-        } else if (st.started) {
-          toast(bulkResultText(st), st.outcome === 'ok' ? 'success' : 'reflect-error');
-        }
-      }).catch(function (err) {
-        bulkText.textContent = T('js_bulk_status_failed') + ' ' + err.message;
-        bulkTimer = setTimeout(pollBulk, 5000);
-      });
-    };
-
-    bulkStart.addEventListener('click', function () {
-      window.sorusConfirmFor(bulkStart).then(function (ok) {
-        if (!ok || bulkStart.disabled) return;
-        bulkStart.disabled = true;
-        window.cmsClearReflectErrors();
-        request('POST', '/admin/remote/bulk-sync').then(function (st) {
-          showBulk(st);
-          bulkTimer = setTimeout(pollBulk, 1000);
-        }).catch(function (err) {
-          toast(err.message || T('js_bulk_start_failed'), 'reflect-error');
-          bulkStart.disabled = !bulkActive;
-        });
-      });
-    });
-    if (bulk.getAttribute('data-bulk-running') === 'true') pollBulk();
-  }
 
   // --- 編集者: 公開サーバーの校閲待ち記事 ---
   var panel = document.querySelector('[data-remote-pending]');

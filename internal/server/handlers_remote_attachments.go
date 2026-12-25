@@ -32,20 +32,10 @@ const (
 	remoteAttachmentsJobTimeout = 15 * time.Minute
 	// remoteSettingSharedAttachments は、公開サーバーとこの PC の両方にあると確かめた添付資料の ID を記事ごとに覚える settings の
 	// キー（JSON の {記事 ID: [添付資料 ID]}）。公開サーバーから取り込んだ資料・この PC から送った資料を覚えておき、この PC で
-	// 消した資料を、消したことを公開サーバーへ送る前に取り込み直さない。公開サーバーから消えた資料は忘れる。
+	// 消した資料を、消したことを公開サーバーへ送る前に取り込み直さない。この PC の添付資料が、最後にそろえたときから変わったかも、この
+	// 記録と比べて決める（unsentArticles）。公開サーバーからもこの PC からも消えた資料は忘れる。
 	remoteSettingSharedAttachments = "remote_shared_attachments"
 )
-
-// remoteAttachmentResult は記事の添付資料の送信の結果。
-type remoteAttachmentResult struct {
-	// Local はこの PC にある、その記事の添付資料の数。
-	Local int
-	// Saved は公開サーバーに保存した（または同じ内容で保存済みだった）記録の数。Files はそのうち中身を送ったファイルの数。
-	Saved int
-	Files int
-	// Removed は PC で削除したため公開サーバーから消した添付資料の数。
-	Removed int
-}
 
 // remoteLocalAttachment は送る添付資料1件と、この PC のファイルのパス（無ければ空）。
 type remoteLocalAttachment struct {
@@ -80,17 +70,15 @@ func (s *Server) localAttachmentsFor(ctx context.Context, articleID string) ([]r
 
 // pushRemoteAttachments は記事 a の添付資料を公開サーバーへ送る。記事は公開サーバーにすでにある（publish_article の後）こと。
 // remoteCount は公開サーバーにあるその記事の添付資料の数（publish_article の応答。分からなければ nil）。この PC にも
-// 公開サーバーにも添付資料が無ければ、消すものも送るものも無いため要求を送らない（一括同期の要求の数を減らす）。
+// 公開サーバーにも添付資料が無ければ、消すものも送るものも無いため要求を送らない（多くの記事を続けて送るときの要求の数を減らす）。
 // PC と公開サーバーは同じ版で動かすため、断られたときは成功とせず、エラーを返す。
-func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a *article.Article, remoteCount *int) (remoteAttachmentResult, error) {
-	var result remoteAttachmentResult
+func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a *article.Article, remoteCount *int) error {
 	local, err := s.localAttachmentsFor(ctx, a.ID)
 	if err != nil {
-		return result, err
+		return err
 	}
-	result.Local = len(local)
 	if len(local) == 0 && remoteCount != nil && *remoteCount == 0 {
-		return result, nil
+		return nil
 	}
 	client := remoteHTTPClient
 	send := func(items []SyncAttachment, prune bool) (*SyncAttachmentsResponse, error) {
@@ -113,9 +101,8 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 	}
 	out, err := send(records, true)
 	if err != nil {
-		return result, err
+		return err
 	}
-	result.Saved, result.Removed = len(out.Saved), len(out.Removed)
 	// 送り終えたら、公開サーバーの添付資料はこの PC と同じになる。この PC で消した資料を取り込み直さないよう覚えておく。
 	shared := func() {
 		ids := make([]string, len(local))
@@ -128,7 +115,7 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 	}
 	if len(out.Missing) == 0 {
 		shared()
-		return result, nil
+		return nil
 	}
 
 	// 2. 公開サーバーに無いファイルを、1件ずつ中身を付けて送る。
@@ -145,12 +132,12 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 			continue
 		}
 		if item.local == "" {
-			return result, &remoteError{Status: http.StatusOK,
+			return &remoteError{Status: http.StatusOK,
 				Message: fmt.Sprintf("添付資料「%s」のファイルがこの PC に見つからないため、公開サーバーへ送れませんでした。記事の編集画面で添付し直してください", item.Filename)}
 		}
 		data, err := os.ReadFile(item.local)
 		if err != nil {
-			return result, fmt.Errorf("server: remote attachments: read %s: %w", item.ID, err)
+			return fmt.Errorf("server: remote attachments: read %s: %w", item.ID, err)
 		}
 		rec := item.SyncAttachment
 		rec.Data, rec.Size, rec.SHA256 = data, int64(len(data)), sha256Hex(data)
@@ -160,16 +147,14 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 			if errors.As(err, &re) && re.Status == http.StatusRequestEntityTooLarge {
 				re.Message = fmt.Sprintf("添付資料「%s」が大きすぎて、公開サーバーが受け取れませんでした（公開サーバーの SORUS を更新するか、前段のプロキシの要求の上限を 50MB 以上にしてください）", item.Filename)
 			}
-			return result, err
+			return err
 		}
 		if len(res.Saved) != 1 {
-			return result, &remoteError{Status: http.StatusOK, Message: fmt.Sprintf("公開サーバーに添付資料「%s」を保存できませんでした", item.Filename)}
+			return &remoteError{Status: http.StatusOK, Message: fmt.Sprintf("公開サーバーに添付資料「%s」を保存できませんでした", item.Filename)}
 		}
-		result.Saved++
-		result.Files++
 	}
 	shared()
-	return result, nil
+	return nil
 }
 
 // remoteAttachmentHTTPClient は添付資料のファイルを送る HTTP クライアント（制限時間を延ばす）。
@@ -249,18 +234,25 @@ func (s *Server) SyncAttachmentsFromRemote(ctx context.Context, cfg remoteConfig
 		return res, err
 	}
 	var present []string
-	if err := s.db.SelectContext(ctx, &present, `SELECT id FROM attachments WHERE id IN (SELECT value FROM json_each(?))`, string(rawIDs)); err != nil {
+	if err := s.db.SelectContext(ctx, &present, `SELECT id FROM attachments WHERE article_id = ? OR id IN (SELECT value FROM json_each(?))`,
+		articleID, string(rawIDs)); err != nil {
 		return res, fmt.Errorf("server: remote attachments: %w", err)
 	}
 	shared := s.sharedRemoteAttachments(articleID)
 	var keep []string
+	for _, id := range shared {
+		// 公開サーバーだけから消えた資料も、この PC では変えていないため、覚えたままにする（この PC で足した資料と取り違えない）。
+		if slices.Contains(present, id) {
+			keep = append(keep, id)
+		}
+	}
+	for _, id := range ids {
+		if slices.Contains(present, id) || slices.Contains(shared, id) {
+			keep = append(keep, id) // この PC にある資料と、この PC で消した資料は取り込まない。
+		}
+	}
 	for _, a := range out.Attachments {
-		switch {
-		case !syncAttachmentIDPattern.MatchString(a.ID) || slices.Contains(keep, a.ID):
-			continue
-		case slices.Contains(present, a.ID) || slices.Contains(shared, a.ID):
-			// この PC にある資料と、この PC で消した資料は取り込まない。
-			keep = append(keep, a.ID)
+		if !syncAttachmentIDPattern.MatchString(a.ID) || slices.Contains(keep, a.ID) {
 			continue
 		}
 		if err := s.receiveRemoteAttachment(ctx, cfg, articleID, userID, a); err != nil {
@@ -273,6 +265,10 @@ func (s *Server) SyncAttachmentsFromRemote(ctx context.Context, cfg remoteConfig
 		}
 		res.Received = append(res.Received, a.ID)
 		keep = append(keep, a.ID)
+		// 1件ごとに記録し、途中で止まっても、受け取った資料をこの PC で足したものと取り違えない。
+		if err := s.recordSharedRemoteAttachments(ctx, cfg, articleID, keep); err != nil {
+			return res, err
+		}
 	}
 	if err := s.recordSharedRemoteAttachments(ctx, cfg, articleID, keep); err != nil {
 		return res, err

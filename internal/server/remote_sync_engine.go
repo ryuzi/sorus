@@ -371,18 +371,20 @@ func (s *Server) fetchRemoteMedia(ctx context.Context, cfg remoteConfig, mediaID
 // 動いているものが無ければすぐに nil を返し、先に ctx が終われば ctx.Err() を返す。
 func (s *Server) WaitForMediaSync(ctx context.Context) error { return s.background.wait(ctx) }
 
-// StartRemoteBackgroundSync は接続したとき・記事一覧を開いたときに、公開サーバーの設定・カテゴリと公開済み記事を取り込む。
-func (s *Server) StartRemoteBackgroundSync(user *auth.User) {
+// StartRemoteBackgroundSync は接続したとき・記事をまだ一度もそろえていないときに、公開サーバーの設定・カテゴリと公開済み記事を裏で取り込み
+// 始め、終わったときに閉じる channel を返す（始められなければ nil）。
+func (s *Server) StartRemoteBackgroundSync(user *auth.User) <-chan struct{} {
 	if user == nil || !auth.CanSubmitDraft(user.Role) || s.cfg.PublicOnly {
-		return
+		return nil
 	}
 	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
-		return
+		return nil
 	}
-	s.startRemoteJob(remoteJobBackgroundSync, true, remoteBackgroundSyncTimeout, func(ctx context.Context) error {
+	done, _ := s.startRemoteJob(remoteJobBackgroundSync, false, remoteBackgroundSyncTimeout, func(ctx context.Context) error {
 		_, err := s.SyncPublishedFromRemote(ctx, user)
 		return err
 	})
+	return done
 }
 
 // --- 公開済み記事の自動同期 ---
@@ -628,7 +630,7 @@ func (s *Server) withdrawnMirrors(ctx context.Context, q sqlx.QueryerContext, re
 		if err != nil {
 			return nil, err
 		}
-		if stored.fingerprint() == local.RemoteFingerprint {
+		if !contentUnsent(stored.fingerprint(), local.RemoteFingerprint) {
 			ids = append(ids, local.ID)
 		}
 	}
@@ -902,7 +904,7 @@ func (s *Server) localSyncState(ctx context.Context, local *article.Article, p *
 	switch {
 	case fp == p.fingerprint():
 		return localSyncSame, nil
-	case local.RemoteFingerprint == "" || fp != local.RemoteFingerprint:
+	case contentUnsent(fp, local.RemoteFingerprint):
 		return localSyncUnsent, nil
 	}
 	return localSyncClean, nil

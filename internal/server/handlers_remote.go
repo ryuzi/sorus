@@ -128,9 +128,7 @@ func (s *Server) registerRemoteRoutes(authed *echo.Group) {
 	authed.POST("/remote/pending/:id/schedule", s.handleRemoteSchedule, editorOnly)
 	authed.POST("/remote/scheduled/:id/unschedule", s.handleRemoteUnschedule, editorOnly)
 	authed.POST("/remote/settings/push", s.handleRemoteSettingsPush, editorOnly)
-	// 公開中の記事・添付資料・フォトギャラリーの写真の一括同期（handlers_remote_bulk.go）。
-	authed.GET("/remote/bulk-sync", s.handleRemoteBulkStatus, adminOnly)
-	authed.POST("/remote/bulk-sync", s.handleRemoteBulkStart, adminOnly)
+	authed.GET("/remote/settings/push", s.handleRemoteSendStatus, editorOnly)
 	// 公開サーバー自身の閲覧制限（Basic 認証）の確認・変更は、ローカルの管理者が admin のトークンで行う。
 	authed.GET("/remote/site-access", s.handleRemoteSiteAccess, adminOnly)
 	authed.POST("/remote/site-access", s.handleRemoteSiteAccessSave, adminOnly)
@@ -464,7 +462,7 @@ func callRemote(ctx context.Context, cfg remoteConfig, req any, out any) error {
 // （前段のプロキシの上限も同じ）ため、待ってから同じ要求を送り直してよい。
 //
 // 画面の操作から送る要求は、サーバーの WriteTimeout（60秒）の中で応答を返せるよう、短い待ちだけ送り直す（既定）。
-// 数百件の記事を送る一括同期と、応答の期限を延ばした記事の公開は withRemotePatience で、期間が明けるまで待って送り直す。
+// 裏で記事をまとめて送る処理（remote_send.go）と、応答の期限を延ばした記事の公開は withRemotePatience で、期間が明けるまで待って送り直す。
 const (
 	// remoteRateLimitBackoff は Retry-After が無い・読めないときの最初の待ち時間（送り直すたびに倍にする）。
 	remoteRateLimitBackoff = 2 * time.Second
@@ -481,7 +479,7 @@ type remoteRetryPolicy struct {
 var (
 	// remoteRetryDefault は画面の操作から送る要求の送り直し（短い待ちだけ）。
 	remoteRetryDefault = remoteRetryPolicy{Retries: 2, MaxWait: 20 * time.Second}
-	// remoteRetryPatient は一括同期・記事の公開の送り直し（公開サーバーの1分の期間が明けるまで待つ）。
+	// remoteRetryPatient は記事の公開の送り直し（公開サーバーの1分の期間が明けるまで待つ）。
 	remoteRetryPatient = remoteRetryPolicy{Retries: 6, MaxWait: 2 * time.Minute}
 )
 
@@ -501,7 +499,7 @@ var remoteRetrySleep = func(ctx context.Context, d time.Duration) error {
 type remoteRetryKey struct{}
 
 // withRemotePatience は、公開サーバーの受付上限に当たったら期間が明けるまで待って送り直す ctx を返す。notify（nil 可）は
-// 待つたびに待ち時間を、待ち終えたら 0 を受け取る（一括同期は進み具合の画面に「待っています」と出す）。
+// 待つたびに待ち時間を、待ち終えたら 0 を受け取る（裏で記事をまとめて送る処理は、進み具合に待つ秒数を出す）。
 func withRemotePatience(ctx context.Context, notify func(time.Duration)) context.Context {
 	p := remoteRetryPatient
 	p.Notify = notify
@@ -738,24 +736,22 @@ const remotePublishDeadline = 15 * time.Minute
 // 送信の結果を持つ（送れなくても記事の公開は取り消さない）。PC と公開サーバーは同じ版で動かすため、
 // 古い版向けの部分成功の区分は持たない。送れなかったときは AttachmentsErr に理由を入れる。
 type remotePublishOutcome struct {
-	// Images は送った画像ファイルの数、Requests は記事の公開に使った要求の数（画像が多い記事は分けて送る）。
-	Images   int
+	// Requests は記事の公開に使った要求の数（画像が多い記事は分けて送る）。
 	Requests int
-	// Attachments は添付資料の送信の結果。AttachmentsErr は添付資料を送れなかった理由。
-	Attachments    remoteAttachmentResult
+	// AttachmentsErr は添付資料を送れなかった理由。
 	AttachmentsErr error
 }
 
 // remoteSendOptions は sendRemoteArticle の選択。
 type remoteSendOptions struct {
-	// SkipGallery は本文のフォトギャラリーの画像を送らないか（一括同期は、先にまとめて送る）。
-	SkipGallery bool
 	// Base は公開サーバーへ送る base_updated_at。nil ならこの PC の記事が覚えている公開サーバーの更新日時（RemoteUpdatedAt）を
 	// 送る。食い違いの画面で「この PC の内容で上書き」を選んだときだけ、公開サーバーの今の更新日時を渡す。
 	Base            *time.Time
 	BaseFingerprint string
 	// Force はほかの人の編集中の印を引き継ぐか（食い違いの画面・引き継ぎの確認で選んだとき）。
 	Force bool
+	// Recreate は、公開サーバーで完全に削除されていると伝えた記事（remoteDirtyArticle.Purged）を、利用者が選んで、もう一度公開するか。
+	Recreate bool
 }
 
 // sendRemoteArticle は記事 a を公開サーバーへ直接公開する（publish_article）。本文のフォトギャラリー（:::gallery）の
@@ -781,8 +777,8 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 	// 本文のフォトギャラリー（:::gallery）は公開サーバーの media をタグで引くため、公開する前にそのタグの画像を送る
 	// （pushRemoteMedia）。PC と公開サーバーは同じ版で動かすため、送れなかったときは
 	// 記事の公開ごと失敗とする。
-	if tags := galleryTagsIn(a.ContentMarkdown); len(tags) > 0 && !opts.SkipGallery {
-		if _, err := s.pushRemoteMedia(ctx, cfg, tags, maxRemoteMediaItems, nil); err != nil {
+	if tags := galleryTagsIn(a.ContentMarkdown); len(tags) > 0 {
+		if _, err := s.pushRemoteMedia(ctx, cfg, tags, maxRemoteMediaItems); err != nil {
 			return out, err
 		}
 	}
@@ -811,7 +807,6 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 		base = &next
 		fingerprint = res.Fingerprint
 		out.Requests++
-		out.Images += len(images)
 		remoteAttachments = res.Attachments
 		if err := s.settleSentCategory(ctx, cfg, a, &syncArticle, res); err != nil {
 			return out, err
@@ -821,9 +816,7 @@ func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *art
 		}
 		syncArticle.Slug = a.Slug
 	}
-	att, err := s.pushRemoteAttachments(ctx, cfg, a, remoteAttachments)
-	out.Attachments = att
-	if err != nil {
+	if err := s.pushRemoteAttachments(ctx, cfg, a, remoteAttachments); err != nil {
 		warnf("remote publish article %s: attachments: %v", a.ID, err)
 		out.AttachmentsErr = err
 	}
@@ -841,23 +834,40 @@ func (s *Server) publishRemoteArticle(c echo.Context, a *article.Article) (remot
 		c.Logger().Warnf("remote publish: extend write deadline: %v", err)
 	}
 	// 応答の期限を延ばしたため、公開サーバーの受付上限に当たっても期間が明けるまで待って送り直す。
-	return s.sendTrackedRemoteArticle(withRemotePatience(c.Request().Context(), nil), cfg, a, remoteSendOptions{}, c.Logger().Warnf)
+	return s.sendTrackedRemoteArticle(withRemotePatience(c.Request().Context(), nil), cfg, a, remoteSendOptions{Recreate: true}, c.Logger().Warnf)
 }
 
-// remotePublishFlash は記事を公開サーバーへ公開し、結果を知らせる通知のキーを返す（remote_published・
-// remote_publish_failed、添付資料だけを送れなかったときは remote_published_attachments_failed）。この PC が最後に送った
-// 後に公開サーバーで記事が変わっていたら、上書きせずに remote_publish_conflict（編集画面の「公開サーバーへ送り直す」から
-// 違いを確かめて選ぶ）を返す。
+// 記事を公開・予約した結果のうち、予約の知らせのキー。公開サーバーにも届いたか（flashRemoteScheduled）、この PC だけで予約したか
+// （flashRemoteScheduleFailed）で、この PC を閉じていても公開されるかが変わる。
+const (
+	flashRemoteScheduled      = "remote_scheduled"
+	flashRemoteScheduleFailed = "remote_schedule_failed"
+	// flashRemoteUnscheduled は、公開サーバーの予約も取り消し、記事を下書きに戻したこと。
+	flashRemoteUnscheduled = "remote_unscheduled_draft"
+)
+
+func init() { registerFlash(flashRemoteScheduled, flashRemoteScheduleFailed, flashRemoteUnscheduled) }
+
+// remotePublishFlash は、この PC で公開・予約した記事を公開サーバーへ公開し、結果を知らせる通知のキーを返す（remote_published・
+// remote_publish_failed、予約なら flashRemoteScheduled・flashRemoteScheduleFailed。添付資料だけを送れなかったときは
+// remote_published_attachments_failed）。この PC が最後に送った後に公開サーバーで記事が変わっていたら、上書きせずに
+// remote_publish_conflict（編集画面の「公開サーバーへ送り直す」から違いを確かめて選ぶ）を返す。
 func (s *Server) remotePublishFlash(c echo.Context, a *article.Article) string {
+	scheduled := article.IsScheduled(a, s.now())
 	out, err := s.publishRemoteArticle(c, a)
 	switch {
 	case isRemoteConflict(err):
 		return flashRemotePublishConflict
 	case err != nil:
 		c.Logger().Warnf("remote publish article %s: %v", a.ID, err)
+		if scheduled {
+			return flashRemoteScheduleFailed
+		}
 		return "remote_publish_failed"
 	case out.AttachmentsErr != nil:
 		return "remote_published_attachments_failed"
+	case scheduled:
+		return flashRemoteScheduled
 	}
 	return "remote_published"
 }
@@ -992,6 +1002,10 @@ func (s *Server) sendRemoteUnpublish(ctx context.Context, cfg remoteConfig, a *a
 	var re *remoteError
 	if errors.As(err, &re) {
 		if re.Status == http.StatusNotFound && re.Code == SyncArticleNotFoundCode {
+			// そろえる相手の記事が無くなった。次に公開するときは、新しい記事として送る。
+			if berr := s.replaceSentBaseline(ctx, cfg, a, nil, ""); berr != nil {
+				s.echo.Logger.Warnf("remote unpublish article %s: forget baseline: %v", a.ID, berr)
+			}
 			return nil
 		}
 		// 公開先が既に下書きで、版がこの PC の基準と違う（取り下げた後に基準を記録できなかった・ほかの人が下書きにした）。
@@ -1048,13 +1062,6 @@ type remoteSettingsData struct {
 	// 公開サーバーに未接続のとき、現在の公開方式（静的サイト）として見せる。
 	StaticConfigured bool
 	StaticLabel      string
-	// CanBulkSync は「公開中の記事・添付ファイルを公開サーバーへ一括同期する」を出すか（ローカルの管理者で、招待が直接公開
-	// できる・期限内）。BulkActive はいまの公開方式が公開サーバーか（待機中は押せない）。BulkPlan は送るものの数、
-	// BulkStatus は一括同期の状態。
-	CanBulkSync bool
-	BulkActive  bool
-	BulkPlan    remoteBulkPlan
-	BulkStatus  remoteBulkStatus
 }
 
 func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSettingsData {
@@ -1083,12 +1090,6 @@ func (s *Server) remoteSettingsData(c echo.Context, cfg remoteConfig) remoteSett
 	d.CanInvite = cfg.URL != "" && user.HasRole(auth.RoleAdmin) && auth.CanManageInvites(info.Role) && !info.Expired
 	d.CanManageSiteAccess = cfg.URL != "" && user.HasRole(auth.RoleAdmin) && auth.CanSyncSettings(info.Role) && !info.Expired
 	d.CanManageMaintenance = d.CanManageSiteAccess
-	if cfg.URL != "" && user.HasRole(auth.RoleAdmin) && auth.CanPublish(info.Role) && !info.Expired {
-		d.CanBulkSync = true
-		d.BulkActive = s.remotePublishActive()
-		d.BulkPlan = s.remoteBulkPlanFor(c.Request().Context())
-		d.BulkStatus = translateBulkStatus(string(language(c)), s.remoteBulk.snapshot())
-	}
 	if d.CanManageMaintenance {
 		d.MaintenancePage = s.localMaintenancePageView(c.Request().Context(), language(c))
 	}
@@ -1316,7 +1317,10 @@ func (s *Server) unsentKinds(ctx context.Context) (kinds []string, unchecked boo
 // （p.RemoteBannerStandby。static/js/media.js が出す）。公開サーバーに接続していなければ何も入れない。
 //
 // 保存した直後の画面（?reflect=。reflectedFlash）は、送れるものがあれば自動で反映する（p.ReflectKey。static/js/remote_sync.js）。その間と、
-// 前の画面から始めた反映が終わるまでは、バナーを隠す（p.RemoteSending）。
+// 前の画面から始めた反映が終わるまでは、バナーを隠す（p.RemoteSending）。自動の反映が送る記事は、送るのに失敗したものだけで、まだ
+// 送っていない記事があっても始めない（利用者がボタンを押して送る）。
+//
+// ボタンを押して始めた記事の送信（p.RemoteSend）は、終わるまでどの画面でもバナーに進み具合を、終わったら次に開いた画面に結果を出す。
 func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	cfg := s.loadRemoteConfig()
 	if p.User == nil || cfg.URL == "" {
@@ -1325,7 +1329,11 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	sending := s.remotePushes.Load() > 0 // 比べる前に読む（比べている間に届いた変更を、未反映と言わない）。
 	sender := s.remoteSenderFor(p.User, cfg)
 	p.RemoteDirty = sender.kinds(s.remoteDirty(c.Request().Context()))
-	p.RemoteDirtyArticles = sender.articles(s.activeRemoteDirtyArticles())
+	if sender.Content {
+		s.comparePublished(c.Request().Context(), p.User)
+		p.RemoteSend = s.remoteSend.see(p.Lang, true)
+	}
+	p.RemoteDirtyArticles = s.pendingRemoteArticles(c.Request().Context(), sender)
 	p.RemoteDirtyArticleSummary = summarizeRemoteDirtyArticles(p.Lang, p.RemoteDirtyArticles)
 	p.RemoteInviteUnusable = s.inviteUnusable(cfg)
 	if !sender.Content {
@@ -1337,7 +1345,7 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	// ほかのサイトやアプリの中のリンクから開いた画面では、送らない（利用者が保存していないのに、読者に見える状態を変えない）。
 	site := c.Request().Header.Get(echo.HeaderSecFetchSite)
 	if p.RemoteAutoSend && c.QueryParam("reflect") == flashRemoteSending && (site == "" || site == "same-origin") &&
-		(len(p.RemoteDirty) > 0 || p.RemoteDirtyArticleSummary.Retryable()) {
+		(len(p.RemoteDirty) > 0 || summarizeRemoteDirtyArticles(p.Lang, sender.articles(s.activeRemoteDirtyArticles())).Retryable()) {
 		p.ReflectKey, sending = flashRemoteSending, true
 	}
 	p.RemoteSending = p.RemoteAutoSend && sending

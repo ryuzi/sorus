@@ -282,8 +282,10 @@ type Server struct {
 	remotePushMu       sync.Mutex
 	remotePushes       atomic.Int32
 	remoteArticleLocks [32]sync.Mutex
-	// remoteBulk は公開サーバーへの一括同期（handlers_remote_bulk.go）の状態。
-	remoteBulk remoteBulkState
+	// remoteSend は、届いていない記事を公開サーバーへ裏で送る処理（remote_send.go）の状態。remoteContent は、届いているかを確かめる
+	// ための記事の内容の印の覚え書き（remote_unsent.go）。
+	remoteSend    remoteSendState
+	remoteContent remoteContentCache
 	// remoteSync は公開サーバーからの自動同期（公開済み記事の同期と画像のバックグラウンド取得。remote_sync_engine.go）の状態。
 	remoteSync remoteSyncState
 	// imports は WordPress の取り込み（handlers_import.go）の排他と、確認したファイルの預かり。

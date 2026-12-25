@@ -45,7 +45,7 @@ func isRemoteConflict(err error) bool {
 //   - 提出・承認・予約では、PC が最後に取得したときの公開サーバーの更新日時（article.Article.RemoteUpdatedAt）を
 //     base_updated_at として送り、その後に公開サーバーで変わっていれば公開サーバーが 409（SyncConflictCode）を返す。
 //     この PC はそれを、差分（lineDiff）付きの 409 にしてブラウザへ返す（remoteSyncFailure）。
-//   - 記事の内容を送るとき（書き手の提出・編集者の公開・一括同期）は、この PC が最後に送った・取り込んだときの更新日時を
+//   - 記事の内容を送るとき（書き手の提出・編集者の公開・「公開サーバーへ反映する」）は、この PC が最後に送った・取り込んだときの更新日時を
 //     必ず送る。この PC が公開サーバーのこの記事を知らなければ（更新日時が無ければ）、公開サーバーは同じく 409 を返す。
 //   - 利用者が差分を見て「この PC の内容で上書き」を選ぶと、ブラウザは応答の server_updated_at を base_updated_at に
 //     付けて送り直す（remoteBaseUpdatedAt）。「サーバー版を取り込む」は、公開サーバーの記事でこの PC の記事を置き換える
@@ -414,7 +414,7 @@ func (s *Server) releaseRemoteCheckout(c echo.Context, cfg remoteConfig, id stri
 	}
 }
 
-// handleRemotePublishArticle は、この PC で公開中の記事を公開サーバーへ送り直す（編集画面の「公開サーバーへ送り直す」と、
+// handleRemotePublishArticle は、この PC で公開中・予約中の記事を公開サーバーへ送り直す（編集画面の「公開サーバーへ送り直す」と、
 // 違いの画面の「この PC の内容で上書き」）。添付資料・フォトギャラリーの画像も送る（sendRemoteArticle）。公開サーバーで記事が
 // 変わっていれば差分付きの 409（違いの画面で選ぶ）、ほかの人が編集中なら need_force 付きの 409 を返す。上書きを選んだときは、
 // ブラウザが違いの画面で見た公開サーバーの更新日時（base_updated_at）を送る。
@@ -431,7 +431,7 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 	if a == nil {
 		return echo.NewHTTPError(http.StatusNotFound, i18n.Translate(lang, "remote_article_missing"))
 	}
-	if article.ViewStatus(a, s.now()) != article.StatusPublished {
+	if a.Status != article.StatusPublished {
 		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_resend_not_published"))
 	}
 	base, err := remoteBaseUpdatedAt(c, a)
@@ -442,7 +442,8 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 		c.Logger().Warnf("remote publish: extend write deadline: %v", err)
 	}
 	ctx := withRemotePatience(c.Request().Context(), nil)
-	out, err := s.sendTrackedRemoteArticle(ctx, cfg, a, remoteSendOptions{Base: base, BaseFingerprint: remoteBaseFingerprint(c, a), Force: canTakeoverCheckout(c, currentUser(c))}, c.Logger().Warnf)
+	out, err := s.sendTrackedRemoteArticle(ctx, cfg, a, remoteSendOptions{Base: base, BaseFingerprint: remoteBaseFingerprint(c, a),
+		Force: canTakeoverCheckout(c, currentUser(c)), Recreate: true}, c.Logger().Warnf)
 	if errors.Is(err, article.ErrChanged) {
 		return echo.NewHTTPError(http.StatusConflict, i18n.Translate(lang, "remote_dirty_article_changed"))
 	}
@@ -458,6 +459,6 @@ func (s *Server) handleRemotePublishArticle(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"code": key, "message": i18n.Translate(lang, key),
-		"dirty_articles": summarizeRemoteDirtyArticles(lang, s.remoteSenderFor(currentUser(c), cfg).articles(s.activeRemoteDirtyArticles())),
+		"dirty_articles": summarizeRemoteDirtyArticles(lang, s.pendingRemoteArticles(ctx, s.remoteSenderFor(currentUser(c), cfg))),
 	})
 }

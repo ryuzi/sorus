@@ -220,5 +220,5 @@ func TestRemotePublishAttachmentsRefused(t *testing.T) {
 	expectFlash(t, loc, "remote_published_attachments_failed")
 	env.remote.mustGetArticle(id)
 	page := ed.get(loc)
-	expectContains(t, page.Body, `data-flash="記事を公開し、公開サーバーへ反映しましたが、添付ファイル（PDF など）を送れませんでした`)
+	expectContains(t, page.Body, `data-flash="記事は公開サーバーに届きましたが、添付ファイル（PDF など）を送れませんでした`)
 }
