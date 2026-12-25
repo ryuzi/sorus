@@ -24,6 +24,7 @@
       if (!res.ok) {
         var err = new Error(res.data.message || T('js_remote_failed_status', res.status));
         err.data = res.data;
+        err.status = res.status;
         throw err;
       }
       return res.data;
@@ -117,17 +118,16 @@
   }
 
   // --- 共通バナー（layout.html）: 公開サーバーへの反映 ---
-  // 独自テーマはファイルごと送るため時間がかかることがある。結果（何が変わったか・変わっていないか・分からないか、
-  // とその対処）はトーストが消えた後も読めるよう、ボタンの下にも残す。
+  // 結果（何が変わったか・変わっていないか・分からないか）は、消えずに読めるよう、ボタンのあるバナーに出す。保存した直後の自動の反映が
+  // 届いたときだけは、バナーを出さずに、保存できたことと1つの通知で伝える。
   var pushButton = document.getElementById('remote-push-settings');
   var pushResult = document.getElementById('remote-push-result');
   function showPushResult(message, isError) {
     if (!pushResult) return;
-    pushResult.textContent = message;
+    document.getElementById('remote-dirty-banner').hidden = false; // 見えるようにしてから文を入れる（読み上げソフトに伝わる順）。
     pushResult.className = 'text-sm ' + (isError ? 'font-medium text-rose-700' : 'text-neutral-700');
     pushResult.setAttribute('role', isError ? 'alert' : 'status');
-    pushResult.hidden = false;
-    document.getElementById('remote-dirty-banner').hidden = false;
+    pushResult.textContent = message;
   }
   // 要求の応答を待つ間（pushing）と、裏で記事を送っている間（sendingArticles）は、ボタンを押せないようにする。
   var pushing = false;
@@ -151,7 +151,6 @@
       items.hidden = sendingArticles || !articles.count;
       items.querySelector('a').textContent = articles.text;
       items.querySelector('a').href = articles.href || '/admin';
-      items.querySelector('span').textContent = articles.reason;
     }
     document.querySelectorAll('[data-remote-article-badge]').forEach(function (badge) {
       if (!articles.articles[badge.getAttribute('data-remote-article-badge')]) badge.remove();
@@ -164,18 +163,20 @@
         var reason = warning.querySelector('[data-remote-article-reason]');
         reason.textContent = article.reason;
         reason.hidden = !article.reason;
-        warning.querySelector('[data-remote-retry-instructions]').hidden = !article.retryable;
+        warning.querySelectorAll('[data-remote-choice]').forEach(function (buttons) {
+          buttons.hidden = buttons.getAttribute('data-remote-choice') !== article.choice;
+        });
       }
-      document.querySelectorAll('[data-remote-retry-conflict], [data-remote-resend-panel], [data-remote-review-takedown]').forEach(function (item) {
-        item.hidden = !article || !article.conflict;
-      });
     }
     var settings = document.getElementById('remote-dirty-items');
     // 食い違いを選ぶのを待つ記事だけなら、押しても送るものが無い（layout.html の #remote-push-settings と同じ決まり）。
-    var retryable = Object.keys(articles.articles).some(function (id) { return articles.articles[id].retryable; });
-    if (pushButton) pushButton.hidden = !sendingArticles && !retryable && (!settings || settings.hidden);
+    if (pushButton) {
+      if (articles.retryable) pushButton.setAttribute('data-retryable', '');
+      else pushButton.removeAttribute('data-retryable');
+      pushButton.hidden = !sendingArticles && !articles.retryable && (!settings || settings.hidden);
+    }
     var banner = document.getElementById('remote-dirty-banner');
-    if (banner && !sendingArticles && (!pushResult || pushResult.hidden)) banner.hidden = !articles.count && (!settings || settings.hidden);
+    if (banner && !sendingArticles && (!pushResult || !pushResult.textContent)) banner.hidden = !articles.count && (!settings || settings.hidden);
   }
 
   // followSend は、裏で続く記事の送信の進み具合 view をバナーに出し、終わるまで読み続ける。終わったら、結果と残った記事を出す。note は、
@@ -200,14 +201,14 @@
     }
     updateDirtyArticles(view.dirty_articles);
     var message = [note, view.message].filter(Boolean).join(' ');
-    if (!message) return;
-    var failed = view.failed || !!note;
-    showPushResult(message, failed);
-    toast(message, failed ? 'reflect-error' : 'success');
+    if (message) showPushResult(message, view.failed || !!note);
   }
   function pollSend(wait, note) {
     sendTimer = setTimeout(function () {
-      request('GET', '/admin/remote/settings/push').then(function (view) { followSend(view, note); }, function () { pollSend(5000, note); });
+      request('GET', '/admin/remote/settings/push').then(function (view) { followSend(view, note); }, function (err) {
+        if (err.status) followSend({ running: false }, note); // 送れる人でなくなった（招待を替えた・ログアウトした）ら、読むのをやめる。
+        else pollSend(5000, note);
+      });
     }, wait);
   }
   if (sendBox && sendBox.hasAttribute('data-running') && pushButton) {
@@ -221,8 +222,9 @@
     }
     if (data) updateDirtyArticles(data.dirty_articles);
   }
-  // saved は、保存した直後の自動の反映（sorus.sendSaved）のときだけ渡す。保存できたことと、進み具合・結果を1つの通知で伝え、バナーは
-  // 届かなかったときと、選ぶのをやめたときだけ出す。続けて保存したら、結果は最後の反映（pushTurn）だけを出す。
+  // saved は、保存した直後の自動の反映（sorus.sendSaved）のときだけ渡す。保存できたことと、進み具合・届いたことを1つの通知で伝える。届かな
+  // かったときと、選ぶのをやめたときは、保存できたことだけを通知で伝え、結果は押し直せるバナーに出す。続けて保存したら、結果は最後の反映
+  // （pushTurn）だけを出す。
   var pushTurn = 0;
   function pushSettings(choices, saved) {
     var auto = saved !== undefined;
@@ -234,9 +236,15 @@
       if (progress) progress.sorusDismiss();
       return turn !== pushTurn;
     };
+    // report は結果を1か所だけに出す。
+    var report = function (message, failed) {
+      if (auto && !failed) { toast(say(message), 'success'); return; }
+      if (saved) toast(saved, 'success');
+      showPushResult(message, failed);
+    };
     pushing = true;
     updatePushButton();
-    if (pushResult) pushResult.hidden = true;
+    if (pushResult) pushResult.textContent = '';
     var body = new URLSearchParams();
     // まだ送っていない記事は、利用者がボタンを押したときだけ送る。
     if (!auto) body.set('articles', '1');
@@ -246,8 +254,7 @@
         if (data.sending) followSend(data.sending, '');
         return;
       }
-      var sent = auto ? null : data.sending;
-      var done = say(sent ? sent.message || sent.text : data.message);
+      var done = say(data.message);
       var pending = data.dirty_articles && data.dirty_articles.failed > 0;
       var kept = choices && choices.some(function (choice) { return choice.keep; }) && window.location.pathname.indexOf('/admin/settings/') === 0;
       if ((kept || document.querySelector('[data-remote-waiting]')) && !document.querySelector('form[data-dirty-guard][data-sorus-dirty="1"]')) {
@@ -260,8 +267,7 @@
         followSend(data.sending, '');
         if (!auto) return; // 結果は、記事を送り終えてから1つにまとめて知らせる。
       }
-      if (!auto || pending) showPushResult(data.message, pending);
-      toast(done, pending ? 'reflect-error' : 'success');
+      report(data.message, pending);
     }).catch(function (err) {
       if (superseded()) return;
       if (err.data && err.data.conflicts && err.data.conflicts.length) {
@@ -283,8 +289,7 @@
         return;
       }
       updatePushState(err.data);
-      toast(say(err.message), 'reflect-error');
-      showPushResult(err.message, true);
+      report(err.message, true);
       if (err.data && err.data.sending) followSend(err.data.sending, err.message);
     }).then(function () {
       if (turn !== pushTurn) return;
@@ -371,9 +376,10 @@
         // （editor.js・offline_draft.js が受け取る）。
         document.dispatchEvent(new CustomEvent('sorus:revision-submitted'));
       }
-      if (data.replaced || next) {
+      if (data.replaced || next || form && form.dataset.readOnly === 'true') {
         // 提出でこの PC の記事が公開サーバーの版で置き換わった（更新日時も状態も変わる）ため、
-        // 古い版のまま保存すると 409 になる。編集画面を開き直して新しい版で続ける。
+        // 古い版のまま保存すると 409 になる。編集画面を開き直して新しい版で続ける。食い違いのため閲覧専用で開いていた記事も、
+        // 送り直せたら編集できるように開き直す。
         // 成功の通知は開き直しの後に消えないよう、読み直す前に残しておく。
         leaving = true;
         reopenWith(data.message || T('js_submitted_draft'), 'success', next);
@@ -383,9 +389,6 @@
       // 公開サーバーがスラッグを付け直したら、この画面の入力欄も合わせる（次の保存で元に戻さない）。
       var slug = document.querySelector('input[name="slug"]');
       if (data.slug_adopted && slug && data.article && data.article.slug) slug.value = data.article.slug;
-      // 送り直せたら「公開サーバーへ送り直す」の案内は役目を終える。
-      var box = button.closest && button.closest('[data-remote-resend-box]');
-      if (box) box.remove();
       updateDirtyArticles(data.dirty_articles);
     }).catch(function (err) {
       if (next) {

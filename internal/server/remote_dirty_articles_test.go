@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -165,6 +166,28 @@ func remoteArticleFailureProxy(t *testing.T, env *remoteEnv, action string, stat
 	return fail, calls
 }
 
+// articleWarning は、編集画面 body の、公開サーバーに届いていない記事の知らせを返す。同じことを伝える別の枠が無いことも確かめる。
+func articleWarning(t *testing.T, body string) string {
+	t.Helper()
+	expectNotContains(t, body, `id="remote-open-conflict"`, `id="remote-update-banner"`)
+	return between(t, body, `id="remote-article-warning"`, `</section>`)
+}
+
+// choicesIn は、知らせ warning に見えている、選ぶボタンの名前を返す。
+func choicesIn(t *testing.T, warning string) []string {
+	t.Helper()
+	var names []string
+	for _, group := range strings.Split(warning, "data-remote-choice=")[1:] {
+		if strings.HasPrefix(group[strings.IndexByte(group[1:], '"')+2:], " hidden") {
+			continue
+		}
+		for _, button := range strings.Split(group, "<button ")[1:] {
+			names = append(names, strings.TrimSpace(between(t, button, ">", "</button>")))
+		}
+	}
+	return names
+}
+
 func TestRemoteDirtyArticleVersionMismatchAndRetry(t *testing.T) {
 	t.Parallel()
 	env := newRemoteEnv(t)
@@ -184,7 +207,7 @@ func TestRemoteDirtyArticleVersionMismatchAndRetry(t *testing.T) {
 	adm = env.local.loggedIn(admin)
 	dashboard := adm.get("/admin")
 	expectStatus(t, dashboard, http.StatusOK)
-	expectContains(t, dashboard.Body, `id="remote-dirty-banner"`, `id="remote-push-settings"`, "サーバーに届かなかった記事", "両方を最新版")
+	expectContains(t, dashboard.Body, `id="remote-dirty-banner"`, `id="remote-push-settings"`, "サーバーに届かなかった記事")
 	expectNotContains(t, dashboard.Body, "raw proxy error")
 	expectContains(t, adm.get("/admin/articles?status=published").Body, "サーバー未反映")
 	expectContains(t, adm.get("/admin/articles/"+id+"/edit").Body, `id="remote-article-warning"`, "両方を最新版")
@@ -220,8 +243,9 @@ func TestRemoteDirtyArticleConflictSkippedUntilManualResend(t *testing.T) {
 	loc := expectRedirect(t, adm.postForm("/admin/articles/"+id, form), "/admin/articles/"+id+"/edit")
 	expectFlash(t, loc, "remote_publish_conflict")
 	page := adm.get("/admin/articles/" + id + "/edit")
-	expectContains(t, page.Body, `id="remote-article-warning"`, "公開サーバー側で変更", "公開サーバーへ送り直す",
-		`data-remote-retry-instructions hidden`)
+	if warning := articleWarning(t, page.Body); !strings.Contains(warning, "公開サーバー側で変更されています。") || !slices.Equal(choicesIn(t, warning), []string{"公開サーバーへ送り直す"}) {
+		t.Errorf("warning in the editor = %s", warning)
+	}
 	before := calls.Load()
 	fail.Store(false)
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
@@ -231,7 +255,7 @@ func TestRemoteDirtyArticleConflictSkippedUntilManualResend(t *testing.T) {
 	if got := env.remote.mustGetArticle(id).Title; got != "取り下げの確認" {
 		t.Fatalf("bulk push overwrote the remote article: %q", got)
 	}
-	expectContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, "公開サーバー側で変更")
+	expectContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, "変更した記事")
 	expectStatus(t, adm.postJSON("/admin/remote/articles/"+id+"/publish", nil, nil), http.StatusOK)
 	expectNotContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`)
 }
@@ -298,11 +322,13 @@ func TestRemoteDirtyArticleChangedLocallyRequiresReview(t *testing.T) {
 	var pushed settingsPushResult
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, &pushed), http.StatusOK)
 	shown := pushed.DirtyArticles.Articles[id]
-	if shown.Retryable || !strings.Contains(shown.Reason, "PC 側の記事の状態が変わりました") {
+	if shown.Choice != remoteChoicePublish || pushed.DirtyArticles.Retryable || !strings.Contains(shown.Reason, "PC 側の記事の状態が変わりました") {
 		t.Errorf("display after detecting local change = %+v", shown)
 	}
-	expectContains(t, adm.get("/admin/articles/"+id+"/edit").Body, `id="remote-article-warning"`,
-		"PC 側の記事の状態が変わりました", `data-remote-retry-instructions hidden`)
+	if warning := articleWarning(t, adm.get("/admin/articles/"+id+"/edit").Body); !strings.Contains(warning, "PC 側の記事の状態が変わりました") ||
+		!slices.Equal(choicesIn(t, warning), []string{"もう一度公開する", "公開をやめる"}) {
+		t.Errorf("warning in the editor = %s", warning)
+	}
 	expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
 	if got := calls.Load(); got != before {
 		t.Errorf("bulk push retried a changed take-down: calls = %d, want %d", got, before)
@@ -333,7 +359,7 @@ func TestRemoteDirtyArticleRetryTakeDown(t *testing.T) {
 			if a := env.local.mustGetArticle(id); a.Status != article.StatusPublished {
 				t.Fatalf("local status after failed take-down = %s", a.Status)
 			}
-			expectContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, "両方を最新版")
+			expectContains(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, "取り下げの確認")
 			fail.Store(false)
 			expectStatus(t, adm.postJSON("/admin/remote/settings/push", nil, nil), http.StatusOK)
 			if a := env.local.mustGetArticle(id); a.Status != want {

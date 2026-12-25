@@ -77,8 +77,11 @@ func localRevisions(t *testing.T, e *remoteEnv, id string) []storedRevision {
 // markCompared は、この PC が公開サーバーの公開済みの記事を、もうそろえ終えていることにする（画面を開いただけでは取り込み直さない）。
 func markCompared(t *testing.T, e *remoteEnv) {
 	t.Helper()
-	if err := upsertSetting(e.local.db, remoteSettingSiteID, e.remote.setting(settingSiteID)); err != nil {
-		t.Fatal(err)
+	for key, value := range map[string]string{remoteSettingSiteID: e.remote.setting(settingSiteID),
+		remoteSettingAlignedWith: remoteConnectionKey(e.local.server.loadRemoteConfig())} {
+		if err := upsertSetting(e.local.db, key, value); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -234,7 +237,7 @@ func TestRemoteProposalKeepsEditedPCCopy(t *testing.T) {
 	// 「公開サーバーへ反映する」: この記事は送らずに残し、違いを確かめる編集画面へ案内する。
 	expectStatus(t, pressPushButton(t, adm), http.StatusOK)
 	st := waitSending(t, adm)
-	if left := st.DirtyArticles; left.Count != 1 || !left.Articles[id].Conflict || left.Href != "/admin/articles/"+id+"/edit" {
+	if left := st.DirtyArticles; left.Count != 1 || left.Articles[id].Choice != remoteChoiceVersion || left.Href != "/admin/articles/"+id+"/edit" {
 		t.Fatalf("left after pressing the button = %+v", left)
 	}
 	if ra := e.remote.getArticle(id); ra.ContentMarkdown != "一\nAI の二\n三" || ra.CategoryID != remoteCategory {

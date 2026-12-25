@@ -291,6 +291,46 @@ func TestSendingStatusIsRefusedLikeTheButton(t *testing.T) {
 	expectStatus(t, adm.getJSON(testPushPath, nil), http.StatusConflict)
 }
 
+// 開いた画面のバナーと、ボタンを押した後・送り終えた後の JSON は、同じ記事を同じように数える（自動で送り直す下書きは数えない）。
+func TestBannerAndResponsesCountTheSameArticles(t *testing.T) {
+	t.Parallel()
+	e, adm := newCategoryEnv(t)
+	fail, _ := remoteArticleFailureProxy(t, e, SyncActionSaveDraft, http.StatusServiceUnavailable, "")
+	syncPC(t, e)
+	fail.Store(true)
+	draft := e.local.loggedIn(admin).createArticle("送れなかった下書き", "途中")
+	a := e.local.mustGetArticle(draft)
+	a.ContentMarkdown = "続き"
+	if err := e.local.server.articles.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	e.local.server.recordRemoteArticleResult(e.local.server.remoteDestinationRev, remoteDirtyArticle{ID: draft, Title: a.Title, Op: remoteArticleSaveDraft},
+		&remoteError{Status: http.StatusServiceUnavailable})
+	expectUnsent(t, "only a draft", adm, 0)
+	var st sendingState
+	expectStatus(t, adm.getJSON(testPushPath, &st), http.StatusOK)
+	if st.DirtyArticles.Count != 0 || st.DirtyArticles.Failed != 0 || st.DirtyArticles.Text != "" {
+		t.Errorf("status = %+v, want no articles as in the banner", st.DirtyArticles)
+	}
+	if _, listed := st.DirtyArticles.Articles[draft]; !listed {
+		t.Error("the draft that was not sent lost its mark in the article list")
+	}
+
+	publishedArticle(t, e.local, "まだ送っていない記事", "waiting")
+	expectUnsent(t, "a draft and an article", adm, 1)
+	expectStatus(t, adm.getJSON(testPushPath, &st), http.StatusOK)
+	if st.DirtyArticles.Count != 1 || !strings.Contains(st.DirtyArticles.Text, "まだ送っていない記事") {
+		t.Errorf("status = %+v, want the article in the banner", st.DirtyArticles)
+	}
+	var out settingsPushResult
+	expectStatus(t, adm.postJSON(testPushPath, url.Values{"articles": {"1"}}, &out), http.StatusOK)
+	st = waitSending(t, adm)
+	if st.Failed || st.DirtyArticles.Count != 0 || out.DirtyArticles.Failed != 0 {
+		t.Errorf("after sending: response %+v, status %+v", out.DirtyArticles, st)
+	}
+	expectUnsent(t, "sent", adm, 0)
+}
+
 // isRunning は、記事を裏で送っている最中か。
 func (st *remoteSendState) isRunning() bool {
 	st.mu.Lock()

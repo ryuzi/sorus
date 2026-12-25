@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -393,16 +394,32 @@ func TestUnsentBannerOnlyForThoseWhoCanSend(t *testing.T) {
 	expectStatus(t, pressPushButton(t, e.local.loggedIn(studentA)), http.StatusForbidden)
 }
 
-// 公開サーバーで完全に削除された記事は、直しても黙って作り直さない。なぜ届かないかと次にすることをその場で伝え、「更新して公開」で
-// もう一度公開するか、「公開をやめる」と、バナーから消える。
+// 公開サーバーで完全に削除された記事は、直しても黙って作り直さない。編集画面で、起きたことと、選べる2つのボタンを出す。どちらを選んでも、
+// バナーから消える。予約中の記事は、もう一度予約するか、予約を取り消すか。バナーは題名と、その記事へ進むことだけ。
 func TestPurgedArticleAsksBeforePublishingAgain(t *testing.T) {
 	t.Parallel()
-	const reason = "公開サーバーで完全に削除されたため、送っていません。もう一度公開するときは、記事の編集画面で「更新して公開」を押してください。公開をやめるときは「公開をやめる（下書きに戻す）」を押してください。"
-	for _, next := range []string{"publish", "draft"} {
-		t.Run(next, func(t *testing.T) {
+	const reason = "公開サーバーで完全に削除されたため、送っていません。"
+	for _, tc := range []struct {
+		name, action, flash string
+		scheduled           bool
+		remains             bool // 公開サーバーに記事が戻るか
+	}{
+		{"publish again", "publish", "remote_published", false, true},
+		{"unpublish", "draft", "remote_unpublished", false, false},
+		{"schedule again", "save", "remote_scheduled", true, true},
+		{"cancel the schedule", "draft", "remote_unscheduled_draft", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e, adm := newCategoryEnv(t)
-			id := savePCArticle(t, e, adm, "", "消された記事", "purged", "uncategorized", "publish")
+			form := articleFormFor("消された記事", "purged", "publish")
+			choices := []string{"もう一度公開する", "公開をやめる"}
+			if tc.scheduled {
+				form.Set("publish_at", time.Now().In(jst).Add(48*time.Hour).Format("2006-01-02T15:04"))
+				choices = []string{"もう一度予約する", "予約を取り消す"}
+			}
+			id := editPathPattern.FindStringSubmatch(expectRedirect(t, adm.postForm("/admin/articles/new", form), "/admin/articles/"))[1]
+			planned := e.local.mustGetArticle(id).PublishedAt
 			syncPC(t, e)
 			if err := e.remote.server.articles.SoftDelete(id); err != nil {
 				t.Fatal(err)
@@ -416,40 +433,69 @@ func TestPurgedArticleAsksBeforePublishingAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			expectUnsent(t, "purged and edited", adm, 1)
+			if got := choicesIn(t, articleWarning(t, adm.get("/admin/articles/"+id+"/edit").Body)); len(got) != 0 {
+				t.Errorf("choices before trying to send = %q, want none (the button in the banner sends it)", got)
+			}
 
-			expectStatus(t, pressPushButton(t, adm), http.StatusOK)
-			if st := waitSending(t, adm); !st.Failed {
-				t.Errorf("sending = %+v, want it to report the article that was not sent", st)
+			// 何度押しても、選ぶまで作り直さない。
+			for range 2 {
+				expectStatus(t, pressPushButton(t, adm), http.StatusOK)
+				st := waitSending(t, adm)
+				if got := st.DirtyArticles.Articles[id]; !st.Failed || got.Reason != reason || got.Choice != remoteChoicePublish {
+					t.Errorf("sending = %+v, want it to report the article that was not sent", st)
+				}
 			}
 			if n := e.remote.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, id); n != 0 {
 				t.Fatal("the purged article was created again without asking")
 			}
 			banner := between(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, `</main>`)
-			expectContains(t, banner, reason, `href="/admin/articles/`+id+`/edit"`)
-			edit := adm.get("/admin/articles/" + id + "/edit").Body
-			expectContains(t, between(t, edit, `id="remote-article-warning"`, `</section>`), reason)
-			expectContains(t, edit, `id="publish-button"`, "更新して公開", `id="unpublish-button"`, "公開をやめる（下書きに戻す）")
-
-			// もう一度ボタンを押しても、選ぶまで送らない。
-			expectStatus(t, pressPushButton(t, adm), http.StatusOK)
-			waitSending(t, adm)
-			if n := e.remote.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, id); n != 0 {
-				t.Fatal("the purged article was created again by pressing the button twice")
+			expectContains(t, banner, "消された記事", `href="/admin/articles/`+id+`/edit"`)
+			expectNotContains(t, banner, reason)
+			warning := articleWarning(t, adm.get("/admin/articles/"+id+"/edit").Body)
+			if got := choicesIn(t, warning); !strings.Contains(warning, reason) || !slices.Equal(got, choices) {
+				t.Errorf("choices in the editor = %q, want %q\n%s", got, choices, warning)
 			}
 
-			loc := expectRedirect(t, adm.postForm("/admin/articles/"+id, articleFormFor("消された記事", "purged", next)), "/admin/articles/")
-			if next == "publish" {
-				expectFlash(t, loc, "remote_published")
-				expectOnServer(t, e, article.StatusPublished, id)
-			} else {
-				expectFlash(t, loc, "remote_unpublished")
-				if got := e.local.mustGetArticle(id).Status; got != article.StatusDraft {
-					t.Errorf("status on the PC = %s", got)
+			form = articleFormFor("消された記事", "purged", tc.action)
+			expectFlash(t, expectRedirect(t, adm.postForm("/admin/articles/"+id, form), "/admin/articles/"), tc.flash)
+			if tc.remains {
+				want := article.StatusPublished
+				if tc.scheduled {
+					want = article.StatusScheduled
 				}
+				expectOnServer(t, e, want, id)
+				if got := e.remote.mustGetArticle(id).PublishedAt; tc.scheduled && (got == nil || !got.Equal(*planned)) {
+					t.Errorf("scheduled for %v, want %v", got, planned)
+				}
+			} else if got := e.local.mustGetArticle(id).Status; got != article.StatusDraft {
+				t.Errorf("status on the PC = %s", got)
 			}
 			expectUnsent(t, "after choosing", adm, 0)
 			syncPC(t, e)
 			expectUnsent(t, "after the next sync", adm, 0)
 		})
+	}
+}
+
+// 公開サーバーでも直された記事を開くと、違いを確かめてどちらにするかを選ぶボタンが1つだけ出る（取り込む・差分を見る枠を重ねない）。
+func TestOpeningChangedArticleShowsOneChoice(t *testing.T) {
+	t.Parallel()
+	e, adm := newCategoryEnv(t)
+	id := savePCArticle(t, e, adm, "", "両方で直した記事", "both", "uncategorized", "publish")
+	syncPC(t, e)
+	bumpRemote(t, e, id, "公開サーバーで直した題名", "公開サーバーで直した本文")
+	touchArticle(t, e, id, "この PC で直した本文")
+	for _, step := range []string{"before sending", "after the button was pressed"} {
+		body := adm.get("/admin/articles/" + id + "/edit").Body
+		warning := articleWarning(t, body)
+		if got := choicesIn(t, warning); !strings.Contains(warning, "公開サーバー側で変更されています。") || !slices.Equal(got, []string{"公開サーバーへ送り直す"}) {
+			t.Errorf("%s: choices = %q in %s", step, got, warning)
+		}
+		expectContains(t, body, `id="remote-conflict-modal"`, "この PC の内容で上書き", "サーバー版を取り込む")
+		expectStatus(t, pressPushButton(t, adm), http.StatusOK)
+		waitSending(t, adm)
+	}
+	if got := e.remote.mustGetArticle(id).ContentMarkdown; got != "公開サーバーで直した本文" {
+		t.Errorf("the button overwrote the publish server: %q", got)
 	}
 }

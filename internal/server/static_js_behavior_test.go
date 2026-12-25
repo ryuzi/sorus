@@ -406,7 +406,7 @@ async function settingsConflictScenario() {
   for (const [settings, retryable, shown] of [[[], false, false], [[], true, true], [["media"], false, true]]) {
     p = conflictPage();
     await p.push({ ok: true, status: 200, data: { message: "反映しました", dirty_settings: settings,
-      dirty_articles: { count: 1, text: "1 件の記事", reason: "", href: "/admin", articles: { a: { retryable, conflict: !retryable } } } } });
+      dirty_articles: { count: 1, retryable, text: "1 件の記事", href: "/admin", articles: { a: { reason: "", choice: retryable ? "" : "version" } } } } });
     assert.strictEqual(!p.button.hidden, shown, "unsent settings " + settings + ", retryable article " + retryable);
     assert.ok(!p.byID("remote-dirty-articles").hidden);
   }
@@ -502,18 +502,22 @@ async function reflectErrorsScenario() {
   const reflectSubmit = listeners.submit.slice(before);
   ctx.sorus.postJSON = () => replies.shift();
   const answer = (ok, message) => Promise.resolve({ ok, status: ok ? 200 : 502, data: { message } });
+  const result = byID["remote-push-result"];
   const shown = () => container.children.filter((c) => !c.classList.contains("is-hidden")).map((c) => c.children[0].textContent);
   const push = async (reply) => { replies.push(reply); button.listeners.click.forEach((fn) => fn()); await tick(); };
 
-  // 反映と関係の無い赤い通知は、押し直しても残す。
+  // 反映と関係の無い赤い通知は、押し直しても残す。ボタンの結果は、ボタンのあるバナーにだけ出し、読み上げる。
   ctx.cmsToast("画像を送れませんでした", "error");
+  ctx.cmsToast("前の反映の失敗", "reflect-error");
   await push(answer(false, "接続できませんでした"));
-  assert.deepStrictEqual(shown(), ["画像を送れませんでした", "接続できませんでした"]);
-  // 前の失敗の通知は、結果を待たずに、押し直した時点で消す。
+  assert.deepStrictEqual([shown(), result.textContent], [["画像を送れませんでした"], "接続できませんでした"]);
+  assert.strictEqual(result.getAttribute("role"), "alert");
+  // 前の失敗は、結果を待たずに、押し直した時点で消す。
   await push(new Promise(() => {}));
-  assert.deepStrictEqual(shown(), ["画像を送れませんでした"]);
+  assert.deepStrictEqual([shown(), result.textContent], [["画像を送れませんでした"], ""]);
   await push(answer(true, "反映しました"));
-  assert.deepStrictEqual(shown(), ["画像を送れませんでした", "反映しました"]);
+  assert.deepStrictEqual([shown(), result.textContent], [["画像を送れませんでした"], "反映しました"]);
+  assert.strictEqual(result.getAttribute("role"), "status");
 
   // 公開先の「サイトに反映」も同じ。
   const submit = async (reply) => {
@@ -525,6 +529,41 @@ async function reflectErrorsScenario() {
   assert.ok(shown().includes("始められませんでした"));
   await submit(new Promise(() => {}));
   assert.ok(!shown().includes("始められませんでした"));
+}
+
+// ---- remote_sync.js: 裏で続く記事の送信 ----
+// 送っている間は進み具合を読み続け、送り終えたら結果をバナーにだけ出す。断られたら（送れる人でなくなった）、読むのをやめる。
+async function followSendScenario() {
+  const progress = { ok: true, status: 200, data: { running: true, percent: 50, text: "1 / 2 件", failed: false } };
+  const open = async (replies) => {
+    const byID = {}, toasts = [];
+    ["remote-dirty-banner", "remote-push-settings", "remote-push-result", "remote-dirty-articles", "remote-send", "remote-send-text"].forEach((id) => { byID[id] = new El("div"); });
+    const link = new El("a"), bar = new El("div");
+    byID["remote-dirty-articles"].querySelector = () => link;
+    bar.style = {}; bar.parentNode = new El("div");
+    byID["remote-send-bar"] = bar;
+    byID["remote-send"].hasAttribute = () => false;
+    let reads = 0;
+    const ctx = newContext({
+      document: { getElementById: (id) => byID[id] || null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} },
+      location: { pathname: "/admin" }, cmsClearReflectErrors() {}, setTimeout: (fn, wait) => { if (reads < replies.length) setTimeout(fn, 0); return wait; },
+      sorus: { el: () => new El("span"), fmtDate: String, toast: (m) => toasts.push(m), remoteDirty: { add() {}, clear() {} },
+        postJSON: () => Promise.resolve({ ok: true, status: 200, data: { message: "", dirty_settings: [], sending: progress.data } }),
+        requestJSON: () => Promise.resolve(replies[reads++]) },
+    });
+    load(ctx, "remote_sync.js");
+    byID["remote-push-settings"].listeners.click.forEach((fn) => fn());
+    await tick();
+    return { byID, toasts, reads: () => reads };
+  };
+  const done = { ok: true, status: 200, data: { running: false, percent: 100, failed: false, message: "2 件を反映しました", dirty_articles: noArticles } };
+  let p = await open([progress, done]);
+  assert.deepStrictEqual([p.reads(), p.toasts, p.byID["remote-push-result"].textContent], [2, [], "2 件を反映しました"]);
+  assert.ok(p.byID["remote-send"].hidden && p.byID["remote-push-settings"].hidden && !p.byID["remote-dirty-banner"].hidden);
+
+  p = await open([progress, { ok: false, status: 403, data: { message: "送れません" } }, progress]);
+  assert.strictEqual(p.reads(), 2, "it must stop asking after it was refused");
+  assert.ok(p.byID["remote-send"].hidden && !p.byID["remote-push-settings"].disabled);
 }
 
 // ---- admin.js: モーダルを開いている間の通知 ----
@@ -676,7 +715,7 @@ function savedScreen({ flash = "設定を保存しました", key = "remote_send
     shown: () => container.children.filter((c) => !c.classList.contains("is-hidden")).map((c) => c.children[0].textContent),
   });
 }
-const noArticles = { count: 0, text: "", href: "", reason: "", articles: {} };
+const noArticles = { count: 0, failed: 0, retryable: false, text: "", href: "", articles: {} };
 const sentAll = { ok: true, status: 200, data: { message: "公開サーバーへ反映しました", dirty_settings: [], dirty_articles: noArticles } };
 const failed = { ok: false, status: 502, data: { message: "接続できませんでした", dirty_settings: ["general"], dirty_articles: noArticles } };
 const askedAgain = (...conflicts) => ({ ok: false, status: 409, data: { message: "選ぶ項目が 1 件あります", conflicts, dirty_settings: ["general"], dirty_articles: noArticles } });
@@ -705,17 +744,16 @@ async function autoSendScenario() {
   await s.reply(sentAll);
   assert.deepStrictEqual(s.shown(), ["接続テストの失敗", "公開サーバーへ反映しました"]);
 
-  // 届かなかったら、保存はできたことと一緒に伝え、バナーのボタンで送り直せる。この SORUS につながらないときも同じ。
+  // 届かなかったら、保存はできたことを通知で、届かなかったことをバナーで伝え、バナーのボタンで送り直せる。この SORUS につながらないときも同じ。
   for (const fail of [(s) => s.reply(failed), (s) => s.lose()]) {
     s = savedScreen();
     await s.open();
     await fail(s);
-    assert.strictEqual(s.shown().length, 1);
-    assert.ok(/^設定を保存しました。./.test(s.shown()[0]), s.shown()[0]);
-    assert.ok(!s.banner.hidden && !s.button.hidden && !s.button.disabled && !s.result.hidden && !s.items.hidden);
+    assert.deepStrictEqual(s.shown(), ["設定を保存しました"]);
+    assert.ok(!s.banner.hidden && !s.button.hidden && !s.button.disabled && s.result.textContent && !s.items.hidden);
     s.button.listeners.click.forEach((fn) => fn());
     await s.reply(sentAll);
-    assert.deepStrictEqual([s.sent.length, s.shown()], [2, ["公開サーバーへ反映しました"]]);
+    assert.deepStrictEqual([s.sent.length, s.result.textContent], [2, "公開サーバーへ反映しました"]);
   }
 
   // 重なりは、その場で尋ねる。選べばそのまま届き、バナーは残らない。
@@ -762,7 +800,7 @@ async function autoSendScenario() {
   assert.deepStrictEqual(s.shown(), ["2枚目を保存しました。公開サーバーへ反映しました"]);
 }
 
-const scenarios = { autoSend: autoSendScenario, search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario, reflectErrors: reflectErrorsScenario, toastModal: toastModalScenario };
+const scenarios = { autoSend: autoSendScenario, search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario, reflectErrors: reflectErrorsScenario, followSend: followSendScenario, toastModal: toastModalScenario };
 scenarios[scenario]().then(() => console.log("ok " + scenario), (e) => { console.error(e && e.stack || e); process.exit(1); });
 `
 
@@ -830,6 +868,12 @@ func TestStaticJSBehaviorReopenWithMessage(t *testing.T) {
 func TestStaticJSBehaviorReflectErrorsClearOnRetry(t *testing.T) {
 	t.Parallel()
 	runStaticJS(t, "reflectErrors", "")
+}
+
+// 裏で続く記事の送信は、終わるまで進み具合を読み、結果をバナーにだけ出す。
+func TestStaticJSBehaviorFollowSend(t *testing.T) {
+	t.Parallel()
+	runStaticJS(t, "followSend", "")
 }
 
 // モーダルを開いている間も、通知は手前に出て押せる。閉じた後も残る。

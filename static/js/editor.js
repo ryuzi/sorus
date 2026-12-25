@@ -680,14 +680,15 @@
 
   // --- スマートフォン向け: 画面下の操作バー -----------------------------------
   // 「下書き保存」「公開」は、上部の同じ役割のボタン（data-proxy-for の id）を押したのと同じにする（送る action・
-  // formaction・予約の日時の扱いを1か所にまとめる）。対応するボタンが無ければ出さず、文言と押せる状態は写す。
+  // formaction・予約の日時の扱いを1か所にまとめる）。対応するボタンが無ければ出さず、押せる状態と、操作バーでは文言も写す。公開サーバーに
+  // 届いていない記事の知らせ（#remote-article-warning）のボタンも同じで、文言はその画面のものを使う。
   document.querySelectorAll('[data-proxy-for]').forEach(function (proxy) {
     var target = document.getElementById(proxy.dataset.proxyFor);
     if (!target) {
       proxy.remove();
       return;
     }
-    proxy.textContent = target.textContent.trim();
+    if (proxy.closest('#mobile-action-bar')) proxy.textContent = target.textContent.trim();
     proxy.disabled = target.disabled;
     proxy.addEventListener('click', function () {
       if (proxy.disabled || target.disabled) return;

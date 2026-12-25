@@ -76,9 +76,29 @@ func (a remoteDirtyArticle) Purged() bool {
 	return a.Op == remoteArticlePublish && a.RemoteAction == "" && a.ErrorCode == SyncArticleNotFoundCode
 }
 
-func (a remoteDirtyArticle) Retryable() bool {
-	return !a.Conflict() && !a.Purged() && a.ErrorCode != "local_changed"
+// remoteChoice は、利用者が選ばないと送れない記事について、編集画面で選んでもらうこと。
+type remoteChoice string
+
+const (
+	// remoteChoiceVersion は、公開サーバーでも変わった記事の、どちらの内容にするか。
+	remoteChoiceVersion remoteChoice = "version"
+	// remoteChoicePublish は、公開サーバーで完全に削除された記事・送る間に変わった記事を、もう一度公開するか、公開をやめるか。
+	remoteChoicePublish remoteChoice = "publish"
+)
+
+// Choice は、利用者が選ぶこと（無ければ空）。
+func (a remoteDirtyArticle) Choice() remoteChoice {
+	switch {
+	case a.Conflict():
+		return remoteChoiceVersion
+	case a.Purged(), a.ErrorCode == "local_changed":
+		return remoteChoicePublish
+	}
+	return ""
 }
+
+// Retryable は「公開サーバーへ反映する」で送れるか。
+func (a remoteDirtyArticle) Retryable() bool { return a.Choice() == "" }
 
 // failed は、送るのに失敗した記録か。まだ送っていない記事（unsentArticles）には、失敗の理由が無い。
 func (a remoteDirtyArticle) failed() bool { return a.ErrorCode != "" }
@@ -93,8 +113,6 @@ func (a remoteDirtyArticle) Reason(lang string) string {
 		return i18n.Translate(lang, "remote_dirty_article_changed")
 	case a.ErrorCode == SyncCheckedOutCode:
 		return remoteErrorText(lang, a.RemoteStatus, a.ErrorCode)
-	case a.Conflict() && a.Op == remoteArticleUnpublish:
-		return i18n.Translate(lang, "remote_dirty_takedown_conflict")
 	case a.Conflict():
 		return i18n.Translate(lang, "remote_dirty_article_conflict")
 	case a.ErrorCode == "local_locked":
@@ -212,24 +230,21 @@ func remoteArticleResultCode(err error) (string, int) {
 	}
 }
 
+// remoteDirtyArticleSummary は、公開サーバーへ未反映の記事の要約。共通バナー（layout.html）と、バナーを書き換える JSON（remote_sync.js）で
+// 同じものを使う。
+//
+// Articles（記事一覧の印と編集画面の知らせに使う）のほかは、利用者がすることのある記事だけを数える。自動で送り直す下書き・ゴミ箱の操作は、
+// 送り直せる間は数えない。
 type remoteDirtyArticleSummary struct {
 	Count int `json:"count"`
 	// Failed は Count のうち、送るのに失敗した記事の数。
-	Failed   int                                  `json:"failed"`
+	Failed int `json:"failed"`
+	// Retryable は「公開サーバーへ反映する」で送れる記事があるか（食い違いなどは、記事ごとに利用者が選んでから送る）。
+	Retryable bool `json:"retryable"`
+	// Text は件数と1件の題名、Href はその記事を開く画面。
 	Text     string                               `json:"text"`
 	Href     string                               `json:"href"`
-	Reason   string                               `json:"reason"`
 	Articles map[string]remoteDirtyArticleDisplay `json:"articles"`
-}
-
-// retryable は「公開サーバーへ反映する」で送り直せる記事があるか（食い違いなどは、記事ごとに利用者が選んでから送る）。
-func (r remoteDirtyArticleSummary) Retryable() bool {
-	for _, a := range r.Articles {
-		if a.Retryable {
-			return true
-		}
-	}
-	return false
 }
 
 // urgency は、要約で先に見せる順（大きいほど先）。
@@ -243,21 +258,26 @@ func (a remoteDirtyArticle) urgency() int {
 	return 0
 }
 
+// remoteDirtyArticleDisplay は、編集画面の知らせ（article_edit.html の #remote-article-warning）に出す、届いていない理由と、選んでもらうこと。
 type remoteDirtyArticleDisplay struct {
-	Reason    string `json:"reason"`
-	Conflict  bool   `json:"conflict"`
-	Retryable bool   `json:"retryable"`
+	Reason string       `json:"reason"`
+	Choice remoteChoice `json:"choice"`
 }
 
 func summarizeRemoteDirtyArticles(lang string, items map[string]remoteDirtyArticle) remoteDirtyArticleSummary {
-	summary := remoteDirtyArticleSummary{Count: len(items), Articles: make(map[string]remoteDirtyArticleDisplay, len(items))}
+	summary := remoteDirtyArticleSummary{Articles: make(map[string]remoteDirtyArticleDisplay, len(items))}
 	var first remoteDirtyArticle
 	for id, item := range items {
-		summary.Articles[id] = remoteDirtyArticleDisplay{Reason: item.Reason(lang), Conflict: item.Conflict(), Retryable: item.Retryable()}
+		summary.Articles[id] = remoteDirtyArticleDisplay{Reason: item.Reason(lang), Choice: item.Choice()}
+		if item.automatic() && item.Retryable() {
+			continue
+		}
+		summary.Count++
+		summary.Retryable = summary.Retryable || item.Retryable()
 		if item.failed() {
 			summary.Failed++
 		}
-		// 利用者が選ばないと進まない記事、送るのに失敗した記事、まだ送っていない記事の順に、1件の題名と理由を見せる。
+		// 利用者が選ばないと進まない記事、送るのに失敗した記事、まだ送っていない記事の順に、1件の題名を見せる。
 		if urgency := item.urgency() - first.urgency(); first.ID == "" || urgency > 0 ||
 			urgency == 0 && (item.UpdatedAt.After(first.UpdatedAt) || item.UpdatedAt.Equal(first.UpdatedAt) && id < first.ID) {
 			first = item
@@ -269,7 +289,6 @@ func summarizeRemoteDirtyArticles(lang string, items map[string]remoteDirtyArtic
 			title = i18n.Translate(lang, "js_untitled")
 		}
 		summary.Text = i18n.Translate(lang, "remote_dirty_articles_summary", summary.Count, title)
-		summary.Reason = summary.Articles[first.ID].Reason
 		if first.RemoteAction == "" && first.Op != remoteArticlePurge {
 			summary.Href = "/admin/articles/" + first.ID + "/edit"
 		} else {

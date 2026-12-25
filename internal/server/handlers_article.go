@@ -506,9 +506,9 @@ func writerRevision(user *auth.User, st article.Status, rs remoteSyncView, readO
 	return !readOnly && !canPublish(user) && st == article.StatusPublished && rs.CanSubmit
 }
 
-// remoteSubmitButton は partials/remote_sync_modal.html の "remote_sync_submit_button"・"remote_resend_box"・
+// remoteSubmitButton は partials/remote_sync_modal.html の "remote_sync_submit_button"・
 // "remote_conflict_dialog" に渡すデータ。ArticleID が空（保存前の新しい記事）のときは、提出ボタンを「保存して提出」
-// （下書きとして保存してから提出する）にし、再送の欄と競合のダイアログは出さない。
+// （下書きとして保存してから提出する）にし、競合のダイアログは出さない。
 type remoteSubmitButton struct {
 	ArticleID string
 	// Translator は管理画面の表示言語（Lang）と {{.T}}・{{.THtml}}。
@@ -761,18 +761,6 @@ func (p page) SyncBadge(row articleRow) string {
 		}
 	}
 	return row.RemoteStatusKey
-}
-
-// Drafts waiting for an automatic retry have a status in the article list and
-// editor. The shared banner is for updates that can benefit from manual action.
-func (p page) ManualRemoteArticleSummary() remoteDirtyArticleSummary {
-	manual := make(map[string]remoteDirtyArticle)
-	for id, item := range p.RemoteDirtyArticles {
-		if !item.automatic() || !item.Retryable() {
-			manual[id] = item
-		}
-	}
-	return summarizeRemoteDirtyArticles(p.Lang, manual)
 }
 
 // buildArticleListData は記事一覧の画面のデータを作る。公開サーバーに接続していれば、行・件数・ゴミ箱・変更案の数を、どれも

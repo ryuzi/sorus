@@ -83,12 +83,11 @@
        メディアライブラリ（RemoteBannerStandby）では未反映が無くても隠して置き、説明やタグを変えたら static/js/media.js が
        「フォトギャラリー／メディア」を足して出し、元に戻したら外す（data-remote-dirty-label-media・data-remote-dirty-sep）。
        保存した変更を自動で反映する間（RemoteSending）は隠しておき、届かなかったときに remote_sync.js が出す。 */}}
-  {{$articleSummary := .ManualRemoteArticleSummary}}
   {{/* 招待が使えないときは、押しても断られるだけなので、反映のボタンの代わりに、招待コードを入れる欄へ進むボタンを置く。 */}}
   {{$rejoin := and .RemoteCanPush .RemoteInviteUnusable (.User.HasRole "admin")}}
   {{$sending := false}}{{$sent := ""}}{{with .RemoteSend}}{{$sending = .Running}}{{$sent = .Message}}{{end}}
   {{if or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby .RemoteSend}}
-  <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if .RemoteAutoSend}} data-auto-send{{end}}{{if and (not .RemoteSend) (or .RemoteSending (not (or .RemoteDirty $articleSummary.Count)))}} hidden{{end}}>
+  <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if .RemoteAutoSend}} data-auto-send{{end}}{{if and (not .RemoteSend) (or .RemoteSending (not (or .RemoteDirty .RemoteDirtyArticleSummary.Count)))}} hidden{{end}}>
     <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm text-amber-900">
       <div class="min-w-0 flex-1">
         <p id="remote-dirty-items" data-remote-dirty="{{range $i, $k := .RemoteDirty}}{{if $i}},{{end}}{{$k}}{{end}}"
@@ -98,9 +97,8 @@
           <span class="font-semibold">{{$.T "admin_layout_some_settings_have_not_been"}}</span>
           {{range $i, $k := .RemoteDirty}}{{if $i}}{{$.T "remote_dirty_separator"}}{{end}}<span class="whitespace-nowrap" data-remote-dirty-item="{{$k}}">{{$.RemoteDirtyLabel $k}}</span>{{end}}
         </p>
-        <p id="remote-dirty-articles" class="[overflow-wrap:anywhere]"{{if or $sending (not $articleSummary.Count)}} hidden{{end}}>
-          <a href="{{$articleSummary.Href}}" class="font-semibold underline">{{$articleSummary.Text}}</a>
-          <span>{{$articleSummary.Reason}}</span>
+        <p id="remote-dirty-articles" class="[overflow-wrap:anywhere]"{{if or $sending (not .RemoteDirtyArticleSummary.Count)}} hidden{{end}}>
+          <a href="{{.RemoteDirtyArticleSummary.Href}}" class="font-semibold underline">{{.RemoteDirtyArticleSummary.Text}}</a>
         </p>
         {{if $rejoin}}<p>{{$.T "remote_invite_unusable"}}</p>{{end}}
         <div id="remote-send"{{if $sending}} data-running{{else}} hidden{{end}}>
@@ -109,7 +107,8 @@
             <div id="remote-send-bar" class="h-2 rounded-full bg-amber-700 transition-all" style="width: {{with .RemoteSend}}{{.Percent}}{{else}}0{{end}}%"></div>
           </div>
         </div>
-        <p id="remote-push-result" class="text-sm{{with .RemoteSend}}{{if .Failed}} font-medium text-rose-700{{else}} text-neutral-700{{end}}{{end}}" aria-live="polite"{{if not $sent}} hidden{{end}}>{{$sent}}</p>
+        {{/* 結果はここだけに出す。読み上げソフトが変わったことに気づけるよう、結果が無い間も隠さず、空のまま置く。 */}}
+        <p id="remote-push-result" class="text-sm{{with .RemoteSend}}{{if .Failed}} font-medium text-rose-700{{else}} text-neutral-700{{end}}{{end}}" aria-live="polite">{{$sent}}</p>
       </div>
       {{if $rejoin}}
       <a id="remote-rejoin" href="/admin/settings/remote#remote-join" class="btn btn-primary btn-sm shrink-0">{{$.T "remote_rejoin"}}</a>

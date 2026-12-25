@@ -1348,7 +1348,7 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	// ほかのサイトやアプリの中のリンクから開いた画面では、送らない（利用者が保存していないのに、読者に見える状態を変えない）。
 	site := c.Request().Header.Get(echo.HeaderSecFetchSite)
 	if p.RemoteAutoSend && c.QueryParam("reflect") == flashRemoteSending && (site == "" || site == "same-origin") &&
-		(len(p.RemoteDirty) > 0 || summarizeRemoteDirtyArticles(p.Lang, sender.articles(s.activeRemoteDirtyArticles())).Retryable()) {
+		(len(p.RemoteDirty) > 0 || summarizeRemoteDirtyArticles(p.Lang, sender.articles(s.activeRemoteDirtyArticles())).Retryable) {
 		p.ReflectKey, sending = flashRemoteSending, true
 	}
 	p.RemoteSending = p.RemoteAutoSend && sending
