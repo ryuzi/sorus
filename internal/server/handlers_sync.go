@@ -809,6 +809,10 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if err := checkSyncCheckout(&article.Article{CheckedOutBy: cur.CheckedOutBy, CheckedOutClient: cur.CheckedOutClient, CheckedOutAt: cur.CheckedOutAt}, syncActorName(claims), req.ClientID, req.Force, saving.UpdatedAt); err != nil {
 			return err
 		}
+		// 書き換える前の本文が版の履歴に無い記事（取り込んだ記事など）もあるため、残してから書き換える。
+		if _, _, err := revision.SnapshotIn(ctx, conn, saving.UpdatedAt, read, userID, "同期で書き換える前の版"); err != nil {
+			return err
+		}
 		return placeCategory()
 	}
 	after := func(ctx context.Context, conn *sqlx.Conn, stored *article.Article) error {

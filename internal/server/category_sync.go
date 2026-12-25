@@ -404,7 +404,7 @@ func syncCategories(ctx context.Context, q sqlx.QueryerContext, known []string, 
 }
 
 // followDeletedCategory は、PC が最後に知った版の印（req.BaseFingerprint）が、カテゴリの消去で未分類へ移る前の、今の記事の印なら、今の
-// 印に直す。消去を知らない PC からの操作を、ほかの人の変更との食い違いにしない。
+// 印に直す。消去を知らない PC からの操作を、ほかの人の変更との食い違いにしない。未分類に無い記事は、消去ではなく人が移したものなので直さない。
 func followDeletedCategory(ctx context.Context, q sqlx.QueryerContext, req *SyncRequest) error {
 	id := req.ArticleID
 	if req.Article != nil {
@@ -420,7 +420,7 @@ func followDeletedCategory(ctx context.Context, q sqlx.QueryerContext, req *Sync
 		return err
 	}
 	current := p.fingerprint()
-	if current == req.BaseFingerprint {
+	if current == req.BaseFingerprint || p.Category != defaultCategoryUID {
 		return nil
 	}
 	var deleted []string

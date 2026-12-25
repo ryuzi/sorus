@@ -1293,7 +1293,9 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 			return err
 		}
 	}
-	s.noteEditConflict(a, user, res)
+	if err := s.noteEditState(ctx, a, user, res); err != nil {
+		c.Logger().Warnf("article edit: %v", err)
+	}
 	if a == nil && res.Server == nil {
 		if receiveErr != nil {
 			return echo.NewHTTPError(http.StatusBadGateway, localizedMessage(c, "article_sync_open_failed"))
@@ -1394,26 +1396,39 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 	return s.renderEdit(c, http.StatusOK, data)
 }
 
-// noteEditConflict は、公開中・予約中の記事 a の編集画面を開いたときの受け取り res で分かった食い違いを、送って断られたときと同じ記録
-// （remoteDirtyArticle.Conflict）に写す。どの画面のバナーも、利用者が選ぶまで送れない記事として扱い、「公開サーバーへ反映する」では送らない。
-// 食い違いが無くなっていれば（どちらの内容にするかを選んだ後など。公開サーバーの syncBaseMatches も受け付ける）記録を消す。ほかの理由で
-// 断られた記録と、取り下げなど、ほかの操作の記録は変えない。
-func (s *Server) noteEditConflict(a *article.Article, user *auth.User, res *AutoReceiveResult) {
+// noteEditState は、公開中・予約中の記事 a の編集画面を開いて受け取り res を確かめたら、送れなかった記録（remoteDirtyArticle）を、そのとき
+// 分かった公開サーバーの今の状態に合わせる。送って断られたときと同じ記録なので、どの画面のバナーも、利用者が選ぶまで送れない記事として扱う。
+//
+//   - 食い違っている: 食い違いにする。
+//   - 食い違いを記録した記事・送るもの（unsentArticles）のある記事が、公開サーバーから無くなっている: 削除されたことにする。
+//   - 食い違いも削除も無くなった・送るものが無い: 記録を消す。
+//   - それ以外（ほかの人が編集中・確かめられなかった・ほかの理由で送れなかった）と、取り下げなど、ほかの操作の記録: 変えない。
+func (s *Server) noteEditState(ctx context.Context, a *article.Article, user *auth.User, res *AutoReceiveResult) error {
 	if a == nil || a.Status != article.StatusPublished || !s.remotePublishActive() || !s.remoteSenderFor(user, res.cfg).Content {
-		return
+		return nil
 	}
 	destination, ok := s.remoteDestination(res.cfg)
 	old, recorded := s.remoteDirtyArticles()[a.ID]
 	if !ok || recorded && !old.automatic() && (old.Op != remoteArticlePublish || old.RemoteAction != "") {
-		return
+		return nil
 	}
-	item := remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticlePublish}
+	list, err := s.unsentArticles(ctx)
+	if err != nil {
+		return err
+	}
+	unsent := slices.ContainsFunc(list, func(item remoteDirtyArticle) bool { return item.ID == a.ID })
+	var state error // 記録する状態。nil なら記録を消す。
 	switch {
 	case res.Status == AutoReceiveConflict:
-		s.recordRemoteArticleResult(destination, item, &remoteError{Status: http.StatusConflict, Code: SyncConflictCode})
-	case res.Status == AutoReceiveOK && old.ErrorCode == SyncConflictCode:
-		s.recordRemoteArticleResult(destination, item, nil)
+		state = &remoteError{Status: http.StatusConflict, Code: SyncConflictCode}
+	case res.Missing && (old.Conflict() || !recorded && unsent && a.RemoteFingerprint != ""):
+		state = &remoteError{Status: http.StatusNotFound, Code: SyncArticleNotFoundCode}
+	case res.Status == AutoReceiveOK && (!unsent || old.Deleted() || old.ErrorCode == SyncConflictCode):
+	default:
+		return nil
 	}
+	s.recordRemoteArticleResult(destination, remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticlePublish}, state)
+	return nil
 }
 
 // noteEditCheckout は、編集画面を開いたときの受け取り res で分かった公開サーバーの編集中の印を、この PC の記録（noteRemoteCheckout）

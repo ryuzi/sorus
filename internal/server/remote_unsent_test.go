@@ -445,9 +445,6 @@ func testDeletedArticleAsks(t *testing.T, purged bool) {
 				t.Fatal(err)
 			}
 			expectUnsent(t, "deleted and edited", adm, 1)
-			if got := choicesIn(t, articleWarning(t, adm.get("/admin/articles/"+id+"/edit").Body)); len(got) != 0 {
-				t.Errorf("choices before trying to send = %q, want none (the button in the banner sends it)", got)
-			}
 
 			// 何度押しても、選ぶまで戻さない・作り直さない。
 			for range 2 {

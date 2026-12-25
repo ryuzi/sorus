@@ -954,7 +954,10 @@ type AutoReceiveResult struct {
 	CheckedOutBy string
 	// Server は公開サーバーの今の記事（読めたときだけ）。差分・閲覧専用の表示に使う。
 	Server *SyncPendingArticle
-	// cfg は Server を読んだ接続。
+	// Missing は、公開サーバーがこの記事は無い（ゴミ箱にある・完全に削除された・まだ送っていない）と答えたか（AutoReceiveNotFound の
+	// うち、招待で読めない記事などは含めない）。
+	Missing bool
+	// cfg は公開サーバーを読んだ接続。
 	cfg remoteConfig
 	// ImagesFailed は受け取った記事の画像のうち、取得できなかった数。
 	ImagesFailed int
@@ -1003,10 +1006,11 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 		}
 	}
 	ctx = context.WithValue(ctx, remoteRetryKey{}, remoteRetryPolicy{Retries: 0})
+	res.cfg = cfg
 	p, err := s.pullRemoteArticle(ctx, cfg, articleID)
 	if err != nil {
 		if remoteNotReadable(err) {
-			res.Status = AutoReceiveNotFound
+			res.Status, res.Missing = AutoReceiveNotFound, remoteArticleMissing(err)
 			return res, nil
 		}
 		res.Status = AutoReceiveOffline
@@ -1017,7 +1021,7 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 		res.Status = AutoReceiveNotFound
 		return res, nil
 	}
-	res.Server, res.cfg = p, cfg
+	res.Server = p
 	clientID := s.remoteClientID(ctx)
 	if p.CheckedOutBy != "" && p.CheckedOutClient != clientID {
 		res.Status, res.CheckedOutBy = AutoReceiveCheckedOut, p.CheckedOutBy

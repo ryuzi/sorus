@@ -14,22 +14,23 @@ import (
 // PC が知っている公開サーバーの記事の版（同期の基準）と、今の記事が食い違うかの決まり（syncBaseMatches）。内容の印があれば印だけで、無ければ
 // 更新日時で比べる。
 
-// どの操作でも、内容が PC の知っているままなら、更新日時だけが進んでいても食い違いにしない。内容が変わった・基準が無いなら 409 で、何も変えない。
-func TestSyncBaseIsComparedByContent(t *testing.T) {
-	t.Parallel()
-	e := newSyncEnv(t)
+// syncBaseOperation は、PC の知っている版（同期の基準）と今の記事を比べてから行う操作1つ。
+type syncBaseOperation struct {
+	state, token string
+	req          func(p *SyncPendingArticle) SyncRequest
+	// 基準の片方だけが欠けた要求を断るか（ゴミ箱へ移す操作は、両方が要る）。
+	needsBoth bool
+}
+
+// syncBaseOperations は、基準を比べる操作のすべて。
+func syncBaseOperations(e *syncEnv) map[string]syncBaseOperation {
 	editor, writer := e.token("編集者", auth.RoleEditor), e.token("書き手", auth.RoleWriter)
 	full := func(p *SyncPendingArticle) *SyncArticle {
 		in := p.SyncArticle
 		in.ContentMarkdown = "PC で直した本文"
 		return &in
 	}
-	for name, op := range map[string]struct {
-		state, token string
-		req          func(p *SyncPendingArticle) SyncRequest
-		// 基準の片方だけが欠けた要求を断るか（ゴミ箱へ移す操作は、両方が要る）。
-		needsBoth bool
-	}{
+	return map[string]syncBaseOperation{
 		"publish": {"published", editor, func(p *SyncPendingArticle) SyncRequest {
 			return SyncRequest{Action: SyncActionPublishArticle, Article: full(p)}
 		}, false},
@@ -56,7 +57,14 @@ func TestSyncBaseIsComparedByContent(t *testing.T) {
 		"trash": {"published", editor, func(p *SyncPendingArticle) SyncRequest {
 			return SyncRequest{Action: SyncActionDeleteArticle, ArticleID: p.ID}
 		}, true},
-	} {
+	}
+}
+
+// どの操作でも、内容が PC の知っているままなら、更新日時だけが進んでいても食い違いにしない。内容が変わった・基準が無いなら 409 で、何も変えない。
+func TestSyncBaseIsComparedByContent(t *testing.T) {
+	t.Parallel()
+	e := newSyncEnv(t)
+	for name, op := range syncBaseOperations(e) {
 		for _, tc := range []struct {
 			name              string
 			time, fingerprint string // now は今の版、old は前の版、空は送らない
@@ -106,6 +114,92 @@ func TestSyncBaseIsComparedByContent(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// PC の基準がカテゴリの消去より前の版でも、食い違いにしないのは、記事が消去で移った先（未分類）にあるときだけ。ほかの人が別のカテゴリへ
+// 移した後に、もとのカテゴリが消された記事は、どの操作でも 409 で、何も変えない。
+func TestSyncBaseOfDeletedCategory(t *testing.T) {
+	t.Parallel()
+	e := newSyncEnv(t)
+	mustExecSQL(t, e.testEnv, `INSERT INTO categories (uid, name, slug) VALUES ('moved-to', '移した先', 'moved-to')`)
+	mustExecSQL(t, e.testEnv, `INSERT INTO deleted_categories (uid) VALUES ('gone')`)
+	for name, op := range syncBaseOperations(e) {
+		for _, category := range []string{"uncategorized", "moved-to"} {
+			t.Run(name+"/"+category, func(t *testing.T) {
+				id := trashTestArticle(t, e, op.state, article.KindPost, "")
+				mustExecSQL(t, e.testEnv, `UPDATE articles SET category_id = ? WHERE id = ?`, categoryID(t, e.db, category), id)
+				p, err := storedSyncArticle(t.Context(), e.db, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				known := p.SyncArticle
+				known.Category = "gone"
+				req := op.req(p)
+				if req.Article != nil {
+					req.Article.Category = "gone"
+				}
+				at := p.UpdatedAt.Add(-time.Hour)
+				req.ClientID, req.BaseUpdatedAt, req.BaseFingerprint = "pc", &at, known.fingerprint()
+				rec := e.call(op.token, req)
+				if category == "uncategorized" {
+					expectSyncStatus(t, rec, http.StatusOK)
+					return
+				}
+				expectSyncStatus(t, rec, http.StatusConflict)
+				if code := syncBodyCode(t, rec); code != SyncConflictCode {
+					t.Errorf("code = %q, want %q: %s", code, SyncConflictCode, rec.Body)
+				}
+				if got, err := storedSyncArticle(t.Context(), e.db, id); err != nil || got.fingerprint() != p.fingerprint() {
+					t.Errorf("the refused request changed the article: %+v, %v", got, err)
+				}
+			})
+		}
+	}
+}
+
+// 公開サーバーの記事を、送られた内容で書き換えるときは、書き換える前の版を同じ保存で履歴に残す（取り込んだ記事など、履歴の無い記事の本文を
+// 失わない）。同じ内容の版が最後にあれば増やさず、断った要求では何も残さない。
+func TestOverwritingKeepsPreviousVersion(t *testing.T) {
+	t.Parallel()
+	e := newSyncEnv(t)
+	ops := syncBaseOperations(e)
+	bodies := func(t *testing.T, id string) string {
+		t.Helper()
+		var out []string
+		if err := e.db.Select(&out, `SELECT content_markdown FROM article_revisions WHERE article_id = ? ORDER BY revision_num`, id); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(out, "\n")
+	}
+	for _, name := range []string{"publish", "save a draft", "submit"} {
+		t.Run(name, func(t *testing.T) {
+			op := ops[name]
+			id := trashTestArticle(t, e, op.state, article.KindPost, "")
+			mustExecSQL(t, e.testEnv, `UPDATE articles SET content_markdown = '公開サーバーの本文' WHERE id = ?`, id)
+			mustExecSQL(t, e.testEnv, `DELETE FROM article_revisions WHERE article_id = ?`, id)
+			send := func(body string, base func(fingerprint string) string, want int) {
+				t.Helper()
+				p, err := storedSyncArticle(t.Context(), e.db, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := op.req(p)
+				req.Article.ContentMarkdown, req.ClientID = body, "pc"
+				req.BaseUpdatedAt, req.BaseFingerprint = &p.UpdatedAt, base(p.fingerprint())
+				expectSyncStatus(t, e.call(op.token, req), want)
+			}
+			send("断られた本文", func(string) string { return "another" }, http.StatusConflict)
+			if got := bodies(t, id); got != "" {
+				t.Errorf("history after a refusal = %q, want none", got)
+			}
+			known := func(fingerprint string) string { return fingerprint }
+			send("PC の本文", known, http.StatusOK)
+			send("PC の次の本文", known, http.StatusOK)
+			if got, want := bodies(t, id), "公開サーバーの本文\nPC の本文\nPC の次の本文"; got != want {
+				t.Errorf("history = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -194,8 +288,6 @@ func TestChangedOnServerIsNeverOverwrittenWithoutAsking(t *testing.T) {
 					if step == "send" {
 						expectStatus(t, pressPushButton(t, admB), http.StatusOK)
 						waitSending(t, admB)
-					} else if name == "trashed" && i == 0 {
-						continue // ゴミ箱の記事は公開サーバーから読めず、送るまで分からない。
 					} else if warning := articleWarning(t, admB.get("/admin/articles/"+id+"/edit").Body); len(choicesIn(t, warning)) == 0 {
 						t.Errorf("step %d: the editor offers nothing to choose:\n%s", i+1, warning)
 					}

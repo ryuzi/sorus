@@ -568,9 +568,12 @@ async function followSendScenario() {
 
 // ---- remote_sync.js: 公開サーバーとの違いを確認する ----
 // ボタンは、公開サーバーの内容を読んで違いの画面を開くだけで、記事を送らない（送るのは、違いの画面で上書きを選んだとき）。
+// 公開サーバーに記事が無いと分かったら、編集画面を開き直す（開くと、もう一度公開するか・公開をやめるかを選べる）。
 async function reviewDifferenceScenario() {
-  for (const action of ["publish", "review-takedown"]) {
-    const review = new El("button"), modal = new El("dialog"), parts = {}, asked = [];
+  const conflict = { ok: false, status: 409, data: { code: "conflict", message: "変わっています", rows: [] } };
+  const missing = { ok: false, status: 404, data: { code: "article_not_found", message: "ありません" } };
+  const open = async (action, replies) => {
+    const review = new El("button"), modal = new El("dialog"), parts = {}, asked = [], reopened = [];
     review.setAttribute("data-remote-review", "a1");
     review.setAttribute("data-remote-review-action", action);
     modal.querySelector = (sel) => (parts[sel] = parts[sel] || Object.assign(new El("button"), { cloneNode() { return this; }, replaceWith() {}, classList: { toggle() {} } }));
@@ -579,15 +582,32 @@ async function reviewDifferenceScenario() {
       document: { getElementById: (id) => (id === "remote-conflict-modal" ? modal : null), querySelectorAll: () => [], addEventListener() {},
         querySelector: (sel) => (sel === "[data-remote-review]" ? review : null) },
       location: { pathname: "/admin/articles/a1/edit" }, cmsClearReflectErrors() {},
+      sorusConfirm: () => Promise.resolve(true),
       sorus: { el: () => new El("span"), fmtDate: String, toast: (m) => assert.fail(m), remoteDirty: { add() {}, clear() {} }, diffTable() {},
-        postJSON: (url) => { asked.push(url); return Promise.resolve({ ok: false, status: 409, data: { code: "conflict", message: "変わっています", rows: [] } }); } },
+        reopenWith: (message, kind) => reopened.push([message, kind]),
+        postJSON: (url) => { asked.push(url); return Promise.resolve(replies.shift()); } },
     });
     load(ctx, "remote_sync.js");
     review.listeners.click.forEach((fn) => fn());
     await tick();
-    assert.deepStrictEqual(asked, ["/admin/remote/pending/a1/pull-latest"], "it must only read the publish server");
-    assert.ok(modal.open && !review.disabled);
-    assert.strictEqual(!!parts["[data-remote-conflict-overwrite]"].hidden, action !== "publish");
+    return { review, modal, parts, asked, reopened, press: async (sel) => { parts[sel].listeners.click.forEach((fn) => fn()); await tick(); } };
+  };
+  const pull = "/admin/remote/pending/a1/pull-latest";
+  for (const action of ["publish", "review-takedown"]) {
+    const p = await open(action, [conflict]);
+    assert.deepStrictEqual(p.asked, [pull], "it must only read the publish server");
+    assert.ok(p.modal.open && !p.review.disabled);
+    assert.strictEqual(!!p.parts["[data-remote-conflict-overwrite]"].hidden, action !== "publish");
+    assert.deepStrictEqual(p.reopened, []);
+  }
+  let p = await open("publish", [missing]);
+  assert.ok(!p.modal.open);
+  assert.deepStrictEqual(p.reopened, [["ありません", "error"]], "the article is gone: the editor must offer the other choices");
+  for (const [sel, url] of [["[data-remote-conflict-pull]", pull], ["[data-remote-conflict-overwrite]", "/admin/remote/articles/a1/publish"]]) {
+    p = await open("publish", [conflict, missing]);
+    await p.press(sel);
+    assert.deepStrictEqual(p.asked, [pull, url]);
+    assert.deepStrictEqual(p.reopened, [["ありません", "error"]], sel + ": the article was removed while the difference was shown");
   }
 }
 

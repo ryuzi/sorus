@@ -409,7 +409,9 @@
           }
         });
       }
-      toast(err.message, 'reflect-error');
+      // 違いの画面で上書きするときに無くなっていたら、選び直してもらう。
+      leaving = action === 'publish' && reopenIfGone(err);
+      if (!leaving) toast(err.message, 'reflect-error');
     }).then(function () {
       if (leaving) return;
       button.disabled = false;
@@ -525,12 +527,19 @@
             showConflict(button, id, action, err.data);
             return;
           }
-          toast(err.message, 'error');
+          if (!reopenIfGone(err)) toast(err.message, 'error');
         }).then(function () { pull.disabled = false; });
       });
     });
     if (typeof modal.showModal === 'function') modal.showModal();
     else modal.setAttribute('open', '');
+  }
+
+  // reopenIfGone は、公開サーバーに記事が無いと断られたら（err）、編集画面を開き直す。開くと、もう一度公開するか・公開をやめるかを選べる。
+  function reopenIfGone(err) {
+    if (!err.data || err.data.code !== 'article_not_found') return false;
+    reopenWith(err.message, 'error');
+    return true;
   }
 
   function pullLatestURL(id) { return '/admin/remote/pending/' + encodeURIComponent(id) + '/pull-latest'; }
@@ -574,7 +583,7 @@
         });
       }).catch(function (err) {
         if (err.data && err.data.code === 'conflict') showConflict(review, id, review.getAttribute('data-remote-review-action'), err.data);
-        else toast(err.message, 'error');
+        else if (!reopenIfGone(err)) toast(err.message, 'error');
       }).then(function () { review.disabled = false; });
     });
   }
