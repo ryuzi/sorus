@@ -283,11 +283,11 @@ func (s *Server) Busy() bool {
 	return false
 }
 
-// PendingScheduledReflects は、公開先（パターンAの反映先）へまだ送っていない予約投稿の数 n と、そのうち最も遅い
-// 公開日時 last を返す（desktop_app_window_spec.md D3、schedule_unify_spec.md D5）。公開先が決まっていなければ 0 と
-// ゼロ時刻を返す。数え方は unreflectedScheduled。
+// PendingScheduledReflects は、静的サイトへまだ送っていない予約投稿の数 n と、そのうち最も遅い公開日時 last を返す
+// （desktop_app_window_spec.md D3、schedule_unify_spec.md D5）。静的サイトを使っていなければ（公開先が決まっていない・公開サーバーを
+// 使っている）、sorus を終了しても予約に影響しないため、0 とゼロ時刻を返す。数え方は unreflectedScheduled。
 func (s *Server) PendingScheduledReflects() (n int, last time.Time, err error) {
-	if !s.loadPublishConfig().configured() {
+	if !s.staticPublishActive() {
 		return 0, time.Time{}, nil
 	}
 	list, err := s.unreflectedScheduled(context.Background())

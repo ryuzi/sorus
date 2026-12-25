@@ -20,6 +20,7 @@ import (
 	"sorus/internal/scheduler"
 	"sorus/internal/server"
 
+	"github.com/jmoiron/sqlx"
 	"golang.org/x/net/websocket"
 )
 
@@ -419,13 +420,14 @@ func TestWindowWatcherFinishFirstReflectsDueArticles(t *testing.T) {
 
 // overdueSite は、公開先がこの PC のフォルダで、アプリを閉じている間に予約時刻を過ぎた記事（スラッグ while-closed）が
 // 1件あるデスクトップのサイト。起動直後の予約の確認で、その記事は「予約時刻を過ぎた記事」として数えられ、予約投稿による
-// 自動の反映は止まっている。
+// 自動の反映は止まっている。newOverdueSite の settings は、足しておく設定（キーと値の並び）。
 type overdueSite struct {
 	srv *server.Server
+	db  *sqlx.DB
 	out string
 }
 
-func newOverdueSite(t *testing.T) *overdueSite {
+func newOverdueSite(t *testing.T, settings ...string) *overdueSite {
 	t.Helper()
 	dir := t.TempDir()
 	db, err := database.Connect(filepath.Join(dir, "site.db"))
@@ -460,6 +462,11 @@ func newOverdueSite(t *testing.T) *overdueSite {
 			t.Fatal(err)
 		}
 	}
+	for i := 0; i < len(settings); i += 2 {
+		if _, err := db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?)`, settings[i], settings[i+1]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	srv, err := server.New(server.Config{DB: db, UploadDir: filepath.Join(dir, "uploads"), AttachmentDir: filepath.Join(dir, "attachments"),
 		Desktop: true, BaseURL: siteURL, SchedulerInterval: 20 * time.Millisecond, LogOutput: io.Discard})
 	if err != nil {
@@ -484,7 +491,7 @@ func newOverdueSite(t *testing.T) *overdueSite {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return &overdueSite{srv: srv, out: out}
+	return &overdueSite{srv: srv, db: db, out: out}
 }
 
 // watch は、画面の数・時計・確認画面だけを差し替え、反映・予約の数・反映の開始は site の本物を使う windowWatcher。
@@ -550,6 +557,39 @@ func TestQuitButtonFinishFirstReflectsOverdueArticleThenQuits(t *testing.T) {
 	site.expectSent(t)
 	if len(f.asked) != 0 {
 		t.Errorf("quit question shown after the quit button: %q", f.asked)
+	}
+}
+
+// 静的サイトを設定した後で公開サーバーに切り替えたサイトの予約は、終了の確認に出さない。画面をすべて閉じれば尋ねずに終了し、複数の
+// サイトの合計にも入らない。「予約をすべて反映してから終了する」と求められても、待ち続けずに終了し、静的サイトへは送らない。
+func TestQuitWithRemotePublishingDoesNotWait(t *testing.T) {
+	remote := newOverdueSite(t, "remote_server_url", "http://127.0.0.1:1", "remote_token", "token", "publish_active_method", "remote")
+	static := newOverdueSite(t)
+	for want, sites := range [][]*desktopSite{{{srv: remote.srv}}, {{srv: remote.srv}, {srv: static.srv}}} {
+		if n, _, err := (&desktopApp{sites: sites}).pendingReflects(); n != want || err != nil {
+			t.Errorf("pending scheduled articles of %d site(s) = %d (%v), want %d", len(sites), n, err, want)
+		}
+	}
+
+	f := remote.watch(t)
+	f.connectThenClose()
+	if len(f.asked) != 0 || f.quits != 1 {
+		t.Errorf("quit %d times, questions %q; want to quit once without asking", f.quits, f.asked)
+	}
+	// 待っている間に公開日時が来る予約があっても同じ。
+	at := time.Now().UTC().Add(time.Second)
+	if err := article.NewService(remote.db).Save(&article.Article{AuthorID: "w", CategoryID: 1, Title: "先の予約", Slug: "later",
+		ContentMarkdown: "本文", Status: article.StatusPublished, PublishedAt: &at}); err != nil {
+		t.Fatal(err)
+	}
+	f = remote.watch(t)
+	f.open = 1
+	f.ticks(2)
+	f.w.quitButton(true)
+	f.open = 0
+	f.untilQuit()
+	if _, err := os.Stat(remote.out); !os.IsNotExist(err) {
+		t.Errorf("the static site on standby was written: %v", err)
 	}
 }
 

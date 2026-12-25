@@ -376,9 +376,9 @@ func (s *Server) beginReflect(trigger string, queue bool) (started, queued bool)
 // 予約時刻を過ぎた記事について尋ねているあいだ（overdue）は予約投稿による反映が断られるため、手動の反映にする。
 // 手動の反映は成功すると overdue を 0 に戻し、書き出すのは読者に見える記事だけなので、まだ時刻の来ない予約を早く
 // 送ることはない。すでに反映中なら、その反映が終わってからもう1回、手動の反映を行うことにして true を返す。
-// 公開先が決まっていない・送る記事が無い・数えられないときは、何もせずに false を返す。
+// 静的サイトを使っていない（PendingScheduledReflects と同じ）・送る記事が無い・数えられないときは、何もせずに false を返す。
 func (s *Server) ReflectDueNow() bool {
-	if s.cfg.PublicOnly || !s.loadPublishConfig().configured() {
+	if !s.staticPublishActive() {
 		return false
 	}
 	list, err := s.unreflectedScheduled(context.Background())
