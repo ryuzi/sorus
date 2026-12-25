@@ -136,3 +136,34 @@ func TestMigrateV28RecordsSharedAttachments(t *testing.T) {
 		}
 	}
 }
+
+// v28 は、記事から消した添付資料の印の表を足す。前の版にある資料は変えず、印は1つも付けない（残っている資料を、消したものと取り違えない）。印は
+// 記事を完全に削除するといっしょに消える。
+func TestMigrateV28AddsDeletedAttachments(t *testing.T) {
+	db := openMigratedTo(t, "v27.db", 27)
+	mustExec(t, db, `INSERT INTO users (id, username, display_name, password_hash, role) VALUES ('u', 'u', 'u', 'x', 'admin')`)
+	mustExec(t, db, `INSERT INTO categories (name, slug) VALUES ('未分類', 'uncategorized')`)
+	mustExec(t, db, `INSERT INTO articles (id, title, slug, author_id, category_id, status) VALUES ('a', 'x', 'a', 'u', 1, 'published'), ('b', 'x', 'b', 'u', 1, 'published')`)
+	mustExec(t, db, `INSERT INTO attachments (id, article_id, filename, file_path, file_size, mime_type, uploaded_by, download_count)
+		VALUES ('kept', 'a', '資料.pdf', 'kept.pdf', 3, 'application/pdf', 'u', 7)`)
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v27 -> v%d: %v", SchemaVersion(), err)
+	}
+	expect := func(step, query, want string) {
+		t.Helper()
+		var got string
+		if err := db.Get(&got, query); err != nil || got != want {
+			t.Errorf("%s = %q (%v), want %q", step, got, err, want)
+		}
+	}
+	const marks = `SELECT COALESCE(group_concat(article_id || '/' || attachment_id, ' ' ORDER BY article_id), '') FROM deleted_attachments`
+	expect("attachments", `SELECT group_concat(concat_ws('|', id, article_id, filename, file_path, file_size, download_count)) FROM attachments`, "kept|a|資料.pdf|kept.pdf|3|7")
+	expect("marks after migrating", marks, "")
+
+	mustExec(t, db, `INSERT INTO deleted_attachments (article_id, attachment_id) VALUES ('a', 'gone'), ('b', 'gone')`)
+	if _, err := db.Exec(`INSERT INTO deleted_attachments (article_id, attachment_id) VALUES ('a', 'gone')`); err == nil {
+		t.Error("a duplicate mark was accepted")
+	}
+	mustExec(t, db, `DELETE FROM articles WHERE id = 'a'`)
+	expect("marks after deleting the article", marks, "b/gone")
+}

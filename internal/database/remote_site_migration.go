@@ -23,6 +23,8 @@ const SettingRemoteAlignedWith = "remote_aligned_with"
 //   - settings の remote_shared_attachments: 公開サーバーとそろえた記録（remote_fingerprint）があるのに、添付資料をそろえた記録が無い記事
 //     （その記録が入る前に送った・受け取った記事）の今の添付資料を、そろえたものとする（内容は同じなのに未反映と数えない）。ID の形は、
 //     送れる添付資料（syncAttachmentIDPattern）と同じ。
+//   - deleted_attachments: 記事から消した添付資料の ID。公開サーバーは、これを PC に伝え、まだ知らない PC から届いても登録し直さない。一覧に
+//     無いだけの資料（作り直した・前のバックアップに戻した公開サーバーにまだ届いていない）と区別する。記事を完全に削除すると、いっしょに消える。
 const schemaV28 = `
 INSERT INTO settings (key, value) VALUES ('site_id', lower(hex(randomblob(16))));
 ALTER TABLE articles ADD COLUMN remote_mirror INTEGER NOT NULL DEFAULT 0;
@@ -35,6 +37,11 @@ INSERT INTO settings (key, value)
 	WHERE true
 	ON CONFLICT (key) DO UPDATE SET value = excluded.value;
 DELETE FROM settings WHERE key = 'remote_shared_attachments' AND value = '{}';
+CREATE TABLE deleted_attachments (
+	article_id    TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+	attachment_id TEXT NOT NULL,
+	PRIMARY KEY (article_id, attachment_id)
+) WITHOUT ROWID;
 `
 
 // markReceivedMirrors は、前の版で受け取った記事のうち、ほかの執筆者の記事の写しと確かに分かるものだけに remote_mirror を付ける。分からない

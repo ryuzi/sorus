@@ -4,6 +4,8 @@ package server
 // 公開したあとに、その記事の添付資料の記録をすべて送り、公開サーバーに無いと言われたファイルを1件ずつ送る。PC で削除した
 // 添付資料は、公開サーバーからも消してもらう（RemovedAttachments）。
 //
+// どちらの向きでも、公開サーバーが「この記事から消した」と返した資料だけを、この PC からも消す（dropDeletedAttachments）。
+//
 // 逆向きに、公開サーバーの AI アプリが記事に添えた添付資料を、記事を取り込むときにこの PC へ取り込む（fetch_attachments と
 // /attachments/<ID>/download。SyncAttachmentsFromRemote。docs/specs/media-sync-ux.md §2.1）。
 
@@ -72,7 +74,7 @@ func (s *Server) localAttachmentsFor(ctx context.Context, articleID string) ([]r
 // remoteCount は公開サーバーにあるその記事の添付資料の数（publish_article の応答。分からなければ nil）。この PC にも
 // 公開サーバーにも添付資料が無ければ、消すものも送るものも無いため要求を送らない（多くの記事を続けて送るときの要求の数を減らす）。
 // 公開サーバーから消してもらうのは、前にそろえた記録（sharedRemoteAttachments）にあり、この PC で消した資料だけ。この PC がまだ知らない
-// 資料（ほかの PC・AI アプリが足したもの）は、次に取り込む（SyncAttachmentsFromRemote）。
+// 資料（ほかの PC・AI アプリが足したもの）は、次に取り込む（SyncAttachmentsFromRemote）。ほかで消されていた資料は、この PC からも消す。
 // PC と公開サーバーは同じ版で動かすため、断られたときは成功とせず、エラーを返す。
 func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a *article.Article, remoteCount *int) error {
 	local, err := s.localAttachmentsFor(ctx, a.ID)
@@ -96,6 +98,10 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 		if out.Action != SyncActionSyncAttachments {
 			return nil, &remoteError{Status: http.StatusOK, Message: "公開サーバーの応答を読み取れませんでした。公開サーバーの SORUS を更新してください"}
 		}
+		if err := s.dropDeletedAttachments(ctx, cfg, a.ID, out.Removed); err != nil {
+			return nil, err
+		}
+		local = slices.DeleteFunc(local, func(l remoteLocalAttachment) bool { return slices.Contains(out.Removed, l.ID) })
 		return &out, nil
 	}
 
@@ -108,7 +114,7 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 	if err != nil {
 		return err
 	}
-	// 送り終えたら、この PC の添付資料はすべて公開サーバーにもある。消した資料は公開サーバーにも無いので、記録から外す。
+	// 送り終えたら、この PC に残る添付資料はすべて公開サーバーにもある。消した資料は公開サーバーにも無いので、記録から外す。
 	shared := func() {
 		ids := make([]string, len(local))
 		for i, l := range local {
@@ -126,16 +132,11 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 	// 2. 公開サーバーに無いファイルを、1件ずつ中身を付けて送る。
 	client = remoteAttachmentHTTPClient()
 	for _, id := range out.Missing {
-		var item *remoteLocalAttachment
-		for i := range local {
-			if local[i].ID == id {
-				item = &local[i]
-				break
-			}
-		}
-		if item == nil {
+		i := slices.IndexFunc(local, func(l remoteLocalAttachment) bool { return l.ID == id })
+		if i < 0 {
 			continue
 		}
+		item := local[i]
 		if item.local == "" {
 			return &remoteError{Status: http.StatusOK,
 				Message: fmt.Sprintf("添付資料「%s」のファイルがこの PC に見つからないため、公開サーバーへ送れませんでした。記事の編集画面で添付し直してください", item.Filename)}
@@ -154,7 +155,7 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 			}
 			return err
 		}
-		if len(res.Saved) != 1 {
+		if len(res.Saved) != 1 && !slices.Contains(res.Removed, item.ID) { // 送る間に消された資料は、届かなくてよい。
 			return &remoteError{Status: http.StatusOK, Message: fmt.Sprintf("公開サーバーに添付資料「%s」を保存できませんでした", item.Filename)}
 		}
 	}
@@ -195,12 +196,29 @@ func (s *Server) startRemoteAttachments(cfg remoteConfig, articleID, userID stri
 	})
 }
 
+// dropDeletedAttachments は、公開サーバーが「記事 articleID から消した」と返した添付資料 ids を、この PC の一覧とファイルからも消す。
+// 公開サーバーの一覧に無いだけの資料は、作り直した・前のバックアップに戻した公開サーバーにまだ届いていないだけかもしれないため、消さない。
+func (s *Server) dropDeletedAttachments(ctx context.Context, cfg remoteConfig, articleID string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.whileConnected(cfg, func() error {
+		for _, id := range ids {
+			if _, err := s.removeAttachment(ctx, s.echo.Logger, articleID, id, nil); err != nil {
+				return fmt.Errorf("server: remote attachments: remove %s: %w", id, err)
+			}
+		}
+		return nil
+	})
+}
+
 // SyncAttachmentsFromRemote は公開サーバーの記事 articleID の添付資料の一覧（fetch_attachments）を読み、この PC に無い資料の
 // ファイルを /attachments/<ID>/download から同期 API のトークンで取得して、同じ ID で AttachmentDir と attachments に保存する
 // （公開サーバーの AI アプリが cms_add_attachment で添えた資料を、この PC の記事の添付資料の一覧に出す）。
 //
 //   - この PC で消した資料は取り込み直さない。公開サーバーとこの PC の両方にあると確かめた資料（取り込んだ資料・送った資料）を
 //     記事ごとに覚えておき（remoteSettingSharedAttachments）、覚えている資料がこの PC に無ければ、消したものとして扱う。
+//   - 公開サーバーがこの記事から消した資料は、この PC からも消す（dropDeletedAttachments）。件数の上限に空きができるよう、取り込む前に消す。
 //   - ファイルは管理画面の添付と同じ検査（拡張子・中身の形式・実行ファイルやマクロの拒否・大きさと件数の上限）を通ったものだけを
 //     保存する。
 //   - 登録者は userID（この PC の利用者）。その利用者がこの PC にいなければ、記事の執筆者にする（attachments.uploaded_by は
@@ -227,6 +245,9 @@ func (s *Server) SyncAttachmentsFromRemote(ctx context.Context, cfg remoteConfig
 			Message: "公開サーバーの添付資料の一覧を読み取れませんでした。公開サーバーの SORUS を更新してください"}
 	}
 	res.Listed = len(out.Attachments)
+	if err := s.dropDeletedAttachments(ctx, cfg, articleID, out.Removed); err != nil {
+		return res, err
+	}
 
 	ids := make([]string, 0, len(out.Attachments))
 	for _, a := range out.Attachments {
@@ -246,7 +267,7 @@ func (s *Server) SyncAttachmentsFromRemote(ctx context.Context, cfg remoteConfig
 	shared := s.sharedRemoteAttachments(articleID)
 	var keep []string
 	for _, id := range shared {
-		// 公開サーバーだけから消えた資料も、この PC では変えていないため、覚えたままにする（この PC で足した資料と取り違えない）。
+		// 公開サーバーの一覧に無いだけの資料も、この PC では変えていないため、覚えたままにする（この PC で足した資料と取り違えない）。
 		if slices.Contains(present, id) {
 			keep = append(keep, id)
 		}

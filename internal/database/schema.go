@@ -306,7 +306,7 @@ func SchemaVersion() int { return len(migrations) }
 // Migrate は最新のスキーマ（users, sessions, categories, articles, media, redirects,
 // article_revisions, article_comments, attachments, article_embeddings, mcp_tokens, article_views_daily, site_views_daily, settings,
 // oauth_clients, oauth_codes, oauth_tokens, sync_tokens, referrer_views_daily, article_views_monthly, site_views_monthly,
-// referrer_views_monthly, media_tombstones, remote_categories, remote_settings, remote_media）を自動適用する。
+// referrer_views_monthly, media_tombstones, remote_categories, remote_settings, remote_media, deleted_attachments）を自動適用する。
 // SQL の後に migrationHooks のデータ移行があるバージョンは、その移行も同じトランザクションで行う。
 //
 // 未適用のマイグレーションだけを BEGIN IMMEDIATE のトランザクション内で実行するため、

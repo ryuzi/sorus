@@ -131,7 +131,7 @@ const (
 	// 保存する（追加・更新。editor, admin。handlers_sync_attachments.go）。ArticleID の記事が公開サーバーに無ければ 404。
 	// Attachments には PC にあるその記事の添付資料をすべて並べ、ファイルの中身（Data）は公開サーバーに無いものだけを付ける（応答の
 	// Missing を見て1件ずつ送り直す）。PC で削除した資料は RemovedAttachments に並べ、公開サイトから取り下げる。どちらにも無い資料は、
-	// PC がまだ知らないもの（ほかの PC・AI アプリが足した資料）なので変えない。
+	// PC がまだ知らないもの（ほかの PC・AI アプリが足した資料）なので変えない。この記事から消した資料は登録し直さず、Removed で返す。
 	SyncActionSyncAttachments = "sync_attachments"
 	// SyncActionFetchMedia は公開サーバーのメディアライブラリの画像・動画の記録（media の行）を Limit・Offset で1ページずつ
 	// 返す（writer, editor, admin。handlers_sync_media.go）。公開サーバーの AI アプリ（MCP）が登録した画像を PC のメディア
@@ -352,7 +352,8 @@ type SyncAttachmentsResponse struct {
 	// Missing はファイルが公開サーバーに無い（または中身が違う）ため保存できなかった記録の ID。PC はファイルの中身を
 	// Data に付けて送り直す。無ければ空配列。
 	Missing []string `json:"missing"`
-	// Removed は RemovedAttachments のうち、公開サーバーから消した添付資料の ID。無ければ空配列。
+	// Removed は、この記事から消した添付資料の ID（いま RemovedAttachments で消したものと、前にほかの PC・公開サーバーで消したもの）。
+	// PC は手元からも消す。無ければ空配列。
 	Removed []string `json:"removed"`
 }
 
@@ -431,11 +432,12 @@ type SyncDeleteMediaResponse struct {
 }
 
 // SyncAttachmentListResponse は fetch_attachments の応答。Attachments は記事 ArticleID の添付資料（添付した日時の古い順。
-// 無ければ空配列）で、ファイルの中身（Data）と SHA256 は付けない。
+// 無ければ空配列）で、ファイルの中身（Data）と SHA256 は付けない。Removed はこの記事から消した添付資料の ID で、PC は手元からも消す。
 type SyncAttachmentListResponse struct {
 	Action      string           `json:"action"`
 	ArticleID   string           `json:"article_id"`
 	Attachments []SyncAttachment `json:"attachments"`
+	Removed     []string         `json:"removed"`
 }
 
 // SyncAIResponse は get_ai・set_ai の応答。ForcedOff は、公開サーバーの環境変数 SORUS_AI=off で OFF に固定されているか。

@@ -334,11 +334,12 @@ func TestAttachmentChangesAreUnsent(t *testing.T) {
 	}
 	expectUnsent(t, "removal sent", adm, 0)
 
-	// もう1台の PC には消した資料が残るが、この PC で足したものではないので、未反映に数えない。
+	// もう1台の PC では、消した資料がまだ残っていても、開いて消えても、未反映に数えない。
 	syncPC(t, b)
-	expectStatus(t, admB.get("/admin/articles/"+id+"/edit"), http.StatusOK)
-	waitMedia(t, b)
 	expectUnsent(t, "another PC after the removal", admB, 0)
+	openArticle(t, b, admB, id)
+	expectFiles(t, "another PC opened", b.local, id)
+	expectUnsent(t, "another PC opened", admB, 0)
 }
 
 // 設定の保存による自動の反映は、届いていない記事を送らない（送れなかった記事は、今までどおり送り直す）。

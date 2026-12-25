@@ -228,8 +228,9 @@ func checkArticleVersion(ctx context.Context, tx *sqlx.Tx, id string, expect *ar
 	return nil
 }
 
-// removeAttachment は記事 articleID の添付資料 attachmentID の記録とファイルを消し、消したかを返す（無ければ false）。
-// 管理画面の削除と MCP の cms_remove_attachment（mcp_bridge.go）が使う。expect が nil でなければ、記事がその版でないときは
+// removeAttachment は記事 articleID の添付資料 attachmentID の記録とファイルを消し、消したかを返す（無ければ false）。消した印
+// （deleted_attachments）を同じトランザクションで残す。添付資料を消す操作は、管理画面の削除・MCP の cms_remove_attachment
+// （mcp_bridge.go）・同期（syncAttachments・dropDeletedAttachments）のどれも、これを使う。expect が nil でなければ、記事がその版でないときは
 // 消さずに errArticleChanged を返す（同じトランザクションで確かめる）。ファイルを消せなくても記録は消えているため、
 // 記録して成功として扱う。
 func (s *Server) removeAttachment(ctx context.Context, logger echo.Logger, articleID, attachmentID string, expect *articleVersion) (bool, error) {
@@ -249,6 +250,9 @@ func (s *Server) removeAttachment(ctx context.Context, logger echo.Logger, artic
 	if err != nil {
 		return false, err
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO deleted_attachments (article_id, attachment_id) VALUES (?, ?)`, articleID, attachmentID); err != nil {
+		return false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
@@ -258,6 +262,15 @@ func (s *Server) removeAttachment(ctx context.Context, logger echo.Logger, artic
 		}
 	}
 	return true, nil
+}
+
+// deletedAttachments は、記事 articleID から消した添付資料の ID（removeAttachment が残した印）を返す。
+func (s *Server) deletedAttachments(ctx context.Context, articleID string) ([]string, error) {
+	ids := []string{}
+	if err := s.db.SelectContext(ctx, &ids, `SELECT attachment_id FROM deleted_attachments WHERE article_id = ?`, articleID); err != nil {
+		return nil, fmt.Errorf("server: deleted attachments: %w", err)
+	}
+	return ids, nil
 }
 
 // checkAttachmentEdit は記事 id の添付資料を現在のユーザーが変更できるかを確かめる。
