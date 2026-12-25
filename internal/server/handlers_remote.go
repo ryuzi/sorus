@@ -436,6 +436,9 @@ func remoteErrorText(lang string, status int, code string) string {
 	if code == remoteCodeServerError {
 		return i18n.Translate(lang, "remote_error_server", status)
 	}
+	if code == SyncRestoreLockedCode {
+		code = SyncCheckedOutCode // 印ではなく編集ロックだが、利用者には同じ「編集中」。
+	}
 	if key := "remote_error_" + code; i18n.Has(key) {
 		return i18n.Translate(lang, key)
 	}
@@ -753,7 +756,7 @@ type remoteSendOptions struct {
 	BaseFingerprint string
 	// Force はほかの人の編集中の印を引き継ぐか（食い違いの画面・引き継ぎの確認で選んだとき）。
 	Force bool
-	// Recreate は、公開サーバーで完全に削除されていると伝えた記事（remoteDirtyArticle.Purged）を、利用者が選んで、もう一度公開するか。
+	// Recreate は、公開サーバーで削除されていると伝えた記事（remoteDirtyArticle.Deleted）を、利用者が選んで、もう一度公開するか。
 	Recreate bool
 }
 
@@ -1003,8 +1006,9 @@ func (s *Server) sendRemoteUnpublish(ctx context.Context, cfg remoteConfig, a *a
 	}
 	var re *remoteError
 	if errors.As(err, &re) {
-		if re.Status == http.StatusNotFound && re.Code == SyncArticleNotFoundCode {
-			// そろえる相手の記事が無くなった。次に公開するときは、新しい記事として送る。
+		if remoteArticleMissing(err) {
+			// そろえる相手の記事が無くなった。次に公開するときは、新しい記事として送る（ゴミ箱にあれば、公開サーバーが断り、
+			// もう一度公開するかを選んでもらう）。
 			if berr := s.replaceSentBaseline(ctx, cfg, a, nil, ""); berr != nil {
 				s.echo.Logger.Warnf("remote unpublish article %s: forget baseline: %v", a.ID, berr)
 			}

@@ -919,8 +919,12 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 }
 
 // checkSyncEditable は提出で既存の記事 a を更新できるかを確かめる。執筆チーム内では非公開の記事を共有するため、
-// 誰が提出した記事でも更新できる（公開中の記事を直接公開で更新できるのは、公開の権限を持つトークンだけ）。
+// 誰が提出した記事でも更新できる（公開中の記事を直接公開で更新できるのは、公開の権限を持つトークンだけ）。ゴミ箱の記事は、
+// 完全に削除された記事と同じく「無い」と答え、もう一度公開するかを PC で選んでもらう（戻すのは restore_article だけ）。
 func checkSyncEditable(a *article.Article, publish bool) error {
+	if a.Status == article.StatusDeleted {
+		return syncArticleNotFound()
+	}
 	if a.Status != article.StatusDraft && a.Status != article.StatusReview && !(publish && a.Status == article.StatusPublished) {
 		return echo.NewHTTPError(http.StatusConflict,
 			"更新できるのは下書き・校閲待ちの記事だけです（現在: "+statusLabel(a.Status)+"）")
@@ -1640,13 +1644,24 @@ func (s *Server) syncUnscheduleArticle(c echo.Context, claims *auth.Claims, req 
 }
 
 // syncUnpublishArticle は公開先の記事を下書きに戻す。公開日時が過去なら初回公開日時として保持し、
-// 未来なら予約を取り消すため消す。記事が無く、他のユーザーが編集中または更新競合なら 404/409 を返す。
+// 未来なら予約を取り消すため消す。記事が無い・ゴミ箱にあるなら 404（もう公開されていないため、ゴミ箱の記事を開いている人がいても
+// 断らない）、他のユーザーが編集中または更新競合なら 409 を返す。
 func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	id, err := syncArticleIDFrom(req)
 	if err != nil {
 		return err
 	}
 	ctx := c.Request().Context()
+	find := func() (*article.Article, error) {
+		a, err := s.articles.GetByID(id)
+		if errors.Is(err, article.ErrNotFound) || (err == nil && a.Status == article.StatusDeleted) {
+			return nil, syncArticleNotFound()
+		}
+		return a, err
+	}
+	if _, err := find(); err != nil {
+		return err
+	}
 	userID, err := s.syncUser(ctx, claims)
 	if err != nil {
 		return err
@@ -1657,10 +1672,8 @@ func (s *Server) syncUnpublishArticle(c echo.Context, claims *auth.Claims, req *
 	}
 	defer release()
 
-	a, err := s.articles.GetByID(id)
-	if errors.Is(err, article.ErrNotFound) || (err == nil && a.Status == article.StatusDeleted) {
-		return syncArticleNotFound()
-	} else if err != nil {
+	a, err := find()
+	if err != nil {
 		return err
 	}
 	now := s.now().UTC()
@@ -1796,8 +1809,9 @@ func (s *Server) syncDeleteArticle(c echo.Context, claims *auth.Claims, req *Syn
 }
 
 // syncRestoreArticle は公開サーバーのゴミ箱の記事 article_id を下書きに戻す（SyncActionRestoreArticle）。記事が無ければ 404、
-// 同じ翻訳グループの同じ言語の記事がゴミ箱の外にあれば 409（SyncRestoreConflictCode）を返す。ゴミ箱に無ければ何も変えずに
-// 今の状態を返す。どちらも、応答には記事の更新日時と同期する項目の印を添える。
+// 同じ翻訳グループの同じ言語の記事がゴミ箱の外にあれば 409（SyncRestoreConflictCode）、管理画面でほかの人が開いていれば 409
+// （SyncRestoreLockedCode）を返す。ゴミ箱に無ければ何も変えずに今の状態を返す。戻したときも戻さなかったときも、応答には記事の更新日時と
+// 同期する項目の印を添える。
 func (s *Server) syncRestoreArticle(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	id, err := syncArticleIDFrom(req)
 	if err != nil {
@@ -1819,7 +1833,10 @@ func (s *Server) syncRestoreArticle(c echo.Context, claims *auth.Claims, req *Sy
 		return err
 	}
 	release, err := s.lockForSync(ctx, id, userID)
-	if err != nil {
+	var locked *echo.HTTPError
+	if errors.As(err, &locked) && locked.Code == http.StatusConflict {
+		return echo.NewHTTPError(http.StatusConflict, map[string]any{"message": locked.Message, "code": SyncRestoreLockedCode})
+	} else if err != nil {
 		return err
 	}
 	defer release()

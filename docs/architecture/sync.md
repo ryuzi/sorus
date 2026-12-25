@@ -219,14 +219,17 @@ flowchart LR
   * バナーを出すのは、記事を送れる人（編集者以上で、編集者以上の招待）にだけ。記事一覧の「サーバー未反映」の印も同じ件数から出す（`page.SyncBadge`）。
   * バナーと、バナーを書き換える JSON（POST・GET の `dirty_articles`）は、同じ要約（`summarizeRemoteDirtyArticles`）を使う。自動で送り直す下書き・ゴミ箱の操作は、送り直せる間は数えない。バナーに出すのは件数・1件の題名・その記事へのリンクだけで、届かない理由は編集画面に出す。「公開サーバーへ反映する」は、送れる記事か設定が1つでもあるときだけ出す（`Retryable`。利用者が選ぶのを待つ記事だけなら、押しても届かない）。
   * 編集画面を開いて公開サーバーと比べ、食い違いが分かったら、送って断られたときと同じ記録に残す（`noteEditConflict`）。どちらの内容にするかを選んだ後など、食い違いが無くなっていれば、開いたときに記録を消す。
-  * **届いていない記事の知らせ**（編集画面の `#remote-article-warning`）は、起きたことの短い1文と、利用者が選ばないと進まないとき（`remoteDirtyArticle.Choice`）だけ、選べる操作のボタンを出す。公開サーバーでも変わっていれば「公開サーバーとの違いを確認する」（違いの画面を開くだけで、何も送らない）、完全に削除されている・送る間に変わったなら「もう一度公開する」と「公開をやめる」（予約中は「もう一度予約する」と「予約を取り消す」）。どのボタンも、画面にある同じ操作のボタンを押すのと同じ（`data-proxy-for`）。
+  * **届いていない記事の知らせ**（編集画面の `#remote-article-warning`）は、起きたことの短い1文と、利用者が選ばないと進まないとき（`remoteDirtyArticle.Choice`）だけ、選べる操作のボタンを出す。公開サーバーでも変わっていれば「公開サーバーとの違いを確認する」（違いの画面を開くだけで、何も送らない）、公開サーバーで削除されている（ゴミ箱にある・完全に削除された）・送る間に変わったなら「もう一度公開する」と「公開をやめる」（予約中は「もう一度予約する」と「予約を取り消す」）。どのボタンも、画面にある同じ操作のボタンを押すのと同じ（`data-proxy-for`）。
   * 送るのに失敗した操作の記録（次の項目）のある記事は、記録のほうだけを数える（`pendingRemoteArticles`）。
 * **「公開サーバーへ反映する」で記事を送る**（`internal/server/remote_send.go`）。ボタンは `articles=1` を付けて POST `/admin/remote/settings/push` を送り、設定 → 取り下げなどの送り直し → 記事の順に届ける。公開中・予約中の記事は `startRemoteSend` が裏で1件ずつ送る。公開日時の古い順で、親ページ・翻訳の原文はその子・翻訳より先（`dependenciesFirst`）。
   * 進み具合と結果は `remoteSendState` が持ち、どの画面のバナーにも出す。画面は GET `/admin/remote/settings/push` を読む（ボタンと同じ条件で断る）。画面を移っても送信は続き、結果は1回だけ出す。公開のしかたが静的サイトの間は、進み具合も結果も出さない（`seeRemoteSend`）。
   * 1件を送る前と、受付上限を待ち終えたときに、続けてよいかを確かめる。SORUS を終える・制限時間を過ぎた・静的サイトに替えた・接続先を替えたなら、残りを送らずに終わる。待っている間に終わった1件は、送っていないので、失敗とも終えたとも数えない（`errRemoteSendHalted`）。
   * 公開サーバーの受付上限（429）は明けるまで待って続ける。公開サーバーで変わっていた記事は上書きせずに残す。1件の失敗では止めないが、招待が断られた・版が違う・つながらないときは、残りも同じなのでやめる（`remoteRefusesAll`）。残りは未反映のままで、もう一度押せば続きから送る。
   * 保存した直後の自動の反映（`articles` が無い POST）は、送るのに失敗した記事だけを送り直す。まだ送っていない記事は、利用者がボタンを押すまで読者に見せない。
-* **公開サーバーで完全に削除された記事**。照合の基準の付いた `publish_article` の記事が公開サーバーに無ければ、新しく作らずに 404（`article_not_found`）を返す。PC は黙って作り直さず、編集画面の「届いていない記事の知らせ」で、もう一度公開するか、公開をやめるかを選んでもらう（`remoteDirtyArticle.Purged`）。どちらを選んでも未反映から消える。
+* **公開サーバーで削除された記事**。`publish_article` の記事が公開サーバーのゴミ箱にあるか、照合の基準が付いているのに公開サーバーに無ければ、戻したり新しく作ったりせずに 404（`article_not_found`）を返す。PC は黙って戻さず・作り直さず、編集画面の「届いていない記事の知らせ」で、もう一度公開するか、公開をやめるかを選んでもらう（`remoteDirtyArticle.Deleted`）。どちらを選んでも未反映から消える。
+  * **もう一度公開する**（`restoreDeletedRemote`）。先に `restore_article` を送る。ゴミ箱にあれば下書きに戻り、戻した版を照合の基準にして PC の内容を送る。完全に削除されていれば（404）基準を消し、新しい記事として送る。どちらかを PC に記録しておく必要は無い。ほかの人がすでに戻していれば（`changed: false`）基準を進めず、普通の食い違いとして見せる。戻した後に通信が切れても、公開サーバーの記事は下書きのままで読者に見えず、次に送れば届く（戻した応答だけが届かなければ、食い違いとして見せる）。
+  * **戻せないとき**（同じ言語の版がほかにある `restore_conflict`・公開サーバーの管理画面でほかの人が開いている `restore_locked`）は、その理由を出し、選べる操作は同じ2つのまま。
+  * **公開をやめる**。PC の記事を下書きに戻す。公開サーバーのゴミ箱の記事は変えない。その後の下書きの保存（`save_draft`）も 404（`article_not_found`）で断られるので、下書きはこの PC にだけ残し、送れなかった記録にしない（裏で送り直さない）。後で公開するときに、もう一度公開するかを選ぶ。`article_not_found` の付かない 404（同期 API のパスの違いなど）は、ほかの失敗と同じく記録する（`remoteArticleMissing`）。
 * **記事の送信に失敗した記録**。下書きの同期と復元（`op: save_draft`）、ゴミ箱への移動（`op: delete`）、完全な削除（`op: purge`）、公開・更新・取り下げ、承認公開・予約・予約取り消しの失敗を、PC の `settings` の `remote_dirty_articles` に記事 ID をキーとする JSON で記録する。オフラインなどで送れなかった下書きは、次の下書き保存や、記事一覧を開いたときの `RetryRemoteDraftSyncs` で再送する。共通バナーの POST `/admin/remote/settings/push` も再送できる記事を処理する。再送できた記事の記録は消える。自動再送は版の競合・チェックアウトによる 409 と `local_changed` を除く。公開方式が静的サイトの間は記録を保ち、表示と再送を止める。
 
 ## ゴミ箱の同期（`handlers_sync.go`・`handlers_article.go`・`remote_dirty_articles.go`）
@@ -238,10 +241,10 @@ PC で記事・固定ページをゴミ箱へ移す・戻す・完全に削除�
 | action | ロール | 内容 | 冪等性・断る場合 |
 | --- | --- | --- | --- |
 | `delete_article` | writer・editor・admin（`CanSubmitDraft`） | 記事を `status = 'deleted'` にする。編集中の印（`checked_out_by`・`checked_out_client`・`checked_out_at`）と予約中の未来の公開日時・`scheduled_at` を消し、検索・予約の記録を更新する。読者に見えていた記事なら `scheduleSiteChangedHook` で知らせる | 記事が無い・すでにゴミ箱なら何も変えずに 200（`changed: false`）。ゴミ箱の外の既存記事は `base_updated_at` と `base_fingerprint` が両方とも必須。書き込みと同じトランザクションで照合し（`syncBaseMatches`）、どちらかの欠落・内容の違いは `force` 付きでも 409（`conflict`）。書き手がほかの人の公開前の記事を指せば 403。公開中・予約中は `CanPublish` が必要で、編集者以上の招待でも `unpublished_only: true` を付けた要求は 409。ほかの PC の有効な編集中の印があれば、`force`（editor・admin だけ有効）が無い限り 409（`code: checked_out`）。公開サーバーで編集ロック中なら 409 |
-| `restore_article` | writer・editor・admin（`CanSubmitDraft`） | ゴミ箱の記事を下書きに戻し、戻した後の `updated_at` と `fingerprint` を返す | ゴミ箱に無ければ何も変えずに今の状態・版・印を返す（`changed: false`）。記事が無ければ 404（`code: article_not_found`）。同じ翻訳グループの同じ言語の記事がゴミ箱の外にあれば 409（`code: restore_conflict`）。書き手はほかの人の記事を戻せない（403） |
+| `restore_article` | writer・editor・admin（`CanSubmitDraft`） | ゴミ箱の記事を下書きに戻し、戻した後の `updated_at` と `fingerprint` を返す | ゴミ箱に無ければ何も変えずに今の状態・版・印を返す（`changed: false`）。記事が無ければ 404（`code: article_not_found`）。同じ翻訳グループの同じ言語の記事がゴミ箱の外にあれば 409（`code: restore_conflict`）。公開サーバーの管理画面でほかの人が開いていれば 409（`code: restore_locked`）。書き手はほかの人の記事を戻せない（403） |
 | `purge_article` | editor・admin（`CanPublish`） | ゴミ箱の記事を完全に削除する（`HardDelete` と `afterPurge`。版の履歴・コメント・添付資料も消える） | 記事が無ければ何も変えずに 200（`changed: false`）。ゴミ箱に無ければ 409（公開中・下書きの記事を誤って消さない） |
 
-応答は `SyncTrashResponse`（`action`・`article_id`・`changed`・操作後の `status`、`restore_article` は `updated_at`・`fingerprint` も）。ゴミ箱の記事は `fetch_pending`・`fetch_published` に出ず、`pull_article` は 404、`save_draft`・`submit_draft`・`publish_article` は 409 で断る（ほかの PC の古い保存でゴミ箱の記事を生き返らせない）。
+応答は `SyncTrashResponse`（`action`・`article_id`・`changed`・操作後の `status`、`restore_article` は `updated_at`・`fingerprint` も）。ゴミ箱の記事は `fetch_pending`・`fetch_published` に出ず、`pull_article`・`save_draft`・`submit_draft`・`publish_article`・`unpublish_article` は、無い記事と同じ 404（`article_not_found`）で断る（ほかの PC の古い保存でゴミ箱の記事を生き返らせない。戻すのは `restore_article` だけ）。書き手がほかの人の記事を指したときは、ゴミ箱にあるかを伝えずに 403 で断る。
 
 ### PC の操作
 
@@ -254,7 +257,7 @@ PC で記事・固定ページをゴミ箱へ移す・戻す・完全に削除�
 
 `dropLocalTrash`（`handlers_remote.go`）は、公開サーバーの一覧からこの PC でゴミ箱へ移した記事と、`remote_dirty_articles` に移動・完全削除待ちの記録がある記事を除く。「届いた原稿」（`remoteInboxItems` の校閲待ち・下書き・変更案・予約中と件数）、ダッシュボード（`handleRemotePending` の校閲待ち・予約中と、`remoteProposalNotices` に渡す変更案）、公開済みの一覧（`handleRemotePublished`）で使う。「自分の記事」（`fetchOwnRemoteArticles`）と編集画面・公開済み記事の自動受信（`AutoReceiveForEdit`・`SyncPublishedFromRemote`）も削除待ちを除くため、PC の記事が消えた後も古い写しから作り直さない。
 
-既知の制限: ほかの PC にある同じ記事の写しは、その PC ではゴミ箱へ移らない（その PC から保存すると、公開サーバーのゴミ箱の記事には 409 で届かない）。ほかの人の記事を引き継いで（`remote_checkouts`）ゴミ箱へ移すと、公開サーバーの編集中の印が外れるため、引き継いだ人の「自分の記事」（ゴミ箱のタブを含む）からは外れる。
+既知の制限: ほかの PC にある同じ記事の写しは、その PC ではゴミ箱へ移らない（その PC から保存すると、公開サーバーのゴミ箱の記事は変わらない。下書きはその PC にだけ残り、公開中・予約中の記事は、もう一度公開するかを選ぶ）。ほかの人の記事を引き継いで（`remote_checkouts`）ゴミ箱へ移すと、公開サーバーの編集中の印が外れるため、引き継いだ人の「自分の記事」（ゴミ箱のタブを含む）からは外れる。
 
 ## 独自テーマの公開サーバーへの反映（`sync_settings` の `theme_package`）
 

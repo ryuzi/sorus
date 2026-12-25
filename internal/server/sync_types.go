@@ -183,8 +183,8 @@ const (
 	SyncActionDeleteArticle = "delete_article"
 	// SyncActionRestoreArticle は公開サーバーのゴミ箱の記事 ArticleID を下書きに戻す（writer, editor, admin。書き手は自分の記事
 	// だけ）。応答の UpdatedAt・Fingerprint を、PC は次に送るときの照合の基準にする。記事が無ければ 404（SyncArticleNotFoundCode）、
-	// 同じ翻訳グループの同じ言語の記事がゴミ箱の外にあれば 409（SyncRestoreConflictCode）を返す。ゴミ箱に無ければ何も変えずに
-	// 今の状態を返す（Changed が false）。
+	// 同じ翻訳グループの同じ言語の記事がゴミ箱の外にあれば 409（SyncRestoreConflictCode）、管理画面でほかの人が開いていれば 409
+	// （SyncRestoreLockedCode）を返す。ゴミ箱に無ければ何も変えずに今の状態を返す（Changed が false）。
 	SyncActionRestoreArticle = "restore_article"
 	// SyncActionPurgeArticle は公開サーバーのゴミ箱の記事 ArticleID を完全に削除する（editor, admin）。記事が無ければ何も変えずに
 	// 成功を返し（Changed が false）、ゴミ箱に無ければ 409 で断る（公開中・下書きの記事を誤って消さない）。
@@ -206,7 +206,8 @@ const (
 // SyncConflictCode は、記事が PC で最後に取得したときから公開サーバーで変わっていたため保存しなかった 409 の応答の Code。
 const SyncConflictCode = "conflict"
 
-// SyncArticleNotFoundCode は、要求の記事が公開サーバーに無い（またはゴミ箱にある）ときの 404 の応答の code。同期 API のパスの違い・
+// SyncArticleNotFoundCode は、要求の記事が公開サーバーに無い（またはゴミ箱にある）ときの 404 の応答の code。ゴミ箱の記事への送信
+// （publish_article・save_draft・submit_draft・unpublish_article）も、無い記事と同じに断る。同期 API のパスの違い・
 // 前段のサーバーの設定違いなどの 404 にはこの code が付かないため、PC は「記事が無い」ことをこの code でだけ確かめる
 // （公開をやめるときに、記事が無ければ取り下げ済みとする）。
 const SyncArticleNotFoundCode = "article_not_found"
@@ -214,6 +215,10 @@ const SyncArticleNotFoundCode = "article_not_found"
 // SyncRestoreConflictCode は、同じ翻訳グループの同じ言語の記事がゴミ箱の外にあるため、restore_article でゴミ箱の記事を戻せなかった
 // 409 の応答の code。
 const SyncRestoreConflictCode = "restore_conflict"
+
+// SyncRestoreLockedCode は、公開サーバーの管理画面でほかの人が開いているため、restore_article でゴミ箱の記事を戻せなかった 409 の
+// 応答の code。
+const SyncRestoreLockedCode = "restore_locked"
 
 // SyncCheckedOutCode は、ほかの人の編集中の印（チェックアウト）があるため断った 409 の応答の code。応答の checked_out_by に
 // 編集中の人を入れる。PC は Force を付けて送り直せば引き継げる。

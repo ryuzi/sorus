@@ -396,11 +396,20 @@ func TestUnsentBannerOnlyForThoseWhoCanSend(t *testing.T) {
 	expectStatus(t, pressPushButton(t, e.local.loggedIn(studentA)), http.StatusForbidden)
 }
 
-// 公開サーバーで完全に削除された記事は、直しても黙って作り直さない。編集画面で、起きたことと、選べる2つのボタンを出す。どちらを選んでも、
+// 公開サーバーで削除された（ゴミ箱に入れた・完全に削除した）記事は、直しても黙って戻さない・作り直さない。編集画面で、起きたことと、選べる2つのボタンを出す。どちらを選んでも、
 // バナーから消える。予約中の記事は、もう一度予約するか、予約を取り消すか。バナーは題名と、その記事へ進むことだけ。
-func TestPurgedArticleAsksBeforePublishingAgain(t *testing.T) {
+func TestDeletedArticleAsksBeforePublishingAgain(t *testing.T) {
 	t.Parallel()
-	const reason = "公開サーバーで完全に削除されたため、送っていません。"
+	for _, purged := range []bool{true, false} {
+		t.Run(map[bool]string{true: "purged", false: "in the trash"}[purged], func(t *testing.T) {
+			t.Parallel()
+			testDeletedArticleAsks(t, purged)
+		})
+	}
+}
+
+func testDeletedArticleAsks(t *testing.T, purged bool) {
+	const reason = "公開サーバーで削除されたため、送っていません。"
 	for _, tc := range []struct {
 		name, action, flash string
 		scheduled           bool
@@ -423,23 +432,24 @@ func TestPurgedArticleAsksBeforePublishingAgain(t *testing.T) {
 			id := editPathPattern.FindStringSubmatch(expectRedirect(t, adm.postForm("/admin/articles/new", form), "/admin/articles/"))[1]
 			planned := e.local.mustGetArticle(id).PublishedAt
 			syncPC(t, e)
-			if err := e.remote.server.articles.SoftDelete(id); err != nil {
-				t.Fatal(err)
+			trashOnServer(t, e, id)
+			if purged {
+				if _, err := e.remote.server.articles.HardDelete(id); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if _, err := e.remote.server.articles.HardDelete(id); err != nil {
-				t.Fatal(err)
-			}
+			deleted := serverCopy(t, e, id)
 			syncPC(t, e)
-			expectUnsent(t, "purged, not edited", adm, 0)
+			expectUnsent(t, "deleted, not edited", adm, 0)
 			if _, err := e.local.db.Exec(`UPDATE articles SET content_markdown = '直した本文', version = version + 1 WHERE id = ?`, id); err != nil {
 				t.Fatal(err)
 			}
-			expectUnsent(t, "purged and edited", adm, 1)
+			expectUnsent(t, "deleted and edited", adm, 1)
 			if got := choicesIn(t, articleWarning(t, adm.get("/admin/articles/"+id+"/edit").Body)); len(got) != 0 {
 				t.Errorf("choices before trying to send = %q, want none (the button in the banner sends it)", got)
 			}
 
-			// 何度押しても、選ぶまで作り直さない。
+			// 何度押しても、選ぶまで戻さない・作り直さない。
 			for range 2 {
 				expectStatus(t, pressPushButton(t, adm), http.StatusOK)
 				st := waitSending(t, adm)
@@ -447,8 +457,8 @@ func TestPurgedArticleAsksBeforePublishingAgain(t *testing.T) {
 					t.Errorf("sending = %+v, want it to report the article that was not sent", st)
 				}
 			}
-			if n := e.remote.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, id); n != 0 {
-				t.Fatal("the purged article was created again without asking")
+			if got := serverCopy(t, e, id); got != deleted {
+				t.Fatalf("the public server has %q without asking, want %q", got, deleted)
 			}
 			banner := between(t, adm.get("/admin").Body, `id="remote-dirty-banner"`, `</main>`)
 			expectContains(t, banner, "消された記事", `href="/admin/articles/`+id+`/edit"`)
@@ -469,8 +479,13 @@ func TestPurgedArticleAsksBeforePublishingAgain(t *testing.T) {
 				if got := e.remote.mustGetArticle(id).PublishedAt; tc.scheduled && (got == nil || !got.Equal(*planned)) {
 					t.Errorf("scheduled for %v, want %v", got, planned)
 				}
-			} else if got := e.local.mustGetArticle(id).Status; got != article.StatusDraft {
-				t.Errorf("status on the PC = %s", got)
+			} else {
+				if got := e.local.mustGetArticle(id).Status; got != article.StatusDraft {
+					t.Errorf("status on the PC = %s", got)
+				}
+				if got := serverCopy(t, e, id); got != deleted {
+					t.Errorf("the public server has %q after unpublishing, want %q", got, deleted)
+				}
 			}
 			expectUnsent(t, "after choosing", adm, 0)
 			syncPC(t, e)
