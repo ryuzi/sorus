@@ -427,6 +427,9 @@ func syncResultCode(status int, code string) string {
 	return remoteCodeServerError
 }
 
+// remoteEditing は、公開サーバーがほかの人の編集中（ほかの PC の編集中の印・公開サーバーの編集ロック）のために断ったことを示す code か。
+func remoteEditing(code string) bool { return code == SyncCheckedOutCode || code == SyncLockedCode }
+
 // remoteErrorText は公開サーバーとの通信の失敗を、lang の言葉で文にする。
 // 公開サーバーの応答の文言（サーバーの表示言語）は使わない。
 func remoteErrorText(lang string, status int, code string) string {
@@ -436,8 +439,8 @@ func remoteErrorText(lang string, status int, code string) string {
 	if code == remoteCodeServerError {
 		return i18n.Translate(lang, "remote_error_server", status)
 	}
-	if code == SyncRestoreLockedCode {
-		code = SyncCheckedOutCode // 印ではなく編集ロックだが、利用者には同じ「編集中」。
+	if remoteEditing(code) {
+		code = SyncCheckedOutCode // 編集ロックも、利用者には同じ「編集中」。
 	}
 	if key := "remote_error_" + code; i18n.Has(key) {
 		return i18n.Translate(lang, key)

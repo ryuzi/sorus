@@ -48,8 +48,8 @@ type remoteDirtyArticle struct {
 	Base         *time.Time `json:"base_updated_at,omitempty"`
 	Fingerprint  string     `json:"base_fingerprint,omitempty"`
 	PublishAt    *time.Time `json:"publish_at,omitempty"`
-	// Restore は、この PC でゴミ箱から戻した記事の公開サーバーの写しを、まだゴミ箱から戻せていないこと。内容を送る前に
-	// restore_article で戻す（settleRemoteRestore）。
+	// Restore は、この PC でゴミ箱から戻した記事・もう一度公開すると選んだ記事の公開サーバーの写しを、まだゴミ箱から戻せていないこと。
+	// 内容を送る前に restore_article で戻す（settleRemoteRestore）。
 	Restore bool `json:"restore,omitempty"`
 	// Trash は完全削除の前に、未送信のゴミ箱移動を届ける必要があるときだけ立てる。
 	Trash bool `json:"trash,omitempty"`
@@ -66,15 +66,14 @@ func (a remoteDirtyArticle) automatic() bool {
 	return a.Op == remoteArticleSaveDraft || a.Op == remoteArticleDelete || a.Op == remoteArticlePurge
 }
 
-func (a remoteDirtyArticle) Conflict() bool {
-	return !a.Deleted() && (a.RemoteStatus == http.StatusConflict || a.ErrorCode == SyncConflictCode)
-}
+// Conflict は、公開サーバーの記事が、この PC の知っている版から変わっていて送れなかったこと。
+func (a remoteDirtyArticle) Conflict() bool { return a.ErrorCode == SyncConflictCode }
 
 // Deleted は、公開する記事が公開サーバーで削除されていて（ゴミ箱に入った・完全に削除された）、送っていないこと。もう一度公開するか、
 // 公開をやめるかは、利用者が記事の編集画面で選ぶ（黙って戻さない・作り直さない）。もう一度公開するのに、ゴミ箱から戻せなかったときも同じ。
 func (a remoteDirtyArticle) Deleted() bool {
 	return a.Op == remoteArticlePublish && a.RemoteAction == "" &&
-		(a.ErrorCode == SyncArticleNotFoundCode || a.ErrorCode == SyncRestoreConflictCode || a.ErrorCode == SyncRestoreLockedCode)
+		(a.ErrorCode == SyncArticleNotFoundCode || a.ErrorCode == SyncRestoreConflictCode || a.ErrorCode == SyncLockedCode && a.Restore)
 }
 
 // remoteChoice は、利用者が選ばないと送れない記事について、編集画面で選んでもらうこと。
@@ -101,6 +100,12 @@ func (a remoteDirtyArticle) Choice() remoteChoice {
 // Retryable は「公開サーバーへ反映する」で送れるか。
 func (a remoteDirtyArticle) Retryable() bool { return a.Choice() == "" }
 
+// Queued は、つながれば自動で届くので、利用者に知らせない記録か（下書き・ゴミ箱の操作）。ほかの人が編集中なら、送り直しはするが、いつ届くかは
+// 相手しだいなので、そのことを知らせる。
+func (a remoteDirtyArticle) Queued() bool {
+	return a.automatic() && a.Retryable() && !remoteEditing(a.ErrorCode)
+}
+
 // failed は、送るのに失敗した記録か。まだ送っていない記事（unsentArticles）には、失敗の理由が無い。
 func (a remoteDirtyArticle) failed() bool { return a.ErrorCode != "" }
 
@@ -112,8 +117,6 @@ func (a remoteDirtyArticle) Reason(lang string) string {
 		return i18n.Translate(lang, "remote_dirty_article_deleted")
 	case a.ErrorCode == "local_changed":
 		return i18n.Translate(lang, "remote_dirty_article_changed")
-	case a.ErrorCode == SyncCheckedOutCode:
-		return remoteErrorText(lang, a.RemoteStatus, a.ErrorCode)
 	case a.Conflict():
 		return i18n.Translate(lang, "remote_dirty_article_conflict")
 	case a.ErrorCode == "local_locked":
@@ -243,7 +246,7 @@ func remoteArticleResultCode(err error) (string, int) {
 // 同じものを使う。
 //
 // Articles（記事一覧の印と編集画面の知らせに使う）のほかは、利用者がすることのある記事だけを数える。自動で送り直す下書き・ゴミ箱の操作は、
-// 送り直せる間は数えない。
+// 知らせなくてよい間（Queued）は数えない。
 type remoteDirtyArticleSummary struct {
 	Count int `json:"count"`
 	// Failed は Count のうち、送るのに失敗した記事の数。
@@ -278,7 +281,7 @@ func summarizeRemoteDirtyArticles(lang string, items map[string]remoteDirtyArtic
 	var first remoteDirtyArticle
 	for id, item := range items {
 		summary.Articles[id] = remoteDirtyArticleDisplay{Reason: item.Reason(lang), Choice: item.Choice()}
-		if item.automatic() && item.Retryable() {
+		if item.Queued() {
 			continue
 		}
 		summary.Count++
@@ -325,6 +328,9 @@ func (s *Server) sendTrackedRemoteArticle(ctx context.Context, cfg remoteConfig,
 	item := remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticlePublish}
 	if opts.Recreate && s.remoteDirtyArticles()[a.ID].Deleted() {
 		if err := s.restoreDeletedRemote(ctx, cfg, a); err != nil {
+			// ほかの人が編集中で戻せなければ、もう一度公開するかを選ぶところのままにする（Deleted）。
+			var re *remoteError
+			item.Restore = errors.As(err, &re) && re.Code == SyncLockedCode
 			s.recordRemoteArticleResult(destination, item, err)
 			return remotePublishOutcome{}, err
 		}
@@ -509,8 +515,8 @@ type DraftSyncResult struct {
 	Proposed bool
 	// SlugAdopted は、公開サーバーが付け直したスラッグをこの PC の記事にも使ったか（記事の版が進むため、編集画面を開き直す）。
 	SlugAdopted bool
-	// Pending は、送れなかったため remote_dirty_articles に記録したか（あとで送り直す。食い違い・ほかの PC の編集中は、
-	// 利用者が選ぶまで送り直さない）。公開サーバーのゴミ箱にある記事の下書きは、送れなくても記録しない。
+	// Pending は、送れなかったため remote_dirty_articles に記録したか（あとで送り直す。食い違いは、利用者が選ぶまで送り直さない）。
+	// 公開サーバーのゴミ箱にある記事の下書きは、送れなくても記録しない。
 	Pending bool
 }
 
@@ -551,7 +557,7 @@ func (s *Server) SyncLocalDraftToRemote(ctx context.Context, articleID string) (
 
 // RetryRemoteDraftSyncs は、送れなかった下書き・ゴミ箱の同期のうち、送り直せるものを送り直し、
 // 送れた数を返す。書き手は「公開サーバーへ反映する」（retryRemoteDirtyArticles）を使えないため、画面の操作（記事一覧を開くなど）から呼ぶ。
-// 食い違い・ほかの PC の編集中は、利用者が選ぶまで送り直さない。
+// 食い違いは、利用者が選ぶまで送り直さない。
 func (s *Server) RetryRemoteDraftSyncs(ctx context.Context) int {
 	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
 		return 0

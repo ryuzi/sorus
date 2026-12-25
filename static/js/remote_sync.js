@@ -159,6 +159,8 @@
     if (warning) {
       var article = articles.articles[warning.getAttribute('data-remote-article-warning')];
       warning.hidden = !article;
+      var schedule = document.getElementById('schedule-banner'); // 届いた予約だけが、その時刻に公開される。
+      if (schedule) schedule.hidden = !!article;
       if (article) {
         var reason = warning.querySelector('[data-remote-article-reason]');
         reason.textContent = article.reason;

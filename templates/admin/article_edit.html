@@ -56,7 +56,8 @@
   {{/* 公開サーバーに届いていない記事の知らせ。起きたことを短い1文で伝え、利用者が選ばないと進まないとき（$choice）だけ、選べる操作のボタンを
        並べる（押せば送れるだけのときは、共通バナーのボタンで送る）。どのボタンも、この画面にある同じ操作を呼ぶ。送り直した結果で変わる
        ところは static/js/remote_sync.js の updateDirtyArticles が書き換える。 */}}
-  {{if and $dirty.ID (or (ne $dirty.Op "save_draft") (not $dirty.Retryable))}}
+  {{$undelivered := and $dirty.ID (or (ne $dirty.Op "save_draft") (not $dirty.Queued))}}
+  {{if $undelivered}}
   <section id="remote-article-warning" data-remote-article-warning="{{$d.Form.ID}}" class="notice notice-warn mb-4 p-4" role="status">
     <p class="font-semibold">{{$.T "remote_dirty_article_badge"}}</p>
     <p class="mt-1 text-sm" data-remote-article-reason{{if not $reason}} hidden{{end}}>{{$reason}}</p>
@@ -176,8 +177,9 @@
   </section>
   {{end}}
 
+  {{/* 公開サーバーに届いていない予約は、その時刻に公開されない。上の知らせを出している間は隠す（届いたら updateDirtyArticles が出す）。 */}}
   {{if eq $st "scheduled"}}
-  <div id="schedule-banner" class="mb-4 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-900">
+  <div id="schedule-banner"{{if $undelivered}} hidden{{end}} class="mb-4 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-900">
      {{$.THtml "article_edit_this_article_will_be_published_automatically" $d.PublishedAtText $d.TimeZone}}
   </div>
   {{end}}

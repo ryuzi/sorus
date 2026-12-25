@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -72,12 +73,22 @@ func TestRemoteDirtyWriterDeleteKeepsOriginalAuthority(t *testing.T) {
 				t.Errorf("%s: unsafe delete: unpublishedOnly=%t force=%t base=%v fp=%q", scenario, req.UnpublishedOnly, req.Force, req.BaseUpdatedAt, req.BaseFingerprint)
 			}
 		}
-		if item := s.remoteDirtyArticles()[id]; !item.Conflict() || item.Retryable() {
-			t.Errorf("%s: missing conflict after retry: %+v", scenario, item)
+		// 公開されていれば利用者に選んでもらう。ほかの PC で編集中なら、閉じるまで届かない（閉じれば届く）。
+		if item := s.remoteDirtyArticles()[id]; item.Conflict() != (scenario == "published") || !item.Conflict() && item.ErrorCode != SyncCheckedOutCode {
+			t.Errorf("%s: record after retry: %+v", scenario, item)
 		}
 		got, err := e.remote.server.articles.GetByID(id)
 		if err != nil || scenario == "published" && got.Status != article.StatusPublished || scenario == "checked-out" && got.CheckedOutClient != "other-pc" {
 			t.Errorf("%s: server copy = %+v, %v", scenario, got, err)
+		}
+		if scenario == "checked-out" {
+			if err := e.remote.server.articles.ClearCheckout(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			s.RetryRemoteDraftSyncs(t.Context())
+			if _, err := e.remote.server.articles.GetByID(id); !errors.Is(err, article.ErrNotFound) || s.remoteDirtyArticles()[id].ID != "" {
+				t.Errorf("after the other PC closed it: %v, %+v", err, s.remoteDirtyArticles()[id])
+			}
 		}
 	}
 }

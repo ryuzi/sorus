@@ -165,8 +165,18 @@ func TestCatalogTerminologyIsConsistent(t *testing.T) {
 	}
 	// 公開サーバーへ送るボタンの名前は、案内の文でも同じ綴りで呼ぶ。
 	button := catalog[EN]["remote_push_settings"]
-	if got := catalog[EN]["remote_push_outcome_unknown"]; !strings.Contains(got, "“"+button+"”") {
-		t.Errorf("en remote_push_outcome_unknown does not name the button %q: %q", button, got)
+	if got := catalog[EN]["settings_conflict_message"]; !strings.Contains(got, "“"+button+"”") {
+		t.Errorf("en settings_conflict_message does not name the button %q: %q", button, got)
+	}
+	// 送れなかったことを伝える文は、ボタンのすぐ近くに出る。起きたことだけを伝え、押し方は書かない。
+	for _, key := range []string{"remote_push_outcome_unknown", "remote_push_gallery_failed", "remote_dirty_timeout"} {
+		for lang, words := range map[Lang][]string{JA: {"もう一度", "押して", "してください"}, EN: {"again", "Press", "Check"}} {
+			for _, word := range words {
+				if got := catalog[lang][key]; strings.Contains(got, word) {
+					t.Errorf("%s %s tells how to use the button (%q): %q", lang, key, word, got)
+				}
+			}
+		}
 	}
 }
 

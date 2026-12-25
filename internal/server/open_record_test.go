@@ -35,10 +35,10 @@ func takeServerVersion(t *testing.T, c *client, id string) {
 		"base_fingerprint": {diff.ServerFingerprint}}, nil), http.StatusOK)
 }
 
-// 編集ロックなど、内容の食い違いのほかの理由（409）で送れなかった記録も、公開サーバーの版にそろえれば、開いたときに消える。
+// 編集中など、内容の食い違いのほかの理由（409）で送れなかった記録も、公開サーバーの版にそろえれば、開いたときに消える。
 func TestOpeningClearsRecordOnceInSync(t *testing.T) {
 	t.Parallel()
-	for name, code := range map[string]string{"locked": "", "checked out": SyncCheckedOutCode, "changed": SyncConflictCode} {
+	for name, code := range map[string]string{"locked": SyncLockedCode, "checked out": SyncCheckedOutCode, "changed": SyncConflictCode} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e, adm := newCategoryEnv(t)

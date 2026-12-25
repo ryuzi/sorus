@@ -736,7 +736,7 @@ func (s *Server) setArticleSyncBadges(ctx context.Context, rows []articleRow, re
 			continue // Existing publication and withdrawal statuses have manual actions.
 		}
 		switch {
-		case p.CheckedOutBy != "" && (p.CheckedOutClient == "" || p.CheckedOutClient != remote.clientID), item.ErrorCode == SyncCheckedOutCode:
+		case p.CheckedOutBy != "" && (p.CheckedOutClient == "" || p.CheckedOutClient != remote.clientID), remoteEditing(item.ErrorCode):
 			row.RemoteStatusKey = "article_sync_elsewhere"
 		case row.RemoteOnly:
 			row.RemoteStatusKey = "article_sync_on_server"
@@ -1373,7 +1373,7 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 		data.DraftSyncNotice = c.QueryParam("flash")
 	}
 	// ゴミ箱の記事の送れなかった同期は、公開サーバーでもゴミ箱へ移すこと（保存の知らせは出さない）。
-	if item := s.activeRemoteDirtyArticles()[id]; item.Op == remoteArticleSaveDraft && item.Retryable() && a.Status != article.StatusDeleted {
+	if item := s.activeRemoteDirtyArticles()[id]; item.Op == remoteArticleSaveDraft && item.Queued() && a.Status != article.StatusDeleted {
 		data.DraftSyncNotice = "article_sync_draft_retry"
 	}
 
@@ -1423,7 +1423,7 @@ func (s *Server) noteEditState(ctx context.Context, a *article.Article, user *au
 		state = &remoteError{Status: http.StatusConflict, Code: SyncConflictCode}
 	case res.Missing && (old.Conflict() || !recorded && unsent && a.RemoteFingerprint != ""):
 		state = &remoteError{Status: http.StatusNotFound, Code: SyncArticleNotFoundCode}
-	case res.Status == AutoReceiveOK && (!unsent || old.Deleted() || old.ErrorCode == SyncConflictCode):
+	case res.Status == AutoReceiveOK && (!unsent || old.Deleted() || old.Conflict()):
 	default:
 		return nil
 	}
@@ -1666,7 +1666,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 			case err != nil:
 				c.Logger().Warnf("article save: sync draft %s: %v", id, err)
 				flash = "article_sync_draft_local"
-				if item := s.remoteDirtyArticles()[id]; item.Op == remoteArticleSaveDraft && item.Retryable() {
+				if item := s.remoteDirtyArticles()[id]; item.Op == remoteArticleSaveDraft && item.Queued() {
 					flash = "article_sync_draft_retry"
 				}
 			case res.Proposed:

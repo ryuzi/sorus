@@ -313,8 +313,8 @@ func TestChangedOnServerIsNeverOverwrittenWithoutAsking(t *testing.T) {
 	}
 }
 
-// 食い違いのほかの理由（ほかの人が公開サーバーで編集中など）で断られた記録は、開いて内容が食い違っていないと分かっても消さない。選ぶボタンが
-// 残り、その理由が無くなれば、違いを見てこの PC の内容で送れる。
+// 食い違いのほかの理由（ほかの人が公開サーバーで編集中など）で断られた記録は、開いて内容が食い違っていないと分かっても消さない。その理由が
+// 無くなれば、「公開サーバーへ反映する」で送れる。
 func TestOpeningKeepsOtherRefusals(t *testing.T) {
 	t.Parallel()
 	a, _, b, admB, id := twoPCsWithArticle(t)
@@ -327,17 +327,12 @@ func TestOpeningKeepsOtherRefusals(t *testing.T) {
 		t.Fatalf("sending = %+v, want a refusal while another person is editing", st)
 	}
 	for range 2 {
-		if got := choicesIn(t, articleWarning(t, admB.get("/admin/articles/"+id+"/edit").Body)); len(got) != 1 {
-			t.Errorf("choices = %q, want one", got)
-		}
+		expectEditing(t, admB, id)
 	}
 	if err := a.remote.server.locker.Release(t.Context(), id, chief.ID); err != nil {
 		t.Fatal(err)
 	}
-	var diff remoteConflictView
-	expectStatus(t, admB.postJSON("/admin/remote/pending/"+id+"/pull-latest", nil, &diff), http.StatusConflict)
-	expectStatus(t, admB.postJSON("/admin/remote/articles/"+id+"/publish", url.Values{
-		"base_updated_at": {diff.ServerUpdatedAt.Format(time.RFC3339Nano)}, "base_fingerprint": {diff.ServerFingerprint}}, nil), http.StatusOK)
+	sendUnsent(t, admB)
 	if got := a.remote.mustGetArticle(id).ContentMarkdown; got != "B で直した本文" {
 		t.Errorf("body on the public server = %q", got)
 	}

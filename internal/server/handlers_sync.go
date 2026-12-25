@@ -162,7 +162,7 @@ func (s *Server) syncPublicKey() ed25519.PublicKey {
 
 // syncErrorHandler は同期 API の失敗を、理由の種類（code）を付けた JSON で返す。
 // PC と公開サーバーは同じ版のため（syncHandler が確かめる）、PC は応答の文言（このサーバーの表示言語）を見せず、
-// code から自らの表示言語で文を作る。code の無い応答にはステータスから決めた値を付ける。
+// code から自らの表示言語で文を作る。編集ロックで断った応答には SyncLockedCode を、ほかの code の無い応答にはステータスから決めた値を付ける。
 func (s *Server) syncErrorHandler(he *echo.HTTPError, c echo.Context) error {
 	if m, ok := he.Message.(map[string]any); ok {
 		out := make(map[string]any, len(m)+1)
@@ -178,7 +178,11 @@ func (s *Server) syncErrorHandler(he *echo.HTTPError, c echo.Context) error {
 	if msg == "" {
 		msg = http.StatusText(he.Code)
 	}
-	return c.JSON(he.Code, map[string]any{"message": msg, "code": syncResultCode(he.Code, "")})
+	code := ""
+	if errors.Is(he, lock.ErrAlreadyLocked) {
+		code = SyncLockedCode
+	}
+	return c.JSON(he.Code, map[string]any{"message": msg, "code": syncResultCode(he.Code, code)})
 }
 
 // syncHandler は同期 API のハンドラを返す。トークンが無い・無効・期限切れ・取り消し済みなら 401、
@@ -644,8 +648,9 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if !publish && existing.Status == article.StatusPublished && !auth.CanPublish(claims.Role) {
 			return s.syncStageProposal(c, claims, req, responseAction)
 		}
-		if err := checkSyncEditable(existing, publish); err != nil {
-			return err
+		if existing.Status == article.StatusDeleted {
+			// 完全に削除された記事と同じに答え、もう一度公開するかを PC で選んでもらう（戻すのは restore_article だけ）。
+			return syncArticleNotFound()
 		}
 		release, err := s.lockForSync(ctx, id, userID)
 		if err != nil {
@@ -659,8 +664,8 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		if err := checkSyncArticleAccess(claims, a, s.now()); err != nil {
 			return err
 		}
-		if err := checkSyncEditable(a, publish); err != nil {
-			return err
+		if a.Status == article.StatusDeleted {
+			return syncArticleNotFound()
 		}
 		if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, s.now()); err != nil {
 			return err
@@ -677,6 +682,10 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 			if !(publish && in.Status != "" && unknown && readFP != "" && in.fingerprint() == readFP) {
 				return s.syncConflict(c, a)
 			}
+		}
+		if !publish && a.Status == article.StatusPublished {
+			return echo.NewHTTPError(http.StatusConflict,
+				"更新できるのは下書き・校閲待ちの記事だけです（現在: "+statusLabel(a.Status)+"）")
 		}
 		if expectedFP == "" {
 			expectedFP = readFP
@@ -862,7 +871,7 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		case errors.Is(err, lock.ErrNotLockHolder):
 			// 書き込みの直前に編集ロックを失っていた。記事は変えておらず、PC の内容はそのまま残る。
 			if info, cerr := s.locker.Check(ctx, a.ID, userID); cerr == nil && info.IsLocked && !info.IsOwnLock {
-				return echo.NewHTTPError(http.StatusConflict, info.UserName+"さんが編集中のため変更できません")
+				return errLockedBy(info)
 			}
 			return echo.NewHTTPError(http.StatusConflict, syncLockLostMessage)
 		case errors.As(err, &he):
@@ -920,20 +929,6 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 		out.Attachments = &n
 	}
 	return c.JSON(http.StatusOK, out)
-}
-
-// checkSyncEditable は提出で既存の記事 a を更新できるかを確かめる。執筆チーム内では非公開の記事を共有するため、
-// 誰が提出した記事でも更新できる（公開中の記事を直接公開で更新できるのは、公開の権限を持つトークンだけ）。ゴミ箱の記事は、
-// 完全に削除された記事と同じく「無い」と答え、もう一度公開するかを PC で選んでもらう（戻すのは restore_article だけ）。
-func checkSyncEditable(a *article.Article, publish bool) error {
-	if a.Status == article.StatusDeleted {
-		return syncArticleNotFound()
-	}
-	if a.Status != article.StatusDraft && a.Status != article.StatusReview && !(publish && a.Status == article.StatusPublished) {
-		return echo.NewHTTPError(http.StatusConflict,
-			"更新できるのは下書き・校閲待ちの記事だけです（現在: "+statusLabel(a.Status)+"）")
-	}
-	return nil
 }
 
 // validateSyncImages は転送された画像・動画を保存する前にすべて検査する。画像のファイル名は image.Process が生成する形式で、
@@ -1537,6 +1532,9 @@ func (s *Server) syncScheduleArticle(c echo.Context, claims *auth.Claims, req *S
 	}
 	// ロックの獲得を待つ間に時刻が進むため、読み直した記事と同じ時刻で判定する。
 	now := s.now().UTC()
+	if stop, err := s.verifySyncPartialPreconditions(c, claims, a, req, now); stop {
+		return err
+	}
 	switch {
 	case article.IsVisible(a, now):
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "この記事はすでに公開中のため、予約にできません")
@@ -1548,9 +1546,6 @@ func (s *Server) syncScheduleArticle(c echo.Context, claims *auth.Claims, req *S
 	case s.reservedPage(a):
 		// publish_article と同じく、使えないスラッグのページは状態を変える前に断る。
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, i18n.Translate(string(i18n.JA), "reserved_page_slug", a.Slug))
-	}
-	if stop, err := s.verifySyncPartialPreconditions(c, claims, a, req, now); stop {
-		return err
 	}
 
 	// 条件を UPDATE にも書き、確かめてから書き込むまでの間に状態や公開日時が変わっていれば書き込まない。
@@ -1813,9 +1808,8 @@ func (s *Server) syncDeleteArticle(c echo.Context, claims *auth.Claims, req *Syn
 }
 
 // syncRestoreArticle は公開サーバーのゴミ箱の記事 article_id を下書きに戻す（SyncActionRestoreArticle）。記事が無ければ 404、
-// 同じ翻訳グループの同じ言語の記事がゴミ箱の外にあれば 409（SyncRestoreConflictCode）、管理画面でほかの人が開いていれば 409
-// （SyncRestoreLockedCode）を返す。ゴミ箱に無ければ何も変えずに今の状態を返す。戻したときも戻さなかったときも、応答には記事の更新日時と
-// 同期する項目の印を添える。
+// 同じ翻訳グループの同じ言語の記事がゴミ箱の外にあれば 409（SyncRestoreConflictCode）を返す。ゴミ箱に無ければ何も変えずに今の状態を
+// 返す。戻したときも戻さなかったときも、応答には記事の更新日時と同期する項目の印を添える。
 func (s *Server) syncRestoreArticle(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	id, err := syncArticleIDFrom(req)
 	if err != nil {
@@ -1837,10 +1831,7 @@ func (s *Server) syncRestoreArticle(c echo.Context, claims *auth.Claims, req *Sy
 		return err
 	}
 	release, err := s.lockForSync(ctx, id, userID)
-	var locked *echo.HTTPError
-	if errors.As(err, &locked) && locked.Code == http.StatusConflict {
-		return echo.NewHTTPError(http.StatusConflict, map[string]any{"message": locked.Message, "code": SyncRestoreLockedCode})
-	} else if err != nil {
+	if err != nil {
 		return err
 	}
 	defer release()
@@ -1879,7 +1870,8 @@ func (s *Server) syncRestoreArticle(c echo.Context, claims *auth.Claims, req *Sy
 }
 
 // syncPurgeArticle は公開サーバーのゴミ箱の記事 article_id を完全に削除する（SyncActionPurgeArticle）。版の履歴・コメント・
-// 添付資料も消える（PC の「完全に削除」と同じ afterPurge）。記事が無ければ何も変えずに成功を返し、ゴミ箱に無ければ 409 で断る。
+// 添付資料も消える（PC の「完全に削除」と同じ afterPurge）。記事が無ければ何も変えずに成功を返し、ゴミ箱に無ければ 409
+// （SyncConflictCode）で断る。
 // ほかの人が公開サーバーの管理画面で開いている（編集ロック）記事も 409 で断る（PC の「完全に削除」と同じ）。
 func (s *Server) syncPurgeArticle(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	id, err := syncArticleIDFrom(req)
@@ -1895,7 +1887,7 @@ func (s *Server) syncPurgeArticle(c echo.Context, claims *auth.Claims, req *Sync
 	case err != nil:
 		return err
 	case a.Status != article.StatusDeleted:
-		return echo.NewHTTPError(http.StatusConflict, "ゴミ箱に無い記事は完全に削除できません")
+		return s.syncConflict(c, a) // 消すと決めた後に、ほかの人がゴミ箱から戻している。
 	}
 	userID, err := s.syncUser(ctx, claims)
 	if err != nil {
@@ -1911,7 +1903,7 @@ func (s *Server) syncPurgeArticle(c echo.Context, claims *auth.Claims, req *Sync
 	case errors.Is(err, article.ErrNotFound):
 		return c.JSON(http.StatusOK, res)
 	case errors.Is(err, article.ErrNotInTrash):
-		return echo.NewHTTPError(http.StatusConflict, "ゴミ箱に無い記事は完全に削除できません")
+		return s.syncConflict(c, a)
 	case err != nil:
 		return err
 	}
@@ -2014,6 +2006,12 @@ func (s *Server) checkSyncUserActive(ctx context.Context, claims *auth.Claims) e
 // syncLockLostMessage は、同期の保存が書き込みの直前に編集ロックを失っていた（強制解除・失効）ため、記事を変えなかったときの文。
 const syncLockLostMessage = "編集ロックが失効または解除されたため保存できませんでした。もう一度送ってください"
 
+// errLockedBy は、記事を開いている人（編集ロック info）がいるために断る 409 を返す。同期 API の応答の code は SyncLockedCode になる
+// （syncErrorHandler）。
+func errLockedBy(info *lock.LockInfo) error {
+	return echo.NewHTTPError(http.StatusConflict, info.UserName+"さんが編集中のため変更できません").SetInternal(lock.ErrAlreadyLocked)
+}
+
 // lockForSync は記事 id の編集ロックを userID で獲得し、操作の後に呼ぶ解放関数を返す。
 // 記事が無ければ 404、他のユーザーが管理画面で編集中なら 409 を返す。操作の前から userID がロックを
 // 持っていた場合は、解放関数を呼んでもロックを残す。
@@ -2027,7 +2025,7 @@ func (s *Server) lockForSync(ctx context.Context, id, userID string) (func(), er
 	case errors.Is(err, lock.ErrArticleNotFound):
 		return nil, syncArticleNotFound()
 	case errors.Is(err, lock.ErrAlreadyLocked):
-		return nil, echo.NewHTTPError(http.StatusConflict, info.UserName+"さんが編集中のため変更できません")
+		return nil, errLockedBy(info)
 	case err != nil:
 		return nil, err
 	}

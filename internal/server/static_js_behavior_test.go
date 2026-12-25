@@ -537,9 +537,15 @@ async function followSendScenario() {
   const progress = { ok: true, status: 200, data: { running: true, percent: 50, text: "1 / 2 件", failed: false } };
   const open = async (replies) => {
     const byID = {}, toasts = [];
-    ["remote-dirty-banner", "remote-push-settings", "remote-push-result", "remote-dirty-articles", "remote-send", "remote-send-text"].forEach((id) => { byID[id] = new El("div"); });
-    const link = new El("a"), bar = new El("div");
+    ["remote-dirty-banner", "remote-push-settings", "remote-push-result", "remote-dirty-articles", "remote-send", "remote-send-text", "remote-article-warning", "schedule-banner"].forEach((id) => { byID[id] = new El("div"); });
+    const link = new El("a"), bar = new El("div"), reason = new El("p");
     byID["remote-dirty-articles"].querySelector = () => link;
+    // 届いていない予約の編集画面。
+    const warning = byID["remote-article-warning"];
+    warning.setAttribute("data-remote-article-warning", "a1");
+    warning.querySelector = () => reason;
+    warning.querySelectorAll = () => [];
+    byID["schedule-banner"].hidden = true;
     bar.style = {}; bar.parentNode = new El("div");
     byID["remote-send-bar"] = bar;
     byID["remote-send"].hasAttribute = () => false;
@@ -560,6 +566,11 @@ async function followSendScenario() {
   let p = await open([progress, done]);
   assert.deepStrictEqual([p.reads(), p.toasts, p.byID["remote-push-result"].textContent], [2, [], "2 件を反映しました"]);
   assert.ok(p.byID["remote-send"].hidden && p.byID["remote-push-settings"].hidden && !p.byID["remote-dirty-banner"].hidden);
+  assert.ok(p.byID["remote-article-warning"].hidden && !p.byID["schedule-banner"].hidden, "the schedule has arrived: the article will be published at that time");
+
+  const refused = { count: 1, retryable: true, text: "1 件が未反映", href: "/admin", articles: { a1: { reason: "編集中のため送れませんでした", choice: "" } } };
+  p = await open([progress, { ok: true, status: 200, data: { running: false, percent: 100, failed: true, message: "反映できませんでした", dirty_articles: refused } }]);
+  assert.ok(!p.byID["remote-article-warning"].hidden && p.byID["schedule-banner"].hidden, "the schedule has not arrived");
 
   p = await open([progress, { ok: false, status: 403, data: { message: "送れません" } }, progress]);
   assert.strictEqual(p.reads(), 2, "it must stop asking after it was refused");
