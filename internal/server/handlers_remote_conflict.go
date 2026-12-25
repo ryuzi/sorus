@@ -209,7 +209,7 @@ func (s *Server) remoteSyncFailure(c echo.Context, err error, local *article.Art
 		// 編集者が案を片付けるまで送れないことを、この PC の表示言語の文で 409 のまま伝える（引き継ぎ・上書きでは解けない）。
 		return c.JSON(http.StatusConflict, map[string]any{
 			"code":    syncProposalPendingCode,
-			"message": localizedMessage(c, "remote_conflict_proposal_pending"),
+			"message": localizedMessage(c, "remote_error_proposal_pending"),
 		})
 	}
 	return remoteFailure(c, err)

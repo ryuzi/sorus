@@ -1403,13 +1403,15 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 //   - 食い違いを記録した記事・送るもの（unsentArticles）のある記事が、公開サーバーから無くなっている: 削除されたことにする。
 //   - 食い違いも削除も無くなった・送るものが無い: 記録を消す。
 //   - それ以外（ほかの人が編集中・確かめられなかった・ほかの理由で送れなかった）と、取り下げなど、ほかの操作の記録: 変えない。
+//
+// つないだ公開サーバーを確かめ終えるまで（alignedWith）は、別の公開サーバーと比べたかもしれないので、何も変えない。
 func (s *Server) noteEditState(ctx context.Context, a *article.Article, user *auth.User, res *AutoReceiveResult) error {
 	if a == nil || a.Status != article.StatusPublished || !s.remotePublishActive() || !s.remoteSenderFor(user, res.cfg).Content {
 		return nil
 	}
 	destination, ok := s.remoteDestination(res.cfg)
 	old, recorded := s.remoteDirtyArticles()[a.ID]
-	if !ok || recorded && !old.automatic() && (old.Op != remoteArticlePublish || old.RemoteAction != "") {
+	if !ok || !s.alignedWith(res.cfg) || recorded && !old.automatic() && (old.Op != remoteArticlePublish || old.RemoteAction != "") {
 		return nil
 	}
 	list, err := s.unsentArticles(ctx)

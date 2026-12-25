@@ -261,6 +261,43 @@ func TestOpeningMissingArticleThatIsNotDeleted(t *testing.T) {
 	})
 }
 
+// 同じ URL のまま公開サーバーが入れ替わったかもしれず、つないだ公開サーバーを確かめ終えていない間（alignedWith）は、開いても記録を変えない。
+// 新しい公開サーバーに無いことは、削除されたことではない。
+func TestOpeningBeforeServerIsConfirmed(t *testing.T) {
+	t.Parallel()
+	for _, recorded := range []bool{false, true} {
+		t.Run(map[bool]string{false: "not sent yet", true: "conflict"}[recorded], func(t *testing.T) {
+			t.Parallel()
+			e, adm := newCategoryEnv(t)
+			fail, _ := remoteArticleFailureProxy(t, e, SyncActionFetchPublished, http.StatusServiceUnavailable, "")
+			url := e.local.server.loadRemoteConfig().URL
+			p := binnedArticle{e: e, adm: adm, id: savePCArticle(t, e, adm, "", "直した記事", "edited", "uncategorized", "publish")}
+			syncPC(t, e)
+			touchArticle(t, e, p.id, "PC で直した本文")
+			if recorded {
+				bumpRemote(t, e, p.id, "公開サーバーの題名", "公開サーバーの本文")
+				p.push(t)
+				p.expectChoices(t, "conflict", conflictReason, compareVersions)
+			}
+			before := e.local.server.getSetting(remoteSettingDirtyArticles, "")
+
+			fail.Store(true)
+			e.remote = newSyncEnv(t)
+			connectTo(t, e.local, url, e.remote, "root")
+			openArticle(t, e, adm, p.id)
+			if got := e.local.server.getSetting(remoteSettingDirtyArticles, ""); got != before {
+				t.Errorf("record = %s, want it unchanged %s", got, before)
+			}
+
+			fail.Store(false)
+			syncPC(t, e)
+			expectUnsent(t, "confirmed", adm, 1)
+			sendUnsent(t, adm)
+			expectOnServer(t, e, article.StatusPublished, p.id)
+		})
+	}
+}
+
 // 選ぶ前に、公開サーバーで記事が元のとおりに戻されていれば、選ぶことは無くなり、いつものボタンで送れる。
 func TestOpeningArticleBackOnServer(t *testing.T) {
 	t.Parallel()

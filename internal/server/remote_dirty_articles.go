@@ -100,10 +100,10 @@ func (a remoteDirtyArticle) Choice() remoteChoice {
 // Retryable は「公開サーバーへ反映する」で送れるか。
 func (a remoteDirtyArticle) Retryable() bool { return a.Choice() == "" }
 
-// Queued は、つながれば自動で届くので、利用者に知らせない記録か（下書き・ゴミ箱の操作）。ほかの人が編集中なら、送り直しはするが、いつ届くかは
-// 相手しだいなので、そのことを知らせる。
+// Queued は、つながれば自動で届くので、利用者に知らせない記録か（下書き・ゴミ箱の操作）。公開サーバーが断った（409）なら、つながるだけでは
+// 届かないので、その理由を知らせる。
 func (a remoteDirtyArticle) Queued() bool {
-	return a.automatic() && a.Retryable() && !remoteEditing(a.ErrorCode)
+	return a.automatic() && a.Retryable() && a.RemoteStatus != http.StatusConflict
 }
 
 // failed は、送るのに失敗した記録か。まだ送っていない記事（unsentArticles）には、失敗の理由が無い。
@@ -515,7 +515,7 @@ type DraftSyncResult struct {
 	Proposed bool
 	// SlugAdopted は、公開サーバーが付け直したスラッグをこの PC の記事にも使ったか（記事の版が進むため、編集画面を開き直す）。
 	SlugAdopted bool
-	// Pending は、送れなかったため remote_dirty_articles に記録したか（あとで送り直す。食い違いは、利用者が選ぶまで送り直さない）。
+	// Pending は、送れなかったため remote_dirty_articles に記録したか（あとで送り直す。公開サーバーに断られたものは、編集中のほかは自動では送り直さない）。
 	// 公開サーバーのゴミ箱にある記事の下書きは、送れなくても記録しない。
 	Pending bool
 }
@@ -557,7 +557,7 @@ func (s *Server) SyncLocalDraftToRemote(ctx context.Context, articleID string) (
 
 // RetryRemoteDraftSyncs は、送れなかった下書き・ゴミ箱の同期のうち、送り直せるものを送り直し、
 // 送れた数を返す。書き手は「公開サーバーへ反映する」（retryRemoteDirtyArticles）を使えないため、画面の操作（記事一覧を開くなど）から呼ぶ。
-// 食い違いは、利用者が選ぶまで送り直さない。
+// 公開サーバーに断られたものは送り直さない。ほかの人が編集中で断られたものだけは、閉じれば届くので送り直す。
 func (s *Server) RetryRemoteDraftSyncs(ctx context.Context) int {
 	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
 		return 0
@@ -565,7 +565,7 @@ func (s *Server) RetryRemoteDraftSyncs(ctx context.Context) int {
 	items := s.remoteDirtyArticles()
 	ids := make([]string, 0, len(items))
 	for id, item := range items {
-		if item.automatic() && item.Retryable() {
+		if item.Queued() || item.automatic() && remoteEditing(item.ErrorCode) {
 			ids = append(ids, id)
 		}
 	}
@@ -979,7 +979,7 @@ func (s *Server) purgeLocalTrash(ctx context.Context, ids []string, purge func()
 }
 
 // discardRemoteCopies は完全に削除できた記事の印を消し、記録済みの操作だけを送る。
-// 送れなければ RetryRemoteDraftSyncs に任せる。競合は自動では送り直さない。
+// 送れなければ RetryRemoteDraftSyncs に任せる。
 func (s *Server) discardRemoteCopies(ctx context.Context, ids []string) {
 	if len(ids) == 0 {
 		return
