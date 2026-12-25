@@ -103,11 +103,11 @@ func (s *Server) unsentArticles(ctx context.Context) ([]remoteDirtyArticle, erro
 // pendingRemoteArticles は、画面に出す、公開サーバーへ未反映の記事を返す。送るのに失敗した操作の記録と、届いていない記事
 // （unsentArticles）のうち、sender で送れるもの。
 //
-// 公開サーバーの公開済みの記事を一度もそろえ終えていない間（remoteSettingSiteID が無い）は、もう届いている記事もあるかもしれないため、
-// 判定では数えない（comparePublished がそろえる）。
+// 公開サーバーの公開済みの記事を、いまの接続でまだそろえ終えていない間（alignedWith）は、もう届いている記事も、前の公開サーバーにだけ届いた
+// 記事もあるかもしれないため、判定では数えない（comparePublished がそろえる）。
 func (s *Server) pendingRemoteArticles(ctx context.Context, sender remoteSender) map[string]remoteDirtyArticle {
 	items := sender.articles(s.activeRemoteDirtyArticles())
-	if !sender.Content || !s.remotePublishActive() || s.getSetting(remoteSettingSiteID, "") == "" {
+	if !sender.Content || !s.remotePublishActive() || !s.alignedWith(s.loadRemoteConfig()) {
 		return items
 	}
 	unsent, err := s.unsentArticles(ctx)
@@ -123,16 +123,17 @@ func (s *Server) pendingRemoteArticles(ctx context.Context, sender remoteSender)
 	return items
 }
 
-// comparePublished は、つないだ公開サーバーの公開済みの記事を、まだ一度もそろえ終えていなければ、そろえ始める。つないでから・起動して
-// から初めてなら、開いた画面に未反映の記事を出せるよう、少しだけ終わりを待つ（checkRemote と同じ）。
+// comparePublished は、公開サーバーの公開済みの記事を、いまの接続でまだそろえ終えていなければ、公開サーバーの ID を確かめてからそろえ始める
+// （SyncPublishedFromRemote。設定も受け取り、画像の取り込みも始める）。つないでから・起動してから初めてなら、開いた画面に未反映のものを出せる
+// よう、少しだけ終わりを待つ（checkRemote と同じ）。応答が無ければ、画像は待たない。
 func (s *Server) comparePublished(ctx context.Context, user *auth.User) {
-	if s.getSetting(remoteSettingSiteID, "") != "" {
+	if s.alignedWith(s.loadRemoteConfig()) {
 		return
 	}
 	first := !s.remoteSync.pulled(remoteJobBackgroundSync)
 	done := s.startRemotePull(remoteJobBackgroundSync, func() <-chan struct{} { return s.StartRemoteBackgroundSync(user) })
-	if first {
-		waitRemotePull(ctx, done, remoteSettingsViewWait)
+	if first && waitRemotePull(ctx, done, remoteSettingsViewWait) {
+		waitRemotePull(ctx, s.startRemoteMediaPull(), remoteMediaViewWait)
 	}
 }
 

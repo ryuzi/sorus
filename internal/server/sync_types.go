@@ -129,9 +129,9 @@ const (
 	SyncActionSyncMedia = "sync_media"
 	// SyncActionSyncAttachments は記事の添付資料（PDF など）の記録（attachments の行）とファイルを受け取り、同じ ID で
 	// 保存する（追加・更新。editor, admin。handlers_sync_attachments.go）。ArticleID の記事が公開サーバーに無ければ 404。
-	// Attachments にはその記事の添付資料をすべて並べ、ファイルの中身（Data）は公開サーバーに無いものだけを付ける（応答の
-	// Missing を見て1件ずつ送り直す）。PruneAttachments を付けると、一覧に無い添付資料を公開サーバーから消す（PC で削除した
-	// 資料を公開サイトから取り下げる）。
+	// Attachments には PC にあるその記事の添付資料をすべて並べ、ファイルの中身（Data）は公開サーバーに無いものだけを付ける（応答の
+	// Missing を見て1件ずつ送り直す）。PC で削除した資料は RemovedAttachments に並べ、公開サイトから取り下げる。どちらにも無い資料は、
+	// PC がまだ知らないもの（ほかの PC・AI アプリが足した資料）なので変えない。
 	SyncActionSyncAttachments = "sync_attachments"
 	// SyncActionFetchMedia は公開サーバーのメディアライブラリの画像・動画の記録（media の行）を Limit・Offset で1ページずつ
 	// 返す（writer, editor, admin。handlers_sync_media.go）。公開サーバーの AI アプリ（MCP）が登録した画像を PC のメディア
@@ -285,9 +285,9 @@ type SyncRequest struct {
 	MediaIDs []string `json:"media_ids,omitempty"`
 	// Attachments は sync_attachments で保存する、ArticleID の記事の添付資料（maxAttachmentsPerArticle 件まで）。
 	Attachments []SyncAttachment `json:"attachments,omitempty"`
-	// PruneAttachments は sync_attachments で、Attachments をその記事の添付資料のすべてとして扱い、一覧に無い添付資料を
-	// 公開サーバーから消すか。ファイルの中身だけを送り直す要求では付けない。
-	PruneAttachments bool `json:"prune_attachments,omitempty"`
+	// RemovedAttachments は sync_attachments で、ArticleID の記事から消す添付資料の ID（公開サーバーと PC の両方にあったもののうち、PC で
+	// 削除したもの）。公開サーバーに無い ID は何もしない。
+	RemovedAttachments []string `json:"removed_attachments,omitempty"`
 	// BaseUpdatedAt は submit_draft・publish_article（Article 付きと承認）・schedule_article で、PC が最後に送った・取得したときの
 	// 公開サーバーの記事の更新日時。公開サーバーの今の更新日時と等しくなければ、その後にほかの人が変えたものとして保存せず、
 	// SyncConflictResponse（409）を返す。記事の内容を送る submit_draft・publish_article（Article 付き）では、公開サーバーに記事が
@@ -350,7 +350,7 @@ type SyncAttachmentsResponse struct {
 	// Missing はファイルが公開サーバーに無い（または中身が違う）ため保存できなかった記録の ID。PC はファイルの中身を
 	// Data に付けて送り直す。無ければ空配列。
 	Missing []string `json:"missing"`
-	// Removed は PruneAttachments に従って公開サーバーから消した添付資料の ID。無ければ空配列。
+	// Removed は RemovedAttachments のうち、公開サーバーから消した添付資料の ID。無ければ空配列。
 	Removed []string `json:"removed"`
 }
 

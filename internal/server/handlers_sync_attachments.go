@@ -52,15 +52,16 @@ func (bytesFile) Close() error { return nil }
 
 // syncAttachments は sync_attachments に応える。ArticleID の記事の添付資料の記録を同じ ID で保存（追加・更新）し、
 // ファイルが無い（または中身が違う）記録は Missing として返す。ファイルの中身（Data）が付いた記録は、管理画面での
-// 添付と同じ検査（拡張子・中身の形式・実行ファイルやマクロの拒否・上限）をしてから保存する。PruneAttachments なら、
-// 一覧に無いその記事の添付資料を消す。
+// 添付と同じ検査（拡張子・中身の形式・実行ファイルやマクロの拒否・上限）をしてから保存する。RemovedAttachments の資料は消す。
+// どちらにも無い、PC がまだ知らない資料は変えない（件数の上限には数える）。
 func (s *Server) syncAttachments(c echo.Context, claims *auth.Claims, req *SyncRequest) error {
 	id, err := syncArticleIDFrom(req)
 	if err != nil {
 		return err
 	}
+	tooMany := echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("添付資料は1つの記事に%d件までです", maxAttachmentsPerArticle))
 	if len(req.Attachments) > maxAttachmentsPerArticle {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("添付資料は1つの記事に%d件までです", maxAttachmentsPerArticle))
+		return tooMany
 	}
 	files := make([]syncAttachmentFile, 0, len(req.Attachments))
 	seen := map[string]bool{}
@@ -87,7 +88,18 @@ func (s *Server) syncAttachments(c echo.Context, claims *auth.Claims, req *SyncR
 		return err
 	}
 
-	out := SyncAttachmentsResponse{Action: SyncActionSyncAttachments, Saved: []string{}, Missing: []string{}, Removed: []string{}}
+	out := SyncAttachmentsResponse{Action: SyncActionSyncAttachments, Saved: []string{}, Missing: []string{}}
+	if out.Removed, err = s.removeSyncAttachments(ctx, id, req.RemovedAttachments); err != nil {
+		return err
+	}
+	stored, err := s.articleAttachments(ctx, id)
+	if err != nil {
+		return err
+	}
+	unknown := slices.DeleteFunc(stored, func(at attachmentView) bool { return seen[at.ID] })
+	if len(files)+len(unknown) > maxAttachmentsPerArticle {
+		return tooMany
+	}
 	for _, f := range files {
 		ok, err := s.storeSyncAttachmentFile(f)
 		if err != nil {
@@ -101,13 +113,6 @@ func (s *Server) syncAttachments(c echo.Context, claims *auth.Claims, req *SyncR
 			return err
 		}
 		out.Saved = append(out.Saved, f.ID)
-	}
-	if req.PruneAttachments {
-		removed, err := s.pruneSyncAttachments(ctx, id, files)
-		if err != nil {
-			return err
-		}
-		out.Removed = append(out.Removed, removed...)
 	}
 	return c.JSON(http.StatusOK, out)
 }
@@ -212,31 +217,24 @@ func (s *Server) saveSyncAttachmentRow(ctx context.Context, articleID, userID st
 	return nil
 }
 
-// pruneSyncAttachments は articleID の添付資料のうち、keep に無いものの記録とファイルを消し、消した ID を返す。
-func (s *Server) pruneSyncAttachments(ctx context.Context, articleID string, keep []syncAttachmentFile) ([]string, error) {
-	var rows []attachmentView
-	if err := s.db.SelectContext(ctx, &rows, `SELECT `+attachmentColumns+` FROM attachments WHERE article_id = ?`, articleID); err != nil {
-		return nil, fmt.Errorf("server: sync attachment: list: %w", err)
-	}
-	var removed []string
-	for _, r := range rows {
-		if slices.ContainsFunc(keep, func(f syncAttachmentFile) bool { return f.ID == r.ID }) {
-			continue
-		}
+// removeSyncAttachments は articleID の添付資料のうち、ids のものの記録とファイルを消し、消した ID を返す。
+func (s *Server) removeSyncAttachments(ctx context.Context, articleID string, ids []string) ([]string, error) {
+	removed := []string{}
+	for _, id := range ids {
 		var file string
-		err := s.db.GetContext(ctx, &file, `DELETE FROM attachments WHERE id = ? AND article_id = ? RETURNING file_path`, r.ID, articleID)
+		err := s.db.GetContext(ctx, &file, `DELETE FROM attachments WHERE id = ? AND article_id = ? RETURNING file_path`, id, articleID)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
-			return removed, fmt.Errorf("server: sync attachment: remove: %w", err)
+			return nil, fmt.Errorf("server: sync attachment: remove: %w", err)
 		}
 		if p, ok := s.attachmentPath(file); ok {
 			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return removed, fmt.Errorf("server: sync attachment: remove file: %w", err)
+				return nil, fmt.Errorf("server: sync attachment: remove file: %w", err)
 			}
 		}
-		removed = append(removed, r.ID)
+		removed = append(removed, id)
 	}
 	return removed, nil
 }

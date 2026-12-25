@@ -234,31 +234,36 @@ func (st *remoteSyncState) forgetPulls() {
 // checkRemote は、公開サーバーの設定・カテゴリと画像を取り込み、この PC のものと比べる。つないでから・起動してから・バックアップを戻してから
 // 初めてなら、次の画面に出せるよう、画面を開いたときと同じ長さだけ終わりを待つ。つながらない間に開いた画面を何度も待たせないよう、2度目
 // からは待たない。
+//
+// 設定の取り込みが、つないだ公開サーバーの ID を先に確かめる（forgetOtherSite）。画像は、その後に取り込む（前の公開サーバーの記録といっしょに
+// 消されて、取り込み直すことにならない）。
 func (s *Server) checkRemote(ctx context.Context) {
 	firstSettings, firstMedia := !s.remoteSync.pulled(remoteJobSettingsPull), !s.remoteSync.pulled(remoteJobMediaPull)
-	media := s.startRemoteMediaPull()
 	settings := s.startRemotePull(remoteJobSettingsPull, s.startSettingsPull)
 	if firstSettings {
 		waitRemotePull(ctx, settings, remoteSettingsViewWait)
 	}
+	media := s.startRemoteMediaPull()
 	if firstMedia {
 		waitRemotePull(ctx, media, remoteMediaViewWait)
 	}
 }
 
 // waitRemotePull は startRemotePull の終わり done（nil なら待たない）を limit まで待つ。間に合わなければ、画面はこの PC にあるもので
-// 描く（取り込みはバックグラウンドで続ける）。オフライン・公開サーバーの失敗でも画面は失敗にしない。
-func waitRemotePull(ctx context.Context, done <-chan struct{}, limit time.Duration) {
+// 描く（取り込みはバックグラウンドで続ける）。オフライン・公開サーバーの失敗でも画面は失敗にしない。待つ間に終わったかを返す。
+func waitRemotePull(ctx context.Context, done <-chan struct{}, limit time.Duration) bool {
 	if done == nil {
-		return
+		return false
 	}
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
 	case <-done:
+		return true
 	case <-timer.C:
 	case <-ctx.Done():
 	}
+	return false
 }
 
 // remoteJobRunning は key の取り込みが待ち行列にあるか動いているかを返す。

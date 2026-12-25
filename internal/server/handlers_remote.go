@@ -1155,7 +1155,7 @@ func (s *Server) handleRemoteSettingsSave(c echo.Context) error {
 	if err := s.saveRemoteConfig(next); err != nil {
 		return err
 	}
-	if next.URL != cfg.URL {
+	if next != cfg {
 		s.checkRemote(c.Request().Context())
 	}
 	return c.Redirect(http.StatusSeeOther, "/admin/settings/remote?flash=settings_saved")
@@ -1328,11 +1328,11 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	}
 	sending := s.remotePushes.Load() > 0 // 比べる前に読む（比べている間に届いた変更を、未反映と言わない）。
 	sender := s.remoteSenderFor(p.User, cfg)
-	p.RemoteDirty = sender.kinds(s.remoteDirty(c.Request().Context()))
-	if sender.Content {
+	if sender.Content { // 設定も記事も、接続が変わっていれば、数える前に公開サーバーを確かめる。
 		s.comparePublished(c.Request().Context(), p.User)
 		p.RemoteSend = s.remoteSend.see(p.Lang, true)
 	}
+	p.RemoteDirty = sender.kinds(s.remoteDirty(c.Request().Context()))
 	p.RemoteDirtyArticles = s.pendingRemoteArticles(c.Request().Context(), sender)
 	p.RemoteDirtyArticleSummary = summarizeRemoteDirtyArticles(p.Lang, p.RemoteDirtyArticles)
 	p.RemoteInviteUnusable = s.inviteUnusable(cfg)

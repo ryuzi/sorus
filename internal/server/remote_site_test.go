@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 
 	"sorus/internal/article"
 	"sorus/internal/auth"
+	"sorus/internal/backup"
 )
 
 // 公開サーバーを作り直した・別の公開サーバーへ移った・招待を入れ直したときに、この PC の記事が消えず、前の公開サーバーの同期の基準が
@@ -295,7 +297,7 @@ func TestScheduledArticlesDoNotLookLikeAnotherServer(t *testing.T) {
 // forgetSiteID は、公開サーバーの ID を覚える前の版（v0.27.0）から上げた直後の PC にする。
 func forgetSiteID(t *testing.T, e *remoteEnv) {
 	t.Helper()
-	if _, err := e.local.db.Exec(`DELETE FROM settings WHERE key = ?`, remoteSettingSiteID); err != nil {
+	if _, err := e.local.db.Exec(`DELETE FROM settings WHERE key IN (?, ?)`, remoteSettingSiteID, remoteSettingAlignedWith); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -307,4 +309,170 @@ func reconnect(t *testing.T, e *remoteEnv, sub string) {
 		t.Fatal(err)
 	}
 	connectTo(t, e.local, e.remote.srv.URL, e.remote, sub)
+}
+
+// ほかの人の記事を受け取った写しでも、この PC で直して送ったものと、別の公開サーバーへ送り直したものは、この PC の記事として扱う。
+// 公開サーバーで取り下げられても、裏の同期は消さない。
+func TestSentCopyOfAnotherWriterIsKept(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"edited and sent", "sent to another server"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			e, adm := newCategoryEnv(t)
+			_, mirror := ownAndMirror(t, e, adm)
+			if how == "edited and sent" {
+				savePCArticle(t, e, adm, mirror, "この PC で直した記事", "others", "uncategorized", "publish")
+				expectStatus(t, adm.postAPI("/admin/articles/"+mirror+"/unlock", "", nil), http.StatusNoContent)
+			} else {
+				e.remote = newSyncEnv(t)
+				connectTo(t, e.local, e.remote.srv.URL, e.remote, "root")
+				syncPC(t, e)
+				if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE remote_mirror = 1`); n != 0 {
+					t.Errorf("%d articles are still copies of the previous server", n)
+				}
+				if _, err := e.local.server.sendTrackedRemoteArticle(t.Context(), e.local.server.loadRemoteConfig(), e.local.mustGetArticle(mirror), remoteSendOptions{}, t.Logf); err != nil {
+					t.Fatal(err)
+				}
+				// 記事を引き継いだ人の記事になった（執筆者の ID は、この PC の招待のものではない）。
+				if _, err := e.remote.db.Exec(`UPDATE articles SET author_id = ? WHERE id = ?`, studentB.ID, mirror); err != nil {
+					t.Fatal(err)
+				}
+			}
+			syncPC(t, e)
+			if _, err := e.remote.db.Exec(`DELETE FROM articles WHERE id = ?`, mirror); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				syncPC(t, e)
+				if n := e.local.countRows(`SELECT COUNT(*) FROM articles WHERE id = ?`, mirror); n != 1 {
+					t.Fatal("the background sync deleted an article this PC sent")
+				}
+			}
+		})
+	}
+}
+
+// 同じ URL で公開サーバーを作り直したとき、どの経路でつなぎ直しても、次に開いた画面が、届いていない記事を数える（前の公開サーバーの
+// 記録で「届いている」と言わない）。ボタン1つで届く。
+func TestReconnectedPageCountsArticlesMissingFromRebuiltServer(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"invite code", "advanced settings", "advanced settings with another path", "restored backup", "backup restored while stopped"} {
+		t.Run(route, func(t *testing.T) {
+			t.Parallel()
+			e, adm := newCategoryEnv(t)
+			front := newServerFront(t, e.remote)
+			connectTo(t, e.local, front.URL, e.remote, "root")
+			id := savePCArticle(t, e, adm, "", "前の公開サーバーに届いた記事", "sent-before", "uncategorized", "publish")
+			syncPC(t, e)
+			expectUnsent(t, "before", adm, 0)
+			file := adm.downloadBackup()
+
+			rebuilt := newSyncEnv(t)
+			if route == "restored backup" || route == "backup restored while stopped" { // 前の招待が、作り直した公開サーバーでも使える。
+				rebuilt = &syncEnv{testEnv: newTestEnv(t), priv: e.remote.priv}
+				if err := rebuilt.server.RegisterSyncAPI(e.remote.priv.Public().(ed25519.PublicKey)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			front.behind.Store(rebuilt)
+			e.remote = rebuilt
+			syncURL := front.URL + rebuilt.server.cfg.SyncAPIPath
+			var page string
+			switch route {
+			case "invite code":
+				code, err := EncodeInviteCode(syncURL, rebuilt.token("root", auth.RoleAdmin))
+				if err != nil {
+					t.Fatal(err)
+				}
+				page = savedPage(t, adm, adm.postForm("/admin/settings/remote/join", url.Values{"invite_code": {code}}))
+			case "advanced settings":
+				page = savedPage(t, adm, adm.postForm("/admin/settings/remote", url.Values{"remote_url": {syncURL}, "remote_token": {rebuilt.token("root", auth.RoleAdmin)}}))
+			case "advanced settings with another path":
+				cfg := e.local.server.loadRemoteConfig()
+				cfg.Token, cfg.SyncPath = rebuilt.token("root", auth.RoleAdmin), "/api/old-path"
+				if err := e.local.server.saveRemoteConfig(cfg); err != nil {
+					t.Fatal(err)
+				}
+				page = savedPage(t, adm, adm.postForm("/admin/settings/remote", url.Values{"remote_url": {syncURL}}))
+			case "restored backup":
+				expectStatus(t, adm.postRestore(readFile(t, file)), http.StatusOK)
+				adm = e.local.loggedIn(admin)
+				page = adm.get("/admin").Body
+			case "backup restored while stopped":
+				restored := newTestEnv(t)
+				if err := backup.RestoreLiveWith(restored.db, file, backup.RestoreTargets{UploadDir: restored.uploadDir, AttachmentDir: restored.attachmentDir}); err != nil {
+					t.Fatal(err)
+				}
+				e.local = restored
+				adm = restored.loggedIn(admin)
+				page = adm.get("/admin").Body
+			}
+			if !bannerShown(page) || !strings.Contains(page, "記事・固定ページ 1 件が未反映") {
+				t.Errorf("the first page after reconnecting does not count the article that is missing from the rebuilt server")
+			}
+			expectUnsent(t, "next page", adm, 1)
+			sendUnsent(t, adm)
+			expectOnServer(t, e, article.StatusPublished, id)
+			expectUnsent(t, "sent", adm, 0)
+		})
+	}
+}
+
+// 接続を替えた直後、公開サーバーを確かめ終える前に公開した記事は、届いた記録が前の公開サーバーの記録といっしょに消えても、失われない。次の
+// 同期で同じ内容と分かれば届いたものとし、その間に直していれば、この PC の内容を残して、どちらにするかを尋ねる。
+func TestSendBeforeServerIsConfirmedLosesNothing(t *testing.T) {
+	t.Parallel()
+	e, adm := newCategoryEnv(t)
+	savePCArticle(t, e, adm, "", "前の公開サーバーに届いた記事", "sent-before", "uncategorized", "publish")
+	syncPC(t, e)
+	e.remote = newSyncEnv(t)
+	gate := useRemoteGate(e, "root", auth.RoleAdmin)
+	checking, release := holdRequests(gate, func(_, action string) bool { return action == SyncActionFetchSettings })
+	e.local.server.startSettingsPull()
+	awaitRequests(t, checking, 1)
+
+	same := savePCArticle(t, e, adm, "", "つなぎ直した直後の記事", "right-after", "uncategorized", "publish")
+	edited := savePCArticle(t, e, adm, "", "続けて直した記事", "edited-after", "uncategorized", "publish")
+	expectOnServer(t, e, article.StatusPublished, same, edited)
+	const mine = "送った後に直した本文"
+	a := e.local.mustGetArticle(edited)
+	a.ContentMarkdown = mine
+	if err := e.local.server.articles.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	waitMedia(t, e)
+	syncPC(t, e)
+	expectInSync(t, e, same)
+	expectUnsent(t, "the edited article and the article of the previous server", adm, 2)
+	expectStatus(t, pressPushButton(t, adm), http.StatusOK)
+	waitSending(t, adm)
+	if got := e.local.mustGetArticle(edited).ContentMarkdown; got != mine {
+		t.Errorf("the edited text on the PC = %q", got)
+	}
+	if item := e.local.server.remoteDirtyArticles()[edited]; !item.Conflict() {
+		t.Errorf("record of the edited article = %+v, want to ask which text to keep", item)
+	}
+}
+
+// 起動した直後に公開サーバーへつながらなくても、前に確かめた接続なら、届いていない記事を数える。確かめる前の接続では、数えない。
+func TestOfflineStartCountsAgainstConfirmedServer(t *testing.T) {
+	t.Parallel()
+	e := newRemoteEnv(t)
+	gate := useRemoteGate(e, "root", auth.RoleAdmin)
+	syncPC(t, e)
+	publishedArticle(t, e.local, "まだ送っていない記事", "waiting")
+	gate.down.Store(true)
+	expectUnsent(t, "confirmed", e.local.loggedIn(admin), 1)
+	e.local.server.remoteSync.forgetPulls() // 起動し直した後と同じく、メモリの記録は無い。
+	expectUnsent(t, "started offline", e.local.loggedIn(admin), 1)
+	cfg := e.local.server.loadRemoteConfig()
+	cfg.Token = e.remote.token("renewed", auth.RoleAdmin)
+	if err := e.local.server.saveRemoteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	expectUnsent(t, "reconnected offline", e.local.loggedIn(admin), 0)
+	gate.down.Store(false)
+	syncPC(t, e)
+	expectUnsent(t, "confirmed again", e.local.loggedIn(admin), 1)
 }

@@ -2,7 +2,7 @@ package server
 
 // 記事の添付資料（PDF など）の送信（sync_attachments の送信側。受信側は handlers_sync_attachments.go）。記事を公開サーバーへ
 // 公開したあとに、その記事の添付資料の記録をすべて送り、公開サーバーに無いと言われたファイルを1件ずつ送る。PC で削除した
-// 添付資料は、公開サーバーからも消してもらう（PruneAttachments）。
+// 添付資料は、公開サーバーからも消してもらう（RemovedAttachments）。
 //
 // 逆向きに、公開サーバーの AI アプリが記事に添えた添付資料を、記事を取り込むときにこの PC へ取り込む（fetch_attachments と
 // /attachments/<ID>/download。SyncAttachmentsFromRemote。docs/specs/media-sync-ux.md §2.1）。
@@ -71,20 +71,25 @@ func (s *Server) localAttachmentsFor(ctx context.Context, articleID string) ([]r
 // pushRemoteAttachments は記事 a の添付資料を公開サーバーへ送る。記事は公開サーバーにすでにある（publish_article の後）こと。
 // remoteCount は公開サーバーにあるその記事の添付資料の数（publish_article の応答。分からなければ nil）。この PC にも
 // 公開サーバーにも添付資料が無ければ、消すものも送るものも無いため要求を送らない（多くの記事を続けて送るときの要求の数を減らす）。
+// 公開サーバーから消してもらうのは、前にそろえた記録（sharedRemoteAttachments）にあり、この PC で消した資料だけ。この PC がまだ知らない
+// 資料（ほかの PC・AI アプリが足したもの）は、次に取り込む（SyncAttachmentsFromRemote）。
 // PC と公開サーバーは同じ版で動かすため、断られたときは成功とせず、エラーを返す。
 func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a *article.Article, remoteCount *int) error {
 	local, err := s.localAttachmentsFor(ctx, a.ID)
 	if err != nil {
 		return err
 	}
-	if len(local) == 0 && remoteCount != nil && *remoteCount == 0 {
+	removed := slices.DeleteFunc(s.sharedRemoteAttachments(a.ID), func(id string) bool {
+		return slices.ContainsFunc(local, func(l remoteLocalAttachment) bool { return l.ID == id })
+	})
+	if len(local) == 0 && len(removed) == 0 && remoteCount != nil && *remoteCount == 0 {
 		return nil
 	}
 	client := remoteHTTPClient
-	send := func(items []SyncAttachment, prune bool) (*SyncAttachmentsResponse, error) {
+	send := func(items []SyncAttachment, removed []string) (*SyncAttachmentsResponse, error) {
 		var out SyncAttachmentsResponse
 		err := callRemoteWith(ctx, client, cfg, SyncRequest{Action: SyncActionSyncAttachments, ArticleID: a.ID,
-			Attachments: items, PruneAttachments: prune}, &out)
+			Attachments: items, RemovedAttachments: removed}, &out)
 		if err != nil {
 			return nil, err
 		}
@@ -99,11 +104,11 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 	for i, l := range local {
 		records[i] = l.SyncAttachment
 	}
-	out, err := send(records, true)
+	out, err := send(records, removed)
 	if err != nil {
 		return err
 	}
-	// 送り終えたら、公開サーバーの添付資料はこの PC と同じになる。この PC で消した資料を取り込み直さないよう覚えておく。
+	// 送り終えたら、この PC の添付資料はすべて公開サーバーにもある。消した資料は公開サーバーにも無いので、記録から外す。
 	shared := func() {
 		ids := make([]string, len(local))
 		for i, l := range local {
@@ -141,7 +146,7 @@ func (s *Server) pushRemoteAttachments(ctx context.Context, cfg remoteConfig, a 
 		}
 		rec := item.SyncAttachment
 		rec.Data, rec.Size, rec.SHA256 = data, int64(len(data)), sha256Hex(data)
-		res, err := send([]SyncAttachment{rec}, false)
+		res, err := send([]SyncAttachment{rec}, nil)
 		if err != nil {
 			var re *remoteError
 			if errors.As(err, &re) && re.Status == http.StatusRequestEntityTooLarge {
