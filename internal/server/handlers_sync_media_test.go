@@ -241,7 +241,7 @@ func TestSyncMediaGallerySortByTakenAt(t *testing.T) {
 	}
 	want := []string{"新しい写真", "撮影日不明の写真", "古い写真"}
 	assertOrder(env.local.server, want)
-	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{tag}, maxRemoteMediaItems, nil)
+	res, err := env.local.server.pushRemoteMedia(t.Context(), env.local.server.loadRemoteConfig(), []string{tag}, maxRemoteMediaItems)
 	if err != nil || res.Records != 3 || res.Files == 0 {
 		t.Fatalf("push = %+v, %v, want 3 records with files", res, err)
 	}

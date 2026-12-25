@@ -53,7 +53,7 @@ func TestSyncTrashRequiresReviewedVersion(t *testing.T) {
 	t.Parallel()
 	e := newSyncEnv(t)
 	editor := e.token("編集者", auth.RoleEditor)
-	for _, tc := range []string{"no time", "no fingerprint", "stale time", "changed content"} {
+	for _, tc := range []string{"no time", "no fingerprint", "stale version", "changed content"} {
 		t.Run(tc, func(t *testing.T) {
 			id := trashTestArticle(t, e, "published", article.KindPost, "")
 			req := trashRequest(t, e, id, "pc", true)
@@ -62,9 +62,12 @@ func TestSyncTrashRequiresReviewedVersion(t *testing.T) {
 				req.BaseUpdatedAt = nil
 			case "no fingerprint":
 				req.BaseFingerprint = ""
-			case "stale time":
+			case "stale version": // 更新日時だけが古いときは受け付ける（TestSyncBaseIsComparedByContent）。
 				at := req.BaseUpdatedAt.Add(-time.Second)
 				req.BaseUpdatedAt = &at
+				if _, err := e.db.Exec("UPDATE articles SET content_markdown = '後の版' WHERE id = ?", id); err != nil {
+					t.Fatal(err)
+				}
 			case "changed content":
 				if _, err := e.db.Exec("UPDATE articles SET title = '同時刻の別の版' WHERE id = ?", id); err != nil {
 					t.Fatal(err)

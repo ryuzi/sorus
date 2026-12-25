@@ -984,7 +984,7 @@ func TestSyncAttachmentNotReceivedAfterDeletingSentAttachment(t *testing.T) {
 	waitMedia(t, e)
 	att := e.local.loggedIn(chief).mustAttach(id, "PCの資料.pdf", pdfData)
 	cfg := s.loadRemoteConfig()
-	if _, err := s.pushRemoteAttachments(ctx, cfg, e.local.mustGetArticle(id), nil); err != nil {
+	if err := s.pushRemoteAttachments(ctx, cfg, e.local.mustGetArticle(id), nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.remote.countRows(`SELECT COUNT(*) FROM attachments WHERE id = ?`, att.ID); n != 1 {

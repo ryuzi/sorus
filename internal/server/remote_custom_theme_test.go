@@ -666,7 +666,7 @@ func TestRemotePushCustomThemeFailures(t *testing.T) {
 		{name: "server unreachable", closed: true, wantStatus: http.StatusBadGateway,
 			want: []string{"接続できませんでした", "公開サーバーの設定とテーマは変更していません。"}, flag: "not_sent"},
 		{name: "connection dropped after sending", settings: func(SyncRequest) (int, string) { return fakeDropConnection, "" },
-			wantStatus: http.StatusBadGateway, want: []string{"確かめられませんでした", "もう一度"}, flag: "outcome_unknown"},
+			wantStatus: http.StatusBadGateway, want: []string{"確かめられませんでした"}, flag: "outcome_unknown"},
 		{name: "generic server error", settings: func(SyncRequest) (int, string) {
 			return http.StatusInternalServerError, `{"message":"Internal Server Error"}`
 		},

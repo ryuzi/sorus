@@ -20,7 +20,7 @@ import (
 //   - 記事（post）は親を持てないため、親を外す（固定ページを記事に変えた提出でも保存できるように）。
 //   - nil は「変えない」（階層を知らない古い相手）。親の空文字は最上位にする。
 //   - 親のページがこちらに無い・ゴミ箱にある・固定ページでない、または自分自身を指すときは、今の親のまま（新しいページは
-//     最上位）にして保存を続ける。一括同期で子ページが親より先に届いても止めない。循環は article.Service.Save が断る。
+//     最上位）にして保存を続ける。子ページが親より先に届いても止めない。循環は article.Service.Save が断る。
 //
 // 親の ID の形式が正しくなければ 400 を返す。
 func (s *Server) applySyncHierarchy(ctx context.Context, a *article.Article, parentID *string, sortOrder *int) error {
@@ -83,7 +83,7 @@ func syncHierarchyOf(a *article.Article) (*string, *int) {
 }
 
 // dependenciesFirst は記事の 一覧 rows を、同じ一覧にある親ページと翻訳元が先に届く順番にする。
-// それ以外の順は保つ。一括同期で子ページを親より先に送ると、公開サーバーで親が見つからず最上位に置かれるため。
+// それ以外の順は保つ。子ページを親より先に送ると、公開サーバーで親が見つからず最上位に置かれるため。
 // 循環した階層（DB の直接編集）でも止まる。
 func dependenciesFirst(rows []syncDependency) []string {
 	byID := make(map[string]syncDependency, len(rows))

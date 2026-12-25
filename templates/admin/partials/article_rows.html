@@ -1,5 +1,5 @@
 {{define "article_rows"}}{{$csrf := .CSRFToken}}
-{{range .Data.Rows}}
+{{range .Data.Rows}}{{$row := .}}
 <tr class="article-row hover:bg-neutral-50" data-article-id="{{.ID}}">
   {{if $.Data.ShowProposalBulk}}
   <td class="whitespace-nowrap px-4 py-3 align-top">
@@ -41,10 +41,8 @@
       {{end}}
       {{end}}
       {{end}}
-      {{if .RemoteStatusKey}}
-      <span data-article-sync="{{.RemoteStatusKey}}"{{if (index $.RemoteDirtyArticles .ID).ID}} data-remote-article-badge="{{.ID}}"{{end}} class="badge {{if eq .RemoteStatusKey "article_sync_current"}}bg-emerald-50 text-emerald-800{{else}}bg-amber-50 text-amber-800{{end}}">{{$.T .RemoteStatusKey}}</span>
-      {{else if (index $.RemoteDirtyArticles .ID).ID}}
-      <span data-remote-article-badge="{{.ID}}" class="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">{{$.T "remote_dirty_article_badge"}}</span>
+      {{with $.SyncBadge .}}
+      <span data-article-sync="{{.}}"{{if (index $.RemoteDirtyArticles $row.ID).ID}} data-remote-article-badge="{{$row.ID}}"{{end}} class="badge {{if eq . "article_sync_current"}}bg-emerald-50 text-emerald-800{{else}}bg-amber-50 text-amber-800{{end}}">{{$.T .}}</span>
       {{end}}
     </div>
     <div class="text-xs text-neutral-400">{{if not $.Data.ExternalSite}}/{{end}}{{.Slug}}</div>

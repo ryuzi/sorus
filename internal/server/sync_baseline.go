@@ -167,7 +167,10 @@ func (s *Server) acceptSend(ctx context.Context, cfg remoteConfig, a *article.Ar
 				return err
 			}
 		}
-		return recordTransfer(ctx, tx, a.ID, "", res.Fingerprint, res.Article.UpdatedAt, "")
+		if err := recordTransfer(ctx, tx, a.ID, "", res.Fingerprint, res.Article.UpdatedAt, ""); err != nil {
+			return err
+		}
+		return recordSentBaseline(ctx, tx, a.ID, &res.Article.UpdatedAt, res.Fingerprint)
 	})
 	if err != nil {
 		return err
@@ -260,13 +263,14 @@ func (s *Server) replaceSentBaseline(ctx context.Context, cfg remoteConfig, a *a
 	return nil
 }
 
-// recordSentBaseline は記事 id の照合の基準を、at・fingerprint にする。
+// recordSentBaseline は、この PC から送った記事 id の照合の基準を、at・fingerprint にする。送った記事は、ほかの執筆者の記事を受け取っただけの
+// 写しではなくなる（公開サーバーで取り下げられても、裏の同期は消さない。markRemoteMirror）。
 func recordSentBaseline(ctx context.Context, q dbConn, id string, at *time.Time, fingerprint string) error {
 	var stored any
 	if at != nil {
 		stored = at.UTC()
 	}
-	_, err := q.ExecContext(ctx, "UPDATE articles SET remote_updated_at=?, remote_fingerprint=? WHERE id=?", stored, fingerprint, id)
+	_, err := q.ExecContext(ctx, "UPDATE articles SET remote_updated_at=?, remote_fingerprint=?, remote_mirror=0 WHERE id=?", stored, fingerprint, id)
 	return err
 }
 
@@ -350,6 +354,11 @@ func (s *Server) receiveArticle(ctx context.Context, cfg remoteConfig, p *SyncPe
 	after := func(ctx context.Context, conn *sqlx.Conn, saved *article.Article) error {
 		if err := recordTransfer(ctx, conn, p.ID, p.Category, p.fingerprint(), p.UpdatedAt, p.AuthorID); err != nil {
 			return err
+		}
+		if local == nil && p.AuthorID != "" && p.AuthorID != remoteOwnAuthorID(cfg.Token, s.now()) {
+			if err := markRemoteMirror(ctx, conn, p.ID); err != nil {
+				return err
+			}
 		}
 		if _, err := revision.RecordIn(ctx, conn, saved.UpdatedAt, saved, userID, comment); err != nil {
 			return err

@@ -199,23 +199,3 @@ func TestRemoteVersionMismatchIsExplained(t *testing.T) {
 		}
 	}
 }
-
-// 版が違うと分かったら、一括同期は残りの記事を送らずにやめる（招待が認められないときと同じ。どれも同じく断られる）。
-func TestRemoteBulkStopsOnVersionMismatch(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		err  error
-		want bool
-	}{
-		{&remoteError{Status: http.StatusPreconditionFailed, Code: SyncVersionMismatchCode}, true},
-		{&remoteError{Status: http.StatusUnauthorized, Code: remoteCodeUnauthorized}, true},
-		{&remoteError{Status: http.StatusForbidden, Code: remoteCodeForbidden}, true},
-		{&remoteError{Status: http.StatusBadRequest, Code: remoteCodeInvalidRequest}, false},
-		{&remoteError{Status: http.StatusConflict, Code: SyncConflictCode}, false},
-		{&remoteError{Code: remoteCodeUnreachable}, false},
-	} {
-		if got := remoteRefusesAll(tc.err); got != tc.want {
-			t.Errorf("remoteRefusesAll(%+v) = %v, want %v", tc.err, got, tc.want)
-		}
-	}
-}

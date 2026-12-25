@@ -721,7 +721,7 @@ func TestRemoteSubmitConflictDialogMarkup(t *testing.T) {
 		"サーバー版を取り込む", "この PC の内容で上書き", "data-remote-conflict-overwrite", "data-remote-conflict-pull")
 	js := c.get("/static/js/remote_sync.js")
 	expectStatus(t, js, http.StatusOK)
-	expectContains(t, js.Body, "showConflict", "base_updated_at", "/pull-latest", "server_updated_at", "data-remote-resend", "js_bulk_conflict_open",
+	expectContains(t, js.Body, "showConflict", "base_updated_at", "/pull-latest", "server_updated_at", "data-remote-review",
 		"d.fields", "d.text_changed", "data-pull-history", "data-pull-lost")
 	// 「履歴に残ります」は、版の履歴から戻せるタイトル・本文についてだけ言う（ほかの項目は戻せないと伝える）。
 	expectContains(t, edit.Body, "data-remote-conflict-fields", "今のタイトル・本文は履歴に残ります。", "%sは履歴から戻せません。")

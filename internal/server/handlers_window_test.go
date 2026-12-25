@@ -696,6 +696,59 @@ func TestPendingScheduledReflectsWithoutTarget(t *testing.T) {
 	p.expectPending("no target", 0, time.Time{})
 }
 
+// useRemote は、静的サイトの公開先を残したまま、公開サーバーに切り替える。
+func (p *pendingSite) useRemote() {
+	p.t.Helper()
+	if err := p.server.saveRemoteConfig(remoteConfig{URL: "http://127.0.0.1:1", Token: "token"}); err != nil {
+		p.t.Fatal(err)
+	}
+	p.useMethod(publishMethodRemote)
+}
+
+func (p *pendingSite) useMethod(method string) {
+	p.t.Helper()
+	if err := upsertSetting(p.db, settingPublishActiveMethod, method); err != nil {
+		p.t.Fatal(err)
+	}
+	if got := p.server.activePublishMethod(); got != method {
+		p.t.Fatalf("publish method = %q, want %q", got, method)
+	}
+}
+
+// 公開サーバーを使っている間は、静的サイトの公開先が残っていても、予約を「まだサイトに反映していない」と数えず、待機中の静的サイトへ
+// 反映もしない（予約は公開サーバーが時刻どおりに公開する）。静的サイトに戻せば、今までどおり数えて反映する。
+func TestPendingScheduledReflectsOnlyForStaticSite(t *testing.T) {
+	t.Parallel()
+	p := newPendingSite(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	p.setClock(now)
+	out := p.useFolderTarget(testBaseURL)
+	late := now.Add(time.Hour)
+	seedScheduled(t, p.db, article.Article{AuthorID: "w", Title: "過ぎた予約", Slug: "due", ContentMarkdown: "本文"}, now.Add(-time.Hour))
+	seedScheduled(t, p.db, article.Article{AuthorID: "w", Title: "先の予約", Slug: "later", ContentMarkdown: "本文"}, late)
+	p.expectPending("static site", 2, late)
+
+	p.useRemote()
+	p.expectPending("public server", 0, time.Time{})
+	if p.server.ReflectDueNow() {
+		t.Error("ReflectDueNow started a reflect to the static site that is on standby")
+		waitReflectDone(t, p.server)
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the static site on standby was written: %v", err)
+	}
+
+	p.useMethod(publishMethodStatic)
+	p.expectPending("static site again", 2, late)
+	if !p.server.ReflectDueNow() {
+		t.Fatal("ReflectDueNow did not start a reflect after switching back")
+	}
+	if res := waitReflectDone(t, p.server); !res.OK {
+		t.Fatalf("reflect = %+v", res)
+	}
+	p.expectPending("reflected", 1, late)
+}
+
 // 予約中の記事を数え、最も遅い公開日時を返す。公開日時を迎えた予約だった記事は、反映に成功するまで数えたままにし、
 // 成功したら数えない。起動し直しても同じ答えになる。すぐに公開した記事は数えない。
 func TestPendingScheduledReflectsUntilReflectSucceeds(t *testing.T) {
@@ -891,6 +944,26 @@ func TestDesktopQuitMenuDependsOnPendingReflects(t *testing.T) {
 	c.postForm(DesktopQuitPath, nil)
 	if quits.Load() != 3 || finishes.Load() != 1 {
 		t.Fatalf("no finish: OnQuit calls %d (finishFirst %d), want 3 (1)", quits.Load(), finishes.Load())
+	}
+}
+
+// 公開サーバーを使っていれば、静的サイトの公開先と予約が残っていても、「SORUS を終了」は予約が無いときと同じ（予約の文も、反映してから
+// 終了するボタンも出さない）。
+func TestDesktopQuitWithRemotePublishing(t *testing.T) {
+	t.Parallel()
+	env, quits, finishes := newDesktopEnvQuits(t)
+	c := env.completeSetup()
+	seedPendingDesktop(t, env)
+	expectContains(t, userMenu(t, c.get("/admin").Body), `<a href="/admin/desktop/quit"`)
+	p := pendingSite{t: t, db: env.db, server: env.server}
+	p.useRemote()
+	menu := userMenu(t, c.get("/admin").Body)
+	expectContains(t, menu, `action="/admin/desktop/quit" id="nav-desktop-quit" data-confirm="SORUS を終了しますか？"`)
+	expectNotContainsAny(t, "menu", menu, `href="/admin/desktop/quit"`)
+	expectNotContainsAny(t, "confirm page", c.get(DesktopQuitPath).Body, "quit-finish-first", "quit-pending", "まだサイトに反映していない")
+	expectContains(t, c.postForm(DesktopQuitPath, nil).Body, "終了しました。")
+	if quits.Load() != 1 || finishes.Load() != 0 {
+		t.Errorf("OnQuit calls %d (finishFirst %d), want 1 (0)", quits.Load(), finishes.Load())
 	}
 }
 

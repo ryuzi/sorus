@@ -186,7 +186,7 @@ func CreateWith(db *sqlx.DB, destZipPath string, opts CreateOptions) error {
 	if err := database.Backup(db, snapshot); err != nil {
 		return fmt.Errorf("backup: create: %w", err)
 	}
-	if err := removeSessions(snapshot); err != nil {
+	if err := removeTransient(snapshot); err != nil {
 		return fmt.Errorf("backup: create: remove sessions: %w", err)
 	}
 	var schemaVersion int
@@ -229,9 +229,10 @@ func CreateWith(db *sqlx.DB, destZipPath string, opts CreateOptions) error {
 // beforePublish はテスト用。書き終えた一時ファイルを dest へ移す直前に呼ぶ。
 var beforePublish func(tmpPath, dest string)
 
-// removeSessions は DB のスナップショット path からログインセッションを消す。secure_delete を有効にして、
-// 消した行の内容（セッション ID）を空き領域にも残さない。
-func removeSessions(path string) error {
+// removeTransient は DB のスナップショット path から、戻したときに使ってはいけないものを消す。ログインセッションと、公開サーバーをいまの接続で
+// 確かめ終えた印（戻すまでの間に公開サーバーが変わったかもしれないため、戻したら確かめ直す）。secure_delete を有効にして、消した行の内容
+// （セッション ID）を空き領域にも残さない。
+func removeTransient(path string) error {
 	db, err := sqlx.Open(database.DriverName, path)
 	if err != nil {
 		return err
@@ -245,7 +246,10 @@ func removeSessions(path string) error {
 	if _, err := db.Exec("PRAGMA secure_delete = ON"); err != nil {
 		return err
 	}
-	_, err = db.Exec("DELETE FROM sessions")
+	if _, err := db.Exec("DELETE FROM sessions"); err != nil {
+		return err
+	}
+	_, err = db.Exec("DELETE FROM settings WHERE key = ?", database.SettingRemoteAlignedWith)
 	return err
 }
 

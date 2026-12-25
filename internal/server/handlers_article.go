@@ -506,9 +506,9 @@ func writerRevision(user *auth.User, st article.Status, rs remoteSyncView, readO
 	return !readOnly && !canPublish(user) && st == article.StatusPublished && rs.CanSubmit
 }
 
-// remoteSubmitButton は partials/remote_sync_modal.html の "remote_sync_submit_button"・"remote_resend_box"・
+// remoteSubmitButton は partials/remote_sync_modal.html の "remote_sync_submit_button"・
 // "remote_conflict_dialog" に渡すデータ。ArticleID が空（保存前の新しい記事）のときは、提出ボタンを「保存して提出」
-// （下書きとして保存してから提出する）にし、再送の欄と競合のダイアログは出さない。
+// （下書きとして保存してから提出する）にし、競合のダイアログは出さない。
 type remoteSubmitButton struct {
 	ArticleID string
 	// Translator は管理画面の表示言語（Lang）と {{.T}}・{{.THtml}}。
@@ -736,7 +736,7 @@ func (s *Server) setArticleSyncBadges(ctx context.Context, rows []articleRow, re
 			continue // Existing publication and withdrawal statuses have manual actions.
 		}
 		switch {
-		case p.CheckedOutBy != "" && (p.CheckedOutClient == "" || p.CheckedOutClient != remote.clientID), item.ErrorCode == SyncCheckedOutCode:
+		case p.CheckedOutBy != "" && (p.CheckedOutClient == "" || p.CheckedOutClient != remote.clientID), remoteEditing(item.ErrorCode):
 			row.RemoteStatusKey = "article_sync_elsewhere"
 		case row.RemoteOnly:
 			row.RemoteStatusKey = "article_sync_on_server"
@@ -750,16 +750,17 @@ func (s *Server) setArticleSyncBadges(ctx context.Context, rows []articleRow, re
 	}
 }
 
-// Drafts waiting for an automatic retry have a status in the article list and
-// editor. The shared banner is for updates that can benefit from manual action.
-func (p page) ManualRemoteArticleSummary() remoteDirtyArticleSummary {
-	manual := make(map[string]remoteDirtyArticle)
-	for id, item := range p.RemoteDirtyArticles {
-		if !item.automatic() || !item.Retryable() {
-			manual[id] = item
+// SyncBadge は、記事一覧の行 row に出す同期の状態の文言のキーを返す（出すものが無ければ空）。公開サーバーに届いていない公開中・予約中の
+// 記事は、バナーの件数（RemoteDirtyArticles）と同じ判定で「サーバー未反映」にする。
+func (p page) SyncBadge(row articleRow) string {
+	item, unsent := p.RemoteDirtyArticles[row.ID]
+	switch row.RemoteStatusKey {
+	case "", "article_sync_current", "article_sync_pending":
+		if unsent && (row.RemoteStatusKey == "" || !item.automatic()) {
+			return "remote_dirty_article_badge"
 		}
 	}
-	return summarizeRemoteDirtyArticles(p.Lang, manual)
+	return row.RemoteStatusKey
 }
 
 // buildArticleListData は記事一覧の画面のデータを作る。公開サーバーに接続していれば、行・件数・ゴミ箱・変更案の数を、どれも
@@ -1059,11 +1060,15 @@ func (s *Server) handleArticleCreate(c echo.Context) error {
 		s.addSystemComment(c, a.ID, reviewRequestComment(form.ReviewNote))
 		return c.Redirect(http.StatusSeeOther, reviewRedirect(a.Kind, token))
 	}
-	if action == actionPublish && article.IsScheduled(a, s.now()) {
-		return c.Redirect(http.StatusSeeOther, articleEditRedirect(a.ID, "scheduled", token))
-	}
 	flash := "created"
-	if article.ViewStatus(a, s.now()) == article.StatusPublished {
+	switch article.ViewStatus(a, s.now()) {
+	case article.StatusScheduled:
+		// 予約も公開サーバーへ届ける（この PC を閉じていても、その時刻に公開される）。
+		flash = "scheduled"
+		if s.canRemotePublish(user) {
+			flash = s.remotePublishFlash(c, a)
+		}
+	case article.StatusPublished:
 		// 今すぐ公開した記事は、記事公開時の自動反映の設定に従ってサイトに反映し、その旨を知らせる。
 		if key := s.reflectAfterPublish(); key != "" {
 			flash = key
@@ -1288,6 +1293,9 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 			return err
 		}
 	}
+	if err := s.noteEditState(ctx, a, user, res); err != nil {
+		c.Logger().Warnf("article edit: %v", err)
+	}
 	if a == nil && res.Server == nil {
 		if receiveErr != nil {
 			return echo.NewHTTPError(http.StatusBadGateway, localizedMessage(c, "article_sync_open_failed"))
@@ -1365,7 +1373,7 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 		data.DraftSyncNotice = c.QueryParam("flash")
 	}
 	// ゴミ箱の記事の送れなかった同期は、公開サーバーでもゴミ箱へ移すこと（保存の知らせは出さない）。
-	if item := s.activeRemoteDirtyArticles()[id]; item.Op == remoteArticleSaveDraft && item.Retryable() && a.Status != article.StatusDeleted {
+	if item := s.activeRemoteDirtyArticles()[id]; item.Op == remoteArticleSaveDraft && item.Queued() && a.Status != article.StatusDeleted {
 		data.DraftSyncNotice = "article_sync_draft_retry"
 	}
 
@@ -1386,6 +1394,43 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 	}
 
 	return s.renderEdit(c, http.StatusOK, data)
+}
+
+// noteEditState は、公開中・予約中の記事 a の編集画面を開いて受け取り res を確かめたら、送れなかった記録（remoteDirtyArticle）を、そのとき
+// 分かった公開サーバーの今の状態に合わせる。送って断られたときと同じ記録なので、どの画面のバナーも、利用者が選ぶまで送れない記事として扱う。
+//
+//   - 食い違っている: 食い違いにする。
+//   - 食い違いを記録した記事・送るもの（unsentArticles）のある記事が、公開サーバーから無くなっている: 削除されたことにする。
+//   - 食い違いも削除も無くなった・送るものが無い: 記録を消す。
+//   - それ以外（ほかの人が編集中・確かめられなかった・ほかの理由で送れなかった）と、取り下げなど、ほかの操作の記録: 変えない。
+//
+// つないだ公開サーバーを確かめ終えるまで（alignedWith）は、別の公開サーバーと比べたかもしれないので、何も変えない。
+func (s *Server) noteEditState(ctx context.Context, a *article.Article, user *auth.User, res *AutoReceiveResult) error {
+	if a == nil || a.Status != article.StatusPublished || !s.remotePublishActive() || !s.remoteSenderFor(user, res.cfg).Content {
+		return nil
+	}
+	destination, ok := s.remoteDestination(res.cfg)
+	old, recorded := s.remoteDirtyArticles()[a.ID]
+	if !ok || !s.alignedWith(res.cfg) || recorded && !old.automatic() && (old.Op != remoteArticlePublish || old.RemoteAction != "") {
+		return nil
+	}
+	list, err := s.unsentArticles(ctx)
+	if err != nil {
+		return err
+	}
+	unsent := slices.ContainsFunc(list, func(item remoteDirtyArticle) bool { return item.ID == a.ID })
+	var state error // 記録する状態。nil なら記録を消す。
+	switch {
+	case res.Status == AutoReceiveConflict:
+		state = &remoteError{Status: http.StatusConflict, Code: SyncConflictCode}
+	case res.Missing && (old.Conflict() || !recorded && unsent && a.RemoteFingerprint != ""):
+		state = &remoteError{Status: http.StatusNotFound, Code: SyncArticleNotFoundCode}
+	case res.Status == AutoReceiveOK && (!unsent || old.Deleted() || old.Conflict()):
+	default:
+		return nil
+	}
+	s.recordRemoteArticleResult(destination, remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticlePublish}, state)
+	return nil
 }
 
 // noteEditCheckout は、編集画面を開いたときの受け取り res で分かった公開サーバーの編集中の印を、この PC の記録（noteRemoteCheckout）
@@ -1502,7 +1547,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 			return s.renderFormError(c, http.StatusConflict, editData{Form: withStoredState(form, &read, s.now())}, msg)
 		}
 	}
-	wasPublished := article.ViewStatus(a, s.now()) == article.StatusPublished
+	before := article.ViewStatus(a, s.now())
 	if msg, err := s.applyForm(c, a, form, action, user); err != nil {
 		return err
 	} else if msg != "" {
@@ -1525,8 +1570,10 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 		return s.articles.SaveIfUnchanged(a, &read, s.writeGuard(id, user.ID, force, &clearedCheckout, s.contentWriteHooks(&read, a, user)))
 	}
 	var takeDownFlash string
-	if wasPublished && article.ViewStatus(a, s.now()) != article.StatusPublished {
-		// 公開先との照合には、フォームを反映する前の記事を使う。
+	if a.Status != article.StatusPublished &&
+		(before == article.StatusPublished || before == article.StatusScheduled && s.remoteTakeDownRequired()) {
+		// 公開先との照合には、フォームを反映する前の記事を使う。公開サーバーに予約した記事も、公開サーバーから先に取り消す（静的サイトの
+		// 予約は、まだ反映していないため、この PC の記事を変えるだけでよい）。
 		takeDownFlash, err = s.takeDown(ctx, string(language(c)), &read, a.Status, commit)
 	} else {
 		err = commit()
@@ -1604,9 +1651,13 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 			flash = s.remotePublishFlash(c, a)
 		}
 	case article.StatusScheduled:
-		// 「日時を決めて予約」は予約した日時を知らせる。予約を保ったままの保存は「保存しました」のまま。
+		// 「日時を決めて予約」は予約した日時を知らせる。予約を保ったままの保存は「保存しました」のまま。公開サーバーにも、予約した
+		// 記事の今の内容を届ける。
 		if action == actionPublish {
 			flash = "scheduled"
+		}
+		if s.canRemotePublish(user) {
+			flash = s.remotePublishFlash(c, a)
 		}
 	case article.StatusDraft:
 		if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); ok {
@@ -1617,7 +1668,7 @@ func (s *Server) handleArticleSave(c echo.Context) error {
 			case err != nil:
 				c.Logger().Warnf("article save: sync draft %s: %v", id, err)
 				flash = "article_sync_draft_local"
-				if item := s.remoteDirtyArticles()[id]; item.Op == remoteArticleSaveDraft && item.Retryable() {
+				if item := s.remoteDirtyArticles()[id]; item.Op == remoteArticleSaveDraft && item.Queued() {
 					flash = "article_sync_draft_retry"
 				}
 			case res.Proposed:
@@ -1640,13 +1691,14 @@ type takeDownRemoteError struct{ Message string }
 
 func (e *takeDownRemoteError) Error() string { return e.Message }
 
-// takeDown は記事 a の公開を、公開先から先にやめる。どの公開先を変えるかは、記事を公開するときと同じく、いま使う公開方式で決める
+// takeDown は記事 a の公開・予約を、公開先から先にやめる。どの公開先を変えるかは、記事を公開するときと同じく、いま使う公開方式で決める
 // （publish_method.go）。公開サーバーへ公開している（remoteTakeDownRequired）なら、まず公開サーバーで下書きに戻し（target が
 // ゴミ箱ならゴミ箱へ移し）、できなければ commit を呼ばずに takeDownRemoteError（文は lang の言葉）を返す。できたら commit で PC の
 // 記事を変える（下書き・ゴミ箱）。
 // 静的サイトなら commit のあとに公開したときと同じ規則でサイトへ反映し、その知らせのキーを返す。待機中の公開先には触れない。
 func (s *Server) takeDown(ctx context.Context, lang string, a *article.Article, target article.Status, commit func() error) (flash string, err error) {
 	if s.remoteTakeDownRequired() {
+		scheduled := article.IsScheduled(a, s.now())
 		defer s.lockRemoteArticle(a.ID)()
 		cfg, err := s.requireRemote(lang, auth.CanPublish, "remote_action_unpublish")
 		destination, track := s.remoteDestination(cfg)
@@ -1674,7 +1726,11 @@ func (s *Server) takeDown(ctx context.Context, lang string, a *article.Article, 
 				s.recordRemoteArticleResult(destination, item, err)
 			}
 			s.echo.Logger.Warnf("remote unpublish article %s: %v", a.ID, err)
-			return "", &takeDownRemoteError{Message: i18n.Translate(lang, "article_err_take_down_remote", takeDownReason(lang, err))}
+			key := "article_err_take_down_remote"
+			if scheduled {
+				key = "article_err_unschedule_remote"
+			}
+			return "", &takeDownRemoteError{Message: i18n.Translate(lang, key, takeDownReason(lang, err))}
 		}
 		err = commit()
 		if track {
@@ -1682,6 +1738,9 @@ func (s *Server) takeDown(ctx context.Context, lang string, a *article.Article, 
 		}
 		if err != nil {
 			return "", err
+		}
+		if scheduled && target == article.StatusDraft {
+			return flashRemoteUnscheduled, nil
 		}
 		return "remote_unpublished", nil
 	}
@@ -1736,9 +1795,14 @@ func reviewRedirect(kind article.Kind, token string) string {
 }
 
 // scheduledNotice は予約したあとの通知（「2026/11/03 09:00 に公開するよう予約しました」）。日時は予約の入力欄と同じ
-// サイトのタイムゾーン（Server.timeLocation）で出す。?flash=scheduled の編集画面と、承認の fetch の応答で使う。
-func (s *Server) scheduledNotice(c echo.Context, at time.Time) string {
-	return i18n.Translate(string(language(c)), "scheduled_at", at.In(s.timeLocation()).Format(displayTimeLayout))
+// サイトのタイムゾーン（Server.timeLocation）で出す。公開サーバーにも予約が届いた（flash が flashRemoteScheduled）なら、この PC を閉じていても
+// 公開されることを伝える。予約の知らせでなければ空を返す。予約した後に開く編集画面と、承認の fetch の応答で使う。
+func (s *Server) scheduledNotice(c echo.Context, flash string, at time.Time) string {
+	key, ok := map[string]string{"scheduled": "scheduled_at", flashRemoteScheduled: "remote_scheduled_done"}[flash]
+	if !ok {
+		return ""
+	}
+	return i18n.Translate(string(language(c)), key, at.In(s.timeLocation()).Format(displayTimeLayout))
 }
 
 func articleEditRedirect(id, flash, token string) string {
@@ -1953,10 +2017,8 @@ func (s *Server) syncRestoredArticle(ctx context.Context, trashed *article.Artic
 	if err != nil || a == nil || a.Status != article.StatusDraft {
 		return
 	}
-	if a.RemoteFingerprint != "" {
-		if w, err := s.remoteSyncArticle(ctx, a); err == nil && w.fingerprint() == a.RemoteFingerprint {
-			return
-		}
+	if s.checkSynced(ctx, a) == nil {
+		return
 	}
 	syncCtx, cancel := remoteSyncContext(ctx, remoteQuickSyncTimeout)
 	defer cancel()
@@ -2156,10 +2218,11 @@ func (s *Server) renderEditPage(c echo.Context, code int, data editData, errMsg 
 	if errMsg != "" {
 		return s.renderError(c, code, "article_edit", title, errMsg, data)
 	}
-	// 予約した直後（?flash=scheduled）は、予約中の記事の公開予定日時を通知に入れる。開くまでに予約でなくなっていれば
-	// 日時を付けない既定の通知を出す。
-	if c.QueryParam("flash") == "scheduled" && data.Form.Status == article.StatusScheduled && data.Form.PublishedAt != nil {
-		return s.renderPage(c, code, "article_edit", title, data, s.scheduledNotice(c, *data.Form.PublishedAt), false)
+	// 予約した直後は、予約中の記事の公開予定日時を通知に入れる。開くまでに予約でなくなっていれば日時を付けない既定の通知を出す。
+	if data.Form.Status == article.StatusScheduled && data.Form.PublishedAt != nil {
+		if notice := s.scheduledNotice(c, c.QueryParam("flash"), *data.Form.PublishedAt); notice != "" {
+			return s.renderPage(c, code, "article_edit", title, data, notice, false)
+		}
 	}
 	return s.render(c, code, "article_edit", title, data)
 }

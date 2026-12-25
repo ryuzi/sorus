@@ -568,6 +568,7 @@ func TestImportOfPreviousServerIsNotReceived(t *testing.T) {
 			t.Parallel()
 			e := newPCUXEnv(t, "yamada", auth.RoleEditor)
 			tc.seed(t, e)
+			markCompared(t, e)
 			ed := e.local.loggedIn(chief)
 			before := pcArticles(t, e)
 			tc.act(t, e, ed)

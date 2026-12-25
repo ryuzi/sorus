@@ -105,10 +105,11 @@ func TestRemotePartialOperationAndNextFullSend(t *testing.T) {
 				}
 				e.remote.seedProposal(id, "proposal", mcp.ProposalChanges{Title: strPtr("approved")})
 				_, path, values := openRemoteProposal(t, ed, id)
-				expectStatus(t, submitProposal(ed, path, values, SyncProposalAccept), http.StatusSeeOther)
+				res := submitProposal(ed, path, values, SyncProposalAccept)
+				expectStatus(t, res, http.StatusSeeOther)
 				got = e.local.mustGetArticle(id)
 				if (got.Title == "approved") != (state == "clean") {
-					t.Fatalf("PC title after proposal = %q", got.Title)
+					t.Fatalf("PC title after proposal = %q, location = %s", got.Title, res.Header.Get("Location"))
 				}
 				_, err := e.local.server.sendRemoteArticle(t.Context(), e.local.server.loadRemoteConfig(), got, remoteSendOptions{}, t.Logf)
 				if state == "clean" && err != nil || state != "clean" && !isRemoteConflict(err) {
@@ -224,19 +225,18 @@ func TestRemoteMigratedArticleFirstTransfer(t *testing.T) {
 	}
 }
 
-func TestRemoteBulkTransfersOutdatedMark(t *testing.T) {
+func TestSendingTransfersOutdatedMark(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	newLivePairWith(t, e, article.Article{ID: "source", Title: "原文", Slug: "source", Status: article.StatusPublished, AuthorID: studentA.ID})
 	newLivePairWith(t, e, article.Article{ID: "translation", Title: "Translation", Slug: "translation", Lang: "en", TranslationGroupID: "source", Status: article.StatusPublished, AuthorID: studentA.ID})
-	if _, err := e.local.db.Exec("UPDATE articles SET is_outdated=1 WHERE id='translation'"); err != nil {
+	if _, err := e.local.db.Exec("UPDATE articles SET is_outdated=1, version=version+1 WHERE id='translation'"); err != nil {
 		t.Fatal(err)
 	}
+	syncPC(t, e)
 	adm := e.local.loggedIn(admin)
-	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	if st := waitRemoteBulk(t, adm); len(st.Failures) != 0 || st.Articles != 2 {
-		t.Fatalf("bulk: %+v", st)
-	}
+	expectUnsent(t, "outdated", adm, 1)
+	sendUnsent(t, adm)
 	got := e.local.mustGetArticle("translation")
 	remote := e.remote.getArticle(got.ID)
 	if !remote.IsOutdated || e.local.server.checkSynced(t.Context(), got) != nil || !sameInstant(got.RemoteUpdatedAt, remote.UpdatedAt) {
@@ -312,7 +312,7 @@ func TestRemotePullDraftOverPublishedCopy(t *testing.T) {
 	}
 }
 
-func TestRemoteBulkFirstTransferOfTranslation(t *testing.T) {
+func TestSendingFirstTransferOfTranslation(t *testing.T) {
 	t.Parallel()
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -323,11 +323,8 @@ func TestRemoteBulkFirstTransferOfTranslation(t *testing.T) {
 	tr.SourceArticleID.String, tr.SourceArticleID.Valid = source.ID, true
 	tr.TranslationGroupID, tr.IsOutdated = source.ID, true
 	seedArticle(t, e.local.db, tr)
-	adm := e.local.loggedIn(admin)
-	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	if st := waitRemoteBulk(t, adm); len(st.Failures) != 0 || st.Articles != 2 {
-		t.Fatalf("bulk: %+v", st)
-	}
+	syncPC(t, e)
+	sendUnsent(t, e.local.loggedIn(admin))
 	got := e.remote.getArticle(tr.ID)
 	if got.SourceArticleID != tr.SourceArticleID || !got.IsOutdated {
 		t.Fatalf("translated article lost metadata: %+v", got)

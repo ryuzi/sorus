@@ -78,17 +78,18 @@
     </nav>
   </header>
   {{/* 公開サーバーへまだ反映していないサイト設定・記事を出す共通バナー（admin_ux_redesign_spec.md §2-3）。
-       ボタンは画面全体でここの1つだけ。押すと static/js/remote_sync.js が POST /admin/remote/settings/push を送る。
+       ボタンは画面全体でここの1つだけ。押すと static/js/remote_sync.js が POST /admin/remote/settings/push を送る。記事は裏で送り、
+       その進み具合と結果（RemoteSend）も、どの画面でもここに出す。
        メディアライブラリ（RemoteBannerStandby）では未反映が無くても隠して置き、説明やタグを変えたら static/js/media.js が
        「フォトギャラリー／メディア」を足して出し、元に戻したら外す（data-remote-dirty-label-media・data-remote-dirty-sep）。
        保存した変更を自動で反映する間（RemoteSending）は隠しておき、届かなかったときに remote_sync.js が出す。 */}}
-  {{$articleSummary := .ManualRemoteArticleSummary}}
   {{/* 招待が使えないときは、押しても断られるだけなので、反映のボタンの代わりに、招待コードを入れる欄へ進むボタンを置く。 */}}
   {{$rejoin := and .RemoteCanPush .RemoteInviteUnusable (.User.HasRole "admin")}}
-  {{if or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby}}
-  <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if .RemoteAutoSend}} data-auto-send{{end}}{{if or .RemoteSending (not (or .RemoteDirty $articleSummary.Count))}} hidden{{end}}>
+  {{$sending := false}}{{$sent := ""}}{{with .RemoteSend}}{{$sending = .Running}}{{$sent = .Message}}{{end}}
+  {{if or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby .RemoteSend}}
+  <div id="remote-dirty-banner" class="remote-dirty-banner border-b border-amber-200 bg-amber-50" role="region" aria-label="{{$.T "admin_layout_push_to_public_server"}}"{{if .RemoteAutoSend}} data-auto-send{{end}}{{if and (not .RemoteSend) (or .RemoteSending (not (or .RemoteDirty .RemoteDirtyArticleSummary.Count)))}} hidden{{end}}>
     <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm text-amber-900">
-      <div class="min-w-0">
+      <div class="min-w-0 flex-1">
         <p id="remote-dirty-items" data-remote-dirty="{{range $i, $k := .RemoteDirty}}{{if $i}},{{end}}{{$k}}{{end}}"
            data-remote-dirty-label-general="{{$.RemoteDirtyLabel "general"}}" data-remote-dirty-label-category="{{$.RemoteDirtyLabel "category"}}" data-remote-dirty-label-theme="{{$.RemoteDirtyLabel "theme"}}"
            data-remote-dirty-label-structure="{{$.RemoteDirtyLabel "structure"}}" data-remote-dirty-label-media="{{$.RemoteDirtyLabel "media"}}"
@@ -96,19 +97,26 @@
           <span class="font-semibold">{{$.T "admin_layout_some_settings_have_not_been"}}</span>
           {{range $i, $k := .RemoteDirty}}{{if $i}}{{$.T "remote_dirty_separator"}}{{end}}<span class="whitespace-nowrap" data-remote-dirty-item="{{$k}}">{{$.RemoteDirtyLabel $k}}</span>{{end}}
         </p>
-        <p id="remote-dirty-articles" class="[overflow-wrap:anywhere]"{{if not $articleSummary.Count}} hidden{{end}}>
-          <a href="{{$articleSummary.Href}}" class="font-semibold underline">{{$articleSummary.Text}}</a>
-          <span>{{$articleSummary.Reason}}</span>
+        <p id="remote-dirty-articles" class="[overflow-wrap:anywhere]"{{if or $sending (not .RemoteDirtyArticleSummary.Count)}} hidden{{end}}>
+          <a href="{{.RemoteDirtyArticleSummary.Href}}" class="font-semibold underline">{{.RemoteDirtyArticleSummary.Text}}</a>
         </p>
         {{if $rejoin}}<p>{{$.T "remote_invite_unusable"}}</p>{{end}}
-        <p id="remote-push-result" class="text-sm" aria-live="polite" hidden></p>
+        <div id="remote-send"{{if $sending}} data-running{{else}} hidden{{end}}>
+          <p><span id="remote-send-text" class="font-semibold">{{with .RemoteSend}}{{.Text}}{{end}}</span> {{$.T "remote_send_note"}}</p>
+          <div class="mt-1.5 h-2 w-full max-w-md overflow-hidden rounded-full bg-amber-200" role="progressbar" aria-labelledby="remote-send-text" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{with .RemoteSend}}{{.Percent}}{{else}}0{{end}}">
+            <div id="remote-send-bar" class="h-2 rounded-full bg-amber-700 transition-all" style="width: {{with .RemoteSend}}{{.Percent}}{{else}}0{{end}}%"></div>
+          </div>
+        </div>
+        {{/* 結果はここだけに出す。読み上げソフトが変わったことに気づけるよう、結果が無い間も隠さず、空のまま置く。 */}}
+        <p id="remote-push-result" class="text-sm{{with .RemoteSend}}{{if .Failed}} font-medium text-rose-700{{else}} text-neutral-700{{end}}{{end}}" aria-live="polite">{{$sent}}</p>
       </div>
       {{if $rejoin}}
       <a id="remote-rejoin" href="/admin/settings/remote#remote-join" class="btn btn-primary btn-sm shrink-0">{{$.T "remote_rejoin"}}</a>
       {{else if .RemoteCanPush}}
-      {{/* 食い違いを選ぶのを待つ記事だけのときは、押しても送るものが無いため隠す（記事へのリンクから選ぶ）。 */}}
-      <button type="button" id="remote-push-settings"{{if .RemoteDirtyArticleSummary.Retryable}} data-retryable{{end}} data-running-label="{{$.T "remote_push_running"}}"
-              class="btn btn-primary btn-sm shrink-0"{{if and .RemoteDirtyArticles (not .RemoteDirty) (not .RemoteDirtyArticleSummary.Retryable)}} hidden{{end}}>{{$.T "remote_push_settings"}}</button>
+      {{/* 送り終えた結果だけを見せるときと、食い違いを選ぶのを待つ記事だけのときは、押しても送るものが無いため隠す（後者は記事への
+           リンクから選ぶ）。 */}}
+      <button type="button" id="remote-push-settings"{{if .RemoteDirtyArticleSummary.Retryable}} data-retryable{{end}} data-label="{{$.T "remote_push_settings"}}" data-running-label="{{$.T "remote_push_running"}}"
+              class="btn btn-primary btn-sm shrink-0"{{if $sending}} disabled{{else if not (or .RemoteDirty .RemoteDirtyArticleSummary.Retryable)}} hidden{{end}}>{{if $sending}}{{$.T "remote_push_running"}}{{else}}{{$.T "remote_push_settings"}}{{end}}</button>
       {{end}}
     </div>
   </div>
@@ -248,7 +256,7 @@
   </script>
   {{block "scripts" .}}{{end}}
   {{- /* 共通バナーのボタンを動かす。画面側でも読み込んでいるときは remote_sync.js が二重に動かないようにしている。 */ -}}
-  {{if and .User .RemoteCanPush (or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby)}}<script src="{{asset "js/remote_sync.js"}}"></script>{{end}}
+  {{if and .User .RemoteCanPush (or .RemoteDirty .RemoteDirtyArticles .RemoteBannerStandby .RemoteSend)}}<script src="{{asset "js/remote_sync.js"}}"></script>{{end}}
   {{- /* デスクトップモードでは、この画面を開いている画面として数えてもらう（ログイン・はじめにの画面も含む）。 */ -}}
   {{- .WindowScript}}
 </body>

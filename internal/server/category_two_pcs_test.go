@@ -144,6 +144,48 @@ func TestCategorySyncStalePCSendsArticles(t *testing.T) {
 	expectDirty(t, b, "")
 }
 
+// ほかの PC で別のカテゴリへ移してから、もとのカテゴリを消した記事は、それを知らない PC から公開・取り下げ・ゴミ箱への移動をしても、
+// 確かめずに変えない。違いを見て選べる。
+func TestCategorySyncMovedArticleIsNotOverwritten(t *testing.T) {
+	t.Parallel()
+	a, admA := newCategoryEnv(t)
+	createCategoryOnPC(t, admA, categoryValues("古い話", "old", ""))
+	createCategoryOnPC(t, admA, categoryValues("お知らせ", "news", ""))
+	pushToServer(t, admA)
+	ids := map[string]string{}
+	for _, name := range []string{"publish", "unpublish", "trash"} {
+		ids[name] = savePCArticle(t, a, admA, "", "移す記事", "moved-"+name, "old", "publish")
+	}
+	b, admB := joinPC(t, a)
+	syncPC(t, b)
+	for name, id := range ids {
+		savePCArticle(t, a, admA, id, "移す記事", "moved-"+name, "news", "publish")
+	}
+	deleteCategoryOnPC(t, admA, a.local.db, "old")
+	pushToServer(t, admA)
+
+	before := map[string]string{}
+	for _, id := range ids {
+		before[id] = remoteFingerprint(t, a, id)
+	}
+	touchArticle(t, b, ids["publish"], "PC B で直した本文")
+	expectStatus(t, pressPushButton(t, admB), http.StatusOK)
+	waitSending(t, admB)
+	form := articleFormFor("移す記事", "moved-unpublish", "draft")
+	form.Set("category_id", strconv.FormatInt(categoryID(t, b.local.db, "old"), 10))
+	expectStatus(t, admB.postForm("/admin/articles/"+ids["unpublish"], form), http.StatusBadGateway)
+	expectStatus(t, admB.postForm("/admin/articles/"+ids["trash"]+"/delete", nil), http.StatusBadGateway)
+	for name, id := range ids {
+		if got := remoteFingerprint(t, a, id); got != before[id] {
+			t.Errorf("%s: PC B changed the article that was moved to another category: %+v", name, a.remote.mustGetArticle(id))
+		}
+		expectArticleCategory(t, a.remote.testEnv, name+", server", id, "news")
+	}
+	if got := choicesIn(t, articleWarning(t, openArticle(t, b, admB, ids["publish"]))); !slices.Equal(got, []string{compareVersions}) {
+		t.Errorf("choices for the article that was not sent = %q", got)
+	}
+}
+
 // 編集中（送っていない変更あり）の記事のカテゴリがほかの PC で改名・消去されても、食い違いにならずに送れる。送れずに待っている
 // 操作（ゴミ箱への移動）も同じ。
 func TestCategorySyncOtherPCKeepsUnsentEdits(t *testing.T) {

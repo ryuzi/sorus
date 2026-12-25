@@ -234,31 +234,36 @@ func (st *remoteSyncState) forgetPulls() {
 // checkRemote は、公開サーバーの設定・カテゴリと画像を取り込み、この PC のものと比べる。つないでから・起動してから・バックアップを戻してから
 // 初めてなら、次の画面に出せるよう、画面を開いたときと同じ長さだけ終わりを待つ。つながらない間に開いた画面を何度も待たせないよう、2度目
 // からは待たない。
+//
+// 設定の取り込みが、つないだ公開サーバーの ID を先に確かめる（forgetOtherSite）。画像は、その後に取り込む（前の公開サーバーの記録といっしょに
+// 消されて、取り込み直すことにならない）。
 func (s *Server) checkRemote(ctx context.Context) {
 	firstSettings, firstMedia := !s.remoteSync.pulled(remoteJobSettingsPull), !s.remoteSync.pulled(remoteJobMediaPull)
-	media := s.startRemoteMediaPull()
 	settings := s.startRemotePull(remoteJobSettingsPull, s.startSettingsPull)
 	if firstSettings {
 		waitRemotePull(ctx, settings, remoteSettingsViewWait)
 	}
+	media := s.startRemoteMediaPull()
 	if firstMedia {
 		waitRemotePull(ctx, media, remoteMediaViewWait)
 	}
 }
 
 // waitRemotePull は startRemotePull の終わり done（nil なら待たない）を limit まで待つ。間に合わなければ、画面はこの PC にあるもので
-// 描く（取り込みはバックグラウンドで続ける）。オフライン・公開サーバーの失敗でも画面は失敗にしない。
-func waitRemotePull(ctx context.Context, done <-chan struct{}, limit time.Duration) {
+// 描く（取り込みはバックグラウンドで続ける）。オフライン・公開サーバーの失敗でも画面は失敗にしない。待つ間に終わったかを返す。
+func waitRemotePull(ctx context.Context, done <-chan struct{}, limit time.Duration) bool {
 	if done == nil {
-		return
+		return false
 	}
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
 	case <-done:
+		return true
 	case <-timer.C:
 	case <-ctx.Done():
 	}
+	return false
 }
 
 // remoteJobRunning は key の取り込みが待ち行列にあるか動いているかを返す。
@@ -371,18 +376,20 @@ func (s *Server) fetchRemoteMedia(ctx context.Context, cfg remoteConfig, mediaID
 // 動いているものが無ければすぐに nil を返し、先に ctx が終われば ctx.Err() を返す。
 func (s *Server) WaitForMediaSync(ctx context.Context) error { return s.background.wait(ctx) }
 
-// StartRemoteBackgroundSync は接続したとき・記事一覧を開いたときに、公開サーバーの設定・カテゴリと公開済み記事を取り込む。
-func (s *Server) StartRemoteBackgroundSync(user *auth.User) {
+// StartRemoteBackgroundSync は接続したとき・記事をまだ一度もそろえていないときに、公開サーバーの設定・カテゴリと公開済み記事を裏で取り込み
+// 始め、終わったときに閉じる channel を返す（始められなければ nil）。
+func (s *Server) StartRemoteBackgroundSync(user *auth.User) <-chan struct{} {
 	if user == nil || !auth.CanSubmitDraft(user.Role) || s.cfg.PublicOnly {
-		return
+		return nil
 	}
 	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
-		return
+		return nil
 	}
-	s.startRemoteJob(remoteJobBackgroundSync, true, remoteBackgroundSyncTimeout, func(ctx context.Context) error {
+	done, _ := s.startRemoteJob(remoteJobBackgroundSync, false, remoteBackgroundSyncTimeout, func(ctx context.Context) error {
 		_, err := s.SyncPublishedFromRemote(ctx, user)
 		return err
 	})
+	return done
 }
 
 // --- 公開済み記事の自動同期 ---
@@ -461,6 +468,19 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	if err != nil {
 		return res, err
 	}
+	rawListed, err := articleIDList(listed)
+	if err != nil {
+		return res, err
+	}
+	if other, err := s.forgetOtherSite(ctx, cfg, state.SiteID, rawListed); err != nil {
+		return res, err
+	} else if other {
+		// 前の公開サーバーの記録は使わず、つないだばかりの状態から受け取る。
+		before = nil
+		if records, err = s.loadRemoteRecords(ctx, s.db); err != nil {
+			return res, err
+		}
+	}
 	dirty := s.remoteDirtyArticles()
 	listed = slices.DeleteFunc(listed, func(p *SyncPendingArticle) bool {
 		return before[p.ID].pendingRemoval() || dirty[p.ID].pendingRemoval()
@@ -469,7 +489,10 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 	res.articles, res.fetched = listed, true
 	// 記事を写す間に、メディアライブラリの記録をバックグラウンドで取り込む（間隔を空けずに開いた画面では読み直さない）。
 	s.startRemoteMediaPull()
-	if err := s.removeWithdrawnMirrors(ctx, cfg, syncUserID(&auth.Claims{ID: info.ID}), listed); err != nil {
+	if rawListed, err = articleIDList(listed); err != nil {
+		return res, err
+	}
+	if err := s.removeWithdrawnMirrors(ctx, cfg, syncUserID(&auth.Claims{ID: info.ID}), rawListed); err != nil {
 		return res, fmt.Errorf("server: sync published: remove withdrawn mirrors: %w", err)
 	}
 	if err := s.recordRemoteAuthors(ctx, cfg, listed); err != nil {
@@ -541,21 +564,23 @@ func (s *Server) SyncPublishedFromRemote(ctx context.Context, user *auth.User) (
 		}
 		work = later
 	}
-	return res, nil
+	return res, s.rememberSite(ctx, cfg, state.SiteID)
 }
 
-// removeWithdrawnMirrors は、公開一覧 listed から消えたほかの執筆者の記事のミラーの後片付けをする。一覧に無いことだけでは消さず、
-// 公開サーバーで1件ずつ確かめ（confirmWithdrawn）、取り下げられたと分かった記事だけを、再公開されたときに取り込めるよう物理削除する。
-func (s *Server) removeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, remoteUserID string, listed []*SyncPendingArticle) error {
-	listedIDs := make([]string, 0, len(listed))
+// articleIDList は記事 listed の ID を、SQL の json_each に渡す JSON の配列にする。
+func articleIDList(listed []*SyncPendingArticle) (string, error) {
+	ids := make([]string, 0, len(listed))
 	for _, p := range listed {
-		listedIDs = append(listedIDs, p.ID)
+		ids = append(ids, p.ID)
 	}
-	rawListed, err := json.Marshal(listedIDs)
-	if err != nil {
-		return err
-	}
-	candidates, err := s.withdrawnMirrors(ctx, s.db, remoteUserID, string(rawListed), nil)
+	raw, err := json.Marshal(ids)
+	return string(raw), err
+}
+
+// removeWithdrawnMirrors は、公開一覧（articleIDList の rawListed）から消えたほかの執筆者の記事のミラーの後片付けをする。一覧に無いことだけでは消さず、
+// 公開サーバーで1件ずつ確かめ（confirmWithdrawn）、取り下げられたと分かった記事だけを、再公開されたときに取り込めるよう物理削除する。
+func (s *Server) removeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, remoteUserID, rawListed string) error {
+	candidates, err := s.withdrawnMirrors(ctx, s.db, remoteUserID, rawListed, nil)
 	if err != nil || len(candidates) == 0 {
 		return err
 	}
@@ -563,7 +588,7 @@ func (s *Server) removeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, r
 	if len(confirmed) == 0 {
 		return nil
 	}
-	purged, err := s.purgeWithdrawnMirrors(ctx, cfg, remoteUserID, string(rawListed), confirmed)
+	purged, err := s.purgeWithdrawnMirrors(ctx, cfg, remoteUserID, rawListed, confirmed)
 	if err != nil || len(purged.IDs) == 0 {
 		return err
 	}
@@ -575,13 +600,14 @@ func (s *Server) removeWithdrawnMirrors(ctx context.Context, cfg remoteConfig, r
 }
 
 // withdrawnMirrors は、公開一覧（JSON の ID の配列 rawListed）に無いほかの執筆者の公開中の記事のうち、消してよいミラーの ID を返す。
-// 消してよいのは、この PC で予約中でなく（予約中の記事はもともと公開一覧に無い）、送っていない変更・送れていない操作・確認待ちの
+// 消してよいのは、ほかの執筆者の記事として受け取って作った写し（remote_mirror。この PC で書いた記事は、招待を入れ直して執筆者の ID が
+// 変わっても消さない）のうち、この PC で予約中でなく（予約中の記事はもともと公開一覧に無い）、送っていない変更・送れていない操作・確認待ちの
 // 変更案・有効な編集ロック・編集中の印のどれも無い、最後に受け取った版のままの記事。only が nil でなければ、その ID だけを調べる。
 func (s *Server) withdrawnMirrors(ctx context.Context, q sqlx.QueryerContext, remoteUserID, rawListed string, only []string) ([]string, error) {
 	now := s.now()
 	live, liveArgs := article.StatusCondition(article.StatusPublished, now.UTC())
 	query := `SELECT a.id, a.remote_fingerprint, a.locked_by, a.locked_at, a.checked_out_by, a.checked_out_at
-		FROM articles a WHERE ` + live + ` AND a.remote_author_id != '' AND a.remote_author_id != ?
+		FROM articles a WHERE ` + live + ` AND a.remote_mirror = 1 AND a.remote_author_id != ?
 		AND a.remote_updated_at IS NOT NULL AND a.remote_fingerprint != ''
 		AND a.id NOT IN (SELECT value FROM json_each(?))
 		AND a.id NOT IN (SELECT key FROM json_each((SELECT value FROM settings WHERE key = ?)))
@@ -609,7 +635,7 @@ func (s *Server) withdrawnMirrors(ctx context.Context, q sqlx.QueryerContext, re
 		if err != nil {
 			return nil, err
 		}
-		if stored.fingerprint() == local.RemoteFingerprint {
+		if !contentUnsent(stored.fingerprint(), local.RemoteFingerprint) {
 			ids = append(ids, local.ID)
 		}
 	}
@@ -883,7 +909,7 @@ func (s *Server) localSyncState(ctx context.Context, local *article.Article, p *
 	switch {
 	case fp == p.fingerprint():
 		return localSyncSame, nil
-	case local.RemoteFingerprint == "" || fp != local.RemoteFingerprint:
+	case contentUnsent(fp, local.RemoteFingerprint):
 		return localSyncUnsent, nil
 	}
 	return localSyncClean, nil
@@ -928,7 +954,10 @@ type AutoReceiveResult struct {
 	CheckedOutBy string
 	// Server は公開サーバーの今の記事（読めたときだけ）。差分・閲覧専用の表示に使う。
 	Server *SyncPendingArticle
-	// cfg は Server を読んだ接続。
+	// Missing は、公開サーバーがこの記事は無い（ゴミ箱にある・完全に削除された・まだ送っていない）と答えたか（AutoReceiveNotFound の
+	// うち、招待で読めない記事などは含めない）。
+	Missing bool
+	// cfg は公開サーバーを読んだ接続。
 	cfg remoteConfig
 	// ImagesFailed は受け取った記事の画像のうち、取得できなかった数。
 	ImagesFailed int
@@ -977,10 +1006,11 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 		}
 	}
 	ctx = context.WithValue(ctx, remoteRetryKey{}, remoteRetryPolicy{Retries: 0})
+	res.cfg = cfg
 	p, err := s.pullRemoteArticle(ctx, cfg, articleID)
 	if err != nil {
 		if remoteNotReadable(err) {
-			res.Status = AutoReceiveNotFound
+			res.Status, res.Missing = AutoReceiveNotFound, remoteArticleMissing(err)
 			return res, nil
 		}
 		res.Status = AutoReceiveOffline
@@ -991,7 +1021,7 @@ func (s *Server) AutoReceiveForEdit(ctx context.Context, articleID string, user 
 		res.Status = AutoReceiveNotFound
 		return res, nil
 	}
-	res.Server, res.cfg = p, cfg
+	res.Server = p
 	clientID := s.remoteClientID(ctx)
 	if p.CheckedOutBy != "" && p.CheckedOutClient != clientID {
 		res.Status, res.CheckedOutBy = AutoReceiveCheckedOut, p.CheckedOutBy

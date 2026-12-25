@@ -48,8 +48,8 @@ type remoteDirtyArticle struct {
 	Base         *time.Time `json:"base_updated_at,omitempty"`
 	Fingerprint  string     `json:"base_fingerprint,omitempty"`
 	PublishAt    *time.Time `json:"publish_at,omitempty"`
-	// Restore は、この PC でゴミ箱から戻した記事の公開サーバーの写しを、まだゴミ箱から戻せていないこと。内容を送る前に
-	// restore_article で戻す（settleRemoteRestore）。
+	// Restore は、この PC でゴミ箱から戻した記事・もう一度公開すると選んだ記事の公開サーバーの写しを、まだゴミ箱から戻せていないこと。
+	// 内容を送る前に restore_article で戻す（settleRemoteRestore）。
 	Restore bool `json:"restore,omitempty"`
 	// Trash は完全削除の前に、未送信のゴミ箱移動を届ける必要があるときだけ立てる。
 	Trash bool `json:"trash,omitempty"`
@@ -66,22 +66,57 @@ func (a remoteDirtyArticle) automatic() bool {
 	return a.Op == remoteArticleSaveDraft || a.Op == remoteArticleDelete || a.Op == remoteArticlePurge
 }
 
-func (a remoteDirtyArticle) Conflict() bool {
-	return a.RemoteStatus == http.StatusConflict || a.ErrorCode == SyncConflictCode
+// Conflict は、公開サーバーの記事が、この PC の知っている版から変わっていて送れなかったこと。
+func (a remoteDirtyArticle) Conflict() bool { return a.ErrorCode == SyncConflictCode }
+
+// Deleted は、公開する記事が公開サーバーで削除されていて（ゴミ箱に入った・完全に削除された）、送っていないこと。もう一度公開するか、
+// 公開をやめるかは、利用者が記事の編集画面で選ぶ（黙って戻さない・作り直さない）。もう一度公開するのに、ゴミ箱から戻せなかったときも同じ。
+func (a remoteDirtyArticle) Deleted() bool {
+	return a.Op == remoteArticlePublish && a.RemoteAction == "" &&
+		(a.ErrorCode == SyncArticleNotFoundCode || a.ErrorCode == SyncRestoreConflictCode || a.ErrorCode == SyncLockedCode && a.Restore)
 }
 
-func (a remoteDirtyArticle) Retryable() bool {
-	return !a.Conflict() && a.ErrorCode != "local_changed"
+// remoteChoice は、利用者が選ばないと送れない記事について、編集画面で選んでもらうこと。
+type remoteChoice string
+
+const (
+	// remoteChoiceVersion は、公開サーバーでも変わった記事の、どちらの内容にするか。
+	remoteChoiceVersion remoteChoice = "version"
+	// remoteChoicePublish は、公開サーバーで削除された記事・送る間に変わった記事を、もう一度公開するか、公開をやめるか。
+	remoteChoicePublish remoteChoice = "publish"
+)
+
+// Choice は、利用者が選ぶこと（無ければ空）。
+func (a remoteDirtyArticle) Choice() remoteChoice {
+	switch {
+	case a.Conflict():
+		return remoteChoiceVersion
+	case a.Deleted(), a.ErrorCode == "local_changed":
+		return remoteChoicePublish
+	}
+	return ""
 }
+
+// Retryable は「公開サーバーへ反映する」で送れるか。
+func (a remoteDirtyArticle) Retryable() bool { return a.Choice() == "" }
+
+// Queued は、つながれば自動で届くので、利用者に知らせない記録か（下書き・ゴミ箱の操作）。公開サーバーが断った（409）なら、つながるだけでは
+// 届かないので、その理由を知らせる。
+func (a remoteDirtyArticle) Queued() bool {
+	return a.automatic() && a.Retryable() && a.RemoteStatus != http.StatusConflict
+}
+
+// failed は、送るのに失敗した記録か。まだ送っていない記事（unsentArticles）には、失敗の理由が無い。
+func (a remoteDirtyArticle) failed() bool { return a.ErrorCode != "" }
 
 func (a remoteDirtyArticle) Reason(lang string) string {
 	switch {
+	case !a.failed():
+		return ""
+	case a.Deleted() && a.ErrorCode == SyncArticleNotFoundCode:
+		return i18n.Translate(lang, "remote_dirty_article_deleted")
 	case a.ErrorCode == "local_changed":
 		return i18n.Translate(lang, "remote_dirty_article_changed")
-	case a.ErrorCode == SyncCheckedOutCode:
-		return remoteErrorText(lang, a.RemoteStatus, a.ErrorCode)
-	case a.Conflict() && a.Op == remoteArticleUnpublish:
-		return i18n.Translate(lang, "remote_dirty_takedown_conflict")
 	case a.Conflict():
 		return i18n.Translate(lang, "remote_dirty_article_conflict")
 	case a.ErrorCode == "local_locked":
@@ -134,6 +169,13 @@ func (s *Server) remoteDestination(cfg remoteConfig) (uint64, bool) {
 	return s.remoteDestinationRev, cfg.URL != "" && s.getSetting(remoteSettingURL, "") == cfg.URL
 }
 
+// remoteArticleMissing は、記事が公開サーバーに無い（またはゴミ箱にある）ために断られたことか。同期 API の応答の code
+// （SyncArticleNotFoundCode）でだけ確かめ、同期 API のパスの違いなどの 404 は含めない。
+func remoteArticleMissing(err error) bool {
+	var re *remoteError
+	return errors.As(err, &re) && re.Status == http.StatusNotFound && re.Code == SyncArticleNotFoundCode
+}
+
 // recordRemoteArticleResult uses the database directly so a canceled browser
 // request can still leave a record. A changed destination invalidates receipts.
 func (s *Server) recordRemoteArticleResult(destination uint64, item remoteDirtyArticle, sendErr error) {
@@ -143,7 +185,8 @@ func (s *Server) recordRemoteArticleResult(destination uint64, item remoteDirtyA
 		return
 	}
 	items := s.remoteDirtyArticles()
-	if sendErr == nil {
+	if sendErr == nil || item.Op == remoteArticleSaveDraft && remoteArticleMissing(sendErr) {
+		// 公開サーバーのゴミ箱にある記事の下書きは、この PC にだけ残す。送り直しても届かないため、送れなかったものにしない。
 		if _, exists := items[item.ID]; !exists {
 			return
 		}
@@ -186,6 +229,8 @@ func remoteArticleResultCode(err error) (string, int) {
 		return "local_changed", 0
 	case errors.Is(err, lock.ErrAlreadyLocked), errors.Is(err, lock.ErrNotLockHolder), errors.As(err, &checkedOut):
 		return "local_locked", 0
+	case errors.Is(err, errRemoteChanged):
+		return "server_changed", 0
 	case errors.As(err, &timeout) && timeout.Timeout(), errors.Is(err, context.DeadlineExceeded):
 		return "timeout", 0
 	case errors.As(err, &re):
@@ -197,39 +242,56 @@ func remoteArticleResultCode(err error) (string, int) {
 	}
 }
 
+// remoteDirtyArticleSummary は、公開サーバーへ未反映の記事の要約。共通バナー（layout.html）と、バナーを書き換える JSON（remote_sync.js）で
+// 同じものを使う。
+//
+// Articles（記事一覧の印と編集画面の知らせに使う）のほかは、利用者がすることのある記事だけを数える。自動で送り直す下書き・ゴミ箱の操作は、
+// 知らせなくてよい間（Queued）は数えない。
 type remoteDirtyArticleSummary struct {
-	Count    int                                  `json:"count"`
+	Count int `json:"count"`
+	// Failed は Count のうち、送るのに失敗した記事の数。
+	Failed int `json:"failed"`
+	// Retryable は「公開サーバーへ反映する」で送れる記事があるか（食い違いなどは、記事ごとに利用者が選んでから送る）。
+	Retryable bool `json:"retryable"`
+	// Text は件数と1件の題名、Href はその記事を開く画面。
 	Text     string                               `json:"text"`
 	Href     string                               `json:"href"`
-	Reason   string                               `json:"reason"`
 	Articles map[string]remoteDirtyArticleDisplay `json:"articles"`
 }
 
-// retryable は「公開サーバーへ反映する」で送り直せる記事があるか（食い違いなどは、記事ごとに利用者が選んでから送る）。
-func (r remoteDirtyArticleSummary) Retryable() bool {
-	for _, a := range r.Articles {
-		if a.Retryable {
-			return true
-		}
+// urgency は、要約で先に見せる順（大きいほど先）。
+func (a remoteDirtyArticle) urgency() int {
+	switch {
+	case !a.Retryable():
+		return 2
+	case a.failed():
+		return 1
 	}
-	return false
+	return 0
 }
 
+// remoteDirtyArticleDisplay は、編集画面の知らせ（article_edit.html の #remote-article-warning）に出す、届いていない理由と、選んでもらうこと。
 type remoteDirtyArticleDisplay struct {
-	Reason    string `json:"reason"`
-	Conflict  bool   `json:"conflict"`
-	Retryable bool   `json:"retryable"`
+	Reason string       `json:"reason"`
+	Choice remoteChoice `json:"choice"`
 }
 
 func summarizeRemoteDirtyArticles(lang string, items map[string]remoteDirtyArticle) remoteDirtyArticleSummary {
-	summary := remoteDirtyArticleSummary{Count: len(items), Articles: make(map[string]remoteDirtyArticleDisplay, len(items))}
+	summary := remoteDirtyArticleSummary{Articles: make(map[string]remoteDirtyArticleDisplay, len(items))}
 	var first remoteDirtyArticle
 	for id, item := range items {
-		summary.Articles[id] = remoteDirtyArticleDisplay{Reason: item.Reason(lang), Conflict: item.Conflict(), Retryable: item.Retryable()}
-		// Prioritize articles that require the reader to resolve a conflict.
-		if first.ID == "" || (item.Conflict() && !first.Conflict()) ||
-			(item.Conflict() == first.Conflict() && (item.UpdatedAt.After(first.UpdatedAt) ||
-				(item.UpdatedAt.Equal(first.UpdatedAt) && id < first.ID))) {
+		summary.Articles[id] = remoteDirtyArticleDisplay{Reason: item.Reason(lang), Choice: item.Choice()}
+		if item.Queued() {
+			continue
+		}
+		summary.Count++
+		summary.Retryable = summary.Retryable || item.Retryable()
+		if item.failed() {
+			summary.Failed++
+		}
+		// 利用者が選ばないと進まない記事、送るのに失敗した記事、まだ送っていない記事の順に、1件の題名を見せる。
+		if urgency := item.urgency() - first.urgency(); first.ID == "" || urgency > 0 ||
+			urgency == 0 && (item.UpdatedAt.After(first.UpdatedAt) || item.UpdatedAt.Equal(first.UpdatedAt) && id < first.ID) {
 			first = item
 		}
 	}
@@ -239,7 +301,6 @@ func summarizeRemoteDirtyArticles(lang string, items map[string]remoteDirtyArtic
 			title = i18n.Translate(lang, "js_untitled")
 		}
 		summary.Text = i18n.Translate(lang, "remote_dirty_articles_summary", summary.Count, title)
-		summary.Reason = summary.Articles[first.ID].Reason
 		if first.RemoteAction == "" && first.Op != remoteArticlePurge {
 			summary.Href = "/admin/articles/" + first.ID + "/edit"
 		} else {
@@ -264,8 +325,22 @@ func (s *Server) sendTrackedRemoteArticle(ctx context.Context, cfg remoteConfig,
 	}
 	// A preceding transfer could have updated the baseline without changing the article's version.
 	a.RemoteUpdatedAt, a.RemoteFingerprint = current.RemoteUpdatedAt, current.RemoteFingerprint
+	item := remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticlePublish}
+	if opts.Recreate && s.remoteDirtyArticles()[a.ID].Deleted() {
+		if err := s.restoreDeletedRemote(ctx, cfg, a); err != nil {
+			// ほかの人が編集中で戻せなければ、もう一度公開するかを選ぶところのままにする（Deleted）。
+			var re *remoteError
+			item.Restore = errors.As(err, &re) && re.Code == SyncLockedCode
+			s.recordRemoteArticleResult(destination, item, err)
+			return remotePublishOutcome{}, err
+		}
+		opts.Base, opts.BaseFingerprint = nil, ""
+	}
 	out, err := s.sendRemoteArticle(ctx, cfg, a, opts, warnf)
-	s.recordRemoteArticleResult(destination, remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticlePublish}, errors.Join(err, out.AttachmentsErr))
+	if errors.Is(err, errRemoteSendHalted) && out.Requests == 0 {
+		return out, err // 送る前にやめた。送るのに失敗したのではないため、記録しない。
+	}
+	s.recordRemoteArticleResult(destination, item, errors.Join(err, out.AttachmentsErr))
 	return out, err
 }
 
@@ -319,7 +394,7 @@ func (s *Server) retryRemoteDirtyArticle(ctx context.Context, c echo.Context, cf
 			err = s.retryRemoteArticleAction(ctx, c, cfg, a, item)
 		case item.Op == remoteArticleUnpublish:
 			err = s.retryRemoteTakeDown(ctx, c, cfg, a, item)
-		case a != nil && article.ViewStatus(a, s.now()) == article.StatusPublished:
+		case a != nil && a.Status == article.StatusPublished:
 			var out remotePublishOutcome
 			out, err = s.sendRemoteArticle(ctx, cfg, a, remoteSendOptions{}, c.Logger().Warnf)
 			err = errors.Join(err, out.AttachmentsErr)
@@ -440,8 +515,8 @@ type DraftSyncResult struct {
 	Proposed bool
 	// SlugAdopted は、公開サーバーが付け直したスラッグをこの PC の記事にも使ったか（記事の版が進むため、編集画面を開き直す）。
 	SlugAdopted bool
-	// Pending は、送れなかったため remote_dirty_articles に記録したか（あとで送り直す。食い違い・ほかの PC の編集中は、
-	// 利用者が選ぶまで送り直さない）。
+	// Pending は、送れなかったため remote_dirty_articles に記録したか（あとで送り直す。公開サーバーに断られたものは、編集中のほかは自動では送り直さない）。
+	// 公開サーバーのゴミ箱にある記事の下書きは、送れなくても記録しない。
 	Pending bool
 }
 
@@ -451,7 +526,8 @@ type DraftSyncResult struct {
 //
 // 送れたら、公開サーバーの版をこの PC の記事の照合の基準にし（acceptDraftSync）、送れていない記録（remote_dirty_articles）を消す。
 // 送れなければ（オフライン・通信の失敗・食い違い・ほかの PC の編集中など）「下書きの同期」として記録してエラーを返す。記録は、
-// 次の下書き保存・RetryRemoteDraftSyncs・設定の反映（retryRemoteDirtyArticles）で送り直す。記事に、公開・取り下げなどほかの操作の
+// 次の下書き保存・RetryRemoteDraftSyncs・設定の反映（retryRemoteDirtyArticles）で送り直す。公開サーバーのゴミ箱にある記事なら、
+// エラーを返すが記録しない（下書きはこの PC にだけ残る。公開するときに、もう一度公開するかを選ぶ）。記事に、公開・取り下げなどほかの操作の
 // 送れていない記録があれば、そちらの送り直しを優先して何もしない。
 //
 // 公開サーバーがスラッグを付け直すと、この PC の記事の版が進む（SlugAdopted）。下書きを保存した要求の中で、編集画面を開き直す前に呼ぶ。
@@ -475,13 +551,13 @@ func (s *Server) SyncLocalDraftToRemote(ctx context.Context, articleID string) (
 	}
 	res, err = s.sendRemoteDraft(ctx, cfg, a)
 	s.recordRemoteArticleResult(destination, remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticleSaveDraft}, err)
-	res.Pending = err != nil
+	res.Pending = err != nil && !remoteArticleMissing(err)
 	return res, err
 }
 
 // RetryRemoteDraftSyncs は、送れなかった下書き・ゴミ箱の同期のうち、送り直せるものを送り直し、
 // 送れた数を返す。書き手は「公開サーバーへ反映する」（retryRemoteDirtyArticles）を使えないため、画面の操作（記事一覧を開くなど）から呼ぶ。
-// 食い違い・ほかの PC の編集中は、利用者が選ぶまで送り直さない。
+// 公開サーバーに断られたものは送り直さない。ほかの人が編集中で断られたものだけは、閉じれば届くので送り直す。
 func (s *Server) RetryRemoteDraftSyncs(ctx context.Context) int {
 	if _, _, ok := s.remoteSyncConfig(auth.CanSubmitDraft); !ok {
 		return 0
@@ -489,7 +565,7 @@ func (s *Server) RetryRemoteDraftSyncs(ctx context.Context) int {
 	items := s.remoteDirtyArticles()
 	ids := make([]string, 0, len(items))
 	for id, item := range items {
-		if item.automatic() && item.Retryable() {
+		if item.Queued() || item.automatic() && remoteEditing(item.ErrorCode) {
 			ids = append(ids, id)
 		}
 	}
@@ -658,6 +734,35 @@ func (s *Server) discardRemoteCopy(ctx context.Context, cfg remoteConfig, item *
 	return sendRemotePurge(ctx, cfg, item.ID)
 }
 
+// callRemoteRestore は公開サーバーの記事 id をゴミ箱から下書きに戻す（restore_article）。200 の応答でも、この記事がゴミ箱の外にあり、
+// 照合の基準にする版が書かれていなければ、読み取れない応答（remoteCodeUnreadable）として失敗にする。
+func callRemoteRestore(ctx context.Context, cfg remoteConfig, id string) (SyncTrashResponse, error) {
+	var out SyncTrashResponse
+	if err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionRestoreArticle, ArticleID: id}, &out); err != nil {
+		return out, err
+	}
+	if out.Action != SyncActionRestoreArticle || out.ArticleID != id || out.UpdatedAt == nil || out.Fingerprint == "" ||
+		out.Status == article.StatusDeleted {
+		return out, &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable}
+	}
+	return out, nil
+}
+
+// restoreDeletedRemote は、公開サーバーで削除された記事 a を、利用者がもう一度公開すると選んだときに、送れるようにする。ゴミ箱にあれば
+// 下書きに戻し、戻した版を照合の基準にする。完全に削除されていれば基準を消す（新しい記事として送る）。ほかの人がすでに戻していれば
+// 基準は変えない（その後に変えた内容を上書きせず、送ったときに食い違いとして見せる）。呼び出し側は lockRemoteArticle で同じ記事の
+// 送信を排他しておく。
+func (s *Server) restoreDeletedRemote(ctx context.Context, cfg remoteConfig, a *article.Article) error {
+	out, err := callRemoteRestore(ctx, cfg, a.ID)
+	switch {
+	case remoteArticleMissing(err):
+		return s.replaceSentBaseline(ctx, cfg, a, nil, "")
+	case err != nil || !out.Changed:
+		return err
+	}
+	return s.replaceSentBaseline(ctx, cfg, a, out.UpdatedAt, out.Fingerprint)
+}
+
 // restoreRemoteArticle は、この PC でゴミ箱から戻した記事 a の公開サーバーの写しを、ゴミ箱から下書きに戻す（restore_article）。
 // 写しが公開サーバーに無ければ、照合の基準を消して成功とする（次の下書きの同期で作り直す）。公開サーバーが扱わせない写し（403）は
 // 戻さずに成功とする。戻した写しが、この PC の記事か最後に
@@ -665,21 +770,16 @@ func (s *Server) discardRemoteCopy(ctx context.Context, cfg remoteConfig, item *
 // ほかの人がその後に変えていれば基準は進めず、次に送るときに食い違いとして見せる。呼び出し側は lockRemoteArticle で同じ記事の
 // 送信を排他しておく。
 func (s *Server) restoreRemoteArticle(ctx context.Context, cfg remoteConfig, a *article.Article) error {
-	var out SyncTrashResponse
-	err := callRemote(ctx, cfg, SyncRequest{Action: SyncActionRestoreArticle, ArticleID: a.ID}, &out)
+	out, err := callRemoteRestore(ctx, cfg, a.ID)
 	var re *remoteError
 	switch {
-	case errors.As(err, &re) && re.Status == http.StatusNotFound && re.Code == SyncArticleNotFoundCode:
+	case remoteArticleMissing(err):
 		return s.replaceSentBaseline(ctx, cfg, a, nil, "")
 	case errors.As(err, &re) && re.Status == http.StatusForbidden:
 		// 公開サーバーが扱わせない写し（ほかの人の記事）は戻さない。内容を送れば、公開サーバーが同じく断る。
 		return nil
 	case err != nil:
 		return err
-	}
-	if out.Action != SyncActionRestoreArticle || out.ArticleID != a.ID || out.UpdatedAt == nil || out.Fingerprint == "" ||
-		out.Status == article.StatusDeleted {
-		return &remoteError{Status: http.StatusOK, Code: remoteCodeUnreadable}
 	}
 	wire, err := s.remoteSyncArticle(ctx, a)
 	if err != nil {
@@ -879,7 +979,7 @@ func (s *Server) purgeLocalTrash(ctx context.Context, ids []string, purge func()
 }
 
 // discardRemoteCopies は完全に削除できた記事の印を消し、記録済みの操作だけを送る。
-// 送れなければ RetryRemoteDraftSyncs に任せる。競合は自動では送り直さない。
+// 送れなければ RetryRemoteDraftSyncs に任せる。
 func (s *Server) discardRemoteCopies(ctx context.Context, ids []string) {
 	if len(ids) == 0 {
 		return

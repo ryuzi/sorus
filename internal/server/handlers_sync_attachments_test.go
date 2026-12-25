@@ -2,12 +2,14 @@ package server
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,8 +28,8 @@ func syncAttachmentOf(id, filename string, data []byte, withData bool) SyncAttac
 
 // 公開サーバーは sync_attachments で、記事の添付資料を PC と同じ ID で保存する。中身の無い記録は、同じ中身のファイルが
 // あれば保存し、無ければ Missing として返す（PC は Missing だけ中身を付けて送り直す）。保存した添付資料は公開サイトの
-// /attachments/<ID>/download から落とせる。一覧に無い添付資料は PruneAttachments で消す。
-func TestSyncAttachmentsStoresAndPrunes(t *testing.T) {
+// /attachments/<ID>/download から落とせる。RemovedAttachments の資料は消す。
+func TestSyncAttachmentsStoresAndRemoves(t *testing.T) {
 	t.Parallel()
 	env := newSyncEnv(t)
 	ed := env.loggedIn(chief)
@@ -35,11 +37,11 @@ func TestSyncAttachmentsStoresAndPrunes(t *testing.T) {
 	env.publish(articleID, "research")
 	editor := env.token("編集者", auth.RoleEditor)
 	const attID = "0123456789abcdef0123456789abcdef"
-	req := func(prune bool, atts ...SyncAttachment) SyncRequest {
-		return SyncRequest{Action: SyncActionSyncAttachments, ArticleID: articleID, Attachments: atts, PruneAttachments: prune}
+	req := func(atts ...SyncAttachment) SyncRequest {
+		return SyncRequest{Action: SyncActionSyncAttachments, ArticleID: articleID, Attachments: atts}
 	}
 
-	rec := env.call(editor, req(true, syncAttachmentOf(attID, "研究 資料.pdf", pdfData, false)))
+	rec := env.call(editor, req(syncAttachmentOf(attID, "研究 資料.pdf", pdfData, false)))
 	expectSyncStatus(t, rec, http.StatusOK)
 	out := decodeSync[SyncAttachmentsResponse](t, rec)
 	if len(out.Missing) != 1 || out.Missing[0] != attID || len(out.Saved) != 0 {
@@ -49,7 +51,7 @@ func TestSyncAttachmentsStoresAndPrunes(t *testing.T) {
 		t.Fatalf("missing attachment saved a row (%d)", n)
 	}
 
-	rec = env.call(editor, req(false, syncAttachmentOf(attID, "研究 資料.pdf", pdfData, true)))
+	rec = env.call(editor, req(syncAttachmentOf(attID, "研究 資料.pdf", pdfData, true)))
 	expectSyncStatus(t, rec, http.StatusOK)
 	if out := decodeSync[SyncAttachmentsResponse](t, rec); len(out.Saved) != 1 || len(out.Missing) != 0 {
 		t.Fatalf("with data = %+v, want saved", out)
@@ -77,29 +79,85 @@ func TestSyncAttachmentsStoresAndPrunes(t *testing.T) {
 	}
 
 	// 同じ中身なら、中身を付けなくても保存済みとして扱う。中身が変わっていれば送り直してもらう。
-	rec = env.call(editor, req(true, syncAttachmentOf(attID, "研究 資料（改）.pdf", pdfData, false)))
+	rec = env.call(editor, req(syncAttachmentOf(attID, "研究 資料（改）.pdf", pdfData, false)))
 	expectSyncStatus(t, rec, http.StatusOK)
 	if out := decodeSync[SyncAttachmentsResponse](t, rec); len(out.Saved) != 1 || len(out.Missing) != 0 || len(out.Removed) != 0 {
 		t.Fatalf("unchanged file = %+v, want saved", out)
 	}
 	changed := append(append([]byte{}, pdfData...), []byte("% v2\n")...)
-	rec = env.call(editor, req(true, syncAttachmentOf(attID, "研究 資料.pdf", changed, false)))
+	rec = env.call(editor, req(syncAttachmentOf(attID, "研究 資料.pdf", changed, false)))
 	if out := decodeSync[SyncAttachmentsResponse](t, rec); len(out.Missing) != 1 {
 		t.Fatalf("changed file = %+v, want missing", out)
 	}
 
-	// 一覧から外した添付資料は、記録とファイルを消す。
-	rec = env.call(editor, req(true))
+	// 一覧に無いだけの資料（送る PC がまだ知らないもの）は残す。1つの記事の件数の上限には数える。
+	rec = env.call(editor, req())
 	expectSyncStatus(t, rec, http.StatusOK)
-	if out := decodeSync[SyncAttachmentsResponse](t, rec); len(out.Removed) != 1 || out.Removed[0] != attID {
-		t.Fatalf("prune = %+v", out)
+	if out := decodeSync[SyncAttachmentsResponse](t, rec); len(out.Removed) != 0 || env.countRows(`SELECT COUNT(*) FROM attachments WHERE id = ?`, attID) != 1 {
+		t.Fatalf("attachment the PC does not list: %+v, want it kept", out)
 	}
-	if n := env.countRows(`SELECT COUNT(*) FROM attachments WHERE id = ?`, attID); n != 0 {
-		t.Errorf("pruned row remains (%d)", n)
+	var full []SyncAttachment
+	for i := range maxAttachmentsPerArticle {
+		full = append(full, syncAttachmentOf(fmt.Sprintf("%032x", i+1), "資料.pdf", pdfData, false))
 	}
-	if _, err := os.Stat(filepath.Join(env.attachmentDir, attID+".pdf")); !os.IsNotExist(err) {
-		t.Errorf("pruned file remains: %v", err)
+	expectSyncStatus(t, env.call(editor, req(full...)), http.StatusUnprocessableEntity)
+
+	// PC で消した資料は、記録とファイルを消し、消した印を残す。ほかの記事の資料・公開サーバーに無い資料は、消さず、印も付けない。
+	const unknownID = "ffffffffffffffffffffffffffffffff"
+	file := filepath.Join(env.attachmentDir, attID+".pdf")
+	other := publishedArticle(t, env.testEnv, "別の記事", "another")
+	for _, id := range []string{other, articleID} {
+		rec = env.call(editor, SyncRequest{Action: SyncActionSyncAttachments, ArticleID: id, RemovedAttachments: []string{attID, unknownID}})
+		expectSyncStatus(t, rec, http.StatusOK)
+		want := []string{}
+		if id == articleID {
+			want = []string{attID}
+		}
+		_, statErr := os.Stat(file)
+		rows, marks := env.countRows(`SELECT COUNT(*) FROM attachments WHERE id = ?`, attID), env.countRows(`SELECT COUNT(*) FROM deleted_attachments`)
+		if out := decodeSync[SyncAttachmentsResponse](t, rec); !slices.Equal(out.Removed, want) || rows != 1-len(want) || marks != len(want) || (statErr == nil) != (rows == 1) {
+			t.Fatalf("remove from %s: removed = %q, rows = %d, marks = %d, file: %v; want removed %q", id, out.Removed, rows, marks, statErr, want)
+		}
 	}
+
+	// 消した資料は、まだ知らない PC が中身を付けて送っても、ファイルごと登録し直さず、消したことを返す。上限いっぱいのほかの資料は受け付ける。
+	rec = env.call(editor, req(append(slices.Clone(full[1:]), syncAttachmentOf(attID, "研究 資料.pdf", pdfData, true))...))
+	expectSyncStatus(t, rec, http.StatusOK)
+	if out := decodeSync[SyncAttachmentsResponse](t, rec); !slices.Equal(out.Removed, []string{attID}) || len(out.Saved) != 0 || len(out.Missing) != len(full)-1 {
+		t.Errorf("sending a deleted attachment = %+v, want it refused as removed", out)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) || env.countRows(`SELECT COUNT(*) FROM attachments WHERE id = ?`, attID) != 0 {
+		t.Errorf("the deleted attachment came back: %v", err)
+	}
+	for id, want := range map[string][]string{articleID: {attID}, other: {}} {
+		rec = env.call(editor, SyncRequest{Action: SyncActionFetchAttachments, ArticleID: id})
+		expectSyncStatus(t, rec, http.StatusOK)
+		if out := decodeSync[SyncAttachmentListResponse](t, rec); !slices.Equal(out.Removed, want) || len(out.Attachments) != 0 {
+			t.Errorf("fetch %s = %+v, want removed %q", id, out, want)
+		}
+	}
+}
+
+// ファイルを用意する間に消された資料は、記録を書かず、置いたファイルも消す。
+func TestSyncAttachmentDeletedWhileSaving(t *testing.T) {
+	t.Parallel()
+	env := newSyncEnv(t)
+	id := publishedArticle(t, env.testEnv, "記事", "racing")
+	const attID = "0123456789abcdef0123456789abcdef"
+	f, err := env.server.checkSyncAttachment(syncAttachmentOf(attID, "資料.pdf", pdfData, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := env.server.storeSyncAttachmentFile(f); err != nil || !ok {
+		t.Fatalf("store = %t, %v", ok, err)
+	}
+	if _, err := env.db.Exec(`INSERT INTO deleted_attachments (article_id, attachment_id) VALUES (?, ?)`, id, attID); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := env.server.saveSyncAttachmentRow(t.Context(), id, chief.ID, f); err != nil || saved {
+		t.Errorf("save = %t, %v; want refused", saved, err)
+	}
+	expectFiles(t, "after saving", env.testEnv, id)
 }
 
 // 送られた添付資料は、管理画面での添付と同じく検査する（形式・中身・大きさ・ID）。記事が無い・権限が無いときは断る。
@@ -220,5 +278,57 @@ func TestRemotePublishAttachmentsRefused(t *testing.T) {
 	expectFlash(t, loc, "remote_published_attachments_failed")
 	env.remote.mustGetArticle(id)
 	page := ed.get(loc)
-	expectContains(t, page.Body, `data-flash="記事を公開し、公開サーバーへ反映しましたが、添付ファイル（PDF など）を送れませんでした`)
+	expectContains(t, page.Body, `data-flash="記事は公開サーバーに届きましたが、添付ファイル（PDF など）を送れませんでした`)
+}
+
+// 記事に資料を足して送っても・消して送っても、ほかの PC や AI アプリが公開サーバーに足した、この PC がまだ知らない資料は消えない。
+// 公開サーバーから消えるのは、この PC が消した資料だけ。
+func TestSendingKeepsAttachmentsAddedElsewhere(t *testing.T) {
+	t.Parallel()
+	e, adm := newCategoryEnv(t)
+	id := savePCArticle(t, e, adm, "", "資料のある記事", "with-files", "uncategorized", "publish")
+	send := func() {
+		t.Helper()
+		out, err := e.local.server.sendTrackedRemoteArticle(t.Context(), e.local.server.loadRemoteConfig(), e.local.mustGetArticle(id), remoteSendOptions{}, t.Logf)
+		if err != nil || out.AttachmentsErr != nil {
+			t.Fatal(err, out.AttachmentsErr)
+		}
+	}
+	onServer := func(step string, want ...string) {
+		t.Helper()
+		var got []string
+		if err := e.remote.db.Select(&got, `SELECT id FROM attachments WHERE article_id = ? ORDER BY id`, id); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Sort(want); !slices.Equal(got, want) {
+			t.Fatalf("%s: attachments on the public server = %v, want %v", step, got, want)
+		}
+	}
+	first := adm.mustAttach(id, "この PC の資料.pdf", pdfData)
+	send()
+	other := e.remote.loggedIn(admin).mustAttach(id, "ほかで足した資料.pdf", pdfData)
+	onServer("before", first.ID, other.ID)
+
+	second := adm.mustAttach(id, "後から足した資料.pdf", pdfData)
+	send()
+	onServer("added on the PC", first.ID, second.ID, other.ID)
+	expectStatus(t, adm.request(http.MethodDelete, "/admin/articles/"+id+"/attachments/"+first.ID, nil, nil), http.StatusNoContent)
+	send()
+	onServer("removed on the PC", second.ID, other.ID)
+	// 記事を取り込むと、ほかで足した資料も届く。この PC で消した資料は戻らない。
+	if _, err := e.local.server.SyncAttachmentsFromRemote(t.Context(), e.local.server.loadRemoteConfig(), id, admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	var here []string
+	if err := e.local.db.Select(&here, `SELECT id FROM attachments WHERE article_id = ? ORDER BY id`, id); err != nil {
+		t.Fatal(err)
+	}
+	if want := slices.Sorted(slices.Values([]string{second.ID, other.ID})); !slices.Equal(here, want) {
+		t.Errorf("attachments on the PC = %v, want %v", here, want)
+	}
+	// 届いた資料をこの PC で消すと、公開サーバーからも消える。
+	expectStatus(t, adm.request(http.MethodDelete, "/admin/articles/"+id+"/attachments/"+other.ID, nil, nil), http.StatusNoContent)
+	send()
+	onServer("removed the file added elsewhere", second.ID)
+	expectUnsent(t, "all sent", adm, 0)
 }

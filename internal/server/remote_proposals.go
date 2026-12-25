@@ -127,7 +127,7 @@ func (s *Server) remoteProposalFailure(c echo.Context, id string, err error) err
 	var re *remoteError
 	isRemote := errors.As(err, &re)
 	switch {
-	case isRemote && re.Status == http.StatusConflict && re.Code == SyncCheckedOutCode:
+	case isRemote && remoteEditing(re.Code):
 		return c.Redirect(http.StatusSeeOther, manuscriptProposalURL(id)+"?flash="+flashRemoteProposalCheckedOut)
 	case isRemote && re.Status == http.StatusConflict:
 		return c.Redirect(http.StatusSeeOther, manuscriptProposalURL(id)+"?flash="+flashRemoteProposalStale)
@@ -234,7 +234,7 @@ func (s *Server) checkSynced(ctx context.Context, a *article.Article) error {
 	if err != nil {
 		return err
 	}
-	if a.RemoteFingerprint == "" || wire.fingerprint() != a.RemoteFingerprint {
+	if contentUnsent(wire.fingerprint(), a.RemoteFingerprint) {
 		return errLocalUnsent
 	}
 	return nil

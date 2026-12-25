@@ -45,11 +45,19 @@ type settingsPushResult struct {
 	NotSent bool `json:"not_sent,omitempty"`
 	// OutcomeUnknown は送った後に応答を確かめられず、反映されたかどうか分からないか。
 	OutcomeUnknown bool `json:"outcome_unknown,omitempty"`
+	// Sending は、続けて裏で送っている記事の進み具合（送っていなければ nil。remote_send.go）。
+	Sending *remoteSendView `json:"sending,omitempty"`
+	// refused は、記事を送っても同じく断られる・つながらない失敗か（remoteRefusesAll）。
+	refused bool
 }
 
 // handleRemoteSettingsPush は、この PC で変えたもの（設定・カテゴリ、フォトギャラリーの画像、公開サーバーに届いていない記事）のうち、
 // いまの利用者がいまの招待で送れるもの（remoteSender）を公開サーバーへ反映する。choices（JSON の settingsPushChoice の配列）は重なりの
 // 画面で選んだ結果。重なりがあれば 409 と一覧を返し、画像と記事も送らずに選ばれるのを待つ。
+//
+// 記事は、利用者がボタンを押したとき（articles=1）だけ、まだ送っていないものも含めて送る。数が多いと時間がかかるため、裏で送り
+// （startRemoteSend）、進み具合は GET で返す。保存した直後の自動の反映では、送るのに失敗した記事だけを、この要求の中で送り直す
+// （利用者が送ると決めていない記事を、設定の保存で読者に見せない）。
 //
 // 送る前に失敗したときは何も送らずに伝え、送った後に失敗したときは、何も変わっていないか、反映されたかどうか分からないかを伝える
 // （もう一度押しても、同じ変更を送るだけ）。
@@ -79,8 +87,15 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	sender := s.remoteSenderFor(currentUser(c), cfg)
+	pressed := c.FormValue("articles") == "1"
+	articles := func() map[string]remoteDirtyArticle {
+		if pressed {
+			return s.pendingRemoteArticles(ctx, sender)
+		}
+		return sender.articles(s.activeRemoteDirtyArticles())
+	}
 	kinds, unchecked := s.unsentKinds(ctx)
-	items := sender.articles(s.activeRemoteDirtyArticles())
+	items := articles()
 	result := &settingsPushResult{status: http.StatusOK}
 	if unchecked || len(sender.kinds(kinds)) > 0 || len(items) == 0 {
 		result, err = s.pushRemoteChanges(c, cfg, sender, choices)
@@ -94,17 +109,40 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	}
 	if len(result.Conflicts) == 0 {
 		// カテゴリの反映で、送り直しを待つ記事の照合の基準が進んでいることがある（advanceRemoteBaselines）。
-		s.retryRemoteDirtyArticles(c, cfg, sender.articles(s.activeRemoteDirtyArticles()))
+		if items = articles(); pressed && !result.refused {
+			if err := s.sendPressedArticles(c, cfg, items); err != nil {
+				return err
+			}
+		} else if !pressed {
+			s.retryRemoteDirtyArticles(c, cfg, items)
+		}
 	}
 	kinds, _ = s.unsentKinds(ctx)
 	result.DirtySettings = sender.kinds(kinds)
-	result.DirtyArticles = summarizeRemoteDirtyArticles(lang, sender.articles(s.activeRemoteDirtyArticles()))
-	if n := result.DirtyArticles.Count; n > 0 && len(items) > 0 && len(result.Conflicts) == 0 {
+	result.Sending = s.seeRemoteSend(lang, true) // 残りを数える前に読む（数えている間に届いた記事を、残っていると言わない）。
+	result.DirtyArticles = summarizeRemoteDirtyArticles(lang, s.pendingRemoteArticles(ctx, sender))
+	if n := result.DirtyArticles.Failed; n > 0 && len(items) > 0 && len(result.Conflicts) == 0 && result.Sending == nil {
 		result.Message = joinPushNote(lang, result.Message, i18n.Translate(lang, "remote_dirty_articles_pending", n))
 	} else if result.Message == "" {
 		result.Message = i18n.Translate(lang, "remote_push_done")
 	}
 	return c.JSON(result.status, result)
+}
+
+// sendPressedArticles は、ボタンを押したときに未反映の記事 items を送る。公開中・予約中の記事は裏で送り始め、それ以外の操作（取り下げ・
+// ゴミ箱など）は先にこの要求の中で送り直す。
+func (s *Server) sendPressedArticles(c echo.Context, cfg remoteConfig, items map[string]remoteDirtyArticle) error {
+	ids, err := s.articlesToSend(c.Request().Context(), items)
+	if err != nil {
+		return err
+	}
+	others := maps.Clone(items)
+	maps.DeleteFunc(others, func(id string, _ remoteDirtyArticle) bool { return slices.Contains(ids, id) })
+	s.retryRemoteDirtyArticles(c, cfg, others)
+	if len(ids) > 0 {
+		s.startRemoteSend(cfg, ids)
+	}
+	return nil
 }
 
 // pushRemoteChanges は、この PC で変えた設定・カテゴリと画像の説明のうち sender で送れるものを1回の要求で反映し、ギャラリーに要る画像の
@@ -191,6 +229,7 @@ func (s *Server) pushRemoteSettings(c echo.Context, cfg remoteConfig, pending re
 			fail.Message = joinPushNote(lang, i18n.Translate(lang, "remote_push_theme_too_large", themeLabel),
 				i18n.Translate(lang, "remote_push_rejected"))
 		}
+		fail.refused = remoteRefusesAll(err)
 		return fail, nil
 	}
 	if out.Action != SyncActionSyncSettings || out.State == nil {
@@ -236,7 +275,7 @@ func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, done *setti
 	if err := http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(remoteMediaPushDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		c.Logger().Warnf("remote settings push: extend write deadline: %v", err)
 	}
-	_, err = s.pushRemoteMedia(ctx, cfg, tags, 0, nil)
+	_, err = s.pushRemoteMedia(ctx, cfg, tags, 0)
 	if err == nil {
 		return done, nil
 	}
@@ -253,6 +292,7 @@ func (s *Server) pushRemoteGallery(c echo.Context, cfg remoteConfig, done *setti
 		done.RemoteStatus = re.Status
 	}
 	done.status, done.Message = http.StatusBadGateway, i18n.Translate(lang, "remote_push_gallery_failed", reason)
+	done.refused = remoteRefusesAll(err)
 	return done, nil
 }
 

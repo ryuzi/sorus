@@ -34,11 +34,11 @@ import (
 
 // resetRemoteCategories は記録を、公開サーバーにつないだばかりの状態に戻す。どの公開サーバーにも初めからある未分類
 // （ensureDefaultCategory）だけを、公開サーバーにあるものとする。connected が false（接続をやめた）なら空にする。
-func resetRemoteCategories(q sqlx.Execer, connected bool) error {
-	if _, err := q.Exec(`DELETE FROM remote_categories`); err != nil || !connected {
+func resetRemoteCategories(ctx context.Context, q sqlx.ExecerContext, connected bool) error {
+	if _, err := q.ExecContext(ctx, `DELETE FROM remote_categories`); err != nil || !connected {
 		return err
 	}
-	_, err := q.Exec(`INSERT INTO remote_categories (`+categoryColumns+`)
+	_, err := q.ExecContext(ctx, `INSERT INTO remote_categories (`+categoryColumns+`)
 		SELECT uid, 'uncategorized', '未分類', '', 'Uncategorized', '' FROM categories WHERE uid = ?`, defaultCategoryUID)
 	return err
 }

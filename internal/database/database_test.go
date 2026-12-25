@@ -15,7 +15,7 @@ import (
 )
 
 var expectedTables = []string{"users", "sessions", "categories", "articles", "media", "redirects",
-	"article_revisions", "article_comments", "attachments", "media_tombstones"}
+	"article_revisions", "article_comments", "attachments", "media_tombstones", "deleted_attachments"}
 
 var expectedIndexes = map[string]string{
 	"idx_sessions_user_id":                  "sessions",
@@ -250,13 +250,15 @@ func TestMigrateCreatesColumns(t *testing.T) {
 			"scheduled_at", "doi", "journal_name", "conference_name", "co_authors", "kind",
 			"lang", "translation_group_id", "source_article_id", "is_outdated",
 			"remote_updated_at", "checked_out_by", "checked_out_at", "checked_out_client",
-			"parent_id", "sort_order", "remote_fingerprint", "version", "last_edited_by", "remote_author_id"},
+			"parent_id", "sort_order", "remote_fingerprint", "version", "last_edited_by", "remote_author_id",
+			"remote_mirror"},
 		"media": {"id", "filename", "path_original", "path_large", "path_medium", "path_small",
 			"width", "height", "mime_type", "uploaded_by", "created_at",
 			"alt", "caption", "ai_tags", "taken_at"},
-		"media_tombstones": {"media_id", "deleted_at", "remote_deleted_at"},
-		"remote_media":     {"media_id", "alt", "caption", "ai_tags", "on_server"},
-		"redirects":        {"id", "old_path", "new_path", "status_code", "created_at"},
+		"media_tombstones":    {"media_id", "deleted_at", "remote_deleted_at"},
+		"remote_media":        {"media_id", "alt", "caption", "ai_tags", "on_server"},
+		"deleted_attachments": {"article_id", "attachment_id"},
+		"redirects":           {"id", "old_path", "new_path", "status_code", "created_at"},
 		"article_revisions": {"id", "article_id", "revision_num", "title", "content_markdown",
 			"author_id", "comment", "created_at"},
 		"article_comments": {"id", "article_id", "user_id", "content", "created_at"},

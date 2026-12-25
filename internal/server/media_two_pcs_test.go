@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"sorus/internal/article"
 	"sorus/internal/auth"
 )
 
@@ -179,7 +180,7 @@ func TestMediaDeletedOnOtherPCStaysDeleted(t *testing.T) {
 	gone("push of a change")
 	expectPCMedia(t, p.b, p.gate, "B の正門", "", "学校")
 
-	// 知った後に変えても、ほかのものを反映・公開しても、一括同期をしても同じ。
+	// 知った後に変えても、ほかのものを反映・公開しても同じ。
 	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の新しい正門"}})
 	gone("change after the deletion is known")
 	pushToServer(t, p.admB)
@@ -188,11 +189,11 @@ func TestMediaDeletedOnOtherPCStaysDeleted(t *testing.T) {
 	form.Set("content_markdown", ":::gallery tag=\"学校\"\n:::\n")
 	expectFlash(t, expectRedirect(t, p.admB.postForm("/admin/articles/new", form), "/admin/articles/"), "remote_published")
 	gone("publish")
-	expectStatus(t, p.admB.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	if st := waitRemoteBulk(t, p.admB); st.Outcome != remoteBulkOK {
-		t.Errorf("bulk sync = %+v", st)
-	}
-	gone("bulk sync")
+	seedArticle(t, p.b.local.db, article.Article{Title: "取り込んだ記事", Slug: "imported", ContentMarkdown: ":::gallery tag=\"学校\"\n:::\n",
+		Status: article.StatusPublished, AuthorID: chief.ID, PublishedAt: ago(time.Hour)})
+	expectUnsent(t, "imported", p.admB, 1)
+	sendUnsent(t, p.admB)
+	gone("sending an unsent article")
 
 	// つなぎ直して、消したことを忘れた PC から反映しても戻らない。
 	s := p.b.local.server
@@ -456,34 +457,22 @@ func TestMediaOnServerIsNotDeletableWithoutAdminInvite(t *testing.T) {
 	}
 }
 
-// 記事の公開と一括同期は、ギャラリーの画像のうち公開サーバーに無いものだけを送る。説明の変更は送らず、「公開サーバーへ反映する」まで未反映の
+// 記事の公開は、ギャラリーの画像のうち公開サーバーに無いものだけを送る。説明の変更は送らず、「公開サーバーへ反映する」まで未反映の
 // まま残す。
 func TestPublishingSendsOnlyMissingPictures(t *testing.T) {
 	t.Parallel()
 	p := newGalleryPCs(t, auth.RoleAdmin)
 	editMedia(t, p.b, p.admB, p.gate, url.Values{"alt": {"B の正門"}})
-	send := map[string]func(){
-		"publish": func() {
-			form := articleFormFor("学校の写真", "school", "publish")
-			form.Set("content_markdown", ":::gallery tag=\"学校\"\n:::\n")
-			expectFlash(t, expectRedirect(t, p.admB.postForm("/admin/articles/new", form), "/admin/articles/"), "remote_published")
-		},
-		"bulk sync": func() {
-			expectStatus(t, p.admB.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-			if st := waitRemoteBulk(t, p.admB); st.Outcome != remoteBulkOK {
-				t.Errorf("bulk sync = %+v", st)
-			}
-		},
-	}
-	for _, step := range []string{"publish", "bulk sync"} {
-		added := p.admB.mustUpload(step+".png", step, "").ID
-		expectStatus(t, bulkTags(t, p.admB, `{"media_ids":["`+added+`"],"add_tags":["学校"]}`), http.StatusOK)
-		send[step]()
-		expectServerMedia(t, p.a, added, step, "", "学校")
-		expectServerMedia(t, p.a, p.gate, "正門", "", "学校")
-		expectPendingMedia(t, p.b, p.gate)
-		expectDirty(t, p.b, "media")
-	}
+	added := p.admB.mustUpload("added.png", "足した写真", "").ID
+	expectStatus(t, bulkTags(t, p.admB, `{"media_ids":["`+added+`"],"add_tags":["学校"]}`), http.StatusOK)
+	form := articleFormFor("学校の写真", "school", "publish")
+	form.Set("content_markdown", ":::gallery tag=\"学校\"\n:::\n")
+	expectFlash(t, expectRedirect(t, p.admB.postForm("/admin/articles/new", form), "/admin/articles/"), "remote_published")
+	expectServerMedia(t, p.a, added, "足した写真", "", "学校")
+	expectServerMedia(t, p.a, p.gate, "正門", "", "学校")
+	expectPendingMedia(t, p.b, p.gate)
+	expectDirty(t, p.b, "media")
+
 	pushToServer(t, p.admB)
 	expectServerMedia(t, p.a, p.gate, "B の正門", "", "学校")
 	expectDirty(t, p.b, "")

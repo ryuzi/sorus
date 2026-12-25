@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -241,65 +240,24 @@ func TestSyncResultsFollowPCLanguage(t *testing.T) {
 		}
 	})
 
-	t.Run("bulk status failures speak PC language", func(t *testing.T) {
-		e := newPCUXEnv(t, "佐藤", auth.RoleAdmin)
-		en := e.local.loggedIn(admin)
-		en.useEnglish()
-		// standby: static method active
-		res := en.postJSON("/admin/remote/bulk-sync", nil, nil)
-		if res.StatusCode != http.StatusConflict && res.StatusCode != http.StatusAccepted {
-			t.Fatalf("bulk start: status %d", res.StatusCode)
-		}
-		if res.StatusCode == http.StatusConflict {
-			code, msg := pcCode(t, res)
-			if code == "" || msg == "" {
-				t.Errorf("bulk standby: code=%q msg=%q", code, msg)
+	t.Run("results of sending articles speak PC language", func(t *testing.T) {
+		for _, p := range []remoteSendProgress{
+			{running: true, total: 3, done: 1, waiting: 30},
+			{outcome: remoteSendDone, total: 3, done: 3, sent: 3},
+			{outcome: remoteSendDone, total: 3, done: 3, sent: 1},
+			{outcome: remoteSendStopped, total: 3, done: 1, sent: 1},
+			{outcome: remoteSendStopped, total: 3, done: 1, stopCode: "forbidden", stopStatus: http.StatusForbidden},
+			{outcome: remoteSendStopped, total: 3, done: 1, stopCode: "server_changed"},
+		} {
+			ja, en := p.view("ja"), p.view("en")
+			if text := ja.Text + ja.Message; japaneseIn(text) == "" {
+				t.Errorf("Japanese text of %+v = %q", p, text)
 			}
-			expectNoJapanese(t, "English bulk standby", msg)
-		}
-		_ = strings.Contains
-	})
-
-	t.Run("bulk failure codes render in PC language", func(t *testing.T) {
-		newBulk := func() remoteBulkStatus {
-			return remoteBulkStatus{
-				Running: false, Started: true, Total: 3, Done: 3,
-				Failures: []remoteBulkFailure{
-					{Kind: "article", ID: "a1", Title: "記事1", Code: "unauthorized", RemoteStatus: 401},
-					{Kind: "article", ID: "a2", Title: "記事2", Code: "server_error", RemoteStatus: 500},
-					{Kind: "conflict", ID: "a3", Title: "記事3", Code: "conflict", RemoteStatus: 409},
-				},
-				Outcome: "partial",
+			if text := en.Text + en.Message; text == "" {
+				t.Errorf("no English text of %+v", p)
+			} else {
+				expectNoJapanese(t, "English text", text)
 			}
-		}
-		st := newBulk()
-		ja := translateBulkStatus("ja", st)
-		for i, f := range ja.Failures {
-			if f.Code == "" || f.Message == "" {
-				t.Errorf("JA failure %d: code=%q message=%q", i, f.Code, f.Message)
-			}
-			if japaneseIn(f.Message) == "" {
-				t.Errorf("JA failure %d has no Japanese: %q", i, f.Message)
-			}
-		}
-		en := translateBulkStatus("en", newBulk())
-		for i, f := range en.Failures {
-			if f.Code == "" || f.Message == "" {
-				t.Errorf("EN failure %d: code=%q message=%q", i, f.Code, f.Message)
-			}
-			expectNoJapanese(t, "EN bulk failure", f.Message)
-		}
-		if ja.Failures[0].Message == en.Failures[0].Message {
-			t.Errorf("bulk failure message not translated: %q", en.Failures[0].Message)
-		}
-		stopped := remoteBulkStatus{Outcome: "stopped", StopCode: "forbidden"}
-		if got := translateBulkStatus("ja", stopped).StopReason; japaneseIn(got) == "" {
-			t.Errorf("JA stop reason has no Japanese: %q", got)
-		}
-		if got := translateBulkStatus("en", stopped).StopReason; got == "" {
-			t.Error("EN stop reason is empty")
-		} else {
-			expectNoJapanese(t, "EN bulk stop reason", got)
 		}
 	})
 

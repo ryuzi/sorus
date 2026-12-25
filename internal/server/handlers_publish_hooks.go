@@ -540,7 +540,7 @@ func (s *Server) liveSiteServesReaders() bool {
 
 // scheduleSiteChangedHook は、この sorus が読者に見せているサイトの内容が変わったとき（公開・更新・取り下げ・予約時刻の到来・
 // サイト構成の変更）に呼ぶ。「公開したら知らせる URL」があれば、publishDebounce だけ待ってまとめてから1回知らせる
-// （一括同期のように続けて変わっても1回にする）。待っている間にもう一度呼ばれたら、そこから待ち直す。静的サイトへ反映している
+// （まとめて送ったときのように続けて変わっても1回にする）。待っている間にもう一度呼ばれたら、そこから待ち直す。静的サイトへ反映している
 // ときは反映のあとに知らせ（notifyAfterReflect）、デスクトップモード・公開サーバーへ送っている PC では何もしない。
 func (s *Server) scheduleSiteChangedHook() {
 	if !s.liveSiteServesReaders() || s.getSetting(settingDeployHookURL, "") == "" {

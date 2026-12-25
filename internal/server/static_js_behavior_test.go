@@ -406,7 +406,7 @@ async function settingsConflictScenario() {
   for (const [settings, retryable, shown] of [[[], false, false], [[], true, true], [["media"], false, true]]) {
     p = conflictPage();
     await p.push({ ok: true, status: 200, data: { message: "反映しました", dirty_settings: settings,
-      dirty_articles: { count: 1, text: "1 件の記事", reason: "", href: "/admin", articles: { a: { retryable, conflict: !retryable } } } } });
+      dirty_articles: { count: 1, retryable, text: "1 件の記事", href: "/admin", articles: { a: { reason: "", choice: retryable ? "" : "version" } } } } });
     assert.strictEqual(!p.button.hidden, shown, "unsent settings " + settings + ", retryable article " + retryable);
     assert.ok(!p.byID("remote-dirty-articles").hidden);
   }
@@ -502,18 +502,22 @@ async function reflectErrorsScenario() {
   const reflectSubmit = listeners.submit.slice(before);
   ctx.sorus.postJSON = () => replies.shift();
   const answer = (ok, message) => Promise.resolve({ ok, status: ok ? 200 : 502, data: { message } });
+  const result = byID["remote-push-result"];
   const shown = () => container.children.filter((c) => !c.classList.contains("is-hidden")).map((c) => c.children[0].textContent);
   const push = async (reply) => { replies.push(reply); button.listeners.click.forEach((fn) => fn()); await tick(); };
 
-  // 反映と関係の無い赤い通知は、押し直しても残す。
+  // 反映と関係の無い赤い通知は、押し直しても残す。ボタンの結果は、ボタンのあるバナーにだけ出し、読み上げる。
   ctx.cmsToast("画像を送れませんでした", "error");
+  ctx.cmsToast("前の反映の失敗", "reflect-error");
   await push(answer(false, "接続できませんでした"));
-  assert.deepStrictEqual(shown(), ["画像を送れませんでした", "接続できませんでした"]);
-  // 前の失敗の通知は、結果を待たずに、押し直した時点で消す。
+  assert.deepStrictEqual([shown(), result.textContent], [["画像を送れませんでした"], "接続できませんでした"]);
+  assert.strictEqual(result.getAttribute("role"), "alert");
+  // 前の失敗は、結果を待たずに、押し直した時点で消す。
   await push(new Promise(() => {}));
-  assert.deepStrictEqual(shown(), ["画像を送れませんでした"]);
+  assert.deepStrictEqual([shown(), result.textContent], [["画像を送れませんでした"], ""]);
   await push(answer(true, "反映しました"));
-  assert.deepStrictEqual(shown(), ["画像を送れませんでした", "反映しました"]);
+  assert.deepStrictEqual([shown(), result.textContent], [["画像を送れませんでした"], "反映しました"]);
+  assert.strictEqual(result.getAttribute("role"), "status");
 
   // 公開先の「サイトに反映」も同じ。
   const submit = async (reply) => {
@@ -525,6 +529,100 @@ async function reflectErrorsScenario() {
   assert.ok(shown().includes("始められませんでした"));
   await submit(new Promise(() => {}));
   assert.ok(!shown().includes("始められませんでした"));
+}
+
+// ---- remote_sync.js: 裏で続く記事の送信 ----
+// 送っている間は進み具合を読み続け、送り終えたら結果をバナーにだけ出す。断られたら（送れる人でなくなった）、読むのをやめる。
+async function followSendScenario() {
+  const progress = { ok: true, status: 200, data: { running: true, percent: 50, text: "1 / 2 件", failed: false } };
+  const open = async (replies, scheduleHidden = true) => {
+    const byID = {}, toasts = [];
+    ["remote-dirty-banner", "remote-push-settings", "remote-push-result", "remote-dirty-articles", "remote-send", "remote-send-text", "remote-article-warning", "schedule-banner"].forEach((id) => { byID[id] = new El("div"); });
+    const link = new El("a"), bar = new El("div"), reason = new El("p");
+    byID["remote-dirty-articles"].querySelector = () => link;
+    // 予約した記事の編集画面。scheduleHidden は、届いていないため「自動で公開されます」を隠して開いたか。
+    const warning = byID["remote-article-warning"];
+    warning.setAttribute("data-remote-article-warning", "a1");
+    warning.querySelector = () => reason;
+    warning.querySelectorAll = () => [];
+    byID["schedule-banner"].hidden = scheduleHidden;
+    bar.style = {}; bar.parentNode = new El("div");
+    byID["remote-send-bar"] = bar;
+    byID["remote-send"].hasAttribute = () => false;
+    let reads = 0;
+    const ctx = newContext({
+      document: { getElementById: (id) => byID[id] || null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} },
+      location: { pathname: "/admin" }, cmsClearReflectErrors() {}, setTimeout: (fn, wait) => { if (reads < replies.length) setTimeout(fn, 0); return wait; },
+      sorus: { el: () => new El("span"), fmtDate: String, toast: (m) => toasts.push(m), remoteDirty: { add() {}, clear() {} },
+        postJSON: () => Promise.resolve({ ok: true, status: 200, data: { message: "", dirty_settings: [], sending: progress.data } }),
+        requestJSON: () => Promise.resolve(replies[reads++]) },
+    });
+    load(ctx, "remote_sync.js");
+    byID["remote-push-settings"].listeners.click.forEach((fn) => fn());
+    await tick();
+    return { byID, toasts, reads: () => reads };
+  };
+  const done = { ok: true, status: 200, data: { running: false, percent: 100, failed: false, message: "2 件を反映しました", dirty_articles: noArticles } };
+  let p = await open([progress, done]);
+  assert.deepStrictEqual([p.reads(), p.toasts, p.byID["remote-push-result"].textContent], [2, [], "2 件を反映しました"]);
+  assert.ok(p.byID["remote-send"].hidden && p.byID["remote-push-settings"].hidden && !p.byID["remote-dirty-banner"].hidden);
+  // 届いたのは、予約の取り消し・ゴミ箱への移動かもしれない。隠して開いた「自動で公開されます」は、開き直すまで出さない。
+  assert.ok(p.byID["remote-article-warning"].hidden && p.byID["schedule-banner"].hidden, "what arrived may have cancelled the schedule");
+  p = await open([progress, done], false);
+  assert.ok(!p.byID["schedule-banner"].hidden, "the schedule had already arrived");
+
+  const refused = { count: 1, retryable: true, text: "1 件が未反映", href: "/admin", articles: { a1: { reason: "編集中のため送れませんでした", choice: "" } } };
+  p = await open([progress, { ok: true, status: 200, data: { running: false, percent: 100, failed: true, message: "反映できませんでした", dirty_articles: refused } }], false);
+  assert.ok(!p.byID["remote-article-warning"].hidden && p.byID["schedule-banner"].hidden, "the schedule has not arrived");
+
+  p = await open([progress, { ok: false, status: 403, data: { message: "送れません" } }, progress]);
+  assert.strictEqual(p.reads(), 2, "it must stop asking after it was refused");
+  assert.ok(p.byID["remote-send"].hidden && !p.byID["remote-push-settings"].disabled);
+}
+
+// ---- remote_sync.js: 公開サーバーとの違いを確認する ----
+// ボタンは、公開サーバーの内容を読んで違いの画面を開くだけで、記事を送らない（送るのは、違いの画面で上書きを選んだとき）。
+// 公開サーバーに記事が無いと分かったら、編集画面を開き直す（開くと、もう一度公開するか・公開をやめるかを選べる）。
+async function reviewDifferenceScenario() {
+  const conflict = { ok: false, status: 409, data: { code: "conflict", message: "変わっています", rows: [] } };
+  const missing = { ok: false, status: 404, data: { code: "article_not_found", message: "ありません" } };
+  const open = async (action, replies) => {
+    const review = new El("button"), modal = new El("dialog"), parts = {}, asked = [], reopened = [];
+    review.setAttribute("data-remote-review", "a1");
+    review.setAttribute("data-remote-review-action", action);
+    modal.querySelector = (sel) => (parts[sel] = parts[sel] || Object.assign(new El("button"), { cloneNode() { return this; }, replaceWith() {}, classList: { toggle() {} } }));
+    modal.showModal = () => { modal.open = true; };
+    const ctx = newContext({
+      document: { getElementById: (id) => (id === "remote-conflict-modal" ? modal : null), querySelectorAll: () => [], addEventListener() {},
+        querySelector: (sel) => (sel === "[data-remote-review]" ? review : null) },
+      location: { pathname: "/admin/articles/a1/edit" }, cmsClearReflectErrors() {},
+      sorusConfirm: () => Promise.resolve(true),
+      sorus: { el: () => new El("span"), fmtDate: String, toast: (m) => assert.fail(m), remoteDirty: { add() {}, clear() {} }, diffTable() {},
+        reopenWith: (message, kind) => reopened.push([message, kind]),
+        postJSON: (url) => { asked.push(url); return Promise.resolve(replies.shift()); } },
+    });
+    load(ctx, "remote_sync.js");
+    review.listeners.click.forEach((fn) => fn());
+    await tick();
+    return { review, modal, parts, asked, reopened, press: async (sel) => { parts[sel].listeners.click.forEach((fn) => fn()); await tick(); } };
+  };
+  const pull = "/admin/remote/pending/a1/pull-latest";
+  for (const action of ["publish", "review-takedown"]) {
+    const p = await open(action, [conflict]);
+    assert.deepStrictEqual(p.asked, [pull], "it must only read the publish server");
+    assert.ok(p.modal.open && !p.review.disabled);
+    assert.strictEqual(!!p.parts["[data-remote-conflict-overwrite]"].hidden, action !== "publish");
+    assert.deepStrictEqual(p.reopened, []);
+  }
+  let p = await open("publish", [missing]);
+  assert.ok(!p.modal.open);
+  assert.deepStrictEqual(p.reopened, [["ありません", "error"]], "the article is gone: the editor must offer the other choices");
+  for (const [sel, url] of [["[data-remote-conflict-pull]", pull], ["[data-remote-conflict-overwrite]", "/admin/remote/articles/a1/publish"]]) {
+    p = await open("publish", [conflict, missing]);
+    await p.press(sel);
+    assert.deepStrictEqual(p.asked, [pull, url]);
+    assert.deepStrictEqual(p.reopened, [["ありません", "error"]], sel + ": the article was removed while the difference was shown");
+  }
 }
 
 // ---- admin.js: モーダルを開いている間の通知 ----
@@ -676,7 +774,7 @@ function savedScreen({ flash = "設定を保存しました", key = "remote_send
     shown: () => container.children.filter((c) => !c.classList.contains("is-hidden")).map((c) => c.children[0].textContent),
   });
 }
-const noArticles = { count: 0, text: "", href: "", reason: "", articles: {} };
+const noArticles = { count: 0, failed: 0, retryable: false, text: "", href: "", articles: {} };
 const sentAll = { ok: true, status: 200, data: { message: "公開サーバーへ反映しました", dirty_settings: [], dirty_articles: noArticles } };
 const failed = { ok: false, status: 502, data: { message: "接続できませんでした", dirty_settings: ["general"], dirty_articles: noArticles } };
 const askedAgain = (...conflicts) => ({ ok: false, status: 409, data: { message: "選ぶ項目が 1 件あります", conflicts, dirty_settings: ["general"], dirty_articles: noArticles } });
@@ -705,17 +803,16 @@ async function autoSendScenario() {
   await s.reply(sentAll);
   assert.deepStrictEqual(s.shown(), ["接続テストの失敗", "公開サーバーへ反映しました"]);
 
-  // 届かなかったら、保存はできたことと一緒に伝え、バナーのボタンで送り直せる。この SORUS につながらないときも同じ。
+  // 届かなかったら、保存はできたことを通知で、届かなかったことをバナーで伝え、バナーのボタンで送り直せる。この SORUS につながらないときも同じ。
   for (const fail of [(s) => s.reply(failed), (s) => s.lose()]) {
     s = savedScreen();
     await s.open();
     await fail(s);
-    assert.strictEqual(s.shown().length, 1);
-    assert.ok(/^設定を保存しました。./.test(s.shown()[0]), s.shown()[0]);
-    assert.ok(!s.banner.hidden && !s.button.hidden && !s.button.disabled && !s.result.hidden && !s.items.hidden);
+    assert.deepStrictEqual(s.shown(), ["設定を保存しました"]);
+    assert.ok(!s.banner.hidden && !s.button.hidden && !s.button.disabled && s.result.textContent && !s.items.hidden);
     s.button.listeners.click.forEach((fn) => fn());
     await s.reply(sentAll);
-    assert.deepStrictEqual([s.sent.length, s.shown()], [2, ["公開サーバーへ反映しました"]]);
+    assert.deepStrictEqual([s.sent.length, s.result.textContent], [2, "公開サーバーへ反映しました"]);
   }
 
   // 重なりは、その場で尋ねる。選べばそのまま届き、バナーは残らない。
@@ -762,7 +859,7 @@ async function autoSendScenario() {
   assert.deepStrictEqual(s.shown(), ["2枚目を保存しました。公開サーバーへ反映しました"]);
 }
 
-const scenarios = { autoSend: autoSendScenario, search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario, reflectErrors: reflectErrorsScenario, toastModal: toastModalScenario };
+const scenarios = { autoSend: autoSendScenario, search: searchScenarios, toc: tocScenario, settingsConflict: settingsConflictScenario, dirtyBanner: dirtyBannerScenario, reopen: reopenScenario, reflectErrors: reflectErrorsScenario, followSend: followSendScenario, reviewDifference: reviewDifferenceScenario, toastModal: toastModalScenario };
 scenarios[scenario]().then(() => console.log("ok " + scenario), (e) => { console.error(e && e.stack || e); process.exit(1); });
 `
 
@@ -830,6 +927,18 @@ func TestStaticJSBehaviorReopenWithMessage(t *testing.T) {
 func TestStaticJSBehaviorReflectErrorsClearOnRetry(t *testing.T) {
 	t.Parallel()
 	runStaticJS(t, "reflectErrors", "")
+}
+
+// 裏で続く記事の送信は、終わるまで進み具合を読み、結果をバナーにだけ出す。
+func TestStaticJSBehaviorFollowSend(t *testing.T) {
+	t.Parallel()
+	runStaticJS(t, "followSend", "")
+}
+
+// 食い違いの「公開サーバーとの違いを確認する」は、違いの画面を開くだけで、記事を送らない。
+func TestStaticJSBehaviorReviewDifference(t *testing.T) {
+	t.Parallel()
+	runStaticJS(t, "reviewDifference", "")
 }
 
 // モーダルを開いている間も、通知は手前に出て押せる。閉じた後も残る。

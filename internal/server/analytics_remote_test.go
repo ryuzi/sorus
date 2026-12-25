@@ -136,6 +136,7 @@ func newAnalyticsRemoteEnvIn(t *testing.T, loc *time.Location, now func() time.T
 	e := &analyticsRemoteEnv{remote: remote, remoteIDs: remoteIDs, counter: newSyncActionCounter(t, remote.server.Handler()),
 		local: local, pc: pc, localIDs: localIDs}
 	e.connect(remote.token("pc-editor", auth.RoleEditor))
+	markCompared(t, &remoteEnv{local: local, remote: remote}) // 記事はもうそろえてある PC にする（要求の数を数える）。
 	return e
 }
 
@@ -268,12 +269,14 @@ func testRemoteAnalyticsCache(t *testing.T, start time.Time) {
 	if got := todayViews(t, e.pc.get("/admin").Body); got != "157" {
 		t.Errorf("after reconnecting: today views = %s, want 157", got)
 	}
-	// 接続を変えた後は、未反映を出す前に、設定と画像も一度だけ確かめ直す。
+	// 接続を変えた後は、未反映を出す前に、設定・画像・公開済みの記事も一度だけ確かめ直す。
+	waitMedia(t, &remoteEnv{local: e.local, remote: e.remote})
 	got := map[string]int{"all": e.counter.total()}
-	for _, action := range []string{SyncActionAnalyticsReport, SyncActionFetchSettings, SyncActionFetchMedia} {
+	for _, action := range []string{SyncActionAnalyticsReport, SyncActionFetchSettings, SyncActionFetchMedia, SyncActionFetchPublished, SyncActionFetchAttachments} {
 		got[action] = e.counter.count(action)
 	}
-	if want := map[string]int{"all": 5, SyncActionAnalyticsReport: 3, SyncActionFetchSettings: 1, SyncActionFetchMedia: 1}; !maps.Equal(got, want) {
+	if want := map[string]int{"all": 8, SyncActionAnalyticsReport: 3, SyncActionFetchSettings: 1, SyncActionFetchMedia: 1, SyncActionFetchPublished: 1,
+		SyncActionFetchAttachments: 2}; !maps.Equal(got, want) {
 		t.Errorf("after reconnecting: requests = %v, want %v", got, want)
 	}
 }
@@ -434,6 +437,7 @@ func TestRemoteAnalyticsCandidateOrder(t *testing.T) {
 		Token: e.remote.token("server-editor", auth.RoleEditor)}); err != nil {
 		t.Fatal(err)
 	}
+	markCompared(t, &remoteEnv{local: server, remote: e.remote})
 	before := e.counter.total()
 	if cands := server.server.externalAnalyticsCandidates(); len(cands) != 0 {
 		t.Errorf("server mode candidates = %+v, want none", cands)

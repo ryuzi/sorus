@@ -594,13 +594,13 @@ func TestHeadlessDeployHookOnAttachmentSync(t *testing.T) {
 		t.Fatalf("add: fired %d timers, received %d notifications, want 1", fired, h.count())
 	}
 
-	removed := e.call(editor, SyncRequest{Action: SyncActionSyncAttachments, ArticleID: id, PruneAttachments: true})
+	removed := e.call(editor, SyncRequest{Action: SyncActionSyncAttachments, ArticleID: id, RemovedAttachments: []string{att.ID}})
 	expectSyncStatus(t, removed, http.StatusOK)
 	if got := decodeSync[SyncAttachmentsResponse](t, removed); !slices.Equal(got.Removed, []string{att.ID}) {
-		t.Fatalf("prune = %+v", got)
+		t.Fatalf("remove = %+v", got)
 	}
 	if fired := e.timers.fire(); fired != 1 || h.count() != 2 {
-		t.Fatalf("prune: fired %d timers, received %d notifications, want 2 total", fired, h.count())
+		t.Fatalf("remove: fired %d timers, received %d notifications, want 2 total", fired, h.count())
 	}
 
 	// 公開中でも失敗した同期、または下書きへの添付なら知らせない。

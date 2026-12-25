@@ -142,12 +142,12 @@ func TestSyncAPIScheduleArticlePreconditions(t *testing.T) {
 	t.Run("visible article is refused", func(t *testing.T) {
 		id := seedArticle(t, env.db, article.Article{Title: "公開中の記事", Slug: "visible", Status: article.StatusPublished,
 			PublishedAt: ptrTime(now.Add(-time.Hour))})
-		expectRefused(t, env.call(editor, scheduleRequest(id, future)), http.StatusUnprocessableEntity, "公開中", id)
+		expectRefused(t, env.call(editor, env.latest(scheduleRequest(id, future))), http.StatusUnprocessableEntity, "公開中", id)
 	})
 	t.Run("once published article in review is refused", func(t *testing.T) {
 		id := seedArticle(t, env.db, article.Article{Title: "一度公開した記事", Slug: "once-published", Status: article.StatusReview,
 			PublishedAt: ptrTime(now.Add(-24 * time.Hour))})
-		expectRefused(t, env.call(editor, scheduleRequest(id, future)), http.StatusUnprocessableEntity, "一度公開した記事", id)
+		expectRefused(t, env.call(editor, env.latest(scheduleRequest(id, future))), http.StatusUnprocessableEntity, "一度公開した記事", id)
 	})
 	t.Run("time not in the future is refused", func(t *testing.T) {
 		id := env.seedReview("日時を確かめる記事", "check-time")
@@ -160,10 +160,10 @@ func TestSyncAPIScheduleArticlePreconditions(t *testing.T) {
 	})
 	t.Run("not in review is a conflict", func(t *testing.T) {
 		draft := seedArticle(t, env.db, article.Article{Title: "下書きの記事", Slug: "draft", Status: article.StatusDraft})
-		expectRefused(t, env.call(editor, scheduleRequest(draft, future)), http.StatusConflict, "下書き", draft)
+		expectRefused(t, env.call(editor, env.latest(scheduleRequest(draft, future))), http.StatusConflict, "下書き", draft)
 		scheduled := seedArticle(t, env.db, article.Article{Title: "予約済みの記事", Slug: "already-scheduled", Status: article.StatusPublished,
 			PublishedAt: ptrTime(now.Add(time.Hour))})
-		expectRefused(t, env.call(editor, scheduleRequest(scheduled, future)), http.StatusConflict, "予約投稿", scheduled)
+		expectRefused(t, env.call(editor, env.latest(scheduleRequest(scheduled, future))), http.StatusConflict, "予約投稿", scheduled)
 	})
 	t.Run("locked by another user", func(t *testing.T) {
 		id := env.seedReview("編集中の記事", "locked-schedule")

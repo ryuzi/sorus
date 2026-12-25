@@ -15,7 +15,7 @@ import (
 	"sorus/static"
 )
 
-// 裏の仕事（公開サーバーからの取り込み・一括同期）は、止めたあと（Shutdown・サイトの削除の前の StopBackground）に、ファイルにも DB にも
+// 裏の仕事（公開サーバーからの取り込み・記事の送信）は、止めたあと（Shutdown・サイトの削除の前の StopBackground）に、ファイルにも DB にも
 // 書かない。どの試験も、公開サーバーの応答を待たせて、仕事の途中で止める。
 
 // stopWays は裏の仕事を止める2つの入口。
@@ -139,25 +139,25 @@ func TestStoppingCancelsRemoteImports(t *testing.T) {
 	}
 }
 
-// 一括同期を止めると、送っている1件は送り終えて届いたと記録し（届いたか分からない記事を残さない）、次の記事へは進まない。
-func TestStoppingBulkSyncFinishesTheCurrentArticle(t *testing.T) {
+// 記事の送信を止めると、送っている1件は送り終えて届いたと記録し（届いたか分からない記事を残さない）、次の記事へは進まない。
+func TestStoppingFinishesTheCurrentArticle(t *testing.T) {
 	t.Parallel()
 	for name, stop := range stopWays {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newRemoteEnv(t)
-			ids := []string{publishedArticle(t, e.local, "記事1", "bulk-1"), publishedArticle(t, e.local, "記事2", "bulk-2")}
+			ids := []string{publishedArticle(t, e.local, "記事1", "send-1"), publishedArticle(t, e.local, "記事2", "send-2")}
 			gate := useRemoteGate(e, "root", auth.RoleAdmin)
 			s := e.local.server
 			adm := e.local.loggedIn(admin)
+			syncPC(t, e)
 			sending, release := holdRequests(gate, func(_, action string) bool { return action == SyncActionPublishArticle })
-			expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
+			expectStatus(t, pressPushButton(t, adm), http.StatusOK)
 			awaitRequests(t, sending, 1)
 
 			stopDuringRequest(t, s, stop, release)
-			st := s.remoteBulk.snapshot()
-			if st.Running || st.Outcome != remoteBulkStopped || st.Done != 1 || st.Articles != 1 || len(st.Failures) != 0 {
-				t.Fatalf("bulk sync after stopping = %+v, want 1 of 2 articles sent and nothing failed", st)
+			if v := s.remoteSend.see("ja", false); v == nil || v.Running || !strings.Contains(v.Message, "途中で止まりました。反映できたのは 1 / 2 件です") {
+				t.Fatalf("sending after stopping = %+v, want 1 of 2 articles sent", v)
 			}
 			if n := gate.callCount(SyncActionPublishArticle); n != 1 {
 				t.Errorf("publish_article requests = %d, want 1", n)
@@ -169,21 +169,22 @@ func TestStoppingBulkSyncFinishesTheCurrentArticle(t *testing.T) {
 				t.Errorf("articles on the public server = %v, want one, recorded as received on this PC", sent)
 			}
 			if dirty := s.remoteDirtyArticles(); len(dirty) != 0 {
-				t.Errorf("unsent articles = %+v, want none", dirty)
+				t.Errorf("failed articles = %+v, want none", dirty)
 			}
 			if name == "Shutdown" {
 				return
 			}
 
-			// 止めているあいだは始めない。削除をやめたら、もう一度押せば残りも送る。
-			expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-			if st := waitRemoteBulk(t, adm); st.Outcome != remoteBulkStopped || st.Done != 0 || gate.callCount(SyncActionPublishArticle) != 1 {
-				t.Errorf("bulk sync started while stopped: %+v", st)
+			// 止めているあいだは始めない。削除をやめたら、もう一度押せば残りを送る。
+			expectStatus(t, pressPushButton(t, adm), http.StatusOK)
+			if st := waitSending(t, adm); !st.Failed || gate.callCount(SyncActionPublishArticle) != 1 {
+				t.Errorf("sending started while stopped: %+v", st)
 			}
 			s.ResumeBackground()
-			expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-			if st := waitRemoteBulk(t, adm); st.Outcome != remoteBulkOK || st.Articles != 2 {
-				t.Errorf("bulk sync after resuming = %+v, want both articles sent", st)
+			expectUnsent(t, "resumed", adm, 1)
+			sendUnsent(t, adm)
+			if n := gate.callCount(SyncActionPublishArticle); n != 2 {
+				t.Errorf("publish_article requests = %d, want 2", n)
 			}
 		})
 	}
@@ -207,55 +208,40 @@ func stopDuringRequest(t *testing.T, s *Server, stop func(*Server, context.Conte
 	}
 }
 
-// フォトギャラリーの写真を送っている途中でも、送っている1回分を送り終えたら、次は送らない。
-func TestStoppingBulkSyncBetweenGalleryRequests(t *testing.T) {
-	t.Parallel()
-	e := newRemoteEnv(t)
-	gate := useRemoteGate(e, "root", auth.RoleAdmin)
-	s := e.local.server
-	adm := e.local.loggedIn(admin)
-	e.local.tagMedia(adm.mustUpload("gate.png", "正門", "").ID, "行事")
-	if err := s.saveSiteStructure(t.Context(), SiteStructure{FrontSections: []FrontSection{{Type: FrontSectionGallery, Tag: "行事"}}}); err != nil {
-		t.Fatal(err)
-	}
-	sending, release := holdRequests(gate, func(_, action string) bool { return action == SyncActionSyncMedia })
-	expectStatus(t, adm.postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	awaitRequests(t, sending, 1)
-
-	stopDuringRequest(t, s, (*Server).StopBackground, release)
-	if st := s.remoteBulk.snapshot(); st.Running || st.Outcome != remoteBulkStopped || len(st.Failures) != 0 {
-		t.Errorf("bulk sync after stopping = %+v, want it stopped without failures", st)
-	}
-	// 1回目は記録だけを尋ね、2回目に足りないファイルを送る。
-	if n := gate.callCount(SyncActionSyncMedia); n != 1 {
-		t.Errorf("sync_media requests = %d, want 1", n)
-	}
-}
-
 // 公開サーバーの受付上限（429）が明けるのを待っているあいだは、何も送っていないので、すぐに止まる。
-func TestStoppingBulkSyncWhileRateLimited(t *testing.T) {
+func TestStoppingWhileRateLimited(t *testing.T) {
 	t.Parallel()
 	e := newRemoteEnv(t)
-	publishedArticle(t, e.local, "記事1", "bulk-1")
-	publishedArticle(t, e.local, "記事2", "bulk-2")
+	publishedArticle(t, e.local, "記事1", "send-1")
+	publishedArticle(t, e.local, "記事2", "send-2")
 	proxy := newSyncProxy(t, e.remote)
 	proxy.block = func(action string, _ int) (string, bool) { return "60", action == SyncActionPublishArticle }
 	proxy.configureVia(e, "root", auth.RoleAdmin)
 	s := e.local.server
-	expectStatus(t, e.local.loggedIn(admin).postJSON("/admin/remote/bulk-sync", nil, nil), http.StatusAccepted)
-	waitForCond(t, "the bulk sync to wait", func() bool { return s.remoteBulk.snapshot().Waiting == 60 })
+	syncPC(t, e)
+	expectStatus(t, pressPushButton(t, e.local.loggedIn(admin)), http.StatusOK)
+	waitForCond(t, "the sending to wait", func() bool { return strings.Contains(s.remoteSend.see("ja", false).Text, "60 秒待って") })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := s.StopBackground(ctx); err != nil {
 		t.Fatalf("stopping waited for the rate limit: %v", err)
 	}
-	if st := s.remoteBulk.snapshot(); st.Running || st.Outcome != remoteBulkStopped || st.Waiting != 0 {
-		t.Errorf("bulk sync after stopping = %+v, want it stopped", st)
+	if v := s.remoteSend.see("ja", false); v == nil || v.Running || !v.Failed {
+		t.Errorf("sending after stopping = %+v, want it stopped", v)
 	}
 	if n := proxy.count(SyncActionPublishArticle, ""); n != 1 {
 		t.Errorf("publish_article requests = %d, want 1", n)
 	}
+	// 待っていた記事は送っていない。送るのに失敗した・送り終えたとは記録せず、押す前と同じく、まだ送っていない記事のまま残す（失敗と記録すると、
+	// 次に設定を保存したとき、利用者が押さなくても公開される）。
+	if items := s.remoteDirtyArticles(); len(items) != 0 {
+		t.Errorf("records after stopping = %+v, want none", items)
+	}
+	if p := s.remoteSend.remoteSendProgress; p.done != 0 || p.sent != 0 {
+		t.Errorf("progress after stopping = %+v, want nothing finished", p)
+	}
+	expectUnsent(t, "after stopping", e.local.loggedIn(admin), 2)
 }
 
 // cancelledWhen は、when が true になったときから取り消されたことになる context。

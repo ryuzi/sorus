@@ -129,9 +129,9 @@ const (
 	SyncActionSyncMedia = "sync_media"
 	// SyncActionSyncAttachments は記事の添付資料（PDF など）の記録（attachments の行）とファイルを受け取り、同じ ID で
 	// 保存する（追加・更新。editor, admin。handlers_sync_attachments.go）。ArticleID の記事が公開サーバーに無ければ 404。
-	// Attachments にはその記事の添付資料をすべて並べ、ファイルの中身（Data）は公開サーバーに無いものだけを付ける（応答の
-	// Missing を見て1件ずつ送り直す）。PruneAttachments を付けると、一覧に無い添付資料を公開サーバーから消す（PC で削除した
-	// 資料を公開サイトから取り下げる）。
+	// Attachments には PC にあるその記事の添付資料をすべて並べ、ファイルの中身（Data）は公開サーバーに無いものだけを付ける（応答の
+	// Missing を見て1件ずつ送り直す）。PC で削除した資料は RemovedAttachments に並べ、公開サイトから取り下げる。どちらにも無い資料は、
+	// PC がまだ知らないもの（ほかの PC・AI アプリが足した資料）なので変えない。この記事から消した資料は登録し直さず、Removed で返す。
 	SyncActionSyncAttachments = "sync_attachments"
 	// SyncActionFetchMedia は公開サーバーのメディアライブラリの画像・動画の記録（media の行）を Limit・Offset で1ページずつ
 	// 返す（writer, editor, admin。handlers_sync_media.go）。公開サーバーの AI アプリ（MCP）が登録した画像を PC のメディア
@@ -178,7 +178,8 @@ const (
 	// 未来の公開日時と編集中の印は消す。書き手が移せるのは自分の公開前の記事だけで、ほかの人の公開前の記事は 403、公開中・
 	// 予約中の記事は公開の権限が要る（403）。ほかの PC の有効な編集中の印があれば、Force（editor, admin）を付けない限り 409
 	// （SyncCheckedOutCode）で断る。記事が無い・すでにゴミ箱にあるときは何も変えずに成功を返す（SyncTrashResponse.Changed が
-	// false）。ゴミ箱の外の既存記事は BaseUpdatedAt と BaseFingerprint が両方とも一致しなければ 409（SyncConflictCode）。
+	// false）。ゴミ箱の外の既存記事は BaseUpdatedAt と BaseFingerprint が両方とも要り、
+	// 内容が変わっていれば（syncBaseMatches）409（SyncConflictCode）。
 	SyncActionDeleteArticle = "delete_article"
 	// SyncActionRestoreArticle は公開サーバーのゴミ箱の記事 ArticleID を下書きに戻す（writer, editor, admin。書き手は自分の記事
 	// だけ）。応答の UpdatedAt・Fingerprint を、PC は次に送るときの照合の基準にする。記事が無ければ 404（SyncArticleNotFoundCode）、
@@ -186,7 +187,7 @@ const (
 	// 今の状態を返す（Changed が false）。
 	SyncActionRestoreArticle = "restore_article"
 	// SyncActionPurgeArticle は公開サーバーのゴミ箱の記事 ArticleID を完全に削除する（editor, admin）。記事が無ければ何も変えずに
-	// 成功を返し（Changed が false）、ゴミ箱に無ければ 409 で断る（公開中・下書きの記事を誤って消さない）。
+	// 成功を返し（Changed が false）、ゴミ箱に無ければ 409（SyncConflictCode）で断る（公開中・下書きの記事を誤って消さない）。
 	SyncActionPurgeArticle = "purge_article"
 	// SyncActionAnalyticsReport は公開サーバーが数えた読者の数字（直近 Days 日の analytics.Report と記事ごとの閲覧数）を
 	// 返す（editor, admin。handlers_sync_analytics.go）。読み取りだけで、何も変えない。訪問者ごとの記録は返さない。
@@ -205,7 +206,8 @@ const (
 // SyncConflictCode は、記事が PC で最後に取得したときから公開サーバーで変わっていたため保存しなかった 409 の応答の Code。
 const SyncConflictCode = "conflict"
 
-// SyncArticleNotFoundCode は、要求の記事が公開サーバーに無い（またはゴミ箱にある）ときの 404 の応答の code。同期 API のパスの違い・
+// SyncArticleNotFoundCode は、要求の記事が公開サーバーに無い（またはゴミ箱にある）ときの 404 の応答の code。ゴミ箱の記事への送信
+// （publish_article・save_draft・submit_draft・unpublish_article）も、無い記事と同じに断る。同期 API のパスの違い・
 // 前段のサーバーの設定違いなどの 404 にはこの code が付かないため、PC は「記事が無い」ことをこの code でだけ確かめる
 // （公開をやめるときに、記事が無ければ取り下げ済みとする）。
 const SyncArticleNotFoundCode = "article_not_found"
@@ -213,6 +215,10 @@ const SyncArticleNotFoundCode = "article_not_found"
 // SyncRestoreConflictCode は、同じ翻訳グループの同じ言語の記事がゴミ箱の外にあるため、restore_article でゴミ箱の記事を戻せなかった
 // 409 の応答の code。
 const SyncRestoreConflictCode = "restore_conflict"
+
+// SyncLockedCode は、公開サーバーで記事を開いている人がいる（編集ロック）ため断った 409 の応答の code（lockForSync）。記事の内容は
+// 食い違っていないので、相手が閉じた後に同じ要求を送り直せる。
+const SyncLockedCode = "locked"
 
 // SyncCheckedOutCode は、ほかの人の編集中の印（チェックアウト）があるため断った 409 の応答の code。応答の checked_out_by に
 // 編集中の人を入れる。PC は Force を付けて送り直せば引き継げる。
@@ -285,20 +291,21 @@ type SyncRequest struct {
 	MediaIDs []string `json:"media_ids,omitempty"`
 	// Attachments は sync_attachments で保存する、ArticleID の記事の添付資料（maxAttachmentsPerArticle 件まで）。
 	Attachments []SyncAttachment `json:"attachments,omitempty"`
-	// PruneAttachments は sync_attachments で、Attachments をその記事の添付資料のすべてとして扱い、一覧に無い添付資料を
-	// 公開サーバーから消すか。ファイルの中身だけを送り直す要求では付けない。
-	PruneAttachments bool `json:"prune_attachments,omitempty"`
-	// BaseUpdatedAt は submit_draft・publish_article（Article 付きと承認）・schedule_article で、PC が最後に送った・取得したときの
-	// 公開サーバーの記事の更新日時。公開サーバーの今の更新日時と等しくなければ、その後にほかの人が変えたものとして保存せず、
-	// SyncConflictResponse（409）を返す。記事の内容を送る submit_draft・publish_article（Article 付き）では、公開サーバーに記事が
-	// あるのに省略しても 409（PC が公開サーバーのこの記事を知らない）。省略は「公開サーバーにまだ無い記事」を送るときだけ。
+	// RemovedAttachments は sync_attachments で、ArticleID の記事から消す添付資料の ID（公開サーバーと PC の両方にあったもののうち、PC で
+	// 削除したもの）。公開サーバーに無い ID は何もしない。
+	RemovedAttachments []string `json:"removed_attachments,omitempty"`
+	// BaseFingerprint・BaseUpdatedAt は、PC が最後に送った・取得したときの、公開サーバーの記事の内容の印（SyncSubmitResponse.Fingerprint）と
+	// 更新日時。既存の記事を変える操作（内容の送信・変更案・承認・予約・取り下げ・ゴミ箱）に付ける。公開サーバーは、印があれば印だけで、
+	// 無ければ更新日時で今の記事と比べ（syncBaseMatches）、違えば、その後にほかの人が変えたものとして何も変えずに SyncConflictResponse
+	// （409）を返す。記事の内容を送る操作では、公開サーバーに記事があるのにどちらも省略しても 409（PC が公開サーバーのこの記事を知らない）。
+	// 省略は「公開サーバーにまだ無い記事」を送るときだけ。
 	BaseFingerprint string     `json:"base_fingerprint,omitempty"`
 	BaseUpdatedAt   *time.Time `json:"base_updated_at,omitempty"`
 	// UnpublishedOnly は delete_article を下書き・校閲待ちだけに限る。共有の編集者招待でも、PC の書き手による
 	// 削除やその送り直しで公開中・予約中の記事を取り下げない。
 	UnpublishedOnly bool `json:"unpublished_only,omitempty"`
 	// Force は、ほかの人の編集中の印（チェックアウト）があっても提出・公開・予約・チェックアウトを行うか。
-	// BaseUpdatedAt の食い違いは Force では無視しない（上書きするときは、食い違いの応答の今の更新日時を BaseUpdatedAt に送る）。
+	// 内容の食い違いは Force では無視しない（上書きするときは、食い違いの応答の今の版を BaseUpdatedAt・BaseFingerprint に送る）。
 	Force bool `json:"force,omitempty"`
 	// ClientID は要求を出した PC の sorus の識別子（PC ごとに一度だけ作って保存する remote_client_id）。同じ人・同じ
 	// トークンを複数の PC で使っていても、checkout で付けた編集中の印がどの PC のものかを見分ける。checkout・
@@ -350,7 +357,8 @@ type SyncAttachmentsResponse struct {
 	// Missing はファイルが公開サーバーに無い（または中身が違う）ため保存できなかった記録の ID。PC はファイルの中身を
 	// Data に付けて送り直す。無ければ空配列。
 	Missing []string `json:"missing"`
-	// Removed は PruneAttachments に従って公開サーバーから消した添付資料の ID。無ければ空配列。
+	// Removed は、この記事から消した添付資料の ID（いま RemovedAttachments で消したものと、前にほかの PC・公開サーバーで消したもの）。
+	// PC は手元からも消す。無ければ空配列。
 	Removed []string `json:"removed"`
 }
 
@@ -429,11 +437,12 @@ type SyncDeleteMediaResponse struct {
 }
 
 // SyncAttachmentListResponse は fetch_attachments の応答。Attachments は記事 ArticleID の添付資料（添付した日時の古い順。
-// 無ければ空配列）で、ファイルの中身（Data）と SHA256 は付けない。
+// 無ければ空配列）で、ファイルの中身（Data）と SHA256 は付けない。Removed はこの記事から消した添付資料の ID で、PC は手元からも消す。
 type SyncAttachmentListResponse struct {
 	Action      string           `json:"action"`
 	ArticleID   string           `json:"article_id"`
 	Attachments []SyncAttachment `json:"attachments"`
+	Removed     []string         `json:"removed"`
 }
 
 // SyncAIResponse は get_ai・set_ai の応答。ForcedOff は、公開サーバーの環境変数 SORUS_AI=off で OFF に固定されているか。
@@ -694,7 +703,7 @@ type SyncSubmitResponse struct {
 	// Images は保存した（または同じ内容で保存済みだった）画像の配信 URL。
 	Images []string `json:"images"`
 	// Attachments は公開サーバーにあるその記事の添付資料の数（publish_article の応答だけ）。PC の記事にも公開サーバーにも
-	// 添付資料が無ければ、PC は sync_attachments を送らない（数百件の一括同期で要求の数を半分にする）。無い（古い公開サーバー）
+	// 添付資料が無ければ、PC は sync_attachments を送らない（数百件をまとめて送るときに、要求の数を半分にする）。無い（古い公開サーバー）
 	// ときは数が分からないため、今までどおり送る。
 	Attachments *int `json:"attachments,omitempty"`
 }
@@ -942,6 +951,8 @@ type SyncSiteAccessResponse struct {
 // SyncSiteState は公開サーバーの設定とカテゴリの今の状態。PC は、参加・定期の同期・設定の画面を開いたとき・反映のどれでも、これに自分の
 // 設定とカテゴリをそろえる（remote_settings.go の alignSite）。
 type SyncSiteState struct {
+	// SiteID は公開サーバーの固有の ID（settingSiteID）。PC は、前と違う公開サーバーにつないだかを見分ける（remote_site.go）。
+	SiteID string `json:"site_id"`
 	// Settings はだれかが決めた項目の値（settings のキーごと。空にした項目は空の値で入り、だれも決めていない項目は無い）。「公開したら
 	// 知らせる URL」は秘密の値のため、設定を反映できる立場（管理者）のトークンにだけ入れる。
 	Settings   map[string]string `json:"settings"`

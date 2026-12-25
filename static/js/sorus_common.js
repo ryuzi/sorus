@@ -216,7 +216,7 @@
       var pushButton = document.getElementById('remote-push-settings');
       if (pushButton) pushButton.hidden = false;
       var pushResult = document.getElementById('remote-push-result');
-      if (pushResult) pushResult.hidden = true;
+      if (pushResult) pushResult.textContent = '';
       banner.hidden = false;
     },
     remove: function (key) {
