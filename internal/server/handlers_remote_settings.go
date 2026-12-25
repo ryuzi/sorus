@@ -119,7 +119,7 @@ func (s *Server) handleRemoteSettingsPush(c echo.Context) error {
 	}
 	kinds, _ = s.unsentKinds(ctx)
 	result.DirtySettings = sender.kinds(kinds)
-	result.Sending = s.remoteSend.see(lang, true) // 残りを数える前に読む（数えている間に届いた記事を、残っていると言わない）。
+	result.Sending = s.seeRemoteSend(lang, true) // 残りを数える前に読む（数えている間に届いた記事を、残っていると言わない）。
 	result.DirtyArticles = summarizeRemoteDirtyArticles(lang, s.pendingRemoteArticles(ctx, sender))
 	if n := result.DirtyArticles.Failed; n > 0 && len(items) > 0 && len(result.Conflicts) == 0 && result.Sending == nil {
 		result.Message = joinPushNote(lang, result.Message, i18n.Translate(lang, "remote_dirty_articles_pending", n))

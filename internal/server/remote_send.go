@@ -10,6 +10,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"sorus/internal/article"
+	"sorus/internal/auth"
 	"sorus/internal/i18n"
 )
 
@@ -27,8 +28,10 @@ type remoteSendOutcome string
 const (
 	remoteSendDone    remoteSendOutcome = "done"
 	remoteSendStopped remoteSendOutcome = "stopped"
-	remoteSendTimeout remoteSendOutcome = "timeout"
 )
+
+// errRemoteSendHalted は、公開サーバーの受付上限で待っている間に、記事をまとめて送るのをやめたこと（callRemoteWith が返す）。
+var errRemoteSendHalted = errors.New("server: remote send: halted while waiting for the request limit")
 
 // remoteSendState は記事の送信（一度に1つ）の進み具合と、終わったときの結果（Server.remoteSend）。
 type remoteSendState struct {
@@ -45,7 +48,7 @@ type remoteSendProgress struct {
 	// waiting は公開サーバーの受付上限（429）のため、送り直すまで待っている秒数（待っていなければ 0）。
 	waiting int
 	// outcome は終わったときの結果（送っている間と、まだ一度も送っていない間は空）。stopCode・stopStatus は途中でやめた理由
-	// （remoteArticleResultCode と同じ値。SORUS を終えるために止めたときは空）。
+	// （remoteArticleResultCode と同じ値。SORUS を終える・公開のしかたを替えるために止めたときと、制限時間のときは空）。
 	outcome    remoteSendOutcome
 	stopCode   string
 	stopStatus int
@@ -65,12 +68,6 @@ func (st *remoteSendState) update(f func(*remoteSendProgress)) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	f(&st.remoteSendProgress)
-}
-
-func (st *remoteSendState) isRunning() bool {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.running
 }
 
 // begin は total 件の送信を始める。もう送っている最中なら false。
@@ -120,14 +117,11 @@ func (p remoteSendProgress) view(lang string) *remoteSendView {
 	}
 	v.Failed = p.outcome != remoteSendDone || p.sent < p.done
 	switch {
-	case p.outcome == remoteSendTimeout:
-		v.Message = joinPushNote(lang, i18n.Translate(lang, "remote_send_stopped", p.sent, p.total), i18n.Translate(lang, "remote_send_again"))
 	case p.outcome == remoteSendStopped:
 		v.Message = i18n.Translate(lang, "remote_send_stopped", p.sent, p.total)
 		if p.stopCode != "" {
 			v.Message = joinPushNote(lang, v.Message, remoteErrorText(lang, p.stopStatus, p.stopCode))
 		}
-		v.Message = joinPushNote(lang, v.Message, i18n.Translate(lang, "remote_send_again"))
 	case v.Failed:
 		v.Message = i18n.Translate(lang, "remote_send_partial", p.done, p.done-p.sent)
 	default:
@@ -136,20 +130,32 @@ func (p remoteSendProgress) view(lang string) *remoteSendView {
 	return v
 }
 
+// seeRemoteSend は画面に出す記事の送信の進み具合と結果を返す（remoteSendState.see）。公開サーバーで公開していない間は、出さない。
+func (s *Server) seeRemoteSend(lang string, unseenOnly bool) *remoteSendView {
+	if !s.remotePublishActive() {
+		return nil
+	}
+	return s.remoteSend.see(lang, unseenOnly)
+}
+
 // handleRemoteSendStatus は記事の送信の進み具合を返す（GET /admin/remote/settings/push。共通バナーが送信中に読む）。送り終えていれば、
-// 残っている未反映の記事も返す。
+// 残っている未反映の記事も返す。ボタン（POST。handleRemoteSettingsPush）を押せない人には返さない。
 func (s *Server) handleRemoteSendStatus(c echo.Context) error {
 	c.Response().Header().Set("Cache-Control", "no-store")
 	lang := string(language(c))
+	cfg, err := s.requireRemote(lang, auth.CanPublish, "remote_action_push")
+	if err != nil {
+		return err
+	}
 	var out struct {
 		remoteSendView
 		DirtyArticles *remoteDirtyArticleSummary `json:"dirty_articles,omitempty"`
 	}
-	if v := s.remoteSend.see(lang, false); v != nil {
+	if v := s.seeRemoteSend(lang, false); v != nil {
 		out.remoteSendView = *v
 	}
 	if !out.Running {
-		sender := s.remoteSenderFor(currentUser(c), s.loadRemoteConfig())
+		sender := s.remoteSenderFor(currentUser(c), cfg)
 		left := summarizeRemoteDirtyArticles(lang, s.pendingRemoteArticles(c.Request().Context(), sender))
 		out.DirtyArticles = &left
 	}
@@ -177,31 +183,36 @@ func (s *Server) startRemoteSend(cfg remoteConfig, ids []string) {
 // 次へ進む。公開サーバーで変わっていた記事は上書きせずに残す。残りを送っても同じく断られる・つながらないと分かったら、そこでやめる
 // （残りは未反映のまま数えられ、もう一度押せば続きから送る）。
 //
-// サーバーを止める（StopBackground・Shutdown）と stop が終わる。届いたか分からない記事を公開サーバーに残さないよう、送っている1件は
-// 取り消さずに送り終えて記録し、その次を送る前に止まる。
+// 残りを送らずに終わるのは、サーバーを止める（StopBackground・Shutdown で stop が終わる）とき、制限時間を過ぎたとき、公開のしかたを静的サイトに
+// 替えたとき、接続先を替えたとき。届いたか分からない記事を公開サーバーに残さないよう、送っている1件は取り消さずに送り終えて記録し、その次を
+// 送る前に確かめる。
 func (s *Server) sendRemoteArticles(stop context.Context, cfg remoteConfig, ids []string) (remoteSendOutcome, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(stop), remoteSendDeadline)
-	defer cancel()
+	limit, end := context.WithTimeoutCause(context.WithoutCancel(stop), remoteSendDeadline, errRemoteSendHalted)
+	defer end()
+	ctx, cancel := context.WithCancelCause(limit)
+	halt := func() { cancel(errRemoteSendHalted) }
+	defer halt()
+	halted := func() (bool, error) {
+		if s.loadRemoteConfig() != cfg {
+			return true, errRemoteChanged
+		}
+		return stop.Err() != nil || ctx.Err() != nil || !s.remotePublishActive(), nil
+	}
 	// 公開サーバーの受付上限に当たったら、期間が明けるまで待って送り直し、最後まで送る。待っている間は何も送っていないため、止めるときは
-	// 待つのをやめる。
+	// 待つのをやめ、待ち終えたときにも、送り直す前に確かめる。
 	unlink := func() bool { return false }
 	ctx = withRemotePatience(ctx, func(wait time.Duration) {
 		s.remoteSend.update(func(p *remoteSendProgress) { p.waiting = int((wait + time.Second - 1) / time.Second) })
-		if unlink(); wait > 0 {
-			unlink = context.AfterFunc(stop, cancel)
-		} else if stop.Err() != nil {
-			cancel()
+		unlink()
+		if wait > 0 {
+			unlink = context.AfterFunc(stop, halt)
+		} else if yes, _ := halted(); yes {
+			halt()
 		}
 	})
 	for _, id := range ids {
-		if stop.Err() != nil {
-			return remoteSendStopped, nil
-		}
-		if ctx.Err() != nil {
-			return remoteSendTimeout, nil
-		}
-		if s.loadRemoteConfig() != cfg {
-			return remoteSendStopped, errRemoteChanged
+		if yes, cause := halted(); yes {
+			return remoteSendStopped, cause
 		}
 		a, err := s.articles.GetByID(id)
 		if item, recorded := s.remoteDirtyArticles()[id]; err != nil || a.Status != article.StatusPublished || recorded && !item.Retryable() {
@@ -212,6 +223,10 @@ func (s *Server) sendRemoteArticles(stop context.Context, cfg remoteConfig, ids 
 		out, err := s.sendTrackedRemoteArticle(ctx, cfg, a, remoteSendOptions{}, s.echo.Logger.Warnf)
 		if err != nil {
 			s.echo.Logger.Warnf("remote send: article %s: %v", id, err)
+		}
+		if errors.Is(err, errRemoteSendHalted) && out.Requests == 0 {
+			_, cause := halted()
+			return remoteSendStopped, cause // この1件は送っていない。
 		}
 		err = errors.Join(err, out.AttachmentsErr)
 		s.remoteSend.update(func(p *remoteSendProgress) {

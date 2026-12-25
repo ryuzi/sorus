@@ -233,6 +233,15 @@ func TestStoppingWhileRateLimited(t *testing.T) {
 	if n := proxy.count(SyncActionPublishArticle, ""); n != 1 {
 		t.Errorf("publish_article requests = %d, want 1", n)
 	}
+	// 待っていた記事は送っていない。送るのに失敗した・送り終えたとは記録せず、押す前と同じく、まだ送っていない記事のまま残す（失敗と記録すると、
+	// 次に設定を保存したとき、利用者が押さなくても公開される）。
+	if items := s.remoteDirtyArticles(); len(items) != 0 {
+		t.Errorf("records after stopping = %+v, want none", items)
+	}
+	if p := s.remoteSend.remoteSendProgress; p.done != 0 || p.sent != 0 {
+		t.Errorf("progress after stopping = %+v, want nothing finished", p)
+	}
+	expectUnsent(t, "after stopping", e.local.loggedIn(admin), 2)
 }
 
 // cancelledWhen は、when が true になったときから取り消されたことになる context。

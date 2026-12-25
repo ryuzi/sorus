@@ -556,6 +556,9 @@ func callRemoteWith(ctx context.Context, client *http.Client, cfg remoteConfig, 
 		if policy.Notify != nil {
 			policy.Notify(0)
 		}
+		if errors.Is(context.Cause(ctx), errRemoteSendHalted) {
+			return fmt.Errorf("%w: %w", errRemoteSendHalted, err)
+		}
 		if serr != nil {
 			return err
 		}
@@ -1330,7 +1333,7 @@ func (s *Server) layoutRemoteState(c echo.Context, p *page) {
 	sender := s.remoteSenderFor(p.User, cfg)
 	if sender.Content { // 設定も記事も、接続が変わっていれば、数える前に公開サーバーを確かめる。
 		s.comparePublished(c.Request().Context(), p.User)
-		p.RemoteSend = s.remoteSend.see(p.Lang, true)
+		p.RemoteSend = s.seeRemoteSend(p.Lang, true)
 	}
 	p.RemoteDirty = sender.kinds(s.remoteDirty(c.Request().Context()))
 	p.RemoteDirtyArticles = s.pendingRemoteArticles(c.Request().Context(), sender)

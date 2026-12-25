@@ -301,6 +301,9 @@ func (s *Server) sendTrackedRemoteArticle(ctx context.Context, cfg remoteConfig,
 		opts.Base, opts.BaseFingerprint = nil, ""
 	}
 	out, err := s.sendRemoteArticle(ctx, cfg, a, opts, warnf)
+	if errors.Is(err, errRemoteSendHalted) && out.Requests == 0 {
+		return out, err // 送る前にやめた。送るのに失敗したのではないため、記録しない。
+	}
 	s.recordRemoteArticleResult(destination, remoteDirtyArticle{ID: a.ID, Title: a.Title, Op: remoteArticlePublish}, errors.Join(err, out.AttachmentsErr))
 	return out, err
 }

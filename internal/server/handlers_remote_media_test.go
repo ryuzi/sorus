@@ -374,3 +374,31 @@ func TestRemoteDirectPublishSyncsArticleGalleryMedia(t *testing.T) {
 		})
 	}
 }
+
+// 予約が公開サーバーに届いた後で、その記事のギャラリーのタグが付いた写真を足したら、公開中の記事と同じく未反映に数え、ボタンで届く。
+// 公開日時になるまで、読者向けのギャラリーには出さない。
+func TestPhotosForScheduledGalleryAreSent(t *testing.T) {
+	t.Parallel()
+	e, adm := newCategoryEnv(t)
+	at := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
+	id := seedArticle(t, e.local.db, article.Article{Title: "予約した記録", Slug: "scheduled-gallery", Status: article.StatusPublished, PublishedAt: &at,
+		ContentMarkdown: "当日の写真です。\n\n:::gallery tag=\"体育祭\"\n:::\n"})
+	syncPC(t, e)
+	sendUnsent(t, adm)
+	expectOnServer(t, e, article.StatusScheduled, id)
+	expectDirty(t, e, "")
+
+	m := adm.mustUpload("relay.png", "リレー", "")
+	e.local.tagMedia(m.ID, "体育祭")
+	expectDirty(t, e, "media")
+	expectStatus(t, pressPushButton(t, adm), http.StatusOK)
+	if n := e.remote.countRows(`SELECT COUNT(*) FROM media WHERE id = ?`, m.ID); n != 1 {
+		t.Errorf("the public server has %d of the new photo, want 1", n)
+	}
+	expectDirty(t, e, "")
+	for name, env := range map[string]*testEnv{"PC": e.local, "public server": e.remote.testEnv} {
+		if bodies, err := env.server.galleryArticleBodies(t.Context()); err != nil || len(bodies) != 0 {
+			t.Errorf("%s: galleries readers can see = %v, %v, want none before the publication time", name, bodies, err)
+		}
+	}
+}

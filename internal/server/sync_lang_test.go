@@ -245,7 +245,7 @@ func TestSyncResultsFollowPCLanguage(t *testing.T) {
 			{running: true, total: 3, done: 1, waiting: 30},
 			{outcome: remoteSendDone, total: 3, done: 3, sent: 3},
 			{outcome: remoteSendDone, total: 3, done: 3, sent: 1},
-			{outcome: remoteSendTimeout, total: 3, done: 1, sent: 1},
+			{outcome: remoteSendStopped, total: 3, done: 1, sent: 1},
 			{outcome: remoteSendStopped, total: 3, done: 1, stopCode: "forbidden", stopStatus: http.StatusForbidden},
 			{outcome: remoteSendStopped, total: 3, done: 1, stopCode: "server_changed"},
 		} {

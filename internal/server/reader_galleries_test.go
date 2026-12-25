@@ -37,6 +37,7 @@ func TestPendingChecksDoNotReadEveryArticle(t *testing.T) {
 	}{
 		{readerArticlesQuery + env.server.enExcludedCondition() + ` ORDER BY a.published_at, a.id`, "COVERING INDEX idx_articles_reader", []any{true, article.StatusPublished, now}},
 		{galleryBodiesQuery, "INDEX idx_articles_gallery", []any{article.StatusPublished, now}},
+		{sentGalleryBodiesQuery, "INDEX idx_articles_gallery", []any{article.StatusPublished}},
 	} {
 		var plan []struct {
 			ID, Parent, NotUsed int

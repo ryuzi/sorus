@@ -227,3 +227,73 @@ func TestSendingStopsWhenTheServerRefusesEverything(t *testing.T) {
 		}
 	}
 }
+
+// 送っている途中で公開のしかたを「ファイルを送って公開」に替えたら、残りの記事を公開サーバーへ送らない。替えている間は、送信の進み具合も
+// 結果も画面に出さない。戻したら、残りを数えて続きから送れる。
+func TestSwitchingToStaticSiteStopsSending(t *testing.T) {
+	t.Parallel()
+	e := newRemoteEnv(t)
+	for _, slug := range []string{"one", "two", "three"} {
+		publishedArticle(t, e.local, "記事 "+slug, slug)
+	}
+	adm := e.local.loggedIn(admin)
+	saveFolderDestination(t, adm, t.TempDir()) // 公開サーバーにつなぐ前に保存する。
+	gate := useRemoteGate(e, "root", auth.RoleAdmin)
+	syncPC(t, e)
+	expectUnsent(t, "connected", adm, 3)
+	sending, release := holdRequests(gate, func(_, action string) bool { return action == SyncActionPublishArticle })
+	expectStatus(t, pressPushButton(t, adm), http.StatusOK)
+	awaitRequests(t, sending, 1)
+
+	expectRedirect(t, adm.postForm("/admin/publish/method", url.Values{"method": {"static"}}), "/admin/publish")
+	quiet := func(step string) {
+		t.Helper()
+		if bannerShown(adm.get("/admin").Body) {
+			t.Errorf("%s: the banner reports the public server that is not in use", step)
+		}
+		var st sendingState
+		if adm.getJSON(testPushPath, &st); st.Running || st.Text != "" || st.Message != "" || st.DirtyArticles.Count != 0 {
+			t.Errorf("%s: state = %+v, want nothing about the public server that is not in use", step, st)
+		}
+	}
+	quiet("sending")
+	release()
+	waitForCond(t, "the sending to stop", func() bool { return !e.local.server.remoteSend.isRunning() })
+	if n := gate.callCount(SyncActionPublishArticle); n != 1 {
+		t.Errorf("publish_article requests = %d, want 1 (only the article that was already being sent)", n)
+	}
+	quiet("stopped")
+
+	expectRedirect(t, adm.postForm("/admin/publish/method", url.Values{"method": {"remote"}}), "/admin/")
+	expectUnsent(t, "switched back", adm, 2)
+	sendUnsent(t, adm)
+	expectUnsent(t, "sent the rest", adm, 0)
+}
+
+// 進み具合と件数は、ボタンを押せる人にだけ返す。
+func TestSendingStatusIsRefusedLikeTheButton(t *testing.T) {
+	t.Parallel()
+	e := newRemoteEnv(t)
+	e.configure("root", auth.RoleAdmin)
+	syncPC(t, e)
+	publishedArticle(t, e.local, "書き手に見せない記事", "hidden")
+	adm := e.local.loggedIn(admin)
+	expectStatus(t, adm.getJSON(testPushPath, nil), http.StatusOK)
+	expectStatus(t, e.local.loggedIn(studentA).getJSON(testPushPath, nil), http.StatusForbidden)
+
+	e.configure("writer", auth.RoleWriter)
+	expectStatus(t, pressPushButton(t, adm), http.StatusForbidden)
+	expectStatus(t, adm.getJSON(testPushPath, nil), http.StatusForbidden)
+	if err := e.local.server.saveRemoteConfig(remoteConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, pressPushButton(t, adm), http.StatusConflict)
+	expectStatus(t, adm.getJSON(testPushPath, nil), http.StatusConflict)
+}
+
+// isRunning は、記事を裏で送っている最中か。
+func (st *remoteSendState) isRunning() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.running
+}

@@ -51,7 +51,7 @@ type remoteMediaResult struct {
 // remoteGalleryTags は、公開サイトのギャラリーが使うタグ（トップページのギャラリーと、公開中の記事の本文の :::gallery）を返す。
 func (s *Server) remoteGalleryTags(ctx context.Context) ([]string, error) {
 	tags := frontSectionGalleryTags(s.loadSiteStructure(ctx).FrontSections)
-	bodies, err := s.galleryArticleBodies(ctx)
+	bodies, err := s.sentGalleryBodies(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -65,16 +65,29 @@ func (s *Server) remoteGalleryTags(ctx context.Context) ([]string, error) {
 	return tags, nil
 }
 
-// galleryBodiesQuery は galleryArticleBodies が読む行。instr の条件は、ほかの記事の本文を読まないための索引（idx_articles_gallery。
-// schemaV27）と同じ形にする。
-const galleryBodiesQuery = `SELECT a.content_markdown FROM articles a WHERE ` + publishedCondition + `
-	AND instr(a.content_markdown, ':::gallery') > 0 ORDER BY a.published_at DESC, a.id`
+// galleryBodiesQuery は galleryArticleBodies が、sentGalleryBodiesQuery は sentGalleryBodies が読む行。instr の条件は、ほかの記事の本文を
+// 読まないための索引（idx_articles_gallery。schemaV27）と同じ形にする。
+const (
+	galleryBodiesQuery     = `SELECT a.content_markdown FROM articles a WHERE ` + publishedCondition + usesGallery
+	sentGalleryBodiesQuery = `SELECT a.content_markdown FROM articles a WHERE a.status = ?` + usesGallery
+	usesGallery            = ` AND instr(a.content_markdown, ':::gallery') > 0 ORDER BY a.published_at DESC, a.id`
+)
 
 // galleryArticleBodies は、読者に見える記事・固定ページのうち、:::gallery を使うものの本文を返す。
 func (s *Server) galleryArticleBodies(ctx context.Context) ([]string, error) {
 	var bodies []string
 	if err := s.db.SelectContext(ctx, &bodies, galleryBodiesQuery, article.StatusPublished, s.nowFor(ctx)); err != nil {
 		return nil, fmt.Errorf("server: list gallery articles: %w", err)
+	}
+	return bodies, nil
+}
+
+// sentGalleryBodies は、公開サーバーへ送る記事・固定ページ（公開中と予約中）のうち、:::gallery を使うものの本文を返す。予約中の記事の画像は、
+// 公開サーバーがその時刻に公開するまでに届いている必要がある。
+func (s *Server) sentGalleryBodies(ctx context.Context) ([]string, error) {
+	var bodies []string
+	if err := s.db.SelectContext(ctx, &bodies, sentGalleryBodiesQuery, article.StatusPublished); err != nil {
+		return nil, fmt.Errorf("server: list sent gallery articles: %w", err)
 	}
 	return bodies, nil
 }
@@ -121,7 +134,7 @@ func (s *Server) unsentGalleryMedia(ctx context.Context) (bool, error) {
 	if uses(frontSectionGalleryTags(s.loadSiteStructure(ctx).FrontSections)) {
 		return true, nil
 	}
-	bodies, err := s.galleryArticleBodies(ctx)
+	bodies, err := s.sentGalleryBodies(ctx)
 	if err != nil {
 		return false, err
 	}

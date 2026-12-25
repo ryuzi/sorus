@@ -200,7 +200,7 @@ flowchart LR
   * `SyncPublishedFromRemote` は公開一覧を取得した後に `startRemoteMediaPull` を呼ぶため、接続時にもメディアの取り込みが始まる。メディアライブラリ（`/admin/media`）やメディアピッカー（`/admin/api/media`）を開いたときも `refreshRemoteMedia` が取り込みを始める。間隔は `remotePullInterval`（10秒）で、終わりを `remoteMediaViewWait`（2秒）まで待ち、間に合わなければ PC にある画像で描いてバックグラウンドで続ける。オフライン・公開サーバーの失敗でも画面は失敗にしない。取り込み中は `syncing` を返し、ファイルが未取得の画像は画面が読み込み中の表示にして、終わったころに読み直す。
   * 画像を消すと（`handleMediaDelete`）、`deleteMediaRecord` が記録を消すのと同じトランザクションで墓標を残す。管理者の招待なら `startRemoteMediaDelete` が `delete_media` を送り、成功すると `remote_deleted_at` を入れる。送れなかった墓標は次の取り込みの前に `sendMediaTombstones` が送り直す。公開サーバーに接続していなくても墓標は残り、あとで接続しても消した画像は戻らない。
   * 公開サーバーにある画像は、管理者の招待の PC だけが消せる。ほかの招待の PC では「削除」を出さずに理由を出し、直接の `POST` も同じ理由で断る（`lockedMedia`。カテゴリの `lockedCategories` と同じ決まり）。
-  * `sync_media` は、ギャラリー（トップページのギャラリーと、公開中の記事の `:::gallery`）に要る画像のうち、公開サーバーに無いものの記録とファイルを送るだけに使う（`pushRemoteMedia`・`unsentGalleryMedia`）。公開サーバーにもうある画像の説明には触れず、消した画像は登録し直さない。
+  * `sync_media` は、ギャラリー（トップページのギャラリーと、公開中・予約中の記事の `:::gallery`。`sentGalleryBodies`）に要る画像のうち、公開サーバーに無いものの記録とファイルを送るだけに使う（`pushRemoteMedia`・`unsentGalleryMedia`）。公開サーバーにもうある画像の説明には触れず、消した画像は登録し直さない。
   * 記事を公開するとき・まとめて送るときも、その記事のギャラリーの画像のうち、公開サーバーに無いものだけを送る。説明の変更は、保存すると自動で送る（自動の反映がオフのときと、届かなかったときは「公開サーバーへ反映する」。AI アプリからの変更は自動では送らない。上の「保存した直後の自動の反映」）。
   * `SyncAttachmentsFromRemote` は、記事を取り込むとき（`AutoReceiveForEdit`・公開済み記事の同期）に `startRemoteAttachments` がバックグラウンドで始め、`fetch_attachments` の一覧のうち PC に無い資料を同期のトークンで取得し、管理画面の添付と同じ検査で `attachments` と `ATTACHMENT_DIR` に保存する。ファイルは、記録を書けた取り込みだけが、記録と同じトランザクションの中で置く（保存できなかった取り込みが、同じ資料のファイルを消さない）。続けて開く編集画面は終わりを待つ。PC で削除した資料は、公開サーバーへ消したことを送る前に取り込み直さない（`remote_shared_attachments`。この記録が無い、もうそろえてある記事には、`schemaV28` が今の一覧を入れる）。
   * 記事を送った後に、`sync_attachments` で PC の添付資料の記録とファイルを送る（`pushRemoteAttachments`）。公開サーバーから消すのは、前にそろえた記録（`remote_shared_attachments`）にあって、この PC で削除した資料（`removed_attachments`）だけ。この PC がまだ知らない資料（ほかの PC・公開サーバーの AI アプリが足したもの）は消さず、次に取り込む。
@@ -217,7 +217,8 @@ flowchart LR
   * バナーを出すのは、記事を送れる人（編集者以上で、編集者以上の招待）にだけ。記事一覧の「サーバー未反映」の印も同じ件数から出す（`page.SyncBadge`）。
   * 送るのに失敗した操作の記録（次の項目）のある記事は、記録のほうだけを数える（`pendingRemoteArticles`）。
 * **「公開サーバーへ反映する」で記事を送る**（`internal/server/remote_send.go`）。ボタンは `articles=1` を付けて POST `/admin/remote/settings/push` を送り、設定 → 取り下げなどの送り直し → 記事の順に届ける。公開中・予約中の記事は `startRemoteSend` が裏で1件ずつ送る。公開日時の古い順で、親ページ・翻訳の原文はその子・翻訳より先（`dependenciesFirst`）。
-  * 進み具合と結果は `remoteSendState` が持ち、どの画面のバナーにも出す。画面は GET `/admin/remote/settings/push` を読む。画面を移っても送信は続き、結果は1回だけ出す。
+  * 進み具合と結果は `remoteSendState` が持ち、どの画面のバナーにも出す。画面は GET `/admin/remote/settings/push` を読む（ボタンと同じ条件で断る）。画面を移っても送信は続き、結果は1回だけ出す。公開のしかたが静的サイトの間は、進み具合も結果も出さない（`seeRemoteSend`）。
+  * 1件を送る前と、受付上限を待ち終えたときに、続けてよいかを確かめる。SORUS を終える・制限時間を過ぎた・静的サイトに替えた・接続先を替えたなら、残りを送らずに終わる。待っている間に終わった1件は、送っていないので、失敗とも終えたとも数えない（`errRemoteSendHalted`）。
   * 公開サーバーの受付上限（429）は明けるまで待って続ける。公開サーバーで変わっていた記事は上書きせずに残す。1件の失敗では止めないが、招待が断られた・版が違う・つながらないときは、残りも同じなのでやめる（`remoteRefusesAll`）。残りは未反映のままで、もう一度押せば続きから送る。
   * 保存した直後の自動の反映（`articles` が無い POST）は、送るのに失敗した記事だけを送り直す。まだ送っていない記事は、利用者がボタンを押すまで読者に見せない。
 * **公開サーバーで完全に削除された記事**。照合の基準の付いた `publish_article` の記事が公開サーバーに無ければ、新しく作らずに 404（`article_not_found`）を返す。PC は黙って作り直さず、バナーと編集画面で、完全に削除されていることと、「更新して公開」（もう一度公開する）か「公開をやめる」を選ぶことを伝える（`remoteDirtyArticle.Purged`）。どちらを選んでも未反映から消える。
