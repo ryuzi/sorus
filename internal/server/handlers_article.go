@@ -1396,7 +1396,8 @@ func (s *Server) handleArticleEdit(c echo.Context) error {
 
 // noteEditConflict は、公開中・予約中の記事 a の編集画面を開いたときの受け取り res で分かった食い違いを、送って断られたときと同じ記録
 // （remoteDirtyArticle.Conflict）に写す。どの画面のバナーも、利用者が選ぶまで送れない記事として扱い、「公開サーバーへ反映する」では送らない。
-// 食い違いが無くなっていれば（どちらの内容にするかを選んだ後など）記録を消す。取り下げなど、ほかの操作の記録は変えない。
+// 食い違いが無くなっていれば（どちらの内容にするかを選んだ後など。公開サーバーの syncBaseMatches も受け付ける）記録を消す。ほかの理由で
+// 断られた記録と、取り下げなど、ほかの操作の記録は変えない。
 func (s *Server) noteEditConflict(a *article.Article, user *auth.User, res *AutoReceiveResult) {
 	if a == nil || a.Status != article.StatusPublished || !s.remotePublishActive() || !s.remoteSenderFor(user, res.cfg).Content {
 		return
@@ -1410,7 +1411,7 @@ func (s *Server) noteEditConflict(a *article.Article, user *auth.User, res *Auto
 	switch {
 	case res.Status == AutoReceiveConflict:
 		s.recordRemoteArticleResult(destination, item, &remoteError{Status: http.StatusConflict, Code: SyncConflictCode})
-	case res.Status == AutoReceiveOK && old.Conflict():
+	case res.Status == AutoReceiveOK && old.ErrorCode == SyncConflictCode:
 		s.recordRemoteArticleResult(destination, item, nil)
 	}
 }

@@ -760,9 +760,8 @@ type remoteSendOptions struct {
 // sendRemoteArticle は記事 a を公開サーバーへ直接公開する（publish_article）。本文のフォトギャラリー（:::gallery）の
 // 画像の記録とファイルを先に送り、記事の画像が1回の要求に収まらなければ、同じ記事を画像を分けて何回か送る（同じ内容の
 // 公開の繰り返しになるだけで、記事の状態は変わらない）。記事を公開できたら、その記事の添付資料（PDF など）を送る。
-// どの要求にも base_updated_at（opts.Base か、この PC が最後に送った・取り込んだときの公開サーバーの更新日時）を付け、
-// 公開サーバーでその後に記事が変わっていれば、上書きせずに食い違い（409・SyncConflictCode）として返る。分けて送る2回目からは、
-// 1回目の応答の更新日時を付ける。
+// どの要求にも同期の基準（opts.Base か、この PC が最後に送った・取り込んだときの公開サーバーの版）を付け、公開サーバーでその後に
+// 記事の内容が変わっていれば、上書きせずに食い違い（409・SyncConflictCode）として返る。分けて送る2回目からは、1回目の応答の版を付ける。
 // 記事の公開に失敗したらエラーを返し、添付資料・ギャラリーの画像の失敗は結果（remotePublishOutcome）に入れる。
 func (s *Server) sendRemoteArticle(ctx context.Context, cfg remoteConfig, a *article.Article, opts remoteSendOptions, warnf func(string, ...any)) (remotePublishOutcome, error) {
 	var out remotePublishOutcome

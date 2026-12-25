@@ -42,13 +42,12 @@ func isRemoteConflict(err error) bool {
 
 // PC の sorus と公開サーバーの記事の食い違い（docs: 同期の衝突）を扱う部品。
 //
-//   - 提出・承認・予約では、PC が最後に取得したときの公開サーバーの更新日時（article.Article.RemoteUpdatedAt）を
-//     base_updated_at として送り、その後に公開サーバーで変わっていれば公開サーバーが 409（SyncConflictCode）を返す。
-//     この PC はそれを、差分（lineDiff）付きの 409 にしてブラウザへ返す（remoteSyncFailure）。
-//   - 記事の内容を送るとき（書き手の提出・編集者の公開・「公開サーバーへ反映する」）は、この PC が最後に送った・取り込んだときの更新日時を
-//     必ず送る。この PC が公開サーバーのこの記事を知らなければ（更新日時が無ければ）、公開サーバーは同じく 409 を返す。
-//   - 利用者が差分を見て「この PC の内容で上書き」を選ぶと、ブラウザは応答の server_updated_at を base_updated_at に
-//     付けて送り直す（remoteBaseUpdatedAt）。「サーバー版を取り込む」は、公開サーバーの記事でこの PC の記事を置き換える
+//   - 公開サーバーの記事を変えるときは、この PC が最後に送った・取り込んだときの版（内容の印 article.Article.RemoteFingerprint と更新日時
+//     RemoteUpdatedAt）を base_fingerprint・base_updated_at として送る。その後に公開サーバーで内容が変わっていれば（syncBaseMatches）、
+//     公開サーバーが 409（SyncConflictCode）を返す。この PC はそれを、差分（lineDiff）付きの 409 にしてブラウザへ返す（remoteSyncFailure）。
+//   - この PC が公開サーバーのこの記事を知らなければ（版が無ければ）、公開サーバーは、記事の内容の送信に同じく 409 を返す。
+//   - 利用者が差分を見て「この PC の内容で上書き」を選ぶと、ブラウザは応答の server_updated_at・server_fingerprint を基準に
+//     付けて送り直す（remoteBaseUpdatedAt・remoteBaseFingerprint）。「サーバー版を取り込む」は、公開サーバーの記事でこの PC の記事を置き換える
 //     （handleRemotePullLatest）。書き手の提出と編集者の公開で同じ画面（remote_conflict_dialog）を使う。
 //   - ほかの人が PC で編集中（SyncCheckedOutCode）の 409 も、「引き継ぐ」（force=1）を出せるよう 409 のまま返す。
 

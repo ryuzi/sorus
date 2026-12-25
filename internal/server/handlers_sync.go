@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"database/sql"
@@ -669,22 +670,13 @@ func (s *Server) syncSaveRemoteArticle(c echo.Context, claims *auth.Claims, req 
 			return serr
 		}
 		readFP := stored.fingerprint()
-		// 公開サーバーにある記事は、PC が最後に送った・取り込んだときの版（base_updated_at と base_fingerprint）を確かめる。版が無い
-		// （PC が公開サーバーのこの記事を知らない）か、その後に変わっていれば、上書きせずに今の内容を返して PC で選んでもらう。
-		// ただし全文送信で版が無く、送られた記事の指紋が保存済みと一致すれば（失うものが無い）、競合にせず受理する。
-		if req.BaseUpdatedAt == nil || !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
-			if publish && in.Status != "" && req.BaseUpdatedAt == nil {
-				if in.fingerprint() != "" && readFP != "" && in.fingerprint() == readFP &&
-					(req.BaseFingerprint == "" || req.BaseFingerprint == readFP) {
-					// Accept the identical full send so the PC can create its baseline.
-				} else {
-					return s.syncConflict(c, a)
-				}
-			} else {
+		// PC が知っている版と違えば、上書きせずに今の内容を返して PC で選んでもらう。ただし全文送信で、PC がこの記事を知らなくても
+		// （基準が何も無い）、送られた記事が保存済みと同じ内容なら、失うものが無いので受理する（PC はその応答を基準にする）。
+		if !syncBaseMatches(req, stored) {
+			unknown := req.BaseUpdatedAt == nil && req.BaseFingerprint == ""
+			if !(publish && in.Status != "" && unknown && readFP != "" && in.fingerprint() == readFP) {
 				return s.syncConflict(c, a)
 			}
-		} else if req.BaseFingerprint != "" && req.BaseFingerprint != readFP {
-			return s.syncConflict(c, a)
 		}
 		if expectedFP == "" {
 			expectedFP = readFP
@@ -1265,17 +1257,10 @@ func (s *Server) syncStageProposal(c echo.Context, claims *auth.Claims, req *Syn
 	if err != nil {
 		return err
 	}
-	readFP := stored.fingerprint()
-	if req.BaseUpdatedAt == nil || !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
+	if !syncBaseMatches(req, stored) {
 		return s.syncConflict(c, a)
 	}
-	if req.BaseFingerprint != "" && req.BaseFingerprint != readFP {
-		return s.syncConflict(c, a)
-	}
-	expectedFP := req.BaseFingerprint
-	if expectedFP == "" {
-		expectedFP = readFP
-	}
+	expectedFP := cmp.Or(req.BaseFingerprint, stored.fingerprint())
 
 	if syncBeforeArticleWrite != nil {
 		syncBeforeArticleWrite(a.ID)
@@ -1464,23 +1449,31 @@ func (s *Server) syncPublishArticle(c echo.Context, claims *auth.Claims, req *Sy
 	return c.JSON(http.StatusOK, SyncPublishResponse{Action: SyncActionPublishArticle, Article: ref, ExternalSite: s.externalSite()})
 }
 
-// verifySyncPartialPreconditions checks active checkout, required BaseUpdatedAt, and optional BaseFingerprint.
+// syncBaseMatches は、PC が最後に送った・受け取った公開サーバーの記事（req の基準）が、今の記事 stored のままかを返す。違えば、PC は公開
+// サーバーの今の内容を知らずに変えようとしているので、呼び出し側は何も変えずに 409（SyncConflictCode）で断る。
+//
+// 内容の印（base_fingerprint）があれば、印だけで決める。印は送受信する項目のすべて（状態・公開日時なども）から作るので、同じなら上書きしても
+// 失うものが無い。更新日時は、ほかの PC が同じ内容を送り直しても、添付資料だけを変えても進むため、印が無いときだけ使う。どちらも無ければ、PC は
+// この記事を知らない。
+func syncBaseMatches(req *SyncRequest, stored *SyncPendingArticle) bool {
+	if req.BaseFingerprint != "" {
+		return req.BaseFingerprint == stored.fingerprint()
+	}
+	return req.BaseUpdatedAt != nil && stored.UpdatedAt.Equal(*req.BaseUpdatedAt)
+}
+
+// verifySyncPartialPreconditions checks active checkout and the PC's base (syncBaseMatches).
 // It returns stop=true when the caller must stop (either an error is returned or a conflict response was already written).
 func (s *Server) verifySyncPartialPreconditions(c echo.Context, claims *auth.Claims, a *article.Article, req *SyncRequest, now time.Time) (bool, error) {
 	if err := checkSyncCheckout(a, syncActorName(claims), req.ClientID, req.Force, now); err != nil {
 		return true, err
 	}
-	if req.BaseUpdatedAt == nil || !a.UpdatedAt.Equal(*req.BaseUpdatedAt) {
-		return true, s.syncConflict(c, a)
+	stored, err := storedSyncArticle(c.Request().Context(), s.db, a.ID)
+	if err != nil {
+		return true, err
 	}
-	if req.BaseFingerprint != "" {
-		stored, serr := storedSyncArticle(c.Request().Context(), s.db, a.ID)
-		if serr != nil {
-			return true, serr
-		}
-		if req.BaseFingerprint != stored.fingerprint() {
-			return true, s.syncConflict(c, a)
-		}
+	if !syncBaseMatches(req, stored) {
+		return true, syncConflictReply(c, stored)
 	}
 	return false, nil
 }
@@ -1776,8 +1769,8 @@ func (s *Server) syncDeleteArticle(c echo.Context, claims *auth.Claims, req *Syn
 	if err != nil {
 		return err
 	}
-	if req.UnpublishedOnly && requiresPublisher(a.Status) || req.BaseUpdatedAt == nil || !stored.UpdatedAt.Equal(*req.BaseUpdatedAt) ||
-		req.BaseFingerprint == "" || req.BaseFingerprint != stored.fingerprint() {
+	// 消す操作は、基準を両方とも付けた要求だけを受け付ける。
+	if req.UnpublishedOnly && requiresPublisher(a.Status) || req.BaseUpdatedAt == nil || req.BaseFingerprint == "" || !syncBaseMatches(req, stored) {
 		_ = tx.Rollback()
 		return syncConflictReply(c, stored)
 	}

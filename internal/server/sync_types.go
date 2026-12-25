@@ -178,7 +178,8 @@ const (
 	// 未来の公開日時と編集中の印は消す。書き手が移せるのは自分の公開前の記事だけで、ほかの人の公開前の記事は 403、公開中・
 	// 予約中の記事は公開の権限が要る（403）。ほかの PC の有効な編集中の印があれば、Force（editor, admin）を付けない限り 409
 	// （SyncCheckedOutCode）で断る。記事が無い・すでにゴミ箱にあるときは何も変えずに成功を返す（SyncTrashResponse.Changed が
-	// false）。ゴミ箱の外の既存記事は BaseUpdatedAt と BaseFingerprint が両方とも一致しなければ 409（SyncConflictCode）。
+	// false）。ゴミ箱の外の既存記事は BaseUpdatedAt と BaseFingerprint が両方とも要り、
+	// 内容が変わっていれば（syncBaseMatches）409（SyncConflictCode）。
 	SyncActionDeleteArticle = "delete_article"
 	// SyncActionRestoreArticle は公開サーバーのゴミ箱の記事 ArticleID を下書きに戻す（writer, editor, admin。書き手は自分の記事
 	// だけ）。応答の UpdatedAt・Fingerprint を、PC は次に送るときの照合の基準にする。記事が無ければ 404（SyncArticleNotFoundCode）、
@@ -288,17 +289,18 @@ type SyncRequest struct {
 	// RemovedAttachments は sync_attachments で、ArticleID の記事から消す添付資料の ID（公開サーバーと PC の両方にあったもののうち、PC で
 	// 削除したもの）。公開サーバーに無い ID は何もしない。
 	RemovedAttachments []string `json:"removed_attachments,omitempty"`
-	// BaseUpdatedAt は submit_draft・publish_article（Article 付きと承認）・schedule_article で、PC が最後に送った・取得したときの
-	// 公開サーバーの記事の更新日時。公開サーバーの今の更新日時と等しくなければ、その後にほかの人が変えたものとして保存せず、
-	// SyncConflictResponse（409）を返す。記事の内容を送る submit_draft・publish_article（Article 付き）では、公開サーバーに記事が
-	// あるのに省略しても 409（PC が公開サーバーのこの記事を知らない）。省略は「公開サーバーにまだ無い記事」を送るときだけ。
+	// BaseFingerprint・BaseUpdatedAt は、PC が最後に送った・取得したときの、公開サーバーの記事の内容の印（SyncSubmitResponse.Fingerprint）と
+	// 更新日時。既存の記事を変える操作（内容の送信・変更案・承認・予約・取り下げ・ゴミ箱）に付ける。公開サーバーは、印があれば印だけで、
+	// 無ければ更新日時で今の記事と比べ（syncBaseMatches）、違えば、その後にほかの人が変えたものとして何も変えずに SyncConflictResponse
+	// （409）を返す。記事の内容を送る操作では、公開サーバーに記事があるのにどちらも省略しても 409（PC が公開サーバーのこの記事を知らない）。
+	// 省略は「公開サーバーにまだ無い記事」を送るときだけ。
 	BaseFingerprint string     `json:"base_fingerprint,omitempty"`
 	BaseUpdatedAt   *time.Time `json:"base_updated_at,omitempty"`
 	// UnpublishedOnly は delete_article を下書き・校閲待ちだけに限る。共有の編集者招待でも、PC の書き手による
 	// 削除やその送り直しで公開中・予約中の記事を取り下げない。
 	UnpublishedOnly bool `json:"unpublished_only,omitempty"`
 	// Force は、ほかの人の編集中の印（チェックアウト）があっても提出・公開・予約・チェックアウトを行うか。
-	// BaseUpdatedAt の食い違いは Force では無視しない（上書きするときは、食い違いの応答の今の更新日時を BaseUpdatedAt に送る）。
+	// 内容の食い違いは Force では無視しない（上書きするときは、食い違いの応答の今の版を BaseUpdatedAt・BaseFingerprint に送る）。
 	Force bool `json:"force,omitempty"`
 	// ClientID は要求を出した PC の sorus の識別子（PC ごとに一度だけ作って保存する remote_client_id）。同じ人・同じ
 	// トークンを複数の PC で使っていても、checkout で付けた編集中の印がどの PC のものかを見分ける。checkout・

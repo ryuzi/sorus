@@ -256,8 +256,18 @@ func TestRemoteImportKeepsEditLock(t *testing.T) {
 	}
 }
 
-// F9 §4: 受理後の PC 側の記録失敗の後は、基準が動かず、次の送信は 409 になる。
+// F9 §4: 受理後の PC 側の記録失敗の後は、基準が動かない。送った本文が基準と違えば、公開サーバーの内容が進んでいるため、次の送信は 409 に
+// なる。本文が基準と同じ（公開サーバーの内容は変わっていない）なら、次の送信は届く。どちらでも、送信中に保存した本文は失われない。
 func TestSyncAcceptSendFailureNextSendConflicts(t *testing.T) {
+	for _, changed := range []bool{true, false} {
+		t.Run(map[bool]string{true: "sent a changed body", false: "sent the same body"}[changed], func(t *testing.T) {
+			testSendAfterLostReceipt(t, changed)
+		})
+	}
+}
+
+func testSendAfterLostReceipt(t *testing.T, changed bool) {
+	const during = "送信中に保存した本文"
 	e := newPCUXEnv(t, "desk", auth.RoleEditor)
 	const id = "live-accept-next"
 	newLivePair(t, e, id, "公開中", "本文")
@@ -265,13 +275,18 @@ func TestSyncAcceptSendFailureNextSendConflicts(t *testing.T) {
 	if base.RemoteFingerprint == "" || base.RemoteUpdatedAt == nil {
 		t.Fatalf("live pair has no baseline: %+v", base)
 	}
+	sent := "本文"
+	if changed {
+		sent = "この PC で直した本文"
+		touchArticle(t, e, id, sent)
+	}
 	// 送信の受理と記録の間に、この PC で保存が入る。
 	setSyncWriteHook(t, func(got string) {
 		if got != id {
 			return
 		}
 		a := e.local.mustGetArticle(id)
-		a.ContentMarkdown = "送信中に保存した本文"
+		a.ContentMarkdown = during
 		if err := e.local.server.articles.Save(a); err != nil {
 			t.Errorf("save during send: %v", err)
 		}
@@ -285,9 +300,22 @@ func TestSyncAcceptSendFailureNextSendConflicts(t *testing.T) {
 	if got.RemoteFingerprint != base.RemoteFingerprint || !sameInstant(got.RemoteUpdatedAt, *base.RemoteUpdatedAt) {
 		t.Fatalf("baseline advanced despite the failed receipt: %+v (was %+v)", got, base)
 	}
-	// 次の送信は、公開サーバーが進んでいるため 409 になる。
-	if _, err := e.local.server.sendRemoteArticle(t.Context(), e.local.server.loadRemoteConfig(), e.local.mustGetArticle(id), remoteSendOptions{}, t.Logf); !isRemoteConflict(err) {
-		t.Fatalf("next send = %v, want conflict", err)
+	if got := e.remote.mustGetArticle(id); got.ContentMarkdown != sent || got.UpdatedAt.Equal(*base.RemoteUpdatedAt) {
+		t.Fatalf("the public server has %q (updated at %v), want the first send", got.ContentMarkdown, got.UpdatedAt)
+	}
+	_, err = e.local.server.sendRemoteArticle(t.Context(), e.local.server.loadRemoteConfig(), e.local.mustGetArticle(id), remoteSendOptions{}, t.Logf)
+	if changed && !isRemoteConflict(err) || !changed && err != nil {
+		t.Fatalf("next send = %v, want a conflict = %t", err, changed)
+	}
+	want := during
+	if changed {
+		want = sent // 上書きせず、利用者が違いを見て選ぶ。
+	}
+	if got := e.remote.mustGetArticle(id).ContentMarkdown; got != want {
+		t.Errorf("body on the public server = %q, want %q", got, want)
+	}
+	if got := e.local.mustGetArticle(id).ContentMarkdown; got != during {
+		t.Errorf("body on the PC = %q, want %q", got, during)
 	}
 }
 
